@@ -438,13 +438,13 @@ To keep autonomous agents reliable and prevent silent drift:
 
 ## 9. Development Stages & Progress Tracker
 
-> **Current Stage:** `Stage 0 — Monorepo, Agentic Guardrails & Build VM Setup` *(In Progress — Repo, guardrails & VirtualBox VMs provisioned; awaiting Arch install & `make test-chroot` inside `kanso-build`)*
+> **Current Stage:** `Stage 1 — Patched Wayfire & Package Repo ([kanso-local] & GitHub [kanso])` *(Ready to Start — Stage 0 Completed)*
 
 ### Stage Status Overview
 | Stage | Name | Status | Primary Milestone |
 | :--- | :--- | :--- | :--- |
-| **Stage 0** | Monorepo, Agentic Guardrails & Build VM Setup | `In Progress` | Repo skeleton, `AGENTS.md`, `snapshot.env`, lint checks, Arch VirtualBox build VM |
-| **Stage 1** | Patched Wayfire & Package Repo (`[kanso-local]` / `[kanso]`) | `Not Started` | Clean chroot builds of patched `wayfire`, AUR stack (`pixdecor`, `sfwbar`, `wdisplays`, `calamares`, etc.), GitHub `[kanso]` repo |
+| **Stage 0** | Monorepo, Agentic Guardrails & Build VM Setup | `Completed` | Repo skeleton, `AGENTS.md`, `snapshot.env`, lint checks, Arch VirtualBox build VM |
+| **Stage 1** | Patched Wayfire & Package Repo (`[kanso-local]` / `[kanso]`) | `Not Started` *(Next)* | Clean chroot builds of patched `wayfire`, AUR stack (`pixdecor`, `sfwbar`, `wdisplays`, `calamares`, etc.), GitHub `[kanso]` repo |
 | **Stage 2** | Turnkey Desktop & Dual-Mode Acrylic Config | `Not Started` | `kanso-desktop-config` (`/etc/skel`, Dark/Light Acrylic CSS & Kvantum, `wayfire.ini`, `greetd-regreet`, `kanso-theme-toggle`) |
 | **Stage 3** | UEFI Live ISO & Calamares v1 MVP Installer | `Not Started` | Offline UEFI `archiso` ISO + Calamares v1 MVP passing VirtualBox unencrypted & LUKS2+Btrfs install tests |
 | **Stage 4** | Real Hardware Validation (NVIDIA & Acrylic Polish) | `Not Started` | Live USB + offline install on NVIDIA hardware; tuned Acrylic blur/noise defaults, explicit sync, VA-API, suspend/resume |

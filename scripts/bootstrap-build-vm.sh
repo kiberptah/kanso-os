@@ -73,7 +73,7 @@ fi
 
 echo
 echo "[PASS] Arch Build VM bootstrap complete."
-echo "       Tools ready: $(mkarchiso -V 2>/dev/null || echo 'archiso installed'), shellcheck $(shellcheck --version | awk '/^version:/ {print $2}'), python $(python3 --version | awk '{print $2}')"
+echo "       Tools ready: $(pacman -Q archiso 2>/dev/null || echo 'archiso'), shellcheck $(shellcheck --version | awk '/^version:/ {print $2}'), python $(python3 --version | awk '{print $2}')"
 echo
 echo "Next Stage 0 exit-gate checks:"
 echo "  cd \"${REPO_ROOT}\""

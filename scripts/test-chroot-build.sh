@@ -42,12 +42,9 @@ cleanup() {
 }
 trap cleanup EXIT
 
-MIRRORLIST_FILE="${WORK_TMP}/mirrorlist"
 PACMAN_CONF="${WORK_TMP}/pacman.conf"
 MAKEPKG_CONF="${WORK_TMP}/makepkg.conf"
 PKG_DIR="${WORK_TMP}/kanso-chroot-smoke"
-
-printf '%s\n' "${ALA_MIRROR}" > "${MIRRORLIST_FILE}"
 
 cat > "${PACMAN_CONF}" <<EOF
 [options]
@@ -58,10 +55,10 @@ SigLevel = Required DatabaseOptional
 LocalFileSigLevel = Optional
 
 [core]
-Include = ${MIRRORLIST_FILE}
+${ALA_MIRROR}
 
 [extra]
-Include = ${MIRRORLIST_FILE}
+${ALA_MIRROR}
 EOF
 
 cp /etc/makepkg.conf "${MAKEPKG_CONF}"
@@ -71,11 +68,12 @@ sudo mkdir -p "${CHROOT_DIR}"
 
 if [[ ! -d "${CHROOT_DIR}/root" ]]; then
     sudo mkarchroot -C "${PACMAN_CONF}" -M "${MAKEPKG_CONF}" "${CHROOT_DIR}/root" base-devel
-else
-    # Ensure chroot mirrorlist stays pinned to SNAPSHOT_DATE
-    printf '%s\n' "${ALA_MIRROR}" | sudo tee "${CHROOT_DIR}/root/etc/pacman.d/mirrorlist" >/dev/null
-    sudo arch-nspawn "${CHROOT_DIR}/root" pacman -Syu --noconfirm
 fi
+
+# Always ensure chroot pacman.conf & mirrorlist stay pinned to SNAPSHOT_DATE (no host /tmp refs)
+sudo install -m 644 "${PACMAN_CONF}" "${CHROOT_DIR}/root/etc/pacman.conf"
+printf '%s\n' "${ALA_MIRROR}" | sudo tee "${CHROOT_DIR}/root/etc/pacman.d/mirrorlist" >/dev/null
+sudo arch-nspawn "${CHROOT_DIR}/root" pacman -Syu --noconfirm
 
 mkdir -p "${PKG_DIR}"
 cat > "${PKG_DIR}/PKGBUILD" <<EOF

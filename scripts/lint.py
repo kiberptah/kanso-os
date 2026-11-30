@@ -383,7 +383,7 @@ def check_scripts(res: LintResult, strict: bool) -> None:
                 res.warn(msg)
         else:
             proc = subprocess.run(
-                [shellcheck, "-x", *[str(p) for p in sh_files]],
+                [shellcheck, "-x", "-P", "SCRIPTDIR", *[str(p) for p in sh_files]],
                 cwd=REPO_ROOT,
                 capture_output=True,
                 text=True,
