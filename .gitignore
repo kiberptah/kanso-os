@@ -1,0 +1,42 @@
+# Build outputs & archiso working trees (never commit compiled binaries or ISOs)
+build/
+out/
+work/
+repo/
+
+# Compiled Arch packages & repository databases
+*.pkg.tar
+*.pkg.tar.zst
+*.pkg.tar.xz
+*.pkg.tar.*.sig
+*.db
+*.db.tar*
+*.files
+*.files.tar*
+*.src.tar*
+
+# Disk images & VirtualBox artifacts
+*.iso
+*.img
+*.vdi
+*.vmdk
+*.vbox
+*.vbox-prev
+
+# Rust / Python / C build caches
+target/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+venv/
+*.o
+*.so
+
+# Editor & OS clutter
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+.vscode/
+.idea/

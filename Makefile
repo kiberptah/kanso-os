@@ -1,0 +1,47 @@
+SHELL := /usr/bin/env bash
+PYTHON ?= $(shell command -v python3 2>/dev/null || command -v python 2>/dev/null || echo python3)
+
+.PHONY: help lint lint-strict test-lint check-snapshot check-deps check-configs check-scripts check-changes test-chroot repo iso clean
+
+help: ## Show available Kanso OS monorepo targets
+	@awk 'BEGIN {FS = ":.*## "} /^[a-zA-Z0-9_-]+:.*## / {printf "  \033[36m%-16s\033[0m %s\n", $$1, $$2}' $(MAKEFILE_LIST)
+
+lint: ## Run all Tier 1 static checks (snapshot, deps bleed, configs, scripts, changelog)
+	$(PYTHON) scripts/lint.py
+	$(PYTHON) -m unittest discover -s scripts/tests -v
+
+lint-strict: ## Run all Tier 1 checks strictly (fails if shellcheck or PyYAML is missing; used on Linux/CI)
+	$(PYTHON) scripts/lint.py --strict
+	$(PYTHON) -m unittest discover -s scripts/tests -v
+
+test-lint: ## Run unit tests for scripts/lint.py
+	$(PYTHON) -m unittest discover -s scripts/tests -v
+
+check-snapshot: ## Validate snapshot.env format and date
+	$(PYTHON) scripts/lint.py --only snapshot
+
+check-deps: ## Run GNOME/KDE dependency-bleed guard across PKGBUILDs, AUR manifest, and archiso
+	$(PYTHON) scripts/lint.py --only deps
+
+check-configs: ## Validate INI, YAML, TOML, JSON, CSS/rasi configs under configs/ and calamares/
+	$(PYTHON) scripts/lint.py --only configs
+
+check-scripts: ## Check LF line endings, shellcheck, and Python syntax across scripts/
+	$(PYTHON) scripts/lint.py --only scripts
+
+check-changes: ## Verify .changes/ changelog fragments are well-formed
+	$(PYTHON) scripts/lint.py --only changes
+
+test-chroot: ## Stage 0 exit gate: verify ALA-pinned clean-chroot package build inside Arch Build VM
+	bash scripts/test-chroot-build.sh
+
+repo: ## Build custom & AUR packages into build/repo/[kanso-local] (Stage 1+)
+	@test -f scripts/build-repo.sh || { echo "scripts/build-repo.sh is implemented in Stage 1." >&2; exit 1; }
+	bash scripts/build-repo.sh
+
+iso: ## Build bootable UEFI-only Kanso OS ISO into out/ (Stage 3+)
+	@test -f scripts/build-iso.sh || { echo "scripts/build-iso.sh is implemented in Stage 3." >&2; exit 1; }
+	bash scripts/build-iso.sh
+
+clean: ## Remove local build/work/out artifacts
+	rm -rf build work out

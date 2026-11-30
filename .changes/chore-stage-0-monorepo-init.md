@@ -1,0 +1,2 @@
+- Initialized Kanso OS monorepo skeleton (`apps/`, `packages/`, `configs/`, `calamares/`, `archiso/`, `scripts/`, `docs/`, `.changes/`).
+- Added pinned snapshot baseline (`snapshot.env` = `2026/11/27`), `AGENTS.md` agentic guardrails, Tier 1 static lint + dependency-bleed guard (`scripts/lint.py`), and Arch VirtualBox Build VM bootstrap & clean-chroot smoke scripts.

@@ -1,0 +1,18 @@
+# Kanso OS — Upstream AUR Package Manifest
+# Format: <scope>:<pkgname>
+#   target    = installed on target Kanso OS (strictly audited for zero GNOME/KDE bleed)
+#   live-only = installed ONLY on the live ISO and purged via pacman -Rns during install
+#
+# Built cleanly against snapshot.env by scripts/build-repo.sh (Stage 1+).
+
+target:pixdecor
+target:paru
+target:xfce-polkit
+target:btrfs-assistant
+target:sfwbar
+target:wdisplays
+target:bibata-cursor-theme-bin
+target:plus-jakarta-sans-font
+
+# Live-ISO-only GUI installer (purged from target OS before reboot)
+live-only:calamares

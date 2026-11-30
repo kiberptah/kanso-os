@@ -1,0 +1,451 @@
+#!/usr/bin/env python3
+"""Kanso OS — Non-interactive Tier 1 static linter & architecture invariant guard.
+
+Checks:
+  1. snapshot : Validates snapshot.env schema and pinned ALA date (YYYY/MM/DD).
+  2. deps     : Enforces zero GNOME/KDE dependency bleed across target packages.
+  3. configs  : Validates INI, YAML, TOML, JSON, and CSS/rasi syntax under configs/ & calamares/.
+  4. scripts  : Verifies LF line endings, Bash strict headers, shellcheck, and Python syntax.
+  5. changes  : Validates .changes/ changelog fragment naming and non-empty content.
+"""
+
+from __future__ import annotations
+
+import argparse
+import configparser
+import datetime as dt
+import json
+import os
+import py_compile
+import re
+import shutil
+import subprocess
+import sys
+import tomllib
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+
+# Canonical forbidden target dependency patterns (must stay synced with AGENTS.md & check-pkg-deps.sh)
+FORBIDDEN_PATTERNS: tuple[re.Pattern[str], ...] = tuple(
+    re.compile(p)
+    for p in (
+        r"^plasma($|-)",
+        r"^kwin($|-)",
+        r"^kio($|-)",
+        r"^kinit$",
+        r"^kded($|[0-9-])",
+        r"^kf5($|-)",
+        r"^kf6($|-)",
+        r"^discover$",
+        r"^konsole$",
+        r"^dolphin$",
+        r"^systemsettings$",
+        r"^sddm($|-)",
+        r"^kpmcore$",
+        r"^calamares($|-)",
+        r"^gnome-shell($|-)",
+        r"^gnome-session($|-)",
+        r"^gnome-control-center$",
+        r"^gnome-software($|-)",
+        r"^gnome-desktop($|-)",
+        r"^gdm($|-)",
+        r"^mutter($|-)",
+        r"^nautilus$",
+        r"^file-roller$",
+        r"^libadwaita($|-)",
+        r"^packagekit($|-)",
+    )
+)
+
+LIVE_ONLY_ALLOWED = {"calamares", "kpmcore"}
+
+LF_REQUIRED_SUFFIXES = {
+    ".sh",
+    ".py",
+    ".conf",
+    ".ini",
+    ".css",
+    ".rasi",
+    ".patch",
+    ".env",
+    ".yml",
+    ".yaml",
+    ".toml",
+    ".xml",
+    ".install",
+}
+LF_REQUIRED_NAMES = {"Makefile", "PKGBUILD", ".gitattributes", ".gitignore"}
+
+IGNORED_DIRS = {".git", "build", "out", "work", "repo", "target", "__pycache__", ".venv", "venv"}
+
+
+class LintResult:
+    def __init__(self) -> None:
+        self.errors: list[str] = []
+        self.warnings: list[str] = []
+        self.passes: list[str] = []
+
+    def error(self, msg: str) -> None:
+        self.errors.append(msg)
+        print(f"[FAIL] {msg}", file=sys.stderr)
+
+    def warn(self, msg: str) -> None:
+        self.warnings.append(msg)
+        print(f"[WARN] {msg}")
+
+    def ok(self, msg: str) -> None:
+        self.passes.append(msg)
+        print(f"[PASS] {msg}")
+
+
+def is_forbidden_pkg(pkg: str) -> bool:
+    name = re.split(r"[<>=:]", pkg.strip(), maxsplit=1)[0]
+    if not name:
+        return False
+    return any(pat.match(name) for pat in FORBIDDEN_PATTERNS)
+
+
+def iter_repo_files(base: Path) -> list[Path]:
+    found: list[Path] = []
+    if not base.exists():
+        return found
+    for root, dirs, files in os.walk(base):
+        dirs[:] = sorted(d for d in dirs if d not in IGNORED_DIRS)
+        for fname in sorted(files):
+            found.append(Path(root) / fname)
+    return found
+
+
+def check_snapshot(res: LintResult, _strict: bool) -> None:
+    snap_path = REPO_ROOT / "snapshot.env"
+    if not snap_path.is_file():
+        res.error("snapshot.env is missing at repository root")
+        return
+
+    env: dict[str, str] = {}
+    for lineno, raw in enumerate(snap_path.read_text(encoding="utf-8").splitlines(), start=1):
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        m = re.match(r'^([A-Z0-9_]+)="([^"]*)"$', line)
+        if not m:
+            res.error(f"snapshot.env:{lineno}: expected KEY=\"value\" syntax, got: {line}")
+            continue
+        env[m.group(1)] = m.group(2)
+
+    required = (
+        "KANSO_VERSION",
+        "SNAPSHOT_DATE",
+        "ALA_BASE_URL",
+        "GITHUB_REPO_OWNER",
+        "GITHUB_REPO_NAME",
+        "KANSO_REPO_NAME",
+        "KANSO_LOCAL_REPO_NAME",
+        "KANSO_REPO_URL",
+    )
+    missing = [k for k in required if not env.get(k)]
+    if missing:
+        res.error(f"snapshot.env missing required keys: {', '.join(missing)}")
+        return
+
+    snap_date = env["SNAPSHOT_DATE"]
+    if not re.fullmatch(r"\d{4}/\d{2}/\d{2}", snap_date):
+        res.error(f"snapshot.env SNAPSHOT_DATE must match YYYY/MM/DD, got: {snap_date}")
+        return
+    try:
+        dt.datetime.strptime(snap_date, "%Y/%m/%d")
+    except ValueError as exc:
+        res.error(f"snapshot.env SNAPSHOT_DATE is not a valid calendar date ({snap_date}): {exc}")
+        return
+
+    for url_key in ("ALA_BASE_URL", "KANSO_REPO_URL"):
+        if not env[url_key].startswith("https://"):
+            res.error(f"snapshot.env {url_key} must use https://, got: {env[url_key]}")
+            return
+
+    res.ok(f"snapshot.env valid (version={env['KANSO_VERSION']}, SNAPSHOT_DATE={snap_date})")
+
+
+def parse_pkgbuild_depends(pkgbuild_path: Path) -> tuple[bool, list[str]]:
+    text = pkgbuild_path.read_text(encoding="utf-8")
+    is_live_only = "# kanso:live-only" in text
+    deps: list[str] = []
+    for match in re.finditer(r"(?m)^\s*depends\s*=\s*\(([^)]*)\)", text, flags=re.DOTALL):
+        body = re.sub(r"#[^\n]*", "", match.group(1))
+        for token in re.findall(r"""'([^']+)'|"([^"]+)"|([^\s'"]+)""", body):
+            val = next(x for x in token if x)
+            deps.append(val)
+    return is_live_only, deps
+
+
+def check_deps(res: LintResult, _strict: bool) -> None:
+    had_error = False
+
+    # 1. packages/aur-packages.txt
+    aur_manifest = REPO_ROOT / "packages" / "aur-packages.txt"
+    if not aur_manifest.is_file():
+        res.error("packages/aur-packages.txt is missing")
+        return
+
+    for lineno, raw in enumerate(aur_manifest.read_text(encoding="utf-8").splitlines(), start=1):
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        m = re.fullmatch(r"(target|live-only):([a-z0-9@._+-]+)", line)
+        if not m:
+            res.error(f"packages/aur-packages.txt:{lineno}: invalid entry '{line}' (expected target:<pkg> or live-only:<pkg>)")
+            had_error = True
+            continue
+        scope, pkg = m.group(1), m.group(2)
+        if scope == "target" and is_forbidden_pkg(pkg):
+            res.error(f"packages/aur-packages.txt:{lineno}: forbidden GNOME/KDE dependency in target scope: '{pkg}'")
+            had_error = True
+        elif scope == "live-only" and is_forbidden_pkg(pkg) and pkg not in LIVE_ONLY_ALLOWED:
+            res.error(f"packages/aur-packages.txt:{lineno}: unexpected forbidden pkg in live-only scope: '{pkg}'")
+            had_error = True
+
+    # 2. packages/*/PKGBUILD
+    pkg_dir = REPO_ROOT / "packages"
+    for pkgbuild in sorted(pkg_dir.glob("*/PKGBUILD")):
+        is_live_only, deps = parse_pkgbuild_depends(pkgbuild)
+        rel = pkgbuild.relative_to(REPO_ROOT).as_posix()
+        for dep in deps:
+            if is_forbidden_pkg(dep):
+                if is_live_only and re.split(r"[<>=:]", dep, maxsplit=1)[0] in LIVE_ONLY_ALLOWED:
+                    continue
+                res.error(f"{rel}: forbidden GNOME/KDE dependency in depends=(): '{dep}'")
+                had_error = True
+
+    # 3. archiso/packages.x86_64 (when created in Stage 3+)
+    iso_pkgs = REPO_ROOT / "archiso" / "packages.x86_64"
+    if iso_pkgs.is_file():
+        in_live_block = False
+        for lineno, raw in enumerate(iso_pkgs.read_text(encoding="utf-8").splitlines(), start=1):
+            stripped = raw.strip()
+            if stripped == "# kanso:live-only-begin":
+                in_live_block = True
+                continue
+            if stripped == "# kanso:live-only-end":
+                in_live_block = False
+                continue
+            if not stripped or stripped.startswith("#"):
+                continue
+            inline_live = "# live-only" in stripped
+            pkg = stripped.split("#", 1)[0].strip()
+            if is_forbidden_pkg(pkg):
+                if (in_live_block or inline_live) and pkg in LIVE_ONLY_ALLOWED:
+                    continue
+                res.error(
+                    f"archiso/packages.x86_64:{lineno}: forbidden GNOME/KDE package '{pkg}' outside live-only block"
+                )
+                had_error = True
+
+    if not had_error:
+        res.ok("dependency-bleed guard clean (zero forbidden GNOME/KDE target dependencies)")
+
+
+def check_balanced_braces(text: str) -> bool:
+    cleaned = re.sub(r"/\*.*?\*/", "", text, flags=re.DOTALL)
+    cleaned = re.sub(r'"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'', "", cleaned)
+    depth = 0
+    for ch in cleaned:
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth < 0:
+                return False
+    return depth == 0
+
+
+def check_configs(res: LintResult, strict: bool) -> None:
+    yaml_mod = None
+    try:
+        import yaml  # type: ignore[import-not-found]
+
+        yaml_mod = yaml
+    except ImportError:
+        yaml_mod = None
+
+    checked = 0
+    had_error = False
+    yaml_skipped = 0
+
+    for root_name in ("configs", "calamares"):
+        base = REPO_ROOT / root_name
+        for path in iter_repo_files(base):
+            if path.name in ("README.md", ".gitkeep"):
+                continue
+            rel = path.relative_to(REPO_ROOT).as_posix()
+            suffix = path.suffix.lower()
+            try:
+                text = path.read_text(encoding="utf-8")
+            except UnicodeDecodeError as exc:
+                res.error(f"{rel}: not valid UTF-8: {exc}")
+                had_error = True
+                continue
+
+            if suffix == ".json":
+                checked += 1
+                try:
+                    json.loads(text)
+                except json.JSONDecodeError as exc:
+                    res.error(f"{rel}: invalid JSON: {exc}")
+                    had_error = True
+            elif suffix == ".toml":
+                checked += 1
+                try:
+                    tomllib.loads(text)
+                except tomllib.TOMLDecodeError as exc:
+                    res.error(f"{rel}: invalid TOML: {exc}")
+                    had_error = True
+            elif suffix == ".ini":
+                checked += 1
+                parser = configparser.ConfigParser(interpolation=None, strict=False)
+                try:
+                    parser.read_string(text)
+                except configparser.Error as exc:
+                    res.error(f"{rel}: invalid INI: {exc}")
+                    had_error = True
+            elif suffix in (".yaml", ".yml") or (root_name == "calamares" and suffix == ".conf"):
+                checked += 1
+                if yaml_mod is None:
+                    yaml_skipped += 1
+                else:
+                    try:
+                        yaml_mod.safe_load(text)
+                    except Exception as exc:  # noqa: BLE001
+                        res.error(f"{rel}: invalid YAML: {exc}")
+                        had_error = True
+            elif suffix in (".css", ".rasi"):
+                checked += 1
+                if not check_balanced_braces(text):
+                    res.error(f"{rel}: unbalanced curly braces in stylesheet")
+                    had_error = True
+
+    if yaml_skipped:
+        msg = f"PyYAML not installed; skipped {yaml_skipped} YAML/Calamares config file(s)"
+        if strict:
+            res.error(msg)
+            had_error = True
+        else:
+            res.warn(msg)
+
+    if not had_error:
+        res.ok(f"config syntax validation passed ({checked} file(s) checked)")
+
+
+def check_scripts(res: LintResult, strict: bool) -> None:
+    had_error = False
+
+    # 1. LF line-ending enforcement across all Linux-bound text files
+    crlf_files: list[str] = []
+    for path in iter_repo_files(REPO_ROOT):
+        if path.suffix.lower() in LF_REQUIRED_SUFFIXES or path.name in LF_REQUIRED_NAMES:
+            raw = path.read_bytes()
+            if b"\r\n" in raw:
+                crlf_files.append(path.relative_to(REPO_ROOT).as_posix())
+    if crlf_files:
+        for rel in crlf_files:
+            res.error(f"{rel}: CRLF line endings detected (must use LF for Arch Build VM compatibility)")
+        had_error = True
+
+    # 2. Python syntax compile check
+    py_files = [p for p in iter_repo_files(REPO_ROOT) if p.suffix == ".py"]
+    for py_path in py_files:
+        try:
+            py_compile.compile(str(py_path), doraise=True)
+        except py_compile.PyCompileError as exc:
+            res.error(f"{py_path.relative_to(REPO_ROOT).as_posix()}: Python syntax error: {exc}")
+            had_error = True
+
+    # 3. Bash strict header & shellcheck
+    sh_files = [p for p in iter_repo_files(REPO_ROOT) if p.suffix == ".sh"]
+    for sh_path in sh_files:
+        rel = sh_path.relative_to(REPO_ROOT).as_posix()
+        lines = sh_path.read_text(encoding="utf-8").splitlines()
+        if not lines or not lines[0].startswith("#!/usr/bin/env bash"):
+            res.error(f"{rel}: bash script must start with '#!/usr/bin/env bash'")
+            had_error = True
+        if "set -euo pipefail" not in lines[:20]:
+            res.error(f"{rel}: bash script must enable 'set -euo pipefail' near top of file")
+            had_error = True
+
+    if sh_files:
+        shellcheck = shutil.which("shellcheck")
+        if shellcheck is None:
+            msg = f"shellcheck not found on PATH; skipped linting {len(sh_files)} shell script(s)"
+            if strict:
+                res.error(msg)
+                had_error = True
+            else:
+                res.warn(msg)
+        else:
+            proc = subprocess.run(
+                [shellcheck, "-x", *[str(p) for p in sh_files]],
+                cwd=REPO_ROOT,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            if proc.returncode != 0:
+                res.error(f"shellcheck failed:\n{proc.stdout}{proc.stderr}".rstrip())
+                had_error = True
+
+    if not had_error:
+        res.ok(f"scripts & line-ending checks passed ({len(sh_files)} bash, {len(py_files)} python)")
+
+
+def check_changes(res: LintResult, _strict: bool) -> None:
+    changes_dir = REPO_ROOT / ".changes"
+    if not changes_dir.is_dir():
+        res.error(".changes/ directory is missing")
+        return
+
+    pattern = re.compile(r"^(feat|fix|perf|refactor|chore|security|docs)-[a-z0-9][a-z0-9-]*\.md$")
+    fragments = [p for p in sorted(changes_dir.iterdir()) if p.is_file() and p.name not in ("README.md", ".gitkeep")]
+    had_error = False
+
+    for frag in fragments:
+        if not pattern.fullmatch(frag.name):
+            res.error(f".changes/{frag.name}: invalid fragment name (expected <type>-<slug>.md)")
+            had_error = True
+        if not frag.read_text(encoding="utf-8").strip():
+            res.error(f".changes/{frag.name}: changelog fragment must not be empty")
+            had_error = True
+
+    if not had_error:
+        res.ok(f".changes/ fragments valid ({len(fragments)} pending fragment(s))")
+
+
+CHECKS = {
+    "snapshot": check_snapshot,
+    "deps": check_deps,
+    "configs": check_configs,
+    "scripts": check_scripts,
+    "changes": check_changes,
+}
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Kanso OS Tier 1 static linter & invariant guard")
+    parser.add_argument("--strict", action="store_true", help="Fail if optional lint tools (shellcheck/PyYAML) are missing")
+    parser.add_argument("--only", choices=tuple(CHECKS.keys()), help="Run only a single check category")
+    args = parser.parse_args()
+
+    res = LintResult()
+    targets = [args.only] if args.only else list(CHECKS.keys())
+    for name in targets:
+        CHECKS[name](res, args.strict)
+
+    if res.errors:
+        print(f"\nTier 1 lint FAILED ({len(res.errors)} error(s), {len(res.warnings)} warning(s)).", file=sys.stderr)
+        return 1
+
+    print(f"\nTier 1 lint PASSED ({len(res.passes)} check(s) passed, {len(res.warnings)} warning(s)).")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
