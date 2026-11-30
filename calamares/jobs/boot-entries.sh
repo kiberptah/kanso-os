@@ -41,6 +41,23 @@ for kdir in /usr/lib/modules/*; do
     install -Dm644 "${kdir}/vmlinuz" "/boot/vmlinuz-${pkgbase}"
 done
 
+# Sanitize legacy busybox-only hooks (openswap / resume) when systemd initramfs is active:
+# systemd + sd-encrypt natively handle encrypted swap unlock and hibernate resume.
+if [[ -f /etc/mkinitcpio.conf ]] && grep -Eq '^HOOKS=.*\bsystemd\b' /etc/mkinitcpio.conf; then
+    python3 - <<'PY'
+import re
+from pathlib import Path
+
+p = Path("/etc/mkinitcpio.conf")
+text = p.read_text(encoding="utf-8")
+def clean_hooks(m: re.Match[str]) -> str:
+    hooks = [h for h in m.group(1).split() if h not in ("openswap", "resume")]
+    return "HOOKS=(" + " ".join(hooks) + ")"
+text = re.sub(r"(?m)^HOOKS=\(([^)]*)\)", clean_hooks, text)
+p.write_text(text, encoding="utf-8")
+PY
+fi
+
 # Build fresh initramfs for both linux and linux-lts using target /etc/mkinitcpio.conf
 mkinitcpio -P
 

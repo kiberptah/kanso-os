@@ -42,7 +42,12 @@ if has_modern_nvidia; then
     if [[ -f /etc/environment.d/50-kanso.conf ]] && ! grep -q '^LIBVA_DRIVER_NAME=' /etc/environment.d/50-kanso.conf; then
         echo "LIBVA_DRIVER_NAME=nvidia" >> /etc/environment.d/50-kanso.conf
     fi
-    for svc in nvidia-suspend.service nvidia-hibernate.service nvidia-resume.service; do
+    install -dm755 /etc/modprobe.d
+    cat > /etc/modprobe.d/kanso-nvidia.conf <<'EOF'
+# Kanso OS — Preserve NVIDIA VRAM across suspend and hibernate
+options nvidia NVreg_PreserveVideoMemoryAllocations=1
+EOF
+    for svc in nvidia-suspend.service nvidia-hibernate.service nvidia-resume.service nvidia-suspend-then-hibernate.service; do
         systemctl enable "${svc}" >/dev/null 2>&1 || true
     done
 else

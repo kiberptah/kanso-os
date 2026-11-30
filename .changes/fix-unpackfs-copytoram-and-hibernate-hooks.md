@@ -1,0 +1,3 @@
+- Fixed Calamares `unpackfs.conf` failing on high-RAM systems (`copytoram=auto/y` unmounts `/run/archiso/bootmnt`) by unpacking directly from `/run/archiso/airootfs` (`sourcefs: "file"`), which `mkinitcpio-archiso` always keeps mounted read-only across all RAM sizes and boot media.
+- Sanitized legacy busybox-only `openswap`/`resume` hooks in `calamares/jobs/boot-entries.sh` when `systemd` initramfs is active so Swap (with Hibernate) and LUKS2 + Hibernate builds succeed cleanly with `mkinitcpio -P`.
+- Enabled `NVreg_PreserveVideoMemoryAllocations=1` (`/etc/modprobe.d/kanso-nvidia.conf`) and `nvidia-suspend-then-hibernate.service` in `calamares/jobs/gpu-detect.sh` for Turing+ NVIDIA installs.
