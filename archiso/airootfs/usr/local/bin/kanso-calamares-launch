@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Kanso OS — Wayland/XWayland-safe Calamares Launcher Wrapper (Live ISO Only)
+# Authorizes root on the local XWayland display and runs Calamares elevated without
+# polkit auth-agent races during live session boot.
+
+if command -v xhost >/dev/null 2>&1 && [[ -n "${DISPLAY:-}" ]]; then
+    xhost +SI:localuser:root >/dev/null 2>&1 || true
+fi
+
+if [[ -n "${DISPLAY:-}" ]]; then
+    exec sudo --preserve-env=DISPLAY,XDG_CURRENT_DESKTOP \
+        env QT_QPA_PLATFORM=xcb QT_STYLE_OVERRIDE=Fusion \
+        /usr/bin/calamares "$@"
+else
+    exec sudo --preserve-env=WAYLAND_DISPLAY,XDG_RUNTIME_DIR,XDG_CURRENT_DESKTOP \
+        env QT_QPA_PLATFORM=wayland QT_STYLE_OVERRIDE=Fusion \
+        /usr/bin/calamares "$@"
+fi

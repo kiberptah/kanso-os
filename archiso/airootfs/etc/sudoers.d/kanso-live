@@ -1,0 +1,2 @@
+# Live-ISO-only passwordless sudo for the kanso live user (removed by pre-cleanup.sh)
+kanso ALL=(ALL:ALL) NOPASSWD: ALL

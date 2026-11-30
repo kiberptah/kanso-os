@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Kanso OS — Live ISO Wayfire Session Launcher
+# Seeds /home/kanso/.config from /etc/skel, injects the live-only Calamares autolaunch
+# into a temporary Wayfire config copy, and delegates to /usr/bin/kanso-session.
+
+if [[ ! -d "${HOME}/.config" ]] || [[ ! -f "${HOME}/.config/wayfire.ini" ]]; then
+    mkdir -p "${HOME}"
+    cp -a /etc/skel/. "${HOME}/"
+fi
+
+LIVE_WF_CONF="/tmp/kanso-live-wayfire.ini"
+cp -f "${HOME}/.config/wayfire.ini" "${LIVE_WF_CONF}"
+
+# Disable screen lock & DPMS sleep on the live ISO so long installs never trigger hyprlock
+sed -i '/^idle_daemon[[:space:]]*=/d' "${LIVE_WF_CONF}"
+sed -i 's/^dpms_timeout[[:space:]]*=.*/dpms_timeout = -1/' "${LIVE_WF_CONF}"
+
+# Inject live-only Calamares autostart inside Wayfire's [autostart] (inherits WAYLAND_DISPLAY & DISPLAY)
+if [[ -x /usr/local/bin/kanso-calamares-launch && ! -f /tmp/kanso-no-autolaunch ]]; then
+    sed -i '/^\[autostart\]/a live_installer = sh -c '\''sleep 2; /usr/local/bin/kanso-calamares-launch >/tmp/calamares-live.log 2>&1'\''' "${LIVE_WF_CONF}"
+fi
+
+exec /usr/bin/kanso-session -c "${LIVE_WF_CONF}"

@@ -1,0 +1,30 @@
+# shellcheck shell=sh
+# Kanso OS — Login session environment & VM-only Mesa llvmpipe GLES2 fallback
+# Sourced by /etc/profile (including greetd sessions). Bare-metal GPUs are untouched.
+
+if [ -f /etc/environment.d/50-kanso.conf ]; then
+    while IFS='=' read -r _k _v; do
+        case "${_k}" in
+            ''|'#'*) continue ;;
+        esac
+        _k="$(printf '%s' "${_k}" | tr -d '[:space:]')"
+        _v="${_v#\"}"
+        _v="${_v%\"}"
+        _v="${_v#\'}"
+        _v="${_v%\'}"
+        export "${_k}=${_v}"
+    done < /etc/environment.d/50-kanso.conf
+    unset _k _v
+fi
+
+_kanso_virt="$(systemd-detect-virt --vm 2>/dev/null || true)"
+if [ -n "${_kanso_virt}" ] && [ "${_kanso_virt}" != "none" ]; then
+    if [ "${_kanso_virt}" = "oracle" ] || [ ! -e /dev/dri/renderD128 ]; then
+        export WLR_RENDERER_ALLOW_SOFTWARE=1
+        export LIBGL_ALWAYS_SOFTWARE=1
+        export GALLIUM_DRIVER=llvmpipe
+        export WLR_RENDERER=gles2
+        export WLR_NO_HARDWARE_CURSORS=1
+    fi
+fi
+unset _kanso_virt

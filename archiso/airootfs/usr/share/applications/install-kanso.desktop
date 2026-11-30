@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Install Kanso OS
+GenericName=System Installer
+Comment=Install Kanso OS to disk (offline GUI installer)
+Exec=/usr/local/bin/kanso-calamares-launch
+Icon=system-software-install
+Terminal=false
+Categories=System;
+StartupNotify=true

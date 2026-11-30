@@ -1,0 +1,36 @@
+---
+componentName: kanso
+welcomeStyleCalamares: false
+welcomeExpandingLogo: true
+windowExpanding: normal
+windowSize: 920px,600px
+windowPlacement: center
+sidebar: widget
+navigation: widget
+
+strings:
+    productName:         "Kanso OS"
+    shortProductName:    "Kanso OS"
+    version:             "0.1.0-dev"
+    shortVersion:        "0.1.0"
+    versionedName:       "Kanso OS 0.1.0-dev"
+    shortVersionedName:  "Kanso OS 0.1"
+    bootloaderEntryName: "Kanso OS"
+    productUrl:          "https://github.com/kiberptah/kanso-os"
+    supportUrl:          "https://github.com/kiberptah/kanso-os/issues"
+    knownIssuesUrl:      "https://github.com/kiberptah/kanso-os/issues"
+    releaseNotesUrl:     "https://github.com/kiberptah/kanso-os/releases"
+
+images:
+    productIcon:         "kanso-logo.svg"
+    productLogo:         "kanso-logo.svg"
+    productWelcome:      "kanso-welcome.svg"
+
+style:
+    SidebarBackground:        "#14161e"
+    SidebarText:              "#cbd5e1"
+    SidebarTextCurrent:       "#eef1f6"
+    SidebarBackgroundCurrent: "#2563eb"
+
+slideshow:               "show.qml"
+slideshowAPI: 2

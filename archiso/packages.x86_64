@@ -1,0 +1,151 @@
+# Kanso OS — Package List (UEFI-only x86_64)
+# Target packages are strictly audited by scripts/lint.py for zero GNOME/KDE bleed.
+
+# === Base System & Dual Kernels ===
+base
+base-devel
+linux
+linux-headers
+linux-lts
+linux-lts-headers
+linux-firmware
+amd-ucode
+intel-ucode
+btrfs-progs
+cryptsetup
+efibootmgr
+dosfstools
+e2fsprogs
+sudo
+which
+pciutils
+rsync
+git
+meson
+ninja
+openssh
+
+# === Kanso OS Managed Packages ([kanso-local] / [kanso]) ===
+kanso-mirrorlist
+kanso-repo-config
+kanso-desktop-config
+
+# === Graphics, NVIDIA Open & Wayland Plumbing ===
+nvidia-open-dkms
+nvidia-utils
+lib32-nvidia-utils
+libva-nvidia-driver
+mesa
+vulkan-radeon
+vulkan-intel
+egl-wayland
+xorg-xwayland
+
+# === Compositor & Login ===
+wayfire
+wayfire-plugins-extra
+pixdecor
+wcm
+greetd
+greetd-regreet
+
+# === Desktop Shell ===
+sfwbar
+rofi
+swaync
+awww
+hyprlock
+swayidle
+
+# === Portals & Polkit ===
+xdg-desktop-portal
+xdg-desktop-portal-wlr
+xdg-desktop-portal-gtk
+polkit
+xfce-polkit
+
+# === File Management ===
+thunar
+thunar-volman
+thunar-archive-plugin
+xarchiver
+gvfs
+gvfs-mtp
+tumbler
+ffmpegthumbnailer
+
+# === Displays, Audio, Power, Bluetooth & Networking ===
+wdisplays
+kanshi
+power-profiles-daemon
+pipewire
+pipewire-alsa
+pipewire-pulse
+pipewire-jack
+wireplumber
+lib32-pipewire
+pavucontrol
+bluez
+bluez-utils
+blueman
+networkmanager
+network-manager-applet
+
+# === Office, Browser, Media & Core Utilities ===
+firefox
+libreoffice-fresh
+zathura
+zathura-pdf-mupdf
+mousepad
+galculator
+foot
+imv
+mpv
+grim
+slurp
+satty
+wl-clipboard
+cliphist
+brightnessctl
+
+# === Theming, Fonts & Visual Consistency ===
+adw-gtk-theme
+papirus-icon-theme
+bibata-cursor-theme-bin
+ttf-plus-jakarta-sans
+inter-font
+ttf-ibm-plex
+ttf-jetbrains-mono-nerd
+ttf-cascadia-code-nerd
+noto-fonts
+noto-fonts-emoji
+nwg-look
+qt6ct
+qt5ct
+kvantum
+kvantum-qt5
+
+# === Maintenance, Snapshots & Proprietary Mitigation ===
+paru
+snapper
+snap-pac
+btrfs-assistant
+pacman-contrib
+fwupd
+btop
+ncdu
+distrobox
+podman
+flatpak
+
+# kanso:live-only-begin
+# Live-ISO-only packages (strictly purged from target OS during Calamares install)
+mkinitcpio-archiso
+arch-install-scripts
+calamares
+kpmcore
+parted
+gptfdisk
+squashfs-tools
+xorg-xhost
+# kanso:live-only-end

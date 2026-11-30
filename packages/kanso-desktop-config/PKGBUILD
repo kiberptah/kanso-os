@@ -63,7 +63,11 @@ package() {
   install -Dm644 "${src}/wallpapers/kanso-light.png" \
     "${pkgdir}/usr/share/backgrounds/kanso/kanso-light.png"
 
-  # 5. Atomic Dark <-> Light switcher CLI
+  # 5. Atomic Dark <-> Light switcher CLI, Wayfire session launcher & login profile hook
   install -Dm755 "${src}/bin/kanso-theme-toggle" \
     "${pkgdir}/usr/bin/kanso-theme-toggle"
+  install -Dm755 "${src}/bin/kanso-session" \
+    "${pkgdir}/usr/bin/kanso-session"
+  install -Dm644 "${src}/etc/profile.d/50-kanso-session.sh" \
+    "${pkgdir}/etc/profile.d/50-kanso-session.sh"
 }

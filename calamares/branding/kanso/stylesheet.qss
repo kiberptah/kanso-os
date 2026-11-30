@@ -1,0 +1,9 @@
+/* Kanso OS — Calamares Stylesheet */
+#sidebarApp QAbstractButton,
+#sidebarApp QPushButton {
+    color: #9aa3b2;
+}
+#sidebarApp QAbstractButton:hover,
+#sidebarApp QPushButton:hover {
+    color: #eef1f6;
+}

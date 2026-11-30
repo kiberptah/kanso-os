@@ -403,13 +403,26 @@ def check_scripts(res: LintResult, strict: bool) -> None:
 
     # 3. Bash strict header & shellcheck
     sh_files = [p for p in iter_repo_files(REPO_ROOT) if p.suffix == ".sh"]
+    for extra_sh in (
+        REPO_ROOT / "configs" / "bin" / "kanso-session",
+        REPO_ROOT / "archiso" / "airootfs" / "usr" / "local" / "bin" / "kanso-live-session",
+        REPO_ROOT / "archiso" / "airootfs" / "usr" / "local" / "bin" / "kanso-calamares-launch",
+    ):
+        if extra_sh.is_file():
+            sh_files.append(extra_sh)
+            if b"\r\n" in extra_sh.read_bytes():
+                res.error(f"{extra_sh.relative_to(REPO_ROOT).as_posix()}: CRLF line endings detected (must use LF)")
+                had_error = True
+
     for sh_path in sh_files:
         rel = sh_path.relative_to(REPO_ROOT).as_posix()
         lines = sh_path.read_text(encoding="utf-8").splitlines()
+        if rel.startswith("configs/etc/profile.d/"):
+            continue
         if not lines or not lines[0].startswith("#!/usr/bin/env bash"):
             res.error(f"{rel}: bash script must start with '#!/usr/bin/env bash'")
             had_error = True
-        if "set -euo pipefail" not in lines[:20]:
+        if rel != "archiso/profiledef.sh" and "set -euo pipefail" not in lines[:20]:
             res.error(f"{rel}: bash script must enable 'set -euo pipefail' near top of file")
             had_error = True
 

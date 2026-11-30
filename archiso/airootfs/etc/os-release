@@ -1,0 +1,10 @@
+NAME="Kanso OS"
+PRETTY_NAME="Kanso OS (0.1.0-dev)"
+ID=kanso
+ID_LIKE=arch
+BUILD_ID=rolling
+ANSI_COLOR="38;2;110;168;254"
+HOME_URL="https://github.com/kiberptah/kanso-os"
+SUPPORT_URL="https://github.com/kiberptah/kanso-os/issues"
+BUG_REPORT_URL="https://github.com/kiberptah/kanso-os/issues"
+LOGO=kanso

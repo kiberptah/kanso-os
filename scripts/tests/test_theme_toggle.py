@@ -67,7 +67,7 @@ class TestKansoThemeToggle(unittest.TestCase):
             wf_text = (cfg / "wayfire.ini").read_text(encoding="utf-8")
             parser = configparser.ConfigParser(interpolation=None, strict=False)
             parser.read_string(wf_text)
-            self.assertEqual(parser["blur"]["tint_color"], "#f4f6faff")
+            self.assertEqual(parser["blur"]["tint_color"], "0.957 0.965 0.980 1.0")
             self.assertEqual(parser["pixdecor"]["button_layout"], ":minimize,maximize,close")
             self.assertEqual(parser["command"]["release_binding_launcher"], "<super>")
             self.assertEqual(parser["command"]["command_files"], "thunar")
