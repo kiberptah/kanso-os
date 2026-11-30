@@ -1,0 +1,37 @@
+/* Kanso OS — Acrylic Frosted Glass Login Styling for greetd-regreet */
+
+window {
+    background-color: transparent;
+    font-family: "Plus Jakarta Sans", sans-serif;
+    color: #eef1f6;
+}
+
+box.frame,
+frame > border {
+    background-color: rgba(20, 22, 30, 0.78);
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    border-radius: 16px;
+    padding: 20px;
+}
+
+entry {
+    background-color: rgba(30, 34, 46, 0.80);
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    border-radius: 10px;
+    color: #eef1f6;
+    padding: 8px 12px;
+}
+
+button {
+    background-color: rgba(34, 38, 52, 0.80);
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    border-radius: 10px;
+    color: #eef1f6;
+    padding: 8px 14px;
+}
+
+button.suggested-action {
+    background-color: #6ea8fe;
+    color: #0b101a;
+    border-color: transparent;
+}

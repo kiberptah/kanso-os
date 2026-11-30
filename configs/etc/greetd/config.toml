@@ -1,0 +1,10 @@
+# Kanso OS — Installed-OS greetd configuration template
+# Deployed to /etc/greetd/config.toml by Calamares (Stage 3) so the live ISO
+# can keep autologin separate while the installed system boots into Acrylic greetd-regreet.
+
+[terminal]
+vt = 1
+
+[default_session]
+command = "wayfire -c /etc/greetd/kanso-wayfire-greeter.ini"
+user = "greeter"

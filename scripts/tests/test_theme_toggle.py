@@ -1,0 +1,89 @@
+#!/usr/bin/env python3
+"""Headless unit tests for configs/bin/kanso-theme-toggle (Stage 2 exit gate)."""
+
+from __future__ import annotations
+
+import configparser
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parent.parent.parent
+SKEL_DIR = REPO_ROOT / "configs" / "skel"
+THEME_CLI = REPO_ROOT / "configs" / "bin" / "kanso-theme-toggle"
+
+
+class TestKansoThemeToggle(unittest.TestCase):
+    def _make_fake_home(self, tmp: str) -> Path:
+        home = Path(tmp) / "home"
+        shutil.copytree(SKEL_DIR, home)
+        return home
+
+    def test_dry_run_makes_zero_mutations(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            home = self._make_fake_home(tmp)
+            before_state = (home / ".config" / "kanso" / "theme-state").read_text(encoding="utf-8")
+            before_wf = (home / ".config" / "wayfire.ini").read_text(encoding="utf-8")
+
+            proc = subprocess.run(
+                [sys.executable, str(THEME_CLI), "--dry-run", "--home", str(home)],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertIn("[DRY-RUN]", proc.stdout)
+            self.assertIn("dark -> light (dry-run)", proc.stdout)
+            self.assertEqual((home / ".config" / "kanso" / "theme-state").read_text(encoding="utf-8"), before_state)
+            self.assertEqual((home / ".config" / "wayfire.ini").read_text(encoding="utf-8"), before_wf)
+
+    def test_atomic_dark_light_dark_roundtrip(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            home = self._make_fake_home(tmp)
+            cfg = home / ".config"
+
+            # Toggle dark -> light
+            proc = subprocess.run(
+                [sys.executable, str(THEME_CLI), "--mode", "light", "--home", str(home)],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertEqual((cfg / "kanso" / "theme-state").read_text(encoding="utf-8").strip(), "light")
+            self.assertIn("tokens-light.css", (cfg / "kanso" / "tokens.css").read_text(encoding="utf-8"))
+            self.assertIn("gtk-theme-name=adw-gtk3\n", (cfg / "gtk-3.0" / "settings.ini").read_text(encoding="utf-8"))
+            self.assertIn("gtk-icon-theme-name=Papirus-Light", (cfg / "gtk-4.0" / "settings.ini").read_text(encoding="utf-8"))
+            self.assertIn("theme=KansoAcrylicLight", (cfg / "Kvantum" / "kvantum.kvconfig").read_text(encoding="utf-8"))
+            self.assertIn("icon_theme=Papirus-Light", (cfg / "qt6ct" / "qt6ct.conf").read_text(encoding="utf-8"))
+            self.assertIn("kanso-light.rasi", (cfg / "rofi" / "theme.rasi").read_text(encoding="utf-8"))
+            self.assertIn("theme-light.ini", (cfg / "foot" / "theme.ini").read_text(encoding="utf-8"))
+            self.assertIn("kanso-light.png", (cfg / "hypr" / "hyprlock.conf").read_text(encoding="utf-8"))
+
+            # Verify wayfire.ini remains valid INI and preserves keybindings
+            wf_text = (cfg / "wayfire.ini").read_text(encoding="utf-8")
+            parser = configparser.ConfigParser(interpolation=None, strict=False)
+            parser.read_string(wf_text)
+            self.assertEqual(parser["blur"]["tint_color"], "#f4f6faff")
+            self.assertEqual(parser["pixdecor"]["button_layout"], ":minimize,maximize,close")
+            self.assertEqual(parser["command"]["release_binding_launcher"], "<super>")
+            self.assertEqual(parser["command"]["command_files"], "thunar")
+
+            # Toggle back light -> dark (implicit toggle)
+            proc2 = subprocess.run(
+                [sys.executable, str(THEME_CLI), "--home", str(home)],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(proc2.returncode, 0, proc2.stderr)
+            self.assertEqual((cfg / "kanso" / "theme-state").read_text(encoding="utf-8").strip(), "dark")
+            self.assertIn("tokens-dark.css", (cfg / "kanso" / "tokens.css").read_text(encoding="utf-8"))
+            self.assertIn("theme=KansoAcrylicDark", (cfg / "Kvantum" / "kvantum.kvconfig").read_text(encoding="utf-8"))
+
+
+if __name__ == "__main__":
+    unittest.main()

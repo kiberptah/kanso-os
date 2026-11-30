@@ -1,0 +1,280 @@
+#!/usr/bin/env python3
+"""Kanso OS — Atomic Dark <-> Light Acrylic Theme Switcher.
+
+Switches mode cohesively across:
+  1. ~/.config/kanso/tokens.css & theme-state
+  2. GTK3 & GTK4 settings.ini (adw-gtk3-dark <-> adw-gtk3, Papirus-Dark <-> Papirus-Light)
+  3. xdg-desktop-portal-gtk color-scheme via gsettings (when not --dry-run)
+  4. qt5ct, qt6ct, and Kvantum (KansoAcrylicDark <-> KansoAcrylicLight)
+  5. rofi, foot, and hyprlock palettes
+  6. wayfire.ini ([blur] Acrylic tint/curve + [pixdecor] titlebar chrome + backgrounds)
+  7. Live shell reloads (swaync CSS reload + awww wallpaper transition when not --dry-run)
+"""
+
+from __future__ import annotations
+
+import argparse
+import re
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+MODES: dict[str, dict[str, str]] = {
+    "dark": {
+        "tokens_import": "tokens-dark.css",
+        "gtk_theme": "adw-gtk3-dark",
+        "gtk_prefer_dark": "1",
+        "icon_theme": "Papirus-Dark",
+        "portal_scheme": "prefer-dark",
+        "kvantum_theme": "KansoAcrylicDark",
+        "rofi_theme": "kanso-dark.rasi",
+        "foot_theme": "theme-dark.ini",
+        "wallpaper": "/usr/share/backgrounds/kanso/kanso-dark.png",
+        "wf_bg": "#0b0e18ff",
+        "wf_tint_color": "#14161eff",
+        "wf_tint_alpha": "0.12",
+        "wf_noise": "0.022",
+        "wf_vibrancy": "0.25",
+        "wf_contrast": "1.04",
+        "pix_fg": "#1a1d28cc",
+        "pix_bg": "#12141cb8",
+        "pix_fg_text": "#eef1f6ff",
+        "pix_bg_text": "#9aa3b2ff",
+        "pix_btn": "#eef1f6dd",
+        "hypr_label_color": "rgba(238, 241, 246, 0.95)",
+        "hypr_inner_color": "rgba(20, 22, 30, 0.72)",
+        "hypr_outer_color": "rgba(255, 255, 255, 0.16)",
+        "hypr_font_color": "rgba(238, 241, 246, 0.96)",
+    },
+    "light": {
+        "tokens_import": "tokens-light.css",
+        "gtk_theme": "adw-gtk3",
+        "gtk_prefer_dark": "0",
+        "icon_theme": "Papirus-Light",
+        "portal_scheme": "prefer-light",
+        "kvantum_theme": "KansoAcrylicLight",
+        "rofi_theme": "kanso-light.rasi",
+        "foot_theme": "theme-light.ini",
+        "wallpaper": "/usr/share/backgrounds/kanso/kanso-light.png",
+        "wf_bg": "#e8edf6ff",
+        "wf_tint_color": "#f4f6faff",
+        "wf_tint_alpha": "0.16",
+        "wf_noise": "0.020",
+        "wf_vibrancy": "0.22",
+        "wf_contrast": "1.02",
+        "pix_fg": "#f6f7fbd4",
+        "pix_bg": "#e8ecf4bf",
+        "pix_fg_text": "#141824ff",
+        "pix_bg_text": "#556070ff",
+        "pix_btn": "#141824dd",
+        "hypr_label_color": "rgba(20, 24, 36, 0.95)",
+        "hypr_inner_color": "rgba(246, 247, 251, 0.78)",
+        "hypr_outer_color": "rgba(15, 23, 42, 0.16)",
+        "hypr_font_color": "rgba(20, 24, 36, 0.96)",
+    },
+}
+
+
+def update_ini_keys(text: str, section_updates: dict[str, dict[str, str]], spaced: bool = True) -> str:
+    """Update key=value entries inside specific [section] blocks while preserving comments and order."""
+    lines = text.splitlines()
+    out: list[str] = []
+    current_section = ""
+    seen_in_section: dict[str, set[str]] = {s: set() for s in section_updates}
+    sep = " = " if spaced else "="
+
+    def flush_missing(sec: str) -> None:
+        if sec in section_updates:
+            for k, v in section_updates[sec].items():
+                if k not in seen_in_section[sec]:
+                    out.append(f"{k}{sep}{v}")
+                    seen_in_section[sec].add(k)
+
+    for line in lines:
+        stripped = line.strip()
+        if stripped.startswith("[") and stripped.endswith("]"):
+            flush_missing(current_section)
+            current_section = stripped[1:-1]
+            out.append(line)
+            continue
+
+        if current_section in section_updates and stripped and not stripped.startswith(("#", ";")) and "=" in line:
+            key = line.split("=", 1)[0].strip()
+            if key in section_updates[current_section]:
+                out.append(f"{key}{sep}{section_updates[current_section][key]}")
+                seen_in_section[current_section].add(key)
+                continue
+
+        out.append(line)
+
+    flush_missing(current_section)
+    return "\n".join(out) + "\n"
+
+
+def read_current_mode(config_root: Path) -> str:
+    state_file = config_root / "kanso" / "theme-state"
+    if state_file.is_file():
+        val = state_file.read_text(encoding="utf-8").strip().lower()
+        if val in MODES:
+            return val
+    return "dark"
+
+
+def write_or_plan(path: Path, new_content: str, dry_run: bool, actions: list[str]) -> None:
+    if dry_run:
+        actions.append(f"[DRY-RUN] write {path}")
+    else:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(new_content, encoding="utf-8")
+        actions.append(f"[UPDATED] {path}")
+
+
+def apply_mode(home: Path, target_mode: str, dry_run: bool) -> list[str]:
+    cfg = home / ".config"
+    m = MODES[target_mode]
+    actions: list[str] = []
+
+    # 1. Shared Kanso Acrylic tokens & state
+    write_or_plan(
+        cfg / "kanso" / "tokens.css",
+        f'/* Active Kanso OS Acrylic Design Tokens (mode: {target_mode}) */\n@import url("{m["tokens_import"]}");\n',
+        dry_run,
+        actions,
+    )
+    write_or_plan(cfg / "kanso" / "theme-state", f"{target_mode}\n", dry_run, actions)
+
+    # 2. GTK3 & GTK4 settings.ini
+    gtk_updates = {
+        "Settings": {
+            "gtk-theme-name": m["gtk_theme"],
+            "gtk-icon-theme-name": m["icon_theme"],
+            "gtk-application-prefer-dark-theme": m["gtk_prefer_dark"],
+        }
+    }
+    for gtk_dir in ("gtk-3.0", "gtk-4.0"):
+        ini = cfg / gtk_dir / "settings.ini"
+        if ini.is_file():
+            updated = update_ini_keys(ini.read_text(encoding="utf-8"), gtk_updates, spaced=False)
+            write_or_plan(ini, updated, dry_run, actions)
+
+    # 3. Qt5ct, Qt6ct & Kvantum
+    for qt_file in (cfg / "qt5ct" / "qt5ct.conf", cfg / "qt6ct" / "qt6ct.conf"):
+        if qt_file.is_file():
+            updated = update_ini_keys(
+                qt_file.read_text(encoding="utf-8"),
+                {"Appearance": {"icon_theme": m["icon_theme"], "style": "kvantum"}},
+                spaced=False,
+            )
+            write_or_plan(qt_file, updated, dry_run, actions)
+
+    kv_conf = cfg / "Kvantum" / "kvantum.kvconfig"
+    if kv_conf.is_file():
+        updated = update_ini_keys(
+            kv_conf.read_text(encoding="utf-8"),
+            {"General": {"theme": m["kvantum_theme"]}},
+            spaced=False,
+        )
+        write_or_plan(kv_conf, updated, dry_run, actions)
+
+    # 4. Rofi & Foot & Hyprlock
+    rofi_theme = cfg / "rofi" / "theme.rasi"
+    if rofi_theme.parent.is_dir():
+        write_or_plan(
+            rofi_theme,
+            f'/* Active Kanso OS Rofi Theme (mode: {target_mode}) */\n@import "{m["rofi_theme"]}"\n',
+            dry_run,
+            actions,
+        )
+    rofi_cfg = cfg / "rofi" / "config.rasi"
+    if rofi_cfg.is_file():
+        rofi_text = re.sub(
+            r'(icon-theme:\s*")[^"]*(")',
+            rf'\g<1>{m["icon_theme"]}\g<2>',
+            rofi_cfg.read_text(encoding="utf-8"),
+        )
+        write_or_plan(rofi_cfg, rofi_text, dry_run, actions)
+
+    foot_theme = cfg / "foot" / "theme.ini"
+    if foot_theme.parent.is_dir():
+        write_or_plan(
+            foot_theme,
+            f'# Active Kanso OS Foot Palette (mode: {target_mode})\ninclude=~/.config/foot/{m["foot_theme"]}\n',
+            dry_run,
+            actions,
+        )
+
+    hyprlock = cfg / "hypr" / "hyprlock.conf"
+    if hyprlock.is_file():
+        htext = hyprlock.read_text(encoding="utf-8")
+        htext = re.sub(r"(?m)^(\s*path\s*=\s*).*$", rf'\g<1>{m["wallpaper"]}', htext)
+        htext = re.sub(r"(?m)^(\s*color\s*=\s*).*$", rf'\g<1>{m["hypr_label_color"]}', htext)
+        htext = re.sub(r"(?m)^(\s*inner_color\s*=\s*).*$", rf'\g<1>{m["hypr_inner_color"]}', htext)
+        htext = re.sub(r"(?m)^(\s*outer_color\s*=\s*).*$", rf'\g<1>{m["hypr_outer_color"]}', htext)
+        htext = re.sub(r"(?m)^(\s*font_color\s*=\s*).*$", rf'\g<1>{m["hypr_font_color"]}', htext)
+        write_or_plan(hyprlock, htext, dry_run, actions)
+
+    # 5. Wayfire (Acrylic blur tint/curve + pixdecor titlebar chrome)
+    wf_ini = cfg / "wayfire.ini"
+    if wf_ini.is_file():
+        wf_updates = {
+            "core": {"background_color": m["wf_bg"]},
+            "expo": {"background": m["wf_bg"]},
+            "blur": {
+                "tint_color": m["wf_tint_color"],
+                "tint_alpha": m["wf_tint_alpha"],
+                "noise_strength": m["wf_noise"],
+                "vibrancy": m["wf_vibrancy"],
+                "contrast": m["wf_contrast"],
+            },
+            "pixdecor": {
+                "fg_color": m["pix_fg"],
+                "bg_color": m["pix_bg"],
+                "fg_text_color": m["pix_fg_text"],
+                "bg_text_color": m["pix_bg_text"],
+                "button_color": m["pix_btn"],
+            },
+        }
+        updated = update_ini_keys(wf_ini.read_text(encoding="utf-8"), wf_updates, spaced=True)
+        write_or_plan(wf_ini, updated, dry_run, actions)
+
+    # 6. Live session notifications (portal gsettings, swaync reload, awww wallpaper)
+    live_cmds: list[list[str]] = [
+        ["gsettings", "set", "org.gnome.desktop.interface", "color-scheme", m["portal_scheme"]],
+        ["gsettings", "set", "org.gnome.desktop.interface", "gtk-theme", m["gtk_theme"]],
+        ["gsettings", "set", "org.gnome.desktop.interface", "icon-theme", m["icon_theme"]],
+        ["swaync-client", "--reload-css"],
+        ["awww", "img", m["wallpaper"], "--transition-type", "fade", "--transition-duration", "0.5"],
+    ]
+    for cmd in live_cmds:
+        if dry_run:
+            actions.append(f"[DRY-RUN] exec {' '.join(cmd)}")
+        elif shutil.which(cmd[0]):
+            subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+
+    return actions
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Kanso OS atomic Dark <-> Light Acrylic theme switcher")
+    parser.add_argument("--mode", choices=("dark", "light"), help="Switch explicitly to dark or light mode")
+    parser.add_argument("--status", action="store_true", help="Print current mode and exit")
+    parser.add_argument("--dry-run", action="store_true", help="Plan mutations without modifying files or running live reloads")
+    parser.add_argument("--home", type=Path, default=Path.home(), help="Target home directory (useful for headless testing)")
+    args = parser.parse_args()
+
+    current = read_current_mode(args.home / ".config")
+    if args.status:
+        print(current)
+        return 0
+
+    target = args.mode if args.mode else ("light" if current == "dark" else "dark")
+    actions = apply_mode(args.home, target, args.dry_run)
+    for line in actions:
+        print(line)
+    print(f"[PASS] Kanso theme mode: {current} -> {target}" + (" (dry-run)" if args.dry_run else ""))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

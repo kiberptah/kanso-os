@@ -1,0 +1,18 @@
+/* Kanso OS — GTK4 Translucent Acrylic Overlay */
+@import url("../kanso/tokens.css");
+
+window.background {
+    background-color: @kanso_bg;
+    color: @kanso_fg;
+}
+
+headerbar {
+    background-color: @kanso_bg_elevated;
+    border-bottom: 1px solid @kanso_border;
+}
+
+popover > contents {
+    background-color: @kanso_bg_popover;
+    border: 1px solid @kanso_border;
+    border-radius: 10px;
+}

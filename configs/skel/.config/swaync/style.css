@@ -1,0 +1,43 @@
+/* Kanso OS — SwayNC Acrylic Notification Center */
+@import url("../kanso/tokens.css");
+
+* {
+    font-family: "Plus Jakarta Sans", sans-serif;
+    color: @kanso_fg;
+}
+
+.control-center {
+    background: @kanso_bg;
+    border: 1px solid @kanso_border;
+    border-radius: 14px;
+    padding: 12px;
+}
+
+.notification-row .notification-background {
+    background: transparent;
+}
+
+.notification-row .notification-background .notification {
+    background: @kanso_bg_popover;
+    border: 1px solid @kanso_border;
+    border-radius: 12px;
+    padding: 10px;
+    margin: 4px 0;
+}
+
+.notification-row .notification-background .notification.critical {
+    border-color: @kanso_urgent;
+}
+
+.widget-title > button,
+.notification-action {
+    background: @kanso_bg_elevated;
+    border: 1px solid @kanso_border;
+    border-radius: 8px;
+    padding: 4px 10px;
+}
+
+.widget-title > button:hover,
+.notification-action:hover {
+    background: @kanso_hover;
+}

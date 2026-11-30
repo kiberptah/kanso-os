@@ -1,0 +1,38 @@
+/* Kanso OS — GTK3 Translucent Acrylic Overlay (layered cleanly over adw-gtk-theme) */
+@import url("../kanso/tokens.css");
+
+window.background,
+dialog.background,
+messagedialog.background {
+    background-color: @kanso_bg;
+    color: @kanso_fg;
+}
+
+headerbar,
+.titlebar {
+    background-color: @kanso_bg_elevated;
+    border-bottom: 1px solid @kanso_border;
+    box-shadow: inset 0 1px 0 @kanso_border_hi;
+}
+
+placessidebar,
+.sidebar,
+.navigation-sidebar,
+paned > separator {
+    background-color: @kanso_bg_elevated;
+}
+
+popover.background,
+menu,
+.context-menu {
+    background-color: @kanso_bg_popover;
+    border: 1px solid @kanso_border;
+    border-radius: 10px;
+}
+
+/* Keep Thunar & text views crisp with gentle translucency */
+.thunar .standard-view,
+.thunar .sidebar,
+scrolledwindow > viewport {
+    background-color: transparent;
+}

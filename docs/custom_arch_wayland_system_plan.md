@@ -438,15 +438,15 @@ To keep autonomous agents reliable and prevent silent drift:
 
 ## 9. Development Stages & Progress Tracker
 
-> **Current Stage:** `Stage 2 — Turnkey Desktop & Dual-Mode Acrylic Config (kanso-desktop-config)` *(Ready to Start — Stage 1 Completed)*
+> **Current Stage:** `Stage 3 — UEFI Live ISO & Calamares v1 MVP Installer` *(Ready to Start — Stage 2 Completed)*
 
 ### Stage Status Overview
 | Stage | Name | Status | Primary Milestone |
 | :--- | :--- | :--- | :--- |
 | **Stage 0** | Monorepo, Agentic Guardrails & Build VM Setup | `Completed` | Repo skeleton, `AGENTS.md`, `snapshot.env`, lint checks, Arch VirtualBox build VM |
 | **Stage 1** | Patched Wayfire & Package Repo (`[kanso-local]` / `[kanso]`) | `Completed` | Clean chroot builds of patched `wayfire`, `wayfire-plugins-extra 0.11.2`, `pixdecor`, AUR stack (`paru`, `sfwbar`, `xfce-polkit`, `bibata-cursor-theme-bin`, `ttf-plus-jakarta-sans`, live-only `calamares`), `[kanso-local]` & GitHub `[kanso]` staging |
-| **Stage 2** | Turnkey Desktop & Dual-Mode Acrylic Config | `Not Started` *(Next)* | `kanso-desktop-config` (`/etc/skel`, Dark/Light Acrylic CSS & Kvantum, `wayfire.ini`, `greetd-regreet`, `kanso-theme-toggle`) |
-| **Stage 3** | UEFI Live ISO & Calamares v1 MVP Installer | `Not Started` | Offline UEFI `archiso` ISO + Calamares v1 MVP passing VirtualBox unencrypted & LUKS2+Btrfs install tests |
+| **Stage 2** | Turnkey Desktop & Dual-Mode Acrylic Config | `Completed` | `kanso-desktop-config` (`/etc/skel`, Dark/Light Acrylic CSS & Kvantum, `wayfire.ini`, `greetd-regreet`, `kanso-theme-toggle`, wallpapers) |
+| **Stage 3** | UEFI Live ISO & Calamares v1 MVP Installer | `Not Started` *(Next)* | Offline UEFI `archiso` ISO + Calamares v1 MVP passing VirtualBox unencrypted & LUKS2+Btrfs install tests |
 | **Stage 4** | Real Hardware Validation (NVIDIA & Acrylic Polish) | `Not Started` | Live USB + offline install on NVIDIA hardware; tuned Acrylic blur/noise defaults, explicit sync, VA-API, suspend/resume |
 | **Stage 5** | Unified Settings Hub (`kanso-settings`) | `Not Started` | Standalone GTK3/Rust `kanso-settings` MVP (Appearance & Acrylic + System Updates pages + sidebar utility launchers) |
 | **Stage 6** | Autonomous Tier 2 Batched Release & Update Pipeline | `Not Started` | `smoke-test-vm.sh`, `ai-audit.py`, and unattended `N-1 → N` batched snapshot bump & upgrade via `kanso-settings` |

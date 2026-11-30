@@ -22,6 +22,7 @@ import shutil
 import subprocess
 import sys
 import tomllib
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -289,7 +290,7 @@ def check_configs(res: LintResult, strict: bool) -> None:
     for root_name in ("configs", "calamares"):
         base = REPO_ROOT / root_name
         for path in iter_repo_files(base):
-            if path.name in ("README.md", ".gitkeep"):
+            if path.name in ("README.md", ".gitkeep") or path.suffix.lower() in (".png", ".jpg", ".jpeg", ".webp", ".ico"):
                 continue
             rel = path.relative_to(REPO_ROOT).as_posix()
             suffix = path.suffix.lower()
@@ -314,13 +315,26 @@ def check_configs(res: LintResult, strict: bool) -> None:
                 except tomllib.TOMLDecodeError as exc:
                     res.error(f"{rel}: invalid TOML: {exc}")
                     had_error = True
-            elif suffix == ".ini":
+            elif suffix in (".ini", ".kvconfig") or path.name in ("qt5ct.conf", "qt6ct.conf", "portals.conf"):
                 checked += 1
+                ini_text = text
+                # foot allows top-level include=... directives before [section] headers
+                if path.parent.name == "foot":
+                    ini_text = "\n".join(
+                        ln for ln in text.splitlines() if not re.match(r"^\s*include\s*=", ln)
+                    )
                 parser = configparser.ConfigParser(interpolation=None, strict=False)
                 try:
-                    parser.read_string(text)
+                    parser.read_string(ini_text)
                 except configparser.Error as exc:
                     res.error(f"{rel}: invalid INI: {exc}")
+                    had_error = True
+            elif suffix == ".xml" or path.name == "fonts.conf":
+                checked += 1
+                try:
+                    ET.fromstring(text)
+                except ET.ParseError as exc:
+                    res.error(f"{rel}: invalid XML: {exc}")
                     had_error = True
             elif suffix in (".yaml", ".yml") or (root_name == "calamares" and suffix == ".conf"):
                 checked += 1
@@ -337,6 +351,13 @@ def check_configs(res: LintResult, strict: bool) -> None:
                 if not check_balanced_braces(text):
                     res.error(f"{rel}: unbalanced curly braces in stylesheet")
                     had_error = True
+            elif path.name == "sfwbar.config":
+                checked += 1
+                if "#CSS" in text:
+                    css_part = text.split("#CSS", 1)[1]
+                    if not check_balanced_braces(css_part):
+                        res.error(f"{rel}: unbalanced curly braces in #CSS section")
+                        had_error = True
 
     if yaml_skipped:
         msg = f"PyYAML not installed; skipped {yaml_skipped} YAML/Calamares config file(s)"
@@ -365,8 +386,14 @@ def check_scripts(res: LintResult, strict: bool) -> None:
             res.error(f"{rel}: CRLF line endings detected (must use LF for Arch Build VM compatibility)")
         had_error = True
 
-    # 2. Python syntax compile check
+    # 2. Python syntax compile check (all .py files + executable Python CLIs under configs/bin)
     py_files = [p for p in iter_repo_files(REPO_ROOT) if p.suffix == ".py"]
+    theme_cli = REPO_ROOT / "configs" / "bin" / "kanso-theme-toggle"
+    if theme_cli.is_file():
+        py_files.append(theme_cli)
+        if b"\r\n" in theme_cli.read_bytes():
+            res.error("configs/bin/kanso-theme-toggle: CRLF line endings detected (must use LF)")
+            had_error = True
     for py_path in py_files:
         try:
             py_compile.compile(str(py_path), doraise=True)

@@ -1,0 +1,74 @@
+/* Kanso OS — Light Acrylic Rofi Theme */
+* {
+    bg:          rgba(246, 247, 251, 84%);
+    bg-alt:      rgba(232, 236, 244, 78%);
+    fg:          #141824;
+    fg-muted:    #556070;
+    accent:      #2563eb;
+    selected-bg: rgba(37, 99, 235, 16%);
+    border-col:  rgba(15, 23, 42, 12%);
+
+    background-color: transparent;
+    text-color: @fg;
+    margin: 0;
+    padding: 0;
+}
+
+window {
+    width: 560px;
+    background-color: @bg;
+    border: 1px solid;
+    border-color: @border-col;
+    border-radius: 14px;
+    padding: 16px;
+}
+
+mainbox {
+    spacing: 12px;
+    children: [ inputbar, listview ];
+}
+
+inputbar {
+    background-color: @bg-alt;
+    border: 1px solid;
+    border-color: @border-col;
+    border-radius: 10px;
+    padding: 10px 14px;
+    spacing: 10px;
+    children: [ prompt, entry ];
+}
+
+prompt {
+    text-color: @accent;
+}
+
+entry {
+    placeholder: "Search applications...";
+    placeholder-color: @fg-muted;
+}
+
+listview {
+    lines: 8;
+    columns: 1;
+    fixed-height: false;
+    spacing: 4px;
+}
+
+element {
+    padding: 8px 12px;
+    border-radius: 8px;
+    spacing: 10px;
+}
+
+element selected.normal {
+    background-color: @selected-bg;
+    text-color: @fg;
+}
+
+element-icon {
+    size: 24px;
+}
+
+element-text {
+    vertical-align: 0.5;
+}

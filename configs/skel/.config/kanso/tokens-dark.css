@@ -1,0 +1,17 @@
+/* Kanso OS — Shared Dark Acrylic Design Tokens (Default)
+ * Imported by gtk-3.0/gtk.css, gtk-4.0/gtk.css, sfwbar, and swaync.
+ * Managed atomically by kanso-theme-toggle and kanso-settings.
+ */
+
+@define-color kanso_bg           rgba(20, 22, 30, 0.78);
+@define-color kanso_bg_elevated  rgba(28, 31, 42, 0.74);
+@define-color kanso_bg_popover   rgba(24, 27, 36, 0.88);
+@define-color kanso_bg_bar       rgba(16, 18, 25, 0.76);
+@define-color kanso_border       rgba(255, 255, 255, 0.11);
+@define-color kanso_border_hi    rgba(255, 255, 255, 0.18);
+@define-color kanso_hover        rgba(255, 255, 255, 0.09);
+@define-color kanso_active       rgba(110, 168, 254, 0.24);
+@define-color kanso_accent       #6ea8fe;
+@define-color kanso_fg           #eef1f6;
+@define-color kanso_fg_muted     #a2abb9;
+@define-color kanso_urgent       #f87171;

@@ -259,6 +259,11 @@ build_one_pkgdir() {
     stage_dir="$(mktemp -d "${TMPDIR:-/tmp}/kanso-pkg-${pkgname}.XXXXXX")"
     cp -a "${src_dir}/." "${stage_dir}/"
 
+    # Stage monorepo configs/ archive cleanly inside the isolated chroot build dir
+    if [[ "${pkgname}" == "kanso-desktop-config" ]]; then
+        tar -C "${REPO_ROOT}" -czf "${stage_dir}/configs.tar.gz" configs
+    fi
+
     (
         cd "${stage_dir}"
         if [[ "${NOCHECK}" -eq 1 ]]; then
@@ -335,7 +340,7 @@ main() {
     touch "${LIVE_MANIFEST}"
     init_or_refresh_chroot
 
-    # 1. Ordered local custom packages under packages/
+    # 1. Core local packages required before AUR / meta-config packages
     local ordered_local=(
         kanso-mirrorlist
         kanso-repo-config
@@ -357,24 +362,7 @@ main() {
         fi
     done
 
-    # Any additional packages/*/PKGBUILD not in ordered_local (e.g. Stage 2 kanso-desktop-config, Stage 5 kanso-settings)
-    for pkgbuild in "${REPO_ROOT}"/packages/*/PKGBUILD; do
-        [[ -f "${pkgbuild}" ]] || continue
-        pkg="$(basename "$(dirname "${pkgbuild}")")"
-        if [[ "${seen_local}" == *" ${pkg} "* ]]; then
-            continue
-        fi
-        if should_build_pkg "${pkg}"; then
-            local scope="target"
-            grep -q '# kanso:live-only' "${pkgbuild}" && scope="live-only"
-            if [[ "${scope}" == "live-only" && "${SKIP_LIVE_ONLY}" -eq 1 ]]; then
-                continue
-            fi
-            build_one_pkgdir "${pkg}" "$(dirname "${pkgbuild}")" "${scope}"
-        fi
-    done
-
-    # 2. Upstream AUR packages from packages/aur-packages.txt
+    # 2. Upstream AUR packages from packages/aur-packages.txt (built before distro config/app meta-packages)
     while IFS= read -r raw_line; do
         local line="${raw_line%%#*}"
         line="${line#"${line%%[![:space:]]*}"}"
@@ -395,6 +383,23 @@ main() {
         fetch_aur_pkg "${aur_pkg}"
         build_one_pkgdir "${aur_pkg}" "${AUR_SRC_DIR}/${aur_pkg}" "${scope}"
     done < "${REPO_ROOT}/packages/aur-packages.txt"
+
+    # 3. Remaining Kanso config/app packages (e.g. kanso-desktop-config, kanso-settings) that may depend on AUR packages
+    for pkgbuild in "${REPO_ROOT}"/packages/*/PKGBUILD; do
+        [[ -f "${pkgbuild}" ]] || continue
+        pkg="$(basename "$(dirname "${pkgbuild}")")"
+        if [[ "${seen_local}" == *" ${pkg} "* ]]; then
+            continue
+        fi
+        if should_build_pkg "${pkg}"; then
+            local scope="target"
+            grep -q '# kanso:live-only' "${pkgbuild}" && scope="live-only"
+            if [[ "${scope}" == "live-only" && "${SKIP_LIVE_ONLY}" -eq 1 ]]; then
+                continue
+            fi
+            build_one_pkgdir "${pkg}" "$(dirname "${pkgbuild}")" "${scope}"
+        fi
+    done
 
     sync_repo_dbs
 
