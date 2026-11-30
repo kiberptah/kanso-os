@@ -1,0 +1,47 @@
+# Maintainer: Kanso OS <https://github.com/kiberptah/kanso-os>
+
+pkgname=wayfire-plugins-extra
+pkgver=0.11.2
+pkgrel=1
+pkgdesc='Additional plugins for Wayfire 0.11 (obs, window-rules helpers, etc.)'
+arch=('x86_64')
+url='https://wayfire.org/'
+license=('MIT')
+depends=(
+  'cairo'
+  'glibmm'
+  'iio-sensor-proxy'
+  'libevdev'
+  'librsvg'
+  'wayland'
+  'wayfire>=0.11.0'
+)
+makedepends=(
+  'boost'
+  'glm'
+  'meson'
+  'ninja'
+  'nlohmann-json'
+  'vulkan-headers'
+  'wayland-protocols'
+)
+source=(
+  "https://github.com/WayfireWM/${pkgname}/releases/download/v${pkgver}/${pkgname}-${pkgver}.tar.xz"
+)
+sha256sums=(
+  '2c8be09911049c36e9871c7b359d7b47c3eed608e5b0df4401ebe3bb3da89eb5'
+)
+
+build() {
+  arch-meson "${pkgname}-${pkgver}" build \
+    -Dwayfire_shadows=false \
+    -Dfocus_request=false \
+    -Dpixdecor=false \
+    -Dfilters=false
+  meson compile -C build
+}
+
+package() {
+  meson install -C build --destdir "${pkgdir}"
+  install -Dm644 "${pkgname}-${pkgver}/LICENSE" "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
+}

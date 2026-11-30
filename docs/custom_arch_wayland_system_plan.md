@@ -84,7 +84,7 @@
 | `sfwbar` | Custom Repo (AUR) | Native Windows-style stacking taskbar, window list, system tray, and CSS-themeable panel. |
 | `rofi` | Official | Wayland-native app launcher supporting rich Start-menu style theming and translucent `rasi` styling. |
 | `swaync` | Official | Windows-like notification daemon and slide-out notification center with CSS transparency support. |
-| `swww` | Official / Custom Repo | Animated and static Wayland wallpaper daemon. |
+| `awww` *(formerly `swww`)* | Official | Animated and static Wayland wallpaper daemon (upstream successor to `swww` in Official Arch `[extra]`). |
 | `hyprlock` | Official | Standalone Wayland lock screen (works without Hyprland; supports native blur/acrylic styling). |
 | `swayidle` | Official | Idle timeout management (dimming, screen lock, suspend). |
 
@@ -108,7 +108,7 @@
 ### Displays, Audio, Power, Bluetooth & Networking
 | Package | Source | Purpose & Notes |
 | :--- | :--- | :--- |
-| `wdisplays` | Custom Repo (AUR) | Lightweight GTK GUI over `wlr-output-management` for monitor arrangement, resolution, refresh rate, and scaling on Wayfire (exports profiles to `kanshi`). |
+| `wdisplays` | Official | Lightweight GTK GUI over `wlr-output-management` for monitor arrangement, resolution, refresh rate, and scaling on Wayfire (exports profiles to `kanshi`). |
 | `kanshi` | Official | Background Wayland output profile daemon autostarted by Wayfire so multi-monitor and hotplug layouts persist across reboots. |
 | `power-profiles-daemon` | Official | Lightweight D-Bus power profile manager (Performance / Balanced / Power Saver) with zero GNOME/KDE dependencies. |
 | `pipewire`, `pipewire-alsa`, `pipewire-pulse`, `pipewire-jack` | Official | Complete low-latency audio server replacing PulseAudio and JACK. |
@@ -139,7 +139,7 @@
 | `adw-gtk-theme` | Official | Base GTK3/GTK4 theme (`adw-gtk3-dark` default, `adw-gtk3` light) giving GTK3/GTK4 parity (including `greetd-regreet`) beneath custom translucent Acrylic `gtk.css` overlays. |
 | `papirus-icon-theme` | Official | Broad-coverage icon theme supporting both `Papirus-Dark` (default) and `Papirus-Light` with zero DE dependencies. |
 | `bibata-cursor-theme-bin` | Custom Repo (AUR) | `Bibata-Modern-Classic` cursor theme with crisp Wayland HiDPI rendering. |
-| `plus-jakarta-sans-font` | Custom Repo (AUR) | **Default UI font (`Plus Jakarta Sans`)**, modern geometric sans-serif tuned for clean legibility over Acrylic glass surfaces. |
+| `ttf-plus-jakarta-sans` *(AUR base `plus-jakarta-sans-font`)* | Custom Repo (AUR) | **Default UI font (`Plus Jakarta Sans`)**, modern geometric sans-serif tuned for clean legibility over Acrylic glass surfaces. |
 | `inter-font`, `ttf-ibm-plex` | Official | Curated pre-installed alternative UI fonts (`Inter`, `IBM Plex Sans`, plus `IBM Plex Mono`) selectable in `kanso-settings`. |
 | `ttf-jetbrains-mono-nerd`, `ttf-cascadia-code-nerd` | Official | **Default monospace font (`JetBrains Mono Nerd Font`)** plus `Cascadia Code Nerd Font` alternative for `foot`, `btop`, and icon glyphs in `sfwbar`/`rofi`. |
 | `noto-fonts`, `noto-fonts-emoji` | Official | Broad Unicode and emoji fallbacks (`Noto Sans` also available as a UI font alternative) to prevent missing-glyph boxes in Firefox, Thunar, and `swaync`. *(Keep `noto-fonts-cjk` optional to avoid ~300 MB ISO bloat.)* |
@@ -152,7 +152,7 @@
 | :--- | :--- | :--- |
 | `kanso-settings` *(Planned)* | Custom Repo (GTK3 / Rust) | Unified Kanso Settings hub starting with **System Updates** (release notes, disk/ESP space check, `pacman -Syu` + `snap-pac` snapshots) and **Appearance & Acrylic** (Dark/Light toggle, system-wide UI/monospace font selector, live blur/noise/vibrancy/tint sliders, `pixdecor` corners, presets, `swww` wallpaper), plus sidebar links to existing standalone tools (`wdisplays`, `pavucontrol`, `blueman`, `nm-connection-editor`, `wcm`, `btrfs-assistant`). |
 | `paru` | Custom Repo (AUR) | Rust-based AUR helper with clean PKGBUILD review workflow. |
-| `snapper`, `snap-pac`, `btrfs-assistant` | Official / Custom Repo | Automatic pre/post Btrfs snapshots on every `pacman` upgrade + GUI rollback tool. *(Paired with `limine-snapper-sync` when/if transitioning to Limine.)* |
+| `snapper`, `snap-pac`, `btrfs-assistant` | Official | Automatic pre/post Btrfs snapshots on every `pacman` upgrade + GUI rollback tool. *(Paired with `limine-snapper-sync` when/if transitioning to Limine.)* |
 | `pacman-contrib` | Official | Provides `paccache.timer` to auto-prune old package caches. |
 | `reflector` *(Optional / Rolling Only)* | Official | Only used if opting into live rolling Arch mirrors; **disabled under the staged-snapshot model** so it does not overwrite `kanso-mirrorlist`. |
 | `fwupd` | Official | UEFI, NVMe, and peripheral firmware updates via `fwupdmgr`. |
@@ -438,14 +438,14 @@ To keep autonomous agents reliable and prevent silent drift:
 
 ## 9. Development Stages & Progress Tracker
 
-> **Current Stage:** `Stage 1 — Patched Wayfire & Package Repo ([kanso-local] & GitHub [kanso])` *(Ready to Start — Stage 0 Completed)*
+> **Current Stage:** `Stage 2 — Turnkey Desktop & Dual-Mode Acrylic Config (kanso-desktop-config)` *(Ready to Start — Stage 1 Completed)*
 
 ### Stage Status Overview
 | Stage | Name | Status | Primary Milestone |
 | :--- | :--- | :--- | :--- |
 | **Stage 0** | Monorepo, Agentic Guardrails & Build VM Setup | `Completed` | Repo skeleton, `AGENTS.md`, `snapshot.env`, lint checks, Arch VirtualBox build VM |
-| **Stage 1** | Patched Wayfire & Package Repo (`[kanso-local]` / `[kanso]`) | `Not Started` *(Next)* | Clean chroot builds of patched `wayfire`, AUR stack (`pixdecor`, `sfwbar`, `wdisplays`, `calamares`, etc.), GitHub `[kanso]` repo |
-| **Stage 2** | Turnkey Desktop & Dual-Mode Acrylic Config | `Not Started` | `kanso-desktop-config` (`/etc/skel`, Dark/Light Acrylic CSS & Kvantum, `wayfire.ini`, `greetd-regreet`, `kanso-theme-toggle`) |
+| **Stage 1** | Patched Wayfire & Package Repo (`[kanso-local]` / `[kanso]`) | `Completed` | Clean chroot builds of patched `wayfire`, `wayfire-plugins-extra 0.11.2`, `pixdecor`, AUR stack (`paru`, `sfwbar`, `xfce-polkit`, `bibata-cursor-theme-bin`, `ttf-plus-jakarta-sans`, live-only `calamares`), `[kanso-local]` & GitHub `[kanso]` staging |
+| **Stage 2** | Turnkey Desktop & Dual-Mode Acrylic Config | `Not Started` *(Next)* | `kanso-desktop-config` (`/etc/skel`, Dark/Light Acrylic CSS & Kvantum, `wayfire.ini`, `greetd-regreet`, `kanso-theme-toggle`) |
 | **Stage 3** | UEFI Live ISO & Calamares v1 MVP Installer | `Not Started` | Offline UEFI `archiso` ISO + Calamares v1 MVP passing VirtualBox unencrypted & LUKS2+Btrfs install tests |
 | **Stage 4** | Real Hardware Validation (NVIDIA & Acrylic Polish) | `Not Started` | Live USB + offline install on NVIDIA hardware; tuned Acrylic blur/noise defaults, explicit sync, VA-API, suspend/resume |
 | **Stage 5** | Unified Settings Hub (`kanso-settings`) | `Not Started` | Standalone GTK3/Rust `kanso-settings` MVP (Appearance & Acrylic + System Updates pages + sidebar utility launchers) |

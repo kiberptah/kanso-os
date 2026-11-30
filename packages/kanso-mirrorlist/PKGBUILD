@@ -1,0 +1,23 @@
+# Maintainer: Kanso OS <https://github.com/kiberptah/kanso-os>
+
+pkgname=kanso-mirrorlist
+_snapshot_date='2026/11/27'
+pkgver=2026.11.27
+pkgrel=1
+pkgdesc='Kanso OS staged Arch Linux snapshot mirrorlist (managed package; zero-reinstall stage migration)'
+arch=('any')
+url='https://github.com/kiberptah/kanso-os'
+license=('MIT')
+backup=('etc/pacman.d/kanso-mirrorlist')
+
+package() {
+  install -dm755 "${pkgdir}/etc/pacman.d"
+  cat > "${pkgdir}/etc/pacman.d/kanso-mirrorlist" <<EOF
+# Kanso OS — Staged Arch Linux Snapshot Mirrorlist
+# Pinned snapshot date: ${_snapshot_date}
+# Stage: Phase 1 (Personal/Dev via Arch Linux Archive)
+# Managed by package 'kanso-mirrorlist'. Keep reflector.timer disabled.
+Server = https://archive.archlinux.org/repos/${_snapshot_date}/\$repo/os/\$arch
+EOF
+  chmod 644 "${pkgdir}/etc/pacman.d/kanso-mirrorlist"
+}

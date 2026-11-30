@@ -1,0 +1,152 @@
+diff -ruN a/metadata/blur.xml b/metadata/blur.xml
+--- a/metadata/blur.xml	2026-11-30 12:56:05.295082427 +0000
++++ b/metadata/blur.xml	2026-11-30 12:56:05.332610929 +0000
+@@ -125,6 +125,40 @@
+ 			<min>0</min>
+ 			<max>10</max>
+ 		</option>
++		<!-- Acrylic (Kanso OS Kawase extensions) -->
++		<option name="noise_strength" type="double">
++			<_short>Acrylic noise grain strength</_short>
++			<_long>Procedural screen-space noise grain opacity blended on the final Kawase upsample pass to eliminate banding and create a frosted Acrylic texture.</_long>
++			<default>0.022</default>
++			<min>0.0</min>
++			<max>0.2</max>
++		</option>
++		<option name="vibrancy" type="double">
++			<_short>Acrylic vibrancy</_short>
++			<_long>Selective saturation boost applied to muted colors on the final Kawase upsample pass without clipping already-saturated pixels.</_long>
++			<default>0.25</default>
++			<min>-1.0</min>
++			<max>2.0</max>
++		</option>
++		<option name="contrast" type="double">
++			<_short>Acrylic contrast</_short>
++			<_long>Contrast curve multiplier applied on the final Kawase upsample pass (1.0 is neutral).</_long>
++			<default>1.04</default>
++			<min>0.5</min>
++			<max>2.0</max>
++		</option>
++		<option name="tint_color" type="color">
++			<_short>Acrylic tint color</_short>
++			<_long>Tint overlay color blended onto the final Kawase Acrylic pass.</_long>
++			<default>#14161eff</default>
++		</option>
++		<option name="tint_alpha" type="double">
++			<_short>Acrylic tint opacity</_short>
++			<_long>Blend strength of the Acrylic tint color on the final Kawase upsample pass (0.0 disables tinting).</_long>
++			<default>0.12</default>
++			<min>0.0</min>
++			<max>1.0</max>
++		</option>
+ 		<!-- Bokeh -->
+ 		<option name="bokeh_offset" type="double">
+ 			<_short>Bokeh offset</_short>
+diff -ruN a/plugins/blur/kawase.cpp b/plugins/blur/kawase.cpp
+--- a/plugins/blur/kawase.cpp	2026-11-30 12:56:05.299393392 +0000
++++ b/plugins/blur/kawase.cpp	2026-11-30 12:56:05.332679050 +0000
+@@ -41,9 +41,22 @@
+ uniform float offset;
+ uniform vec2 halfpixel;
+ uniform sampler2D bg_texture;
++uniform float apply_acrylic;
++uniform float noise_strength;
++uniform float vibrancy;
++uniform float contrast;
++uniform vec3 tint_color;
++uniform float tint_alpha;
+ 
+ varying highp vec2 uv;
+ 
++float acrylic_hash(vec2 p)
++{
++    vec3 p3 = fract(vec3(p.xyx) * 0.1031);
++    p3 += dot(p3, p3.yzx + 33.33);
++    return fract((p3.x + p3.y) * p3.z);
++}
++
+ void main()
+ {
+     vec4 sum = texture2D(bg_texture, uv + vec2(-halfpixel.x * 2.0, 0.0) * offset);
+@@ -54,14 +67,55 @@
+     sum += texture2D(bg_texture, uv + vec2(halfpixel.x, -halfpixel.y) * offset) * 2.0;
+     sum += texture2D(bg_texture, uv + vec2(0.0, -halfpixel.y * 2.0) * offset);
+     sum += texture2D(bg_texture, uv + vec2(-halfpixel.x, -halfpixel.y) * offset) * 2.0;
+-    gl_FragColor = sum / 12.0;
++    vec4 color = sum / 12.0;
++
++    if (apply_acrylic > 0.5)
++    {
++        vec3 col = clamp(color.rgb, 0.0, 1.0);
++
++        // 1. Selective vibrancy: boost muted colors without clipping saturated pixels
++        float max_c = max(col.r, max(col.g, col.b));
++        float min_c = min(col.r, min(col.g, col.b));
++        float sat = max_c - min_c;
++        float luma = dot(col, vec3(0.2126, 0.7152, 0.0722));
++        float vib_factor = 1.0 + vibrancy * (1.0 - sat);
++        col = clamp(mix(vec3(luma), col, vib_factor), 0.0, 1.0);
++
++        // 2. Contrast curve & Acrylic tint overlay
++        col = clamp((col - 0.5) * contrast + 0.5, 0.0, 1.0);
++        col = mix(col, tint_color, clamp(tint_alpha, 0.0, 1.0));
++
++        // 3. Procedural screen-space noise grain (eliminates color banding)
++        if (noise_strength > 0.0001)
++        {
++            float grain = (acrylic_hash(gl_FragCoord.xy) - 0.5) * 2.0 * noise_strength;
++            col = clamp(col + vec3(grain), 0.0, 1.0);
++        }
++
++        color.rgb = col;
++    }
++
++    gl_FragColor = color;
+ })";
+ 
+ class wf_kawase_blur : public wf_blur_base
+ {
++  private:
++    wf::option_wrapper_t<double> noise_strength_opt{"blur/noise_strength"};
++    wf::option_wrapper_t<double> vibrancy_opt{"blur/vibrancy"};
++    wf::option_wrapper_t<double> contrast_opt{"blur/contrast"};
++    wf::option_wrapper_t<wf::color_t> tint_color_opt{"blur/tint_color"};
++    wf::option_wrapper_t<double> tint_alpha_opt{"blur/tint_alpha"};
++
+   public:
+     wf_kawase_blur() : wf_blur_base("kawase")
+     {
++        noise_strength_opt.set_callback(options_changed);
++        vibrancy_opt.set_callback(options_changed);
++        contrast_opt.set_callback(options_changed);
++        tint_color_opt.set_callback(options_changed);
++        tint_alpha_opt.set_callback(options_changed);
++
+         wf::gles::run_in_context_if_gles([&]
+         {
+             program[0].set_simple(OpenGL::compile_program(kawase_vertex_shader,
+@@ -110,9 +164,16 @@
+         program[0].deactivate();
+ 
+         /* Upsample */
++        wf::color_t tint = tint_color_opt;
+         program[1].use(wf::TEXTURE_TYPE_RGBA);
+         program[1].attrib_pointer("position", 2, 0, vertexData);
+         program[1].uniform1f("offset", offset);
++        program[1].uniform1f("noise_strength", static_cast<float>(noise_strength_opt));
++        program[1].uniform1f("vibrancy", static_cast<float>(vibrancy_opt));
++        program[1].uniform1f("contrast", static_cast<float>(contrast_opt));
++        program[1].uniform3f("tint_color", static_cast<float>(tint.r),
++            static_cast<float>(tint.g), static_cast<float>(tint.b));
++        program[1].uniform1f("tint_alpha", static_cast<float>(tint_alpha_opt));
+         for (int i = iterations - 1; i >= 0; i--)
+         {
+             sampleWidth  = width / (1 << i);
+@@ -120,6 +181,7 @@
+ 
+             auto region = blur_region * (1.0 / (1 << i));
+ 
++            program[1].uniform1f("apply_acrylic", i == 0 ? 1.0f : 0.0f);
+             program[1].uniform2f("halfpixel",
+                 0.5f / sampleWidth, 0.5f / sampleHeight);
+             render_iteration(region, fb[1 - i % 2], fb[i % 2], sampleWidth,

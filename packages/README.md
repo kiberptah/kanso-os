@@ -3,11 +3,13 @@
 This directory contains:
 
 * **`aur-packages.txt`** — Unpatched upstream AUR packages compiled into `[kanso-local]` and GitHub `[kanso]` against the snapshot date in `snapshot.env`.
-* **Custom PKGBUILDs (Stage 1+):**
-  * `wayfire/` — Arch official `wayfire` PKGBUILD + `patches/acrylic-kawase.patch` (live-tunable Acrylic Kawase shader on `plugins/blur/kawase.cpp` and `metadata/blur.xml`).
-  * `kanso-desktop-config/` — Packages `configs/` into `/etc/skel`, `/etc/`, `/usr/local/bin`, and `/usr/share/backgrounds`.
-  * `kanso-repo-config/` — Configures `[kanso]` above `[extra]` in Pacman.
-  * `kanso-mirrorlist/` — Generates `/etc/pacman.d/mirrorlist` pinned to `SNAPSHOT_DATE` from `snapshot.env`.
+* **Custom PKGBUILDs:**
+  * `wayfire/` — Arch official `wayfire` (`0.11.0-1.1`) PKGBUILD + `acrylic-kawase.patch` (live-tunable Acrylic Kawase shader on `plugins/blur/kawase.cpp` and `metadata/blur.xml`).
+  * `wayfire-plugins-extra/` — Official `wayfire-plugins-extra` (`0.11.2`) built against patched `wayfire 0.11.0`.
+  * `pixdecor/` — Isolated `pixdecor` (`0.11.0.d74909d`) window decoration plugin built against patched `wayfire 0.11.0`.
+  * `kanso-mirrorlist/` — Generates `/etc/pacman.d/kanso-mirrorlist` pinned to `SNAPSHOT_DATE` from `snapshot.env`.
+  * `kanso-repo-config/` — Configures `[kanso]` above `[extra]` in `/etc/pacman.conf` and wires staged mirrorlists idempotently.
+  * `kanso-desktop-config/` — Packages `configs/` into `/etc/skel`, `/etc/`, `/usr/local/bin`, and `/usr/share/backgrounds` (Stage 2).
   * `kanso-settings/` — Packages `apps/kanso-settings/` (Stage 5).
 
 Every `target` package built here must pass `scripts/check-pkg-deps.sh` (zero GNOME/KDE dependency bleed).

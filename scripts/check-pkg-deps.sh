@@ -40,8 +40,8 @@ if ! command -v bsdtar >/dev/null 2>&1; then
     exit 1
 fi
 
-FORBIDDEN_REGEX='^(plasma($|-)|kwin($|-)|kio($|-)|kinit$|kded($|[0-9-])|kf5($|-)|kf6($|-)|discover$|konsole$|dolphin$|systemsettings$|sddm($|-)|kpmcore$|calamares($|-)|gnome-shell($|-)|gnome-session($|-)|gnome-control-center$|gnome-software($|-)|gnome-desktop($|-)|gdm($|-)|mutter($|-)|nautilus$|file-roller$|libadwaita($|-)|packagekit($|-))'
-LIVE_ONLY_REGEX='^(calamares|kpmcore)$'
+FORBIDDEN_REGEX='^(plasma($|-)|kwin($|-)|kio($|-)|kinit$|kded($|[0-9-])|kf5($|-)|kf6($|-)|kcoreaddons($|-)|discover$|konsole$|dolphin$|systemsettings$|sddm($|-)|kpmcore$|calamares($|-)|gnome-shell($|-)|gnome-session($|-)|gnome-control-center$|gnome-software($|-)|gnome-desktop($|-)|gdm($|-)|mutter($|-)|nautilus$|file-roller$|libadwaita($|-)|packagekit($|-))'
+LIVE_ONLY_REGEX='^(calamares|kpmcore|kcoreaddons)$'
 
 FAILED=0
 

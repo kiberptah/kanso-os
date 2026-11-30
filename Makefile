@@ -1,7 +1,7 @@
 SHELL := /usr/bin/env bash
 PYTHON ?= $(shell command -v python3 2>/dev/null || command -v python 2>/dev/null || echo python3)
 
-.PHONY: help lint lint-strict test-lint check-snapshot check-deps check-configs check-scripts check-changes test-chroot repo iso clean
+.PHONY: help lint lint-strict test-lint check-snapshot check-deps check-configs check-scripts check-changes test-chroot repo publish-repo iso clean
 
 help: ## Show available Kanso OS monorepo targets
 	@awk 'BEGIN {FS = ":.*## "} /^[a-zA-Z0-9_-]+:.*## / {printf "  \033[36m%-16s\033[0m %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -35,9 +35,11 @@ check-changes: ## Verify .changes/ changelog fragments are well-formed
 test-chroot: ## Stage 0 exit gate: verify ALA-pinned clean-chroot package build inside Arch Build VM
 	bash scripts/test-chroot-build.sh
 
-repo: ## Build custom & AUR packages into build/repo/[kanso-local] (Stage 1+)
-	@test -f scripts/build-repo.sh || { echo "scripts/build-repo.sh is implemented in Stage 1." >&2; exit 1; }
+repo: ## Build custom & AUR packages into build/repo/[kanso-local] and build/repo-public/[kanso]
 	bash scripts/build-repo.sh
+
+publish-repo: ## Stage & validate GitHub Pages [kanso] repo (dry-run; pass PUSH=1 to push gh-pages)
+	bash scripts/publish-repo.sh $(if $(filter 1,$(PUSH)),--push,--dry-run)
 
 iso: ## Build bootable UEFI-only Kanso OS ISO into out/ (Stage 3+)
 	@test -f scripts/build-iso.sh || { echo "scripts/build-iso.sh is implemented in Stage 3." >&2; exit 1; }

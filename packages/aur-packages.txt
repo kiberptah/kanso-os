@@ -3,16 +3,15 @@
 #   target    = installed on target Kanso OS (strictly audited for zero GNOME/KDE bleed)
 #   live-only = installed ONLY on the live ISO and purged via pacman -Rns during install
 #
-# Built cleanly against snapshot.env by scripts/build-repo.sh (Stage 1+).
+# Notes (verified against ALA 2026/11/27):
+#   - btrfs-assistant, wdisplays, wcm, and awww (successor to swww) are in Official Arch [extra].
+#   - wayfire (patched), wayfire-plugins-extra (0.11.2), and pixdecor are maintained directly under packages/.
 
-target:pixdecor
 target:paru
 target:xfce-polkit
-target:btrfs-assistant
 target:sfwbar
-target:wdisplays
 target:bibata-cursor-theme-bin
-target:plus-jakarta-sans-font
+target:ttf-plus-jakarta-sans
 
 # Live-ISO-only GUI installer (purged from target OS before reboot)
 live-only:calamares

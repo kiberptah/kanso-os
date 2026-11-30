@@ -1,0 +1,41 @@
+# Maintainer: Kanso OS <https://github.com/kiberptah/kanso-os>
+
+pkgname=pixdecor
+_commit='d74909d3056565a8f2cbfbc33c6951960d486e63'
+pkgver=0.11.0.d74909d
+pkgrel=1
+pkgdesc='Wayfire window decoration plugin for customizable titlebars, shadows, and rounded corners'
+arch=('x86_64')
+url='https://github.com/soreau/pixdecor'
+license=('MIT')
+depends=(
+  'cairo'
+  'glm'
+  'libglvnd'
+  'pango'
+  'wayfire>=0.11.0'
+)
+makedepends=(
+  'cmake'
+  'git'
+  'meson'
+  'ninja'
+  'vulkan-headers'
+  'wayland-protocols'
+)
+provides=('wayfire-plugin-pixdecor')
+conflicts=('wayfire-plugin-pixdecor' 'wayfire-plugin-pixdecor-git')
+source=(
+  "git+https://github.com/soreau/pixdecor.git#commit=${_commit}"
+)
+sha256sums=('SKIP')
+
+build() {
+  arch-meson pixdecor build
+  meson compile -C build
+}
+
+package() {
+  meson install -C build --destdir "${pkgdir}"
+  install -Dm644 pixdecor/LICENSE "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
+}

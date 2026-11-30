@@ -20,7 +20,7 @@ Do **not** alter any of the following locked decisions on your own:
    * Never enable `reflector.timer` under the staged-snapshot model.
    * Never introduce partial Pacman upgrades (`pacman -Sy <pkg>`).
 6. **Default v1 Stack:** `wayfire` (Acrylic Kawase patch), `pixdecor` (Windows right-side `min/max/close`), `sfwbar`, `rofi` (Wayland), `swaync`, `greetd-regreet` (minimal `wayfire` greeter session), `pavucontrol`, `firefox`, `thunar`, `foot`, `wdisplays` + `kanshi`, `power-profiles-daemon`, `kanso-settings` (GTK3/Rust).
-7. **Dual-Mode Theming & Fonts:** Both **Dark (default)** and **Light** modes are first-class via `kanso-theme-toggle`. Default UI font `Plus Jakarta Sans` (`plus-jakarta-sans-font`), default monospace `JetBrains Mono Nerd Font` (`ttf-jetbrains-mono-nerd`). Shared visual styling variables live in `~/.config/kanso/tokens.css`.
+7. **Dual-Mode Theming & Fonts:** Both **Dark (default)** and **Light** modes are first-class via `kanso-theme-toggle`. Default UI font `Plus Jakarta Sans` (`ttf-plus-jakarta-sans`), default monospace `JetBrains Mono Nerd Font` (`ttf-jetbrains-mono-nerd`). Shared visual styling variables live in `~/.config/kanso/tokens.css`.
 8. **Single Source of Truth for Keybindings:** Define **all** default Kanso OS keybindings strictly in `wayfire.ini` (so 100% are inspectable and rebindable in GUI via `wcm`). Do not add separate hotkey daemons.
 9. **Calamares v1 MVP Boundary:** Standard built-in UI pages only (`welcome`, `locale`, `keyboard`, `partition`, `users`) plus backend jobs (`greetd`, `lspci` GPU detection, `snapper`, live-only cleanup). Defer all custom QML chooser pages (`packagechooserq`) to v2+.
 10. **Linux Filesystem & Line Endings:** Never build inside a VirtualBox Shared Folder (`vboxsf`). All shell scripts, Python files, PKGBUILDs, patches, INI/CSS/YAML/TOML configs, and `Makefile` MUST use **LF** line endings (enforced by `.gitattributes` and `scripts/lint.py`).
@@ -45,7 +45,7 @@ Do **not** alter any of the following locked decisions on your own:
   * Separate pure headless business logic into `<name>-core` beneath a thin GTK3 UI layer.
   * Must provide non-interactive headless CLI verification modes (e.g., `--check`, `--dry-run`) runnable with no `WAYLAND_DISPLAY` / `DISPLAY`.
 * **Wayfire Acrylic Patch (`packages/wayfire/`):**
-  * Keep upstream changes minimal and isolated in `patches/acrylic-kawase.patch` against `plugins/blur/kawase.cpp` and `metadata/blur.xml` (do not vendor the entire Wayfire source tree).
+  * Keep upstream changes minimal and isolated in `acrylic-kawase.patch` against `plugins/blur/kawase.cpp` and `metadata/blur.xml` (do not vendor the entire Wayfire source tree).
   * Expose shader tuning options (`noise_strength`, `vibrancy`, `contrast`, `tint_color`, `tint_alpha`) in `metadata/blur.xml` so `kanso-settings` and `wcm` can adjust them live.
 * **Scripts (`scripts/` and `calamares/jobs/`):**
   * Bash scripts must start with `#!/usr/bin/env bash` and `set -euo pipefail`.

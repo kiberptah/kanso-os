@@ -1,0 +1,26 @@
+# Maintainer: Kanso OS <https://github.com/kiberptah/kanso-os>
+
+pkgname=kanso-repo-config
+pkgver=0.1.0
+pkgrel=1
+pkgdesc='Kanso OS Pacman repository configuration ([kanso] prioritized above [extra] + staged mirrorlist wiring)'
+arch=('any')
+url='https://github.com/kiberptah/kanso-os'
+license=('MIT')
+depends=(
+  'kanso-mirrorlist'
+  'pacman'
+  'python'
+)
+backup=('etc/pacman.d/kanso-repo.conf')
+install='kanso-repo-config.install'
+source=(
+  'kanso-repo.conf'
+  'sync-pacman-conf.py'
+)
+sha256sums=('SKIP' 'SKIP')
+
+package() {
+  install -Dm644 "${srcdir}/kanso-repo.conf" "${pkgdir}/etc/pacman.d/kanso-repo.conf"
+  install -Dm755 "${srcdir}/sync-pacman-conf.py" "${pkgdir}/usr/lib/kanso/sync-pacman-conf.py"
+}

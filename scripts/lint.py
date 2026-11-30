@@ -37,6 +37,7 @@ FORBIDDEN_PATTERNS: tuple[re.Pattern[str], ...] = tuple(
         r"^kded($|[0-9-])",
         r"^kf5($|-)",
         r"^kf6($|-)",
+        r"^kcoreaddons($|-)",
         r"^discover$",
         r"^konsole$",
         r"^dolphin$",
@@ -58,7 +59,7 @@ FORBIDDEN_PATTERNS: tuple[re.Pattern[str], ...] = tuple(
     )
 )
 
-LIVE_ONLY_ALLOWED = {"calamares", "kpmcore"}
+LIVE_ONLY_ALLOWED = {"calamares", "kpmcore", "kcoreaddons"}
 
 LF_REQUIRED_SUFFIXES = {
     ".sh",
@@ -162,6 +163,19 @@ def check_snapshot(res: LintResult, _strict: bool) -> None:
     for url_key in ("ALA_BASE_URL", "KANSO_REPO_URL"):
         if not env[url_key].startswith("https://"):
             res.error(f"snapshot.env {url_key} must use https://, got: {env[url_key]}")
+            return
+
+    # Verify packages/kanso-mirrorlist/PKGBUILD stays synced with SNAPSHOT_DATE
+    ml_pkg = REPO_ROOT / "packages" / "kanso-mirrorlist" / "PKGBUILD"
+    if ml_pkg.is_file():
+        ml_text = ml_pkg.read_text(encoding="utf-8")
+        m_date = re.search(r"(?m)^_snapshot_date=['\"]?([^'\"]+)['\"]?$", ml_text)
+        if not m_date or m_date.group(1) != snap_date:
+            found_date = m_date.group(1) if m_date else "<missing>"
+            res.error(
+                f"packages/kanso-mirrorlist/PKGBUILD _snapshot_date ({found_date}) "
+                f"does not match snapshot.env SNAPSHOT_DATE ({snap_date})"
+            )
             return
 
     res.ok(f"snapshot.env valid (version={env['KANSO_VERSION']}, SNAPSHOT_DATE={snap_date})")

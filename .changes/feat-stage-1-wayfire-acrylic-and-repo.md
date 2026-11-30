@@ -1,0 +1,2 @@
+- Added patched `wayfire` (`0.11.0-1.1`) with live-tunable Acrylic Kawase GLSL shader (`noise_strength`, `vibrancy`, `contrast`, `tint_color`, `tint_alpha` in `plugins/blur/kawase.cpp` and `metadata/blur.xml`).
+- Added `wayfire-plugins-extra` (`0.11.2`), `pixdecor` (`0.11.0.d74909d`), `kanso-mirrorlist`, `kanso-repo-config`, clean-chroot repo builder (`scripts/build-repo.sh`), and GitHub Pages publisher (`scripts/publish-repo.sh`).

@@ -1,0 +1,9 @@
+post_install() {
+  if [ -x /usr/lib/kanso/sync-pacman-conf.py ] && [ -f /etc/pacman.conf ]; then
+    /usr/lib/kanso/sync-pacman-conf.py /etc/pacman.conf || true
+  fi
+}
+
+post_upgrade() {
+  post_install
+}
