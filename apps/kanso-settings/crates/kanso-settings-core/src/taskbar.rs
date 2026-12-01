@@ -824,9 +824,30 @@ pub fn render_sfwbar_config(cfg: &TaskbarConfig) -> String {
         "button#tray_btn image {{\n  min-width: {tray_icon_px}px;\n  min-height: {tray_icon_px}px;\n  padding: 0px;\n  margin: 0px;\n  -GtkWidget-halign: center;\n  -GtkWidget-valign: center;\n}}\n\n"
     ));
 
-    // Grouped window hover popup & hover tooltips
+    // Live graphical hover window previews & hover tooltips
     out.push_str(
-        "window#taskbar_popup {\n  background-color: @kanso_bg_popover;\n  border: 1px solid @kanso_border;\n  border-radius: 10px;\n  min-width: 0px;\n  min-height: 0px;\n}\n\n",
+        "window#taskbar_preview,\nwindow#taskbar_popup {\n  background-color: @kanso_bg_popover;\n  border: 1px solid @kanso_border;\n  border-radius: 12px;\n  min-width: 0px;\n  min-height: 0px;\n}\n\n",
+    );
+    out.push_str("box#taskbar_preview_box {\n  padding: 8px;\n}\n\n");
+    out.push_str(
+        "box#taskbar_preview_card {\n  background-color: transparent;\n  border: 1px solid transparent;\n  border-radius: 9px;\n  padding: 6px;\n}\n\n",
+    );
+    out.push_str(
+        "box#taskbar_preview_card.hover {\n  background-color: @kanso_hover;\n  border-color: @kanso_border;\n}\n\n",
+    );
+    out.push_str(
+        "box#taskbar_preview_card.focused {\n  background-color: @kanso_active;\n  border-color: @kanso_accent;\n}\n\n",
+    );
+    out.push_str("box#taskbar_preview_card.minimized {\n  opacity: 0.85;\n}\n\n");
+    out.push_str("#taskbar_preview_icon {\n  min-width: 16px;\n  min-height: 16px;\n}\n\n");
+    out.push_str(
+        "label#taskbar_preview_title {\n  font-size: 12px;\n  font-weight: 500;\n  color: @kanso_fg;\n}\n\n",
+    );
+    out.push_str(
+        "button#taskbar_preview_close {\n  background-color: transparent;\n  border: none;\n  border-radius: 6px;\n  padding: 2px 4px;\n  margin: 0px;\n  min-width: 18px;\n  min-height: 18px;\n}\n\n",
+    );
+    out.push_str(
+        "button#taskbar_preview_close:hover {\n  background-color: @kanso_urgent;\n  color: #ffffff;\n}\n\n",
     );
     out.push_str("grid#taskbar_group {\n  padding: 4px;\n  -GtkWidget-direction: bottom;\n}\n\n");
     out.push_str(
@@ -960,6 +981,8 @@ mod tests {
         assert!(rendered_custom.contains("style = \"tray_btn\""));
         assert!(rendered_custom.contains("button#tray_item image"));
         assert!(rendered_custom.contains("button#tray_btn image"));
+        assert!(rendered_custom.contains("window#taskbar_preview"));
+        assert!(rendered_custom.contains("box#taskbar_preview_card"));
         assert!(rendered_custom.contains("min-width: 18px;"));
         assert!(rendered_custom.contains("background-color: transparent;"));
         assert!(rendered_custom.contains("sensor = 800"));

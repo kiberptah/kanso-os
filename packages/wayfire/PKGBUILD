@@ -3,8 +3,8 @@
 
 pkgname=wayfire
 pkgver=0.11.0
-pkgrel=1.3
-pkgdesc='3D Wayland compositor with Kanso OS live-tunable Acrylic Kawase blur shader'
+pkgrel=1.4
+pkgdesc='3D Wayland compositor with Kanso OS Acrylic Kawase blur shader and ext-toplevel capture support'
 arch=('x86_64')
 url='https://wayfire.org/'
 license=('MIT')
@@ -48,6 +48,7 @@ source=(
   'git+https://github.com/WayfireWM/wf-json.git'
   'wlroots-vkfx::git+https://gitlab.freedesktop.org/ammen99/wlroots.git'
   'acrylic-kawase.patch'
+  'ext-toplevel-capture.patch'
 )
 b2sums=(
   'e647a8c659fdcad29dfdc3fdbf0041607030c79ba176e6eea6fcdca533feb56411ec7d86b12cc1372849c594e416b9a162d0466a553013827e3cfffa06db2e33'
@@ -57,6 +58,7 @@ b2sums=(
   'SKIP'
   'SKIP'
   '4c818c4dd044bb2aac1f456d030209d92a76157b7c8f4a03c09ca5890ef910c14091f3c81f332abf8a35a460062df3a9ab95f713128189c4d83b9ffbae9dca71'
+  '9ccf71c4076be983d4153a71f1050d0886665c700631e524bb3b64515cc0b5ad78494df0bf97ebd111ac28f5d22e37114716eeb13c450e0f9c86932405aa8feb'
 )
 
 prepare() {
@@ -75,6 +77,10 @@ prepare() {
 
   # Apply Kanso OS live-tunable Acrylic Kawase shader patch (vibrancy, contrast/tint, noise grain)
   patch -Np1 -i "${srcdir}/acrylic-kawase.patch"
+
+  # Temporary Kanso OS per-toplevel capture bridge (ext-foreign-toplevel-image-capture-source-v1).
+  # Rework/drop this patch once upstream Wayfire ships native per-toplevel capture support.
+  patch -Np1 -i "${srcdir}/ext-toplevel-capture.patch"
 }
 
 build() {

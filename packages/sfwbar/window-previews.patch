@@ -1,0 +1,1750 @@
+diff -ruN a/meson.build b/meson.build
+--- a/meson.build	2026-03-18 03:53:36.000000000 -0400
++++ b/meson.build	2026-12-01 17:58:57.262877244 -0500
+@@ -35,6 +35,9 @@
+ wayland_protodir = wayp.get_variable(pkgconfig: 'pkgdatadir')
+ wayland_protos = [
+   [wayland_protodir, 'stable/xdg-shell/xdg-shell'],
++  [wayland_protodir, 'staging/ext-foreign-toplevel-list/ext-foreign-toplevel-list-v1'],
++  [wayland_protodir, 'staging/ext-image-capture-source/ext-image-capture-source-v1'],
++  [wayland_protodir, 'staging/ext-image-copy-capture/ext-image-copy-capture-v1'],
+   ['protocols/wlr-foreign-toplevel-management-unstable-v1'],
+   ['protocols/xdg-output-unstable-v1'],
+   ['protocols/wlr-layer-shell-unstable-v1'],
+@@ -111,6 +114,7 @@
+     'src/gui/toplevel.c',
+     'src/gui/tray.c',
+     'src/gui/trayitem.c',
++    'src/gui/winpreview.c',
+     'src/config/base.c',
+     'src/config/init.c',
+     'src/config/layout.c',
+@@ -118,6 +122,7 @@
+     'src/config/scanner.c',
+     'src/config/toplevel.c',
+     'src/ipc/cosmic-workspaces.c',
++    'src/ipc/ext-capture.c',
+     'src/ipc/ext-workspace.c',
+     'src/ipc/foreign-toplevel.c',
+     'src/ipc/hyprland.c',
+diff -ruN a/src/gui/popup.c b/src/gui/popup.c
+--- a/src/gui/popup.c	2026-03-18 03:53:36.000000000 -0400
++++ b/src/gui/popup.c	2026-12-01 17:59:01.178720060 -0500
+@@ -83,6 +83,9 @@
+   GHashTableIter iter;
+   GtkWidget *popup;
+ 
++  if(!popup_list)
++    return;
++
+   g_hash_table_iter_init(&iter, popup_list);
+   while(g_hash_table_iter_next(&iter, NULL, (gpointer *)&popup))
+     if(gtk_widget_get_visible(popup) &&
+@@ -168,10 +171,13 @@
+   if(!child)
+     return;
+ 
+-  g_hash_table_iter_init(&iter, popup_list);
+-  while(g_hash_table_iter_next(&iter, NULL, (gpointer *)&old_popup))
+-    if(old_popup != popup && gtk_widget_get_visible(old_popup))
+-      popup_popdown(old_popup);
++  if(popup_list)
++  {
++    g_hash_table_iter_init(&iter, popup_list);
++    while(g_hash_table_iter_next(&iter, NULL, (gpointer *)&old_popup))
++      if(old_popup != popup && gtk_widget_get_visible(old_popup))
++        popup_popdown(old_popup);
++  }
+ 
+   css_widget_cascade(child, NULL);
+   gtk_widget_unrealize(popup);
+diff -ruN a/src/gui/taskbaritem.c b/src/gui/taskbaritem.c
+--- a/src/gui/taskbaritem.c	2026-03-18 03:53:36.000000000 -0400
++++ b/src/gui/taskbaritem.c	2026-12-01 17:59:32.356455170 -0500
+@@ -5,9 +5,11 @@
+ 
+ #include "gui/css.h"
+ #include "gui/filter.h"
++#include "gui/flowgrid.h"
+ #include "gui/scaleimage.h"
+ #include "gui/taskbaritem.h"
+ #include "gui/taskbarshell.h"
++#include "gui/winpreview.h"
+ 
+ G_DEFINE_TYPE_WITH_CODE (TaskbarItem, taskbar_item, FLOW_ITEM_TYPE,
+     G_ADD_PRIVATE (TaskbarItem))
+@@ -163,10 +165,15 @@
+     taskbar_item_set_image(priv->icon, appid);
+   }
+ 
+-  g_object_get(G_OBJECT(priv->taskbar), "tooltips", &tooltips, NULL);
+-  gtk_widget_set_has_tooltip(base_widget_get_child(self), tooltips);
+-  if(tooltips)
+-    gtk_widget_set_tooltip_text(base_widget_get_child(self), priv->win->title);
++  if(taskbar_get_parent(priv->taskbar))
++  {
++    g_object_get(G_OBJECT(priv->taskbar), "tooltips", &tooltips, NULL);
++    gtk_widget_set_has_tooltip(base_widget_get_child(self), tooltips);
++    if(tooltips)
++      gtk_widget_set_tooltip_text(base_widget_get_child(self), priv->win->title);
++  }
++  else
++    gtk_widget_set_has_tooltip(base_widget_get_child(self), FALSE);
+ 
+   gtk_widget_unset_state_flags(base_widget_get_child(self),
+       GTK_STATE_FLAG_PRELIGHT);
+@@ -219,6 +226,42 @@
+ {
+ }
+ 
++static gboolean taskbar_item_enter_cb ( GtkWidget *widget,
++    GdkEventCrossing *ev, gpointer self )
++{
++  TaskbarItemPrivate *priv;
++  gboolean tooltips = TRUE;
++  GList *wins;
++
++  g_return_val_if_fail(IS_TASKBAR_ITEM(self), FALSE);
++  priv = taskbar_item_get_instance_private(TASKBAR_ITEM(self));
++  if(!priv->win || taskbar_get_parent(priv->taskbar) ||
++      flow_grid_is_dragging(priv->taskbar))
++    return FALSE;
++
++  g_object_get(G_OBJECT(priv->taskbar), "tooltips", &tooltips, NULL);
++  if(!tooltips)
++    return FALSE;
++
++  wins = g_list_prepend(NULL, priv->win);
++  winpreview_hover_enter(widget, priv->taskbar, wins, ev);
++  g_list_free(wins);
++  return FALSE;
++}
++
++static gboolean taskbar_item_leave_cb ( GtkWidget *widget,
++    GdkEventCrossing *ev, gpointer self )
++{
++  winpreview_hover_leave(widget);
++  return FALSE;
++}
++
++static void taskbar_item_drag_begin_cb ( GtkWidget *widget,
++    GdkDragContext *ctx, gpointer self )
++{
++  winpreview_hide_now();
++}
++
+ GtkWidget *taskbar_item_new( window_t *win, GtkWidget *taskbar )
+ {
+   GtkWidget *self;
+@@ -244,6 +287,17 @@
+   priv->box = gtk_grid_new();
+   gtk_container_add(GTK_CONTAINER(button), priv->box);
+   flow_grid_child_dnd_enable(taskbar, self, button);
++  if(!taskbar_get_parent(taskbar))
++  {
++    gtk_widget_add_events(button,
++        GDK_ENTER_NOTIFY_MASK | GDK_LEAVE_NOTIFY_MASK);
++    g_signal_connect(button, "enter-notify-event",
++        G_CALLBACK(taskbar_item_enter_cb), self);
++    g_signal_connect(button, "leave-notify-event",
++        G_CALLBACK(taskbar_item_leave_cb), self);
++    g_signal_connect(button, "drag-begin",
++        G_CALLBACK(taskbar_item_drag_begin_cb), self);
++  }
+ 
+   g_object_ref_sink(G_OBJECT(self));
+   flow_grid_add_child(taskbar, self);
+diff -ruN a/src/gui/taskbarpopup.c b/src/gui/taskbarpopup.c
+--- a/src/gui/taskbarpopup.c	2026-12-01 17:49:08.224570603 -0500
++++ b/src/gui/taskbarpopup.c	2026-12-01 18:00:52.755098608 -0500
+@@ -12,6 +12,7 @@
+ #include "gui/taskbaritem.h"
+ #include "gui/scaleimage.h"
+ #include "gui/popup.h"
++#include "gui/winpreview.h"
+ #include "vm/vm.h"
+ 
+ G_DEFINE_TYPE_WITH_CODE (TaskbarPopup, taskbar_popup, FLOW_ITEM_TYPE,
+@@ -36,27 +37,52 @@
+   return priv->tgroup;
+ }
+ 
++static GList *taskbar_popup_collect_windows ( GtkWidget *tgroup )
++{
++  GtkWidget *grid;
++  GList *children, *iter, *wins = NULL;
++
++  flow_grid_update(tgroup);
++  grid = base_widget_get_child(tgroup);
++  if(!grid || !GTK_IS_CONTAINER(grid))
++    return NULL;
++
++  children = gtk_container_get_children(GTK_CONTAINER(grid));
++  for(iter = children; iter; iter = g_list_next(iter))
++  {
++    if(IS_TASKBAR_ITEM(iter->data))
++    {
++      window_t *win = flow_item_get_source(iter->data);
++      if(win)
++        wins = g_list_prepend(wins, win);
++    }
++  }
++  g_list_free(children);
++  return wins;
++}
++
+ static gboolean taskbar_popup_enter_cb ( GtkWidget *widget,
+     GdkEventCrossing *event, gpointer self )
+ {
+   TaskbarPopupPrivate *priv;
++  gboolean tooltips = TRUE;
++  GList *wins;
+ 
+   g_return_val_if_fail(IS_TASKBAR_POPUP(self),FALSE);
+   priv = taskbar_popup_get_instance_private(TASKBAR_POPUP(self));
+-  if(priv->single || flow_grid_is_dragging(priv->shell))
++  if(flow_grid_is_dragging(priv->shell))
+     return FALSE;
+ 
+-  if(gtk_widget_is_visible(priv->popover))
+-  {
+-    window_ref(priv->popover, widget);
++  g_object_get(G_OBJECT(priv->shell), "tooltips", &tooltips, NULL);
++  if(priv->single && !tooltips)
+     return FALSE;
+-  }
+-  window_ref(priv->popover, widget);
+-
+-  flow_grid_update(priv->tgroup);
+ 
+-  popup_show(priv->button, priv->popover,
+-      gdk_device_get_seat(gdk_event_get_device((GdkEvent *)event)));
++  wins = taskbar_popup_collect_windows(priv->tgroup);
++  if(wins)
++  {
++    winpreview_hover_enter(priv->button, priv->shell, wins, event);
++    g_list_free(wins);
++  }
+ 
+   return FALSE;
+ }
+@@ -95,6 +121,7 @@
+   priv = taskbar_popup_get_instance_private(TASKBAR_POPUP(self));
+ 
+   window_unref(widget, priv->popover);
++  winpreview_hover_leave(priv->button);
+ 
+   return FALSE;
+ }
+@@ -107,6 +134,7 @@
+   g_return_if_fail(IS_TASKBAR_POPUP(self));
+   priv = taskbar_popup_get_instance_private(TASKBAR_POPUP(self));
+ 
++  winpreview_hide_now();
+   window_collapse_popups(priv->popover);
+   gtk_widget_hide(priv->popover);
+ }
+@@ -209,13 +237,8 @@
+   window_collapse_popups(priv->popover);
+   gtk_widget_hide(priv->popover);
+ 
+-  if(flow_grid_n_children(priv->tgroup)<2)
+-  {
+-    g_object_get(G_OBJECT(priv->shell), "tooltips", &tooltips, NULL);
+-    gtk_widget_set_has_tooltip(self, tooltips);
+-    if(tooltips)
+-      gtk_widget_set_tooltip_text(self, priv->appid);
+-  }
++  gtk_widget_set_has_tooltip(self, FALSE);
++  (void)tooltips;
+ 
+   priv->invalid = FALSE;
+ }
+@@ -257,6 +280,16 @@
+           win?win:wintree_from_id(wintree_get_focus()), NULL,
+           base_widget_get_store(priv->shell), NULL);
+   }
++  else if(children && g_list_next(children) && slot == 1)
++  {
++    GList *wins = taskbar_popup_collect_windows(priv->tgroup);
++    if(wins)
++    {
++      GdkSeat *seat = ev ? gdk_device_get_seat(gdk_event_get_device(ev)) : NULL;
++      winpreview_show_now(priv->button, priv->shell, wins, seat);
++      g_list_free(wins);
++    }
++  }
+   g_list_free(children);
+ 
+   return TRUE;
+diff -ruN a/src/gui/winpreview.c b/src/gui/winpreview.c
+--- a/src/gui/winpreview.c	1969-12-31 19:00:00.000000000 -0500
++++ b/src/gui/winpreview.c	2026-12-01 17:58:39.473586259 -0500
+@@ -0,0 +1,562 @@
++/* This entire file is licensed under GNU General Public License v3.0
++ *
++ * Kanso OS — Live graphical hover window preview popover for sfwbar.
++ *
++ * Planned rework/removal: drop or simplify this patch if upstream sfwbar
++ * adopts native live graphical window hover previews.
++ */
++
++#include <math.h>
++#include "window.h"
++#include "wintree.h"
++#include "gui/bar.h"
++#include "gui/css.h"
++#include "gui/flowgrid.h"
++#include "gui/popup.h"
++#include "gui/scaleimage.h"
++#include "gui/taskbaritem.h"
++#include "gui/winpreview.h"
++#include "ipc/ext-capture.h"
++
++#define WINPREVIEW_MAX_W 220
++#define WINPREVIEW_MAX_H 132
++#define WINPREVIEW_DEFAULT_W 200
++#define WINPREVIEW_DEFAULT_H 116
++
++typedef struct _preview_card {
++  gpointer win_uid;
++  GtkWidget *event_box;
++  GtkWidget *card_box;
++  GtkWidget *thumb_area;
++  cairo_surface_t *surface;
++  ext_capture_session_t *capture;
++} preview_card_t;
++
++static GtkWidget *preview_win;
++static GtkWidget *preview_box;
++static GtkWidget *current_anchor;
++static GtkWidget *pending_anchor;
++static GtkWidget *pending_shell;
++static GList *pending_uids;
++static GdkSeat *pending_seat;
++static GList *active_cards;
++static guint show_timer;
++static guint hide_timer;
++static gboolean pointer_in_anchor;
++static gboolean pointer_in_popup;
++static gboolean listener_registered;
++
++static void winpreview_clear_pending ( void )
++{
++  if(show_timer)
++  {
++    g_source_remove(show_timer);
++    show_timer = 0;
++  }
++  pending_anchor = NULL;
++  pending_shell = NULL;
++  pending_seat = NULL;
++  g_clear_pointer(&pending_uids, g_list_free);
++}
++
++static void winpreview_cancel_hide ( void )
++{
++  if(hide_timer)
++  {
++    g_source_remove(hide_timer);
++    hide_timer = 0;
++  }
++}
++
++static void preview_card_free ( preview_card_t *card )
++{
++  if(!card)
++    return;
++  if(card->capture)
++  {
++    ext_capture_stop(card->capture);
++    card->capture = NULL;
++  }
++  if(card->surface)
++  {
++    cairo_surface_destroy(card->surface);
++    card->surface = NULL;
++  }
++  g_free(card);
++}
++
++static void winpreview_clear_cards ( void )
++{
++  GList *iter;
++
++  for(iter = active_cards; iter; iter = g_list_next(iter))
++    preview_card_free(iter->data);
++  g_clear_pointer(&active_cards, g_list_free);
++
++  if(preview_box)
++  {
++    GList *children = gtk_container_get_children(GTK_CONTAINER(preview_box));
++    for(iter = children; iter; iter = g_list_next(iter))
++      gtk_widget_destroy(GTK_WIDGET(iter->data));
++    g_list_free(children);
++  }
++}
++
++void winpreview_hide_now ( void )
++{
++  winpreview_clear_pending();
++  winpreview_cancel_hide();
++  pointer_in_anchor = FALSE;
++  pointer_in_popup = FALSE;
++  current_anchor = NULL;
++  winpreview_clear_cards();
++  if(preview_win)
++  {
++    window_collapse_popups(preview_win);
++    gtk_widget_hide(preview_win);
++  }
++}
++
++static gboolean winpreview_hide_timer_cb ( gpointer data )
++{
++  hide_timer = 0;
++  if(!pointer_in_anchor && !pointer_in_popup)
++    winpreview_hide_now();
++  return G_SOURCE_REMOVE;
++}
++
++static void winpreview_schedule_hide ( guint delay_ms )
++{
++  winpreview_cancel_hide();
++  hide_timer = g_timeout_add(delay_ms, winpreview_hide_timer_cb, NULL);
++}
++
++static gboolean preview_win_enter_cb ( GtkWidget *w, GdkEventCrossing *ev,
++    gpointer data )
++{
++  pointer_in_popup = TRUE;
++  winpreview_cancel_hide();
++  return FALSE;
++}
++
++static gboolean preview_win_leave_cb ( GtkWidget *w, GdkEventCrossing *ev,
++    gpointer data )
++{
++  if(ev && ev->detail == GDK_NOTIFY_INFERIOR)
++    return FALSE;
++  pointer_in_popup = FALSE;
++  if(!pointer_in_anchor)
++    winpreview_schedule_hide(200);
++  return FALSE;
++}
++
++static void winpreview_wintree_destroy_cb ( window_t *win, void *data )
++{
++  GList *iter;
++
++  if(!win || !active_cards)
++    return;
++
++  for(iter = active_cards; iter; iter = g_list_next(iter))
++  {
++    preview_card_t *card = iter->data;
++    if(card->win_uid == win->uid)
++    {
++      active_cards = g_list_remove(active_cards, card);
++      if(card->event_box)
++        gtk_widget_destroy(card->event_box);
++      preview_card_free(card);
++      if(!active_cards)
++        winpreview_hide_now();
++      return;
++    }
++  }
++}
++
++static window_listener_t winpreview_wintree_listener = {
++  .window_destroy = winpreview_wintree_destroy_cb,
++};
++
++static void winpreview_ensure_window ( void )
++{
++  if(!listener_registered)
++  {
++    wintree_listener_register(&winpreview_wintree_listener, NULL);
++    listener_registered = TRUE;
++  }
++
++  if(preview_win)
++    return;
++
++  preview_win = gtk_window_new(GTK_WINDOW_POPUP);
++  gtk_widget_set_name(preview_win, "taskbar_preview");
++  gtk_window_set_decorated(GTK_WINDOW(preview_win), FALSE);
++  gtk_window_set_resizable(GTK_WINDOW(preview_win), FALSE);
++
++  preview_box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
++  gtk_widget_set_name(preview_box, "taskbar_preview_box");
++  gtk_container_add(GTK_CONTAINER(preview_win), preview_box);
++  gtk_widget_show(preview_box);
++
++  gtk_widget_add_events(preview_win,
++      GDK_ENTER_NOTIFY_MASK | GDK_LEAVE_NOTIFY_MASK);
++  g_signal_connect(preview_win, "enter-notify-event",
++      G_CALLBACK(preview_win_enter_cb), NULL);
++  g_signal_connect(preview_win, "leave-notify-event",
++      G_CALLBACK(preview_win_leave_cb), NULL);
++}
++
++static void cairo_rounded_rect ( cairo_t *cr, gdouble x, gdouble y,
++    gdouble w, gdouble h, gdouble r )
++{
++  gdouble rad = MIN(r, MIN(w, h) / 2.0);
++  cairo_new_sub_path(cr);
++  cairo_arc(cr, x + w - rad, y + rad, rad, -G_PI_2, 0);
++  cairo_arc(cr, x + w - rad, y + h - rad, rad, 0, G_PI_2);
++  cairo_arc(cr, x + rad, y + h - rad, rad, G_PI_2, G_PI);
++  cairo_arc(cr, x + rad, y + rad, rad, G_PI, 3.0 * G_PI_2);
++  cairo_close_path(cr);
++}
++
++static gboolean preview_thumb_draw_cb ( GtkWidget *area, cairo_t *cr,
++    gpointer data )
++{
++  preview_card_t *card = data;
++  gint aw = gtk_widget_get_allocated_width(area);
++  gint ah = gtk_widget_get_allocated_height(area);
++
++  if(aw <= 0 || ah <= 0)
++    return FALSE;
++
++  cairo_save(cr);
++  cairo_rounded_rect(cr, 0, 0, aw, ah, 6.0);
++  cairo_clip(cr);
++
++  /* Subtle dark backing so semi-transparent Acrylic windows remain legible */
++  cairo_set_source_rgba(cr, 0.08, 0.08, 0.08, 0.45);
++  cairo_paint(cr);
++
++  if(card->surface)
++  {
++    gint sw = cairo_image_surface_get_width(card->surface);
++    gint sh = cairo_image_surface_get_height(card->surface);
++    if(sw > 0 && sh > 0)
++    {
++      gdouble scale = MIN((gdouble)aw / (gdouble)sw, (gdouble)ah / (gdouble)sh);
++      gdouble dw = sw * scale;
++      gdouble dh = sh * scale;
++      gdouble ox = (aw - dw) / 2.0;
++      gdouble oy = (ah - dh) / 2.0;
++      cairo_translate(cr, ox, oy);
++      cairo_scale(cr, scale, scale);
++      cairo_set_source_surface(cr, card->surface, 0, 0);
++      cairo_pattern_set_filter(cairo_get_source(cr), CAIRO_FILTER_BILINEAR);
++      cairo_paint(cr);
++    }
++  }
++  cairo_restore(cr);
++
++  /* Subtle hairline frame around thumbnail */
++  cairo_rounded_rect(cr, 0.5, 0.5, aw - 1.0, ah - 1.0, 6.0);
++  cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.10);
++  cairo_set_line_width(cr, 1.0);
++  cairo_stroke(cr);
++
++  return TRUE;
++}
++
++static void preview_card_frame_cb ( cairo_surface_t *thumb, gpointer data )
++{
++  preview_card_t *card = data;
++
++  if(!g_list_find(active_cards, card))
++    return;
++
++  if(card->surface)
++    cairo_surface_destroy(card->surface);
++  card->surface = cairo_surface_reference(thumb);
++
++  if(card->thumb_area)
++    gtk_widget_queue_draw(card->thumb_area);
++}
++
++static gboolean preview_card_enter_cb ( GtkWidget *w, GdkEventCrossing *ev,
++    gpointer data )
++{
++  preview_card_t *card = data;
++  pointer_in_popup = TRUE;
++  winpreview_cancel_hide();
++  if(card && card->card_box)
++    css_set_class(card->card_box, "hover", TRUE);
++  return FALSE;
++}
++
++static gboolean preview_card_leave_cb ( GtkWidget *w, GdkEventCrossing *ev,
++    gpointer data )
++{
++  preview_card_t *card = data;
++  if(ev && ev->detail == GDK_NOTIFY_INFERIOR)
++    return FALSE;
++  if(card && card->card_box)
++    css_set_class(card->card_box, "hover", FALSE);
++  return FALSE;
++}
++
++static gboolean preview_card_click_cb ( GtkWidget *w, GdkEventButton *ev,
++    gpointer data )
++{
++  preview_card_t *card = data;
++  gpointer uid;
++
++  if(!card || !ev)
++    return FALSE;
++
++  uid = card->win_uid;
++  if(ev->button == 1)
++  {
++    wintree_focus(uid);
++    winpreview_hide_now();
++    return TRUE;
++  }
++  if(ev->button == 2)
++  {
++    wintree_close(uid);
++    return TRUE;
++  }
++  return FALSE;
++}
++
++static void preview_close_clicked_cb ( GtkButton *btn, gpointer data )
++{
++  preview_card_t *card = data;
++  if(card)
++    wintree_close(card->win_uid);
++}
++
++static GtkWidget *winpreview_build_card ( window_t *win )
++{
++  preview_card_t *card;
++  GtkWidget *header, *icon, *title_lbl, *close_btn, *close_img;
++  gchar *appid;
++
++  card = g_malloc0(sizeof(*card));
++  card->win_uid = win->uid;
++
++  card->event_box = gtk_event_box_new();
++  gtk_event_box_set_visible_window(GTK_EVENT_BOX(card->event_box), FALSE);
++
++  card->card_box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 6);
++  gtk_widget_set_name(card->card_box, "taskbar_preview_card");
++  if(wintree_is_focused(win->uid))
++    css_set_class(card->card_box, "focused", TRUE);
++  if(win->state & WS_MINIMIZED)
++    css_set_class(card->card_box, "minimized", TRUE);
++  gtk_container_add(GTK_CONTAINER(card->event_box), card->card_box);
++
++  /* Header: [App Icon]  Window Title ...  [Close] */
++  header = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
++  gtk_widget_set_name(header, "taskbar_preview_header");
++
++  icon = scale_image_new();
++  gtk_widget_set_name(icon, "taskbar_preview_icon");
++  appid = (win->appid && *(win->appid)) ? win->appid :
++      wintree_appid_map_lookup(win->title);
++  taskbar_item_set_image(icon, appid);
++  gtk_box_pack_start(GTK_BOX(header), icon, FALSE, FALSE, 0);
++
++  title_lbl = gtk_label_new(win->title ? win->title : "");
++  gtk_widget_set_name(title_lbl, "taskbar_preview_title");
++  gtk_label_set_ellipsize(GTK_LABEL(title_lbl), PANGO_ELLIPSIZE_END);
++  gtk_label_set_max_width_chars(GTK_LABEL(title_lbl), 22);
++  gtk_label_set_xalign(GTK_LABEL(title_lbl), 0.0);
++  gtk_box_pack_start(GTK_BOX(header), title_lbl, TRUE, TRUE, 0);
++
++  close_btn = gtk_button_new();
++  gtk_widget_set_name(close_btn, "taskbar_preview_close");
++  close_img = gtk_image_new_from_icon_name("window-close-symbolic",
++      GTK_ICON_SIZE_MENU);
++  gtk_container_add(GTK_CONTAINER(close_btn), close_img);
++  gtk_widget_set_tooltip_text(close_btn, "Close window");
++  g_signal_connect(close_btn, "clicked",
++      G_CALLBACK(preview_close_clicked_cb), card);
++  gtk_box_pack_end(GTK_BOX(header), close_btn, FALSE, FALSE, 0);
++
++  gtk_box_pack_start(GTK_BOX(card->card_box), header, FALSE, FALSE, 0);
++
++  /* Live thumbnail area (shown when compositor advertises ext-image-copy-capture-v1) */
++  if(ext_capture_is_available())
++  {
++    card->thumb_area = gtk_drawing_area_new();
++    gtk_widget_set_name(card->thumb_area, "taskbar_preview_thumb");
++    gtk_widget_set_size_request(card->thumb_area,
++        WINPREVIEW_DEFAULT_W, WINPREVIEW_DEFAULT_H);
++    g_signal_connect(card->thumb_area, "draw",
++        G_CALLBACK(preview_thumb_draw_cb), card);
++    gtk_box_pack_start(GTK_BOX(card->card_box), card->thumb_area,
++        FALSE, FALSE, 0);
++  }
++
++  gtk_widget_add_events(card->event_box,
++      GDK_ENTER_NOTIFY_MASK | GDK_LEAVE_NOTIFY_MASK | GDK_BUTTON_RELEASE_MASK);
++  g_signal_connect(card->event_box, "enter-notify-event",
++      G_CALLBACK(preview_card_enter_cb), card);
++  g_signal_connect(card->event_box, "leave-notify-event",
++      G_CALLBACK(preview_card_leave_cb), card);
++  g_signal_connect(card->event_box, "button-release-event",
++      G_CALLBACK(preview_card_click_cb), card);
++
++  active_cards = g_list_append(active_cards, card);
++
++  if(card->thumb_area)
++    card->capture = ext_capture_start(win, WINPREVIEW_MAX_W, WINPREVIEW_MAX_H,
++        preview_card_frame_cb, card);
++
++  return card->event_box;
++}
++
++static void winpreview_present ( GtkWidget *anchor, GtkWidget *shell,
++    GList *uids, GdkSeat *seat )
++{
++  GList *iter;
++  gint dir, built = 0;
++
++  if(!anchor || !gtk_widget_get_visible(anchor) || !gtk_widget_get_window(anchor))
++    return;
++  if(shell && flow_grid_is_dragging(shell))
++    return;
++
++  winpreview_ensure_window();
++  winpreview_cancel_hide();
++  winpreview_clear_cards();
++
++  dir = bar_get_toplevel_dir(anchor);
++  gtk_orientable_set_orientation(GTK_ORIENTABLE(preview_box),
++      (dir == GTK_POS_LEFT || dir == GTK_POS_RIGHT) ?
++      GTK_ORIENTATION_VERTICAL : GTK_ORIENTATION_HORIZONTAL);
++
++  for(iter = uids; iter; iter = g_list_next(iter))
++  {
++    window_t *win = wintree_from_id(iter->data);
++    if(!win)
++      continue;
++    gtk_box_pack_start(GTK_BOX(preview_box), winpreview_build_card(win),
++        FALSE, FALSE, 0);
++    built++;
++  }
++
++  if(built == 0)
++  {
++    winpreview_hide_now();
++    return;
++  }
++
++  current_anchor = anchor;
++  gtk_widget_show_all(preview_box);
++  gtk_window_resize(GTK_WINDOW(preview_win), 1, 1);
++  popup_show(anchor, preview_win, seat);
++}
++
++static gboolean winpreview_show_timer_cb ( gpointer data )
++{
++  GtkWidget *anchor = pending_anchor;
++  GtkWidget *shell = pending_shell;
++  GList *uids = g_steal_pointer(&pending_uids);
++  GdkSeat *seat = pending_seat;
++
++  show_timer = 0;
++  pending_anchor = NULL;
++  pending_shell = NULL;
++  pending_seat = NULL;
++
++  if(pointer_in_anchor && anchor)
++    winpreview_present(anchor, shell, uids, seat);
++  g_list_free(uids);
++  return G_SOURCE_REMOVE;
++}
++
++static GList *copy_window_uids ( GList *windows )
++{
++  GList *iter, *uids = NULL;
++  for(iter = windows; iter; iter = g_list_next(iter))
++  {
++    window_t *win = iter->data;
++    if(win)
++      uids = g_list_append(uids, win->uid);
++  }
++  return uids;
++}
++
++void winpreview_hover_enter ( GtkWidget *anchor, GtkWidget *shell,
++    GList *windows, GdkEventCrossing *event )
++{
++  GdkSeat *seat = NULL;
++  GList *uids;
++
++  if(!anchor || !windows)
++    return;
++  if(shell && flow_grid_is_dragging(shell))
++  {
++    winpreview_hide_now();
++    return;
++  }
++
++  pointer_in_anchor = TRUE;
++  winpreview_cancel_hide();
++
++  if(preview_win && gtk_widget_get_visible(preview_win) &&
++      current_anchor == anchor)
++    return;
++
++  if(event)
++    seat = gdk_device_get_seat(gdk_event_get_device((GdkEvent *)event));
++
++  uids = copy_window_uids(windows);
++  if(!uids)
++    return;
++
++  winpreview_clear_pending();
++
++  /* Switch instantaneously when scrubbing across taskbar buttons */
++  if(preview_win && gtk_widget_get_visible(preview_win))
++  {
++    winpreview_present(anchor, shell, uids, seat);
++    g_list_free(uids);
++    return;
++  }
++
++  pending_anchor = anchor;
++  pending_shell = shell;
++  pending_uids = uids;
++  pending_seat = seat;
++  show_timer = g_timeout_add(160, winpreview_show_timer_cb, NULL);
++}
++
++void winpreview_hover_leave ( GtkWidget *anchor )
++{
++  if(pending_anchor == anchor)
++    winpreview_clear_pending();
++
++  if(current_anchor == anchor || pending_anchor == NULL)
++  {
++    pointer_in_anchor = FALSE;
++    if(preview_win && gtk_widget_get_visible(preview_win) && !pointer_in_popup)
++      winpreview_schedule_hide(240);
++  }
++}
++
++void winpreview_show_now ( GtkWidget *anchor, GtkWidget *shell,
++    GList *windows, GdkSeat *seat )
++{
++  GList *uids;
++
++  if(!anchor || !windows)
++    return;
++  uids = copy_window_uids(windows);
++  if(!uids)
++    return;
++
++  winpreview_clear_pending();
++  pointer_in_anchor = TRUE;
++  winpreview_present(anchor, shell, uids, seat);
++  g_list_free(uids);
++}
+diff -ruN a/src/gui/winpreview.h b/src/gui/winpreview.h
+--- a/src/gui/winpreview.h	1969-12-31 19:00:00.000000000 -0500
++++ b/src/gui/winpreview.h	2026-12-01 17:58:38.346630888 -0500
+@@ -0,0 +1,22 @@
++/* This entire file is licensed under GNU General Public License v3.0
++ *
++ * Kanso OS — Live graphical hover window preview popover for sfwbar.
++ *
++ * Planned rework/removal: drop or simplify this patch if upstream sfwbar
++ * adopts native live graphical window hover previews.
++ */
++
++#ifndef __WINPREVIEW_H__
++#define __WINPREVIEW_H__
++
++#include <gtk/gtk.h>
++#include "wintree.h"
++
++void winpreview_hover_enter ( GtkWidget *anchor, GtkWidget *shell,
++    GList *windows, GdkEventCrossing *event );
++void winpreview_hover_leave ( GtkWidget *anchor );
++void winpreview_show_now ( GtkWidget *anchor, GtkWidget *shell,
++    GList *windows, GdkSeat *seat );
++void winpreview_hide_now ( void );
++
++#endif
+diff -ruN a/src/ipc/ext-capture.c b/src/ipc/ext-capture.c
+--- a/src/ipc/ext-capture.c	1969-12-31 19:00:00.000000000 -0500
++++ b/src/ipc/ext-capture.c	2026-12-01 17:58:37.427667253 -0500
+@@ -0,0 +1,827 @@
++/* This entire file is licensed under GNU General Public License v3.0
++ *
++ * Kanso OS — ext-foreign-toplevel-list-v1 + ext-image-copy-capture-v1 client
++ * for live graphical taskbar window previews.
++ *
++ * Planned rework/removal: drop or simplify this patch if upstream sfwbar
++ * adopts native ext-image-copy-capture-v1 window previews.
++ */
++
++#define _GNU_SOURCE
++
++#include <errno.h>
++#include <fcntl.h>
++#include <math.h>
++#include <string.h>
++#include <sys/mman.h>
++#include <unistd.h>
++#include <gdk/gdkwayland.h>
++#include <wayland-client.h>
++
++#include "wayland.h"
++#include "wintree.h"
++#include "ipc/ext-capture.h"
++#include "ext-foreign-toplevel-list-v1.h"
++#include "ext-image-capture-source-v1.h"
++#include "ext-image-copy-capture-v1.h"
++
++typedef struct _ext_toplevel_entry {
++  struct ext_foreign_toplevel_handle_v1 *handle;
++  gchar *identifier;
++  gchar *title;
++  gchar *app_id;
++  gchar *pending_title;
++  gchar *pending_app_id;
++  guint64 seq;
++  gpointer bound_uid;
++} ext_toplevel_entry_t;
++
++struct _ext_capture_session {
++  gpointer win_uid;
++  gint max_w;
++  gint max_h;
++  ext_capture_frame_cb cb;
++  gpointer user_data;
++
++  struct ext_image_capture_source_v1 *source;
++  struct ext_image_copy_capture_session_v1 *wl_session;
++  struct ext_image_copy_capture_frame_v1 *wl_frame;
++
++  guint32 width;
++  guint32 height;
++  guint32 shm_format;
++  gboolean constraints_ready;
++
++  guint32 pending_w;
++  guint32 pending_h;
++  guint32 pending_fmt;
++  gint pending_rank;
++
++  gint shm_fd;
++  void *shm_data;
++  gsize shm_size;
++  guint32 buf_w;
++  guint32 buf_h;
++  guint32 buf_fmt;
++  struct wl_shm_pool *shm_pool;
++  struct wl_buffer *wl_buf;
++
++  guint next_frame_timer;
++  gboolean stopped;
++};
++
++static struct wl_shm *cap_shm;
++static struct ext_foreign_toplevel_list_v1 *cap_toplevel_list;
++static struct ext_foreign_toplevel_image_capture_source_manager_v1 *cap_source_mgr;
++static struct ext_image_copy_capture_manager_v1 *cap_copy_mgr;
++static GList *ext_entries;
++static GList *active_sessions;
++static guint64 ext_seq_counter;
++
++static void ext_capture_sync_bindings ( void );
++static void ext_capture_request_next ( ext_capture_session_t *session );
++
++static struct wl_display *ext_capture_wl_display ( void )
++{
++  GdkDisplay *disp = gdk_display_get_default();
++  if(!disp || !GDK_IS_WAYLAND_DISPLAY(disp))
++    return NULL;
++  return gdk_wayland_display_get_wl_display(disp);
++}
++
++static gint ext_capture_format_rank ( guint32 fmt )
++{
++  switch(fmt)
++  {
++    case WL_SHM_FORMAT_ARGB8888:
++      return 4;
++    case WL_SHM_FORMAT_XRGB8888:
++      return 3;
++    case WL_SHM_FORMAT_ABGR8888:
++      return 2;
++    case WL_SHM_FORMAT_XBGR8888:
++      return 1;
++    default:
++      return 0;
++  }
++}
++
++static gboolean ext_str_eq_ci ( const gchar *a, const gchar *b )
++{
++  if(!a || !b || !*a || !*b)
++    return FALSE;
++  return g_ascii_strcasecmp(a, b) == 0;
++}
++
++static gboolean ext_str_eq ( const gchar *a, const gchar *b )
++{
++  if(!a || !b || !*a || !*b)
++    return FALSE;
++  return g_strcmp0(a, b) == 0;
++}
++
++static gboolean ext_uid_is_bound ( gpointer uid )
++{
++  GList *iter;
++  for(iter = ext_entries; iter; iter = g_list_next(iter))
++  {
++    ext_toplevel_entry_t *e = iter->data;
++    if(e->bound_uid == uid)
++      return TRUE;
++  }
++  return FALSE;
++}
++
++static void ext_capture_sync_bindings ( void )
++{
++  GList *iter, *witer;
++  ext_toplevel_entry_t *e;
++  window_t *win;
++
++  /* Drop stale bindings for closed windows */
++  for(iter = ext_entries; iter; iter = g_list_next(iter))
++  {
++    e = iter->data;
++    if(e->bound_uid && !wintree_from_id(e->bound_uid))
++      e->bound_uid = NULL;
++  }
++
++  /* Pass 1: exact app_id + title match */
++  for(witer = wintree_get_list(); witer; witer = g_list_next(witer))
++  {
++    win = witer->data;
++    if(!win || ext_uid_is_bound(win->uid))
++      continue;
++    for(iter = ext_entries; iter; iter = g_list_next(iter))
++    {
++      e = iter->data;
++      if(e->bound_uid)
++        continue;
++      if(ext_str_eq_ci(e->app_id, win->appid) && ext_str_eq(e->title, win->title))
++      {
++        e->bound_uid = win->uid;
++        break;
++      }
++    }
++  }
++
++  /* Pass 2: app_id match (creation order tie-breaker) */
++  for(witer = wintree_get_list(); witer; witer = g_list_next(witer))
++  {
++    win = witer->data;
++    if(!win || ext_uid_is_bound(win->uid))
++      continue;
++    for(iter = ext_entries; iter; iter = g_list_next(iter))
++    {
++      e = iter->data;
++      if(e->bound_uid)
++        continue;
++      if(ext_str_eq_ci(e->app_id, win->appid))
++      {
++        e->bound_uid = win->uid;
++        break;
++      }
++    }
++  }
++
++  /* Pass 3: title match fallback when app_id is missing/unknown */
++  for(witer = wintree_get_list(); witer; witer = g_list_next(witer))
++  {
++    win = witer->data;
++    if(!win || ext_uid_is_bound(win->uid))
++      continue;
++    for(iter = ext_entries; iter; iter = g_list_next(iter))
++    {
++      e = iter->data;
++      if(e->bound_uid)
++        continue;
++      if(ext_str_eq(e->title, win->title))
++      {
++        e->bound_uid = win->uid;
++        break;
++      }
++    }
++  }
++}
++
++static ext_toplevel_entry_t *ext_capture_find_entry ( window_t *win )
++{
++  GList *iter;
++
++  if(!win)
++    return NULL;
++
++  for(iter = ext_entries; iter; iter = g_list_next(iter))
++  {
++    ext_toplevel_entry_t *e = iter->data;
++    if(e->bound_uid == win->uid)
++      return e;
++  }
++
++  ext_capture_sync_bindings();
++
++  for(iter = ext_entries; iter; iter = g_list_next(iter))
++  {
++    ext_toplevel_entry_t *e = iter->data;
++    if(e->bound_uid == win->uid)
++      return e;
++  }
++
++  return NULL;
++}
++
++static void ext_entry_free ( ext_toplevel_entry_t *e )
++{
++  if(!e)
++    return;
++  if(e->handle)
++    ext_foreign_toplevel_handle_v1_destroy(e->handle);
++  g_free(e->identifier);
++  g_free(e->title);
++  g_free(e->app_id);
++  g_free(e->pending_title);
++  g_free(e->pending_app_id);
++  g_free(e);
++}
++
++static void ext_handle_closed ( void *data,
++    struct ext_foreign_toplevel_handle_v1 *handle )
++{
++  ext_toplevel_entry_t *e = data;
++  ext_entries = g_list_remove(ext_entries, e);
++  ext_entry_free(e);
++}
++
++static void ext_handle_done ( void *data,
++    struct ext_foreign_toplevel_handle_v1 *handle )
++{
++  ext_toplevel_entry_t *e = data;
++  if(e->pending_title)
++  {
++    g_free(e->title);
++    e->title = g_steal_pointer(&e->pending_title);
++  }
++  if(e->pending_app_id)
++  {
++    g_free(e->app_id);
++    e->app_id = g_steal_pointer(&e->pending_app_id);
++  }
++  ext_capture_sync_bindings();
++}
++
++static void ext_handle_title ( void *data,
++    struct ext_foreign_toplevel_handle_v1 *handle, const char *title )
++{
++  ext_toplevel_entry_t *e = data;
++  g_free(e->pending_title);
++  e->pending_title = g_strdup(title ? title : "");
++}
++
++static void ext_handle_app_id ( void *data,
++    struct ext_foreign_toplevel_handle_v1 *handle, const char *app_id )
++{
++  ext_toplevel_entry_t *e = data;
++  g_free(e->pending_app_id);
++  e->pending_app_id = g_strdup(app_id ? app_id : "");
++}
++
++static void ext_handle_identifier ( void *data,
++    struct ext_foreign_toplevel_handle_v1 *handle, const char *identifier )
++{
++  ext_toplevel_entry_t *e = data;
++  g_free(e->identifier);
++  e->identifier = g_strdup(identifier ? identifier : "");
++}
++
++static const struct ext_foreign_toplevel_handle_v1_listener ext_handle_listener = {
++  .closed = ext_handle_closed,
++  .done = ext_handle_done,
++  .title = ext_handle_title,
++  .app_id = ext_handle_app_id,
++  .identifier = ext_handle_identifier,
++};
++
++static void ext_list_toplevel ( void *data,
++    struct ext_foreign_toplevel_list_v1 *list,
++    struct ext_foreign_toplevel_handle_v1 *handle )
++{
++  ext_toplevel_entry_t *e = g_malloc0(sizeof(*e));
++  e->handle = handle;
++  e->seq = ++ext_seq_counter;
++  ext_entries = g_list_append(ext_entries, e);
++  ext_foreign_toplevel_handle_v1_add_listener(handle, &ext_handle_listener, e);
++}
++
++static void ext_list_finished ( void *data,
++    struct ext_foreign_toplevel_list_v1 *list )
++{
++  ext_foreign_toplevel_list_v1_destroy(list);
++  if(cap_toplevel_list == list)
++    cap_toplevel_list = NULL;
++}
++
++static const struct ext_foreign_toplevel_list_v1_listener ext_list_listener = {
++  .toplevel = ext_list_toplevel,
++  .finished = ext_list_finished,
++};
++
++static void ext_wintree_new ( window_t *win, void *data )
++{
++  ext_capture_sync_bindings();
++}
++
++static void ext_wintree_invalidate ( window_t *win, void *data )
++{
++  if(win && !ext_uid_is_bound(win->uid))
++    ext_capture_sync_bindings();
++}
++
++static void ext_wintree_destroy ( window_t *win, void *data )
++{
++  GList *iter;
++  if(!win)
++    return;
++
++  for(iter = ext_entries; iter; iter = g_list_next(iter))
++  {
++    ext_toplevel_entry_t *e = iter->data;
++    if(e->bound_uid == win->uid)
++      e->bound_uid = NULL;
++  }
++}
++
++static window_listener_t ext_wintree_listener = {
++  .window_new = ext_wintree_new,
++  .window_invalidate = ext_wintree_invalidate,
++  .window_destroy = ext_wintree_destroy,
++};
++
++static void ext_capture_free_shm ( ext_capture_session_t *session )
++{
++  if(session->wl_buf)
++  {
++    wl_buffer_destroy(session->wl_buf);
++    session->wl_buf = NULL;
++  }
++  if(session->shm_pool)
++  {
++    wl_shm_pool_destroy(session->shm_pool);
++    session->shm_pool = NULL;
++  }
++  if(session->shm_data && session->shm_data != MAP_FAILED)
++  {
++    munmap(session->shm_data, session->shm_size);
++    session->shm_data = NULL;
++    session->shm_size = 0;
++  }
++  if(session->shm_fd >= 0)
++  {
++    close(session->shm_fd);
++    session->shm_fd = -1;
++  }
++  session->buf_w = 0;
++  session->buf_h = 0;
++  session->buf_fmt = 0;
++}
++
++static gboolean ext_capture_ensure_shm ( ext_capture_session_t *session )
++{
++  gsize stride, size;
++  gint fd;
++  void *data;
++
++  if(!cap_shm || session->width == 0 || session->height == 0)
++    return FALSE;
++
++  if(session->wl_buf && session->buf_w == session->width &&
++      session->buf_h == session->height &&
++      session->buf_fmt == session->shm_format)
++    return TRUE;
++
++  ext_capture_free_shm(session);
++
++  stride = (gsize)session->width * 4;
++  size = stride * (gsize)session->height;
++  if(size == 0 || size > (gsize)(64 * 1024 * 1024))
++    return FALSE;
++
++  fd = memfd_create("sfwbar-preview", MFD_CLOEXEC);
++  if(fd < 0)
++    return FALSE;
++  if(ftruncate(fd, (off_t)size) < 0)
++  {
++    close(fd);
++    return FALSE;
++  }
++
++  data = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
++  if(data == MAP_FAILED)
++  {
++    close(fd);
++    return FALSE;
++  }
++
++  session->shm_fd = fd;
++  session->shm_data = data;
++  session->shm_size = size;
++  session->shm_pool = wl_shm_create_pool(cap_shm, fd, (gint32)size);
++  if(!session->shm_pool)
++  {
++    ext_capture_free_shm(session);
++    return FALSE;
++  }
++
++  session->wl_buf = wl_shm_pool_create_buffer(session->shm_pool, 0,
++      (gint32)session->width, (gint32)session->height,
++      (gint32)stride, session->shm_format);
++  if(!session->wl_buf)
++  {
++    ext_capture_free_shm(session);
++    return FALSE;
++  }
++
++  session->buf_w = session->width;
++  session->buf_h = session->height;
++  session->buf_fmt = session->shm_format;
++  return TRUE;
++}
++
++static cairo_surface_t *ext_capture_make_thumb ( ext_capture_session_t *session )
++{
++  cairo_format_t src_cfmt;
++  cairo_surface_t *src, *thumb;
++  cairo_t *cr;
++  gdouble sx, sy, scale;
++  gint tw, th, y, x, tstride;
++  guchar *tdata, *row;
++  gboolean swap_rb, force_opaque;
++
++  if(!session->shm_data || session->buf_w == 0 || session->buf_h == 0)
++    return NULL;
++
++  swap_rb = (session->buf_fmt == WL_SHM_FORMAT_ABGR8888 ||
++      session->buf_fmt == WL_SHM_FORMAT_XBGR8888);
++  force_opaque = (session->buf_fmt == WL_SHM_FORMAT_XRGB8888 ||
++      session->buf_fmt == WL_SHM_FORMAT_XBGR8888);
++
++  src_cfmt = force_opaque ? CAIRO_FORMAT_RGB24 : CAIRO_FORMAT_ARGB32;
++  src = cairo_image_surface_create_for_data(session->shm_data, src_cfmt,
++      (gint)session->buf_w, (gint)session->buf_h, (gint)(session->buf_w * 4));
++  if(cairo_surface_status(src) != CAIRO_STATUS_SUCCESS)
++  {
++    cairo_surface_destroy(src);
++    return NULL;
++  }
++
++  sx = (gdouble)session->max_w / (gdouble)session->buf_w;
++  sy = (gdouble)session->max_h / (gdouble)session->buf_h;
++  scale = MIN(MIN(sx, sy), 1.0);
++  tw = MAX(1, (gint)lround((gdouble)session->buf_w * scale));
++  th = MAX(1, (gint)lround((gdouble)session->buf_h * scale));
++
++  thumb = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, tw, th);
++  cr = cairo_create(thumb);
++  cairo_set_operator(cr, CAIRO_OPERATOR_SOURCE);
++  cairo_scale(cr, (gdouble)tw / (gdouble)session->buf_w,
++      (gdouble)th / (gdouble)session->buf_h);
++  cairo_set_source_surface(cr, src, 0, 0);
++  cairo_pattern_set_filter(cairo_get_source(cr), CAIRO_FILTER_BILINEAR);
++  cairo_paint(cr);
++  cairo_destroy(cr);
++  cairo_surface_destroy(src);
++
++  if(swap_rb || force_opaque)
++  {
++    cairo_surface_flush(thumb);
++    tdata = cairo_image_surface_get_data(thumb);
++    tstride = cairo_image_surface_get_stride(thumb);
++    for(y = 0; y < th; y++)
++    {
++      row = tdata + y * tstride;
++      for(x = 0; x < tw; x++)
++      {
++        guchar *px = row + x * 4;
++        if(swap_rb)
++        {
++          guchar tmp = px[0];
++          px[0] = px[2];
++          px[2] = tmp;
++        }
++        if(force_opaque)
++          px[3] = 0xff;
++      }
++    }
++    cairo_surface_mark_dirty(thumb);
++  }
++
++  return thumb;
++}
++
++static gboolean ext_capture_next_timer_cb ( gpointer data )
++{
++  ext_capture_session_t *session = data;
++
++  session->next_frame_timer = 0;
++  if(!session->stopped)
++    ext_capture_request_next(session);
++  return G_SOURCE_REMOVE;
++}
++
++static void frame_handle_transform ( void *data,
++    struct ext_image_copy_capture_frame_v1 *frame, uint32_t transform )
++{
++}
++
++static void frame_handle_damage ( void *data,
++    struct ext_image_copy_capture_frame_v1 *frame,
++    int32_t x, int32_t y, int32_t width, int32_t height )
++{
++}
++
++static void frame_handle_presentation_time ( void *data,
++    struct ext_image_copy_capture_frame_v1 *frame,
++    uint32_t tv_sec_hi, uint32_t tv_sec_lo, uint32_t tv_nsec )
++{
++}
++
++static void frame_handle_ready ( void *data,
++    struct ext_image_copy_capture_frame_v1 *frame )
++{
++  ext_capture_session_t *session = data;
++  cairo_surface_t *thumb;
++
++  if(session->wl_frame == frame)
++    session->wl_frame = NULL;
++  ext_image_copy_capture_frame_v1_destroy(frame);
++
++  if(session->stopped)
++    return;
++
++  thumb = ext_capture_make_thumb(session);
++  if(thumb)
++  {
++    if(session->cb)
++      session->cb(thumb, session->user_data);
++    cairo_surface_destroy(thumb);
++  }
++
++  /* Guard against re-entrant ext_capture_stop() inside callback */
++  if(g_list_find(active_sessions, session) && !session->stopped &&
++      !session->wl_frame && !session->next_frame_timer)
++    session->next_frame_timer = g_timeout_add(80,
++        ext_capture_next_timer_cb, session);
++}
++
++static void frame_handle_failed ( void *data,
++    struct ext_image_copy_capture_frame_v1 *frame, uint32_t reason )
++{
++  ext_capture_session_t *session = data;
++
++  if(session->wl_frame == frame)
++    session->wl_frame = NULL;
++  ext_image_copy_capture_frame_v1_destroy(frame);
++
++  if(session->stopped)
++    return;
++
++  if(reason == EXT_IMAGE_COPY_CAPTURE_FRAME_V1_FAILURE_REASON_STOPPED)
++  {
++    session->stopped = TRUE;
++    return;
++  }
++
++  if(!session->next_frame_timer)
++    session->next_frame_timer = g_timeout_add(150,
++        ext_capture_next_timer_cb, session);
++}
++
++static const struct ext_image_copy_capture_frame_v1_listener frame_listener = {
++  .transform = frame_handle_transform,
++  .damage = frame_handle_damage,
++  .presentation_time = frame_handle_presentation_time,
++  .ready = frame_handle_ready,
++  .failed = frame_handle_failed,
++};
++
++static void ext_capture_request_next ( ext_capture_session_t *session )
++{
++  struct wl_display *wdisp;
++
++  if(!session || session->stopped || !session->constraints_ready ||
++      !session->wl_session || session->wl_frame)
++    return;
++
++  if(!ext_capture_ensure_shm(session))
++    return;
++
++  session->wl_frame =
++      ext_image_copy_capture_session_v1_create_frame(session->wl_session);
++  if(!session->wl_frame)
++    return;
++
++  ext_image_copy_capture_frame_v1_add_listener(session->wl_frame,
++      &frame_listener, session);
++  ext_image_copy_capture_frame_v1_attach_buffer(session->wl_frame,
++      session->wl_buf);
++  ext_image_copy_capture_frame_v1_damage_buffer(session->wl_frame,
++      0, 0, (gint32)session->buf_w, (gint32)session->buf_h);
++  ext_image_copy_capture_frame_v1_capture(session->wl_frame);
++
++  if( (wdisp = ext_capture_wl_display()) )
++    wl_display_flush(wdisp);
++}
++
++static void session_handle_buffer_size ( void *data,
++    struct ext_image_copy_capture_session_v1 *wl_session,
++    uint32_t width, uint32_t height )
++{
++  ext_capture_session_t *session = data;
++  session->pending_w = width;
++  session->pending_h = height;
++}
++
++static void session_handle_shm_format ( void *data,
++    struct ext_image_copy_capture_session_v1 *wl_session, uint32_t format )
++{
++  ext_capture_session_t *session = data;
++  gint rank = ext_capture_format_rank(format);
++  if(rank > session->pending_rank)
++  {
++    session->pending_rank = rank;
++    session->pending_fmt = format;
++  }
++}
++
++static void session_handle_dmabuf_device ( void *data,
++    struct ext_image_copy_capture_session_v1 *wl_session,
++    struct wl_array *device )
++{
++}
++
++static void session_handle_dmabuf_format ( void *data,
++    struct ext_image_copy_capture_session_v1 *wl_session,
++    uint32_t format, struct wl_array *modifiers )
++{
++}
++
++static void session_handle_done ( void *data,
++    struct ext_image_copy_capture_session_v1 *wl_session )
++{
++  ext_capture_session_t *session = data;
++
++  if(session->pending_w > 0 && session->pending_h > 0 &&
++      session->pending_rank > 0)
++  {
++    session->width = session->pending_w;
++    session->height = session->pending_h;
++    session->shm_format = session->pending_fmt;
++    session->constraints_ready = TRUE;
++  }
++  session->pending_rank = 0;
++
++  if(!session->stopped && !session->wl_frame && !session->next_frame_timer)
++    ext_capture_request_next(session);
++}
++
++static void session_handle_stopped ( void *data,
++    struct ext_image_copy_capture_session_v1 *wl_session )
++{
++  ext_capture_session_t *session = data;
++  session->stopped = TRUE;
++  if(session->next_frame_timer)
++  {
++    g_source_remove(session->next_frame_timer);
++    session->next_frame_timer = 0;
++  }
++}
++
++static const struct ext_image_copy_capture_session_v1_listener session_listener = {
++  .buffer_size = session_handle_buffer_size,
++  .shm_format = session_handle_shm_format,
++  .dmabuf_device = session_handle_dmabuf_device,
++  .dmabuf_format = session_handle_dmabuf_format,
++  .done = session_handle_done,
++  .stopped = session_handle_stopped,
++};
++
++void ext_capture_init ( void )
++{
++  struct wl_display *wdisp;
++
++  cap_shm = wayland_iface_register(wl_shm_interface.name, 1, 1,
++      &wl_shm_interface);
++  cap_toplevel_list = wayland_iface_register(
++      ext_foreign_toplevel_list_v1_interface.name, 1, 1,
++      &ext_foreign_toplevel_list_v1_interface);
++  cap_source_mgr = wayland_iface_register(
++      ext_foreign_toplevel_image_capture_source_manager_v1_interface.name, 1, 1,
++      &ext_foreign_toplevel_image_capture_source_manager_v1_interface);
++  cap_copy_mgr = wayland_iface_register(
++      ext_image_copy_capture_manager_v1_interface.name, 1, 1,
++      &ext_image_copy_capture_manager_v1_interface);
++
++  if(!ext_capture_is_available())
++    return;
++
++  ext_foreign_toplevel_list_v1_add_listener(cap_toplevel_list,
++      &ext_list_listener, NULL);
++  wintree_listener_register(&ext_wintree_listener, NULL);
++
++  if( (wdisp = ext_capture_wl_display()) )
++    wl_display_roundtrip(wdisp);
++  ext_capture_sync_bindings();
++}
++
++gboolean ext_capture_is_available ( void )
++{
++  return (cap_shm != NULL && cap_toplevel_list != NULL &&
++      cap_source_mgr != NULL && cap_copy_mgr != NULL);
++}
++
++ext_capture_session_t *ext_capture_start ( window_t *win, gint max_w, gint max_h,
++    ext_capture_frame_cb cb, gpointer user_data )
++{
++  ext_toplevel_entry_t *entry;
++  ext_capture_session_t *session;
++  struct wl_display *wdisp;
++
++  if(!ext_capture_is_available() || !win || max_w <= 0 || max_h <= 0)
++    return NULL;
++
++  entry = ext_capture_find_entry(win);
++  if(!entry || !entry->handle)
++    return NULL;
++
++  session = g_malloc0(sizeof(*session));
++  session->win_uid = win->uid;
++  session->max_w = max_w;
++  session->max_h = max_h;
++  session->cb = cb;
++  session->user_data = user_data;
++  session->shm_fd = -1;
++
++  session->source =
++      ext_foreign_toplevel_image_capture_source_manager_v1_create_source(
++          cap_source_mgr, entry->handle);
++  if(!session->source)
++  {
++    g_free(session);
++    return NULL;
++  }
++
++  session->wl_session = ext_image_copy_capture_manager_v1_create_session(
++      cap_copy_mgr, session->source, 0);
++  if(!session->wl_session)
++  {
++    ext_image_capture_source_v1_destroy(session->source);
++    g_free(session);
++    return NULL;
++  }
++
++  ext_image_copy_capture_session_v1_add_listener(session->wl_session,
++      &session_listener, session);
++  active_sessions = g_list_prepend(active_sessions, session);
++
++  if( (wdisp = ext_capture_wl_display()) )
++    wl_display_flush(wdisp);
++
++  return session;
++}
++
++void ext_capture_stop ( ext_capture_session_t *session )
++{
++  struct wl_display *wdisp;
++
++  if(!session)
++    return;
++
++  active_sessions = g_list_remove(active_sessions, session);
++  session->stopped = TRUE;
++  session->cb = NULL;
++
++  if(session->next_frame_timer)
++  {
++    g_source_remove(session->next_frame_timer);
++    session->next_frame_timer = 0;
++  }
++  if(session->wl_frame)
++  {
++    ext_image_copy_capture_frame_v1_destroy(session->wl_frame);
++    session->wl_frame = NULL;
++  }
++  if(session->wl_session)
++  {
++    ext_image_copy_capture_session_v1_destroy(session->wl_session);
++    session->wl_session = NULL;
++  }
++  if(session->source)
++  {
++    ext_image_capture_source_v1_destroy(session->source);
++    session->source = NULL;
++  }
++  ext_capture_free_shm(session);
++  g_free(session);
++
++  if( (wdisp = ext_capture_wl_display()) )
++    wl_display_flush(wdisp);
++}
+diff -ruN a/src/ipc/ext-capture.h b/src/ipc/ext-capture.h
+--- a/src/ipc/ext-capture.h	1969-12-31 19:00:00.000000000 -0500
++++ b/src/ipc/ext-capture.h	2026-12-01 17:58:36.127718657 -0500
+@@ -0,0 +1,25 @@
++/* This entire file is licensed under GNU General Public License v3.0
++ *
++ * Kanso OS — ext-foreign-toplevel-list-v1 + ext-image-copy-capture-v1 client
++ * for live graphical taskbar window previews.
++ *
++ * Planned rework/removal: drop or simplify this patch if upstream sfwbar
++ * adopts native ext-image-copy-capture-v1 window previews.
++ */
++
++#ifndef __EXT_CAPTURE_H__
++#define __EXT_CAPTURE_H__
++
++#include <cairo.h>
++#include "wintree.h"
++
++typedef struct _ext_capture_session ext_capture_session_t;
++typedef void (*ext_capture_frame_cb)(cairo_surface_t *thumb, gpointer user_data);
++
++void ext_capture_init ( void );
++gboolean ext_capture_is_available ( void );
++ext_capture_session_t *ext_capture_start ( window_t *win, gint max_w, gint max_h,
++    ext_capture_frame_cb cb, gpointer user_data );
++void ext_capture_stop ( ext_capture_session_t *session );
++
++#endif
+diff -ruN a/src/sfwbar.c b/src/sfwbar.c
+--- a/src/sfwbar.c	2026-03-18 03:53:36.000000000 -0400
++++ b/src/sfwbar.c	2026-12-01 17:58:59.296795650 -0500
+@@ -10,6 +10,7 @@
+ #include "meson.h"
+ #include "wayland.h"
+ #include "config/config.h"
++#include "ipc/ext-capture.h"
+ #include "ipc/sway.h"
+ #include "gui/bar.h"
+ #include "gui/basewidget.h"
+@@ -137,6 +138,7 @@
+   hypr_ipc_init();
+   wayfire_ipc_init();
+   foreign_toplevel_init();
++  ext_capture_init();
+   ew_init();
+   cw_init();
+   app_info_init();

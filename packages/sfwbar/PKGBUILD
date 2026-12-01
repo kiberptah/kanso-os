@@ -1,10 +1,15 @@
 # Maintainer: Kanso OS <https://github.com/kiberptah/kanso-os>
-# Based on AUR sfwbar PKGBUILD (1.0_beta17-1) with Kanso live taskbar drag-reorder patch
+# Based on AUR sfwbar PKGBUILD (1.0_beta17-1) with Kanso OS patches:
+#   - taskbar-dnd.patch: Wayland drag-and-drop fix + immediate live drag-reorder
+#   - window-previews.patch: live graphical hover window previews via standard
+#     ext-foreign-toplevel-list-v1 + ext-image-capture-source-v1 + ext-image-copy-capture-v1
+# Note: Rework/drop window-previews.patch (and taskbar-dnd.patch) if upstream sfwbar
+# implements native live hover previews / Wayland live drag-reordering.
 
 pkgname=sfwbar
 pkgver=1.0_beta17
-pkgrel=1.1
-pkgdesc='S* Floating Window taskBar with Kanso OS live taskbar drag-reorder patch'
+pkgrel=1.2
+pkgdesc='S* Floating Window taskBar with Kanso OS live drag-reorder and hover window previews'
 arch=('x86_64')
 url='https://github.com/LBCrion/sfwbar'
 license=('GPL-3.0-only')
@@ -32,15 +37,19 @@ optdepends=(
 source=(
   "${pkgname}-${pkgver}.tar.gz::https://github.com/LBCrion/sfwbar/archive/refs/tags/v${pkgver}.tar.gz"
   'taskbar-dnd.patch'
+  'window-previews.patch'
 )
 sha256sums=(
   'a4915bc7dd0873c45d0d6b01b070e39a91fd16cfadf730d6a9e48db68a8cd09e'
   '31aa31987215c77b3fc0985a0686f834572431ce29be9b7e88f7f7903e99db5d'
+  '9f5d13b230612887c1bfc9b27e7f885f81da51fa19eea2f237313d28e9b02096'
 )
 
 prepare() {
   cd "${pkgname}-${pkgver}"
   patch -Np1 -i "${srcdir}/taskbar-dnd.patch"
+  # Rework/drop if upstream sfwbar adds native ext-image-copy-capture-v1 window previews
+  patch -Np1 -i "${srcdir}/window-previews.patch"
 }
 
 build() {

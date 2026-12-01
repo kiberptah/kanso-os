@@ -259,8 +259,12 @@ pub fn build_taskbar_page(paths: KansoPaths) -> (GtkBox, ScrolledWindow, PageUnd
 
     let show_icons = add_switch_row(&list_card, "Show App Icons", "", initial.show_icons);
     let show_labels = add_switch_row(&list_card, "Show Window Titles", "", initial.show_labels);
-    let show_tooltips =
-        add_switch_row(&list_card, "Show Hover Tooltips", "", initial.show_tooltips);
+    let show_tooltips = add_switch_row(
+        &list_card,
+        "Show Hover Previews",
+        "Show live graphical window preview cards when hovering taskbar icons.",
+        initial.show_tooltips,
+    );
     let sort_windows = add_switch_row(
         &list_card,
         "Auto-Sort Windows",

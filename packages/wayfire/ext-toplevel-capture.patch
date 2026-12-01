@@ -1,0 +1,532 @@
+diff --git a/plugins/protocols/ext-toplevel.cpp b/plugins/protocols/ext-toplevel.cpp
+index 1861846..9141e43 100644
+--- a/plugins/protocols/ext-toplevel.cpp
++++ b/plugins/protocols/ext-toplevel.cpp
+@@ -1,10 +1,17 @@
+ #include "wayfire/core.hpp"
+ #include "wayfire/debug.hpp"
++#include "wayfire/render.hpp"
++#include "wayfire/scene-operations.hpp"
++#include "wayfire/scene-render.hpp"
++#include "wayfire/seat.hpp"
+ #include "wayfire/signal-definitions.hpp"
+ #include <wayfire/output-layout.hpp>
+ #include "wayfire/util.hpp"
+ #include "wayfire/view.hpp"
++#include <cstdlib>
+ #include <memory>
++#include <sys/stat.h>
++#include <time.h>
+ #include <wayfire/plugin.hpp>
+ #include <wayfire/nonstd/wlroots-full.hpp>
+ #include <wayfire/toplevel-view.hpp>
+@@ -16,9 +23,402 @@
+ 
+ extern "C"
+ {
++#include <drm_fourcc.h>
+ #include <wlr/types/wlr_ext_foreign_toplevel_list_v1.h>
++#include <wlr/types/wlr_ext_image_capture_source_v1.h>
++#include <wlr/types/wlr_ext_image_copy_capture_v1.h>
++#include <wlr/interfaces/wlr_ext_image_capture_source_v1.h>
+ }
+ 
++// Kanso OS temporary per-toplevel capture bridge (ext-foreign-toplevel-image-capture-source-v1).
++// Planned rework/removal: drop this patch once upstream Wayfire adds native support for
++// wlr_ext_foreign_toplevel_image_capture_source_manager_v1 (tracked in docs/custom_arch_wayland_system_plan.md).
++class wf_toplevel_capture_source_t
++{
++  public:
++    struct source_wrapper_t
++    {
++        struct wlr_ext_image_capture_source_v1 base;
++        wf_toplevel_capture_source_t *owner;
++    };
++
++    struct frame_event_t
++    {
++        struct wlr_ext_image_capture_source_v1_frame_event base;
++        struct wlr_buffer *buffer;
++        struct timespec when;
++    };
++
++    explicit wf_toplevel_capture_source_t(wayfire_toplevel_view view) :
++        view(view)
++    {
++        wlr_ext_image_capture_source_v1_init(&wrapper.base, &source_impl);
++        wrapper.owner = this;
++        update_constraints(false);
++    }
++
++    ~wf_toplevel_capture_source_t()
++    {
++        idle_emit.disconnect();
++        throttle_timer.disconnect();
++        on_geometry_changed.disconnect();
++        on_set_output.disconnect();
++        instance_manager.reset();
++        wlr_ext_image_capture_source_v1_finish(&wrapper.base);
++        aux_buf.free();
++    }
++
++    struct wlr_ext_image_capture_source_v1 *get_wlr_source()
++    {
++        return &wrapper.base;
++    }
++
++  private:
++    static wf_toplevel_capture_source_t *from_base(struct wlr_ext_image_capture_source_v1 *base)
++    {
++        return reinterpret_cast<source_wrapper_t*>(base)->owner;
++    }
++
++    static void impl_start(struct wlr_ext_image_capture_source_v1 *base, bool /*with_cursors*/)
++    {
++        from_base(base)->start();
++    }
++
++    static void impl_stop(struct wlr_ext_image_capture_source_v1 *base)
++    {
++        from_base(base)->stop();
++    }
++
++    static void impl_request_frame(struct wlr_ext_image_capture_source_v1 *base, bool schedule_frame)
++    {
++        from_base(base)->request_frame(schedule_frame);
++    }
++
++    static void impl_copy_frame(struct wlr_ext_image_capture_source_v1 *base,
++        struct wlr_ext_image_copy_capture_frame_v1 *frame,
++        struct wlr_ext_image_capture_source_v1_frame_event *base_event)
++    {
++        auto *ev = reinterpret_cast<frame_event_t*>(base_event);
++        if (wlr_ext_image_copy_capture_frame_v1_copy_buffer(frame, ev->buffer, wf::get_core().renderer))
++        {
++            wlr_ext_image_copy_capture_frame_v1_ready(frame, WL_OUTPUT_TRANSFORM_NORMAL, &ev->when);
++        }
++    }
++
++    static constexpr struct wlr_ext_image_capture_source_v1_interface source_impl = {
++        .start = impl_start,
++        .stop = impl_stop,
++        .request_frame = impl_request_frame,
++        .copy_frame = impl_copy_frame,
++        .get_pointer_cursor = nullptr,
++    };
++
++    wf::output_t *resolve_output() const
++    {
++        if (view && view->get_output())
++        {
++            return view->get_output();
++        }
++
++        return wf::get_core().seat->get_active_output();
++    }
++
++    void populate_dmabuf_formats()
++    {
++        if (dmabuf_initialized)
++        {
++            return;
++        }
++
++        dmabuf_initialized = true;
++        auto *renderer = wf::get_core().renderer;
++        int drm_fd = wlr_renderer_get_drm_fd(renderer);
++        if (drm_fd < 0)
++        {
++            return;
++        }
++
++        struct stat dev_stat{};
++        if (fstat(drm_fd, &dev_stat) != 0)
++        {
++            return;
++        }
++
++        const auto *render_formats =
++            wlr_renderer_get_texture_formats(renderer, WLR_BUFFER_CAP_DMABUF);
++        if (!render_formats)
++        {
++            return;
++        }
++
++        wrapper.base.dmabuf_device = dev_stat.st_rdev;
++        uint32_t desired[] = {DRM_FORMAT_ARGB8888, DRM_FORMAT_XRGB8888};
++        for (uint32_t fourcc : desired)
++        {
++            const auto *fmt = wlr_drm_format_set_get(render_formats, fourcc);
++            if (!fmt)
++            {
++                continue;
++            }
++
++            for (size_t i = 0; i < fmt->len; i++)
++            {
++                wlr_drm_format_set_add(&wrapper.base.dmabuf_formats, fmt->format, fmt->modifiers[i]);
++            }
++        }
++    }
++
++    bool update_constraints(bool emit_signal)
++    {
++        if (!view || !view->is_mapped())
++        {
++            return false;
++        }
++
++        auto root_node = view->get_surface_root_node();
++        if (!root_node)
++        {
++            return false;
++        }
++
++        const wf::geometry_t bbox = root_node->get_bounding_box();
++        if (bbox.width <= 0 || bbox.height <= 0)
++        {
++            return false;
++        }
++
++        auto *output = resolve_output();
++        float scale  = (output && output->handle->scale > 0.0f) ? output->handle->scale : 1.0f;
++
++        wf::buffer_allocation_hints_t hints{};
++        hints.needs_alpha = true;
++        hints.hdr_linear  = false;
++        auto res = aux_buf.allocate(wf::dimensions(bbox), scale, hints);
++        if (res == wf::buffer_reallocation_result_t::FAILED || !aux_buf.get_buffer())
++        {
++            return false;
++        }
++
++        const uint32_t new_w = static_cast<uint32_t>(aux_buf.get_size().width);
++        const uint32_t new_h = static_cast<uint32_t>(aux_buf.get_size().height);
++
++        if (wrapper.base.shm_formats_len == 0 || res == wf::buffer_reallocation_result_t::REALLOCATED)
++        {
++            auto *tex = aux_buf.get_texture();
++            uint32_t shm_fmt = tex ? wlr_texture_preferred_read_format(tex) : DRM_FORMAT_INVALID;
++            if (shm_fmt == DRM_FORMAT_INVALID)
++            {
++                shm_fmt = DRM_FORMAT_ARGB8888;
++            }
++
++            auto *fmts = static_cast<uint32_t*>(calloc(1, sizeof(uint32_t)));
++            if (fmts)
++            {
++                fmts[0] = shm_fmt;
++                free(wrapper.base.shm_formats);
++                wrapper.base.shm_formats     = fmts;
++                wrapper.base.shm_formats_len = 1;
++            }
++        }
++
++        populate_dmabuf_formats();
++
++        bool changed = (wrapper.base.width != new_w || wrapper.base.height != new_h);
++        wrapper.base.width  = new_w;
++        wrapper.base.height = new_h;
++
++        if (changed && emit_signal)
++        {
++            wl_signal_emit_mutable(&wrapper.base.events.constraints_update, NULL);
++        }
++
++        return true;
++    }
++
++    void rebuild_instance_manager()
++    {
++        instance_manager.reset();
++        if (!view || !view->is_mapped())
++        {
++            return;
++        }
++
++        auto root_node = view->get_surface_root_node();
++        auto *output   = resolve_output();
++        if (!root_node || !output)
++        {
++            return;
++        }
++
++        instance_manager = std::make_unique<wf::scene::render_instance_manager_t>(
++            std::vector<wf::scene::node_ptr>{root_node},
++            [this] (const wf::regionf_t&) { handle_damage(); },
++            output);
++    }
++
++    void start()
++    {
++        num_started++;
++        if (num_started > 1)
++        {
++            return;
++        }
++
++        update_constraints(false);
++        rebuild_instance_manager();
++        if (view)
++        {
++            view->connect(&on_geometry_changed);
++            view->connect(&on_set_output);
++        }
++    }
++
++    void stop()
++    {
++        if (num_started == 0)
++        {
++            return;
++        }
++
++        num_started--;
++        if (num_started > 0)
++        {
++            return;
++        }
++
++        idle_emit.disconnect();
++        throttle_timer.disconnect();
++        on_geometry_changed.disconnect();
++        on_set_output.disconnect();
++        instance_manager.reset();
++        aux_buf.free();
++        frame_requested = false;
++        dirty = false;
++    }
++
++    void request_frame(bool schedule_frame)
++    {
++        frame_requested = true;
++        if (schedule_frame || dirty)
++        {
++            idle_emit.run_once([this] () { render_and_emit_frame(); });
++        }
++    }
++
++    void handle_damage()
++    {
++        dirty = true;
++        if (frame_requested && num_started > 0 &&
++            !idle_emit.is_connected() && !throttle_timer.is_connected())
++        {
++            throttle_timer.set_timeout(50, [this] ()
++            {
++                if (frame_requested && num_started > 0)
++                {
++                    render_and_emit_frame();
++                }
++            });
++        }
++    }
++
++    void render_and_emit_frame()
++    {
++        if (num_started == 0 || !view || !view->is_mapped())
++        {
++            return;
++        }
++
++        auto root_node = view->get_surface_root_node();
++        auto *output   = resolve_output();
++        if (!root_node || !output)
++        {
++            return;
++        }
++
++        const wf::geometry_t bbox = root_node->get_bounding_box();
++        if (bbox.width <= 0 || bbox.height <= 0)
++        {
++            return;
++        }
++
++        if (!update_constraints(true) || !aux_buf.get_buffer())
++        {
++            return;
++        }
++
++        if (!instance_manager)
++        {
++            rebuild_instance_manager();
++            if (!instance_manager)
++            {
++                return;
++            }
++        }
++
++        float scale = output->handle->scale > 0.0f ? output->handle->scale : 1.0f;
++
++        wf::render_target_t target{aux_buf};
++        target.geometry = bbox;
++        target.scale    = scale;
++
++        wf::render_pass_params_t params;
++        params.background_color = {0, 0, 0, 0};
++        params.damage    = bbox;
++        params.target    = target;
++        params.instances = &instance_manager->get_instances();
++        params.flags     = wf::RPASS_CLEAR_BACKGROUND;
++        wf::render_pass_t::run(params);
++
++        pixman_region32_t full_damage;
++        pixman_region32_init_rect(&full_damage, 0, 0,
++            aux_buf.get_size().width, aux_buf.get_size().height);
++
++        struct timespec now{};
++        clock_gettime(CLOCK_MONOTONIC, &now);
++
++        frame_requested = false;
++        dirty = false;
++
++        frame_event_t ev{};
++        ev.base.damage = &full_damage;
++        ev.buffer      = aux_buf.get_buffer();
++        ev.when        = now;
++        wl_signal_emit_mutable(&wrapper.base.events.frame, &ev.base);
++
++        pixman_region32_fini(&full_damage);
++    }
++
++    source_wrapper_t wrapper{};
++    wayfire_toplevel_view view;
++    wf::auxilliary_buffer_t aux_buf;
++    std::unique_ptr<wf::scene::render_instance_manager_t> instance_manager;
++    size_t num_started = 0;
++    bool frame_requested = false;
++    bool dirty = false;
++    bool dmabuf_initialized = false;
++    wf::wl_idle_call idle_emit;
++    wf::wl_timer<false> throttle_timer;
++
++    wf::signal::connection_t<wf::view_geometry_changed_signal> on_geometry_changed = [=] (auto)
++    {
++        if (num_started > 0)
++        {
++            update_constraints(true);
++            handle_damage();
++        }
++    };
++
++    wf::signal::connection_t<wf::view_set_output_signal> on_set_output = [=] (auto)
++    {
++        if (num_started > 0)
++        {
++            rebuild_instance_manager();
++            update_constraints(true);
++            handle_damage();
++        }
++    };
++};
++
+ class wayfire_foreign_toplevel;
+ using foreign_toplevel_map_type = std::map<wayfire_toplevel_view, std::unique_ptr<wayfire_foreign_toplevel>>;
+ 
+@@ -63,10 +463,26 @@ class wayfire_ext_foreign_toplevel
+ 
+     virtual ~wayfire_ext_foreign_toplevel()
+     {
++        capture_source.reset();
+         disconnect_request_handlers();
+         destroy_handle();
+     }
+ 
++    struct wlr_ext_image_capture_source_v1 *get_or_create_capture_source()
++    {
++        if (!capture_source)
++        {
++            capture_source = std::make_unique<wf_toplevel_capture_source_t>(view);
++        }
++
++        return capture_source->get_wlr_source();
++    }
++
++    wlr_ext_foreign_toplevel_handle_v1 *get_handle() const
++    {
++        return handle;
++    }
++
+   protected:
+     virtual void init_request_handlers()
+     {
+@@ -118,6 +534,8 @@ class wayfire_ext_foreign_toplevel
+     {
+         toplevel_send_state();
+     };
++
++    std::unique_ptr<wf_toplevel_capture_source_t> capture_source;
+ };
+ 
+ class wayfire_ext_foreign_toplevel_protocol_impl : public wf::plugin_interface_t
+@@ -132,6 +550,24 @@ class wayfire_ext_foreign_toplevel_protocol_impl : public wf::plugin_interface_t
+             return;
+         }
+ 
++        capture_source_manager =
++            wlr_ext_foreign_toplevel_image_capture_source_manager_v1_create(wf::get_core().display, 1);
++        if (capture_source_manager)
++        {
++            on_capture_source_request.set_callback([this] (void *data)
++            {
++                auto *req = static_cast<wlr_ext_foreign_toplevel_image_capture_source_manager_v1_request*>(data);
++                auto it   = ext_for_handle.find(req->toplevel_handle);
++                struct wlr_ext_image_capture_source_v1 *src =
++                    (it != ext_for_handle.end()) ? it->second->get_or_create_capture_source() : nullptr;
++                wlr_ext_foreign_toplevel_image_capture_source_manager_v1_request_accept(req, src);
++            });
++            on_capture_source_request.connect(&capture_source_manager->events.new_request);
++        } else
++        {
++            LOGE("Failed to create ext_foreign_toplevel_image_capture_source_manager_v1");
++        }
++
+         wf::get_core().connect(&on_view_mapped);
+         wf::get_core().connect(&on_view_unmapped);
+ 
+@@ -145,10 +581,12 @@ class wayfire_ext_foreign_toplevel_protocol_impl : public wf::plugin_interface_t
+ 
+     void fini() override
+     {
++        on_capture_source_request.disconnect();
++        ext_for_handle.clear();
+         // Clear the toplevel handle pointers.
+         handle_for_view.clear();
+ 
+-        // toplevel_manager will be cleared by wlroots.
++        // toplevel_manager and capture_source_manager will be cleared by wlroots.
+     }
+ 
+     bool is_unloadable() override
+@@ -171,17 +609,28 @@ class wayfire_ext_foreign_toplevel_protocol_impl : public wf::plugin_interface_t
+                 return;
+             }
+ 
+-            handle_for_view[toplevel] = std::make_unique<wayfire_ext_foreign_toplevel>(toplevel, handle);
++            auto entry = std::make_unique<wayfire_ext_foreign_toplevel>(toplevel, handle);
++            ext_for_handle[handle]    = entry.get();
++            handle_for_view[toplevel] = std::move(entry);
+             handle->data = ev->view.get();
+         }
+     };
+ 
+     wf::signal::connection_t<wf::view_unmapped_signal> on_view_unmapped = [=] (wf::view_unmapped_signal *ev)
+     {
+-        handle_for_view.erase(toplevel_cast(ev->view));
++        auto toplevel = toplevel_cast(ev->view);
++        auto it = handle_for_view.find(toplevel);
++        if (it != handle_for_view.end())
++        {
++            ext_for_handle.erase(it->second->get_handle());
++            handle_for_view.erase(it);
++        }
+     };
+ 
+-    wlr_ext_foreign_toplevel_list_v1 *toplevel_manager;
++    wlr_ext_foreign_toplevel_list_v1 *toplevel_manager = nullptr;
++    wlr_ext_foreign_toplevel_image_capture_source_manager_v1 *capture_source_manager = nullptr;
++    wf::wl_listener_wrapper on_capture_source_request;
++    std::map<wlr_ext_foreign_toplevel_handle_v1*, wayfire_ext_foreign_toplevel*> ext_for_handle;
+     std::map<wayfire_toplevel_view, std::unique_ptr<wayfire_ext_foreign_toplevel>> handle_for_view;
+ };
+ 
