@@ -1,6 +1,6 @@
 diff -ruN a/meson.build b/meson.build
 --- a/meson.build	2026-03-18 03:53:36.000000000 -0400
-+++ b/meson.build	2026-12-01 17:58:57.262877244 -0500
++++ b/meson.build	2026-12-01 18:31:20.583847297 -0500
 @@ -35,6 +35,9 @@
  wayland_protodir = wayp.get_variable(pkgconfig: 'pkgdatadir')
  wayland_protos = [
@@ -29,7 +29,7 @@ diff -ruN a/meson.build b/meson.build
      'src/ipc/hyprland.c',
 diff -ruN a/src/gui/popup.c b/src/gui/popup.c
 --- a/src/gui/popup.c	2026-03-18 03:53:36.000000000 -0400
-+++ b/src/gui/popup.c	2026-12-01 17:59:01.178720060 -0500
++++ b/src/gui/popup.c	2026-12-01 18:31:55.137942065 -0500
 @@ -83,6 +83,9 @@
    GHashTableIter iter;
    GtkWidget *popup;
@@ -40,7 +40,7 @@ diff -ruN a/src/gui/popup.c b/src/gui/popup.c
    g_hash_table_iter_init(&iter, popup_list);
    while(g_hash_table_iter_next(&iter, NULL, (gpointer *)&popup))
      if(gtk_widget_get_visible(popup) &&
-@@ -168,10 +171,13 @@
+@@ -168,10 +171,16 @@
    if(!child)
      return;
  
@@ -55,12 +55,28 @@ diff -ruN a/src/gui/popup.c b/src/gui/popup.c
 +      if(old_popup != popup && gtk_widget_get_visible(old_popup))
 +        popup_popdown(old_popup);
 +  }
++
++  if(gtk_widget_get_visible(popup))
++    gtk_widget_hide(popup);
  
    css_widget_cascade(child, NULL);
    gtk_widget_unrealize(popup);
+@@ -201,8 +210,11 @@
+ 
+   gdk_window_set_transient_for(gpopup, gparent);
+   gdk_window_move_to_rect(gpopup, &rect, wanchor, panchor,
+-      GDK_ANCHOR_FLIP_X | GDK_ANCHOR_FLIP_Y, 0, 0);
++      GDK_ANCHOR_FLIP_X | GDK_ANCHOR_FLIP_Y |
++      GDK_ANCHOR_SLIDE_X | GDK_ANCHOR_SLIDE_Y, 0, 0);
+   css_widget_cascade(popup, NULL);
++  if(!gtk_widget_get_mapped(popup))
++    gtk_widget_show(popup);
+ 
+   transfer = g_object_get_data(G_OBJECT(gpopup), "gdk-attached-grab-window");
+   if(transfer)
 diff -ruN a/src/gui/taskbaritem.c b/src/gui/taskbaritem.c
 --- a/src/gui/taskbaritem.c	2026-03-18 03:53:36.000000000 -0400
-+++ b/src/gui/taskbaritem.c	2026-12-01 17:59:32.356455170 -0500
++++ b/src/gui/taskbaritem.c	2026-12-01 18:32:22.530002767 -0500
 @@ -5,9 +5,11 @@
  
  #include "gui/css.h"
@@ -73,7 +89,17 @@ diff -ruN a/src/gui/taskbaritem.c b/src/gui/taskbaritem.c
  
  G_DEFINE_TYPE_WITH_CODE (TaskbarItem, taskbar_item, FLOW_ITEM_TYPE,
      G_ADD_PRIVATE (TaskbarItem))
-@@ -163,10 +165,15 @@
+@@ -32,6 +34,9 @@
+   mods = base_widget_get_modifiers(self);
+   action = base_widget_get_action(shell, slot, mods);
+ 
++  if(!taskbar_get_parent(priv->taskbar))
++    winpreview_hide_now();
++
+   vm_run_action(action, self, ev, priv->win, NULL,
+       base_widget_get_store(priv->taskbar), NULL);
+ 
+@@ -163,13 +168,15 @@
      taskbar_item_set_image(priv->icon, appid);
    }
  
@@ -81,6 +107,9 @@ diff -ruN a/src/gui/taskbaritem.c b/src/gui/taskbaritem.c
 -  gtk_widget_set_has_tooltip(base_widget_get_child(self), tooltips);
 -  if(tooltips)
 -    gtk_widget_set_tooltip_text(base_widget_get_child(self), priv->win->title);
+-
+-  gtk_widget_unset_state_flags(base_widget_get_child(self),
+-      GTK_STATE_FLAG_PRELIGHT);
 +  if(taskbar_get_parent(priv->taskbar))
 +  {
 +    g_object_get(G_OBJECT(priv->taskbar), "tooltips", &tooltips, NULL);
@@ -91,38 +120,56 @@ diff -ruN a/src/gui/taskbaritem.c b/src/gui/taskbaritem.c
 +  else
 +    gtk_widget_set_has_tooltip(base_widget_get_child(self), FALSE);
  
-   gtk_widget_unset_state_flags(base_widget_get_child(self),
-       GTK_STATE_FLAG_PRELIGHT);
-@@ -219,6 +226,42 @@
+   flow_item_set_active(self, taskbar_item_check(self));
+ 
+@@ -219,6 +226,65 @@
  {
  }
  
-+static gboolean taskbar_item_enter_cb ( GtkWidget *widget,
-+    GdkEventCrossing *ev, gpointer self )
++static void taskbar_item_trigger_hover ( GtkWidget *widget,
++    GdkEvent *ev, gpointer self )
 +{
 +  TaskbarItemPrivate *priv;
 +  gboolean tooltips = TRUE;
 +  GList *wins;
 +
-+  g_return_val_if_fail(IS_TASKBAR_ITEM(self), FALSE);
++  g_return_if_fail(IS_TASKBAR_ITEM(self));
 +  priv = taskbar_item_get_instance_private(TASKBAR_ITEM(self));
 +  if(!priv->win || taskbar_get_parent(priv->taskbar) ||
 +      flow_grid_is_dragging(priv->taskbar))
-+    return FALSE;
++    return;
 +
 +  g_object_get(G_OBJECT(priv->taskbar), "tooltips", &tooltips, NULL);
 +  if(!tooltips)
-+    return FALSE;
++    return;
 +
 +  wins = g_list_prepend(NULL, priv->win);
 +  winpreview_hover_enter(widget, priv->taskbar, wins, ev);
 +  g_list_free(wins);
++}
++
++static gboolean taskbar_item_enter_cb ( GtkWidget *widget,
++    GdkEventCrossing *ev, gpointer self )
++{
++  if(ev && ev->detail == GDK_NOTIFY_INFERIOR)
++    return FALSE;
++  taskbar_item_trigger_hover(widget, (GdkEvent *)ev, self);
++  return FALSE;
++}
++
++static gboolean taskbar_item_motion_cb ( GtkWidget *widget,
++    GdkEventMotion *ev, gpointer self )
++{
++  if(!winpreview_is_hovered(widget))
++    taskbar_item_trigger_hover(widget, (GdkEvent *)ev, self);
 +  return FALSE;
 +}
 +
 +static gboolean taskbar_item_leave_cb ( GtkWidget *widget,
 +    GdkEventCrossing *ev, gpointer self )
 +{
++  if(ev && ev->detail == GDK_NOTIFY_INFERIOR)
++    return FALSE;
 +  winpreview_hover_leave(widget);
 +  return FALSE;
 +}
@@ -133,30 +180,39 @@ diff -ruN a/src/gui/taskbaritem.c b/src/gui/taskbaritem.c
 +  winpreview_hide_now();
 +}
 +
++static void taskbar_item_btn_destroy_cb ( GtkWidget *widget, gpointer self )
++{
++  winpreview_anchor_destroyed(widget);
++}
++
  GtkWidget *taskbar_item_new( window_t *win, GtkWidget *taskbar )
  {
    GtkWidget *self;
-@@ -244,6 +287,17 @@
+@@ -244,6 +310,21 @@
    priv->box = gtk_grid_new();
    gtk_container_add(GTK_CONTAINER(button), priv->box);
    flow_grid_child_dnd_enable(taskbar, self, button);
 +  if(!taskbar_get_parent(taskbar))
 +  {
-+    gtk_widget_add_events(button,
-+        GDK_ENTER_NOTIFY_MASK | GDK_LEAVE_NOTIFY_MASK);
++    gtk_widget_add_events(button, GDK_ENTER_NOTIFY_MASK |
++        GDK_LEAVE_NOTIFY_MASK | GDK_POINTER_MOTION_MASK);
 +    g_signal_connect(button, "enter-notify-event",
 +        G_CALLBACK(taskbar_item_enter_cb), self);
++    g_signal_connect(button, "motion-notify-event",
++        G_CALLBACK(taskbar_item_motion_cb), self);
 +    g_signal_connect(button, "leave-notify-event",
 +        G_CALLBACK(taskbar_item_leave_cb), self);
 +    g_signal_connect(button, "drag-begin",
 +        G_CALLBACK(taskbar_item_drag_begin_cb), self);
++    g_signal_connect(button, "destroy",
++        G_CALLBACK(taskbar_item_btn_destroy_cb), self);
 +  }
  
    g_object_ref_sink(G_OBJECT(self));
    flow_grid_add_child(taskbar, self);
 diff -ruN a/src/gui/taskbarpopup.c b/src/gui/taskbarpopup.c
---- a/src/gui/taskbarpopup.c	2026-12-01 17:49:08.224570603 -0500
-+++ b/src/gui/taskbarpopup.c	2026-12-01 18:00:52.755098608 -0500
+--- a/src/gui/taskbarpopup.c	2026-12-01 18:31:20.576507638 -0500
++++ b/src/gui/taskbarpopup.c	2026-12-01 18:32:37.825653723 -0500
 @@ -12,6 +12,7 @@
  #include "gui/taskbaritem.h"
  #include "gui/scaleimage.h"
@@ -165,10 +221,12 @@ diff -ruN a/src/gui/taskbarpopup.c b/src/gui/taskbarpopup.c
  #include "vm/vm.h"
  
  G_DEFINE_TYPE_WITH_CODE (TaskbarPopup, taskbar_popup, FLOW_ITEM_TYPE,
-@@ -36,27 +37,52 @@
+@@ -36,28 +37,71 @@
    return priv->tgroup;
  }
  
+-static gboolean taskbar_popup_enter_cb ( GtkWidget *widget,
+-    GdkEventCrossing *event, gpointer self )
 +static GList *taskbar_popup_collect_windows ( GtkWidget *tgroup )
 +{
 +  GtkWidget *grid;
@@ -193,42 +251,66 @@ diff -ruN a/src/gui/taskbarpopup.c b/src/gui/taskbarpopup.c
 +  return wins;
 +}
 +
- static gboolean taskbar_popup_enter_cb ( GtkWidget *widget,
-     GdkEventCrossing *event, gpointer self )
++static void taskbar_popup_trigger_hover ( GtkWidget *self, GdkEvent *event )
  {
    TaskbarPopupPrivate *priv;
 +  gboolean tooltips = TRUE;
 +  GList *wins;
  
-   g_return_val_if_fail(IS_TASKBAR_POPUP(self),FALSE);
+-  g_return_val_if_fail(IS_TASKBAR_POPUP(self),FALSE);
++  g_return_if_fail(IS_TASKBAR_POPUP(self));
    priv = taskbar_popup_get_instance_private(TASKBAR_POPUP(self));
 -  if(priv->single || flow_grid_is_dragging(priv->shell))
+-    return FALSE;
 +  if(flow_grid_is_dragging(priv->shell))
-     return FALSE;
++    return;
  
 -  if(gtk_widget_is_visible(priv->popover))
--  {
--    window_ref(priv->popover, widget);
 +  g_object_get(G_OBJECT(priv->shell), "tooltips", &tooltips, NULL);
 +  if(priv->single && !tooltips)
-     return FALSE;
--  }
++    return;
++
++  wins = taskbar_popup_collect_windows(priv->tgroup);
++  if(wins)
+   {
+-    window_ref(priv->popover, widget);
+-    return FALSE;
++    winpreview_hover_enter(priv->button, priv->shell, wins, event);
++    g_list_free(wins);
+   }
 -  window_ref(priv->popover, widget);
--
++}
+ 
 -  flow_grid_update(priv->tgroup);
++static gboolean taskbar_popup_enter_cb ( GtkWidget *widget,
++    GdkEventCrossing *event, gpointer self )
++{
++  if(event && event->detail == GDK_NOTIFY_INFERIOR)
++    return FALSE;
++  taskbar_popup_trigger_hover(self, (GdkEvent *)event);
++  return FALSE;
++}
  
 -  popup_show(priv->button, priv->popover,
 -      gdk_device_get_seat(gdk_event_get_device((GdkEvent *)event)));
-+  wins = taskbar_popup_collect_windows(priv->tgroup);
-+  if(wins)
-+  {
-+    winpreview_hover_enter(priv->button, priv->shell, wins, event);
-+    g_list_free(wins);
-+  }
++static gboolean taskbar_popup_motion_cb ( GtkWidget *widget,
++    GdkEventMotion *event, gpointer self )
++{
++  TaskbarPopupPrivate *priv;
  
++  g_return_val_if_fail(IS_TASKBAR_POPUP(self), FALSE);
++  priv = taskbar_popup_get_instance_private(TASKBAR_POPUP(self));
++  if(!winpreview_is_hovered(priv->button))
++    taskbar_popup_trigger_hover(self, (GdkEvent *)event);
    return FALSE;
  }
-@@ -95,6 +121,7 @@
+ 
+@@ -92,9 +136,12 @@
+   TaskbarPopupPrivate *priv;
+ 
+   g_return_val_if_fail(IS_TASKBAR_POPUP(self),FALSE);
++  if(event && event->detail == GDK_NOTIFY_INFERIOR)
++    return FALSE;
    priv = taskbar_popup_get_instance_private(TASKBAR_POPUP(self));
  
    window_unref(widget, priv->popover);
@@ -236,7 +318,7 @@ diff -ruN a/src/gui/taskbarpopup.c b/src/gui/taskbarpopup.c
  
    return FALSE;
  }
-@@ -107,6 +134,7 @@
+@@ -107,6 +154,7 @@
    g_return_if_fail(IS_TASKBAR_POPUP(self));
    priv = taskbar_popup_get_instance_private(TASKBAR_POPUP(self));
  
@@ -244,7 +326,24 @@ diff -ruN a/src/gui/taskbarpopup.c b/src/gui/taskbarpopup.c
    window_collapse_popups(priv->popover);
    gtk_widget_hide(priv->popover);
  }
-@@ -209,13 +237,8 @@
+@@ -118,6 +166,8 @@
+   g_return_if_fail(IS_TASKBAR_POPUP(self));
+   priv = taskbar_popup_get_instance_private(TASKBAR_POPUP(self));
+ 
++  if(priv->button)
++    winpreview_anchor_destroyed(priv->button);
+   gtk_widget_destroy(priv->popover);
+   priv->popover = NULL;
+   GTK_WIDGET_CLASS(taskbar_popup_parent_class)->destroy(self);
+@@ -201,21 +251,14 @@
+     if(g_strcmp0(gtk_label_get_text(GTK_LABEL(priv->label)), priv->appid))
+       gtk_label_set_text(GTK_LABEL(priv->label), priv->appid);
+ 
+-  gtk_widget_unset_state_flags(priv->button, GTK_STATE_FLAG_PRELIGHT);
+-
+   flow_grid_update(priv->tgroup);
+   flow_item_set_active(self, flow_grid_n_children(priv->tgroup)>0);
+   priv->single = (flow_grid_n_children(priv->tgroup)==1);
    window_collapse_popups(priv->popover);
    gtk_widget_hide(priv->popover);
  
@@ -260,7 +359,15 @@ diff -ruN a/src/gui/taskbarpopup.c b/src/gui/taskbarpopup.c
  
    priv->invalid = FALSE;
  }
-@@ -257,6 +280,16 @@
+@@ -250,6 +293,7 @@
+   if(children && !g_list_next(children) &&
+       base_widget_check_action_slot(priv->shell, slot))
+   {
++    winpreview_hide_now();
+     win = flow_item_get_source(children->data);
+     if( (action = base_widget_get_action(priv->shell, slot,
+         base_widget_get_modifiers(self))) )
+@@ -257,6 +301,16 @@
            win?win:wintree_from_id(wintree_get_focus()), NULL,
            base_widget_get_store(priv->shell), NULL);
    }
@@ -277,10 +384,37 @@ diff -ruN a/src/gui/taskbarpopup.c b/src/gui/taskbarpopup.c
    g_list_free(children);
  
    return TRUE;
+@@ -322,20 +376,16 @@
+   gtk_container_add(GTK_CONTAINER(priv->popover), priv->tgroup);
+   gtk_widget_show(priv->tgroup);
+ 
+-  gtk_widget_add_events(GTK_WIDGET(self),GDK_ENTER_NOTIFY_MASK |
+-      GDK_LEAVE_NOTIFY_MASK | GDK_FOCUS_CHANGE_MASK | GDK_SCROLL_MASK);
+-  g_signal_connect(self, "enter-notify-event",
+-      G_CALLBACK(taskbar_popup_enter_cb), self);
++  gtk_widget_add_events(GTK_WIDGET(self), GDK_FOCUS_CHANGE_MASK |
++      GDK_SCROLL_MASK);
++  gtk_widget_add_events(priv->button, GDK_ENTER_NOTIFY_MASK |
++      GDK_LEAVE_NOTIFY_MASK | GDK_POINTER_MOTION_MASK);
+   g_signal_connect(priv->button, "enter-notify-event",
+       G_CALLBACK(taskbar_popup_enter_cb), self);
+-  g_signal_connect(priv->popover, "enter-notify-event",
+-      G_CALLBACK(taskbar_popup_enter_cb), self);
+-  g_signal_connect(self, "leave-notify-event",
+-      G_CALLBACK(taskbar_popup_leave_cb), self);
++  g_signal_connect(priv->button, "motion-notify-event",
++      G_CALLBACK(taskbar_popup_motion_cb), self);
+   g_signal_connect(priv->button, "leave-notify-event",
+       G_CALLBACK(taskbar_popup_leave_cb), self);
+-  g_signal_connect(priv->popover, "leave-notify-event",
+-      G_CALLBACK(taskbar_popup_leave_cb), self);
+   g_signal_connect(priv->popover, "grab-notify",
+       G_CALLBACK(taskbar_popup_grab_cb), self);
+ 
 diff -ruN a/src/gui/winpreview.c b/src/gui/winpreview.c
 --- a/src/gui/winpreview.c	1969-12-31 19:00:00.000000000 -0500
-+++ b/src/gui/winpreview.c	2026-12-01 17:58:39.473586259 -0500
-@@ -0,0 +1,562 @@
++++ b/src/gui/winpreview.c	2026-12-01 18:34:13.363490179 -0500
+@@ -0,0 +1,643 @@
 +/* This entire file is licensed under GNU General Public License v3.0
 + *
 + * Kanso OS — Live graphical hover window preview popover for sfwbar.
@@ -310,6 +444,7 @@ diff -ruN a/src/gui/winpreview.c b/src/gui/winpreview.c
 +  gpointer win_uid;
 +  GtkWidget *event_box;
 +  GtkWidget *card_box;
++  GtkWidget *title_lbl;
 +  GtkWidget *thumb_area;
 +  cairo_surface_t *surface;
 +  ext_capture_session_t *capture;
@@ -318,6 +453,7 @@ diff -ruN a/src/gui/winpreview.c b/src/gui/winpreview.c
 +static GtkWidget *preview_win;
 +static GtkWidget *preview_box;
 +static GtkWidget *current_anchor;
++static GtkWidget *hovered_anchor;
 +static GtkWidget *pending_anchor;
 +static GtkWidget *pending_shell;
 +static GList *pending_uids;
@@ -325,9 +461,19 @@ diff -ruN a/src/gui/winpreview.c b/src/gui/winpreview.c
 +static GList *active_cards;
 +static guint show_timer;
 +static guint hide_timer;
-+static gboolean pointer_in_anchor;
 +static gboolean pointer_in_popup;
 +static gboolean listener_registered;
++
++static void set_weak_widget ( GtkWidget **slot, GtkWidget *widget )
++{
++  if(*slot == widget)
++    return;
++  if(*slot)
++    g_object_remove_weak_pointer(G_OBJECT(*slot), (gpointer *)slot);
++  *slot = widget;
++  if(*slot)
++    g_object_add_weak_pointer(G_OBJECT(*slot), (gpointer *)slot);
++}
 +
 +static void winpreview_clear_pending ( void )
 +{
@@ -336,8 +482,8 @@ diff -ruN a/src/gui/winpreview.c b/src/gui/winpreview.c
 +    g_source_remove(show_timer);
 +    show_timer = 0;
 +  }
-+  pending_anchor = NULL;
-+  pending_shell = NULL;
++  set_weak_widget(&pending_anchor, NULL);
++  set_weak_widget(&pending_shell, NULL);
 +  pending_seat = NULL;
 +  g_clear_pointer(&pending_uids, g_list_free);
 +}
@@ -389,9 +535,9 @@ diff -ruN a/src/gui/winpreview.c b/src/gui/winpreview.c
 +{
 +  winpreview_clear_pending();
 +  winpreview_cancel_hide();
-+  pointer_in_anchor = FALSE;
++  set_weak_widget(&hovered_anchor, NULL);
++  set_weak_widget(&current_anchor, NULL);
 +  pointer_in_popup = FALSE;
-+  current_anchor = NULL;
 +  winpreview_clear_cards();
 +  if(preview_win)
 +  {
@@ -400,10 +546,22 @@ diff -ruN a/src/gui/winpreview.c b/src/gui/winpreview.c
 +  }
 +}
 +
++void winpreview_anchor_destroyed ( GtkWidget *anchor )
++{
++  if(!anchor)
++    return;
++  if(pending_anchor == anchor)
++    winpreview_clear_pending();
++  if(hovered_anchor == anchor)
++    set_weak_widget(&hovered_anchor, NULL);
++  if(current_anchor == anchor)
++    winpreview_hide_now();
++}
++
 +static gboolean winpreview_hide_timer_cb ( gpointer data )
 +{
 +  hide_timer = 0;
-+  if(!pointer_in_anchor && !pointer_in_popup)
++  if(!hovered_anchor && !pointer_in_popup)
 +    winpreview_hide_now();
 +  return G_SOURCE_REMOVE;
 +}
@@ -428,9 +586,35 @@ diff -ruN a/src/gui/winpreview.c b/src/gui/winpreview.c
 +  if(ev && ev->detail == GDK_NOTIFY_INFERIOR)
 +    return FALSE;
 +  pointer_in_popup = FALSE;
-+  if(!pointer_in_anchor)
++  if(!hovered_anchor)
 +    winpreview_schedule_hide(200);
 +  return FALSE;
++}
++
++static void winpreview_wintree_invalidate_cb ( window_t *win, void *data )
++{
++  GList *iter;
++
++  if(!win || !active_cards)
++    return;
++
++  for(iter = active_cards; iter; iter = g_list_next(iter))
++  {
++    preview_card_t *card = iter->data;
++    if(card->win_uid == win->uid)
++    {
++      if(card->title_lbl && win->title &&
++          g_strcmp0(gtk_label_get_text(GTK_LABEL(card->title_lbl)), win->title))
++        gtk_label_set_text(GTK_LABEL(card->title_lbl), win->title);
++      if(card->card_box)
++      {
++        css_set_class(card->card_box, "focused", wintree_is_focused(win->uid));
++        css_set_class(card->card_box, "minimized",
++            (win->state & WS_MINIMIZED) != 0);
++      }
++      return;
++    }
++  }
 +}
 +
 +static void winpreview_wintree_destroy_cb ( window_t *win, void *data )
@@ -457,6 +641,7 @@ diff -ruN a/src/gui/winpreview.c b/src/gui/winpreview.c
 +}
 +
 +static window_listener_t winpreview_wintree_listener = {
++  .window_invalidate = winpreview_wintree_invalidate_cb,
 +  .window_destroy = winpreview_wintree_destroy_cb,
 +};
 +
@@ -475,6 +660,7 @@ diff -ruN a/src/gui/winpreview.c b/src/gui/winpreview.c
 +  gtk_widget_set_name(preview_win, "taskbar_preview");
 +  gtk_window_set_decorated(GTK_WINDOW(preview_win), FALSE);
 +  gtk_window_set_resizable(GTK_WINDOW(preview_win), FALSE);
++  gtk_window_set_accept_focus(GTK_WINDOW(preview_win), FALSE);
 +
 +  preview_box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
 +  gtk_widget_set_name(preview_box, "taskbar_preview_box");
@@ -619,7 +805,7 @@ diff -ruN a/src/gui/winpreview.c b/src/gui/winpreview.c
 +static GtkWidget *winpreview_build_card ( window_t *win )
 +{
 +  preview_card_t *card;
-+  GtkWidget *header, *icon, *title_lbl, *close_btn, *close_img;
++  GtkWidget *header, *icon, *close_btn, *close_img;
 +  gchar *appid;
 +
 +  card = g_malloc0(sizeof(*card));
@@ -647,12 +833,12 @@ diff -ruN a/src/gui/winpreview.c b/src/gui/winpreview.c
 +  taskbar_item_set_image(icon, appid);
 +  gtk_box_pack_start(GTK_BOX(header), icon, FALSE, FALSE, 0);
 +
-+  title_lbl = gtk_label_new(win->title ? win->title : "");
-+  gtk_widget_set_name(title_lbl, "taskbar_preview_title");
-+  gtk_label_set_ellipsize(GTK_LABEL(title_lbl), PANGO_ELLIPSIZE_END);
-+  gtk_label_set_max_width_chars(GTK_LABEL(title_lbl), 22);
-+  gtk_label_set_xalign(GTK_LABEL(title_lbl), 0.0);
-+  gtk_box_pack_start(GTK_BOX(header), title_lbl, TRUE, TRUE, 0);
++  card->title_lbl = gtk_label_new(win->title ? win->title : "");
++  gtk_widget_set_name(card->title_lbl, "taskbar_preview_title");
++  gtk_label_set_ellipsize(GTK_LABEL(card->title_lbl), PANGO_ELLIPSIZE_END);
++  gtk_label_set_max_width_chars(GTK_LABEL(card->title_lbl), 22);
++  gtk_label_set_xalign(GTK_LABEL(card->title_lbl), 0.0);
++  gtk_box_pack_start(GTK_BOX(header), card->title_lbl, TRUE, TRUE, 0);
 +
 +  close_btn = gtk_button_new();
 +  gtk_widget_set_name(close_btn, "taskbar_preview_close");
@@ -710,6 +896,14 @@ diff -ruN a/src/gui/winpreview.c b/src/gui/winpreview.c
 +
 +  winpreview_ensure_window();
 +  winpreview_cancel_hide();
++
++  /* Hide before rebuilding so popup_show() always maps a fresh xdg_popup */
++  if(gtk_widget_get_visible(preview_win))
++  {
++    window_collapse_popups(preview_win);
++    gtk_widget_hide(preview_win);
++  }
++  pointer_in_popup = FALSE;
 +  winpreview_clear_cards();
 +
 +  dir = bar_get_toplevel_dir(anchor);
@@ -733,9 +927,10 @@ diff -ruN a/src/gui/winpreview.c b/src/gui/winpreview.c
 +    return;
 +  }
 +
-+  current_anchor = anchor;
++  set_weak_widget(&current_anchor, anchor);
 +  gtk_widget_show_all(preview_box);
 +  gtk_window_resize(GTK_WINDOW(preview_win), 1, 1);
++  g_debug("winpreview: present %d card(s) on anchor %p", built, (void *)anchor);
 +  popup_show(anchor, preview_win, seat);
 +}
 +
@@ -747,11 +942,11 @@ diff -ruN a/src/gui/winpreview.c b/src/gui/winpreview.c
 +  GdkSeat *seat = pending_seat;
 +
 +  show_timer = 0;
-+  pending_anchor = NULL;
-+  pending_shell = NULL;
++  set_weak_widget(&pending_anchor, NULL);
++  set_weak_widget(&pending_shell, NULL);
 +  pending_seat = NULL;
 +
-+  if(pointer_in_anchor && anchor)
++  if(anchor && hovered_anchor == anchor)
 +    winpreview_present(anchor, shell, uids, seat);
 +  g_list_free(uids);
 +  return G_SOURCE_REMOVE;
@@ -769,11 +964,22 @@ diff -ruN a/src/gui/winpreview.c b/src/gui/winpreview.c
 +  return uids;
 +}
 +
++gboolean winpreview_is_hovered ( GtkWidget *anchor )
++{
++  if(!anchor || hovered_anchor != anchor)
++    return FALSE;
++  if(show_timer != 0 && pending_anchor == anchor)
++    return TRUE;
++  return (preview_win != NULL && gtk_widget_get_mapped(preview_win) &&
++      current_anchor == anchor);
++}
++
 +void winpreview_hover_enter ( GtkWidget *anchor, GtkWidget *shell,
-+    GList *windows, GdkEventCrossing *event )
++    GList *windows, GdkEvent *event )
 +{
 +  GdkSeat *seat = NULL;
 +  GList *uids;
++  gboolean is_mapped;
 +
 +  if(!anchor || !windows)
 +    return;
@@ -783,15 +989,21 @@ diff -ruN a/src/gui/winpreview.c b/src/gui/winpreview.c
 +    return;
 +  }
 +
-+  pointer_in_anchor = TRUE;
++  set_weak_widget(&hovered_anchor, anchor);
 +  winpreview_cancel_hide();
 +
-+  if(preview_win && gtk_widget_get_visible(preview_win) &&
-+      current_anchor == anchor)
++  is_mapped = (preview_win != NULL && gtk_widget_get_mapped(preview_win));
++  if(is_mapped && current_anchor == anchor)
++    return;
++  if(show_timer != 0 && pending_anchor == anchor)
 +    return;
 +
 +  if(event)
-+    seat = gdk_device_get_seat(gdk_event_get_device((GdkEvent *)event));
++  {
++    GdkDevice *dev = gdk_event_get_device(event);
++    if(dev)
++      seat = gdk_device_get_seat(dev);
++  }
 +
 +  uids = copy_window_uids(windows);
 +  if(!uids)
@@ -800,15 +1012,15 @@ diff -ruN a/src/gui/winpreview.c b/src/gui/winpreview.c
 +  winpreview_clear_pending();
 +
 +  /* Switch instantaneously when scrubbing across taskbar buttons */
-+  if(preview_win && gtk_widget_get_visible(preview_win))
++  if(is_mapped)
 +  {
 +    winpreview_present(anchor, shell, uids, seat);
 +    g_list_free(uids);
 +    return;
 +  }
 +
-+  pending_anchor = anchor;
-+  pending_shell = shell;
++  set_weak_widget(&pending_anchor, anchor);
++  set_weak_widget(&pending_shell, shell);
 +  pending_uids = uids;
 +  pending_seat = seat;
 +  show_timer = g_timeout_add(160, winpreview_show_timer_cb, NULL);
@@ -816,15 +1028,18 @@ diff -ruN a/src/gui/winpreview.c b/src/gui/winpreview.c
 +
 +void winpreview_hover_leave ( GtkWidget *anchor )
 +{
++  if(!anchor)
++    return;
++
 +  if(pending_anchor == anchor)
 +    winpreview_clear_pending();
 +
-+  if(current_anchor == anchor || pending_anchor == NULL)
-+  {
-+    pointer_in_anchor = FALSE;
-+    if(preview_win && gtk_widget_get_visible(preview_win) && !pointer_in_popup)
-+      winpreview_schedule_hide(240);
-+  }
++  if(hovered_anchor == anchor)
++    set_weak_widget(&hovered_anchor, NULL);
++
++  if(!hovered_anchor && !pointer_in_popup &&
++      preview_win && gtk_widget_get_visible(preview_win))
++    winpreview_schedule_hide(240);
 +}
 +
 +void winpreview_show_now ( GtkWidget *anchor, GtkWidget *shell,
@@ -839,14 +1054,14 @@ diff -ruN a/src/gui/winpreview.c b/src/gui/winpreview.c
 +    return;
 +
 +  winpreview_clear_pending();
-+  pointer_in_anchor = TRUE;
++  set_weak_widget(&hovered_anchor, anchor);
 +  winpreview_present(anchor, shell, uids, seat);
 +  g_list_free(uids);
 +}
 diff -ruN a/src/gui/winpreview.h b/src/gui/winpreview.h
 --- a/src/gui/winpreview.h	1969-12-31 19:00:00.000000000 -0500
-+++ b/src/gui/winpreview.h	2026-12-01 17:58:38.346630888 -0500
-@@ -0,0 +1,22 @@
++++ b/src/gui/winpreview.h	2026-12-01 18:32:38.730863578 -0500
+@@ -0,0 +1,24 @@
 +/* This entire file is licensed under GNU General Public License v3.0
 + *
 + * Kanso OS — Live graphical hover window preview popover for sfwbar.
@@ -862,8 +1077,10 @@ diff -ruN a/src/gui/winpreview.h b/src/gui/winpreview.h
 +#include "wintree.h"
 +
 +void winpreview_hover_enter ( GtkWidget *anchor, GtkWidget *shell,
-+    GList *windows, GdkEventCrossing *event );
++    GList *windows, GdkEvent *event );
 +void winpreview_hover_leave ( GtkWidget *anchor );
++gboolean winpreview_is_hovered ( GtkWidget *anchor );
++void winpreview_anchor_destroyed ( GtkWidget *anchor );
 +void winpreview_show_now ( GtkWidget *anchor, GtkWidget *shell,
 +    GList *windows, GdkSeat *seat );
 +void winpreview_hide_now ( void );
@@ -871,8 +1088,8 @@ diff -ruN a/src/gui/winpreview.h b/src/gui/winpreview.h
 +#endif
 diff -ruN a/src/ipc/ext-capture.c b/src/ipc/ext-capture.c
 --- a/src/ipc/ext-capture.c	1969-12-31 19:00:00.000000000 -0500
-+++ b/src/ipc/ext-capture.c	2026-12-01 17:58:37.427667253 -0500
-@@ -0,0 +1,827 @@
++++ b/src/ipc/ext-capture.c	2026-12-01 18:34:14.598695032 -0500
+@@ -0,0 +1,869 @@
 +/* This entire file is licensed under GNU General Public License v3.0
 + *
 + * Kanso OS — ext-foreign-toplevel-list-v1 + ext-image-copy-capture-v1 client
@@ -981,16 +1198,21 @@ diff -ruN a/src/ipc/ext-capture.c b/src/ipc/ext-capture.c
 +  }
 +}
 +
++static gboolean ext_str_valid ( const gchar *s )
++{
++  return (s && *s && g_strcmp0(s, "nil") != 0);
++}
++
 +static gboolean ext_str_eq_ci ( const gchar *a, const gchar *b )
 +{
-+  if(!a || !b || !*a || !*b)
++  if(!ext_str_valid(a) || !ext_str_valid(b))
 +    return FALSE;
 +  return g_ascii_strcasecmp(a, b) == 0;
 +}
 +
 +static gboolean ext_str_eq ( const gchar *a, const gchar *b )
 +{
-+  if(!a || !b || !*a || !*b)
++  if(!ext_str_valid(a) || !ext_str_valid(b))
 +    return FALSE;
 +  return g_strcmp0(a, b) == 0;
 +}
@@ -1013,11 +1235,17 @@ diff -ruN a/src/ipc/ext-capture.c b/src/ipc/ext-capture.c
 +  ext_toplevel_entry_t *e;
 +  window_t *win;
 +
-+  /* Drop stale bindings for closed windows */
++  /* Drop stale or mismatched bindings (e.g. closed windows or nil placeholders) */
 +  for(iter = ext_entries; iter; iter = g_list_next(iter))
 +  {
 +    e = iter->data;
-+    if(e->bound_uid && !wintree_from_id(e->bound_uid))
++    if(!e->bound_uid)
++      continue;
++    win = wintree_from_id(e->bound_uid);
++    if(!win ||
++        (!ext_str_valid(e->app_id) && !ext_str_valid(e->title)) ||
++        (!ext_str_eq_ci(e->app_id, win->appid) &&
++         !ext_str_eq(e->title, win->title)))
 +      e->bound_uid = NULL;
 +  }
 +
@@ -1030,11 +1258,13 @@ diff -ruN a/src/ipc/ext-capture.c b/src/ipc/ext-capture.c
 +    for(iter = ext_entries; iter; iter = g_list_next(iter))
 +    {
 +      e = iter->data;
-+      if(e->bound_uid)
++      if(e->bound_uid || (!ext_str_valid(e->app_id) && !ext_str_valid(e->title)))
 +        continue;
 +      if(ext_str_eq_ci(e->app_id, win->appid) && ext_str_eq(e->title, win->title))
 +      {
 +        e->bound_uid = win->uid;
++        g_debug("ext-capture: bound (exact) app='%s' title='%s'",
++            e->app_id ? e->app_id : "", e->title ? e->title : "");
 +        break;
 +      }
 +    }
@@ -1049,11 +1279,13 @@ diff -ruN a/src/ipc/ext-capture.c b/src/ipc/ext-capture.c
 +    for(iter = ext_entries; iter; iter = g_list_next(iter))
 +    {
 +      e = iter->data;
-+      if(e->bound_uid)
++      if(e->bound_uid || !ext_str_valid(e->app_id))
 +        continue;
 +      if(ext_str_eq_ci(e->app_id, win->appid))
 +      {
 +        e->bound_uid = win->uid;
++        g_debug("ext-capture: bound (app_id) app='%s' title='%s'",
++            e->app_id ? e->app_id : "", e->title ? e->title : "");
 +        break;
 +      }
 +    }
@@ -1068,11 +1300,13 @@ diff -ruN a/src/ipc/ext-capture.c b/src/ipc/ext-capture.c
 +    for(iter = ext_entries; iter; iter = g_list_next(iter))
 +    {
 +      e = iter->data;
-+      if(e->bound_uid)
++      if(e->bound_uid || !ext_str_valid(e->title))
 +        continue;
 +      if(ext_str_eq(e->title, win->title))
 +      {
 +        e->bound_uid = win->uid;
++        g_debug("ext-capture: bound (title) app='%s' title='%s'",
++            e->app_id ? e->app_id : "", e->title ? e->title : "");
 +        break;
 +      }
 +    }
@@ -1089,7 +1323,8 @@ diff -ruN a/src/ipc/ext-capture.c b/src/ipc/ext-capture.c
 +  for(iter = ext_entries; iter; iter = g_list_next(iter))
 +  {
 +    ext_toplevel_entry_t *e = iter->data;
-+    if(e->bound_uid == win->uid)
++    if(e->bound_uid == win->uid &&
++        (ext_str_valid(e->app_id) || ext_str_valid(e->title)))
 +      return e;
 +  }
 +
@@ -1456,6 +1691,8 @@ diff -ruN a/src/ipc/ext-capture.c b/src/ipc/ext-capture.c
 +    session->wl_frame = NULL;
 +  ext_image_copy_capture_frame_v1_destroy(frame);
 +
++  g_debug("ext-capture: frame failed (reason=%u)", reason);
++
 +  if(session->stopped)
 +    return;
 +
@@ -1544,15 +1781,22 @@ diff -ruN a/src/ipc/ext-capture.c b/src/ipc/ext-capture.c
 +{
 +  ext_capture_session_t *session = data;
 +
-+  if(session->pending_w > 0 && session->pending_h > 0 &&
-+      session->pending_rank > 0)
++  if(session->pending_w > 0 && session->pending_h > 0)
 +  {
 +    session->width = session->pending_w;
 +    session->height = session->pending_h;
-+    session->shm_format = session->pending_fmt;
-+    session->constraints_ready = TRUE;
 +  }
++  if(session->pending_rank > 0)
++    session->shm_format = session->pending_fmt;
 +  session->pending_rank = 0;
++
++  if(session->width > 0 && session->height > 0 &&
++      ext_capture_format_rank(session->shm_format) > 0)
++    session->constraints_ready = TRUE;
++
++  g_debug("ext-capture: session constraints %ux%u fmt=0x%08x ready=%d",
++      session->width, session->height, session->shm_format,
++      session->constraints_ready);
 +
 +  if(!session->stopped && !session->wl_frame && !session->next_frame_timer)
 +    ext_capture_request_next(session);
@@ -1562,6 +1806,7 @@ diff -ruN a/src/ipc/ext-capture.c b/src/ipc/ext-capture.c
 +    struct ext_image_copy_capture_session_v1 *wl_session )
 +{
 +  ext_capture_session_t *session = data;
++  g_debug("ext-capture: session stopped");
 +  session->stopped = TRUE;
 +  if(session->next_frame_timer)
 +  {
@@ -1596,14 +1841,22 @@ diff -ruN a/src/ipc/ext-capture.c b/src/ipc/ext-capture.c
 +      &ext_image_copy_capture_manager_v1_interface);
 +
 +  if(!ext_capture_is_available())
++  {
++    g_debug("ext-capture: protocols unavailable (shm=%p list=%p src=%p copy=%p)",
++        (void *)cap_shm, (void *)cap_toplevel_list,
++        (void *)cap_source_mgr, (void *)cap_copy_mgr);
 +    return;
++  }
 +
 +  ext_foreign_toplevel_list_v1_add_listener(cap_toplevel_list,
 +      &ext_list_listener, NULL);
 +  wintree_listener_register(&ext_wintree_listener, NULL);
 +
 +  if( (wdisp = ext_capture_wl_display()) )
++  {
 +    wl_display_roundtrip(wdisp);
++    wl_display_roundtrip(wdisp);
++  }
 +  ext_capture_sync_bindings();
 +}
 +
@@ -1625,7 +1878,11 @@ diff -ruN a/src/ipc/ext-capture.c b/src/ipc/ext-capture.c
 +
 +  entry = ext_capture_find_entry(win);
 +  if(!entry || !entry->handle)
++  {
++    g_debug("ext-capture: no ext toplevel match for app='%s' title='%s'",
++        win->appid ? win->appid : "", win->title ? win->title : "");
 +    return NULL;
++  }
 +
 +  session = g_malloc0(sizeof(*session));
 +  session->win_uid = win->uid;
@@ -1660,6 +1917,8 @@ diff -ruN a/src/ipc/ext-capture.c b/src/ipc/ext-capture.c
 +  if( (wdisp = ext_capture_wl_display()) )
 +    wl_display_flush(wdisp);
 +
++  g_debug("ext-capture: started session for app='%s' title='%s'",
++      win->appid ? win->appid : "", win->title ? win->title : "");
 +  return session;
 +}
 +
@@ -1702,7 +1961,7 @@ diff -ruN a/src/ipc/ext-capture.c b/src/ipc/ext-capture.c
 +}
 diff -ruN a/src/ipc/ext-capture.h b/src/ipc/ext-capture.h
 --- a/src/ipc/ext-capture.h	1969-12-31 19:00:00.000000000 -0500
-+++ b/src/ipc/ext-capture.h	2026-12-01 17:58:36.127718657 -0500
++++ b/src/ipc/ext-capture.h	2026-12-01 18:31:20.584369327 -0500
 @@ -0,0 +1,25 @@
 +/* This entire file is licensed under GNU General Public License v3.0
 + *
@@ -1731,7 +1990,7 @@ diff -ruN a/src/ipc/ext-capture.h b/src/ipc/ext-capture.h
 +#endif
 diff -ruN a/src/sfwbar.c b/src/sfwbar.c
 --- a/src/sfwbar.c	2026-03-18 03:53:36.000000000 -0400
-+++ b/src/sfwbar.c	2026-12-01 17:58:59.296795650 -0500
++++ b/src/sfwbar.c	2026-12-01 18:31:20.584404048 -0500
 @@ -10,6 +10,7 @@
  #include "meson.h"
  #include "wayland.h"
@@ -1748,3 +2007,15 @@ diff -ruN a/src/sfwbar.c b/src/sfwbar.c
    ew_init();
    cw_init();
    app_info_init();
+diff -ruN a/src/window.c b/src/window.c
+--- a/src/window.c	2026-03-18 03:53:36.000000000 -0400
++++ b/src/window.c	2026-12-01 18:31:53.876599835 -0500
+@@ -33,6 +33,8 @@
+ 
+   if(refs && !g_list_find(*refs, ref))
+     *refs = g_list_prepend(*refs ,ref);
++  g_signal_handlers_disconnect_by_func(G_OBJECT(ref),
++      G_CALLBACK(window_unref), self);
+   g_signal_connect(G_OBJECT(ref),"unmap",G_CALLBACK(window_unref),self);
+ }
+ 

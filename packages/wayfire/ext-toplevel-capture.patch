@@ -1,5 +1,3 @@
-diff --git a/plugins/protocols/ext-toplevel.cpp b/plugins/protocols/ext-toplevel.cpp
-index 1861846..9141e43 100644
 --- a/plugins/protocols/ext-toplevel.cpp
 +++ b/plugins/protocols/ext-toplevel.cpp
 @@ -1,10 +1,17 @@
@@ -265,7 +263,7 @@ index 1861846..9141e43 100644
 +            return;
 +        }
 +
-+        update_constraints(false);
++        update_constraints(true);
 +        rebuild_instance_manager();
 +        if (view)
 +        {
@@ -423,7 +421,7 @@ index 1861846..9141e43 100644
  class wayfire_foreign_toplevel;
  using foreign_toplevel_map_type = std::map<wayfire_toplevel_view, std::unique_ptr<wayfire_foreign_toplevel>>;
  
-@@ -63,10 +463,26 @@ class wayfire_ext_foreign_toplevel
+@@ -63,10 +463,26 @@
  
      virtual ~wayfire_ext_foreign_toplevel()
      {
@@ -450,7 +448,7 @@ index 1861846..9141e43 100644
    protected:
      virtual void init_request_handlers()
      {
-@@ -118,6 +534,8 @@ class wayfire_ext_foreign_toplevel
+@@ -118,6 +534,8 @@
      {
          toplevel_send_state();
      };
@@ -459,7 +457,7 @@ index 1861846..9141e43 100644
  };
  
  class wayfire_ext_foreign_toplevel_protocol_impl : public wf::plugin_interface_t
-@@ -132,6 +550,24 @@ class wayfire_ext_foreign_toplevel_protocol_impl : public wf::plugin_interface_t
+@@ -132,11 +550,34 @@
              return;
          }
  
@@ -484,7 +482,17 @@ index 1861846..9141e43 100644
          wf::get_core().connect(&on_view_mapped);
          wf::get_core().connect(&on_view_unmapped);
  
-@@ -145,10 +581,12 @@ class wayfire_ext_foreign_toplevel_protocol_impl : public wf::plugin_interface_t
+         for (auto& view : wf::get_core().get_all_views())
+         {
++            if (!view->is_mapped())
++            {
++                continue;
++            }
++
+             wf::view_mapped_signal data{};
+             data.view = view;
+             on_view_mapped.emit(&data);
+@@ -145,10 +586,12 @@
  
      void fini() override
      {
@@ -498,7 +506,26 @@ index 1861846..9141e43 100644
      }
  
      bool is_unloadable() override
-@@ -171,17 +609,28 @@ class wayfire_ext_foreign_toplevel_protocol_impl : public wf::plugin_interface_t
+@@ -161,6 +604,18 @@
+     {
+         if (auto toplevel = wf::toplevel_cast(ev->view))
+         {
++            if (!toplevel->is_mapped())
++            {
++                return;
++            }
++
++            auto existing = handle_for_view.find(toplevel);
++            if (existing != handle_for_view.end())
++            {
++                ext_for_handle.erase(existing->second->get_handle());
++                handle_for_view.erase(existing);
++            }
++
+             struct wlr_ext_foreign_toplevel_handle_v1_state new_state;
+             get_state(toplevel, &new_state);
+ 
+@@ -171,17 +626,28 @@
                  return;
              }
  
