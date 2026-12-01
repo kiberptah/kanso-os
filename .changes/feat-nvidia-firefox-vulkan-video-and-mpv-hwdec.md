@@ -1,0 +1,2 @@
+- Configured `calamares/jobs/gpu-detect.sh` to drop in `/usr/lib/firefox/browser/defaults/preferences/kanso-nvidia.js` on Turing+ NVIDIA installs, enabling sandbox-safe Vulkan Video hardware decoding (`VK_KHR_video_decode_*` across H.264/HEVC/VP9/AV1) while keeping Firefox's RDD sandbox enabled.
+- Added `/etc/skel/.config/mpv/mpv.conf` (`hwdec=auto-safe`) in `kanso-desktop-config` for out-of-the-box hardware video decoding across NVIDIA NVDEC, AMD/Intel VA-API, and VMs.

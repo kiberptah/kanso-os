@@ -1,40 +1,39 @@
-diff -ruN a/metadata/blur.xml b/metadata/blur.xml
---- a/metadata/blur.xml	2026-11-30 12:56:05.295082427 +0000
-+++ b/metadata/blur.xml	2026-11-30 12:56:05.332610929 +0000
+--- a/metadata/blur.xml	2026-11-30 18:44:00.164848726 -0500
++++ b/metadata/blur.xml	2026-11-30 18:44:45.835083487 -0500
 @@ -125,6 +125,40 @@
  			<min>0</min>
  			<max>10</max>
  		</option>
-+		<!-- Acrylic (Kanso OS Kawase extensions) -->
++		<!-- Acrylic (Kanso OS full-resolution blend extensions) -->
 +		<option name="noise_strength" type="double">
 +			<_short>Acrylic noise grain strength</_short>
-+			<_long>Procedural screen-space noise grain opacity blended on the final Kawase upsample pass to eliminate banding and create a frosted Acrylic texture.</_long>
++			<_long>Procedural screen-space noise grain opacity blended at native resolution on the final blur blend pass to eliminate banding and create a frosted Acrylic texture.</_long>
 +			<default>0.022</default>
 +			<min>0.0</min>
 +			<max>0.2</max>
 +		</option>
 +		<option name="vibrancy" type="double">
 +			<_short>Acrylic vibrancy</_short>
-+			<_long>Selective saturation boost applied to muted colors on the final Kawase upsample pass without clipping already-saturated pixels.</_long>
++			<_long>Selective saturation boost applied to muted colors on the final blur blend pass without clipping already-saturated pixels.</_long>
 +			<default>0.25</default>
 +			<min>-1.0</min>
 +			<max>2.0</max>
 +		</option>
 +		<option name="contrast" type="double">
 +			<_short>Acrylic contrast</_short>
-+			<_long>Contrast curve multiplier applied on the final Kawase upsample pass (1.0 is neutral).</_long>
++			<_long>Contrast curve multiplier applied on the final blur blend pass (1.0 is neutral).</_long>
 +			<default>1.04</default>
 +			<min>0.5</min>
 +			<max>2.0</max>
 +		</option>
 +		<option name="tint_color" type="color">
 +			<_short>Acrylic tint color</_short>
-+			<_long>Tint overlay color blended onto the final Kawase Acrylic pass.</_long>
++			<_long>Tint overlay color blended onto the final Acrylic blur pass.</_long>
 +			<default>#14161eff</default>
 +		</option>
 +		<option name="tint_alpha" type="double">
 +			<_short>Acrylic tint opacity</_short>
-+			<_long>Blend strength of the Acrylic tint color on the final Kawase upsample pass (0.0 disables tinting).</_long>
++			<_long>Blend strength of the Acrylic tint color on the final blur blend pass (0.0 disables tinting).</_long>
 +			<default>0.12</default>
 +			<min>0.0</min>
 +			<max>1.0</max>
@@ -42,21 +41,51 @@ diff -ruN a/metadata/blur.xml b/metadata/blur.xml
  		<!-- Bokeh -->
  		<option name="bokeh_offset" type="double">
  			<_short>Bokeh offset</_short>
-diff -ruN a/plugins/blur/kawase.cpp b/plugins/blur/kawase.cpp
---- a/plugins/blur/kawase.cpp	2026-11-30 12:56:05.299393392 +0000
-+++ b/plugins/blur/kawase.cpp	2026-11-30 12:56:05.332679050 +0000
-@@ -41,9 +41,22 @@
- uniform float offset;
- uniform vec2 halfpixel;
+--- a/plugins/blur/blur-base.cpp	2026-11-30 18:44:00.734419283 -0500
++++ b/plugins/blur/blur-base.cpp	2026-11-30 18:44:45.835152589 -0500
+@@ -8,6 +8,27 @@
+ #include <wayfire/output.hpp>
+ #include <wayfire/workspace-set.hpp>
+ #include <wayfire/util/log.hpp>
++#include <memory>
++#include <unordered_map>
++
++namespace
++{
++struct acrylic_options_t
++{
++    wf::option_wrapper_t<double> noise_strength{"blur/noise_strength"};
++    wf::option_wrapper_t<double> vibrancy{"blur/vibrancy"};
++    wf::option_wrapper_t<double> contrast{"blur/contrast"};
++    wf::option_wrapper_t<wf::color_t> tint_color{"blur/tint_color"};
++    wf::option_wrapper_t<double> tint_alpha{"blur/tint_alpha"};
++};
++
++std::unordered_map<const wf_blur_base*, std::unique_ptr<acrylic_options_t>>&
++get_acrylic_options_map()
++{
++    static std::unordered_map<const wf_blur_base*, std::unique_ptr<acrylic_options_t>> map;
++    return map;
++}
++}
+ 
+ static const char *blur_blend_vertex_shader =
+     R"(
+@@ -39,6 +60,11 @@
+ uniform float alpha_threshold;
+ uniform float alpha_exponent;
  uniform sampler2D bg_texture;
-+uniform float apply_acrylic;
 +uniform float noise_strength;
 +uniform float vibrancy;
 +uniform float contrast;
 +uniform vec3 tint_color;
 +uniform float tint_alpha;
  
- varying highp vec2 uv;
+ varying highp vec2 uvpos[2];
+ 
+@@ -50,13 +76,48 @@
+     return mix(intensity, rgb, adjustment);
+ }
  
 +float acrylic_hash(vec2 p)
 +{
@@ -67,86 +96,83 @@ diff -ruN a/plugins/blur/kawase.cpp b/plugins/blur/kawase.cpp
 +
  void main()
  {
-     vec4 sum = texture2D(bg_texture, uv + vec2(-halfpixel.x * 2.0, 0.0) * offset);
-@@ -54,14 +67,55 @@
-     sum += texture2D(bg_texture, uv + vec2(halfpixel.x, -halfpixel.y) * offset) * 2.0;
-     sum += texture2D(bg_texture, uv + vec2(0.0, -halfpixel.y * 2.0) * offset);
-     sum += texture2D(bg_texture, uv + vec2(-halfpixel.x, -halfpixel.y) * offset) * 2.0;
--    gl_FragColor = sum / 12.0;
-+    vec4 color = sum / 12.0;
+     vec4 bp = texture2D(bg_texture, uvpos[1]);
+     bp = vec4(saturation(bp.rgb, sat), bp.a);
+     vec4 wp = get_pixel(uvpos[0]);
+     float blur_alpha = clamp(wp.a / alpha_threshold, 0.0, 1.0);
+-    vec4 c = pow(blur_alpha, alpha_exponent) * bp;
++    float blur_weight = pow(blur_alpha, alpha_exponent);
 +
-+    if (apply_acrylic > 0.5)
++    if (blur_weight > 0.0001 && bp.a > 0.0001)
 +    {
-+        vec3 col = clamp(color.rgb, 0.0, 1.0);
++        vec3 col = clamp(bp.rgb / bp.a, 0.0, 1.0);
 +
 +        // 1. Selective vibrancy: boost muted colors without clipping saturated pixels
 +        float max_c = max(col.r, max(col.g, col.b));
 +        float min_c = min(col.r, min(col.g, col.b));
-+        float sat = max_c - min_c;
++        float sat_c = max_c - min_c;
 +        float luma = dot(col, vec3(0.2126, 0.7152, 0.0722));
-+        float vib_factor = 1.0 + vibrancy * (1.0 - sat);
++        float vib_factor = 1.0 + vibrancy * (1.0 - sat_c);
 +        col = clamp(mix(vec3(luma), col, vib_factor), 0.0, 1.0);
 +
 +        // 2. Contrast curve & Acrylic tint overlay
 +        col = clamp((col - 0.5) * contrast + 0.5, 0.0, 1.0);
 +        col = mix(col, tint_color, clamp(tint_alpha, 0.0, 1.0));
 +
-+        // 3. Procedural screen-space noise grain (eliminates color banding)
++        // 3. Full-resolution screen-space noise grain (damage- and degrade-invariant)
 +        if (noise_strength > 0.0001)
 +        {
-+            float grain = (acrylic_hash(gl_FragCoord.xy) - 0.5) * 2.0 * noise_strength;
++            float grain = (acrylic_hash(floor(gl_FragCoord.xy)) - 0.5) * 2.0 * noise_strength;
 +            col = clamp(col + vec3(grain), 0.0, 1.0);
 +        }
 +
-+        color.rgb = col;
++        bp.rgb = col * bp.a;
 +    }
 +
-+    gl_FragColor = color;
++    vec4 c = blur_weight * bp;
+     gl_FragColor = wp + (1.0 - wp.a) * c;
  })";
  
- class wf_kawase_blur : public wf_blur_base
- {
-+  private:
-+    wf::option_wrapper_t<double> noise_strength_opt{"blur/noise_strength"};
-+    wf::option_wrapper_t<double> vibrancy_opt{"blur/vibrancy"};
-+    wf::option_wrapper_t<double> contrast_opt{"blur/contrast"};
-+    wf::option_wrapper_t<wf::color_t> tint_color_opt{"blur/tint_color"};
-+    wf::option_wrapper_t<double> tint_alpha_opt{"blur/tint_alpha"};
+@@ -82,6 +143,14 @@
+     this->degrade_opt.set_callback(options_changed);
+     this->iterations_opt.set_callback(options_changed);
+ 
++    auto acrylic = std::make_unique<acrylic_options_t>();
++    acrylic->noise_strength.set_callback(options_changed);
++    acrylic->vibrancy.set_callback(options_changed);
++    acrylic->contrast.set_callback(options_changed);
++    acrylic->tint_color.set_callback(options_changed);
++    acrylic->tint_alpha.set_callback(options_changed);
++    get_acrylic_options_map()[this] = std::move(acrylic);
 +
-   public:
-     wf_kawase_blur() : wf_blur_base("kawase")
+     wf::gles::run_in_context_if_gles([&]
      {
-+        noise_strength_opt.set_callback(options_changed);
-+        vibrancy_opt.set_callback(options_changed);
-+        contrast_opt.set_callback(options_changed);
-+        tint_color_opt.set_callback(options_changed);
-+        tint_alpha_opt.set_callback(options_changed);
+         blend_program.compile(blur_blend_vertex_shader, blur_blend_fragment_shader);
+@@ -90,6 +159,7 @@
+ 
+ wf_blur_base::~wf_blur_base()
+ {
++    get_acrylic_options_map().erase(this);
+     wf::gles::run_in_context_if_gles([&]
+     {
+         program[0].free_resources();
+@@ -283,6 +353,19 @@
+     blend_program.uniform1f("alpha_threshold", alpha_threshold_opt);
+     blend_program.uniform1f("alpha_exponent", alpha_exponent_opt);
+ 
++    const auto& acrylic = *get_acrylic_options_map().at(this);
++    wf::color_t tint = acrylic.tint_color;
++    blend_program.uniform1f("noise_strength",
++        static_cast<float>(static_cast<double>(acrylic.noise_strength)));
++    blend_program.uniform1f("vibrancy",
++        static_cast<float>(static_cast<double>(acrylic.vibrancy)));
++    blend_program.uniform1f("contrast",
++        static_cast<float>(static_cast<double>(acrylic.contrast)));
++    blend_program.uniform3f("tint_color", static_cast<float>(tint.r),
++        static_cast<float>(tint.g), static_cast<float>(tint.b));
++    blend_program.uniform1f("tint_alpha",
++        static_cast<float>(static_cast<double>(acrylic.tint_alpha)));
 +
-         wf::gles::run_in_context_if_gles([&]
-         {
-             program[0].set_simple(OpenGL::compile_program(kawase_vertex_shader,
-@@ -110,9 +164,16 @@
-         program[0].deactivate();
- 
-         /* Upsample */
-+        wf::color_t tint = tint_color_opt;
-         program[1].use(wf::TEXTURE_TYPE_RGBA);
-         program[1].attrib_pointer("position", 2, 0, vertexData);
-         program[1].uniform1f("offset", offset);
-+        program[1].uniform1f("noise_strength", static_cast<float>(noise_strength_opt));
-+        program[1].uniform1f("vibrancy", static_cast<float>(vibrancy_opt));
-+        program[1].uniform1f("contrast", static_cast<float>(contrast_opt));
-+        program[1].uniform3f("tint_color", static_cast<float>(tint.r),
-+            static_cast<float>(tint.g), static_cast<float>(tint.b));
-+        program[1].uniform1f("tint_alpha", static_cast<float>(tint_alpha_opt));
-         for (int i = iterations - 1; i >= 0; i--)
-         {
-             sampleWidth  = width / (1 << i);
-@@ -120,6 +181,7 @@
- 
-             auto region = blur_region * (1.0 / (1 << i));
- 
-+            program[1].uniform1f("apply_acrylic", i == 0 ? 1.0f : 0.0f);
-             program[1].uniform2f("halfpixel",
-                 0.5f / sampleWidth, 0.5f / sampleHeight);
-             render_iteration(region, fb[1 - i % 2], fb[i % 2], sampleWidth,
+     blend_program.set_active_texture(src_tex);
+     GL_CALL(glActiveTexture(GL_TEXTURE0 + 1));
+     GL_CALL(glBindTexture(GL_TEXTURE_2D, blurred_background.tex_id));

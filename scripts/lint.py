@@ -404,6 +404,7 @@ def check_scripts(res: LintResult, strict: bool) -> None:
     # 3. Bash strict header & shellcheck
     sh_files = [p for p in iter_repo_files(REPO_ROOT) if p.suffix == ".sh"]
     for extra_sh in (
+        REPO_ROOT / "configs" / "bin" / "kanso-lock",
         REPO_ROOT / "configs" / "bin" / "kanso-session",
         REPO_ROOT / "archiso" / "airootfs" / "usr" / "local" / "bin" / "kanso-live-session",
         REPO_ROOT / "archiso" / "airootfs" / "usr" / "local" / "bin" / "kanso-calamares-launch",

@@ -2,7 +2,7 @@
 
 pkgname=kanso-desktop-config
 pkgver=0.1.0
-pkgrel=1
+pkgrel=2
 pkgdesc='Kanso OS turnkey /etc/skel desktop configs, dual Dark/Light Acrylic themes, greetd-regreet templates, and kanso-theme-toggle'
 arch=('any')
 url='https://github.com/kiberptah/kanso-os'
@@ -63,11 +63,13 @@ package() {
   install -Dm644 "${src}/wallpapers/kanso-light.png" \
     "${pkgdir}/usr/share/backgrounds/kanso/kanso-light.png"
 
-  # 5. Atomic Dark <-> Light switcher CLI, Wayfire session launcher & login profile hook
+  # 5. Atomic Dark <-> Light switcher CLI, Wayfire session/lock wrappers & login profile hook
   install -Dm755 "${src}/bin/kanso-theme-toggle" \
     "${pkgdir}/usr/bin/kanso-theme-toggle"
   install -Dm755 "${src}/bin/kanso-session" \
     "${pkgdir}/usr/bin/kanso-session"
+  install -Dm755 "${src}/bin/kanso-lock" \
+    "${pkgdir}/usr/bin/kanso-lock"
   install -Dm644 "${src}/etc/profile.d/50-kanso-session.sh" \
     "${pkgdir}/etc/profile.d/50-kanso-session.sh"
 }

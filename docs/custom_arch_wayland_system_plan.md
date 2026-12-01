@@ -261,8 +261,8 @@ Graduates the exact same client architecture to public scale, faster security SL
 ### Mandatory Patch: Wayfire Acrylic Shader
 Stock Wayfire provides multi-pass Kawase blur (`method = kawase`), window opacity (`alpha`), and saturation/brightness (`obs`), but **lacks native noise grain, contrast curve, and vibrancy shaders**.
 
-* **Target Files:** `plugins/blur/kawase.cpp` and `metadata/blur.xml` inside the `wayfire` source tree.
-* **Modification Scope:** Extend the final Kawase upsample GLSL fragment shader and expose live-configurable `wayfire.ini` plugin options (`noise_strength`, `vibrancy`, `contrast`, `tint_color`, `tint_alpha`) so both `kanso-settings` (Appearance page) and `wcm` can adjust Acrylic parameters in real time without recompiling Wayfire:
+* **Target Files:** `plugins/blur/blur-base.cpp` and `metadata/blur.xml` inside the `wayfire` source tree.
+* **Modification Scope:** Extend the native-resolution `blur_blend_fragment_shader` (on `target_fb`, avoiding half/third-res downsampled blur FBO artifacts and partial-damage origin shifts) and expose live-configurable `wayfire.ini` plugin options (`noise_strength`, `vibrancy`, `contrast`, `tint_color`, `tint_alpha`) so both `kanso-settings` (Appearance page) and `wcm` can adjust Acrylic parameters in real time without recompiling Wayfire:
   1. **Vibrancy pass:** Boost saturation selectively on muted colors without clipping already-saturated pixels.
   2. **Contrast & tint curve:** Subtle luminosity/contrast adjustment and configurable acrylic tint overlay.
   3. **Procedural noise grain:** Lightweight screen-space hash noise blended at configurable opacity (~1.5%–3% default) to eliminate color banding and reproduce the Windows Acrylic frosted texture.
@@ -438,7 +438,7 @@ To keep autonomous agents reliable and prevent silent drift:
 
 ## 9. Development Stages & Progress Tracker
 
-> **Current Stage:** `Stage 4 — Real Hardware Validation (NVIDIA & Acrylic Polish)` *(Ready to Start — Stage 3 Completed)*
+> **Current Stage:** `Stage 5 — Unified Settings Hub (kanso-settings)` *(Ready to Start — Stage 4 Completed)*
 
 ### Stage Status Overview
 | Stage | Name | Status | Primary Milestone |
@@ -447,8 +447,8 @@ To keep autonomous agents reliable and prevent silent drift:
 | **Stage 1** | Patched Wayfire & Package Repo (`[kanso-local]` / `[kanso]`) | `Completed` | Clean chroot builds of patched `wayfire`, `wayfire-plugins-extra 0.11.2`, `pixdecor`, AUR stack (`paru`, `sfwbar`, `xfce-polkit`, `bibata-cursor-theme-bin`, `ttf-plus-jakarta-sans`, live-only `calamares`), `[kanso-local]` & GitHub `[kanso]` staging |
 | **Stage 2** | Turnkey Desktop & Dual-Mode Acrylic Config | `Completed` | `kanso-desktop-config` (`/etc/skel`, Dark/Light Acrylic CSS & Kvantum, `wayfire.ini`, `greetd-regreet`, `kanso-theme-toggle`, wallpapers) |
 | **Stage 3** | UEFI Live ISO & Calamares v1 MVP Installer | `Completed` | Offline UEFI `archiso` ISO + Calamares v1 MVP verified in air-gapped VirtualBox UEFI tests (both unencrypted Btrfs and LUKS2+Btrfs installs, dual-kernel `systemd-boot`, `greetd-regreet` -> Wayfire login, pristine `snapper`, offline PGP keyring, zero KDE/Calamares remnants) |
-| **Stage 4** | Real Hardware Validation (NVIDIA & Acrylic Polish) | `Not Started` *(Next)* | Live USB + offline install on NVIDIA hardware; tuned Acrylic blur/noise defaults, explicit sync, VA-API, suspend/resume |
-| **Stage 5** | Unified Settings Hub (`kanso-settings`) | `Not Started` | Standalone GTK3/Rust `kanso-settings` MVP (Appearance & Acrylic + System Updates pages + sidebar utility launchers) |
+| **Stage 4** | Real Hardware Validation (NVIDIA & Acrylic Polish) | `Completed` | Verified on real NVIDIA RTX 3070 hardware: full-res screen-space Acrylic shader (`wayfire 0.11.0-1.2`), explicit sync (`wp_linux_drm_syncobj_manager_v1`), sandbox-safe Firefox Vulkan Video + `mpv` NVDEC, reliable NVIDIA suspend/resume, and `kanso-lock` blank-password safety (`kanso-desktop-config 0.1.0-2`) |
+| **Stage 5** | Unified Settings Hub (`kanso-settings`) | `Not Started` *(Next)* | Standalone GTK3/Rust `kanso-settings` MVP (Appearance & Acrylic + System Updates pages + sidebar utility launchers) |
 | **Stage 6** | Autonomous Tier 2 Batched Release & Update Pipeline | `Not Started` | `smoke-test-vm.sh`, `ai-audit.py`, and unattended `N-1 → N` batched snapshot bump & upgrade via `kanso-settings` |
 | **Stage 7** | v2+ Installer Extensibility & Public Release Graduation | `Not Started` | Calamares v2+ QML pages, Limine boot-menu snapshots, self-hosted staged mirrors, `[kanso-security]`, `kanso-keyring`, `kanso-migrate` |
 

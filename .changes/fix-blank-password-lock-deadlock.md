@@ -1,0 +1,2 @@
+- Added `/usr/bin/kanso-lock` wrapper in `kanso-desktop-config` (`0.1.0-2`) and wired `swayidle` + `Super+L` in `wayfire.ini` to guard against upstream `hyprlock 0.9.x` blank-password startup deadlocks (skipping screen lock on passwordless accounts while keeping DPMS active, and passing `--grace 2` on idle lock for passworded accounts).
+- Cleaned removed `hyprlock 0.9.7` keys (`disable_loading_bar`, `grace`) from `/etc/skel/.config/hypr/hyprlock.conf` and enabled `ignore_empty_input = true`.

@@ -47,11 +47,20 @@ if has_modern_nvidia; then
 # Kanso OS — Preserve NVIDIA VRAM across suspend and hibernate
 options nvidia NVreg_PreserveVideoMemoryAllocations=1
 EOF
+    if [[ -d /usr/lib/firefox/browser/defaults/preferences ]]; then
+        cat > /usr/lib/firefox/browser/defaults/preferences/kanso-nvidia.js <<'EOF'
+// Kanso OS — Enable sandbox-safe Vulkan Video hardware decoding on Turing+ NVIDIA GPUs
+// Uses VK_KHR_video_decode_* while keeping Firefox's RDD process sandbox enabled.
+pref("media.hardware-video-decoding-vulkan.enabled", true);
+pref("media.hardware-video-decoding-vulkan.force-enabled", true);
+EOF
+    fi
     for svc in nvidia-suspend.service nvidia-hibernate.service nvidia-resume.service nvidia-suspend-then-hibernate.service; do
         systemctl enable "${svc}" >/dev/null 2>&1 || true
     done
 else
     echo "[kanso-calamares] Non-NVIDIA / VM / Fallback system detected; stripping nvidia-* packages..."
+    rm -f /usr/lib/firefox/browser/defaults/preferences/kanso-nvidia.js
     NVIDIA_CANDIDATES=(
         lib32-nvidia-utils
         libva-nvidia-driver

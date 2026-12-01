@@ -3,7 +3,7 @@
 
 pkgname=wayfire
 pkgver=0.11.0
-pkgrel=1.1
+pkgrel=1.2
 pkgdesc='3D Wayland compositor with Kanso OS live-tunable Acrylic Kawase blur shader'
 arch=('x86_64')
 url='https://wayfire.org/'
@@ -56,7 +56,7 @@ b2sums=(
   'SKIP'
   'SKIP'
   'SKIP'
-  '7c69d786c5d4c3ceb873e883a268f15ffbc36d00d051599970d6211cf86e536e96d5d97c80417055e92538d90186d837214246007be767404850f35d466a3295'
+  'f6486b408fd7eed50d8ad59cd85a0ccc9a3d362a5f3d6f6eb46c5a1d1d27987fe37cdfe4c5db00a5b7f23ffc42162b17c687ddef37d267139571b15db8b3698c'
 )
 
 prepare() {

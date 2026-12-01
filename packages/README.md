@@ -4,7 +4,7 @@ This directory contains:
 
 * **`aur-packages.txt`** — Unpatched upstream AUR packages compiled into `[kanso-local]` and GitHub `[kanso]` against the snapshot date in `snapshot.env`.
 * **Custom PKGBUILDs:**
-  * `wayfire/` — Arch official `wayfire` (`0.11.0-1.1`) PKGBUILD + `acrylic-kawase.patch` (live-tunable Acrylic Kawase shader on `plugins/blur/kawase.cpp` and `metadata/blur.xml`).
+  * `wayfire/` — Arch official `wayfire` (`0.11.0-1.2`) PKGBUILD + `acrylic-kawase.patch` (live-tunable full-resolution Acrylic shader on `plugins/blur/blur-base.cpp` and `metadata/blur.xml`).
   * `wayfire-plugins-extra/` — Official `wayfire-plugins-extra` (`0.11.2`) built against patched `wayfire 0.11.0`.
   * `pixdecor/` — Isolated `pixdecor` (`0.11.0.d74909d`) window decoration plugin built against patched `wayfire 0.11.0`.
   * `kanso-mirrorlist/` — Generates `/etc/pacman.d/kanso-mirrorlist` pinned to `SNAPSHOT_DATE` from `snapshot.env`.

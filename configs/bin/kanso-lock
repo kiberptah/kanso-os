@@ -1,0 +1,105 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Kanso OS — Safe Wayland Screen Lock Wrapper
+# Guards against upstream hyprlock 0.9.x blank-password startup deadlocks:
+#   - Accounts with no password skip hyprlock cleanly (idle/sleep rely on DPMS;
+#     manual Super+L shows a notification instead of permanently locking out).
+#   - Accounts with a password launch hyprlock (preventing duplicate instances
+#     and passing --grace 2 on idle timeouts).
+
+MODE="manual"
+DRY_RUN=0
+
+while (($# > 0)); do
+    case "$1" in
+        --idle)
+            MODE="idle"
+            ;;
+        --sleep)
+            MODE="sleep"
+            ;;
+        --manual)
+            MODE="manual"
+            ;;
+        --dry-run)
+            DRY_RUN=1
+            ;;
+        -h|--help)
+            cat <<'EOF'
+Usage: kanso-lock [--idle|--sleep|--manual] [--dry-run]
+
+Safely locks the Wayfire session via hyprlock, skipping screen lock when the
+current user account has an empty password (which deadlocks upstream hyprlock).
+EOF
+            exit 0
+            ;;
+        *)
+            printf 'kanso-lock: unknown option: %s\n' "$1" >&2
+            exit 2
+            ;;
+    esac
+    shift
+done
+
+CURRENT_USER="${USER:-$(id -un)}"
+
+has_blank_password() {
+    # Deterministic override for automated headless testing only
+    if [[ -n "${KANSO_LOCK_TEST_BLANK_PASSWORD:-}" ]]; then
+        [[ "${KANSO_LOCK_TEST_BLANK_PASSWORD}" == "1" ]]
+        return
+    fi
+
+    # 1. Check passwd -S for explicit NP (no password, e.g. `passwd -d`)
+    if command -v passwd >/dev/null 2>&1; then
+        local status
+        status="$(passwd -S "${CURRENT_USER}" 2>/dev/null | awk '{print $2}' || true)"
+        if [[ "${status}" == "NP" ]]; then
+            return 0
+        fi
+    fi
+
+    # 2. Check unix_chkpwd with an empty password (catches hashed empty passwords
+    #    created by Calamares without touching pam_faillock)
+    if [[ -x /usr/bin/unix_chkpwd ]]; then
+        if printf '\0' | /usr/bin/unix_chkpwd "${CURRENT_USER}" nullok >/dev/null 2>&1; then
+            return 0
+        fi
+    fi
+
+    return 1
+}
+
+if has_blank_password; then
+    if ((DRY_RUN)); then
+        printf '[DRY-RUN] skip hyprlock (mode=%s, user=%s has blank password)\n' "${MODE}" "${CURRENT_USER}"
+        exit 0
+    fi
+    if [[ "${MODE}" == "manual" ]] && command -v notify-send >/dev/null 2>&1; then
+        notify-send -a "Kanso OS" -u normal \
+            "Screen Lock Skipped" \
+            "Your account has no password. Set a password with 'passwd' to enable screen locking." \
+            >/dev/null 2>&1 || true
+    fi
+    exit 0
+fi
+
+if ((DRY_RUN == 0)) && pgrep -u "$(id -u)" -x hyprlock >/dev/null 2>&1; then
+    exit 0
+fi
+
+if [[ "${MODE}" == "idle" ]]; then
+    if ((DRY_RUN)); then
+        printf '[DRY-RUN] exec hyprlock --grace 2 (mode=%s, user=%s)\n' "${MODE}" "${CURRENT_USER}"
+        exit 0
+    fi
+    exec /usr/bin/hyprlock --grace 2
+fi
+
+if ((DRY_RUN)); then
+    printf '[DRY-RUN] exec hyprlock (mode=%s, user=%s)\n' "${MODE}" "${CURRENT_USER}"
+    exit 0
+fi
+
+exec /usr/bin/hyprlock
