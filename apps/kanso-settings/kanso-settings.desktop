@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Kanso Settings
+GenericName=System Settings
+Comment=Configure Kanso OS Acrylic appearance, fonts, updates, and system utilities
+Exec=kanso-settings
+Icon=preferences-system
+Terminal=false
+Categories=Settings;DesktopSettings;System;
+Keywords=settings;appearance;acrylic;blur;theme;dark;light;fonts;updates;wallpaper;display;sound;input;mouse;sensitivity;touchpad;keyboard;
+StartupNotify=true
+StartupWMClass=kanso-settings

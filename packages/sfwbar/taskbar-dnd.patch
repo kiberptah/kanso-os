@@ -1,0 +1,278 @@
+--- a/src/gui/flowgrid.h
++++ b/src/gui/flowgrid.h
+@@ -52,6 +52,9 @@
+   GtkTargetEntry *dnd_target;
+   GtkWidget *parent;
+   GtkWidget *grid;
++  GtkWidget *drag_src;
++  gboolean drag_layout_pending;
++  gint64 drag_swap_time;
+ };
+ 
+ GType flow_grid_get_type ( void );
+@@ -63,6 +66,7 @@
+ guint flow_grid_n_children ( GtkWidget *self );
+ gpointer flow_grid_find_child ( GtkWidget *, gconstpointer parent );
+ void flow_grid_child_dnd_enable ( GtkWidget *, GtkWidget *, GtkWidget *);
++gboolean flow_grid_is_dragging ( GtkWidget *self );
+ GtkWidget *flow_grid_get_parent ( GtkWidget *self );
+ void flow_grid_set_parent ( GtkWidget *self, GtkWidget *parent );
+ void flow_grid_set_dnd_target ( GtkWidget *self, GtkTargetEntry *target );
+--- a/src/gui/flowgrid.c
++++ b/src/gui/flowgrid.c
+@@ -68,6 +68,8 @@
+   g_return_if_fail(IS_FLOW_GRID(self));
+   priv = flow_grid_get_instance_private(FLOW_GRID(self));
+ 
++  priv->drag_src = NULL;
++  priv->drag_layout_pending = FALSE;
+   g_clear_pointer(&priv->dnd_target, gtk_target_entry_free);
+   g_list_free_full(g_steal_pointer(&priv->children),
+       (GDestroyNotify)gtk_widget_destroy);
+@@ -253,6 +255,17 @@
+       FLOW_GRID_TOOLTIP_OVERRIDE, "tooltip");
+ }
+ 
++static void flow_grid_grid_alloc_cb ( GtkWidget *grid, GdkRectangle *alloc,
++    gpointer self )
++{
++  FlowGridPrivate *priv;
++
++  g_return_if_fail(IS_FLOW_GRID(self));
++  priv = flow_grid_get_instance_private(FLOW_GRID(self));
++
++  priv->drag_layout_pending = FALSE;
++}
++
+ static void flow_grid_init ( FlowGrid *self )
+ {
+   FlowGridPrivate *priv;
+@@ -262,6 +275,8 @@
+   priv = flow_grid_get_instance_private(FLOW_GRID(self));
+ 
+   priv->grid = gtk_grid_new();
++  g_signal_connect_after(G_OBJECT(priv->grid), "size-allocate",
++      G_CALLBACK(flow_grid_grid_alloc_cb), self);
+   gtk_container_add(GTK_CONTAINER(self), priv->grid);
+ 
+   sig = g_strdup_printf("flow-item-%p", (void *)self);
+@@ -339,6 +354,8 @@
+   if( !(child = flow_grid_find_child(self, source)) )
+     return;
+ 
++  if(priv->drag_src == child)
++    priv->drag_src = NULL;
+   priv->children = g_list_remove(priv->children, child);
+   g_object_unref(child);
+   flow_grid_invalidate(self);
+@@ -463,18 +480,99 @@
+   flow_item_invalidate(ref);
+ }
+ 
++gboolean flow_grid_is_dragging ( GtkWidget *self )
++{
++  FlowGridPrivate *priv;
++
++  if(!self || !IS_FLOW_GRID(self))
++    return FALSE;
++  priv = flow_grid_get_instance_private(FLOW_GRID(self));
++
++  return priv->drag_src != NULL;
++}
++
++static gboolean flow_grid_dnd_motion_cb ( GtkWidget *dest, GdkDragContext *ctx,
++    gint x, gint y, guint time, gpointer parent )
++{
++  FlowGridPrivate *priv;
++  GtkAllocation d_alloc, s_alloc;
++  gint src_idx, dest_idx, axis_pos, dest_len, src_len, threshold;
++  gboolean vertical, after;
++
++  g_return_val_if_fail(IS_FLOW_GRID(parent), FALSE);
++  priv = flow_grid_get_instance_private(FLOW_GRID(parent));
++
++  if(!priv->drag_src || flow_item_get_parent(priv->drag_src) != parent)
++    return FALSE;
++
++  gdk_drag_status(ctx, GDK_ACTION_MOVE, time);
++
++  if(priv->sort || priv->drag_src == dest)
++    return TRUE;
++
++  if(priv->drag_layout_pending &&
++      g_get_monotonic_time() - priv->drag_swap_time < 80000)
++    return TRUE;
++  priv->drag_layout_pending = FALSE;
++
++  src_idx = g_list_index(priv->children, priv->drag_src);
++  dest_idx = g_list_index(priv->children, dest);
++  if(src_idx < 0 || dest_idx < 0 || src_idx == dest_idx)
++    return TRUE;
++
++  gtk_widget_get_allocation(dest, &d_alloc);
++  gtk_widget_get_allocation(priv->drag_src, &s_alloc);
++
++  vertical = !(priv->primary_axis == FLOW_GRID_AXIS_COLS ||
++      (priv->primary_axis == FLOW_GRID_AXIS_DEFAULT && priv->rows > 0));
++  axis_pos = vertical ? y : x;
++  dest_len = vertical ? d_alloc.height : d_alloc.width;
++  src_len = vertical ? s_alloc.height : s_alloc.width;
++
++  if(dest_len <= 1 || src_len <= 1)
++    return TRUE;
++
++  after = src_idx < dest_idx;
++  if(after)
++  {
++    threshold = MAX(dest_len - src_len + 4, dest_len / 3);
++    threshold = CLAMP(threshold, 1, dest_len - 1);
++    if(axis_pos < threshold)
++      return TRUE;
++  }
++  else
++  {
++    threshold = MIN(src_len - 4, (dest_len * 2) / 3);
++    threshold = CLAMP(threshold, 0, dest_len - 1);
++    if(axis_pos > threshold)
++      return TRUE;
++  }
++
++  priv->drag_layout_pending = TRUE;
++  priv->drag_swap_time = g_get_monotonic_time();
++  flow_grid_children_order(parent, dest, priv->drag_src, after);
++  flow_grid_invalidate(parent);
++  flow_grid_update(parent);
++
++  return TRUE;
++}
++
+ static void flow_grid_dnd_data_rec_cb ( GtkWidget *dest, GdkDragContext *ctx,
+     gint x, gint y, GtkSelectionData *sel, guint info, guint time,
+     gpointer parent )
+ {
++  FlowGridPrivate *priv;
+   GtkWidget *src;
+ 
+   if(info == SFWB_DND_TARGET_FLOW_ITEM)
+   {
+     g_return_if_fail(IS_FLOW_GRID(parent));
++    priv = flow_grid_get_instance_private(FLOW_GRID(parent));
+ 
+     src = *(GtkWidget **)gtk_selection_data_get_data(sel);
+-    flow_item_dnd_dest(dest, src, x, y);
++    if(priv->sort || flow_item_get_parent(src) != parent ||
++        priv->drag_src != src)
++      flow_item_dnd_dest(dest, src, x, y);
+   }
+   gtk_drag_finish(ctx, TRUE, FALSE, time);
+ }
+@@ -488,18 +586,38 @@
+ static void flow_grid_dnd_begin_cb ( GtkWidget *widget, GdkDragContext *ctx,
+     gpointer data )
+ {
++  FlowGridPrivate *priv;
++  cairo_surface_t *surface;
++
++  g_return_if_fail(IS_FLOW_GRID(data));
++  priv = flow_grid_get_instance_private(FLOW_GRID(data));
++
++  priv->drag_src = g_object_get_data(G_OBJECT(widget), "flow-item-child");
++  priv->drag_layout_pending = FALSE;
++  if(!priv->sort)
++  {
++    surface = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 1, 1);
++    gtk_drag_set_icon_surface(ctx, surface);
++    cairo_surface_destroy(surface);
++  }
+   g_signal_handlers_unblock_matched(widget, G_SIGNAL_MATCH_FUNC, 0,0 ,NULL,
+       (GFunc)flow_grid_dnd_enter_cb, NULL);
+-  gtk_grab_add(widget);
+   window_ref(gtk_widget_get_ancestor(widget, GTK_TYPE_WINDOW), widget);
+ }
+ 
+ static void flow_grid_dnd_end_cb ( GtkWidget *widget, GdkDragContext *ctx,
+     gpointer data )
+ {
++  FlowGridPrivate *priv;
++
++  g_return_if_fail(IS_FLOW_GRID(data));
++  priv = flow_grid_get_instance_private(FLOW_GRID(data));
++
++  if(priv->drag_src == g_object_get_data(G_OBJECT(widget), "flow-item-child"))
++    priv->drag_src = NULL;
++  priv->drag_layout_pending = FALSE;
+   g_signal_handlers_block_matched(widget, G_SIGNAL_MATCH_FUNC, 0,0 ,NULL,
+       (GFunc)flow_grid_dnd_enter_cb,NULL);
+-  gtk_grab_remove(widget);
+   window_unref(widget, gtk_widget_get_ancestor(data, GTK_TYPE_WINDOW));
+ }
+ 
+@@ -522,14 +640,17 @@
+ 
+   if(!priv->dnd_target)
+     return;
+-  gtk_drag_dest_set(child, GTK_DEST_DEFAULT_ALL, priv->dnd_target, 1,
+-      GDK_ACTION_MOVE);
++  gtk_drag_dest_set(child, GTK_DEST_DEFAULT_MOTION | GTK_DEST_DEFAULT_DROP,
++      priv->dnd_target, 1, GDK_ACTION_MOVE);
++  g_signal_connect(G_OBJECT(child), "drag-motion",
++      G_CALLBACK(flow_grid_dnd_motion_cb), self);
+   g_signal_connect(G_OBJECT(child), "drag-data-received",
+       G_CALLBACK(flow_grid_dnd_data_rec_cb), self);
+   gtk_drag_dest_set_track_motion(child, TRUE);
+ 
+   if(src)
+   {
++    g_object_set_data(G_OBJECT(src), "flow-item-child", child);
+     gtk_drag_source_set(src, GDK_BUTTON1_MASK, priv->dnd_target, 1,
+         GDK_ACTION_MOVE);
+     g_signal_connect(G_OBJECT(src),"drag-data-get",
+--- a/src/gui/taskbarpopup.c
++++ b/src/gui/taskbarpopup.c
+@@ -6,6 +6,7 @@
+ #include "window.h"
+ #include "wintree.h"
+ #include "gui/css.h"
++#include "gui/flowgrid.h"
+ #include "gui/taskbarpopup.h"
+ #include "gui/taskbarshell.h"
+ #include "gui/taskbaritem.h"
+@@ -42,7 +43,7 @@
+ 
+   g_return_val_if_fail(IS_TASKBAR_POPUP(self),FALSE);
+   priv = taskbar_popup_get_instance_private(TASKBAR_POPUP(self));
+-  if(priv->single)
++  if(priv->single || flow_grid_is_dragging(priv->shell))
+     return FALSE;
+ 
+   if(gtk_widget_is_visible(priv->popover))
+@@ -98,6 +99,18 @@
+   return FALSE;
+ }
+ 
++static void taskbar_popup_drag_begin_cb ( GtkWidget *widget,
++    GdkDragContext *ctx, gpointer self )
++{
++  TaskbarPopupPrivate *priv;
++
++  g_return_if_fail(IS_TASKBAR_POPUP(self));
++  priv = taskbar_popup_get_instance_private(TASKBAR_POPUP(self));
++
++  window_collapse_popups(priv->popover);
++  gtk_widget_hide(priv->popover);
++}
++
+ static void taskbar_popup_destroy ( GtkWidget *self )
+ {
+   TaskbarPopupPrivate *priv;
+@@ -334,6 +347,10 @@
+       G_CALLBACK(taskbar_popup_decorate), self);
+   taskbar_popup_decorate(shell, NULL, self);
+ 
++  flow_grid_child_dnd_enable(shell, self, priv->button);
++  g_signal_connect(priv->button, "drag-begin",
++      G_CALLBACK(taskbar_popup_drag_begin_cb), self);
++
+   g_object_ref_sink(G_OBJECT(self));
+   flow_grid_add_child(shell, self);
+ 

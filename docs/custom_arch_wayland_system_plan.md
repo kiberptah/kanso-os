@@ -438,7 +438,7 @@ To keep autonomous agents reliable and prevent silent drift:
 
 ## 9. Development Stages & Progress Tracker
 
-> **Current Stage:** `Stage 5 — Unified Settings Hub (kanso-settings)` *(Ready to Start — Stage 4 Completed)*
+> **Current Stage:** `Stage 6 — Autonomous Tier 2 Batched Release & Update Pipeline` *(Ready to Start — Stage 5 Completed)*
 
 ### Stage Status Overview
 | Stage | Name | Status | Primary Milestone |
@@ -448,8 +448,8 @@ To keep autonomous agents reliable and prevent silent drift:
 | **Stage 2** | Turnkey Desktop & Dual-Mode Acrylic Config | `Completed` | `kanso-desktop-config` (`/etc/skel`, Dark/Light Acrylic CSS & Kvantum, `wayfire.ini`, `greetd-regreet`, `kanso-theme-toggle`, wallpapers) |
 | **Stage 3** | UEFI Live ISO & Calamares v1 MVP Installer | `Completed` | Offline UEFI `archiso` ISO + Calamares v1 MVP verified in air-gapped VirtualBox UEFI tests (both unencrypted Btrfs and LUKS2+Btrfs installs, dual-kernel `systemd-boot`, `greetd-regreet` -> Wayfire login, pristine `snapper`, offline PGP keyring, zero KDE/Calamares remnants) |
 | **Stage 4** | Real Hardware Validation (NVIDIA & Acrylic Polish) | `Completed` | Verified on real NVIDIA RTX 3070 hardware: full-res screen-space Acrylic shader (`wayfire 0.11.0-1.2`), explicit sync (`wp_linux_drm_syncobj_manager_v1`), sandbox-safe Firefox Vulkan Video + `mpv` NVDEC, reliable NVIDIA suspend/resume, and `kanso-lock` blank-password safety (`kanso-desktop-config 0.1.0-2`) |
-| **Stage 5** | Unified Settings Hub (`kanso-settings`) | `Not Started` *(Next)* | Standalone GTK3/Rust `kanso-settings` MVP (Appearance & Acrylic + System Updates pages + sidebar utility launchers) |
-| **Stage 6** | Autonomous Tier 2 Batched Release & Update Pipeline | `Not Started` | `smoke-test-vm.sh`, `ai-audit.py`, and unattended `N-1 → N` batched snapshot bump & upgrade via `kanso-settings` |
+| **Stage 5** | Unified Settings Hub (`kanso-settings`) | `Completed` | Standalone GTK3/Rust `kanso-settings` (`0.1.0-1`, zero GNOME/KDE deps) with Appearance & Acrylic (neutral grayscale surfaces + unified Accent Color), Wallpaper, Fonts (`Geist`/`Outfit` optional fonts), Taskbar (`sfwbar` wrapper + patched `sfwbar 1.0_beta17-1.1` live drag-reorder), Input, System Updates, Wayfire blur shimmer fix (`wayfire 0.11.0-1.3`), and Wayfire keyboard-focus self-healing |
+| **Stage 6** | Autonomous Tier 2 Batched Release & Update Pipeline | `Not Started` *(Next)* | `smoke-test-vm.sh`, `ai-audit.py`, and unattended `N-1 → N` batched snapshot bump & upgrade via `kanso-settings` |
 | **Stage 7** | v2+ Installer Extensibility & Public Release Graduation | `Not Started` | Calamares v2+ QML pages, Limine boot-menu snapshots, self-hosted staged mirrors, `[kanso-security]`, `kanso-keyring`, `kanso-migrate` |
 
 ---

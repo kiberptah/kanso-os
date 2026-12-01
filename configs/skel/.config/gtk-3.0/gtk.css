@@ -1,4 +1,4 @@
-/* Kanso OS — GTK3 Translucent Acrylic Overlay (layered cleanly over adw-gtk-theme) */
+/* Kanso OS — GTK3 Neutral Grayscale Acrylic Overlay (layered cleanly over adw-gtk-theme) */
 @import url("../kanso/tokens.css");
 
 window.background,
@@ -30,9 +30,24 @@ menu,
     border-radius: 10px;
 }
 
-/* Keep Thunar & text views crisp with gentle translucency */
+/* Keep Thunar main file list & viewports translucent while sidebars use @kanso_bg_elevated */
 .thunar .standard-view,
-.thunar .sidebar,
 scrolledwindow > viewport {
     background-color: transparent;
+}
+
+/* Ensure interactive accents always follow @kanso_accent */
+scale highlight,
+progressbar progress,
+switch:checked,
+checkbutton check:checked,
+radiobutton radio:checked {
+    background-color: @kanso_accent;
+    border-color: @kanso_accent;
+}
+
+button.suggested-action {
+    background-color: @kanso_accent;
+    color: @kanso_accent_fg;
+    border-color: @kanso_accent;
 }

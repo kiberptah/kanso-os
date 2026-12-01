@@ -5,13 +5,14 @@
 #
 # Notes (verified against ALA 2026/11/27):
 #   - btrfs-assistant, wdisplays, wcm, and awww (successor to swww) are in Official Arch [extra].
-#   - wayfire (patched), wayfire-plugins-extra (0.11.2), and pixdecor are maintained directly under packages/.
+#   - wayfire (patched), wayfire-plugins-extra (0.11.2), pixdecor, and sfwbar (patched) are maintained directly under packages/.
 
 target:paru
 target:xfce-polkit
-target:sfwbar
 target:bibata-cursor-theme-bin
 target:ttf-plus-jakarta-sans
+target:ttf-geist
+target:ttf-outfit
 
 # Live-ISO-only GUI installer (purged from target OS before reboot)
 live-only:calamares

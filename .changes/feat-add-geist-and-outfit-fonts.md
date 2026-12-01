@@ -1,0 +1,1 @@
+- Added **Geist** (`ttf-geist`) and **Outfit** (`ttf-outfit`) as optional pre-installed system UI fonts in `packages/aur-packages.txt`, `archiso/packages.x86_64`, and `kanso-settings`'s curated **Fonts** list (`Plus Jakarta Sans`, `Geist`, `Outfit`, `Inter`, `IBM Plex Sans`, `Noto Sans`).

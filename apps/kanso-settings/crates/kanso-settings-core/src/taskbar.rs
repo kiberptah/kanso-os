@@ -1,0 +1,1027 @@
+use crate::fonts::load_font_config;
+use crate::fs_util::write_or_plan;
+use crate::paths::KansoPaths;
+use serde::{Deserialize, Serialize};
+use std::fs;
+use std::io;
+use std::process::{Command, Stdio};
+use std::thread;
+use std::time::Duration;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TaskbarEdge {
+    Bottom,
+    Top,
+    Left,
+    Right,
+}
+
+impl TaskbarEdge {
+    pub const ALL: &'static [TaskbarEdge] = &[
+        TaskbarEdge::Bottom,
+        TaskbarEdge::Top,
+        TaskbarEdge::Left,
+        TaskbarEdge::Right,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            TaskbarEdge::Bottom => "bottom",
+            TaskbarEdge::Top => "top",
+            TaskbarEdge::Left => "left",
+            TaskbarEdge::Right => "right",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            TaskbarEdge::Bottom => "Bottom",
+            TaskbarEdge::Top => "Top",
+            TaskbarEdge::Left => "Left",
+            TaskbarEdge::Right => "Right",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().trim_matches('"').to_ascii_lowercase().as_str() {
+            "bottom" => Some(TaskbarEdge::Bottom),
+            "top" => Some(TaskbarEdge::Top),
+            "left" => Some(TaskbarEdge::Left),
+            "right" => Some(TaskbarEdge::Right),
+            _ => None,
+        }
+    }
+
+    pub fn is_vertical(self) -> bool {
+        matches!(self, TaskbarEdge::Left | TaskbarEdge::Right)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TaskbarLayer {
+    Top,
+    Bottom,
+    Overlay,
+}
+
+impl TaskbarLayer {
+    pub const ALL: &'static [TaskbarLayer] = &[
+        TaskbarLayer::Top,
+        TaskbarLayer::Bottom,
+        TaskbarLayer::Overlay,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            TaskbarLayer::Top => "top",
+            TaskbarLayer::Bottom => "bottom",
+            TaskbarLayer::Overlay => "overlay",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            TaskbarLayer::Top => "Top (Default)",
+            TaskbarLayer::Bottom => "Bottom",
+            TaskbarLayer::Overlay => "Overlay",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().trim_matches('"').to_ascii_lowercase().as_str() {
+            "top" => Some(TaskbarLayer::Top),
+            "bottom" => Some(TaskbarLayer::Bottom),
+            "overlay" => Some(TaskbarLayer::Overlay),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TaskbarMonitorMode {
+    AllMonitors,
+    PrimaryOnly,
+}
+
+impl TaskbarMonitorMode {
+    pub const ALL: &'static [TaskbarMonitorMode] = &[
+        TaskbarMonitorMode::AllMonitors,
+        TaskbarMonitorMode::PrimaryOnly,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            TaskbarMonitorMode::AllMonitors => "All Monitors",
+            TaskbarMonitorMode::PrimaryOnly => "Primary Monitor Only",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TaskbarGrouping {
+    Off,
+    Popup,
+}
+
+impl TaskbarGrouping {
+    pub const ALL: &'static [TaskbarGrouping] = &[TaskbarGrouping::Off, TaskbarGrouping::Popup];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            TaskbarGrouping::Off => "false",
+            TaskbarGrouping::Popup => "popup",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            TaskbarGrouping::Off => "Never Combine",
+            TaskbarGrouping::Popup => "Group by App (Popup)",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().trim_matches('"').to_ascii_lowercase().as_str() {
+            "false" | "off" | "none" => Some(TaskbarGrouping::Off),
+            "popup" | "true" => Some(TaskbarGrouping::Popup),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskbarConfig {
+    // Position & geometry
+    pub edge: TaskbarEdge,
+    pub thickness_px: i32,
+    pub tray_icon_size_px: i32,
+    pub size_percent: i32,
+    pub margin_px: i32,
+    pub monitor_mode: TaskbarMonitorMode,
+    pub layer: TaskbarLayer,
+    pub auto_hide_ms: i32,
+
+    // Window list (taskbar widget)
+    pub show_icons: bool,
+    pub show_labels: bool,
+    pub show_tooltips: bool,
+    pub group_windows: TaskbarGrouping,
+    pub sort_windows: bool,
+    pub filter_workspace: bool,
+    pub button_min_width_px: i32,
+
+    // Modules & quick actions
+    pub show_start_button: bool,
+    pub show_files_button: bool,
+    pub show_tray: bool,
+    pub show_audio_button: bool,
+    pub show_theme_toggle: bool,
+    pub show_notifications_button: bool,
+    pub show_clock: bool,
+    pub show_show_desktop: bool,
+
+    // Clock & typography
+    pub clock_24h: bool,
+    pub clock_show_seconds: bool,
+    pub clock_show_date: bool,
+    pub week_starts_on_sunday: bool,
+    pub font_size_px: i32,
+    pub font_family: String,
+}
+
+impl Default for TaskbarConfig {
+    fn default() -> Self {
+        Self {
+            edge: TaskbarEdge::Bottom,
+            thickness_px: 38,
+            tray_icon_size_px: 16,
+            size_percent: 100,
+            margin_px: 0,
+            monitor_mode: TaskbarMonitorMode::AllMonitors,
+            layer: TaskbarLayer::Top,
+            auto_hide_ms: 0,
+
+            show_icons: true,
+            show_labels: true,
+            show_tooltips: true,
+            group_windows: TaskbarGrouping::Off,
+            sort_windows: false,
+            filter_workspace: false,
+            button_min_width_px: 110,
+
+            show_start_button: true,
+            show_files_button: true,
+            show_tray: true,
+            show_audio_button: true,
+            show_theme_toggle: true,
+            show_notifications_button: true,
+            show_clock: true,
+            show_show_desktop: true,
+
+            clock_24h: true,
+            clock_show_seconds: false,
+            clock_show_date: false,
+            week_starts_on_sunday: false,
+            font_size_px: 13,
+            font_family: "Plus Jakarta Sans".to_string(),
+        }
+    }
+}
+
+impl TaskbarConfig {
+    pub fn time_format_str(&self) -> String {
+        let vertical = self.edge.is_vertical();
+        let mut fmt = String::new();
+        if self.clock_show_date {
+            fmt.push_str(if vertical { "%b %d\\n" } else { "%b %d  " });
+        }
+        if self.clock_24h {
+            fmt.push_str(if self.clock_show_seconds {
+                "%H:%M:%S"
+            } else {
+                "%H:%M"
+            });
+        } else {
+            let ampm_sep = if vertical { "\\n" } else { " " };
+            if self.clock_show_seconds {
+                fmt.push_str(&format!("%I:%M:%S{ampm_sep}%p"));
+            } else {
+                fmt.push_str(&format!("%I:%M{ampm_sep}%p"));
+            }
+        }
+        fmt
+    }
+
+    pub fn tooltip_format_str(&self) -> &'static str {
+        if self.clock_24h {
+            "%A, %d %B %Y — %H:%M"
+        } else {
+            "%A, %d %B %Y — %I:%M %p"
+        }
+    }
+}
+
+/// Loads `TaskbarConfig` by parsing `~/.config/sfwbar/sfwbar.config` (falling back to Kanso defaults).
+pub fn load_taskbar_config(paths: &KansoPaths) -> TaskbarConfig {
+    let mut cfg = TaskbarConfig::default();
+    let ui_font = load_font_config(paths).ui_family;
+    if !ui_font.trim().is_empty() {
+        cfg.font_family = ui_font;
+    }
+
+    let Ok(raw) = fs::read_to_string(paths.sfwbar_config()) else {
+        return cfg;
+    };
+    parse_sfwbar_config(&raw, &cfg.font_family)
+}
+
+/// Pure parser for Kanso OS `sfwbar.config` (`#Api2` format).
+pub fn parse_sfwbar_config(raw: &str, fallback_font: &str) -> TaskbarConfig {
+    let mut cfg = TaskbarConfig {
+        font_family: fallback_font.to_string(),
+        ..TaskbarConfig::default()
+    };
+
+    let (body, css) = match raw.split_once("#CSS") {
+        Some((b, c)) => (b, c),
+        None => (raw, ""),
+    };
+
+    // Detect presence of optional module blocks inside the bar config
+    cfg.show_start_button = body.contains("style = \"start_btn\"");
+    cfg.show_files_button = body.contains("Exec(\"thunar\")");
+    cfg.show_tray = body.lines().any(|l| l.trim().starts_with("tray {"));
+    cfg.show_audio_button = body.contains("Exec(\"pavucontrol\")");
+    cfg.show_theme_toggle = body.contains("Exec(\"kanso-theme-toggle\")");
+    cfg.show_notifications_button = body.contains("Exec(\"swaync-client -t\")");
+    cfg.show_clock = body.contains("widget \"clock.widget\"");
+    cfg.show_show_desktop = body.contains("widget \"showdesktop.widget\"");
+    cfg.monitor_mode = if body
+        .lines()
+        .any(|l| l.trim().starts_with("mirror") && l.contains('*'))
+    {
+        TaskbarMonitorMode::AllMonitors
+    } else {
+        TaskbarMonitorMode::PrimaryOnly
+    };
+
+    let mut in_taskbar = false;
+    let mut in_clock = false;
+    let mut explicit_btn_width: Option<i32> = None;
+    let mut explicit_tray_size: Option<i32> = None;
+
+    for line in body.lines() {
+        let t = line.trim();
+        if let Some(rest) = t.strip_prefix("# kanso_button_min_width =") {
+            if let Ok(px) = rest.trim().parse::<i32>() {
+                explicit_btn_width = Some(px.clamp(0, 220));
+            }
+            continue;
+        }
+        if let Some(rest) = t.strip_prefix("# kanso_tray_icon_size =") {
+            if let Ok(px) = rest.trim().parse::<i32>() {
+                explicit_tray_size = Some(px.clamp(12, 32));
+            }
+            continue;
+        }
+        if t.is_empty() || t.starts_with('#') {
+            continue;
+        }
+        if t.starts_with("taskbar {") {
+            in_taskbar = true;
+            continue;
+        }
+        if t.starts_with("widget \"clock.widget\"") {
+            in_clock = true;
+            continue;
+        }
+        if t == "}" {
+            in_taskbar = false;
+            in_clock = false;
+            continue;
+        }
+
+        if let Some(rest) = t.strip_prefix("Set ThicknessHint") {
+            if let Some(val) = rest.split_once('=').map(|(_, v)| v.trim()) {
+                if let Some(px) = parse_px_i32(val) {
+                    cfg.thickness_px = px.clamp(28, 64);
+                }
+            }
+            continue;
+        }
+
+        let Some((k_raw, v_raw)) = t.split_once('=') else {
+            continue;
+        };
+        let key = k_raw.trim();
+        let val = v_raw.trim().trim_end_matches(';').trim();
+
+        if in_taskbar {
+            match key {
+                "icons" => {
+                    if let Some(b) = parse_bool(val) {
+                        cfg.show_icons = b;
+                    }
+                }
+                "labels" => {
+                    if let Some(b) = parse_bool(val) {
+                        cfg.show_labels = b;
+                    }
+                }
+                "tooltips" => {
+                    if let Some(b) = parse_bool(val) {
+                        cfg.show_tooltips = b;
+                    }
+                }
+                "sort" => {
+                    if let Some(b) = parse_bool(val) {
+                        cfg.sort_windows = b;
+                    }
+                }
+                "group" => {
+                    if let Some(g) = TaskbarGrouping::parse(val) {
+                        cfg.group_windows = g;
+                    }
+                }
+                "filter" => {
+                    cfg.filter_workspace = val.trim_matches('"').eq_ignore_ascii_case("workspace");
+                }
+                _ => {}
+            }
+        } else if in_clock {
+            match key {
+                "disable" => {
+                    if let Some(b) = parse_bool(val) {
+                        cfg.show_clock = !b;
+                    }
+                }
+                "time_format" => {
+                    let fmt = val.trim_matches('"');
+                    cfg.clock_24h = !fmt.contains("%I") && !fmt.contains("%p");
+                    cfg.clock_show_seconds = fmt.contains("%S");
+                    cfg.clock_show_date =
+                        fmt.contains("%b") || fmt.contains("%d") || fmt.contains("%m");
+                }
+                "week_starts_on_sunday" => {
+                    if let Some(b) = parse_bool(val) {
+                        cfg.week_starts_on_sunday = b;
+                    }
+                }
+                _ => {}
+            }
+        } else {
+            match key {
+                "edge" => {
+                    if let Some(e) = TaskbarEdge::parse(val) {
+                        cfg.edge = e;
+                    }
+                }
+                "layer" => {
+                    if let Some(l) = TaskbarLayer::parse(val) {
+                        cfg.layer = l;
+                    }
+                }
+                "size" => {
+                    let clean = val.trim_matches('"').trim_end_matches('%').trim();
+                    if let Ok(pct) = clean.parse::<i32>() {
+                        cfg.size_percent = pct.clamp(30, 100);
+                    }
+                }
+                "margin" => {
+                    if let Some(px) = parse_px_i32(val) {
+                        cfg.margin_px = px.clamp(0, 24);
+                    }
+                }
+                "sensor" => {
+                    if let Ok(ms) = val.trim_matches('"').parse::<i32>() {
+                        cfg.auto_hide_ms = ms.clamp(0, 5000);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    // Parse CSS properties (font-family, font-size, taskbar button size, tray icon size)
+    let mut in_label_css = false;
+    let mut in_taskbar_btn_css = false;
+    let mut in_tray_img_css = false;
+    for line in css.lines() {
+        let t = line.trim();
+        if t.starts_with("label {") || t == "label{" {
+            in_label_css = true;
+            continue;
+        }
+        if t == "grid#taskbar button {"
+            || t == "grid#taskbar button,"
+            || t == "button#taskbar_item {"
+            || t == "button#taskbar_popup {"
+        {
+            in_taskbar_btn_css = true;
+            continue;
+        }
+        if t.starts_with("button#tray_item image") {
+            in_tray_img_css = true;
+            continue;
+        }
+        if t == "}" {
+            in_label_css = false;
+            in_taskbar_btn_css = false;
+            in_tray_img_css = false;
+            continue;
+        }
+        if in_label_css {
+            if let Some(rest) = t.strip_prefix("font-family:") {
+                if let Some(first) = rest.split(',').next() {
+                    let fam = first.trim().trim_end_matches(';').trim_matches('"').trim();
+                    if !fam.is_empty() {
+                        cfg.font_family = fam.to_string();
+                    }
+                }
+            } else if let Some(rest) = t.strip_prefix("font-size:") {
+                if let Some(px) = parse_px_i32(rest) {
+                    cfg.font_size_px = px.clamp(10, 18);
+                }
+            }
+        } else if in_taskbar_btn_css {
+            if let Some(rest) = t
+                .strip_prefix("min-width:")
+                .or_else(|| t.strip_prefix("min-height:"))
+            {
+                if let Some(px) = parse_px_i32(rest) {
+                    if px > 0 {
+                        cfg.button_min_width_px = px.clamp(0, 220);
+                    }
+                }
+            }
+        } else if in_tray_img_css {
+            if let Some(rest) = t.strip_prefix("min-width:") {
+                if let Some(px) = parse_px_i32(rest) {
+                    cfg.tray_icon_size_px = px.clamp(12, 32);
+                }
+            }
+        }
+    }
+
+    if let Some(px) = explicit_btn_width {
+        cfg.button_min_width_px = px;
+    }
+    if let Some(px) = explicit_tray_size {
+        cfg.tray_icon_size_px = px;
+    }
+
+    cfg
+}
+
+fn parse_bool(raw: &str) -> Option<bool> {
+    match raw.trim().trim_matches('"').to_ascii_lowercase().as_str() {
+        "true" | "1" | "yes" => Some(true),
+        "false" | "0" | "no" => Some(false),
+        _ => None,
+    }
+}
+
+fn parse_px_i32(raw: &str) -> Option<i32> {
+    let clean = raw
+        .trim()
+        .trim_end_matches(';')
+        .trim()
+        .trim_matches('"')
+        .trim_end_matches("px")
+        .trim();
+    clean.parse::<i32>().ok()
+}
+
+/// Renders a complete, clean sfwbar 1.0 `#Api2` configuration file from `TaskbarConfig`.
+pub fn render_sfwbar_config(cfg: &TaskbarConfig) -> String {
+    let thickness = cfg.thickness_px.clamp(28, 64);
+    let tray_icon_px = cfg.tray_icon_size_px.clamp(12, 32);
+    let size_pct = cfg.size_percent.clamp(30, 100);
+    let margin = cfg.margin_px.clamp(0, 24);
+    let auto_hide = cfg.auto_hide_ms.clamp(0, 5000);
+    let font_size = cfg.font_size_px.clamp(10, 18);
+    let btn_size = cfg.button_min_width_px.clamp(0, 220);
+    let font_family = if cfg.font_family.trim().is_empty() {
+        "Plus Jakarta Sans"
+    } else {
+        cfg.font_family.trim()
+    };
+
+    let vertical = cfg.edge.is_vertical();
+    let exclusive_zone = if auto_hide > 0 { "0" } else { "auto" };
+
+    let mut out = String::new();
+    out.push_str("#Api2\n");
+    out.push_str("# Kanso OS — Classic Windows-Style Stacking Taskbar (sfwbar 1.0 #Api2)\n");
+    out.push_str(
+        "# Visual colors are inherited from ~/.config/kanso/tokens.css so Dark/Light stays atomic.\n",
+    );
+    out.push_str(&format!("# kanso_button_min_width = {btn_size}\n"));
+    out.push_str(&format!("# kanso_tray_icon_size = {tray_icon_px}\n\n"));
+    out.push_str("Set ImagePath = \"icons/misc\"\n");
+    out.push_str(&format!("Set ThicknessHint = \"{thickness}px\"\n\n"));
+    out.push_str("include \"winops.widget\"\n\n");
+
+    let flow_dir = if vertical { "bottom" } else { "right" };
+    out.push_str("bar {\n");
+    out.push_str(&format!("  edge = \"{}\"\n", cfg.edge.as_str()));
+    out.push_str(&format!("  layer = \"{}\"\n", cfg.layer.as_str()));
+    out.push_str(&format!(
+        "  css = \"* {{ -GtkWidget-direction: {flow_dir}; }}\"\n"
+    ));
+    if cfg.monitor_mode == TaskbarMonitorMode::AllMonitors {
+        out.push_str("  mirror = \"*\"\n");
+    }
+    if size_pct < 100 {
+        out.push_str(&format!("  size = \"{size_pct}%\"\n"));
+        if vertical {
+            out.push_str("  valign = \"center\"\n");
+        } else {
+            out.push_str("  halign = \"center\"\n");
+        }
+    }
+    if margin > 0 {
+        // sfwbar parses bar.margin via g_value_get_int, so it must be an unquoted integer
+        out.push_str(&format!("  margin = {margin}\n"));
+    }
+    out.push_str(&format!("  exclusive_zone = \"{exclusive_zone}\"\n"));
+    if auto_hide > 0 {
+        out.push_str(&format!("  sensor = {auto_hide}\n"));
+        out.push_str("  sensor_delay = 150\n");
+        out.push_str("  transition = 180\n");
+    }
+
+    if cfg.show_start_button {
+        out.push_str("\n  # Start / App Launcher button\n");
+        out.push_str("  button {\n");
+        out.push_str("    style = \"start_btn\"\n");
+        out.push_str("    value = \"view-app-grid-symbolic\"\n");
+        out.push_str("    tooltip = \"Applications (Super)\"\n");
+        out.push_str("    action[LeftClick] = Exec(\"rofi -show drun\")\n");
+        out.push_str("  }\n");
+    }
+
+    if cfg.show_files_button {
+        out.push_str("\n  # Quick File Manager shortcut\n");
+        out.push_str("  button {\n");
+        out.push_str("    style = \"quick_btn\"\n");
+        out.push_str("    value = \"system-file-manager\"\n");
+        out.push_str("    tooltip = \"Files (Super+E)\"\n");
+        out.push_str("    action[LeftClick] = Exec(\"thunar\")\n");
+        out.push_str("  }\n");
+    }
+
+    out.push_str("\n  # Classic stacking window taskbar\n");
+    out.push_str("  taskbar {\n");
+    out.push_str("    style = \"taskbar\"\n");
+    if vertical {
+        out.push_str("    cols = 1\n");
+        out.push_str(
+            "    css = \"* { -GtkWidget-direction: bottom; -GtkWidget-vexpand: false; }\"\n",
+        );
+    } else {
+        out.push_str("    rows = 1\n");
+        out.push_str("    css = \"* { -GtkWidget-direction: right; }\"\n");
+    }
+    out.push_str(&format!("    tooltips = {}\n", cfg.show_tooltips));
+    out.push_str(&format!("    icons = {}\n", cfg.show_icons));
+    out.push_str(&format!(
+        "    labels = {}\n",
+        if vertical { false } else { cfg.show_labels }
+    ));
+    out.push_str(&format!("    sort = {}\n", cfg.sort_windows));
+    if cfg.group_windows != TaskbarGrouping::Off {
+        out.push_str(&format!("    group = {}\n", cfg.group_windows.as_str()));
+        out.push_str("    group.style = \"taskbar_group\"\n");
+        out.push_str("    group.cols = 1\n");
+        out.push_str("    group.icons = true\n");
+        out.push_str("    group.labels = true\n");
+    }
+    if cfg.filter_workspace {
+        out.push_str("    filter = workspace\n");
+    }
+    out.push_str("    action[RightClick] = Menu(\"winops\")\n");
+    out.push_str("    action[Drag] = Focus()\n");
+    out.push_str("  }\n");
+
+    let expand_prop = if vertical {
+        "-GtkWidget-vexpand: true;"
+    } else {
+        "-GtkWidget-hexpand: true;"
+    };
+    out.push_str("\n  # Flexible spacer pushing tray & clock to the end\n");
+    out.push_str("  label {\n");
+    out.push_str(&format!("    css = \"* {{ {expand_prop} }}\"\n"));
+    out.push_str("  }\n");
+
+    if cfg.show_tray {
+        out.push_str("\n  tray {\n");
+        if vertical {
+            out.push_str("    cols = 1\n");
+            out.push_str("    css = \"* { -GtkWidget-direction: bottom; }\"\n");
+        } else {
+            out.push_str("    rows = 1\n");
+        }
+        out.push_str("  }\n");
+    }
+
+    if cfg.show_audio_button {
+        out.push_str("\n  # Audio mixer quick button\n");
+        out.push_str("  button {\n");
+        out.push_str("    style = \"tray_btn\"\n");
+        out.push_str("    value = \"audio-volume-high-symbolic\"\n");
+        out.push_str("    tooltip = \"Sound Mixer (pavucontrol)\"\n");
+        out.push_str("    action[LeftClick] = Exec(\"pavucontrol\")\n");
+        out.push_str("  }\n");
+    }
+
+    if cfg.show_theme_toggle {
+        out.push_str("\n  # Atomic Dark / Light Acrylic theme toggle\n");
+        out.push_str("  button {\n");
+        out.push_str("    style = \"tray_btn\"\n");
+        out.push_str("    value = \"weather-clear-night-symbolic\"\n");
+        out.push_str("    tooltip = \"Toggle Dark / Light Mode\"\n");
+        out.push_str("    action[LeftClick] = Exec(\"kanso-theme-toggle\")\n");
+        out.push_str("  }\n");
+    }
+
+    if cfg.show_notifications_button {
+        out.push_str("\n  # Notification Center toggle\n");
+        out.push_str("  button {\n");
+        out.push_str("    style = \"tray_btn\"\n");
+        out.push_str("    value = \"preferences-system-notifications-symbolic\"\n");
+        out.push_str("    tooltip = \"Notifications (Super+N)\"\n");
+        out.push_str("    action[LeftClick] = Exec(\"swaync-client -t\")\n");
+        out.push_str("  }\n");
+    }
+
+    if cfg.show_clock {
+        out.push_str("\n  widget \"clock.widget\" {\n");
+        out.push_str("    disable = false\n");
+        out.push_str(&format!(
+            "    time_format = \"{}\"\n",
+            cfg.time_format_str()
+        ));
+        out.push_str(&format!(
+            "    tooltip_format = \"{}\"\n",
+            cfg.tooltip_format_str()
+        ));
+        out.push_str(&format!(
+            "    week_starts_on_sunday = {}\n",
+            cfg.week_starts_on_sunday
+        ));
+        out.push_str("    reset_on_popup = false\n");
+        out.push_str("  }\n");
+    }
+
+    if cfg.show_show_desktop {
+        out.push_str("\n  # Show Desktop corner widget (built into sfwbar)\n");
+        out.push_str("  widget \"showdesktop.widget\"\n");
+    }
+
+    out.push_str("}\n\n#CSS\n");
+    out.push_str(
+        "/* @kanso_* color tokens are inherited cleanly from ~/.config/gtk-3.0/gtk.css */\n\n",
+    );
+
+    let border_rule = match cfg.edge {
+        TaskbarEdge::Bottom => "border-top: 1px solid @kanso_border;",
+        TaskbarEdge::Top => "border-bottom: 1px solid @kanso_border;",
+        TaskbarEdge::Left => "border-right: 1px solid @kanso_border;",
+        TaskbarEdge::Right => "border-left: 1px solid @kanso_border;",
+    };
+    let thickness_rule = if vertical {
+        format!("min-width: {thickness}px;")
+    } else {
+        format!("min-height: {thickness}px;")
+    };
+    let radius_rule = if margin > 0 || size_pct < 100 {
+        "\n  border-radius: 10px;\n  border: 1px solid @kanso_border;"
+    } else {
+        ""
+    };
+    let icon_px = (thickness - 16).clamp(14, 36);
+    let compact_pad = if thickness < 34 { 2 } else { 4 };
+    let vmar = if thickness < 34 { 1 } else { 3 };
+    let icons_only = vertical || !cfg.show_labels;
+
+    out.push_str(&format!(
+        "window {{\n  -GtkWidget-direction: {};\n  background-color: @kanso_bg_bar;\n  {thickness_rule}\n  {border_rule}{radius_rule}\n  color: @kanso_fg;\n}}\n\n",
+        cfg.edge.as_str()
+    ));
+    out.push_str(&format!(
+        "grid#layout,\ngrid#taskbar,\ngrid#tray {{\n  -GtkWidget-direction: {flow_dir};\n  -GtkWidget-row-homogeneous: false;\n  -GtkWidget-column-homogeneous: false;\n}}\n\n"
+    ));
+    out.push_str(&format!(
+        "label {{\n  font-family: \"{font_family}\", sans-serif;\n  font-size: {font_size}px;\n  color: @kanso_fg;\n}}\n\n"
+    ));
+    if vertical {
+        out.push_str("label#clock {\n  -GtkWidget-halign: center;\n  padding: 4px 2px;\n}\n\n");
+    }
+    out.push_str(
+        "button,\nbutton image {\n  min-width: 0px;\n  min-height: 0px;\n  outline-style: none;\n  box-shadow: none;\n  background-image: none;\n  border-image: none;\n}\n\n",
+    );
+    out.push_str(&format!(
+        "button#start_btn image,\nbutton#quick_btn image,\nbutton#taskbar_item image,\nbutton#taskbar_popup image {{\n  min-width: {icon_px}px;\n  min-height: {icon_px}px;\n  padding: 0px;\n  margin: 0px;\n  -GtkWidget-halign: center;\n  -GtkWidget-valign: center;\n}}\n\n"
+    ));
+    out.push_str(
+        "button#taskbar_item grid,\nbutton#taskbar_popup grid {\n  min-width: 0px;\n  min-height: 0px;\n  padding: 0px;\n  margin: 0px;\n  -GtkWidget-halign: center;\n  -GtkWidget-valign: center;\n}\n\n",
+    );
+    out.push_str(
+        "button#start_btn,\nbutton#quick_btn {\n  background-color: transparent;\n  border: 1px solid transparent;\n  border-radius: 8px;\n  min-width: 0px;\n  min-height: 0px;\n  -GtkWidget-halign: center;\n  -GtkWidget-valign: center;\n  -GtkWidget-hexpand: false;\n  -GtkWidget-vexpand: false;\n",
+    );
+    if vertical {
+        out.push_str(&format!(
+            "  padding: {compact_pad}px;\n  margin: 2px {vmar}px;\n}}\n\n"
+        ));
+    } else {
+        out.push_str(&format!(
+            "  padding: {compact_pad}px 8px;\n  margin: {vmar}px 2px;\n}}\n\n"
+        ));
+    }
+    out.push_str(
+        "button#start_btn:hover,\nbutton#quick_btn:hover {\n  background-color: @kanso_hover;\n  border-color: @kanso_border;\n}\n\n",
+    );
+
+    if vertical {
+        out.push_str(&format!(
+            "grid#taskbar button,\nbutton#taskbar_item,\nbutton#taskbar_popup {{\n  background-color: transparent;\n  border: 1px solid transparent;\n  border-radius: 8px;\n  padding: {compact_pad}px;\n  margin: 2px {vmar}px;\n  min-width: 0px;\n  min-height: {btn_size}px;\n  -GtkWidget-halign: center;\n  -GtkWidget-valign: center;\n  -GtkWidget-hexpand: false;\n  -GtkWidget-vexpand: false;\n}}\n\n"
+        ));
+    } else {
+        let hpad = if icons_only { compact_pad } else { 10 };
+        out.push_str(&format!(
+            "grid#taskbar button,\nbutton#taskbar_item,\nbutton#taskbar_popup {{\n  background-color: transparent;\n  border: 1px solid transparent;\n  border-radius: 8px;\n  padding: {compact_pad}px {hpad}px;\n  margin: {vmar}px 2px;\n  min-width: {btn_size}px;\n  min-height: 0px;\n  -GtkWidget-halign: center;\n  -GtkWidget-valign: center;\n  -GtkWidget-hexpand: false;\n  -GtkWidget-vexpand: false;\n}}\n\n"
+        ));
+    }
+    out.push_str(
+        "grid#taskbar button:hover,\nbutton#taskbar_item:hover,\nbutton#taskbar_popup:hover {\n  background-color: @kanso_hover;\n  border-color: @kanso_border;\n}\n\n",
+    );
+    out.push_str(
+        "grid#taskbar button.focused,\nbutton#taskbar_item.focused,\nbutton#taskbar_popup.focused,\nbutton#taskbar_popup.active {\n  background-color: @kanso_active;\n  border-color: @kanso_accent;\n}\n\n",
+    );
+    out.push_str(
+        "grid#taskbar button.urgent label,\nbutton#taskbar_item.urgent label,\nbutton#taskbar_popup.urgent label {\n  color: @kanso_urgent;\n}\n\n",
+    );
+
+    // System tray: strictly transparent (no background box ever) + independent tray icon sizing
+    out.push_str(
+        "button#tray_item,\nbutton#tray_item:hover,\nbutton#tray_item:active,\nbutton#tray_item:focus,\nbutton#tray_active,\nbutton#tray_active:hover,\nbutton#tray_passive,\nbutton#tray_attention {\n  background-color: transparent;\n  background-image: none;\n  border: none;\n  border-radius: 0px;\n  box-shadow: none;\n  outline-style: none;\n  min-width: 0px;\n  min-height: 0px;\n  padding: 2px;\n  margin: 2px;\n  -GtkWidget-halign: center;\n  -GtkWidget-valign: center;\n  -GtkWidget-hexpand: false;\n  -GtkWidget-vexpand: false;\n}\n\n",
+    );
+    out.push_str(
+        "button#tray_item.passive,\nbutton#tray_passive {\n  -GtkWidget-visible: false;\n}\n\n",
+    );
+    out.push_str(&format!(
+        "button#tray_item image,\nbutton#tray_active image,\nbutton#tray_attention image {{\n  min-width: {tray_icon_px}px;\n  min-height: {tray_icon_px}px;\n  padding: 0px;\n  margin: 0px;\n  -ScaleImage-symbolic: false;\n  -GtkWidget-halign: center;\n  -GtkWidget-valign: center;\n}}\n\n"
+    ));
+    let tray_btn_pad = if vertical { "3px" } else { "3px 5px" };
+    out.push_str(&format!(
+        "button#tray_btn {{\n  background-color: transparent;\n  border: 1px solid transparent;\n  border-radius: 8px;\n  min-width: 0px;\n  min-height: 0px;\n  padding: {tray_btn_pad};\n  margin: 2px;\n  -GtkWidget-halign: center;\n  -GtkWidget-valign: center;\n  -GtkWidget-hexpand: false;\n  -GtkWidget-vexpand: false;\n}}\n\n"
+    ));
+    out.push_str(
+        "button#tray_btn:hover {\n  background-color: @kanso_hover;\n  border-color: @kanso_border;\n}\n\n",
+    );
+    out.push_str(&format!(
+        "button#tray_btn image {{\n  min-width: {tray_icon_px}px;\n  min-height: {tray_icon_px}px;\n  padding: 0px;\n  margin: 0px;\n  -GtkWidget-halign: center;\n  -GtkWidget-valign: center;\n}}\n\n"
+    ));
+
+    // Grouped window hover popup & hover tooltips
+    out.push_str(
+        "window#taskbar_popup {\n  background-color: @kanso_bg_popover;\n  border: 1px solid @kanso_border;\n  border-radius: 10px;\n  min-width: 0px;\n  min-height: 0px;\n}\n\n",
+    );
+    out.push_str("grid#taskbar_group {\n  padding: 4px;\n  -GtkWidget-direction: bottom;\n}\n\n");
+    out.push_str(
+        "grid#taskbar_group button#taskbar_item {\n  min-width: 190px;\n  min-height: 0px;\n  padding: 6px 10px;\n  margin: 2px;\n  -GtkWidget-halign: fill;\n}\n\n",
+    );
+    out.push_str(
+        "grid#taskbar_group button#taskbar_item grid {\n  -GtkWidget-halign: start;\n}\n\n",
+    );
+    out.push_str(
+        "grid#taskbar_group button#taskbar_item image {\n  min-width: 18px;\n  min-height: 18px;\n  margin-right: 8px;\n}\n\n",
+    );
+    out.push_str(
+        "tooltip {\n  background-color: @kanso_bg_popover;\n  border: 1px solid @kanso_border;\n  border-radius: 8px;\n  color: @kanso_fg;\n}\n\n",
+    );
+
+    if vertical {
+        out.push_str(
+            "button#show_desktop {\n  min-height: 10px;\n  background-color: transparent;\n  border-top: 1px solid @kanso_border;\n  margin: 4px 4px 0px 4px;\n}\n\n",
+        );
+    } else {
+        out.push_str(
+            "button#show_desktop {\n  min-width: 10px;\n  background-color: transparent;\n  border-left: 1px solid @kanso_border;\n  margin: 4px 0px 4px 4px;\n}\n\n",
+        );
+    }
+    out.push_str("button#show_desktop:hover {\n  background-color: @kanso_hover;\n}\n");
+    out
+}
+
+/// Writes `~/.config/sfwbar/sfwbar.config` atomically and restarts `sfwbar` on a live session.
+pub fn apply_taskbar_config(
+    paths: &KansoPaths,
+    cfg: &TaskbarConfig,
+    dry_run: bool,
+) -> io::Result<Vec<String>> {
+    let mut actions = Vec::new();
+    let rendered = render_sfwbar_config(cfg);
+    let write_action = write_or_plan(&paths.sfwbar_config(), &rendered, dry_run)?;
+    let changed = write_action.starts_with("[UPDATED]");
+    actions.push(write_action);
+
+    if dry_run {
+        actions.push("[DRY-RUN] restart sfwbar (env -u WAYFIRE_SOCKET sfwbar)".to_string());
+    } else if paths.is_live_home() && changed {
+        restart_sfwbar()?;
+        actions.push("[RESTARTED] sfwbar".to_string());
+    }
+
+    Ok(actions)
+}
+
+/// Cleanly restarts the running `sfwbar` instance with `WAYFIRE_SOCKET` unset
+/// (matching the Kanso `wayfire.ini` `[autostart]` panel command).
+pub fn restart_sfwbar() -> io::Result<()> {
+    let _ = Command::new("pkill").args(["-x", "sfwbar"]).status();
+    thread::sleep(Duration::from_millis(90));
+    Command::new("sfwbar")
+        .env_remove("WAYFIRE_SOCKET")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn unique_tmp_dir(tag: &str) -> std::path::PathBuf {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("kanso-taskbar-test-{tag}-{nanos}"));
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn roundtrip_default_and_custom_sfwbar_config() {
+        let def = TaskbarConfig::default();
+        let rendered_def = render_sfwbar_config(&def);
+        assert!(rendered_def.starts_with("#Api2\n"));
+        assert!(rendered_def.contains("edge = \"bottom\""));
+        assert!(rendered_def.contains("exclusive_zone = \"auto\""));
+        assert!(rendered_def.contains("mirror = \"*\""));
+        assert!(!rendered_def.contains("sensor ="));
+
+        let parsed_def = parse_sfwbar_config(&rendered_def, "Plus Jakarta Sans");
+        assert_eq!(parsed_def, def);
+
+        let custom = TaskbarConfig {
+            edge: TaskbarEdge::Top,
+            thickness_px: 44,
+            tray_icon_size_px: 18,
+            size_percent: 85,
+            margin_px: 8,
+            monitor_mode: TaskbarMonitorMode::PrimaryOnly,
+            layer: TaskbarLayer::Overlay,
+            auto_hide_ms: 800,
+            show_icons: true,
+            show_labels: false,
+            show_tooltips: true,
+            group_windows: TaskbarGrouping::Popup,
+            sort_windows: true,
+            filter_workspace: true,
+            button_min_width_px: 72,
+            show_start_button: true,
+            show_files_button: false,
+            show_tray: true,
+            show_audio_button: false,
+            show_theme_toggle: true,
+            show_notifications_button: false,
+            show_clock: true,
+            show_show_desktop: false,
+            clock_24h: false,
+            clock_show_seconds: true,
+            clock_show_date: true,
+            week_starts_on_sunday: true,
+            font_size_px: 14,
+            font_family: "Geist".to_string(),
+        };
+        let rendered_custom = render_sfwbar_config(&custom);
+        assert!(rendered_custom.contains("edge = \"top\""));
+        assert!(rendered_custom.contains("size = \"85%\""));
+        assert!(rendered_custom.contains("halign = \"center\""));
+        assert!(rendered_custom.contains("margin = 8\n"));
+        assert!(rendered_custom.contains("min-height: 44px;"));
+        assert!(rendered_custom.contains("min-width: 72px;"));
+        assert!(rendered_custom.contains("style = \"tray_btn\""));
+        assert!(rendered_custom.contains("button#tray_item image"));
+        assert!(rendered_custom.contains("button#tray_btn image"));
+        assert!(rendered_custom.contains("min-width: 18px;"));
+        assert!(rendered_custom.contains("background-color: transparent;"));
+        assert!(rendered_custom.contains("sensor = 800"));
+        assert!(rendered_custom.contains("exclusive_zone = \"0\""));
+        assert!(rendered_custom.contains("group = popup"));
+        assert!(rendered_custom.contains("filter = workspace"));
+        assert!(rendered_custom.contains("time_format = \"%b %d  %I:%M:%S %p\""));
+        assert!(!rendered_custom.contains("mirror = \"*\""));
+
+        let parsed_custom = parse_sfwbar_config(&rendered_custom, "Plus Jakarta Sans");
+        assert_eq!(parsed_custom, custom);
+    }
+
+    #[test]
+    fn vertical_edge_uses_single_column_layout_and_vexpand_spacer() {
+        let cfg = TaskbarConfig {
+            edge: TaskbarEdge::Left,
+            clock_show_date: true,
+            button_min_width_px: 0,
+            tray_icon_size_px: 14,
+            ..TaskbarConfig::default()
+        };
+        let rendered = render_sfwbar_config(&cfg);
+        assert!(rendered.contains("edge = \"left\""));
+        assert!(rendered.contains("-GtkWidget-direction: left;"));
+        assert!(rendered.contains("-GtkWidget-direction: bottom;"));
+        assert!(rendered.contains("cols = 1"));
+        assert!(rendered.contains("-GtkWidget-vexpand: true;"));
+        assert!(rendered.contains("border-right: 1px solid @kanso_border;"));
+        assert!(rendered.contains("time_format = \"%b %d\\n%H:%M\""));
+        assert!(rendered.contains("min-height: 0px;"));
+        assert!(rendered.contains("# kanso_tray_icon_size = 14"));
+
+        let parsed = parse_sfwbar_config(&rendered, "Plus Jakarta Sans");
+        assert_eq!(parsed.edge, TaskbarEdge::Left);
+        assert_eq!(parsed.button_min_width_px, 0);
+        assert_eq!(parsed.tray_icon_size_px, 14);
+        assert!(parsed.clock_show_date);
+    }
+
+    #[test]
+    fn dry_run_makes_zero_mutations_and_apply_writes_file() {
+        let tmp = unique_tmp_dir("apply");
+        let paths = KansoPaths::new(&tmp, "/");
+        let cfg = TaskbarConfig {
+            edge: TaskbarEdge::Top,
+            thickness_px: 42,
+            ..TaskbarConfig::default()
+        };
+
+        let plan = apply_taskbar_config(&paths, &cfg, true).unwrap();
+        assert!(plan.iter().any(|a| a.starts_with("[DRY-RUN] write")));
+        assert!(!paths.sfwbar_config().exists());
+
+        let applied = apply_taskbar_config(&paths, &cfg, false).unwrap();
+        assert!(applied.iter().any(|a| a.starts_with("[UPDATED]")));
+        assert!(paths.sfwbar_config().is_file());
+
+        let reloaded = load_taskbar_config(&paths);
+        assert_eq!(reloaded.edge, TaskbarEdge::Top);
+        assert_eq!(reloaded.thickness_px, 42);
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+}

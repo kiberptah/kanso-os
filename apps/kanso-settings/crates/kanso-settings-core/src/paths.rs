@@ -1,0 +1,152 @@
+use std::env;
+use std::path::{Path, PathBuf};
+
+/// All user and system paths managed or inspected by `kanso-settings`.
+///
+/// Injectable `home` and `sys_root` make every read/write operation 100% unit-testable
+/// in isolated temporary directories with zero host side effects.
+#[derive(Debug, Clone)]
+pub struct KansoPaths {
+    pub home: PathBuf,
+    pub sys_root: PathBuf,
+}
+
+impl KansoPaths {
+    pub fn from_env() -> Self {
+        let home = env::var_os("HOME")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("/tmp"));
+        Self {
+            home,
+            sys_root: PathBuf::from("/"),
+        }
+    }
+
+    pub fn new(home: impl AsRef<Path>, sys_root: impl AsRef<Path>) -> Self {
+        Self {
+            home: home.as_ref().to_path_buf(),
+            sys_root: sys_root.as_ref().to_path_buf(),
+        }
+    }
+
+    /// Returns true only when operating on the active user's live `$HOME`.
+    /// Prevents unit tests and `--home <tmp>` invocations from mutating live session daemons.
+    pub fn is_live_home(&self) -> bool {
+        env::var_os("HOME")
+            .map(PathBuf::from)
+            .is_some_and(|live| live == self.home)
+    }
+
+    pub fn config_dir(&self) -> PathBuf {
+        self.home.join(".config")
+    }
+
+    pub fn wayfire_ini(&self) -> PathBuf {
+        self.config_dir().join("wayfire.ini")
+    }
+
+    pub fn kanso_dir(&self) -> PathBuf {
+        self.config_dir().join("kanso")
+    }
+
+    pub fn theme_state(&self) -> PathBuf {
+        self.kanso_dir().join("theme-state")
+    }
+
+    pub fn appearance_ini(&self) -> PathBuf {
+        self.kanso_dir().join("appearance.ini")
+    }
+
+    pub fn tokens_css(&self) -> PathBuf {
+        self.kanso_dir().join("tokens.css")
+    }
+
+    pub fn tokens_dark_css(&self) -> PathBuf {
+        self.kanso_dir().join("tokens-dark.css")
+    }
+
+    pub fn tokens_light_css(&self) -> PathBuf {
+        self.kanso_dir().join("tokens-light.css")
+    }
+
+    pub fn gtk3_settings_ini(&self) -> PathBuf {
+        self.config_dir().join("gtk-3.0").join("settings.ini")
+    }
+
+    pub fn gtk4_settings_ini(&self) -> PathBuf {
+        self.config_dir().join("gtk-4.0").join("settings.ini")
+    }
+
+    pub fn qt5ct_conf(&self) -> PathBuf {
+        self.config_dir().join("qt5ct").join("qt5ct.conf")
+    }
+
+    pub fn qt6ct_conf(&self) -> PathBuf {
+        self.config_dir().join("qt6ct").join("qt6ct.conf")
+    }
+
+    pub fn fontconfig_xml(&self) -> PathBuf {
+        self.config_dir().join("fontconfig").join("fonts.conf")
+    }
+
+    pub fn foot_ini(&self) -> PathBuf {
+        self.config_dir().join("foot").join("foot.ini")
+    }
+
+    pub fn foot_theme_dark(&self) -> PathBuf {
+        self.config_dir().join("foot").join("theme-dark.ini")
+    }
+
+    pub fn foot_theme_light(&self) -> PathBuf {
+        self.config_dir().join("foot").join("theme-light.ini")
+    }
+
+    pub fn rofi_config(&self) -> PathBuf {
+        self.config_dir().join("rofi").join("config.rasi")
+    }
+
+    pub fn rofi_theme_dark(&self) -> PathBuf {
+        self.config_dir().join("rofi").join("kanso-dark.rasi")
+    }
+
+    pub fn rofi_theme_light(&self) -> PathBuf {
+        self.config_dir().join("rofi").join("kanso-light.rasi")
+    }
+
+    pub fn swaync_style(&self) -> PathBuf {
+        self.config_dir().join("swaync").join("style.css")
+    }
+
+    pub fn sfwbar_config(&self) -> PathBuf {
+        self.config_dir().join("sfwbar").join("sfwbar.config")
+    }
+
+    pub fn hyprlock_conf(&self) -> PathBuf {
+        self.config_dir().join("hypr").join("hyprlock.conf")
+    }
+
+    pub fn kanso_mirrorlist(&self) -> PathBuf {
+        self.sys_root
+            .join("etc")
+            .join("pacman.d")
+            .join("kanso-mirrorlist")
+    }
+
+    pub fn os_release(&self) -> PathBuf {
+        self.sys_root.join("etc").join("os-release")
+    }
+
+    pub fn default_wallpaper(&self, dark: bool) -> PathBuf {
+        let name = if dark {
+            "kanso-dark.png"
+        } else {
+            "kanso-light.png"
+        };
+        self.sys_root
+            .join("usr")
+            .join("share")
+            .join("backgrounds")
+            .join("kanso")
+            .join(name)
+    }
+}

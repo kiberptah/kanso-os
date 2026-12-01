@@ -1,16 +1,23 @@
 # `kanso-settings` — Unified Kanso OS Settings Hub
 
-* **Status:** `Planned` *(Target: Stage 5 — Phase 1 Dev)*
+* **Status:** `MVP` *(Stage 5 — Phase 1 Dev)*
 * **Tech Stack:** Rust + GTK3 (zero GNOME, libadwaita, Qt, or KDE runtime dependencies)
-* **Architecture:** Pure headless library (`kanso-settings-core`) + thin GTK3 UI shell (`kanso-settings`)
+* **Architecture:** Pure headless library (`kanso-settings-core`) + thin two-pane GTK3 desktop Settings window (`kanso-settings`: left category list + right main content stack)
 
 ## Goals (MVP — Stage 5)
 1. **Appearance & Acrylic Page (`--page appearance`):**
-   * Atomic **Dark / Light** mode switch invoking `kanso-theme-toggle`.
-   * Atomic **System-Wide Font Selector**: UI font + size (default `Plus Jakarta Sans`, pre-installed alternatives `Inter`, `IBM Plex Sans`, `Noto Sans`) and Monospace font + size (default `JetBrains Mono Nerd Font`, alternatives `Cascadia Code Nerd Font`, `IBM Plex Mono`) synced across GTK3/GTK4, `qt5ct`/`qt6ct`, `fontconfig`, `~/.config/kanso/tokens.css`, `foot.ini`, and `wayfire.ini` (`pixdecor`).
-   * Live Acrylic glass sliders & pickers (Kawase blur strength/iterations, `noise_strength`, `vibrancy`, `contrast`, `tint_color`, `tint_alpha`, baseline opacity) writing directly to `wayfire.ini` and `~/.config/kanso/tokens.css`.
-   * `pixdecor` corner radius, border thickness/glow, per-app opacity/blur exemptions, curated presets (*Subtle*, *Standard*, *Vivid*, *Performance*), `swww` wallpaper picker, and **Reset to Kanso Defaults**.
-2. **System Updates Page (`--page updates`):**
+   * Atomic **Dark / Light** mode switch invoking `kanso-theme-toggle`, **Accent Color** picker (swatches + custom color controlling all sliders, toggles, buttons, checkboxes, selections, and Rofi), and **Acrylic Preset** dropdown (*Subtle*, *Standard*, *Performance* — zero transparency & zero blur). All non-accent window surfaces, borders, and chrome are strictly neutral grayscale (`R == G == B`).
+   * Explicit live **Unfocused Window Opacity** (focused/selected window, fullscreen & exempt apps stay 100%, maintained live via Wayfire IPC `watch-opacity`), **Glass Surface Opacity**, and **Inner Section Opacity** (`@kanso_bg_elevated`), plus live Acrylic Kawase blur sliders (`kawase_offset`, `kawase_iterations`, `kawase_degrade`, `vibrancy`, `contrast`, `tint_color`, `tint_alpha`, `noise_strength`) with directly editable numeric inputs and scroll-wheel / PageUp-PageDown protection.
+   * `pixdecor` rounded corners (`overlay_engine = rounded_corners`), border thickness, drop shadow radius (default `4px`), per-app opacity/blur exemptions, compact fixed bottom **Undo/Redo** bar (`Ctrl+Z` / `Ctrl+Shift+Z` / `Ctrl+Y` scoped to the active menu), and **Reset Defaults**.
+2. **Wallpaper Page (`--page wallpaper`):**
+   * Dedicated Wallpaper menu with live active preview, built-in Kanso Dark/Light backdrop tiles, and custom PNG/JPEG/WebP picker synced via `awww` and `hyprlock.conf`.
+3. **Fonts Page (`--page fonts`):**
+   * Dedicated Fonts menu with searchable popover picker, automatic script/language deduplication, curated optional UI fonts (`Plus Jakarta Sans` default, `Geist`, `Outfit`, `Inter`, `IBM Plex Sans`, `Noto Sans`) and monospace fonts (`JetBrainsMono Nerd Font`, `CaskaydiaCove Nerd Font`, `IBM Plex Mono`), and atomic sync across GTK3/GTK4, `qt5ct`/`qt6ct`, `fontconfig` (with automatic multilingual script companion & fallback aliases), `foot.ini`, `rofi`, `swaync`, `hyprlock`, and `wayfire.ini` (`pixdecor`), plus fixed bottom **Undo/Redo**.
+4. **Taskbar Page (`--page taskbar`):**
+   * Native `sfwbar` wrapper configuring screen edge (`bottom`/`top`/`left`/`right`), monitor mirroring, layer, thickness, length, margin, auto-hide delay, window list grouping/icons/labels/sorting/workspace filter/button width, module toggles, and clock/typography options with live `sfwbar` reload, headless `kanso-settings taskbar --dry-run`, and fixed bottom **Undo/Redo**.
+5. **Input Page (`--page input`):**
+   * Live Mouse sensitivity, libinput acceleration profile, scroll speed, natural scroll, left-handed mode, middle-click emulation, cursor size, Touchpad gestures, and Keyboard repeat/XKB layout with fixed bottom **Undo/Redo**.
+6. **System Updates Page (`--page updates`, under the bottom `SYSTEM` category):**
    * Checks staged snapshot + `[kanso]` repo updates without triggering partial upgrades.
    * Verifies free root filesystem and **2 GB ESP** space before updating.
    * Displays concise release notes (and in Phase 2 separates Security vs. Scheduled updates via a signed JSON manifest).

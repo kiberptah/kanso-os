@@ -259,9 +259,11 @@ build_one_pkgdir() {
     stage_dir="$(mktemp -d "${TMPDIR:-/tmp}/kanso-pkg-${pkgname}.XXXXXX")"
     cp -a "${src_dir}/." "${stage_dir}/"
 
-    # Stage monorepo configs/ archive cleanly inside the isolated chroot build dir
+    # Stage monorepo configs/ or apps/ archive cleanly inside the isolated chroot build dir
     if [[ "${pkgname}" == "kanso-desktop-config" ]]; then
         tar -C "${REPO_ROOT}" -czf "${stage_dir}/configs.tar.gz" configs
+    elif [[ "${pkgname}" == "kanso-settings" ]]; then
+        tar -C "${REPO_ROOT}/apps" --exclude='target' -czf "${stage_dir}/kanso-settings-src.tar.gz" kanso-settings
     fi
 
     (
@@ -347,6 +349,7 @@ main() {
         wayfire
         wayfire-plugins-extra
         pixdecor
+        sfwbar
     )
     local seen_local=" "
     local pkg

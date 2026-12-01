@@ -1,11 +1,11 @@
-/* Kanso OS — Dark Acrylic Rofi Theme */
+/* Kanso OS — Dark Acrylic Rofi Theme (Neutral Grayscale) */
 * {
-    bg:          rgba(20, 22, 30, 82%);
-    bg-alt:      rgba(32, 36, 48, 72%);
-    fg:          #eef1f6;
-    fg-muted:    #9aa3b2;
-    accent:      #6ea8fe;
-    selected-bg: rgba(110, 168, 254, 24%);
+    bg:          rgba(22, 22, 22, 82%);
+    bg-alt:      rgba(34, 34, 34, 72%);
+    fg:          #f2f2f2;
+    fg-muted:    #a6a6a6;
+    accent:      #3584e4;
+    selected-bg: rgba(53, 132, 228, 24%);
     border-col:  rgba(255, 255, 255, 13%);
 
     background-color: transparent;

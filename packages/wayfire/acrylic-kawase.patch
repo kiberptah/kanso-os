@@ -1,5 +1,6 @@
---- a/metadata/blur.xml	2026-11-30 18:44:00.164848726 -0500
-+++ b/metadata/blur.xml	2026-11-30 18:44:45.835083487 -0500
+diff -ruN a/metadata/blur.xml b/metadata/blur.xml
+--- a/metadata/blur.xml	2026-12-01 07:49:02.490390677 -0500
++++ b/metadata/blur.xml	2026-12-01 07:49:02.508943440 -0500
 @@ -125,6 +125,40 @@
  			<min>0</min>
  			<max>10</max>
@@ -22,27 +23,28 @@
 +		<option name="contrast" type="double">
 +			<_short>Acrylic contrast</_short>
 +			<_long>Contrast curve multiplier applied on the final blur blend pass (1.0 is neutral).</_long>
-+			<default>1.04</default>
++			<default>1.00</default>
 +			<min>0.5</min>
 +			<max>2.0</max>
 +		</option>
 +		<option name="tint_color" type="color">
 +			<_short>Acrylic tint color</_short>
 +			<_long>Tint overlay color blended onto the final Acrylic blur pass.</_long>
-+			<default>#14161eff</default>
++			<default>#000000ff</default>
 +		</option>
 +		<option name="tint_alpha" type="double">
 +			<_short>Acrylic tint opacity</_short>
 +			<_long>Blend strength of the Acrylic tint color on the final blur blend pass (0.0 disables tinting).</_long>
-+			<default>0.12</default>
++			<default>0.0</default>
 +			<min>0.0</min>
 +			<max>1.0</max>
 +		</option>
  		<!-- Bokeh -->
  		<option name="bokeh_offset" type="double">
  			<_short>Bokeh offset</_short>
---- a/plugins/blur/blur-base.cpp	2026-11-30 18:44:00.734419283 -0500
-+++ b/plugins/blur/blur-base.cpp	2026-11-30 18:44:45.835152589 -0500
+diff -ruN a/plugins/blur/blur-base.cpp b/plugins/blur/blur-base.cpp
+--- a/plugins/blur/blur-base.cpp	2026-12-01 07:49:02.494392812 -0500
++++ b/plugins/blur/blur-base.cpp	2026-12-01 07:49:02.509059421 -0500
 @@ -8,6 +8,27 @@
  #include <wayfire/output.hpp>
  #include <wayfire/workspace-set.hpp>
@@ -156,7 +158,97 @@
      wf::gles::run_in_context_if_gles([&]
      {
          program[0].free_resources();
-@@ -283,6 +353,19 @@
+@@ -103,6 +173,11 @@
+     return offset_opt * degrade_opt * std::max(1, (int)iterations_opt);
+ }
+ 
++int wf_blur_base::get_alignment()
++{
++    return std::max(1, (int)degrade_opt);
++}
++
+ void wf_blur_base::render_iteration(wf::region_t blur_region,
+     wf::auxilliary_buffer_t& in, wf::auxilliary_buffer_t& out,
+     int width, int height)
+@@ -119,6 +194,10 @@
+     wf::gles::bind_render_buffer(out.get_renderbuffer());
+     GL_CALL(glActiveTexture(GL_TEXTURE0));
+     GL_CALL(glBindTexture(GL_TEXTURE_2D, tex_id));
++    GL_CALL(glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR));
++    GL_CALL(glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR));
++    GL_CALL(glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE));
++    GL_CALL(glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE));
+     for (auto& b : blur_region)
+     {
+         wf::gles::scissor_render_buffer(out.get_renderbuffer(), wlr_box_from_pixman_box(b));
+@@ -136,23 +215,23 @@
+  * Calculate the smallest box which contains @box and whose x, y, width, height
+  * are divisible by @degrade, and clamp that box to @bounds.
+  */
+-static wlr_box sanitize(wlr_box box, int degrade, wlr_box bounds)
++static wlr_box sanitize(wlr_box box, int align, wlr_box bounds)
+ {
+-    wlr_box out_box;
+-    out_box.x     = degrade * int(box.x / degrade);
+-    out_box.y     = degrade * int(box.y / degrade);
+-    out_box.width = round_up(box.width, degrade);
+-    out_box.height = round_up(box.height, degrade);
++    align = std::max(1, align);
++    box   = wf::clamp(box, bounds);
+ 
+-    if (out_box.x + out_box.width < box.x + box.width)
+-    {
+-        out_box.width += degrade;
+-    }
+-
+-    if (out_box.y + out_box.height < box.y + box.height)
+-    {
+-        out_box.height += degrade;
+-    }
++    wlr_box out_box;
++    int rel_x1 = box.x - bounds.x;
++    int rel_y1 = box.y - bounds.y;
++    int rel_x2 = (box.x + box.width) - bounds.x;
++    int rel_y2 = (box.y + box.height) - bounds.y;
++
++    out_box.x = bounds.x + align * (rel_x1 / align);
++    out_box.y = bounds.y + align * (rel_y1 / align);
++    int x2 = bounds.x + round_up(rel_x2, align);
++    int y2 = bounds.y + round_up(rel_y2, align);
++    out_box.width  = std::max(align, x2 - out_box.x);
++    out_box.height = std::max(align, y2 - out_box.y);
+ 
+     return wf::clamp(out_box, bounds);
+ }
+@@ -166,11 +245,13 @@
+     auto source_box =
+         source.framebuffer_box_from_geometry_box(source.geometry);
+ 
+-    // Make sure that the box is aligned properly for degrading, otherwise,
+-    // we get a flickering
+-    subbox = sanitize(subbox, degrade_opt, source_box);
+-    int degraded_width  = subbox.width / degrade_opt;
+-    int degraded_height = subbox.height / degrade_opt;
++    // Align to the full blur pyramid lattice (e.g. degrade * 2^(iterations-1) for Kawase)
++    // and downsample with GL_LINEAR box filtering to prevent shimmering on high-contrast
++    // backdrops during partial damage repaints (cursor motion / window drag).
++    int degrade = std::max(1, (int)degrade_opt);
++    subbox = sanitize(subbox, get_alignment(), source_box);
++    int degraded_width  = std::max(1, subbox.width / degrade);
++    int degraded_height = std::max(1, subbox.height / degrade);
+     result.allocate({degraded_width, degraded_height});
+ 
+     GLuint src_fb = wf::gles::ensure_render_buffer_fb_id(source);
+@@ -182,7 +263,7 @@
+         subbox.x, subbox.y,
+         subbox.x + subbox.width, subbox.y + subbox.height,
+         0, 0, degraded_width, degraded_height,
+-        GL_COLOR_BUFFER_BIT, GL_NEAREST));
++        GL_COLOR_BUFFER_BIT, GL_LINEAR));
+ 
+     return subbox;
+ }
+@@ -283,9 +364,26 @@
      blend_program.uniform1f("alpha_threshold", alpha_threshold_opt);
      blend_program.uniform1f("alpha_exponent", alpha_exponent_opt);
  
@@ -176,3 +268,92 @@
      blend_program.set_active_texture(src_tex);
      GL_CALL(glActiveTexture(GL_TEXTURE0 + 1));
      GL_CALL(glBindTexture(GL_TEXTURE_2D, blurred_background.tex_id));
++    GL_CALL(glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR));
++    GL_CALL(glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR));
++    GL_CALL(glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE));
++    GL_CALL(glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE));
+ 
+     /* Render it to target_fb */
+     wf::gles::bind_render_buffer(target_fb);
+diff -ruN a/plugins/blur/blur.hpp b/plugins/blur/blur.hpp
+--- a/plugins/blur/blur.hpp	2026-12-01 07:49:02.493742245 -0500
++++ b/plugins/blur/blur.hpp	2026-12-01 07:49:02.509001520 -0500
+@@ -132,6 +132,7 @@
+     virtual ~wf_blur_base();
+ 
+     virtual int calculate_blur_radius();
++    virtual int get_alignment();
+ 
+     /**
+      * Calculate the blurred background region.
+diff -ruN a/plugins/blur/kawase.cpp b/plugins/blur/kawase.cpp
+--- a/plugins/blur/kawase.cpp	2026-12-01 07:49:02.494997079 -0500
++++ b/plugins/blur/kawase.cpp	2026-12-01 07:49:02.509103152 -0500
+@@ -1,4 +1,5 @@
+ #include "blur.hpp"
++#include <algorithm>
+ 
+ static const char *kawase_vertex_shader =
+     R"(
+@@ -73,7 +74,12 @@
+ 
+     int blur_fb0(const wf::region_t& blur_region, int width, int height) override
+     {
++        (void)blur_region;
+         int iterations = iterations_opt;
++        if (iterations <= 0)
++        {
++            return 0;
++        }
+         float offset = offset_opt;
+         int sampleWidth, sampleHeight;
+ 
+@@ -96,10 +102,12 @@
+ 
+         for (int i = 0; i < iterations; i++)
+         {
+-            sampleWidth  = width / (1 << i);
+-            sampleHeight = height / (1 << i);
++            sampleWidth  = std::max(1, width / (1 << i));
++            sampleHeight = std::max(1, height / (1 << i));
+ 
+-            auto region = blur_region * (1.0 / (1 << i));
++            // Render the full cropped FBO at each mip level so Kawase taps never sample
++            // stale pixels left outside partial scissor rectangles in reused fb[0]/fb[1].
++            wf::region_t region{wf::geometry_t{0, 0, sampleWidth, sampleHeight}};
+ 
+             program[0].uniform2f("halfpixel",
+                 0.5f / sampleWidth, 0.5f / sampleHeight);
+@@ -115,10 +123,10 @@
+         program[1].uniform1f("offset", offset);
+         for (int i = iterations - 1; i >= 0; i--)
+         {
+-            sampleWidth  = width / (1 << i);
+-            sampleHeight = height / (1 << i);
++            sampleWidth  = std::max(1, width / (1 << i));
++            sampleHeight = std::max(1, height / (1 << i));
+ 
+-            auto region = blur_region * (1.0 / (1 << i));
++            wf::region_t region{wf::geometry_t{0, 0, sampleWidth, sampleHeight}};
+ 
+             program[1].uniform2f("halfpixel",
+                 0.5f / sampleWidth, 0.5f / sampleHeight);
+@@ -135,9 +143,17 @@
+         return 0;
+     }
+ 
++    int get_alignment() override
++    {
++        int degrade = std::max(1, (int)degrade_opt);
++        int iters   = std::max(1, (int)iterations_opt);
++        int shift   = std::clamp(iters - 1, 0, 5);
++        return degrade * (1 << shift);
++    }
++
+     int calculate_blur_radius() override
+     {
+-        return pow(2, iterations_opt + 1) * offset_opt * degrade_opt;
++        return pow(2, iterations_opt + 1) * offset_opt * degrade_opt + get_alignment();
+     }
+ };
+ 

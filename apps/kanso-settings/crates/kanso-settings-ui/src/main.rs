@@ -1,0 +1,497 @@
+mod pages;
+mod style;
+mod window;
+
+use clap::{Parser, Subcommand};
+use kanso_settings_core::acrylic::{
+    apply_acrylic_config, load_acrylic_config, run_opacity_watcher, switch_theme_mode,
+    AcrylicPreset, RgbaColor, ThemeMode,
+};
+use kanso_settings_core::fonts::{apply_font_config, load_font_config};
+use kanso_settings_core::input::{apply_input_config, load_input_config, AccelProfile};
+use kanso_settings_core::paths::KansoPaths;
+use kanso_settings_core::taskbar::{
+    apply_taskbar_config, load_taskbar_config, TaskbarEdge, TaskbarLayer,
+};
+use kanso_settings_core::updates::run_update_check;
+use std::path::PathBuf;
+use std::process::ExitCode;
+
+#[derive(Parser, Debug)]
+#[command(
+    name = "kanso-settings",
+    version,
+    about = "Kanso OS Unified Settings Hub (GTK3 / Rust)"
+)]
+struct Cli {
+    /// Open the GUI directly to a specific category page
+    #[arg(long, default_value = "appearance")]
+    page: String,
+
+    /// Override home directory (useful for isolated testing)
+    #[arg(long)]
+    home: Option<PathBuf>,
+
+    #[command(subcommand)]
+    command: Option<Commands>,
+}
+
+#[derive(Subcommand, Debug)]
+enum Commands {
+    /// Headless appearance, Acrylic, and font configuration verification / mutations
+    Appearance {
+        /// Plan mutations without modifying any files or invoking live commands
+        #[arg(long)]
+        dry_run: bool,
+
+        /// Apply a curated Acrylic preset (subtle, standard, performance)
+        #[arg(long)]
+        preset: Option<String>,
+
+        /// Override explicit unfocused compositor window opacity (0.40 to 1.00)
+        #[arg(long)]
+        window_opacity: Option<f64>,
+
+        /// Override glass surface opacity (0.35 to 1.00)
+        #[arg(long)]
+        surface_opacity: Option<f64>,
+
+        /// Override inner window section opacity (0.00 to 1.00)
+        #[arg(long)]
+        inner_opacity: Option<f64>,
+
+        /// Override interactive Accent Color (#rrggbb)
+        #[arg(long)]
+        accent_color: Option<String>,
+
+        /// Switch Dark/Light mode (dark, light)
+        #[arg(long)]
+        mode: Option<String>,
+
+        /// Override UI font family
+        #[arg(long)]
+        ui_font: Option<String>,
+
+        /// Override UI font size
+        #[arg(long)]
+        ui_size: Option<f64>,
+
+        /// Override monospace font family
+        #[arg(long)]
+        mono_font: Option<String>,
+
+        /// Override monospace font size
+        #[arg(long)]
+        mono_size: Option<f64>,
+    },
+
+    /// Headless staged snapshot & space-guard update checks
+    Updates {
+        /// Run non-interactive staged update & disk/ESP space checks
+        #[arg(long)]
+        check: bool,
+
+        /// Emit machine-readable JSON output
+        #[arg(long)]
+        json: bool,
+    },
+
+    /// Headless mouse, touchpad, and keyboard configuration verification / mutations
+    Input {
+        /// Plan mutations without modifying any files
+        #[arg(long)]
+        dry_run: bool,
+
+        /// Override mouse pointer sensitivity (-1.0 to 1.0)
+        #[arg(long, allow_hyphen_values = true)]
+        mouse_speed: Option<f64>,
+
+        /// Override mouse acceleration profile (default, adaptive, flat, none)
+        #[arg(long)]
+        mouse_accel: Option<String>,
+
+        /// Override mouse scroll wheel speed multiplier (0.1 to 5.0)
+        #[arg(long)]
+        mouse_scroll: Option<f64>,
+    },
+
+    /// Headless sfwbar taskbar configuration verification / mutations
+    Taskbar {
+        /// Plan mutations without modifying sfwbar.config or restarting sfwbar
+        #[arg(long)]
+        dry_run: bool,
+
+        /// Override screen edge (bottom, top, left, right)
+        #[arg(long)]
+        edge: Option<String>,
+
+        /// Override bar thickness in pixels (28 to 64)
+        #[arg(long)]
+        thickness: Option<i32>,
+
+        /// Override layer (top, bottom, overlay)
+        #[arg(long)]
+        layer: Option<String>,
+
+        /// Override auto-hide delay in milliseconds (0 disables auto-hide)
+        #[arg(long)]
+        auto_hide: Option<i32>,
+    },
+
+    /// Event-driven Wayfire IPC daemon keeping the focused window at 100% and dimming unfocused windows
+    WatchOpacity,
+}
+
+fn main() -> ExitCode {
+    let cli = Cli::parse();
+    let paths = match &cli.home {
+        Some(h) => KansoPaths::new(h, "/"),
+        None => KansoPaths::from_env(),
+    };
+
+    // Handle headless subcommands BEFORE initializing GTK so they succeed with no DISPLAY / WAYLAND_DISPLAY.
+    if let Some(cmd) = cli.command {
+        return match cmd {
+            Commands::Appearance {
+                dry_run,
+                preset,
+                window_opacity,
+                surface_opacity,
+                inner_opacity,
+                accent_color,
+                mode,
+                ui_font,
+                ui_size,
+                mono_font,
+                mono_size,
+            } => run_appearance_cli(
+                &paths,
+                dry_run,
+                preset,
+                window_opacity,
+                surface_opacity,
+                inner_opacity,
+                accent_color,
+                mode,
+                ui_font,
+                ui_size,
+                mono_font,
+                mono_size,
+            ),
+            Commands::Updates { check, json } => {
+                if !check {
+                    eprintln!("kanso-settings updates: pass --check for headless update verification, or run `kanso-settings --page updates` for GUI.");
+                    return ExitCode::from(2);
+                }
+                run_updates_cli(&paths, json)
+            }
+            Commands::Input {
+                dry_run,
+                mouse_speed,
+                mouse_accel,
+                mouse_scroll,
+            } => run_input_cli(&paths, dry_run, mouse_speed, mouse_accel, mouse_scroll),
+            Commands::Taskbar {
+                dry_run,
+                edge,
+                thickness,
+                layer,
+                auto_hide,
+            } => run_taskbar_cli(&paths, dry_run, edge, thickness, layer, auto_hide),
+            Commands::WatchOpacity => match run_opacity_watcher(&paths) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(err) => {
+                    eprintln!("kanso-settings watch-opacity error: {err}");
+                    ExitCode::FAILURE
+                }
+            },
+        };
+    }
+
+    // Launch two-pane GTK3 Settings window
+    window::launch_gui(paths, &cli.page)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_appearance_cli(
+    paths: &KansoPaths,
+    dry_run: bool,
+    preset: Option<String>,
+    window_opacity: Option<f64>,
+    surface_opacity: Option<f64>,
+    inner_opacity: Option<f64>,
+    accent_color: Option<String>,
+    mode: Option<String>,
+    ui_font: Option<String>,
+    ui_size: Option<f64>,
+    mono_font: Option<String>,
+    mono_size: Option<f64>,
+) -> ExitCode {
+    let mut actions = Vec::new();
+
+    if let Some(mode_str) = mode {
+        let Some(target_mode) = ThemeMode::parse(&mode_str) else {
+            eprintln!("error: invalid --mode '{mode_str}' (expected 'dark' or 'light')");
+            return ExitCode::from(2);
+        };
+        match switch_theme_mode(paths, target_mode, dry_run) {
+            Ok(lines) => actions.extend(lines),
+            Err(err) => {
+                eprintln!("error switching theme mode: {err}");
+                return ExitCode::FAILURE;
+            }
+        }
+    }
+
+    let mut acrylic = load_acrylic_config(paths);
+    if let Some(preset_str) = preset {
+        let Some(p) = AcrylicPreset::parse(&preset_str) else {
+            eprintln!(
+                "error: invalid --preset '{preset_str}' (expected subtle, standard, or performance)"
+            );
+            return ExitCode::from(2);
+        };
+        acrylic.apply_preset(p);
+    }
+    if let Some(op) = window_opacity {
+        acrylic.window_opacity = op.clamp(0.40, 1.00);
+    }
+    if let Some(op) = surface_opacity {
+        acrylic.surface_opacity = op.clamp(0.35, 1.00);
+    }
+    if let Some(op) = inner_opacity {
+        acrylic.inner_surface_opacity = op.clamp(0.00, 1.00);
+    }
+    if let Some(accent_str) = accent_color {
+        let Some(c) = RgbaColor::from_wayfire_str(&accent_str) else {
+            eprintln!("error: invalid --accent-color '{accent_str}' (expected #rrggbb)");
+            return ExitCode::from(2);
+        };
+        acrylic.accent_color = c;
+    }
+
+    match apply_acrylic_config(paths, &acrylic, dry_run) {
+        Ok(lines) => actions.extend(lines),
+        Err(err) => {
+            eprintln!("error applying Acrylic config: {err}");
+            return ExitCode::FAILURE;
+        }
+    }
+
+    let mut fonts = load_font_config(paths);
+    let mut touch_fonts = dry_run;
+    if let Some(f) = ui_font {
+        fonts.ui_family = f;
+        touch_fonts = true;
+    }
+    if let Some(s) = ui_size {
+        fonts.ui_size = s;
+        touch_fonts = true;
+    }
+    if let Some(f) = mono_font {
+        fonts.mono_family = f;
+        touch_fonts = true;
+    }
+    if let Some(s) = mono_size {
+        fonts.mono_size = s;
+        touch_fonts = true;
+    }
+    if touch_fonts {
+        match apply_font_config(paths, &fonts, dry_run) {
+            Ok(lines) => actions.extend(lines),
+            Err(err) => {
+                eprintln!("error applying font config: {err}");
+                return ExitCode::FAILURE;
+            }
+        }
+    }
+
+    for line in actions {
+        println!("{line}");
+    }
+    println!(
+        "[PASS] kanso-settings appearance {} (mode={}, accent={}, window_opacity={:.2}, surface_opacity={:.2}, inner_opacity={:.2}, blur_offset={:.2}, noise={:.3}, ui_font='{} {:.0}')",
+        if dry_run { "dry-run" } else { "applied" },
+        acrylic.mode.as_str(),
+        acrylic.accent_color.to_hex(),
+        acrylic.window_opacity,
+        acrylic.surface_opacity,
+        acrylic.inner_surface_opacity,
+        acrylic.kawase_offset,
+        acrylic.noise_strength,
+        fonts.ui_family,
+        fonts.ui_size
+    );
+    ExitCode::SUCCESS
+}
+
+fn run_updates_cli(paths: &KansoPaths, json: bool) -> ExitCode {
+    let report = run_update_check(paths);
+    if json {
+        match serde_json::to_string_pretty(&report) {
+            Ok(s) => println!("{s}"),
+            Err(err) => {
+                eprintln!("error serializing report: {err}");
+                return ExitCode::FAILURE;
+            }
+        }
+        return ExitCode::SUCCESS;
+    }
+
+    println!("OS:             {}", report.os_name);
+    println!(
+        "Snapshot Date:  {}",
+        report.snapshot_date.as_deref().unwrap_or("unknown")
+    );
+    println!(
+        "Repo Priority:  {} ({})",
+        if report.kanso_above_extra {
+            "PASS ([kanso] above [extra])"
+        } else {
+            "WARN ([kanso] not above [extra])"
+        },
+        report.repo_order.join(" -> ")
+    );
+    println!(
+        "Root Free (/):  {:.2} GiB / {:.2} GiB [{}]",
+        report.space.root.avail_gib(),
+        report.space.root.total_gib(),
+        if report.space.root.ok { "OK" } else { "LOW" }
+    );
+    if let Some(esp) = &report.space.esp {
+        println!(
+            "ESP Free ({}): {:.0} MiB / {:.0} MiB [{}]",
+            esp.mount_point,
+            esp.avail_mib(),
+            esp.total_bytes as f64 / (1024.0 * 1024.0),
+            if esp.ok { "OK" } else { "LOW" }
+        );
+    }
+    println!("Check Method:   {}", report.check_method);
+    println!("Pending Count:  {}", report.pending.len());
+    if report.reboot_required {
+        println!("Reboot Needed:  YES (kernel / NVIDIA / Wayfire / core library update)");
+    }
+    if report.keyring_update_needed {
+        println!("Keyring Update: YES");
+    }
+    for pkg in &report.pending {
+        let mut tags = Vec::new();
+        if pkg.requires_reboot {
+            tags.push("reboot");
+        }
+        if pkg.is_keyring {
+            tags.push("keyring");
+        }
+        let suffix = if tags.is_empty() {
+            String::new()
+        } else {
+            format!(" [{}]", tags.join(", "))
+        };
+        println!(
+            "  - {} {} -> {}{}",
+            pkg.name, pkg.old_version, pkg.new_version, suffix
+        );
+    }
+    for warn in &report.warnings {
+        println!("[WARN] {warn}");
+    }
+    ExitCode::SUCCESS
+}
+
+fn run_input_cli(
+    paths: &KansoPaths,
+    dry_run: bool,
+    mouse_speed: Option<f64>,
+    mouse_accel: Option<String>,
+    mouse_scroll: Option<f64>,
+) -> ExitCode {
+    let mut cfg = load_input_config(paths);
+    if let Some(speed) = mouse_speed {
+        cfg.mouse_cursor_speed = speed;
+    }
+    if let Some(accel_str) = mouse_accel {
+        let Some(profile) = AccelProfile::parse(&accel_str) else {
+            eprintln!(
+                "error: invalid --mouse-accel '{accel_str}' (expected default, adaptive, flat, or none)"
+            );
+            return ExitCode::from(2);
+        };
+        cfg.mouse_accel_profile = profile;
+    }
+    if let Some(scroll) = mouse_scroll {
+        cfg.mouse_scroll_speed = scroll;
+    }
+
+    match apply_input_config(paths, &cfg, dry_run) {
+        Ok(actions) => {
+            for line in actions {
+                println!("{line}");
+            }
+            println!(
+                "[PASS] kanso-settings input {} (mouse_speed={:+.2}, accel={}, scroll={:.2}x)",
+                if dry_run { "dry-run" } else { "applied" },
+                cfg.mouse_cursor_speed,
+                cfg.mouse_accel_profile.as_str(),
+                cfg.mouse_scroll_speed
+            );
+            ExitCode::SUCCESS
+        }
+        Err(err) => {
+            eprintln!("error applying input config: {err}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn run_taskbar_cli(
+    paths: &KansoPaths,
+    dry_run: bool,
+    edge: Option<String>,
+    thickness: Option<i32>,
+    layer: Option<String>,
+    auto_hide: Option<i32>,
+) -> ExitCode {
+    let mut cfg = load_taskbar_config(paths);
+    if let Some(edge_str) = edge {
+        let Some(parsed) = TaskbarEdge::parse(&edge_str) else {
+            eprintln!("error: invalid --edge '{edge_str}' (expected bottom, top, left, or right)");
+            return ExitCode::from(2);
+        };
+        cfg.edge = parsed;
+    }
+    if let Some(px) = thickness {
+        cfg.thickness_px = px.clamp(28, 64);
+    }
+    if let Some(layer_str) = layer {
+        let Some(parsed) = TaskbarLayer::parse(&layer_str) else {
+            eprintln!("error: invalid --layer '{layer_str}' (expected top, bottom, or overlay)");
+            return ExitCode::from(2);
+        };
+        cfg.layer = parsed;
+    }
+    if let Some(ms) = auto_hide {
+        cfg.auto_hide_ms = ms.clamp(0, 5000);
+    }
+
+    match apply_taskbar_config(paths, &cfg, dry_run) {
+        Ok(actions) => {
+            for line in actions {
+                println!("{line}");
+            }
+            println!(
+                "[PASS] kanso-settings taskbar {} (edge={}, thickness={}px, layer={}, auto_hide={}ms)",
+                if dry_run { "dry-run" } else { "applied" },
+                cfg.edge.as_str(),
+                cfg.thickness_px,
+                cfg.layer.as_str(),
+                cfg.auto_hide_ms
+            );
+            ExitCode::SUCCESS
+        }
+        Err(err) => {
+            eprintln!("error applying taskbar config: {err}");
+            ExitCode::FAILURE
+        }
+    }
+}

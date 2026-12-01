@@ -1,0 +1,17 @@
+[package]
+name = "kanso-settings"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Kanso OS Unified Settings Hub (GTK3 / Rust, zero GNOME/KDE dependencies)"
+
+[[bin]]
+name = "kanso-settings"
+path = "src/main.rs"
+
+[dependencies]
+clap = { version = "4", features = ["derive"] }
+gtk = "0.18"
+kanso-settings-core = { path = "../kanso-settings-core" }
+serde_json = "1"

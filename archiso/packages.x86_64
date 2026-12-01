@@ -29,6 +29,7 @@ openssh
 kanso-mirrorlist
 kanso-repo-config
 kanso-desktop-config
+kanso-settings
 
 # === Graphics, NVIDIA Open & Wayland Plumbing ===
 nvidia-open-dkms
@@ -113,6 +114,8 @@ adw-gtk-theme
 papirus-icon-theme
 bibata-cursor-theme-bin
 ttf-plus-jakarta-sans
+ttf-geist
+ttf-outfit
 inter-font
 ttf-ibm-plex
 ttf-jetbrains-mono-nerd
