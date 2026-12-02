@@ -1,0 +1,1 @@
+- **AGENTS.md:** Add mandatory post-prompt delivery rule requiring all prompt-driven changes to be automatically applied to the live Kanso OS, committed, and pushed.

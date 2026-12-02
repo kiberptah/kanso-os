@@ -57,14 +57,25 @@ Do **not** alter any of the following locked decisions on your own:
 ## 4. Two-Tier Batched Workflow
 
 ### Tier 1 — Per-Feature / Per-PR Autonomous Loop (Fast, No Full ISO Rebuild)
-1. Work in an isolated branch/worktree.
+1. Work on the active branch (`main` by default, or an isolated branch/worktree when explicitly requested).
 2. Implement the change and add/update unit or config tests.
 3. Add a concise changelog fragment under `.changes/<type>-<slug>.md` (types: `feat`, `fix`, `perf`, `refactor`, `chore`, `security`, `docs`).
 4. Run all applicable Tier 1 checks non-interactively before concluding:
-   * Always: `python3 scripts/lint.py --strict` (or `make lint-strict` on Linux; `python scripts/lint.py` on Windows).
+   * Always: `python3 scripts/lint.py --strict` (or `make lint-strict` on Linux; `python scripts/lint.py` on Windows; if optional linters like `shellcheck`/PyYAML are unavailable on the live host, run `python3 scripts/lint.py`).
    * If Rust code under `apps/` changed: `cargo fmt --check`, `cargo clippy -- -D warnings`, `cargo test`.
-   * If a package under `packages/` changed (on Arch Build VM): clean-chroot build ONLY the affected package(s) and run `bash scripts/check-pkg-deps.sh <pkg.tar.zst>`.
-   * **Do NOT** run `mkarchiso` or bump `SNAPSHOT_DATE` for routine Tier 1 feature PRs.
+   * If a package under `packages/` changed (on Arch Build VM or live Kanso OS): build ONLY the affected package(s) and run `bash scripts/check-pkg-deps.sh <pkg.tar.zst>`.
+   * **Do NOT** run `mkarchiso` or bump `SNAPSHOT_DATE` for routine Tier 1 changes.
+5. **Automatically apply to the live OS, commit, and push** (see the mandatory delivery rule below).
+
+### Mandatory Post-Prompt Delivery (Apply to Live OS, Commit & Push)
+All repository changes produced as the result of a prompt MUST be **automatically applied to the live OS, committed, and pushed** once verification passes — do **not** stop at uncommitted repo edits or ask for confirmation, unless the user explicitly requests a dry-run, plan-only response, or no-commit/no-push:
+
+1. **Apply to the Live OS** (whenever running on Kanso OS and OS-facing files changed):
+   * **Desktop/system configs (`configs/skel/`, `configs/bin/`, `configs/etc/`, `configs/kvantum/`, `configs/wallpapers/`):** Sync updated user configs into the live user's `$HOME` (preserving user runtime state such as `~/.config/sfwbar/pinned.conf` and `~/.config/kanso/theme-state`) and update installed system/bin files (or rebuild and install `kanso-desktop-config`), then reload/restart the affected live component(s) (e.g., `sfwbar`, `swaync`, theme reload) so changes take effect immediately.
+   * **Custom apps (`apps/*`) & custom packages (`packages/*`):** Bump `pkgrel` when package contents change, rebuild the affected package(s), install onto the live OS (`sudo pacman -U --noconfirm <pkg.tar.zst>`), and restart the affected app/service if running. *(Do not abruptly terminate the active `wayfire` compositor session; if a compositor/package update requires a re-login or session restart, apply/install it and inform the user.)*
+   * **Repo-only changes** (docs, rules, CI, or scripts not installed on the live OS): No live OS reload is needed.
+2. **Commit:** Stage only the files belonging to the prompt's changes (including the `.changes/<type>-<slug>.md` fragment) and create a clean Conventional Commit on the active branch. Do not sweep in unrelated pre-existing dirty files unless requested.
+3. **Push:** Automatically push the commit(s) to `origin` (`git push`) before ending the turn.
 
 ### Tier 2 — Batched Version Cut & Release (Scheduled or On-Demand)
 1. Gather accumulated verified changes on `main` and aggregate `.changes/` fragments.
