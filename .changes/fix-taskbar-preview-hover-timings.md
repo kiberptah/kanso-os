@@ -1,0 +1,1 @@
+- **sfwbar (`1.0_beta17-1.11`):** Unify taskbar hover window preview delays in `winpreview.c` at `200 ms`: initial hover-to-show (`200 ms`), switching previews when scrubbing onto another taskbar app while a preview is already open (`200 ms`), and leave-to-hide across both taskbar icons and the preview popover (`200 ms`).

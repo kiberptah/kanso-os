@@ -1,0 +1,1 @@
+- **wayfire (`configs/skel/.config/wayfire.ini`):** Exclude `sfwbar-preview` from Wayfire `[animate]` `fade_enabled_for` (`type equals "overlay" & !(app_id is "sfwbar-preview")`) so taskbar hover window previews appear, switch, and disappear instantly without the 400 ms overlay fade while preserving all hover/hide delays and fade animations on other overlays.

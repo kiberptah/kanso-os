@@ -825,6 +825,9 @@ diff -ruN a/src/gui/winpreview.c b/src/gui/winpreview.c
 +#define WINPREVIEW_MAX_W 640
 +#define WINPREVIEW_MIN_H 60
 +#define WINPREVIEW_MAX_H 420
++#define WINPREVIEW_SHOW_DELAY_MS 200
++#define WINPREVIEW_SWITCH_DELAY_MS 200
++#define WINPREVIEW_HIDE_DELAY_MS 200
 +
 +typedef struct _preview_card {
 +  gpointer win_uid;
@@ -1790,7 +1793,7 @@ diff -ruN a/src/gui/winpreview.c b/src/gui/winpreview.c
 +    winpreview_peek_revert();
 +  }
 +  if(!hovered_anchor)
-+    winpreview_schedule_hide(200);
++    winpreview_schedule_hide(WINPREVIEW_HIDE_DELAY_MS);
 +  return FALSE;
 +}
 +
@@ -2611,7 +2614,10 @@ diff -ruN a/src/gui/winpreview.c b/src/gui/winpreview.c
 +
 +  is_mapped = (preview_win != NULL && gtk_widget_get_mapped(preview_win));
 +  if(is_mapped && current_anchor == anchor)
++  {
++    winpreview_clear_pending();
 +    return;
++  }
 +  if(show_timer != 0 && pending_anchor == anchor)
 +    return;
 +
@@ -2628,19 +2634,13 @@ diff -ruN a/src/gui/winpreview.c b/src/gui/winpreview.c
 +
 +  winpreview_clear_pending();
 +
-+  /* Switch instantaneously when scrubbing across taskbar buttons */
-+  if(is_mapped)
-+  {
-+    winpreview_present(anchor, shell, uids, seat);
-+    g_list_free(uids);
-+    return;
-+  }
-+
 +  set_weak_widget(&pending_anchor, anchor);
 +  set_weak_widget(&pending_shell, shell);
 +  pending_uids = uids;
 +  pending_seat = seat;
-+  show_timer = g_timeout_add(160, winpreview_show_timer_cb, NULL);
++  show_timer = g_timeout_add(
++      is_mapped ? WINPREVIEW_SWITCH_DELAY_MS : WINPREVIEW_SHOW_DELAY_MS,
++      winpreview_show_timer_cb, NULL);
 +}
 +
 +void winpreview_hover_leave ( GtkWidget *anchor )
@@ -2656,7 +2656,7 @@ diff -ruN a/src/gui/winpreview.c b/src/gui/winpreview.c
 +
 +  if(!hovered_anchor && !pointer_in_popup && !winpreview_menu_is_open() &&
 +      preview_win && gtk_widget_get_visible(preview_win))
-+    winpreview_schedule_hide(240);
++    winpreview_schedule_hide(WINPREVIEW_HIDE_DELAY_MS);
 +}
 +
 +void winpreview_show_now ( GtkWidget *anchor, GtkWidget *shell,
