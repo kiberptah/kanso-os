@@ -3,13 +3,15 @@
 #   - taskbar-dnd.patch: Wayland drag-and-drop fix + immediate live drag-reorder
 #   - window-previews.patch: live graphical hover window previews via standard
 #     ext-foreign-toplevel-list-v1 + ext-image-capture-source-v1 + ext-image-copy-capture-v1
+#   - taskbar-menu-pins.patch: dynamic taskbar app context menu (open windows,
+#     launch new window, pin/unpin to taskbar, close) + persistent taskbar pinning
 # Note: Rework/drop window-previews.patch (and taskbar-dnd.patch) if upstream sfwbar
 # implements native live hover previews / Wayland live drag-reordering.
 
 pkgname=sfwbar
 pkgver=1.0_beta17
-pkgrel=1.12
-pkgdesc='S* Floating Window taskBar with Kanso OS live drag-reorder and hover window previews'
+pkgrel=1.13
+pkgdesc='S* Floating Window taskBar with Kanso OS live drag-reorder, hover window previews, and pinned apps'
 arch=('x86_64')
 url='https://github.com/LBCrion/sfwbar'
 license=('GPL-3.0-only')
@@ -38,11 +40,13 @@ source=(
   "${pkgname}-${pkgver}.tar.gz::https://github.com/LBCrion/sfwbar/archive/refs/tags/v${pkgver}.tar.gz"
   'taskbar-dnd.patch'
   'window-previews.patch'
+  'taskbar-menu-pins.patch'
 )
 sha256sums=(
   'a4915bc7dd0873c45d0d6b01b070e39a91fd16cfadf730d6a9e48db68a8cd09e'
   '529eba909b8fc3b27fd17e155310bb935e18be30358f9e162481e189006d3727'
   '4d35645600a9030511508035b94cc92898b0b4d36c1584876fb230fb57583db7'
+  '403690f1f9218cce02a2b8f54174317bbfcba880f3dfa29afdc505b4cf142cf3'
 )
 
 prepare() {
@@ -50,6 +54,7 @@ prepare() {
   patch -Np1 -i "${srcdir}/taskbar-dnd.patch"
   # Rework/drop if upstream sfwbar adds native ext-image-copy-capture-v1 window previews
   patch -Np1 -i "${srcdir}/window-previews.patch"
+  patch -Np1 -i "${srcdir}/taskbar-menu-pins.patch"
 }
 
 build() {

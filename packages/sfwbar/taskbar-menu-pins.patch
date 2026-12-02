@@ -1,0 +1,2690 @@
+diff -ruN a/meson.build b/meson.build
+--- a/meson.build	2026-12-02 16:40:09.100486244 -0500
++++ b/meson.build	2026-12-02 16:56:24.156256466 -0500
+@@ -108,7 +108,9 @@
+     'src/gui/switcheritem.c',
+     'src/gui/taskbar.c',
+     'src/gui/taskbaritem.c',
++    'src/gui/taskbarmenu.c',
+     'src/gui/taskbarpager.c',
++    'src/gui/taskbarpin.c',
+     'src/gui/taskbarpopup.c',
+     'src/gui/taskbarshell.c',
+     'src/gui/toplevel.c',
+diff -ruN a/src/actionlib.c b/src/actionlib.c
+--- a/src/actionlib.c	2026-12-02 16:40:09.100815596 -0500
++++ b/src/actionlib.c	2026-12-02 16:56:21.019228224 -0500
+@@ -17,8 +17,10 @@
+ #include "gui/pageritem.h"
+ #include "gui/popup.h"
+ #include "gui/taskbaritem.h"
++#include "gui/taskbarmenu.h"
+ #include "gui/taskbarpopup.h"
+ #include "gui/toplevel.h"
++#include "gui/winpreview.h"
+ #include "util/string.h"
+ #include "vm/vm.h"
+ 
+@@ -107,20 +109,57 @@
+ 
+ static value_t action_menu ( vm_t *vm, value_t p[], gint np )
+ {
++  GtkWidget *widget;
++  const gchar *name;
+   guint16 state;
+ 
+   vm_param_check_np(vm, np, 1, "Menu");
+   vm_param_check_string(vm, p, 0, "Menu");
+ 
+-  g_debug("menu: popup '%s' at '%s' (%p)", value_get_string(p[0]),
+-      VM_WIDGET(vm), menu_from_name(value_get_string(p[0])));
++  name = value_get_string(p[0]);
++  widget = vm_widget_get(vm, NULL);
+   state = VM_WSTATE(vm);
+-  menu_popup(vm_widget_get(vm, NULL), menu_from_name(value_get_string(p[0])),
++
++  if(widget && !winpreview_matches_event(vm->event) &&
++      !g_ascii_strcasecmp(name, "winops") &&
++      (IS_TASKBAR_POPUP(widget) || IS_TASKBAR_ITEM(widget)))
++  {
++    taskbar_menu_popup(widget, vm->event, wintree_from_id(VM_WINDOW(vm)),
++        &state);
++    return value_na;
++  }
++
++  g_debug("menu: popup '%s' at '%s' (%p)", name,
++      VM_WIDGET(vm), menu_from_name((gchar *)name));
++  menu_popup(widget, menu_from_name((gchar *)name),
+       vm->event, VM_WINDOW(vm), &state);
+ 
+   return value_na;
+ }
+ 
++static value_t action_taskbar_menu ( vm_t *vm, value_t p[], gint np )
++{
++  GtkWidget *widget, *winops;
++  window_t *win;
++  guint16 state;
++
++  vm_param_check_np(vm, np, 0, "TaskbarMenu");
++
++  widget = vm_widget_get(vm, NULL);
++  win = wintree_from_id(VM_WINDOW(vm));
++  state = VM_WSTATE(vm);
++
++  if(winpreview_matches_event(vm->event) &&
++      (winops = menu_from_name("winops")) )
++  {
++    menu_popup(widget, winops, vm->event, VM_WINDOW(vm), &state);
++    return value_na;
++  }
++
++  taskbar_menu_popup(widget, vm->event, win, &state);
++  return value_na;
++}
++
+ static value_t action_config ( vm_t *vm, value_t p[], gint np )
+ {
+   vm_param_check_np(vm, np, 1, "Config");
+@@ -822,6 +861,7 @@
+   vm_func_add("menuclear", action_menuclear, TRUE, FALSE);
+   vm_func_add("menuitemclear", action_menuitemclear, TRUE, FALSE);
+   vm_func_add("menu", action_menu, TRUE, FALSE);
++  vm_func_add("taskbarmenu", action_taskbar_menu, TRUE, FALSE);
+   vm_func_add("config", action_config, TRUE, FALSE);
+   vm_func_add("mapappid", action_map_appid, TRUE, TRUE);
+   vm_func_add("mapicon", action_map_icon, TRUE, TRUE);
+diff -ruN a/src/appinfo.c b/src/appinfo.c
+--- a/src/appinfo.c	2026-03-18 03:53:36.000000000 -0400
++++ b/src/appinfo.c	2026-12-02 16:58:53.941634275 -0500
+@@ -3,6 +3,7 @@
+ #include <gtk/gtk.h>
+ #include <sys/stat.h>
+ #include "appinfo.h"
++#include "exec.h"
+ 
+ static GHashTable *app_info_wm_class_map;
+ static GHashTable *icon_map;
+@@ -253,3 +254,428 @@
+ 
+   return icon;
+ }
++
++static gboolean app_info_desktop_is_visible ( GDesktopAppInfo *app )
++{
++  return app &&
++      !g_desktop_app_info_get_nodisplay(app) &&
++      !g_desktop_app_info_get_is_hidden(app);
++}
++
++static GDesktopAppInfo *app_info_try_desktop_id ( const gchar *id )
++{
++  GDesktopAppInfo *app = NULL;
++  gchar *file;
++
++  if(!id || !*id)
++    return NULL;
++
++  if(g_str_has_suffix(id, ".desktop"))
++    app = g_desktop_app_info_new(id);
++
++  if(!app)
++  {
++    file = g_strconcat(id, ".desktop", NULL);
++    app = g_desktop_app_info_new(file);
++    g_free(file);
++  }
++  return app;
++}
++
++static gchar *app_info_strip_desktop ( const gchar *id )
++{
++  if(!id)
++    return NULL;
++  if(g_str_has_suffix(id, ".desktop"))
++    return g_strndup(id, strlen(id) - 8);
++  return g_strdup(id);
++}
++
++static const gchar *app_info_last_dot_seg ( const gchar *s )
++{
++  const gchar *dot;
++
++  if(!s)
++    return NULL;
++  dot = strrchr(s, '.');
++  return (dot && *(dot + 1)) ? (dot + 1) : s;
++}
++
++static GDesktopAppInfo *app_info_desktop_lookup_raw ( const gchar *app_id )
++{
++  GDesktopAppInfo *app = NULL, *fallback = NULL;
++  GHashTableIter hiter;
++  gpointer hkey, hval;
++  GList *iter;
++  gchar *lower, *clean_id;
++  const gchar *last_seg;
++  gchar ***desktop;
++  gint i, j;
++
++  if(!app_id || !*app_id)
++    return NULL;
++
++  /* 1. Direct desktop ID match (exact and lowercase) */
++  if( (app = app_info_try_desktop_id(app_id)) )
++  {
++    if(app_info_desktop_is_visible(app))
++      return app;
++    fallback = app;
++    app = NULL;
++  }
++
++  lower = g_ascii_strdown(app_id, -1);
++  if(g_strcmp0(lower, app_id) && (app = app_info_try_desktop_id(lower)) )
++  {
++    if(app_info_desktop_is_visible(app))
++    {
++      g_clear_object(&fallback);
++      g_free(lower);
++      return app;
++    }
++    if(!fallback)
++      fallback = app;
++    else
++      g_object_unref(app);
++    app = NULL;
++  }
++  g_free(lower);
++
++  clean_id = app_info_strip_desktop(app_id);
++  last_seg = app_info_last_dot_seg(clean_id);
++
++  /* 2. Case-insensitive desktop ID stem match across installed apps */
++  for(iter = app_info_entries; iter; iter = g_list_next(iter))
++  {
++    gchar *stem = app_info_strip_desktop(iter->data);
++    gboolean match = (stem && (!g_ascii_strcasecmp(stem, app_id) ||
++          !g_ascii_strcasecmp(stem, clean_id)));
++    g_free(stem);
++    if(match && (app = g_desktop_app_info_new(iter->data)) )
++    {
++      if(app_info_desktop_is_visible(app))
++      {
++        g_clear_object(&fallback);
++        g_free(clean_id);
++        return app;
++      }
++      if(!fallback)
++        fallback = app;
++      else
++        g_object_unref(app);
++      app = NULL;
++    }
++  }
++
++  /* 3. StartupWMClass match (exact then case-insensitive) */
++  if(app_info_wm_class_map)
++  {
++    const gchar *wm_id = g_hash_table_lookup(app_info_wm_class_map, clean_id);
++    if(wm_id && (app = g_desktop_app_info_new(wm_id)) )
++    {
++      if(app_info_desktop_is_visible(app))
++      {
++        g_clear_object(&fallback);
++        g_free(clean_id);
++        return app;
++      }
++      if(!fallback)
++        fallback = app;
++      else
++        g_object_unref(app);
++      app = NULL;
++    }
++
++    g_hash_table_iter_init(&hiter, app_info_wm_class_map);
++    while(g_hash_table_iter_next(&hiter, &hkey, &hval))
++    {
++      if(hkey && (!g_ascii_strcasecmp(hkey, clean_id) ||
++            (last_seg != clean_id && !g_ascii_strcasecmp(hkey, last_seg))))
++      {
++        if( (app = g_desktop_app_info_new(hval)) )
++        {
++          if(app_info_desktop_is_visible(app))
++          {
++            g_clear_object(&fallback);
++            g_free(clean_id);
++            return app;
++          }
++          if(!fallback)
++            fallback = app;
++          else
++            g_object_unref(app);
++          app = NULL;
++        }
++      }
++    }
++  }
++
++  /* 4. Reverse-DNS suffix match across desktop ID stems */
++  for(iter = app_info_entries; iter; iter = g_list_next(iter))
++  {
++    gchar *stem = app_info_strip_desktop(iter->data);
++    const gchar *entry_seg = app_info_last_dot_seg(stem);
++    gboolean match = (stem && entry_seg &&
++        (!g_ascii_strcasecmp(entry_seg, clean_id) ||
++         (last_seg != clean_id && !g_ascii_strcasecmp(stem, last_seg)) ||
++         (last_seg != clean_id && !g_ascii_strcasecmp(entry_seg, last_seg))));
++    g_free(stem);
++    if(match && (app = g_desktop_app_info_new(iter->data)) )
++    {
++      if(app_info_desktop_is_visible(app))
++      {
++        g_clear_object(&fallback);
++        g_free(clean_id);
++        return app;
++      }
++      if(!fallback)
++        fallback = app;
++      else
++        g_object_unref(app);
++      app = NULL;
++    }
++  }
++
++  /* 5. Executable basename match across visible installed desktop entries */
++  for(iter = app_info_entries; iter; iter = g_list_next(iter))
++  {
++    const gchar *exe;
++    gchar *base;
++    gboolean match;
++
++    if( !(app = g_desktop_app_info_new(iter->data)) )
++      continue;
++    if(!app_info_desktop_is_visible(app))
++    {
++      g_clear_object(&app);
++      continue;
++    }
++    exe = g_app_info_get_executable(G_APP_INFO(app));
++    base = exe ? g_path_get_basename(exe) : NULL;
++    match = (base && (!g_ascii_strcasecmp(base, clean_id) ||
++          (last_seg != clean_id && !g_ascii_strcasecmp(base, last_seg))));
++    g_free(base);
++    if(match)
++    {
++      g_clear_object(&fallback);
++      g_free(clean_id);
++      return app;
++    }
++    g_clear_object(&app);
++  }
++
++  /* 6. GIO desktop search fallback (visible entries only) */
++  desktop = g_desktop_app_info_search(clean_id);
++  for(j = 0; desktop && desktop[j] && !app; j++)
++  {
++    for(i = 0; desktop[j][i] && !app; i++)
++    {
++      GDesktopAppInfo *cand = g_desktop_app_info_new(desktop[j][i]);
++      if(!cand)
++        continue;
++      if(app_info_desktop_is_visible(cand))
++        app = cand;
++      else
++        g_object_unref(cand);
++    }
++  }
++  for(j = 0; desktop && desktop[j]; j++)
++    g_strfreev(desktop[j]);
++  g_free(desktop);
++  g_free(clean_id);
++
++  if(app)
++  {
++    g_clear_object(&fallback);
++    return app;
++  }
++  return fallback;
++}
++
++GDesktopAppInfo *app_info_desktop_lookup ( const gchar *app_id )
++{
++  GDesktopAppInfo *app;
++  gchar *mapped = NULL;
++
++  if(!app_id || !*app_id)
++    return NULL;
++
++  if( (app = app_info_desktop_lookup_raw(app_id)) )
++    return app;
++
++  g_mutex_lock(&icon_map_mutex);
++  if(icon_map)
++    mapped = g_strdup(g_hash_table_lookup(icon_map, app_id));
++  g_mutex_unlock(&icon_map_mutex);
++
++  if(mapped && g_strcmp0(mapped, app_id))
++    app = app_info_desktop_lookup_raw(mapped);
++  g_free(mapped);
++  return app;
++}
++
++GDesktopAppInfo *app_info_desktop_resolve ( const gchar *app_id,
++    const gchar *desktop_id )
++{
++  GDesktopAppInfo *app;
++
++  if(desktop_id && *desktop_id &&
++      (app = app_info_try_desktop_id(desktop_id)) )
++    return app;
++
++  return app_info_desktop_lookup(app_id);
++}
++
++gchar *app_info_desktop_id_lookup ( const gchar *app_id )
++{
++  GDesktopAppInfo *app;
++  gchar *id = NULL;
++
++  if( (app = app_info_desktop_lookup(app_id)) )
++  {
++    id = g_strdup(g_app_info_get_id(G_APP_INFO(app)));
++    g_object_unref(app);
++  }
++  return id;
++}
++
++gchar *app_info_get_display_name ( const gchar *app_id,
++    const gchar *desktop_id )
++{
++  GDesktopAppInfo *app;
++  const gchar *name;
++  gchar *res = NULL;
++
++  if( (app = app_info_desktop_resolve(app_id, desktop_id)) )
++  {
++    name = g_app_info_get_name(G_APP_INFO(app));
++    if(!name || !*name)
++      name = g_app_info_get_display_name(G_APP_INFO(app));
++    if(name && *name)
++      res = g_strdup(name);
++    g_object_unref(app);
++  }
++  if(res)
++    return res;
++
++  if(app_id && *app_id)
++  {
++    gchar *clean = app_info_strip_desktop(app_id);
++    const gchar *seg = app_info_last_dot_seg(clean);
++    res = g_strdup((seg && *seg) ? seg : clean);
++    g_free(clean);
++    return res;
++  }
++  return g_strdup("Application");
++}
++
++gchar *app_info_get_icon_name ( const gchar *app_id,
++    const gchar *desktop_id )
++{
++  GDesktopAppInfo *app;
++  gchar *icon = NULL;
++
++  if( (app = app_info_desktop_resolve(app_id, desktop_id)) )
++  {
++    icon = g_desktop_app_info_get_string(app, "Icon");
++    g_object_unref(app);
++    if(icon && *icon)
++      return icon;
++    g_clear_pointer(&icon, g_free);
++  }
++  if(app_id && *app_id)
++    return g_strdup(app_id);
++  return NULL;
++}
++
++gboolean app_info_can_launch ( const gchar *app_id,
++    const gchar *desktop_id )
++{
++  GDesktopAppInfo *app;
++  gchar *bin;
++
++  if( (app = app_info_desktop_resolve(app_id, desktop_id)) )
++  {
++    gboolean ok = (g_app_info_get_commandline(G_APP_INFO(app)) != NULL);
++    g_object_unref(app);
++    if(ok)
++      return TRUE;
++  }
++  if(app_id && *app_id && (bin = g_find_program_in_path(app_id)) )
++  {
++    g_free(bin);
++    return TRUE;
++  }
++  return FALSE;
++}
++
++static gboolean app_info_launch_desktop_action ( GDesktopAppInfo *app,
++    const gchar *action_name )
++{
++  const gchar *fname;
++  GKeyFile *kf;
++  gchar *group, *exec;
++  gboolean launched = FALSE;
++
++  if(!app || !action_name || !(fname = g_desktop_app_info_get_filename(app)))
++    return FALSE;
++
++  kf = g_key_file_new();
++  if(g_key_file_load_from_file(kf, fname, G_KEY_FILE_NONE, NULL))
++  {
++    group = g_strdup_printf("Desktop Action %s", action_name);
++    exec = g_key_file_get_string(kf, group, "Exec", NULL);
++    if(exec && *exec)
++    {
++      if(g_desktop_app_info_get_boolean(app, "Terminal"))
++        exec_cmd_in_term(exec);
++      else
++        exec_cmd(exec);
++      launched = TRUE;
++    }
++    g_free(exec);
++    g_free(group);
++  }
++  g_key_file_unref(kf);
++  return launched;
++}
++
++gboolean app_info_launch_app ( const gchar *app_id,
++    const gchar *desktop_id, gboolean new_window )
++{
++  GDesktopAppInfo *app;
++  gchar *bin;
++
++  if( (app = app_info_desktop_resolve(app_id, desktop_id)) )
++  {
++    if(new_window)
++    {
++      const gchar *const *actions = g_desktop_app_info_list_actions(app);
++      gint i;
++      for(i = 0; actions && actions[i]; i++)
++      {
++        if(!g_ascii_strcasecmp(actions[i], "new-window") ||
++            !g_ascii_strcasecmp(actions[i], "new-empty-window"))
++        {
++          if(app_info_launch_desktop_action(app, actions[i]))
++          {
++            g_object_unref(app);
++            return TRUE;
++          }
++        }
++      }
++    }
++    exec_launch(app);
++    g_object_unref(app);
++    return TRUE;
++  }
++
++  if(app_id && *app_id && (bin = g_find_program_in_path(app_id)) )
++  {
++    exec_cmd(bin);
++    g_free(bin);
++    return TRUE;
++  }
++
++  return FALSE;
++}
+diff -ruN a/src/appinfo.h b/src/appinfo.h
+--- a/src/appinfo.h	2026-03-18 03:53:36.000000000 -0400
++++ b/src/appinfo.h	2026-12-02 16:48:33.318450304 -0500
+@@ -10,5 +10,17 @@
+ void app_info_remove_handlers ( AppInfoHandler add, AppInfoHandler del );
+ void app_icon_map_add ( gchar *appid, gchar *icon );
+ gchar *app_info_icon_lookup ( gchar *app_id, gboolean prefer_symbolic );
++GDesktopAppInfo *app_info_desktop_lookup ( const gchar *app_id );
++GDesktopAppInfo *app_info_desktop_resolve ( const gchar *app_id,
++    const gchar *desktop_id );
++gchar *app_info_desktop_id_lookup ( const gchar *app_id );
++gchar *app_info_get_display_name ( const gchar *app_id,
++    const gchar *desktop_id );
++gchar *app_info_get_icon_name ( const gchar *app_id,
++    const gchar *desktop_id );
++gboolean app_info_can_launch ( const gchar *app_id,
++    const gchar *desktop_id );
++gboolean app_info_launch_app ( const gchar *app_id,
++    const gchar *desktop_id, gboolean new_window );
+ 
+ #endif
+diff -ruN a/src/gui/css.c b/src/gui/css.c
+--- a/src/gui/css.c	2026-03-18 03:53:36.000000000 -0400
++++ b/src/gui/css.c	2026-12-02 17:17:26.226767084 -0500
+@@ -210,7 +210,9 @@
+     ".hidden { -GtkWidget-visible: false; }"\
+     "#hidden { -GtkWidget-visible: false; }"\
+     ".flowgrid {-GtkWidget-row-homogeneous: true; }"\
+-    ".flowgrid {-GtkWidget-column-homogeneous: true; }";
++    ".flowgrid {-GtkWidget-column-homogeneous: true; }"\
++    "menu#taskbar_menu menuitem label { -GtkWidget-align: 0.0; -GtkWidget-halign: fill; -GtkWidget-hexpand: true; }"\
++    "menu#taskbar_menu #taskbar_menu_icon, menu#taskbar_menu #taskbar_menu_action_icon { -GtkWidget-valign: center; }";
+   css_provider_add(css_str);
+ 
+   css_file_load(cssname);
+diff -ruN a/src/gui/flowgrid.c b/src/gui/flowgrid.c
+--- a/src/gui/flowgrid.c	2026-12-02 16:40:09.098815571 -0500
++++ b/src/gui/flowgrid.c	2026-12-02 16:50:09.739139899 -0500
+@@ -39,6 +39,7 @@
+ 
+ enum {
+   FLOW_GRID_SIGNAL_REORDER_BEGIN = 0,
++  FLOW_GRID_SIGNAL_REORDER_END,
+   FLOW_GRID_N_SIGNALS,
+ };
+ 
+@@ -303,6 +304,9 @@
+   flow_grid_signals[FLOW_GRID_SIGNAL_REORDER_BEGIN] = g_signal_new(
+       "reorder-begin", G_TYPE_FROM_CLASS(kclass), G_SIGNAL_RUN_FIRST,
+       0, NULL, NULL, NULL, G_TYPE_NONE, 1, GTK_TYPE_WIDGET);
++  flow_grid_signals[FLOW_GRID_SIGNAL_REORDER_END] = g_signal_new(
++      "reorder-end", G_TYPE_FROM_CLASS(kclass), G_SIGNAL_RUN_FIRST,
++      0, NULL, NULL, NULL, G_TYPE_NONE, 0);
+ }
+ 
+ static void flow_grid_grid_alloc_cb ( GtkWidget *grid, GdkRectangle *alloc,
+@@ -437,15 +441,16 @@
+   flow_grid_invalidate(self);
+ }
+ 
+-void flow_grid_delete_child ( GtkWidget *self, void *source )
++void flow_grid_remove_child_widget ( GtkWidget *self, GtkWidget *child )
+ {
+   FlowGridPrivate *priv;
+-  GtkWidget *child;
+ 
+   g_return_if_fail(IS_FLOW_GRID(self));
++  if(!child)
++    return;
+   priv = flow_grid_get_instance_private(FLOW_GRID(self));
+ 
+-  if( !(child = flow_grid_find_child(self, source)) )
++  if(!g_list_find(priv->children, child))
+     return;
+ 
+   if(priv->press_child == child && !priv->drag_active)
+@@ -469,6 +474,15 @@
+   flow_grid_invalidate(self);
+ }
+ 
++void flow_grid_delete_child ( GtkWidget *self, void *source )
++{
++  GtkWidget *child;
++
++  g_return_if_fail(IS_FLOW_GRID(self));
++  if( (child = flow_grid_find_child(self, source)) )
++    flow_grid_remove_child_widget(self, child);
++}
++
+ static void flow_grid_child_position ( GtkGrid *grid, GtkWidget *child,
+     gint x, gint y )
+ {
+@@ -565,6 +579,24 @@
+   return n;
+ }
+ 
++gboolean flow_grid_has_children ( GtkWidget *self )
++{
++  FlowGridPrivate *priv;
++
++  g_return_val_if_fail(IS_FLOW_GRID(self), FALSE);
++  priv = flow_grid_get_instance_private(FLOW_GRID(self));
++  return priv->children != NULL;
++}
++
++GList *flow_grid_get_children ( GtkWidget *self )
++{
++  FlowGridPrivate *priv;
++
++  g_return_val_if_fail(IS_FLOW_GRID(self), NULL);
++  priv = flow_grid_get_instance_private(FLOW_GRID(self));
++  return g_list_copy(priv->children);
++}
++
+ gpointer flow_grid_find_child ( GtkWidget *self, gconstpointer source )
+ {
+   FlowGridPrivate *priv;
+@@ -1514,6 +1546,7 @@
+     flow_grid_children_order(self, ref_child, drag_src, insert_after);
+     flow_grid_invalidate(self);
+     flow_grid_update(self);
++    g_signal_emit(self, flow_grid_signals[FLOW_GRID_SIGNAL_REORDER_END], 0);
+   }
+ 
+   if(priv->anim_items && g_hash_table_size(priv->anim_items) > 0)
+@@ -1764,6 +1797,7 @@
+   flow_grid_children_order(parent, dest, priv->drag_src, after);
+   flow_grid_invalidate(parent);
+   flow_grid_update(parent);
++  g_signal_emit(parent, flow_grid_signals[FLOW_GRID_SIGNAL_REORDER_END], 0);
+ 
+   return TRUE;
+ }
+diff -ruN a/src/gui/flowgrid.h b/src/gui/flowgrid.h
+--- a/src/gui/flowgrid.h	2026-12-02 16:40:09.098297615 -0500
++++ b/src/gui/flowgrid.h	2026-12-02 16:49:51.884007774 -0500
+@@ -83,7 +83,10 @@
+ gboolean flow_grid_update ( GtkWidget *self );
+ void flow_grid_invalidate ( GtkWidget *self );
+ void flow_grid_delete_child ( GtkWidget *, void *parent );
++void flow_grid_remove_child_widget ( GtkWidget *self, GtkWidget *child );
+ guint flow_grid_n_children ( GtkWidget *self );
++gboolean flow_grid_has_children ( GtkWidget *self );
++GList *flow_grid_get_children ( GtkWidget *self );
+ gpointer flow_grid_find_child ( GtkWidget *, gconstpointer parent );
+ void flow_grid_child_dnd_enable ( GtkWidget *, GtkWidget *, GtkWidget *);
+ gboolean flow_grid_is_dragging ( GtkWidget *self );
+diff -ruN a/src/gui/menu.c b/src/gui/menu.c
+--- a/src/gui/menu.c	2026-12-02 16:40:09.101532053 -0500
++++ b/src/gui/menu.c	2026-12-02 16:56:17.883200020 -0500
+@@ -99,7 +99,8 @@
+   if(!GTK_IS_MENU_ITEM(item) && !GTK_IS_SEPARATOR(item))
+     return;
+ 
+-  menu_item_update(item);
++  if(MENU_IS_IFACE(item))
++    menu_item_update(item);
+ 
+   if( (sub=gtk_menu_item_get_submenu(GTK_MENU_ITEM(item))) )
+     menu_set_names(sub);
+diff -ruN a/src/gui/taskbaritem.c b/src/gui/taskbaritem.c
+--- a/src/gui/taskbaritem.c	2026-12-02 16:40:09.102307330 -0500
++++ b/src/gui/taskbaritem.c	2026-12-02 16:53:39.147813057 -0500
+@@ -3,17 +3,33 @@
+  * Copyright 2022- sfwbar maintainers
+  */
+ 
++#include "appinfo.h"
+ #include "gui/css.h"
+ #include "gui/filter.h"
+ #include "gui/flowgrid.h"
+ #include "gui/scaleimage.h"
+ #include "gui/taskbaritem.h"
++#include "gui/taskbarpin.h"
+ #include "gui/taskbarshell.h"
+ #include "gui/winpreview.h"
+ 
+ G_DEFINE_TYPE_WITH_CODE (TaskbarItem, taskbar_item, FLOW_ITEM_TYPE,
+     G_ADD_PRIVATE (TaskbarItem))
+ 
++static void taskbar_item_destroy ( GtkWidget *self )
++{
++  TaskbarItemPrivate *priv;
++
++  g_return_if_fail(IS_TASKBAR_ITEM(self));
++  priv = taskbar_item_get_instance_private(TASKBAR_ITEM(self));
++
++  g_clear_pointer(&priv->pin_appid, g_free);
++  g_clear_pointer(&priv->pin_desktop_id, g_free);
++  g_clear_pointer(&priv->pin_display_name, g_free);
++  g_clear_pointer(&priv->pin_icon_name, g_free);
++  GTK_WIDGET_CLASS(taskbar_item_parent_class)->destroy(self);
++}
++
+ static gboolean taskbar_item_action_exec ( GtkWidget *self, gint slot,
+     GdkEvent *ev )
+ {
+@@ -28,6 +44,36 @@
+   shell = flow_item_get_parent(self);
+   if( (parent = taskbar_get_parent(shell)) )
+     shell = flow_item_get_parent(parent);
++
++  if(!priv->win)
++  {
++    if(slot == 1 || (slot == 2 && !base_widget_check_action_slot(shell, slot)))
++    {
++      winpreview_hide_now();
++      app_info_launch_app(priv->pin_appid, priv->pin_desktop_id, FALSE);
++      return TRUE;
++    }
++    if(slot == 3 && base_widget_check_action_slot(shell, slot))
++    {
++      mods = base_widget_get_modifiers(self);
++      action = base_widget_get_action(shell, slot, mods);
++      winpreview_hide_now();
++      vm_run_action(action, self, ev, NULL, NULL,
++          base_widget_get_store(priv->taskbar), NULL);
++      return TRUE;
++    }
++    return FALSE;
++  }
++
++  if(slot == 2 && !base_widget_check_action_slot(shell, slot))
++  {
++    const gchar *appid = (priv->win->appid && *(priv->win->appid)) ?
++        priv->win->appid : wintree_appid_map_lookup(priv->win->title);
++    winpreview_hide_now();
++    app_info_launch_app(appid, NULL, TRUE);
++    return TRUE;
++  }
++
+   if(!base_widget_check_action_slot(shell, slot) && slot != 1)
+     return FALSE;
+ 
+@@ -70,6 +116,103 @@
+   return priv->win;
+ }
+ 
++gboolean taskbar_item_is_pinned_placeholder ( GtkWidget *self )
++{
++  TaskbarItemPrivate *priv;
++
++  g_return_val_if_fail(IS_TASKBAR_ITEM(self), FALSE);
++  priv = taskbar_item_get_instance_private(TASKBAR_ITEM(self));
++  return (priv->win == NULL && priv->pin_appid != NULL);
++}
++
++const gchar *taskbar_item_get_pin_appid ( GtkWidget *self )
++{
++  TaskbarItemPrivate *priv;
++
++  g_return_val_if_fail(IS_TASKBAR_ITEM(self), NULL);
++  priv = taskbar_item_get_instance_private(TASKBAR_ITEM(self));
++  return priv->pin_appid;
++}
++
++const gchar *taskbar_item_get_pin_desktop_id ( GtkWidget *self )
++{
++  TaskbarItemPrivate *priv;
++
++  g_return_val_if_fail(IS_TASKBAR_ITEM(self), NULL);
++  priv = taskbar_item_get_instance_private(TASKBAR_ITEM(self));
++  return priv->pin_desktop_id;
++}
++
++GtkWidget *taskbar_item_get_shell ( GtkWidget *self )
++{
++  TaskbarItemPrivate *priv;
++  GtkWidget *shell, *parent;
++
++  g_return_val_if_fail(IS_TASKBAR_ITEM(self), NULL);
++  priv = taskbar_item_get_instance_private(TASKBAR_ITEM(self));
++  shell = priv->taskbar;
++  if(shell && (parent = taskbar_get_parent(shell)) )
++    shell = flow_item_get_parent(parent);
++  return shell;
++}
++
++GtkWidget *taskbar_item_find_pinned ( GtkWidget *taskbar, const gchar *appid,
++    const gchar *desktop_id )
++{
++  GList *children, *iter;
++  GtkWidget *found = NULL;
++
++  g_return_val_if_fail(IS_FLOW_GRID(taskbar), NULL);
++  children = flow_grid_get_children(taskbar);
++  for(iter = children; iter; iter = g_list_next(iter))
++  {
++    TaskbarItemPrivate *priv;
++    if(!IS_TASKBAR_ITEM(iter->data))
++      continue;
++    priv = taskbar_item_get_instance_private(TASKBAR_ITEM(iter->data));
++    if(!priv->win && priv->pin_appid &&
++        taskbar_pin_matches(priv->pin_appid, priv->pin_desktop_id,
++          appid, desktop_id))
++    {
++      found = iter->data;
++      break;
++    }
++  }
++  g_list_free(children);
++  return found;
++}
++
++static gboolean taskbar_item_pin_has_live_window ( TaskbarItemPrivate *priv )
++{
++  GList *children, *iter;
++  gboolean found = FALSE;
++
++  if(!priv || !priv->taskbar || !priv->pin_appid)
++    return FALSE;
++
++  children = flow_grid_get_children(priv->taskbar);
++  for(iter = children; iter; iter = g_list_next(iter))
++  {
++    window_t *w;
++    const gchar *w_appid;
++    if(!IS_TASKBAR_ITEM(iter->data))
++      continue;
++    w = taskbar_item_get_window(iter->data);
++    if(!w || !filter_window_check(priv->taskbar, w))
++      continue;
++    w_appid = (w->appid && *(w->appid)) ? w->appid :
++        wintree_appid_map_lookup(w->title);
++    if(w_appid && taskbar_pin_matches(priv->pin_appid, priv->pin_desktop_id,
++          w_appid, NULL))
++    {
++      found = TRUE;
++      break;
++    }
++  }
++  g_list_free(children);
++  return found;
++}
++
+ static gboolean taskbar_item_check ( GtkWidget *self )
+ {
+   TaskbarItemPrivate *priv;
+@@ -78,6 +221,9 @@
+   g_return_val_if_fail(IS_TASKBAR_ITEM(self), FALSE);
+   priv = taskbar_item_get_instance_private(TASKBAR_ITEM(self));
+ 
++  if(!priv->win)
++    return !taskbar_item_pin_has_live_window(priv);
++
+   if( (holder = taskbar_get_parent(priv->taskbar)) )
+     taskbar = flow_item_get_parent(holder);
+   else
+@@ -85,6 +231,16 @@
+   return filter_window_check(taskbar, priv->win);
+ }
+ 
++static void taskbar_item_set_pin_icon ( TaskbarItemPrivate *priv )
++{
++  if(!priv || !priv->icon)
++    return;
++  if(priv->pin_icon_name && *priv->pin_icon_name &&
++      scale_image_set_image(priv->icon, priv->pin_icon_name, NULL))
++    return;
++  taskbar_item_set_image(priv->icon, priv->pin_appid);
++}
++
+ static void taskbar_item_decorate ( GtkWidget *parent, GParamSpec *spec,
+     GtkWidget *self )
+ {
+@@ -121,10 +277,14 @@
+       gtk_grid_attach_next_to(GTK_GRID(priv->box), priv->icon, NULL, dir, 1,1);
+       if(priv->win)
+         taskbar_item_set_image(priv->icon, priv->win->appid);
++      else
++        taskbar_item_set_pin_icon(priv);
+     }
+     if(labels)
+     {
+-      priv->label = gtk_label_new(priv->win? priv->win->title : "");
++      const gchar *txt = priv->win ? priv->win->title :
++          (priv->pin_display_name ? priv->pin_display_name : priv->pin_appid);
++      priv->label = gtk_label_new(txt ? txt : "");
+       gtk_label_set_ellipsize (GTK_LABEL(priv->label), PANGO_ELLIPSIZE_END);
+       gtk_grid_attach_next_to(GTK_GRID(priv->box), priv->label, priv->icon, dir, 1,1);
+     }
+@@ -144,6 +304,39 @@
+   if(!priv->invalid)
+     return;
+ 
++  if(!priv->win)
++  {
++    const gchar *disp = priv->pin_display_name ?
++        priv->pin_display_name : priv->pin_appid;
++    GtkWidget *btn = base_widget_get_child(self);
++
++    css_set_class(btn, "minimized", FALSE);
++    css_set_class(btn, "maximized", FALSE);
++    css_set_class(btn, "fullscreen", FALSE);
++    css_set_class(btn, "urgent", FALSE);
++    css_set_class(btn, "focused", FALSE);
++    css_set_class(btn, "running", FALSE);
++    css_set_class(btn, "pinned", TRUE);
++
++    if(priv->label && disp &&
++        g_strcmp0(gtk_label_get_text(GTK_LABEL(priv->label)), disp))
++      gtk_label_set_text(GTK_LABEL(priv->label), disp);
++    if(priv->icon)
++      taskbar_item_set_pin_icon(priv);
++
++    g_object_get(G_OBJECT(priv->taskbar), "tooltips", &tooltips, NULL);
++    gtk_widget_set_has_tooltip(btn, tooltips);
++    if(tooltips && disp)
++      gtk_widget_set_tooltip_text(btn, disp);
++
++    flow_item_set_active(self, taskbar_item_check(self));
++    priv->invalid = FALSE;
++    return;
++  }
++
++  appid = (priv->win->appid && *(priv->win->appid)) ?
++      priv->win->appid : wintree_appid_map_lookup(priv->win->title);
++
+   css_set_class(base_widget_get_child(self), "minimized",
+       priv->win->state & WS_MINIMIZED);
+   css_set_class(base_widget_get_child(self), "maximized",
+@@ -154,19 +347,16 @@
+       priv->win->state & WS_URGENT);
+   css_set_class(base_widget_get_child(self), "focused",
+       wintree_is_focused(priv->win->uid));
++  css_set_class(base_widget_get_child(self), "running", TRUE);
++  css_set_class(base_widget_get_child(self), "pinned",
++      appid && taskbar_pin_is_pinned(appid, NULL));
+ 
+   if(priv->label && g_strcmp0(gtk_label_get_text(GTK_LABEL(priv->label)),
+         priv->win->title))
+     gtk_label_set_text(GTK_LABEL(priv->label), priv->win->title);
+ 
+   if(priv->icon)
+-  {
+-    if(priv->win->appid && *(priv->win->appid))
+-      appid = priv->win->appid;
+-    else
+-      appid = wintree_appid_map_lookup(priv->win->title);
+     taskbar_item_set_image(priv->icon, appid);
+-  }
+ 
+   if(taskbar_get_parent(priv->taskbar))
+   {
+@@ -192,6 +382,12 @@
+ 
+   p1 = taskbar_item_get_instance_private(TASKBAR_ITEM(a));
+   p2 = taskbar_item_get_instance_private(TASKBAR_ITEM(b));
++  if(!p1->win && !p2->win)
++    return g_strcmp0(p1->pin_appid, p2->pin_appid);
++  if(!p1->win)
++    return -1;
++  if(!p2->win)
++    return 1;
+   return wintree_compare(p1->win, p2->win);
+ }
+ 
+@@ -214,6 +410,7 @@
+ 
+ static void taskbar_item_class_init ( TaskbarItemClass *kclass )
+ {
++  GTK_WIDGET_CLASS(kclass)->destroy = taskbar_item_destroy;
+   BASE_WIDGET_CLASS(kclass)->action_exec = taskbar_item_action_exec;
+   FLOW_ITEM_CLASS(kclass)->update = taskbar_item_update;
+   FLOW_ITEM_CLASS(kclass)->invalidate = taskbar_item_invalidate;
+@@ -293,23 +490,31 @@
+   winpreview_anchor_destroyed(widget);
+ }
+ 
+-GtkWidget *taskbar_item_new( window_t *win, GtkWidget *taskbar )
++static GtkWidget *taskbar_item_new_internal ( window_t *win,
++    const gchar *pin_appid, const gchar *pin_desktop_id, GtkWidget *taskbar )
+ {
+   GtkWidget *self;
+   TaskbarItemPrivate *priv;
+   GtkWidget *button;
+   gint dir;
+ 
+-  g_return_val_if_fail(IS_TASKBAR(taskbar),NULL);
+-
+-  if(flow_grid_find_child(taskbar, win))
+-    return NULL;
++  g_return_val_if_fail(IS_TASKBAR(taskbar), NULL);
+ 
+   self = GTK_WIDGET(g_object_new(taskbar_item_get_type(), NULL));
+   priv = taskbar_item_get_instance_private(TASKBAR_ITEM(self));
+ 
+   priv->win = win;
+   priv->taskbar = taskbar;
++  if(!win && pin_appid)
++  {
++    priv->pin_appid = g_strdup(pin_appid);
++    priv->pin_desktop_id = (pin_desktop_id && *pin_desktop_id) ?
++        g_strdup(pin_desktop_id) : app_info_desktop_id_lookup(pin_appid);
++    priv->pin_display_name = app_info_get_display_name(
++        priv->pin_appid, priv->pin_desktop_id);
++    priv->pin_icon_name = app_info_get_icon_name(
++        priv->pin_appid, priv->pin_desktop_id);
++  }
+ 
+   button = gtk_button_new();
+   gtk_container_add(GTK_CONTAINER(self), button);
+@@ -351,3 +556,20 @@
+ 
+   return self;
+ }
++
++GtkWidget *taskbar_item_new ( window_t *win, GtkWidget *taskbar )
++{
++  g_return_val_if_fail(IS_TASKBAR(taskbar), NULL);
++  if(!win || flow_grid_find_child(taskbar, win))
++    return NULL;
++  return taskbar_item_new_internal(win, NULL, NULL, taskbar);
++}
++
++GtkWidget *taskbar_item_new_pinned ( const gchar *appid,
++    const gchar *desktop_id, GtkWidget *taskbar )
++{
++  g_return_val_if_fail(IS_TASKBAR(taskbar), NULL);
++  if(!appid || !*appid || taskbar_item_find_pinned(taskbar, appid, desktop_id))
++    return NULL;
++  return taskbar_item_new_internal(NULL, appid, desktop_id, taskbar);
++}
+diff -ruN a/src/gui/taskbaritem.h b/src/gui/taskbaritem.h
+--- a/src/gui/taskbaritem.h	2026-03-18 03:53:36.000000000 -0400
++++ b/src/gui/taskbaritem.h	2026-12-02 16:56:45.171446360 -0500
+@@ -31,6 +31,10 @@
+   GtkWidget *box;
+   GtkWidget *taskbar;
+   window_t *win;
++  gchar *pin_appid;
++  gchar *pin_desktop_id;
++  gchar *pin_display_name;
++  gchar *pin_icon_name;
+   gboolean invalid;
+   GdkModifierType saved_modifiers;
+ };
+@@ -38,6 +42,15 @@
+ GType taskbar_item_get_type ( void );
+ 
+ GtkWidget *taskbar_item_new( window_t *win, GtkWidget *taskbar );
++window_t *taskbar_item_get_window ( GtkWidget *self );
++GtkWidget *taskbar_item_new_pinned ( const gchar *appid,
++    const gchar *desktop_id, GtkWidget *taskbar );
++gboolean taskbar_item_is_pinned_placeholder ( GtkWidget *self );
++const gchar *taskbar_item_get_pin_appid ( GtkWidget *self );
++const gchar *taskbar_item_get_pin_desktop_id ( GtkWidget *self );
++GtkWidget *taskbar_item_get_shell ( GtkWidget *self );
++GtkWidget *taskbar_item_find_pinned ( GtkWidget *taskbar, const gchar *appid,
++    const gchar *desktop_id );
+ void taskbar_item_set_image ( GtkWidget *icon, gchar *appid );
+ 
+ #endif
+diff -ruN a/src/gui/taskbarmenu.c b/src/gui/taskbarmenu.c
+--- a/src/gui/taskbarmenu.c	1969-12-31 19:00:00.000000000 -0500
++++ b/src/gui/taskbarmenu.c	2026-12-02 17:17:06.623564731 -0500
+@@ -0,0 +1,418 @@
++/* This entire file is licensed under GNU General Public License v3.0
++ *
++ * Kanso OS — Dynamic Windows-style taskbar app context menu for sfwbar.
++ */
++
++#include <string.h>
++#include <gdk/gdkwayland.h>
++#include <wayland-client.h>
++#include "appinfo.h"
++#include "wintree.h"
++#include "gui/css.h"
++#include "gui/filter.h"
++#include "gui/flowgrid.h"
++#include "gui/menu.h"
++#include "gui/scaleimage.h"
++#include "gui/taskbaritem.h"
++#include "gui/taskbarmenu.h"
++#include "gui/taskbarpin.h"
++#include "gui/taskbarpopup.h"
++#include "gui/taskbarshell.h"
++
++typedef struct _launch_ctx {
++  gchar *appid;
++  gchar *desktop_id;
++  gboolean new_window;
++} launch_ctx_t;
++
++typedef struct _pin_ctx {
++  gchar *appid;
++  gchar *desktop_id;
++  gboolean pinned;
++  GtkWidget *shell;
++} pin_ctx_t;
++
++typedef struct _close_ctx {
++  GList *uids;
++} close_ctx_t;
++
++static void taskbar_menu_wl_flush ( void )
++{
++  GdkDisplay *disp = gdk_display_get_default();
++  if(disp && GDK_IS_WAYLAND_DISPLAY(disp))
++    wl_display_flush(gdk_wayland_display_get_wl_display(disp));
++}
++
++static void launch_ctx_free ( gpointer data, GClosure *closure )
++{
++  launch_ctx_t *ctx = data;
++  (void)closure;
++  if(!ctx)
++    return;
++  g_free(ctx->appid);
++  g_free(ctx->desktop_id);
++  g_free(ctx);
++}
++
++static void pin_ctx_free ( gpointer data, GClosure *closure )
++{
++  pin_ctx_t *ctx = data;
++  (void)closure;
++  if(!ctx)
++    return;
++  if(ctx->shell)
++    g_object_remove_weak_pointer(G_OBJECT(ctx->shell),
++        (gpointer *)&ctx->shell);
++  g_free(ctx->appid);
++  g_free(ctx->desktop_id);
++  g_free(ctx);
++}
++
++static void close_ctx_free ( gpointer data, GClosure *closure )
++{
++  close_ctx_t *ctx = data;
++  (void)closure;
++  if(!ctx)
++    return;
++  g_list_free(ctx->uids);
++  g_free(ctx);
++}
++
++static void taskbar_menu_focus_cb ( GtkMenuItem *item, gpointer uid )
++{
++  (void)item;
++  if(uid && wintree_from_id(uid))
++  {
++    wintree_focus(uid);
++    taskbar_menu_wl_flush();
++  }
++}
++
++static void taskbar_menu_launch_cb ( GtkMenuItem *item, gpointer data )
++{
++  launch_ctx_t *ctx = data;
++  (void)item;
++  if(!ctx)
++    return;
++  app_info_launch_app(ctx->appid, ctx->desktop_id, ctx->new_window);
++}
++
++static void taskbar_menu_pin_cb ( GtkMenuItem *item, gpointer data )
++{
++  pin_ctx_t *ctx = data;
++  (void)item;
++  if(!ctx || !ctx->appid || !*ctx->appid)
++    return;
++
++  if(ctx->pinned)
++    taskbar_pin_remove(ctx->appid, ctx->desktop_id);
++  else
++  {
++    taskbar_pin_add(ctx->appid, ctx->desktop_id);
++    if(ctx->shell && IS_TASKBAR_SHELL(ctx->shell))
++      taskbar_shell_sync_pin_order(ctx->shell);
++  }
++}
++
++static void taskbar_menu_close_cb ( GtkMenuItem *item, gpointer data )
++{
++  close_ctx_t *ctx = data;
++  GList *iter;
++  (void)item;
++  if(!ctx)
++    return;
++
++  for(iter = ctx->uids; iter; iter = g_list_next(iter))
++    if(iter->data && wintree_from_id(iter->data))
++      wintree_close(iter->data);
++  taskbar_menu_wl_flush();
++}
++
++static void taskbar_menu_set_icon ( GtkWidget *icon, const gchar *primary,
++    const gchar *fallback, const gchar *appid_fallback )
++{
++  if(primary && *primary && scale_image_set_image(icon, primary, NULL))
++    return;
++  if(fallback && *fallback && scale_image_set_image(icon, fallback, NULL))
++    return;
++  if(appid_fallback && *appid_fallback)
++    taskbar_item_set_image(icon, (gchar *)appid_fallback);
++  else
++    scale_image_set_image(icon, "application-x-executable", NULL);
++}
++
++#define TASKBAR_MENU_LABEL_MAX_CHARS 20
++
++static GtkWidget *taskbar_menu_make_action_item ( const gchar *icon_primary,
++    const gchar *icon_fallback, const gchar *appid_fallback,
++    const gchar *icon_name, const gchar *label_text )
++{
++  GtkWidget *item, *box, *icon, *lbl;
++
++  item = gtk_menu_item_new();
++  gtk_widget_set_name(item, "taskbar_menu_action");
++
++  box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
++  gtk_widget_set_name(box, "taskbar_menu_row");
++  gtk_widget_set_halign(box, GTK_ALIGN_FILL);
++
++  icon = scale_image_new();
++  gtk_widget_set_name(icon, icon_name);
++  gtk_widget_set_valign(icon, GTK_ALIGN_CENTER);
++  taskbar_menu_set_icon(icon, icon_primary, icon_fallback, appid_fallback);
++  gtk_box_pack_start(GTK_BOX(box), icon, FALSE, FALSE, 0);
++
++  lbl = gtk_label_new(label_text ? label_text : "");
++  gtk_label_set_xalign(GTK_LABEL(lbl), 0.0);
++  gtk_label_set_justify(GTK_LABEL(lbl), GTK_JUSTIFY_LEFT);
++  gtk_label_set_ellipsize(GTK_LABEL(lbl), PANGO_ELLIPSIZE_END);
++  gtk_label_set_max_width_chars(GTK_LABEL(lbl), TASKBAR_MENU_LABEL_MAX_CHARS);
++  gtk_widget_set_halign(lbl, GTK_ALIGN_FILL);
++  gtk_box_pack_start(GTK_BOX(box), lbl, TRUE, TRUE, 0);
++
++  if(label_text && g_utf8_strlen(label_text, -1) > TASKBAR_MENU_LABEL_MAX_CHARS)
++    gtk_widget_set_tooltip_text(item, label_text);
++
++  gtk_container_add(GTK_CONTAINER(item), box);
++  return item;
++}
++
++static GList *taskbar_menu_collect_ungrouped_windows ( GtkWidget *shell,
++    const gchar *appid, const gchar *desktop_id, window_t *clicked_win )
++{
++  GList *children, *iter, *wins = NULL;
++
++  if(shell && IS_FLOW_GRID(shell) && appid && *appid)
++  {
++    children = flow_grid_get_children(shell);
++    for(iter = children; iter; iter = g_list_next(iter))
++    {
++      window_t *w;
++      const gchar *w_appid;
++      if(!IS_TASKBAR_ITEM(iter->data))
++        continue;
++      w = taskbar_item_get_window(iter->data);
++      if(!w || !filter_window_check(shell, w))
++        continue;
++      w_appid = (w->appid && *(w->appid)) ? w->appid :
++          wintree_appid_map_lookup(w->title);
++      if(w == clicked_win ||
++          (w_appid && taskbar_pin_matches(appid, desktop_id, w_appid, NULL)))
++        wins = g_list_append(wins, w);
++    }
++    g_list_free(children);
++  }
++
++  if(!wins && clicked_win)
++    wins = g_list_append(wins, clicked_win);
++  return wins;
++}
++
++void taskbar_menu_popup ( GtkWidget *caller, GdkEvent *event,
++    window_t *win, guint16 *state )
++{
++  GtkWidget *menu, *toplevel, *shell = NULL;
++  GtkWidget *launch_item, *pin_item, *close_item;
++  GList *old_children, *iter, *windows = NULL, *close_uids = NULL;
++  gchar *appid = NULL, *desktop_id = NULL, *app_name = NULL, *app_icon = NULL;
++  gboolean pinned = FALSE, close_all = FALSE;
++  guint n_windows = 0;
++
++  if(!caller)
++    return;
++
++  if(IS_TASKBAR_POPUP(caller))
++  {
++    shell = taskbar_popup_get_shell(caller);
++    appid = g_strdup(taskbar_popup_get_appid_str(caller));
++    desktop_id = g_strdup(taskbar_popup_get_desktop_id(caller));
++    windows = taskbar_popup_get_windows(caller);
++    for(iter = windows; iter; iter = g_list_next(iter))
++    {
++      window_t *w = iter->data;
++      if(w && w->uid)
++        close_uids = g_list_append(close_uids, w->uid);
++    }
++    close_all = (g_list_length(close_uids) > 1);
++  }
++  else if(IS_TASKBAR_ITEM(caller))
++  {
++    shell = taskbar_item_get_shell(caller);
++    if(taskbar_item_is_pinned_placeholder(caller))
++    {
++      appid = g_strdup(taskbar_item_get_pin_appid(caller));
++      desktop_id = g_strdup(taskbar_item_get_pin_desktop_id(caller));
++    }
++    else
++    {
++      window_t *item_win = taskbar_item_get_window(caller);
++      if(!item_win)
++        item_win = win;
++      if(item_win)
++      {
++        const gchar *raw = (item_win->appid && *(item_win->appid)) ?
++            item_win->appid : wintree_appid_map_lookup(item_win->title);
++        appid = g_strdup(raw);
++        if(appid && *appid)
++          desktop_id = app_info_desktop_id_lookup(appid);
++        windows = taskbar_menu_collect_ungrouped_windows(shell, appid,
++            desktop_id, item_win);
++        if(item_win->uid)
++          close_uids = g_list_append(close_uids, item_win->uid);
++      }
++    }
++  }
++  else
++  {
++    if(IS_TASKBAR_SHELL(caller))
++      shell = caller;
++    if(win)
++    {
++      const gchar *raw = (win->appid && *(win->appid)) ?
++          win->appid : wintree_appid_map_lookup(win->title);
++      appid = g_strdup(raw);
++      if(appid && *appid)
++        desktop_id = app_info_desktop_id_lookup(appid);
++      windows = g_list_append(NULL, win);
++      if(win->uid)
++        close_uids = g_list_append(NULL, win->uid);
++    }
++  }
++
++  if((!desktop_id || !*desktop_id) && appid && *appid)
++  {
++    const taskbar_pin_t *pin = taskbar_pin_find(appid, NULL);
++    g_clear_pointer(&desktop_id, g_free);
++    if(pin && pin->desktop_id)
++      desktop_id = g_strdup(pin->desktop_id);
++    else
++      desktop_id = app_info_desktop_id_lookup(appid);
++  }
++
++  n_windows = g_list_length(windows);
++  pinned = (appid && *appid) ? taskbar_pin_is_pinned(appid, desktop_id) : FALSE;
++  app_name = app_info_get_display_name(appid, desktop_id);
++  app_icon = app_info_get_icon_name(appid, desktop_id);
++
++  menu = menu_new("taskbar_menu");
++  if(gtk_widget_get_visible(menu))
++    gtk_menu_popdown(GTK_MENU(menu));
++
++  old_children = gtk_container_get_children(GTK_CONTAINER(menu));
++  for(iter = old_children; iter; iter = g_list_next(iter))
++    gtk_widget_destroy(GTK_WIDGET(iter->data));
++  g_list_free(old_children);
++
++  if( (toplevel = gtk_widget_get_toplevel(menu)) && GTK_IS_WINDOW(toplevel) )
++    gtk_window_resize(GTK_WINDOW(toplevel), 1, 1);
++
++  /* 1. List of all opened windows with their titles */
++  if(n_windows > 0)
++  {
++    for(iter = windows; iter; iter = g_list_next(iter))
++    {
++      window_t *w = iter->data;
++      GtkWidget *item, *lbl;
++      const gchar *title;
++
++      if(!w || !w->uid)
++        continue;
++
++      title = (w->title && *(w->title)) ? w->title : app_name;
++      item = gtk_menu_item_new();
++      gtk_widget_set_name(item, "taskbar_menu_window");
++      if(wintree_is_focused(w->uid))
++        css_set_class(item, "focused", TRUE);
++      if(w->state & WS_MINIMIZED)
++        css_set_class(item, "minimized", TRUE);
++
++      lbl = gtk_label_new(title ? title : "");
++      gtk_label_set_xalign(GTK_LABEL(lbl), 0.0);
++      gtk_label_set_justify(GTK_LABEL(lbl), GTK_JUSTIFY_LEFT);
++      gtk_label_set_ellipsize(GTK_LABEL(lbl), PANGO_ELLIPSIZE_END);
++      gtk_label_set_max_width_chars(GTK_LABEL(lbl),
++          TASKBAR_MENU_LABEL_MAX_CHARS);
++      gtk_widget_set_halign(lbl, GTK_ALIGN_FILL);
++      gtk_container_add(GTK_CONTAINER(item), lbl);
++      if(title && g_utf8_strlen(title, -1) > TASKBAR_MENU_LABEL_MAX_CHARS)
++        gtk_widget_set_tooltip_text(item, title);
++
++      g_signal_connect(G_OBJECT(item), "activate",
++          G_CALLBACK(taskbar_menu_focus_cb), w->uid);
++      gtk_menu_shell_append(GTK_MENU_SHELL(menu), item);
++    }
++
++    /* 2. Separator */
++    {
++      GtkWidget *sep = gtk_separator_menu_item_new();
++      gtk_widget_set_name(sep, "taskbar_menu_sep");
++      gtk_menu_shell_append(GTK_MENU_SHELL(menu), sep);
++    }
++  }
++
++  /* 3. <app icon> <app name> (open another window of the app) */
++  launch_item = taskbar_menu_make_action_item(app_icon, NULL, appid,
++      "taskbar_menu_icon", app_name);
++  if(app_info_can_launch(appid, desktop_id))
++  {
++    launch_ctx_t *lctx = g_malloc0(sizeof(*lctx));
++    lctx->appid = g_strdup(appid);
++    lctx->desktop_id = g_strdup(desktop_id);
++    lctx->new_window = (n_windows > 0);
++    g_signal_connect_data(G_OBJECT(launch_item), "activate",
++        G_CALLBACK(taskbar_menu_launch_cb), lctx, launch_ctx_free, 0);
++  }
++  else
++    gtk_widget_set_sensitive(launch_item, FALSE);
++  gtk_menu_shell_append(GTK_MENU_SHELL(menu), launch_item);
++
++  /* 4. <pin/unpin icon> Pin to taskbar / Unpin from taskbar */
++  pin_item = taskbar_menu_make_action_item(
++      pinned ? "window-unpin" : "window-pin",
++      "view-pin-symbolic", NULL,
++      "taskbar_menu_action_icon",
++      pinned ? "Unpin from taskbar" : "Pin to taskbar");
++  if(appid && *appid)
++  {
++    pin_ctx_t *pctx = g_malloc0(sizeof(*pctx));
++    pctx->appid = g_strdup(appid);
++    pctx->desktop_id = g_strdup(desktop_id);
++    pctx->pinned = pinned;
++    pctx->shell = shell;
++    if(pctx->shell)
++      g_object_add_weak_pointer(G_OBJECT(pctx->shell),
++          (gpointer *)&pctx->shell);
++    g_signal_connect_data(G_OBJECT(pin_item), "activate",
++        G_CALLBACK(taskbar_menu_pin_cb), pctx, pin_ctx_free, 0);
++  }
++  else
++    gtk_widget_set_sensitive(pin_item, FALSE);
++  gtk_menu_shell_append(GTK_MENU_SHELL(menu), pin_item);
++
++  /* 5. <cross icon> Close window / Close all windows (only when windows are open) */
++  if(close_uids)
++  {
++    close_ctx_t *cctx = g_malloc0(sizeof(*cctx));
++    cctx->uids = g_list_copy(close_uids);
++    close_item = taskbar_menu_make_action_item(
++        "window-close", "window-close-symbolic", NULL,
++        "taskbar_menu_action_icon",
++        close_all ? "Close all windows" : "Close window");
++    g_signal_connect_data(G_OBJECT(close_item), "activate",
++        G_CALLBACK(taskbar_menu_close_cb), cctx, close_ctx_free, 0);
++    gtk_menu_shell_append(GTK_MENU_SHELL(menu), close_item);
++  }
++
++  gtk_widget_show_all(menu);
++  css_widget_cascade(menu, NULL);
++  gtk_widget_queue_resize(menu);
++
++  menu_popup(caller, menu, event, win ? win->uid : NULL, state);
++
++  g_list_free(windows);
++  g_list_free(close_uids);
++  g_free(appid);
++  g_free(desktop_id);
++  g_free(app_name);
++  g_free(app_icon);
++}
+diff -ruN a/src/gui/taskbarmenu.h b/src/gui/taskbarmenu.h
+--- a/src/gui/taskbarmenu.h	1969-12-31 19:00:00.000000000 -0500
++++ b/src/gui/taskbarmenu.h	2026-12-02 16:55:50.677956543 -0500
+@@ -0,0 +1,10 @@
++#ifndef __TASKBARMENU_H__
++#define __TASKBARMENU_H__
++
++#include <gtk/gtk.h>
++#include "wintree.h"
++
++void taskbar_menu_popup ( GtkWidget *caller, GdkEvent *event,
++    window_t *win, guint16 *state );
++
++#endif
+diff -ruN a/src/gui/taskbarpin.c b/src/gui/taskbarpin.c
+--- a/src/gui/taskbarpin.c	1969-12-31 19:00:00.000000000 -0500
++++ b/src/gui/taskbarpin.c	2026-12-02 16:58:19.974317158 -0500
+@@ -0,0 +1,338 @@
++/* This entire file is licensed under GNU General Public License v3.0
++ *
++ * Kanso OS — Persistent taskbar pinned apps store for sfwbar.
++ */
++
++#include <string.h>
++#include "appinfo.h"
++#include "gui/taskbarpin.h"
++
++static GList *pinned_apps;
++static GList *pin_listeners;
++static gboolean pin_initialized;
++
++static void taskbar_pin_free ( taskbar_pin_t *pin )
++{
++  if(!pin)
++    return;
++  g_free(pin->appid);
++  g_free(pin->desktop_id);
++  g_free(pin);
++}
++
++static gchar *taskbar_pin_config_path ( void )
++{
++  return g_build_filename(g_get_user_config_dir(), "sfwbar",
++      "pinned.conf", NULL);
++}
++
++static gboolean str_eq_or_plus_desktop ( const gchar *a, const gchar *b )
++{
++  gsize la, lb;
++
++  if(!a || !b || !*a || !*b)
++    return FALSE;
++  if(!g_ascii_strcasecmp(a, b))
++    return TRUE;
++  la = strlen(a);
++  lb = strlen(b);
++  if(lb == la + 8 && !g_ascii_strncasecmp(a, b, la) &&
++      !g_ascii_strcasecmp(b + la, ".desktop"))
++    return TRUE;
++  if(la == lb + 8 && !g_ascii_strncasecmp(a, b, lb) &&
++      !g_ascii_strcasecmp(a + lb, ".desktop"))
++    return TRUE;
++  return FALSE;
++}
++
++gboolean taskbar_pin_matches ( const gchar *appid_a, const gchar *desktop_a,
++    const gchar *appid_b, const gchar *desktop_b )
++{
++  if(str_eq_or_plus_desktop(appid_a, appid_b))
++    return TRUE;
++  if(str_eq_or_plus_desktop(desktop_a, desktop_b))
++    return TRUE;
++  if(str_eq_or_plus_desktop(appid_a, desktop_b))
++    return TRUE;
++  if(str_eq_or_plus_desktop(desktop_a, appid_b))
++    return TRUE;
++  return FALSE;
++}
++
++static taskbar_pin_t *taskbar_pin_find_mut ( const gchar *appid,
++    const gchar *desktop_id )
++{
++  GList *iter;
++  gchar *resolved = NULL;
++
++  if((!appid || !*appid) && (!desktop_id || !*desktop_id))
++    return NULL;
++
++  for(iter = pinned_apps; iter; iter = g_list_next(iter))
++  {
++    taskbar_pin_t *pin = iter->data;
++    if(taskbar_pin_matches(pin->appid, pin->desktop_id, appid, desktop_id))
++      return pin;
++  }
++
++  if(!desktop_id && appid && *appid && pinned_apps)
++  {
++    resolved = app_info_desktop_id_lookup(appid);
++    if(resolved)
++    {
++      for(iter = pinned_apps; iter; iter = g_list_next(iter))
++      {
++        taskbar_pin_t *pin = iter->data;
++        if(taskbar_pin_matches(pin->appid, pin->desktop_id, appid, resolved))
++        {
++          g_free(resolved);
++          return pin;
++        }
++      }
++      g_free(resolved);
++    }
++  }
++
++  return NULL;
++}
++
++static void taskbar_pin_save ( void )
++{
++  gchar *path, *dir;
++  GString *buf;
++  GList *iter;
++  GError *err = NULL;
++
++  path = taskbar_pin_config_path();
++  dir = g_path_get_dirname(path);
++  g_mkdir_with_parents(dir, 0755);
++  g_free(dir);
++
++  buf = g_string_new(
++      "# Kanso OS sfwbar pinned taskbar apps (format: app_id\\tdesktop_id)\n");
++  for(iter = pinned_apps; iter; iter = g_list_next(iter))
++  {
++    taskbar_pin_t *pin = iter->data;
++    if(!pin || !pin->appid || !*pin->appid)
++      continue;
++    if(pin->desktop_id && *pin->desktop_id)
++      g_string_append_printf(buf, "%s\t%s\n", pin->appid, pin->desktop_id);
++    else
++      g_string_append_printf(buf, "%s\n", pin->appid);
++  }
++
++  if(!g_file_set_contents(path, buf->str, buf->len, &err))
++  {
++    g_warning("taskbarpin: failed to save %s: %s", path,
++        err ? err->message : "unknown error");
++    g_clear_error(&err);
++  }
++
++  g_string_free(buf, TRUE);
++  g_free(path);
++}
++
++void taskbar_pin_init ( void )
++{
++  gchar *path, *contents = NULL;
++  gchar **lines;
++  gint i;
++
++  if(pin_initialized)
++    return;
++  pin_initialized = TRUE;
++
++  path = taskbar_pin_config_path();
++  if(!g_file_get_contents(path, &contents, NULL, NULL))
++  {
++    g_free(path);
++    return;
++  }
++  g_free(path);
++
++  lines = g_strsplit(contents, "\n", -1);
++  g_free(contents);
++
++  for(i = 0; lines && lines[i]; i++)
++  {
++    gchar *line = g_strstrip(lines[i]);
++    gchar *tab, *appid, *desktop_id = NULL;
++    taskbar_pin_t *pin;
++
++    if(!*line || *line == '#')
++      continue;
++
++    tab = strchr(line, '\t');
++    if(tab)
++    {
++      *tab = '\0';
++      appid = g_strstrip(line);
++      desktop_id = g_strstrip(tab + 1);
++      if(!*desktop_id)
++        desktop_id = NULL;
++    }
++    else
++      appid = line;
++
++    if(!*appid)
++      continue;
++
++    if(taskbar_pin_find_mut(appid, desktop_id))
++      continue;
++
++    pin = g_malloc0(sizeof(*pin));
++    pin->appid = g_strdup(appid);
++    pin->desktop_id = desktop_id ? g_strdup(desktop_id) :
++        app_info_desktop_id_lookup(appid);
++    pinned_apps = g_list_append(pinned_apps, pin);
++  }
++
++  g_strfreev(lines);
++}
++
++const GList *taskbar_pin_get_list ( void )
++{
++  if(!pin_initialized)
++    taskbar_pin_init();
++  return pinned_apps;
++}
++
++const taskbar_pin_t *taskbar_pin_find ( const gchar *appid,
++    const gchar *desktop_id )
++{
++  if(!pin_initialized)
++    taskbar_pin_init();
++  return taskbar_pin_find_mut(appid, desktop_id);
++}
++
++gboolean taskbar_pin_is_pinned ( const gchar *appid, const gchar *desktop_id )
++{
++  return taskbar_pin_find(appid, desktop_id) != NULL;
++}
++
++gboolean taskbar_pin_add ( const gchar *appid, const gchar *desktop_id )
++{
++  taskbar_pin_t *pin;
++  GList *iter, *snapshot;
++
++  if(!pin_initialized)
++    taskbar_pin_init();
++  if(!appid || !*appid)
++    return FALSE;
++  if(taskbar_pin_find_mut(appid, desktop_id))
++    return FALSE;
++
++  pin = g_malloc0(sizeof(*pin));
++  pin->appid = g_strdup(appid);
++  pin->desktop_id = (desktop_id && *desktop_id) ? g_strdup(desktop_id) :
++      app_info_desktop_id_lookup(appid);
++  pinned_apps = g_list_append(pinned_apps, pin);
++  taskbar_pin_save();
++
++  snapshot = g_list_copy(pin_listeners);
++  for(iter = snapshot; iter; iter = g_list_next(iter))
++  {
++    taskbar_pin_listener_t *l = iter->data;
++    if(l && l->pin_added)
++      l->pin_added(pin, l->data);
++  }
++  g_list_free(snapshot);
++  return TRUE;
++}
++
++gboolean taskbar_pin_remove ( const gchar *appid, const gchar *desktop_id )
++{
++  taskbar_pin_t *pin;
++  GList *iter, *snapshot;
++
++  if(!pin_initialized)
++    taskbar_pin_init();
++  if( !(pin = taskbar_pin_find_mut(appid, desktop_id)) )
++    return FALSE;
++
++  pinned_apps = g_list_remove(pinned_apps, pin);
++  taskbar_pin_save();
++
++  snapshot = g_list_copy(pin_listeners);
++  for(iter = snapshot; iter; iter = g_list_next(iter))
++  {
++    taskbar_pin_listener_t *l = iter->data;
++    if(l && l->pin_removed)
++      l->pin_removed(pin, l->data);
++  }
++  g_list_free(snapshot);
++  taskbar_pin_free(pin);
++  return TRUE;
++}
++
++void taskbar_pin_sync_order ( GList *ordered_appids )
++{
++  GList *new_list = NULL, *iter, *piter;
++  gboolean changed = FALSE;
++
++  if(!pin_initialized)
++    taskbar_pin_init();
++  if(!pinned_apps || !ordered_appids)
++    return;
++
++  for(iter = ordered_appids; iter; iter = g_list_next(iter))
++  {
++    const gchar *appid = iter->data;
++    taskbar_pin_t *pin = taskbar_pin_find_mut(appid, NULL);
++    if(pin && !g_list_find(new_list, pin))
++      new_list = g_list_append(new_list, pin);
++  }
++
++  for(piter = pinned_apps; piter; piter = g_list_next(piter))
++    if(!g_list_find(new_list, piter->data))
++      new_list = g_list_append(new_list, piter->data);
++
++  for(iter = pinned_apps, piter = new_list; iter && piter;
++      iter = g_list_next(iter), piter = g_list_next(piter))
++  {
++    if(iter->data != piter->data)
++    {
++      changed = TRUE;
++      break;
++    }
++  }
++
++  if(changed)
++  {
++    g_list_free(pinned_apps);
++    pinned_apps = new_list;
++    taskbar_pin_save();
++  }
++  else
++    g_list_free(new_list);
++}
++
++void taskbar_pin_listener_register ( const taskbar_pin_listener_t *listener,
++    void *data )
++{
++  taskbar_pin_listener_t *copy;
++
++  if(!listener)
++    return;
++
++  copy = g_memdup2(listener, sizeof(*listener));
++  copy->data = data;
++  pin_listeners = g_list_append(pin_listeners, copy);
++}
++
++void taskbar_pin_listener_remove ( void *data )
++{
++  GList *iter = pin_listeners;
++
++  while(iter)
++  {
++    GList *next = g_list_next(iter);
++    taskbar_pin_listener_t *l = iter->data;
++    if(l && l->data == data)
++    {
++      pin_listeners = g_list_delete_link(pin_listeners, iter);
++      g_free(l);
++    }
++    iter = next;
++  }
++}
+diff -ruN a/src/gui/taskbarpin.h b/src/gui/taskbarpin.h
+--- a/src/gui/taskbarpin.h	1969-12-31 19:00:00.000000000 -0500
++++ b/src/gui/taskbarpin.h	2026-12-02 16:50:47.154422745 -0500
+@@ -0,0 +1,31 @@
++#ifndef __TASKBARPIN_H__
++#define __TASKBARPIN_H__
++
++#include <glib.h>
++
++typedef struct _taskbar_pin {
++  gchar *appid;
++  gchar *desktop_id;
++} taskbar_pin_t;
++
++typedef struct _taskbar_pin_listener {
++  void (*pin_added) ( const taskbar_pin_t *pin, void *data );
++  void (*pin_removed) ( const taskbar_pin_t *pin, void *data );
++  void *data;
++} taskbar_pin_listener_t;
++
++void taskbar_pin_init ( void );
++const GList *taskbar_pin_get_list ( void );
++gboolean taskbar_pin_matches ( const gchar *appid_a, const gchar *desktop_a,
++    const gchar *appid_b, const gchar *desktop_b );
++const taskbar_pin_t *taskbar_pin_find ( const gchar *appid,
++    const gchar *desktop_id );
++gboolean taskbar_pin_is_pinned ( const gchar *appid, const gchar *desktop_id );
++gboolean taskbar_pin_add ( const gchar *appid, const gchar *desktop_id );
++gboolean taskbar_pin_remove ( const gchar *appid, const gchar *desktop_id );
++void taskbar_pin_sync_order ( GList *ordered_appids );
++void taskbar_pin_listener_register ( const taskbar_pin_listener_t *listener,
++    void *data );
++void taskbar_pin_listener_remove ( void *data );
++
++#endif
+diff -ruN a/src/gui/taskbarpopup.c b/src/gui/taskbarpopup.c
+--- a/src/gui/taskbarpopup.c	2026-12-02 16:40:09.102462711 -0500
++++ b/src/gui/taskbarpopup.c	2026-12-02 16:56:47.308465738 -0500
+@@ -3,10 +3,12 @@
+  * Copyright 2022- sfwbar maintainers
+  */
+ 
++#include "appinfo.h"
+ #include "window.h"
+ #include "wintree.h"
+ #include "gui/css.h"
+ #include "gui/flowgrid.h"
++#include "gui/taskbarpin.h"
+ #include "gui/taskbarpopup.h"
+ #include "gui/taskbarshell.h"
+ #include "gui/taskbaritem.h"
+@@ -18,6 +20,123 @@
+ G_DEFINE_TYPE_WITH_CODE (TaskbarPopup, taskbar_popup, FLOW_ITEM_TYPE,
+     G_ADD_PRIVATE(TaskbarPopup))
+ 
++static void taskbar_popup_refresh_appinfo ( TaskbarPopupPrivate *priv )
++{
++  if(!priv)
++    return;
++  if(!priv->desktop_id && priv->appid && *priv->appid)
++    priv->desktop_id = app_info_desktop_id_lookup(priv->appid);
++  g_clear_pointer(&priv->display_name, g_free);
++  g_clear_pointer(&priv->icon_name, g_free);
++  priv->display_name = app_info_get_display_name(priv->appid, priv->desktop_id);
++  priv->icon_name = app_info_get_icon_name(priv->appid, priv->desktop_id);
++}
++
++static void taskbar_popup_set_icon_image ( TaskbarPopupPrivate *priv )
++{
++  if(!priv || !priv->icon)
++    return;
++  if(priv->icon_name && *priv->icon_name &&
++      scale_image_set_image(priv->icon, priv->icon_name, NULL))
++    return;
++  taskbar_item_set_image(priv->icon, priv->appid);
++}
++
++GtkWidget *taskbar_popup_find_for_app ( GtkWidget *shell, const gchar *appid,
++    const gchar *desktop_id )
++{
++  GtkWidget *holder;
++  GList *children, *iter;
++  gchar *resolved = NULL;
++
++  g_return_val_if_fail(IS_FLOW_GRID(shell), NULL);
++  if((!appid || !*appid) && (!desktop_id || !*desktop_id))
++    return NULL;
++
++  if(appid && *appid &&
++      (holder = flow_grid_find_child(shell, appid)) &&
++      IS_TASKBAR_POPUP(holder))
++    return holder;
++
++  children = flow_grid_get_children(shell);
++  for(iter = children; iter; iter = g_list_next(iter))
++  {
++    TaskbarPopupPrivate *priv;
++    if(!IS_TASKBAR_POPUP(iter->data))
++      continue;
++    priv = taskbar_popup_get_instance_private(TASKBAR_POPUP(iter->data));
++    if(taskbar_pin_matches(priv->appid, priv->desktop_id, appid, desktop_id))
++    {
++      holder = iter->data;
++      g_list_free(children);
++      return holder;
++    }
++  }
++
++  if(!desktop_id && appid && *appid)
++  {
++    resolved = app_info_desktop_id_lookup(appid);
++    if(resolved)
++    {
++      for(iter = children; iter; iter = g_list_next(iter))
++      {
++        TaskbarPopupPrivate *priv;
++        if(!IS_TASKBAR_POPUP(iter->data))
++          continue;
++        priv = taskbar_popup_get_instance_private(TASKBAR_POPUP(iter->data));
++        if(taskbar_pin_matches(priv->appid, priv->desktop_id, appid, resolved))
++        {
++          holder = iter->data;
++          g_free(resolved);
++          g_list_free(children);
++          return holder;
++        }
++      }
++      g_free(resolved);
++    }
++  }
++
++  g_list_free(children);
++  return NULL;
++}
++
++GtkWidget *taskbar_popup_find_for_window ( GtkWidget *shell, window_t *win )
++{
++  GtkWidget *holder;
++  GList *children, *iter;
++
++  g_return_val_if_fail(IS_FLOW_GRID(shell), NULL);
++  g_return_val_if_fail(win, NULL);
++
++  if(win->appid && *win->appid &&
++      (holder = flow_grid_find_child(shell, win->appid)) &&
++      IS_TASKBAR_POPUP(holder))
++    return holder;
++
++  /* Check if any existing popup already holds this window (handles appid changes
++   * or desktop_id-matched pinned popups cleanly). */
++  children = flow_grid_get_children(shell);
++  for(iter = children; iter; iter = g_list_next(iter))
++  {
++    TaskbarPopupPrivate *priv;
++    if(!IS_TASKBAR_POPUP(iter->data))
++      continue;
++    priv = taskbar_popup_get_instance_private(TASKBAR_POPUP(iter->data));
++    if(flow_grid_find_child(priv->tgroup, win))
++    {
++      holder = iter->data;
++      g_list_free(children);
++      return holder;
++    }
++  }
++  g_list_free(children);
++
++  if(win->appid && *win->appid)
++    return taskbar_popup_find_for_app(shell, win->appid, NULL);
++
++  return NULL;
++}
++
+ GtkWidget *taskbar_popup_get_taskbar ( GtkWidget *shell, window_t *win,
+     gboolean create )
+ {
+@@ -26,11 +145,16 @@
+ 
+   g_return_val_if_fail(win, NULL);
+ 
+-  if( !(holder = flow_grid_find_child(shell, win->appid)) )
++  if( !(holder = taskbar_popup_find_for_window(shell, win)) )
+   {
++    const taskbar_pin_t *pin;
+     if(!create)
+       return NULL;
+-    holder = taskbar_popup_new(win->appid, shell);
++    pin = taskbar_pin_find(win->appid, NULL);
++    if(pin)
++      holder = taskbar_popup_new_pinned(win->appid, pin->desktop_id, shell);
++    else
++      holder = taskbar_popup_new(win->appid, shell);
+   }
+ 
+   priv = taskbar_popup_get_instance_private(TASKBAR_POPUP(holder));
+@@ -70,6 +194,15 @@
+   return taskbar_popup_collect_windows(priv->tgroup);
+ }
+ 
++gboolean taskbar_popup_has_windows ( GtkWidget *self )
++{
++  TaskbarPopupPrivate *priv;
++
++  g_return_val_if_fail(IS_TASKBAR_POPUP(self), FALSE);
++  priv = taskbar_popup_get_instance_private(TASKBAR_POPUP(self));
++  return flow_grid_has_children(priv->tgroup);
++}
++
+ static window_t *taskbar_popup_pick_window ( GList *wins )
+ {
+   GList *iter;
+@@ -204,8 +337,15 @@
+ 
+   if(priv->button)
+     winpreview_anchor_destroyed(priv->button);
+-  gtk_widget_destroy(priv->popover);
+-  priv->popover = NULL;
++  if(priv->popover)
++  {
++    gtk_widget_destroy(priv->popover);
++    priv->popover = NULL;
++  }
++  g_clear_pointer(&priv->appid, g_free);
++  g_clear_pointer(&priv->desktop_id, g_free);
++  g_clear_pointer(&priv->display_name, g_free);
++  g_clear_pointer(&priv->icon_name, g_free);
+   GTK_WIDGET_CLASS(taskbar_popup_parent_class)->destroy(self);
+ }
+ 
+@@ -219,6 +359,55 @@
+   return priv->appid;
+ }
+ 
++const gchar *taskbar_popup_get_appid_str ( GtkWidget *self )
++{
++  return taskbar_popup_get_appid(self);
++}
++
++const gchar *taskbar_popup_get_desktop_id ( GtkWidget *self )
++{
++  TaskbarPopupPrivate *priv;
++
++  g_return_val_if_fail(IS_TASKBAR_POPUP(self), NULL);
++  priv = taskbar_popup_get_instance_private(TASKBAR_POPUP(self));
++  return priv->desktop_id;
++}
++
++GtkWidget *taskbar_popup_get_shell ( GtkWidget *self )
++{
++  TaskbarPopupPrivate *priv;
++
++  g_return_val_if_fail(IS_TASKBAR_POPUP(self), NULL);
++  priv = taskbar_popup_get_instance_private(TASKBAR_POPUP(self));
++  return priv->shell;
++}
++
++gboolean taskbar_popup_is_pinned ( GtkWidget *self )
++{
++  TaskbarPopupPrivate *priv;
++
++  g_return_val_if_fail(IS_TASKBAR_POPUP(self), FALSE);
++  priv = taskbar_popup_get_instance_private(TASKBAR_POPUP(self));
++  return priv->pinned;
++}
++
++void taskbar_popup_set_pinned ( GtkWidget *self, gboolean pinned,
++    const gchar *desktop_id )
++{
++  TaskbarPopupPrivate *priv;
++
++  g_return_if_fail(IS_TASKBAR_POPUP(self));
++  priv = taskbar_popup_get_instance_private(TASKBAR_POPUP(self));
++  priv->pinned = pinned;
++  if(desktop_id && *desktop_id && g_strcmp0(priv->desktop_id, desktop_id))
++  {
++    g_free(priv->desktop_id);
++    priv->desktop_id = g_strdup(desktop_id);
++    taskbar_popup_refresh_appinfo(priv);
++  }
++  flow_item_invalidate(self);
++}
++
+ static void taskbar_popup_decorate ( GtkWidget *parent, GParamSpec *spec,
+     GtkWidget *self )
+ {
+@@ -254,11 +443,12 @@
+     {
+       priv->icon = scale_image_new();
+       gtk_grid_attach_next_to(GTK_GRID(box), priv->icon, NULL, dir, 1, 1);
+-      taskbar_item_set_image(priv->icon, priv->appid);
++      taskbar_popup_set_icon_image(priv);
+     }
+     if(labels)
+     {
+-      priv->label = gtk_label_new(priv->appid);
++      priv->label = gtk_label_new(
++          priv->display_name ? priv->display_name : priv->appid);
+       gtk_label_set_ellipsize (GTK_LABEL(priv->label), PANGO_ELLIPSIZE_END);
+       gtk_grid_attach_next_to(GTK_GRID(box), priv->label, priv->icon, dir, 1, 1);
+     }
+@@ -270,31 +460,64 @@
+ static void taskbar_popup_update ( GtkWidget *self )
+ {
+   TaskbarPopupPrivate *priv;
+-  gboolean tooltips;
++  GList *wins, *iter;
++  guint n_wins;
++  gboolean tooltips = TRUE, focused = FALSE, all_min = FALSE;
++  const gchar *disp;
+ 
+   g_return_if_fail(IS_TASKBAR_POPUP(self));
+   priv = taskbar_popup_get_instance_private(TASKBAR_POPUP(self));
+   if(!priv->invalid)
+     return;
+ 
+-  css_set_class(priv->button, "focused", !!flow_grid_find_child(
+-        priv->tgroup, wintree_from_id(wintree_get_focus())));
++  flow_grid_update(priv->tgroup);
++  wins = taskbar_popup_collect_windows(priv->tgroup);
++  n_wins = g_list_length(wins);
++  if(n_wins > 0)
++  {
++    all_min = TRUE;
++    for(iter = wins; iter; iter = g_list_next(iter))
++    {
++      window_t *w = iter->data;
++      if(!w)
++        continue;
++      if(wintree_is_focused(w->uid))
++        focused = TRUE;
++      if(!(w->state & WS_MINIMIZED))
++        all_min = FALSE;
++    }
++  }
++  g_list_free(wins);
++
++  css_set_class(priv->button, "focused", focused);
++  css_set_class(priv->button, "running", n_wins > 0);
++  css_set_class(priv->button, "multi", n_wins > 1);
++  css_set_class(priv->button, "pinned", priv->pinned);
++  css_set_class(priv->button, "minimized", all_min);
+ 
+   if(priv->icon)
+-    taskbar_item_set_image(priv->icon, priv->appid);
++    taskbar_popup_set_icon_image(priv);
+ 
+-  if(priv->label)
+-    if(g_strcmp0(gtk_label_get_text(GTK_LABEL(priv->label)), priv->appid))
+-      gtk_label_set_text(GTK_LABEL(priv->label), priv->appid);
++  disp = priv->display_name ? priv->display_name : priv->appid;
++  if(priv->label && disp)
++    if(g_strcmp0(gtk_label_get_text(GTK_LABEL(priv->label)), disp))
++      gtk_label_set_text(GTK_LABEL(priv->label), disp);
+ 
+-  flow_grid_update(priv->tgroup);
+-  flow_item_set_active(self, flow_grid_n_children(priv->tgroup)>0);
+-  priv->single = (flow_grid_n_children(priv->tgroup)==1);
++  flow_item_set_active(self, n_wins > 0 || priv->pinned);
++  priv->single = (n_wins == 1);
+   window_collapse_popups(priv->popover);
+   gtk_widget_hide(priv->popover);
+ 
++  if(n_wins == 0 && priv->pinned)
++  {
++    g_object_get(G_OBJECT(priv->shell), "tooltips", &tooltips, NULL);
++    gtk_widget_set_has_tooltip(priv->button, tooltips);
++    if(tooltips && disp)
++      gtk_widget_set_tooltip_text(priv->button, disp);
++  }
++  else
++    gtk_widget_set_has_tooltip(priv->button, FALSE);
+   gtk_widget_set_has_tooltip(self, FALSE);
+-  (void)tooltips;
+ 
+   priv->invalid = FALSE;
+ }
+@@ -326,13 +549,37 @@
+ 
+   wins = taskbar_popup_collect_windows(priv->tgroup);
+   if(!wins)
++  {
++    if(priv->pinned)
++    {
++      if(slot == 1 || (slot == 2 && !base_widget_check_action_slot(priv->shell, slot)))
++      {
++        winpreview_hide_now();
++        app_info_launch_app(priv->appid, priv->desktop_id, FALSE);
++        return TRUE;
++      }
++      if(slot == 3 && base_widget_check_action_slot(priv->shell, slot))
++      {
++        winpreview_hide_now();
++        if( (action = base_widget_get_action(priv->shell, slot,
++            base_widget_get_modifiers(self))) )
++          vm_run_action(action, self, (GdkEvent *)ev, NULL, NULL,
++              base_widget_get_store(priv->shell), NULL);
++      }
++    }
+     return TRUE;
++  }
+ 
+   if(g_list_next(wins) && slot == 1)
+   {
+     GdkSeat *seat = ev ? gdk_device_get_seat(gdk_event_get_device(ev)) : NULL;
+     winpreview_show_now(priv->button, priv->shell, wins, seat);
+   }
++  else if(slot == 2 && !base_widget_check_action_slot(priv->shell, slot))
++  {
++    winpreview_hide_now();
++    app_info_launch_app(priv->appid, priv->desktop_id, TRUE);
++  }
+   else if(base_widget_check_action_slot(priv->shell, slot))
+   {
+     winpreview_hide_now();
+@@ -378,7 +625,8 @@
+ {
+ }
+ 
+-GtkWidget *taskbar_popup_new( const gchar *appid, GtkWidget *shell )
++static GtkWidget *taskbar_popup_new_internal ( const gchar *appid,
++    const gchar *desktop_id, gboolean pinned, GtkWidget *shell )
+ {
+   TaskbarPopupPrivate *priv;
+   GtkWidget *self, *box;
+@@ -394,6 +642,10 @@
+       G_OBJECT(priv->tgroup), "store", G_BINDING_SYNC_CREATE);
+   taskbar_shell_init_child(shell, priv->tgroup);
+   priv->appid = g_strdup(appid);
++  priv->desktop_id = g_strdup(desktop_id);
++  priv->pinned = pinned;
++  taskbar_popup_refresh_appinfo(priv);
++
+   priv->button = gtk_button_new();
+   gtk_container_add(GTK_CONTAINER(self), priv->button);
+   gtk_widget_set_name(priv->button, "taskbar_popup");
+@@ -441,3 +693,14 @@
+   flow_item_invalidate(self);
+   return self;
+ }
++
++GtkWidget *taskbar_popup_new ( const gchar *appid, GtkWidget *shell )
++{
++  return taskbar_popup_new_internal(appid, NULL, FALSE, shell);
++}
++
++GtkWidget *taskbar_popup_new_pinned ( const gchar *appid,
++    const gchar *desktop_id, GtkWidget *shell )
++{
++  return taskbar_popup_new_internal(appid, desktop_id, TRUE, shell);
++}
+diff -ruN a/src/gui/taskbarpopup.h b/src/gui/taskbarpopup.h
+--- a/src/gui/taskbarpopup.h	2026-12-02 16:40:09.102619243 -0500
++++ b/src/gui/taskbarpopup.h	2026-12-02 16:56:46.151455245 -0500
+@@ -34,6 +34,10 @@
+   GtkWidget *tgroup;
+   GtkWidget *popover;
+   gchar *appid;
++  gchar *desktop_id;
++  gchar *display_name;
++  gchar *icon_name;
++  gboolean pinned;
+   gboolean invalid;
+   gboolean single;
+ };
+@@ -41,8 +45,20 @@
+ GType taskbar_popup_get_type ( void );
+ 
+ GtkWidget *taskbar_popup_new( const gchar *appid, GtkWidget *taskbar );
++GtkWidget *taskbar_popup_new_pinned ( const gchar *appid,
++    const gchar *desktop_id, GtkWidget *shell );
++void taskbar_popup_set_pinned ( GtkWidget *self, gboolean pinned,
++    const gchar *desktop_id );
++gboolean taskbar_popup_is_pinned ( GtkWidget *self );
++const gchar *taskbar_popup_get_appid_str ( GtkWidget *self );
++const gchar *taskbar_popup_get_desktop_id ( GtkWidget *self );
++GtkWidget *taskbar_popup_get_shell ( GtkWidget *self );
++GtkWidget *taskbar_popup_find_for_app ( GtkWidget *shell, const gchar *appid,
++    const gchar *desktop_id );
++GtkWidget *taskbar_popup_find_for_window ( GtkWidget *shell, window_t *win );
+ void taskbar_popup_pop_child ( GtkWidget *self, GtkWidget *child );
+ GtkWidget *taskbar_popup_get_taskbar ( GtkWidget *, window_t *, gboolean );
+ GList *taskbar_popup_get_windows ( GtkWidget *self );
++gboolean taskbar_popup_has_windows ( GtkWidget *self );
+ 
+ #endif
+diff -ruN a/src/gui/taskbarshell.c b/src/gui/taskbarshell.c
+--- a/src/gui/taskbarshell.c	2026-03-18 03:53:36.000000000 -0400
++++ b/src/gui/taskbarshell.c	2026-12-02 16:56:48.609477542 -0500
+@@ -4,6 +4,7 @@
+  */
+ 
+ #include "gui/taskbaritem.h"
++#include "gui/taskbarpin.h"
+ #include "gui/taskbarpopup.h"
+ #include "gui/taskbarpager.h"
+ #include "gui/taskbarshell.h"
+@@ -48,6 +49,7 @@
+ 
+   wintree_listener_remove(self);
+   workspace_listener_remove(self);
++  taskbar_pin_listener_remove(self);
+   if(priv->timer_h)
+   {
+     g_source_remove(priv->timer_h);
+@@ -86,14 +88,206 @@
+       G_OBJECT(self), "tooltips", G_BINDING_SYNC_CREATE);
+ }
+ 
++static void taskbar_shell_invalidate_pins ( GtkWidget *self )
++{
++  GList *children, *iter;
++
++  children = flow_grid_get_children(self);
++  for(iter = children; iter; iter = g_list_next(iter))
++  {
++    if((IS_TASKBAR_ITEM(iter->data) &&
++          taskbar_item_is_pinned_placeholder(iter->data)) ||
++        (IS_TASKBAR_POPUP(iter->data) &&
++          taskbar_popup_is_pinned(iter->data)))
++      flow_item_invalidate(iter->data);
++  }
++  g_list_free(children);
++}
++
++static void taskbar_shell_populate_pins ( GtkWidget *self )
++{
++  TaskbarShellPrivate *priv;
++  const GList *iter;
++
++  priv = taskbar_shell_get_instance_private(TASKBAR_SHELL(self));
++  if(priv->api_id == API_PAGER)
++    return;
++
++  for(iter = taskbar_pin_get_list(); iter; iter = g_list_next(iter))
++  {
++    const taskbar_pin_t *pin = iter->data;
++    if(!pin || !pin->appid || !*pin->appid)
++      continue;
++    if(priv->api_id == API_NONE)
++    {
++      if(!taskbar_item_find_pinned(self, pin->appid, pin->desktop_id))
++        taskbar_item_new_pinned(pin->appid, pin->desktop_id, self);
++    }
++    else if(priv->api_id == API_DEFAULT || priv->api_id == API_POPUP)
++    {
++      GtkWidget *holder = taskbar_popup_find_for_app(self,
++          pin->appid, pin->desktop_id);
++      if(holder)
++        taskbar_popup_set_pinned(holder, TRUE, pin->desktop_id);
++      else
++        taskbar_popup_new_pinned(pin->appid, pin->desktop_id, self);
++    }
++  }
++}
++
++static void taskbar_shell_clear_pins ( GtkWidget *self )
++{
++  GList *children, *iter;
++
++  children = flow_grid_get_children(self);
++  for(iter = children; iter; iter = g_list_next(iter))
++  {
++    if((IS_TASKBAR_ITEM(iter->data) &&
++          taskbar_item_is_pinned_placeholder(iter->data)) ||
++        IS_TASKBAR_POPUP(iter->data))
++      flow_grid_remove_child_widget(self, iter->data);
++  }
++  g_list_free(children);
++}
++
++void taskbar_shell_sync_pin_order ( GtkWidget *self )
++{
++  GList *children, *iter, *ordered = NULL;
++
++  g_return_if_fail(IS_TASKBAR_SHELL(self));
++
++  children = flow_grid_get_children(self);
++  for(iter = children; iter; iter = g_list_next(iter))
++  {
++    const gchar *appid = NULL;
++
++    if(IS_TASKBAR_POPUP(iter->data) && taskbar_popup_is_pinned(iter->data))
++      appid = taskbar_popup_get_appid_str(iter->data);
++    else if(IS_TASKBAR_ITEM(iter->data))
++    {
++      if(taskbar_item_is_pinned_placeholder(iter->data))
++        appid = taskbar_item_get_pin_appid(iter->data);
++      else
++      {
++        window_t *w = flow_item_get_source(iter->data);
++        if(w)
++        {
++          const gchar *cand = (w->appid && *(w->appid)) ?
++              w->appid : wintree_appid_map_lookup(w->title);
++          if(cand && taskbar_pin_is_pinned(cand, NULL))
++            appid = cand;
++        }
++      }
++    }
++    if(appid && *appid)
++      ordered = g_list_append(ordered, (gpointer)appid);
++  }
++
++  if(ordered)
++  {
++    taskbar_pin_sync_order(ordered);
++    g_list_free(ordered);
++  }
++  g_list_free(children);
++}
++
++static void taskbar_shell_pin_added_cb ( const taskbar_pin_t *pin,
++    GtkWidget *self )
++{
++  TaskbarShellPrivate *priv;
++  GList *children, *iter;
++
++  if(!pin || !pin->appid || !IS_TASKBAR_SHELL(self))
++    return;
++  priv = taskbar_shell_get_instance_private(TASKBAR_SHELL(self));
++  if(priv->api_id == API_PAGER)
++    return;
++
++  if(priv->api_id == API_NONE)
++  {
++    if(!taskbar_item_find_pinned(self, pin->appid, pin->desktop_id))
++      taskbar_item_new_pinned(pin->appid, pin->desktop_id, self);
++    children = flow_grid_get_children(self);
++    for(iter = children; iter; iter = g_list_next(iter))
++      if(IS_TASKBAR_ITEM(iter->data))
++        flow_item_invalidate(iter->data);
++    g_list_free(children);
++  }
++  else
++  {
++    GtkWidget *holder = taskbar_popup_find_for_app(self,
++        pin->appid, pin->desktop_id);
++    if(holder)
++      taskbar_popup_set_pinned(holder, TRUE, pin->desktop_id);
++    else
++      taskbar_popup_new_pinned(pin->appid, pin->desktop_id, self);
++  }
++  flow_grid_update(self);
++}
++
++static void taskbar_shell_pin_removed_cb ( const taskbar_pin_t *pin,
++    GtkWidget *self )
++{
++  TaskbarShellPrivate *priv;
++  GList *children, *iter;
++
++  if(!pin || !pin->appid || !IS_TASKBAR_SHELL(self))
++    return;
++  priv = taskbar_shell_get_instance_private(TASKBAR_SHELL(self));
++  if(priv->api_id == API_PAGER)
++    return;
++
++  if(priv->api_id == API_NONE)
++  {
++    GtkWidget *holder = taskbar_item_find_pinned(self,
++        pin->appid, pin->desktop_id);
++    if(holder)
++      flow_grid_remove_child_widget(self, holder);
++    children = flow_grid_get_children(self);
++    for(iter = children; iter; iter = g_list_next(iter))
++      if(IS_TASKBAR_ITEM(iter->data))
++        flow_item_invalidate(iter->data);
++    g_list_free(children);
++  }
++  else
++  {
++    GtkWidget *holder = taskbar_popup_find_for_app(self,
++        pin->appid, pin->desktop_id);
++    if(holder)
++    {
++      taskbar_popup_set_pinned(holder, FALSE, NULL);
++      if(!taskbar_popup_has_windows(holder))
++        flow_grid_remove_child_widget(self, holder);
++    }
++  }
++  flow_grid_update(self);
++}
++
++static const taskbar_pin_listener_t taskbar_shell_pin_listener = {
++  .pin_added = (void (*)(const taskbar_pin_t *, void *))taskbar_shell_pin_added_cb,
++  .pin_removed = (void (*)(const taskbar_pin_t *, void *))taskbar_shell_pin_removed_cb,
++};
++
+ static void taskbar_shell_item_init ( window_t *win, GtkWidget *self )
+ {
+   TaskbarShellPrivate *priv;
+-  GtkWidget *taskbar;
++  GtkWidget *taskbar, *item;
+ 
+   priv = taskbar_shell_get_instance_private(TASKBAR_SHELL(self));
+   if( (taskbar = priv->get_taskbar(self, win, TRUE)) )
+-    taskbar_item_new(win, taskbar);
++  {
++    item = taskbar_item_new(win, taskbar);
++    if(item && priv->api_id == API_NONE)
++    {
++      const gchar *appid = (win->appid && *(win->appid)) ?
++          win->appid : wintree_appid_map_lookup(win->title);
++      GtkWidget *pin_item = appid ?
++          taskbar_item_find_pinned(self, appid, NULL) : NULL;
++      if(pin_item)
++        flow_grid_children_order(self, pin_item, item, TRUE);
++      taskbar_shell_invalidate_pins(self);
++    }
++  }
+ }
+ 
+ static void taskbar_shell_item_invalidate ( window_t *win, GtkWidget *self )
+@@ -107,6 +301,8 @@
+     flow_item_invalidate(flow_grid_find_child(taskbar, win));
+     flow_item_invalidate(taskbar_get_parent(taskbar));
+   }
++  if(priv->api_id == API_NONE)
++    taskbar_shell_invalidate_pins(self);
+ }
+ 
+ static void taskbar_shell_item_destroy ( window_t *win, GtkWidget *self )
+@@ -118,12 +314,18 @@
+   if( (taskbar = priv->get_taskbar(self, win, FALSE)) )
+   {
+     flow_grid_delete_child(taskbar, win);
+-    if(!flow_grid_n_children(taskbar) && taskbar != self)
+-      flow_grid_delete_child(self,
+-          flow_item_get_source(taskbar_get_parent(taskbar)));
+-    else if( (parent = taskbar_get_parent(taskbar)) )
+-      flow_item_invalidate(parent);
++    if(taskbar != self)
++    {
++      parent = taskbar_get_parent(taskbar);
++      if(!flow_grid_has_children(taskbar) &&
++          (!IS_TASKBAR_POPUP(parent) || !taskbar_popup_is_pinned(parent)))
++        flow_grid_remove_child_widget(self, parent);
++      else if(parent)
++        flow_item_invalidate(parent);
++    }
+   }
++  if(priv->api_id == API_NONE)
++    taskbar_shell_invalidate_pins(self);
+ }
+ 
+ static window_listener_t taskbar_shell_window_listener = {
+@@ -164,10 +366,12 @@
+ 
+   for(iter=wintree_get_list(); iter; iter=g_list_next(iter))
+     taskbar_shell_item_destroy(iter->data, self);
++  taskbar_shell_clear_pins(self);
+ 
+   priv->get_taskbar = get_taskbar;
+   priv->api_id = id;
+-  
++
++  taskbar_shell_populate_pins(self);
+   for(iter=wintree_get_list(); iter; iter=g_list_next(iter))
+     taskbar_shell_item_init(iter->data, self);
+ }
+@@ -315,16 +519,27 @@
+         0, G_PARAM_READWRITE | G_PARAM_CONSTRUCT));
+ }
+ 
++static void taskbar_shell_reorder_end_cb ( GtkWidget *self, gpointer data )
++{
++  (void)data;
++  taskbar_shell_sync_pin_order(self);
++}
++
+ static void taskbar_shell_init ( TaskbarShell *self )
+ {
+   TaskbarShellPrivate *priv;
+ 
+   priv = taskbar_shell_get_instance_private(TASKBAR_SHELL(self));
+   priv->get_taskbar = taskbar_get_taskbar;
++  priv->api_id = API_NONE;
+   priv->timer_h = g_timeout_add(100, (GSourceFunc)flow_grid_update, self);
+   priv->title_width = -1;
++  taskbar_shell_populate_pins(GTK_WIDGET(self));
+   wintree_listener_register(&taskbar_shell_window_listener, self);
+   workspace_listener_register(&taskbar_shell_workspace_listener, self);
++  taskbar_pin_listener_register(&taskbar_shell_pin_listener, self);
++  g_signal_connect(G_OBJECT(self), "reorder-end",
++      G_CALLBACK(taskbar_shell_reorder_end_cb), NULL);
+ }
+ 
+ void taskbar_shell_init_child ( GtkWidget *self, GtkWidget *child )
+@@ -358,4 +573,5 @@
+ 
+   for(iter=wintree_get_list(); iter; iter=g_list_next(iter))
+     taskbar_shell_item_invalidate(iter->data, self);
++  taskbar_shell_invalidate_pins(self);
+ }
+diff -ruN a/src/gui/taskbarshell.h b/src/gui/taskbarshell.h
+--- a/src/gui/taskbarshell.h	2026-03-18 03:53:36.000000000 -0400
++++ b/src/gui/taskbarshell.h	2026-12-02 16:54:01.828005888 -0500
+@@ -41,6 +41,7 @@
+ 
+ void taskbar_shell_init_child ( GtkWidget *self, GtkWidget *child );
+ void taskbar_shell_invalidate ( GtkWidget *self );
++void taskbar_shell_sync_pin_order ( GtkWidget *self );
+ gboolean taskbar_shell_check_filter ( GtkWidget *self, window_t *win );
+ 
+ #endif
+diff -ruN a/src/sfwbar.c b/src/sfwbar.c
+--- a/src/sfwbar.c	2026-12-02 16:40:09.103379349 -0500
++++ b/src/sfwbar.c	2026-12-02 16:56:23.202247874 -0500
+@@ -18,6 +18,7 @@
+ #include "gui/menuitem.h"
+ #include "gui/monitor.h"
+ #include "gui/popup.h"
++#include "gui/taskbarpin.h"
+ #include "vm/vm.h"
+ 
+ extern gchar *confname;
+@@ -142,6 +143,7 @@
+   ew_init();
+   cw_init();
+   app_info_init();
++  taskbar_pin_init();
+ 
+   if(bar_id)
+     bar_address_all(NULL, bar_id, bar_set_id);

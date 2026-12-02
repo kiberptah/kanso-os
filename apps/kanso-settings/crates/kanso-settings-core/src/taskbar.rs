@@ -667,7 +667,7 @@ pub fn render_sfwbar_config(cfg: &TaskbarConfig) -> String {
     if cfg.filter_workspace {
         out.push_str("    filter = workspace\n");
     }
-    out.push_str("    action[RightClick] = Menu(\"winops\")\n");
+    out.push_str("    action[RightClick] = TaskbarMenu()\n");
     out.push_str("    action[Drag] = Focus()\n");
     out.push_str("  }\n");
 
@@ -820,12 +820,21 @@ pub fn render_sfwbar_config(cfg: &TaskbarConfig) -> String {
             "grid#taskbar button,\nbutton#taskbar_item,\nbutton#taskbar_popup {{\n  background-color: transparent;\n  border: 1px solid transparent;\n  border-radius: 8px;\n  padding: {compact_pad}px {hpad}px;\n  margin: {vmar}px 2px;\n  min-width: {btn_size}px;\n  min-height: 0px;\n  -GtkWidget-halign: center;\n  -GtkWidget-valign: center;\n  -GtkWidget-hexpand: false;\n  -GtkWidget-vexpand: false;\n}}\n\n"
         ));
     }
-    out.push_str(
-        "grid#taskbar button:hover,\nbutton#taskbar_item:hover,\nbutton#taskbar_popup:hover {\n  background-color: @kanso_hover;\n  border-color: @kanso_border;\n}\n\n",
-    );
-    out.push_str(
-        "grid#taskbar button.focused,\nbutton#taskbar_item.focused,\nbutton#taskbar_popup.focused,\nbutton#taskbar_popup.active {\n  background-color: @kanso_active;\n  border-color: @kanso_accent;\n}\n\n",
-    );
+    let (indicator_shadow, running_bg_pos) = match cfg.edge {
+        TaskbarEdge::Bottom => ("inset 0 -2px 0", "center bottom"),
+        TaskbarEdge::Top => ("inset 0 2px 0", "center top"),
+        TaskbarEdge::Left => ("inset 2px 0 0", "left center"),
+        TaskbarEdge::Right => ("inset -2px 0 0", "right center"),
+    };
+    out.push_str(&format!(
+        "button#taskbar_item.running,\nbutton#taskbar_popup.running {{\n  background-image: linear-gradient(@kanso_fg_muted, @kanso_fg_muted);\n  background-repeat: no-repeat;\n  background-position: {running_bg_pos};\n  background-size: 3px 3px;\n}}\n\n"
+    ));
+    out.push_str(&format!(
+        "grid#taskbar button:hover,\nbutton#taskbar_item:hover,\nbutton#taskbar_popup:hover {{\n  background-color: alpha(@kanso_hover, 0.38);\n  background-image: none;\n  border-color: alpha(@kanso_border, 0.38);\n  box-shadow: {indicator_shadow} alpha(@kanso_fg_muted, 0.35);\n}}\n\n"
+    ));
+    out.push_str(&format!(
+        "grid#taskbar button.focused,\nbutton#taskbar_item.focused,\nbutton#taskbar_popup.focused,\nbutton#taskbar_popup.active {{\n  background-color: @kanso_hover;\n  background-image: none;\n  border-color: @kanso_border;\n  box-shadow: {indicator_shadow} @kanso_fg_muted;\n}}\n\n"
+    ));
     out.push_str(
         "grid#taskbar button.urgent label,\nbutton#taskbar_item.urgent label,\nbutton#taskbar_popup.urgent label {\n  color: @kanso_urgent;\n}\n\n",
     );
@@ -891,6 +900,34 @@ pub fn render_sfwbar_config(cfg: &TaskbarConfig) -> String {
     );
     out.push_str(
         "tooltip {\n  background-color: @kanso_bg_popover;\n  border: 1px solid @kanso_border;\n  border-radius: 8px;\n  color: @kanso_fg;\n}\n\n",
+    );
+    out.push_str(
+        "menu#taskbar_menu {\n  background-color: @kanso_bg_popover;\n  border: 1px solid @kanso_border;\n  border-radius: 10px;\n  padding: 5px;\n}\n\n",
+    );
+    out.push_str(
+        "menu#taskbar_menu menuitem {\n  border-radius: 6px;\n  padding: 6px 10px;\n  margin: 1px 0px;\n  color: @kanso_fg;\n}\n\n",
+    );
+    out.push_str(
+        "menu#taskbar_menu menuitem:hover {\n  background-color: @kanso_hover;\n  color: @kanso_fg;\n}\n\n",
+    );
+    out.push_str(
+        "menu#taskbar_menu menuitem label {\n  padding-left: 0px;\n  color: @kanso_fg;\n  -GtkWidget-align: 0.0;\n  -GtkWidget-halign: fill;\n  -GtkWidget-hexpand: true;\n}\n\n",
+    );
+    out.push_str("menu#taskbar_menu menuitem:hover label {\n  color: @kanso_fg;\n}\n\n");
+    out.push_str(
+        "menu#taskbar_menu menuitem#taskbar_menu_window.focused label {\n  font-weight: 600;\n}\n\n",
+    );
+    out.push_str(
+        "menu#taskbar_menu menuitem#taskbar_menu_window.minimized label {\n  color: @kanso_fg_muted;\n}\n\n",
+    );
+    out.push_str(
+        "menu#taskbar_menu menuitem#taskbar_menu_window.minimized:hover label {\n  color: @kanso_fg;\n}\n\n",
+    );
+    out.push_str(
+        "menu#taskbar_menu separator {\n  background-color: @kanso_border;\n  min-height: 1px;\n  margin: 4px 6px;\n}\n\n",
+    );
+    out.push_str(
+        "menu#taskbar_menu #taskbar_menu_icon,\nmenu#taskbar_menu #taskbar_menu_action_icon {\n  min-width: 16px;\n  min-height: 16px;\n  -GtkWidget-valign: center;\n  -ScaleImage-symbolic: false;\n}\n\n",
     );
 
     if vertical {
@@ -1026,6 +1063,10 @@ mod tests {
         assert!(rendered_def.contains("edge = \"bottom\""));
         assert!(rendered_def.contains("exclusive_zone = \"auto\""));
         assert!(rendered_def.contains("mirror = \"*\""));
+        assert!(rendered_def.contains("action[RightClick] = TaskbarMenu()"));
+        assert!(rendered_def.contains("menu#taskbar_menu {"));
+        assert!(rendered_def.contains("-GtkWidget-align: 0.0;"));
+        assert!(rendered_def.contains("background-size: 3px 3px;"));
         assert!(!rendered_def.contains("sensor ="));
 
         let parsed_def = parse_sfwbar_config(&rendered_def, "Plus Jakarta Sans");
