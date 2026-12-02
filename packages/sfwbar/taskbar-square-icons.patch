@@ -1,0 +1,195 @@
+diff -ruN sfwbar-orig/src/gui/taskbaritem.c sfwbar-1.0_beta17/src/gui/taskbaritem.c
+--- a/src/gui/taskbaritem.c	2026-12-02 18:53:12.436729797 -0500
++++ b/src/gui/taskbaritem.c	2026-12-02 18:54:23.103349833 -0500
+@@ -4,6 +4,7 @@
+  */
+ 
+ #include "appinfo.h"
++#include "gui/bar.h"
+ #include "gui/css.h"
+ #include "gui/filter.h"
+ #include "gui/flowgrid.h"
+@@ -241,6 +242,150 @@
+   taskbar_item_set_image(priv->icon, priv->pin_appid);
+ }
+ 
++typedef struct {
++  GtkWidget *button;
++  gboolean enabled;
++  gint want_w;
++  gint want_h;
++  guint idle_id;
++} TaskbarSquareData;
++
++static gboolean taskbar_square_apply_idle ( gpointer data )
++{
++  TaskbarSquareData *sq = data;
++  gint cur_w = -1, cur_h = -1;
++
++  sq->idle_id = 0;
++  if(!sq->button || !GTK_IS_WIDGET(sq->button))
++    return G_SOURCE_REMOVE;
++
++  gtk_widget_get_size_request(sq->button, &cur_w, &cur_h);
++  if(sq->enabled)
++  {
++    if(cur_w != sq->want_w || cur_h != sq->want_h)
++      gtk_widget_set_size_request(sq->button, sq->want_w, sq->want_h);
++  }
++  else if(cur_w != -1 || cur_h != -1)
++    gtk_widget_set_size_request(sq->button, -1, -1);
++
++  return G_SOURCE_REMOVE;
++}
++
++static void taskbar_square_schedule ( TaskbarSquareData *sq,
++    gint want_w, gint want_h )
++{
++  gint cur_w = -1, cur_h = -1;
++
++  if(!sq || !sq->button)
++    return;
++
++  sq->want_w = want_w;
++  sq->want_h = want_h;
++  gtk_widget_get_size_request(sq->button, &cur_w, &cur_h);
++  if(cur_w == want_w && cur_h == want_h)
++    return;
++  if(!sq->idle_id)
++    sq->idle_id = g_idle_add_full(GDK_PRIORITY_REDRAW - 10,
++        taskbar_square_apply_idle, sq, NULL);
++}
++
++static void taskbar_square_size_allocate_cb ( GtkWidget *button,
++    GtkAllocation *alloc, gpointer data )
++{
++  TaskbarSquareData *sq = data;
++  gint dir, want_w = -1, want_h = -1;
++
++  if(!sq || !alloc || !sq->button)
++    return;
++  if(!sq->enabled)
++  {
++    taskbar_square_schedule(sq, -1, -1);
++    return;
++  }
++  if(!gtk_widget_get_ancestor(button, GTK_TYPE_WINDOW))
++    return;
++
++  dir = bar_get_toplevel_dir(button);
++  if(dir == GTK_POS_LEFT || dir == GTK_POS_RIGHT)
++  {
++    if(alloc->width > 1)
++      want_h = alloc->width;
++  }
++  else
++  {
++    if(alloc->height > 1)
++      want_w = alloc->height;
++  }
++
++  if(want_w > 0 || want_h > 0)
++    taskbar_square_schedule(sq, want_w, want_h);
++}
++
++static void taskbar_square_destroy_cb ( GtkWidget *button, gpointer data )
++{
++  TaskbarSquareData *sq = data;
++
++  (void)button;
++  if(!sq)
++    return;
++  if(sq->idle_id)
++  {
++    g_source_remove(sq->idle_id);
++    sq->idle_id = 0;
++  }
++  sq->button = NULL;
++}
++
++static void taskbar_square_data_free ( gpointer data )
++{
++  TaskbarSquareData *sq = data;
++
++  if(!sq)
++    return;
++  if(sq->idle_id)
++  {
++    g_source_remove(sq->idle_id);
++    sq->idle_id = 0;
++  }
++  sq->button = NULL;
++  g_free(sq);
++}
++
++void taskbar_button_set_square_sync ( GtkWidget *button, gboolean enabled )
++{
++  TaskbarSquareData *sq;
++
++  if(!button || !GTK_IS_WIDGET(button))
++    return;
++
++  sq = g_object_get_data(G_OBJECT(button), "kanso-square-sync");
++  if(!sq)
++  {
++    if(!enabled)
++      return;
++    sq = g_new0(TaskbarSquareData, 1);
++    sq->button = button;
++    sq->want_w = -1;
++    sq->want_h = -1;
++    g_object_set_data_full(G_OBJECT(button), "kanso-square-sync", sq,
++        taskbar_square_data_free);
++    g_signal_connect_after(G_OBJECT(button), "size-allocate",
++        G_CALLBACK(taskbar_square_size_allocate_cb), sq);
++    g_signal_connect(G_OBJECT(button), "destroy",
++        G_CALLBACK(taskbar_square_destroy_cb), sq);
++  }
++
++  sq->enabled = enabled;
++  if(!enabled)
++    taskbar_square_schedule(sq, -1, -1);
++  else if(gtk_widget_get_realized(button))
++  {
++    GtkAllocation alloc;
++    gtk_widget_get_allocation(button, &alloc);
++    taskbar_square_size_allocate_cb(button, &alloc, sq);
++  }
++}
++
+ static void taskbar_item_decorate ( GtkWidget *parent, GParamSpec *spec,
+     GtkWidget *self )
+ {
+@@ -291,6 +436,9 @@
+   }
+   if(priv->label)
+     gtk_label_set_max_width_chars(GTK_LABEL(priv->label), title_width);
++
++  taskbar_button_set_square_sync(base_widget_get_child(self),
++      !taskbar_get_parent(priv->taskbar) && priv->icon && !priv->label);
+ }
+ 
+ static void taskbar_item_update ( GtkWidget *self )
+diff -ruN sfwbar-orig/src/gui/taskbaritem.h sfwbar-1.0_beta17/src/gui/taskbaritem.h
+--- a/src/gui/taskbaritem.h	2026-12-02 18:53:12.436810258 -0500
++++ b/src/gui/taskbaritem.h	2026-12-02 18:54:20.551319548 -0500
+@@ -52,5 +52,6 @@
+ GtkWidget *taskbar_item_find_pinned ( GtkWidget *taskbar, const gchar *appid,
+     const gchar *desktop_id );
+ void taskbar_item_set_image ( GtkWidget *icon, gchar *appid );
++void taskbar_button_set_square_sync ( GtkWidget *button, gboolean enabled );
+ 
+ #endif
+diff -ruN sfwbar-orig/src/gui/taskbarpopup.c sfwbar-1.0_beta17/src/gui/taskbarpopup.c
+--- a/src/gui/taskbarpopup.c	2026-12-02 18:53:12.437095960 -0500
++++ b/src/gui/taskbarpopup.c	2026-12-02 18:54:24.197362816 -0500
+@@ -455,6 +455,9 @@
+   }
+   if(priv->label)
+     gtk_label_set_max_width_chars(GTK_LABEL(priv->label), title_width);
++
++  taskbar_button_set_square_sync(priv->button,
++      priv->icon != NULL && priv->label == NULL);
+ }
+ 
+ static void taskbar_popup_update ( GtkWidget *self )

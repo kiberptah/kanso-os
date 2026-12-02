@@ -280,7 +280,7 @@ pub fn build_taskbar_page(paths: KansoPaths) -> (GtkBox, ScrolledWindow, PageUnd
     let button_width = EditableSlider::add_row(
         &list_card,
         "Task Button Size",
-        "Minimum button width (horizontal) or height (vertical); 0 px fits tightly as a square.",
+        "Minimum button width when window labels are shown (icon-only buttons always match taskbar height as squares).",
         0.0,
         220.0,
         2.0,
