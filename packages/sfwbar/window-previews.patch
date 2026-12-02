@@ -1,6 +1,6 @@
 diff -ruN a/meson.build b/meson.build
 --- a/meson.build	2026-03-18 03:53:36.000000000 -0400
-+++ b/meson.build	2026-12-02 14:35:38.883077852 -0500
++++ b/meson.build	2026-12-02 16:14:15.770029498 -0500
 @@ -35,6 +35,9 @@
  wayland_protodir = wayp.get_variable(pkgconfig: 'pkgdatadir')
  wayland_protos = [
@@ -29,7 +29,7 @@ diff -ruN a/meson.build b/meson.build
      'src/ipc/hyprland.c',
 diff -ruN a/src/actionlib.c b/src/actionlib.c
 --- a/src/actionlib.c	2026-03-18 03:53:36.000000000 -0400
-+++ b/src/actionlib.c	2026-12-02 14:48:14.649022998 -0500
++++ b/src/actionlib.c	2026-12-02 16:14:15.771919216 -0500
 @@ -17,6 +17,7 @@
  #include "gui/pageritem.h"
  #include "gui/popup.h"
@@ -144,7 +144,7 @@ diff -ruN a/src/actionlib.c b/src/actionlib.c
  
 diff -ruN a/src/exprlib.c b/src/exprlib.c
 --- a/src/exprlib.c	2026-03-18 03:53:36.000000000 -0400
-+++ b/src/exprlib.c	2026-12-02 14:48:17.258604433 -0500
++++ b/src/exprlib.c	2026-12-02 16:14:15.772519436 -0500
 @@ -12,6 +12,7 @@
  #include "scanner.h"
  #include "gui/basewidget.h"
@@ -258,7 +258,7 @@ diff -ruN a/src/exprlib.c b/src/exprlib.c
  
 diff -ruN a/src/gui/menu.c b/src/gui/menu.c
 --- a/src/gui/menu.c	2026-03-18 03:53:36.000000000 -0400
-+++ b/src/gui/menu.c	2026-12-02 14:48:20.931022585 -0500
++++ b/src/gui/menu.c	2026-12-02 16:14:15.772851307 -0500
 @@ -7,6 +7,7 @@
  #include "window.h"
  #include "gui/popup.h"
@@ -342,7 +342,7 @@ diff -ruN a/src/gui/menu.c b/src/gui/menu.c
    if(gtk_window_get_window_type(GTK_WINDOW(window)) == GTK_WINDOW_POPUP)
 diff -ruN a/src/gui/menuitem.c b/src/gui/menuitem.c
 --- a/src/gui/menuitem.c	2026-03-18 03:53:36.000000000 -0400
-+++ b/src/gui/menuitem.c	2026-12-02 14:48:23.467625673 -0500
++++ b/src/gui/menuitem.c	2026-12-02 16:14:15.773149928 -0500
 @@ -11,6 +11,7 @@
  #include "gui/menu.h"
  #include "gui/menuitem.h"
@@ -362,7 +362,7 @@ diff -ruN a/src/gui/menuitem.c b/src/gui/menuitem.c
    {
 diff -ruN a/src/gui/popup.c b/src/gui/popup.c
 --- a/src/gui/popup.c	2026-03-18 03:53:36.000000000 -0400
-+++ b/src/gui/popup.c	2026-12-02 14:35:38.883531231 -0500
++++ b/src/gui/popup.c	2026-12-02 16:14:15.773404746 -0500
 @@ -83,6 +83,9 @@
    GHashTableIter iter;
    GtkWidget *popup;
@@ -409,7 +409,7 @@ diff -ruN a/src/gui/popup.c b/src/gui/popup.c
    if(transfer)
 diff -ruN a/src/gui/taskbaritem.c b/src/gui/taskbaritem.c
 --- a/src/gui/taskbaritem.c	2026-03-18 03:53:36.000000000 -0400
-+++ b/src/gui/taskbaritem.c	2026-12-02 14:35:38.883807379 -0500
++++ b/src/gui/taskbaritem.c	2026-12-02 16:14:41.259960774 -0500
 @@ -5,9 +5,11 @@
  
  #include "gui/css.h"
@@ -455,7 +455,7 @@ diff -ruN a/src/gui/taskbaritem.c b/src/gui/taskbaritem.c
  
    flow_item_set_active(self, taskbar_item_check(self));
  
-@@ -219,6 +226,65 @@
+@@ -219,6 +226,73 @@
  {
  }
  
@@ -493,6 +493,8 @@ diff -ruN a/src/gui/taskbaritem.c b/src/gui/taskbaritem.c
 +static gboolean taskbar_item_motion_cb ( GtkWidget *widget,
 +    GdkEventMotion *ev, gpointer self )
 +{
++  if(ev && (ev->state & GDK_BUTTON1_MASK))
++    return FALSE;
 +  if(!winpreview_is_hovered(widget))
 +    taskbar_item_trigger_hover(widget, (GdkEvent *)ev, self);
 +  return FALSE;
@@ -513,6 +515,12 @@ diff -ruN a/src/gui/taskbaritem.c b/src/gui/taskbaritem.c
 +  winpreview_hide_now();
 +}
 +
++static void taskbar_item_reorder_begin_cb ( GtkWidget *taskbar,
++    GtkWidget *child, gpointer self )
++{
++  winpreview_hide_now();
++}
++
 +static void taskbar_item_btn_destroy_cb ( GtkWidget *widget, gpointer self )
 +{
 +  winpreview_anchor_destroyed(widget);
@@ -521,7 +529,7 @@ diff -ruN a/src/gui/taskbaritem.c b/src/gui/taskbaritem.c
  GtkWidget *taskbar_item_new( window_t *win, GtkWidget *taskbar )
  {
    GtkWidget *self;
-@@ -244,6 +310,21 @@
+@@ -244,6 +318,23 @@
    priv->box = gtk_grid_new();
    gtk_container_add(GTK_CONTAINER(button), priv->box);
    flow_grid_child_dnd_enable(taskbar, self, button);
@@ -537,6 +545,8 @@ diff -ruN a/src/gui/taskbaritem.c b/src/gui/taskbaritem.c
 +        G_CALLBACK(taskbar_item_leave_cb), self);
 +    g_signal_connect(button, "drag-begin",
 +        G_CALLBACK(taskbar_item_drag_begin_cb), self);
++    g_signal_connect_object(taskbar, "reorder-begin",
++        G_CALLBACK(taskbar_item_reorder_begin_cb), self, 0);
 +    g_signal_connect(button, "destroy",
 +        G_CALLBACK(taskbar_item_btn_destroy_cb), self);
 +  }
@@ -544,8 +554,8 @@ diff -ruN a/src/gui/taskbaritem.c b/src/gui/taskbaritem.c
    g_object_ref_sink(G_OBJECT(self));
    flow_grid_add_child(taskbar, self);
 diff -ruN a/src/gui/taskbarpopup.c b/src/gui/taskbarpopup.c
---- a/src/gui/taskbarpopup.c	2026-12-02 14:35:38.879651770 -0500
-+++ b/src/gui/taskbarpopup.c	2026-12-02 14:47:27.024655017 -0500
+--- a/src/gui/taskbarpopup.c	2026-12-02 16:13:57.051324491 -0500
++++ b/src/gui/taskbarpopup.c	2026-12-02 16:14:39.118883792 -0500
 @@ -12,6 +12,7 @@
  #include "gui/taskbaritem.h"
  #include "gui/scaleimage.h"
@@ -554,7 +564,7 @@ diff -ruN a/src/gui/taskbarpopup.c b/src/gui/taskbarpopup.c
  #include "vm/vm.h"
  
  G_DEFINE_TYPE_WITH_CODE (TaskbarPopup, taskbar_popup, FLOW_ITEM_TYPE,
-@@ -36,28 +37,92 @@
+@@ -36,28 +37,94 @@
    return priv->tgroup;
  }
  
@@ -599,7 +609,8 @@ diff -ruN a/src/gui/taskbarpopup.c b/src/gui/taskbarpopup.c
 +static window_t *taskbar_popup_pick_window ( GList *wins )
 +{
 +  GList *iter;
-+
+ 
+-  if(gtk_widget_is_visible(priv->popover))
 +  if(!wins)
 +    return NULL;
 +  for(iter = wintree_get_list(); iter; iter = g_list_next(iter))
@@ -618,8 +629,7 @@ diff -ruN a/src/gui/taskbarpopup.c b/src/gui/taskbarpopup.c
 +  priv = taskbar_popup_get_instance_private(TASKBAR_POPUP(self));
 +  if(flow_grid_is_dragging(priv->shell))
 +    return;
- 
--  if(gtk_widget_is_visible(priv->popover))
++
 +  g_object_get(G_OBJECT(priv->shell), "tooltips", &tooltips, NULL);
 +  if(priv->single && !tooltips)
 +    return;
@@ -653,13 +663,15 @@ diff -ruN a/src/gui/taskbarpopup.c b/src/gui/taskbarpopup.c
 +  TaskbarPopupPrivate *priv;
  
 +  g_return_val_if_fail(IS_TASKBAR_POPUP(self), FALSE);
++  if(event && (event->state & GDK_BUTTON1_MASK))
++    return FALSE;
 +  priv = taskbar_popup_get_instance_private(TASKBAR_POPUP(self));
 +  if(!winpreview_is_hovered(priv->button))
 +    taskbar_popup_trigger_hover(self, (GdkEvent *)event);
    return FALSE;
  }
  
-@@ -92,9 +157,12 @@
+@@ -92,9 +159,12 @@
    TaskbarPopupPrivate *priv;
  
    g_return_val_if_fail(IS_TASKBAR_POPUP(self),FALSE);
@@ -672,7 +684,7 @@ diff -ruN a/src/gui/taskbarpopup.c b/src/gui/taskbarpopup.c
  
    return FALSE;
  }
-@@ -107,6 +175,7 @@
+@@ -107,6 +177,7 @@
    g_return_if_fail(IS_TASKBAR_POPUP(self));
    priv = taskbar_popup_get_instance_private(TASKBAR_POPUP(self));
  
@@ -680,7 +692,15 @@ diff -ruN a/src/gui/taskbarpopup.c b/src/gui/taskbarpopup.c
    window_collapse_popups(priv->popover);
    gtk_widget_hide(priv->popover);
  }
-@@ -118,6 +187,8 @@
+@@ -119,6 +190,7 @@
+   g_return_if_fail(IS_TASKBAR_POPUP(self));
+   priv = taskbar_popup_get_instance_private(TASKBAR_POPUP(self));
+ 
++  winpreview_hide_now();
+   window_collapse_popups(priv->popover);
+   gtk_widget_hide(priv->popover);
+ }
+@@ -130,6 +202,8 @@
    g_return_if_fail(IS_TASKBAR_POPUP(self));
    priv = taskbar_popup_get_instance_private(TASKBAR_POPUP(self));
  
@@ -689,7 +709,7 @@ diff -ruN a/src/gui/taskbarpopup.c b/src/gui/taskbarpopup.c
    gtk_widget_destroy(priv->popover);
    priv->popover = NULL;
    GTK_WIDGET_CLASS(taskbar_popup_parent_class)->destroy(self);
-@@ -201,21 +272,14 @@
+@@ -213,21 +287,14 @@
      if(g_strcmp0(gtk_label_get_text(GTK_LABEL(priv->label)), priv->appid))
        gtk_label_set_text(GTK_LABEL(priv->label), priv->appid);
  
@@ -713,7 +733,7 @@ diff -ruN a/src/gui/taskbarpopup.c b/src/gui/taskbarpopup.c
  
    priv->invalid = FALSE;
  }
-@@ -238,26 +302,33 @@
+@@ -250,26 +317,33 @@
      GdkEvent *ev )
  {
    TaskbarPopupPrivate *priv;
@@ -754,7 +774,7 @@ diff -ruN a/src/gui/taskbarpopup.c b/src/gui/taskbarpopup.c
  
    return TRUE;
  }
-@@ -322,20 +393,16 @@
+@@ -334,20 +408,16 @@
    gtk_container_add(GTK_CONTAINER(priv->popover), priv->tgroup);
    gtk_widget_show(priv->tgroup);
  
@@ -783,7 +803,7 @@ diff -ruN a/src/gui/taskbarpopup.c b/src/gui/taskbarpopup.c
  
 diff -ruN a/src/gui/taskbarpopup.h b/src/gui/taskbarpopup.h
 --- a/src/gui/taskbarpopup.h	2026-03-18 03:53:36.000000000 -0400
-+++ b/src/gui/taskbarpopup.h	2026-12-02 14:47:24.913574342 -0500
++++ b/src/gui/taskbarpopup.h	2026-12-02 16:14:15.774092449 -0500
 @@ -43,5 +43,6 @@
  GtkWidget *taskbar_popup_new( const gchar *appid, GtkWidget *taskbar );
  void taskbar_popup_pop_child ( GtkWidget *self, GtkWidget *child );
@@ -793,7 +813,7 @@ diff -ruN a/src/gui/taskbarpopup.h b/src/gui/taskbarpopup.h
  #endif
 diff -ruN a/src/gui/winpreview.c b/src/gui/winpreview.c
 --- a/src/gui/winpreview.c	1969-12-31 19:00:00.000000000 -0500
-+++ b/src/gui/winpreview.c	2026-12-02 14:50:53.348992085 -0500
++++ b/src/gui/winpreview.c	2026-12-02 16:14:15.774180842 -0500
 @@ -0,0 +1,1880 @@
 +/* This entire file is licensed under GNU General Public License v3.0
 + *
@@ -2677,7 +2697,7 @@ diff -ruN a/src/gui/winpreview.c b/src/gui/winpreview.c
 +}
 diff -ruN a/src/gui/winpreview.h b/src/gui/winpreview.h
 --- a/src/gui/winpreview.h	1969-12-31 19:00:00.000000000 -0500
-+++ b/src/gui/winpreview.h	2026-12-02 14:48:18.447415163 -0500
++++ b/src/gui/winpreview.h	2026-12-02 16:14:15.774521414 -0500
 @@ -0,0 +1,28 @@
 +/* This entire file is licensed under GNU General Public License v3.0
 + *
@@ -2709,7 +2729,7 @@ diff -ruN a/src/gui/winpreview.h b/src/gui/winpreview.h
 +#endif
 diff -ruN a/src/ipc/ext-capture.c b/src/ipc/ext-capture.c
 --- a/src/ipc/ext-capture.c	1969-12-31 19:00:00.000000000 -0500
-+++ b/src/ipc/ext-capture.c	2026-12-02 14:35:38.885235223 -0500
++++ b/src/ipc/ext-capture.c	2026-12-02 16:14:15.774668519 -0500
 @@ -0,0 +1,908 @@
 +/* This entire file is licensed under GNU General Public License v3.0
 + *
@@ -3621,7 +3641,7 @@ diff -ruN a/src/ipc/ext-capture.c b/src/ipc/ext-capture.c
 +}
 diff -ruN a/src/ipc/ext-capture.h b/src/ipc/ext-capture.h
 --- a/src/ipc/ext-capture.h	1969-12-31 19:00:00.000000000 -0500
-+++ b/src/ipc/ext-capture.h	2026-12-02 14:35:38.885420664 -0500
++++ b/src/ipc/ext-capture.h	2026-12-02 16:14:15.774737941 -0500
 @@ -0,0 +1,27 @@
 +/* This entire file is licensed under GNU General Public License v3.0
 + *
@@ -3652,7 +3672,7 @@ diff -ruN a/src/ipc/ext-capture.h b/src/ipc/ext-capture.h
 +#endif
 diff -ruN a/src/sfwbar.c b/src/sfwbar.c
 --- a/src/sfwbar.c	2026-03-18 03:53:36.000000000 -0400
-+++ b/src/sfwbar.c	2026-12-02 14:35:38.885681172 -0500
++++ b/src/sfwbar.c	2026-12-02 16:14:15.774945908 -0500
 @@ -10,6 +10,7 @@
  #include "meson.h"
  #include "wayland.h"
@@ -3671,7 +3691,7 @@ diff -ruN a/src/sfwbar.c b/src/sfwbar.c
    app_info_init();
 diff -ruN a/src/window.c b/src/window.c
 --- a/src/window.c	2026-03-18 03:53:36.000000000 -0400
-+++ b/src/window.c	2026-12-02 14:35:38.885938380 -0500
++++ b/src/window.c	2026-12-02 16:14:15.775094013 -0500
 @@ -33,6 +33,8 @@
  
    if(refs && !g_list_find(*refs, ref))
