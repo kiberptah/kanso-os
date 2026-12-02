@@ -1,0 +1,7 @@
+- **`sfwbar` (`sfwbar 1.0_beta17-1.5`):**
+  - Fixed blurry hover previews at larger sizes in `packages/sfwbar/window-previews.patch`: resolve `#taskbar_preview_thumb` CSS `min-width`/`min-height` after showing/cascading the card, sync capture target resolution live via `"size-allocate"` (`ext_capture_set_target_size()`, immediately re-sampling the full-resolution SHM buffer), downscale with `CAIRO_FILTER_BEST`, and pixel-align thumbnail offsets.
+  - Moved the hover preview popup to a `gtk-layer-shell` overlay surface (`sfwbar-preview`) and added mouse scroll-wheel shifting for multi-window previews: scrolling while a window card is highlighted shifts the entire preview view along the bar axis (without reordering) so the next/previous window slides directly underneath the stationary cursor.
+  - Added null/status/list guards in `winpreview.c` and `ext-capture.c` for crash safety during rapid hover/close/resize cycles.
+- **`kanso-settings` (`kanso-settings 0.1.0-3`):**
+  - Added `EditableSlider::connect_committed()` and wired all Taskbar sliders through it so every current and future Taskbar slider updates live `sfwbar` only once released (or on Enter / focus-out / keyboard nudge) instead of restarting mid-drag.
+  - Hardened `restart_sfwbar()` to wait cleanly for the previous `sfwbar` instance to exit and spawn detached via `systemd-run --user --collect --no-block` (with `setsid -f` fallback), preventing restart races and `<defunct>` zombie accumulation.

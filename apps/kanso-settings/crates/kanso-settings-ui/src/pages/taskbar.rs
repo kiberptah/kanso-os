@@ -90,31 +90,8 @@ pub fn build_taskbar_page(paths: KansoPaths) -> (GtkBox, ScrolledWindow, PageUnd
         })
     };
 
-    let schedule_history_commit: Rc<dyn Fn()> = {
-        let state = state.clone();
-        let history = history.clone();
-        let pending_history = pending_history.clone();
-        let refresh_undo_buttons = refresh_undo_buttons.clone();
-        Rc::new(move || {
-            if let Some(id) = pending_history.borrow_mut().take() {
-                id.remove();
-            }
-            refresh_undo_buttons();
-            let state = state.clone();
-            let history = history.clone();
-            let pending_history_inner = pending_history.clone();
-            let refresh_undo_buttons = refresh_undo_buttons.clone();
-            let source_id = glib::timeout_add_local_once(Duration::from_millis(350), move || {
-                pending_history_inner.borrow_mut().take();
-                history.borrow_mut().record(state.borrow().clone());
-                refresh_undo_buttons();
-            });
-            *pending_history.borrow_mut() = Some(source_id);
-        })
-    };
-
-    // Debounced sfwbar writer + live restart so dragging sliders only restarts sfwbar once settled
-    let schedule_live_apply: Rc<dyn Fn()> = {
+    // Immediate sfwbar writer + live restart (used on slider release and switch/dropdown changes)
+    let apply_live_now: Rc<dyn Fn()> = {
         let paths = paths.clone();
         let state = state.clone();
         let pending_apply = pending_apply.clone();
@@ -123,22 +100,32 @@ pub fn build_taskbar_page(paths: KansoPaths) -> (GtkBox, ScrolledWindow, PageUnd
             if let Some(id) = pending_apply.borrow_mut().take() {
                 id.remove();
             }
-            let paths = paths.clone();
-            let state = state.clone();
+            let cfg = state.borrow().clone();
+            match apply_taskbar_config(&paths, &cfg, false) {
+                Ok(_) => {
+                    schedule_refocus_own_window();
+                    footer.set_status_ok("Applied live to sfwbar.");
+                }
+                Err(err) => {
+                    footer.set_status_warn(&format!("Failed to update sfwbar: {err}"));
+                }
+            }
+        })
+    };
+
+    // Debounced sfwbar writer + live restart for switches/dropdowns
+    let schedule_live_apply: Rc<dyn Fn()> = {
+        let apply_live_now = apply_live_now.clone();
+        let pending_apply = pending_apply.clone();
+        Rc::new(move || {
+            if let Some(id) = pending_apply.borrow_mut().take() {
+                id.remove();
+            }
+            let apply_live_now = apply_live_now.clone();
             let pending_apply_inner = pending_apply.clone();
-            let footer = footer.clone();
             let source_id = glib::timeout_add_local_once(Duration::from_millis(220), move || {
                 pending_apply_inner.borrow_mut().take();
-                let cfg = state.borrow().clone();
-                match apply_taskbar_config(&paths, &cfg, false) {
-                    Ok(_) => {
-                        schedule_refocus_own_window();
-                        footer.set_status_ok("Applied live to sfwbar.");
-                    }
-                    Err(err) => {
-                        footer.set_status_warn(&format!("Failed to update sfwbar: {err}"));
-                    }
-                }
+                apply_live_now();
             });
             *pending_apply.borrow_mut() = Some(source_id);
         })
@@ -582,69 +569,69 @@ pub fn build_taskbar_page(paths: KansoPaths) -> (GtkBox, ScrolledWindow, PageUnd
         });
     }
 
-    // Wire sliders
+    // Wire sliders (apply & restart sfwbar ONLY on release / text commit — never mid-drag)
     wire_slider(
         &handles.thickness,
         &state,
         &suppress,
-        &schedule_live_apply,
-        &schedule_history_commit,
+        &apply_live_now,
+        &record_history_now,
         |c, v| c.thickness_px = v.round() as i32,
     );
     wire_slider(
         &handles.tray_icon_size,
         &state,
         &suppress,
-        &schedule_live_apply,
-        &schedule_history_commit,
+        &apply_live_now,
+        &record_history_now,
         |c, v| c.tray_icon_size_px = v.round() as i32,
     );
     wire_slider(
         &handles.size_pct,
         &state,
         &suppress,
-        &schedule_live_apply,
-        &schedule_history_commit,
+        &apply_live_now,
+        &record_history_now,
         |c, v| c.size_percent = v.round() as i32,
     );
     wire_slider(
         &handles.margin,
         &state,
         &suppress,
-        &schedule_live_apply,
-        &schedule_history_commit,
+        &apply_live_now,
+        &record_history_now,
         |c, v| c.margin_px = v.round() as i32,
     );
     wire_slider(
         &handles.auto_hide,
         &state,
         &suppress,
-        &schedule_live_apply,
-        &schedule_history_commit,
+        &apply_live_now,
+        &record_history_now,
         |c, v| c.auto_hide_ms = v.round() as i32,
     );
     wire_slider(
         &handles.button_width,
         &state,
         &suppress,
-        &schedule_live_apply,
-        &schedule_history_commit,
+        &apply_live_now,
+        &record_history_now,
         |c, v| c.button_min_width_px = v.round() as i32,
     );
     wire_slider(
         &handles.preview_width,
         &state,
         &suppress,
-        &schedule_live_apply,
-        &schedule_history_commit,
+        &apply_live_now,
+        &record_history_now,
         |c, v| c.preview_width_px = v.round() as i32,
     );
     wire_slider(
         &handles.font_size,
         &state,
         &suppress,
-        &schedule_live_apply,
-        &schedule_history_commit,
+        &apply_live_now,
+        &record_history_now,
         |c, v| c.font_size_px = v.round() as i32,
     );
 
@@ -842,23 +829,23 @@ fn wire_slider<M>(
     slider: &EditableSlider,
     state: &Rc<RefCell<TaskbarConfig>>,
     suppress: &Rc<Cell<bool>>,
-    schedule_apply: &Rc<dyn Fn()>,
-    schedule_history: &Rc<dyn Fn()>,
+    apply_on_commit: &Rc<dyn Fn()>,
+    record_history: &Rc<dyn Fn()>,
     mutate: M,
 ) where
     M: Fn(&mut TaskbarConfig, f64) + 'static,
 {
     let state = state.clone();
     let suppress = suppress.clone();
-    let schedule_apply = schedule_apply.clone();
-    let schedule_history = schedule_history.clone();
-    slider.connect_changed(move |v| {
+    let apply_on_commit = apply_on_commit.clone();
+    let record_history = record_history.clone();
+    slider.connect_committed(move |v| {
         if suppress.get() {
             return;
         }
         mutate(&mut state.borrow_mut(), v);
-        schedule_apply();
-        schedule_history();
+        apply_on_commit();
+        record_history();
     });
 }
 

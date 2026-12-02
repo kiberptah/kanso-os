@@ -930,9 +930,67 @@ pub fn apply_taskbar_config(
 
 /// Cleanly restarts the running `sfwbar` instance with `WAYFIRE_SOCKET` unset
 /// (matching the Kanso `wayfire.ini` `[autostart]` panel command).
+///
+/// Waits for the old `sfwbar` instance to exit before starting a fresh detached
+/// instance via `systemd-run --user` (falling back to `setsid -f`) so rapid
+/// reloads never race or leave `<defunct>` zombie children behind.
 pub fn restart_sfwbar() -> io::Result<()> {
     let _ = Command::new("pkill").args(["-x", "sfwbar"]).status();
-    thread::sleep(Duration::from_millis(90));
+
+    // Wait for existing sfwbar processes to exit cleanly (up to 1s)
+    for attempt in 0..40 {
+        let alive = Command::new("pgrep")
+            .args(["-x", "sfwbar"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
+        if !alive {
+            break;
+        }
+        if attempt == 30 {
+            let _ = Command::new("pkill").args(["-9", "-x", "sfwbar"]).status();
+        }
+        thread::sleep(Duration::from_millis(25));
+    }
+
+    // Prefer detached systemd user transient unit so sfwbar is reparented cleanly
+    // with zero zombies and survives closing kanso-settings.
+    let systemd_ok = Command::new("systemd-run")
+        .args([
+            "--user",
+            "--collect",
+            "--no-block",
+            "/usr/bin/env",
+            "-u",
+            "WAYFIRE_SOCKET",
+            "/usr/bin/sfwbar",
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false);
+    if systemd_ok {
+        return Ok(());
+    }
+
+    // Fallback: setsid -f double-forks and exits cleanly so no zombie remains
+    let setsid_ok = Command::new("setsid")
+        .args(["-f", "/usr/bin/env", "-u", "WAYFIRE_SOCKET", "sfwbar"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false);
+    if setsid_ok {
+        return Ok(());
+    }
+
     Command::new("sfwbar")
         .env_remove("WAYFIRE_SOCKET")
         .stdin(Stdio::null())

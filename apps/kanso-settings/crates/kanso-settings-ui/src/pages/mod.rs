@@ -491,6 +491,7 @@ pub struct EditableSlider {
     pub display_scale: f64,
     pub decimals: usize,
     internal_sync: Rc<Cell<bool>>,
+    committed_val: Rc<Cell<f64>>,
 }
 
 impl EditableSlider {
@@ -545,6 +546,7 @@ impl EditableSlider {
             display_scale,
             decimals,
             internal_sync: Rc::new(Cell::new(false)),
+            committed_val: Rc::new(Cell::new(clamped)),
         };
         entry.set_text(&slider.format_display(clamped));
 
@@ -573,7 +575,109 @@ impl EditableSlider {
         self.internal_sync.set(true);
         self.scale.set_value(clamped);
         self.entry.set_text(&self.format_display(clamped));
+        self.committed_val.set(clamped);
         self.internal_sync.set(false);
+    }
+
+    /// Invokes `on_commit` only once the user finishes adjusting the slider:
+    /// on mouse button release after dragging/clicking the scale, on keyboard
+    /// key release after nudging the scale, or on Enter / focus-out in the text
+    /// entry. While dragging, the numeric readout still updates smoothly in real time.
+    pub fn connect_committed<F>(&self, on_commit: F)
+    where
+        F: Fn(f64) + 'static,
+    {
+        let on_commit = Rc::new(on_commit);
+
+        // Keep numeric entry live while dragging without invoking `on_commit`
+        {
+            let this = self.clone();
+            self.scale.connect_value_changed(move |scale| {
+                let v = scale.value().clamp(this.min, this.max);
+                if this.internal_sync.get() {
+                    return;
+                }
+                this.internal_sync.set(true);
+                this.entry.set_text(&this.format_display(v));
+                this.internal_sync.set(false);
+            });
+        }
+
+        let maybe_commit_scale = {
+            let this = self.clone();
+            let on_commit = on_commit.clone();
+            Rc::new(move || {
+                if this.internal_sync.get() {
+                    return;
+                }
+                let v = this.scale.value().clamp(this.min, this.max);
+                if (v - this.committed_val.get()).abs() > 1e-9 {
+                    this.committed_val.set(v);
+                    on_commit(v);
+                }
+            })
+        };
+
+        // Mouse release on scale: defer to idle so GTK finishes trough-click value updates first
+        {
+            let commit = maybe_commit_scale.clone();
+            self.scale.connect_button_release_event(move |_, _| {
+                let commit = commit.clone();
+                glib::idle_add_local_once(move || commit());
+                glib::Propagation::Proceed
+            });
+        }
+
+        // Keyboard adjustment on focused scale: commit when arrow/home/end key is released
+        {
+            let commit = maybe_commit_scale;
+            self.scale.connect_key_release_event(move |_, _| {
+                commit();
+                glib::Propagation::Proceed
+            });
+        }
+
+        // Direct text entry commit (Enter or focus-out)
+        let commit_entry = {
+            let this = self.clone();
+            let on_commit = on_commit.clone();
+            Rc::new(move |entry: &Entry| {
+                if this.internal_sync.get() {
+                    return;
+                }
+                let raw = entry.text();
+                match this.parse_display(&raw) {
+                    Some(parsed) => {
+                        this.internal_sync.set(true);
+                        this.scale.set_value(parsed);
+                        entry.set_text(&this.format_display(parsed));
+                        this.internal_sync.set(false);
+                        if (parsed - this.committed_val.get()).abs() > 1e-9 {
+                            this.committed_val.set(parsed);
+                            on_commit(parsed);
+                        }
+                    }
+                    None => {
+                        let current = this.scale.value();
+                        this.internal_sync.set(true);
+                        entry.set_text(&this.format_display(current));
+                        this.internal_sync.set(false);
+                    }
+                }
+            })
+        };
+
+        {
+            let commit = commit_entry.clone();
+            self.entry.connect_activate(move |e| commit(e));
+        }
+        {
+            let commit = commit_entry;
+            self.entry.connect_focus_out_event(move |e, _| {
+                commit(e);
+                glib::Propagation::Proceed
+            });
+        }
     }
 
     pub fn connect_changed<F>(&self, on_change: F)

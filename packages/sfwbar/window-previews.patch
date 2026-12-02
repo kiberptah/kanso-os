@@ -1,6 +1,6 @@
 diff -ruN a/meson.build b/meson.build
 --- a/meson.build	2026-03-18 03:53:36.000000000 -0400
-+++ b/meson.build	2026-12-01 18:52:11.102347206 -0500
++++ b/meson.build	2026-12-01 19:16:09.214366136 -0500
 @@ -35,6 +35,9 @@
  wayland_protodir = wayp.get_variable(pkgconfig: 'pkgdatadir')
  wayland_protos = [
@@ -29,7 +29,7 @@ diff -ruN a/meson.build b/meson.build
      'src/ipc/hyprland.c',
 diff -ruN a/src/gui/popup.c b/src/gui/popup.c
 --- a/src/gui/popup.c	2026-03-18 03:53:36.000000000 -0400
-+++ b/src/gui/popup.c	2026-12-01 18:52:11.102411287 -0500
++++ b/src/gui/popup.c	2026-12-01 19:16:09.214469868 -0500
 @@ -83,6 +83,9 @@
    GHashTableIter iter;
    GtkWidget *popup;
@@ -76,7 +76,7 @@ diff -ruN a/src/gui/popup.c b/src/gui/popup.c
    if(transfer)
 diff -ruN a/src/gui/taskbaritem.c b/src/gui/taskbaritem.c
 --- a/src/gui/taskbaritem.c	2026-03-18 03:53:36.000000000 -0400
-+++ b/src/gui/taskbaritem.c	2026-12-01 18:52:11.102465148 -0500
++++ b/src/gui/taskbaritem.c	2026-12-01 19:16:09.214524569 -0500
 @@ -5,9 +5,11 @@
  
  #include "gui/css.h"
@@ -211,8 +211,8 @@ diff -ruN a/src/gui/taskbaritem.c b/src/gui/taskbaritem.c
    g_object_ref_sink(G_OBJECT(self));
    flow_grid_add_child(taskbar, self);
 diff -ruN a/src/gui/taskbarpopup.c b/src/gui/taskbarpopup.c
---- a/src/gui/taskbarpopup.c	2026-12-01 18:52:11.094477143 -0500
-+++ b/src/gui/taskbarpopup.c	2026-12-01 18:52:11.102538489 -0500
+--- a/src/gui/taskbarpopup.c	2026-12-01 19:16:09.206815832 -0500
++++ b/src/gui/taskbarpopup.c	2026-12-01 19:16:09.214599620 -0500
 @@ -12,6 +12,7 @@
  #include "gui/taskbaritem.h"
  #include "gui/scaleimage.h"
@@ -413,8 +413,8 @@ diff -ruN a/src/gui/taskbarpopup.c b/src/gui/taskbarpopup.c
  
 diff -ruN a/src/gui/winpreview.c b/src/gui/winpreview.c
 --- a/src/gui/winpreview.c	1969-12-31 19:00:00.000000000 -0500
-+++ b/src/gui/winpreview.c	2026-12-01 18:53:10.352272722 -0500
-@@ -0,0 +1,781 @@
++++ b/src/gui/winpreview.c	2026-12-01 19:18:45.027257165 -0500
+@@ -0,0 +1,1105 @@
 +/* This entire file is licensed under GNU General Public License v3.0
 + *
 + * Kanso OS — Live graphical hover window preview popover for sfwbar.
@@ -461,10 +461,16 @@ diff -ruN a/src/gui/winpreview.c b/src/gui/winpreview.c
 +static GList *pending_uids;
 +static GdkSeat *pending_seat;
 +static GList *active_cards;
++static preview_card_t *hovered_card;
 +static guint show_timer;
 +static guint hide_timer;
 +static gboolean pointer_in_popup;
 +static gboolean listener_registered;
++static gboolean use_layer_shell;
++static gint preview_dir = GTK_POS_BOTTOM;
++static gint preview_base_margin;
++static gint preview_scroll_shift;
++static gdouble smooth_scroll_accum;
 +
 +static void set_weak_widget ( GtkWidget **slot, GtkWidget *widget )
 +{
@@ -475,6 +481,19 @@ diff -ruN a/src/gui/winpreview.c b/src/gui/winpreview.c
 +  *slot = widget;
 +  if(*slot)
 +    g_object_add_weak_pointer(G_OBJECT(*slot), (gpointer *)slot);
++}
++
++static void winpreview_set_hovered_card ( preview_card_t *target )
++{
++  GList *iter;
++
++  hovered_card = target;
++  for(iter = active_cards; iter; iter = g_list_next(iter))
++  {
++    preview_card_t *card = iter->data;
++    if(card && card->card_box)
++      css_set_class(card->card_box, "hover", card == target);
++  }
 +}
 +
 +static void winpreview_clear_pending ( void )
@@ -503,6 +522,8 @@ diff -ruN a/src/gui/winpreview.c b/src/gui/winpreview.c
 +{
 +  if(!card)
 +    return;
++  if(hovered_card == card)
++    hovered_card = NULL;
 +  if(card->capture)
 +  {
 +    ext_capture_stop(card->capture);
@@ -520,6 +541,7 @@ diff -ruN a/src/gui/winpreview.c b/src/gui/winpreview.c
 +{
 +  GList *iter;
 +
++  hovered_card = NULL;
 +  for(iter = active_cards; iter; iter = g_list_next(iter))
 +    preview_card_free(iter->data);
 +  g_clear_pointer(&active_cards, g_list_free);
@@ -540,6 +562,8 @@ diff -ruN a/src/gui/winpreview.c b/src/gui/winpreview.c
 +  set_weak_widget(&hovered_anchor, NULL);
 +  set_weak_widget(&current_anchor, NULL);
 +  pointer_in_popup = FALSE;
++  preview_scroll_shift = 0;
++  smooth_scroll_accum = 0.0;
 +  winpreview_clear_cards();
 +  if(preview_win)
 +  {
@@ -572,6 +596,21 @@ diff -ruN a/src/gui/winpreview.c b/src/gui/winpreview.c
 +{
 +  winpreview_cancel_hide();
 +  hide_timer = g_timeout_add(delay_ms, winpreview_hide_timer_cb, NULL);
++}
++
++static void winpreview_apply_scroll_margin ( void )
++{
++  if(!preview_win || !use_layer_shell)
++    return;
++
++  if(preview_dir == GTK_POS_LEFT || preview_dir == GTK_POS_RIGHT)
++    gtk_layer_set_margin(GTK_WINDOW(preview_win), GTK_LAYER_SHELL_EDGE_TOP,
++        preview_base_margin + preview_scroll_shift);
++  else
++    gtk_layer_set_margin(GTK_WINDOW(preview_win), GTK_LAYER_SHELL_EDGE_LEFT,
++        preview_base_margin + preview_scroll_shift);
++
++  gtk_widget_queue_draw(preview_win);
 +}
 +
 +static gboolean preview_activate_card ( preview_card_t *card, guint button )
@@ -638,17 +677,98 @@ diff -ruN a/src/gui/winpreview.c b/src/gui/winpreview.c
 +  return best;
 +}
 +
++static gboolean winpreview_handle_scroll ( GdkEventScroll *ev,
++    preview_card_t *hint_card )
++{
++  preview_card_t *cur_card, *target_card;
++  GList *cur_link, *target_link;
++  GtkAllocation cur_alloc, target_alloc;
++  gint step = 0, delta_px = 0;
++
++  if(!ev || !use_layer_shell || !preview_win ||
++      !active_cards || !active_cards->next)
++    return FALSE;
++
++  switch(ev->direction)
++  {
++    case GDK_SCROLL_DOWN:
++    case GDK_SCROLL_RIGHT:
++      step = 1;
++      break;
++    case GDK_SCROLL_UP:
++    case GDK_SCROLL_LEFT:
++      step = -1;
++      break;
++    case GDK_SCROLL_SMOOTH:
++    {
++      gdouble delta = (fabs(ev->delta_y) >= fabs(ev->delta_x)) ?
++          ev->delta_y : ev->delta_x;
++      smooth_scroll_accum += delta;
++      if(smooth_scroll_accum >= 1.0)
++      {
++        step = 1;
++        smooth_scroll_accum -= 1.0;
++      }
++      else if(smooth_scroll_accum <= -1.0)
++      {
++        step = -1;
++        smooth_scroll_accum += 1.0;
++      }
++      break;
++    }
++    default:
++      return FALSE;
++  }
++
++  if(step == 0)
++    return TRUE;
++
++  cur_card = (hovered_card && g_list_find(active_cards, hovered_card)) ?
++      hovered_card : NULL;
++  if(!cur_card && hint_card && g_list_find(active_cards, hint_card))
++    cur_card = hint_card;
++  if(!cur_card)
++    cur_card = winpreview_card_at(ev->x, ev->y);
++  if(!cur_card)
++    return FALSE;
++
++  cur_link = g_list_find(active_cards, cur_card);
++  if(!cur_link)
++    return FALSE;
++
++  target_link = (step > 0) ? g_list_next(cur_link) : g_list_previous(cur_link);
++  if(!target_link || !target_link->data)
++    return TRUE;
++
++  target_card = target_link->data;
++  if(!cur_card->event_box || !target_card->event_box)
++    return TRUE;
++
++  gtk_widget_get_allocation(cur_card->event_box, &cur_alloc);
++  gtk_widget_get_allocation(target_card->event_box, &target_alloc);
++
++  if(preview_dir == GTK_POS_LEFT || preview_dir == GTK_POS_RIGHT)
++    delta_px = target_alloc.y - cur_alloc.y;
++  else
++    delta_px = target_alloc.x - cur_alloc.x;
++
++  if(delta_px == 0)
++    return TRUE;
++
++  /* Shift the whole preview view so target_card moves directly under the cursor */
++  preview_scroll_shift -= delta_px;
++  winpreview_set_hovered_card(target_card);
++  winpreview_apply_scroll_margin();
++  return TRUE;
++}
++
 +static gboolean preview_win_enter_cb ( GtkWidget *w, GdkEventCrossing *ev,
 +    gpointer data )
 +{
 +  pointer_in_popup = TRUE;
 +  winpreview_cancel_hide();
 +  if(active_cards && !active_cards->next)
-+  {
-+    preview_card_t *card = active_cards->data;
-+    if(card && card->card_box)
-+      css_set_class(card->card_box, "hover", TRUE);
-+  }
++    winpreview_set_hovered_card(active_cards->data);
 +  return FALSE;
 +}
 +
@@ -658,12 +778,7 @@ diff -ruN a/src/gui/winpreview.c b/src/gui/winpreview.c
 +  if(ev && ev->detail == GDK_NOTIFY_INFERIOR)
 +    return FALSE;
 +  pointer_in_popup = FALSE;
-+  if(active_cards && !active_cards->next)
-+  {
-+    preview_card_t *card = active_cards->data;
-+    if(card && card->card_box)
-+      css_set_class(card->card_box, "hover", FALSE);
-+  }
++  winpreview_set_hovered_card(NULL);
 +  if(!hovered_anchor)
 +    winpreview_schedule_hide(200);
 +  return FALSE;
@@ -686,6 +801,12 @@ diff -ruN a/src/gui/winpreview.c b/src/gui/winpreview.c
 +    return FALSE;
 +  card = winpreview_card_at(ev->x, ev->y);
 +  return preview_activate_card(card, ev->button);
++}
++
++static gboolean preview_win_scroll_cb ( GtkWidget *w, GdkEventScroll *ev,
++    gpointer data )
++{
++  return winpreview_handle_scroll(ev, NULL);
 +}
 +
 +static void winpreview_wintree_invalidate_cb ( window_t *win, void *data )
@@ -732,6 +853,11 @@ diff -ruN a/src/gui/winpreview.c b/src/gui/winpreview.c
 +      preview_card_free(card);
 +      if(!active_cards)
 +        winpreview_hide_now();
++      else if(!active_cards->next && preview_scroll_shift != 0)
++      {
++        preview_scroll_shift = 0;
++        winpreview_apply_scroll_margin();
++      }
 +      return;
 +    }
 +  }
@@ -744,6 +870,9 @@ diff -ruN a/src/gui/winpreview.c b/src/gui/winpreview.c
 +
 +static void winpreview_ensure_window ( void )
 +{
++  GdkScreen *screen;
++  GdkVisual *visual;
++
 +  if(!listener_registered)
 +  {
 +    wintree_listener_register(&winpreview_wintree_listener, NULL);
@@ -753,11 +882,32 @@ diff -ruN a/src/gui/winpreview.c b/src/gui/winpreview.c
 +  if(preview_win)
 +    return;
 +
-+  preview_win = gtk_window_new(GTK_WINDOW_POPUP);
++  use_layer_shell = gtk_layer_is_supported();
++  preview_win = gtk_window_new(use_layer_shell ?
++      GTK_WINDOW_TOPLEVEL : GTK_WINDOW_POPUP);
++
++  screen = gtk_widget_get_screen(preview_win);
++  if(screen && (visual = gdk_screen_get_rgba_visual(screen)) )
++    gtk_widget_set_visual(preview_win, visual);
++
 +  gtk_widget_set_name(preview_win, "taskbar_preview");
 +  gtk_window_set_decorated(GTK_WINDOW(preview_win), FALSE);
 +  gtk_window_set_resizable(GTK_WINDOW(preview_win), FALSE);
 +  gtk_window_set_accept_focus(GTK_WINDOW(preview_win), FALSE);
++
++  if(use_layer_shell)
++  {
++    gtk_layer_init_for_window(GTK_WINDOW(preview_win));
++    gtk_layer_set_layer(GTK_WINDOW(preview_win), GTK_LAYER_SHELL_LAYER_OVERLAY);
++    gtk_layer_set_namespace(GTK_WINDOW(preview_win), "sfwbar-preview");
++    gtk_layer_set_exclusive_zone(GTK_WINDOW(preview_win), -1);
++#if GTK_LAYER_VER_MINOR > 5
++    gtk_layer_set_keyboard_mode(GTK_WINDOW(preview_win),
++        GTK_LAYER_SHELL_KEYBOARD_MODE_NONE);
++#else
++    gtk_layer_set_keyboard_interactivity(GTK_WINDOW(preview_win), FALSE);
++#endif
++  }
 +
 +  preview_box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
 +  gtk_widget_set_name(preview_box, "taskbar_preview_box");
@@ -766,7 +916,8 @@ diff -ruN a/src/gui/winpreview.c b/src/gui/winpreview.c
 +
 +  gtk_widget_add_events(preview_win,
 +      GDK_ENTER_NOTIFY_MASK | GDK_LEAVE_NOTIFY_MASK |
-+      GDK_BUTTON_PRESS_MASK | GDK_BUTTON_RELEASE_MASK);
++      GDK_BUTTON_PRESS_MASK | GDK_BUTTON_RELEASE_MASK |
++      GDK_SCROLL_MASK | GDK_SMOOTH_SCROLL_MASK);
 +  g_signal_connect(preview_win, "enter-notify-event",
 +      G_CALLBACK(preview_win_enter_cb), NULL);
 +  g_signal_connect(preview_win, "leave-notify-event",
@@ -775,6 +926,8 @@ diff -ruN a/src/gui/winpreview.c b/src/gui/winpreview.c
 +      G_CALLBACK(preview_win_press_cb), NULL);
 +  g_signal_connect(preview_win, "button-release-event",
 +      G_CALLBACK(preview_win_click_cb), NULL);
++  g_signal_connect(preview_win, "scroll-event",
++      G_CALLBACK(preview_win_scroll_cb), NULL);
 +}
 +
 +static void winpreview_get_thumb_size ( GtkWidget *thumb,
@@ -782,18 +935,23 @@ diff -ruN a/src/gui/winpreview.c b/src/gui/winpreview.c
 +{
 +  GtkStyleContext *ctx = gtk_widget_get_style_context(thumb);
 +  GtkStateFlags flags = gtk_style_context_get_state(ctx);
-+  gint css_w = 0, css_h = 0;
++  GtkRequisition min_req = {0, 0};
++  gint css_w = 0, css_h = 0, w, h;
 +
++  gtk_widget_get_preferred_size(thumb, &min_req, NULL);
 +  gtk_style_context_get(ctx, flags,
 +      "min-width", &css_w, "min-height", &css_h, NULL);
 +
-+  if(css_w >= WINPREVIEW_MIN_W && css_w <= WINPREVIEW_MAX_W)
-+    *out_w = css_w;
++  w = MAX(css_w, min_req.width);
++  h = MAX(css_h, min_req.height);
++
++  if(w >= WINPREVIEW_MIN_W && w <= WINPREVIEW_MAX_W)
++    *out_w = w;
 +  else
 +    *out_w = WINPREVIEW_DEFAULT_W;
 +
-+  if(css_h >= WINPREVIEW_MIN_H && css_h <= WINPREVIEW_MAX_H)
-+    *out_h = css_h;
++  if(h >= WINPREVIEW_MIN_H && h <= WINPREVIEW_MAX_H)
++    *out_h = h;
 +  else
 +    *out_h = CLAMP((gint)lround((gdouble)(*out_w) * 0.58),
 +        WINPREVIEW_MIN_H, WINPREVIEW_MAX_H);
@@ -838,12 +996,12 @@ diff -ruN a/src/gui/winpreview.c b/src/gui/winpreview.c
 +      gdouble scale = MIN((gdouble)aw / (gdouble)sw, (gdouble)ah / (gdouble)sh);
 +      gdouble dw = sw * scale;
 +      gdouble dh = sh * scale;
-+      gdouble ox = (aw - dw) / 2.0;
-+      gdouble oy = (ah - dh) / 2.0;
++      gdouble ox = floor((aw - dw) / 2.0);
++      gdouble oy = floor((ah - dh) / 2.0);
 +      cairo_translate(cr, ox, oy);
 +      cairo_scale(cr, scale, scale);
 +      cairo_set_source_surface(cr, card->surface, 0, 0);
-+      cairo_pattern_set_filter(cairo_get_source(cr), CAIRO_FILTER_BILINEAR);
++      cairo_pattern_set_filter(cairo_get_source(cr), CAIRO_FILTER_BEST);
 +      cairo_paint(cr);
 +    }
 +  }
@@ -856,6 +1014,23 @@ diff -ruN a/src/gui/winpreview.c b/src/gui/winpreview.c
 +  cairo_stroke(cr);
 +
 +  return TRUE;
++}
++
++static void preview_thumb_alloc_cb ( GtkWidget *area, GdkRectangle *alloc,
++    gpointer data )
++{
++  preview_card_t *card = data;
++  gint scale_factor;
++
++  if(!card || !alloc || alloc->width <= 0 || alloc->height <= 0)
++    return;
++  if(!g_list_find(active_cards, card) || !card->capture)
++    return;
++
++  scale_factor = preview_win ?
++      MAX(1, gtk_widget_get_scale_factor(preview_win)) : 1;
++  ext_capture_set_target_size(card->capture,
++      alloc->width * scale_factor, alloc->height * scale_factor);
 +}
 +
 +static void preview_card_frame_cb ( cairo_surface_t *thumb, gpointer data )
@@ -879,8 +1054,8 @@ diff -ruN a/src/gui/winpreview.c b/src/gui/winpreview.c
 +  preview_card_t *card = data;
 +  pointer_in_popup = TRUE;
 +  winpreview_cancel_hide();
-+  if(card && card->card_box)
-+    css_set_class(card->card_box, "hover", TRUE);
++  if(card && g_list_find(active_cards, card))
++    winpreview_set_hovered_card(card);
 +  return FALSE;
 +}
 +
@@ -890,9 +1065,9 @@ diff -ruN a/src/gui/winpreview.c b/src/gui/winpreview.c
 +  preview_card_t *card = data;
 +  if(ev && ev->detail == GDK_NOTIFY_INFERIOR)
 +    return FALSE;
-+  if(card && card->card_box &&
++  if(card && hovered_card == card &&
 +      !(active_cards && !active_cards->next && pointer_in_popup))
-+    css_set_class(card->card_box, "hover", FALSE);
++    winpreview_set_hovered_card(NULL);
 +  return FALSE;
 +}
 +
@@ -912,6 +1087,12 @@ diff -ruN a/src/gui/winpreview.c b/src/gui/winpreview.c
 +  if(!card || !ev)
 +    return FALSE;
 +  return preview_activate_card(card, ev->button);
++}
++
++static gboolean preview_card_scroll_cb ( GtkWidget *w, GdkEventScroll *ev,
++    gpointer data )
++{
++  return winpreview_handle_scroll(ev, data);
 +}
 +
 +static void preview_close_clicked_cb ( GtkButton *btn, gpointer data )
@@ -974,8 +1155,8 @@ diff -ruN a/src/gui/winpreview.c b/src/gui/winpreview.c
 +
 +  /*
 +   * Use a windowless GtkBox (has_window == FALSE) instead of GtkDrawingArea
-+   * so pointer hover and clicks anywhere on the thumbnail propagate directly
-+   * to card->event_box without a child GdkWindow swallowing events.
++   * so pointer hover, clicks, and scroll events anywhere on the thumbnail
++   * propagate directly to card->event_box without a child GdkWindow.
 +   */
 +  if(ext_capture_is_available())
 +  {
@@ -984,12 +1165,16 @@ diff -ruN a/src/gui/winpreview.c b/src/gui/winpreview.c
 +    gtk_widget_set_name(card->thumb_area, "taskbar_preview_thumb");
 +    g_signal_connect(card->thumb_area, "draw",
 +        G_CALLBACK(preview_thumb_draw_cb), card);
++    g_signal_connect(card->thumb_area, "size-allocate",
++        G_CALLBACK(preview_thumb_alloc_cb), card);
 +    gtk_box_pack_start(GTK_BOX(card->card_box), card->thumb_area,
 +        FALSE, FALSE, 0);
 +  }
 +
-+  /* Pack into preview_box before reading CSS min-width/min-height */
++  /* Pack and show before resolving CSS min-width/min-height */
 +  gtk_box_pack_start(GTK_BOX(preview_box), card->event_box, FALSE, FALSE, 0);
++  gtk_widget_show_all(card->event_box);
++  css_widget_cascade(card->event_box, NULL);
 +
 +  if(card->thumb_area)
 +  {
@@ -1001,7 +1186,8 @@ diff -ruN a/src/gui/winpreview.c b/src/gui/winpreview.c
 +
 +  gtk_widget_add_events(card->event_box,
 +      GDK_ENTER_NOTIFY_MASK | GDK_LEAVE_NOTIFY_MASK |
-+      GDK_BUTTON_PRESS_MASK | GDK_BUTTON_RELEASE_MASK);
++      GDK_BUTTON_PRESS_MASK | GDK_BUTTON_RELEASE_MASK |
++      GDK_SCROLL_MASK | GDK_SMOOTH_SCROLL_MASK);
 +  g_signal_connect(card->event_box, "enter-notify-event",
 +      G_CALLBACK(preview_card_enter_cb), card);
 +  g_signal_connect(card->event_box, "leave-notify-event",
@@ -1010,6 +1196,8 @@ diff -ruN a/src/gui/winpreview.c b/src/gui/winpreview.c
 +      G_CALLBACK(preview_card_press_cb), card);
 +  g_signal_connect(card->event_box, "button-release-event",
 +      G_CALLBACK(preview_card_click_cb), card);
++  g_signal_connect(card->event_box, "scroll-event",
++      G_CALLBACK(preview_card_scroll_cb), card);
 +
 +  active_cards = g_list_append(active_cards, card);
 +
@@ -1020,6 +1208,131 @@ diff -ruN a/src/gui/winpreview.c b/src/gui/winpreview.c
 +        thumb_w * scale_factor, thumb_h * scale_factor,
 +        preview_card_frame_cb, card);
 +  }
++}
++
++static void winpreview_position_layer ( GtkWidget *anchor )
++{
++  GtkWidget *bar_win;
++  GdkDisplay *disp;
++  GdkMonitor *mon = NULL;
++  GdkRectangle mon_geo = {0, 0, 1920, 1080};
++  GtkRequisition pop_req = {0, 0};
++  gint bar_w, bar_h, bar_x = 0, bar_y = 0;
++  gint bar_m_top = 0, bar_m_bot = 0, bar_m_left = 0, bar_m_right = 0;
++  gint ax = 0, ay = 0, btn_x, btn_y, pop_w, pop_h;
++  gboolean a_left = FALSE, a_right = FALSE, a_top = FALSE, a_bot = FALSE;
++
++  bar_win = gtk_widget_get_ancestor(anchor, GTK_TYPE_WINDOW);
++  if(!bar_win || !GTK_IS_WINDOW(bar_win))
++    return;
++
++  disp = gdk_display_get_default();
++  if(gtk_layer_is_layer_window(GTK_WINDOW(bar_win)))
++  {
++    mon = gtk_layer_get_monitor(GTK_WINDOW(bar_win));
++    a_left = gtk_layer_get_anchor(GTK_WINDOW(bar_win), GTK_LAYER_SHELL_EDGE_LEFT);
++    a_right = gtk_layer_get_anchor(GTK_WINDOW(bar_win), GTK_LAYER_SHELL_EDGE_RIGHT);
++    a_top = gtk_layer_get_anchor(GTK_WINDOW(bar_win), GTK_LAYER_SHELL_EDGE_TOP);
++    a_bot = gtk_layer_get_anchor(GTK_WINDOW(bar_win), GTK_LAYER_SHELL_EDGE_BOTTOM);
++    bar_m_top = gtk_layer_get_margin(GTK_WINDOW(bar_win), GTK_LAYER_SHELL_EDGE_TOP);
++    bar_m_bot = gtk_layer_get_margin(GTK_WINDOW(bar_win), GTK_LAYER_SHELL_EDGE_BOTTOM);
++    bar_m_left = gtk_layer_get_margin(GTK_WINDOW(bar_win), GTK_LAYER_SHELL_EDGE_LEFT);
++    bar_m_right = gtk_layer_get_margin(GTK_WINDOW(bar_win), GTK_LAYER_SHELL_EDGE_RIGHT);
++  }
++  if(!mon && disp && gtk_widget_get_window(bar_win))
++    mon = gdk_display_get_monitor_at_window(disp, gtk_widget_get_window(bar_win));
++  if(!mon && disp)
++    mon = gdk_display_get_primary_monitor(disp);
++  if(!mon && disp)
++    mon = gdk_display_get_monitor(disp, 0);
++  if(mon)
++    gdk_monitor_get_geometry(mon, &mon_geo);
++
++  gtk_layer_set_monitor(GTK_WINDOW(preview_win), mon);
++
++  bar_w = gtk_widget_get_allocated_width(bar_win);
++  bar_h = gtk_widget_get_allocated_height(bar_win);
++
++  if(a_left && a_right)
++    bar_x = bar_m_left;
++  else if(a_left)
++    bar_x = bar_m_left;
++  else if(a_right)
++    bar_x = mon_geo.width - bar_m_right - bar_w;
++  else
++    bar_x = (mon_geo.width - bar_w) / 2;
++
++  if(a_top && a_bot)
++    bar_y = bar_m_top;
++  else if(a_top)
++    bar_y = bar_m_top;
++  else if(a_bot)
++    bar_y = mon_geo.height - bar_m_bot - bar_h;
++  else
++    bar_y = (mon_geo.height - bar_h) / 2;
++
++  gtk_widget_translate_coordinates(anchor, bar_win, 0, 0, &ax, &ay);
++  btn_x = bar_x + ax;
++  btn_y = bar_y + ay;
++
++  gtk_widget_get_preferred_size(preview_box, NULL, &pop_req);
++  pop_w = pop_req.width + 2;
++  pop_h = pop_req.height + 2;
++
++  preview_dir = bar_get_toplevel_dir(anchor);
++  preview_scroll_shift = 0;
++  smooth_scroll_accum = 0.0;
++
++  gtk_layer_set_anchor(GTK_WINDOW(preview_win), GTK_LAYER_SHELL_EDGE_TOP, FALSE);
++  gtk_layer_set_anchor(GTK_WINDOW(preview_win), GTK_LAYER_SHELL_EDGE_BOTTOM, FALSE);
++  gtk_layer_set_anchor(GTK_WINDOW(preview_win), GTK_LAYER_SHELL_EDGE_LEFT, FALSE);
++  gtk_layer_set_anchor(GTK_WINDOW(preview_win), GTK_LAYER_SHELL_EDGE_RIGHT, FALSE);
++  gtk_layer_set_margin(GTK_WINDOW(preview_win), GTK_LAYER_SHELL_EDGE_TOP, 0);
++  gtk_layer_set_margin(GTK_WINDOW(preview_win), GTK_LAYER_SHELL_EDGE_BOTTOM, 0);
++  gtk_layer_set_margin(GTK_WINDOW(preview_win), GTK_LAYER_SHELL_EDGE_LEFT, 0);
++  gtk_layer_set_margin(GTK_WINDOW(preview_win), GTK_LAYER_SHELL_EDGE_RIGHT, 0);
++
++  switch(preview_dir)
++  {
++    case GTK_POS_TOP:
++      preview_base_margin = CLAMP(btn_x, 4, MAX(4, mon_geo.width - pop_w - 4));
++      gtk_layer_set_anchor(GTK_WINDOW(preview_win), GTK_LAYER_SHELL_EDGE_LEFT, TRUE);
++      gtk_layer_set_anchor(GTK_WINDOW(preview_win), GTK_LAYER_SHELL_EDGE_TOP, TRUE);
++      gtk_layer_set_margin(GTK_WINDOW(preview_win), GTK_LAYER_SHELL_EDGE_TOP,
++          bar_m_top + bar_h);
++      gtk_layer_set_margin(GTK_WINDOW(preview_win), GTK_LAYER_SHELL_EDGE_LEFT,
++          preview_base_margin);
++      break;
++    case GTK_POS_LEFT:
++      preview_base_margin = CLAMP(btn_y, 4, MAX(4, mon_geo.height - pop_h - 4));
++      gtk_layer_set_anchor(GTK_WINDOW(preview_win), GTK_LAYER_SHELL_EDGE_LEFT, TRUE);
++      gtk_layer_set_anchor(GTK_WINDOW(preview_win), GTK_LAYER_SHELL_EDGE_TOP, TRUE);
++      gtk_layer_set_margin(GTK_WINDOW(preview_win), GTK_LAYER_SHELL_EDGE_LEFT,
++          bar_m_left + bar_w);
++      gtk_layer_set_margin(GTK_WINDOW(preview_win), GTK_LAYER_SHELL_EDGE_TOP,
++          preview_base_margin);
++      break;
++    case GTK_POS_RIGHT:
++      preview_base_margin = CLAMP(btn_y, 4, MAX(4, mon_geo.height - pop_h - 4));
++      gtk_layer_set_anchor(GTK_WINDOW(preview_win), GTK_LAYER_SHELL_EDGE_RIGHT, TRUE);
++      gtk_layer_set_anchor(GTK_WINDOW(preview_win), GTK_LAYER_SHELL_EDGE_TOP, TRUE);
++      gtk_layer_set_margin(GTK_WINDOW(preview_win), GTK_LAYER_SHELL_EDGE_RIGHT,
++          bar_m_right + bar_w);
++      gtk_layer_set_margin(GTK_WINDOW(preview_win), GTK_LAYER_SHELL_EDGE_TOP,
++          preview_base_margin);
++      break;
++    default:
++      preview_base_margin = CLAMP(btn_x, 4, MAX(4, mon_geo.width - pop_w - 4));
++      gtk_layer_set_anchor(GTK_WINDOW(preview_win), GTK_LAYER_SHELL_EDGE_LEFT, TRUE);
++      gtk_layer_set_anchor(GTK_WINDOW(preview_win), GTK_LAYER_SHELL_EDGE_BOTTOM, TRUE);
++      gtk_layer_set_margin(GTK_WINDOW(preview_win), GTK_LAYER_SHELL_EDGE_BOTTOM,
++          bar_m_bot + bar_h);
++      gtk_layer_set_margin(GTK_WINDOW(preview_win), GTK_LAYER_SHELL_EDGE_LEFT,
++          preview_base_margin);
++      break;
++  }
++
++  window_ref(bar_win, preview_win);
 +}
 +
 +static void winpreview_present ( GtkWidget *anchor, GtkWidget *shell,
@@ -1036,13 +1349,15 @@ diff -ruN a/src/gui/winpreview.c b/src/gui/winpreview.c
 +  winpreview_ensure_window();
 +  winpreview_cancel_hide();
 +
-+  /* Hide before rebuilding so popup_show() always maps a fresh xdg_popup */
++  /* Hide before rebuilding so size and anchor start cleanly with zero stale geometry */
 +  if(gtk_widget_get_visible(preview_win))
 +  {
 +    window_collapse_popups(preview_win);
 +    gtk_widget_hide(preview_win);
 +  }
 +  pointer_in_popup = FALSE;
++  preview_scroll_shift = 0;
++  smooth_scroll_accum = 0.0;
 +  winpreview_clear_cards();
 +
 +  dir = bar_get_toplevel_dir(anchor);
@@ -1068,8 +1383,17 @@ diff -ruN a/src/gui/winpreview.c b/src/gui/winpreview.c
 +  set_weak_widget(&current_anchor, anchor);
 +  gtk_widget_show_all(preview_box);
 +  gtk_window_resize(GTK_WINDOW(preview_win), 1, 1);
-+  g_debug("winpreview: present %d card(s) on anchor %p", built, (void *)anchor);
-+  popup_show(anchor, preview_win, seat);
++  g_debug("winpreview: present %d card(s) on anchor %p (layer=%d)",
++      built, (void *)anchor, use_layer_shell);
++
++  if(use_layer_shell)
++  {
++    winpreview_position_layer(anchor);
++    css_widget_cascade(preview_win, NULL);
++    gtk_widget_show(preview_win);
++  }
++  else
++    popup_show(anchor, preview_win, seat);
 +}
 +
 +static gboolean winpreview_show_timer_cb ( gpointer data )
@@ -1198,7 +1522,7 @@ diff -ruN a/src/gui/winpreview.c b/src/gui/winpreview.c
 +}
 diff -ruN a/src/gui/winpreview.h b/src/gui/winpreview.h
 --- a/src/gui/winpreview.h	1969-12-31 19:00:00.000000000 -0500
-+++ b/src/gui/winpreview.h	2026-12-01 18:52:11.102707431 -0500
++++ b/src/gui/winpreview.h	2026-12-01 19:16:09.214794084 -0500
 @@ -0,0 +1,24 @@
 +/* This entire file is licensed under GNU General Public License v3.0
 + *
@@ -1226,8 +1550,8 @@ diff -ruN a/src/gui/winpreview.h b/src/gui/winpreview.h
 +#endif
 diff -ruN a/src/ipc/ext-capture.c b/src/ipc/ext-capture.c
 --- a/src/ipc/ext-capture.c	1969-12-31 19:00:00.000000000 -0500
-+++ b/src/ipc/ext-capture.c	2026-12-01 18:52:11.102835742 -0500
-@@ -0,0 +1,869 @@
++++ b/src/ipc/ext-capture.c	2026-12-01 19:17:13.791575059 -0500
+@@ -0,0 +1,908 @@
 +/* This entire file is licensed under GNU General Public License v3.0
 + *
 + * Kanso OS — ext-foreign-toplevel-list-v1 + ext-image-copy-capture-v1 client
@@ -1704,7 +2028,8 @@ diff -ruN a/src/ipc/ext-capture.c b/src/ipc/ext-capture.c
 +  guchar *tdata, *row;
 +  gboolean swap_rb, force_opaque;
 +
-+  if(!session->shm_data || session->buf_w == 0 || session->buf_h == 0)
++  if(!session->shm_data || session->buf_w == 0 || session->buf_h == 0 ||
++      session->max_w <= 0 || session->max_h <= 0)
 +    return NULL;
 +
 +  swap_rb = (session->buf_fmt == WL_SHM_FORMAT_ABGR8888 ||
@@ -1728,12 +2053,18 @@ diff -ruN a/src/ipc/ext-capture.c b/src/ipc/ext-capture.c
 +  th = MAX(1, (gint)lround((gdouble)session->buf_h * scale));
 +
 +  thumb = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, tw, th);
++  if(cairo_surface_status(thumb) != CAIRO_STATUS_SUCCESS)
++  {
++    cairo_surface_destroy(thumb);
++    cairo_surface_destroy(src);
++    return NULL;
++  }
 +  cr = cairo_create(thumb);
 +  cairo_set_operator(cr, CAIRO_OPERATOR_SOURCE);
 +  cairo_scale(cr, (gdouble)tw / (gdouble)session->buf_w,
 +      (gdouble)th / (gdouble)session->buf_h);
 +  cairo_set_source_surface(cr, src, 0, 0);
-+  cairo_pattern_set_filter(cairo_get_source(cr), CAIRO_FILTER_BILINEAR);
++  cairo_pattern_set_filter(cairo_get_source(cr), CAIRO_FILTER_BEST);
 +  cairo_paint(cr);
 +  cairo_destroy(cr);
 +  cairo_surface_destroy(src);
@@ -1743,23 +2074,26 @@ diff -ruN a/src/ipc/ext-capture.c b/src/ipc/ext-capture.c
 +    cairo_surface_flush(thumb);
 +    tdata = cairo_image_surface_get_data(thumb);
 +    tstride = cairo_image_surface_get_stride(thumb);
-+    for(y = 0; y < th; y++)
++    if(tdata)
 +    {
-+      row = tdata + y * tstride;
-+      for(x = 0; x < tw; x++)
++      for(y = 0; y < th; y++)
 +      {
-+        guchar *px = row + x * 4;
-+        if(swap_rb)
++        row = tdata + y * tstride;
++        for(x = 0; x < tw; x++)
 +        {
-+          guchar tmp = px[0];
-+          px[0] = px[2];
-+          px[2] = tmp;
++          guchar *px = row + x * 4;
++          if(swap_rb)
++          {
++            guchar tmp = px[0];
++            px[0] = px[2];
++            px[2] = tmp;
++          }
++          if(force_opaque)
++            px[3] = 0xff;
 +        }
-+        if(force_opaque)
-+          px[3] = 0xff;
 +      }
++      cairo_surface_mark_dirty(thumb);
 +    }
-+    cairo_surface_mark_dirty(thumb);
 +  }
 +
 +  return thumb;
@@ -2055,9 +2389,38 @@ diff -ruN a/src/ipc/ext-capture.c b/src/ipc/ext-capture.c
 +  if( (wdisp = ext_capture_wl_display()) )
 +    wl_display_flush(wdisp);
 +
-+  g_debug("ext-capture: started session for app='%s' title='%s'",
-+      win->appid ? win->appid : "", win->title ? win->title : "");
++  g_debug("ext-capture: started session for app='%s' title='%s' (%dx%d)",
++      win->appid ? win->appid : "", win->title ? win->title : "",
++      max_w, max_h);
 +  return session;
++}
++
++void ext_capture_set_target_size ( ext_capture_session_t *session,
++    gint max_w, gint max_h )
++{
++  cairo_surface_t *thumb;
++
++  if(!session || session->stopped || max_w <= 0 || max_h <= 0)
++    return;
++  if(session->max_w == max_w && session->max_h == max_h)
++    return;
++
++  session->max_w = max_w;
++  session->max_h = max_h;
++  g_debug("ext-capture: target size updated to %dx%d", max_w, max_h);
++
++  /* Immediately re-sample the already-captured full-res SHM buffer if present */
++  if(session->shm_data && session->buf_w > 0 && session->buf_h > 0 &&
++      g_list_find(active_sessions, session))
++  {
++    thumb = ext_capture_make_thumb(session);
++    if(thumb)
++    {
++      if(session->cb)
++        session->cb(thumb, session->user_data);
++      cairo_surface_destroy(thumb);
++    }
++  }
 +}
 +
 +void ext_capture_stop ( ext_capture_session_t *session )
@@ -2099,8 +2462,8 @@ diff -ruN a/src/ipc/ext-capture.c b/src/ipc/ext-capture.c
 +}
 diff -ruN a/src/ipc/ext-capture.h b/src/ipc/ext-capture.h
 --- a/src/ipc/ext-capture.h	1969-12-31 19:00:00.000000000 -0500
-+++ b/src/ipc/ext-capture.h	2026-12-01 18:52:11.102889093 -0500
-@@ -0,0 +1,25 @@
++++ b/src/ipc/ext-capture.h	2026-12-01 19:17:11.178526959 -0500
+@@ -0,0 +1,27 @@
 +/* This entire file is licensed under GNU General Public License v3.0
 + *
 + * Kanso OS — ext-foreign-toplevel-list-v1 + ext-image-copy-capture-v1 client
@@ -2123,12 +2486,14 @@ diff -ruN a/src/ipc/ext-capture.h b/src/ipc/ext-capture.h
 +gboolean ext_capture_is_available ( void );
 +ext_capture_session_t *ext_capture_start ( window_t *win, gint max_w, gint max_h,
 +    ext_capture_frame_cb cb, gpointer user_data );
++void ext_capture_set_target_size ( ext_capture_session_t *session,
++    gint max_w, gint max_h );
 +void ext_capture_stop ( ext_capture_session_t *session );
 +
 +#endif
 diff -ruN a/src/sfwbar.c b/src/sfwbar.c
 --- a/src/sfwbar.c	2026-03-18 03:53:36.000000000 -0400
-+++ b/src/sfwbar.c	2026-12-01 18:52:11.102921594 -0500
++++ b/src/sfwbar.c	2026-12-01 19:16:09.214990418 -0500
 @@ -10,6 +10,7 @@
  #include "meson.h"
  #include "wayland.h"
@@ -2147,7 +2512,7 @@ diff -ruN a/src/sfwbar.c b/src/sfwbar.c
    app_info_init();
 diff -ruN a/src/window.c b/src/window.c
 --- a/src/window.c	2026-03-18 03:53:36.000000000 -0400
-+++ b/src/window.c	2026-12-01 18:52:11.102958704 -0500
++++ b/src/window.c	2026-12-01 19:16:09.215028429 -0500
 @@ -33,6 +33,8 @@
  
    if(refs && !g_list_find(*refs, ref))
