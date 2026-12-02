@@ -751,18 +751,29 @@ pub fn render_sfwbar_config(cfg: &TaskbarConfig) -> String {
         "/* @kanso_* color tokens are inherited cleanly from ~/.config/gtk-3.0/gtk.css */\n\n",
     );
 
+    let floating = margin > 0 || size_pct < 100;
     let border_rule = match cfg.edge {
         TaskbarEdge::Bottom => "border-top: 1px solid @kanso_border;",
         TaskbarEdge::Top => "border-bottom: 1px solid @kanso_border;",
         TaskbarEdge::Left => "border-right: 1px solid @kanso_border;",
         TaskbarEdge::Right => "border-left: 1px solid @kanso_border;",
     };
+    let ebox_margin_rule = if floating {
+        "margin: 1px;"
+    } else {
+        match cfg.edge {
+            TaskbarEdge::Bottom => "margin-top: 1px;",
+            TaskbarEdge::Top => "margin-bottom: 1px;",
+            TaskbarEdge::Left => "margin-right: 1px;",
+            TaskbarEdge::Right => "margin-left: 1px;",
+        }
+    };
     let thickness_rule = if vertical {
         format!("min-width: {thickness}px;")
     } else {
         format!("min-height: {thickness}px;")
     };
-    let radius_rule = if margin > 0 || size_pct < 100 {
+    let radius_rule = if floating {
         "\n  border-radius: 10px;\n  border: 1px solid @kanso_border;"
     } else {
         ""
@@ -771,11 +782,31 @@ pub fn render_sfwbar_config(cfg: &TaskbarConfig) -> String {
     let compact_pad = if thickness < 34 { 2 } else { 4 };
     let vmar = if thickness < 34 { 1 } else { 3 };
     let icons_only = vertical || !cfg.show_labels;
+    let tray_min =
+        if cfg.show_audio_button || cfg.show_theme_toggle || cfg.show_notifications_button {
+            tray_icon_px + 12
+        } else if cfg.show_tray {
+            tray_icon_px + 8
+        } else {
+            0
+        };
+    let bar_inner = thickness.max(tray_min);
+    let ebox_size_rule = if vertical {
+        format!("min-width: {bar_inner}px;")
+    } else {
+        format!("min-height: {bar_inner}px;")
+    };
 
     out.push_str(&format!(
         "window {{\n  -GtkWidget-direction: {};\n  background-color: @kanso_bg_bar;\n  {thickness_rule}\n  {border_rule}{radius_rule}\n  color: @kanso_fg;\n}}\n\n",
         cfg.edge.as_str()
     ));
+    out.push_str(&format!(
+        "grid#ebox {{\n  {ebox_margin_rule}\n  {ebox_size_rule}\n}}\n\n"
+    ));
+    out.push_str(
+        "grid#ebox revealer,\ngrid#ebox revealer > box {\n  -GtkWidget-hexpand: true;\n  -GtkWidget-vexpand: true;\n  -GtkWidget-halign: fill;\n  -GtkWidget-valign: fill;\n}\n\n",
+    );
     out.push_str(&format!(
         "grid#layout,\ngrid#taskbar,\ngrid#tray {{\n  -GtkWidget-direction: {flow_dir};\n  -GtkWidget-row-homogeneous: false;\n  -GtkWidget-column-homogeneous: false;\n}}\n\n"
     ));
@@ -810,14 +841,17 @@ pub fn render_sfwbar_config(cfg: &TaskbarConfig) -> String {
         "button#start_btn:hover,\nbutton#quick_btn:hover {\n  background-color: @kanso_hover;\n  border-color: @kanso_border;\n}\n\n",
     );
 
+    let square_min = |pad: i32| (bar_inner - 2 * pad - 2).max(0);
     if vertical {
+        let effective_btn_size = btn_size.max(square_min(compact_pad));
         out.push_str(&format!(
-            "grid#taskbar button,\nbutton#taskbar_item,\nbutton#taskbar_popup {{\n  background-color: transparent;\n  border: 1px solid transparent;\n  border-radius: 8px;\n  padding: {compact_pad}px;\n  margin: 2px {vmar}px;\n  min-width: 0px;\n  min-height: {btn_size}px;\n  -GtkWidget-halign: center;\n  -GtkWidget-valign: center;\n  -GtkWidget-hexpand: false;\n  -GtkWidget-vexpand: false;\n}}\n\n"
+            "grid#taskbar button,\nbutton#taskbar_item,\nbutton#taskbar_popup {{\n  background-color: transparent;\n  border: 1px solid transparent;\n  border-radius: 8px;\n  padding: {compact_pad}px;\n  margin: 0px;\n  min-width: 0px;\n  min-height: {effective_btn_size}px;\n  -GtkWidget-halign: fill;\n  -GtkWidget-valign: fill;\n  -GtkWidget-hexpand: true;\n  -GtkWidget-vexpand: false;\n}}\n\n"
         ));
     } else {
         let hpad = if icons_only { compact_pad } else { 10 };
+        let effective_btn_size = btn_size.max(square_min(hpad));
         out.push_str(&format!(
-            "grid#taskbar button,\nbutton#taskbar_item,\nbutton#taskbar_popup {{\n  background-color: transparent;\n  border: 1px solid transparent;\n  border-radius: 8px;\n  padding: {compact_pad}px {hpad}px;\n  margin: {vmar}px 2px;\n  min-width: {btn_size}px;\n  min-height: 0px;\n  -GtkWidget-halign: center;\n  -GtkWidget-valign: center;\n  -GtkWidget-hexpand: false;\n  -GtkWidget-vexpand: false;\n}}\n\n"
+            "grid#taskbar button,\nbutton#taskbar_item,\nbutton#taskbar_popup {{\n  background-color: transparent;\n  border: 1px solid transparent;\n  border-radius: 8px;\n  padding: {compact_pad}px {hpad}px;\n  margin: 0px;\n  min-width: {effective_btn_size}px;\n  min-height: 0px;\n  -GtkWidget-halign: fill;\n  -GtkWidget-valign: fill;\n  -GtkWidget-hexpand: false;\n  -GtkWidget-vexpand: true;\n}}\n\n"
         ));
     }
     let (indicator_shadow, running_bg_pos) = match cfg.edge {
@@ -890,7 +924,7 @@ pub fn render_sfwbar_config(cfg: &TaskbarConfig) -> String {
     );
     out.push_str("grid#taskbar_group {\n  padding: 4px;\n  -GtkWidget-direction: bottom;\n}\n\n");
     out.push_str(
-        "grid#taskbar_group button#taskbar_item {\n  min-width: 190px;\n  min-height: 0px;\n  padding: 6px 10px;\n  margin: 2px;\n  -GtkWidget-halign: fill;\n}\n\n",
+        "grid#taskbar_group button#taskbar_item {\n  border-radius: 8px;\n  min-width: 190px;\n  min-height: 0px;\n  padding: 6px 10px;\n  margin: 2px;\n  -GtkWidget-halign: fill;\n  -GtkWidget-valign: center;\n  -GtkWidget-hexpand: false;\n  -GtkWidget-vexpand: false;\n}\n\n",
     );
     out.push_str(
         "grid#taskbar_group button#taskbar_item grid {\n  -GtkWidget-halign: start;\n}\n\n",
@@ -1066,7 +1100,12 @@ mod tests {
         assert!(rendered_def.contains("action[RightClick] = TaskbarMenu()"));
         assert!(rendered_def.contains("menu#taskbar_menu {"));
         assert!(rendered_def.contains("-GtkWidget-align: 0.0;"));
+        assert!(rendered_def.contains("grid#ebox {\n  margin-top: 1px;\n  min-height: 38px;\n}"));
+        assert!(rendered_def.contains("grid#ebox revealer,\ngrid#ebox revealer > box {"));
         assert!(rendered_def.contains("background-size: 3px 3px;"));
+        assert!(rendered_def.contains(
+            "border-radius: 8px;\n  padding: 4px 10px;\n  margin: 0px;\n  min-width: 110px;\n  min-height: 0px;\n  -GtkWidget-halign: fill;\n  -GtkWidget-valign: fill;\n  -GtkWidget-hexpand: false;\n  -GtkWidget-vexpand: true;"
+        ));
         assert!(!rendered_def.contains("sensor ="));
 
         let parsed_def = parse_sfwbar_config(&rendered_def, "Plus Jakarta Sans");
@@ -1150,6 +1189,9 @@ mod tests {
         assert!(rendered.contains("border-right: 1px solid @kanso_border;"));
         assert!(rendered.contains("time_format = \"%b %d\\n%H:%M\""));
         assert!(rendered.contains("min-height: 0px;"));
+        assert!(rendered.contains(
+            "border-radius: 8px;\n  padding: 4px;\n  margin: 0px;\n  min-width: 0px;\n  min-height: 28px;\n  -GtkWidget-halign: fill;\n  -GtkWidget-valign: fill;\n  -GtkWidget-hexpand: true;\n  -GtkWidget-vexpand: false;"
+        ));
         assert!(rendered.contains("# kanso_tray_icon_size = 14"));
 
         let parsed = parse_sfwbar_config(&rendered, "Plus Jakarta Sans");
@@ -1157,6 +1199,33 @@ mod tests {
         assert_eq!(parsed.button_min_width_px, 0);
         assert_eq!(parsed.tray_icon_size_px, 14);
         assert!(parsed.clock_show_date);
+
+        // Tall horizontal icon-only bar enforces 1:1 square slot (54 + 8 pad + 2 border = 64px)
+        let tall_icons = TaskbarConfig {
+            thickness_px: 64,
+            show_labels: false,
+            button_min_width_px: 32,
+            ..TaskbarConfig::default()
+        };
+        let rendered_tall = render_sfwbar_config(&tall_icons);
+        assert!(rendered_tall.contains("grid#ebox {\n  margin-top: 1px;\n  min-height: 64px;\n}"));
+        assert!(rendered_tall.contains(
+            "border-radius: 8px;\n  padding: 4px 4px;\n  margin: 0px;\n  min-width: 54px;\n  min-height: 0px;\n  -GtkWidget-halign: fill;\n  -GtkWidget-valign: fill;\n  -GtkWidget-hexpand: false;\n  -GtkWidget-vexpand: true;"
+        ));
+        let parsed_tall = parse_sfwbar_config(&rendered_tall, "Plus Jakarta Sans");
+        assert_eq!(parsed_tall.button_min_width_px, 32);
+
+        // Thin bar with large tray icons keeps square buttons matched to actual bar_inner (44px)
+        let large_tray = TaskbarConfig {
+            thickness_px: 32,
+            tray_icon_size_px: 32,
+            show_labels: false,
+            button_min_width_px: 0,
+            ..TaskbarConfig::default()
+        };
+        let rendered_tray = render_sfwbar_config(&large_tray);
+        assert!(rendered_tray.contains("grid#ebox {\n  margin-top: 1px;\n  min-height: 44px;\n}"));
+        assert!(rendered_tray.contains("min-width: 38px;"));
     }
 
     #[test]
