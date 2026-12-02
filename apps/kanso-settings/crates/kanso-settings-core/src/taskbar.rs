@@ -956,13 +956,16 @@ pub fn restart_sfwbar() -> io::Result<()> {
         thread::sleep(Duration::from_millis(25));
     }
 
-    // Prefer detached systemd user transient unit so sfwbar is reparented cleanly
-    // with zero zombies and survives closing kanso-settings.
+    // Prefer detached systemd user transient unit with KillMode=process so sfwbar
+    // is reparented cleanly with zero zombies, survives closing kanso-settings,
+    // and never kills apps launched from the taskbar (e.g. Thunar, rofi apps)
+    // when sfwbar is restarted.
     let systemd_ok = Command::new("systemd-run")
         .args([
             "--user",
             "--collect",
             "--no-block",
+            "--property=KillMode=process",
             "/usr/bin/env",
             "-u",
             "WAYFIRE_SOCKET",

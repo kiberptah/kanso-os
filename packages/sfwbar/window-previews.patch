@@ -1,6 +1,6 @@
 diff -ruN a/meson.build b/meson.build
 --- a/meson.build	2026-03-18 03:53:36.000000000 -0400
-+++ b/meson.build	2026-12-01 19:16:09.214366136 -0500
++++ b/meson.build	2026-12-01 20:01:39.118061226 -0500
 @@ -35,6 +35,9 @@
  wayland_protodir = wayp.get_variable(pkgconfig: 'pkgdatadir')
  wayland_protos = [
@@ -29,7 +29,7 @@ diff -ruN a/meson.build b/meson.build
      'src/ipc/hyprland.c',
 diff -ruN a/src/gui/popup.c b/src/gui/popup.c
 --- a/src/gui/popup.c	2026-03-18 03:53:36.000000000 -0400
-+++ b/src/gui/popup.c	2026-12-01 19:16:09.214469868 -0500
++++ b/src/gui/popup.c	2026-12-01 20:01:39.118130727 -0500
 @@ -83,6 +83,9 @@
    GHashTableIter iter;
    GtkWidget *popup;
@@ -76,7 +76,7 @@ diff -ruN a/src/gui/popup.c b/src/gui/popup.c
    if(transfer)
 diff -ruN a/src/gui/taskbaritem.c b/src/gui/taskbaritem.c
 --- a/src/gui/taskbaritem.c	2026-03-18 03:53:36.000000000 -0400
-+++ b/src/gui/taskbaritem.c	2026-12-01 19:16:09.214524569 -0500
++++ b/src/gui/taskbaritem.c	2026-12-01 20:01:39.118183927 -0500
 @@ -5,9 +5,11 @@
  
  #include "gui/css.h"
@@ -211,8 +211,8 @@ diff -ruN a/src/gui/taskbaritem.c b/src/gui/taskbaritem.c
    g_object_ref_sink(G_OBJECT(self));
    flow_grid_add_child(taskbar, self);
 diff -ruN a/src/gui/taskbarpopup.c b/src/gui/taskbarpopup.c
---- a/src/gui/taskbarpopup.c	2026-12-01 19:16:09.206815832 -0500
-+++ b/src/gui/taskbarpopup.c	2026-12-01 19:16:09.214599620 -0500
+--- a/src/gui/taskbarpopup.c	2026-12-01 20:01:39.119615604 -0500
++++ b/src/gui/taskbarpopup.c	2026-12-01 20:01:39.118257197 -0500
 @@ -12,6 +12,7 @@
  #include "gui/taskbaritem.h"
  #include "gui/scaleimage.h"
@@ -413,8 +413,8 @@ diff -ruN a/src/gui/taskbarpopup.c b/src/gui/taskbarpopup.c
  
 diff -ruN a/src/gui/winpreview.c b/src/gui/winpreview.c
 --- a/src/gui/winpreview.c	1969-12-31 19:00:00.000000000 -0500
-+++ b/src/gui/winpreview.c	2026-12-01 19:18:45.027257165 -0500
-@@ -0,0 +1,1105 @@
++++ b/src/gui/winpreview.c	2026-12-01 20:07:38.252490685 -0500
+@@ -0,0 +1,1642 @@
 +/* This entire file is licensed under GNU General Public License v3.0
 + *
 + * Kanso OS — Live graphical hover window preview popover for sfwbar.
@@ -424,6 +424,8 @@ diff -ruN a/src/gui/winpreview.c b/src/gui/winpreview.c
 + */
 +
 +#include <math.h>
++#include <gdk/gdkwayland.h>
++#include <wayland-client.h>
 +#include "window.h"
 +#include "wintree.h"
 +#include "gui/bar.h"
@@ -444,6 +446,7 @@ diff -ruN a/src/gui/winpreview.c b/src/gui/winpreview.c
 +
 +typedef struct _preview_card {
 +  gpointer win_uid;
++  gboolean orig_minimized;
 +  GtkWidget *event_box;
 +  GtkWidget *card_box;
 +  GtkWidget *title_lbl;
@@ -462,6 +465,7 @@ diff -ruN a/src/gui/winpreview.c b/src/gui/winpreview.c
 +static GdkSeat *pending_seat;
 +static GList *active_cards;
 +static preview_card_t *hovered_card;
++static preview_card_t *scroll_target_card;
 +static guint show_timer;
 +static guint hide_timer;
 +static gboolean pointer_in_popup;
@@ -471,6 +475,32 @@ diff -ruN a/src/gui/winpreview.c b/src/gui/winpreview.c
 +static gint preview_base_margin;
 +static gint preview_scroll_shift;
 +static gdouble smooth_scroll_accum;
++static guint32 last_scroll_step_time;
++static guint32 last_smooth_event_time;
++static gint64 last_wl_smooth_us;
++static gint64 scroll_guard_until_us;
++
++/* Direct wl_pointer scroll observer (bypasses GTK3's buggy frame.event early-return
++ * that drops wheel clicks arriving in the same wl_pointer.frame as pointer motion) */
++static struct wl_pointer *wl_preview_pointer;
++static struct wl_surface *wl_ptr_surface;
++static gdouble wl_ptr_x;
++static gdouble wl_ptr_y;
++static gint32 wl_discrete_accum_120;
++static gint32 wl_frame_discrete_120;
++static gdouble wl_frame_axis_v;
++static gdouble wl_frame_axis_h;
++static gboolean wl_frame_has_axis;
++static gboolean wl_frame_stop;
++
++/* Hover-peek focus/restore state */
++static gboolean peek_active;
++static gpointer session_orig_focus_uid;
++static gpointer peek_orig_focus_uid;
++static gpointer peek_current_uid;
++static gpointer peek_prev_uid;
++static gboolean peek_current_was_min;
++static gboolean peek_user_changed_focus;
 +
 +static void set_weak_widget ( GtkWidget **slot, GtkWidget *widget )
 +{
@@ -481,6 +511,124 @@ diff -ruN a/src/gui/winpreview.c b/src/gui/winpreview.c
 +  *slot = widget;
 +  if(*slot)
 +    g_object_add_weak_pointer(G_OBJECT(*slot), (gpointer *)slot);
++}
++
++static void winpreview_reset_scroll_state ( void )
++{
++  preview_scroll_shift = 0;
++  smooth_scroll_accum = 0.0;
++  last_scroll_step_time = 0;
++  last_smooth_event_time = 0;
++  last_wl_smooth_us = 0;
++  scroll_guard_until_us = 0;
++  scroll_target_card = NULL;
++  wl_discrete_accum_120 = 0;
++  wl_frame_discrete_120 = 0;
++  wl_frame_axis_v = 0.0;
++  wl_frame_axis_h = 0.0;
++  wl_frame_has_axis = FALSE;
++  wl_frame_stop = FALSE;
++}
++
++static void winpreview_set_focused_card_uid ( gpointer focused_uid )
++{
++  GList *iter;
++  for(iter = active_cards; iter; iter = g_list_next(iter))
++  {
++    preview_card_t *card = iter->data;
++    if(card && card->card_box)
++      css_set_class(card->card_box, "focused",
++          focused_uid != NULL && card->win_uid == focused_uid);
++  }
++}
++
++static void winpreview_peek_clear_active ( void )
++{
++  peek_active = FALSE;
++  peek_orig_focus_uid = NULL;
++  peek_current_uid = NULL;
++  peek_prev_uid = NULL;
++  peek_current_was_min = FALSE;
++  peek_user_changed_focus = FALSE;
++}
++
++static void winpreview_peek_commit ( void )
++{
++  winpreview_peek_clear_active();
++  session_orig_focus_uid = NULL;
++}
++
++static void winpreview_peek_revert ( void )
++{
++  gpointer orig_uid, cur_uid;
++  gboolean cur_was_min, user_changed;
++
++  if(!peek_active)
++    return;
++
++  orig_uid = peek_orig_focus_uid;
++  cur_uid = peek_current_uid;
++  cur_was_min = peek_current_was_min;
++  user_changed = peek_user_changed_focus;
++
++  winpreview_peek_clear_active();
++  if(user_changed)
++    session_orig_focus_uid = NULL;
++
++  if(cur_uid && cur_was_min && wintree_from_id(cur_uid) &&
++      (!user_changed || !wintree_is_focused(cur_uid)))
++    wintree_minimize(cur_uid);
++
++  if(!user_changed && orig_uid && orig_uid != cur_uid &&
++      wintree_from_id(orig_uid))
++  {
++    winpreview_set_focused_card_uid(orig_uid);
++    wintree_focus(orig_uid);
++  }
++  else
++    winpreview_set_focused_card_uid(wintree_get_focus());
++}
++
++static void winpreview_peek_card ( preview_card_t *card )
++{
++  window_t *win;
++
++  if(!card || !card->win_uid)
++    return;
++  win = wintree_from_id(card->win_uid);
++  if(!win)
++    return;
++
++  if(peek_active && peek_current_uid == win->uid)
++    return;
++
++  if(!peek_active)
++  {
++    if(!session_orig_focus_uid || !wintree_from_id(session_orig_focus_uid))
++      session_orig_focus_uid = wintree_get_focus();
++    peek_orig_focus_uid = session_orig_focus_uid;
++    peek_active = TRUE;
++    peek_current_uid = NULL;
++    peek_prev_uid = NULL;
++    peek_current_was_min = FALSE;
++    peek_user_changed_focus = FALSE;
++  }
++  else if(peek_current_uid && peek_current_uid != win->uid)
++  {
++    if(peek_current_was_min && wintree_from_id(peek_current_uid))
++      wintree_minimize(peek_current_uid);
++    peek_prev_uid = peek_current_uid;
++  }
++
++  peek_current_uid = win->uid;
++  peek_current_was_min = card->orig_minimized ||
++      ((win->state & WS_MINIMIZED) != 0);
++
++  /* Immediately reflect single focused card to avoid any double-highlight flash */
++  winpreview_set_focused_card_uid(win->uid);
++
++  if(!wintree_is_focused(win->uid) || peek_current_was_min)
++    wintree_focus(win->uid);
 +}
 +
 +static void winpreview_set_hovered_card ( preview_card_t *target )
@@ -494,6 +642,8 @@ diff -ruN a/src/gui/winpreview.c b/src/gui/winpreview.c
 +    if(card && card->card_box)
 +      css_set_class(card->card_box, "hover", card == target);
 +  }
++  if(target)
++    winpreview_peek_card(target);
 +}
 +
 +static void winpreview_clear_pending ( void )
@@ -524,6 +674,8 @@ diff -ruN a/src/gui/winpreview.c b/src/gui/winpreview.c
 +    return;
 +  if(hovered_card == card)
 +    hovered_card = NULL;
++  if(scroll_target_card == card)
++    scroll_target_card = NULL;
 +  if(card->capture)
 +  {
 +    ext_capture_stop(card->capture);
@@ -542,6 +694,7 @@ diff -ruN a/src/gui/winpreview.c b/src/gui/winpreview.c
 +  GList *iter;
 +
 +  hovered_card = NULL;
++  scroll_target_card = NULL;
 +  for(iter = active_cards; iter; iter = g_list_next(iter))
 +    preview_card_free(iter->data);
 +  g_clear_pointer(&active_cards, g_list_free);
@@ -557,13 +710,14 @@ diff -ruN a/src/gui/winpreview.c b/src/gui/winpreview.c
 +
 +void winpreview_hide_now ( void )
 +{
++  winpreview_peek_revert();
++  session_orig_focus_uid = NULL;
 +  winpreview_clear_pending();
 +  winpreview_cancel_hide();
 +  set_weak_widget(&hovered_anchor, NULL);
 +  set_weak_widget(&current_anchor, NULL);
 +  pointer_in_popup = FALSE;
-+  preview_scroll_shift = 0;
-+  smooth_scroll_accum = 0.0;
++  winpreview_reset_scroll_state();
 +  winpreview_clear_cards();
 +  if(preview_win)
 +  {
@@ -623,6 +777,8 @@ diff -ruN a/src/gui/winpreview.c b/src/gui/winpreview.c
 +  uid = card->win_uid;
 +  if(button == 1)
 +  {
++    /* User explicitly selected this window: keep it focused and unminimized */
++    winpreview_peek_commit();
 +    wintree_focus(uid);
 +    winpreview_hide_now();
 +    return TRUE;
@@ -677,58 +833,24 @@ diff -ruN a/src/gui/winpreview.c b/src/gui/winpreview.c
 +  return best;
 +}
 +
-+static gboolean winpreview_handle_scroll ( GdkEventScroll *ev,
++static gboolean winpreview_scroll_step ( gint steps, gdouble x, gdouble y,
 +    preview_card_t *hint_card )
 +{
 +  preview_card_t *cur_card, *target_card;
 +  GList *cur_link, *target_link;
 +  GtkAllocation cur_alloc, target_alloc;
-+  gint step = 0, delta_px = 0;
++  gint delta_px = 0, dir, i, count;
 +
-+  if(!ev || !use_layer_shell || !preview_win ||
++  if(steps == 0 || !use_layer_shell || !preview_win ||
 +      !active_cards || !active_cards->next)
 +    return FALSE;
-+
-+  switch(ev->direction)
-+  {
-+    case GDK_SCROLL_DOWN:
-+    case GDK_SCROLL_RIGHT:
-+      step = 1;
-+      break;
-+    case GDK_SCROLL_UP:
-+    case GDK_SCROLL_LEFT:
-+      step = -1;
-+      break;
-+    case GDK_SCROLL_SMOOTH:
-+    {
-+      gdouble delta = (fabs(ev->delta_y) >= fabs(ev->delta_x)) ?
-+          ev->delta_y : ev->delta_x;
-+      smooth_scroll_accum += delta;
-+      if(smooth_scroll_accum >= 1.0)
-+      {
-+        step = 1;
-+        smooth_scroll_accum -= 1.0;
-+      }
-+      else if(smooth_scroll_accum <= -1.0)
-+      {
-+        step = -1;
-+        smooth_scroll_accum += 1.0;
-+      }
-+      break;
-+    }
-+    default:
-+      return FALSE;
-+  }
-+
-+  if(step == 0)
-+    return TRUE;
 +
 +  cur_card = (hovered_card && g_list_find(active_cards, hovered_card)) ?
 +      hovered_card : NULL;
 +  if(!cur_card && hint_card && g_list_find(active_cards, hint_card))
 +    cur_card = hint_card;
-+  if(!cur_card)
-+    cur_card = winpreview_card_at(ev->x, ev->y);
++  if(!cur_card && !hint_card)
++    cur_card = winpreview_card_at(x, y);
 +  if(!cur_card)
 +    return FALSE;
 +
@@ -736,9 +858,24 @@ diff -ruN a/src/gui/winpreview.c b/src/gui/winpreview.c
 +  if(!cur_link)
 +    return FALSE;
 +
-+  target_link = (step > 0) ? g_list_next(cur_link) : g_list_previous(cur_link);
-+  if(!target_link || !target_link->data)
++  dir = (steps > 0) ? 1 : -1;
++  count = (steps > 0) ? steps : -steps;
++  target_link = cur_link;
++  for(i = 0; i < count; i++)
++  {
++    GList *next = (dir > 0) ?
++        g_list_next(target_link) : g_list_previous(target_link);
++    if(!next || !next->data)
++      break;
++    target_link = next;
++  }
++
++  if(target_link == cur_link || !target_link->data)
++  {
++    smooth_scroll_accum = 0.0;
++    wl_discrete_accum_120 = 0;
 +    return TRUE;
++  }
 +
 +  target_card = target_link->data;
 +  if(!cur_card->event_box || !target_card->event_box)
@@ -755,11 +892,324 @@ diff -ruN a/src/gui/winpreview.c b/src/gui/winpreview.c
 +  if(delta_px == 0)
 +    return TRUE;
 +
++  scroll_target_card = target_card;
++  scroll_guard_until_us = g_get_monotonic_time() + 120000;
++
 +  /* Shift the whole preview view so target_card moves directly under the cursor */
 +  preview_scroll_shift -= delta_px;
 +  winpreview_set_hovered_card(target_card);
 +  winpreview_apply_scroll_margin();
 +  return TRUE;
++}
++
++static struct wl_surface *winpreview_get_wl_surface ( void )
++{
++  GdkWindow *gwin;
++
++  if(!preview_win || !gtk_widget_get_visible(preview_win))
++    return NULL;
++  gwin = gtk_widget_get_window(preview_win);
++  if(!gwin || !GDK_IS_WAYLAND_WINDOW(gwin))
++    return NULL;
++  return gdk_wayland_window_get_wl_surface(gwin);
++}
++
++static void wl_ptr_enter ( void *data, struct wl_pointer *ptr, uint32_t serial,
++    struct wl_surface *surface, wl_fixed_t sx, wl_fixed_t sy )
++{
++  wl_ptr_surface = surface;
++  wl_ptr_x = wl_fixed_to_double(sx);
++  wl_ptr_y = wl_fixed_to_double(sy);
++}
++
++static void wl_ptr_leave ( void *data, struct wl_pointer *ptr, uint32_t serial,
++    struct wl_surface *surface )
++{
++  if(wl_ptr_surface == surface)
++  {
++    wl_ptr_surface = NULL;
++    wl_frame_discrete_120 = 0;
++    wl_frame_axis_v = 0.0;
++    wl_frame_axis_h = 0.0;
++    wl_frame_has_axis = FALSE;
++    wl_frame_stop = FALSE;
++  }
++}
++
++static void wl_ptr_motion ( void *data, struct wl_pointer *ptr, uint32_t time,
++    wl_fixed_t sx, wl_fixed_t sy )
++{
++  wl_ptr_x = wl_fixed_to_double(sx);
++  wl_ptr_y = wl_fixed_to_double(sy);
++}
++
++static void wl_ptr_button ( void *data, struct wl_pointer *ptr, uint32_t serial,
++    uint32_t time, uint32_t button, uint32_t state )
++{
++}
++
++static void wl_ptr_axis ( void *data, struct wl_pointer *ptr, uint32_t time,
++    uint32_t axis, wl_fixed_t value )
++{
++  gdouble delta = wl_fixed_to_double(value) / 10.0;
++  if(axis == WL_POINTER_AXIS_VERTICAL_SCROLL)
++    wl_frame_axis_v += delta;
++  else if(axis == WL_POINTER_AXIS_HORIZONTAL_SCROLL)
++    wl_frame_axis_h += delta;
++  wl_frame_has_axis = TRUE;
++}
++
++static void wl_ptr_axis_source ( void *data, struct wl_pointer *ptr,
++    uint32_t source )
++{
++}
++
++static void wl_ptr_axis_stop ( void *data, struct wl_pointer *ptr,
++    uint32_t time, uint32_t axis )
++{
++  wl_frame_stop = TRUE;
++}
++
++static void wl_ptr_axis_discrete ( void *data, struct wl_pointer *ptr,
++    uint32_t axis, int32_t discrete )
++{
++  wl_frame_discrete_120 += discrete * 120;
++}
++
++#ifdef WL_POINTER_AXIS_VALUE120_SINCE_VERSION
++static void wl_ptr_axis_value120 ( void *data, struct wl_pointer *ptr,
++    uint32_t axis, int32_t value120 )
++{
++  wl_frame_discrete_120 += value120;
++}
++#endif
++
++#ifdef WL_POINTER_AXIS_RELATIVE_DIRECTION_SINCE_VERSION
++static void wl_ptr_axis_relative_direction ( void *data,
++    struct wl_pointer *ptr, uint32_t axis, uint32_t direction )
++{
++}
++#endif
++
++#ifdef WL_POINTER_WARP_SINCE_VERSION
++static void wl_ptr_warp ( void *data, struct wl_pointer *ptr,
++    wl_fixed_t sx, wl_fixed_t sy )
++{
++  wl_ptr_x = wl_fixed_to_double(sx);
++  wl_ptr_y = wl_fixed_to_double(sy);
++}
++#endif
++
++static void wl_ptr_frame ( void *data, struct wl_pointer *ptr )
++{
++  gint32 discrete_120 = wl_frame_discrete_120;
++  gdouble axis_v = wl_frame_axis_v;
++  gdouble axis_h = wl_frame_axis_h;
++  gboolean has_axis = wl_frame_has_axis;
++  gboolean stop = wl_frame_stop;
++  struct wl_surface *psurf;
++  gint steps = 0;
++
++  wl_frame_discrete_120 = 0;
++  wl_frame_axis_v = 0.0;
++  wl_frame_axis_h = 0.0;
++  wl_frame_has_axis = FALSE;
++  wl_frame_stop = FALSE;
++
++  psurf = winpreview_get_wl_surface();
++  if(!psurf || wl_ptr_surface != psurf || !active_cards || !active_cards->next)
++    return;
++
++  if(discrete_120 != 0)
++  {
++    smooth_scroll_accum = 0.0;
++    if((discrete_120 > 0 && wl_discrete_accum_120 < 0) ||
++        (discrete_120 < 0 && wl_discrete_accum_120 > 0))
++      wl_discrete_accum_120 = 0;
++    wl_discrete_accum_120 += discrete_120;
++    while(wl_discrete_accum_120 >= 120)
++    {
++      steps++;
++      wl_discrete_accum_120 -= 120;
++    }
++    while(wl_discrete_accum_120 <= -120)
++    {
++      steps--;
++      wl_discrete_accum_120 += 120;
++    }
++  }
++  else if(has_axis)
++  {
++    gdouble delta = (fabs(axis_v) >= fabs(axis_h)) ? axis_v : axis_h;
++    gint64 now_us = g_get_monotonic_time();
++
++    if(fabs(delta) >= 1e-6)
++    {
++      if((delta > 0.0 && smooth_scroll_accum < 0.0) ||
++          (delta < 0.0 && smooth_scroll_accum > 0.0))
++        smooth_scroll_accum = 0.0;
++      if(last_wl_smooth_us != 0 && (now_us - last_wl_smooth_us) > 250000)
++        smooth_scroll_accum = 0.0;
++      last_wl_smooth_us = now_us;
++
++      smooth_scroll_accum += delta;
++      if(smooth_scroll_accum >= 1.0)
++      {
++        steps = 1;
++        smooth_scroll_accum = 0.0;
++      }
++      else if(smooth_scroll_accum <= -1.0)
++      {
++        steps = -1;
++        smooth_scroll_accum = 0.0;
++      }
++    }
++  }
++
++  if(stop)
++  {
++    smooth_scroll_accum = 0.0;
++    wl_discrete_accum_120 = 0;
++  }
++
++  if(steps != 0)
++    winpreview_scroll_step(steps, wl_ptr_x, wl_ptr_y, NULL);
++}
++
++static const struct wl_pointer_listener wl_ptr_listener = {
++  .enter = wl_ptr_enter,
++  .leave = wl_ptr_leave,
++  .motion = wl_ptr_motion,
++  .button = wl_ptr_button,
++  .axis = wl_ptr_axis,
++  .frame = wl_ptr_frame,
++  .axis_source = wl_ptr_axis_source,
++  .axis_stop = wl_ptr_axis_stop,
++  .axis_discrete = wl_ptr_axis_discrete,
++#ifdef WL_POINTER_AXIS_VALUE120_SINCE_VERSION
++  .axis_value120 = wl_ptr_axis_value120,
++#endif
++#ifdef WL_POINTER_AXIS_RELATIVE_DIRECTION_SINCE_VERSION
++  .axis_relative_direction = wl_ptr_axis_relative_direction,
++#endif
++#ifdef WL_POINTER_WARP_SINCE_VERSION
++  .warp = wl_ptr_warp,
++#endif
++};
++
++static void winpreview_ensure_wl_pointer ( void )
++{
++  GdkDisplay *disp;
++  GdkSeat *seat;
++  struct wl_seat *wseat;
++
++  if(wl_preview_pointer)
++    return;
++
++  disp = gdk_display_get_default();
++  if(!disp || !GDK_IS_WAYLAND_DISPLAY(disp))
++    return;
++
++  seat = gdk_display_get_default_seat(disp);
++  if(!seat || !(gdk_seat_get_capabilities(seat) & GDK_SEAT_CAPABILITY_POINTER))
++    return;
++
++  wseat = gdk_wayland_seat_get_wl_seat(seat);
++  if(!wseat || wl_proxy_get_version((struct wl_proxy *)wseat) < 5)
++    return;
++
++  wl_preview_pointer = wl_seat_get_pointer(wseat);
++  if(wl_preview_pointer)
++    wl_pointer_add_listener(wl_preview_pointer, &wl_ptr_listener, NULL);
++}
++
++static gboolean winpreview_handle_scroll ( GdkEventScroll *ev,
++    preview_card_t *hint_card )
++{
++  gint step = 0;
++
++  if(!ev || !use_layer_shell || !preview_win ||
++      !active_cards || !active_cards->next)
++    return FALSE;
++
++  /* When the direct wl_pointer observer is active, it handles all preview
++   * scroll events without GTK3's frame.event drop bug; consume GDK's event. */
++  if(wl_preview_pointer)
++    return TRUE;
++
++  switch(ev->direction)
++  {
++    case GDK_SCROLL_DOWN:
++    case GDK_SCROLL_RIGHT:
++      if(ev->time != 0 && ev->time == last_scroll_step_time)
++        return TRUE;
++      smooth_scroll_accum = 0.0;
++      step = 1;
++      break;
++    case GDK_SCROLL_UP:
++    case GDK_SCROLL_LEFT:
++      if(ev->time != 0 && ev->time == last_scroll_step_time)
++        return TRUE;
++      smooth_scroll_accum = 0.0;
++      step = -1;
++      break;
++    case GDK_SCROLL_SMOOTH:
++    {
++      gdouble delta;
++
++      if(ev->is_stop)
++      {
++        smooth_scroll_accum = 0.0;
++        return TRUE;
++      }
++
++      delta = (fabs(ev->delta_y) >= fabs(ev->delta_x)) ?
++          ev->delta_y : ev->delta_x;
++      if(fabs(delta) < 1e-6)
++        return TRUE;
++
++      if(ev->time != 0 && ev->time == last_scroll_step_time)
++        return TRUE;
++
++      if((delta > 0.0 && smooth_scroll_accum < 0.0) ||
++          (delta < 0.0 && smooth_scroll_accum > 0.0))
++        smooth_scroll_accum = 0.0;
++      if(ev->time != 0 && last_smooth_event_time != 0 &&
++          (ev->time - last_smooth_event_time) > 250)
++        smooth_scroll_accum = 0.0;
++      last_smooth_event_time = ev->time;
++
++      if(fabs(delta) >= 0.75)
++      {
++        step = (delta > 0.0) ? 1 : -1;
++        smooth_scroll_accum = 0.0;
++      }
++      else
++      {
++        smooth_scroll_accum += delta;
++        if(smooth_scroll_accum >= 1.0)
++        {
++          step = 1;
++          smooth_scroll_accum = 0.0;
++        }
++        else if(smooth_scroll_accum <= -1.0)
++        {
++          step = -1;
++          smooth_scroll_accum = 0.0;
++        }
++      }
++      break;
++    }
++    default:
++      return FALSE;
++  }
++
++  if(step == 0)
++    return TRUE;
++
++  if(ev->time != 0)
++    last_scroll_step_time = ev->time;
++  return winpreview_scroll_step(step, ev->x, ev->y, hint_card);
 +}
 +
 +static gboolean preview_win_enter_cb ( GtkWidget *w, GdkEventCrossing *ev,
@@ -778,7 +1228,11 @@ diff -ruN a/src/gui/winpreview.c b/src/gui/winpreview.c
 +  if(ev && ev->detail == GDK_NOTIFY_INFERIOR)
 +    return FALSE;
 +  pointer_in_popup = FALSE;
-+  winpreview_set_hovered_card(NULL);
++  if(!(scroll_target_card && g_get_monotonic_time() < scroll_guard_until_us))
++  {
++    winpreview_set_hovered_card(NULL);
++    winpreview_peek_revert();
++  }
 +  if(!hovered_anchor)
 +    winpreview_schedule_hide(200);
 +  return FALSE;
@@ -813,24 +1267,45 @@ diff -ruN a/src/gui/winpreview.c b/src/gui/winpreview.c
 +{
 +  GList *iter;
 +
-+  if(!win || !active_cards)
++  if(!win)
 +    return;
 +
++  /* If the user manually switched focus to an unrelated window via shortcut
++   * while hovering (e.g. Alt+Tab or launching a new app), don't yank it back
++   * when the preview later closes. */
++  if(peek_active && wintree_is_focused(win->uid))
++  {
++    if(win->uid != peek_current_uid &&
++        win->uid != peek_prev_uid &&
++        win->uid != peek_orig_focus_uid)
++      peek_user_changed_focus = TRUE;
++  }
++
++  if(!active_cards)
++    return;
++
++  /*
++   * Refresh .focused across EVERY active card: upstream wintree_set_focus()
++   * calls window_invalidate on the previously focused window BEFORE updating
++   * wt_focus, then only invalidates the newly focused window. Updating only
++   * win->uid left stale .focused highlights on every previously hovered card.
++   */
 +  for(iter = active_cards; iter; iter = g_list_next(iter))
 +  {
 +    preview_card_t *card = iter->data;
++    if(!card)
++      continue;
++    if(card->card_box)
++      css_set_class(card->card_box, "focused",
++          wintree_is_focused(card->win_uid));
 +    if(card->win_uid == win->uid)
 +    {
 +      if(card->title_lbl && win->title &&
 +          g_strcmp0(gtk_label_get_text(GTK_LABEL(card->title_lbl)), win->title))
 +        gtk_label_set_text(GTK_LABEL(card->title_lbl), win->title);
 +      if(card->card_box)
-+      {
-+        css_set_class(card->card_box, "focused", wintree_is_focused(win->uid));
 +        css_set_class(card->card_box, "minimized",
 +            (win->state & WS_MINIMIZED) != 0);
-+      }
-+      return;
 +    }
 +  }
 +}
@@ -839,7 +1314,23 @@ diff -ruN a/src/gui/winpreview.c b/src/gui/winpreview.c
 +{
 +  GList *iter;
 +
-+  if(!win || !active_cards)
++  if(!win)
++    return;
++
++  if(session_orig_focus_uid == win->uid)
++    session_orig_focus_uid = NULL;
++  if(peek_orig_focus_uid == win->uid)
++    peek_orig_focus_uid = NULL;
++  if(peek_prev_uid == win->uid)
++    peek_prev_uid = NULL;
++  if(peek_current_uid == win->uid)
++  {
++    peek_current_uid = NULL;
++    peek_current_was_min = FALSE;
++    peek_user_changed_focus = FALSE;
++  }
++
++  if(!active_cards)
 +    return;
 +
 +  for(iter = active_cards; iter; iter = g_list_next(iter))
@@ -878,6 +1369,7 @@ diff -ruN a/src/gui/winpreview.c b/src/gui/winpreview.c
 +    wintree_listener_register(&winpreview_wintree_listener, NULL);
 +    listener_registered = TRUE;
 +  }
++  winpreview_ensure_wl_pointer();
 +
 +  if(preview_win)
 +    return;
@@ -1054,7 +1546,43 @@ diff -ruN a/src/gui/winpreview.c b/src/gui/winpreview.c
 +  preview_card_t *card = data;
 +  pointer_in_popup = TRUE;
 +  winpreview_cancel_hide();
-+  if(card && g_list_find(active_cards, card))
++  if(!card || !g_list_find(active_cards, card))
++    return FALSE;
++  if(scroll_target_card)
++  {
++    if(card == scroll_target_card)
++    {
++      scroll_target_card = NULL;
++      scroll_guard_until_us = 0;
++    }
++    else if(g_get_monotonic_time() < scroll_guard_until_us)
++      return FALSE;
++    else
++      scroll_target_card = NULL;
++  }
++  winpreview_set_hovered_card(card);
++  return FALSE;
++}
++
++static gboolean preview_card_motion_cb ( GtkWidget *w, GdkEventMotion *ev,
++    gpointer data )
++{
++  preview_card_t *card = data;
++  if(!card || !g_list_find(active_cards, card))
++    return FALSE;
++  if(scroll_target_card)
++  {
++    if(card == scroll_target_card)
++    {
++      scroll_target_card = NULL;
++      scroll_guard_until_us = 0;
++    }
++    else if(g_get_monotonic_time() < scroll_guard_until_us)
++      return FALSE;
++    else
++      scroll_target_card = NULL;
++  }
++  if(hovered_card != card)
 +    winpreview_set_hovered_card(card);
 +  return FALSE;
 +}
@@ -1064,6 +1592,8 @@ diff -ruN a/src/gui/winpreview.c b/src/gui/winpreview.c
 +{
 +  preview_card_t *card = data;
 +  if(ev && ev->detail == GDK_NOTIFY_INFERIOR)
++    return FALSE;
++  if(scroll_target_card && g_get_monotonic_time() < scroll_guard_until_us)
 +    return FALSE;
 +  if(card && hovered_card == card &&
 +      !(active_cards && !active_cards->next && pointer_in_popup))
@@ -1112,6 +1642,7 @@ diff -ruN a/src/gui/winpreview.c b/src/gui/winpreview.c
 +
 +  card = g_malloc0(sizeof(*card));
 +  card->win_uid = win->uid;
++  card->orig_minimized = ((win->state & WS_MINIMIZED) != 0);
 +
 +  card->event_box = gtk_event_box_new();
 +  gtk_event_box_set_visible_window(GTK_EVENT_BOX(card->event_box), FALSE);
@@ -1180,16 +1711,23 @@ diff -ruN a/src/gui/winpreview.c b/src/gui/winpreview.c
 +  {
 +    winpreview_get_thumb_size(card->thumb_area, &thumb_w, &thumb_h);
 +    gtk_widget_set_size_request(card->thumb_area, thumb_w, thumb_h);
++    /* Keep every card identically sized to thumb_w regardless of title length */
++    gtk_label_set_width_chars(GTK_LABEL(card->title_lbl), 1);
++    gtk_label_set_max_width_chars(GTK_LABEL(card->title_lbl), 1);
 +  }
-+  gtk_label_set_max_width_chars(GTK_LABEL(card->title_lbl),
-+      CLAMP(thumb_w / 9, 12, 54));
++  else
++    gtk_label_set_max_width_chars(GTK_LABEL(card->title_lbl),
++        CLAMP(thumb_w / 9, 12, 54));
 +
 +  gtk_widget_add_events(card->event_box,
 +      GDK_ENTER_NOTIFY_MASK | GDK_LEAVE_NOTIFY_MASK |
++      GDK_POINTER_MOTION_MASK |
 +      GDK_BUTTON_PRESS_MASK | GDK_BUTTON_RELEASE_MASK |
 +      GDK_SCROLL_MASK | GDK_SMOOTH_SCROLL_MASK);
 +  g_signal_connect(card->event_box, "enter-notify-event",
 +      G_CALLBACK(preview_card_enter_cb), card);
++  g_signal_connect(card->event_box, "motion-notify-event",
++      G_CALLBACK(preview_card_motion_cb), card);
 +  g_signal_connect(card->event_box, "leave-notify-event",
 +      G_CALLBACK(preview_card_leave_cb), card);
 +  g_signal_connect(card->event_box, "button-press-event",
@@ -1280,8 +1818,7 @@ diff -ruN a/src/gui/winpreview.c b/src/gui/winpreview.c
 +  pop_h = pop_req.height + 2;
 +
 +  preview_dir = bar_get_toplevel_dir(anchor);
-+  preview_scroll_shift = 0;
-+  smooth_scroll_accum = 0.0;
++  winpreview_reset_scroll_state();
 +
 +  gtk_layer_set_anchor(GTK_WINDOW(preview_win), GTK_LAYER_SHELL_EDGE_TOP, FALSE);
 +  gtk_layer_set_anchor(GTK_WINDOW(preview_win), GTK_LAYER_SHELL_EDGE_BOTTOM, FALSE);
@@ -1350,14 +1887,14 @@ diff -ruN a/src/gui/winpreview.c b/src/gui/winpreview.c
 +  winpreview_cancel_hide();
 +
 +  /* Hide before rebuilding so size and anchor start cleanly with zero stale geometry */
++  winpreview_peek_revert();
 +  if(gtk_widget_get_visible(preview_win))
 +  {
 +    window_collapse_popups(preview_win);
 +    gtk_widget_hide(preview_win);
 +  }
 +  pointer_in_popup = FALSE;
-+  preview_scroll_shift = 0;
-+  smooth_scroll_accum = 0.0;
++  winpreview_reset_scroll_state();
 +  winpreview_clear_cards();
 +
 +  dir = bar_get_toplevel_dir(anchor);
@@ -1522,7 +2059,7 @@ diff -ruN a/src/gui/winpreview.c b/src/gui/winpreview.c
 +}
 diff -ruN a/src/gui/winpreview.h b/src/gui/winpreview.h
 --- a/src/gui/winpreview.h	1969-12-31 19:00:00.000000000 -0500
-+++ b/src/gui/winpreview.h	2026-12-01 19:16:09.214794084 -0500
++++ b/src/gui/winpreview.h	2026-12-01 20:01:39.118526859 -0500
 @@ -0,0 +1,24 @@
 +/* This entire file is licensed under GNU General Public License v3.0
 + *
@@ -1550,7 +2087,7 @@ diff -ruN a/src/gui/winpreview.h b/src/gui/winpreview.h
 +#endif
 diff -ruN a/src/ipc/ext-capture.c b/src/ipc/ext-capture.c
 --- a/src/ipc/ext-capture.c	1969-12-31 19:00:00.000000000 -0500
-+++ b/src/ipc/ext-capture.c	2026-12-01 19:17:13.791575059 -0500
++++ b/src/ipc/ext-capture.c	2026-12-01 20:01:39.118637159 -0500
 @@ -0,0 +1,908 @@
 +/* This entire file is licensed under GNU General Public License v3.0
 + *
@@ -2462,7 +2999,7 @@ diff -ruN a/src/ipc/ext-capture.c b/src/ipc/ext-capture.c
 +}
 diff -ruN a/src/ipc/ext-capture.h b/src/ipc/ext-capture.h
 --- a/src/ipc/ext-capture.h	1969-12-31 19:00:00.000000000 -0500
-+++ b/src/ipc/ext-capture.h	2026-12-01 19:17:11.178526959 -0500
++++ b/src/ipc/ext-capture.h	2026-12-01 20:01:39.118693450 -0500
 @@ -0,0 +1,27 @@
 +/* This entire file is licensed under GNU General Public License v3.0
 + *
@@ -2493,7 +3030,7 @@ diff -ruN a/src/ipc/ext-capture.h b/src/ipc/ext-capture.h
 +#endif
 diff -ruN a/src/sfwbar.c b/src/sfwbar.c
 --- a/src/sfwbar.c	2026-03-18 03:53:36.000000000 -0400
-+++ b/src/sfwbar.c	2026-12-01 19:16:09.214990418 -0500
++++ b/src/sfwbar.c	2026-12-01 20:01:39.118735590 -0500
 @@ -10,6 +10,7 @@
  #include "meson.h"
  #include "wayland.h"
@@ -2512,7 +3049,7 @@ diff -ruN a/src/sfwbar.c b/src/sfwbar.c
    app_info_init();
 diff -ruN a/src/window.c b/src/window.c
 --- a/src/window.c	2026-03-18 03:53:36.000000000 -0400
-+++ b/src/window.c	2026-12-01 19:16:09.215028429 -0500
++++ b/src/window.c	2026-12-01 20:01:39.118771360 -0500
 @@ -33,6 +33,8 @@
  
    if(refs && !g_list_find(*refs, ref))
