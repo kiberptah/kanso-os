@@ -165,6 +165,7 @@ pub struct TaskbarConfig {
     pub show_icons: bool,
     pub show_labels: bool,
     pub show_tooltips: bool,
+    pub preview_width_px: i32,
     pub group_windows: TaskbarGrouping,
     pub sort_windows: bool,
     pub filter_workspace: bool,
@@ -204,6 +205,7 @@ impl Default for TaskbarConfig {
             show_icons: true,
             show_labels: true,
             show_tooltips: true,
+            preview_width_px: 200,
             group_windows: TaskbarGrouping::Off,
             sort_windows: false,
             filter_workspace: false,
@@ -309,6 +311,7 @@ pub fn parse_sfwbar_config(raw: &str, fallback_font: &str) -> TaskbarConfig {
     let mut in_clock = false;
     let mut explicit_btn_width: Option<i32> = None;
     let mut explicit_tray_size: Option<i32> = None;
+    let mut explicit_preview_width: Option<i32> = None;
 
     for line in body.lines() {
         let t = line.trim();
@@ -321,6 +324,12 @@ pub fn parse_sfwbar_config(raw: &str, fallback_font: &str) -> TaskbarConfig {
         if let Some(rest) = t.strip_prefix("# kanso_tray_icon_size =") {
             if let Ok(px) = rest.trim().parse::<i32>() {
                 explicit_tray_size = Some(px.clamp(12, 32));
+            }
+            continue;
+        }
+        if let Some(rest) = t.strip_prefix("# kanso_preview_width =") {
+            if let Ok(px) = rest.trim().parse::<i32>() {
+                explicit_preview_width = Some(px.clamp(120, 480));
             }
             continue;
         }
@@ -442,10 +451,11 @@ pub fn parse_sfwbar_config(raw: &str, fallback_font: &str) -> TaskbarConfig {
         }
     }
 
-    // Parse CSS properties (font-family, font-size, taskbar button size, tray icon size)
+    // Parse CSS properties (font-family, font-size, taskbar button size, tray icon size, preview size)
     let mut in_label_css = false;
     let mut in_taskbar_btn_css = false;
     let mut in_tray_img_css = false;
+    let mut in_preview_thumb_css = false;
     for line in css.lines() {
         let t = line.trim();
         if t.starts_with("label {") || t == "label{" {
@@ -464,10 +474,15 @@ pub fn parse_sfwbar_config(raw: &str, fallback_font: &str) -> TaskbarConfig {
             in_tray_img_css = true;
             continue;
         }
+        if t.starts_with("#taskbar_preview_thumb") || t.starts_with("box#taskbar_preview_thumb") {
+            in_preview_thumb_css = true;
+            continue;
+        }
         if t == "}" {
             in_label_css = false;
             in_taskbar_btn_css = false;
             in_tray_img_css = false;
+            in_preview_thumb_css = false;
             continue;
         }
         if in_label_css {
@@ -500,6 +515,12 @@ pub fn parse_sfwbar_config(raw: &str, fallback_font: &str) -> TaskbarConfig {
                     cfg.tray_icon_size_px = px.clamp(12, 32);
                 }
             }
+        } else if in_preview_thumb_css {
+            if let Some(rest) = t.strip_prefix("min-width:") {
+                if let Some(px) = parse_px_i32(rest) {
+                    cfg.preview_width_px = px.clamp(120, 480);
+                }
+            }
         }
     }
 
@@ -508,6 +529,9 @@ pub fn parse_sfwbar_config(raw: &str, fallback_font: &str) -> TaskbarConfig {
     }
     if let Some(px) = explicit_tray_size {
         cfg.tray_icon_size_px = px;
+    }
+    if let Some(px) = explicit_preview_width {
+        cfg.preview_width_px = px;
     }
 
     cfg
@@ -541,6 +565,8 @@ pub fn render_sfwbar_config(cfg: &TaskbarConfig) -> String {
     let auto_hide = cfg.auto_hide_ms.clamp(0, 5000);
     let font_size = cfg.font_size_px.clamp(10, 18);
     let btn_size = cfg.button_min_width_px.clamp(0, 220);
+    let preview_w = cfg.preview_width_px.clamp(120, 480);
+    let preview_h = ((preview_w as f64) * 0.58).round() as i32;
     let font_family = if cfg.font_family.trim().is_empty() {
         "Plus Jakarta Sans"
     } else {
@@ -557,7 +583,8 @@ pub fn render_sfwbar_config(cfg: &TaskbarConfig) -> String {
         "# Visual colors are inherited from ~/.config/kanso/tokens.css so Dark/Light stays atomic.\n",
     );
     out.push_str(&format!("# kanso_button_min_width = {btn_size}\n"));
-    out.push_str(&format!("# kanso_tray_icon_size = {tray_icon_px}\n\n"));
+    out.push_str(&format!("# kanso_tray_icon_size = {tray_icon_px}\n"));
+    out.push_str(&format!("# kanso_preview_width = {preview_w}\n\n"));
     out.push_str("Set ImagePath = \"icons/misc\"\n");
     out.push_str(&format!("Set ThicknessHint = \"{thickness}px\"\n\n"));
     out.push_str("include \"winops.widget\"\n\n");
@@ -828,7 +855,7 @@ pub fn render_sfwbar_config(cfg: &TaskbarConfig) -> String {
     out.push_str(
         "window#taskbar_preview,\nwindow#taskbar_popup {\n  background-color: @kanso_bg_popover;\n  border: 1px solid @kanso_border;\n  border-radius: 12px;\n  min-width: 0px;\n  min-height: 0px;\n}\n\n",
     );
-    out.push_str("box#taskbar_preview_box {\n  padding: 8px;\n}\n\n");
+    out.push_str("box#taskbar_preview_box {\n  padding: 4px;\n}\n\n");
     out.push_str(
         "box#taskbar_preview_card {\n  background-color: transparent;\n  border: 1px solid transparent;\n  border-radius: 9px;\n  padding: 6px;\n}\n\n",
     );
@@ -840,6 +867,9 @@ pub fn render_sfwbar_config(cfg: &TaskbarConfig) -> String {
     );
     out.push_str("box#taskbar_preview_card.minimized {\n  opacity: 0.85;\n}\n\n");
     out.push_str("#taskbar_preview_icon {\n  min-width: 16px;\n  min-height: 16px;\n}\n\n");
+    out.push_str(&format!(
+        "#taskbar_preview_thumb {{\n  min-width: {preview_w}px;\n  min-height: {preview_h}px;\n}}\n\n"
+    ));
     out.push_str(
         "label#taskbar_preview_title {\n  font-size: 12px;\n  font-weight: 500;\n  color: @kanso_fg;\n}\n\n",
     );
@@ -952,6 +982,7 @@ mod tests {
             show_icons: true,
             show_labels: false,
             show_tooltips: true,
+            preview_width_px: 300,
             group_windows: TaskbarGrouping::Popup,
             sort_windows: true,
             filter_workspace: true,
@@ -983,6 +1014,9 @@ mod tests {
         assert!(rendered_custom.contains("button#tray_btn image"));
         assert!(rendered_custom.contains("window#taskbar_preview"));
         assert!(rendered_custom.contains("box#taskbar_preview_card"));
+        assert!(rendered_custom.contains("# kanso_preview_width = 300"));
+        assert!(rendered_custom
+            .contains("#taskbar_preview_thumb {\n  min-width: 300px;\n  min-height: 174px;\n}"));
         assert!(rendered_custom.contains("min-width: 18px;"));
         assert!(rendered_custom.contains("background-color: transparent;"));
         assert!(rendered_custom.contains("sensor = 800"));

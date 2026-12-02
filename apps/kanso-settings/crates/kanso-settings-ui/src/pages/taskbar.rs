@@ -30,6 +30,7 @@ struct TaskbarHandles {
     show_icons: Switch,
     show_labels: Switch,
     show_tooltips: Switch,
+    preview_width: EditableSlider,
     sort_windows: Switch,
     filter_workspace: Switch,
     button_width: EditableSlider,
@@ -265,6 +266,18 @@ pub fn build_taskbar_page(paths: KansoPaths) -> (GtkBox, ScrolledWindow, PageUnd
         "Show live graphical window preview cards when hovering taskbar icons.",
         initial.show_tooltips,
     );
+    let preview_width = EditableSlider::add_row(
+        &list_card,
+        "Hover Preview Size",
+        "Width of live hover window preview cards (default 200 px).",
+        120.0,
+        480.0,
+        10.0,
+        initial.preview_width_px as f64,
+        1.0,
+        0,
+        Some("px"),
+    );
     let sort_windows = add_switch_row(
         &list_card,
         "Auto-Sort Windows",
@@ -376,6 +389,7 @@ pub fn build_taskbar_page(paths: KansoPaths) -> (GtkBox, ScrolledWindow, PageUnd
         show_icons,
         show_labels,
         show_tooltips,
+        preview_width,
         sort_windows,
         filter_workspace,
         button_width,
@@ -616,6 +630,14 @@ pub fn build_taskbar_page(paths: KansoPaths) -> (GtkBox, ScrolledWindow, PageUnd
         &schedule_live_apply,
         &schedule_history_commit,
         |c, v| c.button_min_width_px = v.round() as i32,
+    );
+    wire_slider(
+        &handles.preview_width,
+        &state,
+        &suppress,
+        &schedule_live_apply,
+        &schedule_history_commit,
+        |c, v| c.preview_width_px = v.round() as i32,
     );
     wire_slider(
         &handles.font_size,
@@ -880,6 +902,7 @@ fn sync_widgets(h: &TaskbarHandles, cfg: &TaskbarConfig, suppress: &Rc<Cell<bool
     h.show_icons.set_active(cfg.show_icons);
     h.show_labels.set_active(cfg.show_labels);
     h.show_tooltips.set_active(cfg.show_tooltips);
+    h.preview_width.set_value_quiet(cfg.preview_width_px as f64);
     h.sort_windows.set_active(cfg.sort_windows);
     h.filter_workspace.set_active(cfg.filter_workspace);
     h.button_width

@@ -136,6 +136,10 @@ enum Commands {
         /// Override auto-hide delay in milliseconds (0 disables auto-hide)
         #[arg(long)]
         auto_hide: Option<i32>,
+
+        /// Override hover window preview width in pixels (120 to 480, default 200)
+        #[arg(long)]
+        preview_size: Option<i32>,
     },
 
     /// Event-driven Wayfire IPC daemon keeping the focused window at 100% and dimming unfocused windows
@@ -197,7 +201,16 @@ fn main() -> ExitCode {
                 thickness,
                 layer,
                 auto_hide,
-            } => run_taskbar_cli(&paths, dry_run, edge, thickness, layer, auto_hide),
+                preview_size,
+            } => run_taskbar_cli(
+                &paths,
+                dry_run,
+                edge,
+                thickness,
+                layer,
+                auto_hide,
+                preview_size,
+            ),
             Commands::WatchOpacity => match run_opacity_watcher(&paths) {
                 Ok(()) => ExitCode::SUCCESS,
                 Err(err) => {
@@ -451,6 +464,7 @@ fn run_taskbar_cli(
     thickness: Option<i32>,
     layer: Option<String>,
     auto_hide: Option<i32>,
+    preview_size: Option<i32>,
 ) -> ExitCode {
     let mut cfg = load_taskbar_config(paths);
     if let Some(edge_str) = edge {
@@ -473,6 +487,9 @@ fn run_taskbar_cli(
     if let Some(ms) = auto_hide {
         cfg.auto_hide_ms = ms.clamp(0, 5000);
     }
+    if let Some(px) = preview_size {
+        cfg.preview_width_px = px.clamp(120, 480);
+    }
 
     match apply_taskbar_config(paths, &cfg, dry_run) {
         Ok(actions) => {
@@ -480,12 +497,13 @@ fn run_taskbar_cli(
                 println!("{line}");
             }
             println!(
-                "[PASS] kanso-settings taskbar {} (edge={}, thickness={}px, layer={}, auto_hide={}ms)",
+                "[PASS] kanso-settings taskbar {} (edge={}, thickness={}px, layer={}, auto_hide={}ms, preview_width={}px)",
                 if dry_run { "dry-run" } else { "applied" },
                 cfg.edge.as_str(),
                 cfg.thickness_px,
                 cfg.layer.as_str(),
-                cfg.auto_hide_ms
+                cfg.auto_hide_ms,
+                cfg.preview_width_px
             );
             ExitCode::SUCCESS
         }
