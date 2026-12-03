@@ -94,6 +94,27 @@ class TestKansoThemeToggle(unittest.TestCase):
             self.assertIn("tokens-dark.css", (cfg / "kanso" / "tokens.css").read_text(encoding="utf-8"))
             self.assertIn("theme=KansoAcrylicDark", (cfg / "Kvantum" / "kvantum.kvconfig").read_text(encoding="utf-8"))
 
+    def test_gtk3_thunar_translucent_and_accent_highlight_rules(self) -> None:
+        gtk3_css = (SKEL_DIR / ".config" / "gtk-3.0" / "gtk.css").read_text(encoding="utf-8")
+        # Inner Thunar views & chrome must be transparent so Acrylic glass shows through
+        for selector in (
+            ".thunar .standard-view .view",
+            ".thunar .sidebar .view",
+            ".thunar .shortcuts-pane .view",
+            ".thunar .location-bar",
+            ".thunar .standard-view treeview.view header button",
+            ".thunar notebook > stack",
+            ".thunar scrollbar",
+        ):
+            self.assertIn(selector, gtk3_css)
+
+        # Hover & selection highlighters must follow @kanso_accent / @kanso_accent_fg
+        self.assertIn(".thunar .standard-view treeview.view:not(:selected):hover", gtk3_css)
+        self.assertIn("alpha(@kanso_accent,", gtk3_css)
+        self.assertIn(".thunar .standard-view .view:selected", gtk3_css)
+        self.assertIn("background-image: image(@kanso_accent);", gtk3_css)
+        self.assertIn("color: @kanso_accent_fg;", gtk3_css)
+
 
 if __name__ == "__main__":
     unittest.main()

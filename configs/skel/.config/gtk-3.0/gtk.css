@@ -9,17 +9,31 @@ messagedialog.background {
 }
 
 headerbar,
-.titlebar {
+headerbar:backdrop,
+.titlebar,
+.titlebar:backdrop {
     background-color: @kanso_bg_elevated;
     border-bottom: 1px solid @kanso_border;
     box-shadow: inset 0 1px 0 @kanso_border_hi;
 }
 
 placessidebar,
+placessidebar:backdrop,
 .sidebar,
+.sidebar:backdrop,
 .navigation-sidebar,
-paned > separator {
+.navigation-sidebar:backdrop {
     background-color: @kanso_bg_elevated;
+}
+
+paned > separator,
+paned > separator:backdrop {
+    background-color: transparent;
+    background-image: image(@kanso_border);
+}
+
+paned > separator:selected {
+    background-image: image(@kanso_accent);
 }
 
 popover.background,
@@ -30,10 +44,95 @@ menu,
     border-radius: 10px;
 }
 
-/* Keep Thunar main file list & viewports translucent while sidebars use @kanso_bg_elevated */
+/* Keep Thunar chrome, sidebars, and file views translucent so Acrylic glass shows through */
+.thunar menubar,
+.thunar menubar:backdrop,
+.thunar toolbar,
+.thunar toolbar:backdrop,
+.thunar .location-bar,
+.thunar .location-bar:backdrop,
+.thunar .primary-toolbar,
+.thunar .primary-toolbar:backdrop,
+.thunar notebook > stack,
+.thunar scrollbar,
+.thunar scrolledwindow junction,
 .thunar .standard-view,
+.thunar .standard-view .view,
+.thunar .standard-view .view:backdrop,
+.thunar .sidebar .view,
+.thunar .sidebar .view:backdrop,
+.thunar .shortcuts-pane .view,
+.thunar .shortcuts-pane .view:backdrop,
 scrolledwindow > viewport {
     background-color: transparent;
+}
+
+.thunar notebook > header {
+    background-color: @kanso_bg_elevated;
+    border-color: @kanso_border;
+}
+
+.thunar .split-view-inactive-pane .view {
+    background-color: alpha(@kanso_bg, 0.35);
+}
+
+.thunar .standard-view treeview.view header button,
+.thunar .standard-view treeview.view header button:active,
+.thunar .standard-view treeview.view header button:backdrop {
+    background-color: transparent;
+    color: @kanso_fg_muted;
+    border-bottom: 1px solid @kanso_border;
+}
+
+.thunar .standard-view treeview.view header button:hover {
+    background-color: @kanso_hover;
+    color: @kanso_fg;
+}
+
+/* Thunar file & sidebar hover/selection highlighters follow @kanso_accent */
+.thunar .standard-view treeview.view:not(:selected):hover {
+    background-color: alpha(@kanso_accent, 0.26);
+}
+
+.thunar .standard-view treeview.view:backdrop:not(:selected):hover {
+    background-color: alpha(@kanso_accent, 0.14);
+}
+
+.thunar .sidebar treeview.view:not(:selected):hover,
+.thunar .shortcuts-pane treeview.view:not(:selected):hover {
+    background-color: alpha(@kanso_accent, 0.22);
+}
+
+.thunar .sidebar treeview.view:backdrop:not(:selected):hover,
+.thunar .shortcuts-pane treeview.view:backdrop:not(:selected):hover {
+    background-color: alpha(@kanso_accent, 0.12);
+}
+
+.thunar .standard-view .view:selected,
+.thunar .standard-view .view:selected:focus,
+.thunar .standard-view .view:selected:hover,
+.thunar .sidebar treeview.view:selected,
+.thunar .sidebar treeview.view:selected:focus,
+.thunar .sidebar treeview.view:selected:hover,
+.thunar .shortcuts-pane treeview.view:selected,
+.thunar .shortcuts-pane treeview.view:selected:focus,
+.thunar .shortcuts-pane treeview.view:selected:hover {
+    background-color: @kanso_accent;
+    color: @kanso_accent_fg;
+}
+
+/* Fill full row width on focused Details view even when Thunar's highlight provider clears background-color */
+.thunar .standard-view treeview.view:selected:not(:backdrop),
+.thunar .standard-view treeview.view:selected:focus:not(:backdrop),
+.thunar .standard-view treeview.view:selected:hover:not(:backdrop) {
+    background-image: image(@kanso_accent);
+}
+
+.thunar .standard-view .view:selected:backdrop,
+.thunar .sidebar treeview.view:selected:backdrop,
+.thunar .shortcuts-pane treeview.view:selected:backdrop {
+    background-color: alpha(@kanso_accent, 0.50);
+    color: @kanso_fg;
 }
 
 /* Ensure interactive accents always follow @kanso_accent */
