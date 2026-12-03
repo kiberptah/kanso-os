@@ -1,5 +1,5 @@
 diff --git a/plugins/protocols/ext-toplevel.cpp b/plugins/protocols/ext-toplevel.cpp
-index 18618460..80995227 100644
+index 1861846..3cdc5e4 100644
 --- a/plugins/protocols/ext-toplevel.cpp
 +++ b/plugins/protocols/ext-toplevel.cpp
 @@ -1,10 +1,19 @@
@@ -22,7 +22,7 @@ index 18618460..80995227 100644
  #include <wayfire/plugin.hpp>
  #include <wayfire/nonstd/wlroots-full.hpp>
  #include <wayfire/toplevel-view.hpp>
-@@ -16,9 +25,559 @@
+@@ -16,9 +25,579 @@
  
  extern "C"
  {
@@ -174,6 +174,26 @@ index 18618460..80995227 100644
 +        }
 +    }
 +
++    wf::geometry_t get_capture_geometry(const wf::scene::floating_inner_ptr& root_node) const
++    {
++        // Prefer the toplevel's WM geometry (xdg_surface window geometry + SSD
++        // margins) over root_node->get_bounding_box(): clients like Firefox can
++        // attach offscreen/negative-offset wl_subsurfaces (e.g. -200,-200), and
++        // CSD clients include transparent drop shadows outside their window
++        // geometry, both of which inflate the raw scene bounding box and make
++        // captured window previews appear shrunk and offset inside the frame.
++        if (view && view->toplevel())
++        {
++            const wf::geometry_t geom = view->get_geometry();
++            if (geom.width > 0 && geom.height > 0)
++            {
++                return geom;
++            }
++        }
++
++        return root_node ? root_node->get_bounding_box() : wf::geometry_t{0, 0, 0, 0};
++    }
++
 +    bool update_constraints(bool emit_signal)
 +    {
 +        if (!view || !view->is_mapped())
@@ -187,8 +207,8 @@ index 18618460..80995227 100644
 +            return false;
 +        }
 +
-+        const wf::geometry_t bbox = root_node->get_bounding_box();
-+        if (bbox.width <= 0 || bbox.height <= 0)
++        const wf::geometry_t capture_geom = get_capture_geometry(root_node);
++        if (capture_geom.width <= 0 || capture_geom.height <= 0)
 +        {
 +            return false;
 +        }
@@ -199,7 +219,7 @@ index 18618460..80995227 100644
 +        wf::buffer_allocation_hints_t hints{};
 +        hints.needs_alpha = true;
 +        hints.hdr_linear  = false;
-+        auto res = aux_buf.allocate(wf::dimensions(bbox), scale, hints);
++        auto res = aux_buf.allocate(wf::dimensions(capture_geom), scale, hints);
 +        if (res == wf::buffer_reallocation_result_t::FAILED || !aux_buf.get_buffer())
 +        {
 +            return false;
@@ -451,8 +471,8 @@ index 18618460..80995227 100644
 +
 +        connect_output(output);
 +
-+        const wf::geometry_t bbox = root_node->get_bounding_box();
-+        if (bbox.width <= 0 || bbox.height <= 0)
++        const wf::geometry_t capture_geom = get_capture_geometry(root_node);
++        if (capture_geom.width <= 0 || capture_geom.height <= 0)
 +        {
 +            return;
 +        }
@@ -474,12 +494,12 @@ index 18618460..80995227 100644
 +        float scale = output->handle->scale > 0.0f ? output->handle->scale : 1.0f;
 +
 +        wf::render_target_t target{aux_buf};
-+        target.geometry = bbox;
++        target.geometry = capture_geom;
 +        target.scale    = scale;
 +
 +        wf::render_pass_params_t params;
 +        params.background_color = {0, 0, 0, 0};
-+        params.damage    = bbox;
++        params.damage    = capture_geom;
 +        params.target    = target;
 +        params.instances = &instance_manager->get_instances();
 +        params.flags     = wf::RPASS_CLEAR_BACKGROUND;
@@ -582,7 +602,7 @@ index 18618460..80995227 100644
  class wayfire_foreign_toplevel;
  using foreign_toplevel_map_type = std::map<wayfire_toplevel_view, std::unique_ptr<wayfire_foreign_toplevel>>;
  
-@@ -63,10 +622,26 @@ class wayfire_ext_foreign_toplevel
+@@ -63,10 +642,26 @@ class wayfire_ext_foreign_toplevel
  
      virtual ~wayfire_ext_foreign_toplevel()
      {
@@ -609,7 +629,7 @@ index 18618460..80995227 100644
    protected:
      virtual void init_request_handlers()
      {
-@@ -118,6 +693,8 @@ class wayfire_ext_foreign_toplevel
+@@ -118,6 +713,8 @@ class wayfire_ext_foreign_toplevel
      {
          toplevel_send_state();
      };
@@ -618,7 +638,7 @@ index 18618460..80995227 100644
  };
  
  class wayfire_ext_foreign_toplevel_protocol_impl : public wf::plugin_interface_t
-@@ -132,11 +709,34 @@ class wayfire_ext_foreign_toplevel_protocol_impl : public wf::plugin_interface_t
+@@ -132,11 +729,34 @@ class wayfire_ext_foreign_toplevel_protocol_impl : public wf::plugin_interface_t
              return;
          }
  
@@ -653,7 +673,7 @@ index 18618460..80995227 100644
              wf::view_mapped_signal data{};
              data.view = view;
              on_view_mapped.emit(&data);
-@@ -145,10 +745,12 @@ class wayfire_ext_foreign_toplevel_protocol_impl : public wf::plugin_interface_t
+@@ -145,10 +765,12 @@ class wayfire_ext_foreign_toplevel_protocol_impl : public wf::plugin_interface_t
  
      void fini() override
      {
@@ -667,7 +687,7 @@ index 18618460..80995227 100644
      }
  
      bool is_unloadable() override
-@@ -161,6 +763,18 @@ class wayfire_ext_foreign_toplevel_protocol_impl : public wf::plugin_interface_t
+@@ -161,6 +783,18 @@ class wayfire_ext_foreign_toplevel_protocol_impl : public wf::plugin_interface_t
      {
          if (auto toplevel = wf::toplevel_cast(ev->view))
          {
@@ -686,7 +706,7 @@ index 18618460..80995227 100644
              struct wlr_ext_foreign_toplevel_handle_v1_state new_state;
              get_state(toplevel, &new_state);
  
-@@ -171,17 +785,28 @@ class wayfire_ext_foreign_toplevel_protocol_impl : public wf::plugin_interface_t
+@@ -171,17 +805,28 @@ class wayfire_ext_foreign_toplevel_protocol_impl : public wf::plugin_interface_t
                  return;
              }
  
