@@ -1,0 +1,1 @@
+- Scale taskbar system tray and quick tray button icons to 2/3 of taskbar app icon size (`(icon_px * 2 + 1) / 3`) across `kanso-settings`, `sfwbar` live drag-resize, and default `sfwbar.config`.

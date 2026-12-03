@@ -691,7 +691,7 @@ pub fn render_sfwbar_config(cfg: &TaskbarConfig) -> String {
         ""
     };
     let icon_px = (thickness - 16).clamp(14, 48);
-    let tray_icon_px = (icon_px / 2).max(1);
+    let tray_icon_px = ((icon_px * 2 + 1) / 3).max(1);
     let compact_pad = if thickness < 34 { 2 } else { 4 };
     let vmar = if thickness < 34 { 1 } else { 3 };
     let icons_only = vertical || !cfg.show_labels;
@@ -1167,7 +1167,7 @@ mod tests {
         assert!(rendered_custom.contains("grid#taskbar {\n  -GtkWidget-column-spacing: 6px;\n}"));
         assert!(rendered_custom
             .contains("#taskbar_preview_thumb {\n  min-width: 300px;\n  min-height: 174px;\n}"));
-        assert!(rendered_custom.contains("min-width: 24px;"));
+        assert!(rendered_custom.contains("min-width: 32px;"));
         assert!(!rendered_custom.contains("# kanso_tray_icon_size"));
         assert!(rendered_custom.contains("background-color: transparent;"));
         assert!(rendered_custom.contains("sensor = 800"));
@@ -1217,7 +1217,7 @@ mod tests {
         assert!(rendered.contains(
             "border-radius: 8px;\n  padding: 4px;\n  margin: 0px 1px;\n  min-width: 0px;\n  min-height: 0px;\n  -GtkWidget-halign: fill;\n  -GtkWidget-valign: fill;\n  -GtkWidget-hexpand: true;\n  -GtkWidget-vexpand: false;"
         ));
-        assert!(rendered.contains("min-width: 18px;"));
+        assert!(rendered.contains("min-width: 25px;"));
 
         let parsed = parse_sfwbar_config(&rendered, "Google Sans");
         assert_eq!(parsed.edge, TaskbarEdge::Left);

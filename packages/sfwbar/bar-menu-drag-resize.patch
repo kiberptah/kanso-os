@@ -515,7 +515,7 @@ diff -ruN sfwbar-orig/src/gui/bar.c sfwbar-1.0_beta17/src/gui/bar.c
 +  dir = bar_get_edge(self);
 +  vertical = (dir == GTK_POS_LEFT || dir == GTK_POS_RIGHT);
 +  icon_px = CLAMP(thickness - 16, 14, 48);
-+  tray_icon_px = MAX(1, icon_px / 2);
++  tray_icon_px = MAX(1, (icon_px * 2 + 1) / 3);
 +  compact_pad = (thickness < 34) ? 2 : 4;
 +  vmar = (thickness < 34) ? 1 : 3;
 +
