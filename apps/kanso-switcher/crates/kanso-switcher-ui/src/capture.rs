@@ -56,6 +56,12 @@ pub fn set_watched_window(window: &Window) {
     }
 }
 
+pub fn clear_watched_window() {
+    unsafe {
+        ks_wl_set_watched_window(std::ptr::null_mut());
+    }
+}
+
 pub fn capture_available() -> bool {
     unsafe { ks_wl_capture_available() != 0 }
 }

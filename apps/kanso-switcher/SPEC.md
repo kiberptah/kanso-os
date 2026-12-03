@@ -1,18 +1,17 @@
-# `kanso-switcher` — Horizontal Live-Preview Window Switcher for Kanso OS
+# `kanso-switcher` — Live-Preview Window Switcher for Kanso OS
 
 * **Status:** `MVP` *(Replaces Wayfire's built-in 3D carousel `[switcher]` plugin for `Alt+Tab`)*
 * **Tech Stack:** Rust + GTK3 + `gtk-layer-shell` + Wayland `ext-image-copy-capture-v1` (zero GNOME, libadwaita, Qt, or KDE runtime dependencies)
-* **Architecture:** Pure headless library (`kanso-switcher-core`) + thin GTK3 / `wlr-layer-shell` resident daemon & CLI client (`kanso-switcher`)
+* **Architecture:** Pure headless library (`kanso-switcher-core`) + thin GTK3 / `wlr-layer-shell` resident daemon & CLI client (`kanso-switcher`) with hot-swappable **Vertical List (default)** and **Classic Horizontal Strip** UI backends
 
 ---
 
 ## 1. Design Principles & Architecture
 
-1. **Horizontal Live-Preview Strip with Rounded Corners & App Icons Underneath:**
-   * Displays open windows in a single centered horizontal Acrylic row ordered by Most-Recently-Used (`last-focus-timestamp` from Wayfire IPC).
-   * Each window card shows a **live, aspect-preserving window preview with antialiased rounded corners** on top and its **resolved XDG/GTK app icon centered directly underneath**.
-   * A subtle single-line caption below the strip displays the currently selected window's title so multiple windows of the same app remain instantly distinguishable.
-   * When open windows exceed the monitor width threshold, the strip scrolls smoothly horizontally while keeping the selected card centered in view.
+1. **Dual Switchable Layouts (Vertical List Default, Instantly Revertable to Horizontal Strip):**
+   * **Vertical List (`layout_mode = "vertical"`, default):** Displays open windows in a centered, fixed-width Acrylic vertical list ordered by Most-Recently-Used (`last-focus-timestamp` from Wayfire IPC). Each row shows `[live rounded preview (72×72px, matching icon size)] — [resolved XDG/GTK app icon (72×72px, 2× horizontal icon size)] — [left-aligned window title on a locked primary-font baseline]`. Total panel height is capped at `<= 50%` of active monitor vertical resolution; when open windows overflow, top/bottom Up/Down arrow bars with hidden-item counts and gradual edge gradient fades engage smoothly.
+   * **Classic Horizontal Strip (`layout_mode = "horizontal"`):** Preserves the original centered horizontal rounded-preview strip with app icons underneath, selected-window caption, side scroll arrows with counts, and left/right edge fade.
+   * Switching or reverting between layouts is instant with zero restart or rebuild via `kanso-switcher layout horizontal` / `kanso-switcher layout vertical` (or editing `"layout_mode"` in `~/.config/kanso/switcher.json`).
 2. **Resident Daemon + Instant Hold-`Alt` / Release-`Alt` Semantics:**
    * Autostarted hidden by Wayfire (`kanso-switcher daemon`) listening on `$XDG_RUNTIME_DIR/kanso-switcher.sock`.
    * Wayfire remains the **single source of truth for keybindings** (`wayfire.ini` `[command]` binds `<alt> KEY_TAB` → `kanso-switcher next` and `<alt> <shift> KEY_TAB` → `kanso-switcher prev`).
@@ -39,7 +38,8 @@
 | `kanso-switcher show [--all-workspaces]` | Open switcher in interactive mode (stays open until `Enter`, click, or `Escape`). |
 | `kanso-switcher hide` | Cancel and hide the switcher if visible. |
 | `kanso-switcher reload` | Reload config, Kanso Acrylic CSS tokens, GTK icon theme, and `.desktop` icon index in the running daemon. |
-| `kanso-switcher status [--json]` | Report daemon reachability, visibility, and tracked window count. |
+| `kanso-switcher layout [vertical\|horizontal\|toggle]` | Show or switch the active switcher layout (`vertical` or `horizontal`) and live-reload the running daemon. |
+| `kanso-switcher status [--json]` | Report daemon reachability, visibility, active layout mode, and tracked window count. |
 | `kanso-switcher quit` | Gracefully stop the running daemon. |
 | `kanso-switcher check [--json]` | **Headless verification mode** (zero `WAYLAND_DISPLAY`/`DISPLAY` required): validates config, paths, icon index, and layout geometry. |
 | `kanso-switcher list [--all-workspaces] [--json]` | **Headless inspection mode**: dumps switchable windows in MRU order (if Wayfire IPC is reachable) or reports offline cleanly. |
@@ -51,10 +51,15 @@
 
 Optional JSON file (`schema_version = 1`; clean defaults apply when absent):
 
-* `preview_width_px` (default `248`): Maximum preview width per card.
+* `layout_mode` (`"vertical"` default | `"horizontal"`): Selects the active UI layout backend.
+* `vertical_width_px` (default `560`): Fixed outer width of the vertical list switcher panel.
+* `vertical_icon_size_px` (default `72`): App icon and matching square preview size (`72×72px`, 2× horizontal `icon_size_px`) in vertical list rows.
+* `vertical_row_spacing_px` (default `6`): Vertical gap between rows in vertical list mode.
+* `vertical_max_height_ratio` (default `0.50`): Maximum fraction of active monitor height (`<= 50%`) before vertical scrolling, top/bottom Up/Down arrow+count bars, and top/bottom edge fade engage.
+* `preview_width_px` (default `248`): Maximum preview width per card (horizontal mode).
 * `preview_height_px` (default `148`): Uniform preview height across the horizontal row.
 * `preview_corner_radius_px` (default `10`): Rounded corner radius for every window preview.
-* `icon_size_px` (default `36`): App icon size centered underneath each preview.
+* `icon_size_px` (default `36`): App icon size centered underneath each preview (horizontal mode).
 * `card_spacing_px` (default `14`): Horizontal gap between cards.
 * `max_visible_width_ratio` (default `0.80`): Maximum fraction of monitor width before horizontal scrolling, gradual edge fade-out, and left/right overflow arrow+count indicators engage.
 * `workspace_filter` (`"current"` default | `"all"`): Show windows from the active workspace or all workspaces.

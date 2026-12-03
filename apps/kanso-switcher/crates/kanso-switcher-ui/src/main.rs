@@ -1,14 +1,20 @@
 mod capture;
+mod horizontal;
 mod layer_shell;
 mod style;
+mod ui_common;
+mod vertical;
 mod window;
 
 use clap::{Parser, Subcommand};
-use kanso_switcher_core::config::{load_switcher_config, WorkspaceFilter};
+use kanso_switcher_core::config::{
+    load_switcher_config, save_layout_mode, SwitcherLayoutMode, WorkspaceFilter,
+};
 use kanso_switcher_core::icon::DesktopIconIndex;
 use kanso_switcher_core::ipc::{send_request, IpcRequest};
 use kanso_switcher_core::layout::compute_strip_layout;
 use kanso_switcher_core::paths::KansoSwitcherPaths;
+use kanso_switcher_core::vertical_layout::compute_vertical_layout;
 use kanso_switcher_core::wayfire::WayfireIpc;
 use std::env;
 use std::os::unix::process::CommandExt;
@@ -21,7 +27,7 @@ use std::time::{Duration, Instant};
 #[command(
     name = "kanso-switcher",
     version,
-    about = "Kanso OS Horizontal Live-Preview Window Switcher (GTK3 / gtk-layer-shell / Rust)"
+    about = "Kanso OS Live-Preview Window Switcher (GTK3 / gtk-layer-shell / Rust)"
 )]
 struct Cli {
     /// Override home directory (useful for isolated headless testing)
@@ -71,6 +77,12 @@ enum Commands {
 
     /// Reload config, Kanso Acrylic CSS tokens, icon theme, and .desktop index
     Reload,
+
+    /// Show or switch layout mode (`vertical`, `horizontal`, or `toggle`) and live-reload daemon
+    Layout {
+        /// Target layout (`vertical`, `horizontal`, or `toggle`). Omit to print current layout.
+        mode: Option<String>,
+    },
 
     /// Query resident daemon status
     Status {
@@ -157,6 +169,7 @@ fn main() -> ExitCode {
             }
             Err(_) => ExitCode::SUCCESS,
         },
+        Some(Commands::Layout { mode }) => run_layout(&paths, mode.as_deref()),
         Some(Commands::Status { json }) => run_status(&paths, json),
         Some(Commands::Quit) => match send_request(&paths.socket_path(), &IpcRequest::Quit) {
             Ok(_) | Err(_) => ExitCode::SUCCESS,
@@ -248,16 +261,47 @@ fn run_ipc_with_autostart(
     ExitCode::FAILURE
 }
 
+fn run_layout(paths: &KansoSwitcherPaths, mode_arg: Option<&str>) -> ExitCode {
+    let cfg = load_switcher_config(paths);
+    let Some(raw_mode) = mode_arg else {
+        println!("{}", cfg.layout_mode.as_str());
+        return ExitCode::SUCCESS;
+    };
+
+    let target = if raw_mode.trim().eq_ignore_ascii_case("toggle") {
+        cfg.layout_mode.toggled()
+    } else {
+        match raw_mode.parse::<SwitcherLayoutMode>() {
+            Ok(m) => m,
+            Err(err) => {
+                eprintln!("[FAIL] {err}");
+                return ExitCode::FAILURE;
+            }
+        }
+    };
+
+    if let Err(err) = save_layout_mode(paths, target) {
+        eprintln!("[FAIL] {err}");
+        return ExitCode::FAILURE;
+    }
+
+    let _ = send_request(&paths.socket_path(), &IpcRequest::Reload);
+    println!("{}", target.as_str());
+    ExitCode::SUCCESS
+}
+
 fn run_status(paths: &KansoSwitcherPaths, json: bool) -> ExitCode {
     let sock = paths.socket_path();
     match send_request(&sock, &IpcRequest::Status) {
         Ok(resp) => {
+            let layout_mode = resp.layout_mode.as_deref().unwrap_or("unknown");
             if json {
                 println!(
                     "{}",
                     serde_json::to_string_pretty(&serde_json::json!({
                         "running": true,
                         "visible": resp.visible,
+                        "layout_mode": layout_mode,
                         "window_count": resp.window_count,
                         "selected_index": resp.selected_index,
                         "socket": sock,
@@ -266,8 +310,9 @@ fn run_status(paths: &KansoSwitcherPaths, json: bool) -> ExitCode {
                 );
             } else {
                 println!(
-                    "running=true visible={} windows={} selected={} socket={}",
+                    "running=true visible={} layout={} windows={} selected={} socket={}",
                     resp.visible,
+                    layout_mode,
                     resp.window_count.unwrap_or(0),
                     resp.selected_index
                         .map(|i| i.to_string())
@@ -300,17 +345,21 @@ fn run_check(paths: &KansoSwitcherPaths, json: bool) -> ExitCode {
     let cfg = load_switcher_config(paths);
     let icon_index = DesktopIconIndex::build(&paths.application_dirs());
     let sample_layout = compute_strip_layout(&[], 1920, &cfg);
+    let sample_vertical = compute_vertical_layout(&[], 1920, 1080, &cfg);
     let wf_socket = paths.wayfire_socket();
 
     if json {
         let payload = serde_json::json!({
             "ok": true,
+            "layout_mode": cfg.layout_mode.as_str(),
             "config_path": paths.switcher_config(),
             "socket_path": paths.socket_path(),
             "wayfire_socket": wf_socket,
             "config": cfg,
             "desktop_icon_entries": icon_index.desktop_count(),
             "max_strip_width_1080p": sample_layout.max_strip_width,
+            "vertical_panel_width_1080p": sample_vertical.panel_width,
+            "vertical_max_panel_height_1080p": sample_vertical.max_panel_height,
         });
         println!(
             "{}",
@@ -318,7 +367,11 @@ fn run_check(paths: &KansoSwitcherPaths, json: bool) -> ExitCode {
         );
     } else {
         println!(
-            "[PASS] kanso-switcher check: preview={}x{} (radius={}px), icon={}px, filter={}, minimized={}, desktop_icons={}, wayfire_ipc={}",
+            "[PASS] kanso-switcher check: layout={}, vertical={}px (max_h={}px@1080p, icon/preview={}px), horizontal_preview={}x{} (radius={}px, icon={}px), filter={}, minimized={}, desktop_icons={}, wayfire_ipc={}",
+            cfg.layout_mode.as_str(),
+            sample_vertical.panel_width,
+            sample_vertical.max_panel_height,
+            cfg.vertical_icon_size_px,
             cfg.preview_width_px,
             cfg.preview_height_px,
             cfg.preview_corner_radius_px,

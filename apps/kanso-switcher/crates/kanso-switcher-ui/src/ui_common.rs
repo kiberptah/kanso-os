@@ -1,0 +1,77 @@
+//! Shared low-level GTK3 / Cairo / icon utilities used by both the classic
+//! horizontal switcher and the from-scratch vertical list switcher.
+
+use gtk::cairo;
+use gtk::gdk_pixbuf::Pixbuf;
+use gtk::prelude::*;
+use gtk::{DrawingArea, IconLookupFlags, IconTheme, Window};
+use std::path::Path;
+
+pub fn cairo_rounded_rect(cr: &cairo::Context, x: f64, y: f64, w: f64, h: f64, radius: f64) {
+    let r = radius.clamp(0.0, (w.min(h)) * 0.5);
+    let pi = std::f64::consts::PI;
+    cr.new_sub_path();
+    cr.arc(x + w - r, y + r, r, -pi * 0.5, 0.0);
+    cr.arc(x + w - r, y + h - r, r, 0.0, pi * 0.5);
+    cr.arc(x + r, y + h - r, r, pi * 0.5, pi);
+    cr.arc(x + r, y + r, r, pi, 1.5 * pi);
+    cr.close_path();
+}
+
+pub fn lookup_accent_rgba(area: &DrawingArea) -> (f64, f64, f64) {
+    let ctx = area.style_context();
+    for name in ["kanso_accent", "accent_bg_color", "theme_selected_bg_color"] {
+        if let Some(rgba) = ctx.lookup_color(name) {
+            return (rgba.red(), rgba.green(), rgba.blue());
+        }
+    }
+    (0.208, 0.518, 0.894)
+}
+
+pub fn load_icon_pixbuf(
+    candidates: &[String],
+    theme: Option<&IconTheme>,
+    size: i32,
+) -> Option<Pixbuf> {
+    for spec in candidates {
+        let p = Path::new(spec);
+        if p.is_absolute() && p.is_file() {
+            if let Ok(pb) = Pixbuf::from_file_at_scale(p, size, size, true) {
+                return Some(pb);
+            }
+        }
+        if let Some(theme) = theme {
+            if let Ok(Some(pb)) = theme.load_icon(spec, size, IconLookupFlags::FORCE_SIZE) {
+                return Some(pb);
+            }
+            if let Some(stem) = p.file_stem().and_then(|s| s.to_str()) {
+                if stem != spec {
+                    if let Ok(Some(pb)) = theme.load_icon(stem, size, IconLookupFlags::FORCE_SIZE) {
+                        return Some(pb);
+                    }
+                }
+            }
+        }
+    }
+
+    if let Some(theme) = theme {
+        for fallback in [
+            "application-x-executable",
+            "window",
+            "preferences-system-windows",
+        ] {
+            if let Ok(Some(pb)) = theme.load_icon(fallback, size, IconLookupFlags::FORCE_SIZE) {
+                return Some(pb);
+            }
+        }
+    }
+    None
+}
+
+pub fn apply_rgba_visual(window: &Window) {
+    if let Some(screen) = gtk::prelude::WidgetExt::screen(window) {
+        if let Some(visual) = screen.rgba_visual() {
+            window.set_visual(Some(&visual));
+        }
+    }
+}

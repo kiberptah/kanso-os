@@ -966,6 +966,11 @@ int ks_wl_init(ks_kb_enter_cb enter_cb,
 
 void ks_wl_set_watched_window(GtkWidget *window) {
     g_watched_window = window;
+    if (!window) {
+        g_kb_focused = 0;
+        g_pending_enter_report = 0;
+        g_mod1_was_held = 0;
+    }
 }
 
 int ks_wl_capture_available(void) {

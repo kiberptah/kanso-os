@@ -155,6 +155,147 @@ button.kanso-switcher-nav-btn.empty:hover {
     opacity: 1;
     transition: none;
 }
+
+/* ---------------- Vertical List Layout (.kanso-vswitcher-*) ---------------- */
+
+window.kanso-vswitcher-window,
+window.kanso-vswitcher-backdrop {
+    background-color: transparent;
+    background-image: none;
+    border: none;
+    box-shadow: none;
+}
+
+.kanso-vswitcher-frame {
+    background-color: @kanso_bg_popover;
+    color: @kanso_fg;
+    border: 1px solid @kanso_border_hi;
+    border-radius: 16px;
+    padding: 12px 12px;
+}
+
+.kanso-vswitcher-frame.scrolling {
+    padding: 8px 12px;
+}
+
+.kanso-vswitcher-scroll,
+.kanso-vswitcher-scroll > viewport {
+    background-color: transparent;
+    border: none;
+}
+
+.kanso-vswitcher-list {
+    background-color: transparent;
+}
+
+.kanso-vswitcher-row {
+    background-color: transparent;
+    border: 1px solid transparent;
+    border-radius: 13px;
+    padding: 6px 10px;
+}
+
+.kanso-vswitcher-row.hovered {
+    background-color: alpha(@kanso_fg, 0.055);
+    border-color: alpha(@kanso_fg, 0.14);
+}
+
+.kanso-vswitcher-row.selected {
+    background-color: @kanso_active;
+    border-color: @kanso_accent;
+}
+
+.kanso-vswitcher-row.selected.hovered {
+    background-color: alpha(@kanso_accent, 0.28);
+    border-color: @kanso_accent;
+}
+
+.kanso-vswitcher-row.minimized .kanso-vswitcher-icon,
+.kanso-vswitcher-row.minimized .kanso-vswitcher-title {
+    opacity: 0.76;
+}
+
+.kanso-vswitcher-icon {
+    margin: 0px;
+}
+
+.kanso-vswitcher-title {
+    color: @kanso_fg;
+    font-weight: 600;
+    font-size: 13pt;
+    margin: 0px;
+    padding: 0px;
+}
+
+.kanso-vswitcher-row.selected .kanso-vswitcher-title {
+    font-weight: 700;
+}
+
+button.kanso-vswitcher-nav-btn {
+    background-color: transparent;
+    background-image: none;
+    border: 1px solid transparent;
+    border-radius: 10px;
+    box-shadow: none;
+    outline-style: none;
+    color: @kanso_fg_muted;
+    min-width: 120px;
+    min-height: 26px;
+    padding: 3px 12px;
+    margin: 0px;
+}
+
+button.kanso-vswitcher-nav-btn:hover {
+    background-color: alpha(@kanso_fg, 0.08);
+    border-color: alpha(@kanso_fg, 0.14);
+    color: @kanso_fg;
+}
+
+button.kanso-vswitcher-nav-btn:active {
+    background-color: alpha(@kanso_fg, 0.14);
+    color: @kanso_fg;
+}
+
+button.kanso-vswitcher-nav-btn.empty,
+button.kanso-vswitcher-nav-btn.empty:hover {
+    opacity: 0;
+    background-color: transparent;
+    border-color: transparent;
+}
+
+.kanso-vswitcher-nav-count {
+    font-size: 16px;
+    font-weight: 700;
+    color: inherit;
+}
+
+.kanso-vswitcher-scroll scrollbar,
+.kanso-vswitcher-scroll scrollbar:hover,
+.kanso-vswitcher-scroll scrollbar trough,
+.kanso-vswitcher-scroll scrollbar trough:hover {
+    background-color: transparent;
+    background-image: none;
+    border: none;
+    box-shadow: none;
+    margin: 0px 0px 0px 4px;
+    padding: 0px;
+    min-width: 8px;
+    opacity: 1;
+    transition: none;
+}
+
+.kanso-vswitcher-scroll scrollbar slider,
+.kanso-vswitcher-scroll scrollbar slider:hover,
+.kanso-vswitcher-scroll scrollbar slider:active {
+    min-width: 4px;
+    min-height: 36px;
+    margin: 4px 2px;
+    border: none;
+    border-radius: 99px;
+    background-color: @kanso_border_hi;
+    opacity: 1;
+    transition: none;
+}
 "#;
 
 pub fn create_provider(paths: &KansoSwitcherPaths) -> CssProvider {

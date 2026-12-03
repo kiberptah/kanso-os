@@ -1,0 +1,1348 @@
+//! Alternative Vertical List Window Switcher for Kanso OS (rebuilt from scratch).
+//!
+//! Layout per row:
+//!   [preview (size of icon, 72x72)] — [icon (2x horizontal size, 72x72)] — [window name (left-aligned)]
+//!
+//! Constraints:
+//! - Strictly fixed outer width regardless of window count or title lengths.
+//! - Total panel height capped at <= 50% of active monitor vertical resolution.
+//! - Identical mouse-hover & pointer rules to the horizontal switcher:
+//!   subtle colorless hover highlight without altering keyboard selection,
+//!   left-click activates immediately, right-click anywhere or click-outside cancels,
+//!   scroll wheel anywhere scrolls smoothly, zero tooltips.
+//! - Top/bottom Up/Down overflow arrow bars with hidden-item counts and smooth
+//!   vertical gradient fade tapering edge items to full transparency.
+
+use crate::capture;
+use crate::layer_shell::{self, Edge, KeyboardMode, Layer};
+use crate::ui_common::{
+    apply_rgba_visual, cairo_rounded_rect, load_icon_pixbuf, lookup_accent_rgba,
+};
+use gtk::cairo::{self, Operator};
+use gtk::gdk::keys::constants as keys;
+use gtk::gdk::{Display, EventMask, EventScroll, ModifierType, NotifyType, ScrollDirection};
+use gtk::glib;
+use gtk::pango::{self, EllipsizeMode};
+use gtk::prelude::*;
+use gtk::{
+    Align, Box as GtkBox, Button, DrawingArea, EventBox, IconSize, IconTheme, Image, Label,
+    Orientation, PolicyType, ReliefStyle, ScrolledWindow, Window, WindowType,
+};
+use kanso_switcher_core::config::SwitcherConfig;
+use kanso_switcher_core::icon::DesktopIconIndex;
+use kanso_switcher_core::model::{StepDirection, SwitcherSession};
+use kanso_switcher_core::paths::{KansoSwitcherPaths, ThemeMode};
+use kanso_switcher_core::vertical_layout::{
+    compute_vertical_layout, compute_vertical_overflow_counts, scroll_offset_for_row,
+    vertical_title_baseline, VerticalListLayout, VERTICAL_NAV_BAR_HEIGHT_PX, VERTICAL_NAV_GAP_PX,
+};
+use kanso_switcher_core::wayfire::WayfireIpc;
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+struct RowWidgets {
+    view_id: i64,
+    event_box: EventBox,
+    row_box: GtkBox,
+    preview_area: DrawingArea,
+    title_area: DrawingArea,
+    selected_flag: Rc<Cell<bool>>,
+}
+
+pub struct VerticalSwitcher {
+    paths: KansoSwitcherPaths,
+    config: SwitcherConfig,
+    theme_mode: ThemeMode,
+
+    session: Option<SwitcherSession>,
+    layout: Option<VerticalListLayout>,
+    rows: Vec<RowWidgets>,
+    hovered_index: Option<usize>,
+    visible: bool,
+    opened_at: Option<Instant>,
+
+    backdrop: Window,
+    window: Window,
+    frame: GtkBox,
+    top_nav_btn: Button,
+    top_count_label: Label,
+    bottom_nav_btn: Button,
+    bottom_count_label: Label,
+    fade_top: Rc<Cell<bool>>,
+    fade_bottom: Rc<Cell<bool>>,
+    scroll: ScrolledWindow,
+    list_box: GtkBox,
+}
+
+impl VerticalSwitcher {
+    pub fn new(
+        paths: KansoSwitcherPaths,
+        config: SwitcherConfig,
+        theme_mode: ThemeMode,
+    ) -> Rc<RefCell<Self>> {
+        let layer_supported = layer_shell::is_supported();
+
+        // Fullscreen transparent backdrop for click-outside cancel & global vertical scroll.
+        let backdrop = Window::new(WindowType::Toplevel);
+        backdrop.set_title("kanso-switcher-backdrop");
+        backdrop.set_decorated(false);
+        backdrop.set_resizable(false);
+        backdrop.set_skip_taskbar_hint(true);
+        backdrop.set_skip_pager_hint(true);
+        backdrop.set_accept_focus(false);
+        backdrop.set_app_paintable(true);
+        backdrop
+            .style_context()
+            .add_class("kanso-vswitcher-backdrop");
+        apply_rgba_visual(&backdrop);
+        backdrop.add_events(
+            EventMask::BUTTON_PRESS_MASK | EventMask::SCROLL_MASK | EventMask::SMOOTH_SCROLL_MASK,
+        );
+        backdrop.connect_draw(|_, cr| {
+            cr.set_operator(Operator::Source);
+            cr.set_source_rgba(0.0, 0.0, 0.0, 0.0);
+            let _ = cr.paint();
+            glib::Propagation::Stop
+        });
+
+        if layer_supported {
+            layer_shell::init_for_window(&backdrop);
+            layer_shell::set_namespace(&backdrop, "kanso-switcher-backdrop");
+            layer_shell::set_layer(&backdrop, Layer::Overlay);
+            layer_shell::set_exclusive_zone(&backdrop, -1);
+            layer_shell::set_keyboard_mode(&backdrop, KeyboardMode::None);
+            layer_shell::set_anchor(&backdrop, Edge::Left, true);
+            layer_shell::set_anchor(&backdrop, Edge::Right, true);
+            layer_shell::set_anchor(&backdrop, Edge::Top, true);
+            layer_shell::set_anchor(&backdrop, Edge::Bottom, true);
+        }
+
+        // Centered fixed-width Acrylic vertical switcher panel on Overlay layer.
+        let window = Window::new(WindowType::Toplevel);
+        window.set_title("Kanso Switcher");
+        window.set_decorated(false);
+        window.set_resizable(false);
+        window.set_skip_taskbar_hint(true);
+        window.set_skip_pager_hint(true);
+        window.set_app_paintable(true);
+        window.style_context().add_class("kanso-vswitcher-window");
+        apply_rgba_visual(&window);
+        window.add_events(
+            EventMask::KEY_PRESS_MASK
+                | EventMask::KEY_RELEASE_MASK
+                | EventMask::BUTTON_PRESS_MASK
+                | EventMask::SCROLL_MASK
+                | EventMask::SMOOTH_SCROLL_MASK,
+        );
+        window.connect_draw(|_, cr| {
+            cr.save().ok();
+            cr.set_operator(Operator::Source);
+            cr.set_source_rgba(0.0, 0.0, 0.0, 0.0);
+            let _ = cr.paint();
+            cr.restore().ok();
+            glib::Propagation::Proceed
+        });
+
+        if layer_supported {
+            layer_shell::init_for_window(&window);
+            layer_shell::set_namespace(&window, "kanso-switcher");
+            layer_shell::set_layer(&window, Layer::Overlay);
+            layer_shell::set_exclusive_zone(&window, 0);
+            layer_shell::set_keyboard_mode(&window, KeyboardMode::Exclusive);
+            layer_shell::set_anchor(&window, Edge::Left, false);
+            layer_shell::set_anchor(&window, Edge::Right, false);
+            layer_shell::set_anchor(&window, Edge::Top, false);
+            layer_shell::set_anchor(&window, Edge::Bottom, false);
+        }
+
+        let frame = GtkBox::new(Orientation::Vertical, VERTICAL_NAV_GAP_PX);
+        frame.style_context().add_class("kanso-vswitcher-frame");
+
+        let (top_nav_btn, top_count_label) = build_vertical_nav_button("go-up-symbolic");
+        let (bottom_nav_btn, bottom_count_label) = build_vertical_nav_button("go-down-symbolic");
+
+        let scroll = ScrolledWindow::new(None::<&gtk::Adjustment>, None::<&gtk::Adjustment>);
+        scroll.set_policy(PolicyType::Never, PolicyType::Automatic);
+        scroll.set_overlay_scrolling(false);
+        scroll.set_propagate_natural_width(false);
+        scroll.set_propagate_natural_height(false);
+        scroll.add_events(
+            EventMask::BUTTON_PRESS_MASK | EventMask::SCROLL_MASK | EventMask::SMOOTH_SCROLL_MASK,
+        );
+        scroll.style_context().add_class("kanso-vswitcher-scroll");
+
+        let list_box = GtkBox::new(Orientation::Vertical, config.vertical_row_spacing_px);
+        list_box.set_hexpand(true);
+        list_box.set_halign(Align::Fill);
+        list_box.set_valign(Align::Start);
+        list_box.style_context().add_class("kanso-vswitcher-list");
+        scroll.add(&list_box);
+
+        // Smooth top/bottom vertical edge gradient fade masking clipped edge rows
+        // cleanly down to full transparency.
+        let fade_top = Rc::new(Cell::new(false));
+        let fade_bottom = Rc::new(Cell::new(false));
+        if let Some(viewport) = scroll.child() {
+            let ft = Rc::clone(&fade_top);
+            let fb = Rc::clone(&fade_bottom);
+            let list_for_draw = list_box.clone();
+            viewport.connect_draw(move |vp, cr| {
+                let do_top = ft.get();
+                let do_bottom = fb.get();
+                if !do_top && !do_bottom {
+                    return glib::Propagation::Proceed;
+                }
+                let Some(container) = vp.downcast_ref::<gtk::Container>() else {
+                    return glib::Propagation::Proceed;
+                };
+
+                let w = f64::from(vp.allocated_width()).max(1.0);
+                let h = f64::from(vp.allocated_height()).max(1.0);
+                let fade_px = 76.0_f64.min(h * 0.24);
+                let edge_clear_px = 6.0_f64.min(fade_px * 0.25);
+
+                cr.save().ok();
+                cr.rectangle(0.0, 0.0, w, h);
+                cr.clip();
+                cr.push_group();
+                container.propagate_draw(&list_for_draw, cr);
+                let _ = cr.pop_group_to_source();
+
+                let grad = cairo::LinearGradient::new(0.0, 0.0, 0.0, h);
+                if do_top {
+                    grad.add_color_stop_rgba(0.0, 0.0, 0.0, 0.0, 0.0);
+                    grad.add_color_stop_rgba(
+                        (edge_clear_px / h).clamp(0.0, 0.45),
+                        0.0,
+                        0.0,
+                        0.0,
+                        0.0,
+                    );
+                    grad.add_color_stop_rgba(
+                        (fade_px * 0.55 / h).clamp(0.0, 0.47),
+                        0.0,
+                        0.0,
+                        0.0,
+                        0.55,
+                    );
+                    grad.add_color_stop_rgba((fade_px / h).clamp(0.0, 0.49), 0.0, 0.0, 0.0, 1.0);
+                } else {
+                    grad.add_color_stop_rgba(0.0, 0.0, 0.0, 0.0, 1.0);
+                }
+                if do_bottom {
+                    grad.add_color_stop_rgba(
+                        (1.0 - fade_px / h).clamp(0.51, 1.0),
+                        0.0,
+                        0.0,
+                        0.0,
+                        1.0,
+                    );
+                    grad.add_color_stop_rgba(
+                        (1.0 - fade_px * 0.55 / h).clamp(0.53, 1.0),
+                        0.0,
+                        0.0,
+                        0.0,
+                        0.55,
+                    );
+                    grad.add_color_stop_rgba(
+                        (1.0 - edge_clear_px / h).clamp(0.55, 1.0),
+                        0.0,
+                        0.0,
+                        0.0,
+                        0.0,
+                    );
+                    grad.add_color_stop_rgba(1.0, 0.0, 0.0, 0.0, 0.0);
+                } else {
+                    grad.add_color_stop_rgba(1.0, 0.0, 0.0, 0.0, 1.0);
+                }
+                let _ = cr.mask(&grad);
+                cr.restore().ok();
+                glib::Propagation::Stop
+            });
+        }
+
+        frame.pack_start(&top_nav_btn, false, false, 0);
+        frame.pack_start(&scroll, false, false, 0);
+        frame.pack_start(&bottom_nav_btn, false, false, 0);
+        window.add(&frame);
+
+        let ui = Rc::new(RefCell::new(Self {
+            paths,
+            config,
+            theme_mode,
+            session: None,
+            layout: None,
+            rows: Vec::new(),
+            hovered_index: None,
+            visible: false,
+            opened_at: None,
+            backdrop,
+            window,
+            frame,
+            top_nav_btn,
+            top_count_label,
+            bottom_nav_btn,
+            bottom_count_label,
+            fade_top,
+            fade_bottom,
+            scroll,
+            list_box,
+        }));
+
+        Self::connect_signals(&ui);
+        ui
+    }
+
+    fn connect_signals(ui: &Rc<RefCell<Self>>) {
+        let (backdrop, window, scroll, top_nav_btn, bottom_nav_btn) = {
+            let s = ui.borrow();
+            (
+                s.backdrop.clone(),
+                s.window.clone(),
+                s.scroll.clone(),
+                s.top_nav_btn.clone(),
+                s.bottom_nav_btn.clone(),
+            )
+        };
+
+        // Click outside cancels switcher without changing focus.
+        {
+            let d = Rc::clone(ui);
+            backdrop.connect_button_press_event(move |_, _| {
+                if let Ok(mut state) = d.try_borrow_mut() {
+                    state.cancel_and_hide();
+                }
+                glib::Propagation::Stop
+            });
+        }
+
+        // Top & bottom overflow arrow buttons: left-click pages up/down, right-click cancels,
+        // mouse wheel scrolls the vertical list.
+        for (btn, dir_sign) in [(&top_nav_btn, -1.0_f64), (&bottom_nav_btn, 1.0_f64)] {
+            let d_click = Rc::clone(ui);
+            btn.connect_clicked(move |_| {
+                if let Ok(state) = d_click.try_borrow() {
+                    let step = state.page_step_px() * dir_sign;
+                    state.scroll_by(step);
+                }
+            });
+
+            let d_rclick = Rc::clone(ui);
+            btn.connect_button_press_event(move |_, ev| {
+                if ev.button() == 3 {
+                    if let Ok(mut state) = d_rclick.try_borrow_mut() {
+                        state.cancel_and_hide();
+                    }
+                    return glib::Propagation::Stop;
+                }
+                glib::Propagation::Proceed
+            });
+
+            let d_scroll = Rc::clone(ui);
+            btn.connect_scroll_event(move |_, ev| {
+                if let Ok(state) = d_scroll.try_borrow() {
+                    return state.handle_scroll(ev);
+                }
+                glib::Propagation::Stop
+            });
+        }
+
+        // Sync top/bottom arrow counts & gradient fade live as vertical scroll changes.
+        let vadj = scroll.vadjustment();
+        {
+            let d_adj = Rc::clone(ui);
+            vadj.connect_value_changed(move |_| {
+                if let Ok(state) = d_adj.try_borrow() {
+                    state.update_scroll_indicators();
+                }
+            });
+        }
+        {
+            let d_adj = Rc::clone(ui);
+            vadj.connect_changed(move |_| {
+                if let Ok(state) = d_adj.try_borrow() {
+                    state.update_scroll_indicators();
+                }
+            });
+        }
+
+        // Right-click anywhere cancels without switching.
+        {
+            let d = Rc::clone(ui);
+            window.connect_button_press_event(move |_, ev| {
+                if ev.button() == 3 {
+                    if let Ok(mut state) = d.try_borrow_mut() {
+                        state.cancel_and_hide();
+                    }
+                    return glib::Propagation::Stop;
+                }
+                glib::Propagation::Proceed
+            });
+        }
+        {
+            let d = Rc::clone(ui);
+            scroll.connect_button_press_event(move |_, ev| {
+                if ev.button() == 3 {
+                    if let Ok(mut state) = d.try_borrow_mut() {
+                        state.cancel_and_hide();
+                    }
+                    return glib::Propagation::Stop;
+                }
+                glib::Propagation::Proceed
+            });
+        }
+
+        // Scroll anywhere on screen smoothly scrolls the vertical list.
+        {
+            let d = Rc::clone(ui);
+            backdrop.connect_scroll_event(move |_, ev| {
+                if let Ok(state) = d.try_borrow() {
+                    return state.handle_scroll(ev);
+                }
+                glib::Propagation::Stop
+            });
+        }
+        {
+            let d = Rc::clone(ui);
+            window.connect_scroll_event(move |_, ev| {
+                if let Ok(state) = d.try_borrow() {
+                    return state.handle_scroll(ev);
+                }
+                glib::Propagation::Stop
+            });
+        }
+        {
+            let d = Rc::clone(ui);
+            scroll.connect_scroll_event(move |_, ev| {
+                if let Ok(state) = d.try_borrow() {
+                    return state.handle_scroll(ev);
+                }
+                glib::Propagation::Stop
+            });
+        }
+
+        // Prevent window close from killing resident daemon.
+        {
+            let d = Rc::clone(ui);
+            window.connect_delete_event(move |_, _| {
+                if let Ok(mut state) = d.try_borrow_mut() {
+                    state.cancel_and_hide();
+                }
+                glib::Propagation::Stop
+            });
+        }
+
+        // Keyboard navigation while overlay has exclusive keyboard focus.
+        {
+            let d = Rc::clone(ui);
+            window.connect_key_press_event(move |_, ev| {
+                let key = ev.keyval();
+                let shift = ev.state().contains(ModifierType::SHIFT_MASK);
+
+                if let Ok(mut state) = d.try_borrow_mut() {
+                    if !state.visible {
+                        return glib::Propagation::Proceed;
+                    }
+                    match key {
+                        keys::Escape => {
+                            state.cancel_and_hide();
+                            return glib::Propagation::Stop;
+                        }
+                        keys::Return | keys::KP_Enter | keys::space => {
+                            state.commit_and_hide();
+                            return glib::Propagation::Stop;
+                        }
+                        keys::Down
+                        | keys::KP_Down
+                        | keys::Right
+                        | keys::KP_Right
+                        | keys::j
+                        | keys::l => {
+                            state.step_selection(StepDirection::Next);
+                            return glib::Propagation::Stop;
+                        }
+                        keys::Up | keys::KP_Up | keys::Left | keys::KP_Left | keys::k | keys::h => {
+                            state.step_selection(StepDirection::Prev);
+                            return glib::Propagation::Stop;
+                        }
+                        keys::Tab => {
+                            let dir = if shift {
+                                StepDirection::Prev
+                            } else {
+                                StepDirection::Next
+                            };
+                            state.step_selection(dir);
+                            return glib::Propagation::Stop;
+                        }
+                        keys::ISO_Left_Tab => {
+                            state.step_selection(StepDirection::Prev);
+                            return glib::Propagation::Stop;
+                        }
+                        keys::Home => {
+                            if let Some(ref mut sess) = state.session {
+                                sess.select_first();
+                            }
+                            state.sync_selection_ui();
+                            return glib::Propagation::Stop;
+                        }
+                        keys::End => {
+                            if let Some(ref mut sess) = state.session {
+                                sess.select_last();
+                            }
+                            state.sync_selection_ui();
+                            return glib::Propagation::Stop;
+                        }
+                        _ => {}
+                    }
+                }
+                glib::Propagation::Proceed
+            });
+        }
+
+        // Backup Alt release commit detection via GTK in addition to wl_keyboard listener.
+        {
+            let d = Rc::clone(ui);
+            window.connect_key_release_event(move |_, ev| {
+                let key = ev.keyval();
+                let is_alt = matches!(
+                    key,
+                    keys::Alt_L
+                        | keys::Alt_R
+                        | keys::Meta_L
+                        | keys::Meta_R
+                        | keys::ISO_Level3_Shift
+                );
+                if is_alt {
+                    if let Ok(mut state) = d.try_borrow_mut() {
+                        if state.visible
+                            && state.session.as_ref().map(|s| s.hold_mode).unwrap_or(false)
+                        {
+                            state.commit_and_hide();
+                            return glib::Propagation::Stop;
+                        }
+                    }
+                }
+                glib::Propagation::Proceed
+            });
+        }
+
+        // Cancel cleanly if focus leaves unexpectedly after initial map grace period.
+        {
+            let d = Rc::clone(ui);
+            window.connect_focus_out_event(move |_, _| {
+                if let Ok(mut state) = d.try_borrow_mut() {
+                    if state.visible {
+                        let within_grace = state
+                            .opened_at
+                            .map(|t| t.elapsed() < Duration::from_millis(80))
+                            .unwrap_or(false);
+                        if !within_grace {
+                            state.cancel_and_hide();
+                        }
+                    }
+                }
+                glib::Propagation::Proceed
+            });
+        }
+    }
+
+    pub fn is_visible(&self) -> bool {
+        self.visible
+    }
+
+    pub fn status_counts(&self) -> (Option<usize>, Option<usize>) {
+        (
+            self.session.as_ref().map(|s| s.windows.len()),
+            self.session.as_ref().map(|s| s.selected),
+        )
+    }
+
+    pub fn step_active(&mut self, direction: StepDirection, hold_mode: bool) -> (usize, usize) {
+        if let Some(ref mut sess) = self.session {
+            if hold_mode {
+                sess.hold_mode = true;
+            }
+            sess.step(direction);
+        }
+        self.sync_selection_ui();
+        self.session
+            .as_ref()
+            .map(|s| (s.windows.len(), s.selected))
+            .unwrap_or((0, 0))
+    }
+
+    pub fn apply_reload(&mut self, config: SwitcherConfig, theme_mode: ThemeMode) {
+        self.config = config;
+        self.theme_mode = theme_mode;
+        self.list_box
+            .set_spacing(self.config.vertical_row_spacing_px);
+        if self.visible {
+            for row in &self.rows {
+                row.preview_area.queue_draw();
+                row.title_area.queue_draw();
+            }
+        }
+    }
+
+    pub fn present_session(
+        ui_rc: &Rc<RefCell<Self>>,
+        session: SwitcherSession,
+        config: SwitcherConfig,
+        theme_mode: ThemeMode,
+        icon_index: &DesktopIconIndex,
+        monitor_width: i32,
+        monitor_height: i32,
+    ) {
+        let mut this = ui_rc.borrow_mut();
+        this.config = config;
+        this.theme_mode = theme_mode;
+
+        capture::stop_all_captures();
+        capture::bind_windows(&session.windows);
+
+        let layout = compute_vertical_layout(
+            &session.windows,
+            monitor_width,
+            monitor_height,
+            &this.config,
+        );
+        this.rebuild_rows(ui_rc, &session, &layout, icon_index);
+
+        // Capture at 2x the preview tile size (scaled for HiDPI) so cover-cropping
+        // widescreen or portrait windows inside the 72x72 rounded preview stays razor-sharp.
+        let scale_factor = this.window.scale_factor().max(1);
+        let interval_ms = this.config.capture_interval_ms();
+        if capture::capture_available() {
+            for (win, row_geo) in session.windows.iter().zip(layout.rows.iter()) {
+                let capture_max = row_geo.preview_size * 2 * scale_factor;
+                capture::start_capture(win.id, capture_max, capture_max, interval_ms);
+            }
+        }
+
+        let needs_scroll = layout.needs_scroll;
+        let frame_ctx = this.frame.style_context();
+        if needs_scroll {
+            frame_ctx.add_class("scrolling");
+        } else {
+            frame_ctx.remove_class("scrolling");
+        }
+
+        this.scroll
+            .set_size_request(layout.viewport_width, layout.viewport_height);
+        this.scroll.set_policy(
+            PolicyType::Never,
+            if needs_scroll {
+                PolicyType::Automatic
+            } else {
+                PolicyType::Never
+            },
+        );
+        this.top_nav_btn
+            .set_size_request(layout.viewport_width, VERTICAL_NAV_BAR_HEIGHT_PX);
+        this.bottom_nav_btn
+            .set_size_request(layout.viewport_width, VERTICAL_NAV_BAR_HEIGHT_PX);
+
+        this.session = Some(session);
+        this.layout = Some(layout);
+        this.hovered_index = None;
+        this.visible = true;
+        this.opened_at = Some(Instant::now());
+
+        if layer_shell::is_supported() {
+            layer_shell::set_monitor(&this.backdrop, None);
+            layer_shell::set_monitor(&this.window, None);
+            layer_shell::set_keyboard_mode(&this.window, KeyboardMode::Exclusive);
+        }
+
+        this.sync_selection_ui();
+
+        this.backdrop.show_all();
+        this.window.resize(1, 1);
+        this.window.show_all();
+        if !needs_scroll {
+            this.top_nav_btn.hide();
+            this.bottom_nav_btn.hide();
+        }
+        this.update_scroll_indicators();
+        this.window.present();
+        capture::set_watched_window(&this.window);
+
+        // Re-align scroll & top/bottom overflow indicators after GTK finishes initial allocation.
+        let d_post = Rc::downgrade(ui_rc);
+        glib::idle_add_local_once(move || {
+            if let Some(d) = d_post.upgrade() {
+                if let Ok(state) = d.try_borrow() {
+                    if state.visible {
+                        state.scroll_selected_into_view();
+                        state.update_scroll_indicators();
+                    }
+                }
+            }
+        });
+    }
+
+    fn page_step_px(&self) -> f64 {
+        if let Some(ref layout) = self.layout {
+            let row_step = f64::from(
+                layout
+                    .rows
+                    .first()
+                    .map(|r| r.row_height)
+                    .unwrap_or(self.config.vertical_icon_size_px + 14)
+                    + self.config.vertical_row_spacing_px,
+            );
+            (f64::from(layout.viewport_height) * 0.65).max(row_step)
+        } else {
+            240.0
+        }
+    }
+
+    fn scroll_by(&self, delta_px: f64) {
+        if !self.visible || delta_px.abs() <= 0.01 {
+            return;
+        }
+        let vadj = self.scroll.vadjustment();
+        let max_val = (vadj.upper() - vadj.page_size()).max(vadj.lower());
+        let next = (vadj.value() + delta_px).clamp(vadj.lower(), max_val);
+        vadj.set_value(next);
+        self.update_scroll_indicators();
+    }
+
+    fn handle_scroll(&self, ev: &EventScroll) -> glib::Propagation {
+        if !self.visible {
+            return glib::Propagation::Proceed;
+        }
+        let delta_px = match ev.direction() {
+            ScrollDirection::Up | ScrollDirection::Left => -92.0,
+            ScrollDirection::Down | ScrollDirection::Right => 92.0,
+            ScrollDirection::Smooth => {
+                let (dx, dy) = ev.delta();
+                let axis = if dy.abs() > 0.001 { dy } else { dx };
+                axis * 72.0
+            }
+            _ => 0.0,
+        };
+        self.scroll_by(delta_px);
+        glib::Propagation::Stop
+    }
+
+    fn rebuild_rows(
+        &mut self,
+        ui_rc: &Rc<RefCell<Self>>,
+        session: &SwitcherSession,
+        layout: &VerticalListLayout,
+        icon_index: &DesktopIconIndex,
+    ) {
+        for child in self.list_box.children() {
+            self.list_box.remove(&child);
+        }
+        self.rows.clear();
+        self.list_box
+            .set_spacing(self.config.vertical_row_spacing_px);
+
+        let icon_theme = IconTheme::default();
+        let is_light = self.theme_mode == ThemeMode::Light;
+
+        for (idx, (win, row_geo)) in session.windows.iter().zip(layout.rows.iter()).enumerate() {
+            let is_selected = idx == session.selected;
+            let selected_flag = Rc::new(Cell::new(is_selected));
+            let hovered_flag = Rc::new(Cell::new(false));
+
+            // InputOnly overlay above children so DrawingAreas never swallow hover, click, or scroll.
+            let event_box = EventBox::new();
+            event_box.set_visible_window(false);
+            event_box.set_above_child(true);
+            event_box.set_hexpand(true);
+            event_box.set_halign(Align::Fill);
+            event_box.add_events(
+                EventMask::BUTTON_PRESS_MASK
+                    | EventMask::ENTER_NOTIFY_MASK
+                    | EventMask::LEAVE_NOTIFY_MASK
+                    | EventMask::SCROLL_MASK
+                    | EventMask::SMOOTH_SCROLL_MASK,
+            );
+
+            let row_box = GtkBox::new(Orientation::Horizontal, 0);
+            row_box.set_hexpand(true);
+            row_box.set_halign(Align::Fill);
+            row_box.set_valign(Align::Center);
+            row_box.style_context().add_class("kanso-vswitcher-row");
+            if is_selected {
+                row_box.style_context().add_class("selected");
+            }
+            if win.minimized {
+                row_box.style_context().add_class("minimized");
+            }
+
+            let preview_size = row_geo.preview_size;
+            let icon_size = row_geo.icon_size;
+            let corner_radius = f64::from(
+                self.config
+                    .preview_corner_radius_px
+                    .clamp(0, preview_size / 2),
+            );
+
+            // 1. Left: live rounded-corner window preview (exact size of the icon).
+            let preview_area = DrawingArea::new();
+            preview_area.set_size_request(preview_size, preview_size);
+            preview_area.set_halign(Align::Start);
+            preview_area.set_valign(Align::Center);
+
+            let view_id = win.id;
+            let sel_for_draw = Rc::clone(&selected_flag);
+            let hov_for_draw = Rc::clone(&hovered_flag);
+            let is_minimized = win.minimized;
+            preview_area.connect_draw(move |area, cr| {
+                draw_square_preview(
+                    area,
+                    cr,
+                    view_id,
+                    corner_radius,
+                    sel_for_draw.get(),
+                    hov_for_draw.get(),
+                    is_light,
+                    is_minimized,
+                );
+                glib::Propagation::Stop
+            });
+
+            // 2. Middle: resolved app icon (2x classic horizontal icon size = 72x72px).
+            let candidates = icon_index.icon_candidates(&win.app_id);
+            let icon_pb = load_icon_pixbuf(&candidates, icon_theme.as_ref(), icon_size);
+            let icon_image = match icon_pb {
+                Some(ref pb) => Image::from_pixbuf(Some(pb)),
+                None => {
+                    let img =
+                        Image::from_icon_name(Some("application-x-executable"), IconSize::Dialog);
+                    img.set_pixel_size(icon_size);
+                    img
+                }
+            };
+            icon_image.set_size_request(icon_size, icon_size);
+            icon_image.set_margin_start(12);
+            icon_image.set_halign(Align::Start);
+            icon_image.set_valign(Align::Center);
+            icon_image.style_context().add_class("kanso-vswitcher-icon");
+
+            // 3. Right: left-aligned window title rendered on a locked primary-font baseline
+            // so tall Unicode glyphs / emojis never shift row heights or clip regular text.
+            let sanitized_title = win.display_title().replace(['\r', '\n', '\t'], " ");
+            let title_area = DrawingArea::new();
+            title_area.set_size_request(1, icon_size);
+            title_area.set_margin_start(14);
+            title_area.set_hexpand(true);
+            title_area.set_halign(Align::Fill);
+            title_area.set_valign(Align::Center);
+            title_area
+                .style_context()
+                .add_class("kanso-vswitcher-title");
+            title_area.connect_draw(move |area, cr| {
+                draw_left_aligned_title(area, cr, &sanitized_title);
+                glib::Propagation::Stop
+            });
+
+            row_box.pack_start(&preview_area, false, false, 0);
+            row_box.pack_start(&icon_image, false, false, 0);
+            row_box.pack_start(&title_area, true, true, 0);
+            event_box.add(&row_box);
+
+            // Mouse hovering rules matching the horizontal switcher:
+            // subtle colorless hover highlight alongside keyboard accent selection;
+            // hovering does NOT alter `session.selected`.
+            {
+                let row_enter = row_box.clone();
+                let preview_enter = preview_area.clone();
+                let hov_enter = Rc::clone(&hovered_flag);
+                let d_enter = Rc::clone(ui_rc);
+                event_box.connect_enter_notify_event(move |_, ev| {
+                    if ev.detail() != NotifyType::Inferior {
+                        hov_enter.set(true);
+                        row_enter.style_context().add_class("hovered");
+                        preview_enter.queue_draw();
+                        if let Ok(mut state) = d_enter.try_borrow_mut() {
+                            state.hovered_index = Some(idx);
+                        }
+                    }
+                    glib::Propagation::Proceed
+                });
+            }
+            {
+                let row_leave = row_box.clone();
+                let preview_leave = preview_area.clone();
+                let hov_leave = Rc::clone(&hovered_flag);
+                let d_leave = Rc::clone(ui_rc);
+                event_box.connect_leave_notify_event(move |_, ev| {
+                    if ev.detail() != NotifyType::Inferior {
+                        hov_leave.set(false);
+                        row_leave.style_context().remove_class("hovered");
+                        preview_leave.queue_draw();
+                        if let Ok(mut state) = d_leave.try_borrow_mut() {
+                            if state.hovered_index == Some(idx) {
+                                state.hovered_index = None;
+                            }
+                        }
+                    }
+                    glib::Propagation::Proceed
+                });
+            }
+
+            // Forward scroll events over rows directly to the vertical list.
+            {
+                let d_scroll = Rc::clone(ui_rc);
+                event_box.connect_scroll_event(move |_, ev| {
+                    if let Ok(state) = d_scroll.try_borrow() {
+                        return state.handle_scroll(ev);
+                    }
+                    glib::Propagation::Stop
+                });
+            }
+
+            // Left-click activates the clicked window; right-click cancels without switching.
+            let d_click = Rc::clone(ui_rc);
+            event_box.connect_button_press_event(move |_, ev| match ev.button() {
+                1 => {
+                    if let Ok(mut state) = d_click.try_borrow_mut() {
+                        if let Some(ref mut sess) = state.session {
+                            sess.select(idx);
+                        }
+                        state.commit_and_hide();
+                    }
+                    glib::Propagation::Stop
+                }
+                3 => {
+                    if let Ok(mut state) = d_click.try_borrow_mut() {
+                        state.cancel_and_hide();
+                    }
+                    glib::Propagation::Stop
+                }
+                _ => glib::Propagation::Proceed,
+            });
+
+            self.list_box.pack_start(&event_box, false, false, 0);
+            self.rows.push(RowWidgets {
+                view_id: win.id,
+                event_box,
+                row_box,
+                preview_area,
+                title_area,
+                selected_flag,
+            });
+        }
+    }
+
+    fn step_selection(&mut self, dir: StepDirection) {
+        if let Some(ref mut sess) = self.session {
+            sess.step(dir);
+        }
+        self.sync_selection_ui();
+    }
+
+    fn scroll_selected_into_view(&self) {
+        let Some(ref sess) = self.session else {
+            return;
+        };
+        let sel = sess.selected;
+        let vadj = self.scroll.vadjustment();
+        let lower = vadj.lower();
+        let page = vadj.page_size();
+        let max_scroll = (vadj.upper() - page).max(lower);
+
+        if max_scroll > lower {
+            let target_y = if let Some(row) = self.rows.get(sel) {
+                let alloc = row.event_box.allocation();
+                if alloc.height() > 0 && page > 0.0 {
+                    let row_top = f64::from(alloc.y());
+                    let row_bottom = row_top + f64::from(alloc.height());
+                    let row_center = (row_top + row_bottom) * 0.5;
+                    if sel == 0 {
+                        lower
+                    } else if sel + 1 >= self.rows.len() {
+                        max_scroll
+                    } else {
+                        (row_center - page * 0.5).clamp(lower, max_scroll)
+                    }
+                } else if let Some(ref layout) = self.layout {
+                    scroll_offset_for_row(layout, sel).clamp(lower, max_scroll)
+                } else {
+                    lower
+                }
+            } else {
+                lower
+            };
+            vadj.set_value(target_y);
+        } else if let Some(ref layout) = self.layout {
+            if layout.needs_scroll {
+                vadj.set_value(scroll_offset_for_row(layout, sel));
+            }
+        }
+    }
+
+    fn sync_selection_ui(&self) {
+        let Some(ref sess) = self.session else {
+            return;
+        };
+        let sel = sess.selected;
+
+        for (idx, row) in self.rows.iter().enumerate() {
+            let is_sel = idx == sel;
+            row.selected_flag.set(is_sel);
+            let ctx = row.row_box.style_context();
+            if is_sel {
+                ctx.add_class("selected");
+            } else {
+                ctx.remove_class("selected");
+            }
+            row.preview_area.queue_draw();
+            row.title_area.queue_draw();
+        }
+
+        self.scroll_selected_into_view();
+        self.update_scroll_indicators();
+    }
+
+    fn update_scroll_indicators(&self) {
+        let needs_scroll = self
+            .layout
+            .as_ref()
+            .map(|l| l.needs_scroll)
+            .unwrap_or(false);
+        if !self.visible || !needs_scroll {
+            let changed = self.fade_top.replace(false) || self.fade_bottom.replace(false);
+            set_vertical_nav_indicator(&self.top_nav_btn, &self.top_count_label, 0);
+            set_vertical_nav_indicator(&self.bottom_nav_btn, &self.bottom_count_label, 0);
+            if changed {
+                if let Some(vp) = self.scroll.child() {
+                    vp.queue_draw();
+                }
+            }
+            return;
+        }
+
+        let vadj = self.scroll.vadjustment();
+        let page = vadj.page_size();
+        let upper = vadj.upper();
+        let (intervals, view_top, view_height, total_height): (Vec<(f64, f64)>, f64, f64, f64) =
+            if page > 1.0
+                && upper > page + 1.0
+                && self
+                    .rows
+                    .iter()
+                    .all(|r| r.event_box.allocation().height() > 0)
+            {
+                let ivs = self
+                    .rows
+                    .iter()
+                    .map(|r| {
+                        let a = r.event_box.allocation();
+                        (f64::from(a.y()), f64::from(a.y() + a.height()))
+                    })
+                    .collect();
+                (ivs, vadj.value(), page, upper)
+            } else if let Some(ref layout) = self.layout {
+                let ivs = layout
+                    .rows
+                    .iter()
+                    .map(|r| (f64::from(r.y_offset), f64::from(r.y_offset + r.row_height)))
+                    .collect();
+                (
+                    ivs,
+                    vadj.value(),
+                    f64::from(layout.viewport_height),
+                    f64::from(layout.content_height),
+                )
+            } else {
+                (Vec::new(), 0.0, 0.0, 0.0)
+            };
+
+        let (top_count, bottom_count) =
+            compute_vertical_overflow_counts(&intervals, view_top, view_height, total_height);
+        let next_ft = top_count > 0;
+        let next_fb = bottom_count > 0;
+        let fade_changed = self.fade_top.replace(next_ft) != next_ft
+            || self.fade_bottom.replace(next_fb) != next_fb;
+
+        set_vertical_nav_indicator(&self.top_nav_btn, &self.top_count_label, top_count);
+        set_vertical_nav_indicator(&self.bottom_nav_btn, &self.bottom_count_label, bottom_count);
+
+        // Always redraw viewport when scrolling with an active gradient mask so GTK's
+        // bin_window scroll blit cannot smear faded edge pixels.
+        if fade_changed || next_ft || next_fb {
+            if let Some(vp) = self.scroll.child() {
+                vp.queue_draw();
+            }
+        }
+    }
+
+    pub fn on_frame_ready(&self, view_id: i64) {
+        if !self.visible {
+            return;
+        }
+        for row in &self.rows {
+            if row.view_id == view_id {
+                row.preview_area.queue_draw();
+                break;
+            }
+        }
+    }
+
+    pub fn on_kb_enter(&mut self, alt_held: bool) {
+        if !self.visible {
+            return;
+        }
+        let hold_mode = self.session.as_ref().map(|s| s.hold_mode).unwrap_or(false);
+        if hold_mode && !alt_held {
+            self.commit_and_hide();
+        }
+    }
+
+    pub fn on_alt_released(&mut self) {
+        if !self.visible {
+            return;
+        }
+        let hold_mode = self.session.as_ref().map(|s| s.hold_mode).unwrap_or(false);
+        if hold_mode {
+            self.commit_and_hide();
+        }
+    }
+
+    fn commit_and_hide(&mut self) {
+        let target = self
+            .session
+            .as_ref()
+            .and_then(|s| s.selected_window())
+            .map(|w| (w.id, w.minimized));
+
+        self.hide_surfaces();
+
+        if let Some(disp) = Display::default() {
+            disp.sync();
+        }
+
+        if let Some((view_id, was_minimized)) = target {
+            if let Some(sock) = self.paths.wayfire_socket() {
+                if let Ok(mut ipc) = WayfireIpc::connect(&sock) {
+                    if let Err(err) = ipc.activate_window(view_id, was_minimized) {
+                        eprintln!("[kanso-switcher] {err}");
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn cancel_and_hide(&mut self) {
+        self.hide_surfaces();
+    }
+
+    fn hide_surfaces(&mut self) {
+        capture::stop_all_captures();
+        self.visible = false;
+        self.opened_at = None;
+        self.session = None;
+        self.layout = None;
+        self.hovered_index = None;
+        self.window.hide();
+        self.backdrop.hide();
+    }
+
+    pub fn destroy(&mut self) {
+        self.hide_surfaces();
+        capture::clear_watched_window();
+        unsafe {
+            self.window.destroy();
+            self.backdrop.destroy();
+        }
+    }
+}
+
+fn build_vertical_nav_button(icon_name: &str) -> (Button, Label) {
+    let btn = Button::new();
+    btn.set_relief(ReliefStyle::None);
+    btn.set_can_focus(false);
+    btn.set_hexpand(true);
+    btn.set_halign(Align::Fill);
+    btn.set_valign(Align::Center);
+    btn.add_events(
+        EventMask::BUTTON_PRESS_MASK | EventMask::SCROLL_MASK | EventMask::SMOOTH_SCROLL_MASK,
+    );
+    btn.style_context().add_class("kanso-vswitcher-nav-btn");
+    btn.style_context().add_class("empty");
+    btn.set_sensitive(false);
+
+    let hbox = GtkBox::new(Orientation::Horizontal, 8);
+    hbox.set_halign(Align::Center);
+    hbox.set_valign(Align::Center);
+
+    let icon = Image::from_icon_name(Some(icon_name), IconSize::LargeToolbar);
+    icon.set_pixel_size(22);
+    icon.set_valign(Align::Center);
+
+    let count_label = Label::new(None);
+    count_label.set_valign(Align::Center);
+    count_label
+        .style_context()
+        .add_class("kanso-vswitcher-nav-count");
+
+    hbox.pack_start(&icon, false, false, 0);
+    hbox.pack_start(&count_label, false, false, 0);
+    btn.add(&hbox);
+
+    (btn, count_label)
+}
+
+fn set_vertical_nav_indicator(btn: &Button, count_label: &Label, count: usize) {
+    let ctx = btn.style_context();
+    if count > 0 {
+        count_label.set_text(&count.to_string());
+        ctx.remove_class("empty");
+        btn.set_sensitive(true);
+    } else {
+        count_label.set_text("");
+        ctx.add_class("empty");
+        btn.set_sensitive(false);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_square_preview(
+    area: &DrawingArea,
+    cr: &cairo::Context,
+    view_id: i64,
+    radius: f64,
+    selected: bool,
+    hovered: bool,
+    is_light: bool,
+    minimized: bool,
+) {
+    let aw = f64::from(area.allocated_width());
+    let ah = f64::from(area.allocated_height());
+    if aw <= 1.0 || ah <= 1.0 {
+        return;
+    }
+
+    let _ = cr.save();
+    cairo_rounded_rect(cr, 0.0, 0.0, aw, ah, radius);
+    cr.clip();
+
+    // Subtle backing so translucent Acrylic windows stay crisp and readable.
+    if is_light {
+        cr.set_source_rgba(0.88, 0.90, 0.93, 0.62);
+    } else {
+        cr.set_source_rgba(0.07, 0.07, 0.08, 0.56);
+    }
+    let _ = cr.paint();
+
+    if let Some(thumb) = capture::get_cached_thumb(view_id) {
+        let sw = f64::from(thumb.width());
+        let sh = f64::from(thumb.height());
+        if sw > 0.0 && sh > 0.0 {
+            let src_aspect = sw / sh;
+            let extremity = src_aspect.max(1.0 / src_aspect);
+            // Cover-fill the square preview cleanly edge-to-edge for normal desktop ratios
+            // (4:3, 16:10, 16:9, portrait); gracefully letterbox ultra-extreme slivers.
+            let scale = if extremity <= 2.6 {
+                (aw / sw).max(ah / sh)
+            } else {
+                (aw / sw).min(ah / sh)
+            };
+            let dw = sw * scale;
+            let dh = sh * scale;
+            let ox = ((aw - dw) * 0.5).floor();
+            let oy = ((ah - dh) * 0.5).floor();
+
+            cr.translate(ox, oy);
+            cr.scale(scale, scale);
+            let _ = cr.set_source_surface(&thumb, 0.0, 0.0);
+            cr.source().set_filter(cairo::Filter::Bilinear);
+            if minimized {
+                let _ = cr.paint_with_alpha(0.76);
+            } else {
+                let _ = cr.paint();
+            }
+        }
+    } else {
+        // Minimalist window wireframe silhouette while uncaptured / minimized so we don't
+        // duplicate the large 72px app icon sitting directly beside this tile.
+        let pad = (aw * 0.16).round();
+        let w = (aw - pad * 2.0).max(8.0);
+        let h = (ah - pad * 2.0).max(8.0);
+        let fg = if is_light { 0.15 } else { 0.92 };
+        cairo_rounded_rect(cr, pad, pad, w, h, 4.0);
+        cr.set_source_rgba(fg, fg, fg, 0.08);
+        let _ = cr.fill_preserve();
+        cr.set_source_rgba(fg, fg, fg, 0.20);
+        cr.set_line_width(1.0);
+        let _ = cr.stroke();
+
+        // Top mini titlebar bar inside silhouette.
+        let bar_h = (h * 0.22).clamp(6.0, 12.0);
+        cr.rectangle(pad + 1.0, pad + 1.0, (w - 2.0).max(1.0), bar_h);
+        cr.set_source_rgba(fg, fg, fg, 0.12);
+        let _ = cr.fill();
+    }
+
+    let _ = cr.restore();
+
+    // Crisp hairline contour matching horizontal switcher selection/hover rules.
+    let inset = if selected { 0.75 } else { 0.5 };
+    cairo_rounded_rect(
+        cr,
+        inset,
+        inset,
+        aw - inset * 2.0,
+        ah - inset * 2.0,
+        (radius - inset).max(0.0),
+    );
+    if selected {
+        let (ar, ag, ab) = lookup_accent_rgba(area);
+        cr.set_source_rgba(ar, ag, ab, 0.90);
+        cr.set_line_width(1.5);
+    } else if hovered {
+        if is_light {
+            cr.set_source_rgba(0.0, 0.0, 0.0, 0.24);
+        } else {
+            cr.set_source_rgba(1.0, 1.0, 1.0, 0.24);
+        }
+        cr.set_line_width(1.0);
+    } else if is_light {
+        cr.set_source_rgba(0.0, 0.0, 0.0, 0.14);
+        cr.set_line_width(1.0);
+    } else {
+        cr.set_source_rgba(1.0, 1.0, 1.0, 0.14);
+        cr.set_line_width(1.0);
+    }
+    let _ = cr.stroke();
+}
+
+fn draw_left_aligned_title(area: &DrawingArea, cr: &cairo::Context, text: &str) {
+    if text.is_empty() {
+        return;
+    }
+    let aw = f64::from(area.allocated_width()).max(1.0);
+    let ah = f64::from(area.allocated_height()).max(1.0);
+    let pad_right = 4.0;
+    let max_w = (aw - pad_right).max(1.0);
+
+    // Reference metrics strictly from the primary UI font ("Ag") so mixed-script
+    // fallback fonts (e.g. emojis, Tibetan, combining marks) never shift baselines.
+    let ref_layout = area.create_pango_layout(Some("Ag"));
+    let (_ref_ink, ref_log) = ref_layout.pixel_extents();
+    let ref_h = f64::from(ref_log.height().max(1));
+    let ref_baseline = f64::from(ref_layout.baseline()) / f64::from(pango::SCALE);
+    let target_baseline = vertical_title_baseline(ah, ref_h, ref_baseline);
+
+    let layout = area.create_pango_layout(Some(text));
+    layout.set_single_paragraph_mode(true);
+    layout.set_ellipsize(EllipsizeMode::End);
+    layout.set_width((max_w * f64::from(pango::SCALE)).round() as i32);
+
+    let actual_baseline = f64::from(layout.baseline()) / f64::from(pango::SCALE);
+    let x = 0.0;
+    let y = (target_baseline - actual_baseline).round();
+
+    cr.save().ok();
+    cr.rectangle(0.0, 0.0, aw, ah);
+    cr.clip();
+    gtk::render_layout(&area.style_context(), cr, x, y, &layout);
+    cr.restore().ok();
+}

@@ -34,6 +34,8 @@ pub struct IpcResponse {
     #[serde(default)]
     pub selected_index: Option<usize>,
     #[serde(default)]
+    pub layout_mode: Option<String>,
+    #[serde(default)]
     pub message: Option<String>,
 }
 
@@ -44,6 +46,7 @@ impl IpcResponse {
             visible,
             window_count: None,
             selected_index: None,
+            layout_mode: None,
             message: None,
         }
     }
@@ -54,6 +57,7 @@ impl IpcResponse {
             visible: false,
             window_count: None,
             selected_index: None,
+            layout_mode: None,
             message: Some(msg.into()),
         }
     }
@@ -103,6 +107,7 @@ mod tests {
             visible: true,
             window_count: Some(5),
             selected_index: Some(1),
+            layout_mode: Some("vertical".to_string()),
             message: None,
         };
         let encoded_resp = serde_json::to_string(&resp).unwrap();
