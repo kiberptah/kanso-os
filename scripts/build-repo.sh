@@ -266,6 +266,8 @@ build_one_pkgdir() {
         tar -C "${REPO_ROOT}/apps" --exclude='target' -czf "${stage_dir}/kanso-settings-src.tar.gz" kanso-settings
     elif [[ "${pkgname}" == "kanso-launcher" ]]; then
         tar -C "${REPO_ROOT}/apps" --exclude='target' -czf "${stage_dir}/kanso-launcher-src.tar.gz" kanso-launcher
+    elif [[ "${pkgname}" == "kanso-prompter" ]]; then
+        tar -C "${REPO_ROOT}/apps" --exclude='target' -czf "${stage_dir}/kanso-prompter-src.tar.gz" kanso-prompter
     fi
 
     (
@@ -352,6 +354,7 @@ main() {
         wayfire-plugins-extra
         pixdecor
         sfwbar
+        kanso-prompter
     )
     local seen_local=" "
     local pkg

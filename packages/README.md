@@ -11,6 +11,7 @@ This directory contains:
   * `kanso-repo-config/` — Configures `[kanso]` above `[extra]` in `/etc/pacman.conf` and wires staged mirrorlists idempotently.
   * `kanso-desktop-config/` — Packages `configs/` into `/etc/skel`, `/etc/`, `/usr/bin`, and `/usr/share/backgrounds` (Stage 2).
   * `kanso-launcher/` — Packages `apps/kanso-launcher/` (taskbar-attached GTK3/`gtk-layer-shell`/Rust app launcher).
+  * `kanso-prompter/` — Packages `apps/kanso-prompter/` (standalone D-Bus-activated GTK3/Rust `org.gnome.keyring.SystemPrompter` for `oo7-daemon`).
   * `kanso-settings/` — Packages `apps/kanso-settings/` (Stage 5).
   * `ttf-google-sans/` — Packages the official Google Fonts OFL `Google Sans` variable font family (`v14.000`).
 

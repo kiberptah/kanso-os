@@ -100,6 +100,28 @@ class TestSyncOo7Pam(unittest.TestCase):
             self.assertFalse(mod.sync_oo7_pam(root))
             self.assertEqual(greetd.read_text(encoding="utf-8"), custom_greetd)
 
+    def test_oo7_systemd_overrides_and_wayfire_blank_unlock(self) -> None:
+        portal_unit = REPO_ROOT / "configs" / "etc" / "systemd" / "user" / "oo7-portal.service"
+        self.assertTrue(portal_unit.is_file())
+        portal_text = portal_unit.read_text(encoding="utf-8")
+        portal_active_lines = [
+            ln.strip() for ln in portal_text.splitlines() if ln.strip() and not ln.strip().startswith("#")
+        ]
+        self.assertIn("BusName=org.freedesktop.impl.portal.desktop.oo7", portal_active_lines)
+        self.assertIn("ConditionUser=!@system", portal_active_lines)
+        self.assertFalse(any(ln.startswith("Requisite=") for ln in portal_active_lines))
+
+        old_dropin = REPO_ROOT / "configs" / "etc" / "systemd" / "user" / "oo7-portal.service.d" / "kanso.conf"
+        self.assertFalse(old_dropin.exists())
+
+        daemon_dropin = REPO_ROOT / "configs" / "etc" / "systemd" / "user" / "oo7-daemon.service.d" / "kanso.conf"
+        self.assertTrue(daemon_dropin.is_file())
+        self.assertIn("ConditionUser=!@system", daemon_dropin.read_text(encoding="utf-8"))
+
+        wayfire_ini = (REPO_ROOT / "configs" / "skel" / ".config" / "wayfire.ini").read_text(encoding="utf-8")
+        self.assertIn("dbus-update-activation-environment --systemd WAYLAND_DISPLAY XDG_CURRENT_DESKTOP=wayfire", wayfire_ini)
+        self.assertIn("kanso-prompter unlock-blank", wayfire_ini)
+
 
 if __name__ == "__main__":
     unittest.main()

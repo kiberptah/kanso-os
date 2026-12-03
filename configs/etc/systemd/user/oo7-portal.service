@@ -1,0 +1,13 @@
+# Kanso OS — Override upstream oo7-portal.service without Requisite=graphical-session.target
+# (systemd ignores empty Requisite= in drop-ins; matches xdg-desktop-portal-gtk/wlr on Wayfire).
+[Unit]
+Description=Secret portal service (oo7 implementation)
+PartOf=graphical-session.target
+After=graphical-session.target
+Wants=xdg-desktop-portal.service
+ConditionUser=!@system
+
+[Service]
+Type=dbus
+BusName=org.freedesktop.impl.portal.desktop.oo7
+ExecStart=/usr/lib/oo7-portal

@@ -2,7 +2,7 @@
 
 pkgname=kanso-desktop-config
 pkgver=0.1.0
-pkgrel=26
+pkgrel=27
 pkgdesc='Kanso OS turnkey /etc/skel desktop configs, dual Dark/Light Acrylic themes, greetd-regreet templates, and kanso-theme-toggle'
 arch=('any')
 url='https://github.com/kiberptah/kanso-os'
@@ -10,6 +10,7 @@ license=('MIT')
 depends=(
   'adw-gtk-theme'
   'bibata-cursor-theme-bin'
+  'kanso-prompter'
   'kvantum'
   'oo7'
   'papirus-icon-theme'
@@ -76,11 +77,13 @@ package() {
   install -Dm644 "${src}/etc/profile.d/50-kanso-session.sh" \
     "${pkgdir}/etc/profile.d/50-kanso-session.sh"
 
-  # 6. oo7 Secret Service PAM helper, portal drop-in, and systemd user preset
+  # 6. oo7 Secret Service PAM helper, portal override unit, daemon drop-in, and systemd user preset
   install -Dm755 "${src}/lib/sync-oo7-pam.py" \
     "${pkgdir}/usr/lib/kanso/sync-oo7-pam.py"
-  install -Dm644 "${src}/etc/systemd/user/oo7-portal.service.d/kanso.conf" \
-    "${pkgdir}/usr/lib/systemd/user/oo7-portal.service.d/kanso.conf"
+  install -Dm644 "${src}/etc/systemd/user/oo7-portal.service" \
+    "${pkgdir}/etc/systemd/user/oo7-portal.service"
+  install -Dm644 "${src}/etc/systemd/user/oo7-daemon.service.d/kanso.conf" \
+    "${pkgdir}/usr/lib/systemd/user/oo7-daemon.service.d/kanso.conf"
   install -Dm644 "${src}/etc/systemd/user-preset/50-kanso.preset" \
     "${pkgdir}/usr/lib/systemd/user-preset/50-kanso.preset"
 }

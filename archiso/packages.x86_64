@@ -30,6 +30,7 @@ kanso-mirrorlist
 kanso-repo-config
 kanso-desktop-config
 kanso-launcher
+kanso-prompter
 kanso-settings
 
 # === Graphics, NVIDIA Open & Wayland Plumbing ===
