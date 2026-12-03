@@ -6,9 +6,14 @@ window.background {
     color: @kanso_fg;
 }
 
-headerbar {
-    background-color: @kanso_bg_elevated;
-    border-bottom: 1px solid @kanso_border;
+headerbar,
+headerbar:backdrop,
+.titlebar,
+.titlebar:backdrop {
+    background-color: transparent;
+    background-image: none;
+    border-bottom: none;
+    box-shadow: none;
 }
 
 /* Match pixdecor Fluent symbolic titlebar buttons across GTK4 CSD windows */

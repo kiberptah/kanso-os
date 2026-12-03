@@ -68,6 +68,8 @@ class TestKansoThemeToggle(unittest.TestCase):
             parser.read_string(wf_text)
             self.assertEqual(parser["blur"]["tint_color"], "0.957 0.965 0.980 1.0")
             self.assertEqual(parser["pixdecor"]["button_layout"], ":minimize,maximize,close")
+            self.assertEqual(parser["pixdecor"]["fg_color"], "0.482 0.482 0.482 0.500")
+            self.assertEqual(parser["pixdecor"]["bg_color"], "0.482 0.482 0.482 0.500")
             self.assertEqual(
                 parser["animate"]["fade_enabled_for"],
                 'type equals "overlay" & !(app_id is "sfwbar-preview") & !(app_id is "kanso-launcher-backdrop") & !(app_id is "kanso-switcher") & !(app_id is "kanso-switcher-backdrop")',
@@ -94,6 +96,47 @@ class TestKansoThemeToggle(unittest.TestCase):
             self.assertIn("tokens-dark.css", (cfg / "kanso" / "tokens.css").read_text(encoding="utf-8"))
             self.assertIn("gtk-icon-theme-name=Kanso-Fluent-Dark", (cfg / "gtk-3.0" / "settings.ini").read_text(encoding="utf-8"))
             self.assertIn("theme=KansoAcrylicDark", (cfg / "Kvantum" / "kvantum.kvconfig").read_text(encoding="utf-8"))
+            wf_dark_parser = configparser.ConfigParser(interpolation=None, strict=False)
+            wf_dark_parser.read_string((cfg / "wayfire.ini").read_text(encoding="utf-8"))
+            self.assertEqual(wf_dark_parser["pixdecor"]["fg_color"], "0.043 0.043 0.043 0.500")
+            self.assertEqual(wf_dark_parser["pixdecor"]["bg_color"], "0.043 0.043 0.043 0.500")
+
+    def test_header_colors_match_acrylic_body_seamlessly(self) -> None:
+        wf_parser = configparser.ConfigParser(interpolation=None, strict=False)
+        wf_parser.read_string((SKEL_DIR / ".config" / "wayfire.ini").read_text(encoding="utf-8"))
+        # Premultiplied rgba(22, 22, 22, 0.50) = (0.043, 0.043, 0.043, 0.500)
+        self.assertEqual(wf_parser["pixdecor"]["fg_color"], "0.043 0.043 0.043 0.500")
+        self.assertEqual(wf_parser["pixdecor"]["bg_color"], "0.043 0.043 0.043 0.500")
+
+        for gtk_css_rel in (".config/gtk-3.0/gtk.css", ".config/gtk-4.0/gtk.css"):
+            css = (SKEL_DIR / gtk_css_rel).read_text(encoding="utf-8")
+            self.assertIn("headerbar,", css)
+            self.assertIn("background-color: transparent;", css)
+            self.assertIn("background-image: none;", css)
+            self.assertIn("border-bottom: none;", css)
+            self.assertIn("box-shadow: none;", css)
+
+        # Custom surface opacity in tokens-dark.css is preserved in premultiplied pixdecor colors
+        with tempfile.TemporaryDirectory() as tmp:
+            home = self._make_fake_home(tmp)
+            tokens_dark = home / ".config" / "kanso" / "tokens-dark.css"
+            tokens_dark.write_text(
+                tokens_dark.read_text(encoding="utf-8").replace(
+                    "rgba(22, 22, 22, 0.50)", "rgba(22, 22, 22, 0.80)"
+                ),
+                encoding="utf-8",
+            )
+            proc = subprocess.run(
+                [sys.executable, str(THEME_CLI), "--mode", "dark", "--home", str(home)],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            p = configparser.ConfigParser(interpolation=None, strict=False)
+            p.read_string((home / ".config" / "wayfire.ini").read_text(encoding="utf-8"))
+            self.assertEqual(p["pixdecor"]["fg_color"], "0.069 0.069 0.069 0.800")
+            self.assertEqual(p["pixdecor"]["bg_color"], "0.069 0.069 0.069 0.800")
 
     def test_gtk3_thunar_translucent_and_accent_highlight_rules(self) -> None:
         gtk3_css = (SKEL_DIR / ".config" / "gtk-3.0" / "gtk.css").read_text(encoding="utf-8")

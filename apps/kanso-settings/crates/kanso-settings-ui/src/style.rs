@@ -402,7 +402,7 @@ const FALLBACK_TOKENS: &str = r#"
 @define-color kanso_urgent       #f87171;
 @define-color window_bg_color    #1c1c1c;
 @define-color view_bg_color      #181818;
-@define-color headerbar_bg_color #242424;
+@define-color headerbar_bg_color #161616;
 @define-color sidebar_bg_color   #242424;
 @define-color dialog_bg_color    #282828;
 @define-color popover_bg_color   #282828;

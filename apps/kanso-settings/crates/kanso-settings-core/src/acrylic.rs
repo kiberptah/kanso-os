@@ -234,6 +234,18 @@ impl RgbaColor {
         }
     }
 
+    /// Returns a premultiplied-alpha color matching Wayfire's `wf::color_t` / `OpenGL::clear`
+    /// blending contract (`r * a, g * a, b * a, a`).
+    pub fn premultiplied_with_alpha(self, alpha: f64) -> Self {
+        let a = alpha.clamp(0.0, 1.0);
+        Self {
+            r: (self.r * a).clamp(0.0, 1.0),
+            g: (self.g * a).clamp(0.0, 1.0),
+            b: (self.b * a).clamp(0.0, 1.0),
+            a,
+        }
+    }
+
     pub fn to_rgb_u8(self) -> (u8, u8, u8) {
         (
             (self.r.clamp(0.0, 1.0) * 255.0).round() as u8,
@@ -632,15 +644,17 @@ struct PixdecorNeutralPalette {
 fn neutral_pixdecor_palette(mode: ThemeMode) -> PixdecorNeutralPalette {
     match mode {
         ThemeMode::Dark => PixdecorNeutralPalette {
-            fg: RgbaColor::new(0.125, 0.125, 0.125, 0.57),
-            bg: RgbaColor::new(0.086, 0.086, 0.086, 0.46),
+            // Exact straight-alpha body color matching @kanso_bg (rgba(22, 22, 22, bg_alpha))
+            fg: RgbaColor::from_rgb_u8(22, 22, 22),
+            bg: RgbaColor::from_rgb_u8(22, 22, 22),
             fg_text: RgbaColor::new(0.950, 0.950, 0.950, 1.0),
             bg_text: RgbaColor::new(0.640, 0.640, 0.640, 1.0),
             button: RgbaColor::new(0.950, 0.950, 0.950, 0.90),
         },
         ThemeMode::Light => PixdecorNeutralPalette {
-            fg: RgbaColor::new(0.965, 0.965, 0.965, 0.57),
-            bg: RgbaColor::new(0.925, 0.925, 0.925, 0.46),
+            // Exact straight-alpha body color matching @kanso_bg (rgba(246, 246, 246, bg_alpha))
+            fg: RgbaColor::from_rgb_u8(246, 246, 246),
+            bg: RgbaColor::from_rgb_u8(246, 246, 246),
             fg_text: RgbaColor::new(0.094, 0.094, 0.094, 1.0),
             bg_text: RgbaColor::new(0.380, 0.380, 0.380, 1.0),
             button: RgbaColor::new(0.094, 0.094, 0.094, 0.87),
@@ -863,14 +877,7 @@ pub fn apply_acrylic_config(
     };
 
     let pal = neutral_pixdecor_palette(cfg.mode);
-    let (pix_fg_alpha, pix_bg_alpha) = if bg_alpha >= 0.995 {
-        (1.00, 1.00)
-    } else {
-        (
-            (bg_alpha + 0.07).clamp(0.35, 0.98),
-            (bg_alpha - 0.04).clamp(0.28, 0.96),
-        )
-    };
+    let pix_alpha = if bg_alpha >= 0.995 { 1.00 } else { bg_alpha };
 
     updates.insert(
         "pixdecor".to_string(),
@@ -884,11 +891,11 @@ pub fn apply_acrylic_config(
             ("shadow_radius".to_string(), shadow_radius.to_string()),
             (
                 "fg_color".to_string(),
-                pal.fg.with_alpha(pix_fg_alpha).to_wayfire_str(),
+                pal.fg.premultiplied_with_alpha(pix_alpha).to_wayfire_str(),
             ),
             (
                 "bg_color".to_string(),
-                pal.bg.with_alpha(pix_bg_alpha).to_wayfire_str(),
+                pal.bg.premultiplied_with_alpha(pix_alpha).to_wayfire_str(),
             ),
             ("fg_text_color".to_string(), pal.fg_text.to_wayfire_str()),
             ("bg_text_color".to_string(), pal.bg_text.to_wayfire_str()),
@@ -1494,7 +1501,7 @@ pub fn render_tokens_css(
 @define-color window_fg_color              #f2f2f2;\n\
 @define-color view_bg_color                #181818;\n\
 @define-color view_fg_color                #f2f2f2;\n\
-@define-color headerbar_bg_color           #242424;\n\
+@define-color headerbar_bg_color           #161616;\n\
 @define-color headerbar_fg_color           #f2f2f2;\n\
 @define-color headerbar_shade_color        rgba(0, 0, 0, 0.36);\n\
 @define-color headerbar_darker_shade_color rgba(0, 0, 0, 0.85);\n\
@@ -1546,7 +1553,7 @@ pub fn render_tokens_css(
 @define-color window_fg_color              #181818;\n\
 @define-color view_bg_color                #ffffff;\n\
 @define-color view_fg_color                #181818;\n\
-@define-color headerbar_bg_color           #ececec;\n\
+@define-color headerbar_bg_color           #f6f6f6;\n\
 @define-color headerbar_fg_color           #181818;\n\
 @define-color headerbar_border_color       rgba(0, 0, 0, 0.18);\n\
 @define-color headerbar_shade_color        rgba(0, 0, 0, 0.12);\n\
@@ -1841,15 +1848,38 @@ mod tests {
         assert_eq!(reloaded.opaque_apps, vec!["mpv", "steam"]);
 
         // Confirm window surfaces and pixdecor chrome are pure neutral grayscale (R == G == B)
+        // and that pixdecor fg_color/bg_color are premultiplied to match @kanso_bg seamlessly.
         let fg_applied =
             RgbaColor::from_wayfire_str(&get_key(&wf, "pixdecor", "fg_color").unwrap()).unwrap();
+        let bg_applied =
+            RgbaColor::from_wayfire_str(&get_key(&wf, "pixdecor", "bg_color").unwrap()).unwrap();
         assert!((fg_applied.r - fg_applied.g).abs() < 1e-4);
         assert!((fg_applied.g - fg_applied.b).abs() < 1e-4);
+        assert_eq!(fg_applied, bg_applied);
+        let expected_dark_premul = (22.0 / 255.0) * cfg.surface_opacity;
+        assert!((fg_applied.r - expected_dark_premul).abs() < 1e-3);
+        assert!((fg_applied.a - cfg.surface_opacity).abs() < 1e-3);
         let css_applied = fs::read_to_string(paths.tokens_dark_css()).unwrap();
         assert!(css_applied.contains("rgba(22, 22, 22,"));
         assert!(
             css_applied.contains("@define-color accent_bg_color                   @kanso_accent;")
         );
+
+        // Light mode also premultiplies rgba(246, 246, 246, surface_opacity) for pixdecor
+        let mut light_cfg = cfg.clone();
+        light_cfg.mode = ThemeMode::Light;
+        light_cfg.surface_opacity = 0.50;
+        apply_acrylic_config(&paths, &light_cfg, false).unwrap();
+        let wf_light = fs::read_to_string(paths.wayfire_ini()).unwrap();
+        let fg_light =
+            RgbaColor::from_wayfire_str(&get_key(&wf_light, "pixdecor", "fg_color").unwrap())
+                .unwrap();
+        let bg_light =
+            RgbaColor::from_wayfire_str(&get_key(&wf_light, "pixdecor", "bg_color").unwrap())
+                .unwrap();
+        assert_eq!(fg_light, bg_light);
+        assert!((fg_light.r - (246.0 / 255.0) * 0.50).abs() < 1e-3);
+        assert!((fg_light.a - 0.50).abs() < 1e-3);
 
         // Applying Performance removes all transparency across CSS tokens, pixdecor, foot, and unfocused window opacity
         cfg.apply_preset(AcrylicPreset::Performance);

@@ -36,8 +36,7 @@ MODES: dict[str, dict[str, str]] = {
         "wf_noise": "0.030",
         "wf_vibrancy": "0.25",
         "wf_contrast": "1.00",
-        "pix_fg": "0.125 0.125 0.125 0.57",
-        "pix_bg": "0.086 0.086 0.086 0.46",
+        "pix_body_rgb": "22",
         "pix_fg_text": "0.950 0.950 0.950 1.0",
         "pix_bg_text": "0.640 0.640 0.640 1.0",
         "pix_btn": "0.950 0.950 0.950 0.90",
@@ -61,8 +60,7 @@ MODES: dict[str, dict[str, str]] = {
         "wf_noise": "0.030",
         "wf_vibrancy": "0.25",
         "wf_contrast": "1.00",
-        "pix_fg": "0.965 0.965 0.965 0.57",
-        "pix_bg": "0.925 0.925 0.925 0.46",
+        "pix_body_rgb": "246",
         "pix_fg_text": "0.094 0.094 0.094 1.0",
         "pix_bg_text": "0.380 0.380 0.380 1.0",
         "pix_btn": "0.094 0.094 0.094 0.87",
@@ -108,6 +106,28 @@ def update_ini_keys(text: str, section_updates: dict[str, dict[str, str]], space
 
     flush_missing(current_section)
     return "\n".join(out) + "\n"
+
+
+def read_kanso_bg_alpha(tokens_path: Path, default: float = 0.50) -> float:
+    if tokens_path.is_file():
+        for line in tokens_path.read_text(encoding="utf-8").splitlines():
+            m = re.match(
+                r"^\s*@define-color\s+kanso_bg\s+rgba\(\s*\d+\s*,\s*\d+\s*,\s*\d+\s*,\s*([0-9.]+)\s*\)\s*;",
+                line,
+            )
+            if m:
+                try:
+                    return max(0.0, min(1.0, float(m.group(1))))
+                except ValueError:
+                    pass
+    return default
+
+
+def premultiplied_pixdecor_color(rgb_u8: int, alpha: float) -> str:
+    """Format Wayfire wf::color_t premultiplied RGBA so pixdecor matches @kanso_bg seamlessly."""
+    a = 1.0 if alpha >= 0.995 else max(0.0, min(1.0, alpha))
+    c = (max(0, min(255, rgb_u8)) / 255.0) * a
+    return f"{c:.3f} {c:.3f} {c:.3f} {a:.3f}"
 
 
 def read_current_mode(config_root: Path) -> str:
@@ -198,6 +218,8 @@ def apply_mode(home: Path, target_mode: str, dry_run: bool) -> list[str]:
     # 5. Wayfire (Acrylic blur tint/curve + pixdecor titlebar chrome)
     wf_ini = cfg / "wayfire.ini"
     if wf_ini.is_file():
+        bg_alpha = read_kanso_bg_alpha(cfg / "kanso" / m["tokens_import"])
+        pix_body = premultiplied_pixdecor_color(int(m["pix_body_rgb"]), bg_alpha)
         wf_updates = {
             "core": {"background_color": m["wf_bg"]},
             "expo": {"background": m["wf_bg"]},
@@ -209,8 +231,8 @@ def apply_mode(home: Path, target_mode: str, dry_run: bool) -> list[str]:
                 "contrast": m["wf_contrast"],
             },
             "pixdecor": {
-                "fg_color": m["pix_fg"],
-                "bg_color": m["pix_bg"],
+                "fg_color": pix_body,
+                "bg_color": pix_body,
                 "fg_text_color": m["pix_fg_text"],
                 "bg_text_color": m["pix_bg_text"],
                 "button_color": m["pix_btn"],

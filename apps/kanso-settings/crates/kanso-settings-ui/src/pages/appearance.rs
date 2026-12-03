@@ -291,7 +291,7 @@ pub fn build_appearance_page(
     let inner_surface_opacity = EditableSlider::add_row(
         &acrylic_card,
         "Inner Section Opacity",
-        "Opacity of semi-transparent inner window cards, sidebars, and headers.",
+        "Opacity of semi-transparent inner window cards and sidebars.",
         0.00,
         1.00,
         0.01,
