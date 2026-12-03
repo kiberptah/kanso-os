@@ -109,12 +109,14 @@ class TestKansoThemeToggle(unittest.TestCase):
         ):
             self.assertIn(selector, gtk3_css)
 
-        # Hover & selection highlighters must follow @kanso_accent / @kanso_accent_fg
+        # Hover & selection highlighters must follow @kanso_accent with half-transparent selection > hover
         self.assertIn(".thunar .standard-view treeview.view:not(:selected):hover", gtk3_css)
-        self.assertIn("alpha(@kanso_accent,", gtk3_css)
+        self.assertIn("background-color: alpha(@kanso_accent, 0.20);", gtk3_css)
         self.assertIn(".thunar .standard-view .view:selected", gtk3_css)
-        self.assertIn("background-image: image(@kanso_accent);", gtk3_css)
-        self.assertIn("color: @kanso_accent_fg;", gtk3_css)
+        self.assertIn("background-color: alpha(@kanso_accent, 0.44);", gtk3_css)
+        self.assertIn("background-image: image(alpha(@kanso_accent, 0.44));", gtk3_css)
+        self.assertIn("background-image: image(alpha(@kanso_accent, 0.50));", gtk3_css)
+        self.assertIn("color: @kanso_fg;", gtk3_css)
 
         # Row spacing & 1px transparent gap between adjacent hover/selection highlights
         self.assertIn("-GtkTreeView-vertical-separator: 3;", gtk3_css)

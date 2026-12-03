@@ -108,47 +108,57 @@ scrolledwindow > viewport {
 
 /* Thunar file & sidebar hover/selection highlighters follow @kanso_accent */
 .thunar .standard-view treeview.view:not(:selected):hover {
-    background-color: alpha(@kanso_accent, 0.26);
+    background-color: alpha(@kanso_accent, 0.20);
 }
 
 .thunar .standard-view treeview.view:backdrop:not(:selected):hover {
-    background-color: alpha(@kanso_accent, 0.14);
+    background-color: alpha(@kanso_accent, 0.12);
 }
 
 .thunar .sidebar treeview.view:not(:selected):hover,
 .thunar .shortcuts-pane treeview.view:not(:selected):hover {
-    background-color: alpha(@kanso_accent, 0.22);
+    background-color: alpha(@kanso_accent, 0.18);
 }
 
 .thunar .sidebar treeview.view:backdrop:not(:selected):hover,
 .thunar .shortcuts-pane treeview.view:backdrop:not(:selected):hover {
-    background-color: alpha(@kanso_accent, 0.12);
+    background-color: alpha(@kanso_accent, 0.10);
 }
 
 .thunar .standard-view .view:selected,
 .thunar .standard-view .view:selected:focus,
-.thunar .standard-view .view:selected:hover,
 .thunar .sidebar treeview.view:selected,
 .thunar .sidebar treeview.view:selected:focus,
-.thunar .sidebar treeview.view:selected:hover,
 .thunar .shortcuts-pane treeview.view:selected,
-.thunar .shortcuts-pane treeview.view:selected:focus,
-.thunar .shortcuts-pane treeview.view:selected:hover {
-    background-color: @kanso_accent;
-    color: @kanso_accent_fg;
+.thunar .shortcuts-pane treeview.view:selected:focus {
+    background-color: alpha(@kanso_accent, 0.44);
+    color: @kanso_fg;
 }
 
-/* Fill full row width on focused Details view even when Thunar's highlight provider clears background-color */
+.thunar .standard-view .view:selected:hover,
+.thunar .sidebar treeview.view:selected:hover,
+.thunar .shortcuts-pane treeview.view:selected:hover {
+    background-color: alpha(@kanso_accent, 0.50);
+    color: @kanso_fg;
+}
+
+/* Fill full row width on focused Details view without double-alpha compositing */
 .thunar .standard-view treeview.view:selected:not(:backdrop),
-.thunar .standard-view treeview.view:selected:focus:not(:backdrop),
+.thunar .standard-view treeview.view:selected:focus:not(:backdrop) {
+    background-color: transparent;
+    background-image: image(alpha(@kanso_accent, 0.44));
+}
+
 .thunar .standard-view treeview.view:selected:hover:not(:backdrop) {
-    background-image: image(@kanso_accent);
+    background-color: transparent;
+    background-image: image(alpha(@kanso_accent, 0.50));
 }
 
 .thunar .standard-view .view:selected:backdrop,
 .thunar .sidebar treeview.view:selected:backdrop,
 .thunar .shortcuts-pane treeview.view:selected:backdrop {
-    background-color: alpha(@kanso_accent, 0.50);
+    background-color: alpha(@kanso_accent, 0.28);
+    background-image: none;
     color: @kanso_fg;
 }
 
