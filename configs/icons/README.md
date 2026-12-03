@@ -1,7 +1,8 @@
-# Kanso Colibre Icon Themes
+# Kanso Sifr Icon Themes
 
-`Kanso-Colibre-Dark` and `Kanso-Colibre-Light` adapt LibreOffice's **Colibre** / **Colibre Dark** SVG icon themes
-(original author: Andreas Kainz / The Document Foundation, released under **CC0 1.0 Universal**)
-for GTK/Qt file managers (`thunar`, file choosers), inheriting `Papirus-Dark` / `Papirus-Light` for app and tray icons.
+`Kanso-Sifr-Dark` and `Kanso-Sifr-Light` adapt LibreOffice's **Sifr** / **Sifr Dark** monochrome SVG icon themes
+(The Document Foundation / LibreOffice contributors, distributed under **CC-BY-SA 3.0**:
+https://creativecommons.org/licenses/by-sa/3.0/) for GTK/Qt file managers (`thunar`, file choosers),
+inheriting `Papirus-Dark` / `Papirus-Light` for application and tray icons.
 
 Symlink aliases listed in `aliases.tsv` are materialized during `kanso-desktop-config` packaging.

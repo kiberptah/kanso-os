@@ -1,0 +1,1 @@
+- **fix(desktop):** Replace `Kanso-Colibre-*` with `Kanso-Sifr-Dark` and `Kanso-Sifr-Light` monochrome SVG icon themes adapted from LibreOffice Writer's actual GTK3 dark toolbar icon theme (**Sifr Dark** / **Sifr**, CC-BY-SA 3.0), inheriting `Papirus-Dark`/`Papirus-Light` for app and tray icons (`kanso-desktop-config` `0.1.0-35`).

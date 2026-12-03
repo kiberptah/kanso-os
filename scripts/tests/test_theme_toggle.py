@@ -56,9 +56,9 @@ class TestKansoThemeToggle(unittest.TestCase):
             self.assertEqual((cfg / "kanso" / "theme-state").read_text(encoding="utf-8").strip(), "light")
             self.assertIn("tokens-light.css", (cfg / "kanso" / "tokens.css").read_text(encoding="utf-8"))
             self.assertIn("gtk-theme-name=adw-gtk3\n", (cfg / "gtk-3.0" / "settings.ini").read_text(encoding="utf-8"))
-            self.assertIn("gtk-icon-theme-name=Kanso-Colibre-Light", (cfg / "gtk-4.0" / "settings.ini").read_text(encoding="utf-8"))
+            self.assertIn("gtk-icon-theme-name=Kanso-Sifr-Light", (cfg / "gtk-4.0" / "settings.ini").read_text(encoding="utf-8"))
             self.assertIn("theme=KansoAcrylicLight", (cfg / "Kvantum" / "kvantum.kvconfig").read_text(encoding="utf-8"))
-            self.assertIn("icon_theme=Kanso-Colibre-Light", (cfg / "qt6ct" / "qt6ct.conf").read_text(encoding="utf-8"))
+            self.assertIn("icon_theme=Kanso-Sifr-Light", (cfg / "qt6ct" / "qt6ct.conf").read_text(encoding="utf-8"))
             self.assertIn("theme-light.ini", (cfg / "foot" / "theme.ini").read_text(encoding="utf-8"))
             self.assertIn("kanso-light.png", (cfg / "hypr" / "hyprlock.conf").read_text(encoding="utf-8"))
 
@@ -115,17 +115,17 @@ class TestKansoThemeToggle(unittest.TestCase):
         self.assertIn("background-image: image(@kanso_accent);", gtk3_css)
         self.assertIn("color: @kanso_accent_fg;", gtk3_css)
 
-    def test_colibre_icon_themes_and_aliases_valid(self) -> None:
+    def test_sifr_icon_themes_and_aliases_valid(self) -> None:
         import xml.etree.ElementTree as ET
 
         icons_root = REPO_ROOT / "configs" / "icons"
         for mode, inherits in (("Dark", "Papirus-Dark,hicolor"), ("Light", "Papirus-Light,hicolor")):
-            theme_dir = icons_root / f"Kanso-Colibre-{mode}"
+            theme_dir = icons_root / f"Kanso-Sifr-{mode}"
             index_file = theme_dir / "index.theme"
             self.assertTrue(index_file.is_file(), f"Missing {index_file}")
             parser = configparser.ConfigParser(interpolation=None, strict=False)
             parser.read_string(index_file.read_text(encoding="utf-8"))
-            self.assertEqual(parser["Icon Theme"]["Name"], f"Kanso-Colibre-{mode}")
+            self.assertEqual(parser["Icon Theme"]["Name"], f"Kanso-Sifr-{mode}")
             self.assertEqual(parser["Icon Theme"]["Inherits"], inherits)
 
             svgs = list((theme_dir / "scalable").rglob("*.svg"))
@@ -142,7 +142,7 @@ class TestKansoThemeToggle(unittest.TestCase):
             cat, alias, target = line.split("\t")
             self.assertTrue(alias)
             for mode in ("Dark", "Light"):
-                target_svg = icons_root / f"Kanso-Colibre-{mode}" / "scalable" / cat / f"{target}.svg"
+                target_svg = icons_root / f"Kanso-Sifr-{mode}" / "scalable" / cat / f"{target}.svg"
                 self.assertTrue(target_svg.is_file(), f"Broken alias target: {target_svg}")
             alias_count += 1
         self.assertGreaterEqual(alias_count, 300)
