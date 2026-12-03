@@ -1,0 +1,291 @@
+diff --git a/plugins/grid/wayfire/plugins/crossfade.hpp b/plugins/grid/wayfire/plugins/crossfade.hpp
+index 4c1bcc5d..08a33884 100644
+--- a/plugins/grid/wayfire/plugins/crossfade.hpp
++++ b/plugins/grid/wayfire/plugins/crossfade.hpp
+@@ -8,6 +8,8 @@
+ #include "wayfire/scene.hpp"
+ #include "wayfire/signal-definitions.hpp"
+ #include "wayfire/signal-provider.hpp"
++#include <algorithm>
++#include <cmath>
+ #include <functional>
+ #include <memory>
+ #include <wayfire/view-transform.hpp>
+@@ -38,6 +40,8 @@ class crossfade_node_t : public scene::view_2d_transformer_t
+     wayfire_toplevel_view view;
+     // The contents of the view before the change.
+     wf::auxilliary_buffer_t original_buffer;
++    // The logical geometry captured into original_buffer.
++    wf::geometry_t original_geometry{0, 0, 0, 0};
+ 
+   public:
+     wf::geometry_t displayed_geometry;
+@@ -52,8 +56,14 @@ class crossfade_node_t : public scene::view_2d_transformer_t
+     void capture_current_contents()
+     {
+         displayed_geometry = view->get_geometry();
++        original_geometry  = displayed_geometry;
+         overlay_alpha = 0.0;
+ 
++        if (!view->get_output())
++        {
++            return;
++        }
++
+         auto root_node = view->get_surface_root_node();
+         const wf::geometry_t bbox = root_node->get_bounding_box();
+         const wf::geometry_t g    = view->get_geometry();
+@@ -82,15 +92,35 @@ class crossfade_node_t : public scene::view_2d_transformer_t
+         return "crossfade";
+     }
+ 
++    wf::geometry_t get_bounding_box() override
++    {
++        if ((displayed_geometry.width > 0.0) && (displayed_geometry.height > 0.0))
++        {
++            return displayed_geometry;
++        }
++
++        return view_2d_transformer_t::get_bounding_box();
++    }
++
+     float get_scale_x() const override
+     {
+         auto current_geometry = view->get_geometry();
++        if (current_geometry.width <= 0.0)
++        {
++            return 1.0f;
++        }
++
+         return 1.0 * displayed_geometry.width / current_geometry.width;
+     }
+ 
+     float get_scale_y() const override
+     {
+         auto current_geometry = view->get_geometry();
++        if (current_geometry.height <= 0.0)
++        {
++            return 1.0f;
++        }
++
+         return 1.0 * displayed_geometry.height / current_geometry.height;
+     }
+ 
+@@ -108,6 +138,36 @@ class crossfade_node_t : public scene::view_2d_transformer_t
+                (current_geometry.y + current_geometry.height / 2.0);
+     }
+ 
++    /**
++     * Area-aware crossfade blend factor in [0, 1] (0 = original, 1 = target).
++     *
++     * When expanding, transition into the higher-resolution target texture
++     * early so the smaller snapshot is never heavily upscaled. When shrinking,
++     * hold the larger snapshot longer and transition as the frame approaches
++     * the target dimensions.
++     */
++    double get_crossfade_weight() const
++    {
++        const double p = std::clamp(overlay_alpha, 0.0, 1.0);
++        const auto current_geometry = view->get_geometry();
++        const double old_area = original_geometry.width * original_geometry.height;
++        const double new_area = current_geometry.width * current_geometry.height;
++        if ((old_area <= 0.0) || (new_area <= 0.0))
++        {
++            return p;
++        }
++
++        const double ratio = new_area / old_area;
++        if (ratio >= 1.0)
++        {
++            const double k = std::clamp(std::sqrt(ratio), 1.0, 2.5);
++            return 1.0 - std::pow(1.0 - p, k);
++        }
++
++        const double k = std::clamp(std::sqrt(1.0 / ratio), 1.0, 2.5);
++        return std::pow(p, k);
++    }
++
+     void gen_render_instances(std::vector<scene::render_instance_uptr>& instances,
+         scene::damage_callback push_damage, wf::output_t *shown_on) override;
+ };
+@@ -141,56 +201,116 @@ class animation_start_transaction_object_t : public wf::txn::transaction_object_
+     std::function<void()> prepare_apply_callback;
+ };
+ 
+-class crossfade_render_instance_t : public scene::render_instance_t
++/**
++ * Compute a destination geometry that scales @content_geom uniformly (1:1 aspect
++ * ratio, never stretched) just enough to cover @displayed, anchored at top-left
++ * so titlebars and left-aligned content remain stable while clipped to @displayed.
++ */
++static inline wf::geometry_t compute_uniform_cover_geometry(
++    const wf::geometry_t& displayed,
++    const wf::geometry_t& tex_bbox,
++    const wf::geometry_t& content_geom)
++{
++    const double scale = std::max(
++        displayed.width / content_geom.width,
++        displayed.height / content_geom.height);
++    const double local_x = content_geom.x - tex_bbox.x;
++    const double local_y = content_geom.y - tex_bbox.y;
++    return {
++        displayed.x - local_x * scale,
++        displayed.y - local_y * scale,
++        tex_bbox.width * scale,
++        tex_bbox.height * scale,
++    };
++}
++
++class crossfade_render_instance_t : public scene::transformer_render_instance_t<crossfade_node_t>
+ {
+-    std::shared_ptr<crossfade_node_t> self;
+     wf::signal::connection_t<scene::node_damage_signal> on_damage;
+ 
+   public:
+     crossfade_render_instance_t(crossfade_node_t *self,
+-        scene::damage_callback push_damage)
++        scene::damage_callback push_damage, wf::output_t *shown_on) :
++        transformer_render_instance_t(self, push_damage, shown_on)
+     {
+-        this->self = std::dynamic_pointer_cast<crossfade_node_t>(self->shared_from_this());
+-        scene::damage_callback push_damage_child = [=] (const wf::regionf_t&)
+-        {
+-            // XXX: we could attempt to calculate a meaningful damage, but
+-            // we update on each frame anyway so ..
+-            push_damage(self->get_bounding_box());
+-        };
+-
+         on_damage = [=] (auto)
+         {
+-            push_damage(self->get_bounding_box());
++            _push_damage(this->self->get_bounding_box());
+         };
+         self->connect(&on_damage);
+     }
+ 
++    void transform_damage_region(wf::regionf_t& damage) override
++    {
++        damage = self->get_bounding_box();
++    }
++
+     void schedule_instructions(
+         std::vector<scene::render_instruction_t>& instructions,
+         const wf::render_target_t& target, wf::regionf_t& damage) override
+     {
+-        instructions.push_back(wf::scene::render_instruction_t{
+-                    .instance = this,
+-                    .target   = target,
+-                    .damage   = damage & self->get_bounding_box(),
+-                });
++        auto our_damage = damage & self->get_bounding_box();
++        if (!our_damage.empty())
++        {
++            instructions.push_back(wf::scene::render_instruction_t{
++                        .instance = this,
++                        .target   = target,
++                        .damage   = std::move(our_damage),
++                    });
++        }
+     }
+ 
+     void render(const wf::scene::render_instruction_t& data) override
+     {
+-        double ra;
+-        const double N = 2;
+-        if (self->overlay_alpha < 0.5)
++        const auto displayed = self->displayed_geometry;
++        if ((displayed.width <= 0.0) || (displayed.height <= 0.0) || data.damage.empty())
+         {
+-            ra = std::pow(self->overlay_alpha * 2, 1.0 / N) / 2.0;
+-        } else
++            return;
++        }
++
++        const wf::regionf_t clip_damage = data.damage & displayed;
++        if (clip_damage.empty())
+         {
+-            ra = std::pow((self->overlay_alpha - 0.5) * 2, N) / 2.0 + 0.5;
++            return;
++        }
++
++        const double weight = self->get_crossfade_weight();
++        const double old_alpha = 1.0 - weight;
++        const bool has_old = (old_alpha > 1e-3) &&
++            self->original_buffer.get_buffer() &&
++            self->original_buffer.get_texture() &&
++            (self->original_geometry.width > 0.0) &&
++            (self->original_geometry.height > 0.0);
++
++        // Render the live target view underneath with uniform aspect-preserving
++        // scaling clipped to displayed_geometry.
++        if (!has_old || (weight > 1e-3))
++        {
++            auto new_tex = this->get_texture(data.target.scale);
++            const auto children_bbox = self->get_children_bounding_box();
++            const auto current_geom  = self->view->get_geometry();
++            if (new_tex && (children_bbox.width > 0.0) && (children_bbox.height > 0.0) &&
++                (current_geom.width > 0.0) && (current_geom.height > 0.0))
++            {
++                new_tex->set_filter_mode(WLR_SCALE_FILTER_BILINEAR);
++                const auto new_dst = compute_uniform_cover_geometry(
++                    displayed, children_bbox, current_geom);
++                data.pass->add_texture(new_tex, data.target, new_dst, clip_damage, 1.0f);
++            }
+         }
+ 
+-        auto tex = wf::texture_t::from_buffer(
+-            self->original_buffer.get_buffer(), self->original_buffer.get_texture());
+-        data.pass->add_texture(tex, data.target, self->displayed_geometry, data.damage, 1.0 - ra);
++        // Crossfade the pre-transition snapshot on top, also uniformly scaled and
++        // clipped so text and UI chrome never stretch during maximize/snap.
++        if (has_old)
++        {
++            auto old_tex = wf::texture_t::from_buffer(
++                self->original_buffer.get_buffer(), self->original_buffer.get_texture());
++            old_tex->set_filter_mode(WLR_SCALE_FILTER_BILINEAR);
++            const auto old_dst = compute_uniform_cover_geometry(
++                displayed, self->original_geometry, self->original_geometry);
++            data.pass->add_texture(old_tex, data.target, old_dst, clip_damage,
++                static_cast<float>(old_alpha));
++        }
+     }
+ };
+ 
+@@ -198,13 +318,11 @@ inline void crossfade_node_t::gen_render_instances(
+     std::vector<scene::render_instance_uptr>& instances,
+     scene::damage_callback push_damage, wf::output_t *shown_on)
+ {
+-    // Step 2: render overlay (instances are sorted front-to-back)
+-    instances.push_back(
+-        std::make_unique<crossfade_render_instance_t>(this, push_damage));
+-
+-    // Step 1: render the scaled view
+-    scene::view_2d_transformer_t::gen_render_instances(
+-        instances, push_damage, shown_on);
++    auto uptr = std::make_unique<crossfade_render_instance_t>(this, push_damage, shown_on);
++    if (uptr->has_instances())
++    {
++        instances.push_back(std::move(uptr));
++    }
+ }
+ 
+ /**
+@@ -371,14 +489,15 @@ class grid_animation_t : public wf::custom_data_t
+         auto tr = view->get_transformed_node()->get_transformer<crossfade_node_t>();
+         if (!tr)
+         {
+-            view->get_transformed_node()->add_transformer(
+-                std::make_shared<crossfade_node_t>(view),
+-                wf::TRANSFORMER_2D);
++            tr = std::make_shared<crossfade_node_t>(view);
++            view->get_transformed_node()->add_transformer(tr, wf::TRANSFORMER_2D);
+         } else
+         {
+             tr->capture_current_contents();
+         }
+ 
++        tr->displayed_geometry = current_displayed;
++
+         waiting_for_transaction = false;
+         original = current_displayed;
+         animation.set_start(current_displayed);
