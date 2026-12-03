@@ -10,13 +10,14 @@ use kanso_settings_core::history::UndoStack;
 use kanso_settings_core::paths::KansoPaths;
 use kanso_settings_core::taskbar::{
     apply_taskbar_config, load_taskbar_config, restart_sfwbar, TaskbarConfig, TaskbarEdge,
-    TaskbarLayer, TaskbarMonitorMode,
+    TaskbarLayer, TaskbarMonitorMode, TASKBAR_MAX_THICKNESS_PX, TASKBAR_MIN_THICKNESS_PX,
 };
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Duration;
 
 struct TaskbarHandles {
+    locked: Switch,
     edge_dd: DropdownButton,
     monitor_dd: DropdownButton,
     layer_dd: DropdownButton,
@@ -134,6 +135,13 @@ pub fn build_taskbar_page(paths: KansoPaths) -> (GtkBox, ScrolledWindow, PageUnd
     // ── Card 1: Position & Layout ───────────────────────────────────────────
     let layout_card = make_card("Position & Layout", None);
 
+    let locked = add_switch_row(
+        &layout_card,
+        "Lock Taskbar",
+        "Lock position and size. Unlock to drag the taskbar to another screen edge or resize its border.",
+        initial.locked,
+    );
+
     let (edge_row, edge_ctrl) = make_setting_row("Screen Edge", "");
     let edge_dd = DropdownButton::new(
         &[
@@ -174,8 +182,8 @@ pub fn build_taskbar_page(paths: KansoPaths) -> (GtkBox, ScrolledWindow, PageUnd
         &layout_card,
         "Thickness",
         "",
-        28.0,
-        64.0,
+        TASKBAR_MIN_THICKNESS_PX as f64,
+        TASKBAR_MAX_THICKNESS_PX as f64,
         1.0,
         initial.thickness_px as f64,
         1.0,
@@ -353,6 +361,7 @@ pub fn build_taskbar_page(paths: KansoPaths) -> (GtkBox, ScrolledWindow, PageUnd
     body.pack_start(&bottom_actions, false, false, 4);
 
     let handles = Rc::new(TaskbarHandles {
+        locked,
         edge_dd,
         monitor_dd,
         layer_dd,
@@ -608,6 +617,14 @@ pub fn build_taskbar_page(paths: KansoPaths) -> (GtkBox, ScrolledWindow, PageUnd
 
     // Wire switches
     wire_switch(
+        &handles.locked,
+        &state,
+        &suppress,
+        &schedule_live_apply,
+        &record_history_now,
+        |c, b| c.locked = b,
+    );
+    wire_switch(
         &handles.group_windows,
         &state,
         &suppress,
@@ -838,6 +855,7 @@ fn wire_switch<M>(
 
 fn sync_widgets(h: &TaskbarHandles, cfg: &TaskbarConfig, suppress: &Rc<Cell<bool>>) {
     suppress.set(true);
+    h.locked.set_active(cfg.locked);
     h.edge_dd.set_label_quiet(cfg.edge.label());
     h.monitor_dd.set_label_quiet(cfg.monitor_mode.label());
     h.layer_dd.set_label_quiet(cfg.layer.label());
