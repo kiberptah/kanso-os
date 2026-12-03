@@ -81,6 +81,71 @@ pub struct AnchorGeometry {
     pub border_widths: [i32; 4],
 }
 
+/// Direction from which the launcher slides into view (and returns when closing).
+/// Always slides from the adjacent physical screen edge so it never overlaps `sfwbar`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SlideDirection {
+    /// Slides rightward from the left screen edge (for `Bottom` and `Top` taskbars).
+    FromLeft,
+    /// Slides downward from the top screen edge (for `Right` and `Left` taskbars).
+    FromTop,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SlideSpec {
+    pub direction: SlideDirection,
+    pub hidden_margin_px: i32,
+    pub resting_margin_px: i32,
+}
+
+impl SlideSpec {
+    /// Margin used on the initial map frame (1 px touching the screen edge so the
+    /// Wayland compositor considers the surface visible on the output and fires
+    /// `wl_surface.frame` callbacks immediately).
+    pub fn initial_mapped_margin_px(self) -> i32 {
+        (self.hidden_margin_px + 1).min(self.resting_margin_px)
+    }
+
+    /// Computes the signed layer-shell margin for a normalized progress in `[0.0, 1.0]`,
+    /// where `0.0` is fully off-screen and `1.0` is the resting on-screen position.
+    pub fn margin_for_progress(self, progress: f64) -> i32 {
+        let p = progress.clamp(0.0, 1.0);
+        let start = f64::from(self.hidden_margin_px);
+        let end = f64::from(self.resting_margin_px);
+        (start + (end - start) * p).round() as i32
+    }
+}
+
+/// Smooth ease-out cubic curve (`1 - (1 - t)^3`) for swift, immediate visual response.
+pub fn ease_out_cubic(t: f64) -> f64 {
+    let clamped = t.clamp(0.0, 1.0);
+    let inv = 1.0 - clamped;
+    1.0 - inv * inv * inv
+}
+
+/// Interpolates animation progress between `start` and `target` at normalized time `t`.
+pub fn interpolate_slide_progress(start: f64, target: f64, t: f64) -> f64 {
+    (start + (target - start) * ease_out_cubic(t)).clamp(0.0, 1.0)
+}
+
+impl AnchorGeometry {
+    /// Resolves the screen-edge slide trajectory for this launcher anchor geometry.
+    pub fn slide_spec(&self, width_px: i32, height_px: i32) -> SlideSpec {
+        match self.edge {
+            TaskbarEdge::Bottom | TaskbarEdge::Top => SlideSpec {
+                direction: SlideDirection::FromLeft,
+                hidden_margin_px: -width_px.max(1),
+                resting_margin_px: self.margin_left,
+            },
+            TaskbarEdge::Right | TaskbarEdge::Left => SlideSpec {
+                direction: SlideDirection::FromTop,
+                hidden_margin_px: -height_px.max(1),
+                resting_margin_px: self.margin_top,
+            },
+        }
+    }
+}
+
 pub fn parse_sfwbar_hints(content: &str) -> TaskbarHints {
     let mut hints = TaskbarHints::default();
     let mut in_bar = false;
@@ -293,5 +358,37 @@ window { min-height: 69px; }
         assert_eq!(geo.margin_left, 8);
         assert_eq!(geo.corner_radii, [12, 12, 12, 12]);
         assert_eq!(geo.border_widths, [1, 1, 1, 1]);
+    }
+
+    #[test]
+    fn resolves_perpendicular_screen_edge_slide_specs_for_all_taskbar_edges() {
+        let cfg = LauncherConfig::default();
+
+        for (edge, expected_dir, expected_hidden) in [
+            (TaskbarEdge::Bottom, SlideDirection::FromLeft, -cfg.width_px),
+            (TaskbarEdge::Top, SlideDirection::FromLeft, -cfg.width_px),
+            (TaskbarEdge::Right, SlideDirection::FromTop, -cfg.height_px),
+            (TaskbarEdge::Left, SlideDirection::FromTop, -cfg.height_px),
+        ] {
+            let hints = TaskbarHints {
+                edge,
+                margin_px: 6,
+                ..TaskbarHints::default()
+            };
+            let geo = resolve_anchor_geometry(&cfg, &hints);
+            let spec = geo.slide_spec(cfg.width_px, cfg.height_px);
+            assert_eq!(spec.direction, expected_dir);
+            assert_eq!(spec.hidden_margin_px, expected_hidden);
+            assert_eq!(spec.resting_margin_px, 6);
+            assert_eq!(spec.margin_for_progress(0.0), expected_hidden);
+            assert_eq!(spec.margin_for_progress(1.0), 6);
+            assert_eq!(spec.initial_mapped_margin_px(), expected_hidden + 1);
+        }
+
+        assert!((ease_out_cubic(0.0) - 0.0).abs() < f64::EPSILON);
+        assert!((ease_out_cubic(1.0) - 1.0).abs() < f64::EPSILON);
+        assert!(ease_out_cubic(0.5) > 0.8);
+        assert!((interpolate_slide_progress(0.5, 0.0, 0.0) - 0.5).abs() < f64::EPSILON);
+        assert!((interpolate_slide_progress(0.5, 0.0, 1.0) - 0.0).abs() < f64::EPSILON);
     }
 }

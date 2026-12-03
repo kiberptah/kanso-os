@@ -25,7 +25,10 @@ use kanso_launcher_core::power::{
     default_power_actions, resolve_power_command, settings_command, PowerActionDescriptor,
 };
 use kanso_launcher_core::provider::LauncherIndex;
-use kanso_launcher_core::taskbar::{load_taskbar_hints, resolve_anchor_geometry, AnchorGeometry};
+use kanso_launcher_core::taskbar::{
+    interpolate_slide_progress, load_taskbar_hints, resolve_anchor_geometry, AnchorGeometry,
+    SlideSpec,
+};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
@@ -46,6 +49,50 @@ const FOCUS_OUT_TOGGLE_DEBOUNCE: Duration = Duration::from_millis(220);
 /// Coalesces bursts of filesystem events (e.g., `pacman -S` or `kanso-theme-toggle`)
 /// into a single background refresh while keeping the open hot-path disk-free.
 const MONITOR_REFRESH_DEBOUNCE: Duration = Duration::from_millis(150);
+
+/// Swift screen-edge slide-in / slide-out animation timings (synced to monitor VSync).
+const SLIDE_OPEN_DURATION: Duration = Duration::from_millis(140);
+const SLIDE_CLOSE_DURATION: Duration = Duration::from_millis(110);
+const SLIDE_MIN_REVERSAL_DURATION: Duration = Duration::from_millis(25);
+const SLIDE_WATCHDOG_SLACK: Duration = Duration::from_millis(80);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SlidePhase {
+    Hidden,
+    Opening,
+    Open,
+    Closing,
+}
+
+struct SlideAnimation {
+    phase: SlidePhase,
+    progress: f64,
+    start_progress: f64,
+    target_progress: f64,
+    started_at: Instant,
+    duration: Duration,
+    spec: SlideSpec,
+    last_applied_margin: Option<(Edge, i32)>,
+    tick_id: Option<gtk::TickCallbackId>,
+    watchdog_source: Option<glib::SourceId>,
+}
+
+impl SlideAnimation {
+    fn new(spec: SlideSpec) -> Self {
+        Self {
+            phase: SlidePhase::Hidden,
+            progress: 0.0,
+            start_progress: 0.0,
+            target_progress: 0.0,
+            started_at: Instant::now(),
+            duration: SLIDE_OPEN_DURATION,
+            spec,
+            last_applied_margin: None,
+            tick_id: None,
+            watchdog_source: None,
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy, Default)]
 struct WatchFlags {
@@ -146,6 +193,7 @@ struct LauncherDaemon {
     monitored_dirs: HashSet<PathBuf>,
     refresh_debounce_source: Option<glib::SourceId>,
     post_hide_source: Option<glib::SourceId>,
+    slide: SlideAnimation,
 
     provider: CssProvider,
     backdrop: Window,
@@ -334,6 +382,7 @@ impl LauncherDaemon {
         window.add(&frame);
 
         let default_cat = index.resolve_default_category(None, &config);
+        let initial_slide_spec = anchor.slide_spec(config.width_px, config.height_px);
 
         let daemon = Rc::new(RefCell::new(Self {
             self_weak: Weak::new(),
@@ -364,6 +413,7 @@ impl LauncherDaemon {
             monitored_dirs: HashSet::new(),
             refresh_debounce_source: None,
             post_hide_source: None,
+            slide: SlideAnimation::new(initial_slide_spec),
             provider,
             backdrop,
             window,
@@ -930,6 +980,10 @@ impl LauncherDaemon {
 
                 self.config = new_config;
                 self.anchor = new_anchor;
+                self.slide.spec = self
+                    .anchor
+                    .slide_spec(self.config.width_px, self.config.height_px);
+                self.slide.last_applied_margin = None;
             }
         }
 
@@ -1036,11 +1090,157 @@ impl LauncherDaemon {
         }
     }
 
+    fn cancel_slide_animation(&mut self) {
+        if let Some(tick_id) = self.slide.tick_id.take() {
+            tick_id.remove();
+        }
+        if let Some(watchdog) = self.slide.watchdog_source.take() {
+            watchdog.remove();
+        }
+    }
+
+    fn apply_slide_margin(&mut self, edge: Edge, margin: i32) {
+        if self.slide.last_applied_margin != Some((edge, margin)) {
+            layer_shell::set_margin(&self.window, edge, margin);
+            self.slide.last_applied_margin = Some((edge, margin));
+        }
+    }
+
+    fn finish_slide(&mut self) {
+        self.cancel_slide_animation();
+        match self.slide.phase {
+            SlidePhase::Opening => {
+                self.slide.phase = SlidePhase::Open;
+                self.slide.progress = 1.0;
+                let edge = layer_shell::slide_direction_to_edge(self.slide.spec.direction);
+                self.apply_slide_margin(edge, self.slide.spec.resting_margin_px);
+            }
+            SlidePhase::Closing => {
+                self.slide.phase = SlidePhase::Hidden;
+                self.slide.progress = 0.0;
+                self.slide.last_applied_margin = None;
+                self.window.hide();
+                if layer_shell::is_supported() {
+                    layer_shell::apply_anchor_geometry(&self.window, &self.anchor);
+                }
+                self.schedule_post_hide_reset();
+            }
+            SlidePhase::Open | SlidePhase::Hidden => {}
+        }
+    }
+
+    fn step_slide_animation(&mut self) -> glib::ControlFlow {
+        if !matches!(self.slide.phase, SlidePhase::Opening | SlidePhase::Closing) {
+            self.slide.tick_id = None;
+            if let Some(watchdog) = self.slide.watchdog_source.take() {
+                watchdog.remove();
+            }
+            return glib::ControlFlow::Break;
+        }
+
+        let elapsed = self.slide.started_at.elapsed().as_secs_f64();
+        let dur = self.slide.duration.as_secs_f64().max(0.001);
+        let t = (elapsed / dur).clamp(0.0, 1.0);
+        let progress =
+            interpolate_slide_progress(self.slide.start_progress, self.slide.target_progress, t);
+        self.slide.progress = progress;
+
+        let edge = layer_shell::slide_direction_to_edge(self.slide.spec.direction);
+        let margin = self.slide.spec.margin_for_progress(progress);
+        self.apply_slide_margin(edge, margin);
+
+        if t >= 1.0 {
+            // Returning `Break` removes the tick callback automatically; clear `tick_id`
+            // first so `finish_slide()` does not remove it twice.
+            self.slide.tick_id = None;
+            self.finish_slide();
+            return glib::ControlFlow::Break;
+        }
+
+        glib::ControlFlow::Continue
+    }
+
+    fn start_slide_animation(&mut self, opening: bool) {
+        self.cancel_slide_animation();
+
+        let spec = self
+            .anchor
+            .slide_spec(self.config.width_px, self.config.height_px);
+        let start_progress = self.slide.progress.clamp(0.0, 1.0);
+        let target_progress = if opening { 1.0 } else { 0.0 };
+        let base_dur = if opening {
+            SLIDE_OPEN_DURATION
+        } else {
+            SLIDE_CLOSE_DURATION
+        };
+        let fraction = (target_progress - start_progress).abs().clamp(0.0, 1.0);
+        let duration = Duration::from_secs_f64(
+            (base_dur.as_secs_f64() * fraction).max(SLIDE_MIN_REVERSAL_DURATION.as_secs_f64()),
+        );
+
+        self.slide.spec = spec;
+        self.slide.phase = if opening {
+            SlidePhase::Opening
+        } else {
+            SlidePhase::Closing
+        };
+        self.slide.start_progress = start_progress;
+        self.slide.target_progress = target_progress;
+        self.slide.started_at = Instant::now();
+        self.slide.duration = duration;
+
+        let daemon_weak = self.self_weak.clone();
+        let tick_id = self.window.add_tick_callback(move |_, _| {
+            if let Some(daemon_ref) = daemon_weak.upgrade() {
+                if let Ok(mut state) = daemon_ref.try_borrow_mut() {
+                    return state.step_slide_animation();
+                }
+            }
+            glib::ControlFlow::Break
+        });
+        self.slide.tick_id = Some(tick_id);
+
+        // Safety watchdog: guarantees the slide finishes cleanly even if the
+        // compositor pauses `wl_surface.frame` delivery (e.g. DPMS / output switch).
+        let daemon_weak_wd = self.self_weak.clone();
+        self.slide.watchdog_source = Some(glib::timeout_add_local_once(
+            duration + SLIDE_WATCHDOG_SLACK,
+            move || {
+                if let Some(daemon_ref) = daemon_weak_wd.upgrade() {
+                    if let Ok(mut state) = daemon_ref.try_borrow_mut() {
+                        state.slide.watchdog_source = None;
+                        if matches!(state.slide.phase, SlidePhase::Opening | SlidePhase::Closing) {
+                            state.finish_slide();
+                        }
+                    }
+                }
+            },
+        ));
+    }
+
+    fn hide_immediately(&mut self) {
+        if self.power_popover.is_visible() {
+            self.power_popover.popdown();
+        }
+        self.power_btn.style_context().remove_class("active");
+        self.visible = false;
+        self.last_focus_auto_hide = None;
+        self.cancel_slide_animation();
+        self.cancel_post_hide_reset();
+        self.cancel_debounced_refresh();
+        self.slide.phase = SlidePhase::Hidden;
+        self.slide.progress = 0.0;
+        self.slide.last_applied_margin = None;
+        self.window.hide();
+        self.backdrop.hide();
+    }
+
     fn show(&mut self, output: Option<&str>, requested_category: Option<&str>, mode: Option<&str>) {
         self.cancel_post_hide_reset();
         self.flush_pending_refreshes();
 
-        if layer_shell::is_supported() {
+        let layer_supported = layer_shell::is_supported();
+        if layer_supported {
             let requested_output = output.map(str::to_owned);
             if requested_output != self.last_output {
                 let monitor = output.and_then(find_monitor_by_name);
@@ -1069,15 +1269,43 @@ impl LauncherDaemon {
         // Map backdrop first, then launcher above it so launcher always sits on top.
         // Child widgets are pre-shown and kept warm across hides, avoiding recursive `show_all()`.
         self.backdrop.show();
-        self.window.show();
-        self.window.present();
+
+        if layer_supported {
+            let already_mapped = matches!(
+                self.slide.phase,
+                SlidePhase::Closing | SlidePhase::Opening | SlidePhase::Open
+            );
+            if !already_mapped {
+                let spec = self
+                    .anchor
+                    .slide_spec(self.config.width_px, self.config.height_px);
+                let edge = layer_shell::slide_direction_to_edge(spec.direction);
+                self.slide.spec = spec;
+                self.slide.progress = 0.0;
+                self.slide.last_applied_margin = None;
+                self.apply_slide_margin(edge, spec.initial_mapped_margin_px());
+                self.window.show();
+            }
+            self.window.present();
+            self.start_slide_animation(true);
+        } else {
+            self.slide.phase = SlidePhase::Open;
+            self.slide.progress = 1.0;
+            self.window.show();
+            self.window.present();
+        }
 
         let open_power = mode.is_some_and(|m| m.eq_ignore_ascii_case("power"));
         if open_power {
             let win = self.window.clone();
             let btn = self.power_btn.clone();
             let popover = self.power_popover.clone();
-            glib::timeout_add_local_once(Duration::from_millis(50), move || {
+            let delay = if layer_supported {
+                SLIDE_OPEN_DURATION + Duration::from_millis(15)
+            } else {
+                Duration::from_millis(50)
+            };
+            glib::timeout_add_local_once(delay, move || {
                 if win.is_visible() {
                     btn.style_context().add_class("active");
                     popover.popup();
@@ -1111,9 +1339,23 @@ impl LauncherDaemon {
         } else {
             self.last_focus_auto_hide = None;
         }
-        self.window.hide();
+
+        // Release pointer backdrop and exclusive keyboard immediately so desktop
+        // interaction resumes with zero delay while the launcher slides out.
         self.backdrop.hide();
-        self.schedule_post_hide_reset();
+        if layer_shell::is_supported()
+            && matches!(self.slide.phase, SlidePhase::Open | SlidePhase::Opening)
+        {
+            layer_shell::set_keyboard_mode(&self.window, KeyboardMode::None);
+            self.start_slide_animation(false);
+        } else {
+            self.cancel_slide_animation();
+            self.slide.phase = SlidePhase::Hidden;
+            self.slide.progress = 0.0;
+            self.slide.last_applied_margin = None;
+            self.window.hide();
+            self.schedule_post_hide_reset();
+        }
     }
 
     fn toggle(
@@ -1417,9 +1659,7 @@ impl LauncherDaemon {
             }
             IpcRequest::Status => {}
             IpcRequest::Quit => {
-                self.hide(false);
-                self.cancel_post_hide_reset();
-                self.cancel_debounced_refresh();
+                self.hide_immediately();
                 should_quit = true;
             }
         }
