@@ -1,0 +1,1 @@
+- feat(switcher): narrow strip by 1 card (`max_visible_width_ratio = 0.80`) and taper left/right scroll edge gradients smoothly to full transparency just before the viewport boundary.

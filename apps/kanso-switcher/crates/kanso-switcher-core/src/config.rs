@@ -46,7 +46,7 @@ impl Default for SwitcherConfig {
             preview_corner_radius_px: 10,
             icon_size_px: 36,
             card_spacing_px: 14,
-            max_visible_width_ratio: 0.95,
+            max_visible_width_ratio: 0.80,
             workspace_filter: WorkspaceFilter::Current,
             include_minimized: true,
             show_selected_title: true,

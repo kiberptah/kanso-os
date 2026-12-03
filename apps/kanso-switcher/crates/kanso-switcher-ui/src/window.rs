@@ -198,8 +198,8 @@ impl SwitcherDaemon {
 
                 let w = f64::from(vp.allocated_width()).max(1.0);
                 let h = f64::from(vp.allocated_height()).max(1.0);
-                let fade_px = 148.0_f64.min(w * 0.22);
-                let edge_alpha = 0.28;
+                let fade_px = 140.0_f64.min(w * 0.22);
+                let edge_clear_px = 10.0_f64.min(fade_px * 0.25);
 
                 cr.save().ok();
                 cr.rectangle(0.0, 0.0, w, h);
@@ -212,7 +212,21 @@ impl SwitcherDaemon {
 
                 let grad = cairo::LinearGradient::new(0.0, 0.0, w, 0.0);
                 if do_left {
-                    grad.add_color_stop_rgba(0.0, 0.0, 0.0, 0.0, edge_alpha);
+                    grad.add_color_stop_rgba(0.0, 0.0, 0.0, 0.0, 0.0);
+                    grad.add_color_stop_rgba(
+                        (edge_clear_px / w).clamp(0.0, 0.45),
+                        0.0,
+                        0.0,
+                        0.0,
+                        0.0,
+                    );
+                    grad.add_color_stop_rgba(
+                        (fade_px * 0.55 / w).clamp(0.0, 0.47),
+                        0.0,
+                        0.0,
+                        0.0,
+                        0.55,
+                    );
                     grad.add_color_stop_rgba((fade_px / w).clamp(0.0, 0.49), 0.0, 0.0, 0.0, 1.0);
                 } else {
                     grad.add_color_stop_rgba(0.0, 0.0, 0.0, 0.0, 1.0);
@@ -225,7 +239,21 @@ impl SwitcherDaemon {
                         0.0,
                         1.0,
                     );
-                    grad.add_color_stop_rgba(1.0, 0.0, 0.0, 0.0, edge_alpha);
+                    grad.add_color_stop_rgba(
+                        (1.0 - fade_px * 0.55 / w).clamp(0.53, 1.0),
+                        0.0,
+                        0.0,
+                        0.0,
+                        0.55,
+                    );
+                    grad.add_color_stop_rgba(
+                        (1.0 - edge_clear_px / w).clamp(0.55, 1.0),
+                        0.0,
+                        0.0,
+                        0.0,
+                        0.0,
+                    );
+                    grad.add_color_stop_rgba(1.0, 0.0, 0.0, 0.0, 0.0);
                 } else {
                     grad.add_color_stop_rgba(1.0, 0.0, 0.0, 0.0, 1.0);
                 }

@@ -56,7 +56,7 @@ Optional JSON file (`schema_version = 1`; clean defaults apply when absent):
 * `preview_corner_radius_px` (default `10`): Rounded corner radius for every window preview.
 * `icon_size_px` (default `36`): App icon size centered underneath each preview.
 * `card_spacing_px` (default `14`): Horizontal gap between cards.
-* `max_visible_width_ratio` (default `0.95`): Maximum fraction of monitor width before horizontal scrolling, gradual edge fade-out, and left/right overflow arrow+count indicators engage.
+* `max_visible_width_ratio` (default `0.80`): Maximum fraction of monitor width before horizontal scrolling, gradual edge fade-out, and left/right overflow arrow+count indicators engage.
 * `workspace_filter` (`"current"` default | `"all"`): Show windows from the active workspace or all workspaces.
 * `include_minimized` (default `true`): Include minimized windows (unminimized automatically on commit).
 * `show_selected_title` (default `true`): Display a subtle centered title caption for the currently selected window beneath the row.
