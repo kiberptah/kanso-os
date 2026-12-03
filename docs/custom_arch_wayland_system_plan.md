@@ -435,6 +435,10 @@ To keep autonomous agents reliable and prevent silent drift:
 * **Concern:** Autonomous AI agents modifying patches, configs, or custom GTK/Rust apps without babysitting could subtly break Wayfire syntax, introduce unrequested dependencies, or weaken tests to force a green build.
 * **Mitigation:** Enforce `AGENTS.md` invariants with deterministic, fail-closed Tier 1 checks (linters, unit tests, schema validation, clean-chroot `makepkg`, dependency-bleed guard) plus Tier 2 unattended VM install/upgrade gates. Require agents to escalate rather than bypass failing invariants or modify locked platform decisions.
 
+### 11. Smoother Clipboard UX & Wayland Persistence *(Future Design Decision)*
+* **Concern:** On Wayland, closing the source app clears the clipboard unless a persistence daemon holds the selection. In v1, `Super + V` clipboard history is wired as a minimal `cliphist` + `rofi -dmenu` pipe (`wl-paste --watch cliphist store`), which does not provide rich previews (e.g., image thumbnails, pinned clips, one-click paste/clear) or app-exit clipboard persistence on its own, and couples clipboard history to `rofi` if the app launcher is later replaced.
+* **Future Direction (To Address):** Decide on a cohesive, zero-GNOME/KDE clipboard UX—combining seamless Wayland app-exit persistence (e.g., `wl-clip-persist` or integrated daemon ownership) with a dedicated, native Acrylic GTK3/layer-shell `Super + V` clipboard popover (or launcher `--clipboard` mode) that cleanly decouples clipboard UX from `rofi`.
+
 ---
 
 ## 9. Development Stages & Progress Tracker
@@ -513,6 +517,7 @@ To keep autonomous agents reliable and prevent silent drift:
 * **Deliverables:**
   * Add v2+ Calamares `packagechooserq` (QML) pages (optional shell presets, Acrylic intensity presets, Office/Gaming/Distrobox bundles, optional legacy NVIDIA).
   * Expand `kanso-settings` with native v1.2+ pages (Power & Idle via `power-profiles-daemon` + `swayidle`, Date/Time/Region/Keyboard, Users & Default Apps, About Kanso OS).
+  * Revisit and implement smoother clipboard UX (Wayland app-exit clipboard persistence + a dedicated Acrylic `Super + V` clipboard popover decoupled from `rofi`).
   * Transition the bootloader on the existing 2 GB ESP to **Limine + `limine-snapper-sync` + `btrfs-overlayfs`** for boot-menu snapshot rollback.
   * Migrate `kanso-mirrorlist` / `kanso-repo-config` (via normal package update, zero reinstalls) from ALA + GitHub to self-hosted staged Arch mirrors (`testing` → `stable`), add the fast-track `[kanso-security]` overlay, automate the CI/AI fail-closed release gate, introduce `kanso-keyring` GPG signing + signed JSON release manifests, ship `apps/kanso-migrate/` for non-destructive config migrations, and evaluate optional Secure Boot.
 * **Exit Gate:** Existing Stage 6 installs migrate seamlessly to public signed mirrors via a single standard update—no reinstalls required.

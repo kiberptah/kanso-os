@@ -1,0 +1,1 @@
+- Document smoother clipboard UX (Wayland app-exit persistence and a dedicated `Super + V` clipboard popover decoupled from `rofi`) as a future design decision in `docs/custom_arch_wayland_system_plan.md`.
