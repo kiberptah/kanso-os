@@ -1,0 +1,1 @@
+- Center the vertical `kanso-switcher` scrollbar slider evenly (`7px` left, `4px` slider, `7px` right) between the list right edge and the window border while keeping the panel width fixed.

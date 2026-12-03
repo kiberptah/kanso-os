@@ -628,8 +628,16 @@ impl VerticalSwitcher {
             frame_ctx.remove_class("scrolling");
         }
 
+        // When scrolling, the outer frame drops its 12px right padding so the vertical
+        // scrollbar slider sits centered (7px left / 4px slider / 7px right) between the
+        // list right edge and the window border while keeping total panel width fixed.
+        let scroll_width = if needs_scroll {
+            layout.viewport_width + 12
+        } else {
+            layout.viewport_width
+        };
         this.scroll
-            .set_size_request(layout.viewport_width, layout.viewport_height);
+            .set_size_request(scroll_width, layout.viewport_height);
         this.scroll.set_policy(
             PolicyType::Never,
             if needs_scroll {

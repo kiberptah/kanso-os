@@ -175,7 +175,11 @@ window.kanso-vswitcher-backdrop {
 }
 
 .kanso-vswitcher-frame.scrolling {
-    padding: 8px 12px;
+    padding: 8px 0px 8px 12px;
+}
+
+.kanso-vswitcher-frame.scrolling button.kanso-vswitcher-nav-btn {
+    margin-right: 12px;
 }
 
 .kanso-vswitcher-scroll,
@@ -277,9 +281,9 @@ button.kanso-vswitcher-nav-btn.empty:hover {
     background-image: none;
     border: none;
     box-shadow: none;
-    margin: 0px 0px 0px 4px;
+    margin: 0px;
     padding: 0px;
-    min-width: 8px;
+    min-width: 0px;
     opacity: 1;
     transition: none;
 }
@@ -289,7 +293,7 @@ button.kanso-vswitcher-nav-btn.empty:hover {
 .kanso-vswitcher-scroll scrollbar slider:active {
     min-width: 4px;
     min-height: 36px;
-    margin: 4px 2px;
+    margin: 4px 7px 4px 7px;
     border: none;
     border-radius: 99px;
     background-color: @kanso_border_hi;
