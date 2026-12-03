@@ -414,7 +414,7 @@ pub fn build_appearance_page(
         "Rounded Corner Radius",
         "",
         0.0,
-        24.0,
+        32.0,
         1.0,
         initial.corner_radius as f64,
         1.0,

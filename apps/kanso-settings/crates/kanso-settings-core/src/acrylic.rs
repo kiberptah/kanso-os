@@ -486,7 +486,7 @@ impl AcrylicConfig {
                 window_opacity: 1.00,
                 surface_opacity: 0.50,
                 inner_surface_opacity: 0.40,
-                corner_radius: 10,
+                corner_radius: 20,
                 border_size: 2,
                 shadow_radius: 4,
                 opaque_apps: vec!["mpv".into(), "imv".into(), "firefox".into()],
@@ -509,7 +509,7 @@ impl AcrylicConfig {
                 window_opacity: 1.00,
                 surface_opacity: 0.50,
                 inner_surface_opacity: 0.40,
-                corner_radius: 10,
+                corner_radius: 20,
                 border_size: 2,
                 shadow_radius: 4,
                 opaque_apps: vec!["mpv".into(), "imv".into(), "firefox".into()],
@@ -814,7 +814,7 @@ pub fn apply_acrylic_config(
     let inner_alpha = cfg.inner_surface_opacity.clamp(0.00, 1.00);
     let win_alpha = cfg.window_opacity.clamp(0.40, 1.00);
     let translucent_alpha = cfg.translucent_app_alpha.clamp(0.40, 1.00);
-    let corner_radius = cfg.corner_radius.clamp(0, 24);
+    let corner_radius = cfg.corner_radius.clamp(0, 32);
     let border_size = cfg.border_size.clamp(0, 8);
     let shadow_radius = cfg.shadow_radius.clamp(0, 40);
 
@@ -2161,5 +2161,28 @@ mod tests {
         assert!(synced_light.accent_same_for_both);
         assert_eq!(synced_light.active_accent().to_hex_upper(), "#ABCDEF");
         assert_eq!(synced_light.accent_dark.to_hex_upper(), "#ABCDEF");
+    }
+
+    #[test]
+    fn default_corner_radius_is_20_and_clamps_to_32() {
+        assert_eq!(
+            AcrylicConfig::kanso_default(ThemeMode::Dark).corner_radius,
+            20
+        );
+        assert_eq!(
+            AcrylicConfig::kanso_default(ThemeMode::Light).corner_radius,
+            20
+        );
+
+        let tmp = TempDir::new().unwrap();
+        let paths = KansoPaths::new(tmp.path(), tmp.path());
+        fs::create_dir_all(paths.kanso_dir()).unwrap();
+        fs::create_dir_all(paths.foot_theme_dark().parent().unwrap()).unwrap();
+        fs::write(paths.theme_state(), "dark\n").unwrap();
+
+        let mut cfg = AcrylicConfig::kanso_default(ThemeMode::Dark);
+        cfg.corner_radius = 48;
+        apply_acrylic_config(&paths, &cfg, false).unwrap();
+        assert_eq!(load_acrylic_config(&paths).corner_radius, 32);
     }
 }
