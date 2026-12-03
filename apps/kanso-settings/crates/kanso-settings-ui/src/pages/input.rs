@@ -1,10 +1,10 @@
 use crate::pages::{
     disable_scroll_wheel, make_card, make_page_scaffold_with_undo, make_setting_row,
-    schedule_refocus_own_window, EditableSlider, PageUndoHandle,
+    schedule_refocus_own_window, BuiltPage, EditableSlider, PageUndoHandle,
 };
 use gtk::glib::{self, SourceId};
 use gtk::prelude::*;
-use gtk::{Box as GtkBox, Button, ComboBoxText, Entry, Orientation, ScrolledWindow, Switch};
+use gtk::{Box as GtkBox, Button, ComboBoxText, Entry, Orientation, Switch};
 use kanso_settings_core::history::UndoStack;
 use kanso_settings_core::input::{
     apply_input_config, load_input_config, AccelProfile, InputConfig,
@@ -38,7 +38,7 @@ struct InputHandles {
     kb_numlock: Switch,
 }
 
-pub fn build_input_page(paths: KansoPaths) -> (GtkBox, ScrolledWindow, PageUndoHandle) {
+pub fn build_input_page(paths: KansoPaths) -> BuiltPage {
     let (container, scrolled, body, footer) = make_page_scaffold_with_undo(
         "Input",
         "Configure Mouse sensitivity, acceleration profile, scrolling, Touchpad gestures, and Keyboard repeat — applied live to Wayfire.",
@@ -663,12 +663,41 @@ pub fn build_input_page(paths: KansoPaths) -> (GtkBox, ScrolledWindow, PageUndoH
         });
     }
 
+    let do_reload: Rc<dyn Fn()> = {
+        let paths = paths.clone();
+        let state = state.clone();
+        let history = history.clone();
+        let handles = handles.clone();
+        let suppress = suppress.clone();
+        let pending_apply = pending_apply.clone();
+        let pending_history = pending_history.clone();
+        let refresh_undo_buttons = refresh_undo_buttons.clone();
+        Rc::new(move || {
+            if let Some(id) = pending_apply.borrow_mut().take() {
+                id.remove();
+            }
+            if let Some(id) = pending_history.borrow_mut().take() {
+                id.remove();
+            }
+            let reloaded = load_input_config(&paths);
+            *state.borrow_mut() = reloaded.clone();
+            sync_widgets(&handles, &reloaded, &suppress);
+            history.borrow_mut().reset(reloaded);
+            refresh_undo_buttons();
+        })
+    };
+
     let undo_handle = PageUndoHandle::new(
         move || do_undo(),
         move || do_redo(),
         move || do_reset_history(),
     );
-    (container, scrolled, undo_handle)
+    BuiltPage {
+        root: container.upcast(),
+        scroller: scrolled,
+        undo: Some(undo_handle),
+        reload: Some(do_reload),
+    }
 }
 
 fn add_switch_row(card: &GtkBox, title: &str, description: &str, initial: bool) -> Switch {

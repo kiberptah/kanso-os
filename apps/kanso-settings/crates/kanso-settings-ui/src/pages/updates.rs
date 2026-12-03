@@ -1,7 +1,7 @@
-use crate::pages::{make_card, make_page_scaffold, make_setting_row};
+use crate::pages::{make_card, make_page_scaffold, make_setting_row, BuiltPage};
 use gtk::glib;
 use gtk::prelude::*;
-use gtk::{Align, Box as GtkBox, Button, Label, Orientation, ProgressBar, ScrolledWindow};
+use gtk::{Align, Box as GtkBox, Button, Label, Orientation, ProgressBar};
 use kanso_settings_core::paths::KansoPaths;
 use kanso_settings_core::tools::launch_detached;
 use kanso_settings_core::updates::{
@@ -27,7 +27,7 @@ struct UpdateUiRefs {
     install_btn: Button,
 }
 
-pub fn build_updates_page(paths: KansoPaths) -> ScrolledWindow {
+pub fn build_updates_page(paths: KansoPaths) -> BuiltPage {
     let (scrolled, body) = make_page_scaffold(
         "System Updates",
         "Staged Arch snapshot & [kanso] updates with automatic Btrfs pre/post snapshots via snap-pac.",
@@ -216,10 +216,39 @@ pub fn build_updates_page(paths: KansoPaths) -> ScrolledWindow {
         });
     }
 
-    // Run initial non-blocking check right after page creation
+    // Run initial non-blocking check right after page creation (now only on first visit!)
     trigger_check();
 
-    scrolled
+    let do_reload: Rc<dyn Fn()> = {
+        let refs = refs.clone();
+        Rc::new(move || {
+            let space = probe_disk_space();
+            refs.root_desc.set_text(&format!(
+                "Root (/): {:.2} GiB free of {:.2} GiB ({})",
+                space.root.avail_gib(),
+                space.root.total_gib(),
+                if space.root.ok { "OK" } else { "LOW SPACE" }
+            ));
+            refs.root_bar.set_fraction(space.root.used_fraction());
+            if let Some(esp) = &space.esp {
+                refs.esp_desc.set_text(&format!(
+                    "ESP ({}): {:.0} MiB free of {:.0} MiB ({})",
+                    esp.mount_point,
+                    esp.avail_mib(),
+                    esp.total_bytes as f64 / (1024.0 * 1024.0),
+                    if esp.ok { "OK" } else { "LOW SPACE" }
+                ));
+                refs.esp_bar.set_fraction(esp.used_fraction());
+            }
+        })
+    };
+
+    BuiltPage {
+        root: scrolled.clone().upcast(),
+        scroller: scrolled,
+        undo: None,
+        reload: Some(do_reload),
+    }
 }
 
 fn populate_report(refs: &UpdateUiRefs, report: &UpdateCheckReport) {

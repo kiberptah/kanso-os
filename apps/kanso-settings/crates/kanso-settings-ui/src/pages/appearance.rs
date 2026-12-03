@@ -1,7 +1,7 @@
 use crate::pages::color_picker::{draw_accent_circle, ColorPickerButton, ACCENT_CIRCLE_SIZE};
 use crate::pages::{
     add_card_separator, make_card, make_page_scaffold_with_undo, make_setting_row,
-    schedule_refocus_own_window, DropdownButton, EditableSlider, PageUndoHandle,
+    schedule_refocus_own_window, BuiltPage, DropdownButton, EditableSlider, PageUndoHandle,
 };
 use crate::style;
 use gtk::gdk::RGBA;
@@ -9,7 +9,7 @@ use gtk::glib::{self, SourceId};
 use gtk::prelude::*;
 use gtk::{
     Align, Box as GtkBox, Button, ColorButton, CssProvider, DrawingArea, Entry, Orientation,
-    ReliefStyle, ScrolledWindow, Separator, StateFlags,
+    ReliefStyle, Separator, StateFlags,
 };
 use kanso_settings_core::acrylic::{
     apply_acrylic_config, load_acrylic_config, parse_app_list_csv, switch_theme_mode, AccentPreset,
@@ -46,10 +46,7 @@ struct AppearanceHandles {
     light_btn: Button,
 }
 
-pub fn build_appearance_page(
-    paths: KansoPaths,
-    css_provider: Rc<CssProvider>,
-) -> (GtkBox, ScrolledWindow, PageUndoHandle) {
+pub fn build_appearance_page(paths: KansoPaths, css_provider: Rc<CssProvider>) -> BuiltPage {
     let (container, scrolled, body, footer) = make_page_scaffold_with_undo(
         "Appearance & Acrylic",
         "Live Wayfire Kawase glass controls, opacity, dual Dark/Light mode, and window chrome.",
@@ -1033,12 +1030,41 @@ pub fn build_appearance_page(
         });
     }
 
+    let do_reload: Rc<dyn Fn()> = {
+        let paths = paths.clone();
+        let state = state.clone();
+        let history = history.clone();
+        let handles = handles.clone();
+        let suppress = suppress.clone();
+        let pending_apply = pending_apply.clone();
+        let pending_history = pending_history.clone();
+        let refresh_undo_buttons = refresh_undo_buttons.clone();
+        Rc::new(move || {
+            if let Some(id) = pending_apply.borrow_mut().take() {
+                id.remove();
+            }
+            if let Some(id) = pending_history.borrow_mut().take() {
+                id.remove();
+            }
+            let reloaded = load_acrylic_config(&paths);
+            *state.borrow_mut() = reloaded.clone();
+            sync_widgets_from_state(&handles, &reloaded, &suppress);
+            history.borrow_mut().reset(reloaded);
+            refresh_undo_buttons();
+        })
+    };
+
     let undo_handle = PageUndoHandle::new(
         move || do_undo(),
         move || do_redo(),
         move || do_reset_history(),
     );
-    (container, scrolled, undo_handle)
+    BuiltPage {
+        root: container.upcast(),
+        scroller: scrolled,
+        undo: Some(undo_handle),
+        reload: Some(do_reload),
+    }
 }
 
 #[allow(clippy::too_many_arguments)]

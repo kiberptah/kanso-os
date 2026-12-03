@@ -9,14 +9,21 @@ use kanso_settings_core::acrylic::{
 };
 use kanso_settings_core::fonts::{apply_font_config, load_font_config};
 use kanso_settings_core::input::{apply_input_config, load_input_config, AccelProfile};
+use kanso_settings_core::instance::{
+    send_instance_command, spawn_detached_daemon, ActivateRequest,
+};
 use kanso_settings_core::paths::KansoPaths;
 use kanso_settings_core::taskbar::{
     apply_taskbar_config_with_restart, load_taskbar_config, TaskbarEdge, TaskbarLayer,
     TASKBAR_MAX_THICKNESS_PX, TASKBAR_MIN_THICKNESS_PX,
 };
 use kanso_settings_core::updates::run_update_check;
+use std::env;
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::thread;
+use std::time::{Duration, Instant};
+use window::LaunchOptions;
 
 #[derive(Parser, Debug)]
 #[command(
@@ -31,8 +38,12 @@ struct Cli {
     page: Option<String>,
 
     /// Override home directory (useful for isolated testing)
-    #[arg(long)]
+    #[arg(long, global = true)]
     home: Option<PathBuf>,
+
+    /// Run as a standalone foreground window that exits when closed instead of using the daemon
+    #[arg(long)]
+    no_daemon: bool,
 
     #[command(subcommand)]
     command: Option<Commands>,
@@ -40,6 +51,33 @@ struct Cli {
 
 #[derive(Subcommand, Debug)]
 enum Commands {
+    /// Run the hidden resident GTK3 daemon listening on $XDG_RUNTIME_DIR/kanso-settings.sock
+    Daemon {
+        /// Immediately show the Settings window once initialized
+        #[arg(long)]
+        show_on_start: bool,
+
+        /// Optional initial category page when paired with --show-on-start
+        #[arg(long)]
+        page: Option<String>,
+    },
+
+    /// Hide the Settings window if currently visible (keeps the daemon warm for instant reopen)
+    Hide,
+
+    /// Reload Kanso Acrylic CSS tokens and mark open pages for fresh config sync in the running daemon
+    Reload,
+
+    /// Query running Settings daemon status
+    Status {
+        /// Emit machine-readable JSON output
+        #[arg(long)]
+        json: bool,
+    },
+
+    /// Gracefully stop the running Settings daemon
+    Quit,
+
     /// Headless appearance, Acrylic, and font configuration verification / mutations
     Appearance {
         /// Plan mutations without modifying any files or invoking live commands
@@ -131,7 +169,7 @@ enum Commands {
         #[arg(long)]
         no_restart: bool,
 
-        /// Override screen edge (bottom, top, left, right)
+        /// Override screen edge (bottom, top, left, or right)
         #[arg(long)]
         edge: Option<String>,
 
@@ -171,9 +209,46 @@ fn main() -> ExitCode {
         None => KansoPaths::from_env(),
     };
 
-    // Handle headless subcommands BEFORE initializing GTK so they succeed with no DISPLAY / WAYLAND_DISPLAY.
+    // Handle daemon control & headless subcommands BEFORE initializing GTK so CLI commands
+    // succeed with no DISPLAY / WAYLAND_DISPLAY and instant IPC commands skip GTK init entirely.
     if let Some(cmd) = cli.command {
         return match cmd {
+            Commands::Daemon {
+                show_on_start,
+                page,
+            } => window::launch_gui(
+                paths,
+                LaunchOptions {
+                    daemon_mode: true,
+                    show_on_start,
+                    requested_page: page.or(cli.page),
+                },
+            ),
+            Commands::Hide => {
+                let _ = send_instance_command(
+                    &paths,
+                    &ActivateRequest::hide(),
+                    Duration::from_millis(1500),
+                );
+                ExitCode::SUCCESS
+            }
+            Commands::Reload => {
+                let _ = send_instance_command(
+                    &paths,
+                    &ActivateRequest::reload(),
+                    Duration::from_millis(500),
+                );
+                ExitCode::SUCCESS
+            }
+            Commands::Status { json } => run_status_cli(&paths, json),
+            Commands::Quit => {
+                let _ = send_instance_command(
+                    &paths,
+                    &ActivateRequest::quit(),
+                    Duration::from_millis(1500),
+                );
+                ExitCode::SUCCESS
+            }
             Commands::Appearance {
                 dry_run,
                 preset,
@@ -247,8 +322,123 @@ fn main() -> ExitCode {
         };
     }
 
-    // Launch (or focus existing) single-instance two-pane GTK3 Settings window
-    window::launch_gui(paths, cli.page)
+    if cli.no_daemon {
+        return window::launch_gui(
+            paths,
+            LaunchOptions {
+                daemon_mode: false,
+                show_on_start: true,
+                requested_page: cli.page,
+            },
+        );
+    }
+
+    show_or_autostart_daemon(&paths, cli.home.as_ref(), cli.page)
+}
+
+/// Instant open path: asks an already-running `kanso-settings daemon` to unhide/focus over
+/// its Unix socket (~2–5 ms, zero GTK initialization). If no daemon is running yet, spawns
+/// `kanso-settings daemon` detached and presents the window as soon as its socket comes up.
+fn show_or_autostart_daemon(
+    paths: &KansoPaths,
+    home_override: Option<&PathBuf>,
+    page: Option<String>,
+) -> ExitCode {
+    let req = ActivateRequest::show(page.clone());
+    if let Ok(resp) = send_instance_command(paths, &req, Duration::from_secs(2)) {
+        if resp.ok {
+            return ExitCode::SUCCESS;
+        }
+    }
+
+    if let Ok(exe) = env::current_exe() {
+        let mut args = Vec::new();
+        if let Some(home) = home_override {
+            args.push("--home".to_string());
+            args.push(home.to_string_lossy().into_owned());
+        }
+        args.push("daemon".to_string());
+
+        if spawn_detached_daemon(&exe, &args).is_ok() {
+            let deadline = Instant::now() + Duration::from_millis(2500);
+            while Instant::now() < deadline {
+                thread::sleep(Duration::from_millis(15));
+                if let Ok(resp) = send_instance_command(paths, &req, Duration::from_millis(500)) {
+                    if resp.ok {
+                        return ExitCode::SUCCESS;
+                    }
+                }
+            }
+        }
+    }
+
+    // Fallback: run directly in-process if detached daemon spawn/handshake did not complete.
+    window::launch_gui(
+        paths.clone(),
+        LaunchOptions {
+            daemon_mode: true,
+            show_on_start: true,
+            requested_page: page,
+        },
+    )
+}
+
+fn notify_daemon_reload_if_live(paths: &KansoPaths, dry_run: bool) {
+    if !dry_run && paths.is_live_home() {
+        let _ = send_instance_command(
+            paths,
+            &ActivateRequest::reload(),
+            Duration::from_millis(150),
+        );
+    }
+}
+
+fn run_status_cli(paths: &KansoPaths, json: bool) -> ExitCode {
+    let sock = paths.instance_socket();
+    match send_instance_command(
+        paths,
+        &ActivateRequest::status(),
+        Duration::from_millis(500),
+    ) {
+        Ok(resp) if resp.ok => {
+            let visible = resp.visible.unwrap_or(false);
+            let page = resp.active_page.as_deref().unwrap_or("appearance");
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "running": true,
+                        "visible": visible,
+                        "active_page": page,
+                        "socket": sock,
+                    }))
+                    .unwrap_or_default()
+                );
+            } else {
+                println!(
+                    "running=true visible={visible} active_page={page} socket={}",
+                    sock.display()
+                );
+            }
+            ExitCode::SUCCESS
+        }
+        _ => {
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "running": false,
+                        "visible": false,
+                        "socket": sock,
+                    }))
+                    .unwrap_or_default()
+                );
+            } else {
+                println!("running=false visible=false socket={}", sock.display());
+            }
+            ExitCode::SUCCESS
+        }
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -355,6 +545,8 @@ fn run_appearance_cli(
             }
         }
     }
+
+    notify_daemon_reload_if_live(paths, dry_run);
 
     for line in actions {
         println!("{line}");
@@ -478,6 +670,7 @@ fn run_input_cli(
 
     match apply_input_config(paths, &cfg, dry_run) {
         Ok(actions) => {
+            notify_daemon_reload_if_live(paths, dry_run);
             for line in actions {
                 println!("{line}");
             }
@@ -543,6 +736,7 @@ fn run_taskbar_cli(
 
     match apply_taskbar_config_with_restart(paths, &cfg, dry_run, restart) {
         Ok(actions) => {
+            notify_daemon_reload_if_live(paths, dry_run);
             for line in actions {
                 println!("{line}");
             }

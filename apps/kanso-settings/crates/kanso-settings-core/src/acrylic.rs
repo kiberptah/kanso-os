@@ -1332,7 +1332,8 @@ pub fn switch_theme_mode(
     dry_run: bool,
 ) -> io::Result<Vec<String>> {
     let mut cmd = Command::new("kanso-theme-toggle");
-    cmd.arg("--mode")
+    cmd.env("KANSO_SETTINGS_INTERNAL", "1")
+        .arg("--mode")
         .arg(mode.as_str())
         .arg("--home")
         .arg(&paths.home);

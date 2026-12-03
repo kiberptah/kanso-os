@@ -2,7 +2,7 @@
 
 * **Status:** `MVP` *(Stage 5 — Phase 1 Dev)*
 * **Tech Stack:** Rust + GTK3 (zero GNOME, libadwaita, Qt, or KDE runtime dependencies)
-* **Architecture:** Pure headless library (`kanso-settings-core`) + thin single-instance two-pane GTK3 desktop Settings window (`kanso-settings`: left category list + right main content stack; re-launching focuses/unminimizes the existing window and optionally switches to `--page <id>`)
+* **Architecture:** Pure headless library (`kanso-settings-core`) + thin resident single-instance two-pane GTK3 desktop Settings hub (`kanso-settings`: left category list + lazy-built right main content stack with async system/font/wallpaper probes; `kanso-settings daemon` runs hidden on login via Wayfire autostart, closing hides the window while refreshing tokens/configs on next open, and re-launching via `kanso-settings [--page <id>]` signals `$XDG_RUNTIME_DIR/kanso-settings.sock` for instant open without GTK startup latency; control commands: `daemon [--show-on-start]`, `hide`, `reload`, `status [--json]`, `quit`, and `--no-daemon` for standalone mode)
 
 ## Goals (MVP — Stage 5)
 1. **Appearance & Acrylic Page (`--page appearance`):**

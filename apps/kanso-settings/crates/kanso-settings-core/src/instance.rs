@@ -5,26 +5,112 @@ use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
 const DEFAULT_ACTIVATE_TIMEOUT: Duration = Duration::from_millis(2500);
 const MAX_IPC_LINE_BYTES: u64 = 4096;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum InstanceAction {
+    #[default]
+    Show,
+    Hide,
+    Reload,
+    Status,
+    Quit,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ActivateRequest {
+    #[serde(default)]
+    pub action: InstanceAction,
     /// Optional category page requested via `--page <id>`.
-    /// `None` preserves whichever page is currently open in the existing window.
+    /// `None` preserves whichever page is currently open in an already-visible window,
+    /// or defaults to `"appearance"` when reopening from hidden daemon state.
     #[serde(default)]
     pub page: Option<String>,
+}
+
+impl ActivateRequest {
+    pub fn show(page: Option<String>) -> Self {
+        Self {
+            action: InstanceAction::Show,
+            page: normalize_page_arg(page),
+        }
+    }
+
+    pub fn hide() -> Self {
+        Self {
+            action: InstanceAction::Hide,
+            page: None,
+        }
+    }
+
+    pub fn reload() -> Self {
+        Self {
+            action: InstanceAction::Reload,
+            page: None,
+        }
+    }
+
+    pub fn status() -> Self {
+        Self {
+            action: InstanceAction::Status,
+            page: None,
+        }
+    }
+
+    pub fn quit() -> Self {
+        Self {
+            action: InstanceAction::Quit,
+            page: None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ActivateResponse {
     pub ok: bool,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub visible: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_page: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
+}
+
+impl ActivateResponse {
+    pub fn ok() -> Self {
+        Self {
+            ok: true,
+            visible: None,
+            active_page: None,
+            message: None,
+        }
+    }
+
+    pub fn ok_status(visible: bool, active_page: Option<String>) -> Self {
+        Self {
+            ok: true,
+            visible: Some(visible),
+            active_page,
+            message: None,
+        }
+    }
+
+    pub fn err(message: impl Into<String>) -> Self {
+        Self {
+            ok: false,
+            visible: None,
+            active_page: None,
+            message: Some(message.into()),
+        }
+    }
 }
 
 /// Holds the exclusive kernel `flock` and Unix IPC listener for the single active
@@ -83,12 +169,58 @@ pub fn acquire_or_activate(
     paths: &KansoPaths,
     page: Option<String>,
 ) -> io::Result<InstanceAcquisition> {
-    acquire_or_activate_at(
+    acquire_or_notify(paths, ActivateRequest::show(page))
+}
+
+/// Acquires the single-instance lock for `paths`, or sends `request` (e.g. `Show` or `Status`)
+/// to the already-running primary instance.
+pub fn acquire_or_notify(
+    paths: &KansoPaths,
+    request: ActivateRequest,
+) -> io::Result<InstanceAcquisition> {
+    acquire_or_notify_at(
         &paths.instance_lock(),
         &paths.instance_socket(),
-        page,
+        request,
         DEFAULT_ACTIVATE_TIMEOUT,
     )
+}
+
+/// Sends a single IPC request (`Show`, `Hide`, `Reload`, `Status`, `Quit`) to an existing
+/// `kanso-settings` instance without attempting to acquire the primary lock.
+pub fn send_instance_command(
+    paths: &KansoPaths,
+    request: &ActivateRequest,
+    timeout: Duration,
+) -> io::Result<ActivateResponse> {
+    send_instance_command_at(&paths.instance_socket(), request, timeout)
+}
+
+/// Lower-level testable variant of [`send_instance_command`] with an explicit socket path.
+pub fn send_instance_command_at(
+    socket_path: &Path,
+    request: &ActivateRequest,
+    timeout: Duration,
+) -> io::Result<ActivateResponse> {
+    send_activate_request(socket_path, request, timeout)
+}
+
+/// Spawns `program` detached in its own session (`setsid()`) with null stdio so an
+/// auto-started `kanso-settings daemon` outlives the launching shell or menu.
+pub fn spawn_detached_daemon(program: &Path, args: &[String]) -> io::Result<()> {
+    let mut cmd = Command::new(program);
+    cmd.args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    // SAFETY: `setsid()` is async-signal-safe and executed in the child process before `exec`.
+    unsafe {
+        cmd.pre_exec(|| {
+            libc::setsid();
+            Ok(())
+        });
+    }
+    cmd.spawn().map(|_| ())
 }
 
 /// Lower-level testable variant of [`acquire_or_activate`] with injectable lock/socket paths
@@ -97,6 +229,22 @@ pub fn acquire_or_activate_at(
     lock_path: &Path,
     socket_path: &Path,
     page: Option<String>,
+    wait_timeout: Duration,
+) -> io::Result<InstanceAcquisition> {
+    acquire_or_notify_at(
+        lock_path,
+        socket_path,
+        ActivateRequest::show(page),
+        wait_timeout,
+    )
+}
+
+/// Lower-level testable variant of [`acquire_or_notify`] with injectable lock/socket paths
+/// and wait timeout.
+pub fn acquire_or_notify_at(
+    lock_path: &Path,
+    socket_path: &Path,
+    mut request: ActivateRequest,
     wait_timeout: Duration,
 ) -> io::Result<InstanceAcquisition> {
     if let Some(parent) = lock_path.parent() {
@@ -126,16 +274,14 @@ pub fn acquire_or_activate_at(
     // Another live process holds the exclusive lock. Contact it over the Unix IPC socket,
     // retrying briefly to bridge the sub-millisecond window while a concurrent primary finishes
     // binding its socket or an exiting primary finishes shutting down.
-    let req = ActivateRequest {
-        page: normalize_page_arg(page),
-    };
+    request.page = normalize_page_arg(request.page);
     let deadline = Instant::now() + wait_timeout;
     loop {
         let remaining = deadline.saturating_duration_since(Instant::now());
         let io_timeout = remaining
             .min(Duration::from_millis(1500))
             .max(Duration::from_millis(100));
-        match send_activate_request(socket_path, &req, io_timeout) {
+        match send_activate_request(socket_path, &request, io_timeout) {
             Ok(resp) if resp.ok => return Ok(InstanceAcquisition::ActivatedExisting),
             Ok(_) | Err(_) => {
                 // Re-check the lock in case the previous primary exited while we tried to connect.
@@ -176,10 +322,7 @@ where
 
     let resp = match serde_json::from_str::<ActivateRequest>(line.trim()) {
         Ok(req) => handler(req),
-        Err(err) => ActivateResponse {
-            ok: false,
-            message: Some(format!("invalid activate request: {err}")),
-        },
+        Err(err) => ActivateResponse::err(format!("invalid activate request: {err}")),
     };
 
     let payload = serde_json::to_string(&resp)
@@ -299,10 +442,7 @@ mod tests {
                 let tx = tx.clone();
                 serve_single_connection(stream, move |req| {
                     tx.send(req).unwrap();
-                    ActivateResponse {
-                        ok: true,
-                        message: None,
-                    }
+                    ActivateResponse::ok()
                 })
                 .unwrap();
             }
@@ -313,9 +453,7 @@ mod tests {
         assert!(matches!(second, InstanceAcquisition::ActivatedExisting));
         assert_eq!(
             rx.recv_timeout(Duration::from_secs(2)).unwrap(),
-            ActivateRequest {
-                page: Some("taskbar".to_string())
-            }
+            ActivateRequest::show(Some("taskbar".to_string()))
         );
 
         // Third launch without --page preserves the existing window's active page (`None`)
@@ -323,7 +461,7 @@ mod tests {
         assert!(matches!(third, InstanceAcquisition::ActivatedExisting));
         assert_eq!(
             rx.recv_timeout(Duration::from_secs(2)).unwrap(),
-            ActivateRequest { page: None }
+            ActivateRequest::show(None)
         );
 
         server.join().unwrap();
@@ -430,6 +568,71 @@ mod tests {
             }
             _ => panic!("expected AlreadyRunningUnresponsive while primary lock is held"),
         }
+        drop(guard);
+    }
+
+    #[test]
+    fn daemon_ipc_actions_and_legacy_payload_roundtrip() {
+        // Legacy clients omitting `action` default to `Show`.
+        let legacy: ActivateRequest = serde_json::from_str(r#"{"page":"fonts"}"#).unwrap();
+        assert_eq!(legacy, ActivateRequest::show(Some("fonts".to_string())));
+
+        let tmp = TempDir::new().unwrap();
+        let lock = tmp.path().join("settings.lock");
+        let sock = tmp.path().join("settings.sock");
+        let mut guard = match acquire_or_notify_at(
+            &lock,
+            &sock,
+            ActivateRequest::status(),
+            Duration::from_millis(300),
+        )
+        .unwrap()
+        {
+            InstanceAcquisition::Primary(g) => g,
+            _ => panic!("expected primary"),
+        };
+
+        let listener = guard.take_listener().unwrap();
+        let server = thread::spawn(move || {
+            for stream in listener.incoming().take(4) {
+                let stream = stream.unwrap();
+                serve_single_connection(stream, |req| match req.action {
+                    InstanceAction::Status => {
+                        ActivateResponse::ok_status(true, Some("appearance".to_string()))
+                    }
+                    InstanceAction::Reload | InstanceAction::Hide | InstanceAction::Quit => {
+                        ActivateResponse::ok()
+                    }
+                    InstanceAction::Show => {
+                        ActivateResponse::ok_status(true, req.page.or(Some("appearance".into())))
+                    }
+                })
+                .unwrap();
+            }
+        });
+
+        let timeout = Duration::from_secs(2);
+        let status = send_instance_command_at(&sock, &ActivateRequest::status(), timeout).unwrap();
+        assert!(status.ok);
+        assert_eq!(status.visible, Some(true));
+        assert_eq!(status.active_page.as_deref(), Some("appearance"));
+
+        assert!(
+            send_instance_command_at(&sock, &ActivateRequest::reload(), timeout)
+                .unwrap()
+                .ok
+        );
+        assert!(
+            send_instance_command_at(&sock, &ActivateRequest::hide(), timeout)
+                .unwrap()
+                .ok
+        );
+        assert!(
+            send_instance_command_at(&sock, &ActivateRequest::quit(), timeout)
+                .unwrap()
+                .ok
+        );
+        server.join().unwrap();
         drop(guard);
     }
 }

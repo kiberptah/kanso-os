@@ -127,6 +127,14 @@ impl PageUndoHandle {
     }
 }
 
+/// Unified page handle returned by every lazy page builder in `kanso-settings`.
+pub struct BuiltPage {
+    pub root: Widget,
+    pub scroller: ScrolledWindow,
+    pub undo: Option<PageUndoHandle>,
+    pub reload: Option<Rc<dyn Fn()>>,
+}
+
 /// Compact Undo / Redo icon buttons and live status label fixed at the bottom of an editable page.
 #[derive(Clone)]
 pub struct UndoFooter {
@@ -285,29 +293,16 @@ pub struct FontPickerButton {
     label: Label,
     list_box: ListBox,
     selected: Rc<RefCell<String>>,
-    items: Rc<Vec<String>>,
+    items: Rc<RefCell<Vec<String>>>,
+    rows_dirty: Rc<Cell<bool>>,
 }
 
 impl FontPickerButton {
     pub fn new(fonts: &[String], initial: &str) -> Self {
-        let mut all_items: Vec<String> = fonts.to_vec();
-        let trimmed_initial = initial.trim();
-        let initial_selected = if !trimmed_initial.is_empty() {
-            if let Some(existing) = all_items
-                .iter()
-                .find(|f| f.eq_ignore_ascii_case(trimmed_initial))
-            {
-                existing.clone()
-            } else {
-                all_items.insert(0, trimmed_initial.to_string());
-                trimmed_initial.to_string()
-            }
-        } else {
-            all_items.first().cloned().unwrap_or_default()
-        };
-
-        let items = Rc::new(all_items);
+        let (all_items, initial_selected) = normalize_font_items(fonts, initial);
+        let items = Rc::new(RefCell::new(all_items));
         let selected = Rc::new(RefCell::new(initial_selected.clone()));
+        let rows_dirty = Rc::new(Cell::new(true));
 
         let button = MenuButton::new();
         button.set_width_request(230);
@@ -353,23 +348,6 @@ impl FontPickerButton {
         list_box.set_activate_on_single_click(true);
         list_box.style_context().add_class("kanso-font-list");
 
-        let mut initial_row: Option<ListBoxRow> = None;
-        for fam in items.iter() {
-            let row = ListBoxRow::new();
-            let row_lbl = Label::new(Some(fam));
-            row_lbl.set_halign(Align::Start);
-            row_lbl.set_xalign(0.0);
-            row_lbl.set_ellipsize(gtk::pango::EllipsizeMode::End);
-            row.add(&row_lbl);
-            list_box.add(&row);
-            if fam.eq_ignore_ascii_case(&initial_selected) {
-                initial_row = Some(row);
-            }
-        }
-        if let Some(row) = initial_row {
-            list_box.select_row(Some(&row));
-        }
-
         scroll.add(&list_box);
         pop_box.pack_start(&scroll, true, true, 0);
         pop_box.show_all();
@@ -390,7 +368,8 @@ impl FontPickerButton {
                 }
                 let idx = row.index();
                 if idx >= 0 {
-                    if let Some(name) = items.get(idx as usize) {
+                    let list = items.borrow();
+                    if let Some(name) = list.get(idx as usize) {
                         return name.to_ascii_lowercase().contains(q.as_str());
                     }
                 }
@@ -415,27 +394,36 @@ impl FontPickerButton {
             list_box.connect_row_activated(move |_, row| {
                 let idx = row.index();
                 if idx >= 0 {
-                    if let Some(name) = items.get(idx as usize) {
+                    let chosen = items.borrow().get(idx as usize).cloned();
+                    if let Some(name) = chosen {
                         *selected.borrow_mut() = name.clone();
-                        label.set_text(name);
+                        label.set_text(&name);
                     }
                 }
                 popover.popdown();
             });
         }
 
-        // On popover open, clear search and anchor cleanly at row 0 when early items are selected
+        // Lazily populate rows on popover open, clear search, and anchor cleanly at row 0
         {
             let search = search.clone();
             let scroll = scroll.clone();
             let list_box = list_box.clone();
             let items = items.clone();
             let selected = selected.clone();
+            let rows_dirty = rows_dirty.clone();
             button.connect_toggled(move |btn| {
                 if btn.is_active() {
-                    search.set_text("");
                     let cur = selected.borrow().clone();
-                    if let Some(pos) = items.iter().position(|f| f.eq_ignore_ascii_case(&cur)) {
+                    if rows_dirty.replace(false) {
+                        rebuild_font_list_rows(&list_box, &items.borrow(), &cur);
+                    }
+                    search.set_text("");
+                    let pos = items
+                        .borrow()
+                        .iter()
+                        .position(|f| f.eq_ignore_ascii_case(&cur));
+                    if let Some(pos) = pos {
                         if let Some(row) = list_box.row_at_index(pos as i32) {
                             list_box.select_row(Some(&row));
                         }
@@ -455,6 +443,21 @@ impl FontPickerButton {
             list_box,
             selected,
             items,
+            rows_dirty,
+        }
+    }
+
+    /// Replaces the available font list (e.g. once background `fc-list` discovery finishes).
+    /// Rows are rebuilt immediately only if the popover is already open; otherwise lazily on open.
+    pub fn set_items(&self, fonts: &[String]) {
+        let cur = self.selected.borrow().clone();
+        let (all_items, _) = normalize_font_items(fonts, &cur);
+        *self.items.borrow_mut() = all_items;
+        if self.button.is_active() {
+            self.rows_dirty.set(false);
+            rebuild_font_list_rows(&self.list_box, &self.items.borrow(), &cur);
+        } else {
+            self.rows_dirty.set(true);
         }
     }
 
@@ -469,15 +472,60 @@ impl FontPickerButton {
         }
         *self.selected.borrow_mut() = trimmed.to_string();
         self.label.set_text(trimmed);
-        if let Some(pos) = self
+        let pos = self
             .items
+            .borrow()
             .iter()
-            .position(|f| f.eq_ignore_ascii_case(trimmed))
-        {
-            if let Some(row) = self.list_box.row_at_index(pos as i32) {
-                self.list_box.select_row(Some(&row));
+            .position(|f| f.eq_ignore_ascii_case(trimmed));
+        if let Some(pos) = pos {
+            if !self.rows_dirty.get() {
+                if let Some(row) = self.list_box.row_at_index(pos as i32) {
+                    self.list_box.select_row(Some(&row));
+                }
             }
         }
+    }
+}
+
+fn normalize_font_items(fonts: &[String], initial: &str) -> (Vec<String>, String) {
+    let mut all_items: Vec<String> = fonts.to_vec();
+    let trimmed_initial = initial.trim();
+    let initial_selected = if !trimmed_initial.is_empty() {
+        if let Some(existing) = all_items
+            .iter()
+            .find(|f| f.eq_ignore_ascii_case(trimmed_initial))
+        {
+            existing.clone()
+        } else {
+            all_items.insert(0, trimmed_initial.to_string());
+            trimmed_initial.to_string()
+        }
+    } else {
+        all_items.first().cloned().unwrap_or_default()
+    };
+    (all_items, initial_selected)
+}
+
+fn rebuild_font_list_rows(list_box: &ListBox, items: &[String], selected_name: &str) {
+    for child in list_box.children() {
+        list_box.remove(&child);
+    }
+    let mut initial_row: Option<ListBoxRow> = None;
+    for fam in items {
+        let row = ListBoxRow::new();
+        let row_lbl = Label::new(Some(fam));
+        row_lbl.set_halign(Align::Start);
+        row_lbl.set_xalign(0.0);
+        row_lbl.set_ellipsize(gtk::pango::EllipsizeMode::End);
+        row.add(&row_lbl);
+        list_box.add(&row);
+        if fam.eq_ignore_ascii_case(selected_name) {
+            initial_row = Some(row);
+        }
+    }
+    list_box.show_all();
+    if let Some(row) = initial_row {
+        list_box.select_row(Some(&row));
     }
 }
 

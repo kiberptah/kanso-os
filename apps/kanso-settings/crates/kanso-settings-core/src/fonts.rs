@@ -103,19 +103,60 @@ impl Default for FontConfig {
     }
 }
 
-/// Discovers clean base UI font families via `fc-list`, removing per-language/script
-/// duplicates (e.g. hundreds of `Noto Sans <Script>` and `IBM Plex Sans <Script>` entries)
-/// so one chosen base family applies across all languages automatically via Fontconfig.
+/// Discovers clean base UI and monospace font families in a single `fc-list` invocation,
+/// removing per-language/script duplicates (e.g. hundreds of `Noto Sans <Script>` and
+/// `IBM Plex Sans <Script>` entries) so one chosen base family applies across all languages
+/// automatically via Fontconfig.
+pub fn discover_fonts() -> (Vec<String>, Vec<String>) {
+    let (all_raw, mono_raw) = query_fc_list_with_spacing();
+    let ui = filter_base_font_families(&all_raw, &mono_raw, CURATED_UI_FONTS, false);
+    let mono = filter_base_font_families(&mono_raw, &mono_raw, CURATED_MONO_FONTS, true);
+    (ui, mono)
+}
+
+/// Discovers clean base UI font families via `fc-list`.
 pub fn discover_ui_fonts() -> Vec<String> {
-    let raw = query_fc_list(&["--format=%{family}\n"]);
-    let mono_raw = query_fc_list(&[":spacing=100", "--format=%{family}\n"]);
-    filter_base_font_families(&raw, &mono_raw, CURATED_UI_FONTS, false)
+    discover_fonts().0
 }
 
 /// Discovers clean base monospace font families via `fc-list`, placing curated Kanso fonts first.
 pub fn discover_mono_fonts() -> Vec<String> {
     let raw = query_fc_list(&[":spacing=100", "--format=%{family}\n"]);
     filter_base_font_families(&raw, &raw, CURATED_MONO_FONTS, true)
+}
+
+fn query_fc_list_with_spacing() -> (BTreeSet<String>, BTreeSet<String>) {
+    if let Ok(output) = Command::new("fc-list")
+        .args(["--format=%{family}\t%{spacing}\n"])
+        .output()
+    {
+        if output.status.success() {
+            return parse_fc_list_with_spacing(&String::from_utf8_lossy(&output.stdout));
+        }
+    }
+    (BTreeSet::new(), BTreeSet::new())
+}
+
+/// Parses `fc-list --format=%{family}\t%{spacing}\n` output into `(all_families, mono_families)`.
+pub fn parse_fc_list_with_spacing(stdout: &str) -> (BTreeSet<String>, BTreeSet<String>) {
+    let mut all = BTreeSet::new();
+    let mut mono = BTreeSet::new();
+    for line in stdout.lines() {
+        let (families, spacing) = match line.split_once('\t') {
+            Some((f, s)) => (f, s.trim()),
+            None => (line, ""),
+        };
+        if let Some(primary) = families.split(',').next() {
+            let clean = primary.trim();
+            if !clean.is_empty() {
+                all.insert(clean.to_string());
+                if spacing == "100" {
+                    mono.insert(clean.to_string());
+                }
+            }
+        }
+    }
+    (all, mono)
 }
 
 fn query_fc_list(args: &[&str]) -> BTreeSet<String> {
@@ -808,5 +849,24 @@ mod tests {
         assert!(fs::read_to_string(paths.swaync_style())
             .unwrap()
             .contains("\"Inter\""));
+    }
+
+    #[test]
+    fn parses_single_pass_fc_list_spacing_output() {
+        let sample = "\
+Google Sans,Google Sans Medium\t
+IBM Plex Mono\t100
+JetBrainsMono Nerd Font,JetBrainsMono NF\t100
+Inter Variable\t
+Noto Sans Arabic\t
+";
+        let (all, mono) = parse_fc_list_with_spacing(sample);
+        assert!(all.contains("Google Sans"));
+        assert!(all.contains("IBM Plex Mono"));
+        assert!(all.contains("JetBrainsMono Nerd Font"));
+        assert!(all.contains("Inter Variable"));
+        assert!(!mono.contains("Google Sans"));
+        assert!(mono.contains("IBM Plex Mono"));
+        assert!(mono.contains("JetBrainsMono Nerd Font"));
     }
 }

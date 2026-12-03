@@ -1,59 +1,217 @@
 use crate::pages::{
-    appearance, fonts, input, taskbar, updates, utility, wallpaper, PageUndoHandle,
-    MAIN_WINDOW_TITLE,
+    appearance, fonts, input, taskbar, updates, utility, wallpaper, BuiltPage, MAIN_WINDOW_TITLE,
 };
 use crate::style;
 use gtk::gdk::{self, ModifierType};
-use gtk::gio::ApplicationFlags;
+use gtk::gio::{ApplicationFlags, ApplicationHoldGuard};
 use gtk::glib;
 use gtk::prelude::*;
 use gtk::{
-    Align, Application, ApplicationWindow, Box as GtkBox, IconSize, Image, Label, ListBox,
-    ListBoxRow, Orientation, PolicyType, ScrolledWindow, SelectionMode, Separator, Stack,
+    Align, Application, ApplicationWindow, Box as GtkBox, CssProvider, IconSize, Image, Label,
+    ListBox, ListBoxRow, Orientation, PolicyType, ScrolledWindow, SelectionMode, Separator, Stack,
     StackTransitionType,
 };
 use kanso_settings_core::acrylic::{present_process_view, refocus_process_view_if_active};
 use kanso_settings_core::instance::{
-    acquire_or_activate, normalize_page_arg, serve_single_connection, ActivateResponse,
-    InstanceAcquisition,
+    acquire_or_notify, normalize_page_arg, serve_single_connection, ActivateRequest,
+    ActivateResponse, InstanceAcquisition, InstanceAction,
 };
 use kanso_settings_core::paths::KansoPaths;
 use kanso_settings_core::tools::UTILITY_CATEGORIES;
 use kanso_settings_core::updates::{parse_mirrorlist_snapshot_date, parse_os_pretty_name};
-use std::cell::RefCell;
-use std::collections::HashMap;
+use std::cell::{Cell, RefCell};
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::process::ExitCode;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{mpsc, Arc};
+use std::sync::{mpsc, Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
+#[derive(Debug, Clone)]
+pub struct LaunchOptions {
+    /// When true, closing the window hides it in memory for instant re-opening.
+    pub daemon_mode: bool,
+    /// When true, map and present the window immediately on startup.
+    pub show_on_start: bool,
+    /// Optional page ID (`appearance`, `wallpaper`, `fonts`, `taskbar`, `input`, `updates`, ...).
+    pub requested_page: Option<String>,
+}
+
 struct MainWindowHandle {
+    paths: KansoPaths,
+    css_provider: Rc<CssProvider>,
     window: ApplicationWindow,
     nav_list: ListBox,
     stack: Stack,
     page_rows: HashMap<String, ListBoxRow>,
+    pages: Rc<RefCell<HashMap<String, BuiltPage>>>,
+    dirty_pages: Rc<RefCell<HashSet<String>>>,
+    active_page: Rc<RefCell<String>>,
+    visible: Rc<Cell<bool>>,
+    suppress_row_select: Rc<Cell<bool>>,
+    visible_shared: Arc<AtomicBool>,
+    active_page_shared: Arc<Mutex<String>>,
 }
 
 impl MainWindowHandle {
-    fn select_page(&self, page: &str) {
-        if let Some(row) = self.page_rows.get(page) {
-            self.nav_list.select_row(Some(row));
-            self.stack.set_visible_child_name(page);
+    fn resolve_page_id(&self, page: &str) -> String {
+        if self.page_rows.contains_key(page) {
+            page.to_string()
+        } else {
+            "appearance".to_string()
         }
     }
 
-    fn present_and_focus(&self) {
-        self.window.deiconify();
-        self.window.present();
-        let _ = present_process_view(std::process::id(), MAIN_WINDOW_TITLE);
+    fn ensure_page_built(&self, page_id: &str) -> bool {
+        if self.pages.borrow().contains_key(page_id) {
+            return true;
+        }
+        let Some(built) = build_page_by_id(page_id, &self.paths, &self.css_provider) else {
+            return false;
+        };
+        built.root.show_all();
+        self.stack.add_named(&built.root, page_id);
+        self.pages.borrow_mut().insert(page_id.to_string(), built);
+        true
+    }
+
+    fn refresh_if_dirty(&self, page_id: &str) {
+        if self.dirty_pages.borrow_mut().remove(page_id) {
+            let reload_fn = self
+                .pages
+                .borrow()
+                .get(page_id)
+                .and_then(|p| p.reload.clone());
+            if let Some(f) = reload_fn {
+                f();
+            }
+        }
+    }
+
+    fn reset_undo_for_page(&self, page_id: &str) {
+        let undo = self
+            .pages
+            .borrow()
+            .get(page_id)
+            .and_then(|p| p.undo.clone());
+        if let Some(u) = undo {
+            u.reset();
+        }
+    }
+
+    fn flush_all_pages(&self) {
+        let undos: Vec<_> = self
+            .pages
+            .borrow()
+            .values()
+            .filter_map(|p| p.undo.clone())
+            .collect();
+        for u in undos {
+            u.reset();
+        }
+    }
+
+    fn mark_all_built_pages_dirty(&self) {
+        let keys: Vec<String> = self.pages.borrow().keys().cloned().collect();
+        let mut dirty = self.dirty_pages.borrow_mut();
+        for k in keys {
+            dirty.insert(k);
+        }
+    }
+
+    fn select_page(&self, page: &str, reset_scroll: bool) {
+        let target = self.resolve_page_id(page);
+        if !self.ensure_page_built(&target) {
+            return;
+        }
+
+        let prev_id = self.active_page.borrow().clone();
+        if prev_id != target {
+            self.reset_undo_for_page(&prev_id);
+            if self.dirty_pages.borrow().contains(&target) {
+                self.refresh_if_dirty(&target);
+            } else {
+                self.reset_undo_for_page(&target);
+            }
+            *self.active_page.borrow_mut() = target.clone();
+            if let Ok(mut shared) = self.active_page_shared.lock() {
+                *shared = target.clone();
+            }
+        } else {
+            self.refresh_if_dirty(&target);
+        }
+
+        if reset_scroll {
+            if let Some(page) = self.pages.borrow().get(&target) {
+                page.scroller.vadjustment().set_value(0.0);
+            }
+        }
+
+        if let Some(row) = self.page_rows.get(&target) {
+            self.suppress_row_select.set(true);
+            self.nav_list.select_row(Some(row));
+            self.suppress_row_select.set(false);
+        }
+        self.stack.set_visible_child_name(&target);
+    }
+
+    fn show_and_present(&self, requested_page: Option<&str>) {
+        // Refresh @kanso_* tokens in case Dark/Light mode or accent changed while hidden.
+        style::reload_provider(&self.css_provider, &self.paths);
+
+        let was_visible = self.visible.get();
+        let target = match requested_page {
+            Some(p) => self.resolve_page_id(p),
+            None if !was_visible => "appearance".to_string(),
+            None => self.active_page.borrow().clone(),
+        };
+
+        self.select_page(&target, !was_visible);
+
+        if !was_visible {
+            self.visible.set(true);
+            self.visible_shared.store(true, Ordering::SeqCst);
+            self.window.show();
+            self.window.present();
+            let visible_check = self.visible.clone();
+            let pid = std::process::id();
+            glib::timeout_add_local_once(Duration::from_millis(40), move || {
+                if visible_check.get() {
+                    let _ = present_process_view(pid, MAIN_WINDOW_TITLE);
+                }
+            });
+        } else {
+            self.window.deiconify();
+            self.window.present();
+            let _ = present_process_view(std::process::id(), MAIN_WINDOW_TITLE);
+        }
+    }
+
+    fn hide_window(&self) {
+        self.flush_all_pages();
+        self.mark_all_built_pages_dirty();
+        self.visible.set(false);
+        self.visible_shared.store(false, Ordering::SeqCst);
+        self.window.hide();
+    }
+
+    fn reload_live(&self) {
+        style::reload_provider(&self.css_provider, &self.paths);
+        self.mark_all_built_pages_dirty();
+        if self.visible.get() {
+            let cur = self.active_page.borrow().clone();
+            self.refresh_if_dirty(&cur);
+        }
     }
 }
 
 struct UiActivationState {
-    active_window: Rc<RefCell<Option<MainWindowHandle>>>,
+    app: Application,
+    hold_guard: Rc<RefCell<Option<ApplicationHoldGuard>>>,
+    active_window: Rc<RefCell<Option<Rc<MainWindowHandle>>>>,
+    pending_show: Rc<Cell<bool>>,
     pending_page: Rc<RefCell<Option<String>>>,
     shutting_down: Arc<AtomicBool>,
 }
@@ -62,22 +220,31 @@ thread_local! {
     static ACTIVE_UI_STATE: RefCell<Option<UiActivationState>> = const { RefCell::new(None) };
 }
 
-pub fn launch_gui(paths: KansoPaths, requested_page: Option<String>) -> ExitCode {
-    let requested_page = normalize_page_arg(requested_page);
+pub fn launch_gui(paths: KansoPaths, opts: LaunchOptions) -> ExitCode {
+    let requested_page = normalize_page_arg(opts.requested_page);
+    let existing_req = if opts.show_on_start {
+        ActivateRequest::show(requested_page.clone())
+    } else {
+        ActivateRequest::status()
+    };
 
-    let mut guard = match acquire_or_activate(&paths, requested_page.clone()) {
+    let mut guard = match acquire_or_notify(&paths, existing_req) {
         Ok(InstanceAcquisition::Primary(guard)) => Some(guard),
         Ok(InstanceAcquisition::ActivatedExisting) => return ExitCode::SUCCESS,
         Ok(InstanceAcquisition::AlreadyRunningUnresponsive { existing_pid }) => {
-            if let Some(pid) = existing_pid {
-                if present_process_view(pid, MAIN_WINDOW_TITLE).unwrap_or(false) {
-                    return ExitCode::SUCCESS;
+            if opts.show_on_start {
+                if let Some(pid) = existing_pid {
+                    if present_process_view(pid, MAIN_WINDOW_TITLE).unwrap_or(false) {
+                        return ExitCode::SUCCESS;
+                    }
+                    eprintln!(
+                        "kanso-settings is already running (pid {pid}) and did not respond to activation"
+                    );
+                } else {
+                    eprintln!(
+                        "kanso-settings is already running and did not respond to activation"
+                    );
                 }
-                eprintln!(
-                    "kanso-settings is already running (pid {pid}) and did not respond to activation"
-                );
-            } else {
-                eprintln!("kanso-settings is already running and did not respond to activation");
             }
             return ExitCode::FAILURE;
         }
@@ -88,13 +255,20 @@ pub fn launch_gui(paths: KansoPaths, requested_page: Option<String>) -> ExitCode
     };
 
     let app = Application::new(Some("org.kansoos.Settings"), ApplicationFlags::NON_UNIQUE);
-    let active_window: Rc<RefCell<Option<MainWindowHandle>>> = Rc::new(RefCell::new(None));
+    let hold_guard: Rc<RefCell<Option<ApplicationHoldGuard>>> = Rc::new(RefCell::new(None));
+    let active_window: Rc<RefCell<Option<Rc<MainWindowHandle>>>> = Rc::new(RefCell::new(None));
+    let pending_show = Rc::new(Cell::new(opts.show_on_start));
     let pending_page: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(requested_page));
     let shutting_down = Arc::new(AtomicBool::new(false));
+    let visible_shared = Arc::new(AtomicBool::new(false));
+    let active_page_shared = Arc::new(Mutex::new("appearance".to_string()));
 
     ACTIVE_UI_STATE.with(|slot| {
         *slot.borrow_mut() = Some(UiActivationState {
+            app: app.clone(),
+            hold_guard: Rc::clone(&hold_guard),
             active_window: Rc::clone(&active_window),
+            pending_show: Rc::clone(&pending_show),
             pending_page: Rc::clone(&pending_page),
             shutting_down: Arc::clone(&shutting_down),
         });
@@ -102,6 +276,8 @@ pub fn launch_gui(paths: KansoPaths, requested_page: Option<String>) -> ExitCode
 
     if let Some(listener) = guard.as_mut().and_then(|g| g.take_listener()) {
         let shutting_down_thread = Arc::clone(&shutting_down);
+        let visible_thread = Arc::clone(&visible_shared);
+        let active_page_thread = Arc::clone(&active_page_shared);
         thread::spawn(move || {
             for stream in listener.incoming() {
                 if shutting_down_thread.load(Ordering::SeqCst) {
@@ -111,95 +287,209 @@ pub fn launch_gui(paths: KansoPaths, requested_page: Option<String>) -> ExitCode
                     continue;
                 };
                 let shutting_down_req = Arc::clone(&shutting_down_thread);
-                let _ = serve_single_connection(stream, move |req| {
+                let visible_req = Arc::clone(&visible_thread);
+                let active_page_req = Arc::clone(&active_page_thread);
+                let mut should_exit_loop = false;
+                let _ = serve_single_connection(stream, |req| {
                     if shutting_down_req.load(Ordering::SeqCst) {
-                        return ActivateResponse {
-                            ok: false,
-                            message: Some("kanso-settings is shutting down".to_string()),
-                        };
+                        return ActivateResponse::err("kanso-settings is shutting down");
                     }
-                    let (reply_tx, reply_rx) = mpsc::channel();
-                    glib::MainContext::default().invoke(move || {
-                        let resp = ACTIVE_UI_STATE.with(|slot| {
-                            let borrow = slot.borrow();
-                            let Some(state) = borrow.as_ref() else {
-                                return ActivateResponse {
-                                    ok: false,
-                                    message: Some("kanso-settings UI loop closed".to_string()),
-                                };
-                            };
-                            if state.shutting_down.load(Ordering::SeqCst) {
-                                return ActivateResponse {
-                                    ok: false,
-                                    message: Some("kanso-settings is shutting down".to_string()),
-                                };
-                            }
-                            if let Some(handle) = state.active_window.borrow().as_ref() {
-                                if let Some(page) = req.page.as_deref() {
-                                    handle.select_page(page);
-                                }
-                                handle.present_and_focus();
-                            } else if let Some(page) = req.page {
-                                *state.pending_page.borrow_mut() = Some(page);
-                            }
-                            ActivateResponse {
-                                ok: true,
-                                message: None,
-                            }
-                        });
-                        let _ = reply_tx.send(resp);
-                    });
-                    reply_rx
-                        .recv_timeout(Duration::from_secs(2))
-                        .unwrap_or_else(|_| ActivateResponse {
-                            ok: false,
-                            message: Some("timed out activating existing window".to_string()),
-                        })
+                    match req.action {
+                        InstanceAction::Status => {
+                            let vis = visible_req.load(Ordering::SeqCst);
+                            let page = active_page_req.lock().ok().map(|s| s.clone());
+                            ActivateResponse::ok_status(vis, page)
+                        }
+                        InstanceAction::Reload => {
+                            // Fire-and-forget on the GTK main loop so invoking `kanso-settings reload`
+                            // from external tools (or kanso-theme-toggle) can never deadlock.
+                            glib::MainContext::default().invoke(|| {
+                                ACTIVE_UI_STATE.with(|slot| {
+                                    if let Some(state) = slot.borrow().as_ref() {
+                                        if let Some(handle) = state.active_window.borrow().as_ref()
+                                        {
+                                            handle.reload_live();
+                                        }
+                                    }
+                                });
+                            });
+                            ActivateResponse::ok()
+                        }
+                        InstanceAction::Quit => {
+                            should_exit_loop = true;
+                            shutting_down_req.store(true, Ordering::SeqCst);
+                            glib::MainContext::default().invoke(|| {
+                                ACTIVE_UI_STATE.with(|slot| {
+                                    if let Some(state) = slot.borrow().as_ref() {
+                                        let handle = state.active_window.borrow().clone();
+                                        if let Some(handle) = handle {
+                                            handle.flush_all_pages();
+                                            handle.window.hide();
+                                            handle.window.close();
+                                        }
+                                        state.hold_guard.borrow_mut().take();
+                                        state.app.quit();
+                                    }
+                                });
+                            });
+                            ActivateResponse::ok()
+                        }
+                        InstanceAction::Hide => {
+                            let (reply_tx, reply_rx) = mpsc::channel();
+                            glib::MainContext::default().invoke(move || {
+                                let resp = ACTIVE_UI_STATE.with(|slot| {
+                                    let borrow = slot.borrow();
+                                    let Some(state) = borrow.as_ref() else {
+                                        return ActivateResponse::err(
+                                            "kanso-settings UI loop closed",
+                                        );
+                                    };
+                                    if let Some(handle) = state.active_window.borrow().as_ref() {
+                                        handle.hide_window();
+                                    } else {
+                                        state.pending_show.set(false);
+                                    }
+                                    ActivateResponse::ok_status(false, None)
+                                });
+                                let _ = reply_tx.send(resp);
+                            });
+                            reply_rx
+                                .recv_timeout(Duration::from_secs(2))
+                                .unwrap_or_else(|_| {
+                                    ActivateResponse::err("timed out hiding window")
+                                })
+                        }
+                        InstanceAction::Show => {
+                            let (reply_tx, reply_rx) = mpsc::channel();
+                            glib::MainContext::default().invoke(move || {
+                                let resp = ACTIVE_UI_STATE.with(|slot| {
+                                    let borrow = slot.borrow();
+                                    let Some(state) = borrow.as_ref() else {
+                                        return ActivateResponse::err(
+                                            "kanso-settings UI loop closed",
+                                        );
+                                    };
+                                    if state.shutting_down.load(Ordering::SeqCst) {
+                                        return ActivateResponse::err(
+                                            "kanso-settings is shutting down",
+                                        );
+                                    }
+                                    let handle = state.active_window.borrow().clone();
+                                    if let Some(handle) = handle {
+                                        handle.show_and_present(req.page.as_deref());
+                                        let cur = handle.active_page.borrow().clone();
+                                        ActivateResponse::ok_status(true, Some(cur))
+                                    } else {
+                                        state.pending_show.set(true);
+                                        if let Some(page) = req.page {
+                                            *state.pending_page.borrow_mut() = Some(page);
+                                        }
+                                        ActivateResponse::ok()
+                                    }
+                                });
+                                let _ = reply_tx.send(resp);
+                            });
+                            reply_rx
+                                .recv_timeout(Duration::from_secs(2))
+                                .unwrap_or_else(|_| {
+                                    ActivateResponse::err("timed out activating existing window")
+                                })
+                        }
+                    }
                 });
+                if should_exit_loop {
+                    break;
+                }
             }
         });
     }
 
     {
         let active_window = Rc::clone(&active_window);
+        let hold_guard = Rc::clone(&hold_guard);
+        let pending_show = Rc::clone(&pending_show);
         let pending_page = Rc::clone(&pending_page);
         let shutting_down = Arc::clone(&shutting_down);
+        let visible_shared = Arc::clone(&visible_shared);
+        let active_page_shared = Arc::clone(&active_page_shared);
+        let daemon_mode = opts.daemon_mode;
         app.connect_activate(move |app| {
             if let Some(existing) = active_window.borrow().as_ref() {
-                if let Some(page) = pending_page.borrow_mut().take() {
-                    existing.select_page(&page);
-                }
-                existing.present_and_focus();
+                let page = pending_page.borrow_mut().take();
+                existing.show_and_present(page.as_deref());
                 return;
             }
 
-            let initial = pending_page
-                .borrow_mut()
-                .take()
-                .unwrap_or_else(|| "appearance".to_string());
-            let handle = build_main_window(app, paths.clone(), &initial);
+            if daemon_mode && hold_guard.borrow().is_none() {
+                *hold_guard.borrow_mut() = Some(app.hold());
+            }
 
-            let active_window_destroy = Rc::clone(&active_window);
-            let shutting_down_destroy = Arc::clone(&shutting_down);
-            handle.window.connect_destroy(move |_| {
-                shutting_down_destroy.store(true, Ordering::SeqCst);
-                *active_window_destroy.borrow_mut() = None;
-            });
+            let handle = Rc::new(build_main_window(
+                app,
+                paths.clone(),
+                Arc::clone(&visible_shared),
+                Arc::clone(&active_page_shared),
+            ));
 
-            *active_window.borrow_mut() = Some(handle);
+            {
+                let handle_close = Rc::clone(&handle);
+                let active_window_destroy = Rc::clone(&active_window);
+                let shutting_down_destroy = Arc::clone(&shutting_down);
+                handle.window.connect_delete_event(move |_, _| {
+                    if daemon_mode && !shutting_down_destroy.load(Ordering::SeqCst) {
+                        handle_close.hide_window();
+                        glib::Propagation::Stop
+                    } else {
+                        handle_close.flush_all_pages();
+                        glib::Propagation::Proceed
+                    }
+                });
+
+                let shutting_down_d = Arc::clone(&shutting_down);
+                handle.window.connect_destroy(move |_| {
+                    shutting_down_d.store(true, Ordering::SeqCst);
+                    *active_window_destroy.borrow_mut() = None;
+                });
+            }
+
+            let should_show = pending_show.replace(false);
+            let initial = pending_page.borrow_mut().take();
+
+            *active_window.borrow_mut() = Some(Rc::clone(&handle));
+
+            if should_show {
+                let target = initial.unwrap_or_else(|| "appearance".to_string());
+                handle.show_and_present(Some(&target));
+            } else {
+                // Hidden resident daemon: pre-build ONLY the lightweight default "appearance"
+                // page on idle so the very first click on Settings opens in <10 ms while heavy
+                // pages (wallpaper, fonts, updates, utility probes) remain unbuilt until visited.
+                let handle_idle = Rc::clone(&handle);
+                glib::idle_add_local_once(move || {
+                    if !handle_idle.visible.get() {
+                        handle_idle.ensure_page_built("appearance");
+                        handle_idle.select_page("appearance", true);
+                    }
+                });
+            }
         });
     }
 
     {
         let shutting_down = Arc::clone(&shutting_down);
+        let active_window = Rc::clone(&active_window);
         app.connect_shutdown(move |_| {
             shutting_down.store(true, Ordering::SeqCst);
+            if let Some(handle) = active_window.borrow().as_ref() {
+                handle.flush_all_pages();
+            }
         });
     }
 
-    // Pass only argv[0] to GTK so our clap CLI flags (--page, --home) aren't rejected by Gio.
+    // Pass only argv[0] to GTK so our clap CLI flags (--page, --home, daemon) aren't rejected by Gio.
     let status = app.run_with_args::<&str>(&["kanso-settings"]);
     shutting_down.store(true, Ordering::SeqCst);
+    hold_guard.borrow_mut().take();
     ACTIVE_UI_STATE.with(|slot| {
         slot.borrow_mut().take();
     });
@@ -211,7 +501,34 @@ pub fn launch_gui(paths: KansoPaths, requested_page: Option<String>) -> ExitCode
     }
 }
 
-fn build_main_window(app: &Application, paths: KansoPaths, initial_page: &str) -> MainWindowHandle {
+fn build_page_by_id(
+    page_id: &str,
+    paths: &KansoPaths,
+    css_provider: &Rc<CssProvider>,
+) -> Option<BuiltPage> {
+    match page_id {
+        "appearance" => Some(appearance::build_appearance_page(
+            paths.clone(),
+            css_provider.clone(),
+        )),
+        "wallpaper" => Some(wallpaper::build_wallpaper_page(paths.clone())),
+        "fonts" => Some(fonts::build_fonts_page(paths.clone())),
+        "taskbar" => Some(taskbar::build_taskbar_page(paths.clone())),
+        "input" => Some(input::build_input_page(paths.clone())),
+        "updates" => Some(updates::build_updates_page(paths.clone())),
+        other => UTILITY_CATEGORIES
+            .iter()
+            .find(|cat| cat.id == other)
+            .map(utility::build_utility_page),
+    }
+}
+
+fn build_main_window(
+    app: &Application,
+    paths: KansoPaths,
+    visible_shared: Arc<AtomicBool>,
+    active_page_shared: Arc<Mutex<String>>,
+) -> MainWindowHandle {
     let css_provider = Rc::new(style::create_provider(&paths));
 
     let window = ApplicationWindow::new(app);
@@ -276,8 +593,11 @@ fn build_main_window(app: &Application, paths: KansoPaths, initial_page: &str) -
     nav_scroll.add(&nav_list);
     nav_pane.pack_start(&nav_scroll, true, true, 0);
 
-    // ── Right Main Content Space (GtkStack) ─────────────────────────────────
+    // ── Right Main Content Space (Lazy GtkStack) ────────────────────────────
     let stack = Stack::new();
+    stack.set_homogeneous(false);
+    stack.set_vhomogeneous(false);
+    stack.set_hhomogeneous(false);
     stack.set_transition_type(StackTransitionType::Crossfade);
     stack.set_transition_duration(140);
     stack.set_hexpand(true);
@@ -285,16 +605,9 @@ fn build_main_window(app: &Application, paths: KansoPaths, initial_page: &str) -
 
     let mut page_rows: HashMap<String, ListBoxRow> = HashMap::new();
     let mut row_to_page: HashMap<i32, String> = HashMap::new();
-    let mut undo_handles: HashMap<String, PageUndoHandle> = HashMap::new();
-    let mut page_scrollers: HashMap<String, ScrolledWindow> = HashMap::new();
 
     // Section 1: Personalization
     add_section_header(&nav_list, "PERSONALIZATION");
-    let (appearance_page, appearance_scroll, appearance_undo) =
-        appearance::build_appearance_page(paths.clone(), css_provider.clone());
-    stack.add_named(&appearance_page, "appearance");
-    undo_handles.insert("appearance".to_string(), appearance_undo);
-    page_scrollers.insert("appearance".to_string(), appearance_scroll);
     add_category_row(
         &nav_list,
         "appearance",
@@ -303,10 +616,6 @@ fn build_main_window(app: &Application, paths: KansoPaths, initial_page: &str) -
         &mut page_rows,
         &mut row_to_page,
     );
-
-    let wallpaper_page = wallpaper::build_wallpaper_page(paths.clone());
-    stack.add_named(&wallpaper_page, "wallpaper");
-    page_scrollers.insert("wallpaper".to_string(), wallpaper_page);
     add_category_row(
         &nav_list,
         "wallpaper",
@@ -315,11 +624,6 @@ fn build_main_window(app: &Application, paths: KansoPaths, initial_page: &str) -
         &mut page_rows,
         &mut row_to_page,
     );
-
-    let (fonts_page, fonts_scroll, fonts_undo) = fonts::build_fonts_page(paths.clone());
-    stack.add_named(&fonts_page, "fonts");
-    undo_handles.insert("fonts".to_string(), fonts_undo);
-    page_scrollers.insert("fonts".to_string(), fonts_scroll);
     add_category_row(
         &nav_list,
         "fonts",
@@ -328,11 +632,6 @@ fn build_main_window(app: &Application, paths: KansoPaths, initial_page: &str) -
         &mut page_rows,
         &mut row_to_page,
     );
-
-    let (taskbar_page, taskbar_scroll, taskbar_undo) = taskbar::build_taskbar_page(paths.clone());
-    stack.add_named(&taskbar_page, "taskbar");
-    undo_handles.insert("taskbar".to_string(), taskbar_undo);
-    page_scrollers.insert("taskbar".to_string(), taskbar_scroll);
     add_category_row(
         &nav_list,
         "taskbar",
@@ -344,10 +643,6 @@ fn build_main_window(app: &Application, paths: KansoPaths, initial_page: &str) -
 
     // Section 2: Hardware & Desktop
     add_section_header(&nav_list, "HARDWARE & DESKTOP");
-    let (input_page, input_scroll, input_undo) = input::build_input_page(paths.clone());
-    stack.add_named(&input_page, "input");
-    undo_handles.insert("input".to_string(), input_undo);
-    page_scrollers.insert("input".to_string(), input_scroll);
     add_category_row(
         &nav_list,
         "input",
@@ -357,9 +652,6 @@ fn build_main_window(app: &Application, paths: KansoPaths, initial_page: &str) -
         &mut row_to_page,
     );
     for cat in UTILITY_CATEGORIES {
-        let page_widget = utility::build_utility_page(cat);
-        stack.add_named(&page_widget, cat.id);
-        page_scrollers.insert(cat.id.to_string(), page_widget);
         add_category_row(
             &nav_list,
             cat.id,
@@ -372,9 +664,6 @@ fn build_main_window(app: &Application, paths: KansoPaths, initial_page: &str) -
 
     // Section 3: System (at bottom)
     add_section_header(&nav_list, "SYSTEM");
-    let updates_page = updates::build_updates_page(paths.clone());
-    stack.add_named(&updates_page, "updates");
-    page_scrollers.insert("updates".to_string(), updates_page);
     add_category_row(
         &nav_list,
         "updates",
@@ -384,34 +673,67 @@ fn build_main_window(app: &Application, paths: KansoPaths, initial_page: &str) -
         &mut row_to_page,
     );
 
-    let undo_handles = Rc::new(undo_handles);
-    let page_scrollers = Rc::new(page_scrollers);
-    let start_id = if page_rows.contains_key(initial_page) {
-        initial_page.to_string()
-    } else {
-        "appearance".to_string()
-    };
-    let active_page = Rc::new(RefCell::new(start_id.clone()));
+    let pages: Rc<RefCell<HashMap<String, BuiltPage>>> = Rc::new(RefCell::new(HashMap::new()));
+    let dirty_pages: Rc<RefCell<HashSet<String>>> = Rc::new(RefCell::new(HashSet::new()));
+    let active_page = Rc::new(RefCell::new("appearance".to_string()));
+    let visible = Rc::new(Cell::new(false));
+    let suppress_row_select = Rc::new(Cell::new(false));
 
-    // Wire left category selection -> right main content stack.
-    // Undo/Redo history applies strictly to the currently opened menu and resets on menu switch / reopen.
+    // Wire left category selection -> lazily build + refresh + switch right main content stack.
     {
+        let paths = paths.clone();
+        let css_provider = css_provider.clone();
         let stack = stack.clone();
-        let undo_handles = undo_handles.clone();
+        let pages = pages.clone();
+        let dirty_pages = dirty_pages.clone();
         let active_page = active_page.clone();
+        let suppress_row_select = suppress_row_select.clone();
+        let active_page_shared = Arc::clone(&active_page_shared);
         nav_list.connect_row_selected(move |_, maybe_row| {
+            if suppress_row_select.get() {
+                return;
+            }
             if let Some(row) = maybe_row {
                 if let Some(page_id) = row_to_page.get(&row.index()) {
+                    if !pages.borrow().contains_key(page_id) {
+                        if let Some(built) = build_page_by_id(page_id, &paths, &css_provider) {
+                            built.root.show_all();
+                            stack.add_named(&built.root, page_id);
+                            pages.borrow_mut().insert(page_id.clone(), built);
+                        } else {
+                            return;
+                        }
+                    }
+
                     let prev_id = active_page.borrow().clone();
                     if prev_id != *page_id {
-                        if let Some(prev_undo) = undo_handles.get(&prev_id) {
-                            prev_undo.reset();
+                        let prev_undo = pages.borrow().get(&prev_id).and_then(|p| p.undo.clone());
+                        if let Some(u) = prev_undo {
+                            u.reset();
                         }
-                        if let Some(next_undo) = undo_handles.get(page_id) {
-                            next_undo.reset();
+                        if dirty_pages.borrow_mut().remove(page_id) {
+                            let reload = pages.borrow().get(page_id).and_then(|p| p.reload.clone());
+                            if let Some(f) = reload {
+                                f();
+                            }
+                        } else {
+                            let next_undo =
+                                pages.borrow().get(page_id).and_then(|p| p.undo.clone());
+                            if let Some(u) = next_undo {
+                                u.reset();
+                            }
                         }
                         *active_page.borrow_mut() = page_id.clone();
+                        if let Ok(mut shared) = active_page_shared.lock() {
+                            *shared = page_id.clone();
+                        }
+                    } else if dirty_pages.borrow_mut().remove(page_id) {
+                        let reload = pages.borrow().get(page_id).and_then(|p| p.reload.clone());
+                        if let Some(f) = reload {
+                            f();
+                        }
                     }
+
                     stack.set_visible_child_name(page_id);
                 }
             }
@@ -422,8 +744,7 @@ fn build_main_window(app: &Application, paths: KansoPaths, initial_page: &str) -
     // 1. Page Up / Page Down ALWAYS scroll only the active page (never focused sliders).
     // 2. Ctrl+Z (Undo) and Ctrl+Shift+Z / Ctrl+Y (Redo) act strictly on the active page.
     {
-        let undo_handles = undo_handles.clone();
-        let page_scrollers = page_scrollers.clone();
+        let pages = pages.clone();
         let active_page = active_page.clone();
         window.connect_key_press_event(move |_, event| {
             let mask = ModifierType::CONTROL_MASK
@@ -444,7 +765,8 @@ fn build_main_window(app: &Application, paths: KansoPaths, initial_page: &str) -
                 && !mods.contains(ModifierType::SUPER_MASK)
             {
                 let page_id = active_page.borrow().clone();
-                if let Some(scroller) = page_scrollers.get(&page_id) {
+                let scroller = pages.borrow().get(&page_id).map(|p| p.scroller.clone());
+                if let Some(scroller) = scroller {
                     let vadj = scroller.vadjustment();
                     let step = (vadj.page_size() * 0.85).max(120.0);
                     let max_val = (vadj.upper() - vadj.page_size()).max(vadj.lower());
@@ -464,7 +786,8 @@ fn build_main_window(app: &Application, paths: KansoPaths, initial_page: &str) -
             };
 
             let page_id = active_page.borrow().clone();
-            let Some(handle) = undo_handles.get(&page_id) else {
+            let handle = pages.borrow().get(&page_id).and_then(|p| p.undo.clone());
+            let Some(handle) = handle else {
                 return glib::Propagation::Proceed;
             };
 
@@ -483,11 +806,19 @@ fn build_main_window(app: &Application, paths: KansoPaths, initial_page: &str) -
     // Self-heal Wayland keyboard focus if Wayfire temporarily drops wl_keyboard during a live
     // pixdecor/font reload or popover close while Kanso Settings is still the active window.
     {
-        window.connect_focus_out_event(|win, _| {
+        let visible_focus = visible.clone();
+        window.connect_focus_out_event(move |win, _| {
+            if !visible_focus.get() {
+                return glib::Propagation::Proceed;
+            }
             let win = win.clone();
+            let visible_check = visible_focus.clone();
             let pid = std::process::id();
             glib::timeout_add_local_once(Duration::from_millis(60), move || {
-                if win.is_active() && !win.has_toplevel_focus() && gtk::grab_get_current().is_none()
+                if visible_check.get()
+                    && win.is_active()
+                    && !win.has_toplevel_focus()
+                    && gtk::grab_get_current().is_none()
                 {
                     let _ = refocus_process_view_if_active(pid, MAIN_WINDOW_TITLE);
                 }
@@ -496,23 +827,28 @@ fn build_main_window(app: &Application, paths: KansoPaths, initial_page: &str) -
         });
     }
 
-    // Select initial page (defaulting to "appearance")
-    if let Some(row) = page_rows.get(&start_id) {
-        nav_list.select_row(Some(row));
-        stack.set_visible_child_name(&start_id);
-    }
-
     root.pack_start(&nav_pane, false, false, 0);
     root.pack_start(&stack, true, true, 0);
 
+    // Show child widgets inside `root` without mapping the toplevel window yet so hidden
+    // daemon startup produces zero flash and zero taskbar entry until `show_and_present()`.
+    root.show_all();
     window.add(&root);
-    window.show_all();
 
     MainWindowHandle {
+        paths,
+        css_provider,
         window,
         nav_list,
         stack,
         page_rows,
+        pages,
+        dirty_pages,
+        active_page,
+        visible,
+        suppress_row_select,
+        visible_shared,
+        active_page_shared,
     }
 }
 

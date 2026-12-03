@@ -1,10 +1,10 @@
 use crate::pages::{
     add_card_separator, make_card, make_page_scaffold_with_undo, make_setting_row,
-    schedule_refocus_own_window, DropdownButton, EditableSlider, PageUndoHandle,
+    schedule_refocus_own_window, BuiltPage, DropdownButton, EditableSlider, PageUndoHandle,
 };
 use gtk::glib::{self, SourceId};
 use gtk::prelude::*;
-use gtk::{Box as GtkBox, Button, Orientation, ScrolledWindow, Switch};
+use gtk::{Box as GtkBox, Button, Orientation, Switch};
 use kanso_settings_core::fonts::load_font_config;
 use kanso_settings_core::history::UndoStack;
 use kanso_settings_core::paths::KansoPaths;
@@ -47,7 +47,7 @@ struct TaskbarHandles {
     font_size: EditableSlider,
 }
 
-pub fn build_taskbar_page(paths: KansoPaths) -> (GtkBox, ScrolledWindow, PageUndoHandle) {
+pub fn build_taskbar_page(paths: KansoPaths) -> BuiltPage {
     let (container, scrolled, body, footer) = make_page_scaffold_with_undo(
         "Taskbar",
         "Configure the sfwbar desktop taskbar position, window list, modules, and clock.",
@@ -739,12 +739,41 @@ pub fn build_taskbar_page(paths: KansoPaths) -> (GtkBox, ScrolledWindow, PageUnd
         });
     }
 
+    let do_reload: Rc<dyn Fn()> = {
+        let paths = paths.clone();
+        let state = state.clone();
+        let history = history.clone();
+        let handles = handles.clone();
+        let suppress = suppress.clone();
+        let pending_apply = pending_apply.clone();
+        let pending_history = pending_history.clone();
+        let refresh_undo_buttons = refresh_undo_buttons.clone();
+        Rc::new(move || {
+            if let Some(id) = pending_apply.borrow_mut().take() {
+                id.remove();
+            }
+            if let Some(id) = pending_history.borrow_mut().take() {
+                id.remove();
+            }
+            let reloaded = load_taskbar_config(&paths);
+            *state.borrow_mut() = reloaded.clone();
+            sync_widgets(&handles, &reloaded, &suppress);
+            history.borrow_mut().reset(reloaded);
+            refresh_undo_buttons();
+        })
+    };
+
     let undo_handle = PageUndoHandle::new(
         move || do_undo(),
         move || do_redo(),
         move || do_reset_history(),
     );
-    (container, scrolled, undo_handle)
+    BuiltPage {
+        root: container.upcast(),
+        scroller: scrolled,
+        undo: Some(undo_handle),
+        reload: Some(do_reload),
+    }
 }
 
 fn add_switch_row(card: &GtkBox, title: &str, description: &str, initial: bool) -> Switch {

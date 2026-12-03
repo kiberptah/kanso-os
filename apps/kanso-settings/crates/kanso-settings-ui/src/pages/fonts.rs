@@ -1,16 +1,21 @@
 use crate::pages::{
     disable_scroll_wheel, make_card, make_page_scaffold_with_undo, make_setting_row,
-    schedule_refocus_own_window, FontPickerButton, PageUndoHandle,
+    schedule_refocus_own_window, BuiltPage, FontPickerButton, PageUndoHandle,
 };
+use gtk::glib;
 use gtk::prelude::*;
-use gtk::{Adjustment, Box as GtkBox, Button, Orientation, ScrolledWindow, SpinButton};
+use gtk::{Adjustment, Box as GtkBox, Button, Orientation, SpinButton};
 use kanso_settings_core::fonts::{
-    apply_font_config, discover_mono_fonts, discover_ui_fonts, load_font_config, FontConfig,
+    apply_font_config, discover_fonts, load_font_config, FontConfig, CURATED_MONO_FONTS,
+    CURATED_UI_FONTS,
 };
 use kanso_settings_core::history::UndoStack;
 use kanso_settings_core::paths::KansoPaths;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::sync::mpsc;
+use std::thread;
+use std::time::Duration;
 
 struct FontHandles {
     ui_font_picker: FontPickerButton,
@@ -19,7 +24,7 @@ struct FontHandles {
     mono_size_spin: SpinButton,
 }
 
-pub fn build_fonts_page(paths: KansoPaths) -> (GtkBox, ScrolledWindow, PageUndoHandle) {
+pub fn build_fonts_page(paths: KansoPaths) -> BuiltPage {
     let (container, scrolled, body, footer) = make_page_scaffold_with_undo(
         "Fonts",
         "Synced atomically across GTK3/4, Qt5/6, Fontconfig, Foot, Rofi, SwayNC, Hyprlock, and Pixdecor titlebars.",
@@ -40,13 +45,18 @@ pub fn build_fonts_page(paths: KansoPaths) -> (GtkBox, ScrolledWindow, PageUndoH
     };
 
     let initial = state.borrow().clone();
-    let ui_fonts = discover_ui_fonts();
-    let mono_fonts = discover_mono_fonts();
+    // Seed immediately with curated families so the Fonts page renders in <2 ms;
+    // full system font discovery runs off-thread in a single `fc-list` call.
+    let initial_ui_fonts: Vec<String> = CURATED_UI_FONTS.iter().map(|s| (*s).to_string()).collect();
+    let initial_mono_fonts: Vec<String> = CURATED_MONO_FONTS
+        .iter()
+        .map(|s| (*s).to_string())
+        .collect();
 
     let font_card = make_card("Typography", None);
 
     let (ui_font_row, ui_font_ctrl) = make_setting_row("Interface Font", "");
-    let ui_font_picker = FontPickerButton::new(&ui_fonts, &initial.ui_family);
+    let ui_font_picker = FontPickerButton::new(&initial_ui_fonts, &initial.ui_family);
     let ui_size_spin = SpinButton::new(
         Some(&Adjustment::new(initial.ui_size, 8.0, 18.0, 1.0, 2.0, 0.0)),
         1.0,
@@ -58,7 +68,7 @@ pub fn build_fonts_page(paths: KansoPaths) -> (GtkBox, ScrolledWindow, PageUndoH
     font_card.pack_start(&ui_font_row, false, false, 0);
 
     let (mono_font_row, mono_font_ctrl) = make_setting_row("Monospace Font", "");
-    let mono_font_picker = FontPickerButton::new(&mono_fonts, &initial.mono_family);
+    let mono_font_picker = FontPickerButton::new(&initial_mono_fonts, &initial.mono_family);
     let mono_size_spin = SpinButton::new(
         Some(&Adjustment::new(
             initial.mono_size,
@@ -93,6 +103,28 @@ pub fn build_fonts_page(paths: KansoPaths) -> (GtkBox, ScrolledWindow, PageUndoH
         mono_font_picker,
         mono_size_spin,
     });
+
+    // Discover full installed font lists asynchronously (single `fc-list` pass)
+    let refresh_font_lists: Rc<dyn Fn()> = {
+        let handles = handles.clone();
+        Rc::new(move || {
+            let (tx, rx) = mpsc::channel::<(Vec<String>, Vec<String>)>();
+            thread::spawn(move || {
+                let _ = tx.send(discover_fonts());
+            });
+            let handles_ui = handles.clone();
+            glib::timeout_add_local(Duration::from_millis(16), move || match rx.try_recv() {
+                Ok((ui_fonts, mono_fonts)) => {
+                    handles_ui.ui_font_picker.set_items(&ui_fonts);
+                    handles_ui.mono_font_picker.set_items(&mono_fonts);
+                    glib::ControlFlow::Break
+                }
+                Err(mpsc::TryRecvError::Empty) => glib::ControlFlow::Continue,
+                Err(mpsc::TryRecvError::Disconnected) => glib::ControlFlow::Break,
+            });
+        })
+    };
+    refresh_font_lists();
 
     type ApplyFontFn = Rc<dyn Fn(FontConfig, &str) -> bool>;
     let apply_and_sync: ApplyFontFn = {
@@ -220,12 +252,35 @@ pub fn build_fonts_page(paths: KansoPaths) -> (GtkBox, ScrolledWindow, PageUndoH
         });
     }
 
+    let do_reload: Rc<dyn Fn()> = {
+        let paths = paths.clone();
+        let state = state.clone();
+        let history = history.clone();
+        let handles = handles.clone();
+        let suppress = suppress.clone();
+        let refresh_undo_buttons = refresh_undo_buttons.clone();
+        let refresh_font_lists = refresh_font_lists.clone();
+        Rc::new(move || {
+            let reloaded = load_font_config(&paths);
+            *state.borrow_mut() = reloaded.clone();
+            sync_widgets(&handles, &reloaded, &suppress);
+            history.borrow_mut().reset(reloaded);
+            refresh_undo_buttons();
+            refresh_font_lists();
+        })
+    };
+
     let undo_handle = PageUndoHandle::new(
         move || do_undo(),
         move || do_redo(),
         move || do_reset_history(),
     );
-    (container, scrolled, undo_handle)
+    BuiltPage {
+        root: container.upcast(),
+        scroller: scrolled,
+        undo: Some(undo_handle),
+        reload: Some(do_reload),
+    }
 }
 
 fn sync_widgets(h: &FontHandles, cfg: &FontConfig, suppress: &Rc<Cell<bool>>) {
