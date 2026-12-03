@@ -1,0 +1,1 @@
+- **feat(desktop):** Switch system-wide icon theme (including Thunar, GTK3/GTK4, Qt5/Qt6, and `greetd-regreet`) from `Kanso-Sifr-*` + `papirus-icon-theme` to `MoreWaita` (`morewaita-icon-theme` from `https://github.com/somepaulo/MoreWaita`), remove the `configs/icons/` Sifr overlay, and re-enable Thunar's `misc-symbolic-icons-in-toolbar` (`kanso-desktop-config` `0.1.0-36`).

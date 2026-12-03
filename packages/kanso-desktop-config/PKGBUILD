@@ -2,7 +2,7 @@
 
 pkgname=kanso-desktop-config
 pkgver=0.1.0
-pkgrel=35
+pkgrel=36
 pkgdesc='Kanso OS turnkey /etc/skel desktop configs, dual Dark/Light Acrylic themes, greetd-regreet templates, and kanso-theme-toggle'
 arch=('any')
 url='https://github.com/kiberptah/kanso-os'
@@ -12,8 +12,8 @@ depends=(
   'bibata-cursor-theme-bin'
   'kanso-prompter'
   'kvantum'
+  'morewaita-icon-theme'
   'oo7'
-  'papirus-icon-theme'
   'python'
   'ttf-google-sans'
   'ttf-jetbrains-mono-nerd'
@@ -61,22 +61,11 @@ package() {
   ln -s "/usr/share/Kvantum/KvGnome/KvGnome.svg" \
     "${pkgdir}/usr/share/Kvantum/KansoAcrylicLight/KansoAcrylicLight.svg"
 
-  # 4. Default Dark & Light wallpapers + Kanso Sifr monochrome icon themes
+  # 4. Default Dark & Light wallpapers
   install -Dm644 "${src}/wallpapers/kanso-dark.png" \
     "${pkgdir}/usr/share/backgrounds/kanso/kanso-dark.png"
   install -Dm644 "${src}/wallpapers/kanso-light.png" \
     "${pkgdir}/usr/share/backgrounds/kanso/kanso-light.png"
-
-  local mode cat alias target
-  for mode in Dark Light; do
-    install -dm755 "${pkgdir}/usr/share/icons/Kanso-Sifr-${mode}"
-    cp -a "${src}/icons/Kanso-Sifr-${mode}/." "${pkgdir}/usr/share/icons/Kanso-Sifr-${mode}/"
-    while IFS=$'\t' read -r cat alias target; do
-      [[ -z "${cat}" || "${cat}" == \#* ]] && continue
-      ln -sf "${target}.svg" \
-        "${pkgdir}/usr/share/icons/Kanso-Sifr-${mode}/scalable/${cat}/${alias}.svg"
-    done < "${src}/icons/aliases.tsv"
-  done
 
   # 5. Atomic Dark <-> Light switcher CLI, Wayfire session/lock wrappers & login profile hook
   install -Dm755 "${src}/bin/kanso-theme-toggle" \

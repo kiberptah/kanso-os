@@ -56,9 +56,9 @@ class TestKansoThemeToggle(unittest.TestCase):
             self.assertEqual((cfg / "kanso" / "theme-state").read_text(encoding="utf-8").strip(), "light")
             self.assertIn("tokens-light.css", (cfg / "kanso" / "tokens.css").read_text(encoding="utf-8"))
             self.assertIn("gtk-theme-name=adw-gtk3\n", (cfg / "gtk-3.0" / "settings.ini").read_text(encoding="utf-8"))
-            self.assertIn("gtk-icon-theme-name=Kanso-Sifr-Light", (cfg / "gtk-4.0" / "settings.ini").read_text(encoding="utf-8"))
+            self.assertIn("gtk-icon-theme-name=MoreWaita", (cfg / "gtk-4.0" / "settings.ini").read_text(encoding="utf-8"))
             self.assertIn("theme=KansoAcrylicLight", (cfg / "Kvantum" / "kvantum.kvconfig").read_text(encoding="utf-8"))
-            self.assertIn("icon_theme=Kanso-Sifr-Light", (cfg / "qt6ct" / "qt6ct.conf").read_text(encoding="utf-8"))
+            self.assertIn("icon_theme=MoreWaita", (cfg / "qt6ct" / "qt6ct.conf").read_text(encoding="utf-8"))
             self.assertIn("theme-light.ini", (cfg / "foot" / "theme.ini").read_text(encoding="utf-8"))
             self.assertIn("kanso-light.png", (cfg / "hypr" / "hyprlock.conf").read_text(encoding="utf-8"))
 
@@ -92,6 +92,7 @@ class TestKansoThemeToggle(unittest.TestCase):
             self.assertEqual(proc2.returncode, 0, proc2.stderr)
             self.assertEqual((cfg / "kanso" / "theme-state").read_text(encoding="utf-8").strip(), "dark")
             self.assertIn("tokens-dark.css", (cfg / "kanso" / "tokens.css").read_text(encoding="utf-8"))
+            self.assertIn("gtk-icon-theme-name=MoreWaita", (cfg / "gtk-3.0" / "settings.ini").read_text(encoding="utf-8"))
             self.assertIn("theme=KansoAcrylicDark", (cfg / "Kvantum" / "kvantum.kvconfig").read_text(encoding="utf-8"))
 
     def test_gtk3_thunar_translucent_and_accent_highlight_rules(self) -> None:
@@ -115,40 +116,34 @@ class TestKansoThemeToggle(unittest.TestCase):
         self.assertIn("background-image: image(@kanso_accent);", gtk3_css)
         self.assertIn("color: @kanso_accent_fg;", gtk3_css)
 
-    def test_sifr_icon_themes_and_aliases_valid(self) -> None:
-        import xml.etree.ElementTree as ET
-
-        icons_root = REPO_ROOT / "configs" / "icons"
-        for mode, inherits in (("Dark", "Papirus-Dark,hicolor"), ("Light", "Papirus-Light,hicolor")):
-            theme_dir = icons_root / f"Kanso-Sifr-{mode}"
-            index_file = theme_dir / "index.theme"
-            self.assertTrue(index_file.is_file(), f"Missing {index_file}")
-            parser = configparser.ConfigParser(interpolation=None, strict=False)
-            parser.read_string(index_file.read_text(encoding="utf-8"))
-            self.assertEqual(parser["Icon Theme"]["Name"], f"Kanso-Sifr-{mode}")
-            self.assertEqual(parser["Icon Theme"]["Inherits"], inherits)
-
-            svgs = list((theme_dir / "scalable").rglob("*.svg"))
-            self.assertGreaterEqual(len(svgs), 70)
-            for svg in svgs:
-                ET.fromstring(svg.read_text(encoding="utf-8"))
-
-        aliases_file = icons_root / "aliases.tsv"
-        self.assertTrue(aliases_file.is_file())
-        alias_count = 0
-        for line in aliases_file.read_text(encoding="utf-8").splitlines():
-            if not line.strip() or line.startswith("#"):
-                continue
-            cat, alias, target = line.split("\t")
-            self.assertTrue(alias)
-            for mode in ("Dark", "Light"):
-                target_svg = icons_root / f"Kanso-Sifr-{mode}" / "scalable" / cat / f"{target}.svg"
-                self.assertTrue(target_svg.is_file(), f"Broken alias target: {target_svg}")
-            alias_count += 1
-        self.assertGreaterEqual(alias_count, 300)
+    def test_morewaita_icon_theme_defaults(self) -> None:
+        self.assertIn(
+            "gtk-icon-theme-name=MoreWaita",
+            (SKEL_DIR / ".config" / "gtk-3.0" / "settings.ini").read_text(encoding="utf-8"),
+        )
+        self.assertIn(
+            "gtk-icon-theme-name=MoreWaita",
+            (SKEL_DIR / ".config" / "gtk-4.0" / "settings.ini").read_text(encoding="utf-8"),
+        )
+        self.assertIn(
+            "icon_theme=MoreWaita",
+            (SKEL_DIR / ".config" / "qt5ct" / "qt5ct.conf").read_text(encoding="utf-8"),
+        )
+        self.assertIn(
+            "icon_theme=MoreWaita",
+            (SKEL_DIR / ".config" / "qt6ct" / "qt6ct.conf").read_text(encoding="utf-8"),
+        )
+        self.assertIn(
+            'icon_theme_name = "MoreWaita"',
+            (REPO_ROOT / "configs" / "etc" / "greetd" / "kanso-regreet.toml").read_text(encoding="utf-8"),
+        )
 
         thunar_xml = SKEL_DIR / ".config" / "xfce4" / "xfconf" / "xfce-perchannel-xml" / "thunar.xml"
-        self.assertIn('name="misc-symbolic-icons-in-toolbar" type="bool" value="false"', thunar_xml.read_text(encoding="utf-8"))
+        self.assertIn(
+            'name="misc-symbolic-icons-in-toolbar" type="bool" value="true"',
+            thunar_xml.read_text(encoding="utf-8"),
+        )
+        self.assertFalse((REPO_ROOT / "configs" / "icons").exists())
 
 
 if __name__ == "__main__":

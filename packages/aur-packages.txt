@@ -9,6 +9,7 @@
 
 target:paru
 target:xfce-polkit
+target:morewaita-icon-theme
 target:bibata-cursor-theme-bin
 target:ttf-plus-jakarta-sans
 target:ttf-geist
