@@ -35,6 +35,7 @@ use std::time::{Duration, Instant};
 
 struct CardWidgets {
     view_id: i64,
+    event_box: EventBox,
     card_box: GtkBox,
     preview_area: DrawingArea,
     selected_flag: Rc<Cell<bool>>,
@@ -51,6 +52,8 @@ struct SwitcherDaemon {
     session: Option<SwitcherSession>,
     layout: Option<StripLayout>,
     cards: Vec<CardWidgets>,
+    hovered_index: Option<usize>,
+    caption_follows_hover: bool,
     visible: bool,
     opened_at: Option<Instant>,
 
@@ -188,6 +191,8 @@ impl SwitcherDaemon {
             session: None,
             layout: None,
             cards: Vec::new(),
+            hovered_index: None,
+            caption_follows_hover: false,
             visible: false,
             opened_at: None,
             provider,
@@ -302,6 +307,7 @@ impl SwitcherDaemon {
                             return glib::Propagation::Stop;
                         }
                         keys::Home => {
+                            state.caption_follows_hover = false;
                             if let Some(ref mut sess) = state.session {
                                 sess.select_first();
                             }
@@ -309,6 +315,7 @@ impl SwitcherDaemon {
                             return glib::Propagation::Stop;
                         }
                         keys::End => {
+                            state.caption_follows_hover = false;
                             if let Some(ref mut sess) = state.session {
                                 sess.select_last();
                             }
@@ -435,6 +442,7 @@ impl SwitcherDaemon {
         {
             let mut state = daemon.borrow_mut();
             if state.visible {
+                state.caption_follows_hover = false;
                 if let Some(ref mut sess) = state.session {
                     if hold_mode {
                         sess.hold_mode = true;
@@ -572,6 +580,8 @@ impl SwitcherDaemon {
             .set_visible(self.config.show_selected_title);
         self.session = Some(session);
         self.layout = Some(layout);
+        self.hovered_index = None;
+        self.caption_follows_hover = false;
         self.visible = true;
         self.opened_at = Some(Instant::now());
 
@@ -592,6 +602,19 @@ impl SwitcherDaemon {
         }
         self.window.present();
         capture::set_watched_window(&self.window);
+
+        // Re-align scroll once GTK completes initial layout allocation (ensures opening
+        // directly on the last card via Alt+Shift+Tab brings it 100% into view).
+        let d_post = Rc::downgrade(daemon_rc);
+        glib::idle_add_local_once(move || {
+            if let Some(d) = d_post.upgrade() {
+                if let Ok(state) = d.try_borrow() {
+                    if state.visible {
+                        state.scroll_selected_into_view();
+                    }
+                }
+            }
+        });
     }
 
     fn rebuild_cards(
@@ -628,7 +651,6 @@ impl SwitcherDaemon {
                     | EventMask::SCROLL_MASK
                     | EventMask::SMOOTH_SCROLL_MASK,
             );
-            event_box.set_tooltip_text(Some(win.display_title()));
 
             let vbox = GtkBox::new(Orientation::Vertical, 8);
             vbox.set_halign(Align::Center);
@@ -687,16 +709,23 @@ impl SwitcherDaemon {
             vbox.pack_start(&icon_image, false, false, 0);
             event_box.add(&vbox);
 
-            // Subtle colorless hover highlight alongside the active accent selection.
+            // Subtle colorless hover highlight alongside the active accent selection,
+            // overriding the bottom title caption while the pointer hovers this card.
             {
                 let vbox_enter = vbox.clone();
                 let preview_enter = preview_area.clone();
                 let hov_enter = Rc::clone(&hovered_flag);
+                let d_enter = Rc::clone(daemon_rc);
                 event_box.connect_enter_notify_event(move |_, ev| {
                     if ev.detail() != NotifyType::Inferior {
                         hov_enter.set(true);
                         vbox_enter.style_context().add_class("hovered");
                         preview_enter.queue_draw();
+                        if let Ok(mut state) = d_enter.try_borrow_mut() {
+                            state.hovered_index = Some(idx);
+                            state.caption_follows_hover = true;
+                            state.update_caption();
+                        }
                     }
                     glib::Propagation::Proceed
                 });
@@ -705,11 +734,19 @@ impl SwitcherDaemon {
                 let vbox_leave = vbox.clone();
                 let preview_leave = preview_area.clone();
                 let hov_leave = Rc::clone(&hovered_flag);
+                let d_leave = Rc::clone(daemon_rc);
                 event_box.connect_leave_notify_event(move |_, ev| {
                     if ev.detail() != NotifyType::Inferior {
                         hov_leave.set(false);
                         vbox_leave.style_context().remove_class("hovered");
                         preview_leave.queue_draw();
+                        if let Ok(mut state) = d_leave.try_borrow_mut() {
+                            if state.hovered_index == Some(idx) {
+                                state.hovered_index = None;
+                                state.caption_follows_hover = false;
+                                state.update_caption();
+                            }
+                        }
                     }
                     glib::Propagation::Proceed
                 });
@@ -744,6 +781,7 @@ impl SwitcherDaemon {
             self.row_box.pack_start(&event_box, false, false, 0);
             self.cards.push(CardWidgets {
                 view_id: win.id,
+                event_box,
                 card_box: vbox,
                 preview_area,
                 selected_flag,
@@ -752,10 +790,69 @@ impl SwitcherDaemon {
     }
 
     fn step_selection(&mut self, dir: StepDirection) {
+        self.caption_follows_hover = false;
         if let Some(ref mut sess) = self.session {
             sess.step(dir);
         }
         self.sync_selection_ui();
+    }
+
+    fn update_caption(&self) {
+        let Some(ref sess) = self.session else {
+            return;
+        };
+        let target_idx = if self.caption_follows_hover {
+            self.hovered_index.unwrap_or(sess.selected)
+        } else {
+            sess.selected
+        };
+        if let Some(win) = sess
+            .windows
+            .get(target_idx)
+            .or_else(|| sess.selected_window())
+        {
+            self.caption_label.set_text(win.display_title());
+        }
+    }
+
+    fn scroll_selected_into_view(&self) {
+        let Some(ref sess) = self.session else {
+            return;
+        };
+        let sel = sess.selected;
+        let hadj = self.scroll.hadjustment();
+        let lower = hadj.lower();
+        let page = hadj.page_size();
+        let max_scroll = (hadj.upper() - page).max(lower);
+
+        if max_scroll > lower {
+            let target_x = if let Some(card) = self.cards.get(sel) {
+                let alloc = card.event_box.allocation();
+                if alloc.width() > 0 && page > 0.0 {
+                    let card_left = f64::from(alloc.x());
+                    let card_right = card_left + f64::from(alloc.width());
+                    let card_center = (card_left + card_right) * 0.5;
+                    if sel == 0 {
+                        lower
+                    } else if sel + 1 >= self.cards.len() {
+                        max_scroll
+                    } else {
+                        (card_center - page * 0.5).clamp(lower, max_scroll)
+                    }
+                } else if let Some(ref layout) = self.layout {
+                    scroll_offset_for_card(layout, sel).clamp(lower, max_scroll)
+                } else {
+                    lower
+                }
+            } else {
+                lower
+            };
+            hadj.set_value(target_x);
+        } else if let Some(ref layout) = self.layout {
+            if layout.needs_scroll {
+                hadj.set_value(scroll_offset_for_card(layout, sel));
+            }
+        }
     }
 
     fn sync_selection_ui(&self) {
@@ -776,17 +873,8 @@ impl SwitcherDaemon {
             card.preview_area.queue_draw();
         }
 
-        if let Some(win) = sess.selected_window() {
-            self.caption_label.set_text(win.display_title());
-        }
-
-        if let Some(ref layout) = self.layout {
-            if layout.needs_scroll {
-                let target_x = scroll_offset_for_card(layout, sel);
-                let hadj = self.scroll.hadjustment();
-                hadj.set_value(target_x);
-            }
-        }
+        self.update_caption();
+        self.scroll_selected_into_view();
     }
 
     fn on_frame_ready(&self, view_id: i64) {
@@ -858,6 +946,8 @@ impl SwitcherDaemon {
         self.opened_at = None;
         self.session = None;
         self.layout = None;
+        self.hovered_index = None;
+        self.caption_follows_hover = false;
         self.window.hide();
         self.backdrop.hide();
     }

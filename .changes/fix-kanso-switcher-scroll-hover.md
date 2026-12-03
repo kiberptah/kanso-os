@@ -1,0 +1,1 @@
+- fix(switcher): scroll using actual GTK widget allocations and upper bound so the last card is always 100% in view, override bottom window title with hovered card name, and remove hover tooltips.

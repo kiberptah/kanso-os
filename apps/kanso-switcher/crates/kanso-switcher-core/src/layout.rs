@@ -2,8 +2,9 @@ use crate::config::SwitcherConfig;
 use crate::model::WindowEntry;
 use serde::Serialize;
 
-/// Extra horizontal padding inside each card container (left + right combined).
-pub const CARD_PADDING_X_PX: i32 = 16;
+/// Extra horizontal padding + border inside each card container (left + right combined:
+/// 8px padding + 1px border on each side).
+pub const CARD_PADDING_X_PX: i32 = 18;
 /// Extra horizontal padding inside the outer switcher frame (left + right combined).
 pub const FRAME_PADDING_X_PX: i32 = 36;
 /// Minimum strip width so even a single small window looks balanced.
