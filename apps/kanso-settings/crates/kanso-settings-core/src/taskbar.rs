@@ -139,10 +139,8 @@ pub struct TaskbarConfig {
 
     // Modules & quick actions
     pub show_start_button: bool,
-    pub show_files_button: bool,
     pub show_tray: bool,
     pub show_audio_button: bool,
-    pub show_theme_toggle: bool,
     pub show_notifications_button: bool,
     pub show_clock: bool,
     pub show_show_desktop: bool,
@@ -176,10 +174,8 @@ impl Default for TaskbarConfig {
             filter_workspace: false,
 
             show_start_button: true,
-            show_files_button: true,
             show_tray: true,
             show_audio_button: true,
-            show_theme_toggle: true,
             show_notifications_button: true,
             show_clock: true,
             show_show_desktop: true,
@@ -255,10 +251,8 @@ pub fn parse_sfwbar_config(raw: &str, fallback_font: &str) -> TaskbarConfig {
 
     // Detect presence of optional module blocks inside the bar config
     cfg.show_start_button = body.contains("style = \"start_btn\"");
-    cfg.show_files_button = body.contains("Exec(\"thunar\")");
     cfg.show_tray = body.lines().any(|l| l.trim().starts_with("tray {"));
     cfg.show_audio_button = body.contains("Exec(\"pavucontrol\")");
-    cfg.show_theme_toggle = body.contains("Exec(\"kanso-theme-toggle\")");
     cfg.show_notifications_button = body.contains("Exec(\"swaync-client -t\")");
     cfg.show_clock = body.contains("widget \"clock.widget\"");
     cfg.show_show_desktop = body.contains("widget \"showdesktop.widget\"");
@@ -579,16 +573,6 @@ pub fn render_sfwbar_config(cfg: &TaskbarConfig) -> String {
         out.push_str("  }\n");
     }
 
-    if cfg.show_files_button {
-        out.push_str("\n  # Quick File Manager shortcut\n");
-        out.push_str("  button {\n");
-        out.push_str("    style = \"quick_btn\"\n");
-        out.push_str("    value = \"system-file-manager\"\n");
-        out.push_str("    tooltip = \"Files (Super+E)\"\n");
-        out.push_str("    action[LeftClick] = Exec(\"thunar\")\n");
-        out.push_str("  }\n");
-    }
-
     out.push_str("\n  # Classic stacking window taskbar\n");
     out.push_str("  taskbar {\n");
     out.push_str("    style = \"taskbar\"\n");
@@ -650,16 +634,6 @@ pub fn render_sfwbar_config(cfg: &TaskbarConfig) -> String {
         out.push_str("    value = \"audio-volume-high-symbolic\"\n");
         out.push_str("    tooltip = \"Sound Mixer (pavucontrol)\"\n");
         out.push_str("    action[LeftClick] = Exec(\"pavucontrol\")\n");
-        out.push_str("  }\n");
-    }
-
-    if cfg.show_theme_toggle {
-        out.push_str("\n  # Atomic Dark / Light Acrylic theme toggle\n");
-        out.push_str("  button {\n");
-        out.push_str("    style = \"tray_btn\"\n");
-        out.push_str("    value = \"weather-clear-night-symbolic\"\n");
-        out.push_str("    tooltip = \"Toggle Dark / Light Mode\"\n");
-        out.push_str("    action[LeftClick] = Exec(\"kanso-theme-toggle\")\n");
         out.push_str("  }\n");
     }
 
@@ -763,13 +737,13 @@ pub fn render_sfwbar_config(cfg: &TaskbarConfig) -> String {
         "button,\nbutton image {\n  min-width: 0px;\n  min-height: 0px;\n  outline-style: none;\n  box-shadow: none;\n  background-image: none;\n  border-image: none;\n}\n\n",
     );
     out.push_str(&format!(
-        "button#start_btn image,\nbutton#quick_btn image,\nbutton#taskbar_item image,\nbutton#taskbar_popup image {{\n  min-width: {icon_px}px;\n  min-height: {icon_px}px;\n  padding: 0px;\n  margin: 0px;\n  -GtkWidget-halign: center;\n  -GtkWidget-valign: center;\n}}\n\n"
+        "button#start_btn image,\nbutton#taskbar_item image,\nbutton#taskbar_popup image {{\n  min-width: {icon_px}px;\n  min-height: {icon_px}px;\n  padding: 0px;\n  margin: 0px;\n  -GtkWidget-halign: center;\n  -GtkWidget-valign: center;\n}}\n\n"
     ));
     out.push_str(
         "button#taskbar_item grid,\nbutton#taskbar_popup grid {\n  min-width: 0px;\n  min-height: 0px;\n  padding: 0px;\n  margin: 0px;\n  -GtkWidget-halign: center;\n  -GtkWidget-valign: center;\n}\n\n",
     );
     out.push_str(
-        "button#start_btn,\nbutton#quick_btn {\n  background-color: transparent;\n  border: 1px solid transparent;\n  border-radius: 8px;\n  min-width: 0px;\n  min-height: 0px;\n  -GtkWidget-halign: center;\n  -GtkWidget-valign: center;\n  -GtkWidget-hexpand: false;\n  -GtkWidget-vexpand: false;\n",
+        "button#start_btn {\n  background-color: transparent;\n  border: 1px solid transparent;\n  border-radius: 8px;\n  min-width: 0px;\n  min-height: 0px;\n  -GtkWidget-halign: center;\n  -GtkWidget-valign: center;\n  -GtkWidget-hexpand: false;\n  -GtkWidget-vexpand: false;\n",
     );
     if vertical {
         out.push_str(&format!(
@@ -781,7 +755,7 @@ pub fn render_sfwbar_config(cfg: &TaskbarConfig) -> String {
         ));
     }
     out.push_str(
-        "button#start_btn:hover,\nbutton#quick_btn:hover {\n  background-color: @kanso_hover;\n  border-color: @kanso_border;\n}\n\n",
+        "button#start_btn:hover {\n  background-color: @kanso_hover;\n  border-color: @kanso_border;\n}\n\n",
     );
 
     if vertical {
@@ -1055,6 +1029,9 @@ mod tests {
             "border-radius: 8px;\n  padding: 4px 10px;\n  margin: 1px 0px;\n  min-width: 0px;\n  min-height: 0px;\n  -GtkWidget-halign: fill;\n  -GtkWidget-valign: fill;\n  -GtkWidget-hexpand: false;\n  -GtkWidget-vexpand: true;"
         ));
         assert!(!rendered_def.contains("sensor ="));
+        assert!(!rendered_def.contains("Exec(\"thunar\")"));
+        assert!(!rendered_def.contains("Exec(\"kanso-theme-toggle\")"));
+        assert!(!rendered_def.contains("quick_btn"));
 
         let parsed_def = parse_sfwbar_config(&rendered_def, "Plus Jakarta Sans");
         assert_eq!(parsed_def, def);
@@ -1075,11 +1052,9 @@ mod tests {
             group_windows: false,
             filter_workspace: true,
             show_start_button: true,
-            show_files_button: false,
             show_tray: true,
             show_audio_button: false,
-            show_theme_toggle: true,
-            show_notifications_button: false,
+            show_notifications_button: true,
             show_clock: true,
             show_show_desktop: false,
             clock_24h: false,
@@ -1124,8 +1099,8 @@ mod tests {
         let parsed_custom = parse_sfwbar_config(&rendered_custom, "Plus Jakarta Sans");
         assert_eq!(parsed_custom, custom);
 
-        // Legacy configs with icons=false, sort=true, or button_min_width normalize cleanly
-        let legacy = "#Api2\n# kanso_button_min_width = 140\nbar {\n  taskbar {\n    icons = false\n    labels = true\n    sort = true\n  }\n}\n";
+        // Legacy configs with icons=false, sort=true, button_min_width, or removed bar modules normalize cleanly
+        let legacy = "#Api2\n# kanso_button_min_width = 140\nbar {\n  button {\n    style = \"quick_btn\"\n    action[LeftClick] = Exec(\"thunar\")\n  }\n  button {\n    style = \"tray_btn\"\n    action[LeftClick] = Exec(\"kanso-theme-toggle\")\n  }\n  taskbar {\n    icons = false\n    labels = true\n    sort = true\n  }\n}\n";
         let parsed_legacy = parse_sfwbar_config(legacy, "Plus Jakarta Sans");
         assert!(!parsed_legacy.group_windows);
         let normalized = render_sfwbar_config(&parsed_legacy);
@@ -1133,6 +1108,9 @@ mod tests {
         assert!(normalized.contains("sort = false"));
         assert!(normalized.contains("min-width: 0px;"));
         assert!(!normalized.contains("# kanso_button_min_width"));
+        assert!(!normalized.contains("Exec(\"thunar\")"));
+        assert!(!normalized.contains("Exec(\"kanso-theme-toggle\")"));
+        assert!(!normalized.contains("quick_btn"));
     }
 
     #[test]

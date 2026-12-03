@@ -34,10 +34,8 @@ struct TaskbarHandles {
     preview_width: EditableSlider,
 
     show_start: Switch,
-    show_files: Switch,
     show_tray: Switch,
     show_audio: Switch,
-    show_theme: Switch,
     show_notifications: Switch,
     show_clock: Switch,
     show_desktop: Switch,
@@ -288,19 +286,12 @@ pub fn build_taskbar_page(paths: KansoPaths) -> (GtkBox, ScrolledWindow, PageUnd
         "",
         initial.show_start_button,
     );
-    let show_files = add_switch_row(&mod_card, "Files Shortcut", "", initial.show_files_button);
     let show_tray = add_switch_row(&mod_card, "System Tray", "", initial.show_tray);
     let show_audio = add_switch_row(
         &mod_card,
         "Audio Mixer Button",
         "",
         initial.show_audio_button,
-    );
-    let show_theme = add_switch_row(
-        &mod_card,
-        "Dark / Light Toggle Button",
-        "",
-        initial.show_theme_toggle,
     );
     let show_notifications = add_switch_row(
         &mod_card,
@@ -368,10 +359,8 @@ pub fn build_taskbar_page(paths: KansoPaths) -> (GtkBox, ScrolledWindow, PageUnd
         show_tooltips,
         preview_width,
         show_start,
-        show_files,
         show_tray,
         show_audio,
-        show_theme,
         show_notifications,
         show_clock,
         show_desktop,
@@ -648,14 +637,6 @@ pub fn build_taskbar_page(paths: KansoPaths) -> (GtkBox, ScrolledWindow, PageUnd
         |c, b| c.show_start_button = b,
     );
     wire_switch(
-        &handles.show_files,
-        &state,
-        &suppress,
-        &schedule_live_apply,
-        &record_history_now,
-        |c, b| c.show_files_button = b,
-    );
-    wire_switch(
         &handles.show_tray,
         &state,
         &suppress,
@@ -670,14 +651,6 @@ pub fn build_taskbar_page(paths: KansoPaths) -> (GtkBox, ScrolledWindow, PageUnd
         &schedule_live_apply,
         &record_history_now,
         |c, b| c.show_audio_button = b,
-    );
-    wire_switch(
-        &handles.show_theme,
-        &state,
-        &suppress,
-        &schedule_live_apply,
-        &record_history_now,
-        |c, b| c.show_theme_toggle = b,
     );
     wire_switch(
         &handles.show_notifications,
@@ -856,10 +829,8 @@ fn sync_widgets(h: &TaskbarHandles, cfg: &TaskbarConfig, suppress: &Rc<Cell<bool
     h.preview_width.set_value_quiet(cfg.preview_width_px as f64);
 
     h.show_start.set_active(cfg.show_start_button);
-    h.show_files.set_active(cfg.show_files_button);
     h.show_tray.set_active(cfg.show_tray);
     h.show_audio.set_active(cfg.show_audio_button);
-    h.show_theme.set_active(cfg.show_theme_toggle);
     h.show_notifications
         .set_active(cfg.show_notifications_button);
     h.show_clock.set_active(cfg.show_clock);

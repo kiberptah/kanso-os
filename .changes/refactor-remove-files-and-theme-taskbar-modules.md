@@ -1,0 +1,1 @@
+- Removed the hardcoded Files shortcut (`thunar`) and Dark/Light theme switcher (`kanso-theme-toggle`) modules from `sfwbar.config` and `kanso-settings` Taskbar settings (along with unused `quick_btn` CSS).
