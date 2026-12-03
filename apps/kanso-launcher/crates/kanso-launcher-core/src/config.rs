@@ -73,7 +73,7 @@ impl Default for FeatureFlags {
         Self {
             show_search: true,
             enable_smart_math: false,
-            show_power_controls: false,
+            show_power_controls: true,
             enable_clipboard: false,
         }
     }
@@ -86,6 +86,7 @@ pub struct LauncherConfig {
     pub width_px: i32,
     pub height_px: i32,
     pub sidebar_width_px: i32,
+    pub action_rail_width_px: i32,
     pub edge_gap_px: i32,
     pub screen_margin_px: i32,
     pub corner_radius_px: i32,
@@ -103,9 +104,10 @@ impl Default for LauncherConfig {
     fn default() -> Self {
         Self {
             schema_version: LAUNCHER_SCHEMA_VERSION,
-            width_px: 620,
+            width_px: 668,
             height_px: 560,
             sidebar_width_px: 224,
+            action_rail_width_px: 48,
             edge_gap_px: 0,
             screen_margin_px: 0,
             corner_radius_px: 12,
@@ -129,6 +131,7 @@ impl LauncherConfig {
         self.sidebar_width_px = self
             .sidebar_width_px
             .clamp(120, (self.width_px / 2).max(140));
+        self.action_rail_width_px = self.action_rail_width_px.clamp(36, 72);
         self.edge_gap_px = self.edge_gap_px.clamp(0, 64);
         self.screen_margin_px = self.screen_margin_px.clamp(0, 64);
         self.corner_radius_px = self.corner_radius_px.clamp(0, 28);

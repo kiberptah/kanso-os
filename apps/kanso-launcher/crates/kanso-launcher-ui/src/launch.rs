@@ -1,4 +1,5 @@
 use kanso_launcher_core::model::{LaunchAction, LauncherItem};
+use kanso_launcher_core::power::resolve_power_command;
 use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -16,8 +17,10 @@ pub fn launch_item(item: &LauncherItem) -> Result<(), String> {
         LaunchAction::CopyText { .. } => {
             Err("clipboard/copy actions are planned for a future milestone".to_string())
         }
-        LaunchAction::SessionPower { .. } => {
-            Err("session power controls are planned for a future milestone".to_string())
+        LaunchAction::SessionPower { verb } => {
+            let argv = resolve_power_command(verb)
+                .ok_or_else(|| format!("unknown session power action '{verb}'"))?;
+            spawn_detached(&argv, None)
         }
     }
 }

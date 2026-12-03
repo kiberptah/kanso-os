@@ -19,6 +19,7 @@ const FALLBACK_TOKENS: &str = r#"
 @define-color kanso_fg           #f2f2f2;
 @define-color kanso_fg_muted     #a6a6a6;
 @define-color kanso_urgent       #f87171;
+@define-color popover_bg_color   #282828;
 "#;
 
 const STATIC_LAUNCHER_CSS: &str = r#"
@@ -112,6 +113,97 @@ list.kanso-category-list row:selected .kanso-category-icon {
 
 .kanso-launcher-content {
     background-color: transparent;
+}
+
+.kanso-action-rail {
+    background-color: @kanso_bg_elevated;
+    border-left: 1px solid @kanso_border;
+    padding: 8px 6px;
+}
+
+button.kanso-rail-btn {
+    background-color: transparent;
+    background-image: none;
+    border: 1px solid transparent;
+    border-radius: 8px;
+    box-shadow: none;
+    outline-style: none;
+    color: @kanso_fg;
+    min-width: 34px;
+    min-height: 34px;
+    padding: 0px;
+    margin: 0px;
+}
+
+button.kanso-rail-btn:hover {
+    background-color: @kanso_hover;
+    border-color: @kanso_border;
+}
+
+button.kanso-rail-btn:active,
+button.kanso-rail-btn.active {
+    background-color: @kanso_active;
+    border-color: @kanso_accent;
+    color: @kanso_fg;
+}
+
+popover.kanso-power-popover {
+    background-color: alpha(@popover_bg_color, 0.95);
+    border: 1px solid @kanso_border_hi;
+    border-radius: 10px;
+    padding: 6px;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.42);
+}
+
+.kanso-power-menu {
+    background-color: transparent;
+    min-width: 156px;
+}
+
+button.kanso-power-item {
+    background-color: transparent;
+    background-image: none;
+    border: 1px solid transparent;
+    border-radius: 7px;
+    box-shadow: none;
+    outline-style: none;
+    color: @kanso_fg;
+    padding: 7px 10px;
+    margin: 1px 0px;
+}
+
+button.kanso-power-item:hover,
+button.kanso-power-item:focus {
+    background-color: @kanso_hover;
+    border-color: @kanso_border;
+}
+
+button.kanso-power-item-danger:hover,
+button.kanso-power-item-danger:focus {
+    background-color: alpha(@kanso_urgent, 0.22);
+    border-color: alpha(@kanso_urgent, 0.48);
+    color: @kanso_fg;
+}
+
+.kanso-power-item-icon {
+    color: @kanso_fg_muted;
+    margin-right: 10px;
+}
+
+button.kanso-power-item-danger:hover .kanso-power-item-icon,
+button.kanso-power-item-danger:focus .kanso-power-item-icon {
+    color: @kanso_urgent;
+}
+
+.kanso-power-item-label {
+    font-weight: 500;
+    color: @kanso_fg;
+}
+
+separator.kanso-power-sep {
+    background-color: @kanso_border;
+    min-height: 1px;
+    margin: 4px 6px;
 }
 
 .kanso-scroll,
@@ -262,6 +354,9 @@ pub fn reload_provider(provider: &CssProvider, paths: &KansoLauncherPaths, geo: 
 }}
 .kanso-launcher-sidebar {{
     border-radius: 0px 0px 0px {r_bl}px;
+}}
+.kanso-action-rail {{
+    border-radius: 0px 0px {r_br}px 0px;
 }}
 "#
     );

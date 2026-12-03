@@ -1,0 +1,2 @@
+- Added a slim right-hand utility rail to `kanso-launcher` with bottom-aligned **Kanso Settings** (`kanso-settings`) and **Power** icon buttons.
+- Added an Acrylic Power context menu popover with **Lock screen** (`kanso-lock`), **Sleep** (`systemctl suspend`), **Reboot** (`systemctl reboot`), and **Shut down** (`systemctl poweroff`), plus `kanso-launcher show --mode power` support.

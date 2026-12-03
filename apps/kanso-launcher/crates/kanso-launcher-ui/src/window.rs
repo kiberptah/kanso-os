@@ -1,4 +1,4 @@
-use crate::launch::launch_item;
+use crate::launch::{launch_item, spawn_detached};
 use crate::layer_shell::{self, Edge, KeyboardMode};
 use crate::style::{create_provider, reload_provider};
 use gtk::cairo::Operator;
@@ -9,9 +9,9 @@ use gtk::glib;
 use gtk::pango::EllipsizeMode;
 use gtk::prelude::*;
 use gtk::{
-    Align, Box as GtkBox, CssProvider, IconLookupFlags, IconTheme, Image, Label, ListBox,
-    ListBoxRow, Orientation, PolicyType, ScrolledWindow, SearchEntry, SelectionMode, Window,
-    WindowType,
+    Align, Box as GtkBox, Button, CssProvider, IconLookupFlags, IconTheme, Image, Label, ListBox,
+    ListBoxRow, Orientation, PolicyType, Popover, PopoverConstraint, PositionType, ReliefStyle,
+    ScrolledWindow, SearchEntry, SelectionMode, Separator, Window, WindowType,
 };
 use kanso_launcher_core::category::{CategoryDescriptor, CategoryId};
 use kanso_launcher_core::config::{load_launcher_config, LauncherConfig};
@@ -19,6 +19,9 @@ use kanso_launcher_core::desktop::fingerprint_app_dirs;
 use kanso_launcher_core::ipc::{IpcRequest, IpcResponse};
 use kanso_launcher_core::model::LauncherItem;
 use kanso_launcher_core::paths::KansoLauncherPaths;
+use kanso_launcher_core::power::{
+    default_power_actions, resolve_power_command, settings_command, PowerActionDescriptor,
+};
 use kanso_launcher_core::provider::LauncherIndex;
 use kanso_launcher_core::taskbar::{load_taskbar_hints, resolve_anchor_geometry, AnchorGeometry};
 use std::cell::RefCell;
@@ -55,6 +58,10 @@ struct LauncherDaemon {
     frame: GtkBox,
     search_entry: SearchEntry,
     sidebar_box: GtkBox,
+    action_rail: GtkBox,
+    settings_btn: Button,
+    power_btn: Button,
+    power_popover: Popover,
     category_list: ListBox,
     app_list: ListBox,
     app_scroll: ScrolledWindow,
@@ -202,8 +209,30 @@ impl LauncherDaemon {
         app_scroll.add(&app_list);
         content_box.pack_start(&app_scroll, true, true, 0);
 
+        // Right utility rail: bottom-aligned Settings + Power controls (Windows 10 rail style)
+        let action_rail = GtkBox::new(Orientation::Vertical, 6);
+        action_rail.style_context().add_class("kanso-action-rail");
+        action_rail.set_hexpand(false);
+        action_rail.set_vexpand(true);
+        action_rail.set_size_request(config.action_rail_width_px, -1);
+
+        let settings_btn = build_rail_button("emblem-system-symbolic", "Kanso Settings");
+        let power_btn = build_rail_button("system-shutdown-symbolic", "Power");
+
+        action_rail.pack_end(&power_btn, false, false, 0);
+        action_rail.pack_end(&settings_btn, false, false, 0);
+
+        let power_popover = Popover::new(Some(&power_btn));
+        power_popover.set_position(PositionType::Left);
+        power_popover.set_constrain_to(PopoverConstraint::Window);
+        power_popover.set_modal(true);
+        power_popover
+            .style_context()
+            .add_class("kanso-power-popover");
+
         body.pack_start(&sidebar_box, false, true, 0);
         body.pack_start(&content_box, true, true, 0);
+        body.pack_end(&action_rail, false, true, 0);
         frame.pack_start(&body, true, true, 0);
         window.add(&frame);
 
@@ -224,15 +253,52 @@ impl LauncherDaemon {
             frame,
             search_entry,
             sidebar_box,
+            action_rail,
+            settings_btn,
+            power_btn,
+            power_popover,
             category_list,
             app_list,
             app_scroll,
         }));
 
+        Self::populate_power_menu(&daemon);
         Self::connect_signals(&daemon);
         daemon.borrow_mut().populate_categories(&CategoryId::All);
 
         daemon
+    }
+
+    fn populate_power_menu(daemon: &Rc<RefCell<Self>>) {
+        let menu_box = GtkBox::new(Orientation::Vertical, 2);
+        menu_box.style_context().add_class("kanso-power-menu");
+
+        for action in default_power_actions() {
+            if action.separator_before {
+                let sep = Separator::new(Orientation::Horizontal);
+                sep.style_context().add_class("kanso-power-sep");
+                menu_box.pack_start(&sep, false, false, 0);
+            }
+
+            let btn = build_power_menu_button(&action);
+            let daemon_ref = Rc::clone(daemon);
+            let verb = action.kind.verb().to_string();
+            btn.connect_clicked(move |_| {
+                if let Ok(mut state) = daemon_ref.try_borrow_mut() {
+                    state.power_popover.popdown();
+                    state.hide(false);
+                }
+                if let Some(argv) = resolve_power_command(&verb) {
+                    if let Err(err) = spawn_detached(&argv, None) {
+                        eprintln!("[kanso-launcher] {err}");
+                    }
+                }
+            });
+            menu_box.pack_start(&btn, false, false, 0);
+        }
+
+        menu_box.show_all();
+        daemon.borrow().power_popover.add(&menu_box);
     }
 
     fn connect_signals(daemon: &Rc<RefCell<Self>>) {
@@ -369,8 +435,51 @@ impl LauncherDaemon {
             });
         }
 
+        // Right utility rail: Settings button launches Kanso Settings detached.
+        {
+            let daemon_ref = Rc::clone(daemon);
+            d.settings_btn.connect_clicked(move |_| {
+                if let Ok(mut state) = daemon_ref.try_borrow_mut() {
+                    state.power_popover.popdown();
+                    state.hide(false);
+                }
+                let argv = settings_command();
+                if let Err(err) = spawn_detached(&argv, None) {
+                    eprintln!("[kanso-launcher] {err}");
+                }
+            });
+        }
+
+        // Right utility rail: Power button toggles the Acrylic power context menu.
+        {
+            let daemon_ref = Rc::clone(daemon);
+            d.power_btn.connect_clicked(move |_| {
+                if let Ok(state) = daemon_ref.try_borrow() {
+                    if state.power_popover.is_visible() {
+                        state.power_popover.popdown();
+                    } else {
+                        state.power_btn.style_context().add_class("active");
+                        state.power_popover.popup();
+                    }
+                }
+            });
+        }
+
+        // Sync active button styling and return keyboard focus when power menu closes.
+        {
+            let daemon_ref = Rc::clone(daemon);
+            d.power_popover.connect_closed(move |_| {
+                if let Ok(state) = daemon_ref.try_borrow() {
+                    state.power_btn.style_context().remove_class("active");
+                    if state.visible {
+                        state.focus_search();
+                    }
+                }
+            });
+        }
+
         // Keyboard navigation:
-        // - Esc always closes.
+        // - Esc closes open power popover first, otherwise closes the launcher.
         // - Up/Down while in search bar navigate the app list without leaving search focus.
         // - Tab cycles Search -> Categories -> Apps -> Search.
         // - Left/Right switch between Categories and Apps when not typing in search.
@@ -380,7 +489,11 @@ impl LauncherDaemon {
                 let key = ev.keyval();
                 if key == keys::Escape {
                     if let Ok(mut state) = daemon_ref.try_borrow_mut() {
-                        state.hide(false);
+                        if state.power_popover.is_visible() {
+                            state.power_popover.popdown();
+                        } else {
+                            state.hide(false);
+                        }
                     }
                     return glib::Propagation::Stop;
                 }
@@ -452,6 +565,8 @@ impl LauncherDaemon {
             .set_size_request(self.config.width_px, self.config.height_px);
         self.sidebar_box
             .set_size_request(self.config.sidebar_width_px, -1);
+        self.action_rail
+            .set_size_request(self.config.action_rail_width_px, -1);
 
         if layer_shell::is_supported() {
             layer_shell::set_layer(
@@ -471,7 +586,7 @@ impl LauncherDaemon {
         }
     }
 
-    fn show(&mut self, output: Option<&str>, requested_category: Option<&str>) {
+    fn show(&mut self, output: Option<&str>, requested_category: Option<&str>, mode: Option<&str>) {
         self.reload_all(false);
 
         if layer_shell::is_supported() {
@@ -480,6 +595,9 @@ impl LauncherDaemon {
             layer_shell::set_monitor(&self.window, monitor.as_ref());
             layer_shell::set_keyboard_mode(&self.window, KeyboardMode::Exclusive);
         }
+
+        self.power_popover.popdown();
+        self.power_btn.style_context().remove_class("active");
 
         if !self.search_entry.text().is_empty() {
             self.search_entry.set_text("");
@@ -497,22 +615,38 @@ impl LauncherDaemon {
         self.backdrop.show_all();
         self.window.show_all();
         self.window.present();
-        self.focus_search();
 
-        // Re-assert focus on the next idle tick after Wayland surface map so typing starts immediately.
-        let win = self.window.clone();
-        let entry = self.search_entry.clone();
-        glib::idle_add_local_once(move || {
-            if win.is_visible() {
-                entry.grab_focus();
-            }
-        });
+        let open_power = mode.is_some_and(|m| m.eq_ignore_ascii_case("power"));
+        if open_power {
+            let win = self.window.clone();
+            let btn = self.power_btn.clone();
+            let popover = self.power_popover.clone();
+            glib::timeout_add_local_once(Duration::from_millis(50), move || {
+                if win.is_visible() {
+                    btn.style_context().add_class("active");
+                    popover.popup();
+                }
+            });
+        } else {
+            self.focus_search();
+
+            // Re-assert focus on the next idle tick after Wayland surface map so typing starts immediately.
+            let win = self.window.clone();
+            let entry = self.search_entry.clone();
+            glib::idle_add_local_once(move || {
+                if win.is_visible() {
+                    entry.grab_focus();
+                }
+            });
+        }
     }
 
     fn hide(&mut self, from_focus_out: bool) {
         if !self.visible {
             return;
         }
+        self.power_popover.popdown();
+        self.power_btn.style_context().remove_class("active");
         self.visible = false;
         if from_focus_out {
             self.last_focus_auto_hide = Some(Instant::now());
@@ -523,7 +657,12 @@ impl LauncherDaemon {
         self.backdrop.hide();
     }
 
-    fn toggle(&mut self, output: Option<&str>, requested_category: Option<&str>) {
+    fn toggle(
+        &mut self,
+        output: Option<&str>,
+        requested_category: Option<&str>,
+        mode: Option<&str>,
+    ) {
         if self.visible {
             self.hide(false);
             return;
@@ -534,7 +673,7 @@ impl LauncherDaemon {
                 return;
             }
         }
-        self.show(output, requested_category);
+        self.show(output, requested_category, mode);
     }
 
     fn populate_categories(&mut self, selected: &CategoryId) {
@@ -774,14 +913,18 @@ impl LauncherDaemon {
         let mut should_quit = false;
         match req {
             IpcRequest::Toggle {
-                output, category, ..
+                output,
+                category,
+                mode,
             } => {
-                self.toggle(output.as_deref(), category.as_deref());
+                self.toggle(output.as_deref(), category.as_deref(), mode.as_deref());
             }
             IpcRequest::Show {
-                output, category, ..
+                output,
+                category,
+                mode,
             } => {
-                self.show(output.as_deref(), category.as_deref());
+                self.show(output.as_deref(), category.as_deref(), mode.as_deref());
             }
             IpcRequest::Hide => {
                 self.hide(false);
@@ -844,7 +987,7 @@ pub fn run_daemon(paths: KansoLauncherPaths, show_on_start: bool) -> Result<(), 
     let daemon = LauncherDaemon::new(paths.clone());
 
     if show_on_start {
-        daemon.borrow_mut().show(None, None);
+        daemon.borrow_mut().show(None, None, None);
     }
 
     // Channel between the IPC accept thread and the GTK main loop.
@@ -942,6 +1085,44 @@ fn find_monitor_by_name(name: &str) -> Option<Monitor> {
         }
     }
     None
+}
+
+fn build_rail_button(icon_name: &str, tooltip: &str) -> Button {
+    let btn = Button::new();
+    btn.set_relief(ReliefStyle::None);
+    btn.set_tooltip_text(Some(tooltip));
+    btn.set_halign(Align::Center);
+    btn.set_valign(Align::Center);
+    btn.style_context().add_class("kanso-rail-btn");
+
+    let icon = Image::from_icon_name(Some(icon_name), gtk::IconSize::LargeToolbar);
+    icon.set_pixel_size(18);
+    btn.add(&icon);
+    btn
+}
+
+fn build_power_menu_button(action: &PowerActionDescriptor) -> Button {
+    let btn = Button::new();
+    btn.set_relief(ReliefStyle::None);
+    btn.style_context().add_class("kanso-power-item");
+    if action.destructive {
+        btn.style_context().add_class("kanso-power-item-danger");
+    }
+
+    let hbox = GtkBox::new(Orientation::Horizontal, 0);
+    let icon = Image::from_icon_name(Some(action.icon_name), gtk::IconSize::Menu);
+    icon.set_pixel_size(16);
+    icon.style_context().add_class("kanso-power-item-icon");
+
+    let label = Label::new(Some(action.label));
+    label.set_halign(Align::Start);
+    label.set_hexpand(true);
+    label.style_context().add_class("kanso-power-item-label");
+
+    hbox.pack_start(&icon, false, false, 0);
+    hbox.pack_start(&label, true, true, 0);
+    btn.add(&hbox);
+    btn
 }
 
 fn build_category_row(cat: &CategoryDescriptor) -> ListBoxRow {
