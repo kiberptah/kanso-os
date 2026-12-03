@@ -1,0 +1,1 @@
+- feat(switcher): narrow maximum switcher strip width by ~2 cards (`max_visible_width_ratio = 0.62`) and display interactive left/right arrow buttons with remaining offscreen window counts whenever there are more cards to scroll toward.

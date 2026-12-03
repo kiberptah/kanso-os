@@ -85,6 +85,44 @@ window.kanso-switcher-backdrop {
     padding: 0px 8px;
 }
 
+button.kanso-switcher-nav-btn {
+    background-color: transparent;
+    background-image: none;
+    border: 1px solid transparent;
+    border-radius: 10px;
+    box-shadow: none;
+    outline-style: none;
+    color: @kanso_fg_muted;
+    min-width: 38px;
+    min-height: 76px;
+    padding: 6px 4px;
+    margin: 0px;
+}
+
+button.kanso-switcher-nav-btn:hover {
+    background-color: alpha(@kanso_fg, 0.08);
+    border-color: alpha(@kanso_fg, 0.14);
+    color: @kanso_fg;
+}
+
+button.kanso-switcher-nav-btn:active {
+    background-color: alpha(@kanso_fg, 0.14);
+    color: @kanso_fg;
+}
+
+button.kanso-switcher-nav-btn.empty,
+button.kanso-switcher-nav-btn.empty:hover {
+    opacity: 0;
+    background-color: transparent;
+    border-color: transparent;
+}
+
+.kanso-switcher-nav-count {
+    font-size: 12px;
+    font-weight: 700;
+    color: inherit;
+}
+
 .kanso-switcher-scroll scrollbar,
 .kanso-switcher-scroll scrollbar:hover,
 .kanso-switcher-scroll scrollbar trough,

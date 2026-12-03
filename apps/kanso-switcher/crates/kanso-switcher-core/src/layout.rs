@@ -7,6 +7,8 @@ use serde::Serialize;
 pub const CARD_PADDING_X_PX: i32 = 18;
 /// Extra horizontal padding inside the outer switcher frame (left + right combined).
 pub const FRAME_PADDING_X_PX: i32 = 36;
+/// Horizontal width reserved for the left + right scroll arrow & count columns when scrolling.
+pub const SIDE_INDICATOR_RESERVE_X_PX: i32 = 96;
 /// Minimum strip width so even a single small window looks balanced.
 pub const MIN_STRIP_WIDTH_PX: i32 = 220;
 
@@ -76,7 +78,7 @@ pub fn compute_strip_layout(
     let content_width = cursor_x;
     let needs_scroll = content_width > max_viewport_width;
     let viewport_width = if needs_scroll {
-        max_viewport_width
+        (max_viewport_width - SIDE_INDICATOR_RESERVE_X_PX).max(200)
     } else {
         content_width.max(MIN_STRIP_WIDTH_PX - FRAME_PADDING_X_PX)
     };
@@ -102,6 +104,42 @@ pub fn scroll_offset_for_card(layout: &StripLayout, selected: usize) -> f64 {
     let card_center = f64::from(card.x_offset) + f64::from(card.card_width) * 0.5;
     let max_scroll = f64::from((layout.content_width - layout.viewport_width).max(0));
     (card_center - f64::from(layout.viewport_width) * 0.5).clamp(0.0, max_scroll)
+}
+
+/// Count how many cards lie past the left and right edges of the visible horizontal viewport.
+/// `intervals` contains `(card_left, card_right)` coordinates in row space.
+pub fn compute_overflow_counts(
+    intervals: &[(f64, f64)],
+    view_left: f64,
+    view_width: f64,
+    total_width: f64,
+) -> (usize, usize) {
+    if intervals.is_empty() || view_width <= 1.0 || total_width <= view_width + 1.0 {
+        return (0, 0);
+    }
+
+    let view_right = view_left + view_width;
+    let edge_tol = 8.0;
+
+    let left_count = if view_left <= 1.0 {
+        0
+    } else {
+        intervals
+            .iter()
+            .filter(|&&(left, _)| left < view_left - edge_tol)
+            .count()
+    };
+
+    let right_count = if view_right >= total_width - 1.0 {
+        0
+    } else {
+        intervals
+            .iter()
+            .filter(|&&(_, right)| right > view_right + edge_tol)
+            .count()
+    };
+
+    (left_count, right_count)
 }
 
 #[cfg(test)]
@@ -159,5 +197,35 @@ mod tests {
         assert!(layout_many.needs_scroll);
         assert!(scroll_offset_for_card(&layout_many, 0) == 0.0);
         assert!(scroll_offset_for_card(&layout_many, 11) > 0.0);
+    }
+
+    #[test]
+    fn overflow_counts_track_hidden_cards_at_start_middle_and_end() {
+        let intervals = vec![
+            (0.0, 266.0),
+            (280.0, 546.0),
+            (560.0, 826.0),
+            (840.0, 1106.0),
+            (1120.0, 1386.0),
+            (1400.0, 1666.0),
+        ];
+        let total = 1666.0;
+        let view_w = 1000.0;
+
+        // At far left: 0 hidden on left, 3 extending past x=1000 on right
+        assert_eq!(
+            compute_overflow_counts(&intervals, 0.0, view_w, total),
+            (0, 3)
+        );
+        // Scrolled to middle: cards on both sides
+        assert_eq!(
+            compute_overflow_counts(&intervals, 350.0, view_w, total),
+            (2, 2)
+        );
+        // At far right: 0 hidden on right, 3 extending before x=666 on left
+        assert_eq!(
+            compute_overflow_counts(&intervals, total - view_w, view_w, total),
+            (3, 0)
+        );
     }
 }

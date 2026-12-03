@@ -9,13 +9,16 @@ use gtk::glib;
 use gtk::pango::EllipsizeMode;
 use gtk::prelude::*;
 use gtk::{
-    Align, Box as GtkBox, CssProvider, DrawingArea, EventBox, IconLookupFlags, IconTheme, Image,
-    Label, Orientation, PolicyType, ScrolledWindow, Window, WindowType,
+    Align, Box as GtkBox, Button, CssProvider, DrawingArea, EventBox, IconLookupFlags, IconSize,
+    IconTheme, Image, Label, Orientation, PolicyType, ReliefStyle, ScrolledWindow, Window,
+    WindowType,
 };
 use kanso_switcher_core::config::{load_switcher_config, SwitcherConfig, WorkspaceFilter};
 use kanso_switcher_core::icon::{fingerprint_app_dirs, DesktopIconIndex};
 use kanso_switcher_core::ipc::{IpcRequest, IpcResponse};
-use kanso_switcher_core::layout::{compute_strip_layout, scroll_offset_for_card, StripLayout};
+use kanso_switcher_core::layout::{
+    compute_overflow_counts, compute_strip_layout, scroll_offset_for_card, StripLayout,
+};
 use kanso_switcher_core::model::{StepDirection, SwitcherSession};
 use kanso_switcher_core::paths::{
     fingerprint_theme_files, read_theme_mode, KansoSwitcherPaths, ThemeMode,
@@ -60,6 +63,10 @@ struct SwitcherDaemon {
     provider: CssProvider,
     backdrop: Window,
     window: Window,
+    left_nav_btn: Button,
+    left_count_label: Label,
+    right_nav_btn: Button,
+    right_count_label: Label,
     scroll: ScrolledWindow,
     row_box: GtkBox,
     caption_label: Label,
@@ -171,6 +178,15 @@ impl SwitcherDaemon {
         row_box.style_context().add_class("kanso-switcher-row");
         scroll.add(&row_box);
 
+        let (left_nav_btn, left_count_label) = build_nav_button("go-previous-symbolic");
+        let (right_nav_btn, right_count_label) = build_nav_button("go-next-symbolic");
+
+        let strip_hbox = GtkBox::new(Orientation::Horizontal, 8);
+        strip_hbox.set_valign(Align::Center);
+        strip_hbox.pack_start(&left_nav_btn, false, false, 0);
+        strip_hbox.pack_start(&scroll, false, false, 0);
+        strip_hbox.pack_start(&right_nav_btn, false, false, 0);
+
         let caption_label = Label::new(None);
         caption_label.set_halign(Align::Center);
         caption_label.set_ellipsize(EllipsizeMode::End);
@@ -180,7 +196,7 @@ impl SwitcherDaemon {
             .style_context()
             .add_class("kanso-switcher-caption");
 
-        frame.pack_start(&scroll, false, false, 0);
+        frame.pack_start(&strip_hbox, false, false, 0);
         frame.pack_start(&caption_label, false, false, 0);
         window.add(&frame);
 
@@ -201,6 +217,10 @@ impl SwitcherDaemon {
             provider,
             backdrop,
             window,
+            left_nav_btn,
+            left_count_label,
+            right_nav_btn,
+            right_count_label,
             scroll,
             row_box,
             caption_label,
@@ -211,9 +231,15 @@ impl SwitcherDaemon {
     }
 
     fn connect_signals(daemon: &Rc<RefCell<Self>>) {
-        let (backdrop, window, scroll) = {
+        let (backdrop, window, scroll, left_nav_btn, right_nav_btn) = {
             let s = daemon.borrow();
-            (s.backdrop.clone(), s.window.clone(), s.scroll.clone())
+            (
+                s.backdrop.clone(),
+                s.window.clone(),
+                s.scroll.clone(),
+                s.left_nav_btn.clone(),
+                s.right_nav_btn.clone(),
+            )
         };
 
         // Click outside cancels switcher without changing focus.
@@ -224,6 +250,55 @@ impl SwitcherDaemon {
                     state.cancel_and_hide();
                 }
                 glib::Propagation::Stop
+            });
+        }
+
+        // Side scroll arrow buttons: left-click pages left/right, right-click cancels,
+        // wheel scrolls the horizontal strip.
+        for (btn, delta) in [(&left_nav_btn, -280.0_f64), (&right_nav_btn, 280.0_f64)] {
+            let d_click = Rc::clone(daemon);
+            btn.connect_clicked(move |_| {
+                if let Ok(state) = d_click.try_borrow() {
+                    state.scroll_by(delta);
+                }
+            });
+
+            let d_rclick = Rc::clone(daemon);
+            btn.connect_button_press_event(move |_, ev| {
+                if ev.button() == 3 {
+                    if let Ok(mut state) = d_rclick.try_borrow_mut() {
+                        state.cancel_and_hide();
+                    }
+                    return glib::Propagation::Stop;
+                }
+                glib::Propagation::Proceed
+            });
+
+            let d_scroll = Rc::clone(daemon);
+            btn.connect_scroll_event(move |_, ev| {
+                if let Ok(state) = d_scroll.try_borrow() {
+                    return state.handle_scroll(ev);
+                }
+                glib::Propagation::Stop
+            });
+        }
+
+        // Keep left/right arrow & hidden-card counts synced live as scroll offset changes.
+        let hadj = scroll.hadjustment();
+        {
+            let d_adj = Rc::clone(daemon);
+            hadj.connect_value_changed(move |_| {
+                if let Ok(state) = d_adj.try_borrow() {
+                    state.update_scroll_indicators();
+                }
+            });
+        }
+        {
+            let d_adj = Rc::clone(daemon);
+            hadj.connect_changed(move |_| {
+                if let Ok(state) = d_adj.try_borrow() {
+                    state.update_scroll_indicators();
+                }
             });
         }
 
@@ -440,6 +515,17 @@ impl SwitcherDaemon {
         }
     }
 
+    fn scroll_by(&self, delta_px: f64) {
+        if !self.visible || delta_px.abs() <= 0.01 {
+            return;
+        }
+        let hadj = self.scroll.hadjustment();
+        let max_val = (hadj.upper() - hadj.page_size()).max(hadj.lower());
+        let next = (hadj.value() + delta_px).clamp(hadj.lower(), max_val);
+        hadj.set_value(next);
+        self.update_scroll_indicators();
+    }
+
     fn handle_scroll(&self, ev: &EventScroll) -> glib::Propagation {
         if !self.visible {
             return glib::Propagation::Proceed;
@@ -453,12 +539,7 @@ impl SwitcherDaemon {
             }
             _ => 0.0,
         };
-        if delta_px.abs() > 0.01 {
-            let hadj = self.scroll.hadjustment();
-            let max_val = (hadj.upper() - hadj.page_size()).max(hadj.lower());
-            let next = (hadj.value() + delta_px).clamp(hadj.lower(), max_val);
-            hadj.set_value(next);
-        }
+        self.scroll_by(delta_px);
         glib::Propagation::Stop
     }
 
@@ -605,6 +686,7 @@ impl SwitcherDaemon {
             PolicyType::Never,
         );
 
+        let needs_scroll = layout.needs_scroll;
         self.caption_label
             .set_visible(self.config.show_selected_title);
         self.session = Some(session);
@@ -626,20 +708,26 @@ impl SwitcherDaemon {
         self.backdrop.show_all();
         self.window.resize(1, 1);
         self.window.show_all();
+        if !needs_scroll {
+            self.left_nav_btn.hide();
+            self.right_nav_btn.hide();
+        }
         if !self.config.show_selected_title {
             self.caption_label.hide();
         }
+        self.update_scroll_indicators();
         self.window.present();
         capture::set_watched_window(&self.window);
 
-        // Re-align scroll once GTK completes initial layout allocation (ensures opening
-        // directly on the last card via Alt+Shift+Tab brings it 100% into view).
+        // Re-align scroll & side overflow counts once GTK completes initial layout allocation
+        // (ensures opening directly on the last card via Alt+Shift+Tab brings it 100% into view).
         let d_post = Rc::downgrade(daemon_rc);
         glib::idle_add_local_once(move || {
             if let Some(d) = d_post.upgrade() {
                 if let Ok(state) = d.try_borrow() {
                     if state.visible {
                         state.scroll_selected_into_view();
+                        state.update_scroll_indicators();
                     }
                 }
             }
@@ -910,6 +998,61 @@ impl SwitcherDaemon {
 
         self.update_caption();
         self.scroll_selected_into_view();
+        self.update_scroll_indicators();
+    }
+
+    fn update_scroll_indicators(&self) {
+        let needs_scroll = self
+            .layout
+            .as_ref()
+            .map(|l| l.needs_scroll)
+            .unwrap_or(false);
+        if !self.visible || !needs_scroll {
+            set_nav_indicator(&self.left_nav_btn, &self.left_count_label, 0);
+            set_nav_indicator(&self.right_nav_btn, &self.right_count_label, 0);
+            return;
+        }
+
+        let hadj = self.scroll.hadjustment();
+        let page = hadj.page_size();
+        let upper = hadj.upper();
+        let (intervals, view_left, view_width, total_width): (Vec<(f64, f64)>, f64, f64, f64) =
+            if page > 1.0
+                && upper > page + 1.0
+                && self
+                    .cards
+                    .iter()
+                    .all(|c| c.event_box.allocation().width() > 0)
+            {
+                let ivs = self
+                    .cards
+                    .iter()
+                    .map(|c| {
+                        let a = c.event_box.allocation();
+                        (f64::from(a.x()), f64::from(a.x() + a.width()))
+                    })
+                    .collect();
+                (ivs, hadj.value(), page, upper)
+            } else if let Some(ref layout) = self.layout {
+                let ivs = layout
+                    .cards
+                    .iter()
+                    .map(|c| (f64::from(c.x_offset), f64::from(c.x_offset + c.card_width)))
+                    .collect();
+                (
+                    ivs,
+                    hadj.value(),
+                    f64::from(layout.viewport_width),
+                    f64::from(layout.content_width),
+                )
+            } else {
+                (Vec::new(), 0.0, 0.0, 0.0)
+            };
+
+        let (left_count, right_count) =
+            compute_overflow_counts(&intervals, view_left, view_width, total_width);
+        set_nav_indicator(&self.left_nav_btn, &self.left_count_label, left_count);
+        set_nav_indicator(&self.right_nav_btn, &self.right_count_label, right_count);
     }
 
     fn on_frame_ready(&self, view_id: i64) {
@@ -1041,6 +1184,53 @@ extern "C" fn on_wl_frame_ready(view_id: i64, user_data: *mut c_void) {
 }
 
 /* ---------------- Drawing & Icon Helpers ---------------- */
+
+fn build_nav_button(icon_name: &str) -> (Button, Label) {
+    let btn = Button::new();
+    btn.set_relief(ReliefStyle::None);
+    btn.set_can_focus(false);
+    btn.set_valign(Align::Center);
+    btn.set_halign(Align::Center);
+    btn.add_events(
+        EventMask::BUTTON_PRESS_MASK | EventMask::SCROLL_MASK | EventMask::SMOOTH_SCROLL_MASK,
+    );
+    btn.style_context().add_class("kanso-switcher-nav-btn");
+    btn.style_context().add_class("empty");
+    btn.set_sensitive(false);
+
+    let vbox = GtkBox::new(Orientation::Vertical, 4);
+    vbox.set_halign(Align::Center);
+    vbox.set_valign(Align::Center);
+
+    let icon = Image::from_icon_name(Some(icon_name), IconSize::LargeToolbar);
+    icon.set_pixel_size(20);
+    icon.set_halign(Align::Center);
+
+    let count_label = Label::new(None);
+    count_label.set_halign(Align::Center);
+    count_label
+        .style_context()
+        .add_class("kanso-switcher-nav-count");
+
+    vbox.pack_start(&icon, false, false, 0);
+    vbox.pack_start(&count_label, false, false, 0);
+    btn.add(&vbox);
+
+    (btn, count_label)
+}
+
+fn set_nav_indicator(btn: &Button, count_label: &Label, count: usize) {
+    let ctx = btn.style_context();
+    if count > 0 {
+        count_label.set_text(&count.to_string());
+        ctx.remove_class("empty");
+        btn.set_sensitive(true);
+    } else {
+        count_label.set_text("");
+        ctx.add_class("empty");
+        btn.set_sensitive(false);
+    }
+}
 
 fn cairo_rounded_rect(cr: &cairo::Context, x: f64, y: f64, w: f64, h: f64, radius: f64) {
     let r = radius.clamp(0.0, (w.min(h)) * 0.5);
