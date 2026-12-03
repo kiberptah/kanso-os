@@ -190,6 +190,38 @@ pub fn read_theme_mode(paths: &KansoSwitcherPaths) -> ThemeMode {
     ThemeMode::Dark
 }
 
+/// Fast mtime + file-length fingerprint over Kanso theme/accent token files and GTK3 settings
+/// so the resident daemon reloads immediately when `kanso-settings` or `kanso-theme-toggle`
+/// updates accent color, Acrylic opacity, fonts, or Dark/Light mode.
+pub fn fingerprint_theme_files(paths: &KansoSwitcherPaths) -> u64 {
+    use std::time::UNIX_EPOCH;
+
+    let candidates = [
+        paths.theme_state(),
+        paths.tokens_css(),
+        paths.tokens_dark_css(),
+        paths.tokens_light_css(),
+        paths.config_dir().join("gtk-3.0").join("settings.ini"),
+    ];
+
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for path in &candidates {
+        if let Ok(meta) = fs::metadata(path) {
+            hash ^= meta.len();
+            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+            if let Ok(modified) = meta.modified() {
+                if let Ok(dur) = modified.duration_since(UNIX_EPOCH) {
+                    hash ^= dur.as_secs();
+                    hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+                    hash ^= u64::from(dur.subsec_nanos());
+                    hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+                }
+            }
+        }
+    }
+    hash
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -215,5 +247,34 @@ mod tests {
     fn defaults_to_dark_theme_when_state_missing() {
         let paths = KansoSwitcherPaths::new(Some(PathBuf::from("/tmp/nonexistent-kanso-home-xyz")));
         assert_eq!(read_theme_mode(&paths), ThemeMode::Dark);
+    }
+
+    #[test]
+    fn theme_fingerprint_changes_when_tokens_updated() {
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        let uniq = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let home = std::env::temp_dir().join(format!("kanso-switcher-theme-fp-{uniq}"));
+        let paths = KansoSwitcherPaths::new(Some(home.clone()));
+        fs::create_dir_all(paths.kanso_dir()).unwrap();
+        fs::write(
+            paths.tokens_dark_css(),
+            "@define-color kanso_accent #3584e4;\n",
+        )
+        .unwrap();
+
+        let fp1 = fingerprint_theme_files(&paths);
+        fs::write(
+            paths.tokens_dark_css(),
+            "@define-color kanso_accent #2ec27e;\n/* updated */\n",
+        )
+        .unwrap();
+        let fp2 = fingerprint_theme_files(&paths);
+        assert_ne!(fp1, fp2);
+
+        let _ = fs::remove_dir_all(&home);
     }
 }

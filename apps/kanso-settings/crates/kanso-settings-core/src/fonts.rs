@@ -426,6 +426,7 @@ pub fn apply_font_config(
         ),
         ("swaync-client", &["--reload-css"]),
         ("kanso-launcher", &["reload"]),
+        ("kanso-switcher", &["reload"]),
     ];
 
     for (bin, args) in cmds {

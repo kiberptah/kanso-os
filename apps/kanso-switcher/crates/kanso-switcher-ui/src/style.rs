@@ -54,13 +54,18 @@ window.kanso-switcher-backdrop {
     padding: 8px 8px 8px 8px;
 }
 
-.kanso-switcher-card:hover {
-    background-color: @kanso_hover;
-    border-color: @kanso_border;
+.kanso-switcher-card.hovered {
+    background-color: alpha(@kanso_fg, 0.055);
+    border-color: alpha(@kanso_fg, 0.14);
 }
 
 .kanso-switcher-card.selected {
     background-color: @kanso_active;
+    border-color: @kanso_accent;
+}
+
+.kanso-switcher-card.selected.hovered {
+    background-color: alpha(@kanso_accent, 0.28);
     border-color: @kanso_accent;
 }
 
@@ -74,9 +79,9 @@ window.kanso-switcher-backdrop {
 
 .kanso-switcher-caption {
     color: @kanso_fg;
-    font-size: 12px;
-    font-weight: 500;
-    margin-top: 8px;
+    font-weight: 700;
+    font-size: 13pt;
+    margin-top: 10px;
     padding: 0px 8px;
 }
 

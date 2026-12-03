@@ -3,7 +3,7 @@ use crate::layer_shell::{self, Edge, KeyboardMode, Layer};
 use crate::style::{create_provider, reload_provider};
 use gtk::cairo::{self, Operator};
 use gtk::gdk::keys::constants as keys;
-use gtk::gdk::{EventMask, ModifierType};
+use gtk::gdk::{Display, EventMask, EventScroll, ModifierType, NotifyType, ScrollDirection};
 use gtk::gdk_pixbuf::Pixbuf;
 use gtk::glib;
 use gtk::pango::EllipsizeMode;
@@ -17,7 +17,9 @@ use kanso_switcher_core::icon::{fingerprint_app_dirs, DesktopIconIndex};
 use kanso_switcher_core::ipc::{IpcRequest, IpcResponse};
 use kanso_switcher_core::layout::{compute_strip_layout, scroll_offset_for_card, StripLayout};
 use kanso_switcher_core::model::{StepDirection, SwitcherSession};
-use kanso_switcher_core::paths::{read_theme_mode, KansoSwitcherPaths, ThemeMode};
+use kanso_switcher_core::paths::{
+    fingerprint_theme_files, read_theme_mode, KansoSwitcherPaths, ThemeMode,
+};
 use kanso_switcher_core::wayfire::WayfireIpc;
 use std::cell::{Cell, RefCell};
 use std::ffi::{c_int, c_void};
@@ -43,6 +45,7 @@ struct SwitcherDaemon {
     config: SwitcherConfig,
     icon_index: DesktopIconIndex,
     apps_fingerprint: u64,
+    theme_fingerprint: u64,
     theme_mode: ThemeMode,
 
     session: Option<SwitcherSession>,
@@ -64,13 +67,15 @@ impl SwitcherDaemon {
         let config = load_switcher_config(&paths);
         let app_dirs = paths.application_dirs();
         let apps_fingerprint = fingerprint_app_dirs(&app_dirs);
+        let theme_fingerprint = fingerprint_theme_files(&paths);
         let icon_index = DesktopIconIndex::build(&app_dirs);
         let theme_mode = read_theme_mode(&paths);
 
         let provider = create_provider(&paths);
         let layer_supported = layer_shell::is_supported();
 
-        // Transparent fullscreen backdrop on Overlay layer for click-outside-to-cancel.
+        // Transparent fullscreen backdrop on Overlay layer for click-outside-to-cancel
+        // and global mouse-wheel scrolling anywhere on screen while the switcher is open.
         let backdrop = Window::new(WindowType::Toplevel);
         backdrop.set_title("kanso-switcher-backdrop");
         backdrop.set_decorated(false);
@@ -83,7 +88,9 @@ impl SwitcherDaemon {
             .style_context()
             .add_class("kanso-switcher-backdrop");
         apply_rgba_visual(&backdrop);
-        backdrop.add_events(EventMask::BUTTON_PRESS_MASK);
+        backdrop.add_events(
+            EventMask::BUTTON_PRESS_MASK | EventMask::SCROLL_MASK | EventMask::SMOOTH_SCROLL_MASK,
+        );
         backdrop.connect_draw(|_, cr| {
             cr.set_operator(Operator::Source);
             cr.set_source_rgba(0.0, 0.0, 0.0, 0.0);
@@ -113,7 +120,12 @@ impl SwitcherDaemon {
         window.set_app_paintable(true);
         window.style_context().add_class("kanso-switcher-window");
         apply_rgba_visual(&window);
-        window.add_events(EventMask::KEY_PRESS_MASK | EventMask::KEY_RELEASE_MASK);
+        window.add_events(
+            EventMask::KEY_PRESS_MASK
+                | EventMask::KEY_RELEASE_MASK
+                | EventMask::SCROLL_MASK
+                | EventMask::SMOOTH_SCROLL_MASK,
+        );
         window.connect_draw(|_, cr| {
             cr.save().ok();
             cr.set_operator(Operator::Source);
@@ -144,6 +156,7 @@ impl SwitcherDaemon {
         scroll.set_overlay_scrolling(false);
         scroll.set_propagate_natural_height(true);
         scroll.set_propagate_natural_width(false);
+        scroll.add_events(EventMask::SCROLL_MASK | EventMask::SMOOTH_SCROLL_MASK);
         scroll.style_context().add_class("kanso-switcher-scroll");
 
         let row_box = GtkBox::new(Orientation::Horizontal, config.card_spacing_px);
@@ -156,6 +169,7 @@ impl SwitcherDaemon {
         caption_label.set_halign(Align::Center);
         caption_label.set_ellipsize(EllipsizeMode::End);
         caption_label.set_max_width_chars(96);
+        caption_label.style_context().add_class("title-4");
         caption_label
             .style_context()
             .add_class("kanso-switcher-caption");
@@ -169,6 +183,7 @@ impl SwitcherDaemon {
             config,
             icon_index,
             apps_fingerprint,
+            theme_fingerprint,
             theme_mode,
             session: None,
             layout: None,
@@ -188,9 +203,9 @@ impl SwitcherDaemon {
     }
 
     fn connect_signals(daemon: &Rc<RefCell<Self>>) {
-        let (backdrop, window) = {
+        let (backdrop, window, scroll) = {
             let s = daemon.borrow();
-            (s.backdrop.clone(), s.window.clone())
+            (s.backdrop.clone(), s.window.clone(), s.scroll.clone())
         };
 
         // Click outside cancels switcher without changing focus.
@@ -199,6 +214,36 @@ impl SwitcherDaemon {
             backdrop.connect_button_press_event(move |_, _| {
                 if let Ok(mut state) = d.try_borrow_mut() {
                     state.cancel_and_hide();
+                }
+                glib::Propagation::Stop
+            });
+        }
+
+        // Scroll anywhere on screen (backdrop, switcher strip, or scroll container)
+        // scrolls the horizontal window list smoothly.
+        {
+            let d = Rc::clone(daemon);
+            backdrop.connect_scroll_event(move |_, ev| {
+                if let Ok(state) = d.try_borrow() {
+                    return state.handle_scroll(ev);
+                }
+                glib::Propagation::Stop
+            });
+        }
+        {
+            let d = Rc::clone(daemon);
+            window.connect_scroll_event(move |_, ev| {
+                if let Ok(state) = d.try_borrow() {
+                    return state.handle_scroll(ev);
+                }
+                glib::Propagation::Stop
+            });
+        }
+        {
+            let d = Rc::clone(daemon);
+            scroll.connect_scroll_event(move |_, ev| {
+                if let Ok(state) = d.try_borrow() {
+                    return state.handle_scroll(ev);
                 }
                 glib::Propagation::Stop
             });
@@ -327,18 +372,27 @@ impl SwitcherDaemon {
     fn reload(&mut self) {
         self.config = load_switcher_config(&self.paths);
         self.theme_mode = read_theme_mode(&self.paths);
+        self.theme_fingerprint = fingerprint_theme_files(&self.paths);
         reload_provider(&self.provider, &self.paths);
         self.row_box.set_spacing(self.config.card_spacing_px);
 
         let app_dirs = self.paths.application_dirs();
         self.apps_fingerprint = fingerprint_app_dirs(&app_dirs);
         self.icon_index = DesktopIconIndex::build(&app_dirs);
+
+        if self.visible {
+            for card in &self.cards {
+                card.preview_area.queue_draw();
+            }
+        }
     }
 
     fn refresh_if_stale(&mut self) {
         let current_mode = read_theme_mode(&self.paths);
-        if current_mode != self.theme_mode {
+        let current_theme_fp = fingerprint_theme_files(&self.paths);
+        if current_mode != self.theme_mode || current_theme_fp != self.theme_fingerprint {
             self.theme_mode = current_mode;
+            self.theme_fingerprint = current_theme_fp;
             reload_provider(&self.provider, &self.paths);
         }
 
@@ -348,6 +402,28 @@ impl SwitcherDaemon {
             self.apps_fingerprint = fp;
             self.icon_index = DesktopIconIndex::build(&app_dirs);
         }
+    }
+
+    fn handle_scroll(&self, ev: &EventScroll) -> glib::Propagation {
+        if !self.visible {
+            return glib::Propagation::Proceed;
+        }
+        let delta_px = match ev.direction() {
+            ScrollDirection::Up | ScrollDirection::Left => -110.0,
+            ScrollDirection::Down | ScrollDirection::Right => 110.0,
+            ScrollDirection::Smooth => {
+                let (dx, dy) = ev.delta();
+                (dx + dy) * 96.0
+            }
+            _ => 0.0,
+        };
+        if delta_px.abs() > 0.01 {
+            let hadj = self.scroll.hadjustment();
+            let max_val = (hadj.upper() - hadj.page_size()).max(hadj.lower());
+            let next = (hadj.value() + delta_px).clamp(hadj.lower(), max_val);
+            hadj.set_value(next);
+        }
+        glib::Propagation::Stop
     }
 
     fn handle_open_or_step(
@@ -538,10 +614,20 @@ impl SwitcherDaemon {
         for (idx, (win, card_geo)) in session.windows.iter().zip(layout.cards.iter()).enumerate() {
             let is_selected = idx == session.selected;
             let selected_flag = Rc::new(Cell::new(is_selected));
+            let hovered_flag = Rc::new(Cell::new(false));
 
+            // Use an InputOnly overlay window ABOVE child widgets (`set_above_child(true)`)
+            // so DrawingArea's own GdkWindow never swallows clicks, hover, or scroll events.
             let event_box = EventBox::new();
             event_box.set_visible_window(false);
-            event_box.add_events(EventMask::BUTTON_PRESS_MASK);
+            event_box.set_above_child(true);
+            event_box.add_events(
+                EventMask::BUTTON_PRESS_MASK
+                    | EventMask::ENTER_NOTIFY_MASK
+                    | EventMask::LEAVE_NOTIFY_MASK
+                    | EventMask::SCROLL_MASK
+                    | EventMask::SMOOTH_SCROLL_MASK,
+            );
             event_box.set_tooltip_text(Some(win.display_title()));
 
             let vbox = GtkBox::new(Orientation::Vertical, 8);
@@ -568,6 +654,7 @@ impl SwitcherDaemon {
 
             let view_id = win.id;
             let sel_for_draw = Rc::clone(&selected_flag);
+            let hov_for_draw = Rc::clone(&hovered_flag);
             preview_area.connect_draw(move |area, cr| {
                 draw_rounded_preview(
                     area,
@@ -575,6 +662,7 @@ impl SwitcherDaemon {
                     view_id,
                     corner_radius,
                     sel_for_draw.get(),
+                    hov_for_draw.get(),
                     is_light,
                     placeholder_pb.as_ref(),
                 );
@@ -599,7 +687,46 @@ impl SwitcherDaemon {
             vbox.pack_start(&icon_image, false, false, 0);
             event_box.add(&vbox);
 
-            // Direct mouse click on any card activates that window immediately.
+            // Subtle colorless hover highlight alongside the active accent selection.
+            {
+                let vbox_enter = vbox.clone();
+                let preview_enter = preview_area.clone();
+                let hov_enter = Rc::clone(&hovered_flag);
+                event_box.connect_enter_notify_event(move |_, ev| {
+                    if ev.detail() != NotifyType::Inferior {
+                        hov_enter.set(true);
+                        vbox_enter.style_context().add_class("hovered");
+                        preview_enter.queue_draw();
+                    }
+                    glib::Propagation::Proceed
+                });
+            }
+            {
+                let vbox_leave = vbox.clone();
+                let preview_leave = preview_area.clone();
+                let hov_leave = Rc::clone(&hovered_flag);
+                event_box.connect_leave_notify_event(move |_, ev| {
+                    if ev.detail() != NotifyType::Inferior {
+                        hov_leave.set(false);
+                        vbox_leave.style_context().remove_class("hovered");
+                        preview_leave.queue_draw();
+                    }
+                    glib::Propagation::Proceed
+                });
+            }
+
+            // Forward scroll events over cards directly to the horizontal strip.
+            {
+                let d_scroll = Rc::clone(daemon_rc);
+                event_box.connect_scroll_event(move |_, ev| {
+                    if let Ok(state) = d_scroll.try_borrow() {
+                        return state.handle_scroll(ev);
+                    }
+                    glib::Propagation::Stop
+                });
+            }
+
+            // Direct mouse click anywhere on a card switches to that window immediately.
             let d_click = Rc::clone(daemon_rc);
             event_box.connect_button_press_event(move |_, ev| {
                 if ev.button() == 1 {
@@ -704,6 +831,12 @@ impl SwitcherDaemon {
 
         self.hide_surfaces();
 
+        // Sync Wayland display so Wayfire unmaps the exclusive-keyboard overlay BEFORE
+        // we send `window-rules/focus-view` over Wayfire IPC.
+        if let Some(disp) = Display::default() {
+            disp.sync();
+        }
+
         if let Some((view_id, was_minimized)) = target {
             if let Some(sock) = self.paths.wayfire_socket() {
                 if let Ok(mut ipc) = WayfireIpc::connect(&sock) {
@@ -795,12 +928,24 @@ fn cairo_rounded_rect(cr: &cairo::Context, x: f64, y: f64, w: f64, h: f64, radiu
     cr.close_path();
 }
 
+fn lookup_accent_rgba(area: &DrawingArea) -> (f64, f64, f64) {
+    let ctx = area.style_context();
+    for name in ["kanso_accent", "accent_bg_color", "theme_selected_bg_color"] {
+        if let Some(rgba) = ctx.lookup_color(name) {
+            return (rgba.red(), rgba.green(), rgba.blue());
+        }
+    }
+    (0.208, 0.518, 0.894)
+}
+
+#[allow(clippy::too_many_arguments)]
 fn draw_rounded_preview(
     area: &DrawingArea,
     cr: &cairo::Context,
     view_id: i64,
     radius: f64,
     selected: bool,
+    hovered: bool,
     is_light: bool,
     placeholder_icon: Option<&Pixbuf>,
 ) {
@@ -870,8 +1015,16 @@ fn draw_rounded_preview(
         (radius - inset).max(0.0),
     );
     if selected {
-        cr.set_source_rgba(0.208, 0.518, 0.894, 0.85);
+        let (ar, ag, ab) = lookup_accent_rgba(area);
+        cr.set_source_rgba(ar, ag, ab, 0.90);
         cr.set_line_width(1.5);
+    } else if hovered {
+        if is_light {
+            cr.set_source_rgba(0.0, 0.0, 0.0, 0.24);
+        } else {
+            cr.set_source_rgba(1.0, 1.0, 1.0, 0.24);
+        }
+        cr.set_line_width(1.0);
     } else if is_light {
         cr.set_source_rgba(0.0, 0.0, 0.0, 0.14);
         cr.set_line_width(1.0);

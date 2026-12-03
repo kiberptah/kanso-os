@@ -1,0 +1,1 @@
+- feat(switcher): bind selection highlight to live system accent color (`@kanso_accent`), enable global mouse-wheel scrolling anywhere while open, add subtler colorless card hover highlight alongside selection, fix click-to-switch over preview cards, style bottom window title with `title-4`, and notify `kanso-switcher reload` from `kanso-settings`.
