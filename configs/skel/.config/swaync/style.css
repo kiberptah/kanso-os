@@ -6,15 +6,25 @@
     color: @kanso_fg;
 }
 
+window,
+window.background,
+notificationwindow,
+blankwindow,
+.floating-notifications,
+.floating-notifications .notification-row,
+.notification-row,
+.notification-row .notification-background {
+    background: transparent;
+    background-color: transparent;
+    border: none;
+    box-shadow: none;
+}
+
 .control-center {
     background: @kanso_bg;
     border: 1px solid @kanso_border;
     border-radius: 14px;
     padding: 12px;
-}
-
-.notification-row .notification-background {
-    background: transparent;
 }
 
 .notification-row .notification-background .notification {

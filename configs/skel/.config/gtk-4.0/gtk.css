@@ -1,9 +1,20 @@
 /* Kanso OS — GTK4 Translucent Acrylic Overlay */
 @import url("../kanso/tokens.css");
 
-window.background {
+window.background:not(.popup):not(.tooltip):not(.menu) {
     background-color: @kanso_bg;
     color: @kanso_fg;
+}
+
+window.popup,
+window.popup.background,
+window.tooltip,
+window.tooltip.background,
+window.menu,
+window.menu.background {
+    background-color: transparent;
+    background-image: none;
+    box-shadow: none;
 }
 
 headerbar,
@@ -26,6 +37,14 @@ windowcontrols > button {
     background-color: transparent;
     color: alpha(@kanso_fg, 0.90);
     transition: background-color 150ms ease, color 150ms ease;
+}
+
+windowcontrols.end {
+    margin-right: 8px;
+}
+
+windowcontrols.start {
+    margin-left: 8px;
 }
 
 windowcontrols > button > image {

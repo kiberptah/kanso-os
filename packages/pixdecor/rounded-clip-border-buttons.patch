@@ -1,0 +1,744 @@
+diff --git a/metadata/pixdecor.xml b/metadata/pixdecor.xml
+--- a/metadata/pixdecor.xml
++++ b/metadata/pixdecor.xml
+@@ -209,6 +209,23 @@
+ 				<_long>Color of the drop shadows for unfocused windows.</_long>
+ 				<default>0.0 0.0 0.0 0.25</default>
+ 			</option>
++			<option name="outline_width" type="double">
++				<_short>Window Outline Width</_short>
++				<_long>Width in logical pixels of the crisp rounded border drawn around floating windows (0 disables).</_long>
++				<default>1.0</default>
++				<min>0.0</min>
++				<max>8.0</max>
++			</option>
++			<option name="outline_color" type="color">
++				<_short>Window Outline Color</_short>
++				<_long>Color of the crisp rounded border on focused windows.</_long>
++				<default>1.0 1.0 1.0 0.16</default>
++			</option>
++			<option name="inactive_outline_color" type="color">
++				<_short>Inactive Window Outline Color</_short>
++				<_long>Color of the crisp rounded border on unfocused windows.</_long>
++				<default>1.0 1.0 1.0 0.09</default>
++			</option>
+ 		</group>
+ 		<group>
+ 			<_short>Buttons</_short>
+diff --git a/src/deco-effects.cpp b/src/deco-effects.cpp
+--- a/src/deco-effects.cpp
++++ b/src/deco-effects.cpp
+@@ -1680,76 +1680,19 @@
+ 
+ void main() {
+     ivec2 pos = ivec2(gl_GlobalInvocationID.xy);
+-
+-    // Check if the pixel should be drawn
+-    if (pos.x >= border_size && pos.x <= (width - 1) - border_size && pos.y >= title_height && pos.y <= (height - 1) - border_size)
++    if (pos.x >= width || pos.y >= height)
+     {
+         return;
+     }
+-    float d;
+-    vec4 c = shadow_color;
+-    vec4 m = vec4(0.0);
+-    vec4 s;
+-    float diffuse = 1.0 / float(shadow_radius == 0 ? 1 : shadow_radius);
+-    // left
+-    if (pos.x < shadow_radius * 2 && pos.y >= shadow_radius * 2 && pos.y <= height - shadow_radius * 2)
+-    {
+-        d = distance(vec2(float(shadow_radius * 2), float(pos.y)), vec2(pos));
+-        imageStore(out_tex, pos, mix(c, m, 1.0 - exp(-pow(d * diffuse, 2.0))));
+-    }
+-    // top left corner
+-    if (pos.x < shadow_radius * 2 + corner_radius && pos.y < shadow_radius * 2 + corner_radius)
+-    {
+-        d = distance(vec2(float(shadow_radius * 2 + corner_radius)), vec2(pos)) - float(corner_radius);
+-        s = mix(c, m, 1.0 - exp(-pow(d * diffuse, 2.0)));
+-        c = imageLoad(in_tex, pos);
+-        d = distance(vec2(float(shadow_radius * 2 + corner_radius)), vec2(pos));
+-        imageStore(out_tex, pos, mix(c, s, clamp(d - float(corner_radius), 0.0, 1.0)));
+-    }
+-    // bottom left corner
+-    if (pos.x < (shadow_radius * 2 + corner_radius) && pos.y > height - (shadow_radius * 2 + corner_radius))
+-    {
+-        d = distance(vec2(float((shadow_radius * 2 + corner_radius)), float((height - 1) - (shadow_radius * 2 + corner_radius))), vec2(pos)) - float(corner_radius);
+-        s = mix(c, m, 1.0 - exp(-pow(d * diffuse, 2.0)));
+-        c = imageLoad(in_tex, pos);
+-        d = distance(vec2(float((shadow_radius * 2 + corner_radius)), float((height - 1) - (shadow_radius * 2 + corner_radius))), vec2(pos));
+-        imageStore(out_tex, pos, mix(c, s, clamp(d - float(corner_radius), 0.0, 1.0)));
+-    }
+-    // top
+-    if (pos.x >= shadow_radius * 2 + corner_radius && pos.x <= width - shadow_radius * 2 + corner_radius && pos.y < shadow_radius * 2)
+-    {
+-        d = distance(vec2(float(pos.x), float(shadow_radius * 2)), vec2(pos));
+-        imageStore(out_tex, pos, mix(c, m, 1.0 - exp(-pow(d * diffuse, 2.0))));
+-    }
+-    // right
+-    if (pos.x > (width - 1) - shadow_radius * 2 && pos.y >= shadow_radius * 2 && pos.y <= (height - 1) - shadow_radius * 2)
+-    {
+-        d = distance(vec2(float((width - 1) - shadow_radius * 2), float(pos.y)), vec2(pos));
+-        imageStore(out_tex, pos, mix(c, m, 1.0 - exp(-pow(d * diffuse, 2.0))));
+-    }
+-    // top right corner
+-    if (pos.x > width - (shadow_radius * 2 + corner_radius) && pos.y < (shadow_radius * 2 + corner_radius))
+-    {
+-        d = distance(vec2(float((width - 1) - (shadow_radius * 2 + corner_radius)), float((shadow_radius * 2 + corner_radius))), vec2(pos)) - float(corner_radius);
+-        s = mix(c, m, 1.0 - exp(-pow(d * diffuse, 2.0)));
+-        c = imageLoad(in_tex, pos);
+-        d = distance(vec2(float((width - 1) - (shadow_radius * 2 + corner_radius)), float((shadow_radius * 2 + corner_radius))), vec2(pos));
+-        imageStore(out_tex, pos, mix(c, s, clamp(d - float(corner_radius), 0.0, 1.0)));
+-    }
+-    // bottom right corner
+-    if (pos.x > (width - 1) - (shadow_radius * 2 + corner_radius) && pos.y > (height - 1) - (shadow_radius * 2 + corner_radius))
+-    {
+-        d = distance(vec2(float((width - 1) - (shadow_radius * 2 + corner_radius)), float((height - 1) - (shadow_radius * 2 + corner_radius))), vec2(pos)) - float(corner_radius);
+-        s = mix(c, m, 1.0 - exp(-pow(d * diffuse, 2.0)));
+-        c = imageLoad(in_tex, pos);
+-        d = distance(vec2(float((width - 1) - (shadow_radius * 2 + corner_radius)), float((height - 1) - (shadow_radius * 2 + corner_radius))), vec2(pos));
+-        imageStore(out_tex, pos, mix(c, s, clamp(d - float(corner_radius), 0.0, 1.0)));
+-    }
+-    // bottom
+-    if (pos.x >= (shadow_radius * 2 + corner_radius) && pos.x <= (width - 1) - (shadow_radius * 2 + corner_radius) && pos.y > (height - 1) - shadow_radius * 2)
++
++    // Drop shadows, rounded-corner clipping, and 1px outlines are rendered
++    // uniformly across both decoration and client surfaces by
++    // pixdecor_rounded_corners_t; keep effect pixels strictly inside the frame.
++    int margin = shadow_radius * 2;
++    if (pos.x < margin || pos.x > (width - 1) - margin ||
++        pos.y < margin || pos.y > (height - 1) - margin)
+     {
+-        d = distance(vec2(float(pos.x), float((height - 1) - shadow_radius * 2)), vec2(pos));
+-        imageStore(out_tex, pos, mix(c, m, 1.0 - exp(-pow(d * diffuse, 2.0))));
++        imageStore(out_tex, pos, vec4(0.0));
+     }
+ }
+ 
+diff --git a/src/deco-layout.cpp b/src/deco-layout.cpp
+--- a/src/deco-layout.cpp
++++ b/src/deco-layout.cpp
+@@ -1,5 +1,7 @@
+ #include "deco-layout.hpp"
+ #include "deco-theme.hpp"
++#include <algorithm>
++#include <cmath>
+ #include <wayfire/core.hpp>
+ #include <wayfire/nonstd/reverse.hpp>
+ #include <wayfire/nonstd/wlroots-full.hpp>
+@@ -133,8 +135,14 @@
+     double total_width = 0;
+     double per_button  = 0;
+     double border = theme.get_border_size();
++    wf::option_wrapper_t<std::string> overlay_engine{"pixdecor/overlay_engine"};
++    wf::option_wrapper_t<int> rounded_corner_radius{"pixdecor/rounded_corner_radius"};
++    int corner_inset = (!maximized && std::string(overlay_engine) == "rounded_corners" &&
++        int(rounded_corner_radius) > 0)
++        ? static_cast<int>(std::lround(std::max(0, int(rounded_corner_radius)) * 0.55)) : 0;
++    double edge_pad = maximized ? 4.0 : (std::max<double>(border, 2.0) + corner_inset);
+     wf::geometry_t button_geometry;
+-    button_geometry.x = radius * 2 + (maximized ? 4 : border) + button_x_offset;
++    button_geometry.x = radius * 2 + edge_pad + button_x_offset;
+ 
+     for (auto type : buttons)
+     {
+@@ -142,8 +150,9 @@
+         auto surface_size = button_area->as_button().set_button_type(type);
+         button_geometry.width  = surface_size.width;
+         button_geometry.height = surface_size.height;
+-        int button_padding = (theme.get_title_height() - button_geometry.height) / 2 + button_y_offset;
+-        button_geometry.y = button_padding + border / 2 + (radius * 2);
++        double title_span = theme.get_title_height() + (maximized ? 0.0 : border);
++        button_geometry.y = std::round((title_span - button_geometry.height) * 0.5) +
++            button_y_offset + (radius * 2);
+         per_button = button_geometry.width + (buttons.back() == type ? 0 : button_spacing);
+         button_area->set_geometry(button_geometry);
+         button_area->as_button().set_button_type(type);
+@@ -153,7 +162,7 @@
+     }
+ 
+     return {
+-        buttons.empty() ? 0 : (maximized ? 4 : border), maximized ? 4 : border + (radius * 2),
++        buttons.empty() ? 0 : edge_pad, maximized ? 4 : border + (radius * 2),
+         total_width, (double)theme.get_title_height()
+     };
+ }
+@@ -209,8 +218,14 @@
+     double total_width = 0;
+     double per_button  = 0;
+     double border = theme.get_border_size();
++    wf::option_wrapper_t<std::string> overlay_engine{"pixdecor/overlay_engine"};
++    wf::option_wrapper_t<int> rounded_corner_radius{"pixdecor/rounded_corner_radius"};
++    int corner_inset = (!maximized && std::string(overlay_engine) == "rounded_corners" &&
++        int(rounded_corner_radius) > 0)
++        ? static_cast<int>(std::lround(std::max(0, int(rounded_corner_radius)) * 0.55)) : 0;
++    double edge_pad = maximized ? 4.0 : (std::max<double>(border, 2.0) + corner_inset);
+     wf::geometry_t button_geometry;
+-    button_geometry.x = (width - (maximized ? 4 : border)) + button_x_offset;
++    button_geometry.x = (width - edge_pad) + button_x_offset;
+ 
+     for (auto type : wf::reverse(buttons))
+     {
+@@ -218,8 +233,9 @@
+         auto surface_size = button_area->as_button().set_button_type(type);
+         button_geometry.width  = surface_size.width;
+         button_geometry.height = surface_size.height;
+-        int button_padding = (theme.get_title_height() - button_geometry.height) / 2 + button_y_offset;
+-        button_geometry.y = button_padding + border / 2 + (radius * 2);
++        double title_span = theme.get_title_height() + (maximized ? 0.0 : border);
++        button_geometry.y = std::round((title_span - button_geometry.height) * 0.5) +
++            button_y_offset + (radius * 2);
+         per_button = button_geometry.width + (buttons.back() == type ? 0 : button_spacing);
+         button_geometry.x -= per_button;
+         button_area->set_geometry(button_geometry);
+@@ -228,7 +244,7 @@
+         total_width += per_button;
+     }
+ 
+-    total_width -= button_x_offset;
++    total_width = std::max(0.0, width - button_geometry.x);
+ 
+     return {
+         button_geometry.x, maximized ? 4 : border + (radius * 2),
+diff --git a/src/decoration.cpp b/src/decoration.cpp
+--- a/src/decoration.cpp
++++ b/src/decoration.cpp
+@@ -19,6 +19,7 @@
+ #include <dlfcn.h>
+ #include <wayfire/bindings-repository.hpp>
+ #include <wayfire/plugins/ipc/ipc-activator.hpp>
++#include "rounded-corners.hpp"
+ #include "shade.hpp"
+ 
+ namespace wf
+@@ -64,6 +65,9 @@
+     wf::option_wrapper_t<int> shadow_radius{"pixdecor/shadow_radius"};
+     wf::option_wrapper_t<wf::color_t> shadow_color{"pixdecor/shadow_color"};
+     wf::option_wrapper_t<wf::color_t> inactive_shadow_color{"pixdecor/inactive_shadow_color"};
++    wf::option_wrapper_t<double> outline_width{"pixdecor/outline_width"};
++    wf::option_wrapper_t<wf::color_t> outline_color{"pixdecor/outline_color"};
++    wf::option_wrapper_t<wf::color_t> inactive_outline_color{"pixdecor/inactive_outline_color"};
+     wf::view_matcher_t ignore_views{"pixdecor/ignore_views"};
+     wf::view_matcher_t always_decorate{"pixdecor/always_decorate"};
+     wf::option_wrapper_t<wf::keybinding_t> shade_modifier{"pixdecor/shade_modifier"};
+@@ -462,6 +466,7 @@
+         });
+         rounded_corner_radius.set_callback([=]
+         {
++            recreate_frames();
+             for (auto& view : wf::get_core().get_all_views())
+             {
+                 auto toplevel = wf::toplevel_cast(view);
+@@ -474,6 +479,22 @@
+                 wf::get_core().tx_manager->schedule_object(toplevel->toplevel());
+             }
+         });
++        auto damage_decorated_views = [=]
++        {
++            for (auto& view : wf::get_core().get_all_views())
++            {
++                auto toplevel = wf::toplevel_cast(view);
++                if (!toplevel || !toplevel->toplevel()->get_data<simple_decorator_t>())
++                {
++                    continue;
++                }
++
++                view->damage();
++            }
++        };
++        outline_width.set_callback(damage_decorated_views);
++        outline_color.set_callback(damage_decorated_views);
++        inactive_outline_color.set_callback(damage_decorated_views);
+         maximized_borders.set_callback([=]
+         {
+             for (auto& view : wf::get_core().get_all_views())
+@@ -545,6 +566,7 @@
+ 
+         wf::get_core().bindings->rem_binding(&shade_axis_cb);
+         remove_shade_transformers();
++        free_rounded_corners_program();
+         invalidate_button_icon_cache();
+     }
+ 
+diff --git a/src/deco-subsurface.cpp b/src/deco-subsurface.cpp
+--- a/src/deco-subsurface.cpp
++++ b/src/deco-subsurface.cpp
+@@ -25,7 +25,10 @@
+ 
+ #include <wayfire/plugins/common/cairo-util.hpp>
+ 
++#include <algorithm>
++#include <cmath>
+ #include <cairo.h>
++#include "rounded-corners.hpp"
+ #include "shade.hpp"
+ 
+ 
+@@ -192,17 +195,23 @@
+ 
+             auto t_width = size.width - border * 2;
+             int right_buttons_width = 0, left_buttons_width = 0;
++            const double shadow_pad = (std::string(overlay_engine) == "rounded_corners" &&
++                (!maximized || maximized_shadows)) ? int(shadow_radius) * 2 : 0;
++            const double content_left  = shadow_pad + border;
++            const double content_right = size.width - shadow_pad - border;
+             for (auto item : renderables)
+             {
+                 if (item->get_type() != DECORATION_AREA_TITLE)
+                 {
+                     auto bg = item->get_geometry();
+-                    if (bg.x > t_width / 2)
++                    if (bg.x > size.width / 2.0)
+                     {
+-                        right_buttons_width += bg.width;
++                        right_buttons_width = std::max(right_buttons_width,
++                            static_cast<int>(std::ceil(content_right - bg.x)));
+                     } else
+                     {
+-                        left_buttons_width += bg.width;
++                        left_buttons_width = std::max(left_buttons_width,
++                            static_cast<int>(std::ceil((bg.x + bg.width) - content_left)));
+                     }
+                 }
+             }
+@@ -315,7 +324,9 @@
+                 maximized = maximized_shadows ? false : view->pending_tiled_edges();
+             }
+ 
+-            if ((std::string(effect_type) != "none") || (std::string(overlay_engine) != "none"))
++            if ((std::string(effect_type) != "none") ||
++                ((std::string(overlay_engine) != "none") &&
++                 (std::string(overlay_engine) != "rounded_corners")))
+             {
+                 self->theme.smoke.step_effect(data, rectangle, std::string(effect_type) == "ink",
+                     self->current_cursor_position, self->theme.get_decor_color(activated),
+@@ -592,6 +603,12 @@
+     deco = std::make_shared<simple_decoration_node_t>(view);
+     deco->resize(wf::dimensions(view->get_pending_geometry()));
+     wf::scene::add_back(view->get_surface_root_node(), deco);
++    if (!view->get_transformed_node()->get_transformer(rounded_corners_transformer_name))
++    {
++        auto rc_node = std::make_shared<pixdecor_rounded_corners_t>(view);
++        view->get_transformed_node()->add_transformer(
++            rc_node, 0, rounded_corners_transformer_name);
++    }
+ 
+     view->connect(&on_view_activated);
+     view->connect(&on_view_geometry_changed);
+@@ -633,6 +650,12 @@
+ 
+ simple_decorator_t::~simple_decorator_t()
+ {
++    if (view && view->get_transformed_node() &&
++        view->get_transformed_node()->get_transformer(rounded_corners_transformer_name))
++    {
++        view->get_transformed_node()->rem_transformer(rounded_corners_transformer_name);
++    }
++
+     wf::scene::remove_child(deco);
+     deco.reset();
+ }
+diff --git a/src/deco-theme.cpp b/src/deco-theme.cpp
+--- a/src/deco-theme.cpp
++++ b/src/deco-theme.cpp
+@@ -31,6 +31,7 @@
+ wf::option_wrapper_t<wf::color_t> bg_text_color{"pixdecor/bg_text_color"};
+ wf::option_wrapper_t<wf::color_t> shadow_color{"pixdecor/shadow_color"};
+ wf::option_wrapper_t<wf::color_t> inactive_shadow_color{"pixdecor/inactive_shadow_color"};
++wf::option_wrapper_t<int> theme_shadow_radius{"pixdecor/shadow_radius"};
+ wf::option_wrapper_t<std::string> button_minimize_image{"pixdecor/button_minimize_image"};
+ wf::option_wrapper_t<std::string> button_maximize_image{"pixdecor/button_maximize_image"};
+ wf::option_wrapper_t<std::string> button_restore_image{"pixdecor/button_restore_image"};
+@@ -139,16 +140,31 @@
+ void pixdecor_theme_t::render_background(const wf::scene::render_instruction_t& data,
+     wf::geometry_t rectangle, bool active, wf::pointf_t p)
+ {
+-    if ((std::string(effect_type) == "none") && (std::string(overlay_engine) == "none"))
++    if ((std::string(effect_type) == "none") &&
++        ((std::string(overlay_engine) == "none") || (std::string(overlay_engine) == "rounded_corners")))
+     {
+-        data.pass->custom_gles_subpass(data.target, [&]
++        wf::geometry_t fill_rect = rectangle;
++        if ((std::string(overlay_engine) == "rounded_corners") &&
++            (!maximized || bool(maximized_shadows)))
+         {
+-            wf::gles::for_each_scissor_rect(data.target, data.damage, [=] ()
++            const double margin = static_cast<double>(std::max(0, int(theme_shadow_radius)) * 2);
++            fill_rect.x += margin;
++            fill_rect.y += margin;
++            fill_rect.width  -= 2.0 * margin;
++            fill_rect.height -= 2.0 * margin;
++        }
++
++        if (fill_rect.width > 0.0 && fill_rect.height > 0.0)
++        {
++            data.pass->custom_gles_subpass(data.target, [&]
+             {
+-                OpenGL::render_rectangle(rectangle, get_decor_color(active),
+-                    wf::gles::render_target_orthographic_projection(data.target));
++                wf::gles::for_each_scissor_rect(data.target, data.damage, [=] ()
++                {
++                    OpenGL::render_rectangle(fill_rect, get_decor_color(active),
++                        wf::gles::render_target_orthographic_projection(data.target));
++                });
+             });
+-        });
++        }
+     } else
+     {
+         smoke.render_effect(data, rectangle);
+diff --git a/src/rounded-corners.hpp b/src/rounded-corners.hpp
+--- a/src/rounded-corners.hpp
++++ b/src/rounded-corners.hpp
+@@ -0,0 +1,352 @@
++#pragma once
++
++#include <algorithm>
++#include <cmath>
++#include <memory>
++#include <string>
++
++#include <wayfire/core.hpp>
++#include <wayfire/opengl.hpp>
++#include <wayfire/render-manager.hpp>
++#include <wayfire/scene-render.hpp>
++#include <wayfire/toplevel-view.hpp>
++#include <wayfire/toplevel.hpp>
++#include <wayfire/view-transform.hpp>
++
++namespace wf
++{
++namespace pixdecor
++{
++static const std::string rounded_corners_transformer_name = "pixdecor_rounded_corners";
++
++static const char *rounded_corners_vertex_shader =
++    R"(
++#version 100
++attribute highp vec2 position;
++attribute highp vec2 uv_in;
++
++varying highp vec2 uvpos;
++varying highp vec2 local_pos;
++
++uniform mat4 mvp;
++
++void main()
++{
++    gl_Position = mvp * vec4(position, 0.0, 1.0);
++    uvpos = uv_in;
++    local_pos = position;
++})";
++
++static const char *rounded_corners_fragment_shader =
++    R"(
++#version 100
++@builtin_ext@
++precision highp float;
++
++@builtin@
++
++varying highp vec2 uvpos;
++varying highp vec2 local_pos;
++
++uniform vec4 inner_rect;
++uniform float corner_radius;
++uniform float aa_width;
++uniform float outline_width;
++uniform vec4 outline_color;
++uniform float shadow_radius;
++uniform vec4 shadow_color;
++
++void main()
++{
++    vec4 src = get_pixel(uvpos);
++
++    float r = clamp(corner_radius, 0.0, min(inner_rect.z, inner_rect.w));
++    vec2 q = abs(local_pos - inner_rect.xy) - (inner_rect.zw - vec2(r));
++    float sdf = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;
++
++    float aa = max(aa_width, 0.05);
++    float inside = 1.0 - smoothstep(-aa, aa, sdf);
++
++    // Composite the crisp rounded inner outline over the window surface BEFORE
++    // applying the outer rounded-corner coverage mask so anti-aliased corner
++    // pixels blend linearly into the outer drop shadow with zero alpha halo.
++    vec4 body = src;
++    if (outline_width > 0.001 && outline_color.a > 0.001)
++    {
++        float inner_edge = smoothstep(-outline_width - aa, -outline_width + aa, sdf);
++        float ba = outline_color.a * inner_edge;
++        vec4 b_premul = vec4(outline_color.rgb * ba, ba);
++        body = b_premul + body * (1.0 - b_premul.a);
++    }
++
++    vec4 win = body * inside;
++    vec4 out_col = win;
++
++    // Render continuous drop shadow strictly outside the rounded window perimeter
++    // so it wraps all 4 rounded corners cleanly without darkening translucent glass.
++    if (shadow_radius > 0.001 && shadow_color.a > 0.001)
++    {
++        float d = max(sdf, 0.0);
++        float falloff = exp(-pow(d / shadow_radius, 2.0));
++        float outer_fade = 1.0 - smoothstep(shadow_radius * 1.65, shadow_radius * 2.0, d);
++        float sa = shadow_color.a * falloff * outer_fade * (1.0 - inside);
++        vec4 s_premul = vec4(shadow_color.rgb * sa, sa);
++        out_col = win + s_premul;
++    }
++
++    gl_FragColor = out_col;
++})";
++
++struct rounded_corners_program_state_t
++{
++    OpenGL::program_t program;
++    bool compiled = false;
++};
++
++inline rounded_corners_program_state_t& get_rounded_corners_program_state()
++{
++    static rounded_corners_program_state_t state;
++    return state;
++}
++
++inline OpenGL::program_t& ensure_rounded_corners_program()
++{
++    auto& state = get_rounded_corners_program_state();
++    if (!state.compiled)
++    {
++        state.program.compile(rounded_corners_vertex_shader, rounded_corners_fragment_shader);
++        state.compiled = true;
++    }
++
++    return state.program;
++}
++
++inline void free_rounded_corners_program()
++{
++    auto& state = get_rounded_corners_program_state();
++    if (state.compiled)
++    {
++        wf::gles::run_in_context_if_gles([&]
++        {
++            state.program.free_resources();
++        });
++        state.compiled = false;
++    }
++}
++
++class pixdecor_rounded_corners_t : public wf::scene::transformer_base_node_t
++{
++    std::weak_ptr<wf::toplevel_view_interface_t> _view;
++
++    wf::option_wrapper_t<std::string> overlay_engine{"pixdecor/overlay_engine"};
++    wf::option_wrapper_t<int> rounded_corner_radius{"pixdecor/rounded_corner_radius"};
++    wf::option_wrapper_t<int> shadow_radius{"pixdecor/shadow_radius"};
++    wf::option_wrapper_t<wf::color_t> shadow_color{"pixdecor/shadow_color"};
++    wf::option_wrapper_t<wf::color_t> inactive_shadow_color{"pixdecor/inactive_shadow_color"};
++    wf::option_wrapper_t<bool> maximized_borders{"pixdecor/maximized_borders"};
++    wf::option_wrapper_t<bool> maximized_shadows{"pixdecor/maximized_shadows"};
++    wf::option_wrapper_t<double> outline_width{"pixdecor/outline_width"};
++    wf::option_wrapper_t<wf::color_t> outline_color{"pixdecor/outline_color"};
++    wf::option_wrapper_t<wf::color_t> inactive_outline_color{"pixdecor/inactive_outline_color"};
++
++  public:
++    class render_instance_t : public wf::scene::transformer_render_instance_t<pixdecor_rounded_corners_t>
++    {
++        wf::signal::connection_t<wf::scene::node_damage_signal> on_node_damaged =
++            [=] (wf::scene::node_damage_signal *ev)
++        {
++            _push_damage(ev->region);
++        };
++
++      public:
++        render_instance_t(pixdecor_rounded_corners_t *self,
++            wf::scene::damage_callback push_damage,
++            wf::output_t *shown_on) :
++            wf::scene::transformer_render_instance_t<pixdecor_rounded_corners_t>(self, push_damage, shown_on)
++        {
++            self->connect(&on_node_damaged);
++        }
++
++        void schedule_instructions(
++            std::vector<wf::scene::render_instruction_t>& instructions,
++            const wf::render_target_t& target, wf::regionf_t& damage) override
++        {
++            auto our_damage = damage & self->get_bounding_box();
++            if (!our_damage.empty())
++            {
++                instructions.push_back(wf::scene::render_instruction_t{
++                    .instance = this,
++                    .target   = target,
++                    .damage   = std::move(our_damage),
++                });
++            }
++        }
++
++        void render(const wf::scene::render_instruction_t& data) override
++        {
++            auto toplevel = self->_view.lock();
++            if (!toplevel || data.damage.empty())
++            {
++                return;
++            }
++
++            wf::dimensionsf_t render_size;
++            auto contents = get_texture(data.target.scale, &render_size);
++            if (!contents)
++            {
++                return;
++            }
++
++            auto src_box = self->get_children_bounding_box();
++            if (src_box.width <= 0.0 || src_box.height <= 0.0)
++            {
++                return;
++            }
++
++            wf::geometry_t render_geometry = wf::construct_box(wf::origin(src_box), render_size);
++            render_geometry = data.target.aligned_geometry_from_geometry_box(render_geometry);
++
++            const bool fullscreen = toplevel->toplevel()->current().fullscreen;
++            const bool maximized  = (toplevel->toplevel()->current().tiled_edges != 0);
++            const bool is_rc      = (std::string(self->overlay_engine) == "rounded_corners");
++            const bool activated  = toplevel->activated;
++
++            const bool draw_shadows = is_rc && (!maximized || bool(self->maximized_shadows));
++            const int srad = draw_shadows ? std::max(0, int(self->shadow_radius)) : 0;
++            const double shadow_margin = static_cast<double>(srad * 2);
++
++            const int crad = (is_rc && !maximized) ? std::max(0, int(self->rounded_corner_radius)) : 0;
++            const float corner_r = (crad > 0) ? (static_cast<float>(crad) + 0.5f) : 0.0f;
++            const float outline_w = (!maximized || bool(self->maximized_borders))
++                ? std::max(0.0f, static_cast<float>(double(self->outline_width))) : 0.0f;
++
++            const wf::geometry_t geom = toplevel->get_geometry();
++            const double inner_w = geom.width - 2.0 * shadow_margin;
++            const double inner_h = geom.height - 2.0 * shadow_margin;
++
++            const bool use_effect = !fullscreen && inner_w > 0.0 && inner_h > 0.0 &&
++                (corner_r > 0.0f || srad > 0 || outline_w > 0.0f);
++
++            auto src_tex = wf::gles_texture_t{contents};
++
++            data.pass->custom_gles_subpass(data.target, [&]
++            {
++                wf::gles::bind_render_buffer(data.target);
++
++                if (!use_effect)
++                {
++                    OpenGL::render_transformed_texture(src_tex, render_geometry,
++                        wf::gles::render_target_aligned_orthographic_projection(data.target),
++                        glm::vec4(1.0f), OpenGL::RENDER_FLAG_CACHED);
++                    wf::gles::for_each_scissor_rect(data.target, data.damage, [] ()
++                    {
++                        OpenGL::draw_cached();
++                    });
++                    OpenGL::clear_cached();
++                    return;
++                }
++
++                const double sx = render_geometry.width / src_box.width;
++                const double sy = render_geometry.height / src_box.height;
++                const double inset_x = (geom.x + shadow_margin) - src_box.x;
++                const double inset_y = (geom.y + shadow_margin) - src_box.y;
++                const double rx = render_geometry.x + inset_x * sx;
++                const double ry = render_geometry.y + inset_y * sy;
++                const double rw = inner_w * sx;
++                const double rh = inner_h * sy;
++
++                const float scale_min = static_cast<float>(std::min(sx, sy));
++                const float eff_corner_r = corner_r * scale_min;
++                const float eff_outline_w = outline_w * scale_min;
++                const float eff_shadow_r = static_cast<float>(srad) * scale_min;
++                const float aa = std::clamp(
++                    0.5f / std::max(1.0f, static_cast<float>(data.target.scale)), 0.1f, 0.5f);
++
++                const wf::color_t ocol = activated ? wf::color_t(self->outline_color)
++                                                   : wf::color_t(self->inactive_outline_color);
++                const wf::color_t scol = activated ? wf::color_t(self->shadow_color)
++                                                   : wf::color_t(self->inactive_shadow_color);
++
++                GL_CALL(glEnable(GL_BLEND));
++                GL_CALL(glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA));
++
++                auto& prog = ensure_rounded_corners_program();
++                prog.use(src_tex.type);
++
++                static const float vertex_data_uv[] = {
++                    0.0f, 0.0f,
++                    1.0f, 0.0f,
++                    1.0f, 1.0f,
++                    0.0f, 1.0f,
++                };
++
++                const float x1 = static_cast<float>(render_geometry.x);
++                const float y1 = static_cast<float>(render_geometry.y);
++                const float x2 = static_cast<float>(render_geometry.x + render_geometry.width);
++                const float y2 = static_cast<float>(render_geometry.y + render_geometry.height);
++
++                const float vertex_data_pos[] = {
++                    x1, y2,
++                    x2, y2,
++                    x2, y1,
++                    x1, y1,
++                };
++
++                prog.attrib_pointer("position", 2, 0, vertex_data_pos);
++                prog.attrib_pointer("uv_in", 2, 0, vertex_data_uv);
++                prog.uniformMatrix4f("mvp",
++                    wf::gles::render_target_aligned_orthographic_projection(data.target));
++                prog.uniform4f("inner_rect", glm::vec4{
++                    static_cast<float>(rx + rw * 0.5),
++                    static_cast<float>(ry + rh * 0.5),
++                    static_cast<float>(rw * 0.5),
++                    static_cast<float>(rh * 0.5),
++                });
++                prog.uniform1f("corner_radius", eff_corner_r);
++                prog.uniform1f("aa_width", aa);
++                prog.uniform1f("outline_width", eff_outline_w);
++                prog.uniform4f("outline_color", glm::vec4{
++                    static_cast<float>(ocol.r),
++                    static_cast<float>(ocol.g),
++                    static_cast<float>(ocol.b),
++                    static_cast<float>(ocol.a),
++                });
++                prog.uniform1f("shadow_radius", eff_shadow_r);
++                prog.uniform4f("shadow_color", glm::vec4{
++                    static_cast<float>(scol.r),
++                    static_cast<float>(scol.g),
++                    static_cast<float>(scol.b),
++                    static_cast<float>(scol.a),
++                });
++
++                prog.set_active_texture(src_tex);
++
++                wf::gles::for_each_scissor_rect(data.target, data.damage, [] ()
++                {
++                    GL_CALL(glDrawArrays(GL_TRIANGLE_FAN, 0, 4));
++                });
++
++                GL_CALL(glBindTexture(src_tex.target, 0));
++                prog.deactivate();
++            });
++        }
++    };
++
++    explicit pixdecor_rounded_corners_t(wayfire_toplevel_view view) :
++        wf::scene::transformer_base_node_t(false),
++        _view(view->weak_from_this())
++    {}
++
++    std::string stringify() const override
++    {
++        return rounded_corners_transformer_name;
++    }
++
++    void gen_render_instances(std::vector<wf::scene::render_instance_uptr>& instances,
++        wf::scene::damage_callback push_damage, wf::output_t *shown_on = nullptr) override
++    {
++        instances.push_back(std::make_unique<render_instance_t>(this, push_damage, shown_on));
++    }
++};
++}
++}

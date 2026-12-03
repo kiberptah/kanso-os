@@ -40,6 +40,8 @@ MODES: dict[str, dict[str, str]] = {
         "pix_fg_text": "0.950 0.950 0.950 1.0",
         "pix_bg_text": "0.640 0.640 0.640 1.0",
         "pix_btn": "0.950 0.950 0.950 0.90",
+        "pix_outline": "1.000 1.000 1.000 0.160",
+        "pix_inactive_outline": "1.000 1.000 1.000 0.090",
         "hypr_label_color": "rgba(242, 242, 242, 0.95)",
         "hypr_inner_color": "rgba(22, 22, 22, 0.72)",
         "hypr_outer_color": "rgba(255, 255, 255, 0.16)",
@@ -64,6 +66,8 @@ MODES: dict[str, dict[str, str]] = {
         "pix_fg_text": "0.094 0.094 0.094 1.0",
         "pix_bg_text": "0.380 0.380 0.380 1.0",
         "pix_btn": "0.094 0.094 0.094 0.87",
+        "pix_outline": "0.000 0.000 0.000 0.180",
+        "pix_inactive_outline": "0.000 0.000 0.000 0.100",
         "hypr_label_color": "rgba(24, 24, 24, 0.95)",
         "hypr_inner_color": "rgba(246, 246, 246, 0.78)",
         "hypr_outer_color": "rgba(0, 0, 0, 0.16)",
@@ -236,6 +240,8 @@ def apply_mode(home: Path, target_mode: str, dry_run: bool) -> list[str]:
                 "fg_text_color": m["pix_fg_text"],
                 "bg_text_color": m["pix_bg_text"],
                 "button_color": m["pix_btn"],
+                "outline_color": m["pix_outline"],
+                "inactive_outline_color": m["pix_inactive_outline"],
             },
         }
         updated = update_ini_keys(wf_ini.read_text(encoding="utf-8"), wf_updates, spaced=True)

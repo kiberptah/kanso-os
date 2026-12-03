@@ -1,11 +1,25 @@
 /* Kanso OS — GTK3 Neutral Grayscale Acrylic Overlay (layered cleanly over adw-gtk-theme) */
 @import url("../kanso/tokens.css");
 
-window.background,
+window.background:not(.popup):not(.tooltip):not(.menu),
 dialog.background,
 messagedialog.background {
     background-color: @kanso_bg;
     color: @kanso_fg;
+}
+
+/* Keep popup, context menu, and tooltip shell windows transparent so sharp window corners
+ * never stick out behind rounded menu/popover/tooltip frames. */
+window.popup,
+window.popup.background,
+window.tooltip,
+window.tooltip.background,
+window.menu,
+window.menu.background,
+.csd.popup {
+    background-color: transparent;
+    background-image: none;
+    box-shadow: none;
 }
 
 headerbar,
@@ -31,6 +45,16 @@ headerbar button.titlebutton:not(.appmenu),
     background-color: transparent;
     color: alpha(@kanso_fg, 0.90);
     transition: background-color 150ms ease, color 150ms ease;
+}
+
+headerbar button.titlebutton:not(.appmenu):last-child,
+.titlebar button.titlebutton:not(.appmenu):last-child {
+    margin-right: 10px;
+}
+
+headerbar button.titlebutton:not(.appmenu):first-child,
+.titlebar button.titlebutton:not(.appmenu):first-child {
+    margin-left: 10px;
 }
 
 headerbar button.titlebutton:not(.appmenu):hover,

@@ -487,7 +487,7 @@ impl AcrylicConfig {
                 surface_opacity: 0.50,
                 inner_surface_opacity: 0.40,
                 corner_radius: 20,
-                border_size: 2,
+                border_size: 1,
                 shadow_radius: 4,
                 opaque_apps: vec!["mpv".into(), "imv".into(), "firefox".into()],
                 translucent_apps: vec!["code".into(), "discord".into(), "obsidian".into()],
@@ -510,7 +510,7 @@ impl AcrylicConfig {
                 surface_opacity: 0.50,
                 inner_surface_opacity: 0.40,
                 corner_radius: 20,
-                border_size: 2,
+                border_size: 1,
                 shadow_radius: 4,
                 opaque_apps: vec!["mpv".into(), "imv".into(), "firefox".into()],
                 translucent_apps: vec!["code".into(), "discord".into(), "obsidian".into()],
@@ -639,6 +639,8 @@ struct PixdecorNeutralPalette {
     fg_text: RgbaColor,
     bg_text: RgbaColor,
     button: RgbaColor,
+    outline: RgbaColor,
+    inactive_outline: RgbaColor,
 }
 
 fn neutral_pixdecor_palette(mode: ThemeMode) -> PixdecorNeutralPalette {
@@ -650,6 +652,8 @@ fn neutral_pixdecor_palette(mode: ThemeMode) -> PixdecorNeutralPalette {
             fg_text: RgbaColor::new(0.950, 0.950, 0.950, 1.0),
             bg_text: RgbaColor::new(0.640, 0.640, 0.640, 1.0),
             button: RgbaColor::new(0.950, 0.950, 0.950, 0.90),
+            outline: RgbaColor::new(1.000, 1.000, 1.000, 0.160),
+            inactive_outline: RgbaColor::new(1.000, 1.000, 1.000, 0.090),
         },
         ThemeMode::Light => PixdecorNeutralPalette {
             // Exact straight-alpha body color matching @kanso_bg (rgba(246, 246, 246, bg_alpha))
@@ -658,6 +662,8 @@ fn neutral_pixdecor_palette(mode: ThemeMode) -> PixdecorNeutralPalette {
             fg_text: RgbaColor::new(0.094, 0.094, 0.094, 1.0),
             bg_text: RgbaColor::new(0.380, 0.380, 0.380, 1.0),
             button: RgbaColor::new(0.094, 0.094, 0.094, 0.87),
+            outline: RgbaColor::new(0.000, 0.000, 0.000, 0.180),
+            inactive_outline: RgbaColor::new(0.000, 0.000, 0.000, 0.100),
         },
     }
 }
@@ -900,6 +906,11 @@ pub fn apply_acrylic_config(
             ("fg_text_color".to_string(), pal.fg_text.to_wayfire_str()),
             ("bg_text_color".to_string(), pal.bg_text.to_wayfire_str()),
             ("button_color".to_string(), pal.button.to_wayfire_str()),
+            ("outline_color".to_string(), pal.outline.to_wayfire_str()),
+            (
+                "inactive_outline_color".to_string(),
+                pal.inactive_outline.to_wayfire_str(),
+            ),
         ]),
     );
 
@@ -2184,5 +2195,44 @@ mod tests {
         cfg.corner_radius = 48;
         apply_acrylic_config(&paths, &cfg, false).unwrap();
         assert_eq!(load_acrylic_config(&paths).corner_radius, 32);
+    }
+
+    #[test]
+    fn pixdecor_1px_outline_colors_follow_dark_and_light_modes() {
+        assert_eq!(AcrylicConfig::kanso_default(ThemeMode::Dark).border_size, 1);
+        assert_eq!(
+            AcrylicConfig::kanso_default(ThemeMode::Light).border_size,
+            1
+        );
+
+        let tmp = TempDir::new().unwrap();
+        let paths = KansoPaths::new(tmp.path(), tmp.path());
+        fs::create_dir_all(paths.kanso_dir()).unwrap();
+        fs::create_dir_all(paths.foot_theme_dark().parent().unwrap()).unwrap();
+        fs::write(paths.theme_state(), "dark\n").unwrap();
+
+        let dark_cfg = AcrylicConfig::kanso_default(ThemeMode::Dark);
+        apply_acrylic_config(&paths, &dark_cfg, false).unwrap();
+        let wf_dark = fs::read_to_string(paths.wayfire_ini()).unwrap();
+        assert_eq!(
+            get_key(&wf_dark, "pixdecor", "outline_color").as_deref(),
+            Some("1.000 1.000 1.000 0.160")
+        );
+        assert_eq!(
+            get_key(&wf_dark, "pixdecor", "inactive_outline_color").as_deref(),
+            Some("1.000 1.000 1.000 0.090")
+        );
+
+        let light_cfg = AcrylicConfig::kanso_default(ThemeMode::Light);
+        apply_acrylic_config(&paths, &light_cfg, false).unwrap();
+        let wf_light = fs::read_to_string(paths.wayfire_ini()).unwrap();
+        assert_eq!(
+            get_key(&wf_light, "pixdecor", "outline_color").as_deref(),
+            Some("0.000 0.000 0.000 0.180")
+        );
+        assert_eq!(
+            get_key(&wf_light, "pixdecor", "inactive_outline_color").as_deref(),
+            Some("0.000 0.000 0.000 0.100")
+        );
     }
 }
