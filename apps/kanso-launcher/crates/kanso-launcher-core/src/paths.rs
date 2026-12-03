@@ -1,6 +1,10 @@
+use std::collections::hash_map::DefaultHasher;
 use std::collections::HashSet;
 use std::env;
-use std::path::PathBuf;
+use std::fs;
+use std::hash::{Hash, Hasher};
+use std::path::{Path, PathBuf};
+use std::time::UNIX_EPOCH;
 
 #[derive(Debug, Clone)]
 pub struct KansoLauncherPaths {
@@ -77,8 +81,38 @@ impl KansoLauncherPaths {
         self.config_dir().join("sfwbar").join("pinned.conf")
     }
 
+    pub fn gtk3_settings_ini(&self) -> PathBuf {
+        self.config_dir().join("gtk-3.0").join("settings.ini")
+    }
+
     pub fn socket_path(&self) -> PathBuf {
         self.runtime_dir.join("kanso-launcher.sock")
+    }
+
+    /// Directories holding launcher/taskbar config files watched for live reload.
+    pub fn watched_config_dirs(&self) -> Vec<PathBuf> {
+        vec![self.kanso_config_dir(), self.config_dir().join("sfwbar")]
+    }
+
+    /// Directories holding theme/style files watched for live CSS & GTK reload.
+    pub fn watched_style_dirs(&self) -> Vec<PathBuf> {
+        vec![self.kanso_config_dir(), self.config_dir().join("gtk-3.0")]
+    }
+
+    /// Lightweight metadata fingerprint covering `launcher.json` and `sfwbar.config`.
+    pub fn config_fingerprint(&self) -> u64 {
+        fingerprint_files(&[self.launcher_config(), self.sfwbar_config()])
+    }
+
+    /// Lightweight metadata fingerprint covering theme state, CSS tokens, and GTK3 settings.
+    pub fn style_fingerprint(&self) -> u64 {
+        fingerprint_files(&[
+            self.theme_state(),
+            self.tokens_css(),
+            self.tokens_dark_css(),
+            self.tokens_light_css(),
+            self.gtk3_settings_ini(),
+        ])
     }
 
     /// Returns XDG application directories ordered from highest to lowest precedence.
@@ -150,6 +184,49 @@ pub fn read_theme_mode(paths: &KansoLauncherPaths) -> ThemeMode {
     }
 }
 
+/// Computes a fast stat-based fingerprint across a list of files (including symlink targets)
+/// so the resident daemon only re-reads configs/CSS when files actually change on disk.
+pub fn fingerprint_files(files: &[PathBuf]) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    for path in files {
+        hash_file_metadata(path, &mut hasher);
+    }
+    hasher.finish()
+}
+
+fn hash_file_metadata(path: &Path, hasher: &mut DefaultHasher) {
+    path.hash(hasher);
+    if let Ok(target) = fs::read_link(path) {
+        1u8.hash(hasher);
+        target.hash(hasher);
+    } else {
+        0u8.hash(hasher);
+    }
+
+    match fs::metadata(path) {
+        Ok(meta) => {
+            1u8.hash(hasher);
+            meta.len().hash(hasher);
+            if let Ok(modified) = meta.modified() {
+                if let Ok(dur) = modified.duration_since(UNIX_EPOCH) {
+                    dur.as_secs().hash(hasher);
+                    dur.subsec_nanos().hash(hasher);
+                }
+            }
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::MetadataExt;
+                meta.ino().hash(hasher);
+                meta.ctime().hash(hasher);
+                meta.ctime_nsec().hash(hasher);
+            }
+        }
+        Err(_) => {
+            0u8.hash(hasher);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -181,5 +258,37 @@ mod tests {
         std::fs::create_dir_all(paths.kanso_config_dir()).unwrap();
         std::fs::write(paths.theme_state(), "light\n").unwrap();
         assert_eq!(read_theme_mode(&paths), ThemeMode::Light);
+    }
+
+    #[test]
+    fn config_and_style_fingerprints_detect_changes_and_remain_stable() {
+        let tmp = TempDir::new().unwrap();
+        let paths = KansoLauncherPaths::new(Some(tmp.path().to_path_buf()));
+
+        let cfg_fp0 = paths.config_fingerprint();
+        assert_eq!(cfg_fp0, paths.config_fingerprint());
+
+        std::fs::create_dir_all(paths.kanso_config_dir()).unwrap();
+        std::fs::write(paths.launcher_config(), "{\"width_px\":668}\n").unwrap();
+        let cfg_fp1 = paths.config_fingerprint();
+        assert_ne!(cfg_fp0, cfg_fp1);
+        assert_eq!(cfg_fp1, paths.config_fingerprint());
+
+        let style_fp0 = paths.style_fingerprint();
+        std::fs::write(paths.theme_state(), "light\n").unwrap();
+        let style_fp1 = paths.style_fingerprint();
+        assert_ne!(style_fp0, style_fp1);
+
+        #[cfg(unix)]
+        {
+            std::fs::write(paths.tokens_dark_css(), "@define-color kanso_fg #fff;\n").unwrap();
+            std::fs::write(paths.tokens_light_css(), "@define-color kanso_fg #111;\n").unwrap();
+            std::os::unix::fs::symlink(paths.tokens_dark_css(), paths.tokens_css()).unwrap();
+            let sym_fp0 = paths.style_fingerprint();
+            std::fs::remove_file(paths.tokens_css()).unwrap();
+            std::os::unix::fs::symlink(paths.tokens_light_css(), paths.tokens_css()).unwrap();
+            let sym_fp1 = paths.style_fingerprint();
+            assert_ne!(sym_fp0, sym_fp1);
+        }
     }
 }

@@ -1,0 +1,17 @@
+[package]
+name = "kanso-launcher-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Zero-GTK fast CLI client and headless tools for Kanso OS Launcher"
+
+[[bin]]
+name = "kanso-launcher"
+path = "src/main.rs"
+
+[dependencies]
+clap = { version = "4", features = ["derive"] }
+kanso-launcher-core = { path = "../kanso-launcher-core" }
+libc = "0.2"
+serde_json = "1"

@@ -1,10 +1,12 @@
 use crate::launch::{launch_item, spawn_detached};
 use crate::layer_shell::{self, Edge, KeyboardMode};
-use crate::style::{create_provider, reload_provider};
+use crate::style::{create_provider, reload_provider, AppliedStyleState};
 use gtk::cairo::Operator;
 use gtk::gdk::keys::constants as keys;
 use gtk::gdk::{Display, EventMask, Monitor, Screen};
 use gtk::gdk_pixbuf::Pixbuf;
+use gtk::gio::prelude::{FileExt, FileMonitorExt};
+use gtk::gio::{Cancellable, File as GioFile, FileMonitor, FileMonitorEvent, FileMonitorFlags};
 use gtk::glib;
 use gtk::pango::EllipsizeMode;
 use gtk::prelude::*;
@@ -25,12 +27,14 @@ use kanso_launcher_core::power::{
 use kanso_launcher_core::provider::LauncherIndex;
 use kanso_launcher_core::taskbar::{load_taskbar_hints, resolve_anchor_geometry, AnchorGeometry};
 use std::cell::RefCell;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::os::fd::AsRawFd;
 use std::os::unix::fs::PermissionsExt;
-use std::os::unix::net::UnixListener;
-use std::path::Path;
-use std::rc::Rc;
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::{Path, PathBuf};
+use std::rc::{Rc, Weak};
 use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -39,11 +43,87 @@ use std::time::{Duration, Instant};
 /// focus-out slightly before `sfwbar` sends `kanso-launcher toggle`.
 const FOCUS_OUT_TOGGLE_DEBOUNCE: Duration = Duration::from_millis(220);
 
+/// Coalesces bursts of filesystem events (e.g., `pacman -S` or `kanso-theme-toggle`)
+/// into a single background refresh while keeping the open hot-path disk-free.
+const MONITOR_REFRESH_DEBOUNCE: Duration = Duration::from_millis(150);
+
+#[derive(Debug, Clone, Copy, Default)]
+struct WatchFlags {
+    config: bool,
+    style: bool,
+    apps: bool,
+}
+
+/// In-memory `GdkPixbuf` cache so category switching, live search typing, and
+/// background refreshes never re-read or re-rasterize icons from disk unless
+/// the icon size or active icon theme changes.
+struct IconCache {
+    icon_size_px: i32,
+    entries: HashMap<String, Option<Pixbuf>>,
+    fallback: Option<Option<Pixbuf>>,
+}
+
+impl IconCache {
+    fn new(icon_size_px: i32) -> Self {
+        Self {
+            icon_size_px,
+            entries: HashMap::new(),
+            fallback: None,
+        }
+    }
+
+    fn invalidate(&mut self, icon_size_px: i32) {
+        self.icon_size_px = icon_size_px;
+        self.entries.clear();
+        self.fallback = None;
+    }
+
+    fn image_for(&mut self, icon_spec: Option<&str>, theme: Option<&IconTheme>) -> Image {
+        if let Some(spec) = icon_spec.map(str::trim).filter(|s| !s.is_empty()) {
+            if let Some(cached) = self.entries.get(spec) {
+                if let Some(pb) = cached {
+                    return Image::from_pixbuf(Some(pb));
+                }
+            } else {
+                let loaded = resolve_app_pixbuf(spec, theme, self.icon_size_px);
+                let result = loaded.as_ref().map(|pb| Image::from_pixbuf(Some(pb)));
+                self.entries.insert(spec.to_string(), loaded);
+                if let Some(img) = result {
+                    return img;
+                }
+            }
+        }
+
+        let fallback_pb = self.fallback.get_or_insert_with(|| {
+            theme.and_then(|t| {
+                t.load_icon(
+                    "application-x-executable",
+                    self.icon_size_px,
+                    IconLookupFlags::FORCE_SIZE,
+                )
+                .ok()
+                .flatten()
+            })
+        });
+
+        if let Some(pb) = fallback_pb {
+            return Image::from_pixbuf(Some(pb));
+        }
+
+        let fallback = Image::from_icon_name(Some("application-x-executable"), gtk::IconSize::Dnd);
+        fallback.set_pixel_size(self.icon_size_px);
+        fallback
+    }
+}
+
 struct LauncherDaemon {
+    self_weak: Weak<RefCell<Self>>,
     paths: KansoLauncherPaths,
     config: LauncherConfig,
     anchor: AnchorGeometry,
     index: LauncherIndex,
+    config_fingerprint: u64,
+    style_fingerprint: u64,
     apps_fingerprint: u64,
     active_category: CategoryId,
     /// Maps each `app_list` row index 1:1 (`None` for section headers / empty state).
@@ -51,6 +131,21 @@ struct LauncherDaemon {
     visible: bool,
     last_focus_auto_hide: Option<Instant>,
     rebuilding_categories: bool,
+    suppress_search_changed: bool,
+    showing_search_results: bool,
+    categories_dirty: bool,
+    apps_dirty: bool,
+    pending_config_refresh: bool,
+    pending_style_refresh: bool,
+    pending_apps_refresh: bool,
+    force_reindex_on_refresh: bool,
+    last_output: Option<String>,
+    icon_cache: IconCache,
+    style_state: AppliedStyleState,
+    monitors: Vec<FileMonitor>,
+    monitored_dirs: HashSet<PathBuf>,
+    refresh_debounce_source: Option<glib::SourceId>,
+    post_hide_source: Option<glib::SourceId>,
 
     provider: CssProvider,
     backdrop: Window,
@@ -73,10 +168,13 @@ impl LauncherDaemon {
         let hints = load_taskbar_hints(&paths);
         let anchor = resolve_anchor_geometry(&config, &hints);
         let app_dirs = paths.application_dirs();
+        let config_fingerprint = paths.config_fingerprint();
+        let style_fingerprint = paths.style_fingerprint();
         let apps_fingerprint = fingerprint_app_dirs(&app_dirs);
         let index = LauncherIndex::build(&app_dirs, &config);
+        let icon_cache = IconCache::new(config.icon_size_px);
 
-        let provider = create_provider(&paths, &anchor);
+        let (provider, style_state) = create_provider(&paths, &anchor);
         let layer_supported = layer_shell::is_supported();
 
         // Transparent backdrop window covering the usable desktop area (exclusive_zone=0
@@ -141,7 +239,6 @@ impl LauncherDaemon {
         }
 
         // Vertical launcher shell: top search section + two-pane body (Categories | Apps).
-        // Future footer (power/user controls) slots cleanly at the bottom of `frame`.
         let frame = GtkBox::new(Orientation::Vertical, 0);
         frame.style_context().add_class("kanso-launcher-frame");
         frame.set_size_request(config.width_px, config.height_px);
@@ -236,17 +333,37 @@ impl LauncherDaemon {
         frame.pack_start(&body, true, true, 0);
         window.add(&frame);
 
+        let default_cat = index.resolve_default_category(None, &config);
+
         let daemon = Rc::new(RefCell::new(Self {
+            self_weak: Weak::new(),
             paths,
             config,
             anchor,
             index,
+            config_fingerprint,
+            style_fingerprint,
             apps_fingerprint,
-            active_category: CategoryId::All,
+            active_category: default_cat.clone(),
             displayed_rows: Vec::new(),
             visible: false,
             last_focus_auto_hide: None,
             rebuilding_categories: false,
+            suppress_search_changed: false,
+            showing_search_results: false,
+            categories_dirty: false,
+            apps_dirty: false,
+            pending_config_refresh: false,
+            pending_style_refresh: false,
+            pending_apps_refresh: false,
+            force_reindex_on_refresh: false,
+            last_output: None,
+            icon_cache,
+            style_state,
+            monitors: Vec::new(),
+            monitored_dirs: HashSet::new(),
+            refresh_debounce_source: None,
+            post_hide_source: None,
             provider,
             backdrop,
             window,
@@ -262,9 +379,21 @@ impl LauncherDaemon {
             app_scroll,
         }));
 
+        daemon.borrow_mut().self_weak = Rc::downgrade(&daemon);
+
         Self::populate_power_menu(&daemon);
         Self::connect_signals(&daemon);
-        daemon.borrow_mut().populate_categories(&CategoryId::All);
+        Self::attach_missing_monitors(&daemon);
+
+        {
+            let mut state = daemon.borrow_mut();
+            state.populate_categories(&default_cat);
+            // Pre-show child widgets and measure preferred layout once at startup so
+            // even the very first `show()` skips recursive `show_all()`, CSS matching,
+            // and initial Pango font layout warm-up.
+            state.frame.show_all();
+            let _ = state.frame.preferred_size();
+        }
 
         daemon
     }
@@ -344,6 +473,9 @@ impl LauncherDaemon {
             let daemon_ref = Rc::clone(daemon);
             d.search_entry.connect_search_changed(move |entry| {
                 if let Ok(mut state) = daemon_ref.try_borrow_mut() {
+                    if state.suppress_search_changed {
+                        return;
+                    }
                     let query = entry.text().to_string();
                     state.apply_search_query(&query);
                 }
@@ -388,9 +520,7 @@ impl LauncherDaemon {
                 if state.rebuilding_categories {
                     return;
                 }
-                if !state.search_entry.text().is_empty() {
-                    state.search_entry.set_text("");
-                }
+                state.clear_search_entry_silently();
                 if let Some(cat) = state.index.categories.get(idx as usize).cloned() {
                     state.select_category(&cat.id);
                 }
@@ -435,7 +565,7 @@ impl LauncherDaemon {
             });
         }
 
-        // Right utility rail: Settings button launches Kanso Settings detached.
+        // Left utility rail: Settings button launches Kanso Settings detached.
         {
             let daemon_ref = Rc::clone(daemon);
             d.settings_btn.connect_clicked(move |_| {
@@ -450,7 +580,7 @@ impl LauncherDaemon {
             });
         }
 
-        // Right utility rail: Power button toggles the Acrylic power context menu.
+        // Left utility rail: Power button toggles the Acrylic power context menu.
         {
             let daemon_ref = Rc::clone(daemon);
             d.power_btn.connect_clicked(move |_| {
@@ -473,6 +603,23 @@ impl LauncherDaemon {
                     state.power_btn.style_context().remove_class("active");
                     if state.visible {
                         state.focus_search();
+                    }
+                }
+            });
+        }
+
+        // Invalidate the in-memory Pixbuf cache whenever GTK's active icon theme changes.
+        if let Some(icon_theme) = IconTheme::default() {
+            let daemon_weak = Rc::downgrade(daemon);
+            icon_theme.connect_changed(move |_| {
+                if let Some(daemon_ref) = daemon_weak.upgrade() {
+                    if let Ok(mut state) = daemon_ref.try_borrow_mut() {
+                        let size = state.config.icon_size_px;
+                        state.icon_cache.invalidate(size);
+                        state.apps_dirty = true;
+                        if !state.visible {
+                            state.rebuild_dirty_views_while_hidden();
+                        }
                     }
                 }
             });
@@ -554,66 +701,375 @@ impl LauncherDaemon {
         }
     }
 
-    fn reload_all(&mut self, force_reindex: bool) {
-        self.config = load_launcher_config(&self.paths);
-        let hints = load_taskbar_hints(&self.paths);
-        self.anchor = resolve_anchor_geometry(&self.config, &hints);
+    /// Attaches inotify-backed `gio::FileMonitor` watchers to every existing config,
+    /// theme, and `.desktop` directory so live changes refresh in the background
+    /// instead of blocking `show()`.
+    fn attach_missing_monitors(daemon: &Rc<RefCell<Self>>) {
+        let dirs_to_watch: BTreeMap<PathBuf, WatchFlags> = {
+            let state = daemon.borrow();
+            let mut map: BTreeMap<PathBuf, WatchFlags> = BTreeMap::new();
+            for dir in state.paths.watched_config_dirs() {
+                map.entry(dir).or_default().config = true;
+            }
+            for dir in state.paths.watched_style_dirs() {
+                map.entry(dir).or_default().style = true;
+            }
+            for dir in state.paths.application_dirs() {
+                map.entry(dir).or_default().apps = true;
+            }
+            map
+        };
 
-        self.window
-            .set_size_request(self.config.width_px, self.config.height_px);
-        self.frame
-            .set_size_request(self.config.width_px, self.config.height_px);
-        self.sidebar_box
-            .set_size_request(self.config.sidebar_width_px, -1);
-        self.action_rail
-            .set_size_request(self.config.action_rail_width_px, -1);
+        let mut new_monitors = Vec::new();
+        for (dir, flags) in dirs_to_watch {
+            if !dir.is_dir() {
+                continue;
+            }
+            if daemon.borrow().monitored_dirs.contains(&dir) {
+                continue;
+            }
 
-        if layer_shell::is_supported() {
-            layer_shell::set_layer(
-                &self.backdrop,
-                layer_shell::surface_layer_to_layer(self.anchor.layer),
-            );
-            layer_shell::apply_anchor_geometry(&self.window, &self.anchor);
+            let file = GioFile::for_path(&dir);
+            let Ok(monitor) = file.monitor_directory(FileMonitorFlags::NONE, Cancellable::NONE)
+            else {
+                continue;
+            };
+
+            let daemon_weak = Rc::downgrade(daemon);
+            monitor.connect_changed(move |_, _, _, event| {
+                if !is_relevant_monitor_event(event) {
+                    return;
+                }
+                if let Some(daemon_ref) = daemon_weak.upgrade() {
+                    if let Ok(mut state) = daemon_ref.try_borrow_mut() {
+                        state.pending_config_refresh |= flags.config;
+                        state.pending_style_refresh |= flags.style;
+                        if flags.apps {
+                            state.pending_apps_refresh = true;
+                            state.force_reindex_on_refresh = true;
+                        }
+                        state.schedule_debounced_refresh();
+                    }
+                }
+            });
+
+            new_monitors.push((dir, monitor));
         }
 
-        reload_provider(&self.provider, &self.paths, &self.anchor);
+        if !new_monitors.is_empty() {
+            let mut state = daemon.borrow_mut();
+            for (dir, monitor) in new_monitors {
+                state.monitored_dirs.insert(dir);
+                state.monitors.push(monitor);
+            }
+        }
+    }
 
-        let app_dirs = self.paths.application_dirs();
-        let fp = fingerprint_app_dirs(&app_dirs);
-        if force_reindex || fp != self.apps_fingerprint {
-            self.apps_fingerprint = fp;
-            self.index = LauncherIndex::build(&app_dirs, &self.config);
+    fn schedule_debounced_refresh(&mut self) {
+        if let Some(source) = self.refresh_debounce_source.take() {
+            source.remove();
+        }
+        let daemon_weak = self.self_weak.clone();
+        self.refresh_debounce_source = Some(glib::timeout_add_local_once(
+            MONITOR_REFRESH_DEBOUNCE,
+            move || {
+                if let Some(daemon_ref) = daemon_weak.upgrade() {
+                    let Ok(mut state) = daemon_ref.try_borrow_mut() else {
+                        return;
+                    };
+                    state.refresh_debounce_source = None;
+                    state.flush_pending_refreshes();
+                    if state.visible {
+                        state.rebuild_dirty_views_if_visible();
+                    } else {
+                        state.rebuild_dirty_views_while_hidden();
+                    }
+                }
+            },
+        ));
+    }
+
+    fn cancel_debounced_refresh(&mut self) {
+        if let Some(source) = self.refresh_debounce_source.take() {
+            source.remove();
+        }
+    }
+
+    fn schedule_post_hide_reset(&mut self) {
+        if let Some(source) = self.post_hide_source.take() {
+            source.remove();
+        }
+        let daemon_weak = self.self_weak.clone();
+        self.post_hide_source = Some(glib::idle_add_local_once(move || {
+            let Some(daemon_ref) = daemon_weak.upgrade() else {
+                return;
+            };
+            {
+                let Ok(mut state) = daemon_ref.try_borrow_mut() else {
+                    return;
+                };
+                state.post_hide_source = None;
+                if state.visible {
+                    return;
+                }
+                state.sync_from_disk(false);
+                state.clear_search_entry_silently();
+                let default_cat = state.index.resolve_default_category(None, &state.config);
+                state.ensure_view_ready(&default_cat);
+            }
+            Self::attach_missing_monitors(&daemon_ref);
+        }));
+    }
+
+    fn cancel_post_hide_reset(&mut self) {
+        if let Some(source) = self.post_hide_source.take() {
+            source.remove();
+        }
+    }
+
+    /// Flushes only the subsystems flagged dirty by `gio::FileMonitor`.
+    /// When no watched files changed (the common case), performs zero syscalls.
+    fn flush_pending_refreshes(&mut self) {
+        if !self.pending_config_refresh
+            && !self.pending_style_refresh
+            && !self.pending_apps_refresh
+            && !self.force_reindex_on_refresh
+        {
+            return;
+        }
+        self.cancel_debounced_refresh();
+
+        let check_config = self.pending_config_refresh;
+        let check_style = self.pending_style_refresh;
+        let check_apps = self.pending_apps_refresh || self.force_reindex_on_refresh;
+        let force_reindex = self.force_reindex_on_refresh;
+
+        self.pending_config_refresh = false;
+        self.pending_style_refresh = false;
+        self.pending_apps_refresh = false;
+        self.force_reindex_on_refresh = false;
+
+        self.apply_disk_sync(check_config, check_style, check_apps, force_reindex, false);
+    }
+
+    /// Checks all config/style/app fingerprints against disk and reloads only what
+    /// changed. Used for explicit `reload`, background monitor flushes, and post-hide
+    /// housekeeping (never on the fast `show()` path).
+    fn sync_from_disk(&mut self, force: bool) {
+        self.cancel_debounced_refresh();
+        let force_reindex = force || self.force_reindex_on_refresh;
+        self.pending_config_refresh = false;
+        self.pending_style_refresh = false;
+        self.pending_apps_refresh = false;
+        self.force_reindex_on_refresh = false;
+
+        self.apply_disk_sync(true, true, true, force_reindex, force);
+    }
+
+    fn apply_disk_sync(
+        &mut self,
+        check_config: bool,
+        check_style: bool,
+        check_apps: bool,
+        force_reindex: bool,
+        force_reload: bool,
+    ) {
+        let mut anchor_css_changed = false;
+        let mut config_requires_reindex = false;
+
+        if check_config {
+            let cfg_fp = self.paths.config_fingerprint();
+            if force_reload || cfg_fp != self.config_fingerprint {
+                self.config_fingerprint = cfg_fp;
+                let new_config = load_launcher_config(&self.paths);
+                let hints = load_taskbar_hints(&self.paths);
+                let new_anchor = resolve_anchor_geometry(&new_config, &hints);
+
+                if new_config.width_px != self.config.width_px
+                    || new_config.height_px != self.config.height_px
+                {
+                    self.window
+                        .set_size_request(new_config.width_px, new_config.height_px);
+                    self.frame
+                        .set_size_request(new_config.width_px, new_config.height_px);
+                }
+                if new_config.sidebar_width_px != self.config.sidebar_width_px {
+                    self.sidebar_box
+                        .set_size_request(new_config.sidebar_width_px, -1);
+                }
+                if new_config.action_rail_width_px != self.config.action_rail_width_px {
+                    self.action_rail
+                        .set_size_request(new_config.action_rail_width_px, -1);
+                }
+
+                if new_anchor != self.anchor {
+                    if layer_shell::is_supported() {
+                        layer_shell::set_layer(
+                            &self.backdrop,
+                            layer_shell::surface_layer_to_layer(new_anchor.layer),
+                        );
+                        layer_shell::apply_anchor_geometry(&self.window, &new_anchor);
+                    }
+                    if new_anchor.corner_radii != self.anchor.corner_radii
+                        || new_anchor.border_widths != self.anchor.border_widths
+                    {
+                        anchor_css_changed = true;
+                    }
+                }
+
+                if new_config.icon_size_px != self.config.icon_size_px {
+                    self.icon_cache.invalidate(new_config.icon_size_px);
+                    self.apps_dirty = true;
+                }
+                if new_config.show_descriptions != self.config.show_descriptions {
+                    self.apps_dirty = true;
+                }
+                if new_config.custom_categories != self.config.custom_categories {
+                    config_requires_reindex = true;
+                }
+
+                self.config = new_config;
+                self.anchor = new_anchor;
+            }
+        }
+
+        if check_style || anchor_css_changed {
+            let style_fp = self.paths.style_fingerprint();
+            if force_reload || anchor_css_changed || style_fp != self.style_fingerprint {
+                self.style_fingerprint = style_fp;
+                let outcome = reload_provider(
+                    &self.provider,
+                    &mut self.style_state,
+                    &self.paths,
+                    &self.anchor,
+                );
+                if outcome.icon_theme_changed {
+                    self.icon_cache.invalidate(self.config.icon_size_px);
+                    self.apps_dirty = true;
+                }
+            }
+        }
+
+        if check_apps || config_requires_reindex {
+            let app_dirs = self.paths.application_dirs();
+            let fp = fingerprint_app_dirs(&app_dirs);
+            if force_reindex || config_requires_reindex || fp != self.apps_fingerprint {
+                self.apps_fingerprint = fp;
+                self.index = LauncherIndex::build(&app_dirs, &self.config);
+                self.categories_dirty = true;
+                self.apps_dirty = true;
+            }
+        }
+    }
+
+    fn clear_search_entry_silently(&mut self) {
+        if !self.search_entry.text().is_empty() {
+            self.suppress_search_changed = true;
+            self.search_entry.set_text("");
+            self.suppress_search_changed = false;
+        }
+    }
+
+    fn select_category_sidebar_row(&mut self, category: &CategoryId) {
+        self.rebuilding_categories = true;
+        if let Some(idx) = self
+            .index
+            .categories
+            .iter()
+            .position(|cat| &cat.id == category)
+        {
+            if let Some(row) = self.category_list.row_at_index(idx as i32) {
+                if self.category_list.selected_row().as_ref() != Some(&row) {
+                    self.category_list.select_row(Some(&row));
+                }
+            }
+        }
+        self.rebuilding_categories = false;
+    }
+
+    fn ensure_view_ready(&mut self, target_cat: &CategoryId) {
+        if self.categories_dirty {
+            self.populate_categories(target_cat);
+            return;
+        }
+
+        if self.apps_dirty || self.showing_search_results || &self.active_category != target_cat {
+            self.select_category_sidebar_row(target_cat);
+            self.select_category(target_cat);
+            return;
+        }
+
+        // Fast path: widget tree is already warm on `target_cat` — avoid touching
+        // any rows or icons; only ensure scroll is at top and the first item is selected.
+        let adj = self.app_scroll.vadjustment();
+        if adj.value().abs() > f64::EPSILON {
+            adj.set_value(0.0);
+        }
+        if let Some(first) = self.first_selectable_app_row() {
+            if self.app_list.selected_row().as_ref() != Some(&first) {
+                self.app_list.select_row(Some(&first));
+            }
+        }
+    }
+
+    fn rebuild_dirty_views_while_hidden(&mut self) {
+        if !self.categories_dirty && !self.apps_dirty {
+            return;
+        }
+        let default_cat = self.index.resolve_default_category(None, &self.config);
+        self.ensure_view_ready(&default_cat);
+    }
+
+    fn rebuild_dirty_views_if_visible(&mut self) {
+        if !self.categories_dirty && !self.apps_dirty {
+            return;
+        }
+        let active = self.active_category.clone();
+        let query = self.search_entry.text().to_string();
+        if self.categories_dirty {
+            self.populate_categories(&active);
+        } else if self.apps_dirty {
+            self.select_category(&active);
+        }
+        if !query.trim().is_empty() {
+            self.apply_search_query(&query);
         }
     }
 
     fn show(&mut self, output: Option<&str>, requested_category: Option<&str>, mode: Option<&str>) {
-        self.reload_all(false);
+        self.cancel_post_hide_reset();
+        self.flush_pending_refreshes();
 
         if layer_shell::is_supported() {
-            let monitor = output.and_then(find_monitor_by_name);
-            layer_shell::set_monitor(&self.backdrop, monitor.as_ref());
-            layer_shell::set_monitor(&self.window, monitor.as_ref());
+            let requested_output = output.map(str::to_owned);
+            if requested_output != self.last_output {
+                let monitor = output.and_then(find_monitor_by_name);
+                layer_shell::set_monitor(&self.backdrop, monitor.as_ref());
+                layer_shell::set_monitor(&self.window, monitor.as_ref());
+                self.last_output = requested_output;
+            }
             layer_shell::set_keyboard_mode(&self.window, KeyboardMode::Exclusive);
         }
 
-        self.power_popover.popdown();
+        if self.power_popover.is_visible() {
+            self.power_popover.popdown();
+        }
         self.power_btn.style_context().remove_class("active");
 
-        if !self.search_entry.text().is_empty() {
-            self.search_entry.set_text("");
-        }
+        self.clear_search_entry_silently();
 
         let target_cat = self
             .index
             .resolve_default_category(requested_category, &self.config);
-        self.populate_categories(&target_cat);
+        self.ensure_view_ready(&target_cat);
 
         self.visible = true;
         self.last_focus_auto_hide = None;
 
         // Map backdrop first, then launcher above it so launcher always sits on top.
-        self.backdrop.show_all();
-        self.window.show_all();
+        // Child widgets are pre-shown and kept warm across hides, avoiding recursive `show_all()`.
+        self.backdrop.show();
+        self.window.show();
         self.window.present();
 
         let open_power = mode.is_some_and(|m| m.eq_ignore_ascii_case("power"));
@@ -645,7 +1101,9 @@ impl LauncherDaemon {
         if !self.visible {
             return;
         }
-        self.power_popover.popdown();
+        if self.power_popover.is_visible() {
+            self.power_popover.popdown();
+        }
         self.power_btn.style_context().remove_class("active");
         self.visible = false;
         if from_focus_out {
@@ -655,6 +1113,7 @@ impl LauncherDaemon {
         }
         self.window.hide();
         self.backdrop.hide();
+        self.schedule_post_hide_reset();
     }
 
     fn toggle(
@@ -697,51 +1156,66 @@ impl LauncherDaemon {
             self.category_list.select_row(Some(row));
         }
         self.rebuilding_categories = false;
+        self.categories_dirty = false;
 
         self.select_category(selected);
     }
 
     fn select_category(&mut self, category: &CategoryId) {
         self.active_category = category.clone();
+        self.showing_search_results = false;
+        self.apps_dirty = false;
         self.displayed_rows.clear();
-
-        let items = self.index.items_for_category(category);
 
         for child in self.app_list.children() {
             self.app_list.remove(&child);
         }
 
         let icon_theme = IconTheme::default();
-        if items.is_empty() {
-            self.add_empty_row("No applications in this category.");
-        } else if matches!(category, CategoryId::All) {
-            let sections = self.index.all_apps_sections();
-            for (sec_idx, section) in sections.into_iter().enumerate() {
-                let header_row = build_section_header_row(&section.title, sec_idx == 0);
-                self.app_list.add(&header_row);
-                self.displayed_rows.push(None);
+        let show_descriptions = self.config.show_descriptions;
 
-                for item in section.items {
+        if matches!(category, CategoryId::All) {
+            let sections = self.index.all_apps_sections();
+            if sections.is_empty() {
+                self.add_empty_row("No applications in this category.");
+            } else {
+                for (sec_idx, section) in sections.into_iter().enumerate() {
+                    let header_row = build_section_header_row(&section.title, sec_idx == 0);
+                    self.app_list.add(&header_row);
+                    self.displayed_rows.push(None);
+
+                    for item in section.items {
+                        let row = build_app_row(
+                            &item,
+                            icon_theme.as_ref(),
+                            &mut self.icon_cache,
+                            show_descriptions,
+                        );
+                        self.app_list.add(&row);
+                        self.displayed_rows.push(Some(item));
+                    }
+                }
+            }
+        } else {
+            let items: Vec<LauncherItem> = self
+                .index
+                .items_for_category(category)
+                .into_iter()
+                .cloned()
+                .collect();
+            if items.is_empty() {
+                self.add_empty_row("No applications in this category.");
+            } else {
+                for item in items {
                     let row = build_app_row(
                         &item,
                         icon_theme.as_ref(),
-                        self.config.icon_size_px,
-                        self.config.show_descriptions,
+                        &mut self.icon_cache,
+                        show_descriptions,
                     );
                     self.app_list.add(&row);
                     self.displayed_rows.push(Some(item));
                 }
-            }
-        } else {
-            for item in items {
-                let row = build_app_row(
-                    item,
-                    icon_theme.as_ref(),
-                    self.config.icon_size_px,
-                    self.config.show_descriptions,
-                );
-                self.app_list.add(&row);
-                self.displayed_rows.push(Some(item.clone()));
             }
         }
 
@@ -756,11 +1230,14 @@ impl LauncherDaemon {
     fn apply_search_query(&mut self, raw_query: &str) {
         let trimmed = raw_query.trim();
         if trimmed.is_empty() {
-            let active = self.active_category.clone();
-            self.select_category(&active);
+            if self.showing_search_results {
+                let active = self.active_category.clone();
+                self.select_category(&active);
+            }
             return;
         }
 
+        self.showing_search_results = true;
         self.displayed_rows.clear();
         for child in self.app_list.children() {
             self.app_list.remove(&child);
@@ -768,6 +1245,7 @@ impl LauncherDaemon {
 
         let matches = self.index.search(trimmed);
         let icon_theme = IconTheme::default();
+        let show_descriptions = self.config.show_descriptions;
         if matches.is_empty() {
             self.add_empty_row("No matching applications.");
         } else {
@@ -775,8 +1253,8 @@ impl LauncherDaemon {
                 let row = build_app_row(
                     &item,
                     icon_theme.as_ref(),
-                    self.config.icon_size_px,
-                    self.config.show_descriptions,
+                    &mut self.icon_cache,
+                    show_descriptions,
                 );
                 self.app_list.add(&row);
                 self.displayed_rows.push(Some(item));
@@ -930,13 +1408,18 @@ impl LauncherDaemon {
                 self.hide(false);
             }
             IpcRequest::Reload => {
-                self.reload_all(true);
-                let active = self.active_category.clone();
-                self.populate_categories(&active);
+                self.sync_from_disk(true);
+                if self.visible {
+                    self.rebuild_dirty_views_if_visible();
+                } else {
+                    self.rebuild_dirty_views_while_hidden();
+                }
             }
             IpcRequest::Status => {}
             IpcRequest::Quit => {
                 self.hide(false);
+                self.cancel_post_hide_reset();
+                self.cancel_debounced_refresh();
                 should_quit = true;
             }
         }
@@ -984,29 +1467,65 @@ pub fn run_daemon(paths: KansoLauncherPaths, show_on_start: bool) -> Result<(), 
 
     gtk::init().map_err(|e| format!("failed to initialize GTK3: {e}"))?;
 
-    let daemon = LauncherDaemon::new(paths.clone());
+    let daemon = LauncherDaemon::new(paths);
 
     if show_on_start {
         daemon.borrow_mut().show(None, None, None);
     }
 
-    // Channel between the IPC accept thread and the GTK main loop.
+    // Event-driven IPC bridge: the accept thread parses incoming socket messages
+    // without blocking the UI thread, then signals a non-blocking wake socket pair
+    // attached directly to the GLib main loop for instant (~microsecond) dispatch.
+    let (mut wake_rx, mut wake_tx) =
+        UnixStream::pair().map_err(|e| format!("failed to create IPC wake socket pair: {e}"))?;
+    wake_rx
+        .set_nonblocking(true)
+        .map_err(|e| format!("failed to configure IPC wake receiver: {e}"))?;
+    wake_tx
+        .set_nonblocking(true)
+        .map_err(|e| format!("failed to configure IPC wake sender: {e}"))?;
+
     let (tx, rx) = mpsc::channel::<(IpcRequest, mpsc::Sender<IpcResponse>)>();
 
     let sock_for_cleanup = sock_path.clone();
     let daemon_for_loop = Rc::clone(&daemon);
-    glib::timeout_add_local(Duration::from_millis(12), move || {
-        while let Ok((req, reply_tx)) = rx.try_recv() {
-            let (resp, should_quit) = daemon_for_loop.borrow_mut().handle_ipc(req);
-            let _ = reply_tx.send(resp);
-            if should_quit {
-                let _ = fs::remove_file(&sock_for_cleanup);
-                gtk::main_quit();
-                return glib::ControlFlow::Break;
+    let wake_fd = wake_rx.as_raw_fd();
+    glib::unix_fd_add_local(
+        wake_fd,
+        glib::IOCondition::IN | glib::IOCondition::HUP | glib::IOCondition::ERR,
+        move |_, cond| {
+            let mut buf = [0u8; 64];
+            loop {
+                match wake_rx.read(&mut buf) {
+                    Ok(0) | Err(_) => break,
+                    Ok(_) => continue,
+                }
             }
-        }
-        glib::ControlFlow::Continue
-    });
+
+            let mut need_monitor_check = false;
+            while let Ok((req, reply_tx)) = rx.try_recv() {
+                if matches!(req, IpcRequest::Reload) {
+                    need_monitor_check = true;
+                }
+                let (resp, should_quit) = daemon_for_loop.borrow_mut().handle_ipc(req);
+                let _ = reply_tx.send(resp);
+                if should_quit {
+                    let _ = fs::remove_file(&sock_for_cleanup);
+                    gtk::main_quit();
+                    return glib::ControlFlow::Break;
+                }
+            }
+            if need_monitor_check {
+                LauncherDaemon::attach_missing_monitors(&daemon_for_loop);
+            }
+
+            if cond.intersects(glib::IOCondition::HUP | glib::IOCondition::ERR) {
+                glib::ControlFlow::Break
+            } else {
+                glib::ControlFlow::Continue
+            }
+        },
+    );
 
     thread::spawn(move || {
         for stream in listener.incoming() {
@@ -1049,6 +1568,8 @@ pub fn run_daemon(paths: KansoLauncherPaths, show_on_start: bool) -> Result<(), 
             if tx.send((req, reply_tx)).is_err() {
                 break;
             }
+            let _ = wake_tx.write(&[1u8]);
+
             if let Ok(resp) = reply_rx.recv_timeout(Duration::from_secs(3)) {
                 if let Ok(payload) = serde_json::to_string(&resp) {
                     let _ = writeln!(stream, "{payload}");
@@ -1061,6 +1582,20 @@ pub fn run_daemon(paths: KansoLauncherPaths, show_on_start: bool) -> Result<(), 
     gtk::main();
     let _ = fs::remove_file(&sock_path);
     Ok(())
+}
+
+fn is_relevant_monitor_event(event: FileMonitorEvent) -> bool {
+    matches!(
+        event,
+        FileMonitorEvent::Changed
+            | FileMonitorEvent::ChangesDoneHint
+            | FileMonitorEvent::Created
+            | FileMonitorEvent::Deleted
+            | FileMonitorEvent::Moved
+            | FileMonitorEvent::MovedIn
+            | FileMonitorEvent::MovedOut
+            | FileMonitorEvent::Renamed
+    )
 }
 
 fn apply_rgba_visual(window: &Window) {
@@ -1173,7 +1708,7 @@ fn build_section_header_row(title: &str, is_first: bool) -> ListBoxRow {
 fn build_app_row(
     item: &LauncherItem,
     icon_theme: Option<&IconTheme>,
-    icon_size_px: i32,
+    icon_cache: &mut IconCache,
     show_descriptions: bool,
 ) -> ListBoxRow {
     let row = ListBoxRow::new();
@@ -1182,7 +1717,7 @@ fn build_app_row(
     let hbox = GtkBox::new(Orientation::Horizontal, 4);
     hbox.set_valign(Align::Center);
 
-    let image = load_app_icon(item.icon.as_deref(), icon_theme, icon_size_px);
+    let image = icon_cache.image_for(item.icon.as_deref(), icon_theme);
     image.style_context().add_class("kanso-app-icon");
     hbox.pack_start(&image, false, false, 0);
 
@@ -1211,41 +1746,27 @@ fn build_app_row(
     row
 }
 
-fn load_app_icon(icon_spec: Option<&str>, theme: Option<&IconTheme>, size: i32) -> Image {
-    if let Some(spec) = icon_spec.filter(|s| !s.trim().is_empty()) {
-        let p = Path::new(spec);
-        if p.is_absolute() && p.is_file() {
-            if let Ok(pb) = Pixbuf::from_file_at_scale(p, size, size, true) {
-                return Image::from_pixbuf(Some(&pb));
-            }
+fn resolve_app_pixbuf(spec: &str, theme: Option<&IconTheme>, size: i32) -> Option<Pixbuf> {
+    let p = Path::new(spec);
+    if p.is_absolute() && p.is_file() {
+        if let Ok(pb) = Pixbuf::from_file_at_scale(p, size, size, true) {
+            return Some(pb);
         }
+    }
 
-        if let Some(theme) = theme {
-            if let Ok(Some(pb)) = theme.load_icon(spec, size, IconLookupFlags::FORCE_SIZE) {
-                return Image::from_pixbuf(Some(&pb));
-            }
-            // Some desktop entries include a file extension on an icon theme name (e.g. foo.png).
-            if let Some(stem) = Path::new(spec).file_stem().and_then(|s| s.to_str()) {
-                if stem != spec {
-                    if let Ok(Some(pb)) = theme.load_icon(stem, size, IconLookupFlags::FORCE_SIZE) {
-                        return Image::from_pixbuf(Some(&pb));
-                    }
+    if let Some(theme) = theme {
+        if let Ok(Some(pb)) = theme.load_icon(spec, size, IconLookupFlags::FORCE_SIZE) {
+            return Some(pb);
+        }
+        // Some desktop entries include a file extension on an icon theme name (e.g. foo.png).
+        if let Some(stem) = Path::new(spec).file_stem().and_then(|s| s.to_str()) {
+            if stem != spec {
+                if let Ok(Some(pb)) = theme.load_icon(stem, size, IconLookupFlags::FORCE_SIZE) {
+                    return Some(pb);
                 }
             }
         }
     }
 
-    if let Some(theme) = theme {
-        if let Ok(Some(pb)) = theme.load_icon(
-            "application-x-executable",
-            size,
-            IconLookupFlags::FORCE_SIZE,
-        ) {
-            return Image::from_pixbuf(Some(&pb));
-        }
-    }
-
-    let fallback = Image::from_icon_name(Some("application-x-executable"), gtk::IconSize::Dnd);
-    fallback.set_pixel_size(size);
-    fallback
+    None
 }

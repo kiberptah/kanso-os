@@ -2,7 +2,7 @@
 
 * **Status:** `MVP` *(Replaces `rofi` as the default Kanso OS application launcher)*
 * **Tech Stack:** Rust + GTK3 + `gtk-layer-shell` (zero GNOME, libadwaita, Qt, or KDE runtime dependencies)
-* **Architecture:** Pure headless library (`kanso-launcher-core`) + thin GTK3 / `wlr-layer-shell` resident daemon & CLI client (`kanso-launcher`)
+* **Architecture:** Pure headless library (`kanso-launcher-core`) + zero-GTK fast CLI client (`kanso-launcher`) + resident GTK3 / `wlr-layer-shell` daemon (`kanso-launcher-daemon`)
 
 ---
 
@@ -11,10 +11,10 @@
 1. **Taskbar-Attached via `wlr-layer-shell`:**
    * Anchors via `gtk-layer-shell` (`namespace = "kanso-launcher"`, `exclusive_zone = 0`) so Wayfire positions the launcher **flush against `sfwbar`'s reserved exclusive zone** on any configured edge (`bottom`, `top`, `left`, `right`) without hardcoded pixel offsets.
    * Reads `~/.config/sfwbar/sfwbar.config` on open/reload to stay automatically aligned with the user's configured taskbar edge, margin, and layer.
-2. **Resident Daemon + Instant Toggle CLI:**
-   * Autostarted hidden by Wayfire (`kanso-launcher daemon`) listening on a Unix domain socket at `$XDG_RUNTIME_DIR/kanso-launcher.sock`.
-   * Both Wayfire's `<super>` release keybinding (`wayfire.ini`) and `sfwbar`'s Start button invoke `kanso-launcher toggle`.
-   * If invoked while no daemon is running, `kanso-launcher toggle` / `show` automatically spawns the daemon detached so launcher activation never fails.
+2. **Resident Daemon + Instant Zero-GTK Toggle CLI:**
+   * Autostarted hidden by Wayfire (`kanso-launcher daemon`, which `exec`s `kanso-launcher-daemon`) listening on a Unix domain socket at `$XDG_RUNTIME_DIR/kanso-launcher.sock` with event-driven GLib FD wakeup (zero polling timer).
+   * Both Wayfire's `<super>` release keybinding (`wayfire.ini`) and `sfwbar`'s Start button invoke the tiny zero-GTK `kanso-launcher toggle` binary (no GTK/Wayland shared libraries loaded on toggle).
+   * If invoked while no daemon is running, `kanso-launcher toggle` / `show` automatically spawns `kanso-launcher-daemon` detached so launcher activation never fails.
 3. **Unified Kanso Acrylic Design System:**
    * Inherits `@kanso_*` design tokens directly from `~/.config/kanso/tokens.css` (`tokens-dark.css` / `tokens-light.css`) with live CSS reload on theme changes (`kanso-theme-toggle` / `kanso-settings`), eliminating separate non-GTK theme pipelines.
    * Targets Wayfire Acrylic Kawase blur (`app_id is "kanso-launcher"`) and excludes `pixdecor` server-side window decorations.
@@ -33,8 +33,9 @@
 * **Fast Launch & Keyboard Navigation:**
   * `Up`/`Down` navigate the active list, `Left`/`Right` or `Tab` switch between categories and apps, `Enter`/`Space` launch the selected app, `Escape` closes the launcher, and clicking outside or pressing `Super` / Start again dismisses cleanly (with focus-out debounce so clicking `#start_btn` never re-opens immediately).
   * Launches `.desktop` entries as detached processes (honoring `Exec=` field-code expansion, `Path=`, and `Terminal=true` via `foot -e`).
-* **Automatic Live Refresh:**
-  * Re-checks `sfwbar.config`, `launcher.json`, active Kanso Dark/Light theme tokens, and `.desktop` directory mtimes before presenting so newly installed apps, moved taskbars, or theme switches take effect immediately without restarting the session.
+* **Warm UI & Background Live Refresh:**
+  * Keeps the GTK3 widget tree, CSS stylesheet, and decoded `GdkPixbuf` app icons warm in memory across opens (`show()` performs zero disk I/O, zero CSS reparsing, and zero widget reconstruction in the common case, resetting search/category state asynchronously after `hide()`).
+  * Watches `~/.config/kanso`, `~/.config/sfwbar`, `~/.config/gtk-3.0`, and `.desktop` directories via inotify-backed `gio::FileMonitor` (debounced in the background) plus `kanso-launcher reload`, so newly installed apps, moved taskbars, or theme switches take effect immediately without blocking open latency.
 
 ---
 

@@ -2,7 +2,7 @@
 
 pkgname=kanso-launcher
 pkgver=0.1.0
-pkgrel=7
+pkgrel=8
 pkgdesc='Kanso OS Taskbar-Attached Windows-Style Launcher (GTK3 / gtk-layer-shell / Rust, zero GNOME/KDE dependencies)'
 arch=('x86_64')
 url='https://github.com/kiberptah/kanso-os'
@@ -35,7 +35,7 @@ build() {
   cd "${srcdir}/kanso-launcher"
   export RUSTUP_TOOLCHAIN=stable
   export CARGO_TARGET_DIR=target
-  cargo build --frozen --release --bin kanso-launcher
+  cargo build --frozen --release --bin kanso-launcher --bin kanso-launcher-daemon
 }
 
 check() {
@@ -49,6 +49,8 @@ package() {
   cd "${srcdir}/kanso-launcher"
   install -Dm755 "target/release/kanso-launcher" \
     "${pkgdir}/usr/bin/kanso-launcher"
+  install -Dm755 "target/release/kanso-launcher-daemon" \
+    "${pkgdir}/usr/bin/kanso-launcher-daemon"
   install -Dm644 "SPEC.md" \
     "${pkgdir}/usr/share/doc/${pkgname}/SPEC.md"
 }

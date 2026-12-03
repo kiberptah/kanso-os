@@ -316,17 +316,43 @@ list.kanso-app-list row.kanso-section-header-row.kanso-section-header-first {
 }
 "#;
 
-pub fn create_provider(paths: &KansoLauncherPaths, geo: &AnchorGeometry) -> CssProvider {
+/// Tracks the last applied GTK settings and CSS stylesheet so reloads skip
+/// redundant `settings.set_property(...)` and `provider.load_from_data(...)`
+/// calls (which otherwise invalidate GTK3's entire style and icon caches).
+#[derive(Default)]
+pub struct AppliedStyleState {
+    gtk_theme_name: Option<String>,
+    gtk_icon_theme_name: Option<String>,
+    gtk_font_name: Option<String>,
+    prefer_dark: Option<bool>,
+    last_css: String,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+pub struct StyleReloadOutcome {
+    pub icon_theme_changed: bool,
+}
+
+pub fn create_provider(
+    paths: &KansoLauncherPaths,
+    geo: &AnchorGeometry,
+) -> (CssProvider, AppliedStyleState) {
     let provider = CssProvider::new();
-    reload_provider(&provider, paths, geo);
+    let mut state = AppliedStyleState::default();
+    let _ = reload_provider(&provider, &mut state, paths, geo);
     if let Some(screen) = Screen::default() {
         StyleContext::add_provider_for_screen(&screen, &provider, STYLE_PROVIDER_PRIORITY_USER + 1);
     }
-    provider
+    (provider, state)
 }
 
-pub fn reload_provider(provider: &CssProvider, paths: &KansoLauncherPaths, geo: &AnchorGeometry) {
-    sync_gtk_settings(paths);
+pub fn reload_provider(
+    provider: &CssProvider,
+    state: &mut AppliedStyleState,
+    paths: &KansoLauncherPaths,
+    geo: &AnchorGeometry,
+) -> StyleReloadOutcome {
+    let icon_theme_changed = sync_gtk_settings(paths, state);
 
     let active_tokens_file = match read_theme_mode(paths) {
         ThemeMode::Dark => paths.tokens_dark_css(),
@@ -362,20 +388,26 @@ pub fn reload_provider(provider: &CssProvider, paths: &KansoLauncherPaths, geo: 
     );
 
     let css = format!("{token_defs}\n{STATIC_LAUNCHER_CSS}\n{frame_css}");
-    let _ = provider.load_from_data(css.as_bytes());
+    if css != state.last_css {
+        let _ = provider.load_from_data(css.as_bytes());
+        state.last_css = css;
+    }
+
+    StyleReloadOutcome { icon_theme_changed }
 }
 
 /// Syncs live GTK3 theme, icon theme, font, and dark preference from
-/// `~/.config/gtk-3.0/settings.ini` so the resident daemon reflects changes
-/// from `kanso-theme-toggle` and `kanso-settings` immediately without restart.
-fn sync_gtk_settings(paths: &KansoLauncherPaths) {
+/// `~/.config/gtk-3.0/settings.ini` only when a property actually changed so
+/// GTK3 does not unnecessarily flush style contexts or icon caches.
+fn sync_gtk_settings(paths: &KansoLauncherPaths, state: &mut AppliedStyleState) -> bool {
     let Some(settings) = Settings::default() else {
-        return;
+        return false;
     };
-    let ini_path = paths.config_dir().join("gtk-3.0").join("settings.ini");
-    let Ok(raw) = fs::read_to_string(ini_path) else {
-        return;
+    let Ok(raw) = fs::read_to_string(paths.gtk3_settings_ini()) else {
+        return false;
     };
+
+    let mut icon_theme_changed = false;
     for line in raw.lines() {
         let trimmed = line.trim();
         if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with('[') {
@@ -385,17 +417,39 @@ fn sync_gtk_settings(paths: &KansoLauncherPaths) {
             let key = k.trim();
             let val = v.trim();
             match key {
-                "gtk-theme-name" | "gtk-icon-theme-name" | "gtk-font-name" => {
-                    if !val.is_empty() {
+                "gtk-theme-name" => {
+                    if !val.is_empty() && state.gtk_theme_name.as_deref() != Some(val) {
                         settings.set_property(key, val);
+                        state.gtk_theme_name = Some(val.to_string());
+                    }
+                }
+                "gtk-icon-theme-name" => {
+                    if !val.is_empty() && state.gtk_icon_theme_name.as_deref() != Some(val) {
+                        let had_previous = state.gtk_icon_theme_name.is_some();
+                        settings.set_property(key, val);
+                        state.gtk_icon_theme_name = Some(val.to_string());
+                        if had_previous {
+                            icon_theme_changed = true;
+                        }
+                    }
+                }
+                "gtk-font-name" => {
+                    if !val.is_empty() && state.gtk_font_name.as_deref() != Some(val) {
+                        settings.set_property(key, val);
+                        state.gtk_font_name = Some(val.to_string());
                     }
                 }
                 "gtk-application-prefer-dark-theme" => {
                     let prefer_dark = val == "1" || val.eq_ignore_ascii_case("true");
-                    settings.set_property(key, prefer_dark);
+                    if state.prefer_dark != Some(prefer_dark) {
+                        settings.set_property(key, prefer_dark);
+                        state.prefer_dark = Some(prefer_dark);
+                    }
                 }
                 _ => {}
             }
         }
     }
+
+    icon_theme_changed
 }
