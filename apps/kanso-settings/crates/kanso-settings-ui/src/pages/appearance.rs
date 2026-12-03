@@ -252,7 +252,7 @@ pub fn build_appearance_page(
     let offset = EditableSlider::add_row(
         &acrylic_card,
         "Blur Radius Offset",
-        "Sample spread per Kawase pass (higher = softer, wider blur).",
+        "Sample spread per Kawase pass (higher = wider blur; slightly more GPU work).",
         0.0,
         6.0,
         0.1,
@@ -264,7 +264,7 @@ pub fn build_appearance_page(
     let iterations = EditableSlider::add_row(
         &acrylic_card,
         "Blur Iterations",
-        "Number of Kawase downsample/upsample passes (0 disables blur passes).",
+        "Number of Kawase passes (0 disables blur; higher = more GPU work & wider repaints).",
         0.0,
         6.0,
         1.0,
@@ -276,7 +276,7 @@ pub fn build_appearance_page(
     let degrade = EditableSlider::add_row(
         &acrylic_card,
         "Blur Degrade Factor",
-        "Internal blur downsample factor (noise stays crisp 1:1 regardless of degrade).",
+        "Internal blur downsampling (higher = faster GPU performance; noise stays crisp 1:1).",
         1.0,
         6.0,
         1.0,

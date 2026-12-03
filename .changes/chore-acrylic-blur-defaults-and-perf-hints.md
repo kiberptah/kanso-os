@@ -1,0 +1,3 @@
+- **kanso-settings (`0.1.0-24`), kanso-desktop-config (`0.1.0-25`):**
+  - Updated default Appearance & Acrylic Kawase blur settings (`kawase_offset = 3.00`, `kawase_iterations = 2`, `kawase_degrade = 6`, `noise_strength = 0.050`) across `AcrylicConfig::kanso_default()`, `configs/skel/.config/wayfire.ini`, `configs/etc/greetd/kanso-wayfire-greeter.ini`, and `configs/bin/kanso-theme-toggle`.
+  - Added concise GPU performance-impact reminders to the **Blur Radius Offset**, **Blur Iterations**, and **Blur Degrade Factor** setting descriptions in `kanso-settings`.
