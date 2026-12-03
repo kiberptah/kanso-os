@@ -1,0 +1,1139 @@
+diff --git a/meson.build b/meson.build
+index f4eeef3..4f8c327 100644
+--- a/meson.build
++++ b/meson.build
+@@ -16,7 +16,8 @@ add_project_arguments(['-DWAYFIRE_PLUGIN'], language: ['cpp', 'c'])
+ add_project_link_arguments(['-rdynamic','-fPIC'], language:'cpp')
+ 
+ wayfire = dependency('wayfire', version: '>=0.11.0')
+-glm    = dependency('glm')
++glm     = dependency('glm')
++librsvg = dependency('librsvg-2.0')
+ 
+ subdir('src')
+ subdir('metadata')
+diff --git a/metadata/pixdecor.xml b/metadata/pixdecor.xml
+index 514e92d..8cfd83a 100644
+--- a/metadata/pixdecor.xml
++++ b/metadata/pixdecor.xml
+@@ -261,6 +261,17 @@
+ 				<default>500</default>
+ 				<min>0</min>
+ 			</option>
++			<option name="button_icon_theme" type="string">
++				<_short>Button Icon Theme</_short>
++				<_long>Freedesktop icon theme to load symbolic window button SVGs from. Set to 'auto' to follow GTK settings, or 'none' to use built-in drawn lines.</_long>
++				<default>auto</default>
++			</option>
++			<option name="button_icon_size" type="int">
++				<_short>Button Icon Size</_short>
++				<_long>Logical glyph size in pixels for symbolic button icons (0 = automatic).</_long>
++				<default>0</default>
++				<min>0</min>
++			</option>
+ 			<option name="button_minimize_image" type="string">
+ 				<_short>Button Minimize Image</_short>
+ 				<_long>The png image to use for the minimize button.</_long>
+diff --git a/src/deco-button.cpp b/src/deco-button.cpp
+index 7b5948f..137b76e 100644
+--- a/src/deco-button.cpp
++++ b/src/deco-button.cpp
+@@ -2,6 +2,8 @@
+ #include "deco-theme.hpp"
+ #include <wayfire/opengl.hpp>
+ #include <wayfire/plugins/common/cairo-util.hpp>
++#include <algorithm>
++#include <cmath>
+ #include <stdlib.h>
+ 
+ #define NORMAL   1.0
+@@ -19,7 +21,7 @@ wf::dimensions_t button_t::set_button_type(button_type_t type)
+ {
+     this->type = type;
+     this->hover.animate(NORMAL, NORMAL);
+-    auto size = update_texture();
++    auto size = update_texture(this->rendered_scale);
+     add_idle_damage();
+ 
+     return size;
+@@ -67,6 +69,12 @@ void button_t::set_pressed(bool is_pressed)
+ 
+ void button_t::render(const wf::scene::render_instruction_t& data, wf::geometry_t geometry)
+ {
++    double scale = std::max(1.0, static_cast<double>(data.target.scale));
++    if (std::abs(scale - this->rendered_scale) > 0.01)
++    {
++        update_texture(scale);
++    }
++
+     if (this->hover.running())
+     {
+         add_idle_damage();
+@@ -89,19 +97,21 @@ void button_t::render(const wf::scene::render_instruction_t& data, wf::geometry_
+         1.0f - hover);
+ }
+ 
+-wf::dimensions_t button_t::update_texture()
++wf::dimensions_t button_t::update_texture(double scale)
+ {
++    double clamped_scale = std::max(1.0, scale);
+     pixdecor_theme_t::button_state_t state = {
+         .width  = 1.0 * (theme.get_font_height_px() >= LARGE_ICON_THRESHOLD ? 26 : 18),
+         .height = 1.0 * (theme.get_font_height_px() >= LARGE_ICON_THRESHOLD ? 26 : 18),
+         .border = 1.0,
++        .scale  = clamped_scale,
+     };
+ 
+     auto surfaces = theme.get_button_surface(type, state);
+-    wf::dimensions_t size_normal{cairo_image_surface_get_width(surfaces->normal),
+-        cairo_image_surface_get_height(surfaces->normal)};
+-    // wf::dimensions_t size_hovered{cairo_image_surface_get_width(surfaces->hovered),
+-    // cairo_image_surface_get_height(surfaces->hovered)};
++    wf::dimensions_t size_normal = (surfaces->logical_size.width > 0 && surfaces->logical_size.height > 0)
++        ? surfaces->logical_size
++        : wf::dimensions_t{cairo_image_surface_get_width(surfaces->normal),
++            cairo_image_surface_get_height(surfaces->normal)};
+ 
+     wf::gles::run_in_context([&]
+     {
+@@ -109,6 +119,8 @@ wf::dimensions_t button_t::update_texture()
+         this->button_texture_hovered = owned_texture_t{surfaces->hovered};
+     });
+ 
++    this->rendered_scale = clamped_scale;
++
+     cairo_surface_destroy(surfaces->normal);
+     cairo_surface_destroy(surfaces->hovered);
+     surfaces.reset();
+diff --git a/src/deco-button.hpp b/src/deco-button.hpp
+index f7581ba..60ae86b 100644
+--- a/src/deco-button.hpp
++++ b/src/deco-button.hpp
+@@ -27,8 +27,9 @@ enum button_type_t
+ 
+ struct button_surfaces_t
+ {
+-    cairo_surface_t *normal;
+-    cairo_surface_t *hovered;
++    cairo_surface_t *normal  = nullptr;
++    cairo_surface_t *hovered = nullptr;
++    wf::dimensions_t logical_size{0, 0};
+ };
+ 
+ class button_t
+@@ -92,6 +93,8 @@ class button_t
+     bool is_pressed = false;
+     /* The shade of button background to use. */
+     wf::animation::simple_animation_t hover{button_hover_duration};
++    /* Output scale used for the cached button textures */
++    double rendered_scale = 1.0;
+ 
+     wf::wl_idle_call idle_damage;
+     /** Damage button the next time the main loop goes idle */
+@@ -100,7 +103,7 @@ class button_t
+     /**
+      * Redraw the button surface and store it as a texture
+      */
+-    wf::dimensions_t update_texture();
++    wf::dimensions_t update_texture(double scale = 1.0);
+ };
+ }
+ }
+diff --git a/src/deco-theme.cpp b/src/deco-theme.cpp
+index 32a2ced..2695155 100644
+--- a/src/deco-theme.cpp
++++ b/src/deco-theme.cpp
+@@ -1,9 +1,23 @@
+ #include "deco-theme.hpp"
+ #include <wayfire/core.hpp>
+ #include <wayfire/opengl.hpp>
++#include <librsvg/rsvg.h>
++#include <sys/stat.h>
++#include <algorithm>
++#include <cctype>
++#include <cmath>
++#include <cstdint>
++#include <cstdlib>
++#include <filesystem>
++#include <fstream>
+ #include <map>
+ #include <mutex>
++#include <queue>
++#include <sstream>
+ #include <stdlib.h>
++#include <unordered_map>
++#include <unordered_set>
++#include <vector>
+ 
+ namespace wf
+ {
+@@ -25,6 +39,8 @@ wf::option_wrapper_t<std::string> button_minimize_hover_image{"pixdecor/button_m
+ wf::option_wrapper_t<std::string> button_maximize_hover_image{"pixdecor/button_maximize_hover_image"};
+ wf::option_wrapper_t<std::string> button_restore_hover_image{"pixdecor/button_restore_hover_image"};
+ wf::option_wrapper_t<std::string> button_close_hover_image{"pixdecor/button_close_hover_image"};
++wf::option_wrapper_t<std::string> button_icon_theme{"pixdecor/button_icon_theme"};
++wf::option_wrapper_t<int> button_icon_size{"pixdecor/button_icon_size"};
+ wf::option_wrapper_t<wf::color_t> button_color{"pixdecor/button_color"};
+ wf::option_wrapper_t<double> button_line_thickness{"pixdecor/button_line_thickness"};
+ /** Create a new theme with the default parameters */
+@@ -263,13 +279,716 @@ static cairo_surface_t *get_cairo_surface(button_type_t button, int w, int h, in
+     return surface;
+ }
+ 
++namespace
++{
++std::string trim_ws(std::string s)
++{
++    auto is_space = [] (unsigned char ch) { return std::isspace(ch) != 0; };
++    s.erase(s.begin(), std::find_if(s.begin(), s.end(), [&] (unsigned char ch) { return !is_space(ch); }));
++    s.erase(std::find_if(s.rbegin(), s.rend(), [&] (unsigned char ch) { return !is_space(ch); }).base(), s.end());
++    return s;
++}
++
++std::string to_lower_ascii(std::string s)
++{
++    for (char& ch : s)
++    {
++        ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
++    }
++
++    return s;
++}
++
++bool ends_with_svg(const std::string& path)
++{
++    if (path.size() < 4)
++    {
++        return false;
++    }
++
++    return to_lower_ascii(path.substr(path.size() - 4)) == ".svg";
++}
++
++int64_t get_file_mtime_ns(const std::string& path)
++{
++    struct stat st;
++    if (stat(path.c_str(), &st) != 0)
++    {
++        return -1;
++    }
++
++    return static_cast<int64_t>(st.st_mtim.tv_sec) * 1000000000LL +
++           static_cast<int64_t>(st.st_mtim.tv_nsec);
++}
++
++bool is_regular_file_stat(const std::string& path)
++{
++    struct stat st;
++    return (stat(path.c_str(), &st) == 0) && S_ISREG(st.st_mode);
++}
++
++std::string read_gtk_ini_icon_theme(const std::string& ini_path)
++{
++    std::ifstream in(ini_path);
++    if (!in.is_open())
++    {
++        return {};
++    }
++
++    bool in_settings = true;
++    std::string line;
++    while (std::getline(in, line))
++    {
++        std::string trimmed = trim_ws(line);
++        if (trimmed.empty() || trimmed[0] == '#' || trimmed[0] == ';')
++        {
++            continue;
++        }
++
++        if (trimmed.front() == '[' && trimmed.back() == ']')
++        {
++            in_settings = (to_lower_ascii(trim_ws(trimmed.substr(1, trimmed.size() - 2))) == "settings");
++            continue;
++        }
++
++        if (!in_settings)
++        {
++            continue;
++        }
++
++        auto eq = trimmed.find('=');
++        if (eq == std::string::npos)
++        {
++            continue;
++        }
++
++        std::string key = to_lower_ascii(trim_ws(trimmed.substr(0, eq)));
++        if (key == "gtk-icon-theme-name")
++        {
++            std::string val = trim_ws(trimmed.substr(eq + 1));
++            if (val.size() >= 2 &&
++                ((val.front() == '"' && val.back() == '"') ||
++                 (val.front() == '\'' && val.back() == '\'')))
++            {
++                val = val.substr(1, val.size() - 2);
++            }
++
++            return trim_ws(val);
++        }
++    }
++
++    return {};
++}
++
++std::string resolve_auto_icon_theme(int64_t& out_combined_mtime)
++{
++    std::string config_home;
++    if (const char *xdg = std::getenv("XDG_CONFIG_HOME"); xdg && *xdg)
++    {
++        config_home = xdg;
++    } else if (const char *home = std::getenv("HOME"); home && *home)
++    {
++        config_home = std::string(home) + "/.config";
++    }
++
++    std::string gtk3_ini = config_home.empty() ? std::string{} : config_home + "/gtk-3.0/settings.ini";
++    std::string gtk4_ini = config_home.empty() ? std::string{} : config_home + "/gtk-4.0/settings.ini";
++
++    int64_t m3 = gtk3_ini.empty() ? -1 : get_file_mtime_ns(gtk3_ini);
++    int64_t m4 = gtk4_ini.empty() ? -1 : get_file_mtime_ns(gtk4_ini);
++    out_combined_mtime = m3 ^ (m4 * 0x9e3779b97f4a7c15LL);
++
++    if (m3 >= 0)
++    {
++        std::string theme = read_gtk_ini_icon_theme(gtk3_ini);
++        if (!theme.empty())
++        {
++            return theme;
++        }
++    }
++
++    if (m4 >= 0)
++    {
++        std::string theme = read_gtk_ini_icon_theme(gtk4_ini);
++        if (!theme.empty())
++        {
++            return theme;
++        }
++    }
++
++    return "hicolor";
++}
++
++std::vector<std::filesystem::path> get_icon_base_dirs()
++{
++    std::vector<std::filesystem::path> dirs;
++    auto push_unique = [&] (const std::filesystem::path& p)
++    {
++        if (p.empty())
++        {
++            return;
++        }
++
++        if (std::find(dirs.begin(), dirs.end(), p) == dirs.end())
++        {
++            dirs.push_back(p);
++        }
++    };
++
++    const char *home = std::getenv("HOME");
++    if (const char *xdg_data_home = std::getenv("XDG_DATA_HOME"); xdg_data_home && *xdg_data_home)
++    {
++        push_unique(std::filesystem::path(xdg_data_home) / "icons");
++    } else if (home && *home)
++    {
++        push_unique(std::filesystem::path(home) / ".local/share/icons");
++    }
++
++    if (home && *home)
++    {
++        push_unique(std::filesystem::path(home) / ".icons");
++    }
++
++    const char *xdg_data_dirs = std::getenv("XDG_DATA_DIRS");
++    std::string data_dirs = (xdg_data_dirs && *xdg_data_dirs) ? xdg_data_dirs : "/usr/local/share:/usr/share";
++    std::stringstream ss(data_dirs);
++    std::string entry;
++    while (std::getline(ss, entry, ':'))
++    {
++        if (!entry.empty())
++        {
++            push_unique(std::filesystem::path(entry) / "icons");
++        }
++    }
++
++    push_unique("/usr/share/icons");
++    return dirs;
++}
++
++void parse_index_theme(const std::filesystem::path& index_path,
++    std::vector<std::string>& inherits,
++    std::vector<std::string>& extra_subdirs)
++{
++    std::ifstream in(index_path);
++    if (!in.is_open())
++    {
++        return;
++    }
++
++    bool in_main = false;
++    std::string line;
++    while (std::getline(in, line))
++    {
++        std::string trimmed = trim_ws(line);
++        if (trimmed.empty() || trimmed[0] == '#' || trimmed[0] == ';')
++        {
++            continue;
++        }
++
++        if (trimmed.front() == '[' && trimmed.back() == ']')
++        {
++            in_main = (trim_ws(trimmed.substr(1, trimmed.size() - 2)) == "Icon Theme");
++            continue;
++        }
++
++        if (!in_main)
++        {
++            continue;
++        }
++
++        auto eq = trimmed.find('=');
++        if (eq == std::string::npos)
++        {
++            continue;
++        }
++
++        std::string key = trim_ws(trimmed.substr(0, eq));
++        std::string val = trim_ws(trimmed.substr(eq + 1));
++        if (key == "Inherits" || key == "Directories")
++        {
++            std::stringstream ss(val);
++            std::string item;
++            while (std::getline(ss, item, ','))
++            {
++                std::string clean = trim_ws(item);
++                if (clean.empty())
++                {
++                    continue;
++                }
++
++                if (key == "Inherits")
++                {
++                    inherits.push_back(clean);
++                } else
++                {
++                    std::string low = to_lower_ascii(clean);
++                    if (low.find("symbolic") != std::string::npos ||
++                        low.find("actions") != std::string::npos)
++                    {
++                        extra_subdirs.push_back(clean);
++                    }
++                }
++            }
++        }
++    }
++}
++
++struct cached_svg_t
++{
++    int64_t mtime = -1;
++    RsvgHandle *handle = nullptr;
++};
++
++struct cached_surface_pair_t
++{
++    cairo_surface_t *normal  = nullptr;
++    cairo_surface_t *hovered = nullptr;
++    wf::dimensions_t logical_size{0, 0};
++};
++
++struct icon_cache_t
++{
++    std::string theme_opt;
++    int64_t gtk_mtime = 0;
++    std::unordered_map<std::string, std::string> path_map;
++    std::unordered_map<std::string, cached_svg_t> svg_map;
++    std::unordered_map<std::string, cached_surface_pair_t> surface_map;
++
++    void clear_surfaces()
++    {
++        for (auto& [k, pair] : surface_map)
++        {
++            if (pair.normal)
++            {
++                cairo_surface_destroy(pair.normal);
++            }
++
++            if (pair.hovered)
++            {
++                cairo_surface_destroy(pair.hovered);
++            }
++        }
++
++        surface_map.clear();
++    }
++
++    void clear_all()
++    {
++        clear_surfaces();
++        for (auto& [k, entry] : svg_map)
++        {
++            if (entry.handle)
++            {
++                g_object_unref(entry.handle);
++            }
++        }
++
++        svg_map.clear();
++        path_map.clear();
++        theme_opt.clear();
++        gtk_mtime = 0;
++    }
++
++    ~icon_cache_t()
++    {
++        clear_all();
++    }
++};
++
++icon_cache_t g_icon_cache;
++
++std::string resolve_symbolic_icon_path(const std::string& icon_name)
++{
++    std::string opt = trim_ws(std::string(button_icon_theme));
++    std::string opt_lower = to_lower_ascii(opt);
++    if (opt_lower == "none")
++    {
++        return {};
++    }
++
++    int64_t gtk_mtime = 0;
++    std::string root_theme;
++    if (opt.empty() || opt_lower == "auto")
++    {
++        root_theme = resolve_auto_icon_theme(gtk_mtime);
++    } else
++    {
++        root_theme = opt;
++    }
++
++    if (g_icon_cache.theme_opt != opt || g_icon_cache.gtk_mtime != gtk_mtime)
++    {
++        g_icon_cache.path_map.clear();
++        g_icon_cache.clear_surfaces();
++        g_icon_cache.theme_opt = opt;
++        g_icon_cache.gtk_mtime = gtk_mtime;
++    }
++
++    if (auto it = g_icon_cache.path_map.find(icon_name); it != g_icon_cache.path_map.end())
++    {
++        return it->second;
++    }
++
++    const auto base_dirs = get_icon_base_dirs();
++    static const std::vector<std::string> preferred_subdirs = {
++        "symbolic/actions",
++        "scalable/actions",
++        "actions/symbolic",
++        "actions/24",
++        "actions/22",
++        "actions/20",
++        "actions/16",
++        "24x24/actions",
++        "22x22/actions",
++        "16x16/actions",
++    };
++
++    std::queue<std::string> queue;
++    std::unordered_set<std::string> visited;
++    queue.push(root_theme);
++    visited.insert(root_theme);
++
++    bool queued_hicolor = (root_theme == "hicolor");
++    std::string found_path;
++
++    while (!queue.empty() && found_path.empty())
++    {
++        std::string theme = queue.front();
++        queue.pop();
++
++        std::vector<std::string> inherits;
++        std::vector<std::string> extra_subdirs;
++
++        for (const auto& base : base_dirs)
++        {
++            std::filesystem::path theme_dir = base / theme;
++            std::error_code ec;
++            if (!std::filesystem::is_directory(theme_dir, ec))
++            {
++                continue;
++            }
++
++            for (const auto& sub : preferred_subdirs)
++            {
++                std::filesystem::path candidate = theme_dir / sub / (icon_name + ".svg");
++                if (is_regular_file_stat(candidate.string()))
++                {
++                    found_path = candidate.string();
++                    break;
++                }
++            }
++
++            if (!found_path.empty())
++            {
++                break;
++            }
++
++            std::filesystem::path idx = theme_dir / "index.theme";
++            if (is_regular_file_stat(idx.string()))
++            {
++                parse_index_theme(idx, inherits, extra_subdirs);
++                for (const auto& sub : extra_subdirs)
++                {
++                    std::filesystem::path candidate = theme_dir / sub / (icon_name + ".svg");
++                    if (is_regular_file_stat(candidate.string()))
++                    {
++                        found_path = candidate.string();
++                        break;
++                    }
++                }
++            }
++
++            if (!found_path.empty())
++            {
++                break;
++            }
++        }
++
++        if (found_path.empty())
++        {
++            for (const auto& parent : inherits)
++            {
++                if (visited.insert(parent).second)
++                {
++                    queue.push(parent);
++                }
++            }
++
++            if (queue.empty() && !queued_hicolor)
++            {
++                queued_hicolor = true;
++                if (visited.insert("hicolor").second)
++                {
++                    queue.push("hicolor");
++                }
++            }
++        }
++    }
++
++    g_icon_cache.path_map[icon_name] = found_path;
++    return found_path;
++}
++
++RsvgHandle *get_cached_rsvg_handle(const std::string& svg_path, int64_t& out_mtime)
++{
++    out_mtime = get_file_mtime_ns(svg_path);
++    if (out_mtime < 0)
++    {
++        return nullptr;
++    }
++
++    if (auto it = g_icon_cache.svg_map.find(svg_path); it != g_icon_cache.svg_map.end())
++    {
++        if (it->second.mtime == out_mtime && it->second.handle)
++        {
++            return it->second.handle;
++        }
++
++        if (it->second.handle)
++        {
++            g_object_unref(it->second.handle);
++        }
++
++        g_icon_cache.svg_map.erase(it);
++    }
++
++    GError *err = nullptr;
++    RsvgHandle *handle = rsvg_handle_new_from_file(svg_path.c_str(), &err);
++    if (err)
++    {
++        g_error_free(err);
++    }
++
++    if (!handle)
++    {
++        return nullptr;
++    }
++
++    g_icon_cache.svg_map[svg_path] = cached_svg_t{out_mtime, handle};
++    return handle;
++}
++
++void draw_rounded_rect(cairo_t *cr, double x, double y, double w, double h, double r)
++{
++    double radius = std::min(r, std::min(w, h) * 0.5);
++    const double pi = 3.14159265358979323846;
++    cairo_new_sub_path(cr);
++    cairo_arc(cr, x + w - radius, y + radius, radius, -pi / 2.0, 0.0);
++    cairo_arc(cr, x + w - radius, y + h - radius, radius, 0.0, pi / 2.0);
++    cairo_arc(cr, x + radius, y + h - radius, radius, pi / 2.0, pi);
++    cairo_arc(cr, x + radius, y + radius, radius, pi, 3.0 * pi / 2.0);
++    cairo_close_path(cr);
++}
++
++cairo_surface_t *render_svg_file_raw(const std::string& svg_path, int phys_w, int phys_h)
++{
++    int64_t mtime = -1;
++    RsvgHandle *handle = get_cached_rsvg_handle(svg_path, mtime);
++    if (!handle)
++    {
++        return nullptr;
++    }
++
++    cairo_surface_t *surface = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, phys_w, phys_h);
++    cairo_t *cr = cairo_create(surface);
++    cairo_set_operator(cr, CAIRO_OPERATOR_CLEAR);
++    cairo_paint(cr);
++    cairo_set_operator(cr, CAIRO_OPERATOR_OVER);
++
++    RsvgRectangle viewport = {0.0, 0.0, static_cast<double>(phys_w), static_cast<double>(phys_h)};
++    GError *err = nullptr;
++    bool ok = rsvg_handle_render_document(handle, cr, &viewport, &err);
++    if (err)
++    {
++        g_error_free(err);
++    }
++
++    cairo_destroy(cr);
++    if (!ok)
++    {
++        cairo_surface_destroy(surface);
++        return nullptr;
++    }
++
++    return surface;
++}
++
++bool render_symbolic_svg_button(std::unique_ptr<button_surfaces_t>& out,
++    button_type_t button,
++    const std::string& svg_path,
++    const pixdecor_theme_t::button_state_t& state)
++{
++    int64_t mtime = -1;
++    RsvgHandle *handle = get_cached_rsvg_handle(svg_path, mtime);
++    if (!handle)
++    {
++        return false;
++    }
++
++    int opt_icon_size   = int(button_icon_size);
++    int default_icon_px = (state.height >= 26.0) ? 18 : 16;
++    int icon_px   = (opt_icon_size > 0) ? std::clamp(opt_icon_size, 8, 48) : default_icon_px;
++    int logical_w = std::max((state.height >= 26.0) ? 28 : 24, icon_px + 8);
++    int logical_h = std::max((state.height >= 26.0) ? 26 : 22, icon_px + 6);
++
++    double s   = std::max(1.0, state.scale);
++    int phys_w = std::max(1, static_cast<int>(std::lround(logical_w * s)));
++    int phys_h = std::max(1, static_cast<int>(std::lround(logical_h * s)));
++
++    wf::color_t col = button_color;
++    bool is_close   = (button == BUTTON_CLOSE);
++
++    std::ostringstream key_ss;
++    key_ss << svg_path << '|' << mtime << '|' << phys_w << 'x' << phys_h << '|' << icon_px
++           << '|' << std::lround(col.r * 255.0) << ',' << std::lround(col.g * 255.0)
++           << ',' << std::lround(col.b * 255.0) << ',' << std::lround(col.a * 255.0)
++           << '|' << (is_close ? 'C' : 'N');
++    std::string cache_key = key_ss.str();
++
++    if (auto it = g_icon_cache.surface_map.find(cache_key); it != g_icon_cache.surface_map.end())
++    {
++        out->normal       = cairo_surface_reference(it->second.normal);
++        out->hovered      = cairo_surface_reference(it->second.hovered);
++        out->logical_size = it->second.logical_size;
++        return true;
++    }
++
++    // Render SVG into an alpha mask at exact physical pixel size
++    cairo_surface_t *icon_mask = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, phys_w, phys_h);
++    cairo_t *mask_cr = cairo_create(icon_mask);
++    cairo_set_operator(mask_cr, CAIRO_OPERATOR_CLEAR);
++    cairo_paint(mask_cr);
++    cairo_set_operator(mask_cr, CAIRO_OPERATOR_OVER);
++
++    double icon_phys = icon_px * s;
++    RsvgRectangle viewport = {
++        (phys_w - icon_phys) * 0.5,
++        (phys_h - icon_phys) * 0.5,
++        icon_phys,
++        icon_phys,
++    };
++
++    GError *err = nullptr;
++    bool ok = rsvg_handle_render_document(handle, mask_cr, &viewport, &err);
++    if (err)
++    {
++        g_error_free(err);
++    }
++
++    cairo_destroy(mask_cr);
++    if (!ok)
++    {
++        cairo_surface_destroy(icon_mask);
++        return false;
++    }
++
++    // 1. Normal state: transparent background + monochrome glyph tinted with button_color
++    cairo_surface_t *normal = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, phys_w, phys_h);
++    {
++        cairo_t *cr = cairo_create(normal);
++        cairo_set_operator(cr, CAIRO_OPERATOR_CLEAR);
++        cairo_paint(cr);
++        cairo_set_operator(cr, CAIRO_OPERATOR_OVER);
++        cairo_set_source_rgba(cr, col.r, col.g, col.b, col.a);
++        cairo_mask_surface(cr, icon_mask, 0, 0);
++        cairo_destroy(cr);
++    }
++
++    // 2. Hovered state: Fluent rounded pill + crisp full-opacity glyph (red pill + white glyph for Close)
++    cairo_surface_t *hovered = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, phys_w, phys_h);
++    {
++        cairo_t *cr = cairo_create(hovered);
++        cairo_set_operator(cr, CAIRO_OPERATOR_CLEAR);
++        cairo_paint(cr);
++        cairo_set_operator(cr, CAIRO_OPERATOR_OVER);
++        cairo_set_antialias(cr, CAIRO_ANTIALIAS_BEST);
++
++        draw_rounded_rect(cr, 0.0, 0.0, static_cast<double>(phys_w), static_cast<double>(phys_h), 5.0 * s);
++        if (is_close)
++        {
++            cairo_set_source_rgba(cr, 0.769, 0.169, 0.110, 0.90);
++        } else
++        {
++            cairo_set_source_rgba(cr, col.r, col.g, col.b, 0.14);
++        }
++
++        cairo_fill(cr);
++
++        if (is_close)
++        {
++            cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 1.0);
++        } else
++        {
++            cairo_set_source_rgba(cr, col.r, col.g, col.b, 1.0);
++        }
++
++        cairo_mask_surface(cr, icon_mask, 0, 0);
++        cairo_destroy(cr);
++    }
++
++    cairo_surface_destroy(icon_mask);
++
++    if (g_icon_cache.surface_map.size() >= 64)
++    {
++        g_icon_cache.clear_surfaces();
++    }
++
++    wf::dimensions_t logical_size{logical_w, logical_h};
++    g_icon_cache.surface_map[cache_key] = cached_surface_pair_t{
++        cairo_surface_reference(normal),
++        cairo_surface_reference(hovered),
++        logical_size,
++    };
++
++    out->normal       = normal;
++    out->hovered      = hovered;
++    out->logical_size = logical_size;
++    return true;
++}
++
++cairo_surface_t *load_custom_button_image(const std::string& path,
++    const pixdecor_theme_t::button_state_t& state,
++    wf::dimensions_t& out_logical)
++{
++    if (path.empty())
++    {
++        return nullptr;
++    }
++
++    if (ends_with_svg(path))
++    {
++        int logical_w = std::max(1, static_cast<int>(std::lround(state.width)));
++        int logical_h = std::max(1, static_cast<int>(std::lround(state.height)));
++        double s      = std::max(1.0, state.scale);
++        int phys_w    = std::max(1, static_cast<int>(std::lround(logical_w * s)));
++        int phys_h    = std::max(1, static_cast<int>(std::lround(logical_h * s)));
++        out_logical   = {logical_w, logical_h};
++        return render_svg_file_raw(path, phys_w, phys_h);
++    }
++
++    return cairo_image_surface_create_from_png(path.c_str());
++}
++} // namespace
++
++void invalidate_button_icon_cache()
++{
++    g_icon_cache.clear_all();
++}
++
+ static bool create_button_surfaces(std::unique_ptr<button_surfaces_t>& button_surfaces,
+-    std::string button_normal_image, std::string button_hover_image)
++    std::string button_normal_image, std::string button_hover_image,
++    const pixdecor_theme_t::button_state_t& state)
+ {
+     bool normal_same_as_hover = false;
++    wf::dimensions_t logical_size{0, 0};
++
+     if (!button_normal_image.empty())
+     {
+-        button_surfaces->normal = cairo_image_surface_create_from_png(button_normal_image.c_str());
++        button_surfaces->normal = load_custom_button_image(button_normal_image, state, logical_size);
++        if (logical_size.width > 0 && logical_size.height > 0)
++        {
++            button_surfaces->logical_size = logical_size;
++        }
+     }
+ 
+     if (!button_normal_image.empty() && (button_normal_image == button_hover_image) &&
+@@ -283,7 +1002,12 @@ static bool create_button_surfaces(std::unique_ptr<button_surfaces_t>& button_su
+         normal_same_as_hover = true;
+     } else
+     {
+-        button_surfaces->hovered = cairo_image_surface_create_from_png(button_hover_image.c_str());
++        wf::dimensions_t hover_logical{0, 0};
++        button_surfaces->hovered = load_custom_button_image(button_hover_image, state, hover_logical);
++        if (button_surfaces->logical_size.width == 0 && hover_logical.width > 0)
++        {
++            button_surfaces->logical_size = hover_logical;
++        }
+     }
+ 
+     return normal_same_as_hover;
+@@ -294,51 +1018,103 @@ std::unique_ptr<button_surfaces_t> pixdecor_theme_t::get_button_surface(button_t
+ {
+     std::unique_ptr<button_surfaces_t> button_surfaces = std::make_unique<button_surfaces_t>();
+     bool normal_same_as_hover = false;
++    std::string normal_img;
++    std::string hover_img;
++    std::string symbolic_name;
+ 
+     switch (button)
+     {
+       case BUTTON_CLOSE:
+-        normal_same_as_hover = create_button_surfaces(button_surfaces, std::string(
+-            button_close_image), std::string(button_close_hover_image));
++        normal_img    = std::string(button_close_image);
++        hover_img     = std::string(button_close_hover_image);
++        symbolic_name = "window-close-symbolic";
+         break;
+ 
+       case BUTTON_TOGGLE_MAXIMIZE:
+         if (this->maximized)
+         {
+-            normal_same_as_hover = create_button_surfaces(button_surfaces, std::string(
+-                button_restore_image), std::string(button_restore_hover_image));
++            normal_img    = std::string(button_restore_image);
++            hover_img     = std::string(button_restore_hover_image);
++            symbolic_name = "window-restore-symbolic";
+         } else
+         {
+-            normal_same_as_hover = create_button_surfaces(button_surfaces, std::string(
+-                button_maximize_image), std::string(button_maximize_hover_image));
++            normal_img    = std::string(button_maximize_image);
++            hover_img     = std::string(button_maximize_hover_image);
++            symbolic_name = "window-maximize-symbolic";
+         }
+ 
+         break;
+ 
+       case BUTTON_MINIMIZE:
+-        normal_same_as_hover = create_button_surfaces(button_surfaces, std::string(
+-            button_minimize_image), std::string(button_minimize_hover_image));
++        normal_img    = std::string(button_minimize_image);
++        hover_img     = std::string(button_minimize_hover_image);
++        symbolic_name = "window-minimize-symbolic";
+         break;
+ 
+       default:
+         break;
+     }
+ 
+-    if (button_surfaces->normal && (cairo_surface_status(button_surfaces->normal) == CAIRO_STATUS_SUCCESS) &&
+-        button_surfaces->hovered &&
+-        (cairo_surface_status(button_surfaces->hovered) == CAIRO_STATUS_SUCCESS) &&
+-        !normal_same_as_hover)
++    // 1. Explicit user-configured button images (PNG or SVG) take priority
++    if (!normal_img.empty() || !hover_img.empty())
++    {
++        normal_same_as_hover = create_button_surfaces(button_surfaces, normal_img, hover_img, state);
++
++        if (button_surfaces->normal && (cairo_surface_status(button_surfaces->normal) == CAIRO_STATUS_SUCCESS) &&
++            button_surfaces->hovered &&
++            (cairo_surface_status(button_surfaces->hovered) == CAIRO_STATUS_SUCCESS) &&
++            !normal_same_as_hover)
++        {
++            return button_surfaces;
++        }
++    }
++
++    // 2. System Freedesktop monochrome symbolic SVG icons (auto-tinted with button_color)
++    bool has_valid_normal = button_surfaces->normal &&
++        (cairo_surface_status(button_surfaces->normal) == CAIRO_STATUS_SUCCESS);
++    if (!has_valid_normal && !symbolic_name.empty())
+     {
+-        return button_surfaces;
++        std::string svg_path = resolve_symbolic_icon_path(symbolic_name);
++        if (!svg_path.empty())
++        {
++            if (button_surfaces->normal)
++            {
++                cairo_surface_destroy(button_surfaces->normal);
++                button_surfaces->normal = nullptr;
++            }
++
++            if (button_surfaces->hovered)
++            {
++                cairo_surface_destroy(button_surfaces->hovered);
++                button_surfaces->hovered = nullptr;
++            }
++
++            if (render_symbolic_svg_button(button_surfaces, button, svg_path, state))
++            {
++                return button_surfaces;
++            }
++        }
+     }
+ 
++    // 3. Fallback: upstream Cairo vector strokes
+     if (!button_surfaces->normal || (cairo_surface_status(button_surfaces->normal) != CAIRO_STATUS_SUCCESS))
+     {
++        if (button_surfaces->normal)
++        {
++            cairo_surface_destroy(button_surfaces->normal);
++        }
++
+         button_surfaces->normal = get_cairo_surface(button, state.width, state.height, state.border, 1.0);
++        button_surfaces->logical_size = {0, 0};
+     }
+ 
+     if (normal_same_as_hover)
+     {
++        if (button_surfaces->hovered)
++        {
++            cairo_surface_destroy(button_surfaces->hovered);
++        }
++
+         button_surfaces->hovered = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, cairo_image_surface_get_width(
+             button_surfaces->normal), cairo_image_surface_get_height(button_surfaces->normal));
+         auto cr = cairo_create(button_surfaces->hovered);
+@@ -348,6 +1124,11 @@ std::unique_ptr<button_surfaces_t> pixdecor_theme_t::get_button_surface(button_t
+     } else if (!button_surfaces->hovered ||
+                (cairo_surface_status(button_surfaces->hovered) != CAIRO_STATUS_SUCCESS))
+     {
++        if (button_surfaces->hovered)
++        {
++            cairo_surface_destroy(button_surfaces->hovered);
++        }
++
+         button_surfaces->hovered = get_cairo_surface(button, state.width, state.height, state.border, 0.25);
+     }
+ 
+diff --git a/src/deco-theme.hpp b/src/deco-theme.hpp
+index 141c65d..e26a53c 100644
+--- a/src/deco-theme.hpp
++++ b/src/deco-theme.hpp
+@@ -70,6 +70,8 @@ class pixdecor_theme_t
+         double height;
+         /** Button outline size */
+         double border;
++        /** Output scale factor for HiDPI rendering */
++        double scale = 1.0;
+     };
+ 
+     /** background effects */
+@@ -93,8 +95,11 @@ class pixdecor_theme_t
+     wf::color_t bg;
+     wf::color_t fg_text;
+     wf::color_t bg_text;
+-    bool maximized;
++    bool maximized = false;
+     std::unique_ptr<PangoFontDescription, decltype(&pango_font_description_free)> font_description;
+ };
++
++/** Clear cached symbolic SVG handles and rendered button surfaces. */
++void invalidate_button_icon_cache();
+ }
+ }
+diff --git a/src/decoration.cpp b/src/decoration.cpp
+index e5f3ec2..dafd542 100644
+--- a/src/decoration.cpp
++++ b/src/decoration.cpp
+@@ -9,6 +9,7 @@
+ #include <wayfire/render-manager.hpp>
+ 
+ #include "deco-subsurface.hpp"
++#include "deco-theme.hpp"
+ #include "wayfire/core.hpp"
+ #include "wayfire/plugin.hpp"
+ #include "wayfire/signal-provider.hpp"
+@@ -51,6 +52,8 @@ class wayfire_pixdecor : public wf::plugin_interface_t
+     wf::option_wrapper_t<std::string> button_maximize_hover_image{"pixdecor/button_maximize_hover_image"};
+     wf::option_wrapper_t<std::string> button_restore_hover_image{"pixdecor/button_restore_hover_image"};
+     wf::option_wrapper_t<std::string> button_close_hover_image{"pixdecor/button_close_hover_image"};
++    wf::option_wrapper_t<std::string> button_icon_theme{"pixdecor/button_icon_theme"};
++    wf::option_wrapper_t<int> button_icon_size{"pixdecor/button_icon_size"};
+     wf::option_wrapper_t<std::string> button_layout{"pixdecor/button_layout"};
+     wf::option_wrapper_t<std::string> ignore_views_string{"pixdecor/ignore_views"};
+     wf::option_wrapper_t<std::string> always_decorate_string{"pixdecor/always_decorate"};
+@@ -401,21 +404,23 @@ class wayfire_pixdecor : public wf::plugin_interface_t
+         effect_type.set_callback([=] {option_changed_cb(false, false);});
+         overlay_engine.set_callback([=] {option_changed_cb(true, false);recreate_frames();});
+         effect_animate.set_callback([=] {option_changed_cb(false, false);});
+-        button_color.set_callback([=] {recreate_frames();});
++        button_color.set_callback([=] {invalidate_button_icon_cache(); recreate_frames();});
+         button_line_thickness.set_callback([=] {recreate_frames();});
+         left_button_spacing.set_callback([=] {recreate_frames();});
+         right_button_spacing.set_callback([=] {recreate_frames();});
+         left_button_x_offset.set_callback([=] {recreate_frames();});
+         right_button_x_offset.set_callback([=] {recreate_frames();});
+         button_y_offset.set_callback([=] {recreate_frames();});
+-        button_minimize_image.set_callback([=] {recreate_frames();});
+-        button_maximize_image.set_callback([=] {recreate_frames();});
+-        button_restore_image.set_callback([=] {recreate_frames();});
+-        button_close_image.set_callback([=] {recreate_frames();});
+-        button_minimize_hover_image.set_callback([=] {recreate_frames();});
+-        button_maximize_hover_image.set_callback([=] {recreate_frames();});
+-        button_restore_hover_image.set_callback([=] {recreate_frames();});
+-        button_close_hover_image.set_callback([=] {recreate_frames();});
++        button_minimize_image.set_callback([=] {invalidate_button_icon_cache(); recreate_frames();});
++        button_maximize_image.set_callback([=] {invalidate_button_icon_cache(); recreate_frames();});
++        button_restore_image.set_callback([=] {invalidate_button_icon_cache(); recreate_frames();});
++        button_close_image.set_callback([=] {invalidate_button_icon_cache(); recreate_frames();});
++        button_minimize_hover_image.set_callback([=] {invalidate_button_icon_cache(); recreate_frames();});
++        button_maximize_hover_image.set_callback([=] {invalidate_button_icon_cache(); recreate_frames();});
++        button_restore_hover_image.set_callback([=] {invalidate_button_icon_cache(); recreate_frames();});
++        button_close_hover_image.set_callback([=] {invalidate_button_icon_cache(); recreate_frames();});
++        button_icon_theme.set_callback([=] {invalidate_button_icon_cache(); recreate_frames();});
++        button_icon_size.set_callback([=] {invalidate_button_icon_cache(); recreate_frames();});
+         button_layout.set_callback([=] {recreate_frames();});
+         title_text_align.set_callback([=]
+         {
+@@ -540,6 +545,7 @@ class wayfire_pixdecor : public wf::plugin_interface_t
+ 
+         wf::get_core().bindings->rem_binding(&shade_axis_cb);
+         remove_shade_transformers();
++        invalidate_button_icon_cache();
+     }
+ 
+     void recreate_frame(wayfire_toplevel_view toplevel)
+diff --git a/src/meson.build b/src/meson.build
+index 000ce95..7df1342 100644
+--- a/src/meson.build
++++ b/src/meson.build
+@@ -1,5 +1,5 @@
+ pixdecor = shared_module('pixdecor',
+         ['decoration.cpp', 'deco-subsurface.cpp', 'deco-button.cpp', 'deco-layout.cpp', 'deco-theme.cpp', 'deco-effects.cpp'],
+-        dependencies: [wayfire],
++        dependencies: [wayfire, librsvg],
+         install: true,
+         install_dir: join_paths(get_option('libdir'), 'wayfire'))

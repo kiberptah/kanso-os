@@ -1,0 +1,1 @@
+Render `pixdecor` server-side window header buttons (minimize, maximize, restore, close) using the active system Freedesktop monochrome symbolic SVG icons (`window-*-symbolic.svg`) via `librsvg`, with automatic `button_color` tinting, HiDPI scaling, Fluent rounded hover pills, and matching GTK3/GTK4 CSD `titlebutton` CSS.

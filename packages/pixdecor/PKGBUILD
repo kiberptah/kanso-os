@@ -3,8 +3,8 @@
 pkgname=pixdecor
 _commit='d74909d3056565a8f2cbfbc33c6951960d486e63'
 pkgver=0.11.0.d74909d
-pkgrel=1
-pkgdesc='Wayfire window decoration plugin for customizable titlebars, shadows, and rounded corners'
+pkgrel=2
+pkgdesc='Wayfire window decoration plugin for customizable titlebars, shadows, rounded corners, and symbolic SVG icons'
 arch=('x86_64')
 url='https://github.com/soreau/pixdecor'
 license=('MIT')
@@ -12,6 +12,7 @@ depends=(
   'cairo'
   'glm'
   'libglvnd'
+  'librsvg'
   'pango'
   'wayfire>=0.11.0'
 )
@@ -27,8 +28,17 @@ provides=('wayfire-plugin-pixdecor')
 conflicts=('wayfire-plugin-pixdecor' 'wayfire-plugin-pixdecor-git')
 source=(
   "git+https://github.com/soreau/pixdecor.git#commit=${_commit}"
+  'symbolic-icons.patch'
 )
-sha256sums=('SKIP')
+sha256sums=(
+  'SKIP'
+  'a4554675a315f657c5bd9290f957f3317a6165d33b64011f371c91dfe0e548fe'
+)
+
+prepare() {
+  cd pixdecor
+  patch -Np1 -i "${srcdir}/symbolic-icons.patch"
+}
 
 build() {
   arch-meson pixdecor build

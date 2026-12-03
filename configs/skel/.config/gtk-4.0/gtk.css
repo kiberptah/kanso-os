@@ -11,6 +11,44 @@ headerbar {
     border-bottom: 1px solid @kanso_border;
 }
 
+/* Match pixdecor Fluent symbolic titlebar buttons across GTK4 CSD windows */
+windowcontrols > button {
+    min-width: 24px;
+    min-height: 22px;
+    margin: 0 2px;
+    padding: 0;
+    border-radius: 5px;
+    background-color: transparent;
+    color: alpha(@kanso_fg, 0.90);
+    transition: background-color 150ms ease, color 150ms ease;
+}
+
+windowcontrols > button > image {
+    background-color: transparent;
+    border-radius: 5px;
+    padding: 0;
+}
+
+windowcontrols > button:hover {
+    background-color: alpha(currentColor, 0.14);
+    color: @kanso_fg;
+}
+
+windowcontrols > button:active {
+    background-color: alpha(currentColor, 0.22);
+    color: @kanso_fg;
+}
+
+windowcontrols > button.close:hover {
+    background-color: rgba(196, 43, 28, 0.90);
+    color: #ffffff;
+}
+
+windowcontrols > button.close:active {
+    background-color: rgba(176, 36, 23, 0.95);
+    color: #ffffff;
+}
+
 popover > contents {
     background-color: @kanso_bg_popover;
     border: 1px solid @kanso_border;

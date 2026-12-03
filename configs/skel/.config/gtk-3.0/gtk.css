@@ -17,6 +17,43 @@ headerbar:backdrop,
     box-shadow: inset 0 1px 0 @kanso_border_hi;
 }
 
+/* Match pixdecor Fluent symbolic titlebar buttons across GTK3 CSD windows */
+headerbar button.titlebutton:not(.appmenu),
+.titlebar button.titlebutton:not(.appmenu) {
+    min-width: 24px;
+    min-height: 22px;
+    margin: 0 2px;
+    padding: 0;
+    border-radius: 5px;
+    background-color: transparent;
+    color: alpha(@kanso_fg, 0.90);
+    transition: background-color 150ms ease, color 150ms ease;
+}
+
+headerbar button.titlebutton:not(.appmenu):hover,
+.titlebar button.titlebutton:not(.appmenu):hover {
+    background-color: alpha(currentColor, 0.14);
+    color: @kanso_fg;
+}
+
+headerbar button.titlebutton:not(.appmenu):active,
+.titlebar button.titlebutton:not(.appmenu):active {
+    background-color: alpha(currentColor, 0.22);
+    color: @kanso_fg;
+}
+
+headerbar button.titlebutton.close:hover,
+.titlebar button.titlebutton.close:hover {
+    background-color: rgba(196, 43, 28, 0.90);
+    color: #ffffff;
+}
+
+headerbar button.titlebutton.close:active,
+.titlebar button.titlebutton.close:active {
+    background-color: rgba(176, 36, 23, 0.95);
+    color: #ffffff;
+}
+
 placessidebar,
 placessidebar:backdrop,
 .sidebar,
