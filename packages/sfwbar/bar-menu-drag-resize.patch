@@ -1378,7 +1378,7 @@ diff -ruN sfwbar-orig/src/gui/bar.h sfwbar-1.0_beta17/src/gui/bar.h
 diff -ruN sfwbar-orig/src/gui/barmenu.c sfwbar-1.0_beta17/src/gui/barmenu.c
 --- a/src/gui/barmenu.c	1969-12-31 19:00:00.000000000 -0500
 +++ b/src/gui/barmenu.c	2026-12-02 20:25:15.376949160 -0500
-@@ -0,0 +1,435 @@
+@@ -0,0 +1,679 @@
 +/* This entire file is licensed under GNU General Public License v3.0
 + *
 + * Kanso OS — Empty-space taskbar context menu & quick actions for sfwbar.
@@ -1398,6 +1398,231 @@ diff -ruN sfwbar-orig/src/gui/barmenu.c sfwbar-1.0_beta17/src/gui/barmenu.c
 +
 +static GList *showdesktop_hidden_uids;
 +static gpointer showdesktop_orig_focus;
++static GtkWidget *barmenu_widget;
++static gint barmenu_current_edge = GTK_POS_BOTTOM;
++static gint barmenu_bar_width = 0;
++static gint barmenu_click_x = 0;
++static GdkRectangle barmenu_popup_rect;
++static gboolean barmenu_popup_rect_valid = FALSE;
++
++/* Custom GtkMenu subclass with zero submenu popup delay */
++typedef struct _KansoBarMenu {
++  GtkMenu parent_instance;
++} KansoBarMenu;
++
++typedef struct _KansoBarMenuClass {
++  GtkMenuClass parent_class;
++} KansoBarMenuClass;
++
++G_DEFINE_TYPE(KansoBarMenu, kanso_bar_menu, GTK_TYPE_MENU)
++
++static gint kanso_bar_menu_get_popup_delay ( GtkMenuShell *menu_shell )
++{
++  (void)menu_shell;
++  return 0;
++}
++
++static void kanso_bar_menu_class_init ( KansoBarMenuClass *klass )
++{
++  GTK_MENU_SHELL_CLASS(klass)->get_popup_delay = kanso_bar_menu_get_popup_delay;
++}
++
++static void kanso_bar_menu_init ( KansoBarMenu *self )
++{
++  (void)self;
++}
++
++/* Custom GtkMenuItem subclass that pops up its submenu immediately with
++ * Wayland-safe left/right placement so xdg_positioner never overlaps the
++ * parent menu when opening toward the left edge. */
++typedef struct _KansoSubmenuItem {
++  GtkMenuItem parent_instance;
++} KansoSubmenuItem;
++
++typedef struct _KansoSubmenuItemClass {
++  GtkMenuItemClass parent_class;
++} KansoSubmenuItemClass;
++
++G_DEFINE_TYPE(KansoSubmenuItem, kanso_submenu_item, GTK_TYPE_MENU_ITEM)
++
++static gboolean barmenu_should_open_submenu_left ( GtkWidget *parent,
++    GtkWidget *submenu )
++{
++  gint sub_min = 0, sub_nat = 0;
++  gint menu_min = 0, menu_nat = 0;
++  gint right_edge;
++
++  if(barmenu_current_edge == GTK_POS_RIGHT)
++    return TRUE;
++  if(barmenu_current_edge == GTK_POS_LEFT)
++    return FALSE;
++
++  if(barmenu_bar_width <= 0)
++    return FALSE;
++
++  gtk_widget_get_preferred_width(submenu, &sub_min, &sub_nat);
++  if(sub_nat < sub_min)
++    sub_nat = sub_min;
++
++  if(barmenu_popup_rect_valid)
++  {
++    right_edge = barmenu_popup_rect.x + barmenu_popup_rect.width;
++  }
++  else
++  {
++    gtk_widget_get_preferred_width(parent, &menu_min, &menu_nat);
++    if(menu_nat < menu_min)
++      menu_nat = menu_min;
++    right_edge = MIN(barmenu_bar_width, barmenu_click_x + menu_nat);
++  }
++
++  return (right_edge + sub_nat + 12) > barmenu_bar_width;
++}
++
++static void kanso_submenu_item_popup ( GtkMenuItem *menu_item )
++{
++  GtkWidget *widget = GTK_WIDGET(menu_item);
++  GtkWidget *submenu = gtk_menu_item_get_submenu(menu_item);
++  GtkWidget *parent = gtk_widget_get_parent(widget);
++  GtkStyleContext *pctx, *sctx;
++  GtkBorder pborder = { 0, 0, 0, 0 }, ppadding = { 0, 0, 0, 0 };
++  GtkBorder smargin = { 0, 0, 0, 0 }, sborder = { 0, 0, 0, 0 };
++  GtkBorder spadding = { 0, 0, 0, 0 };
++  gboolean open_left, take_focus;
++  gint dx, dy;
++
++  if(!submenu || !parent || !gtk_widget_is_sensitive(submenu))
++    return;
++
++  if(GTK_IS_MENU_SHELL(parent))
++  {
++    take_focus = gtk_menu_shell_get_take_focus(GTK_MENU_SHELL(parent));
++    gtk_menu_shell_set_take_focus(GTK_MENU_SHELL(submenu), take_focus);
++  }
++
++  if(!gtk_widget_get_window(widget))
++  {
++    gtk_menu_popup_at_pointer(GTK_MENU(submenu), NULL);
++    gtk_widget_queue_draw(widget);
++    return;
++  }
++
++  pctx = gtk_widget_get_style_context(parent);
++  gtk_style_context_get_border(pctx, gtk_style_context_get_state(pctx),
++      &pborder);
++  gtk_style_context_get_padding(pctx, gtk_style_context_get_state(pctx),
++      &ppadding);
++
++  sctx = gtk_widget_get_style_context(submenu);
++  gtk_style_context_get_margin(sctx, gtk_style_context_get_state(sctx),
++      &smargin);
++  gtk_style_context_get_border(sctx, gtk_style_context_get_state(sctx),
++      &sborder);
++  gtk_style_context_get_padding(sctx, gtk_style_context_get_state(sctx),
++      &spadding);
++
++  open_left = barmenu_should_open_submenu_left(parent, submenu);
++  if(open_left)
++    dx = -(pborder.left + ppadding.left);
++  else
++    dx = (pborder.right + ppadding.right);
++
++  dy = -(smargin.top + sborder.top + spadding.top);
++
++  g_object_set(submenu,
++      "anchor-hints", (GDK_ANCHOR_SLIDE_Y | GDK_ANCHOR_RESIZE),
++      "rect-anchor-dx", dx,
++      "rect-anchor-dy", dy,
++      NULL);
++
++  gtk_menu_popup_at_widget(GTK_MENU(submenu),
++      widget,
++      open_left ? GDK_GRAVITY_NORTH_WEST : GDK_GRAVITY_NORTH_EAST,
++      open_left ? GDK_GRAVITY_NORTH_EAST : GDK_GRAVITY_NORTH_WEST,
++      NULL);
++
++  gtk_widget_queue_draw(widget);
++}
++
++static void kanso_submenu_item_select ( GtkMenuItem *menu_item )
++{
++  GtkWidget *submenu = gtk_menu_item_get_submenu(menu_item);
++
++  if(submenu && !gtk_widget_get_mapped(submenu))
++    kanso_submenu_item_popup(menu_item);
++
++  gtk_widget_set_state_flags(GTK_WIDGET(menu_item),
++      GTK_STATE_FLAG_PRELIGHT, FALSE);
++  gtk_widget_queue_draw(GTK_WIDGET(menu_item));
++}
++
++static void kanso_submenu_item_activate_item ( GtkMenuItem *menu_item )
++{
++  GtkWidget *submenu = gtk_menu_item_get_submenu(menu_item);
++  GtkWidget *parent = gtk_widget_get_parent(GTK_WIDGET(menu_item));
++
++  if(!submenu)
++  {
++    GTK_MENU_ITEM_CLASS(kanso_submenu_item_parent_class)->activate_item(
++        menu_item);
++    return;
++  }
++
++  if(parent && GTK_IS_MENU_SHELL(parent))
++  {
++    gtk_menu_shell_select_item(GTK_MENU_SHELL(parent), GTK_WIDGET(menu_item));
++    if(!gtk_widget_get_mapped(submenu))
++      kanso_submenu_item_popup(menu_item);
++    gtk_menu_shell_select_first(GTK_MENU_SHELL(submenu), TRUE);
++  }
++}
++
++static void kanso_submenu_item_class_init ( KansoSubmenuItemClass *klass )
++{
++  GtkMenuItemClass *item_class = GTK_MENU_ITEM_CLASS(klass);
++  item_class->select = kanso_submenu_item_select;
++  item_class->activate_item = kanso_submenu_item_activate_item;
++}
++
++static void kanso_submenu_item_init ( KansoSubmenuItem *self )
++{
++  (void)self;
++}
++
++static void barmenu_popped_up_cb ( GtkMenu *menu,
++    const GdkRectangle *flipped_rect, const GdkRectangle *final_rect,
++    gboolean flipped_x, gboolean flipped_y, gpointer data )
++{
++  (void)menu;
++  (void)flipped_rect;
++  (void)flipped_x;
++  (void)flipped_y;
++  (void)data;
++
++  if(final_rect)
++  {
++    barmenu_popup_rect = *final_rect;
++    barmenu_popup_rect_valid = TRUE;
++  }
++}
++
++static GtkWidget *barmenu_get_or_create ( void )
++{
++  GtkWidget *toplevel;
++
++  if(barmenu_widget)
++    return barmenu_widget;
++
++  barmenu_widget = g_object_new(kanso_bar_menu_get_type(), NULL);
++  g_object_ref_sink(G_OBJECT(barmenu_widget));
++  gtk_widget_set_name(barmenu_widget, "taskbar_menu");
++  if( (toplevel = gtk_widget_get_ancestor(barmenu_widget, GTK_TYPE_WINDOW)) )
++    gtk_widget_set_name(toplevel, "taskbar_menu");
++  gtk_menu_set_reserve_toggle_size(GTK_MENU(barmenu_widget), FALSE);
++  g_signal_connect(barmenu_widget, "popped-up",
++      G_CALLBACK(barmenu_popped_up_cb), NULL);
++  return barmenu_widget;
++}
 +
 +static void barmenu_wl_flush ( void )
 +{
@@ -1621,12 +1846,12 @@ diff -ruN sfwbar-orig/src/gui/barmenu.c sfwbar-1.0_beta17/src/gui/barmenu.c
 +  return icon;
 +}
 +
-+static GtkWidget *barmenu_make_item ( const gchar *icon_primary,
-+    const gchar *icon_fallback, gboolean symbolic, const gchar *label_text )
++static GtkWidget *barmenu_populate_item ( GtkWidget *item,
++    const gchar *icon_primary, const gchar *icon_fallback, gboolean symbolic,
++    const gchar *label_text )
 +{
-+  GtkWidget *item, *box, *icon, *lbl;
++  GtkWidget *box, *icon, *lbl;
 +
-+  item = gtk_menu_item_new();
 +  gtk_widget_set_name(item, "taskbar_menu_action");
 +
 +  box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
@@ -1646,6 +1871,21 @@ diff -ruN sfwbar-orig/src/gui/barmenu.c sfwbar-1.0_beta17/src/gui/barmenu.c
 +  return item;
 +}
 +
++static GtkWidget *barmenu_make_item ( const gchar *icon_primary,
++    const gchar *icon_fallback, gboolean symbolic, const gchar *label_text )
++{
++  return barmenu_populate_item(gtk_menu_item_new(),
++      icon_primary, icon_fallback, symbolic, label_text);
++}
++
++static GtkWidget *barmenu_make_submenu_item ( const gchar *icon_primary,
++    const gchar *icon_fallback, gboolean symbolic, const gchar *label_text )
++{
++  return barmenu_populate_item(
++      g_object_new(kanso_submenu_item_get_type(), NULL),
++      icon_primary, icon_fallback, symbolic, label_text);
++}
++
 +static GtkWidget *barmenu_build_position_submenu ( gint current_edge )
 +{
 +  static const struct {
@@ -1660,7 +1900,7 @@ diff -ruN sfwbar-orig/src/gui/barmenu.c sfwbar-1.0_beta17/src/gui/barmenu.c
 +  GtkWidget *sub, *toplevel;
 +  gsize i;
 +
-+  sub = gtk_menu_new();
++  sub = g_object_new(kanso_bar_menu_get_type(), NULL);
 +  gtk_widget_set_name(sub, "taskbar_menu");
 +  if( (toplevel = gtk_widget_get_ancestor(sub, GTK_TYPE_WINDOW)) )
 +    gtk_widget_set_name(toplevel, "taskbar_menu");
@@ -1704,7 +1944,7 @@ diff -ruN sfwbar-orig/src/gui/barmenu.c sfwbar-1.0_beta17/src/gui/barmenu.c
 +  edge = bar_get_edge(bar);
 +  locked = bar_get_locked(bar);
 +
-+  menu = menu_new("bar_menu");
++  menu = barmenu_get_or_create();
 +  gtk_widget_set_name(menu, "taskbar_menu");
 +  if( (toplevel = gtk_widget_get_ancestor(menu, GTK_TYPE_WINDOW)) )
 +    gtk_widget_set_name(toplevel, "taskbar_menu");
@@ -1740,7 +1980,7 @@ diff -ruN sfwbar-orig/src/gui/barmenu.c sfwbar-1.0_beta17/src/gui/barmenu.c
 +  gtk_menu_shell_append(GTK_MENU_SHELL(menu), item);
 +
 +  /* 4. Taskbar position submenu (Bottom / Top / Left / Right) */
-+  item = barmenu_make_item("preferences-desktop-display-symbolic",
++  item = barmenu_make_submenu_item("preferences-desktop-display-symbolic",
 +      NULL, TRUE, "Taskbar position");
 +  pos_sub = barmenu_build_position_submenu(edge);
 +  gtk_menu_item_set_submenu(GTK_MENU_ITEM(item), pos_sub);
@@ -1771,6 +2011,10 @@ diff -ruN sfwbar-orig/src/gui/barmenu.c sfwbar-1.0_beta17/src/gui/barmenu.c
 +
 +  bar_w = MAX(1, gdk_window_get_width(bar_win));
 +  bar_h = MAX(1, gdk_window_get_height(bar_win));
++  barmenu_current_edge = edge;
++  barmenu_bar_width = bar_w;
++  barmenu_click_x = CLAMP(x, 0, bar_w - 1);
++  barmenu_popup_rect_valid = FALSE;
 +  rect.width = 1;
 +  rect.height = 1;
 +

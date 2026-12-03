@@ -1,0 +1,1 @@
+- **fix(sfwbar):** Remove the 225 ms hover delay on the taskbar context menu's "Taskbar position" submenu and fix Wayland submenu positioning so it never overlaps the parent menu on any taskbar edge.
