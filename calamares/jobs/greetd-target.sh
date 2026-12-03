@@ -38,6 +38,12 @@ if [[ -x /usr/lib/kanso/sync-pacman-conf.py ]]; then
     /usr/lib/kanso/sync-pacman-conf.py /etc/pacman.conf
 fi
 
+# Wire oo7 Secret Service PAM auto-unlock and enable oo7-daemon globally for user sessions
+if [[ -x /usr/lib/kanso/sync-oo7-pam.py ]]; then
+    /usr/lib/kanso/sync-oo7-pam.py
+fi
+systemctl --global enable oo7-daemon.service >/dev/null 2>&1 || true
+
 # Initialize a fresh machine-unique offline Arch PGP keyring so pacman works immediately on first boot
 if [[ ! -f /etc/pacman.d/gnupg/pubring.gpg ]]; then
     echo "[kanso-calamares] Initializing offline Arch Linux pacman keyring..."

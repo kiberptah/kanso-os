@@ -1,0 +1,2 @@
+# Kanso OS — Default systemd user unit presets
+enable oo7-daemon.service

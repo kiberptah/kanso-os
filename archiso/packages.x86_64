@@ -58,12 +58,13 @@ awww
 hyprlock
 swayidle
 
-# === Portals & Polkit ===
+# === Portals, Polkit & Secret Service ===
 xdg-desktop-portal
 xdg-desktop-portal-wlr
 xdg-desktop-portal-gtk
 polkit
 xfce-polkit
+oo7
 
 # === File Management ===
 thunar
