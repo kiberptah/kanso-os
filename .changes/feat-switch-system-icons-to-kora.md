@@ -1,0 +1,1 @@
+- **feat(desktop):** Switch system-wide icon theme (including Thunar, GTK3/GTK4, Qt5/Qt6, and `greetd-regreet`) from `MoreWaita` (`morewaita-icon-theme`) to `kora` (`kora-icon-theme` from `https://github.com/bikass/kora`, `kanso-desktop-config` `0.1.0-37`).

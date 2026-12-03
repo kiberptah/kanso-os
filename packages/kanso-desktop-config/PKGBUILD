@@ -2,7 +2,7 @@
 
 pkgname=kanso-desktop-config
 pkgver=0.1.0
-pkgrel=36
+pkgrel=37
 pkgdesc='Kanso OS turnkey /etc/skel desktop configs, dual Dark/Light Acrylic themes, greetd-regreet templates, and kanso-theme-toggle'
 arch=('any')
 url='https://github.com/kiberptah/kanso-os'
@@ -11,8 +11,8 @@ depends=(
   'adw-gtk-theme'
   'bibata-cursor-theme-bin'
   'kanso-prompter'
+  'kora-icon-theme'
   'kvantum'
-  'morewaita-icon-theme'
   'oo7'
   'python'
   'ttf-google-sans'

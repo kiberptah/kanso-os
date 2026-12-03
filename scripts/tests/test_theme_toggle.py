@@ -56,9 +56,9 @@ class TestKansoThemeToggle(unittest.TestCase):
             self.assertEqual((cfg / "kanso" / "theme-state").read_text(encoding="utf-8").strip(), "light")
             self.assertIn("tokens-light.css", (cfg / "kanso" / "tokens.css").read_text(encoding="utf-8"))
             self.assertIn("gtk-theme-name=adw-gtk3\n", (cfg / "gtk-3.0" / "settings.ini").read_text(encoding="utf-8"))
-            self.assertIn("gtk-icon-theme-name=MoreWaita", (cfg / "gtk-4.0" / "settings.ini").read_text(encoding="utf-8"))
+            self.assertIn("gtk-icon-theme-name=kora", (cfg / "gtk-4.0" / "settings.ini").read_text(encoding="utf-8"))
             self.assertIn("theme=KansoAcrylicLight", (cfg / "Kvantum" / "kvantum.kvconfig").read_text(encoding="utf-8"))
-            self.assertIn("icon_theme=MoreWaita", (cfg / "qt6ct" / "qt6ct.conf").read_text(encoding="utf-8"))
+            self.assertIn("icon_theme=kora", (cfg / "qt6ct" / "qt6ct.conf").read_text(encoding="utf-8"))
             self.assertIn("theme-light.ini", (cfg / "foot" / "theme.ini").read_text(encoding="utf-8"))
             self.assertIn("kanso-light.png", (cfg / "hypr" / "hyprlock.conf").read_text(encoding="utf-8"))
 
@@ -92,7 +92,7 @@ class TestKansoThemeToggle(unittest.TestCase):
             self.assertEqual(proc2.returncode, 0, proc2.stderr)
             self.assertEqual((cfg / "kanso" / "theme-state").read_text(encoding="utf-8").strip(), "dark")
             self.assertIn("tokens-dark.css", (cfg / "kanso" / "tokens.css").read_text(encoding="utf-8"))
-            self.assertIn("gtk-icon-theme-name=MoreWaita", (cfg / "gtk-3.0" / "settings.ini").read_text(encoding="utf-8"))
+            self.assertIn("gtk-icon-theme-name=kora", (cfg / "gtk-3.0" / "settings.ini").read_text(encoding="utf-8"))
             self.assertIn("theme=KansoAcrylicDark", (cfg / "Kvantum" / "kvantum.kvconfig").read_text(encoding="utf-8"))
 
     def test_gtk3_thunar_translucent_and_accent_highlight_rules(self) -> None:
@@ -116,25 +116,25 @@ class TestKansoThemeToggle(unittest.TestCase):
         self.assertIn("background-image: image(@kanso_accent);", gtk3_css)
         self.assertIn("color: @kanso_accent_fg;", gtk3_css)
 
-    def test_morewaita_icon_theme_defaults(self) -> None:
+    def test_kora_icon_theme_defaults(self) -> None:
         self.assertIn(
-            "gtk-icon-theme-name=MoreWaita",
+            "gtk-icon-theme-name=kora",
             (SKEL_DIR / ".config" / "gtk-3.0" / "settings.ini").read_text(encoding="utf-8"),
         )
         self.assertIn(
-            "gtk-icon-theme-name=MoreWaita",
+            "gtk-icon-theme-name=kora",
             (SKEL_DIR / ".config" / "gtk-4.0" / "settings.ini").read_text(encoding="utf-8"),
         )
         self.assertIn(
-            "icon_theme=MoreWaita",
+            "icon_theme=kora",
             (SKEL_DIR / ".config" / "qt5ct" / "qt5ct.conf").read_text(encoding="utf-8"),
         )
         self.assertIn(
-            "icon_theme=MoreWaita",
+            "icon_theme=kora",
             (SKEL_DIR / ".config" / "qt6ct" / "qt6ct.conf").read_text(encoding="utf-8"),
         )
         self.assertIn(
-            'icon_theme_name = "MoreWaita"',
+            'icon_theme_name = "kora"',
             (REPO_ROOT / "configs" / "etc" / "greetd" / "kanso-regreet.toml").read_text(encoding="utf-8"),
         )
 
