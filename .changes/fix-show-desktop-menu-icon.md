@@ -1,0 +1,1 @@
+- **sfwbar**: Change the taskbar context menu "Show desktop" icon from `user-desktop` to `video-display-symbolic`.
