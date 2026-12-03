@@ -11,5 +11,6 @@ This directory contains:
   * `kanso-repo-config/` — Configures `[kanso]` above `[extra]` in `/etc/pacman.conf` and wires staged mirrorlists idempotently.
   * `kanso-desktop-config/` — Packages `configs/` into `/etc/skel`, `/etc/`, `/usr/local/bin`, and `/usr/share/backgrounds` (Stage 2).
   * `kanso-settings/` — Packages `apps/kanso-settings/` (Stage 5).
+  * `ttf-google-sans/` — Packages the official Google Fonts OFL `Google Sans` variable font family (`v14.000`).
 
 Every `target` package built here must pass `scripts/check-pkg-deps.sh` (zero GNOME/KDE dependency bleed).

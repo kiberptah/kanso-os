@@ -9,9 +9,13 @@ use std::process::Command;
 
 pub const CURATED_UI_FONTS: &[&str] = &[
     "Plus Jakarta Sans",
+    "Google Sans",
     "Geist",
     "Outfit",
     "Inter",
+    "Ubuntu",
+    "Carlito",
+    "DejaVu Sans",
     "IBM Plex Sans",
     "Noto Sans",
 ];
@@ -165,6 +169,7 @@ fn is_non_text_or_symbol_font(name: &str) -> bool {
         || lower.contains("braille")
         || lower.contains("dingbat")
         || lower.contains("symbols")
+        || lower.contains(" math")
 }
 
 fn is_script_region_suffix(suffix: &str) -> bool {
@@ -642,10 +647,16 @@ mod tests {
         let raw: BTreeSet<String> = [
             "Adwaita Mono",
             "Adwaita Sans",
+            "Carlito",
             "CaskaydiaCove Nerd Font",
             "CaskaydiaCove Nerd Font Mono",
             "CaskaydiaCove Nerd Font Propo",
+            "DejaVu Math TeX Gyre",
+            "DejaVu Sans",
+            "DejaVu Sans Mono",
+            "DejaVu Serif",
             "Geist",
+            "Google Sans",
             "IBM Plex Mono",
             "IBM Plex Sans",
             "IBM Plex Sans Arabic",
@@ -679,6 +690,9 @@ mod tests {
             "Outfit",
             "Plus Jakarta Sans",
             "Roboto",
+            "Ubuntu",
+            "Ubuntu Condensed",
+            "Ubuntu Mono",
         ]
         .into_iter()
         .map(String::from)
@@ -688,12 +702,14 @@ mod tests {
             "Adwaita Mono",
             "CaskaydiaCove Nerd Font",
             "CaskaydiaCove Nerd Font Mono",
+            "DejaVu Sans Mono",
             "IBM Plex Mono",
             "JetBrainsMono Nerd Font",
             "JetBrainsMono Nerd Font Mono",
             "JetBrainsMonoNL Nerd Font",
             "Noto Color Emoji",
             "Noto Sans SignWriting",
+            "Ubuntu Mono",
         ]
         .into_iter()
         .map(String::from)
@@ -704,12 +720,17 @@ mod tests {
             ui,
             vec![
                 "Plus Jakarta Sans",
+                "Google Sans",
                 "Geist",
                 "Outfit",
                 "Inter",
+                "Ubuntu",
+                "Carlito",
+                "DejaVu Sans",
                 "IBM Plex Sans",
                 "Noto Sans",
                 "Adwaita Sans",
+                "DejaVu Serif",
                 "IBM Plex Serif",
                 "Noto Serif",
                 "Roboto",
@@ -724,6 +745,8 @@ mod tests {
                 "CaskaydiaCove Nerd Font",
                 "IBM Plex Mono",
                 "Adwaita Mono",
+                "DejaVu Sans Mono",
+                "Ubuntu Mono",
             ]
         );
 

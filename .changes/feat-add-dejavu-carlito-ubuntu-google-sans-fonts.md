@@ -1,0 +1,1 @@
+- Added **DejaVu Sans** (`ttf-dejavu`), **Carlito** (`ttf-carlito`), **Ubuntu** (`ttf-ubuntu-font-family`), and **Google Sans** (`packages/ttf-google-sans/PKGBUILD`, official OFL v14.000 variable release) as pre-installed system fonts in `archiso/packages.x86_64` and `kanso-settings`'s curated **Fonts** picker (with math symbol font filtering for `DejaVu Math TeX Gyre`).

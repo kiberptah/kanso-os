@@ -114,9 +114,13 @@ adw-gtk-theme
 papirus-icon-theme
 bibata-cursor-theme-bin
 ttf-plus-jakarta-sans
+ttf-google-sans
 ttf-geist
 ttf-outfit
 inter-font
+ttf-ubuntu-font-family
+ttf-carlito
+ttf-dejavu
 ttf-ibm-plex
 ttf-jetbrains-mono-nerd
 ttf-cascadia-code-nerd

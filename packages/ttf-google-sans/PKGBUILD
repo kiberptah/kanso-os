@@ -1,0 +1,30 @@
+# Maintainer: Kanso OS <https://github.com/kiberptah/kanso-os>
+
+pkgname=ttf-google-sans
+pkgver=14.000
+pkgrel=1
+pkgdesc='Google Sans variable font family (official OFL release from Google Fonts)'
+arch=('any')
+url='https://fonts.google.com/specimen/Google+Sans'
+license=('OFL-1.1')
+depends=()
+provides=('ttf-font')
+_ofl_commit='fc0842ce25d003e57a2fc72cd4c4a6af6175a2cc'
+source=(
+  "GoogleSans-v${pkgver}.zip::https://github.com/googlefonts/googlesans/releases/download/v${pkgver}/GoogleSans-v${pkgver}.zip"
+  "OFL-${pkgver}.txt::https://raw.githubusercontent.com/google/fonts/${_ofl_commit}/ofl/googlesans/OFL.txt"
+)
+sha256sums=(
+  'd338f0e74f5eabead86a85b87edf4cc50cd6561196dbe173d1db4139e95b3ca7'
+  '2b75ef20f13d83a7514aee452c4782c20cdc9ff2dee17600f44d37a06d4fb958'
+)
+
+package() {
+  install -Dm644 \
+    "${srcdir}/build/GoogleSans/variable/GoogleSans[GRAD,opsz,wght].ttf" \
+    "${srcdir}/build/GoogleSans/variable/GoogleSans-Italic[GRAD,opsz,wght].ttf" \
+    -t "${pkgdir}/usr/share/fonts/TTF"
+
+  install -Dm644 "${srcdir}/OFL-${pkgver}.txt" \
+    "${pkgdir}/usr/share/licenses/${pkgname}/OFL.txt"
+}

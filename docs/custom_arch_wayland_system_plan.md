@@ -140,7 +140,8 @@
 | `papirus-icon-theme` | Official | Broad-coverage icon theme supporting both `Papirus-Dark` (default) and `Papirus-Light` with zero DE dependencies. |
 | `bibata-cursor-theme-bin` | Custom Repo (AUR) | `Bibata-Modern-Classic` cursor theme with crisp Wayland HiDPI rendering. |
 | `ttf-plus-jakarta-sans` *(AUR base `plus-jakarta-sans-font`)* | Custom Repo (AUR) | **Default UI font (`Plus Jakarta Sans`)**, modern geometric sans-serif tuned for clean legibility over Acrylic glass surfaces. |
-| `inter-font`, `ttf-ibm-plex` | Official | Curated pre-installed alternative UI fonts (`Inter`, `IBM Plex Sans`, plus `IBM Plex Mono`) selectable in `kanso-settings`. |
+| `ttf-google-sans`, `ttf-geist`, `ttf-outfit` | Custom Repo | Curated pre-installed UI fonts (`Google Sans` OFL variable font, `Geist`, `Outfit`) selectable in `kanso-settings`. |
+| `inter-font`, `ttf-ubuntu-font-family`, `ttf-carlito`, `ttf-dejavu`, `ttf-ibm-plex` | Official | Curated pre-installed alternative UI fonts (`Inter`, `Ubuntu`, `Carlito`, `DejaVu Sans`, `IBM Plex Sans`, plus `IBM Plex Mono`, `DejaVu Sans Mono`, `Ubuntu Mono`) selectable in `kanso-settings`. |
 | `ttf-jetbrains-mono-nerd`, `ttf-cascadia-code-nerd` | Official | **Default monospace font (`JetBrains Mono Nerd Font`)** plus `Cascadia Code Nerd Font` alternative for `foot`, `btop`, and icon glyphs in `sfwbar`/`rofi`. |
 | `noto-fonts`, `noto-fonts-emoji` | Official | Broad Unicode and emoji fallbacks (`Noto Sans` also available as a UI font alternative) to prevent missing-glyph boxes in Firefox, Thunar, and `swaync`. *(Keep `noto-fonts-cjk` optional to avoid ~300 MB ISO bloat.)* |
 | `nwg-look` | Official | Standalone GTK3/GTK4 theme, icon, font, and cursor configurator (advanced fallback alongside `kanso-settings`). |
