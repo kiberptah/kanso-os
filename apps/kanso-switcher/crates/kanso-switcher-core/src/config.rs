@@ -46,7 +46,7 @@ impl Default for SwitcherConfig {
             preview_corner_radius_px: 10,
             icon_size_px: 36,
             card_spacing_px: 14,
-            max_visible_width_ratio: 0.62,
+            max_visible_width_ratio: 0.95,
             workspace_filter: WorkspaceFilter::Current,
             include_minimized: true,
             show_selected_title: true,
@@ -68,7 +68,7 @@ impl SwitcherConfig {
             .clamp(0, self.preview_height_px / 2);
         self.icon_size_px = self.icon_size_px.clamp(16, 64);
         self.card_spacing_px = self.card_spacing_px.clamp(4, 40);
-        self.max_visible_width_ratio = self.max_visible_width_ratio.clamp(0.30, 0.96);
+        self.max_visible_width_ratio = self.max_visible_width_ratio.clamp(0.30, 0.98);
         self.capture_fps = self.capture_fps.clamp(1, 30);
         self
     }

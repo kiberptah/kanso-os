@@ -67,6 +67,8 @@ struct SwitcherDaemon {
     left_count_label: Label,
     right_nav_btn: Button,
     right_count_label: Label,
+    fade_left: Rc<Cell<bool>>,
+    fade_right: Rc<Cell<bool>>,
     scroll: ScrolledWindow,
     row_box: GtkBox,
     caption_label: Label,
@@ -178,8 +180,63 @@ impl SwitcherDaemon {
         row_box.style_context().add_class("kanso-switcher-row");
         scroll.add(&row_box);
 
-        let (left_nav_btn, left_count_label) = build_nav_button("go-previous-symbolic");
-        let (right_nav_btn, right_count_label) = build_nav_button("go-next-symbolic");
+        let fade_left = Rc::new(Cell::new(false));
+        let fade_right = Rc::new(Cell::new(false));
+        if let Some(viewport) = scroll.child() {
+            let fl = Rc::clone(&fade_left);
+            let fr = Rc::clone(&fade_right);
+            let row_for_draw = row_box.clone();
+            viewport.connect_draw(move |vp, cr| {
+                let do_left = fl.get();
+                let do_right = fr.get();
+                if !do_left && !do_right {
+                    return glib::Propagation::Proceed;
+                }
+                let Some(container) = vp.downcast_ref::<gtk::Container>() else {
+                    return glib::Propagation::Proceed;
+                };
+
+                let w = f64::from(vp.allocated_width()).max(1.0);
+                let h = f64::from(vp.allocated_height()).max(1.0);
+                let fade_px = 148.0_f64.min(w * 0.22);
+                let edge_alpha = 0.28;
+
+                cr.save().ok();
+                cr.rectangle(0.0, 0.0, w, h);
+                cr.clip();
+                cr.push_group();
+                // GtkViewport's bin_window translation (-hadj.value) is applied automatically
+                // by ContainerExt::propagate_draw.
+                container.propagate_draw(&row_for_draw, cr);
+                let _ = cr.pop_group_to_source();
+
+                let grad = cairo::LinearGradient::new(0.0, 0.0, w, 0.0);
+                if do_left {
+                    grad.add_color_stop_rgba(0.0, 0.0, 0.0, 0.0, edge_alpha);
+                    grad.add_color_stop_rgba((fade_px / w).clamp(0.0, 0.49), 0.0, 0.0, 0.0, 1.0);
+                } else {
+                    grad.add_color_stop_rgba(0.0, 0.0, 0.0, 0.0, 1.0);
+                }
+                if do_right {
+                    grad.add_color_stop_rgba(
+                        (1.0 - fade_px / w).clamp(0.51, 1.0),
+                        0.0,
+                        0.0,
+                        0.0,
+                        1.0,
+                    );
+                    grad.add_color_stop_rgba(1.0, 0.0, 0.0, 0.0, edge_alpha);
+                } else {
+                    grad.add_color_stop_rgba(1.0, 0.0, 0.0, 0.0, 1.0);
+                }
+                let _ = cr.mask(&grad);
+                cr.restore().ok();
+                glib::Propagation::Stop
+            });
+        }
+
+        let (left_nav_btn, left_count_label) = build_nav_button("go-previous-symbolic", true);
+        let (right_nav_btn, right_count_label) = build_nav_button("go-next-symbolic", false);
 
         let strip_hbox = GtkBox::new(Orientation::Horizontal, 8);
         strip_hbox.set_valign(Align::Center);
@@ -221,6 +278,8 @@ impl SwitcherDaemon {
             left_count_label,
             right_nav_btn,
             right_count_label,
+            fade_left,
+            fade_right,
             scroll,
             row_box,
             caption_label,
@@ -1008,8 +1067,14 @@ impl SwitcherDaemon {
             .map(|l| l.needs_scroll)
             .unwrap_or(false);
         if !self.visible || !needs_scroll {
+            let changed = self.fade_left.replace(false) || self.fade_right.replace(false);
             set_nav_indicator(&self.left_nav_btn, &self.left_count_label, 0);
             set_nav_indicator(&self.right_nav_btn, &self.right_count_label, 0);
+            if changed {
+                if let Some(vp) = self.scroll.child() {
+                    vp.queue_draw();
+                }
+            }
             return;
         }
 
@@ -1051,8 +1116,19 @@ impl SwitcherDaemon {
 
         let (left_count, right_count) =
             compute_overflow_counts(&intervals, view_left, view_width, total_width);
+        let next_fl = left_count > 0;
+        let next_fr = right_count > 0;
+        let fade_changed = self.fade_left.replace(next_fl) != next_fl
+            || self.fade_right.replace(next_fr) != next_fr;
+
         set_nav_indicator(&self.left_nav_btn, &self.left_count_label, left_count);
         set_nav_indicator(&self.right_nav_btn, &self.right_count_label, right_count);
+
+        if fade_changed {
+            if let Some(vp) = self.scroll.child() {
+                vp.queue_draw();
+            }
+        }
     }
 
     fn on_frame_ready(&self, view_id: i64) {
@@ -1185,7 +1261,7 @@ extern "C" fn on_wl_frame_ready(view_id: i64, user_data: *mut c_void) {
 
 /* ---------------- Drawing & Icon Helpers ---------------- */
 
-fn build_nav_button(icon_name: &str) -> (Button, Label) {
+fn build_nav_button(icon_name: &str, arrow_first: bool) -> (Button, Label) {
     let btn = Button::new();
     btn.set_relief(ReliefStyle::None);
     btn.set_can_focus(false);
@@ -1198,23 +1274,28 @@ fn build_nav_button(icon_name: &str) -> (Button, Label) {
     btn.style_context().add_class("empty");
     btn.set_sensitive(false);
 
-    let vbox = GtkBox::new(Orientation::Vertical, 4);
-    vbox.set_halign(Align::Center);
-    vbox.set_valign(Align::Center);
+    let hbox = GtkBox::new(Orientation::Horizontal, 6);
+    hbox.set_halign(Align::Center);
+    hbox.set_valign(Align::Center);
 
-    let icon = Image::from_icon_name(Some(icon_name), IconSize::LargeToolbar);
-    icon.set_pixel_size(20);
-    icon.set_halign(Align::Center);
+    let icon = Image::from_icon_name(Some(icon_name), IconSize::Dialog);
+    icon.set_pixel_size(44);
+    icon.set_valign(Align::Center);
 
     let count_label = Label::new(None);
-    count_label.set_halign(Align::Center);
+    count_label.set_valign(Align::Center);
     count_label
         .style_context()
         .add_class("kanso-switcher-nav-count");
 
-    vbox.pack_start(&icon, false, false, 0);
-    vbox.pack_start(&count_label, false, false, 0);
-    btn.add(&vbox);
+    if arrow_first {
+        hbox.pack_start(&icon, false, false, 0);
+        hbox.pack_start(&count_label, false, false, 0);
+    } else {
+        hbox.pack_start(&count_label, false, false, 0);
+        hbox.pack_start(&icon, false, false, 0);
+    }
+    btn.add(&hbox);
 
     (btn, count_label)
 }

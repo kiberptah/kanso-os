@@ -7,8 +7,8 @@ use serde::Serialize;
 pub const CARD_PADDING_X_PX: i32 = 18;
 /// Extra horizontal padding inside the outer switcher frame (left + right combined).
 pub const FRAME_PADDING_X_PX: i32 = 36;
-/// Horizontal width reserved for the left + right scroll arrow & count columns when scrolling.
-pub const SIDE_INDICATOR_RESERVE_X_PX: i32 = 96;
+/// Horizontal width reserved for the left + right x2 scroll arrow & count columns when scrolling.
+pub const SIDE_INDICATOR_RESERVE_X_PX: i32 = 188;
 /// Minimum strip width so even a single small window looks balanced.
 pub const MIN_STRIP_WIDTH_PX: i32 = 220;
 

@@ -89,13 +89,13 @@ button.kanso-switcher-nav-btn {
     background-color: transparent;
     background-image: none;
     border: 1px solid transparent;
-    border-radius: 10px;
+    border-radius: 12px;
     box-shadow: none;
     outline-style: none;
     color: @kanso_fg_muted;
-    min-width: 38px;
-    min-height: 76px;
-    padding: 6px 4px;
+    min-width: 82px;
+    min-height: 80px;
+    padding: 8px 8px;
     margin: 0px;
 }
 
@@ -118,7 +118,7 @@ button.kanso-switcher-nav-btn.empty:hover {
 }
 
 .kanso-switcher-nav-count {
-    font-size: 12px;
+    font-size: 24px;
     font-weight: 700;
     color: inherit;
 }

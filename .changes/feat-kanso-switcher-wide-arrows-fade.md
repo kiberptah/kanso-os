@@ -1,0 +1,1 @@
+- feat(switcher): double side scroll arrow and count sizes in a horizontal layout (`← N` / `N →`), widen the switcher strip to fit +2 more cards (`max_visible_width_ratio = 0.95`), and add a gradual partial alpha fade-out on the first/last visible edge cards when scrolling.
