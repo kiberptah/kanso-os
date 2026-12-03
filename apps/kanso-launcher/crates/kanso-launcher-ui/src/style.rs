@@ -117,7 +117,7 @@ list.kanso-category-list row:selected .kanso-category-icon {
 
 .kanso-action-rail {
     background-color: @kanso_bg_elevated;
-    border-left: 1px solid @kanso_border;
+    border-right: 1px solid @kanso_border;
     padding: 8px 6px;
 }
 
@@ -352,11 +352,11 @@ pub fn reload_provider(provider: &CssProvider, paths: &KansoLauncherPaths, geo: 
 .kanso-search-bar {{
     border-radius: {r_tl}px {r_tr}px 0px 0px;
 }}
-.kanso-launcher-sidebar {{
+.kanso-action-rail {{
     border-radius: 0px 0px 0px {r_bl}px;
 }}
-.kanso-action-rail {{
-    border-radius: 0px 0px {r_br}px 0px;
+.kanso-launcher-sidebar {{
+    border-radius: 0px;
 }}
 "#
     );

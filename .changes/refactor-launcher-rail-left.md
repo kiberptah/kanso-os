@@ -1,0 +1,1 @@
+- Moved `kanso-launcher`'s slim Settings/Power utility rail to the far-left edge (Windows 10 Start style) and anchored the Power context popover to open to the right of the Power button.

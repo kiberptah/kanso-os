@@ -209,7 +209,7 @@ impl LauncherDaemon {
         app_scroll.add(&app_list);
         content_box.pack_start(&app_scroll, true, true, 0);
 
-        // Right utility rail: bottom-aligned Settings + Power controls (Windows 10 rail style)
+        // Left utility rail: bottom-aligned Settings + Power controls (Windows 10 rail style)
         let action_rail = GtkBox::new(Orientation::Vertical, 6);
         action_rail.style_context().add_class("kanso-action-rail");
         action_rail.set_hexpand(false);
@@ -223,16 +223,16 @@ impl LauncherDaemon {
         action_rail.pack_end(&settings_btn, false, false, 0);
 
         let power_popover = Popover::new(Some(&power_btn));
-        power_popover.set_position(PositionType::Left);
+        power_popover.set_position(PositionType::Right);
         power_popover.set_constrain_to(PopoverConstraint::Window);
         power_popover.set_modal(true);
         power_popover
             .style_context()
             .add_class("kanso-power-popover");
 
+        body.pack_start(&action_rail, false, true, 0);
         body.pack_start(&sidebar_box, false, true, 0);
         body.pack_start(&content_box, true, true, 0);
-        body.pack_end(&action_rail, false, true, 0);
         frame.pack_start(&body, true, true, 0);
         window.add(&frame);
 
