@@ -141,7 +141,7 @@ enum Commands {
         #[arg(long)]
         preview_size: Option<i32>,
 
-        /// Override gap between taskbar app buttons in pixels (0 to 10, default 1)
+        /// Override gap between taskbar app buttons in pixels (0 to 10, default 2)
         #[arg(long)]
         app_spacing: Option<i32>,
     },

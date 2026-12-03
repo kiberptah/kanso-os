@@ -250,7 +250,7 @@ pub fn build_taskbar_page(paths: KansoPaths) -> (GtkBox, ScrolledWindow, PageUnd
     let app_spacing = EditableSlider::add_row(
         &list_card,
         "App Spacing",
-        "Gap between app buttons on the taskbar (default 1 px).",
+        "Gap between app buttons on the taskbar (default 2 px).",
         0.0,
         10.0,
         1.0,

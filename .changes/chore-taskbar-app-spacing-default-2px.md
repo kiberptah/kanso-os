@@ -1,0 +1,1 @@
+- **kanso-settings (`0.1.0-11`), kanso-desktop-config (`0.1.0-12`):** Change the default taskbar **App Spacing** from `1 px` to `2 px` in `TaskbarConfig::default()`, UI/CLI labels, and `/etc/skel/.config/sfwbar/sfwbar.config`.

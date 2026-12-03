@@ -171,7 +171,7 @@ impl Default for TaskbarConfig {
             show_labels: true,
             show_tooltips: true,
             preview_width_px: 200,
-            app_spacing_px: 1,
+            app_spacing_px: 2,
             group_windows: true,
             filter_workspace: false,
 
@@ -1033,12 +1033,12 @@ mod tests {
     fn roundtrip_default_and_custom_sfwbar_config() {
         let def = TaskbarConfig::default();
         assert!(def.group_windows);
-        assert_eq!(def.app_spacing_px, 1);
+        assert_eq!(def.app_spacing_px, 2);
         let rendered_def = render_sfwbar_config(&def);
         assert!(rendered_def.starts_with("#Api2\n"));
         assert!(!rendered_def.contains("# kanso_button_min_width"));
-        assert!(rendered_def.contains("# kanso_app_spacing = 1"));
-        assert!(rendered_def.contains("grid#taskbar {\n  -GtkWidget-column-spacing: 1px;\n}"));
+        assert!(rendered_def.contains("# kanso_app_spacing = 2"));
+        assert!(rendered_def.contains("grid#taskbar {\n  -GtkWidget-column-spacing: 2px;\n}"));
         assert!(rendered_def.contains("edge = \"bottom\""));
         assert!(rendered_def.contains("exclusive_zone = \"auto\""));
         assert!(rendered_def.contains("mirror = \"*\""));
@@ -1166,7 +1166,7 @@ mod tests {
         assert_eq!(parsed.app_spacing_px, 4);
         assert!(parsed.clock_show_date);
 
-        // Zero spacing roundtrips cleanly without falling back to default 1px
+        // Zero spacing roundtrips cleanly without falling back to default 2px
         let zero_gap = TaskbarConfig {
             app_spacing_px: 0,
             ..TaskbarConfig::default()
