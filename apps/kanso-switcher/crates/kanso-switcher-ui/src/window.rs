@@ -6,7 +6,7 @@ use gtk::gdk::keys::constants as keys;
 use gtk::gdk::{Display, EventMask, EventScroll, ModifierType, NotifyType, ScrollDirection};
 use gtk::gdk_pixbuf::Pixbuf;
 use gtk::glib;
-use gtk::pango::EllipsizeMode;
+use gtk::pango::{self, EllipsizeMode};
 use gtk::prelude::*;
 use gtk::{
     Align, Box as GtkBox, Button, CssProvider, DrawingArea, EventBox, IconLookupFlags, IconSize,
@@ -71,8 +71,8 @@ struct SwitcherDaemon {
     fade_right: Rc<Cell<bool>>,
     scroll: ScrolledWindow,
     row_box: GtkBox,
-    caption_wrap: ScrolledWindow,
-    caption_label: Label,
+    caption_area: DrawingArea,
+    caption_text: Rc<RefCell<String>>,
 }
 
 impl SwitcherDaemon {
@@ -273,40 +273,63 @@ impl SwitcherDaemon {
         strip_hbox.pack_start(&scroll, false, false, 0);
         strip_hbox.pack_start(&right_nav_btn, false, false, 0);
 
-        let caption_label = Label::new(None);
-        caption_label.set_halign(Align::Fill);
-        caption_label.set_valign(Align::Center);
-        caption_label.set_xalign(0.5);
-        caption_label.set_yalign(0.5);
-        caption_label.set_single_line_mode(true);
-        caption_label.set_lines(1);
-        caption_label.set_ellipsize(EllipsizeMode::End);
-        caption_label.style_context().add_class("title-4");
-        caption_label
-            .style_context()
-            .add_class("kanso-switcher-caption");
-
-        // Fixed-height, non-propagating wrapper isolates the switcher layout from tall
-        // fallback font metrics (emoji, hieroglyphs, combining marks, CJK) and long titles.
-        let caption_wrap = ScrolledWindow::new(None::<&gtk::Adjustment>, None::<&gtk::Adjustment>);
-        caption_wrap.set_policy(PolicyType::External, PolicyType::External);
-        caption_wrap.set_propagate_natural_width(false);
-        caption_wrap.set_propagate_natural_height(false);
-        caption_wrap.set_hexpand(true);
-        caption_wrap.set_vexpand(false);
-        caption_wrap.set_min_content_height(30);
-        caption_wrap.set_max_content_height(30);
-        caption_wrap.set_size_request(1, 30);
-        caption_wrap.add_events(
+        // Fixed-height custom DrawingArea renders the single-line caption locked to the
+        // primary UI font's baseline. This prevents fallback fonts with oversized logical
+        // ascent/descent (e.g. Tibetan, hieroglyphs, combining marks) from resizing the
+        // switcher or pushing/clipping regular Latin text out of the caption band.
+        let caption_text = Rc::new(RefCell::new(String::new()));
+        let caption_area = DrawingArea::new();
+        caption_area.set_hexpand(true);
+        caption_area.set_vexpand(false);
+        caption_area.set_size_request(1, 34);
+        caption_area.add_events(
             EventMask::BUTTON_PRESS_MASK | EventMask::SCROLL_MASK | EventMask::SMOOTH_SCROLL_MASK,
         );
-        caption_wrap
+        caption_area.style_context().add_class("title-4");
+        caption_area
             .style_context()
-            .add_class("kanso-switcher-caption-wrap");
-        caption_wrap.add(&caption_label);
+            .add_class("kanso-switcher-caption");
+        {
+            let text_rc = Rc::clone(&caption_text);
+            caption_area.connect_draw(move |area, cr| {
+                let text = text_rc.borrow();
+                if text.is_empty() {
+                    return glib::Propagation::Stop;
+                }
+                let aw = f64::from(area.allocated_width()).max(1.0);
+                let ah = f64::from(area.allocated_height()).max(1.0);
+                let pad_x = 8.0;
+                let max_w = (aw - pad_x * 2.0).max(1.0);
+
+                // Reference baseline strictly from the primary UI font ("Ag") so mixed-script
+                // fallback font line-gaps never shift or clip regular characters.
+                let ref_layout = area.create_pango_layout(Some("Ag"));
+                let (_ref_ink, ref_log) = ref_layout.pixel_extents();
+                let ref_h = f64::from(ref_log.height().max(1));
+                let ref_baseline = f64::from(ref_layout.baseline()) / f64::from(pango::SCALE);
+                let target_baseline = ((ah - ref_h) * 0.5 + ref_baseline).round();
+
+                let layout = area.create_pango_layout(Some(text.as_str()));
+                layout.set_single_paragraph_mode(true);
+                layout.set_ellipsize(EllipsizeMode::End);
+                layout.set_width((max_w * f64::from(pango::SCALE)).round() as i32);
+
+                let (_ink, log) = layout.pixel_extents();
+                let actual_baseline = f64::from(layout.baseline()) / f64::from(pango::SCALE);
+                let x = ((aw - f64::from(log.width())) * 0.5).floor().max(pad_x);
+                let y = (target_baseline - actual_baseline).round();
+
+                cr.save().ok();
+                cr.rectangle(0.0, 0.0, aw, ah);
+                cr.clip();
+                gtk::render_layout(&area.style_context(), cr, x, y, &layout);
+                cr.restore().ok();
+                glib::Propagation::Stop
+            });
+        }
 
         frame.pack_start(&strip_hbox, false, false, 0);
-        frame.pack_start(&caption_wrap, false, false, 0);
+        frame.pack_start(&caption_area, false, false, 0);
         window.add(&frame);
 
         let daemon = Rc::new(RefCell::new(Self {
@@ -334,8 +357,8 @@ impl SwitcherDaemon {
             fade_right,
             scroll,
             row_box,
-            caption_wrap,
-            caption_label,
+            caption_area,
+            caption_text,
         }));
 
         Self::connect_signals(&daemon);
@@ -343,13 +366,13 @@ impl SwitcherDaemon {
     }
 
     fn connect_signals(daemon: &Rc<RefCell<Self>>) {
-        let (backdrop, window, scroll, caption_wrap, left_nav_btn, right_nav_btn) = {
+        let (backdrop, window, scroll, caption_area, left_nav_btn, right_nav_btn) = {
             let s = daemon.borrow();
             (
                 s.backdrop.clone(),
                 s.window.clone(),
                 s.scroll.clone(),
-                s.caption_wrap.clone(),
+                s.caption_area.clone(),
                 s.left_nav_btn.clone(),
                 s.right_nav_btn.clone(),
             )
@@ -442,7 +465,7 @@ impl SwitcherDaemon {
         }
         {
             let d = Rc::clone(daemon);
-            caption_wrap.connect_button_press_event(move |_, ev| {
+            caption_area.connect_button_press_event(move |_, ev| {
                 if ev.button() == 3 {
                     if let Ok(mut state) = d.try_borrow_mut() {
                         state.cancel_and_hide();
@@ -454,7 +477,7 @@ impl SwitcherDaemon {
         }
         {
             let d = Rc::clone(daemon);
-            caption_wrap.connect_scroll_event(move |_, ev| {
+            caption_area.connect_scroll_event(move |_, ev| {
                 if let Ok(state) = d.try_borrow() {
                     return state.handle_scroll(ev);
                 }
@@ -625,11 +648,20 @@ impl SwitcherDaemon {
         self.apps_fingerprint = fingerprint_app_dirs(&app_dirs);
         self.icon_index = DesktopIconIndex::build(&app_dirs);
 
+        self.sync_caption_height();
         if self.visible {
             for card in &self.cards {
                 card.preview_area.queue_draw();
             }
+            self.caption_area.queue_draw();
         }
+    }
+
+    fn sync_caption_height(&self) {
+        let ref_layout = self.caption_area.create_pango_layout(Some("Ag"));
+        let (_ink, log) = ref_layout.pixel_extents();
+        let height = (log.height() + 12).max(34);
+        self.caption_area.set_size_request(1, height);
     }
 
     fn refresh_if_stale(&mut self) {
@@ -821,7 +853,8 @@ impl SwitcherDaemon {
         );
 
         let needs_scroll = layout.needs_scroll;
-        self.caption_wrap
+        self.sync_caption_height();
+        self.caption_area
             .set_visible(self.config.show_selected_title);
         self.session = Some(session);
         self.layout = Some(layout);
@@ -847,7 +880,7 @@ impl SwitcherDaemon {
             self.right_nav_btn.hide();
         }
         if !self.config.show_selected_title {
-            self.caption_wrap.hide();
+            self.caption_area.hide();
         }
         self.update_scroll_indicators();
         self.window.present();
@@ -1068,7 +1101,13 @@ impl SwitcherDaemon {
             .get(target_idx)
             .or_else(|| sess.selected_window())
         {
-            self.caption_label.set_text(win.display_title());
+            let sanitized = win.display_title().replace(['\r', '\n', '\t'], " ");
+            let mut text = self.caption_text.borrow_mut();
+            if *text != sanitized {
+                *text = sanitized;
+                drop(text);
+                self.caption_area.queue_draw();
+            }
         }
     }
 

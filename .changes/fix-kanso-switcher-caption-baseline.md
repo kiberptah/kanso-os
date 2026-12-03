@@ -1,0 +1,1 @@
+- fix(kanso-switcher): render the single-line bottom caption in a fixed-height `DrawingArea` locked to the primary UI font's baseline so mixed-script fallback fonts with large logical line-gaps (e.g. Tibetan, hieroglyphs, combining marks) never resize the switcher or vertically clip regular text.
