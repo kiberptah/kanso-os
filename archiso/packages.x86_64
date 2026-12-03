@@ -32,6 +32,7 @@ kanso-desktop-config
 kanso-launcher
 kanso-prompter
 kanso-settings
+kanso-switcher
 
 # === Graphics, NVIDIA Open & Wayland Plumbing ===
 nvidia-open-dkms

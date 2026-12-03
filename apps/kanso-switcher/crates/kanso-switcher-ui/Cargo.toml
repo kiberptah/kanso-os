@@ -1,0 +1,18 @@
+[package]
+name = "kanso-switcher-ui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Kanso OS Horizontal Live-Preview Window Switcher (GTK3 / gtk-layer-shell / Rust, zero GNOME/KDE dependencies)"
+
+[[bin]]
+name = "kanso-switcher"
+path = "src/main.rs"
+
+[dependencies]
+clap = { version = "4", features = ["derive"] }
+gtk = "0.18"
+kanso-switcher-core = { path = "../kanso-switcher-core" }
+libc = "0.2"
+serde_json = "1"

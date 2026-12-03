@@ -1,0 +1,80 @@
+# `kanso-switcher` — Horizontal Live-Preview Window Switcher for Kanso OS
+
+* **Status:** `MVP` *(Replaces Wayfire's built-in 3D carousel `[switcher]` plugin for `Alt+Tab`)*
+* **Tech Stack:** Rust + GTK3 + `gtk-layer-shell` + Wayland `ext-image-copy-capture-v1` (zero GNOME, libadwaita, Qt, or KDE runtime dependencies)
+* **Architecture:** Pure headless library (`kanso-switcher-core`) + thin GTK3 / `wlr-layer-shell` resident daemon & CLI client (`kanso-switcher`)
+
+---
+
+## 1. Design Principles & Architecture
+
+1. **Horizontal Live-Preview Strip with Rounded Corners & App Icons Underneath:**
+   * Displays open windows in a single centered horizontal Acrylic row ordered by Most-Recently-Used (`last-focus-timestamp` from Wayfire IPC).
+   * Each window card shows a **live, aspect-preserving window preview with antialiased rounded corners** on top and its **resolved XDG/GTK app icon centered directly underneath**.
+   * A subtle single-line caption below the strip displays the currently selected window's title so multiple windows of the same app remain instantly distinguishable.
+   * When open windows exceed the monitor width threshold, the strip scrolls smoothly horizontally while keeping the selected card centered in view.
+2. **Resident Daemon + Instant Hold-`Alt` / Release-`Alt` Semantics:**
+   * Autostarted hidden by Wayfire (`kanso-switcher daemon`) listening on `$XDG_RUNTIME_DIR/kanso-switcher.sock`.
+   * Wayfire remains the **single source of truth for keybindings** (`wayfire.ini` `[command]` binds `<alt> KEY_TAB` → `kanso-switcher next` and `<alt> <shift> KEY_TAB` → `kanso-switcher prev`).
+   * While active on `Layer::Overlay` with `KeyboardMode::Exclusive`, the daemon tracks live `wl_keyboard` depressed keys & release events so releasing `Alt` commits focus immediately—including fast `Alt+Tab` taps where `Alt` was released before `wl_keyboard.enter`.
+   * Also supports interactive non-hold activation (`kanso-switcher show`), arrow keys (`Left`/`Right`/`Home`/`End`), `Tab`/`Shift+Tab`, `Enter`/`Space` to confirm, `Escape` or click-outside to cancel, and direct card click to switch.
+3. **Zero-Idle-Overhead Live Previews via `ext-image-copy-capture-v1`:**
+   * Connects to Kanso OS Wayfire's `ext-foreign-toplevel-list-v1`, `ext-foreign-toplevel-image-capture-source-v1`, and `ext-image-copy-capture-v1` globals on GTK's shared `wl_display`.
+   * Caches the most recent downscaled thumbnail per toplevel identifier for instant zero-blank re-opening and tears down all active capture sessions the instant the switcher hides (zero idle CPU/GPU load).
+4. **Unified Kanso Acrylic Design System:**
+   * Inherits `@kanso_*` Dark/Light design tokens directly from `~/.config/kanso/tokens.css` (`tokens-dark.css` / `tokens-light.css`) and reloads live when `kanso-theme-toggle` invokes `kanso-switcher reload`.
+   * Targets Wayfire Acrylic Kawase blur (`app_id is "kanso-switcher"`) and excludes `pixdecor` server-side decorations.
+5. **Decoupled Headless Core:**
+   * Configuration, path discovery, Wayfire IPC serialization/filtering/MRU sorting, switcher state machine, horizontal layout math, `.desktop` icon resolution, and daemon IPC live in `kanso-switcher-core` with zero GTK or Wayland linkage and full headless unit-test coverage.
+
+---
+
+## 2. CLI & IPC Interface
+
+| Command | Behavior |
+|---|---|
+| `kanso-switcher daemon [--show-on-start]` | Run the resident hidden GTK3/`gtk-layer-shell` daemon on `$XDG_RUNTIME_DIR/kanso-switcher.sock`. |
+| `kanso-switcher next [--all-workspaces]` | Open switcher (hold-`Alt` mode) selecting the next MRU window, or advance selection if already open. Auto-starts daemon if needed. |
+| `kanso-switcher prev [--all-workspaces]` | Open switcher (hold-`Alt` mode) selecting the previous MRU window, or move selection backward if already open. Auto-starts daemon if needed. |
+| `kanso-switcher show [--all-workspaces]` | Open switcher in interactive mode (stays open until `Enter`, click, or `Escape`). |
+| `kanso-switcher hide` | Cancel and hide the switcher if visible. |
+| `kanso-switcher reload` | Reload config, Kanso Acrylic CSS tokens, GTK icon theme, and `.desktop` icon index in the running daemon. |
+| `kanso-switcher status [--json]` | Report daemon reachability, visibility, and tracked window count. |
+| `kanso-switcher quit` | Gracefully stop the running daemon. |
+| `kanso-switcher check [--json]` | **Headless verification mode** (zero `WAYLAND_DISPLAY`/`DISPLAY` required): validates config, paths, icon index, and layout geometry. |
+| `kanso-switcher list [--all-workspaces] [--json]` | **Headless inspection mode**: dumps switchable windows in MRU order (if Wayfire IPC is reachable) or reports offline cleanly. |
+| `kanso-switcher --dry-run` | Headless summary of resolved paths, configuration, and layout metrics without opening a window. |
+
+---
+
+## 3. Configuration (`~/.config/kanso/switcher.json`)
+
+Optional JSON file (`schema_version = 1`; clean defaults apply when absent):
+
+* `preview_width_px` (default `248`): Maximum preview width per card.
+* `preview_height_px` (default `148`): Uniform preview height across the horizontal row.
+* `preview_corner_radius_px` (default `10`): Rounded corner radius for every window preview.
+* `icon_size_px` (default `36`): App icon size centered underneath each preview.
+* `card_spacing_px` (default `14`): Horizontal gap between cards.
+* `max_visible_width_ratio` (default `0.88`): Maximum fraction of monitor width before horizontal scrolling engages.
+* `workspace_filter` (`"current"` default | `"all"`): Show windows from the active workspace or all workspaces.
+* `include_minimized` (default `true`): Include minimized windows (unminimized automatically on commit).
+* `show_selected_title` (default `true`): Display a subtle centered title caption for the currently selected window beneath the row.
+* `capture_fps` (default `12`): Live preview refresh rate while the switcher is visible.
+
+---
+
+## 4. Non-Goals
+
+* Never depend on GNOME (`gnome-shell`, `libadwaita`, `gnome-desktop`) or KDE (`kf5-*`, `kf6-*`, `plasma-*`, `kio`) libraries.
+* Never steal global keybindings outside `wayfire.ini` (Wayfire remains the single source of truth so all shortcuts stay inspectable in `wcm`).
+* Never keep capture sessions running while the switcher is hidden.
+
+---
+
+## 5. Automated Acceptance Contract
+
+* `cargo fmt --check`, `cargo clippy -- -D warnings`, `cargo test` across `apps/kanso-switcher`.
+* Headless CLI checks (`kanso-switcher check`, `kanso-switcher check --json`, `kanso-switcher --dry-run`) succeed with `WAYLAND_DISPLAY` and `DISPLAY` unset.
+* Built Arch package passes `scripts/check-pkg-deps.sh` with zero GNOME/KDE dependency bleed.
+* Live Wayfire verification: daemon starts cleanly, `Alt+Tab` / `Alt+Shift+Tab` display all open windows in a horizontal row of rounded-corner live previews with app icons underneath, releasing `Alt` focuses (and unminimizes if needed) the selected window, and `kanso-theme-toggle` reloads Dark/Light styling cleanly.

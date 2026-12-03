@@ -64,6 +64,7 @@ class TestLintGuards(unittest.TestCase):
             "sfwbar",
             "kanso-launcher",
             "kanso-prompter",
+            "kanso-switcher",
             "swaync",
             "greetd-regreet",
             "pavucontrol",

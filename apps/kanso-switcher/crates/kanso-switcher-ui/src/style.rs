@@ -1,0 +1,166 @@
+use gtk::gdk::Screen;
+use gtk::prelude::{CssProviderExt, ObjectExt};
+use gtk::{CssProvider, Settings, StyleContext, STYLE_PROVIDER_PRIORITY_USER};
+use kanso_switcher_core::paths::{read_theme_mode, KansoSwitcherPaths, ThemeMode};
+use std::fs;
+
+const FALLBACK_TOKENS: &str = r#"
+@define-color kanso_bg           rgba(22, 22, 22, 0.70);
+@define-color kanso_bg_elevated  rgba(32, 32, 32, 0.24);
+@define-color kanso_bg_popover   rgba(24, 24, 24, 0.78);
+@define-color kanso_bg_bar       rgba(18, 18, 18, 0.68);
+@define-color kanso_border       rgba(255, 255, 255, 0.11);
+@define-color kanso_border_hi    rgba(255, 255, 255, 0.20);
+@define-color kanso_hover        rgba(255, 255, 255, 0.09);
+@define-color kanso_active       rgba(53, 132, 228, 0.24);
+@define-color kanso_accent       #3584e4;
+@define-color kanso_accent_fg    #ffffff;
+@define-color kanso_fg           #f2f2f2;
+@define-color kanso_fg_muted     #a6a6a6;
+@define-color kanso_urgent       #f87171;
+"#;
+
+const STATIC_SWITCHER_CSS: &str = r#"
+window.kanso-switcher-window,
+window.kanso-switcher-backdrop {
+    background-color: transparent;
+    background-image: none;
+    border: none;
+    box-shadow: none;
+}
+
+.kanso-switcher-frame {
+    background-color: @kanso_bg_popover;
+    color: @kanso_fg;
+    border: 1px solid @kanso_border_hi;
+    border-radius: 16px;
+    padding: 16px 18px 14px 18px;
+}
+
+.kanso-switcher-scroll,
+.kanso-switcher-scroll > viewport {
+    background-color: transparent;
+    border: none;
+}
+
+.kanso-switcher-row {
+    background-color: transparent;
+}
+
+.kanso-switcher-card {
+    background-color: transparent;
+    border: 1px solid transparent;
+    border-radius: 13px;
+    padding: 8px 8px 8px 8px;
+}
+
+.kanso-switcher-card:hover {
+    background-color: @kanso_hover;
+    border-color: @kanso_border;
+}
+
+.kanso-switcher-card.selected {
+    background-color: @kanso_active;
+    border-color: @kanso_accent;
+}
+
+.kanso-switcher-card.minimized .kanso-switcher-icon {
+    opacity: 0.76;
+}
+
+.kanso-switcher-icon {
+    margin-top: 2px;
+}
+
+.kanso-switcher-caption {
+    color: @kanso_fg;
+    font-size: 12px;
+    font-weight: 500;
+    margin-top: 8px;
+    padding: 0px 8px;
+}
+
+.kanso-switcher-scroll scrollbar,
+.kanso-switcher-scroll scrollbar:hover,
+.kanso-switcher-scroll scrollbar trough,
+.kanso-switcher-scroll scrollbar trough:hover {
+    background-color: transparent;
+    background-image: none;
+    border: none;
+    box-shadow: none;
+    margin: 4px 0px 0px 0px;
+    padding: 0px;
+    min-height: 8px;
+    opacity: 1;
+    transition: none;
+}
+
+.kanso-switcher-scroll scrollbar slider,
+.kanso-switcher-scroll scrollbar slider:hover,
+.kanso-switcher-scroll scrollbar slider:active {
+    min-height: 4px;
+    min-width: 36px;
+    margin: 2px 4px;
+    border: none;
+    border-radius: 99px;
+    background-color: @kanso_border_hi;
+    opacity: 1;
+    transition: none;
+}
+"#;
+
+pub fn create_provider(paths: &KansoSwitcherPaths) -> CssProvider {
+    let provider = CssProvider::new();
+    reload_provider(&provider, paths);
+    if let Some(screen) = Screen::default() {
+        StyleContext::add_provider_for_screen(&screen, &provider, STYLE_PROVIDER_PRIORITY_USER + 1);
+    }
+    provider
+}
+
+pub fn reload_provider(provider: &CssProvider, paths: &KansoSwitcherPaths) {
+    sync_gtk_settings(paths);
+
+    let active_tokens_file = match read_theme_mode(paths) {
+        ThemeMode::Dark => paths.tokens_dark_css(),
+        ThemeMode::Light => paths.tokens_light_css(),
+    };
+    let token_defs = fs::read_to_string(&active_tokens_file)
+        .or_else(|_| fs::read_to_string(paths.tokens_css()))
+        .unwrap_or_else(|_| FALLBACK_TOKENS.to_string());
+
+    let css = format!("{token_defs}\n{STATIC_SWITCHER_CSS}");
+    let _ = provider.load_from_data(css.as_bytes());
+}
+
+fn sync_gtk_settings(paths: &KansoSwitcherPaths) {
+    let Some(settings) = Settings::default() else {
+        return;
+    };
+    let ini_path = paths.config_dir().join("gtk-3.0").join("settings.ini");
+    let Ok(raw) = fs::read_to_string(ini_path) else {
+        return;
+    };
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with('[') {
+            continue;
+        }
+        if let Some((k, v)) = trimmed.split_once('=') {
+            let key = k.trim();
+            let val = v.trim();
+            match key {
+                "gtk-theme-name" | "gtk-icon-theme-name" | "gtk-font-name" => {
+                    if !val.is_empty() {
+                        settings.set_property(key, val);
+                    }
+                }
+                "gtk-application-prefer-dark-theme" => {
+                    let prefer_dark = val == "1" || val.eq_ignore_ascii_case("true");
+                    settings.set_property(key, prefer_dark);
+                }
+                _ => {}
+            }
+        }
+    }
+}

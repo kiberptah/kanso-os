@@ -266,6 +266,8 @@ build_one_pkgdir() {
         tar -C "${REPO_ROOT}/apps" --exclude='target' -czf "${stage_dir}/kanso-settings-src.tar.gz" kanso-settings
     elif [[ "${pkgname}" == "kanso-launcher" ]]; then
         tar -C "${REPO_ROOT}/apps" --exclude='target' -czf "${stage_dir}/kanso-launcher-src.tar.gz" kanso-launcher
+    elif [[ "${pkgname}" == "kanso-switcher" ]]; then
+        tar -C "${REPO_ROOT}/apps" --exclude='target' -czf "${stage_dir}/kanso-switcher-src.tar.gz" kanso-switcher
     elif [[ "${pkgname}" == "kanso-prompter" ]]; then
         tar -C "${REPO_ROOT}/apps" --exclude='target' -czf "${stage_dir}/kanso-prompter-src.tar.gz" kanso-prompter
     fi

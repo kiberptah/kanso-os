@@ -13,6 +13,7 @@ This directory contains:
   * `kanso-launcher/` — Packages `apps/kanso-launcher/` (taskbar-attached GTK3/`gtk-layer-shell`/Rust app launcher).
   * `kanso-prompter/` — Packages `apps/kanso-prompter/` (standalone D-Bus-activated GTK3/Rust `org.gnome.keyring.SystemPrompter` for `oo7-daemon`).
   * `kanso-settings/` — Packages `apps/kanso-settings/` (Stage 5).
+  * `kanso-switcher/` — Packages `apps/kanso-switcher/` (horizontal rounded-preview GTK3/`gtk-layer-shell`/Rust Alt+Tab window switcher).
   * `ttf-google-sans/` — Packages the official Google Fonts OFL `Google Sans` variable font family (`v14.000`).
 
 Every `target` package built here must pass `scripts/check-pkg-deps.sh` (zero GNOME/KDE dependency bleed).

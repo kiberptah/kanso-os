@@ -1,0 +1,1 @@
+- **kanso-settings (`0.1.0-26`), kanso-desktop-config (`0.1.0-29`):** Updated default Acrylic appearance values to match the tuned live desktop (`surface_opacity = 0.50`, `noise_strength = 0.030`, and derived `tokens-*.css`, `foot`, `pixdecor`, `kanso-theme-toggle`, and `greetd` defaults).

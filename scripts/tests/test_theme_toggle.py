@@ -70,10 +70,14 @@ class TestKansoThemeToggle(unittest.TestCase):
             self.assertEqual(parser["pixdecor"]["button_layout"], ":minimize,maximize,close")
             self.assertEqual(
                 parser["animate"]["fade_enabled_for"],
-                'type equals "overlay" & !(app_id is "sfwbar-preview") & !(app_id is "kanso-launcher-backdrop")',
+                'type equals "overlay" & !(app_id is "sfwbar-preview") & !(app_id is "kanso-launcher-backdrop") & !(app_id is "kanso-switcher") & !(app_id is "kanso-switcher-backdrop")',
             )
             self.assertEqual(parser["command"]["binding_launcher"], "<super>")
             self.assertEqual(parser["command"]["command_launcher"], "kanso-launcher toggle")
+            self.assertEqual(parser["command"]["binding_switcher_next"], "<alt> KEY_TAB")
+            self.assertEqual(parser["command"]["command_switcher_next"], "kanso-switcher next")
+            self.assertEqual(parser["command"]["binding_switcher_prev"], "<alt> <shift> KEY_TAB")
+            self.assertEqual(parser["command"]["command_switcher_prev"], "kanso-switcher prev")
             self.assertEqual(parser["command"]["binding_screenshot_full"], "KEY_SYSRQ | KEY_PRINT")
             self.assertNotIn("release_binding_launcher", parser["command"])
             self.assertEqual(parser["command"]["command_files"], "thunar")

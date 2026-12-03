@@ -1,0 +1,1 @@
+- feat(switcher): add dedicated `kanso-switcher` Rust/GTK3/`gtk-layer-shell` horizontal live-preview Alt+Tab window switcher with rounded-corner `ext-image-copy-capture-v1` previews and app icons underneath, replacing Wayfire's built-in 3D carousel `[switcher]` plugin.

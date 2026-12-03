@@ -200,13 +200,13 @@ impl AcrylicConfig {
                 kawase_offset: 1.00,
                 kawase_iterations: 2,
                 kawase_degrade: 6,
-                noise_strength: 0.050,
+                noise_strength: 0.030,
                 vibrancy: 0.25,
                 contrast: 1.00,
                 tint_color: RgbaColor::new(0.000, 0.000, 0.000, 1.0),
                 tint_alpha: 0.00,
                 window_opacity: 1.00,
-                surface_opacity: 0.70,
+                surface_opacity: 0.50,
                 inner_surface_opacity: 0.20,
                 corner_radius: 10,
                 border_size: 2,
@@ -221,13 +221,13 @@ impl AcrylicConfig {
                 kawase_offset: 1.00,
                 kawase_iterations: 2,
                 kawase_degrade: 6,
-                noise_strength: 0.050,
+                noise_strength: 0.030,
                 vibrancy: 0.25,
                 contrast: 1.00,
                 tint_color: RgbaColor::new(0.957, 0.965, 0.980, 1.0),
                 tint_alpha: 0.00,
                 window_opacity: 1.00,
-                surface_opacity: 0.70,
+                surface_opacity: 0.50,
                 inner_surface_opacity: 0.20,
                 corner_radius: 10,
                 border_size: 2,
@@ -320,15 +320,15 @@ struct PixdecorNeutralPalette {
 fn neutral_pixdecor_palette(mode: ThemeMode) -> PixdecorNeutralPalette {
     match mode {
         ThemeMode::Dark => PixdecorNeutralPalette {
-            fg: RgbaColor::new(0.125, 0.125, 0.125, 0.77),
-            bg: RgbaColor::new(0.086, 0.086, 0.086, 0.66),
+            fg: RgbaColor::new(0.125, 0.125, 0.125, 0.57),
+            bg: RgbaColor::new(0.086, 0.086, 0.086, 0.46),
             fg_text: RgbaColor::new(0.950, 0.950, 0.950, 1.0),
             bg_text: RgbaColor::new(0.640, 0.640, 0.640, 1.0),
             button: RgbaColor::new(0.950, 0.950, 0.950, 0.90),
         },
         ThemeMode::Light => PixdecorNeutralPalette {
-            fg: RgbaColor::new(0.965, 0.965, 0.965, 0.77),
-            bg: RgbaColor::new(0.925, 0.925, 0.925, 0.66),
+            fg: RgbaColor::new(0.965, 0.965, 0.965, 0.57),
+            bg: RgbaColor::new(0.925, 0.925, 0.925, 0.46),
             fg_text: RgbaColor::new(0.094, 0.094, 0.094, 1.0),
             bg_text: RgbaColor::new(0.380, 0.380, 0.380, 1.0),
             button: RgbaColor::new(0.094, 0.094, 0.094, 0.87),
@@ -1309,7 +1309,8 @@ mod tests {
         assert!((cfg.kawase_offset - 1.00).abs() < 1e-6);
         assert_eq!(cfg.kawase_iterations, 2);
         assert_eq!(cfg.kawase_degrade, 6);
-        assert!((cfg.noise_strength - 0.050).abs() < 1e-6);
+        assert!((cfg.noise_strength - 0.030).abs() < 1e-6);
+        assert!((cfg.surface_opacity - 0.50).abs() < 1e-6);
         assert_eq!(cfg.detect_preset(), Some(AcrylicPreset::Standard));
 
         cfg.window_opacity = 0.75;

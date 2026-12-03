@@ -337,10 +337,10 @@ list.kanso-font-list row:selected {
 "#;
 
 const FALLBACK_TOKENS: &str = r#"
-@define-color kanso_bg           rgba(22, 22, 22, 0.70);
+@define-color kanso_bg           rgba(22, 22, 22, 0.50);
 @define-color kanso_bg_elevated  rgba(32, 32, 32, 0.20);
-@define-color kanso_bg_popover   rgba(28, 28, 28, 0.80);
-@define-color kanso_bg_bar       rgba(18, 18, 18, 0.68);
+@define-color kanso_bg_popover   rgba(28, 28, 28, 0.60);
+@define-color kanso_bg_bar       rgba(18, 18, 18, 0.48);
 @define-color kanso_border       rgba(255, 255, 255, 0.11);
 @define-color kanso_border_hi    rgba(255, 255, 255, 0.18);
 @define-color kanso_hover        rgba(255, 255, 255, 0.09);
