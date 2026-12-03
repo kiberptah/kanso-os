@@ -126,6 +126,7 @@ impl SwitcherDaemon {
         window.add_events(
             EventMask::KEY_PRESS_MASK
                 | EventMask::KEY_RELEASE_MASK
+                | EventMask::BUTTON_PRESS_MASK
                 | EventMask::SCROLL_MASK
                 | EventMask::SMOOTH_SCROLL_MASK,
         );
@@ -159,7 +160,9 @@ impl SwitcherDaemon {
         scroll.set_overlay_scrolling(false);
         scroll.set_propagate_natural_height(true);
         scroll.set_propagate_natural_width(false);
-        scroll.add_events(EventMask::SCROLL_MASK | EventMask::SMOOTH_SCROLL_MASK);
+        scroll.add_events(
+            EventMask::BUTTON_PRESS_MASK | EventMask::SCROLL_MASK | EventMask::SMOOTH_SCROLL_MASK,
+        );
         scroll.style_context().add_class("kanso-switcher-scroll");
 
         let row_box = GtkBox::new(Orientation::Horizontal, config.card_spacing_px);
@@ -221,6 +224,32 @@ impl SwitcherDaemon {
                     state.cancel_and_hide();
                 }
                 glib::Propagation::Stop
+            });
+        }
+
+        // Right-click anywhere on the switcher strip or scroll viewport cancels without switching.
+        {
+            let d = Rc::clone(daemon);
+            window.connect_button_press_event(move |_, ev| {
+                if ev.button() == 3 {
+                    if let Ok(mut state) = d.try_borrow_mut() {
+                        state.cancel_and_hide();
+                    }
+                    return glib::Propagation::Stop;
+                }
+                glib::Propagation::Proceed
+            });
+        }
+        {
+            let d = Rc::clone(daemon);
+            scroll.connect_button_press_event(move |_, ev| {
+                if ev.button() == 3 {
+                    if let Ok(mut state) = d.try_borrow_mut() {
+                        state.cancel_and_hide();
+                    }
+                    return glib::Propagation::Stop;
+                }
+                glib::Propagation::Proceed
             });
         }
 
@@ -763,19 +792,25 @@ impl SwitcherDaemon {
                 });
             }
 
-            // Direct mouse click anywhere on a card switches to that window immediately.
+            // Left-click anywhere on a card switches to that window; right-click cancels.
             let d_click = Rc::clone(daemon_rc);
-            event_box.connect_button_press_event(move |_, ev| {
-                if ev.button() == 1 {
+            event_box.connect_button_press_event(move |_, ev| match ev.button() {
+                1 => {
                     if let Ok(mut state) = d_click.try_borrow_mut() {
                         if let Some(ref mut sess) = state.session {
                             sess.select(idx);
                         }
                         state.commit_and_hide();
                     }
-                    return glib::Propagation::Stop;
+                    glib::Propagation::Stop
                 }
-                glib::Propagation::Proceed
+                3 => {
+                    if let Ok(mut state) = d_click.try_borrow_mut() {
+                        state.cancel_and_hide();
+                    }
+                    glib::Propagation::Stop
+                }
+                _ => glib::Propagation::Proceed,
             });
 
             self.row_box.pack_start(&event_box, false, false, 0);

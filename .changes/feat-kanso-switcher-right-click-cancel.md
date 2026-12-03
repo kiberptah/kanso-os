@@ -1,0 +1,1 @@
+- feat(switcher): close `kanso-switcher` without switching windows on right mouse button click anywhere on screen (backdrop, strip, scrollbar, or window cards).
