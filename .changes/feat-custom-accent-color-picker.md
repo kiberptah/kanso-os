@@ -1,0 +1,1 @@
+- **kanso-settings (`0.1.0-29`):** Replaced the GTK `ColorButton` dialog in the Appearance **Accent Color** row with a full custom inline popover color selector supporting interactive 2D Saturation/Value + Hue canvas picking, dynamic RGB (`0–255`) and HSV (`H 0–360°`, `S/V 0–100%`) sliders and numeric entries, and direct Hex code input (`#RGB`, `#RRGGBB`, with or without `#`).

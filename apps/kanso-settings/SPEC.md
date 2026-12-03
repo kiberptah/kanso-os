@@ -6,7 +6,7 @@
 
 ## Goals (MVP — Stage 5)
 1. **Appearance & Acrylic Page (`--page appearance`):**
-   * Atomic **Dark / Light** mode switch invoking `kanso-theme-toggle`, **Accent Color** picker (swatches + custom color controlling all sliders, toggles, buttons, checkboxes, selections, and `kanso-launcher`), and **Acrylic Preset** dropdown (*Subtle*, *Standard*, *Performance* — zero transparency & zero blur). All non-accent window surfaces, borders, and chrome are strictly neutral grayscale (`R == G == B`).
+   * Atomic **Dark / Light** mode switch invoking `kanso-theme-toggle`, **Accent Color** picker (quick swatches + full custom RGB/HSV/Hex color selector controlling all sliders, toggles, buttons, checkboxes, selections, and `kanso-launcher`), and **Acrylic Preset** dropdown (*Subtle*, *Standard*, *Performance* — zero transparency & zero blur). All non-accent window surfaces, borders, and chrome are strictly neutral grayscale (`R == G == B`).
    * Explicit live **Unfocused Window Opacity** (focused/selected window, fullscreen & exempt apps stay 100%, maintained live via Wayfire IPC `watch-opacity`), **Glass Surface Opacity**, and **Inner Section Opacity** (`@kanso_bg_elevated`), plus live Acrylic Kawase blur sliders (`kawase_offset`, `kawase_iterations`, `kawase_degrade`, `vibrancy`, `contrast`, `tint_color`, `tint_alpha`, `noise_strength`) with directly editable numeric inputs and scroll-wheel / PageUp-PageDown protection.
    * `pixdecor` rounded corners (`overlay_engine = rounded_corners`), border thickness, drop shadow radius (default `4px`), per-app opacity/blur exemptions, compact fixed bottom **Undo/Redo** bar (`Ctrl+Z` / `Ctrl+Shift+Z` / `Ctrl+Y` scoped to the active menu), and **Reset Defaults**.
 2. **Wallpaper Page (`--page wallpaper`):**

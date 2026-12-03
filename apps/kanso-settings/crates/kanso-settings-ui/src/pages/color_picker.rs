@@ -1,0 +1,999 @@
+use crate::pages::{disable_scroll_wheel, preserve_page_scroll_across_popover};
+use gtk::cairo::{Context, LinearGradient};
+use gtk::gdk::EventMask;
+use gtk::glib;
+use gtk::prelude::*;
+use gtk::{
+    Align, Box as GtkBox, Button, DrawingArea, Entry, IconSize, Image, Label, MenuButton,
+    Orientation, Popover, PopoverConstraint, PositionType, Stack, StackTransitionType,
+};
+use kanso_settings_core::acrylic::{HsvColor, RgbaColor};
+use std::cell::{Cell, RefCell};
+use std::f64::consts::PI;
+use std::rc::Rc;
+
+const CANVAS_W: i32 = 272;
+const CANVAS_H: i32 = 156;
+const SLIDER_PAD: f64 = 8.0;
+
+type ColorCallback = Rc<dyn Fn(RgbaColor, bool)>;
+
+#[derive(Debug, Clone, Copy)]
+struct PickerState {
+    rgb: (u8, u8, u8),
+    /// Hue in `0.0..=360.0` (kept unclamped at 360 while dragging so the right edge doesn't snap to 0).
+    h: f64,
+    /// Saturation `0.0..=1.0`.
+    s: f64,
+    /// Value / brightness `0.0..=1.0`.
+    v: f64,
+}
+
+impl PickerState {
+    fn from_rgba(color: RgbaColor) -> Self {
+        let rgb = color.to_rgb_u8();
+        let hsv = RgbaColor::from_rgb_u8(rgb.0, rgb.1, rgb.2).to_hsv();
+        Self {
+            rgb,
+            h: hsv.h,
+            s: hsv.s,
+            v: hsv.v,
+        }
+    }
+
+    fn set_rgb(&mut self, r: u8, g: u8, b: u8) {
+        self.rgb = (r, g, b);
+        let hsv = RgbaColor::from_rgb_u8(r, g, b).to_hsv();
+        // Preserve current hue when moving to neutral gray/black/white so the hue slider doesn't jump
+        if hsv.s > 1e-6 && hsv.v > 1e-6 {
+            self.h = hsv.h;
+        }
+        self.s = hsv.s;
+        self.v = hsv.v;
+    }
+
+    fn set_hsv(&mut self, h: f64, s: f64, v: f64) {
+        self.h = h.clamp(0.0, 360.0);
+        self.s = s.clamp(0.0, 1.0);
+        self.v = v.clamp(0.0, 1.0);
+        self.rgb = RgbaColor::from_hsv(self.h, self.s, self.v).to_rgb_u8();
+    }
+
+    fn rgba(self) -> RgbaColor {
+        RgbaColor::from_rgb_u8(self.rgb.0, self.rgb.1, self.rgb.2)
+    }
+
+    fn hsv(self) -> HsvColor {
+        HsvColor {
+            h: self.h,
+            s: self.s,
+            v: self.v,
+        }
+    }
+
+    fn hex(self) -> String {
+        self.rgba().to_hex()
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SkipEntry {
+    None,
+    Hex,
+    R,
+    G,
+    B,
+    H,
+    S,
+    V,
+}
+
+#[derive(Clone, Copy)]
+enum ChannelKind {
+    Hue,
+    R,
+    G,
+    B,
+    S,
+    V,
+}
+
+struct PickerWidgets {
+    trigger_swatch: DrawingArea,
+    trigger_hex_lbl: Label,
+    preview_swatch: DrawingArea,
+    sv_canvas: DrawingArea,
+    hue_bar: DrawingArea,
+    hex_entry: Entry,
+    r_bar: DrawingArea,
+    g_bar: DrawingArea,
+    b_bar: DrawingArea,
+    h_bar: DrawingArea,
+    s_bar: DrawingArea,
+    v_bar: DrawingArea,
+    r_entry: Entry,
+    g_entry: Entry,
+    b_entry: Entry,
+    h_entry: Entry,
+    s_entry: Entry,
+    v_entry: Entry,
+}
+
+/// Full custom color selector popover supporting 2D SV + Hue canvas, exact RGB (0–255),
+/// exact HSV (H 0–360°, S 0–100%, V 0–100%), and direct Hex (`#RGB` / `#RRGGBB`) codes.
+#[derive(Clone)]
+pub struct ColorPickerButton {
+    pub button: MenuButton,
+    state: Rc<RefCell<PickerState>>,
+    syncing: Rc<Cell<bool>>,
+    widgets: Rc<PickerWidgets>,
+    callback: Rc<RefCell<Option<ColorCallback>>>,
+}
+
+impl ColorPickerButton {
+    pub fn new(initial: RgbaColor) -> Self {
+        let state = Rc::new(RefCell::new(PickerState::from_rgba(initial)));
+        let syncing = Rc::new(Cell::new(false));
+        let callback: Rc<RefCell<Option<ColorCallback>>> = Rc::new(RefCell::new(None));
+
+        // ── Trigger Button (swatch + hex code + chevron) ────────────────────
+        let button = MenuButton::new();
+        button.style_context().add_class("kanso-font-btn");
+        button.style_context().add_class("kanso-color-trigger-btn");
+        button.set_tooltip_text(Some("Custom color picker (RGB, HSV, Hex)"));
+        disable_scroll_wheel(&button);
+
+        let btn_box = GtkBox::new(Orientation::Horizontal, 7);
+        let trigger_swatch = DrawingArea::new();
+        trigger_swatch.set_size_request(18, 18);
+        trigger_swatch.set_valign(Align::Center);
+        {
+            let state = state.clone();
+            trigger_swatch.connect_draw(move |da, cr| {
+                let a = da.allocation();
+                draw_swatch(
+                    cr,
+                    a.width() as f64,
+                    a.height() as f64,
+                    5.0,
+                    state.borrow().rgba(),
+                );
+                glib::Propagation::Proceed
+            });
+        }
+
+        let trigger_hex_lbl = Label::new(Some(&state.borrow().hex()));
+        trigger_hex_lbl
+            .style_context()
+            .add_class("kanso-color-trigger-hex");
+        trigger_hex_lbl.set_valign(Align::Center);
+
+        let arrow = Image::from_icon_name(Some("pan-down-symbolic"), IconSize::Menu);
+        arrow.set_pixel_size(13);
+
+        btn_box.pack_start(&trigger_swatch, false, false, 0);
+        btn_box.pack_start(&trigger_hex_lbl, false, false, 0);
+        btn_box.pack_end(&arrow, false, false, 0);
+        button.add(&btn_box);
+
+        // ── Popover Container ───────────────────────────────────────────────
+        let popover = Popover::new(Some(&button));
+        popover.set_position(PositionType::Bottom);
+        popover.set_constrain_to(PopoverConstraint::Window);
+        popover.style_context().add_class("kanso-font-popover");
+        popover.style_context().add_class("kanso-color-popover");
+
+        let root = GtkBox::new(Orientation::Vertical, 10);
+        root.set_margin_top(12);
+        root.set_margin_bottom(12);
+        root.set_margin_start(12);
+        root.set_margin_end(12);
+        root.set_width_request(CANVAS_W);
+
+        // 1. 2D Saturation × Value Canvas
+        let sv_canvas = DrawingArea::new();
+        sv_canvas.set_size_request(CANVAS_W, CANVAS_H);
+        sv_canvas.add_events(
+            EventMask::BUTTON_PRESS_MASK
+                | EventMask::BUTTON_RELEASE_MASK
+                | EventMask::POINTER_MOTION_MASK
+                | EventMask::BUTTON1_MOTION_MASK,
+        );
+        disable_scroll_wheel(&sv_canvas);
+        {
+            let state = state.clone();
+            sv_canvas.connect_draw(move |da, cr| {
+                let a = da.allocation();
+                draw_sv_canvas(cr, a.width() as f64, a.height() as f64, *state.borrow());
+                glib::Propagation::Proceed
+            });
+        }
+        root.pack_start(&sv_canvas, false, false, 0);
+
+        // 2. Full-Spectrum Hue Slider Bar
+        let hue_bar = make_channel_bar(CANVAS_W, 18, state.clone(), ChannelKind::Hue);
+        root.pack_start(&hue_bar, false, false, 0);
+
+        // 3. Preview Swatch + Hex Input Row
+        let hex_row = GtkBox::new(Orientation::Horizontal, 8);
+        let preview_swatch = DrawingArea::new();
+        preview_swatch.set_size_request(38, 28);
+        preview_swatch.set_valign(Align::Center);
+        {
+            let state = state.clone();
+            preview_swatch.connect_draw(move |da, cr| {
+                let a = da.allocation();
+                draw_swatch(
+                    cr,
+                    a.width() as f64,
+                    a.height() as f64,
+                    7.0,
+                    state.borrow().rgba(),
+                );
+                glib::Propagation::Proceed
+            });
+        }
+
+        let hex_lbl = Label::new(Some("Hex"));
+        hex_lbl.style_context().add_class("kanso-muted");
+        hex_lbl.set_valign(Align::Center);
+
+        let hex_entry = Entry::new();
+        hex_entry.set_text(&state.borrow().hex());
+        hex_entry.set_max_length(9);
+        hex_entry.set_placeholder_text(Some("#rrggbb"));
+        hex_entry.style_context().add_class("kanso-value-entry");
+        hex_entry.style_context().add_class("kanso-color-hex-entry");
+        hex_entry.set_hexpand(true);
+
+        hex_row.pack_start(&preview_swatch, false, false, 0);
+        hex_row.pack_start(&hex_lbl, false, false, 0);
+        hex_row.pack_start(&hex_entry, true, true, 0);
+        root.pack_start(&hex_row, false, false, 0);
+
+        // 4. RGB / HSV Mode Switcher
+        let mode_row = GtkBox::new(Orientation::Horizontal, 6);
+        let rgb_mode_btn = Button::with_label("RGB");
+        let hsv_mode_btn = Button::with_label("HSV");
+        rgb_mode_btn.set_hexpand(true);
+        hsv_mode_btn.set_hexpand(true);
+        style_mode_toggle(&rgb_mode_btn, &hsv_mode_btn, true);
+        mode_row.pack_start(&rgb_mode_btn, true, true, 0);
+        mode_row.pack_start(&hsv_mode_btn, true, true, 0);
+        root.pack_start(&mode_row, false, false, 0);
+
+        // 5. RGB & HSV Channel Sliders + Numeric Inputs Stack
+        let stack = Stack::new();
+        stack.set_transition_type(StackTransitionType::None);
+        stack.set_homogeneous(true);
+
+        let rgb_page = GtkBox::new(Orientation::Vertical, 6);
+        let (r_row, r_bar, r_entry) = make_channel_row("R", "", state.clone(), ChannelKind::R);
+        let (g_row, g_bar, g_entry) = make_channel_row("G", "", state.clone(), ChannelKind::G);
+        let (b_row, b_bar, b_entry) = make_channel_row("B", "", state.clone(), ChannelKind::B);
+        rgb_page.pack_start(&r_row, false, false, 0);
+        rgb_page.pack_start(&g_row, false, false, 0);
+        rgb_page.pack_start(&b_row, false, false, 0);
+
+        let hsv_page = GtkBox::new(Orientation::Vertical, 6);
+        let (h_row, h_bar, h_entry) = make_channel_row("H", "°", state.clone(), ChannelKind::Hue);
+        let (s_row, s_bar, s_entry) = make_channel_row("S", "%", state.clone(), ChannelKind::S);
+        let (v_row, v_bar, v_entry) = make_channel_row("V", "%", state.clone(), ChannelKind::V);
+        hsv_page.pack_start(&h_row, false, false, 0);
+        hsv_page.pack_start(&s_row, false, false, 0);
+        hsv_page.pack_start(&v_row, false, false, 0);
+
+        stack.add_named(&rgb_page, "rgb");
+        stack.add_named(&hsv_page, "hsv");
+        stack.set_visible_child_name("rgb");
+        root.pack_start(&stack, false, false, 0);
+
+        {
+            let stack = stack.clone();
+            let rgb_b = rgb_mode_btn.clone();
+            let hsv_b = hsv_mode_btn.clone();
+            rgb_mode_btn.connect_clicked(move |_| {
+                stack.set_visible_child_name("rgb");
+                style_mode_toggle(&rgb_b, &hsv_b, true);
+            });
+        }
+        {
+            let stack = stack.clone();
+            let rgb_b = rgb_mode_btn.clone();
+            let hsv_b = hsv_mode_btn.clone();
+            hsv_mode_btn.connect_clicked(move |_| {
+                stack.set_visible_child_name("hsv");
+                style_mode_toggle(&rgb_b, &hsv_b, false);
+            });
+        }
+
+        root.show_all();
+        popover.add(&root);
+        button.set_popover(Some(&popover));
+        preserve_page_scroll_across_popover(&button, &popover);
+
+        let widgets = Rc::new(PickerWidgets {
+            trigger_swatch,
+            trigger_hex_lbl,
+            preview_swatch,
+            sv_canvas,
+            hue_bar,
+            hex_entry,
+            r_bar,
+            g_bar,
+            b_bar,
+            h_bar,
+            s_bar,
+            v_bar,
+            r_entry,
+            g_entry,
+            b_entry,
+            h_entry,
+            s_entry,
+            v_entry,
+        });
+
+        let picker = Self {
+            button,
+            state,
+            syncing,
+            widgets,
+            callback,
+        };
+        picker.sync_ui(SkipEntry::None);
+        picker.wire_interactions();
+        picker
+    }
+
+    pub fn set_color_quiet(&self, color: RgbaColor) {
+        let (r, g, b) = color.to_rgb_u8();
+        self.state.borrow_mut().set_rgb(r, g, b);
+        self.sync_ui(SkipEntry::None);
+    }
+
+    pub fn connect_changed<F>(&self, on_change: F)
+    where
+        F: Fn(RgbaColor, bool) + 'static,
+    {
+        *self.callback.borrow_mut() = Some(Rc::new(on_change));
+    }
+
+    fn emit_change(&self, commit: bool) {
+        let color = self.state.borrow().rgba();
+        let cb = self.callback.borrow().clone();
+        if let Some(f) = cb {
+            f(color, commit);
+        }
+    }
+
+    fn sync_ui(&self, skip: SkipEntry) {
+        self.syncing.set(true);
+        let st = *self.state.borrow();
+        let hex = st.hex();
+        let (r, g, b) = st.rgb;
+        let h_deg = st.h.round().clamp(0.0, 360.0) as i32;
+        let s_pct = (st.s * 100.0).round().clamp(0.0, 100.0) as i32;
+        let v_pct = (st.v * 100.0).round().clamp(0.0, 100.0) as i32;
+
+        let w = &self.widgets;
+        w.trigger_hex_lbl.set_text(&hex);
+        w.trigger_swatch.queue_draw();
+        w.preview_swatch.queue_draw();
+        w.sv_canvas.queue_draw();
+        w.hue_bar.queue_draw();
+        w.r_bar.queue_draw();
+        w.g_bar.queue_draw();
+        w.b_bar.queue_draw();
+        w.h_bar.queue_draw();
+        w.s_bar.queue_draw();
+        w.v_bar.queue_draw();
+
+        if skip != SkipEntry::Hex {
+            w.hex_entry.set_text(&hex);
+            w.hex_entry
+                .style_context()
+                .remove_class("kanso-hex-invalid");
+        }
+        if skip != SkipEntry::R {
+            w.r_entry.set_text(&r.to_string());
+        }
+        if skip != SkipEntry::G {
+            w.g_entry.set_text(&g.to_string());
+        }
+        if skip != SkipEntry::B {
+            w.b_entry.set_text(&b.to_string());
+        }
+        if skip != SkipEntry::H {
+            w.h_entry.set_text(&h_deg.to_string());
+        }
+        if skip != SkipEntry::S {
+            w.s_entry.set_text(&s_pct.to_string());
+        }
+        if skip != SkipEntry::V {
+            w.v_entry.set_text(&v_pct.to_string());
+        }
+
+        self.syncing.set(false);
+    }
+
+    fn wire_interactions(&self) {
+        // 1. 2D Saturation × Value Canvas press / drag / release
+        {
+            let picker = self.clone();
+            let dragging = Rc::new(Cell::new(false));
+            let update_sv = Rc::new(move |da: &DrawingArea, x: f64, y: f64, commit: bool| {
+                let a = da.allocation();
+                let w = (a.width() as f64).max(1.0);
+                let h = (a.height() as f64).max(1.0);
+                let sat = (x / w).clamp(0.0, 1.0);
+                let val = (1.0 - y / h).clamp(0.0, 1.0);
+                {
+                    let mut st = picker.state.borrow_mut();
+                    let cur_h = st.h;
+                    st.set_hsv(cur_h, sat, val);
+                }
+                picker.sync_ui(SkipEntry::None);
+                picker.emit_change(commit);
+            });
+
+            {
+                let dragging = dragging.clone();
+                let update_sv = update_sv.clone();
+                self.widgets
+                    .sv_canvas
+                    .connect_button_press_event(move |da, ev| {
+                        if ev.button() == 1 {
+                            dragging.set(true);
+                            let (x, y) = ev.position();
+                            update_sv(da, x, y, false);
+                            return glib::Propagation::Stop;
+                        }
+                        glib::Propagation::Proceed
+                    });
+            }
+            {
+                let dragging = dragging.clone();
+                let update_sv = update_sv.clone();
+                self.widgets
+                    .sv_canvas
+                    .connect_motion_notify_event(move |da, ev| {
+                        if dragging.get() {
+                            let (x, y) = ev.position();
+                            update_sv(da, x, y, false);
+                            return glib::Propagation::Stop;
+                        }
+                        glib::Propagation::Proceed
+                    });
+            }
+            {
+                let dragging = dragging.clone();
+                let update_sv = update_sv.clone();
+                self.widgets
+                    .sv_canvas
+                    .connect_button_release_event(move |da, ev| {
+                        if ev.button() == 1 && dragging.get() {
+                            dragging.set(false);
+                            let (x, y) = ev.position();
+                            update_sv(da, x, y, true);
+                            return glib::Propagation::Stop;
+                        }
+                        glib::Propagation::Proceed
+                    });
+            }
+        }
+
+        // 2. Hue bar + RGB/HSV gradient slider bars
+        self.wire_bar(&self.widgets.hue_bar, ChannelKind::Hue);
+        self.wire_bar(&self.widgets.r_bar, ChannelKind::R);
+        self.wire_bar(&self.widgets.g_bar, ChannelKind::G);
+        self.wire_bar(&self.widgets.b_bar, ChannelKind::B);
+        self.wire_bar(&self.widgets.h_bar, ChannelKind::Hue);
+        self.wire_bar(&self.widgets.s_bar, ChannelKind::S);
+        self.wire_bar(&self.widgets.v_bar, ChannelKind::V);
+
+        // 3. Hex Entry (live 6-digit parsing + 3/6/8-digit commit on Enter/focus-out)
+        {
+            let picker = self.clone();
+            self.widgets.hex_entry.connect_changed(move |entry| {
+                if picker.syncing.get() {
+                    return;
+                }
+                let raw = entry.text();
+                let trimmed = raw.trim();
+                let stripped = trimmed.strip_prefix('#').unwrap_or(trimmed);
+                if stripped.len() == 6 {
+                    if let Some(col) = RgbaColor::from_hex_str(trimmed) {
+                        let (r, g, b) = col.to_rgb_u8();
+                        picker.state.borrow_mut().set_rgb(r, g, b);
+                        entry.style_context().remove_class("kanso-hex-invalid");
+                        picker.sync_ui(SkipEntry::Hex);
+                        picker.emit_change(false);
+                        return;
+                    }
+                }
+                if stripped.len() == 3 && RgbaColor::from_hex_str(trimmed).is_some() {
+                    entry.style_context().remove_class("kanso-hex-invalid");
+                } else {
+                    entry.style_context().add_class("kanso-hex-invalid");
+                }
+            });
+        }
+        {
+            let commit_hex: Rc<dyn Fn(&Entry)> = {
+                let picker = self.clone();
+                Rc::new(move |entry: &Entry| {
+                    if picker.syncing.get() {
+                        return;
+                    }
+                    let raw = entry.text();
+                    if let Some(col) = RgbaColor::from_hex_str(&raw) {
+                        let (r, g, b) = col.to_rgb_u8();
+                        picker.state.borrow_mut().set_rgb(r, g, b);
+                        picker.sync_ui(SkipEntry::None);
+                        picker.emit_change(true);
+                    } else {
+                        // Revert invalid input cleanly back to current color
+                        picker.sync_ui(SkipEntry::None);
+                    }
+                })
+            };
+            {
+                let commit_hex = commit_hex.clone();
+                self.widgets.hex_entry.connect_activate(move |entry| {
+                    commit_hex(entry);
+                });
+            }
+            {
+                let commit_hex = commit_hex.clone();
+                self.widgets
+                    .hex_entry
+                    .connect_focus_out_event(move |entry, _| {
+                        commit_hex(entry);
+                        glib::Propagation::Proceed
+                    });
+            }
+        }
+
+        // 4. Numeric RGB & HSV entries
+        self.wire_channel_entry(&self.widgets.r_entry, ChannelKind::R, SkipEntry::R, 255);
+        self.wire_channel_entry(&self.widgets.g_entry, ChannelKind::G, SkipEntry::G, 255);
+        self.wire_channel_entry(&self.widgets.b_entry, ChannelKind::B, SkipEntry::B, 255);
+        self.wire_channel_entry(&self.widgets.h_entry, ChannelKind::Hue, SkipEntry::H, 360);
+        self.wire_channel_entry(&self.widgets.s_entry, ChannelKind::S, SkipEntry::S, 100);
+        self.wire_channel_entry(&self.widgets.v_entry, ChannelKind::V, SkipEntry::V, 100);
+    }
+
+    fn wire_bar(&self, bar: &DrawingArea, kind: ChannelKind) {
+        let picker = self.clone();
+        let dragging = Rc::new(Cell::new(false));
+        let apply_t = Rc::new(move |da: &DrawingArea, x: f64, commit: bool| {
+            let w = (da.allocation().width() as f64).max(1.0);
+            let span = (w - 2.0 * SLIDER_PAD).max(1.0);
+            let t = ((x - SLIDER_PAD) / span).clamp(0.0, 1.0);
+            {
+                let mut st = picker.state.borrow_mut();
+                match kind {
+                    ChannelKind::Hue => {
+                        let (s, v) = (st.s, st.v);
+                        st.set_hsv(t * 360.0, s, v);
+                    }
+                    ChannelKind::R => {
+                        let (_, g, b) = st.rgb;
+                        st.set_rgb((t * 255.0).round() as u8, g, b);
+                    }
+                    ChannelKind::G => {
+                        let (r, _, b) = st.rgb;
+                        st.set_rgb(r, (t * 255.0).round() as u8, b);
+                    }
+                    ChannelKind::B => {
+                        let (r, g, _) = st.rgb;
+                        st.set_rgb(r, g, (t * 255.0).round() as u8);
+                    }
+                    ChannelKind::S => {
+                        let (h, v) = (st.h, st.v);
+                        st.set_hsv(h, t, v);
+                    }
+                    ChannelKind::V => {
+                        let (h, s) = (st.h, st.s);
+                        st.set_hsv(h, s, t);
+                    }
+                }
+            }
+            picker.sync_ui(SkipEntry::None);
+            picker.emit_change(commit);
+        });
+
+        {
+            let dragging = dragging.clone();
+            let apply_t = apply_t.clone();
+            bar.connect_button_press_event(move |da, ev| {
+                if ev.button() == 1 {
+                    dragging.set(true);
+                    let (x, _) = ev.position();
+                    apply_t(da, x, false);
+                    return glib::Propagation::Stop;
+                }
+                glib::Propagation::Proceed
+            });
+        }
+        {
+            let dragging = dragging.clone();
+            let apply_t = apply_t.clone();
+            bar.connect_motion_notify_event(move |da, ev| {
+                if dragging.get() {
+                    let (x, _) = ev.position();
+                    apply_t(da, x, false);
+                    return glib::Propagation::Stop;
+                }
+                glib::Propagation::Proceed
+            });
+        }
+        {
+            let dragging = dragging.clone();
+            let apply_t = apply_t.clone();
+            bar.connect_button_release_event(move |da, ev| {
+                if ev.button() == 1 && dragging.get() {
+                    dragging.set(false);
+                    let (x, _) = ev.position();
+                    apply_t(da, x, true);
+                    return glib::Propagation::Stop;
+                }
+                glib::Propagation::Proceed
+            });
+        }
+    }
+
+    fn wire_channel_entry(&self, entry: &Entry, kind: ChannelKind, skip: SkipEntry, max: i32) {
+        let apply_val = {
+            let picker = self.clone();
+            Rc::new(move |val: i32, skip_self: SkipEntry, commit: bool| {
+                let clamped = val.clamp(0, max);
+                {
+                    let mut st = picker.state.borrow_mut();
+                    match kind {
+                        ChannelKind::Hue => {
+                            let (s, v) = (st.s, st.v);
+                            st.set_hsv(clamped as f64, s, v);
+                        }
+                        ChannelKind::R => {
+                            let (_, g, b) = st.rgb;
+                            st.set_rgb(clamped as u8, g, b);
+                        }
+                        ChannelKind::G => {
+                            let (r, _, b) = st.rgb;
+                            st.set_rgb(r, clamped as u8, b);
+                        }
+                        ChannelKind::B => {
+                            let (r, g, _) = st.rgb;
+                            st.set_rgb(r, g, clamped as u8);
+                        }
+                        ChannelKind::S => {
+                            let (h, v) = (st.h, st.v);
+                            st.set_hsv(h, clamped as f64 / 100.0, v);
+                        }
+                        ChannelKind::V => {
+                            let (h, s) = (st.h, st.s);
+                            st.set_hsv(h, s, clamped as f64 / 100.0);
+                        }
+                    }
+                }
+                picker.sync_ui(skip_self);
+                picker.emit_change(commit);
+            })
+        };
+
+        {
+            let picker = self.clone();
+            let apply_val = apply_val.clone();
+            entry.connect_changed(move |e| {
+                if picker.syncing.get() {
+                    return;
+                }
+                if let Some(v) = parse_channel_int(&e.text()) {
+                    if (0..=max).contains(&v) {
+                        apply_val(v, skip, false);
+                    }
+                }
+            });
+        }
+        {
+            let picker = self.clone();
+            let apply_val = apply_val.clone();
+            let commit_entry = Rc::new(move |e: &Entry| {
+                if picker.syncing.get() {
+                    return;
+                }
+                if let Some(v) = parse_channel_int(&e.text()) {
+                    apply_val(v, SkipEntry::None, true);
+                } else {
+                    picker.sync_ui(SkipEntry::None);
+                }
+            });
+            {
+                let commit_entry = commit_entry.clone();
+                entry.connect_activate(move |e| commit_entry(e));
+            }
+            {
+                let commit_entry = commit_entry.clone();
+                entry.connect_focus_out_event(move |e, _| {
+                    commit_entry(e);
+                    glib::Propagation::Proceed
+                });
+            }
+        }
+    }
+}
+
+fn parse_channel_int(raw: &str) -> Option<i32> {
+    let cleaned = raw
+        .trim()
+        .trim_end_matches('%')
+        .trim_end_matches('°')
+        .trim();
+    if cleaned.is_empty() {
+        return None;
+    }
+    cleaned.parse::<f64>().ok().map(|v| v.round() as i32)
+}
+
+fn style_mode_toggle(rgb_btn: &Button, hsv_btn: &Button, is_rgb: bool) {
+    for b in [rgb_btn, hsv_btn] {
+        b.style_context().remove_class("kanso-btn-active");
+        b.style_context().remove_class("kanso-btn-secondary");
+        b.style_context().add_class("kanso-color-mode-btn");
+    }
+    if is_rgb {
+        rgb_btn.style_context().add_class("kanso-btn-active");
+        hsv_btn.style_context().add_class("kanso-btn-secondary");
+    } else {
+        hsv_btn.style_context().add_class("kanso-btn-active");
+        rgb_btn.style_context().add_class("kanso-btn-secondary");
+    }
+}
+
+fn make_channel_bar(
+    width: i32,
+    height: i32,
+    state: Rc<RefCell<PickerState>>,
+    kind: ChannelKind,
+) -> DrawingArea {
+    let bar = DrawingArea::new();
+    bar.set_size_request(width, height);
+    bar.add_events(
+        EventMask::BUTTON_PRESS_MASK
+            | EventMask::BUTTON_RELEASE_MASK
+            | EventMask::POINTER_MOTION_MASK
+            | EventMask::BUTTON1_MOTION_MASK,
+    );
+    disable_scroll_wheel(&bar);
+    bar.connect_draw(move |da, cr| {
+        let a = da.allocation();
+        draw_channel_bar(
+            cr,
+            a.width() as f64,
+            a.height() as f64,
+            *state.borrow(),
+            kind,
+        );
+        glib::Propagation::Proceed
+    });
+    bar
+}
+
+fn make_channel_row(
+    label: &str,
+    unit: &str,
+    state: Rc<RefCell<PickerState>>,
+    kind: ChannelKind,
+) -> (GtkBox, DrawingArea, Entry) {
+    let row = GtkBox::new(Orientation::Horizontal, 6);
+
+    let lbl = Label::new(Some(label));
+    lbl.style_context().add_class("kanso-color-chan-label");
+    lbl.set_width_chars(2);
+    lbl.set_xalign(0.0);
+    lbl.set_valign(Align::Center);
+
+    let bar = make_channel_bar(168, 18, state, kind);
+    bar.set_hexpand(true);
+    bar.set_valign(Align::Center);
+
+    let entry = Entry::new();
+    entry.set_width_chars(4);
+    entry.set_max_width_chars(4);
+    entry.set_max_length(4);
+    entry.set_alignment(1.0);
+    entry.style_context().add_class("kanso-value-entry");
+    entry.set_valign(Align::Center);
+
+    row.pack_start(&lbl, false, false, 0);
+    row.pack_start(&bar, true, true, 0);
+    row.pack_start(&entry, false, false, 0);
+
+    if !unit.is_empty() {
+        let unit_lbl = Label::new(Some(unit));
+        unit_lbl.style_context().add_class("kanso-unit-label");
+        unit_lbl.set_xalign(0.0);
+        unit_lbl.set_valign(Align::Center);
+        row.pack_start(&unit_lbl, false, false, 0);
+    }
+
+    (row, bar, entry)
+}
+
+fn draw_rounded_rect(cr: &Context, x: f64, y: f64, w: f64, h: f64, r: f64) {
+    let r = r.min(w * 0.5).min(h * 0.5).max(0.0);
+    cr.new_sub_path();
+    cr.arc(x + w - r, y + r, r, -PI * 0.5, 0.0);
+    cr.arc(x + w - r, y + h - r, r, 0.0, PI * 0.5);
+    cr.arc(x + r, y + h - r, r, PI * 0.5, PI);
+    cr.arc(x + r, y + r, r, PI, 1.5 * PI);
+    cr.close_path();
+}
+
+fn draw_swatch(cr: &Context, w: f64, h: f64, radius: f64, color: RgbaColor) {
+    draw_rounded_rect(cr, 0.5, 0.5, (w - 1.0).max(1.0), (h - 1.0).max(1.0), radius);
+    cr.set_source_rgb(color.r, color.g, color.b);
+    let _ = cr.fill_preserve();
+    cr.set_source_rgba(1.0, 1.0, 1.0, 0.24);
+    cr.set_line_width(1.0);
+    let _ = cr.stroke();
+}
+
+fn draw_sv_canvas(cr: &Context, w: f64, h: f64, st: PickerState) {
+    let pure_hue = RgbaColor::from_hsv(st.h, 1.0, 1.0);
+    let _ = cr.save();
+    draw_rounded_rect(cr, 0.5, 0.5, (w - 1.0).max(1.0), (h - 1.0).max(1.0), 8.0);
+    cr.clip();
+
+    // Horizontal white -> pure hue gradient (exact S interpolation)
+    let horiz = LinearGradient::new(0.0, 0.0, w, 0.0);
+    horiz.add_color_stop_rgba(0.0, 1.0, 1.0, 1.0, 1.0);
+    horiz.add_color_stop_rgba(1.0, pure_hue.r, pure_hue.g, pure_hue.b, 1.0);
+    let _ = cr.set_source(&horiz);
+    cr.rectangle(0.0, 0.0, w, h);
+    let _ = cr.fill();
+
+    // Vertical transparent -> black gradient (exact V scaling)
+    let vert = LinearGradient::new(0.0, 0.0, 0.0, h);
+    vert.add_color_stop_rgba(0.0, 0.0, 0.0, 0.0, 0.0);
+    vert.add_color_stop_rgba(1.0, 0.0, 0.0, 0.0, 1.0);
+    let _ = cr.set_source(&vert);
+    cr.rectangle(0.0, 0.0, w, h);
+    let _ = cr.fill();
+
+    // Subtle border
+    draw_rounded_rect(cr, 0.5, 0.5, (w - 1.0).max(1.0), (h - 1.0).max(1.0), 8.0);
+    cr.set_source_rgba(1.0, 1.0, 1.0, 0.16);
+    cr.set_line_width(1.0);
+    let _ = cr.stroke();
+
+    // Active reticle indicator
+    let cx = (st.s * w).clamp(6.0, (w - 6.0).max(6.0));
+    let cy = ((1.0 - st.v) * h).clamp(6.0, (h - 6.0).max(6.0));
+    let cur = st.rgba();
+    cr.arc(cx, cy, 7.0, 0.0, 2.0 * PI);
+    cr.set_source_rgba(0.0, 0.0, 0.0, 0.65);
+    cr.set_line_width(2.0);
+    let _ = cr.stroke();
+
+    cr.arc(cx, cy, 5.5, 0.0, 2.0 * PI);
+    cr.set_source_rgb(cur.r, cur.g, cur.b);
+    let _ = cr.fill_preserve();
+    cr.set_source_rgba(1.0, 1.0, 1.0, 0.96);
+    cr.set_line_width(1.8);
+    let _ = cr.stroke();
+
+    let _ = cr.restore();
+}
+
+fn draw_channel_bar(cr: &Context, w: f64, h: f64, st: PickerState, kind: ChannelKind) {
+    let track_h = 10.0;
+    let track_y = (h - track_h) * 0.5;
+    let track_x = SLIDER_PAD;
+    let track_w = (w - 2.0 * SLIDER_PAD).max(1.0);
+
+    let grad = LinearGradient::new(track_x, 0.0, track_x + track_w, 0.0);
+    let (t, thumb_col) = match kind {
+        ChannelKind::Hue => {
+            grad.add_color_stop_rgb(0.0 / 6.0, 1.0, 0.0, 0.0);
+            grad.add_color_stop_rgb(1.0 / 6.0, 1.0, 1.0, 0.0);
+            grad.add_color_stop_rgb(2.0 / 6.0, 0.0, 1.0, 0.0);
+            grad.add_color_stop_rgb(3.0 / 6.0, 0.0, 1.0, 1.0);
+            grad.add_color_stop_rgb(4.0 / 6.0, 0.0, 0.0, 1.0);
+            grad.add_color_stop_rgb(5.0 / 6.0, 1.0, 0.0, 1.0);
+            grad.add_color_stop_rgb(1.0, 1.0, 0.0, 0.0);
+            (
+                (st.h / 360.0).clamp(0.0, 1.0),
+                RgbaColor::from_hsv(st.h, 1.0, 1.0),
+            )
+        }
+        ChannelKind::R => {
+            let (r, g, b) = st.rgb;
+            let lo = RgbaColor::from_rgb_u8(0, g, b);
+            let hi = RgbaColor::from_rgb_u8(255, g, b);
+            grad.add_color_stop_rgb(0.0, lo.r, lo.g, lo.b);
+            grad.add_color_stop_rgb(1.0, hi.r, hi.g, hi.b);
+            (r as f64 / 255.0, st.rgba())
+        }
+        ChannelKind::G => {
+            let (r, g, b) = st.rgb;
+            let lo = RgbaColor::from_rgb_u8(r, 0, b);
+            let hi = RgbaColor::from_rgb_u8(r, 255, b);
+            grad.add_color_stop_rgb(0.0, lo.r, lo.g, lo.b);
+            grad.add_color_stop_rgb(1.0, hi.r, hi.g, hi.b);
+            (g as f64 / 255.0, st.rgba())
+        }
+        ChannelKind::B => {
+            let (r, g, b) = st.rgb;
+            let lo = RgbaColor::from_rgb_u8(r, g, 0);
+            let hi = RgbaColor::from_rgb_u8(r, g, 255);
+            grad.add_color_stop_rgb(0.0, lo.r, lo.g, lo.b);
+            grad.add_color_stop_rgb(1.0, hi.r, hi.g, hi.b);
+            (b as f64 / 255.0, st.rgba())
+        }
+        ChannelKind::S => {
+            let hsv = st.hsv();
+            let lo = RgbaColor::from_hsv(hsv.h, 0.0, hsv.v);
+            let hi = RgbaColor::from_hsv(hsv.h, 1.0, hsv.v);
+            grad.add_color_stop_rgb(0.0, lo.r, lo.g, lo.b);
+            grad.add_color_stop_rgb(1.0, hi.r, hi.g, hi.b);
+            (hsv.s.clamp(0.0, 1.0), st.rgba())
+        }
+        ChannelKind::V => {
+            let hsv = st.hsv();
+            let lo = RgbaColor::from_hsv(hsv.h, hsv.s, 0.0);
+            let hi = RgbaColor::from_hsv(hsv.h, hsv.s, 1.0);
+            grad.add_color_stop_rgb(0.0, lo.r, lo.g, lo.b);
+            grad.add_color_stop_rgb(1.0, hi.r, hi.g, hi.b);
+            (hsv.v.clamp(0.0, 1.0), st.rgba())
+        }
+    };
+
+    // Track pill
+    draw_rounded_rect(cr, track_x, track_y, track_w, track_h, track_h * 0.5);
+    let _ = cr.set_source(&grad);
+    let _ = cr.fill_preserve();
+    cr.set_source_rgba(1.0, 1.0, 1.0, 0.18);
+    cr.set_line_width(1.0);
+    let _ = cr.stroke();
+
+    // Thumb indicator
+    let cx = track_x + t * track_w;
+    let cy = h * 0.5;
+    cr.arc(cx, cy, 7.0, 0.0, 2.0 * PI);
+    cr.set_source_rgba(0.0, 0.0, 0.0, 0.55);
+    cr.set_line_width(2.0);
+    let _ = cr.stroke();
+
+    cr.arc(cx, cy, 5.8, 0.0, 2.0 * PI);
+    cr.set_source_rgb(thumb_col.r, thumb_col.g, thumb_col.b);
+    let _ = cr.fill_preserve();
+    cr.set_source_rgba(1.0, 1.0, 1.0, 0.96);
+    cr.set_line_width(1.8);
+    let _ = cr.stroke();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn picker_state_preserves_hue_when_entering_neutral_gray() {
+        let mut st = PickerState::from_rgba(RgbaColor::from_hex_str("#3584e4").unwrap());
+        let orig_h = st.h;
+        assert!(orig_h > 200.0 && orig_h < 220.0);
+        st.set_rgb(128, 128, 128);
+        assert!((st.h - orig_h).abs() < 1e-6);
+        assert!((st.s - 0.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn parses_channel_numbers_with_optional_units() {
+        assert_eq!(parse_channel_int("255"), Some(255));
+        assert_eq!(parse_channel_int(" 180° "), Some(180));
+        assert_eq!(parse_channel_int("75%"), Some(75));
+        assert_eq!(parse_channel_int(""), None);
+        assert_eq!(parse_channel_int("abc"), None);
+    }
+}

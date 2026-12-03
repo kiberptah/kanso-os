@@ -188,6 +188,45 @@ button.kanso-swatch-red    { background-color: #e01b24; }
 button.kanso-swatch-amber  { background-color: #e5a50a; }
 button.kanso-swatch-gray   { background-color: #8a8a8a; }
 
+button.kanso-color-trigger-btn {
+    padding: 4px 9px;
+    min-height: 26px;
+}
+
+.kanso-color-trigger-hex {
+    font-family: monospace;
+    font-size: 12px;
+    font-weight: 600;
+    color: @kanso_fg;
+}
+
+popover.kanso-color-popover {
+    padding: 0;
+}
+
+entry.kanso-color-hex-entry {
+    min-height: 26px;
+    padding: 3px 8px;
+}
+
+entry.kanso-hex-invalid,
+entry.kanso-hex-invalid:focus {
+    border-color: @kanso_urgent;
+}
+
+button.kanso-color-mode-btn {
+    padding: 4px 10px;
+    font-size: 12px;
+    min-height: 24px;
+}
+
+.kanso-color-chan-label {
+    font-family: monospace;
+    font-size: 12px;
+    font-weight: 700;
+    color: @kanso_fg_muted;
+}
+
 button.kanso-btn-secondary {
     background-image: none;
     background-color: @kanso_hover;

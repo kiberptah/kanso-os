@@ -76,6 +76,30 @@ impl AcrylicPreset {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct HsvColor {
+    /// Hue in degrees (`0.0..=360.0`).
+    pub h: f64,
+    /// Saturation (`0.0..=1.0`).
+    pub s: f64,
+    /// Value / brightness (`0.0..=1.0`).
+    pub v: f64,
+}
+
+impl HsvColor {
+    pub fn new(h: f64, s: f64, v: f64) -> Self {
+        Self {
+            h: h.rem_euclid(360.0),
+            s: s.clamp(0.0, 1.0),
+            v: v.clamp(0.0, 1.0),
+        }
+    }
+
+    pub fn to_rgba(self) -> RgbaColor {
+        RgbaColor::from_hsv(self.h, self.s, self.v)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct RgbaColor {
     pub r: f64,
     pub g: f64,
@@ -88,10 +112,30 @@ impl RgbaColor {
         Self { r, g, b, a }
     }
 
-    pub fn from_wayfire_str(raw: &str) -> Option<Self> {
-        let trimmed = raw.trim().trim_start_matches('\\');
-        if let Some(hex) = trimmed.strip_prefix('#') {
-            if hex.len() == 6 || hex.len() == 8 {
+    pub fn from_rgb_u8(r: u8, g: u8, b: u8) -> Self {
+        Self {
+            r: r as f64 / 255.0,
+            g: g as f64 / 255.0,
+            b: b as f64 / 255.0,
+            a: 1.0,
+        }
+    }
+
+    /// Parses `#RGB`, `RGB`, `#RRGGBB`, `RRGGBB`, `#RRGGBBAA`, or `RRGGBBAA` hex color strings.
+    pub fn from_hex_str(raw: &str) -> Option<Self> {
+        let trimmed = raw.trim();
+        let hex = trimmed.strip_prefix('#').unwrap_or(trimmed);
+        if !hex.is_ascii() {
+            return None;
+        }
+        match hex.len() {
+            3 => {
+                let r = u8::from_str_radix(&hex[0..1], 16).ok()? * 17;
+                let g = u8::from_str_radix(&hex[1..2], 16).ok()? * 17;
+                let b = u8::from_str_radix(&hex[2..3], 16).ok()? * 17;
+                Some(Self::from_rgb_u8(r, g, b))
+            }
+            6 | 8 => {
                 let r = u8::from_str_radix(&hex[0..2], 16).ok()? as f64 / 255.0;
                 let g = u8::from_str_radix(&hex[2..4], 16).ok()? as f64 / 255.0;
                 let b = u8::from_str_radix(&hex[4..6], 16).ok()? as f64 / 255.0;
@@ -100,9 +144,62 @@ impl RgbaColor {
                 } else {
                     1.0
                 };
-                return Some(Self { r, g, b, a });
+                Some(Self { r, g, b, a })
             }
-            return None;
+            _ => None,
+        }
+    }
+
+    pub fn from_hsv(h: f64, s: f64, v: f64) -> Self {
+        let h = h.rem_euclid(360.0);
+        let s = s.clamp(0.0, 1.0);
+        let v = v.clamp(0.0, 1.0);
+        let c = v * s;
+        let hp = h / 60.0;
+        let x = c * (1.0 - ((hp % 2.0) - 1.0).abs());
+        let m = v - c;
+        let (r1, g1, b1) = match hp.floor() as i32 {
+            0 => (c, x, 0.0),
+            1 => (x, c, 0.0),
+            2 => (0.0, c, x),
+            3 => (0.0, x, c),
+            4 => (x, 0.0, c),
+            _ => (c, 0.0, x),
+        };
+        Self {
+            r: (r1 + m).clamp(0.0, 1.0),
+            g: (g1 + m).clamp(0.0, 1.0),
+            b: (b1 + m).clamp(0.0, 1.0),
+            a: 1.0,
+        }
+    }
+
+    pub fn to_hsv(self) -> HsvColor {
+        let r = self.r.clamp(0.0, 1.0);
+        let g = self.g.clamp(0.0, 1.0);
+        let b = self.b.clamp(0.0, 1.0);
+        let max = r.max(g).max(b);
+        let min = r.min(g).min(b);
+        let delta = max - min;
+
+        let v = max;
+        let s = if max <= 1e-12 { 0.0 } else { delta / max };
+        let h = if delta <= 1e-12 {
+            0.0
+        } else if (max - r).abs() <= 1e-12 {
+            60.0 * (((g - b) / delta).rem_euclid(6.0))
+        } else if (max - g).abs() <= 1e-12 {
+            60.0 * (((b - r) / delta) + 2.0)
+        } else {
+            60.0 * (((r - g) / delta) + 4.0)
+        };
+        HsvColor::new(h, s, v)
+    }
+
+    pub fn from_wayfire_str(raw: &str) -> Option<Self> {
+        let trimmed = raw.trim().trim_start_matches('\\');
+        if trimmed.starts_with('#') {
+            return Self::from_hex_str(trimmed);
         }
         let parts: Vec<f64> = trimmed
             .split_whitespace()
@@ -1302,6 +1399,87 @@ mod tests {
         let from_hex = RgbaColor::from_wayfire_str("#14161eff").unwrap();
         assert!((from_hex.r - 0.078).abs() < 0.01);
         assert!((from_hex.a - 1.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn parses_flexible_hex_codes_and_rejects_invalid_inputs() {
+        assert_eq!(
+            RgbaColor::from_hex_str("#3584e4").unwrap().to_rgb_u8(),
+            (53, 132, 228)
+        );
+        assert_eq!(
+            RgbaColor::from_hex_str("  3584E4 ").unwrap().to_rgb_u8(),
+            (53, 132, 228)
+        );
+        assert_eq!(
+            RgbaColor::from_hex_str("#f0a").unwrap().to_rgb_u8(),
+            (255, 0, 170)
+        );
+        assert_eq!(
+            RgbaColor::from_hex_str("abc").unwrap().to_rgb_u8(),
+            (170, 187, 204)
+        );
+        let with_alpha = RgbaColor::from_hex_str("#11223380").unwrap();
+        assert_eq!(with_alpha.to_rgb_u8(), (0x11, 0x22, 0x33));
+        assert!((with_alpha.a - (0x80 as f64 / 255.0)).abs() < 1e-4);
+
+        assert!(RgbaColor::from_hex_str("").is_none());
+        assert!(RgbaColor::from_hex_str("#12").is_none());
+        assert!(RgbaColor::from_hex_str("#12345").is_none());
+        assert!(RgbaColor::from_hex_str("#zzzzzz").is_none());
+        assert!(RgbaColor::from_hex_str("#🔥12345").is_none());
+    }
+
+    #[test]
+    fn roundtrip_rgb_and_hsv_across_all_sectors_and_neutrals() {
+        let samples = [
+            (255, 0, 0, 0.0, 1.0, 1.0),
+            (255, 255, 0, 60.0, 1.0, 1.0),
+            (0, 255, 0, 120.0, 1.0, 1.0),
+            (0, 255, 255, 180.0, 1.0, 1.0),
+            (0, 0, 255, 240.0, 1.0, 1.0),
+            (255, 0, 255, 300.0, 1.0, 1.0),
+            (0, 0, 0, 0.0, 0.0, 0.0),
+            (255, 255, 255, 0.0, 0.0, 1.0),
+            (128, 128, 128, 0.0, 0.0, 128.0 / 255.0),
+        ];
+        for (r, g, b, exp_h, exp_s, exp_v) in samples {
+            let col = RgbaColor::from_rgb_u8(r, g, b);
+            let hsv = col.to_hsv();
+            assert!(
+                (hsv.h - exp_h).abs() < 1e-6,
+                "hue mismatch for ({r},{g},{b})"
+            );
+            assert!(
+                (hsv.s - exp_s).abs() < 1e-6,
+                "sat mismatch for ({r},{g},{b})"
+            );
+            assert!(
+                (hsv.v - exp_v).abs() < 1e-6,
+                "val mismatch for ({r},{g},{b})"
+            );
+            let back = hsv.to_rgba();
+            assert_eq!(back.to_rgb_u8(), (r, g, b));
+        }
+
+        // Arbitrary accent colors roundtrip accurately
+        for hex in [
+            "#3584e4", "#2ec27e", "#9141ac", "#e01b24", "#e5a50a", "#1f8a70",
+        ] {
+            let col = RgbaColor::from_hex_str(hex).unwrap();
+            let back = col.to_hsv().to_rgba();
+            assert_eq!(back.to_hex(), hex);
+        }
+
+        // Hue wrapping at 360 and negative angles
+        assert_eq!(
+            RgbaColor::from_hsv(360.0, 1.0, 1.0).to_rgb_u8(),
+            (255, 0, 0)
+        );
+        assert_eq!(
+            RgbaColor::from_hsv(-60.0, 1.0, 1.0).to_rgb_u8(),
+            (255, 0, 255)
+        );
     }
 
     #[test]

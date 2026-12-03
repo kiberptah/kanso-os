@@ -1,4 +1,5 @@
 pub mod appearance;
+pub mod color_picker;
 pub mod fonts;
 pub mod input;
 pub mod taskbar;
@@ -58,7 +59,7 @@ pub fn find_ancestor_scrolled_window<W: IsA<Widget>>(widget: &W) -> Option<Scrol
 
 /// Preserves the enclosing page's `ScrolledWindow` vertical scroll position across
 /// `Popover` open/close cycles so GTK3 focus transfers never jump the page to the top.
-fn preserve_page_scroll_across_popover(button: &MenuButton, popover: &Popover) {
+pub(crate) fn preserve_page_scroll_across_popover(button: &MenuButton, popover: &Popover) {
     let saved_scroll: Rc<Cell<Option<f64>>> = Rc::new(Cell::new(None));
     {
         let saved_scroll = saved_scroll.clone();

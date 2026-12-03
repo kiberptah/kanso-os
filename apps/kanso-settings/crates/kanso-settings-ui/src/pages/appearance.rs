@@ -1,3 +1,4 @@
+use crate::pages::color_picker::ColorPickerButton;
 use crate::pages::{
     add_card_separator, make_card, make_page_scaffold_with_undo, make_setting_row,
     schedule_refocus_own_window, DropdownButton, EditableSlider, PageUndoHandle,
@@ -19,7 +20,7 @@ use std::time::Duration;
 
 struct AppearanceHandles {
     preset_dropdown: DropdownButton,
-    accent_color: ColorButton,
+    accent_color: ColorPickerButton,
     offset: EditableSlider,
     iterations: EditableSlider,
     degrade: EditableSlider,
@@ -175,15 +176,8 @@ pub fn build_appearance_page(
             swatch_buttons.push((btn, col));
         }
     }
-    let accent_color_btn = ColorButton::with_rgba(&RGBA::new(
-        initial.accent_color.r,
-        initial.accent_color.g,
-        initial.accent_color.b,
-        1.0,
-    ));
-    accent_color_btn.set_use_alpha(false);
-    accent_color_btn.set_tooltip_text(Some("Choose any custom Accent Color"));
-    accent_ctrl.pack_start(&accent_color_btn, false, false, 4);
+    let accent_color_btn = ColorPickerButton::new(initial.accent_color);
+    accent_ctrl.pack_start(&accent_color_btn.button, false, false, 4);
     theme_card.pack_start(&accent_row, false, false, 0);
     body.pack_start(&theme_card, false, false, 0);
 
@@ -745,7 +739,7 @@ pub fn build_appearance_page(
         |cfg, v| cfg.translucent_app_alpha = v,
     );
 
-    // Wire Accent Color swatches & custom color picker
+    // Wire Accent Color swatches & custom RGB/HSV/Hex color picker
     for (btn, swatch_col) in swatch_buttons {
         let state = state.clone();
         let handles = handles.clone();
@@ -755,12 +749,7 @@ pub fn build_appearance_page(
         btn.connect_clicked(move |_| {
             state.borrow_mut().accent_color = swatch_col;
             suppress.set(true);
-            handles.accent_color.set_rgba(&RGBA::new(
-                swatch_col.r,
-                swatch_col.g,
-                swatch_col.b,
-                1.0,
-            ));
+            handles.accent_color.set_color_quiet(swatch_col);
             suppress.set(false);
             schedule(true);
             record();
@@ -770,15 +759,19 @@ pub fn build_appearance_page(
         let state = state.clone();
         let suppress = suppress.clone();
         let schedule = schedule_live_apply.clone();
+        let schedule_hist = schedule_history_commit.clone();
         let record = record_history_now.clone();
-        handles.accent_color.connect_color_set(move |btn| {
+        handles.accent_color.connect_changed(move |col, commit| {
             if suppress.get() {
                 return;
             }
-            let c = btn.rgba();
-            state.borrow_mut().accent_color = RgbaColor::new(c.red(), c.green(), c.blue(), 1.0);
+            state.borrow_mut().accent_color = col;
             schedule(true);
-            record();
+            if commit {
+                record();
+            } else {
+                schedule_hist();
+            }
         });
     }
 
@@ -970,12 +963,7 @@ fn sync_widgets_from_state(h: &AppearanceHandles, cfg: &AcrylicConfig, suppress:
         .map(AcrylicPreset::label)
         .unwrap_or("Custom");
     h.preset_dropdown.set_label_quiet(preset_lbl);
-    h.accent_color.set_rgba(&RGBA::new(
-        cfg.accent_color.r,
-        cfg.accent_color.g,
-        cfg.accent_color.b,
-        1.0,
-    ));
+    h.accent_color.set_color_quiet(cfg.accent_color);
     h.window_opacity.set_value_quiet(cfg.window_opacity);
     h.surface_opacity.set_value_quiet(cfg.surface_opacity);
     h.inner_surface_opacity

@@ -296,11 +296,13 @@ fn run_appearance_cli(
         acrylic.inner_surface_opacity = op.clamp(0.00, 1.00);
     }
     if let Some(accent_str) = accent_color {
-        let Some(c) = RgbaColor::from_wayfire_str(&accent_str) else {
+        let Some(c) = RgbaColor::from_hex_str(&accent_str)
+            .or_else(|| RgbaColor::from_wayfire_str(&accent_str))
+        else {
             eprintln!("error: invalid --accent-color '{accent_str}' (expected #rrggbb)");
             return ExitCode::from(2);
         };
-        acrylic.accent_color = c;
+        acrylic.accent_color = c.with_alpha(1.0);
     }
 
     match apply_acrylic_config(paths, &acrylic, dry_run) {
