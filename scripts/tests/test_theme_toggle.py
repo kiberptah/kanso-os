@@ -72,8 +72,10 @@ class TestKansoThemeToggle(unittest.TestCase):
                 parser["animate"]["fade_enabled_for"],
                 'type equals "overlay" & !(app_id is "sfwbar-preview") & !(app_id is "kanso-launcher-backdrop")',
             )
-            self.assertEqual(parser["command"]["release_binding_launcher"], "<super>")
+            self.assertEqual(parser["command"]["binding_launcher"], "<super>")
             self.assertEqual(parser["command"]["command_launcher"], "kanso-launcher toggle")
+            self.assertEqual(parser["command"]["binding_screenshot_full"], "KEY_SYSRQ | KEY_PRINT")
+            self.assertNotIn("release_binding_launcher", parser["command"])
             self.assertEqual(parser["command"]["command_files"], "thunar")
 
             # Toggle back light -> dark (implicit toggle)
