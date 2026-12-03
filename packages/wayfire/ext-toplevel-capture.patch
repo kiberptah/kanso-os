@@ -1,9 +1,12 @@
+diff --git a/plugins/protocols/ext-toplevel.cpp b/plugins/protocols/ext-toplevel.cpp
+index 18618460..80995227 100644
 --- a/plugins/protocols/ext-toplevel.cpp
 +++ b/plugins/protocols/ext-toplevel.cpp
-@@ -1,10 +1,17 @@
+@@ -1,10 +1,19 @@
  #include "wayfire/core.hpp"
  #include "wayfire/debug.hpp"
 +#include "wayfire/render.hpp"
++#include "wayfire/render-manager.hpp"
 +#include "wayfire/scene-operations.hpp"
 +#include "wayfire/scene-render.hpp"
 +#include "wayfire/seat.hpp"
@@ -11,6 +14,7 @@
  #include <wayfire/output-layout.hpp>
  #include "wayfire/util.hpp"
  #include "wayfire/view.hpp"
++#include <algorithm>
 +#include <cstdlib>
  #include <memory>
 +#include <sys/stat.h>
@@ -18,7 +22,7 @@
  #include <wayfire/plugin.hpp>
  #include <wayfire/nonstd/wlroots-full.hpp>
  #include <wayfire/toplevel-view.hpp>
-@@ -16,9 +23,402 @@
+@@ -16,9 +25,559 @@
  
  extern "C"
  {
@@ -59,9 +63,12 @@
 +    ~wf_toplevel_capture_source_t()
 +    {
 +        idle_emit.disconnect();
-+        throttle_timer.disconnect();
++        fallback_timer.disconnect();
++        on_frame_done.disconnect();
++        on_output_removed.disconnect();
 +        on_geometry_changed.disconnect();
 +        on_set_output.disconnect();
++        bound_output = nullptr;
 +        instance_manager.reset();
 +        wlr_ext_image_capture_source_v1_finish(&wrapper.base);
 +        aux_buf.free();
@@ -255,6 +262,87 @@
 +            output);
 +    }
 +
++    static int64_t monotonic_now_ns()
++    {
++        struct timespec ts{};
++        clock_gettime(CLOCK_MONOTONIC, &ts);
++        return static_cast<int64_t>(ts.tv_sec) * 1000000000LL + ts.tv_nsec;
++    }
++
++    static int64_t get_frame_interval_ns(wf::output_t *output)
++    {
++        int32_t refresh_mhz = (output && output->handle) ? output->handle->refresh : 0;
++        if (refresh_mhz <= 0)
++        {
++            refresh_mhz = 60000;
++        }
++
++        // Convert millihertz to frame duration in nanoseconds; clamp to [2ms (500Hz), 33.3ms (30Hz)]
++        const int64_t ns = 1000000000000LL / refresh_mhz;
++        return std::clamp<int64_t>(ns, 2000000LL, 33333333LL);
++    }
++
++    void connect_output(wf::output_t *output)
++    {
++        if (bound_output == output)
++        {
++            return;
++        }
++
++        on_frame_done.disconnect();
++        bound_output = output;
++        if (bound_output && num_started > 0)
++        {
++            bound_output->connect(&on_frame_done);
++        }
++    }
++
++    void schedule_paced_emit()
++    {
++        if (num_started == 0 || !frame_requested || idle_emit.is_connected())
++        {
++            return;
++        }
++
++        auto *output = resolve_output();
++        connect_output(output);
++
++        const int64_t now_ns      = monotonic_now_ns();
++        const int64_t interval_ns = get_frame_interval_ns(output);
++        const int64_t elapsed_ns  = has_emitted_frame ? (now_ns - last_emit_ns) : interval_ns;
++
++        if (!has_emitted_frame || (pending_schedule && elapsed_ns >= interval_ns))
++        {
++            fallback_timer.disconnect();
++            idle_emit.run_once([this] ()
++            {
++                if (frame_requested && num_started > 0)
++                {
++                    render_and_emit_frame();
++                }
++            });
++            return;
++        }
++
++        if (!fallback_timer.is_connected())
++        {
++            const int64_t remaining_ns = std::max<int64_t>(0, interval_ns - elapsed_ns);
++            // Round up + 1ms when waiting for the next refresh slot so bound_output's
++            // vblank frame_done_signal wins on visible windows, while minimized or
++            // offscreen windows still pace smoothly to the output refresh rate.
++            uint32_t delay_ms = static_cast<uint32_t>((remaining_ns + 999999LL) / 1000000LL);
++            delay_ms = (delay_ms == 0) ? 1 : (delay_ms + 1);
++
++            fallback_timer.set_timeout(delay_ms, [this] ()
++            {
++                if (frame_requested && num_started > 0 && (dirty || pending_schedule))
++                {
++                    render_and_emit_frame();
++                }
++            });
++        }
++    }
++
 +    void start()
 +    {
 +        num_started++;
@@ -265,6 +353,8 @@
 +
 +        update_constraints(true);
 +        rebuild_instance_manager();
++        wf::get_core().output_layout->connect(&on_output_removed);
++        connect_output(resolve_output());
 +        if (view)
 +        {
 +            view->connect(&on_geometry_changed);
@@ -286,42 +376,67 @@
 +        }
 +
 +        idle_emit.disconnect();
-+        throttle_timer.disconnect();
++        fallback_timer.disconnect();
++        on_frame_done.disconnect();
++        on_output_removed.disconnect();
 +        on_geometry_changed.disconnect();
 +        on_set_output.disconnect();
++        bound_output = nullptr;
 +        instance_manager.reset();
 +        aux_buf.free();
 +        frame_requested = false;
 +        dirty = false;
++        pending_schedule = false;
++        has_emitted_frame = false;
++        last_emit_ns = 0;
 +    }
 +
 +    void request_frame(bool schedule_frame)
 +    {
 +        frame_requested = true;
-+        if (schedule_frame || dirty)
++        if (num_started == 0)
 +        {
-+            idle_emit.run_once([this] () { render_and_emit_frame(); });
++            return;
 +        }
-+    }
 +
-+    void handle_damage()
-+    {
-+        dirty = true;
-+        if (frame_requested && num_started > 0 &&
-+            !idle_emit.is_connected() && !throttle_timer.is_connected())
++        if (schedule_frame)
 +        {
-+            throttle_timer.set_timeout(50, [this] ()
++            pending_schedule = true;
++        }
++
++        if (!has_emitted_frame && pending_schedule)
++        {
++            fallback_timer.disconnect();
++            idle_emit.run_once([this] ()
 +            {
 +                if (frame_requested && num_started > 0)
 +                {
 +                    render_and_emit_frame();
 +                }
 +            });
++            return;
++        }
++
++        if (dirty || pending_schedule)
++        {
++            schedule_paced_emit();
++        }
++    }
++
++    void handle_damage()
++    {
++        dirty = true;
++        if (frame_requested && num_started > 0)
++        {
++            schedule_paced_emit();
 +        }
 +    }
 +
 +    void render_and_emit_frame()
 +    {
++        idle_emit.disconnect();
++        fallback_timer.disconnect();
++
 +        if (num_started == 0 || !view || !view->is_mapped())
 +        {
 +            return;
@@ -333,6 +448,8 @@
 +        {
 +            return;
 +        }
++
++        connect_output(output);
 +
 +        const wf::geometry_t bbox = root_node->get_bounding_box();
 +        if (bbox.width <= 0 || bbox.height <= 0)
@@ -375,8 +492,11 @@
 +        struct timespec now{};
 +        clock_gettime(CLOCK_MONOTONIC, &now);
 +
-+        frame_requested = false;
-+        dirty = false;
++        frame_requested   = false;
++        dirty             = false;
++        pending_schedule  = false;
++        has_emitted_frame = true;
++        last_emit_ns      = static_cast<int64_t>(now.tv_sec) * 1000000000LL + now.tv_nsec;
 +
 +        frame_event_t ev{};
 +        ev.base.damage = &full_damage;
@@ -391,12 +511,52 @@
 +    wayfire_toplevel_view view;
 +    wf::auxilliary_buffer_t aux_buf;
 +    std::unique_ptr<wf::scene::render_instance_manager_t> instance_manager;
++    wf::output_t *bound_output = nullptr;
 +    size_t num_started = 0;
 +    bool frame_requested = false;
 +    bool dirty = false;
++    bool pending_schedule = false;
++    bool has_emitted_frame = false;
 +    bool dmabuf_initialized = false;
++    int64_t last_emit_ns = 0;
 +    wf::wl_idle_call idle_emit;
-+    wf::wl_timer<false> throttle_timer;
++    wf::wl_timer<false> fallback_timer;
++
++    wf::signal::connection_t<wf::frame_done_signal> on_frame_done = [=] (auto)
++    {
++        if (!frame_requested || num_started == 0 || (!dirty && !pending_schedule))
++        {
++            return;
++        }
++
++        const int64_t interval_ns = get_frame_interval_ns(bound_output);
++        if (has_emitted_frame && (monotonic_now_ns() - last_emit_ns) < (interval_ns / 2))
++        {
++            schedule_paced_emit();
++            return;
++        }
++
++        fallback_timer.disconnect();
++        if (!idle_emit.is_connected())
++        {
++            idle_emit.run_once([this] ()
++            {
++                if (frame_requested && num_started > 0 && (dirty || pending_schedule))
++                {
++                    render_and_emit_frame();
++                }
++            });
++        }
++    };
++
++    wf::signal::connection_t<wf::output_removed_signal> on_output_removed = [=] (wf::output_removed_signal *ev)
++    {
++        if (ev->output == bound_output)
++        {
++            on_frame_done.disconnect();
++            bound_output = nullptr;
++        }
++    };
 +
 +    wf::signal::connection_t<wf::view_geometry_changed_signal> on_geometry_changed = [=] (auto)
 +    {
@@ -411,6 +571,7 @@
 +    {
 +        if (num_started > 0)
 +        {
++            connect_output(resolve_output());
 +            rebuild_instance_manager();
 +            update_constraints(true);
 +            handle_damage();
@@ -421,7 +582,7 @@
  class wayfire_foreign_toplevel;
  using foreign_toplevel_map_type = std::map<wayfire_toplevel_view, std::unique_ptr<wayfire_foreign_toplevel>>;
  
-@@ -63,10 +463,26 @@
+@@ -63,10 +622,26 @@ class wayfire_ext_foreign_toplevel
  
      virtual ~wayfire_ext_foreign_toplevel()
      {
@@ -448,7 +609,7 @@
    protected:
      virtual void init_request_handlers()
      {
-@@ -118,6 +534,8 @@
+@@ -118,6 +693,8 @@ class wayfire_ext_foreign_toplevel
      {
          toplevel_send_state();
      };
@@ -457,7 +618,7 @@
  };
  
  class wayfire_ext_foreign_toplevel_protocol_impl : public wf::plugin_interface_t
-@@ -132,11 +550,34 @@
+@@ -132,11 +709,34 @@ class wayfire_ext_foreign_toplevel_protocol_impl : public wf::plugin_interface_t
              return;
          }
  
@@ -492,7 +653,7 @@
              wf::view_mapped_signal data{};
              data.view = view;
              on_view_mapped.emit(&data);
-@@ -145,10 +586,12 @@
+@@ -145,10 +745,12 @@ class wayfire_ext_foreign_toplevel_protocol_impl : public wf::plugin_interface_t
  
      void fini() override
      {
@@ -506,7 +667,7 @@
      }
  
      bool is_unloadable() override
-@@ -161,6 +604,18 @@
+@@ -161,6 +763,18 @@ class wayfire_ext_foreign_toplevel_protocol_impl : public wf::plugin_interface_t
      {
          if (auto toplevel = wf::toplevel_cast(ev->view))
          {
@@ -525,7 +686,7 @@
              struct wlr_ext_foreign_toplevel_handle_v1_state new_state;
              get_state(toplevel, &new_state);
  
-@@ -171,17 +626,28 @@
+@@ -171,17 +785,28 @@ class wayfire_ext_foreign_toplevel_protocol_impl : public wf::plugin_interface_t
                  return;
              }
  

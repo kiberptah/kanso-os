@@ -1,25 +1,39 @@
 diff -ruN a/meson.build b/meson.build
 --- a/meson.build	2026-03-18 03:53:36.000000000 -0400
-+++ b/meson.build	2026-12-02 16:14:15.770029498 -0500
-@@ -35,6 +35,9 @@
++++ b/meson.build	2026-12-02 20:09:48.196868863 -0500
+@@ -10,6 +10,11 @@
+ glsh = dependency('gtk-layer-shell-0')
+ wayl = dependency('wayland-client')
+ wayp = dependency('wayland-protocols', version: '>=1.17')
++drm  = dependency('libdrm', required: false)
++gbm  = dependency('gbm', required: false)
++egl  = dependency('egl', required: false)
++gles = dependency('glesv2', required: false)
++wegl = dependency('wayland-egl', required: false)
+ puls = dependency('libpulse', required: get_option('pulse'))
+ pulg = dependency('libpulse-mainloop-glib', required: get_option('pulse'))
+ xkbr = dependency('xkbregistry', required: get_option('xkb'))
+@@ -35,6 +40,10 @@
  wayland_protodir = wayp.get_variable(pkgconfig: 'pkgdatadir')
  wayland_protos = [
    [wayland_protodir, 'stable/xdg-shell/xdg-shell'],
++  [wayland_protodir, 'stable/linux-dmabuf/linux-dmabuf-v1'],
 +  [wayland_protodir, 'staging/ext-foreign-toplevel-list/ext-foreign-toplevel-list-v1'],
 +  [wayland_protodir, 'staging/ext-image-capture-source/ext-image-capture-source-v1'],
 +  [wayland_protodir, 'staging/ext-image-copy-capture/ext-image-copy-capture-v1'],
    ['protocols/wlr-foreign-toplevel-management-unstable-v1'],
    ['protocols/xdg-output-unstable-v1'],
    ['protocols/wlr-layer-shell-unstable-v1'],
-@@ -111,6 +114,7 @@
+@@ -111,6 +120,8 @@
      'src/gui/toplevel.c',
      'src/gui/tray.c',
      'src/gui/trayitem.c',
 +    'src/gui/winpreview.c',
++    'src/gui/winpreview-gl.c',
      'src/config/base.c',
      'src/config/init.c',
      'src/config/layout.c',
-@@ -118,6 +122,7 @@
+@@ -118,6 +129,7 @@
      'src/config/scanner.c',
      'src/config/toplevel.c',
      'src/ipc/cosmic-workspaces.c',
@@ -27,9 +41,21 @@ diff -ruN a/meson.build b/meson.build
      'src/ipc/ext-workspace.c',
      'src/ipc/foreign-toplevel.c',
      'src/ipc/hyprland.c',
+@@ -138,6 +150,11 @@
+     '-DGDK_DISABLE_DEPRECATED',
+     '-DGTK_DISABLE_DEPRECATED']
+ 
++if drm.found() and gbm.found() and egl.found() and gles.found() and wegl.found()
++  deps += [drm, gbm, egl, gles, wegl]
++  cargs += ['-DHAVE_DMABUF_PREVIEW']
++endif
++
+ sfwbar = library ('sfwbar', sources: libsrc,
+     c_args: cargs, install_dir: get_option('libdir') / 'sfwbar',
+     include_directories: headers,
 diff -ruN a/src/actionlib.c b/src/actionlib.c
 --- a/src/actionlib.c	2026-03-18 03:53:36.000000000 -0400
-+++ b/src/actionlib.c	2026-12-02 16:14:15.771919216 -0500
++++ b/src/actionlib.c	2026-12-02 20:08:27.004450271 -0500
 @@ -17,6 +17,7 @@
  #include "gui/pageritem.h"
  #include "gui/popup.h"
@@ -144,7 +170,7 @@ diff -ruN a/src/actionlib.c b/src/actionlib.c
  
 diff -ruN a/src/exprlib.c b/src/exprlib.c
 --- a/src/exprlib.c	2026-03-18 03:53:36.000000000 -0400
-+++ b/src/exprlib.c	2026-12-02 16:14:15.772519436 -0500
++++ b/src/exprlib.c	2026-12-02 20:08:27.004536061 -0500
 @@ -12,6 +12,7 @@
  #include "scanner.h"
  #include "gui/basewidget.h"
@@ -258,7 +284,7 @@ diff -ruN a/src/exprlib.c b/src/exprlib.c
  
 diff -ruN a/src/gui/menu.c b/src/gui/menu.c
 --- a/src/gui/menu.c	2026-03-18 03:53:36.000000000 -0400
-+++ b/src/gui/menu.c	2026-12-02 16:14:15.772851307 -0500
++++ b/src/gui/menu.c	2026-12-02 20:08:27.004600702 -0500
 @@ -7,6 +7,7 @@
  #include "window.h"
  #include "gui/popup.h"
@@ -342,7 +368,7 @@ diff -ruN a/src/gui/menu.c b/src/gui/menu.c
    if(gtk_window_get_window_type(GTK_WINDOW(window)) == GTK_WINDOW_POPUP)
 diff -ruN a/src/gui/menuitem.c b/src/gui/menuitem.c
 --- a/src/gui/menuitem.c	2026-03-18 03:53:36.000000000 -0400
-+++ b/src/gui/menuitem.c	2026-12-02 16:14:15.773149928 -0500
++++ b/src/gui/menuitem.c	2026-12-02 20:08:27.004642722 -0500
 @@ -11,6 +11,7 @@
  #include "gui/menu.h"
  #include "gui/menuitem.h"
@@ -362,7 +388,7 @@ diff -ruN a/src/gui/menuitem.c b/src/gui/menuitem.c
    {
 diff -ruN a/src/gui/popup.c b/src/gui/popup.c
 --- a/src/gui/popup.c	2026-03-18 03:53:36.000000000 -0400
-+++ b/src/gui/popup.c	2026-12-02 16:14:15.773404746 -0500
++++ b/src/gui/popup.c	2026-12-02 20:08:27.004690893 -0500
 @@ -83,6 +83,9 @@
    GHashTableIter iter;
    GtkWidget *popup;
@@ -409,7 +435,7 @@ diff -ruN a/src/gui/popup.c b/src/gui/popup.c
    if(transfer)
 diff -ruN a/src/gui/taskbaritem.c b/src/gui/taskbaritem.c
 --- a/src/gui/taskbaritem.c	2026-03-18 03:53:36.000000000 -0400
-+++ b/src/gui/taskbaritem.c	2026-12-02 16:14:41.259960774 -0500
++++ b/src/gui/taskbaritem.c	2026-12-02 20:08:27.004738823 -0500
 @@ -5,9 +5,11 @@
  
  #include "gui/css.h"
@@ -554,8 +580,8 @@ diff -ruN a/src/gui/taskbaritem.c b/src/gui/taskbaritem.c
    g_object_ref_sink(G_OBJECT(self));
    flow_grid_add_child(taskbar, self);
 diff -ruN a/src/gui/taskbarpopup.c b/src/gui/taskbarpopup.c
---- a/src/gui/taskbarpopup.c	2026-12-02 16:13:57.051324491 -0500
-+++ b/src/gui/taskbarpopup.c	2026-12-02 16:14:39.118883792 -0500
+--- a/src/gui/taskbarpopup.c	2026-12-02 20:08:27.002662024 -0500
++++ b/src/gui/taskbarpopup.c	2026-12-02 20:08:27.004809704 -0500
 @@ -12,6 +12,7 @@
  #include "gui/taskbaritem.h"
  #include "gui/scaleimage.h"
@@ -803,7 +829,7 @@ diff -ruN a/src/gui/taskbarpopup.c b/src/gui/taskbarpopup.c
  
 diff -ruN a/src/gui/taskbarpopup.h b/src/gui/taskbarpopup.h
 --- a/src/gui/taskbarpopup.h	2026-03-18 03:53:36.000000000 -0400
-+++ b/src/gui/taskbarpopup.h	2026-12-02 16:14:15.774092449 -0500
++++ b/src/gui/taskbarpopup.h	2026-12-02 20:08:27.004888025 -0500
 @@ -43,5 +43,6 @@
  GtkWidget *taskbar_popup_new( const gchar *appid, GtkWidget *taskbar );
  void taskbar_popup_pop_child ( GtkWidget *self, GtkWidget *child );
@@ -813,8 +839,8 @@ diff -ruN a/src/gui/taskbarpopup.h b/src/gui/taskbarpopup.h
  #endif
 diff -ruN a/src/gui/winpreview.c b/src/gui/winpreview.c
 --- a/src/gui/winpreview.c	1969-12-31 19:00:00.000000000 -0500
-+++ b/src/gui/winpreview.c	2026-12-02 16:14:15.774180842 -0500
-@@ -0,0 +1,1880 @@
++++ b/src/gui/winpreview.c	2026-12-02 20:14:38.465826264 -0500
+@@ -0,0 +1,2011 @@
 +/* This entire file is licensed under GNU General Public License v3.0
 + *
 + * Kanso OS — Live graphical hover window preview popover for sfwbar.
@@ -836,6 +862,7 @@ diff -ruN a/src/gui/winpreview.c b/src/gui/winpreview.c
 +#include "gui/scaleimage.h"
 +#include "gui/taskbaritem.h"
 +#include "gui/winpreview.h"
++#include "gui/winpreview-gl.h"
 +#include "ipc/ext-capture.h"
 +#include "vm/vm.h"
 +
@@ -852,11 +879,13 @@ diff -ruN a/src/gui/winpreview.c b/src/gui/winpreview.c
 +typedef struct _preview_card {
 +  gpointer win_uid;
 +  gboolean orig_minimized;
++  gboolean gl_failed;
 +  GtkWidget *event_box;
 +  GtkWidget *card_box;
 +  GtkWidget *title_lbl;
 +  GtkWidget *thumb_area;
 +  cairo_surface_t *surface;
++  winpreview_gl_view_t *gl_view;
 +  ext_capture_session_t *capture;
 +} preview_card_t;
 +
@@ -1143,6 +1172,11 @@ diff -ruN a/src/gui/winpreview.c b/src/gui/winpreview.c
 +    return;
 +  if(hovered_card == card)
 +    hovered_card = NULL;
++  if(card->gl_view)
++  {
++    winpreview_gl_view_free(card->gl_view);
++    card->gl_view = NULL;
++  }
 +  if(card->capture)
 +  {
 +    ext_capture_stop(card->capture);
@@ -1893,6 +1927,15 @@ diff -ruN a/src/gui/winpreview.c b/src/gui/winpreview.c
 +      if(card->card_box)
 +        css_set_class(card->card_box, "minimized",
 +            (win->state & WS_MINIMIZED) != 0);
++      if(card->gl_view && !card->gl_failed)
++      {
++        const ext_capture_dmabuf_t *dmabuf;
++        winpreview_gl_view_set_opacity(card->gl_view,
++            (win->state & WS_MINIMIZED) ? 0.85 : 1.0);
++        if(winpreview_gl_view_has_presented(card->gl_view) && card->capture &&
++            (dmabuf = ext_capture_get_latest_dmabuf(card->capture)))
++          winpreview_gl_view_present(card->gl_view, dmabuf);
++      }
 +    }
 +  }
 +}
@@ -1945,6 +1988,20 @@ diff -ruN a/src/gui/winpreview.c b/src/gui/winpreview.c
 +  .window_invalidate = winpreview_wintree_invalidate_cb,
 +  .window_destroy = winpreview_wintree_destroy_cb,
 +};
++
++static void preview_win_unmap_cb ( GtkWidget *w, gpointer data )
++{
++  GList *iter;
++
++  (void)w;
++  (void)data;
++  for(iter = active_cards; iter; iter = g_list_next(iter))
++  {
++    preview_card_t *card = iter->data;
++    if(card && card->gl_view)
++      winpreview_gl_view_detach(card->gl_view);
++  }
++}
 +
 +static void winpreview_ensure_window ( void )
 +{
@@ -2008,6 +2065,8 @@ diff -ruN a/src/gui/winpreview.c b/src/gui/winpreview.c
 +      G_CALLBACK(preview_win_click_cb), NULL);
 +  g_signal_connect(preview_win, "scroll-event",
 +      G_CALLBACK(preview_win_scroll_cb), NULL);
++  g_signal_connect(preview_win, "unmap",
++      G_CALLBACK(preview_win_unmap_cb), NULL);
 +}
 +
 +static void winpreview_get_thumb_size ( GtkWidget *thumb,
@@ -2049,6 +2108,36 @@ diff -ruN a/src/gui/winpreview.c b/src/gui/winpreview.c
 +  cairo_close_path(cr);
 +}
 +
++static gboolean preview_card_sync_gl ( preview_card_t *card, gboolean in_draw )
++{
++  gint aw, ah, wx = 0, wy = 0, scale;
++  gboolean needs_commit = FALSE;
++
++  if(!card || !card->gl_view || card->gl_failed ||
++      !card->thumb_area || !preview_win)
++    return FALSE;
++  if(!gtk_widget_get_visible(preview_win) || !gtk_widget_get_mapped(preview_win))
++    return FALSE;
++
++  aw = gtk_widget_get_allocated_width(card->thumb_area);
++  ah = gtk_widget_get_allocated_height(card->thumb_area);
++  if(aw <= 0 || ah <= 0)
++    return FALSE;
++
++  if(!gtk_widget_translate_coordinates(card->thumb_area, preview_win,
++      0, 0, &wx, &wy))
++    return FALSE;
++
++  scale = MAX(1, gtk_widget_get_scale_factor(preview_win));
++  if(!winpreview_gl_view_sync(card->gl_view, preview_win,
++      wx, wy, aw, ah, scale, &needs_commit))
++    return FALSE;
++
++  if(needs_commit && !in_draw && card->thumb_area)
++    gtk_widget_queue_draw(card->thumb_area);
++  return TRUE;
++}
++
 +static gboolean preview_thumb_draw_cb ( GtkWidget *area, cairo_t *cr,
 +    gpointer data )
 +{
@@ -2058,6 +2147,27 @@ diff -ruN a/src/gui/winpreview.c b/src/gui/winpreview.c
 +
 +  if(aw <= 0 || ah <= 0)
 +    return FALSE;
++
++  if(card->gl_view && !card->gl_failed)
++  {
++    if(preview_card_sync_gl(card, TRUE))
++    {
++      if(!winpreview_gl_view_has_presented(card->gl_view) && card->capture)
++      {
++        const ext_capture_dmabuf_t *dmabuf =
++            ext_capture_get_latest_dmabuf(card->capture);
++        if(dmabuf && !winpreview_gl_view_present(card->gl_view, dmabuf))
++        {
++          card->gl_failed = TRUE;
++          winpreview_gl_view_free(card->gl_view);
++          card->gl_view = NULL;
++          ext_capture_fallback_shm(card->capture);
++        }
++      }
++      if(card->gl_view && winpreview_gl_view_has_presented(card->gl_view))
++        return TRUE;
++    }
++  }
 +
 +  cairo_save(cr);
 +  cairo_rounded_rect(cr, 0, 0, aw, ah, 6.0);
@@ -2111,6 +2221,14 @@ diff -ruN a/src/gui/winpreview.c b/src/gui/winpreview.c
 +      MAX(1, gtk_widget_get_scale_factor(preview_win)) : 1;
 +  ext_capture_set_target_size(card->capture,
 +      alloc->width * scale_factor, alloc->height * scale_factor);
++
++  if(card->gl_view && !card->gl_failed && preview_card_sync_gl(card, FALSE))
++  {
++    const ext_capture_dmabuf_t *dmabuf =
++        ext_capture_get_latest_dmabuf(card->capture);
++    if(dmabuf)
++      winpreview_gl_view_present(card->gl_view, dmabuf);
++  }
 +}
 +
 +static void preview_card_frame_cb ( cairo_surface_t *thumb, gpointer data )
@@ -2126,6 +2244,36 @@ diff -ruN a/src/gui/winpreview.c b/src/gui/winpreview.c
 +
 +  if(card->thumb_area)
 +    gtk_widget_queue_draw(card->thumb_area);
++}
++
++static gboolean preview_card_dmabuf_cb ( const ext_capture_dmabuf_t *dmabuf,
++    gpointer data )
++{
++  preview_card_t *card = data;
++  gboolean was_presented;
++
++  if(!g_list_find(active_cards, card))
++    return FALSE;
++  if(!card->gl_view || card->gl_failed)
++    return FALSE;
++
++  /* If preview_win is not yet mapped/allocated, keep DMA-BUF active;
++   * preview_thumb_draw_cb / alloc will present the cached frame once ready. */
++  if(!preview_card_sync_gl(card, FALSE))
++    return TRUE;
++
++  was_presented = winpreview_gl_view_has_presented(card->gl_view);
++  if(!winpreview_gl_view_present(card->gl_view, dmabuf))
++  {
++    card->gl_failed = TRUE;
++    winpreview_gl_view_free(card->gl_view);
++    card->gl_view = NULL;
++    return FALSE;
++  }
++
++  if(!was_presented && card->thumb_area)
++    gtk_widget_queue_draw(card->thumb_area);
++  return TRUE;
 +}
 +
 +static gboolean winpreview_scroll_pointer_still_locked ( GtkWidget *w,
@@ -2379,9 +2527,18 @@ diff -ruN a/src/gui/winpreview.c b/src/gui/winpreview.c
 +  if(card->thumb_area)
 +  {
 +    scale_factor = MAX(1, gtk_widget_get_scale_factor(preview_win));
++    if(ext_capture_dmabuf_is_available() && winpreview_gl_is_available())
++    {
++      card->gl_view = winpreview_gl_view_new();
++      if(card->gl_view)
++        winpreview_gl_view_set_opacity(card->gl_view,
++            (win->state & WS_MINIMIZED) ? 0.85 : 1.0);
++    }
 +    card->capture = ext_capture_start(win,
 +        thumb_w * scale_factor, thumb_h * scale_factor,
-+        preview_card_frame_cb, card);
++        preview_card_frame_cb,
++        card->gl_view ? preview_card_dmabuf_cb : NULL,
++        card);
 +  }
 +}
 +
@@ -2523,16 +2680,16 @@ diff -ruN a/src/gui/winpreview.c b/src/gui/winpreview.c
 +  winpreview_ensure_window();
 +  winpreview_cancel_hide();
 +
-+  /* Hide before rebuilding so size and anchor start cleanly with zero stale geometry */
++  /* Clear cards (and detach subsurfaces) before hiding parent surface */
 +  winpreview_peek_revert();
++  pointer_in_popup = FALSE;
++  winpreview_reset_scroll_state();
++  winpreview_clear_cards();
 +  if(gtk_widget_get_visible(preview_win))
 +  {
 +    window_collapse_popups(preview_win);
 +    gtk_widget_hide(preview_win);
 +  }
-+  pointer_in_popup = FALSE;
-+  winpreview_reset_scroll_state();
-+  winpreview_clear_cards();
 +
 +  dir = bar_get_toplevel_dir(anchor);
 +  gtk_orientable_set_orientation(GTK_ORIENTABLE(preview_box),
@@ -2695,9 +2852,1130 @@ diff -ruN a/src/gui/winpreview.c b/src/gui/winpreview.c
 +  winpreview_present(anchor, shell, uids, seat);
 +  g_list_free(uids);
 +}
+diff -ruN a/src/gui/winpreview-gl.c b/src/gui/winpreview-gl.c
+--- a/src/gui/winpreview-gl.c	1969-12-31 19:00:00.000000000 -0500
++++ b/src/gui/winpreview-gl.c	2026-12-02 20:11:33.647202872 -0500
+@@ -0,0 +1,1065 @@
++/* This entire file is licensed under GNU General Public License v3.0
++ *
++ * Kanso OS — Zero-copy DMA-BUF Wayland EGL subsurface renderer for live
++ * taskbar window previews.
++ *
++ * Planned rework/removal: drop or simplify this patch if upstream sfwbar
++ * adopts native live graphical window hover previews.
++ */
++
++#define _GNU_SOURCE
++
++#include <math.h>
++#include <string.h>
++#include <gdk/gdkwayland.h>
++#include <wayland-client.h>
++
++#include "wayland.h"
++#include "gui/winpreview-gl.h"
++
++#ifdef HAVE_DMABUF_PREVIEW
++
++#include <drm_fourcc.h>
++#include <wayland-egl.h>
++#include <EGL/egl.h>
++#include <EGL/eglext.h>
++#include <GLES2/gl2.h>
++#include <GLES2/gl2ext.h>
++
++#define WINPREVIEW_GL_CACHE_SLOTS 2
++
++typedef struct _gl_img_cache {
++  guint64 generation;
++  guint32 slot;
++  EGLImageKHR image;
++  GLuint tex;
++  GLenum target;
++} gl_img_cache_t;
++
++typedef struct _gl_program {
++  GLuint prog;
++  GLint a_pos;
++  GLint u_tex;
++  GLint u_view_size;
++  GLint u_dst_rect;
++  GLint u_src_size;
++  GLint u_scale;
++  GLint u_opacity;
++  GLint u_force_opaque;
++} gl_program_t;
++
++struct _winpreview_gl_view {
++  struct wl_surface *parent_wl_surface;
++  struct wl_surface *wl_surface;
++  struct wl_subsurface *wl_subsurface;
++  struct wl_egl_window *wl_egl_win;
++  EGLSurface egl_surface;
++
++  gint pos_x;
++  gint pos_y;
++  gint width;
++  gint height;
++  gint scale;
++  gdouble opacity;
++  gboolean presented;
++
++  gl_img_cache_t cache[WINPREVIEW_GL_CACHE_SLOTS];
++};
++
++static gboolean gl_init_attempted;
++static gboolean gl_available;
++static gboolean gl_has_modifiers;
++static gboolean gl_has_surfaceless;
++static gboolean gl_has_external_oes;
++
++static struct wl_compositor *gl_compositor;
++static guint32 gl_compositor_ver;
++static struct wl_subcompositor *gl_subcompositor;
++
++static EGLDisplay gl_egl_display = EGL_NO_DISPLAY;
++static EGLConfig gl_egl_config;
++static EGLContext gl_egl_ctx = EGL_NO_CONTEXT;
++
++static struct wl_surface *gl_dummy_wl_surf;
++static struct wl_egl_window *gl_dummy_egl_win;
++static EGLSurface gl_dummy_egl_surf = EGL_NO_SURFACE;
++
++static gl_program_t gl_prog_2d;
++static gl_program_t gl_prog_ext;
++
++static PFNEGLGETPLATFORMDISPLAYEXTPROC fn_get_platform_display;
++static PFNEGLCREATEIMAGEKHRPROC fn_create_image;
++static PFNEGLDESTROYIMAGEKHRPROC fn_destroy_image;
++static PFNGLEGLIMAGETARGETTEXTURE2DOESPROC fn_egl_image_target_tex2d;
++
++static const char *vert_shader_src =
++  "attribute vec2 a_pos;\n"
++  "varying vec2 v_norm;\n"
++  "void main() {\n"
++  "  gl_Position = vec4(a_pos, 0.0, 1.0);\n"
++  "  v_norm = vec2(a_pos.x * 0.5 + 0.5, 0.5 - a_pos.y * 0.5);\n"
++  "}\n";
++
++static const char *frag_shader_2d_src =
++  "precision mediump float;\n"
++  "uniform sampler2D u_tex;\n"
++  "uniform vec2 u_view_size;\n"
++  "uniform vec4 u_dst_rect;\n"
++  "uniform vec2 u_src_size;\n"
++  "uniform float u_scale;\n"
++  "uniform float u_opacity;\n"
++  "uniform float u_force_opaque;\n"
++  "varying vec2 v_norm;\n"
++  "void main() {\n"
++  "  vec2 p = v_norm * u_view_size;\n"
++  "  vec4 bg = vec4(0.08 * 0.45, 0.08 * 0.45, 0.08 * 0.45, 0.45);\n"
++  "  vec4 col = bg;\n"
++  "  vec2 uv = (p - u_dst_rect.xy) / u_dst_rect.zw;\n"
++  "  if (uv.x >= 0.0 && uv.x <= 1.0 && uv.y >= 0.0 && uv.y <= 1.0) {\n"
++  "    vec2 half_tx = 0.5 / max(u_src_size, vec2(1.0));\n"
++  "    vec2 uv_min = half_tx;\n"
++  "    vec2 uv_max = vec2(1.0) - half_tx;\n"
++  "    float ratio = max(u_src_size.x / max(u_dst_rect.z, 1.0),\n"
++  "                      u_src_size.y / max(u_dst_rect.w, 1.0));\n"
++  "    vec4 tex;\n"
++  "    if (ratio > 1.5) {\n"
++  "      vec2 step_uv = 1.0 / max(u_dst_rect.zw, vec2(1.0));\n"
++  "      vec4 acc = vec4(0.0);\n"
++  "      for (int iy = 0; iy < 4; iy++) {\n"
++  "        float fy = (float(iy) - 1.5) * 0.25;\n"
++  "        for (int ix = 0; ix < 4; ix++) {\n"
++  "          float fx = (float(ix) - 1.5) * 0.25;\n"
++  "          vec2 suv = clamp(uv + vec2(fx, fy) * step_uv, uv_min, uv_max);\n"
++  "          acc += texture2D(u_tex, suv);\n"
++  "        }\n"
++  "      }\n"
++  "      tex = acc * 0.0625;\n"
++  "    } else {\n"
++  "      tex = texture2D(u_tex, clamp(uv, uv_min, uv_max));\n"
++  "    }\n"
++  "    if (u_force_opaque > 0.5) {\n"
++  "      tex.a = 1.0;\n"
++  "    }\n"
++  "    col = tex + bg * (1.0 - tex.a);\n"
++  "  }\n"
++  "  vec2 half_sz = u_view_size * 0.5;\n"
++  "  float r = min(6.0 * u_scale, min(half_sz.x, half_sz.y));\n"
++  "  vec2 q = abs(p - half_sz) - (half_sz - vec2(r));\n"
++  "  float d = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;\n"
++  "  float outer_mask = 1.0 - smoothstep(-0.5, 0.5, d);\n"
++  "  float inner_mask = 1.0 - smoothstep(-0.5, 0.5, d + u_scale);\n"
++  "  float border = clamp(outer_mask - inner_mask, 0.0, 1.0);\n"
++  "  col *= outer_mask;\n"
++  "  vec4 bcol = vec4(0.10 * border);\n"
++  "  col = bcol + col * (1.0 - bcol.a);\n"
++  "  col *= u_opacity;\n"
++  "  gl_FragColor = col;\n"
++  "}\n";
++
++static const char *frag_shader_ext_src =
++  "#extension GL_OES_EGL_image_external : require\n"
++  "precision mediump float;\n"
++  "uniform samplerExternalOES u_tex;\n"
++  "uniform vec2 u_view_size;\n"
++  "uniform vec4 u_dst_rect;\n"
++  "uniform vec2 u_src_size;\n"
++  "uniform float u_scale;\n"
++  "uniform float u_opacity;\n"
++  "uniform float u_force_opaque;\n"
++  "varying vec2 v_norm;\n"
++  "void main() {\n"
++  "  vec2 p = v_norm * u_view_size;\n"
++  "  vec4 bg = vec4(0.08 * 0.45, 0.08 * 0.45, 0.08 * 0.45, 0.45);\n"
++  "  vec4 col = bg;\n"
++  "  vec2 uv = (p - u_dst_rect.xy) / u_dst_rect.zw;\n"
++  "  if (uv.x >= 0.0 && uv.x <= 1.0 && uv.y >= 0.0 && uv.y <= 1.0) {\n"
++  "    vec2 half_tx = 0.5 / max(u_src_size, vec2(1.0));\n"
++  "    vec2 uv_min = half_tx;\n"
++  "    vec2 uv_max = vec2(1.0) - half_tx;\n"
++  "    float ratio = max(u_src_size.x / max(u_dst_rect.z, 1.0),\n"
++  "                      u_src_size.y / max(u_dst_rect.w, 1.0));\n"
++  "    vec4 tex;\n"
++  "    if (ratio > 1.5) {\n"
++  "      vec2 step_uv = 1.0 / max(u_dst_rect.zw, vec2(1.0));\n"
++  "      vec4 acc = vec4(0.0);\n"
++  "      for (int iy = 0; iy < 4; iy++) {\n"
++  "        float fy = (float(iy) - 1.5) * 0.25;\n"
++  "        for (int ix = 0; ix < 4; ix++) {\n"
++  "          float fx = (float(ix) - 1.5) * 0.25;\n"
++  "          vec2 suv = clamp(uv + vec2(fx, fy) * step_uv, uv_min, uv_max);\n"
++  "          acc += texture2D(u_tex, suv);\n"
++  "        }\n"
++  "      }\n"
++  "      tex = acc * 0.0625;\n"
++  "    } else {\n"
++  "      tex = texture2D(u_tex, clamp(uv, uv_min, uv_max));\n"
++  "    }\n"
++  "    if (u_force_opaque > 0.5) {\n"
++  "      tex.a = 1.0;\n"
++  "    }\n"
++  "    col = tex + bg * (1.0 - tex.a);\n"
++  "  }\n"
++  "  vec2 half_sz = u_view_size * 0.5;\n"
++  "  float r = min(6.0 * u_scale, min(half_sz.x, half_sz.y));\n"
++  "  vec2 q = abs(p - half_sz) - (half_sz - vec2(r));\n"
++  "  float d = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;\n"
++  "  float outer_mask = 1.0 - smoothstep(-0.5, 0.5, d);\n"
++  "  float inner_mask = 1.0 - smoothstep(-0.5, 0.5, d + u_scale);\n"
++  "  float border = clamp(outer_mask - inner_mask, 0.0, 1.0);\n"
++  "  col *= outer_mask;\n"
++  "  vec4 bcol = vec4(0.10 * border);\n"
++  "  col = bcol + col * (1.0 - bcol.a);\n"
++  "  col *= u_opacity;\n"
++  "  gl_FragColor = col;\n"
++  "}\n";
++
++static gboolean gl_has_ext ( const char *exts, const char *needle )
++{
++  const char *p, *end;
++  gsize len;
++
++  if(!exts || !needle || !*needle)
++    return FALSE;
++
++  len = strlen(needle);
++  p = exts;
++  while((p = strstr(p, needle)) != NULL)
++  {
++    end = p + len;
++    if((p == exts || p[-1] == ' ') && (*end == '\0' || *end == ' '))
++      return TRUE;
++    p = end;
++  }
++  return FALSE;
++}
++
++static GLuint gl_compile_shader ( GLenum type, const char *src )
++{
++  GLuint sh = glCreateShader(type);
++  GLint ok = 0;
++
++  if(!sh)
++    return 0;
++
++  glShaderSource(sh, 1, &src, NULL);
++  glCompileShader(sh);
++  glGetShaderiv(sh, GL_COMPILE_STATUS, &ok);
++  if(!ok)
++  {
++    char log[512];
++    glGetShaderInfoLog(sh, sizeof(log), NULL, log);
++    g_debug("winpreview-gl: shader compile failed: %s", log);
++    glDeleteShader(sh);
++    return 0;
++  }
++  return sh;
++}
++
++static gboolean gl_build_program ( gl_program_t *out, const char *frag_src )
++{
++  GLuint vs, fs, prog;
++  GLint ok = 0;
++
++  memset(out, 0, sizeof(*out));
++  vs = gl_compile_shader(GL_VERTEX_SHADER, vert_shader_src);
++  if(!vs)
++    return FALSE;
++  fs = gl_compile_shader(GL_FRAGMENT_SHADER, frag_src);
++  if(!fs)
++  {
++    glDeleteShader(vs);
++    return FALSE;
++  }
++
++  prog = glCreateProgram();
++  glAttachShader(prog, vs);
++  glAttachShader(prog, fs);
++  glLinkProgram(prog);
++  glDeleteShader(vs);
++  glDeleteShader(fs);
++
++  glGetProgramiv(prog, GL_LINK_STATUS, &ok);
++  if(!ok)
++  {
++    char log[512];
++    glGetProgramInfoLog(prog, sizeof(log), NULL, log);
++    g_debug("winpreview-gl: program link failed: %s", log);
++    glDeleteProgram(prog);
++    return FALSE;
++  }
++
++  out->prog = prog;
++  out->a_pos = glGetAttribLocation(prog, "a_pos");
++  out->u_tex = glGetUniformLocation(prog, "u_tex");
++  out->u_view_size = glGetUniformLocation(prog, "u_view_size");
++  out->u_dst_rect = glGetUniformLocation(prog, "u_dst_rect");
++  out->u_src_size = glGetUniformLocation(prog, "u_src_size");
++  out->u_scale = glGetUniformLocation(prog, "u_scale");
++  out->u_opacity = glGetUniformLocation(prog, "u_opacity");
++  out->u_force_opaque = glGetUniformLocation(prog, "u_force_opaque");
++  return TRUE;
++}
++
++static gboolean gl_make_context_current_any ( winpreview_gl_view_t *view )
++{
++  EGLSurface surf = EGL_NO_SURFACE;
++
++  if(!gl_available || gl_egl_display == EGL_NO_DISPLAY ||
++      gl_egl_ctx == EGL_NO_CONTEXT)
++    return FALSE;
++
++  if(view && view->egl_surface != EGL_NO_SURFACE)
++    surf = view->egl_surface;
++  else if(gl_has_surfaceless)
++    surf = EGL_NO_SURFACE;
++  else if(gl_dummy_egl_surf != EGL_NO_SURFACE)
++    surf = gl_dummy_egl_surf;
++  else
++    return FALSE;
++
++  return eglMakeCurrent(gl_egl_display, surf, surf, gl_egl_ctx) == EGL_TRUE;
++}
++
++static void gl_release_context ( void )
++{
++  if(gl_egl_display != EGL_NO_DISPLAY)
++    eglMakeCurrent(gl_egl_display, EGL_NO_SURFACE, EGL_NO_SURFACE,
++        EGL_NO_CONTEXT);
++}
++
++static gboolean winpreview_gl_ensure_init ( void )
++{
++  GdkDisplay *disp;
++  struct wl_display *wdisp;
++  EGLint maj = 0, min = 0, ncfg = 0, i;
++  EGLConfig cfgs[32];
++  const char *egl_exts, *gl_exts;
++  static const EGLint cfg_attrs[] = {
++    EGL_SURFACE_TYPE, EGL_WINDOW_BIT,
++    EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT,
++    EGL_RED_SIZE, 8,
++    EGL_GREEN_SIZE, 8,
++    EGL_BLUE_SIZE, 8,
++    EGL_ALPHA_SIZE, 8,
++    EGL_NONE
++  };
++  static const EGLint ctx_attrs[] = {
++    EGL_CONTEXT_CLIENT_VERSION, 2,
++    EGL_NONE
++  };
++
++  if(gl_init_attempted)
++    return gl_available;
++  gl_init_attempted = TRUE;
++  gl_available = FALSE;
++
++  disp = gdk_display_get_default();
++  if(!disp || !GDK_IS_WAYLAND_DISPLAY(disp))
++    return FALSE;
++  wdisp = gdk_wayland_display_get_wl_display(disp);
++  if(!wdisp)
++    return FALSE;
++
++  gl_compositor = wayland_iface_register(wl_compositor_interface.name, 1, 4,
++      &wl_compositor_interface);
++  gl_subcompositor = wayland_iface_register(wl_subcompositor_interface.name,
++      1, 1, &wl_subcompositor_interface);
++  if(!gl_compositor || !gl_subcompositor)
++  {
++    g_debug("winpreview-gl: missing wl_compositor/wl_subcompositor");
++    return FALSE;
++  }
++  gl_compositor_ver = wl_proxy_get_version((struct wl_proxy *)gl_compositor);
++
++  fn_get_platform_display = (PFNEGLGETPLATFORMDISPLAYEXTPROC)
++      eglGetProcAddress("eglGetPlatformDisplayEXT");
++  fn_create_image = (PFNEGLCREATEIMAGEKHRPROC)
++      eglGetProcAddress("eglCreateImageKHR");
++  fn_destroy_image = (PFNEGLDESTROYIMAGEKHRPROC)
++      eglGetProcAddress("eglDestroyImageKHR");
++  fn_egl_image_target_tex2d = (PFNGLEGLIMAGETARGETTEXTURE2DOESPROC)
++      eglGetProcAddress("glEGLImageTargetTexture2DOES");
++
++  if(!fn_create_image || !fn_destroy_image || !fn_egl_image_target_tex2d)
++  {
++    g_debug("winpreview-gl: missing EGLImage/GLES extension procs");
++    return FALSE;
++  }
++
++  if(fn_get_platform_display)
++    gl_egl_display = fn_get_platform_display(EGL_PLATFORM_WAYLAND_KHR,
++        wdisp, NULL);
++  if(gl_egl_display == EGL_NO_DISPLAY)
++    gl_egl_display = eglGetDisplay((EGLNativeDisplayType)wdisp);
++  if(gl_egl_display == EGL_NO_DISPLAY ||
++      !eglInitialize(gl_egl_display, &maj, &min))
++  {
++    g_debug("winpreview-gl: eglInitialize failed (0x%x)", eglGetError());
++    gl_egl_display = EGL_NO_DISPLAY;
++    return FALSE;
++  }
++
++  egl_exts = eglQueryString(gl_egl_display, EGL_EXTENSIONS);
++  if(!gl_has_ext(egl_exts, "EGL_EXT_image_dma_buf_import"))
++  {
++    g_debug("winpreview-gl: EGL_EXT_image_dma_buf_import unsupported");
++    return FALSE;
++  }
++  gl_has_modifiers = gl_has_ext(egl_exts,
++      "EGL_EXT_image_dma_buf_import_modifiers");
++  gl_has_surfaceless = gl_has_ext(egl_exts, "EGL_KHR_surfaceless_context");
++
++  if(!eglBindAPI(EGL_OPENGL_ES_API))
++  {
++    g_debug("winpreview-gl: eglBindAPI(GLES) failed");
++    return FALSE;
++  }
++
++  if(!eglChooseConfig(gl_egl_display, cfg_attrs, cfgs, 32, &ncfg) || ncfg <= 0)
++  {
++    g_debug("winpreview-gl: eglChooseConfig failed");
++    return FALSE;
++  }
++
++  gl_egl_config = cfgs[0];
++  for(i = 0; i < ncfg; i++)
++  {
++    EGLint r = 0, g = 0, b = 0, a = 0;
++    eglGetConfigAttrib(gl_egl_display, cfgs[i], EGL_RED_SIZE, &r);
++    eglGetConfigAttrib(gl_egl_display, cfgs[i], EGL_GREEN_SIZE, &g);
++    eglGetConfigAttrib(gl_egl_display, cfgs[i], EGL_BLUE_SIZE, &b);
++    eglGetConfigAttrib(gl_egl_display, cfgs[i], EGL_ALPHA_SIZE, &a);
++    if(r == 8 && g == 8 && b == 8 && a == 8)
++    {
++      gl_egl_config = cfgs[i];
++      break;
++    }
++  }
++
++  gl_egl_ctx = eglCreateContext(gl_egl_display, gl_egl_config,
++      EGL_NO_CONTEXT, ctx_attrs);
++  if(gl_egl_ctx == EGL_NO_CONTEXT)
++  {
++    g_debug("winpreview-gl: eglCreateContext failed (0x%x)", eglGetError());
++    return FALSE;
++  }
++
++  if(!gl_has_surfaceless)
++  {
++    gl_dummy_wl_surf = wl_compositor_create_surface(gl_compositor);
++    if(gl_dummy_wl_surf)
++      gl_dummy_egl_win = wl_egl_window_create(gl_dummy_wl_surf, 1, 1);
++    if(gl_dummy_egl_win)
++      gl_dummy_egl_surf = eglCreateWindowSurface(gl_egl_display,
++          gl_egl_config, (EGLNativeWindowType)gl_dummy_egl_win, NULL);
++    if(gl_dummy_egl_surf == EGL_NO_SURFACE)
++    {
++      g_debug("winpreview-gl: failed to create dummy EGL surface");
++      eglDestroyContext(gl_egl_display, gl_egl_ctx);
++      gl_egl_ctx = EGL_NO_CONTEXT;
++      return FALSE;
++    }
++  }
++
++  gl_available = TRUE;
++  if(!gl_make_context_current_any(NULL))
++  {
++    gl_available = FALSE;
++    g_debug("winpreview-gl: eglMakeCurrent during init failed");
++    return FALSE;
++  }
++
++  gl_exts = (const char *)glGetString(GL_EXTENSIONS);
++  gl_has_external_oes = gl_has_ext(gl_exts, "GL_OES_EGL_image_external");
++
++  if(!gl_build_program(&gl_prog_2d, frag_shader_2d_src))
++  {
++    gl_release_context();
++    gl_available = FALSE;
++    return FALSE;
++  }
++  if(gl_has_external_oes)
++    gl_build_program(&gl_prog_ext, frag_shader_ext_src);
++
++  g_debug("winpreview-gl: initialized EGL %d.%d (%s / %s, modifiers=%d, ext=%d)",
++      maj, min,
++      eglQueryString(gl_egl_display, EGL_VENDOR),
++      (const char *)glGetString(GL_RENDERER),
++      gl_has_modifiers, gl_prog_ext.prog != 0);
++
++  gl_release_context();
++  return TRUE;
++}
++
++static void winpreview_gl_clear_cache_locked ( winpreview_gl_view_t *view )
++{
++  gint i;
++
++  for(i = 0; i < WINPREVIEW_GL_CACHE_SLOTS; i++)
++  {
++    if(view->cache[i].tex)
++    {
++      glDeleteTextures(1, &view->cache[i].tex);
++      view->cache[i].tex = 0;
++    }
++    if(view->cache[i].image != EGL_NO_IMAGE_KHR && view->cache[i].image != NULL)
++    {
++      fn_destroy_image(gl_egl_display, view->cache[i].image);
++      view->cache[i].image = EGL_NO_IMAGE_KHR;
++    }
++    view->cache[i].generation = 0;
++    view->cache[i].slot = 0;
++    view->cache[i].target = 0;
++  }
++}
++
++static void winpreview_gl_clear_cache ( winpreview_gl_view_t *view )
++{
++  gboolean has_any = FALSE;
++  gint i;
++
++  if(!view)
++    return;
++
++  for(i = 0; i < WINPREVIEW_GL_CACHE_SLOTS; i++)
++  {
++    if(view->cache[i].tex ||
++        (view->cache[i].image != EGL_NO_IMAGE_KHR && view->cache[i].image != NULL))
++    {
++      has_any = TRUE;
++      break;
++    }
++  }
++  if(!has_any)
++    return;
++
++  if(gl_make_context_current_any(view))
++  {
++    winpreview_gl_clear_cache_locked(view);
++    gl_release_context();
++  }
++  else
++  {
++    for(i = 0; i < WINPREVIEW_GL_CACHE_SLOTS; i++)
++    {
++      if(view->cache[i].image != EGL_NO_IMAGE_KHR &&
++          view->cache[i].image != NULL)
++        fn_destroy_image(gl_egl_display, view->cache[i].image);
++      view->cache[i].image = EGL_NO_IMAGE_KHR;
++      view->cache[i].tex = 0;
++      view->cache[i].generation = 0;
++    }
++  }
++}
++
++gboolean winpreview_gl_is_available ( void )
++{
++  return winpreview_gl_ensure_init();
++}
++
++winpreview_gl_view_t *winpreview_gl_view_new ( void )
++{
++  winpreview_gl_view_t *view;
++  gint i;
++
++  if(!winpreview_gl_ensure_init())
++    return NULL;
++
++  view = g_malloc0(sizeof(*view));
++  view->egl_surface = EGL_NO_SURFACE;
++  view->opacity = 1.0;
++  view->scale = 1;
++  for(i = 0; i < WINPREVIEW_GL_CACHE_SLOTS; i++)
++    view->cache[i].image = EGL_NO_IMAGE_KHR;
++  return view;
++}
++
++void winpreview_gl_view_detach ( winpreview_gl_view_t *view )
++{
++  if(!view)
++    return;
++
++  winpreview_gl_clear_cache(view);
++
++  if(view->egl_surface != EGL_NO_SURFACE)
++  {
++    if(eglGetCurrentSurface(EGL_DRAW) == view->egl_surface)
++      gl_release_context();
++    eglDestroySurface(gl_egl_display, view->egl_surface);
++    view->egl_surface = EGL_NO_SURFACE;
++  }
++  if(view->wl_egl_win)
++  {
++    wl_egl_window_destroy(view->wl_egl_win);
++    view->wl_egl_win = NULL;
++  }
++  if(view->wl_subsurface)
++  {
++    wl_subsurface_destroy(view->wl_subsurface);
++    view->wl_subsurface = NULL;
++  }
++  if(view->wl_surface)
++  {
++    wl_surface_destroy(view->wl_surface);
++    view->wl_surface = NULL;
++  }
++
++  view->parent_wl_surface = NULL;
++  view->presented = FALSE;
++}
++
++void winpreview_gl_view_free ( winpreview_gl_view_t *view )
++{
++  if(!view)
++    return;
++  winpreview_gl_view_detach(view);
++  g_free(view);
++}
++
++void winpreview_gl_view_set_opacity ( winpreview_gl_view_t *view,
++    gdouble opacity )
++{
++  if(!view)
++    return;
++  view->opacity = CLAMP(opacity, 0.0, 1.0);
++}
++
++gboolean winpreview_gl_view_has_presented ( winpreview_gl_view_t *view )
++{
++  return (view != NULL && view->presented &&
++      view->egl_surface != EGL_NO_SURFACE);
++}
++
++gboolean winpreview_gl_view_sync ( winpreview_gl_view_t *view,
++    GtkWidget *preview_win, gint x, gint y, gint width, gint height, gint scale,
++    gboolean *parent_needs_commit )
++{
++  GdkWindow *gwin;
++  struct wl_surface *parent_surf;
++  struct wl_region *empty_region;
++  gint phys_w, phys_h;
++
++  if(parent_needs_commit)
++    *parent_needs_commit = FALSE;
++
++  if(!view || !preview_win || !gl_available || width <= 0 || height <= 0)
++    return FALSE;
++
++  if(!gtk_widget_get_visible(preview_win) || !gtk_widget_get_mapped(preview_win))
++    return FALSE;
++
++  gwin = gtk_widget_get_window(preview_win);
++  if(!gwin || !GDK_IS_WAYLAND_WINDOW(gwin))
++    return FALSE;
++
++  parent_surf = gdk_wayland_window_get_wl_surface(gwin);
++  if(!parent_surf)
++    return FALSE;
++
++  scale = MAX(1, scale);
++  phys_w = MAX(1, width * scale);
++  phys_h = MAX(1, height * scale);
++
++  if(view->parent_wl_surface != parent_surf)
++    winpreview_gl_view_detach(view);
++
++  if(!view->wl_surface)
++  {
++    view->wl_surface = wl_compositor_create_surface(gl_compositor);
++    if(!view->wl_surface)
++      return FALSE;
++
++    /* Pass all pointer/scroll input through to preview_win's GtkEventBox */
++    empty_region = wl_compositor_create_region(gl_compositor);
++    if(empty_region)
++    {
++      wl_surface_set_input_region(view->wl_surface, empty_region);
++      wl_region_destroy(empty_region);
++    }
++
++    if(gl_compositor_ver >= 3)
++      wl_surface_set_buffer_scale(view->wl_surface, scale);
++
++    view->wl_subsurface = wl_subcompositor_get_subsurface(gl_subcompositor,
++        view->wl_surface, parent_surf);
++    if(!view->wl_subsurface)
++    {
++      winpreview_gl_view_detach(view);
++      return FALSE;
++    }
++
++    wl_subsurface_set_position(view->wl_subsurface, x, y);
++    wl_subsurface_set_desync(view->wl_subsurface);
++
++    view->wl_egl_win = wl_egl_window_create(view->wl_surface, phys_w, phys_h);
++    if(!view->wl_egl_win)
++    {
++      winpreview_gl_view_detach(view);
++      return FALSE;
++    }
++
++    view->egl_surface = eglCreateWindowSurface(gl_egl_display, gl_egl_config,
++        (EGLNativeWindowType)view->wl_egl_win, NULL);
++    if(view->egl_surface == EGL_NO_SURFACE)
++    {
++      g_debug("winpreview-gl: eglCreateWindowSurface failed (0x%x)",
++          eglGetError());
++      winpreview_gl_view_detach(view);
++      return FALSE;
++    }
++
++    if(eglMakeCurrent(gl_egl_display, view->egl_surface, view->egl_surface,
++        gl_egl_ctx))
++    {
++      /* Non-blocking swap: Wayfire vblank pacing regulates frame delivery */
++      eglSwapInterval(gl_egl_display, 0);
++      gl_release_context();
++    }
++
++    view->parent_wl_surface = parent_surf;
++    view->pos_x = x;
++    view->pos_y = y;
++    view->width = width;
++    view->height = height;
++    view->scale = scale;
++    view->presented = FALSE;
++    if(parent_needs_commit)
++      *parent_needs_commit = TRUE;
++    return TRUE;
++  }
++
++  if(view->pos_x != x || view->pos_y != y)
++  {
++    wl_subsurface_set_position(view->wl_subsurface, x, y);
++    view->pos_x = x;
++    view->pos_y = y;
++    if(parent_needs_commit)
++      *parent_needs_commit = TRUE;
++  }
++
++  if(view->width != width || view->height != height || view->scale != scale)
++  {
++    if(gl_compositor_ver >= 3)
++      wl_surface_set_buffer_scale(view->wl_surface, scale);
++    wl_egl_window_resize(view->wl_egl_win, phys_w, phys_h, 0, 0);
++    view->width = width;
++    view->height = height;
++    view->scale = scale;
++  }
++
++  return TRUE;
++}
++
++static gl_img_cache_t *winpreview_gl_get_or_import_locked (
++    winpreview_gl_view_t *view, const ext_capture_dmabuf_t *dmabuf )
++{
++  static const EGLint fd_keys[EXT_CAPTURE_MAX_PLANES] = {
++    EGL_DMA_BUF_PLANE0_FD_EXT,
++    EGL_DMA_BUF_PLANE1_FD_EXT,
++    EGL_DMA_BUF_PLANE2_FD_EXT,
++    EGL_DMA_BUF_PLANE3_FD_EXT,
++  };
++  static const EGLint off_keys[EXT_CAPTURE_MAX_PLANES] = {
++    EGL_DMA_BUF_PLANE0_OFFSET_EXT,
++    EGL_DMA_BUF_PLANE1_OFFSET_EXT,
++    EGL_DMA_BUF_PLANE2_OFFSET_EXT,
++    EGL_DMA_BUF_PLANE3_OFFSET_EXT,
++  };
++  static const EGLint pitch_keys[EXT_CAPTURE_MAX_PLANES] = {
++    EGL_DMA_BUF_PLANE0_PITCH_EXT,
++    EGL_DMA_BUF_PLANE1_PITCH_EXT,
++    EGL_DMA_BUF_PLANE2_PITCH_EXT,
++    EGL_DMA_BUF_PLANE3_PITCH_EXT,
++  };
++  static const EGLint modlo_keys[EXT_CAPTURE_MAX_PLANES] = {
++    EGL_DMA_BUF_PLANE0_MODIFIER_LO_EXT,
++    EGL_DMA_BUF_PLANE1_MODIFIER_LO_EXT,
++    EGL_DMA_BUF_PLANE2_MODIFIER_LO_EXT,
++    EGL_DMA_BUF_PLANE3_MODIFIER_LO_EXT,
++  };
++  static const EGLint modhi_keys[EXT_CAPTURE_MAX_PLANES] = {
++    EGL_DMA_BUF_PLANE0_MODIFIER_HI_EXT,
++    EGL_DMA_BUF_PLANE1_MODIFIER_HI_EXT,
++    EGL_DMA_BUF_PLANE2_MODIFIER_HI_EXT,
++    EGL_DMA_BUF_PLANE3_MODIFIER_HI_EXT,
++  };
++  EGLint attrs[64];
++  gint ai = 0, i;
++  gl_img_cache_t *slot_entry;
++  EGLImageKHR img;
++  GLuint tex = 0;
++  GLenum target = 0;
++
++  if(dmabuf->nplanes <= 0 || dmabuf->nplanes > EXT_CAPTURE_MAX_PLANES)
++    return NULL;
++
++  /* Invalidate stale cache entries from an older buffer generation */
++  for(i = 0; i < WINPREVIEW_GL_CACHE_SLOTS; i++)
++  {
++    if(view->cache[i].generation != 0 &&
++        view->cache[i].generation != dmabuf->generation)
++    {
++      winpreview_gl_clear_cache_locked(view);
++      break;
++    }
++  }
++
++  for(i = 0; i < WINPREVIEW_GL_CACHE_SLOTS; i++)
++  {
++    if(view->cache[i].generation == dmabuf->generation &&
++        view->cache[i].slot == dmabuf->slot &&
++        view->cache[i].image != EGL_NO_IMAGE_KHR &&
++        view->cache[i].tex != 0)
++    {
++      glBindTexture(view->cache[i].target, view->cache[i].tex);
++      fn_egl_image_target_tex2d(view->cache[i].target, view->cache[i].image);
++      return &view->cache[i];
++    }
++  }
++
++  slot_entry = &view->cache[dmabuf->slot % WINPREVIEW_GL_CACHE_SLOTS];
++  if(slot_entry->tex)
++  {
++    glDeleteTextures(1, &slot_entry->tex);
++    slot_entry->tex = 0;
++  }
++  if(slot_entry->image != EGL_NO_IMAGE_KHR && slot_entry->image != NULL)
++  {
++    fn_destroy_image(gl_egl_display, slot_entry->image);
++    slot_entry->image = EGL_NO_IMAGE_KHR;
++  }
++  slot_entry->generation = 0;
++
++  attrs[ai++] = EGL_WIDTH;
++  attrs[ai++] = (EGLint)dmabuf->width;
++  attrs[ai++] = EGL_HEIGHT;
++  attrs[ai++] = (EGLint)dmabuf->height;
++  attrs[ai++] = EGL_LINUX_DRM_FOURCC_EXT;
++  attrs[ai++] = (EGLint)dmabuf->fourcc;
++
++  for(i = 0; i < dmabuf->nplanes; i++)
++  {
++    if(dmabuf->fds[i] < 0)
++      return NULL;
++    attrs[ai++] = fd_keys[i];
++    attrs[ai++] = dmabuf->fds[i];
++    attrs[ai++] = off_keys[i];
++    attrs[ai++] = (EGLint)dmabuf->offsets[i];
++    attrs[ai++] = pitch_keys[i];
++    attrs[ai++] = (EGLint)dmabuf->strides[i];
++    if(gl_has_modifiers && dmabuf->modifier != DRM_FORMAT_MOD_INVALID)
++    {
++      attrs[ai++] = modlo_keys[i];
++      attrs[ai++] = (EGLint)(dmabuf->modifier & 0xffffffffu);
++      attrs[ai++] = modhi_keys[i];
++      attrs[ai++] = (EGLint)(dmabuf->modifier >> 32);
++    }
++  }
++  attrs[ai++] = EGL_NONE;
++
++  img = fn_create_image(gl_egl_display, EGL_NO_CONTEXT,
++      EGL_LINUX_DMA_BUF_EXT, NULL, attrs);
++  if(img == EGL_NO_IMAGE_KHR)
++  {
++    g_debug("winpreview-gl: eglCreateImageKHR failed (0x%x) fmt=0x%08x mod=0x%016lx",
++        eglGetError(), dmabuf->fourcc, (unsigned long)dmabuf->modifier);
++    return NULL;
++  }
++
++  /* Prefer GL_TEXTURE_2D; fall back to GL_TEXTURE_EXTERNAL_OES if required */
++  while(glGetError() != GL_NO_ERROR) {}
++  glGenTextures(1, &tex);
++  glBindTexture(GL_TEXTURE_2D, tex);
++  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
++  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
++  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
++  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
++  fn_egl_image_target_tex2d(GL_TEXTURE_2D, img);
++  if(glGetError() == GL_NO_ERROR)
++    target = GL_TEXTURE_2D;
++  else
++  {
++    glDeleteTextures(1, &tex);
++    tex = 0;
++    if(gl_has_external_oes && gl_prog_ext.prog != 0)
++    {
++      while(glGetError() != GL_NO_ERROR) {}
++      glGenTextures(1, &tex);
++      glBindTexture(GL_TEXTURE_EXTERNAL_OES, tex);
++      glTexParameteri(GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
++      glTexParameteri(GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
++      glTexParameteri(GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
++      glTexParameteri(GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
++      fn_egl_image_target_tex2d(GL_TEXTURE_EXTERNAL_OES, img);
++      if(glGetError() == GL_NO_ERROR)
++        target = GL_TEXTURE_EXTERNAL_OES;
++      else
++      {
++        glDeleteTextures(1, &tex);
++        tex = 0;
++      }
++    }
++  }
++
++  if(!tex || !target)
++  {
++    g_debug("winpreview-gl: glEGLImageTargetTexture2DOES failed");
++    fn_destroy_image(gl_egl_display, img);
++    return NULL;
++  }
++
++  slot_entry->generation = dmabuf->generation;
++  slot_entry->slot = dmabuf->slot;
++  slot_entry->image = img;
++  slot_entry->tex = tex;
++  slot_entry->target = target;
++  return slot_entry;
++}
++
++gboolean winpreview_gl_view_present ( winpreview_gl_view_t *view,
++    const ext_capture_dmabuf_t *dmabuf )
++{
++  static const GLfloat quad_verts[] = {
++    -1.0f, -1.0f,
++     1.0f, -1.0f,
++    -1.0f,  1.0f,
++     1.0f,  1.0f,
++  };
++  gl_img_cache_t *entry;
++  gl_program_t *prog;
++  gint phys_w, phys_h;
++  gdouble fit_scale, dw, dh, ox, oy;
++  gboolean force_opaque;
++
++  if(!view || !dmabuf || !gl_available || view->egl_surface == EGL_NO_SURFACE ||
++      view->width <= 0 || view->height <= 0 ||
++      dmabuf->width == 0 || dmabuf->height == 0)
++    return FALSE;
++
++  if(!eglMakeCurrent(gl_egl_display, view->egl_surface, view->egl_surface,
++      gl_egl_ctx))
++  {
++    g_debug("winpreview-gl: eglMakeCurrent failed (0x%x)", eglGetError());
++    return FALSE;
++  }
++
++  entry = winpreview_gl_get_or_import_locked(view, dmabuf);
++  if(!entry)
++  {
++    gl_release_context();
++    return FALSE;
++  }
++
++  prog = (entry->target == GL_TEXTURE_EXTERNAL_OES) ? &gl_prog_ext : &gl_prog_2d;
++  if(!prog->prog)
++  {
++    gl_release_context();
++    return FALSE;
++  }
++
++  phys_w = MAX(1, view->width * view->scale);
++  phys_h = MAX(1, view->height * view->scale);
++
++  fit_scale = MIN((gdouble)phys_w / (gdouble)dmabuf->width,
++      (gdouble)phys_h / (gdouble)dmabuf->height);
++  dw = MAX(1.0, (gdouble)dmabuf->width * fit_scale);
++  dh = MAX(1.0, (gdouble)dmabuf->height * fit_scale);
++  ox = floor(((gdouble)phys_w - dw) / 2.0);
++  oy = floor(((gdouble)phys_h - dh) / 2.0);
++
++  force_opaque = (dmabuf->fourcc == DRM_FORMAT_XRGB8888 ||
++      dmabuf->fourcc == DRM_FORMAT_XBGR8888);
++
++  glViewport(0, 0, phys_w, phys_h);
++  glDisable(GL_BLEND);
++  glDisable(GL_DEPTH_TEST);
++  glDisable(GL_SCISSOR_TEST);
++  glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
++  glClear(GL_COLOR_BUFFER_BIT);
++
++  glUseProgram(prog->prog);
++  glActiveTexture(GL_TEXTURE0);
++  glBindTexture(entry->target, entry->tex);
++  glUniform1i(prog->u_tex, 0);
++  glUniform2f(prog->u_view_size, (GLfloat)phys_w, (GLfloat)phys_h);
++  glUniform4f(prog->u_dst_rect, (GLfloat)ox, (GLfloat)oy,
++      (GLfloat)dw, (GLfloat)dh);
++  glUniform2f(prog->u_src_size, (GLfloat)dmabuf->width, (GLfloat)dmabuf->height);
++  glUniform1f(prog->u_scale, (GLfloat)view->scale);
++  glUniform1f(prog->u_opacity, (GLfloat)view->opacity);
++  glUniform1f(prog->u_force_opaque, force_opaque ? 1.0f : 0.0f);
++
++  glEnableVertexAttribArray((GLuint)prog->a_pos);
++  glVertexAttribPointer((GLuint)prog->a_pos, 2, GL_FLOAT, GL_FALSE, 0,
++      quad_verts);
++  glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
++  glDisableVertexAttribArray((GLuint)prog->a_pos);
++
++  glBindTexture(entry->target, 0);
++  glUseProgram(0);
++
++  if(!eglSwapBuffers(gl_egl_display, view->egl_surface))
++  {
++    g_debug("winpreview-gl: eglSwapBuffers failed (0x%x)", eglGetError());
++    gl_release_context();
++    return FALSE;
++  }
++
++  gl_release_context();
++  view->presented = TRUE;
++  return TRUE;
++}
++
++#else /* !HAVE_DMABUF_PREVIEW */
++
++gboolean winpreview_gl_is_available ( void )
++{
++  return FALSE;
++}
++
++winpreview_gl_view_t *winpreview_gl_view_new ( void )
++{
++  return NULL;
++}
++
++void winpreview_gl_view_free ( winpreview_gl_view_t *view )
++{
++  (void)view;
++}
++
++gboolean winpreview_gl_view_sync ( winpreview_gl_view_t *view,
++    GtkWidget *preview_win, gint x, gint y, gint width, gint height, gint scale,
++    gboolean *parent_needs_commit )
++{
++  (void)view; (void)preview_win; (void)x; (void)y;
++  (void)width; (void)height; (void)scale;
++  if(parent_needs_commit)
++    *parent_needs_commit = FALSE;
++  return FALSE;
++}
++
++void winpreview_gl_view_detach ( winpreview_gl_view_t *view )
++{
++  (void)view;
++}
++
++void winpreview_gl_view_set_opacity ( winpreview_gl_view_t *view,
++    gdouble opacity )
++{
++  (void)view; (void)opacity;
++}
++
++gboolean winpreview_gl_view_present ( winpreview_gl_view_t *view,
++    const ext_capture_dmabuf_t *dmabuf )
++{
++  (void)view; (void)dmabuf;
++  return FALSE;
++}
++
++gboolean winpreview_gl_view_has_presented ( winpreview_gl_view_t *view )
++{
++  (void)view;
++  return FALSE;
++}
++
++#endif /* HAVE_DMABUF_PREVIEW */
+diff -ruN a/src/gui/winpreview-gl.h b/src/gui/winpreview-gl.h
+--- a/src/gui/winpreview-gl.h	1969-12-31 19:00:00.000000000 -0500
++++ b/src/gui/winpreview-gl.h	2026-12-02 20:10:03.889067162 -0500
+@@ -0,0 +1,48 @@
++/* This entire file is licensed under GNU General Public License v3.0
++ *
++ * Kanso OS — Zero-copy DMA-BUF Wayland EGL subsurface renderer for live
++ * taskbar window previews.
++ *
++ * Planned rework/removal: drop or simplify this patch if upstream sfwbar
++ * adopts native live graphical window hover previews.
++ */
++
++#ifndef __WINPREVIEW_GL_H__
++#define __WINPREVIEW_GL_H__
++
++#include <gtk/gtk.h>
++#include "ipc/ext-capture.h"
++
++typedef struct _winpreview_gl_view winpreview_gl_view_t;
++
++gboolean winpreview_gl_is_available ( void );
++
++winpreview_gl_view_t *winpreview_gl_view_new ( void );
++void winpreview_gl_view_free ( winpreview_gl_view_t *view );
++
++/* Attach/update subsurface geometry relative to preview_win.
++ * Returns TRUE if subsurface is attached and ready to render.
++ * Sets *parent_needs_commit = TRUE if subsurface creation or position changed
++ * (caller should ensure parent surface commits, e.g. via queue_draw if not
++ * already inside draw). */
++gboolean winpreview_gl_view_sync ( winpreview_gl_view_t *view,
++    GtkWidget *preview_win, gint x, gint y, gint width, gint height, gint scale,
++    gboolean *parent_needs_commit );
++
++/* Detach wl_subsurface cleanly before parent window unmaps/hides. */
++void winpreview_gl_view_detach ( winpreview_gl_view_t *view );
++
++/* Update opacity (e.g. 0.85 for minimized windows, 1.0 normal). */
++void winpreview_gl_view_set_opacity ( winpreview_gl_view_t *view,
++    gdouble opacity );
++
++/* Import (with per-generation/slot caching) and render a captured DMA-BUF
++ * directly to the card's thumbnail subsurface via GLES2.
++ * Returns FALSE if EGL/GLES import fails (caller falls back to SHM). */
++gboolean winpreview_gl_view_present ( winpreview_gl_view_t *view,
++    const ext_capture_dmabuf_t *dmabuf );
++
++/* TRUE once at least one GPU frame has been swapped to this subsurface. */
++gboolean winpreview_gl_view_has_presented ( winpreview_gl_view_t *view );
++
++#endif
 diff -ruN a/src/gui/winpreview.h b/src/gui/winpreview.h
 --- a/src/gui/winpreview.h	1969-12-31 19:00:00.000000000 -0500
-+++ b/src/gui/winpreview.h	2026-12-02 16:14:15.774521414 -0500
++++ b/src/gui/winpreview.h	2026-12-02 20:08:27.005222908 -0500
 @@ -0,0 +1,28 @@
 +/* This entire file is licensed under GNU General Public License v3.0
 + *
@@ -2729,12 +4007,12 @@ diff -ruN a/src/gui/winpreview.h b/src/gui/winpreview.h
 +#endif
 diff -ruN a/src/ipc/ext-capture.c b/src/ipc/ext-capture.c
 --- a/src/ipc/ext-capture.c	1969-12-31 19:00:00.000000000 -0500
-+++ b/src/ipc/ext-capture.c	2026-12-02 16:14:15.774668519 -0500
-@@ -0,0 +1,908 @@
++++ b/src/ipc/ext-capture.c	2026-12-02 20:15:05.164040903 -0500
+@@ -0,0 +1,1503 @@
 +/* This entire file is licensed under GNU General Public License v3.0
 + *
 + * Kanso OS — ext-foreign-toplevel-list-v1 + ext-image-copy-capture-v1 client
-+ * for live graphical taskbar window previews.
++ * for live graphical taskbar window previews (zero-copy DMA-BUF + SHM fallback).
 + *
 + * Planned rework/removal: drop or simplify this patch if upstream sfwbar
 + * adopts native ext-image-copy-capture-v1 window previews.
@@ -2747,6 +4025,7 @@ diff -ruN a/src/ipc/ext-capture.c b/src/ipc/ext-capture.c
 +#include <math.h>
 +#include <string.h>
 +#include <sys/mman.h>
++#include <sys/types.h>
 +#include <unistd.h>
 +#include <gdk/gdkwayland.h>
 +#include <wayland-client.h>
@@ -2757,6 +4036,15 @@ diff -ruN a/src/ipc/ext-capture.c b/src/ipc/ext-capture.c
 +#include "ext-foreign-toplevel-list-v1.h"
 +#include "ext-image-capture-source-v1.h"
 +#include "ext-image-copy-capture-v1.h"
++
++#ifdef HAVE_DMABUF_PREVIEW
++#include <drm_fourcc.h>
++#include <xf86drm.h>
++#include <gbm.h>
++#include "linux-dmabuf-v1.h"
++#endif
++
++#define EXT_CAPTURE_DMABUF_SLOTS 2
 +
 +typedef struct _ext_toplevel_entry {
 +  struct ext_foreign_toplevel_handle_v1 *handle;
@@ -2769,11 +4057,26 @@ diff -ruN a/src/ipc/ext-capture.c b/src/ipc/ext-capture.c
 +  gpointer bound_uid;
 +} ext_toplevel_entry_t;
 +
++#ifdef HAVE_DMABUF_PREVIEW
++typedef struct _ext_gbm_cache_entry {
++  dev_t dev_id;
++  gint drm_fd;
++  struct gbm_device *gbm;
++} ext_gbm_cache_entry_t;
++
++typedef struct _ext_dmabuf_slot {
++  struct gbm_bo *bo;
++  struct wl_buffer *wl_buf;
++  ext_capture_dmabuf_t info;
++} ext_dmabuf_slot_t;
++#endif
++
 +struct _ext_capture_session {
 +  gpointer win_uid;
 +  gint max_w;
 +  gint max_h;
-+  ext_capture_frame_cb cb;
++  ext_capture_frame_cb shm_cb;
++  ext_capture_dmabuf_cb dmabuf_cb;
 +  gpointer user_data;
 +
 +  struct ext_image_capture_source_v1 *source;
@@ -2783,12 +4086,41 @@ diff -ruN a/src/ipc/ext-capture.c b/src/ipc/ext-capture.c
 +  guint32 width;
 +  guint32 height;
 +  guint32 shm_format;
++  guint32 frame_transform;
 +  gboolean constraints_ready;
 +
 +  guint32 pending_w;
 +  guint32 pending_h;
-+  guint32 pending_fmt;
-+  gint pending_rank;
++  guint32 pending_shm_fmt;
++  gint pending_shm_rank;
++
++#ifdef HAVE_DMABUF_PREVIEW
++  gboolean has_dmabuf_dev;
++  dev_t dmabuf_dev;
++  guint32 dmabuf_format;
++  guint64 *dmabuf_mods;
++  gsize dmabuf_nmods;
++
++  gboolean pending_has_dmabuf_dev;
++  dev_t pending_dmabuf_dev;
++  guint32 pending_dmabuf_fmt;
++  gint pending_dmabuf_rank;
++  guint64 *pending_dmabuf_mods;
++  gsize pending_dmabuf_nmods;
++
++  gboolean dmabuf_disabled;
++  gboolean using_dmabuf;
++  gboolean dmabuf_has_ready;
++  guint32 dmabuf_buf_w;
++  guint32 dmabuf_buf_h;
++  guint32 dmabuf_buf_fmt;
++  dev_t dmabuf_buf_dev;
++  gint dmabuf_nslots;
++  gint dmabuf_capture_idx;
++  gint dmabuf_ready_idx;
++  gint dmabuf_consec_failures;
++  ext_dmabuf_slot_t dmabuf_slots[EXT_CAPTURE_DMABUF_SLOTS];
++#endif
 +
 +  gint shm_fd;
 +  void *shm_data;
@@ -2807,12 +4139,20 @@ diff -ruN a/src/ipc/ext-capture.c b/src/ipc/ext-capture.c
 +static struct ext_foreign_toplevel_list_v1 *cap_toplevel_list;
 +static struct ext_foreign_toplevel_image_capture_source_manager_v1 *cap_source_mgr;
 +static struct ext_image_copy_capture_manager_v1 *cap_copy_mgr;
++#ifdef HAVE_DMABUF_PREVIEW
++static struct zwp_linux_dmabuf_v1 *cap_dmabuf;
++static GList *gbm_cache;
++static guint64 dmabuf_gen_counter;
++#endif
 +static GList *ext_entries;
 +static GList *active_sessions;
 +static guint64 ext_seq_counter;
 +
 +static void ext_capture_sync_bindings ( void );
 +static void ext_capture_request_next ( ext_capture_session_t *session );
++#ifdef HAVE_DMABUF_PREVIEW
++static void ext_capture_reset_session_for_shm ( ext_capture_session_t *session );
++#endif
 +
 +static struct wl_display *ext_capture_wl_display ( void )
 +{
@@ -2822,7 +4162,7 @@ diff -ruN a/src/ipc/ext-capture.c b/src/ipc/ext-capture.c
 +  return gdk_wayland_display_get_wl_display(disp);
 +}
 +
-+static gint ext_capture_format_rank ( guint32 fmt )
++static gint ext_capture_shm_format_rank ( guint32 fmt )
 +{
 +  switch(fmt)
 +  {
@@ -2838,6 +4178,286 @@ diff -ruN a/src/ipc/ext-capture.c b/src/ipc/ext-capture.c
 +      return 0;
 +  }
 +}
++
++#ifdef HAVE_DMABUF_PREVIEW
++static gint ext_capture_dmabuf_format_rank ( guint32 fmt )
++{
++  switch(fmt)
++  {
++    case DRM_FORMAT_ARGB8888:
++      return 4;
++    case DRM_FORMAT_XRGB8888:
++      return 3;
++    case DRM_FORMAT_ABGR8888:
++      return 2;
++    case DRM_FORMAT_XBGR8888:
++      return 1;
++    default:
++      return 0;
++  }
++}
++
++static struct gbm_device *ext_capture_get_gbm ( dev_t dev_id )
++{
++  GList *iter;
++  drmDevicePtr ddev = NULL;
++  const char *node = NULL;
++  gint fd;
++  struct gbm_device *gbm;
++  ext_gbm_cache_entry_t *entry;
++
++  for(iter = gbm_cache; iter; iter = g_list_next(iter))
++  {
++    entry = iter->data;
++    if(entry->dev_id == dev_id)
++      return entry->gbm;
++  }
++
++  if(drmGetDeviceFromDevId(dev_id, 0, &ddev) != 0 || !ddev)
++  {
++    g_debug("ext-capture: drmGetDeviceFromDevId failed for dev=%lu",
++        (unsigned long)dev_id);
++    return NULL;
++  }
++
++  if((ddev->available_nodes & (1 << DRM_NODE_RENDER)) &&
++      ddev->nodes[DRM_NODE_RENDER])
++    node = ddev->nodes[DRM_NODE_RENDER];
++  else if((ddev->available_nodes & (1 << DRM_NODE_PRIMARY)) &&
++      ddev->nodes[DRM_NODE_PRIMARY])
++    node = ddev->nodes[DRM_NODE_PRIMARY];
++
++  if(!node)
++  {
++    drmFreeDevice(&ddev);
++    return NULL;
++  }
++
++  fd = open(node, O_RDWR | O_CLOEXEC);
++  if(fd < 0)
++  {
++    g_debug("ext-capture: failed to open DRM node %s: %s",
++        node, g_strerror(errno));
++    drmFreeDevice(&ddev);
++    return NULL;
++  }
++
++  gbm = gbm_create_device(fd);
++  if(!gbm)
++  {
++    g_debug("ext-capture: gbm_create_device failed on %s", node);
++    close(fd);
++    drmFreeDevice(&ddev);
++    return NULL;
++  }
++
++  g_debug("ext-capture: opened GBM device %s (backend=%s)",
++      node, gbm_device_get_backend_name(gbm));
++  drmFreeDevice(&ddev);
++
++  entry = g_malloc0(sizeof(*entry));
++  entry->dev_id = dev_id;
++  entry->drm_fd = fd;
++  entry->gbm = gbm;
++  gbm_cache = g_list_prepend(gbm_cache, entry);
++  return gbm;
++}
++
++static void ext_capture_free_dmabuf_slot ( ext_dmabuf_slot_t *slot )
++{
++  gint i;
++
++  if(slot->wl_buf)
++  {
++    wl_buffer_destroy(slot->wl_buf);
++    slot->wl_buf = NULL;
++  }
++  for(i = 0; i < EXT_CAPTURE_MAX_PLANES; i++)
++  {
++    if(slot->info.fds[i] >= 0)
++    {
++      close(slot->info.fds[i]);
++      slot->info.fds[i] = -1;
++    }
++  }
++  if(slot->bo)
++  {
++    gbm_bo_destroy(slot->bo);
++    slot->bo = NULL;
++  }
++  memset(&slot->info, 0, sizeof(slot->info));
++  for(i = 0; i < EXT_CAPTURE_MAX_PLANES; i++)
++    slot->info.fds[i] = -1;
++}
++
++static void ext_capture_free_dmabuf ( ext_capture_session_t *session )
++{
++  gint i;
++
++  for(i = 0; i < EXT_CAPTURE_DMABUF_SLOTS; i++)
++    ext_capture_free_dmabuf_slot(&session->dmabuf_slots[i]);
++
++  session->dmabuf_nslots = 0;
++  session->dmabuf_capture_idx = 0;
++  session->dmabuf_ready_idx = 0;
++  session->dmabuf_has_ready = FALSE;
++  session->dmabuf_buf_w = 0;
++  session->dmabuf_buf_h = 0;
++  session->dmabuf_buf_fmt = 0;
++  session->dmabuf_buf_dev = 0;
++}
++
++static gboolean ext_capture_alloc_dmabuf_slot ( ext_capture_session_t *session,
++    struct gbm_device *gbm, const guint64 *explicit_mods, gsize n_explicit,
++    guint32 slot_idx, guint64 generation )
++{
++  ext_dmabuf_slot_t *slot = &session->dmabuf_slots[slot_idx];
++  struct gbm_bo *bo = NULL;
++  struct zwp_linux_buffer_params_v1 *params;
++  gint nplanes, i;
++  guint64 mod;
++
++  ext_capture_free_dmabuf_slot(slot);
++
++  if(n_explicit > 0)
++  {
++    bo = gbm_bo_create_with_modifiers2(gbm, session->width, session->height,
++        session->dmabuf_format, explicit_mods, (unsigned int)n_explicit,
++        GBM_BO_USE_RENDERING);
++    if(!bo)
++      bo = gbm_bo_create_with_modifiers(gbm, session->width, session->height,
++          session->dmabuf_format, explicit_mods, (unsigned int)n_explicit);
++  }
++  if(!bo)
++    bo = gbm_bo_create(gbm, session->width, session->height,
++        session->dmabuf_format, GBM_BO_USE_RENDERING);
++  if(!bo)
++    return FALSE;
++
++  nplanes = gbm_bo_get_plane_count(bo);
++  if(nplanes <= 0 || nplanes > EXT_CAPTURE_MAX_PLANES)
++  {
++    gbm_bo_destroy(bo);
++    return FALSE;
++  }
++
++  mod = gbm_bo_get_modifier(bo);
++  params = zwp_linux_dmabuf_v1_create_params(cap_dmabuf);
++  if(!params)
++  {
++    gbm_bo_destroy(bo);
++    return FALSE;
++  }
++
++  slot->bo = bo;
++  slot->info.width = session->width;
++  slot->info.height = session->height;
++  slot->info.fourcc = session->dmabuf_format;
++  slot->info.modifier = mod;
++  slot->info.transform = WL_OUTPUT_TRANSFORM_NORMAL;
++  slot->info.nplanes = nplanes;
++  slot->info.slot = slot_idx;
++  slot->info.generation = generation;
++
++  for(i = 0; i < nplanes; i++)
++  {
++    gint fd = gbm_bo_get_fd_for_plane(bo, i);
++    if(fd < 0 && nplanes == 1)
++      fd = gbm_bo_get_fd(bo);
++    if(fd < 0)
++    {
++      zwp_linux_buffer_params_v1_destroy(params);
++      ext_capture_free_dmabuf_slot(slot);
++      return FALSE;
++    }
++    slot->info.fds[i] = fd;
++    slot->info.strides[i] = gbm_bo_get_stride_for_plane(bo, i);
++    slot->info.offsets[i] = gbm_bo_get_offset(bo, i);
++    zwp_linux_buffer_params_v1_add(params, fd, (guint32)i,
++        slot->info.offsets[i], slot->info.strides[i],
++        (guint32)(mod >> 32), (guint32)(mod & 0xffffffffu));
++  }
++
++  slot->wl_buf = zwp_linux_buffer_params_v1_create_immed(params,
++      (gint32)session->width, (gint32)session->height,
++      session->dmabuf_format, 0);
++  zwp_linux_buffer_params_v1_destroy(params);
++
++  if(!slot->wl_buf)
++  {
++    ext_capture_free_dmabuf_slot(slot);
++    return FALSE;
++  }
++
++  return TRUE;
++}
++
++static gboolean ext_capture_ensure_dmabuf ( ext_capture_session_t *session )
++{
++  struct gbm_device *gbm;
++  guint64 *explicit_mods = NULL;
++  gsize n_explicit = 0, i;
++  guint64 gen;
++  gint allocated = 0;
++
++  if(!cap_dmabuf || session->dmabuf_disabled || !session->dmabuf_cb ||
++      !session->has_dmabuf_dev || session->width == 0 || session->height == 0 ||
++      ext_capture_dmabuf_format_rank(session->dmabuf_format) <= 0)
++    return FALSE;
++
++  if(session->dmabuf_nslots > 0 &&
++      session->dmabuf_buf_w == session->width &&
++      session->dmabuf_buf_h == session->height &&
++      session->dmabuf_buf_fmt == session->dmabuf_format &&
++      session->dmabuf_buf_dev == session->dmabuf_dev)
++    return TRUE;
++
++  ext_capture_free_dmabuf(session);
++
++  gbm = ext_capture_get_gbm(session->dmabuf_dev);
++  if(!gbm)
++    return FALSE;
++
++  if(session->dmabuf_nmods > 0 && session->dmabuf_mods)
++  {
++    explicit_mods = g_new(guint64, session->dmabuf_nmods);
++    for(i = 0; i < session->dmabuf_nmods; i++)
++      if(session->dmabuf_mods[i] != DRM_FORMAT_MOD_INVALID)
++        explicit_mods[n_explicit++] = session->dmabuf_mods[i];
++  }
++
++  gen = ++dmabuf_gen_counter;
++  for(i = 0; i < EXT_CAPTURE_DMABUF_SLOTS; i++)
++  {
++    if(ext_capture_alloc_dmabuf_slot(session, gbm, explicit_mods, n_explicit,
++        (guint32)i, gen))
++      allocated++;
++    else
++      break;
++  }
++  g_free(explicit_mods);
++
++  if(allocated <= 0)
++  {
++    ext_capture_free_dmabuf(session);
++    return FALSE;
++  }
++
++  session->dmabuf_nslots = allocated;
++  session->dmabuf_capture_idx = 0;
++  session->dmabuf_ready_idx = 0;
++  session->dmabuf_has_ready = FALSE;
++  session->dmabuf_buf_w = session->width;
++  session->dmabuf_buf_h = session->height;
++  session->dmabuf_buf_fmt = session->dmabuf_format;
++  session->dmabuf_buf_dev = session->dmabuf_dev;
++
++  g_debug("ext-capture: allocated %d DMA-BUF slot(s) %ux%u fmt=0x%08x mod=0x%016lx",
++      allocated, session->width, session->height, session->dmabuf_format,
++      (unsigned long)session->dmabuf_slots[0].info.modifier);
++  return TRUE;
++}
++#endif
 +
 +static gboolean ext_str_valid ( const gchar *s )
 +{
@@ -3291,6 +4911,8 @@ diff -ruN a/src/ipc/ext-capture.c b/src/ipc/ext-capture.c
 +static void frame_handle_transform ( void *data,
 +    struct ext_image_copy_capture_frame_v1 *frame, uint32_t transform )
 +{
++  ext_capture_session_t *session = data;
++  session->frame_transform = transform;
 +}
 +
 +static void frame_handle_damage ( void *data,
@@ -3318,18 +4940,51 @@ diff -ruN a/src/ipc/ext-capture.c b/src/ipc/ext-capture.c
 +  if(session->stopped)
 +    return;
 +
++#ifdef HAVE_DMABUF_PREVIEW
++  if(session->using_dmabuf && session->dmabuf_nslots > 0)
++  {
++    gint idx = session->dmabuf_capture_idx % session->dmabuf_nslots;
++    ext_dmabuf_slot_t *slot = &session->dmabuf_slots[idx];
++    gboolean handled = FALSE;
++
++    session->dmabuf_consec_failures = 0;
++    slot->info.transform = session->frame_transform;
++    session->dmabuf_ready_idx = idx;
++    session->dmabuf_has_ready = TRUE;
++
++    if(session->dmabuf_cb)
++      handled = session->dmabuf_cb(&slot->info, session->user_data);
++
++    /* Guard against re-entrant ext_capture_stop() inside callback */
++    if(!g_list_find(active_sessions, session) || session->stopped)
++      return;
++
++    if(!handled)
++    {
++      g_debug("ext-capture: GPU preview callback declined DMA-BUF, falling back to SHM");
++      ext_capture_reset_session_for_shm(session);
++      return;
++    }
++
++    session->dmabuf_capture_idx = (idx + 1) % session->dmabuf_nslots;
++    if(!session->wl_frame && !session->next_frame_timer)
++      ext_capture_request_next(session);
++    return;
++  }
++#endif
++
 +  thumb = ext_capture_make_thumb(session);
 +  if(thumb)
 +  {
-+    if(session->cb)
-+      session->cb(thumb, session->user_data);
++    if(session->shm_cb)
++      session->shm_cb(thumb, session->user_data);
 +    cairo_surface_destroy(thumb);
 +  }
 +
 +  /* Guard against re-entrant ext_capture_stop() inside callback */
 +  if(g_list_find(active_sessions, session) && !session->stopped &&
 +      !session->wl_frame && !session->next_frame_timer)
-+    session->next_frame_timer = g_timeout_add(80,
++    session->next_frame_timer = g_timeout_add(16,
 +        ext_capture_next_timer_cb, session);
 +}
 +
@@ -3353,8 +5008,39 @@ diff -ruN a/src/ipc/ext-capture.c b/src/ipc/ext-capture.c
 +    return;
 +  }
 +
++#ifdef HAVE_DMABUF_PREVIEW
++  if(session->using_dmabuf)
++  {
++    gboolean size_changed = (session->dmabuf_buf_w != session->width ||
++        session->dmabuf_buf_h != session->height);
++
++    if(reason == EXT_IMAGE_COPY_CAPTURE_FRAME_V1_FAILURE_REASON_BUFFER_CONSTRAINTS &&
++        size_changed)
++    {
++      session->dmabuf_consec_failures = 0;
++      if(!session->next_frame_timer)
++        ext_capture_request_next(session);
++      return;
++    }
++
++    session->dmabuf_consec_failures++;
++    if(reason == EXT_IMAGE_COPY_CAPTURE_FRAME_V1_FAILURE_REASON_UNKNOWN ||
++        session->dmabuf_consec_failures >= 2)
++    {
++      g_debug("ext-capture: DMA-BUF capture failed (reason=%u), falling back to SHM",
++          reason);
++      session->dmabuf_disabled = TRUE;
++      session->using_dmabuf = FALSE;
++      ext_capture_free_dmabuf(session);
++      if(!session->next_frame_timer)
++        ext_capture_request_next(session);
++      return;
++    }
++  }
++#endif
++
 +  if(!session->next_frame_timer)
-+    session->next_frame_timer = g_timeout_add(150,
++    session->next_frame_timer = g_timeout_add(50,
 +        ext_capture_next_timer_cb, session);
 +}
 +
@@ -3369,14 +5055,40 @@ diff -ruN a/src/ipc/ext-capture.c b/src/ipc/ext-capture.c
 +static void ext_capture_request_next ( ext_capture_session_t *session )
 +{
 +  struct wl_display *wdisp;
++  struct wl_buffer *buf = NULL;
++  guint32 dmg_w = 0, dmg_h = 0;
 +
 +  if(!session || session->stopped || !session->constraints_ready ||
 +      !session->wl_session || session->wl_frame)
 +    return;
 +
-+  if(!ext_capture_ensure_shm(session))
-+    return;
++#ifdef HAVE_DMABUF_PREVIEW
++  if(ext_capture_ensure_dmabuf(session))
++  {
++    ext_dmabuf_slot_t *slot =
++        &session->dmabuf_slots[session->dmabuf_capture_idx % session->dmabuf_nslots];
++    session->using_dmabuf = TRUE;
++    ext_capture_free_shm(session);
++    buf = slot->wl_buf;
++    dmg_w = slot->info.width;
++    dmg_h = slot->info.height;
++  }
++  else
++  {
++    session->using_dmabuf = FALSE;
++  }
++#endif
 +
++  if(!buf)
++  {
++    if(!ext_capture_ensure_shm(session))
++      return;
++    buf = session->wl_buf;
++    dmg_w = session->buf_w;
++    dmg_h = session->buf_h;
++  }
++
++  session->frame_transform = WL_OUTPUT_TRANSFORM_NORMAL;
 +  session->wl_frame =
 +      ext_image_copy_capture_session_v1_create_frame(session->wl_session);
 +  if(!session->wl_frame)
@@ -3384,10 +5096,9 @@ diff -ruN a/src/ipc/ext-capture.c b/src/ipc/ext-capture.c
 +
 +  ext_image_copy_capture_frame_v1_add_listener(session->wl_frame,
 +      &frame_listener, session);
-+  ext_image_copy_capture_frame_v1_attach_buffer(session->wl_frame,
-+      session->wl_buf);
++  ext_image_copy_capture_frame_v1_attach_buffer(session->wl_frame, buf);
 +  ext_image_copy_capture_frame_v1_damage_buffer(session->wl_frame,
-+      0, 0, (gint32)session->buf_w, (gint32)session->buf_h);
++      0, 0, (gint32)dmg_w, (gint32)dmg_h);
 +  ext_image_copy_capture_frame_v1_capture(session->wl_frame);
 +
 +  if( (wdisp = ext_capture_wl_display()) )
@@ -3407,11 +5118,11 @@ diff -ruN a/src/ipc/ext-capture.c b/src/ipc/ext-capture.c
 +    struct ext_image_copy_capture_session_v1 *wl_session, uint32_t format )
 +{
 +  ext_capture_session_t *session = data;
-+  gint rank = ext_capture_format_rank(format);
-+  if(rank > session->pending_rank)
++  gint rank = ext_capture_shm_format_rank(format);
++  if(rank > session->pending_shm_rank)
 +  {
-+    session->pending_rank = rank;
-+    session->pending_fmt = format;
++    session->pending_shm_rank = rank;
++    session->pending_shm_fmt = format;
 +  }
 +}
 +
@@ -3419,38 +5130,99 @@ diff -ruN a/src/ipc/ext-capture.c b/src/ipc/ext-capture.c
 +    struct ext_image_copy_capture_session_v1 *wl_session,
 +    struct wl_array *device )
 +{
++#ifdef HAVE_DMABUF_PREVIEW
++  ext_capture_session_t *session = data;
++  if(device && device->size == sizeof(dev_t))
++  {
++    memcpy(&session->pending_dmabuf_dev, device->data, sizeof(dev_t));
++    session->pending_has_dmabuf_dev = TRUE;
++  }
++#else
++  (void)data; (void)wl_session; (void)device;
++#endif
 +}
 +
 +static void session_handle_dmabuf_format ( void *data,
 +    struct ext_image_copy_capture_session_v1 *wl_session,
 +    uint32_t format, struct wl_array *modifiers )
 +{
++#ifdef HAVE_DMABUF_PREVIEW
++  ext_capture_session_t *session = data;
++  gint rank = ext_capture_dmabuf_format_rank(format);
++  if(rank > session->pending_dmabuf_rank)
++  {
++    gsize nmods = modifiers ? (modifiers->size / sizeof(guint64)) : 0;
++    session->pending_dmabuf_rank = rank;
++    session->pending_dmabuf_fmt = format;
++    g_clear_pointer(&session->pending_dmabuf_mods, g_free);
++    session->pending_dmabuf_nmods = nmods;
++    if(nmods > 0 && modifiers && modifiers->data)
++      session->pending_dmabuf_mods = g_memdup2(modifiers->data,
++          nmods * sizeof(guint64));
++  }
++#else
++  (void)data; (void)wl_session; (void)format; (void)modifiers;
++#endif
 +}
 +
 +static void session_handle_done ( void *data,
 +    struct ext_image_copy_capture_session_v1 *wl_session )
 +{
 +  ext_capture_session_t *session = data;
++  gboolean shm_ok, dmabuf_ok = FALSE;
 +
 +  if(session->pending_w > 0 && session->pending_h > 0)
 +  {
 +    session->width = session->pending_w;
 +    session->height = session->pending_h;
 +  }
-+  if(session->pending_rank > 0)
-+    session->shm_format = session->pending_fmt;
-+  session->pending_rank = 0;
++  if(session->pending_shm_rank > 0)
++    session->shm_format = session->pending_shm_fmt;
++  session->pending_shm_rank = 0;
 +
-+  if(session->width > 0 && session->height > 0 &&
-+      ext_capture_format_rank(session->shm_format) > 0)
++#ifdef HAVE_DMABUF_PREVIEW
++  if(session->pending_has_dmabuf_dev)
++  {
++    session->dmabuf_dev = session->pending_dmabuf_dev;
++    session->has_dmabuf_dev = TRUE;
++  }
++  session->pending_has_dmabuf_dev = FALSE;
++
++  if(session->pending_dmabuf_rank > 0)
++  {
++    session->dmabuf_format = session->pending_dmabuf_fmt;
++    g_free(session->dmabuf_mods);
++    session->dmabuf_mods = g_steal_pointer(&session->pending_dmabuf_mods);
++    session->dmabuf_nmods = session->pending_dmabuf_nmods;
++  }
++  else
++  {
++    g_clear_pointer(&session->pending_dmabuf_mods, g_free);
++  }
++  session->pending_dmabuf_rank = 0;
++  session->pending_dmabuf_nmods = 0;
++
++  dmabuf_ok = (cap_dmabuf != NULL && session->has_dmabuf_dev &&
++      ext_capture_dmabuf_format_rank(session->dmabuf_format) > 0);
++#endif
++
++  shm_ok = (ext_capture_shm_format_rank(session->shm_format) > 0);
++  if(session->width > 0 && session->height > 0 && (shm_ok || dmabuf_ok))
 +    session->constraints_ready = TRUE;
 +
-+  g_debug("ext-capture: session constraints %ux%u fmt=0x%08x ready=%d",
++  g_debug("ext-capture: session constraints %ux%u shm=0x%08x dmabuf=%d ready=%d",
 +      session->width, session->height, session->shm_format,
-+      session->constraints_ready);
++      dmabuf_ok, session->constraints_ready);
 +
-+  if(!session->stopped && !session->wl_frame && !session->next_frame_timer)
++  if(!session->stopped && !session->wl_frame)
++  {
++    if(session->next_frame_timer)
++    {
++      g_source_remove(session->next_frame_timer);
++      session->next_frame_timer = 0;
++    }
 +    ext_capture_request_next(session);
++  }
 +}
 +
 +static void session_handle_stopped ( void *data,
@@ -3490,6 +5262,11 @@ diff -ruN a/src/ipc/ext-capture.c b/src/ipc/ext-capture.c
 +  cap_copy_mgr = wayland_iface_register(
 +      ext_image_copy_capture_manager_v1_interface.name, 1, 1,
 +      &ext_image_copy_capture_manager_v1_interface);
++#ifdef HAVE_DMABUF_PREVIEW
++  cap_dmabuf = wayland_iface_register(
++      zwp_linux_dmabuf_v1_interface.name, 3, 4,
++      &zwp_linux_dmabuf_v1_interface);
++#endif
 +
 +  if(!ext_capture_is_available())
 +  {
@@ -3517,12 +5294,96 @@ diff -ruN a/src/ipc/ext-capture.c b/src/ipc/ext-capture.c
 +      cap_source_mgr != NULL && cap_copy_mgr != NULL);
 +}
 +
++gboolean ext_capture_dmabuf_is_available ( void )
++{
++#ifdef HAVE_DMABUF_PREVIEW
++  return (ext_capture_is_available() && cap_dmabuf != NULL);
++#else
++  return FALSE;
++#endif
++}
++
++const ext_capture_dmabuf_t *ext_capture_get_latest_dmabuf (
++    ext_capture_session_t *session )
++{
++#ifdef HAVE_DMABUF_PREVIEW
++  if(!session || session->stopped || !session->using_dmabuf ||
++      !session->dmabuf_has_ready || session->dmabuf_nslots <= 0)
++    return NULL;
++  return &session->dmabuf_slots[session->dmabuf_ready_idx % session->dmabuf_nslots].info;
++#else
++  (void)session;
++  return NULL;
++#endif
++}
++
++#ifdef HAVE_DMABUF_PREVIEW
++static void ext_capture_reset_session_for_shm ( ext_capture_session_t *session )
++{
++  struct wl_display *wdisp;
++
++  if(!session || session->stopped)
++    return;
++
++  if(session->wl_frame)
++  {
++    ext_image_copy_capture_frame_v1_destroy(session->wl_frame);
++    session->wl_frame = NULL;
++  }
++  if(session->next_frame_timer)
++  {
++    g_source_remove(session->next_frame_timer);
++    session->next_frame_timer = 0;
++  }
++  ext_capture_free_dmabuf(session);
++  session->dmabuf_disabled = TRUE;
++  session->using_dmabuf = FALSE;
++
++  /* Recreating wl_session resets compositor-side session damage so the first
++   * SHM fallback frame arrives immediately even for a completely static window. */
++  if(session->wl_session && session->source && cap_copy_mgr)
++  {
++    ext_image_copy_capture_session_v1_destroy(session->wl_session);
++    session->wl_session = ext_image_copy_capture_manager_v1_create_session(
++        cap_copy_mgr, session->source, 0);
++    if(session->wl_session)
++    {
++      session->constraints_ready = FALSE;
++      ext_image_copy_capture_session_v1_add_listener(session->wl_session,
++          &session_listener, session);
++      if( (wdisp = ext_capture_wl_display()) )
++        wl_display_flush(wdisp);
++      return;
++    }
++  }
++  ext_capture_request_next(session);
++}
++#endif
++
++void ext_capture_fallback_shm ( ext_capture_session_t *session )
++{
++#ifdef HAVE_DMABUF_PREVIEW
++  if(!session || session->stopped || !g_list_find(active_sessions, session))
++    return;
++  if(session->dmabuf_disabled && !session->using_dmabuf)
++    return;
++
++  ext_capture_reset_session_for_shm(session);
++#else
++  (void)session;
++#endif
++}
++
 +ext_capture_session_t *ext_capture_start ( window_t *win, gint max_w, gint max_h,
-+    ext_capture_frame_cb cb, gpointer user_data )
++    ext_capture_frame_cb shm_cb, ext_capture_dmabuf_cb dmabuf_cb,
++    gpointer user_data )
 +{
 +  ext_toplevel_entry_t *entry;
 +  ext_capture_session_t *session;
 +  struct wl_display *wdisp;
++#ifdef HAVE_DMABUF_PREVIEW
++  gint i, j;
++#endif
 +
 +  if(!ext_capture_is_available() || !win || max_w <= 0 || max_h <= 0)
 +    return NULL;
@@ -3539,9 +5400,15 @@ diff -ruN a/src/ipc/ext-capture.c b/src/ipc/ext-capture.c
 +  session->win_uid = win->uid;
 +  session->max_w = max_w;
 +  session->max_h = max_h;
-+  session->cb = cb;
++  session->shm_cb = shm_cb;
++  session->dmabuf_cb = dmabuf_cb;
 +  session->user_data = user_data;
 +  session->shm_fd = -1;
++#ifdef HAVE_DMABUF_PREVIEW
++  for(i = 0; i < EXT_CAPTURE_DMABUF_SLOTS; i++)
++    for(j = 0; j < EXT_CAPTURE_MAX_PLANES; j++)
++      session->dmabuf_slots[i].info.fds[j] = -1;
++#endif
 +
 +  session->source =
 +      ext_foreign_toplevel_image_capture_source_manager_v1_create_source(
@@ -3568,9 +5435,9 @@ diff -ruN a/src/ipc/ext-capture.c b/src/ipc/ext-capture.c
 +  if( (wdisp = ext_capture_wl_display()) )
 +    wl_display_flush(wdisp);
 +
-+  g_debug("ext-capture: started session for app='%s' title='%s' (%dx%d)",
++  g_debug("ext-capture: started session for app='%s' title='%s' (%dx%d, dmabuf=%d)",
 +      win->appid ? win->appid : "", win->title ? win->title : "",
-+      max_w, max_h);
++      max_w, max_h, dmabuf_cb != NULL);
 +  return session;
 +}
 +
@@ -3595,8 +5462,8 @@ diff -ruN a/src/ipc/ext-capture.c b/src/ipc/ext-capture.c
 +    thumb = ext_capture_make_thumb(session);
 +    if(thumb)
 +    {
-+      if(session->cb)
-+        session->cb(thumb, session->user_data);
++      if(session->shm_cb)
++        session->shm_cb(thumb, session->user_data);
 +      cairo_surface_destroy(thumb);
 +    }
 +  }
@@ -3611,7 +5478,8 @@ diff -ruN a/src/ipc/ext-capture.c b/src/ipc/ext-capture.c
 +
 +  active_sessions = g_list_remove(active_sessions, session);
 +  session->stopped = TRUE;
-+  session->cb = NULL;
++  session->shm_cb = NULL;
++  session->dmabuf_cb = NULL;
 +
 +  if(session->next_frame_timer)
 +  {
@@ -3633,6 +5501,11 @@ diff -ruN a/src/ipc/ext-capture.c b/src/ipc/ext-capture.c
 +    ext_image_capture_source_v1_destroy(session->source);
 +    session->source = NULL;
 +  }
++#ifdef HAVE_DMABUF_PREVIEW
++  ext_capture_free_dmabuf(session);
++  g_clear_pointer(&session->dmabuf_mods, g_free);
++  g_clear_pointer(&session->pending_dmabuf_mods, g_free);
++#endif
 +  ext_capture_free_shm(session);
 +  g_free(session);
 +
@@ -3641,12 +5514,12 @@ diff -ruN a/src/ipc/ext-capture.c b/src/ipc/ext-capture.c
 +}
 diff -ruN a/src/ipc/ext-capture.h b/src/ipc/ext-capture.h
 --- a/src/ipc/ext-capture.h	1969-12-31 19:00:00.000000000 -0500
-+++ b/src/ipc/ext-capture.h	2026-12-02 16:14:15.774737941 -0500
-@@ -0,0 +1,27 @@
++++ b/src/ipc/ext-capture.h	2026-12-02 20:14:36.754812691 -0500
+@@ -0,0 +1,50 @@
 +/* This entire file is licensed under GNU General Public License v3.0
 + *
 + * Kanso OS — ext-foreign-toplevel-list-v1 + ext-image-copy-capture-v1 client
-+ * for live graphical taskbar window previews.
++ * for live graphical taskbar window previews (zero-copy DMA-BUF + SHM fallback).
 + *
 + * Planned rework/removal: drop or simplify this patch if upstream sfwbar
 + * adopts native ext-image-copy-capture-v1 window previews.
@@ -3658,13 +5531,36 @@ diff -ruN a/src/ipc/ext-capture.h b/src/ipc/ext-capture.h
 +#include <cairo.h>
 +#include "wintree.h"
 +
++#define EXT_CAPTURE_MAX_PLANES 4
++
++typedef struct _ext_capture_dmabuf {
++  guint32 width;
++  guint32 height;
++  guint32 fourcc;
++  guint64 modifier;
++  guint32 transform;
++  gint nplanes;
++  gint fds[EXT_CAPTURE_MAX_PLANES];
++  guint32 strides[EXT_CAPTURE_MAX_PLANES];
++  guint32 offsets[EXT_CAPTURE_MAX_PLANES];
++  guint32 slot;
++  guint64 generation;
++} ext_capture_dmabuf_t;
++
 +typedef struct _ext_capture_session ext_capture_session_t;
 +typedef void (*ext_capture_frame_cb)(cairo_surface_t *thumb, gpointer user_data);
++typedef gboolean (*ext_capture_dmabuf_cb)(const ext_capture_dmabuf_t *dmabuf,
++    gpointer user_data);
 +
 +void ext_capture_init ( void );
 +gboolean ext_capture_is_available ( void );
++gboolean ext_capture_dmabuf_is_available ( void );
 +ext_capture_session_t *ext_capture_start ( window_t *win, gint max_w, gint max_h,
-+    ext_capture_frame_cb cb, gpointer user_data );
++    ext_capture_frame_cb shm_cb, ext_capture_dmabuf_cb dmabuf_cb,
++    gpointer user_data );
++const ext_capture_dmabuf_t *ext_capture_get_latest_dmabuf (
++    ext_capture_session_t *session );
++void ext_capture_fallback_shm ( ext_capture_session_t *session );
 +void ext_capture_set_target_size ( ext_capture_session_t *session,
 +    gint max_w, gint max_h );
 +void ext_capture_stop ( ext_capture_session_t *session );
@@ -3672,7 +5568,7 @@ diff -ruN a/src/ipc/ext-capture.h b/src/ipc/ext-capture.h
 +#endif
 diff -ruN a/src/sfwbar.c b/src/sfwbar.c
 --- a/src/sfwbar.c	2026-03-18 03:53:36.000000000 -0400
-+++ b/src/sfwbar.c	2026-12-02 16:14:15.774945908 -0500
++++ b/src/sfwbar.c	2026-12-02 20:08:27.005415999 -0500
 @@ -10,6 +10,7 @@
  #include "meson.h"
  #include "wayland.h"
@@ -3691,7 +5587,7 @@ diff -ruN a/src/sfwbar.c b/src/sfwbar.c
    app_info_init();
 diff -ruN a/src/window.c b/src/window.c
 --- a/src/window.c	2026-03-18 03:53:36.000000000 -0400
-+++ b/src/window.c	2026-12-02 16:14:15.775094013 -0500
++++ b/src/window.c	2026-12-02 20:08:27.005451310 -0500
 @@ -33,6 +33,8 @@
  
    if(refs && !g_list_find(*refs, ref))
