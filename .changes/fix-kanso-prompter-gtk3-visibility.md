@@ -1,0 +1,1 @@
+- Fixed `kanso-prompter` GTK3 dialog showing only the window header without body content by showing the root widget hierarchy (`root.show_all()`) and removing `set_app_paintable(true)` so GTK3 renders `@kanso_bg` cleanly for Wayfire Acrylic blur (`kanso-prompter 0.1.0-2`).

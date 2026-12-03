@@ -20,7 +20,8 @@ const FALLBACK_TOKENS: &str = r#"
 "#;
 
 const STATIC_PROMPTER_CSS: &str = r#"
-window.kanso-prompter-window {
+window.kanso-prompter-window,
+window.kanso-prompter-window.background {
     background-color: @kanso_bg;
     color: @kanso_fg;
 }

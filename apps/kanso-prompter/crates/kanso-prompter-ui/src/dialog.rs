@@ -80,15 +80,15 @@ impl PromptDialog {
         window.set_default_size(430, -1);
         window.set_size_request(430, -1);
         window.set_keep_above(true);
+        window.set_icon_name(Some("dialog-password-symbolic"));
         window.style_context().add_class("kanso-prompter-window");
 
-        // Enable RGBA visual so Wayfire Acrylic Kawase blur blends cleanly
+        // Enable RGBA visual so GTK3 paints @kanso_bg translucently for Wayfire Acrylic blur
         if let Some(screen) = gtk::prelude::WidgetExt::screen(&window) {
             if let Some(visual) = screen.rgba_visual() {
                 window.set_visual(Some(&visual));
             }
         }
-        window.set_app_paintable(true);
 
         let root = GtkBox::new(Orientation::Vertical, 14);
         root.set_margin_top(20);
@@ -241,6 +241,9 @@ impl PromptDialog {
         root.pack_start(&actions, false, false, 0);
 
         window.add(&root);
+        // In GTK3 all newly created widgets default to visible=false; show the
+        // container tree up front so show_or_update can toggle optional sections.
+        root.show_all();
 
         let dialog = Rc::new(Self {
             window,
@@ -415,6 +418,7 @@ impl PromptDialog {
 
         self.refresh_validation();
         self.window.set_sensitive(true);
+        self.window.resize(430, 1);
         self.window.show();
         self.window.present();
 
