@@ -1719,25 +1719,25 @@ diff -ruN sfwbar-orig/src/gui/barmenu.c sfwbar-1.0_beta17/src/gui/barmenu.c
 +  gtk_widget_set_name(sep, "taskbar_menu_sep");
 +  gtk_menu_shell_append(GTK_MENU_SHELL(menu), sep);
 +
-+  /* 3. Taskbar position submenu (Bottom / Top / Left / Right) */
++  /* 3. Taskbar settings */
++  item = barmenu_make_item("preferences-system",
++      "preferences-system-symbolic", FALSE, "Taskbar settings");
++  g_signal_connect(G_OBJECT(item), "activate",
++      G_CALLBACK(barmenu_settings_cb), NULL);
++  gtk_menu_shell_append(GTK_MENU_SHELL(menu), item);
++
++  /* 4. Taskbar position submenu (Bottom / Top / Left / Right) */
 +  item = barmenu_make_item("preferences-desktop-display-symbolic",
 +      NULL, TRUE, "Taskbar position");
 +  pos_sub = barmenu_build_position_submenu(edge);
 +  gtk_menu_item_set_submenu(GTK_MENU_ITEM(item), pos_sub);
 +  gtk_menu_shell_append(GTK_MENU_SHELL(menu), item);
 +
-+  /* 4. Lock taskbar toggle (on by default) */
++  /* 5. Lock taskbar toggle (on by default) */
 +  item = barmenu_make_item(
 +      locked ? "object-select-symbolic" : NULL, NULL, TRUE, "Lock taskbar");
 +  g_signal_connect(G_OBJECT(item), "activate",
 +      G_CALLBACK(barmenu_lock_cb), GINT_TO_POINTER(locked));
-+  gtk_menu_shell_append(GTK_MENU_SHELL(menu), item);
-+
-+  /* 5. Taskbar settings */
-+  item = barmenu_make_item("preferences-system",
-+      "preferences-system-symbolic", FALSE, "Taskbar settings");
-+  g_signal_connect(G_OBJECT(item), "activate",
-+      G_CALLBACK(barmenu_settings_cb), NULL);
 +  gtk_menu_shell_append(GTK_MENU_SHELL(menu), item);
 +
 +  /* 6. Separator */
