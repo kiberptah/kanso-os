@@ -37,6 +37,10 @@ window.kanso-switcher-backdrop {
     padding: 16px 18px 14px 18px;
 }
 
+.kanso-switcher-frame.has-caption {
+    padding-bottom: 0px;
+}
+
 .kanso-switcher-scroll,
 .kanso-switcher-scroll > viewport {
     background-color: transparent;
@@ -81,8 +85,9 @@ window.kanso-switcher-backdrop {
     color: @kanso_fg;
     font-weight: 700;
     font-size: 13pt;
-    margin-top: 6px;
+    margin-top: 0px;
     margin-bottom: 0px;
+    padding: 0px;
 }
 
 button.kanso-switcher-nav-btn {

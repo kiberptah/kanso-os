@@ -17,7 +17,8 @@ use kanso_switcher_core::config::{load_switcher_config, SwitcherConfig, Workspac
 use kanso_switcher_core::icon::{fingerprint_app_dirs, DesktopIconIndex};
 use kanso_switcher_core::ipc::{IpcRequest, IpcResponse};
 use kanso_switcher_core::layout::{
-    compute_overflow_counts, compute_strip_layout, scroll_offset_for_card, StripLayout,
+    caption_target_baseline, compute_overflow_counts, compute_strip_layout, scroll_offset_for_card,
+    StripLayout,
 };
 use kanso_switcher_core::model::{StepDirection, SwitcherSession};
 use kanso_switcher_core::paths::{
@@ -63,12 +64,14 @@ struct SwitcherDaemon {
     provider: CssProvider,
     backdrop: Window,
     window: Window,
+    frame: GtkBox,
     left_nav_btn: Button,
     left_count_label: Label,
     right_nav_btn: Button,
     right_count_label: Label,
     fade_left: Rc<Cell<bool>>,
     fade_right: Rc<Cell<bool>>,
+    has_scrollbar: Rc<Cell<bool>>,
     scroll: ScrolledWindow,
     row_box: GtkBox,
     caption_area: DrawingArea,
@@ -164,6 +167,9 @@ impl SwitcherDaemon {
 
         let frame = GtkBox::new(Orientation::Vertical, 0);
         frame.style_context().add_class("kanso-switcher-frame");
+        if config.show_selected_title {
+            frame.style_context().add_class("has-caption");
+        }
 
         let scroll = ScrolledWindow::new(None::<&gtk::Adjustment>, None::<&gtk::Adjustment>);
         scroll.set_policy(PolicyType::Automatic, PolicyType::Never);
@@ -277,11 +283,12 @@ impl SwitcherDaemon {
         // primary UI font's baseline. This prevents fallback fonts with oversized logical
         // ascent/descent (e.g. Tibetan, hieroglyphs, combining marks) from resizing the
         // switcher or pushing/clipping regular Latin text out of the caption band.
+        let has_scrollbar = Rc::new(Cell::new(false));
         let caption_text = Rc::new(RefCell::new(String::new()));
         let caption_area = DrawingArea::new();
         caption_area.set_hexpand(true);
         caption_area.set_vexpand(false);
-        caption_area.set_size_request(1, 34);
+        caption_area.set_size_request(1, 52);
         caption_area.add_events(
             EventMask::BUTTON_PRESS_MASK | EventMask::SCROLL_MASK | EventMask::SMOOTH_SCROLL_MASK,
         );
@@ -291,6 +298,7 @@ impl SwitcherDaemon {
             .add_class("kanso-switcher-caption");
         {
             let text_rc = Rc::clone(&caption_text);
+            let has_scrollbar_rc = Rc::clone(&has_scrollbar);
             caption_area.connect_draw(move |area, cr| {
                 let text = text_rc.borrow();
                 if text.is_empty() {
@@ -307,7 +315,18 @@ impl SwitcherDaemon {
                 let (_ref_ink, ref_log) = ref_layout.pixel_extents();
                 let ref_h = f64::from(ref_log.height().max(1));
                 let ref_baseline = f64::from(ref_layout.baseline()) / f64::from(pango::SCALE);
-                let target_baseline = ((ah - ref_h) * 0.5 + ref_baseline).round();
+                // When the horizontal scrollbar is visible, the slider's bottom edge sits 2px
+                // above the bottom of the scroll container (slider vertical margin: 2px), and
+                // the window's bottom edge sits 1px below `caption_area` (frame border-bottom: 1px).
+                let top_above_area = if has_scrollbar_rc.get() { 2.0 } else { 0.0 };
+                let bottom_below_area = 1.0;
+                let target_baseline = caption_target_baseline(
+                    ah,
+                    ref_h,
+                    ref_baseline,
+                    top_above_area,
+                    bottom_below_area,
+                );
 
                 let layout = area.create_pango_layout(Some(text.as_str()));
                 layout.set_single_paragraph_mode(true);
@@ -349,12 +368,14 @@ impl SwitcherDaemon {
             provider,
             backdrop,
             window,
+            frame,
             left_nav_btn,
             left_count_label,
             right_nav_btn,
             right_count_label,
             fade_left,
             fade_right,
+            has_scrollbar,
             scroll,
             row_box,
             caption_area,
@@ -658,9 +679,15 @@ impl SwitcherDaemon {
     }
 
     fn sync_caption_height(&self) {
+        let ctx = self.frame.style_context();
+        if self.config.show_selected_title {
+            ctx.add_class("has-caption");
+        } else {
+            ctx.remove_class("has-caption");
+        }
         let ref_layout = self.caption_area.create_pango_layout(Some("Ag"));
         let (_ink, log) = ref_layout.pixel_extents();
-        let height = (log.height() + 12).max(34);
+        let height = (log.height() + 30).max(52);
         self.caption_area.set_size_request(1, height);
     }
 
@@ -853,6 +880,7 @@ impl SwitcherDaemon {
         );
 
         let needs_scroll = layout.needs_scroll;
+        self.has_scrollbar.set(needs_scroll);
         self.sync_caption_height();
         self.caption_area
             .set_visible(self.config.show_selected_title);

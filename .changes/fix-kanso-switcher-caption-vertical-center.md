@@ -1,0 +1,1 @@
+- **fix(kanso-switcher):** Vertically center the selected window caption in the empty space between the horizontal scrollbar slider bottom edge and the switcher window bottom edge.

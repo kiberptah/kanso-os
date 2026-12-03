@@ -142,6 +142,21 @@ pub fn compute_overflow_counts(
     (left_count, right_count)
 }
 
+/// Compute the vertical baseline Y coordinate (in `caption_area` coordinates) that centers
+/// a single-line caption vertically within the band spanning from `-top_above_area`
+/// (e.g. the scrollbar slider's bottom edge above `caption_area`) to
+/// `area_height + bottom_below_area` (the window's bottom edge below `caption_area`).
+pub fn caption_target_baseline(
+    area_height: f64,
+    ref_height: f64,
+    ref_baseline: f64,
+    top_above_area: f64,
+    bottom_below_area: f64,
+) -> f64 {
+    let band_center = (area_height + bottom_below_area - top_above_area) * 0.5;
+    (band_center - ref_height * 0.5 + ref_baseline).round()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -227,5 +242,28 @@ mod tests {
             compute_overflow_counts(&intervals, total - view_w, view_w, total),
             (3, 0)
         );
+    }
+
+    #[test]
+    fn caption_baseline_centers_between_slider_and_window_bottom() {
+        // area_height = 52, slider bottom is 2px above area, window bottom is 1px below area
+        // -> total band is [-2, 53] (55px tall), center at y = 25.5.
+        // With ref_height = 22 and ref_baseline = 17:
+        // top of ref box = 25.5 - 11 = 14.5 -> baseline = 31.5 -> rounded 32.0 (y = 15.0).
+        // Distance above ref box: 15 - (-2) = 17px; distance below: 53 - (15 + 22) = 16px.
+        let baseline = caption_target_baseline(52.0, 22.0, 17.0, 2.0, 1.0);
+        assert_eq!(baseline, 32.0);
+        let y = baseline - 17.0;
+        let gap_top = y - (-2.0);
+        let gap_bottom = (52.0 + 1.0) - (y + 22.0);
+        assert!((gap_top - gap_bottom).abs() <= 1.0);
+
+        // Without scrollbar: band is [0, 53], center at 26.5 -> baseline 33.0 (y = 16.0).
+        let baseline_no_scroll = caption_target_baseline(52.0, 22.0, 17.0, 0.0, 1.0);
+        assert_eq!(baseline_no_scroll, 33.0);
+        let y_no_scroll = baseline_no_scroll - 17.0;
+        let gap_top_ns = y_no_scroll;
+        let gap_bottom_ns = (52.0 + 1.0) - (y_no_scroll + 22.0);
+        assert!((gap_top_ns - gap_bottom_ns).abs() <= 1.0);
     }
 }
