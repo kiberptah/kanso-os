@@ -1,0 +1,1 @@
+- **kanso-settings (`0.1.0-28`), kanso-desktop-config (`0.1.0-30`):** Set default Inner Section Opacity (`inner_surface_opacity` / `@kanso_bg_elevated`) to `40%` (`0.40`) across `kanso-settings` (Dark/Light defaults and fallback CSS tokens) and `/etc/skel` theme tokens (`tokens-dark.css`, `tokens-light.css`).
