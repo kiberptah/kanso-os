@@ -1,0 +1,1 @@
+- Fixed `sfwbar` (`1.0_beta17-1.23`) `bar-tooltips.patch` to attach `query-tooltip` interceptors via a `GtkWidget::map` emission hook (catching widgets packed via `gtk_grid_attach` / `gtk_box_pack_start` that bypass `GtkContainer::add`) and cascade CSS on `tip_box` instead of `tip_win` so layer-shell anchors and margins are always set before mapping.
