@@ -1,0 +1,1 @@
+- **fix(desktop):** Disable Thunar's `misc-highlighting-enabled` default in `thunar.xml` so `thunar_util_clip_view_background()` does not Cairo-fill over the full `background_area` of selected rows and erase the 1px transparent GTK3 CSS gap between adjacent selected items (`kanso-desktop-config` `0.1.0-41`).

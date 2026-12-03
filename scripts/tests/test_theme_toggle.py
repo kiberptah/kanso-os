@@ -123,6 +123,12 @@ class TestKansoThemeToggle(unittest.TestCase):
         self.assertIn("border-bottom: 1px solid transparent;", gtk3_css)
         self.assertIn("background-clip: padding-box;", gtk3_css)
 
+        # Thunar's built-in per-file Cairo highlighter must default off so selected rows obey the 1px CSS gap
+        thunar_xml = (SKEL_DIR / ".config" / "xfce4" / "xfconf" / "xfce-perchannel-xml" / "thunar.xml").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn('name="misc-highlighting-enabled" type="bool" value="false"', thunar_xml)
+
     def test_systemic_fluent_icon_overlay_defaults_and_build(self) -> None:
         self.assertIn(
             "gtk-icon-theme-name=Kanso-Fluent-Dark",
