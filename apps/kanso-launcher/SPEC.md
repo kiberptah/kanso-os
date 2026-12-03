@@ -25,9 +25,10 @@
 
 ## 2. MVP Scope (v0.1)
 
-* **Two-Pane Classic Start Layout:**
-  * **Left Sidebar:** Category list using `title-4` typography with **`All`** always first and selected by default every time the launcher opens, followed by populated standard XDG categories (`Accessories`, `Development`, `Education`, `Games`, `Graphics`, `Internet`, `Multimedia`, `Office`, `Science`, `Settings`, `System`, `Other`).
-  * **Right Content Pane:** Vertical scrollable **application list** displaying crisp theme icons, display names, and subtle single-line descriptions. In the **`All`** view, apps are organized with a **`Recently added`** section on top (the 3 most recently installed apps) followed by **`A–Z`** (and `#`) alphabetical sections.
+* **Top Search Bar + Two-Pane Classic Start Layout:**
+  * **Top Search Bar:** Always focused when the launcher opens so the user can type immediately; performs instant multi-term + fuzzy search across app names, keywords, desktop IDs, and descriptions, with `Up`/`Down` navigating results and `Enter` launching the highlighted match.
+  * **Left Sidebar:** Clean headerless category list using `title-4` typography with **`All`** always first and selected by default every time the launcher opens, followed by populated standard XDG categories (`Accessories`, `Development`, `Education`, `Games`, `Graphics`, `Internet`, `Multimedia`, `Office`, `Science`, `Settings`, `System`, `Other`).
+  * **Right Content Pane:** Headerless vertical scrollable **application list** with a fixed non-overlay scrollbar displaying crisp theme icons, display names, and subtle single-line descriptions. In the **`All`** view, apps are organized with a **`Recently added`** section on top (the 3 most recently installed apps) followed by **`A–Z`** (and `#`) alphabetical sections.
 * **Fast Launch & Keyboard Navigation:**
   * `Up`/`Down` navigate the active list, `Left`/`Right` or `Tab` switch between categories and apps, `Enter`/`Space` launch the selected app, `Escape` closes the launcher, and clicking outside or pressing `Super` / Start again dismisses cleanly (with focus-out debounce so clicking `#start_btn` never re-opens immediately).
   * Launches `.desktop` entries as detached processes (honoring `Exec=` field-code expansion, `Path=`, and `Terminal=true` via `foot -e`).

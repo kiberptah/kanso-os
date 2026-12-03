@@ -58,17 +58,25 @@ fn default_tile_span() -> i32 {
     1
 }
 
-/// Forward-compatible toggles for upcoming launcher modules (all disabled in v0.1 MVP).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+/// Forward-compatible toggles for upcoming launcher modules.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct FeatureFlags {
-    #[serde(default)]
     pub show_search: bool,
-    #[serde(default)]
     pub enable_smart_math: bool,
-    #[serde(default)]
     pub show_power_controls: bool,
-    #[serde(default)]
     pub enable_clipboard: bool,
+}
+
+impl Default for FeatureFlags {
+    fn default() -> Self {
+        Self {
+            show_search: true,
+            enable_smart_math: false,
+            show_power_controls: false,
+            enable_clipboard: false,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

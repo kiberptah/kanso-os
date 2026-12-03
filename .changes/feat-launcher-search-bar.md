@@ -1,0 +1,1 @@
+- Removed the column header titles above the Categories and Applications panes in `kanso-launcher` and added a full-width top search bar that automatically receives keyboard focus on open for immediate typing, with multi-term + fuzzy ranking across app titles, keywords, IDs, and descriptions, `Up`/`Down` result navigation, and `Enter` to launch.

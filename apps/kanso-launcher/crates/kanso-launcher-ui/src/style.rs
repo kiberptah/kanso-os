@@ -30,17 +30,37 @@ window.kanso-launcher-backdrop {
     box-shadow: none;
 }
 
+.kanso-search-bar {
+    padding: 10px 10px;
+    border-bottom: 1px solid @kanso_border;
+    background-color: transparent;
+}
+
+entry.kanso-search-entry {
+    background-color: @kanso_bg_elevated;
+    background-image: none;
+    color: @kanso_fg;
+    caret-color: @kanso_fg;
+    border: 1px solid @kanso_border;
+    border-radius: 8px;
+    padding: 7px 10px;
+    min-height: 20px;
+    box-shadow: none;
+}
+
+entry.kanso-search-entry:focus {
+    border-color: @kanso_accent;
+    box-shadow: none;
+}
+
+entry.kanso-search-entry image {
+    color: @kanso_fg_muted;
+}
+
 .kanso-launcher-sidebar {
     background-color: @kanso_bg_elevated;
     border-right: 1px solid @kanso_border;
-    padding: 10px 8px;
-}
-
-.kanso-sidebar-header {
-    font-size: 10px;
-    font-weight: 700;
-    color: @kanso_fg_muted;
-    margin: 2px 10px 6px 10px;
+    padding: 8px 8px;
 }
 
 list.kanso-category-list {
@@ -92,22 +112,6 @@ list.kanso-category-list row:selected .kanso-category-icon {
 
 .kanso-launcher-content {
     background-color: transparent;
-}
-
-.kanso-content-header {
-    padding: 10px 16px 8px 16px;
-    border-bottom: 1px solid @kanso_border;
-}
-
-.kanso-content-title {
-    font-size: 13px;
-    font-weight: 700;
-    color: @kanso_fg;
-}
-
-.kanso-content-count {
-    font-size: 11px;
-    color: @kanso_fg_muted;
 }
 
 .kanso-scroll,
@@ -253,8 +257,11 @@ pub fn reload_provider(provider: &CssProvider, paths: &KansoLauncherPaths, geo: 
     border-width: {b_t}px {b_r}px {b_b}px {b_l}px;
     border-radius: {r_tl}px {r_tr}px {r_br}px {r_bl}px;
 }}
+.kanso-search-bar {{
+    border-radius: {r_tl}px {r_tr}px 0px 0px;
+}}
 .kanso-launcher-sidebar {{
-    border-radius: {r_tl}px 0px 0px {r_bl}px;
+    border-radius: 0px 0px 0px {r_bl}px;
 }}
 "#
     );

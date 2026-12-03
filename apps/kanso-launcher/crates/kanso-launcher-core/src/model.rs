@@ -35,6 +35,8 @@ pub struct LauncherItem {
     pub subtitle: Option<String>,
     pub icon: Option<String>,
     pub categories: Vec<CategoryId>,
+    #[serde(default)]
+    pub keywords: Vec<String>,
     pub desktop_path: Option<PathBuf>,
     #[serde(default)]
     pub added_epoch_secs: u64,

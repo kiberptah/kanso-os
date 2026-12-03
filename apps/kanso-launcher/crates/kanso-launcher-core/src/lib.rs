@@ -5,4 +5,5 @@ pub mod ipc;
 pub mod model;
 pub mod paths;
 pub mod provider;
+pub mod search;
 pub mod taskbar;

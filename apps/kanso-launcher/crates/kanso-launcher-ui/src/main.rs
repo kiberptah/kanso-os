@@ -90,11 +90,15 @@ enum Commands {
         json: bool,
     },
 
-    /// Headless dump of discovered categories and applications
+    /// Headless dump of discovered categories and applications (optionally filtered by search query)
     List {
         /// Filter to a specific category key (default: "all")
         #[arg(long, default_value = "all")]
         category: String,
+
+        /// Optional search query to rank matching applications across all apps
+        #[arg(long)]
+        query: Option<String>,
 
         #[arg(long)]
         json: bool,
@@ -175,7 +179,11 @@ fn main() -> ExitCode {
             Err(_) => ExitCode::SUCCESS,
         },
         Some(Commands::Check { json }) => run_check(&paths, json),
-        Some(Commands::List { category, json }) => run_list(&paths, &category, json),
+        Some(Commands::List {
+            category,
+            query,
+            json,
+        }) => run_list(&paths, &category, query.as_deref(), json),
     }
 }
 
@@ -328,9 +336,40 @@ fn run_check(paths: &KansoLauncherPaths, json: bool) -> ExitCode {
     ExitCode::SUCCESS
 }
 
-fn run_list(paths: &KansoLauncherPaths, category_key: &str, json: bool) -> ExitCode {
+fn run_list(
+    paths: &KansoLauncherPaths,
+    category_key: &str,
+    query: Option<&str>,
+    json: bool,
+) -> ExitCode {
     let cfg = load_launcher_config(paths);
     let index = LauncherIndex::build(&paths.application_dirs(), &cfg);
+
+    if let Some(q) = query.filter(|s| !s.trim().is_empty()) {
+        let items = index.search(q);
+        if json {
+            let payload = serde_json::json!({
+                "query": q,
+                "count": items.len(),
+                "items": items,
+            });
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&payload).unwrap_or_default()
+            );
+        } else {
+            println!("Search: {:?} ({} apps)", q, items.len());
+            for item in items {
+                if let Some(sub) = item.subtitle.as_deref() {
+                    println!("  {} [{}] — {}", item.title, item.id, sub);
+                } else {
+                    println!("  {} [{}]", item.title, item.id);
+                }
+            }
+        }
+        return ExitCode::SUCCESS;
+    }
+
     let cat_id = CategoryId::from_key(category_key);
     let items = index.items_for_category(&cat_id);
 

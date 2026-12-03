@@ -2,6 +2,7 @@ use crate::category::{CategoryDescriptor, CategoryId, StandardCategory};
 use crate::config::LauncherConfig;
 use crate::desktop::{discover_desktop_apps, DesktopApp};
 use crate::model::{ItemKind, LaunchAction, LauncherItem, LauncherSection};
+use crate::search::search_items;
 use std::collections::{BTreeMap, HashSet};
 use std::path::PathBuf;
 
@@ -65,6 +66,7 @@ impl LauncherIndex {
                 subtitle,
                 icon: app.icon.clone(),
                 categories: cats,
+                keywords: app.keywords.clone(),
                 desktop_path: Some(app.desktop_path.clone()),
                 added_epoch_secs: app.added_epoch_secs,
                 modified_epoch_secs: app.modified_epoch_secs,
@@ -136,6 +138,11 @@ impl LauncherIndex {
                 .filter(|item| item.categories.contains(target))
                 .collect(),
         }
+    }
+
+    /// Searches across all indexed launcher applications.
+    pub fn search(&self, query: &str) -> Vec<LauncherItem> {
+        search_items(&self.items, query)
     }
 
     /// Returns the most recently added applications (newest first, up to `limit`).

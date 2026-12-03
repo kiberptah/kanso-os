@@ -10,7 +10,8 @@ use gtk::pango::EllipsizeMode;
 use gtk::prelude::*;
 use gtk::{
     Align, Box as GtkBox, CssProvider, IconLookupFlags, IconTheme, Image, Label, ListBox,
-    ListBoxRow, Orientation, PolicyType, ScrolledWindow, SelectionMode, Window, WindowType,
+    ListBoxRow, Orientation, PolicyType, ScrolledWindow, SearchEntry, SelectionMode, Window,
+    WindowType,
 };
 use kanso_launcher_core::category::{CategoryDescriptor, CategoryId};
 use kanso_launcher_core::config::{load_launcher_config, LauncherConfig};
@@ -52,12 +53,11 @@ struct LauncherDaemon {
     backdrop: Window,
     window: Window,
     frame: GtkBox,
+    search_entry: SearchEntry,
     sidebar_box: GtkBox,
     category_list: ListBox,
     app_list: ListBox,
     app_scroll: ScrolledWindow,
-    content_title: Label,
-    content_count: Label,
 }
 
 impl LauncherDaemon {
@@ -133,28 +133,36 @@ impl LauncherDaemon {
             layer_shell::set_keyboard_mode(&window, KeyboardMode::Exclusive);
         }
 
-        // Two-pane layout: left Categories sidebar + right Apps vertical list.
-        // Future header (search/calculator) and footer (power/user controls) slots can
-        // wrap this horizontal box cleanly inside a vertical shell without rewrites.
-        let frame = GtkBox::new(Orientation::Horizontal, 0);
+        // Vertical launcher shell: top search section + two-pane body (Categories | Apps).
+        // Future footer (power/user controls) slots cleanly at the bottom of `frame`.
+        let frame = GtkBox::new(Orientation::Vertical, 0);
         frame.style_context().add_class("kanso-launcher-frame");
         frame.set_size_request(config.width_px, config.height_px);
 
+        // Top search bar (always focused on open so the user can type immediately)
+        let search_bar = GtkBox::new(Orientation::Horizontal, 0);
+        search_bar.style_context().add_class("kanso-search-bar");
+
+        let search_entry = SearchEntry::new();
+        search_entry.set_placeholder_text(Some("Search apps..."));
+        search_entry.set_hexpand(true);
+        search_entry.style_context().add_class("kanso-search-entry");
+        search_bar.pack_start(&search_entry, true, true, 0);
+        frame.pack_start(&search_bar, false, false, 0);
+
+        // Main two-pane body below the search bar
+        let body = GtkBox::new(Orientation::Horizontal, 0);
+        body.set_hexpand(true);
+        body.set_vexpand(true);
+
         // Left pane: Categories (explicit hexpand=false prevents child label expansion
         // from bubbling up and stealing width from the right apps column).
-        let sidebar_box = GtkBox::new(Orientation::Vertical, 4);
+        let sidebar_box = GtkBox::new(Orientation::Vertical, 0);
         sidebar_box
             .style_context()
             .add_class("kanso-launcher-sidebar");
         sidebar_box.set_hexpand(false);
         sidebar_box.set_size_request(config.sidebar_width_px, -1);
-
-        let sidebar_header = Label::new(Some("CATEGORIES"));
-        sidebar_header.set_halign(Align::Start);
-        sidebar_header
-            .style_context()
-            .add_class("kanso-sidebar-header");
-        sidebar_box.pack_start(&sidebar_header, false, false, 0);
 
         let cat_scroll = ScrolledWindow::new(None::<&gtk::Adjustment>, None::<&gtk::Adjustment>);
         cat_scroll.set_policy(PolicyType::Never, PolicyType::Automatic);
@@ -180,28 +188,6 @@ impl LauncherDaemon {
             .style_context()
             .add_class("kanso-launcher-content");
 
-        let content_header = GtkBox::new(Orientation::Horizontal, 8);
-        content_header
-            .style_context()
-            .add_class("kanso-content-header");
-
-        let content_title = Label::new(Some("All Applications"));
-        content_title.set_halign(Align::Start);
-        content_title.set_hexpand(true);
-        content_title
-            .style_context()
-            .add_class("kanso-content-title");
-
-        let content_count = Label::new(None);
-        content_count.set_halign(Align::End);
-        content_count
-            .style_context()
-            .add_class("kanso-content-count");
-
-        content_header.pack_start(&content_title, true, true, 0);
-        content_header.pack_end(&content_count, false, false, 0);
-        content_box.pack_start(&content_header, false, false, 0);
-
         let app_scroll = ScrolledWindow::new(None::<&gtk::Adjustment>, None::<&gtk::Adjustment>);
         app_scroll.set_policy(PolicyType::Never, PolicyType::Always);
         app_scroll.set_overlay_scrolling(false);
@@ -216,8 +202,9 @@ impl LauncherDaemon {
         app_scroll.add(&app_list);
         content_box.pack_start(&app_scroll, true, true, 0);
 
-        frame.pack_start(&sidebar_box, false, true, 0);
-        frame.pack_start(&content_box, true, true, 0);
+        body.pack_start(&sidebar_box, false, true, 0);
+        body.pack_start(&content_box, true, true, 0);
+        frame.pack_start(&body, true, true, 0);
         window.add(&frame);
 
         let daemon = Rc::new(RefCell::new(Self {
@@ -235,12 +222,11 @@ impl LauncherDaemon {
             backdrop,
             window,
             frame,
+            search_entry,
             sidebar_box,
             category_list,
             app_list,
             app_scroll,
-            content_title,
-            content_count,
         }));
 
         Self::connect_signals(&daemon);
@@ -287,7 +273,39 @@ impl LauncherDaemon {
             });
         }
 
-        // Category selection immediately updates the right-hand app list.
+        // Live search filtering as the user types in the search bar.
+        {
+            let daemon_ref = Rc::clone(daemon);
+            d.search_entry.connect_search_changed(move |entry| {
+                if let Ok(mut state) = daemon_ref.try_borrow_mut() {
+                    let query = entry.text().to_string();
+                    state.apply_search_query(&query);
+                }
+            });
+        }
+
+        // Pressing Enter in the search bar immediately launches the selected app.
+        {
+            let daemon_ref = Rc::clone(daemon);
+            d.search_entry.connect_activate(move |_| {
+                let item = {
+                    let Ok(state) = daemon_ref.try_borrow() else {
+                        return;
+                    };
+                    state.selected_app_item()
+                };
+                if let Some(item) = item {
+                    if let Ok(mut state) = daemon_ref.try_borrow_mut() {
+                        state.hide(false);
+                    }
+                    if let Err(err) = launch_item(&item) {
+                        eprintln!("[kanso-launcher] {err}");
+                    }
+                }
+            });
+        }
+
+        // Category selection immediately clears any active search and shows that category.
         {
             let daemon_ref = Rc::clone(daemon);
             d.category_list.connect_row_selected(move |_, row| {
@@ -303,6 +321,9 @@ impl LauncherDaemon {
                 };
                 if state.rebuilding_categories {
                     return;
+                }
+                if !state.search_entry.text().is_empty() {
+                    state.search_entry.set_text("");
                 }
                 if let Some(cat) = state.index.categories.get(idx as usize).cloned() {
                     state.select_category(&cat.id);
@@ -348,7 +369,11 @@ impl LauncherDaemon {
             });
         }
 
-        // Keyboard navigation: Esc closes, Left/Right/Tab switch between Categories and Apps.
+        // Keyboard navigation:
+        // - Esc always closes.
+        // - Up/Down while in search bar navigate the app list without leaving search focus.
+        // - Tab cycles Search -> Categories -> Apps -> Search.
+        // - Left/Right switch between Categories and Apps when not typing in search.
         {
             let daemon_ref = Rc::clone(daemon);
             d.window.connect_key_press_event(move |_, ev| {
@@ -363,24 +388,50 @@ impl LauncherDaemon {
                 let Ok(state) = daemon_ref.try_borrow() else {
                     return glib::Propagation::Proceed;
                 };
+                let focus_in_search = state.search_entry.has_focus();
                 let focus_in_categories = state
                     .window
                     .focused_widget()
                     .is_some_and(|w| w.is_ancestor(&state.category_list));
 
-                if key == keys::Left && !focus_in_categories {
-                    state.focus_category_list();
-                    return glib::Propagation::Stop;
-                }
-                if key == keys::Right && focus_in_categories {
-                    state.focus_app_list();
-                    return glib::Propagation::Stop;
-                }
-                if key == keys::Tab || key == keys::ISO_Left_Tab {
-                    if focus_in_categories {
-                        state.focus_app_list();
-                    } else {
+                if focus_in_search {
+                    if key == keys::Down {
+                        state.move_app_selection(1);
+                        return glib::Propagation::Stop;
+                    }
+                    if key == keys::Up {
+                        state.move_app_selection(-1);
+                        return glib::Propagation::Stop;
+                    }
+                } else {
+                    if key == keys::Left && !focus_in_categories {
                         state.focus_category_list();
+                        return glib::Propagation::Stop;
+                    }
+                    if key == keys::Right && focus_in_categories {
+                        state.focus_app_list();
+                        return glib::Propagation::Stop;
+                    }
+                }
+
+                if key == keys::Tab || key == keys::ISO_Left_Tab {
+                    let backwards = key == keys::ISO_Left_Tab;
+                    if focus_in_search {
+                        if backwards {
+                            state.focus_app_list();
+                        } else {
+                            state.focus_category_list();
+                        }
+                    } else if focus_in_categories {
+                        if backwards {
+                            state.focus_search();
+                        } else {
+                            state.focus_app_list();
+                        }
+                    } else if backwards {
+                        state.focus_category_list();
+                    } else {
+                        state.focus_search();
                     }
                     return glib::Propagation::Stop;
                 }
@@ -430,6 +481,10 @@ impl LauncherDaemon {
             layer_shell::set_keyboard_mode(&self.window, KeyboardMode::Exclusive);
         }
 
+        if !self.search_entry.text().is_empty() {
+            self.search_entry.set_text("");
+        }
+
         let target_cat = self
             .index
             .resolve_default_category(requested_category, &self.config);
@@ -442,7 +497,16 @@ impl LauncherDaemon {
         self.backdrop.show_all();
         self.window.show_all();
         self.window.present();
-        self.focus_app_list();
+        self.focus_search();
+
+        // Re-assert focus on the next idle tick after Wayland surface map so typing starts immediately.
+        let win = self.window.clone();
+        let entry = self.search_entry.clone();
+        glib::idle_add_local_once(move || {
+            if win.is_visible() {
+                entry.grab_focus();
+            }
+        });
     }
 
     fn hide(&mut self, from_focus_out: bool) {
@@ -503,24 +567,6 @@ impl LauncherDaemon {
         self.displayed_rows.clear();
 
         let items = self.index.items_for_category(category);
-        let title = match category {
-            CategoryId::All => "All Applications".to_string(),
-            _ => self
-                .index
-                .categories
-                .iter()
-                .find(|c| &c.id == category)
-                .map(|c| c.label.clone())
-                .unwrap_or_else(|| "Applications".to_string()),
-        };
-        let count = items.len();
-        let count_text = if count == 1 {
-            "1 app".to_string()
-        } else {
-            format!("{count} apps")
-        };
-        self.content_title.set_text(&title);
-        self.content_count.set_text(&count_text);
 
         for child in self.app_list.children() {
             self.app_list.remove(&child);
@@ -528,16 +574,7 @@ impl LauncherDaemon {
 
         let icon_theme = IconTheme::default();
         if items.is_empty() {
-            let empty = Label::new(Some("No applications in this category."));
-            empty.style_context().add_class("kanso-empty-state");
-            empty.set_halign(Align::Center);
-            let row = ListBoxRow::new();
-            row.set_selectable(false);
-            row.set_activatable(false);
-            row.set_can_focus(false);
-            row.add(&empty);
-            self.app_list.add(&row);
-            self.displayed_rows.push(None);
+            self.add_empty_row("No applications in this category.");
         } else if matches!(category, CategoryId::All) {
             let sections = self.index.all_apps_sections();
             for (sec_idx, section) in sections.into_iter().enumerate() {
@@ -577,12 +614,130 @@ impl LauncherDaemon {
         }
     }
 
+    fn apply_search_query(&mut self, raw_query: &str) {
+        let trimmed = raw_query.trim();
+        if trimmed.is_empty() {
+            let active = self.active_category.clone();
+            self.select_category(&active);
+            return;
+        }
+
+        self.displayed_rows.clear();
+        for child in self.app_list.children() {
+            self.app_list.remove(&child);
+        }
+
+        let matches = self.index.search(trimmed);
+        let icon_theme = IconTheme::default();
+        if matches.is_empty() {
+            self.add_empty_row("No matching applications.");
+        } else {
+            for item in matches {
+                let row = build_app_row(
+                    &item,
+                    icon_theme.as_ref(),
+                    self.config.icon_size_px,
+                    self.config.show_descriptions,
+                );
+                self.app_list.add(&row);
+                self.displayed_rows.push(Some(item));
+            }
+        }
+
+        self.app_list.show_all();
+        self.app_scroll.vadjustment().set_value(0.0);
+
+        if let Some(first) = self.first_selectable_app_row() {
+            self.app_list.select_row(Some(&first));
+        }
+    }
+
+    fn add_empty_row(&mut self, msg: &str) {
+        let empty = Label::new(Some(msg));
+        empty.style_context().add_class("kanso-empty-state");
+        empty.set_halign(Align::Center);
+        let row = ListBoxRow::new();
+        row.set_selectable(false);
+        row.set_activatable(false);
+        row.set_can_focus(false);
+        row.add(&empty);
+        self.app_list.add(&row);
+        self.displayed_rows.push(None);
+    }
+
     fn first_selectable_app_row(&self) -> Option<ListBoxRow> {
         let idx = self
             .displayed_rows
             .iter()
             .position(|entry| entry.is_some())?;
         self.app_list.row_at_index(idx as i32)
+    }
+
+    fn selected_app_item(&self) -> Option<LauncherItem> {
+        if let Some(row) = self.app_list.selected_row() {
+            let idx = row.index();
+            if idx >= 0 {
+                if let Some(Some(item)) = self.displayed_rows.get(idx as usize) {
+                    return Some(item.clone());
+                }
+            }
+        }
+        self.displayed_rows.iter().flatten().next().cloned()
+    }
+
+    fn move_app_selection(&self, delta: i32) {
+        let selectable: Vec<usize> = self
+            .displayed_rows
+            .iter()
+            .enumerate()
+            .filter_map(|(i, e)| e.as_ref().map(|_| i))
+            .collect();
+        if selectable.is_empty() {
+            return;
+        }
+
+        let current_row_idx = self
+            .app_list
+            .selected_row()
+            .map(|r| r.index())
+            .filter(|&i| i >= 0)
+            .map(|i| i as usize);
+
+        let next_pos =
+            match current_row_idx.and_then(|cur| selectable.iter().position(|&i| i == cur)) {
+                Some(pos) => {
+                    if delta >= 0 {
+                        (pos + 1).min(selectable.len() - 1)
+                    } else {
+                        pos.saturating_sub(1)
+                    }
+                }
+                None => 0,
+            };
+
+        let target_idx = selectable[next_pos];
+        if let Some(row) = self.app_list.row_at_index(target_idx as i32) {
+            self.app_list.select_row(Some(&row));
+            self.scroll_row_into_view(&row);
+        }
+    }
+
+    fn scroll_row_into_view(&self, row: &ListBoxRow) {
+        let adj = self.app_scroll.vadjustment();
+        let alloc = row.allocation();
+        let row_top = f64::from(alloc.y());
+        let row_bottom = row_top + f64::from(alloc.height());
+        let view_top = adj.value();
+        let view_bottom = view_top + adj.page_size();
+        if row_top < view_top {
+            adj.set_value(row_top);
+        } else if row_bottom > view_bottom {
+            adj.set_value((row_bottom - adj.page_size()).max(0.0));
+        }
+    }
+
+    fn focus_search(&self) {
+        self.search_entry.grab_focus();
     }
 
     fn focus_app_list(&self) {
