@@ -11,7 +11,8 @@ use kanso_settings_core::fonts::{apply_font_config, load_font_config};
 use kanso_settings_core::input::{apply_input_config, load_input_config, AccelProfile};
 use kanso_settings_core::paths::KansoPaths;
 use kanso_settings_core::taskbar::{
-    apply_taskbar_config, load_taskbar_config, TaskbarEdge, TaskbarLayer,
+    apply_taskbar_config_with_restart, load_taskbar_config, TaskbarEdge, TaskbarLayer,
+    TASKBAR_MAX_THICKNESS_PX, TASKBAR_MIN_THICKNESS_PX,
 };
 use kanso_settings_core::updates::run_update_check;
 use std::path::PathBuf;
@@ -121,11 +122,19 @@ enum Commands {
         #[arg(long)]
         dry_run: bool,
 
+        /// Write sfwbar.config without restarting the running sfwbar instance
+        #[arg(long)]
+        no_restart: bool,
+
         /// Override screen edge (bottom, top, left, right)
         #[arg(long)]
         edge: Option<String>,
 
-        /// Override bar thickness in pixels (28 to 64)
+        /// Lock or unlock taskbar edge-dragging and border resizing (true or false)
+        #[arg(long)]
+        locked: Option<bool>,
+
+        /// Override bar thickness in pixels (28 to 96)
         #[arg(long)]
         thickness: Option<i32>,
 
@@ -201,7 +210,9 @@ fn main() -> ExitCode {
             } => run_input_cli(&paths, dry_run, mouse_speed, mouse_accel, mouse_scroll),
             Commands::Taskbar {
                 dry_run,
+                no_restart,
                 edge,
+                locked,
                 thickness,
                 layer,
                 auto_hide,
@@ -210,7 +221,9 @@ fn main() -> ExitCode {
             } => run_taskbar_cli(
                 &paths,
                 dry_run,
+                !no_restart,
                 edge,
+                locked,
                 thickness,
                 layer,
                 auto_hide,
@@ -467,7 +480,9 @@ fn run_input_cli(
 fn run_taskbar_cli(
     paths: &KansoPaths,
     dry_run: bool,
+    restart: bool,
     edge: Option<String>,
+    locked: Option<bool>,
     thickness: Option<i32>,
     layer: Option<String>,
     auto_hide: Option<i32>,
@@ -482,8 +497,11 @@ fn run_taskbar_cli(
         };
         cfg.edge = parsed;
     }
+    if let Some(is_locked) = locked {
+        cfg.locked = is_locked;
+    }
     if let Some(px) = thickness {
-        cfg.thickness_px = px.clamp(28, 64);
+        cfg.thickness_px = px.clamp(TASKBAR_MIN_THICKNESS_PX, TASKBAR_MAX_THICKNESS_PX);
     }
     if let Some(layer_str) = layer {
         let Some(parsed) = TaskbarLayer::parse(&layer_str) else {
@@ -502,15 +520,16 @@ fn run_taskbar_cli(
         cfg.app_spacing_px = px.clamp(0, 10);
     }
 
-    match apply_taskbar_config(paths, &cfg, dry_run) {
+    match apply_taskbar_config_with_restart(paths, &cfg, dry_run, restart) {
         Ok(actions) => {
             for line in actions {
                 println!("{line}");
             }
             println!(
-                "[PASS] kanso-settings taskbar {} (edge={}, thickness={}px, layer={}, auto_hide={}ms, app_spacing={}px, preview_width={}px)",
+                "[PASS] kanso-settings taskbar {} (edge={}, locked={}, thickness={}px, layer={}, auto_hide={}ms, app_spacing={}px, preview_width={}px)",
                 if dry_run { "dry-run" } else { "applied" },
                 cfg.edge.as_str(),
+                cfg.locked,
                 cfg.thickness_px,
                 cfg.layer.as_str(),
                 cfg.auto_hide_ms,

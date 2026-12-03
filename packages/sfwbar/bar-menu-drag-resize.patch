@@ -1,0 +1,1865 @@
+diff -ruN sfwbar-orig/meson.build sfwbar-1.0_beta17/meson.build
+--- a/meson.build	2026-12-02 20:09:47.285736824 -0500
++++ b/meson.build	2026-12-02 20:20:48.817184297 -0500
+@@ -84,6 +84,7 @@
+     'src/vm/var.c',
+     'src/vm/vm.c',
+     'src/gui/bar.c',
++    'src/gui/barmenu.c',
+     'src/gui/basewidget.c',
+     'src/gui/button.c',
+     'src/gui/cchart.c',
+diff -ruN sfwbar-orig/src/gui/bar.c sfwbar-1.0_beta17/src/gui/bar.c
+--- a/src/gui/bar.c	2026-03-18 03:53:36.000000000 -0400
++++ b/src/gui/bar.c	2026-12-02 20:24:04.183191516 -0500
+@@ -3,15 +3,24 @@
+  * Copyright 2022- sfwbar maintainers
+  */
+ 
++#include <math.h>
++#include <string.h>
+ #include <glib-unix.h>
++#include <gdk/gdkwayland.h>
++#include <wayland-client.h>
+ #include "window.h"
+ #include "meson.h"
+ #include "trigger.h"
+ #include "gui/css.h"
+ #include "gui/bar.h"
++#include "gui/barmenu.h"
++#include "gui/basewidget.h"
++#include "gui/flowgrid.h"
++#include "gui/flowitem.h"
+ #include "gui/monitor.h"
+ #include "gui/grid.h"
+ #include "gui/taskbarshell.h"
++#include "gui/winpreview.h"
+ #include "util/string.h"
+ 
+ G_DEFINE_TYPE_WITH_CODE (Bar, bar, GTK_TYPE_WINDOW, G_ADD_PRIVATE (Bar))
+@@ -30,6 +39,7 @@
+   BAR_EDGE,
+   BAR_HALIGN,
+   BAR_VALIGN,
++  BAR_LOCKED,
+   BAR_N_PROPERTIES,
+ };
+ 
+@@ -43,8 +53,15 @@
+ 
+ static GHashTable *bar_list;
+ static gint bar_count;
++static GtkCssProvider *bar_live_resize_provider;
+ extern GtkApplication *application;
+ 
++#define BAR_DRAG_THRESHOLD_PX 8.0
++
++static void bar_update_resize_handle ( GtkWidget *self );
++static void bar_resize_finish ( GtkWidget *self, gboolean commit );
++static void bar_drag_cancel ( GtkWidget *self );
++
+ static void bar_revealer_notify ( GtkRevealer *revealer, GParamSpec *spec,
+     GtkWidget *self )
+ {
+@@ -115,6 +132,7 @@
+   gtk_container_remove(GTK_CONTAINER(self), gtk_bin_get_child(GTK_BIN(self)));
+   gtk_container_add(GTK_CONTAINER(self), priv->sensor);
+   priv->sensor_state = FALSE;
++  bar_update_resize_handle(self);
+   g_signal_handlers_disconnect_by_func(priv->revealer,
+       bar_sensor_hide_complete, self);
+ }
+@@ -129,7 +147,7 @@
+   if(gtk_bin_get_child(GTK_BIN(self))==priv->sensor)
+     return FALSE;
+ 
+-  if(window_ref_check(self))
++  if(window_ref_check(self) || priv->resize_active || priv->drag_active)
+     return TRUE;
+   gtk_revealer_set_reveal_child(priv->revealer, FALSE);
+   priv->sensor_block = TRUE;
+@@ -164,7 +182,9 @@
+   g_return_val_if_fail(IS_BAR(self), TRUE);
+   priv = bar_get_instance_private(BAR(self));
+ 
+-  if(event->detail==GDK_NOTIFY_INFERIOR)
++  if(event->detail==GDK_NOTIFY_INFERIOR ||
++      (priv->resize_win && event->window == priv->resize_win) ||
++      priv->resize_active || priv->drag_active)
+     return TRUE;
+ 
+ #if GTK_LAYER_VER_MINOR > 5
+@@ -207,6 +227,7 @@
+   }
+   
+   bar_reveal(self);
++  bar_update_resize_handle(self);
+ }
+ 
+ static gboolean bar_enter_notify_event ( GtkWidget *self,
+@@ -233,11 +254,1138 @@
+   return TRUE;
+ }
+ 
++static void bar_ensure_cursors ( GtkWidget *self )
++{
++  BarPrivate *priv;
++  GdkDisplay *disp;
++
++  priv = bar_get_instance_private(BAR(self));
++  disp = gtk_widget_get_display(self);
++  if(!disp)
++    return;
++
++  if(!priv->cursor_ns)
++  {
++    priv->cursor_ns = gdk_cursor_new_from_name(disp, "ns-resize");
++    if(!priv->cursor_ns)
++      priv->cursor_ns = gdk_cursor_new_from_name(disp, "row-resize");
++    if(!priv->cursor_ns)
++      priv->cursor_ns = gdk_cursor_new_for_display(disp,
++          GDK_SB_V_DOUBLE_ARROW);
++  }
++  if(!priv->cursor_ew)
++  {
++    priv->cursor_ew = gdk_cursor_new_from_name(disp, "ew-resize");
++    if(!priv->cursor_ew)
++      priv->cursor_ew = gdk_cursor_new_from_name(disp, "col-resize");
++    if(!priv->cursor_ew)
++      priv->cursor_ew = gdk_cursor_new_for_display(disp,
++          GDK_SB_H_DOUBLE_ARROW);
++  }
++  if(!priv->cursor_grabbing)
++  {
++    priv->cursor_grabbing = gdk_cursor_new_from_name(disp, "grabbing");
++    if(!priv->cursor_grabbing)
++      priv->cursor_grabbing = gdk_cursor_new_from_name(disp, "move");
++    if(!priv->cursor_grabbing)
++      priv->cursor_grabbing = gdk_cursor_new_for_display(disp, GDK_FLEUR);
++  }
++}
++
++gint bar_get_edge ( GtkWidget *self )
++{
++  BarPrivate *priv;
++  gint dir = GTK_POS_BOTTOM;
++
++  g_return_val_if_fail(IS_BAR(self), GTK_POS_BOTTOM);
++  priv = bar_get_instance_private(BAR(self));
++
++  if(priv->overrides & BAR_OVERRIDE_EDGE)
++    return priv->override_edge;
++  if(priv->dir >= 0)
++    return priv->dir;
++
++  gtk_widget_style_get(self, "direction", &dir, NULL);
++  return dir;
++}
++
++gboolean bar_get_locked ( GtkWidget *self )
++{
++  BarPrivate *priv;
++
++  g_return_val_if_fail(IS_BAR(self), TRUE);
++  priv = bar_get_instance_private(BAR(self));
++  return priv->locked;
++}
++
++void bar_set_locked ( GtkWidget *self, gboolean locked )
++{
++  BarPrivate *priv;
++  GList *iter;
++
++  g_return_if_fail(IS_BAR(self));
++  priv = bar_get_instance_private(BAR(self));
++
++  priv->locked = locked ? TRUE : FALSE;
++  if(priv->locked)
++  {
++    if(priv->resize_active)
++      bar_resize_finish(self, FALSE);
++    if(priv->drag_candidate || priv->drag_active)
++      bar_drag_cancel(self);
++  }
++  bar_update_resize_handle(self);
++
++  for(iter = priv->mirror_children; iter; iter = g_list_next(iter))
++    bar_set_locked(iter->data, priv->locked);
++}
++
++void bar_set_locked_all ( gboolean locked )
++{
++  GHashTableIter iter;
++  gpointer key, val;
++
++  if(!bar_list)
++    return;
++
++  g_hash_table_iter_init(&iter, bar_list);
++  while(g_hash_table_iter_next(&iter, &key, &val))
++    g_object_set(G_OBJECT(val), "locked", locked ? TRUE : FALSE, NULL);
++}
++
++static gboolean bar_event_to_bar_coords ( GtkWidget *self, GdkEvent *ev,
++    gdouble *out_x, gdouble *out_y )
++{
++  GdkWindow *bar_win, *w;
++  gdouble x, y;
++
++  if(!ev || !gdk_event_get_coords(ev, &x, &y))
++    return FALSE;
++
++  bar_win = gtk_widget_get_window(self);
++  w = ev->any.window;
++  if(!bar_win || !w)
++    return FALSE;
++
++  while(w && w != bar_win)
++  {
++    gdk_window_coords_to_parent(w, x, y, &x, &y);
++    w = gdk_window_get_parent(w);
++  }
++  if(w != bar_win)
++    return FALSE;
++
++  *out_x = x;
++  *out_y = y;
++  return TRUE;
++}
++
++static gboolean bar_is_empty_target ( GtkWidget *bar, GtkWidget *target )
++{
++  GtkWidget *w = target;
++
++  if(!bar || !target)
++    return FALSE;
++
++  while(w && w != bar)
++  {
++    if(GTK_IS_BUTTON(w) || IS_FLOW_ITEM(w))
++      return FALSE;
++    if(IS_BASE_WIDGET(w) && !IS_GRID(w) && !IS_FLOW_GRID(w))
++    {
++      if(base_widget_check_action_slot(w, 1) ||
++          base_widget_check_action_slot(w, 2) ||
++          base_widget_check_action_slot(w, 3))
++        return FALSE;
++    }
++    w = gtk_widget_get_parent(w);
++  }
++
++  return (w == bar);
++}
++
++static void bar_update_resize_handle ( GtkWidget *self )
++{
++  BarPrivate *priv;
++  gint alloc_w, alloc_h, dir, handle_sz;
++  gint x, y, w, h;
++  gboolean horizontal;
++
++  g_return_if_fail(IS_BAR(self));
++  priv = bar_get_instance_private(BAR(self));
++
++  if(!priv->resize_win)
++    return;
++
++  if(!gtk_widget_get_mapped(self) || priv->locked ||
++      (priv->sensor_timeout && !priv->sensor_state))
++  {
++    gdk_window_hide(priv->resize_win);
++    return;
++  }
++
++  alloc_w = gtk_widget_get_allocated_width(self);
++  alloc_h = gtk_widget_get_allocated_height(self);
++  if(alloc_w < 2 || alloc_h < 2)
++  {
++    gdk_window_hide(priv->resize_win);
++    return;
++  }
++
++  dir = bar_get_edge(self);
++  horizontal = (dir == GTK_POS_BOTTOM || dir == GTK_POS_TOP);
++  handle_sz = MIN(BAR_RESIZE_HANDLE_PX,
++      MAX(1, (horizontal ? alloc_h : alloc_w) / 3));
++
++  switch(dir)
++  {
++    case GTK_POS_TOP:
++      x = 0;
++      y = MAX(0, alloc_h - handle_sz);
++      w = alloc_w;
++      h = handle_sz;
++      break;
++    case GTK_POS_LEFT:
++      x = MAX(0, alloc_w - handle_sz);
++      y = 0;
++      w = handle_sz;
++      h = alloc_h;
++      break;
++    case GTK_POS_RIGHT:
++      x = 0;
++      y = 0;
++      w = handle_sz;
++      h = alloc_h;
++      break;
++    default: /* GTK_POS_BOTTOM */
++      x = 0;
++      y = 0;
++      w = alloc_w;
++      h = handle_sz;
++      break;
++  }
++
++  bar_ensure_cursors(self);
++  gdk_window_move_resize(priv->resize_win, x, y, MAX(1, w), MAX(1, h));
++  gdk_window_set_cursor(priv->resize_win,
++      horizontal ? priv->cursor_ns : priv->cursor_ew);
++  gdk_window_show(priv->resize_win);
++  gdk_window_raise(priv->resize_win);
++}
++
++static void bar_resize_cancel_sync ( BarPrivate *priv )
++{
++  if(priv->resize_paint_hid && priv->resize_clock)
++  {
++    g_signal_handler_disconnect(priv->resize_clock, priv->resize_paint_hid);
++    priv->resize_paint_hid = 0;
++  }
++  priv->resize_clock = NULL;
++  if(priv->resize_sync_cb)
++  {
++    wl_callback_destroy(priv->resize_sync_cb);
++    priv->resize_sync_cb = NULL;
++  }
++  if(priv->resize_sync_timer)
++  {
++    g_source_remove(priv->resize_sync_timer);
++    priv->resize_sync_timer = 0;
++  }
++  priv->resize_sync_pending = FALSE;
++}
++
++static void bar_resize_complete_sync ( GtkWidget *self )
++{
++  BarPrivate *priv;
++  gint dir, actual;
++
++  if(!self || !IS_BAR(self))
++    return;
++  priv = bar_get_instance_private(BAR(self));
++
++  bar_resize_cancel_sync(priv);
++  dir = bar_get_edge(self);
++  if(dir == GTK_POS_LEFT || dir == GTK_POS_RIGHT)
++    actual = gtk_widget_get_allocated_width(self);
++  else
++    actual = gtk_widget_get_allocated_height(self);
++  if(actual > 0)
++    priv->resize_committed_thick = actual;
++}
++
++static void bar_resize_sync_done_cb ( void *data, struct wl_callback *cb,
++    uint32_t callback_data )
++{
++  GtkWidget *self = data;
++  BarPrivate *priv;
++
++  (void)callback_data;
++  if(!self || !IS_BAR(self))
++  {
++    if(cb)
++      wl_callback_destroy(cb);
++    return;
++  }
++  priv = bar_get_instance_private(BAR(self));
++  if(priv->resize_sync_cb == cb)
++  {
++    wl_callback_destroy(cb);
++    priv->resize_sync_cb = NULL;
++  }
++  else if(cb)
++    wl_callback_destroy(cb);
++
++  bar_resize_complete_sync(self);
++}
++
++static const struct wl_callback_listener bar_resize_sync_listener = {
++  .done = bar_resize_sync_done_cb,
++};
++
++static gboolean bar_resize_sync_timeout_cb ( gpointer data )
++{
++  GtkWidget *self = data;
++  BarPrivate *priv;
++
++  if(!self || !IS_BAR(self))
++    return G_SOURCE_REMOVE;
++  priv = bar_get_instance_private(BAR(self));
++  priv->resize_sync_timer = 0;
++  bar_resize_complete_sync(self);
++  return G_SOURCE_REMOVE;
++}
++
++static void bar_resize_after_paint_cb ( GdkFrameClock *clock, gpointer data )
++{
++  GtkWidget *self = data;
++  BarPrivate *priv;
++  GdkDisplay *disp;
++  struct wl_display *wl_disp;
++
++  if(!self || !IS_BAR(self))
++    return;
++  priv = bar_get_instance_private(BAR(self));
++
++  if(priv->resize_paint_hid && priv->resize_clock == clock)
++  {
++    g_signal_handler_disconnect(clock, priv->resize_paint_hid);
++    priv->resize_paint_hid = 0;
++    priv->resize_clock = NULL;
++  }
++
++  disp = gtk_widget_get_display(self);
++  if(disp && GDK_IS_WAYLAND_DISPLAY(disp) &&
++      (wl_disp = gdk_wayland_display_get_wl_display(disp)))
++  {
++    if(priv->resize_sync_cb)
++      wl_callback_destroy(priv->resize_sync_cb);
++    priv->resize_sync_cb = wl_display_sync(wl_disp);
++    wl_callback_add_listener(priv->resize_sync_cb,
++        &bar_resize_sync_listener, self);
++    wl_display_flush(wl_disp);
++  }
++  else
++    bar_resize_complete_sync(self);
++}
++
++static void bar_resize_arm_sync ( GtkWidget *self )
++{
++  BarPrivate *priv;
++  GdkFrameClock *clock;
++
++  priv = bar_get_instance_private(BAR(self));
++  bar_resize_cancel_sync(priv);
++  priv->resize_sync_pending = TRUE;
++
++  clock = gtk_widget_get_frame_clock(self);
++  if(clock)
++  {
++    priv->resize_clock = clock;
++    priv->resize_paint_hid = g_signal_connect(clock, "after-paint",
++        G_CALLBACK(bar_resize_after_paint_cb), self);
++  }
++  priv->resize_sync_timer = g_timeout_add(60,
++      bar_resize_sync_timeout_cb, self);
++}
++
++static gint bar_compute_length_px ( GtkWidget *self, gboolean horizontal )
++{
++  BarPrivate *priv;
++  GdkRectangle rect;
++  gint size;
++  gchar *end;
++
++  priv = bar_get_instance_private(BAR(self));
++  if(!priv->current_monitor)
++    return horizontal ?
++      MAX(1, gtk_widget_get_allocated_width(self)) :
++      MAX(1, gtk_widget_get_allocated_height(self));
++
++  gdk_monitor_get_geometry(priv->current_monitor, &rect);
++  if(!priv->size)
++    size = horizontal ? rect.width : rect.height;
++  else
++  {
++    size = (gint)g_ascii_strtod(priv->size, &end);
++    if(*end == '%')
++      size = (horizontal ? rect.width : rect.height) * size / 100;
++  }
++  size -= (gint)(priv->margin * 2);
++  return MAX(1, size);
++}
++
++static void bar_apply_live_thickness_one ( GtkWidget *bar, gint thickness )
++{
++  BarPrivate *priv;
++  GList *iter;
++  gint dir, len;
++  gboolean horizontal;
++
++  if(!bar || !IS_BAR(bar))
++    return;
++  priv = bar_get_instance_private(BAR(bar));
++  dir = bar_get_edge(bar);
++  horizontal = (dir == GTK_POS_TOP || dir == GTK_POS_BOTTOM);
++  len = bar_compute_length_px(bar, horizontal);
++
++  gtk_window_resize(GTK_WINDOW(bar),
++      horizontal ? len : thickness,
++      horizontal ? thickness : len);
++  gtk_widget_queue_resize(bar);
++
++  for(iter = priv->mirror_children; iter; iter = g_list_next(iter))
++    bar_apply_live_thickness_one(iter->data, thickness);
++}
++
++static void bar_apply_live_thickness_all ( GtkWidget *self, gint thickness )
++{
++  gint dir, icon_px, tray_icon_px, compact_pad, vmar;
++  gboolean vertical;
++  gchar *css;
++  GdkScreen *screen;
++
++  thickness = CLAMP(thickness, BAR_MIN_THICKNESS_PX, BAR_MAX_THICKNESS_PX);
++  dir = bar_get_edge(self);
++  vertical = (dir == GTK_POS_LEFT || dir == GTK_POS_RIGHT);
++  icon_px = CLAMP(thickness - 16, 14, 48);
++  tray_icon_px = MAX(1, icon_px / 2);
++  compact_pad = (thickness < 34) ? 2 : 4;
++  vmar = (thickness < 34) ? 1 : 3;
++
++  if(vertical)
++  {
++    css = g_strdup_printf(
++        "window.kanso-bar { min-width: %dpx; }\n"
++        "window.kanso-bar button#start_btn image,\n"
++        "window.kanso-bar button#quick_btn image,\n"
++        "window.kanso-bar button#taskbar_item image,\n"
++        "window.kanso-bar button#taskbar_popup image {\n"
++        "  min-width: %dpx; min-height: %dpx;\n"
++        "}\n"
++        "window.kanso-bar button#tray_item image,\n"
++        "window.kanso-bar button#tray_active image,\n"
++        "window.kanso-bar button#tray_attention image,\n"
++        "window.kanso-bar button#tray_btn image {\n"
++        "  min-width: %dpx; min-height: %dpx;\n"
++        "}\n"
++        "window.kanso-bar button#start_btn,\n"
++        "window.kanso-bar button#quick_btn {\n"
++        "  padding: %dpx; margin: 2px %dpx;\n"
++        "}\n"
++        "window.kanso-bar grid#taskbar button,\n"
++        "window.kanso-bar button#taskbar_item,\n"
++        "window.kanso-bar button#taskbar_popup {\n"
++        "  padding-left: %dpx; padding-right: %dpx;\n"
++        "}\n",
++        thickness, icon_px, icon_px, tray_icon_px, tray_icon_px,
++        compact_pad, vmar, compact_pad, compact_pad);
++  }
++  else
++  {
++    css = g_strdup_printf(
++        "window.kanso-bar { min-height: %dpx; }\n"
++        "window.kanso-bar button#start_btn image,\n"
++        "window.kanso-bar button#quick_btn image,\n"
++        "window.kanso-bar button#taskbar_item image,\n"
++        "window.kanso-bar button#taskbar_popup image {\n"
++        "  min-width: %dpx; min-height: %dpx;\n"
++        "}\n"
++        "window.kanso-bar button#tray_item image,\n"
++        "window.kanso-bar button#tray_active image,\n"
++        "window.kanso-bar button#tray_attention image,\n"
++        "window.kanso-bar button#tray_btn image {\n"
++        "  min-width: %dpx; min-height: %dpx;\n"
++        "}\n"
++        "window.kanso-bar button#start_btn,\n"
++        "window.kanso-bar button#quick_btn {\n"
++        "  padding: %dpx 8px; margin: %dpx 2px;\n"
++        "}\n"
++        "window.kanso-bar grid#taskbar button,\n"
++        "window.kanso-bar button#taskbar_item,\n"
++        "window.kanso-bar button#taskbar_popup {\n"
++        "  padding-top: %dpx; padding-bottom: %dpx;\n"
++        "}\n",
++        thickness, icon_px, icon_px, tray_icon_px, tray_icon_px,
++        compact_pad, vmar, compact_pad, compact_pad);
++  }
++
++  screen = gdk_screen_get_default();
++  if(!bar_live_resize_provider && screen)
++  {
++    bar_live_resize_provider = gtk_css_provider_new();
++    gtk_style_context_add_provider_for_screen(screen,
++        GTK_STYLE_PROVIDER(bar_live_resize_provider),
++        GTK_STYLE_PROVIDER_PRIORITY_USER + 1);
++  }
++  if(bar_live_resize_provider)
++    gtk_css_provider_load_from_data(bar_live_resize_provider, css, -1, NULL);
++  g_free(css);
++
++  if(bar_list)
++  {
++    GHashTableIter iter;
++    gpointer key, val;
++    g_hash_table_iter_init(&iter, bar_list);
++    while(g_hash_table_iter_next(&iter, &key, &val))
++      bar_apply_live_thickness_one(val, thickness);
++  }
++  else
++    bar_apply_live_thickness_one(self, thickness);
++}
++
++static void bar_resize_finish ( GtkWidget *self, gboolean commit )
++{
++  BarPrivate *priv;
++  gint final_thick, start_thick;
++
++  g_return_if_fail(IS_BAR(self));
++  priv = bar_get_instance_private(BAR(self));
++
++  if(!priv->resize_active)
++    return;
++
++  bar_resize_cancel_sync(priv);
++  final_thick = priv->resize_current_thick;
++  start_thick = priv->resize_start_thick;
++  priv->resize_active = FALSE;
++
++  if(gtk_widget_get_window(self))
++    gdk_window_set_cursor(gtk_widget_get_window(self), NULL);
++
++  if(!commit)
++  {
++    if(final_thick != start_thick)
++      bar_apply_live_thickness_all(self, start_thick);
++  }
++  else if(final_thick != start_thick)
++    barmenu_persist_thickness(final_thick);
++
++  bar_update_resize_handle(self);
++}
++
++static void bar_drop_preview_apply_input_region ( GtkWidget *win )
++{
++  cairo_region_t *empty;
++  GdkWindow *gwin;
++
++  if(!win)
++    return;
++  empty = cairo_region_create();
++  gtk_widget_input_shape_combine_region(win, empty);
++  if( (gwin = gtk_widget_get_window(win)) )
++    gdk_window_input_shape_combine_region(gwin, empty, 0, 0);
++  cairo_region_destroy(empty);
++}
++
++static void bar_drop_preview_realize_cb ( GtkWidget *win, gpointer data )
++{
++  (void)data;
++  bar_drop_preview_apply_input_region(win);
++}
++
++static void bar_drop_preview_alloc_cb ( GtkWidget *win, GtkAllocation *alloc,
++    gpointer data )
++{
++  (void)alloc;
++  (void)data;
++  bar_drop_preview_apply_input_region(win);
++}
++
++static void bar_drop_preview_hide ( GtkWidget *self )
++{
++  BarPrivate *priv;
++
++  priv = bar_get_instance_private(BAR(self));
++  g_clear_pointer(&priv->drop_preview, gtk_widget_destroy);
++}
++
++static void bar_drop_preview_show ( GtkWidget *self, gint target_edge )
++{
++  BarPrivate *priv;
++  GtkWidget *win, *box;
++  GdkVisual *visual;
++  gboolean cur_horiz, tgt_horiz;
++  gint cur_thick, tgt_len, margin;
++  GtkAlign halign, valign;
++  gboolean full_size;
++  GdkRectangle mon = { 0, 0, 1920, 1080 };
++
++  priv = bar_get_instance_private(BAR(self));
++  bar_drop_preview_hide(self);
++
++  if(target_edge == priv->drag_start_edge)
++    return;
++
++  if(priv->current_monitor)
++    gdk_monitor_get_geometry(priv->current_monitor, &mon);
++
++  cur_horiz = (priv->drag_start_edge == GTK_POS_TOP ||
++      priv->drag_start_edge == GTK_POS_BOTTOM);
++  cur_thick = cur_horiz ?
++      gtk_widget_get_allocated_height(self) :
++      gtk_widget_get_allocated_width(self);
++  cur_thick = CLAMP(cur_thick, BAR_MIN_THICKNESS_PX, BAR_MAX_THICKNESS_PX);
++
++  tgt_horiz = (target_edge == GTK_POS_TOP || target_edge == GTK_POS_BOTTOM);
++  tgt_len = bar_compute_length_px(self, tgt_horiz);
++  margin = (gint)priv->margin;
++  full_size = (tgt_len + margin * 2 >= (tgt_horiz ? mon.width : mon.height));
++  halign = (priv->overrides & BAR_OVERRIDE_HALIGN) ?
++      priv->override_halign : priv->halign;
++  valign = (priv->overrides & BAR_OVERRIDE_VALIGN) ?
++      priv->override_valign : priv->valign;
++
++  win = gtk_window_new(GTK_WINDOW_TOPLEVEL);
++  gtk_widget_set_name(win, "bar_drop_preview");
++  gtk_widget_set_app_paintable(win, TRUE);
++  visual = gdk_screen_get_rgba_visual(gtk_widget_get_screen(win));
++  if(visual)
++    gtk_widget_set_visual(win, visual);
++
++  box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
++  gtk_widget_set_name(box, "bar_drop_preview");
++  gtk_widget_set_hexpand(box, TRUE);
++  gtk_widget_set_vexpand(box, TRUE);
++  gtk_container_add(GTK_CONTAINER(win), box);
++
++  gtk_layer_init_for_window(GTK_WINDOW(win));
++  gtk_layer_set_namespace(GTK_WINDOW(win), "sfwbar-preview");
++  gtk_layer_set_layer(GTK_WINDOW(win), GTK_LAYER_SHELL_LAYER_OVERLAY);
++  gtk_layer_set_exclusive_zone(GTK_WINDOW(win), -1);
++#if GTK_LAYER_VER_MINOR > 5
++  gtk_layer_set_keyboard_mode(GTK_WINDOW(win),
++      GTK_LAYER_SHELL_KEYBOARD_MODE_NONE);
++#else
++  gtk_layer_set_keyboard_interactivity(GTK_WINDOW(win), FALSE);
++#endif
++  if(priv->current_monitor)
++    gtk_layer_set_monitor(GTK_WINDOW(win), priv->current_monitor);
++
++  gtk_layer_set_anchor(GTK_WINDOW(win), GTK_LAYER_SHELL_EDGE_TOP,
++      (target_edge == GTK_POS_TOP ||
++        ((full_size || valign == GTK_ALIGN_START) && !tgt_horiz)));
++  gtk_layer_set_anchor(GTK_WINDOW(win), GTK_LAYER_SHELL_EDGE_BOTTOM,
++      (target_edge == GTK_POS_BOTTOM ||
++        ((full_size || valign == GTK_ALIGN_END) && !tgt_horiz)));
++  gtk_layer_set_anchor(GTK_WINDOW(win), GTK_LAYER_SHELL_EDGE_LEFT,
++      (target_edge == GTK_POS_LEFT ||
++        ((full_size || halign == GTK_ALIGN_START) && tgt_horiz)));
++  gtk_layer_set_anchor(GTK_WINDOW(win), GTK_LAYER_SHELL_EDGE_RIGHT,
++      (target_edge == GTK_POS_RIGHT ||
++        ((full_size || halign == GTK_ALIGN_END) && tgt_horiz)));
++
++#if GTK_LAYER_VER_MINOR > 5 || GTK_LAYER_VER_MAJOR > 0
++  gtk_layer_set_margin(GTK_WINDOW(win), GTK_LAYER_SHELL_EDGE_TOP, margin);
++  gtk_layer_set_margin(GTK_WINDOW(win), GTK_LAYER_SHELL_EDGE_BOTTOM, margin);
++  gtk_layer_set_margin(GTK_WINDOW(win), GTK_LAYER_SHELL_EDGE_LEFT, margin);
++  gtk_layer_set_margin(GTK_WINDOW(win), GTK_LAYER_SHELL_EDGE_RIGHT, margin);
++#endif
++
++  gtk_widget_set_size_request(win,
++      tgt_horiz ? tgt_len : cur_thick,
++      tgt_horiz ? cur_thick : tgt_len);
++  gtk_window_resize(GTK_WINDOW(win),
++      tgt_horiz ? tgt_len : cur_thick,
++      tgt_horiz ? cur_thick : tgt_len);
++
++  g_signal_connect(win, "realize",
++      G_CALLBACK(bar_drop_preview_realize_cb), NULL);
++  g_signal_connect_after(win, "size-allocate",
++      G_CALLBACK(bar_drop_preview_alloc_cb), NULL);
++
++  priv->drop_preview = win;
++  gtk_widget_show_all(win);
++  bar_drop_preview_apply_input_region(win);
++}
++
++static void bar_compute_monitor_origin ( GtkWidget *self, gdouble *out_ox,
++    gdouble *out_oy )
++{
++  BarPrivate *priv;
++  GdkRectangle mon = { 0, 0, 1920, 1080 };
++  gint dir, alloc_w, alloc_h, margin;
++  gboolean horizontal;
++  GtkAlign halign, valign;
++
++  priv = bar_get_instance_private(BAR(self));
++  if(priv->current_monitor)
++    gdk_monitor_get_geometry(priv->current_monitor, &mon);
++
++  dir = bar_get_edge(self);
++  horizontal = (dir == GTK_POS_TOP || dir == GTK_POS_BOTTOM);
++  alloc_w = gtk_widget_get_allocated_width(self);
++  alloc_h = gtk_widget_get_allocated_height(self);
++  margin = (gint)priv->margin;
++  halign = (priv->overrides & BAR_OVERRIDE_HALIGN) ?
++      priv->override_halign : priv->halign;
++  valign = (priv->overrides & BAR_OVERRIDE_VALIGN) ?
++      priv->override_valign : priv->valign;
++
++  if(horizontal)
++  {
++    if(priv->full_size || halign == GTK_ALIGN_START)
++      *out_ox = (gdouble)margin;
++    else if(halign == GTK_ALIGN_END)
++      *out_ox = (gdouble)(mon.width - margin - alloc_w);
++    else
++      *out_ox = (gdouble)(mon.width - alloc_w) * 0.5;
++    *out_oy = (dir == GTK_POS_TOP) ?
++        (gdouble)margin : (gdouble)(mon.height - margin - alloc_h);
++  }
++  else
++  {
++    if(priv->full_size || valign == GTK_ALIGN_START)
++      *out_oy = (gdouble)margin;
++    else if(valign == GTK_ALIGN_END)
++      *out_oy = (gdouble)(mon.height - margin - alloc_h);
++    else
++      *out_oy = (gdouble)(mon.height - alloc_h) * 0.5;
++    *out_ox = (dir == GTK_POS_LEFT) ?
++        (gdouble)margin : (gdouble)(mon.width - margin - alloc_w);
++  }
++}
++
++static gint bar_drag_compute_edge ( GtkWidget *self, gdouble mx, gdouble my )
++{
++  BarPrivate *priv;
++  GdkRectangle mon = { 0, 0, 1920, 1080 };
++  gdouble nx, ny, dist[4], best_d;
++  gint edges[4] = { GTK_POS_LEFT, GTK_POS_RIGHT, GTK_POS_TOP, GTK_POS_BOTTOM };
++  gint best_edge, i;
++  gdouble dist_from_start;
++  gint cur_thick;
++
++  priv = bar_get_instance_private(BAR(self));
++  if(priv->current_monitor)
++    gdk_monitor_get_geometry(priv->current_monitor, &mon);
++
++  mx = CLAMP(mx, 0.0, (gdouble)MAX(1, mon.width));
++  my = CLAMP(my, 0.0, (gdouble)MAX(1, mon.height));
++  nx = mx / (gdouble)MAX(1, mon.width);
++  ny = my / (gdouble)MAX(1, mon.height);
++
++  dist[0] = nx;        /* LEFT */
++  dist[1] = 1.0 - nx;  /* RIGHT */
++  dist[2] = ny;        /* TOP */
++  dist[3] = 1.0 - ny;  /* BOTTOM */
++
++  /* Apply small hysteresis favoring the currently selected preview edge */
++  for(i = 0; i < 4; i++)
++    if(edges[i] == priv->drag_target_edge)
++      dist[i] -= 0.04;
++
++  best_edge = edges[0];
++  best_d = dist[0];
++  for(i = 1; i < 4; i++)
++  {
++    if(dist[i] < best_d)
++    {
++      best_d = dist[i];
++      best_edge = edges[i];
++    }
++  }
++
++  /* Keep original edge while pointer stays closely along the original bar */
++  if(best_edge != priv->drag_start_edge)
++  {
++    gboolean start_horiz = (priv->drag_start_edge == GTK_POS_TOP ||
++        priv->drag_start_edge == GTK_POS_BOTTOM);
++    cur_thick = start_horiz ?
++        gtk_widget_get_allocated_height(self) :
++        gtk_widget_get_allocated_width(self);
++    switch(priv->drag_start_edge)
++    {
++      case GTK_POS_TOP:
++        dist_from_start = my;
++        break;
++      case GTK_POS_BOTTOM:
++        dist_from_start = (gdouble)mon.height - my;
++        break;
++      case GTK_POS_LEFT:
++        dist_from_start = mx;
++        break;
++      default: /* GTK_POS_RIGHT */
++        dist_from_start = (gdouble)mon.width - mx;
++        break;
++    }
++    if(dist_from_start < (gdouble)MAX(cur_thick + 24, 64) && best_d > 0.18)
++      return priv->drag_start_edge;
++  }
++
++  return best_edge;
++}
++
++static void bar_drag_cancel ( GtkWidget *self )
++{
++  BarPrivate *priv;
++
++  g_return_if_fail(IS_BAR(self));
++  priv = bar_get_instance_private(BAR(self));
++
++  bar_drop_preview_hide(self);
++  if(priv->drag_active && gtk_widget_get_window(self))
++    gdk_window_set_cursor(gtk_widget_get_window(self), NULL);
++  priv->drag_candidate = FALSE;
++  priv->drag_active = FALSE;
++  priv->drag_target_edge = priv->drag_start_edge;
++}
++
++static gboolean bar_button_press_event ( GtkWidget *self, GdkEventButton *ev )
++{
++  BarPrivate *priv;
++  gdouble bx, by;
++
++  g_return_val_if_fail(IS_BAR(self), FALSE);
++  priv = bar_get_instance_private(BAR(self));
++
++  if(ev->type != GDK_BUTTON_PRESS)
++    return FALSE;
++
++  /* Right-click mid-drag/resize cancels cleanly */
++  if(ev->button == 3 && (priv->resize_active || priv->drag_active))
++  {
++    if(priv->resize_active)
++      bar_resize_finish(self, FALSE);
++    if(priv->drag_active || priv->drag_candidate)
++      bar_drag_cancel(self);
++    return TRUE;
++  }
++
++  if(ev->button != 1 || priv->locked)
++    return FALSE;
++
++  /* 1. Inner edge border resize handle */
++  if(priv->resize_win && ev->window == priv->resize_win)
++  {
++    gint dir = bar_get_edge(self);
++    gboolean horizontal = (dir == GTK_POS_TOP || dir == GTK_POS_BOTTOM);
++    gint alloc_w = gtk_widget_get_allocated_width(self);
++    gint alloc_h = gtk_widget_get_allocated_height(self);
++
++    if(!bar_event_to_bar_coords(self, (GdkEvent *)ev, &bx, &by))
++      return FALSE;
++
++    winpreview_hide_now();
++    bar_sensor_cancel_hide(self);
++    bar_ensure_cursors(self);
++    bar_resize_cancel_sync(priv);
++
++    priv->resize_active = TRUE;
++    priv->resize_start_thick = horizontal ? alloc_h : alloc_w;
++    priv->resize_committed_thick = priv->resize_start_thick;
++    priv->resize_current_thick = priv->resize_start_thick;
++    switch(dir)
++    {
++      case GTK_POS_TOP:
++        priv->resize_grab_offset = (gdouble)alloc_h - by;
++        break;
++      case GTK_POS_LEFT:
++        priv->resize_grab_offset = (gdouble)alloc_w - bx;
++        break;
++      case GTK_POS_RIGHT:
++        priv->resize_grab_offset = bx;
++        break;
++      default: /* GTK_POS_BOTTOM */
++        priv->resize_grab_offset = by;
++        break;
++    }
++
++    if(gtk_widget_get_window(self))
++      gdk_window_set_cursor(gtk_widget_get_window(self),
++          horizontal ? priv->cursor_ns : priv->cursor_ew);
++    return TRUE;
++  }
++
++  /* 2. Empty-space drag-to-change-screen-edge candidate */
++  if(!bar_is_empty_target(self, gtk_get_event_widget((GdkEvent *)ev)))
++    return FALSE;
++
++  if(!bar_event_to_bar_coords(self, (GdkEvent *)ev, &bx, &by))
++    return FALSE;
++
++  priv->drag_candidate = TRUE;
++  priv->drag_active = FALSE;
++  priv->drag_press_x = bx;
++  priv->drag_press_y = by;
++  bar_compute_monitor_origin(self, &priv->drag_origin_x, &priv->drag_origin_y);
++  priv->drag_start_edge = bar_get_edge(self);
++  priv->drag_target_edge = priv->drag_start_edge;
++  return TRUE;
++}
++
++static gboolean bar_motion_notify_event ( GtkWidget *self, GdkEventMotion *ev )
++{
++  BarPrivate *priv;
++  gdouble bx, by;
++
++  g_return_val_if_fail(IS_BAR(self), FALSE);
++  priv = bar_get_instance_private(BAR(self));
++
++  if(priv->resize_active)
++  {
++    gint dir, desired;
++
++    if(!(ev->state & GDK_BUTTON1_MASK))
++    {
++      bar_resize_finish(self, TRUE);
++      return FALSE;
++    }
++    if(priv->resize_sync_pending)
++      return TRUE;
++    if(!bar_event_to_bar_coords(self, (GdkEvent *)ev, &bx, &by))
++      return TRUE;
++
++    dir = bar_get_edge(self);
++    switch(dir)
++    {
++      case GTK_POS_TOP:
++        desired = (gint)llround(by + priv->resize_grab_offset);
++        break;
++      case GTK_POS_LEFT:
++        desired = (gint)llround(bx + priv->resize_grab_offset);
++        break;
++      case GTK_POS_RIGHT:
++        desired = (gint)llround((gdouble)priv->resize_committed_thick -
++            bx + priv->resize_grab_offset);
++        break;
++      default: /* GTK_POS_BOTTOM */
++        desired = (gint)llround((gdouble)priv->resize_committed_thick -
++            by + priv->resize_grab_offset);
++        break;
++    }
++
++    desired = CLAMP(desired, BAR_MIN_THICKNESS_PX, BAR_MAX_THICKNESS_PX);
++    if(desired != priv->resize_current_thick)
++    {
++      priv->resize_current_thick = desired;
++      bar_apply_live_thickness_all(self, desired);
++      if(dir == GTK_POS_BOTTOM || dir == GTK_POS_RIGHT)
++        bar_resize_arm_sync(self);
++      else
++        priv->resize_committed_thick = desired;
++    }
++    return TRUE;
++  }
++
++  if(priv->drag_candidate || priv->drag_active)
++  {
++    gint target_edge;
++
++    if(!(ev->state & GDK_BUTTON1_MASK))
++    {
++      bar_drag_cancel(self);
++      return FALSE;
++    }
++    if(!bar_event_to_bar_coords(self, (GdkEvent *)ev, &bx, &by))
++      return TRUE;
++
++    if(!priv->drag_active)
++    {
++      gdouble dx = bx - priv->drag_press_x;
++      gdouble dy = by - priv->drag_press_y;
++      if(dx * dx + dy * dy < BAR_DRAG_THRESHOLD_PX * BAR_DRAG_THRESHOLD_PX)
++        return TRUE;
++
++      priv->drag_active = TRUE;
++      winpreview_hide_now();
++      bar_sensor_cancel_hide(self);
++      bar_ensure_cursors(self);
++      if(gtk_widget_get_window(self))
++        gdk_window_set_cursor(gtk_widget_get_window(self),
++            priv->cursor_grabbing);
++    }
++
++    target_edge = bar_drag_compute_edge(self,
++        priv->drag_origin_x + bx, priv->drag_origin_y + by);
++    if(target_edge != priv->drag_target_edge)
++    {
++      priv->drag_target_edge = target_edge;
++      bar_drop_preview_show(self, target_edge);
++    }
++    return TRUE;
++  }
++
++  return FALSE;
++}
++
++static gboolean bar_button_release_event ( GtkWidget *self, GdkEventButton *ev )
++{
++  BarPrivate *priv;
++  gdouble bx, by;
++
++  g_return_val_if_fail(IS_BAR(self), FALSE);
++  priv = bar_get_instance_private(BAR(self));
++
++  if(ev->button == 1 && priv->resize_active)
++  {
++    bar_resize_finish(self, TRUE);
++    return TRUE;
++  }
++
++  if(ev->button == 1 && (priv->drag_candidate || priv->drag_active))
++  {
++    gboolean was_active = priv->drag_active;
++    gint old_edge = priv->drag_start_edge;
++    gint new_edge = priv->drag_target_edge;
++
++    if(was_active && bar_event_to_bar_coords(self, (GdkEvent *)ev, &bx, &by))
++      new_edge = bar_drag_compute_edge(self,
++          priv->drag_origin_x + bx, priv->drag_origin_y + by);
++
++    bar_drag_cancel(self);
++    if(was_active && new_edge != old_edge)
++      barmenu_set_edge(new_edge);
++    return TRUE;
++  }
++
++  if(ev->button == 3 &&
++      ((priv->resize_win && ev->window == priv->resize_win) ||
++        bar_is_empty_target(self, gtk_get_event_widget((GdkEvent *)ev))))
++  {
++    if(bar_event_to_bar_coords(self, (GdkEvent *)ev, &bx, &by))
++    {
++      barmenu_popup(self, (GdkEvent *)ev, (gint)llround(bx), (gint)llround(by));
++      return TRUE;
++    }
++  }
++
++  return FALSE;
++}
++
++static gboolean bar_grab_broken_event ( GtkWidget *self,
++    GdkEventGrabBroken *ev )
++{
++  BarPrivate *priv;
++
++  (void)ev;
++  g_return_val_if_fail(IS_BAR(self), FALSE);
++  priv = bar_get_instance_private(BAR(self));
++
++  if(priv->resize_active)
++    bar_resize_finish(self, FALSE);
++  if(priv->drag_candidate || priv->drag_active)
++    bar_drag_cancel(self);
++
++  return FALSE;
++}
++
++static gboolean bar_key_press_event ( GtkWidget *self, GdkEventKey *ev )
++{
++  BarPrivate *priv;
++
++  g_return_val_if_fail(IS_BAR(self), FALSE);
++  priv = bar_get_instance_private(BAR(self));
++
++  if(ev->keyval == GDK_KEY_Escape)
++  {
++    if(priv->resize_active)
++    {
++      bar_resize_finish(self, FALSE);
++      return TRUE;
++    }
++    if(priv->drag_candidate || priv->drag_active)
++    {
++      bar_drag_cancel(self);
++      return TRUE;
++    }
++  }
++
++  return GTK_WIDGET_CLASS(bar_parent_class)->key_press_event ?
++      GTK_WIDGET_CLASS(bar_parent_class)->key_press_event(self, ev) : FALSE;
++}
++
++static void bar_realize ( GtkWidget *self )
++{
++  BarPrivate *priv;
++  GdkWindowAttr attr;
++  GdkWindow *parent_win;
++
++  GTK_WIDGET_CLASS(bar_parent_class)->realize(self);
++  priv = bar_get_instance_private(BAR(self));
++
++  parent_win = gtk_widget_get_window(self);
++  if(!parent_win || priv->resize_win)
++    return;
++
++  memset(&attr, 0, sizeof(attr));
++  attr.window_type = GDK_WINDOW_CHILD;
++  attr.wclass = GDK_INPUT_ONLY;
++  attr.x = 0;
++  attr.y = 0;
++  attr.width = 1;
++  attr.height = 1;
++  attr.event_mask = GDK_BUTTON_PRESS_MASK | GDK_BUTTON_RELEASE_MASK |
++      GDK_POINTER_MOTION_MASK | GDK_BUTTON1_MOTION_MASK |
++      GDK_ENTER_NOTIFY_MASK | GDK_LEAVE_NOTIFY_MASK;
++
++  priv->resize_win = gdk_window_new(parent_win, &attr, GDK_WA_X | GDK_WA_Y);
++  gdk_window_set_user_data(priv->resize_win, self);
++  bar_update_resize_handle(self);
++}
++
++static void bar_unrealize ( GtkWidget *self )
++{
++  BarPrivate *priv;
++
++  priv = bar_get_instance_private(BAR(self));
++  if(priv->resize_active)
++    bar_resize_finish(self, FALSE);
++  if(priv->drag_candidate || priv->drag_active)
++    bar_drag_cancel(self);
++  bar_resize_cancel_sync(priv);
++
++  if(priv->resize_win)
++  {
++    gdk_window_set_user_data(priv->resize_win, NULL);
++    gdk_window_destroy(priv->resize_win);
++    priv->resize_win = NULL;
++  }
++
++  GTK_WIDGET_CLASS(bar_parent_class)->unrealize(self);
++}
++
++static void bar_size_allocate ( GtkWidget *self, GtkAllocation *alloc )
++{
++  GTK_WIDGET_CLASS(bar_parent_class)->size_allocate(self, alloc);
++  bar_update_resize_handle(self);
++}
++
+ static void bar_destroy ( GtkWidget *self )
+ {
+   BarPrivate *priv, *ppriv;
+ 
+   priv = bar_get_instance_private(BAR(self));
++  bar_resize_cancel_sync(priv);
++  bar_drop_preview_hide(self);
++  if(priv->resize_win)
++  {
++    gdk_window_set_user_data(priv->resize_win, NULL);
++    gdk_window_destroy(priv->resize_win);
++    priv->resize_win = NULL;
++  }
++  g_clear_object(&priv->cursor_ns);
++  g_clear_object(&priv->cursor_ew);
++  g_clear_object(&priv->cursor_grabbing);
+   g_idle_remove_by_data(self);
+   if(priv->mirror_parent)
+   {
+@@ -336,6 +1471,7 @@
+   priv->halign = halign;
+   priv->valign = valign;
+   priv->full_size = full_size;
++  bar_update_resize_handle(self);
+ 
+   g_return_if_fail(IS_BAR(self));
+ }
+@@ -344,6 +1480,7 @@
+ {
+   GTK_WIDGET_CLASS(bar_parent_class)->map(self);
+   bar_style_updated(self);
++  bar_update_resize_handle(self);
+ }
+ 
+ static void bar_init ( Bar *self )
+@@ -412,6 +1549,9 @@
+       g_value_set_enum(value,
+           (priv->overrides & BAR_OVERRIDE_VALIGN)? priv->override_valign : -1);
+       break;
++    case BAR_LOCKED:
++      g_value_set_boolean(value, priv->locked);
++      break;
+     default:
+       G_OBJECT_WARN_INVALID_PROPERTY_ID(self, id, spec);
+   }
+@@ -487,6 +1627,9 @@
+       priv->overrides |= BAR_OVERRIDE_VALIGN;
+       bar_style_updated(GTK_WIDGET(self));
+       break;
++    case BAR_LOCKED:
++      bar_set_locked(GTK_WIDGET(self), g_value_get_boolean(value));
++      break;
+     default:
+       G_OBJECT_WARN_INVALID_PROPERTY_ID(self, id, spec);
+   }
+@@ -495,8 +1638,16 @@
+ static void bar_class_init ( BarClass *kclass )
+ {
+   GTK_WIDGET_CLASS(kclass)->destroy = bar_destroy;
++  GTK_WIDGET_CLASS(kclass)->realize = bar_realize;
++  GTK_WIDGET_CLASS(kclass)->unrealize = bar_unrealize;
++  GTK_WIDGET_CLASS(kclass)->size_allocate = bar_size_allocate;
+   GTK_WIDGET_CLASS(kclass)->enter_notify_event = bar_enter_notify_event;
+   GTK_WIDGET_CLASS(kclass)->leave_notify_event = bar_leave_notify_event;
++  GTK_WIDGET_CLASS(kclass)->button_press_event = bar_button_press_event;
++  GTK_WIDGET_CLASS(kclass)->button_release_event = bar_button_release_event;
++  GTK_WIDGET_CLASS(kclass)->motion_notify_event = bar_motion_notify_event;
++  GTK_WIDGET_CLASS(kclass)->grab_broken_event = bar_grab_broken_event;
++  GTK_WIDGET_CLASS(kclass)->key_press_event = bar_key_press_event;
+   GTK_WIDGET_CLASS(kclass)->style_updated = bar_style_updated;
+   GTK_WIDGET_CLASS(kclass)->map = bar_map;
+ 
+@@ -547,6 +1698,9 @@
+   g_object_class_install_property(G_OBJECT_CLASS(kclass), BAR_EDGE,
+     g_param_spec_enum("edge", "bar edge","sfwbar_config",
+       g_type_from_name("direction"), GTK_POS_BOTTOM, G_PARAM_READWRITE));
++  g_object_class_install_property(G_OBJECT_CLASS(kclass), BAR_LOCKED,
++    g_param_spec_boolean("locked", "lock taskbar", "sfwbar_config",
++      TRUE, G_PARAM_READWRITE | G_PARAM_CONSTRUCT));
+ }
+ 
+ GtkWidget *bar_from_name ( gchar *name )
+@@ -1052,6 +2206,11 @@
+   g_object_set_data(G_OBJECT(priv->box), "parent_window", self);
+   gtk_layer_init_for_window(GTK_WINDOW(self));
+   gtk_widget_set_name(self, priv->name);
++  css_add_class(self, "kanso-bar");
++  gtk_widget_add_events(self,
++      GDK_BUTTON_PRESS_MASK | GDK_BUTTON_RELEASE_MASK |
++      GDK_POINTER_MOTION_MASK | GDK_BUTTON1_MOTION_MASK |
++      GDK_KEY_PRESS_MASK);
+   gtk_layer_auto_exclusive_zone_enable (GTK_WINDOW(self));
+ #if GTK_LAYER_VER_MINOR > 5
+   gtk_layer_set_keyboard_mode(GTK_WINDOW(self), GTK_LAYER_SHELL_KEYBOARD_MODE_NONE);
+@@ -1134,6 +2293,8 @@
+       G_OBJECT(self), "exclusive_zone", G_BINDING_SYNC_CREATE);
+   g_object_bind_property(G_OBJECT(src), "bar_id",
+       G_OBJECT(self), "bar_id", G_BINDING_SYNC_CREATE);
++  g_object_bind_property(G_OBJECT(src), "locked",
++      G_OBJECT(self), "locked", G_BINDING_SYNC_CREATE);
+ 
+   return self;
+ }
+diff -ruN sfwbar-orig/src/gui/bar.h sfwbar-1.0_beta17/src/gui/bar.h
+--- a/src/gui/bar.h	2026-03-18 03:53:36.000000000 -0400
++++ b/src/gui/bar.h	2026-12-02 20:21:18.379480152 -0500
+@@ -3,6 +3,12 @@
+ 
+ #include <gtk-layer-shell.h>
+ 
++#define BAR_MIN_THICKNESS_PX 28
++#define BAR_MAX_THICKNESS_PX 96
++#define BAR_RESIZE_HANDLE_PX 5
++
++struct wl_callback;
++
+ #define BAR_TYPE            (bar_get_type())
+ #define BAR(obj)            (G_TYPE_CHECK_INSTANCE_CAST((obj), BAR_TYPE, Bar))
+ #define BAR_CLASS(klass)    (G_TYPE_CHECK_CLASS_CAST((klass), BAR_TYPE, BarClass))
+@@ -56,6 +62,28 @@
+   GPtrArray *mirror_targets;
+   GList *mirror_children;
+   GtkWidget *mirror_parent;
++  gboolean locked;
++  GdkWindow *resize_win;
++  gboolean resize_active;
++  gboolean resize_sync_pending;
++  struct wl_callback *resize_sync_cb;
++  GdkFrameClock *resize_clock;
++  gulong resize_paint_hid;
++  guint resize_sync_timer;
++  gint resize_committed_thick;
++  gint resize_current_thick;
++  gint resize_start_thick;
++  gdouble resize_grab_offset;
++  gboolean drag_candidate;
++  gboolean drag_active;
++  gdouble drag_press_x, drag_press_y;
++  gdouble drag_origin_x, drag_origin_y;
++  gint drag_start_edge;
++  gint drag_target_edge;
++  GtkWidget *drop_preview;
++  GdkCursor *cursor_ns;
++  GdkCursor *cursor_ew;
++  GdkCursor *cursor_grabbing;
+ };
+ 
+ enum {
+@@ -91,5 +119,9 @@
+ GtkWidget *bar_mirror ( GtkWidget *, GdkMonitor * );
+ void bar_handle_direction ( GtkWidget *self );
+ void bar_sensor_cancel_hide ( GtkWidget *self );
++gboolean bar_get_locked ( GtkWidget *self );
++void bar_set_locked ( GtkWidget *self, gboolean locked );
++void bar_set_locked_all ( gboolean locked );
++gint bar_get_edge ( GtkWidget *self );
+ 
+ #endif
+diff -ruN sfwbar-orig/src/gui/barmenu.c sfwbar-1.0_beta17/src/gui/barmenu.c
+--- a/src/gui/barmenu.c	1969-12-31 19:00:00.000000000 -0500
++++ b/src/gui/barmenu.c	2026-12-02 20:25:15.376949160 -0500
+@@ -0,0 +1,435 @@
++/* This entire file is licensed under GNU General Public License v3.0
++ *
++ * Kanso OS — Empty-space taskbar context menu & quick actions for sfwbar.
++ */
++
++#include <unistd.h>
++#include <gdk/gdkwayland.h>
++#include <wayland-client.h>
++#include "window.h"
++#include "wintree.h"
++#include "gui/bar.h"
++#include "gui/barmenu.h"
++#include "gui/css.h"
++#include "gui/menu.h"
++#include "gui/scaleimage.h"
++#include "gui/winpreview.h"
++
++static GList *showdesktop_hidden_uids;
++static gpointer showdesktop_orig_focus;
++
++static void barmenu_wl_flush ( void )
++{
++  GdkDisplay *disp = gdk_display_get_default();
++  if(disp && GDK_IS_WAYLAND_DISPLAY(disp))
++    wl_display_flush(gdk_wayland_display_get_wl_display(disp));
++}
++
++static void barmenu_child_setup ( gpointer data )
++{
++  (void)data;
++  setsid();
++}
++
++static void barmenu_spawn_detached ( gchar * const *argv )
++{
++  g_spawn_async(NULL, (gchar **)argv, NULL,
++      G_SPAWN_SEARCH_PATH | G_SPAWN_STDOUT_TO_DEV_NULL |
++      G_SPAWN_STDERR_TO_DEV_NULL,
++      barmenu_child_setup, NULL, NULL, NULL);
++}
++
++static const gchar *barmenu_edge_str ( gint edge )
++{
++  switch(edge)
++  {
++    case GTK_POS_TOP:
++      return "top";
++    case GTK_POS_LEFT:
++      return "left";
++    case GTK_POS_RIGHT:
++      return "right";
++    default:
++      return "bottom";
++  }
++}
++
++void barmenu_set_edge ( gint edge )
++{
++  gchar *argv[] = {
++    "kanso-settings",
++    "taskbar",
++    "--edge",
++    (gchar *)barmenu_edge_str(edge),
++    NULL
++  };
++  barmenu_spawn_detached(argv);
++}
++
++void barmenu_persist_locked ( gboolean locked )
++{
++  gchar *argv[] = {
++    "kanso-settings",
++    "taskbar",
++    "--locked",
++    locked ? "true" : "false",
++    "--no-restart",
++    NULL
++  };
++  barmenu_spawn_detached(argv);
++}
++
++void barmenu_persist_thickness ( gint thickness_px )
++{
++  gchar buf[16];
++  gint clamped = CLAMP(thickness_px, BAR_MIN_THICKNESS_PX, BAR_MAX_THICKNESS_PX);
++  g_snprintf(buf, sizeof(buf), "%d", clamped);
++  gchar *argv[] = {
++    "kanso-settings",
++    "taskbar",
++    "--thickness",
++    buf,
++    "--no-restart",
++    NULL
++  };
++  barmenu_spawn_detached(argv);
++}
++
++void barmenu_show_desktop_toggle ( void )
++{
++  GList *wins, *iter, *visible = NULL;
++
++  wins = wintree_get_list();
++  for(iter = wins; iter; iter = g_list_next(iter))
++  {
++    window_t *w = iter->data;
++    if(!w || !w->uid || wintree_is_filtered(w))
++      continue;
++    if(!(w->state & WS_MINIMIZED))
++      visible = g_list_append(visible, w->uid);
++  }
++
++  if(visible)
++  {
++    g_clear_pointer(&showdesktop_hidden_uids, g_list_free);
++    showdesktop_orig_focus = wintree_get_focus();
++    for(iter = visible; iter; iter = g_list_next(iter))
++    {
++      showdesktop_hidden_uids = g_list_append(showdesktop_hidden_uids,
++          iter->data);
++      wintree_minimize(iter->data);
++    }
++    g_list_free(visible);
++    barmenu_wl_flush();
++    return;
++  }
++
++  /* Restore previously hidden windows, or all minimized windows if none tracked */
++  if(showdesktop_hidden_uids)
++  {
++    gboolean restored_any = FALSE;
++    for(iter = showdesktop_hidden_uids; iter; iter = g_list_next(iter))
++    {
++      if(iter->data && wintree_from_id(iter->data))
++      {
++        wintree_unminimize(iter->data);
++        restored_any = TRUE;
++      }
++    }
++    if(restored_any && showdesktop_orig_focus &&
++        wintree_from_id(showdesktop_orig_focus))
++      wintree_focus(showdesktop_orig_focus);
++    g_clear_pointer(&showdesktop_hidden_uids, g_list_free);
++    showdesktop_orig_focus = NULL;
++    if(restored_any)
++    {
++      barmenu_wl_flush();
++      return;
++    }
++  }
++
++  for(iter = wins; iter; iter = g_list_next(iter))
++  {
++    window_t *w = iter->data;
++    if(!w || !w->uid || wintree_is_filtered(w))
++      continue;
++    if(w->state & WS_MINIMIZED)
++      wintree_unminimize(w->uid);
++  }
++  barmenu_wl_flush();
++}
++
++static void barmenu_monitor_cb ( GtkMenuItem *item, gpointer data )
++{
++  gchar *argv[] = { "foot", "-e", "btop", NULL };
++  (void)item;
++  (void)data;
++  barmenu_spawn_detached(argv);
++}
++
++static void barmenu_settings_cb ( GtkMenuItem *item, gpointer data )
++{
++  gchar *argv[] = { "kanso-settings", "--page", "taskbar", NULL };
++  (void)item;
++  (void)data;
++  barmenu_spawn_detached(argv);
++}
++
++static void barmenu_edge_cb ( GtkMenuItem *item, gpointer data )
++{
++  gint edge = GPOINTER_TO_INT(data);
++  gint cur_edge = GPOINTER_TO_INT(
++      g_object_get_data(G_OBJECT(item), "kanso-cur-edge"));
++
++  if(edge == cur_edge)
++    return;
++  barmenu_set_edge(edge);
++}
++
++static void barmenu_lock_cb ( GtkMenuItem *item, gpointer data )
++{
++  gboolean next_locked = !GPOINTER_TO_INT(data);
++  (void)item;
++  bar_set_locked_all(next_locked);
++  barmenu_persist_locked(next_locked);
++}
++
++static void barmenu_showdesktop_cb ( GtkMenuItem *item, gpointer data )
++{
++  (void)item;
++  (void)data;
++  barmenu_show_desktop_toggle();
++}
++
++static void barmenu_popdown_cb ( GtkWidget *widget, GtkWidget *menu )
++{
++  (void)widget;
++  if(menu && GTK_IS_MENU(menu))
++    gtk_menu_popdown(GTK_MENU(menu));
++}
++
++static GtkWidget *barmenu_make_icon_widget ( const gchar *icon_primary,
++    const gchar *icon_fallback, gboolean symbolic )
++{
++  GtkWidget *icon;
++
++  if(!icon_primary || !*icon_primary)
++  {
++    /* Invisible 16x16 spacer so labels stay aligned across checked/unchecked rows */
++    GtkWidget *spacer = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
++    gtk_widget_set_size_request(spacer, 16, 16);
++    gtk_widget_set_valign(spacer, GTK_ALIGN_CENTER);
++    return spacer;
++  }
++
++  if(symbolic)
++  {
++    icon = gtk_image_new_from_icon_name(icon_primary, GTK_ICON_SIZE_MENU);
++    gtk_image_set_pixel_size(GTK_IMAGE(icon), 16);
++    gtk_widget_set_size_request(icon, 16, 16);
++    gtk_widget_set_valign(icon, GTK_ALIGN_CENTER);
++    return icon;
++  }
++
++  icon = scale_image_new();
++  gtk_widget_set_name(icon, "taskbar_menu_action_icon");
++  gtk_widget_set_valign(icon, GTK_ALIGN_CENTER);
++  if(!scale_image_set_image(icon, icon_primary, NULL) &&
++      icon_fallback && *icon_fallback)
++    scale_image_set_image(icon, icon_fallback, NULL);
++  return icon;
++}
++
++static GtkWidget *barmenu_make_item ( const gchar *icon_primary,
++    const gchar *icon_fallback, gboolean symbolic, const gchar *label_text )
++{
++  GtkWidget *item, *box, *icon, *lbl;
++
++  item = gtk_menu_item_new();
++  gtk_widget_set_name(item, "taskbar_menu_action");
++
++  box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
++  gtk_widget_set_name(box, "taskbar_menu_row");
++  gtk_widget_set_halign(box, GTK_ALIGN_FILL);
++
++  icon = barmenu_make_icon_widget(icon_primary, icon_fallback, symbolic);
++  gtk_box_pack_start(GTK_BOX(box), icon, FALSE, FALSE, 0);
++
++  lbl = gtk_label_new(label_text ? label_text : "");
++  gtk_label_set_xalign(GTK_LABEL(lbl), 0.0);
++  gtk_label_set_justify(GTK_LABEL(lbl), GTK_JUSTIFY_LEFT);
++  gtk_widget_set_halign(lbl, GTK_ALIGN_FILL);
++  gtk_box_pack_start(GTK_BOX(box), lbl, TRUE, TRUE, 0);
++
++  gtk_container_add(GTK_CONTAINER(item), box);
++  return item;
++}
++
++static GtkWidget *barmenu_build_position_submenu ( gint current_edge )
++{
++  static const struct {
++    gint edge;
++    const gchar *label;
++  } edges[] = {
++    { GTK_POS_BOTTOM, "Bottom" },
++    { GTK_POS_TOP,    "Top"    },
++    { GTK_POS_LEFT,   "Left"   },
++    { GTK_POS_RIGHT,  "Right"  },
++  };
++  GtkWidget *sub, *toplevel;
++  gsize i;
++
++  sub = gtk_menu_new();
++  gtk_widget_set_name(sub, "taskbar_menu");
++  if( (toplevel = gtk_widget_get_ancestor(sub, GTK_TYPE_WINDOW)) )
++    gtk_widget_set_name(toplevel, "taskbar_menu");
++  gtk_menu_set_reserve_toggle_size(GTK_MENU(sub), FALSE);
++
++  for(i = 0; i < G_N_ELEMENTS(edges); i++)
++  {
++    gboolean active = (edges[i].edge == current_edge);
++    GtkWidget *item = barmenu_make_item(
++        active ? "object-select-symbolic" : NULL, NULL, TRUE, edges[i].label);
++    g_object_set_data(G_OBJECT(item), "kanso-cur-edge",
++        GINT_TO_POINTER(current_edge));
++    g_signal_connect(G_OBJECT(item), "activate",
++        G_CALLBACK(barmenu_edge_cb), GINT_TO_POINTER(edges[i].edge));
++    gtk_menu_shell_append(GTK_MENU_SHELL(sub), item);
++  }
++
++  gtk_widget_show_all(sub);
++  css_widget_cascade(sub, NULL);
++  return sub;
++}
++
++void barmenu_popup ( GtkWidget *bar, GdkEvent *event, gint x, gint y )
++{
++  GtkWidget *menu, *toplevel, *item, *sep, *pos_sub;
++  GList *old_children, *iter;
++  GdkWindow *bar_win;
++  GdkRectangle rect;
++  GdkGravity wanchor, manchor;
++  gint edge, bar_w, bar_h;
++  gboolean locked;
++
++  if(!bar || !IS_BAR(bar))
++    return;
++  bar_win = gtk_widget_get_window(bar);
++  if(!bar_win)
++    return;
++
++  winpreview_hide_now();
++
++  edge = bar_get_edge(bar);
++  locked = bar_get_locked(bar);
++
++  menu = menu_new("bar_menu");
++  gtk_widget_set_name(menu, "taskbar_menu");
++  if( (toplevel = gtk_widget_get_ancestor(menu, GTK_TYPE_WINDOW)) )
++    gtk_widget_set_name(toplevel, "taskbar_menu");
++
++  if(gtk_widget_get_visible(menu))
++    gtk_menu_popdown(GTK_MENU(menu));
++
++  old_children = gtk_container_get_children(GTK_CONTAINER(menu));
++  for(iter = old_children; iter; iter = g_list_next(iter))
++    gtk_widget_destroy(GTK_WIDGET(iter->data));
++  g_list_free(old_children);
++
++  if(toplevel && GTK_IS_WINDOW(toplevel))
++    gtk_window_resize(GTK_WINDOW(toplevel), 1, 1);
++
++  /* 1. System Monitor */
++  item = barmenu_make_item("utilities-system-monitor",
++      "utilities-system-monitor-symbolic", FALSE, "System Monitor");
++  g_signal_connect(G_OBJECT(item), "activate",
++      G_CALLBACK(barmenu_monitor_cb), NULL);
++  gtk_menu_shell_append(GTK_MENU_SHELL(menu), item);
++
++  /* 2. Separator */
++  sep = gtk_separator_menu_item_new();
++  gtk_widget_set_name(sep, "taskbar_menu_sep");
++  gtk_menu_shell_append(GTK_MENU_SHELL(menu), sep);
++
++  /* 3. Taskbar settings */
++  item = barmenu_make_item("preferences-system",
++      "preferences-system-symbolic", FALSE, "Taskbar settings");
++  g_signal_connect(G_OBJECT(item), "activate",
++      G_CALLBACK(barmenu_settings_cb), NULL);
++  gtk_menu_shell_append(GTK_MENU_SHELL(menu), item);
++
++  /* 4. Taskbar position submenu (Bottom / Top / Left / Right) */
++  item = barmenu_make_item("preferences-desktop-display-symbolic",
++      NULL, TRUE, "Taskbar position");
++  pos_sub = barmenu_build_position_submenu(edge);
++  gtk_menu_item_set_submenu(GTK_MENU_ITEM(item), pos_sub);
++  gtk_menu_shell_append(GTK_MENU_SHELL(menu), item);
++
++  /* 5. Lock taskbar toggle (on by default) */
++  item = barmenu_make_item(
++      locked ? "object-select-symbolic" : NULL, NULL, TRUE, "Lock taskbar");
++  g_signal_connect(G_OBJECT(item), "activate",
++      G_CALLBACK(barmenu_lock_cb), GINT_TO_POINTER(locked));
++  gtk_menu_shell_append(GTK_MENU_SHELL(menu), item);
++
++  /* 6. Separator */
++  sep = gtk_separator_menu_item_new();
++  gtk_widget_set_name(sep, "taskbar_menu_sep");
++  gtk_menu_shell_append(GTK_MENU_SHELL(menu), sep);
++
++  /* 7. Show desktop (at the bottom) */
++  item = barmenu_make_item("user-desktop",
++      "user-desktop-symbolic", FALSE, "Show desktop");
++  g_signal_connect(G_OBJECT(item), "activate",
++      G_CALLBACK(barmenu_showdesktop_cb), NULL);
++  gtk_menu_shell_append(GTK_MENU_SHELL(menu), item);
++
++  gtk_widget_show_all(menu);
++  css_widget_cascade(menu, NULL);
++  gtk_widget_queue_resize(menu);
++
++  bar_w = MAX(1, gdk_window_get_width(bar_win));
++  bar_h = MAX(1, gdk_window_get_height(bar_win));
++  rect.width = 1;
++  rect.height = 1;
++
++  switch(edge)
++  {
++    case GTK_POS_TOP:
++      rect.x = CLAMP(x, 0, bar_w - 1);
++      rect.y = bar_h - 1;
++      wanchor = GDK_GRAVITY_SOUTH_WEST;
++      manchor = GDK_GRAVITY_NORTH_WEST;
++      break;
++    case GTK_POS_LEFT:
++      rect.x = bar_w - 1;
++      rect.y = CLAMP(y, 0, bar_h - 1);
++      wanchor = GDK_GRAVITY_NORTH_EAST;
++      manchor = GDK_GRAVITY_NORTH_WEST;
++      break;
++    case GTK_POS_RIGHT:
++      rect.x = 0;
++      rect.y = CLAMP(y, 0, bar_h - 1);
++      wanchor = GDK_GRAVITY_NORTH_WEST;
++      manchor = GDK_GRAVITY_NORTH_EAST;
++      break;
++    default: /* GTK_POS_BOTTOM */
++      rect.x = CLAMP(x, 0, bar_w - 1);
++      rect.y = 0;
++      wanchor = GDK_GRAVITY_NORTH_WEST;
++      manchor = GDK_GRAVITY_SOUTH_WEST;
++      break;
++  }
++
++  g_signal_handlers_disconnect_matched(G_OBJECT(menu), G_SIGNAL_MATCH_FUNC,
++      0, 0, NULL, G_CALLBACK(window_unref), NULL);
++  gtk_widget_show(menu);
++  window_ref(bar, menu);
++  g_signal_handlers_disconnect_by_func(G_OBJECT(bar),
++      G_CALLBACK(barmenu_popdown_cb), menu);
++  g_signal_connect(G_OBJECT(bar), "unrealize",
++      G_CALLBACK(barmenu_popdown_cb), menu);
++
++  gtk_menu_popup_at_rect(GTK_MENU(menu), bar_win, &rect,
++      wanchor, manchor, event);
++}
+diff -ruN sfwbar-orig/src/gui/barmenu.h sfwbar-1.0_beta17/src/gui/barmenu.h
+--- a/src/gui/barmenu.h	1969-12-31 19:00:00.000000000 -0500
++++ b/src/gui/barmenu.h	2026-12-02 20:20:01.715719685 -0500
+@@ -0,0 +1,17 @@
++/* This entire file is licensed under GNU General Public License v3.0
++ *
++ * Kanso OS — Empty-space taskbar context menu & quick actions for sfwbar.
++ */
++
++#ifndef __BARMENU_H__
++#define __BARMENU_H__
++
++#include <gtk/gtk.h>
++
++void barmenu_popup ( GtkWidget *bar, GdkEvent *event, gint x, gint y );
++void barmenu_set_edge ( gint edge );
++void barmenu_persist_locked ( gboolean locked );
++void barmenu_persist_thickness ( gint thickness_px );
++void barmenu_show_desktop_toggle ( void );
++
++#endif
+diff -ruN sfwbar-orig/src/gui/basewidget.c sfwbar-1.0_beta17/src/gui/basewidget.c
+--- a/src/gui/basewidget.c	2026-03-18 03:53:36.000000000 -0400
++++ b/src/gui/basewidget.c	2026-12-02 20:20:49.549191584 -0500
+@@ -899,7 +899,8 @@
+   g_ptr_array_add(base_widgets, self);
+ 
+   gtk_widget_add_events(GTK_WIDGET(self),
+-      GDK_BUTTON_RELEASE_MASK | GDK_SCROLL_MASK);
++      GDK_BUTTON_PRESS_MASK | GDK_BUTTON_RELEASE_MASK |
++      GDK_BUTTON1_MOTION_MASK | GDK_SCROLL_MASK);
+   if(!gtk_drag_dest_get_target_list(GTK_WIDGET(self)))
+     gtk_drag_dest_set(GTK_WIDGET(self), GTK_DEST_DEFAULT_ALL, NULL, 0,
+         GDK_ACTION_MOVE);
+diff -ruN sfwbar-orig/src/gui/css.c sfwbar-1.0_beta17/src/gui/css.c
+--- a/src/gui/css.c	2026-12-02 20:09:47.288820733 -0500
++++ b/src/gui/css.c	2026-12-02 20:20:50.717203216 -0500
+@@ -227,7 +227,10 @@
+     ".flowgrid {-GtkWidget-row-homogeneous: true; }"\
+     ".flowgrid {-GtkWidget-column-homogeneous: true; }"\
+     "menu#taskbar_menu menuitem label { -GtkWidget-align: 0.0; -GtkWidget-halign: fill; -GtkWidget-hexpand: true; }"\
+-    "menu#taskbar_menu #taskbar_menu_icon, menu#taskbar_menu #taskbar_menu_action_icon { -GtkWidget-valign: center; }";
++    "menu#taskbar_menu #taskbar_menu_icon, menu#taskbar_menu #taskbar_menu_action_icon { -GtkWidget-valign: center; }"\
++    "menu#taskbar_menu menuitem arrow { min-width: 12px; min-height: 12px; margin-left: 8px; }"\
++    "window#bar_drop_preview { background-color: transparent; border: none; }"\
++    "box#bar_drop_preview { background-color: rgba(120, 170, 255, 0.24); border: 2px solid rgba(120, 170, 255, 0.9); border-radius: 8px; }";
+   css_provider_add(css_str);
+ 
+   css_file_load(cssname);

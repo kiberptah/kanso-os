@@ -10,18 +10,18 @@ use kanso_settings_core::history::UndoStack;
 use kanso_settings_core::paths::KansoPaths;
 use kanso_settings_core::taskbar::{
     apply_taskbar_config, load_taskbar_config, restart_sfwbar, TaskbarConfig, TaskbarEdge,
-    TaskbarLayer, TaskbarMonitorMode,
+    TaskbarLayer, TaskbarMonitorMode, TASKBAR_MAX_THICKNESS_PX, TASKBAR_MIN_THICKNESS_PX,
 };
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Duration;
 
 struct TaskbarHandles {
+    locked: Switch,
     edge_dd: DropdownButton,
     monitor_dd: DropdownButton,
     layer_dd: DropdownButton,
     thickness: EditableSlider,
-    tray_icon_size: EditableSlider,
     size_pct: EditableSlider,
     margin: EditableSlider,
     auto_hide: EditableSlider,
@@ -132,6 +132,13 @@ pub fn build_taskbar_page(paths: KansoPaths) -> (GtkBox, ScrolledWindow, PageUnd
     // ── Card 1: Position & Layout ───────────────────────────────────────────
     let layout_card = make_card("Position & Layout", None);
 
+    let locked = add_switch_row(
+        &layout_card,
+        "Lock Taskbar",
+        "Lock position and size. Unlock to drag the taskbar to another screen edge or resize its border.",
+        initial.locked,
+    );
+
     let (edge_row, edge_ctrl) = make_setting_row("Screen Edge", "");
     let edge_dd = DropdownButton::new(
         &[
@@ -172,22 +179,10 @@ pub fn build_taskbar_page(paths: KansoPaths) -> (GtkBox, ScrolledWindow, PageUnd
         &layout_card,
         "Thickness",
         "",
-        28.0,
-        64.0,
+        TASKBAR_MIN_THICKNESS_PX as f64,
+        TASKBAR_MAX_THICKNESS_PX as f64,
         1.0,
         initial.thickness_px as f64,
-        1.0,
-        0,
-        Some("px"),
-    );
-    let tray_icon_size = EditableSlider::add_row(
-        &layout_card,
-        "Tray Icon Size",
-        "Icon size for system tray and status buttons (Wi-Fi, Bluetooth, audio, theme, notifications).",
-        12.0,
-        32.0,
-        1.0,
-        initial.tray_icon_size_px as f64,
         1.0,
         0,
         Some("px"),
@@ -344,11 +339,11 @@ pub fn build_taskbar_page(paths: KansoPaths) -> (GtkBox, ScrolledWindow, PageUnd
     body.pack_start(&bottom_actions, false, false, 4);
 
     let handles = Rc::new(TaskbarHandles {
+        locked,
         edge_dd,
         monitor_dd,
         layer_dd,
         thickness,
-        tray_icon_size,
         size_pct,
         margin,
         auto_hide,
@@ -539,14 +534,6 @@ pub fn build_taskbar_page(paths: KansoPaths) -> (GtkBox, ScrolledWindow, PageUnd
         |c, v| c.thickness_px = v.round() as i32,
     );
     wire_slider(
-        &handles.tray_icon_size,
-        &state,
-        &suppress,
-        &apply_live_now,
-        &record_history_now,
-        |c, v| c.tray_icon_size_px = v.round() as i32,
-    );
-    wire_slider(
         &handles.size_pct,
         &state,
         &suppress,
@@ -596,6 +583,14 @@ pub fn build_taskbar_page(paths: KansoPaths) -> (GtkBox, ScrolledWindow, PageUnd
     );
 
     // Wire switches
+    wire_switch(
+        &handles.locked,
+        &state,
+        &suppress,
+        &schedule_live_apply,
+        &record_history_now,
+        |c, b| c.locked = b,
+    );
     wire_switch(
         &handles.group_windows,
         &state,
@@ -811,12 +806,11 @@ fn wire_switch<M>(
 
 fn sync_widgets(h: &TaskbarHandles, cfg: &TaskbarConfig, suppress: &Rc<Cell<bool>>) {
     suppress.set(true);
+    h.locked.set_active(cfg.locked);
     h.edge_dd.set_label_quiet(cfg.edge.label());
     h.monitor_dd.set_label_quiet(cfg.monitor_mode.label());
     h.layer_dd.set_label_quiet(cfg.layer.label());
     h.thickness.set_value_quiet(cfg.thickness_px as f64);
-    h.tray_icon_size
-        .set_value_quiet(cfg.tray_icon_size_px as f64);
     h.size_pct.set_value_quiet(cfg.size_percent as f64);
     h.margin.set_value_quiet(cfg.margin_px as f64);
     h.auto_hide.set_value_quiet(cfg.auto_hide_ms as f64);

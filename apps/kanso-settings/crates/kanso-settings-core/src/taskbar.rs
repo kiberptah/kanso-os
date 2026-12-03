@@ -117,12 +117,15 @@ impl TaskbarMonitorMode {
     }
 }
 
+pub const TASKBAR_MIN_THICKNESS_PX: i32 = 28;
+pub const TASKBAR_MAX_THICKNESS_PX: i32 = 96;
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TaskbarConfig {
     // Position & geometry
     pub edge: TaskbarEdge,
+    pub locked: bool,
     pub thickness_px: i32,
-    pub tray_icon_size_px: i32,
     pub size_percent: i32,
     pub margin_px: i32,
     pub monitor_mode: TaskbarMonitorMode,
@@ -158,8 +161,8 @@ impl Default for TaskbarConfig {
     fn default() -> Self {
         Self {
             edge: TaskbarEdge::Bottom,
+            locked: true,
             thickness_px: 38,
-            tray_icon_size_px: 16,
             size_percent: 100,
             margin_px: 0,
             monitor_mode: TaskbarMonitorMode::AllMonitors,
@@ -267,18 +270,11 @@ pub fn parse_sfwbar_config(raw: &str, fallback_font: &str) -> TaskbarConfig {
 
     let mut in_taskbar = false;
     let mut in_clock = false;
-    let mut explicit_tray_size: Option<i32> = None;
     let mut explicit_preview_width: Option<i32> = None;
     let mut explicit_app_spacing: Option<i32> = None;
 
     for line in body.lines() {
         let t = line.trim();
-        if let Some(rest) = t.strip_prefix("# kanso_tray_icon_size =") {
-            if let Ok(px) = rest.trim().parse::<i32>() {
-                explicit_tray_size = Some(px.clamp(12, 32));
-            }
-            continue;
-        }
         if let Some(rest) = t.strip_prefix("# kanso_preview_width =") {
             if let Ok(px) = rest.trim().parse::<i32>() {
                 explicit_preview_width = Some(px.clamp(120, 480));
@@ -313,7 +309,7 @@ pub fn parse_sfwbar_config(raw: &str, fallback_font: &str) -> TaskbarConfig {
         if let Some(rest) = t.strip_prefix("Set ThicknessHint") {
             if let Some(val) = rest.split_once('=').map(|(_, v)| v.trim()) {
                 if let Some(px) = parse_px_i32(val) {
-                    cfg.thickness_px = px.clamp(28, 64);
+                    cfg.thickness_px = px.clamp(TASKBAR_MIN_THICKNESS_PX, TASKBAR_MAX_THICKNESS_PX);
                 }
             }
             continue;
@@ -376,6 +372,11 @@ pub fn parse_sfwbar_config(raw: &str, fallback_font: &str) -> TaskbarConfig {
                         cfg.edge = e;
                     }
                 }
+                "locked" => {
+                    if let Some(b) = parse_bool(val) {
+                        cfg.locked = b;
+                    }
+                }
                 "layer" => {
                     if let Some(l) = TaskbarLayer::parse(val) {
                         cfg.layer = l;
@@ -402,10 +403,9 @@ pub fn parse_sfwbar_config(raw: &str, fallback_font: &str) -> TaskbarConfig {
         }
     }
 
-    // Parse CSS properties (font-family, font-size, app spacing, tray icon size, preview size)
+    // Parse CSS properties (font-family, font-size, app spacing, preview size)
     let mut in_label_css = false;
     let mut in_taskbar_grid_css = false;
-    let mut in_tray_img_css = false;
     let mut in_preview_thumb_css = false;
     for line in css.lines() {
         let t = line.trim();
@@ -417,10 +417,6 @@ pub fn parse_sfwbar_config(raw: &str, fallback_font: &str) -> TaskbarConfig {
             in_taskbar_grid_css = true;
             continue;
         }
-        if t.starts_with("button#tray_item image") {
-            in_tray_img_css = true;
-            continue;
-        }
         if t.starts_with("#taskbar_preview_thumb") || t.starts_with("box#taskbar_preview_thumb") {
             in_preview_thumb_css = true;
             continue;
@@ -428,7 +424,6 @@ pub fn parse_sfwbar_config(raw: &str, fallback_font: &str) -> TaskbarConfig {
         if t == "}" {
             in_label_css = false;
             in_taskbar_grid_css = false;
-            in_tray_img_css = false;
             in_preview_thumb_css = false;
             continue;
         }
@@ -454,12 +449,6 @@ pub fn parse_sfwbar_config(raw: &str, fallback_font: &str) -> TaskbarConfig {
                     cfg.app_spacing_px = px.clamp(0, 10);
                 }
             }
-        } else if in_tray_img_css {
-            if let Some(rest) = t.strip_prefix("min-width:") {
-                if let Some(px) = parse_px_i32(rest) {
-                    cfg.tray_icon_size_px = px.clamp(12, 32);
-                }
-            }
         } else if in_preview_thumb_css {
             if let Some(rest) = t.strip_prefix("min-width:") {
                 if let Some(px) = parse_px_i32(rest) {
@@ -469,9 +458,6 @@ pub fn parse_sfwbar_config(raw: &str, fallback_font: &str) -> TaskbarConfig {
         }
     }
 
-    if let Some(px) = explicit_tray_size {
-        cfg.tray_icon_size_px = px;
-    }
     if let Some(px) = explicit_preview_width {
         cfg.preview_width_px = px;
     }
@@ -503,8 +489,9 @@ fn parse_px_i32(raw: &str) -> Option<i32> {
 
 /// Renders a complete, clean sfwbar 1.0 `#Api2` configuration file from `TaskbarConfig`.
 pub fn render_sfwbar_config(cfg: &TaskbarConfig) -> String {
-    let thickness = cfg.thickness_px.clamp(28, 64);
-    let tray_icon_px = cfg.tray_icon_size_px.clamp(12, 32);
+    let thickness = cfg
+        .thickness_px
+        .clamp(TASKBAR_MIN_THICKNESS_PX, TASKBAR_MAX_THICKNESS_PX);
     let size_pct = cfg.size_percent.clamp(30, 100);
     let margin = cfg.margin_px.clamp(0, 24);
     let auto_hide = cfg.auto_hide_ms.clamp(0, 5000);
@@ -527,7 +514,6 @@ pub fn render_sfwbar_config(cfg: &TaskbarConfig) -> String {
     out.push_str(
         "# Visual colors are inherited from ~/.config/kanso/tokens.css so Dark/Light stays atomic.\n",
     );
-    out.push_str(&format!("# kanso_tray_icon_size = {tray_icon_px}\n"));
     out.push_str(&format!("# kanso_preview_width = {preview_w}\n"));
     out.push_str(&format!("# kanso_app_spacing = {app_spacing}\n\n"));
     out.push_str("Set ImagePath = \"icons/misc\"\n");
@@ -538,6 +524,7 @@ pub fn render_sfwbar_config(cfg: &TaskbarConfig) -> String {
     out.push_str("bar {\n");
     out.push_str(&format!("  edge = \"{}\"\n", cfg.edge.as_str()));
     out.push_str(&format!("  layer = \"{}\"\n", cfg.layer.as_str()));
+    out.push_str(&format!("  locked = {}\n", cfg.locked));
     out.push_str(&format!(
         "  css = \"* {{ -GtkWidget-direction: {flow_dir}; }}\"\n"
     ));
@@ -703,7 +690,8 @@ pub fn render_sfwbar_config(cfg: &TaskbarConfig) -> String {
     } else {
         ""
     };
-    let icon_px = (thickness - 16).clamp(14, 36);
+    let icon_px = (thickness - 16).clamp(14, 48);
+    let tray_icon_px = (icon_px / 2).max(1);
     let compact_pad = if thickness < 34 { 2 } else { 4 };
     let vmar = if thickness < 34 { 1 } else { 3 };
     let icons_only = vertical || !cfg.show_labels;
@@ -850,6 +838,9 @@ pub fn render_sfwbar_config(cfg: &TaskbarConfig) -> String {
         "tooltip {\n  background-color: @kanso_bg_popover;\n  border: 1px solid @kanso_border;\n  border-radius: 8px;\n  color: @kanso_fg;\n}\n\n",
     );
     out.push_str(
+        "window.popup:not(#taskbar_popup),\nwindow#taskbar_menu,\nwindow.popup:not(#taskbar_popup) decoration,\nwindow#taskbar_menu decoration {\n  background-color: transparent;\n  background-image: none;\n  border: none;\n  box-shadow: none;\n  min-width: 0px;\n  min-height: 0px;\n}\n\n",
+    );
+    out.push_str(
         "menu#taskbar_menu {\n  background-color: @kanso_bg_popover;\n  border: 1px solid @kanso_border;\n  border-radius: 10px;\n  padding: 5px;\n}\n\n",
     );
     out.push_str(
@@ -877,6 +868,16 @@ pub fn render_sfwbar_config(cfg: &TaskbarConfig) -> String {
     out.push_str(
         "menu#taskbar_menu #taskbar_menu_icon,\nmenu#taskbar_menu #taskbar_menu_action_icon {\n  min-width: 16px;\n  min-height: 16px;\n  -GtkWidget-valign: center;\n  -ScaleImage-symbolic: false;\n}\n\n",
     );
+    out.push_str(
+        "menu#taskbar_menu menuitem arrow {\n  color: @kanso_fg_muted;\n  min-width: 12px;\n  min-height: 12px;\n  margin-left: 8px;\n}\n\n",
+    );
+    out.push_str("menu#taskbar_menu menuitem:hover arrow {\n  color: @kanso_fg;\n}\n\n");
+    out.push_str(
+        "window#bar_drop_preview {\n  background-color: transparent;\n  border: none;\n}\n\n",
+    );
+    out.push_str(
+        "box#bar_drop_preview {\n  background-color: alpha(@kanso_accent, 0.24);\n  border: 2px solid @kanso_accent;\n  border-radius: 8px;\n}\n\n",
+    );
 
     if vertical {
         out.push_str(
@@ -897,11 +898,25 @@ pub fn apply_taskbar_config(
     cfg: &TaskbarConfig,
     dry_run: bool,
 ) -> io::Result<Vec<String>> {
+    apply_taskbar_config_with_restart(paths, cfg, dry_run, true)
+}
+
+/// Writes `~/.config/sfwbar/sfwbar.config` atomically, optionally restarting `sfwbar` on a live session.
+pub fn apply_taskbar_config_with_restart(
+    paths: &KansoPaths,
+    cfg: &TaskbarConfig,
+    dry_run: bool,
+    restart: bool,
+) -> io::Result<Vec<String>> {
     let mut actions = Vec::new();
     let rendered = render_sfwbar_config(cfg);
     let write_action = write_or_plan(&paths.sfwbar_config(), &rendered, dry_run)?;
     let changed = write_action.starts_with("[UPDATED]");
     actions.push(write_action);
+
+    if !restart {
+        return Ok(actions);
+    }
 
     if dry_run {
         actions.push("[DRY-RUN] restart sfwbar (env -u WAYFIRE_SOCKET sfwbar)".to_string());
@@ -1006,6 +1021,7 @@ mod tests {
     #[test]
     fn roundtrip_default_and_custom_sfwbar_config() {
         let def = TaskbarConfig::default();
+        assert!(def.locked);
         assert!(def.group_windows);
         assert_eq!(def.app_spacing_px, 2);
         let rendered_def = render_sfwbar_config(&def);
@@ -1014,13 +1030,17 @@ mod tests {
         assert!(rendered_def.contains("# kanso_app_spacing = 2"));
         assert!(rendered_def.contains("grid#taskbar {\n  -GtkWidget-column-spacing: 2px;\n}"));
         assert!(rendered_def.contains("edge = \"bottom\""));
+        assert!(rendered_def.contains("locked = true"));
         assert!(rendered_def.contains("exclusive_zone = \"auto\""));
         assert!(rendered_def.contains("mirror = \"*\""));
         assert!(rendered_def.contains("icons = true"));
         assert!(rendered_def.contains("sort = false"));
         assert!(rendered_def.contains("group = popup"));
         assert!(rendered_def.contains("action[RightClick] = TaskbarMenu()"));
+        assert!(rendered_def.contains("window.popup:not(#taskbar_popup),"));
         assert!(rendered_def.contains("menu#taskbar_menu {"));
+        assert!(rendered_def.contains("menu#taskbar_menu menuitem arrow {"));
+        assert!(rendered_def.contains("box#bar_drop_preview {"));
         assert!(rendered_def.contains("-GtkWidget-align: 0.0;"));
         assert!(rendered_def.contains("grid#ebox {\n  margin-top: 1px;\n}"));
         assert!(rendered_def.contains("grid#ebox revealer,\ngrid#ebox revealer > box {"));
@@ -1038,8 +1058,8 @@ mod tests {
 
         let custom = TaskbarConfig {
             edge: TaskbarEdge::Top,
-            thickness_px: 44,
-            tray_icon_size_px: 18,
+            locked: false,
+            thickness_px: 72,
             size_percent: 85,
             margin_px: 8,
             monitor_mode: TaskbarMonitorMode::PrimaryOnly,
@@ -1066,10 +1086,11 @@ mod tests {
         };
         let rendered_custom = render_sfwbar_config(&custom);
         assert!(rendered_custom.contains("edge = \"top\""));
+        assert!(rendered_custom.contains("locked = false"));
         assert!(rendered_custom.contains("size = \"85%\""));
         assert!(rendered_custom.contains("halign = \"center\""));
         assert!(rendered_custom.contains("margin = 8\n"));
-        assert!(rendered_custom.contains("min-height: 44px;"));
+        assert!(rendered_custom.contains("min-height: 72px;"));
         assert!(!rendered_custom.contains("# kanso_button_min_width"));
         assert!(rendered_custom.contains("icons = true"));
         assert!(rendered_custom.contains("sort = false"));
@@ -1087,7 +1108,8 @@ mod tests {
         assert!(rendered_custom.contains("grid#taskbar {\n  -GtkWidget-column-spacing: 6px;\n}"));
         assert!(rendered_custom
             .contains("#taskbar_preview_thumb {\n  min-width: 300px;\n  min-height: 174px;\n}"));
-        assert!(rendered_custom.contains("min-width: 18px;"));
+        assert!(rendered_custom.contains("min-width: 24px;"));
+        assert!(!rendered_custom.contains("# kanso_tray_icon_size"));
         assert!(rendered_custom.contains("background-color: transparent;"));
         assert!(rendered_custom.contains("sensor = 800"));
         assert!(rendered_custom.contains("exclusive_zone = \"0\""));
@@ -1102,6 +1124,7 @@ mod tests {
         // Legacy configs with icons=false, sort=true, button_min_width, or removed bar modules normalize cleanly
         let legacy = "#Api2\n# kanso_button_min_width = 140\nbar {\n  button {\n    style = \"quick_btn\"\n    action[LeftClick] = Exec(\"thunar\")\n  }\n  button {\n    style = \"tray_btn\"\n    action[LeftClick] = Exec(\"kanso-theme-toggle\")\n  }\n  taskbar {\n    icons = false\n    labels = true\n    sort = true\n  }\n}\n";
         let parsed_legacy = parse_sfwbar_config(legacy, "Plus Jakarta Sans");
+        assert!(parsed_legacy.locked);
         assert!(!parsed_legacy.group_windows);
         let normalized = render_sfwbar_config(&parsed_legacy);
         assert!(normalized.contains("icons = true"));
@@ -1118,7 +1141,6 @@ mod tests {
         let cfg = TaskbarConfig {
             edge: TaskbarEdge::Left,
             clock_show_date: true,
-            tray_icon_size_px: 14,
             app_spacing_px: 4,
             ..TaskbarConfig::default()
         };
@@ -1136,11 +1158,10 @@ mod tests {
         assert!(rendered.contains(
             "border-radius: 8px;\n  padding: 4px;\n  margin: 0px 1px;\n  min-width: 0px;\n  min-height: 0px;\n  -GtkWidget-halign: fill;\n  -GtkWidget-valign: fill;\n  -GtkWidget-hexpand: true;\n  -GtkWidget-vexpand: false;"
         ));
-        assert!(rendered.contains("# kanso_tray_icon_size = 14"));
+        assert!(rendered.contains("min-width: 11px;"));
 
         let parsed = parse_sfwbar_config(&rendered, "Plus Jakarta Sans");
         assert_eq!(parsed.edge, TaskbarEdge::Left);
-        assert_eq!(parsed.tray_icon_size_px, 14);
         assert_eq!(parsed.app_spacing_px, 4);
         assert!(parsed.clock_show_date);
 
@@ -1191,7 +1212,16 @@ mod tests {
 
         let plan = apply_taskbar_config(&paths, &cfg, true).unwrap();
         assert!(plan.iter().any(|a| a.starts_with("[DRY-RUN] write")));
+        assert!(plan.iter().any(|a| a.starts_with("[DRY-RUN] restart")));
         assert!(!paths.sfwbar_config().exists());
+
+        let plan_no_restart = apply_taskbar_config_with_restart(&paths, &cfg, true, false).unwrap();
+        assert!(plan_no_restart
+            .iter()
+            .any(|a| a.starts_with("[DRY-RUN] write")));
+        assert!(!plan_no_restart
+            .iter()
+            .any(|a| a.starts_with("[DRY-RUN] restart")));
 
         let applied = apply_taskbar_config(&paths, &cfg, false).unwrap();
         assert!(applied.iter().any(|a| a.starts_with("[UPDATED]")));
