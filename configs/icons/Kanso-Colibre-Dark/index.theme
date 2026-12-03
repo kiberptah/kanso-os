@@ -1,0 +1,35 @@
+[Icon Theme]
+Name=Kanso-Colibre-Dark
+Comment=LibreOffice Colibre Dark icons adapted for Kanso OS file management (CC0 1.0)
+Inherits=Papirus-Dark,hicolor
+Example=folder
+
+Directories=scalable/actions,scalable/devices,scalable/mimetypes,scalable/places
+
+[scalable/actions]
+Context=Actions
+Size=32
+MinSize=8
+MaxSize=256
+Type=Scalable
+
+[scalable/devices]
+Context=Devices
+Size=32
+MinSize=8
+MaxSize=256
+Type=Scalable
+
+[scalable/mimetypes]
+Context=MimeTypes
+Size=32
+MinSize=8
+MaxSize=256
+Type=Scalable
+
+[scalable/places]
+Context=Places
+Size=32
+MinSize=8
+MaxSize=256
+Type=Scalable

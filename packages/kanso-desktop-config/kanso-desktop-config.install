@@ -5,6 +5,10 @@ post_install() {
   if command -v systemctl >/dev/null 2>&1; then
     systemctl --global enable oo7-daemon.service >/dev/null 2>&1 || true
   fi
+  if command -v gtk-update-icon-cache >/dev/null 2>&1; then
+    gtk-update-icon-cache -q -t -f /usr/share/icons/Kanso-Colibre-Dark >/dev/null 2>&1 || true
+    gtk-update-icon-cache -q -t -f /usr/share/icons/Kanso-Colibre-Light >/dev/null 2>&1 || true
+  fi
 }
 
 post_upgrade() {
