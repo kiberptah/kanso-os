@@ -1,0 +1,858 @@
+use crate::launch::launch_item;
+use crate::layer_shell::{self, Edge, KeyboardMode};
+use crate::style::{create_provider, reload_provider};
+use gtk::cairo::Operator;
+use gtk::gdk::keys::constants as keys;
+use gtk::gdk::{Display, EventMask, Monitor, Screen};
+use gtk::gdk_pixbuf::Pixbuf;
+use gtk::glib;
+use gtk::pango::EllipsizeMode;
+use gtk::prelude::*;
+use gtk::{
+    Align, Box as GtkBox, CssProvider, IconLookupFlags, IconTheme, Image, Label, ListBox,
+    ListBoxRow, Orientation, PolicyType, ScrolledWindow, SelectionMode, Window, WindowType,
+};
+use kanso_launcher_core::category::{CategoryDescriptor, CategoryId};
+use kanso_launcher_core::config::{load_launcher_config, LauncherConfig};
+use kanso_launcher_core::desktop::fingerprint_app_dirs;
+use kanso_launcher_core::ipc::{IpcRequest, IpcResponse};
+use kanso_launcher_core::model::LauncherItem;
+use kanso_launcher_core::paths::KansoLauncherPaths;
+use kanso_launcher_core::provider::LauncherIndex;
+use kanso_launcher_core::taskbar::{load_taskbar_hints, resolve_anchor_geometry, AnchorGeometry};
+use std::cell::RefCell;
+use std::fs;
+use std::io::{BufRead, BufReader, Write};
+use std::os::unix::fs::PermissionsExt;
+use std::os::unix::net::UnixListener;
+use std::path::Path;
+use std::rc::Rc;
+use std::sync::mpsc;
+use std::thread;
+use std::time::{Duration, Instant};
+
+/// Suppresses immediate re-open when clicking the taskbar Start button triggers
+/// focus-out slightly before `sfwbar` sends `kanso-launcher toggle`.
+const FOCUS_OUT_TOGGLE_DEBOUNCE: Duration = Duration::from_millis(220);
+
+struct LauncherDaemon {
+    paths: KansoLauncherPaths,
+    config: LauncherConfig,
+    anchor: AnchorGeometry,
+    index: LauncherIndex,
+    apps_fingerprint: u64,
+    active_category: CategoryId,
+    displayed_items: Vec<LauncherItem>,
+    visible: bool,
+    last_focus_auto_hide: Option<Instant>,
+    rebuilding_categories: bool,
+
+    provider: CssProvider,
+    backdrop: Window,
+    window: Window,
+    frame: GtkBox,
+    sidebar_box: GtkBox,
+    category_list: ListBox,
+    app_list: ListBox,
+    app_scroll: ScrolledWindow,
+    content_title: Label,
+    content_count: Label,
+}
+
+impl LauncherDaemon {
+    fn new(paths: KansoLauncherPaths) -> Rc<RefCell<Self>> {
+        let config = load_launcher_config(&paths);
+        let hints = load_taskbar_hints(&paths);
+        let anchor = resolve_anchor_geometry(&config, &hints);
+        let app_dirs = paths.application_dirs();
+        let apps_fingerprint = fingerprint_app_dirs(&app_dirs);
+        let index = LauncherIndex::build(&app_dirs, &config);
+
+        let provider = create_provider(&paths, &anchor);
+        let layer_supported = layer_shell::is_supported();
+
+        // Transparent backdrop window covering the usable desktop area (exclusive_zone=0
+        // leaves the taskbar itself clickable) for crisp click-outside-to-dismiss.
+        let backdrop = Window::new(WindowType::Toplevel);
+        backdrop.set_title("kanso-launcher-backdrop");
+        backdrop.set_decorated(false);
+        backdrop.set_resizable(false);
+        backdrop.set_skip_taskbar_hint(true);
+        backdrop.set_skip_pager_hint(true);
+        backdrop.set_accept_focus(false);
+        backdrop.set_app_paintable(true);
+        backdrop
+            .style_context()
+            .add_class("kanso-launcher-backdrop");
+        apply_rgba_visual(&backdrop);
+        backdrop.add_events(EventMask::BUTTON_PRESS_MASK);
+        backdrop.connect_draw(|_, cr| {
+            cr.set_operator(Operator::Source);
+            cr.set_source_rgba(0.0, 0.0, 0.0, 0.0);
+            let _ = cr.paint();
+            glib::Propagation::Stop
+        });
+
+        if layer_supported {
+            layer_shell::init_for_window(&backdrop);
+            layer_shell::set_namespace(&backdrop, "kanso-launcher-backdrop");
+            layer_shell::set_layer(&backdrop, layer_shell::surface_layer_to_layer(anchor.layer));
+            layer_shell::set_exclusive_zone(&backdrop, 0);
+            layer_shell::set_keyboard_mode(&backdrop, KeyboardMode::None);
+            layer_shell::set_anchor(&backdrop, Edge::Left, true);
+            layer_shell::set_anchor(&backdrop, Edge::Right, true);
+            layer_shell::set_anchor(&backdrop, Edge::Top, true);
+            layer_shell::set_anchor(&backdrop, Edge::Bottom, true);
+        }
+
+        // Main Start Menu layer-shell surface.
+        let window = Window::new(WindowType::Toplevel);
+        window.set_title("Kanso Launcher");
+        window.set_decorated(false);
+        window.set_resizable(false);
+        window.set_skip_taskbar_hint(true);
+        window.set_skip_pager_hint(true);
+        window.set_app_paintable(true);
+        window.style_context().add_class("kanso-launcher-window");
+        apply_rgba_visual(&window);
+        window.connect_draw(|_, cr| {
+            cr.save().ok();
+            cr.set_operator(Operator::Source);
+            cr.set_source_rgba(0.0, 0.0, 0.0, 0.0);
+            let _ = cr.paint();
+            cr.restore().ok();
+            glib::Propagation::Proceed
+        });
+        window.set_size_request(config.width_px, config.height_px);
+
+        if layer_supported {
+            layer_shell::init_for_window(&window);
+            layer_shell::set_namespace(&window, "kanso-launcher");
+            layer_shell::apply_anchor_geometry(&window, &anchor);
+            layer_shell::set_keyboard_mode(&window, KeyboardMode::Exclusive);
+        }
+
+        // Two-pane layout: left Categories sidebar + right Apps vertical list.
+        // Future header (search/calculator) and footer (power/user controls) slots can
+        // wrap this horizontal box cleanly inside a vertical shell without rewrites.
+        let frame = GtkBox::new(Orientation::Horizontal, 0);
+        frame.style_context().add_class("kanso-launcher-frame");
+        frame.set_size_request(config.width_px, config.height_px);
+
+        // Left pane: Categories
+        let sidebar_box = GtkBox::new(Orientation::Vertical, 4);
+        sidebar_box
+            .style_context()
+            .add_class("kanso-launcher-sidebar");
+        sidebar_box.set_size_request(config.sidebar_width_px, -1);
+
+        let sidebar_header = Label::new(Some("CATEGORIES"));
+        sidebar_header.set_halign(Align::Start);
+        sidebar_header
+            .style_context()
+            .add_class("kanso-sidebar-header");
+        sidebar_box.pack_start(&sidebar_header, false, false, 0);
+
+        let cat_scroll = ScrolledWindow::new(None::<&gtk::Adjustment>, None::<&gtk::Adjustment>);
+        cat_scroll.set_policy(PolicyType::Never, PolicyType::Automatic);
+        cat_scroll.set_vexpand(true);
+        cat_scroll.style_context().add_class("kanso-scroll");
+
+        let category_list = ListBox::new();
+        category_list.set_selection_mode(SelectionMode::Single);
+        category_list.set_activate_on_single_click(false);
+        category_list
+            .style_context()
+            .add_class("kanso-category-list");
+        cat_scroll.add(&category_list);
+        sidebar_box.pack_start(&cat_scroll, true, true, 0);
+
+        // Right pane: Apps vertical list
+        let content_box = GtkBox::new(Orientation::Vertical, 0);
+        content_box.set_hexpand(true);
+        content_box.set_vexpand(true);
+        content_box
+            .style_context()
+            .add_class("kanso-launcher-content");
+
+        let content_header = GtkBox::new(Orientation::Horizontal, 8);
+        content_header
+            .style_context()
+            .add_class("kanso-content-header");
+
+        let content_title = Label::new(Some("All Applications"));
+        content_title.set_halign(Align::Start);
+        content_title.set_hexpand(true);
+        content_title
+            .style_context()
+            .add_class("kanso-content-title");
+
+        let content_count = Label::new(None);
+        content_count.set_halign(Align::End);
+        content_count
+            .style_context()
+            .add_class("kanso-content-count");
+
+        content_header.pack_start(&content_title, true, true, 0);
+        content_header.pack_end(&content_count, false, false, 0);
+        content_box.pack_start(&content_header, false, false, 0);
+
+        let app_scroll = ScrolledWindow::new(None::<&gtk::Adjustment>, None::<&gtk::Adjustment>);
+        app_scroll.set_policy(PolicyType::Never, PolicyType::Automatic);
+        app_scroll.set_hexpand(true);
+        app_scroll.set_vexpand(true);
+        app_scroll.style_context().add_class("kanso-scroll");
+
+        let app_list = ListBox::new();
+        app_list.set_selection_mode(SelectionMode::Single);
+        app_list.set_activate_on_single_click(true);
+        app_list.style_context().add_class("kanso-app-list");
+        app_scroll.add(&app_list);
+        content_box.pack_start(&app_scroll, true, true, 0);
+
+        frame.pack_start(&sidebar_box, false, false, 0);
+        frame.pack_start(&content_box, true, true, 0);
+        window.add(&frame);
+
+        let daemon = Rc::new(RefCell::new(Self {
+            paths,
+            config,
+            anchor,
+            index,
+            apps_fingerprint,
+            active_category: CategoryId::All,
+            displayed_items: Vec::new(),
+            visible: false,
+            last_focus_auto_hide: None,
+            rebuilding_categories: false,
+            provider,
+            backdrop,
+            window,
+            frame,
+            sidebar_box,
+            category_list,
+            app_list,
+            app_scroll,
+            content_title,
+            content_count,
+        }));
+
+        Self::connect_signals(&daemon);
+        daemon.borrow_mut().populate_categories(&CategoryId::All);
+
+        daemon
+    }
+
+    fn connect_signals(daemon: &Rc<RefCell<Self>>) {
+        let d = daemon.borrow();
+
+        // Clicking outside on the transparent backdrop closes the launcher cleanly.
+        {
+            let daemon_ref = Rc::clone(daemon);
+            d.backdrop.connect_button_press_event(move |_, _| {
+                if let Ok(mut state) = daemon_ref.try_borrow_mut() {
+                    state.hide(false);
+                }
+                glib::Propagation::Stop
+            });
+        }
+
+        // Prevent close button / WM delete from destroying the resident daemon window.
+        {
+            let daemon_ref = Rc::clone(daemon);
+            d.window.connect_delete_event(move |_, _| {
+                if let Ok(mut state) = daemon_ref.try_borrow_mut() {
+                    state.hide(false);
+                }
+                glib::Propagation::Stop
+            });
+        }
+
+        // Secondary dismissal when another window steals focus (e.g., clicking a taskbar app).
+        {
+            let daemon_ref = Rc::clone(daemon);
+            d.window.connect_focus_out_event(move |_, _| {
+                if let Ok(mut state) = daemon_ref.try_borrow_mut() {
+                    if state.visible {
+                        state.hide(true);
+                    }
+                }
+                glib::Propagation::Proceed
+            });
+        }
+
+        // Category selection immediately updates the right-hand app list.
+        {
+            let daemon_ref = Rc::clone(daemon);
+            d.category_list.connect_row_selected(move |_, row| {
+                let Some(row) = row else {
+                    return;
+                };
+                let idx = row.index();
+                if idx < 0 {
+                    return;
+                }
+                let Ok(mut state) = daemon_ref.try_borrow_mut() else {
+                    return;
+                };
+                if state.rebuilding_categories {
+                    return;
+                }
+                if let Some(cat) = state.index.categories.get(idx as usize).cloned() {
+                    state.select_category(&cat.id);
+                }
+            });
+        }
+
+        // Pressing Enter on a category jumps focus directly into the apps list.
+        {
+            let daemon_ref = Rc::clone(daemon);
+            d.category_list.connect_row_activated(move |_, _| {
+                if let Ok(state) = daemon_ref.try_borrow() {
+                    state.focus_app_list();
+                }
+            });
+        }
+
+        // Clicking or pressing Enter/Space on an app launches it detached and hides the menu.
+        {
+            let daemon_ref = Rc::clone(daemon);
+            d.app_list.connect_row_activated(move |_, row| {
+                let idx = row.index();
+                if idx < 0 {
+                    return;
+                }
+                let item = {
+                    let Ok(state) = daemon_ref.try_borrow() else {
+                        return;
+                    };
+                    state.displayed_items.get(idx as usize).cloned()
+                };
+                if let Some(item) = item {
+                    if let Ok(mut state) = daemon_ref.try_borrow_mut() {
+                        state.hide(false);
+                    }
+                    if let Err(err) = launch_item(&item) {
+                        eprintln!("[kanso-launcher] {err}");
+                    }
+                }
+            });
+        }
+
+        // Keyboard navigation: Esc closes, Left/Right/Tab switch between Categories and Apps.
+        {
+            let daemon_ref = Rc::clone(daemon);
+            d.window.connect_key_press_event(move |_, ev| {
+                let key = ev.keyval();
+                if key == keys::Escape {
+                    if let Ok(mut state) = daemon_ref.try_borrow_mut() {
+                        state.hide(false);
+                    }
+                    return glib::Propagation::Stop;
+                }
+
+                let Ok(state) = daemon_ref.try_borrow() else {
+                    return glib::Propagation::Proceed;
+                };
+                let focus_in_categories = state
+                    .window
+                    .focused_widget()
+                    .is_some_and(|w| w.is_ancestor(&state.category_list));
+
+                if key == keys::Left && !focus_in_categories {
+                    state.focus_category_list();
+                    return glib::Propagation::Stop;
+                }
+                if key == keys::Right && focus_in_categories {
+                    state.focus_app_list();
+                    return glib::Propagation::Stop;
+                }
+                if key == keys::Tab || key == keys::ISO_Left_Tab {
+                    if focus_in_categories {
+                        state.focus_app_list();
+                    } else {
+                        state.focus_category_list();
+                    }
+                    return glib::Propagation::Stop;
+                }
+
+                glib::Propagation::Proceed
+            });
+        }
+    }
+
+    fn reload_all(&mut self, force_reindex: bool) {
+        self.config = load_launcher_config(&self.paths);
+        let hints = load_taskbar_hints(&self.paths);
+        self.anchor = resolve_anchor_geometry(&self.config, &hints);
+
+        self.window
+            .set_size_request(self.config.width_px, self.config.height_px);
+        self.frame
+            .set_size_request(self.config.width_px, self.config.height_px);
+        self.sidebar_box
+            .set_size_request(self.config.sidebar_width_px, -1);
+
+        if layer_shell::is_supported() {
+            layer_shell::set_layer(
+                &self.backdrop,
+                layer_shell::surface_layer_to_layer(self.anchor.layer),
+            );
+            layer_shell::apply_anchor_geometry(&self.window, &self.anchor);
+        }
+
+        reload_provider(&self.provider, &self.paths, &self.anchor);
+
+        let app_dirs = self.paths.application_dirs();
+        let fp = fingerprint_app_dirs(&app_dirs);
+        if force_reindex || fp != self.apps_fingerprint {
+            self.apps_fingerprint = fp;
+            self.index = LauncherIndex::build(&app_dirs, &self.config);
+        }
+    }
+
+    fn show(&mut self, output: Option<&str>, requested_category: Option<&str>) {
+        self.reload_all(false);
+
+        if layer_shell::is_supported() {
+            let monitor = output.and_then(find_monitor_by_name);
+            layer_shell::set_monitor(&self.backdrop, monitor.as_ref());
+            layer_shell::set_monitor(&self.window, monitor.as_ref());
+            layer_shell::set_keyboard_mode(&self.window, KeyboardMode::Exclusive);
+        }
+
+        let target_cat = self
+            .index
+            .resolve_default_category(requested_category, &self.config);
+        self.populate_categories(&target_cat);
+
+        self.visible = true;
+        self.last_focus_auto_hide = None;
+
+        // Map backdrop first, then launcher above it so launcher always sits on top.
+        self.backdrop.show_all();
+        self.window.show_all();
+        self.window.present();
+        self.focus_app_list();
+    }
+
+    fn hide(&mut self, from_focus_out: bool) {
+        if !self.visible {
+            return;
+        }
+        self.visible = false;
+        if from_focus_out {
+            self.last_focus_auto_hide = Some(Instant::now());
+        } else {
+            self.last_focus_auto_hide = None;
+        }
+        self.window.hide();
+        self.backdrop.hide();
+    }
+
+    fn toggle(&mut self, output: Option<&str>, requested_category: Option<&str>) {
+        if self.visible {
+            self.hide(false);
+            return;
+        }
+        if let Some(ts) = self.last_focus_auto_hide {
+            if ts.elapsed() <= FOCUS_OUT_TOGGLE_DEBOUNCE {
+                self.last_focus_auto_hide = None;
+                return;
+            }
+        }
+        self.show(output, requested_category);
+    }
+
+    fn populate_categories(&mut self, selected: &CategoryId) {
+        self.rebuilding_categories = true;
+        for child in self.category_list.children() {
+            self.category_list.remove(&child);
+        }
+
+        let mut selected_row: Option<ListBoxRow> = None;
+        for cat in &self.index.categories {
+            let row = build_category_row(cat);
+            self.category_list.add(&row);
+            if &cat.id == selected {
+                selected_row = Some(row);
+            }
+        }
+        self.category_list.show_all();
+
+        let target = selected_row.or_else(|| self.category_list.row_at_index(0));
+        if let Some(ref row) = target {
+            self.category_list.select_row(Some(row));
+        }
+        self.rebuilding_categories = false;
+
+        self.select_category(selected);
+    }
+
+    fn select_category(&mut self, category: &CategoryId) {
+        self.active_category = category.clone();
+        self.displayed_items = self
+            .index
+            .items_for_category(category)
+            .into_iter()
+            .cloned()
+            .collect();
+
+        let title = match category {
+            CategoryId::All => "All Applications".to_string(),
+            _ => self
+                .index
+                .categories
+                .iter()
+                .find(|c| &c.id == category)
+                .map(|c| c.label.clone())
+                .unwrap_or_else(|| "Applications".to_string()),
+        };
+        let count = self.displayed_items.len();
+        let count_text = if count == 1 {
+            "1 app".to_string()
+        } else {
+            format!("{count} apps")
+        };
+        self.content_title.set_text(&title);
+        self.content_count.set_text(&count_text);
+
+        for child in self.app_list.children() {
+            self.app_list.remove(&child);
+        }
+
+        let icon_theme = IconTheme::default();
+        if self.displayed_items.is_empty() {
+            let empty = Label::new(Some("No applications in this category."));
+            empty.style_context().add_class("kanso-empty-state");
+            empty.set_halign(Align::Center);
+            let row = ListBoxRow::new();
+            row.set_selectable(false);
+            row.set_activatable(false);
+            row.add(&empty);
+            self.app_list.add(&row);
+        } else {
+            for item in &self.displayed_items {
+                let row = build_app_row(
+                    item,
+                    icon_theme.as_ref(),
+                    self.config.icon_size_px,
+                    self.config.show_descriptions,
+                );
+                self.app_list.add(&row);
+            }
+        }
+
+        self.app_list.show_all();
+        self.app_scroll.vadjustment().set_value(0.0);
+
+        if !self.displayed_items.is_empty() {
+            if let Some(first) = self.app_list.row_at_index(0) {
+                self.app_list.select_row(Some(&first));
+            }
+        }
+    }
+
+    fn focus_app_list(&self) {
+        if self.displayed_items.is_empty() {
+            return;
+        }
+        let target = self
+            .app_list
+            .selected_row()
+            .or_else(|| self.app_list.row_at_index(0));
+        if let Some(row) = target {
+            self.app_list.select_row(Some(&row));
+            row.grab_focus();
+        }
+    }
+
+    fn focus_category_list(&self) {
+        let target = self
+            .category_list
+            .selected_row()
+            .or_else(|| self.category_list.row_at_index(0));
+        if let Some(row) = target {
+            self.category_list.select_row(Some(&row));
+            row.grab_focus();
+        }
+    }
+
+    fn handle_ipc(&mut self, req: IpcRequest) -> (IpcResponse, bool) {
+        let mut should_quit = false;
+        match req {
+            IpcRequest::Toggle {
+                output, category, ..
+            } => {
+                self.toggle(output.as_deref(), category.as_deref());
+            }
+            IpcRequest::Show {
+                output, category, ..
+            } => {
+                self.show(output.as_deref(), category.as_deref());
+            }
+            IpcRequest::Hide => {
+                self.hide(false);
+            }
+            IpcRequest::Reload => {
+                self.reload_all(true);
+                let active = self.active_category.clone();
+                self.populate_categories(&active);
+            }
+            IpcRequest::Status => {}
+            IpcRequest::Quit => {
+                self.hide(false);
+                should_quit = true;
+            }
+        }
+
+        let resp = IpcResponse {
+            ok: true,
+            visible: self.visible,
+            app_count: Some(self.index.items.len()),
+            category_count: Some(self.index.categories.len()),
+            message: None,
+        };
+        (resp, should_quit)
+    }
+}
+
+pub fn run_daemon(paths: KansoLauncherPaths, show_on_start: bool) -> Result<(), String> {
+    let sock_path = paths.socket_path();
+
+    // If an active daemon is already listening on this socket, exit cleanly (or show it).
+    if sock_path.exists() {
+        if kanso_launcher_core::ipc::send_request(&sock_path, &IpcRequest::Status).is_ok() {
+            if show_on_start {
+                let _ = kanso_launcher_core::ipc::send_request(
+                    &sock_path,
+                    &IpcRequest::Show {
+                        output: None,
+                        category: None,
+                        mode: None,
+                    },
+                );
+            }
+            return Ok(());
+        }
+        let _ = fs::remove_file(&sock_path);
+    }
+
+    if let Some(parent) = sock_path.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|e| format!("failed to create socket dir {}: {e}", parent.display()))?;
+    }
+
+    let listener = UnixListener::bind(&sock_path)
+        .map_err(|e| format!("failed to bind IPC socket {}: {e}", sock_path.display()))?;
+    let _ = fs::set_permissions(&sock_path, fs::Permissions::from_mode(0o600));
+
+    gtk::init().map_err(|e| format!("failed to initialize GTK3: {e}"))?;
+
+    let daemon = LauncherDaemon::new(paths.clone());
+
+    if show_on_start {
+        daemon.borrow_mut().show(None, None);
+    }
+
+    // Channel between the IPC accept thread and the GTK main loop.
+    let (tx, rx) = mpsc::channel::<(IpcRequest, mpsc::Sender<IpcResponse>)>();
+
+    let sock_for_cleanup = sock_path.clone();
+    let daemon_for_loop = Rc::clone(&daemon);
+    glib::timeout_add_local(Duration::from_millis(12), move || {
+        while let Ok((req, reply_tx)) = rx.try_recv() {
+            let (resp, should_quit) = daemon_for_loop.borrow_mut().handle_ipc(req);
+            let _ = reply_tx.send(resp);
+            if should_quit {
+                let _ = fs::remove_file(&sock_for_cleanup);
+                gtk::main_quit();
+                return glib::ControlFlow::Break;
+            }
+        }
+        glib::ControlFlow::Continue
+    });
+
+    thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else {
+                continue;
+            };
+            let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+            let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
+
+            let mut line = String::new();
+            let read_ok = {
+                let Ok(clone) = stream.try_clone() else {
+                    continue;
+                };
+                let mut reader = BufReader::new(clone);
+                reader.read_line(&mut line).is_ok()
+            };
+            if !read_ok || line.trim().is_empty() {
+                continue;
+            }
+
+            let req: IpcRequest = match serde_json::from_str(line.trim()) {
+                Ok(r) => r,
+                Err(err) => {
+                    let resp = IpcResponse {
+                        ok: false,
+                        visible: false,
+                        app_count: None,
+                        category_count: None,
+                        message: Some(format!("invalid request: {err}")),
+                    };
+                    if let Ok(payload) = serde_json::to_string(&resp) {
+                        let _ = writeln!(stream, "{payload}");
+                    }
+                    continue;
+                }
+            };
+
+            let (reply_tx, reply_rx) = mpsc::channel();
+            if tx.send((req, reply_tx)).is_err() {
+                break;
+            }
+            if let Ok(resp) = reply_rx.recv_timeout(Duration::from_secs(3)) {
+                if let Ok(payload) = serde_json::to_string(&resp) {
+                    let _ = writeln!(stream, "{payload}");
+                    let _ = stream.flush();
+                }
+            }
+        }
+    });
+
+    gtk::main();
+    let _ = fs::remove_file(&sock_path);
+    Ok(())
+}
+
+fn apply_rgba_visual(window: &Window) {
+    if let Some(screen) = Screen::default() {
+        if let Some(visual) = screen.rgba_visual() {
+            window.set_visual(Some(&visual));
+        }
+    }
+}
+
+fn find_monitor_by_name(name: &str) -> Option<Monitor> {
+    let display = Display::default()?;
+    let n = display.n_monitors();
+    for i in 0..n {
+        if let Some(mon) = display.monitor(i) {
+            if mon
+                .model()
+                .is_some_and(|m| m.as_str().eq_ignore_ascii_case(name))
+            {
+                return Some(mon);
+            }
+        }
+    }
+    None
+}
+
+fn build_category_row(cat: &CategoryDescriptor) -> ListBoxRow {
+    let row = ListBoxRow::new();
+    let hbox = GtkBox::new(Orientation::Horizontal, 6);
+
+    let icon = Image::from_icon_name(Some(&cat.icon_name), gtk::IconSize::Menu);
+    icon.set_pixel_size(16);
+    icon.style_context().add_class("kanso-category-icon");
+
+    let label = Label::new(Some(&cat.label));
+    label.set_halign(Align::Start);
+    label.set_hexpand(true);
+    label.set_ellipsize(EllipsizeMode::End);
+    label.style_context().add_class("kanso-category-label");
+
+    let count = Label::new(Some(&cat.count.to_string()));
+    count.set_halign(Align::End);
+    count.style_context().add_class("kanso-category-count");
+
+    hbox.pack_start(&icon, false, false, 0);
+    hbox.pack_start(&label, true, true, 0);
+    hbox.pack_end(&count, false, false, 0);
+    row.add(&hbox);
+    row
+}
+
+fn build_app_row(
+    item: &LauncherItem,
+    icon_theme: Option<&IconTheme>,
+    icon_size_px: i32,
+    show_descriptions: bool,
+) -> ListBoxRow {
+    let row = ListBoxRow::new();
+    row.style_context().add_class("kanso-app-row");
+
+    let hbox = GtkBox::new(Orientation::Horizontal, 4);
+    hbox.set_valign(Align::Center);
+
+    let image = load_app_icon(item.icon.as_deref(), icon_theme, icon_size_px);
+    image.style_context().add_class("kanso-app-icon");
+    hbox.pack_start(&image, false, false, 0);
+
+    let text_box = GtkBox::new(Orientation::Vertical, 1);
+    text_box.set_hexpand(true);
+    text_box.set_valign(Align::Center);
+
+    let title = Label::new(Some(&item.title));
+    title.set_halign(Align::Start);
+    title.set_ellipsize(EllipsizeMode::End);
+    title.style_context().add_class("kanso-app-title");
+    text_box.pack_start(&title, false, false, 0);
+
+    if show_descriptions {
+        if let Some(sub) = item.subtitle.as_deref() {
+            let subtitle = Label::new(Some(sub));
+            subtitle.set_halign(Align::Start);
+            subtitle.set_ellipsize(EllipsizeMode::End);
+            subtitle.style_context().add_class("kanso-app-subtitle");
+            text_box.pack_start(&subtitle, false, false, 0);
+        }
+    }
+
+    hbox.pack_start(&text_box, true, true, 0);
+    row.add(&hbox);
+    row
+}
+
+fn load_app_icon(icon_spec: Option<&str>, theme: Option<&IconTheme>, size: i32) -> Image {
+    if let Some(spec) = icon_spec.filter(|s| !s.trim().is_empty()) {
+        let p = Path::new(spec);
+        if p.is_absolute() && p.is_file() {
+            if let Ok(pb) = Pixbuf::from_file_at_scale(p, size, size, true) {
+                return Image::from_pixbuf(Some(&pb));
+            }
+        }
+
+        if let Some(theme) = theme {
+            if let Ok(Some(pb)) = theme.load_icon(spec, size, IconLookupFlags::FORCE_SIZE) {
+                return Image::from_pixbuf(Some(&pb));
+            }
+            // Some desktop entries include a file extension on an icon theme name (e.g. foo.png).
+            if let Some(stem) = Path::new(spec).file_stem().and_then(|s| s.to_str()) {
+                if stem != spec {
+                    if let Ok(Some(pb)) = theme.load_icon(stem, size, IconLookupFlags::FORCE_SIZE) {
+                        return Image::from_pixbuf(Some(&pb));
+                    }
+                }
+            }
+        }
+    }
+
+    if let Some(theme) = theme {
+        if let Ok(Some(pb)) = theme.load_icon(
+            "application-x-executable",
+            size,
+            IconLookupFlags::FORCE_SIZE,
+        ) {
+            return Image::from_pixbuf(Some(&pb));
+        }
+    }
+
+    let fallback = Image::from_icon_name(Some("application-x-executable"), gtk::IconSize::Dnd);
+    fallback.set_pixel_size(size);
+    fallback
+}

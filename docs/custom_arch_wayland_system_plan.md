@@ -12,7 +12,7 @@
 * **Update & Release Model:** Phased **Staged Snapshot + Hosted Repo** model (no partial upgrades, zero reinstalls, GUI updater, AI-assisted audit gate):
   * **Personal/Dev Stage:** Host the small `[kanso]` custom/AUR repo on **GitHub (GitHub Releases / Pages)** above `[extra]`, paired with date-pinned **Arch Linux Archive (ALA)** snapshots managed by `kanso-mirrorlist`, local VM smoke tests, an on-demand AI audit CLI, and a minimal GTK3/Rust GUI updater.
   * **Public Release Stage:** Graduate seamlessly (via normal package updates to `kanso-mirrorlist` / `kanso-repo-config`) to self-hosted staged Arch mirrors (`testing` → `stable`), a fast-track `[kanso-security]` overlay, automated CI + AI triage gating, `kanso-keyring` GPG signing, and Limine boot-menu snapshot rollback.
-* **Default v1 Shell, Greeter & Core Apps:** `sfwbar` (stacking taskbar/panel), `rofi` (Wayland-native app launcher), `swaync` (notification sidebar/center), `greetd-regreet` (graphical GTK login greeter), `pavucontrol` (audio mixer), and `firefox` (default web browser).
+* **Default v1 Shell, Greeter & Core Apps:** `sfwbar` (stacking taskbar/panel), `kanso-launcher` (taskbar-attached GTK3/`gtk-layer-shell`/Rust app launcher), `swaync` (notification sidebar/center), `greetd-regreet` (graphical GTK login greeter), `pavucontrol` (audio mixer), and `firefox` (default web browser).
 * **Visual Baseline & Dual-Mode Theme Stack:** Both **Dark (default)** and **Light** modes are first-class, supported, and maintained via an atomic theme switcher (`kanso-theme-toggle`). Stack: `adw-gtk-theme` (`adw-gtk3-dark` / `adw-gtk3`) + custom translucent Acrylic `gtk.css` overlays, custom Kvantum themes (`KansoAcrylicDark` / `KansoAcrylicLight`), `papirus-icon-theme` (`Papirus-Dark` / `Papirus-Light`), `bibata-cursor-theme-bin` (`Bibata-Modern-Classic`), `plus-jakarta-sans-font` (**default** UI font) with curated pre-installed UI alternatives (`inter-font`, `ttf-ibm-plex`, `noto-fonts`), `ttf-jetbrains-mono-nerd` (**default** monospace) + `ttf-cascadia-code-nerd` (alternative monospace), and `noto-fonts-emoji` (emoji fallback). All system fonts are switchable atomically via `kanso-settings`.
 * **Window Chrome & Default Keybindings:** `pixdecor` configured with Windows-style right-side buttons (`minimize / maximize / close`). Standard Windows-style shortcuts are defined strictly inside `wayfire.ini` so **all default keybindings are listed and rebindable in GUI via `wcm`**.
 * **GPU Driver Strategy (Live ISO & Install):** Ship the **latest stable official Arch drivers** from the active snapshot date—`nvidia-open-dkms` + `nvidia-utils` (for Turing / GTX 16xx / RTX 20xx+ NVIDIA GPUs, built for both `linux` and `linux-lts`) alongside official in-kernel drivers + `mesa` / `vulkan-radeon` / `vulkan-intel` (for AMD, Intel, and VMs). Both are baked directly into the **default live ISO boot** so AMD, Intel, VirtualBox, and modern NVIDIA all boot cleanly with hardware acceleration, paired with a secondary **"Fallback / Legacy NVIDIA"** boot entry (`module_blacklist=nvidia,nvidia_modeset,nvidia_uvm,nvidia_drm`). During offline install, an automatic `lspci` Calamares job keeps and configures the NVIDIA stack when a modern NVIDIA GPU is present, or strips all `nvidia-*` packages (`pacman -Rns`) on AMD/Intel/VM systems. Legacy pre-Turing AUR drivers (`nvidia-580xx-dkms`) are deferred from v1.
@@ -82,7 +82,7 @@
 | Package | Source | Purpose & Notes |
 | :--- | :--- | :--- |
 | `sfwbar` | Custom Repo (AUR) | Native Windows-style stacking taskbar, window list, system tray, and CSS-themeable panel. |
-| `rofi` | Official | Wayland-native app launcher supporting rich Start-menu style theming and translucent `rasi` styling. |
+| `kanso-launcher` | Custom Repo (Distro Package) | Taskbar-attached Windows-style app launcher (GTK3 / `gtk-layer-shell` / Rust) inheriting `~/.config/kanso/tokens.css`, with future roadmap for search/calculator, clipboard history, power controls, custom categories, and grid/free-canvas layouts. |
 | `swaync` | Official | Windows-like notification daemon and slide-out notification center with CSS transparency support. |
 | `awww` *(formerly `swww`)* | Official | Animated and static Wayland wallpaper daemon (upstream successor to `swww` in Official Arch `[extra]`). |
 | `hyprlock` | Official | Standalone Wayland lock screen (works without Hyprland; supports native blur/acrylic styling). |
@@ -130,7 +130,7 @@
 | `imv` | Official | Minimal Wayland-native image viewer. |
 | `mpv` | Official | Lightweight media player with native NVIDIA VA-API/NVDEC hardware decoding. |
 | `grim`, `slurp`, `satty` | Official | Wayland screenshot capture (`grim`/`slurp`) and fast annotation editor (`satty`). |
-| `wl-clipboard`, `cliphist` | Official | Wayland clipboard utilities and clipboard history daemon. |
+| `wl-clipboard` | Official | Wayland clipboard utilities (`wl-copy` / `wl-paste`, used for screenshots; clipboard history is planned inside `kanso-launcher`). |
 | `brightnessctl` | Official | Lightweight laptop/display backlight control bound to `XF86MonBrightness*` media keys. |
 
 ### Theming & Visual Consistency
@@ -142,7 +142,7 @@
 | `ttf-plus-jakarta-sans` *(AUR base `plus-jakarta-sans-font`)* | Custom Repo (AUR) | **Default UI font (`Plus Jakarta Sans`)**, modern geometric sans-serif tuned for clean legibility over Acrylic glass surfaces. |
 | `ttf-google-sans`, `ttf-geist`, `ttf-outfit` | Custom Repo | Curated pre-installed UI fonts (`Google Sans` OFL variable font, `Geist`, `Outfit`) selectable in `kanso-settings`. |
 | `inter-font`, `ttf-ubuntu-font-family`, `ttf-carlito`, `ttf-dejavu`, `ttf-ibm-plex` | Official | Curated pre-installed alternative UI fonts (`Inter`, `Ubuntu`, `Carlito`, `DejaVu Sans`, `IBM Plex Sans`, plus `IBM Plex Mono`, `DejaVu Sans Mono`, `Ubuntu Mono`) selectable in `kanso-settings`. |
-| `ttf-jetbrains-mono-nerd`, `ttf-cascadia-code-nerd` | Official | **Default monospace font (`JetBrains Mono Nerd Font`)** plus `Cascadia Code Nerd Font` alternative for `foot`, `btop`, and icon glyphs in `sfwbar`/`rofi`. |
+| `ttf-jetbrains-mono-nerd`, `ttf-cascadia-code-nerd` | Official | **Default monospace font (`JetBrains Mono Nerd Font`)** plus `Cascadia Code Nerd Font` alternative for `foot`, `btop`, and icon glyphs in `sfwbar`. |
 | `noto-fonts`, `noto-fonts-emoji` | Official | Broad Unicode and emoji fallbacks (`Noto Sans` also available as a UI font alternative) to prevent missing-glyph boxes in Firefox, Thunar, and `swaync`. *(Keep `noto-fonts-cjk` optional to avoid ~300 MB ISO bloat.)* |
 | `nwg-look` | Official | Standalone GTK3/GTK4 theme, icon, font, and cursor configurator (advanced fallback alongside `kanso-settings`). |
 | `qt6ct`, `qt5ct` | Official | Configures Qt app appearance without KDE System Settings. |
@@ -197,14 +197,14 @@ Calamares runs strictly in the live session and drives a deterministic offline d
 
 #### Deferred to v2+: Custom QML Option Pages
 Once the v1 ISO builds, boots, and installs reliably, Calamares's declarative `packagechooser` / `packagechooserq` (QML) pages and Python/shell jobs can be slotted in without altering the core install pipeline:
-* **Shell Component Presets:** Optional alternatives to the v1 defaults (`sfwbar` vs. `waybar`, `rofi` vs. `fuzzel`, `swaync` vs. `mako`).
+* **Shell Component Presets:** Optional alternatives to the v1 defaults (`sfwbar` vs. `waybar`, `kanso-launcher` vs. `fuzzel`, `swaync` vs. `mako`).
 * **Acrylic Visual Presets:** Subtle / Standard / Vivid / Performance (blur disabled) `wayfire.ini` templates.
 * **Optional Software Bundles:** Office (`libreoffice-fresh`), Gaming (`[multilib]` + 32-bit libs), or Container/Sandbox fallback (`distrobox`, `podman`, `flatpak`).
 * **Legacy GPU Driver Support:** Optional pre-Turing NVIDIA support (`nvidia-580xx-dkms` [AUR]) if needed later.
 
 ### Pre-Configured System Packaging (`kanso-desktop-config`, `kanso-mirrorlist`, `kanso-repo-config`)
 Instead of asking users to copy dotfiles or hand-edit `pacman.conf` after install, all default configuration lives in versioned Pacman packages installed into the ISO image:
-* `kanso-desktop-config` (`/etc/skel/.config/` & `/etc/`): `wayfire.ini` (Acrylic blur, `pixdecor` right-side `min/max/close`, all Windows-style keybinds exposed in `wcm`), panel (`sfwbar`), launcher (`rofi`), notifications (`swaync`), greeter (`regreet` + minimal `wayfire` greeter config), terminal (`foot`), dual Dark (default) & Light Acrylic theme assets (`gtk-3.0/gtk.css`, `gtk-4.0/gtk.css`, `KansoAcrylicDark`/`KansoAcrylicLight` Kvantum themes, shell CSS/`rasi` variants, `kanso-theme-toggle` switcher), `qt6ct`/`qt5ct`, `xdg-desktop-portal/portals.conf`, `greetd` installed template, `snapper` config, and environment defaults (`SAL_USE_VCLPLUGIN=gtk3`, `MOZ_ENABLE_WAYLAND=1`, Wayland hints).
+* `kanso-desktop-config` (`/etc/skel/.config/` & `/etc/`): `wayfire.ini` (Acrylic blur, `pixdecor` right-side `min/max/close`, all Windows-style keybinds exposed in `wcm`), panel (`sfwbar`), notifications (`swaync`), greeter (`regreet` + minimal `wayfire` greeter config), terminal (`foot`), dual Dark (default) & Light Acrylic theme assets (`gtk-3.0/gtk.css`, `gtk-4.0/gtk.css`, `KansoAcrylicDark`/`KansoAcrylicLight` Kvantum themes, shell CSS variants, `kanso-theme-toggle` switcher), `qt6ct`/`qt5ct`, `xdg-desktop-portal/portals.conf`, `greetd` installed template, `snapper` config, and environment defaults (`SAL_USE_VCLPLUGIN=gtk3`, `MOZ_ENABLE_WAYLAND=1`, Wayland hints).
 * `kanso-repo-config` & `kanso-mirrorlist`: Configure `pacman.conf` (`[kanso]` prioritized above `[extra]`, `[multilib]` ready, color/parallel downloads) and point Pacman at the active staged snapshot mirrors.
 
 ---
@@ -285,7 +285,7 @@ Both **Dark** (default) and **Light** modes are first-class, maintained together
   * `xdg-desktop-portal-gtk` `color-scheme` (`prefer-dark` ↔ `prefer-light` via `gsettings`) so Firefox, Electron apps, and Flatpaks follow automatically.
   * `qt5ct`/`qt6ct` + Kvantum (`KansoAcrylicDark` ↔ `KansoAcrylicLight`).
   * Icon variant (`Papirus-Dark` ↔ `Papirus-Light`).
-  * Desktop shell palettes (`sfwbar`, `rofi`, `swaync`, `foot`, `hyprlock`, and `pixdecor` titlebar/border colors).
+  * Desktop shell palettes (`sfwbar`, `kanso-launcher`, `swaync`, `foot`, `hyprlock`, and `pixdecor` titlebar/border colors).
 
 ### Window Chrome & Default Keybindings (GUI-Rebindable)
 * **Window Decorations (`pixdecor`):** Configured with Windows-style right-side button layout (`minimize / maximize / close`), clean rounded corners, and Dark/Light Acrylic-matched titlebar chrome.
@@ -293,13 +293,13 @@ Both **Dark** (default) and **Light** modes are first-class, maintained together
 
 | Default Shortcut | Action | Wayfire Plugin / Command (`wcm`) |
 | :--- | :--- | :--- |
-| `Super` *(tap)* | Open App Launcher | `[command]` → `rofi -show drun` |
+| `Super` *(tap)* | Open App Launcher | `[command]` → `kanso-launcher toggle` |
 | `Alt + Tab` / `Alt + Shift + Tab` | Switch Windows (Forward / Backward) | `switcher` / `fast-switcher` |
 | `Alt + F4` | Close Active Window | `wm-actions` (`close`) |
 | `Super + D` | Show / Toggle Desktop | `wm-actions` / `showdesktop` |
 | `Super + E` | Open File Manager | `[command]` → `thunar` |
 | `Super + L` | Lock Screen | `[command]` → `hyprlock` |
-| `Super + V` | Clipboard History Picker | `[command]` → `cliphist list \| rofi -dmenu \| cliphist decode \| wl-copy` |
+| `Super + V` *(planned)* | Clipboard History Picker | Planned `kanso-launcher show --mode clipboard` milestone |
 | `Super + N` | Toggle Notification Center | `[command]` → `swaync-client -t` |
 | `Super + T` / `Ctrl + Alt + T` | Open Terminal | `[command]` → `foot` |
 | `Super + Up` | Maximize / Restore Window | `wm-actions` (`toggle_maximize`) |
@@ -315,7 +315,7 @@ Both **Dark** (default) and **Light** modes are first-class, maintained together
 ### High-Value Fork & Customization Targets (Userland)
 These modular userland components are clean to theme, extend, or fork independently:
 * **Panel:** `sfwbar` (modular C/GTK3 widget architecture, ideal for custom Windows-style taskbar behavior).
-* **Launcher:** `rofi` (flexible C codebase + `rasi` themes; `fuzzel` remains an ultra-minimal C alternative if ever replacing it).
+* **Launcher:** `kanso-launcher` (`apps/kanso-launcher/`, Rust + GTK3 + `gtk-layer-shell`, taskbar-attached Start menu; see `apps/kanso-launcher/SPEC.md` for full roadmap).
 * **Notifications:** `swaync` (GTK/CSS notification center; `mako` remains an ultra-minimal C alternative).
 * **Decorations:** `pixdecor` (isolated Wayfire plugin; ideal if you want custom Acrylic titlebar geometry or button behavior).
 
@@ -341,8 +341,8 @@ Rather than fragmenting Kanso's user-facing tools into disconnected mini-apps, `
 * **Phase 1 / MVP Native Pages (Built First):**
   1. **Appearance & Acrylic (`--page appearance`):**
      * One-click **Dark / Light** toggle invoking `kanso-theme-toggle` atomically across GTK3/GTK4, Kvantum, `xdg-desktop-portal-gtk` `color-scheme`, Papirus icons, and shell components.
-     * **System-Wide Font Selector:** Unified UI font + size picker (default **Plus Jakarta Sans**, with curated pre-installed alternatives **Inter**, **IBM Plex Sans**, and **Noto Sans**, plus any user-installed system font) and Monospace font + size picker (default **JetBrains Mono Nerd Font**, alternatives **Cascadia Code Nerd Font** and **IBM Plex Mono**). Applies atomically across GTK3/GTK4 (`gsettings` + `settings.ini`), Qt5/Qt6 (`qt5ct.conf` / `qt6ct.conf`), `fontconfig` (`~/.config/fontconfig/fonts.conf` for `sans-serif`/`monospace` read by Firefox & generic apps), `~/.config/kanso/tokens.css` (`sfwbar`, `rofi`, `swaync`), `foot.ini`, and `wayfire.ini` (`pixdecor` titlebar font).
-     * Live sliders and pickers for Kawase blur strength/iterations, procedural noise grain opacity, vibrancy boost, contrast curve, tint color/alpha, and baseline window opacity—writing directly to `wayfire.ini` (via the patched `blur.xml` options) and a shared CSS token file (`~/.config/kanso/tokens.css`, imported by `gtk.css`, `sfwbar`, `rofi`, and `swaync`) so every surface updates cohesively.
+     * **System-Wide Font Selector:** Unified UI font + size picker (default **Plus Jakarta Sans**, with curated pre-installed alternatives **Inter**, **IBM Plex Sans**, and **Noto Sans**, plus any user-installed system font) and Monospace font + size picker (default **JetBrains Mono Nerd Font**, alternatives **Cascadia Code Nerd Font** and **IBM Plex Mono**). Applies atomically across GTK3/GTK4 (`gsettings` + `settings.ini`, including `kanso-launcher`), Qt5/Qt6 (`qt5ct.conf` / `qt6ct.conf`), `fontconfig` (`~/.config/fontconfig/fonts.conf` for `sans-serif`/`monospace` read by Firefox & generic apps), `~/.config/kanso/tokens.css` (`sfwbar`, `kanso-launcher`, `swaync`), `foot.ini`, and `wayfire.ini` (`pixdecor` titlebar font).
+     * Live sliders and pickers for Kawase blur strength/iterations, procedural noise grain opacity, vibrancy boost, contrast curve, tint color/alpha, and baseline window opacity—writing directly to `wayfire.ini` (via the patched `blur.xml` options) and a shared CSS token file (`~/.config/kanso/tokens.css`, imported by `gtk.css`, `sfwbar`, `kanso-launcher`, and `swaync`) so every surface updates cohesively.
      * Controls for `pixdecor` corner radius, border thickness/glow, per-app opacity/blur exemptions, curated visual presets (*Subtle*, *Standard*, *Vivid*, *Performance / Low-Blur*), `swww` wallpaper picker, and **Reset to Kanso Defaults**.
   2. **System Updates (`--page updates`):**
      * Checks staged snapshot + `[kanso]` updates, verifies free root and 2 GB ESP space, and displays concise AI-drafted release notes (and in Phase 2 separates Security vs. Scheduled updates via a signed JSON manifest).
@@ -396,7 +396,7 @@ To keep autonomous agents reliable and prevent silent drift:
 
 ### 2. Forced Global Opacity vs. Native Transparency
 * **Concern:** Applying global window opacity (`alpha`) to opaque apps makes blur visible, but it also makes text, images, and icons semi-transparent, reducing readability.
-* **Mitigation:** Pair compositor blur with semi-transparent themes wherever possible—ship custom GTK3 CSS (`~/.config/gtk-3.0/gtk.css` with `rgba(...)` window backgrounds) for Thunar/Mousepad/pavucontrol, native translucent CSS/`rasi`/alpha configs for `sfwbar`, `rofi`, `swaync`, and `foot`, and a translucent Kvantum theme for Qt apps in `kanso-desktop-config`. Reserve forced compositor `alpha` only for stubborn proprietary/Electron apps.
+* **Mitigation:** Pair compositor blur with semi-transparent themes wherever possible—ship custom GTK3 CSS (`~/.config/gtk-3.0/gtk.css` with `rgba(...)` window backgrounds) for Thunar/Mousepad/pavucontrol, native translucent CSS/alpha configs for `sfwbar`, `kanso-launcher`, `swaync`, and `foot`, and a translucent Kvantum theme for Qt apps in `kanso-desktop-config`. Reserve forced compositor `alpha` only for stubborn proprietary/Electron apps.
 
 ### 3. NVIDIA Driver & Explicit Sync Fragility
 * **Concern:** XWayland flickering, frame-pacing glitches, or suspend/resume corruption on NVIDIA—plus live ISO boot failures across mixed GPU generations.
@@ -437,8 +437,8 @@ To keep autonomous agents reliable and prevent silent drift:
 * **Mitigation:** Enforce `AGENTS.md` invariants with deterministic, fail-closed Tier 1 checks (linters, unit tests, schema validation, clean-chroot `makepkg`, dependency-bleed guard) plus Tier 2 unattended VM install/upgrade gates. Require agents to escalate rather than bypass failing invariants or modify locked platform decisions.
 
 ### 11. Smoother Clipboard UX & Wayland Persistence *(Future Design Decision)*
-* **Concern:** On Wayland, closing the source app clears the clipboard unless a persistence daemon holds the selection. In v1, `Super + V` clipboard history is wired as a minimal `cliphist` + `rofi -dmenu` pipe (`wl-paste --watch cliphist store`), which does not provide rich previews (e.g., image thumbnails, pinned clips, one-click paste/clear) or app-exit clipboard persistence on its own, and couples clipboard history to `rofi` if the app launcher is later replaced.
-* **Future Direction (To Address):** Decide on a cohesive, zero-GNOME/KDE clipboard UX—combining seamless Wayland app-exit persistence (e.g., `wl-clip-persist` or integrated daemon ownership) with a dedicated, native Acrylic GTK3/layer-shell `Super + V` clipboard popover (or launcher `--clipboard` mode) that cleanly decouples clipboard UX from `rofi`.
+* **Concern:** On Wayland, closing the source app clears the clipboard unless a persistence daemon holds the selection. Clipboard history was intentionally dropped from the minimal v1 baseline when removing `rofi`/`cliphist` so it can be engineered cleanly without an external dmenu hack.
+* **Future Direction (To Address):** Build cohesive, zero-GNOME/KDE clipboard management directly into `kanso-launcher` (`apps/kanso-launcher/SPEC.md` roadmap #1)—combining seamless Wayland app-exit persistence with text/image previews, pinned clips, and `Super + V` (`kanso-launcher show --mode clipboard`).
 
 ---
 
@@ -479,7 +479,7 @@ To keep autonomous agents reliable and prevent silent drift:
 ### Stage 2 — Turnkey Desktop & Dual-Mode Acrylic Config (`kanso-desktop-config`)
 * **Goal:** Package the complete out-of-the-box Dark (default) and Light Acrylic desktop into `/etc/skel` and `/etc/`.
 * **Deliverables:**
-  * Author and package `wayfire.ini` (Acrylic Kawase blur, `pixdecor` right-side `min/max/close`, all Windows-style shortcuts exposed in `wcm`), `sfwbar`, `rofi`, `swaync`, `foot`, `greetd-regreet` + minimal `wayfire` greeter config, `~/.config/kanso/tokens.css`, GTK3/GTK4 Acrylic overlays (`adw-gtk-theme`), `KansoAcrylicDark`/`KansoAcrylicLight` Kvantum themes, `kanso-theme-toggle`, `snapper` baseline config, and default dark/light wallpapers into `kanso-desktop-config`.
+  * Author and package `wayfire.ini` (Acrylic Kawase blur, `pixdecor` right-side `min/max/close`, all Windows-style shortcuts exposed in `wcm`), `sfwbar`, `kanso-launcher`, `swaync`, `foot`, `greetd-regreet` + minimal `wayfire` greeter config, `~/.config/kanso/tokens.css`, GTK3/GTK4 Acrylic overlays (`adw-gtk-theme`), `KansoAcrylicDark`/`KansoAcrylicLight` Kvantum themes, `kanso-theme-toggle`, `snapper` baseline config, and default dark/light wallpapers into `kanso-desktop-config` / `kanso-launcher`.
 * **Exit Gate:** `kanso-desktop-config` builds cleanly in a chroot; INI/CSS/`rasi`/YAML validators and `kanso-theme-toggle --dry-run` pass across all target files.
 
 ### Stage 3 — UEFI Live ISO & Calamares v1 MVP Installer
@@ -518,7 +518,7 @@ To keep autonomous agents reliable and prevent silent drift:
 * **Deliverables:**
   * Add v2+ Calamares `packagechooserq` (QML) pages (optional shell presets, Acrylic intensity presets, Office/Gaming/Distrobox bundles, optional legacy NVIDIA).
   * Expand `kanso-settings` with native v1.2+ pages (Power & Idle via `power-profiles-daemon` + `swayidle`, Date/Time/Region/Keyboard, Users & Default Apps, About Kanso OS).
-  * Revisit and implement smoother clipboard UX (Wayland app-exit clipboard persistence + a dedicated Acrylic `Super + V` clipboard popover decoupled from `rofi`).
+  * Expand `kanso-launcher` per `apps/kanso-launcher/SPEC.md` roadmap (clipboard history with Wayland persistence, power/session controls, instant search & built-in math calculator, custom categories, and Windows 10 grid / desktop-style free-placement layouts).
   * Transition the bootloader on the existing 2 GB ESP to **Limine + `limine-snapper-sync` + `btrfs-overlayfs`** for boot-menu snapshot rollback.
   * Migrate `kanso-mirrorlist` / `kanso-repo-config` (via normal package update, zero reinstalls) from ALA + GitHub to self-hosted staged Arch mirrors (`testing` → `stable`), add the fast-track `[kanso-security]` overlay, automate the CI/AI fail-closed release gate, introduce `kanso-keyring` GPG signing + signed JSON release manifests, ship `apps/kanso-migrate/` for non-destructive config migrations, and evaluate optional Secure Boot.
 * **Exit Gate:** Existing Stage 6 installs migrate seamlessly to public signed mirrors via a single standard update—no reinstalls required.

@@ -6,9 +6,9 @@ Switches mode cohesively across:
   2. GTK3 & GTK4 settings.ini (adw-gtk3-dark <-> adw-gtk3, Papirus-Dark <-> Papirus-Light)
   3. xdg-desktop-portal-gtk color-scheme via gsettings (when not --dry-run)
   4. qt5ct, qt6ct, and Kvantum (KansoAcrylicDark <-> KansoAcrylicLight)
-  5. rofi, foot, and hyprlock palettes
+  5. foot and hyprlock palettes
   6. wayfire.ini ([blur] Acrylic tint/curve + [pixdecor] titlebar chrome + backgrounds)
-  7. Live shell reloads (swaync CSS reload + awww wallpaper transition when not --dry-run)
+  7. Live shell reloads (swaync CSS reload + kanso-launcher reload + awww wallpaper transition when not --dry-run)
 """
 
 from __future__ import annotations
@@ -28,7 +28,6 @@ MODES: dict[str, dict[str, str]] = {
         "icon_theme": "Papirus-Dark",
         "portal_scheme": "prefer-dark",
         "kvantum_theme": "KansoAcrylicDark",
-        "rofi_theme": "kanso-dark.rasi",
         "foot_theme": "theme-dark.ini",
         "wallpaper": "/usr/share/backgrounds/kanso/kanso-dark.png",
         "wf_bg": "0.075 0.075 0.075 1.0",
@@ -54,7 +53,6 @@ MODES: dict[str, dict[str, str]] = {
         "icon_theme": "Papirus-Light",
         "portal_scheme": "prefer-light",
         "kvantum_theme": "KansoAcrylicLight",
-        "rofi_theme": "kanso-light.rasi",
         "foot_theme": "theme-light.ini",
         "wallpaper": "/usr/share/backgrounds/kanso/kanso-light.png",
         "wf_bg": "0.935 0.935 0.935 1.0",
@@ -177,24 +175,7 @@ def apply_mode(home: Path, target_mode: str, dry_run: bool) -> list[str]:
         )
         write_or_plan(kv_conf, updated, dry_run, actions)
 
-    # 4. Rofi & Foot & Hyprlock
-    rofi_theme = cfg / "rofi" / "theme.rasi"
-    if rofi_theme.parent.is_dir():
-        write_or_plan(
-            rofi_theme,
-            f'/* Active Kanso OS Rofi Theme (mode: {target_mode}) */\n@import "{m["rofi_theme"]}"\n',
-            dry_run,
-            actions,
-        )
-    rofi_cfg = cfg / "rofi" / "config.rasi"
-    if rofi_cfg.is_file():
-        rofi_text = re.sub(
-            r'(icon-theme:\s*")[^"]*(")',
-            rf'\g<1>{m["icon_theme"]}\g<2>',
-            rofi_cfg.read_text(encoding="utf-8"),
-        )
-        write_or_plan(rofi_cfg, rofi_text, dry_run, actions)
-
+    # 4. Foot & Hyprlock
     foot_theme = cfg / "foot" / "theme.ini"
     if foot_theme.parent.is_dir():
         write_or_plan(
@@ -244,6 +225,7 @@ def apply_mode(home: Path, target_mode: str, dry_run: bool) -> list[str]:
         ["gsettings", "set", "org.gnome.desktop.interface", "gtk-theme", m["gtk_theme"]],
         ["gsettings", "set", "org.gnome.desktop.interface", "icon-theme", m["icon_theme"]],
         ["swaync-client", "--reload-css"],
+        ["kanso-launcher", "reload"],
         ["awww", "img", m["wallpaper"], "--transition-type", "fade", "--transition-duration", "0.5"],
     ]
     for cmd in live_cmds:

@@ -1,0 +1,40 @@
+use crate::category::CategoryId;
+use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
+
+/// Extensible item kinds so future providers (calculator, clipboard history,
+/// power controls, direct commands) share one unified launcher model.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ItemKind {
+    Application,
+    CalculatorResult,
+    ClipboardEntry,
+    PowerAction,
+    Command,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case")]
+pub enum LaunchAction {
+    ExecCommand {
+        argv: Vec<String>,
+        working_dir: Option<String>,
+    },
+    /// Reserved for future calculator & clipboard history providers.
+    CopyText { text: String },
+    /// Reserved for future shutdown / restart / suspend / lock controls.
+    SessionPower { verb: String },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LauncherItem {
+    pub id: String,
+    pub kind: ItemKind,
+    pub title: String,
+    pub subtitle: Option<String>,
+    pub icon: Option<String>,
+    pub categories: Vec<CategoryId>,
+    pub desktop_path: Option<PathBuf>,
+    pub action: LaunchAction,
+}

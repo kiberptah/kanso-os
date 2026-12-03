@@ -292,8 +292,8 @@ pub fn load_font_config(paths: &KansoPaths) -> FontConfig {
     cfg
 }
 
-/// Applies `FontConfig` atomically across GTK3/4, Qt5/6, fontconfig, foot, rofi, swaync,
-/// hyprlock, and wayfire `pixdecor`.
+/// Applies `FontConfig` atomically across GTK3/4 (`kanso-launcher` included), Qt5/6,
+/// fontconfig, foot, swaync, hyprlock, and wayfire `pixdecor`.
 pub fn apply_font_config(
     paths: &KansoPaths,
     cfg: &FontConfig,
@@ -378,22 +378,14 @@ pub fn apply_font_config(
         actions.push(write_or_plan(&paths.foot_ini(), &updated, dry_run)?);
     }
 
-    // 5. Rofi launcher
-    if paths.rofi_config().is_file() {
-        let text = fs::read_to_string(paths.rofi_config())?;
-        let rofi_size = (ui_sz_int + 1).clamp(8, 26);
-        let updated = replace_rasi_font(&text, &format!("{ui_fam} {rofi_size}"));
-        actions.push(write_or_plan(&paths.rofi_config(), &updated, dry_run)?);
-    }
-
-    // 6. SwayNC style.css
+    // 5. SwayNC style.css
     if paths.swaync_style().is_file() {
         let text = fs::read_to_string(paths.swaync_style())?;
         let updated = replace_css_font_family(&text, ui_fam);
         actions.push(write_or_plan(&paths.swaync_style(), &updated, dry_run)?);
     }
 
-    // 7. Wayfire pixdecor title_font
+    // 6. Wayfire pixdecor title_font
     if paths.wayfire_ini().is_file() {
         let text = fs::read_to_string(paths.wayfire_ini())?;
         let updates = BTreeMap::from([(
@@ -404,14 +396,14 @@ pub fn apply_font_config(
         actions.push(write_or_plan(&paths.wayfire_ini(), &updated, dry_run)?);
     }
 
-    // 8. Hyprlock font_family
+    // 7. Hyprlock font_family
     if paths.hyprlock_conf().is_file() {
         let text = fs::read_to_string(paths.hyprlock_conf())?;
         let updated = replace_hyprlock_font(&text, ui_fam);
         actions.push(write_or_plan(&paths.hyprlock_conf(), &updated, dry_run)?);
     }
 
-    // 9. Live desktop portal / gsettings + swaync CSS reload
+    // 8. Live desktop portal / gsettings + swaync/kanso-launcher reload
     let mono_gsettings = format!("{mono_fam} {mono_sz_int}");
     let cmds: &[(&str, &[&str])] = &[
         (
@@ -433,6 +425,7 @@ pub fn apply_font_config(
             ],
         ),
         ("swaync-client", &["--reload-css"]),
+        ("kanso-launcher", &["reload"]),
     ];
 
     for (bin, args) in cmds {
@@ -581,24 +574,6 @@ fn parse_foot_font(raw: &str) -> Option<(String, f64)> {
         return Some((fam.trim().to_string(), sz));
     }
     None
-}
-
-fn replace_rasi_font(text: &str, font_spec: &str) -> String {
-    let mut out = Vec::new();
-    for line in text.lines() {
-        let trimmed = line.trim_start();
-        if trimmed.starts_with("font:") {
-            let indent = &line[..line.len() - trimmed.len()];
-            out.push(format!("{indent}font: \"{font_spec}\";"));
-        } else {
-            out.push(line.to_string());
-        }
-    }
-    let mut res = out.join("\n");
-    if !res.ends_with('\n') {
-        res.push('\n');
-    }
-    res
 }
 
 fn replace_css_font_family(text: &str, ui_family: &str) -> String {
@@ -773,7 +748,6 @@ mod tests {
             paths.qt5ct_conf(),
             paths.qt6ct_conf(),
             paths.foot_ini(),
-            paths.rofi_config(),
             paths.swaync_style(),
             paths.wayfire_ini(),
         ] {
@@ -797,11 +771,6 @@ mod tests {
         )
         .unwrap();
         fs::write(
-            paths.rofi_config(),
-            "configuration {\n    font: \"Plus Jakarta Sans 11\";\n}\n",
-        )
-        .unwrap();
-        fs::write(
             paths.swaync_style(),
             "* {\n    font-family: \"Plus Jakarta Sans\", sans-serif;\n}\n",
         )
@@ -820,7 +789,7 @@ mod tests {
         };
 
         let actions = apply_font_config(&paths, &next, false).unwrap();
-        assert!(actions.len() >= 8);
+        assert!(actions.len() >= 7);
 
         let reloaded = load_font_config(&paths);
         assert_eq!(reloaded.ui_family, "Inter");
@@ -834,8 +803,8 @@ mod tests {
         assert!(fs::read_to_string(paths.wayfire_ini())
             .unwrap()
             .contains("title_font = Inter 11"));
-        assert!(fs::read_to_string(paths.rofi_config())
+        assert!(fs::read_to_string(paths.swaync_style())
             .unwrap()
-            .contains("font: \"Inter 12\";"));
+            .contains("\"Inter\""));
     }
 }

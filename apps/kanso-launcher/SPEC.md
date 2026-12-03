@@ -1,0 +1,100 @@
+# `kanso-launcher` — Taskbar-Attached Windows-Style Launcher for Kanso OS
+
+* **Status:** `MVP` *(Replaces `rofi` as the default Kanso OS application launcher)*
+* **Tech Stack:** Rust + GTK3 + `gtk-layer-shell` (zero GNOME, libadwaita, Qt, or KDE runtime dependencies)
+* **Architecture:** Pure headless library (`kanso-launcher-core`) + thin GTK3 / `wlr-layer-shell` resident daemon & CLI client (`kanso-launcher`)
+
+---
+
+## 1. Design Principles & Attachment Model
+
+1. **Taskbar-Attached via `wlr-layer-shell`:**
+   * Anchors via `gtk-layer-shell` (`namespace = "kanso-launcher"`, `exclusive_zone = 0`) so Wayfire positions the launcher **flush against `sfwbar`'s reserved exclusive zone** on any configured edge (`bottom`, `top`, `left`, `right`) without hardcoded pixel offsets.
+   * Reads `~/.config/sfwbar/sfwbar.config` on open/reload to stay automatically aligned with the user's configured taskbar edge, margin, and layer.
+2. **Resident Daemon + Instant Toggle CLI:**
+   * Autostarted hidden by Wayfire (`kanso-launcher daemon`) listening on a Unix domain socket at `$XDG_RUNTIME_DIR/kanso-launcher.sock`.
+   * Both Wayfire's `<super>` release keybinding (`wayfire.ini`) and `sfwbar`'s Start button invoke `kanso-launcher toggle`.
+   * If invoked while no daemon is running, `kanso-launcher toggle` / `show` automatically spawns the daemon detached so launcher activation never fails.
+3. **Unified Kanso Acrylic Design System:**
+   * Inherits `@kanso_*` design tokens directly from `~/.config/kanso/tokens.css` (`tokens-dark.css` / `tokens-light.css`) with live CSS reload on theme changes (`kanso-theme-toggle` / `kanso-settings`), eliminating separate non-GTK theme pipelines.
+   * Targets Wayfire Acrylic Kawase blur (`app_id is "kanso-launcher"`) and excludes `pixdecor` server-side window decorations.
+4. **Decoupled, Future-Proof Core:**
+   * All `.desktop` discovery, category mapping, configuration, layout models, IPC protocol, and provider traits live in `kanso-launcher-core` with zero GTK/Wayland linkage and full headless unit-test coverage.
+
+---
+
+## 2. MVP Scope (v0.1)
+
+* **Two-Pane Classic Start Layout:**
+  * **Left Sidebar:** Category list with **`All`** always first and selected by default every time the launcher opens, followed by populated standard XDG categories (`Accessories`, `Development`, `Education`, `Games`, `Graphics`, `Internet`, `Multimedia`, `Office`, `Science`, `Settings`, `System`, `Other`).
+  * **Right Content Pane:** Vertical scrollable **application list** displaying crisp theme icons, display names, and subtle single-line descriptions for the active category.
+* **Fast Launch & Keyboard Navigation:**
+  * `Up`/`Down` navigate the active list, `Left`/`Right` or `Tab` switch between categories and apps, `Enter`/`Space` launch the selected app, `Escape` closes the launcher, and clicking outside or pressing `Super` / Start again dismisses cleanly (with focus-out debounce so clicking `#start_btn` never re-opens immediately).
+  * Launches `.desktop` entries as detached processes (honoring `Exec=` field-code expansion, `Path=`, and `Terminal=true` via `foot -e`).
+* **Automatic Live Refresh:**
+  * Re-checks `sfwbar.config`, `launcher.json`, active Kanso Dark/Light theme tokens, and `.desktop` directory mtimes before presenting so newly installed apps, moved taskbars, or theme switches take effect immediately without restarting the session.
+
+---
+
+## 3. CLI & IPC Interface
+
+| Command | Behavior |
+|---|---|
+| `kanso-launcher daemon [--show-on-start]` | Run the resident hidden GTK3/`gtk-layer-shell` daemon on `$XDG_RUNTIME_DIR/kanso-launcher.sock`. |
+| `kanso-launcher toggle [--output <name>] [--category <id>]` | Toggle launcher visibility (auto-starts daemon if not running). |
+| `kanso-launcher show [--output <name>] [--category <id>]` | Show launcher (optionally pre-selecting a category). |
+| `kanso-launcher hide` | Hide launcher if visible. |
+| `kanso-launcher reload` | Reload config, Acrylic CSS tokens, taskbar anchor geometry, and `.desktop` index in the running daemon. |
+| `kanso-launcher status [--json]` | Report daemon reachability and visibility state. |
+| `kanso-launcher quit` | Gracefully stop the running daemon. |
+| `kanso-launcher check [--json]` | **Headless verification mode** (zero `WAYLAND_DISPLAY`/`DISPLAY` required): validates config, taskbar anchor resolution, `.desktop` indexing, and category counts. |
+| `kanso-launcher list [--category <id>] [--json]` | **Headless inspection mode**: dumps discovered categories and applications for scripting and CI tests. |
+| `kanso-launcher --dry-run` | Headless summary of resolved paths, anchor geometry, and indexed apps without opening a window. |
+
+---
+
+## 4. Extensible Configuration & Future Roadmap
+
+Configuration lives at `~/.config/kanso/launcher.json` (`schema_version = 1`, optional—clean defaults apply when absent). The core data model (`LauncherConfig`, `CategoryId`, `LayoutMode`, `ItemProvider`, `LauncherItem`, `LaunchAction`, `IpcCommand`) is intentionally structured to support the following planned milestones without breaking changes:
+
+### Planned Roadmap
+
+1. **Clipboard History Management (`provider::clipboard` / `mode = "clipboard"`):**
+   * Integrated Wayland clipboard persistence + history provider (text and image thumbnails, pinned clips, one-click paste/copy, clear history) accessible via a sidebar tab/view or `kanso-launcher show --mode clipboard` (`Super + V`), replacing the dropped `cliphist` + `rofi -dmenu` pipe.
+2. **PC Power & Session Controls (`footer::power` / `provider::session`):**
+   * Dedicated footer bar (Windows-style) with Lock (`kanso-lock`), Sign Out (Wayfire exit), Suspend, Restart, and Shut Down (`loginctl` / `systemctl`) with optional confirmation prompts.
+3. **Instant Search (`search::engine`):**
+   * Always-ready or type-to-search top/bottom search input with fuzzy matching across `Name`, `GenericName`, `Comment`, `Keywords`, `Exec`, and frecency weighting.
+4. **Smart Search Bar & Inline Tools (`provider::calculator`, `provider::smart`):**
+   * Pluggable query providers evaluated alongside app search:
+     * Safe built-in math & unit expression evaluator (detecting math formulas like `= 2*(14+3.5)` or `128 * 1024` with instant copy-on-Enter).
+     * Future inline providers: direct shell command execution (`> cmd`), file/recent-document lookup, web search shortcuts, color/hex converter.
+5. **Advanced Item Arrangement (`layout::Grid` & `layout::FreeCanvas`):**
+   * Schema-ready `LayoutMode` supporting:
+     * `List` *(MVP default)* — classic vertical list.
+     * `Grid` — Windows 10-style resizable/reorderable pinned tile grid alongside the app list (drag-and-drop reordering, tile sizes, groups).
+     * `FreeCanvas` — desktop-like 2D free-placement canvas inside the launcher area with persisted `(x, y)` coordinates, optional snap-to-grid, and drag-and-drop.
+6. **Custom Categories (`CategoryId::Custom`):**
+   * User-created custom categories persisted in `launcher.json` (custom name, icon, ordering, pinned/included desktop IDs, optional hide/rename of built-in categories) with UI editing and drag-to-categorize.
+7. **Modern Launcher Enhancements:**
+   * **Right-Click Context Menus:** Launch in new window, Pin/Unpin to Start, **Pin/Unpin to Taskbar** (syncing live with `~/.config/sfwbar/pinned.conf` via `sfwbar` file-watch hook), Open `.desktop` location / App properties.
+   * **Thin `sfwbar` Integration Hooks:** Active `#start_btn.active` highlight while open, auto-hide suppression while open, and per-monitor / centered-bar button-offset anchor hints.
+   * **Frecency & Recent Apps:** Optional "Pinned / Frequently Used" section and recently installed app badge.
+   * **`kanso-settings` Launcher Page:** Visual controls for launcher size, layout mode, custom categories, search/smart-bar toggles, and power button behavior.
+
+---
+
+## 5. Non-Goals
+
+* Never depend on GNOME (`gnome-shell`, `libadwaita`, `gnome-desktop`) or KDE (`kf5-*`, `kf6-*`, `plasma-*`, `kio`) libraries.
+* Never steal global keybindings outside `wayfire.ini` (Wayfire remains the single source of truth for shortcuts so all bindings stay inspectable in `wcm`).
+* Never bundle heavy web/JS/QML runtimes (Electron, GJS, Qt/QML).
+
+---
+
+## 6. Automated Acceptance Contract
+
+* `cargo fmt --check`, `cargo clippy -- -D warnings`, `cargo test` across the `apps/kanso-launcher` workspace.
+* Headless CLI checks (`kanso-launcher check`, `kanso-launcher list --json`, `kanso-launcher --dry-run`) succeed with `WAYLAND_DISPLAY` and `DISPLAY` unset.
+* Built Arch package passes `scripts/check-pkg-deps.sh` with zero GNOME/KDE dependency bleed.
+* Live Wayfire verification: daemon starts cleanly, attaches flush to `sfwbar`, defaults to `All` category with categories on the left and app list on the right, launches apps detached, and toggles/dismisses cleanly.

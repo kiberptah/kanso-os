@@ -9,7 +9,8 @@ This directory contains:
   * `pixdecor/` — Isolated `pixdecor` (`0.11.0.d74909d`) window decoration plugin built against patched `wayfire 0.11.0`.
   * `kanso-mirrorlist/` — Generates `/etc/pacman.d/kanso-mirrorlist` pinned to `SNAPSHOT_DATE` from `snapshot.env`.
   * `kanso-repo-config/` — Configures `[kanso]` above `[extra]` in `/etc/pacman.conf` and wires staged mirrorlists idempotently.
-  * `kanso-desktop-config/` — Packages `configs/` into `/etc/skel`, `/etc/`, `/usr/local/bin`, and `/usr/share/backgrounds` (Stage 2).
+  * `kanso-desktop-config/` — Packages `configs/` into `/etc/skel`, `/etc/`, `/usr/bin`, and `/usr/share/backgrounds` (Stage 2).
+  * `kanso-launcher/` — Packages `apps/kanso-launcher/` (taskbar-attached GTK3/`gtk-layer-shell`/Rust app launcher).
   * `kanso-settings/` — Packages `apps/kanso-settings/` (Stage 5).
   * `ttf-google-sans/` — Packages the official Google Fonts OFL `Google Sans` variable font family (`v14.000`).
 

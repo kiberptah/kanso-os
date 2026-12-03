@@ -59,7 +59,6 @@ class TestKansoThemeToggle(unittest.TestCase):
             self.assertIn("gtk-icon-theme-name=Papirus-Light", (cfg / "gtk-4.0" / "settings.ini").read_text(encoding="utf-8"))
             self.assertIn("theme=KansoAcrylicLight", (cfg / "Kvantum" / "kvantum.kvconfig").read_text(encoding="utf-8"))
             self.assertIn("icon_theme=Papirus-Light", (cfg / "qt6ct" / "qt6ct.conf").read_text(encoding="utf-8"))
-            self.assertIn("kanso-light.rasi", (cfg / "rofi" / "theme.rasi").read_text(encoding="utf-8"))
             self.assertIn("theme-light.ini", (cfg / "foot" / "theme.ini").read_text(encoding="utf-8"))
             self.assertIn("kanso-light.png", (cfg / "hypr" / "hyprlock.conf").read_text(encoding="utf-8"))
 
@@ -71,9 +70,10 @@ class TestKansoThemeToggle(unittest.TestCase):
             self.assertEqual(parser["pixdecor"]["button_layout"], ":minimize,maximize,close")
             self.assertEqual(
                 parser["animate"]["fade_enabled_for"],
-                'type equals "overlay" & !(app_id is "sfwbar-preview")',
+                'type equals "overlay" & !(app_id is "sfwbar-preview") & !(app_id is "kanso-launcher-backdrop")',
             )
             self.assertEqual(parser["command"]["release_binding_launcher"], "<super>")
+            self.assertEqual(parser["command"]["command_launcher"], "kanso-launcher toggle")
             self.assertEqual(parser["command"]["command_files"], "thunar")
 
             # Toggle back light -> dark (implicit toggle)

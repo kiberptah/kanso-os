@@ -19,7 +19,7 @@ Do **not** alter any of the following locked decisions on your own:
    * `[kanso]` MUST remain prioritized **above `[extra]`** in `pacman.conf`.
    * Never enable `reflector.timer` under the staged-snapshot model.
    * Never introduce partial Pacman upgrades (`pacman -Sy <pkg>`).
-6. **Default v1 Stack:** `wayfire` (Acrylic Kawase patch), `pixdecor` (Windows right-side `min/max/close`), `sfwbar`, `rofi` (Wayland), `swaync`, `greetd-regreet` (minimal `wayfire` greeter session), `pavucontrol`, `firefox`, `thunar`, `foot`, `wdisplays` + `kanshi`, `power-profiles-daemon`, `kanso-settings` (GTK3/Rust).
+6. **Default v1 Stack:** `wayfire` (Acrylic Kawase patch), `pixdecor` (Windows right-side `min/max/close`), `sfwbar`, `kanso-launcher` (GTK3/`gtk-layer-shell`/Rust), `swaync`, `greetd-regreet` (minimal `wayfire` greeter session), `pavucontrol`, `firefox`, `thunar`, `foot`, `wdisplays` + `kanshi`, `power-profiles-daemon`, `kanso-settings` (GTK3/Rust).
 7. **Dual-Mode Theming & Fonts:** Both **Dark (default)** and **Light** modes are first-class via `kanso-theme-toggle`. Default UI font `Plus Jakarta Sans` (`ttf-plus-jakarta-sans`), default monospace `JetBrains Mono Nerd Font` (`ttf-jetbrains-mono-nerd`). Shared visual styling variables live in `~/.config/kanso/tokens.css`.
 8. **Single Source of Truth for Keybindings:** Define **all** default Kanso OS keybindings strictly in `wayfire.ini` (so 100% are inspectable and rebindable in GUI via `wcm`). Do not add separate hotkey daemons.
 9. **Calamares v1 MVP Boundary:** Standard built-in UI pages only (`welcome`, `locale`, `keyboard`, `partition`, `users`) plus backend jobs (`greetd`, `lspci` GPU detection, `snapper`, live-only cleanup). Defer all custom QML chooser pages (`packagechooserq`) to v2+.

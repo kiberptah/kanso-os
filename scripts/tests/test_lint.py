@@ -62,7 +62,7 @@ class TestLintGuards(unittest.TestCase):
             "wayfire",
             "pixdecor",
             "sfwbar",
-            "rofi",
+            "kanso-launcher",
             "swaync",
             "greetd-regreet",
             "pavucontrol",

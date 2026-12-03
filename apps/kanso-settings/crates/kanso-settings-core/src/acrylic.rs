@@ -621,18 +621,6 @@ pub fn apply_acrylic_config(
         }
     }
 
-    // 3b. Sync Accent Color into Rofi dark/light themes
-    for (rofi_path, sel_pct) in [
-        (paths.rofi_theme_dark(), 24u8),
-        (paths.rofi_theme_light(), 16u8),
-    ] {
-        if rofi_path.is_file() {
-            let text = fs::read_to_string(&rofi_path)?;
-            let next = update_rofi_accent(&text, cfg.accent_color, sel_pct);
-            actions.push(write_or_plan(&rofi_path, &next, dry_run)?);
-        }
-    }
-
     // 4. Keep Foot terminal background alpha synced (1.00 in Performance / opaque mode)
     let foot_alpha = if bg_alpha >= 0.995 {
         1.00
@@ -657,11 +645,13 @@ pub fn apply_acrylic_config(
     // 5. Notify live shell components & apply unfocused window opacity live via Wayfire IPC
     if dry_run {
         actions.push("[DRY-RUN] exec swaync-client --reload-css".to_string());
+        actions.push("[DRY-RUN] exec kanso-launcher reload".to_string());
         actions.push(format!(
             "[DRY-RUN] ipc wayfire wf/alpha/set-view-alpha (unfocused={win_alpha:.2}, focused=1.00, translucent_app_alpha={translucent_alpha:.2})"
         ));
     } else if paths.is_live_home() {
         let _ = Command::new("swaync-client").arg("--reload-css").status();
+        let _ = Command::new("kanso-launcher").arg("reload").status();
         let _ = apply_live_window_opacity_ipc(cfg);
         if win_alpha < 0.995 {
             ensure_opacity_watcher_running();
@@ -1183,30 +1173,6 @@ pub fn render_tokens_css(
 @define-color theme_unfocused_selected_fg_color @kanso_accent_fg;\n"
         ),
     }
-}
-
-fn update_rofi_accent(text: &str, accent: RgbaColor, selected_pct: u8) -> String {
-    let (ar, ag, ab) = accent.to_rgb_u8();
-    let hex = accent.to_hex();
-    let mut out = Vec::new();
-    for line in text.lines() {
-        let trimmed = line.trim_start();
-        let indent = &line[..line.len() - trimmed.len()];
-        if trimmed.starts_with("accent:") {
-            out.push(format!("{indent}accent:      {hex};"));
-        } else if trimmed.starts_with("selected-bg:") {
-            out.push(format!(
-                "{indent}selected-bg: rgba({ar}, {ag}, {ab}, {selected_pct}%);"
-            ));
-        } else {
-            out.push(line.to_string());
-        }
-    }
-    let mut res = out.join("\n");
-    if !res.ends_with('\n') {
-        res.push('\n');
-    }
-    res
 }
 
 pub fn read_token_alpha(css: &str, token_name: &str) -> Option<f64> {

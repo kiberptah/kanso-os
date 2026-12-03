@@ -1,0 +1,554 @@
+use crate::category::{map_xdg_categories, StandardCategory};
+use serde::{Deserialize, Serialize};
+use std::collections::hash_map::DefaultHasher;
+use std::collections::HashMap;
+use std::env;
+use std::fs;
+use std::hash::{Hash, Hasher};
+use std::path::{Path, PathBuf};
+use std::time::UNIX_EPOCH;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DesktopApp {
+    pub desktop_id: String,
+    pub name: String,
+    pub generic_name: Option<String>,
+    pub comment: Option<String>,
+    pub icon: Option<String>,
+    pub exec: String,
+    pub working_dir: Option<String>,
+    pub terminal: bool,
+    pub categories: Vec<StandardCategory>,
+    pub raw_categories: Vec<String>,
+    pub keywords: Vec<String>,
+    pub desktop_path: PathBuf,
+}
+
+impl DesktopApp {
+    /// Builds an executable argv vector expanding freedesktop `Exec=` field codes
+    /// and wrapping `Terminal=true` apps in `foot -e` (or `$TERMINAL -e`).
+    pub fn resolve_launch_argv(&self) -> Option<Vec<String>> {
+        parse_exec_command(
+            &self.exec,
+            &self.name,
+            self.icon.as_deref(),
+            &self.desktop_path,
+            self.terminal,
+        )
+    }
+}
+
+#[derive(Debug)]
+enum ParsedEntry {
+    Hidden,
+    Ignored,
+    App(Box<DesktopApp>),
+}
+
+/// Discovers visible `.desktop` applications across `app_dirs` (ordered highest -> lowest priority).
+/// Higher-priority entries override or hide lower-priority entries sharing the same desktop ID.
+pub fn discover_desktop_apps(app_dirs: &[PathBuf]) -> Vec<DesktopApp> {
+    let desktops = current_desktops();
+    let mut by_id: HashMap<String, Option<DesktopApp>> = HashMap::new();
+
+    for root in app_dirs {
+        if !root.is_dir() {
+            continue;
+        }
+        let mut files = Vec::new();
+        collect_desktop_files(root, root, &mut files);
+        files.sort_by(|a, b| a.0.cmp(&b.0));
+
+        for (desktop_id, path) in files {
+            if by_id.contains_key(&desktop_id) {
+                continue;
+            }
+            let Ok(raw) = fs::read_to_string(&path) else {
+                continue;
+            };
+            match parse_desktop_file(&desktop_id, &path, &raw, &desktops) {
+                ParsedEntry::Hidden => {
+                    by_id.insert(desktop_id, None);
+                }
+                ParsedEntry::Ignored => {}
+                ParsedEntry::App(app) => {
+                    by_id.insert(desktop_id, Some(*app));
+                }
+            }
+        }
+    }
+
+    let mut apps: Vec<DesktopApp> = by_id.into_values().flatten().collect();
+    apps.sort_by(|a, b| {
+        a.name
+            .to_ascii_lowercase()
+            .cmp(&b.name.to_ascii_lowercase())
+            .then_with(|| a.name.cmp(&b.name))
+            .then_with(|| a.desktop_id.cmp(&b.desktop_id))
+    });
+    apps
+}
+
+/// Computes a lightweight fingerprint of application directories so the daemon only
+/// re-indexes `.desktop` files when packages/shortcuts actually changed on disk.
+pub fn fingerprint_app_dirs(app_dirs: &[PathBuf]) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    for dir in app_dirs {
+        dir.hash(&mut hasher);
+        if let Ok(meta) = fs::metadata(dir) {
+            if let Ok(modified) = meta.modified() {
+                if let Ok(dur) = modified.duration_since(UNIX_EPOCH) {
+                    dur.as_secs().hash(&mut hasher);
+                    dur.subsec_nanos().hash(&mut hasher);
+                }
+            }
+        }
+        if let Ok(entries) = fs::read_dir(dir) {
+            let mut count = 0usize;
+            for entry in entries.flatten() {
+                count += 1;
+                if let Ok(ft) = entry.file_type() {
+                    if ft.is_dir() {
+                        if let Ok(sub_meta) = entry.metadata() {
+                            if let Ok(m) = sub_meta.modified() {
+                                if let Ok(dur) = m.duration_since(UNIX_EPOCH) {
+                                    entry.file_name().hash(&mut hasher);
+                                    dur.as_secs().hash(&mut hasher);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            count.hash(&mut hasher);
+        }
+    }
+    hasher.finish()
+}
+
+fn collect_desktop_files(root: &Path, current: &Path, out: &mut Vec<(String, PathBuf)>) {
+    let Ok(entries) = fs::read_dir(current) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Ok(meta) = fs::metadata(&path) else {
+            continue;
+        };
+        if meta.is_dir() {
+            collect_desktop_files(root, &path, out);
+        } else if path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("desktop"))
+        {
+            if let Ok(rel) = path.strip_prefix(root) {
+                let id = rel
+                    .components()
+                    .map(|c| c.as_os_str().to_string_lossy())
+                    .collect::<Vec<_>>()
+                    .join("-");
+                out.push((id, path));
+            }
+        }
+    }
+}
+
+fn current_desktops() -> Vec<String> {
+    env::var("XDG_CURRENT_DESKTOP")
+        .unwrap_or_else(|_| "wayfire".to_string())
+        .split(':')
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty())
+        .collect()
+}
+
+fn parse_desktop_file(
+    desktop_id: &str,
+    path: &Path,
+    content: &str,
+    desktops: &[String],
+) -> ParsedEntry {
+    let mut in_main_section = false;
+    let mut saw_main_section = false;
+    let mut values: HashMap<String, String> = HashMap::new();
+
+    for raw_line in content.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        if line.starts_with('[') && line.ends_with(']') {
+            let section = &line[1..line.len() - 1];
+            if section == "Desktop Entry" {
+                in_main_section = true;
+                saw_main_section = true;
+            } else {
+                if saw_main_section {
+                    break;
+                }
+                in_main_section = false;
+            }
+            continue;
+        }
+        if !in_main_section {
+            continue;
+        }
+        if let Some((key, val)) = line.split_once('=') {
+            let k = key.trim();
+            // Keep unlocalized canonical keys (localized keys like Name[fr] contain '[')
+            if !k.contains('[') {
+                values
+                    .entry(k.to_string())
+                    .or_insert_with(|| val.trim().to_string());
+            }
+        }
+    }
+
+    if !saw_main_section {
+        return ParsedEntry::Ignored;
+    }
+
+    if is_true(values.get("Hidden")) {
+        return ParsedEntry::Hidden;
+    }
+    if is_true(values.get("NoDisplay")) {
+        return ParsedEntry::Hidden;
+    }
+
+    if values.get("Type").map(|s| s.as_str()) != Some("Application") {
+        return ParsedEntry::Ignored;
+    }
+
+    if let Some(only) = values.get("OnlyShowIn") {
+        let allowed: Vec<String> = split_list(only)
+            .into_iter()
+            .map(|s| s.to_ascii_lowercase())
+            .collect();
+        if !allowed.is_empty() && !desktops.iter().any(|d| allowed.contains(d)) {
+            return ParsedEntry::Ignored;
+        }
+    }
+
+    if let Some(not_in) = values.get("NotShowIn") {
+        let denied: Vec<String> = split_list(not_in)
+            .into_iter()
+            .map(|s| s.to_ascii_lowercase())
+            .collect();
+        if desktops.iter().any(|d| denied.contains(d)) {
+            return ParsedEntry::Ignored;
+        }
+    }
+
+    if let Some(try_exec) = values.get("TryExec").filter(|s| !s.is_empty()) {
+        if !executable_exists(try_exec) {
+            return ParsedEntry::Ignored;
+        }
+    }
+
+    let Some(name) = values
+        .get("Name")
+        .map(|s| unescape_desktop_string(s))
+        .filter(|s| !s.is_empty())
+    else {
+        return ParsedEntry::Ignored;
+    };
+
+    let Some(exec) = values
+        .get("Exec")
+        .map(|s| unescape_desktop_string(s))
+        .filter(|s| !s.is_empty())
+    else {
+        return ParsedEntry::Ignored;
+    };
+
+    let generic_name = values
+        .get("GenericName")
+        .map(|s| unescape_desktop_string(s))
+        .filter(|s| !s.is_empty());
+    let comment = values
+        .get("Comment")
+        .map(|s| unescape_desktop_string(s))
+        .filter(|s| !s.is_empty());
+    let icon = values
+        .get("Icon")
+        .map(|s| unescape_desktop_string(s))
+        .filter(|s| !s.is_empty());
+    let working_dir = values
+        .get("Path")
+        .map(|s| unescape_desktop_string(s))
+        .filter(|s| !s.is_empty());
+    let terminal = is_true(values.get("Terminal"));
+    let raw_categories = values
+        .get("Categories")
+        .map(|s| split_list(s))
+        .unwrap_or_default();
+    let categories = map_xdg_categories(&raw_categories);
+    let keywords = values
+        .get("Keywords")
+        .map(|s| split_list(s))
+        .unwrap_or_default();
+
+    ParsedEntry::App(Box::new(DesktopApp {
+        desktop_id: desktop_id.to_string(),
+        name,
+        generic_name,
+        comment,
+        icon,
+        exec,
+        working_dir,
+        terminal,
+        categories,
+        raw_categories,
+        keywords,
+        desktop_path: path.to_path_buf(),
+    }))
+}
+
+fn is_true(val: Option<&String>) -> bool {
+    val.is_some_and(|v| v.trim().eq_ignore_ascii_case("true"))
+}
+
+fn split_list(raw: &str) -> Vec<String> {
+    raw.split(';')
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .map(unescape_desktop_string)
+        .collect()
+}
+
+fn unescape_desktop_string(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut chars = raw.chars();
+    while let Some(ch) = chars.next() {
+        if ch == '\\' {
+            match chars.next() {
+                Some('s') => out.push(' '),
+                Some('n') => out.push('\n'),
+                Some('t') => out.push('\t'),
+                Some('r') => out.push('\r'),
+                Some('\\') => out.push('\\'),
+                Some(other) => {
+                    out.push('\\');
+                    out.push(other);
+                }
+                None => out.push('\\'),
+            }
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+fn executable_exists(cmd: &str) -> bool {
+    let path = Path::new(cmd);
+    if path.is_absolute() || cmd.contains('/') {
+        return is_executable_file(path);
+    }
+    if let Some(paths) = env::var_os("PATH") {
+        for dir in env::split_paths(&paths) {
+            if is_executable_file(&dir.join(cmd)) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+#[cfg(unix)]
+fn is_executable_file(path: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    fs::metadata(path)
+        .map(|m| m.is_file() && (m.permissions().mode() & 0o111 != 0))
+        .unwrap_or(false)
+}
+
+#[cfg(not(unix))]
+fn is_executable_file(path: &Path) -> bool {
+    path.is_file()
+}
+
+/// Tokenizes and expands a freedesktop `Exec=` line per the Desktop Entry Specification.
+pub fn parse_exec_command(
+    exec: &str,
+    app_name: &str,
+    icon: Option<&str>,
+    desktop_path: &Path,
+    terminal: bool,
+) -> Option<Vec<String>> {
+    let raw_tokens = tokenize_exec(exec);
+    let mut expanded = Vec::with_capacity(raw_tokens.len());
+
+    for token in raw_tokens {
+        match token.as_str() {
+            "%f" | "%F" | "%u" | "%U" | "%d" | "%D" | "%n" | "%N" | "%v" | "%m" => continue,
+            "%i" => {
+                if let Some(icon_name) = icon.filter(|s| !s.is_empty()) {
+                    expanded.push("--icon".to_string());
+                    expanded.push(icon_name.to_string());
+                }
+            }
+            "%c" => expanded.push(app_name.to_string()),
+            "%k" => expanded.push(desktop_path.to_string_lossy().into_owned()),
+            _ => {
+                let replaced = expand_inline_field_codes(&token, app_name, desktop_path);
+                if !replaced.is_empty() {
+                    expanded.push(replaced);
+                }
+            }
+        }
+    }
+
+    if expanded.is_empty() {
+        return None;
+    }
+
+    if terminal {
+        let term = env::var("TERMINAL")
+            .ok()
+            .filter(|t| !t.trim().is_empty() && executable_exists(t.trim()))
+            .unwrap_or_else(|| "foot".to_string());
+        let mut wrapped = Vec::with_capacity(expanded.len() + 2);
+        wrapped.push(term);
+        wrapped.push("-e".to_string());
+        wrapped.extend(expanded);
+        return Some(wrapped);
+    }
+
+    Some(expanded)
+}
+
+fn tokenize_exec(exec: &str) -> Vec<String> {
+    let mut tokens = Vec::new();
+    let mut current = String::new();
+    let mut in_quotes = false;
+    let mut chars = exec.chars();
+
+    while let Some(ch) = chars.next() {
+        if in_quotes {
+            match ch {
+                '"' => in_quotes = false,
+                '\\' => {
+                    if let Some(next) = chars.next() {
+                        current.push(next);
+                    }
+                }
+                _ => current.push(ch),
+            }
+        } else {
+            match ch {
+                '"' => in_quotes = true,
+                '\\' => {
+                    if let Some(next) = chars.next() {
+                        current.push(next);
+                    }
+                }
+                c if c.is_ascii_whitespace() => {
+                    if !current.is_empty() {
+                        tokens.push(std::mem::take(&mut current));
+                    }
+                }
+                _ => current.push(ch),
+            }
+        }
+    }
+
+    if !current.is_empty() {
+        tokens.push(current);
+    }
+    tokens
+}
+
+fn expand_inline_field_codes(token: &str, app_name: &str, desktop_path: &Path) -> String {
+    let mut out = String::with_capacity(token.len());
+    let mut chars = token.chars();
+    while let Some(ch) = chars.next() {
+        if ch == '%' {
+            match chars.next() {
+                Some('%') => out.push('%'),
+                Some('c') => out.push_str(app_name),
+                Some('k') => out.push_str(&desktop_path.to_string_lossy()),
+                Some('f' | 'F' | 'u' | 'U' | 'd' | 'D' | 'n' | 'N' | 'v' | 'm' | 'i') => {}
+                Some(other) => {
+                    out.push('%');
+                    out.push(other);
+                }
+                None => out.push('%'),
+            }
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::TempDir;
+
+    #[test]
+    fn discovers_apps_respecting_priority_hidden_and_actions() {
+        let tmp = TempDir::new().unwrap();
+        let user_apps = tmp.path().join("user");
+        let sys_apps = tmp.path().join("sys");
+        fs::create_dir_all(&user_apps).unwrap();
+        fs::create_dir_all(&sys_apps).unwrap();
+
+        fs::write(
+            sys_apps.join("firefox.desktop"),
+            "[Desktop Entry]\nType=Application\nName=Firefox\nComment=Web Browser\nIcon=firefox\nExec=firefox %u\nCategories=Network;WebBrowser;\n\n[Desktop Action new-window]\nName=Open a New Window\nExec=firefox --new-window\n",
+        )
+        .unwrap();
+
+        fs::write(
+            sys_apps.join("hidden-me.desktop"),
+            "[Desktop Entry]\nType=Application\nName=ShouldHide\nExec=true\nCategories=Utility;\n",
+        )
+        .unwrap();
+
+        // User override hides hidden-me.desktop
+        fs::write(
+            user_apps.join("hidden-me.desktop"),
+            "[Desktop Entry]\nType=Application\nName=ShouldHide\nExec=true\nHidden=true\n",
+        )
+        .unwrap();
+
+        // Non-displayed helper must be excluded
+        fs::write(
+            sys_apps.join("helper.desktop"),
+            "[Desktop Entry]\nType=Application\nName=Helper\nExec=true\nNoDisplay=true\n",
+        )
+        .unwrap();
+
+        let apps = discover_desktop_apps(&[user_apps, sys_apps]);
+        assert_eq!(apps.len(), 1);
+        assert_eq!(apps[0].desktop_id, "firefox.desktop");
+        assert_eq!(apps[0].name, "Firefox");
+        assert_eq!(apps[0].exec, "firefox %u");
+        assert_eq!(apps[0].categories, vec![StandardCategory::Internet]);
+    }
+
+    #[test]
+    fn expands_exec_field_codes_and_terminal_flag() {
+        let path = PathBuf::from("/usr/share/applications/btop.desktop");
+        let argv =
+            parse_exec_command("btop %U --title %c", "btop++", Some("btop"), &path, true).unwrap();
+        assert_eq!(argv[0], "foot");
+        assert_eq!(argv[1], "-e");
+        assert_eq!(argv[2], "btop");
+        assert_eq!(argv[3], "--title");
+        assert_eq!(argv[4], "btop++");
+
+        let quoted = parse_exec_command(
+            "\"/usr/bin/my app\" --file=%u --pct=100%%",
+            "My App",
+            None,
+            &path,
+            false,
+        )
+        .unwrap();
+        assert_eq!(quoted, vec!["/usr/bin/my app", "--file=", "--pct=100%"]);
+    }
+}

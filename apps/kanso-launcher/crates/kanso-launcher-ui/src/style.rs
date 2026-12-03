@@ -1,0 +1,252 @@
+use gtk::gdk::Screen;
+use gtk::prelude::{CssProviderExt, ObjectExt};
+use gtk::{CssProvider, Settings, StyleContext, STYLE_PROVIDER_PRIORITY_USER};
+use kanso_launcher_core::paths::{read_theme_mode, KansoLauncherPaths, ThemeMode};
+use kanso_launcher_core::taskbar::AnchorGeometry;
+use std::fs;
+
+const FALLBACK_TOKENS: &str = r#"
+@define-color kanso_bg           rgba(22, 22, 22, 0.70);
+@define-color kanso_bg_elevated  rgba(32, 32, 32, 0.20);
+@define-color kanso_bg_popover   rgba(28, 28, 28, 0.80);
+@define-color kanso_bg_bar       rgba(18, 18, 18, 0.68);
+@define-color kanso_border       rgba(255, 255, 255, 0.11);
+@define-color kanso_border_hi    rgba(255, 255, 255, 0.18);
+@define-color kanso_hover        rgba(255, 255, 255, 0.09);
+@define-color kanso_active       rgba(53, 132, 228, 0.24);
+@define-color kanso_accent       #3584e4;
+@define-color kanso_accent_fg    #ffffff;
+@define-color kanso_fg           #f2f2f2;
+@define-color kanso_fg_muted     #a6a6a6;
+@define-color kanso_urgent       #f87171;
+"#;
+
+const STATIC_LAUNCHER_CSS: &str = r#"
+window.kanso-launcher-window,
+window.kanso-launcher-backdrop {
+    background-color: transparent;
+    background-image: none;
+    border: none;
+    box-shadow: none;
+}
+
+.kanso-launcher-sidebar {
+    background-color: @kanso_bg_elevated;
+    border-right: 1px solid @kanso_border;
+    padding: 10px 8px;
+}
+
+.kanso-sidebar-header {
+    font-size: 10px;
+    font-weight: 700;
+    letter-spacing: 0.6px;
+    color: @kanso_fg_muted;
+    margin: 2px 8px 6px 8px;
+}
+
+list.kanso-category-list {
+    background-color: transparent;
+}
+
+list.kanso-category-list row {
+    border-radius: 8px;
+    padding: 7px 10px;
+    margin: 1px 0;
+    background-color: transparent;
+    color: @kanso_fg;
+    outline-style: none;
+}
+
+list.kanso-category-list row:hover {
+    background-color: @kanso_hover;
+}
+
+list.kanso-category-list row:selected {
+    background-color: @kanso_active;
+    color: @kanso_fg;
+}
+
+list.kanso-category-list row:selected .kanso-category-label {
+    font-weight: 600;
+}
+
+.kanso-category-icon {
+    color: @kanso_fg_muted;
+    margin-right: 8px;
+}
+
+list.kanso-category-list row:selected .kanso-category-icon {
+    color: @kanso_accent;
+}
+
+.kanso-category-label {
+    color: @kanso_fg;
+}
+
+.kanso-category-count {
+    font-size: 11px;
+    color: @kanso_fg_muted;
+}
+
+.kanso-launcher-content {
+    background-color: transparent;
+}
+
+.kanso-content-header {
+    padding: 10px 14px 8px 14px;
+    border-bottom: 1px solid @kanso_border;
+}
+
+.kanso-content-title {
+    font-size: 13px;
+    font-weight: 700;
+    color: @kanso_fg;
+}
+
+.kanso-content-count {
+    font-size: 11px;
+    color: @kanso_fg_muted;
+}
+
+.kanso-scroll,
+.kanso-scroll > viewport {
+    background-color: transparent;
+}
+
+list.kanso-app-list {
+    background-color: transparent;
+    padding: 6px 8px;
+}
+
+list.kanso-app-list row {
+    border-radius: 8px;
+    padding: 6px 10px;
+    margin: 1px 0;
+    background-color: transparent;
+    color: @kanso_fg;
+    outline-style: none;
+}
+
+list.kanso-app-list row:hover {
+    background-color: @kanso_hover;
+}
+
+list.kanso-app-list row:selected {
+    background-color: @kanso_active;
+    color: @kanso_fg;
+}
+
+.kanso-app-icon {
+    margin-right: 10px;
+}
+
+.kanso-app-title {
+    font-weight: 500;
+    color: @kanso_fg;
+}
+
+.kanso-app-subtitle {
+    font-size: 11px;
+    color: @kanso_fg_muted;
+}
+
+.kanso-empty-state {
+    color: @kanso_fg_muted;
+    padding: 24px;
+}
+
+scrollbar {
+    background-color: transparent;
+    border: none;
+}
+
+scrollbar slider {
+    min-width: 5px;
+    min-height: 24px;
+    border-radius: 99px;
+    background-color: @kanso_border_hi;
+    margin: 2px;
+}
+
+scrollbar slider:hover {
+    background-color: @kanso_fg_muted;
+}
+"#;
+
+pub fn create_provider(paths: &KansoLauncherPaths, geo: &AnchorGeometry) -> CssProvider {
+    let provider = CssProvider::new();
+    reload_provider(&provider, paths, geo);
+    if let Some(screen) = Screen::default() {
+        StyleContext::add_provider_for_screen(&screen, &provider, STYLE_PROVIDER_PRIORITY_USER + 1);
+    }
+    provider
+}
+
+pub fn reload_provider(provider: &CssProvider, paths: &KansoLauncherPaths, geo: &AnchorGeometry) {
+    sync_gtk_settings(paths);
+
+    let active_tokens_file = match read_theme_mode(paths) {
+        ThemeMode::Dark => paths.tokens_dark_css(),
+        ThemeMode::Light => paths.tokens_light_css(),
+    };
+    let token_defs = fs::read_to_string(&active_tokens_file)
+        .or_else(|_| fs::read_to_string(paths.tokens_css()))
+        .unwrap_or_else(|_| FALLBACK_TOKENS.to_string());
+
+    let [r_tl, r_tr, r_br, r_bl] = geo.corner_radii;
+    let [b_t, b_r, b_b, b_l] = geo.border_widths;
+
+    let frame_css = format!(
+        r#"
+.kanso-launcher-frame {{
+    background-color: @kanso_bg_popover;
+    color: @kanso_fg;
+    border-style: solid;
+    border-color: @kanso_border;
+    border-width: {b_t}px {b_r}px {b_b}px {b_l}px;
+    border-radius: {r_tl}px {r_tr}px {r_br}px {r_bl}px;
+}}
+.kanso-launcher-sidebar {{
+    border-radius: {r_tl}px 0px 0px {r_bl}px;
+}}
+"#
+    );
+
+    let css = format!("{token_defs}\n{STATIC_LAUNCHER_CSS}\n{frame_css}");
+    let _ = provider.load_from_data(css.as_bytes());
+}
+
+/// Syncs live GTK3 theme, icon theme, font, and dark preference from
+/// `~/.config/gtk-3.0/settings.ini` so the resident daemon reflects changes
+/// from `kanso-theme-toggle` and `kanso-settings` immediately without restart.
+fn sync_gtk_settings(paths: &KansoLauncherPaths) {
+    let Some(settings) = Settings::default() else {
+        return;
+    };
+    let ini_path = paths.config_dir().join("gtk-3.0").join("settings.ini");
+    let Ok(raw) = fs::read_to_string(ini_path) else {
+        return;
+    };
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with('[') {
+            continue;
+        }
+        if let Some((k, v)) = trimmed.split_once('=') {
+            let key = k.trim();
+            let val = v.trim();
+            match key {
+                "gtk-theme-name" | "gtk-icon-theme-name" | "gtk-font-name" => {
+                    if !val.is_empty() {
+                        settings.set_property(key, val);
+                    }
+                }
+                "gtk-application-prefer-dark-theme" => {
+                    let prefer_dark = val == "1" || val.eq_ignore_ascii_case("true");
+                    settings.set_property(key, prefer_dark);
+                }
+                _ => {}
+            }
+        }
+    }
+}

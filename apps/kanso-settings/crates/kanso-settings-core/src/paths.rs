@@ -101,18 +101,6 @@ impl KansoPaths {
         self.config_dir().join("foot").join("theme-light.ini")
     }
 
-    pub fn rofi_config(&self) -> PathBuf {
-        self.config_dir().join("rofi").join("config.rasi")
-    }
-
-    pub fn rofi_theme_dark(&self) -> PathBuf {
-        self.config_dir().join("rofi").join("kanso-dark.rasi")
-    }
-
-    pub fn rofi_theme_light(&self) -> PathBuf {
-        self.config_dir().join("rofi").join("kanso-light.rasi")
-    }
-
     pub fn swaync_style(&self) -> PathBuf {
         self.config_dir().join("swaync").join("style.css")
     }

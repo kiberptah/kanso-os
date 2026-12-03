@@ -29,6 +29,7 @@ openssh
 kanso-mirrorlist
 kanso-repo-config
 kanso-desktop-config
+kanso-launcher
 kanso-settings
 
 # === Graphics, NVIDIA Open & Wayland Plumbing ===
@@ -52,7 +53,6 @@ greetd-regreet
 
 # === Desktop Shell ===
 sfwbar
-rofi
 swaync
 awww
 hyprlock
@@ -106,7 +106,6 @@ grim
 slurp
 satty
 wl-clipboard
-cliphist
 brightnessctl
 
 # === Theming, Fonts & Visual Consistency ===

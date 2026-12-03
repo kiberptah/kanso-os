@@ -556,7 +556,7 @@ pub fn render_sfwbar_config(cfg: &TaskbarConfig) -> String {
         out.push_str("    style = \"start_btn\"\n");
         out.push_str("    value = \"view-app-grid-symbolic\"\n");
         out.push_str("    tooltip = \"Applications (Super)\"\n");
-        out.push_str("    action[LeftClick] = Exec(\"rofi -show drun\")\n");
+        out.push_str("    action[LeftClick] = Exec(\"kanso-launcher toggle\")\n");
         out.push_str("  }\n");
     }
 
@@ -920,9 +920,11 @@ pub fn apply_taskbar_config_with_restart(
 
     if dry_run {
         actions.push("[DRY-RUN] restart sfwbar (env -u WAYFIRE_SOCKET sfwbar)".to_string());
+        actions.push("[DRY-RUN] exec kanso-launcher reload".to_string());
     } else if paths.is_live_home() && changed {
         restart_sfwbar()?;
         actions.push("[RESTARTED] sfwbar".to_string());
+        let _ = Command::new("kanso-launcher").arg("reload").status();
     }
 
     Ok(actions)
@@ -958,7 +960,7 @@ pub fn restart_sfwbar() -> io::Result<()> {
 
     // Prefer detached systemd user transient unit with KillMode=process so sfwbar
     // is reparented cleanly with zero zombies, survives closing kanso-settings,
-    // and never kills apps launched from the taskbar (e.g. Thunar, rofi apps)
+    // and never kills apps launched from the taskbar (e.g. Thunar, kanso-launcher apps)
     // when sfwbar is restarted.
     let systemd_ok = Command::new("systemd-run")
         .args([
