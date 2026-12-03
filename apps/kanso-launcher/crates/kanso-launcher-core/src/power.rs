@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 pub enum PowerActionKind {
     Lock,
     Sleep,
+    Logout,
     Reboot,
     Shutdown,
 }
@@ -14,6 +15,7 @@ impl PowerActionKind {
         match self {
             Self::Lock => "lock",
             Self::Sleep => "sleep",
+            Self::Logout => "logout",
             Self::Reboot => "reboot",
             Self::Shutdown => "shutdown",
         }
@@ -47,6 +49,13 @@ pub fn default_power_actions() -> Vec<PowerActionDescriptor> {
             separator_before: false,
         },
         PowerActionDescriptor {
+            kind: PowerActionKind::Logout,
+            label: "Log out",
+            icon_name: "system-log-out-symbolic",
+            destructive: false,
+            separator_before: false,
+        },
+        PowerActionDescriptor {
             kind: PowerActionKind::Reboot,
             label: "Reboot",
             icon_name: "system-reboot-symbolic",
@@ -63,12 +72,18 @@ pub fn default_power_actions() -> Vec<PowerActionDescriptor> {
     ]
 }
 
-/// Resolves a power action verb (`lock`, `sleep`, `reboot`, `shutdown`) to its
+/// Resolves a power action verb (`lock`, `sleep`, `logout`, `reboot`, `shutdown`) to its
 /// Kanso OS command argv.
 pub fn resolve_power_command(verb: &str) -> Option<Vec<String>> {
     match verb.trim().to_ascii_lowercase().as_str() {
         "lock" => Some(vec!["kanso-lock".to_string()]),
         "sleep" | "suspend" => Some(vec!["systemctl".to_string(), "suspend".to_string()]),
+        "logout" | "log-out" | "signout" | "sign-out" => Some(vec![
+            "pkill".to_string(),
+            "-TERM".to_string(),
+            "-x".to_string(),
+            "wayfire".to_string(),
+        ]),
         "reboot" | "restart" => Some(vec!["systemctl".to_string(), "reboot".to_string()]),
         "shutdown" | "poweroff" => Some(vec!["systemctl".to_string(), "poweroff".to_string()]),
         _ => None,
@@ -85,10 +100,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn exposes_four_power_actions_with_valid_commands() {
+    fn exposes_five_power_actions_with_valid_commands() {
         let actions = default_power_actions();
         let labels: Vec<&str> = actions.iter().map(|a| a.label).collect();
-        assert_eq!(labels, vec!["Lock screen", "Sleep", "Reboot", "Shut down"]);
+        assert_eq!(
+            labels,
+            vec!["Lock screen", "Sleep", "Log out", "Reboot", "Shut down"]
+        );
+        assert!(!actions[2].separator_before);
+        assert!(actions[3].separator_before);
 
         for action in &actions {
             let cmd = resolve_power_command(action.kind.verb());
@@ -103,6 +123,16 @@ mod tests {
             resolve_power_command("sleep"),
             Some(vec!["systemctl".into(), "suspend".into()])
         );
+        let expected_logout = Some(vec![
+            "pkill".into(),
+            "-TERM".into(),
+            "-x".into(),
+            "wayfire".into(),
+        ]);
+        assert_eq!(resolve_power_command("logout"), expected_logout);
+        assert_eq!(resolve_power_command("log-out"), expected_logout);
+        assert_eq!(resolve_power_command("signout"), expected_logout);
+        assert_eq!(resolve_power_command("sign-out"), expected_logout);
         assert_eq!(
             resolve_power_command("reboot"),
             Some(vec!["systemctl".into(), "reboot".into()])

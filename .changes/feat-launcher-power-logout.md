@@ -1,0 +1,1 @@
+- Added a **Log out** (`pkill -TERM -x wayfire`) option to the `kanso-launcher` Start menu power popover directly under **Sleep**.
