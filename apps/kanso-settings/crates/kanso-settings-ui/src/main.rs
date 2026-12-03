@@ -25,9 +25,10 @@ use std::process::ExitCode;
     about = "Kanso OS Unified Settings Hub (GTK3 / Rust)"
 )]
 struct Cli {
-    /// Open the GUI directly to a specific category page
-    #[arg(long, default_value = "appearance")]
-    page: String,
+    /// Open the GUI directly to a specific category page (defaults to "appearance" on new launch,
+    /// or preserves the active page when focusing an already-open Kanso Settings window)
+    #[arg(long)]
+    page: Option<String>,
 
     /// Override home directory (useful for isolated testing)
     #[arg(long)]
@@ -240,8 +241,8 @@ fn main() -> ExitCode {
         };
     }
 
-    // Launch two-pane GTK3 Settings window
-    window::launch_gui(paths, &cli.page)
+    // Launch (or focus existing) single-instance two-pane GTK3 Settings window
+    window::launch_gui(paths, cli.page)
 }
 
 #[allow(clippy::too_many_arguments)]

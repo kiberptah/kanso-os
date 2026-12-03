@@ -1,0 +1,435 @@
+use crate::paths::KansoPaths;
+use serde::{Deserialize, Serialize};
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write};
+use std::os::fd::AsRawFd;
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::{Path, PathBuf};
+use std::thread;
+use std::time::{Duration, Instant};
+
+const DEFAULT_ACTIVATE_TIMEOUT: Duration = Duration::from_millis(2500);
+const MAX_IPC_LINE_BYTES: u64 = 4096;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ActivateRequest {
+    /// Optional category page requested via `--page <id>`.
+    /// `None` preserves whichever page is currently open in the existing window.
+    #[serde(default)]
+    pub page: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ActivateResponse {
+    pub ok: bool,
+    #[serde(default)]
+    pub message: Option<String>,
+}
+
+/// Holds the exclusive kernel `flock` and Unix IPC listener for the single active
+/// `kanso-settings` GUI instance.
+///
+/// The lock file descriptor is opened with `O_CLOEXEC` so child processes spawned by
+/// Settings (e.g. `pavucontrol`, `sfwbar`, `watch-opacity`) never inherit the lock.
+pub struct SingleInstanceGuard {
+    _lock_file: File,
+    socket_path: PathBuf,
+    listener: Option<UnixListener>,
+}
+
+impl SingleInstanceGuard {
+    /// Transfers ownership of the bound IPC `UnixListener` to the UI accept thread while
+    /// keeping the exclusive lock and socket cleanup owned by this guard.
+    pub fn take_listener(&mut self) -> Option<UnixListener> {
+        self.listener.take()
+    }
+
+    pub fn socket_path(&self) -> &Path {
+        &self.socket_path
+    }
+}
+
+impl Drop for SingleInstanceGuard {
+    fn drop(&mut self) {
+        // Drop the listener and unlink the socket BEFORE `_lock_file` is dropped so we
+        // still hold the exclusive `flock` and can never unlink a newer instance's socket.
+        self.listener.take();
+        let _ = fs::remove_file(&self.socket_path);
+        // `self.lock_file` is dropped automatically right after this method returns,
+        // releasing the kernel `flock`.
+    }
+}
+
+pub enum InstanceAcquisition {
+    /// This process is the sole primary GUI instance and owns the lock + IPC socket.
+    Primary(SingleInstanceGuard),
+    /// An existing GUI instance is already running and confirmed activation/focus.
+    ActivatedExisting,
+    /// An existing GUI instance holds the lock, but its IPC socket did not respond in time.
+    /// Callers MUST NOT open a second window.
+    AlreadyRunningUnresponsive { existing_pid: Option<u32> },
+}
+
+/// Normalizes an optional `--page` argument (trim + lowercase, mapping blank strings to `None`).
+pub fn normalize_page_arg(page: Option<String>) -> Option<String> {
+    page.map(|p| p.trim().to_ascii_lowercase())
+        .filter(|p| !p.is_empty())
+}
+
+/// Acquires the single-instance lock for `paths`, or signals the already-running
+/// `kanso-settings` window to present itself (and optionally switch to `page`).
+pub fn acquire_or_activate(
+    paths: &KansoPaths,
+    page: Option<String>,
+) -> io::Result<InstanceAcquisition> {
+    acquire_or_activate_at(
+        &paths.instance_lock(),
+        &paths.instance_socket(),
+        page,
+        DEFAULT_ACTIVATE_TIMEOUT,
+    )
+}
+
+/// Lower-level testable variant of [`acquire_or_activate`] with injectable lock/socket paths
+/// and wait timeout.
+pub fn acquire_or_activate_at(
+    lock_path: &Path,
+    socket_path: &Path,
+    page: Option<String>,
+    wait_timeout: Duration,
+) -> io::Result<InstanceAcquisition> {
+    if let Some(parent) = lock_path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    if let Some(parent) = socket_path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+
+    // Never truncate on open — a secondary process must not wipe the primary's PID before locking.
+    let lock_file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(0o600)
+        .custom_flags(libc::O_CLOEXEC)
+        .open(lock_path)?;
+
+    if try_flock_exclusive(&lock_file)? {
+        return Ok(InstanceAcquisition::Primary(become_primary(
+            lock_file,
+            socket_path,
+        )?));
+    }
+
+    // Another live process holds the exclusive lock. Contact it over the Unix IPC socket,
+    // retrying briefly to bridge the sub-millisecond window while a concurrent primary finishes
+    // binding its socket or an exiting primary finishes shutting down.
+    let req = ActivateRequest {
+        page: normalize_page_arg(page),
+    };
+    let deadline = Instant::now() + wait_timeout;
+    loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        let io_timeout = remaining
+            .min(Duration::from_millis(1500))
+            .max(Duration::from_millis(100));
+        match send_activate_request(socket_path, &req, io_timeout) {
+            Ok(resp) if resp.ok => return Ok(InstanceAcquisition::ActivatedExisting),
+            Ok(_) | Err(_) => {
+                // Re-check the lock in case the previous primary exited while we tried to connect.
+                if try_flock_exclusive(&lock_file)? {
+                    return Ok(InstanceAcquisition::Primary(become_primary(
+                        lock_file,
+                        socket_path,
+                    )?));
+                }
+                if Instant::now() >= deadline {
+                    return Ok(InstanceAcquisition::AlreadyRunningUnresponsive {
+                        existing_pid: read_lock_pid(lock_path),
+                    });
+                }
+                thread::sleep(Duration::from_millis(25));
+            }
+        }
+    }
+}
+
+/// Handles a single incoming IPC client connection on the primary's `UnixListener`.
+pub fn serve_single_connection<F>(mut stream: UnixStream, handler: F) -> io::Result<()>
+where
+    F: FnOnce(ActivateRequest) -> ActivateResponse,
+{
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
+
+    let mut line = String::new();
+    {
+        let clone = stream.try_clone()?;
+        let mut reader = BufReader::new(clone.take(MAX_IPC_LINE_BYTES));
+        let n = reader.read_line(&mut line)?;
+        if n == 0 || line.trim().is_empty() {
+            return Ok(());
+        }
+    }
+
+    let resp = match serde_json::from_str::<ActivateRequest>(line.trim()) {
+        Ok(req) => handler(req),
+        Err(err) => ActivateResponse {
+            ok: false,
+            message: Some(format!("invalid activate request: {err}")),
+        },
+    };
+
+    let payload = serde_json::to_string(&resp)
+        .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))?;
+    writeln!(stream, "{payload}")?;
+    stream.flush()?;
+    Ok(())
+}
+
+fn try_flock_exclusive(file: &File) -> io::Result<bool> {
+    // SAFETY: `file.as_raw_fd()` is a valid open file descriptor owned by `file`.
+    let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+    if rc == 0 {
+        Ok(true)
+    } else {
+        let err = io::Error::last_os_error();
+        if err.kind() == io::ErrorKind::WouldBlock
+            || err.raw_os_error() == Some(libc::EWOULDBLOCK)
+            || err.raw_os_error() == Some(libc::EAGAIN)
+        {
+            Ok(false)
+        } else {
+            Err(err)
+        }
+    }
+}
+
+fn become_primary(mut lock_file: File, socket_path: &Path) -> io::Result<SingleInstanceGuard> {
+    let _ = lock_file.set_len(0);
+    let _ = lock_file.seek(SeekFrom::Start(0));
+    let _ = writeln!(lock_file, "{}", std::process::id());
+    let _ = lock_file.flush();
+
+    // Safe to remove any stale socket file because we hold the exclusive `flock`.
+    if socket_path.exists() {
+        let _ = fs::remove_file(socket_path);
+    }
+
+    let listener = UnixListener::bind(socket_path)?;
+    let _ = fs::set_permissions(socket_path, fs::Permissions::from_mode(0o600));
+
+    Ok(SingleInstanceGuard {
+        _lock_file: lock_file,
+        socket_path: socket_path.to_path_buf(),
+        listener: Some(listener),
+    })
+}
+
+fn send_activate_request(
+    socket_path: &Path,
+    request: &ActivateRequest,
+    timeout: Duration,
+) -> io::Result<ActivateResponse> {
+    let mut stream = UnixStream::connect(socket_path)?;
+    stream.set_read_timeout(Some(timeout))?;
+    stream.set_write_timeout(Some(timeout))?;
+
+    let payload = serde_json::to_string(request)
+        .map_err(|err| io::Error::new(io::ErrorKind::InvalidInput, err))?;
+    writeln!(stream, "{payload}")?;
+    stream.flush()?;
+
+    let mut reader = BufReader::new(stream.take(MAX_IPC_LINE_BYTES));
+    let mut line = String::new();
+    let n = reader.read_line(&mut line)?;
+    if n == 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::UnexpectedEof,
+            "empty response from kanso-settings instance",
+        ));
+    }
+
+    serde_json::from_str(line.trim()).map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))
+}
+
+fn read_lock_pid(lock_path: &Path) -> Option<u32> {
+    fs::read_to_string(lock_path)
+        .ok()
+        .and_then(|raw| raw.trim().parse::<u32>().ok())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::process::Command;
+    use std::sync::mpsc;
+    use tempfile::TempDir;
+
+    #[test]
+    fn normalizes_page_arguments() {
+        assert_eq!(normalize_page_arg(None), None);
+        assert_eq!(normalize_page_arg(Some("".to_string())), None);
+        assert_eq!(normalize_page_arg(Some("   ".to_string())), None);
+        assert_eq!(
+            normalize_page_arg(Some("  TaskBar ".to_string())),
+            Some("taskbar".to_string())
+        );
+    }
+
+    #[test]
+    fn primary_acquires_lock_and_secondary_activates_existing_instance() {
+        let tmp = TempDir::new().unwrap();
+        let paths = KansoPaths::new(tmp.path(), tmp.path());
+
+        let acq = acquire_or_activate(&paths, Some("appearance".to_string())).unwrap();
+        let mut guard = match acq {
+            InstanceAcquisition::Primary(g) => g,
+            _ => panic!("expected primary acquisition"),
+        };
+        assert!(guard.socket_path().exists());
+
+        let listener = guard.take_listener().expect("listener must be available");
+        let (tx, rx) = mpsc::channel();
+        let server = thread::spawn(move || {
+            for stream in listener.incoming().take(2) {
+                let stream = stream.unwrap();
+                let tx = tx.clone();
+                serve_single_connection(stream, move |req| {
+                    tx.send(req).unwrap();
+                    ActivateResponse {
+                        ok: true,
+                        message: None,
+                    }
+                })
+                .unwrap();
+            }
+        });
+
+        // Second launch with explicit --page switches the existing window's page
+        let second = acquire_or_activate(&paths, Some("  Taskbar ".to_string())).unwrap();
+        assert!(matches!(second, InstanceAcquisition::ActivatedExisting));
+        assert_eq!(
+            rx.recv_timeout(Duration::from_secs(2)).unwrap(),
+            ActivateRequest {
+                page: Some("taskbar".to_string())
+            }
+        );
+
+        // Third launch without --page preserves the existing window's active page (`None`)
+        let third = acquire_or_activate(&paths, None).unwrap();
+        assert!(matches!(third, InstanceAcquisition::ActivatedExisting));
+        assert_eq!(
+            rx.recv_timeout(Duration::from_secs(2)).unwrap(),
+            ActivateRequest { page: None }
+        );
+
+        server.join().unwrap();
+
+        // Dropping the primary guard cleans up the socket and releases the lock
+        let sock_path = guard.socket_path().to_path_buf();
+        drop(guard);
+        assert!(!sock_path.exists());
+
+        let next = acquire_or_activate(&paths, None).unwrap();
+        assert!(matches!(next, InstanceAcquisition::Primary(_)));
+    }
+
+    #[test]
+    fn lock_fd_has_cloexec_and_child_process_does_not_inherit_lock() {
+        let tmp = TempDir::new().unwrap();
+        let lock = tmp.path().join("settings.lock");
+        let sock = tmp.path().join("settings.sock");
+
+        let guard =
+            match acquire_or_activate_at(&lock, &sock, None, Duration::from_millis(300)).unwrap() {
+                InstanceAcquisition::Primary(g) => g,
+                _ => panic!("expected primary acquisition"),
+            };
+
+        // Verify FD_CLOEXEC is set on the lock file descriptor
+        // SAFETY: `guard._lock_file` is an open file descriptor owned by `guard`.
+        let flags = unsafe { libc::fcntl(guard._lock_file.as_raw_fd(), libc::F_GETFD) };
+        assert!(flags >= 0);
+        assert_ne!(flags & libc::FD_CLOEXEC, 0);
+
+        // Spawn a background child process while holding the guard, then drop the guard
+        // while the child is still running — a new primary must immediately succeed.
+        let mut child = Command::new("/bin/sleep")
+            .arg("5")
+            .spawn()
+            .expect("spawn sleep child");
+
+        drop(guard);
+
+        let reacquired =
+            acquire_or_activate_at(&lock, &sock, None, Duration::from_millis(300)).unwrap();
+        let _ = child.kill();
+        let _ = child.wait();
+        assert!(matches!(reacquired, InstanceAcquisition::Primary(_)));
+    }
+
+    #[test]
+    fn recovers_from_stale_socket_when_no_process_holds_lock() {
+        let tmp = TempDir::new().unwrap();
+        let lock = tmp.path().join("settings.lock");
+        let sock = tmp.path().join("settings.sock");
+
+        // Create and drop a listener so a stale socket file remains on disk with no lock holder
+        let stale = UnixListener::bind(&sock).unwrap();
+        drop(stale);
+        assert!(sock.exists());
+
+        let acq = acquire_or_activate_at(&lock, &sock, None, Duration::from_millis(300)).unwrap();
+        assert!(matches!(acq, InstanceAcquisition::Primary(_)));
+    }
+
+    #[test]
+    fn secondary_takes_over_when_primary_exits_during_wait() {
+        let tmp = TempDir::new().unwrap();
+        let lock = tmp.path().join("settings.lock");
+        let sock = tmp.path().join("settings.sock");
+
+        let guard =
+            match acquire_or_activate_at(&lock, &sock, None, Duration::from_millis(500)).unwrap() {
+                InstanceAcquisition::Primary(g) => g,
+                _ => panic!("expected primary"),
+            };
+
+        // Drop primary after 120ms without serving IPC (simulates closing just as 2nd starts)
+        let closer = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(120));
+            drop(guard);
+        });
+
+        let acq = acquire_or_activate_at(&lock, &sock, None, Duration::from_secs(2)).unwrap();
+        closer.join().unwrap();
+        assert!(matches!(acq, InstanceAcquisition::Primary(_)));
+    }
+
+    #[test]
+    fn unresponsive_primary_blocks_second_window_and_reports_existing_pid() {
+        let tmp = TempDir::new().unwrap();
+        let lock = tmp.path().join("settings.lock");
+        let sock = tmp.path().join("settings.sock");
+
+        // Hold lock and drop listener so socket refuses connections while lock stays held
+        let mut guard =
+            match acquire_or_activate_at(&lock, &sock, None, Duration::from_millis(300)).unwrap() {
+                InstanceAcquisition::Primary(g) => g,
+                _ => panic!("expected primary"),
+            };
+        drop(guard.take_listener());
+
+        let acq = acquire_or_activate_at(&lock, &sock, None, Duration::from_millis(150)).unwrap();
+        match acq {
+            InstanceAcquisition::AlreadyRunningUnresponsive { existing_pid } => {
+                assert_eq!(existing_pid, Some(std::process::id()));
+            }
+            _ => panic!("expected AlreadyRunningUnresponsive while primary lock is held"),
+        }
+        drop(guard);
+    }
+}

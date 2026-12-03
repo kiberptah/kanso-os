@@ -2,7 +2,7 @@
 
 * **Status:** `MVP` *(Stage 5 — Phase 1 Dev)*
 * **Tech Stack:** Rust + GTK3 (zero GNOME, libadwaita, Qt, or KDE runtime dependencies)
-* **Architecture:** Pure headless library (`kanso-settings-core`) + thin two-pane GTK3 desktop Settings window (`kanso-settings`: left category list + right main content stack)
+* **Architecture:** Pure headless library (`kanso-settings-core`) + thin single-instance two-pane GTK3 desktop Settings window (`kanso-settings`: left category list + right main content stack; re-launching focuses/unminimizes the existing window and optionally switches to `--page <id>`)
 
 ## Goals (MVP — Stage 5)
 1. **Appearance & Acrylic Page (`--page appearance`):**

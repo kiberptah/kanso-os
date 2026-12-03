@@ -12,7 +12,11 @@ use gtk::{
     ListBoxRow, Orientation, PolicyType, ScrolledWindow, SelectionMode, Separator, Stack,
     StackTransitionType,
 };
-use kanso_settings_core::acrylic::refocus_process_view_if_active;
+use kanso_settings_core::acrylic::{present_process_view, refocus_process_view_if_active};
+use kanso_settings_core::instance::{
+    acquire_or_activate, normalize_page_arg, serve_single_connection, ActivateResponse,
+    InstanceAcquisition,
+};
 use kanso_settings_core::paths::KansoPaths;
 use kanso_settings_core::tools::UTILITY_CATEGORIES;
 use kanso_settings_core::updates::{parse_mirrorlist_snapshot_date, parse_os_pretty_name};
@@ -21,18 +25,185 @@ use std::collections::HashMap;
 use std::fs;
 use std::process::ExitCode;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{mpsc, Arc};
+use std::thread;
 use std::time::Duration;
 
-pub fn launch_gui(paths: KansoPaths, initial_page: &str) -> ExitCode {
-    let app = Application::new(Some("org.kansoos.Settings"), ApplicationFlags::NON_UNIQUE);
-    let target_page = initial_page.trim().to_ascii_lowercase();
+struct MainWindowHandle {
+    window: ApplicationWindow,
+    nav_list: ListBox,
+    stack: Stack,
+    page_rows: HashMap<String, ListBoxRow>,
+}
 
-    app.connect_activate(move |app| {
-        build_main_window(app, paths.clone(), &target_page);
+impl MainWindowHandle {
+    fn select_page(&self, page: &str) {
+        if let Some(row) = self.page_rows.get(page) {
+            self.nav_list.select_row(Some(row));
+            self.stack.set_visible_child_name(page);
+        }
+    }
+
+    fn present_and_focus(&self) {
+        self.window.deiconify();
+        self.window.present();
+        let _ = present_process_view(std::process::id(), MAIN_WINDOW_TITLE);
+    }
+}
+
+struct UiActivationState {
+    active_window: Rc<RefCell<Option<MainWindowHandle>>>,
+    pending_page: Rc<RefCell<Option<String>>>,
+    shutting_down: Arc<AtomicBool>,
+}
+
+thread_local! {
+    static ACTIVE_UI_STATE: RefCell<Option<UiActivationState>> = const { RefCell::new(None) };
+}
+
+pub fn launch_gui(paths: KansoPaths, requested_page: Option<String>) -> ExitCode {
+    let requested_page = normalize_page_arg(requested_page);
+
+    let mut guard = match acquire_or_activate(&paths, requested_page.clone()) {
+        Ok(InstanceAcquisition::Primary(guard)) => Some(guard),
+        Ok(InstanceAcquisition::ActivatedExisting) => return ExitCode::SUCCESS,
+        Ok(InstanceAcquisition::AlreadyRunningUnresponsive { existing_pid }) => {
+            if let Some(pid) = existing_pid {
+                if present_process_view(pid, MAIN_WINDOW_TITLE).unwrap_or(false) {
+                    return ExitCode::SUCCESS;
+                }
+                eprintln!(
+                    "kanso-settings is already running (pid {pid}) and did not respond to activation"
+                );
+            } else {
+                eprintln!("kanso-settings is already running and did not respond to activation");
+            }
+            return ExitCode::FAILURE;
+        }
+        Err(err) => {
+            eprintln!("kanso-settings: single-instance lock unavailable ({err}); continuing");
+            None
+        }
+    };
+
+    let app = Application::new(Some("org.kansoos.Settings"), ApplicationFlags::NON_UNIQUE);
+    let active_window: Rc<RefCell<Option<MainWindowHandle>>> = Rc::new(RefCell::new(None));
+    let pending_page: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(requested_page));
+    let shutting_down = Arc::new(AtomicBool::new(false));
+
+    ACTIVE_UI_STATE.with(|slot| {
+        *slot.borrow_mut() = Some(UiActivationState {
+            active_window: Rc::clone(&active_window),
+            pending_page: Rc::clone(&pending_page),
+            shutting_down: Arc::clone(&shutting_down),
+        });
     });
+
+    if let Some(listener) = guard.as_mut().and_then(|g| g.take_listener()) {
+        let shutting_down_thread = Arc::clone(&shutting_down);
+        thread::spawn(move || {
+            for stream in listener.incoming() {
+                if shutting_down_thread.load(Ordering::SeqCst) {
+                    break;
+                }
+                let Ok(stream) = stream else {
+                    continue;
+                };
+                let shutting_down_req = Arc::clone(&shutting_down_thread);
+                let _ = serve_single_connection(stream, move |req| {
+                    if shutting_down_req.load(Ordering::SeqCst) {
+                        return ActivateResponse {
+                            ok: false,
+                            message: Some("kanso-settings is shutting down".to_string()),
+                        };
+                    }
+                    let (reply_tx, reply_rx) = mpsc::channel();
+                    glib::MainContext::default().invoke(move || {
+                        let resp = ACTIVE_UI_STATE.with(|slot| {
+                            let borrow = slot.borrow();
+                            let Some(state) = borrow.as_ref() else {
+                                return ActivateResponse {
+                                    ok: false,
+                                    message: Some("kanso-settings UI loop closed".to_string()),
+                                };
+                            };
+                            if state.shutting_down.load(Ordering::SeqCst) {
+                                return ActivateResponse {
+                                    ok: false,
+                                    message: Some("kanso-settings is shutting down".to_string()),
+                                };
+                            }
+                            if let Some(handle) = state.active_window.borrow().as_ref() {
+                                if let Some(page) = req.page.as_deref() {
+                                    handle.select_page(page);
+                                }
+                                handle.present_and_focus();
+                            } else if let Some(page) = req.page {
+                                *state.pending_page.borrow_mut() = Some(page);
+                            }
+                            ActivateResponse {
+                                ok: true,
+                                message: None,
+                            }
+                        });
+                        let _ = reply_tx.send(resp);
+                    });
+                    reply_rx
+                        .recv_timeout(Duration::from_secs(2))
+                        .unwrap_or_else(|_| ActivateResponse {
+                            ok: false,
+                            message: Some("timed out activating existing window".to_string()),
+                        })
+                });
+            }
+        });
+    }
+
+    {
+        let active_window = Rc::clone(&active_window);
+        let pending_page = Rc::clone(&pending_page);
+        let shutting_down = Arc::clone(&shutting_down);
+        app.connect_activate(move |app| {
+            if let Some(existing) = active_window.borrow().as_ref() {
+                if let Some(page) = pending_page.borrow_mut().take() {
+                    existing.select_page(&page);
+                }
+                existing.present_and_focus();
+                return;
+            }
+
+            let initial = pending_page
+                .borrow_mut()
+                .take()
+                .unwrap_or_else(|| "appearance".to_string());
+            let handle = build_main_window(app, paths.clone(), &initial);
+
+            let active_window_destroy = Rc::clone(&active_window);
+            let shutting_down_destroy = Arc::clone(&shutting_down);
+            handle.window.connect_destroy(move |_| {
+                shutting_down_destroy.store(true, Ordering::SeqCst);
+                *active_window_destroy.borrow_mut() = None;
+            });
+
+            *active_window.borrow_mut() = Some(handle);
+        });
+    }
+
+    {
+        let shutting_down = Arc::clone(&shutting_down);
+        app.connect_shutdown(move |_| {
+            shutting_down.store(true, Ordering::SeqCst);
+        });
+    }
 
     // Pass only argv[0] to GTK so our clap CLI flags (--page, --home) aren't rejected by Gio.
     let status = app.run_with_args::<&str>(&["kanso-settings"]);
+    shutting_down.store(true, Ordering::SeqCst);
+    ACTIVE_UI_STATE.with(|slot| {
+        slot.borrow_mut().take();
+    });
+    drop(guard);
     if status.value() == 0 {
         ExitCode::SUCCESS
     } else {
@@ -40,7 +211,7 @@ pub fn launch_gui(paths: KansoPaths, initial_page: &str) -> ExitCode {
     }
 }
 
-fn build_main_window(app: &Application, paths: KansoPaths, initial_page: &str) {
+fn build_main_window(app: &Application, paths: KansoPaths, initial_page: &str) -> MainWindowHandle {
     let css_provider = Rc::new(style::create_provider(&paths));
 
     let window = ApplicationWindow::new(app);
@@ -336,6 +507,13 @@ fn build_main_window(app: &Application, paths: KansoPaths, initial_page: &str) {
 
     window.add(&root);
     window.show_all();
+
+    MainWindowHandle {
+        window,
+        nav_list,
+        stack,
+        page_rows,
+    }
 }
 
 fn add_section_header(list: &ListBox, title: &str) {

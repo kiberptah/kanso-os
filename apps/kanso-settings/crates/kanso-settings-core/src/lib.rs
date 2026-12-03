@@ -4,6 +4,7 @@ pub mod fs_util;
 pub mod history;
 pub mod ini;
 pub mod input;
+pub mod instance;
 pub mod paths;
 pub mod taskbar;
 pub mod tools;

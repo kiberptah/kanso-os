@@ -137,4 +137,25 @@ impl KansoPaths {
             .join("kanso")
             .join(name)
     }
+
+    /// Runtime directory for ephemeral per-user IPC sockets and single-instance lock files.
+    /// Uses `$XDG_RUNTIME_DIR` on the live user's `$HOME` and falls back to
+    /// `<home>/.cache/kanso-settings` when `--home` is overridden so isolated runs never
+    /// collide with the live desktop session.
+    pub fn runtime_dir(&self) -> PathBuf {
+        if self.is_live_home() {
+            if let Some(dir) = env::var_os("XDG_RUNTIME_DIR").filter(|v| !v.is_empty()) {
+                return PathBuf::from(dir);
+            }
+        }
+        self.home.join(".cache").join("kanso-settings")
+    }
+
+    pub fn instance_lock(&self) -> PathBuf {
+        self.runtime_dir().join("kanso-settings.lock")
+    }
+
+    pub fn instance_socket(&self) -> PathBuf {
+        self.runtime_dir().join("kanso-settings.sock")
+    }
 }

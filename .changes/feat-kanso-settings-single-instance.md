@@ -1,0 +1,1 @@
+- Enforced single-instance window behavior for `kanso-settings` using an `O_CLOEXEC` kernel `flock` + Unix domain socket IPC guard in `kanso-settings-core` with Wayfire IPC unminimize/focus support, so re-launching `kanso-settings` brings the existing window to the foreground (and switches pages when `--page <id>` is specified) instead of opening duplicates.

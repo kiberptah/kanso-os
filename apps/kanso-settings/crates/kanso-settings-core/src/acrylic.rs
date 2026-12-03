@@ -809,6 +809,61 @@ pub fn find_active_view_id_for_process(
     None
 }
 
+/// Pure helper that locates the mapped Wayfire toplevel view belonging to `pid`
+/// (preferring a view whose title matches `expected_title`), returning `(view_id, minimized)`.
+pub fn find_view_for_process(
+    views: &[Value],
+    pid: u32,
+    expected_title: &str,
+) -> Option<(u64, bool)> {
+    let target_pid = pid as i64;
+    let mut fallback: Option<(u64, bool)> = None;
+    for v in views {
+        let mapped = v.get("mapped").and_then(Value::as_bool).unwrap_or(false);
+        let view_type = v.get("type").and_then(Value::as_str).unwrap_or("");
+        let view_pid = v.get("pid").and_then(Value::as_i64).unwrap_or(-1);
+        if !mapped || view_type != "toplevel" || view_pid != target_pid {
+            continue;
+        }
+        let Some(id) = v.get("id").and_then(Value::as_u64) else {
+            continue;
+        };
+        let minimized = v.get("minimized").and_then(Value::as_bool).unwrap_or(false);
+        let title = v.get("title").and_then(Value::as_str).unwrap_or("");
+        if expected_title.is_empty() || title == expected_title {
+            return Some((id, minimized));
+        }
+        if fallback.is_none() {
+            fallback = Some((id, minimized));
+        }
+    }
+    fallback
+}
+
+/// Brings an existing Wayfire toplevel window belonging to `pid` to the foreground:
+/// unminimizes it if minimized, then raises and focuses it via Wayfire IPC.
+pub fn present_process_view(pid: u32, expected_title: &str) -> io::Result<bool> {
+    let Some(sock) = discover_wayfire_socket() else {
+        return Ok(false);
+    };
+    let views_val = wayfire_ipc_call(&sock, "window-rules/list-views", None)?;
+    let Some(views) = views_val.as_array() else {
+        return Ok(false);
+    };
+    let Some((id, minimized)) = find_view_for_process(views, pid, expected_title) else {
+        return Ok(false);
+    };
+    if minimized {
+        let _ = wayfire_ipc_call(
+            &sock,
+            "wm-actions/set-minimized",
+            Some(json!({ "view_id": id, "state": false })),
+        );
+    }
+    let _ = wayfire_ipc_call(&sock, "window-rules/focus-view", Some(json!({ "id": id })))?;
+    Ok(true)
+}
+
 /// Re-asserts Wayfire keyboard focus on this process's toplevel window ONLY if Wayfire
 /// still considers it the active window (`activated == true`).
 ///
@@ -1457,5 +1512,58 @@ mod tests {
             find_active_view_id_for_process(&dialog_active, 1234, "Kanso Settings"),
             None
         );
+    }
+
+    #[test]
+    fn finds_existing_wayfire_view_for_process_even_when_unfocused_or_minimized() {
+        let views = vec![
+            json!({
+                "id": 9,
+                "pid": 1234,
+                "type": "toplevel",
+                "mapped": false,
+                "minimized": false,
+                "title": "Kanso Settings"
+            }),
+            json!({
+                "id": 11,
+                "pid": 1234,
+                "type": "toplevel",
+                "mapped": true,
+                "minimized": false,
+                "title": "Pick a Color"
+            }),
+            json!({
+                "id": 10,
+                "pid": 1234,
+                "type": "toplevel",
+                "mapped": true,
+                "minimized": true,
+                "activated": false,
+                "title": "Kanso Settings"
+            }),
+            json!({
+                "id": 20,
+                "pid": 9999,
+                "type": "toplevel",
+                "mapped": true,
+                "minimized": false,
+                "activated": true,
+                "title": "Firefox"
+            }),
+        ];
+
+        // Prefers the exact matching title even if another toplevel for the same PID comes first
+        assert_eq!(
+            find_view_for_process(&views, 1234, "Kanso Settings"),
+            Some((10, true))
+        );
+        // Falls back to another mapped toplevel for the same PID if title differs
+        assert_eq!(
+            find_view_for_process(&views, 1234, "Other Title"),
+            Some((11, false))
+        );
+        // Returns None for a PID with no mapped toplevel views
+        assert_eq!(find_view_for_process(&views, 4242, "Kanso Settings"), None);
     }
 }
