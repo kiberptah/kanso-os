@@ -3,7 +3,7 @@
 
 Switches mode cohesively across:
   1. ~/.config/kanso/tokens.css & theme-state
-  2. GTK3 & GTK4 settings.ini (adw-gtk3-dark <-> adw-gtk3, kora icons)
+  2. GTK3 & GTK4 settings.ini (adw-gtk3-dark <-> adw-gtk3, Kanso-Fluent-Dark <-> Kanso-Fluent-Light)
   3. xdg-desktop-portal-gtk color-scheme via gsettings (when not --dry-run)
   4. qt5ct, qt6ct, and Kvantum (KansoAcrylicDark <-> KansoAcrylicLight)
   5. foot and hyprlock palettes
@@ -25,7 +25,7 @@ MODES: dict[str, dict[str, str]] = {
         "tokens_import": "tokens-dark.css",
         "gtk_theme": "adw-gtk3-dark",
         "gtk_prefer_dark": "1",
-        "icon_theme": "kora",
+        "icon_theme": "Kanso-Fluent-Dark",
         "portal_scheme": "prefer-dark",
         "kvantum_theme": "KansoAcrylicDark",
         "foot_theme": "theme-dark.ini",
@@ -50,7 +50,7 @@ MODES: dict[str, dict[str, str]] = {
         "tokens_import": "tokens-light.css",
         "gtk_theme": "adw-gtk3",
         "gtk_prefer_dark": "0",
-        "icon_theme": "kora",
+        "icon_theme": "Kanso-Fluent-Light",
         "portal_scheme": "prefer-light",
         "kvantum_theme": "KansoAcrylicLight",
         "foot_theme": "theme-light.ini",

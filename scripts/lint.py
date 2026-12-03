@@ -5,8 +5,9 @@ Checks:
   1. snapshot : Validates snapshot.env schema and pinned ALA date (YYYY/MM/DD).
   2. deps     : Enforces zero GNOME/KDE dependency bleed across target packages.
   3. configs  : Validates INI, YAML, TOML, JSON, and CSS/rasi syntax under configs/ & calamares/.
-  4. scripts  : Verifies LF line endings, Bash strict headers, shellcheck, and Python syntax.
-  5. changes  : Validates .changes/ changelog fragment naming and non-empty content.
+  4. icons    : Audits systemic Fluent monochrome icon manifest & 100% *-symbolic coverage across apps/configs.
+  5. scripts  : Verifies LF line endings, Bash strict headers, shellcheck, and Python syntax.
+  6. changes  : Validates .changes/ changelog fragment naming and non-empty content.
 """
 
 from __future__ import annotations
@@ -371,6 +372,94 @@ def check_configs(res: LintResult, strict: bool) -> None:
         res.ok(f"config syntax validation passed ({checked} file(s) checked)")
 
 
+def check_icons(res: LintResult, _strict: bool) -> None:
+    """Enforce systemic Fluent monochrome icon overlay integrity & 100% *-symbolic coverage."""
+    icons_dir = REPO_ROOT / "configs" / "icons"
+    manifest_path = icons_dir / "fluent-manifest.tsv"
+    svg_dir = icons_dir / "fluent-svg"
+    if not manifest_path.is_file():
+        res.error("configs/icons/fluent-manifest.tsv is missing")
+        return
+
+    had_error = False
+    manifest_names: set[str] = set()
+    seen_pairs: set[tuple[str, str]] = set()
+    referenced_svgs: set[str] = set()
+    entry_count = 0
+
+    for lineno, raw in enumerate(manifest_path.read_text(encoding="utf-8").splitlines(), start=1):
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        parts = line.split("\t")
+        if len(parts) != 4:
+            res.error(f"configs/icons/fluent-manifest.tsv:{lineno}: expected 4 tab-separated columns")
+            had_error = True
+            continue
+        cat, icon_name, svg_file, upstream_path = parts
+        if not upstream_path.startswith("assets/") or not upstream_path.endswith(".svg"):
+            res.error(f"configs/icons/fluent-manifest.tsv:{lineno}: invalid upstream path '{upstream_path}'")
+            had_error = True
+        pair = (cat, icon_name)
+        if pair in seen_pairs:
+            res.error(f"configs/icons/fluent-manifest.tsv:{lineno}: duplicate entry ({cat}, {icon_name})")
+            had_error = True
+        seen_pairs.add(pair)
+        manifest_names.add(icon_name)
+        referenced_svgs.add(svg_file)
+        entry_count += 1
+
+    # Validate every referenced SVG exists & is well-formed XML, with zero orphaned SVGs
+    for svg_file in sorted(referenced_svgs):
+        svg_path = svg_dir / svg_file
+        if not svg_path.is_file():
+            res.error(f"configs/icons/fluent-svg/{svg_file}: missing SVG referenced by fluent-manifest.tsv")
+            had_error = True
+            continue
+        try:
+            ET.fromstring(svg_path.read_text(encoding="utf-8"))
+        except ET.ParseError as exc:
+            res.error(f"configs/icons/fluent-svg/{svg_file}: invalid SVG XML: {exc}")
+            had_error = True
+
+    if svg_dir.is_dir():
+        for existing in sorted(svg_dir.glob("*.svg")):
+            if existing.name not in referenced_svgs:
+                res.error(f"configs/icons/fluent-svg/{existing.name}: orphaned SVG not referenced by fluent-manifest.tsv")
+                had_error = True
+
+    # Scan apps/, configs/ (excluding configs/icons/), and packages/sfwbar/ for all quoted *-symbolic names
+    sym_re = re.compile(r"""["']([a-z0-9][a-z0-9._-]*-symbolic)["']""")
+    used_symbolic: dict[str, set[str]] = {}
+    scan_roots = (REPO_ROOT / "apps", REPO_ROOT / "configs", REPO_ROOT / "packages" / "sfwbar")
+    for base in scan_roots:
+        for path in iter_repo_files(base):
+            rel = path.relative_to(REPO_ROOT).as_posix()
+            if rel.startswith("configs/icons/"):
+                continue
+            try:
+                text = path.read_text(encoding="utf-8")
+            except UnicodeDecodeError:
+                continue
+            for m in sym_re.finditer(text):
+                used_symbolic.setdefault(m.group(1), set()).add(rel)
+
+    missing_symbolic = sorted(name for name in used_symbolic if name not in manifest_names)
+    for name in missing_symbolic:
+        refs = ", ".join(sorted(used_symbolic[name])[:3])
+        res.error(
+            f"unmapped symbolic icon '{name}' (used in {refs}): "
+            "add it to configs/icons/fluent-manifest.tsv and run python3 scripts/sync-fluent-icons.py"
+        )
+        had_error = True
+
+    if not had_error:
+        res.ok(
+            f"systemic Fluent icon audit passed ({entry_count} mappings, {len(referenced_svgs)} SVGs, "
+            f"{len(used_symbolic)}/{len(used_symbolic)} repo *-symbolic icons covered)"
+        )
+
+
 def check_scripts(res: LintResult, strict: bool) -> None:
     had_error = False
 
@@ -478,6 +567,7 @@ CHECKS = {
     "snapshot": check_snapshot,
     "deps": check_deps,
     "configs": check_configs,
+    "icons": check_icons,
     "scripts": check_scripts,
     "changes": check_changes,
 }

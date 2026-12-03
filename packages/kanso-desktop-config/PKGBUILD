@@ -2,7 +2,7 @@
 
 pkgname=kanso-desktop-config
 pkgver=0.1.0
-pkgrel=38
+pkgrel=39
 pkgdesc='Kanso OS turnkey /etc/skel desktop configs, dual Dark/Light Acrylic themes, greetd-regreet templates, and kanso-theme-toggle'
 arch=('any')
 url='https://github.com/kiberptah/kanso-os'
@@ -61,11 +61,14 @@ package() {
   ln -s "/usr/share/Kvantum/KvGnome/KvGnome.svg" \
     "${pkgdir}/usr/share/Kvantum/KansoAcrylicLight/KansoAcrylicLight.svg"
 
-  # 4. Default Dark & Light wallpapers
+  # 4. Default Dark & Light wallpapers + systemic Fluent monochrome icon overlay themes
   install -Dm644 "${src}/wallpapers/kanso-dark.png" \
     "${pkgdir}/usr/share/backgrounds/kanso/kanso-dark.png"
   install -Dm644 "${src}/wallpapers/kanso-light.png" \
     "${pkgdir}/usr/share/backgrounds/kanso/kanso-light.png"
+  python3 "${src}/icons/build-themes.py" "${src}/icons" "${pkgdir}/usr/share/icons"
+  install -Dm644 "${src}/icons/LICENSE.fluent-ui-system-icons" \
+    "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE.fluent-ui-system-icons"
 
   # 5. Atomic Dark <-> Light switcher CLI, Wayfire session/lock wrappers & login profile hook
   install -Dm755 "${src}/bin/kanso-theme-toggle" \

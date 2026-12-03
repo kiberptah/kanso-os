@@ -1,7 +1,7 @@
 SHELL := /usr/bin/env bash
 PYTHON ?= $(shell command -v python3 2>/dev/null || command -v python 2>/dev/null || echo python3)
 
-.PHONY: help lint lint-strict test-lint check-snapshot check-deps check-configs check-scripts check-changes test-chroot repo publish-repo iso clean
+.PHONY: help lint lint-strict test-lint check-snapshot check-deps check-configs check-icons check-scripts check-changes test-chroot repo publish-repo iso clean
 
 help: ## Show available Kanso OS monorepo targets
 	@awk 'BEGIN {FS = ":.*## "} /^[a-zA-Z0-9_-]+:.*## / {printf "  \033[36m%-16s\033[0m %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -25,6 +25,9 @@ check-deps: ## Run GNOME/KDE dependency-bleed guard across PKGBUILDs, AUR manife
 
 check-configs: ## Validate INI, YAML, TOML, JSON, CSS/rasi configs under configs/ and calamares/
 	$(PYTHON) scripts/lint.py --only configs
+
+check-icons: ## Audit systemic Fluent monochrome icon manifest and 100% *-symbolic coverage
+	$(PYTHON) scripts/lint.py --only icons
 
 check-scripts: ## Check LF line endings, shellcheck, and Python syntax across scripts/
 	$(PYTHON) scripts/lint.py --only scripts

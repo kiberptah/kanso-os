@@ -56,9 +56,9 @@ class TestKansoThemeToggle(unittest.TestCase):
             self.assertEqual((cfg / "kanso" / "theme-state").read_text(encoding="utf-8").strip(), "light")
             self.assertIn("tokens-light.css", (cfg / "kanso" / "tokens.css").read_text(encoding="utf-8"))
             self.assertIn("gtk-theme-name=adw-gtk3\n", (cfg / "gtk-3.0" / "settings.ini").read_text(encoding="utf-8"))
-            self.assertIn("gtk-icon-theme-name=kora", (cfg / "gtk-4.0" / "settings.ini").read_text(encoding="utf-8"))
+            self.assertIn("gtk-icon-theme-name=Kanso-Fluent-Light", (cfg / "gtk-4.0" / "settings.ini").read_text(encoding="utf-8"))
             self.assertIn("theme=KansoAcrylicLight", (cfg / "Kvantum" / "kvantum.kvconfig").read_text(encoding="utf-8"))
-            self.assertIn("icon_theme=kora", (cfg / "qt6ct" / "qt6ct.conf").read_text(encoding="utf-8"))
+            self.assertIn("icon_theme=Kanso-Fluent-Light", (cfg / "qt6ct" / "qt6ct.conf").read_text(encoding="utf-8"))
             self.assertIn("theme-light.ini", (cfg / "foot" / "theme.ini").read_text(encoding="utf-8"))
             self.assertIn("kanso-light.png", (cfg / "hypr" / "hyprlock.conf").read_text(encoding="utf-8"))
 
@@ -92,7 +92,7 @@ class TestKansoThemeToggle(unittest.TestCase):
             self.assertEqual(proc2.returncode, 0, proc2.stderr)
             self.assertEqual((cfg / "kanso" / "theme-state").read_text(encoding="utf-8").strip(), "dark")
             self.assertIn("tokens-dark.css", (cfg / "kanso" / "tokens.css").read_text(encoding="utf-8"))
-            self.assertIn("gtk-icon-theme-name=kora", (cfg / "gtk-3.0" / "settings.ini").read_text(encoding="utf-8"))
+            self.assertIn("gtk-icon-theme-name=Kanso-Fluent-Dark", (cfg / "gtk-3.0" / "settings.ini").read_text(encoding="utf-8"))
             self.assertIn("theme=KansoAcrylicDark", (cfg / "Kvantum" / "kvantum.kvconfig").read_text(encoding="utf-8"))
 
     def test_gtk3_thunar_translucent_and_accent_highlight_rules(self) -> None:
@@ -123,25 +123,25 @@ class TestKansoThemeToggle(unittest.TestCase):
         self.assertIn("border-bottom: 1px solid transparent;", gtk3_css)
         self.assertIn("background-clip: padding-box;", gtk3_css)
 
-    def test_kora_icon_theme_defaults(self) -> None:
+    def test_systemic_fluent_icon_overlay_defaults_and_build(self) -> None:
         self.assertIn(
-            "gtk-icon-theme-name=kora",
+            "gtk-icon-theme-name=Kanso-Fluent-Dark",
             (SKEL_DIR / ".config" / "gtk-3.0" / "settings.ini").read_text(encoding="utf-8"),
         )
         self.assertIn(
-            "gtk-icon-theme-name=kora",
+            "gtk-icon-theme-name=Kanso-Fluent-Dark",
             (SKEL_DIR / ".config" / "gtk-4.0" / "settings.ini").read_text(encoding="utf-8"),
         )
         self.assertIn(
-            "icon_theme=kora",
+            "icon_theme=Kanso-Fluent-Dark",
             (SKEL_DIR / ".config" / "qt5ct" / "qt5ct.conf").read_text(encoding="utf-8"),
         )
         self.assertIn(
-            "icon_theme=kora",
+            "icon_theme=Kanso-Fluent-Dark",
             (SKEL_DIR / ".config" / "qt6ct" / "qt6ct.conf").read_text(encoding="utf-8"),
         )
         self.assertIn(
-            'icon_theme_name = "kora"',
+            'icon_theme_name = "Kanso-Fluent-Dark"',
             (REPO_ROOT / "configs" / "etc" / "greetd" / "kanso-regreet.toml").read_text(encoding="utf-8"),
         )
 
@@ -150,7 +150,44 @@ class TestKansoThemeToggle(unittest.TestCase):
             'name="misc-symbolic-icons-in-toolbar" type="bool" value="true"',
             thunar_xml.read_text(encoding="utf-8"),
         )
-        self.assertFalse((REPO_ROOT / "configs" / "icons").exists())
+
+        # Materialize both Kanso-Fluent-Dark and Kanso-Fluent-Light into a temp dir and validate output
+        icons_src = REPO_ROOT / "configs" / "icons"
+        builder = icons_src / "build-themes.py"
+        with tempfile.TemporaryDirectory() as tmp:
+            out_dir = Path(tmp)
+            proc = subprocess.run(
+                [sys.executable, str(builder), str(icons_src), str(out_dir)],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            for mode, expected_fill in (("Dark", 'fill="#ececec"'), ("Light", 'fill="#212121"')):
+                theme_dir = out_dir / f"Kanso-Fluent-{mode}"
+                index_file = theme_dir / "index.theme"
+                self.assertTrue(index_file.is_file(), f"Missing {index_file}")
+                parser = configparser.ConfigParser(interpolation=None, strict=False)
+                parser.read_string(index_file.read_text(encoding="utf-8"))
+                self.assertEqual(parser["Icon Theme"]["Name"], f"Kanso-Fluent-{mode}")
+                self.assertEqual(parser["Icon Theme"]["Inherits"], "kora,hicolor")
+
+                # Verify key UI & tray icons exist, resolve without dangling symlinks, and have mode-tuned fill
+                for rel_svg in (
+                    "symbolic/actions/view-app-grid-symbolic.svg",
+                    "symbolic/apps/preferences-desktop-appearance-symbolic.svg",
+                    "symbolic/status/audio-volume-high-symbolic.svg",
+                    "panel/24/nm-signal-75.svg",
+                    "panel/24/blueman-tray.svg",
+                    "scalable/actions/window-pin.svg",
+                ):
+                    p = theme_dir / rel_svg
+                    self.assertTrue(p.is_file(), f"Missing or broken icon: {p}")
+                    self.assertIn(expected_fill, p.read_text(encoding="utf-8"))
+
+                # Ensure no colorful app/folder icons were accidentally overridden
+                self.assertFalse((theme_dir / "scalable" / "places" / "folder.svg").exists())
+                self.assertFalse((theme_dir / "panel" / "24" / "blueman.svg").exists())
 
 
 if __name__ == "__main__":
