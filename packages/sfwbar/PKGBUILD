@@ -15,14 +15,14 @@
 #     inner-border drag-to-resize
 #   - bar-tooltips.patch: edge-aligned, click-through gtk-layer-shell tooltips
 #     so taskbar hover tooltips always appear cleanly outside the taskbar
-#   - sni-pixmap-alpha.patch: decode StatusNotifierItem IconPixmap straight
-#     ARGB32 directly into RGBA8888 GdkPixbuf to avoid Cairo alpha overflow
+#   - sni-pixmap.patch: select the highest-resolution valid StatusNotifierItem
+#     IconPixmap and decode straight ARGB32 directly into RGBA8888 GdkPixbuf
 # Note: Rework/drop window-previews.patch (and taskbar-dnd.patch) if upstream sfwbar
 # implements native live hover previews / Wayland live drag-reordering.
 
 pkgname=sfwbar
 pkgver=1.0_beta17
-pkgrel=1.27
+pkgrel=1.28
 pkgdesc='S* Floating Window taskBar with Kanso OS live drag-reorder, hover window previews, and pinned apps'
 arch=('x86_64')
 url='https://github.com/LBCrion/sfwbar'
@@ -60,7 +60,7 @@ source=(
   'taskbar-grid-spacing.patch'
   'bar-menu-drag-resize.patch'
   'bar-tooltips.patch'
-  'sni-pixmap-alpha.patch'
+  'sni-pixmap.patch'
 )
 sha256sums=(
   'a4915bc7dd0873c45d0d6b01b070e39a91fd16cfadf730d6a9e48db68a8cd09e'
@@ -71,7 +71,7 @@ sha256sums=(
   'e2cbdf7b658363ab7a81eb9c03de9714eab37923823f323bd353940d3a4b84a2'
   '13349e4c139a77e0eac0504d24b898a83c56cd92382c2d095e3b33d7ed322c49'
   'ff713e08f3a18118acbaa99b274bef3509e6b0bcb360bc0e650f77be558dce93'
-  '507ae18d0f4a4bd0587d5b6c824a8555706ff1060ebf3cc104388a99fa738698'
+  '03c3ef88d85faf7ba2f7d058da17194b9f47b2c862ef25c1b96bc22adcac36fc'
 )
 
 prepare() {
@@ -84,7 +84,7 @@ prepare() {
   patch -Np1 -i "${srcdir}/taskbar-grid-spacing.patch"
   patch -Np1 -i "${srcdir}/bar-menu-drag-resize.patch"
   patch -Np1 -i "${srcdir}/bar-tooltips.patch"
-  patch -Np1 -i "${srcdir}/sni-pixmap-alpha.patch"
+  patch -Np1 -i "${srcdir}/sni-pixmap.patch"
 }
 
 build() {
