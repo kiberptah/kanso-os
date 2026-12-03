@@ -9,7 +9,7 @@ diff -ruN sfwbar-orig/src/gui/taskbaritem.c sfwbar-1.0_beta17/src/gui/taskbarite
  #include "gui/css.h"
  #include "gui/filter.h"
  #include "gui/flowgrid.h"
-@@ -241,6 +242,150 @@
+@@ -241,6 +242,156 @@
    taskbar_item_set_image(priv->icon, priv->pin_appid);
  }
  
@@ -64,6 +64,7 @@ diff -ruN sfwbar-orig/src/gui/taskbaritem.c sfwbar-1.0_beta17/src/gui/taskbarite
 +    GtkAllocation *alloc, gpointer data )
 +{
 +  TaskbarSquareData *sq = data;
++  GtkBorder margin = {0};
 +  gint dir, want_w = -1, want_h = -1;
 +
 +  if(!sq || !alloc || !sq->button)
@@ -76,16 +77,21 @@ diff -ruN sfwbar-orig/src/gui/taskbaritem.c sfwbar-1.0_beta17/src/gui/taskbarite
 +  if(!gtk_widget_get_ancestor(button, GTK_TYPE_WINDOW))
 +    return;
 +
++  gtk_style_context_get_margin(gtk_widget_get_style_context(button),
++      gtk_widget_get_state_flags(button), &margin);
++
 +  dir = bar_get_toplevel_dir(button);
 +  if(dir == GTK_POS_LEFT || dir == GTK_POS_RIGHT)
 +  {
-+    if(alloc->width > 1)
-+      want_h = alloc->width;
++    gint vis_w = alloc->width - margin.left - margin.right;
++    if(vis_w > 1)
++      want_h = vis_w + margin.top + margin.bottom;
 +  }
 +  else
 +  {
-+    if(alloc->height > 1)
-+      want_w = alloc->height;
++    gint vis_h = alloc->height - margin.top - margin.bottom;
++    if(vis_h > 1)
++      want_w = vis_h + margin.left + margin.right;
 +  }
 +
 +  if(want_w > 0 || want_h > 0)
@@ -160,7 +166,7 @@ diff -ruN sfwbar-orig/src/gui/taskbaritem.c sfwbar-1.0_beta17/src/gui/taskbarite
  static void taskbar_item_decorate ( GtkWidget *parent, GParamSpec *spec,
      GtkWidget *self )
  {
-@@ -291,6 +436,9 @@
+@@ -291,6 +442,9 @@
    }
    if(priv->label)
      gtk_label_set_max_width_chars(GTK_LABEL(priv->label), title_width);

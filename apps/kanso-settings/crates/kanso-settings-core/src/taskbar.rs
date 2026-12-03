@@ -827,13 +827,13 @@ pub fn render_sfwbar_config(cfg: &TaskbarConfig) -> String {
 
     if vertical {
         out.push_str(&format!(
-            "grid#taskbar button,\nbutton#taskbar_item,\nbutton#taskbar_popup {{\n  background-color: transparent;\n  border: 1px solid transparent;\n  border-radius: 8px;\n  padding: {compact_pad}px;\n  margin: 0px;\n  min-width: 0px;\n  min-height: 0px;\n  -GtkWidget-halign: fill;\n  -GtkWidget-valign: fill;\n  -GtkWidget-hexpand: true;\n  -GtkWidget-vexpand: false;\n}}\n\n"
+            "grid#taskbar button,\nbutton#taskbar_item,\nbutton#taskbar_popup {{\n  background-color: transparent;\n  border: 1px solid transparent;\n  border-radius: 8px;\n  padding: {compact_pad}px;\n  margin: 0px 1px;\n  min-width: 0px;\n  min-height: 0px;\n  -GtkWidget-halign: fill;\n  -GtkWidget-valign: fill;\n  -GtkWidget-hexpand: true;\n  -GtkWidget-vexpand: false;\n}}\n\n"
         ));
     } else {
         let hpad = if icons_only { compact_pad } else { 10 };
         let min_w = if icons_only { 0 } else { btn_size };
         out.push_str(&format!(
-            "grid#taskbar button,\nbutton#taskbar_item,\nbutton#taskbar_popup {{\n  background-color: transparent;\n  border: 1px solid transparent;\n  border-radius: 8px;\n  padding: {compact_pad}px {hpad}px;\n  margin: 0px;\n  min-width: {min_w}px;\n  min-height: 0px;\n  -GtkWidget-halign: fill;\n  -GtkWidget-valign: fill;\n  -GtkWidget-hexpand: false;\n  -GtkWidget-vexpand: true;\n}}\n\n"
+            "grid#taskbar button,\nbutton#taskbar_item,\nbutton#taskbar_popup {{\n  background-color: transparent;\n  border: 1px solid transparent;\n  border-radius: 8px;\n  padding: {compact_pad}px {hpad}px;\n  margin: 1px 0px;\n  min-width: {min_w}px;\n  min-height: 0px;\n  -GtkWidget-halign: fill;\n  -GtkWidget-valign: fill;\n  -GtkWidget-hexpand: false;\n  -GtkWidget-vexpand: true;\n}}\n\n"
         ));
     }
     let (indicator_shadow, running_bg_pos) = match cfg.edge {
@@ -1086,7 +1086,7 @@ mod tests {
         assert!(rendered_def.contains("grid#ebox revealer,\ngrid#ebox revealer > box {"));
         assert!(rendered_def.contains("background-size: 3px 3px;"));
         assert!(rendered_def.contains(
-            "border-radius: 8px;\n  padding: 4px 10px;\n  margin: 0px;\n  min-width: 110px;\n  min-height: 0px;\n  -GtkWidget-halign: fill;\n  -GtkWidget-valign: fill;\n  -GtkWidget-hexpand: false;\n  -GtkWidget-vexpand: true;"
+            "border-radius: 8px;\n  padding: 4px 10px;\n  margin: 1px 0px;\n  min-width: 110px;\n  min-height: 0px;\n  -GtkWidget-halign: fill;\n  -GtkWidget-valign: fill;\n  -GtkWidget-hexpand: false;\n  -GtkWidget-vexpand: true;"
         ));
         assert!(!rendered_def.contains("sensor ="));
 
@@ -1134,7 +1134,7 @@ mod tests {
         assert!(rendered_custom.contains("# kanso_button_min_width = 72"));
         assert!(rendered_custom.contains("grid#ebox {\n  margin: 1px;\n}"));
         assert!(rendered_custom.contains(
-            "border-radius: 8px;\n  padding: 4px 4px;\n  margin: 0px;\n  min-width: 0px;\n  min-height: 0px;\n  -GtkWidget-halign: fill;\n  -GtkWidget-valign: fill;\n  -GtkWidget-hexpand: false;\n  -GtkWidget-vexpand: true;"
+            "border-radius: 8px;\n  padding: 4px 4px;\n  margin: 1px 0px;\n  min-width: 0px;\n  min-height: 0px;\n  -GtkWidget-halign: fill;\n  -GtkWidget-valign: fill;\n  -GtkWidget-hexpand: false;\n  -GtkWidget-vexpand: true;"
         ));
         assert!(rendered_custom.contains("style = \"tray_btn\""));
         assert!(rendered_custom.contains("button#tray_item image"));
@@ -1177,7 +1177,7 @@ mod tests {
         assert!(rendered.contains("min-height: 0px;"));
         assert!(rendered.contains("grid#ebox {\n  margin-right: 1px;\n}"));
         assert!(rendered.contains(
-            "border-radius: 8px;\n  padding: 4px;\n  margin: 0px;\n  min-width: 0px;\n  min-height: 0px;\n  -GtkWidget-halign: fill;\n  -GtkWidget-valign: fill;\n  -GtkWidget-hexpand: true;\n  -GtkWidget-vexpand: false;"
+            "border-radius: 8px;\n  padding: 4px;\n  margin: 0px 1px;\n  min-width: 0px;\n  min-height: 0px;\n  -GtkWidget-halign: fill;\n  -GtkWidget-valign: fill;\n  -GtkWidget-hexpand: true;\n  -GtkWidget-vexpand: false;"
         ));
         assert!(rendered.contains("# kanso_tray_icon_size = 14"));
 
@@ -1198,7 +1198,7 @@ mod tests {
         let rendered_tall = render_sfwbar_config(&tall_icons);
         assert!(rendered_tall.contains("grid#ebox {\n  margin-top: 1px;\n}"));
         assert!(rendered_tall.contains(
-            "border-radius: 8px;\n  padding: 4px 4px;\n  margin: 0px;\n  min-width: 0px;\n  min-height: 0px;\n  -GtkWidget-halign: fill;\n  -GtkWidget-valign: fill;\n  -GtkWidget-hexpand: false;\n  -GtkWidget-vexpand: true;"
+            "border-radius: 8px;\n  padding: 4px 4px;\n  margin: 1px 0px;\n  min-width: 0px;\n  min-height: 0px;\n  -GtkWidget-halign: fill;\n  -GtkWidget-valign: fill;\n  -GtkWidget-hexpand: false;\n  -GtkWidget-vexpand: true;"
         ));
         let parsed_tall = parse_sfwbar_config(&rendered_tall, "Plus Jakarta Sans");
         assert_eq!(parsed_tall.button_min_width_px, 72);
