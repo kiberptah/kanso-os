@@ -117,7 +117,7 @@ list.kanso-category-list row:selected .kanso-category-icon {
 
 list.kanso-app-list {
     background-color: transparent;
-    padding: 6px 8px;
+    padding: 6px 4px 6px 8px;
 }
 
 list.kanso-app-list row {
@@ -176,21 +176,47 @@ list.kanso-app-list row.kanso-section-header-row.kanso-section-header-first {
     padding: 24px;
 }
 
-scrollbar {
+.kanso-scroll scrollbar,
+.kanso-scroll scrollbar:hover,
+.kanso-scroll scrollbar trough,
+.kanso-scroll scrollbar trough:hover {
     background-color: transparent;
+    background-image: none;
     border: none;
+    box-shadow: none;
+    margin: 0px;
+    padding: 0px;
+    min-width: 10px;
+    opacity: 1;
+    transition: none;
 }
 
-scrollbar slider {
-    min-width: 5px;
-    min-height: 24px;
+.kanso-scroll scrollbar slider,
+.kanso-scroll scrollbar slider:hover,
+.kanso-scroll scrollbar slider:active,
+.kanso-scroll scrollbar slider:hover:active {
+    min-width: 6px;
+    min-height: 36px;
+    margin: 4px 2px;
+    border: none;
     border-radius: 99px;
+    background-clip: border-box;
     background-color: @kanso_border_hi;
-    margin: 2px;
+    opacity: 1;
+    transition: none;
 }
 
-scrollbar slider:hover {
+.kanso-scroll scrollbar slider:hover {
     background-color: @kanso_fg_muted;
+}
+
+.kanso-scroll scrollbar slider:active,
+.kanso-scroll scrollbar slider:hover:active {
+    background-color: @kanso_fg;
+}
+
+.kanso-scroll scrollbar slider:disabled {
+    background-color: transparent;
 }
 "#;
 

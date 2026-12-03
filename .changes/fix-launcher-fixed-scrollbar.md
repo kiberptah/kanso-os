@@ -1,0 +1,1 @@
+- Disabled GTK3 overlay scrolling in `kanso-launcher` and locked scrollbar track/thumb width, position, visibility, and styling so the scrollbar stays fixed and never transforms or expands on hover.

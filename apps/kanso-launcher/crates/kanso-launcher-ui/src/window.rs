@@ -158,6 +158,7 @@ impl LauncherDaemon {
 
         let cat_scroll = ScrolledWindow::new(None::<&gtk::Adjustment>, None::<&gtk::Adjustment>);
         cat_scroll.set_policy(PolicyType::Never, PolicyType::Automatic);
+        cat_scroll.set_overlay_scrolling(false);
         cat_scroll.set_hexpand(false);
         cat_scroll.set_vexpand(true);
         cat_scroll.style_context().add_class("kanso-scroll");
@@ -202,7 +203,8 @@ impl LauncherDaemon {
         content_box.pack_start(&content_header, false, false, 0);
 
         let app_scroll = ScrolledWindow::new(None::<&gtk::Adjustment>, None::<&gtk::Adjustment>);
-        app_scroll.set_policy(PolicyType::Never, PolicyType::Automatic);
+        app_scroll.set_policy(PolicyType::Never, PolicyType::Always);
+        app_scroll.set_overlay_scrolling(false);
         app_scroll.set_hexpand(true);
         app_scroll.set_vexpand(true);
         app_scroll.style_context().add_class("kanso-scroll");
