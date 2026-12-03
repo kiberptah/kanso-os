@@ -1,0 +1,2 @@
+- Bind full-screen screenshot shortcut (`binding_screenshot_full`) to both `KEY_SYSRQ` and `KEY_PRINT` so Print Screen works out of the box across both standard HID keyboard (`KEY_SYSRQ`) and Consumer Control (`KEY_PRINT`) keyboards.
+- Explicitly pass `-t image/png` to `wl-copy` and show a brief desktop notification when a full-screen screenshot is copied to the clipboard.
