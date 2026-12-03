@@ -1,0 +1,1 @@
+- Switched Wayfire's Acrylic noise grain (`packages/wayfire/acrylic-kawase.patch`, `wayfire 0.11.0-1.8`) from screen-space (`gl_FragCoord.xy`) to pixel-snapped window-space (`(local_pos - noise_origin) * noise_scale`), so frosted glass grain moves naturally with each window while remaining damage-, degrade-, rotation-, and scale-invariant.
