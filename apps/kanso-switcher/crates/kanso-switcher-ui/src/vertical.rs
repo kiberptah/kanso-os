@@ -1,7 +1,7 @@
 //! Alternative Vertical List Window Switcher for Kanso OS (rebuilt from scratch).
 //!
 //! Layout per row:
-//!   [preview (size of icon, 72x72)] — [icon (2x horizontal size, 72x72)] — [window name (left-aligned)]
+//!   [icon (2x horizontal size, 72x72)] — [preview (size of icon, 72x72)] — [window name (left-aligned)]
 //!
 //! Constraints:
 //! - Strictly fixed outer width regardless of window count or title lengths.
@@ -783,9 +783,27 @@ impl VerticalSwitcher {
                     .clamp(0, preview_size / 2),
             );
 
-            // 1. Left: live rounded-corner window preview (exact size of the icon).
+            // 1. Left: resolved app icon (2x classic horizontal icon size = 72x72px).
+            let candidates = icon_index.icon_candidates(&win.app_id);
+            let icon_pb = load_icon_pixbuf(&candidates, icon_theme.as_ref(), icon_size);
+            let icon_image = match icon_pb {
+                Some(ref pb) => Image::from_pixbuf(Some(pb)),
+                None => {
+                    let img =
+                        Image::from_icon_name(Some("application-x-executable"), IconSize::Dialog);
+                    img.set_pixel_size(icon_size);
+                    img
+                }
+            };
+            icon_image.set_size_request(icon_size, icon_size);
+            icon_image.set_halign(Align::Start);
+            icon_image.set_valign(Align::Center);
+            icon_image.style_context().add_class("kanso-vswitcher-icon");
+
+            // 2. Middle: live rounded-corner window preview (exact size of the icon).
             let preview_area = DrawingArea::new();
             preview_area.set_size_request(preview_size, preview_size);
+            preview_area.set_margin_start(12);
             preview_area.set_halign(Align::Start);
             preview_area.set_valign(Align::Center);
 
@@ -807,24 +825,6 @@ impl VerticalSwitcher {
                 glib::Propagation::Stop
             });
 
-            // 2. Middle: resolved app icon (2x classic horizontal icon size = 72x72px).
-            let candidates = icon_index.icon_candidates(&win.app_id);
-            let icon_pb = load_icon_pixbuf(&candidates, icon_theme.as_ref(), icon_size);
-            let icon_image = match icon_pb {
-                Some(ref pb) => Image::from_pixbuf(Some(pb)),
-                None => {
-                    let img =
-                        Image::from_icon_name(Some("application-x-executable"), IconSize::Dialog);
-                    img.set_pixel_size(icon_size);
-                    img
-                }
-            };
-            icon_image.set_size_request(icon_size, icon_size);
-            icon_image.set_margin_start(12);
-            icon_image.set_halign(Align::Start);
-            icon_image.set_valign(Align::Center);
-            icon_image.style_context().add_class("kanso-vswitcher-icon");
-
             // 3. Right: left-aligned window title rendered on a locked primary-font baseline
             // so tall Unicode glyphs / emojis never shift row heights or clip regular text.
             let sanitized_title = win.display_title().replace(['\r', '\n', '\t'], " ");
@@ -842,8 +842,8 @@ impl VerticalSwitcher {
                 glib::Propagation::Stop
             });
 
-            row_box.pack_start(&preview_area, false, false, 0);
             row_box.pack_start(&icon_image, false, false, 0);
+            row_box.pack_start(&preview_area, false, false, 0);
             row_box.pack_start(&title_area, true, true, 0);
             event_box.add(&row_box);
 

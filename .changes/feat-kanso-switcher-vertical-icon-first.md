@@ -1,0 +1,1 @@
+- Swap icon and preview order in `kanso-switcher` vertical list rows so each element renders `[icon (72x72)] — [preview (72x72)] — [window title]`.
