@@ -97,7 +97,7 @@ diff -ruN sfwbar-orig/src/gui/bar.c sfwbar-1.0_beta17/src/gui/bar.c
  }
  
  static gboolean bar_enter_notify_event ( GtkWidget *self,
-@@ -233,11 +254,1125 @@
+@@ -233,11 +254,1138 @@
    return TRUE;
  }
  
@@ -506,7 +506,7 @@ diff -ruN sfwbar-orig/src/gui/bar.c sfwbar-1.0_beta17/src/gui/bar.c
 +
 +static void bar_apply_live_thickness_all ( GtkWidget *self, gint thickness )
 +{
-+  gint dir, icon_px, compact_pad, vmar;
++  gint dir, icon_px, tray_icon_px, compact_pad, vmar;
 +  gboolean vertical;
 +  gchar *css;
 +  GdkScreen *screen;
@@ -515,6 +515,7 @@ diff -ruN sfwbar-orig/src/gui/bar.c sfwbar-1.0_beta17/src/gui/bar.c
 +  dir = bar_get_edge(self);
 +  vertical = (dir == GTK_POS_LEFT || dir == GTK_POS_RIGHT);
 +  icon_px = CLAMP(thickness - 16, 14, 48);
++  tray_icon_px = MAX(1, icon_px / 2);
 +  compact_pad = (thickness < 34) ? 2 : 4;
 +  vmar = (thickness < 34) ? 1 : 3;
 +
@@ -528,6 +529,12 @@ diff -ruN sfwbar-orig/src/gui/bar.c sfwbar-1.0_beta17/src/gui/bar.c
 +        "window.kanso-bar button#taskbar_popup image {\n"
 +        "  min-width: %dpx; min-height: %dpx;\n"
 +        "}\n"
++        "window.kanso-bar button#tray_item image,\n"
++        "window.kanso-bar button#tray_active image,\n"
++        "window.kanso-bar button#tray_attention image,\n"
++        "window.kanso-bar button#tray_btn image {\n"
++        "  min-width: %dpx; min-height: %dpx;\n"
++        "}\n"
 +        "window.kanso-bar button#start_btn,\n"
 +        "window.kanso-bar button#quick_btn {\n"
 +        "  padding: %dpx; margin: 2px %dpx;\n"
@@ -537,8 +544,8 @@ diff -ruN sfwbar-orig/src/gui/bar.c sfwbar-1.0_beta17/src/gui/bar.c
 +        "window.kanso-bar button#taskbar_popup {\n"
 +        "  padding-left: %dpx; padding-right: %dpx;\n"
 +        "}\n",
-+        thickness, icon_px, icon_px, compact_pad, vmar,
-+        compact_pad, compact_pad);
++        thickness, icon_px, icon_px, tray_icon_px, tray_icon_px,
++        compact_pad, vmar, compact_pad, compact_pad);
 +  }
 +  else
 +  {
@@ -550,6 +557,12 @@ diff -ruN sfwbar-orig/src/gui/bar.c sfwbar-1.0_beta17/src/gui/bar.c
 +        "window.kanso-bar button#taskbar_popup image {\n"
 +        "  min-width: %dpx; min-height: %dpx;\n"
 +        "}\n"
++        "window.kanso-bar button#tray_item image,\n"
++        "window.kanso-bar button#tray_active image,\n"
++        "window.kanso-bar button#tray_attention image,\n"
++        "window.kanso-bar button#tray_btn image {\n"
++        "  min-width: %dpx; min-height: %dpx;\n"
++        "}\n"
 +        "window.kanso-bar button#start_btn,\n"
 +        "window.kanso-bar button#quick_btn {\n"
 +        "  padding: %dpx 8px; margin: %dpx 2px;\n"
@@ -559,8 +572,8 @@ diff -ruN sfwbar-orig/src/gui/bar.c sfwbar-1.0_beta17/src/gui/bar.c
 +        "window.kanso-bar button#taskbar_popup {\n"
 +        "  padding-top: %dpx; padding-bottom: %dpx;\n"
 +        "}\n",
-+        thickness, icon_px, icon_px, compact_pad, vmar,
-+        compact_pad, compact_pad);
++        thickness, icon_px, icon_px, tray_icon_px, tray_icon_px,
++        compact_pad, vmar, compact_pad, compact_pad);
 +  }
 +
 +  screen = gdk_screen_get_default();

@@ -22,7 +22,6 @@ struct TaskbarHandles {
     monitor_dd: DropdownButton,
     layer_dd: DropdownButton,
     thickness: EditableSlider,
-    tray_icon_size: EditableSlider,
     size_pct: EditableSlider,
     margin: EditableSlider,
     auto_hide: EditableSlider,
@@ -186,18 +185,6 @@ pub fn build_taskbar_page(paths: KansoPaths) -> (GtkBox, ScrolledWindow, PageUnd
         TASKBAR_MAX_THICKNESS_PX as f64,
         1.0,
         initial.thickness_px as f64,
-        1.0,
-        0,
-        Some("px"),
-    );
-    let tray_icon_size = EditableSlider::add_row(
-        &layout_card,
-        "Tray Icon Size",
-        "Icon size for system tray and status buttons (Wi-Fi, Bluetooth, audio, theme, notifications).",
-        12.0,
-        32.0,
-        1.0,
-        initial.tray_icon_size_px as f64,
         1.0,
         0,
         Some("px"),
@@ -366,7 +353,6 @@ pub fn build_taskbar_page(paths: KansoPaths) -> (GtkBox, ScrolledWindow, PageUnd
         monitor_dd,
         layer_dd,
         thickness,
-        tray_icon_size,
         size_pct,
         margin,
         auto_hide,
@@ -557,14 +543,6 @@ pub fn build_taskbar_page(paths: KansoPaths) -> (GtkBox, ScrolledWindow, PageUnd
         &apply_live_now,
         &record_history_now,
         |c, v| c.thickness_px = v.round() as i32,
-    );
-    wire_slider(
-        &handles.tray_icon_size,
-        &state,
-        &suppress,
-        &apply_live_now,
-        &record_history_now,
-        |c, v| c.tray_icon_size_px = v.round() as i32,
     );
     wire_slider(
         &handles.size_pct,
@@ -860,8 +838,6 @@ fn sync_widgets(h: &TaskbarHandles, cfg: &TaskbarConfig, suppress: &Rc<Cell<bool
     h.monitor_dd.set_label_quiet(cfg.monitor_mode.label());
     h.layer_dd.set_label_quiet(cfg.layer.label());
     h.thickness.set_value_quiet(cfg.thickness_px as f64);
-    h.tray_icon_size
-        .set_value_quiet(cfg.tray_icon_size_px as f64);
     h.size_pct.set_value_quiet(cfg.size_percent as f64);
     h.margin.set_value_quiet(cfg.margin_px as f64);
     h.auto_hide.set_value_quiet(cfg.auto_hide_ms as f64);
