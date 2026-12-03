@@ -71,6 +71,7 @@ struct SwitcherDaemon {
     fade_right: Rc<Cell<bool>>,
     scroll: ScrolledWindow,
     row_box: GtkBox,
+    caption_wrap: ScrolledWindow,
     caption_label: Label,
 }
 
@@ -273,16 +274,39 @@ impl SwitcherDaemon {
         strip_hbox.pack_start(&right_nav_btn, false, false, 0);
 
         let caption_label = Label::new(None);
-        caption_label.set_halign(Align::Center);
+        caption_label.set_halign(Align::Fill);
+        caption_label.set_valign(Align::Center);
+        caption_label.set_xalign(0.5);
+        caption_label.set_yalign(0.5);
+        caption_label.set_single_line_mode(true);
+        caption_label.set_lines(1);
         caption_label.set_ellipsize(EllipsizeMode::End);
-        caption_label.set_max_width_chars(96);
         caption_label.style_context().add_class("title-4");
         caption_label
             .style_context()
             .add_class("kanso-switcher-caption");
 
+        // Fixed-height, non-propagating wrapper isolates the switcher layout from tall
+        // fallback font metrics (emoji, hieroglyphs, combining marks, CJK) and long titles.
+        let caption_wrap = ScrolledWindow::new(None::<&gtk::Adjustment>, None::<&gtk::Adjustment>);
+        caption_wrap.set_policy(PolicyType::External, PolicyType::External);
+        caption_wrap.set_propagate_natural_width(false);
+        caption_wrap.set_propagate_natural_height(false);
+        caption_wrap.set_hexpand(true);
+        caption_wrap.set_vexpand(false);
+        caption_wrap.set_min_content_height(30);
+        caption_wrap.set_max_content_height(30);
+        caption_wrap.set_size_request(1, 30);
+        caption_wrap.add_events(
+            EventMask::BUTTON_PRESS_MASK | EventMask::SCROLL_MASK | EventMask::SMOOTH_SCROLL_MASK,
+        );
+        caption_wrap
+            .style_context()
+            .add_class("kanso-switcher-caption-wrap");
+        caption_wrap.add(&caption_label);
+
         frame.pack_start(&strip_hbox, false, false, 0);
-        frame.pack_start(&caption_label, false, false, 0);
+        frame.pack_start(&caption_wrap, false, false, 0);
         window.add(&frame);
 
         let daemon = Rc::new(RefCell::new(Self {
@@ -310,6 +334,7 @@ impl SwitcherDaemon {
             fade_right,
             scroll,
             row_box,
+            caption_wrap,
             caption_label,
         }));
 
@@ -318,12 +343,13 @@ impl SwitcherDaemon {
     }
 
     fn connect_signals(daemon: &Rc<RefCell<Self>>) {
-        let (backdrop, window, scroll, left_nav_btn, right_nav_btn) = {
+        let (backdrop, window, scroll, caption_wrap, left_nav_btn, right_nav_btn) = {
             let s = daemon.borrow();
             (
                 s.backdrop.clone(),
                 s.window.clone(),
                 s.scroll.clone(),
+                s.caption_wrap.clone(),
                 s.left_nav_btn.clone(),
                 s.right_nav_btn.clone(),
             )
@@ -412,6 +438,27 @@ impl SwitcherDaemon {
                     return glib::Propagation::Stop;
                 }
                 glib::Propagation::Proceed
+            });
+        }
+        {
+            let d = Rc::clone(daemon);
+            caption_wrap.connect_button_press_event(move |_, ev| {
+                if ev.button() == 3 {
+                    if let Ok(mut state) = d.try_borrow_mut() {
+                        state.cancel_and_hide();
+                    }
+                    return glib::Propagation::Stop;
+                }
+                glib::Propagation::Proceed
+            });
+        }
+        {
+            let d = Rc::clone(daemon);
+            caption_wrap.connect_scroll_event(move |_, ev| {
+                if let Ok(state) = d.try_borrow() {
+                    return state.handle_scroll(ev);
+                }
+                glib::Propagation::Stop
             });
         }
 
@@ -774,7 +821,7 @@ impl SwitcherDaemon {
         );
 
         let needs_scroll = layout.needs_scroll;
-        self.caption_label
+        self.caption_wrap
             .set_visible(self.config.show_selected_title);
         self.session = Some(session);
         self.layout = Some(layout);
@@ -800,7 +847,7 @@ impl SwitcherDaemon {
             self.right_nav_btn.hide();
         }
         if !self.config.show_selected_title {
-            self.caption_label.hide();
+            self.caption_wrap.hide();
         }
         self.update_scroll_indicators();
         self.window.present();

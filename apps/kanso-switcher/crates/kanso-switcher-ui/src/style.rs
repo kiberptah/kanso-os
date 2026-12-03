@@ -77,11 +77,22 @@ window.kanso-switcher-backdrop {
     margin-top: 2px;
 }
 
+.kanso-switcher-caption-wrap,
+.kanso-switcher-caption-wrap > viewport {
+    background-color: transparent;
+    border: none;
+    margin-top: 10px;
+}
+
+.kanso-switcher-caption-wrap > viewport {
+    margin-top: 0px;
+}
+
 .kanso-switcher-caption {
     color: @kanso_fg;
     font-weight: 700;
     font-size: 13pt;
-    margin-top: 10px;
+    margin: 0px;
     padding: 0px 8px;
 }
 

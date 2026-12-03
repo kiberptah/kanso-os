@@ -1,0 +1,1 @@
+- fix(switcher): lock the bottom window-title container to a fixed non-propagating height (`30px`) and strip-bounded width so tall Unicode/fallback glyphs or long titles never resize or shift the switcher layout.
