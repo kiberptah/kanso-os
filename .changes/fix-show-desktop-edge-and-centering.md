@@ -1,0 +1,1 @@
+- Replaced `box-shadow: inset 1px 0 0` on `button#showdesktop` with `border-left: 1px solid alpha(@kanso_border, 0.60)` (`border-top` on vertical bars) so the resting edge is slightly more visible and the centered 1px line icon sits at exact symmetry (`6px` on each side inside the `13px` padding box).

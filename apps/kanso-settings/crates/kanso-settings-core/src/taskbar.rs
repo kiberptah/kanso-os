@@ -906,8 +906,8 @@ pub fn render_sfwbar_config(cfg: &TaskbarConfig) -> String {
         sd_bg_size,
         sd_hexpand,
         sd_vexpand,
-        sd_rest_shadow,
-        sd_hover_shadow,
+        sd_rest_border,
+        sd_hover_border,
     ) = if vertical {
         (
             0,
@@ -916,8 +916,8 @@ pub fn render_sfwbar_config(cfg: &TaskbarConfig) -> String {
             format!("{show_desktop_line}px 1px"),
             "true",
             "false",
-            "inset 0 1px 0 alpha(@kanso_border, 0.38)",
-            "inset 0 1px 0 @kanso_border",
+            "border-top: 1px solid alpha(@kanso_border, 0.60);",
+            "border-top-color: @kanso_border;",
         )
     } else {
         (
@@ -927,18 +927,18 @@ pub fn render_sfwbar_config(cfg: &TaskbarConfig) -> String {
             format!("1px {show_desktop_line}px"),
             "false",
             "true",
-            "inset 1px 0 0 alpha(@kanso_border, 0.38)",
-            "inset 1px 0 0 @kanso_border",
+            "border-left: 1px solid alpha(@kanso_border, 0.60);",
+            "border-left-color: @kanso_border;",
         )
     };
     out.push_str(&format!(
-        "button#showdesktop,\nbutton#showdesktop:focus {{\n  min-width: {sd_min_w}px;\n  min-height: {sd_min_h}px;\n  padding: 0px;\n  margin: 0px;\n  border: none;\n  border-radius: {sd_radius};\n  box-shadow: {sd_rest_shadow};\n  outline-style: none;\n  background-color: transparent;\n  background-image: linear-gradient(alpha(@kanso_fg_muted, 0.75), alpha(@kanso_fg_muted, 0.75));\n  background-repeat: no-repeat;\n  background-position: center center;\n  background-size: {sd_bg_size};\n  -GtkWidget-halign: fill;\n  -GtkWidget-valign: fill;\n  -GtkWidget-hexpand: {sd_hexpand};\n  -GtkWidget-vexpand: {sd_vexpand};\n}}\n\n"
+        "button#showdesktop,\nbutton#showdesktop:focus {{\n  min-width: {sd_min_w}px;\n  min-height: {sd_min_h}px;\n  padding: 0px;\n  margin: 0px;\n  border: none;\n  {sd_rest_border}\n  border-radius: {sd_radius};\n  box-shadow: none;\n  outline-style: none;\n  background-color: transparent;\n  background-image: linear-gradient(alpha(@kanso_fg_muted, 0.75), alpha(@kanso_fg_muted, 0.75));\n  background-repeat: no-repeat;\n  background-position: center center;\n  background-size: {sd_bg_size};\n  -GtkWidget-halign: fill;\n  -GtkWidget-valign: fill;\n  -GtkWidget-hexpand: {sd_hexpand};\n  -GtkWidget-vexpand: {sd_vexpand};\n}}\n\n"
     ));
     out.push_str(&format!(
-        "button#showdesktop:hover {{\n  background-color: @kanso_hover;\n  box-shadow: {sd_hover_shadow};\n  background-image: linear-gradient(@kanso_fg, @kanso_fg);\n  background-repeat: no-repeat;\n  background-position: center center;\n  background-size: {sd_bg_size};\n}}\n\n"
+        "button#showdesktop:hover {{\n  background-color: @kanso_hover;\n  {sd_hover_border}\n  background-image: linear-gradient(@kanso_fg, @kanso_fg);\n  background-repeat: no-repeat;\n  background-position: center center;\n  background-size: {sd_bg_size};\n}}\n\n"
     ));
     out.push_str(&format!(
-        "button#showdesktop:active {{\n  background-color: @kanso_active;\n  box-shadow: {sd_hover_shadow};\n  background-image: linear-gradient(@kanso_fg, @kanso_fg);\n  background-repeat: no-repeat;\n  background-position: center center;\n  background-size: {sd_bg_size};\n}}\n\n"
+        "button#showdesktop:active {{\n  background-color: @kanso_active;\n  {sd_hover_border}\n  background-image: linear-gradient(@kanso_fg, @kanso_fg);\n  background-repeat: no-repeat;\n  background-position: center center;\n  background-size: {sd_bg_size};\n}}\n\n"
     ));
     out.push_str(
         "button#showdesktop image {\n  -GtkWidget-visible: false;\n  min-width: 0px;\n  min-height: 0px;\n  padding: 0px;\n  margin: 0px;\n}\n",
@@ -1300,10 +1300,10 @@ mod tests {
         assert!(!docked_h.contains("button#show_desktop"));
         assert!(docked_h.contains("label#clock {\n  padding-left: 4px;\n  padding-right: 8px;\n}"));
         assert!(docked_h.contains("button#showdesktop,\nbutton#showdesktop:focus {"));
-        assert!(docked_h.contains("  min-width: 13px;\n  min-height: 0px;\n  padding: 0px;\n  margin: 0px;\n  border: none;\n  border-radius: 0px;\n  box-shadow: inset 1px 0 0 alpha(@kanso_border, 0.38);"));
+        assert!(docked_h.contains("  min-width: 13px;\n  min-height: 0px;\n  padding: 0px;\n  margin: 0px;\n  border: none;\n  border-left: 1px solid alpha(@kanso_border, 0.60);\n  border-radius: 0px;\n  box-shadow: none;"));
         assert!(docked_h.contains("  background-size: 1px 16px;\n  -GtkWidget-halign: fill;\n  -GtkWidget-valign: fill;\n  -GtkWidget-hexpand: false;\n  -GtkWidget-vexpand: true;"));
-        assert!(docked_h.contains("button#showdesktop:hover {\n  background-color: @kanso_hover;\n  box-shadow: inset 1px 0 0 @kanso_border;"));
-        assert!(docked_h.contains("button#showdesktop:active {\n  background-color: @kanso_active;\n  box-shadow: inset 1px 0 0 @kanso_border;"));
+        assert!(docked_h.contains("button#showdesktop:hover {\n  background-color: @kanso_hover;\n  border-left-color: @kanso_border;"));
+        assert!(docked_h.contains("button#showdesktop:active {\n  background-color: @kanso_active;\n  border-left-color: @kanso_border;"));
         assert!(docked_h.contains("button#showdesktop image {\n  -GtkWidget-visible: false;"));
 
         // Floating horizontal with odd thickness (53px -> 23px odd line, 9px right corner radius)
@@ -1320,9 +1320,9 @@ mod tests {
             edge: TaskbarEdge::Left,
             ..TaskbarConfig::default()
         });
-        assert!(docked_v.contains("  min-width: 0px;\n  min-height: 13px;\n  padding: 0px;\n  margin: 0px;\n  border: none;\n  border-radius: 0px;\n  box-shadow: inset 0 1px 0 alpha(@kanso_border, 0.38);"));
+        assert!(docked_v.contains("  min-width: 0px;\n  min-height: 13px;\n  padding: 0px;\n  margin: 0px;\n  border: none;\n  border-top: 1px solid alpha(@kanso_border, 0.60);\n  border-radius: 0px;\n  box-shadow: none;"));
         assert!(docked_v.contains("  background-size: 16px 1px;\n  -GtkWidget-halign: fill;\n  -GtkWidget-valign: fill;\n  -GtkWidget-hexpand: true;\n  -GtkWidget-vexpand: false;"));
-        assert!(docked_v.contains("button#showdesktop:hover {\n  background-color: @kanso_hover;\n  box-shadow: inset 0 1px 0 @kanso_border;"));
+        assert!(docked_v.contains("button#showdesktop:hover {\n  background-color: @kanso_hover;\n  border-top-color: @kanso_border;"));
 
         // Floating vertical (right edge, 53px -> 23px horizontal line, 9px bottom corner radius)
         let floating_v = render_sfwbar_config(&TaskbarConfig {
