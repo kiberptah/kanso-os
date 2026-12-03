@@ -140,6 +140,10 @@ enum Commands {
         /// Override hover window preview width in pixels (120 to 480, default 200)
         #[arg(long)]
         preview_size: Option<i32>,
+
+        /// Override gap between taskbar app buttons in pixels (0 to 10, default 1)
+        #[arg(long)]
+        app_spacing: Option<i32>,
     },
 
     /// Event-driven Wayfire IPC daemon keeping the focused window at 100% and dimming unfocused windows
@@ -202,6 +206,7 @@ fn main() -> ExitCode {
                 layer,
                 auto_hide,
                 preview_size,
+                app_spacing,
             } => run_taskbar_cli(
                 &paths,
                 dry_run,
@@ -210,6 +215,7 @@ fn main() -> ExitCode {
                 layer,
                 auto_hide,
                 preview_size,
+                app_spacing,
             ),
             Commands::WatchOpacity => match run_opacity_watcher(&paths) {
                 Ok(()) => ExitCode::SUCCESS,
@@ -457,6 +463,7 @@ fn run_input_cli(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn run_taskbar_cli(
     paths: &KansoPaths,
     dry_run: bool,
@@ -465,6 +472,7 @@ fn run_taskbar_cli(
     layer: Option<String>,
     auto_hide: Option<i32>,
     preview_size: Option<i32>,
+    app_spacing: Option<i32>,
 ) -> ExitCode {
     let mut cfg = load_taskbar_config(paths);
     if let Some(edge_str) = edge {
@@ -490,6 +498,9 @@ fn run_taskbar_cli(
     if let Some(px) = preview_size {
         cfg.preview_width_px = px.clamp(120, 480);
     }
+    if let Some(px) = app_spacing {
+        cfg.app_spacing_px = px.clamp(0, 10);
+    }
 
     match apply_taskbar_config(paths, &cfg, dry_run) {
         Ok(actions) => {
@@ -497,12 +508,13 @@ fn run_taskbar_cli(
                 println!("{line}");
             }
             println!(
-                "[PASS] kanso-settings taskbar {} (edge={}, thickness={}px, layer={}, auto_hide={}ms, preview_width={}px)",
+                "[PASS] kanso-settings taskbar {} (edge={}, thickness={}px, layer={}, auto_hide={}ms, app_spacing={}px, preview_width={}px)",
                 if dry_run { "dry-run" } else { "applied" },
                 cfg.edge.as_str(),
                 cfg.thickness_px,
                 cfg.layer.as_str(),
                 cfg.auto_hide_ms,
+                cfg.app_spacing_px,
                 cfg.preview_width_px
             );
             ExitCode::SUCCESS

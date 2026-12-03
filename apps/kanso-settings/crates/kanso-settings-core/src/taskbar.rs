@@ -133,6 +133,7 @@ pub struct TaskbarConfig {
     pub show_labels: bool,
     pub show_tooltips: bool,
     pub preview_width_px: i32,
+    pub app_spacing_px: i32,
     pub group_windows: bool,
     pub filter_workspace: bool,
 
@@ -170,6 +171,7 @@ impl Default for TaskbarConfig {
             show_labels: true,
             show_tooltips: true,
             preview_width_px: 200,
+            app_spacing_px: 1,
             group_windows: true,
             filter_workspace: false,
 
@@ -273,6 +275,7 @@ pub fn parse_sfwbar_config(raw: &str, fallback_font: &str) -> TaskbarConfig {
     let mut in_clock = false;
     let mut explicit_tray_size: Option<i32> = None;
     let mut explicit_preview_width: Option<i32> = None;
+    let mut explicit_app_spacing: Option<i32> = None;
 
     for line in body.lines() {
         let t = line.trim();
@@ -285,6 +288,12 @@ pub fn parse_sfwbar_config(raw: &str, fallback_font: &str) -> TaskbarConfig {
         if let Some(rest) = t.strip_prefix("# kanso_preview_width =") {
             if let Ok(px) = rest.trim().parse::<i32>() {
                 explicit_preview_width = Some(px.clamp(120, 480));
+            }
+            continue;
+        }
+        if let Some(rest) = t.strip_prefix("# kanso_app_spacing =") {
+            if let Ok(px) = rest.trim().parse::<i32>() {
+                explicit_app_spacing = Some(px.clamp(0, 10));
             }
             continue;
         }
@@ -399,14 +408,19 @@ pub fn parse_sfwbar_config(raw: &str, fallback_font: &str) -> TaskbarConfig {
         }
     }
 
-    // Parse CSS properties (font-family, font-size, tray icon size, preview size)
+    // Parse CSS properties (font-family, font-size, app spacing, tray icon size, preview size)
     let mut in_label_css = false;
+    let mut in_taskbar_grid_css = false;
     let mut in_tray_img_css = false;
     let mut in_preview_thumb_css = false;
     for line in css.lines() {
         let t = line.trim();
         if t.starts_with("label {") || t == "label{" {
             in_label_css = true;
+            continue;
+        }
+        if t == "grid#taskbar {" || t == "grid#taskbar{" {
+            in_taskbar_grid_css = true;
             continue;
         }
         if t.starts_with("button#tray_item image") {
@@ -419,6 +433,7 @@ pub fn parse_sfwbar_config(raw: &str, fallback_font: &str) -> TaskbarConfig {
         }
         if t == "}" {
             in_label_css = false;
+            in_taskbar_grid_css = false;
             in_tray_img_css = false;
             in_preview_thumb_css = false;
             continue;
@@ -434,6 +449,15 @@ pub fn parse_sfwbar_config(raw: &str, fallback_font: &str) -> TaskbarConfig {
             } else if let Some(rest) = t.strip_prefix("font-size:") {
                 if let Some(px) = parse_px_i32(rest) {
                     cfg.font_size_px = px.clamp(10, 18);
+                }
+            }
+        } else if in_taskbar_grid_css {
+            if let Some(rest) = t
+                .strip_prefix("-GtkWidget-column-spacing:")
+                .or_else(|| t.strip_prefix("-GtkWidget-row-spacing:"))
+            {
+                if let Some(px) = parse_px_i32(rest) {
+                    cfg.app_spacing_px = px.clamp(0, 10);
                 }
             }
         } else if in_tray_img_css {
@@ -456,6 +480,9 @@ pub fn parse_sfwbar_config(raw: &str, fallback_font: &str) -> TaskbarConfig {
     }
     if let Some(px) = explicit_preview_width {
         cfg.preview_width_px = px;
+    }
+    if let Some(px) = explicit_app_spacing {
+        cfg.app_spacing_px = px;
     }
 
     cfg
@@ -490,6 +517,7 @@ pub fn render_sfwbar_config(cfg: &TaskbarConfig) -> String {
     let font_size = cfg.font_size_px.clamp(10, 18);
     let preview_w = cfg.preview_width_px.clamp(120, 480);
     let preview_h = ((preview_w as f64) * 0.58).round() as i32;
+    let app_spacing = cfg.app_spacing_px.clamp(0, 10);
     let font_family = if cfg.font_family.trim().is_empty() {
         "Plus Jakarta Sans"
     } else {
@@ -506,7 +534,8 @@ pub fn render_sfwbar_config(cfg: &TaskbarConfig) -> String {
         "# Visual colors are inherited from ~/.config/kanso/tokens.css so Dark/Light stays atomic.\n",
     );
     out.push_str(&format!("# kanso_tray_icon_size = {tray_icon_px}\n"));
-    out.push_str(&format!("# kanso_preview_width = {preview_w}\n\n"));
+    out.push_str(&format!("# kanso_preview_width = {preview_w}\n"));
+    out.push_str(&format!("# kanso_app_spacing = {app_spacing}\n\n"));
     out.push_str("Set ImagePath = \"icons/misc\"\n");
     out.push_str(&format!("Set ThicknessHint = \"{thickness}px\"\n\n"));
     out.push_str("include \"winops.widget\"\n\n");
@@ -715,6 +744,14 @@ pub fn render_sfwbar_config(cfg: &TaskbarConfig) -> String {
     );
     out.push_str(&format!(
         "grid#layout,\ngrid#taskbar,\ngrid#tray {{\n  -GtkWidget-direction: {flow_dir};\n  -GtkWidget-row-homogeneous: false;\n  -GtkWidget-column-homogeneous: false;\n}}\n\n"
+    ));
+    let spacing_prop = if vertical {
+        "-GtkWidget-row-spacing"
+    } else {
+        "-GtkWidget-column-spacing"
+    };
+    out.push_str(&format!(
+        "grid#taskbar {{\n  {spacing_prop}: {app_spacing}px;\n}}\n\n"
     ));
     out.push_str(&format!(
         "label {{\n  font-family: \"{font_family}\", sans-serif;\n  font-size: {font_size}px;\n  color: @kanso_fg;\n}}\n\n"
@@ -996,9 +1033,12 @@ mod tests {
     fn roundtrip_default_and_custom_sfwbar_config() {
         let def = TaskbarConfig::default();
         assert!(def.group_windows);
+        assert_eq!(def.app_spacing_px, 1);
         let rendered_def = render_sfwbar_config(&def);
         assert!(rendered_def.starts_with("#Api2\n"));
         assert!(!rendered_def.contains("# kanso_button_min_width"));
+        assert!(rendered_def.contains("# kanso_app_spacing = 1"));
+        assert!(rendered_def.contains("grid#taskbar {\n  -GtkWidget-column-spacing: 1px;\n}"));
         assert!(rendered_def.contains("edge = \"bottom\""));
         assert!(rendered_def.contains("exclusive_zone = \"auto\""));
         assert!(rendered_def.contains("mirror = \"*\""));
@@ -1031,6 +1071,7 @@ mod tests {
             show_labels: false,
             show_tooltips: true,
             preview_width_px: 300,
+            app_spacing_px: 6,
             group_windows: false,
             filter_workspace: true,
             show_start_button: true,
@@ -1067,6 +1108,8 @@ mod tests {
         assert!(rendered_custom.contains("window#taskbar_preview"));
         assert!(rendered_custom.contains("box#taskbar_preview_card"));
         assert!(rendered_custom.contains("# kanso_preview_width = 300"));
+        assert!(rendered_custom.contains("# kanso_app_spacing = 6"));
+        assert!(rendered_custom.contains("grid#taskbar {\n  -GtkWidget-column-spacing: 6px;\n}"));
         assert!(rendered_custom
             .contains("#taskbar_preview_thumb {\n  min-width: 300px;\n  min-height: 174px;\n}"));
         assert!(rendered_custom.contains("min-width: 18px;"));
@@ -1098,12 +1141,14 @@ mod tests {
             edge: TaskbarEdge::Left,
             clock_show_date: true,
             tray_icon_size_px: 14,
+            app_spacing_px: 4,
             ..TaskbarConfig::default()
         };
         let rendered = render_sfwbar_config(&cfg);
         assert!(rendered.contains("edge = \"left\""));
         assert!(rendered.contains("-GtkWidget-direction: left;"));
         assert!(rendered.contains("-GtkWidget-direction: bottom;"));
+        assert!(rendered.contains("grid#taskbar {\n  -GtkWidget-row-spacing: 4px;\n}"));
         assert!(rendered.contains("cols = 1"));
         assert!(rendered.contains("-GtkWidget-vexpand: true;"));
         assert!(rendered.contains("border-right: 1px solid @kanso_border;"));
@@ -1118,7 +1163,19 @@ mod tests {
         let parsed = parse_sfwbar_config(&rendered, "Plus Jakarta Sans");
         assert_eq!(parsed.edge, TaskbarEdge::Left);
         assert_eq!(parsed.tray_icon_size_px, 14);
+        assert_eq!(parsed.app_spacing_px, 4);
         assert!(parsed.clock_show_date);
+
+        // Zero spacing roundtrips cleanly without falling back to default 1px
+        let zero_gap = TaskbarConfig {
+            app_spacing_px: 0,
+            ..TaskbarConfig::default()
+        };
+        let rendered_zero = render_sfwbar_config(&zero_gap);
+        assert!(rendered_zero.contains("# kanso_app_spacing = 0"));
+        assert!(rendered_zero.contains("grid#taskbar {\n  -GtkWidget-column-spacing: 0px;\n}"));
+        let parsed_zero = parse_sfwbar_config(&rendered_zero, "Plus Jakarta Sans");
+        assert_eq!(parsed_zero.app_spacing_px, 0);
 
         // Icon-only horizontal bar keeps natural taskbar height (no min-height on grid#ebox)
         // and leaves min-width at 0px so sfwbar matches button width to actual height dynamically.

@@ -1,0 +1,31 @@
+--- a/src/gui/css.c	2026-12-02 19:41:42.449930987 -0500
++++ b/src/gui/css.c	2026-12-02 19:41:42.462891537 -0500
+@@ -105,6 +105,15 @@
+     gtk_widget_style_get(base_widget_get_child(widget), "max-height", &x,NULL);
+     base_widget_set_max_height(widget, x);
+   }
++  if(GTK_IS_GRID(widget))
++  {
++    gtk_widget_style_get(widget, "row-spacing", &x, NULL);
++    if(gtk_grid_get_row_spacing(GTK_GRID(widget)) != x)
++      gtk_grid_set_row_spacing(GTK_GRID(widget), x);
++    gtk_widget_style_get(widget, "column-spacing", &x, NULL);
++    if(gtk_grid_get_column_spacing(GTK_GRID(widget)) != x)
++      gtk_grid_set_column_spacing(GTK_GRID(widget), x);
++  }
+ }
+ 
+ static void css_style_updated ( GtkWidget *widget )
+@@ -153,6 +162,12 @@
+       g_param_spec_boolean("column-homogeneous","column homogeneous",
+         "make all columns within the grid equal width", TRUE,
+         G_PARAM_READABLE));
++  gtk_widget_class_install_style_property(widget_class,
++      g_param_spec_uint("row-spacing", "row spacing",
++        "spacing between rows in a grid", 0, G_MAXUINT, 0, G_PARAM_READABLE));
++  gtk_widget_class_install_style_property(widget_class,
++      g_param_spec_uint("column-spacing", "column spacing",
++        "spacing between columns in a grid", 0, G_MAXUINT, 0, G_PARAM_READABLE));
+ 
+   static GEnumValue dir_types [] = {
+     {GTK_POS_TOP,"top","top"},

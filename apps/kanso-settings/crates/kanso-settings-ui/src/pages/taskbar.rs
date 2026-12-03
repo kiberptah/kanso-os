@@ -29,6 +29,7 @@ struct TaskbarHandles {
     group_windows: Switch,
     show_labels: Switch,
     filter_workspace: Switch,
+    app_spacing: EditableSlider,
     show_tooltips: Switch,
     preview_width: EditableSlider,
 
@@ -246,6 +247,18 @@ pub fn build_taskbar_page(paths: KansoPaths) -> (GtkBox, ScrolledWindow, PageUnd
         "Show only windows from the active workspace.",
         initial.filter_workspace,
     );
+    let app_spacing = EditableSlider::add_row(
+        &list_card,
+        "App Spacing",
+        "Gap between app buttons on the taskbar (default 1 px).",
+        0.0,
+        10.0,
+        1.0,
+        initial.app_spacing_px as f64,
+        1.0,
+        0,
+        Some("px"),
+    );
     add_card_separator(&list_card);
     let show_tooltips = add_switch_row(
         &list_card,
@@ -351,6 +364,7 @@ pub fn build_taskbar_page(paths: KansoPaths) -> (GtkBox, ScrolledWindow, PageUnd
         group_windows,
         show_labels,
         filter_workspace,
+        app_spacing,
         show_tooltips,
         preview_width,
         show_start,
@@ -566,6 +580,14 @@ pub fn build_taskbar_page(paths: KansoPaths) -> (GtkBox, ScrolledWindow, PageUnd
         &apply_live_now,
         &record_history_now,
         |c, v| c.auto_hide_ms = v.round() as i32,
+    );
+    wire_slider(
+        &handles.app_spacing,
+        &state,
+        &suppress,
+        &apply_live_now,
+        &record_history_now,
+        |c, v| c.app_spacing_px = v.round() as i32,
     );
     wire_slider(
         &handles.preview_width,
@@ -829,6 +851,7 @@ fn sync_widgets(h: &TaskbarHandles, cfg: &TaskbarConfig, suppress: &Rc<Cell<bool
     h.group_windows.set_active(cfg.group_windows);
     h.show_labels.set_active(cfg.show_labels);
     h.filter_workspace.set_active(cfg.filter_workspace);
+    h.app_spacing.set_value_quiet(cfg.app_spacing_px as f64);
     h.show_tooltips.set_active(cfg.show_tooltips);
     h.preview_width.set_value_quiet(cfg.preview_width_px as f64);
 
