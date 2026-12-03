@@ -161,6 +161,11 @@ class TestKansoThemeToggle(unittest.TestCase):
         self.assertIn("background-image: image(alpha(@kanso_accent, 0.50));", gtk3_css)
         self.assertIn("color: @kanso_fg;", gtk3_css)
 
+        # Translucent selection tokens shared with patched Thunar Icon/Compact views
+        self.assertIn("@define-color kanso_thunar_selected_bg          alpha(@kanso_accent, 0.44);", gtk3_css)
+        self.assertIn("@define-color kanso_thunar_selected_hover_bg    alpha(@kanso_accent, 0.50);", gtk3_css)
+        self.assertIn("@define-color kanso_thunar_selected_bg_backdrop alpha(@kanso_accent, 0.28);", gtk3_css)
+
         # Row spacing & 1px transparent gap between adjacent hover/selection highlights
         self.assertIn("-GtkTreeView-vertical-separator: 3;", gtk3_css)
         self.assertIn(".thunar .standard-view treeview.view:selected:not(:drop(active))", gtk3_css)
@@ -168,11 +173,12 @@ class TestKansoThemeToggle(unittest.TestCase):
         self.assertIn("border-bottom: 1px solid transparent;", gtk3_css)
         self.assertIn("background-clip: padding-box;", gtk3_css)
 
-        # Thunar's built-in per-file Cairo highlighter must default off so selected rows obey the 1px CSS gap
+        # Patched Thunar keeps per-folder highlight colors enabled while obeying the 1px CSS gap and translucent selection
         thunar_xml = (SKEL_DIR / ".config" / "xfce4" / "xfconf" / "xfce-perchannel-xml" / "thunar.xml").read_text(
             encoding="utf-8"
         )
-        self.assertIn('name="misc-highlighting-enabled" type="bool" value="false"', thunar_xml)
+        self.assertIn('name="misc-highlighting-enabled" type="bool" value="true"', thunar_xml)
+        self.assertTrue((REPO_ROOT / "packages" / "thunar" / "row-highlight-spacing.patch").is_file())
 
     def test_systemic_fluent_icon_overlay_defaults_and_build(self) -> None:
         self.assertIn(

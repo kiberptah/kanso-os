@@ -1,0 +1,169 @@
+diff -ruN orig/thunar/thunar-standard-view.c mod/thunar/thunar-standard-view.c
+--- orig/thunar/thunar-standard-view.c	2026-09-12 02:22:23.000000000 -0400
++++ mod/thunar/thunar-standard-view.c	2026-12-03 16:28:19.118615346 -0500
+@@ -4772,13 +4772,16 @@
+       -1, NULL);
+     }
+ 
+-  /* if highlighting is enabled; add our custom css. */
+-  if (show_highlight)
++  /* On GtkTreeView (Details view), keep GTK3 CSS selection rendering so translucent selections
++   * and border-bottom row gaps stay intact alongside per-file highlight colors. Only suppress
++   * GTK's square selection box on icon/compact views where thunar_util_clip_view_background
++   * draws rounded selection corners. */
++  if (show_highlight && !GTK_IS_TREE_VIEW (view))
+     gtk_style_context_add_provider (
+     context,
+     GTK_STYLE_PROVIDER (standard_view->priv->css_provider),
+     GTK_STYLE_PROVIDER_PRIORITY_USER);
+-  /* if highlighting is disabled; drop our custom css */
++  /* if highlighting is disabled or tree view; drop our custom css */
+   else
+     gtk_style_context_remove_provider (context, GTK_STYLE_PROVIDER (standard_view->priv->css_provider));
+ 
+diff -ruN orig/thunar/thunar-util.c mod/thunar/thunar-util.c
+--- orig/thunar/thunar-util.c	2026-09-12 02:22:23.000000000 -0400
++++ mod/thunar/thunar-util.c	2026-12-03 16:28:19.936631745 -0500
+@@ -1013,7 +1013,10 @@
+   GdkRGBA         *color = NULL;
+   GdkRGBA          highlight_color_rgba;
+   gboolean         color_selected = (flags & GTK_CELL_RENDERER_SELECTED) != 0;
++  gboolean         color_prelit = (flags & GTK_CELL_RENDERER_PRELIT) != 0;
++  gboolean         is_tree_view = GTK_IS_TREE_VIEW (widget);
+   gboolean         rounded_corners;
++  gboolean         use_color_alpha = FALSE;
+   gchar           *highlight_color;
+   gdouble          radius = 0.0;
+   gint             side = DRAW_ON_ALL_SIDES;
+@@ -1025,9 +1028,47 @@
+                 "rounded-corners", &rounded_corners,
+                 NULL);
+ 
++  /* check the state of our window (active/backdrop) */
++  toplevel = gtk_widget_get_toplevel (widget);
++  if (GTK_IS_WINDOW (toplevel) && gtk_window_is_active (GTK_WINDOW (toplevel)))
++    window_is_backdrop = FALSE;
++
++  /* On GtkTreeView (Details view), let native GTK3 CSS render selection/hover
++   * backgrounds directly so translucent selections and border-bottom row gaps
++   * stay intact. Only paint custom per-file highlight colors here (preserving
++   * the icon cell badge when a custom-highlighted row is selected). */
++  if (is_tree_view && (highlight_color == NULL || (color_selected && !THUNAR_IS_ICON_RENDERER (cell))))
++    {
++      g_free (highlight_color);
++      return;
++    }
++
+   cairo_save (cr);
+ 
+-  if (G_LIKELY (rounded_corners))
++  context = gtk_widget_get_style_context (widget);
++
++  if (is_tree_view)
++    {
++      GtkBorder     border = { 0 };
++      GtkStateFlags border_state = (gtk_style_context_get_state (context) & ~GTK_STATE_FLAG_DROP_ACTIVE)
++                                   | GTK_STATE_FLAG_SELECTED;
++
++      gtk_style_context_save (context);
++      gtk_style_context_set_state (context, border_state);
++      gtk_style_context_get_border (context, border_state, &border);
++      gtk_style_context_restore (context);
++
++      if (border.bottom > 0 && background_area->height > border.bottom)
++        {
++          cairo_rectangle (cr,
++                           background_area->x,
++                           background_area->y,
++                           background_area->width,
++                           background_area->height - border.bottom);
++          cairo_clip (cr);
++        }
++    }
++  else if (G_LIKELY (rounded_corners))
+     {
+       /* determine radius & the side to draw the rounded corners */
+       thunar_util_determine_corner_properties (widget, cell,
+@@ -1039,27 +1080,35 @@
+ 
+   if (G_UNLIKELY (highlight_color != NULL))
+     {
+-      gdk_rgba_parse (&highlight_color_rgba, highlight_color);
+-      color = gdk_rgba_copy (&highlight_color_rgba);
++      if (gdk_rgba_parse (&highlight_color_rgba, highlight_color))
++        color = gdk_rgba_copy (&highlight_color_rgba);
+     }
+ 
+-  /* check the state of our window (active/backdrop) */
+-  toplevel = gtk_widget_get_toplevel (widget);
+-  if (GTK_IS_WINDOW (toplevel) && gtk_window_is_active (GTK_WINDOW (toplevel)))
+-    window_is_backdrop = FALSE;
+-
+   /**
+-   * If the item is selected then paint the background area with the theme's selected item's color.
+-   * To distinguish between highlighted & non highlighted files, the background area of icon renderer
+-   * is left untouched if it already has a highlight color
++   * If the item is selected (in icon/compact views) then paint the background area with the theme's
++   * selected item's color. To distinguish between highlighted & non highlighted files, the background
++   * area of icon renderer is left untouched if it already has a highlight color.
+    **/
+-  if (G_UNLIKELY (color_selected && !(THUNAR_IS_ICON_RENDERER (cell) && highlight_color != NULL)))
++  if (G_UNLIKELY (!is_tree_view && color_selected && !(THUNAR_IS_ICON_RENDERER (cell) && highlight_color != NULL)))
+     {
+-      context = gtk_widget_get_style_context (widget);
+       if (window_is_backdrop)
+-        gtk_style_context_lookup_color (context, "theme_unfocused_selected_bg_color", &highlight_color_rgba);
++        {
++          if (gtk_style_context_lookup_color (context, "kanso_thunar_selected_bg_backdrop", &highlight_color_rgba))
++            use_color_alpha = TRUE;
++          else
++            gtk_style_context_lookup_color (context, "theme_unfocused_selected_bg_color", &highlight_color_rgba);
++        }
++      else if (color_prelit && gtk_style_context_lookup_color (context, "kanso_thunar_selected_hover_bg", &highlight_color_rgba))
++        {
++          use_color_alpha = TRUE;
++        }
+       else
+-        gtk_style_context_lookup_color (context, "theme_selected_bg_color", &highlight_color_rgba);
++        {
++          if (gtk_style_context_lookup_color (context, "kanso_thunar_selected_bg", &highlight_color_rgba))
++            use_color_alpha = TRUE;
++          else
++            gtk_style_context_lookup_color (context, "theme_selected_bg_color", &highlight_color_rgba);
++        }
+ 
+       if (color)
+         gdk_rgba_free (color);
+@@ -1068,9 +1117,31 @@
+ 
+   if (G_LIKELY (color != NULL))
+     {
++      gdouble paint_alpha = use_color_alpha ? 1.0 : (window_is_backdrop ? ALPHA_BACKDROP : ALPHA_FOCUSED);
+       gdk_cairo_set_source_rgba (cr, color);
+       gdk_rgba_free (color);
+-      cairo_paint_with_alpha (cr, window_is_backdrop ? ALPHA_BACKDROP : ALPHA_FOCUSED);
++      cairo_paint_with_alpha (cr, paint_alpha);
++
++      /* Preserve CSS hover feedback over unselected custom-highlighted rows in Details view */
++      if (is_tree_view && color_prelit && !color_selected)
++        {
++          GtkStateFlags prelit_state = (gtk_style_context_get_state (context)
++                                        & ~(GTK_STATE_FLAG_SELECTED | GTK_STATE_FLAG_DROP_ACTIVE))
++                                       | GTK_STATE_FLAG_PRELIGHT;
++          if (window_is_backdrop)
++            prelit_state |= GTK_STATE_FLAG_BACKDROP;
++          else
++            prelit_state &= ~GTK_STATE_FLAG_BACKDROP;
++
++          gtk_style_context_save (context);
++          gtk_style_context_set_state (context, prelit_state);
++          gtk_render_background (context, cr,
++                                 background_area->x,
++                                 background_area->y,
++                                 background_area->width,
++                                 background_area->height);
++          gtk_style_context_restore (context);
++        }
+     }
+ 
+   g_free (highlight_color);

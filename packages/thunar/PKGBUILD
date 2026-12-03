@@ -1,0 +1,71 @@
+# Maintainer: Kanso OS <https://github.com/kiberptah/kanso-os>
+# Based on Arch Linux official thunar PKGBUILD (4.20.10-1) with Kanso OS patches:
+#   - row-highlight-spacing.patch: preserve GTK3 CSS translucent selections and
+#     border-bottom row gaps in Details view alongside per-folder highlight colors,
+#     and honor kanso_thunar_selected_bg* CSS color tokens in Icon/Compact views
+
+pkgname=thunar
+pkgver=4.20.10
+pkgrel=1.1
+pkgdesc='Modern, fast and easy-to-use file manager for Xfce (with Kanso OS row-spacing and translucent highlight patch)'
+arch=('x86_64')
+url='https://docs.xfce.org/xfce/thunar/start'
+license=('GPL-2.0-or-later' 'LGPL-2.1-only')
+depends=(
+  'desktop-file-utils'
+  'exo'
+  'hicolor-icon-theme'
+  'libexif'
+  'libgudev'
+  'libnotify'
+  'libxfce4ui'
+  'libxfce4util'
+  'pcre2'
+)
+makedepends=(
+  'glib2-devel'
+  'gobject-introspection'
+)
+optdepends=(
+  'catfish: file searching'
+  'gvfs: trash support, mounting with udisk and remote filesystems'
+  'tumbler: thumbnail previews'
+  'thunar-volman: removable device management'
+  'thunar-archive-plugin: archive creation and extraction'
+  'thunar-media-tags-plugin: view/edit ID3/OGG tags'
+)
+source=(
+  "https://archive.xfce.org/src/xfce/${pkgname}/${pkgver%.*}/${pkgname}-${pkgver}.tar.bz2"
+  'row-highlight-spacing.patch'
+)
+sha256sums=(
+  'a5a32b51028dc821155e44cdec025fe70398bae193c619ae6ba8b1babf6f49f1'
+  'bdd8fb33f662f0e343eeb30eee89c46eaebcc9817264ff1d5b2c420234efeef0'
+)
+
+prepare() {
+  cd "${pkgname}-${pkgver}"
+  patch -Np1 -i "${srcdir}/row-highlight-spacing.patch"
+}
+
+build() {
+  cd "${pkgname}-${pkgver}"
+  ./configure \
+    --prefix=/usr \
+    --sysconfdir=/etc \
+    --enable-gio-unix \
+    --enable-gudev \
+    --enable-notifications \
+    --enable-exif \
+    --enable-pcre2 \
+    --enable-introspection=yes \
+    --disable-tpa-plugin \
+    --disable-gtk-doc \
+    --disable-debug
+  make
+}
+
+package() {
+  cd "${pkgname}-${pkgver}"
+  make DESTDIR="${pkgdir}" install
+}

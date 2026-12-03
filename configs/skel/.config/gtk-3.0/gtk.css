@@ -129,6 +129,11 @@ scrolledwindow > viewport {
     color: @kanso_fg;
 }
 
+/* Translucent selection tokens shared with patched Thunar Icon/Compact views */
+@define-color kanso_thunar_selected_bg          alpha(@kanso_accent, 0.44);
+@define-color kanso_thunar_selected_hover_bg    alpha(@kanso_accent, 0.50);
+@define-color kanso_thunar_selected_bg_backdrop alpha(@kanso_accent, 0.28);
+
 /* Thunar file & sidebar rows: +1px vertical pitch with a 1px transparent gap between hover/selection highlights */
 .thunar .standard-view treeview.view,
 .thunar .sidebar treeview.view,
