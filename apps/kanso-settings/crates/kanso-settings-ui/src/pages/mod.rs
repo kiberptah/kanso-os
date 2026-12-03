@@ -12,7 +12,7 @@ use gtk::prelude::*;
 use gtk::{
     Align, Box as GtkBox, Button, Entry, IconSize, Image, Label, ListBox, ListBoxRow, MenuButton,
     Orientation, PolicyType, Popover, PopoverConstraint, PositionType, Scale, ScrolledWindow,
-    SearchEntry, SelectionMode, Viewport, Widget,
+    SearchEntry, SelectionMode, Separator, Viewport, Widget,
 };
 use kanso_settings_core::acrylic::refocus_process_view_if_active;
 use std::cell::{Cell, RefCell};
@@ -895,6 +895,13 @@ pub fn make_card(title: &str, subtitle: Option<&str>) -> GtkBox {
     }
 
     card
+}
+
+/// Inserts a subtle horizontal separator between related groups inside a card.
+pub fn add_card_separator(card: &GtkBox) {
+    let sep = Separator::new(Orientation::Horizontal);
+    sep.style_context().add_class("kanso-card-sep");
+    card.pack_start(&sep, false, false, 2);
 }
 
 /// Creates a clean horizontal key/description + control row inside a card.

@@ -1,6 +1,6 @@
 use crate::pages::{
-    make_card, make_page_scaffold_with_undo, make_setting_row, schedule_refocus_own_window,
-    DropdownButton, EditableSlider, PageUndoHandle,
+    add_card_separator, make_card, make_page_scaffold_with_undo, make_setting_row,
+    schedule_refocus_own_window, DropdownButton, EditableSlider, PageUndoHandle,
 };
 use gtk::glib::{self, SourceId};
 use gtk::prelude::*;
@@ -10,7 +10,7 @@ use kanso_settings_core::history::UndoStack;
 use kanso_settings_core::paths::KansoPaths;
 use kanso_settings_core::taskbar::{
     apply_taskbar_config, load_taskbar_config, restart_sfwbar, TaskbarConfig, TaskbarEdge,
-    TaskbarGrouping, TaskbarLayer, TaskbarMonitorMode,
+    TaskbarLayer, TaskbarMonitorMode,
 };
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -26,14 +26,11 @@ struct TaskbarHandles {
     margin: EditableSlider,
     auto_hide: EditableSlider,
 
-    grouping_dd: DropdownButton,
-    show_icons: Switch,
+    group_windows: Switch,
     show_labels: Switch,
+    filter_workspace: Switch,
     show_tooltips: Switch,
     preview_width: EditableSlider,
-    sort_windows: Switch,
-    filter_workspace: Switch,
-    button_width: EditableSlider,
 
     show_start: Switch,
     show_files: Switch,
@@ -236,17 +233,20 @@ pub fn build_taskbar_page(paths: KansoPaths) -> (GtkBox, ScrolledWindow, PageUnd
 
     // ── Card 2: Window List ─────────────────────────────────────────────────
     let list_card = make_card("Window List", None);
-
-    let (group_row, group_ctrl) = make_setting_row("Window Grouping", "");
-    let grouping_dd = DropdownButton::new(
-        &[TaskbarGrouping::Off.label(), TaskbarGrouping::Popup.label()],
-        initial.group_windows.label(),
+    let group_windows = add_switch_row(
+        &list_card,
+        "Window Grouping",
+        "Combine open windows of the same app into a single taskbar button.",
+        initial.group_windows,
     );
-    group_ctrl.pack_start(&grouping_dd.button, false, false, 0);
-    list_card.pack_start(&group_row, false, false, 0);
-
-    let show_icons = add_switch_row(&list_card, "Show App Icons", "", initial.show_icons);
     let show_labels = add_switch_row(&list_card, "Show Window Titles", "", initial.show_labels);
+    let filter_workspace = add_switch_row(
+        &list_card,
+        "Current Workspace Only",
+        "Show only windows from the active workspace.",
+        initial.filter_workspace,
+    );
+    add_card_separator(&list_card);
     let show_tooltips = add_switch_row(
         &list_card,
         "Show Hover Previews",
@@ -261,30 +261,6 @@ pub fn build_taskbar_page(paths: KansoPaths) -> (GtkBox, ScrolledWindow, PageUnd
         480.0,
         10.0,
         initial.preview_width_px as f64,
-        1.0,
-        0,
-        Some("px"),
-    );
-    let sort_windows = add_switch_row(
-        &list_card,
-        "Auto-Sort Windows",
-        "Turn off to drag and reorder taskbar buttons immediately (works with or without grouping).",
-        initial.sort_windows,
-    );
-    let filter_workspace = add_switch_row(
-        &list_card,
-        "Current Workspace Only",
-        "Show only windows from the active workspace.",
-        initial.filter_workspace,
-    );
-    let button_width = EditableSlider::add_row(
-        &list_card,
-        "Task Button Size",
-        "Minimum button width when window labels are shown (icon-only buttons always match taskbar height as squares).",
-        0.0,
-        220.0,
-        2.0,
-        initial.button_min_width_px as f64,
         1.0,
         0,
         Some("px"),
@@ -372,14 +348,11 @@ pub fn build_taskbar_page(paths: KansoPaths) -> (GtkBox, ScrolledWindow, PageUnd
         size_pct,
         margin,
         auto_hide,
-        grouping_dd,
-        show_icons,
+        group_windows,
         show_labels,
+        filter_workspace,
         show_tooltips,
         preview_width,
-        sort_windows,
-        filter_workspace,
-        button_width,
         show_start,
         show_files,
         show_tray,
@@ -552,22 +525,6 @@ pub fn build_taskbar_page(paths: KansoPaths) -> (GtkBox, ScrolledWindow, PageUnd
             }
         });
     }
-    {
-        let state = state.clone();
-        let suppress = suppress.clone();
-        let schedule = schedule_live_apply.clone();
-        let record = record_history_now.clone();
-        handles.grouping_dd.connect_selected(move |idx, _| {
-            if suppress.get() {
-                return;
-            }
-            if let Some(&grouping) = TaskbarGrouping::ALL.get(idx) {
-                state.borrow_mut().group_windows = grouping;
-                schedule();
-                record();
-            }
-        });
-    }
 
     // Wire sliders (apply & restart sfwbar ONLY on release / text commit — never mid-drag)
     wire_slider(
@@ -611,14 +568,6 @@ pub fn build_taskbar_page(paths: KansoPaths) -> (GtkBox, ScrolledWindow, PageUnd
         |c, v| c.auto_hide_ms = v.round() as i32,
     );
     wire_slider(
-        &handles.button_width,
-        &state,
-        &suppress,
-        &apply_live_now,
-        &record_history_now,
-        |c, v| c.button_min_width_px = v.round() as i32,
-    );
-    wire_slider(
         &handles.preview_width,
         &state,
         &suppress,
@@ -637,12 +586,12 @@ pub fn build_taskbar_page(paths: KansoPaths) -> (GtkBox, ScrolledWindow, PageUnd
 
     // Wire switches
     wire_switch(
-        &handles.show_icons,
+        &handles.group_windows,
         &state,
         &suppress,
         &schedule_live_apply,
         &record_history_now,
-        |c, b| c.show_icons = b,
+        |c, b| c.group_windows = b,
     );
     wire_switch(
         &handles.show_labels,
@@ -653,28 +602,20 @@ pub fn build_taskbar_page(paths: KansoPaths) -> (GtkBox, ScrolledWindow, PageUnd
         |c, b| c.show_labels = b,
     );
     wire_switch(
-        &handles.show_tooltips,
-        &state,
-        &suppress,
-        &schedule_live_apply,
-        &record_history_now,
-        |c, b| c.show_tooltips = b,
-    );
-    wire_switch(
-        &handles.sort_windows,
-        &state,
-        &suppress,
-        &schedule_live_apply,
-        &record_history_now,
-        |c, b| c.sort_windows = b,
-    );
-    wire_switch(
         &handles.filter_workspace,
         &state,
         &suppress,
         &schedule_live_apply,
         &record_history_now,
         |c, b| c.filter_workspace = b,
+    );
+    wire_switch(
+        &handles.show_tooltips,
+        &state,
+        &suppress,
+        &schedule_live_apply,
+        &record_history_now,
+        |c, b| c.show_tooltips = b,
     );
     wire_switch(
         &handles.show_start,
@@ -885,15 +826,11 @@ fn sync_widgets(h: &TaskbarHandles, cfg: &TaskbarConfig, suppress: &Rc<Cell<bool
     h.margin.set_value_quiet(cfg.margin_px as f64);
     h.auto_hide.set_value_quiet(cfg.auto_hide_ms as f64);
 
-    h.grouping_dd.set_label_quiet(cfg.group_windows.label());
-    h.show_icons.set_active(cfg.show_icons);
+    h.group_windows.set_active(cfg.group_windows);
     h.show_labels.set_active(cfg.show_labels);
+    h.filter_workspace.set_active(cfg.filter_workspace);
     h.show_tooltips.set_active(cfg.show_tooltips);
     h.preview_width.set_value_quiet(cfg.preview_width_px as f64);
-    h.sort_windows.set_active(cfg.sort_windows);
-    h.filter_workspace.set_active(cfg.filter_workspace);
-    h.button_width
-        .set_value_quiet(cfg.button_min_width_px as f64);
 
     h.show_start.set_active(cfg.show_start_button);
     h.show_files.set_active(cfg.show_files_button);

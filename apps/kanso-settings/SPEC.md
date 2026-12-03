@@ -14,7 +14,7 @@
 3. **Fonts Page (`--page fonts`):**
    * Dedicated Fonts menu with searchable popover picker, automatic script/language deduplication, curated optional UI fonts (`Plus Jakarta Sans` default, `Geist`, `Outfit`, `Inter`, `IBM Plex Sans`, `Noto Sans`) and monospace fonts (`JetBrainsMono Nerd Font`, `CaskaydiaCove Nerd Font`, `IBM Plex Mono`), and atomic sync across GTK3/GTK4, `qt5ct`/`qt6ct`, `fontconfig` (with automatic multilingual script companion & fallback aliases), `foot.ini`, `rofi`, `swaync`, `hyprlock`, and `wayfire.ini` (`pixdecor`), plus fixed bottom **Undo/Redo**.
 4. **Taskbar Page (`--page taskbar`):**
-   * Native `sfwbar` wrapper configuring screen edge (`bottom`/`top`/`left`/`right`), monitor mirroring, layer, thickness, length, margin, auto-hide delay, window list grouping/icons/labels/sorting/workspace filter/button width, module toggles, and clock/typography options with live `sfwbar` reload, headless `kanso-settings taskbar --dry-run`, and fixed bottom **Undo/Redo**.
+   * Native `sfwbar` wrapper configuring screen edge (`bottom`/`top`/`left`/`right`), monitor mirroring, layer, thickness, length, margin, auto-hide delay, window list grouping/titles/workspace filter/hover previews, module toggles, and clock/typography options with live `sfwbar` reload, headless `kanso-settings taskbar --dry-run`, and fixed bottom **Undo/Redo**.
 5. **Input Page (`--page input`):**
    * Live Mouse sensitivity, libinput acceleration profile, scroll speed, natural scroll, left-handed mode, middle-click emulation, cursor size, Touchpad gestures, and Keyboard repeat/XKB layout with fixed bottom **Undo/Redo**.
 6. **System Updates Page (`--page updates`, under the bottom `SYSTEM` category):**

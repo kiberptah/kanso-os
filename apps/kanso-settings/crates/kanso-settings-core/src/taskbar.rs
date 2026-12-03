@@ -117,38 +117,6 @@ impl TaskbarMonitorMode {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum TaskbarGrouping {
-    Off,
-    Popup,
-}
-
-impl TaskbarGrouping {
-    pub const ALL: &'static [TaskbarGrouping] = &[TaskbarGrouping::Off, TaskbarGrouping::Popup];
-
-    pub fn as_str(self) -> &'static str {
-        match self {
-            TaskbarGrouping::Off => "false",
-            TaskbarGrouping::Popup => "popup",
-        }
-    }
-
-    pub fn label(self) -> &'static str {
-        match self {
-            TaskbarGrouping::Off => "Never Combine",
-            TaskbarGrouping::Popup => "Group by App (Popup)",
-        }
-    }
-
-    pub fn parse(raw: &str) -> Option<Self> {
-        match raw.trim().trim_matches('"').to_ascii_lowercase().as_str() {
-            "false" | "off" | "none" => Some(TaskbarGrouping::Off),
-            "popup" | "true" => Some(TaskbarGrouping::Popup),
-            _ => None,
-        }
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TaskbarConfig {
     // Position & geometry
@@ -162,14 +130,11 @@ pub struct TaskbarConfig {
     pub auto_hide_ms: i32,
 
     // Window list (taskbar widget)
-    pub show_icons: bool,
     pub show_labels: bool,
     pub show_tooltips: bool,
     pub preview_width_px: i32,
-    pub group_windows: TaskbarGrouping,
-    pub sort_windows: bool,
+    pub group_windows: bool,
     pub filter_workspace: bool,
-    pub button_min_width_px: i32,
 
     // Modules & quick actions
     pub show_start_button: bool,
@@ -202,14 +167,11 @@ impl Default for TaskbarConfig {
             layer: TaskbarLayer::Top,
             auto_hide_ms: 0,
 
-            show_icons: true,
             show_labels: true,
             show_tooltips: true,
             preview_width_px: 200,
-            group_windows: TaskbarGrouping::Off,
-            sort_windows: false,
+            group_windows: true,
             filter_workspace: false,
-            button_min_width_px: 110,
 
             show_start_button: true,
             show_files_button: true,
@@ -309,18 +271,11 @@ pub fn parse_sfwbar_config(raw: &str, fallback_font: &str) -> TaskbarConfig {
 
     let mut in_taskbar = false;
     let mut in_clock = false;
-    let mut explicit_btn_width: Option<i32> = None;
     let mut explicit_tray_size: Option<i32> = None;
     let mut explicit_preview_width: Option<i32> = None;
 
     for line in body.lines() {
         let t = line.trim();
-        if let Some(rest) = t.strip_prefix("# kanso_button_min_width =") {
-            if let Ok(px) = rest.trim().parse::<i32>() {
-                explicit_btn_width = Some(px.clamp(0, 220));
-            }
-            continue;
-        }
         if let Some(rest) = t.strip_prefix("# kanso_tray_icon_size =") {
             if let Ok(px) = rest.trim().parse::<i32>() {
                 explicit_tray_size = Some(px.clamp(12, 32));
@@ -338,6 +293,8 @@ pub fn parse_sfwbar_config(raw: &str, fallback_font: &str) -> TaskbarConfig {
         }
         if t.starts_with("taskbar {") {
             in_taskbar = true;
+            // In sfwbar, omitting `group` inside `taskbar { ... }` disables grouping.
+            cfg.group_windows = false;
             continue;
         }
         if t.starts_with("widget \"clock.widget\"") {
@@ -367,11 +324,6 @@ pub fn parse_sfwbar_config(raw: &str, fallback_font: &str) -> TaskbarConfig {
 
         if in_taskbar {
             match key {
-                "icons" => {
-                    if let Some(b) = parse_bool(val) {
-                        cfg.show_icons = b;
-                    }
-                }
                 "labels" => {
                     if let Some(b) = parse_bool(val) {
                         cfg.show_labels = b;
@@ -382,15 +334,11 @@ pub fn parse_sfwbar_config(raw: &str, fallback_font: &str) -> TaskbarConfig {
                         cfg.show_tooltips = b;
                     }
                 }
-                "sort" => {
-                    if let Some(b) = parse_bool(val) {
-                        cfg.sort_windows = b;
-                    }
-                }
                 "group" => {
-                    if let Some(g) = TaskbarGrouping::parse(val) {
-                        cfg.group_windows = g;
-                    }
+                    cfg.group_windows = matches!(
+                        val.trim().trim_matches('"').to_ascii_lowercase().as_str(),
+                        "popup" | "true" | "1" | "yes"
+                    );
                 }
                 "filter" => {
                     cfg.filter_workspace = val.trim_matches('"').eq_ignore_ascii_case("workspace");
@@ -451,23 +399,14 @@ pub fn parse_sfwbar_config(raw: &str, fallback_font: &str) -> TaskbarConfig {
         }
     }
 
-    // Parse CSS properties (font-family, font-size, taskbar button size, tray icon size, preview size)
+    // Parse CSS properties (font-family, font-size, tray icon size, preview size)
     let mut in_label_css = false;
-    let mut in_taskbar_btn_css = false;
     let mut in_tray_img_css = false;
     let mut in_preview_thumb_css = false;
     for line in css.lines() {
         let t = line.trim();
         if t.starts_with("label {") || t == "label{" {
             in_label_css = true;
-            continue;
-        }
-        if t == "grid#taskbar button {"
-            || t == "grid#taskbar button,"
-            || t == "button#taskbar_item {"
-            || t == "button#taskbar_popup {"
-        {
-            in_taskbar_btn_css = true;
             continue;
         }
         if t.starts_with("button#tray_item image") {
@@ -480,7 +419,6 @@ pub fn parse_sfwbar_config(raw: &str, fallback_font: &str) -> TaskbarConfig {
         }
         if t == "}" {
             in_label_css = false;
-            in_taskbar_btn_css = false;
             in_tray_img_css = false;
             in_preview_thumb_css = false;
             continue;
@@ -498,17 +436,6 @@ pub fn parse_sfwbar_config(raw: &str, fallback_font: &str) -> TaskbarConfig {
                     cfg.font_size_px = px.clamp(10, 18);
                 }
             }
-        } else if in_taskbar_btn_css {
-            if let Some(rest) = t
-                .strip_prefix("min-width:")
-                .or_else(|| t.strip_prefix("min-height:"))
-            {
-                if let Some(px) = parse_px_i32(rest) {
-                    if px > 0 {
-                        cfg.button_min_width_px = px.clamp(0, 220);
-                    }
-                }
-            }
         } else if in_tray_img_css {
             if let Some(rest) = t.strip_prefix("min-width:") {
                 if let Some(px) = parse_px_i32(rest) {
@@ -524,9 +451,6 @@ pub fn parse_sfwbar_config(raw: &str, fallback_font: &str) -> TaskbarConfig {
         }
     }
 
-    if let Some(px) = explicit_btn_width {
-        cfg.button_min_width_px = px;
-    }
     if let Some(px) = explicit_tray_size {
         cfg.tray_icon_size_px = px;
     }
@@ -564,7 +488,6 @@ pub fn render_sfwbar_config(cfg: &TaskbarConfig) -> String {
     let margin = cfg.margin_px.clamp(0, 24);
     let auto_hide = cfg.auto_hide_ms.clamp(0, 5000);
     let font_size = cfg.font_size_px.clamp(10, 18);
-    let btn_size = cfg.button_min_width_px.clamp(0, 220);
     let preview_w = cfg.preview_width_px.clamp(120, 480);
     let preview_h = ((preview_w as f64) * 0.58).round() as i32;
     let font_family = if cfg.font_family.trim().is_empty() {
@@ -582,7 +505,6 @@ pub fn render_sfwbar_config(cfg: &TaskbarConfig) -> String {
     out.push_str(
         "# Visual colors are inherited from ~/.config/kanso/tokens.css so Dark/Light stays atomic.\n",
     );
-    out.push_str(&format!("# kanso_button_min_width = {btn_size}\n"));
     out.push_str(&format!("# kanso_tray_icon_size = {tray_icon_px}\n"));
     out.push_str(&format!("# kanso_preview_width = {preview_w}\n\n"));
     out.push_str("Set ImagePath = \"icons/misc\"\n");
@@ -651,14 +573,14 @@ pub fn render_sfwbar_config(cfg: &TaskbarConfig) -> String {
         out.push_str("    css = \"* { -GtkWidget-direction: right; }\"\n");
     }
     out.push_str(&format!("    tooltips = {}\n", cfg.show_tooltips));
-    out.push_str(&format!("    icons = {}\n", cfg.show_icons));
+    out.push_str("    icons = true\n");
     out.push_str(&format!(
         "    labels = {}\n",
         if vertical { false } else { cfg.show_labels }
     ));
-    out.push_str(&format!("    sort = {}\n", cfg.sort_windows));
-    if cfg.group_windows != TaskbarGrouping::Off {
-        out.push_str(&format!("    group = {}\n", cfg.group_windows.as_str()));
+    out.push_str("    sort = false\n");
+    if cfg.group_windows {
+        out.push_str("    group = popup\n");
         out.push_str("    group.style = \"taskbar_group\"\n");
         out.push_str("    group.cols = 1\n");
         out.push_str("    group.icons = true\n");
@@ -831,9 +753,8 @@ pub fn render_sfwbar_config(cfg: &TaskbarConfig) -> String {
         ));
     } else {
         let hpad = if icons_only { compact_pad } else { 10 };
-        let min_w = if icons_only { 0 } else { btn_size };
         out.push_str(&format!(
-            "grid#taskbar button,\nbutton#taskbar_item,\nbutton#taskbar_popup {{\n  background-color: transparent;\n  border: 1px solid transparent;\n  border-radius: 8px;\n  padding: {compact_pad}px {hpad}px;\n  margin: 1px 0px;\n  min-width: {min_w}px;\n  min-height: 0px;\n  -GtkWidget-halign: fill;\n  -GtkWidget-valign: fill;\n  -GtkWidget-hexpand: false;\n  -GtkWidget-vexpand: true;\n}}\n\n"
+            "grid#taskbar button,\nbutton#taskbar_item,\nbutton#taskbar_popup {{\n  background-color: transparent;\n  border: 1px solid transparent;\n  border-radius: 8px;\n  padding: {compact_pad}px {hpad}px;\n  margin: 1px 0px;\n  min-width: 0px;\n  min-height: 0px;\n  -GtkWidget-halign: fill;\n  -GtkWidget-valign: fill;\n  -GtkWidget-hexpand: false;\n  -GtkWidget-vexpand: true;\n}}\n\n"
         ));
     }
     let (indicator_shadow, running_bg_pos) = match cfg.edge {
@@ -1074,11 +995,16 @@ mod tests {
     #[test]
     fn roundtrip_default_and_custom_sfwbar_config() {
         let def = TaskbarConfig::default();
+        assert!(def.group_windows);
         let rendered_def = render_sfwbar_config(&def);
         assert!(rendered_def.starts_with("#Api2\n"));
+        assert!(!rendered_def.contains("# kanso_button_min_width"));
         assert!(rendered_def.contains("edge = \"bottom\""));
         assert!(rendered_def.contains("exclusive_zone = \"auto\""));
         assert!(rendered_def.contains("mirror = \"*\""));
+        assert!(rendered_def.contains("icons = true"));
+        assert!(rendered_def.contains("sort = false"));
+        assert!(rendered_def.contains("group = popup"));
         assert!(rendered_def.contains("action[RightClick] = TaskbarMenu()"));
         assert!(rendered_def.contains("menu#taskbar_menu {"));
         assert!(rendered_def.contains("-GtkWidget-align: 0.0;"));
@@ -1086,7 +1012,7 @@ mod tests {
         assert!(rendered_def.contains("grid#ebox revealer,\ngrid#ebox revealer > box {"));
         assert!(rendered_def.contains("background-size: 3px 3px;"));
         assert!(rendered_def.contains(
-            "border-radius: 8px;\n  padding: 4px 10px;\n  margin: 1px 0px;\n  min-width: 110px;\n  min-height: 0px;\n  -GtkWidget-halign: fill;\n  -GtkWidget-valign: fill;\n  -GtkWidget-hexpand: false;\n  -GtkWidget-vexpand: true;"
+            "border-radius: 8px;\n  padding: 4px 10px;\n  margin: 1px 0px;\n  min-width: 0px;\n  min-height: 0px;\n  -GtkWidget-halign: fill;\n  -GtkWidget-valign: fill;\n  -GtkWidget-hexpand: false;\n  -GtkWidget-vexpand: true;"
         ));
         assert!(!rendered_def.contains("sensor ="));
 
@@ -1102,14 +1028,11 @@ mod tests {
             monitor_mode: TaskbarMonitorMode::PrimaryOnly,
             layer: TaskbarLayer::Overlay,
             auto_hide_ms: 800,
-            show_icons: true,
             show_labels: false,
             show_tooltips: true,
             preview_width_px: 300,
-            group_windows: TaskbarGrouping::Popup,
-            sort_windows: true,
+            group_windows: false,
             filter_workspace: true,
-            button_min_width_px: 72,
             show_start_button: true,
             show_files_button: false,
             show_tray: true,
@@ -1131,7 +1054,9 @@ mod tests {
         assert!(rendered_custom.contains("halign = \"center\""));
         assert!(rendered_custom.contains("margin = 8\n"));
         assert!(rendered_custom.contains("min-height: 44px;"));
-        assert!(rendered_custom.contains("# kanso_button_min_width = 72"));
+        assert!(!rendered_custom.contains("# kanso_button_min_width"));
+        assert!(rendered_custom.contains("icons = true"));
+        assert!(rendered_custom.contains("sort = false"));
         assert!(rendered_custom.contains("grid#ebox {\n  margin: 1px;\n}"));
         assert!(rendered_custom.contains(
             "border-radius: 8px;\n  padding: 4px 4px;\n  margin: 1px 0px;\n  min-width: 0px;\n  min-height: 0px;\n  -GtkWidget-halign: fill;\n  -GtkWidget-valign: fill;\n  -GtkWidget-hexpand: false;\n  -GtkWidget-vexpand: true;"
@@ -1148,13 +1073,23 @@ mod tests {
         assert!(rendered_custom.contains("background-color: transparent;"));
         assert!(rendered_custom.contains("sensor = 800"));
         assert!(rendered_custom.contains("exclusive_zone = \"0\""));
-        assert!(rendered_custom.contains("group = popup"));
+        assert!(!rendered_custom.contains("group = popup"));
         assert!(rendered_custom.contains("filter = workspace"));
         assert!(rendered_custom.contains("time_format = \"%b %d  %I:%M:%S %p\""));
         assert!(!rendered_custom.contains("mirror = \"*\""));
 
         let parsed_custom = parse_sfwbar_config(&rendered_custom, "Plus Jakarta Sans");
         assert_eq!(parsed_custom, custom);
+
+        // Legacy configs with icons=false, sort=true, or button_min_width normalize cleanly
+        let legacy = "#Api2\n# kanso_button_min_width = 140\nbar {\n  taskbar {\n    icons = false\n    labels = true\n    sort = true\n  }\n}\n";
+        let parsed_legacy = parse_sfwbar_config(legacy, "Plus Jakarta Sans");
+        assert!(!parsed_legacy.group_windows);
+        let normalized = render_sfwbar_config(&parsed_legacy);
+        assert!(normalized.contains("icons = true"));
+        assert!(normalized.contains("sort = false"));
+        assert!(normalized.contains("min-width: 0px;"));
+        assert!(!normalized.contains("# kanso_button_min_width"));
     }
 
     #[test]
@@ -1162,7 +1097,6 @@ mod tests {
         let cfg = TaskbarConfig {
             edge: TaskbarEdge::Left,
             clock_show_date: true,
-            button_min_width_px: 0,
             tray_icon_size_px: 14,
             ..TaskbarConfig::default()
         };
@@ -1183,7 +1117,6 @@ mod tests {
 
         let parsed = parse_sfwbar_config(&rendered, "Plus Jakarta Sans");
         assert_eq!(parsed.edge, TaskbarEdge::Left);
-        assert_eq!(parsed.button_min_width_px, 0);
         assert_eq!(parsed.tray_icon_size_px, 14);
         assert!(parsed.clock_show_date);
 
@@ -1192,7 +1125,6 @@ mod tests {
         let tall_icons = TaskbarConfig {
             thickness_px: 64,
             show_labels: false,
-            button_min_width_px: 72,
             ..TaskbarConfig::default()
         };
         let rendered_tall = render_sfwbar_config(&tall_icons);
@@ -1200,17 +1132,16 @@ mod tests {
         assert!(rendered_tall.contains(
             "border-radius: 8px;\n  padding: 4px 4px;\n  margin: 1px 0px;\n  min-width: 0px;\n  min-height: 0px;\n  -GtkWidget-halign: fill;\n  -GtkWidget-valign: fill;\n  -GtkWidget-hexpand: false;\n  -GtkWidget-vexpand: true;"
         ));
-        let parsed_tall = parse_sfwbar_config(&rendered_tall, "Plus Jakarta Sans");
-        assert_eq!(parsed_tall.button_min_width_px, 72);
 
-        // Labeled horizontal bar still honors button_min_width_px
+        // Labeled horizontal bar also leaves min-width at 0px so button width follows title length.
         let labeled = TaskbarConfig {
             show_labels: true,
-            button_min_width_px: 72,
             ..TaskbarConfig::default()
         };
         let rendered_labeled = render_sfwbar_config(&labeled);
-        assert!(rendered_labeled.contains("min-width: 72px;"));
+        assert!(rendered_labeled.contains(
+            "border-radius: 8px;\n  padding: 4px 10px;\n  margin: 1px 0px;\n  min-width: 0px;\n  min-height: 0px;"
+        ));
     }
 
     #[test]

@@ -1,14 +1,12 @@
 use crate::pages::{
-    make_card, make_page_scaffold_with_undo, make_setting_row, schedule_refocus_own_window,
-    DropdownButton, EditableSlider, PageUndoHandle,
+    add_card_separator, make_card, make_page_scaffold_with_undo, make_setting_row,
+    schedule_refocus_own_window, DropdownButton, EditableSlider, PageUndoHandle,
 };
 use crate::style;
 use gtk::gdk::RGBA;
 use gtk::glib::{self, SourceId};
 use gtk::prelude::*;
-use gtk::{
-    Box as GtkBox, Button, ColorButton, CssProvider, Entry, Orientation, ScrolledWindow, Separator,
-};
+use gtk::{Box as GtkBox, Button, ColorButton, CssProvider, Entry, Orientation, ScrolledWindow};
 use kanso_settings_core::acrylic::{
     apply_acrylic_config, load_acrylic_config, parse_app_list_csv, switch_theme_mode,
     AcrylicConfig, AcrylicPreset, RgbaColor, ThemeMode,
@@ -934,12 +932,6 @@ pub fn build_appearance_page(
         move || do_reset_history(),
     );
     (container, scrolled, undo_handle)
-}
-
-fn add_card_separator(card: &GtkBox) {
-    let sep = Separator::new(Orientation::Horizontal);
-    sep.style_context().add_class("kanso-card-sep");
-    card.pack_start(&sep, false, false, 2);
 }
 
 #[allow(clippy::too_many_arguments)]
