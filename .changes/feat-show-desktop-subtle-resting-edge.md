@@ -1,0 +1,1 @@
+- Added a subtle resting inner separator hairline (`alpha(@kanso_border, 0.38)`) to the `sfwbar` Show Desktop button (`button#showdesktop`) that strengthens to `@kanso_border` on hover and press.
