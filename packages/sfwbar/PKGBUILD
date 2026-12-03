@@ -13,12 +13,14 @@
 #     Monitor, Taskbar settings, Taskbar position submenu, Lock taskbar, Show
 #     desktop), unlocked drag-to-screen-edge with drop preview, and unlocked
 #     inner-border drag-to-resize
+#   - bar-tooltips.patch: edge-aligned, click-through gtk-layer-shell tooltips
+#     so taskbar hover tooltips always appear cleanly outside the taskbar
 # Note: Rework/drop window-previews.patch (and taskbar-dnd.patch) if upstream sfwbar
 # implements native live hover previews / Wayland live drag-reordering.
 
 pkgname=sfwbar
 pkgver=1.0_beta17
-pkgrel=1.21
+pkgrel=1.22
 pkgdesc='S* Floating Window taskBar with Kanso OS live drag-reorder, hover window previews, and pinned apps'
 arch=('x86_64')
 url='https://github.com/LBCrion/sfwbar'
@@ -55,6 +57,7 @@ source=(
   'taskbar-square-icons.patch'
   'taskbar-grid-spacing.patch'
   'bar-menu-drag-resize.patch'
+  'bar-tooltips.patch'
 )
 sha256sums=(
   'a4915bc7dd0873c45d0d6b01b070e39a91fd16cfadf730d6a9e48db68a8cd09e'
@@ -64,6 +67,7 @@ sha256sums=(
   'ea6f2f77cfd3920be86357981c6d1d8259fd51398035628857a0e38ef0407bf4'
   'e2cbdf7b658363ab7a81eb9c03de9714eab37923823f323bd353940d3a4b84a2'
   '6bb25a2a33a5827267a1107031de0205744c562c609f1cb46b053ce082225ec7'
+  'e5471944cb969ec42e4a5b78567451ff189052768d826ee3182bb17890351640'
 )
 
 prepare() {
@@ -75,6 +79,7 @@ prepare() {
   patch -Np1 -i "${srcdir}/taskbar-square-icons.patch"
   patch -Np1 -i "${srcdir}/taskbar-grid-spacing.patch"
   patch -Np1 -i "${srcdir}/bar-menu-drag-resize.patch"
+  patch -Np1 -i "${srcdir}/bar-tooltips.patch"
 }
 
 build() {

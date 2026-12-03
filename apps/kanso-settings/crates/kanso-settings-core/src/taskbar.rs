@@ -842,6 +842,13 @@ pub fn render_sfwbar_config(cfg: &TaskbarConfig) -> String {
         "tooltip {\n  background-color: @kanso_bg_popover;\n  border: 1px solid @kanso_border;\n  border-radius: 8px;\n  color: @kanso_fg;\n}\n\n",
     );
     out.push_str(
+        "window#bar_tooltip {\n  background-color: transparent;\n  background-image: none;\n  border: none;\n  box-shadow: none;\n  min-width: 0px;\n  min-height: 0px;\n}\n\n",
+    );
+    out.push_str(
+        "box#bar_tooltip {\n  background-color: @kanso_bg_popover;\n  border: 1px solid @kanso_border;\n  border-radius: 8px;\n  padding: 5px 9px;\n}\n\n",
+    );
+    out.push_str("label#bar_tooltip {\n  font-size: 12px;\n  color: @kanso_fg;\n}\n\n");
+    out.push_str(
         "window.popup:not(#taskbar_popup),\nwindow#taskbar_menu,\nwindow.popup:not(#taskbar_popup) decoration,\nwindow#taskbar_menu decoration {\n  background-color: transparent;\n  background-image: none;\n  border: none;\n  box-shadow: none;\n  min-width: 0px;\n  min-height: 0px;\n}\n\n",
     );
     out.push_str(
@@ -1080,6 +1087,9 @@ mod tests {
         assert!(rendered_def.contains("menu#taskbar_menu {"));
         assert!(rendered_def.contains("menu#taskbar_menu menuitem arrow {"));
         assert!(rendered_def.contains("box#bar_drop_preview {"));
+        assert!(rendered_def.contains("window#bar_tooltip {"));
+        assert!(rendered_def.contains("box#bar_tooltip {"));
+        assert!(rendered_def.contains("label#bar_tooltip {"));
         assert!(rendered_def.contains("-GtkWidget-align: 0.0;"));
         assert!(rendered_def.contains("grid#ebox {\n  margin-top: 1px;\n}"));
         assert!(rendered_def.contains("grid#ebox revealer,\ngrid#ebox revealer > box {"));

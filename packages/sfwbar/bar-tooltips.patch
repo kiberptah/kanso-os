@@ -1,0 +1,756 @@
+diff -ruN sfwbar-orig/meson.build sfwbar-1.0_beta17/meson.build
+--- a/meson.build	2026-12-03 05:00:27.525429030 -0500
++++ b/meson.build	2026-12-03 05:05:16.873483638 -0500
+@@ -91,6 +91,7 @@
+     'src/vm/vm.c',
+     'src/gui/bar.c',
+     'src/gui/barmenu.c',
++    'src/gui/bartooltip.c',
+     'src/gui/basewidget.c',
+     'src/gui/button.c',
+     'src/gui/cchart.c',
+diff -ruN sfwbar-orig/src/gui/bar.c sfwbar-1.0_beta17/src/gui/bar.c
+--- a/src/gui/bar.c	2026-12-03 05:00:27.525532531 -0500
++++ b/src/gui/bar.c	2026-12-03 05:06:24.804563085 -0500
+@@ -14,6 +14,7 @@
+ #include "gui/css.h"
+ #include "gui/bar.h"
+ #include "gui/barmenu.h"
++#include "gui/bartooltip.h"
+ #include "gui/basewidget.h"
+ #include "gui/flowgrid.h"
+ #include "gui/flowitem.h"
+@@ -149,6 +150,7 @@
+ 
+   if(window_ref_check(self) || priv->resize_active || priv->drag_active)
+     return TRUE;
++  bartooltip_hide_for_bar(self);
+   gtk_revealer_set_reveal_child(priv->revealer, FALSE);
+   priv->sensor_block = TRUE;
+   g_idle_add((GSourceFunc)bar_sensor_unblock_cb, self);
+@@ -187,6 +189,8 @@
+       priv->resize_active || priv->drag_active)
+     return TRUE;
+ 
++  bartooltip_hide_for_bar(self);
++
+ #if GTK_LAYER_VER_MINOR > 5
+   gtk_layer_set_keyboard_mode(GTK_WINDOW(self),
+       GTK_LAYER_SHELL_KEYBOARD_MODE_NONE);
+@@ -318,6 +322,16 @@
+   return priv->locked;
+ }
+ 
++gboolean bar_is_busy ( GtkWidget *self )
++{
++  BarPrivate *priv;
++
++  g_return_val_if_fail(IS_BAR(self), FALSE);
++  priv = bar_get_instance_private(BAR(self));
++  return priv->resize_active || priv->drag_active ||
++      (priv->sensor_timeout && !priv->sensor_state);
++}
++
+ void bar_set_locked ( GtkWidget *self, gboolean locked )
+ {
+   BarPrivate *priv;
+@@ -1061,6 +1075,8 @@
+   if(ev->type != GDK_BUTTON_PRESS)
+     return FALSE;
+ 
++  bartooltip_hide();
++
+   /* Right-click mid-drag/resize cancels cleanly */
+   if(ev->button == 3 && (priv->resize_active || priv->drag_active))
+   {
+@@ -1141,6 +1157,8 @@
+   g_return_val_if_fail(IS_BAR(self), FALSE);
+   priv = bar_get_instance_private(BAR(self));
+ 
++  bartooltip_check_motion(self, (GdkEvent *)ev);
++
+   if(priv->resize_active)
+   {
+     gint dir, desired;
+@@ -1281,6 +1299,8 @@
+   g_return_val_if_fail(IS_BAR(self), FALSE);
+   priv = bar_get_instance_private(BAR(self));
+ 
++  bartooltip_hide();
++
+   if(priv->resize_active)
+     bar_resize_finish(self, FALSE);
+   if(priv->drag_candidate || priv->drag_active)
+@@ -1348,6 +1368,7 @@
+   BarPrivate *priv;
+ 
+   priv = bar_get_instance_private(BAR(self));
++  bartooltip_hide_for_bar(self);
+   if(priv->resize_active)
+     bar_resize_finish(self, FALSE);
+   if(priv->drag_candidate || priv->drag_active)
+@@ -1375,6 +1396,7 @@
+   BarPrivate *priv, *ppriv;
+ 
+   priv = bar_get_instance_private(BAR(self));
++  bartooltip_hide_for_bar(self);
+   bar_resize_cancel_sync(priv);
+   bar_drop_preview_hide(self);
+   if(priv->resize_win)
+@@ -1494,6 +1516,7 @@
+   GTK_WIDGET_CLASS(bar_parent_class)->map(self);
+   bar_style_updated(self);
+   bar_update_resize_handle(self);
++  bartooltip_attach_bar(self);
+ }
+ 
+ static void bar_init ( Bar *self )
+@@ -2233,6 +2256,7 @@
+   gtk_layer_set_layer(GTK_WINDOW(self), GTK_LAYER_SHELL_LAYER_TOP);
+   gtk_layer_set_monitor(GTK_WINDOW(self), priv->current_monitor);
+   bar_style_updated(self);
++  bartooltip_attach_bar(self);
+   gtk_widget_show(priv->box);
+   gtk_widget_show(priv->ebox);
+   gtk_widget_show(GTK_WIDGET(priv->revealer));
+diff -ruN sfwbar-orig/src/gui/bar.h sfwbar-1.0_beta17/src/gui/bar.h
+--- a/src/gui/bar.h	2026-12-03 05:00:27.525785463 -0500
++++ b/src/gui/bar.h	2026-12-03 05:05:19.291522620 -0500
+@@ -123,5 +123,6 @@
+ void bar_set_locked ( GtkWidget *self, gboolean locked );
+ void bar_set_locked_all ( gboolean locked );
+ gint bar_get_edge ( GtkWidget *self );
++gboolean bar_is_busy ( GtkWidget *self );
+ 
+ #endif
+diff -ruN sfwbar-orig/src/gui/bartooltip.c sfwbar-1.0_beta17/src/gui/bartooltip.c
+--- a/src/gui/bartooltip.c	1969-12-31 19:00:00.000000000 -0500
++++ b/src/gui/bartooltip.c	2026-12-03 05:04:54.503120923 -0500
+@@ -0,0 +1,540 @@
++/* This entire file is licensed under GNU General Public License v3.0
++ *
++ * Kanso OS — Edge-aligned, click-through gtk-layer-shell tooltips for sfwbar
++ * panels so hover tooltips always appear cleanly outside the taskbar without
++ * overlapping it.
++ */
++
++#include <math.h>
++#include <string.h>
++#include <cairo.h>
++#include <gtk-layer-shell.h>
++#include "gui/bar.h"
++#include "gui/bartooltip.h"
++#include "gui/basewidget.h"
++#include "gui/css.h"
++
++#define BARTOOLTIP_GAP_PX 6
++#define BARTOOLTIP_EDGE_PAD_PX 6
++
++static GtkWidget *tip_win;
++static GtkWidget *tip_box;
++static GtkWidget *tip_label;
++
++static GtkWidget *current_anchor;
++static GtkWidget *current_anchor_child;
++static GtkWidget *current_bar;
++static gchar *current_markup;
++
++static gulong anchor_leave_hid;
++static gulong anchor_press_hid;
++static gulong anchor_unmap_hid;
++static gulong anchor_hide_hid;
++static gulong anchor_destroy_hid;
++static gulong child_press_hid;
++
++static void bartooltip_apply_input_passthrough ( GtkWidget *win )
++{
++  GdkWindow *gdk_win;
++  cairo_region_t *empty;
++
++  if(!win)
++    return;
++  gdk_win = gtk_widget_get_window(win);
++  if(!gdk_win)
++    return;
++
++  empty = cairo_region_create();
++  gdk_window_input_shape_combine_region(gdk_win, empty, 0, 0);
++  cairo_region_destroy(empty);
++}
++
++static void bartooltip_win_realize_cb ( GtkWidget *win, gpointer data )
++{
++  (void)data;
++  bartooltip_apply_input_passthrough(win);
++}
++
++static void bartooltip_win_map_cb ( GtkWidget *win, gpointer data )
++{
++  (void)data;
++  bartooltip_apply_input_passthrough(win);
++}
++
++static void bartooltip_win_alloc_cb ( GtkWidget *win, GtkAllocation *alloc,
++    gpointer data )
++{
++  (void)alloc;
++  (void)data;
++  bartooltip_apply_input_passthrough(win);
++}
++
++static void bartooltip_clear_anchor_signals ( void )
++{
++  if(current_anchor)
++  {
++    if(anchor_leave_hid)
++      g_signal_handler_disconnect(current_anchor, anchor_leave_hid);
++    if(anchor_press_hid)
++      g_signal_handler_disconnect(current_anchor, anchor_press_hid);
++    if(anchor_unmap_hid)
++      g_signal_handler_disconnect(current_anchor, anchor_unmap_hid);
++    if(anchor_hide_hid)
++      g_signal_handler_disconnect(current_anchor, anchor_hide_hid);
++    if(anchor_destroy_hid)
++      g_signal_handler_disconnect(current_anchor, anchor_destroy_hid);
++    g_object_remove_weak_pointer(G_OBJECT(current_anchor),
++        (gpointer *)&current_anchor);
++    current_anchor = NULL;
++  }
++  anchor_leave_hid = 0;
++  anchor_press_hid = 0;
++  anchor_unmap_hid = 0;
++  anchor_hide_hid = 0;
++  anchor_destroy_hid = 0;
++
++  if(current_anchor_child)
++  {
++    if(child_press_hid)
++      g_signal_handler_disconnect(current_anchor_child, child_press_hid);
++    g_object_remove_weak_pointer(G_OBJECT(current_anchor_child),
++        (gpointer *)&current_anchor_child);
++    current_anchor_child = NULL;
++  }
++  child_press_hid = 0;
++
++  if(current_bar)
++  {
++    g_object_remove_weak_pointer(G_OBJECT(current_bar),
++        (gpointer *)&current_bar);
++    current_bar = NULL;
++  }
++}
++
++void bartooltip_hide ( void )
++{
++  bartooltip_clear_anchor_signals();
++  g_clear_pointer(&current_markup, g_free);
++  if(tip_win && gtk_widget_get_visible(tip_win))
++    gtk_widget_hide(tip_win);
++}
++
++void bartooltip_hide_for_bar ( GtkWidget *bar )
++{
++  if(bar && current_bar == bar)
++    bartooltip_hide();
++}
++
++static gboolean bartooltip_anchor_leave_cb ( GtkWidget *widget,
++    GdkEventCrossing *ev, gpointer data )
++{
++  (void)widget;
++  (void)data;
++  if(ev && ev->detail == GDK_NOTIFY_INFERIOR)
++    return FALSE;
++  bartooltip_hide();
++  return FALSE;
++}
++
++static gboolean bartooltip_anchor_press_cb ( GtkWidget *widget,
++    GdkEventButton *ev, gpointer data )
++{
++  (void)widget;
++  (void)ev;
++  (void)data;
++  bartooltip_hide();
++  return FALSE;
++}
++
++static void bartooltip_anchor_hidden_cb ( GtkWidget *widget, gpointer data )
++{
++  (void)widget;
++  (void)data;
++  bartooltip_hide();
++}
++
++static void bartooltip_ensure_window ( void )
++{
++  GdkScreen *screen;
++  GdkVisual *visual;
++
++  if(tip_win)
++    return;
++
++  tip_win = gtk_window_new(GTK_WINDOW_TOPLEVEL);
++  screen = gtk_widget_get_screen(tip_win);
++  visual = screen ? gdk_screen_get_rgba_visual(screen) : NULL;
++  if(visual)
++    gtk_widget_set_visual(tip_win, visual);
++  gtk_widget_set_app_paintable(tip_win, TRUE);
++
++  gtk_widget_set_name(tip_win, "bar_tooltip");
++  gtk_window_set_decorated(GTK_WINDOW(tip_win), FALSE);
++  gtk_window_set_resizable(GTK_WINDOW(tip_win), FALSE);
++  gtk_window_set_accept_focus(GTK_WINDOW(tip_win), FALSE);
++
++  gtk_layer_init_for_window(GTK_WINDOW(tip_win));
++  gtk_layer_set_layer(GTK_WINDOW(tip_win), GTK_LAYER_SHELL_LAYER_OVERLAY);
++  gtk_layer_set_namespace(GTK_WINDOW(tip_win), "sfwbar-tooltip");
++  gtk_layer_set_exclusive_zone(GTK_WINDOW(tip_win), -1);
++#if GTK_LAYER_VER_MINOR > 5
++  gtk_layer_set_keyboard_mode(GTK_WINDOW(tip_win),
++      GTK_LAYER_SHELL_KEYBOARD_MODE_NONE);
++#else
++  gtk_layer_set_keyboard_interactivity(GTK_WINDOW(tip_win), FALSE);
++#endif
++
++  tip_box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
++  gtk_widget_set_name(tip_box, "bar_tooltip");
++  gtk_container_add(GTK_CONTAINER(tip_win), tip_box);
++
++  tip_label = gtk_label_new(NULL);
++  gtk_widget_set_name(tip_label, "bar_tooltip");
++  gtk_label_set_xalign(GTK_LABEL(tip_label), 0.0f);
++  gtk_label_set_line_wrap(GTK_LABEL(tip_label), TRUE);
++  gtk_label_set_max_width_chars(GTK_LABEL(tip_label), 64);
++  gtk_box_pack_start(GTK_BOX(tip_box), tip_label, FALSE, FALSE, 0);
++
++  gtk_widget_show(tip_label);
++  gtk_widget_show(tip_box);
++
++  g_signal_connect(tip_win, "realize",
++      G_CALLBACK(bartooltip_win_realize_cb), NULL);
++  g_signal_connect(tip_win, "map",
++      G_CALLBACK(bartooltip_win_map_cb), NULL);
++  g_signal_connect(tip_win, "size-allocate",
++      G_CALLBACK(bartooltip_win_alloc_cb), NULL);
++}
++
++static void bartooltip_set_markup ( const gchar *markup )
++{
++  if(!tip_label)
++    return;
++  if(markup && pango_parse_markup(markup, -1, 0, NULL, NULL, NULL, NULL))
++    gtk_label_set_markup(GTK_LABEL(tip_label), markup);
++  else
++    gtk_label_set_text(GTK_LABEL(tip_label), markup ? markup : "");
++}
++
++static void bartooltip_position_layer ( GtkWidget *anchor, GtkWidget *bar_win )
++{
++  GdkDisplay *disp;
++  GdkMonitor *mon = NULL;
++  GdkRectangle mon_geo = {0, 0, 1920, 1080};
++  gint bar_w, bar_h, bar_x = 0, bar_y = 0;
++  gint bar_m_top = 0, bar_m_bot = 0, bar_m_left = 0, bar_m_right = 0;
++  gint ax = 0, ay = 0, aw, ah, tip_w = 1, tip_h = 1, dir;
++  gint pos_margin;
++  gboolean a_left = FALSE, a_right = FALSE, a_top = FALSE, a_bot = FALSE;
++
++  if(!anchor || !bar_win || !tip_win || !GTK_IS_WINDOW(bar_win))
++    return;
++
++  disp = gdk_display_get_default();
++  if(gtk_layer_is_layer_window(GTK_WINDOW(bar_win)))
++  {
++    mon = gtk_layer_get_monitor(GTK_WINDOW(bar_win));
++    a_left = gtk_layer_get_anchor(GTK_WINDOW(bar_win), GTK_LAYER_SHELL_EDGE_LEFT);
++    a_right = gtk_layer_get_anchor(GTK_WINDOW(bar_win), GTK_LAYER_SHELL_EDGE_RIGHT);
++    a_top = gtk_layer_get_anchor(GTK_WINDOW(bar_win), GTK_LAYER_SHELL_EDGE_TOP);
++    a_bot = gtk_layer_get_anchor(GTK_WINDOW(bar_win), GTK_LAYER_SHELL_EDGE_BOTTOM);
++    bar_m_top = gtk_layer_get_margin(GTK_WINDOW(bar_win), GTK_LAYER_SHELL_EDGE_TOP);
++    bar_m_bot = gtk_layer_get_margin(GTK_WINDOW(bar_win), GTK_LAYER_SHELL_EDGE_BOTTOM);
++    bar_m_left = gtk_layer_get_margin(GTK_WINDOW(bar_win), GTK_LAYER_SHELL_EDGE_LEFT);
++    bar_m_right = gtk_layer_get_margin(GTK_WINDOW(bar_win), GTK_LAYER_SHELL_EDGE_RIGHT);
++  }
++  if(!mon && disp && gtk_widget_get_window(bar_win))
++    mon = gdk_display_get_monitor_at_window(disp, gtk_widget_get_window(bar_win));
++  if(!mon && disp)
++    mon = gdk_display_get_primary_monitor(disp);
++  if(!mon && disp)
++    mon = gdk_display_get_monitor(disp, 0);
++  if(mon)
++    gdk_monitor_get_geometry(mon, &mon_geo);
++
++  gtk_layer_set_monitor(GTK_WINDOW(tip_win), mon);
++
++  bar_w = gtk_widget_get_allocated_width(bar_win);
++  bar_h = gtk_widget_get_allocated_height(bar_win);
++
++  if(a_left && a_right)
++    bar_x = bar_m_left;
++  else if(a_left)
++    bar_x = bar_m_left;
++  else if(a_right)
++    bar_x = mon_geo.width - bar_m_right - bar_w;
++  else
++    bar_x = (mon_geo.width - bar_w) / 2;
++
++  if(a_top && a_bot)
++    bar_y = bar_m_top;
++  else if(a_top)
++    bar_y = bar_m_top;
++  else if(a_bot)
++    bar_y = mon_geo.height - bar_m_bot - bar_h;
++  else
++    bar_y = (mon_geo.height - bar_h) / 2;
++
++  gtk_widget_translate_coordinates(anchor, bar_win, 0, 0, &ax, &ay);
++  aw = MAX(1, gtk_widget_get_allocated_width(anchor));
++  ah = MAX(1, gtk_widget_get_allocated_height(anchor));
++
++  gtk_widget_get_preferred_width(tip_box, NULL, &tip_w);
++  tip_w = MAX(1, tip_w);
++  gtk_widget_get_preferred_height_for_width(tip_box, tip_w, NULL, &tip_h);
++  tip_h = MAX(1, tip_h);
++
++  dir = bar_get_edge(bar_win);
++
++  gtk_layer_set_anchor(GTK_WINDOW(tip_win), GTK_LAYER_SHELL_EDGE_TOP, FALSE);
++  gtk_layer_set_anchor(GTK_WINDOW(tip_win), GTK_LAYER_SHELL_EDGE_BOTTOM, FALSE);
++  gtk_layer_set_anchor(GTK_WINDOW(tip_win), GTK_LAYER_SHELL_EDGE_LEFT, FALSE);
++  gtk_layer_set_anchor(GTK_WINDOW(tip_win), GTK_LAYER_SHELL_EDGE_RIGHT, FALSE);
++  gtk_layer_set_margin(GTK_WINDOW(tip_win), GTK_LAYER_SHELL_EDGE_TOP, 0);
++  gtk_layer_set_margin(GTK_WINDOW(tip_win), GTK_LAYER_SHELL_EDGE_BOTTOM, 0);
++  gtk_layer_set_margin(GTK_WINDOW(tip_win), GTK_LAYER_SHELL_EDGE_LEFT, 0);
++  gtk_layer_set_margin(GTK_WINDOW(tip_win), GTK_LAYER_SHELL_EDGE_RIGHT, 0);
++
++  switch(dir)
++  {
++    case GTK_POS_TOP:
++      pos_margin = CLAMP(bar_x + ax + (aw - tip_w) / 2,
++          BARTOOLTIP_EDGE_PAD_PX,
++          MAX(BARTOOLTIP_EDGE_PAD_PX, mon_geo.width - tip_w - BARTOOLTIP_EDGE_PAD_PX));
++      gtk_layer_set_anchor(GTK_WINDOW(tip_win), GTK_LAYER_SHELL_EDGE_LEFT, TRUE);
++      gtk_layer_set_anchor(GTK_WINDOW(tip_win), GTK_LAYER_SHELL_EDGE_TOP, TRUE);
++      gtk_layer_set_margin(GTK_WINDOW(tip_win), GTK_LAYER_SHELL_EDGE_TOP,
++          bar_m_top + bar_h + BARTOOLTIP_GAP_PX);
++      gtk_layer_set_margin(GTK_WINDOW(tip_win), GTK_LAYER_SHELL_EDGE_LEFT,
++          pos_margin);
++      break;
++    case GTK_POS_LEFT:
++      pos_margin = CLAMP(bar_y + ay + (ah - tip_h) / 2,
++          BARTOOLTIP_EDGE_PAD_PX,
++          MAX(BARTOOLTIP_EDGE_PAD_PX, mon_geo.height - tip_h - BARTOOLTIP_EDGE_PAD_PX));
++      gtk_layer_set_anchor(GTK_WINDOW(tip_win), GTK_LAYER_SHELL_EDGE_LEFT, TRUE);
++      gtk_layer_set_anchor(GTK_WINDOW(tip_win), GTK_LAYER_SHELL_EDGE_TOP, TRUE);
++      gtk_layer_set_margin(GTK_WINDOW(tip_win), GTK_LAYER_SHELL_EDGE_LEFT,
++          bar_m_left + bar_w + BARTOOLTIP_GAP_PX);
++      gtk_layer_set_margin(GTK_WINDOW(tip_win), GTK_LAYER_SHELL_EDGE_TOP,
++          pos_margin);
++      break;
++    case GTK_POS_RIGHT:
++      pos_margin = CLAMP(bar_y + ay + (ah - tip_h) / 2,
++          BARTOOLTIP_EDGE_PAD_PX,
++          MAX(BARTOOLTIP_EDGE_PAD_PX, mon_geo.height - tip_h - BARTOOLTIP_EDGE_PAD_PX));
++      gtk_layer_set_anchor(GTK_WINDOW(tip_win), GTK_LAYER_SHELL_EDGE_RIGHT, TRUE);
++      gtk_layer_set_anchor(GTK_WINDOW(tip_win), GTK_LAYER_SHELL_EDGE_TOP, TRUE);
++      gtk_layer_set_margin(GTK_WINDOW(tip_win), GTK_LAYER_SHELL_EDGE_RIGHT,
++          bar_m_right + bar_w + BARTOOLTIP_GAP_PX);
++      gtk_layer_set_margin(GTK_WINDOW(tip_win), GTK_LAYER_SHELL_EDGE_TOP,
++          pos_margin);
++      break;
++    default: /* GTK_POS_BOTTOM */
++      pos_margin = CLAMP(bar_x + ax + (aw - tip_w) / 2,
++          BARTOOLTIP_EDGE_PAD_PX,
++          MAX(BARTOOLTIP_EDGE_PAD_PX, mon_geo.width - tip_w - BARTOOLTIP_EDGE_PAD_PX));
++      gtk_layer_set_anchor(GTK_WINDOW(tip_win), GTK_LAYER_SHELL_EDGE_LEFT, TRUE);
++      gtk_layer_set_anchor(GTK_WINDOW(tip_win), GTK_LAYER_SHELL_EDGE_BOTTOM, TRUE);
++      gtk_layer_set_margin(GTK_WINDOW(tip_win), GTK_LAYER_SHELL_EDGE_BOTTOM,
++          bar_m_bot + bar_h + BARTOOLTIP_GAP_PX);
++      gtk_layer_set_margin(GTK_WINDOW(tip_win), GTK_LAYER_SHELL_EDGE_LEFT,
++          pos_margin);
++      break;
++  }
++}
++
++static void bartooltip_show ( GtkWidget *anchor, GtkWidget *bar_win,
++    const gchar *markup )
++{
++  GtkWidget *child = NULL;
++
++  if(!anchor || !bar_win || !markup || !*markup)
++  {
++    bartooltip_hide();
++    return;
++  }
++
++  bartooltip_ensure_window();
++
++  if(current_anchor == anchor && current_bar == bar_win &&
++      gtk_widget_get_visible(tip_win) &&
++      g_strcmp0(current_markup, markup) == 0)
++    return;
++
++  if(gtk_widget_get_visible(tip_win))
++    gtk_widget_hide(tip_win);
++
++  bartooltip_clear_anchor_signals();
++
++  current_anchor = anchor;
++  g_object_add_weak_pointer(G_OBJECT(current_anchor),
++      (gpointer *)&current_anchor);
++  gtk_widget_add_events(anchor, GDK_LEAVE_NOTIFY_MASK | GDK_BUTTON_PRESS_MASK);
++  anchor_leave_hid = g_signal_connect(anchor, "leave-notify-event",
++      G_CALLBACK(bartooltip_anchor_leave_cb), NULL);
++  anchor_press_hid = g_signal_connect(anchor, "button-press-event",
++      G_CALLBACK(bartooltip_anchor_press_cb), NULL);
++  anchor_unmap_hid = g_signal_connect(anchor, "unmap",
++      G_CALLBACK(bartooltip_anchor_hidden_cb), NULL);
++  anchor_hide_hid = g_signal_connect(anchor, "hide",
++      G_CALLBACK(bartooltip_anchor_hidden_cb), NULL);
++  anchor_destroy_hid = g_signal_connect(anchor, "destroy",
++      G_CALLBACK(bartooltip_anchor_hidden_cb), NULL);
++
++  if(IS_BASE_WIDGET(anchor))
++  {
++    child = base_widget_get_child(anchor);
++    if(child && child != anchor)
++    {
++      current_anchor_child = child;
++      g_object_add_weak_pointer(G_OBJECT(current_anchor_child),
++          (gpointer *)&current_anchor_child);
++      gtk_widget_add_events(child, GDK_BUTTON_PRESS_MASK);
++      child_press_hid = g_signal_connect(child, "button-press-event",
++          G_CALLBACK(bartooltip_anchor_press_cb), NULL);
++    }
++  }
++
++  current_bar = bar_win;
++  g_object_add_weak_pointer(G_OBJECT(current_bar), (gpointer *)&current_bar);
++
++  g_free(current_markup);
++  current_markup = g_strdup(markup);
++
++  bartooltip_set_markup(markup);
++  css_widget_cascade(tip_win, NULL);
++  gtk_window_resize(GTK_WINDOW(tip_win), 1, 1);
++  bartooltip_position_layer(anchor, bar_win);
++  gtk_widget_show(tip_win);
++  bartooltip_apply_input_passthrough(tip_win);
++}
++
++void bartooltip_check_motion ( GtkWidget *bar, GdkEvent *ev )
++{
++  GdkWindow *bar_gdk, *w;
++  gdouble x, y;
++  gint ax = 0, ay = 0, aw, ah;
++
++  if(!tip_win || !gtk_widget_get_visible(tip_win) ||
++      !current_anchor || current_bar != bar || !ev)
++    return;
++
++  if(!gdk_event_get_coords(ev, &x, &y))
++    return;
++
++  bar_gdk = gtk_widget_get_window(bar);
++  w = ev->any.window;
++  if(!bar_gdk || !w)
++    return;
++
++  while(w && w != bar_gdk)
++  {
++    gdk_window_coords_to_parent(w, x, y, &x, &y);
++    w = gdk_window_get_parent(w);
++  }
++  if(w != bar_gdk)
++    return;
++
++  if(!gtk_widget_translate_coordinates(current_anchor, bar, 0, 0, &ax, &ay))
++  {
++    bartooltip_hide();
++    return;
++  }
++
++  aw = gtk_widget_get_allocated_width(current_anchor);
++  ah = gtk_widget_get_allocated_height(current_anchor);
++  if(x < (gdouble)ax || x >= (gdouble)(ax + aw) ||
++      y < (gdouble)ay || y >= (gdouble)(ay + ah))
++    bartooltip_hide();
++}
++
++static gboolean bartooltip_query_cb ( GtkWidget *widget, gint x, gint y,
++    gboolean kbmode, GtkTooltip *tooltip, gpointer data )
++{
++  GtkWidget *bar_win;
++  gchar *markup = NULL;
++
++  (void)x;
++  (void)y;
++  (void)kbmode;
++  (void)tooltip;
++  (void)data;
++
++  bar_win = gtk_widget_get_ancestor(widget, BAR_TYPE);
++  if(!bar_win || !gtk_layer_is_layer_window(GTK_WINDOW(bar_win)))
++    return FALSE;
++
++  if(gtk_grab_get_current() || bar_is_busy(bar_win))
++  {
++    bartooltip_hide();
++    g_signal_stop_emission_by_name(widget, "query-tooltip");
++    return FALSE;
++  }
++
++  if(IS_BASE_WIDGET(widget))
++  {
++    const gchar *bw_markup = base_widget_eval_tooltip(widget);
++    if(bw_markup && *bw_markup)
++      markup = g_strdup(bw_markup);
++  }
++  if(!markup)
++  {
++    gchar *wk_markup = gtk_widget_get_tooltip_markup(widget);
++    if(wk_markup && *wk_markup)
++      markup = wk_markup;
++    else
++      g_free(wk_markup);
++  }
++
++  if(!markup)
++    return FALSE;
++
++  bartooltip_show(widget, bar_win, markup);
++  g_free(markup);
++  g_signal_stop_emission_by_name(widget, "query-tooltip");
++  return FALSE;
++}
++
++static void bartooltip_watch_widget ( GtkWidget *widget );
++
++static void bartooltip_container_add_cb ( GtkContainer *container,
++    GtkWidget *child, gpointer data )
++{
++  (void)container;
++  (void)data;
++  bartooltip_watch_widget(child);
++}
++
++static void bartooltip_forall_cb ( GtkWidget *child, gpointer data )
++{
++  (void)data;
++  bartooltip_watch_widget(child);
++}
++
++static void bartooltip_watch_widget ( GtkWidget *widget )
++{
++  if(!widget || !GTK_IS_WIDGET(widget))
++    return;
++
++  if(!g_object_get_data(G_OBJECT(widget), "kanso-bartooltip-watched"))
++  {
++    g_object_set_data(G_OBJECT(widget), "kanso-bartooltip-watched",
++        GINT_TO_POINTER(1));
++    g_signal_connect(widget, "query-tooltip",
++        G_CALLBACK(bartooltip_query_cb), NULL);
++    if(GTK_IS_CONTAINER(widget))
++      g_signal_connect(widget, "add",
++          G_CALLBACK(bartooltip_container_add_cb), NULL);
++  }
++
++  if(GTK_IS_CONTAINER(widget))
++    gtk_container_forall(GTK_CONTAINER(widget), bartooltip_forall_cb, NULL);
++}
++
++void bartooltip_attach_bar ( GtkWidget *bar )
++{
++  if(!bar || !IS_BAR(bar))
++    return;
++  bartooltip_watch_widget(bar);
++}
+diff -ruN sfwbar-orig/src/gui/bartooltip.h sfwbar-1.0_beta17/src/gui/bartooltip.h
+--- a/src/gui/bartooltip.h	1969-12-31 19:00:00.000000000 -0500
++++ b/src/gui/bartooltip.h	2026-12-03 05:04:19.913552425 -0500
+@@ -0,0 +1,11 @@
++#ifndef __BARTOOLTIP_H__
++#define __BARTOOLTIP_H__
++
++#include <gtk/gtk.h>
++
++void bartooltip_attach_bar ( GtkWidget *bar );
++void bartooltip_hide ( void );
++void bartooltip_hide_for_bar ( GtkWidget *bar );
++void bartooltip_check_motion ( GtkWidget *bar, GdkEvent *ev );
++
++#endif
+diff -ruN sfwbar-orig/src/gui/basewidget.c sfwbar-1.0_beta17/src/gui/basewidget.c
+--- a/src/gui/basewidget.c	2026-12-03 05:00:27.525951254 -0500
++++ b/src/gui/basewidget.c	2026-12-03 05:05:18.481509566 -0500
+@@ -482,21 +482,37 @@
+       G_OBJECT(dest), "class", G_BINDING_SYNC_CREATE);
+ }
+ 
+-static gboolean base_widget_query_tooltip ( GtkWidget *self, gint x, gint y,
+-    gboolean kbmode, GtkTooltip *tooltip )
++const gchar *base_widget_eval_tooltip ( GtkWidget *self )
+ {
+   BaseWidgetPrivate *priv;
+ 
+-  g_return_val_if_fail(IS_BASE_WIDGET(self), FALSE);
++  g_return_val_if_fail(IS_BASE_WIDGET(self), NULL);
+   if(BASE_WIDGET_GET_CLASS(self)->custom_tooltip)
+-    return FALSE;
++    return NULL;
+   priv = base_widget_get_instance_private(
+       BASE_WIDGET(base_widget_get_mirror_parent(self)));
+ 
++  if(!priv->tooltip || !priv->tooltip->code)
++    return NULL;
+   (void)vm_expr_eval(priv->tooltip);
+-  gtk_tooltip_set_markup(tooltip, priv->tooltip->cache);
++  return (priv->tooltip->cache && *(priv->tooltip->cache)) ?
++      priv->tooltip->cache : NULL;
++}
++
++static gboolean base_widget_query_tooltip ( GtkWidget *self, gint x, gint y,
++    gboolean kbmode, GtkTooltip *tooltip )
++{
++  const gchar *markup;
+ 
+-  return priv->tooltip->cache && *(priv->tooltip->cache);
++  (void)x;
++  (void)y;
++  (void)kbmode;
++
++  markup = base_widget_eval_tooltip(self);
++  if(!markup)
++    return FALSE;
++  gtk_tooltip_set_markup(tooltip, markup);
++  return TRUE;
+ }
+ 
+ static void base_widget_set_tooltip ( GtkWidget *self, GBytes *code )
+diff -ruN sfwbar-orig/src/gui/basewidget.h sfwbar-1.0_beta17/src/gui/basewidget.h
+--- a/src/gui/basewidget.h	2026-03-18 03:53:36.000000000 -0400
++++ b/src/gui/basewidget.h	2026-12-03 05:05:17.682496685 -0500
+@@ -109,5 +109,6 @@
+     GdkModifierType mods );
+ gboolean base_widget_configure ( GtkWidget *self );
+ void base_widget_set_parent ( GtkWidget *self, GtkWidget *parent );
++const gchar *base_widget_eval_tooltip ( GtkWidget *self );
+ 
+ #endif
+diff -ruN sfwbar-orig/src/gui/css.c sfwbar-1.0_beta17/src/gui/css.c
+--- a/src/gui/css.c	2026-12-03 05:00:27.526021775 -0500
++++ b/src/gui/css.c	2026-12-03 05:05:20.215537505 -0500
+@@ -230,7 +230,10 @@
+     "menu#taskbar_menu #taskbar_menu_icon, menu#taskbar_menu #taskbar_menu_action_icon { -GtkWidget-valign: center; }"\
+     "menu#taskbar_menu menuitem arrow { min-width: 12px; min-height: 12px; margin-left: 8px; }"\
+     "window#bar_drop_preview { background-color: transparent; border: none; }"\
+-    "box#bar_drop_preview { background-color: rgba(120, 170, 255, 0.24); border: 2px solid rgba(120, 170, 255, 0.9); border-radius: 8px; }";
++    "box#bar_drop_preview { background-color: rgba(120, 170, 255, 0.24); border: 2px solid rgba(120, 170, 255, 0.9); border-radius: 8px; }"\
++    "window#bar_tooltip { background-color: transparent; border: none; box-shadow: none; }"\
++    "box#bar_tooltip { background-color: rgba(32, 32, 32, 0.94); border: 1px solid rgba(255, 255, 255, 0.14); border-radius: 8px; padding: 5px 9px; }"\
++    "label#bar_tooltip { color: #f2f2f2; font-size: 12px; }";
+   css_provider_add(css_str);
+ 
+   css_file_load(cssname);

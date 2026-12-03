@@ -1,0 +1,2 @@
+- Added `bar-tooltips.patch` to `sfwbar` (`1.0_beta17-1.22`) so all taskbar hover tooltips (Show Desktop, Clock, Start, Tray, and pinned apps) render in a click-through `gtk-layer-shell` overlay anchored cleanly outside the taskbar edge without overlapping it, clamped inside monitor bounds across all four screen edges and floating bars.
+- Added themed `window#bar_tooltip`, `box#bar_tooltip`, and `label#bar_tooltip` CSS rules to `kanso-settings` and the default `sfwbar.config`.
