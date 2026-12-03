@@ -131,7 +131,7 @@ pub fn build_fonts_page(paths: KansoPaths) -> (GtkBox, ScrolledWindow, PageUndoH
             let mono_family = handles.mono_font_picker.selected();
             let next = FontConfig {
                 ui_family: if ui_family.is_empty() {
-                    "Plus Jakarta Sans".to_string()
+                    "Google Sans".to_string()
                 } else {
                     ui_family
                 },

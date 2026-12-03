@@ -162,19 +162,19 @@ impl Default for TaskbarConfig {
         Self {
             edge: TaskbarEdge::Bottom,
             locked: true,
-            thickness_px: 38,
+            thickness_px: 53,
             size_percent: 100,
             margin_px: 0,
             monitor_mode: TaskbarMonitorMode::AllMonitors,
             layer: TaskbarLayer::Top,
             auto_hide_ms: 0,
 
-            show_labels: true,
+            show_labels: false,
             show_tooltips: true,
             preview_width_px: 200,
             app_spacing_px: 2,
             group_windows: true,
-            filter_workspace: false,
+            filter_workspace: true,
 
             show_start_button: true,
             show_tray: true,
@@ -185,10 +185,10 @@ impl Default for TaskbarConfig {
 
             clock_24h: true,
             clock_show_seconds: false,
-            clock_show_date: false,
+            clock_show_date: true,
             week_starts_on_sunday: false,
-            font_size_px: 13,
-            font_family: "Plus Jakarta Sans".to_string(),
+            font_size_px: 16,
+            font_family: "Google Sans".to_string(),
         }
     }
 }
@@ -500,7 +500,7 @@ pub fn render_sfwbar_config(cfg: &TaskbarConfig) -> String {
     let preview_h = ((preview_w as f64) * 0.58).round() as i32;
     let app_spacing = cfg.app_spacing_px.clamp(0, 10);
     let font_family = if cfg.font_family.trim().is_empty() {
-        "Plus Jakarta Sans"
+        "Google Sans"
     } else {
         cfg.font_family.trim()
     };
@@ -1105,14 +1105,14 @@ mod tests {
         assert!(rendered_def.contains("grid#ebox revealer,\ngrid#ebox revealer > box {"));
         assert!(rendered_def.contains("background-size: 3px 3px;"));
         assert!(rendered_def.contains(
-            "border-radius: 8px;\n  padding: 4px 10px;\n  margin: 1px 0px;\n  min-width: 0px;\n  min-height: 0px;\n  -GtkWidget-halign: fill;\n  -GtkWidget-valign: fill;\n  -GtkWidget-hexpand: false;\n  -GtkWidget-vexpand: true;"
+            "border-radius: 8px;\n  padding: 4px 4px;\n  margin: 1px 0px;\n  min-width: 0px;\n  min-height: 0px;\n  -GtkWidget-halign: fill;\n  -GtkWidget-valign: fill;\n  -GtkWidget-hexpand: false;\n  -GtkWidget-vexpand: true;"
         ));
         assert!(!rendered_def.contains("sensor ="));
         assert!(!rendered_def.contains("Exec(\"thunar\")"));
         assert!(!rendered_def.contains("Exec(\"kanso-theme-toggle\")"));
         assert!(!rendered_def.contains("quick_btn"));
 
-        let parsed_def = parse_sfwbar_config(&rendered_def, "Plus Jakarta Sans");
+        let parsed_def = parse_sfwbar_config(&rendered_def, "Google Sans");
         assert_eq!(parsed_def, def);
 
         let custom = TaskbarConfig {
@@ -1217,9 +1217,9 @@ mod tests {
         assert!(rendered.contains(
             "border-radius: 8px;\n  padding: 4px;\n  margin: 0px 1px;\n  min-width: 0px;\n  min-height: 0px;\n  -GtkWidget-halign: fill;\n  -GtkWidget-valign: fill;\n  -GtkWidget-hexpand: true;\n  -GtkWidget-vexpand: false;"
         ));
-        assert!(rendered.contains("min-width: 11px;"));
+        assert!(rendered.contains("min-width: 18px;"));
 
-        let parsed = parse_sfwbar_config(&rendered, "Plus Jakarta Sans");
+        let parsed = parse_sfwbar_config(&rendered, "Google Sans");
         assert_eq!(parsed.edge, TaskbarEdge::Left);
         assert_eq!(parsed.app_spacing_px, 4);
         assert!(parsed.clock_show_date);
@@ -1295,33 +1295,33 @@ mod tests {
 
     #[test]
     fn show_desktop_sliver_fits_end_across_orientations_and_floating_modes() {
-        // Docked horizontal default (38px -> 16px even line)
+        // Docked horizontal default (53px -> 23px odd line)
         let docked_h = render_sfwbar_config(&TaskbarConfig::default());
         assert!(!docked_h.contains("button#show_desktop"));
         assert!(docked_h.contains("label#clock {\n  padding-left: 4px;\n  padding-right: 8px;\n}"));
         assert!(docked_h.contains("button#showdesktop,\nbutton#showdesktop:focus {"));
         assert!(docked_h.contains("  min-width: 13px;\n  min-height: 0px;\n  padding: 0px;\n  margin: 0px;\n  border: none;\n  border-left: 1px solid alpha(@kanso_border, 0.60);\n  border-radius: 0px;\n  box-shadow: none;"));
-        assert!(docked_h.contains("  background-size: 1px 16px;\n  -GtkWidget-halign: fill;\n  -GtkWidget-valign: fill;\n  -GtkWidget-hexpand: false;\n  -GtkWidget-vexpand: true;"));
+        assert!(docked_h.contains("  background-size: 1px 23px;\n  -GtkWidget-halign: fill;\n  -GtkWidget-valign: fill;\n  -GtkWidget-hexpand: false;\n  -GtkWidget-vexpand: true;"));
         assert!(docked_h.contains("button#showdesktop:hover {\n  background-color: @kanso_hover;\n  border-left-color: @kanso_border;"));
         assert!(docked_h.contains("button#showdesktop:active {\n  background-color: @kanso_active;\n  border-left-color: @kanso_border;"));
         assert!(docked_h.contains("button#showdesktop image {\n  -GtkWidget-visible: false;"));
 
-        // Floating horizontal with odd thickness (53px -> 23px odd line, 9px right corner radius)
+        // Floating horizontal with even thickness (38px -> 16px even line, 9px right corner radius)
         let floating_h = render_sfwbar_config(&TaskbarConfig {
-            thickness_px: 53,
+            thickness_px: 38,
             margin_px: 8,
             ..TaskbarConfig::default()
         });
         assert!(floating_h.contains("  border-radius: 0px 9px 9px 0px;"));
-        assert!(floating_h.contains("  background-size: 1px 23px;"));
+        assert!(floating_h.contains("  background-size: 1px 16px;"));
 
-        // Docked vertical (left edge, 38px -> 16px horizontal line)
+        // Docked vertical (left edge, 53px -> 23px horizontal line)
         let docked_v = render_sfwbar_config(&TaskbarConfig {
             edge: TaskbarEdge::Left,
             ..TaskbarConfig::default()
         });
         assert!(docked_v.contains("  min-width: 0px;\n  min-height: 13px;\n  padding: 0px;\n  margin: 0px;\n  border: none;\n  border-top: 1px solid alpha(@kanso_border, 0.60);\n  border-radius: 0px;\n  box-shadow: none;"));
-        assert!(docked_v.contains("  background-size: 16px 1px;\n  -GtkWidget-halign: fill;\n  -GtkWidget-valign: fill;\n  -GtkWidget-hexpand: true;\n  -GtkWidget-vexpand: false;"));
+        assert!(docked_v.contains("  background-size: 23px 1px;\n  -GtkWidget-halign: fill;\n  -GtkWidget-valign: fill;\n  -GtkWidget-hexpand: true;\n  -GtkWidget-vexpand: false;"));
         assert!(docked_v.contains("button#showdesktop:hover {\n  background-color: @kanso_hover;\n  border-top-color: @kanso_border;"));
 
         // Floating vertical (right edge, 53px -> 23px horizontal line, 9px bottom corner radius)

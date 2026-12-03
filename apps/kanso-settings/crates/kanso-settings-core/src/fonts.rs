@@ -8,8 +8,8 @@ use std::io;
 use std::process::Command;
 
 pub const CURATED_UI_FONTS: &[&str] = &[
-    "Plus Jakarta Sans",
     "Google Sans",
+    "Plus Jakarta Sans",
     "Geist",
     "Outfit",
     "Inter",
@@ -95,7 +95,7 @@ pub struct FontConfig {
 impl Default for FontConfig {
     fn default() -> Self {
         Self {
-            ui_family: "Plus Jakarta Sans".to_string(),
+            ui_family: "Google Sans".to_string(),
             ui_size: 10.0,
             mono_family: "JetBrainsMono Nerd Font".to_string(),
             mono_size: 10.5,
@@ -462,6 +462,7 @@ pub fn render_fontconfig_xml_with_companions(
         }
     }
     for fallback in [
+        "Google Sans",
         "Plus Jakarta Sans",
         "Inter",
         "Noto Sans",
@@ -694,8 +695,8 @@ mod tests {
         assert_eq!(
             ui,
             vec![
-                "Plus Jakarta Sans",
                 "Google Sans",
+                "Plus Jakarta Sans",
                 "Geist",
                 "Outfit",
                 "Inter",

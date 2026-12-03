@@ -2,7 +2,7 @@
 @import url("../kanso/tokens.css");
 
 * {
-    font-family: "Plus Jakarta Sans", sans-serif;
+    font-family: "Google Sans", sans-serif;
     color: @kanso_fg;
 }
 

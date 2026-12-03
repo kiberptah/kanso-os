@@ -97,13 +97,13 @@ pub struct InputConfig {
 impl Default for InputConfig {
     fn default() -> Self {
         Self {
-            mouse_cursor_speed: 0.0,
-            mouse_accel_profile: AccelProfile::Default,
+            mouse_cursor_speed: 0.10,
+            mouse_accel_profile: AccelProfile::Flat,
             mouse_scroll_speed: 1.0,
             mouse_natural_scroll: false,
             left_handed_mode: false,
             middle_emulation: false,
-            cursor_size: 24,
+            cursor_size: 20,
 
             touchpad_cursor_speed: 0.0,
             touchpad_accel_profile: AccelProfile::Default,

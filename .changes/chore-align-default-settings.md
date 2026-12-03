@@ -1,0 +1,5 @@
+- Updated Kanso OS default settings across `kanso-settings-core`, `configs/skel/`, and `configs/etc/greetd/` to match the tuned desktop defaults:
+  - **Appearance & Acrylic:** `noise_strength = 0.050`.
+  - **Fonts:** Default UI font changed from `Plus Jakarta Sans` to `Google Sans` (`ttf-google-sans`).
+  - **Taskbar:** `thickness = 53px`, icon-only window list (`labels = false`), current-workspace filter (`filter = workspace`), date shown in clock (`%b %d  %H:%M`), and `16px` taskbar font size.
+  - **Input:** `mouse_cursor_speed = 0.10`, `mouse_accel_profile = flat`, and `cursor_size = 20`.
