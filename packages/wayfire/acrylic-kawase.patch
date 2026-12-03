@@ -1,6 +1,6 @@
 diff -ruN a/metadata/blur.xml b/metadata/blur.xml
---- a/metadata/blur.xml	2026-12-01 07:49:02.490390677 -0500
-+++ b/metadata/blur.xml	2026-12-01 07:49:02.508943440 -0500
+--- a/metadata/blur.xml	2026-12-03 06:43:53.693877706 -0500
++++ b/metadata/blur.xml	2026-12-03 06:43:53.698094161 -0500
 @@ -125,6 +125,40 @@
  			<min>0</min>
  			<max>10</max>
@@ -43,17 +43,29 @@ diff -ruN a/metadata/blur.xml b/metadata/blur.xml
  		<option name="bokeh_offset" type="double">
  			<_short>Bokeh offset</_short>
 diff -ruN a/plugins/blur/blur-base.cpp b/plugins/blur/blur-base.cpp
---- a/plugins/blur/blur-base.cpp	2026-12-01 07:49:02.494392812 -0500
-+++ b/plugins/blur/blur-base.cpp	2026-12-01 07:49:02.509059421 -0500
-@@ -8,6 +8,27 @@
+--- a/plugins/blur/blur-base.cpp	2026-12-03 06:43:53.695135066 -0500
++++ b/plugins/blur/blur-base.cpp	2026-12-03 06:45:09.271671733 -0500
+@@ -8,6 +8,40 @@
  #include <wayfire/output.hpp>
  #include <wayfire/workspace-set.hpp>
  #include <wayfire/util/log.hpp>
++#include <algorithm>
 +#include <memory>
 +#include <unordered_map>
 +
 +namespace
 +{
++struct blur_clip_state_t
++{
++    bool enabled = false;
++    float center_x = 0.0f;
++    float center_y = 0.0f;
++    float half_w = 0.0f;
++    float half_h = 0.0f;
++    float corner_radius = 0.0f;
++    float aa_width = 0.5f;
++};
++
 +struct acrylic_options_t
 +{
 +    wf::option_wrapper_t<double> noise_strength{"blur/noise_strength"};
@@ -61,6 +73,7 @@ diff -ruN a/plugins/blur/blur-base.cpp b/plugins/blur/blur-base.cpp
 +    wf::option_wrapper_t<double> contrast{"blur/contrast"};
 +    wf::option_wrapper_t<wf::color_t> tint_color{"blur/tint_color"};
 +    wf::option_wrapper_t<double> tint_alpha{"blur/tint_alpha"};
++    blur_clip_state_t clip;
 +};
 +
 +std::unordered_map<const wf_blur_base*, std::unique_ptr<acrylic_options_t>>&
@@ -73,7 +86,23 @@ diff -ruN a/plugins/blur/blur-base.cpp b/plugins/blur/blur-base.cpp
  
  static const char *blur_blend_vertex_shader =
      R"(
-@@ -39,6 +60,11 @@
+@@ -17,6 +51,7 @@
+ attribute highp vec2 uv_in;
+ 
+ varying highp vec2 uvpos[2];
++varying highp vec2 local_pos;
+ 
+ uniform mat4 mvp;
+ uniform mat4 background_uv_matrix;
+@@ -26,6 +61,7 @@
+     gl_Position = mvp * vec4(position, 0.0, 1.0);
+     uvpos[0] = uv_in;
+     uvpos[1] = vec4(background_uv_matrix * vec4(uv_in - 0.5, 0.0, 1.0)).xy + 0.5;
++    local_pos = position;
+ })";
+ 
+ static const char *blur_blend_fragment_shader =
+@@ -39,8 +75,17 @@
  uniform float alpha_threshold;
  uniform float alpha_exponent;
  uniform sampler2D bg_texture;
@@ -82,10 +111,16 @@ diff -ruN a/plugins/blur/blur-base.cpp b/plugins/blur/blur-base.cpp
 +uniform float contrast;
 +uniform vec3 tint_color;
 +uniform float tint_alpha;
++uniform vec4 blur_clip_rect;
++uniform float blur_clip_radius;
++uniform float blur_clip_aa;
  
  varying highp vec2 uvpos[2];
++varying highp vec2 local_pos;
  
-@@ -50,13 +76,48 @@
+ vec3 saturation(vec3 rgb, float adjustment)
+ {
+@@ -50,13 +95,57 @@
      return mix(intensity, rgb, adjustment);
  }
  
@@ -104,6 +139,15 @@ diff -ruN a/plugins/blur/blur-base.cpp b/plugins/blur/blur-base.cpp
      float blur_alpha = clamp(wp.a / alpha_threshold, 0.0, 1.0);
 -    vec4 c = pow(blur_alpha, alpha_exponent) * bp;
 +    float blur_weight = pow(blur_alpha, alpha_exponent);
++
++    if (blur_clip_rect.z > 0.0 && blur_clip_rect.w > 0.0)
++    {
++        float r = clamp(blur_clip_radius, 0.0, min(blur_clip_rect.z, blur_clip_rect.w));
++        vec2 q = abs(local_pos - blur_clip_rect.xy) - (blur_clip_rect.zw - vec2(r));
++        float sdf = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;
++        float aa = max(blur_clip_aa, 0.05);
++        blur_weight *= 1.0 - smoothstep(-aa, aa, sdf);
++    }
 +
 +    if (blur_weight > 0.0001 && bp.a > 0.0001)
 +    {
@@ -124,7 +168,7 @@ diff -ruN a/plugins/blur/blur-base.cpp b/plugins/blur/blur-base.cpp
 +        // 3. Full-resolution screen-space noise grain (damage- and degrade-invariant)
 +        if (noise_strength > 0.0001)
 +        {
-+            float grain = (acrylic_hash(floor(gl_FragCoord.xy)) - 0.5) * 2.0 * noise_strength;
++            float grain = (acrylic_hash(floor(gl_FragCoord.xy)) - 0.5) * 2.0 * noise_strength * blur_weight;
 +            col = clamp(col + vec3(grain), 0.0, 1.0);
 +        }
 +
@@ -135,7 +179,7 @@ diff -ruN a/plugins/blur/blur-base.cpp b/plugins/blur/blur-base.cpp
      gl_FragColor = wp + (1.0 - wp.a) * c;
  })";
  
-@@ -82,6 +143,14 @@
+@@ -82,6 +171,14 @@
      this->degrade_opt.set_callback(options_changed);
      this->iterations_opt.set_callback(options_changed);
  
@@ -150,7 +194,7 @@ diff -ruN a/plugins/blur/blur-base.cpp b/plugins/blur/blur-base.cpp
      wf::gles::run_in_context_if_gles([&]
      {
          blend_program.compile(blur_blend_vertex_shader, blur_blend_fragment_shader);
-@@ -90,6 +159,7 @@
+@@ -90,6 +187,7 @@
  
  wf_blur_base::~wf_blur_base()
  {
@@ -158,7 +202,7 @@ diff -ruN a/plugins/blur/blur-base.cpp b/plugins/blur/blur-base.cpp
      wf::gles::run_in_context_if_gles([&]
      {
          program[0].free_resources();
-@@ -103,6 +173,11 @@
+@@ -103,6 +201,34 @@
      return offset_opt * degrade_opt * std::max(1, (int)iterations_opt);
  }
  
@@ -167,10 +211,33 @@ diff -ruN a/plugins/blur/blur-base.cpp b/plugins/blur/blur-base.cpp
 +    return std::max(1, (int)degrade_opt);
 +}
 +
++void wf_blur_base::set_clip_region(wf::geometry_t rect, float corner_radius, float scale)
++{
++    auto& clip = get_acrylic_options_map().at(this)->clip;
++    if (rect.width <= 0.0 || rect.height <= 0.0)
++    {
++        clip.enabled = false;
++        return;
++    }
++
++    clip.enabled       = true;
++    clip.center_x      = static_cast<float>(rect.x + rect.width * 0.5);
++    clip.center_y      = static_cast<float>(rect.y + rect.height * 0.5);
++    clip.half_w        = static_cast<float>(rect.width * 0.5);
++    clip.half_h        = static_cast<float>(rect.height * 0.5);
++    clip.corner_radius = std::max(0.0f, corner_radius);
++    clip.aa_width      = std::clamp(0.5f / std::max(1.0f, scale), 0.1f, 0.5f);
++}
++
++void wf_blur_base::clear_clip_region()
++{
++    get_acrylic_options_map().at(this)->clip.enabled = false;
++}
++
  void wf_blur_base::render_iteration(wf::region_t blur_region,
      wf::auxilliary_buffer_t& in, wf::auxilliary_buffer_t& out,
      int width, int height)
-@@ -119,6 +194,10 @@
+@@ -119,6 +245,10 @@
      wf::gles::bind_render_buffer(out.get_renderbuffer());
      GL_CALL(glActiveTexture(GL_TEXTURE0));
      GL_CALL(glBindTexture(GL_TEXTURE_2D, tex_id));
@@ -181,7 +248,7 @@ diff -ruN a/plugins/blur/blur-base.cpp b/plugins/blur/blur-base.cpp
      for (auto& b : blur_region)
      {
          wf::gles::scissor_render_buffer(out.get_renderbuffer(), wlr_box_from_pixman_box(b));
-@@ -136,23 +215,23 @@
+@@ -136,23 +266,23 @@
   * Calculate the smallest box which contains @box and whose x, y, width, height
   * are divisible by @degrade, and clamp that box to @bounds.
   */
@@ -220,7 +287,7 @@ diff -ruN a/plugins/blur/blur-base.cpp b/plugins/blur/blur-base.cpp
  
      return wf::clamp(out_box, bounds);
  }
-@@ -166,11 +245,13 @@
+@@ -166,11 +296,13 @@
      auto source_box =
          source.framebuffer_box_from_geometry_box(source.geometry);
  
@@ -239,7 +306,7 @@ diff -ruN a/plugins/blur/blur-base.cpp b/plugins/blur/blur-base.cpp
      result.allocate({degraded_width, degraded_height});
  
      GLuint src_fb = wf::gles::ensure_render_buffer_fb_id(source);
-@@ -182,7 +263,7 @@
+@@ -182,7 +314,7 @@
          subbox.x, subbox.y,
          subbox.x + subbox.width, subbox.y + subbox.height,
          0, 0, degraded_width, degraded_height,
@@ -248,11 +315,11 @@ diff -ruN a/plugins/blur/blur-base.cpp b/plugins/blur/blur-base.cpp
  
      return subbox;
  }
-@@ -283,9 +364,26 @@
+@@ -283,9 +415,41 @@
      blend_program.uniform1f("alpha_threshold", alpha_threshold_opt);
      blend_program.uniform1f("alpha_exponent", alpha_exponent_opt);
  
-+    const auto& acrylic = *get_acrylic_options_map().at(this);
++    auto& acrylic = *get_acrylic_options_map().at(this);
 +    wf::color_t tint = acrylic.tint_color;
 +    blend_program.uniform1f("noise_strength",
 +        static_cast<float>(static_cast<double>(acrylic.noise_strength)));
@@ -265,6 +332,21 @@ diff -ruN a/plugins/blur/blur-base.cpp b/plugins/blur/blur-base.cpp
 +    blend_program.uniform1f("tint_alpha",
 +        static_cast<float>(static_cast<double>(acrylic.tint_alpha)));
 +
++    if (acrylic.clip.enabled)
++    {
++        blend_program.uniform4f("blur_clip_rect", glm::vec4{
++            acrylic.clip.center_x, acrylic.clip.center_y,
++            acrylic.clip.half_w, acrylic.clip.half_h});
++        blend_program.uniform1f("blur_clip_radius", acrylic.clip.corner_radius);
++        blend_program.uniform1f("blur_clip_aa", acrylic.clip.aa_width);
++    } else
++    {
++        blend_program.uniform4f("blur_clip_rect", glm::vec4{0.0f, 0.0f, -1.0f, -1.0f});
++        blend_program.uniform1f("blur_clip_radius", 0.0f);
++        blend_program.uniform1f("blur_clip_aa", 0.5f);
++    }
++    acrylic.clip.enabled = false;
++
      blend_program.set_active_texture(src_tex);
      GL_CALL(glActiveTexture(GL_TEXTURE0 + 1));
      GL_CALL(glBindTexture(GL_TEXTURE_2D, blurred_background.tex_id));
@@ -275,20 +357,109 @@ diff -ruN a/plugins/blur/blur-base.cpp b/plugins/blur/blur-base.cpp
  
      /* Render it to target_fb */
      wf::gles::bind_render_buffer(target_fb);
+diff -ruN a/plugins/blur/blur.cpp b/plugins/blur/blur.cpp
+--- a/plugins/blur/blur.cpp	2026-12-03 06:43:53.694501111 -0500
++++ b/plugins/blur/blur.cpp	2026-12-03 06:45:11.432675499 -0500
+@@ -1,8 +1,11 @@
+ #include <wayfire/per-output-plugin.hpp>
+ #include <memory>
+ #include <list>
++#include <wayfire/config/config-manager.hpp>
+ #include <wayfire/config/types.hpp>
+ #include <wayfire/plugin.hpp>
++#include <wayfire/toplevel-view.hpp>
++#include <wayfire/toplevel.hpp>
+ #include <wayfire/view.hpp>
+ #include <wayfire/matcher.hpp>
+ #include <wayfire/output.hpp>
+@@ -222,6 +225,66 @@
+ 
+                 wf::geometry_t render_geometry = wf::construct_box(wf::origin(bounding_box), render_size);
+                 render_geometry = data.target.aligned_geometry_from_geometry_box(render_geometry);
++
++                // Exclude drop-shadow regions (both pixdecor SSD shadows and CSD shadows outside
++                // xdg_surface geometry) from blur and Acrylic noise grain.
++                self->provider()->clear_clip_region();
++                if (auto view = wf::node_to_view(self))
++                {
++                    if (auto toplevel = wf::toplevel_cast(view))
++                    {
++                        wf::geometry_t geom = toplevel->get_geometry();
++                        if (geom.width > 0.0 && geom.height > 0.0)
++                        {
++                            double shadow_margin = 0.0;
++                            float corner_radius  = 0.0f;
++
++                            if (view->has_data("wf-decoration-shadow-margin") &&
++                                !toplevel->toplevel()->current().fullscreen)
++                            {
++                                auto overlay_opt = wf::get_core().config->get_option<std::string>(
++                                    "pixdecor/overlay_engine");
++                                auto shadow_opt = wf::get_core().config->get_option<int>(
++                                    "pixdecor/shadow_radius");
++                                auto corner_opt = wf::get_core().config->get_option<int>(
++                                    "pixdecor/rounded_corner_radius");
++                                auto max_shadows_opt = wf::get_core().config->get_option<bool>(
++                                    "pixdecor/maximized_shadows");
++
++                                const bool is_rounded_corners = overlay_opt &&
++                                    overlay_opt->get_value() == "rounded_corners";
++                                const bool is_tiled =
++                                    toplevel->toplevel()->current().tiled_edges != 0;
++                                const bool max_shadows =
++                                    max_shadows_opt && max_shadows_opt->get_value();
++                                const int srad = shadow_opt ? std::max(0, shadow_opt->get_value()) : 0;
++
++                                if (is_rounded_corners && srad > 0 && (!is_tiled || max_shadows))
++                                {
++                                    shadow_margin = static_cast<double>(srad * 2);
++                                    const int crad = corner_opt
++                                        ? std::max(0, corner_opt->get_value()) : 0;
++                                    // Match pixdecor's rounded_corners compute shader pixel-center arc
++                                    corner_radius = crad > 0 ? static_cast<float>(crad) + 0.5f : 0.0f;
++                                }
++                            }
++
++                            wf::geometry_t clip_rect = {
++                                geom.x + shadow_margin + (render_geometry.x - bounding_box.x),
++                                geom.y + shadow_margin + (render_geometry.y - bounding_box.y),
++                                geom.width - 2.0 * shadow_margin,
++                                geom.height - 2.0 * shadow_margin,
++                            };
++
++                            if (clip_rect.width > 0.0 && clip_rect.height > 0.0)
++                            {
++                                self->provider()->set_clip_region(
++                                    clip_rect, corner_radius, data.target.scale);
++                            }
++                        }
++                    }
++                }
++
+                 self->provider()->render(tex, render_geometry, data.damage, data.target, data.target);
+             }
+ 
 diff -ruN a/plugins/blur/blur.hpp b/plugins/blur/blur.hpp
---- a/plugins/blur/blur.hpp	2026-12-01 07:49:02.493742245 -0500
-+++ b/plugins/blur/blur.hpp	2026-12-01 07:49:02.509001520 -0500
-@@ -132,6 +132,7 @@
+--- a/plugins/blur/blur.hpp	2026-12-03 06:43:53.695756681 -0500
++++ b/plugins/blur/blur.hpp	2026-12-03 06:45:05.695665677 -0500
+@@ -132,6 +132,14 @@
      virtual ~wf_blur_base();
  
      virtual int calculate_blur_radius();
 +    virtual int get_alignment();
++
++    /**
++     * Restrict the next @render() call's blur/Acrylic pass to a rounded rectangle
++     * in logical coordinates (excluding drop-shadow margins from blur and noise).
++     */
++    void set_clip_region(wf::geometry_t rect, float corner_radius, float scale);
++    void clear_clip_region();
  
      /**
       * Calculate the blurred background region.
 diff -ruN a/plugins/blur/kawase.cpp b/plugins/blur/kawase.cpp
---- a/plugins/blur/kawase.cpp	2026-12-01 07:49:02.494997079 -0500
-+++ b/plugins/blur/kawase.cpp	2026-12-01 07:49:02.509103152 -0500
+--- a/plugins/blur/kawase.cpp	2026-12-03 06:43:53.696606898 -0500
++++ b/plugins/blur/kawase.cpp	2026-12-03 06:43:53.698288562 -0500
 @@ -1,4 +1,5 @@
  #include "blur.hpp"
 +#include <algorithm>
