@@ -1,6 +1,6 @@
 diff -ruN a/metadata/blur.xml b/metadata/blur.xml
---- a/metadata/blur.xml	2026-12-03 07:00:12.408697579 -0500
-+++ b/metadata/blur.xml	2026-12-03 07:00:28.632496416 -0500
+--- a/metadata/blur.xml	2026-12-03 07:26:55.735623932 -0500
++++ b/metadata/blur.xml	2026-12-03 07:26:57.662912446 -0500
 @@ -125,6 +125,40 @@
  			<min>0</min>
  			<max>10</max>
@@ -43,9 +43,9 @@ diff -ruN a/metadata/blur.xml b/metadata/blur.xml
  		<option name="bokeh_offset" type="double">
  			<_short>Bokeh offset</_short>
 diff -ruN a/plugins/blur/blur-base.cpp b/plugins/blur/blur-base.cpp
---- a/plugins/blur/blur-base.cpp	2026-12-03 07:00:13.515362134 -0500
-+++ b/plugins/blur/blur-base.cpp	2026-12-03 07:00:33.467539500 -0500
-@@ -8,6 +8,41 @@
+--- a/plugins/blur/blur-base.cpp	2026-12-03 07:26:56.715198883 -0500
++++ b/plugins/blur/blur-base.cpp	2026-12-03 07:27:30.153502270 -0500
+@@ -8,6 +8,43 @@
  #include <wayfire/output.hpp>
  #include <wayfire/workspace-set.hpp>
  #include <wayfire/util/log.hpp>
@@ -59,6 +59,8 @@ diff -ruN a/plugins/blur/blur-base.cpp b/plugins/blur/blur-base.cpp
 +struct blur_clip_state_t
 +{
 +    bool enabled = false;
++    float origin_x = 0.0f;
++    float origin_y = 0.0f;
 +    float center_x = 0.0f;
 +    float center_y = 0.0f;
 +    float half_w = 0.0f;
@@ -87,7 +89,7 @@ diff -ruN a/plugins/blur/blur-base.cpp b/plugins/blur/blur-base.cpp
  
  static const char *blur_blend_vertex_shader =
      R"(
-@@ -17,6 +52,7 @@
+@@ -17,6 +54,7 @@
  attribute highp vec2 uv_in;
  
  varying highp vec2 uvpos[2];
@@ -95,7 +97,7 @@ diff -ruN a/plugins/blur/blur-base.cpp b/plugins/blur/blur-base.cpp
  
  uniform mat4 mvp;
  uniform mat4 background_uv_matrix;
-@@ -26,6 +62,7 @@
+@@ -26,6 +64,7 @@
      gl_Position = mvp * vec4(position, 0.0, 1.0);
      uvpos[0] = uv_in;
      uvpos[1] = vec4(background_uv_matrix * vec4(uv_in - 0.5, 0.0, 1.0)).xy + 0.5;
@@ -103,7 +105,7 @@ diff -ruN a/plugins/blur/blur-base.cpp b/plugins/blur/blur-base.cpp
  })";
  
  static const char *blur_blend_fragment_shader =
-@@ -39,8 +76,19 @@
+@@ -39,8 +78,19 @@
  uniform float alpha_threshold;
  uniform float alpha_exponent;
  uniform sampler2D bg_texture;
@@ -123,7 +125,7 @@ diff -ruN a/plugins/blur/blur-base.cpp b/plugins/blur/blur-base.cpp
  
  vec3 saturation(vec3 rgb, float adjustment)
  {
-@@ -50,13 +98,58 @@
+@@ -50,13 +100,58 @@
      return mix(intensity, rgb, adjustment);
  }
  
@@ -172,7 +174,7 @@ diff -ruN a/plugins/blur/blur-base.cpp b/plugins/blur/blur-base.cpp
 +        if (noise_strength > 0.0001)
 +        {
 +            vec2 noise_px = floor((local_pos - noise_origin) * noise_scale) + vec2(17.0, 31.0);
-+            float grain = (acrylic_hash(noise_px) - 0.5) * 2.0 * noise_strength * blur_weight;
++            float grain = (acrylic_hash(noise_px) - 0.5) * 2.0 * noise_strength;
 +            col = clamp(col + vec3(grain), 0.0, 1.0);
 +        }
 +
@@ -183,7 +185,7 @@ diff -ruN a/plugins/blur/blur-base.cpp b/plugins/blur/blur-base.cpp
      gl_FragColor = wp + (1.0 - wp.a) * c;
  })";
  
-@@ -82,6 +175,14 @@
+@@ -82,6 +177,14 @@
      this->degrade_opt.set_callback(options_changed);
      this->iterations_opt.set_callback(options_changed);
  
@@ -198,7 +200,7 @@ diff -ruN a/plugins/blur/blur-base.cpp b/plugins/blur/blur-base.cpp
      wf::gles::run_in_context_if_gles([&]
      {
          blend_program.compile(blur_blend_vertex_shader, blur_blend_fragment_shader);
-@@ -90,6 +191,7 @@
+@@ -90,6 +193,7 @@
  
  wf_blur_base::~wf_blur_base()
  {
@@ -206,7 +208,7 @@ diff -ruN a/plugins/blur/blur-base.cpp b/plugins/blur/blur-base.cpp
      wf::gles::run_in_context_if_gles([&]
      {
          program[0].free_resources();
-@@ -103,6 +205,34 @@
+@@ -103,6 +207,36 @@
      return offset_opt * degrade_opt * std::max(1, (int)iterations_opt);
  }
  
@@ -225,6 +227,8 @@ diff -ruN a/plugins/blur/blur-base.cpp b/plugins/blur/blur-base.cpp
 +    }
 +
 +    clip.enabled       = true;
++    clip.origin_x      = static_cast<float>(rect.x);
++    clip.origin_y      = static_cast<float>(rect.y);
 +    clip.center_x      = static_cast<float>(rect.x + rect.width * 0.5);
 +    clip.center_y      = static_cast<float>(rect.y + rect.height * 0.5);
 +    clip.half_w        = static_cast<float>(rect.width * 0.5);
@@ -241,7 +245,7 @@ diff -ruN a/plugins/blur/blur-base.cpp b/plugins/blur/blur-base.cpp
  void wf_blur_base::render_iteration(wf::region_t blur_region,
      wf::auxilliary_buffer_t& in, wf::auxilliary_buffer_t& out,
      int width, int height)
-@@ -119,6 +249,10 @@
+@@ -119,6 +253,10 @@
      wf::gles::bind_render_buffer(out.get_renderbuffer());
      GL_CALL(glActiveTexture(GL_TEXTURE0));
      GL_CALL(glBindTexture(GL_TEXTURE_2D, tex_id));
@@ -252,7 +256,7 @@ diff -ruN a/plugins/blur/blur-base.cpp b/plugins/blur/blur-base.cpp
      for (auto& b : blur_region)
      {
          wf::gles::scissor_render_buffer(out.get_renderbuffer(), wlr_box_from_pixman_box(b));
-@@ -136,23 +270,23 @@
+@@ -136,23 +274,23 @@
   * Calculate the smallest box which contains @box and whose x, y, width, height
   * are divisible by @degrade, and clamp that box to @bounds.
   */
@@ -291,7 +295,7 @@ diff -ruN a/plugins/blur/blur-base.cpp b/plugins/blur/blur-base.cpp
  
      return wf::clamp(out_box, bounds);
  }
-@@ -166,11 +300,13 @@
+@@ -166,11 +304,13 @@
      auto source_box =
          source.framebuffer_box_from_geometry_box(source.geometry);
  
@@ -310,7 +314,7 @@ diff -ruN a/plugins/blur/blur-base.cpp b/plugins/blur/blur-base.cpp
      result.allocate({degraded_width, degraded_height});
  
      GLuint src_fb = wf::gles::ensure_render_buffer_fb_id(source);
-@@ -182,7 +318,7 @@
+@@ -182,7 +322,7 @@
          subbox.x, subbox.y,
          subbox.x + subbox.width, subbox.y + subbox.height,
          0, 0, degraded_width, degraded_height,
@@ -319,7 +323,7 @@ diff -ruN a/plugins/blur/blur-base.cpp b/plugins/blur/blur-base.cpp
  
      return subbox;
  }
-@@ -283,9 +419,52 @@
+@@ -283,9 +423,52 @@
      blend_program.uniform1f("alpha_threshold", alpha_threshold_opt);
      blend_program.uniform1f("alpha_exponent", alpha_exponent_opt);
  
@@ -342,8 +346,8 @@ diff -ruN a/plugins/blur/blur-base.cpp b/plugins/blur/blur-base.cpp
 +
 +    if (acrylic.clip.enabled)
 +    {
-+        const float rel_x = (acrylic.clip.center_x - acrylic.clip.half_w) - noise_origin_x;
-+        const float rel_y = (acrylic.clip.center_y - acrylic.clip.half_h) - noise_origin_y;
++        const float rel_x = acrylic.clip.origin_x - noise_origin_x;
++        const float rel_y = acrylic.clip.origin_y - noise_origin_y;
 +        noise_origin_x += std::round(rel_x * noise_scale) / noise_scale;
 +        noise_origin_y += std::round(rel_y * noise_scale) / noise_scale;
 +
@@ -373,8 +377,8 @@ diff -ruN a/plugins/blur/blur-base.cpp b/plugins/blur/blur-base.cpp
      /* Render it to target_fb */
      wf::gles::bind_render_buffer(target_fb);
 diff -ruN a/plugins/blur/blur.cpp b/plugins/blur/blur.cpp
---- a/plugins/blur/blur.cpp	2026-12-03 07:00:12.907356747 -0500
-+++ b/plugins/blur/blur.cpp	2026-12-03 07:00:14.611065439 -0500
+--- a/plugins/blur/blur.cpp	2026-12-03 07:26:56.232194516 -0500
++++ b/plugins/blur/blur.cpp	2026-12-03 07:27:25.505459978 -0500
 @@ -1,8 +1,11 @@
  #include <wayfire/per-output-plugin.hpp>
  #include <memory>
@@ -387,7 +391,7 @@ diff -ruN a/plugins/blur/blur.cpp b/plugins/blur/blur.cpp
  #include <wayfire/view.hpp>
  #include <wayfire/matcher.hpp>
  #include <wayfire/output.hpp>
-@@ -222,6 +225,66 @@
+@@ -222,6 +225,83 @@
  
                  wf::geometry_t render_geometry = wf::construct_box(wf::origin(bounding_box), render_size);
                  render_geometry = data.target.aligned_geometry_from_geometry_box(render_geometry);
@@ -399,8 +403,12 @@ diff -ruN a/plugins/blur/blur.cpp b/plugins/blur/blur.cpp
 +                {
 +                    if (auto toplevel = wf::toplevel_cast(view))
 +                    {
++                        auto surf_root = view->get_surface_root_node();
++                        wf::geometry_t surf_bbox = surf_root ? surf_root->get_bounding_box() : wf::geometry_t{0, 0, 0, 0};
 +                        wf::geometry_t geom = toplevel->get_geometry();
-+                        if (geom.width > 0.0 && geom.height > 0.0)
++                        if (surf_bbox.width > 0.0 && surf_bbox.height > 0.0 &&
++                            geom.width > 0.0 && geom.height > 0.0 &&
++                            render_geometry.width > 0.0 && render_geometry.height > 0.0)
 +                        {
 +                            double shadow_margin = 0.0;
 +                            float corner_radius  = 0.0f;
@@ -435,17 +443,30 @@ diff -ruN a/plugins/blur/blur.cpp b/plugins/blur/blur.cpp
 +                                }
 +                            }
 +
++                            // TRANSFORMER_BLUR (1000) sits above move-drag (499), animate (1), and
++                            // scale (1), so toplevel->get_geometry() stays at the pre-transform
++                            // position during drags/animations. Map relative insets from
++                            // untransformed surface-root space into live render_geometry space.
++                            const double sx = render_geometry.width / surf_bbox.width;
++                            const double sy = render_geometry.height / surf_bbox.height;
++                            const double inset_x = (geom.x + shadow_margin) - surf_bbox.x;
++                            const double inset_y = (geom.y + shadow_margin) - surf_bbox.y;
++                            const double inner_w = geom.width - 2.0 * shadow_margin;
++                            const double inner_h = geom.height - 2.0 * shadow_margin;
++
 +                            wf::geometry_t clip_rect = {
-+                                geom.x + shadow_margin + (render_geometry.x - bounding_box.x),
-+                                geom.y + shadow_margin + (render_geometry.y - bounding_box.y),
-+                                geom.width - 2.0 * shadow_margin,
-+                                geom.height - 2.0 * shadow_margin,
++                                render_geometry.x + inset_x * sx,
++                                render_geometry.y + inset_y * sy,
++                                inner_w * sx,
++                                inner_h * sy,
 +                            };
 +
 +                            if (clip_rect.width > 0.0 && clip_rect.height > 0.0)
 +                            {
++                                const float scaled_radius =
++                                    corner_radius * static_cast<float>(std::min(sx, sy));
 +                                self->provider()->set_clip_region(
-+                                    clip_rect, corner_radius, data.target.scale);
++                                    clip_rect, scaled_radius, data.target.scale);
 +                            }
 +                        }
 +                    }
@@ -455,8 +476,8 @@ diff -ruN a/plugins/blur/blur.cpp b/plugins/blur/blur.cpp
              }
  
 diff -ruN a/plugins/blur/blur.hpp b/plugins/blur/blur.hpp
---- a/plugins/blur/blur.hpp	2026-12-03 07:00:14.032366716 -0500
-+++ b/plugins/blur/blur.hpp	2026-12-03 07:00:14.611110479 -0500
+--- a/plugins/blur/blur.hpp	2026-12-03 07:26:57.187203153 -0500
++++ b/plugins/blur/blur.hpp	2026-12-03 07:26:57.663151837 -0500
 @@ -132,6 +132,14 @@
      virtual ~wf_blur_base();
  
@@ -473,8 +494,8 @@ diff -ruN a/plugins/blur/blur.hpp b/plugins/blur/blur.hpp
      /**
       * Calculate the blurred background region.
 diff -ruN a/plugins/blur/kawase.cpp b/plugins/blur/kawase.cpp
---- a/plugins/blur/kawase.cpp	2026-12-03 07:00:14.607371813 -0500
-+++ b/plugins/blur/kawase.cpp	2026-12-03 07:00:14.611155030 -0500
+--- a/plugins/blur/kawase.cpp	2026-12-03 07:26:57.658207412 -0500
++++ b/plugins/blur/kawase.cpp	2026-12-03 07:26:57.663199577 -0500
 @@ -1,4 +1,5 @@
  #include "blur.hpp"
 +#include <algorithm>
