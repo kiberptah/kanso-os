@@ -168,36 +168,47 @@ radiobutton radio:checked {
     border-color: @kanso_accent;
 }
 
-button.kanso-swatch-btn {
+button.kanso-accent-circle-btn,
+button.kanso-accent-circle-btn:hover,
+button.kanso-accent-circle-btn:active,
+button.kanso-accent-circle-btn:checked,
+button.kanso-accent-circle-btn:focus {
+    background-color: transparent;
     background-image: none;
-    min-width: 22px;
-    min-height: 22px;
-    padding: 0;
-    border-radius: 999px;
-    border: 2px solid @kanso_border_hi;
-}
-
-button.kanso-swatch-btn:hover {
-    border-color: @kanso_fg;
-}
-
-button.kanso-swatch-blue   { background-color: #3584e4; }
-button.kanso-swatch-teal   { background-color: #2ec27e; }
-button.kanso-swatch-purple { background-color: #9141ac; }
-button.kanso-swatch-red    { background-color: #e01b24; }
-button.kanso-swatch-amber  { background-color: #e5a50a; }
-button.kanso-swatch-gray   { background-color: #8a8a8a; }
-
-button.kanso-color-trigger-btn {
-    padding: 4px 9px;
+    border: none;
+    box-shadow: none;
+    outline: none;
+    min-width: 26px;
     min-height: 26px;
+    padding: 0;
+    margin: 0;
+    border-radius: 999px;
+}
+
+separator.kanso-accent-sep {
+    background-color: @kanso_border_hi;
+    min-width: 1px;
+    min-height: 18px;
+    margin: 0 2px;
 }
 
 .kanso-color-trigger-hex {
     font-family: monospace;
     font-size: 12px;
     font-weight: 600;
+    color: @kanso_fg_muted;
+    margin-left: 2px;
+}
+
+.kanso-color-scope-title {
+    font-size: 12px;
+    font-weight: 600;
     color: @kanso_fg;
+}
+
+.kanso-color-scope-sub {
+    font-size: 11px;
+    color: @kanso_fg_muted;
 }
 
 popover.kanso-color-popover {
@@ -383,9 +394,9 @@ const FALLBACK_TOKENS: &str = r#"
 @define-color kanso_border       rgba(255, 255, 255, 0.11);
 @define-color kanso_border_hi    rgba(255, 255, 255, 0.18);
 @define-color kanso_hover        rgba(255, 255, 255, 0.09);
-@define-color kanso_active       rgba(53, 132, 228, 0.24);
-@define-color kanso_accent       #3584e4;
-@define-color kanso_accent_fg    #ffffff;
+@define-color kanso_active       rgba(96, 165, 250, 0.24);
+@define-color kanso_accent       #60a5fa;
+@define-color kanso_accent_fg    #141414;
 @define-color kanso_fg           #f2f2f2;
 @define-color kanso_fg_muted     #a6a6a6;
 @define-color kanso_urgent       #f87171;

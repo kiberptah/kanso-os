@@ -10,9 +10,9 @@
 @define-color kanso_border       rgba(255, 255, 255, 0.11);
 @define-color kanso_border_hi    rgba(255, 255, 255, 0.18);
 @define-color kanso_hover        rgba(255, 255, 255, 0.09);
-@define-color kanso_active       rgba(53, 132, 228, 0.24);
-@define-color kanso_accent       #3584e4;
-@define-color kanso_accent_fg    #ffffff;
+@define-color kanso_active       rgba(96, 165, 250, 0.24);
+@define-color kanso_accent       #60a5fa;
+@define-color kanso_accent_fg    #141414;
 @define-color kanso_fg           #f2f2f2;
 @define-color kanso_fg_muted     #a6a6a6;
 @define-color kanso_urgent       #f87171;

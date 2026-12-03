@@ -5,7 +5,7 @@ mod window;
 use clap::{Parser, Subcommand};
 use kanso_settings_core::acrylic::{
     apply_acrylic_config, load_acrylic_config, run_opacity_watcher, switch_theme_mode,
-    AcrylicPreset, RgbaColor, ThemeMode,
+    AccentPreset, AcrylicPreset, RgbaColor, ThemeMode,
 };
 use kanso_settings_core::fonts::{apply_font_config, load_font_config};
 use kanso_settings_core::input::{apply_input_config, load_input_config, AccelProfile};
@@ -62,9 +62,13 @@ enum Commands {
         #[arg(long)]
         inner_opacity: Option<f64>,
 
-        /// Override interactive Accent Color (#rrggbb)
+        /// Override interactive Accent Color (preset name like cobalt/ice/sage/iris/rose/amber/copper/graphite, or #rrggbb)
         #[arg(long)]
         accent_color: Option<String>,
+
+        /// Apply custom accent color identically to both Light and Dark themes (true or false)
+        #[arg(long)]
+        accent_both: Option<bool>,
 
         /// Switch Dark/Light mode (dark, light)
         #[arg(long)]
@@ -177,6 +181,7 @@ fn main() -> ExitCode {
                 surface_opacity,
                 inner_opacity,
                 accent_color,
+                accent_both,
                 mode,
                 ui_font,
                 ui_size,
@@ -190,6 +195,7 @@ fn main() -> ExitCode {
                 surface_opacity,
                 inner_opacity,
                 accent_color,
+                accent_both,
                 mode,
                 ui_font,
                 ui_size,
@@ -254,6 +260,7 @@ fn run_appearance_cli(
     surface_opacity: Option<f64>,
     inner_opacity: Option<f64>,
     accent_color: Option<String>,
+    accent_both: Option<bool>,
     mode: Option<String>,
     ui_font: Option<String>,
     ui_size: Option<f64>,
@@ -295,14 +302,22 @@ fn run_appearance_cli(
     if let Some(op) = inner_opacity {
         acrylic.inner_surface_opacity = op.clamp(0.00, 1.00);
     }
+    if let Some(both) = accent_both {
+        acrylic.set_accent_same_for_both(both);
+    }
     if let Some(accent_str) = accent_color {
-        let Some(c) = RgbaColor::from_hex_str(&accent_str)
+        if let Some(preset_accent) = AccentPreset::parse(&accent_str) {
+            acrylic.apply_accent_preset(preset_accent);
+        } else if let Some(c) = RgbaColor::from_hex_str(&accent_str)
             .or_else(|| RgbaColor::from_wayfire_str(&accent_str))
-        else {
-            eprintln!("error: invalid --accent-color '{accent_str}' (expected #rrggbb)");
+        {
+            acrylic.set_active_accent(c);
+        } else {
+            eprintln!(
+                "error: invalid --accent-color '{accent_str}' (expected preset name or #rrggbb)"
+            );
             return ExitCode::from(2);
-        };
-        acrylic.accent_color = c.with_alpha(1.0);
+        }
     }
 
     match apply_acrylic_config(paths, &acrylic, dry_run) {
@@ -345,10 +360,13 @@ fn run_appearance_cli(
         println!("{line}");
     }
     println!(
-        "[PASS] kanso-settings appearance {} (mode={}, accent={}, window_opacity={:.2}, surface_opacity={:.2}, inner_opacity={:.2}, blur_offset={:.2}, noise={:.3}, ui_font='{} {:.0}')",
+        "[PASS] kanso-settings appearance {} (mode={}, accent={}, accent_dark={}, accent_light={}, accent_both={}, window_opacity={:.2}, surface_opacity={:.2}, inner_opacity={:.2}, blur_offset={:.2}, noise={:.3}, ui_font='{} {:.0}')",
         if dry_run { "dry-run" } else { "applied" },
         acrylic.mode.as_str(),
-        acrylic.accent_color.to_hex(),
+        acrylic.active_accent().to_hex(),
+        acrylic.accent_dark.to_hex(),
+        acrylic.accent_light.to_hex(),
+        acrylic.accent_same_for_both,
         acrylic.window_opacity,
         acrylic.surface_opacity,
         acrylic.inner_surface_opacity,

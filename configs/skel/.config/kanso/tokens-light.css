@@ -10,8 +10,8 @@
 @define-color kanso_border       rgba(0, 0, 0, 0.11);
 @define-color kanso_border_hi    rgba(255, 255, 255, 0.65);
 @define-color kanso_hover        rgba(0, 0, 0, 0.06);
-@define-color kanso_active       rgba(53, 132, 228, 0.16);
-@define-color kanso_accent       #3584e4;
+@define-color kanso_active       rgba(37, 99, 235, 0.16);
+@define-color kanso_accent       #2563eb;
 @define-color kanso_accent_fg    #ffffff;
 @define-color kanso_fg           #181818;
 @define-color kanso_fg_muted     #5c5c5c;

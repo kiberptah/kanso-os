@@ -1,4 +1,4 @@
-use crate::pages::color_picker::ColorPickerButton;
+use crate::pages::color_picker::{draw_accent_circle, ColorPickerButton, ACCENT_CIRCLE_SIZE};
 use crate::pages::{
     add_card_separator, make_card, make_page_scaffold_with_undo, make_setting_row,
     schedule_refocus_own_window, DropdownButton, EditableSlider, PageUndoHandle,
@@ -7,9 +7,12 @@ use crate::style;
 use gtk::gdk::RGBA;
 use gtk::glib::{self, SourceId};
 use gtk::prelude::*;
-use gtk::{Box as GtkBox, Button, ColorButton, CssProvider, Entry, Orientation, ScrolledWindow};
+use gtk::{
+    Align, Box as GtkBox, Button, ColorButton, CssProvider, DrawingArea, Entry, Orientation,
+    ReliefStyle, ScrolledWindow, Separator, StateFlags,
+};
 use kanso_settings_core::acrylic::{
-    apply_acrylic_config, load_acrylic_config, parse_app_list_csv, switch_theme_mode,
+    apply_acrylic_config, load_acrylic_config, parse_app_list_csv, switch_theme_mode, AccentPreset,
     AcrylicConfig, AcrylicPreset, RgbaColor, ThemeMode,
 };
 use kanso_settings_core::history::UndoStack;
@@ -20,6 +23,7 @@ use std::time::Duration;
 
 struct AppearanceHandles {
     preset_dropdown: DropdownButton,
+    swatch_areas: Vec<DrawingArea>,
     accent_color: ColorPickerButton,
     offset: EditableSlider,
     iterations: EditableSlider,
@@ -157,27 +161,83 @@ pub fn build_appearance_page(
     let initial = state.borrow().clone();
 
     let (accent_row, accent_ctrl) = make_setting_row("Accent Color", "");
-    let swatch_specs: &[(&str, &str, &str)] = &[
-        ("kanso-swatch-blue", "#3584e4", "Blue (Default)"),
-        ("kanso-swatch-teal", "#2ec27e", "Emerald"),
-        ("kanso-swatch-purple", "#9141ac", "Violet"),
-        ("kanso-swatch-red", "#e01b24", "Crimson"),
-        ("kanso-swatch-amber", "#e5a50a", "Amber"),
-        ("kanso-swatch-gray", "#8a8a8a", "Graphite"),
-    ];
-    let mut swatch_buttons: Vec<(Button, RgbaColor)> = Vec::new();
-    for (css_class, hex, tip) in swatch_specs {
+    accent_ctrl.set_spacing(6);
+    let mut swatch_buttons: Vec<(Button, AccentPreset)> = Vec::new();
+    let mut swatch_areas: Vec<DrawingArea> = Vec::new();
+    for preset in AccentPreset::ALL {
         let btn = Button::new();
-        btn.set_tooltip_text(Some(tip));
-        btn.style_context().add_class("kanso-swatch-btn");
-        btn.style_context().add_class(css_class);
-        accent_ctrl.pack_start(&btn, false, false, 0);
-        if let Some(col) = RgbaColor::from_wayfire_str(hex) {
-            swatch_buttons.push((btn, col));
+        btn.set_relief(ReliefStyle::None);
+        btn.set_valign(Align::Center);
+        btn.set_halign(Align::Center);
+        btn.set_size_request(ACCENT_CIRCLE_SIZE, ACCENT_CIRCLE_SIZE);
+        btn.style_context().add_class("kanso-accent-circle-btn");
+        let tip = format!(
+            "{}{}\nLight {} · Dark {}\n{}",
+            preset.name(),
+            if preset == AccentPreset::Cobalt {
+                " (Default)"
+            } else {
+                ""
+            },
+            preset.light_hex(),
+            preset.dark_hex(),
+            preset.description(),
+        );
+        btn.set_tooltip_text(Some(&tip));
+
+        let da = DrawingArea::new();
+        da.set_size_request(ACCENT_CIRCLE_SIZE, ACCENT_CIRCLE_SIZE);
+        da.set_valign(Align::Center);
+        da.set_halign(Align::Center);
+        {
+            let state = state.clone();
+            let btn_weak = btn.downgrade();
+            da.connect_draw(move |area, cr| {
+                let a = area.allocation();
+                let cfg = state.borrow();
+                let color = preset.color_for_mode(cfg.mode);
+                let selected = cfg.active_accent_preset() == Some(preset);
+                let hovered = btn_weak
+                    .upgrade()
+                    .is_some_and(|b| b.state_flags().contains(StateFlags::PRELIGHT));
+                draw_accent_circle(
+                    cr,
+                    a.width() as f64,
+                    a.height() as f64,
+                    color,
+                    cfg.mode,
+                    selected,
+                    hovered,
+                );
+                glib::Propagation::Proceed
+            });
         }
+        {
+            let da_ref = da.clone();
+            btn.connect_state_flags_changed(move |_, _| {
+                da_ref.queue_draw();
+            });
+        }
+        btn.add(&da);
+        accent_ctrl.pack_start(&btn, false, false, 0);
+        swatch_buttons.push((btn, preset));
+        swatch_areas.push(da);
     }
-    let accent_color_btn = ColorPickerButton::new(initial.accent_color);
-    accent_ctrl.pack_start(&accent_color_btn.button, false, false, 4);
+
+    let accent_sep = Separator::new(Orientation::Vertical);
+    accent_sep.style_context().add_class("kanso-accent-sep");
+    accent_sep.set_valign(Align::Center);
+    accent_sep.set_size_request(1, 18);
+    accent_ctrl.pack_start(&accent_sep, false, false, 4);
+
+    let accent_color_btn = ColorPickerButton::new(
+        initial.active_accent(),
+        initial.mode,
+        initial.accent_same_for_both,
+        initial.active_accent_preset().is_none(),
+    );
+    accent_ctrl.pack_start(&accent_color_btn.button, false, false, 0);
+    accent_ctrl.pack_start(&accent_color_btn.shade_label, false, false, 2);
     theme_card.pack_start(&accent_row, false, false, 0);
     body.pack_start(&theme_card, false, false, 0);
 
@@ -444,6 +504,7 @@ pub fn build_appearance_page(
 
     let handles = Rc::new(AppearanceHandles {
         preset_dropdown,
+        swatch_areas,
         accent_color: accent_color_btn,
         offset,
         iterations,
@@ -739,17 +800,29 @@ pub fn build_appearance_page(
         |cfg, v| cfg.translucent_app_alpha = v,
     );
 
-    // Wire Accent Color swatches & custom RGB/HSV/Hex color picker
-    for (btn, swatch_col) in swatch_buttons {
+    // Wire Accent Color adaptive preset circles & custom RGB/HSV/Hex color picker
+    for (btn, preset) in swatch_buttons {
         let state = state.clone();
         let handles = handles.clone();
         let suppress = suppress.clone();
         let schedule = schedule_live_apply.clone();
         let record = record_history_now.clone();
         btn.connect_clicked(move |_| {
-            state.borrow_mut().accent_color = swatch_col;
+            let next = {
+                let mut cfg = state.borrow_mut();
+                cfg.apply_accent_preset(preset);
+                cfg.clone()
+            };
             suppress.set(true);
-            handles.accent_color.set_color_quiet(swatch_col);
+            handles.accent_color.set_state_quiet(
+                next.active_accent(),
+                next.mode,
+                next.accent_same_for_both,
+                next.active_accent_preset().is_none(),
+            );
+            for da in &handles.swatch_areas {
+                da.queue_draw();
+            }
             suppress.set(false);
             schedule(true);
             record();
@@ -757,21 +830,55 @@ pub fn build_appearance_page(
     }
     {
         let state = state.clone();
+        let accent_picker = handles.accent_color.clone();
+        let handles = handles.clone();
         let suppress = suppress.clone();
         let schedule = schedule_live_apply.clone();
         let schedule_hist = schedule_history_commit.clone();
         let record = record_history_now.clone();
-        handles.accent_color.connect_changed(move |col, commit| {
+        accent_picker.connect_changed(move |col, commit| {
             if suppress.get() {
                 return;
             }
-            state.borrow_mut().accent_color = col;
+            let custom_active = {
+                let mut cfg = state.borrow_mut();
+                cfg.set_active_accent(col);
+                cfg.active_accent_preset().is_none()
+            };
+            handles.accent_color.set_custom_active_quiet(custom_active);
+            for da in &handles.swatch_areas {
+                da.queue_draw();
+            }
             schedule(true);
             if commit {
                 record();
             } else {
                 schedule_hist();
             }
+        });
+    }
+    {
+        let state = state.clone();
+        let accent_picker = handles.accent_color.clone();
+        let handles = handles.clone();
+        let suppress = suppress.clone();
+        let schedule = schedule_live_apply.clone();
+        let record = record_history_now.clone();
+        accent_picker.connect_same_for_both_changed(move |same| {
+            if suppress.get() {
+                return;
+            }
+            let custom_active = {
+                let mut cfg = state.borrow_mut();
+                cfg.set_accent_same_for_both(same);
+                cfg.active_accent_preset().is_none()
+            };
+            handles.accent_color.set_custom_active_quiet(custom_active);
+            for da in &handles.swatch_areas {
+                da.queue_draw();
+            }
+            schedule(false);
+            record();
         });
     }
 
@@ -846,13 +953,20 @@ pub fn build_appearance_page(
     ] {
         let paths = paths.clone();
         let state = state.clone();
+        let pending_apply = pending_apply.clone();
         let suppress = suppress.clone();
         let handles = handles.clone();
         let css_provider = css_provider.clone();
         let footer = footer.clone();
         let record = record_history_now.clone();
-        btn.connect_clicked(
-            move |_| match switch_theme_mode(&paths, target_mode, false) {
+        btn.connect_clicked(move |_| {
+            // Flush any pending debounced accent/slider write before switching modes so edits persist
+            if let Some(id) = pending_apply.borrow_mut().take() {
+                id.remove();
+                let current_cfg = state.borrow().clone();
+                let _ = apply_acrylic_config(&paths, &current_cfg, false);
+            }
+            match switch_theme_mode(&paths, target_mode, false) {
                 Ok(_) => {
                     let reloaded = load_acrylic_config(&paths);
                     *state.borrow_mut() = reloaded.clone();
@@ -868,8 +982,8 @@ pub fn build_appearance_page(
                 Err(err) => {
                     footer.set_status_warn(&format!("Theme switch failed: {err}"));
                 }
-            },
-        );
+            }
+        });
     }
 
     // Wire Acrylic Preset dropdown (Subtle, Standard, Performance)
@@ -963,7 +1077,15 @@ fn sync_widgets_from_state(h: &AppearanceHandles, cfg: &AcrylicConfig, suppress:
         .map(AcrylicPreset::label)
         .unwrap_or("Custom");
     h.preset_dropdown.set_label_quiet(preset_lbl);
-    h.accent_color.set_color_quiet(cfg.accent_color);
+    h.accent_color.set_state_quiet(
+        cfg.active_accent(),
+        cfg.mode,
+        cfg.accent_same_for_both,
+        cfg.active_accent_preset().is_none(),
+    );
+    for da in &h.swatch_areas {
+        da.queue_draw();
+    }
     h.window_opacity.set_value_quiet(cfg.window_opacity);
     h.surface_opacity.set_value_quiet(cfg.surface_opacity);
     h.inner_surface_opacity

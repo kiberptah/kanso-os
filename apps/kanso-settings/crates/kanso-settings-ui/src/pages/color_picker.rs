@@ -1,22 +1,25 @@
 use crate::pages::{disable_scroll_wheel, preserve_page_scroll_across_popover};
-use gtk::cairo::{Context, LinearGradient};
+use gtk::cairo::{Context, LinearGradient, RadialGradient};
 use gtk::gdk::EventMask;
 use gtk::glib;
 use gtk::prelude::*;
 use gtk::{
-    Align, Box as GtkBox, Button, DrawingArea, Entry, IconSize, Image, Label, MenuButton,
-    Orientation, Popover, PopoverConstraint, PositionType, Stack, StackTransitionType,
+    Align, Box as GtkBox, Button, DrawingArea, Entry, Label, MenuButton, Orientation, Popover,
+    PopoverConstraint, PositionType, ReliefStyle, Separator, Stack, StackTransitionType,
+    StateFlags, Switch,
 };
-use kanso_settings_core::acrylic::{HsvColor, RgbaColor};
+use kanso_settings_core::acrylic::{HsvColor, RgbaColor, ThemeMode};
 use std::cell::{Cell, RefCell};
 use std::f64::consts::PI;
 use std::rc::Rc;
 
+pub const ACCENT_CIRCLE_SIZE: i32 = 26;
 const CANVAS_W: i32 = 272;
 const CANVAS_H: i32 = 156;
 const SLIDER_PAD: f64 = 8.0;
 
 type ColorCallback = Rc<dyn Fn(RgbaColor, bool)>;
+type BoolCallback = Rc<dyn Fn(bool)>;
 
 #[derive(Debug, Clone, Copy)]
 struct PickerState {
@@ -74,6 +77,10 @@ impl PickerState {
     fn hex(self) -> String {
         self.rgba().to_hex()
     }
+
+    fn hex_upper(self) -> String {
+        self.rgba().to_hex_upper()
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -100,7 +107,7 @@ enum ChannelKind {
 
 struct PickerWidgets {
     trigger_swatch: DrawingArea,
-    trigger_hex_lbl: Label,
+    shade_label: Label,
     preview_swatch: DrawingArea,
     sv_canvas: DrawingArea,
     hue_bar: DrawingArea,
@@ -117,64 +124,98 @@ struct PickerWidgets {
     h_entry: Entry,
     s_entry: Entry,
     v_entry: Entry,
+    same_for_both_switch: Switch,
+    scope_sub_lbl: Label,
 }
 
-/// Full custom color selector popover supporting 2D SV + Hue canvas, exact RGB (0–255),
-/// exact HSV (H 0–360°, S 0–100%, V 0–100%), and direct Hex (`#RGB` / `#RRGGBB`) codes.
+/// Full custom color selector popover triggered by a circular swatch blob (paired with an inline
+/// shade readout label) supporting 2D SV + Hue canvas, exact RGB (0–255), exact HSV (H 0–360°,
+/// S 0–100%, V 0–100%), direct Hex (`#RGB` / `#RRGGBB`) codes, and a Light/Dark sync toggle.
 #[derive(Clone)]
 pub struct ColorPickerButton {
     pub button: MenuButton,
+    pub shade_label: Label,
     state: Rc<RefCell<PickerState>>,
+    theme_mode: Rc<Cell<ThemeMode>>,
+    same_for_both: Rc<Cell<bool>>,
+    custom_active: Rc<Cell<bool>>,
     syncing: Rc<Cell<bool>>,
     widgets: Rc<PickerWidgets>,
     callback: Rc<RefCell<Option<ColorCallback>>>,
+    same_for_both_cb: Rc<RefCell<Option<BoolCallback>>>,
 }
 
 impl ColorPickerButton {
-    pub fn new(initial: RgbaColor) -> Self {
+    pub fn new(
+        initial: RgbaColor,
+        mode: ThemeMode,
+        same_for_both: bool,
+        custom_active: bool,
+    ) -> Self {
         let state = Rc::new(RefCell::new(PickerState::from_rgba(initial)));
+        let theme_mode = Rc::new(Cell::new(mode));
+        let same_for_both_cell = Rc::new(Cell::new(same_for_both));
+        let custom_active_cell = Rc::new(Cell::new(custom_active));
         let syncing = Rc::new(Cell::new(false));
         let callback: Rc<RefCell<Option<ColorCallback>>> = Rc::new(RefCell::new(None));
+        let same_for_both_cb: Rc<RefCell<Option<BoolCallback>>> = Rc::new(RefCell::new(None));
 
-        // ── Trigger Button (swatch + hex code + chevron) ────────────────────
+        // ── Circular Custom Color Trigger (no rectangular button chrome) ────
         let button = MenuButton::new();
-        button.style_context().add_class("kanso-font-btn");
-        button.style_context().add_class("kanso-color-trigger-btn");
-        button.set_tooltip_text(Some("Custom color picker (RGB, HSV, Hex)"));
+        button.set_relief(ReliefStyle::None);
+        button.set_valign(Align::Center);
+        button.set_halign(Align::Center);
+        button.set_size_request(ACCENT_CIRCLE_SIZE, ACCENT_CIRCLE_SIZE);
+        button.style_context().add_class("kanso-accent-circle-btn");
+        button.set_tooltip_text(Some("Custom accent color (RGB, HSV, Hex)"));
         disable_scroll_wheel(&button);
 
-        let btn_box = GtkBox::new(Orientation::Horizontal, 7);
         let trigger_swatch = DrawingArea::new();
-        trigger_swatch.set_size_request(18, 18);
+        trigger_swatch.set_size_request(ACCENT_CIRCLE_SIZE, ACCENT_CIRCLE_SIZE);
         trigger_swatch.set_valign(Align::Center);
+        trigger_swatch.set_halign(Align::Center);
         {
             let state = state.clone();
+            let theme_mode = theme_mode.clone();
+            let custom_active_cell = custom_active_cell.clone();
+            let btn_weak = button.downgrade();
             trigger_swatch.connect_draw(move |da, cr| {
                 let a = da.allocation();
-                draw_swatch(
+                let hovered = btn_weak.upgrade().is_some_and(|b| {
+                    let flags = b.state_flags();
+                    flags.contains(StateFlags::PRELIGHT)
+                        || flags.contains(StateFlags::CHECKED)
+                        || flags.contains(StateFlags::ACTIVE)
+                });
+                draw_custom_accent_circle(
                     cr,
                     a.width() as f64,
                     a.height() as f64,
-                    5.0,
                     state.borrow().rgba(),
+                    theme_mode.get(),
+                    custom_active_cell.get(),
+                    hovered,
                 );
                 glib::Propagation::Proceed
             });
         }
+        {
+            let da = trigger_swatch.clone();
+            button.connect_state_flags_changed(move |_, _| {
+                da.queue_draw();
+            });
+        }
+        button.add(&trigger_swatch);
 
-        let trigger_hex_lbl = Label::new(Some(&state.borrow().hex()));
-        trigger_hex_lbl
+        // ── Current Shade Label shown next to the custom color circle ───────
+        let shade_label = Label::new(Some(&state.borrow().hex_upper()));
+        shade_label
             .style_context()
             .add_class("kanso-color-trigger-hex");
-        trigger_hex_lbl.set_valign(Align::Center);
-
-        let arrow = Image::from_icon_name(Some("pan-down-symbolic"), IconSize::Menu);
-        arrow.set_pixel_size(13);
-
-        btn_box.pack_start(&trigger_swatch, false, false, 0);
-        btn_box.pack_start(&trigger_hex_lbl, false, false, 0);
-        btn_box.pack_end(&arrow, false, false, 0);
-        button.add(&btn_box);
+        shade_label.set_valign(Align::Center);
+        shade_label.set_halign(Align::Start);
+        shade_label.set_xalign(0.0);
+        shade_label.set_width_chars(7);
 
         // ── Popover Container ───────────────────────────────────────────────
         let popover = Popover::new(Some(&button));
@@ -288,6 +329,42 @@ impl ColorPickerButton {
         stack.set_visible_child_name("rgb");
         root.pack_start(&stack, false, false, 0);
 
+        // 6. Theme Scope Toggle ("Use for both Light & Dark")
+        let scope_sep = Separator::new(Orientation::Horizontal);
+        scope_sep.style_context().add_class("kanso-card-sep");
+        root.pack_start(&scope_sep, false, false, 0);
+
+        let scope_row = GtkBox::new(Orientation::Horizontal, 10);
+        let scope_text = GtkBox::new(Orientation::Vertical, 1);
+        scope_text.set_hexpand(true);
+        scope_text.set_valign(Align::Center);
+
+        let scope_title = Label::new(Some("Use for both Light & Dark"));
+        scope_title.set_halign(Align::Start);
+        scope_title.set_xalign(0.0);
+        scope_title
+            .style_context()
+            .add_class("kanso-color-scope-title");
+
+        let scope_sub_lbl = Label::new(Some(scope_subtitle(mode, same_for_both)));
+        scope_sub_lbl.set_halign(Align::Start);
+        scope_sub_lbl.set_xalign(0.0);
+        scope_sub_lbl
+            .style_context()
+            .add_class("kanso-color-scope-sub");
+
+        scope_text.pack_start(&scope_title, false, false, 0);
+        scope_text.pack_start(&scope_sub_lbl, false, false, 0);
+
+        let same_for_both_switch = Switch::new();
+        same_for_both_switch.set_active(same_for_both);
+        same_for_both_switch.set_valign(Align::Center);
+        disable_scroll_wheel(&same_for_both_switch);
+
+        scope_row.pack_start(&scope_text, true, true, 0);
+        scope_row.pack_end(&same_for_both_switch, false, false, 0);
+        root.pack_start(&scope_row, false, false, 0);
+
         {
             let stack = stack.clone();
             let rgb_b = rgb_mode_btn.clone();
@@ -314,7 +391,7 @@ impl ColorPickerButton {
 
         let widgets = Rc::new(PickerWidgets {
             trigger_swatch,
-            trigger_hex_lbl,
+            shade_label: shade_label.clone(),
             preview_swatch,
             sv_canvas,
             hue_bar,
@@ -331,24 +408,45 @@ impl ColorPickerButton {
             h_entry,
             s_entry,
             v_entry,
+            same_for_both_switch,
+            scope_sub_lbl,
         });
 
         let picker = Self {
             button,
+            shade_label,
             state,
+            theme_mode,
+            same_for_both: same_for_both_cell,
+            custom_active: custom_active_cell,
             syncing,
             widgets,
             callback,
+            same_for_both_cb,
         };
         picker.sync_ui(SkipEntry::None);
         picker.wire_interactions();
         picker
     }
 
-    pub fn set_color_quiet(&self, color: RgbaColor) {
+    pub fn set_state_quiet(
+        &self,
+        color: RgbaColor,
+        mode: ThemeMode,
+        same_for_both: bool,
+        custom_active: bool,
+    ) {
         let (r, g, b) = color.to_rgb_u8();
         self.state.borrow_mut().set_rgb(r, g, b);
+        self.theme_mode.set(mode);
+        self.same_for_both.set(same_for_both);
+        self.custom_active.set(custom_active);
         self.sync_ui(SkipEntry::None);
+    }
+
+    pub fn set_custom_active_quiet(&self, custom_active: bool) {
+        self.custom_active.set(custom_active);
+        self.widgets.trigger_swatch.queue_draw();
     }
 
     pub fn connect_changed<F>(&self, on_change: F)
@@ -356,6 +454,13 @@ impl ColorPickerButton {
         F: Fn(RgbaColor, bool) + 'static,
     {
         *self.callback.borrow_mut() = Some(Rc::new(on_change));
+    }
+
+    pub fn connect_same_for_both_changed<F>(&self, on_toggle: F)
+    where
+        F: Fn(bool) + 'static,
+    {
+        *self.same_for_both_cb.borrow_mut() = Some(Rc::new(on_toggle));
     }
 
     fn emit_change(&self, commit: bool) {
@@ -370,13 +475,14 @@ impl ColorPickerButton {
         self.syncing.set(true);
         let st = *self.state.borrow();
         let hex = st.hex();
+        let hex_upper = st.hex_upper();
         let (r, g, b) = st.rgb;
         let h_deg = st.h.round().clamp(0.0, 360.0) as i32;
         let s_pct = (st.s * 100.0).round().clamp(0.0, 100.0) as i32;
         let v_pct = (st.v * 100.0).round().clamp(0.0, 100.0) as i32;
 
         let w = &self.widgets;
-        w.trigger_hex_lbl.set_text(&hex);
+        w.shade_label.set_text(&hex_upper);
         w.trigger_swatch.queue_draw();
         w.preview_swatch.queue_draw();
         w.sv_canvas.queue_draw();
@@ -387,6 +493,13 @@ impl ColorPickerButton {
         w.h_bar.queue_draw();
         w.s_bar.queue_draw();
         w.v_bar.queue_draw();
+
+        let mode = self.theme_mode.get();
+        let same = self.same_for_both.get();
+        if w.same_for_both_switch.is_active() != same {
+            w.same_for_both_switch.set_active(same);
+        }
+        w.scope_sub_lbl.set_text(scope_subtitle(mode, same));
 
         if skip != SkipEntry::Hex {
             w.hex_entry.set_text(&hex);
@@ -561,6 +674,28 @@ impl ColorPickerButton {
         self.wire_channel_entry(&self.widgets.h_entry, ChannelKind::Hue, SkipEntry::H, 360);
         self.wire_channel_entry(&self.widgets.s_entry, ChannelKind::S, SkipEntry::S, 100);
         self.wire_channel_entry(&self.widgets.v_entry, ChannelKind::V, SkipEntry::V, 100);
+
+        // 5. "Use for both Light & Dark" toggle inside popover
+        {
+            let picker = self.clone();
+            self.widgets
+                .same_for_both_switch
+                .connect_active_notify(move |sw| {
+                    if picker.syncing.get() {
+                        return;
+                    }
+                    let same = sw.is_active();
+                    picker.same_for_both.set(same);
+                    picker
+                        .widgets
+                        .scope_sub_lbl
+                        .set_text(scope_subtitle(picker.theme_mode.get(), same));
+                    let cb = picker.same_for_both_cb.borrow().clone();
+                    if let Some(f) = cb {
+                        f(same);
+                    }
+                });
+        }
     }
 
     fn wire_bar(&self, bar: &DrawingArea, kind: ChannelKind) {
@@ -819,6 +954,140 @@ fn make_channel_row(
     }
 
     (row, bar, entry)
+}
+
+fn scope_subtitle(mode: ThemeMode, same_for_both: bool) -> &'static str {
+    if same_for_both {
+        "Synced across Light & Dark themes"
+    } else {
+        match mode {
+            ThemeMode::Dark => "Editing Dark theme only",
+            ThemeMode::Light => "Editing Light theme only",
+        }
+    }
+}
+
+fn circle_ring_rgb(mode: ThemeMode) -> (f64, f64, f64) {
+    match mode {
+        ThemeMode::Dark => (0.95, 0.95, 0.95),
+        ThemeMode::Light => (0.10, 0.10, 0.10),
+    }
+}
+
+fn circle_border_rgba(mode: ThemeMode) -> (f64, f64, f64, f64) {
+    match mode {
+        ThemeMode::Dark => (1.0, 1.0, 1.0, 0.24),
+        ThemeMode::Light => (0.0, 0.0, 0.0, 0.20),
+    }
+}
+
+/// Renders a crisp, circular accent blob with optional active selection ring or hover halo.
+pub fn draw_accent_circle(
+    cr: &Context,
+    w: f64,
+    h: f64,
+    color: RgbaColor,
+    mode: ThemeMode,
+    selected: bool,
+    hovered: bool,
+) {
+    let cx = w * 0.5;
+    let cy = h * 0.5;
+    let half = w.min(h) * 0.5;
+    let (rr, rg, rb) = circle_ring_rgb(mode);
+    let (br, bg, bb, ba) = circle_border_rgba(mode);
+
+    if selected {
+        let r_inner = (half - 4.5).max(4.0);
+        let r_ring = (half - 1.5).max(5.0);
+
+        cr.arc(cx, cy, r_inner, 0.0, 2.0 * PI);
+        cr.set_source_rgb(color.r, color.g, color.b);
+        let _ = cr.fill_preserve();
+        cr.set_source_rgba(br, bg, bb, ba);
+        cr.set_line_width(0.9);
+        let _ = cr.stroke();
+
+        cr.arc(cx, cy, r_ring, 0.0, 2.0 * PI);
+        cr.set_source_rgba(rr, rg, rb, 0.92);
+        cr.set_line_width(1.8);
+        let _ = cr.stroke();
+    } else {
+        let r_base = (half - 3.0).max(5.0);
+        if hovered {
+            cr.arc(cx, cy, (half - 1.3).max(5.0), 0.0, 2.0 * PI);
+            cr.set_source_rgba(rr, rg, rb, 0.42);
+            cr.set_line_width(1.4);
+            let _ = cr.stroke();
+        }
+        cr.arc(cx, cy, r_base, 0.0, 2.0 * PI);
+        cr.set_source_rgb(color.r, color.g, color.b);
+        let _ = cr.fill_preserve();
+        cr.set_source_rgba(br, bg, bb, ba);
+        cr.set_line_width(1.0);
+        let _ = cr.stroke();
+    }
+}
+
+/// Renders the circular custom color picker blob: shows the chosen custom color with an active
+/// ring when a custom accent is active, or a smooth circular spectrum wheel when a built-in
+/// preset is active.
+pub fn draw_custom_accent_circle(
+    cr: &Context,
+    w: f64,
+    h: f64,
+    color: RgbaColor,
+    mode: ThemeMode,
+    custom_active: bool,
+    hovered: bool,
+) {
+    if custom_active {
+        draw_accent_circle(cr, w, h, color, mode, true, hovered);
+        return;
+    }
+
+    let cx = w * 0.5;
+    let cy = h * 0.5;
+    let half = w.min(h) * 0.5;
+    let r_base = (half - 3.0).max(5.0);
+    let (rr, rg, rb) = circle_ring_rgb(mode);
+    let (br, bg, bb, ba) = circle_border_rgba(mode);
+
+    if hovered {
+        cr.arc(cx, cy, (half - 1.3).max(5.0), 0.0, 2.0 * PI);
+        cr.set_source_rgba(rr, rg, rb, 0.48);
+        cr.set_line_width(1.4);
+        let _ = cr.stroke();
+    }
+
+    let _ = cr.save();
+    cr.arc(cx, cy, r_base, 0.0, 2.0 * PI);
+    cr.clip();
+    let steps = 72;
+    let step_angle = 2.0 * PI / steps as f64;
+    for i in 0..steps {
+        let a0 = i as f64 * step_angle - PI * 0.5;
+        let a1 = a0 + step_angle + 0.02;
+        let hue = (i as f64 / steps as f64) * 360.0;
+        let c = RgbaColor::from_hsv(hue, 0.85, 0.98);
+        cr.move_to(cx, cy);
+        cr.arc(cx, cy, r_base + 1.0, a0, a1);
+        cr.close_path();
+        cr.set_source_rgb(c.r, c.g, c.b);
+        let _ = cr.fill();
+    }
+    let center = RadialGradient::new(cx, cy, 0.0, cx, cy, r_base * 0.55);
+    center.add_color_stop_rgba(0.0, 1.0, 1.0, 1.0, 0.50);
+    center.add_color_stop_rgba(1.0, 1.0, 1.0, 1.0, 0.0);
+    let _ = cr.set_source(&center);
+    cr.arc(cx, cy, r_base, 0.0, 2.0 * PI);
+    let _ = cr.fill();
+    let _ = cr.restore();
+
+    cr.arc(cx, cy, r_base, 0.0, 2.0 * PI);
+    cr.set_source_rgba(br, bg, bb, ba);
+    cr.set_line_width(1.0);
+    let _ = cr.stroke();
 }
 
 fn draw_rounded_rect(cr: &Context, x: f64, y: f64, w: f64, h: f64, r: f64) {

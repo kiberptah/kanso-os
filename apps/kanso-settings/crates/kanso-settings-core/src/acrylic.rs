@@ -112,7 +112,7 @@ impl RgbaColor {
         Self { r, g, b, a }
     }
 
-    pub fn from_rgb_u8(r: u8, g: u8, b: u8) -> Self {
+    pub const fn from_rgb_u8(r: u8, g: u8, b: u8) -> Self {
         Self {
             r: r as f64 / 255.0,
             g: g as f64 / 255.0,
@@ -243,8 +243,17 @@ impl RgbaColor {
     }
 
     pub fn contrasting_fg_hex(self) -> &'static str {
-        let luma = 0.2126 * self.r + 0.7152 * self.g + 0.0721 * self.b;
-        if luma > 0.65 {
+        fn linearize(c: f64) -> f64 {
+            let c = c.clamp(0.0, 1.0);
+            if c <= 0.04045 {
+                c / 12.92
+            } else {
+                ((c + 0.055) / 1.055).powf(2.4)
+            }
+        }
+        let lum =
+            0.2126 * linearize(self.r) + 0.7152 * linearize(self.g) + 0.0721 * linearize(self.b);
+        if lum > 0.30 {
             "#141414"
         } else {
             "#ffffff"
@@ -255,16 +264,174 @@ impl RgbaColor {
         let (r, g, b) = self.to_rgb_u8();
         format!("#{r:02x}{g:02x}{b:02x}")
     }
+
+    pub fn to_hex_upper(self) -> String {
+        let (r, g, b) = self.to_rgb_u8();
+        format!("#{r:02X}{g:02X}{b:02X}")
+    }
 }
 
-pub const DEFAULT_ACCENT_COLOR: RgbaColor =
-    RgbaColor::new(53.0 / 255.0, 132.0 / 255.0, 228.0 / 255.0, 1.0);
+/// Curated Kanso OS adaptive accent color pairs that automatically switch shade between Light and Dark themes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AccentPreset {
+    Cobalt,
+    Ice,
+    Sage,
+    Iris,
+    Rose,
+    Amber,
+    Copper,
+    Graphite,
+}
+
+impl AccentPreset {
+    pub const ALL: [Self; 8] = [
+        Self::Cobalt,
+        Self::Ice,
+        Self::Sage,
+        Self::Iris,
+        Self::Rose,
+        Self::Amber,
+        Self::Copper,
+        Self::Graphite,
+    ];
+
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Cobalt => "Cobalt",
+            Self::Ice => "Ice",
+            Self::Sage => "Sage",
+            Self::Iris => "Iris",
+            Self::Rose => "Rose",
+            Self::Amber => "Amber",
+            Self::Copper => "Copper",
+            Self::Graphite => "Graphite",
+        }
+    }
+
+    pub const fn description(self) -> &'static str {
+        match self {
+            Self::Cobalt => "Default system anchor; crisp focus rings and primary actions",
+            Self::Ice => "Cool, airy feel that matches frosted glass refraction",
+            Self::Sage => "Low-fatigue productivity; pairs cleanly with muted wallpapers",
+            Self::Iris => "Refined creative tone without harsh neon saturation",
+            Self::Rose => "Expressive warmth without triggering \"error red\" reflexes",
+            Self::Amber => "Warm metallic glow on dark smoked glass",
+            Self::Copper => "Grounded, editorial warmth on neutral desktops",
+            Self::Graphite => "Pure minimalism; lets wallpaper blur supply all the color",
+        }
+    }
+
+    pub const fn light_color(self) -> RgbaColor {
+        match self {
+            Self::Cobalt => RgbaColor::from_rgb_u8(0x25, 0x63, 0xEB),
+            Self::Ice => RgbaColor::from_rgb_u8(0x08, 0x91, 0xB2),
+            Self::Sage => RgbaColor::from_rgb_u8(0x0D, 0x94, 0x88),
+            Self::Iris => RgbaColor::from_rgb_u8(0x6D, 0x28, 0xD9),
+            Self::Rose => RgbaColor::from_rgb_u8(0xE1, 0x1D, 0x48),
+            Self::Amber => RgbaColor::from_rgb_u8(0xD9, 0x77, 0x06),
+            Self::Copper => RgbaColor::from_rgb_u8(0xC2, 0x41, 0x0C),
+            Self::Graphite => RgbaColor::from_rgb_u8(0x3F, 0x3F, 0x46),
+        }
+    }
+
+    pub const fn dark_color(self) -> RgbaColor {
+        match self {
+            Self::Cobalt => RgbaColor::from_rgb_u8(0x60, 0xA5, 0xFA),
+            Self::Ice => RgbaColor::from_rgb_u8(0x22, 0xD3, 0xEE),
+            Self::Sage => RgbaColor::from_rgb_u8(0x2D, 0xD4, 0xBF),
+            Self::Iris => RgbaColor::from_rgb_u8(0xA7, 0x8B, 0xFA),
+            Self::Rose => RgbaColor::from_rgb_u8(0xFB, 0x71, 0x85),
+            Self::Amber => RgbaColor::from_rgb_u8(0xFB, 0xBF, 0x24),
+            Self::Copper => RgbaColor::from_rgb_u8(0xFB, 0x92, 0x3C),
+            Self::Graphite => RgbaColor::from_rgb_u8(0xE4, 0xE4, 0xE7),
+        }
+    }
+
+    pub const fn color_for_mode(self, mode: ThemeMode) -> RgbaColor {
+        match mode {
+            ThemeMode::Dark => self.dark_color(),
+            ThemeMode::Light => self.light_color(),
+        }
+    }
+
+    pub const fn light_hex(self) -> &'static str {
+        match self {
+            Self::Cobalt => "#2563EB",
+            Self::Ice => "#0891B2",
+            Self::Sage => "#0D9488",
+            Self::Iris => "#6D28D9",
+            Self::Rose => "#E11D48",
+            Self::Amber => "#D97706",
+            Self::Copper => "#C2410C",
+            Self::Graphite => "#3F3F46",
+        }
+    }
+
+    pub const fn dark_hex(self) -> &'static str {
+        match self {
+            Self::Cobalt => "#60A5FA",
+            Self::Ice => "#22D3EE",
+            Self::Sage => "#2DD4BF",
+            Self::Iris => "#A78BFA",
+            Self::Rose => "#FB7185",
+            Self::Amber => "#FBBF24",
+            Self::Copper => "#FB923C",
+            Self::Graphite => "#E4E4E7",
+        }
+    }
+
+    pub const fn hex_for_mode(self, mode: ThemeMode) -> &'static str {
+        match mode {
+            ThemeMode::Dark => self.dark_hex(),
+            ThemeMode::Light => self.light_hex(),
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "cobalt" | "default" => Some(Self::Cobalt),
+            "ice" => Some(Self::Ice),
+            "sage" => Some(Self::Sage),
+            "iris" => Some(Self::Iris),
+            "rose" => Some(Self::Rose),
+            "amber" => Some(Self::Amber),
+            "copper" => Some(Self::Copper),
+            "graphite" => Some(Self::Graphite),
+            _ => None,
+        }
+    }
+
+    pub fn from_color_for_mode(mode: ThemeMode, color: RgbaColor) -> Option<Self> {
+        let rgb = color.to_rgb_u8();
+        Self::ALL
+            .into_iter()
+            .find(|p| p.color_for_mode(mode).to_rgb_u8() == rgb)
+    }
+
+    pub fn from_pair(dark: RgbaColor, light: RgbaColor) -> Option<Self> {
+        let drgb = dark.to_rgb_u8();
+        let lrgb = light.to_rgb_u8();
+        Self::ALL
+            .into_iter()
+            .find(|p| p.dark_color().to_rgb_u8() == drgb && p.light_color().to_rgb_u8() == lrgb)
+    }
+}
+
+pub const DEFAULT_ACCENT_DARK: RgbaColor = AccentPreset::Cobalt.dark_color();
+pub const DEFAULT_ACCENT_LIGHT: RgbaColor = AccentPreset::Cobalt.light_color();
+pub const DEFAULT_ACCENT_COLOR: RgbaColor = DEFAULT_ACCENT_DARK;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AcrylicConfig {
     pub mode: ThemeMode,
-    /// Accent color controlling sliders, switches, primary/active buttons, checkboxes, and selections.
-    pub accent_color: RgbaColor,
+    /// Accent color active in Dark mode (`tokens-dark.css`).
+    pub accent_dark: RgbaColor,
+    /// Accent color active in Light mode (`tokens-light.css`).
+    pub accent_light: RgbaColor,
+    /// When true, custom color edits apply identically to both Light and Dark themes.
+    pub accent_same_for_both: bool,
     pub kawase_offset: f64,
     pub kawase_iterations: i32,
     pub kawase_degrade: i32,
@@ -293,7 +460,9 @@ impl AcrylicConfig {
         match mode {
             ThemeMode::Dark => Self {
                 mode,
-                accent_color: DEFAULT_ACCENT_COLOR,
+                accent_dark: DEFAULT_ACCENT_DARK,
+                accent_light: DEFAULT_ACCENT_LIGHT,
+                accent_same_for_both: false,
                 kawase_offset: 1.00,
                 kawase_iterations: 2,
                 kawase_degrade: 6,
@@ -314,7 +483,9 @@ impl AcrylicConfig {
             },
             ThemeMode::Light => Self {
                 mode,
-                accent_color: DEFAULT_ACCENT_COLOR,
+                accent_dark: DEFAULT_ACCENT_DARK,
+                accent_light: DEFAULT_ACCENT_LIGHT,
+                accent_same_for_both: false,
                 kawase_offset: 1.00,
                 kawase_iterations: 2,
                 kawase_degrade: 6,
@@ -334,6 +505,50 @@ impl AcrylicConfig {
                 translucent_app_alpha: 0.90,
             },
         }
+    }
+
+    pub fn active_accent(&self) -> RgbaColor {
+        match self.mode {
+            ThemeMode::Dark => self.accent_dark,
+            ThemeMode::Light => self.accent_light,
+        }
+    }
+
+    pub fn set_active_accent(&mut self, color: RgbaColor) {
+        let c = color.with_alpha(1.0);
+        if self.accent_same_for_both {
+            self.accent_dark = c;
+            self.accent_light = c;
+        } else {
+            match self.mode {
+                ThemeMode::Dark => self.accent_dark = c,
+                ThemeMode::Light => self.accent_light = c,
+            }
+        }
+    }
+
+    pub fn apply_accent_preset(&mut self, preset: AccentPreset) {
+        self.accent_dark = preset.dark_color();
+        self.accent_light = preset.light_color();
+        self.accent_same_for_both = false;
+    }
+
+    pub fn set_accent_same_for_both(&mut self, same: bool) {
+        self.accent_same_for_both = same;
+        if same {
+            let cur = self.active_accent().with_alpha(1.0);
+            self.accent_dark = cur;
+            self.accent_light = cur;
+        }
+    }
+
+    /// Returns the built-in preset active for the current theme, or `None` when a custom color
+    /// (including a synced custom color shared across both themes) is active.
+    pub fn active_accent_preset(&self) -> Option<AccentPreset> {
+        if self.accent_same_for_both {
+            return None;
+        }
+        AccentPreset::from_color_for_mode(self.mode, self.active_accent())
     }
 
     pub fn apply_preset(&mut self, preset: AcrylicPreset) {
@@ -532,21 +747,40 @@ pub fn load_acrylic_config(paths: &KansoPaths) -> AcrylicConfig {
         {
             cfg.window_opacity = f64::clamp(v, 0.40, 1.00);
         }
+        if let Some(v) = get_key(&app_ini, "accent", "same_for_both") {
+            match v.trim().to_ascii_lowercase().as_str() {
+                "true" | "1" | "yes" => cfg.accent_same_for_both = true,
+                "false" | "0" | "no" => cfg.accent_same_for_both = false,
+                _ => {}
+            }
+        }
     }
 
-    let token_file = match mode {
-        ThemeMode::Dark => paths.tokens_dark_css(),
-        ThemeMode::Light => paths.tokens_light_css(),
-    };
-    if let Ok(css) = fs::read_to_string(token_file) {
-        if let Some(alpha) = read_token_alpha(&css, "kanso_bg") {
-            cfg.surface_opacity = alpha.clamp(0.35, 1.00);
+    if let Ok(dark_css) = fs::read_to_string(paths.tokens_dark_css()) {
+        if let Some(accent) = read_token_color(&dark_css, "kanso_accent") {
+            cfg.accent_dark = accent.with_alpha(1.0);
         }
-        if let Some(inner) = read_token_alpha(&css, "kanso_bg_elevated") {
-            cfg.inner_surface_opacity = inner.clamp(0.00, 1.00);
+        if mode == ThemeMode::Dark {
+            if let Some(alpha) = read_token_alpha(&dark_css, "kanso_bg") {
+                cfg.surface_opacity = alpha.clamp(0.35, 1.00);
+            }
+            if let Some(inner) = read_token_alpha(&dark_css, "kanso_bg_elevated") {
+                cfg.inner_surface_opacity = inner.clamp(0.00, 1.00);
+            }
         }
-        if let Some(accent) = read_token_color(&css, "kanso_accent") {
-            cfg.accent_color = accent;
+    }
+
+    if let Ok(light_css) = fs::read_to_string(paths.tokens_light_css()) {
+        if let Some(accent) = read_token_color(&light_css, "kanso_accent") {
+            cfg.accent_light = accent.with_alpha(1.0);
+        }
+        if mode == ThemeMode::Light {
+            if let Some(alpha) = read_token_alpha(&light_css, "kanso_bg") {
+                cfg.surface_opacity = alpha.clamp(0.35, 1.00);
+            }
+            if let Some(inner) = read_token_alpha(&light_css, "kanso_bg_elevated") {
+                cfg.inner_surface_opacity = inner.clamp(0.00, 1.00);
+            }
         }
     }
 
@@ -678,20 +912,33 @@ pub fn apply_acrylic_config(
     let updated_wf = update_sections(&cleaned_wf, &updates, true);
     actions.push(write_or_plan(&wf_path, &updated_wf, dry_run)?);
 
-    // 2. Persist unfocused window opacity in ~/.config/kanso/appearance.ini
+    // 2. Persist unfocused window opacity and accent sync state in ~/.config/kanso/appearance.ini
     let app_ini_path = paths.appearance_ini();
     let existing_app_ini = fs::read_to_string(&app_ini_path).unwrap_or_default();
-    let app_updates = BTreeMap::from([(
-        "opacity".to_string(),
-        BTreeMap::from([(
-            "unfocused_window_opacity".to_string(),
-            format!("{win_alpha:.2}"),
-        )]),
-    )]);
+    let app_updates = BTreeMap::from([
+        (
+            "opacity".to_string(),
+            BTreeMap::from([(
+                "unfocused_window_opacity".to_string(),
+                format!("{win_alpha:.2}"),
+            )]),
+        ),
+        (
+            "accent".to_string(),
+            BTreeMap::from([(
+                "same_for_both".to_string(),
+                if cfg.accent_same_for_both {
+                    "true".to_string()
+                } else {
+                    "false".to_string()
+                },
+            )]),
+        ),
+    ]);
     let next_app_ini = update_sections(&existing_app_ini, &app_updates, true);
     actions.push(write_or_plan(&app_ini_path, &next_app_ini, dry_run)?);
 
-    // 3. Render pure neutral grayscale tokens + unified Accent Color into tokens-dark.css & tokens-light.css
+    // 3. Render pure neutral grayscale tokens + per-theme Accent Color into tokens-dark.css & tokens-light.css
     let (bar_alpha, popover_alpha) = if bg_alpha >= 0.995 {
         (1.00, 1.00)
     } else {
@@ -701,9 +948,9 @@ pub fn apply_acrylic_config(
         )
     };
 
-    for (mode, token_path) in [
-        (ThemeMode::Dark, paths.tokens_dark_css()),
-        (ThemeMode::Light, paths.tokens_light_css()),
+    for (mode, token_path, accent) in [
+        (ThemeMode::Dark, paths.tokens_dark_css(), cfg.accent_dark),
+        (ThemeMode::Light, paths.tokens_light_css(), cfg.accent_light),
     ] {
         if token_path.is_file() {
             let next = render_tokens_css(
@@ -712,7 +959,7 @@ pub fn apply_acrylic_config(
                 inner_alpha,
                 bar_alpha,
                 popover_alpha,
-                cfg.accent_color,
+                accent,
             );
             actions.push(write_or_plan(&token_path, &next, dry_run)?);
         }
@@ -1561,7 +1808,7 @@ mod tests {
         cfg.shadow_radius = 6;
         cfg.window_opacity = 0.82;
         cfg.inner_surface_opacity = 0.45;
-        cfg.accent_color = RgbaColor::from_wayfire_str("#2ec27e").unwrap();
+        cfg.set_active_accent(RgbaColor::from_wayfire_str("#2ec27e").unwrap());
         cfg.opaque_apps = vec!["mpv".into(), "steam".into()];
 
         let dry = apply_acrylic_config(&paths, &cfg, true).unwrap();
@@ -1590,7 +1837,7 @@ mod tests {
         assert_eq!(reloaded.shadow_radius, 6);
         assert!((reloaded.window_opacity - 0.82).abs() < 1e-4);
         assert!((reloaded.inner_surface_opacity - 0.45).abs() < 1e-4);
-        assert_eq!(reloaded.accent_color.to_hex(), "#2ec27e");
+        assert_eq!(reloaded.active_accent().to_hex(), "#2ec27e");
         assert_eq!(reloaded.opaque_apps, vec!["mpv", "steam"]);
 
         // Confirm window surfaces and pixdecor chrome are pure neutral grayscale (R == G == B)
@@ -1755,5 +2002,134 @@ mod tests {
         );
         // Returns None for a PID with no mapped toplevel views
         assert_eq!(find_view_for_process(&views, 4242, "Kanso Settings"), None);
+    }
+
+    #[test]
+    fn adaptive_accent_presets_match_table_and_contrast() {
+        let expected = [
+            (AccentPreset::Cobalt, "Cobalt", "#2563EB", "#60A5FA"),
+            (AccentPreset::Ice, "Ice", "#0891B2", "#22D3EE"),
+            (AccentPreset::Sage, "Sage", "#0D9488", "#2DD4BF"),
+            (AccentPreset::Iris, "Iris", "#6D28D9", "#A78BFA"),
+            (AccentPreset::Rose, "Rose", "#E11D48", "#FB7185"),
+            (AccentPreset::Amber, "Amber", "#D97706", "#FBBF24"),
+            (AccentPreset::Copper, "Copper", "#C2410C", "#FB923C"),
+            (AccentPreset::Graphite, "Graphite", "#3F3F46", "#E4E4E7"),
+        ];
+        assert_eq!(AccentPreset::ALL.len(), expected.len());
+        for (preset, name, light_hex, dark_hex) in expected {
+            assert_eq!(preset.name(), name);
+            assert_eq!(preset.light_hex(), light_hex);
+            assert_eq!(preset.dark_hex(), dark_hex);
+            assert_eq!(preset.light_color().to_hex_upper(), light_hex);
+            assert_eq!(preset.dark_color().to_hex_upper(), dark_hex);
+            assert_eq!(AccentPreset::parse(name), Some(preset));
+            assert_eq!(
+                AccentPreset::from_pair(preset.dark_color(), preset.light_color()),
+                Some(preset)
+            );
+            assert_eq!(preset.light_color().contrasting_fg_hex(), "#ffffff");
+            assert_eq!(preset.dark_color().contrasting_fg_hex(), "#141414");
+        }
+
+        // Default is Cobalt adaptive pair
+        let dark_def = AcrylicConfig::kanso_default(ThemeMode::Dark);
+        assert_eq!(dark_def.active_accent().to_hex_upper(), "#60A5FA");
+        assert_eq!(dark_def.accent_light.to_hex_upper(), "#2563EB");
+        assert_eq!(dark_def.active_accent_preset(), Some(AccentPreset::Cobalt));
+        assert!(!dark_def.accent_same_for_both);
+
+        let light_def = AcrylicConfig::kanso_default(ThemeMode::Light);
+        assert_eq!(light_def.active_accent().to_hex_upper(), "#2563EB");
+        assert_eq!(light_def.accent_dark.to_hex_upper(), "#60A5FA");
+        assert_eq!(light_def.active_accent_preset(), Some(AccentPreset::Cobalt));
+    }
+
+    #[test]
+    fn dual_theme_accents_persist_separately_and_support_sync_toggle() {
+        let tmp = TempDir::new().unwrap();
+        let paths = KansoPaths::new(tmp.path(), tmp.path());
+        fs::create_dir_all(paths.kanso_dir()).unwrap();
+        fs::write(paths.theme_state(), "dark\n").unwrap();
+        fs::write(paths.wayfire_ini(), "[blur]\nmethod = kawase\n").unwrap();
+        fs::write(
+            paths.tokens_dark_css(),
+            render_tokens_css(ThemeMode::Dark, 0.50, 0.40, 0.48, 0.60, DEFAULT_ACCENT_DARK),
+        )
+        .unwrap();
+        fs::write(
+            paths.tokens_light_css(),
+            render_tokens_css(
+                ThemeMode::Light,
+                0.50,
+                0.40,
+                0.48,
+                0.60,
+                DEFAULT_ACCENT_LIGHT,
+            ),
+        )
+        .unwrap();
+
+        // 1. Selecting an adaptive preset writes distinct dark & light shades
+        let mut cfg = load_acrylic_config(&paths);
+        cfg.apply_accent_preset(AccentPreset::Sage);
+        apply_acrylic_config(&paths, &cfg, false).unwrap();
+
+        let reloaded_dark = load_acrylic_config(&paths);
+        assert_eq!(reloaded_dark.active_accent().to_hex_upper(), "#2DD4BF");
+        assert_eq!(reloaded_dark.accent_light.to_hex_upper(), "#0D9488");
+        assert_eq!(
+            reloaded_dark.active_accent_preset(),
+            Some(AccentPreset::Sage)
+        );
+        assert!(!reloaded_dark.accent_same_for_both);
+
+        // Switching theme-state to light automatically surfaces the light shade
+        fs::write(paths.theme_state(), "light\n").unwrap();
+        let reloaded_light = load_acrylic_config(&paths);
+        assert_eq!(reloaded_light.active_accent().to_hex_upper(), "#0D9488");
+        assert_eq!(
+            reloaded_light.active_accent_preset(),
+            Some(AccentPreset::Sage)
+        );
+
+        // 2. Custom color with same_for_both=false modifies ONLY the active theme (Light)
+        let mut cfg_light = reloaded_light;
+        cfg_light.set_active_accent(RgbaColor::from_hex_str("#ff4499").unwrap());
+        apply_acrylic_config(&paths, &cfg_light, false).unwrap();
+
+        let check_light = load_acrylic_config(&paths);
+        assert_eq!(check_light.active_accent().to_hex_upper(), "#FF4499");
+        assert_eq!(check_light.accent_dark.to_hex_upper(), "#2DD4BF");
+        assert_eq!(check_light.active_accent_preset(), None);
+
+        // Dark mode still holds its own accent (#2DD4BF)
+        fs::write(paths.theme_state(), "dark\n").unwrap();
+        let check_dark = load_acrylic_config(&paths);
+        assert_eq!(check_dark.active_accent().to_hex_upper(), "#2DD4BF");
+        assert_eq!(check_dark.accent_light.to_hex_upper(), "#FF4499");
+
+        // 3. Turning same_for_both=true syncs both themes to current active color & persists toggle
+        let mut cfg_sync = check_dark;
+        cfg_sync.set_active_accent(RgbaColor::from_hex_str("#12ab34").unwrap());
+        cfg_sync.set_accent_same_for_both(true);
+        apply_acrylic_config(&paths, &cfg_sync, false).unwrap();
+
+        let synced_dark = load_acrylic_config(&paths);
+        assert!(synced_dark.accent_same_for_both);
+        assert_eq!(synced_dark.accent_dark.to_hex_upper(), "#12AB34");
+        assert_eq!(synced_dark.accent_light.to_hex_upper(), "#12AB34");
+        assert_eq!(synced_dark.active_accent_preset(), None);
+
+        // Updating color while same_for_both=true updates BOTH light and dark
+        let mut synced_edit = synced_dark;
+        synced_edit.set_active_accent(RgbaColor::from_hex_str("#abcdef").unwrap());
+        apply_acrylic_config(&paths, &synced_edit, false).unwrap();
+
+        fs::write(paths.theme_state(), "light\n").unwrap();
+        let synced_light = load_acrylic_config(&paths);
+        assert!(synced_light.accent_same_for_both);
+        assert_eq!(synced_light.active_accent().to_hex_upper(), "#ABCDEF");
+        assert_eq!(synced_light.accent_dark.to_hex_upper(), "#ABCDEF");
     }
 }
