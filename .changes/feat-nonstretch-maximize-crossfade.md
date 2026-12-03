@@ -1,1 +1,0 @@
-- **Wayfire (`grid` crossfade):** Replace non-uniform aspect-stretching maximize/snap animations with an aspect-preserving uniform-cover clip/reveal crossfade (`packages/wayfire/grid-nonstretch-crossfade.patch`, `wayfire` `0.11.0-1.10`) so windows transition smoothly without distorting text or UI chrome.

@@ -1,0 +1,224 @@
+diff --git a/metadata/grid.xml b/metadata/grid.xml
+index 0d904861..0c839a2f 100644
+--- a/metadata/grid.xml
++++ b/metadata/grid.xml
+@@ -25,6 +25,10 @@
+ 				<value>wobbly</value>
+ 				<_name>Wobbly</_name>
+ 			</desc>
++			<desc>
++				<value>resize</value>
++				<_name>Resize</_name>
++			</desc>
+ 		</option>
+ 		<!-- Key-bindings -->
+ 		<option name="slot_bl" type="activator">
+diff --git a/plugins/grid/grid.cpp b/plugins/grid/grid.cpp
+index 57c42de5..ec04a29c 100644
+--- a/plugins/grid/grid.cpp
++++ b/plugins/grid/grid.cpp
+@@ -42,6 +42,9 @@ nonstd::observer_ptr<wf::grid::grid_animation_t> ensure_grid_view(wayfire_toplev
+         } else if (animation_type.value() == "wobbly")
+         {
+             type = wf::grid::grid_animation_t::WOBBLY;
++        } else if (animation_type.value() == "resize")
++        {
++            type = wf::grid::grid_animation_t::RESIZE;
+         }
+ 
+         view->store_data(
+diff --git a/plugins/grid/wayfire/plugins/crossfade.hpp b/plugins/grid/wayfire/plugins/crossfade.hpp
+index 4c1bcc5d..6190ca32 100644
+--- a/plugins/grid/wayfire/plugins/crossfade.hpp
++++ b/plugins/grid/wayfire/plugins/crossfade.hpp
+@@ -8,8 +8,11 @@
+ #include "wayfire/scene.hpp"
+ #include "wayfire/signal-definitions.hpp"
+ #include "wayfire/signal-provider.hpp"
++#include <algorithm>
++#include <cmath>
+ #include <functional>
+ #include <memory>
++#include <wlr/util/edges.h>
+ #include <wayfire/view-transform.hpp>
+ #include <wayfire/toplevel-view.hpp>
+ #include <wayfire/output.hpp>
+@@ -208,7 +211,26 @@ inline void crossfade_node_t::gen_render_instances(
+ }
+ 
+ /**
+- * A class used for crossfade/wobbly animation of a change in a view's geometry.
++ * Round a floating geometry to exact integer pixel edges so both xdg_toplevel
++ * and XWayland clients receive exact matching configure/commit dimensions and
++ * anchored edges do not wobble by 1px during interpolation.
++ */
++static inline wf::geometry_t snap_geometry_to_integers(wf::geometry_t g)
++{
++    const double x1 = std::round(g.x);
++    const double y1 = std::round(g.y);
++    const double x2 = std::round(g.x + g.width);
++    const double y2 = std::round(g.y + g.height);
++    return {
++        x1,
++        y1,
++        std::max(1.0, x2 - x1),
++        std::max(1.0, y2 - y1),
++    };
++}
++
++/**
++ * A class used for crossfade/wobbly/live-resize animation of a change in a view's geometry.
+  */
+ class grid_animation_t : public wf::custom_data_t
+ {
+@@ -218,13 +240,14 @@ class grid_animation_t : public wf::custom_data_t
+         CROSSFADE,
+         WOBBLY,
+         NONE,
++        RESIZE,
+     };
+ 
+     /**
+      * Create an animation object for the given view.
+      *
+      * @param type Indicates which animation method to use.
+-     * @param duration Indicates the duration of the animation (only for crossfade)
++     * @param duration Indicates the duration of the animation (for crossfade and resize)
+      */
+     grid_animation_t(wayfire_toplevel_view view, type_t type,
+         wf::option_sptr_t<wf::animation_description_t> duration)
+@@ -265,6 +288,63 @@ class grid_animation_t : public wf::custom_data_t
+             tx->add_object(view->toplevel());
+         };
+ 
++        if (type == RESIZE)
++        {
++            const bool was_restoring = has_saved_windowed_target;
++            const auto prev_saved_windowed = saved_windowed_target;
++
++            if (target_edges >= 0)
++            {
++                wf::get_core().default_wm->update_last_windowed_geometry(view);
++                if (was_restoring && (target_edges != 0))
++                {
++                    // Preserve the true restored windowed rect if re-tiled mid-unmaximize.
++                    wf::get_core().default_wm->update_last_windowed_geometry(view, prev_saved_windowed);
++                }
++
++                view->toplevel()->pending().fullscreen  = false;
++                view->toplevel()->pending().tiled_edges = target_edges;
++            }
++
++            if (target_edges == 0)
++            {
++                saved_windowed_target     = geometry;
++                has_saved_windowed_target = true;
++            } else if (target_edges > 0)
++            {
++                has_saved_windowed_target = false;
++            }
++
++            const auto start_geometry = view->get_geometry();
++            const auto snapped_start  = snap_geometry_to_integers(start_geometry);
++            const auto snapped_target = snap_geometry_to_integers(geometry);
++
++            if ((snapped_start == snapped_target) || !output || view->minimized)
++            {
++                view->toplevel()->pending().geometry = geometry;
++                tx->add_object(view->toplevel());
++                return destroy();
++            }
++
++            resize_target = geometry;
++            resize_active = true;
++            last_scheduled_resize = snapped_start;
++            has_scheduled_resize  = false;
++            animation.set_start(start_geometry);
++            animation.set_end(geometry);
++            animation.start();
++
++            if (!animation.running())
++            {
++                view->toplevel()->pending().geometry = geometry;
++                tx->add_object(view->toplevel());
++                return destroy();
++            }
++
++            output->render->schedule_redraw();
++            return;
++        }
++
+         if (type != CROSSFADE)
+         {
+             /* Order is important here: first we set the view geometry, and
+@@ -337,6 +417,50 @@ class grid_animation_t : public wf::custom_data_t
+   protected:
+     wf::effect_hook_t pre_hook = [=] ()
+     {
++        if (type == RESIZE)
++        {
++            if (!resize_active || !view->is_mapped() || !view->get_output() || (view->get_output() != output))
++            {
++                return destroy();
++            }
++
++            if (has_scheduled_resize &&
++                (view->toplevel()->pending().geometry != last_scheduled_resize) &&
++                (view->toplevel()->pending().geometry != view->get_geometry()))
++            {
++                // An external resize/move took over the view's geometry.
++                return destroy();
++            }
++
++            if (!animation.running())
++            {
++                if (!has_scheduled_resize || (last_scheduled_resize != resize_target))
++                {
++                    view->toplevel()->pending().gravity  = WLR_EDGE_LEFT | WLR_EDGE_TOP;
++                    view->toplevel()->pending().geometry = resize_target;
++                    wf::get_core().tx_manager->schedule_object(view->toplevel());
++                }
++
++                return destroy();
++            }
++
++            const auto next_geom = snap_geometry_to_integers(wf::geometry_t(animation));
++            if (next_geom != last_scheduled_resize)
++            {
++                // Wayfire's transaction_manager_t enforces at most one in-flight
++                // configure per toplevel and coalesces intermediate updates until
++                // the client commits, providing natural commit-paced backpressure.
++                view->toplevel()->pending().gravity  = WLR_EDGE_LEFT | WLR_EDGE_TOP;
++                view->toplevel()->pending().geometry = next_geom;
++                last_scheduled_resize = next_geom;
++                has_scheduled_resize  = true;
++                wf::get_core().tx_manager->schedule_object(view->toplevel());
++            }
++
++            output->render->schedule_redraw();
++            return;
++        }
++
+         if (!animation.running())
+         {
+             if (waiting_for_transaction)
+@@ -387,6 +511,9 @@ class grid_animation_t : public wf::custom_data_t
+     }
+ 
+     wf::geometry_t original;
++    wf::geometry_t resize_target{0, 0, 0, 0};
++    wf::geometry_t last_scheduled_resize{0, 0, 0, 0};
++    wf::geometry_t saved_windowed_target{0, 0, 0, 0};
+     wayfire_toplevel_view view;
+     wf::output_t *output;
+     wf::signal::connection_t<view_disappeared_signal> on_disappear = [=] (view_disappeared_signal *ev)
+@@ -399,6 +526,9 @@ class grid_animation_t : public wf::custom_data_t
+ 
+     wf::geometry_animation_t animation;
+     bool waiting_for_transaction = false;
++    bool resize_active = false;
++    bool has_scheduled_resize = false;
++    bool has_saved_windowed_target = false;
+     uint64_t animation_serial = 0;
+     type_t type;
+ };

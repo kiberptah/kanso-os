@@ -3,7 +3,7 @@
 
 pkgname=wayfire
 pkgver=0.11.0
-pkgrel=1.11
+pkgrel=1.12
 pkgdesc='3D Wayland compositor with Kanso OS Acrylic Kawase blur shader and ext-toplevel capture support'
 arch=('x86_64')
 url='https://wayfire.org/'
@@ -49,7 +49,7 @@ source=(
   'wlroots-vkfx::git+https://gitlab.freedesktop.org/ammen99/wlroots.git'
   'acrylic-kawase.patch'
   'ext-toplevel-capture.patch'
-  'grid-nonstretch-crossfade.patch'
+  'grid-live-resize.patch'
 )
 b2sums=(
   'e647a8c659fdcad29dfdc3fdbf0041607030c79ba176e6eea6fcdca533feb56411ec7d86b12cc1372849c594e416b9a162d0466a553013827e3cfffa06db2e33'
@@ -60,7 +60,7 @@ b2sums=(
   'SKIP'
   'e16204bc94e438a0466fa6463d6bdf943bbf70d513037c1fb0691b8c5d860ecfe065addba2896d94011286445e42bcbdb60089a618af0f6199e0df821a835291'
   '6672693112d349b8de47c0ccc86128eff3a483bfe278c032e882c4e482edcf29540d63141736f4b36cd72107bb92afc7e953d56c358bb936c1e5c50695c0d65c'
-  'ffc42556aee8e90b34b720c8cdd6fcf51e147de16216a62962ca11e50ed206ea9cdf6c0353ec60ee1c4ff4bd284f83b1e7582b1821978fed8300b6ebbddd4694'
+  'bc2aca0dd3ea029db509652b57ffe721187ec1c05b3c774a030d4bc65555c631a333e500ff2443e80ede90f96b7a472925bfc69b97e8ae4f833504773187bfd2'
 )
 
 prepare() {
@@ -84,8 +84,8 @@ prepare() {
   # Rework/drop this patch once upstream Wayfire ships native per-toplevel capture support.
   patch -Np1 -i "${srcdir}/ext-toplevel-capture.patch"
 
-  # Aspect-preserving clip/reveal crossfade for grid maximize/snap animations (no stretching)
-  patch -Np1 -i "${srcdir}/grid-nonstretch-crossfade.patch"
+  # Commit-paced live-reflow animation mode (type = resize) for grid maximize/snap transitions
+  patch -Np1 -i "${srcdir}/grid-live-resize.patch"
 }
 
 build() {
