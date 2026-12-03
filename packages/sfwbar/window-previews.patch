@@ -840,7 +840,7 @@ diff -ruN a/src/gui/taskbarpopup.h b/src/gui/taskbarpopup.h
 diff -ruN a/src/gui/winpreview.c b/src/gui/winpreview.c
 --- a/src/gui/winpreview.c	1969-12-31 19:00:00.000000000 -0500
 +++ b/src/gui/winpreview.c	2026-12-02 20:14:38.465826264 -0500
-@@ -0,0 +1,2011 @@
+@@ -0,0 +1,2090 @@
 +/* This entire file is licensed under GNU General Public License v3.0
 + *
 + * Kanso OS — Live graphical hover window preview popover for sfwbar.
@@ -875,6 +875,7 @@ diff -ruN a/src/gui/winpreview.c b/src/gui/winpreview.c
 +#define WINPREVIEW_SHOW_DELAY_MS 200
 +#define WINPREVIEW_SWITCH_DELAY_MS 200
 +#define WINPREVIEW_HIDE_DELAY_MS 200
++#define WINPREVIEW_PEEK_DELAY_MS 200
 +
 +typedef struct _preview_card {
 +  gpointer win_uid;
@@ -940,6 +941,10 @@ diff -ruN a/src/gui/winpreview.c b/src/gui/winpreview.c
 +static gpointer peek_prev_uid;
 +static gboolean peek_current_was_min;
 +static gboolean peek_user_changed_focus;
++static guint peek_timer;
++static preview_card_t *peek_pending_card;
++
++static gboolean winpreview_menu_is_open ( void );
 +
 +static void set_weak_widget ( GtkWidget **slot, GtkWidget *widget )
 +{
@@ -1025,8 +1030,19 @@ diff -ruN a/src/gui/winpreview.c b/src/gui/winpreview.c
 +  }
 +}
 +
++static void winpreview_cancel_peek_timer ( void )
++{
++  if(peek_timer)
++  {
++    g_source_remove(peek_timer);
++    peek_timer = 0;
++  }
++  peek_pending_card = NULL;
++}
++
 +static void winpreview_peek_clear_active ( void )
 +{
++  winpreview_cancel_peek_timer();
 +  peek_active = FALSE;
 +  peek_orig_focus_uid = NULL;
 +  peek_current_uid = NULL;
@@ -1046,6 +1062,7 @@ diff -ruN a/src/gui/winpreview.c b/src/gui/winpreview.c
 +  gpointer orig_uid, cur_uid;
 +  gboolean cur_was_min, user_changed;
 +
++  winpreview_cancel_peek_timer();
 +  if(!peek_active)
 +    return;
 +
@@ -1082,6 +1099,7 @@ diff -ruN a/src/gui/winpreview.c b/src/gui/winpreview.c
 +  gboolean was_peek_active;
 +  gpointer old_min_uid = NULL;
 +
++  winpreview_cancel_peek_timer();
 +  if(!card || !card->win_uid)
 +    return;
 +  win = wintree_from_id(card->win_uid);
@@ -1129,7 +1147,46 @@ diff -ruN a/src/gui/winpreview.c b/src/gui/winpreview.c
 +  winpreview_wl_flush();
 +}
 +
-+static void winpreview_set_hovered_card ( preview_card_t *target )
++static gboolean winpreview_peek_timer_cb ( gpointer data )
++{
++  preview_card_t *card = peek_pending_card;
++
++  (void)data;
++  peek_timer = 0;
++  peek_pending_card = NULL;
++
++  if(card && card == hovered_card && pointer_in_popup &&
++      !winpreview_menu_is_open() && preview_win &&
++      gtk_widget_get_visible(preview_win) &&
++      g_list_find(active_cards, card))
++    winpreview_peek_card(card);
++
++  return G_SOURCE_REMOVE;
++}
++
++static void winpreview_schedule_peek ( preview_card_t *card )
++{
++  if(!card || !card->win_uid)
++  {
++    winpreview_cancel_peek_timer();
++    return;
++  }
++  if(peek_active && peek_current_uid == card->win_uid)
++  {
++    winpreview_cancel_peek_timer();
++    return;
++  }
++  if(peek_timer && peek_pending_card == card)
++    return;
++
++  winpreview_cancel_peek_timer();
++  peek_pending_card = card;
++  peek_timer = g_timeout_add(WINPREVIEW_PEEK_DELAY_MS,
++      winpreview_peek_timer_cb, NULL);
++}
++
++static void winpreview_set_hovered_card ( preview_card_t *target,
++    gboolean immediate_peek )
 +{
 +  GList *iter;
 +
@@ -1140,8 +1197,12 @@ diff -ruN a/src/gui/winpreview.c b/src/gui/winpreview.c
 +    if(card && card->card_box)
 +      css_set_class(card->card_box, "hover", card == target);
 +  }
-+  if(target)
++  if(!target)
++    winpreview_cancel_peek_timer();
++  else if(immediate_peek)
 +    winpreview_peek_card(target);
++  else
++    winpreview_schedule_peek(target);
 +}
 +
 +static void winpreview_clear_pending ( void )
@@ -1172,6 +1233,8 @@ diff -ruN a/src/gui/winpreview.c b/src/gui/winpreview.c
 +    return;
 +  if(hovered_card == card)
 +    hovered_card = NULL;
++  if(peek_pending_card == card)
++    winpreview_cancel_peek_timer();
 +  if(card->gl_view)
 +  {
 +    winpreview_gl_view_free(card->gl_view);
@@ -1194,6 +1257,7 @@ diff -ruN a/src/gui/winpreview.c b/src/gui/winpreview.c
 +{
 +  GList *iter;
 +
++  winpreview_cancel_peek_timer();
 +  hovered_card = NULL;
 +  for(iter = active_cards; iter; iter = g_list_next(iter))
 +    preview_card_free(iter->data);
@@ -1253,6 +1317,7 @@ diff -ruN a/src/gui/winpreview.c b/src/gui/winpreview.c
 +void winpreview_menu_opened ( GtkWidget *menu )
 +{
 +  (void)menu;
++  winpreview_cancel_peek_timer();
 +  winpreview_cancel_hide();
 +  winpreview_set_keyboard_interactivity(TRUE);
 +}
@@ -1345,15 +1410,22 @@ diff -ruN a/src/gui/winpreview.c b/src/gui/winpreview.c
 +  uid = card->win_uid;
 +  if(button == 1)
 +  {
++    gpointer old_min_uid = (peek_active && peek_current_was_min &&
++        peek_current_uid && peek_current_uid != uid) ?
++        peek_current_uid : NULL;
++
 +    /* User explicitly selected this window: keep it focused and unminimized */
 +    winpreview_peek_commit();
 +    wintree_focus(uid);
++    if(old_min_uid && wintree_from_id(old_min_uid))
++      wintree_minimize(old_min_uid);
 +    winpreview_wl_flush();
 +    winpreview_hide_now();
 +    return TRUE;
 +  }
 +  if(button == 2)
 +  {
++    winpreview_cancel_peek_timer();
 +    wintree_close(uid);
 +    return TRUE;
 +  }
@@ -1372,6 +1444,7 @@ diff -ruN a/src/gui/winpreview.c b/src/gui/winpreview.c
 +    if(!action)
 +      return FALSE;
 +
++    winpreview_cancel_peek_timer();
 +    winpreview_cancel_hide();
 +    vm_run_action(action, current_shell, ev, win, NULL,
 +        base_widget_get_store(current_shell), NULL);
@@ -1498,7 +1571,7 @@ diff -ruN a/src/gui/winpreview.c b/src/gui/winpreview.c
 +  /* Compute shift ABSOLUTELY from anchor so card position and focus can never drift */
 +  preview_scroll_shift = scroll_anchor_card_pos - target_pos;
 +  winpreview_apply_scroll_margin();
-+  winpreview_set_hovered_card(target_card);
++  winpreview_set_hovered_card(target_card, TRUE);
 +  winpreview_wl_flush();
 +  return TRUE;
 +}
@@ -1828,7 +1901,7 @@ diff -ruN a/src/gui/winpreview.c b/src/gui/winpreview.c
 +  if(winpreview_menu_is_open())
 +    return FALSE;
 +  if(active_cards && !active_cards->next)
-+    winpreview_set_hovered_card(active_cards->data);
++    winpreview_set_hovered_card(active_cards->data, FALSE);
 +  return FALSE;
 +}
 +
@@ -1843,7 +1916,7 @@ diff -ruN a/src/gui/winpreview.c b/src/gui/winpreview.c
 +  if(!(scroll_pointer_locked && g_get_monotonic_time() < scroll_guard_until_us))
 +  {
 +    scroll_pointer_locked = FALSE;
-+    winpreview_set_hovered_card(NULL);
++    winpreview_set_hovered_card(NULL, FALSE);
 +    winpreview_peek_revert();
 +  }
 +  if(!hovered_anchor)
@@ -2338,7 +2411,7 @@ diff -ruN a/src/gui/winpreview.c b/src/gui/winpreview.c
 +    return FALSE;
 +  scroll_anchor_card_pos = winpreview_card_axis_pos(card) + preview_scroll_shift;
 +  scroll_anchor_valid = TRUE;
-+  winpreview_set_hovered_card(card);
++  winpreview_set_hovered_card(card, FALSE);
 +  return FALSE;
 +}
 +
@@ -2358,10 +2431,12 @@ diff -ruN a/src/gui/winpreview.c b/src/gui/winpreview.c
 +  if(winpreview_wl_pointer_on_preview() &&
 +      winpreview_card_at(wl_ptr_x, wl_ptr_y) != card)
 +    return FALSE;
++  pointer_in_popup = TRUE;
++  winpreview_cancel_hide();
 +  scroll_anchor_card_pos = winpreview_card_axis_pos(card) + preview_scroll_shift;
 +  scroll_anchor_valid = TRUE;
 +  if(hovered_card != card)
-+    winpreview_set_hovered_card(card);
++    winpreview_set_hovered_card(card, FALSE);
 +  return FALSE;
 +}
 +
@@ -2377,7 +2452,7 @@ diff -ruN a/src/gui/winpreview.c b/src/gui/winpreview.c
 +    return FALSE;
 +  if(card && hovered_card == card &&
 +      !(active_cards && !active_cards->next && pointer_in_popup))
-+    winpreview_set_hovered_card(NULL);
++    winpreview_set_hovered_card(NULL, FALSE);
 +  return FALSE;
 +}
 +
@@ -2414,7 +2489,11 @@ diff -ruN a/src/gui/winpreview.c b/src/gui/winpreview.c
 +{
 +  preview_card_t *card = data;
 +  if(card)
++  {
++    if(peek_pending_card == card)
++      winpreview_cancel_peek_timer();
 +    wintree_close(card->win_uid);
++  }
 +}
 +
 +static void winpreview_add_card ( window_t *win )
