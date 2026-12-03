@@ -719,7 +719,11 @@ pub fn render_sfwbar_config(cfg: &TaskbarConfig) -> String {
         "label {{\n  font-family: \"{font_family}\", sans-serif;\n  font-size: {font_size}px;\n  color: @kanso_fg;\n}}\n\n"
     ));
     if vertical {
-        out.push_str("label#clock {\n  -GtkWidget-halign: center;\n  padding: 4px 2px;\n}\n\n");
+        out.push_str(
+            "label#clock {\n  -GtkWidget-halign: center;\n  padding: 4px 2px 6px 2px;\n}\n\n",
+        );
+    } else {
+        out.push_str("label#clock {\n  padding-left: 4px;\n  padding-right: 8px;\n}\n\n");
     }
     out.push_str(
         "button,\nbutton image {\n  min-width: 0px;\n  min-height: 0px;\n  outline-style: none;\n  box-shadow: none;\n  background-image: none;\n  border-image: none;\n}\n\n",
@@ -879,16 +883,49 @@ pub fn render_sfwbar_config(cfg: &TaskbarConfig) -> String {
         "box#bar_drop_preview {\n  background-color: alpha(@kanso_accent, 0.24);\n  border: 2px solid @kanso_accent;\n  border-radius: 8px;\n}\n\n",
     );
 
-    if vertical {
-        out.push_str(
-            "button#show_desktop {\n  min-height: 10px;\n  background-color: transparent;\n  border-top: 1px solid @kanso_border;\n  margin: 4px 4px 0px 4px;\n}\n\n",
-        );
-    } else {
-        out.push_str(
-            "button#show_desktop {\n  min-width: 10px;\n  background-color: transparent;\n  border-left: 1px solid @kanso_border;\n  margin: 4px 0px 4px 4px;\n}\n\n",
-        );
+    // Show Desktop narrow end-of-taskbar button with pixel-aligned 1px vertical (or horizontal) line
+    let mut show_desktop_line = ((thickness * 42) / 100).clamp(12, 32);
+    if show_desktop_line % 2 != thickness % 2 {
+        if show_desktop_line < 32 {
+            show_desktop_line += 1;
+        } else {
+            show_desktop_line -= 1;
+        }
     }
-    out.push_str("button#show_desktop:hover {\n  background-color: @kanso_hover;\n}\n");
+    let (sd_min_w, sd_min_h, sd_radius, sd_bg_size, sd_hexpand, sd_vexpand, sd_hover_shadow) =
+        if vertical {
+            (
+                0,
+                13,
+                if floating { "0px 0px 9px 9px" } else { "0px" },
+                format!("{show_desktop_line}px 1px"),
+                "true",
+                "false",
+                "inset 0 1px 0 @kanso_border",
+            )
+        } else {
+            (
+                13,
+                0,
+                if floating { "0px 9px 9px 0px" } else { "0px" },
+                format!("1px {show_desktop_line}px"),
+                "false",
+                "true",
+                "inset 1px 0 0 @kanso_border",
+            )
+        };
+    out.push_str(&format!(
+        "button#showdesktop,\nbutton#showdesktop:focus {{\n  min-width: {sd_min_w}px;\n  min-height: {sd_min_h}px;\n  padding: 0px;\n  margin: 0px;\n  border: none;\n  border-radius: {sd_radius};\n  box-shadow: none;\n  outline-style: none;\n  background-color: transparent;\n  background-image: linear-gradient(alpha(@kanso_fg_muted, 0.75), alpha(@kanso_fg_muted, 0.75));\n  background-repeat: no-repeat;\n  background-position: center center;\n  background-size: {sd_bg_size};\n  -GtkWidget-halign: fill;\n  -GtkWidget-valign: fill;\n  -GtkWidget-hexpand: {sd_hexpand};\n  -GtkWidget-vexpand: {sd_vexpand};\n}}\n\n"
+    ));
+    out.push_str(&format!(
+        "button#showdesktop:hover {{\n  background-color: @kanso_hover;\n  box-shadow: {sd_hover_shadow};\n  background-image: linear-gradient(@kanso_fg, @kanso_fg);\n  background-repeat: no-repeat;\n  background-position: center center;\n  background-size: {sd_bg_size};\n}}\n\n"
+    ));
+    out.push_str(&format!(
+        "button#showdesktop:active {{\n  background-color: @kanso_active;\n  box-shadow: {sd_hover_shadow};\n  background-image: linear-gradient(@kanso_fg, @kanso_fg);\n  background-repeat: no-repeat;\n  background-position: center center;\n  background-size: {sd_bg_size};\n}}\n\n"
+    ));
+    out.push_str(
+        "button#showdesktop image {\n  -GtkWidget-visible: false;\n  min-width: 0px;\n  min-height: 0px;\n  padding: 0px;\n  margin: 0px;\n}\n",
+    );
     out
 }
 
@@ -1234,5 +1271,47 @@ mod tests {
         assert_eq!(reloaded.thickness_px, 42);
 
         let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn show_desktop_sliver_fits_end_across_orientations_and_floating_modes() {
+        // Docked horizontal default (38px -> 16px even line)
+        let docked_h = render_sfwbar_config(&TaskbarConfig::default());
+        assert!(!docked_h.contains("button#show_desktop"));
+        assert!(docked_h.contains("label#clock {\n  padding-left: 4px;\n  padding-right: 8px;\n}"));
+        assert!(docked_h.contains("button#showdesktop,\nbutton#showdesktop:focus {"));
+        assert!(docked_h.contains("  min-width: 13px;\n  min-height: 0px;\n  padding: 0px;\n  margin: 0px;\n  border: none;\n  border-radius: 0px;"));
+        assert!(docked_h.contains("  background-size: 1px 16px;\n  -GtkWidget-halign: fill;\n  -GtkWidget-valign: fill;\n  -GtkWidget-hexpand: false;\n  -GtkWidget-vexpand: true;"));
+        assert!(docked_h.contains("button#showdesktop:hover {\n  background-color: @kanso_hover;\n  box-shadow: inset 1px 0 0 @kanso_border;"));
+        assert!(docked_h.contains("button#showdesktop:active {\n  background-color: @kanso_active;\n  box-shadow: inset 1px 0 0 @kanso_border;"));
+        assert!(docked_h.contains("button#showdesktop image {\n  -GtkWidget-visible: false;"));
+
+        // Floating horizontal with odd thickness (53px -> 23px odd line, 9px right corner radius)
+        let floating_h = render_sfwbar_config(&TaskbarConfig {
+            thickness_px: 53,
+            margin_px: 8,
+            ..TaskbarConfig::default()
+        });
+        assert!(floating_h.contains("  border-radius: 0px 9px 9px 0px;"));
+        assert!(floating_h.contains("  background-size: 1px 23px;"));
+
+        // Docked vertical (left edge, 38px -> 16px horizontal line)
+        let docked_v = render_sfwbar_config(&TaskbarConfig {
+            edge: TaskbarEdge::Left,
+            ..TaskbarConfig::default()
+        });
+        assert!(docked_v.contains("  min-width: 0px;\n  min-height: 13px;\n  padding: 0px;\n  margin: 0px;\n  border: none;\n  border-radius: 0px;"));
+        assert!(docked_v.contains("  background-size: 16px 1px;\n  -GtkWidget-halign: fill;\n  -GtkWidget-valign: fill;\n  -GtkWidget-hexpand: true;\n  -GtkWidget-vexpand: false;"));
+        assert!(docked_v.contains("button#showdesktop:hover {\n  background-color: @kanso_hover;\n  box-shadow: inset 0 1px 0 @kanso_border;"));
+
+        // Floating vertical (right edge, 53px -> 23px horizontal line, 9px bottom corner radius)
+        let floating_v = render_sfwbar_config(&TaskbarConfig {
+            edge: TaskbarEdge::Right,
+            thickness_px: 53,
+            size_percent: 90,
+            ..TaskbarConfig::default()
+        });
+        assert!(floating_v.contains("  border-radius: 0px 0px 9px 9px;"));
+        assert!(floating_v.contains("  background-size: 23px 1px;"));
     }
 }

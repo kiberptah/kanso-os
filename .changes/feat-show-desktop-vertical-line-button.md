@@ -1,0 +1,1 @@
+- Styled the `sfwbar` Show Desktop widget (`button#showdesktop`) as a narrow flush end-of-taskbar button with a pixel-aligned 1px vertical line icon (horizontal on vertical taskbars), matching both docked square corners and floating rounded taskbar ends across Dark and Light themes.
