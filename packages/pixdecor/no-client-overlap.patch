@@ -1,0 +1,61 @@
+diff --git a/src/deco-layout.cpp b/src/deco-layout.cpp
+index 394ba37..3ce9ff9 100644
+--- a/src/deco-layout.cpp
++++ b/src/deco-layout.cpp
+@@ -267,7 +267,7 @@ void pixdecor_layout_t::resize(int width, int height)
+             /* Up to the button, but subtract the padding to the left of the
+              * title and the padding between title and button */
+             std::max<double>(1, button_right_geometry_expanded.x - border),
+-            theme.get_title_height() + (maximized ? 0 : border / 2 + 1),
++            theme.get_title_height() + (maximized ? 0 : border / 2),
+         };
+         this->layout_areas.push_back(std::make_unique<decoration_area_t>(
+             DECORATION_AREA_TITLE, title_geometry));
+diff --git a/src/deco-subsurface.cpp b/src/deco-subsurface.cpp
+index 5a51dee..b148392 100644
+--- a/src/deco-subsurface.cpp
++++ b/src/deco-subsurface.cpp
+@@ -505,6 +505,27 @@ class simple_decoration_node_t : public wf::scene::node_t, public wf::pointer_in
+         }
+     }
+ 
++    void clip_cached_region_to_frame()
++    {
++        auto view = _view.lock();
++        if (!view || view->toplevel()->current().fullscreen || size.width <= 0 || size.height <= 0)
++        {
++            return;
++        }
++
++        // Subtract the exact client surface interior so translucent Acrylic windows
++        // never double-composite a 1px/border seam where decoration overlaps the body.
++        const auto off = get_offset();
++        const double side = static_cast<double>(-off.x);
++        const double top  = static_cast<double>(-off.y);
++        const double client_w = static_cast<double>(size.width) - 2.0 * side;
++        const double client_h = static_cast<double>(size.height) - top - side;
++        if (client_w > 0.0 && client_h > 0.0)
++        {
++            this->cached_region ^= wf::geometry_t{side, top, client_w, client_h};
++        }
++    }
++
+     void resize(wf::dimensions_t dims)
+     {
+         if (auto view = _view.lock())
+@@ -517,6 +538,7 @@ class simple_decoration_node_t : public wf::scene::node_t, public wf::pointer_in
+             if (!view->toplevel()->current().fullscreen)
+             {
+                 this->cached_region = layout.calculate_region();
++                clip_cached_region_to_frame();
+             }
+ 
+             view->damage();
+@@ -548,6 +570,7 @@ class simple_decoration_node_t : public wf::scene::node_t, public wf::pointer_in
+                         (std::string(titlebar_opt) != "always")) && !maximized_borders &&
+                         !maximized_shadows) ? 0 : current_thickness);
+                 this->cached_region = layout.calculate_region();
++                clip_cached_region_to_frame();
+             }
+ 
+             if (auto tr =

@@ -138,6 +138,13 @@ class TestKansoThemeToggle(unittest.TestCase):
             self.assertEqual(p["pixdecor"]["fg_color"], "0.069 0.069 0.069 0.800")
             self.assertEqual(p["pixdecor"]["bg_color"], "0.069 0.069 0.069 0.800")
 
+        # pixdecor must apply no-client-overlap.patch to prevent 1px double-composited header seams
+        pix_pkgbuild = (REPO_ROOT / "packages" / "pixdecor" / "PKGBUILD").read_text(encoding="utf-8")
+        pix_patch = (REPO_ROOT / "packages" / "pixdecor" / "no-client-overlap.patch").read_text(encoding="utf-8")
+        self.assertIn("no-client-overlap.patch", pix_pkgbuild)
+        self.assertIn("clip_cached_region_to_frame", pix_patch)
+        self.assertIn("-            theme.get_title_height() + (maximized ? 0 : border / 2 + 1),", pix_patch)
+
     def test_gtk3_thunar_translucent_and_accent_highlight_rules(self) -> None:
         gtk3_css = (SKEL_DIR / ".config" / "gtk-3.0" / "gtk.css").read_text(encoding="utf-8")
         # Inner Thunar views & chrome must be transparent so Acrylic glass shows through
