@@ -36,5 +36,15 @@ pub struct LauncherItem {
     pub icon: Option<String>,
     pub categories: Vec<CategoryId>,
     pub desktop_path: Option<PathBuf>,
+    #[serde(default)]
+    pub added_epoch_secs: u64,
+    #[serde(default)]
+    pub modified_epoch_secs: u64,
     pub action: LaunchAction,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LauncherSection {
+    pub title: String,
+    pub items: Vec<LauncherItem>,
 }

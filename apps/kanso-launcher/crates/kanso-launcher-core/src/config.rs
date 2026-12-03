@@ -95,9 +95,9 @@ impl Default for LauncherConfig {
     fn default() -> Self {
         Self {
             schema_version: LAUNCHER_SCHEMA_VERSION,
-            width_px: 580,
-            height_px: 540,
-            sidebar_width_px: 176,
+            width_px: 620,
+            height_px: 560,
+            sidebar_width_px: 224,
             edge_gap_px: 0,
             screen_margin_px: 0,
             corner_radius_px: 12,

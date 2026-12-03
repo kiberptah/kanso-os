@@ -1,0 +1,3 @@
+- Fixed asymmetric horizontal column spacing in `kanso-launcher` caused by GTK3 `hexpand` bubbling from category row labels into the sidebar container, replacing it with symmetrical horizontal padding across both panes.
+- Styled `kanso-launcher` category names using `.title-4` (`13pt` bold) typography and adjusted default sidebar/window proportions so all category names render cleanly without truncation.
+- Added `Recently added` (last 3 installed apps by file birth/ctime with mtime tie-breaking) on top of `A–Z` (and `#`) alphabetical sections in `kanso-launcher`'s `All` view, with keyboard navigation and activation cleanly skipping non-selectable section headers.

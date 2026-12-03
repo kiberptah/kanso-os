@@ -1,9 +1,11 @@
 use crate::category::{CategoryDescriptor, CategoryId, StandardCategory};
 use crate::config::LauncherConfig;
 use crate::desktop::{discover_desktop_apps, DesktopApp};
-use crate::model::{ItemKind, LaunchAction, LauncherItem};
-use std::collections::HashSet;
+use crate::model::{ItemKind, LaunchAction, LauncherItem, LauncherSection};
+use std::collections::{BTreeMap, HashSet};
 use std::path::PathBuf;
+
+pub const RECENTLY_ADDED_LIMIT: usize = 3;
 
 /// Pluggable item provider abstraction.
 /// MVP uses `DesktopAppProvider`; future search, math calculator, clipboard history,
@@ -64,6 +66,8 @@ impl LauncherIndex {
                 icon: app.icon.clone(),
                 categories: cats,
                 desktop_path: Some(app.desktop_path.clone()),
+                added_epoch_secs: app.added_epoch_secs,
+                modified_epoch_secs: app.modified_epoch_secs,
                 action: LaunchAction::ExecCommand {
                     argv,
                     working_dir: app.working_dir.clone(),
@@ -134,6 +138,65 @@ impl LauncherIndex {
         }
     }
 
+    /// Returns the most recently added applications (newest first, up to `limit`).
+    pub fn recently_added_items(&self, limit: usize) -> Vec<LauncherItem> {
+        if limit == 0 || self.items.is_empty() {
+            return Vec::new();
+        }
+        let mut sorted = self.items.clone();
+        sorted.sort_by(|a, b| {
+            b.added_epoch_secs
+                .cmp(&a.added_epoch_secs)
+                .then_with(|| b.modified_epoch_secs.cmp(&a.modified_epoch_secs))
+                .then_with(|| {
+                    a.title
+                        .to_ascii_lowercase()
+                        .cmp(&b.title.to_ascii_lowercase())
+                })
+                .then_with(|| a.id.cmp(&b.id))
+        });
+        sorted.truncate(limit);
+        sorted
+    }
+
+    /// Builds the structured sections for the `All` view:
+    /// 1. "Recently added" (last `RECENTLY_ADDED_LIMIT` apps) on top
+    /// 2. Alphabetical sections (`#`, `A`..`Z`, plus any non-ASCII initials)
+    pub fn all_apps_sections(&self) -> Vec<LauncherSection> {
+        if self.items.is_empty() {
+            return Vec::new();
+        }
+
+        let mut sections = Vec::new();
+        let recent = self.recently_added_items(RECENTLY_ADDED_LIMIT);
+        if !recent.is_empty() {
+            sections.push(LauncherSection {
+                title: "Recently added".to_string(),
+                items: recent,
+            });
+        }
+
+        // Order `#` first, then ASCII `A`..`Z`, then any non-ASCII letters alphabetically.
+        let mut grouped: BTreeMap<(u8, String), Vec<LauncherItem>> = BTreeMap::new();
+        for item in &self.items {
+            let key = alpha_section_key(&item.title);
+            let bucket = if key == "#" {
+                0
+            } else if key.len() == 1 && key.as_bytes()[0].is_ascii_uppercase() {
+                1
+            } else {
+                2
+            };
+            grouped.entry((bucket, key)).or_default().push(item.clone());
+        }
+
+        for ((_, title), items) in grouped {
+            sections.push(LauncherSection { title, items });
+        }
+
+        sections
+    }
+
     pub fn resolve_default_category(
         &self,
         requested: Option<&str>,
@@ -149,6 +212,19 @@ impl LauncherIndex {
         } else {
             CategoryId::All
         }
+    }
+}
+
+pub fn alpha_section_key(title: &str) -> String {
+    let Some(ch) = title.trim_start().chars().next() else {
+        return "#".to_string();
+    };
+    if ch.is_ascii_alphabetic() {
+        ch.to_ascii_uppercase().to_string()
+    } else if ch.is_alphabetic() {
+        ch.to_uppercase().to_string()
+    } else {
+        "#".to_string()
     }
 }
 
@@ -184,6 +260,16 @@ mod tests {
     use crate::config::CustomCategoryConfig;
 
     fn sample_app(id: &str, name: &str, cats: Vec<StandardCategory>) -> DesktopApp {
+        sample_app_with_times(id, name, cats, 1000, 1000)
+    }
+
+    fn sample_app_with_times(
+        id: &str,
+        name: &str,
+        cats: Vec<StandardCategory>,
+        added: u64,
+        modified: u64,
+    ) -> DesktopApp {
         DesktopApp {
             desktop_id: id.to_string(),
             name: name.to_string(),
@@ -197,7 +283,66 @@ mod tests {
             raw_categories: Vec::new(),
             keywords: Vec::new(),
             desktop_path: PathBuf::from(format!("/usr/share/applications/{id}")),
+            added_epoch_secs: added,
+            modified_epoch_secs: modified,
         }
+    }
+
+    #[test]
+    fn builds_recently_added_top_3_and_a_to_z_sections_for_all_view() {
+        let cfg = LauncherConfig::default();
+        let index = LauncherIndex::from_apps(
+            vec![
+                sample_app_with_times(
+                    "7zip.desktop",
+                    "7-Zip",
+                    vec![StandardCategory::Accessories],
+                    100,
+                    100,
+                ),
+                sample_app_with_times(
+                    "btop.desktop",
+                    "btop++",
+                    vec![StandardCategory::System],
+                    200,
+                    200,
+                ),
+                sample_app_with_times(
+                    "btrfs.desktop",
+                    "Btrfs Assistant",
+                    vec![StandardCategory::System],
+                    500,
+                    100,
+                ),
+                sample_app_with_times(
+                    "firefox.desktop",
+                    "Firefox",
+                    vec![StandardCategory::Internet],
+                    500,
+                    400,
+                ),
+                sample_app_with_times(
+                    "zeta.desktop",
+                    "Zeta",
+                    vec![StandardCategory::Other],
+                    900,
+                    900,
+                ),
+            ],
+            &cfg,
+        );
+
+        let sections = index.all_apps_sections();
+        let titles: Vec<&str> = sections.iter().map(|s| s.title.as_str()).collect();
+        assert_eq!(titles, vec!["Recently added", "#", "B", "F", "Z"]);
+
+        // Recently added must contain the exact 3 newest apps ordered newest-first
+        let recent_names: Vec<&str> = sections[0].items.iter().map(|i| i.title.as_str()).collect();
+        assert_eq!(recent_names, vec!["Zeta", "Firefox", "Btrfs Assistant"]);
+
+        // Section B groups case-insensitively
+        let b_names: Vec<&str> = sections[2].items.iter().map(|i| i.title.as_str()).collect();
+        assert_eq!(b_names, vec!["btop++", "Btrfs Assistant"]);
     }
 
     #[test]

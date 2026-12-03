@@ -22,6 +22,10 @@ pub struct DesktopApp {
     pub raw_categories: Vec<String>,
     pub keywords: Vec<String>,
     pub desktop_path: PathBuf,
+    #[serde(default)]
+    pub added_epoch_secs: u64,
+    #[serde(default)]
+    pub modified_epoch_secs: u64,
 }
 
 impl DesktopApp {
@@ -288,6 +292,7 @@ fn parse_desktop_file(
         .get("Keywords")
         .map(|s| split_list(s))
         .unwrap_or_default();
+    let (added_epoch_secs, modified_epoch_secs) = file_timestamps(path);
 
     ParsedEntry::App(Box::new(DesktopApp {
         desktop_id: desktop_id.to_string(),
@@ -302,7 +307,40 @@ fn parse_desktop_file(
         raw_categories,
         keywords,
         desktop_path: path.to_path_buf(),
+        added_epoch_secs,
+        modified_epoch_secs,
     }))
+}
+
+fn file_timestamps(path: &Path) -> (u64, u64) {
+    let Ok(meta) = fs::metadata(path) else {
+        return (0, 0);
+    };
+
+    let modified = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+
+    let created = meta
+        .created()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_secs())
+        .filter(|&s| s > 0);
+
+    #[cfg(unix)]
+    let added = created.unwrap_or_else(|| {
+        use std::os::unix::fs::MetadataExt;
+        u64::try_from(meta.ctime()).unwrap_or(modified)
+    });
+
+    #[cfg(not(unix))]
+    let added = created.unwrap_or(modified);
+
+    (added, modified)
 }
 
 fn is_true(val: Option<&String>) -> bool {

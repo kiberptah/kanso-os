@@ -39,18 +39,18 @@ window.kanso-launcher-backdrop {
 .kanso-sidebar-header {
     font-size: 10px;
     font-weight: 700;
-    letter-spacing: 0.6px;
     color: @kanso_fg_muted;
-    margin: 2px 8px 6px 8px;
+    margin: 2px 10px 6px 10px;
 }
 
 list.kanso-category-list {
     background-color: transparent;
+    padding: 0px;
 }
 
 list.kanso-category-list row {
     border-radius: 8px;
-    padding: 7px 10px;
+    padding: 6px 10px;
     margin: 1px 0;
     background-color: transparent;
     color: @kanso_fg;
@@ -67,7 +67,7 @@ list.kanso-category-list row:selected {
 }
 
 list.kanso-category-list row:selected .kanso-category-label {
-    font-weight: 600;
+    font-weight: 700;
 }
 
 .kanso-category-icon {
@@ -80,6 +80,8 @@ list.kanso-category-list row:selected .kanso-category-icon {
 }
 
 .kanso-category-label {
+    font-weight: 700;
+    font-size: 13pt;
     color: @kanso_fg;
 }
 
@@ -93,7 +95,7 @@ list.kanso-category-list row:selected .kanso-category-icon {
 }
 
 .kanso-content-header {
-    padding: 10px 14px 8px 14px;
+    padding: 10px 16px 8px 16px;
     border-bottom: 1px solid @kanso_border;
 }
 
@@ -120,7 +122,7 @@ list.kanso-app-list {
 
 list.kanso-app-list row {
     border-radius: 8px;
-    padding: 6px 10px;
+    padding: 6px 8px;
     margin: 1px 0;
     background-color: transparent;
     color: @kanso_fg;
@@ -134,6 +136,25 @@ list.kanso-app-list row:hover {
 list.kanso-app-list row:selected {
     background-color: @kanso_active;
     color: @kanso_fg;
+}
+
+list.kanso-app-list row.kanso-section-header-row,
+list.kanso-app-list row.kanso-section-header-row:hover,
+list.kanso-app-list row.kanso-section-header-row:selected {
+    background-color: transparent;
+    border-radius: 0px;
+    padding: 10px 8px 4px 8px;
+    margin: 0px;
+}
+
+list.kanso-app-list row.kanso-section-header-row.kanso-section-header-first {
+    padding-top: 2px;
+}
+
+.kanso-section-header-label {
+    font-size: 11px;
+    font-weight: 700;
+    color: @kanso_fg_muted;
 }
 
 .kanso-app-icon {

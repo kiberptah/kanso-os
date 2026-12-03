@@ -42,7 +42,8 @@ struct LauncherDaemon {
     index: LauncherIndex,
     apps_fingerprint: u64,
     active_category: CategoryId,
-    displayed_items: Vec<LauncherItem>,
+    /// Maps each `app_list` row index 1:1 (`None` for section headers / empty state).
+    displayed_rows: Vec<Option<LauncherItem>>,
     visible: bool,
     last_focus_auto_hide: Option<Instant>,
     rebuilding_categories: bool,
@@ -139,11 +140,13 @@ impl LauncherDaemon {
         frame.style_context().add_class("kanso-launcher-frame");
         frame.set_size_request(config.width_px, config.height_px);
 
-        // Left pane: Categories
+        // Left pane: Categories (explicit hexpand=false prevents child label expansion
+        // from bubbling up and stealing width from the right apps column).
         let sidebar_box = GtkBox::new(Orientation::Vertical, 4);
         sidebar_box
             .style_context()
             .add_class("kanso-launcher-sidebar");
+        sidebar_box.set_hexpand(false);
         sidebar_box.set_size_request(config.sidebar_width_px, -1);
 
         let sidebar_header = Label::new(Some("CATEGORIES"));
@@ -155,6 +158,7 @@ impl LauncherDaemon {
 
         let cat_scroll = ScrolledWindow::new(None::<&gtk::Adjustment>, None::<&gtk::Adjustment>);
         cat_scroll.set_policy(PolicyType::Never, PolicyType::Automatic);
+        cat_scroll.set_hexpand(false);
         cat_scroll.set_vexpand(true);
         cat_scroll.style_context().add_class("kanso-scroll");
 
@@ -210,7 +214,7 @@ impl LauncherDaemon {
         app_scroll.add(&app_list);
         content_box.pack_start(&app_scroll, true, true, 0);
 
-        frame.pack_start(&sidebar_box, false, false, 0);
+        frame.pack_start(&sidebar_box, false, true, 0);
         frame.pack_start(&content_box, true, true, 0);
         window.add(&frame);
 
@@ -221,7 +225,7 @@ impl LauncherDaemon {
             index,
             apps_fingerprint,
             active_category: CategoryId::All,
-            displayed_items: Vec::new(),
+            displayed_rows: Vec::new(),
             visible: false,
             last_focus_auto_hide: None,
             rebuilding_categories: false,
@@ -326,7 +330,10 @@ impl LauncherDaemon {
                     let Ok(state) = daemon_ref.try_borrow() else {
                         return;
                     };
-                    state.displayed_items.get(idx as usize).cloned()
+                    state
+                        .displayed_rows
+                        .get(idx as usize)
+                        .and_then(|entry| entry.clone())
                 };
                 if let Some(item) = item {
                     if let Ok(mut state) = daemon_ref.try_borrow_mut() {
@@ -491,13 +498,9 @@ impl LauncherDaemon {
 
     fn select_category(&mut self, category: &CategoryId) {
         self.active_category = category.clone();
-        self.displayed_items = self
-            .index
-            .items_for_category(category)
-            .into_iter()
-            .cloned()
-            .collect();
+        self.displayed_rows.clear();
 
+        let items = self.index.items_for_category(category);
         let title = match category {
             CategoryId::All => "All Applications".to_string(),
             _ => self
@@ -508,7 +511,7 @@ impl LauncherDaemon {
                 .map(|c| c.label.clone())
                 .unwrap_or_else(|| "Applications".to_string()),
         };
-        let count = self.displayed_items.len();
+        let count = items.len();
         let count_text = if count == 1 {
             "1 app".to_string()
         } else {
@@ -522,17 +525,37 @@ impl LauncherDaemon {
         }
 
         let icon_theme = IconTheme::default();
-        if self.displayed_items.is_empty() {
+        if items.is_empty() {
             let empty = Label::new(Some("No applications in this category."));
             empty.style_context().add_class("kanso-empty-state");
             empty.set_halign(Align::Center);
             let row = ListBoxRow::new();
             row.set_selectable(false);
             row.set_activatable(false);
+            row.set_can_focus(false);
             row.add(&empty);
             self.app_list.add(&row);
+            self.displayed_rows.push(None);
+        } else if matches!(category, CategoryId::All) {
+            let sections = self.index.all_apps_sections();
+            for (sec_idx, section) in sections.into_iter().enumerate() {
+                let header_row = build_section_header_row(&section.title, sec_idx == 0);
+                self.app_list.add(&header_row);
+                self.displayed_rows.push(None);
+
+                for item in section.items {
+                    let row = build_app_row(
+                        &item,
+                        icon_theme.as_ref(),
+                        self.config.icon_size_px,
+                        self.config.show_descriptions,
+                    );
+                    self.app_list.add(&row);
+                    self.displayed_rows.push(Some(item));
+                }
+            }
         } else {
-            for item in &self.displayed_items {
+            for item in items {
                 let row = build_app_row(
                     item,
                     icon_theme.as_ref(),
@@ -540,27 +563,39 @@ impl LauncherDaemon {
                     self.config.show_descriptions,
                 );
                 self.app_list.add(&row);
+                self.displayed_rows.push(Some(item.clone()));
             }
         }
 
         self.app_list.show_all();
         self.app_scroll.vadjustment().set_value(0.0);
 
-        if !self.displayed_items.is_empty() {
-            if let Some(first) = self.app_list.row_at_index(0) {
-                self.app_list.select_row(Some(&first));
-            }
+        if let Some(first) = self.first_selectable_app_row() {
+            self.app_list.select_row(Some(&first));
         }
     }
 
+    fn first_selectable_app_row(&self) -> Option<ListBoxRow> {
+        let idx = self
+            .displayed_rows
+            .iter()
+            .position(|entry| entry.is_some())?;
+        self.app_list.row_at_index(idx as i32)
+    }
+
     fn focus_app_list(&self) {
-        if self.displayed_items.is_empty() {
-            return;
-        }
         let target = self
             .app_list
             .selected_row()
-            .or_else(|| self.app_list.row_at_index(0));
+            .filter(|r| {
+                let idx = r.index();
+                idx >= 0
+                    && self
+                        .displayed_rows
+                        .get(idx as usize)
+                        .is_some_and(|e| e.is_some())
+            })
+            .or_else(|| self.first_selectable_app_row());
         if let Some(row) = target {
             self.app_list.select_row(Some(&row));
             row.grab_focus();
@@ -757,13 +792,14 @@ fn build_category_row(cat: &CategoryDescriptor) -> ListBoxRow {
     let hbox = GtkBox::new(Orientation::Horizontal, 6);
 
     let icon = Image::from_icon_name(Some(&cat.icon_name), gtk::IconSize::Menu);
-    icon.set_pixel_size(16);
+    icon.set_pixel_size(18);
     icon.style_context().add_class("kanso-category-icon");
 
     let label = Label::new(Some(&cat.label));
     label.set_halign(Align::Start);
     label.set_hexpand(true);
     label.set_ellipsize(EllipsizeMode::End);
+    label.style_context().add_class("title-4");
     label.style_context().add_class("kanso-category-label");
 
     let count = Label::new(Some(&cat.count.to_string()));
@@ -774,6 +810,25 @@ fn build_category_row(cat: &CategoryDescriptor) -> ListBoxRow {
     hbox.pack_start(&label, true, true, 0);
     hbox.pack_end(&count, false, false, 0);
     row.add(&hbox);
+    row
+}
+
+fn build_section_header_row(title: &str, is_first: bool) -> ListBoxRow {
+    let row = ListBoxRow::new();
+    row.set_selectable(false);
+    row.set_activatable(false);
+    row.set_can_focus(false);
+    row.style_context().add_class("kanso-section-header-row");
+    if is_first {
+        row.style_context().add_class("kanso-section-header-first");
+    }
+
+    let label = Label::new(Some(title));
+    label.set_halign(Align::Start);
+    label
+        .style_context()
+        .add_class("kanso-section-header-label");
+    row.add(&label);
     row
 }
 
