@@ -89,6 +89,23 @@ scrolledwindow > viewport {
     color: @kanso_fg;
 }
 
+/* Thunar file & sidebar rows: +1px vertical pitch with a 1px transparent gap between hover/selection highlights */
+.thunar .standard-view treeview.view,
+.thunar .sidebar treeview.view,
+.thunar .shortcuts-pane treeview.view {
+    -GtkTreeView-vertical-separator: 3;
+}
+
+.thunar .standard-view treeview.view:hover:not(:drop(active)),
+.thunar .standard-view treeview.view:selected:not(:drop(active)),
+.thunar .sidebar treeview.view:hover:not(:drop(active)),
+.thunar .sidebar treeview.view:selected:not(:drop(active)),
+.thunar .shortcuts-pane treeview.view:hover:not(:drop(active)),
+.thunar .shortcuts-pane treeview.view:selected:not(:drop(active)) {
+    border-bottom: 1px solid transparent;
+    background-clip: padding-box;
+}
+
 /* Thunar file & sidebar hover/selection highlighters follow @kanso_accent */
 .thunar .standard-view treeview.view:not(:selected):hover {
     background-color: alpha(@kanso_accent, 0.26);

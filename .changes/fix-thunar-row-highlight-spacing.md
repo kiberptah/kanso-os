@@ -1,0 +1,1 @@
+- **fix(desktop):** Add 1px vertical spacing between Thunar Details and sidebar rows (`-GtkTreeView-vertical-separator: 3`) with a 1px transparent gap between adjacent hover and selection highlights (`border-bottom: 1px solid transparent; background-clip: padding-box;`, excluding `:drop(active)`) in `gtk-3.0/gtk.css` (`kanso-desktop-config` `0.1.0-38`).

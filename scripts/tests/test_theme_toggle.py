@@ -116,6 +116,13 @@ class TestKansoThemeToggle(unittest.TestCase):
         self.assertIn("background-image: image(@kanso_accent);", gtk3_css)
         self.assertIn("color: @kanso_accent_fg;", gtk3_css)
 
+        # Row spacing & 1px transparent gap between adjacent hover/selection highlights
+        self.assertIn("-GtkTreeView-vertical-separator: 3;", gtk3_css)
+        self.assertIn(".thunar .standard-view treeview.view:selected:not(:drop(active))", gtk3_css)
+        self.assertIn(".thunar .shortcuts-pane treeview.view:hover:not(:drop(active))", gtk3_css)
+        self.assertIn("border-bottom: 1px solid transparent;", gtk3_css)
+        self.assertIn("background-clip: padding-box;", gtk3_css)
+
     def test_kora_icon_theme_defaults(self) -> None:
         self.assertIn(
             "gtk-icon-theme-name=kora",
