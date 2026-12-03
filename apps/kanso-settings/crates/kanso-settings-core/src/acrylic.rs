@@ -197,7 +197,7 @@ impl AcrylicConfig {
             ThemeMode::Dark => Self {
                 mode,
                 accent_color: DEFAULT_ACCENT_COLOR,
-                kawase_offset: 3.00,
+                kawase_offset: 1.00,
                 kawase_iterations: 2,
                 kawase_degrade: 6,
                 noise_strength: 0.050,
@@ -218,7 +218,7 @@ impl AcrylicConfig {
             ThemeMode::Light => Self {
                 mode,
                 accent_color: DEFAULT_ACCENT_COLOR,
-                kawase_offset: 3.00,
+                kawase_offset: 1.00,
                 kawase_iterations: 2,
                 kawase_degrade: 6,
                 noise_strength: 0.050,
@@ -1306,7 +1306,7 @@ mod tests {
     fn focused_window_always_stays_opaque_and_defaults_have_shadow_4() {
         let mut cfg = AcrylicConfig::kanso_default(ThemeMode::Dark);
         assert_eq!(cfg.shadow_radius, 4);
-        assert!((cfg.kawase_offset - 3.00).abs() < 1e-6);
+        assert!((cfg.kawase_offset - 1.00).abs() < 1e-6);
         assert_eq!(cfg.kawase_iterations, 2);
         assert_eq!(cfg.kawase_degrade, 6);
         assert!((cfg.noise_strength - 0.050).abs() < 1e-6);

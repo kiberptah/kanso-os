@@ -1,0 +1,1 @@
+- **kanso-settings (`0.1.0-25`), kanso-desktop-config (`0.1.0-26`):** Set the default Kawase **Blur Radius Offset** (`kawase_offset`) to `1.00` across `AcrylicConfig::kanso_default()`, `configs/skel/.config/wayfire.ini`, and `configs/etc/greetd/kanso-wayfire-greeter.ini`.
