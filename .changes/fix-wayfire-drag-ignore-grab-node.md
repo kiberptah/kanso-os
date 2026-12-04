@@ -1,0 +1,1 @@
+- **wayfire**: Ignore input-only `grab_node_t` (`move-input-grab`) and empty-bbox root children when detecting full-output overlay renderers during window drag, so normal drags stay in their native `WORKSPACE` layer and match the configured taskbar layer.

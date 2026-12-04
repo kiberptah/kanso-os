@@ -1,8 +1,14 @@
 diff --git a/plugins/common/move-drag-interface.cpp b/plugins/common/move-drag-interface.cpp
-index a68f1471..4aab8a90 100644
+index a68f1471..ca043f00 100644
 --- a/plugins/common/move-drag-interface.cpp
 +++ b/plugins/common/move-drag-interface.cpp
-@@ -300,6 +300,8 @@ struct core_drag_t::impl
+@@ -1,4 +1,5 @@
+ #include "wayfire/plugins/common/move-drag-interface.hpp"
++#include "wayfire/plugins/common/input-grab.hpp"
+ #include "wayfire/debug.hpp"
+ #include "wayfire/region.hpp"
+ #include "wayfire/scene-input.hpp"
+@@ -300,6 +301,8 @@ struct core_drag_t::impl
      bool view_held_in_place = false;
  
      std::shared_ptr<dragged_view_node_t> render_node;
@@ -11,7 +17,7 @@ index a68f1471..4aab8a90 100644
  
      wf::effect_hook_t on_pre_frame = [=] ()
      {
-@@ -319,8 +321,83 @@ struct core_drag_t::impl
+@@ -319,8 +322,65 @@ struct core_drag_t::impl
  
      wf::signal::connection_t<view_unmapped_signal> on_view_unmap;
      wf::signal::connection_t<output_removed_signal> on_output_removed;
@@ -20,17 +26,28 @@ index a68f1471..4aab8a90 100644
  
 +static bool has_root_overlay_renderer(
 +    const std::shared_ptr<dragged_view_node_t>& render_node,
++    wf::scene::layer drag_layer,
 +    wf::output_t *reference_output)
 +{
 +    auto& root = wf::get_core().scene();
-+    const auto drag_bbox = render_node ? render_node->get_bounding_box() : wf::geometry_t{0, 0, 0, 0};
-+    const bool has_drag_bbox = (drag_bbox.width > 0.0) && (drag_bbox.height > 0.0);
++    const auto raw_drag_bbox = render_node ? render_node->get_bounding_box() : wf::geometry_t{0, 0, 0, 0};
++    const std::optional<wf::geometry_t> drag_bbox =
++        ((raw_drag_bbox.width > 0.0) && (raw_drag_bbox.height > 0.0)) ?
++        std::optional<wf::geometry_t>{raw_drag_bbox} : std::nullopt;
 +    const std::optional<wf::geometry_t> output_bbox = reference_output ?
 +        std::optional<wf::geometry_t>{reference_output->get_layout_geometry()} : std::nullopt;
 +
 +    for (const auto& child : root->get_children())
 +    {
-+        if (!child || !child->is_enabled() || (child == render_node))
++        // root->get_children() is front-to-back: once we reach drag_layer,
++        // nothing further back can occlude render_node inside drag_layer.
++        if ((size_t)drag_layer < (size_t)wf::scene::layer::ALL_LAYERS &&
++            (child == root->layers[(size_t)drag_layer]))
++        {
++            break;
++        }
++
++        if (!child)
 +        {
 +            continue;
 +        }
@@ -45,47 +62,18 @@ index a68f1471..4aab8a90 100644
 +            }
 +        }
 +
-+        if (is_layer_node)
-+        {
-+            continue;
-+        }
-+
-+        // Ignore views (e.g. XWayland DnD icons) and floating inner containers
-+        // (e.g. Wayland DnD icon roots); full-output custom renderers such as
-+        // workspace-wall (expo/vswitch/vswipe), cube, and switcher inherit
-+        // directly from wf::scene::node_t.
-+        if (wf::node_to_view(child) || dynamic_cast<wf::scene::floating_inner_node_t*>(child.get()))
-+        {
-+            continue;
-+        }
-+
-+        const auto child_bbox = child->get_bounding_box();
-+        if ((child_bbox.width <= 0.0) || (child_bbox.height <= 0.0))
++        if (should_promote_for_root_child(
++                child->is_enabled(),
++                child == render_node,
++                is_layer_node,
++                wf::node_to_view(child) != nullptr,
++                dynamic_cast<wf::scene::floating_inner_node_t*>(child.get()) != nullptr,
++                dynamic_cast<wf::scene::grab_node_t*>(child.get()) != nullptr,
++                child->get_bounding_box(),
++                drag_bbox,
++                output_bbox))
 +        {
 +            return true;
-+        }
-+
-+        if (!has_drag_bbox && !output_bbox.has_value())
-+        {
-+            return true;
-+        }
-+
-+        if (has_drag_bbox)
-+        {
-+            const auto inter = wf::geometry_intersection(child_bbox, drag_bbox);
-+            if ((inter.width > 0.0) && (inter.height > 0.0))
-+            {
-+                return true;
-+            }
-+        }
-+
-+        if (output_bbox.has_value())
-+        {
-+            const auto inter = wf::geometry_intersection(child_bbox, *output_bbox);
-+            if ((inter.width > 0.0) && (inter.height > 0.0))
-+            {
-+                return true;
-+            }
 +        }
 +    }
 +
@@ -95,7 +83,7 @@ index a68f1471..4aab8a90 100644
  core_drag_t::core_drag_t()
  {
      this->priv = std::make_unique<impl>();
-@@ -338,6 +415,14 @@ core_drag_t::core_drag_t()
+@@ -338,6 +398,14 @@ core_drag_t::core_drag_t()
          }
      };
  
@@ -110,7 +98,7 @@ index a68f1471..4aab8a90 100644
      wf::get_core().output_layout->connect(&priv->on_output_removed);
  }
  
-@@ -380,6 +465,7 @@ void core_drag_t::start_drag(wayfire_toplevel_view grab_view, wf::pointf_t relat
+@@ -380,6 +448,7 @@ void core_drag_t::start_drag(wayfire_toplevel_view grab_view, wf::pointf_t relat
  
      this->view   = grab_view;
      priv->params = options;
@@ -118,7 +106,7 @@ index a68f1471..4aab8a90 100644
      wf::get_core().default_wm->set_view_grabbed(view, true);
  
      auto target_views = get_target_views(grab_view, options.join_views);
-@@ -418,9 +504,12 @@ void core_drag_t::start_drag(wayfire_toplevel_view grab_view, wf::pointf_t relat
+@@ -418,9 +487,12 @@ void core_drag_t::start_drag(wayfire_toplevel_view grab_view, wf::pointf_t relat
          v->connect(&priv->on_view_unmap);
      }
  
@@ -133,7 +121,7 @@ index a68f1471..4aab8a90 100644
      wf::get_core().set_cursor("grabbing");
  
      // Set up snap-off
-@@ -516,6 +605,7 @@ void core_drag_t::handle_motion(wf::pointf_t to)
+@@ -516,6 +588,7 @@ void core_drag_t::handle_motion(wf::pointf_t to)
      }
  
      update_current_output(to);
@@ -141,7 +129,7 @@ index a68f1471..4aab8a90 100644
  
      drag_motion_signal data;
      data.current_position = to;
-@@ -552,9 +642,12 @@ void core_drag_t::handle_input_released()
+@@ -552,9 +625,12 @@ void core_drag_t::handle_input_released()
      data.join_views     = priv->params.join_views;
  
      // Remove overlay hooks and damage outputs BEFORE popping the transformer
@@ -154,7 +142,7 @@ index a68f1471..4aab8a90 100644
  
      for (auto& v : priv->all_views)
      {
-@@ -639,10 +732,48 @@ void core_drag_t::update_current_output(wf::output_t *output)
+@@ -639,10 +715,48 @@ void core_drag_t::update_current_output(wf::output_t *output)
              output->render->add_effect(&priv->on_pre_frame, OUTPUT_EFFECT_PRE);
          }
  
@@ -175,7 +163,7 @@ index a68f1471..4aab8a90 100644
 +        (view ? view->get_output() : nullptr);
 +    const auto placement = compute_drag_render_placement(
 +        priv->drag_layer,
-+        has_root_overlay_renderer(priv->render_node, ref_output));
++        has_root_overlay_renderer(priv->render_node, priv->drag_layer, ref_output));
 +
 +    wf::scene::floating_inner_ptr target_parent = placement.attach_to_root ?
 +        wf::scene::floating_inner_ptr(root) :
@@ -204,7 +192,7 @@ index a68f1471..4aab8a90 100644
   * Move the view to the target output and put it at the coordinates of the grab.
   * Also take into account view's fullscreen and tiled state.
 diff --git a/plugins/common/wayfire/plugins/common/move-drag-interface.hpp b/plugins/common/wayfire/plugins/common/move-drag-interface.hpp
-index 8de7fa69..41eaf5c4 100644
+index 8de7fa69..7465e534 100644
 --- a/plugins/common/wayfire/plugins/common/move-drag-interface.hpp
 +++ b/plugins/common/wayfire/plugins/common/move-drag-interface.hpp
 @@ -2,6 +2,7 @@
@@ -215,7 +203,7 @@ index 8de7fa69..41eaf5c4 100644
  #include <algorithm>
  #include <cmath>
  #include <memory>
-@@ -255,6 +256,41 @@ inline snap_off_geometry_result_t compute_snap_off_geometry(
+@@ -255,6 +256,96 @@ inline snap_off_geometry_result_t compute_snap_off_geometry(
      return {};
  }
  
@@ -254,10 +242,65 @@ index 8de7fa69..41eaf5c4 100644
 +    return {has_root_overlay_renderer, target_layer};
 +}
 +
++/**
++ * Determine whether a direct child of wf::get_core().scene() positioned in
++ * front of the dragged view's native layer is a visual full-output custom
++ * overlay renderer (e.g. expo/vswitch workspace-wall, cube, switcher) that
++ * requires promoting the dragged view render node to root.
++ *
++ * Input-only grab nodes (wf::scene::grab_node_t) and empty-bbox nodes cannot
++ * occlude the dragged view and must never promote it above panel layers.
++ */
++inline bool should_promote_for_root_child(
++    bool is_enabled,
++    bool is_render_node,
++    bool is_layer_node,
++    bool is_view_node,
++    bool is_floating_inner,
++    bool is_grab_node,
++    wf::geometry_t child_bbox,
++    std::optional<wf::geometry_t> drag_bbox,
++    std::optional<wf::geometry_t> output_bbox)
++{
++    if (!is_enabled || is_render_node || is_layer_node ||
++        is_view_node || is_floating_inner || is_grab_node)
++    {
++        return false;
++    }
++
++    if ((child_bbox.width <= 0.0) || (child_bbox.height <= 0.0))
++    {
++        return false;
++    }
++
++    if (!drag_bbox.has_value() && !output_bbox.has_value())
++    {
++        return true;
++    }
++
++    const auto intersects = [] (const wf::geometry_t& a, const wf::geometry_t& b)
++    {
++        return (a.x < b.x + b.width) && (a.x + a.width > b.x) &&
++               (a.y < b.y + b.height) && (a.y + a.height > b.y);
++    };
++
++    if (drag_bbox.has_value() && intersects(child_bbox, *drag_bbox))
++    {
++        return true;
++    }
++
++    if (output_bbox.has_value() && intersects(child_bbox, *output_bbox))
++    {
++        return true;
++    }
++
++    return false;
++}
++
  /**
   * An object for storing global move drag data (i.e shared between all outputs).
   *
-@@ -321,6 +357,7 @@ class core_drag_t : public signal::provider_t
+@@ -321,6 +412,7 @@ class core_drag_t : public signal::provider_t
  
      void update_current_output(wf::pointf_t grab);
      void update_current_output(wf::output_t *output);
@@ -280,16 +323,17 @@ index 1494b2b4..99d62901 100644
          view->set_border_color(base_border);
 diff --git a/test/plugins/move/drag-layer-test.cpp b/test/plugins/move/drag-layer-test.cpp
 new file mode 100644
-index 00000000..a971baa7
+index 00000000..466458d9
 --- /dev/null
 +++ b/test/plugins/move/drag-layer-test.cpp
-@@ -0,0 +1,67 @@
+@@ -0,0 +1,129 @@
 +#define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 +#include <doctest/doctest.h>
 +
 +#include <wayfire/plugins/common/move-drag-interface.hpp>
 +
 +using wf::move_drag::compute_drag_render_placement;
++using wf::move_drag::should_promote_for_root_child;
 +using wf::scene::layer;
 +
 +TEST_CASE("Dragged workspace views stay in WORKSPACE layer so panel layer order matches at-rest")
@@ -350,6 +394,67 @@ index 00000000..a971baa7
 +    const auto dwidget = compute_drag_render_placement(layer::DWIDGET, true);
 +    CHECK(dwidget.attach_to_root);
 +    CHECK(dwidget.layer == layer::DWIDGET);
++}
++
++TEST_CASE("Root child promotion ignores input grab nodes and empty-bbox nodes")
++{
++    const wf::geometry_t output_box{0, 0, 1920, 1080};
++    const wf::geometry_t drag_box{400, 300, 800, 600};
++    const wf::geometry_t empty_box{0, 0, 0, 0};
++
++    SUBCASE("move-input-grab (grab_node_t with 0x0 bbox) never promotes to root")
++    {
++        CHECK_FALSE(should_promote_for_root_child(
++            true, false, false, false, false, true,
++            empty_box, drag_box, output_box));
++    }
++
++    SUBCASE("grab_node_t even with positive bbox never promotes to root")
++    {
++        CHECK_FALSE(should_promote_for_root_child(
++            true, false, false, false, false, true,
++            output_box, drag_box, output_box));
++    }
++
++    SUBCASE("Non-visual empty-bbox node never promotes to root")
++    {
++        CHECK_FALSE(should_promote_for_root_child(
++            true, false, false, false, false, false,
++            empty_box, drag_box, output_box));
++    }
++
++    SUBCASE("Layer, view, floating inner, disabled, and self render nodes never promote")
++    {
++        CHECK_FALSE(should_promote_for_root_child(false, false, false, false, false, false, output_box, drag_box, output_box));
++        CHECK_FALSE(should_promote_for_root_child(true, true, false, false, false, false, output_box, drag_box, output_box));
++        CHECK_FALSE(should_promote_for_root_child(true, false, true, false, false, false, output_box, drag_box, output_box));
++        CHECK_FALSE(should_promote_for_root_child(true, false, false, true, false, false, output_box, drag_box, output_box));
++        CHECK_FALSE(should_promote_for_root_child(true, false, false, false, true, false, output_box, drag_box, output_box));
++    }
++
++    SUBCASE("Full-output workspace-wall on active output promotes to root")
++    {
++        CHECK(should_promote_for_root_child(
++            true, false, false, false, false, false,
++            output_box, drag_box, output_box));
++    }
++
++    SUBCASE("Full-output workspace-wall on another non-intersecting monitor does not promote")
++    {
++        const wf::geometry_t other_output{1920, 0, 1920, 1080};
++        CHECK_FALSE(should_promote_for_root_child(
++            true, false, false, false, false, false,
++            other_output, drag_box, output_box));
++    }
++
++    SUBCASE("Workspace-wall on another monitor promotes once dragged window overlaps it")
++    {
++        const wf::geometry_t other_output{1920, 0, 1920, 1080};
++        const wf::geometry_t straddling_drag{1600, 300, 800, 600};
++        CHECK(should_promote_for_root_child(
++            true, false, false, false, false, false,
++            other_output, straddling_drag, output_box));
++    }
 +}
 diff --git a/test/plugins/move/meson.build b/test/plugins/move/meson.build
 index 8db47e2a..692c56e6 100644
