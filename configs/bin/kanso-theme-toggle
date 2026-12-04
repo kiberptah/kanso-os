@@ -43,6 +43,8 @@ MODES: dict[str, dict[str, str]] = {
         "pix_btn": "0.950 0.950 0.950 0.90",
         "pix_outline": "1.000 1.000 1.000 0.160",
         "pix_inactive_outline": "1.000 1.000 1.000 0.090",
+        "pix_top_bevel": "1.000 1.000 1.000 0.360",
+        "pix_inactive_top_bevel": "1.000 1.000 1.000 0.160",
         "hypr_label_color": "rgba(242, 242, 242, 0.95)",
         "hypr_inner_color": "rgba(22, 22, 22, 0.72)",
         "hypr_outer_color": "rgba(255, 255, 255, 0.16)",
@@ -69,6 +71,8 @@ MODES: dict[str, dict[str, str]] = {
         "pix_btn": "0.094 0.094 0.094 0.87",
         "pix_outline": "0.000 0.000 0.000 0.180",
         "pix_inactive_outline": "0.000 0.000 0.000 0.100",
+        "pix_top_bevel": "1.000 1.000 1.000 0.780",
+        "pix_inactive_top_bevel": "1.000 1.000 1.000 0.420",
         "hypr_label_color": "rgba(24, 24, 24, 0.95)",
         "hypr_inner_color": "rgba(246, 246, 246, 0.78)",
         "hypr_outer_color": "rgba(0, 0, 0, 0.16)",
@@ -243,6 +247,8 @@ def apply_mode(home: Path, target_mode: str, dry_run: bool) -> list[str]:
                 "button_color": m["pix_btn"],
                 "outline_color": m["pix_outline"],
                 "inactive_outline_color": m["pix_inactive_outline"],
+                "top_bevel_color": m["pix_top_bevel"],
+                "inactive_top_bevel_color": m["pix_inactive_top_bevel"],
             },
         }
         updated = update_ini_keys(wf_ini.read_text(encoding="utf-8"), wf_updates, spaced=True)

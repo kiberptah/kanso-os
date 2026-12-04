@@ -34,6 +34,19 @@ headerbar:backdrop,
     box-shadow: none;
 }
 
+/* Inset top light bevel on GTK3 CSD glassy headers (matches pixdecor top_bevel_width/color) */
+window.csd:not(.popup):not(.tooltip):not(.menu):not(.fullscreen) > .titlebar,
+dialog.csd:not(.popup):not(.tooltip):not(.menu):not(.fullscreen) > .titlebar,
+messagedialog.csd:not(.popup):not(.tooltip):not(.menu):not(.fullscreen) > .titlebar {
+    box-shadow: inset 0 2px 0 @kanso_top_bevel;
+}
+
+window.csd:not(.popup):not(.tooltip):not(.menu):not(.fullscreen):backdrop > .titlebar,
+dialog.csd:not(.popup):not(.tooltip):not(.menu):not(.fullscreen):backdrop > .titlebar,
+messagedialog.csd:not(.popup):not(.tooltip):not(.menu):not(.fullscreen):backdrop > .titlebar {
+    box-shadow: inset 0 2px 0 @kanso_top_bevel_inactive;
+}
+
 /* Match pixdecor Fluent symbolic titlebar buttons across GTK3 CSD windows */
 headerbar button.titlebutton:not(.appmenu),
 .titlebar button.titlebutton:not(.appmenu) {

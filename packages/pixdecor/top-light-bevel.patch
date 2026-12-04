@@ -1,0 +1,183 @@
+diff --git a/metadata/pixdecor.xml b/metadata/pixdecor.xml
+index 0e75f54..95df3a3 100644
+--- a/metadata/pixdecor.xml
++++ b/metadata/pixdecor.xml
+@@ -233,6 +233,23 @@
+ 				<_long>Color of the crisp rounded border on unfocused windows.</_long>
+ 				<default>1.0 1.0 1.0 0.09</default>
+ 			</option>
++			<option name="top_bevel_width" type="double">
++				<_short>Top Light Bevel Width</_short>
++				<_long>Height in logical pixels of the inset top-edge specular light bevel drawn along decorated window headers (0 disables).</_long>
++				<default>2.0</default>
++				<min>0.0</min>
++				<max>8.0</max>
++			</option>
++			<option name="top_bevel_color" type="color">
++				<_short>Top Light Bevel Color</_short>
++				<_long>Color of the inset top-edge light bevel on focused decorated windows.</_long>
++				<default>1.0 1.0 1.0 0.36</default>
++			</option>
++			<option name="inactive_top_bevel_color" type="color">
++				<_short>Inactive Top Light Bevel Color</_short>
++				<_long>Color of the inset top-edge light bevel on unfocused decorated windows.</_long>
++				<default>1.0 1.0 1.0 0.16</default>
++			</option>
+ 		</group>
+ 		<group>
+ 			<_short>Buttons</_short>
+diff --git a/src/decoration.cpp b/src/decoration.cpp
+index c2142da..500ab01 100644
+--- a/src/decoration.cpp
++++ b/src/decoration.cpp
+@@ -70,6 +70,9 @@ class wayfire_pixdecor : public wf::plugin_interface_t
+     wf::option_wrapper_t<double> outline_width{"pixdecor/outline_width"};
+     wf::option_wrapper_t<wf::color_t> outline_color{"pixdecor/outline_color"};
+     wf::option_wrapper_t<wf::color_t> inactive_outline_color{"pixdecor/inactive_outline_color"};
++    wf::option_wrapper_t<double> top_bevel_width{"pixdecor/top_bevel_width"};
++    wf::option_wrapper_t<wf::color_t> top_bevel_color{"pixdecor/top_bevel_color"};
++    wf::option_wrapper_t<wf::color_t> inactive_top_bevel_color{"pixdecor/inactive_top_bevel_color"};
+     wf::view_matcher_t ignore_views{"pixdecor/ignore_views"};
+     wf::view_matcher_t always_decorate{"pixdecor/always_decorate"};
+     wf::option_wrapper_t<wf::keybinding_t> shade_modifier{"pixdecor/shade_modifier"};
+@@ -499,6 +502,9 @@ class wayfire_pixdecor : public wf::plugin_interface_t
+         outline_width.set_callback(damage_decorated_views);
+         outline_color.set_callback(damage_decorated_views);
+         inactive_outline_color.set_callback(damage_decorated_views);
++        top_bevel_width.set_callback(damage_decorated_views);
++        top_bevel_color.set_callback(damage_decorated_views);
++        inactive_top_bevel_color.set_callback(damage_decorated_views);
+         maximized_borders.set_callback([=]
+         {
+             for (auto& view : wf::get_core().get_all_views())
+diff --git a/src/rounded-corners.hpp b/src/rounded-corners.hpp
+index 19db2da..c2dae3b 100644
+--- a/src/rounded-corners.hpp
++++ b/src/rounded-corners.hpp
+@@ -53,24 +53,54 @@ uniform float corner_radius;
+ uniform float aa_width;
+ uniform float outline_width;
+ uniform vec4 outline_color;
++uniform float top_bevel_width;
++uniform vec4 top_bevel_color;
+ uniform float shadow_radius;
+ uniform vec4 shadow_color;
+ 
++float sd_rounded_box(vec2 p, vec2 half_size, float r)
++{
++    vec2 q = abs(p) - (half_size - vec2(r));
++    return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;
++}
++
+ void main()
+ {
+     vec4 src = get_pixel(uvpos);
+ 
++    vec2 rel = local_pos - inner_rect.xy;
+     float r = clamp(corner_radius, 0.0, min(inner_rect.z, inner_rect.w));
+-    vec2 q = abs(local_pos - inner_rect.xy) - (inner_rect.zw - vec2(r));
+-    float sdf = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;
++    float sdf = sd_rounded_box(rel, inner_rect.zw, r);
+ 
+     float aa = max(aa_width, 0.05);
+     float inside = 1.0 - smoothstep(-aa, aa, sdf);
+ 
++    // Composite the inset top-edge specular light bevel inside the window
++    // perimeter (and inside the 1px outer outline when active) so the bevel
++    // wraps smoothly around both top rounded corners and tapers cleanly to
++    // zero at the vertical sides with zero side/bottom edge leakage.
++    vec4 body = src;
++    if (top_bevel_width > 0.001 && top_bevel_color.a > 0.001)
++    {
++        float pad_inset = (outline_width > 0.001 && outline_color.a > 0.001) ? outline_width : 0.0;
++        vec2 pad_half = inner_rect.zw - vec2(pad_inset);
++        if (pad_half.x > 0.0 && pad_half.y > 0.0)
++        {
++            float pad_r = clamp(r - pad_inset, 0.0, min(pad_half.x, pad_half.y));
++            float sdf_pad = sd_rounded_box(rel, pad_half, pad_r);
++            float sdf_pad_shifted = sd_rounded_box(rel - vec2(0.0, top_bevel_width), pad_half, pad_r);
++            float in_pad = 1.0 - smoothstep(-aa, aa, sdf_pad);
++            float in_shifted = 1.0 - smoothstep(-aa, aa, sdf_pad_shifted);
++            float bevel_mask = max(0.0, in_pad - in_shifted);
++            float tba = top_bevel_color.a * bevel_mask;
++            vec4 tb_premul = vec4(top_bevel_color.rgb * tba, tba);
++            body = tb_premul + body * (1.0 - tb_premul.a);
++        }
++    }
++
+     // Composite the crisp rounded inner outline over the window surface BEFORE
+     // applying the outer rounded-corner coverage mask so anti-aliased corner
+     // pixels blend linearly into the outer drop shadow with zero alpha halo.
+-    vec4 body = src;
+     if (outline_width > 0.001 && outline_color.a > 0.001)
+     {
+         float inner_edge = smoothstep(-outline_width - aa, -outline_width + aa, sdf);
+@@ -139,6 +169,7 @@ class pixdecor_rounded_corners_t : public wf::scene::transformer_base_node_t
+     std::weak_ptr<wf::toplevel_view_interface_t> _view;
+ 
+     wf::option_wrapper_t<std::string> overlay_engine{"pixdecor/overlay_engine"};
++    wf::option_wrapper_t<std::string> titlebar{"pixdecor/titlebar"};
+     wf::option_wrapper_t<int> rounded_corner_radius{"pixdecor/rounded_corner_radius"};
+     wf::option_wrapper_t<int> shadow_radius{"pixdecor/shadow_radius"};
+     wf::option_wrapper_t<wf::color_t> shadow_color{"pixdecor/shadow_color"};
+@@ -148,6 +179,9 @@ class pixdecor_rounded_corners_t : public wf::scene::transformer_base_node_t
+     wf::option_wrapper_t<double> outline_width{"pixdecor/outline_width"};
+     wf::option_wrapper_t<wf::color_t> outline_color{"pixdecor/outline_color"};
+     wf::option_wrapper_t<wf::color_t> inactive_outline_color{"pixdecor/inactive_outline_color"};
++    wf::option_wrapper_t<double> top_bevel_width{"pixdecor/top_bevel_width"};
++    wf::option_wrapper_t<wf::color_t> top_bevel_color{"pixdecor/top_bevel_color"};
++    wf::option_wrapper_t<wf::color_t> inactive_top_bevel_color{"pixdecor/inactive_top_bevel_color"};
+ 
+   public:
+     class render_instance_t : public wf::scene::transformer_render_instance_t<pixdecor_rounded_corners_t>
+@@ -219,13 +253,19 @@ class pixdecor_rounded_corners_t : public wf::scene::transformer_base_node_t
+             const float corner_r = (crad > 0) ? (static_cast<float>(crad) + 0.5f) : 0.0f;
+             const float outline_w = (!maximized || bool(self->maximized_borders))
+                 ? std::max(0.0f, static_cast<float>(double(self->outline_width))) : 0.0f;
++            const std::string tb_mode = std::string(self->titlebar);
++            const bool has_header = (tb_mode == "always") ||
++                (tb_mode == "windowed" && !maximized) ||
++                (tb_mode == "maximized" && maximized);
++            const float bevel_w = has_header
++                ? std::max(0.0f, static_cast<float>(double(self->top_bevel_width))) : 0.0f;
+ 
+             const wf::geometry_t geom = toplevel->get_geometry();
+             const double inner_w = geom.width - 2.0 * shadow_margin;
+             const double inner_h = geom.height - 2.0 * shadow_margin;
+ 
+             const bool use_effect = !fullscreen && inner_w > 0.0 && inner_h > 0.0 &&
+-                (corner_r > 0.0f || srad > 0 || outline_w > 0.0f);
++                (corner_r > 0.0f || srad > 0 || outline_w > 0.0f || bevel_w > 0.0f);
+ 
+             auto src_tex = wf::gles_texture_t{contents};
+ 
+@@ -258,12 +298,15 @@ class pixdecor_rounded_corners_t : public wf::scene::transformer_base_node_t
+                 const float scale_min = static_cast<float>(std::min(sx, sy));
+                 const float eff_corner_r = corner_r * scale_min;
+                 const float eff_outline_w = outline_w * scale_min;
++                const float eff_bevel_w = bevel_w * scale_min;
+                 const float eff_shadow_r = static_cast<float>(srad) * scale_min;
+                 const float aa = std::clamp(
+                     0.5f / std::max(1.0f, static_cast<float>(data.target.scale)), 0.1f, 0.5f);
+ 
+                 const wf::color_t ocol = activated ? wf::color_t(self->outline_color)
+                                                    : wf::color_t(self->inactive_outline_color);
++                const wf::color_t bcol = activated ? wf::color_t(self->top_bevel_color)
++                                                   : wf::color_t(self->inactive_top_bevel_color);
+                 const wf::color_t scol = activated ? wf::color_t(self->shadow_color)
+                                                    : wf::color_t(self->inactive_shadow_color);
+ 
+@@ -311,6 +354,13 @@ class pixdecor_rounded_corners_t : public wf::scene::transformer_base_node_t
+                     static_cast<float>(ocol.b),
+                     static_cast<float>(ocol.a),
+                 });
++                prog.uniform1f("top_bevel_width", eff_bevel_w);
++                prog.uniform4f("top_bevel_color", glm::vec4{
++                    static_cast<float>(bcol.r),
++                    static_cast<float>(bcol.g),
++                    static_cast<float>(bcol.b),
++                    static_cast<float>(bcol.a),
++                });
+                 prog.uniform1f("shadow_radius", eff_shadow_r);
+                 prog.uniform4f("shadow_color", glm::vec4{
+                     static_cast<float>(scol.r),

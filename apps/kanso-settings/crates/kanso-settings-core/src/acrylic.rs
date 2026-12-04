@@ -641,6 +641,8 @@ struct PixdecorNeutralPalette {
     button: RgbaColor,
     outline: RgbaColor,
     inactive_outline: RgbaColor,
+    top_bevel: RgbaColor,
+    inactive_top_bevel: RgbaColor,
 }
 
 fn neutral_pixdecor_palette(mode: ThemeMode) -> PixdecorNeutralPalette {
@@ -654,6 +656,8 @@ fn neutral_pixdecor_palette(mode: ThemeMode) -> PixdecorNeutralPalette {
             button: RgbaColor::new(0.950, 0.950, 0.950, 0.90),
             outline: RgbaColor::new(1.000, 1.000, 1.000, 0.160),
             inactive_outline: RgbaColor::new(1.000, 1.000, 1.000, 0.090),
+            top_bevel: RgbaColor::new(1.000, 1.000, 1.000, 0.360),
+            inactive_top_bevel: RgbaColor::new(1.000, 1.000, 1.000, 0.160),
         },
         ThemeMode::Light => PixdecorNeutralPalette {
             // Exact straight-alpha body color matching @kanso_bg (rgba(246, 246, 246, bg_alpha))
@@ -664,6 +668,8 @@ fn neutral_pixdecor_palette(mode: ThemeMode) -> PixdecorNeutralPalette {
             button: RgbaColor::new(0.094, 0.094, 0.094, 0.87),
             outline: RgbaColor::new(0.000, 0.000, 0.000, 0.180),
             inactive_outline: RgbaColor::new(0.000, 0.000, 0.000, 0.100),
+            top_bevel: RgbaColor::new(1.000, 1.000, 1.000, 0.780),
+            inactive_top_bevel: RgbaColor::new(1.000, 1.000, 1.000, 0.420),
         },
     }
 }
@@ -910,6 +916,14 @@ pub fn apply_acrylic_config(
             (
                 "inactive_outline_color".to_string(),
                 pal.inactive_outline.to_wayfire_str(),
+            ),
+            (
+                "top_bevel_color".to_string(),
+                pal.top_bevel.to_wayfire_str(),
+            ),
+            (
+                "inactive_top_bevel_color".to_string(),
+                pal.inactive_top_bevel.to_wayfire_str(),
             ),
         ]),
     );
@@ -1500,6 +1514,8 @@ pub fn render_tokens_css(
 @define-color kanso_bg_bar       rgba(18, 18, 18, {bar_a:.2});\n\
 @define-color kanso_border       rgba(255, 255, 255, 0.11);\n\
 @define-color kanso_border_hi    rgba(255, 255, 255, 0.18);\n\
+@define-color kanso_top_bevel          rgba(255, 255, 255, 0.36);\n\
+@define-color kanso_top_bevel_inactive rgba(255, 255, 255, 0.16);\n\
 @define-color kanso_hover        rgba(255, 255, 255, 0.09);\n\
 @define-color kanso_active       rgba({ar}, {ag}, {ab}, 0.24);\n\
 @define-color kanso_accent       {accent_hex};\n\
@@ -1552,6 +1568,8 @@ pub fn render_tokens_css(
 @define-color kanso_bg_bar       rgba(242, 242, 242, {bar_a:.2});\n\
 @define-color kanso_border       rgba(0, 0, 0, 0.11);\n\
 @define-color kanso_border_hi    rgba(255, 255, 255, 0.65);\n\
+@define-color kanso_top_bevel          rgba(255, 255, 255, 0.78);\n\
+@define-color kanso_top_bevel_inactive rgba(255, 255, 255, 0.42);\n\
 @define-color kanso_hover        rgba(0, 0, 0, 0.06);\n\
 @define-color kanso_active       rgba({ar}, {ag}, {ab}, 0.16);\n\
 @define-color kanso_accent       {accent_hex};\n\
@@ -2211,6 +2229,8 @@ mod tests {
         fs::create_dir_all(paths.kanso_dir()).unwrap();
         fs::create_dir_all(paths.foot_theme_dark().parent().unwrap()).unwrap();
         fs::write(paths.theme_state(), "dark\n").unwrap();
+        fs::write(paths.tokens_dark_css(), "").unwrap();
+        fs::write(paths.tokens_light_css(), "").unwrap();
 
         let dark_cfg = AcrylicConfig::kanso_default(ThemeMode::Dark);
         apply_acrylic_config(&paths, &dark_cfg, false).unwrap();
@@ -2223,6 +2243,19 @@ mod tests {
             get_key(&wf_dark, "pixdecor", "inactive_outline_color").as_deref(),
             Some("1.000 1.000 1.000 0.090")
         );
+        assert_eq!(
+            get_key(&wf_dark, "pixdecor", "top_bevel_color").as_deref(),
+            Some("1.000 1.000 1.000 0.360")
+        );
+        assert_eq!(
+            get_key(&wf_dark, "pixdecor", "inactive_top_bevel_color").as_deref(),
+            Some("1.000 1.000 1.000 0.160")
+        );
+        let dark_tokens = fs::read_to_string(paths.tokens_dark_css()).unwrap();
+        assert!(dark_tokens
+            .contains("@define-color kanso_top_bevel          rgba(255, 255, 255, 0.36);"));
+        assert!(dark_tokens
+            .contains("@define-color kanso_top_bevel_inactive rgba(255, 255, 255, 0.16);"));
 
         let light_cfg = AcrylicConfig::kanso_default(ThemeMode::Light);
         apply_acrylic_config(&paths, &light_cfg, false).unwrap();
@@ -2235,5 +2268,18 @@ mod tests {
             get_key(&wf_light, "pixdecor", "inactive_outline_color").as_deref(),
             Some("0.000 0.000 0.000 0.100")
         );
+        assert_eq!(
+            get_key(&wf_light, "pixdecor", "top_bevel_color").as_deref(),
+            Some("1.000 1.000 1.000 0.780")
+        );
+        assert_eq!(
+            get_key(&wf_light, "pixdecor", "inactive_top_bevel_color").as_deref(),
+            Some("1.000 1.000 1.000 0.420")
+        );
+        let light_tokens = fs::read_to_string(paths.tokens_light_css()).unwrap();
+        assert!(light_tokens
+            .contains("@define-color kanso_top_bevel          rgba(255, 255, 255, 0.78);"));
+        assert!(light_tokens
+            .contains("@define-color kanso_top_bevel_inactive rgba(255, 255, 255, 0.42);"));
     }
 }
