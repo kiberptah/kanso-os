@@ -485,7 +485,7 @@ impl AcrylicConfig {
                 tint_alpha: 0.00,
                 window_opacity: 1.00,
                 surface_opacity: 0.50,
-                inner_surface_opacity: 0.40,
+                inner_surface_opacity: 0.10,
                 corner_radius: 20,
                 border_size: 1,
                 shadow_radius: 4,
@@ -508,7 +508,7 @@ impl AcrylicConfig {
                 tint_alpha: 0.00,
                 window_opacity: 1.00,
                 surface_opacity: 0.50,
-                inner_surface_opacity: 0.40,
+                inner_surface_opacity: 0.10,
                 corner_radius: 20,
                 border_size: 1,
                 shadow_radius: 4,
@@ -1775,9 +1775,9 @@ mod tests {
         assert_eq!(cfg.kawase_degrade, 6);
         assert!((cfg.noise_strength - 0.030).abs() < 1e-6);
         assert!((cfg.surface_opacity - 0.50).abs() < 1e-6);
-        assert!((cfg.inner_surface_opacity - 0.40).abs() < 1e-6);
+        assert!((cfg.inner_surface_opacity - 0.10).abs() < 1e-6);
         assert!(
-            (AcrylicConfig::kanso_default(ThemeMode::Light).inner_surface_opacity - 0.40).abs()
+            (AcrylicConfig::kanso_default(ThemeMode::Light).inner_surface_opacity - 0.10).abs()
                 < 1e-6
         );
         assert_eq!(cfg.detect_preset(), Some(AcrylicPreset::Standard));
