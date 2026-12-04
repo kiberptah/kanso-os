@@ -2,10 +2,15 @@ use crate::fs_util::write_or_plan;
 use crate::ini::{get_key, update_sections};
 use crate::paths::KansoPaths;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use std::collections::BTreeMap;
+use std::env;
 use std::fs;
-use std::io;
+use std::io::{self, Read, Write};
+use std::os::unix::net::UnixStream;
+use std::path::PathBuf;
 use std::process::Command;
+use std::time::{Duration, Instant};
 
 pub const DEFAULT_MOUSE_DPI: f64 = 1000.0;
 pub const MIN_MOUSE_DPI: f64 = 50.0;
@@ -346,6 +351,289 @@ pub fn eval_mouse_curve(curve: MouseAccelCurve, v_norm_1000dpi: f64, speed: f64)
         MouseAccelCurve::Adaptive => eval_adaptive_normalized(v_norm_1000dpi, speed),
         MouseAccelCurve::LinearRamp => eval_linear_ramp_normalized(v_norm_1000dpi, speed),
         MouseAccelCurve::Progressive => eval_progressive_normalized(v_norm_1000dpi, speed),
+    }
+}
+
+/// Evaluates the active pointer acceleration modifier (effective gain `v_out / v_in`)
+/// for a 1000-DPI normalized input speed (u/ms).
+pub fn eval_mouse_curve_gain(curve: MouseAccelCurve, v_norm_1000dpi: f64, speed: f64) -> f64 {
+    let v = v_norm_1000dpi.max(0.0);
+    match curve {
+        MouseAccelCurve::Flat => (1.0 + speed.clamp(-1.0, 1.0)).max(0.005),
+        MouseAccelCurve::Adaptive => {
+            let s = speed.clamp(-1.0, 1.0);
+            let threshold = (0.4 - 0.25 * s).max(0.2);
+            let max_accel = 2.0 + 1.5 * s;
+            let incline = 1.1 + 0.75 * s;
+            let raw_factor = if v < 0.07 {
+                10.0 * v + 0.3
+            } else if v < threshold {
+                1.0
+            } else {
+                incline * (v - threshold) + 1.0
+            };
+            raw_factor.min(max_accel)
+        }
+        MouseAccelCurve::LinearRamp => {
+            if v > 1e-9 {
+                eval_linear_ramp_normalized(v, speed) / v
+            } else {
+                // Exact initial segment slope from (0, 0) to (0.43, 1.07)
+                (1.07 / 0.43)
+                    * (WIN_EPP_Y_TO_PX_MS / WIN_EPP_X_TO_1000DPI_UMS)
+                    * linear_ramp_speed_multiplier(speed)
+            }
+        }
+        MouseAccelCurve::Progressive => {
+            let params = progressive_params_for_speed(speed);
+            params.c_max.min(params.a + params.b * v.powf(params.p))
+        }
+    }
+}
+
+/// Inverts `eval_mouse_curve(curve, v_in, speed) = v_out_px_ms` to recover the normalized
+/// 1000-DPI input speed (`v_in`, u/ms) corresponding to an observed cursor velocity (`v_out`, px/ms).
+pub fn invert_mouse_curve(curve: MouseAccelCurve, v_out_px_ms: f64, speed: f64) -> f64 {
+    if !v_out_px_ms.is_finite() || v_out_px_ms <= 0.0 {
+        return 0.0;
+    }
+
+    if curve == MouseAccelCurve::Flat {
+        let factor = (1.0 + speed.clamp(-1.0, 1.0)).max(0.005);
+        return v_out_px_ms / factor;
+    }
+
+    let mut lo = 0.0_f64;
+    let mut hi = v_out_px_ms.max(1.0);
+    while eval_mouse_curve(curve, hi, speed) < v_out_px_ms && hi < 1e6 {
+        hi *= 2.0;
+    }
+
+    for _ in 0..42 {
+        let mid = 0.5 * (lo + hi);
+        if eval_mouse_curve(curve, mid, speed) < v_out_px_ms {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+
+    0.5 * (lo + hi)
+}
+
+/// Live mouse velocity & acceleration modifier snapshot rendered as the dynamic vertical
+/// indicator on the 2D curve preview plot.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct LivePointerReadout {
+    /// Smoothed normalized 1000-DPI input speed (u/ms).
+    pub v_in: f64,
+    /// Corresponding output speed on the active curve (px/ms).
+    pub v_out: f64,
+    /// Active acceleration modifier (`v_out / v_in`, e.g. `1.10`, `1.85`, `3.20`).
+    pub modifier: f64,
+    /// Smooth visual opacity in `0.0..=1.0` (`0.0` when idle, `1.0` while moving).
+    pub visibility: f64,
+}
+
+/// Frame-rate-independent asymmetric velocity tracker (fast attack, smooth release)
+/// converting live cursor motion samples into `LivePointerReadout`.
+#[derive(Debug, Clone)]
+pub struct PointerVelocityTracker {
+    last_pos: Option<(f64, f64)>,
+    last_sample_ms: Option<f64>,
+    smoothed_v_in: f64,
+}
+
+impl Default for PointerVelocityTracker {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl PointerVelocityTracker {
+    pub fn new() -> Self {
+        Self {
+            last_pos: None,
+            last_sample_ms: None,
+            smoothed_v_in: 0.0,
+        }
+    }
+
+    /// Resets historical position & velocity state (e.g. when the Input page is unmapped).
+    pub fn reset(&mut self) {
+        self.last_pos = None;
+        self.last_sample_ms = None;
+        self.smoothed_v_in = 0.0;
+    }
+
+    pub fn is_idle(&self) -> bool {
+        self.smoothed_v_in <= 0.0
+    }
+
+    /// Feeds a new cursor position sample `(x, y)` in logical pixels at monotonic timestamp `now_ms`.
+    pub fn update_sample(
+        &mut self,
+        pos: Option<(f64, f64)>,
+        now_ms: f64,
+        curve: MouseAccelCurve,
+        speed: f64,
+    ) -> LivePointerReadout {
+        let dt_ms = match self.last_sample_ms {
+            Some(prev) if now_ms > prev => now_ms - prev,
+            _ => 16.0,
+        };
+
+        let raw_v_in = match (self.last_pos, pos) {
+            (Some((lx, ly)), Some((x, y))) if (0.5..=150.0).contains(&dt_ms) => {
+                let dist = (x - lx).hypot(y - ly);
+                if dist > 1e-4 {
+                    let raw_v_out = (dist / dt_ms).min(60.0);
+                    invert_mouse_curve(curve, raw_v_out, speed)
+                } else {
+                    0.0
+                }
+            }
+            _ => 0.0,
+        };
+
+        if let Some(p) = pos {
+            self.last_pos = Some(p);
+        }
+        self.last_sample_ms = Some(now_ms);
+
+        // Fast attack (~24ms) so flicks respond immediately; gentle release (~120ms) so the
+        // user can read the applied modifier as the indicator glides back to rest.
+        let tau_ms = if raw_v_in > self.smoothed_v_in {
+            24.0
+        } else {
+            120.0
+        };
+        let alpha = 1.0 - (-dt_ms.clamp(1.0, 100.0) / tau_ms).exp();
+        self.smoothed_v_in += alpha * (raw_v_in - self.smoothed_v_in);
+
+        if raw_v_in <= 0.0 && self.smoothed_v_in < 0.012 {
+            self.smoothed_v_in = 0.0;
+        }
+
+        let v_in = self.smoothed_v_in;
+        let v_out = eval_mouse_curve(curve, v_in, speed);
+        let modifier = eval_mouse_curve_gain(curve, v_in, speed);
+        let visibility = (v_in / 0.06).clamp(0.0, 1.0);
+
+        LivePointerReadout {
+            v_in,
+            v_out,
+            modifier,
+            visibility,
+        }
+    }
+}
+
+/// Lightweight persistent Wayfire IPC client polling global logical cursor coordinates
+/// via `window-rules/get_cursor_position` (~16 us/call) so the acceleration curve graph
+/// reacts smoothly even when moving the mouse outside the Settings window.
+pub struct WayfireCursorProbe {
+    stream: Option<UnixStream>,
+    last_connect_attempt: Option<Instant>,
+}
+
+impl Default for WayfireCursorProbe {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl WayfireCursorProbe {
+    const CURSOR_REQ_JSON: &'static [u8] = br#"{"method":"window-rules/get_cursor_position"}"#;
+
+    pub fn new() -> Self {
+        Self {
+            stream: None,
+            last_connect_attempt: None,
+        }
+    }
+
+    pub fn disconnect(&mut self) {
+        self.stream = None;
+    }
+
+    fn discover_socket() -> Option<PathBuf> {
+        if let Some(sock) = env::var_os("WAYFIRE_SOCKET") {
+            let p = PathBuf::from(sock);
+            if p.exists() {
+                return Some(p);
+            }
+        }
+        let runtime_dir = env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from)?;
+        let wl_display = env::var("WAYLAND_DISPLAY").unwrap_or_else(|_| "wayland-1".to_string());
+        let candidate = runtime_dir.join(format!("wayfire-{wl_display}-.socket"));
+        if candidate.exists() {
+            return Some(candidate);
+        }
+        if let Ok(entries) = fs::read_dir(&runtime_dir) {
+            for entry in entries.flatten() {
+                let name = entry.file_name();
+                let s = name.to_string_lossy();
+                if s.starts_with("wayfire-") && s.ends_with(".socket") {
+                    return Some(entry.path());
+                }
+            }
+        }
+        None
+    }
+
+    fn ensure_connected(&mut self) -> Option<&mut UnixStream> {
+        if self.stream.is_none() {
+            let now = Instant::now();
+            if let Some(last) = self.last_connect_attempt {
+                if now.duration_since(last) < Duration::from_secs(1) {
+                    return None;
+                }
+            }
+            self.last_connect_attempt = Some(now);
+            let sock = Self::discover_socket()?;
+            let stream = UnixStream::connect(&sock).ok()?;
+            let _ = stream.set_read_timeout(Some(Duration::from_millis(50)));
+            let _ = stream.set_write_timeout(Some(Duration::from_millis(50)));
+            self.stream = Some(stream);
+        }
+        self.stream.as_mut()
+    }
+
+    pub fn poll_position(&mut self) -> Option<(f64, f64)> {
+        let stream = self.ensure_connected()?;
+        let len_bytes = (Self::CURSOR_REQ_JSON.len() as u32).to_le_bytes();
+        if stream.write_all(&len_bytes).is_err() || stream.write_all(Self::CURSOR_REQ_JSON).is_err()
+        {
+            self.stream = None;
+            return None;
+        }
+
+        let mut hdr = [0u8; 4];
+        if stream.read_exact(&mut hdr).is_err() {
+            self.stream = None;
+            return None;
+        }
+        let resp_len = u32::from_le_bytes(hdr) as usize;
+        if resp_len == 0 || resp_len > 64 * 1024 {
+            self.stream = None;
+            return None;
+        }
+        let mut buf = vec![0u8; resp_len];
+        if stream.read_exact(&mut buf).is_err() {
+            self.stream = None;
+            return None;
+        }
+
+        let val: Value = serde_json::from_slice(&buf).ok()?;
+        let pos = val.get("pos")?;
+        let x = pos.get("x")?.as_f64()?;
+        let y = pos.get("y")?.as_f64()?;
+        if x.is_finite() && y.is_finite() {
+            Some((x, y))
+        } else {
+            None
+        }
     }
 }
 
@@ -864,5 +1152,70 @@ mod tests {
             load_input_config(&paths).mouse_accel_profile,
             MouseAccelCurve::Progressive
         );
+    }
+
+    #[test]
+    fn curve_gain_and_inversion_roundtrip_across_all_profiles() {
+        for curve in MouseAccelCurve::ALL {
+            for speed in [-0.8, 0.0, 0.10, 0.75] {
+                for v_in in [0.05, 0.25, 0.75, 1.5, 3.0, 5.0] {
+                    let v_out = eval_mouse_curve(curve, v_in, speed);
+                    let gain = eval_mouse_curve_gain(curve, v_in, speed);
+                    assert!(
+                        (v_in * gain - v_out).abs() < 1e-6,
+                        "gain mismatch for {curve:?} speed={speed} v_in={v_in}"
+                    );
+                    let inverted = invert_mouse_curve(curve, v_out, speed);
+                    assert!(
+                        (inverted - v_in).abs() < 1e-5,
+                        "invert mismatch for {curve:?} speed={speed} v_in={v_in}: got {inverted}"
+                    );
+                }
+            }
+        }
+        assert_eq!(invert_mouse_curve(MouseAccelCurve::Flat, 0.0, 0.10), 0.0);
+        assert_eq!(
+            invert_mouse_curve(MouseAccelCurve::Progressive, -3.0, 0.0),
+            0.0
+        );
+    }
+
+    #[test]
+    fn pointer_velocity_tracker_attacks_fast_and_decays_to_idle() {
+        let mut tracker = PointerVelocityTracker::new();
+        assert!(tracker.is_idle());
+
+        // Seed initial cursor position
+        let r0 = tracker.update_sample(
+            Some((500.0, 500.0)),
+            0.0,
+            MouseAccelCurve::Progressive,
+            0.10,
+        );
+        assert_eq!(r0.v_in, 0.0);
+        assert_eq!(r0.visibility, 0.0);
+
+        // Move steadily at ~3.0 px/ms (48 px every 16 ms)
+        let mut t = 0.0;
+        let mut x = 500.0;
+        let mut last = r0;
+        for _ in 0..8 {
+            t += 16.0;
+            x += 48.0;
+            last = tracker.update_sample(Some((x, 500.0)), t, MouseAccelCurve::Progressive, 0.10);
+        }
+        assert!(last.v_in > 1.2);
+        assert!(last.modifier > 1.0);
+        assert!((last.visibility - 1.0).abs() < 1e-6);
+        assert!(!tracker.is_idle());
+
+        // Stop moving and allow decay back to idle
+        for _ in 0..60 {
+            t += 16.0;
+            last = tracker.update_sample(Some((x, 500.0)), t, MouseAccelCurve::Progressive, 0.10);
+        }
+        assert_eq!(last.v_in, 0.0);
+        assert_eq!(last.visibility, 0.0);
+        assert!(tracker.is_idle());
     }
 }

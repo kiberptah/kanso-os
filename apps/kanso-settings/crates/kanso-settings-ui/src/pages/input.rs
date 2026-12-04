@@ -11,15 +11,16 @@ use gtk::{
 };
 use kanso_settings_core::history::UndoStack;
 use kanso_settings_core::input::{
-    apply_input_config, linear_ramp_speed_multiplier, load_input_config,
-    sample_mouse_curve_for_plot, AccelProfile, InputConfig, MouseAccelCurve,
+    apply_input_config, eval_mouse_curve, linear_ramp_speed_multiplier, load_input_config,
+    sample_mouse_curve_for_plot, AccelProfile, InputConfig, LivePointerReadout, MouseAccelCurve,
+    PointerVelocityTracker, WayfireCursorProbe,
 };
 use kanso_settings_core::paths::KansoPaths;
 use std::cell::{Cell, RefCell};
 use std::f64::consts::FRAC_PI_2;
 use std::f64::consts::PI;
 use std::rc::Rc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const PLOT_V_IN_MAX: f64 = 4.0;
 const PLOT_V_OUT_MAX: f64 = 15.0;
@@ -71,6 +72,17 @@ pub fn build_input_page(paths: KansoPaths) -> BuiltPage {
     let pending_history: Rc<RefCell<Option<SourceId>>> = Rc::new(RefCell::new(None));
     let preview_speed = Rc::new(Cell::new(state.borrow().mouse_cursor_speed));
     let hovered_curve: Rc<Cell<Option<MouseAccelCurve>>> = Rc::new(Cell::new(None));
+    let live_readout = Rc::new(Cell::new(LivePointerReadout::default()));
+    let fallback_cursor_pos: Rc<Cell<Option<(f64, f64)>>> = Rc::new(Cell::new(None));
+
+    container.add_events(EventMask::POINTER_MOTION_MASK);
+    {
+        let fallback_cursor_pos = fallback_cursor_pos.clone();
+        container.connect_motion_notify_event(move |_, ev| {
+            fallback_cursor_pos.set(Some(ev.root()));
+            glib::Propagation::Proceed
+        });
+    }
 
     let refresh_undo_buttons: Rc<dyn Fn()> = {
         let state = state.clone();
@@ -181,7 +193,7 @@ pub fn build_input_page(paths: KansoPaths) -> BuiltPage {
         .style_context()
         .add_class("kanso-setting-title");
     let curve_desc = Label::new(Some(
-        "Select a libinput pointer acceleration curve; preview shows output speed versus physical input speed.",
+        "Select a libinput pointer acceleration curve and move your mouse to see the live modifier along the curve.",
     ));
     curve_desc.set_halign(Align::Start);
     curve_desc.set_xalign(0.0);
@@ -205,11 +217,119 @@ pub fn build_input_page(paths: KansoPaths) -> BuiltPage {
         let state = state.clone();
         let preview_speed = preview_speed.clone();
         let hovered_curve = hovered_curve.clone();
+        let live_readout = live_readout.clone();
         curve_plot.connect_draw(move |da, cr| {
             let active = state.borrow().mouse_accel_profile;
-            draw_accel_curve_plot(da, cr, active, hovered_curve.get(), preview_speed.get());
+            draw_accel_curve_plot(
+                da,
+                cr,
+                active,
+                hovered_curve.get(),
+                preview_speed.get(),
+                live_readout.get(),
+            );
             glib::Propagation::Proceed
         });
+    }
+
+    // Poll live pointer velocity at ~60 Hz ONLY while the Input page plot is mapped.
+    {
+        let velocity_tracker = Rc::new(RefCell::new(PointerVelocityTracker::new()));
+        let cursor_probe = Rc::new(RefCell::new(WayfireCursorProbe::new()));
+        let poll_source: Rc<RefCell<Option<SourceId>>> = Rc::new(RefCell::new(None));
+        let start_time = Instant::now();
+
+        {
+            let state = state.clone();
+            let preview_speed = preview_speed.clone();
+            let live_readout = live_readout.clone();
+            let fallback_cursor_pos = fallback_cursor_pos.clone();
+            let velocity_tracker = velocity_tracker.clone();
+            let cursor_probe = cursor_probe.clone();
+            let poll_source = poll_source.clone();
+            curve_plot.connect_map(move |da| {
+                if poll_source.borrow().is_some() {
+                    return;
+                }
+                velocity_tracker.borrow_mut().reset();
+                live_readout.set(LivePointerReadout::default());
+
+                let da_weak = da.downgrade();
+                let state = state.clone();
+                let preview_speed = preview_speed.clone();
+                let live_readout = live_readout.clone();
+                let fallback_cursor_pos = fallback_cursor_pos.clone();
+                let velocity_tracker = velocity_tracker.clone();
+                let cursor_probe = cursor_probe.clone();
+                let poll_source_inner = poll_source.clone();
+
+                let id = glib::timeout_add_local(Duration::from_millis(16), move || {
+                    let Some(da) = da_weak.upgrade() else {
+                        poll_source_inner.borrow_mut().take();
+                        cursor_probe.borrow_mut().disconnect();
+                        return glib::ControlFlow::Break;
+                    };
+                    if !da.is_mapped() {
+                        poll_source_inner.borrow_mut().take();
+                        cursor_probe.borrow_mut().disconnect();
+                        velocity_tracker.borrow_mut().reset();
+                        live_readout.set(LivePointerReadout::default());
+                        return glib::ControlFlow::Break;
+                    }
+
+                    let pos = cursor_probe
+                        .borrow_mut()
+                        .poll_position()
+                        .or_else(|| fallback_cursor_pos.get());
+                    let now_ms = start_time.elapsed().as_secs_f64() * 1000.0;
+                    let active_curve = state.borrow().mouse_accel_profile;
+                    let speed = preview_speed.get();
+
+                    let prev = live_readout.get();
+                    let next = velocity_tracker.borrow_mut().update_sample(
+                        pos,
+                        now_ms,
+                        active_curve,
+                        speed,
+                    );
+                    live_readout.set(next);
+
+                    if next.visibility > 0.0 || prev.visibility > 0.0 {
+                        da.queue_draw();
+                    }
+                    glib::ControlFlow::Continue
+                });
+                *poll_source.borrow_mut() = Some(id);
+            });
+        }
+
+        let stop_polling = {
+            let poll_source = poll_source.clone();
+            let cursor_probe = cursor_probe.clone();
+            let velocity_tracker = velocity_tracker.clone();
+            let live_readout = live_readout.clone();
+            Rc::new(move || {
+                if let Some(id) = poll_source.borrow_mut().take() {
+                    id.remove();
+                }
+                cursor_probe.borrow_mut().disconnect();
+                velocity_tracker.borrow_mut().reset();
+                live_readout.set(LivePointerReadout::default());
+            })
+        };
+
+        {
+            let stop_polling = stop_polling.clone();
+            curve_plot.connect_unmap(move |_| {
+                stop_polling();
+            });
+        }
+        {
+            let stop_polling = stop_polling.clone();
+            curve_plot.connect_destroy(move |_| {
+                stop_polling();
+            });
+        }
     }
 
     let plot_frame = GtkBox::new(Orientation::Vertical, 0);
@@ -917,6 +1037,7 @@ fn draw_accel_curve_plot(
     active_curve: MouseAccelCurve,
     hovered_curve: Option<MouseAccelCurve>,
     speed: f64,
+    live: LivePointerReadout,
 ) {
     let alloc = da.allocation();
     let w = alloc.width() as f64;
@@ -926,9 +1047,15 @@ fn draw_accel_curve_plot(
     }
 
     let accent = lookup_theme_rgba(da, "kanso_accent", (0.23, 0.51, 0.96, 1.0));
+    let accent_fg = lookup_theme_rgba(da, "kanso_accent_fg", (1.0, 1.0, 1.0, 1.0));
     let fg = lookup_theme_rgba(da, "kanso_fg", (0.93, 0.93, 0.93, 1.0));
     let muted = lookup_theme_rgba(da, "kanso_fg_muted", (0.62, 0.62, 0.62, 1.0));
     let border = lookup_theme_rgba(da, "kanso_border", (1.0, 1.0, 1.0, 0.14));
+    let pill_bg = da
+        .style_context()
+        .lookup_color("kanso_bg_popover")
+        .or_else(|| da.style_context().lookup_color("kanso_bg_elevated"))
+        .unwrap_or_else(|| RGBA::new(0.11, 0.11, 0.11, 0.92));
 
     let pad_left = 26.0;
     let pad_right = 10.0;
@@ -946,29 +1073,47 @@ fn draw_accel_curve_plot(
         (plot_x + nx * plot_w, plot_y + plot_h - ny * plot_h)
     };
 
-    // Header: active curve name (OS-neutral) + live speed indicator
+    // Header: active curve name (OS-neutral) + live modifier or static speed readout
     cr.select_font_face("Sans", FontSlant::Normal, FontWeight::Bold);
     cr.set_font_size(11.5);
     cr.set_source_rgba(fg.red(), fg.green(), fg.blue(), 0.95);
     cr.move_to(plot_x, 16.0);
     let _ = cr.show_text(active_curve.name());
 
-    let badge = match hovered_curve {
-        Some(h) if h != active_curve => format!("vs {}", h.name()),
-        _ => match active_curve {
-            MouseAccelCurve::Flat => format!("{:.2}x", (1.0 + speed.clamp(-1.0, 1.0)).max(0.005)),
-            MouseAccelCurve::LinearRamp => {
-                format!("{:.2}x", linear_ramp_speed_multiplier(speed))
-            }
-            MouseAccelCurve::Adaptive | MouseAccelCurve::Progressive => {
-                format!("Speed {:+.2}", speed.clamp(-1.0, 1.0))
-            }
-        },
+    let (badge, badge_is_live) = match hovered_curve {
+        Some(h) if h != active_curve => (format!("vs {}", h.name()), false),
+        _ if live.visibility > 0.05 => (format!("Live {:.2}x", live.modifier), true),
+        _ => (
+            match active_curve {
+                MouseAccelCurve::Flat => {
+                    format!("{:.2}x", (1.0 + speed.clamp(-1.0, 1.0)).max(0.005))
+                }
+                MouseAccelCurve::LinearRamp => {
+                    format!("{:.2}x", linear_ramp_speed_multiplier(speed))
+                }
+                MouseAccelCurve::Adaptive | MouseAccelCurve::Progressive => {
+                    format!("Speed {:+.2}", speed.clamp(-1.0, 1.0))
+                }
+            },
+            false,
+        ),
     };
-    cr.select_font_face("Sans", FontSlant::Normal, FontWeight::Normal);
+    cr.select_font_face(
+        if badge_is_live { "Monospace" } else { "Sans" },
+        FontSlant::Normal,
+        if badge_is_live {
+            FontWeight::Bold
+        } else {
+            FontWeight::Normal
+        },
+    );
     cr.set_font_size(10.0);
     if let Ok(ext) = cr.text_extents(&badge) {
-        cr.set_source_rgba(muted.red(), muted.green(), muted.blue(), 0.9);
+        if badge_is_live {
+            cr.set_source_rgba(accent.red(), accent.green(), accent.blue(), 0.95);
+        } else {
+            cr.set_source_rgba(muted.red(), muted.green(), muted.blue(), 0.9);
+        }
         cr.move_to((plot_x + plot_w - ext.width()).max(plot_x + 70.0), 15.5);
         let _ = cr.show_text(&badge);
     }
@@ -1069,6 +1214,105 @@ fn draw_accel_curve_plot(
         cr.set_source_rgba(accent.red(), accent.green(), accent.blue(), 1.0);
         cr.set_line_width(2.4);
         let _ = cr.stroke();
+    }
+
+    // Dynamic vertical indicator tracking live mouse speed & applied modifier
+    if live.visibility > 0.0 {
+        let vis = live.visibility;
+        let clipped_right = live.v_in > PLOT_V_IN_MAX;
+        let clamped_v_in = live.v_in.min(PLOT_V_IN_MAX);
+        let curve_y_val = eval_mouse_curve(active_curve, clamped_v_in, speed);
+        let (line_x, raw_dot_y) = to_px(clamped_v_in, curve_y_val);
+        let clamped_dot_y = raw_dot_y.clamp(plot_y + 4.0, plot_y + plot_h);
+
+        // Soft full-height vertical accent glow
+        cr.set_line_cap(LineCap::Butt);
+        cr.set_source_rgba(accent.red(), accent.green(), accent.blue(), 0.16 * vis);
+        cr.set_line_width(4.0);
+        cr.move_to(line_x, plot_y);
+        cr.line_to(line_x, plot_y + plot_h);
+        let _ = cr.stroke();
+
+        // Crisp full-height dashed vertical guide line
+        cr.set_source_rgba(fg.red(), fg.green(), fg.blue(), 0.62 * vis);
+        cr.set_line_width(1.2);
+        cr.set_dash(&[3.0, 2.5], 0.0);
+        cr.move_to(line_x, plot_y);
+        cr.line_to(line_x, plot_y + plot_h);
+        let _ = cr.stroke();
+        cr.set_dash(&[], 0.0);
+
+        // Solid accent stem from X-axis up to the active curve intersection
+        cr.set_source_rgba(accent.red(), accent.green(), accent.blue(), 0.88 * vis);
+        cr.set_line_width(1.75);
+        cr.move_to(line_x, plot_y + plot_h);
+        cr.line_to(line_x, clamped_dot_y);
+        let _ = cr.stroke();
+
+        // Subtle horizontal dotted projection back to Y-axis when dot is inside plot height
+        if raw_dot_y >= plot_y {
+            cr.set_source_rgba(muted.red(), muted.green(), muted.blue(), 0.38 * vis);
+            cr.set_line_width(0.9);
+            cr.set_dash(&[2.0, 3.0], 0.0);
+            cr.move_to(plot_x, raw_dot_y);
+            cr.line_to(line_x, raw_dot_y);
+            let _ = cr.stroke();
+            cr.set_dash(&[], 0.0);
+        }
+
+        // Intersection marker dot on the active curve
+        cr.arc(line_x, clamped_dot_y, 6.5, 0.0, 2.0 * PI);
+        cr.set_source_rgba(accent.red(), accent.green(), accent.blue(), 0.24 * vis);
+        let _ = cr.fill();
+
+        cr.arc(line_x, clamped_dot_y, 3.8, 0.0, 2.0 * PI);
+        cr.set_source_rgba(accent.red(), accent.green(), accent.blue(), vis);
+        let _ = cr.fill();
+
+        cr.arc(line_x, clamped_dot_y, 1.5, 0.0, 2.0 * PI);
+        cr.set_source_rgba(
+            accent_fg.red(),
+            accent_fg.green(),
+            accent_fg.blue(),
+            0.95 * vis,
+        );
+        let _ = cr.fill();
+
+        // Floating live modifier pill next to the vertical line (auto-flips cleanly within bounds)
+        let mod_text = if clipped_right {
+            format!("{:.2}x >", live.modifier)
+        } else {
+            format!("{:.2}x", live.modifier)
+        };
+        cr.select_font_face("Monospace", FontSlant::Normal, FontWeight::Bold);
+        cr.set_font_size(9.5);
+        if let Ok(ext) = cr.text_extents(&mod_text) {
+            let pill_w = ext.width() + 10.0;
+            let pill_h = 17.0;
+            let right_x = line_x + 6.0;
+            let left_x = line_x - pill_w - 6.0;
+            let pill_x = if right_x + pill_w <= plot_x + plot_w - 4.0 {
+                right_x
+            } else {
+                left_x.max(plot_x + 4.0)
+            };
+            let pill_y =
+                (clamped_dot_y - pill_h / 2.0).clamp(plot_y + 4.0, plot_y + plot_h - pill_h - 4.0);
+
+            rounded_rect(cr, pill_x, pill_y, pill_w, pill_h, 5.0);
+            cr.set_source_rgba(pill_bg.red(), pill_bg.green(), pill_bg.blue(), 0.92 * vis);
+            let _ = cr.fill_preserve();
+            cr.set_source_rgba(accent.red(), accent.green(), accent.blue(), 0.80 * vis);
+            cr.set_line_width(1.0);
+            let _ = cr.stroke();
+
+            cr.set_source_rgba(fg.red(), fg.green(), fg.blue(), 0.98 * vis);
+            cr.move_to(
+                pill_x + 5.0 - ext.x_bearing(),
+                pill_y + (pill_h - ext.height()) / 2.0 - ext.y_bearing(),
+            );
+            let _ = cr.show_text(&mod_text);
+        }
     }
 
     let _ = cr.restore();
