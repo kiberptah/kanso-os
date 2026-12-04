@@ -971,14 +971,7 @@ pub fn apply_acrylic_config(
     actions.push(write_or_plan(&app_ini_path, &next_app_ini, dry_run)?);
 
     // 3. Render pure neutral grayscale tokens + per-theme Accent Color into tokens-dark.css & tokens-light.css
-    let (bar_alpha, popover_alpha) = if bg_alpha >= 0.995 {
-        (1.00, 1.00)
-    } else {
-        (
-            (bg_alpha - 0.02).clamp(0.30, 0.99),
-            (bg_alpha + 0.10).clamp(0.45, 1.00),
-        )
-    };
+    let (bar_alpha, popover_alpha) = derived_token_alphas(bg_alpha);
 
     for (mode, token_path, accent) in [
         (ThemeMode::Dark, paths.tokens_dark_css(), cfg.accent_dark),
@@ -1483,6 +1476,34 @@ pub fn read_token_color(css: &str, token_name: &str) -> Option<RgbaColor> {
         }
     }
     None
+}
+
+fn derived_token_alphas(bg_alpha: f64) -> (f64, f64) {
+    if bg_alpha >= 0.995 {
+        (1.00, 1.00)
+    } else {
+        (
+            (bg_alpha - 0.02).clamp(0.30, 0.99),
+            (bg_alpha + 0.10).clamp(0.45, 1.00),
+        )
+    }
+}
+
+/// Renders the default Acrylic design tokens CSS for `mode` directly from
+/// [`AcrylicConfig::kanso_default`], avoiding duplicated fallback token strings in UI crates.
+pub fn render_default_tokens_css(mode: ThemeMode) -> String {
+    let cfg = AcrylicConfig::kanso_default(mode);
+    let bg_alpha = cfg.surface_opacity.clamp(0.35, 1.00);
+    let inner_alpha = cfg.inner_surface_opacity.clamp(0.00, 1.00);
+    let (bar_alpha, popover_alpha) = derived_token_alphas(bg_alpha);
+    render_tokens_css(
+        mode,
+        bg_alpha,
+        inner_alpha,
+        bar_alpha,
+        popover_alpha,
+        cfg.active_accent(),
+    )
 }
 
 pub fn render_tokens_css(
@@ -2281,5 +2302,25 @@ mod tests {
             .contains("@define-color kanso_top_bevel          rgba(255, 255, 255, 0.78);"));
         assert!(light_tokens
             .contains("@define-color kanso_top_bevel_inactive rgba(255, 255, 255, 0.42);"));
+    }
+
+    #[test]
+    fn render_default_tokens_css_matches_kanso_default() {
+        for mode in [ThemeMode::Dark, ThemeMode::Light] {
+            let cfg = AcrylicConfig::kanso_default(mode);
+            let css = render_default_tokens_css(mode);
+            assert!(
+                (read_token_alpha(&css, "kanso_bg").unwrap() - cfg.surface_opacity).abs() < 1e-4
+            );
+            assert!(
+                (read_token_alpha(&css, "kanso_bg_elevated").unwrap() - cfg.inner_surface_opacity)
+                    .abs()
+                    < 1e-4
+            );
+            assert_eq!(
+                read_token_color(&css, "kanso_accent").unwrap().to_hex(),
+                cfg.active_accent().to_hex()
+            );
+        }
     }
 }

@@ -1,0 +1,1 @@
+Deduplicate fallback Acrylic design tokens in `kanso-settings` by rendering them from `AcrylicConfig::kanso_default()` via `render_default_tokens_css()`, and add a `tokens` drift guard in `scripts/lint.py` to keep `tokens-{dark,light}.css` in sync with `acrylic.rs`.

@@ -1,7 +1,7 @@
 use gtk::gdk::Screen;
 use gtk::prelude::*;
 use gtk::{CssProvider, StyleContext, STYLE_PROVIDER_PRIORITY_USER};
-use kanso_settings_core::acrylic::{read_theme_mode, ThemeMode};
+use kanso_settings_core::acrylic::{read_theme_mode, render_default_tokens_css, ThemeMode};
 use kanso_settings_core::paths::KansoPaths;
 use std::fs;
 
@@ -386,33 +386,6 @@ list.kanso-font-list row:selected {
 }
 "#;
 
-const FALLBACK_TOKENS: &str = r#"
-@define-color kanso_bg           rgba(22, 22, 22, 0.50);
-@define-color kanso_bg_elevated  rgba(32, 32, 32, 0.00);
-@define-color kanso_bg_popover   rgba(28, 28, 28, 0.60);
-@define-color kanso_bg_bar       rgba(18, 18, 18, 0.48);
-@define-color kanso_border       rgba(255, 255, 255, 0.11);
-@define-color kanso_border_hi    rgba(255, 255, 255, 0.18);
-@define-color kanso_hover        rgba(255, 255, 255, 0.09);
-@define-color kanso_active       rgba(96, 165, 250, 0.24);
-@define-color kanso_accent       #60a5fa;
-@define-color kanso_accent_fg    #141414;
-@define-color kanso_fg           #f2f2f2;
-@define-color kanso_fg_muted     #a6a6a6;
-@define-color kanso_urgent       #f87171;
-@define-color window_bg_color    #1c1c1c;
-@define-color view_bg_color      #181818;
-@define-color headerbar_bg_color #161616;
-@define-color sidebar_bg_color   #242424;
-@define-color dialog_bg_color    #282828;
-@define-color popover_bg_color   #282828;
-@define-color accent_bg_color    @kanso_accent;
-@define-color accent_color       @kanso_accent;
-@define-color accent_fg_color    @kanso_accent_fg;
-@define-color theme_selected_bg_color @kanso_accent;
-@define-color theme_selected_fg_color @kanso_accent_fg;
-"#;
-
 pub fn create_provider(paths: &KansoPaths) -> CssProvider {
     let provider = CssProvider::new();
     reload_provider(&provider, paths);
@@ -425,13 +398,14 @@ pub fn create_provider(paths: &KansoPaths) -> CssProvider {
 }
 
 pub fn reload_provider(provider: &CssProvider, paths: &KansoPaths) {
-    let active_tokens_file = match read_theme_mode(paths) {
+    let mode = read_theme_mode(paths);
+    let active_tokens_file = match mode {
         ThemeMode::Dark => paths.tokens_dark_css(),
         ThemeMode::Light => paths.tokens_light_css(),
     };
     let token_defs = fs::read_to_string(&active_tokens_file)
         .or_else(|_| fs::read_to_string(paths.tokens_css()))
-        .unwrap_or_else(|_| FALLBACK_TOKENS.to_string());
+        .unwrap_or_else(|_| render_default_tokens_css(mode));
 
     let css = format!("{token_defs}\n{APP_CSS_BODY}");
     let _ = provider.load_from_data(css.as_bytes());

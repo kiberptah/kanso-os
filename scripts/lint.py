@@ -563,10 +563,86 @@ def check_changes(res: LintResult, _strict: bool) -> None:
         res.ok(f".changes/ fragments valid ({len(fragments)} pending fragment(s))")
 
 
+def check_tokens(res: LintResult, _strict: bool) -> None:
+    """Verify skel tokens-{dark,light}.css match AcrylicConfig::kanso_default() in acrylic.rs."""
+    acrylic_rs = REPO_ROOT / "apps/kanso-settings/crates/kanso-settings-core/src/acrylic.rs"
+    tokens_dark = REPO_ROOT / "configs/skel/.config/kanso/tokens-dark.css"
+    tokens_light = REPO_ROOT / "configs/skel/.config/kanso/tokens-light.css"
+
+    if not acrylic_rs.is_file():
+        res.error("Missing apps/kanso-settings/crates/kanso-settings-core/src/acrylic.rs")
+        return
+
+    src = acrylic_rs.read_text(encoding="utf-8")
+    m_fn = re.search(
+        r"pub fn kanso_default\(mode: ThemeMode\) -> Self \{(.*?)^\s{4}\}",
+        src,
+        re.MULTILINE | re.DOTALL,
+    )
+    if not m_fn:
+        res.error("Could not locate AcrylicConfig::kanso_default() in acrylic.rs")
+        return
+
+    fn_body = m_fn.group(1)
+    had_error = False
+
+    def _extract_rust_float(block: str, field: str) -> float | None:
+        m = re.search(rf"\b{re.escape(field)}:\s*([0-9]+(?:\.[0-9]+)?)", block)
+        return float(m.group(1)) if m else None
+
+    def _extract_css_alpha(text: str, token: str) -> float | None:
+        m = re.search(
+            rf"@define-color\s+{re.escape(token)}\s+rgba\([^,]+,[^,]+,[^,]+,\s*([0-9]+(?:\.[0-9]+)?)\s*\)",
+            text,
+        )
+        return float(m.group(1)) if m else None
+
+    arms = {
+        "dark": (re.search(r"ThemeMode::Dark\s*=>\s*Self\s*\{(.*?)\n\s{12}\}", fn_body, re.DOTALL), tokens_dark),
+        "light": (re.search(r"ThemeMode::Light\s*=>\s*Self\s*\{(.*?)\n\s{12}\}", fn_body, re.DOTALL), tokens_light),
+    }
+
+    for mode_name, (m_arm, css_path) in arms.items():
+        if not m_arm:
+            res.error(f"Could not parse ThemeMode::{mode_name.capitalize()} arm in acrylic.rs")
+            had_error = True
+            continue
+        if not css_path.is_file():
+            res.error(f"Missing {css_path.relative_to(REPO_ROOT)}")
+            had_error = True
+            continue
+
+        arm_body = m_arm.group(1)
+        css_text = css_path.read_text(encoding="utf-8")
+        rel_css = css_path.relative_to(REPO_ROOT)
+
+        for rust_field, css_token in (
+            ("surface_opacity", "kanso_bg"),
+            ("inner_surface_opacity", "kanso_bg_elevated"),
+        ):
+            r_val = _extract_rust_float(arm_body, rust_field)
+            c_val = _extract_css_alpha(css_text, css_token)
+            if r_val is None or c_val is None:
+                res.error(
+                    f"Could not extract {rust_field} ({r_val}) or {css_token} ({c_val}) for {mode_name} theme"
+                )
+                had_error = True
+            elif abs(r_val - c_val) > 1e-4:
+                res.error(
+                    f"{rel_css}: @{css_token} alpha ({c_val:.2f}) does not match "
+                    f"acrylic.rs {mode_name} {rust_field} ({r_val:.2f})"
+                )
+                had_error = True
+
+    if not had_error:
+        res.ok("Acrylic token defaults in sync (tokens-{dark,light}.css == acrylic.rs)")
+
+
 CHECKS = {
     "snapshot": check_snapshot,
     "deps": check_deps,
     "configs": check_configs,
+    "tokens": check_tokens,
     "icons": check_icons,
     "scripts": check_scripts,
     "changes": check_changes,
