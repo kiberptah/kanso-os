@@ -1,0 +1,1 @@
+- refactor(desktop): remove `fast-switcher` plugin and `Alt+Esc` / `Alt+Shift+Esc` app switching keybindings from default `wayfire.ini`.
