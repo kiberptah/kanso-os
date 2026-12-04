@@ -427,6 +427,71 @@ button.kanso-curve-option.kanso-curve-option-active:hover {
     border-radius: 10px;
     padding: 6px;
 }
+
+.kanso-display-canvas-frame {
+    background-color: @kanso_hover;
+    border: 1px solid @kanso_border;
+    border-radius: 10px;
+    padding: 4px;
+}
+
+.kanso-display-pending-bar {
+    background-color: @kanso_active;
+    border: 1px solid @kanso_accent;
+    border-radius: 10px;
+    padding: 10px 14px;
+}
+
+button.kanso-display-pill {
+    background-image: none;
+    background-color: @kanso_hover;
+    color: @kanso_fg;
+    border: 1px solid @kanso_border;
+    border-radius: 8px;
+    padding: 5px 11px;
+    font-size: 0.9rem;
+}
+
+button.kanso-display-pill:hover {
+    border-color: @kanso_border_hi;
+    background-color: @kanso_active;
+}
+
+button.kanso-display-pill.kanso-display-pill-active {
+    background-color: @kanso_accent;
+    color: @kanso_accent_fg;
+    border-color: @kanso_accent;
+    font-weight: 600;
+}
+
+window.kanso-identify-window {
+    background-color: transparent;
+}
+
+.kanso-identify-badge {
+    background-color: rgba(20, 20, 22, 0.90);
+    color: #f4f4f6;
+    border: 2px solid @kanso_accent;
+    border-radius: 14px;
+    padding: 14px 22px;
+}
+
+.kanso-identify-number {
+    font-size: 2.8rem;
+    font-weight: 800;
+    color: @kanso_accent;
+}
+
+.kanso-identify-name {
+    font-size: 1.05rem;
+    font-weight: 700;
+    color: #f4f4f6;
+}
+
+.kanso-identify-meta {
+    font-size: 0.85rem;
+    color: rgba(244, 244, 246, 0.72);
+}
 "#;
 
 pub fn create_provider(paths: &KansoPaths) -> CssProvider {

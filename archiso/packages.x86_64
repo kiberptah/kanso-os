@@ -79,7 +79,6 @@ tumbler
 ffmpegthumbnailer
 
 # === Displays, Audio, Power, Bluetooth & Networking ===
-wdisplays
 kanshi
 power-profiles-daemon
 pipewire

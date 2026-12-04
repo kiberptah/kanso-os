@@ -22,19 +22,6 @@ pub struct UtilityCategory {
 
 pub const UTILITY_CATEGORIES: &[UtilityCategory] = &[
     UtilityCategory {
-        id: "displays",
-        title: "Displays",
-        subtitle: "Monitor arrangement, resolution, refresh rate, scaling, and hotplug profiles.",
-        icon_name: "video-display-symbolic",
-        tools: &[ToolLauncher {
-            label: "Open Display Layout (wdisplays)",
-            binary: "wdisplays",
-            args: &[],
-            description: "Arrange multiple monitors, adjust resolution/refresh rate, and scale outputs via wlr-output-management.",
-            icon_name: "video-display-symbolic",
-        }],
-    },
-    UtilityCategory {
         id: "sound",
         title: "Sound",
         subtitle: "PipeWire output devices, microphones, per-app volume, and audio profiles.",
@@ -154,37 +141,6 @@ pub fn launch_detached(binary: &str, args: &[&str]) -> std::io::Result<()> {
 /// Returns concise, non-blocking status lines shown inside each Hardware & System category page.
 pub fn probe_category_summary(category_id: &str) -> Vec<(String, String)> {
     match category_id {
-        "displays" => {
-            let gpu = Command::new("sh")
-                .args(["-c", "lspci | grep -E 'VGA|3D|Display' | sed 's/^[^ ]* //'"])
-                .output()
-                .ok()
-                .map(|o| {
-                    String::from_utf8_lossy(&o.stdout)
-                        .lines()
-                        .map(str::trim)
-                        .filter(|l| !l.is_empty())
-                        .collect::<Vec<_>>()
-                        .join("\n")
-                })
-                .filter(|s| !s.is_empty())
-                .unwrap_or_else(|| "Unknown GPU".into());
-            let kanshi_cfg = env::var_os("HOME")
-                .map(PathBuf::from)
-                .map(|h| h.join(".config/kanshi/config").is_file())
-                .unwrap_or(false);
-            vec![
-                ("Detected GPUs".into(), gpu),
-                (
-                    "Persistent Output Profiles (kanshi)".into(),
-                    if kanshi_cfg {
-                        "Configured (~/.config/kanshi/config)".into()
-                    } else {
-                        "Not configured yet — export profiles via wdisplays".into()
-                    },
-                ),
-            ]
-        }
         "sound" => {
             let pipewire = systemd_user_active("pipewire.service");
             let wireplumber = systemd_user_active("wireplumber.service");
@@ -296,7 +252,6 @@ mod tests {
             .flat_map(|c| c.tools.iter().map(|t| t.binary))
             .collect();
         for required in [
-            "wdisplays",
             "pavucontrol",
             "nm-connection-editor",
             "blueman-manager",

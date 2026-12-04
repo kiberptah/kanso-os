@@ -57,6 +57,14 @@ impl KansoPaths {
         self.kanso_dir().join("appearance.ini")
     }
 
+    pub fn displays_ini(&self) -> PathBuf {
+        self.kanso_dir().join("displays.ini")
+    }
+
+    pub fn kanshi_config(&self) -> PathBuf {
+        self.config_dir().join("kanshi").join("config")
+    }
+
     pub fn tokens_css(&self) -> PathBuf {
         self.kanso_dir().join("tokens.css")
     }

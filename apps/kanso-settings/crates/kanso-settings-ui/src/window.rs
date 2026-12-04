@@ -1,5 +1,6 @@
 use crate::pages::{
-    appearance, fonts, input, taskbar, updates, utility, wallpaper, BuiltPage, MAIN_WINDOW_TITLE,
+    appearance, displays, fonts, input, taskbar, updates, utility, wallpaper, BuiltPage,
+    MAIN_WINDOW_TITLE,
 };
 use crate::style;
 use gtk::gdk::{self, ModifierType};
@@ -514,6 +515,7 @@ fn build_page_by_id(
         "wallpaper" => Some(wallpaper::build_wallpaper_page(paths.clone())),
         "fonts" => Some(fonts::build_fonts_page(paths.clone())),
         "taskbar" => Some(taskbar::build_taskbar_page(paths.clone())),
+        "displays" => Some(displays::build_displays_page(paths.clone())),
         "input" => Some(input::build_input_page(paths.clone())),
         "updates" => Some(updates::build_updates_page(paths.clone())),
         other => UTILITY_CATEGORIES
@@ -643,6 +645,14 @@ fn build_main_window(
 
     // Section 2: Hardware & Desktop
     add_section_header(&nav_list, "HARDWARE & DESKTOP");
+    add_category_row(
+        &nav_list,
+        "displays",
+        "Displays",
+        "video-display-symbolic",
+        &mut page_rows,
+        &mut row_to_page,
+    );
     add_category_row(
         &nav_list,
         "input",

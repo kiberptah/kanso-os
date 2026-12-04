@@ -1,3 +1,4 @@
+mod layer_shell;
 mod pages;
 mod style;
 mod window;
@@ -6,6 +7,10 @@ use clap::{Parser, Subcommand};
 use kanso_settings_core::acrylic::{
     apply_acrylic_config, load_acrylic_config, run_opacity_watcher, switch_theme_mode,
     AccentPreset, AcrylicPreset, RgbaColor, ThemeMode,
+};
+use kanso_settings_core::displays::{
+    count_kanshi_profiles, format_refresh_mhz, format_scale_percent, load_display_preferences,
+    query_live_displays, run_auto_scale_if_needed,
 };
 use kanso_settings_core::fonts::{apply_font_config, load_font_config};
 use kanso_settings_core::input::{apply_input_config, load_input_config, MouseAccelCurve};
@@ -198,6 +203,25 @@ enum Commands {
         app_spacing: Option<i32>,
     },
 
+    /// Headless Wayland display inspection, EDID auto-scaling, and kanshi profile verification
+    Displays {
+        /// List detected Wayland displays, modes, and EDID-recommended scales
+        #[arg(long)]
+        list: bool,
+
+        /// Emit machine-readable JSON output
+        #[arg(long)]
+        json: bool,
+
+        /// Plan display changes without modifying outputs or ~/.config/kanshi/config
+        #[arg(long)]
+        dry_run: bool,
+
+        /// Apply EDID-recommended HiDPI scales when no saved kanshi profile matches the current displays
+        #[arg(long)]
+        auto_scale: bool,
+    },
+
     /// Event-driven Wayfire IPC daemon keeping the focused window at 100% and dimming unfocused windows
     WatchOpacity,
 }
@@ -312,6 +336,12 @@ fn main() -> ExitCode {
                 preview_size,
                 app_spacing,
             ),
+            Commands::Displays {
+                list,
+                json,
+                dry_run,
+                auto_scale,
+            } => run_displays_cli(&paths, list, json, dry_run, auto_scale),
             Commands::WatchOpacity => match run_opacity_watcher(&paths) {
                 Ok(()) => ExitCode::SUCCESS,
                 Err(err) => {
@@ -755,6 +785,129 @@ fn run_taskbar_cli(
         }
         Err(err) => {
             eprintln!("error applying taskbar config: {err}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn run_displays_cli(
+    paths: &KansoPaths,
+    list: bool,
+    json: bool,
+    dry_run: bool,
+    auto_scale: bool,
+) -> ExitCode {
+    let prefs = load_display_preferences(paths);
+    let kanshi_text = std::fs::read_to_string(paths.kanshi_config()).unwrap_or_default();
+    let saved_profiles = count_kanshi_profiles(&kanshi_text);
+
+    if auto_scale {
+        match run_auto_scale_if_needed(paths, dry_run) {
+            Ok(outcome) => {
+                if json {
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&outcome).unwrap_or_else(|_| "{}".to_string())
+                    );
+                } else {
+                    for line in &outcome.actions {
+                        println!("{line}");
+                    }
+                    println!(
+                        "[PASS] kanso-settings displays auto-scale {} (changed={})",
+                        if dry_run { "dry-run" } else { "complete" },
+                        outcome.changed
+                    );
+                }
+                return ExitCode::SUCCESS;
+            }
+            Err(err) => {
+                if dry_run {
+                    println!("[SKIP] {err}");
+                    println!(
+                        "[PASS] kanso-settings displays dry-run (auto_scale={}, saved_profiles={})",
+                        prefs.auto_scale_new_displays, saved_profiles
+                    );
+                    return ExitCode::SUCCESS;
+                }
+                eprintln!("kanso-settings displays --auto-scale: {err}");
+                return ExitCode::FAILURE;
+            }
+        }
+    }
+
+    match query_live_displays() {
+        Ok(heads) => {
+            if json {
+                let payload = serde_json::json!({
+                    "preferences": prefs,
+                    "saved_kanshi_profiles": saved_profiles,
+                    "displays": heads,
+                });
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&payload).unwrap_or_else(|_| "{}".to_string())
+                );
+                return ExitCode::SUCCESS;
+            }
+            if list || dry_run {
+                for (i, h) in heads.iter().enumerate() {
+                    let (pw, ph) = h.active_pixel_size();
+                    let (lw, lh) = h.logical_size();
+                    let rec = h.recommended_scale();
+                    println!(
+                        "Display {}: {} [{}] {}x{} @ {} | scale {} (rec {}) -> logical {}x{} | pos {},{} | {} | vrr={}",
+                        i + 1,
+                        h.friendly_name(),
+                        if h.enabled { "enabled" } else { "disabled" },
+                        pw,
+                        ph,
+                        format_refresh_mhz(h.mode_refresh_mhz),
+                        format_scale_percent(h.scale),
+                        format_scale_percent(rec),
+                        lw,
+                        lh,
+                        h.x,
+                        h.y,
+                        h.transform.kanshi_token(),
+                        if h.adaptive_sync { "on" } else { "off" }
+                    );
+                }
+                println!(
+                    "[PASS] kanso-settings displays {} ({} output(s), auto_scale={}, saved_profiles={})",
+                    if dry_run { "dry-run" } else { "list" },
+                    heads.len(),
+                    prefs.auto_scale_new_displays,
+                    saved_profiles
+                );
+                return ExitCode::SUCCESS;
+            }
+            eprintln!("kanso-settings displays: pass --list, --dry-run, or --auto-scale for CLI use, or run `kanso-settings --page displays` for GUI.");
+            ExitCode::from(2)
+        }
+        Err(err) => {
+            if dry_run {
+                if json {
+                    let payload = serde_json::json!({
+                        "headless": true,
+                        "reason": err,
+                        "preferences": prefs,
+                        "saved_kanshi_profiles": saved_profiles,
+                    });
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&payload).unwrap_or_else(|_| "{}".to_string())
+                    );
+                } else {
+                    println!("[HEADLESS] {err}");
+                    println!(
+                        "[PASS] kanso-settings displays dry-run (auto_scale={}, saved_profiles={})",
+                        prefs.auto_scale_new_displays, saved_profiles
+                    );
+                }
+                return ExitCode::SUCCESS;
+            }
+            eprintln!("kanso-settings displays: {err}");
             ExitCode::FAILURE
         }
     }

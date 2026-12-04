@@ -15,15 +15,17 @@
    * Dedicated Fonts menu with searchable popover picker, automatic script/language deduplication, curated optional UI fonts (`Google Sans` default, `Plus Jakarta Sans`, `Geist`, `Outfit`, `Inter`, `Ubuntu`, `Carlito`, `DejaVu Sans`, `IBM Plex Sans`, `Noto Sans`) and monospace fonts (`JetBrainsMono Nerd Font`, `CaskaydiaCove Nerd Font`, `IBM Plex Mono`), and atomic sync across GTK3/GTK4 (`kanso-launcher` included), `qt5ct`/`qt6ct`, `fontconfig` (with automatic multilingual script companion & fallback aliases), `foot.ini`, `swaync`, `hyprlock`, and `wayfire.ini` (`pixdecor`), plus fixed bottom **Undo/Redo**.
 4. **Taskbar Page (`--page taskbar`):**
    * Native `sfwbar` wrapper configuring screen edge (`bottom`/`top`/`left`/`right`), monitor mirroring, layer, thickness, length, margin, auto-hide delay, window list grouping/titles/workspace filter/hover previews, module toggles, and clock/typography options with live `sfwbar` reload, headless `kanso-settings taskbar --dry-run`, and fixed bottom **Undo/Redo**.
-5. **Input Page (`--page input`):**
+5. **Displays Page (`--page displays`):**
+   * Native `wlr-output-management-unstable-v1` (v4) display manager replacing `wdisplays`, featuring an interactive multi-monitor Cairo arrangement canvas (drag-and-drop with magnetic edge snapping, overlap prevention, and Extend / Single-Display presets), on-screen `gtk-layer-shell` **Identify** badges, separated Resolution (with aspect ratio & Recommended tag) & Refresh Rate dropdowns, HiDPI & fractional scaling (`50%–300%`) with EDID-based automatic scale recommendations (`Looks like W × H` readout and first-boot `kanso-settings displays --auto-scale`), Orientation, Variable Refresh Rate (Adaptive Sync), optional hardware backlight brightness slider, 15-second **Keep Changes / Automatic Revert** confirmation dialog, and automatic persistent `~/.config/kanshi/config` synchronization with live `kanshictl reload`.
+6. **Input Page (`--page input`):**
    * Live Mouse sensitivity, libinput acceleration curve selector (*Flat* default, *Adaptive*, *Linear Ramp* Windows-style piecewise curve with 150 Hz / 96 DPI + `MOUSE_DPI` normalization, *Progressive* macOS-style S-curve with low/mid/high parameter interpolation) paired with a live 2D Input Speed vs. Output Speed preview plot featuring a real-time vertical velocity & modifier indicator driven by Wayfire IPC cursor telemetry, scroll speed, natural scroll, left-handed mode, middle-click emulation, cursor size, Touchpad gestures, and Keyboard repeat/XKB layout with fixed bottom **Undo/Redo**.
-6. **System Updates Page (`--page updates`, under the bottom `SYSTEM` category):**
+7. **System Updates Page (`--page updates`, under the bottom `SYSTEM` category):**
    * Checks staged snapshot + `[kanso]` repo updates without triggering partial upgrades.
    * Verifies free root filesystem and **2 GB ESP** space before updating.
    * Displays concise release notes (and in Phase 2 separates Security vs. Scheduled updates via a signed JSON manifest).
    * Executes `pacman -Syu` (letting `snap-pac` capture pre/post Btrfs snapshots), handles `archlinux-keyring` refreshes, and prompts reboot when kernel, NVIDIA, or `wayfire` packages change.
-3. **Day-1 Unified Sidebar Launchers:**
-   * One-click launchers to existing lightweight standalone tools: `wdisplays`, `pavucontrol`, `nm-connection-editor`, `blueman-manager`, `wcm`, `btrfs-assistant`, `nwg-look`, `qt6ct`, `kvantummanager`.
+8. **Day-1 Unified Sidebar Launchers:**
+   * One-click launchers to existing lightweight standalone tools: `pavucontrol`, `nm-connection-editor`, `blueman-manager`, `wcm`, `btrfs-assistant`, `nwg-look`, `qt6ct`, `kvantummanager`.
 
 ## Planned Expansion (v1.2+ / Stage 7)
 * Native sidebar pages for **Power & Idle** (`power-profiles-daemon` + `swayidle`), **Date/Time, Region & Keyboard**, **Users & Default Apps**, and **About Kanso OS**.
@@ -34,5 +36,5 @@
 
 ## Automated Acceptance Contract
 * `cargo fmt --check`, `cargo clippy -- -D warnings`, `cargo test` on `kanso-settings-core`.
-* Headless CLI verification: `kanso-settings updates --check` and `kanso-settings appearance --dry-run` succeed with no `WAYLAND_DISPLAY` / `DISPLAY`.
+* Headless CLI verification: `kanso-settings updates --check`, `kanso-settings appearance --dry-run`, and `kanso-settings displays --dry-run` succeed with no `WAYLAND_DISPLAY` / `DISPLAY`.
 * Built package passes `scripts/check-pkg-deps.sh` with zero GNOME/KDE bleed.

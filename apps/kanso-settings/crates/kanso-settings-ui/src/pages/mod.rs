@@ -1,5 +1,6 @@
 pub mod appearance;
 pub mod color_picker;
+pub mod displays;
 pub mod fonts;
 pub mod input;
 pub mod taskbar;
@@ -175,13 +176,15 @@ pub struct DropdownButton {
     label: Label,
     list_box: ListBox,
     popover: Popover,
-    options: Rc<Vec<String>>,
+    pop_box: GtkBox,
+    scroll: ScrolledWindow,
+    options: Rc<RefCell<Vec<String>>>,
 }
 
 impl DropdownButton {
     pub fn new(options: &[&str], initial_label: &str) -> Self {
         let opts: Vec<String> = options.iter().map(|s| (*s).to_string()).collect();
-        let options_rc = Rc::new(opts);
+        let options_rc = Rc::new(RefCell::new(opts));
 
         let button = MenuButton::new();
         button.set_width_request(155);
@@ -211,13 +214,18 @@ impl DropdownButton {
         pop_box.set_margin_end(6);
         pop_box.set_width_request(165);
 
+        let scroll = ScrolledWindow::new(gtk::Adjustment::NONE, gtk::Adjustment::NONE);
+        scroll.set_policy(PolicyType::Never, PolicyType::Automatic);
+        scroll.set_propagate_natural_height(true);
+        scroll.set_max_content_height(280);
+
         let list_box = ListBox::new();
         list_box.set_selection_mode(SelectionMode::Single);
         list_box.set_activate_on_single_click(true);
         list_box.style_context().add_class("kanso-font-list");
 
         let mut initial_row: Option<ListBoxRow> = None;
-        for opt in options_rc.iter() {
+        for opt in options_rc.borrow().iter() {
             let row = ListBoxRow::new();
             let row_lbl = Label::new(Some(opt));
             row_lbl.set_halign(Align::Start);
@@ -232,7 +240,8 @@ impl DropdownButton {
             list_box.select_row(Some(&r));
         }
 
-        pop_box.pack_start(&list_box, true, true, 0);
+        scroll.add(&list_box);
+        pop_box.pack_start(&scroll, true, true, 0);
         pop_box.show_all();
         popover.add(&pop_box);
         button.set_popover(Some(&popover));
@@ -244,14 +253,49 @@ impl DropdownButton {
             label,
             list_box,
             popover,
+            pop_box,
+            scroll,
             options: options_rc,
         }
+    }
+
+    pub fn set_width(&self, width: i32) {
+        self.button.set_width_request(width);
+        self.pop_box.set_width_request((width + 16).max(165));
+    }
+
+    pub fn set_options(&self, new_options: &[String], selected_label: &str) {
+        *self.options.borrow_mut() = new_options.to_vec();
+        for child in self.list_box.children() {
+            self.list_box.remove(&child);
+        }
+        let mut selected_row: Option<ListBoxRow> = None;
+        for opt in new_options {
+            let row = ListBoxRow::new();
+            let row_lbl = Label::new(Some(opt));
+            row_lbl.set_halign(Align::Start);
+            row_lbl.set_xalign(0.0);
+            row.add(&row_lbl);
+            row.show_all();
+            self.list_box.add(&row);
+            if opt.eq_ignore_ascii_case(selected_label) {
+                selected_row = Some(row);
+            }
+        }
+        self.label.set_text(selected_label);
+        if let Some(r) = selected_row {
+            self.list_box.select_row(Some(&r));
+        } else {
+            self.list_box.unselect_all();
+        }
+        self.scroll.vadjustment().set_value(0.0);
     }
 
     pub fn set_label_quiet(&self, text: &str) {
         self.label.set_text(text);
         if let Some(pos) = self
             .options
+            .borrow()
             .iter()
             .position(|o| o.eq_ignore_ascii_case(text))
         {
@@ -273,10 +317,11 @@ impl DropdownButton {
         self.list_box.connect_row_activated(move |_, row| {
             let idx = row.index();
             if idx >= 0 {
-                if let Some(opt) = options.get(idx as usize) {
-                    label.set_text(opt);
+                let maybe_opt = options.borrow().get(idx as usize).cloned();
+                if let Some(opt) = maybe_opt {
+                    label.set_text(&opt);
                     popover.popdown();
-                    on_select(idx as usize, opt);
+                    on_select(idx as usize, &opt);
                 }
             }
         });
