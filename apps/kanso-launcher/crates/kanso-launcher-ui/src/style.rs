@@ -6,16 +6,19 @@ use kanso_launcher_core::taskbar::AnchorGeometry;
 use std::fs;
 
 const FALLBACK_TOKENS: &str = r#"
-@define-color kanso_bg           rgba(22, 22, 22, 0.70);
-@define-color kanso_bg_elevated  rgba(32, 32, 32, 0.20);
-@define-color kanso_bg_popover   rgba(28, 28, 28, 0.80);
-@define-color kanso_bg_bar       rgba(18, 18, 18, 0.68);
+@define-color kanso_bg           rgba(22, 22, 22, 0.50);
+@define-color kanso_bg_elevated  rgba(32, 32, 32, 0.35);
+@define-color kanso_bg_popover   rgba(28, 28, 28, 0.50);
+@define-color kanso_bg_bar       rgba(18, 18, 18, 0.48);
 @define-color kanso_border       rgba(255, 255, 255, 0.11);
 @define-color kanso_border_hi    rgba(255, 255, 255, 0.18);
+@define-color kanso_outline      rgba(255, 255, 255, 0.16);
+@define-color kanso_top_bevel          rgba(255, 255, 255, 0.36);
+@define-color kanso_top_bevel_inactive rgba(255, 255, 255, 0.16);
 @define-color kanso_hover        rgba(255, 255, 255, 0.09);
-@define-color kanso_active       rgba(53, 132, 228, 0.24);
-@define-color kanso_accent       #3584e4;
-@define-color kanso_accent_fg    #ffffff;
+@define-color kanso_active       rgba(96, 165, 250, 0.24);
+@define-color kanso_accent       #60a5fa;
+@define-color kanso_accent_fg    #141414;
 @define-color kanso_fg           #f2f2f2;
 @define-color kanso_fg_muted     #a6a6a6;
 @define-color kanso_urgent       #f87171;
@@ -25,7 +28,13 @@ const FALLBACK_TOKENS: &str = r#"
 
 const STATIC_LAUNCHER_CSS: &str = r#"
 window.kanso-launcher-window,
-window.kanso-launcher-backdrop {
+window.kanso-launcher-backdrop,
+window.popup,
+window.popup.background,
+window.menu,
+window.menu.background,
+window.popup decoration,
+window.menu decoration {
     background-color: transparent;
     background-image: none;
     border: none;
@@ -180,23 +189,18 @@ button.kanso-grid-toggle-btn.active image {
     color: @kanso_accent;
 }
 
-popover.kanso-power-popover,
-popover.kanso-context-popover {
-    background-color: alpha(@popover_bg_color, 0.95);
-    border: 1px solid @kanso_border_hi;
+menu.kanso-power-menu,
+menu.kanso-context-menu {
+    background-color: @kanso_bg_popover;
+    border: 1px solid @kanso_outline;
     border-radius: 10px;
     padding: 6px;
-    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.42);
-}
-
-.kanso-power-menu,
-.kanso-context-menu {
-    background-color: transparent;
+    box-shadow: inset 0 2px 0 @kanso_top_bevel;
     min-width: 164px;
 }
 
-button.kanso-power-item,
-button.kanso-context-item {
+menuitem.kanso-power-item,
+menuitem.kanso-context-item {
     background-color: transparent;
     background-image: none;
     border: 1px solid transparent;
@@ -208,21 +212,21 @@ button.kanso-context-item {
     margin: 1px 0px;
 }
 
-button.kanso-power-item:hover,
-button.kanso-power-item:focus,
-button.kanso-context-item:hover,
-button.kanso-context-item:focus {
+menuitem.kanso-power-item:hover,
+menuitem.kanso-power-item:focus,
+menuitem.kanso-context-item:hover,
+menuitem.kanso-context-item:focus {
     background-color: @kanso_hover;
     border-color: @kanso_border;
 }
 
-button.kanso-context-item.active {
+menuitem.kanso-context-item.active {
     background-color: alpha(@kanso_active, 0.72);
     border-color: alpha(@kanso_accent, 0.35);
 }
 
-button.kanso-power-item-danger:hover,
-button.kanso-power-item-danger:focus {
+menuitem.kanso-power-item-danger:hover,
+menuitem.kanso-power-item-danger:focus {
     background-color: alpha(@kanso_urgent, 0.22);
     border-color: alpha(@kanso_urgent, 0.48);
     color: @kanso_fg;
@@ -234,12 +238,12 @@ button.kanso-power-item-danger:focus {
     margin-right: 10px;
 }
 
-button.kanso-context-item.active .kanso-context-item-icon {
+menuitem.kanso-context-item.active .kanso-context-item-icon {
     color: @kanso_accent;
 }
 
-button.kanso-power-item-danger:hover .kanso-power-item-icon,
-button.kanso-power-item-danger:focus .kanso-power-item-icon {
+menuitem.kanso-power-item-danger:hover .kanso-power-item-icon,
+menuitem.kanso-power-item-danger:focus .kanso-power-item-icon {
     color: @kanso_urgent;
 }
 
@@ -249,8 +253,8 @@ button.kanso-power-item-danger:focus .kanso-power-item-icon {
     color: @kanso_fg;
 }
 
-separator.kanso-power-sep,
-separator.kanso-context-sep {
+menu.kanso-power-menu separator.kanso-power-sep,
+menu.kanso-context-menu separator.kanso-context-sep {
     background-color: @kanso_border;
     min-height: 1px;
     margin: 4px 6px;

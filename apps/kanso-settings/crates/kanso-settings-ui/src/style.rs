@@ -330,8 +330,9 @@ button.kanso-font-btn:checked {
 
 popover.kanso-font-popover {
     background-color: @kanso_bg_popover;
-    border: 1px solid @kanso_border_hi;
+    border: 1px solid @kanso_outline;
     border-radius: 10px;
+    box-shadow: inset 0 2px 0 @kanso_top_bevel;
 }
 
 entry.kanso-font-search {

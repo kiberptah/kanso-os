@@ -1,0 +1,1 @@
+Enable full Acrylic glass parity (Wayfire Kawase blur + noise, synced 50% glass fill, `@kanso_outline` border, and `2px` inset top light bevel) on Wayland context menus and popups across Wayfire, GTK3/GTK4, `sfwbar`, `kanso-settings`, and `kanso-launcher` (converting launcher context/power menus to native `xdg_popup` `GtkMenu`s), and document tracked platform tradeoffs.

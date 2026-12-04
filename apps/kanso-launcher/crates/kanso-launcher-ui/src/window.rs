@@ -1,13 +1,13 @@
 use crate::launch::{launch_item, spawn_detached};
 use crate::layer_shell::{self, Edge, KeyboardMode};
 use crate::pinned_ui::{
-    build_context_menu_button, build_context_separator, build_pinned_tile_widget,
+    build_context_menu_item, build_context_separator, build_pinned_tile_widget,
     draw_pinned_grid_overlay, IconCache, PinnedDragState, PinnedTileWidget,
 };
 use crate::style::{create_provider, reload_provider, AppliedStyleState};
 use gtk::cairo::Operator;
 use gtk::gdk::keys::constants as keys;
-use gtk::gdk::{Display, EventMask, Monitor, Rectangle, Screen};
+use gtk::gdk::{Display, EventMask, Gravity, Monitor, Rectangle, Screen};
 use gtk::gio::prelude::{FileExt, FileMonitorExt};
 use gtk::gio::{Cancellable, File as GioFile, FileMonitor, FileMonitorEvent, FileMonitorFlags};
 use gtk::glib;
@@ -15,8 +15,8 @@ use gtk::pango::EllipsizeMode;
 use gtk::prelude::*;
 use gtk::{
     Align, Box as GtkBox, Button, CssProvider, EventBox, Fixed, IconTheme, Image, Label, ListBox,
-    ListBoxRow, Orientation, PolicyType, Popover, PopoverConstraint, PositionType, ReliefStyle,
-    ScrolledWindow, SearchEntry, SelectionMode, Separator, Widget, Window, WindowType,
+    ListBoxRow, Menu, MenuItem, Orientation, PolicyType, ReliefStyle, ScrolledWindow, SearchEntry,
+    SelectionMode, SeparatorMenuItem, Widget, Window, WindowType,
 };
 use kanso_launcher_core::config::{
     load_launcher_config, save_launcher_config, AppGroupingMode, LauncherConfig, PinnedAppEntry,
@@ -39,7 +39,7 @@ use kanso_launcher_core::taskbar::{
     interpolate_slide_progress, load_taskbar_hints, resolve_anchor_geometry, AnchorGeometry,
     SlideSpec,
 };
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -162,8 +162,9 @@ struct LauncherDaemon {
     action_rail: GtkBox,
     settings_btn: Button,
     power_btn: Button,
-    power_popover: Popover,
-    context_popover: Popover,
+    power_menu: Menu,
+    context_menu: Menu,
+    popup_menu_open: Rc<Cell<bool>>,
     apps_pane: GtkBox,
     btn_group_az: Button,
     btn_group_cat: Button,
@@ -288,22 +289,17 @@ impl LauncherDaemon {
         action_rail.pack_end(&power_btn, false, false, 0);
         action_rail.pack_end(&settings_btn, false, false, 0);
 
-        let power_popover = Popover::new(Some(&power_btn));
-        power_popover.set_position(PositionType::Right);
-        power_popover.set_constrain_to(PopoverConstraint::Window);
-        power_popover.set_modal(true);
-        power_popover
-            .style_context()
-            .add_class("kanso-power-popover");
+        // Native Wayland xdg_popup GtkMenus so Wayfire applies full Acrylic Kawase blur + noise
+        // directly behind the menus (blurring the launcher contents underneath).
+        let power_menu = Menu::new();
+        power_menu.style_context().add_class("kanso-power-menu");
+        power_menu.set_attach_widget(Some(&power_btn));
 
-        // Unified Acrylic context popover anchored inside `frame` (zero Wayland focus-out).
-        let context_popover = Popover::new(Some(&frame));
-        context_popover.set_position(PositionType::Bottom);
-        context_popover.set_constrain_to(PopoverConstraint::Window);
-        context_popover.set_modal(true);
-        context_popover
-            .style_context()
-            .add_class("kanso-context-popover");
+        let context_menu = Menu::new();
+        context_menu.style_context().add_class("kanso-context-menu");
+        context_menu.set_attach_widget(Some(&window));
+
+        let popup_menu_open = Rc::new(Cell::new(false));
 
         // 2. Left column: All Apps list with compact A–Z / Categories icon switcher above
         let apps_pane = GtkBox::new(Orientation::Vertical, 0);
@@ -461,8 +457,9 @@ impl LauncherDaemon {
             action_rail,
             settings_btn,
             power_btn,
-            power_popover,
-            context_popover,
+            power_menu,
+            context_menu,
+            popup_menu_open,
             apps_pane,
             btn_group_az,
             btn_group_cat,
@@ -497,22 +494,21 @@ impl LauncherDaemon {
     }
 
     fn populate_power_menu(daemon: &Rc<RefCell<Self>>) {
-        let menu_box = GtkBox::new(Orientation::Vertical, 2);
-        menu_box.style_context().add_class("kanso-power-menu");
+        let power_menu = daemon.borrow().power_menu.clone();
 
         for action in default_power_actions() {
             if action.separator_before {
-                let sep = Separator::new(Orientation::Horizontal);
+                let sep = SeparatorMenuItem::new();
                 sep.style_context().add_class("kanso-power-sep");
-                menu_box.pack_start(&sep, false, false, 0);
+                power_menu.append(&sep);
             }
 
-            let btn = build_power_menu_button(&action);
+            let item = build_power_menu_item(&action);
             let daemon_ref = Rc::clone(daemon);
             let verb = action.kind.verb().to_string();
-            btn.connect_clicked(move |_| {
+            item.connect_activate(move |_| {
                 if let Ok(mut state) = daemon_ref.try_borrow_mut() {
-                    state.power_popover.popdown();
+                    state.close_popup_menus();
                     state.hide(false);
                 }
                 if let Some(argv) = resolve_power_command(&verb) {
@@ -521,11 +517,21 @@ impl LauncherDaemon {
                     }
                 }
             });
-            menu_box.pack_start(&btn, false, false, 0);
+            power_menu.append(&item);
         }
 
-        menu_box.show_all();
-        daemon.borrow().power_popover.add(&menu_box);
+        power_menu.show_all();
+    }
+
+    fn close_popup_menus(&self) {
+        if self.context_menu.is_visible() {
+            self.context_menu.popdown();
+        }
+        if self.power_menu.is_visible() {
+            self.power_menu.popdown();
+        }
+        self.popup_menu_open.set(false);
+        self.power_btn.style_context().remove_class("active");
     }
 
     fn connect_signals(daemon: &Rc<RefCell<Self>>) {
@@ -554,11 +560,12 @@ impl LauncherDaemon {
         }
 
         // Secondary dismissal when another window steals focus (e.g., clicking a taskbar app).
+        // Ignore focus-out while one of our own xdg_popup GtkMenus holds the Wayland grab.
         {
             let daemon_ref = Rc::clone(daemon);
             d.window.connect_focus_out_event(move |_, _| {
                 if let Ok(mut state) = daemon_ref.try_borrow_mut() {
-                    if state.visible {
+                    if state.visible && !state.popup_menu_open.get() {
                         state.hide(true);
                     }
                 }
@@ -878,8 +885,7 @@ impl LauncherDaemon {
             let daemon_ref = Rc::clone(daemon);
             d.settings_btn.connect_clicked(move |_| {
                 if let Ok(mut state) = daemon_ref.try_borrow_mut() {
-                    state.power_popover.popdown();
-                    state.context_popover.popdown();
+                    state.close_popup_menus();
                     state.hide(false);
                 }
                 let argv = settings_command();
@@ -894,14 +900,20 @@ impl LauncherDaemon {
             let daemon_ref = Rc::clone(daemon);
             d.power_btn.connect_clicked(move |_| {
                 if let Ok(state) = daemon_ref.try_borrow() {
-                    if state.context_popover.is_visible() {
-                        state.context_popover.popdown();
+                    if state.context_menu.is_visible() {
+                        state.context_menu.popdown();
                     }
-                    if state.power_popover.is_visible() {
-                        state.power_popover.popdown();
+                    if state.power_menu.is_visible() {
+                        state.power_menu.popdown();
                     } else {
+                        state.popup_menu_open.set(true);
                         state.power_btn.style_context().add_class("active");
-                        state.power_popover.popup();
+                        state.power_menu.popup_at_widget(
+                            &state.power_btn,
+                            Gravity::SouthEast,
+                            Gravity::SouthWest,
+                            None,
+                        );
                     }
                 }
             });
@@ -910,25 +922,37 @@ impl LauncherDaemon {
         // Sync active button styling and return keyboard focus when power menu closes.
         {
             let daemon_ref = Rc::clone(daemon);
-            d.power_popover.connect_closed(move |_| {
-                if let Ok(state) = daemon_ref.try_borrow() {
-                    state.power_btn.style_context().remove_class("active");
-                    if state.visible {
-                        state.focus_search();
+            d.power_menu.connect_deactivate(move |_| {
+                let daemon_idle = Rc::clone(&daemon_ref);
+                glib::idle_add_local_once(move || {
+                    if let Ok(state) = daemon_idle.try_borrow() {
+                        state.power_btn.style_context().remove_class("active");
+                        state
+                            .popup_menu_open
+                            .set(state.power_menu.is_visible() || state.context_menu.is_visible());
+                        if state.visible && !state.popup_menu_open.get() {
+                            state.focus_search();
+                        }
                     }
-                }
+                });
             });
         }
 
         // Return focus smoothly to search when a context menu closes while launcher stays visible.
         {
             let daemon_ref = Rc::clone(daemon);
-            d.context_popover.connect_closed(move |_| {
-                if let Ok(state) = daemon_ref.try_borrow() {
-                    if state.visible {
-                        state.focus_search();
+            d.context_menu.connect_deactivate(move |_| {
+                let daemon_idle = Rc::clone(&daemon_ref);
+                glib::idle_add_local_once(move || {
+                    if let Ok(state) = daemon_idle.try_borrow() {
+                        state
+                            .popup_menu_open
+                            .set(state.power_menu.is_visible() || state.context_menu.is_visible());
+                        if state.visible && !state.popup_menu_open.get() {
+                            state.focus_search();
+                        }
                     }
-                }
+                });
             });
         }
 
@@ -960,10 +984,8 @@ impl LauncherDaemon {
                 let key = ev.keyval();
                 if key == keys::Escape {
                     if let Ok(mut state) = daemon_ref.try_borrow_mut() {
-                        if state.context_popover.is_visible() {
-                            state.context_popover.popdown();
-                        } else if state.power_popover.is_visible() {
-                            state.power_popover.popdown();
+                        if state.context_menu.is_visible() || state.power_menu.is_visible() {
+                            state.close_popup_menus();
                         } else if state.pinned_drag.is_some() {
                             state.cancel_pinned_drag();
                         } else {
@@ -976,7 +998,7 @@ impl LauncherDaemon {
                 let Ok(state) = daemon_ref.try_borrow() else {
                     return glib::Propagation::Proceed;
                 };
-                if state.context_popover.is_visible() || state.power_popover.is_visible() {
+                if state.context_menu.is_visible() || state.power_menu.is_visible() {
                     return glib::Propagation::Proceed;
                 }
 
@@ -1012,32 +1034,44 @@ impl LauncherDaemon {
         source: &Widget,
         local_x: f64,
         local_y: f64,
-        menu_box: GtkBox,
+        items: Vec<MenuItem>,
     ) {
         let Ok(state) = daemon.try_borrow() else {
             return;
         };
-        if state.power_popover.is_visible() {
-            state.power_popover.popdown();
+        if state.power_menu.is_visible() {
+            state.power_menu.popdown();
         }
-        if state.context_popover.is_visible() {
-            state.context_popover.popdown();
+        if state.context_menu.is_visible() {
+            state.context_menu.popdown();
         }
-        for child in state.context_popover.children() {
-            state.context_popover.remove(&child);
+        for child in state.context_menu.children() {
+            state.context_menu.remove(&child);
         }
+        for item in items {
+            state.context_menu.append(&item);
+        }
+        state.context_menu.show_all();
 
-        let (frame_x, frame_y) = source
-            .translate_coordinates(&state.frame, local_x.round() as i32, local_y.round() as i32)
+        let (win_x, win_y) = source
+            .translate_coordinates(
+                &state.window,
+                local_x.round() as i32,
+                local_y.round() as i32,
+            )
             .unwrap_or((local_x.round() as i32, local_y.round() as i32));
 
-        menu_box.show_all();
-        state.context_popover.add(&menu_box);
-        state.context_popover.set_relative_to(Some(&state.frame));
-        state
-            .context_popover
-            .set_pointing_to(&Rectangle::new(frame_x, frame_y, 1, 1));
-        state.context_popover.popup();
+        let Some(gdk_win) = state.window.window() else {
+            return;
+        };
+        state.popup_menu_open.set(true);
+        state.context_menu.popup_at_rect(
+            &gdk_win,
+            &Rectangle::new(win_x, win_y, 1, 1),
+            Gravity::SouthEast,
+            Gravity::NorthWest,
+            None,
+        );
     }
 
     fn show_grouping_context_menu(
@@ -1054,17 +1088,14 @@ impl LauncherDaemon {
             AppGroupingMode::Categories => "Categories",
         };
 
-        let menu_box = GtkBox::new(Orientation::Vertical, 2);
-        menu_box.style_context().add_class("kanso-context-menu");
-
-        let btn_default = if is_default {
-            build_context_menu_button(
+        let item_default = if is_default {
+            build_context_menu_item(
                 "object-select-symbolic",
                 &format!("{mode_name} is default"),
                 true,
             )
         } else {
-            build_context_menu_button(
+            build_context_menu_item(
                 "starred-symbolic",
                 &format!("Set {mode_name} as default"),
                 false,
@@ -1072,13 +1103,12 @@ impl LauncherDaemon {
         };
 
         let daemon_ref = Rc::clone(daemon);
-        btn_default.connect_clicked(move |_| {
+        item_default.connect_activate(move |_| {
             if let Ok(mut state) = daemon_ref.try_borrow_mut() {
-                state.context_popover.popdown();
+                state.close_popup_menus();
                 state.set_default_grouping(target_mode);
             }
         });
-        menu_box.pack_start(&btn_default, false, false, 0);
 
         let alloc = btn.allocation();
         Self::popup_context_menu(
@@ -1086,7 +1116,7 @@ impl LauncherDaemon {
             btn,
             f64::from(alloc.width()) / 2.0,
             f64::from(alloc.height()),
-            menu_box,
+            vec![item_default],
         );
     }
 
@@ -1101,17 +1131,14 @@ impl LauncherDaemon {
             .try_borrow()
             .is_ok_and(|s| is_pinned(&s.config.pinned_items, &item.id));
 
-        let menu_box = GtkBox::new(Orientation::Vertical, 2);
-        menu_box.style_context().add_class("kanso-context-menu");
-
         // Open
-        let open_btn = build_context_menu_button("system-run-symbolic", "Open", false);
+        let open_item = build_context_menu_item("system-run-symbolic", "Open", false);
         {
             let daemon_ref = Rc::clone(daemon);
             let item_clone = item.clone();
-            open_btn.connect_clicked(move |_| {
+            open_item.connect_activate(move |_| {
                 if let Ok(mut state) = daemon_ref.try_borrow_mut() {
-                    state.context_popover.popdown();
+                    state.close_popup_menus();
                     state.hide(false);
                 }
                 if let Err(err) = launch_item(&item_clone) {
@@ -1119,21 +1146,19 @@ impl LauncherDaemon {
                 }
             });
         }
-        menu_box.pack_start(&open_btn, false, false, 0);
-        menu_box.pack_start(&build_context_separator(), false, false, 0);
 
         // Pin / Unpin
-        let pin_btn = if currently_pinned {
-            build_context_menu_button("list-remove-symbolic", "Unpin from Start", false)
+        let pin_item = if currently_pinned {
+            build_context_menu_item("list-remove-symbolic", "Unpin from Start", false)
         } else {
-            build_context_menu_button("view-pin-symbolic", "Pin to Start", false)
+            build_context_menu_item("view-pin-symbolic", "Pin to Start", false)
         };
         {
             let daemon_ref = Rc::clone(daemon);
             let desktop_id = item.id.clone();
-            pin_btn.connect_clicked(move |_| {
+            pin_item.connect_activate(move |_| {
                 if let Ok(mut state) = daemon_ref.try_borrow_mut() {
-                    state.context_popover.popdown();
+                    state.close_popup_menus();
                     if currently_pinned {
                         state.unpin_app_and_save(&desktop_id);
                     } else {
@@ -1142,9 +1167,14 @@ impl LauncherDaemon {
                 }
             });
         }
-        menu_box.pack_start(&pin_btn, false, false, 0);
 
-        Self::popup_context_menu(daemon, source, local_x, local_y, menu_box);
+        Self::popup_context_menu(
+            daemon,
+            source,
+            local_x,
+            local_y,
+            vec![open_item, build_context_separator().upcast(), pin_item],
+        );
     }
 
     fn show_pinned_tile_context_menu(
@@ -1156,16 +1186,13 @@ impl LauncherDaemon {
         item: LauncherItem,
         current_size: PinnedTileSize,
     ) {
-        let menu_box = GtkBox::new(Orientation::Vertical, 2);
-        menu_box.style_context().add_class("kanso-context-menu");
-
         // Open
-        let open_btn = build_context_menu_button("system-run-symbolic", "Open", false);
+        let open_item = build_context_menu_item("system-run-symbolic", "Open", false);
         {
             let daemon_ref = Rc::clone(daemon);
-            open_btn.connect_clicked(move |_| {
+            open_item.connect_activate(move |_| {
                 if let Ok(mut state) = daemon_ref.try_borrow_mut() {
-                    state.context_popover.popdown();
+                    state.close_popup_menus();
                     state.hide(false);
                 }
                 if let Err(err) = launch_item(&item) {
@@ -1173,12 +1200,10 @@ impl LauncherDaemon {
                 }
             });
         }
-        menu_box.pack_start(&open_btn, false, false, 0);
-        menu_box.pack_start(&build_context_separator(), false, false, 0);
 
         // Size: Big (2x, with label)
         let is_big = current_size == PinnedTileSize::Big;
-        let big_btn = build_context_menu_button(
+        let big_item = build_context_menu_item(
             if is_big {
                 "object-select-symbolic"
             } else {
@@ -1190,18 +1215,17 @@ impl LauncherDaemon {
         {
             let daemon_ref = Rc::clone(daemon);
             let id = desktop_id.clone();
-            big_btn.connect_clicked(move |_| {
+            big_item.connect_activate(move |_| {
                 if let Ok(mut state) = daemon_ref.try_borrow_mut() {
-                    state.context_popover.popdown();
+                    state.close_popup_menus();
                     state.resize_pinned_and_save(&id, PinnedTileSize::Big);
                 }
             });
         }
-        menu_box.pack_start(&big_btn, false, false, 0);
 
         // Size: Small (icon only)
         let is_small = current_size == PinnedTileSize::Small;
-        let small_btn = build_context_menu_button(
+        let small_item = build_context_menu_item(
             if is_small {
                 "object-select-symbolic"
             } else {
@@ -1213,31 +1237,40 @@ impl LauncherDaemon {
         {
             let daemon_ref = Rc::clone(daemon);
             let id = desktop_id.clone();
-            small_btn.connect_clicked(move |_| {
+            small_item.connect_activate(move |_| {
                 if let Ok(mut state) = daemon_ref.try_borrow_mut() {
-                    state.context_popover.popdown();
+                    state.close_popup_menus();
                     state.resize_pinned_and_save(&id, PinnedTileSize::Small);
                 }
             });
         }
-        menu_box.pack_start(&small_btn, false, false, 0);
-        menu_box.pack_start(&build_context_separator(), false, false, 0);
 
         // Unpin
-        let unpin_btn =
-            build_context_menu_button("list-remove-symbolic", "Unpin from Start", false);
+        let unpin_item = build_context_menu_item("list-remove-symbolic", "Unpin from Start", false);
         {
             let daemon_ref = Rc::clone(daemon);
-            unpin_btn.connect_clicked(move |_| {
+            unpin_item.connect_activate(move |_| {
                 if let Ok(mut state) = daemon_ref.try_borrow_mut() {
-                    state.context_popover.popdown();
+                    state.close_popup_menus();
                     state.unpin_app_and_save(&desktop_id);
                 }
             });
         }
-        menu_box.pack_start(&unpin_btn, false, false, 0);
 
-        Self::popup_context_menu(daemon, source, local_x, local_y, menu_box);
+        Self::popup_context_menu(
+            daemon,
+            source,
+            local_x,
+            local_y,
+            vec![
+                open_item,
+                build_context_separator().upcast(),
+                big_item,
+                small_item,
+                build_context_separator().upcast(),
+                unpin_item,
+            ],
+        );
     }
 
     fn show_pinned_board_context_menu(
@@ -1250,10 +1283,7 @@ impl LauncherDaemon {
             .try_borrow()
             .is_ok_and(|s| s.config.pinned_grid_enabled);
 
-        let menu_box = GtkBox::new(Orientation::Vertical, 2);
-        menu_box.style_context().add_class("kanso-context-menu");
-
-        let toggle_btn = build_context_menu_button(
+        let toggle_item = build_context_menu_item(
             if grid_enabled {
                 "object-select-symbolic"
             } else {
@@ -1264,16 +1294,15 @@ impl LauncherDaemon {
         );
         {
             let daemon_ref = Rc::clone(daemon);
-            toggle_btn.connect_clicked(move |_| {
+            toggle_item.connect_activate(move |_| {
                 if let Ok(mut state) = daemon_ref.try_borrow_mut() {
-                    state.context_popover.popdown();
+                    state.close_popup_menus();
                     state.toggle_pinned_grid();
                 }
             });
         }
-        menu_box.pack_start(&toggle_btn, false, false, 0);
 
-        Self::popup_context_menu(daemon, source, local_x, local_y, menu_box);
+        Self::popup_context_menu(daemon, source, local_x, local_y, vec![toggle_item]);
     }
 
     /// Attaches inotify-backed `gio::FileMonitor` watchers to every existing config,
@@ -2195,13 +2224,7 @@ impl LauncherDaemon {
 
     fn hide_immediately(&mut self) {
         self.cancel_pinned_drag();
-        if self.context_popover.is_visible() {
-            self.context_popover.popdown();
-        }
-        if self.power_popover.is_visible() {
-            self.power_popover.popdown();
-        }
-        self.power_btn.style_context().remove_class("active");
+        self.close_popup_menus();
         self.visible = false;
         self.last_focus_auto_hide = None;
         self.cancel_slide_animation();
@@ -2230,13 +2253,7 @@ impl LauncherDaemon {
             layer_shell::set_keyboard_mode(&self.window, KeyboardMode::Exclusive);
         }
 
-        if self.context_popover.is_visible() {
-            self.context_popover.popdown();
-        }
-        if self.power_popover.is_visible() {
-            self.power_popover.popdown();
-        }
-        self.power_btn.style_context().remove_class("active");
+        self.close_popup_menus();
 
         self.clear_search_entry_silently();
 
@@ -2288,7 +2305,8 @@ impl LauncherDaemon {
         if open_power {
             let win = self.window.clone();
             let btn = self.power_btn.clone();
-            let popover = self.power_popover.clone();
+            let menu = self.power_menu.clone();
+            let menu_open = Rc::clone(&self.popup_menu_open);
             let delay = if layer_supported {
                 SLIDE_OPEN_DURATION + Duration::from_millis(15)
             } else {
@@ -2296,8 +2314,9 @@ impl LauncherDaemon {
             };
             glib::timeout_add_local_once(delay, move || {
                 if win.is_visible() {
+                    menu_open.set(true);
                     btn.style_context().add_class("active");
-                    popover.popup();
+                    menu.popup_at_widget(&btn, Gravity::SouthEast, Gravity::SouthWest, None);
                 }
             });
         } else {
@@ -2318,13 +2337,7 @@ impl LauncherDaemon {
             return;
         }
         self.cancel_pinned_drag();
-        if self.context_popover.is_visible() {
-            self.context_popover.popdown();
-        }
-        if self.power_popover.is_visible() {
-            self.power_popover.popdown();
-        }
-        self.power_btn.style_context().remove_class("active");
+        self.close_popup_menus();
         self.visible = false;
         if from_focus_out {
             self.last_focus_auto_hide = Some(Instant::now());
@@ -2876,12 +2889,11 @@ fn build_grid_toggle_button() -> Button {
     btn
 }
 
-fn build_power_menu_button(action: &PowerActionDescriptor) -> Button {
-    let btn = Button::new();
-    btn.set_relief(ReliefStyle::None);
-    btn.style_context().add_class("kanso-power-item");
+fn build_power_menu_item(action: &PowerActionDescriptor) -> MenuItem {
+    let item = MenuItem::new();
+    item.style_context().add_class("kanso-power-item");
     if action.destructive {
-        btn.style_context().add_class("kanso-power-item-danger");
+        item.style_context().add_class("kanso-power-item-danger");
     }
 
     let hbox = GtkBox::new(Orientation::Horizontal, 0);
@@ -2896,8 +2908,8 @@ fn build_power_menu_button(action: &PowerActionDescriptor) -> Button {
 
     hbox.pack_start(&icon, false, false, 0);
     hbox.pack_start(&label, true, true, 0);
-    btn.add(&hbox);
-    btn
+    item.add(&hbox);
+    item
 }
 
 fn build_category_section_header_row(

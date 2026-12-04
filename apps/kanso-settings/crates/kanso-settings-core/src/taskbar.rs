@@ -832,7 +832,7 @@ pub fn render_sfwbar_config(cfg: &TaskbarConfig) -> String {
 
     // Live graphical hover window previews & hover tooltips
     out.push_str(
-        "window#taskbar_preview,\nwindow#taskbar_popup {\n  background-color: @kanso_bg_popover;\n  border: 1px solid @kanso_border;\n  border-radius: 12px;\n  min-width: 0px;\n  min-height: 0px;\n}\n\n",
+        "window#taskbar_preview,\nwindow#taskbar_popup {\n  background-color: @kanso_bg_popover;\n  border: 1px solid @kanso_outline;\n  border-radius: 12px;\n  box-shadow: inset 0 2px 0 @kanso_top_bevel;\n  min-width: 0px;\n  min-height: 0px;\n}\n\n",
     );
     out.push_str("box#taskbar_preview_box {\n  padding: 4px;\n}\n\n");
     out.push_str(
@@ -869,20 +869,20 @@ pub fn render_sfwbar_config(cfg: &TaskbarConfig) -> String {
         "grid#taskbar_group button#taskbar_item image {\n  min-width: 18px;\n  min-height: 18px;\n  margin-right: 8px;\n}\n\n",
     );
     out.push_str(
-        "tooltip {\n  background-color: @kanso_bg_popover;\n  border: 1px solid @kanso_border;\n  border-radius: 8px;\n  color: @kanso_fg;\n}\n\n",
+        "tooltip {\n  background-color: @kanso_bg_popover;\n  border: 1px solid @kanso_outline;\n  border-radius: 8px;\n  box-shadow: inset 0 2px 0 @kanso_top_bevel;\n  color: @kanso_fg;\n}\n\n",
     );
     out.push_str(
         "window#bar_tooltip {\n  background-color: transparent;\n  background-image: none;\n  border: none;\n  box-shadow: none;\n  min-width: 0px;\n  min-height: 0px;\n}\n\n",
     );
     out.push_str(
-        "box#bar_tooltip {\n  background-color: @kanso_bg_popover;\n  border: 1px solid @kanso_border;\n  border-radius: 8px;\n  padding: 5px 9px;\n}\n\n",
+        "box#bar_tooltip {\n  background-color: @kanso_bg_popover;\n  border: 1px solid @kanso_outline;\n  border-radius: 8px;\n  box-shadow: inset 0 2px 0 @kanso_top_bevel;\n  padding: 5px 9px;\n}\n\n",
     );
     out.push_str("label#bar_tooltip {\n  font-size: 0.9rem;\n  color: @kanso_fg;\n}\n\n");
     out.push_str(
         "window.popup:not(#taskbar_popup),\nwindow#taskbar_menu,\nwindow.popup:not(#taskbar_popup) decoration,\nwindow#taskbar_menu decoration {\n  background-color: transparent;\n  background-image: none;\n  border: none;\n  box-shadow: none;\n  min-width: 0px;\n  min-height: 0px;\n}\n\n",
     );
     out.push_str(
-        "menu#taskbar_menu {\n  background-color: @kanso_bg_popover;\n  border: 1px solid @kanso_border;\n  border-radius: 10px;\n  padding: 5px;\n}\n\n",
+        "menu#taskbar_menu {\n  background-color: @kanso_bg_popover;\n  border: 1px solid @kanso_outline;\n  border-radius: 10px;\n  box-shadow: inset 0 2px 0 @kanso_top_bevel;\n  padding: 5px;\n}\n\n",
     );
     out.push_str(
         "menu#taskbar_menu menuitem {\n  border-radius: 6px;\n  padding: 6px 10px;\n  margin: 1px 0px;\n  color: @kanso_fg;\n}\n\n",
@@ -1124,7 +1124,7 @@ mod tests {
         assert!(rendered_def.contains("group = popup"));
         assert!(rendered_def.contains("action[RightClick] = TaskbarMenu()"));
         assert!(rendered_def.contains("window.popup:not(#taskbar_popup),"));
-        assert!(rendered_def.contains("menu#taskbar_menu {"));
+        assert!(rendered_def.contains("menu#taskbar_menu {\n  background-color: @kanso_bg_popover;\n  border: 1px solid @kanso_outline;\n  border-radius: 10px;\n  box-shadow: inset 0 2px 0 @kanso_top_bevel;"));
         assert!(rendered_def.contains("menu#taskbar_menu menuitem arrow {"));
         assert!(rendered_def.contains("box#bar_drop_preview {"));
         assert!(rendered_def.contains("window#bar_tooltip {"));

@@ -3,8 +3,8 @@ use gtk::gdk_pixbuf::Pixbuf;
 use gtk::pango::EllipsizeMode;
 use gtk::prelude::*;
 use gtk::{
-    Align, Box as GtkBox, Button, IconLookupFlags, IconTheme, Image, Label, Orientation,
-    ReliefStyle, Separator, StyleContext,
+    Align, Box as GtkBox, IconLookupFlags, IconTheme, Image, Label, MenuItem, Orientation,
+    SeparatorMenuItem, StyleContext,
 };
 use kanso_launcher_core::config::PinnedTileSize;
 use kanso_launcher_core::model::LauncherItem;
@@ -192,13 +192,12 @@ pub fn build_pinned_tile_widget(
     tile
 }
 
-/// Builds a crisp Acrylic context-menu action button (reused across all context popovers).
-pub fn build_context_menu_button(icon_name: &str, label_text: &str, active: bool) -> Button {
-    let btn = Button::new();
-    btn.set_relief(ReliefStyle::None);
-    btn.style_context().add_class("kanso-context-item");
+/// Builds a crisp Acrylic context-menu action item for Wayland `xdg_popup` `GtkMenu`s.
+pub fn build_context_menu_item(icon_name: &str, label_text: &str, active: bool) -> MenuItem {
+    let item = MenuItem::new();
+    item.style_context().add_class("kanso-context-item");
     if active {
-        btn.style_context().add_class("active");
+        item.style_context().add_class("active");
     }
 
     let hbox = GtkBox::new(Orientation::Horizontal, 0);
@@ -213,12 +212,12 @@ pub fn build_context_menu_button(icon_name: &str, label_text: &str, active: bool
 
     hbox.pack_start(&icon, false, false, 0);
     hbox.pack_start(&label, true, true, 0);
-    btn.add(&hbox);
-    btn
+    item.add(&hbox);
+    item
 }
 
-pub fn build_context_separator() -> Separator {
-    let sep = Separator::new(Orientation::Horizontal);
+pub fn build_context_separator() -> SeparatorMenuItem {
+    let sep = SeparatorMenuItem::new();
     sep.style_context().add_class("kanso-context-sep");
     sep
 }

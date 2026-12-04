@@ -1487,7 +1487,7 @@ fn derived_token_alphas(bg_alpha: f64) -> (f64, f64) {
     } else {
         (
             (bg_alpha - 0.02).clamp(0.30, 0.99),
-            (bg_alpha + 0.10).clamp(0.45, 1.00),
+            bg_alpha.clamp(0.35, 0.99),
         )
     }
 }
@@ -1538,6 +1538,7 @@ pub fn render_tokens_css(
 @define-color kanso_bg_bar       rgba(18, 18, 18, {bar_a:.2});\n\
 @define-color kanso_border       rgba(255, 255, 255, 0.11);\n\
 @define-color kanso_border_hi    rgba(255, 255, 255, 0.18);\n\
+@define-color kanso_outline      rgba(255, 255, 255, 0.16);\n\
 @define-color kanso_top_bevel          rgba(255, 255, 255, 0.36);\n\
 @define-color kanso_top_bevel_inactive rgba(255, 255, 255, 0.16);\n\
 @define-color kanso_hover        rgba(255, 255, 255, 0.09);\n\
@@ -1592,6 +1593,7 @@ pub fn render_tokens_css(
 @define-color kanso_bg_bar       rgba(242, 242, 242, {bar_a:.2});\n\
 @define-color kanso_border       rgba(0, 0, 0, 0.11);\n\
 @define-color kanso_border_hi    rgba(255, 255, 255, 0.65);\n\
+@define-color kanso_outline      rgba(0, 0, 0, 0.18);\n\
 @define-color kanso_top_bevel          rgba(255, 255, 255, 0.78);\n\
 @define-color kanso_top_bevel_inactive rgba(255, 255, 255, 0.42);\n\
 @define-color kanso_hover        rgba(0, 0, 0, 0.06);\n\
@@ -2300,6 +2302,8 @@ mod tests {
             Some("1.000 1.000 1.000 0.160")
         );
         let dark_tokens = fs::read_to_string(paths.tokens_dark_css()).unwrap();
+        assert!(dark_tokens.contains("@define-color kanso_bg_popover   rgba(28, 28, 28, 0.50);"));
+        assert!(dark_tokens.contains("@define-color kanso_outline      rgba(255, 255, 255, 0.16);"));
         assert!(dark_tokens
             .contains("@define-color kanso_top_bevel          rgba(255, 255, 255, 0.36);"));
         assert!(dark_tokens
@@ -2307,6 +2311,11 @@ mod tests {
 
         let light_cfg = AcrylicConfig::kanso_default(ThemeMode::Light);
         apply_acrylic_config(&paths, &light_cfg, false).unwrap();
+        let light_tokens = fs::read_to_string(paths.tokens_light_css()).unwrap();
+        assert!(
+            light_tokens.contains("@define-color kanso_bg_popover   rgba(250, 250, 250, 0.50);")
+        );
+        assert!(light_tokens.contains("@define-color kanso_outline      rgba(0, 0, 0, 0.18);"));
         let wf_light = fs::read_to_string(paths.wayfire_ini()).unwrap();
         assert_eq!(
             get_key(&wf_light, "pixdecor", "outline_color").as_deref(),

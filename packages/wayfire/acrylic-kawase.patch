@@ -379,19 +379,21 @@ diff -ruN a/plugins/blur/blur-base.cpp b/plugins/blur/blur-base.cpp
 diff -ruN a/plugins/blur/blur.cpp b/plugins/blur/blur.cpp
 --- a/plugins/blur/blur.cpp	2026-12-03 07:26:56.232194516 -0500
 +++ b/plugins/blur/blur.cpp	2026-12-03 07:27:25.505459978 -0500
-@@ -1,8 +1,11 @@
+@@ -1,8 +1,13 @@
  #include <wayfire/per-output-plugin.hpp>
++#include <algorithm>
  #include <memory>
  #include <list>
 +#include <wayfire/config/config-manager.hpp>
  #include <wayfire/config/types.hpp>
++#include <wayfire/nonstd/wlroots-full.hpp>
  #include <wayfire/plugin.hpp>
 +#include <wayfire/toplevel-view.hpp>
 +#include <wayfire/toplevel.hpp>
  #include <wayfire/view.hpp>
  #include <wayfire/matcher.hpp>
  #include <wayfire/output.hpp>
-@@ -222,6 +225,100 @@
+@@ -222,6 +227,132 @@
  
                  wf::geometry_t render_geometry = wf::construct_box(wf::origin(bounding_box), render_size);
                  render_geometry = data.target.aligned_geometry_from_geometry_box(render_geometry);
@@ -484,6 +486,38 @@ diff -ruN a/plugins/blur/blur.cpp b/plugins/blur/blur.cpp
 +                                    corner_radius * static_cast<float>(std::min(sx, sy));
 +                                self->provider()->set_clip_region(
 +                                    clip_rect, scaled_radius, data.target.scale);
++                            }
++                        }
++                    } else if (auto *surf = view->get_wlr_surface())
++                    {
++                        if (auto *popup = wlr_xdg_popup_try_from_wlr_surface(surf))
++                        {
++                            auto *xdg = popup->base;
++                            auto surf_root = view->get_surface_root_node();
++                            wf::geometry_t surf_bbox = surf_root ? surf_root->get_bounding_box() : wf::geometry_t{0, 0, 0, 0};
++                            if (xdg && xdg->geometry.width > 0 && xdg->geometry.height > 0 &&
++                                surf->current.width > 0 && surf->current.height > 0 &&
++                                surf_bbox.width > 0.0 && surf_bbox.height > 0.0 &&
++                                render_geometry.width > 0.0 && render_geometry.height > 0.0)
++                            {
++                                // Clip xdg_popup blur & noise to xdg_surface.geometry so CSD
++                                // drop-shadow/padding margins outside the menu frame stay clean.
++                                const double sx = render_geometry.width / surf_bbox.width;
++                                const double sy = render_geometry.height / surf_bbox.height;
++                                const double gx = std::clamp(static_cast<double>(xdg->geometry.x), 0.0, surf_bbox.width);
++                                const double gy = std::clamp(static_cast<double>(xdg->geometry.y), 0.0, surf_bbox.height);
++                                const double gw = std::min(static_cast<double>(xdg->geometry.width), surf_bbox.width - gx);
++                                const double gh = std::min(static_cast<double>(xdg->geometry.height), surf_bbox.height - gy);
++                                if (gw > 0.0 && gh > 0.0)
++                                {
++                                    wf::geometry_t clip_rect = {
++                                        render_geometry.x + gx * sx,
++                                        render_geometry.y + gy * sy,
++                                        gw * sx,
++                                        gh * sy,
++                                    };
++                                    self->provider()->set_clip_region(clip_rect, 0.0f, data.target.scale);
++                                }
 +                            }
 +                        }
 +                    }
@@ -581,3 +615,13 @@ diff -ruN a/plugins/blur/kawase.cpp b/plugins/blur/kawase.cpp
      }
  };
  
+diff -ruN a/plugins/blur/meson.build b/plugins/blur/meson.build
+--- a/plugins/blur/meson.build	2026-12-03 07:26:57.000000000 -0500
++++ b/plugins/blur/meson.build	2026-12-04 14:50:15.000000000 -0500
+@@ -9,5 +9,5 @@
+ blur = shared_module('blur', ['blur.cpp'],
+      link_with: blur_base,
+      include_directories: [wayfire_api_inc, wayfire_conf_inc],
+-     dependencies: [wlroots, pixman, wfconfig, plugin_pch_dep],
++     dependencies: [wlroots, pixman, wfconfig, wf_protos, plugin_pch_dep],
+      install: true, install_dir: join_paths(get_option('libdir'), 'wayfire'))
