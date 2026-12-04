@@ -1012,6 +1012,7 @@ impl VerticalSwitcher {
             title_area.set_hexpand(true);
             title_area.set_halign(Align::Fill);
             title_area.set_valign(Align::Center);
+            title_area.style_context().add_class("kanso-title-4");
             title_area
                 .style_context()
                 .add_class("kanso-vswitcher-title");
@@ -1811,6 +1812,7 @@ fn build_vertical_nav_button(icon_name: &str) -> (Button, Label) {
 
     let count_label = Label::new(None);
     count_label.set_valign(Align::Center);
+    count_label.style_context().add_class("kanso-subtitle");
     count_label
         .style_context()
         .add_class("kanso-vswitcher-nav-count");

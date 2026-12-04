@@ -3,6 +3,7 @@ use gtk::prelude::*;
 use gtk::{CssProvider, StyleContext, STYLE_PROVIDER_PRIORITY_USER};
 use kanso_settings_core::acrylic::{read_theme_mode, render_default_tokens_css, ThemeMode};
 use kanso_settings_core::paths::KansoPaths;
+use kanso_settings_core::typography::load_typography_css;
 use std::fs;
 
 const APP_CSS_BODY: &str = r#"
@@ -17,24 +18,15 @@ window.kanso-settings-window {
     padding: 14px 10px 14px 10px;
 }
 
-.title-4 {
-    font-size: 1.3rem;
-}
-
 .kanso-brand-title {
-    font-size: 1.2rem;
-    font-weight: 700;
     color: @kanso_fg;
 }
 
 .kanso-brand-subtitle {
-    font-size: 0.825rem;
     color: @kanso_fg_muted;
 }
 
 .kanso-nav-section {
-    font-size: 0.75rem;
-    font-weight: 700;
     color: @kanso_fg_muted;
     margin-top: 12px;
     margin-bottom: 4px;
@@ -76,13 +68,10 @@ list.kanso-nav-list row.kanso-nav-header-row:selected {
 }
 
 .kanso-page-title {
-    font-size: 1.65rem;
-    font-weight: 700;
     color: @kanso_fg;
 }
 
 .kanso-page-subtitle {
-    font-size: 0.9rem;
     color: @kanso_fg_muted;
 }
 
@@ -94,8 +83,6 @@ list.kanso-nav-list row.kanso-nav-header-row:selected {
 }
 
 .kanso-card-title {
-    font-size: 1.05rem;
-    font-weight: 700;
     color: @kanso_fg;
 }
 
@@ -106,20 +93,14 @@ separator.kanso-card-sep {
 }
 
 .kanso-setting-title {
-    font-size: 0.975rem;
-    font-weight: 600;
     color: @kanso_fg;
 }
 
 .kanso-muted {
-    font-size: 0.9rem;
     color: @kanso_fg_muted;
 }
 
 .kanso-value-badge {
-    font-family: monospace;
-    font-size: 0.9rem;
-    font-weight: 600;
     color: @kanso_fg;
     background-color: @kanso_hover;
     border: 1px solid @kanso_border;
@@ -128,9 +109,6 @@ separator.kanso-card-sep {
 }
 
 entry.kanso-value-entry {
-    font-family: monospace;
-    font-size: 0.9rem;
-    font-weight: 600;
     color: @kanso_fg;
     background-color: @kanso_hover;
     border: 1px solid @kanso_border;
@@ -144,7 +122,6 @@ entry.kanso-value-entry:focus {
 }
 
 .kanso-unit-label {
-    font-size: 0.825rem;
     color: @kanso_fg_muted;
     min-width: 18px;
 }
@@ -197,21 +174,15 @@ separator.kanso-accent-sep {
 }
 
 .kanso-color-trigger-hex {
-    font-family: monospace;
-    font-size: 0.9rem;
-    font-weight: 600;
     color: @kanso_fg_muted;
     margin-left: 2px;
 }
 
 .kanso-color-scope-title {
-    font-size: 0.9rem;
-    font-weight: 600;
     color: @kanso_fg;
 }
 
 .kanso-color-scope-sub {
-    font-size: 0.825rem;
     color: @kanso_fg_muted;
 }
 
@@ -231,14 +202,10 @@ entry.kanso-hex-invalid:focus {
 
 button.kanso-color-mode-btn {
     padding: 4px 10px;
-    font-size: 0.9rem;
     min-height: 24px;
 }
 
 .kanso-color-chan-label {
-    font-family: monospace;
-    font-size: 0.9rem;
-    font-weight: 700;
     color: @kanso_fg_muted;
 }
 
@@ -269,10 +236,6 @@ button.kanso-btn-active {
     background-color: @kanso_bg_elevated;
     border-top: 1px solid @kanso_border;
     padding: 6px 24px;
-}
-
-.kanso-footer-status {
-    font-size: 0.825rem;
 }
 
 button.kanso-icon-btn-sm {
@@ -371,23 +334,16 @@ list.kanso-font-list row:selected {
 .kanso-status-ok {
     color: @kanso_accent;
     font-weight: 600;
-    font-size: 0.9rem;
 }
 
 .kanso-status-warn {
     color: @kanso_urgent;
     font-weight: 600;
-    font-size: 0.9rem;
 }
 
 .kanso-pkg-row {
     padding: 6px 8px;
     border-bottom: 1px solid @kanso_border;
-}
-
-.kanso-mono {
-    font-family: monospace;
-    font-size: 0.9rem;
 }
 
 button.kanso-curve-option {
@@ -412,13 +368,10 @@ button.kanso-curve-option.kanso-curve-option-active:hover {
 }
 
 .kanso-curve-title {
-    font-size: 0.975rem;
-    font-weight: 600;
     color: @kanso_fg;
 }
 
 .kanso-curve-subtitle {
-    font-size: 0.825rem;
     color: @kanso_fg_muted;
 }
 
@@ -450,7 +403,6 @@ button.kanso-display-pill {
     border: 1px solid @kanso_border;
     border-radius: 8px;
     padding: 5px 11px;
-    font-size: 0.9rem;
 }
 
 button.kanso-display-pill:hover {
@@ -484,13 +436,10 @@ window.kanso-identify-window {
 }
 
 .kanso-identify-name {
-    font-size: 1.05rem;
-    font-weight: 700;
     color: #f4f4f6;
 }
 
 .kanso-identify-meta {
-    font-size: 0.85rem;
     color: rgba(244, 244, 246, 0.72);
 }
 "#;
@@ -515,7 +464,8 @@ pub fn reload_provider(provider: &CssProvider, paths: &KansoPaths) {
     let token_defs = fs::read_to_string(&active_tokens_file)
         .or_else(|_| fs::read_to_string(paths.tokens_css()))
         .unwrap_or_else(|_| render_default_tokens_css(mode));
+    let typography_defs = load_typography_css(paths);
 
-    let css = format!("{token_defs}\n{APP_CSS_BODY}");
+    let css = format!("{token_defs}\n{typography_defs}\n{APP_CSS_BODY}");
     let _ = provider.load_from_data(css.as_bytes());
 }

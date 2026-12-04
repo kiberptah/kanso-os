@@ -74,6 +74,10 @@ impl KansoSwitcherPaths {
         self.kanso_dir().join("tokens-light.css")
     }
 
+    pub fn typography_css(&self) -> PathBuf {
+        self.kanso_dir().join("typography.css")
+    }
+
     pub fn theme_state(&self) -> PathBuf {
         self.kanso_dir().join("theme-state")
     }
@@ -246,6 +250,7 @@ pub fn fingerprint_theme_files(paths: &KansoSwitcherPaths) -> u64 {
         paths.tokens_css(),
         paths.tokens_dark_css(),
         paths.tokens_light_css(),
+        paths.typography_css(),
         paths.config_dir().join("gtk-3.0").join("settings.ini"),
     ];
 

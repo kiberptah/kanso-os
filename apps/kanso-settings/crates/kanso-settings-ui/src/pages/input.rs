@@ -189,6 +189,7 @@ pub fn build_input_page(paths: KansoPaths) -> BuiltPage {
     let curve_header = GtkBox::new(Orientation::Vertical, 2);
     let curve_heading = Label::new(Some("Acceleration Curve"));
     curve_heading.set_halign(Align::Start);
+    curve_heading.style_context().add_class("kanso-body-strong");
     curve_heading
         .style_context()
         .add_class("kanso-setting-title");
@@ -198,6 +199,7 @@ pub fn build_input_page(paths: KansoPaths) -> BuiltPage {
     curve_desc.set_halign(Align::Start);
     curve_desc.set_xalign(0.0);
     curve_desc.set_line_wrap(true);
+    curve_desc.style_context().add_class("kanso-caption");
     curve_desc.style_context().add_class("kanso-muted");
     curve_header.pack_start(&curve_heading, false, false, 0);
     curve_header.pack_start(&curve_desc, false, false, 0);
@@ -372,12 +374,14 @@ pub fn build_input_page(paths: KansoPaths) -> BuiltPage {
         let name_lbl = Label::new(Some(curve.name()));
         name_lbl.set_halign(Align::Start);
         name_lbl.set_xalign(0.0);
+        name_lbl.style_context().add_class("kanso-body-strong");
         name_lbl.style_context().add_class("kanso-curve-title");
 
         let sub_lbl = Label::new(Some(curve.subtitle()));
         sub_lbl.set_halign(Align::Start);
         sub_lbl.set_xalign(0.0);
         sub_lbl.set_line_wrap(true);
+        sub_lbl.style_context().add_class("kanso-micro");
         sub_lbl.style_context().add_class("kanso-curve-subtitle");
 
         text_col.pack_start(&name_lbl, false, false, 0);

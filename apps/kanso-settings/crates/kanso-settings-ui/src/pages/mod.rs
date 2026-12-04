@@ -629,6 +629,8 @@ impl EditableSlider {
         entry.set_width_chars(6);
         entry.set_max_width_chars(8);
         entry.set_alignment(1.0);
+        entry.style_context().add_class("kanso-caption-strong");
+        entry.style_context().add_class("kanso-monospace");
         entry.style_context().add_class("kanso-value-entry");
         disable_scroll_wheel(&entry);
 
@@ -649,6 +651,7 @@ impl EditableSlider {
         if let Some(u) = unit {
             let unit_lbl = Label::new(Some(u));
             unit_lbl.set_halign(Align::Start);
+            unit_lbl.style_context().add_class("kanso-micro");
             unit_lbl.style_context().add_class("kanso-unit-label");
             ctrl.pack_start(&unit_lbl, false, false, 0);
         }
@@ -890,6 +893,7 @@ pub fn make_page_scaffold(title: &str, subtitle: &str) -> (ScrolledWindow, GtkBo
         sub_lbl.set_halign(Align::Start);
         sub_lbl.set_line_wrap(true);
         sub_lbl.set_xalign(0.0);
+        sub_lbl.style_context().add_class("kanso-caption");
         sub_lbl.style_context().add_class("kanso-page-subtitle");
         header.pack_start(&sub_lbl, false, false, 0);
     }
@@ -926,8 +930,8 @@ pub fn make_page_scaffold_with_undo(
     let status_lbl = Label::new(Some(initial_status));
     status_lbl.set_halign(Align::Start);
     status_lbl.set_ellipsize(gtk::pango::EllipsizeMode::End);
+    status_lbl.style_context().add_class("kanso-micro-strong");
     status_lbl.style_context().add_class("kanso-status-ok");
-    status_lbl.style_context().add_class("kanso-footer-status");
 
     let btn_box = GtkBox::new(Orientation::Horizontal, 4);
     btn_box.set_valign(Align::Center);
@@ -974,6 +978,7 @@ pub fn make_card(title: &str, subtitle: Option<&str>) -> GtkBox {
 
     let heading = Label::new(Some(title));
     heading.set_halign(Align::Start);
+    heading.style_context().add_class("kanso-subheading");
     heading.style_context().add_class("kanso-card-title");
     card.pack_start(&heading, false, false, 0);
 
@@ -983,6 +988,7 @@ pub fn make_card(title: &str, subtitle: Option<&str>) -> GtkBox {
             sub_lbl.set_halign(Align::Start);
             sub_lbl.set_line_wrap(true);
             sub_lbl.set_xalign(0.0);
+            sub_lbl.style_context().add_class("kanso-caption");
             sub_lbl.style_context().add_class("kanso-muted");
             card.pack_start(&sub_lbl, false, false, 0);
         }
@@ -1010,6 +1016,7 @@ pub fn make_setting_row(title: &str, description: &str) -> (GtkBox, GtkBox) {
 
     let title_lbl = Label::new(Some(title));
     title_lbl.set_halign(Align::Start);
+    title_lbl.style_context().add_class("kanso-body-strong");
     title_lbl.style_context().add_class("kanso-setting-title");
     left.pack_start(&title_lbl, false, false, 0);
 
@@ -1018,6 +1025,7 @@ pub fn make_setting_row(title: &str, description: &str) -> (GtkBox, GtkBox) {
         desc_lbl.set_halign(Align::Start);
         desc_lbl.set_line_wrap(true);
         desc_lbl.set_xalign(0.0);
+        desc_lbl.style_context().add_class("kanso-caption");
         desc_lbl.style_context().add_class("kanso-muted");
         left.pack_start(&desc_lbl, false, false, 0);
     }

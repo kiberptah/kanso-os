@@ -1,5 +1,6 @@
 /* Kanso OS — GTK4 Translucent Acrylic Overlay */
 @import url("../kanso/tokens.css");
+@import url("../kanso/typography.css");
 
 window.background:not(.popup):not(.tooltip):not(.menu) {
     background-color: @kanso_bg;
@@ -25,14 +26,6 @@ headerbar:backdrop,
     background-image: none;
     border-bottom: none;
     box-shadow: none;
-}
-
-/* Title-4 (1.3rem / 13pt bold at default 10pt UI font) window header titles */
-headerbar .title,
-.titlebar .title,
-windowtitle > .title {
-    font-size: 1.3rem;
-    font-weight: 700;
 }
 
 /* Inset top light bevel on GTK4 CSD glassy headers (matches pixdecor top_bevel_width/color) */

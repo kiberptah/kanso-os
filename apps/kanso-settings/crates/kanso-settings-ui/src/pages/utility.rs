@@ -50,6 +50,7 @@ pub fn build_utility_page(cat: &'static UtilityCategory) -> BuiltPage {
     );
     let feedback_lbl = Label::new(Some(""));
     feedback_lbl.set_halign(Align::Start);
+    feedback_lbl.style_context().add_class("kanso-caption");
     feedback_lbl.style_context().add_class("kanso-muted");
 
     for tool in cat.tools {
@@ -99,6 +100,7 @@ fn populate_status_async(container: &GtkBox, refresh_btn: &Button, category_id: 
     if container.children().is_empty() {
         let lbl = Label::new(Some("Checking system status…"));
         lbl.set_halign(Align::Start);
+        lbl.style_context().add_class("kanso-caption");
         lbl.style_context().add_class("kanso-muted");
         container.pack_start(&lbl, false, false, 0);
         container.show_all();
@@ -133,6 +135,7 @@ fn render_status_rows(container: &GtkBox, summary: Vec<(String, String)>) {
     if summary.is_empty() {
         let lbl = Label::new(Some("Ready."));
         lbl.set_halign(Align::Start);
+        lbl.style_context().add_class("kanso-caption");
         lbl.style_context().add_class("kanso-muted");
         container.pack_start(&lbl, false, false, 0);
     } else {
@@ -141,6 +144,7 @@ fn render_status_rows(container: &GtkBox, summary: Vec<(String, String)>) {
             let k_lbl = Label::new(Some(&k));
             k_lbl.set_halign(Align::Start);
             k_lbl.set_valign(Align::Start);
+            k_lbl.style_context().add_class("kanso-body-strong");
             k_lbl.style_context().add_class("kanso-setting-title");
 
             let v_lbl = Label::new(Some(&v));
@@ -148,6 +152,7 @@ fn render_status_rows(container: &GtkBox, summary: Vec<(String, String)>) {
             v_lbl.set_xalign(1.0);
             v_lbl.set_line_wrap(true);
             v_lbl.set_selectable(true);
+            v_lbl.style_context().add_class("kanso-caption");
             v_lbl.style_context().add_class("kanso-muted");
 
             row.pack_start(&k_lbl, false, false, 0);

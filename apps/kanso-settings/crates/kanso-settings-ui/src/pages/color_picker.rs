@@ -211,6 +211,10 @@ impl ColorPickerButton {
         let shade_label = Label::new(Some(&state.borrow().hex_upper()));
         shade_label
             .style_context()
+            .add_class("kanso-caption-strong");
+        shade_label.style_context().add_class("kanso-monospace");
+        shade_label
+            .style_context()
             .add_class("kanso-color-trigger-hex");
         shade_label.set_valign(Align::Center);
         shade_label.set_halign(Align::Start);
@@ -276,6 +280,7 @@ impl ColorPickerButton {
         }
 
         let hex_lbl = Label::new(Some("Hex"));
+        hex_lbl.style_context().add_class("kanso-caption");
         hex_lbl.style_context().add_class("kanso-muted");
         hex_lbl.set_valign(Align::Center);
 
@@ -283,6 +288,8 @@ impl ColorPickerButton {
         hex_entry.set_text(&state.borrow().hex());
         hex_entry.set_max_length(9);
         hex_entry.set_placeholder_text(Some("#rrggbb"));
+        hex_entry.style_context().add_class("kanso-caption-strong");
+        hex_entry.style_context().add_class("kanso-monospace");
         hex_entry.style_context().add_class("kanso-value-entry");
         hex_entry.style_context().add_class("kanso-color-hex-entry");
         hex_entry.set_hexpand(true);
@@ -344,11 +351,15 @@ impl ColorPickerButton {
         scope_title.set_xalign(0.0);
         scope_title
             .style_context()
+            .add_class("kanso-caption-strong");
+        scope_title
+            .style_context()
             .add_class("kanso-color-scope-title");
 
         let scope_sub_lbl = Label::new(Some(scope_subtitle(mode, same_for_both)));
         scope_sub_lbl.set_halign(Align::Start);
         scope_sub_lbl.set_xalign(0.0);
+        scope_sub_lbl.style_context().add_class("kanso-micro");
         scope_sub_lbl
             .style_context()
             .add_class("kanso-color-scope-sub");
@@ -875,6 +886,7 @@ fn style_mode_toggle(rgb_btn: &Button, hsv_btn: &Button, is_rgb: bool) {
     for b in [rgb_btn, hsv_btn] {
         b.style_context().remove_class("kanso-btn-active");
         b.style_context().remove_class("kanso-btn-secondary");
+        b.style_context().add_class("kanso-caption");
         b.style_context().add_class("kanso-color-mode-btn");
     }
     if is_rgb {
@@ -924,6 +936,8 @@ fn make_channel_row(
     let row = GtkBox::new(Orientation::Horizontal, 6);
 
     let lbl = Label::new(Some(label));
+    lbl.style_context().add_class("kanso-caption-heading");
+    lbl.style_context().add_class("kanso-monospace");
     lbl.style_context().add_class("kanso-color-chan-label");
     lbl.set_width_chars(2);
     lbl.set_xalign(0.0);
@@ -938,6 +952,8 @@ fn make_channel_row(
     entry.set_max_width_chars(4);
     entry.set_max_length(4);
     entry.set_alignment(1.0);
+    entry.style_context().add_class("kanso-caption-strong");
+    entry.style_context().add_class("kanso-monospace");
     entry.style_context().add_class("kanso-value-entry");
     entry.set_valign(Align::Center);
 
@@ -947,6 +963,7 @@ fn make_channel_row(
 
     if !unit.is_empty() {
         let unit_lbl = Label::new(Some(unit));
+        unit_lbl.style_context().add_class("kanso-micro");
         unit_lbl.style_context().add_class("kanso-unit-label");
         unit_lbl.set_xalign(0.0);
         unit_lbl.set_valign(Align::Center);

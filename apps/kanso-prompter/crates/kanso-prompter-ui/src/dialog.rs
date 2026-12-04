@@ -120,6 +120,7 @@ impl PromptDialog {
         message_label.set_line_wrap(true);
         message_label.set_line_wrap_mode(WrapMode::WordChar);
         message_label.set_max_width_chars(38);
+        message_label.style_context().add_class("kanso-title-4");
         message_label
             .style_context()
             .add_class("kanso-prompter-message");
@@ -130,6 +131,7 @@ impl PromptDialog {
         description_label.set_line_wrap(true);
         description_label.set_line_wrap_mode(WrapMode::WordChar);
         description_label.set_max_width_chars(46);
+        description_label.style_context().add_class("kanso-body");
         description_label
             .style_context()
             .add_class("kanso-prompter-description");
@@ -155,6 +157,7 @@ impl PromptDialog {
         warning_label.set_xalign(0.0);
         warning_label.set_line_wrap(true);
         warning_label.set_max_width_chars(44);
+        warning_label.style_context().add_class("kanso-body-medium");
         warning_label
             .style_context()
             .add_class("kanso-prompter-warning-label");
@@ -170,6 +173,9 @@ impl PromptDialog {
         password_label.set_halign(Align::Start);
         password_label
             .style_context()
+            .add_class("kanso-body-strong");
+        password_label
+            .style_context()
             .add_class("kanso-prompter-field-label");
         let password_entry = make_password_entry("Enter password");
         pw_group.pack_start(&password_label, false, false, 0);
@@ -179,6 +185,7 @@ impl PromptDialog {
         let confirm_box = GtkBox::new(Orientation::Vertical, 5);
         let confirm_label = Label::new(Some("Confirm password"));
         confirm_label.set_halign(Align::Start);
+        confirm_label.style_context().add_class("kanso-body-strong");
         confirm_label
             .style_context()
             .add_class("kanso-prompter-field-label");
@@ -197,6 +204,7 @@ impl PromptDialog {
             .style_context()
             .add_class("kanso-prompter-strength");
         let strength_label = Label::new(None);
+        strength_label.style_context().add_class("kanso-caption");
         strength_label
             .style_context()
             .add_class("kanso-prompter-hint");
@@ -210,6 +218,7 @@ impl PromptDialog {
         feedback_label.set_xalign(0.0);
         feedback_label.set_line_wrap(true);
         feedback_label.set_max_width_chars(48);
+        feedback_label.style_context().add_class("kanso-caption");
         password_section.pack_start(&feedback_label, false, false, 0);
 
         root.pack_start(&password_section, false, false, 0);

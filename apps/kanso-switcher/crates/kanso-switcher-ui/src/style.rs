@@ -20,6 +20,146 @@ const FALLBACK_TOKENS: &str = r#"
 @define-color kanso_urgent       #f87171;
 "#;
 
+const FALLBACK_TYPOGRAPHY: &str = r#"
+.kanso-large-title,
+.large-title {
+    font-size: 2.4rem;
+    font-weight: 300;
+}
+
+.kanso-title-1,
+.title-1 {
+    font-size: 2.0rem;
+    font-weight: 800;
+}
+
+.kanso-page-title {
+    font-size: 1.65rem;
+    font-weight: 700;
+}
+
+.kanso-title-2,
+.title-2 {
+    font-size: 1.5rem;
+    font-weight: 800;
+}
+
+.kanso-title-3,
+.title-3 {
+    font-size: 1.5rem;
+    font-weight: 700;
+}
+
+.kanso-title-4,
+.title-4,
+headerbar .title,
+.titlebar .title,
+windowtitle > .title {
+    font-size: 1.3rem;
+    font-weight: 700;
+}
+
+.kanso-subtitle {
+    font-size: 1.2rem;
+    font-weight: 700;
+}
+
+.kanso-heading,
+.heading {
+    font-size: 1.1rem;
+    font-weight: 700;
+}
+
+.kanso-subheading {
+    font-size: 1.05rem;
+    font-weight: 700;
+}
+
+.kanso-body-lg,
+.body {
+    font-size: 1.1rem;
+    font-weight: 400;
+}
+
+.kanso-body {
+    font-size: 1.0rem;
+    font-weight: 400;
+}
+
+.kanso-body-medium {
+    font-size: 1.0rem;
+    font-weight: 500;
+}
+
+.kanso-body-strong {
+    font-size: 0.975rem;
+    font-weight: 600;
+}
+
+.kanso-caption-heading,
+.caption-heading {
+    font-size: 0.9rem;
+    font-weight: 700;
+}
+
+.kanso-caption-strong {
+    font-size: 0.9rem;
+    font-weight: 600;
+}
+
+.kanso-caption,
+.caption {
+    font-size: 0.9rem;
+    font-weight: 400;
+}
+
+.kanso-micro-heading {
+    font-size: 0.825rem;
+    font-weight: 700;
+}
+
+.kanso-micro-strong {
+    font-size: 0.825rem;
+    font-weight: 600;
+}
+
+.kanso-micro-medium {
+    font-size: 0.825rem;
+    font-weight: 500;
+}
+
+.kanso-micro {
+    font-size: 0.825rem;
+    font-weight: 400;
+}
+
+.kanso-overline {
+    font-size: 0.75rem;
+    font-weight: 700;
+}
+
+.kanso-monospace,
+.monospace {
+    font-family: monospace;
+}
+
+.h1 {
+    font-size: 2.0rem;
+}
+
+.h2 {
+    font-size: 1.6rem;
+}
+
+.h3 {
+    font-size: 1.1rem;
+}
+
+.welcome {
+    font-size: 1.0rem;
+}
+"#;
+
 const STATIC_SWITCHER_CSS: &str = r#"
 window.kanso-switcher-window,
 window.kanso-switcher-backdrop {
@@ -83,8 +223,6 @@ window.kanso-switcher-backdrop {
 
 .kanso-switcher-caption {
     color: @kanso_fg;
-    font-weight: 700;
-    font-size: 1.3rem;
     margin-top: 0px;
     margin-bottom: 0px;
     padding: 0px;
@@ -226,7 +364,6 @@ window.kanso-vswitcher-backdrop {
 .kanso-vswitcher-title {
     color: @kanso_fg;
     font-weight: 600;
-    font-size: 1.3rem;
     margin: 0px;
     padding: 0px;
 }
@@ -268,8 +405,6 @@ button.kanso-vswitcher-nav-btn.empty:hover {
 }
 
 .kanso-vswitcher-nav-count {
-    font-size: 1.2rem;
-    font-weight: 700;
     color: inherit;
 }
 
@@ -321,8 +456,11 @@ pub fn reload_provider(provider: &CssProvider, paths: &KansoSwitcherPaths) {
     let token_defs = fs::read_to_string(&active_tokens_file)
         .or_else(|_| fs::read_to_string(paths.tokens_css()))
         .unwrap_or_else(|_| FALLBACK_TOKENS.to_string());
+    let typography_defs = fs::read_to_string(paths.typography_css())
+        .or_else(|_| fs::read_to_string("/etc/skel/.config/kanso/typography.css"))
+        .unwrap_or_else(|_| FALLBACK_TYPOGRAPHY.to_string());
 
-    let css = format!("{token_defs}\n{STATIC_SWITCHER_CSS}");
+    let css = format!("{token_defs}\n{typography_defs}\n{STATIC_SWITCHER_CSS}");
     let _ = provider.load_from_data(css.as_bytes());
 }
 

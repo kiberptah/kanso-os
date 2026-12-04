@@ -323,6 +323,7 @@ impl LauncherDaemon {
         apps_title.set_halign(Align::Start);
         apps_title.set_valign(Align::Center);
         apps_title.set_hexpand(true);
+        apps_title.style_context().add_class("kanso-micro-heading");
         apps_title.style_context().add_class("kanso-pane-title");
 
         let switch_group = GtkBox::new(Orientation::Horizontal, 2);
@@ -1574,6 +1575,7 @@ impl LauncherDaemon {
             self.pinned_canvas_height = min_h;
             self.pinned_fixed.set_size_request(canvas_w, min_h);
             let empty = Label::new(Some("Right-click any app to pin it here"));
+            empty.style_context().add_class("kanso-caption");
             empty.style_context().add_class("kanso-pinned-empty");
             empty.set_size_request(canvas_w - 24, -1);
             empty.set_justify(gtk::Justification::Center);
@@ -3088,6 +3090,7 @@ fn build_grid_toggle_button() -> Button {
     let btn = Button::new();
     btn.set_relief(ReliefStyle::None);
     btn.set_can_focus(false);
+    btn.style_context().add_class("kanso-micro-strong");
     btn.style_context().add_class("kanso-grid-toggle-btn");
 
     let hbox = GtkBox::new(Orientation::Horizontal, 5);
@@ -3119,6 +3122,7 @@ fn build_power_menu_item(action: &PowerActionDescriptor) -> MenuItem {
     label.set_halign(Align::Start);
     label.set_xalign(0.0);
     label.set_hexpand(true);
+    label.style_context().add_class("kanso-body-medium");
     label.style_context().add_class("kanso-power-item-label");
 
     hbox.pack_start(&icon, false, false, 0);
@@ -3155,11 +3159,12 @@ fn build_category_section_header_row(
     label.set_hexpand(true);
     label.set_max_width_chars(1);
     label.set_ellipsize(EllipsizeMode::End);
-    label.style_context().add_class("title-4");
+    label.style_context().add_class("kanso-title-4");
     label.style_context().add_class("kanso-category-label");
 
     let count_label = Label::new(Some(&count.to_string()));
     count_label.set_halign(Align::End);
+    count_label.style_context().add_class("kanso-micro");
     count_label
         .style_context()
         .add_class("kanso-category-count");
@@ -3183,6 +3188,7 @@ fn build_section_header_row(title: &str, is_first: bool) -> ListBoxRow {
 
     let label = Label::new(Some(title));
     label.set_halign(Align::Start);
+    label.style_context().add_class("kanso-micro-heading");
     label
         .style_context()
         .add_class("kanso-section-header-label");
@@ -3216,6 +3222,7 @@ fn build_app_row(
     title.set_hexpand(true);
     title.set_max_width_chars(1);
     title.set_ellipsize(EllipsizeMode::End);
+    title.style_context().add_class("kanso-body-medium");
     title.style_context().add_class("kanso-app-title");
     text_box.pack_start(&title, false, false, 0);
 
@@ -3227,6 +3234,7 @@ fn build_app_row(
             subtitle.set_hexpand(true);
             subtitle.set_max_width_chars(1);
             subtitle.set_ellipsize(EllipsizeMode::End);
+            subtitle.style_context().add_class("kanso-micro");
             subtitle.style_context().add_class("kanso-app-subtitle");
             text_box.pack_start(&subtitle, false, false, 0);
         }

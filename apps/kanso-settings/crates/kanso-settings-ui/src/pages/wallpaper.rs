@@ -111,17 +111,20 @@ pub fn build_wallpaper_page(paths: KansoPaths) -> BuiltPage {
 
     let active_name = Label::new(Some(&wallpaper_display_name(&current_wp)));
     active_name.set_halign(Align::Start);
+    active_name.style_context().add_class("kanso-body-strong");
     active_name.style_context().add_class("kanso-setting-title");
 
     let active_path = Label::new(Some(&current_wp.display().to_string()));
     active_path.set_halign(Align::Start);
     active_path.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
+    active_path.style_context().add_class("kanso-caption");
     active_path.style_context().add_class("kanso-muted");
 
     let status_lbl = Label::new(Some(
         "Ready — select a Kanso backdrop or custom image below.",
     ));
     status_lbl.set_halign(Align::Start);
+    status_lbl.style_context().add_class("kanso-caption-strong");
     status_lbl.style_context().add_class("kanso-status-ok");
 
     meta_col.pack_start(&active_name, false, false, 0);
@@ -307,6 +310,7 @@ fn build_wallpaper_tile(
     img.set_size_request(220, 124);
     let lbl = Label::new(Some(label));
     lbl.set_halign(Align::Center);
+    lbl.style_context().add_class("kanso-body-strong");
     lbl.style_context().add_class("kanso-setting-title");
 
     vbox.pack_start(&img, false, false, 0);

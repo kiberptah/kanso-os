@@ -153,6 +153,7 @@ pub fn build_displays_page(paths: KansoPaths) -> BuiltPage {
     pending_label.set_xalign(0.0);
     pending_label.set_hexpand(true);
     pending_label.set_line_wrap(true);
+    pending_label.style_context().add_class("kanso-body-strong");
     pending_label
         .style_context()
         .add_class("kanso-setting-title");
@@ -173,6 +174,7 @@ pub fn build_displays_page(paths: KansoPaths) -> BuiltPage {
     empty_notice_lbl.set_halign(Align::Start);
     empty_notice_lbl.set_xalign(0.0);
     empty_notice_lbl.set_line_wrap(true);
+    empty_notice_lbl.style_context().add_class("kanso-caption");
     empty_notice_lbl.style_context().add_class("kanso-muted");
     empty_notice_box.pack_start(&empty_notice_lbl, false, false, 0);
     body.pack_start(&empty_notice_box, false, false, 0);
@@ -185,6 +187,7 @@ pub fn build_displays_page(paths: KansoPaths) -> BuiltPage {
     let arrange_title_col = GtkBox::new(Orientation::Vertical, 2);
     let arrange_title = Label::new(Some("Display Arrangement"));
     arrange_title.set_halign(Align::Start);
+    arrange_title.style_context().add_class("kanso-subheading");
     arrange_title.style_context().add_class("kanso-card-title");
     let arrange_sub = Label::new(Some(
         "Click a display to configure it, or drag monitors to arrange their relative positions.",
@@ -192,6 +195,7 @@ pub fn build_displays_page(paths: KansoPaths) -> BuiltPage {
     arrange_sub.set_halign(Align::Start);
     arrange_sub.set_xalign(0.0);
     arrange_sub.set_line_wrap(true);
+    arrange_sub.style_context().add_class("kanso-caption");
     arrange_sub.style_context().add_class("kanso-muted");
     arrange_title_col.pack_start(&arrange_title, false, false, 0);
     arrange_title_col.pack_start(&arrange_sub, false, false, 0);
@@ -260,11 +264,13 @@ pub fn build_displays_page(paths: KansoPaths) -> BuiltPage {
     let detail_hdr = GtkBox::new(Orientation::Vertical, 2);
     let detail_title = Label::new(Some("Selected Display"));
     detail_title.set_halign(Align::Start);
+    detail_title.style_context().add_class("kanso-subheading");
     detail_title.style_context().add_class("kanso-card-title");
     let detail_subtitle = Label::new(None);
     detail_subtitle.set_halign(Align::Start);
     detail_subtitle.set_xalign(0.0);
     detail_subtitle.set_line_wrap(true);
+    detail_subtitle.style_context().add_class("kanso-caption");
     detail_subtitle.style_context().add_class("kanso-muted");
     detail_hdr.pack_start(&detail_title, false, false, 0);
     detail_hdr.pack_start(&detail_subtitle, false, false, 0);
@@ -276,11 +282,13 @@ pub fn build_displays_page(paths: KansoPaths) -> BuiltPage {
     enabled_txt.set_hexpand(true);
     let enabled_lbl = Label::new(Some("Enable Display"));
     enabled_lbl.set_halign(Align::Start);
+    enabled_lbl.style_context().add_class("kanso-body-strong");
     enabled_lbl.style_context().add_class("kanso-setting-title");
     let enabled_desc = Label::new(Some("Turn this display output on or off."));
     enabled_desc.set_halign(Align::Start);
     enabled_desc.set_xalign(0.0);
     enabled_desc.set_line_wrap(true);
+    enabled_desc.style_context().add_class("kanso-caption");
     enabled_desc.style_context().add_class("kanso-muted");
     enabled_txt.pack_start(&enabled_lbl, false, false, 0);
     enabled_txt.pack_start(&enabled_desc, false, false, 0);
@@ -296,6 +304,10 @@ pub fn build_displays_page(paths: KansoPaths) -> BuiltPage {
         "Preferred main monitor for apps and XWayland fullscreen games.",
     );
     let primary_badge = Label::new(Some("Primary"));
+    primary_badge
+        .style_context()
+        .add_class("kanso-caption-strong");
+    primary_badge.style_context().add_class("kanso-monospace");
     primary_badge.style_context().add_class("kanso-value-badge");
     let primary_btn = Button::with_label("Make Primary");
     primary_btn.style_context().add_class("kanso-btn-secondary");
@@ -330,11 +342,13 @@ pub fn build_displays_page(paths: KansoPaths) -> BuiltPage {
     let scale_header = GtkBox::new(Orientation::Vertical, 2);
     let scale_title = Label::new(Some("Scale"));
     scale_title.set_halign(Align::Start);
+    scale_title.style_context().add_class("kanso-body-strong");
     scale_title.style_context().add_class("kanso-setting-title");
     let scale_desc = Label::new(Some("Recommended: 100% · Looks like 1920 × 1080"));
     scale_desc.set_halign(Align::Start);
     scale_desc.set_xalign(0.0);
     scale_desc.set_line_wrap(true);
+    scale_desc.style_context().add_class("kanso-caption");
     scale_desc.style_context().add_class("kanso-muted");
     scale_header.pack_start(&scale_title, false, false, 0);
     scale_header.pack_start(&scale_desc, false, false, 0);
@@ -375,6 +389,7 @@ pub fn build_displays_page(paths: KansoPaths) -> BuiltPage {
     vrr_txt.set_hexpand(true);
     let vrr_lbl = Label::new(Some("Variable Refresh Rate (Adaptive Sync)"));
     vrr_lbl.set_halign(Align::Start);
+    vrr_lbl.style_context().add_class("kanso-body-strong");
     vrr_lbl.style_context().add_class("kanso-setting-title");
     let vrr_desc = Label::new(Some(
         "Enable FreeSync / G-Sync dynamic refresh on supported displays.",
@@ -382,6 +397,7 @@ pub fn build_displays_page(paths: KansoPaths) -> BuiltPage {
     vrr_desc.set_halign(Align::Start);
     vrr_desc.set_xalign(0.0);
     vrr_desc.set_line_wrap(true);
+    vrr_desc.style_context().add_class("kanso-caption");
     vrr_desc.style_context().add_class("kanso-muted");
     vrr_txt.pack_start(&vrr_lbl, false, false, 0);
     vrr_txt.pack_start(&vrr_desc, false, false, 0);
@@ -441,6 +457,7 @@ pub fn build_displays_page(paths: KansoPaths) -> BuiltPage {
     gpu_val_lbl.set_halign(Align::End);
     gpu_val_lbl.set_xalign(1.0);
     gpu_val_lbl.set_line_wrap(true);
+    gpu_val_lbl.style_context().add_class("kanso-caption");
     gpu_val_lbl.style_context().add_class("kanso-muted");
     gpu_ctrl.pack_start(&gpu_val_lbl, false, false, 0);
     sys_card.pack_start(&gpu_row, false, false, 0);
@@ -450,6 +467,7 @@ pub fn build_displays_page(paths: KansoPaths) -> BuiltPage {
     panel_val_lbl.set_halign(Align::End);
     panel_val_lbl.set_xalign(1.0);
     panel_val_lbl.set_line_wrap(true);
+    panel_val_lbl.style_context().add_class("kanso-caption");
     panel_val_lbl.style_context().add_class("kanso-muted");
     panel_ctrl.pack_start(&panel_val_lbl, false, false, 0);
     sys_card.pack_start(&panel_row, false, false, 0);
@@ -458,6 +476,7 @@ pub fn build_displays_page(paths: KansoPaths) -> BuiltPage {
     let kanshi_val_lbl = Label::new(Some("—"));
     kanshi_val_lbl.set_halign(Align::End);
     kanshi_val_lbl.set_xalign(1.0);
+    kanshi_val_lbl.style_context().add_class("kanso-caption");
     kanshi_val_lbl.style_context().add_class("kanso-muted");
     kanshi_ctrl.pack_start(&kanshi_val_lbl, false, false, 0);
     sys_card.pack_start(&kanshi_row, false, false, 0);
@@ -632,6 +651,7 @@ pub fn build_displays_page(paths: KansoPaths) -> BuiltPage {
                         format!("{} · {} (Off)", i + 1, head.short_label())
                     };
                     let btn = Button::with_label(&pill_lbl);
+                    btn.style_context().add_class("kanso-caption");
                     btn.style_context().add_class("kanso-display-pill");
                     if i == sel {
                         btn.style_context().add_class("kanso-display-pill-active");
@@ -799,6 +819,7 @@ pub fn build_displays_page(paths: KansoPaths) -> BuiltPage {
                     format_scale_percent(preset)
                 };
                 let btn = Button::with_label(&lbl);
+                btn.style_context().add_class("kanso-caption");
                 btn.style_context().add_class("kanso-display-pill");
                 if is_cur {
                     btn.style_context().add_class("kanso-display-pill-active");
@@ -1514,6 +1535,7 @@ fn show_keep_or_revert_dialog(
 
     let title = Label::new(Some("Keep these display settings?"));
     title.set_halign(Align::Start);
+    title.style_context().add_class("kanso-subheading");
     title.style_context().add_class("kanso-card-title");
 
     let countdown_lbl = Label::new(Some(&format!(
@@ -1523,6 +1545,7 @@ fn show_keep_or_revert_dialog(
     countdown_lbl.set_xalign(0.0);
     countdown_lbl.set_line_wrap(true);
     countdown_lbl.set_max_width_chars(46);
+    countdown_lbl.style_context().add_class("kanso-caption");
     countdown_lbl.style_context().add_class("kanso-muted");
 
     content.pack_start(&title, false, false, 0);
@@ -1722,6 +1745,7 @@ fn show_identify_overlays(
         info_col.set_valign(Align::Center);
         let name_lbl = Label::new(Some(&head.short_label()));
         name_lbl.set_halign(Align::Start);
+        name_lbl.style_context().add_class("kanso-subheading");
         name_lbl.style_context().add_class("kanso-identify-name");
 
         let (pw, ph) = head.active_pixel_size();
@@ -1735,6 +1759,7 @@ fn show_identify_overlays(
         );
         let meta_lbl = Label::new(Some(&meta));
         meta_lbl.set_halign(Align::Start);
+        meta_lbl.style_context().add_class("kanso-micro");
         meta_lbl.style_context().add_class("kanso-identify-meta");
 
         info_col.pack_start(&name_lbl, false, false, 0);

@@ -639,11 +639,244 @@ def check_tokens(res: LintResult, _strict: bool) -> None:
         res.ok("Acrylic token defaults in sync (tokens-{dark,light}.css == acrylic.rs)")
 
 
+def parse_css_rules(text: str) -> dict[str, dict[str, str]]:
+    """Parse top-level CSS selector blocks into {selector -> {prop: value}}."""
+    cleaned = re.sub(r"/\*.*?\*/", "", text, flags=re.DOTALL)
+    rules: dict[str, dict[str, str]] = {}
+    for m in re.finditer(r"([^{}]+)\{([^{}]*)\}", cleaned):
+        selectors = [re.sub(r"\s+", " ", s.strip()) for s in m.group(1).split(",") if s.strip()]
+        decls: dict[str, str] = {}
+        for item in m.group(2).split(";"):
+            if ":" not in item:
+                continue
+            prop, val = item.split(":", 1)
+            p = prop.strip().lower()
+            v = re.sub(r"\s+", " ", val.strip())
+            if p and v:
+                decls[p] = v
+        for sel in selectors:
+            rules.setdefault(sel, {}).update(decls)
+    return rules
+
+
+def check_typography(res: LintResult, _strict: bool) -> None:
+    """Enforce single-source-of-truth Kanso typography scale across GTK, Wayfire, and apps."""
+    typo_path = REPO_ROOT / "configs" / "skel" / ".config" / "kanso" / "typography.css"
+    if not typo_path.is_file():
+        res.error("configs/skel/.config/kanso/typography.css is missing")
+        return
+
+    had_error = False
+    typo_text = typo_path.read_text(encoding="utf-8")
+    if not check_balanced_braces(typo_text):
+        res.error("configs/skel/.config/kanso/typography.css: unbalanced curly braces")
+        return
+
+    canonical_rules = parse_css_rules(typo_text)
+
+    # 1. Verify required Kanso roles declare explicit rem font-size + font-weight
+    required_sized_roles = (
+        ".kanso-large-title",
+        ".kanso-title-1",
+        ".kanso-page-title",
+        ".kanso-title-2",
+        ".kanso-title-3",
+        ".kanso-title-4",
+        ".kanso-subtitle",
+        ".kanso-heading",
+        ".kanso-subheading",
+        ".kanso-body-lg",
+        ".kanso-body",
+        ".kanso-body-medium",
+        ".kanso-body-strong",
+        ".kanso-caption-heading",
+        ".kanso-caption-strong",
+        ".kanso-caption",
+        ".kanso-micro-heading",
+        ".kanso-micro-strong",
+        ".kanso-micro-medium",
+        ".kanso-micro",
+        ".kanso-overline",
+    )
+    for role in required_sized_roles:
+        decls = canonical_rules.get(role)
+        if not decls:
+            res.error(f"typography.css: missing required canonical role '{role}'")
+            had_error = True
+            continue
+        sz = decls.get("font-size", "")
+        wt = decls.get("font-weight", "")
+        if not re.fullmatch(r"[0-9]+(?:\.[0-9]+)?rem", sz):
+            res.error(f"typography.css: role '{role}' must set font-size in rem, got '{sz}'")
+            had_error = True
+        if not re.fullmatch(r"[1-9]00", wt):
+            res.error(f"typography.css: role '{role}' must set explicit numeric font-weight, got '{wt}'")
+            had_error = True
+
+    if canonical_rules.get(".kanso-monospace", {}).get("font-family") != "monospace":
+        res.error("typography.css: .kanso-monospace must declare font-family: monospace")
+        had_error = True
+
+    # 2. Verify GTK/Adwaita aliases & window header titles stay bound to canonical Kanso roles
+    expected_aliases = (
+        (".large-title", ".kanso-large-title"),
+        (".title-1", ".kanso-title-1"),
+        (".title-2", ".kanso-title-2"),
+        (".title-3", ".kanso-title-3"),
+        (".title-4", ".kanso-title-4"),
+        ("headerbar .title", ".kanso-title-4"),
+        (".titlebar .title", ".kanso-title-4"),
+        ("windowtitle > .title", ".kanso-title-4"),
+        (".heading", ".kanso-heading"),
+        (".body", ".kanso-body-lg"),
+        (".caption-heading", ".kanso-caption-heading"),
+        (".caption", ".kanso-caption"),
+        (".monospace", ".kanso-monospace"),
+    )
+    for alias, target in expected_aliases:
+        if canonical_rules.get(alias) != canonical_rules.get(target):
+            res.error(
+                f"typography.css: GTK alias '{alias}' ({canonical_rules.get(alias)}) "
+                f"does not match canonical role '{target}' ({canonical_rules.get(target)})"
+            )
+            had_error = True
+
+    # 3. Verify GTK3 & GTK4 overlays import typography.css and don't duplicate header/title rules
+    for gtk_rel in ("configs/skel/.config/gtk-3.0/gtk.css", "configs/skel/.config/gtk-4.0/gtk.css"):
+        gtk_path = REPO_ROOT / gtk_rel
+        if not gtk_path.is_file():
+            res.error(f"Missing {gtk_rel}")
+            had_error = True
+            continue
+        gtk_text = gtk_path.read_text(encoding="utf-8")
+        if '@import url("../kanso/typography.css");' not in gtk_text:
+            res.error(f"{gtk_rel}: must import ../kanso/typography.css")
+            had_error = True
+        gtk_rules = parse_css_rules(gtk_text)
+        for forbidden_dup in (".title-4", "headerbar .title", ".titlebar .title", "windowtitle > .title"):
+            if forbidden_dup in gtk_rules:
+                res.error(
+                    f"{gtk_rel}: duplicates '{forbidden_dup}' locally (must come solely from typography.css)"
+                )
+                had_error = True
+
+    # 4. Reject fixed pt/px font-size declarations in typography.css, GTK overlays, and app style.rs
+    fixed_size_re = re.compile(r"font-size\s*:\s*[0-9]+(?:\.[0-9]+)?\s*(?:pt|px)\b", re.IGNORECASE)
+    css_scan_paths = [
+        typo_path,
+        REPO_ROOT / "configs/skel/.config/gtk-3.0/gtk.css",
+        REPO_ROOT / "configs/skel/.config/gtk-4.0/gtk.css",
+        *sorted((REPO_ROOT / "apps").glob("*/crates/*-ui/src/style.rs")),
+    ]
+    for path in css_scan_paths:
+        if not path.is_file():
+            continue
+        cleaned = re.sub(r"/\*.*?\*/", "", path.read_text(encoding="utf-8"), flags=re.DOTALL)
+        for m in fixed_size_re.finditer(cleaned):
+            rel = path.relative_to(REPO_ROOT).as_posix()
+            res.error(f"{rel}: fixed font-size '{m.group(0)}' detected (use rem or typography.css class)")
+            had_error = True
+
+    # 5. Verify compiled FALLBACK_TYPOGRAPHY constants across all Kanso apps match typography.css
+    fallback_sources = (
+        (
+            REPO_ROOT / "apps/kanso-settings/crates/kanso-settings-core/src/typography.rs",
+            "FALLBACK_TYPOGRAPHY_CSS",
+        ),
+        (
+            REPO_ROOT / "apps/kanso-launcher/crates/kanso-launcher-ui/src/style.rs",
+            "FALLBACK_TYPOGRAPHY",
+        ),
+        (
+            REPO_ROOT / "apps/kanso-switcher/crates/kanso-switcher-ui/src/style.rs",
+            "FALLBACK_TYPOGRAPHY",
+        ),
+        (
+            REPO_ROOT / "apps/kanso-prompter/crates/kanso-prompter-ui/src/style.rs",
+            "FALLBACK_TYPOGRAPHY",
+        ),
+    )
+    for src_path, const_name in fallback_sources:
+        rel = src_path.relative_to(REPO_ROOT).as_posix()
+        if not src_path.is_file():
+            res.error(f"Missing {rel}")
+            had_error = True
+            continue
+        src_text = src_path.read_text(encoding="utf-8")
+        m_const = re.search(
+            rf'const\s+{re.escape(const_name)}\s*:\s*&str\s*=\s*r#"(.*?)"#;',
+            src_text,
+            re.DOTALL,
+        )
+        if not m_const:
+            res.error(f"{rel}: could not locate {const_name} raw string literal")
+            had_error = True
+            continue
+        fb_rules = parse_css_rules(m_const.group(1))
+        if fb_rules != canonical_rules:
+            res.error(
+                f"{rel}: {const_name} drifted from configs/skel/.config/kanso/typography.css"
+            )
+            had_error = True
+
+    # 6. Verify DEFAULT_TITLE_4_SCALE in kanso-settings and wayfire.ini pixdecor title_font match .kanso-title-4
+    title4_sz = canonical_rules.get(".kanso-title-4", {}).get("font-size", "")
+    m_t4 = re.fullmatch(r"([0-9]+(?:\.[0-9]+)?)rem", title4_sz)
+    if m_t4:
+        t4_scale = float(m_t4.group(1))
+        typo_rs = REPO_ROOT / "apps/kanso-settings/crates/kanso-settings-core/src/typography.rs"
+        if typo_rs.is_file():
+            m_def = re.search(
+                r"pub const DEFAULT_TITLE_4_SCALE:\s*f64\s*=\s*([0-9]+(?:\.[0-9]+)?);",
+                typo_rs.read_text(encoding="utf-8"),
+            )
+            if not m_def or abs(float(m_def.group(1)) - t4_scale) > 1e-6:
+                res.error(
+                    f"typography.rs DEFAULT_TITLE_4_SCALE does not match .kanso-title-4 ({t4_scale}rem)"
+                )
+                had_error = True
+
+        gtk_ini = REPO_ROOT / "configs/skel/.config/gtk-3.0/settings.ini"
+        wf_ini = REPO_ROOT / "configs/skel/.config/wayfire.ini"
+        if gtk_ini.is_file() and wf_ini.is_file():
+            m_ui = re.search(r"(?m)^gtk-font-name\s*=\s*.*\s+([0-9]+(?:\.[0-9]+)?)\s*$", gtk_ini.read_text(encoding="utf-8"))
+            m_wf = re.search(r"(?m)^title_font\s*=\s*.*\s+Bold\s+([0-9]+)\s*$", wf_ini.read_text(encoding="utf-8"))
+            if m_ui and m_wf:
+                expected_pt = max(1, round(float(m_ui.group(1)) * t4_scale))
+                actual_pt = int(m_wf.group(1))
+                if actual_pt != expected_pt:
+                    res.error(
+                        f"wayfire.ini pixdecor title_font ({actual_pt}pt) does not match "
+                        f"gtk-font-name ({m_ui.group(1)}pt) * .kanso-title-4 ({t4_scale}rem) = {expected_pt}pt"
+                    )
+                    had_error = True
+
+    # 7. Ensure Kanso UI code uses .kanso-* typography classes instead of raw GTK/Adwaita names
+    legacy_class_re = re.compile(
+        r'\.add_class\(\s*"(large-title|title-[1-4]|heading|body|caption-heading|caption|monospace)"\s*\)'
+    )
+    for rs_path in sorted((REPO_ROOT / "apps").glob("*/crates/*-ui/src/**/*.rs")):
+        text = rs_path.read_text(encoding="utf-8")
+        for m in legacy_class_re.finditer(text):
+            rel = rs_path.relative_to(REPO_ROOT).as_posix()
+            res.error(
+                f"{rel}: uses raw GTK typography class '{m.group(1)}' instead of '.kanso-{m.group(1)}'"
+            )
+            had_error = True
+
+    if not had_error:
+        res.ok(
+            f"typography single source of truth verified ({len(required_sized_roles) + 1} Kanso roles, "
+            f"{len(expected_aliases)} GTK aliases, {len(fallback_sources)} synced app fallbacks)"
+        )
+
+
 CHECKS = {
     "snapshot": check_snapshot,
     "deps": check_deps,
     "configs": check_configs,
     "tokens": check_tokens,
+    "typography": check_typography,
     "icons": check_icons,
     "scripts": check_scripts,
     "changes": check_changes,

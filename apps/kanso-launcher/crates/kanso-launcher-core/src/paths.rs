@@ -73,6 +73,10 @@ impl KansoLauncherPaths {
         self.kanso_config_dir().join("tokens-light.css")
     }
 
+    pub fn typography_css(&self) -> PathBuf {
+        self.kanso_config_dir().join("typography.css")
+    }
+
     pub fn sfwbar_config(&self) -> PathBuf {
         self.config_dir().join("sfwbar").join("sfwbar.config")
     }
@@ -104,13 +108,14 @@ impl KansoLauncherPaths {
         fingerprint_files(&[self.launcher_config(), self.sfwbar_config()])
     }
 
-    /// Lightweight metadata fingerprint covering theme state, CSS tokens, and GTK3 settings.
+    /// Lightweight metadata fingerprint covering theme state, CSS tokens, typography, and GTK3 settings.
     pub fn style_fingerprint(&self) -> u64 {
         fingerprint_files(&[
             self.theme_state(),
             self.tokens_css(),
             self.tokens_dark_css(),
             self.tokens_light_css(),
+            self.typography_css(),
             self.gtk3_settings_ini(),
         ])
     }

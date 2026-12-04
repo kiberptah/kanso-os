@@ -185,6 +185,7 @@ pub fn build_pinned_tile_widget(
             label.set_ellipsize(EllipsizeMode::End);
             label.set_width_chars(1);
             label.set_max_width_chars(1);
+            label.style_context().add_class("kanso-micro-medium");
             label.style_context().add_class("kanso-pinned-tile-label");
 
             tile.pack_start(&icon, true, true, 0);
@@ -215,6 +216,7 @@ pub fn build_context_menu_item(icon_name: &str, label_text: &str, active: bool) 
     label.set_halign(Align::Start);
     label.set_xalign(0.0);
     label.set_hexpand(true);
+    label.style_context().add_class("kanso-body-medium");
     label.style_context().add_class("kanso-context-item-label");
 
     hbox.pack_start(&icon, false, false, 0);

@@ -560,6 +560,7 @@ fn build_main_window(
 
     let brand_title = Label::new(Some("Kanso Settings"));
     brand_title.set_halign(Align::Start);
+    brand_title.style_context().add_class("kanso-subtitle");
     brand_title.style_context().add_class("kanso-brand-title");
 
     let os_name = fs::read_to_string(paths.os_release())
@@ -576,6 +577,7 @@ fn build_main_window(
     let brand_sub = Label::new(Some(&sub_text));
     brand_sub.set_halign(Align::Start);
     brand_sub.set_ellipsize(gtk::pango::EllipsizeMode::End);
+    brand_sub.style_context().add_class("kanso-micro");
     brand_sub.style_context().add_class("kanso-brand-subtitle");
 
     brand_box.pack_start(&brand_title, false, false, 0);
@@ -870,6 +872,7 @@ fn add_section_header(list: &ListBox, title: &str) {
 
     let lbl = Label::new(Some(title));
     lbl.set_halign(Align::Start);
+    lbl.style_context().add_class("kanso-overline");
     lbl.style_context().add_class("kanso-nav-section");
     row.add(&lbl);
     list.add(&row);
@@ -891,7 +894,7 @@ fn add_category_row(
     let lbl = Label::new(Some(label));
     lbl.set_halign(Align::Start);
     lbl.set_ellipsize(gtk::pango::EllipsizeMode::End);
-    lbl.style_context().add_class("title-4");
+    lbl.style_context().add_class("kanso-title-4");
 
     hbox.pack_start(&icon, false, false, 0);
     hbox.pack_start(&lbl, true, true, 0);

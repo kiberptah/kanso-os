@@ -26,6 +26,146 @@ const FALLBACK_TOKENS: &str = r#"
 @define-color popover_bg_color   #282828;
 "#;
 
+const FALLBACK_TYPOGRAPHY: &str = r#"
+.kanso-large-title,
+.large-title {
+    font-size: 2.4rem;
+    font-weight: 300;
+}
+
+.kanso-title-1,
+.title-1 {
+    font-size: 2.0rem;
+    font-weight: 800;
+}
+
+.kanso-page-title {
+    font-size: 1.65rem;
+    font-weight: 700;
+}
+
+.kanso-title-2,
+.title-2 {
+    font-size: 1.5rem;
+    font-weight: 800;
+}
+
+.kanso-title-3,
+.title-3 {
+    font-size: 1.5rem;
+    font-weight: 700;
+}
+
+.kanso-title-4,
+.title-4,
+headerbar .title,
+.titlebar .title,
+windowtitle > .title {
+    font-size: 1.3rem;
+    font-weight: 700;
+}
+
+.kanso-subtitle {
+    font-size: 1.2rem;
+    font-weight: 700;
+}
+
+.kanso-heading,
+.heading {
+    font-size: 1.1rem;
+    font-weight: 700;
+}
+
+.kanso-subheading {
+    font-size: 1.05rem;
+    font-weight: 700;
+}
+
+.kanso-body-lg,
+.body {
+    font-size: 1.1rem;
+    font-weight: 400;
+}
+
+.kanso-body {
+    font-size: 1.0rem;
+    font-weight: 400;
+}
+
+.kanso-body-medium {
+    font-size: 1.0rem;
+    font-weight: 500;
+}
+
+.kanso-body-strong {
+    font-size: 0.975rem;
+    font-weight: 600;
+}
+
+.kanso-caption-heading,
+.caption-heading {
+    font-size: 0.9rem;
+    font-weight: 700;
+}
+
+.kanso-caption-strong {
+    font-size: 0.9rem;
+    font-weight: 600;
+}
+
+.kanso-caption,
+.caption {
+    font-size: 0.9rem;
+    font-weight: 400;
+}
+
+.kanso-micro-heading {
+    font-size: 0.825rem;
+    font-weight: 700;
+}
+
+.kanso-micro-strong {
+    font-size: 0.825rem;
+    font-weight: 600;
+}
+
+.kanso-micro-medium {
+    font-size: 0.825rem;
+    font-weight: 500;
+}
+
+.kanso-micro {
+    font-size: 0.825rem;
+    font-weight: 400;
+}
+
+.kanso-overline {
+    font-size: 0.75rem;
+    font-weight: 700;
+}
+
+.kanso-monospace,
+.monospace {
+    font-family: monospace;
+}
+
+.h1 {
+    font-size: 2.0rem;
+}
+
+.h2 {
+    font-size: 1.6rem;
+}
+
+.h3 {
+    font-size: 1.1rem;
+}
+
+.welcome {
+    font-size: 1.0rem;
+}
+"#;
+
 const STATIC_LAUNCHER_CSS: &str = r#"
 window.kanso-launcher-window,
 window.kanso-launcher-backdrop,
@@ -121,8 +261,6 @@ button.kanso-rail-btn.active {
 }
 
 .kanso-pane-title {
-    font-size: 0.825rem;
-    font-weight: 700;
     color: @kanso_fg_muted;
 }
 
@@ -169,8 +307,6 @@ button.kanso-grid-toggle-btn {
     min-height: 24px;
     padding: 1px 8px;
     margin: 0px;
-    font-size: 0.825rem;
-    font-weight: 600;
 }
 
 button.kanso-grid-toggle-btn:hover {
@@ -250,7 +386,6 @@ menuitem.kanso-power-item-danger:focus .kanso-power-item-icon {
 
 .kanso-power-item-label,
 .kanso-context-item-label {
-    font-weight: 500;
     color: @kanso_fg;
 }
 
@@ -303,8 +438,6 @@ list.kanso-app-list row.kanso-section-header-row.kanso-section-header-first {
 }
 
 .kanso-section-header-label {
-    font-size: 0.825rem;
-    font-weight: 700;
     color: @kanso_fg_muted;
 }
 
@@ -327,13 +460,10 @@ list.kanso-app-list row.kanso-category-section-row.kanso-section-header-first {
 }
 
 .kanso-category-label {
-    font-weight: 700;
-    font-size: 1.3rem;
     color: @kanso_fg;
 }
 
 .kanso-category-count {
-    font-size: 0.825rem;
     color: @kanso_fg_muted;
 }
 
@@ -342,12 +472,10 @@ list.kanso-app-list row.kanso-category-section-row.kanso-section-header-first {
 }
 
 .kanso-app-title {
-    font-weight: 500;
     color: @kanso_fg;
 }
 
 .kanso-app-subtitle {
-    font-size: 0.825rem;
     color: @kanso_fg_muted;
 }
 
@@ -362,7 +490,6 @@ list.kanso-app-list row.kanso-category-section-row.kanso-section-header-first {
 
 .kanso-pinned-empty {
     color: @kanso_fg_muted;
-    font-size: 0.9rem;
     padding: 18px;
 }
 
@@ -401,8 +528,6 @@ list.kanso-app-list row.kanso-category-section-row.kanso-section-header-first {
 }
 
 .kanso-pinned-tile-label {
-    font-size: 0.825rem;
-    font-weight: 500;
     color: @kanso_fg;
 }
 
@@ -495,6 +620,9 @@ pub fn reload_provider(
     let token_defs = fs::read_to_string(&active_tokens_file)
         .or_else(|_| fs::read_to_string(paths.tokens_css()))
         .unwrap_or_else(|_| FALLBACK_TOKENS.to_string());
+    let typography_defs = fs::read_to_string(paths.typography_css())
+        .or_else(|_| fs::read_to_string("/etc/skel/.config/kanso/typography.css"))
+        .unwrap_or_else(|_| FALLBACK_TYPOGRAPHY.to_string());
 
     let [r_tl, r_tr, r_br, r_bl] = geo.corner_radii;
     let [b_t, b_r, b_b, b_l] = geo.border_widths;
@@ -524,7 +652,7 @@ pub fn reload_provider(
 "#
     );
 
-    let css = format!("{token_defs}\n{STATIC_LAUNCHER_CSS}\n{frame_css}");
+    let css = format!("{token_defs}\n{typography_defs}\n{STATIC_LAUNCHER_CSS}\n{frame_css}");
     if css != state.last_css {
         let _ = provider.load_from_data(css.as_bytes());
         state.last_css = css;

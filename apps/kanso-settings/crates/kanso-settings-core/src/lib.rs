@@ -9,4 +9,5 @@ pub mod instance;
 pub mod paths;
 pub mod taskbar;
 pub mod tools;
+pub mod typography;
 pub mod updates;

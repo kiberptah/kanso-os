@@ -295,7 +295,7 @@ impl HorizontalSwitcher {
         caption_area.add_events(
             EventMask::BUTTON_PRESS_MASK | EventMask::SCROLL_MASK | EventMask::SMOOTH_SCROLL_MASK,
         );
-        caption_area.style_context().add_class("title-4");
+        caption_area.style_context().add_class("kanso-title-4");
         caption_area
             .style_context()
             .add_class("kanso-switcher-caption");

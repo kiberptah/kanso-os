@@ -63,6 +63,10 @@ impl KansoPrompterPaths {
         self.kanso_dir().join("tokens-light.css")
     }
 
+    pub fn typography_css(&self) -> PathBuf {
+        self.kanso_dir().join("typography.css")
+    }
+
     pub fn gtk3_settings_ini(&self) -> PathBuf {
         self.config_dir().join("gtk-3.0").join("settings.ini")
     }

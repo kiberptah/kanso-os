@@ -77,6 +77,14 @@ impl KansoPaths {
         self.kanso_dir().join("tokens-light.css")
     }
 
+    pub fn typography_css(&self) -> PathBuf {
+        self.kanso_dir().join("typography.css")
+    }
+
+    pub fn skel_typography_css(&self) -> PathBuf {
+        self.sys_root.join("etc/skel/.config/kanso/typography.css")
+    }
+
     pub fn gtk3_settings_ini(&self) -> PathBuf {
         self.config_dir().join("gtk-3.0").join("settings.ini")
     }

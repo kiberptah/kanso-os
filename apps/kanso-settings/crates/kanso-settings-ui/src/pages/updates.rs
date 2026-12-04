@@ -44,6 +44,10 @@ pub fn build_updates_page(paths: KansoPaths) -> BuiltPage {
         "Pinned Arch Linux Archive / staged mirror date managed by kanso-mirrorlist.",
     );
     let snapshot_val = Label::new(Some("Checking..."));
+    snapshot_val
+        .style_context()
+        .add_class("kanso-caption-strong");
+    snapshot_val.style_context().add_class("kanso-monospace");
     snapshot_val.style_context().add_class("kanso-value-badge");
     snap_ctrl.pack_start(&snapshot_val, false, false, 0);
     status_card.pack_start(&snap_row, false, false, 0);
@@ -53,6 +57,8 @@ pub fn build_updates_page(paths: KansoPaths) -> BuiltPage {
         "[kanso] must sit above [extra] to preserve patched Wayfire and custom packages.",
     );
     let repo_val = Label::new(Some("Checking..."));
+    repo_val.style_context().add_class("kanso-caption-strong");
+    repo_val.style_context().add_class("kanso-monospace");
     repo_val.style_context().add_class("kanso-value-badge");
     repo_ctrl.pack_start(&repo_val, false, false, 0);
     status_card.pack_start(&repo_row, false, false, 0);
@@ -61,6 +67,7 @@ pub fn build_updates_page(paths: KansoPaths) -> BuiltPage {
     let status_lbl = Label::new(Some("Ready to check for staged updates."));
     status_lbl.set_halign(Align::Start);
     status_lbl.set_line_wrap(true);
+    status_lbl.style_context().add_class("kanso-caption");
     status_lbl.style_context().add_class("kanso-muted");
 
     let check_btn = Button::with_label("Check for Updates");
@@ -90,6 +97,7 @@ pub fn build_updates_page(paths: KansoPaths) -> BuiltPage {
         initial_space.root.total_gib()
     )));
     root_desc.set_halign(Align::Start);
+    root_desc.style_context().add_class("kanso-body-strong");
     root_desc.style_context().add_class("kanso-setting-title");
     let root_bar = ProgressBar::new();
     root_bar.set_fraction(initial_space.root.used_fraction());
@@ -111,6 +119,7 @@ pub fn build_updates_page(paths: KansoPaths) -> BuiltPage {
             .unwrap_or_else(|| "ESP (/boot): not mounted".to_string()),
     ));
     esp_desc.set_halign(Align::Start);
+    esp_desc.style_context().add_class("kanso-body-strong");
     esp_desc.style_context().add_class("kanso-setting-title");
     let esp_bar = ProgressBar::new();
     esp_bar.set_fraction(
@@ -134,6 +143,9 @@ pub fn build_updates_page(paths: KansoPaths) -> BuiltPage {
         "Click 'Check for Updates' to inspect pending updates.",
     ));
     placeholder_notice.set_halign(Align::Start);
+    placeholder_notice
+        .style_context()
+        .add_class("kanso-caption");
     placeholder_notice.style_context().add_class("kanso-muted");
     notices_box.pack_start(&placeholder_notice, false, false, 0);
     notes_card.pack_start(&notices_box, false, false, 0);
@@ -147,6 +159,7 @@ pub fn build_updates_page(paths: KansoPaths) -> BuiltPage {
     let pkg_list_box = GtkBox::new(Orientation::Vertical, 4);
     let placeholder_pkg = Label::new(Some("No check performed yet."));
     placeholder_pkg.set_halign(Align::Start);
+    placeholder_pkg.style_context().add_class("kanso-caption");
     placeholder_pkg.style_context().add_class("kanso-muted");
     pkg_list_box.pack_start(&placeholder_pkg, false, false, 0);
     pkg_card.pack_start(&pkg_list_box, false, false, 0);
@@ -309,6 +322,7 @@ fn populate_report(refs: &UpdateUiRefs, report: &UpdateCheckReport) {
         )));
         header.set_halign(Align::Start);
         header.set_line_wrap(true);
+        header.style_context().add_class("kanso-body-strong");
         header.style_context().add_class("kanso-setting-title");
         refs.notices_box.pack_start(&header, false, false, 0);
 
@@ -316,6 +330,7 @@ fn populate_report(refs: &UpdateUiRefs, report: &UpdateCheckReport) {
             let lbl = Label::new(Some(&format!("• {item}")));
             lbl.set_halign(Align::Start);
             lbl.set_line_wrap(true);
+            lbl.style_context().add_class("kanso-caption");
             lbl.style_context().add_class("kanso-muted");
             refs.notices_box.pack_start(&lbl, false, false, 0);
         }
@@ -327,6 +342,7 @@ fn populate_report(refs: &UpdateUiRefs, report: &UpdateCheckReport) {
         ));
         reboot.set_halign(Align::Start);
         reboot.set_line_wrap(true);
+        reboot.style_context().add_class("kanso-caption-strong");
         reboot.style_context().add_class("kanso-status-warn");
         refs.notices_box.pack_start(&reboot, false, false, 2);
     }
@@ -337,6 +353,7 @@ fn populate_report(refs: &UpdateUiRefs, report: &UpdateCheckReport) {
         ));
         kr.set_halign(Align::Start);
         kr.set_line_wrap(true);
+        kr.style_context().add_class("kanso-caption-strong");
         kr.style_context().add_class("kanso-status-ok");
         refs.notices_box.pack_start(&kr, false, false, 2);
     }
@@ -345,6 +362,7 @@ fn populate_report(refs: &UpdateUiRefs, report: &UpdateCheckReport) {
         let w = Label::new(Some(&format!("Warning: {warn}")));
         w.set_halign(Align::Start);
         w.set_line_wrap(true);
+        w.style_context().add_class("kanso-caption-strong");
         w.style_context().add_class("kanso-status-warn");
         refs.notices_box.pack_start(&w, false, false, 2);
     }
@@ -352,6 +370,7 @@ fn populate_report(refs: &UpdateUiRefs, report: &UpdateCheckReport) {
     if refs.notices_box.children().is_empty() {
         let ok = Label::new(Some("No advisories or warnings for the current snapshot."));
         ok.set_halign(Align::Start);
+        ok.style_context().add_class("kanso-caption-strong");
         ok.style_context().add_class("kanso-status-ok");
         refs.notices_box.pack_start(&ok, false, false, 0);
     }
@@ -368,6 +387,7 @@ fn populate_report(refs: &UpdateUiRefs, report: &UpdateCheckReport) {
             report.check_method
         )));
         up_to_date.set_halign(Align::Start);
+        up_to_date.style_context().add_class("kanso-caption-strong");
         up_to_date.style_context().add_class("kanso-status-ok");
         refs.pkg_list_box.pack_start(&up_to_date, false, false, 0);
         refs.status_lbl.set_text("System is up to date.");
@@ -386,16 +406,19 @@ fn populate_report(refs: &UpdateUiRefs, report: &UpdateCheckReport) {
 
             let name_lbl = Label::new(Some(&pkg.name));
             name_lbl.set_halign(Align::Start);
+            name_lbl.style_context().add_class("kanso-body-strong");
             name_lbl.style_context().add_class("kanso-setting-title");
 
             let ver_lbl = Label::new(Some(&format!("{} → {}", pkg.old_version, pkg.new_version)));
             ver_lbl.set_halign(Align::End);
-            ver_lbl.style_context().add_class("kanso-mono");
+            ver_lbl.style_context().add_class("kanso-caption");
+            ver_lbl.style_context().add_class("kanso-monospace");
             ver_lbl.style_context().add_class("kanso-muted");
 
             row.pack_start(&name_lbl, true, true, 0);
             if pkg.requires_reboot {
                 let tag = Label::new(Some("Reboot"));
+                tag.style_context().add_class("kanso-caption-strong");
                 tag.style_context().add_class("kanso-status-warn");
                 row.pack_start(&tag, false, false, 0);
             }

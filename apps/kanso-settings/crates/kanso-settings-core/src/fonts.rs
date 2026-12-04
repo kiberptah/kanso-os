@@ -426,10 +426,11 @@ pub fn apply_font_config(
         actions.push(write_or_plan(&paths.swaync_style(), &updated, dry_run)?);
     }
 
-    // 6. Wayfire pixdecor title_font (title-4: Bold, proportional 1.3x of UI font, e.g. 10pt -> 13pt)
+    // 6. Wayfire pixdecor title_font (mirrors .kanso-title-4 scale from typography.css, e.g. 1.3x -> 10pt -> 13pt)
     if paths.wayfire_ini().is_file() {
         let text = fs::read_to_string(paths.wayfire_ini())?;
-        let title_pt = ((ui_sz * 1.3).round() as i32).max(1);
+        let title_4_scale = crate::typography::title_4_scale(paths);
+        let title_pt = ((ui_sz * title_4_scale).round() as i32).max(1);
         let title_font_val = format!("{ui_fam} Bold {title_pt}");
         let updates = BTreeMap::from([(
             "pixdecor".to_string(),
@@ -905,6 +906,22 @@ mod tests {
         assert!(actions2
             .iter()
             .any(|a| a.starts_with("[UNCHANGED]") && a.contains("sfwbar.config")));
+
+        // Custom .kanso-title-4 scale in ~/.config/kanso/typography.css drives pixdecor title_font.
+        fs::create_dir_all(paths.kanso_dir()).unwrap();
+        fs::write(
+            paths.typography_css(),
+            ".kanso-title-4, .title-4 { font-size: 1.5rem; font-weight: 700; }\n",
+        )
+        .unwrap();
+        let custom_base = FontConfig {
+            ui_size: 10.0,
+            ..larger
+        };
+        apply_font_config(&paths, &custom_base, false).unwrap();
+        assert!(fs::read_to_string(paths.wayfire_ini())
+            .unwrap()
+            .contains("title_font = Inter Bold 15"));
     }
 
     #[test]

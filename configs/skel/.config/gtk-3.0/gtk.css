@@ -1,5 +1,6 @@
 /* Kanso OS — GTK3 Neutral Grayscale Acrylic Overlay (layered cleanly over adw-gtk-theme) */
 @import url("../kanso/tokens.css");
+@import url("../kanso/typography.css");
 
 window.background:not(.popup):not(.tooltip):not(.menu),
 dialog.background,
@@ -32,52 +33,6 @@ headerbar:backdrop,
     background-image: none;
     border-bottom: none;
     box-shadow: none;
-}
-
-/* Dynamic typography scale (10pt system UI font as 1rem reference point).
- * Overrides adw-gtk3's legacy fixed-pt classes so GTK3 apps scale with system font size. */
-.large-title {
-    font-size: 2.4rem;
-}
-
-.title-1,
-.h1 {
-    font-size: 2.0rem;
-}
-
-.h2 {
-    font-size: 1.6rem;
-}
-
-.title-2,
-.title-3 {
-    font-size: 1.5rem;
-}
-
-.title-4 {
-    font-size: 1.3rem;
-}
-
-.heading,
-.body,
-.h3 {
-    font-size: 1.1rem;
-}
-
-.welcome {
-    font-size: 1.0rem;
-}
-
-.caption-heading,
-.caption {
-    font-size: 0.9rem;
-}
-
-/* Title-4 (1.3rem / 13pt bold at default 10pt UI font) window header titles */
-headerbar .title,
-.titlebar .title {
-    font-size: 1.3rem;
-    font-weight: 700;
 }
 
 /* Inset top light bevel on GTK3 CSD glassy headers (matches pixdecor top_bevel_width/color) */

@@ -1,0 +1,169 @@
+/* Kanso OS — Shared Dynamic Typography Scale
+ * Single source of truth for text styles and relative rem sizing across GTK3, GTK4,
+ * and native Kanso apps (kanso-settings, kanso-launcher, kanso-switcher, kanso-prompter).
+ *
+ * Anchor: 1rem = system UI font size (default: Google Sans 10pt in settings.ini / gsettings).
+ *
+ * Conventions:
+ *   1. Expand freely by adding new `.kanso-*` semantic classes here instead of hardcoding
+ *      font sizes in individual apps.
+ *   2. Standard GTK / Adwaita classes (`.large-title`, `.title-1`..`.title-4`, `.heading`,
+ *      `.body`, `.caption-heading`, `.caption`, `.monospace`) are aliased onto Kanso's
+ *      canonical rules so third-party GTK3/GTK4 apps scale dynamically instead of staying
+ *      stuck at upstream fixed `pt` sizes.
+ *   3. Every canonical role declares both `font-size` and `font-weight` explicitly so Kanso
+ *      never silently depends on `adw-gtk3` theme internals.
+ *   4. `.kanso-title-4` is the single source of truth for CSD window headers (`headerbar .title`,
+ *      `.titlebar .title`, `windowtitle > .title`) and Wayfire `pixdecor` (`title_font` read
+ *      dynamically by `kanso-settings`).
+ */
+
+/* ---------------- Display & Title Hierarchy ---------------- */
+
+.kanso-large-title,
+.large-title {
+    font-size: 2.4rem;
+    font-weight: 300;
+}
+
+.kanso-title-1,
+.title-1 {
+    font-size: 2.0rem;
+    font-weight: 800;
+}
+
+.kanso-page-title {
+    font-size: 1.65rem;
+    font-weight: 700;
+}
+
+.kanso-title-2,
+.title-2 {
+    font-size: 1.5rem;
+    font-weight: 800;
+}
+
+.kanso-title-3,
+.title-3 {
+    font-size: 1.5rem;
+    font-weight: 700;
+}
+
+.kanso-title-4,
+.title-4,
+headerbar .title,
+.titlebar .title,
+windowtitle > .title {
+    font-size: 1.3rem;
+    font-weight: 700;
+}
+
+.kanso-subtitle {
+    font-size: 1.2rem;
+    font-weight: 700;
+}
+
+/* ---------------- Section, Card & Body Hierarchy ---------------- */
+
+.kanso-heading,
+.heading {
+    font-size: 1.1rem;
+    font-weight: 700;
+}
+
+.kanso-subheading {
+    font-size: 1.05rem;
+    font-weight: 700;
+}
+
+.kanso-body-lg,
+.body {
+    font-size: 1.1rem;
+    font-weight: 400;
+}
+
+.kanso-body {
+    font-size: 1.0rem;
+    font-weight: 400;
+}
+
+.kanso-body-medium {
+    font-size: 1.0rem;
+    font-weight: 500;
+}
+
+.kanso-body-strong {
+    font-size: 0.975rem;
+    font-weight: 600;
+}
+
+/* ---------------- Caption, Micro & Overline Hierarchy ---------------- */
+
+.kanso-caption-heading,
+.caption-heading {
+    font-size: 0.9rem;
+    font-weight: 700;
+}
+
+.kanso-caption-strong {
+    font-size: 0.9rem;
+    font-weight: 600;
+}
+
+.kanso-caption,
+.caption {
+    font-size: 0.9rem;
+    font-weight: 400;
+}
+
+.kanso-micro-heading {
+    font-size: 0.825rem;
+    font-weight: 700;
+}
+
+.kanso-micro-strong {
+    font-size: 0.825rem;
+    font-weight: 600;
+}
+
+.kanso-micro-medium {
+    font-size: 0.825rem;
+    font-weight: 500;
+}
+
+.kanso-micro {
+    font-size: 0.825rem;
+    font-weight: 400;
+}
+
+.kanso-overline {
+    font-size: 0.75rem;
+    font-weight: 700;
+}
+
+/* ---------------- Monospace Utility ---------------- */
+
+.kanso-monospace,
+.monospace {
+    font-family: monospace;
+}
+
+/* ---------------- Legacy GTK3 / Granite Compatibility Scale ----------------
+ * Preserve upstream font-weight for third-party GTK3 apps while replacing
+ * fixed pt sizes with dynamic rem multipliers. */
+
+.h1 {
+    font-size: 2.0rem;
+}
+
+.h2 {
+    font-size: 1.6rem;
+}
+
+.h3 {
+    font-size: 1.1rem;
+}
+
+.welcome {
+    font-size: 1.0rem;
+}
