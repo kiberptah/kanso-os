@@ -1,0 +1,415 @@
+diff --git a/src/deco-button.cpp b/src/deco-button.cpp
+index c1ca135..ad0d736 100644
+--- a/src/deco-button.cpp
++++ b/src/deco-button.cpp
+@@ -18,11 +18,13 @@ button_t::button_t(pixdecor_theme_t& t, std::function<void()> damage) :
+ {}
+ 
+ wf::dimensions_t button_t::set_button_type(button_type_t type,
+-    wf::dimensions_t logical_size, double icon_offset_x)
++    wf::dimensions_t logical_size, double icon_offset_x,
++    button_corner_edge_t corner_edge)
+ {
+     this->type = type;
+     this->target_size = logical_size;
+     this->icon_offset_x = icon_offset_x;
++    this->corner_edge = corner_edge;
+     this->hover.animate(NORMAL, NORMAL);
+     auto size = update_texture(this->rendered_scale);
+     add_idle_damage();
+@@ -110,6 +112,7 @@ wf::dimensions_t button_t::update_texture(double scale)
+         .border        = 1.0,
+         .scale         = clamped_scale,
+         .icon_offset_x = this->icon_offset_x,
++        .corner_edge   = this->corner_edge,
+     };
+ 
+     auto surfaces = theme.get_button_surface(type, state);
+diff --git a/src/deco-button.hpp b/src/deco-button.hpp
+index d40478e..636b134 100644
+--- a/src/deco-button.hpp
++++ b/src/deco-button.hpp
+@@ -25,6 +25,13 @@ enum button_type_t
+     BUTTON_MINIMIZE,
+ };
+ 
++enum button_corner_edge_t
++{
++    BUTTON_CORNER_NONE  = 0,
++    BUTTON_CORNER_LEFT  = 1,
++    BUTTON_CORNER_RIGHT = 2,
++};
++
+ struct button_surfaces_t
+ {
+     cairo_surface_t *normal  = nullptr;
+@@ -49,7 +56,8 @@ class button_t
+      * potentially other appearance like colors.
+      */
+     wf::dimensions_t set_button_type(button_type_t type,
+-        wf::dimensions_t logical_size = {0, 0}, double icon_offset_x = 0.0);
++        wf::dimensions_t logical_size = {0, 0}, double icon_offset_x = 0.0,
++        button_corner_edge_t corner_edge = BUTTON_CORNER_NONE);
+ 
+     /** @return The type of the button */
+     button_type_t get_button_type() const;
+@@ -100,6 +108,8 @@ class button_t
+     wf::dimensions_t target_size{0, 0};
+     /* Horizontal inward glyph nudge in logical pixels */
+     double icon_offset_x = 0.0;
++    /* Outer window corner edge touched by this button, if any */
++    button_corner_edge_t corner_edge = BUTTON_CORNER_NONE;
+ 
+     wf::wl_idle_call idle_damage;
+     /** Damage button the next time the main loop goes idle */
+diff --git a/src/deco-layout.cpp b/src/deco-layout.cpp
+index 46da96a..500b6ef 100644
+--- a/src/deco-layout.cpp
++++ b/src/deco-layout.cpp
+@@ -157,6 +157,7 @@ wf::geometry_t pixdecor_layout_t::create_left_buttons(int width, int radius)
+     {
+         auto type = buttons[idx];
+         const bool is_outer_corner = (idx == 0);
++        const button_corner_edge_t corner_edge = is_outer_corner ? BUTTON_CORNER_LEFT : BUTTON_CORNER_NONE;
+         const int btn_w = base_btn_w + (is_outer_corner ? corner_extra : 0);
+         const double nudge_x = is_outer_corner ? (0.5 * corner_extra) : 0.0;
+ 
+@@ -165,7 +166,8 @@ wf::geometry_t pixdecor_layout_t::create_left_buttons(int width, int radius)
+         button_geometry.y      = (radius * 2) + button_y_offset;
+ 
+         auto button_area  = std::make_unique<decoration_area_t>(button_geometry, damage_callback, theme);
+-        auto surface_size = button_area->as_button().set_button_type(type, {btn_w, header_h}, nudge_x);
++        auto surface_size = button_area->as_button().set_button_type(
++            type, {btn_w, header_h}, nudge_x, corner_edge);
+         if (surface_size.width > 0 && surface_size.height > 0 &&
+             (surface_size.width != btn_w || surface_size.height != header_h))
+         {
+@@ -174,7 +176,7 @@ wf::geometry_t pixdecor_layout_t::create_left_buttons(int width, int radius)
+             button_geometry.y      = std::round((header_h - button_geometry.height) * 0.5) +
+                 button_y_offset + (radius * 2);
+             button_area->set_geometry(button_geometry);
+-            button_area->as_button().set_button_type(type, {btn_w, header_h}, nudge_x);
++            button_area->as_button().set_button_type(type, {btn_w, header_h}, nudge_x, corner_edge);
+         }
+ 
+         per_button = button_geometry.width + (idx + 1 == buttons.size() ? 0 : int(button_spacing));
+@@ -265,6 +267,7 @@ wf::geometry_t pixdecor_layout_t::create_right_buttons(int width, int radius)
+         const size_t idx = rev - 1;
+         auto type = buttons[idx];
+         const bool is_outer_corner = (idx == buttons.size() - 1);
++        const button_corner_edge_t corner_edge = is_outer_corner ? BUTTON_CORNER_RIGHT : BUTTON_CORNER_NONE;
+         const int btn_w = base_btn_w + (is_outer_corner ? corner_extra : 0);
+         const double nudge_x = is_outer_corner ? (-0.5 * corner_extra) : 0.0;
+ 
+@@ -275,7 +278,8 @@ wf::geometry_t pixdecor_layout_t::create_right_buttons(int width, int radius)
+         button_geometry.x -= per_button;
+ 
+         auto button_area  = std::make_unique<decoration_area_t>(button_geometry, damage_callback, theme);
+-        auto surface_size = button_area->as_button().set_button_type(type, {btn_w, header_h}, nudge_x);
++        auto surface_size = button_area->as_button().set_button_type(
++            type, {btn_w, header_h}, nudge_x, corner_edge);
+         if (surface_size.width > 0 && surface_size.height > 0 &&
+             (surface_size.width != btn_w || surface_size.height != header_h))
+         {
+@@ -285,7 +289,7 @@ wf::geometry_t pixdecor_layout_t::create_right_buttons(int width, int radius)
+             button_geometry.y      = std::round((header_h - button_geometry.height) * 0.5) +
+                 button_y_offset + (radius * 2);
+             button_area->set_geometry(button_geometry);
+-            button_area->as_button().set_button_type(type, {btn_w, header_h}, nudge_x);
++            button_area->as_button().set_button_type(type, {btn_w, header_h}, nudge_x, corner_edge);
+         }
+ 
+         this->layout_areas.push_back(std::move(button_area));
+diff --git a/src/deco-theme.cpp b/src/deco-theme.cpp
+index 4a4941c..d159eae 100644
+--- a/src/deco-theme.cpp
++++ b/src/deco-theme.cpp
+@@ -33,6 +33,13 @@ wf::option_wrapper_t<wf::color_t> bg_text_color{"pixdecor/bg_text_color"};
+ wf::option_wrapper_t<wf::color_t> shadow_color{"pixdecor/shadow_color"};
+ wf::option_wrapper_t<wf::color_t> inactive_shadow_color{"pixdecor/inactive_shadow_color"};
+ wf::option_wrapper_t<int> theme_shadow_radius{"pixdecor/shadow_radius"};
++wf::option_wrapper_t<int> theme_rounded_corner_radius{"pixdecor/rounded_corner_radius"};
++wf::option_wrapper_t<double> theme_outline_width{"pixdecor/outline_width"};
++wf::option_wrapper_t<wf::color_t> theme_outline_color{"pixdecor/outline_color"};
++wf::option_wrapper_t<wf::color_t> theme_inactive_outline_color{"pixdecor/inactive_outline_color"};
++wf::option_wrapper_t<double> theme_top_bevel_width{"pixdecor/top_bevel_width"};
++wf::option_wrapper_t<wf::color_t> theme_top_bevel_color{"pixdecor/top_bevel_color"};
++wf::option_wrapper_t<wf::color_t> theme_inactive_top_bevel_color{"pixdecor/inactive_top_bevel_color"};
+ wf::option_wrapper_t<std::string> button_minimize_image{"pixdecor/button_minimize_image"};
+ wf::option_wrapper_t<std::string> button_maximize_image{"pixdecor/button_maximize_image"};
+ wf::option_wrapper_t<std::string> button_restore_image{"pixdecor/button_restore_image"};
+@@ -263,8 +270,91 @@ cairo_surface_t*pixdecor_theme_t::render_text(std::string text,
+     return surface;
+ }
+ 
++struct header_frame_insets_t
++{
++    double top_inset = 0.0;
++    double side_inset = 0.0;
++    double inner_corner_r = 0.0;
++};
++
++static header_frame_insets_t compute_header_frame_insets(bool maximized,
++    bool max_borders,
++    const std::string& overlay_engine_str,
++    const std::string& titlebar_str)
++{
++    header_frame_insets_t out{};
++
++    const wf::color_t ocol_act = theme_outline_color;
++    const wf::color_t ocol_in  = theme_inactive_outline_color;
++    const bool has_outline = (!maximized || max_borders) &&
++        double(theme_outline_width) > 0.001 &&
++        (ocol_act.a > 0.001 || ocol_in.a > 0.001);
++    const double outline_w = has_outline ? std::max(0.0, double(theme_outline_width)) : 0.0;
++
++    const bool has_header = (titlebar_str == "always") ||
++        (titlebar_str == "windowed" && !maximized) ||
++        (titlebar_str == "maximized" && maximized);
++    const wf::color_t bcol_act = theme_top_bevel_color;
++    const wf::color_t bcol_in  = theme_inactive_top_bevel_color;
++    const bool has_bevel = has_header &&
++        double(theme_top_bevel_width) > 0.001 &&
++        (bcol_act.a > 0.001 || bcol_in.a > 0.001);
++    const double bevel_w = has_bevel ? std::max(0.0, double(theme_top_bevel_width)) : 0.0;
++
++    const bool is_rc = (overlay_engine_str == "rounded_corners");
++    const int crad   = (is_rc && !maximized) ? std::max(0, int(theme_rounded_corner_radius)) : 0;
++    const double outer_r = (crad > 0) ? (static_cast<double>(crad) + 0.5) : 0.0;
++
++    out.side_inset     = outline_w;
++    out.top_inset      = outline_w + bevel_w;
++    out.inner_corner_r = std::max(0.0, outer_r - outline_w);
++    return out;
++}
++
++static void trace_flush_button_hover_path(cairo_t *cr,
++    double phys_w, double phys_h, double scale,
++    button_corner_edge_t corner_edge,
++    const header_frame_insets_t& insets)
++{
++    const double pi     = 3.14159265358979323846;
++    const double top_y  = std::clamp(insets.top_inset * scale, 0.0, phys_h);
++    const double left_x = (corner_edge == BUTTON_CORNER_LEFT)
++        ? std::clamp(insets.side_inset * scale, 0.0, phys_w)
++        : 0.0;
++    const double right_x = (corner_edge == BUTTON_CORNER_RIGHT)
++        ? std::clamp(phys_w - insets.side_inset * scale, left_x, phys_w)
++        : phys_w;
++    const double eff_r = (corner_edge != BUTTON_CORNER_NONE)
++        ? std::clamp(insets.inner_corner_r * scale, 0.0, std::max(0.0, right_x - left_x))
++        : 0.0;
++    const double bottom_y = std::max(phys_h, top_y + eff_r);
++
++    cairo_new_path(cr);
++    if (corner_edge == BUTTON_CORNER_RIGHT && eff_r > 0.0)
++    {
++        cairo_move_to(cr, left_x, top_y);
++        cairo_line_to(cr, right_x - eff_r, top_y);
++        cairo_arc(cr, right_x - eff_r, top_y + eff_r, eff_r, -pi * 0.5, 0.0);
++        cairo_line_to(cr, right_x, bottom_y);
++        cairo_line_to(cr, left_x, bottom_y);
++        cairo_close_path(cr);
++    } else if (corner_edge == BUTTON_CORNER_LEFT && eff_r > 0.0)
++    {
++        cairo_move_to(cr, left_x, bottom_y);
++        cairo_line_to(cr, left_x, top_y + eff_r);
++        cairo_arc(cr, left_x + eff_r, top_y + eff_r, eff_r, pi, 1.5 * pi);
++        cairo_line_to(cr, right_x, top_y);
++        cairo_line_to(cr, right_x, bottom_y);
++        cairo_close_path(cr);
++    } else
++    {
++        cairo_rectangle(cr, left_x, top_y, std::max(0.0, right_x - left_x), std::max(0.0, phys_h - top_y));
++    }
++}
++
+ static cairo_surface_t *get_cairo_surface(button_type_t button, int logical_w, int logical_h,
+-    int border, double scale, double icon_offset_x, bool hovered)
++    int border, double scale, double icon_offset_x,
++    button_corner_edge_t corner_edge, const header_frame_insets_t& insets, bool hovered)
+ {
+     double s   = std::max(1.0, scale);
+     int phys_w = std::max(1, static_cast<int>(std::lround(logical_w * s)));
+@@ -285,7 +375,11 @@ static cairo_surface_t *get_cairo_surface(button_type_t button, int logical_w, i
+     bool is_close   = (button == BUTTON_CLOSE);
+     if (hovered)
+     {
++        cairo_save(cr);
+         cairo_rectangle(cr, 0.0, 0.0, static_cast<double>(phys_w), static_cast<double>(phys_h));
++        cairo_clip(cr);
++        trace_flush_button_hover_path(cr, static_cast<double>(phys_w), static_cast<double>(phys_h),
++            s, corner_edge, insets);
+         if (is_close)
+         {
+             cairo_set_source_rgba(cr, 0.882, 0.114, 0.282, 0.94);
+@@ -296,6 +390,7 @@ static cairo_surface_t *get_cairo_surface(button_type_t button, int logical_w, i
+         }
+ 
+         cairo_fill(cr);
++        cairo_restore(cr);
+     }
+ 
+     /** Draw centered glyph with optional inward corner nudge */
+@@ -308,9 +403,10 @@ static cairo_surface_t *get_cairo_surface(button_type_t button, int logical_w, i
+         cairo_set_source_rgba(cr, col.r, col.g, col.b, hovered ? 1.0 : (col.a * 0.88));
+     }
+ 
+-    double glyph = std::clamp(std::min(phys_w, phys_h) * 0.28, 8.0 * s, 12.0 * s);
++    double top_y = std::clamp(insets.top_inset * s, 0.0, static_cast<double>(phys_h));
++    double glyph = std::clamp(std::min(static_cast<double>(phys_w), phys_h - top_y) * 0.28, 8.0 * s, 12.0 * s);
+     double cx    = phys_w * 0.5 + icon_offset_x * s;
+-    double cy    = phys_h * 0.5;
++    double cy    = top_y + (phys_h - top_y) * 0.5;
+     double half  = glyph * 0.5;
+     double line_width = std::max(1.0, double(button_line_thickness) * border * s);
+     cairo_set_line_width(cr, line_width);
+@@ -869,7 +965,8 @@ cairo_surface_t *render_svg_file_raw(const std::string& svg_path, int phys_w, in
+ bool render_symbolic_svg_button(std::unique_ptr<button_surfaces_t>& out,
+     button_type_t button,
+     const std::string& svg_path,
+-    const pixdecor_theme_t::button_state_t& state)
++    const pixdecor_theme_t::button_state_t& state,
++    const header_frame_insets_t& insets)
+ {
+     int64_t mtime = -1;
+     RsvgHandle *handle = get_cached_rsvg_handle(svg_path, mtime);
+@@ -888,6 +985,7 @@ bool render_symbolic_svg_button(std::unique_ptr<button_surfaces_t>& out,
+     int phys_w = std::max(1, static_cast<int>(std::lround(logical_w * s)));
+     int phys_h = std::max(1, static_cast<int>(std::lround(logical_h * s)));
+     double nudge_phys = state.icon_offset_x * s;
++    double top_y_phys = std::clamp(insets.top_inset * s, 0.0, static_cast<double>(phys_h));
+ 
+     wf::color_t col = button_color;
+     bool is_close   = (button == BUTTON_CLOSE);
+@@ -895,6 +993,10 @@ bool render_symbolic_svg_button(std::unique_ptr<button_surfaces_t>& out,
+     std::ostringstream key_ss;
+     key_ss << svg_path << '|' << mtime << '|' << phys_w << 'x' << phys_h << '|' << icon_px
+            << '|' << std::lround(nudge_phys * 10.0)
++           << '|' << static_cast<int>(state.corner_edge)
++           << '|' << std::lround(insets.top_inset * s * 10.0)
++           << ',' << std::lround(insets.side_inset * s * 10.0)
++           << ',' << std::lround(insets.inner_corner_r * s * 10.0)
+            << '|' << std::lround(col.r * 255.0) << ',' << std::lround(col.g * 255.0)
+            << ',' << std::lround(col.b * 255.0) << ',' << std::lround(col.a * 255.0)
+            << '|' << (is_close ? 'C' : 'N');
+@@ -918,7 +1020,7 @@ bool render_symbolic_svg_button(std::unique_ptr<button_surfaces_t>& out,
+     double icon_phys = icon_px * s;
+     RsvgRectangle viewport = {
+         std::round((phys_w - icon_phys) * 0.5 + nudge_phys),
+-        std::round((phys_h - icon_phys) * 0.5),
++        std::round(top_y_phys + (phys_h - top_y_phys - icon_phys) * 0.5),
+         icon_phys,
+         icon_phys,
+     };
+@@ -949,8 +1051,8 @@ bool render_symbolic_svg_button(std::unique_ptr<button_surfaces_t>& out,
+         cairo_destroy(cr);
+     }
+ 
+-    // 2. Hovered state: Flush full-bleed rectangle (clipped cleanly to window corner radius
+-    // by pixdecor_rounded_corners_t) + crisp full-opacity glyph (crimson + white for Close)
++    // 2. Hovered state: Flush fill cut strictly inside the 1px window outline and
++    // below the curved inset top light bevel (leaving the neutral glass rim intact)
+     cairo_surface_t *hovered = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, phys_w, phys_h);
+     {
+         cairo_t *cr = cairo_create(hovered);
+@@ -959,7 +1061,11 @@ bool render_symbolic_svg_button(std::unique_ptr<button_surfaces_t>& out,
+         cairo_set_operator(cr, CAIRO_OPERATOR_OVER);
+         cairo_set_antialias(cr, CAIRO_ANTIALIAS_BEST);
+ 
++        cairo_save(cr);
+         cairo_rectangle(cr, 0.0, 0.0, static_cast<double>(phys_w), static_cast<double>(phys_h));
++        cairo_clip(cr);
++        trace_flush_button_hover_path(cr, static_cast<double>(phys_w), static_cast<double>(phys_h),
++            s, state.corner_edge, insets);
+         if (is_close)
+         {
+             cairo_set_source_rgba(cr, 0.882, 0.114, 0.282, 0.94);
+@@ -970,6 +1076,7 @@ bool render_symbolic_svg_button(std::unique_ptr<button_surfaces_t>& out,
+         }
+ 
+         cairo_fill(cr);
++        cairo_restore(cr);
+ 
+         if (is_close)
+         {
+@@ -1126,6 +1233,10 @@ std::unique_ptr<button_surfaces_t> pixdecor_theme_t::get_button_surface(button_t
+         }
+     }
+ 
++    const header_frame_insets_t frame_insets = compute_header_frame_insets(
++        this->maximized, bool(this->maximized_borders),
++        std::string(this->overlay_engine), std::string(titlebar));
++
+     // 2. System Freedesktop monochrome symbolic SVG icons (auto-tinted with button_color)
+     bool has_valid_normal = button_surfaces->normal &&
+         (cairo_surface_status(button_surfaces->normal) == CAIRO_STATUS_SUCCESS);
+@@ -1146,7 +1257,7 @@ std::unique_ptr<button_surfaces_t> pixdecor_theme_t::get_button_surface(button_t
+                 button_surfaces->hovered = nullptr;
+             }
+ 
+-            if (render_symbolic_svg_button(button_surfaces, button, svg_path, state))
++            if (render_symbolic_svg_button(button_surfaces, button, svg_path, state, frame_insets))
+             {
+                 return button_surfaces;
+             }
+@@ -1164,7 +1275,7 @@ std::unique_ptr<button_surfaces_t> pixdecor_theme_t::get_button_surface(button_t
+         }
+ 
+         button_surfaces->normal = get_cairo_surface(button, fb_w, fb_h, state.border,
+-            state.scale, state.icon_offset_x, false);
++            state.scale, state.icon_offset_x, state.corner_edge, frame_insets, false);
+         button_surfaces->logical_size = {fb_w, fb_h};
+     }
+ 
+@@ -1190,7 +1301,7 @@ std::unique_ptr<button_surfaces_t> pixdecor_theme_t::get_button_surface(button_t
+         }
+ 
+         button_surfaces->hovered = get_cairo_surface(button, fb_w, fb_h, state.border,
+-            state.scale, state.icon_offset_x, true);
++            state.scale, state.icon_offset_x, state.corner_edge, frame_insets, true);
+     }
+ 
+     return button_surfaces;
+diff --git a/src/deco-theme.hpp b/src/deco-theme.hpp
+index 15d6bd3..fc984ca 100644
+--- a/src/deco-theme.hpp
++++ b/src/deco-theme.hpp
+@@ -78,6 +78,8 @@ class pixdecor_theme_t
+         double scale = 1.0;
+         /** Horizontal glyph nudge in logical pixels (for rounded-corner clipping) */
+         double icon_offset_x = 0.0;
++        /** Outer window corner edge touched by this button, if any */
++        button_corner_edge_t corner_edge = BUTTON_CORNER_NONE;
+     };
+ 
+     /** background effects */
+diff --git a/src/decoration.cpp b/src/decoration.cpp
+index 500ab01..d3a163f 100644
+--- a/src/decoration.cpp
++++ b/src/decoration.cpp
+@@ -499,12 +499,18 @@ class wayfire_pixdecor : public wf::plugin_interface_t
+                 view->damage();
+             }
+         };
+-        outline_width.set_callback(damage_decorated_views);
+-        outline_color.set_callback(damage_decorated_views);
+-        inactive_outline_color.set_callback(damage_decorated_views);
+-        top_bevel_width.set_callback(damage_decorated_views);
+-        top_bevel_color.set_callback(damage_decorated_views);
+-        inactive_top_bevel_color.set_callback(damage_decorated_views);
++        auto refresh_frame_and_buttons = [=]
++        {
++            invalidate_button_icon_cache();
++            recreate_frames();
++            damage_decorated_views();
++        };
++        outline_width.set_callback(refresh_frame_and_buttons);
++        outline_color.set_callback(refresh_frame_and_buttons);
++        inactive_outline_color.set_callback(refresh_frame_and_buttons);
++        top_bevel_width.set_callback(refresh_frame_and_buttons);
++        top_bevel_color.set_callback(refresh_frame_and_buttons);
++        inactive_top_bevel_color.set_callback(refresh_frame_and_buttons);
+         maximized_borders.set_callback([=]
+         {
+             for (auto& view : wf::get_core().get_all_views())

@@ -174,6 +174,14 @@ class TestKansoThemeToggle(unittest.TestCase):
         self.assertIn("icon_offset_x", flush_patch)
         self.assertIn("cairo_rectangle(cr, 0.0, 0.0,", flush_patch)
 
+        bevel_clip_patch = (REPO_ROOT / "packages" / "pixdecor" / "flush-buttons-bevel-clip.patch").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn("flush-buttons-bevel-clip.patch", pix_pkgbuild)
+        self.assertIn("compute_header_frame_insets", bevel_clip_patch)
+        self.assertIn("trace_flush_button_hover_path", bevel_clip_patch)
+        self.assertIn("BUTTON_CORNER_RIGHT", bevel_clip_patch)
+
     def test_top_light_bevel_across_pixdecor_tokens_and_gtk_csd(self) -> None:
         wf_parser = configparser.ConfigParser(interpolation=None, strict=False)
         wf_parser.read_string((SKEL_DIR / ".config" / "wayfire.ini").read_text(encoding="utf-8"))
