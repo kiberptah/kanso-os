@@ -1,0 +1,1 @@
+- Replace the `Border Thickness` (`pixdecor/border_size`) slider in `kanso-settings` with `Outline Thickness` (`pixdecor/outline_width`, `0.0–8.0px`), set `pixdecor/border_size = 0` in `configs/skel/.config/wayfire.ini`, and enforce `border_size = 0` when applying Appearance settings.

@@ -37,7 +37,7 @@ struct AppearanceHandles {
     surface_opacity: EditableSlider,
     inner_surface_opacity: EditableSlider,
     corner_radius: EditableSlider,
-    border_size: EditableSlider,
+    outline_width: EditableSlider,
     shadow_radius: EditableSlider,
     translucent_alpha: EditableSlider,
     opaque_entry: Entry,
@@ -418,16 +418,16 @@ pub fn build_appearance_page(paths: KansoPaths, css_provider: Rc<CssProvider>) -
         0,
         Some("px"),
     );
-    let border_size = EditableSlider::add_row(
+    let outline_width = EditableSlider::add_row(
         &chrome_card,
-        "Border Thickness",
+        "Outline Thickness",
         "",
         0.0,
         8.0,
+        0.5,
+        initial.outline_width,
         1.0,
-        initial.border_size as f64,
-        1.0,
-        0,
+        1,
         Some("px"),
     );
     let shadow_radius = EditableSlider::add_row(
@@ -515,7 +515,7 @@ pub fn build_appearance_page(paths: KansoPaths, css_provider: Rc<CssProvider>) -
         surface_opacity,
         inner_surface_opacity,
         corner_radius,
-        border_size,
+        outline_width,
         shadow_radius,
         translucent_alpha,
         opaque_entry,
@@ -767,14 +767,14 @@ pub fn build_appearance_page(paths: KansoPaths, css_provider: Rc<CssProvider>) -
         |cfg, v| cfg.corner_radius = v.round() as i32,
     );
     wire_slider(
-        &handles.border_size,
+        &handles.outline_width,
         &state,
         &suppress,
         &schedule_live_apply,
         &schedule_history_commit,
         &update_preset_label,
         false,
-        |cfg, v| cfg.border_size = v.round() as i32,
+        |cfg, v| cfg.outline_width = v,
     );
     wire_slider(
         &handles.shadow_radius,
@@ -1130,7 +1130,7 @@ fn sync_widgets_from_state(h: &AppearanceHandles, cfg: &AcrylicConfig, suppress:
     ));
     h.tint_alpha.set_value_quiet(cfg.tint_alpha);
     h.corner_radius.set_value_quiet(cfg.corner_radius as f64);
-    h.border_size.set_value_quiet(cfg.border_size as f64);
+    h.outline_width.set_value_quiet(cfg.outline_width);
     h.shadow_radius.set_value_quiet(cfg.shadow_radius as f64);
     h.translucent_alpha
         .set_value_quiet(cfg.translucent_app_alpha);

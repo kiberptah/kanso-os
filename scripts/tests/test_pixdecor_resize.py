@@ -45,9 +45,9 @@ class TestPixdecorResizeHandleSize(unittest.TestCase):
         resize_handle_size = int(parser["pixdecor"]["resize_handle_size"])
         shadow_radius = int(parser["pixdecor"]["shadow_radius"])
 
-        self.assertEqual(border_size, 1)
+        self.assertEqual(border_size, 0)
         self.assertEqual(resize_handle_size, 8)
-        # Invisible outer grab zone (resize_handle_size - border_size = 7px) must fit
+        # Invisible outer grab zone (resize_handle_size - border_size = 8px) must fit
         # cleanly inside the shadow margin (shadow_radius * 2 = 8px).
         self.assertLessEqual(resize_handle_size - border_size, shadow_radius * 2)
 

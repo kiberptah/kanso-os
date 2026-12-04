@@ -460,7 +460,7 @@ pub struct AcrylicConfig {
     /// Inner window section opacity (`@kanso_bg_elevated`: cards, sidebars, headers) (0.00..=1.00).
     pub inner_surface_opacity: f64,
     pub corner_radius: i32,
-    pub border_size: i32,
+    pub outline_width: f64,
     pub shadow_radius: i32,
     pub opaque_apps: Vec<String>,
     pub translucent_apps: Vec<String>,
@@ -487,7 +487,7 @@ impl AcrylicConfig {
                 surface_opacity: 0.50,
                 inner_surface_opacity: 0.35,
                 corner_radius: 20,
-                border_size: 1,
+                outline_width: 1.0,
                 shadow_radius: 4,
                 opaque_apps: vec!["mpv".into(), "imv".into(), "firefox".into()],
                 translucent_apps: vec!["code".into(), "discord".into(), "obsidian".into()],
@@ -510,7 +510,7 @@ impl AcrylicConfig {
                 surface_opacity: 0.50,
                 inner_surface_opacity: 0.35,
                 corner_radius: 20,
-                border_size: 1,
+                outline_width: 1.0,
                 shadow_radius: 4,
                 opaque_apps: vec!["mpv".into(), "imv".into(), "firefox".into()],
                 translucent_apps: vec!["code".into(), "discord".into(), "obsidian".into()],
@@ -738,8 +738,10 @@ pub fn load_acrylic_config(paths: &KansoPaths) -> AcrylicConfig {
         {
             cfg.corner_radius = v.clamp(0, 20);
         }
-        if let Some(v) = get_key(&wf_text, "pixdecor", "border_size").and_then(|s| s.parse().ok()) {
-            cfg.border_size = v;
+        if let Some(v) =
+            get_key(&wf_text, "pixdecor", "outline_width").and_then(|s| s.parse::<f64>().ok())
+        {
+            cfg.outline_width = v.clamp(0.0, 8.0);
         }
         if let Some(v) = get_key(&wf_text, "pixdecor", "shadow_radius").and_then(|s| s.parse().ok())
         {
@@ -827,7 +829,7 @@ pub fn apply_acrylic_config(
     let win_alpha = cfg.window_opacity.clamp(0.40, 1.00);
     let translucent_alpha = cfg.translucent_app_alpha.clamp(0.40, 1.00);
     let corner_radius = cfg.corner_radius.clamp(0, 20);
-    let border_size = cfg.border_size.clamp(0, 8);
+    let outline_width = cfg.outline_width.clamp(0.0, 8.0);
     let shadow_radius = cfg.shadow_radius.clamp(0, 40);
 
     // 1. Update ~/.config/wayfire.ini ([blur], [pixdecor], [window-rules], [autostart])
@@ -881,8 +883,8 @@ pub fn apply_acrylic_config(
         ]),
     );
 
-    // pixdecor ONLY renders rounded corners and drop shadows when overlay_engine is enabled.
-    let overlay_engine = if corner_radius > 0 || shadow_radius > 0 {
+    // pixdecor ONLY renders rounded corners, outlines, and drop shadows when overlay_engine is enabled.
+    let overlay_engine = if corner_radius > 0 || shadow_radius > 0 || outline_width > 0.0 {
         "rounded_corners"
     } else {
         "none"
@@ -899,7 +901,8 @@ pub fn apply_acrylic_config(
                 "rounded_corner_radius".to_string(),
                 corner_radius.to_string(),
             ),
-            ("border_size".to_string(), border_size.to_string()),
+            ("border_size".to_string(), "0".to_string()),
+            ("outline_width".to_string(), format!("{:.1}", outline_width)),
             ("shadow_radius".to_string(), shadow_radius.to_string()),
             (
                 "fg_color".to_string(),
@@ -1863,6 +1866,7 @@ mod tests {
 
         let mut cfg = load_acrylic_config(&paths);
         cfg.corner_radius = 14;
+        cfg.outline_width = 2.5;
         cfg.shadow_radius = 6;
         cfg.window_opacity = 0.82;
         cfg.inner_surface_opacity = 0.45;
@@ -1889,9 +1893,18 @@ mod tests {
             get_key(&wf, "pixdecor", "overlay_engine").as_deref(),
             Some("rounded_corners")
         );
+        assert_eq!(
+            get_key(&wf, "pixdecor", "border_size").as_deref(),
+            Some("0")
+        );
+        assert_eq!(
+            get_key(&wf, "pixdecor", "outline_width").as_deref(),
+            Some("2.5")
+        );
 
         let reloaded = load_acrylic_config(&paths);
         assert_eq!(reloaded.corner_radius, 14);
+        assert!((reloaded.outline_width - 2.5).abs() < 1e-6);
         assert_eq!(reloaded.shadow_radius, 6);
         assert!((reloaded.window_opacity - 0.82).abs() < 1e-4);
         assert!((reloaded.inner_surface_opacity - 0.45).abs() < 1e-4);
@@ -1935,6 +1948,7 @@ mod tests {
         // Applying Performance removes all transparency across CSS tokens, pixdecor, foot, and unfocused window opacity
         cfg.apply_preset(AcrylicPreset::Performance);
         cfg.corner_radius = 0;
+        cfg.outline_width = 0.0;
         cfg.shadow_radius = 0;
         apply_acrylic_config(&paths, &cfg, false).unwrap();
 
@@ -2247,11 +2261,8 @@ mod tests {
 
     #[test]
     fn pixdecor_1px_outline_colors_follow_dark_and_light_modes() {
-        assert_eq!(AcrylicConfig::kanso_default(ThemeMode::Dark).border_size, 1);
-        assert_eq!(
-            AcrylicConfig::kanso_default(ThemeMode::Light).border_size,
-            1
-        );
+        assert!((AcrylicConfig::kanso_default(ThemeMode::Dark).outline_width - 1.0).abs() < 1e-6);
+        assert!((AcrylicConfig::kanso_default(ThemeMode::Light).outline_width - 1.0).abs() < 1e-6);
 
         let tmp = TempDir::new().unwrap();
         let paths = KansoPaths::new(tmp.path(), tmp.path());
@@ -2264,6 +2275,14 @@ mod tests {
         let dark_cfg = AcrylicConfig::kanso_default(ThemeMode::Dark);
         apply_acrylic_config(&paths, &dark_cfg, false).unwrap();
         let wf_dark = fs::read_to_string(paths.wayfire_ini()).unwrap();
+        assert_eq!(
+            get_key(&wf_dark, "pixdecor", "border_size").as_deref(),
+            Some("0")
+        );
+        assert_eq!(
+            get_key(&wf_dark, "pixdecor", "outline_width").as_deref(),
+            Some("1.0")
+        );
         assert_eq!(
             get_key(&wf_dark, "pixdecor", "outline_color").as_deref(),
             Some("1.000 1.000 1.000 0.160")
