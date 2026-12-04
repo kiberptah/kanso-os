@@ -12,8 +12,8 @@ use std::fs;
 pub const DEFAULT_TITLE_4_SCALE: f64 = 1.3;
 
 /// Canonical `.kanso-window-title` rem multiplier for CSD headers and Wayfire `pixdecor`
-/// (10pt UI font -> 12pt Bold; slightly smaller than `.kanso-title-4`).
-pub const DEFAULT_WINDOW_TITLE_SCALE: f64 = 1.2;
+/// (10pt UI font -> 10pt Bold at 50% opacity; same size as default text).
+pub const DEFAULT_WINDOW_TITLE_SCALE: f64 = 1.0;
 
 /// Compiled fallback matching `configs/skel/.config/kanso/typography.css`.
 pub const FALLBACK_TYPOGRAPHY_CSS: &str = r#"
@@ -56,8 +56,9 @@ pub const FALLBACK_TYPOGRAPHY_CSS: &str = r#"
 headerbar .title,
 .titlebar .title,
 windowtitle > .title {
-    font-size: 1.2rem;
+    font-size: 1.0rem;
     font-weight: 700;
+    opacity: 0.5;
 }
 
 .kanso-subtitle {
@@ -275,7 +276,7 @@ mod tests {
         );
         assert_eq!(
             parse_role_scale_rem(FALLBACK_TYPOGRAPHY_CSS, "kanso-window-title"),
-            Some(1.2)
+            Some(1.0)
         );
         assert_eq!(
             parse_role_scale_rem(FALLBACK_TYPOGRAPHY_CSS, "kanso-page-title"),

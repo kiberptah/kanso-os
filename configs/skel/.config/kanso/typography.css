@@ -15,7 +15,7 @@
  *      never silently depends on `adw-gtk3` theme internals.
  *   4. `.kanso-window-title` is the single source of truth for CSD window headers
  *      (`headerbar .title`, `.titlebar .title`, `windowtitle > .title`) and Wayfire
- *      `pixdecor` (`title_font` read dynamically by `kanso-settings`).
+ *      `pixdecor` (`title_font` + half-transparent text color synced by `kanso-settings`).
  */
 
 /* ---------------- Display & Title Hierarchy ---------------- */
@@ -59,8 +59,9 @@
 headerbar .title,
 .titlebar .title,
 windowtitle > .title {
-    font-size: 1.2rem;
+    font-size: 1.0rem;
     font-weight: 700;
+    opacity: 0.5;
 }
 
 .kanso-subtitle {

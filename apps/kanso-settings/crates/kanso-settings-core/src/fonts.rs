@@ -426,7 +426,7 @@ pub fn apply_font_config(
         actions.push(write_or_plan(&paths.swaync_style(), &updated, dry_run)?);
     }
 
-    // 6. Wayfire pixdecor title_font (mirrors .kanso-window-title scale from typography.css, e.g. 1.2x -> 10pt -> 12pt)
+    // 6. Wayfire pixdecor title_font (mirrors .kanso-window-title scale from typography.css, e.g. 1.0x -> 10pt -> 10pt)
     if paths.wayfire_ini().is_file() {
         let text = fs::read_to_string(paths.wayfire_ini())?;
         let window_title_scale = crate::typography::window_title_scale(paths);
@@ -879,7 +879,7 @@ mod tests {
         assert!(fc.contains("<family>IBM Plex Mono</family>"));
         assert!(fs::read_to_string(paths.wayfire_ini())
             .unwrap()
-            .contains("title_font = Inter Bold 13"));
+            .contains("title_font = Inter Bold 11"));
         assert!(fs::read_to_string(paths.swaync_style())
             .unwrap()
             .contains("\"Inter\""));
@@ -890,7 +890,7 @@ mod tests {
         assert!(sfw.contains("font-family: \"Inter\", sans-serif;"));
         assert!(sfw.contains("font-size: 1.2rem;"));
 
-        // Proportional 1.2x window-title scaling at 14pt (14 * 1.2 = 16.8 -> 17) and
+        // Proportional 1.0x window-title scaling at 14pt -> Inter Bold 14 and
         // size-only update leaves sfwbar.config unchanged (live rem scaling).
         let larger = FontConfig {
             ui_size: 14.0,
@@ -899,7 +899,7 @@ mod tests {
         let actions2 = apply_font_config(&paths, &larger, false).unwrap();
         assert!(fs::read_to_string(paths.wayfire_ini())
             .unwrap()
-            .contains("title_font = Inter Bold 17"));
+            .contains("title_font = Inter Bold 14"));
         assert!(fs::read_to_string(paths.hyprlock_conf())
             .unwrap()
             .contains("font_size = 90"));

@@ -39,15 +39,23 @@ class TestKansoTypography(unittest.TestCase):
         self.assertEqual(rules[".title-4"], expected)
         self.assertEqual(rules["headerbar .title"], expected)
 
-    def test_window_title_role_is_smaller_than_title_4_and_bound_to_headers(self) -> None:
+    def test_window_title_role_is_default_size_bold_and_half_transparent(self) -> None:
         typo_css = (REPO_ROOT / "configs/skel/.config/kanso/typography.css").read_text(encoding="utf-8")
         rules = lint.parse_css_rules(typo_css)
-        t4 = float(rules[".kanso-title-4"]["font-size"].removesuffix("rem"))
-        wt = float(rules[".kanso-window-title"]["font-size"].removesuffix("rem"))
-        self.assertLess(wt, t4)
-        self.assertEqual(rules["headerbar .title"], rules[".kanso-window-title"])
-        self.assertEqual(rules[".titlebar .title"], rules[".kanso-window-title"])
-        self.assertEqual(rules["windowtitle > .title"], rules[".kanso-window-title"])
+        body = float(rules[".kanso-body"]["font-size"].removesuffix("rem"))
+        wt_rule = rules[".kanso-window-title"]
+        wt = float(wt_rule["font-size"].removesuffix("rem"))
+        self.assertAlmostEqual(wt, body)
+        self.assertEqual(wt_rule["font-weight"], "700")
+        self.assertAlmostEqual(float(wt_rule["opacity"]), 0.5)
+        self.assertEqual(rules["headerbar .title"], wt_rule)
+        self.assertEqual(rules[".titlebar .title"], wt_rule)
+        self.assertEqual(rules["windowtitle > .title"], wt_rule)
+
+        wf_text = (REPO_ROOT / "configs/skel/.config/wayfire.ini").read_text(encoding="utf-8")
+        self.assertIn("title_font = Google Sans Bold 10", wf_text)
+        self.assertIn("fg_text_color = 0.950 0.950 0.950 0.500", wf_text)
+        self.assertIn("bg_text_color = 0.640 0.640 0.640 0.500", wf_text)
 
     def test_gtk3_and_gtk4_parse_typography_and_overlays_without_errors(self) -> None:
         gtk3_css = REPO_ROOT / "configs/skel/.config/gtk-3.0/gtk.css"

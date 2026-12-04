@@ -857,8 +857,9 @@ def check_typography(res: LintResult, _strict: bool) -> None:
         gtk_ini = REPO_ROOT / "configs/skel/.config/gtk-3.0/settings.ini"
         wf_ini = REPO_ROOT / "configs/skel/.config/wayfire.ini"
         if gtk_ini.is_file() and wf_ini.is_file():
+            wf_text = wf_ini.read_text(encoding="utf-8")
             m_ui = re.search(r"(?m)^gtk-font-name\s*=\s*.*\s+([0-9]+(?:\.[0-9]+)?)\s*$", gtk_ini.read_text(encoding="utf-8"))
-            m_wf = re.search(r"(?m)^title_font\s*=\s*.*\s+Bold\s+([0-9]+)\s*$", wf_ini.read_text(encoding="utf-8"))
+            m_wf = re.search(r"(?m)^title_font\s*=\s*.*\s+Bold\s+([0-9]+)\s*$", wf_text)
             if m_ui and m_wf:
                 expected_pt = max(1, round(float(m_ui.group(1)) * wt_scale))
                 actual_pt = int(m_wf.group(1))
@@ -867,6 +868,25 @@ def check_typography(res: LintResult, _strict: bool) -> None:
                         f"wayfire.ini pixdecor title_font ({actual_pt}pt) does not match "
                         f"gtk-font-name ({m_ui.group(1)}pt) * .kanso-window-title ({wt_scale}rem) = {expected_pt}pt"
                     )
+                    had_error = True
+
+            wt_opacity_str = canonical_rules.get(".kanso-window-title", {}).get("opacity", "")
+            m_fg_txt = re.search(
+                r"(?m)^fg_text_color\s*=\s*[0-9.]+\s+[0-9.]+\s+[0-9.]+\s+([0-9]+(?:\.[0-9]+)?)\s*$",
+                wf_text,
+            )
+            if wt_opacity_str and m_fg_txt:
+                try:
+                    wt_op = float(wt_opacity_str)
+                    wf_op = float(m_fg_txt.group(1))
+                    if abs(wt_op - wf_op) > 1e-3:
+                        res.error(
+                            f"wayfire.ini pixdecor fg_text_color alpha ({wf_op}) does not match "
+                            f".kanso-window-title opacity ({wt_op})"
+                        )
+                        had_error = True
+                except ValueError:
+                    res.error(f"Invalid opacity on .kanso-window-title: '{wt_opacity_str}'")
                     had_error = True
 
     # 7. Ensure Kanso UI code uses .kanso-* typography classes instead of raw GTK/Adwaita names

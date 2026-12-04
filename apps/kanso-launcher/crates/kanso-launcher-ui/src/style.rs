@@ -66,8 +66,9 @@ const FALLBACK_TYPOGRAPHY: &str = r#"
 headerbar .title,
 .titlebar .title,
 windowtitle > .title {
-    font-size: 1.2rem;
+    font-size: 1.0rem;
     font-weight: 700;
+    opacity: 0.5;
 }
 
 .kanso-subtitle {

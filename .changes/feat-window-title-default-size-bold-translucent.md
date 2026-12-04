@@ -1,0 +1,1 @@
+- feat(desktop,settings): set `.kanso-window-title` to default UI text size (`1.0rem`), bold (`700`), and half-transparent (`opacity: 0.5`) across GTK3/GTK4 CSD headers, Wayfire `pixdecor` (`Google Sans Bold 10`, `fg_text_color`/`bg_text_color` alpha `0.500`), `kanso-theme-toggle`, and `kanso-settings`.
