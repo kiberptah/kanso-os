@@ -4,7 +4,7 @@
 use crate::capture;
 use crate::layer_shell::{self, Edge, KeyboardMode, Layer};
 use crate::ui_common::{
-    apply_rgba_visual, cairo_rounded_rect, load_icon_pixbuf, lookup_accent_rgba,
+    apply_rgba_visual, cairo_rounded_rect, load_icon_pixbuf, lookup_accent_rgba, snapshot_widget,
 };
 use gtk::cairo::{self, Operator};
 use gtk::gdk::keys::constants as keys;
@@ -17,17 +17,21 @@ use gtk::{
     Align, Box as GtkBox, Button, DrawingArea, EventBox, IconSize, IconTheme, Image, Label,
     Orientation, PolicyType, ReliefStyle, ScrolledWindow, Window, WindowType,
 };
+use kanso_switcher_core::animation::{
+    animated_viewport_extent, collapse_content_offset, sample_close_collapse,
+    CLOSE_COLLAPSE_DURATION, CLOSE_COLLAPSE_WATCHDOG_SLACK,
+};
 use kanso_switcher_core::config::SwitcherConfig;
 use kanso_switcher_core::icon::DesktopIconIndex;
 use kanso_switcher_core::layout::{
     caption_target_baseline, compute_overflow_counts, compute_strip_layout, scroll_offset_for_card,
-    StripLayout,
+    StripLayout, FRAME_PADDING_X_PX, MIN_STRIP_WIDTH_PX,
 };
 use kanso_switcher_core::model::{StepDirection, SwitcherSession};
 use kanso_switcher_core::paths::{KansoSwitcherPaths, ThemeMode};
 use kanso_switcher_core::wayfire::WayfireIpc;
 use std::cell::{Cell, RefCell};
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 use std::time::{Duration, Instant};
 
 struct CardWidgets {
@@ -36,9 +40,21 @@ struct CardWidgets {
     card_box: GtkBox,
     preview_area: DrawingArea,
     selected_flag: Rc<Cell<bool>>,
+    hovered_flag: Rc<Cell<bool>>,
+}
+
+struct CollapsingCard {
+    area: DrawingArea,
+    full_slot_px: i32,
+    current_slot_px: i32,
+    item_offset_px: f64,
+    fixed_height_px: i32,
+    opacity: Rc<Cell<f64>>,
+    started_at: Instant,
 }
 
 pub struct HorizontalSwitcher {
+    self_weak: Weak<RefCell<Self>>,
     paths: KansoSwitcherPaths,
     config: SwitcherConfig,
     theme_mode: ThemeMode,
@@ -46,6 +62,10 @@ pub struct HorizontalSwitcher {
     session: Option<SwitcherSession>,
     layout: Option<StripLayout>,
     cards: Vec<CardWidgets>,
+    collapsing: Vec<CollapsingCard>,
+    collapse_tick_id: Option<gtk::TickCallbackId>,
+    collapse_watchdog: Option<glib::SourceId>,
+    last_scroll_size: Option<(i32, i32)>,
     hovered_view_id: Option<i64>,
     caption_follows_hover: bool,
     monitor_width: i32,
@@ -163,7 +183,7 @@ impl HorizontalSwitcher {
         );
         scroll.style_context().add_class("kanso-switcher-scroll");
 
-        let row_box = GtkBox::new(Orientation::Horizontal, config.card_spacing_px);
+        let row_box = GtkBox::new(Orientation::Horizontal, 0);
         row_box.set_halign(Align::Center);
         row_box.set_valign(Align::Center);
         row_box.style_context().add_class("kanso-switcher-row");
@@ -323,12 +343,17 @@ impl HorizontalSwitcher {
         window.add(&frame);
 
         let ui = Rc::new(RefCell::new(Self {
+            self_weak: Weak::new(),
             paths,
             config,
             theme_mode,
             session: None,
             layout: None,
             cards: Vec::new(),
+            collapsing: Vec::new(),
+            collapse_tick_id: None,
+            collapse_watchdog: None,
+            last_scroll_size: None,
             hovered_view_id: None,
             caption_follows_hover: false,
             monitor_width: 1920,
@@ -350,6 +375,7 @@ impl HorizontalSwitcher {
             caption_text,
         }));
 
+        ui.borrow_mut().self_weak = Rc::downgrade(&ui);
         Self::connect_signals(&ui);
         ui
     }
@@ -644,7 +670,10 @@ impl HorizontalSwitcher {
     pub fn apply_reload(&mut self, config: SwitcherConfig, theme_mode: ThemeMode) {
         self.config = config;
         self.theme_mode = theme_mode;
-        self.row_box.set_spacing(self.config.card_spacing_px);
+        if !self.collapsing.is_empty() {
+            self.finish_collapses();
+        }
+        self.sync_card_margins();
         self.sync_caption_height();
         if self.visible {
             for card in &self.cards {
@@ -685,8 +714,10 @@ impl HorizontalSwitcher {
 
         let scrollbar_allowance = if layout.needs_scroll { 18 } else { 0 };
         let card_height = this.config.preview_height_px + this.config.icon_size_px + 34;
+        let scroll_height = card_height + scrollbar_allowance;
         this.scroll
-            .set_size_request(layout.viewport_width, card_height + scrollbar_allowance);
+            .set_size_request(layout.viewport_width, scroll_height);
+        this.last_scroll_size = Some((layout.viewport_width, scroll_height));
         this.scroll.set_policy(
             if layout.needs_scroll {
                 PolicyType::Automatic
@@ -784,6 +815,14 @@ impl HorizontalSwitcher {
         glib::Propagation::Stop
     }
 
+    fn sync_card_margins(&self) {
+        let spacing = self.config.card_spacing_px;
+        for (idx, card) in self.cards.iter().enumerate() {
+            card.event_box
+                .set_margin_start(if idx == 0 { 0 } else { spacing });
+        }
+    }
+
     fn rebuild_cards(
         &mut self,
         ui_rc: &Rc<RefCell<Self>>,
@@ -791,11 +830,12 @@ impl HorizontalSwitcher {
         layout: &StripLayout,
         icon_index: &DesktopIconIndex,
     ) {
+        self.cancel_collapses(true);
         for child in self.row_box.children() {
             self.row_box.remove(&child);
         }
         self.cards.clear();
-        self.row_box.set_spacing(self.config.card_spacing_px);
+        self.row_box.set_spacing(0);
 
         let icon_theme = IconTheme::default();
         let icon_size = self.config.icon_size_px;
@@ -954,6 +994,11 @@ impl HorizontalSwitcher {
                 _ => glib::Propagation::Proceed,
             });
 
+            event_box.set_margin_start(if idx == 0 {
+                0
+            } else {
+                self.config.card_spacing_px
+            });
             self.row_box.pack_start(&event_box, false, false, 0);
             self.cards.push(CardWidgets {
                 view_id: win.id,
@@ -961,6 +1006,7 @@ impl HorizontalSwitcher {
                 card_box: vbox,
                 preview_area,
                 selected_flag,
+                hovered_flag,
             });
         }
     }
@@ -1061,6 +1107,200 @@ impl HorizontalSwitcher {
         self.update_scroll_indicators();
     }
 
+    fn cancel_collapses(&mut self, remove_widgets: bool) {
+        if let Some(tick_id) = self.collapse_tick_id.take() {
+            tick_id.remove();
+        }
+        if let Some(watchdog) = self.collapse_watchdog.take() {
+            watchdog.remove();
+        }
+        if remove_widgets {
+            for item in self.collapsing.drain(..) {
+                self.row_box.remove(&item.area);
+            }
+        } else {
+            self.collapsing.clear();
+        }
+    }
+
+    fn apply_collapse_layout(&mut self) {
+        let Some(ref layout) = self.layout else {
+            return;
+        };
+        let needs_scroll = layout.needs_scroll;
+        let scrollbar_allowance = if needs_scroll { 18 } else { 0 };
+        let card_height = self.config.preview_height_px + self.config.icon_size_px + 34;
+        let scroll_height = card_height + scrollbar_allowance;
+
+        let collapsing_extra: i32 = self.collapsing.iter().map(|c| c.current_slot_px).sum();
+        let target_vp_w = if needs_scroll {
+            layout.viewport_width
+        } else {
+            let min_vp_w = (MIN_STRIP_WIDTH_PX - FRAME_PADDING_X_PX).max(160);
+            let max_no_scroll_vp_w = (layout.max_strip_width - FRAME_PADDING_X_PX).max(min_vp_w);
+            animated_viewport_extent(
+                layout.content_width,
+                collapsing_extra,
+                min_vp_w,
+                max_no_scroll_vp_w,
+            )
+        };
+
+        let target_size = (target_vp_w, scroll_height);
+        if self.last_scroll_size != Some(target_size) {
+            self.scroll.set_size_request(target_vp_w, scroll_height);
+            self.last_scroll_size = Some(target_size);
+            if !needs_scroll {
+                self.window.resize(1, 1);
+            }
+        }
+    }
+
+    fn clamp_scroll_and_indicators(&self) {
+        let hadj = self.scroll.hadjustment();
+        let needs_scroll = self
+            .layout
+            .as_ref()
+            .map(|l| l.needs_scroll)
+            .unwrap_or(false);
+        if !needs_scroll && self.collapsing.is_empty() {
+            if (hadj.value() - hadj.lower()).abs() > 0.5 {
+                hadj.set_value(hadj.lower());
+            }
+        } else {
+            let max_scroll = (hadj.upper() - hadj.page_size()).max(hadj.lower());
+            if hadj.value() > max_scroll {
+                hadj.set_value(max_scroll);
+            }
+        }
+        self.update_scroll_indicators();
+        if let Some(vp) = self.scroll.child() {
+            vp.queue_draw();
+        }
+    }
+
+    fn finish_collapses(&mut self) {
+        self.cancel_collapses(true);
+        if !self.visible {
+            return;
+        }
+        let needs_scroll = self
+            .layout
+            .as_ref()
+            .map(|l| l.needs_scroll)
+            .unwrap_or(false);
+        self.scroll.set_policy(
+            if needs_scroll {
+                PolicyType::Automatic
+            } else {
+                PolicyType::Never
+            },
+            PolicyType::Never,
+        );
+        self.last_scroll_size = None;
+        self.apply_collapse_layout();
+        self.scroll.queue_resize();
+        if !needs_scroll {
+            self.window.resize(1, 1);
+        }
+        self.clamp_scroll_and_indicators();
+
+        let d_post = self.self_weak.clone();
+        glib::idle_add_local_once(move || {
+            if let Some(d) = d_post.upgrade() {
+                if let Ok(state) = d.try_borrow() {
+                    if state.visible {
+                        state.clamp_scroll_and_indicators();
+                    }
+                }
+            }
+        });
+    }
+
+    fn step_collapses(&mut self) -> glib::ControlFlow {
+        if !self.visible || self.collapsing.is_empty() {
+            self.collapse_tick_id = None;
+            if let Some(watchdog) = self.collapse_watchdog.take() {
+                watchdog.remove();
+            }
+            return glib::ControlFlow::Break;
+        }
+
+        let dur = CLOSE_COLLAPSE_DURATION.as_secs_f64().max(0.001);
+        let mut finished_indices = Vec::new();
+
+        for (idx, item) in self.collapsing.iter_mut().enumerate() {
+            let t = (item.started_at.elapsed().as_secs_f64() / dur).clamp(0.0, 1.0);
+            let sample = sample_close_collapse(item.full_slot_px, item.item_offset_px, t);
+            if sample.finished {
+                item.current_slot_px = 0;
+                item.opacity.set(0.0);
+                finished_indices.push(idx);
+            } else {
+                if item.current_slot_px != sample.slot_px {
+                    item.current_slot_px = sample.slot_px;
+                    item.area
+                        .set_size_request(sample.slot_px.max(1), item.fixed_height_px);
+                }
+                item.opacity.set(sample.opacity);
+                item.area.queue_draw();
+            }
+        }
+
+        for idx in finished_indices.into_iter().rev() {
+            let item = self.collapsing.remove(idx);
+            self.row_box.remove(&item.area);
+        }
+
+        if self.collapsing.is_empty() {
+            // Returning `Break` removes the tick callback automatically; clear
+            // `collapse_tick_id` first so `finish_collapses()` does not remove it twice.
+            self.collapse_tick_id = None;
+            self.finish_collapses();
+            return glib::ControlFlow::Break;
+        }
+
+        self.apply_collapse_layout();
+        self.clamp_scroll_and_indicators();
+        glib::ControlFlow::Continue
+    }
+
+    fn ensure_collapse_animation(&mut self) {
+        if self.collapsing.is_empty() {
+            return;
+        }
+        if self.collapse_tick_id.is_none() {
+            let weak = self.self_weak.clone();
+            let tick_id = self.window.add_tick_callback(move |_, _| {
+                if let Some(d) = weak.upgrade() {
+                    if let Ok(mut state) = d.try_borrow_mut() {
+                        return state.step_collapses();
+                    }
+                }
+                glib::ControlFlow::Break
+            });
+            self.collapse_tick_id = Some(tick_id);
+        }
+
+        if let Some(watchdog) = self.collapse_watchdog.take() {
+            watchdog.remove();
+        }
+        let weak_wd = self.self_weak.clone();
+        self.collapse_watchdog = Some(glib::timeout_add_local_once(
+            CLOSE_COLLAPSE_DURATION + CLOSE_COLLAPSE_WATCHDOG_SLACK,
+            move || {
+                if let Some(d) = weak_wd.upgrade() {
+                    if let Ok(mut state) = d.try_borrow_mut() {
+                        state.collapse_watchdog = None;
+                        if !state.collapsing.is_empty() {
+                            state.finish_collapses();
+                        }
+                    }
+                }
+            },
+        ));
+    }
+
     fn close_window_by_id(ui_rc: &Rc<RefCell<Self>>, view_id: i64) {
         let sock = {
             let this = ui_rc.borrow();
@@ -1088,12 +1328,42 @@ impl HorizontalSwitcher {
             return;
         }
 
-        capture::stop_capture(view_id);
-
         let mut this = ui_rc.borrow_mut();
         if !this.visible {
+            capture::stop_capture(view_id);
             return;
         }
+
+        let will_be_empty = this
+            .session
+            .as_ref()
+            .map(|s| s.windows.len() <= 1 && s.index_of(view_id).is_some())
+            .unwrap_or(true);
+        if will_be_empty {
+            capture::stop_capture(view_id);
+            if let Some(ref mut sess) = this.session {
+                sess.remove_by_id(view_id);
+            }
+            this.hide_surfaces();
+            return;
+        }
+
+        // Snapshot the closing card *without* selection/hover highlight and *before*
+        // stopping live capture so its latest thumbnail stays crisp while fading out.
+        let pos = this.cards.iter().position(|c| c.view_id == view_id);
+        let snapshot = pos.and_then(|idx| {
+            let card = &this.cards[idx];
+            card.selected_flag.set(false);
+            card.hovered_flag.set(false);
+            let ctx = card.card_box.style_context();
+            ctx.remove_class("selected");
+            ctx.remove_class("hovered");
+            let scale = this.window.scale_factor().max(1);
+            snapshot_widget(&card.card_box, scale)
+        });
+
+        capture::stop_capture(view_id);
+
         let removed = this
             .session
             .as_mut()
@@ -1103,19 +1373,93 @@ impl HorizontalSwitcher {
             return;
         }
 
-        let is_empty = this
-            .session
-            .as_ref()
-            .map(|s| s.windows.is_empty())
-            .unwrap_or(true);
-        if is_empty {
-            this.hide_surfaces();
-            return;
-        }
-
-        if let Some(pos) = this.cards.iter().position(|c| c.view_id == view_id) {
-            let card = this.cards.remove(pos);
+        if let Some(idx) = pos {
+            let card = this.cards.remove(idx);
+            let box_idx = this
+                .row_box
+                .children()
+                .iter()
+                .position(|c| c == card.event_box.upcast_ref::<gtk::Widget>());
             this.row_box.remove(&card.event_box);
+
+            let spacing = this.config.card_spacing_px;
+            let item_offset_px = if idx == 0 {
+                if let Some(new_first) = this.cards.first() {
+                    new_first.event_box.set_margin_start(0);
+                }
+                0.0
+            } else {
+                f64::from(spacing)
+            };
+
+            if let Some((surface, snap_w, snap_h)) = snapshot {
+                let full_slot_px = snap_w + spacing;
+                let opacity = Rc::new(Cell::new(1.0_f64));
+                let collapse_area = DrawingArea::new();
+                collapse_area.set_halign(Align::Center);
+                collapse_area.set_valign(Align::Center);
+                collapse_area.set_size_request(full_slot_px.max(1), snap_h.max(1));
+                collapse_area.add_events(
+                    EventMask::BUTTON_PRESS_MASK
+                        | EventMask::SCROLL_MASK
+                        | EventMask::SMOOTH_SCROLL_MASK,
+                );
+                {
+                    let d_ev = Rc::clone(ui_rc);
+                    collapse_area.connect_button_press_event(move |_, ev| {
+                        if ev.button() == 3 {
+                            if let Ok(mut state) = d_ev.try_borrow_mut() {
+                                state.cancel_and_hide();
+                            }
+                        }
+                        glib::Propagation::Stop
+                    });
+                }
+                {
+                    let d_scroll = Rc::clone(ui_rc);
+                    collapse_area.connect_scroll_event(move |_, ev| {
+                        if let Ok(state) = d_scroll.try_borrow() {
+                            return state.handle_scroll(ev);
+                        }
+                        glib::Propagation::Stop
+                    });
+                }
+                {
+                    let alpha_rc = Rc::clone(&opacity);
+                    let full_f = f64::from(full_slot_px);
+                    collapse_area.connect_draw(move |area, cr| {
+                        let alpha = alpha_rc.get();
+                        let aw = f64::from(area.allocated_width());
+                        let ah = f64::from(area.allocated_height());
+                        if alpha <= 0.001 || aw <= 0.5 || ah <= 0.5 {
+                            return glib::Propagation::Stop;
+                        }
+                        let draw_x = collapse_content_offset(full_f, aw, item_offset_px);
+                        cr.save().ok();
+                        cr.rectangle(0.0, 0.0, aw, ah);
+                        cr.clip();
+                        let _ = cr.set_source_surface(&surface, draw_x, 0.0);
+                        let _ = cr.paint_with_alpha(alpha);
+                        cr.restore().ok();
+                        glib::Propagation::Stop
+                    });
+                }
+
+                this.row_box.pack_start(&collapse_area, false, false, 0);
+                if let Some(child_idx) = box_idx {
+                    this.row_box.reorder_child(&collapse_area, child_idx as i32);
+                }
+                collapse_area.show();
+                this.collapsing.push(CollapsingCard {
+                    area: collapse_area,
+                    full_slot_px,
+                    current_slot_px: full_slot_px,
+                    item_offset_px,
+                    fixed_height_px: snap_h.max(1),
+                    opacity,
+                    started_at: Instant::now(),
+                });
+            }
         }
         if this.hovered_view_id == Some(view_id) {
             this.hovered_view_id = None;
@@ -1133,13 +1477,12 @@ impl HorizontalSwitcher {
         };
 
         let needs_scroll = new_layout.needs_scroll;
-        let scrollbar_allowance = if needs_scroll { 18 } else { 0 };
-        let card_height = this.config.preview_height_px + this.config.icon_size_px + 34;
-        this.scroll
-            .set_size_request(new_layout.viewport_width, card_height + scrollbar_allowance);
+        let animating = !this.collapsing.is_empty();
         this.scroll.set_policy(
             if needs_scroll {
                 PolicyType::Automatic
+            } else if animating {
+                PolicyType::External
             } else {
                 PolicyType::Never
             },
@@ -1156,45 +1499,23 @@ impl HorizontalSwitcher {
         }
 
         this.layout = Some(new_layout);
+        // Switch highlight and caption instantaneously to the next window before collapse progresses.
         this.sync_selection_styles();
         this.update_caption();
         if scrollbar_changed {
             this.caption_area.queue_draw();
         }
 
-        this.scroll.queue_resize();
-        if !needs_scroll || prev_needs_scroll != needs_scroll {
-            this.window.resize(1, 1);
+        if prev_needs_scroll != needs_scroll {
+            this.last_scroll_size = None;
         }
-        this.update_scroll_indicators();
-
-        let d_post = Rc::downgrade(ui_rc);
-        glib::idle_add_local_once(move || {
-            if let Some(d) = d_post.upgrade() {
-                if let Ok(state) = d.try_borrow() {
-                    if state.visible {
-                        let hadj = state.scroll.hadjustment();
-                        let still_scrolls = state
-                            .layout
-                            .as_ref()
-                            .map(|l| l.needs_scroll)
-                            .unwrap_or(false);
-                        if !still_scrolls {
-                            hadj.set_value(hadj.lower());
-                        } else {
-                            let max_scroll = (hadj.upper() - hadj.page_size()).max(hadj.lower());
-                            if hadj.value() > max_scroll {
-                                hadj.set_value(max_scroll);
-                            }
-                        }
-                        state.update_scroll_indicators();
-                        if let Some(vp) = state.scroll.child() {
-                            vp.queue_draw();
-                        }
-                    }
-                }
-            }
-        });
+        if animating {
+            this.apply_collapse_layout();
+            this.clamp_scroll_and_indicators();
+            this.ensure_collapse_animation();
+        } else {
+            this.finish_collapses();
+        }
     }
 
     fn update_scroll_indicators(&self) {
@@ -1329,11 +1650,13 @@ impl HorizontalSwitcher {
     }
 
     fn hide_surfaces(&mut self) {
+        self.cancel_collapses(true);
         capture::stop_all_captures();
         self.visible = false;
         self.opened_at = None;
         self.session = None;
         self.layout = None;
+        self.last_scroll_size = None;
         self.hovered_view_id = None;
         self.caption_follows_hover = false;
         self.window.hide();

@@ -1,11 +1,36 @@
 //! Shared low-level GTK3 / Cairo / icon utilities used by both the classic
 //! horizontal switcher and the from-scratch vertical list switcher.
 
-use gtk::cairo;
+use gtk::cairo::{self, Operator};
 use gtk::gdk_pixbuf::Pixbuf;
 use gtk::prelude::*;
 use gtk::{DrawingArea, IconLookupFlags, IconTheme, Window};
 use std::path::Path;
+
+/// Render a realized widget cleanly into a HiDPI offscreen Cairo `ImageSurface`
+/// at its current logical allocation size so it can collapse and fade out without scaling.
+pub fn snapshot_widget(
+    widget: &impl IsA<gtk::Widget>,
+    scale_factor: i32,
+) -> Option<(cairo::ImageSurface, i32, i32)> {
+    let alloc = widget.allocation();
+    let w = alloc.width();
+    let h = alloc.height();
+    if w <= 0 || h <= 0 {
+        return None;
+    }
+    let scale = scale_factor.max(1);
+    let surface = cairo::ImageSurface::create(cairo::Format::ARgb32, w * scale, h * scale).ok()?;
+    surface.set_device_scale(f64::from(scale), f64::from(scale));
+    let cr = cairo::Context::new(&surface).ok()?;
+    cr.set_operator(Operator::Clear);
+    let _ = cr.paint();
+    cr.set_operator(Operator::Over);
+    widget.draw(&cr);
+    drop(cr);
+    surface.flush();
+    Some((surface, w, h))
+}
 
 pub fn cairo_rounded_rect(cr: &cairo::Context, x: f64, y: f64, w: f64, h: f64, radius: f64) {
     let r = radius.clamp(0.0, (w.min(h)) * 0.5);

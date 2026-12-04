@@ -1,3 +1,4 @@
+pub mod animation;
 pub mod config;
 pub mod icon;
 pub mod ipc;

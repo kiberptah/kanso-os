@@ -1,0 +1,1 @@
+- feat(kanso-switcher): smoothly collapse (without scaling) and fade out middle-click-closed window items in sync with switcher window resizing while instantly switching the selection highlight to the next window in both vertical and horizontal layouts.

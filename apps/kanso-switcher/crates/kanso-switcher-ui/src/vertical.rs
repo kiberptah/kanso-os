@@ -17,7 +17,7 @@
 use crate::capture;
 use crate::layer_shell::{self, Edge, KeyboardMode, Layer};
 use crate::ui_common::{
-    apply_rgba_visual, cairo_rounded_rect, load_icon_pixbuf, lookup_accent_rgba,
+    apply_rgba_visual, cairo_rounded_rect, load_icon_pixbuf, lookup_accent_rgba, snapshot_widget,
 };
 use gtk::cairo::{self, Operator};
 use gtk::gdk::keys::constants as keys;
@@ -29,17 +29,22 @@ use gtk::{
     Align, Box as GtkBox, Button, DrawingArea, EventBox, IconSize, IconTheme, Image, Label,
     Orientation, PolicyType, ReliefStyle, ScrolledWindow, Window, WindowType,
 };
+use kanso_switcher_core::animation::{
+    animated_viewport_extent, collapse_content_offset, sample_close_collapse,
+    CLOSE_COLLAPSE_DURATION, CLOSE_COLLAPSE_WATCHDOG_SLACK,
+};
 use kanso_switcher_core::config::SwitcherConfig;
 use kanso_switcher_core::icon::DesktopIconIndex;
 use kanso_switcher_core::model::{StepDirection, SwitcherSession};
 use kanso_switcher_core::paths::{KansoSwitcherPaths, ThemeMode};
 use kanso_switcher_core::vertical_layout::{
     compute_vertical_layout, compute_vertical_overflow_counts, scroll_offset_for_row,
-    vertical_title_baseline, VerticalListLayout, VERTICAL_NAV_BAR_HEIGHT_PX, VERTICAL_NAV_GAP_PX,
+    vertical_title_baseline, VerticalListLayout, VERTICAL_FRAME_CHROME_Y_NO_SCROLL_PX,
+    VERTICAL_NAV_BAR_HEIGHT_PX, VERTICAL_NAV_GAP_PX, VERTICAL_ROW_PADDING_Y_PX,
 };
 use kanso_switcher_core::wayfire::WayfireIpc;
 use std::cell::{Cell, RefCell};
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 use std::time::{Duration, Instant};
 
 struct RowWidgets {
@@ -49,9 +54,20 @@ struct RowWidgets {
     preview_area: DrawingArea,
     title_area: DrawingArea,
     selected_flag: Rc<Cell<bool>>,
+    hovered_flag: Rc<Cell<bool>>,
+}
+
+struct CollapsingRow {
+    area: DrawingArea,
+    full_slot_px: i32,
+    current_slot_px: i32,
+    item_offset_px: f64,
+    opacity: Rc<Cell<f64>>,
+    started_at: Instant,
 }
 
 pub struct VerticalSwitcher {
+    self_weak: Weak<RefCell<Self>>,
     paths: KansoSwitcherPaths,
     config: SwitcherConfig,
     theme_mode: ThemeMode,
@@ -59,6 +75,10 @@ pub struct VerticalSwitcher {
     session: Option<SwitcherSession>,
     layout: Option<VerticalListLayout>,
     rows: Vec<RowWidgets>,
+    collapsing: Vec<CollapsingRow>,
+    collapse_tick_id: Option<gtk::TickCallbackId>,
+    collapse_watchdog: Option<glib::SourceId>,
+    last_scroll_size: Option<(i32, i32)>,
     hovered_view_id: Option<i64>,
     monitor_width: i32,
     monitor_height: i32,
@@ -175,7 +195,7 @@ impl VerticalSwitcher {
         );
         scroll.style_context().add_class("kanso-vswitcher-scroll");
 
-        let list_box = GtkBox::new(Orientation::Vertical, config.vertical_row_spacing_px);
+        let list_box = GtkBox::new(Orientation::Vertical, 0);
         list_box.set_hexpand(true);
         list_box.set_halign(Align::Fill);
         list_box.set_valign(Align::Start);
@@ -271,12 +291,17 @@ impl VerticalSwitcher {
         window.add(&frame);
 
         let ui = Rc::new(RefCell::new(Self {
+            self_weak: Weak::new(),
             paths,
             config,
             theme_mode,
             session: None,
             layout: None,
             rows: Vec::new(),
+            collapsing: Vec::new(),
+            collapse_tick_id: None,
+            collapse_watchdog: None,
+            last_scroll_size: None,
             hovered_view_id: None,
             monitor_width: 1920,
             monitor_height: 1080,
@@ -295,6 +320,7 @@ impl VerticalSwitcher {
             list_box,
         }));
 
+        ui.borrow_mut().self_weak = Rc::downgrade(&ui);
         Self::connect_signals(&ui);
         ui
     }
@@ -580,8 +606,10 @@ impl VerticalSwitcher {
     pub fn apply_reload(&mut self, config: SwitcherConfig, theme_mode: ThemeMode) {
         self.config = config;
         self.theme_mode = theme_mode;
-        self.list_box
-            .set_spacing(self.config.vertical_row_spacing_px);
+        if !self.collapsing.is_empty() {
+            self.finish_collapses();
+        }
+        self.sync_row_margins();
         if self.visible {
             for row in &self.rows {
                 row.preview_area.queue_draw();
@@ -645,6 +673,7 @@ impl VerticalSwitcher {
         };
         this.scroll
             .set_size_request(scroll_width, layout.viewport_height);
+        this.last_scroll_size = Some((scroll_width, layout.viewport_height));
         this.scroll.set_policy(
             PolicyType::Never,
             if needs_scroll {
@@ -742,6 +771,14 @@ impl VerticalSwitcher {
         glib::Propagation::Stop
     }
 
+    fn sync_row_margins(&self) {
+        let spacing = self.config.vertical_row_spacing_px;
+        for (idx, row) in self.rows.iter().enumerate() {
+            row.event_box
+                .set_margin_top(if idx == 0 { 0 } else { spacing });
+        }
+    }
+
     fn rebuild_rows(
         &mut self,
         ui_rc: &Rc<RefCell<Self>>,
@@ -749,12 +786,12 @@ impl VerticalSwitcher {
         layout: &VerticalListLayout,
         icon_index: &DesktopIconIndex,
     ) {
+        self.cancel_collapses(true);
         for child in self.list_box.children() {
             self.list_box.remove(&child);
         }
         self.rows.clear();
-        self.list_box
-            .set_spacing(self.config.vertical_row_spacing_px);
+        self.list_box.set_spacing(0);
 
         let icon_theme = IconTheme::default();
         let is_light = self.theme_mode == ThemeMode::Light;
@@ -944,6 +981,11 @@ impl VerticalSwitcher {
                 _ => glib::Propagation::Proceed,
             });
 
+            event_box.set_margin_top(if idx == 0 {
+                0
+            } else {
+                self.config.vertical_row_spacing_px
+            });
             self.list_box.pack_start(&event_box, false, false, 0);
             self.rows.push(RowWidgets {
                 view_id: win.id,
@@ -952,6 +994,7 @@ impl VerticalSwitcher {
                 preview_area,
                 title_area,
                 selected_flag,
+                hovered_flag,
             });
         }
     }
@@ -1029,6 +1072,206 @@ impl VerticalSwitcher {
         self.update_scroll_indicators();
     }
 
+    fn cancel_collapses(&mut self, remove_widgets: bool) {
+        if let Some(tick_id) = self.collapse_tick_id.take() {
+            tick_id.remove();
+        }
+        if let Some(watchdog) = self.collapse_watchdog.take() {
+            watchdog.remove();
+        }
+        if remove_widgets {
+            for item in self.collapsing.drain(..) {
+                self.list_box.remove(&item.area);
+            }
+        } else {
+            self.collapsing.clear();
+        }
+    }
+
+    fn apply_collapse_layout(&mut self) {
+        let Some(ref layout) = self.layout else {
+            return;
+        };
+        let needs_scroll = layout.needs_scroll;
+        let scroll_width = if needs_scroll {
+            layout.viewport_width + 12
+        } else {
+            layout.viewport_width
+        };
+
+        let collapsing_extra: i32 = self.collapsing.iter().map(|c| c.current_slot_px).sum();
+        let target_vp_h = if needs_scroll {
+            layout.viewport_height
+        } else {
+            let row_h = layout
+                .rows
+                .first()
+                .map(|r| r.row_height)
+                .unwrap_or(self.config.vertical_icon_size_px + VERTICAL_ROW_PADDING_Y_PX);
+            let max_no_scroll_vp_h =
+                (layout.max_panel_height - VERTICAL_FRAME_CHROME_Y_NO_SCROLL_PX).max(row_h);
+            animated_viewport_extent(
+                layout.content_height,
+                collapsing_extra,
+                row_h,
+                max_no_scroll_vp_h,
+            )
+        };
+
+        let target_size = (scroll_width, target_vp_h);
+        if self.last_scroll_size != Some(target_size) {
+            self.scroll.set_size_request(scroll_width, target_vp_h);
+            self.last_scroll_size = Some(target_size);
+            if !needs_scroll {
+                self.window.resize(1, 1);
+            }
+        }
+    }
+
+    fn clamp_scroll_and_indicators(&self) {
+        let vadj = self.scroll.vadjustment();
+        let needs_scroll = self
+            .layout
+            .as_ref()
+            .map(|l| l.needs_scroll)
+            .unwrap_or(false);
+        if !needs_scroll && self.collapsing.is_empty() {
+            if (vadj.value() - vadj.lower()).abs() > 0.5 {
+                vadj.set_value(vadj.lower());
+            }
+        } else {
+            let max_scroll = (vadj.upper() - vadj.page_size()).max(vadj.lower());
+            if vadj.value() > max_scroll {
+                vadj.set_value(max_scroll);
+            }
+        }
+        self.update_scroll_indicators();
+        if let Some(vp) = self.scroll.child() {
+            vp.queue_draw();
+        }
+    }
+
+    fn finish_collapses(&mut self) {
+        self.cancel_collapses(true);
+        if !self.visible {
+            return;
+        }
+        let needs_scroll = self
+            .layout
+            .as_ref()
+            .map(|l| l.needs_scroll)
+            .unwrap_or(false);
+        self.scroll.set_policy(
+            PolicyType::Never,
+            if needs_scroll {
+                PolicyType::Automatic
+            } else {
+                PolicyType::Never
+            },
+        );
+        self.last_scroll_size = None;
+        self.apply_collapse_layout();
+        self.scroll.queue_resize();
+        if !needs_scroll {
+            self.window.resize(1, 1);
+        }
+        self.clamp_scroll_and_indicators();
+
+        let d_post = self.self_weak.clone();
+        glib::idle_add_local_once(move || {
+            if let Some(d) = d_post.upgrade() {
+                if let Ok(state) = d.try_borrow() {
+                    if state.visible {
+                        state.clamp_scroll_and_indicators();
+                    }
+                }
+            }
+        });
+    }
+
+    fn step_collapses(&mut self) -> glib::ControlFlow {
+        if !self.visible || self.collapsing.is_empty() {
+            self.collapse_tick_id = None;
+            if let Some(watchdog) = self.collapse_watchdog.take() {
+                watchdog.remove();
+            }
+            return glib::ControlFlow::Break;
+        }
+
+        let dur = CLOSE_COLLAPSE_DURATION.as_secs_f64().max(0.001);
+        let mut finished_indices = Vec::new();
+
+        for (idx, item) in self.collapsing.iter_mut().enumerate() {
+            let t = (item.started_at.elapsed().as_secs_f64() / dur).clamp(0.0, 1.0);
+            let sample = sample_close_collapse(item.full_slot_px, item.item_offset_px, t);
+            if sample.finished {
+                item.current_slot_px = 0;
+                item.opacity.set(0.0);
+                finished_indices.push(idx);
+            } else {
+                if item.current_slot_px != sample.slot_px {
+                    item.current_slot_px = sample.slot_px;
+                    item.area.set_size_request(1, sample.slot_px.max(1));
+                }
+                item.opacity.set(sample.opacity);
+                item.area.queue_draw();
+            }
+        }
+
+        for idx in finished_indices.into_iter().rev() {
+            let item = self.collapsing.remove(idx);
+            self.list_box.remove(&item.area);
+        }
+
+        if self.collapsing.is_empty() {
+            // Returning `Break` removes the tick callback automatically; clear
+            // `collapse_tick_id` first so `finish_collapses()` does not remove it twice.
+            self.collapse_tick_id = None;
+            self.finish_collapses();
+            return glib::ControlFlow::Break;
+        }
+
+        self.apply_collapse_layout();
+        self.clamp_scroll_and_indicators();
+        glib::ControlFlow::Continue
+    }
+
+    fn ensure_collapse_animation(&mut self) {
+        if self.collapsing.is_empty() {
+            return;
+        }
+        if self.collapse_tick_id.is_none() {
+            let weak = self.self_weak.clone();
+            let tick_id = self.window.add_tick_callback(move |_, _| {
+                if let Some(d) = weak.upgrade() {
+                    if let Ok(mut state) = d.try_borrow_mut() {
+                        return state.step_collapses();
+                    }
+                }
+                glib::ControlFlow::Break
+            });
+            self.collapse_tick_id = Some(tick_id);
+        }
+
+        if let Some(watchdog) = self.collapse_watchdog.take() {
+            watchdog.remove();
+        }
+        let weak_wd = self.self_weak.clone();
+        self.collapse_watchdog = Some(glib::timeout_add_local_once(
+            CLOSE_COLLAPSE_DURATION + CLOSE_COLLAPSE_WATCHDOG_SLACK,
+            move || {
+                if let Some(d) = weak_wd.upgrade() {
+                    if let Ok(mut state) = d.try_borrow_mut() {
+                        state.collapse_watchdog = None;
+                        if !state.collapsing.is_empty() {
+                            state.finish_collapses();
+                        }
+                    }
+                }
+            },
+        ));
+    }
+
     fn close_window_by_id(ui_rc: &Rc<RefCell<Self>>, view_id: i64) {
         let sock = {
             let this = ui_rc.borrow();
@@ -1056,12 +1299,42 @@ impl VerticalSwitcher {
             return;
         }
 
-        capture::stop_capture(view_id);
-
         let mut this = ui_rc.borrow_mut();
         if !this.visible {
+            capture::stop_capture(view_id);
             return;
         }
+
+        let will_be_empty = this
+            .session
+            .as_ref()
+            .map(|s| s.windows.len() <= 1 && s.index_of(view_id).is_some())
+            .unwrap_or(true);
+        if will_be_empty {
+            capture::stop_capture(view_id);
+            if let Some(ref mut sess) = this.session {
+                sess.remove_by_id(view_id);
+            }
+            this.hide_surfaces();
+            return;
+        }
+
+        // Snapshot the closing row *without* selection/hover highlight and *before*
+        // stopping live capture so its latest thumbnail stays crisp while fading out.
+        let pos = this.rows.iter().position(|r| r.view_id == view_id);
+        let snapshot = pos.and_then(|idx| {
+            let row = &this.rows[idx];
+            row.selected_flag.set(false);
+            row.hovered_flag.set(false);
+            let ctx = row.row_box.style_context();
+            ctx.remove_class("selected");
+            ctx.remove_class("hovered");
+            let scale = this.window.scale_factor().max(1);
+            snapshot_widget(&row.row_box, scale)
+        });
+
+        capture::stop_capture(view_id);
+
         let removed = this
             .session
             .as_mut()
@@ -1071,19 +1344,94 @@ impl VerticalSwitcher {
             return;
         }
 
-        let is_empty = this
-            .session
-            .as_ref()
-            .map(|s| s.windows.is_empty())
-            .unwrap_or(true);
-        if is_empty {
-            this.hide_surfaces();
-            return;
-        }
-
-        if let Some(pos) = this.rows.iter().position(|r| r.view_id == view_id) {
-            let row = this.rows.remove(pos);
+        if let Some(idx) = pos {
+            let row = this.rows.remove(idx);
+            let box_idx = this
+                .list_box
+                .children()
+                .iter()
+                .position(|c| c == row.event_box.upcast_ref::<gtk::Widget>());
             this.list_box.remove(&row.event_box);
+
+            let spacing = this.config.vertical_row_spacing_px;
+            let item_offset_px = if idx == 0 {
+                if let Some(new_first) = this.rows.first() {
+                    new_first.event_box.set_margin_top(0);
+                }
+                0.0
+            } else {
+                f64::from(spacing)
+            };
+
+            if let Some((surface, _snap_w, snap_h)) = snapshot {
+                let full_slot_px = snap_h + spacing;
+                let opacity = Rc::new(Cell::new(1.0_f64));
+                let collapse_area = DrawingArea::new();
+                collapse_area.set_hexpand(true);
+                collapse_area.set_halign(Align::Fill);
+                collapse_area.set_valign(Align::Fill);
+                collapse_area.set_size_request(1, full_slot_px.max(1));
+                collapse_area.add_events(
+                    EventMask::BUTTON_PRESS_MASK
+                        | EventMask::SCROLL_MASK
+                        | EventMask::SMOOTH_SCROLL_MASK,
+                );
+                {
+                    let d_ev = Rc::clone(ui_rc);
+                    collapse_area.connect_button_press_event(move |_, ev| {
+                        if ev.button() == 3 {
+                            if let Ok(mut state) = d_ev.try_borrow_mut() {
+                                state.cancel_and_hide();
+                            }
+                        }
+                        glib::Propagation::Stop
+                    });
+                }
+                {
+                    let d_scroll = Rc::clone(ui_rc);
+                    collapse_area.connect_scroll_event(move |_, ev| {
+                        if let Ok(state) = d_scroll.try_borrow() {
+                            return state.handle_scroll(ev);
+                        }
+                        glib::Propagation::Stop
+                    });
+                }
+                {
+                    let alpha_rc = Rc::clone(&opacity);
+                    let full_f = f64::from(full_slot_px);
+                    collapse_area.connect_draw(move |area, cr| {
+                        let alpha = alpha_rc.get();
+                        let aw = f64::from(area.allocated_width());
+                        let ah = f64::from(area.allocated_height());
+                        if alpha <= 0.001 || aw <= 0.5 || ah <= 0.5 {
+                            return glib::Propagation::Stop;
+                        }
+                        let draw_y = collapse_content_offset(full_f, ah, item_offset_px);
+                        cr.save().ok();
+                        cr.rectangle(0.0, 0.0, aw, ah);
+                        cr.clip();
+                        let _ = cr.set_source_surface(&surface, 0.0, draw_y);
+                        let _ = cr.paint_with_alpha(alpha);
+                        cr.restore().ok();
+                        glib::Propagation::Stop
+                    });
+                }
+
+                this.list_box.pack_start(&collapse_area, false, false, 0);
+                if let Some(child_idx) = box_idx {
+                    this.list_box
+                        .reorder_child(&collapse_area, child_idx as i32);
+                }
+                collapse_area.show();
+                this.collapsing.push(CollapsingRow {
+                    area: collapse_area,
+                    full_slot_px,
+                    current_slot_px: full_slot_px,
+                    item_offset_px,
+                    opacity,
+                    started_at: Instant::now(),
+                });
+            }
         }
         if this.hovered_view_id == Some(view_id) {
             this.hovered_view_id = None;
@@ -1105,6 +1453,7 @@ impl VerticalSwitcher {
         };
 
         let needs_scroll = new_layout.needs_scroll;
+        let animating = !this.collapsing.is_empty();
         let frame_ctx = this.frame.style_context();
         if needs_scroll {
             frame_ctx.add_class("scrolling");
@@ -1112,17 +1461,12 @@ impl VerticalSwitcher {
             frame_ctx.remove_class("scrolling");
         }
 
-        let scroll_width = if needs_scroll {
-            new_layout.viewport_width + 12
-        } else {
-            new_layout.viewport_width
-        };
-        this.scroll
-            .set_size_request(scroll_width, new_layout.viewport_height);
         this.scroll.set_policy(
             PolicyType::Never,
             if needs_scroll {
                 PolicyType::Automatic
+            } else if animating {
+                PolicyType::External
             } else {
                 PolicyType::Never
             },
@@ -1141,41 +1485,19 @@ impl VerticalSwitcher {
         }
 
         this.layout = Some(new_layout);
+        // Switch highlight instantaneously to the next window before collapse progresses.
         this.sync_selection_styles();
 
-        this.scroll.queue_resize();
-        if !needs_scroll || prev_needs_scroll != needs_scroll {
-            this.window.resize(1, 1);
+        if prev_needs_scroll != needs_scroll {
+            this.last_scroll_size = None;
         }
-        this.update_scroll_indicators();
-
-        let d_post = Rc::downgrade(ui_rc);
-        glib::idle_add_local_once(move || {
-            if let Some(d) = d_post.upgrade() {
-                if let Ok(state) = d.try_borrow() {
-                    if state.visible {
-                        let vadj = state.scroll.vadjustment();
-                        let still_scrolls = state
-                            .layout
-                            .as_ref()
-                            .map(|l| l.needs_scroll)
-                            .unwrap_or(false);
-                        if !still_scrolls {
-                            vadj.set_value(vadj.lower());
-                        } else {
-                            let max_scroll = (vadj.upper() - vadj.page_size()).max(vadj.lower());
-                            if vadj.value() > max_scroll {
-                                vadj.set_value(max_scroll);
-                            }
-                        }
-                        state.update_scroll_indicators();
-                        if let Some(vp) = state.scroll.child() {
-                            vp.queue_draw();
-                        }
-                    }
-                }
-            }
-        });
+        if animating {
+            this.apply_collapse_layout();
+            this.clamp_scroll_and_indicators();
+            this.ensure_collapse_animation();
+        } else {
+            this.finish_collapses();
+        }
     }
 
     fn update_scroll_indicators(&self) {
@@ -1312,11 +1634,13 @@ impl VerticalSwitcher {
     }
 
     fn hide_surfaces(&mut self) {
+        self.cancel_collapses(true);
         capture::stop_all_captures();
         self.visible = false;
         self.opened_at = None;
         self.session = None;
         self.layout = None;
+        self.last_scroll_size = None;
         self.hovered_view_id = None;
         self.window.hide();
         self.backdrop.hide();
