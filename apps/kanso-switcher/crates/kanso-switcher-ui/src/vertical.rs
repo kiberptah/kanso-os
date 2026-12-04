@@ -17,7 +17,8 @@
 use crate::capture;
 use crate::layer_shell::{self, Edge, KeyboardMode, Layer};
 use crate::ui_common::{
-    apply_rgba_visual, cairo_rounded_rect, load_icon_pixbuf, lookup_accent_rgba, snapshot_widget,
+    apply_rgba_visual, cairo_rounded_rect, load_icon_pixbuf, lookup_accent_rgba,
+    set_window_input_passthrough, snapshot_widget,
 };
 use gtk::cairo::{self, Operator};
 use gtk::gdk::keys::constants as keys;
@@ -35,6 +36,7 @@ use kanso_switcher_core::animation::{
 };
 use kanso_switcher_core::config::SwitcherConfig;
 use kanso_switcher_core::icon::DesktopIconIndex;
+use kanso_switcher_core::input::FallbackKeyAction;
 use kanso_switcher_core::model::{StepDirection, SwitcherSession};
 use kanso_switcher_core::paths::{KansoSwitcherPaths, ThemeMode};
 use kanso_switcher_core::vertical_layout::{
@@ -83,6 +85,7 @@ pub struct VerticalSwitcher {
     monitor_width: i32,
     monitor_height: i32,
     visible: bool,
+    drag_passthrough: bool,
     opened_at: Option<Instant>,
 
     backdrop: Window,
@@ -306,6 +309,7 @@ impl VerticalSwitcher {
             monitor_width: 1920,
             monitor_height: 1080,
             visible: false,
+            drag_passthrough: false,
             opened_at: None,
             backdrop,
             window,
@@ -582,6 +586,34 @@ impl VerticalSwitcher {
         self.visible
     }
 
+    pub fn is_hold_mode(&self) -> bool {
+        self.session.as_ref().map(|s| s.hold_mode).unwrap_or(false)
+    }
+
+    pub fn handle_fallback_key(&mut self, action: FallbackKeyAction) {
+        if !self.visible {
+            return;
+        }
+        match action {
+            FallbackKeyAction::AltReleased => self.on_alt_released(),
+            FallbackKeyAction::Cancel => self.cancel_and_hide(),
+            FallbackKeyAction::Commit => self.commit_and_hide(),
+            FallbackKeyAction::Step(dir) => self.step_selection(dir),
+            FallbackKeyAction::SelectFirst => {
+                if let Some(ref mut sess) = self.session {
+                    sess.select_first();
+                }
+                self.sync_selection_ui();
+            }
+            FallbackKeyAction::SelectLast => {
+                if let Some(ref mut sess) = self.session {
+                    sess.select_last();
+                }
+                self.sync_selection_ui();
+            }
+        }
+    }
+
     pub fn status_counts(&self) -> (Option<usize>, Option<usize>) {
         (
             self.session.as_ref().map(|s| s.windows.len()),
@@ -618,6 +650,7 @@ impl VerticalSwitcher {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn present_session(
         ui_rc: &Rc<RefCell<Self>>,
         session: SwitcherSession,
@@ -626,6 +659,7 @@ impl VerticalSwitcher {
         icon_index: &DesktopIconIndex,
         monitor_width: i32,
         monitor_height: i32,
+        drag_passthrough: bool,
     ) {
         let mut this = ui_rc.borrow_mut();
         this.config = config;
@@ -691,6 +725,7 @@ impl VerticalSwitcher {
         this.layout = Some(layout);
         this.hovered_view_id = None;
         this.visible = true;
+        this.drag_passthrough = drag_passthrough;
         this.opened_at = Some(Instant::now());
 
         if layer_shell::is_supported() {
@@ -701,7 +736,12 @@ impl VerticalSwitcher {
 
         this.sync_selection_ui();
 
-        this.backdrop.show_all();
+        set_window_input_passthrough(&this.window, drag_passthrough);
+        if drag_passthrough {
+            this.backdrop.hide();
+        } else {
+            this.backdrop.show_all();
+        }
         this.window.resize(1, 1);
         this.window.show_all();
         if !needs_scroll {
@@ -710,6 +750,7 @@ impl VerticalSwitcher {
         }
         this.update_scroll_indicators();
         this.window.present();
+        set_window_input_passthrough(&this.window, drag_passthrough);
         capture::set_watched_window(&this.window);
 
         // Re-align scroll & top/bottom overflow indicators after GTK finishes initial allocation.
@@ -1592,6 +1633,12 @@ impl VerticalSwitcher {
         let hold_mode = self.session.as_ref().map(|s| s.hold_mode).unwrap_or(false);
         if hold_mode && !alt_held {
             self.commit_and_hide();
+            return;
+        }
+        if self.drag_passthrough {
+            self.drag_passthrough = false;
+            set_window_input_passthrough(&self.window, false);
+            self.window.queue_draw();
         }
     }
 
@@ -1637,11 +1684,13 @@ impl VerticalSwitcher {
         self.cancel_collapses(true);
         capture::stop_all_captures();
         self.visible = false;
+        self.drag_passthrough = false;
         self.opened_at = None;
         self.session = None;
         self.layout = None;
         self.last_scroll_size = None;
         self.hovered_view_id = None;
+        set_window_input_passthrough(&self.window, false);
         self.window.hide();
         self.backdrop.hide();
     }

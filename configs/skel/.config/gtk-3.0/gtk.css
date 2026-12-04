@@ -71,13 +71,13 @@ headerbar button.titlebutton:not(.appmenu):active,
 
 headerbar button.titlebutton.close:hover,
 .titlebar button.titlebutton.close:hover {
-    background-color: rgba(196, 43, 28, 0.90);
+    background-color: rgba(225, 29, 72, 0.94);
     color: #ffffff;
 }
 
 headerbar button.titlebutton.close:active,
 .titlebar button.titlebutton.close:active {
-    background-color: rgba(176, 36, 23, 0.95);
+    background-color: rgba(190, 18, 60, 0.96);
     color: #ffffff;
 }
 

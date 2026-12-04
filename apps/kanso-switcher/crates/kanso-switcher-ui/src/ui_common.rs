@@ -100,3 +100,17 @@ pub fn apply_rgba_visual(window: &Window) {
         }
     }
 }
+
+/// Toggle Wayland pointer input passthrough on a top-level GTK3 window.
+///
+/// Setting an empty Cairo region makes the surface invisible to Wayfire's pointer
+/// hit-testing so an active `wl_data_device` drag grab stays alive on the real
+/// underlying windows when the switcher maps and unmaps.
+pub fn set_window_input_passthrough(window: &Window, passthrough: bool) {
+    if passthrough {
+        let empty = cairo::Region::create();
+        window.input_shape_combine_region(Some(&empty));
+    } else {
+        window.input_shape_combine_region(None);
+    }
+}

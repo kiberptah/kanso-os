@@ -1,6 +1,7 @@
 pub mod animation;
 pub mod config;
 pub mod icon;
+pub mod input;
 pub mod ipc;
 pub mod layout;
 pub mod model;

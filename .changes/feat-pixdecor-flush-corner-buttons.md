@@ -1,0 +1,4 @@
+feat(pixdecor,desktop): flush corner-clipped Fitts's Law window buttons and taller 38px header
+
+- Keep `preferred_decoration_mode = server`, `[workarounds] force_preferred_decoration_mode = false`, and `[pixdecor] always_decorate = none` so apps that render their own header/buttons via CSD (Firefox, Electron/Chromium, Telegram, GTK HeaderBar apps) retain their native header without double bars.
+- Patch `pixdecor` (`flush-corner-buttons.patch`) to raise the default SSD header height to 38px (`title_height = 38`), render flush full-height edge-to-edge buttons (`button_width = 46`, `0px` spacing, crimson Close hover clipped cleanly by the 20px rounded-corner shader), nudge the corner Close glyph inward to stay optically centered inside the 20px curve, and exclude the clipped-out outside corner arc from button hit-testing.

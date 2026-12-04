@@ -1,0 +1,1 @@
+- fix(kanso-switcher): commit and close immediately on `Alt` release while dragging files (mouse button held) without interrupting the active Wayland drag-and-drop session, using pointer-passthrough overlay mode and transient evdev Alt/key fallback tracking when wlroots' DnD grab suppresses `wl_keyboard` events in both vertical and horizontal layouts.

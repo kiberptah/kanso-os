@@ -3,7 +3,7 @@
 pkgname=pixdecor
 _commit='d74909d3056565a8f2cbfbc33c6951960d486e63'
 pkgver=0.11.0.d74909d
-pkgrel=4
+pkgrel=5
 pkgdesc='Wayfire window decoration plugin for customizable titlebars, shadows, rounded corners, and symbolic SVG icons'
 arch=('x86_64')
 url='https://github.com/soreau/pixdecor'
@@ -31,12 +31,14 @@ source=(
   'symbolic-icons.patch'
   'no-client-overlap.patch'
   'rounded-clip-border-buttons.patch'
+  'flush-corner-buttons.patch'
 )
 sha256sums=(
   'SKIP'
   'a4554675a315f657c5bd9290f957f3317a6165d33b64011f371c91dfe0e548fe'
   'fb9ba65c75a70a0368ee3fb9d50b6125867eda421f11baac7a02f19e8f8855d1'
   '64394ce11c20dcba663179785a39547c1b9e364f4145144fdb61e01f3bc0f27e'
+  '17a9aeb824159ab7c34054d5ba69a07b3538deb847dd8af401d89ba7a54682b8'
 )
 
 prepare() {
@@ -44,6 +46,7 @@ prepare() {
   patch -Np1 -i "${srcdir}/symbolic-icons.patch"
   patch -Np1 -i "${srcdir}/no-client-overlap.patch"
   patch -Np1 -i "${srcdir}/rounded-clip-border-buttons.patch"
+  patch -Np1 -i "${srcdir}/flush-corner-buttons.patch"
 }
 
 build() {

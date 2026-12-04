@@ -148,6 +148,32 @@ class TestKansoThemeToggle(unittest.TestCase):
         self.assertIn("clip_cached_region_to_frame", pix_patch)
         self.assertIn("-            theme.get_title_height() + (maximized ? 0 : border / 2 + 1),", pix_patch)
 
+    def test_flush_corner_clipped_pixdecor_and_csd_negotiation_defaults(self) -> None:
+        wf_parser = configparser.ConfigParser(interpolation=None, strict=False)
+        wf_parser.read_string((SKEL_DIR / ".config" / "wayfire.ini").read_text(encoding="utf-8"))
+
+        # Apps that insist on CLIENT_SIDE (Firefox, Electron/Chromium, Telegram, GTK HeaderBar)
+        # must keep their own header while protocol-compliant SSD apps use pixdecor.
+        self.assertEqual(wf_parser["core"]["preferred_decoration_mode"], "server")
+        self.assertEqual(wf_parser["workarounds"]["force_preferred_decoration_mode"], "false")
+        self.assertEqual(wf_parser["pixdecor"]["always_decorate"], "none")
+
+        # Flush Corner-Clipped (Fitts's Law) taller header & zero-gap button defaults
+        self.assertEqual(wf_parser["pixdecor"]["title_height"], "38")
+        self.assertEqual(wf_parser["pixdecor"]["button_width"], "46")
+        self.assertEqual(wf_parser["pixdecor"]["left_button_spacing"], "0")
+        self.assertEqual(wf_parser["pixdecor"]["right_button_spacing"], "0")
+
+        pix_pkgbuild = (REPO_ROOT / "packages" / "pixdecor" / "PKGBUILD").read_text(encoding="utf-8")
+        flush_patch = (REPO_ROOT / "packages" / "pixdecor" / "flush-corner-buttons.patch").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn("flush-corner-buttons.patch", pix_pkgbuild)
+        self.assertIn("get_visible_header_height", flush_patch)
+        self.assertIn("is_outside_top_rounded_corner", flush_patch)
+        self.assertIn("icon_offset_x", flush_patch)
+        self.assertIn("cairo_rectangle(cr, 0.0, 0.0,", flush_patch)
+
     def test_gtk3_thunar_translucent_and_accent_highlight_rules(self) -> None:
         gtk3_css = (SKEL_DIR / ".config" / "gtk-3.0" / "gtk.css").read_text(encoding="utf-8")
         # Inner Thunar views & chrome must be transparent so Acrylic glass shows through
