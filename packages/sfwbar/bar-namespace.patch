@@ -1,0 +1,10 @@
+--- a/src/gui/bar.c
++++ b/src/gui/bar.c
+@@ -2325,6 +2325,7 @@
+   gtk_container_add(GTK_CONTAINER(priv->ebox), GTK_WIDGET(priv->revealer));
+   g_object_set_data(G_OBJECT(priv->box), "parent_window", self);
+   gtk_layer_init_for_window(GTK_WINDOW(self));
++  gtk_layer_set_namespace(GTK_WINDOW(self), "sfwbar");
+   gtk_widget_set_name(self, priv->name);
+   css_add_class(self, "kanso-bar");
+   gtk_widget_add_events(self,

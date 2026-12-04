@@ -1514,10 +1514,8 @@ fn derived_token_alphas(bg_alpha: f64) -> (f64, f64) {
     if bg_alpha >= 0.995 {
         (1.00, 1.00)
     } else {
-        (
-            (bg_alpha - 0.02).clamp(0.00, 0.99),
-            bg_alpha.clamp(0.00, 0.99),
-        )
+        let clamped = bg_alpha.clamp(0.00, 0.99);
+        (clamped, clamped)
     }
 }
 
@@ -1636,7 +1634,7 @@ pub fn render_tokens_css(
 @define-color kanso_bg           rgba(22, 22, 22, {bg_a:.2});\n\
 @define-color kanso_bg_elevated  rgba(32, 32, 32, {in_a:.2});\n\
 @define-color kanso_bg_popover   rgba(28, 28, 28, {pop_a:.2});\n\
-@define-color kanso_bg_bar       rgba(18, 18, 18, {bar_a:.2});\n\
+@define-color kanso_bg_bar       rgba(22, 22, 22, {bar_a:.2});\n\
 @define-color kanso_border       rgba(255, 255, 255, 0.11);\n\
 @define-color kanso_border_hi    rgba(255, 255, 255, 0.18);\n\
 @define-color kanso_outline      rgba(255, 255, 255, 0.16);\n\
@@ -1691,7 +1689,7 @@ pub fn render_tokens_css(
 @define-color kanso_bg           rgba(246, 246, 246, {bg_a:.2});\n\
 @define-color kanso_bg_elevated  rgba(236, 236, 236, {in_a:.2});\n\
 @define-color kanso_bg_popover   rgba(250, 250, 250, {pop_a:.2});\n\
-@define-color kanso_bg_bar       rgba(242, 242, 242, {bar_a:.2});\n\
+@define-color kanso_bg_bar       rgba(246, 246, 246, {bar_a:.2});\n\
 @define-color kanso_border       rgba(0, 0, 0, 0.11);\n\
 @define-color kanso_border_hi    rgba(255, 255, 255, 0.65);\n\
 @define-color kanso_outline      rgba(0, 0, 0, 0.18);\n\
@@ -2502,6 +2500,19 @@ mod tests {
             assert!(
                 (read_token_alpha(&css, "kanso_bg").unwrap() - cfg.surface_opacity).abs() < 1e-4
             );
+            assert!(
+                (read_token_alpha(&css, "kanso_bg_bar").unwrap() - cfg.surface_opacity).abs()
+                    < 1e-4
+            );
+            assert!(
+                (read_token_alpha(&css, "kanso_bg_popover").unwrap() - cfg.surface_opacity).abs()
+                    < 1e-4
+            );
+            let expected_bar = match mode {
+                ThemeMode::Dark => "@define-color kanso_bg_bar       rgba(22, 22, 22, 0.50);",
+                ThemeMode::Light => "@define-color kanso_bg_bar       rgba(246, 246, 246, 0.50);",
+            };
+            assert!(css.contains(expected_bar));
             assert!(
                 (read_token_alpha(&css, "kanso_bg_elevated").unwrap() - cfg.inner_surface_opacity)
                     .abs()

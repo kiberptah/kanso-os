@@ -27,15 +27,17 @@ blankwindow,
 
 .control-center {
     background: @kanso_bg;
-    border: 1px solid @kanso_border;
+    border: 1px solid @kanso_outline;
     border-radius: 14px;
+    box-shadow: inset 0 2px 0 @kanso_top_bevel;
     padding: 12px;
 }
 
 .notification-row .notification-background .notification {
     background: @kanso_bg_popover;
-    border: 1px solid @kanso_border;
+    border: 1px solid @kanso_outline;
     border-radius: 12px;
+    box-shadow: inset 0 2px 0 @kanso_top_bevel;
     padding: 10px;
     margin: 4px 0;
 }

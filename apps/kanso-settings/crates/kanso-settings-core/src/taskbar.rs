@@ -1051,6 +1051,9 @@ pub fn render_sfwbar_config(cfg: &TaskbarConfig) -> String {
             "label#clock {{\n  -GtkWidget-align: 0.5;\n  -GtkWidget-justify: center;\n  -GtkWidget-fit-size: {clock_fit_val};\n  -GtkWidget-halign: center;\n  -GtkWidget-valign: center;\n  -GtkWidget-hexpand: false;\n  -GtkWidget-vexpand: true;\n  padding-left: 4px;\n  padding-right: 8px;\n}}\n\n"
         ));
     }
+    out.push_str(
+        "grid#cal_popup_grid {\n  background-color: @kanso_bg_popover;\n  border: 1px solid @kanso_outline;\n  border-radius: 12px;\n  box-shadow: inset 0 2px 0 @kanso_top_bevel;\n}\n\n",
+    );
     out.push_str(&format!(
         "grid#cal_popup_grid label#cal_clock {{\n  font-size: {cal_clock_rem};\n}}\n\n"
     ));

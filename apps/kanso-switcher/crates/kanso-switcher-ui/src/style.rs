@@ -5,16 +5,19 @@ use kanso_switcher_core::paths::{read_theme_mode, KansoSwitcherPaths, ThemeMode}
 use std::fs;
 
 const FALLBACK_TOKENS: &str = r#"
-@define-color kanso_bg           rgba(22, 22, 22, 0.70);
-@define-color kanso_bg_elevated  rgba(32, 32, 32, 0.24);
-@define-color kanso_bg_popover   rgba(24, 24, 24, 0.78);
-@define-color kanso_bg_bar       rgba(18, 18, 18, 0.68);
+@define-color kanso_bg           rgba(22, 22, 22, 0.50);
+@define-color kanso_bg_elevated  rgba(32, 32, 32, 0.35);
+@define-color kanso_bg_popover   rgba(28, 28, 28, 0.50);
+@define-color kanso_bg_bar       rgba(22, 22, 22, 0.50);
 @define-color kanso_border       rgba(255, 255, 255, 0.11);
-@define-color kanso_border_hi    rgba(255, 255, 255, 0.20);
+@define-color kanso_border_hi    rgba(255, 255, 255, 0.18);
+@define-color kanso_outline      rgba(255, 255, 255, 0.16);
+@define-color kanso_top_bevel          rgba(255, 255, 255, 0.36);
+@define-color kanso_top_bevel_inactive rgba(255, 255, 255, 0.16);
 @define-color kanso_hover        rgba(255, 255, 255, 0.09);
-@define-color kanso_active       rgba(53, 132, 228, 0.24);
-@define-color kanso_accent       #3584e4;
-@define-color kanso_accent_fg    #ffffff;
+@define-color kanso_active       rgba(167, 139, 250, 0.24);
+@define-color kanso_accent       #a78bfa;
+@define-color kanso_accent_fg    #141414;
 @define-color kanso_fg           #f2f2f2;
 @define-color kanso_fg_muted     #a6a6a6;
 @define-color kanso_urgent       #f87171;
@@ -177,8 +180,9 @@ window.kanso-switcher-backdrop {
 .kanso-switcher-frame {
     background-color: @kanso_bg_popover;
     color: @kanso_fg;
-    border: 1px solid @kanso_border_hi;
+    border: 1px solid @kanso_outline;
     border-radius: 16px;
+    box-shadow: inset 0 2px 0 @kanso_top_bevel;
     padding: 16px 18px 14px 18px;
 }
 
@@ -312,8 +316,9 @@ window.kanso-vswitcher-backdrop {
 .kanso-vswitcher-frame {
     background-color: @kanso_bg_popover;
     color: @kanso_fg;
-    border: 1px solid @kanso_border_hi;
+    border: 1px solid @kanso_outline;
     border-radius: 16px;
+    box-shadow: inset 0 2px 0 @kanso_top_bevel;
     padding: 12px 12px;
 }
 

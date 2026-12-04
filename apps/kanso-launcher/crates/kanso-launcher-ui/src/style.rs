@@ -9,7 +9,7 @@ const FALLBACK_TOKENS: &str = r#"
 @define-color kanso_bg           rgba(22, 22, 22, 0.50);
 @define-color kanso_bg_elevated  rgba(32, 32, 32, 0.35);
 @define-color kanso_bg_popover   rgba(28, 28, 28, 0.50);
-@define-color kanso_bg_bar       rgba(18, 18, 18, 0.48);
+@define-color kanso_bg_bar       rgba(22, 22, 22, 0.50);
 @define-color kanso_border       rgba(255, 255, 255, 0.11);
 @define-color kanso_border_hi    rgba(255, 255, 255, 0.18);
 @define-color kanso_outline      rgba(255, 255, 255, 0.16);
@@ -638,9 +638,10 @@ pub fn reload_provider(
     background-color: @kanso_bg_popover;
     color: @kanso_fg;
     border-style: solid;
-    border-color: @kanso_border;
+    border-color: @kanso_outline;
     border-width: {b_t}px {b_r}px {b_b}px {b_l}px;
     border-radius: {r_tl}px {r_tr}px {r_br}px {r_bl}px;
+    box-shadow: inset 0 2px 0 @kanso_top_bevel;
 }}
 .kanso-search-bar {{
     border-radius: {r_tl}px {r_tr}px 0px 0px;
