@@ -1,0 +1,726 @@
+diff -ruN sfwbar-orig/src/gui/bar.c sfwbar-1.0_beta17/src/gui/bar.c
+--- a/src/gui/bar.c	2026-12-03 19:03:20.308357219 -0500
++++ b/src/gui/bar.c	2026-12-03 19:13:39.675407101 -0500
+@@ -57,6 +57,70 @@
+ static GtkCssProvider *bar_live_resize_provider;
+ extern GtkApplication *application;
+ 
++enum {
++  BAR_SIGNAL_GEOMETRY_CHANGED,
++  BAR_N_SIGNALS
++};
++
++static guint bar_signals[BAR_N_SIGNALS];
++
++static void bar_rect_detach_clock ( BarPrivate *priv )
++{
++  if(!priv)
++    return;
++  if(priv->rect_clock && priv->rect_paint_hid)
++    g_signal_handler_disconnect(priv->rect_clock, priv->rect_paint_hid);
++  priv->rect_clock = NULL;
++  priv->rect_paint_hid = 0;
++  priv->rect_post_paint_pending = FALSE;
++}
++
++static void bar_rect_after_paint_cb ( GdkFrameClock *clock, GtkWidget *self )
++{
++  BarPrivate *priv;
++
++  (void)clock;
++  if(!IS_BAR(self))
++    return;
++  priv = bar_get_instance_private(BAR(self));
++  if(!priv->rect_post_paint_pending)
++    return;
++  priv->rect_post_paint_pending = FALSE;
++  priv->geometry_gen++;
++  g_signal_emit(self, bar_signals[BAR_SIGNAL_GEOMETRY_CHANGED], 0);
++}
++
++static void bar_bump_geometry_gen ( GtkWidget *self )
++{
++  BarPrivate *priv;
++  GdkFrameClock *clock;
++
++  g_return_if_fail(IS_BAR(self));
++  priv = bar_get_instance_private(BAR(self));
++  priv->geometry_gen++;
++  priv->rect_post_paint_pending = TRUE;
++
++  clock = gtk_widget_get_frame_clock(self);
++  if(clock && priv->rect_clock != clock)
++  {
++    if(priv->rect_clock && priv->rect_paint_hid)
++      g_signal_handler_disconnect(priv->rect_clock, priv->rect_paint_hid);
++    priv->rect_clock = clock;
++    priv->rect_paint_hid = g_signal_connect(clock, "after-paint",
++        G_CALLBACK(bar_rect_after_paint_cb), self);
++  }
++  g_signal_emit(self, bar_signals[BAR_SIGNAL_GEOMETRY_CHANGED], 0);
++}
++
++guint64 bar_get_geometry_gen ( GtkWidget *self )
++{
++  BarPrivate *priv;
++
++  g_return_val_if_fail(IS_BAR(self), 0);
++  priv = bar_get_instance_private(BAR(self));
++  return priv->geometry_gen;
++}
++
+ #define BAR_DRAG_THRESHOLD_PX 8.0
+ 
+ static void bar_update_resize_handle ( GtkWidget *self );
+@@ -1374,6 +1438,7 @@
+   if(priv->drag_candidate || priv->drag_active)
+     bar_drag_cancel(self);
+   bar_resize_cancel_sync(priv);
++  bar_rect_detach_clock(priv);
+ 
+   if(priv->resize_win)
+   {
+@@ -1387,8 +1452,18 @@
+ 
+ static void bar_size_allocate ( GtkWidget *self, GtkAllocation *alloc )
+ {
++  BarPrivate *priv;
++
+   GTK_WIDGET_CLASS(bar_parent_class)->size_allocate(self, alloc);
+   bar_update_resize_handle(self);
++  priv = bar_get_instance_private(BAR(self));
++  if(alloc && (alloc->width != priv->last_alloc_w ||
++        alloc->height != priv->last_alloc_h))
++  {
++    priv->last_alloc_w = alloc->width;
++    priv->last_alloc_h = alloc->height;
++    bar_bump_geometry_gen(self);
++  }
+ }
+ 
+ static void bar_destroy ( GtkWidget *self )
+@@ -1398,6 +1473,7 @@
+   priv = bar_get_instance_private(BAR(self));
+   bartooltip_hide_for_bar(self);
+   bar_resize_cancel_sync(priv);
++  bar_rect_detach_clock(priv);
+   bar_drop_preview_hide(self);
+   if(priv->resize_win)
+   {
+@@ -1507,6 +1583,7 @@
+   priv->valign = valign;
+   priv->full_size = full_size;
+   bar_update_resize_handle(self);
++  bar_bump_geometry_gen(self);
+ 
+   g_return_if_fail(IS_BAR(self));
+ }
+@@ -1517,6 +1594,7 @@
+   bar_style_updated(self);
+   bar_update_resize_handle(self);
+   bartooltip_attach_bar(self);
++  bar_bump_geometry_gen(self);
+ }
+ 
+ static void bar_init ( Bar *self )
+@@ -1532,6 +1610,7 @@
+   gtk_layer_set_margin(GTK_WINDOW(self), GTK_LAYER_SHELL_EDGE_RIGHT, margin);
+ #endif
+   bar_style_updated(self);
++  bar_bump_geometry_gen(self);
+ }
+ 
+ static void bar_get_property ( GObject *self, guint id, GValue *value,
+@@ -1737,6 +1816,10 @@
+   g_object_class_install_property(G_OBJECT_CLASS(kclass), BAR_LOCKED,
+     g_param_spec_boolean("locked", "lock taskbar", "sfwbar_config",
+       TRUE, G_PARAM_READWRITE | G_PARAM_CONSTRUCT));
++
++  bar_signals[BAR_SIGNAL_GEOMETRY_CHANGED] = g_signal_new(
++      "geometry-changed", G_TYPE_FROM_CLASS(kclass), G_SIGNAL_RUN_FIRST,
++      0, NULL, NULL, NULL, G_TYPE_NONE, 0);
+ }
+ 
+ GtkWidget *bar_from_name ( gchar *name )
+@@ -2066,6 +2149,7 @@
+     gtk_layer_set_monitor(GTK_WINDOW(self), match);
+     if(priv->visible && priv->current_monitor)
+       gtk_widget_show(self);
++    bar_bump_geometry_gen(self);
+   }
+ 
+   /* remove any mirrors from new primary output */
+diff -ruN sfwbar-orig/src/gui/bar.h sfwbar-1.0_beta17/src/gui/bar.h
+--- a/src/gui/bar.h	2026-12-03 19:03:20.308661942 -0500
++++ b/src/gui/bar.h	2026-12-03 19:13:11.186550699 -0500
+@@ -84,6 +84,11 @@
+   GdkCursor *cursor_ns;
+   GdkCursor *cursor_ew;
+   GdkCursor *cursor_grabbing;
++  guint64 geometry_gen;
++  gint last_alloc_w, last_alloc_h;
++  GdkFrameClock *rect_clock;
++  gulong rect_paint_hid;
++  gboolean rect_post_paint_pending;
+ };
+ 
+ enum {
+@@ -124,5 +129,6 @@
+ void bar_set_locked_all ( gboolean locked );
+ gint bar_get_edge ( GtkWidget *self );
+ gboolean bar_is_busy ( GtkWidget *self );
++guint64 bar_get_geometry_gen ( GtkWidget *self );
+ 
+ #endif
+diff -ruN sfwbar-orig/src/gui/taskbaritem.c sfwbar-1.0_beta17/src/gui/taskbaritem.c
+--- a/src/gui/taskbaritem.c	2026-12-03 19:03:20.304195979 -0500
++++ b/src/gui/taskbaritem.c	2026-12-03 19:14:17.667247788 -0500
+@@ -84,6 +84,9 @@
+   if(!taskbar_get_parent(priv->taskbar))
+     winpreview_hide_now();
+ 
++  if(IS_TASKBAR_SHELL(shell))
++    taskbar_shell_sync_minimize_rects_now(shell);
++
+   vm_run_action(action, self, ev, priv->win, NULL,
+       base_widget_get_store(priv->taskbar), NULL);
+ 
+@@ -117,6 +120,19 @@
+   return priv->win;
+ }
+ 
++GtkWidget *taskbar_item_get_rect_widget ( GtkWidget *self )
++{
++  TaskbarItemPrivate *priv;
++
++  g_return_val_if_fail(IS_TASKBAR_ITEM(self), NULL);
++  priv = taskbar_item_get_instance_private(TASKBAR_ITEM(self));
++  if(priv->icon && gtk_widget_get_mapped(priv->icon) &&
++      gtk_widget_get_allocated_width(priv->icon) > 0 &&
++      gtk_widget_get_allocated_height(priv->icon) > 0)
++    return priv->icon;
++  return base_widget_get_child(self);
++}
++
+ gboolean taskbar_item_is_pinned_placeholder ( GtkWidget *self )
+ {
+   TaskbarItemPrivate *priv;
+diff -ruN sfwbar-orig/src/gui/taskbaritem.h sfwbar-1.0_beta17/src/gui/taskbaritem.h
+--- a/src/gui/taskbaritem.h	2026-12-03 19:03:20.304375581 -0500
++++ b/src/gui/taskbaritem.h	2026-12-03 19:14:15.893254440 -0500
+@@ -53,5 +53,6 @@
+     const gchar *desktop_id );
+ void taskbar_item_set_image ( GtkWidget *icon, gchar *appid );
+ void taskbar_button_set_square_sync ( GtkWidget *button, gboolean enabled );
++GtkWidget *taskbar_item_get_rect_widget ( GtkWidget *self );
+ 
+ #endif
+diff -ruN sfwbar-orig/src/gui/taskbarpopup.c sfwbar-1.0_beta17/src/gui/taskbarpopup.c
+--- a/src/gui/taskbarpopup.c	2026-12-03 19:03:20.304481782 -0500
++++ b/src/gui/taskbarpopup.c	2026-12-03 19:14:14.943258034 -0500
+@@ -7,6 +7,7 @@
+ #include "window.h"
+ #include "wintree.h"
+ #include "gui/css.h"
++#include "gui/filter.h"
+ #include "gui/flowgrid.h"
+ #include "gui/taskbarpin.h"
+ #include "gui/taskbarpopup.h"
+@@ -194,6 +195,40 @@
+   return taskbar_popup_collect_windows(priv->tgroup);
+ }
+ 
++GList *taskbar_popup_peek_windows ( GtkWidget *self )
++{
++  TaskbarPopupPrivate *priv;
++  GList *children, *iter, *wins = NULL;
++
++  g_return_val_if_fail(IS_TASKBAR_POPUP(self), NULL);
++  priv = taskbar_popup_get_instance_private(TASKBAR_POPUP(self));
++  children = flow_grid_get_children(priv->tgroup);
++  for(iter = children; iter; iter = g_list_next(iter))
++  {
++    if(IS_TASKBAR_ITEM(iter->data))
++    {
++      window_t *win = taskbar_item_get_window(iter->data);
++      if(win && filter_window_check(priv->shell, win))
++        wins = g_list_prepend(wins, win);
++    }
++  }
++  g_list_free(children);
++  return wins;
++}
++
++GtkWidget *taskbar_popup_get_rect_widget ( GtkWidget *self )
++{
++  TaskbarPopupPrivate *priv;
++
++  g_return_val_if_fail(IS_TASKBAR_POPUP(self), NULL);
++  priv = taskbar_popup_get_instance_private(TASKBAR_POPUP(self));
++  if(priv->icon && gtk_widget_get_mapped(priv->icon) &&
++      gtk_widget_get_allocated_width(priv->icon) > 0 &&
++      gtk_widget_get_allocated_height(priv->icon) > 0)
++    return priv->icon;
++  return priv->button;
++}
++
+ gboolean taskbar_popup_has_windows ( GtkWidget *self )
+ {
+   TaskbarPopupPrivate *priv;
+@@ -586,6 +621,7 @@
+   else if(base_widget_check_action_slot(priv->shell, slot))
+   {
+     winpreview_hide_now();
++    taskbar_shell_sync_minimize_rects_now(priv->shell);
+     win = taskbar_popup_pick_window(wins);
+     if( (action = base_widget_get_action(priv->shell, slot,
+         base_widget_get_modifiers(self))) )
+diff -ruN sfwbar-orig/src/gui/taskbarpopup.h sfwbar-1.0_beta17/src/gui/taskbarpopup.h
+--- a/src/gui/taskbarpopup.h	2026-12-03 19:03:20.302941997 -0500
++++ b/src/gui/taskbarpopup.h	2026-12-03 19:14:12.089268962 -0500
+@@ -59,6 +59,8 @@
+ void taskbar_popup_pop_child ( GtkWidget *self, GtkWidget *child );
+ GtkWidget *taskbar_popup_get_taskbar ( GtkWidget *, window_t *, gboolean );
+ GList *taskbar_popup_get_windows ( GtkWidget *self );
++GList *taskbar_popup_peek_windows ( GtkWidget *self );
++GtkWidget *taskbar_popup_get_rect_widget ( GtkWidget *self );
+ gboolean taskbar_popup_has_windows ( GtkWidget *self );
+ 
+ #endif
+diff -ruN sfwbar-orig/src/gui/taskbarshell.c sfwbar-1.0_beta17/src/gui/taskbarshell.c
+--- a/src/gui/taskbarshell.c	2026-12-03 19:03:20.303065428 -0500
++++ b/src/gui/taskbarshell.c	2026-12-03 19:15:20.628058252 -0500
+@@ -3,6 +3,8 @@
+  * Copyright 2024- sfwbar maintainers
+  */
+ 
++#include <gdk/gdkwayland.h>
++#include "gui/bar.h"
+ #include "gui/taskbaritem.h"
+ #include "gui/taskbarpin.h"
+ #include "gui/taskbarpopup.h"
+@@ -41,6 +43,223 @@
+   { API_PAGER, "pager", "pager" },
+ };
+ 
++static void taskbar_shell_detach_rect_bar ( TaskbarShellPrivate *priv )
++{
++  if(!priv || !priv->rect_bar)
++    return;
++  if(priv->rect_bar_geom_hid)
++    g_signal_handler_disconnect(priv->rect_bar, priv->rect_bar_geom_hid);
++  if(priv->rect_bar_map_hid)
++    g_signal_handler_disconnect(priv->rect_bar, priv->rect_bar_map_hid);
++  g_object_remove_weak_pointer(G_OBJECT(priv->rect_bar),
++      (gpointer *)&priv->rect_bar);
++  priv->rect_bar = NULL;
++  priv->rect_bar_geom_hid = 0;
++  priv->rect_bar_map_hid = 0;
++}
++
++static gboolean taskbar_window_matches_bar_output ( window_t *win,
++    const gchar *bar_output )
++{
++  if(!win)
++    return FALSE;
++  if(!win->outputs || !bar_output || !*bar_output)
++    return TRUE;
++  return !g_strcmp0((const gchar *)win->outputs->data, bar_output);
++}
++
++void taskbar_shell_sync_minimize_rects_now ( GtkWidget *self )
++{
++  TaskbarShellPrivate *priv;
++  GtkWidget *bar;
++  GdkWindow *gwin;
++  struct wl_surface *surface;
++  const gchar *bar_output;
++  guint64 gen;
++  GList *children, *iter;
++  gboolean sent_any = FALSE;
++
++  if(!self || !IS_TASKBAR_SHELL(self) || !wintree_can_set_rectangle())
++    return;
++  priv = taskbar_shell_get_instance_private(TASKBAR_SHELL(self));
++  if(priv->api_id == API_PAGER)
++    return;
++  if(!gtk_widget_get_visible(self) || !gtk_widget_get_mapped(self))
++    return;
++  if(flow_grid_is_dragging(self))
++    return;
++
++  bar = gtk_widget_get_ancestor(self, BAR_TYPE);
++  if(!bar || !gtk_widget_get_visible(bar) || !gtk_widget_get_mapped(bar))
++    return;
++  gwin = gtk_widget_get_window(bar);
++  if(!gwin || !GDK_IS_WAYLAND_WINDOW(gwin))
++    return;
++  surface = gdk_wayland_window_get_wl_surface(gwin);
++  if(!surface)
++    return;
++
++  bar_output = bar_get_output(self);
++  gen = bar_get_geometry_gen(bar);
++
++  children = flow_grid_get_children(self);
++  for(iter = children; iter; iter = g_list_next(iter))
++  {
++    GtkWidget *child = iter->data;
++    GtkWidget *target = NULL;
++    GList *wins = NULL, *witer;
++    gint rx = 0, ry = 0, rw = 0, rh = 0;
++
++    if(!flow_item_get_active(child))
++      continue;
++
++    if(IS_TASKBAR_POPUP(child))
++    {
++      target = taskbar_popup_get_rect_widget(child);
++      wins = taskbar_popup_peek_windows(child);
++    }
++    else if(IS_TASKBAR_ITEM(child))
++    {
++      window_t *win = taskbar_item_get_window(child);
++      if(win && filter_window_check(self, win))
++      {
++        target = taskbar_item_get_rect_widget(child);
++        wins = g_list_prepend(NULL, win);
++      }
++    }
++
++    if(!wins || !target || !gtk_widget_get_mapped(target))
++    {
++      g_list_free(wins);
++      continue;
++    }
++
++    if(!gtk_widget_translate_coordinates(target, bar, 0, 0, &rx, &ry))
++    {
++      g_list_free(wins);
++      continue;
++    }
++
++    rw = gtk_widget_get_allocated_width(target);
++    rh = gtk_widget_get_allocated_height(target);
++    if(rx < 0)
++    {
++      rw += rx;
++      rx = 0;
++    }
++    if(ry < 0)
++    {
++      rh += ry;
++      ry = 0;
++    }
++    if(rw <= 0 || rh <= 0)
++    {
++      g_list_free(wins);
++      continue;
++    }
++
++    for(witer = wins; witer; witer = g_list_next(witer))
++    {
++      window_t *win = witer->data;
++      if(!win || !win->uid)
++        continue;
++      if(!taskbar_window_matches_bar_output(win, bar_output))
++        continue;
++      if(win->rect_surface == surface && win->rect_gen == gen &&
++          win->rect_x == rx && win->rect_y == ry &&
++          win->rect_w == rw && win->rect_h == rh)
++        continue;
++
++      wintree_set_rectangle(win->uid, surface, rx, ry, rw, rh);
++      win->rect_surface = surface;
++      win->rect_gen = gen;
++      win->rect_x = rx;
++      win->rect_y = ry;
++      win->rect_w = rw;
++      win->rect_h = rh;
++      sent_any = TRUE;
++    }
++    g_list_free(wins);
++  }
++  g_list_free(children);
++
++  if(sent_any)
++    gdk_display_flush(gdk_display_get_default());
++}
++
++static gboolean taskbar_shell_rect_sync_idle_cb ( gpointer data )
++{
++  GtkWidget *self = data;
++  TaskbarShellPrivate *priv;
++
++  if(!IS_TASKBAR_SHELL(self))
++    return G_SOURCE_REMOVE;
++  priv = taskbar_shell_get_instance_private(TASKBAR_SHELL(self));
++  priv->rect_sync_idle = 0;
++  taskbar_shell_sync_minimize_rects_now(self);
++  return G_SOURCE_REMOVE;
++}
++
++static void taskbar_shell_schedule_rect_sync ( GtkWidget *self )
++{
++  TaskbarShellPrivate *priv;
++
++  if(!self || !IS_TASKBAR_SHELL(self) || !wintree_can_set_rectangle())
++    return;
++  priv = taskbar_shell_get_instance_private(TASKBAR_SHELL(self));
++  if(!priv->rect_sync_idle)
++    priv->rect_sync_idle = g_idle_add_full(G_PRIORITY_DEFAULT_IDLE,
++        taskbar_shell_rect_sync_idle_cb, self, NULL);
++}
++
++static void taskbar_shell_bar_geom_cb ( GtkWidget *bar, gpointer data )
++{
++  (void)bar;
++  taskbar_shell_schedule_rect_sync(GTK_WIDGET(data));
++}
++
++static void taskbar_shell_grid_alloc_cb ( GtkWidget *grid,
++    GtkAllocation *alloc, gpointer data )
++{
++  (void)grid;
++  (void)alloc;
++  taskbar_shell_schedule_rect_sync(GTK_WIDGET(data));
++}
++
++static void taskbar_shell_map_cb ( GtkWidget *self, gpointer data )
++{
++  (void)data;
++  taskbar_shell_schedule_rect_sync(self);
++}
++
++static void taskbar_shell_hierarchy_changed_cb ( GtkWidget *self,
++    GtkWidget *prev_toplevel, gpointer data )
++{
++  TaskbarShellPrivate *priv;
++  GtkWidget *bar;
++
++  (void)prev_toplevel;
++  (void)data;
++  if(!IS_TASKBAR_SHELL(self))
++    return;
++  priv = taskbar_shell_get_instance_private(TASKBAR_SHELL(self));
++  bar = gtk_widget_get_ancestor(self, BAR_TYPE);
++  if(bar == priv->rect_bar)
++    return;
++
++  taskbar_shell_detach_rect_bar(priv);
++  if(bar)
++  {
++    priv->rect_bar = bar;
++    g_object_add_weak_pointer(G_OBJECT(bar), (gpointer *)&priv->rect_bar);
++    priv->rect_bar_geom_hid = g_signal_connect_object(bar, "geometry-changed",
++        G_CALLBACK(taskbar_shell_bar_geom_cb), self, 0);
++    priv->rect_bar_map_hid = g_signal_connect_object(bar, "map",
++        G_CALLBACK(taskbar_shell_bar_geom_cb), self, G_CONNECT_AFTER);
++    taskbar_shell_schedule_rect_sync(self);
++  }
++}
++
+ static void taskbar_shell_destroy ( GtkWidget *self )
+ {
+   TaskbarShellPrivate *priv;
+@@ -50,6 +269,12 @@
+   wintree_listener_remove(self);
+   workspace_listener_remove(self);
+   taskbar_pin_listener_remove(self);
++  taskbar_shell_detach_rect_bar(priv);
++  if(priv->rect_sync_idle)
++  {
++    g_source_remove(priv->rect_sync_idle);
++    priv->rect_sync_idle = 0;
++  }
+   if(priv->timer_h)
+   {
+     g_source_remove(priv->timer_h);
+@@ -223,6 +448,7 @@
+       taskbar_popup_new_pinned(pin->appid, pin->desktop_id, self);
+   }
+   flow_grid_update(self);
++  taskbar_shell_schedule_rect_sync(self);
+ }
+ 
+ static void taskbar_shell_pin_removed_cb ( const taskbar_pin_t *pin,
+@@ -261,6 +487,7 @@
+     }
+   }
+   flow_grid_update(self);
++  taskbar_shell_schedule_rect_sync(self);
+ }
+ 
+ static const taskbar_pin_listener_t taskbar_shell_pin_listener = {
+@@ -288,6 +515,7 @@
+       taskbar_shell_invalidate_pins(self);
+     }
+   }
++  taskbar_shell_schedule_rect_sync(self);
+ }
+ 
+ static void taskbar_shell_item_invalidate ( window_t *win, GtkWidget *self )
+@@ -303,6 +531,7 @@
+   }
+   if(priv->api_id == API_NONE)
+     taskbar_shell_invalidate_pins(self);
++  taskbar_shell_schedule_rect_sync(self);
+ }
+ 
+ static void taskbar_shell_item_destroy ( window_t *win, GtkWidget *self )
+@@ -326,6 +555,7 @@
+   }
+   if(priv->api_id == API_NONE)
+     taskbar_shell_invalidate_pins(self);
++  taskbar_shell_schedule_rect_sync(self);
+ }
+ 
+ static window_listener_t taskbar_shell_window_listener = {
+@@ -337,6 +567,7 @@
+ static void taskbar_shell_ws_invalidate ( workspace_t *ws, GtkWidget *self )
+ {
+   taskbar_shell_invalidate(self);
++  taskbar_shell_schedule_rect_sync(self);
+ }
+ 
+ static workspace_listener_t taskbar_shell_workspace_listener = {
+@@ -374,6 +605,7 @@
+   taskbar_shell_populate_pins(self);
+   for(iter=wintree_get_list(); iter; iter=g_list_next(iter))
+     taskbar_shell_item_init(iter->data, self);
++  taskbar_shell_schedule_rect_sync(self);
+ }
+ 
+ static void taskbar_shell_get_property ( GObject *self, guint id,
+@@ -523,11 +755,13 @@
+ {
+   (void)data;
+   taskbar_shell_sync_pin_order(self);
++  taskbar_shell_schedule_rect_sync(self);
+ }
+ 
+ static void taskbar_shell_init ( TaskbarShell *self )
+ {
+   TaskbarShellPrivate *priv;
++  GtkWidget *grid;
+ 
+   priv = taskbar_shell_get_instance_private(TASKBAR_SHELL(self));
+   priv->get_taskbar = taskbar_get_taskbar;
+@@ -540,6 +774,13 @@
+   taskbar_pin_listener_register(&taskbar_shell_pin_listener, self);
+   g_signal_connect(G_OBJECT(self), "reorder-end",
+       G_CALLBACK(taskbar_shell_reorder_end_cb), NULL);
++  g_signal_connect(G_OBJECT(self), "hierarchy-changed",
++      G_CALLBACK(taskbar_shell_hierarchy_changed_cb), NULL);
++  g_signal_connect_after(G_OBJECT(self), "map",
++      G_CALLBACK(taskbar_shell_map_cb), NULL);
++  if( (grid = base_widget_get_child(GTK_WIDGET(self))) )
++    g_signal_connect_object(grid, "size-allocate",
++        G_CALLBACK(taskbar_shell_grid_alloc_cb), self, G_CONNECT_AFTER);
+ }
+ 
+ void taskbar_shell_init_child ( GtkWidget *self, GtkWidget *child )
+diff -ruN sfwbar-orig/src/gui/taskbarshell.h sfwbar-1.0_beta17/src/gui/taskbarshell.h
+--- a/src/gui/taskbarshell.h	2026-12-03 19:03:20.303253800 -0500
++++ b/src/gui/taskbarshell.h	2026-12-03 19:15:15.931069379 -0500
+@@ -33,6 +33,10 @@
+   gint rows, cols, filter, title_width, primary_axis, api_id;
+   gboolean tooltips;
+   guint timer_h;
++  guint rect_sync_idle;
++  GtkWidget *rect_bar;
++  gulong rect_bar_geom_hid;
++  gulong rect_bar_map_hid;
+   GBytes *style;
+   gchar *css;
+ };
+@@ -42,6 +46,7 @@
+ void taskbar_shell_init_child ( GtkWidget *self, GtkWidget *child );
+ void taskbar_shell_invalidate ( GtkWidget *self );
+ void taskbar_shell_sync_pin_order ( GtkWidget *self );
++void taskbar_shell_sync_minimize_rects_now ( GtkWidget *self );
+ gboolean taskbar_shell_check_filter ( GtkWidget *self, window_t *win );
+ 
+ #endif
+diff -ruN sfwbar-orig/src/ipc/foreign-toplevel.c sfwbar-1.0_beta17/src/ipc/foreign-toplevel.c
+--- a/src/ipc/foreign-toplevel.c	2026-03-18 03:53:36.000000000 -0400
++++ b/src/ipc/foreign-toplevel.c	2026-12-03 19:13:08.487565427 -0500
+@@ -172,6 +172,15 @@
+   foreign_toplevel_activate(id);
+ }
+ 
++static void foreign_toplevel_set_rectangle ( gpointer id, gpointer surface,
++    gint x, gint y, gint width, gint height )
++{
++  if(!id || !surface || width < 0 || height < 0)
++    return;
++  zwlr_foreign_toplevel_handle_v1_set_rectangle(id,
++      (struct wl_surface *)surface, x, y, width, height);
++}
++
+ static struct wintree_api ft_wintree_api = {
+   .minimize = (void (*)(void *))
+     zwlr_foreign_toplevel_handle_v1_set_minimized,
+@@ -183,7 +192,8 @@
+     zwlr_foreign_toplevel_handle_v1_unset_maximized,
+   .close = (void (*)(void *))
+     zwlr_foreign_toplevel_handle_v1_close,
+-  .focus = foreign_toplevel_focus
++  .focus = foreign_toplevel_focus,
++  .set_rectangle = foreign_toplevel_set_rectangle
+ };
+ 
+ void foreign_toplevel_init ( void )
+diff -ruN sfwbar-orig/src/wintree.c sfwbar-1.0_beta17/src/wintree.c
+--- a/src/wintree.c	2026-03-18 03:53:36.000000000 -0400
++++ b/src/wintree.c	2026-12-03 19:13:07.691569806 -0500
+@@ -85,6 +85,18 @@
+     api->move_to(id, wsid);
+ }
+ 
++gboolean wintree_can_set_rectangle ( void )
++{
++  return (api && api->set_rectangle != NULL);
++}
++
++void wintree_set_rectangle ( gpointer id, gpointer surface,
++    gint x, gint y, gint width, gint height )
++{
++  if(api && api->set_rectangle && id && surface)
++    api->set_rectangle(id, surface, x, y, width, height);
++}
++
+ void wintree_set_disown ( gboolean new )
+ {
+   disown = new;
+diff -ruN sfwbar-orig/src/wintree.h sfwbar-1.0_beta17/src/wintree.h
+--- a/src/wintree.h	2026-03-18 03:53:36.000000000 -0400
++++ b/src/wintree.h	2026-12-03 19:13:06.886574253 -0500
+@@ -17,6 +17,9 @@
+   guint16 state;
+   gboolean floating;
+   gboolean valid;
++  gpointer rect_surface;
++  guint64 rect_gen;
++  gint rect_x, rect_y, rect_w, rect_h;
+ } window_t;
+ 
+ struct wintree_api {
+@@ -28,6 +31,7 @@
+   void (*focus) ( void *);
+   void (*close) ( void *);
+   void (*move_to) (  void *, void * );
++  void (*set_rectangle) ( void *, gpointer, gint, gint, gint, gint );
+ };
+ 
+ typedef struct _window_listener {
+@@ -64,6 +68,9 @@
+ void wintree_unminimize ( gpointer id );
+ void wintree_unmaximize ( gpointer id );
+ void wintree_move_to ( gpointer id, gpointer wsid );
++gboolean wintree_can_set_rectangle ( void );
++void wintree_set_rectangle ( gpointer id, gpointer surface,
++    gint x, gint y, gint width, gint height );
+ gpointer wintree_get_focus ( void );
+ gchar *wintree_get_active ( void );
+ gboolean wintree_is_focused ( gpointer id );

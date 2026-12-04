@@ -70,6 +70,9 @@ class TestKansoThemeToggle(unittest.TestCase):
             self.assertEqual(parser["pixdecor"]["button_layout"], ":minimize,maximize,close")
             self.assertEqual(parser["pixdecor"]["fg_color"], "0.482 0.482 0.482 0.500")
             self.assertEqual(parser["pixdecor"]["bg_color"], "0.482 0.482 0.482 0.500")
+            self.assertEqual(parser["animate"]["open_animation"], "zoom")
+            self.assertEqual(parser["animate"]["close_animation"], "zoom")
+            self.assertEqual(parser["animate"]["minimize_animation"], "zoom")
             self.assertEqual(
                 parser["animate"]["fade_enabled_for"],
                 'type equals "overlay" & !(app_id is "sfwbar-preview") & !(app_id is "kanso-launcher-backdrop") & !(app_id is "kanso-switcher") & !(app_id is "kanso-switcher-backdrop")',
