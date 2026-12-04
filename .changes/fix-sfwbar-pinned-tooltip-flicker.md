@@ -1,0 +1,3 @@
+- **sfwbar (`1.0_beta17-1.33`):**
+  - Fix flickering hover tooltips on pinned taskbar apps and system tray icons: attach tooltips only to the parent `BaseWidget` (`TaskbarPopup`, `TaskbarItem`, `TrayItem`) instead of both the child `GtkButton` and parent, eliminating duplicate `query-tooltip` bubbling hide/show ping-pong in `bartooltip.c`.
+  - Harden `bartooltip.c` and `basewidget.c`: normalize direct `BaseWidget` child tooltip anchors to their parent `BaseWidget`, ignore bubbled child `leave-notify-event` crossings in `bartooltip_anchor_leave_cb`, and chain up in `base_widget_query_tooltip` when no VM tooltip expression is set so native popup tooltips continue to work outside `Bar`.

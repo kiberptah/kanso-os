@@ -1,6 +1,6 @@
 diff -ruN a/src/gui/basewidget.c b/src/gui/basewidget.c
---- a/src/gui/basewidget.c	2026-12-04 12:01:39.903202421 -0500
-+++ b/src/gui/basewidget.c	2026-12-04 12:11:44.881772925 -0500
+--- a/src/gui/basewidget.c	2026-12-04 13:01:11.630727108 -0500
++++ b/src/gui/basewidget.c	2026-12-04 13:01:22.051703474 -0500
 @@ -41,6 +41,140 @@
  static GThreadPool *pool;
  static gint base_widget_double_click_time;
@@ -219,7 +219,7 @@ diff -ruN a/src/gui/basewidget.c b/src/gui/basewidget.c
  static gboolean base_widget_button_press_event ( GtkWidget *self,
      GdkEventButton *ev )
  {
-@@ -841,6 +1038,12 @@
+@@ -842,6 +1039,12 @@
      base_widget_button_release_event;
    GTK_WIDGET_CLASS(kclass)->button_press_event =
      base_widget_button_press_event;
@@ -232,7 +232,7 @@ diff -ruN a/src/gui/basewidget.c b/src/gui/basewidget.c
    GTK_WIDGET_CLASS(kclass)->scroll_event = base_widget_scroll_event;
    GTK_WIDGET_CLASS(kclass)->drag_motion = base_widget_drag_motion;
    GTK_WIDGET_CLASS(kclass)->drag_leave = base_widget_drag_leave;
-@@ -917,6 +1120,16 @@
+@@ -918,6 +1121,16 @@
    gtk_widget_add_events(GTK_WIDGET(self),
        GDK_BUTTON_PRESS_MASK | GDK_BUTTON_RELEASE_MASK |
        GDK_BUTTON1_MOTION_MASK | GDK_SCROLL_MASK);
@@ -250,8 +250,8 @@ diff -ruN a/src/gui/basewidget.c b/src/gui/basewidget.c
      gtk_drag_dest_set(GTK_WIDGET(self), GTK_DEST_DEFAULT_ALL, NULL, 0,
          GDK_ACTION_MOVE);
 diff -ruN a/src/gui/basewidget.h b/src/gui/basewidget.h
---- a/src/gui/basewidget.h	2026-12-04 12:01:39.903462339 -0500
-+++ b/src/gui/basewidget.h	2026-12-04 12:11:28.755561059 -0500
+--- a/src/gui/basewidget.h	2026-12-04 13:00:51.738400529 -0500
++++ b/src/gui/basewidget.h	2026-12-04 13:01:22.051903996 -0500
 @@ -57,6 +57,9 @@
    GPtrArray *actions;
    GList *mirror_children;
@@ -263,8 +263,8 @@ diff -ruN a/src/gui/basewidget.h b/src/gui/basewidget.h
    vm_store_t *store, *pstore;
  };
 diff -ruN a/src/gui/flowgrid.c b/src/gui/flowgrid.c
---- a/src/gui/flowgrid.c	2026-12-04 12:01:39.894428845 -0500
-+++ b/src/gui/flowgrid.c	2026-12-04 12:13:01.442726759 -0500
+--- a/src/gui/flowgrid.c	2026-12-04 13:00:51.726274489 -0500
++++ b/src/gui/flowgrid.c	2026-12-04 13:01:22.052022417 -0500
 @@ -1361,12 +1361,22 @@
    gtk_widget_queue_draw(self);
  }
@@ -370,8 +370,8 @@ diff -ruN a/src/gui/flowgrid.c b/src/gui/flowgrid.c
            G_CALLBACK(flow_grid_drag_release_cb), self);
      }
 diff -ruN a/src/gui/taskbaritem.c b/src/gui/taskbaritem.c
---- a/src/gui/taskbaritem.c	2026-12-04 12:01:39.906630108 -0500
-+++ b/src/gui/taskbaritem.c	2026-12-04 12:13:01.213724027 -0500
+--- a/src/gui/taskbaritem.c	2026-12-04 13:01:22.042083734 -0500
++++ b/src/gui/taskbaritem.c	2026-12-04 13:01:45.512969613 -0500
 @@ -24,6 +24,11 @@
    g_return_if_fail(IS_TASKBAR_ITEM(self));
    priv = taskbar_item_get_instance_private(TASKBAR_ITEM(self));
@@ -384,29 +384,29 @@ diff -ruN a/src/gui/taskbaritem.c b/src/gui/taskbaritem.c
    g_clear_pointer(&priv->pin_appid, g_free);
    g_clear_pointer(&priv->pin_desktop_id, g_free);
    g_clear_pointer(&priv->pin_display_name, g_free);
-@@ -496,8 +501,12 @@
+@@ -495,9 +500,10 @@
+       taskbar_item_set_pin_icon(priv);
  
      g_object_get(G_OBJECT(priv->taskbar), "tooltips", &tooltips, NULL);
-     gtk_widget_set_has_tooltip(btn, tooltips);
+-    gtk_widget_set_has_tooltip(btn, tooltips);
++    gtk_widget_set_has_tooltip(btn, FALSE);
 +    gtk_widget_set_has_tooltip(self, tooltips);
      if(tooltips && disp)
-+    {
-       gtk_widget_set_tooltip_text(btn, disp);
+-      gtk_widget_set_tooltip_text(btn, disp);
 +      gtk_widget_set_tooltip_text(self, disp);
-+    }
  
      flow_item_set_active(self, taskbar_item_check(self));
      priv->invalid = FALSE;
-@@ -532,11 +541,18 @@
+@@ -531,12 +537,16 @@
+   if(taskbar_get_parent(priv->taskbar))
    {
      g_object_get(G_OBJECT(priv->taskbar), "tooltips", &tooltips, NULL);
-     gtk_widget_set_has_tooltip(base_widget_get_child(self), tooltips);
+-    gtk_widget_set_has_tooltip(base_widget_get_child(self), tooltips);
++    gtk_widget_set_has_tooltip(base_widget_get_child(self), FALSE);
 +    gtk_widget_set_has_tooltip(self, tooltips);
      if(tooltips)
-+    {
-       gtk_widget_set_tooltip_text(base_widget_get_child(self), priv->win->title);
+-      gtk_widget_set_tooltip_text(base_widget_get_child(self), priv->win->title);
 +      gtk_widget_set_tooltip_text(self, priv->win->title);
-+    }
    }
    else
 +  {
@@ -416,7 +416,7 @@ diff -ruN a/src/gui/taskbaritem.c b/src/gui/taskbaritem.c
  
    flow_item_set_active(self, taskbar_item_check(self));
  
-@@ -593,10 +609,53 @@
+@@ -593,10 +603,53 @@
  {
  }
  
@@ -472,7 +472,7 @@ diff -ruN a/src/gui/taskbaritem.c b/src/gui/taskbaritem.c
    gboolean tooltips = TRUE;
    GList *wins;
  
-@@ -610,36 +669,82 @@
+@@ -610,36 +663,82 @@
    if(!tooltips)
      return;
  
@@ -494,10 +494,10 @@ diff -ruN a/src/gui/taskbaritem.c b/src/gui/taskbaritem.c
 +
 +  g_return_val_if_fail(IS_TASKBAR_ITEM(self), FALSE);
 +  if(ev && gtk_get_event_widget((GdkEvent *)ev) != widget)
++    return FALSE;
++  if(ev && widget != self && ev->detail == GDK_NOTIFY_INFERIOR)
      return FALSE;
 -  taskbar_item_trigger_hover(widget, (GdkEvent *)ev, self);
-+  if(ev && widget != self && ev->detail == GDK_NOTIFY_INFERIOR)
-+    return FALSE;
 +  priv = taskbar_item_get_instance_private(TASKBAR_ITEM(self));
 +
 +  if(widget == self)
@@ -561,7 +561,7 @@ diff -ruN a/src/gui/taskbaritem.c b/src/gui/taskbaritem.c
    return FALSE;
  }
  
-@@ -695,8 +800,18 @@
+@@ -695,8 +794,18 @@
    flow_grid_child_dnd_enable(taskbar, self, button);
    if(!taskbar_get_parent(taskbar))
    {
@@ -581,8 +581,8 @@ diff -ruN a/src/gui/taskbaritem.c b/src/gui/taskbaritem.c
          G_CALLBACK(taskbar_item_enter_cb), self);
      g_signal_connect(button, "motion-notify-event",
 diff -ruN a/src/gui/taskbaritem.h b/src/gui/taskbaritem.h
---- a/src/gui/taskbaritem.h	2026-12-04 12:01:39.906844565 -0500
-+++ b/src/gui/taskbaritem.h	2026-12-04 12:12:22.299249455 -0500
+--- a/src/gui/taskbaritem.h	2026-12-04 13:01:22.042151394 -0500
++++ b/src/gui/taskbaritem.h	2026-12-04 13:01:22.052240820 -0500
 @@ -36,6 +36,9 @@
    gchar *pin_display_name;
    gchar *pin_icon_name;
@@ -594,8 +594,8 @@ diff -ruN a/src/gui/taskbaritem.h b/src/gui/taskbaritem.h
  };
  
 diff -ruN a/src/gui/taskbarpopup.c b/src/gui/taskbarpopup.c
---- a/src/gui/taskbarpopup.c	2026-12-04 12:01:39.906959529 -0500
-+++ b/src/gui/taskbarpopup.c	2026-12-04 12:12:07.902068528 -0500
+--- a/src/gui/taskbarpopup.c	2026-12-04 13:01:22.042200735 -0500
++++ b/src/gui/taskbarpopup.c	2026-12-04 13:01:45.501969632 -0500
 @@ -273,11 +273,67 @@
    }
  }
@@ -715,16 +715,16 @@ diff -ruN a/src/gui/taskbarpopup.c b/src/gui/taskbarpopup.c
    if(priv->button)
      winpreview_anchor_destroyed(priv->button);
    if(priv->popover)
-@@ -550,12 +624,18 @@
+@@ -549,13 +623,16 @@
+   if(n_wins == 0 && priv->pinned)
    {
      g_object_get(G_OBJECT(priv->shell), "tooltips", &tooltips, NULL);
-     gtk_widget_set_has_tooltip(priv->button, tooltips);
+-    gtk_widget_set_has_tooltip(priv->button, tooltips);
++    gtk_widget_set_has_tooltip(priv->button, FALSE);
 +    gtk_widget_set_has_tooltip(self, tooltips);
      if(tooltips && disp)
-+    {
-       gtk_widget_set_tooltip_text(priv->button, disp);
+-      gtk_widget_set_tooltip_text(priv->button, disp);
 +      gtk_widget_set_tooltip_text(self, disp);
-+    }
    }
    else
 +  {
@@ -735,7 +735,7 @@ diff -ruN a/src/gui/taskbarpopup.c b/src/gui/taskbarpopup.c
  
    priv->invalid = FALSE;
  }
-@@ -700,9 +780,18 @@
+@@ -700,9 +777,18 @@
    gtk_widget_show(priv->tgroup);
  
    gtk_widget_add_events(GTK_WIDGET(self), GDK_FOCUS_CHANGE_MASK |
@@ -756,8 +756,8 @@ diff -ruN a/src/gui/taskbarpopup.c b/src/gui/taskbarpopup.c
        G_CALLBACK(taskbar_popup_enter_cb), self);
    g_signal_connect(priv->button, "motion-notify-event",
 diff -ruN a/src/gui/taskbarpopup.h b/src/gui/taskbarpopup.h
---- a/src/gui/taskbarpopup.h	2026-12-04 12:01:39.907145394 -0500
-+++ b/src/gui/taskbarpopup.h	2026-12-04 12:12:07.725066284 -0500
+--- a/src/gui/taskbarpopup.h	2026-12-04 13:01:22.042250825 -0500
++++ b/src/gui/taskbarpopup.h	2026-12-04 13:01:22.052356601 -0500
 @@ -40,6 +40,9 @@
    gboolean pinned;
    gboolean invalid;
@@ -770,11 +770,14 @@ diff -ruN a/src/gui/taskbarpopup.h b/src/gui/taskbarpopup.h
  GType taskbar_popup_get_type ( void );
 diff -ruN a/src/gui/trayitem.c b/src/gui/trayitem.c
 --- a/src/gui/trayitem.c	2026-03-18 03:53:36.000000000 -0400
-+++ b/src/gui/trayitem.c	2026-12-04 12:12:22.447251299 -0500
-@@ -31,9 +31,14 @@
++++ b/src/gui/trayitem.c	2026-12-04 13:01:45.517969604 -0500
+@@ -29,11 +29,15 @@
+   if( (tooltip = sni_item_tooltip(priv->sni)) ||
+       (tooltip = priv->sni->string[SNI_PROP_TITLE]) )
    {
-     gtk_widget_set_tooltip_markup(priv->button, tooltip);
-     gtk_widget_set_has_tooltip(priv->button, TRUE);
+-    gtk_widget_set_tooltip_markup(priv->button, tooltip);
+-    gtk_widget_set_has_tooltip(priv->button, TRUE);
++    gtk_widget_set_has_tooltip(priv->button, FALSE);
 +    gtk_widget_set_tooltip_markup(self, tooltip);
 +    gtk_widget_set_has_tooltip(self, TRUE);
    }

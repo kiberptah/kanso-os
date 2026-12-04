@@ -1,6 +1,6 @@
-diff -ruN orig/sfwbar-1.0_beta17/meson.build mod/sfwbar-1.0_beta17/meson.build
---- a/meson.build	2026-12-03 05:57:48.397350612 -0500
-+++ b/meson.build	2026-12-03 05:57:48.405679214 -0500
+diff -ruN a/meson.build b/meson.build
+--- a/meson.build	2026-12-04 13:00:51.729274314 -0500
++++ b/meson.build	2026-12-04 13:00:51.737926704 -0500
 @@ -91,6 +91,7 @@
      'src/vm/vm.c',
      'src/gui/bar.c',
@@ -9,9 +9,9 @@ diff -ruN orig/sfwbar-1.0_beta17/meson.build mod/sfwbar-1.0_beta17/meson.build
      'src/gui/basewidget.c',
      'src/gui/button.c',
      'src/gui/cchart.c',
-diff -ruN orig/sfwbar-1.0_beta17/src/gui/bar.c mod/sfwbar-1.0_beta17/src/gui/bar.c
---- a/src/gui/bar.c	2026-12-03 05:57:48.397447853 -0500
-+++ b/src/gui/bar.c	2026-12-03 05:57:48.405790625 -0500
+diff -ruN a/src/gui/bar.c b/src/gui/bar.c
+--- a/src/gui/bar.c	2026-12-04 13:00:51.729381995 -0500
++++ b/src/gui/bar.c	2026-12-04 13:00:51.738043745 -0500
 @@ -14,6 +14,7 @@
  #include "gui/css.h"
  #include "gui/bar.h"
@@ -113,9 +113,9 @@ diff -ruN orig/sfwbar-1.0_beta17/src/gui/bar.c mod/sfwbar-1.0_beta17/src/gui/bar
    gtk_widget_show(priv->box);
    gtk_widget_show(priv->ebox);
    gtk_widget_show(GTK_WIDGET(priv->revealer));
-diff -ruN orig/sfwbar-1.0_beta17/src/gui/bar.h mod/sfwbar-1.0_beta17/src/gui/bar.h
---- a/src/gui/bar.h	2026-12-03 05:57:48.397698786 -0500
-+++ b/src/gui/bar.h	2026-12-03 05:57:48.405911396 -0500
+diff -ruN a/src/gui/bar.h b/src/gui/bar.h
+--- a/src/gui/bar.h	2026-12-04 13:00:51.729658408 -0500
++++ b/src/gui/bar.h	2026-12-04 13:00:51.738153226 -0500
 @@ -123,5 +123,6 @@
  void bar_set_locked ( GtkWidget *self, gboolean locked );
  void bar_set_locked_all ( gboolean locked );
@@ -123,10 +123,10 @@ diff -ruN orig/sfwbar-1.0_beta17/src/gui/bar.h mod/sfwbar-1.0_beta17/src/gui/bar
 +gboolean bar_is_busy ( GtkWidget *self );
  
  #endif
-diff -ruN orig/sfwbar-1.0_beta17/src/gui/bartooltip.c mod/sfwbar-1.0_beta17/src/gui/bartooltip.c
+diff -ruN a/src/gui/bartooltip.c b/src/gui/bartooltip.c
 --- a/src/gui/bartooltip.c	1969-12-31 19:00:00.000000000 -0500
-+++ b/src/gui/bartooltip.c	2026-12-03 05:58:19.167842203 -0500
-@@ -0,0 +1,575 @@
++++ b/src/gui/bartooltip.c	2026-12-04 13:01:11.627727075 -0500
+@@ -0,0 +1,589 @@
 +/* This entire file is licensed under GNU General Public License v3.0
 + *
 + * Kanso OS — Edge-aligned, click-through gtk-layer-shell tooltips for sfwbar
@@ -257,8 +257,9 @@ diff -ruN orig/sfwbar-1.0_beta17/src/gui/bartooltip.c mod/sfwbar-1.0_beta17/src/
 +static gboolean bartooltip_anchor_leave_cb ( GtkWidget *widget,
 +    GdkEventCrossing *ev, gpointer data )
 +{
-+  (void)widget;
 +  (void)data;
++  if(ev && gtk_get_event_widget((GdkEvent *)ev) != widget)
++    return FALSE;
 +  if(ev && ev->detail == GDK_NOTIFY_INFERIOR)
 +    return FALSE;
 +  bartooltip_hide();
@@ -578,6 +579,19 @@ diff -ruN orig/sfwbar-1.0_beta17/src/gui/bartooltip.c mod/sfwbar-1.0_beta17/src/
 +    bartooltip_hide();
 +}
 +
++static GtkWidget *bartooltip_resolve_anchor ( GtkWidget *widget )
++{
++  GtkWidget *parent;
++
++  if(!widget || IS_BASE_WIDGET(widget))
++    return widget;
++  parent = gtk_widget_get_parent(widget);
++  if(parent && IS_BASE_WIDGET(parent) &&
++      base_widget_get_child(parent) == widget)
++    return parent;
++  return widget;
++}
++
 +static gboolean bartooltip_query_cb ( GtkWidget *widget, gint x, gint y,
 +    gboolean kbmode, GtkTooltip *tooltip, gpointer data )
 +{
@@ -619,7 +633,7 @@ diff -ruN orig/sfwbar-1.0_beta17/src/gui/bartooltip.c mod/sfwbar-1.0_beta17/src/
 +  if(!markup)
 +    return FALSE;
 +
-+  bartooltip_show(widget, bar_win, markup);
++  bartooltip_show(bartooltip_resolve_anchor(widget), bar_win, markup);
 +  g_free(markup);
 +  g_signal_stop_emission_by_name(widget, "query-tooltip");
 +  return FALSE;
@@ -702,9 +716,9 @@ diff -ruN orig/sfwbar-1.0_beta17/src/gui/bartooltip.c mod/sfwbar-1.0_beta17/src/
 +  bartooltip_ensure_map_hook();
 +  bartooltip_watch_widget(bar);
 +}
-diff -ruN orig/sfwbar-1.0_beta17/src/gui/bartooltip.h mod/sfwbar-1.0_beta17/src/gui/bartooltip.h
+diff -ruN a/src/gui/bartooltip.h b/src/gui/bartooltip.h
 --- a/src/gui/bartooltip.h	1969-12-31 19:00:00.000000000 -0500
-+++ b/src/gui/bartooltip.h	2026-12-03 05:57:48.406047108 -0500
++++ b/src/gui/bartooltip.h	2026-12-04 13:00:51.738287768 -0500
 @@ -0,0 +1,11 @@
 +#ifndef __BARTOOLTIP_H__
 +#define __BARTOOLTIP_H__
@@ -717,10 +731,10 @@ diff -ruN orig/sfwbar-1.0_beta17/src/gui/bartooltip.h mod/sfwbar-1.0_beta17/src/
 +void bartooltip_check_motion ( GtkWidget *bar, GdkEvent *ev );
 +
 +#endif
-diff -ruN orig/sfwbar-1.0_beta17/src/gui/basewidget.c mod/sfwbar-1.0_beta17/src/gui/basewidget.c
---- a/src/gui/basewidget.c	2026-12-03 05:57:48.397865938 -0500
-+++ b/src/gui/basewidget.c	2026-12-03 05:57:48.406095128 -0500
-@@ -482,21 +482,37 @@
+diff -ruN a/src/gui/basewidget.c b/src/gui/basewidget.c
+--- a/src/gui/basewidget.c	2026-12-04 13:00:51.729865281 -0500
++++ b/src/gui/basewidget.c	2026-12-04 13:01:11.630727108 -0500
+@@ -482,21 +482,38 @@
        G_OBJECT(dest), "class", G_BINDING_SYNC_CREATE);
  }
  
@@ -745,28 +759,29 @@ diff -ruN orig/sfwbar-1.0_beta17/src/gui/basewidget.c mod/sfwbar-1.0_beta17/src/
 +  return (priv->tooltip->cache && *(priv->tooltip->cache)) ?
 +      priv->tooltip->cache : NULL;
 +}
-+
+ 
+-  return priv->tooltip->cache && *(priv->tooltip->cache);
 +static gboolean base_widget_query_tooltip ( GtkWidget *self, gint x, gint y,
 +    gboolean kbmode, GtkTooltip *tooltip )
 +{
 +  const gchar *markup;
- 
--  return priv->tooltip->cache && *(priv->tooltip->cache);
-+  (void)x;
-+  (void)y;
-+  (void)kbmode;
 +
 +  markup = base_widget_eval_tooltip(self);
 +  if(!markup)
++  {
++    if(GTK_WIDGET_CLASS(base_widget_parent_class)->query_tooltip)
++      return GTK_WIDGET_CLASS(base_widget_parent_class)->query_tooltip(
++          self, x, y, kbmode, tooltip);
 +    return FALSE;
++  }
 +  gtk_tooltip_set_markup(tooltip, markup);
 +  return TRUE;
  }
  
  static void base_widget_set_tooltip ( GtkWidget *self, GBytes *code )
-diff -ruN orig/sfwbar-1.0_beta17/src/gui/basewidget.h mod/sfwbar-1.0_beta17/src/gui/basewidget.h
+diff -ruN a/src/gui/basewidget.h b/src/gui/basewidget.h
 --- a/src/gui/basewidget.h	2026-03-18 03:53:36.000000000 -0400
-+++ b/src/gui/basewidget.h	2026-12-03 05:57:48.406153799 -0500
++++ b/src/gui/basewidget.h	2026-12-04 13:00:51.738400529 -0500
 @@ -109,5 +109,6 @@
      GdkModifierType mods );
  gboolean base_widget_configure ( GtkWidget *self );
@@ -774,9 +789,9 @@ diff -ruN orig/sfwbar-1.0_beta17/src/gui/basewidget.h mod/sfwbar-1.0_beta17/src/
 +const gchar *base_widget_eval_tooltip ( GtkWidget *self );
  
  #endif
-diff -ruN orig/sfwbar-1.0_beta17/src/gui/css.c mod/sfwbar-1.0_beta17/src/gui/css.c
---- a/src/gui/css.c	2026-12-03 05:57:48.397933698 -0500
-+++ b/src/gui/css.c	2026-12-03 05:57:48.406191299 -0500
+diff -ruN a/src/gui/css.c b/src/gui/css.c
+--- a/src/gui/css.c	2026-12-04 13:00:51.729940152 -0500
++++ b/src/gui/css.c	2026-12-04 13:00:51.738440450 -0500
 @@ -230,7 +230,10 @@
      "menu#taskbar_menu #taskbar_menu_icon, menu#taskbar_menu #taskbar_menu_action_icon { -GtkWidget-valign: center; }"\
      "menu#taskbar_menu menuitem arrow { min-width: 12px; min-height: 12px; margin-left: 8px; }"\
