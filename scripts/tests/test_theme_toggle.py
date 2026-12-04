@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
@@ -289,6 +290,38 @@ class TestKansoThemeToggle(unittest.TestCase):
         )
         self.assertIn('name="misc-highlighting-enabled" type="bool" value="true"', thunar_xml)
         self.assertTrue((REPO_ROOT / "packages" / "thunar" / "row-highlight-spacing.patch").is_file())
+
+    def test_default_thunar_settings(self) -> None:
+        thunar_xml = SKEL_DIR / ".config" / "xfce4" / "xfconf" / "xfce-perchannel-xml" / "thunar.xml"
+        root = ET.fromstring(thunar_xml.read_text(encoding="utf-8"))
+        self.assertEqual(root.tag, "channel")
+        self.assertEqual(root.attrib.get("name"), "thunar")
+
+        props = {el.attrib["name"]: (el.attrib["type"], el.attrib["value"]) for el in root.findall("property")}
+        expected = {
+            "last-view": ("string", "ThunarDetailsView"),
+            "last-icon-view-zoom-level": ("string", "THUNAR_ZOOM_LEVEL_100_PERCENT"),
+            "last-details-view-zoom-level": ("string", "THUNAR_ZOOM_LEVEL_38_PERCENT"),
+            "last-window-width": ("int", "917"),
+            "last-window-height": ("int", "741"),
+            "last-window-maximized": ("bool", "false"),
+            "last-separator-position": ("int", "179"),
+            "last-location-bar": ("string", "ThunarLocationButtons"),
+            "last-sort-column": ("string", "THUNAR_COLUMN_NAME"),
+            "last-sort-order": ("string", "GTK_SORT_ASCENDING"),
+            "last-image-preview-visible": ("bool", "true"),
+            "last-side-pane": ("string", "THUNAR_SIDEPANE_TYPE_SHORTCUTS"),
+            "last-statusbar-visible": ("bool", "true"),
+            "last-menubar-visible": ("bool", "false"),
+            "misc-symbolic-icons-in-toolbar": ("bool", "true"),
+            "misc-highlighting-enabled": ("bool", "true"),
+            "misc-expandable-folders": ("bool", "true"),
+            "misc-single-click": ("bool", "false"),
+            "misc-middle-click-in-tab": ("bool", "true"),
+            "misc-image-preview-mode": ("string", "THUNAR_IMAGE_PREVIEW_MODE_EMBEDDED"),
+        }
+        for key, val in expected.items():
+            self.assertEqual(props.get(key), val, f"Unexpected Thunar default for {key}")
 
     def test_systemic_fluent_icon_overlay_defaults_and_build(self) -> None:
         self.assertIn(
