@@ -46,6 +46,8 @@ struct TaskbarHandles {
     clock_date: Switch,
     clock_date_format_dd: DropdownButton,
     clock_date_separator_dd: DropdownButton,
+    clock_two_line: Switch,
+    clock_fit_taskbar: Switch,
     week_sunday: Switch,
     font_size: EditableSlider,
 }
@@ -343,6 +345,21 @@ pub fn build_taskbar_page(paths: KansoPaths) -> BuiltPage {
     date_sep_ctrl.pack_start(&clock_date_separator_dd.button, false, false, 0);
     clock_card.pack_start(&date_sep_row, false, false, 0);
 
+    let clock_two_line = add_switch_row(
+        &clock_card,
+        "Two-Line Time & Date",
+        "Stack time on the first line and date on the second line (keeps 2 lines on vertical taskbars without splitting the weekday onto a third line).",
+        initial.clock_two_line,
+    );
+    clock_two_line.set_sensitive(initial.clock_show_date);
+
+    let clock_fit_taskbar = add_switch_row(
+        &clock_card,
+        "Fit Taskbar Size",
+        "Automatically reduce clock font size from the selected size until it fits inside the current taskbar thickness.",
+        initial.clock_fit_taskbar,
+    );
+
     let week_sunday = add_switch_row(
         &clock_card,
         "Week Starts on Sunday",
@@ -399,6 +416,8 @@ pub fn build_taskbar_page(paths: KansoPaths) -> BuiltPage {
         clock_date,
         clock_date_format_dd,
         clock_date_separator_dd,
+        clock_two_line,
+        clock_fit_taskbar,
         week_sunday,
         font_size,
     });
@@ -786,6 +805,7 @@ pub fn build_taskbar_page(paths: KansoPaths) -> BuiltPage {
         let record = record_history_now.clone();
         let fmt_dd = handles.clock_date_format_dd.clone();
         let sep_dd = handles.clock_date_separator_dd.clone();
+        let two_line_sw = handles.clock_two_line.clone();
         handles.clock_date.connect_state_set(move |_, active| {
             if !suppress.get() {
                 let uses_sep = {
@@ -795,12 +815,29 @@ pub fn build_taskbar_page(paths: KansoPaths) -> BuiltPage {
                 };
                 fmt_dd.button.set_sensitive(active);
                 sep_dd.button.set_sensitive(active && uses_sep);
+                two_line_sw.set_sensitive(active);
                 schedule();
                 record();
             }
             glib::Propagation::Proceed
         });
     }
+    wire_switch(
+        &handles.clock_two_line,
+        &state,
+        &suppress,
+        &schedule_live_apply,
+        &record_history_now,
+        |c, b| c.clock_two_line = b,
+    );
+    wire_switch(
+        &handles.clock_fit_taskbar,
+        &state,
+        &suppress,
+        &schedule_live_apply,
+        &record_history_now,
+        |c, b| c.clock_fit_taskbar = b,
+    );
     wire_switch(
         &handles.week_sunday,
         &state,
@@ -983,6 +1020,9 @@ fn sync_widgets(h: &TaskbarHandles, cfg: &TaskbarConfig, suppress: &Rc<Cell<bool
     h.clock_date_separator_dd
         .button
         .set_sensitive(cfg.clock_show_date && cfg.clock_date_format.uses_separator());
+    h.clock_two_line.set_active(cfg.clock_two_line);
+    h.clock_two_line.set_sensitive(cfg.clock_show_date);
+    h.clock_fit_taskbar.set_active(cfg.clock_fit_taskbar);
     h.week_sunday.set_active(cfg.week_starts_on_sunday);
     h.font_size.set_value_quiet(cfg.font_size_px as f64);
     suppress.set(false);

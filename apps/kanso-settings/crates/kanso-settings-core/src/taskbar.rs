@@ -221,14 +221,14 @@ impl ClockDateFormat {
         }
     }
 
-    pub fn strftime_pattern(self, sep: ClockDateSeparator, vertical: bool) -> String {
+    pub fn strftime_pattern(self, sep: ClockDateSeparator, split_weekday: bool) -> String {
         let s = sep.as_char();
         match self {
             ClockDateFormat::Us => format!("%-m{s}%-d{s}%Y"),
             ClockDateFormat::Uk => format!("%d{s}%m{s}%Y"),
             ClockDateFormat::Iso => format!("%Y{s}%m{s}%d"),
             ClockDateFormat::ShortDay => {
-                if vertical {
+                if split_weekday {
                     format!("%a\\n%d{s}%m{s}%y")
                 } else {
                     format!("%a %d{s}%m{s}%y")
@@ -236,7 +236,7 @@ impl ClockDateFormat {
             }
             ClockDateFormat::Compact => format!("%d{s}%m{s}%y"),
             ClockDateFormat::DayMonth => {
-                if vertical {
+                if split_weekday {
                     "%a\\n%b %-d".to_string()
                 } else {
                     "%a, %b %-d".to_string()
@@ -292,6 +292,8 @@ pub struct TaskbarConfig {
     pub clock_show_date: bool,
     pub clock_date_format: ClockDateFormat,
     pub clock_date_separator: ClockDateSeparator,
+    pub clock_fit_taskbar: bool,
+    pub clock_two_line: bool,
     pub week_starts_on_sunday: bool,
     pub font_size_px: i32,
     pub font_family: String,
@@ -326,8 +328,10 @@ impl Default for TaskbarConfig {
             clock_24h: true,
             clock_show_seconds: false,
             clock_show_date: true,
-            clock_date_format: ClockDateFormat::ShortDay,
+            clock_date_format: ClockDateFormat::DayMonth,
             clock_date_separator: ClockDateSeparator::Dot,
+            clock_fit_taskbar: true,
+            clock_two_line: false,
             week_starts_on_sunday: false,
             font_size_px: 16,
             font_family: "Google Sans".to_string(),
@@ -338,15 +342,8 @@ impl Default for TaskbarConfig {
 impl TaskbarConfig {
     pub fn time_format_str(&self) -> String {
         let vertical = self.edge.is_vertical();
+        let split_weekday = vertical && !self.clock_two_line;
         let mut fmt = String::new();
-        if self.clock_show_date {
-            fmt.push_str(
-                &self
-                    .clock_date_format
-                    .strftime_pattern(self.clock_date_separator, vertical),
-            );
-            fmt.push_str(if vertical { "\\n" } else { "  " });
-        }
         if self.clock_24h {
             fmt.push_str(if self.clock_show_seconds {
                 "%H:%M:%S"
@@ -354,12 +351,28 @@ impl TaskbarConfig {
                 "%H:%M"
             });
         } else {
-            let ampm_sep = if vertical { "\\n" } else { " " };
+            let ampm_sep = if vertical && !self.clock_two_line {
+                "\\n"
+            } else {
+                " "
+            };
             if self.clock_show_seconds {
                 fmt.push_str(&format!("%I:%M:%S{ampm_sep}%p"));
             } else {
                 fmt.push_str(&format!("%I:%M{ampm_sep}%p"));
             }
+        }
+        if self.clock_show_date {
+            fmt.push_str(if vertical || self.clock_two_line {
+                "\\n"
+            } else {
+                "  "
+            });
+            fmt.push_str(
+                &self
+                    .clock_date_format
+                    .strftime_pattern(self.clock_date_separator, split_weekday),
+            );
         }
         fmt
     }
@@ -421,6 +434,8 @@ pub fn parse_sfwbar_config(raw: &str, fallback_font: &str) -> TaskbarConfig {
     let mut explicit_app_spacing: Option<i32> = None;
     let mut explicit_date_format: Option<ClockDateFormat> = None;
     let mut explicit_date_separator: Option<ClockDateSeparator> = None;
+    let mut explicit_clock_fit_taskbar: Option<bool> = None;
+    let mut explicit_clock_two_line: Option<bool> = None;
 
     for line in body.lines() {
         let t = line.trim();
@@ -445,6 +460,18 @@ pub fn parse_sfwbar_config(raw: &str, fallback_font: &str) -> TaskbarConfig {
         if let Some(rest) = t.strip_prefix("# kanso_clock_date_separator =") {
             if let Some(sep) = ClockDateSeparator::parse(rest) {
                 explicit_date_separator = Some(sep);
+            }
+            continue;
+        }
+        if let Some(rest) = t.strip_prefix("# kanso_clock_fit_taskbar =") {
+            if let Some(b) = parse_bool(rest) {
+                explicit_clock_fit_taskbar = Some(b);
+            }
+            continue;
+        }
+        if let Some(rest) = t.strip_prefix("# kanso_clock_two_line =") {
+            if let Some(b) = parse_bool(rest) {
+                explicit_clock_two_line = Some(b);
             }
             continue;
         }
@@ -581,14 +608,19 @@ pub fn parse_sfwbar_config(raw: &str, fallback_font: &str) -> TaskbarConfig {
         }
     }
 
-    // Parse CSS properties (font-family, font-size, app spacing, preview size)
+    // Parse CSS properties (font-family, font-size, app spacing, preview size, clock fit-size)
     let mut in_label_css = false;
+    let mut in_clock_css = false;
     let mut in_taskbar_grid_css = false;
     let mut in_preview_thumb_css = false;
     for line in css.lines() {
         let t = line.trim();
         if t.starts_with("label {") || t == "label{" {
             in_label_css = true;
+            continue;
+        }
+        if t.starts_with("label#clock {") || t == "label#clock{" {
+            in_clock_css = true;
             continue;
         }
         if t == "grid#taskbar {" || t == "grid#taskbar{" {
@@ -601,6 +633,7 @@ pub fn parse_sfwbar_config(raw: &str, fallback_font: &str) -> TaskbarConfig {
         }
         if t == "}" {
             in_label_css = false;
+            in_clock_css = false;
             in_taskbar_grid_css = false;
             in_preview_thumb_css = false;
             continue;
@@ -616,6 +649,12 @@ pub fn parse_sfwbar_config(raw: &str, fallback_font: &str) -> TaskbarConfig {
             } else if let Some(rest) = t.strip_prefix("font-size:") {
                 if let Some(px) = parse_font_size_to_10pt_px(rest) {
                     cfg.font_size_px = px.clamp(10, 18);
+                }
+            }
+        } else if in_clock_css {
+            if let Some(rest) = t.strip_prefix("-GtkWidget-fit-size:") {
+                if let Some(b) = parse_bool(rest.trim().trim_end_matches(';')) {
+                    cfg.clock_fit_taskbar = b;
                 }
             }
         } else if in_taskbar_grid_css {
@@ -647,6 +686,12 @@ pub fn parse_sfwbar_config(raw: &str, fallback_font: &str) -> TaskbarConfig {
     }
     if let Some(ds) = explicit_date_separator {
         cfg.clock_date_separator = ds;
+    }
+    if let Some(fit) = explicit_clock_fit_taskbar {
+        cfg.clock_fit_taskbar = fit;
+    }
+    if let Some(two_line) = explicit_clock_two_line {
+        cfg.clock_two_line = two_line;
     }
 
     cfg
@@ -759,8 +804,16 @@ pub fn render_sfwbar_config(cfg: &TaskbarConfig) -> String {
         cfg.clock_date_format.as_str()
     ));
     out.push_str(&format!(
-        "# kanso_clock_date_separator = {}\n\n",
+        "# kanso_clock_date_separator = {}\n",
         cfg.clock_date_separator.as_str()
+    ));
+    out.push_str(&format!(
+        "# kanso_clock_fit_taskbar = {}\n",
+        cfg.clock_fit_taskbar
+    ));
+    out.push_str(&format!(
+        "# kanso_clock_two_line = {}\n\n",
+        cfg.clock_two_line
     ));
     out.push_str("Set ImagePath = \"icons/misc\"\n");
     out.push_str(&format!("Set ThicknessHint = \"{thickness}px\"\n\n"));
@@ -966,14 +1019,19 @@ pub fn render_sfwbar_config(cfg: &TaskbarConfig) -> String {
     out.push_str(&format!(
         "label {{\n  font-family: \"{font_family}\", sans-serif;\n  font-size: {font_size_rem};\n  color: @kanso_fg;\n}}\n\n"
     ));
-    if vertical {
-        out.push_str(
-            "label#clock {\n  -GtkWidget-align: 0.5;\n  -GtkWidget-justify: center;\n  -GtkWidget-halign: center;\n  -GtkWidget-valign: center;\n  -GtkWidget-hexpand: true;\n  -GtkWidget-vexpand: false;\n  padding: 4px 2px 6px 2px;\n}\n\n",
-        );
+    let clock_fit_val = if cfg.clock_fit_taskbar {
+        "true"
     } else {
-        out.push_str(
-            "label#clock {\n  -GtkWidget-align: 0.5;\n  -GtkWidget-justify: center;\n  -GtkWidget-halign: center;\n  -GtkWidget-valign: center;\n  -GtkWidget-hexpand: false;\n  -GtkWidget-vexpand: true;\n  padding-left: 4px;\n  padding-right: 8px;\n}\n\n",
-        );
+        "false"
+    };
+    if vertical {
+        out.push_str(&format!(
+            "label#clock {{\n  -GtkWidget-align: 0.5;\n  -GtkWidget-justify: center;\n  -GtkWidget-fit-size: {clock_fit_val};\n  -GtkWidget-halign: center;\n  -GtkWidget-valign: center;\n  -GtkWidget-hexpand: true;\n  -GtkWidget-vexpand: false;\n  padding: 4px 2px 6px 2px;\n}}\n\n"
+        ));
+    } else {
+        out.push_str(&format!(
+            "label#clock {{\n  -GtkWidget-align: 0.5;\n  -GtkWidget-justify: center;\n  -GtkWidget-fit-size: {clock_fit_val};\n  -GtkWidget-halign: center;\n  -GtkWidget-valign: center;\n  -GtkWidget-hexpand: false;\n  -GtkWidget-vexpand: true;\n  padding-left: 4px;\n  padding-right: 8px;\n}}\n\n"
+        ));
     }
     out.push_str(&format!(
         "grid#cal_popup_grid label#cal_clock {{\n  font-size: {cal_clock_rem};\n}}\n\n"
@@ -1394,6 +1452,8 @@ mod tests {
             clock_show_date: true,
             clock_date_format: ClockDateFormat::ShortDay,
             clock_date_separator: ClockDateSeparator::Dot,
+            clock_fit_taskbar: false,
+            clock_two_line: true,
             week_starts_on_sunday: true,
             font_size_px: 14,
             font_family: "Geist".to_string(),
@@ -1429,7 +1489,8 @@ mod tests {
         assert!(rendered_custom.contains("exclusive_zone = \"0\""));
         assert!(!rendered_custom.contains("group = popup"));
         assert!(rendered_custom.contains("filter = workspace"));
-        assert!(rendered_custom.contains("time_format = \"%a %d.%m.%y  %I:%M:%S %p\""));
+        assert!(rendered_custom.contains("time_format = \"%I:%M:%S %p\\n%a %d.%m.%y\""));
+        assert!(rendered_custom.contains("-GtkWidget-fit-size: false;"));
         assert!(!rendered_custom.contains("mirror = \"*\""));
 
         let parsed_custom = parse_sfwbar_config(&rendered_custom, "Plus Jakarta Sans");
@@ -1466,9 +1527,9 @@ mod tests {
         assert!(rendered.contains("cols = 1"));
         assert!(rendered.contains("-GtkWidget-vexpand: true;"));
         assert!(rendered.contains("border-right: 1px solid @kanso_border;"));
-        assert!(rendered.contains("time_format = \"%a\\n%d.%m.%y\\n%H:%M\""));
+        assert!(rendered.contains("time_format = \"%H:%M\\n%a\\n%b %-d\""));
         assert!(rendered.contains(
-            "label#clock {\n  -GtkWidget-align: 0.5;\n  -GtkWidget-justify: center;\n  -GtkWidget-halign: center;\n  -GtkWidget-valign: center;\n  -GtkWidget-hexpand: true;\n  -GtkWidget-vexpand: false;\n  padding: 4px 2px 6px 2px;\n}"
+            "label#clock {\n  -GtkWidget-align: 0.5;\n  -GtkWidget-justify: center;\n  -GtkWidget-fit-size: true;\n  -GtkWidget-halign: center;\n  -GtkWidget-valign: center;\n  -GtkWidget-hexpand: true;\n  -GtkWidget-vexpand: false;\n  padding: 4px 2px 6px 2px;\n}"
         ));
         assert!(rendered.contains("min-height: 0px;"));
         assert!(rendered.contains("grid#ebox {\n  margin-right: 1px;\n}"));
@@ -1557,7 +1618,7 @@ mod tests {
         let docked_h = render_sfwbar_config(&TaskbarConfig::default());
         assert!(!docked_h.contains("button#show_desktop"));
         assert!(docked_h.contains(
-            "label#clock {\n  -GtkWidget-align: 0.5;\n  -GtkWidget-justify: center;\n  -GtkWidget-halign: center;\n  -GtkWidget-valign: center;\n  -GtkWidget-hexpand: false;\n  -GtkWidget-vexpand: true;\n  padding-left: 4px;\n  padding-right: 8px;\n}"
+            "label#clock {\n  -GtkWidget-align: 0.5;\n  -GtkWidget-justify: center;\n  -GtkWidget-fit-size: true;\n  -GtkWidget-halign: center;\n  -GtkWidget-valign: center;\n  -GtkWidget-hexpand: false;\n  -GtkWidget-vexpand: true;\n  padding-left: 4px;\n  padding-right: 8px;\n}"
         ));
         assert!(docked_h.contains("button#showdesktop,\nbutton#showdesktop:focus {"));
         assert!(docked_h.contains("  min-width: 13px;\n  min-height: 0px;\n  padding: 0px;\n  margin: 0px;\n  border: none;\n  border-left: 1px solid alpha(@kanso_border, 0.60);\n  border-radius: 0px;\n  box-shadow: none;"));
@@ -1625,50 +1686,64 @@ mod tests {
 
     #[test]
     fn clock_date_format_and_separator_presets_roundtrip() {
+        let def = TaskbarConfig::default();
+        assert_eq!(def.clock_date_format, ClockDateFormat::DayMonth);
+        assert_eq!(def.clock_date_separator, ClockDateSeparator::Dot);
+        assert!(def.clock_fit_taskbar);
+        assert!(!def.clock_two_line);
+        assert_eq!(def.time_format_str(), "%H:%M  %a, %b %-d");
+
         let cases = [
             (
                 ClockDateFormat::Us,
                 ClockDateSeparator::Slash,
-                "%-m/%-d/%Y  %H:%M",
-                "%-m/%-d/%Y\\n%H:%M",
+                "%H:%M  %-m/%-d/%Y",
+                "%H:%M\\n%-m/%-d/%Y",
+                "%H:%M\\n%-m/%-d/%Y",
             ),
             (
                 ClockDateFormat::Uk,
                 ClockDateSeparator::Dot,
-                "%d.%m.%Y  %H:%M",
-                "%d.%m.%Y\\n%H:%M",
+                "%H:%M  %d.%m.%Y",
+                "%H:%M\\n%d.%m.%Y",
+                "%H:%M\\n%d.%m.%Y",
             ),
             (
                 ClockDateFormat::Iso,
                 ClockDateSeparator::Hyphen,
-                "%Y-%m-%d  %H:%M",
-                "%Y-%m-%d\\n%H:%M",
+                "%H:%M  %Y-%m-%d",
+                "%H:%M\\n%Y-%m-%d",
+                "%H:%M\\n%Y-%m-%d",
             ),
             (
                 ClockDateFormat::ShortDay,
                 ClockDateSeparator::Space,
-                "%a %d %m %y  %H:%M",
-                "%a\\n%d %m %y\\n%H:%M",
+                "%H:%M  %a %d %m %y",
+                "%H:%M\\n%a\\n%d %m %y",
+                "%H:%M\\n%a %d %m %y",
             ),
             (
                 ClockDateFormat::Compact,
                 ClockDateSeparator::Slash,
-                "%d/%m/%y  %H:%M",
-                "%d/%m/%y\\n%H:%M",
+                "%H:%M  %d/%m/%y",
+                "%H:%M\\n%d/%m/%y",
+                "%H:%M\\n%d/%m/%y",
             ),
             (
                 ClockDateFormat::DayMonth,
                 ClockDateSeparator::Hyphen,
-                "%a, %b %-d  %H:%M",
-                "%a\\n%b %-d\\n%H:%M",
+                "%H:%M  %a, %b %-d",
+                "%H:%M\\n%a\\n%b %-d",
+                "%H:%M\\n%a, %b %-d",
             ),
         ];
 
-        for (df, sep, expected_h, expected_v) in cases {
+        for (df, sep, expected_h, expected_v, expected_2line) in cases {
             let h_cfg = TaskbarConfig {
                 edge: TaskbarEdge::Bottom,
                 clock_date_format: df,
                 clock_date_separator: sep,
+                clock_two_line: false,
                 ..TaskbarConfig::default()
             };
             assert_eq!(h_cfg.time_format_str(), expected_h);
@@ -1676,11 +1751,14 @@ mod tests {
             let parsed_h = parse_sfwbar_config(&rendered_h, "Google Sans");
             assert_eq!(parsed_h.clock_date_format, df);
             assert_eq!(parsed_h.clock_date_separator, sep);
+            assert!(!parsed_h.clock_two_line);
+            assert!(parsed_h.clock_fit_taskbar);
 
             let v_cfg = TaskbarConfig {
                 edge: TaskbarEdge::Left,
                 clock_date_format: df,
                 clock_date_separator: sep,
+                clock_two_line: false,
                 ..TaskbarConfig::default()
             };
             assert_eq!(v_cfg.time_format_str(), expected_v);
@@ -1688,6 +1766,34 @@ mod tests {
             let parsed_v = parse_sfwbar_config(&rendered_v, "Google Sans");
             assert_eq!(parsed_v.clock_date_format, df);
             assert_eq!(parsed_v.clock_date_separator, sep);
+
+            // Two-line mode: time on first line, full date on second line (both horizontal & vertical!)
+            let h2_cfg = TaskbarConfig {
+                edge: TaskbarEdge::Bottom,
+                clock_date_format: df,
+                clock_date_separator: sep,
+                clock_two_line: true,
+                clock_fit_taskbar: false,
+                ..TaskbarConfig::default()
+            };
+            assert_eq!(h2_cfg.time_format_str(), expected_2line);
+            let rendered_h2 = render_sfwbar_config(&h2_cfg);
+            let parsed_h2 = parse_sfwbar_config(&rendered_h2, "Google Sans");
+            assert!(parsed_h2.clock_two_line);
+            assert!(!parsed_h2.clock_fit_taskbar);
+
+            let v2_cfg = TaskbarConfig {
+                edge: TaskbarEdge::Right,
+                clock_date_format: df,
+                clock_date_separator: sep,
+                clock_two_line: true,
+                ..TaskbarConfig::default()
+            };
+            assert_eq!(v2_cfg.time_format_str(), expected_2line);
+            let rendered_v2 = render_sfwbar_config(&v2_cfg);
+            let parsed_v2 = parse_sfwbar_config(&rendered_v2, "Google Sans");
+            assert!(parsed_v2.clock_two_line);
+            assert!(parsed_v2.clock_fit_taskbar);
         }
 
         // DayMonth does not use separator; all other presets do

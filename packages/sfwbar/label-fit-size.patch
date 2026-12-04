@@ -1,0 +1,273 @@
+--- a/src/gui/css.c
++++ b/src/gui/css.c
+@@ -7,6 +7,7 @@
+ #include "window.h"
+ #include "gui/css.h"
+ #include "gui/basewidget.h"
++#include "gui/label.h"
+ #include "util/file.h"
+ #include "util/string.h"
+ 
+@@ -90,16 +91,27 @@
+   if(GTK_IS_LABEL(widget))
+   {
+     GtkJustification justify;
++    gboolean fit_size = FALSE;
+     gtk_widget_style_get(widget, "align", &xalign, NULL);
+     gtk_label_set_xalign(GTK_LABEL(widget), xalign);
+     gtk_widget_style_get(widget, "justify", &justify, NULL);
+     gtk_label_set_justify(GTK_LABEL(widget), justify);
+-    gtk_widget_style_get(widget, "ellipsize", &state, NULL);
+-    gtk_label_set_ellipsize(GTK_LABEL(widget),
+-        state?PANGO_ELLIPSIZE_END:PANGO_ELLIPSIZE_NONE);
+-
+-    gtk_widget_style_get(widget, "wrap", &state, NULL);
+-    gtk_label_set_line_wrap(GTK_LABEL(widget), state);
++    gtk_widget_style_get(widget, "fit-size", &fit_size, NULL);
++    if(fit_size)
++    {
++      gtk_label_set_ellipsize(GTK_LABEL(widget), PANGO_ELLIPSIZE_NONE);
++      gtk_label_set_line_wrap(GTK_LABEL(widget), FALSE);
++    }
++    else
++    {
++      gtk_widget_style_get(widget, "ellipsize", &state, NULL);
++      gtk_label_set_ellipsize(GTK_LABEL(widget),
++          state?PANGO_ELLIPSIZE_END:PANGO_ELLIPSIZE_NONE);
++
++      gtk_widget_style_get(widget, "wrap", &state, NULL);
++      gtk_label_set_line_wrap(GTK_LABEL(widget), state);
++    }
++    label_fit_update(widget, fit_size);
+   }
+   if(IS_BASE_WIDGET(widget))
+   {
+@@ -147,6 +159,10 @@
+     g_param_spec_boolean("wrap","wap label text","wrap label text",
+        FALSE, G_PARAM_READABLE));
+   gtk_widget_class_install_style_property(widget_class,
++    g_param_spec_boolean("fit-size","fit bar size",
++      "shrink label font size to fit enclosing bar thickness",
++       FALSE, G_PARAM_READABLE));
++  gtk_widget_class_install_style_property(widget_class,
+     g_param_spec_boolean("visible","show/hide a widget","show/hide a widget",
+       TRUE, G_PARAM_READABLE));
+   gtk_widget_class_install_style_property(widget_class,
+--- a/src/gui/label.h
++++ b/src/gui/label.h
+@@ -30,5 +30,6 @@
+ };
+ 
+ GType label_get_type ( void );
++void label_fit_update ( GtkWidget *label, gboolean enabled );
+ 
+ #endif
+--- a/src/gui/label.c
++++ b/src/gui/label.c
+@@ -4,13 +4,187 @@
+  */
+ 
+ #include "gui/label.h"
++#include "gui/bar.h"
+ 
+ G_DEFINE_TYPE_WITH_CODE (Label, label, BASE_WIDGET_TYPE, G_ADD_PRIVATE (Label))
+ 
++void label_fit_update ( GtkWidget *label, gboolean enabled )
++{
++  GtkWidget *toplevel;
++  GtkStyleContext *win_ctx, *lbl_ctx;
++  GtkStateFlags win_state, lbl_state;
++  GtkBorder win_border = {0}, win_pad = {0};
++  GtkBorder lbl_border = {0}, lbl_pad = {0}, lbl_margin = {0};
++  PangoFontDescription *base_desc = NULL, *try_desc;
++  PangoContext *pctx;
++  PangoLayout *layout;
++  const gchar *text;
++  gint dir, target_px = 0, chrome, avail_px;
++  gint base_size, min_size, lo, hi, best, key, prev;
++  gint w = 0, h = 0, measured;
++  gboolean vertical, is_abs;
++
++  if(!label || !GTK_IS_LABEL(label))
++    return;
++
++  if(!enabled)
++  {
++    if(g_object_get_data(G_OBJECT(label), "kanso-fit-active"))
++    {
++      gtk_label_set_attributes(GTK_LABEL(label), NULL);
++      g_object_set_data(G_OBJECT(label), "kanso-fit-active", NULL);
++    }
++    return;
++  }
++
++  toplevel = gtk_widget_get_toplevel(label);
++  if(!toplevel || !IS_BAR(toplevel))
++    return;
++
++  dir = bar_get_edge(toplevel);
++  vertical = (dir == GTK_POS_LEFT || dir == GTK_POS_RIGHT);
++
++  win_ctx = gtk_widget_get_style_context(toplevel);
++  win_state = gtk_style_context_get_state(win_ctx);
++  gtk_style_context_get(win_ctx, win_state,
++      vertical ? "min-width" : "min-height", &target_px, NULL);
++  if(target_px <= 0)
++    return;
++
++  gtk_style_context_get_border(win_ctx, win_state, &win_border);
++  gtk_style_context_get_padding(win_ctx, win_state, &win_pad);
++
++  lbl_ctx = gtk_widget_get_style_context(label);
++  lbl_state = gtk_style_context_get_state(lbl_ctx);
++  gtk_style_context_get_border(lbl_ctx, lbl_state, &lbl_border);
++  gtk_style_context_get_padding(lbl_ctx, lbl_state, &lbl_pad);
++  gtk_style_context_get_margin(lbl_ctx, lbl_state, &lbl_margin);
++
++  if(vertical)
++  {
++    chrome = win_border.left + win_border.right
++           + win_pad.left + win_pad.right
++           + lbl_border.left + lbl_border.right
++           + lbl_pad.left + lbl_pad.right
++           + lbl_margin.left + lbl_margin.right
++           + 3;
++  }
++  else
++  {
++    chrome = win_border.top + win_border.bottom
++           + win_pad.top + win_pad.bottom
++           + lbl_border.top + lbl_border.bottom
++           + lbl_pad.top + lbl_pad.bottom
++           + lbl_margin.top + lbl_margin.bottom
++           + 3;
++  }
++  avail_px = MAX(10, target_px - chrome);
++
++  text = gtk_label_get_text(GTK_LABEL(label));
++  if(!text || !*text)
++    return;
++
++  gtk_style_context_get(lbl_ctx, lbl_state,
++      GTK_STYLE_PROPERTY_FONT, &base_desc, NULL);
++  if(!base_desc)
++    return;
++
++  base_size = pango_font_description_get_size(base_desc);
++  is_abs = pango_font_description_get_size_is_absolute(base_desc);
++  if(base_size <= 0)
++  {
++    pango_font_description_free(base_desc);
++    return;
++  }
++
++  pctx = gtk_widget_get_pango_context(label);
++  layout = pango_layout_new(pctx);
++  pango_layout_set_text(layout, text, -1);
++  pango_layout_set_font_description(layout, base_desc);
++  pango_layout_get_pixel_size(layout, &w, &h);
++  measured = vertical ? w : h;
++
++  if(measured <= avail_px)
++  {
++    if(g_object_get_data(G_OBJECT(label), "kanso-fit-active"))
++    {
++      gtk_label_set_attributes(GTK_LABEL(label), NULL);
++      g_object_set_data(G_OBJECT(label), "kanso-fit-active", NULL);
++    }
++    g_object_unref(layout);
++    pango_font_description_free(base_desc);
++    return;
++  }
++
++  min_size = is_abs ? (6 * PANGO_SCALE) : (4 * PANGO_SCALE);
++  if(min_size >= base_size)
++    min_size = MAX(256, ((base_size / 2) / 256) * 256);
++
++  lo = min_size;
++  hi = base_size;
++  best = min_size;
++  try_desc = pango_font_description_copy(base_desc);
++
++  while(lo <= hi)
++  {
++    gint mid = lo + (hi - lo) / 2;
++    gint snapped = (mid / 256) * 256;
++    if(snapped < min_size)
++      snapped = min_size;
++    if(is_abs)
++      pango_font_description_set_absolute_size(try_desc, snapped);
++    else
++      pango_font_description_set_size(try_desc, snapped);
++    pango_layout_set_font_description(layout, try_desc);
++    pango_layout_get_pixel_size(layout, &w, &h);
++    measured = vertical ? w : h;
++    if(measured <= avail_px)
++    {
++      best = snapped;
++      lo = snapped + 256;
++    }
++    else
++    {
++      hi = snapped - 256;
++    }
++  }
++
++  pango_font_description_free(try_desc);
++  g_object_unref(layout);
++  pango_font_description_free(base_desc);
++
++  key = (best << 1) | (is_abs ? 1 : 0);
++  prev = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(label), "kanso-fit-active"));
++  if(prev != key)
++  {
++    PangoAttrList *attrs = pango_attr_list_new();
++    PangoAttribute *attr = is_abs
++        ? pango_attr_size_new_absolute(best)
++        : pango_attr_size_new(best);
++    pango_attr_list_insert(attrs, attr);
++    gtk_label_set_attributes(GTK_LABEL(label), attrs);
++    pango_attr_list_unref(attrs);
++    g_object_set_data(G_OBJECT(label), "kanso-fit-active", GINT_TO_POINTER(key));
++  }
++}
++
++static void label_hierarchy_changed ( GtkWidget *label,
++    GtkWidget *prev_toplevel, gpointer data )
++{
++  gboolean fit_size = FALSE;
++
++  (void)prev_toplevel;
++  (void)data;
++  gtk_widget_style_get(label, "fit-size", &fit_size, NULL);
++  if(fit_size)
++    label_fit_update(label, TRUE);
++}
++
+ static void label_update_value ( GtkWidget *self )
+ {
+   LabelPrivate *priv;
+   gchar *value;
++  gboolean fit_size = FALSE;
+ 
+   g_return_if_fail(IS_LABEL(self));
+   priv = label_get_instance_private(LABEL(self));
+@@ -20,6 +194,10 @@
+     gtk_label_set_markup(GTK_LABEL(priv->label), value);
+   else
+     gtk_label_set_text(GTK_LABEL(priv->label), value);
++
++  gtk_widget_style_get(priv->label, "fit-size", &fit_size, NULL);
++  if(fit_size)
++    label_fit_update(priv->label, TRUE);
+ }
+ 
+ static void label_class_init ( LabelClass *kclass )
+@@ -37,5 +215,7 @@
+   gtk_label_set_ellipsize(GTK_LABEL(priv->label), PANGO_ELLIPSIZE_END);
+   gtk_label_set_line_wrap(GTK_LABEL(priv->label), TRUE);
+   gtk_label_set_line_wrap_mode(GTK_LABEL(priv->label), PANGO_WRAP_WORD_CHAR);
++  g_signal_connect(priv->label, "hierarchy-changed",
++      G_CALLBACK(label_hierarchy_changed), NULL);
+   gtk_container_add(GTK_CONTAINER(self), priv->label);
+ }
