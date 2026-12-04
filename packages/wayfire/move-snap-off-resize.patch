@@ -189,7 +189,7 @@ index 4043d0d7..a68f1471 100644
      }
  }
 diff --git a/plugins/common/wayfire/plugins/common/move-drag-interface.hpp b/plugins/common/wayfire/plugins/common/move-drag-interface.hpp
-index d774af98..02d6cb8c 100644
+index d774af98..8de7fa69 100644
 --- a/plugins/common/wayfire/plugins/common/move-drag-interface.hpp
 +++ b/plugins/common/wayfire/plugins/common/move-drag-interface.hpp
 @@ -2,7 +2,10 @@
@@ -260,10 +260,10 @@ index d774af98..02d6cb8c 100644
  
 +/**
 + * Compute snap-off target geometry adjustments when moving a tiled or maximized view:
-+ * - Tiled (non-maximized): if there is no previous windowed size smaller than the
-+ *   current tiled size in at least one dimension (old_w >= cur_w && old_h >= cur_h,
-+ *   or no previous windowed size exists), keep current width and shrink height to
-+ *   3/4 of current height (cut from bottom).
++ * - Tiled (non-maximized): if the previous windowed size is not smaller than the
++ *   current tiled size in any dimension (old_w >= cur_w || old_h >= cur_h, or no
++ *   previous windowed size exists), keep current width and shrink height to 3/4 of
++ *   current height (cut from bottom).
 + * - Maximized: if the restore target exceeds 3/4 of the workarea's width or height
 + *   (or no previous windowed size exists), resize to 3/4 of the workarea dimensions.
 + */
@@ -305,8 +305,8 @@ index d774af98..02d6cb8c 100644
 +    }
 +
 +    const bool old_not_smaller_in_any_dim = !has_valid_old ||
-+        ((std::round(old_windowed_geometry->width) >= std::round(current_geometry.width)) &&
-+         (std::round(old_windowed_geometry->height) >= std::round(current_geometry.height)));
++        (std::round(old_windowed_geometry->width) >= std::round(current_geometry.width)) ||
++        (std::round(old_windowed_geometry->height) >= std::round(current_geometry.height));
 +
 +    if (old_not_smaller_in_any_dim)
 +    {
@@ -506,10 +506,10 @@ index 00000000..8db47e2a
 +test('Move snap-off geometry test', move_snap_off_test)
 diff --git a/test/plugins/move/snap-off-test.cpp b/test/plugins/move/snap-off-test.cpp
 new file mode 100644
-index 00000000..d0e67c7e
+index 00000000..f2ae4649
 --- /dev/null
 +++ b/test/plugins/move/snap-off-test.cpp
-@@ -0,0 +1,178 @@
+@@ -0,0 +1,206 @@
 +#define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 +#include <doctest/doctest.h>
 +
@@ -542,13 +542,36 @@ index 00000000..d0e67c7e
 +    const wf::geometry_t wa{0, 0, 1920, 1032};
 +    const wf::geometry_t right_tile{960, 0, 960, 1032};
 +
-+    SUBCASE("Old size larger in width and equal in height")
++    SUBCASE("Wide window slightly shorter than tile height (real-world Antigravity 1823x1075 on 1864x1080)")
 +    {
-+        auto res = compute_snap_off_geometry(EDGES_RIGHT, right_tile, wa, wf::geometry_t{100, 0, 1400, 1032});
++        const wf::geometry_t panel_wa{0, 0, 1864, 1080};
++        const wf::geometry_t left_tile{0, 0, 932, 1080};
++        auto res = compute_snap_off_geometry(EDGES_LEFT, left_tile, panel_wa,
++            wf::geometry_t{77, 58, 1823, 1075});
++        REQUIRE(res.override_geometry.has_value());
++        CHECK(res.cut_from_bottom);
++        CHECK(res.override_geometry->x == doctest::Approx(0.0));
++        CHECK(res.override_geometry->y == doctest::Approx(0.0));
++        CHECK(res.override_geometry->width == doctest::Approx(932.0));
++        CHECK(res.override_geometry->height == doctest::Approx(810.0));
++    }
++
++    SUBCASE("Old width wider than tile, old height shorter")
++    {
++        auto res = compute_snap_off_geometry(EDGES_RIGHT, right_tile, wa, wf::geometry_t{100, 50, 1400, 900});
 +        REQUIRE(res.override_geometry.has_value());
 +        CHECK(res.cut_from_bottom);
 +        CHECK(res.override_geometry->x == doctest::Approx(960.0));
 +        CHECK(res.override_geometry->y == doctest::Approx(0.0));
++        CHECK(res.override_geometry->width == doctest::Approx(960.0));
++        CHECK(res.override_geometry->height == doctest::Approx(774.0));
++    }
++
++    SUBCASE("Old width narrower than tile, old height equal to tile height")
++    {
++        auto res = compute_snap_off_geometry(EDGES_RIGHT, right_tile, wa, wf::geometry_t{100, 0, 800, 1032});
++        REQUIRE(res.override_geometry.has_value());
++        CHECK(res.cut_from_bottom);
 +        CHECK(res.override_geometry->width == doctest::Approx(960.0));
 +        CHECK(res.override_geometry->height == doctest::Approx(774.0));
 +    }
@@ -563,6 +586,16 @@ index 00000000..d0e67c7e
 +        CHECK(res.override_geometry->height == doctest::Approx(774.0));
 +    }
 +
++    SUBCASE("Quarter tile with old height larger than tile height")
++    {
++        const wf::geometry_t tl_tile{0, 0, 960, 516};
++        auto res = compute_snap_off_geometry(EDGES_TL, tl_tile, wa, wf::geometry_t{50, 50, 800, 600});
++        REQUIRE(res.override_geometry.has_value());
++        CHECK(res.cut_from_bottom);
++        CHECK(res.override_geometry->width == doctest::Approx(960.0));
++        CHECK(res.override_geometry->height == doctest::Approx(387.0));
++    }
++
 +    SUBCASE("Quarter tile with larger old size in both dimensions")
 +    {
 +        const wf::geometry_t br_tile{960, 516, 960, 516};
@@ -575,6 +608,15 @@ index 00000000..d0e67c7e
 +        CHECK(res.override_geometry->height == doctest::Approx(387.0));
 +    }
 +
++    SUBCASE("Subsequent snap-off after 3/4 height cut keeps the same 3/4 height")
++    {
++        auto res = compute_snap_off_geometry(EDGES_RIGHT, right_tile, wa, wf::geometry_t{960, 0, 960, 774});
++        REQUIRE(res.override_geometry.has_value());
++        CHECK(res.cut_from_bottom);
++        CHECK(res.override_geometry->width == doctest::Approx(960.0));
++        CHECK(res.override_geometry->height == doctest::Approx(774.0));
++    }
++
 +    SUBCASE("No previous windowed geometry falls back to 3/4 height cut from bottom")
 +    {
 +        auto res = compute_snap_off_geometry(EDGES_RIGHT, right_tile, wa, std::nullopt);
@@ -585,36 +627,22 @@ index 00000000..d0e67c7e
 +    }
 +}
 +
-+TEST_CASE("Tiled non-maximized snap-off restores old size when old size is smaller in at least one dimension")
++TEST_CASE("Tiled non-maximized snap-off restores old size when old size is strictly smaller in both dimensions")
 +{
 +    const wf::geometry_t wa{0, 0, 1920, 1032};
 +    const wf::geometry_t right_tile{960, 0, 960, 1032};
 +
-+    SUBCASE("Old height smaller, old width wider")
++    SUBCASE("Half tile with compact old size restores old size")
 +    {
-+        auto res = compute_snap_off_geometry(EDGES_RIGHT, right_tile, wa, wf::geometry_t{100, 50, 1400, 900});
++        auto res = compute_snap_off_geometry(EDGES_RIGHT, right_tile, wa, wf::geometry_t{100, 50, 800, 700});
 +        CHECK_FALSE(res.override_geometry.has_value());
 +        CHECK_FALSE(res.cut_from_bottom);
 +    }
 +
-+    SUBCASE("Old width smaller, old height equal")
-+    {
-+        auto res = compute_snap_off_geometry(EDGES_RIGHT, right_tile, wa, wf::geometry_t{100, 0, 800, 1032});
-+        CHECK_FALSE(res.override_geometry.has_value());
-+        CHECK_FALSE(res.cut_from_bottom);
-+    }
-+
-+    SUBCASE("Subsequent snap-off after 3/4 height cut is idempotent")
-+    {
-+        auto res = compute_snap_off_geometry(EDGES_RIGHT, right_tile, wa, wf::geometry_t{960, 0, 960, 774});
-+        CHECK_FALSE(res.override_geometry.has_value());
-+        CHECK_FALSE(res.cut_from_bottom);
-+    }
-+
-+    SUBCASE("Quarter tile with smaller old width restores old size")
++    SUBCASE("Quarter tile with compact old size restores old size")
 +    {
 +        const wf::geometry_t tl_tile{0, 0, 960, 516};
-+        auto res = compute_snap_off_geometry(EDGES_TL, tl_tile, wa, wf::geometry_t{50, 50, 800, 600});
++        auto res = compute_snap_off_geometry(EDGES_TL, tl_tile, wa, wf::geometry_t{50, 50, 700, 400});
 +        CHECK_FALSE(res.override_geometry.has_value());
 +        CHECK_FALSE(res.cut_from_bottom);
 +    }
