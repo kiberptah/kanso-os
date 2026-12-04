@@ -1,1 +1,1 @@
-Lower default `@kanso_bg_elevated` / `inner_surface_opacity` alpha from `0.40` to `0.20` in dark/light Acrylic tokens and `kanso-settings` defaults so GTK3 sidebars (such as Thunar's left pane) preserve the Wayfire Acrylic glass tint while keeping subtle visual separation.
+Set default `@kanso_bg_elevated` / `inner_surface_opacity` alpha to `0.35` across dark/light Acrylic tokens and `kanso-settings` defaults, and make Thunar's left sidebar (`.thunar .sidebar`, `.thunar .shortcuts-pane`) transparent (`0` alpha) in GTK3 CSS so it shows the full Wayfire Acrylic glass tint.
