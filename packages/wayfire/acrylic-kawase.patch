@@ -391,7 +391,7 @@ diff -ruN a/plugins/blur/blur.cpp b/plugins/blur/blur.cpp
  #include <wayfire/view.hpp>
  #include <wayfire/matcher.hpp>
  #include <wayfire/output.hpp>
-@@ -222,6 +225,101 @@
+@@ -222,6 +225,100 @@
  
                  wf::geometry_t render_geometry = wf::construct_box(wf::origin(bounding_box), render_size);
                  render_geometry = data.target.aligned_geometry_from_geometry_box(render_geometry);
@@ -449,8 +449,7 @@ diff -ruN a/plugins/blur/blur.cpp b/plugins/blur/blur.cpp
 +                                        shadow_margin = static_cast<double>(srad * 2);
 +                                    }
 +
-+                                    const bool round_corners = is_rounded_corners &&
-+                                        (has_ssd_deco ? (!is_tiled || max_rc) : (is_tiled && max_rc));
++                                    const bool round_corners = is_rounded_corners && (!is_tiled || max_rc);
 +                                    if (round_corners)
 +                                    {
 +                                        const int crad = corner_opt

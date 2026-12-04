@@ -1,0 +1,213 @@
+diff --git a/metadata/pixdecor.xml b/metadata/pixdecor.xml
+index 71e13d7..f752dc3 100644
+--- a/metadata/pixdecor.xml
++++ b/metadata/pixdecor.xml
+@@ -223,7 +223,7 @@
+ 			</option>
+ 			<option name="outline_width" type="double">
+ 				<_short>Window Outline Width</_short>
+-				<_long>Width in logical pixels of the crisp rounded border drawn around floating windows (0 disables).</_long>
++				<_long>Width in logical pixels of the crisp rounded border drawn around floating and maximized windows (0 disables).</_long>
+ 				<default>1.0</default>
+ 				<min>0.0</min>
+ 				<max>8.0</max>
+diff --git a/src/deco-theme.cpp b/src/deco-theme.cpp
+index da38dc8..895a5f4 100644
+--- a/src/deco-theme.cpp
++++ b/src/deco-theme.cpp
+@@ -285,9 +285,10 @@ static header_frame_insets_t compute_header_frame_insets(bool maximized,
+ {
+     header_frame_insets_t out{};
+ 
++    const bool max_rc = bool(theme_maximized_rounded_corners);
+     const wf::color_t ocol_act = theme_outline_color;
+     const wf::color_t ocol_in  = theme_inactive_outline_color;
+-    const bool has_outline = (!maximized || max_borders) &&
++    const bool has_outline = (!maximized || max_borders || max_rc) &&
+         double(theme_outline_width) > 0.001 &&
+         (ocol_act.a > 0.001 || ocol_in.a > 0.001);
+     const double outline_w = has_outline ? std::max(0.0, double(theme_outline_width)) : 0.0;
+@@ -303,7 +304,6 @@ static header_frame_insets_t compute_header_frame_insets(bool maximized,
+     const double bevel_w = has_bevel ? std::max(0.0, double(theme_top_bevel_width)) : 0.0;
+ 
+     const bool is_rc = (overlay_engine_str == "rounded_corners");
+-    const bool max_rc = bool(theme_maximized_rounded_corners);
+     const int crad   = (is_rc && (!maximized || max_rc)) ? std::max(0, int(theme_rounded_corner_radius)) : 0;
+     const double outer_r = (crad > 0) ? (static_cast<double>(crad) + 0.5) : 0.0;
+ 
+diff --git a/src/decoration.cpp b/src/decoration.cpp
+index ffa5f05..5225ea7 100644
+--- a/src/decoration.cpp
++++ b/src/decoration.cpp
+@@ -157,6 +157,16 @@ class wayfire_pixdecor : public wf::plugin_interface_t
+         }
+     };
+ 
++    wf::signal::connection_t<wf::view_activated_state_signal> on_view_activated =
++        [=] (wf::view_activated_state_signal *ev)
++    {
++        if (ev->view && ev->view->get_transformed_node() &&
++            ev->view->get_transformed_node()->get_transformer(rounded_corners_transformer_name))
++        {
++            ev->view->damage();
++        }
++    };
++
+     wf::signal::connection_t<wf::view_app_id_changed_signal> on_app_id_changed =
+         [=] (wf::view_app_id_changed_signal *ev)
+     {
+@@ -255,6 +265,7 @@ class wayfire_pixdecor : public wf::plugin_interface_t
+         wf::get_core().connect(&on_title_changed);
+         wf::get_core().connect(&on_view_tiled);
+         wf::get_core().connect(&on_view_fullscreen);
++        wf::get_core().connect(&on_view_activated);
+ 
+         if (bool(enable_shade))
+         {
+@@ -464,32 +475,29 @@ class wayfire_pixdecor : public wf::plugin_interface_t
+         {
+             option_changed_cb(false, (std::string(overlay_engine) == "rounded_corners"));
+         });
+-        shadow_color.set_callback([=]
++        auto damage_rounded_views = [=]
+         {
+             for (auto& view : wf::get_core().get_all_views())
+             {
+                 auto toplevel = wf::toplevel_cast(view);
+-                if (!toplevel || !toplevel->toplevel()->get_data<simple_decorator_t>())
++                if (!toplevel)
+                 {
+                     continue;
+                 }
+ 
+-                view->damage();
+-            }
+-        });
+-        inactive_shadow_color.set_callback([=]
+-        {
+-            for (auto& view : wf::get_core().get_all_views())
+-            {
+-                auto toplevel = wf::toplevel_cast(view);
+-                if (!toplevel || !toplevel->toplevel()->get_data<simple_decorator_t>())
++                const bool has_deco = (toplevel->toplevel()->get_data<simple_decorator_t>() != nullptr);
++                const bool has_rc = toplevel->get_transformed_node() &&
++                    toplevel->get_transformed_node()->get_transformer(rounded_corners_transformer_name);
++                if (!has_deco && !has_rc)
+                 {
+                     continue;
+                 }
+ 
+                 view->damage();
+             }
+-        });
++        };
++        shadow_color.set_callback(damage_rounded_views);
++        inactive_shadow_color.set_callback(damage_rounded_views);
+         rounded_corner_radius.set_callback([=]
+         {
+             invalidate_button_icon_cache();
+@@ -517,24 +525,11 @@ class wayfire_pixdecor : public wf::plugin_interface_t
+                 }
+             }
+         });
+-        auto damage_decorated_views = [=]
+-        {
+-            for (auto& view : wf::get_core().get_all_views())
+-            {
+-                auto toplevel = wf::toplevel_cast(view);
+-                if (!toplevel || !toplevel->toplevel()->get_data<simple_decorator_t>())
+-                {
+-                    continue;
+-                }
+-
+-                view->damage();
+-            }
+-        };
+         auto refresh_frame_and_buttons = [=]
+         {
+             invalidate_button_icon_cache();
+             recreate_frames();
+-            damage_decorated_views();
++            damage_rounded_views();
+         };
+         outline_width.set_callback(refresh_frame_and_buttons);
+         outline_color.set_callback(refresh_frame_and_buttons);
+@@ -634,6 +629,7 @@ class wayfire_pixdecor : public wf::plugin_interface_t
+         on_title_changed.disconnect();
+         on_view_tiled.disconnect();
+         on_view_fullscreen.disconnect();
++        on_view_activated.disconnect();
+ 
+         wf::get_core().bindings->rem_binding(&shade_axis_cb);
+         remove_shade_transformers();
+@@ -831,10 +827,10 @@ class wayfire_pixdecor : public wf::plugin_interface_t
+         const bool max_rc   = bool(maximized_rounded_corners);
+         const auto& cur     = toplevel->toplevel()->current();
+         const auto& pend    = toplevel->toplevel()->pending();
+-        const bool tiled_visible =
+-            ((pend.tiled_edges != 0) && !pend.fullscreen) ||
+-            ((cur.tiled_edges != 0) && !cur.fullscreen);
+-        const bool want_rc = !ignored && (has_deco || (is_rc && max_rc && tiled_visible));
++        const bool csd_needs_rc = is_rc && (
++            (!pend.fullscreen && (!pend.tiled_edges || max_rc)) ||
++            (!cur.fullscreen && (!cur.tiled_edges || max_rc)));
++        const bool want_rc = !ignored && (has_deco || csd_needs_rc);
+ 
+         auto tmgr = toplevel->get_transformed_node();
+         const bool has_rc = (tmgr->get_transformer(rounded_corners_transformer_name) != nullptr);
+diff --git a/src/rounded-corners.hpp b/src/rounded-corners.hpp
+index c978816..407adad 100644
+--- a/src/rounded-corners.hpp
++++ b/src/rounded-corners.hpp
+@@ -249,14 +249,38 @@ class pixdecor_rounded_corners_t : public wf::scene::transformer_base_node_t
+             const bool max_rc     = bool(self->maximized_rounded_corners);
+             const bool activated  = toplevel->activated;
+ 
+-            const bool draw_shadows = has_deco && is_rc && (!maximized || bool(self->maximized_shadows));
+-            const int srad = draw_shadows ? std::max(0, int(self->shadow_radius)) : 0;
+-            const double shadow_margin = static_cast<double>(srad * 2);
++            const wf::geometry_t geom = toplevel->get_geometry();
++
++            int srad = 0;
++            double shadow_margin = 0.0;
++            if (has_deco)
++            {
++                const bool draw_shadows = is_rc && (!maximized || bool(self->maximized_shadows));
++                srad = draw_shadows ? std::max(0, int(self->shadow_radius)) : 0;
++                shadow_margin = static_cast<double>(srad * 2);
++            } else if (is_rc && !maximized && int(self->shadow_radius) > 0)
++            {
++                // For floating CSD windows, geom already excludes client shadow margins.
++                // Draw a matching pixdecor rounded drop shadow when the client surface
++                // provides padding around geom (e.g. GTK3/4 CSD, Telegram) without
++                // producing clipped shadows on flush-buffer CSD clients (e.g. Electron).
++                const double left_pad   = geom.x - src_box.x;
++                const double top_pad    = geom.y - src_box.y;
++                const double right_pad  = (src_box.x + src_box.width) - (geom.x + geom.width);
++                const double bottom_pad = (src_box.y + src_box.height) - (geom.y + geom.height);
++                const double min_pad    = std::min({left_pad, top_pad, right_pad, bottom_pad});
++                if (min_pad >= 2.0)
++                {
++                    srad = std::min(std::max(0, int(self->shadow_radius)),
++                        static_cast<int>(std::floor(min_pad * 0.5)));
++                }
++            }
+ 
+-            const bool round_this_view = is_rc && (has_deco ? (!maximized || max_rc) : (maximized && max_rc));
++            const bool round_this_view = is_rc && (!maximized || max_rc);
+             const int crad = round_this_view ? std::max(0, int(self->rounded_corner_radius)) : 0;
+             const float corner_r = (crad > 0) ? (static_cast<float>(crad) + 0.5f) : 0.0f;
+-            const float outline_w = (has_deco && (!maximized || bool(self->maximized_borders)))
++            const bool keep_maximized_outline = max_rc || bool(self->maximized_borders);
++            const float outline_w = (!maximized || keep_maximized_outline)
+                 ? std::max(0.0f, static_cast<float>(double(self->outline_width))) : 0.0f;
+             const std::string tb_mode = std::string(self->titlebar);
+             const bool has_header = has_deco && ((tb_mode == "always") ||
+@@ -265,7 +289,6 @@ class pixdecor_rounded_corners_t : public wf::scene::transformer_base_node_t
+             const float bevel_w = has_header
+                 ? std::max(0.0f, static_cast<float>(double(self->top_bevel_width))) : 0.0f;
+ 
+-            const wf::geometry_t geom = toplevel->get_geometry();
+             const double inner_w = geom.width - 2.0 * shadow_margin;
+             const double inner_h = geom.height - 2.0 * shadow_margin;
+ 

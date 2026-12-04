@@ -365,6 +365,15 @@ class TestKansoThemeToggle(unittest.TestCase):
         )
         self.assertIn("pixdecor/maximized_rounded_corners", blur_patch)
         self.assertIn("pixdecor_rounded_corners", blur_patch)
+        self.assertIn("const bool round_corners = is_rounded_corners && (!is_tiled || max_rc);", blur_patch)
+
+        csd_outline_patch = (
+            REPO_ROOT / "packages" / "pixdecor" / "csd-corners-and-maximized-outline.patch"
+        ).read_text(encoding="utf-8")
+        self.assertIn("csd-corners-and-maximized-outline.patch", pix_pkgbuild)
+        self.assertIn("keep_maximized_outline", csd_outline_patch)
+        self.assertIn("csd_needs_rc", csd_outline_patch)
+        self.assertIn("on_view_activated", csd_outline_patch)
 
 
 if __name__ == "__main__":
