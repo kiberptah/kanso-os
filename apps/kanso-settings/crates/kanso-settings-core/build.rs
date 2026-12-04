@@ -54,7 +54,8 @@ fn main() {
 
     let c_sources = [proto_code, manifest_dir.join("src/wlr_output_bridge.c")];
 
-    let cflags_raw = pkg_config_stdout(&["--cflags", "wayland-client"]).unwrap_or_default();
+    let cflags_raw =
+        pkg_config_stdout(&["--cflags", "wayland-client", "libdrm"]).unwrap_or_default();
     let cflags: Vec<&str> = cflags_raw.split_whitespace().collect();
 
     let cc = env::var("CC").unwrap_or_else(|_| "cc".to_string());
@@ -99,4 +100,5 @@ fn main() {
     println!("cargo:rustc-link-search=native={}", out_dir.display());
     println!("cargo:rustc-link-lib=static=kanso_settings_wlr");
     println!("cargo:rustc-link-lib=wayland-client");
+    println!("cargo:rustc-link-lib=drm");
 }

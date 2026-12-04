@@ -43,6 +43,7 @@ struct KsWlrHead {
     transform: i32,
     scale: f64,
     adaptive_sync: i32,
+    adaptive_sync_supported: i32,
     current_mode_index: i32,
     modes: *mut KsWlrMode,
     mode_count: usize,
@@ -248,6 +249,8 @@ pub struct DisplayHead {
     pub transform: DisplayTransform,
     pub scale: f64,
     pub adaptive_sync: bool,
+    #[serde(default)]
+    pub adaptive_sync_supported: bool,
     pub modes: Vec<DisplayMode>,
 }
 
@@ -1402,6 +1405,8 @@ pub fn query_live_displays() -> Result<Vec<DisplayHead>, String> {
                         1.0
                     },
                     adaptive_sync: raw.adaptive_sync != 0,
+                    adaptive_sync_supported: raw.adaptive_sync_supported != 0
+                        || raw.adaptive_sync != 0,
                     modes,
                 });
             }
@@ -1691,6 +1696,7 @@ mod tests {
             transform: DisplayTransform::Normal,
             scale: 1.0,
             adaptive_sync: false,
+            adaptive_sync_supported: false,
             modes: vec![
                 DisplayMode {
                     width: w,

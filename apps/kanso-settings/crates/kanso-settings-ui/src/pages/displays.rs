@@ -99,6 +99,7 @@ struct DisplayPageHandles {
     scale_slider: EditableSlider,
     orientation_dd: DropdownButton,
     vrr_switch: Switch,
+    vrr_desc: Label,
 
     auto_scale_switch: Switch,
     panel_val_lbl: Label,
@@ -369,13 +370,25 @@ pub fn build_displays_page(paths: KansoPaths) -> BuiltPage {
     detail_card.pack_start(&ori_row, false, false, 0);
 
     // Variable Refresh Rate (Adaptive Sync)
-    let (vrr_row, vrr_ctrl) = make_setting_row(
-        "Variable Refresh Rate (Adaptive Sync)",
+    let vrr_row = GtkBox::new(Orientation::Horizontal, 12);
+    let vrr_txt = GtkBox::new(Orientation::Vertical, 2);
+    vrr_txt.set_hexpand(true);
+    let vrr_lbl = Label::new(Some("Variable Refresh Rate (Adaptive Sync)"));
+    vrr_lbl.set_halign(Align::Start);
+    vrr_lbl.style_context().add_class("kanso-setting-title");
+    let vrr_desc = Label::new(Some(
         "Enable FreeSync / G-Sync dynamic refresh on supported displays.",
-    );
+    ));
+    vrr_desc.set_halign(Align::Start);
+    vrr_desc.set_xalign(0.0);
+    vrr_desc.set_line_wrap(true);
+    vrr_desc.style_context().add_class("kanso-muted");
+    vrr_txt.pack_start(&vrr_lbl, false, false, 0);
+    vrr_txt.pack_start(&vrr_desc, false, false, 0);
     let vrr_switch = Switch::new();
     vrr_switch.set_valign(Align::Center);
-    vrr_ctrl.pack_start(&vrr_switch, false, false, 0);
+    vrr_row.pack_start(&vrr_txt, true, true, 0);
+    vrr_row.pack_end(&vrr_switch, false, false, 0);
     detail_card.pack_start(&vrr_row, false, false, 0);
 
     // Optional hardware Brightness slider (laptops / sysfs backlight only)
@@ -502,6 +515,7 @@ pub fn build_displays_page(paths: KansoPaths) -> BuiltPage {
         scale_slider,
         orientation_dd,
         vrr_switch,
+        vrr_desc,
         auto_scale_switch,
         panel_val_lbl,
         kanshi_val_lbl,
@@ -831,9 +845,24 @@ pub fn build_displays_page(paths: KansoPaths) -> BuiltPage {
                 .set_options(&ori_labels, head.transform.label());
             handles.orientation_dd.button.set_sensitive(head.enabled);
 
-            // VRR switch
+            // VRR switch (greyed out when unsupported by monitor/GPU)
+            let vrr_available =
+                head.enabled && (head.adaptive_sync_supported || head.adaptive_sync);
             handles.vrr_switch.set_active(head.adaptive_sync);
-            handles.vrr_switch.set_sensitive(head.enabled);
+            handles.vrr_switch.set_sensitive(vrr_available);
+            if !head.enabled {
+                handles
+                    .vrr_desc
+                    .set_text("Enable this display to configure Variable Refresh Rate.");
+            } else if !vrr_available {
+                handles
+                    .vrr_desc
+                    .set_text("Not supported by this display or GPU output.");
+            } else {
+                handles
+                    .vrr_desc
+                    .set_text("Enable FreeSync / G-Sync dynamic refresh on supported displays.");
+            }
 
             // Auto-scale preference switch
             handles
@@ -1256,7 +1285,11 @@ pub fn build_displays_page(paths: KansoPaths) -> BuiltPage {
                 let mut m = model.borrow_mut();
                 let sel = m.selected_idx;
                 if sel < m.draft_heads.len() {
-                    m.draft_heads[sel].adaptive_sync = sw.is_active();
+                    let want = sw.is_active();
+                    if want && !m.draft_heads[sel].adaptive_sync_supported {
+                        return;
+                    }
+                    m.draft_heads[sel].adaptive_sync = want;
                     history.borrow_mut().record(m.draft_heads.clone());
                 }
             }

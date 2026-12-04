@@ -29,6 +29,7 @@ typedef struct ks_wlr_head {
     int32_t transform;
     double scale;
     int32_t adaptive_sync;
+    int32_t adaptive_sync_supported;
     int32_t current_mode_index;
     ks_wlr_mode_t *modes;
     size_t mode_count;

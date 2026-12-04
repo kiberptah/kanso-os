@@ -870,7 +870,13 @@ fn run_displays_cli(
                         h.x,
                         h.y,
                         h.transform.kanshi_token(),
-                        if h.adaptive_sync { "on" } else { "off" }
+                        if h.adaptive_sync {
+                            "on"
+                        } else if h.adaptive_sync_supported {
+                            "off"
+                        } else {
+                            "unsupported"
+                        }
                     );
                 }
                 println!(

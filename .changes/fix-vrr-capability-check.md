@@ -1,0 +1,1 @@
+- Probe per-display Variable Refresh Rate (Adaptive Sync) hardware support via Linux DRM KMS `vrr_capable` + zero-flicker `zwlr_output_configuration_v1::test`, and grey out the VRR toggle in `kanso-settings` Displays with an explanatory subtitle when unsupported.

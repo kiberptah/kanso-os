@@ -1,12 +1,16 @@
 #include "wlr_output_bridge.h"
 #include "wlr-output-management-unstable-v1.h"
 
+#include <dirent.h>
+#include <fcntl.h>
 #include <math.h>
 #include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 #include <wayland-client.h>
+#include <xf86drmMode.h>
 
 static void set_err(char *buf, size_t len, const char *msg) {
     if (!buf || len == 0) {
@@ -492,6 +496,157 @@ static int connect_and_sync(bridge_ctx_t *ctx, char *err_buf, size_t err_len) {
     return 0;
 }
 
+/*
+ * Query the Linux DRM KMS `vrr_capable` connector property directly (read-only,
+ * zero flicker, no root needed). Returns:
+ *   1  -> connector reports vrr_capable == 1
+ *   0  -> connector matched and reports vrr_capable == 0 (or lacks the property)
+ *  -1  -> no matching hardware DRM connector found (e.g. virtual/nested output)
+ */
+static int32_t probe_drm_vrr_capable(const char *connector_name) {
+    if (!connector_name || !connector_name[0]) {
+        return -1;
+    }
+    DIR *dir = opendir("/dev/dri");
+    if (!dir) {
+        return -1;
+    }
+
+    int32_t found = -1;
+    struct dirent *ent;
+    while ((ent = readdir(dir)) != NULL && found < 0) {
+        if (strncmp(ent->d_name, "card", 4) != 0) {
+            continue;
+        }
+        char path[280];
+        snprintf(path, sizeof(path), "/dev/dri/%s", ent->d_name);
+        int fd = open(path, O_RDONLY | O_CLOEXEC);
+        if (fd < 0) {
+            continue;
+        }
+        drmModeRes *res = drmModeGetResources(fd);
+        if (!res) {
+            close(fd);
+            continue;
+        }
+        for (int i = 0; i < res->count_connectors && found < 0; ++i) {
+            drmModeConnector *conn = drmModeGetConnectorCurrent(fd, res->connectors[i]);
+            if (!conn) {
+                continue;
+            }
+            const char *type_name = drmModeGetConnectorTypeName(conn->connector_type);
+            if (type_name) {
+                char full_name[64];
+                snprintf(full_name, sizeof(full_name), "%s-%u", type_name, conn->connector_type_id);
+                if (strcmp(full_name, connector_name) == 0) {
+                    found = 0;
+                    for (int p = 0; p < conn->count_props; ++p) {
+                        drmModePropertyRes *prop = drmModeGetProperty(fd, conn->props[p]);
+                        if (prop) {
+                            if (strcmp(prop->name, "vrr_capable") == 0) {
+                                found = (conn->prop_values[p] != 0) ? 1 : 0;
+                            }
+                            drmModeFreeProperty(prop);
+                        }
+                    }
+                }
+            }
+            drmModeFreeConnector(conn);
+        }
+        drmModeFreeResources(res);
+        close(fd);
+    }
+
+    closedir(dir);
+    return found;
+}
+
+static int32_t probe_head_adaptive_sync_support(bridge_ctx_t *ctx, internal_head_t *target) {
+    if (!ctx || !ctx->manager || !target || !target->enabled || ctx->manager_version < 4) {
+        return 0;
+    }
+    if (target->adaptive_sync != 0) {
+        return 1;
+    }
+    int32_t drm_vrr = probe_drm_vrr_capable(target->name);
+    if (drm_vrr == 0) {
+        return 0;
+    }
+
+    struct zwlr_output_configuration_v1 *cfg =
+        zwlr_output_manager_v1_create_configuration(ctx->manager, ctx->serial);
+    if (!cfg) {
+        return 0;
+    }
+
+    apply_result_t res = APPLY_PENDING;
+    zwlr_output_configuration_v1_add_listener(cfg, &config_listener, &res);
+
+    size_t live_count = 0;
+    for (internal_head_t *h = ctx->heads; h; h = h->next) {
+        if (!h->finished && h->name) {
+            live_count++;
+        }
+    }
+    struct zwlr_output_configuration_head_v1 **cfg_heads = NULL;
+    size_t cfg_head_count = 0;
+    if (live_count > 0) {
+        cfg_heads = (struct zwlr_output_configuration_head_v1 **)calloc(
+            live_count, sizeof(*cfg_heads)
+        );
+    }
+
+    for (internal_head_t *h = ctx->heads; h; h = h->next) {
+        if (h->finished || !h->name) {
+            continue;
+        }
+        if (!h->enabled) {
+            zwlr_output_configuration_v1_disable_head(cfg, h->proxy);
+            continue;
+        }
+        struct zwlr_output_configuration_head_v1 *ch =
+            zwlr_output_configuration_v1_enable_head(cfg, h->proxy);
+        if (cfg_heads && cfg_head_count < live_count) {
+            cfg_heads[cfg_head_count++] = ch;
+        }
+        if (h->current_mode_proxy) {
+            zwlr_output_configuration_head_v1_set_mode(ch, h->current_mode_proxy);
+        }
+        zwlr_output_configuration_head_v1_set_position(ch, h->x, h->y);
+        zwlr_output_configuration_head_v1_set_transform(ch, h->transform);
+        zwlr_output_configuration_head_v1_set_scale(
+            ch, wl_fixed_from_double(h->scale > 0.0 ? h->scale : 1.0)
+        );
+        if (h == target) {
+            zwlr_output_configuration_head_v1_set_adaptive_sync(
+                ch, ZWLR_OUTPUT_HEAD_V1_ADAPTIVE_SYNC_STATE_ENABLED
+            );
+        } else if (h->adaptive_sync != 0) {
+            zwlr_output_configuration_head_v1_set_adaptive_sync(
+                ch, ZWLR_OUTPUT_HEAD_V1_ADAPTIVE_SYNC_STATE_ENABLED
+            );
+        }
+    }
+
+    zwlr_output_configuration_v1_test(cfg);
+    for (int i = 0; i < 32 && res == APPLY_PENDING; ++i) {
+        if (wl_display_roundtrip(ctx->display) < 0) {
+            res = APPLY_FAILED;
+            break;
+        }
+    }
+
+    for (size_t i = 0; i < cfg_head_count; ++i) {
+        if (cfg_heads[i]) {
+            zwlr_output_configuration_head_v1_destroy(cfg_heads[i]);
+        }
+    }
+    free(cfg_heads);
+    zwlr_output_configuration_v1_destroy(cfg);
+
+    return (res == APPLY_SUCCEEDED) ? 1 : 0;
+}
+
 int ks_wlr_query_outputs(ks_wlr_snapshot_t *out, char *err_buf, size_t err_len) {
     if (!out) {
         set_err(err_buf, err_len, "Null snapshot pointer");
@@ -542,6 +697,7 @@ int ks_wlr_query_outputs(ks_wlr_snapshot_t *out, char *err_buf, size_t err_len) 
             dst->transform = h->transform;
             dst->scale = h->scale > 0.0 ? h->scale : 1.0;
             dst->adaptive_sync = h->adaptive_sync;
+            dst->adaptive_sync_supported = probe_head_adaptive_sync_support(&ctx, h);
             dst->current_mode_index = -1;
 
             size_t mcount = 0;
