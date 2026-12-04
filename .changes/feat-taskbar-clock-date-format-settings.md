@@ -1,0 +1,1 @@
+- **Kanso Settings (Taskbar Clock):** Added **Date Format** dropdown (`M.d.yyyy`, `dd.MM.yyyy`, `yyyy.MM.dd`, `ddd dd.MM.yy`, `dd.MM.yy`, `ddd, MMM d`) and **Date Separator** dropdown (`/`, `.`, `-`, space) to Taskbar -> Clock & Typography with dynamic separator-aware labels, automatic disabling for text-only or hidden date modes, and lossless `sfwbar.config` roundtripping.

@@ -120,6 +120,144 @@ impl TaskbarMonitorMode {
 pub const TASKBAR_MIN_THICKNESS_PX: i32 = 28;
 pub const TASKBAR_MAX_THICKNESS_PX: i32 = 96;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ClockDateSeparator {
+    Slash,
+    Dot,
+    Hyphen,
+    Space,
+}
+
+impl ClockDateSeparator {
+    pub const ALL: &'static [ClockDateSeparator] = &[
+        ClockDateSeparator::Slash,
+        ClockDateSeparator::Dot,
+        ClockDateSeparator::Hyphen,
+        ClockDateSeparator::Space,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ClockDateSeparator::Slash => "slash",
+            ClockDateSeparator::Dot => "dot",
+            ClockDateSeparator::Hyphen => "hyphen",
+            ClockDateSeparator::Space => "space",
+        }
+    }
+
+    pub fn as_char(self) -> char {
+        match self {
+            ClockDateSeparator::Slash => '/',
+            ClockDateSeparator::Dot => '.',
+            ClockDateSeparator::Hyphen => '-',
+            ClockDateSeparator::Space => ' ',
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            ClockDateSeparator::Slash => "Slash (/)",
+            ClockDateSeparator::Dot => "Period (.)",
+            ClockDateSeparator::Hyphen => "Hyphen (-)",
+            ClockDateSeparator::Space => "Space (␣)",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().trim_matches('"').to_ascii_lowercase().as_str() {
+            "slash" | "/" => Some(ClockDateSeparator::Slash),
+            "dot" | "period" | "." => Some(ClockDateSeparator::Dot),
+            "hyphen" | "dash" | "-" => Some(ClockDateSeparator::Hyphen),
+            "space" | " " => Some(ClockDateSeparator::Space),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ClockDateFormat {
+    Us,
+    Uk,
+    Iso,
+    ShortDay,
+    Compact,
+    DayMonth,
+}
+
+impl ClockDateFormat {
+    pub const ALL: &'static [ClockDateFormat] = &[
+        ClockDateFormat::Us,
+        ClockDateFormat::Uk,
+        ClockDateFormat::Iso,
+        ClockDateFormat::ShortDay,
+        ClockDateFormat::Compact,
+        ClockDateFormat::DayMonth,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ClockDateFormat::Us => "us",
+            ClockDateFormat::Uk => "uk",
+            ClockDateFormat::Iso => "iso",
+            ClockDateFormat::ShortDay => "short_day",
+            ClockDateFormat::Compact => "compact",
+            ClockDateFormat::DayMonth => "day_month",
+        }
+    }
+
+    pub fn uses_separator(self) -> bool {
+        !matches!(self, ClockDateFormat::DayMonth)
+    }
+
+    pub fn label(self, sep: ClockDateSeparator) -> String {
+        let s = sep.as_char();
+        match self {
+            ClockDateFormat::Us => format!("M{s}d{s}yyyy"),
+            ClockDateFormat::Uk => format!("dd{s}MM{s}yyyy"),
+            ClockDateFormat::Iso => format!("yyyy{s}MM{s}dd"),
+            ClockDateFormat::ShortDay => format!("ddd dd{s}MM{s}yy"),
+            ClockDateFormat::Compact => format!("dd{s}MM{s}yy"),
+            ClockDateFormat::DayMonth => "ddd, MMM d".to_string(),
+        }
+    }
+
+    pub fn strftime_pattern(self, sep: ClockDateSeparator, vertical: bool) -> String {
+        let s = sep.as_char();
+        match self {
+            ClockDateFormat::Us => format!("%-m{s}%-d{s}%Y"),
+            ClockDateFormat::Uk => format!("%d{s}%m{s}%Y"),
+            ClockDateFormat::Iso => format!("%Y{s}%m{s}%d"),
+            ClockDateFormat::ShortDay => {
+                if vertical {
+                    format!("%a\\n%d{s}%m{s}%y")
+                } else {
+                    format!("%a %d{s}%m{s}%y")
+                }
+            }
+            ClockDateFormat::Compact => format!("%d{s}%m{s}%y"),
+            ClockDateFormat::DayMonth => {
+                if vertical {
+                    "%a\\n%b %-d".to_string()
+                } else {
+                    "%a, %b %-d".to_string()
+                }
+            }
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().trim_matches('"').to_ascii_lowercase().as_str() {
+            "us" => Some(ClockDateFormat::Us),
+            "uk" => Some(ClockDateFormat::Uk),
+            "iso" => Some(ClockDateFormat::Iso),
+            "short_day" | "shortday" => Some(ClockDateFormat::ShortDay),
+            "compact" => Some(ClockDateFormat::Compact),
+            "day_month" | "daymonth" => Some(ClockDateFormat::DayMonth),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TaskbarConfig {
     // Position & geometry
@@ -152,6 +290,8 @@ pub struct TaskbarConfig {
     pub clock_24h: bool,
     pub clock_show_seconds: bool,
     pub clock_show_date: bool,
+    pub clock_date_format: ClockDateFormat,
+    pub clock_date_separator: ClockDateSeparator,
     pub week_starts_on_sunday: bool,
     pub font_size_px: i32,
     pub font_family: String,
@@ -186,6 +326,8 @@ impl Default for TaskbarConfig {
             clock_24h: true,
             clock_show_seconds: false,
             clock_show_date: true,
+            clock_date_format: ClockDateFormat::ShortDay,
+            clock_date_separator: ClockDateSeparator::Dot,
             week_starts_on_sunday: false,
             font_size_px: 16,
             font_family: "Google Sans".to_string(),
@@ -198,11 +340,12 @@ impl TaskbarConfig {
         let vertical = self.edge.is_vertical();
         let mut fmt = String::new();
         if self.clock_show_date {
-            fmt.push_str(if vertical {
-                "%a\\n%d.%m.%y\\n"
-            } else {
-                "%a %d.%m.%y  "
-            });
+            fmt.push_str(
+                &self
+                    .clock_date_format
+                    .strftime_pattern(self.clock_date_separator, vertical),
+            );
+            fmt.push_str(if vertical { "\\n" } else { "  " });
         }
         if self.clock_24h {
             fmt.push_str(if self.clock_show_seconds {
@@ -276,6 +419,8 @@ pub fn parse_sfwbar_config(raw: &str, fallback_font: &str) -> TaskbarConfig {
     let mut in_clock = false;
     let mut explicit_preview_width: Option<i32> = None;
     let mut explicit_app_spacing: Option<i32> = None;
+    let mut explicit_date_format: Option<ClockDateFormat> = None;
+    let mut explicit_date_separator: Option<ClockDateSeparator> = None;
 
     for line in body.lines() {
         let t = line.trim();
@@ -288,6 +433,18 @@ pub fn parse_sfwbar_config(raw: &str, fallback_font: &str) -> TaskbarConfig {
         if let Some(rest) = t.strip_prefix("# kanso_app_spacing =") {
             if let Ok(px) = rest.trim().parse::<i32>() {
                 explicit_app_spacing = Some(px.clamp(0, 10));
+            }
+            continue;
+        }
+        if let Some(rest) = t.strip_prefix("# kanso_clock_date_format =") {
+            if let Some(fmt) = ClockDateFormat::parse(rest) {
+                explicit_date_format = Some(fmt);
+            }
+            continue;
+        }
+        if let Some(rest) = t.strip_prefix("# kanso_clock_date_separator =") {
+            if let Some(sep) = ClockDateSeparator::parse(rest) {
+                explicit_date_separator = Some(sep);
             }
             continue;
         }
@@ -362,7 +519,22 @@ pub fn parse_sfwbar_config(raw: &str, fallback_font: &str) -> TaskbarConfig {
                     cfg.clock_show_date = fmt.contains("%a")
                         || fmt.contains("%b")
                         || fmt.contains("%d")
-                        || fmt.contains("%m");
+                        || fmt.contains("%m")
+                        || fmt.contains("%Y")
+                        || fmt.contains("%y");
+                    if explicit_date_format.is_none() || explicit_date_separator.is_none() {
+                        let (inferred_fmt, inferred_sep) = infer_date_format_from_strftime(fmt);
+                        if explicit_date_format.is_none() {
+                            if let Some(df) = inferred_fmt {
+                                cfg.clock_date_format = df;
+                            }
+                        }
+                        if explicit_date_separator.is_none() {
+                            if let Some(ds) = inferred_sep {
+                                cfg.clock_date_separator = ds;
+                            }
+                        }
+                    }
                 }
                 "week_starts_on_sunday" => {
                     if let Some(b) = parse_bool(val) {
@@ -470,8 +642,43 @@ pub fn parse_sfwbar_config(raw: &str, fallback_font: &str) -> TaskbarConfig {
     if let Some(px) = explicit_app_spacing {
         cfg.app_spacing_px = px;
     }
+    if let Some(df) = explicit_date_format {
+        cfg.clock_date_format = df;
+    }
+    if let Some(ds) = explicit_date_separator {
+        cfg.clock_date_separator = ds;
+    }
 
     cfg
+}
+
+fn infer_date_format_from_strftime(
+    fmt: &str,
+) -> (Option<ClockDateFormat>, Option<ClockDateSeparator>) {
+    if fmt.contains("%b") {
+        return (Some(ClockDateFormat::DayMonth), None);
+    }
+    for &sep in ClockDateSeparator::ALL {
+        let s = sep.as_char();
+        if fmt.contains(&format!("%-m{s}%-d{s}%Y")) {
+            return (Some(ClockDateFormat::Us), Some(sep));
+        }
+        if fmt.contains(&format!("%d{s}%m{s}%Y")) {
+            return (Some(ClockDateFormat::Uk), Some(sep));
+        }
+        if fmt.contains(&format!("%Y{s}%m{s}%d")) {
+            return (Some(ClockDateFormat::Iso), Some(sep));
+        }
+        if fmt.contains(&format!("%d{s}%m{s}%y")) {
+            let df = if fmt.contains("%a") {
+                ClockDateFormat::ShortDay
+            } else {
+                ClockDateFormat::Compact
+            };
+            return (Some(df), Some(sep));
+        }
+    }
+    (None, None)
 }
 
 fn parse_bool(raw: &str) -> Option<bool> {
@@ -546,7 +753,15 @@ pub fn render_sfwbar_config(cfg: &TaskbarConfig) -> String {
         "# Visual colors are inherited from ~/.config/kanso/tokens.css so Dark/Light stays atomic.\n",
     );
     out.push_str(&format!("# kanso_preview_width = {preview_w}\n"));
-    out.push_str(&format!("# kanso_app_spacing = {app_spacing}\n\n"));
+    out.push_str(&format!("# kanso_app_spacing = {app_spacing}\n"));
+    out.push_str(&format!(
+        "# kanso_clock_date_format = {}\n",
+        cfg.clock_date_format.as_str()
+    ));
+    out.push_str(&format!(
+        "# kanso_clock_date_separator = {}\n\n",
+        cfg.clock_date_separator.as_str()
+    ));
     out.push_str("Set ImagePath = \"icons/misc\"\n");
     out.push_str(&format!("Set ThicknessHint = \"{thickness}px\"\n\n"));
     out.push_str("include \"winops.widget\"\n\n");
@@ -1177,6 +1392,8 @@ mod tests {
             clock_24h: false,
             clock_show_seconds: true,
             clock_show_date: true,
+            clock_date_format: ClockDateFormat::ShortDay,
+            clock_date_separator: ClockDateSeparator::Dot,
             week_starts_on_sunday: true,
             font_size_px: 14,
             font_family: "Geist".to_string(),
@@ -1404,5 +1621,85 @@ mod tests {
         let upgraded = render_sfwbar_config(&parsed);
         assert!(upgraded.contains("font-size: 1.05rem;"));
         assert!(upgraded.contains("grid#cal_popup_grid label#cal_clock {\n  font-size: 2.1rem;\n}"));
+    }
+
+    #[test]
+    fn clock_date_format_and_separator_presets_roundtrip() {
+        let cases = [
+            (
+                ClockDateFormat::Us,
+                ClockDateSeparator::Slash,
+                "%-m/%-d/%Y  %H:%M",
+                "%-m/%-d/%Y\\n%H:%M",
+            ),
+            (
+                ClockDateFormat::Uk,
+                ClockDateSeparator::Dot,
+                "%d.%m.%Y  %H:%M",
+                "%d.%m.%Y\\n%H:%M",
+            ),
+            (
+                ClockDateFormat::Iso,
+                ClockDateSeparator::Hyphen,
+                "%Y-%m-%d  %H:%M",
+                "%Y-%m-%d\\n%H:%M",
+            ),
+            (
+                ClockDateFormat::ShortDay,
+                ClockDateSeparator::Space,
+                "%a %d %m %y  %H:%M",
+                "%a\\n%d %m %y\\n%H:%M",
+            ),
+            (
+                ClockDateFormat::Compact,
+                ClockDateSeparator::Slash,
+                "%d/%m/%y  %H:%M",
+                "%d/%m/%y\\n%H:%M",
+            ),
+            (
+                ClockDateFormat::DayMonth,
+                ClockDateSeparator::Hyphen,
+                "%a, %b %-d  %H:%M",
+                "%a\\n%b %-d\\n%H:%M",
+            ),
+        ];
+
+        for (df, sep, expected_h, expected_v) in cases {
+            let h_cfg = TaskbarConfig {
+                edge: TaskbarEdge::Bottom,
+                clock_date_format: df,
+                clock_date_separator: sep,
+                ..TaskbarConfig::default()
+            };
+            assert_eq!(h_cfg.time_format_str(), expected_h);
+            let rendered_h = render_sfwbar_config(&h_cfg);
+            let parsed_h = parse_sfwbar_config(&rendered_h, "Google Sans");
+            assert_eq!(parsed_h.clock_date_format, df);
+            assert_eq!(parsed_h.clock_date_separator, sep);
+
+            let v_cfg = TaskbarConfig {
+                edge: TaskbarEdge::Left,
+                clock_date_format: df,
+                clock_date_separator: sep,
+                ..TaskbarConfig::default()
+            };
+            assert_eq!(v_cfg.time_format_str(), expected_v);
+            let rendered_v = render_sfwbar_config(&v_cfg);
+            let parsed_v = parse_sfwbar_config(&rendered_v, "Google Sans");
+            assert_eq!(parsed_v.clock_date_format, df);
+            assert_eq!(parsed_v.clock_date_separator, sep);
+        }
+
+        // DayMonth does not use separator; all other presets do
+        assert!(!ClockDateFormat::DayMonth.uses_separator());
+        assert!(ClockDateFormat::ShortDay.uses_separator());
+        assert_eq!(
+            ClockDateFormat::ShortDay.label(ClockDateSeparator::Dot),
+            "ddd dd.MM.yy"
+        );
+        assert_eq!(
+            ClockDateFormat::DayMonth.label(ClockDateSeparator::Slash),
+            "ddd, MMM d"
+        );
     }
 }

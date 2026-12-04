@@ -9,8 +9,9 @@ use kanso_settings_core::fonts::load_font_config;
 use kanso_settings_core::history::UndoStack;
 use kanso_settings_core::paths::KansoPaths;
 use kanso_settings_core::taskbar::{
-    apply_taskbar_config, load_taskbar_config, restart_sfwbar, TaskbarConfig, TaskbarEdge,
-    TaskbarLayer, TaskbarMonitorMode, TASKBAR_MAX_THICKNESS_PX, TASKBAR_MIN_THICKNESS_PX,
+    apply_taskbar_config, load_taskbar_config, restart_sfwbar, ClockDateFormat, ClockDateSeparator,
+    TaskbarConfig, TaskbarEdge, TaskbarLayer, TaskbarMonitorMode, TASKBAR_MAX_THICKNESS_PX,
+    TASKBAR_MIN_THICKNESS_PX,
 };
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -43,6 +44,8 @@ struct TaskbarHandles {
     clock_24h: Switch,
     clock_seconds: Switch,
     clock_date: Switch,
+    clock_date_format_dd: DropdownButton,
+    clock_date_separator_dd: DropdownButton,
     week_sunday: Switch,
     font_size: EditableSlider,
 }
@@ -308,6 +311,38 @@ pub fn build_taskbar_page(paths: KansoPaths) -> BuiltPage {
     let clock_24h = add_switch_row(&clock_card, "24-Hour Clock", "", initial.clock_24h);
     let clock_seconds = add_switch_row(&clock_card, "Show Seconds", "", initial.clock_show_seconds);
     let clock_date = add_switch_row(&clock_card, "Show Date in Bar", "", initial.clock_show_date);
+
+    let (date_fmt_row, date_fmt_ctrl) = make_setting_row("Date Format", "");
+    let initial_date_fmt_labels: Vec<String> = ClockDateFormat::ALL
+        .iter()
+        .map(|f| f.label(initial.clock_date_separator))
+        .collect();
+    let initial_date_fmt_refs: Vec<&str> =
+        initial_date_fmt_labels.iter().map(String::as_str).collect();
+    let initial_date_fmt_selected = initial
+        .clock_date_format
+        .label(initial.clock_date_separator);
+    let clock_date_format_dd =
+        DropdownButton::new(&initial_date_fmt_refs, &initial_date_fmt_selected);
+    clock_date_format_dd
+        .button
+        .set_sensitive(initial.clock_show_date);
+    date_fmt_ctrl.pack_start(&clock_date_format_dd.button, false, false, 0);
+    clock_card.pack_start(&date_fmt_row, false, false, 0);
+
+    let (date_sep_row, date_sep_ctrl) = make_setting_row(
+        "Date Separator",
+        "Separator between date parts (not used by text-only format).",
+    );
+    let date_sep_labels: Vec<&str> = ClockDateSeparator::ALL.iter().map(|s| s.label()).collect();
+    let clock_date_separator_dd =
+        DropdownButton::new(&date_sep_labels, initial.clock_date_separator.label());
+    clock_date_separator_dd
+        .button
+        .set_sensitive(initial.clock_show_date && initial.clock_date_format.uses_separator());
+    date_sep_ctrl.pack_start(&clock_date_separator_dd.button, false, false, 0);
+    clock_card.pack_start(&date_sep_row, false, false, 0);
+
     let week_sunday = add_switch_row(
         &clock_card,
         "Week Starts on Sunday",
@@ -362,6 +397,8 @@ pub fn build_taskbar_page(paths: KansoPaths) -> BuiltPage {
         clock_24h,
         clock_seconds,
         clock_date,
+        clock_date_format_dd,
+        clock_date_separator_dd,
         week_sunday,
         font_size,
     });
@@ -522,6 +559,61 @@ pub fn build_taskbar_page(paths: KansoPaths) -> BuiltPage {
                 record();
             }
         });
+    }
+    {
+        let state = state.clone();
+        let suppress = suppress.clone();
+        let schedule = schedule_live_apply.clone();
+        let record = record_history_now.clone();
+        let sep_dd = handles.clock_date_separator_dd.clone();
+        handles
+            .clock_date_format_dd
+            .connect_selected(move |idx, _| {
+                if suppress.get() {
+                    return;
+                }
+                if let Some(&fmt) = ClockDateFormat::ALL.get(idx) {
+                    let show_date = {
+                        let mut cfg = state.borrow_mut();
+                        cfg.clock_date_format = fmt;
+                        cfg.clock_show_date
+                    };
+                    sep_dd
+                        .button
+                        .set_sensitive(show_date && fmt.uses_separator());
+                    schedule();
+                    record();
+                }
+            });
+    }
+    {
+        let state = state.clone();
+        let suppress = suppress.clone();
+        let schedule = schedule_live_apply.clone();
+        let record = record_history_now.clone();
+        let fmt_dd = handles.clock_date_format_dd.clone();
+        handles
+            .clock_date_separator_dd
+            .connect_selected(move |idx, _| {
+                if suppress.get() {
+                    return;
+                }
+                if let Some(&sep) = ClockDateSeparator::ALL.get(idx) {
+                    let active_fmt = {
+                        let mut cfg = state.borrow_mut();
+                        cfg.clock_date_separator = sep;
+                        cfg.clock_date_format
+                    };
+                    let labels: Vec<String> =
+                        ClockDateFormat::ALL.iter().map(|f| f.label(sep)).collect();
+                    let selected = active_fmt.label(sep);
+                    suppress.set(true);
+                    fmt_dd.set_options(&labels, &selected);
+                    suppress.set(false);
+                    schedule();
+                    record();
+                }
+            });
     }
 
     // Wire sliders (apply & restart sfwbar ONLY on release / text commit — never mid-drag)
@@ -687,14 +779,28 @@ pub fn build_taskbar_page(paths: KansoPaths) -> BuiltPage {
         &record_history_now,
         |c, b| c.clock_show_seconds = b,
     );
-    wire_switch(
-        &handles.clock_date,
-        &state,
-        &suppress,
-        &schedule_live_apply,
-        &record_history_now,
-        |c, b| c.clock_show_date = b,
-    );
+    {
+        let state = state.clone();
+        let suppress = suppress.clone();
+        let schedule = schedule_live_apply.clone();
+        let record = record_history_now.clone();
+        let fmt_dd = handles.clock_date_format_dd.clone();
+        let sep_dd = handles.clock_date_separator_dd.clone();
+        handles.clock_date.connect_state_set(move |_, active| {
+            if !suppress.get() {
+                let uses_sep = {
+                    let mut cfg = state.borrow_mut();
+                    cfg.clock_show_date = active;
+                    cfg.clock_date_format.uses_separator()
+                };
+                fmt_dd.button.set_sensitive(active);
+                sep_dd.button.set_sensitive(active && uses_sep);
+                schedule();
+                record();
+            }
+            glib::Propagation::Proceed
+        });
+    }
     wire_switch(
         &handles.week_sunday,
         &state,
@@ -862,6 +968,21 @@ fn sync_widgets(h: &TaskbarHandles, cfg: &TaskbarConfig, suppress: &Rc<Cell<bool
     h.clock_24h.set_active(cfg.clock_24h);
     h.clock_seconds.set_active(cfg.clock_show_seconds);
     h.clock_date.set_active(cfg.clock_show_date);
+    let date_fmt_labels: Vec<String> = ClockDateFormat::ALL
+        .iter()
+        .map(|f| f.label(cfg.clock_date_separator))
+        .collect();
+    let date_fmt_selected = cfg.clock_date_format.label(cfg.clock_date_separator);
+    h.clock_date_format_dd
+        .set_options(&date_fmt_labels, &date_fmt_selected);
+    h.clock_date_format_dd
+        .button
+        .set_sensitive(cfg.clock_show_date);
+    h.clock_date_separator_dd
+        .set_label_quiet(cfg.clock_date_separator.label());
+    h.clock_date_separator_dd
+        .button
+        .set_sensitive(cfg.clock_show_date && cfg.clock_date_format.uses_separator());
     h.week_sunday.set_active(cfg.week_starts_on_sunday);
     h.font_size.set_value_quiet(cfg.font_size_px as f64);
     suppress.set(false);
