@@ -1,0 +1,1 @@
+- **Kanso Settings (Taskbar Clock):** Added the `MMM d` (`%b %-d`) date format option to the Taskbar clock Date Format dropdown.

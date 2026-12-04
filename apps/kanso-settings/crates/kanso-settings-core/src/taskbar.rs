@@ -182,6 +182,7 @@ pub enum ClockDateFormat {
     ShortDay,
     Compact,
     DayMonth,
+    MonthDay,
 }
 
 impl ClockDateFormat {
@@ -192,6 +193,7 @@ impl ClockDateFormat {
         ClockDateFormat::ShortDay,
         ClockDateFormat::Compact,
         ClockDateFormat::DayMonth,
+        ClockDateFormat::MonthDay,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -202,11 +204,12 @@ impl ClockDateFormat {
             ClockDateFormat::ShortDay => "short_day",
             ClockDateFormat::Compact => "compact",
             ClockDateFormat::DayMonth => "day_month",
+            ClockDateFormat::MonthDay => "month_day",
         }
     }
 
     pub fn uses_separator(self) -> bool {
-        !matches!(self, ClockDateFormat::DayMonth)
+        !matches!(self, ClockDateFormat::DayMonth | ClockDateFormat::MonthDay)
     }
 
     pub fn label(self, sep: ClockDateSeparator) -> String {
@@ -218,6 +221,7 @@ impl ClockDateFormat {
             ClockDateFormat::ShortDay => format!("ddd dd{s}MM{s}yy"),
             ClockDateFormat::Compact => format!("dd{s}MM{s}yy"),
             ClockDateFormat::DayMonth => "ddd, MMM d".to_string(),
+            ClockDateFormat::MonthDay => "MMM d".to_string(),
         }
     }
 
@@ -242,6 +246,7 @@ impl ClockDateFormat {
                     "%a, %b %-d".to_string()
                 }
             }
+            ClockDateFormat::MonthDay => "%b %-d".to_string(),
         }
     }
 
@@ -253,6 +258,7 @@ impl ClockDateFormat {
             "short_day" | "shortday" => Some(ClockDateFormat::ShortDay),
             "compact" => Some(ClockDateFormat::Compact),
             "day_month" | "daymonth" => Some(ClockDateFormat::DayMonth),
+            "month_day" | "monthday" => Some(ClockDateFormat::MonthDay),
             _ => None,
         }
     }
@@ -715,7 +721,12 @@ fn infer_date_format_from_strftime(
     fmt: &str,
 ) -> (Option<ClockDateFormat>, Option<ClockDateSeparator>) {
     if fmt.contains("%b") {
-        return (Some(ClockDateFormat::DayMonth), None);
+        let df = if fmt.contains("%a") {
+            ClockDateFormat::DayMonth
+        } else {
+            ClockDateFormat::MonthDay
+        };
+        return (Some(df), None);
     }
     for &sep in ClockDateSeparator::ALL {
         let s = sep.as_char();
@@ -1767,6 +1778,13 @@ mod tests {
                 "%a\\n%b %-d\\n%H:%M",
                 "%H:%M\\n%a, %b %-d",
             ),
+            (
+                ClockDateFormat::MonthDay,
+                ClockDateSeparator::Dot,
+                "%b %-d  %H:%M",
+                "%b %-d\\n%H:%M",
+                "%H:%M\\n%b %-d",
+            ),
         ];
 
         for (df, sep, expected_h, expected_v, expected_2line_tf) in cases {
@@ -1834,9 +1852,14 @@ mod tests {
             assert!(parsed_v2.clock_fit_taskbar);
         }
 
-        // DayMonth does not use separator; all other presets do
+        // DayMonth and MonthDay do not use separator; all other presets do
         assert!(!ClockDateFormat::DayMonth.uses_separator());
+        assert!(!ClockDateFormat::MonthDay.uses_separator());
         assert!(ClockDateFormat::ShortDay.uses_separator());
+        assert_eq!(
+            ClockDateFormat::MonthDay.label(ClockDateSeparator::Slash),
+            "MMM d"
+        );
         assert_eq!(
             ClockDateFormat::ShortDay.label(ClockDateSeparator::Dot),
             "ddd dd.MM.yy"
