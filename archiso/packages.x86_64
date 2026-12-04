@@ -113,7 +113,7 @@ brightnessctl
 # === Theming, Fonts & Visual Consistency ===
 adw-gtk-theme
 kora-icon-theme
-bibata-cursor-theme-bin
+phinger-cursors
 ttf-plus-jakarta-sans
 ttf-google-sans
 ttf-geist

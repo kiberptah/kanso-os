@@ -102,7 +102,7 @@ class TestGSchemaOverride(unittest.TestCase):
 
             for schema, key, expected in (
                 ("org.gnome.desktop.wm.preferences", "button-layout", "':minimize,maximize,close'"),
-                ("org.gnome.desktop.interface", "cursor-theme", "'Bibata-Modern-Classic'"),
+                ("org.gnome.desktop.interface", "cursor-theme", "'phinger-cursors-dark'"),
                 ("org.gnome.desktop.interface", "color-scheme", "'prefer-dark'"),
                 ("org.gnome.desktop.interface", "cursor-size", "20"),
             ):

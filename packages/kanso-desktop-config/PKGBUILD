@@ -2,18 +2,18 @@
 
 pkgname=kanso-desktop-config
 pkgver=0.1.0
-pkgrel=67
+pkgrel=68
 pkgdesc='Kanso OS turnkey /etc/skel desktop configs, dual Dark/Light Acrylic themes, greetd-regreet templates, and kanso-theme-toggle'
 arch=('any')
 url='https://github.com/kiberptah/kanso-os'
 license=('MIT')
 depends=(
   'adw-gtk-theme'
-  'bibata-cursor-theme-bin'
   'kanso-prompter'
   'kora-icon-theme'
   'kvantum'
   'oo7'
+  'phinger-cursors'
   'python'
   'ttf-google-sans'
   'ttf-jetbrains-mono-nerd'

@@ -10,7 +10,7 @@
 target:paru
 target:xfce-polkit
 target:kora-icon-theme
-target:bibata-cursor-theme-bin
+target:phinger-cursors
 target:ttf-plus-jakarta-sans
 target:ttf-geist
 target:ttf-outfit

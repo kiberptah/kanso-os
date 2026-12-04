@@ -6,7 +6,7 @@ fit = "Cover"
 
 [GTK]
 application_prefer_dark_theme = true
-cursor_theme_name = "Bibata-Modern-Classic"
+cursor_theme_name = "phinger-cursors-dark"
 font_name = "Google Sans 11"
 icon_theme_name = "Kanso-Fluent-Dark"
 theme_name = "adw-gtk3-dark"
