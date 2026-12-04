@@ -17,19 +17,23 @@ window.kanso-settings-window {
     padding: 14px 10px 14px 10px;
 }
 
+.title-4 {
+    font-size: 1.3rem;
+}
+
 .kanso-brand-title {
-    font-size: 16px;
+    font-size: 1.2rem;
     font-weight: 700;
     color: @kanso_fg;
 }
 
 .kanso-brand-subtitle {
-    font-size: 11px;
+    font-size: 0.825rem;
     color: @kanso_fg_muted;
 }
 
 .kanso-nav-section {
-    font-size: 10px;
+    font-size: 0.75rem;
     font-weight: 700;
     color: @kanso_fg_muted;
     margin-top: 12px;
@@ -72,13 +76,13 @@ list.kanso-nav-list row.kanso-nav-header-row:selected {
 }
 
 .kanso-page-title {
-    font-size: 22px;
+    font-size: 1.65rem;
     font-weight: 700;
     color: @kanso_fg;
 }
 
 .kanso-page-subtitle {
-    font-size: 12px;
+    font-size: 0.9rem;
     color: @kanso_fg_muted;
 }
 
@@ -90,7 +94,7 @@ list.kanso-nav-list row.kanso-nav-header-row:selected {
 }
 
 .kanso-card-title {
-    font-size: 14px;
+    font-size: 1.05rem;
     font-weight: 700;
     color: @kanso_fg;
 }
@@ -102,19 +106,19 @@ separator.kanso-card-sep {
 }
 
 .kanso-setting-title {
-    font-size: 13px;
+    font-size: 0.975rem;
     font-weight: 600;
     color: @kanso_fg;
 }
 
 .kanso-muted {
-    font-size: 12px;
+    font-size: 0.9rem;
     color: @kanso_fg_muted;
 }
 
 .kanso-value-badge {
     font-family: monospace;
-    font-size: 12px;
+    font-size: 0.9rem;
     font-weight: 600;
     color: @kanso_fg;
     background-color: @kanso_hover;
@@ -125,7 +129,7 @@ separator.kanso-card-sep {
 
 entry.kanso-value-entry {
     font-family: monospace;
-    font-size: 12px;
+    font-size: 0.9rem;
     font-weight: 600;
     color: @kanso_fg;
     background-color: @kanso_hover;
@@ -140,7 +144,7 @@ entry.kanso-value-entry:focus {
 }
 
 .kanso-unit-label {
-    font-size: 11px;
+    font-size: 0.825rem;
     color: @kanso_fg_muted;
     min-width: 18px;
 }
@@ -194,20 +198,20 @@ separator.kanso-accent-sep {
 
 .kanso-color-trigger-hex {
     font-family: monospace;
-    font-size: 12px;
+    font-size: 0.9rem;
     font-weight: 600;
     color: @kanso_fg_muted;
     margin-left: 2px;
 }
 
 .kanso-color-scope-title {
-    font-size: 12px;
+    font-size: 0.9rem;
     font-weight: 600;
     color: @kanso_fg;
 }
 
 .kanso-color-scope-sub {
-    font-size: 11px;
+    font-size: 0.825rem;
     color: @kanso_fg_muted;
 }
 
@@ -227,13 +231,13 @@ entry.kanso-hex-invalid:focus {
 
 button.kanso-color-mode-btn {
     padding: 4px 10px;
-    font-size: 12px;
+    font-size: 0.9rem;
     min-height: 24px;
 }
 
 .kanso-color-chan-label {
     font-family: monospace;
-    font-size: 12px;
+    font-size: 0.9rem;
     font-weight: 700;
     color: @kanso_fg_muted;
 }
@@ -268,7 +272,7 @@ button.kanso-btn-active {
 }
 
 .kanso-footer-status {
-    font-size: 11px;
+    font-size: 0.825rem;
 }
 
 button.kanso-icon-btn-sm {
@@ -366,13 +370,13 @@ list.kanso-font-list row:selected {
 .kanso-status-ok {
     color: @kanso_accent;
     font-weight: 600;
-    font-size: 12px;
+    font-size: 0.9rem;
 }
 
 .kanso-status-warn {
     color: @kanso_urgent;
     font-weight: 600;
-    font-size: 12px;
+    font-size: 0.9rem;
 }
 
 .kanso-pkg-row {
@@ -382,7 +386,7 @@ list.kanso-font-list row:selected {
 
 .kanso-mono {
     font-family: monospace;
-    font-size: 12px;
+    font-size: 0.9rem;
 }
 "#;
 

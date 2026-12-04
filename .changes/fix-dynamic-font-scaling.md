@@ -1,0 +1,1 @@
+fix(desktop,apps): replace fixed pt/px typography sizes with dynamic rem scaling anchored at 10pt across GTK3/GTK4 overlays, SwayNC, sfwbar taskbar/clock/calendar widgets, pixdecor, hyprlock, and Kanso apps

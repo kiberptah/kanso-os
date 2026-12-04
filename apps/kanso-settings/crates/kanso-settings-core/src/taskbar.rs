@@ -436,7 +436,7 @@ pub fn parse_sfwbar_config(raw: &str, fallback_font: &str) -> TaskbarConfig {
                     }
                 }
             } else if let Some(rest) = t.strip_prefix("font-size:") {
-                if let Some(px) = parse_px_i32(rest) {
+                if let Some(px) = parse_font_size_to_10pt_px(rest) {
                     cfg.font_size_px = px.clamp(10, 18);
                 }
             }
@@ -485,6 +485,31 @@ fn parse_px_i32(raw: &str) -> Option<i32> {
         .trim_end_matches("px")
         .trim();
     clean.parse::<i32>().ok()
+}
+
+/// Converts a reference CSS pixel size (measured at 10pt / 96 DPI, where 1rem = 40/3 px)
+/// into a clean relative `rem` string so sfwbar text scales dynamically with system font size.
+pub fn format_rem_from_10pt_px(px: i32) -> String {
+    let rem = (px as f64) * 0.075;
+    let raw = format!("{rem:.3}");
+    let trimmed = raw.trim_end_matches('0').trim_end_matches('.');
+    format!("{trimmed}rem")
+}
+
+/// Parses an sfwbar CSS `font-size` declaration (`1.2rem` or legacy `16px`) back into its
+/// equivalent pixel size at the 10pt reference point.
+fn parse_font_size_to_10pt_px(raw: &str) -> Option<i32> {
+    let clean = raw
+        .trim()
+        .trim_end_matches(';')
+        .trim()
+        .trim_matches('"')
+        .trim();
+    if let Some(rem_str) = clean.strip_suffix("rem") {
+        let rem = rem_str.trim().parse::<f64>().ok()?;
+        return Some((rem / 0.075).round() as i32);
+    }
+    parse_px_i32(clean)
 }
 
 /// Renders a complete, clean sfwbar 1.0 `#Api2` configuration file from `TaskbarConfig`.
@@ -715,8 +740,10 @@ pub fn render_sfwbar_config(cfg: &TaskbarConfig) -> String {
     out.push_str(&format!(
         "grid#taskbar {{\n  {spacing_prop}: {app_spacing}px;\n}}\n\n"
     ));
+    let font_size_rem = format_rem_from_10pt_px(font_size);
+    let cal_clock_rem = format_rem_from_10pt_px(font_size * 2);
     out.push_str(&format!(
-        "label {{\n  font-family: \"{font_family}\", sans-serif;\n  font-size: {font_size}px;\n  color: @kanso_fg;\n}}\n\n"
+        "label {{\n  font-family: \"{font_family}\", sans-serif;\n  font-size: {font_size_rem};\n  color: @kanso_fg;\n}}\n\n"
     ));
     if vertical {
         out.push_str(
@@ -725,6 +752,9 @@ pub fn render_sfwbar_config(cfg: &TaskbarConfig) -> String {
     } else {
         out.push_str("label#clock {\n  padding-left: 4px;\n  padding-right: 8px;\n}\n\n");
     }
+    out.push_str(&format!(
+        "grid#cal_popup_grid label#cal_clock {{\n  font-size: {cal_clock_rem};\n}}\n\n"
+    ));
     out.push_str(
         "button,\nbutton image {\n  min-width: 0px;\n  min-height: 0px;\n  outline-style: none;\n  box-shadow: none;\n  background-image: none;\n  border-image: none;\n}\n\n",
     );
@@ -820,7 +850,7 @@ pub fn render_sfwbar_config(cfg: &TaskbarConfig) -> String {
         "#taskbar_preview_thumb {{\n  min-width: {preview_w}px;\n  min-height: {preview_h}px;\n}}\n\n"
     ));
     out.push_str(
-        "label#taskbar_preview_title {\n  font-size: 12px;\n  font-weight: 500;\n  color: @kanso_fg;\n}\n\n",
+        "label#taskbar_preview_title {\n  font-size: 0.9rem;\n  font-weight: 500;\n  color: @kanso_fg;\n}\n\n",
     );
     out.push_str(
         "button#taskbar_preview_close {\n  background-color: transparent;\n  border: none;\n  border-radius: 6px;\n  padding: 2px 4px;\n  margin: 0px;\n  min-width: 18px;\n  min-height: 18px;\n}\n\n",
@@ -847,7 +877,7 @@ pub fn render_sfwbar_config(cfg: &TaskbarConfig) -> String {
     out.push_str(
         "box#bar_tooltip {\n  background-color: @kanso_bg_popover;\n  border: 1px solid @kanso_border;\n  border-radius: 8px;\n  padding: 5px 9px;\n}\n\n",
     );
-    out.push_str("label#bar_tooltip {\n  font-size: 12px;\n  color: @kanso_fg;\n}\n\n");
+    out.push_str("label#bar_tooltip {\n  font-size: 0.9rem;\n  color: @kanso_fg;\n}\n\n");
     out.push_str(
         "window.popup:not(#taskbar_popup),\nwindow#taskbar_menu,\nwindow.popup:not(#taskbar_popup) decoration,\nwindow#taskbar_menu decoration {\n  background-color: transparent;\n  background-image: none;\n  border: none;\n  box-shadow: none;\n  min-width: 0px;\n  min-height: 0px;\n}\n\n",
     );
@@ -1333,5 +1363,33 @@ mod tests {
         });
         assert!(floating_v.contains("  border-radius: 0px 0px 9px 9px;"));
         assert!(floating_v.contains("  background-size: 23px 1px;"));
+    }
+
+    #[test]
+    fn dynamic_rem_font_sizes_roundtrip_and_parse_legacy_px() {
+        let def = render_sfwbar_config(&TaskbarConfig::default());
+        assert!(def.contains("font-size: 1.2rem;"));
+        assert!(def.contains("grid#cal_popup_grid label#cal_clock {\n  font-size: 2.4rem;\n}"));
+        assert!(def.contains("label#taskbar_preview_title {\n  font-size: 0.9rem;"));
+        assert!(def.contains("label#bar_tooltip {\n  font-size: 0.9rem;"));
+
+        for px in 10..=18 {
+            let cfg = TaskbarConfig {
+                font_size_px: px,
+                ..TaskbarConfig::default()
+            };
+            let rendered = render_sfwbar_config(&cfg);
+            let parsed = parse_sfwbar_config(&rendered, "Google Sans");
+            assert_eq!(parsed.font_size_px, px);
+        }
+
+        // Legacy fixed-px configs parse cleanly and upgrade to rem on next render
+        let legacy = "#Api2\nbar {}\n#CSS\nlabel {\n  font-family: \"Inter\", sans-serif;\n  font-size: 14px;\n  color: @kanso_fg;\n}\n";
+        let parsed = parse_sfwbar_config(legacy, "Google Sans");
+        assert_eq!(parsed.font_size_px, 14);
+        assert_eq!(parsed.font_family, "Inter");
+        let upgraded = render_sfwbar_config(&parsed);
+        assert!(upgraded.contains("font-size: 1.05rem;"));
+        assert!(upgraded.contains("grid#cal_popup_grid label#cal_clock {\n  font-size: 2.1rem;\n}"));
     }
 }

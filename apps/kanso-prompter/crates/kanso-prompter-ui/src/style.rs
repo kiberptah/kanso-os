@@ -42,18 +42,18 @@ window.kanso-prompter-window.background {
 }
 
 .kanso-prompter-message {
-    font-size: 13pt;
+    font-size: 1.3rem;
     font-weight: 700;
     color: @kanso_fg;
 }
 
 .kanso-prompter-description {
-    font-size: 10pt;
+    font-size: 1.0rem;
     color: @kanso_fg_muted;
 }
 
 .kanso-prompter-field-label {
-    font-size: 9.5pt;
+    font-size: 0.95rem;
     font-weight: 600;
     color: @kanso_fg;
 }
@@ -89,17 +89,17 @@ entry.kanso-prompter-entry image {
 .kanso-prompter-warning-icon,
 .kanso-prompter-warning-label {
     color: @kanso_urgent;
-    font-size: 9.5pt;
+    font-size: 0.95rem;
     font-weight: 500;
 }
 
 .kanso-prompter-hint {
-    font-size: 9pt;
+    font-size: 0.9rem;
     color: @kanso_fg_muted;
 }
 
 .kanso-prompter-mismatch {
-    font-size: 9pt;
+    font-size: 0.9rem;
     font-weight: 600;
     color: @kanso_urgent;
 }

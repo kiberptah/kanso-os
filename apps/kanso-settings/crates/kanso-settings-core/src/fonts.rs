@@ -426,10 +426,11 @@ pub fn apply_font_config(
         actions.push(write_or_plan(&paths.swaync_style(), &updated, dry_run)?);
     }
 
-    // 6. Wayfire pixdecor title_font (title-4: Bold, +3pt above UI font, e.g. 10pt -> 13pt)
+    // 6. Wayfire pixdecor title_font (title-4: Bold, proportional 1.3x of UI font, e.g. 10pt -> 13pt)
     if paths.wayfire_ini().is_file() {
         let text = fs::read_to_string(paths.wayfire_ini())?;
-        let title_font_val = format!("{ui_fam} Bold {}", ui_sz_int + 3);
+        let title_pt = ((ui_sz * 1.3).round() as i32).max(1);
+        let title_font_val = format!("{ui_fam} Bold {title_pt}");
         let updates = BTreeMap::from([(
             "pixdecor".to_string(),
             BTreeMap::from([("title_font".to_string(), title_font_val)]),
@@ -438,14 +439,15 @@ pub fn apply_font_config(
         actions.push(write_or_plan(&paths.wayfire_ini(), &updated, dry_run)?);
     }
 
-    // 7. Hyprlock font_family
+    // 7. Hyprlock font_family + scaled clock font_size (64 at 10pt reference)
     if paths.hyprlock_conf().is_file() {
         let text = fs::read_to_string(paths.hyprlock_conf())?;
-        let updated = replace_hyprlock_font(&text, ui_fam);
+        let lock_clock_px = ((64.0 * ui_sz / 10.0).round() as i32).clamp(32, 128);
+        let updated = replace_hyprlock_font(&text, ui_fam, lock_clock_px);
         actions.push(write_or_plan(&paths.hyprlock_conf(), &updated, dry_run)?);
     }
 
-    // 8. Live desktop portal / gsettings + swaync/kanso-launcher reload
+    // 8. Live desktop portal / gsettings + swaync/kanso-launcher/kanso-switcher reload
     let mono_gsettings = format!("{mono_fam} {mono_sz_int}");
     let cmds: &[(&str, &[&str])] = &[
         (
@@ -476,6 +478,21 @@ pub fn apply_font_config(
             actions.push(format!("[DRY-RUN] exec {bin} {}", args.join(" ")));
         } else if paths.is_live_home() {
             let _ = Command::new(bin).args(*args).status();
+        }
+    }
+
+    // 9. Taskbar (sfwbar.config) font family sync + automatic legacy px -> rem upgrade.
+    // Font-size-only changes leave sfwbar.config unchanged and rescale live via GSettings + rem.
+    if paths.sfwbar_config().is_file() {
+        let mut tb = crate::taskbar::load_taskbar_config(paths);
+        tb.font_family = ui_fam.to_string();
+        let sfwbar_actions =
+            crate::taskbar::apply_taskbar_config_with_restart(paths, &tb, dry_run, false)?;
+        let sfwbar_changed = sfwbar_actions.iter().any(|a| a.starts_with("[UPDATED]"));
+        actions.extend(sfwbar_actions);
+        if sfwbar_changed && paths.is_live_home() {
+            crate::taskbar::restart_sfwbar()?;
+            actions.push("[RESTARTED] sfwbar".to_string());
         }
     }
 
@@ -638,13 +655,16 @@ fn replace_css_font_family(text: &str, ui_family: &str) -> String {
     res
 }
 
-fn replace_hyprlock_font(text: &str, ui_family: &str) -> String {
+fn replace_hyprlock_font(text: &str, ui_family: &str, font_size: i32) -> String {
     let mut out = Vec::new();
     for line in text.lines() {
         let trimmed = line.trim_start();
         if trimmed.starts_with("font_family") && trimmed.contains('=') {
             let indent = &line[..line.len() - trimmed.len()];
             out.push(format!("{indent}font_family = {ui_family}"));
+        } else if trimmed.starts_with("font_size") && trimmed.contains('=') {
+            let indent = &line[..line.len() - trimmed.len()];
+            out.push(format!("{indent}font_size = {font_size}"));
         } else {
             out.push(line.to_string());
         }
@@ -794,6 +814,8 @@ mod tests {
             paths.foot_ini(),
             paths.swaync_style(),
             paths.wayfire_ini(),
+            paths.hyprlock_conf(),
+            paths.sfwbar_config(),
         ] {
             fs::create_dir_all(p.parent().unwrap()).unwrap();
         }
@@ -824,6 +846,16 @@ mod tests {
             "[pixdecor]\ntitle_font = Plus Jakarta Sans 10\n",
         )
         .unwrap();
+        fs::write(
+            paths.hyprlock_conf(),
+            "label {\n    font_size = 64\n    font_family = Google Sans\n}\n",
+        )
+        .unwrap();
+        fs::write(
+            paths.sfwbar_config(),
+            "#Api2\nbar {}\n#CSS\nlabel {\n  font-family: \"Google Sans\", sans-serif;\n  font-size: 16px;\n  color: @kanso_fg;\n}\n",
+        )
+        .unwrap();
 
         let next = FontConfig {
             ui_family: "Inter".into(),
@@ -850,6 +882,29 @@ mod tests {
         assert!(fs::read_to_string(paths.swaync_style())
             .unwrap()
             .contains("\"Inter\""));
+        let hypr = fs::read_to_string(paths.hyprlock_conf()).unwrap();
+        assert!(hypr.contains("font_family = Inter"));
+        assert!(hypr.contains("font_size = 70"));
+        let sfw = fs::read_to_string(paths.sfwbar_config()).unwrap();
+        assert!(sfw.contains("font-family: \"Inter\", sans-serif;"));
+        assert!(sfw.contains("font-size: 1.2rem;"));
+
+        // Proportional 1.3x title_font scaling at 14pt (14 * 1.3 = 18.2 -> 18) and
+        // size-only update leaves sfwbar.config unchanged (live rem scaling).
+        let larger = FontConfig {
+            ui_size: 14.0,
+            ..next
+        };
+        let actions2 = apply_font_config(&paths, &larger, false).unwrap();
+        assert!(fs::read_to_string(paths.wayfire_ini())
+            .unwrap()
+            .contains("title_font = Inter Bold 18"));
+        assert!(fs::read_to_string(paths.hyprlock_conf())
+            .unwrap()
+            .contains("font_size = 90"));
+        assert!(actions2
+            .iter()
+            .any(|a| a.starts_with("[UNCHANGED]") && a.contains("sfwbar.config")));
     }
 
     #[test]

@@ -27,7 +27,7 @@ struct FontHandles {
 pub fn build_fonts_page(paths: KansoPaths) -> BuiltPage {
     let (container, scrolled, body, footer) = make_page_scaffold_with_undo(
         "Fonts",
-        "Synced atomically across GTK3/4, Qt5/6, Fontconfig, Foot, Rofi, SwayNC, Hyprlock, and Pixdecor titlebars.",
+        "Synced atomically across GTK3/4, Qt5/6, Fontconfig, Foot, Taskbar, Launcher, Switcher, SwayNC, Hyprlock, and Pixdecor titlebars.",
         "Selected fonts apply cleanly across all languages via automatic fallback.",
     );
 

@@ -27,11 +27,11 @@ headerbar:backdrop,
     box-shadow: none;
 }
 
-/* Title-4 (1.3em / 13pt bold at default 10pt UI font) window header titles */
+/* Title-4 (1.3rem / 13pt bold at default 10pt UI font) window header titles */
 headerbar .title,
 .titlebar .title,
 windowtitle > .title {
-    font-size: 1.3em;
+    font-size: 1.3rem;
     font-weight: 700;
 }
 

@@ -317,7 +317,7 @@ pub fn build_taskbar_page(paths: KansoPaths) -> BuiltPage {
     let font_size = EditableSlider::add_row(
         &clock_card,
         "Bar Font Size",
-        "",
+        "Base size at 10 pt system font (scales dynamically with system UI font size).",
         10.0,
         18.0,
         1.0,

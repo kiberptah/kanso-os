@@ -84,7 +84,7 @@ window.kanso-switcher-backdrop {
 .kanso-switcher-caption {
     color: @kanso_fg;
     font-weight: 700;
-    font-size: 13pt;
+    font-size: 1.3rem;
     margin-top: 0px;
     margin-bottom: 0px;
     padding: 0px;
@@ -123,7 +123,7 @@ button.kanso-switcher-nav-btn.empty:hover {
 }
 
 .kanso-switcher-nav-count {
-    font-size: 24px;
+    font-size: 1.8rem;
     font-weight: 700;
     color: inherit;
 }
@@ -226,7 +226,7 @@ window.kanso-vswitcher-backdrop {
 .kanso-vswitcher-title {
     color: @kanso_fg;
     font-weight: 600;
-    font-size: 13pt;
+    font-size: 1.3rem;
     margin: 0px;
     padding: 0px;
 }
@@ -268,7 +268,7 @@ button.kanso-vswitcher-nav-btn.empty:hover {
 }
 
 .kanso-vswitcher-nav-count {
-    font-size: 16px;
+    font-size: 1.2rem;
     font-weight: 700;
     color: inherit;
 }

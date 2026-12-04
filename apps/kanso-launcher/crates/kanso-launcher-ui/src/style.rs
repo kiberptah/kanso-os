@@ -112,7 +112,7 @@ button.kanso-rail-btn.active {
 }
 
 .kanso-pane-title {
-    font-size: 11px;
+    font-size: 0.825rem;
     font-weight: 700;
     color: @kanso_fg_muted;
 }
@@ -160,7 +160,7 @@ button.kanso-grid-toggle-btn {
     min-height: 24px;
     padding: 1px 8px;
     margin: 0px;
-    font-size: 11px;
+    font-size: 0.825rem;
     font-weight: 600;
 }
 
@@ -298,7 +298,7 @@ list.kanso-app-list row.kanso-section-header-row.kanso-section-header-first {
 }
 
 .kanso-section-header-label {
-    font-size: 11px;
+    font-size: 0.825rem;
     font-weight: 700;
     color: @kanso_fg_muted;
 }
@@ -323,12 +323,12 @@ list.kanso-app-list row.kanso-category-section-row.kanso-section-header-first {
 
 .kanso-category-label {
     font-weight: 700;
-    font-size: 13pt;
+    font-size: 1.3rem;
     color: @kanso_fg;
 }
 
 .kanso-category-count {
-    font-size: 11px;
+    font-size: 0.825rem;
     color: @kanso_fg_muted;
 }
 
@@ -342,7 +342,7 @@ list.kanso-app-list row.kanso-category-section-row.kanso-section-header-first {
 }
 
 .kanso-app-subtitle {
-    font-size: 11px;
+    font-size: 0.825rem;
     color: @kanso_fg_muted;
 }
 
@@ -357,7 +357,7 @@ list.kanso-app-list row.kanso-category-section-row.kanso-section-header-first {
 
 .kanso-pinned-empty {
     color: @kanso_fg_muted;
-    font-size: 12px;
+    font-size: 0.9rem;
     padding: 18px;
 }
 
@@ -396,7 +396,7 @@ list.kanso-app-list row.kanso-category-section-row.kanso-section-header-first {
 }
 
 .kanso-pinned-tile-label {
-    font-size: 11px;
+    font-size: 0.825rem;
     font-weight: 500;
     color: @kanso_fg;
 }
