@@ -1,0 +1,1 @@
+- fix(kanso-switcher): ignore GTK3 Wayland emulated discrete scroll events paired with smooth scroll events so each mouse-wheel notch steps exactly 1 window entry (no skipping), and also step selection when scrolling inside the switcher whenever no scrollbar is active.

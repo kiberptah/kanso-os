@@ -114,3 +114,9 @@ pub fn set_window_input_passthrough(window: &Window, passthrough: bool) {
         window.input_shape_combine_region(None);
     }
 }
+
+/// Returns true if GDK marked `ev` as an emulated legacy discrete scroll event
+/// paired with a `ScrollDirection::Smooth` event from the same Wayland pointer frame.
+pub fn is_emulated_scroll_event(ev: &gtk::gdk::EventScroll) -> bool {
+    unsafe { gtk::gdk::ffi::gdk_event_get_pointer_emulated(ev.as_ptr()) != 0 }
+}

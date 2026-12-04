@@ -147,9 +147,21 @@ impl ScrollStepAccumulator {
     }
 
     /// Handle a discrete scroll event (`Up`/`Left` -> `Prev`, `Down`/`Right` -> `Next`).
-    pub fn push_discrete(&mut self, dir: StepDirection) -> StepDirection {
+    ///
+    /// Returns `None` when `is_emulated` is true: GTK3's Wayland backend emits an
+    /// emulated discrete event alongside the real `Smooth` event from the same
+    /// pointer frame on toplevel windows with `SMOOTH_SCROLL_MASK`, so ignoring
+    /// emulated discrete events prevents stepping 2 entries per mouse wheel notch.
+    pub fn push_discrete(
+        &mut self,
+        dir: StepDirection,
+        is_emulated: bool,
+    ) -> Option<StepDirection> {
+        if is_emulated {
+            return None;
+        }
         self.accum = 0.0;
-        dir
+        Some(dir)
     }
 
     /// Handle a smooth scroll delta `(dx, dy)` and optional `is_stop` flag.
@@ -658,21 +670,31 @@ mod tests {
     #[test]
     fn scroll_step_accumulator_steps_one_per_mouse_notch_without_drift() {
         let mut acc = ScrollStepAccumulator::default();
-        // Standard Wayland 15-degree mouse wheel produces dy = ±1.5 per detent.
+        // Standard Wayland 15-degree mouse wheel emits an emulated discrete event
+        // followed by a Smooth dy = ±1.5 event in the same frame; only 1 step must fire.
         for _ in 0..5 {
+            assert_eq!(acc.push_discrete(StepDirection::Next, true), None);
             assert_eq!(
                 acc.push_smooth(0.0, 1.5, false),
                 Some((StepDirection::Next, 1))
             );
         }
         for _ in 0..5 {
+            assert_eq!(acc.push_discrete(StepDirection::Prev, true), None);
             assert_eq!(
                 acc.push_smooth(0.0, -1.5, false),
                 Some((StepDirection::Prev, 1))
             );
         }
-        assert_eq!(acc.push_discrete(StepDirection::Next), StepDirection::Next);
-        assert_eq!(acc.push_discrete(StepDirection::Prev), StepDirection::Prev);
+        // Genuine non-emulated discrete scroll events still step once.
+        assert_eq!(
+            acc.push_discrete(StepDirection::Next, false),
+            Some(StepDirection::Next)
+        );
+        assert_eq!(
+            acc.push_discrete(StepDirection::Prev, false),
+            Some(StepDirection::Prev)
+        );
     }
 
     #[test]

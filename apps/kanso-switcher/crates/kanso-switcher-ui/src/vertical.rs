@@ -18,8 +18,8 @@
 use crate::capture;
 use crate::layer_shell::{self, Edge, KeyboardMode, Layer};
 use crate::ui_common::{
-    apply_rgba_visual, cairo_rounded_rect, load_icon_pixbuf, lookup_accent_rgba,
-    set_window_input_passthrough, snapshot_widget,
+    apply_rgba_visual, cairo_rounded_rect, is_emulated_scroll_event, load_icon_pixbuf,
+    lookup_accent_rgba, set_window_input_passthrough, snapshot_widget,
 };
 use gtk::cairo::{self, Operator};
 use gtk::gdk::keys::constants as keys;
@@ -379,7 +379,7 @@ impl VerticalSwitcher {
 
             let d_scroll = Rc::clone(ui);
             btn.connect_scroll_event(move |_, ev| {
-                if let Ok(state) = d_scroll.try_borrow() {
+                if let Ok(mut state) = d_scroll.try_borrow_mut() {
                     return state.handle_scroll(ev);
                 }
                 glib::Propagation::Stop
@@ -432,12 +432,13 @@ impl VerticalSwitcher {
         }
 
         // Scroll outside the switcher window steps selection like Tab / Shift+Tab;
-        // scroll inside the switcher window continues to scroll the list viewport.
+        // scroll inside scrolls the viewport when a scrollbar is active, or steps
+        // selection when all windows fit without a scrollbar.
         {
             let d = Rc::clone(ui);
             backdrop.connect_scroll_event(move |_, ev| {
                 if let Ok(mut state) = d.try_borrow_mut() {
-                    return state.handle_outside_scroll(ev);
+                    return state.handle_selection_scroll(ev);
                 }
                 glib::Propagation::Stop
             });
@@ -445,7 +446,7 @@ impl VerticalSwitcher {
         {
             let d = Rc::clone(ui);
             window.connect_scroll_event(move |_, ev| {
-                if let Ok(state) = d.try_borrow() {
+                if let Ok(mut state) = d.try_borrow_mut() {
                     return state.handle_scroll(ev);
                 }
                 glib::Propagation::Stop
@@ -454,7 +455,7 @@ impl VerticalSwitcher {
         {
             let d = Rc::clone(ui);
             scroll.connect_scroll_event(move |_, ev| {
-                if let Ok(state) = d.try_borrow() {
+                if let Ok(mut state) = d.try_borrow_mut() {
                     return state.handle_scroll(ev);
                 }
                 glib::Propagation::Stop
@@ -799,9 +800,19 @@ impl VerticalSwitcher {
         self.update_scroll_indicators();
     }
 
-    fn handle_scroll(&self, ev: &EventScroll) -> glib::Propagation {
+    fn has_active_scrollbar(&self) -> bool {
+        self.layout
+            .as_ref()
+            .map(|l| l.needs_scroll)
+            .unwrap_or(false)
+    }
+
+    fn handle_scroll(&mut self, ev: &EventScroll) -> glib::Propagation {
         if !self.visible {
             return glib::Propagation::Proceed;
+        }
+        if !self.has_active_scrollbar() {
+            return self.handle_selection_scroll(ev);
         }
         let delta_px = match ev.direction() {
             ScrollDirection::Up | ScrollDirection::Left => -92.0,
@@ -817,18 +828,27 @@ impl VerticalSwitcher {
         glib::Propagation::Stop
     }
 
-    fn handle_outside_scroll(&mut self, ev: &EventScroll) -> glib::Propagation {
+    fn handle_selection_scroll(&mut self, ev: &EventScroll) -> glib::Propagation {
         if !self.visible {
             return glib::Propagation::Proceed;
         }
+        let is_emulated = is_emulated_scroll_event(ev);
         match ev.direction() {
             ScrollDirection::Up | ScrollDirection::Left => {
-                let dir = self.outside_scroll_accum.push_discrete(StepDirection::Prev);
-                self.step_selection(dir);
+                if let Some(dir) = self
+                    .outside_scroll_accum
+                    .push_discrete(StepDirection::Prev, is_emulated)
+                {
+                    self.step_selection(dir);
+                }
             }
             ScrollDirection::Down | ScrollDirection::Right => {
-                let dir = self.outside_scroll_accum.push_discrete(StepDirection::Next);
-                self.step_selection(dir);
+                if let Some(dir) = self
+                    .outside_scroll_accum
+                    .push_discrete(StepDirection::Next, is_emulated)
+                {
+                    self.step_selection(dir);
+                }
             }
             ScrollDirection::Smooth => {
                 let (dx, dy) = ev.delta();
@@ -1016,7 +1036,7 @@ impl VerticalSwitcher {
             {
                 let d_scroll = Rc::clone(ui_rc);
                 event_box.connect_scroll_event(move |_, ev| {
-                    if let Ok(state) = d_scroll.try_borrow() {
+                    if let Ok(mut state) = d_scroll.try_borrow_mut() {
                         return state.handle_scroll(ev);
                     }
                     glib::Propagation::Stop
@@ -1463,7 +1483,7 @@ impl VerticalSwitcher {
                 {
                     let d_scroll = Rc::clone(ui_rc);
                     collapse_area.connect_scroll_event(move |_, ev| {
-                        if let Ok(state) = d_scroll.try_borrow() {
+                        if let Ok(mut state) = d_scroll.try_borrow_mut() {
                             return state.handle_scroll(ev);
                         }
                         glib::Propagation::Stop
