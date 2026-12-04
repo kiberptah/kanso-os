@@ -13,9 +13,9 @@
  *      stuck at upstream fixed `pt` sizes.
  *   3. Every canonical role declares both `font-size` and `font-weight` explicitly so Kanso
  *      never silently depends on `adw-gtk3` theme internals.
- *   4. `.kanso-title-4` is the single source of truth for CSD window headers (`headerbar .title`,
- *      `.titlebar .title`, `windowtitle > .title`) and Wayfire `pixdecor` (`title_font` read
- *      dynamically by `kanso-settings`).
+ *   4. `.kanso-window-title` is the single source of truth for CSD window headers
+ *      (`headerbar .title`, `.titlebar .title`, `windowtitle > .title`) and Wayfire
+ *      `pixdecor` (`title_font` read dynamically by `kanso-settings`).
  */
 
 /* ---------------- Display & Title Hierarchy ---------------- */
@@ -50,11 +50,16 @@
 }
 
 .kanso-title-4,
-.title-4,
+.title-4 {
+    font-size: 1.3rem;
+    font-weight: 700;
+}
+
+.kanso-window-title,
 headerbar .title,
 .titlebar .title,
 windowtitle > .title {
-    font-size: 1.3rem;
+    font-size: 1.2rem;
     font-weight: 700;
 }
 

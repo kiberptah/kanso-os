@@ -682,6 +682,7 @@ def check_typography(res: LintResult, _strict: bool) -> None:
         ".kanso-title-2",
         ".kanso-title-3",
         ".kanso-title-4",
+        ".kanso-window-title",
         ".kanso-subtitle",
         ".kanso-heading",
         ".kanso-subheading",
@@ -724,9 +725,9 @@ def check_typography(res: LintResult, _strict: bool) -> None:
         (".title-2", ".kanso-title-2"),
         (".title-3", ".kanso-title-3"),
         (".title-4", ".kanso-title-4"),
-        ("headerbar .title", ".kanso-title-4"),
-        (".titlebar .title", ".kanso-title-4"),
-        ("windowtitle > .title", ".kanso-title-4"),
+        ("headerbar .title", ".kanso-window-title"),
+        (".titlebar .title", ".kanso-window-title"),
+        ("windowtitle > .title", ".kanso-window-title"),
         (".heading", ".kanso-heading"),
         (".body", ".kanso-body-lg"),
         (".caption-heading", ".kanso-caption-heading"),
@@ -819,20 +820,37 @@ def check_typography(res: LintResult, _strict: bool) -> None:
             )
             had_error = True
 
-    # 6. Verify DEFAULT_TITLE_4_SCALE in kanso-settings and wayfire.ini pixdecor title_font match .kanso-title-4
+    # 6. Verify DEFAULT_TITLE_4_SCALE / DEFAULT_WINDOW_TITLE_SCALE in kanso-settings
+    #    and wayfire.ini pixdecor title_font match typography.css
+    typo_rs = REPO_ROOT / "apps/kanso-settings/crates/kanso-settings-core/src/typography.rs"
+    typo_rs_text = typo_rs.read_text(encoding="utf-8") if typo_rs.is_file() else ""
+
     title4_sz = canonical_rules.get(".kanso-title-4", {}).get("font-size", "")
     m_t4 = re.fullmatch(r"([0-9]+(?:\.[0-9]+)?)rem", title4_sz)
-    if m_t4:
+    if m_t4 and typo_rs_text:
         t4_scale = float(m_t4.group(1))
-        typo_rs = REPO_ROOT / "apps/kanso-settings/crates/kanso-settings-core/src/typography.rs"
-        if typo_rs.is_file():
-            m_def = re.search(
-                r"pub const DEFAULT_TITLE_4_SCALE:\s*f64\s*=\s*([0-9]+(?:\.[0-9]+)?);",
-                typo_rs.read_text(encoding="utf-8"),
+        m_def = re.search(
+            r"pub const DEFAULT_TITLE_4_SCALE:\s*f64\s*=\s*([0-9]+(?:\.[0-9]+)?);",
+            typo_rs_text,
+        )
+        if not m_def or abs(float(m_def.group(1)) - t4_scale) > 1e-6:
+            res.error(
+                f"typography.rs DEFAULT_TITLE_4_SCALE does not match .kanso-title-4 ({t4_scale}rem)"
             )
-            if not m_def or abs(float(m_def.group(1)) - t4_scale) > 1e-6:
+            had_error = True
+
+    wt_sz = canonical_rules.get(".kanso-window-title", {}).get("font-size", "")
+    m_wt = re.fullmatch(r"([0-9]+(?:\.[0-9]+)?)rem", wt_sz)
+    if m_wt:
+        wt_scale = float(m_wt.group(1))
+        if typo_rs_text:
+            m_wt_def = re.search(
+                r"pub const DEFAULT_WINDOW_TITLE_SCALE:\s*f64\s*=\s*([0-9]+(?:\.[0-9]+)?);",
+                typo_rs_text,
+            )
+            if not m_wt_def or abs(float(m_wt_def.group(1)) - wt_scale) > 1e-6:
                 res.error(
-                    f"typography.rs DEFAULT_TITLE_4_SCALE does not match .kanso-title-4 ({t4_scale}rem)"
+                    f"typography.rs DEFAULT_WINDOW_TITLE_SCALE does not match .kanso-window-title ({wt_scale}rem)"
                 )
                 had_error = True
 
@@ -842,12 +860,12 @@ def check_typography(res: LintResult, _strict: bool) -> None:
             m_ui = re.search(r"(?m)^gtk-font-name\s*=\s*.*\s+([0-9]+(?:\.[0-9]+)?)\s*$", gtk_ini.read_text(encoding="utf-8"))
             m_wf = re.search(r"(?m)^title_font\s*=\s*.*\s+Bold\s+([0-9]+)\s*$", wf_ini.read_text(encoding="utf-8"))
             if m_ui and m_wf:
-                expected_pt = max(1, round(float(m_ui.group(1)) * t4_scale))
+                expected_pt = max(1, round(float(m_ui.group(1)) * wt_scale))
                 actual_pt = int(m_wf.group(1))
                 if actual_pt != expected_pt:
                     res.error(
                         f"wayfire.ini pixdecor title_font ({actual_pt}pt) does not match "
-                        f"gtk-font-name ({m_ui.group(1)}pt) * .kanso-title-4 ({t4_scale}rem) = {expected_pt}pt"
+                        f"gtk-font-name ({m_ui.group(1)}pt) * .kanso-window-title ({wt_scale}rem) = {expected_pt}pt"
                     )
                     had_error = True
 

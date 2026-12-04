@@ -39,6 +39,16 @@ class TestKansoTypography(unittest.TestCase):
         self.assertEqual(rules[".title-4"], expected)
         self.assertEqual(rules["headerbar .title"], expected)
 
+    def test_window_title_role_is_smaller_than_title_4_and_bound_to_headers(self) -> None:
+        typo_css = (REPO_ROOT / "configs/skel/.config/kanso/typography.css").read_text(encoding="utf-8")
+        rules = lint.parse_css_rules(typo_css)
+        t4 = float(rules[".kanso-title-4"]["font-size"].removesuffix("rem"))
+        wt = float(rules[".kanso-window-title"]["font-size"].removesuffix("rem"))
+        self.assertLess(wt, t4)
+        self.assertEqual(rules["headerbar .title"], rules[".kanso-window-title"])
+        self.assertEqual(rules[".titlebar .title"], rules[".kanso-window-title"])
+        self.assertEqual(rules["windowtitle > .title"], rules[".kanso-window-title"])
+
     def test_gtk3_and_gtk4_parse_typography_and_overlays_without_errors(self) -> None:
         gtk3_css = REPO_ROOT / "configs/skel/.config/gtk-3.0/gtk.css"
         gtk4_css = REPO_ROOT / "configs/skel/.config/gtk-4.0/gtk.css"

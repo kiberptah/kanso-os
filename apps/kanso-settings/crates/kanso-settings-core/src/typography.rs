@@ -11,6 +11,10 @@ use std::fs;
 /// Canonical `.kanso-title-4` rem multiplier (10pt UI font -> 13pt Bold).
 pub const DEFAULT_TITLE_4_SCALE: f64 = 1.3;
 
+/// Canonical `.kanso-window-title` rem multiplier for CSD headers and Wayfire `pixdecor`
+/// (10pt UI font -> 12pt Bold; slightly smaller than `.kanso-title-4`).
+pub const DEFAULT_WINDOW_TITLE_SCALE: f64 = 1.2;
+
 /// Compiled fallback matching `configs/skel/.config/kanso/typography.css`.
 pub const FALLBACK_TYPOGRAPHY_CSS: &str = r#"
 .kanso-large-title,
@@ -43,11 +47,16 @@ pub const FALLBACK_TYPOGRAPHY_CSS: &str = r#"
 }
 
 .kanso-title-4,
-.title-4,
+.title-4 {
+    font-size: 1.3rem;
+    font-weight: 700;
+}
+
+.kanso-window-title,
 headerbar .title,
 .titlebar .title,
 windowtitle > .title {
-    font-size: 1.3rem;
+    font-size: 1.2rem;
     font-weight: 700;
 }
 
@@ -170,6 +179,15 @@ pub fn title_4_scale(paths: &KansoPaths) -> f64 {
         .unwrap_or(DEFAULT_TITLE_4_SCALE)
 }
 
+/// Resolves the active `.kanso-window-title` rem multiplier from `typography.css`
+/// for Wayfire `pixdecor` titlebars (with `DEFAULT_WINDOW_TITLE_SCALE` default).
+pub fn window_title_scale(paths: &KansoPaths) -> f64 {
+    let css = load_typography_css(paths);
+    parse_role_scale_rem(&css, "kanso-window-title")
+        .map(|v| v.clamp(0.5, 4.0))
+        .unwrap_or(DEFAULT_WINDOW_TITLE_SCALE)
+}
+
 /// Extracts the last `font-size: <num>rem;` declared for a standalone class selector
 /// (e.g. `"kanso-title-4"` matching `.kanso-title-4`) in a CSS stylesheet.
 pub fn parse_role_scale_rem(css: &str, class_name: &str) -> Option<f64> {
@@ -256,6 +274,10 @@ mod tests {
             Some(1.3)
         );
         assert_eq!(
+            parse_role_scale_rem(FALLBACK_TYPOGRAPHY_CSS, "kanso-window-title"),
+            Some(1.2)
+        );
+        assert_eq!(
             parse_role_scale_rem(FALLBACK_TYPOGRAPHY_CSS, "kanso-page-title"),
             Some(1.65)
         );
@@ -306,9 +328,10 @@ mod tests {
         fs::create_dir_all(paths.kanso_dir()).unwrap();
         fs::write(
             paths.typography_css(),
-            ".kanso-title-4 { font-size: 1.5rem; font-weight: 700; }\n",
+            ".kanso-title-4 { font-size: 1.5rem; font-weight: 700; }\n.kanso-window-title { font-size: 1.25rem; font-weight: 700; }\n",
         )
         .unwrap();
         assert_eq!(title_4_scale(&paths), 1.5);
+        assert_eq!(window_title_scale(&paths), 1.25);
     }
 }

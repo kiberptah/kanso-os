@@ -426,11 +426,11 @@ pub fn apply_font_config(
         actions.push(write_or_plan(&paths.swaync_style(), &updated, dry_run)?);
     }
 
-    // 6. Wayfire pixdecor title_font (mirrors .kanso-title-4 scale from typography.css, e.g. 1.3x -> 10pt -> 13pt)
+    // 6. Wayfire pixdecor title_font (mirrors .kanso-window-title scale from typography.css, e.g. 1.2x -> 10pt -> 12pt)
     if paths.wayfire_ini().is_file() {
         let text = fs::read_to_string(paths.wayfire_ini())?;
-        let title_4_scale = crate::typography::title_4_scale(paths);
-        let title_pt = ((ui_sz * title_4_scale).round() as i32).max(1);
+        let window_title_scale = crate::typography::window_title_scale(paths);
+        let title_pt = ((ui_sz * window_title_scale).round() as i32).max(1);
         let title_font_val = format!("{ui_fam} Bold {title_pt}");
         let updates = BTreeMap::from([(
             "pixdecor".to_string(),
@@ -879,7 +879,7 @@ mod tests {
         assert!(fc.contains("<family>IBM Plex Mono</family>"));
         assert!(fs::read_to_string(paths.wayfire_ini())
             .unwrap()
-            .contains("title_font = Inter Bold 14"));
+            .contains("title_font = Inter Bold 13"));
         assert!(fs::read_to_string(paths.swaync_style())
             .unwrap()
             .contains("\"Inter\""));
@@ -890,7 +890,7 @@ mod tests {
         assert!(sfw.contains("font-family: \"Inter\", sans-serif;"));
         assert!(sfw.contains("font-size: 1.2rem;"));
 
-        // Proportional 1.3x title_font scaling at 14pt (14 * 1.3 = 18.2 -> 18) and
+        // Proportional 1.2x window-title scaling at 14pt (14 * 1.2 = 16.8 -> 17) and
         // size-only update leaves sfwbar.config unchanged (live rem scaling).
         let larger = FontConfig {
             ui_size: 14.0,
@@ -899,7 +899,7 @@ mod tests {
         let actions2 = apply_font_config(&paths, &larger, false).unwrap();
         assert!(fs::read_to_string(paths.wayfire_ini())
             .unwrap()
-            .contains("title_font = Inter Bold 18"));
+            .contains("title_font = Inter Bold 17"));
         assert!(fs::read_to_string(paths.hyprlock_conf())
             .unwrap()
             .contains("font_size = 90"));
@@ -907,11 +907,11 @@ mod tests {
             .iter()
             .any(|a| a.starts_with("[UNCHANGED]") && a.contains("sfwbar.config")));
 
-        // Custom .kanso-title-4 scale in ~/.config/kanso/typography.css drives pixdecor title_font.
+        // Custom .kanso-window-title scale in ~/.config/kanso/typography.css drives pixdecor title_font.
         fs::create_dir_all(paths.kanso_dir()).unwrap();
         fs::write(
             paths.typography_css(),
-            ".kanso-title-4, .title-4 { font-size: 1.5rem; font-weight: 700; }\n",
+            ".kanso-window-title { font-size: 1.5rem; font-weight: 700; }\n",
         )
         .unwrap();
         let custom_base = FontConfig {

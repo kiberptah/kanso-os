@@ -50,11 +50,16 @@ const FALLBACK_TYPOGRAPHY: &str = r#"
 }
 
 .kanso-title-4,
-.title-4,
+.title-4 {
+    font-size: 1.3rem;
+    font-weight: 700;
+}
+
+.kanso-window-title,
 headerbar .title,
 .titlebar .title,
 windowtitle > .title {
-    font-size: 1.3rem;
+    font-size: 1.2rem;
     font-weight: 700;
 }
 

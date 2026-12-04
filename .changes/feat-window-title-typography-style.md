@@ -1,0 +1,1 @@
+- feat(desktop,settings): add dedicated `.kanso-window-title` (`1.2rem` Bold, slightly smaller than `.kanso-title-4`'s `1.3rem`) in `~/.config/kanso/typography.css` for GTK3/GTK4 CSD window headers and Wayfire `pixdecor` (`Google Sans Bold 12`), synced dynamically via `kanso-settings`.
