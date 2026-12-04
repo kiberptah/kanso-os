@@ -7,7 +7,7 @@ use crate::pinned_ui::{
 use crate::style::{create_provider, reload_provider, AppliedStyleState};
 use gtk::cairo::Operator;
 use gtk::gdk::keys::constants as keys;
-use gtk::gdk::{Display, EventMask, Gravity, Monitor, Rectangle, Screen};
+use gtk::gdk::{Display, EventMask, Gravity, Monitor, Rectangle, Screen, ScrollDirection};
 use gtk::gio::prelude::{FileExt, FileMonitorExt};
 use gtk::gio::{Cancellable, File as GioFile, FileMonitor, FileMonitorEvent, FileMonitorFlags};
 use gtk::glib;
@@ -27,9 +27,10 @@ use kanso_launcher_core::ipc::{IpcRequest, IpcResponse};
 use kanso_launcher_core::model::LauncherItem;
 use kanso_launcher_core::paths::KansoLauncherPaths;
 use kanso_launcher_core::pinned::{
-    apply_free_move, apply_grid_drop, is_pinned, pin_app, resize_pinned_app, resolve_grid_drop,
-    resolve_installed_pins, seed_default_pins_if_needed, snap_all_to_grid, sync_free_from_grid,
-    unpin_app, GridDropPlan, PinnedBoardMetrics,
+    apply_drag_scroll_delta, apply_free_move, apply_grid_drop, drag_edge_scroll_velocity,
+    is_pinned, pin_app, resize_pinned_app, resolve_grid_drop, resolve_installed_pins,
+    seed_default_pins_if_needed, snap_all_to_grid, sync_free_from_grid, unpin_app, GridDropPlan,
+    PinnedBoardMetrics, DRAG_EDGE_SCROLL_ZONE_PX,
 };
 use kanso_launcher_core::power::{
     default_power_actions, resolve_power_command, settings_command, PowerActionDescriptor,
@@ -68,6 +69,8 @@ const SLIDE_WATCHDOG_SLACK: Duration = Duration::from_millis(80);
 
 /// Pointer travel in pixels before a left-click on a pinned tile becomes a drag.
 const DRAG_THRESHOLD_PX: f64 = 6.0;
+/// Frame interval for smooth edge auto-scrolling while dragging a pinned tile.
+const DRAG_AUTO_SCROLL_TICK: Duration = Duration::from_millis(16);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SlidePhase {
@@ -152,6 +155,8 @@ struct LauncherDaemon {
     pinned_canvas_height: i32,
     pinned_tiles: Vec<PinnedTileWidget>,
     pinned_drag: Option<PinnedDragState>,
+    pinned_drag_scroll_source: Option<glib::SourceId>,
+    pinned_drag_scroll_last_tick: Option<Instant>,
 
     // GTK widgets
     provider: CssProvider,
@@ -370,6 +375,9 @@ impl LauncherDaemon {
         pinned_title.set_halign(Align::Start);
         pinned_title.set_valign(Align::Center);
         pinned_title.set_hexpand(true);
+        pinned_title
+            .style_context()
+            .add_class("kanso-micro-heading");
         pinned_title.style_context().add_class("kanso-pane-title");
 
         let btn_grid_toggle = build_grid_toggle_button();
@@ -394,7 +402,9 @@ impl LauncherDaemon {
             EventMask::BUTTON_PRESS_MASK
                 | EventMask::BUTTON_RELEASE_MASK
                 | EventMask::POINTER_MOTION_MASK
-                | EventMask::LEAVE_NOTIFY_MASK,
+                | EventMask::LEAVE_NOTIFY_MASK
+                | EventMask::SCROLL_MASK
+                | EventMask::SMOOTH_SCROLL_MASK,
         );
 
         let pinned_fixed = Fixed::new();
@@ -451,6 +461,8 @@ impl LauncherDaemon {
             pinned_canvas_height: initial_canvas_h,
             pinned_tiles: Vec::new(),
             pinned_drag: None,
+            pinned_drag_scroll_source: None,
+            pinned_drag_scroll_last_tick: None,
             provider,
             backdrop,
             window,
@@ -879,6 +891,36 @@ impl LauncherDaemon {
                     }
                 }
                 glib::Propagation::Proceed
+            });
+        }
+
+        // Scroll wheel / touchpad scroll while dragging a pinned tile scrolls the board
+        // and keeps the dragged tile anchored under the cursor.
+        {
+            let daemon_ref = Rc::clone(daemon);
+            d.pinned_event_box.connect_scroll_event(move |_, ev| {
+                let Ok(mut state) = daemon_ref.try_borrow_mut() else {
+                    return glib::Propagation::Proceed;
+                };
+                if state.pinned_drag.is_none() {
+                    return glib::Propagation::Proceed;
+                }
+                let step = state
+                    .pinned_scroll
+                    .vadjustment()
+                    .step_increment()
+                    .max(f64::from(state.pinned_metrics.pitch_px()));
+                let delta_y = match ev.direction() {
+                    ScrollDirection::Up => -step,
+                    ScrollDirection::Down => step,
+                    ScrollDirection::Smooth => ev.delta().1 * step,
+                    _ => 0.0,
+                };
+                if delta_y.abs() > f64::EPSILON {
+                    let (px, py) = ev.position();
+                    state.handle_pinned_drag_scroll_wheel(px, py, delta_y);
+                }
+                glib::Propagation::Stop
             });
         }
 
@@ -1509,6 +1551,7 @@ impl LauncherDaemon {
     }
 
     fn rebuild_pinned_board(&mut self) {
+        self.stop_pinned_drag_scroll_timer();
         self.pinned_drag = None;
         self.pinned_dirty = false;
         self.pinned_tiles.clear();
@@ -1628,10 +1671,146 @@ impl LauncherDaemon {
         }
     }
 
+    fn pinned_viewport_height(&self) -> f64 {
+        let page = self.pinned_scroll.vadjustment().page_size();
+        if page > 1.0 {
+            page
+        } else {
+            f64::from(self.min_pinned_canvas_height())
+        }
+    }
+
+    fn stop_pinned_drag_scroll_timer(&mut self) {
+        if let Some(source) = self.pinned_drag_scroll_source.take() {
+            source.remove();
+        }
+        self.pinned_drag_scroll_last_tick = None;
+    }
+
+    fn ensure_pinned_drag_scroll_timer(&mut self) {
+        if self.pinned_drag_scroll_source.is_some() {
+            return;
+        }
+        self.pinned_drag_scroll_last_tick = Some(Instant::now());
+        let daemon_weak = self.self_weak.clone();
+        self.pinned_drag_scroll_source =
+            Some(glib::timeout_add_local(DRAG_AUTO_SCROLL_TICK, move || {
+                let Some(daemon_ref) = daemon_weak.upgrade() else {
+                    return glib::ControlFlow::Break;
+                };
+                let Ok(mut state) = daemon_ref.try_borrow_mut() else {
+                    return glib::ControlFlow::Continue;
+                };
+                if !state.tick_pinned_drag_edge_scroll() {
+                    state.pinned_drag_scroll_source = None;
+                    state.pinned_drag_scroll_last_tick = None;
+                    return glib::ControlFlow::Break;
+                }
+                glib::ControlFlow::Continue
+            }));
+    }
+
+    fn tick_pinned_drag_edge_scroll(&mut self) -> bool {
+        if !self.visible {
+            return false;
+        }
+        let Some(ref drag) = self.pinned_drag else {
+            return false;
+        };
+        if !drag.dragging {
+            return false;
+        }
+        let now = Instant::now();
+        let dt = self
+            .pinned_drag_scroll_last_tick
+            .map(|prev| now.saturating_duration_since(prev).as_secs_f64())
+            .unwrap_or(DRAG_AUTO_SCROLL_TICK.as_secs_f64())
+            .clamp(0.0, 0.05);
+        self.pinned_drag_scroll_last_tick = Some(now);
+
+        let vp_h = self.pinned_viewport_height();
+        let velocity = drag_edge_scroll_velocity(drag.last_view_y, vp_h, DRAG_EDGE_SCROLL_ZONE_PX);
+        if velocity.abs() <= f64::EPSILON {
+            return false;
+        }
+
+        let delta_y = velocity * dt;
+        self.apply_pinned_drag_scroll(delta_y);
+        true
+    }
+
+    fn apply_pinned_drag_scroll(&mut self, delta_y: f64) {
+        let Some(mut drag) = self.pinned_drag.take() else {
+            return;
+        };
+        let vadj = self.pinned_scroll.vadjustment();
+        let current_scroll = vadj.value();
+        let vp_h = self.pinned_viewport_height();
+        let (new_scroll, new_canvas_h) = apply_drag_scroll_delta(
+            current_scroll,
+            delta_y,
+            vp_h,
+            self.pinned_canvas_height,
+            drag.max_canvas_height,
+        );
+
+        if new_canvas_h > self.pinned_canvas_height {
+            self.pinned_canvas_height = new_canvas_h;
+            self.pinned_fixed
+                .set_size_request(self.pinned_metrics.canvas_width_px, new_canvas_h);
+            if vadj.upper() < f64::from(new_canvas_h) {
+                vadj.set_upper(f64::from(new_canvas_h));
+            }
+        }
+
+        if (new_scroll - current_scroll).abs() > 1e-4 {
+            vadj.set_value(new_scroll);
+            let px = drag.last_view_x;
+            let py = drag.last_view_y + new_scroll;
+            self.update_pinned_drag_at_canvas_pos(&mut drag, px, py);
+        }
+
+        self.pinned_drag = Some(drag);
+    }
+
+    fn handle_pinned_drag_scroll_wheel(&mut self, px: f64, py: f64, delta_y: f64) {
+        let scroll_y = self.pinned_scroll.vadjustment().value();
+        if let Some(ref mut drag) = self.pinned_drag {
+            drag.last_view_x = px;
+            drag.last_view_y = py - scroll_y;
+        } else {
+            return;
+        }
+        self.apply_pinned_drag_scroll(delta_y);
+        self.sync_pinned_drag_edge_scroll_timer();
+    }
+
+    fn sync_pinned_drag_edge_scroll_timer(&mut self) {
+        let should_scroll = self.pinned_drag.as_ref().is_some_and(|drag| {
+            drag.dragging
+                && drag_edge_scroll_velocity(
+                    drag.last_view_y,
+                    self.pinned_viewport_height(),
+                    DRAG_EDGE_SCROLL_ZONE_PX,
+                )
+                .abs()
+                    > f64::EPSILON
+        });
+        if should_scroll {
+            self.ensure_pinned_drag_scroll_timer();
+        } else {
+            self.stop_pinned_drag_scroll_timer();
+        }
+    }
+
     fn begin_pinned_pointer_press(&mut self, px: f64, py: f64) -> bool {
         let Some(tile) = self.hit_test_pinned_tile(px, py) else {
             return false;
         };
+        let scroll_y = self.pinned_scroll.vadjustment().value();
+        let extra_h =
+            (self.pinned_viewport_height().ceil() as i32).max(self.pinned_metrics.pitch_px() * 6);
+        let max_canvas_height = self.pinned_canvas_height + extra_h;
         let drag = PinnedDragState {
             desktop_id: tile.desktop_id.clone(),
             size: tile.size,
@@ -1643,6 +1822,9 @@ impl LauncherDaemon {
             offset_y: py - f64::from(tile.y),
             current_x: tile.x,
             current_y: tile.y,
+            last_view_x: px,
+            last_view_y: py - scroll_y,
+            max_canvas_height,
             dragging: false,
             preview_plan: None,
         };
@@ -1664,26 +1846,16 @@ impl LauncherDaemon {
         }
     }
 
-    fn handle_pinned_pointer_motion(&mut self, px: f64, py: f64) -> bool {
-        let Some(mut drag) = self.pinned_drag.take() else {
-            // Hover feedback when not dragging.
-            let hit_id = self
-                .hit_test_pinned_tile(px, py)
-                .map(|t| t.desktop_id.clone());
-            for tile in &self.pinned_tiles {
-                let hovered = hit_id
-                    .as_deref()
-                    .is_some_and(|id| tile.desktop_id.eq_ignore_ascii_case(id));
-                set_css_class(&tile.widget, "hovered", hovered);
-            }
-            return false;
-        };
-
+    fn update_pinned_drag_at_canvas_pos(
+        &mut self,
+        drag: &mut PinnedDragState,
+        px: f64,
+        py: f64,
+    ) -> bool {
         if !drag.dragging {
             let dist = ((px - drag.press_x).powi(2) + (py - drag.press_y).powi(2)).sqrt();
             if dist < DRAG_THRESHOLD_PX {
-                self.pinned_drag = Some(drag);
-                return true;
+                return false;
             }
             drag.dragging = true;
             self.clear_pinned_hover();
@@ -1699,13 +1871,16 @@ impl LauncherDaemon {
 
         let raw_x = (px - drag.offset_x).round() as i32;
         let raw_y = (py - drag.offset_y).round() as i32;
-        let (cx, cy) = self.pinned_metrics.clamp_free_pos(raw_x, raw_y, drag.size);
+        let side_px = self.pinned_metrics.tile_size_px(drag.size);
+        let max_y = (drag.max_canvas_height - side_px - self.pinned_metrics.padding_px).max(4);
+        let (cx, cy_unbounded) = self.pinned_metrics.clamp_free_pos(raw_x, raw_y, drag.size);
+        let cy = cy_unbounded.min(max_y);
         drag.current_x = cx;
         drag.current_y = cy;
 
-        let side_px = self.pinned_metrics.tile_size_px(drag.size);
         let needed_h =
             (cy + side_px + self.pinned_metrics.pitch_px() + self.pinned_metrics.padding_px)
+                .min(drag.max_canvas_height)
                 .max(self.pinned_canvas_height);
         if needed_h > self.pinned_canvas_height {
             self.pinned_canvas_height = needed_h;
@@ -1750,12 +1925,37 @@ impl LauncherDaemon {
             self.clear_pinned_swap_targets();
         }
 
-        self.pinned_drag = Some(drag);
         self.pinned_fixed.queue_draw();
         true
     }
 
+    fn handle_pinned_pointer_motion(&mut self, px: f64, py: f64) -> bool {
+        let Some(mut drag) = self.pinned_drag.take() else {
+            // Hover feedback when not dragging.
+            let hit_id = self
+                .hit_test_pinned_tile(px, py)
+                .map(|t| t.desktop_id.clone());
+            for tile in &self.pinned_tiles {
+                let hovered = hit_id
+                    .as_deref()
+                    .is_some_and(|id| tile.desktop_id.eq_ignore_ascii_case(id));
+                set_css_class(&tile.widget, "hovered", hovered);
+            }
+            return false;
+        };
+
+        let scroll_y = self.pinned_scroll.vadjustment().value();
+        drag.last_view_x = px;
+        drag.last_view_y = py - scroll_y;
+
+        self.update_pinned_drag_at_canvas_pos(&mut drag, px, py);
+        self.pinned_drag = Some(drag);
+        self.sync_pinned_drag_edge_scroll_timer();
+        true
+    }
+
     fn finish_pinned_pointer_release(&mut self) -> Option<LauncherItem> {
+        self.stop_pinned_drag_scroll_timer();
         let drag = self.pinned_drag.take()?;
         self.clear_pinned_swap_targets();
         if let Some(tile) = self
@@ -1803,6 +2003,7 @@ impl LauncherDaemon {
     }
 
     fn cancel_pinned_drag(&mut self) {
+        self.stop_pinned_drag_scroll_timer();
         let Some(drag) = self.pinned_drag.take() else {
             return;
         };

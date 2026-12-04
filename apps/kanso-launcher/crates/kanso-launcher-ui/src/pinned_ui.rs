@@ -131,6 +131,9 @@ pub struct PinnedDragState {
     pub offset_y: f64,
     pub current_x: i32,
     pub current_y: i32,
+    pub last_view_x: f64,
+    pub last_view_y: f64,
+    pub max_canvas_height: i32,
     pub dragging: bool,
     pub preview_plan: Option<GridDropPlan>,
 }

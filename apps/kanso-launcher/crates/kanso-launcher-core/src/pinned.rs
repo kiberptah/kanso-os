@@ -15,6 +15,14 @@ pub const DEFAULT_GRID_GAP_PX: i32 = 8;
 pub const DEFAULT_BOARD_PADDING_PX: i32 = 14;
 pub const FREE_EDGE_MARGIN_PX: i32 = 4;
 
+/// Inner edge hot-zone (in pixels from top/bottom of the pinned viewport) where dragging
+/// begins auto-scrolling smoothly; dragging beyond the viewport edge accelerates up to max speed.
+pub const DRAG_EDGE_SCROLL_ZONE_PX: f64 = 32.0;
+pub const DRAG_EDGE_SCROLL_MIN_PX_PER_SEC: f64 = 140.0;
+pub const DRAG_EDGE_SCROLL_EDGE_PX_PER_SEC: f64 = 420.0;
+pub const DRAG_EDGE_SCROLL_MAX_PX_PER_SEC: f64 = 900.0;
+pub const DRAG_EDGE_SCROLL_OVERSHOOT_PX: f64 = 96.0;
+
 /// Geometric metrics for the pinned Start board.
 ///
 /// Small tiles occupy 1x1 cell (`small_tile_px x small_tile_px`).
@@ -687,6 +695,85 @@ pub fn resolve_installed_pins<'a>(
         .collect()
 }
 
+/// Computes signed vertical auto-scroll velocity (in px/sec) while dragging a pinned tile.
+///
+/// * Returns `0.0` while `pointer_view_y` stays inside the safe interior of the viewport.
+/// * Returns a negative velocity (scroll up) near or above the top viewport edge.
+/// * Returns a positive velocity (scroll down) near or below the bottom viewport edge.
+/// * Dragging beyond the viewport edge accelerates smoothly up to `DRAG_EDGE_SCROLL_MAX_PX_PER_SEC`.
+pub fn drag_edge_scroll_velocity(
+    pointer_view_y: f64,
+    viewport_height: f64,
+    edge_zone_px: f64,
+) -> f64 {
+    if !pointer_view_y.is_finite() || !viewport_height.is_finite() || viewport_height <= 0.0 {
+        return 0.0;
+    }
+
+    let zone = edge_zone_px.clamp(0.0, viewport_height * 0.25);
+
+    let (dir, dist_from_edge) = if pointer_view_y < zone {
+        // Negative `dist_from_edge` means still inside hot-zone; positive means beyond top edge.
+        (-1.0, -pointer_view_y)
+    } else if pointer_view_y > viewport_height - zone {
+        // Negative `dist_from_edge` means still inside hot-zone; positive means beyond bottom edge.
+        (1.0, pointer_view_y - viewport_height)
+    } else {
+        return 0.0;
+    };
+
+    let speed = if dist_from_edge <= 0.0 {
+        // Inside the inner edge hot-zone `[0, zone)`.
+        if zone <= f64::EPSILON {
+            DRAG_EDGE_SCROLL_EDGE_PX_PER_SEC
+        } else {
+            let t = ((zone + dist_from_edge) / zone).clamp(0.0, 1.0);
+            DRAG_EDGE_SCROLL_MIN_PX_PER_SEC
+                + t * (DRAG_EDGE_SCROLL_EDGE_PX_PER_SEC - DRAG_EDGE_SCROLL_MIN_PX_PER_SEC)
+        }
+    } else {
+        // Dragged beyond the viewport edge: ramp from edge speed up to max speed.
+        let t = (dist_from_edge / DRAG_EDGE_SCROLL_OVERSHOOT_PX).clamp(0.0, 1.0);
+        DRAG_EDGE_SCROLL_EDGE_PX_PER_SEC
+            + t * (DRAG_EDGE_SCROLL_MAX_PX_PER_SEC - DRAG_EDGE_SCROLL_EDGE_PX_PER_SEC)
+    };
+
+    dir * speed
+}
+
+/// Applies a vertical scroll delta during an active pinned-tile drag, optionally expanding
+/// the scrollable canvas downward up to `max_canvas_height` when scrolling past the current
+/// bottom so the user can drop tiles into new rows below existing pins.
+///
+/// Returns `(clamped_new_scroll_y, new_canvas_height)`.
+pub fn apply_drag_scroll_delta(
+    current_scroll_y: f64,
+    delta_y: f64,
+    viewport_height: f64,
+    current_canvas_height: i32,
+    max_canvas_height: i32,
+) -> (f64, i32) {
+    let vp_h = viewport_height.max(0.0);
+    let base_h = current_canvas_height.max(vp_h.ceil() as i32);
+    let cap_h = max_canvas_height.max(base_h);
+
+    if !current_scroll_y.is_finite() || !delta_y.is_finite() {
+        let max_scroll = (f64::from(base_h) - vp_h).max(0.0);
+        return (current_scroll_y.clamp(0.0, max_scroll), base_h);
+    }
+
+    let desired_scroll = (current_scroll_y + delta_y).max(0.0);
+    let new_canvas_height = if delta_y > 0.0 {
+        let needed_h = (desired_scroll + vp_h).ceil() as i32;
+        needed_h.clamp(base_h, cap_h)
+    } else {
+        base_h
+    };
+
+    let max_scroll = (f64::from(new_canvas_height) - vp_h).max(0.0);
+    (desired_scroll.clamp(0.0, max_scroll), new_canvas_height)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -884,5 +971,63 @@ mod tests {
             b.grid_row,
             b.size.cell_span(),
         ));
+    }
+
+    #[test]
+    fn drag_edge_scroll_velocity_behaves_symmetrically_at_edges_and_beyond() {
+        let vp = 400.0;
+        let zone = DRAG_EDGE_SCROLL_ZONE_PX;
+
+        // Safe interior produces zero velocity.
+        assert_eq!(drag_edge_scroll_velocity(200.0, vp, zone), 0.0);
+        assert_eq!(drag_edge_scroll_velocity(zone, vp, zone), 0.0);
+        assert_eq!(drag_edge_scroll_velocity(vp - zone, vp, zone), 0.0);
+
+        // Inside top hot-zone scrolls up, accelerating toward the edge and beyond it.
+        let v_top_inner = drag_edge_scroll_velocity(zone - 4.0, vp, zone);
+        let v_top_edge = drag_edge_scroll_velocity(0.0, vp, zone);
+        let v_top_beyond = drag_edge_scroll_velocity(-48.0, vp, zone);
+        let v_top_far = drag_edge_scroll_velocity(-200.0, vp, zone);
+        assert!(v_top_inner < 0.0);
+        assert!(v_top_edge < v_top_inner);
+        assert!((v_top_edge + DRAG_EDGE_SCROLL_EDGE_PX_PER_SEC).abs() < 1e-6);
+        assert!(v_top_beyond < v_top_edge);
+        assert!((v_top_far + DRAG_EDGE_SCROLL_MAX_PX_PER_SEC).abs() < 1e-6);
+
+        // Bottom edge is symmetric and positive.
+        let v_bot_inner = drag_edge_scroll_velocity(vp - zone + 4.0, vp, zone);
+        let v_bot_edge = drag_edge_scroll_velocity(vp, vp, zone);
+        let v_bot_beyond = drag_edge_scroll_velocity(vp + 48.0, vp, zone);
+        let v_bot_far = drag_edge_scroll_velocity(vp + 200.0, vp, zone);
+        assert!((v_bot_inner + v_top_inner).abs() < 1e-6);
+        assert!((v_bot_edge + v_top_edge).abs() < 1e-6);
+        assert!((v_bot_beyond + v_top_beyond).abs() < 1e-6);
+        assert!((v_bot_far + v_top_far).abs() < 1e-6);
+
+        // Degenerate viewport returns 0.
+        assert_eq!(drag_edge_scroll_velocity(-10.0, 0.0, zone), 0.0);
+    }
+
+    #[test]
+    fn apply_drag_scroll_delta_clamps_and_expands_canvas_safely() {
+        // Scrolling up clamps at 0 and never shrinks canvas height.
+        let (scroll, h) = apply_drag_scroll_delta(20.0, -50.0, 400.0, 600, 1000);
+        assert_eq!(scroll, 0.0);
+        assert_eq!(h, 600);
+
+        // Scrolling down within existing canvas height moves scroll without growing canvas.
+        let (scroll, h) = apply_drag_scroll_delta(20.0, 60.0, 400.0, 600, 1000);
+        assert_eq!(scroll, 80.0);
+        assert_eq!(h, 600);
+
+        // Scrolling down beyond current canvas grows canvas up to max_canvas_height.
+        let (scroll, h) = apply_drag_scroll_delta(180.0, 100.0, 400.0, 600, 1000);
+        assert_eq!(scroll, 280.0);
+        assert_eq!(h, 680);
+
+        // Never exceeds max_canvas_height.
+        let (scroll, h) = apply_drag_scroll_delta(550.0, 300.0, 400.0, 680, 1000);
+        assert_eq!(scroll, 600.0);
+        assert_eq!(h, 1000);
     }
 }
