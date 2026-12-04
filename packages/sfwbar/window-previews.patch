@@ -840,7 +840,7 @@ diff -ruN a/src/gui/taskbarpopup.h b/src/gui/taskbarpopup.h
 diff -ruN a/src/gui/winpreview.c b/src/gui/winpreview.c
 --- a/src/gui/winpreview.c	1969-12-31 19:00:00.000000000 -0500
 +++ b/src/gui/winpreview.c	2026-12-02 20:14:38.465826264 -0500
-@@ -0,0 +1,2090 @@
+@@ -0,0 +1,2108 @@
 +/* This entire file is licensed under GNU General Public License v3.0
 + *
 + * Kanso OS — Live graphical hover window preview popover for sfwbar.
@@ -2807,6 +2807,13 @@ diff -ruN a/src/gui/winpreview.c b/src/gui/winpreview.c
 +    popup_show(anchor, preview_win, seat);
 +}
 +
++static gboolean winpreview_is_shown_for ( GtkWidget *anchor )
++{
++  return (anchor != NULL && preview_win != NULL &&
++      gtk_widget_get_visible(preview_win) &&
++      current_anchor == anchor && active_cards != NULL);
++}
++
 +static gboolean winpreview_show_timer_cb ( gpointer data )
 +{
 +  GtkWidget *anchor = pending_anchor;
@@ -2820,7 +2827,7 @@ diff -ruN a/src/gui/winpreview.c b/src/gui/winpreview.c
 +  pending_seat = NULL;
 +
 +  if(anchor && hovered_anchor == anchor && !gtk_grab_get_current() &&
-+      !winpreview_menu_is_open())
++      !winpreview_menu_is_open() && !winpreview_is_shown_for(anchor))
 +    winpreview_present(anchor, shell, uids, seat);
 +  g_list_free(uids);
 +  return G_SOURCE_REMOVE;
@@ -2844,8 +2851,7 @@ diff -ruN a/src/gui/winpreview.c b/src/gui/winpreview.c
 +    return FALSE;
 +  if(show_timer != 0 && pending_anchor == anchor)
 +    return TRUE;
-+  return (preview_win != NULL && gtk_widget_get_mapped(preview_win) &&
-+      current_anchor == anchor);
++  return winpreview_is_shown_for(anchor);
 +}
 +
 +void winpreview_hover_enter ( GtkWidget *anchor, GtkWidget *shell,
@@ -2853,7 +2859,7 @@ diff -ruN a/src/gui/winpreview.c b/src/gui/winpreview.c
 +{
 +  GdkSeat *seat = NULL;
 +  GList *uids;
-+  gboolean is_mapped;
++  gboolean is_visible;
 +
 +  if(!anchor || !windows)
 +    return;
@@ -2868,8 +2874,9 @@ diff -ruN a/src/gui/winpreview.c b/src/gui/winpreview.c
 +  set_weak_widget(&hovered_anchor, anchor);
 +  winpreview_cancel_hide();
 +
-+  is_mapped = (preview_win != NULL && gtk_widget_get_mapped(preview_win));
-+  if(is_mapped && current_anchor == anchor)
++  is_visible = (preview_win != NULL && gtk_widget_get_visible(preview_win) &&
++      active_cards != NULL);
++  if(is_visible && current_anchor == anchor)
 +  {
 +    winpreview_clear_pending();
 +    return;
@@ -2895,7 +2902,7 @@ diff -ruN a/src/gui/winpreview.c b/src/gui/winpreview.c
 +  pending_uids = uids;
 +  pending_seat = seat;
 +  show_timer = g_timeout_add(
-+      is_mapped ? WINPREVIEW_SWITCH_DELAY_MS : WINPREVIEW_SHOW_DELAY_MS,
++      is_visible ? WINPREVIEW_SWITCH_DELAY_MS : WINPREVIEW_SHOW_DELAY_MS,
 +      winpreview_show_timer_cb, NULL);
 +}
 +
@@ -2921,6 +2928,17 @@ diff -ruN a/src/gui/winpreview.c b/src/gui/winpreview.c
 +  GList *uids;
 +
 +  if(!anchor || !windows)
++    return;
++  if(winpreview_is_shown_for(anchor))
++  {
++    winpreview_cancel_hide();
++    winpreview_clear_pending();
++    set_weak_widget(&hovered_anchor, anchor);
++    return;
++  }
++  if(winpreview_menu_is_open())
++    return;
++  if(shell && flow_grid_is_dragging(shell))
 +    return;
 +  uids = copy_window_uids(windows);
 +  if(!uids)

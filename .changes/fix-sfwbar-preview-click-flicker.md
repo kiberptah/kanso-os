@@ -1,0 +1,1 @@
+- Fix taskbar multi-window preview flicker when clicking an already-hovered app icon in `sfwbar`: clicking before the hover delay still displays previews immediately, while subsequent clicks once previews are already open for that icon are a no-op instead of hiding and rebuilding the popup.
