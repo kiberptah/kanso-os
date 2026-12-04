@@ -426,12 +426,13 @@ pub fn apply_font_config(
         actions.push(write_or_plan(&paths.swaync_style(), &updated, dry_run)?);
     }
 
-    // 6. Wayfire pixdecor title_font
+    // 6. Wayfire pixdecor title_font (title-4: Bold, +3pt above UI font, e.g. 10pt -> 13pt)
     if paths.wayfire_ini().is_file() {
         let text = fs::read_to_string(paths.wayfire_ini())?;
+        let title_font_val = format!("{ui_fam} Bold {}", ui_sz_int + 3);
         let updates = BTreeMap::from([(
             "pixdecor".to_string(),
-            BTreeMap::from([("title_font".to_string(), gtk_font_val.clone())]),
+            BTreeMap::from([("title_font".to_string(), title_font_val)]),
         )]);
         let updated = update_sections(&text, &updates, true);
         actions.push(write_or_plan(&paths.wayfire_ini(), &updated, dry_run)?);
@@ -845,7 +846,7 @@ mod tests {
         assert!(fc.contains("<family>IBM Plex Mono</family>"));
         assert!(fs::read_to_string(paths.wayfire_ini())
             .unwrap()
-            .contains("title_font = Inter 11"));
+            .contains("title_font = Inter Bold 14"));
         assert!(fs::read_to_string(paths.swaync_style())
             .unwrap()
             .contains("\"Inter\""));

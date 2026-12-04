@@ -27,6 +27,14 @@ headerbar:backdrop,
     box-shadow: none;
 }
 
+/* Title-4 (1.3em / 13pt bold at default 10pt UI font) window header titles */
+headerbar .title,
+.titlebar .title,
+windowtitle > .title {
+    font-size: 1.3em;
+    font-weight: 700;
+}
+
 /* Inset top light bevel on GTK4 CSD glassy headers (matches pixdecor top_bevel_width/color) */
 window.csd:not(.popup):not(.tooltip):not(.menu):not(.fullscreen) > headerbar,
 window.csd:not(.popup):not(.tooltip):not(.menu):not(.fullscreen) > .titlebar {
