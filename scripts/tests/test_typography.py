@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import subprocess
 import sys
 import unittest
@@ -90,6 +91,21 @@ if errors:
                 0,
                 f"GTK {gtk_ver} CSS parsing failed for {target.name}: {proc.stderr}",
             )
+
+    def test_pixdecor_title_text_alpha_patch(self) -> None:
+        patch_path = REPO_ROOT / "packages/pixdecor/title-text-alpha.patch"
+        pkgbuild_path = REPO_ROOT / "packages/pixdecor/PKGBUILD"
+        self.assertTrue(patch_path.is_file(), "Missing packages/pixdecor/title-text-alpha.patch")
+
+        patch_text = patch_path.read_text(encoding="utf-8")
+        self.assertIn("active ? fg_text.a : bg_text.a", patch_text)
+        self.assertIn("deco->invalidate_title();", patch_text)
+
+        digest = hashlib.sha256(patch_path.read_bytes()).hexdigest()
+        pkgbuild_text = pkgbuild_path.read_text(encoding="utf-8")
+        self.assertIn("'title-text-alpha.patch'", pkgbuild_text)
+        self.assertIn(f"'{digest}'", pkgbuild_text)
+        self.assertIn('patch -Np1 -i "${srcdir}/title-text-alpha.patch"', pkgbuild_text)
 
 
 if __name__ == "__main__":

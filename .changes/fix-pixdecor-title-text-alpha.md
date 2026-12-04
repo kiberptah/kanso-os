@@ -1,0 +1,1 @@
+Fix Wayfire `pixdecor` ignoring the alpha channel of `fg_text_color` and `bg_text_color` (`cairo_set_source_rgba` previously hardcoded alpha to `1`) and invalidate cached window title textures in `simple_decorator_t::update_colors()` so live color/theme changes re-render open SSD titlebars immediately.

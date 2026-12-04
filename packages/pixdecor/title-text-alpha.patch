@@ -1,0 +1,62 @@
+diff --git a/src/deco-subsurface.cpp b/src/deco-subsurface.cpp
+index d4c3b98..5d95941 100644
+--- a/src/deco-subsurface.cpp
++++ b/src/deco-subsurface.cpp
+@@ -69,7 +69,8 @@ class simple_decoration_node_t : public wf::scene::node_t, public wf::pointer_in
+             int target_width  = width * scale;
+             int target_height = height * scale;
+ 
+-            if ((int(title_text_align) != title_texture.title_text_align) ||
++            if (title_texture.dirty ||
++                (int(title_text_align) != title_texture.title_text_align) ||
+                 (view->get_title() != title_texture.current_text) ||
+                 (target_width != title_texture.tex.get_size().width) ||
+                 (std::string(title_font) != title_texture.title_font_string) ||
+@@ -82,6 +83,7 @@ class simple_decoration_node_t : public wf::scene::node_t, public wf::pointer_in
+                     view->activated);
+                 title_texture.tex = owned_texture_t{surface};
+                 cairo_surface_destroy(surface);
++                title_texture.dirty = false;
+                 title_texture.title_font_string = title_font;
+                 title_texture.current_text     = view->get_title();
+                 title_texture.title_text_align = int(title_text_align);
+@@ -94,12 +96,18 @@ class simple_decoration_node_t : public wf::scene::node_t, public wf::pointer_in
+     {
+         wf::owned_texture_t tex;
+         std::string current_text = "";
++        bool dirty = false;
+         bool rendered_for_activated_state = false;
+         int title_text_align = int(title_text_align);
+         std::string title_font_string = title_font;
+     } title_texture;
+ 
+   public:
++    void invalidate_title()
++    {
++        title_texture.dirty = true;
++    }
++
+     pixdecor_theme_t theme;
+     pixdecor_layout_t layout;
+     wf::regionf_t cached_region;
+@@ -733,6 +741,7 @@ std::optional<wf::scene::input_node_t> simple_decorator_t::find_decoration_node_
+ void simple_decorator_t::update_colors()
+ {
+     deco->theme.update_colors();
++    deco->invalidate_title();
+ }
+ 
+ void simple_decorator_t::effect_updated()
+diff --git a/src/deco-theme.cpp b/src/deco-theme.cpp
+index 2d8204d..ff5e828 100644
+--- a/src/deco-theme.cpp
++++ b/src/deco-theme.cpp
+@@ -243,7 +243,7 @@ cairo_surface_t*pixdecor_theme_t::render_text(std::string text,
+     pango_layout_set_font_description(layout, font_desc.get());
+     pango_layout_set_text(layout, text.c_str(), -1);
+     cairo_set_source_rgba(cr, active ? fg_text.r : bg_text.r, active ? fg_text.g : bg_text.g,
+-        active ? fg_text.b : bg_text.b, 1);
++        active ? fg_text.b : bg_text.b, active ? fg_text.a : bg_text.a);
+     pango_layout_get_pixel_size(layout, &w, &h);
+     int padding = 10;
+     int left    = left_buttons_width + border;
