@@ -97,7 +97,7 @@ enum Commands {
         #[arg(long)]
         window_opacity: Option<f64>,
 
-        /// Override glass surface opacity (0.35 to 1.00)
+        /// Override glass surface opacity (0.00 to 1.00)
         #[arg(long)]
         surface_opacity: Option<f64>,
 
@@ -517,7 +517,7 @@ fn run_appearance_cli(
         acrylic.window_opacity = op.clamp(0.40, 1.00);
     }
     if let Some(op) = surface_opacity {
-        acrylic.surface_opacity = op.clamp(0.35, 1.00);
+        acrylic.surface_opacity = op.clamp(0.00, 1.00);
     }
     if let Some(op) = inner_opacity {
         acrylic.inner_surface_opacity = op.clamp(0.00, 1.00);

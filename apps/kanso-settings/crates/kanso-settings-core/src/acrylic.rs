@@ -324,10 +324,12 @@ impl AccentPreset {
 
     pub const fn description(self) -> &'static str {
         match self {
-            Self::Cobalt => "Default system anchor; crisp focus rings and primary actions",
+            Self::Cobalt => "Crisp focus rings and primary actions",
             Self::Ice => "Cool, airy feel that matches frosted glass refraction",
             Self::Sage => "Low-fatigue productivity; pairs cleanly with muted wallpapers",
-            Self::Iris => "Refined creative tone without harsh neon saturation",
+            Self::Iris => {
+                "Default system anchor; refined creative tone without harsh neon saturation"
+            }
             Self::Rose => "Expressive warmth without triggering \"error red\" reflexes",
             Self::Amber => "Warm metallic glow on dark smoked glass",
             Self::Copper => "Grounded, editorial warmth on neutral desktops",
@@ -403,10 +405,10 @@ impl AccentPreset {
 
     pub fn parse(s: &str) -> Option<Self> {
         match s.trim().to_ascii_lowercase().as_str() {
-            "cobalt" | "default" => Some(Self::Cobalt),
+            "cobalt" => Some(Self::Cobalt),
             "ice" => Some(Self::Ice),
             "sage" => Some(Self::Sage),
-            "iris" => Some(Self::Iris),
+            "iris" | "default" => Some(Self::Iris),
             "rose" => Some(Self::Rose),
             "amber" => Some(Self::Amber),
             "copper" => Some(Self::Copper),
@@ -431,9 +433,10 @@ impl AccentPreset {
     }
 }
 
-pub const DEFAULT_ACCENT_DARK: RgbaColor = AccentPreset::Cobalt.dark_color();
-pub const DEFAULT_ACCENT_LIGHT: RgbaColor = AccentPreset::Cobalt.light_color();
+pub const DEFAULT_ACCENT_DARK: RgbaColor = AccentPreset::Iris.dark_color();
+pub const DEFAULT_ACCENT_LIGHT: RgbaColor = AccentPreset::Iris.light_color();
 pub const DEFAULT_ACCENT_COLOR: RgbaColor = DEFAULT_ACCENT_DARK;
+pub const FIXED_OUTLINE_WIDTH: f64 = 1.0;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AcrylicConfig {
@@ -455,12 +458,11 @@ pub struct AcrylicConfig {
     /// Compositor-level opacity applied live to unfocused, non-exempt windows (0.40..=1.00).
     /// The currently focused (selected) window always stays at 100%.
     pub window_opacity: f64,
-    /// Glass surface background opacity in `tokens-*.css`, `pixdecor`, and `foot` (0.35..=1.00).
+    /// Glass surface background opacity in `tokens-*.css`, `pixdecor`, and `foot` (0.00..=1.00).
     pub surface_opacity: f64,
     /// Inner window section opacity (`@kanso_bg_elevated`: cards, sidebars, headers) (0.00..=1.00).
     pub inner_surface_opacity: f64,
     pub corner_radius: i32,
-    pub outline_width: f64,
     pub shadow_radius: i32,
     pub opaque_apps: Vec<String>,
     pub translucent_apps: Vec<String>,
@@ -475,9 +477,9 @@ impl AcrylicConfig {
                 accent_dark: DEFAULT_ACCENT_DARK,
                 accent_light: DEFAULT_ACCENT_LIGHT,
                 accent_same_for_both: false,
-                kawase_offset: 1.00,
-                kawase_iterations: 2,
-                kawase_degrade: 6,
+                kawase_offset: 2.00,
+                kawase_iterations: 3,
+                kawase_degrade: 3,
                 noise_strength: 0.015,
                 vibrancy: 0.25,
                 contrast: 1.00,
@@ -487,7 +489,6 @@ impl AcrylicConfig {
                 surface_opacity: 0.50,
                 inner_surface_opacity: 0.35,
                 corner_radius: 20,
-                outline_width: 1.0,
                 shadow_radius: 4,
                 opaque_apps: vec!["mpv".into(), "imv".into(), "firefox".into()],
                 translucent_apps: vec!["code".into(), "discord".into(), "obsidian".into()],
@@ -498,9 +499,9 @@ impl AcrylicConfig {
                 accent_dark: DEFAULT_ACCENT_DARK,
                 accent_light: DEFAULT_ACCENT_LIGHT,
                 accent_same_for_both: false,
-                kawase_offset: 1.00,
-                kawase_iterations: 2,
-                kawase_degrade: 6,
+                kawase_offset: 2.00,
+                kawase_iterations: 3,
+                kawase_degrade: 3,
                 noise_strength: 0.015,
                 vibrancy: 0.25,
                 contrast: 1.00,
@@ -510,7 +511,6 @@ impl AcrylicConfig {
                 surface_opacity: 0.50,
                 inner_surface_opacity: 0.35,
                 corner_radius: 20,
-                outline_width: 1.0,
                 shadow_radius: 4,
                 opaque_apps: vec!["mpv".into(), "imv".into(), "firefox".into()],
                 translucent_apps: vec!["code".into(), "discord".into(), "obsidian".into()],
@@ -738,11 +738,6 @@ pub fn load_acrylic_config(paths: &KansoPaths) -> AcrylicConfig {
         {
             cfg.corner_radius = v.clamp(0, 20);
         }
-        if let Some(v) =
-            get_key(&wf_text, "pixdecor", "outline_width").and_then(|s| s.parse::<f64>().ok())
-        {
-            cfg.outline_width = v.clamp(0.0, 8.0);
-        }
         if let Some(v) = get_key(&wf_text, "pixdecor", "shadow_radius").and_then(|s| s.parse().ok())
         {
             cfg.shadow_radius = v;
@@ -790,7 +785,7 @@ pub fn load_acrylic_config(paths: &KansoPaths) -> AcrylicConfig {
         }
         if mode == ThemeMode::Dark {
             if let Some(alpha) = read_token_alpha(&dark_css, "kanso_bg") {
-                cfg.surface_opacity = alpha.clamp(0.35, 1.00);
+                cfg.surface_opacity = alpha.clamp(0.00, 1.00);
             }
             if let Some(inner) = read_token_alpha(&dark_css, "kanso_bg_elevated") {
                 cfg.inner_surface_opacity = inner.clamp(0.00, 1.00);
@@ -804,7 +799,7 @@ pub fn load_acrylic_config(paths: &KansoPaths) -> AcrylicConfig {
         }
         if mode == ThemeMode::Light {
             if let Some(alpha) = read_token_alpha(&light_css, "kanso_bg") {
-                cfg.surface_opacity = alpha.clamp(0.35, 1.00);
+                cfg.surface_opacity = alpha.clamp(0.00, 1.00);
             }
             if let Some(inner) = read_token_alpha(&light_css, "kanso_bg_elevated") {
                 cfg.inner_surface_opacity = inner.clamp(0.00, 1.00);
@@ -824,12 +819,12 @@ pub fn apply_acrylic_config(
 ) -> io::Result<Vec<String>> {
     let mut actions = Vec::new();
 
-    let bg_alpha = cfg.surface_opacity.clamp(0.35, 1.00);
+    let bg_alpha = cfg.surface_opacity.clamp(0.00, 1.00);
     let inner_alpha = cfg.inner_surface_opacity.clamp(0.00, 1.00);
     let win_alpha = cfg.window_opacity.clamp(0.40, 1.00);
     let translucent_alpha = cfg.translucent_app_alpha.clamp(0.40, 1.00);
     let corner_radius = cfg.corner_radius.clamp(0, 20);
-    let outline_width = cfg.outline_width.clamp(0.0, 8.0);
+    let outline_width = FIXED_OUTLINE_WIDTH;
     let shadow_radius = cfg.shadow_radius.clamp(0, 40);
 
     // 1. Update ~/.config/wayfire.ini ([blur], [pixdecor], [window-rules], [autostart])
@@ -996,8 +991,10 @@ pub fn apply_acrylic_config(
     // 4. Keep Foot terminal background alpha synced (1.00 in Performance / opaque mode)
     let foot_alpha = if bg_alpha >= 0.995 {
         1.00
+    } else if bg_alpha <= 0.005 {
+        0.00
     } else {
-        (bg_alpha + 0.06).clamp(0.35, 0.99)
+        (bg_alpha + 0.06).clamp(0.00, 0.99)
     };
     for (foot_path, section) in [
         (paths.foot_theme_dark(), "colors-dark"),
@@ -1011,6 +1008,38 @@ pub fn apply_acrylic_config(
             )]);
             let next = update_sections(&text, &foot_updates, false);
             actions.push(write_or_plan(&foot_path, &next, dry_run)?);
+        }
+    }
+
+    // 4b. Keep Qt/Kvantum user theme opacity synced with Glass Surface Opacity
+    let kvantum_reduce_pct = if bg_alpha >= 0.995 {
+        0
+    } else {
+        ((1.0 - bg_alpha) * 100.0).round().clamp(0.0, 100.0) as u32
+    };
+    for (dark, theme_name) in [(true, "KansoAcrylicDark"), (false, "KansoAcrylicLight")] {
+        let user_dir = paths.kvantum_user_theme_dir(dark);
+        let sys_dir = paths.kvantum_system_theme_dir(dark);
+        let user_cfg = user_dir.join(format!("{theme_name}.kvconfig"));
+        let sys_cfg = sys_dir.join(format!("{theme_name}.kvconfig"));
+        let source_text = if user_cfg.is_file() {
+            Some(fs::read_to_string(&user_cfg)?)
+        } else if sys_cfg.is_file() {
+            Some(fs::read_to_string(&sys_cfg)?)
+        } else {
+            None
+        };
+        if let Some(existing) = source_text {
+            let next = sync_kvantum_opacity_kvconfig(&existing, kvantum_reduce_pct);
+            actions.push(write_or_plan(&user_cfg, &next, dry_run)?);
+            let user_svg = user_dir.join(format!("{theme_name}.svg"));
+            let sys_svg = sys_dir.join(format!("{theme_name}.svg"));
+            if !dry_run && !user_svg.exists() && sys_svg.is_file() {
+                if let Some(parent) = user_svg.parent() {
+                    fs::create_dir_all(parent)?;
+                }
+                let _ = std::os::unix::fs::symlink(&sys_svg, &user_svg);
+            }
         }
     }
 
@@ -1486,17 +1515,89 @@ fn derived_token_alphas(bg_alpha: f64) -> (f64, f64) {
         (1.00, 1.00)
     } else {
         (
-            (bg_alpha - 0.02).clamp(0.30, 0.99),
-            bg_alpha.clamp(0.35, 0.99),
+            (bg_alpha - 0.02).clamp(0.00, 0.99),
+            bg_alpha.clamp(0.00, 0.99),
         )
     }
+}
+
+/// Updates `[%General]` opacity keys in a Kvantum `.kvconfig` while preserving `key=value` formatting.
+pub fn sync_kvantum_opacity_kvconfig(text: &str, reduce_pct: u32) -> String {
+    let translucent = if reduce_pct > 0 { "true" } else { "false" };
+    let reduce_val = reduce_pct.min(100).to_string();
+    let mut in_general = false;
+    let mut seen_translucent = false;
+    let mut seen_window = false;
+    let mut seen_menu = false;
+    let mut out = Vec::new();
+
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with('[') && trimmed.ends_with(']') {
+            if in_general {
+                if !seen_translucent {
+                    out.push(format!("translucent_windows={translucent}"));
+                }
+                if !seen_window {
+                    out.push(format!("reduce_window_opacity={reduce_val}"));
+                }
+                if !seen_menu {
+                    out.push(format!("reduce_menu_opacity={reduce_val}"));
+                }
+            }
+            in_general = trimmed == "[%General]";
+            out.push(line.to_string());
+            continue;
+        }
+        if in_general {
+            if let Some((key, _)) = line.split_once('=') {
+                match key.trim() {
+                    "translucent_windows" => {
+                        out.push(format!("translucent_windows={translucent}"));
+                        seen_translucent = true;
+                        continue;
+                    }
+                    "reduce_window_opacity" => {
+                        out.push(format!("reduce_window_opacity={reduce_val}"));
+                        seen_window = true;
+                        continue;
+                    }
+                    "reduce_menu_opacity" => {
+                        out.push(format!("reduce_menu_opacity={reduce_val}"));
+                        seen_menu = true;
+                        continue;
+                    }
+                    _ => {}
+                }
+            }
+        }
+        out.push(line.to_string());
+    }
+
+    if in_general {
+        if !seen_translucent {
+            out.push(format!("translucent_windows={translucent}"));
+        }
+        if !seen_window {
+            out.push(format!("reduce_window_opacity={reduce_val}"));
+        }
+        if !seen_menu {
+            out.push(format!("reduce_menu_opacity={reduce_val}"));
+        }
+    }
+
+    let mut rendered = out.join("\n");
+    if !rendered.ends_with('\n') {
+        rendered.push('\n');
+    }
+    rendered
 }
 
 /// Renders the default Acrylic design tokens CSS for `mode` directly from
 /// [`AcrylicConfig::kanso_default`], avoiding duplicated fallback token strings in UI crates.
 pub fn render_default_tokens_css(mode: ThemeMode) -> String {
     let cfg = AcrylicConfig::kanso_default(mode);
-    let bg_alpha = cfg.surface_opacity.clamp(0.35, 1.00);
+    let bg_alpha = cfg.surface_opacity.clamp(0.00, 1.00);
     let inner_alpha = cfg.inner_surface_opacity.clamp(0.00, 1.00);
     let (bar_alpha, popover_alpha) = derived_token_alphas(bg_alpha);
     render_tokens_css(
@@ -1796,9 +1897,9 @@ mod tests {
     fn focused_window_always_stays_opaque_and_defaults_have_shadow_4() {
         let mut cfg = AcrylicConfig::kanso_default(ThemeMode::Dark);
         assert_eq!(cfg.shadow_radius, 4);
-        assert!((cfg.kawase_offset - 1.00).abs() < 1e-6);
-        assert_eq!(cfg.kawase_iterations, 2);
-        assert_eq!(cfg.kawase_degrade, 6);
+        assert!((cfg.kawase_offset - 2.00).abs() < 1e-6);
+        assert_eq!(cfg.kawase_iterations, 3);
+        assert_eq!(cfg.kawase_degrade, 3);
         assert!((cfg.noise_strength - 0.015).abs() < 1e-6);
         assert!((cfg.surface_opacity - 0.50).abs() < 1e-6);
         assert!((cfg.inner_surface_opacity - 0.35).abs() < 1e-6);
@@ -1868,7 +1969,6 @@ mod tests {
 
         let mut cfg = load_acrylic_config(&paths);
         cfg.corner_radius = 14;
-        cfg.outline_width = 2.5;
         cfg.shadow_radius = 6;
         cfg.window_opacity = 0.82;
         cfg.inner_surface_opacity = 0.45;
@@ -1901,12 +2001,11 @@ mod tests {
         );
         assert_eq!(
             get_key(&wf, "pixdecor", "outline_width").as_deref(),
-            Some("2.5")
+            Some("1.0")
         );
 
         let reloaded = load_acrylic_config(&paths);
         assert_eq!(reloaded.corner_radius, 14);
-        assert!((reloaded.outline_width - 2.5).abs() < 1e-6);
         assert_eq!(reloaded.shadow_radius, 6);
         assert!((reloaded.window_opacity - 0.82).abs() < 1e-4);
         assert!((reloaded.inner_surface_opacity - 0.45).abs() < 1e-4);
@@ -1950,14 +2049,18 @@ mod tests {
         // Applying Performance removes all transparency across CSS tokens, pixdecor, foot, and unfocused window opacity
         cfg.apply_preset(AcrylicPreset::Performance);
         cfg.corner_radius = 0;
-        cfg.outline_width = 0.0;
         cfg.shadow_radius = 0;
         apply_acrylic_config(&paths, &cfg, false).unwrap();
 
         let wf_perf = fs::read_to_string(paths.wayfire_ini()).unwrap();
+        // Fixed 1.0px outline keeps overlay_engine enabled even when corners/shadow are 0.
         assert_eq!(
             get_key(&wf_perf, "pixdecor", "overlay_engine").as_deref(),
-            Some("none")
+            Some("rounded_corners")
+        );
+        assert_eq!(
+            get_key(&wf_perf, "pixdecor", "outline_width").as_deref(),
+            Some("1.0")
         );
         let fg = RgbaColor::from_wayfire_str(&get_key(&wf_perf, "pixdecor", "fg_color").unwrap())
             .unwrap();
@@ -2129,17 +2232,17 @@ mod tests {
             assert_eq!(preset.dark_color().contrasting_fg_hex(), "#141414");
         }
 
-        // Default is Cobalt adaptive pair
+        // Default is Iris adaptive pair
         let dark_def = AcrylicConfig::kanso_default(ThemeMode::Dark);
-        assert_eq!(dark_def.active_accent().to_hex_upper(), "#60A5FA");
-        assert_eq!(dark_def.accent_light.to_hex_upper(), "#2563EB");
-        assert_eq!(dark_def.active_accent_preset(), Some(AccentPreset::Cobalt));
+        assert_eq!(dark_def.active_accent().to_hex_upper(), "#A78BFA");
+        assert_eq!(dark_def.accent_light.to_hex_upper(), "#6D28D9");
+        assert_eq!(dark_def.active_accent_preset(), Some(AccentPreset::Iris));
         assert!(!dark_def.accent_same_for_both);
 
         let light_def = AcrylicConfig::kanso_default(ThemeMode::Light);
-        assert_eq!(light_def.active_accent().to_hex_upper(), "#2563EB");
-        assert_eq!(light_def.accent_dark.to_hex_upper(), "#60A5FA");
-        assert_eq!(light_def.active_accent_preset(), Some(AccentPreset::Cobalt));
+        assert_eq!(light_def.active_accent().to_hex_upper(), "#6D28D9");
+        assert_eq!(light_def.accent_dark.to_hex_upper(), "#A78BFA");
+        assert_eq!(light_def.active_accent_preset(), Some(AccentPreset::Iris));
     }
 
     #[test]
@@ -2262,9 +2365,60 @@ mod tests {
     }
 
     #[test]
+    fn kvantum_opacity_syncs_from_surface_opacity_and_opaque_preset() {
+        let tmp = TempDir::new().unwrap();
+        let paths = KansoPaths::new(tmp.path().join("home"), tmp.path().join("sys"));
+        fs::create_dir_all(paths.kanso_dir()).unwrap();
+        fs::write(paths.theme_state(), "dark\n").unwrap();
+        fs::write(paths.tokens_dark_css(), "").unwrap();
+        fs::write(paths.tokens_light_css(), "").unwrap();
+
+        for (dark, name) in [(true, "KansoAcrylicDark"), (false, "KansoAcrylicLight")] {
+            let sys_dir = paths.kvantum_system_theme_dir(dark);
+            fs::create_dir_all(&sys_dir).unwrap();
+            fs::write(
+                sys_dir.join(format!("{name}.kvconfig")),
+                "[%General]\ntranslucent_windows=true\nreduce_window_opacity=50\nreduce_menu_opacity=50\n\n[Menu]\nframe.top=10\n",
+            )
+            .unwrap();
+            fs::write(sys_dir.join(format!("{name}.svg")), "<svg/>\n").unwrap();
+        }
+
+        let mut cfg = AcrylicConfig::kanso_default(ThemeMode::Dark);
+        cfg.surface_opacity = 0.70;
+        apply_acrylic_config(&paths, &cfg, false).unwrap();
+
+        let dark_kv = fs::read_to_string(
+            paths
+                .kvantum_user_theme_dir(true)
+                .join("KansoAcrylicDark.kvconfig"),
+        )
+        .unwrap();
+        assert!(dark_kv.contains("translucent_windows=true\n"));
+        assert!(dark_kv.contains("reduce_window_opacity=30\n"));
+        assert!(dark_kv.contains("reduce_menu_opacity=30\n"));
+        assert!(dark_kv.contains("[Menu]\nframe.top=10\n"));
+        assert!(paths
+            .kvantum_user_theme_dir(true)
+            .join("KansoAcrylicDark.svg")
+            .exists());
+
+        cfg.apply_preset(AcrylicPreset::Performance);
+        apply_acrylic_config(&paths, &cfg, false).unwrap();
+        let opaque_kv = fs::read_to_string(
+            paths
+                .kvantum_user_theme_dir(false)
+                .join("KansoAcrylicLight.kvconfig"),
+        )
+        .unwrap();
+        assert!(opaque_kv.contains("translucent_windows=false\n"));
+        assert!(opaque_kv.contains("reduce_window_opacity=0\n"));
+        assert!(opaque_kv.contains("reduce_menu_opacity=0\n"));
+    }
+
+    #[test]
     fn pixdecor_1px_outline_colors_follow_dark_and_light_modes() {
-        assert!((AcrylicConfig::kanso_default(ThemeMode::Dark).outline_width - 1.0).abs() < 1e-6);
-        assert!((AcrylicConfig::kanso_default(ThemeMode::Light).outline_width - 1.0).abs() < 1e-6);
+        assert!((FIXED_OUTLINE_WIDTH - 1.0).abs() < 1e-6);
 
         let tmp = TempDir::new().unwrap();
         let paths = KansoPaths::new(tmp.path(), tmp.path());
@@ -2363,15 +2517,53 @@ mod tests {
     #[test]
     fn default_acrylic_settings_match_standard_preset() {
         let dark = AcrylicConfig::kanso_default(ThemeMode::Dark);
+        assert!((dark.kawase_offset - 2.00).abs() < 1e-6);
+        assert_eq!(dark.kawase_iterations, 3);
+        assert_eq!(dark.kawase_degrade, 3);
         assert_eq!(dark.tint_color.to_wayfire_str(), "0.000 0.000 0.000 1.000");
         assert!((dark.tint_alpha - 0.60).abs() < 1e-6);
         assert!((dark.noise_strength - 0.015).abs() < 1e-6);
+        assert_eq!(dark.active_accent_preset(), Some(AccentPreset::Iris));
         assert_eq!(dark.detect_preset(), Some(AcrylicPreset::Standard));
 
         let light = AcrylicConfig::kanso_default(ThemeMode::Light);
+        assert!((light.kawase_offset - 2.00).abs() < 1e-6);
+        assert_eq!(light.kawase_iterations, 3);
+        assert_eq!(light.kawase_degrade, 3);
         assert_eq!(light.tint_color.to_wayfire_str(), "0.957 0.965 0.980 1.000");
         assert!((light.tint_alpha - 0.00).abs() < 1e-6);
         assert!((light.noise_strength - 0.015).abs() < 1e-6);
+        assert_eq!(light.active_accent_preset(), Some(AccentPreset::Iris));
         assert_eq!(light.detect_preset(), Some(AcrylicPreset::Standard));
+    }
+
+    #[test]
+    fn surface_opacity_allows_zero_percent_end_to_end() {
+        let tmp = TempDir::new().unwrap();
+        let paths = KansoPaths::new(tmp.path().join("home"), tmp.path().join("sys"));
+        fs::create_dir_all(paths.kanso_dir()).unwrap();
+        fs::create_dir_all(paths.foot_theme_dark().parent().unwrap()).unwrap();
+        fs::write(paths.theme_state(), "dark\n").unwrap();
+        fs::write(paths.tokens_dark_css(), "").unwrap();
+        fs::write(paths.tokens_light_css(), "").unwrap();
+        fs::write(paths.foot_theme_dark(), "[colors-dark]\nalpha=0.56\n").unwrap();
+
+        let mut cfg = AcrylicConfig::kanso_default(ThemeMode::Dark);
+        cfg.surface_opacity = 0.0;
+        apply_acrylic_config(&paths, &cfg, false).unwrap();
+
+        let reloaded = load_acrylic_config(&paths);
+        assert!((reloaded.surface_opacity - 0.0).abs() < 1e-6);
+
+        let dark_tokens = fs::read_to_string(paths.tokens_dark_css()).unwrap();
+        assert!((read_token_alpha(&dark_tokens, "kanso_bg").unwrap() - 0.0).abs() < 1e-4);
+        assert!((read_token_alpha(&dark_tokens, "kanso_bg_bar").unwrap() - 0.0).abs() < 1e-4);
+        assert!((read_token_alpha(&dark_tokens, "kanso_bg_popover").unwrap() - 0.0).abs() < 1e-4);
+
+        let foot_dark = fs::read_to_string(paths.foot_theme_dark()).unwrap();
+        assert_eq!(
+            get_key(&foot_dark, "colors-dark", "alpha").as_deref(),
+            Some("0.00")
+        );
     }
 }

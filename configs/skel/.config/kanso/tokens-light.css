@@ -13,8 +13,8 @@
 @define-color kanso_top_bevel          rgba(255, 255, 255, 0.78);
 @define-color kanso_top_bevel_inactive rgba(255, 255, 255, 0.42);
 @define-color kanso_hover        rgba(0, 0, 0, 0.06);
-@define-color kanso_active       rgba(37, 99, 235, 0.16);
-@define-color kanso_accent       #2563eb;
+@define-color kanso_active       rgba(109, 40, 217, 0.16);
+@define-color kanso_accent       #6d28d9;
 @define-color kanso_accent_fg    #ffffff;
 @define-color kanso_fg           #181818;
 @define-color kanso_fg_muted     #5c5c5c;

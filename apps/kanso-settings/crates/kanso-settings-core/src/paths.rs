@@ -93,6 +93,28 @@ impl KansoPaths {
         self.config_dir().join("qt6ct").join("qt6ct.conf")
     }
 
+    pub fn kvantum_user_theme_dir(&self, dark: bool) -> PathBuf {
+        let name = if dark {
+            "KansoAcrylicDark"
+        } else {
+            "KansoAcrylicLight"
+        };
+        self.config_dir().join("Kvantum").join(name)
+    }
+
+    pub fn kvantum_system_theme_dir(&self, dark: bool) -> PathBuf {
+        let name = if dark {
+            "KansoAcrylicDark"
+        } else {
+            "KansoAcrylicLight"
+        };
+        self.sys_root
+            .join("usr")
+            .join("share")
+            .join("Kvantum")
+            .join(name)
+    }
+
     pub fn fontconfig_xml(&self) -> PathBuf {
         self.config_dir().join("fontconfig").join("fonts.conf")
     }
