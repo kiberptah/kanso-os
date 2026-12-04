@@ -1,5 +1,5 @@
 diff --git a/plugins/common/move-drag-interface.cpp b/plugins/common/move-drag-interface.cpp
-index 4043d0d7..a68f1471 100644
+index 4043d0d7..fae11760 100644
 --- a/plugins/common/move-drag-interface.cpp
 +++ b/plugins/common/move-drag-interface.cpp
 @@ -6,7 +6,9 @@
@@ -31,25 +31,22 @@ index 4043d0d7..a68f1471 100644
      scale_around_grab_t() : transformer_base_node_t(false)
      {}
  
-@@ -76,11 +90,29 @@ class scale_around_grab_t : public wf::scene::transformer_base_node_t
+@@ -76,11 +90,26 @@ class scale_around_grab_t : public wf::scene::transformer_base_node_t
          return "move-drag";
      }
  
 +    wf::pointf_t effective_relative_grab(const wf::geometry_t& bbox) const
 +    {
-+        wf::pointf_t rel = relative_grab;
 +        if (pinned_wm_top_offset.has_value() && (bbox.height > 0.0))
 +        {
 +            if (auto v = view.lock())
 +            {
-+                const auto wm = v->get_geometry();
-+                const double wm_offset_y = wm.y - bbox.y;
-+                const double target_bbox_offset_y = *pinned_wm_top_offset + wm_offset_y;
-+                rel.y = std::clamp(target_bbox_offset_y / bbox.height, 0.0, 1.0);
++                return compute_effective_relative_grab(
++                    relative_grab, bbox, v->get_geometry(), pinned_wm_top_offset);
 +            }
 +        }
 +
-+        return rel;
++        return relative_grab;
 +    }
 +
      wf::pointf_t scale_around_grab(wf::pointf_t point, double factor)
@@ -63,7 +60,7 @@ index 4043d0d7..a68f1471 100644
  
          return {
              (point.x - gx) * factor + gx,
-@@ -103,7 +135,7 @@ class scale_around_grab_t : public wf::scene::transformer_base_node_t
+@@ -103,7 +132,7 @@ class scale_around_grab_t : public wf::scene::transformer_base_node_t
          auto bbox = get_children_bounding_box();
          double w  = bbox.width / scale_factor;
          double h  = bbox.height / scale_factor;
@@ -72,7 +69,7 @@ index 4043d0d7..a68f1471 100644
      }
  
      class render_instance_t :
-@@ -361,6 +393,7 @@ void core_drag_t::start_drag(wayfire_toplevel_view grab_view, wf::pointf_t relat
+@@ -361,6 +390,7 @@ void core_drag_t::start_drag(wayfire_toplevel_view grab_view, wf::pointf_t relat
          auto tr = std::make_shared<scale_around_grab_t>();
          dragged.transformer = {tr};
  
@@ -80,7 +77,7 @@ index 4043d0d7..a68f1471 100644
          tr->relative_grab = find_relative_grab(
              wf::view_bounding_box_up_to(v, "wobbly"), rel_grab_pos);
          tr->grab_position = *tentative_grab_position;
-@@ -429,6 +462,38 @@ void core_drag_t::handle_motion(wf::pointf_t to)
+@@ -429,6 +459,38 @@ void core_drag_t::handle_motion(wf::pointf_t to)
                  set_tiled_wobbly(v.view, false);
              }
  
@@ -104,7 +101,7 @@ index 4043d0d7..a68f1471 100644
 +                            continue;
 +                        }
 +
-+                        const auto old_bbox = wf::view_bounding_box_up_to(v.view, "wobbly");
++                        const auto old_bbox = v.transformer->get_children_bounding_box();
 +                        const auto old_wm   = v.view->get_geometry();
 +                        const double grab_local_y  = old_bbox.y + v.transformer->relative_grab.y * old_bbox.height;
 +                        const double wm_top_offset = grab_local_y - old_wm.y;
@@ -119,29 +116,29 @@ index 4043d0d7..a68f1471 100644
              update_current_output(to);
              snap_off_signal data;
              data.focus_output = current_output;
-@@ -476,8 +541,10 @@ void core_drag_t::handle_input_released()
+@@ -476,8 +538,10 @@ void core_drag_t::handle_input_released()
      data.grab_position = priv->all_views.front().transformer->grab_position;
      for (auto& v : priv->all_views)
      {
 +        auto rel = v.transformer->effective_relative_grab(
-+            wf::view_bounding_box_up_to(v.view, "wobbly"));
++            v.transformer->get_children_bounding_box());
          data.all_views.push_back(
 -            {v.view, v.transformer->relative_grab});
 +            {v.view, rel, v.transformer->pinned_wm_top_offset});
      }
  
      data.main_view = this->view;
-@@ -492,7 +559,8 @@ void core_drag_t::handle_input_released()
+@@ -492,7 +556,8 @@ void core_drag_t::handle_input_released()
      for (auto& v : priv->all_views)
      {
          auto grab_position = v.transformer->grab_position;
 -        auto rel_pos = v.transformer->relative_grab;
 +        auto rel_pos = v.transformer->effective_relative_grab(
-+            wf::view_bounding_box_up_to(v.view, "wobbly"));
++            v.transformer->get_children_bounding_box());
  
          // Restore view to where it was before
          wf::scene::set_node_enabled(v.view->get_transformed_node(), true);
-@@ -629,6 +697,10 @@ void adjust_view_on_output(drag_done_signal *ev)
+@@ -629,6 +694,10 @@ void adjust_view_on_output(drag_done_signal *ev)
          auto wm   = v.view->get_geometry();
  
          wf::pointf_t wm_offset = wf::origin(wm) + -wf::origin(bbox);
@@ -152,7 +149,7 @@ index 4043d0d7..a68f1471 100644
          bbox = wf::move_drag::find_geometry_around(
              wf::fdimensions(bbox), grab, v.relative_grab);
  
-@@ -640,6 +712,16 @@ void adjust_view_on_output(drag_done_signal *ev)
+@@ -640,6 +709,16 @@ void adjust_view_on_output(drag_done_signal *ev)
          } else if (v.view->pending_tiled_edges())
          {
              wf::get_core().default_wm->tile_request(v.view, v.view->pending_tiled_edges(), target_ws);
@@ -169,7 +166,7 @@ index 4043d0d7..a68f1471 100644
          }
  
          // check focus timestamp and select the last focused view to (re)focus
-@@ -670,6 +752,18 @@ void adjust_view_on_snap_off(wayfire_toplevel_view view)
+@@ -670,6 +749,18 @@ void adjust_view_on_snap_off(wayfire_toplevel_view view)
  {
      if (view->pending_tiled_edges() && !view->pending_fullscreen())
      {
@@ -189,7 +186,7 @@ index 4043d0d7..a68f1471 100644
      }
  }
 diff --git a/plugins/common/wayfire/plugins/common/move-drag-interface.hpp b/plugins/common/wayfire/plugins/common/move-drag-interface.hpp
-index d774af98..8de7fa69 100644
+index d774af98..78835009 100644
 --- a/plugins/common/wayfire/plugins/common/move-drag-interface.hpp
 +++ b/plugins/common/wayfire/plugins/common/move-drag-interface.hpp
 @@ -2,7 +2,10 @@
@@ -216,7 +213,7 @@ index d774af98..8de7fa69 100644
      };
  
      /** All views which were dragged. */
-@@ -148,8 +157,104 @@ struct drag_options_t
+@@ -148,8 +157,130 @@ struct drag_options_t
      bool join_views = false;
  
      double initial_scale = 1.0;
@@ -241,8 +238,8 @@ index d774af98..8de7fa69 100644
 +    std::optional<double> pinned_wm_top_offset;
 +    wf::pointf_t wm_offset;
 +    wf::dimensionsf_t bbox_padding;
-+};
-+
+ };
+ 
 +struct snap_off_geometry_result_t
 +{
 +    /**
@@ -256,8 +253,34 @@ index d774af98..8de7fa69 100644
 +     * the resize so height reduction visually cuts from the bottom.
 +     */
 +    bool cut_from_bottom = false;
- };
- 
++};
++
++/**
++ * Compute the effective relative grab point for a dragged view given its
++ * untransformed (pre-drag-transformer) bounding box and WM geometry.
++ *
++ * Callers MUST pass the view's untransformed child bounding box (e.g.
++ * scale_around_grab_t::get_children_bounding_box()) rather than a bounding box
++ * that includes the active move-drag transformer; otherwise wm.y - bbox.y
++ * mixes the view's pre-drag WM origin with the dragged screen position.
++ */
++inline wf::pointf_t compute_effective_relative_grab(
++    wf::pointf_t relative_grab,
++    const wf::geometry_t& untransformed_bbox,
++    const wf::geometry_t& wm_geometry,
++    std::optional<double> pinned_wm_top_offset)
++{
++    wf::pointf_t rel = relative_grab;
++    if (pinned_wm_top_offset.has_value() && (untransformed_bbox.height > 0.0))
++    {
++        const double wm_offset_y = wm_geometry.y - untransformed_bbox.y;
++        const double target_bbox_offset_y = *pinned_wm_top_offset + wm_offset_y;
++        rel.y = std::clamp(target_bbox_offset_y / untransformed_bbox.height, 0.0, 1.0);
++    }
++
++    return rel;
++}
++
 +/**
 + * Compute snap-off target geometry adjustments when moving a tiled or maximized view:
 + * - Tiled (non-maximized): if the previous windowed size is not smaller than the
@@ -506,16 +529,17 @@ index 00000000..8db47e2a
 +test('Move snap-off geometry test', move_snap_off_test)
 diff --git a/test/plugins/move/snap-off-test.cpp b/test/plugins/move/snap-off-test.cpp
 new file mode 100644
-index 00000000..f2ae4649
+index 00000000..ceea48e6
 --- /dev/null
 +++ b/test/plugins/move/snap-off-test.cpp
-@@ -0,0 +1,206 @@
+@@ -0,0 +1,253 @@
 +#define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 +#include <doctest/doctest.h>
 +
 +#include <wlr/util/edges.h>
 +#include <wayfire/plugins/common/move-drag-interface.hpp>
 +
++using wf::move_drag::compute_effective_relative_grab;
 +using wf::move_drag::compute_snap_off_geometry;
 +
 +namespace
@@ -714,5 +738,51 @@ index 00000000..f2ae4649
 +        REQUIRE(over_limit.override_geometry.has_value());
 +        CHECK(over_limit.override_geometry->width == doctest::Approx(1440.0));
 +        CHECK(over_limit.override_geometry->height == doctest::Approx(775.0));
++    }
++}
++
++TEST_CASE("Effective relative grab keeps WM top pinned at drop position using untransformed bbox")
++{
++    const wf::pointf_t initial_rel{0.3, 0.015};
++
++    SUBCASE("Without pinned_wm_top_offset relative grab is unchanged")
++    {
++        const wf::geometry_t wm{240, 300, 1000, 600};
++        const auto rel = compute_effective_relative_grab(initial_rel, wm, wm, std::nullopt);
++        CHECK(rel.x == doctest::Approx(initial_rel.x));
++        CHECK(rel.y == doctest::Approx(initial_rel.y));
++    }
++
++    SUBCASE("Restored windowed WM origin below drop cursor does not jump header above viewport")
++    {
++        // Window was previously floating at y=300, maximized, dragged to grab.y=80, and released.
++        // Using the untransformed child bbox (same origin as wm) keeps drop target.y = grab.y - 15 = 65.
++        const wf::geometry_t wm{240, 300, 1000, 600};
++        const wf::geometry_t untransformed_bbox = wm;
++        const double pinned_top = 15.0;
++        const double grab_y     = 80.0;
++
++        const auto rel = compute_effective_relative_grab(initial_rel, untransformed_bbox, wm, pinned_top);
++        CHECK(rel.x == doctest::Approx(initial_rel.x));
++        CHECK(rel.y == doctest::Approx(15.0 / 600.0));
++
++        const double wm_offset_y = wm.y - untransformed_bbox.y;
++        const double drop_y      = (grab_y - rel.y * untransformed_bbox.height) + wm_offset_y;
++        CHECK(drop_y == doctest::Approx(65.0));
++    }
++
++    SUBCASE("CSD or SSD shadow padding above WM top is preserved on release")
++    {
++        const wf::geometry_t wm{240, 300, 1000, 600};
++        const wf::geometry_t untransformed_bbox{220, 274, 1040, 652}; // 26px top shadow
++        const double pinned_top = 18.0;
++        const double grab_y     = 90.0;
++
++        const auto rel = compute_effective_relative_grab(initial_rel, untransformed_bbox, wm, pinned_top);
++        CHECK(rel.y == doctest::Approx((18.0 + 26.0) / 652.0));
++
++        const double wm_offset_y = wm.y - untransformed_bbox.y;
++        const double drop_y      = (grab_y - rel.y * untransformed_bbox.height) + wm_offset_y;
++        CHECK(drop_y == doctest::Approx(72.0));
 +    }
 +}

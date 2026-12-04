@@ -1,0 +1,1 @@
+- **wayfire:** Fix window jump (including header jumping above the screen viewport) when releasing a dragged maximized/tiled window by computing `effective_relative_grab` and snap-off top offset from the untransformed `scale_around_grab_t::get_children_bounding_box()` instead of `view_bounding_box_up_to(..., "wobbly")` while the drag transformer is still attached.
