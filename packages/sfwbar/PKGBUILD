@@ -20,12 +20,15 @@
 #   - taskbar-minimize-rect.patch: report each window's taskbar icon rectangle
 #     via wlr-foreign-toplevel-management set_rectangle so Wayfire scales
 #     minimized/restored windows cleanly into and from their taskbar app icon
+#   - showdesktop-wayfire-ipc.patch: route both the Show Desktop corner widget
+#     and taskbar context menu Show Desktop action through Wayfire's unified
+#     wm-actions/toggle_showdesktop IPC handler
 # Note: Rework/drop window-previews.patch (and taskbar-dnd.patch) if upstream sfwbar
 # implements native live hover previews / Wayland live drag-reordering.
 
 pkgname=sfwbar
 pkgver=1.0_beta17
-pkgrel=1.29
+pkgrel=1.30
 pkgdesc='S* Floating Window taskBar with Kanso OS live drag-reorder, hover window previews, and pinned apps'
 arch=('x86_64')
 url='https://github.com/LBCrion/sfwbar'
@@ -65,6 +68,7 @@ source=(
   'bar-tooltips.patch'
   'sni-pixmap.patch'
   'taskbar-minimize-rect.patch'
+  'showdesktop-wayfire-ipc.patch'
 )
 sha256sums=(
   'a4915bc7dd0873c45d0d6b01b070e39a91fd16cfadf730d6a9e48db68a8cd09e'
@@ -77,6 +81,7 @@ sha256sums=(
   'ff713e08f3a18118acbaa99b274bef3509e6b0bcb360bc0e650f77be558dce93'
   '03c3ef88d85faf7ba2f7d058da17194b9f47b2c862ef25c1b96bc22adcac36fc'
   'efd32b2029f3dccf2113ff1f1f9ff0b690b7c12b46ccacb93e910387b16fba2d'
+  'b92992240546343aa79f33ca5353d48b1f4ba72aa6e0236b32d171022a20f4b2'
 )
 
 prepare() {
@@ -91,6 +96,7 @@ prepare() {
   patch -Np1 -i "${srcdir}/bar-tooltips.patch"
   patch -Np1 -i "${srcdir}/sni-pixmap.patch"
   patch -Np1 -i "${srcdir}/taskbar-minimize-rect.patch"
+  patch -Np1 -i "${srcdir}/showdesktop-wayfire-ipc.patch"
 }
 
 build() {

@@ -1,0 +1,1 @@
+Unify Show Desktop state and logic across `Super+D`, the `sfwbar` Show Desktop corner widget, and the taskbar context menu via Wayfire `wm-actions/toggle_showdesktop`, using current-workspace-only forgiving snapshots so repeated toggles restore prior window stacking/focus while opening a new window leaves previously hidden windows minimized.

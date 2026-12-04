@@ -3,7 +3,7 @@
 
 pkgname=wayfire
 pkgver=0.11.0
-pkgrel=1.15
+pkgrel=1.16
 pkgdesc='3D Wayland compositor with Kanso OS Acrylic Kawase blur shader and ext-toplevel capture support'
 arch=('x86_64')
 url='https://wayfire.org/'
@@ -51,6 +51,7 @@ source=(
   'ext-toplevel-capture.patch'
   'grid-live-resize.patch'
   'move-snap-off-resize.patch'
+  'showdesktop-windows-behavior.patch'
 )
 b2sums=(
   'e647a8c659fdcad29dfdc3fdbf0041607030c79ba176e6eea6fcdca533feb56411ec7d86b12cc1372849c594e416b9a162d0466a553013827e3cfffa06db2e33'
@@ -63,6 +64,7 @@ b2sums=(
   '6672693112d349b8de47c0ccc86128eff3a483bfe278c032e882c4e482edcf29540d63141736f4b36cd72107bb92afc7e953d56c358bb936c1e5c50695c0d65c'
   'bc2aca0dd3ea029db509652b57ffe721187ec1c05b3c774a030d4bc65555c631a333e500ff2443e80ede90f96b7a472925bfc69b97e8ae4f833504773187bfd2'
   'e394e8e90c1a853a6d7d1ef4cfc142651c577225b778cdb1df8e96d7f88e6594951fba4f188909b779e6c20194d1d5499a4883befbdec16b3292c6c068916ca5'
+  'f363ec1883ea7879f660bdeccfe6c1ea0586734bd1e970ae2578028be7ad507f0b13a43577f099d8b498c01a9a59dc8438a3ff9df33dd59775a9e039ab4a821d'
 )
 
 prepare() {
@@ -91,6 +93,9 @@ prepare() {
 
   # Smart 3/4 snap-off sizing for tiled and maximized windows dragged from their state
   patch -Np1 -i "${srcdir}/move-snap-off-resize.patch"
+
+  # Unified per-workspace forgiving-snapshot Show Desktop behavior in wm-actions
+  patch -Np1 -i "${srcdir}/showdesktop-windows-behavior.patch"
 }
 
 build() {

@@ -1,0 +1,627 @@
+diff --git a/plugins/wm-actions/showdesktop-state.hpp b/plugins/wm-actions/showdesktop-state.hpp
+new file mode 100644
+index 0000000..754ca9d
+--- /dev/null
++++ b/plugins/wm-actions/showdesktop-state.hpp
+@@ -0,0 +1,187 @@
++#pragma once
++
++#include <algorithm>
++#include <cstdint>
++#include <map>
++#include <optional>
++#include <tuple>
++#include <unordered_set>
++#include <vector>
++
++namespace wf
++{
++namespace wm_actions
++{
++struct workspace_key_t
++{
++    int x = 0;
++    int y = 0;
++
++    bool operator<(const workspace_key_t& other) const
++    {
++        return std::tie(x, y) < std::tie(other.x, other.y);
++    }
++
++    bool operator==(const workspace_key_t& other) const
++    {
++        return x == other.x && y == other.y;
++    }
++};
++
++enum class showdesktop_action_kind_t
++{
++    NONE,
++    HIDE,
++    RESTORE,
++};
++
++struct showdesktop_action_t
++{
++    showdesktop_action_kind_t kind = showdesktop_action_kind_t::NONE;
++    // HIDE: view IDs to minimize (top-to-bottom stacking order).
++    // RESTORE: view IDs to unminimize (bottom-to-top so stacking order is preserved).
++    std::vector<uint32_t> view_ids;
++    // RESTORE: view ID to refocus after unminimizing, if still among restored views.
++    std::optional<uint32_t> focus_id;
++};
++
++struct showdesktop_snapshot_t
++{
++    // View IDs in top-to-bottom stacking order at hide time (index 0 = frontmost).
++    std::vector<uint32_t> hidden_ids;
++    std::optional<uint32_t> focused_id;
++};
++
++/**
++ * Per-output, per-workspace Show Desktop state machine ("forgiving snapshot" model):
++ *
++ * - When >= 1 non-minimized toplevel is visible on the current workspace:
++ *   minimize all visible toplevels on that workspace and store them (in stacking
++ *   order, plus the previously focused view ID) as that workspace's snapshot,
++ *   replacing any earlier snapshot for that workspace. Already-minimized windows
++ *   stay untouched and are excluded from the snapshot.
++ * - When 0 toplevels are visible on the current workspace:
++ *   restore only the still-minimized views from that workspace's saved snapshot
++ *   in reverse stacking order (bottom-to-top), refocus the saved focused view,
++ *   and consume the snapshot. Already-minimized windows stay minimized.
++ * - Opening a new window while the desktop is shown does NOT auto-restore hidden
++ *   windows and does NOT erase the saved snapshot until the next Hide overwrites it.
++ * - Manually unminimizing a single hidden view leaves the rest minimized and
++ *   prunes only that view from saved snapshots.
++ * - Switching workspaces leaves minimized windows untouched; each workspace
++ *   maintains its own independent snapshot.
++ */
++class showdesktop_state_t
++{
++  public:
++    showdesktop_action_t toggle(
++        workspace_key_t ws,
++        const std::vector<uint32_t>& visible_top_to_bottom,
++        const std::vector<uint32_t>& minimized_on_ws,
++        std::optional<uint32_t> active_focused_id)
++    {
++        if (!visible_top_to_bottom.empty())
++        {
++            for (uint32_t id : visible_top_to_bottom)
++            {
++                prune_view(id);
++            }
++
++            showdesktop_snapshot_t snap;
++            snap.hidden_ids = visible_top_to_bottom;
++            if (active_focused_id.has_value() &&
++                std::find(visible_top_to_bottom.begin(), visible_top_to_bottom.end(),
++                    *active_focused_id) != visible_top_to_bottom.end())
++            {
++                snap.focused_id = active_focused_id;
++            }
++
++            snapshots[ws] = std::move(snap);
++            return {showdesktop_action_kind_t::HIDE, visible_top_to_bottom, std::nullopt};
++        }
++
++        auto it = snapshots.find(ws);
++        if (it == snapshots.end())
++        {
++            return {};
++        }
++
++        const std::unordered_set<uint32_t> live_minimized(
++            minimized_on_ws.begin(), minimized_on_ws.end());
++
++        std::vector<uint32_t> restore_ids;
++        restore_ids.reserve(it->second.hidden_ids.size());
++        for (auto rit = it->second.hidden_ids.rbegin();
++             rit != it->second.hidden_ids.rend(); ++rit)
++        {
++            if (live_minimized.count(*rit))
++            {
++                restore_ids.push_back(*rit);
++            }
++        }
++
++        std::optional<uint32_t> focus_id;
++        if (it->second.focused_id.has_value() &&
++            std::find(restore_ids.begin(), restore_ids.end(),
++                *it->second.focused_id) != restore_ids.end())
++        {
++            focus_id = it->second.focused_id;
++        }
++
++        snapshots.erase(it);
++
++        if (restore_ids.empty())
++        {
++            return {};
++        }
++
++        return {showdesktop_action_kind_t::RESTORE, std::move(restore_ids), focus_id};
++    }
++
++    void on_view_unminimized(uint32_t view_id)
++    {
++        prune_view(view_id);
++    }
++
++    void on_view_unmapped(uint32_t view_id)
++    {
++        prune_view(view_id);
++    }
++
++    bool has_snapshot(workspace_key_t ws) const
++    {
++        auto it = snapshots.find(ws);
++        return it != snapshots.end() && !it->second.hidden_ids.empty();
++    }
++
++    void clear()
++    {
++        snapshots.clear();
++    }
++
++  private:
++    std::map<workspace_key_t, showdesktop_snapshot_t> snapshots;
++
++    void prune_view(uint32_t view_id)
++    {
++        for (auto it = snapshots.begin(); it != snapshots.end();)
++        {
++            auto& hidden = it->second.hidden_ids;
++            hidden.erase(std::remove(hidden.begin(), hidden.end(), view_id), hidden.end());
++            if (it->second.focused_id == view_id)
++            {
++                it->second.focused_id.reset();
++            }
++
++            if (hidden.empty())
++            {
++                it = snapshots.erase(it);
++            } else
++            {
++                ++it;
++            }
++        }
++    }
++};
++}
++}
+diff --git a/plugins/wm-actions/wm-actions.cpp b/plugins/wm-actions/wm-actions.cpp
+index 5d7c2bc..4af6fae 100644
+--- a/plugins/wm-actions/wm-actions.cpp
++++ b/plugins/wm-actions/wm-actions.cpp
+@@ -16,10 +16,10 @@
+ #include "wayfire/toplevel-view.hpp"
+ #include <wayfire/view-helpers.hpp>
+ #include "wayfire/window-manager.hpp"
++#include <unordered_map>
+ #include "wayfire/seat.hpp"
+-#include "wayfire/nonstd/reverse.hpp"
+ #include "wm-actions-signals.hpp"
+-#include "wayfire/nonstd/reverse.hpp"
++#include "showdesktop-state.hpp"
+ 
+ class always_on_top_root_node_t : public wf::scene::output_node_t
+ {
+@@ -35,7 +35,8 @@ class always_on_top_root_node_t : public wf::scene::output_node_t
+ class wayfire_wm_actions_output_t : public wf::per_output_plugin_instance_t
+ {
+     wf::scene::floating_inner_ptr always_above;
+-    bool showdesktop_active = false;
++    wf::wm_actions::showdesktop_state_t showdesktop_state;
++    bool restoring_showdesktop = false;
+ 
+     wf::option_wrapper_t<wf::activatorbinding_t> minimize{
+         "wm-actions/minimize"};
+@@ -142,7 +143,8 @@ class wayfire_wm_actions_output_t : public wf::per_output_plugin_instance_t
+ 
+     /**
+      * Ensures views marked as above are still above if they are minimized and
+-     * unminimized.
++     * unminimized, and prunes manually unminimized views from Show Desktop
++     * snapshots without auto-restoring other hidden views.
+      */
+     wf::signal::connection_t<wf::view_minimized_signal> on_view_minimized =
+         [=] (wf::view_minimized_signal *ev)
+@@ -156,49 +158,19 @@ class wayfire_wm_actions_output_t : public wf::per_output_plugin_instance_t
+         {
+             wf::scene::readd_front(always_above, ev->view->get_root_node());
+         }
+-    };
+ 
+-    void check_disable_showdesktop(wayfire_view view)
+-    {
+-        if ((view->role != wf::VIEW_ROLE_TOPLEVEL) || !view->is_mapped())
++        if (!restoring_showdesktop && !ev->view->minimized)
+         {
+-            return;
++            showdesktop_state.on_view_unminimized(ev->view->get_id());
+         }
+-
+-        disable_showdesktop();
+-    }
+-
+-    /**
+-     * Disables show desktop if the workspace is changed or any view is attached,
+-     * mapped or unminimized.
+-     */
+-    wf::signal::connection_t<wf::view_set_output_signal> view_set_output =
+-        [=] (wf::view_set_output_signal *ev)
+-    {
+-        check_disable_showdesktop(ev->view);
+     };
+ 
+-    wf::signal::connection_t<wf::view_mapped_signal> on_view_mapped = [=] (wf::view_mapped_signal *ev)
++    wf::signal::connection_t<wf::view_unmapped_signal> on_view_unmapped =
++        [=] (wf::view_unmapped_signal *ev)
+     {
+-        check_disable_showdesktop(ev->view);
+-    };
+-
+-    wf::signal::connection_t<wf::workspace_changed_signal> workspace_changed =
+-        [=] (wf::workspace_changed_signal *ev)
+-    {
+-        disable_showdesktop();
+-    };
+-
+-    wf::signal::connection_t<wf::view_minimized_signal> view_minimized = [=] (wf::view_minimized_signal *ev)
+-    {
+-        if ((ev->view->role != wf::VIEW_ROLE_TOPLEVEL) || !ev->view->is_mapped())
++        if (ev->view)
+         {
+-            return;
+-        }
+-
+-        if (!ev->view->minimized)
+-        {
+-            disable_showdesktop();
++            showdesktop_state.on_view_unmapped(ev->view->get_id());
+         }
+     };
+ 
+@@ -272,27 +244,105 @@ class wayfire_wm_actions_output_t : public wf::per_output_plugin_instance_t
+ 
+     bool on_toggle_showdesktop()
+     {
+-        showdesktop_active = !showdesktop_active;
++        auto wset = output->wset();
++        if (!wset)
++        {
++            return false;
++        }
++
++        const auto cur_ws = wset->get_current_workspace();
++        const wf::wm_actions::workspace_key_t ws_key{cur_ws.x, cur_ws.y};
+ 
+-        if (showdesktop_active)
++        auto visible_views = wset->get_views(
++            wf::WSET_CURRENT_WORKSPACE | wf::WSET_MAPPED_ONLY |
++            wf::WSET_EXCLUDE_MINIMIZED | wf::WSET_SORT_STACKING);
++
++        std::vector<uint32_t> visible_ids;
++        visible_ids.reserve(visible_views.size());
++        std::unordered_map<uint32_t, wayfire_toplevel_view> views_by_id;
++        for (auto& view : visible_views)
+         {
+-            for (auto& view : output->wset()->get_views())
++            if (!view || (view->role != wf::VIEW_ROLE_TOPLEVEL))
+             {
+-                if (!view->minimized)
++                continue;
++            }
++
++            visible_ids.push_back(view->get_id());
++            views_by_id.emplace(view->get_id(), view);
++        }
++
++        std::vector<uint32_t> minimized_ids;
++        if (visible_ids.empty())
++        {
++            auto all_ws_views = wset->get_views(
++                wf::WSET_CURRENT_WORKSPACE | wf::WSET_MAPPED_ONLY);
++            for (auto& view : all_ws_views)
++            {
++                if (!view || (view->role != wf::VIEW_ROLE_TOPLEVEL) || !view->minimized)
+                 {
+-                    wf::get_core().default_wm->minimize_request(view, true);
+-                    view->store_data(std::make_unique<wf::custom_data_t>(), "wm-actions-showdesktop");
++                    continue;
+                 }
++
++                minimized_ids.push_back(view->get_id());
++                views_by_id.emplace(view->get_id(), view);
+             }
++        }
+ 
+-            output->connect(&view_set_output);
+-            output->connect(&workspace_changed);
+-            output->connect(&view_minimized);
+-            output->connect(&on_view_mapped);
+-            return true;
++        std::optional<uint32_t> active_focus_id;
++        if (auto active = wf::toplevel_cast(wf::get_core().seat->get_active_view()))
++        {
++            active_focus_id = active->get_id();
+         }
+ 
+-        disable_showdesktop();
++        const auto action = showdesktop_state.toggle(
++            ws_key, visible_ids, minimized_ids, active_focus_id);
++
++        if (action.kind == wf::wm_actions::showdesktop_action_kind_t::HIDE)
++        {
++            for (uint32_t id : action.view_ids)
++            {
++                auto it = views_by_id.find(id);
++                if (it != views_by_id.end())
++                {
++                    wf::get_core().default_wm->minimize_request(it->second, true);
++                }
++            }
++        } else if (action.kind == wf::wm_actions::showdesktop_action_kind_t::RESTORE)
++        {
++            struct restore_guard_t
++            {
++                bool& flag;
++                explicit restore_guard_t(bool& f) : flag(f)
++                {
++                    flag = true;
++                }
++                ~restore_guard_t()
++                {
++                    flag = false;
++                }
++            } guard{restoring_showdesktop};
++
++            for (uint32_t id : action.view_ids)
++            {
++                auto it = views_by_id.find(id);
++                if (it != views_by_id.end())
++                {
++                    wf::get_core().default_wm->minimize_request(it->second, false);
++                }
++            }
++
++            if (action.focus_id.has_value())
++            {
++                auto it = views_by_id.find(*action.focus_id);
++                if ((it != views_by_id.end()) && it->second->is_mapped() && !it->second->minimized)
++                {
++                    if (wf::get_core().seat->get_active_view() != it->second)
++                    {
++                        wf::get_core().seat->focus_view(it->second);
++                    }
++                }
++            }
++        }
+ 
+         return true;
+     }
+@@ -351,25 +401,6 @@ class wayfire_wm_actions_output_t : public wf::per_output_plugin_instance_t
+         });
+     };
+ 
+-    void disable_showdesktop()
+-    {
+-        view_set_output.disconnect();
+-        workspace_changed.disconnect();
+-        view_minimized.disconnect();
+-
+-        auto views = output->wset()->get_views(wf::WSET_SORT_STACKING);
+-        for (auto& view : wf::reverse(views))
+-        {
+-            if (view->has_data("wm-actions-showdesktop"))
+-            {
+-                view->erase_data("wm-actions-showdesktop");
+-                wf::get_core().default_wm->minimize_request(view, false);
+-            }
+-        }
+-
+-        showdesktop_active = false;
+-    }
+-
+   public:
+     void init() override
+     {
+@@ -384,6 +415,7 @@ class wayfire_wm_actions_output_t : public wf::per_output_plugin_instance_t
+         output->add_activator(bring_to_front, &on_bring_to_front);
+         output->connect(&on_set_above_state_signal);
+         output->connect(&on_view_minimized);
++        output->connect(&on_view_unmapped);
+         wf::get_core().connect(&on_view_output_changed);
+     }
+ 
+@@ -522,6 +554,11 @@ class wayfire_wm_actions_t : public wf::plugin_interface_t,
+ 
+     wf::ipc_activator_t::handler_t on_toggle_showdesktop = [=] (wf::output_t *output, wayfire_view)
+     {
++        if (!output || !this->output_instance.count(output))
++        {
++            return false;
++        }
++
+         return this->output_instance[output]->on_toggle_showdesktop();
+     };
+ };
+diff --git a/test/plugins/meson.build b/test/plugins/meson.build
+index 6b1544d..cfde33b 100644
+--- a/test/plugins/meson.build
++++ b/test/plugins/meson.build
+@@ -1,2 +1,3 @@
+ subdir('command')
+ subdir('move')
++subdir('wm-actions')
+diff --git a/test/plugins/wm-actions/meson.build b/test/plugins/wm-actions/meson.build
+new file mode 100644
+index 0000000..c4b9f02
+--- /dev/null
++++ b/test/plugins/wm-actions/meson.build
+@@ -0,0 +1,8 @@
++wm_actions_showdesktop_test = executable(
++    'wm-actions-showdesktop-test',
++    'showdesktop-test.cpp',
++    include_directories: [include_directories('../../../plugins/wm-actions')],
++    dependencies: [doctest],
++    install: false)
++
++test('WM actions unified showdesktop test', wm_actions_showdesktop_test)
+diff --git a/test/plugins/wm-actions/showdesktop-test.cpp b/test/plugins/wm-actions/showdesktop-test.cpp
+new file mode 100644
+index 0000000..f0287da
+--- /dev/null
++++ b/test/plugins/wm-actions/showdesktop-test.cpp
+@@ -0,0 +1,149 @@
++#define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
++#include <doctest/doctest.h>
++
++#include "showdesktop-state.hpp"
++
++using wf::wm_actions::showdesktop_action_kind_t;
++using wf::wm_actions::showdesktop_state_t;
++using wf::wm_actions::workspace_key_t;
++
++TEST_CASE("Repeated toggle hides visible windows and restores exact prior state")
++{
++    showdesktop_state_t state;
++    const workspace_key_t ws{0, 0};
++
++    // Visible top-to-bottom: 10 (top/focused), 20 (middle), 30 (bottom); 40 already minimized.
++    auto hide = state.toggle(ws, {10, 20, 30}, {40}, 10);
++    CHECK(hide.kind == showdesktop_action_kind_t::HIDE);
++    CHECK(hide.view_ids == std::vector<uint32_t>{10, 20, 30});
++    CHECK(state.has_snapshot(ws));
++
++    // Repeated toggle restores only {30, 20, 10} in bottom-to-top order, leaving 40 minimized.
++    auto restore = state.toggle(ws, {}, {10, 20, 30, 40}, std::nullopt);
++    CHECK(restore.kind == showdesktop_action_kind_t::RESTORE);
++    CHECK(restore.view_ids == std::vector<uint32_t>{30, 20, 10});
++    CHECK(restore.focus_id == std::optional<uint32_t>{10});
++    CHECK_FALSE(state.has_snapshot(ws));
++
++    // Calling again with no visible windows and no snapshot is a no-op (does not unminimize 40).
++    auto noop = state.toggle(ws, {}, {40}, std::nullopt);
++    CHECK(noop.kind == showdesktop_action_kind_t::NONE);
++    CHECK(noop.view_ids.empty());
++}
++
++TEST_CASE("Preserves non-topmost focused view (e.g., always-on-top window above focused window)")
++{
++    showdesktop_state_t state;
++    const workspace_key_t ws{0, 0};
++
++    // 99 is always-on-top above 10, while 10 holds keyboard focus.
++    auto hide = state.toggle(ws, {99, 10, 20}, {}, 10);
++    CHECK(hide.kind == showdesktop_action_kind_t::HIDE);
++
++    auto restore = state.toggle(ws, {}, {99, 10, 20}, std::nullopt);
++    CHECK(restore.kind == showdesktop_action_kind_t::RESTORE);
++    CHECK(restore.view_ids == std::vector<uint32_t>{20, 10, 99});
++    CHECK(restore.focus_id == std::optional<uint32_t>{10});
++}
++
++TEST_CASE("Opening a new window after Show Desktop does not restore old windows; next toggle hides new window")
++{
++    showdesktop_state_t state;
++    const workspace_key_t ws{0, 0};
++
++    // Hide A(1) and B(2).
++    auto hide1 = state.toggle(ws, {1, 2}, {}, 1);
++    REQUIRE(hide1.kind == showdesktop_action_kind_t::HIDE);
++
++    // User opens new window D(50). Only D is visible; A & B remain minimized.
++    // Pressing Show Desktop while D is visible hides D and overwrites snapshot with {D}.
++    auto hide2 = state.toggle(ws, {50}, {1, 2}, 50);
++    CHECK(hide2.kind == showdesktop_action_kind_t::HIDE);
++    CHECK(hide2.view_ids == std::vector<uint32_t>{50});
++
++    // Next Show Desktop restores only D(50), NOT A(1) or B(2).
++    auto restore2 = state.toggle(ws, {}, {1, 2, 50}, std::nullopt);
++    CHECK(restore2.kind == showdesktop_action_kind_t::RESTORE);
++    CHECK(restore2.view_ids == std::vector<uint32_t>{50});
++    CHECK(restore2.focus_id == std::optional<uint32_t>{50});
++}
++
++TEST_CASE("Forgiving snapshot: opening and closing a temporary window keeps original snapshot intact")
++{
++    showdesktop_state_t state;
++    const workspace_key_t ws{0, 0};
++
++    auto hide1 = state.toggle(ws, {1, 2}, {}, 2);
++    REQUIRE(hide1.kind == showdesktop_action_kind_t::HIDE);
++
++    // Temporary window D(50) opens, then closes without Show Desktop being pressed.
++    state.on_view_unmapped(50);
++    CHECK(state.has_snapshot(ws));
++
++    // Desktop is empty again -> Show Desktop restores original {2, 1} with focus on 2.
++    auto restore = state.toggle(ws, {}, {1, 2}, std::nullopt);
++    CHECK(restore.kind == showdesktop_action_kind_t::RESTORE);
++    CHECK(restore.view_ids == std::vector<uint32_t>{2, 1});
++    CHECK(restore.focus_id == std::optional<uint32_t>{2});
++}
++
++TEST_CASE("Manually unminimizing one hidden window leaves others minimized and prunes only that view")
++{
++    showdesktop_state_t state;
++    const workspace_key_t ws{0, 0};
++
++    auto hide = state.toggle(ws, {1, 2, 3}, {}, 1);
++    REQUIRE(hide.kind == showdesktop_action_kind_t::HIDE);
++
++    // User clicks window 1 in taskbar to unminimize only 1.
++    state.on_view_unminimized(1);
++    CHECK(state.has_snapshot(ws));
++
++    // If user closes/minimizes 1 and toggles Show Desktop, remaining {3, 2} restore (without 1).
++    auto restore = state.toggle(ws, {}, {1, 2, 3}, std::nullopt);
++    CHECK(restore.kind == showdesktop_action_kind_t::RESTORE);
++    CHECK(restore.view_ids == std::vector<uint32_t>{3, 2});
++    CHECK_FALSE(restore.focus_id.has_value());
++}
++
++TEST_CASE("Closing a hidden window omits it cleanly on restore")
++{
++    showdesktop_state_t state;
++    const workspace_key_t ws{0, 0};
++
++    state.toggle(ws, {1, 2}, {}, 1);
++    state.on_view_unmapped(1);
++
++    auto restore = state.toggle(ws, {}, {2}, std::nullopt);
++    CHECK(restore.kind == showdesktop_action_kind_t::RESTORE);
++    CHECK(restore.view_ids == std::vector<uint32_t>{2});
++    CHECK_FALSE(restore.focus_id.has_value());
++}
++
++TEST_CASE("Workspaces maintain independent Show Desktop snapshots")
++{
++    showdesktop_state_t state;
++    const workspace_key_t ws0{0, 0};
++    const workspace_key_t ws1{1, 0};
++
++    auto h0 = state.toggle(ws0, {10, 11}, {}, 10);
++    CHECK(h0.kind == showdesktop_action_kind_t::HIDE);
++    CHECK(h0.view_ids == std::vector<uint32_t>{10, 11});
++
++    // Switch to ws1 and hide its windows independently.
++    auto h1 = state.toggle(ws1, {20}, {}, 20);
++    CHECK(h1.kind == showdesktop_action_kind_t::HIDE);
++    CHECK(h1.view_ids == std::vector<uint32_t>{20});
++
++    // Restore ws1 -> only ws1 windows restore; ws0 snapshot remains untouched.
++    auto r1 = state.toggle(ws1, {}, {20}, std::nullopt);
++    CHECK(r1.kind == showdesktop_action_kind_t::RESTORE);
++    CHECK(r1.view_ids == std::vector<uint32_t>{20});
++    CHECK(state.has_snapshot(ws0));
++
++    // Switch back to ws0 and restore ws0.
++    auto r0 = state.toggle(ws0, {}, {10, 11}, std::nullopt);
++    CHECK(r0.kind == showdesktop_action_kind_t::RESTORE);
++    CHECK(r0.view_ids == std::vector<uint32_t>{11, 10});
++    CHECK(r0.focus_id == std::optional<uint32_t>{10});
++}

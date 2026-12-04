@@ -1,0 +1,280 @@
+diff -ruN sfwbar-base/config/showdesktop.widget sfwbar-1.0_beta17/config/showdesktop.widget
+--- sfwbar-base/config/showdesktop.widget	2026-03-18 03:53:36.000000000 -0400
++++ sfwbar-1.0_beta17/config/showdesktop.widget	2026-12-04 10:08:53.056099345 -0500
+@@ -1,55 +1,13 @@
+ #Api2
+ 
+ Private {
+-
+-  Var FocusedWindow;
+-  Function ShowWindows() {
+-    Var i, wins;
+-
+-    wins = WidgetChildren("target");
+-    for(i = 0; i <ArraySize(wins); i=i+1)
+-      If WidgetState(wins[i], 1) {
+-        UserState(wins[i], "off");
+-        UnMinimize(wins[i]);
+-      }
+-    If FocusedWindow!='' {
+-      Focus(FocusEdWindow);
+-      FocusedWindow = '';
+-    }
+-
+-    UserState("off")
+-  }
+-
+-  Function HideWindows() {
+-    Var i, wins;
+-
+-    wins = WidgetChildren("target");
+-    for(i = 0; i <ArraySize(wins); i=i+1) {
+-      If WindowInfo(wins[i], "focused") & FocusedWindow=''
+-        FocusedWindow = wins[i];
+-      If !WindowInfo(wins[i], "minimized") {
+-        UserState(wins[i], "on");
+-        Minimize(wins[i]);
+-      }
+-    }
+-    UserState("on")
+-  }
+-
+   layout {
+     button "showdesktop" {
+       value = "user-desktop"
+       style = "showdesktop"
+       class = "module";
+-      tooltip = GT("Show Desktop")
+-      action = {
+-        if WidgetState(1)
+-          ShowWindows();
+-        else
+-          HideWindows();
+-      }
+-    }
+-    taskbar "target" {
+-      css = "* { -GtkWidget-visible: false; }"
++      tooltip = "Show Desktop (Super+D)"
++      action[LeftClick] = BarShowDesktop()
+     }
+   }
+ }
+diff -ruN sfwbar-base/src/actionlib.c sfwbar-1.0_beta17/src/actionlib.c
+--- sfwbar-base/src/actionlib.c	2026-12-04 10:07:22.195328380 -0500
++++ sfwbar-1.0_beta17/src/actionlib.c	2026-12-04 10:09:08.970518942 -0500
+@@ -11,6 +11,7 @@
+ #include "trigger.h"
+ #include "config/config.h"
+ #include "gui/bar.h"
++#include "gui/barmenu.h"
+ #include "gui/basewidget.h"
+ #include "gui/menu.h"
+ #include "gui/menuitem.h"
+@@ -160,6 +161,14 @@
+   return value_na;
+ }
+ 
++static value_t action_bar_show_desktop ( vm_t *vm, value_t p[], gint np )
++{
++  vm_param_check_np(vm, np, 0, "BarShowDesktop");
++  (void)p;
++  barmenu_show_desktop_toggle();
++  return value_na;
++}
++
+ static value_t action_config ( vm_t *vm, value_t p[], gint np )
+ {
+   vm_param_check_np(vm, np, 1, "Config");
+@@ -862,6 +871,7 @@
+   vm_func_add("menuitemclear", action_menuitemclear, TRUE, FALSE);
+   vm_func_add("menu", action_menu, TRUE, FALSE);
+   vm_func_add("taskbarmenu", action_taskbar_menu, TRUE, FALSE);
++  vm_func_add("barshowdesktop", action_bar_show_desktop, TRUE, FALSE);
+   vm_func_add("config", action_config, TRUE, FALSE);
+   vm_func_add("mapappid", action_map_appid, TRUE, TRUE);
+   vm_func_add("mapicon", action_map_icon, TRUE, TRUE);
+diff -ruN sfwbar-base/src/gui/barmenu.c sfwbar-1.0_beta17/src/gui/barmenu.c
+--- sfwbar-base/src/gui/barmenu.c	2026-12-04 10:07:22.202003640 -0500
++++ sfwbar-1.0_beta17/src/gui/barmenu.c	2026-12-04 10:08:53.015095687 -0500
+@@ -3,6 +3,11 @@
+  * Kanso OS — Empty-space taskbar context menu & quick actions for sfwbar.
+  */
+ 
++#include <errno.h>
++#include <string.h>
++#include <sys/socket.h>
++#include <sys/time.h>
++#include <sys/un.h>
+ #include <unistd.h>
+ #include <gdk/gdkwayland.h>
+ #include <wayland-client.h>
+@@ -320,10 +325,169 @@
+   barmenu_spawn_detached(argv);
+ }
+ 
++static gboolean barmenu_wayfire_write_all ( gint fd, const void *buf,
++    gsize len )
++{
++  const guint8 *p = buf;
++  gsize rem = len;
++
++  while(rem > 0)
++  {
++    gssize n = send(fd, p, rem, MSG_NOSIGNAL);
++    if(n < 0)
++    {
++      if(errno == EINTR)
++        continue;
++      return FALSE;
++    }
++    if(n == 0)
++      return FALSE;
++    p += (gsize)n;
++    rem -= (gsize)n;
++  }
++  return TRUE;
++}
++
++static gboolean barmenu_wayfire_read_all ( gint fd, void *buf, gsize len )
++{
++  guint8 *p = buf;
++  gsize rem = len;
++
++  while(rem > 0)
++  {
++    gssize n = recv(fd, p, rem, 0);
++    if(n < 0)
++    {
++      if(errno == EINTR)
++        continue;
++      return FALSE;
++    }
++    if(n == 0)
++      return FALSE;
++    p += (gsize)n;
++    rem -= (gsize)n;
++  }
++  return TRUE;
++}
++
++static gchar *barmenu_find_wayfire_socket ( void )
++{
++  const gchar *env_sock = g_getenv("WAYFIRE_SOCKET");
++  const gchar *runtime_dir;
++  const gchar *wl_display;
++  gchar *candidate;
++  GDir *dir;
++
++  if(env_sock && *env_sock && g_file_test(env_sock, G_FILE_TEST_EXISTS))
++    return g_strdup(env_sock);
++
++  runtime_dir = g_get_user_runtime_dir();
++  if(!runtime_dir || !*runtime_dir)
++    return NULL;
++
++  wl_display = g_getenv("WAYLAND_DISPLAY");
++  if(!wl_display || !*wl_display)
++    wl_display = "wayland-1";
++
++  candidate = g_strdup_printf("%s/wayfire-%s-.socket",
++      runtime_dir, wl_display);
++  if(g_file_test(candidate, G_FILE_TEST_EXISTS))
++    return candidate;
++  g_free(candidate);
++
++  dir = g_dir_open(runtime_dir, 0, NULL);
++  if(dir)
++  {
++    const gchar *name;
++    while((name = g_dir_read_name(dir)) != NULL)
++    {
++      if(g_str_has_prefix(name, "wayfire-") &&
++          g_str_has_suffix(name, ".socket"))
++      {
++        candidate = g_build_filename(runtime_dir, name, NULL);
++        g_dir_close(dir);
++        return candidate;
++      }
++    }
++    g_dir_close(dir);
++  }
++
++  return NULL;
++}
++
++static gboolean barmenu_wayfire_toggle_showdesktop ( void )
++{
++  static const gchar payload[] =
++      "{\"method\":\"wm-actions/toggle_showdesktop\",\"data\":{}}";
++  struct sockaddr_un addr;
++  struct timeval tv = { .tv_sec = 0, .tv_usec = 250000 };
++  gchar *sock_path;
++  gint fd;
++  guint32 req_len, resp_len_le, resp_len;
++  gchar *resp = NULL;
++  gboolean ok = FALSE;
++
++  sock_path = barmenu_find_wayfire_socket();
++  if(!sock_path)
++    return FALSE;
++
++  if(strlen(sock_path) >= sizeof(addr.sun_path))
++  {
++    g_free(sock_path);
++    return FALSE;
++  }
++
++  fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
++  if(fd < 0)
++  {
++    g_free(sock_path);
++    return FALSE;
++  }
++
++  setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
++  setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
++
++  memset(&addr, 0, sizeof(addr));
++  addr.sun_family = AF_UNIX;
++  g_strlcpy(addr.sun_path, sock_path, sizeof(addr.sun_path));
++  g_free(sock_path);
++
++  if(connect(fd, (struct sockaddr *)&addr, sizeof(addr)) != 0)
++  {
++    close(fd);
++    return FALSE;
++  }
++
++  req_len = GUINT32_TO_LE((guint32)(sizeof(payload) - 1));
++  if(barmenu_wayfire_write_all(fd, &req_len, sizeof(req_len)) &&
++      barmenu_wayfire_write_all(fd, payload, sizeof(payload) - 1) &&
++      barmenu_wayfire_read_all(fd, &resp_len_le, sizeof(resp_len_le)))
++  {
++    resp_len = GUINT32_FROM_LE(resp_len_le);
++    if(resp_len > 0 && resp_len <= 65536)
++    {
++      resp = g_malloc(resp_len + 1);
++      if(barmenu_wayfire_read_all(fd, resp, resp_len))
++      {
++        resp[resp_len] = '\0';
++        ok = (strstr(resp, "\"error\"") == NULL);
++      }
++      g_free(resp);
++    }
++  }
++
++  close(fd);
++  return ok;
++}
++
+ void barmenu_show_desktop_toggle ( void )
+ {
+   GList *wins, *iter, *visible = NULL;
+ 
++  barmenu_wl_flush();
++  if(barmenu_wayfire_toggle_showdesktop())
++    return;
++
+   wins = wintree_get_list();
+   for(iter = wins; iter; iter = g_list_next(iter))
+   {
