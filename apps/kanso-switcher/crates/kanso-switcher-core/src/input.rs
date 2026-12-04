@@ -134,6 +134,84 @@ pub fn map_evdev_key_event(code: u16, value: i32) -> Option<FallbackKeyAction> {
     }
 }
 
+/// Converts discrete or smooth pointer scroll events outside the switcher window
+/// into discrete selection steps (`StepDirection::Next` / `StepDirection::Prev`).
+#[derive(Debug, Default, Clone)]
+pub struct ScrollStepAccumulator {
+    accum: f64,
+}
+
+impl ScrollStepAccumulator {
+    pub fn reset(&mut self) {
+        self.accum = 0.0;
+    }
+
+    /// Handle a discrete scroll event (`Up`/`Left` -> `Prev`, `Down`/`Right` -> `Next`).
+    pub fn push_discrete(&mut self, dir: StepDirection) -> StepDirection {
+        self.accum = 0.0;
+        dir
+    }
+
+    /// Handle a smooth scroll delta `(dx, dy)` and optional `is_stop` flag.
+    ///
+    /// - A single full-detent wheel notch (`|axis| >= 0.999`, e.g. Wayland's `±1.5`
+    ///   per 15° click or `±1.0`) advances by exactly 1 step and clears the
+    ///   accumulator so consecutive wheel notches never drift into double steps.
+    /// - Smaller continuous deltas (touchpad / high-res wheel) accumulate until
+    ///   crossing `1.0` per step, resetting on direction reversal or scroll stop.
+    pub fn push_smooth(
+        &mut self,
+        dx: f64,
+        dy: f64,
+        is_stop: bool,
+    ) -> Option<(StepDirection, usize)> {
+        let axis = if dy.abs() > 0.001 {
+            dy
+        } else if dx.abs() > 0.001 {
+            dx
+        } else {
+            if is_stop {
+                self.accum = 0.0;
+            }
+            return None;
+        };
+
+        if self.accum != 0.0 && self.accum.signum() != axis.signum() {
+            self.accum = 0.0;
+        }
+
+        if axis.abs() >= 0.999 {
+            self.accum = 0.0;
+            let dir = if axis > 0.0 {
+                StepDirection::Next
+            } else {
+                StepDirection::Prev
+            };
+            return Some((dir, 1));
+        }
+
+        self.accum += axis;
+        let steps = self.accum.abs().floor() as usize;
+        if steps == 0 {
+            if is_stop {
+                self.accum = 0.0;
+            }
+            return None;
+        }
+
+        let dir = if self.accum > 0.0 {
+            StepDirection::Next
+        } else {
+            StepDirection::Prev
+        };
+        self.accum -= (steps as f64) * self.accum.signum();
+        if is_stop {
+            self.accum = 0.0;
+        }
+        Some((dir, steps))
+    }
+}
+
 #[cfg(target_os = "linux")]
 mod linux_evdev {
     use super::*;
@@ -575,5 +653,57 @@ mod tests {
         // KEY_TAB (15) must be ignored so Wayfire [command] never double-steps.
         assert_eq!(map_evdev_key_event(15, 1), None);
         assert_eq!(map_evdev_key_event(15, 0), None);
+    }
+
+    #[test]
+    fn scroll_step_accumulator_steps_one_per_mouse_notch_without_drift() {
+        let mut acc = ScrollStepAccumulator::default();
+        // Standard Wayland 15-degree mouse wheel produces dy = ±1.5 per detent.
+        for _ in 0..5 {
+            assert_eq!(
+                acc.push_smooth(0.0, 1.5, false),
+                Some((StepDirection::Next, 1))
+            );
+        }
+        for _ in 0..5 {
+            assert_eq!(
+                acc.push_smooth(0.0, -1.5, false),
+                Some((StepDirection::Prev, 1))
+            );
+        }
+        assert_eq!(acc.push_discrete(StepDirection::Next), StepDirection::Next);
+        assert_eq!(acc.push_discrete(StepDirection::Prev), StepDirection::Prev);
+    }
+
+    #[test]
+    fn scroll_step_accumulator_accumulates_fractional_deltas_and_resets_on_stop_or_reverse() {
+        let mut acc = ScrollStepAccumulator::default();
+        assert_eq!(acc.push_smooth(0.0, 0.4, false), None);
+        assert_eq!(acc.push_smooth(0.0, 0.4, false), None);
+        assert_eq!(
+            acc.push_smooth(0.0, 0.4, false),
+            Some((StepDirection::Next, 1))
+        );
+        // Remaining 0.2 residue is cleared on stop.
+        assert_eq!(acc.push_smooth(0.0, 0.0, true), None);
+        assert_eq!(acc.push_smooth(0.0, 0.85, false), None);
+
+        // Reversing direction clears positive residue immediately.
+        assert_eq!(acc.push_smooth(0.0, -0.6, false), None);
+        assert_eq!(
+            acc.push_smooth(0.0, -0.5, false),
+            Some((StepDirection::Prev, 1))
+        );
+
+        // Horizontal smooth deltas also work when dy is 0.
+        acc.reset();
+        assert_eq!(
+            acc.push_smooth(1.0, 0.0, false),
+            Some((StepDirection::Next, 1))
+        );
+        assert_eq!(
+            acc.push_smooth(-1.0, 0.0, false),
+            Some((StepDirection::Prev, 1))
+        );
     }
 }

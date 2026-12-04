@@ -1,0 +1,1 @@
+- feat(kanso-switcher): keep mouse-wheel scrolling inside the switcher window scrolling the viewport as before, while scrolling outside the switcher window steps the active window selection forward/backward like `Alt+Tab` / `Shift+Tab` in both vertical and horizontal layouts.

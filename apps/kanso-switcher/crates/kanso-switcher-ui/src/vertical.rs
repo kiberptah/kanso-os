@@ -10,7 +10,8 @@
 //!   subtle colorless hover highlight without altering keyboard selection,
 //!   left-click activates immediately, middle-click closes the clicked window,
 //!   right-click anywhere or click-outside cancels,
-//!   scroll wheel anywhere scrolls smoothly, zero tooltips.
+//!   scroll wheel inside the switcher window scrolls the list smoothly while
+//!   scroll wheel outside moves selection (like Alt+Tab / Shift+Tab), zero tooltips.
 //! - Top/bottom Up/Down overflow arrow bars with hidden-item counts and smooth
 //!   vertical gradient fade tapering edge items to full transparency.
 
@@ -36,7 +37,7 @@ use kanso_switcher_core::animation::{
 };
 use kanso_switcher_core::config::SwitcherConfig;
 use kanso_switcher_core::icon::DesktopIconIndex;
-use kanso_switcher_core::input::FallbackKeyAction;
+use kanso_switcher_core::input::{FallbackKeyAction, ScrollStepAccumulator};
 use kanso_switcher_core::model::{StepDirection, SwitcherSession};
 use kanso_switcher_core::paths::{KansoSwitcherPaths, ThemeMode};
 use kanso_switcher_core::vertical_layout::{
@@ -86,6 +87,7 @@ pub struct VerticalSwitcher {
     monitor_height: i32,
     visible: bool,
     drag_passthrough: bool,
+    outside_scroll_accum: ScrollStepAccumulator,
     opened_at: Option<Instant>,
 
     backdrop: Window,
@@ -310,6 +312,7 @@ impl VerticalSwitcher {
             monitor_height: 1080,
             visible: false,
             drag_passthrough: false,
+            outside_scroll_accum: ScrollStepAccumulator::default(),
             opened_at: None,
             backdrop,
             window,
@@ -428,12 +431,13 @@ impl VerticalSwitcher {
             });
         }
 
-        // Scroll anywhere on screen smoothly scrolls the vertical list.
+        // Scroll outside the switcher window steps selection like Tab / Shift+Tab;
+        // scroll inside the switcher window continues to scroll the list viewport.
         {
             let d = Rc::clone(ui);
             backdrop.connect_scroll_event(move |_, ev| {
-                if let Ok(state) = d.try_borrow() {
-                    return state.handle_scroll(ev);
+                if let Ok(mut state) = d.try_borrow_mut() {
+                    return state.handle_outside_scroll(ev);
                 }
                 glib::Propagation::Stop
             });
@@ -726,6 +730,7 @@ impl VerticalSwitcher {
         this.hovered_view_id = None;
         this.visible = true;
         this.drag_passthrough = drag_passthrough;
+        this.outside_scroll_accum.reset();
         this.opened_at = Some(Instant::now());
 
         if layer_shell::is_supported() {
@@ -809,6 +814,33 @@ impl VerticalSwitcher {
             _ => 0.0,
         };
         self.scroll_by(delta_px);
+        glib::Propagation::Stop
+    }
+
+    fn handle_outside_scroll(&mut self, ev: &EventScroll) -> glib::Propagation {
+        if !self.visible {
+            return glib::Propagation::Proceed;
+        }
+        match ev.direction() {
+            ScrollDirection::Up | ScrollDirection::Left => {
+                let dir = self.outside_scroll_accum.push_discrete(StepDirection::Prev);
+                self.step_selection(dir);
+            }
+            ScrollDirection::Down | ScrollDirection::Right => {
+                let dir = self.outside_scroll_accum.push_discrete(StepDirection::Next);
+                self.step_selection(dir);
+            }
+            ScrollDirection::Smooth => {
+                let (dx, dy) = ev.delta();
+                let is_stop = ev.is_scroll_stop_event();
+                if let Some((dir, steps)) = self.outside_scroll_accum.push_smooth(dx, dy, is_stop) {
+                    for _ in 0..steps {
+                        self.step_selection(dir);
+                    }
+                }
+            }
+            _ => {}
+        }
         glib::Propagation::Stop
     }
 
@@ -1685,6 +1717,7 @@ impl VerticalSwitcher {
         capture::stop_all_captures();
         self.visible = false;
         self.drag_passthrough = false;
+        self.outside_scroll_accum.reset();
         self.opened_at = None;
         self.session = None;
         self.layout = None;
