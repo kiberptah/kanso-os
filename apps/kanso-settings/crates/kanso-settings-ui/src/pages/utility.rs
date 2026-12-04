@@ -95,6 +95,8 @@ pub fn build_utility_page(cat: &'static UtilityCategory) -> BuiltPage {
         reload: Some(refresh_status),
         anchors: Default::default(),
     }
+    .with_anchor("status", &status_card)
+    .with_anchor("tools", &tools_card)
 }
 
 fn populate_status_async(container: &GtkBox, refresh_btn: &Button, category_id: &'static str) {

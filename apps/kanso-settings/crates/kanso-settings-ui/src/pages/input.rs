@@ -992,6 +992,9 @@ pub fn build_input_page(paths: KansoPaths) -> BuiltPage {
         reload: Some(do_reload),
         anchors: Default::default(),
     }
+    .with_anchor("mouse", &mouse_card)
+    .with_anchor("touchpad", &tp_card)
+    .with_anchor("keyboard", &kb_card)
 }
 
 fn lookup_theme_rgba(da: &DrawingArea, token: &str, fallback: (f64, f64, f64, f64)) -> RGBA {

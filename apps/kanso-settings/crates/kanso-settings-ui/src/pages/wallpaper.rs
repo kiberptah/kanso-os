@@ -296,6 +296,9 @@ pub fn build_wallpaper_page(paths: KansoPaths) -> BuiltPage {
         reload: Some(do_reload),
         anchors: Default::default(),
     }
+    .with_anchor("current", &preview_card)
+    .with_anchor("presets", &builtin_card)
+    .with_anchor("custom", &custom_card)
 }
 
 fn build_wallpaper_tile(

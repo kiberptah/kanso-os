@@ -1042,6 +1042,10 @@ pub fn build_appearance_page(paths: KansoPaths, css_provider: Rc<CssProvider>) -
         reload: Some(do_reload),
         anchors: Default::default(),
     }
+    .with_anchor("theme", &theme_card)
+    .with_anchor("acrylic", &acrylic_card)
+    .with_anchor("borders", &chrome_card)
+    .with_anchor("rules", &rules_card)
 }
 
 #[allow(clippy::too_many_arguments)]

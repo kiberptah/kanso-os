@@ -38,8 +38,9 @@ use window::LaunchOptions;
     about = "Kanso OS Unified Settings Hub (GTK3 / Rust)"
 )]
 struct Cli {
-    /// Open the GUI directly to a specific category page (defaults to "appearance" on new launch,
-    /// or preserves the active page when focusing an already-open Kanso Settings window)
+    /// Open the GUI directly to a specific category page or section anchor (`<page>` or
+    /// `<page>#<anchor>`, e.g. `taskbar#clock`, `appearance#acrylic`; defaults to "appearance" on
+    /// new launch, or preserves the active page when focusing an already-open window)
     #[arg(long)]
     page: Option<String>,
 
@@ -63,7 +64,7 @@ enum Commands {
         #[arg(long)]
         show_on_start: bool,
 
-        /// Optional initial category page when paired with --show-on-start
+        /// Optional initial category page or `<page>#<anchor>` target when paired with --show-on-start
         #[arg(long)]
         page: Option<String>,
     },

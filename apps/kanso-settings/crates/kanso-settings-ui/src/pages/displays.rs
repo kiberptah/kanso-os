@@ -1493,6 +1493,9 @@ pub fn build_displays_page(paths: KansoPaths) -> BuiltPage {
         reload: Some(reload_live_displays),
         anchors: Default::default(),
     }
+    .with_anchor("arrangement", &arrange_card)
+    .with_anchor("display", &handles.detail_card)
+    .with_anchor("profiles", &sys_card)
 }
 
 #[allow(clippy::too_many_arguments)]

@@ -282,6 +282,7 @@ pub fn build_fonts_page(paths: KansoPaths) -> BuiltPage {
         reload: Some(do_reload),
         anchors: Default::default(),
     }
+    .with_anchor("typography", &font_card)
 }
 
 fn sync_widgets(h: &FontHandles, cfg: &FontConfig, suppress: &Rc<Cell<bool>>) {

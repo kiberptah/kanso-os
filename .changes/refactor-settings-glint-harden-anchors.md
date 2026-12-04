@@ -1,0 +1,1 @@
+Hardened the reusable `glint.rs` highlight lifecycle (generation-guarded teardown, `connect_destroy` cleanup, `cancel_all()` on page switch/window hide, cached theme/radius snapshots, configurable angle & builder API), added navigation generation guards for deferred anchor scrolls, and registered stable `page#anchor` card targets across all native `kanso-settings` pages.

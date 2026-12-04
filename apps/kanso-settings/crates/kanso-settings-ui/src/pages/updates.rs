@@ -263,6 +263,10 @@ pub fn build_updates_page(paths: KansoPaths) -> BuiltPage {
         reload: Some(do_reload),
         anchors: Default::default(),
     }
+    .with_anchor("status", &status_card)
+    .with_anchor("space", &space_card)
+    .with_anchor("notes", &notes_card)
+    .with_anchor("packages", &pkg_card)
 }
 
 fn populate_report(refs: &UpdateUiRefs, report: &UpdateCheckReport) {

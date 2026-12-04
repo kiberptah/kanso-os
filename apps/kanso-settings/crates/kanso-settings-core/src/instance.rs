@@ -170,7 +170,10 @@ pub fn normalize_page_arg(page: Option<String>) -> Option<String> {
 pub fn parse_page_target(raw: &str) -> (String, Option<String>) {
     let trimmed = raw.trim().to_ascii_lowercase();
     if let Some((page_part, anchor_part)) = trimmed.split_once('#') {
-        let page = page_part.trim().to_string();
+        let page = match page_part.trim() {
+            "taskbar-clock" | "clock" => "taskbar".to_string(),
+            other => other.to_string(),
+        };
         let anchor = anchor_part.trim();
         let anchor_opt = if anchor.is_empty() {
             None
@@ -677,6 +680,14 @@ mod tests {
         assert_eq!(
             parse_page_target("clock"),
             ("taskbar".to_string(), Some("clock".to_string()))
+        );
+        assert_eq!(
+            parse_page_target("taskbar-clock#modules"),
+            ("taskbar".to_string(), Some("modules".to_string()))
+        );
+        assert_eq!(
+            parse_page_target("#clock"),
+            (String::new(), Some("clock".to_string()))
         );
         assert_eq!(
             parse_page_target("appearance"),

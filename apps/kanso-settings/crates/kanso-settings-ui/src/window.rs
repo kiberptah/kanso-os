@@ -53,11 +53,17 @@ struct MainWindowHandle {
     active_page: Rc<RefCell<String>>,
     visible: Rc<Cell<bool>>,
     suppress_row_select: Rc<Cell<bool>>,
+    nav_generation: Rc<Cell<u64>>,
     visible_shared: Arc<AtomicBool>,
     active_page_shared: Arc<Mutex<String>>,
 }
 
 impl MainWindowHandle {
+    fn bump_nav_generation(&self) -> u64 {
+        let next = self.nav_generation.get().wrapping_add(1);
+        self.nav_generation.set(next);
+        next
+    }
     fn resolve_page_target(&self, page: &str) -> (String, Option<String>) {
         let (canonical, anchor) = parse_page_target(page);
         if self.page_rows.contains_key(&canonical) {
@@ -136,6 +142,8 @@ impl MainWindowHandle {
 
         let prev_id = self.active_page.borrow().clone();
         if prev_id != target {
+            self.bump_nav_generation();
+            glint::cancel_all();
             self.reset_undo_for_page(&prev_id);
             if self.dirty_pages.borrow().contains(&target) {
                 self.refresh_if_dirty(&target);
@@ -175,7 +183,7 @@ impl MainWindowHandle {
             None => (self.active_page.borrow().clone(), None),
         };
 
-        self.select_page(&target, !was_visible && anchor_id.is_none());
+        self.select_page(&target, false);
 
         let anchor_focus = anchor_id.as_deref().and_then(|aid| {
             self.pages.borrow().get(&target).and_then(|p| {
@@ -184,6 +192,16 @@ impl MainWindowHandle {
                     .map(|widget| (p.scroller.clone(), widget.clone()))
             })
         });
+
+        // Reset scroll to the top when reopening from hidden state without a valid anchor.
+        if !was_visible && anchor_focus.is_none() {
+            if let Some(page) = self.pages.borrow().get(&target) {
+                page.scroller.vadjustment().set_value(0.0);
+            }
+        }
+
+        let nav_gen = self.bump_nav_generation();
+        glint::cancel_all();
 
         if !was_visible {
             self.visible.set(true);
@@ -206,31 +224,40 @@ impl MainWindowHandle {
         if let Some((scroller, target_widget)) = anchor_focus {
             let _ = scroll_to_widget(&scroller, &target_widget);
 
-            // Re-apply scroll once GTK finishes mapping/allocating lazily-built pages.
+            // Re-apply scroll once GTK finishes mapping/allocating lazily-built pages;
+            // generation-guarded so subsequent navigation or window hide never gets overwritten.
             let sw_retry = scroller.clone();
             let w_retry = target_widget.clone();
+            let gen_check = self.nav_generation.clone();
+            let vis_check = self.visible.clone();
             let settle_ms = if was_visible { 40 } else { 65 };
             glib::timeout_add_local_once(Duration::from_millis(settle_ms), move || {
+                if gen_check.get() != nav_gen || !vis_check.get() {
+                    return;
+                }
                 if !scroll_to_widget(&sw_retry, &w_retry) {
                     let sw_final = sw_retry.clone();
                     let w_final = w_retry.clone();
+                    let gen_final = gen_check.clone();
+                    let vis_final = vis_check.clone();
                     glib::timeout_add_local_once(Duration::from_millis(75), move || {
-                        let _ = scroll_to_widget(&sw_final, &w_final);
+                        if gen_final.get() == nav_gen && vis_final.get() {
+                            let _ = scroll_to_widget(&sw_final, &w_final);
+                        }
                     });
                 }
             });
 
             glint::trigger_with_options(
                 &target_widget,
-                GlintOptions {
-                    delay_ms: if was_visible { 110 } else { 220 },
-                    ..GlintOptions::default()
-                },
+                GlintOptions::default().with_delay_ms(if was_visible { 110 } else { 220 }),
             );
         }
     }
 
     fn hide_window(&self) {
+        self.bump_nav_generation();
+        glint::cancel_all();
         self.flush_all_pages();
         self.mark_all_built_pages_dirty();
         self.visible.set(false);
@@ -730,6 +757,7 @@ fn build_main_window(
     let active_page = Rc::new(RefCell::new("appearance".to_string()));
     let visible = Rc::new(Cell::new(false));
     let suppress_row_select = Rc::new(Cell::new(false));
+    let nav_generation = Rc::new(Cell::new(0u64));
 
     // Wire left category selection -> lazily build + refresh + switch right main content stack.
     {
@@ -740,6 +768,7 @@ fn build_main_window(
         let dirty_pages = dirty_pages.clone();
         let active_page = active_page.clone();
         let suppress_row_select = suppress_row_select.clone();
+        let nav_generation = nav_generation.clone();
         let active_page_shared = Arc::clone(&active_page_shared);
         nav_list.connect_row_selected(move |_, maybe_row| {
             if suppress_row_select.get() {
@@ -759,6 +788,8 @@ fn build_main_window(
 
                     let prev_id = active_page.borrow().clone();
                     if prev_id != *page_id {
+                        nav_generation.set(nav_generation.get().wrapping_add(1));
+                        glint::cancel_all();
                         let prev_undo = pages.borrow().get(&prev_id).and_then(|p| p.undo.clone());
                         if let Some(u) = prev_undo {
                             u.reset();
@@ -899,6 +930,7 @@ fn build_main_window(
         active_page,
         visible,
         suppress_row_select,
+        nav_generation,
         visible_shared,
         active_page_shared,
     }
