@@ -1,1 +1,1 @@
-- **sfwbar**: Enforce a uniform 500ms hover delay in `bartooltip.c` for all taskbar widgets and any future widgets inside `Bar` panels, suppressing immediate native GTK tooltip triggers while keeping live in-place updates for already-visible tooltips.
+- **sfwbar**: Enforce a uniform 800ms hover delay in `bartooltip.c` for all taskbar widgets and any future widgets inside `Bar` panels, suppressing immediate native GTK tooltip triggers while keeping live in-place updates for already-visible tooltips.

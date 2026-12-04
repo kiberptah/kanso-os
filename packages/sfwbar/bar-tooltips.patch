@@ -145,7 +145,7 @@ diff -ruN a/src/gui/bartooltip.c b/src/gui/bartooltip.c
 +
 +#define BARTOOLTIP_GAP_PX 6
 +#define BARTOOLTIP_EDGE_PAD_PX 6
-+#define BARTOOLTIP_SHOW_DELAY_MS 500
++#define BARTOOLTIP_SHOW_DELAY_MS 800
 +
 +static GtkWidget *tip_win;
 +static GtkWidget *tip_box;
