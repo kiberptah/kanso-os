@@ -345,6 +345,27 @@ class TestKansoThemeToggle(unittest.TestCase):
                 self.assertFalse((theme_dir / "scalable" / "places" / "folder.svg").exists())
                 self.assertFalse((theme_dir / "panel" / "24" / "blueman.svg").exists())
 
+    def test_maximized_rounded_corners_across_pixdecor_and_wayfire_blur(self) -> None:
+        wf_parser = configparser.ConfigParser(interpolation=None, strict=False)
+        wf_parser.read_string((SKEL_DIR / ".config" / "wayfire.ini").read_text(encoding="utf-8"))
+        self.assertEqual(wf_parser["pixdecor"]["overlay_engine"], "rounded_corners")
+        self.assertEqual(wf_parser["pixdecor"]["maximized_rounded_corners"], "true")
+
+        pix_pkgbuild = (REPO_ROOT / "packages" / "pixdecor" / "PKGBUILD").read_text(encoding="utf-8")
+        max_rc_patch = (
+            REPO_ROOT / "packages" / "pixdecor" / "maximized-rounded-corners.patch"
+        ).read_text(encoding="utf-8")
+        self.assertIn("maximized-rounded-corners.patch", pix_pkgbuild)
+        self.assertIn('<option name="maximized_rounded_corners" type="bool">', max_rc_patch)
+        self.assertIn("sync_rounded_corners_transformer", max_rc_patch)
+        self.assertIn("theme_maximized_rounded_corners", max_rc_patch)
+
+        blur_patch = (REPO_ROOT / "packages" / "wayfire" / "acrylic-kawase.patch").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn("pixdecor/maximized_rounded_corners", blur_patch)
+        self.assertIn("pixdecor_rounded_corners", blur_patch)
+
 
 if __name__ == "__main__":
     unittest.main()

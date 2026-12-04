@@ -391,7 +391,7 @@ diff -ruN a/plugins/blur/blur.cpp b/plugins/blur/blur.cpp
  #include <wayfire/view.hpp>
  #include <wayfire/matcher.hpp>
  #include <wayfire/output.hpp>
-@@ -222,6 +225,83 @@
+@@ -222,6 +225,101 @@
  
                  wf::geometry_t render_geometry = wf::construct_box(wf::origin(bounding_box), render_size);
                  render_geometry = data.target.aligned_geometry_from_geometry_box(render_geometry);
@@ -413,33 +413,51 @@ diff -ruN a/plugins/blur/blur.cpp b/plugins/blur/blur.cpp
 +                            double shadow_margin = 0.0;
 +                            float corner_radius  = 0.0f;
 +
-+                            if (view->has_data("wf-decoration-shadow-margin") &&
-+                                !toplevel->toplevel()->current().fullscreen)
++                            if (!toplevel->toplevel()->current().fullscreen)
 +                            {
-+                                auto overlay_opt = wf::get_core().config->get_option<std::string>(
-+                                    "pixdecor/overlay_engine");
-+                                auto shadow_opt = wf::get_core().config->get_option<int>(
-+                                    "pixdecor/shadow_radius");
-+                                auto corner_opt = wf::get_core().config->get_option<int>(
-+                                    "pixdecor/rounded_corner_radius");
-+                                auto max_shadows_opt = wf::get_core().config->get_option<bool>(
-+                                    "pixdecor/maximized_shadows");
++                                const bool has_ssd_deco = view->has_data("wf-decoration-shadow-margin");
++                                const bool has_rc_transformer = view->get_transformed_node() &&
++                                    (view->get_transformed_node()->get_transformer(
++                                        "pixdecor_rounded_corners") != nullptr);
 +
-+                                const bool is_rounded_corners = overlay_opt &&
-+                                    overlay_opt->get_value() == "rounded_corners";
-+                                const bool is_tiled =
-+                                    toplevel->toplevel()->current().tiled_edges != 0;
-+                                const bool max_shadows =
-+                                    max_shadows_opt && max_shadows_opt->get_value();
-+                                const int srad = shadow_opt ? std::max(0, shadow_opt->get_value()) : 0;
-+
-+                                if (is_rounded_corners && srad > 0 && (!is_tiled || max_shadows))
++                                if (has_ssd_deco || has_rc_transformer)
 +                                {
-+                                    shadow_margin = static_cast<double>(srad * 2);
-+                                    const int crad = corner_opt
-+                                        ? std::max(0, corner_opt->get_value()) : 0;
-+                                    // Match pixdecor's rounded_corners compute shader pixel-center arc
-+                                    corner_radius = crad > 0 ? static_cast<float>(crad) + 0.5f : 0.0f;
++                                    auto overlay_opt = wf::get_core().config->get_option<std::string>(
++                                        "pixdecor/overlay_engine");
++                                    auto shadow_opt = wf::get_core().config->get_option<int>(
++                                        "pixdecor/shadow_radius");
++                                    auto corner_opt = wf::get_core().config->get_option<int>(
++                                        "pixdecor/rounded_corner_radius");
++                                    auto max_shadows_opt = wf::get_core().config->get_option<bool>(
++                                        "pixdecor/maximized_shadows");
++                                    auto max_rc_opt = wf::get_core().config->get_option<bool>(
++                                        "pixdecor/maximized_rounded_corners");
++
++                                    const bool is_rounded_corners = overlay_opt &&
++                                        overlay_opt->get_value() == "rounded_corners";
++                                    const bool is_tiled =
++                                        toplevel->toplevel()->current().tiled_edges != 0;
++                                    const bool max_shadows =
++                                        max_shadows_opt && max_shadows_opt->get_value();
++                                    const bool max_rc =
++                                        !max_rc_opt || max_rc_opt->get_value();
++                                    const int srad = shadow_opt ? std::max(0, shadow_opt->get_value()) : 0;
++
++                                    if (has_ssd_deco && is_rounded_corners && srad > 0 &&
++                                        (!is_tiled || max_shadows))
++                                    {
++                                        shadow_margin = static_cast<double>(srad * 2);
++                                    }
++
++                                    const bool round_corners = is_rounded_corners &&
++                                        (has_ssd_deco ? (!is_tiled || max_rc) : (is_tiled && max_rc));
++                                    if (round_corners)
++                                    {
++                                        const int crad = corner_opt
++                                            ? std::max(0, corner_opt->get_value()) : 0;
++                                        // Match pixdecor's rounded_corners shader pixel-center arc
++                                        corner_radius = crad > 0 ? static_cast<float>(crad) + 0.5f : 0.0f;
++                                    }
 +                                }
 +                            }
 +
