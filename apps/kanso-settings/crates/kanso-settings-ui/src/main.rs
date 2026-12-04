@@ -8,7 +8,7 @@ use kanso_settings_core::acrylic::{
     AccentPreset, AcrylicPreset, RgbaColor, ThemeMode,
 };
 use kanso_settings_core::fonts::{apply_font_config, load_font_config};
-use kanso_settings_core::input::{apply_input_config, load_input_config, AccelProfile};
+use kanso_settings_core::input::{apply_input_config, load_input_config, MouseAccelCurve};
 use kanso_settings_core::instance::{
     send_instance_command, spawn_detached_daemon, ActivateRequest,
 };
@@ -150,7 +150,7 @@ enum Commands {
         #[arg(long, allow_hyphen_values = true)]
         mouse_speed: Option<f64>,
 
-        /// Override mouse acceleration profile (default, adaptive, flat, none)
+        /// Override mouse acceleration curve (flat, adaptive, linear-ramp, progressive)
         #[arg(long)]
         mouse_accel: Option<String>,
 
@@ -656,13 +656,13 @@ fn run_input_cli(
         cfg.mouse_cursor_speed = speed;
     }
     if let Some(accel_str) = mouse_accel {
-        let Some(profile) = AccelProfile::parse(&accel_str) else {
+        let Some(curve) = MouseAccelCurve::parse(&accel_str) else {
             eprintln!(
-                "error: invalid --mouse-accel '{accel_str}' (expected default, adaptive, flat, or none)"
+                "error: invalid --mouse-accel '{accel_str}' (expected flat, adaptive, linear-ramp, or progressive)"
             );
             return ExitCode::from(2);
         };
-        cfg.mouse_accel_profile = profile;
+        cfg.mouse_accel_profile = curve;
     }
     if let Some(scroll) = mouse_scroll {
         cfg.mouse_scroll_speed = scroll;

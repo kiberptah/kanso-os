@@ -7,6 +7,78 @@ use std::fs;
 use std::io;
 use std::process::Command;
 
+pub const DEFAULT_MOUSE_DPI: f64 = 1000.0;
+pub const MIN_MOUSE_DPI: f64 = 50.0;
+pub const MAX_MOUSE_DPI: f64 = 100_000.0;
+
+pub const WIN_EPP_REF_RATE_HZ: f64 = 150.0;
+pub const WIN_EPP_REF_SCREEN_DPI: f64 = 96.0;
+pub const WIN_EPP_INPUT_DIVISOR: f64 = 3.5;
+pub const WIN_EPP_X_TO_1000DPI_UMS: f64 = (WIN_EPP_INPUT_DIVISOR * WIN_EPP_REF_RATE_HZ) / 1000.0;
+pub const WIN_EPP_Y_TO_PX_MS: f64 = WIN_EPP_REF_SCREEN_DPI / 1000.0;
+
+pub const CUSTOM_ACCEL_NPOINTS: usize = 64;
+pub const LINEAR_RAMP_STEP_1000DPI: f64 = 0.04;
+pub const PROGRESSIVE_STEP_1000DPI: f64 = 0.065;
+
+/// Mouse pointer acceleration curves backed by libinput (v1.23+):
+/// built-in `FLAT` / `ADAPTIVE` profiles and resampled `CUSTOM` curves for `LinearRamp` and `Progressive`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum MouseAccelCurve {
+    Flat,
+    Adaptive,
+    LinearRamp,
+    Progressive,
+}
+
+impl MouseAccelCurve {
+    pub const ALL: [Self; 4] = [
+        Self::Flat,
+        Self::Adaptive,
+        Self::LinearRamp,
+        Self::Progressive,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Flat => "flat",
+            Self::Adaptive => "adaptive",
+            Self::LinearRamp => "linear-ramp",
+            Self::Progressive => "progressive",
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Flat => "Flat",
+            Self::Adaptive => "Adaptive",
+            Self::LinearRamp => "Linear Ramp",
+            Self::Progressive => "Progressive",
+        }
+    }
+
+    pub fn subtitle(self) -> &'static str {
+        match self {
+            Self::Flat => "No acceleration (1:1)",
+            Self::Adaptive => "Balanced default",
+            Self::LinearRamp => "Gradual, predictable increase (Windows-style)",
+            Self::Progressive => "Slow precision, fast flicks (macOS-style)",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "flat" | "none" => Some(Self::Flat),
+            "adaptive" | "default" => Some(Self::Adaptive),
+            "linear-ramp" | "linear_ramp" | "linear" => Some(Self::LinearRamp),
+            "progressive" => Some(Self::Progressive),
+            _ => None,
+        }
+    }
+}
+
+/// Touchpad pointer acceleration profiles supported by libinput.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum AccelProfile {
@@ -66,11 +138,269 @@ impl AccelProfile {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ProgressiveParams {
+    pub a: f64,
+    pub b: f64,
+    pub p: f64,
+    pub c_max: f64,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct CustomAccelCurveData {
+    pub step: f64,
+    pub points: [f64; CUSTOM_ACCEL_NPOINTS],
+}
+
+/// Parses a udev `MOUSE_DPI` property string (see systemd `70-mouse.hwdb`) into a DPI value.
+/// Prefers the `*`-marked default resolution when present, falling back to the first valid
+/// resolution or `DEFAULT_MOUSE_DPI` (`1000.0`).
+pub fn parse_mouse_dpi_property(prop: Option<&str>) -> f64 {
+    let Some(raw) = prop else {
+        return DEFAULT_MOUSE_DPI;
+    };
+
+    let parse_token = |token: &str| -> Option<(bool, f64)> {
+        if token.is_empty() {
+            return None;
+        }
+        let (is_default, rest) = match token.strip_prefix('*') {
+            Some(stripped) => (true, stripped),
+            None => (false, token),
+        };
+        if rest.is_empty() {
+            return None;
+        }
+        let (dpi_part, freq_opt) = match rest.split_once('@') {
+            Some((d, f)) => (d, Some(f)),
+            None => (rest, None),
+        };
+        if dpi_part.is_empty() || !dpi_part.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        if let Some(freq_part) = freq_opt {
+            if freq_part.is_empty() || !freq_part.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+        }
+        let dpi: f64 = dpi_part.parse().ok()?;
+        if !dpi.is_finite() || !(MIN_MOUSE_DPI..=MAX_MOUSE_DPI).contains(&dpi) {
+            return None;
+        }
+        Some((is_default, dpi))
+    };
+
+    let mut first_valid: Option<f64> = None;
+    for token in raw.split_whitespace() {
+        if let Some((is_default, dpi)) = parse_token(token) {
+            if is_default {
+                return dpi;
+            }
+            if first_valid.is_none() {
+                first_valid = Some(dpi);
+            }
+        }
+    }
+
+    first_valid.unwrap_or(DEFAULT_MOUSE_DPI)
+}
+
+/// Maps the `[-1.0, 1.0]` pointer speed slider to the Linear Ramp flat multiplier `s ∈ [0.1, 2.0]`.
+pub fn linear_ramp_speed_multiplier(speed: f64) -> f64 {
+    let clamped = speed.clamp(-1.0, 1.0);
+    let s = if clamped >= 0.0 {
+        1.0 + clamped
+    } else {
+        1.0 + 0.9 * clamped
+    };
+    s.clamp(0.1, 2.0)
+}
+
+/// Piecewise linear interpolation through `(0, 0), (0.43, 1.07), (1.25, 4.14), (3.86, 18.98), (40.0, 443.75)`.
+pub fn eval_linear_ramp_win_curve(x_win: f64) -> f64 {
+    if x_win <= 0.0 {
+        return 0.0;
+    }
+
+    const KNOTS: [(f64, f64); 5] = [
+        (0.0, 0.0),
+        (0.43, 1.07),
+        (1.25, 4.14),
+        (3.86, 18.98),
+        (40.0, 443.75),
+    ];
+
+    for i in 1..KNOTS.len() {
+        let (x0, y0) = KNOTS[i - 1];
+        let (x1, y1) = KNOTS[i];
+        if x_win <= x1 || i + 1 == KNOTS.len() {
+            let t = (x_win - x0) / (x1 - x0);
+            return y0 + t * (y1 - y0);
+        }
+    }
+
+    0.0
+}
+
+/// Evaluates Linear Ramp output velocity (px/ms) for a 1000-DPI normalized input speed (u/ms),
+/// normalized against the 150 Hz / 96 DPI reference and scaled by `s ∈ [0.1, 2.0]`.
+pub fn eval_linear_ramp_normalized(v_norm_1000dpi: f64, speed: f64) -> f64 {
+    if v_norm_1000dpi <= 0.0 {
+        return 0.0;
+    }
+    let x_win = v_norm_1000dpi / WIN_EPP_X_TO_1000DPI_UMS;
+    let y_win = eval_linear_ramp_win_curve(x_win);
+    y_win * WIN_EPP_Y_TO_PX_MS * linear_ramp_speed_multiplier(speed)
+}
+
+/// Interpolates Progressive (macOS-style) S-curve parameter sets across low (`-1.0`),
+/// mid (`0.0`), and high (`+1.0`) speed slider positions rather than linear scaling.
+pub fn progressive_params_for_speed(speed: f64) -> ProgressiveParams {
+    const LOW: ProgressiveParams = ProgressiveParams {
+        a: 0.25,
+        b: 0.14,
+        p: 1.75,
+        c_max: 1.60,
+    };
+    const MID: ProgressiveParams = ProgressiveParams {
+        a: 0.50,
+        b: 0.35,
+        p: 1.80,
+        c_max: 3.20,
+    };
+    const HIGH: ProgressiveParams = ProgressiveParams {
+        a: 0.85,
+        b: 0.70,
+        p: 1.85,
+        c_max: 5.20,
+    };
+
+    let lerp = |a: f64, b: f64, t: f64| a + (b - a) * t;
+    let s = speed.clamp(-1.0, 1.0);
+    if s < 0.0 {
+        let t = s + 1.0;
+        ProgressiveParams {
+            a: lerp(LOW.a, MID.a, t),
+            b: lerp(LOW.b, MID.b, t),
+            p: lerp(LOW.p, MID.p, t),
+            c_max: lerp(LOW.c_max, MID.c_max, t),
+        }
+    } else {
+        ProgressiveParams {
+            a: lerp(MID.a, HIGH.a, s),
+            b: lerp(MID.b, HIGH.b, s),
+            p: lerp(MID.p, HIGH.p, s),
+            c_max: lerp(MID.c_max, HIGH.c_max, s),
+        }
+    }
+}
+
+/// Evaluates Progressive (macOS-style) output velocity (px/ms) for a 1000-DPI normalized
+/// input speed (u/ms): `v_out = v_in * min(c_max, a + b * v_in^p)`.
+pub fn eval_progressive_normalized(v_norm_1000dpi: f64, speed: f64) -> f64 {
+    if v_norm_1000dpi <= 0.0 {
+        return 0.0;
+    }
+    let params = progressive_params_for_speed(speed);
+    let gain = params
+        .c_max
+        .min(params.a + params.b * v_norm_1000dpi.powf(params.p));
+    v_norm_1000dpi * gain
+}
+
+/// Evaluates libinput's Flat profile (`v_out = v_in * max(0.005, 1 + speed)`).
+pub fn eval_flat_normalized(v_norm_1000dpi: f64, speed: f64) -> f64 {
+    if v_norm_1000dpi <= 0.0 {
+        return 0.0;
+    }
+    let factor = (1.0 + speed.clamp(-1.0, 1.0)).max(0.005);
+    v_norm_1000dpi * factor
+}
+
+/// Evaluates libinput's native Adaptive two-slope threshold curve (`filter-mouse.c`)
+/// in 1000-DPI normalized units/ms.
+pub fn eval_adaptive_normalized(v_norm_1000dpi: f64, speed: f64) -> f64 {
+    if v_norm_1000dpi <= 0.0 {
+        return 0.0;
+    }
+    let s = speed.clamp(-1.0, 1.0);
+    let threshold = (0.4 - 0.25 * s).max(0.2);
+    let max_accel = 2.0 + 1.5 * s;
+    let incline = 1.1 + 0.75 * s;
+
+    let raw_factor = if v_norm_1000dpi < 0.07 {
+        10.0 * v_norm_1000dpi + 0.3
+    } else if v_norm_1000dpi < threshold {
+        1.0
+    } else {
+        incline * (v_norm_1000dpi - threshold) + 1.0
+    };
+    let factor = raw_factor.min(max_accel);
+    v_norm_1000dpi * factor
+}
+
+/// Evaluates any `MouseAccelCurve` at 1000-DPI normalized input velocity (u/ms).
+pub fn eval_mouse_curve(curve: MouseAccelCurve, v_norm_1000dpi: f64, speed: f64) -> f64 {
+    match curve {
+        MouseAccelCurve::Flat => eval_flat_normalized(v_norm_1000dpi, speed),
+        MouseAccelCurve::Adaptive => eval_adaptive_normalized(v_norm_1000dpi, speed),
+        MouseAccelCurve::LinearRamp => eval_linear_ramp_normalized(v_norm_1000dpi, speed),
+        MouseAccelCurve::Progressive => eval_progressive_normalized(v_norm_1000dpi, speed),
+    }
+}
+
+/// Uniformly resamples a custom curve (`LinearRamp` or `Progressive`) into libinput's
+/// `(step, points[64])` format scaled to `device_dpi`. Returns `None` for built-in profiles.
+pub fn build_custom_accel_curve(
+    curve: MouseAccelCurve,
+    speed: f64,
+    device_dpi: f64,
+) -> Option<CustomAccelCurveData> {
+    let step_1000 = match curve {
+        MouseAccelCurve::LinearRamp => LINEAR_RAMP_STEP_1000DPI,
+        MouseAccelCurve::Progressive => PROGRESSIVE_STEP_1000DPI,
+        MouseAccelCurve::Flat | MouseAccelCurve::Adaptive => return None,
+    };
+
+    let dpi = if device_dpi.is_finite() && (MIN_MOUSE_DPI..=MAX_MOUSE_DPI).contains(&device_dpi) {
+        device_dpi
+    } else {
+        DEFAULT_MOUSE_DPI
+    };
+
+    let step = step_1000 * (dpi / DEFAULT_MOUSE_DPI);
+    let mut points = [0.0f64; CUSTOM_ACCEL_NPOINTS];
+    for (i, slot) in points.iter_mut().enumerate() {
+        let v_norm = (i as f64) * step_1000;
+        *slot = eval_mouse_curve(curve, v_norm, speed).clamp(0.0, 10_000.0);
+    }
+
+    Some(CustomAccelCurveData { step, points })
+}
+
+/// Samples `(input_speed, output_speed)` pairs uniformly across `[0, v_in_max]` for UI preview plots.
+pub fn sample_mouse_curve_for_plot(
+    curve: MouseAccelCurve,
+    speed: f64,
+    v_in_max: f64,
+    samples: usize,
+) -> Vec<(f64, f64)> {
+    let count = samples.max(2);
+    let max_x = v_in_max.max(0.1);
+    (0..count)
+        .map(|i| {
+            let v_in = max_x * (i as f64) / ((count - 1) as f64);
+            let v_out = eval_mouse_curve(curve, v_in, speed);
+            (v_in, v_out)
+        })
+        .collect()
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct InputConfig {
     // Mouse (Wayfire [input] libinput options)
     pub mouse_cursor_speed: f64,
-    pub mouse_accel_profile: AccelProfile,
+    pub mouse_accel_profile: MouseAccelCurve,
     pub mouse_scroll_speed: f64,
     pub mouse_natural_scroll: bool,
     pub left_handed_mode: bool,
@@ -98,7 +428,7 @@ impl Default for InputConfig {
     fn default() -> Self {
         Self {
             mouse_cursor_speed: 0.10,
-            mouse_accel_profile: AccelProfile::Flat,
+            mouse_accel_profile: MouseAccelCurve::Flat,
             mouse_scroll_speed: 1.0,
             mouse_natural_scroll: false,
             left_handed_mode: false,
@@ -140,8 +470,8 @@ pub fn load_input_config(paths: &KansoPaths) -> InputConfig {
         {
             cfg.mouse_cursor_speed = v;
         }
-        if let Some(p) =
-            get_key(&wf_text, "input", "mouse_accel_profile").and_then(|s| AccelProfile::parse(&s))
+        if let Some(p) = get_key(&wf_text, "input", "mouse_accel_profile")
+            .and_then(|s| MouseAccelCurve::parse(&s))
         {
             cfg.mouse_accel_profile = p;
         }
@@ -340,6 +670,138 @@ mod tests {
     use super::*;
     use tempfile::TempDir;
 
+    fn eval_resampled(curve: &CustomAccelCurveData, speed_in: f64) -> f64 {
+        let idx = (speed_in / curve.step).min((curve.points.len() - 2) as f64);
+        let i = idx.max(0.0) as usize;
+        let x0 = curve.step * (i as f64);
+        let x1 = curve.step * ((i + 1) as f64);
+        let y0 = curve.points[i];
+        let y1 = curve.points[i + 1];
+        (y0 * (x1 - speed_in) + y1 * (speed_in - x0)) / curve.step
+    }
+
+    #[test]
+    fn defaults_preserve_flat_curve_and_current_speed() {
+        let cfg = InputConfig::default();
+        assert_eq!(cfg.mouse_accel_profile, MouseAccelCurve::Flat);
+        assert!((cfg.mouse_cursor_speed - 0.10).abs() < 1e-9);
+    }
+
+    #[test]
+    fn mouse_accel_curve_names_subtitles_and_parsing() {
+        assert_eq!(MouseAccelCurve::Flat.name(), "Flat");
+        assert_eq!(MouseAccelCurve::Flat.subtitle(), "No acceleration (1:1)");
+        assert_eq!(MouseAccelCurve::Adaptive.name(), "Adaptive");
+        assert_eq!(MouseAccelCurve::Adaptive.subtitle(), "Balanced default");
+        assert_eq!(MouseAccelCurve::LinearRamp.name(), "Linear Ramp");
+        assert_eq!(
+            MouseAccelCurve::LinearRamp.subtitle(),
+            "Gradual, predictable increase (Windows-style)"
+        );
+        assert_eq!(MouseAccelCurve::Progressive.name(), "Progressive");
+        assert_eq!(
+            MouseAccelCurve::Progressive.subtitle(),
+            "Slow precision, fast flicks (macOS-style)"
+        );
+
+        assert_eq!(MouseAccelCurve::parse("flat"), Some(MouseAccelCurve::Flat));
+        assert_eq!(MouseAccelCurve::parse("none"), Some(MouseAccelCurve::Flat));
+        assert_eq!(
+            MouseAccelCurve::parse("adaptive"),
+            Some(MouseAccelCurve::Adaptive)
+        );
+        assert_eq!(
+            MouseAccelCurve::parse("default"),
+            Some(MouseAccelCurve::Adaptive)
+        );
+        assert_eq!(
+            MouseAccelCurve::parse("linear-ramp"),
+            Some(MouseAccelCurve::LinearRamp)
+        );
+        assert_eq!(
+            MouseAccelCurve::parse("linear_ramp"),
+            Some(MouseAccelCurve::LinearRamp)
+        );
+        assert_eq!(
+            MouseAccelCurve::parse("progressive"),
+            Some(MouseAccelCurve::Progressive)
+        );
+        assert_eq!(MouseAccelCurve::parse("bogus"), None);
+    }
+
+    #[test]
+    fn parses_udev_mouse_dpi_property_variants() {
+        assert!((parse_mouse_dpi_property(None) - 1000.0).abs() < 1e-9);
+        assert!((parse_mouse_dpi_property(Some("")) - 1000.0).abs() < 1e-9);
+        assert!((parse_mouse_dpi_property(Some("800")) - 800.0).abs() < 1e-9);
+        assert!((parse_mouse_dpi_property(Some("800@125")) - 800.0).abs() < 1e-9);
+        assert!((parse_mouse_dpi_property(Some("400 *800 2000")) - 800.0).abs() < 1e-9);
+        assert!(
+            (parse_mouse_dpi_property(Some("800@500 *1350@500 1600@500")) - 1350.0).abs() < 1e-9
+        );
+        assert!((parse_mouse_dpi_property(Some("*500 1000")) - 500.0).abs() < 1e-9);
+        assert!((parse_mouse_dpi_property(Some("invalid")) - 1000.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn linear_ramp_knots_multiplier_dpi_invariance_and_extrapolation() {
+        assert!((eval_linear_ramp_win_curve(0.0) - 0.0).abs() < 1e-9);
+        assert!((eval_linear_ramp_win_curve(0.43) - 1.07).abs() < 1e-9);
+        assert!((eval_linear_ramp_win_curve(1.25) - 4.14).abs() < 1e-9);
+        assert!((eval_linear_ramp_win_curve(3.86) - 18.98).abs() < 1e-9);
+        assert!((eval_linear_ramp_win_curve(40.0) - 443.75).abs() < 1e-9);
+
+        assert!((linear_ramp_speed_multiplier(-1.0) - 0.1).abs() < 1e-9);
+        assert!((linear_ramp_speed_multiplier(0.0) - 1.0).abs() < 1e-9);
+        assert!((linear_ramp_speed_multiplier(0.10) - 1.10).abs() < 1e-9);
+        assert!((linear_ramp_speed_multiplier(1.0) - 2.0).abs() < 1e-9);
+
+        let c400 = build_custom_accel_curve(MouseAccelCurve::LinearRamp, 0.10, 400.0).unwrap();
+        let c1000 = build_custom_accel_curve(MouseAccelCurve::LinearRamp, 0.10, 1000.0).unwrap();
+        let c1600 = build_custom_accel_curve(MouseAccelCurve::LinearRamp, 0.10, 1600.0).unwrap();
+
+        let out400 = eval_resampled(&c400, 1.5 * 0.4);
+        let out1000 = eval_resampled(&c1000, 1.5 * 1.0);
+        let out1600 = eval_resampled(&c1600, 1.5 * 1.6);
+        assert!((out400 - out1000).abs() < 1e-6);
+        assert!((out1600 - out1000).abs() < 1e-6);
+
+        let unit = build_custom_accel_curve(MouseAccelCurve::LinearRamp, 0.0, 1000.0).unwrap();
+        assert!((eval_resampled(&unit, 21.0) - 443.75 * 0.096).abs() < 1e-6);
+    }
+
+    #[test]
+    fn progressive_interpolates_parameter_sets_and_caps_asymptotically() {
+        let low = progressive_params_for_speed(-1.0);
+        let mid = progressive_params_for_speed(0.0);
+        let high = progressive_params_for_speed(1.0);
+        assert!(low.a < mid.a && mid.a < high.a);
+        assert!(low.b < mid.b && mid.b < high.b);
+        assert!(low.c_max < mid.c_max && mid.c_max < high.c_max);
+        assert!((1.5..=2.0).contains(&mid.p));
+
+        // Non-linear parameter interpolation yields speed-dependent ratios
+        let slow_ratio =
+            eval_progressive_normalized(0.1, 1.0) / eval_progressive_normalized(0.1, 0.0);
+        let mid_ratio =
+            eval_progressive_normalized(2.0, 1.0) / eval_progressive_normalized(2.0, 0.0);
+        assert!((slow_ratio - mid_ratio).abs() > 0.15);
+
+        for speed in [-1.0, 0.0, 0.10, 1.0] {
+            let params = progressive_params_for_speed(speed);
+            let curve =
+                build_custom_accel_curve(MouseAccelCurve::Progressive, speed, 1000.0).unwrap();
+            assert!((curve.points[0] - 0.0).abs() < 1e-9);
+            for w in curve.points.windows(2) {
+                assert!(w[1] >= w[0]);
+            }
+            assert!((eval_resampled(&curve, 12.0) - 12.0 * params.c_max).abs() < 1e-6);
+        }
+
+        assert!(build_custom_accel_curve(MouseAccelCurve::Flat, 0.10, 1000.0).is_none());
+        assert!(build_custom_accel_curve(MouseAccelCurve::Adaptive, 0.10, 1000.0).is_none());
+    }
+
     #[test]
     fn input_dry_run_makes_zero_mutations_and_apply_persists() {
         let tmp = TempDir::new().unwrap();
@@ -357,8 +819,9 @@ mod tests {
         .unwrap();
 
         let mut cfg = load_input_config(&paths);
+        assert_eq!(cfg.mouse_accel_profile, MouseAccelCurve::Flat);
         cfg.mouse_cursor_speed = -0.35;
-        cfg.mouse_accel_profile = AccelProfile::Flat;
+        cfg.mouse_accel_profile = MouseAccelCurve::LinearRamp;
         cfg.mouse_scroll_speed = 1.5;
         cfg.mouse_natural_scroll = true;
         cfg.left_handed_mode = true;
@@ -376,7 +839,7 @@ mod tests {
 
         let reloaded = load_input_config(&paths);
         assert!((reloaded.mouse_cursor_speed - (-0.35)).abs() < 1e-4);
-        assert_eq!(reloaded.mouse_accel_profile, AccelProfile::Flat);
+        assert_eq!(reloaded.mouse_accel_profile, MouseAccelCurve::LinearRamp);
         assert!((reloaded.mouse_scroll_speed - 1.5).abs() < 1e-4);
         assert!(reloaded.mouse_natural_scroll);
         assert!(reloaded.left_handed_mode);
@@ -386,9 +849,20 @@ mod tests {
         assert_eq!(reloaded.kb_repeat_rate, 45);
         assert!(fs::read_to_string(paths.wayfire_ini())
             .unwrap()
+            .contains("mouse_accel_profile = linear-ramp"));
+        assert!(fs::read_to_string(paths.wayfire_ini())
+            .unwrap()
             .contains("vwidth = 2"));
         assert!(fs::read_to_string(paths.gtk3_settings_ini())
             .unwrap()
             .contains("gtk-cursor-theme-size=32"));
+
+        // Progressive round-trip
+        cfg.mouse_accel_profile = MouseAccelCurve::Progressive;
+        apply_input_config(&paths, &cfg, false).unwrap();
+        assert_eq!(
+            load_input_config(&paths).mouse_accel_profile,
+            MouseAccelCurve::Progressive
+        );
     }
 }

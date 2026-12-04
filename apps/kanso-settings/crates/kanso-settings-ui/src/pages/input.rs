@@ -2,21 +2,40 @@ use crate::pages::{
     disable_scroll_wheel, make_card, make_page_scaffold_with_undo, make_setting_row,
     schedule_refocus_own_window, BuiltPage, EditableSlider, PageUndoHandle,
 };
+use gtk::cairo::{Context, FontSlant, FontWeight, LineCap, LineJoin, LinearGradient};
+use gtk::gdk::{EventMask, RGBA};
 use gtk::glib::{self, SourceId};
 use gtk::prelude::*;
-use gtk::{Box as GtkBox, Button, ComboBoxText, Entry, Orientation, Switch};
+use gtk::{
+    Align, Box as GtkBox, Button, ComboBoxText, DrawingArea, Entry, Label, Orientation, Switch,
+};
 use kanso_settings_core::history::UndoStack;
 use kanso_settings_core::input::{
-    apply_input_config, load_input_config, AccelProfile, InputConfig,
+    apply_input_config, linear_ramp_speed_multiplier, load_input_config,
+    sample_mouse_curve_for_plot, AccelProfile, InputConfig, MouseAccelCurve,
 };
 use kanso_settings_core::paths::KansoPaths;
 use std::cell::{Cell, RefCell};
+use std::f64::consts::FRAC_PI_2;
+use std::f64::consts::PI;
 use std::rc::Rc;
 use std::time::Duration;
 
+const PLOT_V_IN_MAX: f64 = 4.0;
+const PLOT_V_OUT_MAX: f64 = 15.0;
+const PLOT_SAMPLES: usize = 96;
+
+struct CurveOptionWidget {
+    curve: MouseAccelCurve,
+    button: Button,
+    radio_dot: DrawingArea,
+}
+
 struct InputHandles {
     mouse_speed: EditableSlider,
-    mouse_accel: ComboBoxText,
+    mouse_curve_options: Vec<CurveOptionWidget>,
+    curve_plot: DrawingArea,
+    preview_speed: Rc<Cell<f64>>,
     mouse_scroll: EditableSlider,
     mouse_natural: Switch,
     left_handed: Switch,
@@ -41,7 +60,7 @@ struct InputHandles {
 pub fn build_input_page(paths: KansoPaths) -> BuiltPage {
     let (container, scrolled, body, footer) = make_page_scaffold_with_undo(
         "Input",
-        "Configure Mouse sensitivity, acceleration profile, scrolling, Touchpad gestures, and Keyboard repeat — applied live to Wayfire.",
+        "Configure Mouse sensitivity, acceleration curves, scrolling, Touchpad gestures, and Keyboard repeat — applied live to Wayfire.",
         "Changes to mouse, touchpad, and keyboard apply live.",
     );
 
@@ -50,6 +69,8 @@ pub fn build_input_page(paths: KansoPaths) -> BuiltPage {
     let suppress = Rc::new(Cell::new(false));
     let pending_apply: Rc<RefCell<Option<SourceId>>> = Rc::new(RefCell::new(None));
     let pending_history: Rc<RefCell<Option<SourceId>>> = Rc::new(RefCell::new(None));
+    let preview_speed = Rc::new(Cell::new(state.borrow().mouse_cursor_speed));
+    let hovered_curve: Rc<Cell<Option<MouseAccelCurve>>> = Rc::new(Cell::new(None));
 
     let refresh_undo_buttons: Rc<dyn Fn()> = {
         let state = state.clone();
@@ -141,7 +162,7 @@ pub fn build_input_page(paths: KansoPaths) -> BuiltPage {
     let mouse_speed = EditableSlider::add_row(
         &mouse_card,
         "Pointer Sensitivity (Speed)",
-        "Pointer speed adjustment from -1.00 (slowest) to +1.00 (fastest); 0.00 is default.",
+        "Pointer speed adjustment from -1.00 (slowest) to +1.00 (fastest); +0.10 is Kanso default.",
         -1.0,
         1.0,
         0.05,
@@ -151,13 +172,135 @@ pub fn build_input_page(paths: KansoPaths) -> BuiltPage {
         None,
     );
 
-    let (accel_row, accel_ctrl) = make_setting_row(
-        "Acceleration Profile",
-        "Choose 'Flat' for raw 1:1 pointer movement without acceleration, or 'Adaptive' for standard speed-based scaling.",
-    );
-    let mouse_accel = build_accel_combo(initial.mouse_accel_profile);
-    accel_ctrl.pack_start(&mouse_accel, false, false, 0);
-    mouse_card.pack_start(&accel_row, false, false, 0);
+    // ── Mouse Acceleration Curve Selector + Live 2D Preview Plot ────────────
+    let curve_section = GtkBox::new(Orientation::Vertical, 8);
+    let curve_header = GtkBox::new(Orientation::Vertical, 2);
+    let curve_heading = Label::new(Some("Acceleration Curve"));
+    curve_heading.set_halign(Align::Start);
+    curve_heading
+        .style_context()
+        .add_class("kanso-setting-title");
+    let curve_desc = Label::new(Some(
+        "Select a libinput pointer acceleration curve; preview shows output speed versus physical input speed.",
+    ));
+    curve_desc.set_halign(Align::Start);
+    curve_desc.set_xalign(0.0);
+    curve_desc.set_line_wrap(true);
+    curve_desc.style_context().add_class("kanso-muted");
+    curve_header.pack_start(&curve_heading, false, false, 0);
+    curve_header.pack_start(&curve_desc, false, false, 0);
+    curve_section.pack_start(&curve_header, false, false, 0);
+
+    let curve_split = GtkBox::new(Orientation::Horizontal, 14);
+    curve_split.set_hexpand(true);
+
+    let selector_col = GtkBox::new(Orientation::Vertical, 6);
+    selector_col.set_hexpand(true);
+    selector_col.set_valign(Align::Center);
+
+    let curve_plot = DrawingArea::new();
+    curve_plot.set_size_request(264, 214);
+    curve_plot.set_vexpand(true);
+    {
+        let state = state.clone();
+        let preview_speed = preview_speed.clone();
+        let hovered_curve = hovered_curve.clone();
+        curve_plot.connect_draw(move |da, cr| {
+            let active = state.borrow().mouse_accel_profile;
+            draw_accel_curve_plot(da, cr, active, hovered_curve.get(), preview_speed.get());
+            glib::Propagation::Proceed
+        });
+    }
+
+    let plot_frame = GtkBox::new(Orientation::Vertical, 0);
+    plot_frame
+        .style_context()
+        .add_class("kanso-curve-plot-frame");
+    plot_frame.set_valign(Align::Fill);
+    plot_frame.pack_start(&curve_plot, true, true, 0);
+
+    let mut mouse_curve_options = Vec::with_capacity(MouseAccelCurve::ALL.len());
+    for curve in MouseAccelCurve::ALL {
+        let btn = Button::new();
+        btn.set_hexpand(true);
+        btn.style_context().add_class("kanso-curve-option");
+        if curve == initial.mouse_accel_profile {
+            btn.style_context().add_class("kanso-curve-option-active");
+        }
+        btn.add_events(EventMask::ENTER_NOTIFY_MASK | EventMask::LEAVE_NOTIFY_MASK);
+        disable_scroll_wheel(&btn);
+
+        let inner = GtkBox::new(Orientation::Horizontal, 10);
+        inner.set_hexpand(true);
+
+        let radio_dot = DrawingArea::new();
+        radio_dot.set_size_request(16, 16);
+        radio_dot.set_valign(Align::Center);
+        {
+            let state = state.clone();
+            radio_dot.connect_draw(move |da, cr| {
+                let selected = state.borrow().mouse_accel_profile == curve;
+                draw_radio_dot(da, cr, selected);
+                glib::Propagation::Proceed
+            });
+        }
+
+        let text_col = GtkBox::new(Orientation::Vertical, 1);
+        text_col.set_hexpand(true);
+        text_col.set_valign(Align::Center);
+
+        let name_lbl = Label::new(Some(curve.name()));
+        name_lbl.set_halign(Align::Start);
+        name_lbl.set_xalign(0.0);
+        name_lbl.style_context().add_class("kanso-curve-title");
+
+        let sub_lbl = Label::new(Some(curve.subtitle()));
+        sub_lbl.set_halign(Align::Start);
+        sub_lbl.set_xalign(0.0);
+        sub_lbl.set_line_wrap(true);
+        sub_lbl.style_context().add_class("kanso-curve-subtitle");
+
+        text_col.pack_start(&name_lbl, false, false, 0);
+        text_col.pack_start(&sub_lbl, false, false, 0);
+
+        inner.pack_start(&radio_dot, false, false, 0);
+        inner.pack_start(&text_col, true, true, 0);
+        btn.add(&inner);
+
+        // Hover comparison preview on the 2D plot
+        {
+            let hovered_curve = hovered_curve.clone();
+            let curve_plot = curve_plot.clone();
+            btn.connect_enter_notify_event(move |_, _| {
+                hovered_curve.set(Some(curve));
+                curve_plot.queue_draw();
+                glib::Propagation::Proceed
+            });
+        }
+        {
+            let hovered_curve = hovered_curve.clone();
+            let curve_plot = curve_plot.clone();
+            btn.connect_leave_notify_event(move |_, _| {
+                if hovered_curve.get() == Some(curve) {
+                    hovered_curve.set(None);
+                    curve_plot.queue_draw();
+                }
+                glib::Propagation::Proceed
+            });
+        }
+
+        selector_col.pack_start(&btn, false, false, 0);
+        mouse_curve_options.push(CurveOptionWidget {
+            curve,
+            button: btn,
+            radio_dot,
+        });
+    }
+
+    curve_split.pack_start(&selector_col, true, true, 0);
+    curve_split.pack_end(&plot_frame, false, false, 0);
+    curve_section.pack_start(&curve_split, false, false, 0);
+    mouse_card.pack_start(&curve_section, false, false, 2);
 
     let mouse_scroll = EditableSlider::add_row(
         &mouse_card,
@@ -343,7 +486,9 @@ pub fn build_input_page(paths: KansoPaths) -> BuiltPage {
 
     let handles = Rc::new(InputHandles {
         mouse_speed,
-        mouse_accel,
+        mouse_curve_options,
+        curve_plot,
+        preview_speed,
         mouse_scroll,
         mouse_natural,
         left_handed,
@@ -471,14 +616,32 @@ pub fn build_input_page(paths: KansoPaths) -> BuiltPage {
         });
     }
 
-    wire_slider(
-        &handles.mouse_speed,
-        &state,
-        &suppress,
-        &schedule_live_apply,
-        &schedule_history_commit,
-        |c, v| c.mouse_cursor_speed = v,
-    );
+    // Live 2D plot update while dragging Pointer Sensitivity slider
+    {
+        let preview_speed = handles.preview_speed.clone();
+        let curve_plot = handles.curve_plot.clone();
+        handles.mouse_speed.scale.connect_value_changed(move |sc| {
+            preview_speed.set(sc.value().clamp(-1.0, 1.0));
+            curve_plot.queue_draw();
+        });
+    }
+
+    {
+        let preview_speed = handles.preview_speed.clone();
+        let curve_plot = handles.curve_plot.clone();
+        wire_slider(
+            &handles.mouse_speed,
+            &state,
+            &suppress,
+            &schedule_live_apply,
+            &schedule_history_commit,
+            move |c, v| {
+                c.mouse_cursor_speed = v;
+                preview_speed.set(v);
+                curve_plot.queue_draw();
+            },
+        );
+    }
     wire_slider(
         &handles.mouse_scroll,
         &state,
@@ -528,23 +691,29 @@ pub fn build_input_page(paths: KansoPaths) -> BuiltPage {
         |c, v| c.kb_repeat_rate = v.round() as i32,
     );
 
-    // Wire acceleration dropdowns
-    {
+    // Wire mouse acceleration curve buttons
+    for opt in &handles.mouse_curve_options {
+        let curve = opt.curve;
         let state = state.clone();
         let suppress = suppress.clone();
+        let handles_ref = handles.clone();
         let schedule = schedule_live_apply.clone();
         let record = record_history_now.clone();
-        handles.mouse_accel.connect_changed(move |combo| {
+        opt.button.connect_clicked(move |_| {
             if suppress.get() {
                 return;
             }
-            if let Some(idx) = combo.active() {
-                state.borrow_mut().mouse_accel_profile = AccelProfile::from_index(idx);
-                schedule();
-                record();
+            if state.borrow().mouse_accel_profile == curve {
+                return;
             }
+            state.borrow_mut().mouse_accel_profile = curve;
+            sync_curve_selector(&handles_ref, curve);
+            schedule();
+            record();
         });
     }
+
+    // Wire touchpad acceleration dropdown
     {
         let state = state.clone();
         let suppress = suppress.clone();
@@ -700,6 +869,251 @@ pub fn build_input_page(paths: KansoPaths) -> BuiltPage {
     }
 }
 
+fn lookup_theme_rgba(da: &DrawingArea, token: &str, fallback: (f64, f64, f64, f64)) -> RGBA {
+    da.style_context()
+        .lookup_color(token)
+        .unwrap_or_else(|| RGBA::new(fallback.0, fallback.1, fallback.2, fallback.3))
+}
+
+fn draw_radio_dot(da: &DrawingArea, cr: &Context, selected: bool) {
+    let a = da.allocation();
+    let cx = a.width() as f64 / 2.0;
+    let cy = a.height() as f64 / 2.0;
+    let radius = (a.width().min(a.height()) as f64 / 2.0 - 1.5).max(3.0);
+
+    let accent = lookup_theme_rgba(da, "kanso_accent", (0.23, 0.51, 0.96, 1.0));
+    let accent_fg = lookup_theme_rgba(da, "kanso_accent_fg", (1.0, 1.0, 1.0, 1.0));
+    let muted = lookup_theme_rgba(da, "kanso_fg_muted", (0.62, 0.62, 0.62, 1.0));
+
+    if selected {
+        cr.arc(cx, cy, radius, 0.0, 2.0 * PI);
+        cr.set_source_rgba(accent.red(), accent.green(), accent.blue(), 1.0);
+        let _ = cr.fill();
+
+        cr.arc(cx, cy, radius * 0.42, 0.0, 2.0 * PI);
+        cr.set_source_rgba(accent_fg.red(), accent_fg.green(), accent_fg.blue(), 1.0);
+        let _ = cr.fill();
+    } else {
+        cr.arc(cx, cy, radius - 0.5, 0.0, 2.0 * PI);
+        cr.set_source_rgba(muted.red(), muted.green(), muted.blue(), 0.55);
+        cr.set_line_width(1.5);
+        let _ = cr.stroke();
+    }
+}
+
+fn rounded_rect(cr: &Context, x: f64, y: f64, w: f64, h: f64, r: f64) {
+    let r = r.min(w / 2.0).min(h / 2.0);
+    cr.new_sub_path();
+    cr.arc(x + w - r, y + r, r, -FRAC_PI_2, 0.0);
+    cr.arc(x + w - r, y + h - r, r, 0.0, FRAC_PI_2);
+    cr.arc(x + r, y + h - r, r, FRAC_PI_2, PI);
+    cr.arc(x + r, y + r, r, PI, 3.0 * FRAC_PI_2);
+    cr.close_path();
+}
+
+fn draw_accel_curve_plot(
+    da: &DrawingArea,
+    cr: &Context,
+    active_curve: MouseAccelCurve,
+    hovered_curve: Option<MouseAccelCurve>,
+    speed: f64,
+) {
+    let alloc = da.allocation();
+    let w = alloc.width() as f64;
+    let h = alloc.height() as f64;
+    if w < 60.0 || h < 60.0 {
+        return;
+    }
+
+    let accent = lookup_theme_rgba(da, "kanso_accent", (0.23, 0.51, 0.96, 1.0));
+    let fg = lookup_theme_rgba(da, "kanso_fg", (0.93, 0.93, 0.93, 1.0));
+    let muted = lookup_theme_rgba(da, "kanso_fg_muted", (0.62, 0.62, 0.62, 1.0));
+    let border = lookup_theme_rgba(da, "kanso_border", (1.0, 1.0, 1.0, 0.14));
+
+    let pad_left = 26.0;
+    let pad_right = 10.0;
+    let pad_top = 26.0;
+    let pad_bottom = 24.0;
+
+    let plot_x = pad_left;
+    let plot_y = pad_top;
+    let plot_w = (w - pad_left - pad_right).max(16.0);
+    let plot_h = (h - pad_top - pad_bottom).max(16.0);
+
+    let to_px = |v_in: f64, v_out: f64| -> (f64, f64) {
+        let nx = (v_in / PLOT_V_IN_MAX).clamp(0.0, 1.0);
+        let ny = (v_out / PLOT_V_OUT_MAX).clamp(0.0, 4.0);
+        (plot_x + nx * plot_w, plot_y + plot_h - ny * plot_h)
+    };
+
+    // Header: active curve name (OS-neutral) + live speed indicator
+    cr.select_font_face("Sans", FontSlant::Normal, FontWeight::Bold);
+    cr.set_font_size(11.5);
+    cr.set_source_rgba(fg.red(), fg.green(), fg.blue(), 0.95);
+    cr.move_to(plot_x, 16.0);
+    let _ = cr.show_text(active_curve.name());
+
+    let badge = match hovered_curve {
+        Some(h) if h != active_curve => format!("vs {}", h.name()),
+        _ => match active_curve {
+            MouseAccelCurve::Flat => format!("{:.2}x", (1.0 + speed.clamp(-1.0, 1.0)).max(0.005)),
+            MouseAccelCurve::LinearRamp => {
+                format!("{:.2}x", linear_ramp_speed_multiplier(speed))
+            }
+            MouseAccelCurve::Adaptive | MouseAccelCurve::Progressive => {
+                format!("Speed {:+.2}", speed.clamp(-1.0, 1.0))
+            }
+        },
+    };
+    cr.select_font_face("Sans", FontSlant::Normal, FontWeight::Normal);
+    cr.set_font_size(10.0);
+    if let Ok(ext) = cr.text_extents(&badge) {
+        cr.set_source_rgba(muted.red(), muted.green(), muted.blue(), 0.9);
+        cr.move_to((plot_x + plot_w - ext.width()).max(plot_x + 70.0), 15.5);
+        let _ = cr.show_text(&badge);
+    }
+
+    // Subtle plot backdrop & clip region
+    let _ = cr.save();
+    rounded_rect(cr, plot_x, plot_y, plot_w, plot_h, 6.0);
+    cr.set_source_rgba(muted.red(), muted.green(), muted.blue(), 0.05);
+    let _ = cr.fill_preserve();
+    cr.clip();
+
+    // Subtle 4x4 grid lines
+    cr.set_source_rgba(border.red(), border.green(), border.blue(), 0.55);
+    cr.set_line_width(0.8);
+    for i in 1..4 {
+        let frac = i as f64 / 4.0;
+        let gx = plot_x + frac * plot_w;
+        cr.move_to(gx, plot_y);
+        cr.line_to(gx, plot_y + plot_h);
+        let gy = plot_y + frac * plot_h;
+        cr.move_to(plot_x, gy);
+        cr.line_to(plot_x + plot_w, gy);
+    }
+    let _ = cr.stroke();
+
+    // Dashed 1:1 reference line (v_out = v_in)
+    let (r0x, r0y) = to_px(0.0, 0.0);
+    let (r1x, r1y) = to_px(PLOT_V_IN_MAX, PLOT_V_IN_MAX);
+    cr.set_source_rgba(muted.red(), muted.green(), muted.blue(), 0.42);
+    cr.set_line_width(1.0);
+    cr.set_dash(&[3.5, 3.5], 0.0);
+    cr.move_to(r0x, r0y);
+    cr.line_to(r1x, r1y);
+    let _ = cr.stroke();
+    cr.set_dash(&[], 0.0);
+
+    cr.select_font_face("Sans", FontSlant::Normal, FontWeight::Normal);
+    cr.set_font_size(9.0);
+    cr.set_source_rgba(muted.red(), muted.green(), muted.blue(), 0.65);
+    cr.move_to(r1x - 20.0, r1y - 4.0);
+    let _ = cr.show_text("1:1");
+
+    // Ghost strokes for unselected curves so shapes are recognizable at a glance
+    cr.set_line_cap(LineCap::Round);
+    cr.set_line_join(LineJoin::Round);
+    for curve in MouseAccelCurve::ALL {
+        if curve == active_curve {
+            continue;
+        }
+        let is_hovered = hovered_curve == Some(curve);
+        let pts = sample_mouse_curve_for_plot(curve, speed, PLOT_V_IN_MAX, PLOT_SAMPLES);
+        if let Some(&(x0, y0)) = pts.first() {
+            let (px0, py0) = to_px(x0, y0);
+            cr.move_to(px0, py0);
+            for &(vx, vy) in pts.iter().skip(1) {
+                let (px, py) = to_px(vx, vy);
+                cr.line_to(px, py);
+            }
+            if is_hovered {
+                cr.set_source_rgba(fg.red(), fg.green(), fg.blue(), 0.60);
+                cr.set_line_width(1.65);
+                cr.set_dash(&[4.5, 3.0], 0.0);
+            } else {
+                cr.set_source_rgba(muted.red(), muted.green(), muted.blue(), 0.22);
+                cr.set_line_width(1.1);
+                cr.set_dash(&[], 0.0);
+            }
+            let _ = cr.stroke();
+            cr.set_dash(&[], 0.0);
+        }
+    }
+
+    // Active curve area fill + bold accent stroke
+    let active_pts = sample_mouse_curve_for_plot(active_curve, speed, PLOT_V_IN_MAX, PLOT_SAMPLES);
+    if let Some(&(x0, y0)) = active_pts.first() {
+        let (px0, py0) = to_px(x0, y0);
+        cr.move_to(px0, plot_y + plot_h);
+        cr.line_to(px0, py0);
+        for &(vx, vy) in active_pts.iter().skip(1) {
+            let (px, py) = to_px(vx, vy);
+            cr.line_to(px, py);
+        }
+        let last_x = to_px(PLOT_V_IN_MAX, 0.0).0;
+        cr.line_to(last_x, plot_y + plot_h);
+        cr.close_path();
+
+        let grad = LinearGradient::new(0.0, plot_y, 0.0, plot_y + plot_h);
+        grad.add_color_stop_rgba(0.0, accent.red(), accent.green(), accent.blue(), 0.24);
+        grad.add_color_stop_rgba(1.0, accent.red(), accent.green(), accent.blue(), 0.02);
+        let _ = cr.set_source(&grad);
+        let _ = cr.fill();
+
+        cr.move_to(px0, py0);
+        for &(vx, vy) in active_pts.iter().skip(1) {
+            let (px, py) = to_px(vx, vy);
+            cr.line_to(px, py);
+        }
+        cr.set_source_rgba(accent.red(), accent.green(), accent.blue(), 1.0);
+        cr.set_line_width(2.4);
+        let _ = cr.stroke();
+    }
+
+    let _ = cr.restore();
+
+    // Crisp outer border & L-axis highlight
+    rounded_rect(cr, plot_x, plot_y, plot_w, plot_h, 6.0);
+    cr.set_source_rgba(border.red(), border.green(), border.blue(), 0.85);
+    cr.set_line_width(1.0);
+    let _ = cr.stroke();
+
+    // Axis labels: Input Speed (bottom) & Output Speed (left rotated)
+    cr.select_font_face("Sans", FontSlant::Normal, FontWeight::Normal);
+    cr.set_font_size(10.0);
+    cr.set_source_rgba(muted.red(), muted.green(), muted.blue(), 0.90);
+
+    let x_label = "Input Speed";
+    if let Ok(ext) = cr.text_extents(x_label) {
+        cr.move_to(plot_x + (plot_w - ext.width()) / 2.0, h - 7.0);
+        let _ = cr.show_text(x_label);
+    }
+
+    let y_label = "Output Speed";
+    if let Ok(ext) = cr.text_extents(y_label) {
+        let _ = cr.save();
+        cr.translate(14.0, plot_y + (plot_h + ext.width()) / 2.0);
+        cr.rotate(-FRAC_PI_2);
+        cr.move_to(0.0, 0.0);
+        let _ = cr.show_text(y_label);
+        let _ = cr.restore();
+    }
+}
+
+fn sync_curve_selector(h: &InputHandles, active: MouseAccelCurve) {
+    for opt in &h.mouse_curve_options {
+        let ctx = opt.button.style_context();
+        if opt.curve == active {
+            ctx.add_class("kanso-curve-option-active");
+        } else {
+            ctx.remove_class("kanso-curve-option-active");
+        }
+        opt.radio_dot.queue_draw();
+    }
+    h.curve_plot.queue_draw();
+}
+
 fn add_switch_row(card: &GtkBox, title: &str, description: &str, initial: bool) -> Switch {
     let (row, ctrl) = make_setting_row(title, description);
     let sw = Switch::new();
@@ -771,8 +1185,8 @@ fn wire_switch<M>(
 fn sync_widgets(h: &InputHandles, cfg: &InputConfig, suppress: &Rc<Cell<bool>>) {
     suppress.set(true);
     h.mouse_speed.set_value_quiet(cfg.mouse_cursor_speed);
-    h.mouse_accel
-        .set_active(Some(cfg.mouse_accel_profile.index()));
+    h.preview_speed.set(cfg.mouse_cursor_speed);
+    sync_curve_selector(h, cfg.mouse_accel_profile);
     h.mouse_scroll.set_value_quiet(cfg.mouse_scroll_speed);
     h.mouse_natural.set_active(cfg.mouse_natural_scroll);
     h.left_handed.set_active(cfg.left_handed_mode);

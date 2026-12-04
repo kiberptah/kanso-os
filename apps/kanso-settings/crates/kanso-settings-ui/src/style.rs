@@ -388,6 +388,45 @@ list.kanso-font-list row:selected {
     font-family: monospace;
     font-size: 0.9rem;
 }
+
+button.kanso-curve-option {
+    background-image: none;
+    background-color: @kanso_hover;
+    color: @kanso_fg;
+    border: 1px solid @kanso_border;
+    border-radius: 10px;
+    padding: 8px 12px;
+    box-shadow: none;
+}
+
+button.kanso-curve-option:hover {
+    border-color: @kanso_border_hi;
+    background-color: @kanso_active;
+}
+
+button.kanso-curve-option.kanso-curve-option-active,
+button.kanso-curve-option.kanso-curve-option-active:hover {
+    background-color: @kanso_active;
+    border-color: @kanso_accent;
+}
+
+.kanso-curve-title {
+    font-size: 0.975rem;
+    font-weight: 600;
+    color: @kanso_fg;
+}
+
+.kanso-curve-subtitle {
+    font-size: 0.825rem;
+    color: @kanso_fg_muted;
+}
+
+.kanso-curve-plot-frame {
+    background-color: @kanso_hover;
+    border: 1px solid @kanso_border;
+    border-radius: 10px;
+    padding: 6px;
+}
 "#;
 
 pub fn create_provider(paths: &KansoPaths) -> CssProvider {

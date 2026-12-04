@@ -1,0 +1,677 @@
+diff --git a/meson.build b/meson.build
+index 406b637..26547b8 100644
+--- a/meson.build
++++ b/meson.build
+@@ -190,6 +190,9 @@ add_project_arguments(project_args, language: ['cpp', 'c'])
+ if cpp.has_function('libinput_device_config_3fg_drag_set_enabled', dependencies: libinput)
+   add_project_arguments('-DHAVE_LIBINPUT_3FG_DRAG=1', language : ['cpp', 'c'])
+ endif
++if cpp.has_function('libinput_config_accel_set_points', dependencies: libinput)
++  add_project_arguments('-DHAVE_LIBINPUT_CUSTOM_ACCEL=1', language : ['cpp', 'c'])
++endif
+ 
+ # Needed on some older compilers
+ if cpp.has_link_argument('-lc++fs')
+diff --git a/metadata/input.xml b/metadata/input.xml
+index 8914955..b843d0a 100644
+--- a/metadata/input.xml
++++ b/metadata/input.xml
+@@ -97,6 +97,14 @@
+ 					<value>flat</value>
+ 					<_name>Flat</_name>
+ 				</desc>
++				<desc>
++					<value>linear-ramp</value>
++					<_name>Linear Ramp</_name>
++				</desc>
++				<desc>
++					<value>progressive</value>
++					<_name>Progressive</_name>
++				</desc>
+ 			</option>
+ 			<option name="mouse_cursor_speed" type="double">
+ 				<_short>Mouse cursor speed</_short>
+diff --git a/src/core/seat/mouse-accel-curves.hpp b/src/core/seat/mouse-accel-curves.hpp
+new file mode 100644
+index 0000000..887f617
+--- /dev/null
++++ b/src/core/seat/mouse-accel-curves.hpp
+@@ -0,0 +1,336 @@
++#ifndef WF_SEAT_MOUSE_ACCEL_CURVES_HPP
++#define WF_SEAT_MOUSE_ACCEL_CURVES_HPP
++
++#include <algorithm>
++#include <array>
++#include <cctype>
++#include <cmath>
++#include <cstddef>
++#include <cstdlib>
++#include <string>
++#include <string_view>
++
++namespace wf
++{
++inline constexpr double DEFAULT_MOUSE_DPI = 1000.0;
++inline constexpr double MIN_MOUSE_DPI = 50.0;
++inline constexpr double MAX_MOUSE_DPI = 100000.0;
++
++// Windows 7/10/11 Enhance Pointer Precision baseline constants (150 Hz / 96 DPI)
++inline constexpr double WIN_EPP_REF_RATE_HZ = 150.0;
++inline constexpr double WIN_EPP_REF_SCREEN_DPI = 96.0;
++inline constexpr double WIN_EPP_INPUT_DIVISOR = 3.5;
++// Normalized 1000-DPI units/ms per 1.0 Windows SmoothMouseXCurve unit:
++// 3.5 * 150 / 1000 = 0.525
++inline constexpr double WIN_EPP_X_TO_1000DPI_UMS =
++    (WIN_EPP_INPUT_DIVISOR * WIN_EPP_REF_RATE_HZ) / 1000.0;
++// Pixels/ms per 1.0 Windows SmoothMouseYCurve unit at 96 DPI:
++// (96 / 150) * (150 / 1000) = 96 / 1000 = 0.096
++inline constexpr double WIN_EPP_Y_TO_PX_MS = WIN_EPP_REF_SCREEN_DPI / 1000.0;
++
++// Maximum point count accepted by libinput_config_accel_set_points() (LIBINPUT_ACCEL_NPOINTS_MAX).
++inline constexpr std::size_t CUSTOM_ACCEL_NPOINTS = 64;
++
++// Uniform resampling step sizes in 1000-DPI normalized device units/ms.
++// Both step sizes place the final two points (indices 62 and 63) strictly inside the
++// terminal linear region of each curve so libinput's linear extrapolation matches
++// the exact high-speed slope / cap to machine precision.
++inline constexpr double LINEAR_RAMP_STEP_1000DPI = 0.04;  // 63 * 0.04 = 2.52 u/ms (> knot 3 at 2.0265)
++inline constexpr double PROGRESSIVE_STEP_1000DPI = 0.065; // 63 * 0.065 = 4.095 u/ms (> max v_cap at 3.65)
++
++enum class custom_mouse_curve_t
++{
++    LINEAR_RAMP,
++    PROGRESSIVE,
++};
++
++struct progressive_curve_params_t
++{
++    double a;
++    double b;
++    double p;
++    double c_max;
++};
++
++struct custom_accel_curve_data_t
++{
++    double step;
++    std::array<double, CUSTOM_ACCEL_NPOINTS> points;
++};
++
++/**
++ * Parse a udev MOUSE_DPI property string (see systemd 70-mouse.hwdb) into a DPI value.
++ *
++ * Supported formats:
++ *   "800"
++ *   "800@125"
++ *   "400 *800 2000"
++ *   "800@500 *1350@500 1600@500 2650@500"
++ *   "*500 1000 1500"
++ *
++ * Prefers the '*' default-marked entry when present; falls back to the first valid entry,
++ * or DEFAULT_MOUSE_DPI (1000.0) when absent or malformed.
++ */
++inline double parse_mouse_dpi_property(const char *prop)
++{
++    if (!prop || (*prop == '\0'))
++    {
++        return DEFAULT_MOUSE_DPI;
++    }
++
++    auto parse_token = [] (std::string_view token, bool& is_default, double& out_dpi) -> bool
++    {
++        if (token.empty())
++        {
++            return false;
++        }
++
++        is_default = false;
++        if (token.front() == '*')
++        {
++            is_default = true;
++            token.remove_prefix(1);
++            if (token.empty())
++            {
++                return false;
++            }
++        }
++
++        const auto at_pos = token.find('@');
++        const std::string_view dpi_part = (at_pos == std::string_view::npos) ? token : token.substr(0, at_pos);
++        if (dpi_part.empty())
++        {
++            return false;
++        }
++
++        for (unsigned char c : dpi_part)
++        {
++            if (!std::isdigit(c))
++            {
++                return false;
++            }
++        }
++
++        if (at_pos != std::string_view::npos)
++        {
++            const std::string_view freq_part = token.substr(at_pos + 1);
++            if (freq_part.empty())
++            {
++                return false;
++            }
++
++            for (unsigned char c : freq_part)
++            {
++                if (!std::isdigit(c))
++                {
++                    return false;
++                }
++            }
++        }
++
++        const std::string dpi_str(dpi_part);
++        char *end = nullptr;
++        const double parsed = std::strtod(dpi_str.c_str(), &end);
++        if (!end || (*end != '\0') || !std::isfinite(parsed) ||
++            (parsed < MIN_MOUSE_DPI) || (parsed > MAX_MOUSE_DPI))
++        {
++            return false;
++        }
++
++        out_dpi = parsed;
++        return true;
++    };
++
++    const std::string_view view(prop);
++    std::size_t pos = 0;
++    double first_valid = 0.0;
++    bool has_first = false;
++
++    while (pos < view.size())
++    {
++        while ((pos < view.size()) && std::isspace(static_cast<unsigned char>(view[pos])))
++        {
++            pos++;
++        }
++
++        const std::size_t start = pos;
++        while ((pos < view.size()) && !std::isspace(static_cast<unsigned char>(view[pos])))
++        {
++            pos++;
++        }
++
++        if (start == pos)
++        {
++            break;
++        }
++
++        bool is_default = false;
++        double dpi = 0.0;
++        if (parse_token(view.substr(start, pos - start), is_default, dpi))
++        {
++            if (is_default)
++            {
++                return dpi;
++            }
++
++            if (!has_first)
++            {
++                first_valid = dpi;
++                has_first = true;
++            }
++        }
++    }
++
++    return has_first ? first_valid : DEFAULT_MOUSE_DPI;
++}
++
++/**
++ * Maps Wayfire/libinput speed slider [-1.0, 1.0] to Linear Ramp flat multiplier s in [0.1, 2.0],
++ * preserving s = 1.0 at speed = 0.0 and s = 1.0 + speed for positive speeds.
++ */
++inline double linear_ramp_speed_multiplier(double speed)
++{
++    const double clamped = std::clamp(speed, -1.0, 1.0);
++    const double s = (clamped >= 0.0) ? (1.0 + clamped) : (1.0 + 0.9 * clamped);
++    return std::clamp(s, 0.1, 2.0);
++}
++
++/**
++ * Evaluates the Windows-style piecewise linear curve through:
++ *   (0, 0), (0.43, 1.07), (1.25, 4.14), (3.86, 18.98), (40.0, 443.75)
++ */
++inline double eval_linear_ramp_win_curve(double x_win)
++{
++    if (x_win <= 0.0)
++    {
++        return 0.0;
++    }
++
++    struct knot_t
++    {
++        double x;
++        double y;
++    };
++
++    static constexpr std::array<knot_t, 5> KNOTS = {{
++        {0.0, 0.0},
++        {0.43, 1.07},
++        {1.25, 4.14},
++        {3.86, 18.98},
++        {40.0, 443.75},
++    }};
++
++    for (std::size_t i = 1; i < KNOTS.size(); i++)
++    {
++        if ((x_win <= KNOTS[i].x) || (i + 1 == KNOTS.size()))
++        {
++            const double dx = KNOTS[i].x - KNOTS[i - 1].x;
++            const double t = (x_win - KNOTS[i - 1].x) / dx;
++            return KNOTS[i - 1].y + t * (KNOTS[i].y - KNOTS[i - 1].y);
++        }
++    }
++
++    return 0.0;
++}
++
++/**
++ * Evaluates Linear Ramp output velocity (px/ms) for a 1000-DPI normalized input speed (u/ms),
++ * scaled against the 150 Hz / 96 DPI Windows baseline and flat speed multiplier s in [0.1, 2.0].
++ */
++inline double eval_linear_ramp_normalized(double v_norm_1000dpi, double speed)
++{
++    if (v_norm_1000dpi <= 0.0)
++    {
++        return 0.0;
++    }
++
++    const double x_win = v_norm_1000dpi / WIN_EPP_X_TO_1000DPI_UMS;
++    const double y_win = eval_linear_ramp_win_curve(x_win);
++    return y_win * WIN_EPP_Y_TO_PX_MS * linear_ramp_speed_multiplier(speed);
++}
++
++/**
++ * Interpolates Progressive (macOS-style) S-curve parameter sets between low (-1.0),
++ * mid (0.0), and high (+1.0) speed slider positions rather than linear output scaling.
++ */
++inline progressive_curve_params_t progressive_params_for_speed(double speed)
++{
++    static constexpr progressive_curve_params_t LOW  = {0.25, 0.14, 1.75, 1.60};
++    static constexpr progressive_curve_params_t MID  = {0.50, 0.35, 1.80, 3.20};
++    static constexpr progressive_curve_params_t HIGH = {0.85, 0.70, 1.85, 5.20};
++
++    auto lerp = [] (double a, double b, double t) -> double
++    {
++        return a + (b - a) * t;
++    };
++
++    const double s = std::clamp(speed, -1.0, 1.0);
++    if (s < 0.0)
++    {
++        const double t = s + 1.0;
++        return {
++            lerp(LOW.a, MID.a, t),
++            lerp(LOW.b, MID.b, t),
++            lerp(LOW.p, MID.p, t),
++            lerp(LOW.c_max, MID.c_max, t),
++        };
++    }
++
++    return {
++        lerp(MID.a, HIGH.a, s),
++        lerp(MID.b, HIGH.b, s),
++        lerp(MID.p, HIGH.p, s),
++        lerp(MID.c_max, HIGH.c_max, s),
++    };
++}
++
++/**
++ * Evaluates Progressive (macOS-style) output velocity (px/ms) for a 1000-DPI normalized
++ * input speed (u/ms): v_out = v_in * min(c_max, a + b * v_in^p).
++ */
++inline double eval_progressive_normalized(double v_norm_1000dpi, double speed)
++{
++    if (v_norm_1000dpi <= 0.0)
++    {
++        return 0.0;
++    }
++
++    const auto params = progressive_params_for_speed(speed);
++    const double gain = std::min(params.c_max,
++        params.a + params.b * std::pow(v_norm_1000dpi, params.p));
++    return v_norm_1000dpi * gain;
++}
++
++/**
++ * Uniformly resamples a custom mouse acceleration curve into libinput's (step, points[64])
++ * representation, converting normalized 1000-DPI velocities to raw device units/ms using
++ * the mouse's reported DPI (from udev MOUSE_DPI).
++ */
++inline custom_accel_curve_data_t build_custom_accel_curve(
++    custom_mouse_curve_t kind,
++    double speed,
++    double device_dpi)
++{
++    const double dpi = (std::isfinite(device_dpi) && (device_dpi >= MIN_MOUSE_DPI) &&
++        (device_dpi <= MAX_MOUSE_DPI)) ? device_dpi : DEFAULT_MOUSE_DPI;
++
++    const double step_1000 = (kind == custom_mouse_curve_t::LINEAR_RAMP) ?
++        LINEAR_RAMP_STEP_1000DPI : PROGRESSIVE_STEP_1000DPI;
++
++    custom_accel_curve_data_t out{};
++    out.step = step_1000 * (dpi / DEFAULT_MOUSE_DPI);
++
++    for (std::size_t i = 0; i < CUSTOM_ACCEL_NPOINTS; i++)
++    {
++        const double v_norm = static_cast<double>(i) * step_1000;
++        const double v_out = (kind == custom_mouse_curve_t::LINEAR_RAMP) ?
++            eval_linear_ramp_normalized(v_norm, speed) :
++            eval_progressive_normalized(v_norm, speed);
++        out.points[i] = std::clamp(v_out, 0.0, 10000.0);
++    }
++
++    return out;
++}
++}
++
++#endif /* end of include guard: WF_SEAT_MOUSE_ACCEL_CURVES_HPP */
+diff --git a/src/core/seat/pointing-device.cpp b/src/core/seat/pointing-device.cpp
+index ebcac54..a11bcc0 100644
+--- a/src/core/seat/pointing-device.cpp
++++ b/src/core/seat/pointing-device.cpp
+@@ -1,4 +1,7 @@
+ #include "pointing-device.hpp"
++#include "mouse-accel-curves.hpp"
++#include <algorithm>
++#include <libudev.h>
+ #include <wayfire/config-backend.hpp>
+ 
+ wf::pointing_device_t::pointing_device_t(wlr_input_device *dev) :
+@@ -36,27 +39,109 @@ void wf::pointing_device_t::load_options()
+     touchpad_scroll_method.load_option(section, "scroll_method");
+ }
+ 
+-static void set_libinput_accel_profile(libinput_device *dev, std::string name)
++static double get_libinput_device_dpi(libinput_device *dev)
+ {
+-    if (name == "default")
++    double dpi = wf::DEFAULT_MOUSE_DPI;
++    if (struct udev_device *udev_dev = libinput_device_get_udev_device(dev))
++    {
++        const char *prop = udev_device_get_property_value(udev_dev, "MOUSE_DPI");
++        dpi = wf::parse_mouse_dpi_property(prop);
++        udev_device_unref(udev_dev);
++    }
++
++    return dpi;
++}
++
++static void apply_custom_libinput_accel(
++    libinput_device *dev,
++    wf::custom_mouse_curve_t curve_kind,
++    double speed)
++{
++    const double clamped_speed = std::clamp(speed, -1.0, 1.0);
++#if HAVE_LIBINPUT_CUSTOM_ACCEL
++    const uint32_t profiles = libinput_device_config_accel_get_profiles(dev);
++    if ((profiles & LIBINPUT_CONFIG_ACCEL_PROFILE_CUSTOM) == 0)
++    {
++        LOGW("Device does not support custom libinput acceleration profile; falling back to adaptive.");
++        libinput_device_config_accel_set_profile(dev, LIBINPUT_CONFIG_ACCEL_PROFILE_ADAPTIVE);
++        libinput_device_config_accel_set_speed(dev, clamped_speed);
++        return;
++    }
++
++    const double device_dpi = get_libinput_device_dpi(dev);
++    const auto curve = wf::build_custom_accel_curve(curve_kind, clamped_speed, device_dpi);
++
++    struct libinput_config_accel *accel_cfg =
++        libinput_config_accel_create(LIBINPUT_CONFIG_ACCEL_PROFILE_CUSTOM);
++    if (!accel_cfg)
++    {
++        LOGE("Failed to allocate libinput custom acceleration config.");
++        return;
++    }
++
++    auto status = libinput_config_accel_set_points(
++        accel_cfg,
++        LIBINPUT_ACCEL_TYPE_MOTION,
++        curve.step,
++        curve.points.size(),
++        curve.points.data());
++    if (status == LIBINPUT_CONFIG_STATUS_SUCCESS)
++    {
++        status = libinput_device_config_accel_apply(dev, accel_cfg);
++    }
++
++    libinput_config_accel_destroy(accel_cfg);
++
++    if (status != LIBINPUT_CONFIG_STATUS_SUCCESS)
++    {
++        LOGE("Failed to apply custom libinput acceleration curve (status=",
++            static_cast<int>(status), ").");
++        return;
++    }
++
++    // Keep libinput's stored speed property synced for tools querying get_speed().
++    libinput_device_config_accel_set_speed(dev, clamped_speed);
++#else
++    (void)curve_kind;
++    LOGW("Custom libinput acceleration curves require libinput >= 1.23; falling back to adaptive.");
++    libinput_device_config_accel_set_profile(dev, LIBINPUT_CONFIG_ACCEL_PROFILE_ADAPTIVE);
++    libinput_device_config_accel_set_speed(dev, clamped_speed);
++#endif
++}
++
++static void set_libinput_accel_profile(libinput_device *dev, const std::string& name, double speed)
++{
++    const double clamped_speed = std::clamp(speed, -1.0, 1.0);
++    if ((name == "linear-ramp") || (name == "linear_ramp"))
++    {
++        apply_custom_libinput_accel(dev, wf::custom_mouse_curve_t::LINEAR_RAMP, clamped_speed);
++    } else if (name == "progressive")
++    {
++        apply_custom_libinput_accel(dev, wf::custom_mouse_curve_t::PROGRESSIVE, clamped_speed);
++    } else if (name == "default")
+     {
+         libinput_device_config_accel_set_profile(dev,
+             libinput_device_config_accel_get_default_profile(dev));
++        libinput_device_config_accel_set_speed(dev, clamped_speed);
+     } else if (name == "none")
+     {
+         libinput_device_config_accel_set_profile(dev,
+             LIBINPUT_CONFIG_ACCEL_PROFILE_NONE);
++        libinput_device_config_accel_set_speed(dev, clamped_speed);
+     } else if (name == "adaptive")
+     {
+         libinput_device_config_accel_set_profile(dev,
+             LIBINPUT_CONFIG_ACCEL_PROFILE_ADAPTIVE);
++        libinput_device_config_accel_set_speed(dev, clamped_speed);
+     } else if (name == "flat")
+     {
+         libinput_device_config_accel_set_profile(dev,
+             LIBINPUT_CONFIG_ACCEL_PROFILE_FLAT);
++        libinput_device_config_accel_set_speed(dev, clamped_speed);
+     } else
+     {
+         LOGE("Invalid libinput acceleration profile.");
++        libinput_device_config_accel_set_speed(dev, clamped_speed);
+     }
+ }
+ 
+@@ -81,10 +166,7 @@ void wf::pointing_device_t::update_options()
+     /* we are configuring a touchpad */
+     if (libinput_device_config_tap_get_finger_count(dev) > 0)
+     {
+-        libinput_device_config_accel_set_speed(dev,
+-            touchpad_cursor_speed);
+-
+-        set_libinput_accel_profile(dev, touchpad_accel_profile);
++        set_libinput_accel_profile(dev, touchpad_accel_profile, touchpad_cursor_speed);
+         libinput_device_config_tap_set_enabled(dev,
+             touchpad_tap_enabled ?
+             LIBINPUT_CONFIG_TAP_ENABLED : LIBINPUT_CONFIG_TAP_DISABLED);
+@@ -196,9 +278,7 @@ void wf::pointing_device_t::update_options()
+         }
+     } else
+     {
+-        libinput_device_config_accel_set_speed(dev,
+-            mouse_cursor_speed);
+-        set_libinput_accel_profile(dev, mouse_accel_profile);
++        set_libinput_accel_profile(dev, mouse_accel_profile, mouse_cursor_speed);
+ 
+         if (libinput_device_config_scroll_has_natural_scroll(dev) > 0)
+         {
+diff --git a/test/misc/meson.build b/test/misc/meson.build
+index c83f99a..26e7eb1 100644
+--- a/test/misc/meson.build
++++ b/test/misc/meson.build
+@@ -18,3 +18,11 @@ object_signal = executable(
+     dependencies: libwayfire,
+     install: false)
+ test('Object and signal test', object_signal)
++
++mouse_accel_curves = executable(
++    'mouse-accel-curves-test',
++    'mouse-accel-curves-test.cpp',
++    dependencies: [doctest, libinput],
++    include_directories: tests_include_dirs,
++    install: false)
++test('Mouse acceleration curves test', mouse_accel_curves)
+diff --git a/test/misc/mouse-accel-curves-test.cpp b/test/misc/mouse-accel-curves-test.cpp
+new file mode 100644
+index 0000000..e8871a8
+--- /dev/null
++++ b/test/misc/mouse-accel-curves-test.cpp
+@@ -0,0 +1,133 @@
++#define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
++#include <doctest/doctest.h>
++#include <libinput.h>
++
++#include "core/seat/mouse-accel-curves.hpp"
++
++static double eval_libinput_table(const wf::custom_accel_curve_data_t& curve, double speed_in)
++{
++    const double idx = std::min(speed_in / curve.step,
++        static_cast<double>(curve.points.size() - 2));
++    const std::size_t i = static_cast<std::size_t>(std::max(0.0, idx));
++    const double x0 = curve.step * static_cast<double>(i);
++    const double x1 = curve.step * static_cast<double>(i + 1);
++    const double y0 = curve.points[i];
++    const double y1 = curve.points[i + 1];
++    return (y0 * (x1 - speed_in) + y1 * (speed_in - x0)) / curve.step;
++}
++
++TEST_CASE("MOUSE_DPI udev property parsing")
++{
++    CHECK(wf::parse_mouse_dpi_property(nullptr) == doctest::Approx(1000.0));
++    CHECK(wf::parse_mouse_dpi_property("") == doctest::Approx(1000.0));
++    CHECK(wf::parse_mouse_dpi_property("800") == doctest::Approx(800.0));
++    CHECK(wf::parse_mouse_dpi_property("800@125") == doctest::Approx(800.0));
++    CHECK(wf::parse_mouse_dpi_property("400 *800 2000") == doctest::Approx(800.0));
++    CHECK(wf::parse_mouse_dpi_property("800@500 *1350@500 1600@500 2650@500") ==
++        doctest::Approx(1350.0));
++    CHECK(wf::parse_mouse_dpi_property("*500 1000 1500") == doctest::Approx(500.0));
++    CHECK(wf::parse_mouse_dpi_property("1600 3200") == doctest::Approx(1600.0));
++    CHECK(wf::parse_mouse_dpi_property("invalid *bad@abc") == doctest::Approx(1000.0));
++    CHECK(wf::parse_mouse_dpi_property("0") == doctest::Approx(1000.0));
++    CHECK(wf::parse_mouse_dpi_property("-400") == doctest::Approx(1000.0));
++}
++
++TEST_CASE("Linear Ramp piecewise knots, speed scaling, and DPI normalization")
++{
++    CHECK(wf::eval_linear_ramp_win_curve(0.0) == doctest::Approx(0.0));
++    CHECK(wf::eval_linear_ramp_win_curve(0.43) == doctest::Approx(1.07));
++    CHECK(wf::eval_linear_ramp_win_curve(1.25) == doctest::Approx(4.14));
++    CHECK(wf::eval_linear_ramp_win_curve(3.86) == doctest::Approx(18.98));
++    CHECK(wf::eval_linear_ramp_win_curve(40.0) == doctest::Approx(443.75));
++
++    CHECK(wf::linear_ramp_speed_multiplier(-1.0) == doctest::Approx(0.1));
++    CHECK(wf::linear_ramp_speed_multiplier(0.0) == doctest::Approx(1.0));
++    CHECK(wf::linear_ramp_speed_multiplier(0.10) == doctest::Approx(1.10));
++    CHECK(wf::linear_ramp_speed_multiplier(1.0) == doctest::Approx(2.0));
++
++    // Flat multiplier scaling across speed slider range
++    const double v_neutral = wf::eval_linear_ramp_normalized(1.0, 0.0);
++    CHECK(wf::eval_linear_ramp_normalized(1.0, 1.0) == doctest::Approx(v_neutral * 2.0));
++    CHECK(wf::eval_linear_ramp_normalized(1.0, -1.0) == doctest::Approx(v_neutral * 0.1));
++
++    // DPI invariance: same physical hand speed (1.5 in/s) yields identical output on 400, 1000, 1600 DPI
++    const auto c400 = wf::build_custom_accel_curve(wf::custom_mouse_curve_t::LINEAR_RAMP, 0.10, 400.0);
++    const auto c1000 = wf::build_custom_accel_curve(wf::custom_mouse_curve_t::LINEAR_RAMP, 0.10, 1000.0);
++    const auto c1600 = wf::build_custom_accel_curve(wf::custom_mouse_curve_t::LINEAR_RAMP, 0.10, 1600.0);
++
++    const double out400 = eval_libinput_table(c400, 1.5 * 0.4);
++    const double out1000 = eval_libinput_table(c1000, 1.5 * 1.0);
++    const double out1600 = eval_libinput_table(c1600, 1.5 * 1.6);
++    CHECK(out400 == doctest::Approx(out1000).epsilon(1e-6));
++    CHECK(out1600 == doctest::Approx(out1000).epsilon(1e-6));
++
++    // Exact linear extrapolation reproduces the (40.0, 443.75) knot at v_norm = 40.0 * 0.525 = 21.0 u/ms
++    const auto c_unit = wf::build_custom_accel_curve(wf::custom_mouse_curve_t::LINEAR_RAMP, 0.0, 1000.0);
++    CHECK(eval_libinput_table(c_unit, 21.0) == doctest::Approx(443.75 * 0.096).epsilon(1e-6));
++}
++
++TEST_CASE("Progressive S-curve parameter interpolation and exact ceiling cap")
++{
++    const auto low = wf::progressive_params_for_speed(-1.0);
++    const auto mid = wf::progressive_params_for_speed(0.0);
++    const auto high = wf::progressive_params_for_speed(1.0);
++
++    CHECK(low.a < mid.a);
++    CHECK(mid.a < high.a);
++    CHECK(low.b < mid.b);
++    CHECK(mid.b < high.b);
++    CHECK(low.c_max < mid.c_max);
++    CHECK(mid.c_max < high.c_max);
++    CHECK(mid.p >= 1.5);
++    CHECK(mid.p <= 2.0);
++
++    // Non-linear parameter interpolation means high/mid ratio varies with input speed
++    const double slow_ratio =
++        wf::eval_progressive_normalized(0.1, 1.0) / wf::eval_progressive_normalized(0.1, 0.0);
++    const double mid_ratio =
++        wf::eval_progressive_normalized(2.0, 1.0) / wf::eval_progressive_normalized(2.0, 0.0);
++    CHECK(std::abs(slow_ratio - mid_ratio) > 0.15);
++
++    // High-speed extrapolation matches c_max * v exactly across speeds
++    for (double speed : {-1.0, 0.0, 0.10, 1.0})
++    {
++        const auto params = wf::progressive_params_for_speed(speed);
++        const auto curve = wf::build_custom_accel_curve(wf::custom_mouse_curve_t::PROGRESSIVE, speed, 1000.0);
++        CHECK(curve.points[0] == doctest::Approx(0.0));
++        for (std::size_t i = 1; i < curve.points.size(); i++)
++        {
++            CHECK(curve.points[i] >= curve.points[i - 1]);
++        }
++
++        CHECK(eval_libinput_table(curve, 12.0) == doctest::Approx(12.0 * params.c_max).epsilon(1e-6));
++    }
++}
++
++#if HAVE_LIBINPUT_CUSTOM_ACCEL
++TEST_CASE("Resampled curves pass libinput_config_accel_set_points validation")
++{
++    struct libinput_config_accel *cfg =
++        libinput_config_accel_create(LIBINPUT_CONFIG_ACCEL_PROFILE_CUSTOM);
++    REQUIRE(cfg != nullptr);
++
++    for (auto kind : {wf::custom_mouse_curve_t::LINEAR_RAMP, wf::custom_mouse_curve_t::PROGRESSIVE})
++    {
++        for (double dpi : {400.0, 800.0, 1000.0, 1600.0, 3200.0})
++        {
++            for (double speed : {-1.0, 0.0, 0.10, 1.0})
++            {
++                const auto curve = wf::build_custom_accel_curve(kind, speed, dpi);
++                const auto status = libinput_config_accel_set_points(
++                    cfg,
++                    LIBINPUT_ACCEL_TYPE_MOTION,
++                    curve.step,
++                    curve.points.size(),
++                    curve.points.data());
++                CHECK(status == LIBINPUT_CONFIG_STATUS_SUCCESS);
++            }
++        }
++    }
++
++    libinput_config_accel_destroy(cfg);
++}
++#endif
