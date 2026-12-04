@@ -478,11 +478,11 @@ impl AcrylicConfig {
                 kawase_offset: 1.00,
                 kawase_iterations: 2,
                 kawase_degrade: 6,
-                noise_strength: 0.030,
+                noise_strength: 0.015,
                 vibrancy: 0.25,
                 contrast: 1.00,
                 tint_color: RgbaColor::new(0.000, 0.000, 0.000, 1.0),
-                tint_alpha: 0.00,
+                tint_alpha: 0.60,
                 window_opacity: 1.00,
                 surface_opacity: 0.50,
                 inner_surface_opacity: 0.35,
@@ -501,7 +501,7 @@ impl AcrylicConfig {
                 kawase_offset: 1.00,
                 kawase_iterations: 2,
                 kawase_degrade: 6,
-                noise_strength: 0.030,
+                noise_strength: 0.015,
                 vibrancy: 0.25,
                 contrast: 1.00,
                 tint_color: RgbaColor::new(0.957, 0.965, 0.980, 1.0),
@@ -1799,7 +1799,7 @@ mod tests {
         assert!((cfg.kawase_offset - 1.00).abs() < 1e-6);
         assert_eq!(cfg.kawase_iterations, 2);
         assert_eq!(cfg.kawase_degrade, 6);
-        assert!((cfg.noise_strength - 0.030).abs() < 1e-6);
+        assert!((cfg.noise_strength - 0.015).abs() < 1e-6);
         assert!((cfg.surface_opacity - 0.50).abs() < 1e-6);
         assert!((cfg.inner_surface_opacity - 0.35).abs() < 1e-6);
         assert!(
@@ -2358,5 +2358,20 @@ mod tests {
                 cfg.active_accent().to_hex()
             );
         }
+    }
+
+    #[test]
+    fn default_acrylic_settings_match_standard_preset() {
+        let dark = AcrylicConfig::kanso_default(ThemeMode::Dark);
+        assert_eq!(dark.tint_color.to_wayfire_str(), "0.000 0.000 0.000 1.000");
+        assert!((dark.tint_alpha - 0.60).abs() < 1e-6);
+        assert!((dark.noise_strength - 0.015).abs() < 1e-6);
+        assert_eq!(dark.detect_preset(), Some(AcrylicPreset::Standard));
+
+        let light = AcrylicConfig::kanso_default(ThemeMode::Light);
+        assert_eq!(light.tint_color.to_wayfire_str(), "0.957 0.965 0.980 1.000");
+        assert!((light.tint_alpha - 0.00).abs() < 1e-6);
+        assert!((light.noise_strength - 0.015).abs() < 1e-6);
+        assert_eq!(light.detect_preset(), Some(AcrylicPreset::Standard));
     }
 }

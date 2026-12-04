@@ -1,0 +1,1 @@
+- Set default Kanso OS Acrylic blur settings to `tint_color = 0.000 0.000 0.000 1.000` (`#000000`), `tint_alpha = 0.60`, and `noise_strength = 0.015` (with `0.015` grain and neutral `0.957 0.965 0.980 1.0` / `0.00` tint in Light mode) across `kanso-settings`, `configs/skel/.config/wayfire.ini`, `configs/etc/greetd/kanso-wayfire-greeter.ini`, and `configs/bin/kanso-theme-toggle`.

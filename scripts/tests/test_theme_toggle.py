@@ -67,6 +67,8 @@ class TestKansoThemeToggle(unittest.TestCase):
             parser = configparser.ConfigParser(interpolation=None, strict=False)
             parser.read_string(wf_text)
             self.assertEqual(parser["blur"]["tint_color"], "0.957 0.965 0.980 1.0")
+            self.assertEqual(parser["blur"]["tint_alpha"], "0.00")
+            self.assertEqual(parser["blur"]["noise_strength"], "0.015")
             self.assertEqual(parser["pixdecor"]["button_layout"], ":minimize,maximize,close")
             self.assertEqual(parser["pixdecor"]["fg_color"], "0.482 0.482 0.482 0.500")
             self.assertEqual(parser["pixdecor"]["bg_color"], "0.482 0.482 0.482 0.500")
@@ -101,6 +103,9 @@ class TestKansoThemeToggle(unittest.TestCase):
             self.assertIn("theme=KansoAcrylicDark", (cfg / "Kvantum" / "kvantum.kvconfig").read_text(encoding="utf-8"))
             wf_dark_parser = configparser.ConfigParser(interpolation=None, strict=False)
             wf_dark_parser.read_string((cfg / "wayfire.ini").read_text(encoding="utf-8"))
+            self.assertEqual(wf_dark_parser["blur"]["tint_color"], "0.000 0.000 0.000 1.000")
+            self.assertEqual(wf_dark_parser["blur"]["tint_alpha"], "0.60")
+            self.assertEqual(wf_dark_parser["blur"]["noise_strength"], "0.015")
             self.assertEqual(wf_dark_parser["pixdecor"]["fg_color"], "0.043 0.043 0.043 0.500")
             self.assertEqual(wf_dark_parser["pixdecor"]["bg_color"], "0.043 0.043 0.043 0.500")
 
