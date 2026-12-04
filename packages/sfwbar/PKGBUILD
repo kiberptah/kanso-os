@@ -14,7 +14,8 @@
 #     desktop), unlocked drag-to-screen-edge with drop preview, and unlocked
 #     inner-border drag-to-resize
 #   - bar-tooltips.patch: edge-aligned, click-through gtk-layer-shell tooltips
-#     so taskbar hover tooltips always appear cleanly outside the taskbar
+#     with a uniform 500ms hover delay so taskbar hover tooltips always appear
+#     cleanly outside the taskbar
 #   - sni-pixmap.patch: select the highest-resolution valid StatusNotifierItem
 #     IconPixmap and decode straight ARGB32 directly into RGBA8888 GdkPixbuf
 #   - taskbar-minimize-rect.patch: report each window's taskbar icon rectangle
@@ -40,7 +41,7 @@
 
 pkgname=sfwbar
 pkgver=1.0_beta17
-pkgrel=1.38
+pkgrel=1.39
 pkgdesc='S* Floating Window taskBar with Kanso OS live drag-reorder, hover window previews, and pinned apps'
 arch=('x86_64')
 url='https://github.com/LBCrion/sfwbar'
@@ -95,13 +96,13 @@ sha256sums=(
   'ea6f2f77cfd3920be86357981c6d1d8259fd51398035628857a0e38ef0407bf4'
   'e2cbdf7b658363ab7a81eb9c03de9714eab37923823f323bd353940d3a4b84a2'
   '13349e4c139a77e0eac0504d24b898a83c56cd92382c2d095e3b33d7ed322c49'
-  '323c39b525b057ab07d4ce0ef6f821137457318ae6298bc1648047b7d24d28cb'
+  '44752ed150460b903cdb0bef8451b99080802a555ae3233db52bde6c9e1f56aa'
   '03c3ef88d85faf7ba2f7d058da17194b9f47b2c862ef25c1b96bc22adcac36fc'
   'efd32b2029f3dccf2113ff1f1f9ff0b690b7c12b46ccacb93e910387b16fba2d'
   'b92992240546343aa79f33ca5353d48b1f4ba72aa6e0236b32d171022a20f4b2'
   '166a1d27290c3ec7e3f2ca1216edc2be01771d98ca8948e6aef968f9250a3ade'
   'cabb85298fb8b7e969f03a6ef3e5a68c9a716a2096248cb7ad6b43835f47f8ae'
-  '902e0b42eeb61408c0da8afd543e987954e22bfd0ea4ec6b93d5bd0cab180432'
+  '865bcc190a3a2e3ead59d83e154903d9c1bee58d8720ae13baeb50fd119d0c4e'
   '9d53798356aa2ec41342b416a3d465878d692f0c6ab2763bd437afc0bcb570f2'
   'a97139f7d395b8470d2c305ccc631996939ddefde0bb6b8a2d823a8cf7b9a249'
 )

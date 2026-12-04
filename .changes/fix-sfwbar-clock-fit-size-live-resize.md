@@ -1,0 +1,1 @@
+- **Taskbar Clock (Fit Taskbar Size):** Fixed live border-drag resizing so `sfwbar` refreshes auto-fit clock font sizes immediately before resizing each bar window, persists the live target thickness across clock ticks during resize, and allows shrinking down smoothly without ever blocking taskbar shrinking.
