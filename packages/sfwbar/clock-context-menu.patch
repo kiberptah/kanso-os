@@ -1,0 +1,131 @@
+--- a/src/gui/bar.c
++++ b/src/gui/bar.c
+@@ -482,6 +482,29 @@
+   return (w == bar);
+ }
+ 
++static gboolean bar_is_clock_target ( GtkWidget *bar, GtkWidget *target )
++{
++  GtkWidget *w = target;
++
++  if(!bar || !target)
++    return FALSE;
++
++  while(w && w != bar)
++  {
++    if(g_strcmp0(gtk_widget_get_name(w), "clock") == 0)
++      return TRUE;
++    if(IS_BASE_WIDGET(w))
++    {
++      GtkWidget *child = base_widget_get_child(w);
++      if(child && g_strcmp0(gtk_widget_get_name(child), "clock") == 0)
++        return TRUE;
++    }
++    w = gtk_widget_get_parent(w);
++  }
++
++  return FALSE;
++}
++
+ static void bar_update_resize_handle ( GtkWidget *self )
+ {
+   BarPrivate *priv;
+@@ -1341,6 +1364,16 @@
+   }
+ 
+   if(ev->button == 3 &&
++      bar_is_clock_target(self, gtk_get_event_widget((GdkEvent *)ev)))
++  {
++    if(bar_event_to_bar_coords(self, (GdkEvent *)ev, &bx, &by))
++    {
++      barmenu_popup_clock(self, (GdkEvent *)ev, (gint)llround(bx), (gint)llround(by));
++      return TRUE;
++    }
++  }
++
++  if(ev->button == 3 &&
+       ((priv->resize_win && ev->window == priv->resize_win) ||
+         bar_is_empty_target(self, gtk_get_event_widget((GdkEvent *)ev))))
+   {
+--- a/src/gui/barmenu.h
++++ b/src/gui/barmenu.h
+@@ -9,6 +9,7 @@
+ #include <gtk/gtk.h>
+ 
+ void barmenu_popup ( GtkWidget *bar, GdkEvent *event, gint x, gint y );
++void barmenu_popup_clock ( GtkWidget *bar, GdkEvent *event, gint x, gint y );
+ void barmenu_set_edge ( gint edge );
+ void barmenu_persist_locked ( gboolean locked );
+ void barmenu_persist_thickness ( gint thickness_px );
+--- a/src/gui/barmenu.c
++++ b/src/gui/barmenu.c
+@@ -564,6 +564,14 @@
+   barmenu_spawn_detached(argv);
+ }
+ 
++static void barmenu_clock_settings_cb ( GtkMenuItem *item, gpointer data )
++{
++  gchar *argv[] = { "kanso-settings", "--page", "taskbar-clock", NULL };
++  (void)item;
++  (void)data;
++  barmenu_spawn_detached(argv);
++}
++
+ static void barmenu_edge_cb ( GtkMenuItem *item, gpointer data )
+ {
+   gint edge = GPOINTER_TO_INT(data);
+@@ -706,7 +714,8 @@
+   return sub;
+ }
+ 
+-void barmenu_popup ( GtkWidget *bar, GdkEvent *event, gint x, gint y )
++static void barmenu_popup_internal ( GtkWidget *bar, GdkEvent *event,
++    gint x, gint y, gboolean clock_mode )
+ {
+   GtkWidget *menu, *toplevel, *item, *sep, *pos_sub;
+   GList *old_children, *iter;
+@@ -743,12 +752,24 @@
+   if(toplevel && GTK_IS_WINDOW(toplevel))
+     gtk_window_resize(GTK_WINDOW(toplevel), 1, 1);
+ 
+-  /* 1. System Monitor */
+-  item = barmenu_make_item("utilities-system-monitor",
+-      "utilities-system-monitor-symbolic", FALSE, "System Monitor");
+-  g_signal_connect(G_OBJECT(item), "activate",
+-      G_CALLBACK(barmenu_monitor_cb), NULL);
+-  gtk_menu_shell_append(GTK_MENU_SHELL(menu), item);
++  if(clock_mode)
++  {
++    /* 1. Time & Date Settings */
++    item = barmenu_make_item("preferences-system-time",
++        "preferences-system-symbolic", FALSE, "Time & Date Settings");
++    g_signal_connect(G_OBJECT(item), "activate",
++        G_CALLBACK(barmenu_clock_settings_cb), NULL);
++    gtk_menu_shell_append(GTK_MENU_SHELL(menu), item);
++  }
++  else
++  {
++    /* 1. System Monitor */
++    item = barmenu_make_item("utilities-system-monitor",
++        "utilities-system-monitor-symbolic", FALSE, "System Monitor");
++    g_signal_connect(G_OBJECT(item), "activate",
++        G_CALLBACK(barmenu_monitor_cb), NULL);
++    gtk_menu_shell_append(GTK_MENU_SHELL(menu), item);
++  }
+ 
+   /* 2. Separator */
+   sep = gtk_separator_menu_item_new();
+@@ -841,3 +862,13 @@
+   gtk_menu_popup_at_rect(GTK_MENU(menu), bar_win, &rect,
+       wanchor, manchor, event);
+ }
++
++void barmenu_popup ( GtkWidget *bar, GdkEvent *event, gint x, gint y )
++{
++  barmenu_popup_internal(bar, event, x, y, FALSE);
++}
++
++void barmenu_popup_clock ( GtkWidget *bar, GdkEvent *event, gint x, gint y )
++{
++  barmenu_popup_internal(bar, event, x, y, TRUE);
++}

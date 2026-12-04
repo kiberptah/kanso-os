@@ -58,8 +58,12 @@ struct MainWindowHandle {
 
 impl MainWindowHandle {
     fn resolve_page_id(&self, page: &str) -> String {
-        if self.page_rows.contains_key(page) {
-            page.to_string()
+        let canonical = match page {
+            "taskbar-clock" | "clock" => "taskbar",
+            other => other,
+        };
+        if self.page_rows.contains_key(canonical) {
+            canonical.to_string()
         } else {
             "appearance".to_string()
         }
@@ -169,7 +173,23 @@ impl MainWindowHandle {
             None => self.active_page.borrow().clone(),
         };
 
-        self.select_page(&target, !was_visible);
+        let scroll_to_clock = matches!(requested_page, Some("taskbar-clock" | "clock"));
+        self.select_page(&target, !was_visible && !scroll_to_clock);
+
+        if scroll_to_clock {
+            if let Some(scroller) = self.pages.borrow().get(&target).map(|p| p.scroller.clone()) {
+                let scroll_bottom = move |sw: &ScrolledWindow| {
+                    let adj = sw.vadjustment();
+                    let max_val = (adj.upper() - adj.page_size()).max(0.0);
+                    adj.set_value(max_val);
+                };
+                scroll_bottom(&scroller);
+                let scroller_later = scroller.clone();
+                glib::timeout_add_local_once(Duration::from_millis(60), move || {
+                    scroll_bottom(&scroller_later);
+                });
+            }
+        }
 
         if !was_visible {
             self.visible.set(true);

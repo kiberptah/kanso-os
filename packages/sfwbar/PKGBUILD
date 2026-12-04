@@ -31,12 +31,16 @@
 #   - label-fit-size.patch: expose -GtkWidget-fit-size on GtkLabel widgets so
 #     labels shrink smoothly from their selected font size until they fit
 #     within the enclosing bar thickness (e.g. narrow vertical taskbars)
+#   - bar-namespace.patch: set explicit "sfwbar" gtk-layer-shell namespace on
+#     main and mirrored bar windows so compositor rules match app_id "sfwbar"
+#   - clock-context-menu.patch: right-clicking the taskbar clock opens a
+#     context menu with "Time & Date Settings" launching kanso-settings
 # Note: Rework/drop window-previews.patch (and taskbar-dnd.patch) if upstream sfwbar
 # implements native live hover previews / Wayland live drag-reordering.
 
 pkgname=sfwbar
 pkgver=1.0_beta17
-pkgrel=1.35
+pkgrel=1.37
 pkgdesc='S* Floating Window taskBar with Kanso OS live drag-reorder, hover window previews, and pinned apps'
 arch=('x86_64')
 url='https://github.com/LBCrion/sfwbar'
@@ -80,6 +84,8 @@ source=(
   'taskbar-edge-hover.patch'
   'label-justify.patch'
   'label-fit-size.patch'
+  'bar-namespace.patch'
+  'clock-context-menu.patch'
 )
 sha256sums=(
   'a4915bc7dd0873c45d0d6b01b070e39a91fd16cfadf730d6a9e48db68a8cd09e'
@@ -96,6 +102,8 @@ sha256sums=(
   '166a1d27290c3ec7e3f2ca1216edc2be01771d98ca8948e6aef968f9250a3ade'
   'cabb85298fb8b7e969f03a6ef3e5a68c9a716a2096248cb7ad6b43835f47f8ae'
   '902e0b42eeb61408c0da8afd543e987954e22bfd0ea4ec6b93d5bd0cab180432'
+  '9d53798356aa2ec41342b416a3d465878d692f0c6ab2763bd437afc0bcb570f2'
+  '773a05adec04a4c1f8a9d6fa3e40972fe40059bd14ab647def9c9036ac606e7b'
 )
 
 prepare() {
@@ -114,6 +122,8 @@ prepare() {
   patch -Np1 -i "${srcdir}/taskbar-edge-hover.patch"
   patch -Np1 -i "${srcdir}/label-justify.patch"
   patch -Np1 -i "${srcdir}/label-fit-size.patch"
+  patch -Np1 -i "${srcdir}/bar-namespace.patch"
+  patch -Np1 -i "${srcdir}/clock-context-menu.patch"
 }
 
 build() {
