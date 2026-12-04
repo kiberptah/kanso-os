@@ -1,0 +1,1 @@
+- **Kanso Settings (Taskbar Clock):** Added a **Time Before Date** toggle (off by default, displaying date before time unless enabled) under Taskbar -> Clock & Typography with full `sfwbar.config` roundtripping.

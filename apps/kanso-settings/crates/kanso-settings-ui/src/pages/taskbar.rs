@@ -47,6 +47,7 @@ struct TaskbarHandles {
     clock_date_format_dd: DropdownButton,
     clock_date_separator_dd: DropdownButton,
     clock_two_line: Switch,
+    clock_time_first: Switch,
     clock_fit_taskbar: Switch,
     week_sunday: Switch,
     font_size: EditableSlider,
@@ -348,10 +349,18 @@ pub fn build_taskbar_page(paths: KansoPaths) -> BuiltPage {
     let clock_two_line = add_switch_row(
         &clock_card,
         "Two-Line Time & Date",
-        "Stack time on the first line and date on the second line (keeps 2 lines on vertical taskbars without splitting the weekday onto a third line).",
+        "Stack time and date on two lines (keeps 2 lines on vertical taskbars without splitting the weekday onto a third line).",
         initial.clock_two_line,
     );
     clock_two_line.set_sensitive(initial.clock_show_date);
+
+    let clock_time_first = add_switch_row(
+        &clock_card,
+        "Time Before Date",
+        "Display time before the date (when off, shows date first).",
+        initial.clock_time_first,
+    );
+    clock_time_first.set_sensitive(initial.clock_show_date);
 
     let clock_fit_taskbar = add_switch_row(
         &clock_card,
@@ -417,6 +426,7 @@ pub fn build_taskbar_page(paths: KansoPaths) -> BuiltPage {
         clock_date_format_dd,
         clock_date_separator_dd,
         clock_two_line,
+        clock_time_first,
         clock_fit_taskbar,
         week_sunday,
         font_size,
@@ -806,6 +816,7 @@ pub fn build_taskbar_page(paths: KansoPaths) -> BuiltPage {
         let fmt_dd = handles.clock_date_format_dd.clone();
         let sep_dd = handles.clock_date_separator_dd.clone();
         let two_line_sw = handles.clock_two_line.clone();
+        let time_first_sw = handles.clock_time_first.clone();
         handles.clock_date.connect_state_set(move |_, active| {
             if !suppress.get() {
                 let uses_sep = {
@@ -816,6 +827,7 @@ pub fn build_taskbar_page(paths: KansoPaths) -> BuiltPage {
                 fmt_dd.button.set_sensitive(active);
                 sep_dd.button.set_sensitive(active && uses_sep);
                 two_line_sw.set_sensitive(active);
+                time_first_sw.set_sensitive(active);
                 schedule();
                 record();
             }
@@ -829,6 +841,14 @@ pub fn build_taskbar_page(paths: KansoPaths) -> BuiltPage {
         &schedule_live_apply,
         &record_history_now,
         |c, b| c.clock_two_line = b,
+    );
+    wire_switch(
+        &handles.clock_time_first,
+        &state,
+        &suppress,
+        &schedule_live_apply,
+        &record_history_now,
+        |c, b| c.clock_time_first = b,
     );
     wire_switch(
         &handles.clock_fit_taskbar,
@@ -1022,6 +1042,8 @@ fn sync_widgets(h: &TaskbarHandles, cfg: &TaskbarConfig, suppress: &Rc<Cell<bool
         .set_sensitive(cfg.clock_show_date && cfg.clock_date_format.uses_separator());
     h.clock_two_line.set_active(cfg.clock_two_line);
     h.clock_two_line.set_sensitive(cfg.clock_show_date);
+    h.clock_time_first.set_active(cfg.clock_time_first);
+    h.clock_time_first.set_sensitive(cfg.clock_show_date);
     h.clock_fit_taskbar.set_active(cfg.clock_fit_taskbar);
     h.week_sunday.set_active(cfg.week_starts_on_sunday);
     h.font_size.set_value_quiet(cfg.font_size_px as f64);
