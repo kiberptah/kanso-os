@@ -46,8 +46,9 @@ pub struct HorizontalSwitcher {
     session: Option<SwitcherSession>,
     layout: Option<StripLayout>,
     cards: Vec<CardWidgets>,
-    hovered_index: Option<usize>,
+    hovered_view_id: Option<i64>,
     caption_follows_hover: bool,
+    monitor_width: i32,
     visible: bool,
     opened_at: Option<Instant>,
 
@@ -328,8 +329,9 @@ impl HorizontalSwitcher {
             session: None,
             layout: None,
             cards: Vec::new(),
-            hovered_index: None,
+            hovered_view_id: None,
             caption_follows_hover: false,
+            monitor_width: 1920,
             visible: false,
             opened_at: None,
             backdrop,
@@ -663,6 +665,7 @@ impl HorizontalSwitcher {
         let mut this = ui_rc.borrow_mut();
         this.config = config;
         this.theme_mode = theme_mode;
+        this.monitor_width = monitor_width;
 
         capture::stop_all_captures();
         capture::bind_windows(&session.windows);
@@ -700,7 +703,7 @@ impl HorizontalSwitcher {
             .set_visible(this.config.show_selected_title);
         this.session = Some(session);
         this.layout = Some(layout);
-        this.hovered_index = None;
+        this.hovered_view_id = None;
         this.caption_follows_hover = false;
         this.visible = true;
         this.opened_at = Some(Instant::now());
@@ -880,7 +883,7 @@ impl HorizontalSwitcher {
                         vbox_enter.style_context().add_class("hovered");
                         preview_enter.queue_draw();
                         if let Ok(mut state) = d_enter.try_borrow_mut() {
-                            state.hovered_index = Some(idx);
+                            state.hovered_view_id = Some(view_id);
                             state.caption_follows_hover = true;
                             state.update_caption();
                         }
@@ -899,8 +902,8 @@ impl HorizontalSwitcher {
                         vbox_leave.style_context().remove_class("hovered");
                         preview_leave.queue_draw();
                         if let Ok(mut state) = d_leave.try_borrow_mut() {
-                            if state.hovered_index == Some(idx) {
-                                state.hovered_index = None;
+                            if state.hovered_view_id == Some(view_id) {
+                                state.hovered_view_id = None;
                                 state.caption_follows_hover = false;
                                 state.update_caption();
                             }
@@ -920,15 +923,26 @@ impl HorizontalSwitcher {
                 });
             }
 
+            // Left-click activates the clicked window; middle-click closes it;
+            // right-click cancels without switching.
             let d_click = Rc::clone(ui_rc);
             event_box.connect_button_press_event(move |_, ev| match ev.button() {
                 1 => {
                     if let Ok(mut state) = d_click.try_borrow_mut() {
                         if let Some(ref mut sess) = state.session {
-                            sess.select(idx);
+                            sess.select_by_id(view_id);
                         }
                         state.commit_and_hide();
                     }
+                    glib::Propagation::Stop
+                }
+                2 => {
+                    let d_close = Rc::downgrade(&d_click);
+                    glib::idle_add_local_once(move || {
+                        if let Some(d) = d_close.upgrade() {
+                            HorizontalSwitcher::close_window_by_id(&d, view_id);
+                        }
+                    });
                     glib::Propagation::Stop
                 }
                 3 => {
@@ -963,16 +977,14 @@ impl HorizontalSwitcher {
         let Some(ref sess) = self.session else {
             return;
         };
-        let target_idx = if self.caption_follows_hover {
-            self.hovered_index.unwrap_or(sess.selected)
+        let target_win = if self.caption_follows_hover {
+            self.hovered_view_id
+                .and_then(|vid| sess.windows.iter().find(|w| w.id == vid))
+                .or_else(|| sess.selected_window())
         } else {
-            sess.selected
+            sess.selected_window()
         };
-        if let Some(win) = sess
-            .windows
-            .get(target_idx)
-            .or_else(|| sess.selected_window())
-        {
+        if let Some(win) = target_win {
             let sanitized = win.display_title().replace(['\r', '\n', '\t'], " ");
             let mut text = self.caption_text.borrow_mut();
             if *text != sanitized {
@@ -1023,7 +1035,7 @@ impl HorizontalSwitcher {
         }
     }
 
-    fn sync_selection_ui(&self) {
+    fn sync_selection_styles(&self) {
         let Some(ref sess) = self.session else {
             return;
         };
@@ -1040,10 +1052,149 @@ impl HorizontalSwitcher {
             }
             card.preview_area.queue_draw();
         }
+    }
 
+    fn sync_selection_ui(&self) {
+        self.sync_selection_styles();
         self.update_caption();
         self.scroll_selected_into_view();
         self.update_scroll_indicators();
+    }
+
+    fn close_window_by_id(ui_rc: &Rc<RefCell<Self>>, view_id: i64) {
+        let sock = {
+            let this = ui_rc.borrow();
+            if !this.visible {
+                return;
+            }
+            let exists = this
+                .session
+                .as_ref()
+                .and_then(|s| s.index_of(view_id))
+                .is_some();
+            if !exists {
+                return;
+            }
+            this.paths.wayfire_socket()
+        };
+
+        let Some(sock) = sock else {
+            eprintln!("[kanso-switcher] Wayfire IPC socket not found; cannot close view {view_id}");
+            return;
+        };
+
+        if let Err(err) = WayfireIpc::connect(&sock).and_then(|mut ipc| ipc.close_window(view_id)) {
+            eprintln!("[kanso-switcher] {err}");
+            return;
+        }
+
+        capture::stop_capture(view_id);
+
+        let mut this = ui_rc.borrow_mut();
+        if !this.visible {
+            return;
+        }
+        let removed = this
+            .session
+            .as_mut()
+            .and_then(|s| s.remove_by_id(view_id))
+            .is_some();
+        if !removed {
+            return;
+        }
+
+        let is_empty = this
+            .session
+            .as_ref()
+            .map(|s| s.windows.is_empty())
+            .unwrap_or(true);
+        if is_empty {
+            this.hide_surfaces();
+            return;
+        }
+
+        if let Some(pos) = this.cards.iter().position(|c| c.view_id == view_id) {
+            let card = this.cards.remove(pos);
+            this.row_box.remove(&card.event_box);
+        }
+        if this.hovered_view_id == Some(view_id) {
+            this.hovered_view_id = None;
+            this.caption_follows_hover = false;
+        }
+
+        let prev_needs_scroll = this
+            .layout
+            .as_ref()
+            .map(|l| l.needs_scroll)
+            .unwrap_or(false);
+        let new_layout = {
+            let sess = this.session.as_ref().expect("non-empty session");
+            compute_strip_layout(&sess.windows, this.monitor_width, &this.config)
+        };
+
+        let needs_scroll = new_layout.needs_scroll;
+        let scrollbar_allowance = if needs_scroll { 18 } else { 0 };
+        let card_height = this.config.preview_height_px + this.config.icon_size_px + 34;
+        this.scroll
+            .set_size_request(new_layout.viewport_width, card_height + scrollbar_allowance);
+        this.scroll.set_policy(
+            if needs_scroll {
+                PolicyType::Automatic
+            } else {
+                PolicyType::Never
+            },
+            PolicyType::Never,
+        );
+
+        let scrollbar_changed = this.has_scrollbar.replace(needs_scroll) != needs_scroll;
+        if needs_scroll {
+            this.left_nav_btn.show_all();
+            this.right_nav_btn.show_all();
+        } else {
+            this.left_nav_btn.hide();
+            this.right_nav_btn.hide();
+        }
+
+        this.layout = Some(new_layout);
+        this.sync_selection_styles();
+        this.update_caption();
+        if scrollbar_changed {
+            this.caption_area.queue_draw();
+        }
+
+        this.scroll.queue_resize();
+        if !needs_scroll || prev_needs_scroll != needs_scroll {
+            this.window.resize(1, 1);
+        }
+        this.update_scroll_indicators();
+
+        let d_post = Rc::downgrade(ui_rc);
+        glib::idle_add_local_once(move || {
+            if let Some(d) = d_post.upgrade() {
+                if let Ok(state) = d.try_borrow() {
+                    if state.visible {
+                        let hadj = state.scroll.hadjustment();
+                        let still_scrolls = state
+                            .layout
+                            .as_ref()
+                            .map(|l| l.needs_scroll)
+                            .unwrap_or(false);
+                        if !still_scrolls {
+                            hadj.set_value(hadj.lower());
+                        } else {
+                            let max_scroll = (hadj.upper() - hadj.page_size()).max(hadj.lower());
+                            if hadj.value() > max_scroll {
+                                hadj.set_value(max_scroll);
+                            }
+                        }
+                        state.update_scroll_indicators();
+                        if let Some(vp) = state.scroll.child() {
+                            vp.queue_draw();
+                        }
+                    }
+                }
+            }
+        });
     }
 
     fn update_scroll_indicators(&self) {
@@ -1183,7 +1334,7 @@ impl HorizontalSwitcher {
         self.opened_at = None;
         self.session = None;
         self.layout = None;
-        self.hovered_index = None;
+        self.hovered_view_id = None;
         self.caption_follows_hover = false;
         self.window.hide();
         self.backdrop.hide();

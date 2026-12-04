@@ -8,7 +8,8 @@
 //! - Total panel height capped at <= 50% of active monitor vertical resolution.
 //! - Identical mouse-hover & pointer rules to the horizontal switcher:
 //!   subtle colorless hover highlight without altering keyboard selection,
-//!   left-click activates immediately, right-click anywhere or click-outside cancels,
+//!   left-click activates immediately, middle-click closes the clicked window,
+//!   right-click anywhere or click-outside cancels,
 //!   scroll wheel anywhere scrolls smoothly, zero tooltips.
 //! - Top/bottom Up/Down overflow arrow bars with hidden-item counts and smooth
 //!   vertical gradient fade tapering edge items to full transparency.
@@ -58,7 +59,9 @@ pub struct VerticalSwitcher {
     session: Option<SwitcherSession>,
     layout: Option<VerticalListLayout>,
     rows: Vec<RowWidgets>,
-    hovered_index: Option<usize>,
+    hovered_view_id: Option<i64>,
+    monitor_width: i32,
+    monitor_height: i32,
     visible: bool,
     opened_at: Option<Instant>,
 
@@ -274,7 +277,9 @@ impl VerticalSwitcher {
             session: None,
             layout: None,
             rows: Vec::new(),
-            hovered_index: None,
+            hovered_view_id: None,
+            monitor_width: 1920,
+            monitor_height: 1080,
             visible: false,
             opened_at: None,
             backdrop,
@@ -597,6 +602,8 @@ impl VerticalSwitcher {
         let mut this = ui_rc.borrow_mut();
         this.config = config;
         this.theme_mode = theme_mode;
+        this.monitor_width = monitor_width;
+        this.monitor_height = monitor_height;
 
         capture::stop_all_captures();
         capture::bind_windows(&session.windows);
@@ -653,7 +660,7 @@ impl VerticalSwitcher {
 
         this.session = Some(session);
         this.layout = Some(layout);
-        this.hovered_index = None;
+        this.hovered_view_id = None;
         this.visible = true;
         this.opened_at = Some(Instant::now());
 
@@ -869,7 +876,7 @@ impl VerticalSwitcher {
                         row_enter.style_context().add_class("hovered");
                         preview_enter.queue_draw();
                         if let Ok(mut state) = d_enter.try_borrow_mut() {
-                            state.hovered_index = Some(idx);
+                            state.hovered_view_id = Some(view_id);
                         }
                     }
                     glib::Propagation::Proceed
@@ -886,8 +893,8 @@ impl VerticalSwitcher {
                         row_leave.style_context().remove_class("hovered");
                         preview_leave.queue_draw();
                         if let Ok(mut state) = d_leave.try_borrow_mut() {
-                            if state.hovered_index == Some(idx) {
-                                state.hovered_index = None;
+                            if state.hovered_view_id == Some(view_id) {
+                                state.hovered_view_id = None;
                             }
                         }
                     }
@@ -906,16 +913,26 @@ impl VerticalSwitcher {
                 });
             }
 
-            // Left-click activates the clicked window; right-click cancels without switching.
+            // Left-click activates the clicked window; middle-click closes it;
+            // right-click cancels without switching.
             let d_click = Rc::clone(ui_rc);
             event_box.connect_button_press_event(move |_, ev| match ev.button() {
                 1 => {
                     if let Ok(mut state) = d_click.try_borrow_mut() {
                         if let Some(ref mut sess) = state.session {
-                            sess.select(idx);
+                            sess.select_by_id(view_id);
                         }
                         state.commit_and_hide();
                     }
+                    glib::Propagation::Stop
+                }
+                2 => {
+                    let d_close = Rc::downgrade(&d_click);
+                    glib::idle_add_local_once(move || {
+                        if let Some(d) = d_close.upgrade() {
+                            VerticalSwitcher::close_window_by_id(&d, view_id);
+                        }
+                    });
                     glib::Propagation::Stop
                 }
                 3 => {
@@ -986,7 +1003,7 @@ impl VerticalSwitcher {
         }
     }
 
-    fn sync_selection_ui(&self) {
+    fn sync_selection_styles(&self) {
         let Some(ref sess) = self.session else {
             return;
         };
@@ -1004,9 +1021,161 @@ impl VerticalSwitcher {
             row.preview_area.queue_draw();
             row.title_area.queue_draw();
         }
+    }
 
+    fn sync_selection_ui(&self) {
+        self.sync_selection_styles();
         self.scroll_selected_into_view();
         self.update_scroll_indicators();
+    }
+
+    fn close_window_by_id(ui_rc: &Rc<RefCell<Self>>, view_id: i64) {
+        let sock = {
+            let this = ui_rc.borrow();
+            if !this.visible {
+                return;
+            }
+            let exists = this
+                .session
+                .as_ref()
+                .and_then(|s| s.index_of(view_id))
+                .is_some();
+            if !exists {
+                return;
+            }
+            this.paths.wayfire_socket()
+        };
+
+        let Some(sock) = sock else {
+            eprintln!("[kanso-switcher] Wayfire IPC socket not found; cannot close view {view_id}");
+            return;
+        };
+
+        if let Err(err) = WayfireIpc::connect(&sock).and_then(|mut ipc| ipc.close_window(view_id)) {
+            eprintln!("[kanso-switcher] {err}");
+            return;
+        }
+
+        capture::stop_capture(view_id);
+
+        let mut this = ui_rc.borrow_mut();
+        if !this.visible {
+            return;
+        }
+        let removed = this
+            .session
+            .as_mut()
+            .and_then(|s| s.remove_by_id(view_id))
+            .is_some();
+        if !removed {
+            return;
+        }
+
+        let is_empty = this
+            .session
+            .as_ref()
+            .map(|s| s.windows.is_empty())
+            .unwrap_or(true);
+        if is_empty {
+            this.hide_surfaces();
+            return;
+        }
+
+        if let Some(pos) = this.rows.iter().position(|r| r.view_id == view_id) {
+            let row = this.rows.remove(pos);
+            this.list_box.remove(&row.event_box);
+        }
+        if this.hovered_view_id == Some(view_id) {
+            this.hovered_view_id = None;
+        }
+
+        let prev_needs_scroll = this
+            .layout
+            .as_ref()
+            .map(|l| l.needs_scroll)
+            .unwrap_or(false);
+        let new_layout = {
+            let sess = this.session.as_ref().expect("non-empty session");
+            compute_vertical_layout(
+                &sess.windows,
+                this.monitor_width,
+                this.monitor_height,
+                &this.config,
+            )
+        };
+
+        let needs_scroll = new_layout.needs_scroll;
+        let frame_ctx = this.frame.style_context();
+        if needs_scroll {
+            frame_ctx.add_class("scrolling");
+        } else {
+            frame_ctx.remove_class("scrolling");
+        }
+
+        let scroll_width = if needs_scroll {
+            new_layout.viewport_width + 12
+        } else {
+            new_layout.viewport_width
+        };
+        this.scroll
+            .set_size_request(scroll_width, new_layout.viewport_height);
+        this.scroll.set_policy(
+            PolicyType::Never,
+            if needs_scroll {
+                PolicyType::Automatic
+            } else {
+                PolicyType::Never
+            },
+        );
+        this.top_nav_btn
+            .set_size_request(new_layout.viewport_width, VERTICAL_NAV_BAR_HEIGHT_PX);
+        this.bottom_nav_btn
+            .set_size_request(new_layout.viewport_width, VERTICAL_NAV_BAR_HEIGHT_PX);
+
+        if needs_scroll {
+            this.top_nav_btn.show_all();
+            this.bottom_nav_btn.show_all();
+        } else {
+            this.top_nav_btn.hide();
+            this.bottom_nav_btn.hide();
+        }
+
+        this.layout = Some(new_layout);
+        this.sync_selection_styles();
+
+        this.scroll.queue_resize();
+        if !needs_scroll || prev_needs_scroll != needs_scroll {
+            this.window.resize(1, 1);
+        }
+        this.update_scroll_indicators();
+
+        let d_post = Rc::downgrade(ui_rc);
+        glib::idle_add_local_once(move || {
+            if let Some(d) = d_post.upgrade() {
+                if let Ok(state) = d.try_borrow() {
+                    if state.visible {
+                        let vadj = state.scroll.vadjustment();
+                        let still_scrolls = state
+                            .layout
+                            .as_ref()
+                            .map(|l| l.needs_scroll)
+                            .unwrap_or(false);
+                        if !still_scrolls {
+                            vadj.set_value(vadj.lower());
+                        } else {
+                            let max_scroll = (vadj.upper() - vadj.page_size()).max(vadj.lower());
+                            if vadj.value() > max_scroll {
+                                vadj.set_value(max_scroll);
+                            }
+                        }
+                        state.update_scroll_indicators();
+                        if let Some(vp) = state.scroll.child() {
+                            vp.queue_draw();
+                        }
+                    }
+                }
+            }
+        });
     }
 
     fn update_scroll_indicators(&self) {
@@ -1148,7 +1317,7 @@ impl VerticalSwitcher {
         self.opened_at = None;
         self.session = None;
         self.layout = None;
-        self.hovered_index = None;
+        self.hovered_view_id = None;
         self.window.hide();
         self.backdrop.hide();
     }

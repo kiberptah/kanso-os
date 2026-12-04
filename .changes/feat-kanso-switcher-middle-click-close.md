@@ -1,0 +1,1 @@
+- feat(kanso-switcher): close windows on middle mouse button click in both the vertical (current) and classic horizontal (disabled) switcher layouts, updating the open list, selection, and scroll indicators live.

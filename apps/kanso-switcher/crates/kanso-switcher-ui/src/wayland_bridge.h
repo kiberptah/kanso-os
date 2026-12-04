@@ -41,6 +41,9 @@ int ks_wl_start_capture(int64_t view_id, int max_w_px, int max_h_px, uint32_t in
 /* Return the latest cached Cairo ARGB32 thumbnail for view_id (borrowed pointer; do not destroy). */
 cairo_surface_t *ks_wl_get_cached_thumb(int64_t view_id);
 
+/* Stop the active live capture session for a single view_id without disturbing other windows. */
+void ks_wl_stop_capture(int64_t view_id);
+
 /* Stop all active live capture sessions and release SHM buffers (keeps cached thumbnails). */
 void ks_wl_stop_all_captures(void);
 

@@ -35,6 +35,7 @@ extern "C" {
         interval_ms: u32,
     ) -> c_int;
     fn ks_wl_get_cached_thumb(view_id: i64) -> *mut cairo::ffi::cairo_surface_t;
+    fn ks_wl_stop_capture(view_id: i64);
     fn ks_wl_stop_all_captures();
     fn ks_wl_shutdown();
 }
@@ -106,6 +107,12 @@ pub fn get_cached_thumb(view_id: i64) -> Option<cairo::ImageSurface> {
     }
     let surf = unsafe { cairo::Surface::from_raw_none(raw) };
     cairo::ImageSurface::try_from(surf).ok()
+}
+
+pub fn stop_capture(view_id: i64) {
+    unsafe {
+        ks_wl_stop_capture(view_id);
+    }
 }
 
 pub fn stop_all_captures() {

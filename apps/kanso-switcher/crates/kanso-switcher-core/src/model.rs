@@ -107,6 +107,10 @@ impl SwitcherSession {
         self.selected
     }
 
+    pub fn index_of(&self, view_id: i64) -> Option<usize> {
+        self.windows.iter().position(|w| w.id == view_id)
+    }
+
     pub fn select(&mut self, index: usize) -> Option<&WindowEntry> {
         if index < self.windows.len() {
             self.selected = index;
@@ -114,6 +118,31 @@ impl SwitcherSession {
         } else {
             None
         }
+    }
+
+    pub fn select_by_id(&mut self, view_id: i64) -> Option<&WindowEntry> {
+        let idx = self.index_of(view_id)?;
+        self.select(idx)
+    }
+
+    pub fn remove_at(&mut self, index: usize) -> Option<WindowEntry> {
+        if index >= self.windows.len() {
+            return None;
+        }
+        let removed = self.windows.remove(index);
+        if self.windows.is_empty() {
+            self.selected = 0;
+        } else if index < self.selected {
+            self.selected -= 1;
+        } else if self.selected >= self.windows.len() {
+            self.selected = self.windows.len() - 1;
+        }
+        Some(removed)
+    }
+
+    pub fn remove_by_id(&mut self, view_id: i64) -> Option<WindowEntry> {
+        let idx = self.index_of(view_id)?;
+        self.remove_at(idx)
     }
 
     pub fn select_first(&mut self) -> usize {
@@ -198,5 +227,62 @@ mod tests {
         let s = SwitcherSession::open(wins, StepDirection::Prev, true).unwrap();
         assert_eq!(s.selected, 2);
         assert_eq!(s.selected_window().unwrap().id, 3);
+    }
+
+    #[test]
+    fn remove_by_id_keeps_selection_stable_and_handles_empty() {
+        let wins = vec![
+            sample_window(10, "A"),
+            sample_window(20, "B"),
+            sample_window(30, "C"),
+            sample_window(40, "D"),
+        ];
+        let mut s = SwitcherSession::open(wins, StepDirection::Next, true).unwrap();
+        // Selected is index 1 (id=20). Move to index 2 (id=30).
+        s.step(StepDirection::Next);
+        assert_eq!(s.selected, 2);
+        assert_eq!(s.selected_window().unwrap().id, 30);
+
+        // Removing window before selection decrements selected index to keep id=30 selected.
+        assert_eq!(s.remove_by_id(10).unwrap().id, 10);
+        assert_eq!(s.selected, 1);
+        assert_eq!(s.selected_window().unwrap().id, 30);
+
+        // Removing window after selection keeps id=30 at index 1.
+        assert_eq!(s.remove_by_id(40).unwrap().id, 40);
+        assert_eq!(s.selected, 1);
+        assert_eq!(s.selected_window().unwrap().id, 30);
+
+        // Removing the selected last window clamps selection to the remaining window (id=20).
+        assert_eq!(s.remove_by_id(30).unwrap().id, 30);
+        assert_eq!(s.selected, 0);
+        assert_eq!(s.selected_window().unwrap().id, 20);
+
+        // Removing non-existent id is a no-op.
+        assert!(s.remove_by_id(999).is_none());
+        assert_eq!(s.windows.len(), 1);
+
+        // Removing the sole remaining window leaves an empty session with selected=0.
+        assert_eq!(s.remove_by_id(20).unwrap().id, 20);
+        assert!(s.windows.is_empty());
+        assert_eq!(s.selected, 0);
+        assert!(s.selected_window().is_none());
+    }
+
+    #[test]
+    fn remove_selected_middle_window_advances_to_next_entry() {
+        let wins = vec![
+            sample_window(1, "First"),
+            sample_window(2, "Second"),
+            sample_window(3, "Third"),
+        ];
+        let mut s = SwitcherSession::open(wins, StepDirection::Next, true).unwrap();
+        assert_eq!(s.selected_window().unwrap().id, 2);
+
+        assert_eq!(s.remove_by_id(2).unwrap().id, 2);
+        assert_eq!(s.selected, 1);
+        assert_eq!(s.selected_window().unwrap().id, 3);
+        assert_eq!(s.select_by_id(1).unwrap().id, 1);
+        assert_eq!(s.selected, 0);
     }
 }

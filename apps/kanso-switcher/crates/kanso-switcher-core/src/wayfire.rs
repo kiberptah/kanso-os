@@ -16,6 +16,14 @@ pub struct OutputInfo {
     pub wset_index: i64,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CloseWindowOutcome {
+    /// Wayfire accepted the close request and dispatched close to the window.
+    Closed,
+    /// Wayfire reported that the view no longer exists (already closed).
+    AlreadyGone,
+}
+
 pub struct WayfireIpc {
     stream: UnixStream,
 }
@@ -99,6 +107,21 @@ impl WayfireIpc {
         }
         Ok(())
     }
+
+    pub fn close_window(&mut self, view_id: i64) -> Result<CloseWindowOutcome, String> {
+        let resp = self.call("window-rules/close-view", json!({ "id": view_id }))?;
+        parse_close_view_response(view_id, &resp)
+    }
+}
+
+pub fn parse_close_view_response(view_id: i64, resp: &Value) -> Result<CloseWindowOutcome, String> {
+    if let Some(err) = resp.get("error").and_then(Value::as_str) {
+        if err.contains("No view with id") {
+            return Ok(CloseWindowOutcome::AlreadyGone);
+        }
+        return Err(format!("window-rules/close-view({view_id}) failed: {err}"));
+    }
+    Ok(CloseWindowOutcome::Closed)
 }
 
 pub fn parse_focused_output(val: &Value) -> Option<OutputInfo> {
@@ -358,5 +381,64 @@ mod tests {
         let all = filter_and_sort_views(&views, Some(&outs[0]), &outs, WorkspaceFilter::All, true);
         let ids_all: Vec<i64> = all.iter().map(|w| w.id).collect();
         assert_eq!(ids_all, vec![20, 40, 30, 10]);
+    }
+
+    #[test]
+    fn parse_close_view_response_distinguishes_closed_already_gone_and_error() {
+        assert_eq!(
+            parse_close_view_response(42, &json!({ "result": "ok" })).unwrap(),
+            CloseWindowOutcome::Closed
+        );
+        assert_eq!(
+            parse_close_view_response(
+                42,
+                &json!({
+                    "error": "Error during execution of the handler for method \"window-rules/close-view\": No view with id=42"
+                })
+            )
+            .unwrap(),
+            CloseWindowOutcome::AlreadyGone
+        );
+        let err = parse_close_view_response(42, &json!({ "error": "permission denied" }))
+            .expect_err("unexpected IPC error should fail");
+        assert!(err.contains("window-rules/close-view(42)"));
+    }
+
+    #[test]
+    fn close_window_sends_close_view_ipc_request() {
+        use std::os::unix::net::UnixListener;
+        use std::thread;
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        let uniq = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let sock_path = std::env::temp_dir().join(format!("kanso-switcher-wf-close-{uniq}.sock"));
+        let _ = std::fs::remove_file(&sock_path);
+        let listener = UnixListener::bind(&sock_path).unwrap();
+
+        let server = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut hdr = [0u8; 4];
+            stream.read_exact(&mut hdr).unwrap();
+            let len = u32::from_le_bytes(hdr) as usize;
+            let mut body = vec![0u8; len];
+            stream.read_exact(&mut body).unwrap();
+            let req: Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(req["method"], "window-rules/close-view");
+            assert_eq!(req["data"]["id"], 320);
+
+            let resp = serde_json::to_vec(&json!({ "result": "ok" })).unwrap();
+            stream
+                .write_all(&(resp.len() as u32).to_le_bytes())
+                .unwrap();
+            stream.write_all(&resp).unwrap();
+        });
+
+        let mut ipc = WayfireIpc::connect(&sock_path).unwrap();
+        assert_eq!(ipc.close_window(320).unwrap(), CloseWindowOutcome::Closed);
+        server.join().unwrap();
+        let _ = std::fs::remove_file(&sock_path);
     }
 }

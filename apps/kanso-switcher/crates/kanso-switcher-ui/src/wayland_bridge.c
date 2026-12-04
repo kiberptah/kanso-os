@@ -1073,6 +1073,20 @@ int ks_wl_start_capture(int64_t view_id, int max_w_px, int max_h_px, uint32_t in
     return 1;
 }
 
+void ks_wl_stop_capture(int64_t view_id) {
+    ks_toplevel_entry_t *e = ks_find_entry_for_view(view_id);
+    if (!e) {
+        return;
+    }
+    if (e->session) {
+        ks_session_destroy(e->session);
+    }
+    e->bound_view_id = -1;
+    if (g_wl_display) {
+        wl_display_flush(g_wl_display);
+    }
+}
+
 void ks_wl_stop_all_captures(void) {
     while (g_sessions) {
         ks_capture_session_t *session = g_sessions->data;
