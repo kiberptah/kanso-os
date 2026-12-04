@@ -1,0 +1,370 @@
+diff --git a/plugins/common/move-drag-interface.cpp b/plugins/common/move-drag-interface.cpp
+index a68f1471..4aab8a90 100644
+--- a/plugins/common/move-drag-interface.cpp
++++ b/plugins/common/move-drag-interface.cpp
+@@ -300,6 +300,8 @@ struct core_drag_t::impl
+     bool view_held_in_place = false;
+ 
+     std::shared_ptr<dragged_view_node_t> render_node;
++    wf::scene::layer drag_layer = wf::scene::layer::WORKSPACE;
++    bool updating_render_parent = false;
+ 
+     wf::effect_hook_t on_pre_frame = [=] ()
+     {
+@@ -319,8 +321,83 @@ struct core_drag_t::impl
+ 
+     wf::signal::connection_t<view_unmapped_signal> on_view_unmap;
+     wf::signal::connection_t<output_removed_signal> on_output_removed;
++    wf::signal::connection_t<wf::scene::root_node_update_signal> on_root_update;
+ };
+ 
++static bool has_root_overlay_renderer(
++    const std::shared_ptr<dragged_view_node_t>& render_node,
++    wf::output_t *reference_output)
++{
++    auto& root = wf::get_core().scene();
++    const auto drag_bbox = render_node ? render_node->get_bounding_box() : wf::geometry_t{0, 0, 0, 0};
++    const bool has_drag_bbox = (drag_bbox.width > 0.0) && (drag_bbox.height > 0.0);
++    const std::optional<wf::geometry_t> output_bbox = reference_output ?
++        std::optional<wf::geometry_t>{reference_output->get_layout_geometry()} : std::nullopt;
++
++    for (const auto& child : root->get_children())
++    {
++        if (!child || !child->is_enabled() || (child == render_node))
++        {
++            continue;
++        }
++
++        bool is_layer_node = false;
++        for (size_t i = 0; i < (size_t)wf::scene::layer::ALL_LAYERS; i++)
++        {
++            if (child == root->layers[i])
++            {
++                is_layer_node = true;
++                break;
++            }
++        }
++
++        if (is_layer_node)
++        {
++            continue;
++        }
++
++        // Ignore views (e.g. XWayland DnD icons) and floating inner containers
++        // (e.g. Wayland DnD icon roots); full-output custom renderers such as
++        // workspace-wall (expo/vswitch/vswipe), cube, and switcher inherit
++        // directly from wf::scene::node_t.
++        if (wf::node_to_view(child) || dynamic_cast<wf::scene::floating_inner_node_t*>(child.get()))
++        {
++            continue;
++        }
++
++        const auto child_bbox = child->get_bounding_box();
++        if ((child_bbox.width <= 0.0) || (child_bbox.height <= 0.0))
++        {
++            return true;
++        }
++
++        if (!has_drag_bbox && !output_bbox.has_value())
++        {
++            return true;
++        }
++
++        if (has_drag_bbox)
++        {
++            const auto inter = wf::geometry_intersection(child_bbox, drag_bbox);
++            if ((inter.width > 0.0) && (inter.height > 0.0))
++            {
++                return true;
++            }
++        }
++
++        if (output_bbox.has_value())
++        {
++            const auto inter = wf::geometry_intersection(child_bbox, *output_bbox);
++            if ((inter.width > 0.0) && (inter.height > 0.0))
++            {
++                return true;
++            }
++        }
++    }
++
++    return false;
++}
++
+ core_drag_t::core_drag_t()
+ {
+     this->priv = std::make_unique<impl>();
+@@ -338,6 +415,14 @@ core_drag_t::core_drag_t()
+         }
+     };
+ 
++    priv->on_root_update = [=] (wf::scene::root_node_update_signal *ev)
++    {
++        if (ev->flags & (wf::scene::update_flag::CHILDREN_LIST | wf::scene::update_flag::ENABLED))
++        {
++            sync_render_node_parent();
++        }
++    };
++
+     wf::get_core().output_layout->connect(&priv->on_output_removed);
+ }
+ 
+@@ -380,6 +465,7 @@ void core_drag_t::start_drag(wayfire_toplevel_view grab_view, wf::pointf_t relat
+ 
+     this->view   = grab_view;
+     priv->params = options;
++    priv->drag_layer = wf::get_view_layer(grab_view).value_or(wf::scene::layer::WORKSPACE);
+     wf::get_core().default_wm->set_view_grabbed(view, true);
+ 
+     auto target_views = get_target_views(grab_view, options.join_views);
+@@ -418,9 +504,12 @@ void core_drag_t::start_drag(wayfire_toplevel_view grab_view, wf::pointf_t relat
+         v->connect(&priv->on_view_unmap);
+     }
+ 
+-    // Setup overlay hooks
++    // Setup render node in the dragged view's own layer (or root when a full-output
++    // overlay renderer such as expo/vswitch is active) so panel/taskbar layer
++    // ordering matches at-rest behavior.
+     priv->render_node = std::make_shared<dragged_view_node_t>(priv->all_views);
+-    wf::scene::add_front(wf::get_core().scene(), priv->render_node);
++    sync_render_node_parent();
++    wf::get_core().scene()->connect(&priv->on_root_update);
+     wf::get_core().set_cursor("grabbing");
+ 
+     // Set up snap-off
+@@ -516,6 +605,7 @@ void core_drag_t::handle_motion(wf::pointf_t to)
+     }
+ 
+     update_current_output(to);
++    sync_render_node_parent();
+ 
+     drag_motion_signal data;
+     data.current_position = to;
+@@ -552,9 +642,12 @@ void core_drag_t::handle_input_released()
+     data.join_views     = priv->params.join_views;
+ 
+     // Remove overlay hooks and damage outputs BEFORE popping the transformer
++    priv->on_root_update.disconnect();
+     wf::scene::remove_child(priv->render_node);
+     priv->render_node->views.clear();
+     priv->render_node = nullptr;
++    priv->drag_layer = wf::scene::layer::WORKSPACE;
++    priv->updating_render_parent = false;
+ 
+     for (auto& v : priv->all_views)
+     {
+@@ -639,10 +732,48 @@ void core_drag_t::update_current_output(wf::output_t *output)
+             output->render->add_effect(&priv->on_pre_frame, OUTPUT_EFFECT_PRE);
+         }
+ 
++        sync_render_node_parent();
+         emit(&data);
+     }
+ }
+ 
++void core_drag_t::sync_render_node_parent()
++{
++    if (!priv->render_node || priv->updating_render_parent)
++    {
++        return;
++    }
++
++    auto& root = wf::get_core().scene();
++    wf::output_t *ref_output = current_output ? current_output :
++        (view ? view->get_output() : nullptr);
++    const auto placement = compute_drag_render_placement(
++        priv->drag_layer,
++        has_root_overlay_renderer(priv->render_node, ref_output));
++
++    wf::scene::floating_inner_ptr target_parent = placement.attach_to_root ?
++        wf::scene::floating_inner_ptr(root) :
++        root->layers[(size_t)placement.layer];
++
++    if (priv->render_node->parent() == target_parent.get())
++    {
++        const auto& children = target_parent->get_children();
++        if (!children.empty() && (children.front() == priv->render_node))
++        {
++            return;
++        }
++
++        priv->updating_render_parent = true;
++        wf::scene::raise_to_front(priv->render_node);
++        priv->updating_render_parent = false;
++        return;
++    }
++
++    priv->updating_render_parent = true;
++    wf::scene::readd_front(target_parent, priv->render_node);
++    priv->updating_render_parent = false;
++}
++
+ /**
+  * Move the view to the target output and put it at the coordinates of the grab.
+  * Also take into account view's fullscreen and tiled state.
+diff --git a/plugins/common/wayfire/plugins/common/move-drag-interface.hpp b/plugins/common/wayfire/plugins/common/move-drag-interface.hpp
+index 8de7fa69..41eaf5c4 100644
+--- a/plugins/common/wayfire/plugins/common/move-drag-interface.hpp
++++ b/plugins/common/wayfire/plugins/common/move-drag-interface.hpp
+@@ -2,6 +2,7 @@
+ 
+ #include "wayfire/toplevel-view.hpp"
+ #include "wayfire/geometry.hpp"
++#include "wayfire/scene.hpp"
+ #include <algorithm>
+ #include <cmath>
+ #include <memory>
+@@ -255,6 +256,41 @@ inline snap_off_geometry_result_t compute_snap_off_geometry(
+     return {};
+ }
+ 
++struct drag_render_placement_t
++{
++    /**
++     * When true, attach the dragged view render node directly to the root
++     * scenegraph so it stays visible above full-output custom renderers such as
++     * expo, vswitch, or cube. When false, attach it to root->layers[layer] so
++     * dragged views preserve the exact same layer stacking as at-rest views
++     * (staying beneath TOP/OVERLAY panels and above BOTTOM/BACKGROUND panels).
++     */
++    bool attach_to_root = false;
++
++    /**
++     * Target scenegraph layer used when attach_to_root is false.
++     */
++    wf::scene::layer layer = wf::scene::layer::WORKSPACE;
++};
++
++/**
++ * Compute where core_drag_t should attach its dragged_view_node_t in the
++ * scenegraph so that dragged windows match the selected panel/taskbar layer
++ * ordering while still remaining visible over root-level overlay renderers.
++ */
++inline drag_render_placement_t compute_drag_render_placement(
++    std::optional<wf::scene::layer> view_layer,
++    bool has_root_overlay_renderer)
++{
++    wf::scene::layer target_layer = view_layer.value_or(wf::scene::layer::WORKSPACE);
++    if ((size_t)target_layer >= (size_t)wf::scene::layer::ALL_LAYERS)
++    {
++        target_layer = wf::scene::layer::WORKSPACE;
++    }
++
++    return {has_root_overlay_renderer, target_layer};
++}
++
+ /**
+  * An object for storing global move drag data (i.e shared between all outputs).
+  *
+@@ -321,6 +357,7 @@ class core_drag_t : public signal::provider_t
+ 
+     void update_current_output(wf::pointf_t grab);
+     void update_current_output(wf::output_t *output);
++    void sync_render_node_parent();
+ };
+ 
+ /**
+diff --git a/plugins/common/wayfire/plugins/common/preview-indication.hpp b/plugins/common/wayfire/plugins/common/preview-indication.hpp
+index 1494b2b4..99d62901 100644
+--- a/plugins/common/wayfire/plugins/common/preview-indication.hpp
++++ b/plugins/common/wayfire/plugins/common/preview-indication.hpp
+@@ -60,7 +60,7 @@ class preview_indication_t : public std::enable_shared_from_this<preview_indicat
+         this->output = output;
+         pre_paint    = [=] () { update_animation(); };
+         output->render->add_effect(&pre_paint, wf::OUTPUT_EFFECT_PRE);
+-        view = color_rect_view_t::create(VIEW_ROLE_DESKTOP_ENVIRONMENT, output, wf::scene::layer::TOP);
++        view = color_rect_view_t::create(VIEW_ROLE_DESKTOP_ENVIRONMENT, output, wf::scene::layer::WORKSPACE);
+ 
+         view->set_color(base_color);
+         view->set_border_color(base_border);
+diff --git a/test/plugins/move/drag-layer-test.cpp b/test/plugins/move/drag-layer-test.cpp
+new file mode 100644
+index 00000000..a971baa7
+--- /dev/null
++++ b/test/plugins/move/drag-layer-test.cpp
+@@ -0,0 +1,67 @@
++#define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
++#include <doctest/doctest.h>
++
++#include <wayfire/plugins/common/move-drag-interface.hpp>
++
++using wf::move_drag::compute_drag_render_placement;
++using wf::scene::layer;
++
++TEST_CASE("Dragged workspace views stay in WORKSPACE layer so panel layer order matches at-rest")
++{
++    const auto placement = compute_drag_render_placement(layer::WORKSPACE, false);
++    CHECK_FALSE(placement.attach_to_root);
++    CHECK(placement.layer == layer::WORKSPACE);
++
++    // Relative z-order matches every taskbar layer setting:
++    // - top / overlay taskbars stay above dragged windows
++    // - bottom / background taskbars stay beneath dragged windows
++    CHECK((int)placement.layer < (int)layer::TOP);
++    CHECK((int)placement.layer < (int)layer::OVERLAY);
++    CHECK((int)placement.layer > (int)layer::BOTTOM);
++    CHECK((int)placement.layer > (int)layer::BACKGROUND);
++}
++
++TEST_CASE("Dragged views without a known layer or with out-of-range layer default to WORKSPACE")
++{
++    SUBCASE("std::nullopt defaults to WORKSPACE")
++    {
++        const auto placement = compute_drag_render_placement(std::nullopt, false);
++        CHECK_FALSE(placement.attach_to_root);
++        CHECK(placement.layer == layer::WORKSPACE);
++    }
++
++    SUBCASE("ALL_LAYERS sentinel falls back to WORKSPACE")
++    {
++        const auto placement = compute_drag_render_placement(layer::ALL_LAYERS, false);
++        CHECK_FALSE(placement.attach_to_root);
++        CHECK(placement.layer == layer::WORKSPACE);
++    }
++}
++
++TEST_CASE("Non-workspace views preserve their native layer during normal drags")
++{
++    SUBCASE("DWIDGET (on-screen keyboard) stays in DWIDGET")
++    {
++        const auto placement = compute_drag_render_placement(layer::DWIDGET, false);
++        CHECK_FALSE(placement.attach_to_root);
++        CHECK(placement.layer == layer::DWIDGET);
++    }
++
++    SUBCASE("TOP view stays in TOP")
++    {
++        const auto placement = compute_drag_render_placement(layer::TOP, false);
++        CHECK_FALSE(placement.attach_to_root);
++        CHECK(placement.layer == layer::TOP);
++    }
++}
++
++TEST_CASE("Active root-level overlay renderers promote dragged views to root while keeping target layer")
++{
++    const auto placement = compute_drag_render_placement(layer::WORKSPACE, true);
++    CHECK(placement.attach_to_root);
++    CHECK(placement.layer == layer::WORKSPACE);
++
++    const auto dwidget = compute_drag_render_placement(layer::DWIDGET, true);
++    CHECK(dwidget.attach_to_root);
++    CHECK(dwidget.layer == layer::DWIDGET);
++}
+diff --git a/test/plugins/move/meson.build b/test/plugins/move/meson.build
+index 8db47e2a..692c56e6 100644
+--- a/test/plugins/move/meson.build
++++ b/test/plugins/move/meson.build
+@@ -6,3 +6,12 @@ move_snap_off_test = executable(
+     install: false)
+ 
+ test('Move snap-off geometry test', move_snap_off_test)
++
++move_drag_layer_test = executable(
++    'move-drag-layer-test',
++    'drag-layer-test.cpp',
++    include_directories: [plugins_common_inc],
++    dependencies: [doctest, libwayfire],
++    install: false)
++
++test('Move drag layer placement test', move_drag_layer_test)

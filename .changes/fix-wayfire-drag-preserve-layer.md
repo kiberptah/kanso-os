@@ -1,0 +1,1 @@
+- **wayfire**: Keep dragged windows in their native scene layer (e.g. `WORKSPACE`, promoting to root only when a full-output overlay renderer like `expo`/`vswitch` is active) and place snap previews in `WORKSPACE`, so dragging a window over the taskbar always matches the configured taskbar layer (`top`, `overlay`, or `bottom`).
