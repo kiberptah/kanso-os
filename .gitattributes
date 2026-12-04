@@ -18,6 +18,7 @@
 Makefile text eol=lf
 PKGBUILD text eol=lf
 *.install text eol=lf
+*.override text eol=lf
 
 # Windows PowerShell helper scripts may use CRLF
 *.ps1 text eol=crlf

@@ -2,7 +2,7 @@
 
 pkgname=kanso-desktop-config
 pkgver=0.1.0
-pkgrel=59
+pkgrel=60
 pkgdesc='Kanso OS turnkey /etc/skel desktop configs, dual Dark/Light Acrylic themes, greetd-regreet templates, and kanso-theme-toggle'
 arch=('any')
 url='https://github.com/kiberptah/kanso-os'
@@ -89,4 +89,8 @@ package() {
     "${pkgdir}/usr/lib/systemd/user/oo7-daemon.service.d/kanso.conf"
   install -Dm644 "${src}/etc/systemd/user-preset/50-kanso.preset" \
     "${pkgdir}/usr/lib/systemd/user-preset/50-kanso.preset"
+
+  # 7. System-wide GSettings schema override (window button layout, theme, cursor, fonts)
+  install -Dm644 "${src}/glib-2.0/schemas/50-kanso.gschema.override" \
+    "${pkgdir}/usr/share/glib-2.0/schemas/50-kanso.gschema.override"
 }

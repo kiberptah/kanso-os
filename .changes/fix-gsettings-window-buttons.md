@@ -1,0 +1,1 @@
+Ship `/usr/share/glib-2.0/schemas/50-kanso.gschema.override` in `kanso-desktop-config` so `org.gnome.desktop.wm.preferences` defaults `button-layout` to `':minimize,maximize,close'` (and aligns `org.gnome.desktop.interface` defaults for theme, cursor, and fonts), restoring minimize and maximize buttons in GTK Wayland CSD apps (Firefox) and sandboxed Flatpak apps (Telegram).

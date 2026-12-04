@@ -77,6 +77,7 @@ LF_REQUIRED_SUFFIXES = {
     ".toml",
     ".xml",
     ".install",
+    ".override",
 }
 LF_REQUIRED_NAMES = {"Makefile", "PKGBUILD", ".gitattributes", ".gitignore"}
 
@@ -316,7 +317,7 @@ def check_configs(res: LintResult, strict: bool) -> None:
                 except tomllib.TOMLDecodeError as exc:
                     res.error(f"{rel}: invalid TOML: {exc}")
                     had_error = True
-            elif suffix in (".ini", ".kvconfig") or path.name in ("qt5ct.conf", "qt6ct.conf", "portals.conf"):
+            elif suffix in (".ini", ".kvconfig", ".override") or path.name in ("qt5ct.conf", "qt6ct.conf", "portals.conf"):
                 checked += 1
                 ini_text = text
                 # foot allows top-level include=... directives before [section] headers

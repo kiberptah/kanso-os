@@ -1,0 +1,16 @@
+# Kanso OS — System-wide GSettings / xdg-desktop-portal-gtk defaults
+# Ensures GTK Wayland CSD apps (e.g. Firefox) and sandboxed Flatpak apps
+# (e.g. Telegram) inherit Kanso window controls, theme, cursor, and fonts
+# instead of upstream GNOME defaults (such as 'appmenu:close').
+
+[org.gnome.desktop.wm.preferences]
+button-layout=':minimize,maximize,close'
+
+[org.gnome.desktop.interface]
+color-scheme='prefer-dark'
+gtk-theme='adw-gtk3-dark'
+icon-theme='Kanso-Fluent-Dark'
+cursor-theme='Bibata-Modern-Classic'
+cursor-size=20
+font-name='Google Sans 10'
+monospace-font-name='JetBrainsMono Nerd Font 11'
