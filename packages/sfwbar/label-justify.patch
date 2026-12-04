@@ -1,0 +1,31 @@
+--- a/src/gui/css.c
++++ b/src/gui/css.c
+@@ -89,8 +89,11 @@
+   }
+   if(GTK_IS_LABEL(widget))
+   {
++    GtkJustification justify;
+     gtk_widget_style_get(widget, "align", &xalign, NULL);
+     gtk_label_set_xalign(GTK_LABEL(widget), xalign);
++    gtk_widget_style_get(widget, "justify", &justify, NULL);
++    gtk_label_set_justify(GTK_LABEL(widget), justify);
+     gtk_widget_style_get(widget, "ellipsize", &state, NULL);
+     gtk_label_set_ellipsize(GTK_LABEL(widget),
+         state?PANGO_ELLIPSIZE_END:PANGO_ELLIPSIZE_NONE);
+@@ -194,6 +197,16 @@
+     g_param_spec_enum("valign","vertical alignment","vertical alignment",
+       g_enum_register_static ("valign",align_types),
+       GTK_ALIGN_FILL, G_PARAM_READABLE));
++  static GEnumValue justify_types [] = {
++    {GTK_JUSTIFY_LEFT,"left","left"},
++    {GTK_JUSTIFY_RIGHT,"right","right"},
++    {GTK_JUSTIFY_CENTER,"center","center"},
++    {GTK_JUSTIFY_FILL,"fill","fill"},
++    {0, NULL, NULL}};
++  gtk_widget_class_install_style_property( widget_class,
++    g_param_spec_enum("justify","text justification","text justification",
++      g_enum_register_static ("justify",justify_types),
++      GTK_JUSTIFY_LEFT, G_PARAM_READABLE));
+   static GEnumValue anchor_types [] = {
+     {GDK_GRAVITY_NORTH_WEST,"Northwest","Northwest"},
+     {GDK_GRAVITY_NORTH,"North","North"},

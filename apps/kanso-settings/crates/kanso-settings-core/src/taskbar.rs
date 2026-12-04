@@ -198,7 +198,11 @@ impl TaskbarConfig {
         let vertical = self.edge.is_vertical();
         let mut fmt = String::new();
         if self.clock_show_date {
-            fmt.push_str(if vertical { "%b %d\\n" } else { "%b %d  " });
+            fmt.push_str(if vertical {
+                "%a\\n%d.%m.%y\\n"
+            } else {
+                "%a %d.%m.%y  "
+            });
         }
         if self.clock_24h {
             fmt.push_str(if self.clock_show_seconds {
@@ -355,8 +359,10 @@ pub fn parse_sfwbar_config(raw: &str, fallback_font: &str) -> TaskbarConfig {
                     let fmt = val.trim_matches('"');
                     cfg.clock_24h = !fmt.contains("%I") && !fmt.contains("%p");
                     cfg.clock_show_seconds = fmt.contains("%S");
-                    cfg.clock_show_date =
-                        fmt.contains("%b") || fmt.contains("%d") || fmt.contains("%m");
+                    cfg.clock_show_date = fmt.contains("%a")
+                        || fmt.contains("%b")
+                        || fmt.contains("%d")
+                        || fmt.contains("%m");
                 }
                 "week_starts_on_sunday" => {
                     if let Some(b) = parse_bool(val) {
@@ -747,10 +753,12 @@ pub fn render_sfwbar_config(cfg: &TaskbarConfig) -> String {
     ));
     if vertical {
         out.push_str(
-            "label#clock {\n  -GtkWidget-halign: center;\n  padding: 4px 2px 6px 2px;\n}\n\n",
+            "label#clock {\n  -GtkWidget-align: 0.5;\n  -GtkWidget-justify: center;\n  -GtkWidget-halign: center;\n  -GtkWidget-valign: center;\n  -GtkWidget-hexpand: true;\n  -GtkWidget-vexpand: false;\n  padding: 4px 2px 6px 2px;\n}\n\n",
         );
     } else {
-        out.push_str("label#clock {\n  padding-left: 4px;\n  padding-right: 8px;\n}\n\n");
+        out.push_str(
+            "label#clock {\n  -GtkWidget-align: 0.5;\n  -GtkWidget-justify: center;\n  -GtkWidget-halign: center;\n  -GtkWidget-valign: center;\n  -GtkWidget-hexpand: false;\n  -GtkWidget-vexpand: true;\n  padding-left: 4px;\n  padding-right: 8px;\n}\n\n",
+        );
     }
     out.push_str(&format!(
         "grid#cal_popup_grid label#cal_clock {{\n  font-size: {cal_clock_rem};\n}}\n\n"
@@ -1204,7 +1212,7 @@ mod tests {
         assert!(rendered_custom.contains("exclusive_zone = \"0\""));
         assert!(!rendered_custom.contains("group = popup"));
         assert!(rendered_custom.contains("filter = workspace"));
-        assert!(rendered_custom.contains("time_format = \"%b %d  %I:%M:%S %p\""));
+        assert!(rendered_custom.contains("time_format = \"%a %d.%m.%y  %I:%M:%S %p\""));
         assert!(!rendered_custom.contains("mirror = \"*\""));
 
         let parsed_custom = parse_sfwbar_config(&rendered_custom, "Plus Jakarta Sans");
@@ -1241,7 +1249,10 @@ mod tests {
         assert!(rendered.contains("cols = 1"));
         assert!(rendered.contains("-GtkWidget-vexpand: true;"));
         assert!(rendered.contains("border-right: 1px solid @kanso_border;"));
-        assert!(rendered.contains("time_format = \"%b %d\\n%H:%M\""));
+        assert!(rendered.contains("time_format = \"%a\\n%d.%m.%y\\n%H:%M\""));
+        assert!(rendered.contains(
+            "label#clock {\n  -GtkWidget-align: 0.5;\n  -GtkWidget-justify: center;\n  -GtkWidget-halign: center;\n  -GtkWidget-valign: center;\n  -GtkWidget-hexpand: true;\n  -GtkWidget-vexpand: false;\n  padding: 4px 2px 6px 2px;\n}"
+        ));
         assert!(rendered.contains("min-height: 0px;"));
         assert!(rendered.contains("grid#ebox {\n  margin-right: 1px;\n}"));
         assert!(rendered.contains(
@@ -1328,7 +1339,9 @@ mod tests {
         // Docked horizontal default (53px -> 23px odd line)
         let docked_h = render_sfwbar_config(&TaskbarConfig::default());
         assert!(!docked_h.contains("button#show_desktop"));
-        assert!(docked_h.contains("label#clock {\n  padding-left: 4px;\n  padding-right: 8px;\n}"));
+        assert!(docked_h.contains(
+            "label#clock {\n  -GtkWidget-align: 0.5;\n  -GtkWidget-justify: center;\n  -GtkWidget-halign: center;\n  -GtkWidget-valign: center;\n  -GtkWidget-hexpand: false;\n  -GtkWidget-vexpand: true;\n  padding-left: 4px;\n  padding-right: 8px;\n}"
+        ));
         assert!(docked_h.contains("button#showdesktop,\nbutton#showdesktop:focus {"));
         assert!(docked_h.contains("  min-width: 13px;\n  min-height: 0px;\n  padding: 0px;\n  margin: 0px;\n  border: none;\n  border-left: 1px solid alpha(@kanso_border, 0.60);\n  border-radius: 0px;\n  box-shadow: none;"));
         assert!(docked_h.contains("  background-size: 1px 23px;\n  -GtkWidget-halign: fill;\n  -GtkWidget-valign: fill;\n  -GtkWidget-hexpand: false;\n  -GtkWidget-vexpand: true;"));

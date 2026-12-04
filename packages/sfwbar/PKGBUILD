@@ -26,12 +26,14 @@
 #   - taskbar-edge-hover.patch: forward hover, tooltip, window-preview, and
 #     drag-reorder events across BaseWidget outer screen-edge margins into
 #     wrapped GtkButton children so screen-edge clicks and highlights match
+#   - label-justify.patch: expose -GtkWidget-justify on GtkLabel widgets so
+#     multi-line labels (such as the vertical taskbar clock) can center lines
 # Note: Rework/drop window-previews.patch (and taskbar-dnd.patch) if upstream sfwbar
 # implements native live hover previews / Wayland live drag-reordering.
 
 pkgname=sfwbar
 pkgver=1.0_beta17
-pkgrel=1.33
+pkgrel=1.34
 pkgdesc='S* Floating Window taskBar with Kanso OS live drag-reorder, hover window previews, and pinned apps'
 arch=('x86_64')
 url='https://github.com/LBCrion/sfwbar'
@@ -73,6 +75,7 @@ source=(
   'taskbar-minimize-rect.patch'
   'showdesktop-wayfire-ipc.patch'
   'taskbar-edge-hover.patch'
+  'label-justify.patch'
 )
 sha256sums=(
   'a4915bc7dd0873c45d0d6b01b070e39a91fd16cfadf730d6a9e48db68a8cd09e'
@@ -87,6 +90,7 @@ sha256sums=(
   'efd32b2029f3dccf2113ff1f1f9ff0b690b7c12b46ccacb93e910387b16fba2d'
   'b92992240546343aa79f33ca5353d48b1f4ba72aa6e0236b32d171022a20f4b2'
   '166a1d27290c3ec7e3f2ca1216edc2be01771d98ca8948e6aef968f9250a3ade'
+  'cabb85298fb8b7e969f03a6ef3e5a68c9a716a2096248cb7ad6b43835f47f8ae'
 )
 
 prepare() {
@@ -103,6 +107,7 @@ prepare() {
   patch -Np1 -i "${srcdir}/taskbar-minimize-rect.patch"
   patch -Np1 -i "${srcdir}/showdesktop-wayfire-ipc.patch"
   patch -Np1 -i "${srcdir}/taskbar-edge-hover.patch"
+  patch -Np1 -i "${srcdir}/label-justify.patch"
 }
 
 build() {
