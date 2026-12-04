@@ -1,0 +1,1 @@
+- **`kanso-launcher` (`0.1.0-10`):** Tuned screen-edge slide animation durations to `200 ms` open and `150 ms` close to better match Wayfire's default window animation cadence.

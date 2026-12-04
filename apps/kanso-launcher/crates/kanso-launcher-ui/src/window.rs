@@ -51,8 +51,8 @@ const FOCUS_OUT_TOGGLE_DEBOUNCE: Duration = Duration::from_millis(220);
 const MONITOR_REFRESH_DEBOUNCE: Duration = Duration::from_millis(150);
 
 /// Swift screen-edge slide-in / slide-out animation timings (synced to monitor VSync).
-const SLIDE_OPEN_DURATION: Duration = Duration::from_millis(140);
-const SLIDE_CLOSE_DURATION: Duration = Duration::from_millis(110);
+const SLIDE_OPEN_DURATION: Duration = Duration::from_millis(200);
+const SLIDE_CLOSE_DURATION: Duration = Duration::from_millis(150);
 const SLIDE_MIN_REVERSAL_DURATION: Duration = Duration::from_millis(25);
 const SLIDE_WATCHDOG_SLACK: Duration = Duration::from_millis(80);
 
