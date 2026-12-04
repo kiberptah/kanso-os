@@ -1,0 +1,382 @@
+diff --git a/metadata/pixdecor.xml b/metadata/pixdecor.xml
+index f752dc3..1b85df6 100644
+--- a/metadata/pixdecor.xml
++++ b/metadata/pixdecor.xml
+@@ -12,6 +12,13 @@
+ 				<default>5</default>
+ 				<min>0</min>
+ 			</option>
++			<option name="resize_handle_size" type="int">
++				<_short>Resize handle size</_short>
++				<_long>Minimum resize grab handle width in logical pixels (expands invisibly into the shadow margin when larger than border_size).</_long>
++				<default>8</default>
++				<min>1</min>
++				<max>32</max>
++			</option>
+ 			<option name="titlebar" type="string">
+ 				<_short>When to render the titlebar</_short>
+ 				<_long>When to render a titlebar with title text and buttons.</_long>
+diff --git a/src/deco-layout.cpp b/src/deco-layout.cpp
+index 7e8942b..b9bccab 100644
+--- a/src/deco-layout.cpp
++++ b/src/deco-layout.cpp
+@@ -353,8 +353,9 @@ void pixdecor_layout_t::resize(int width, int height)
+         };
+     }
+ 
+-    border = MIN_RESIZE_HANDLE_SIZE - theme.get_input_size();
+-    auto inverse_border = MIN_RESIZE_HANDLE_SIZE - theme.get_border_size();
++    const int min_resize_handle = theme.get_min_resize_handle_size();
++    border = min_resize_handle - theme.get_input_size();
++    auto inverse_border = min_resize_handle - theme.get_border_size();
+ 
+     if (!maximized || maximized_borders)
+     {
+@@ -364,28 +365,28 @@ void pixdecor_layout_t::resize(int width, int height)
+         /* Resizing edges - top */
+         wf::geometry_t border_geometry =
+         {0 + (radius * 2), -inverse_border + (radius * 2),
+-            w - (radius * 4) + MIN_RESIZE_HANDLE_SIZE, border};
++            w - (radius * 4) + min_resize_handle, border};
+         this->layout_areas.push_back(std::make_unique<decoration_area_t>(
+             DECORATION_AREA_RESIZE_TOP, border_geometry));
+ 
+         /* Resizing edges - bottom */
+         border_geometry =
+         {0 + (radius * 2), (h - border + inverse_border) - (radius * 2),
+-            w - (radius * 4) + MIN_RESIZE_HANDLE_SIZE, border};
++            w - (radius * 4) + min_resize_handle, border};
+         this->layout_areas.push_back(std::make_unique<decoration_area_t>(
+             DECORATION_AREA_RESIZE_BOTTOM, border_geometry));
+ 
+         /* Resizing edges - left */
+         border_geometry =
+         {-inverse_border + (radius * 2), 0 + (radius * 2), border,
+-            h - (radius * 4) + MIN_RESIZE_HANDLE_SIZE};
++            h - (radius * 4) + min_resize_handle};
+         this->layout_areas.push_back(std::make_unique<decoration_area_t>(
+             DECORATION_AREA_RESIZE_LEFT, border_geometry));
+ 
+         /* Resizing edges - right */
+         border_geometry =
+         {(w - border + inverse_border) - (radius * 2), 0 + (radius * 2), border,
+-            h - (radius * 4) + MIN_RESIZE_HANDLE_SIZE};
++            h - (radius * 4) + min_resize_handle};
+         this->layout_areas.push_back(std::make_unique<decoration_area_t>(
+             DECORATION_AREA_RESIZE_RIGHT, border_geometry));
+ 
+@@ -435,6 +436,7 @@ std::vector<nonstd::observer_ptr<decoration_area_t>> pixdecor_layout_t::get_rend
+ wf::regionf_t pixdecor_layout_t::calculate_region() const
+ {
+     wf::regionf_t r{};
++    const int min_resize_handle = theme.get_min_resize_handle_size();
+     for (auto& area : layout_areas)
+     {
+         auto g   = area->get_geometry();
+@@ -446,7 +448,7 @@ wf::regionf_t pixdecor_layout_t::calculate_region() const
+ 
+         if (area->get_type() & DECORATION_AREA_RESIZE_BIT)
+         {
+-            if (b <= MIN_RESIZE_HANDLE_SIZE)
++            if (b <= min_resize_handle)
+             {
+                 g = wf::expand_geometry_by_margins(g, wf::decoration_margins_t{b, b, b, b});
+             } else if ((area->get_type() == DECORATION_AREA_RESIZE_TOP) ||
+@@ -677,6 +679,77 @@ bool pixdecor_layout_t::is_outside_top_rounded_corner(wf::point_t point) const
+     return false;
+ }
+ 
++uint32_t pixdecor_layout_t::top_rounded_corner_resize_edges(wf::point_t point) const
++{
++    wf::option_wrapper_t<bool> maximized_borders{"pixdecor/maximized_borders"};
++    if ((theme.is_maximized() && !maximized_borders) || cached_width <= 0)
++    {
++        return 0;
++    }
++
++    wf::option_wrapper_t<std::string> overlay_engine{"pixdecor/overlay_engine"};
++    wf::option_wrapper_t<int> rounded_corner_radius{"pixdecor/rounded_corner_radius"};
++    if (std::string(overlay_engine) != "rounded_corners" || int(rounded_corner_radius) <= 0)
++    {
++        return 0;
++    }
++
++    wf::option_wrapper_t<int> shadow_radius{"pixdecor/shadow_radius"};
++    wf::option_wrapper_t<bool> maximized_shadows{"pixdecor/maximized_shadows"};
++    const double pad = (!theme.is_maximized() || maximized_shadows)
++        ? static_cast<double>(std::max(0, int(shadow_radius)) * 2) : 0.0;
++    const double inner_x0 = pad;
++    const double inner_y0 = pad;
++    const double inner_x1 = static_cast<double>(cached_width) - pad;
++    const double r = std::min(static_cast<double>(int(rounded_corner_radius)) + 0.5,
++        std::max(0.0, (inner_x1 - inner_x0) * 0.5));
++    if (r <= 0.0 || point.y >= inner_y0 + r)
++    {
++        return 0;
++    }
++
++    const double px = static_cast<double>(point.x) + 0.5;
++    const double py = static_cast<double>(point.y) + 0.5;
++
++    if (px > inner_x1 - r && py < inner_y0 + r)
++    {
++        const double dx = px - (inner_x1 - r);
++        const double dy = (inner_y0 + r) - py;
++        if ((dx * dx + dy * dy) > (r * r))
++        {
++            if (dy >= 2.0 * dx)
++            {
++                return WLR_EDGE_TOP;
++            }
++            if (dx >= 2.0 * dy)
++            {
++                return WLR_EDGE_RIGHT;
++            }
++            return WLR_EDGE_TOP | WLR_EDGE_RIGHT;
++        }
++    }
++
++    if (px < inner_x0 + r && py < inner_y0 + r)
++    {
++        const double dx = (inner_x0 + r) - px;
++        const double dy = (inner_y0 + r) - py;
++        if ((dx * dx + dy * dy) > (r * r))
++        {
++            if (dy >= 2.0 * dx)
++            {
++                return WLR_EDGE_TOP;
++            }
++            if (dx >= 2.0 * dy)
++            {
++                return WLR_EDGE_LEFT;
++            }
++            return WLR_EDGE_TOP | WLR_EDGE_LEFT;
++        }
++    }
++
++    return 0;
++}
++
+ /**
+  * Find the layout area at the given coordinates, if any
+  * @return The layout area or null on failure
+@@ -684,7 +757,9 @@ bool pixdecor_layout_t::is_outside_top_rounded_corner(wf::point_t point) const
+ nonstd::observer_ptr<decoration_area_t> pixdecor_layout_t::find_area_at(
+     wf::point_t point)
+ {
+-    const bool outside_corner = is_outside_top_rounded_corner(point);
++    const bool outside_corner   = is_outside_top_rounded_corner(point);
++    const int min_resize_handle = theme.get_min_resize_handle_size();
++    nonstd::observer_ptr<decoration_area_t> top_resize_area = nullptr;
+ 
+     for (auto& area : this->layout_areas)
+     {
+@@ -700,9 +775,14 @@ nonstd::observer_ptr<decoration_area_t> pixdecor_layout_t::find_area_at(
+             continue;
+         }
+ 
++        if (area->get_type() == DECORATION_AREA_RESIZE_TOP)
++        {
++            top_resize_area = {area};
++        }
++
+         if (area->get_type() & DECORATION_AREA_RESIZE_BIT)
+         {
+-            if (b <= MIN_RESIZE_HANDLE_SIZE)
++            if (b <= min_resize_handle)
+             {
+                 g = wf::expand_geometry_by_margins(g, wf::decoration_margins_t{b, b, b, b});
+             } else if ((area->get_type() == DECORATION_AREA_RESIZE_TOP) ||
+@@ -721,12 +801,23 @@ nonstd::observer_ptr<decoration_area_t> pixdecor_layout_t::find_area_at(
+             g.height += b;
+         }
+ 
++        if ((area->get_type() == DECORATION_AREA_SHADOW) && outside_corner &&
++            top_resize_area && (top_rounded_corner_resize_edges(point) != 0))
++        {
++            return top_resize_area;
++        }
++
+         if (g & point)
+         {
+             return {area};
+         }
+     }
+ 
++    if (outside_corner && top_resize_area && (top_rounded_corner_resize_edges(point) != 0))
++    {
++        return top_resize_area;
++    }
++
+     for (auto& area : this->layout_areas)
+     {
+         auto g = area->get_geometry();
+@@ -761,16 +852,15 @@ uint32_t pixdecor_layout_t::calculate_resize_edges() const
+     wf::option_wrapper_t<int> shadow_radius{"pixdecor/shadow_radius"};
+     wf::option_wrapper_t<std::string> overlay_engine{"pixdecor/overlay_engine"};
+     int radius     = (std::string(overlay_engine) == "rounded_corners") ? int(shadow_radius) : 0;
++    const int min_resize_handle = theme.get_min_resize_handle_size();
+     uint32_t edges = 0;
+     for (auto& area : layout_areas)
+     {
+         auto g   = area->get_geometry();
+         double b = theme.get_input_size();
+-        g.width  = g.width ?: 1;
+-        g.height = g.height ?: 1;
+         if (area->get_type() & DECORATION_AREA_RESIZE_BIT)
+         {
+-            if (b <= MIN_RESIZE_HANDLE_SIZE)
++            if (b <= min_resize_handle)
+             {
+                 g = wf::expand_geometry_by_margins(g, wf::decoration_margins_t{b, b, b, b});
+             } else if ((area->get_type() == DECORATION_AREA_RESIZE_TOP) ||
+@@ -784,7 +874,7 @@ uint32_t pixdecor_layout_t::calculate_resize_edges() const
+             }
+         }
+ 
+-        if (((b - radius * 2) > MIN_RESIZE_HANDLE_SIZE) && (area->get_type() == DECORATION_AREA_RESIZE_TOP))
++        if (((b - radius * 2) > min_resize_handle) && (area->get_type() == DECORATION_AREA_RESIZE_TOP))
+         {
+             g.height /= 2;
+         }
+@@ -798,20 +888,22 @@ uint32_t pixdecor_layout_t::calculate_resize_edges() const
+         }
+     }
+ 
++    edges |= top_rounded_corner_resize_edges(this->current_input);
++
+     return edges;
+ }
+ 
+ /** Update the cursor based on @current_input */
+ void pixdecor_layout_t::update_cursor()
+ {
+-    uint32_t edges = calculate_resize_edges();
+     auto area = find_area_at(this->current_input);
+-    if (area && (area->get_type() == DECORATION_AREA_BUTTON))
++    if (!area || !(area->get_type() & DECORATION_AREA_RESIZE_BIT))
+     {
+         wf::get_core().set_cursor("default");
+         return;
+     }
+ 
++    uint32_t edges = calculate_resize_edges();
+     auto cursor_name = edges > 0 ?
+         wlr_xcursor_get_resize_name((wlr_edges)edges) : "default";
+     wf::get_core().set_cursor(cursor_name);
+diff --git a/src/deco-layout.hpp b/src/deco-layout.hpp
+index 885c757..3b398f1 100644
+--- a/src/deco-layout.hpp
++++ b/src/deco-layout.hpp
+@@ -203,6 +203,9 @@ class pixdecor_layout_t
+ 
+     /** @return True when @point lies in the clipped-out outside of a top rounded corner */
+     bool is_outside_top_rounded_corner(wf::point_t point) const;
++
++    /** @return Resize edges when @point lies outside a top rounded corner */
++    uint32_t top_rounded_corner_resize_edges(wf::point_t point) const;
+ };
+ }
+ }
+diff --git a/src/deco-subsurface.cpp b/src/deco-subsurface.cpp
+index 40495a5..09cda9f 100644
+--- a/src/deco-subsurface.cpp
++++ b/src/deco-subsurface.cpp
+@@ -241,10 +241,11 @@ class simple_decoration_node_t : public wf::scene::node_t, public wf::pointer_in
+         }
+ 
+         double border = theme.get_border_size();
++        const int min_resize_handle = theme.get_min_resize_handle_size();
+         double r =
+             (std::string(overlay_engine) == "rounded_corners" &&
+                 (!maximized || (maximized && maximized_shadows))) ? int(shadow_radius) * 2 : 0;
+-        r -= MIN_RESIZE_HANDLE_SIZE - std::min((int)border, MIN_RESIZE_HANDLE_SIZE);
++        r = std::max(0.0, r - (min_resize_handle - std::min((int)border, min_resize_handle)));
+         wf::pointf_t local = at - wf::pointf_t{get_offset()};
+         if (auto view = _view.lock())
+         {
+@@ -521,8 +522,11 @@ class simple_decoration_node_t : public wf::scene::node_t, public wf::pointer_in
+             return;
+         }
+ 
+-        // Subtract the exact client surface interior so translucent Acrylic windows
++        // Keep cached render damage inside the decoration bounding box and
++        // subtract the exact client surface interior so translucent Acrylic windows
+         // never double-composite a 1px/border seam where decoration overlaps the body.
++        this->cached_region &= wf::geometry_t{
++            0.0, 0.0, static_cast<double>(size.width), static_cast<double>(size.height)};
+         const auto off = get_offset();
+         const double side = static_cast<double>(-off.x);
+         const double top  = static_cast<double>(-off.y);
+diff --git a/src/deco-theme.cpp b/src/deco-theme.cpp
+index 895a5f4..2d8204d 100644
+--- a/src/deco-theme.cpp
++++ b/src/deco-theme.cpp
+@@ -24,6 +24,7 @@ namespace wf
+ namespace pixdecor
+ {
+ wf::option_wrapper_t<int> border_size{"pixdecor/border_size"};
++wf::option_wrapper_t<int> resize_handle_size{"pixdecor/resize_handle_size"};
+ wf::option_wrapper_t<std::string> titlebar{"pixdecor/titlebar"};
+ wf::option_wrapper_t<int> title_height_opt{"pixdecor/title_height"};
+ wf::option_wrapper_t<wf::color_t> fg_color{"pixdecor/fg_color"};
+@@ -145,10 +146,16 @@ int pixdecor_theme_t::get_border_size() const
+     return (!maximized_borders && maximized) ? 0 : border_size;
+ }
+ 
++/** @return The minimum resize handle size in logical pixels */
++int pixdecor_theme_t::get_min_resize_handle_size() const
++{
++    return std::clamp(int(resize_handle_size), 1, 32);
++}
++
+ /** @return The input area for resizing */
+ int pixdecor_theme_t::get_input_size() const
+ {
+-    return std::max(get_border_size(), MIN_RESIZE_HANDLE_SIZE);
++    return std::max(get_border_size(), get_min_resize_handle_size());
+ }
+ 
+ wf::color_t pixdecor_theme_t::get_decor_color(bool active) const
+diff --git a/src/deco-theme.hpp b/src/deco-theme.hpp
+index fc984ca..1c4df25 100644
+--- a/src/deco-theme.hpp
++++ b/src/deco-theme.hpp
+@@ -3,7 +3,7 @@
+ #include "deco-button.hpp"
+ #include "deco-effects.hpp"
+ 
+-#define MIN_RESIZE_HANDLE_SIZE 5
++#define MIN_RESIZE_HANDLE_SIZE 8
+ #define LARGE_ICON_THRESHOLD 20
+ #define MIN_BAR_HEIGHT 20
+ 
+@@ -38,6 +38,8 @@ class pixdecor_theme_t
+     bool is_maximized() const;
+     /** @return The available border for rendering */
+     int get_border_size() const;
++    /** @return The minimum resize handle size in logical pixels */
++    int get_min_resize_handle_size() const;
+     /** @return The available border for resizing */
+     int get_input_size() const;
+     /** @return The decoration color */
+diff --git a/src/decoration.cpp b/src/decoration.cpp
+index 5225ea7..847778f 100644
+--- a/src/decoration.cpp
++++ b/src/decoration.cpp
+@@ -29,6 +29,7 @@ namespace pixdecor
+ class wayfire_pixdecor : public wf::plugin_interface_t
+ {
+     wf::option_wrapper_t<int> border_size{"pixdecor/border_size"};
++    wf::option_wrapper_t<int> resize_handle_size{"pixdecor/resize_handle_size"};
+     wf::option_wrapper_t<std::string> title_font{"pixdecor/title_font"};
+     wf::option_wrapper_t<int> title_height{"pixdecor/title_height"};
+     wf::option_wrapper_t<int> title_text_align{"pixdecor/title_text_align"};
+@@ -434,6 +435,7 @@ class wayfire_pixdecor : public wf::plugin_interface_t
+         }
+ 
+         titlebar.set_callback([=] {recreate_frames();});
++        resize_handle_size.set_callback([=] {recreate_frames();});
+         effect_type.set_callback([=] {option_changed_cb(false, false);});
+         overlay_engine.set_callback([=]
+         {
