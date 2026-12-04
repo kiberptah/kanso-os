@@ -93,6 +93,7 @@ pub fn build_utility_page(cat: &'static UtilityCategory) -> BuiltPage {
         scroller: scrolled,
         undo: None,
         reload: Some(refresh_status),
+        anchors: Default::default(),
     }
 }
 

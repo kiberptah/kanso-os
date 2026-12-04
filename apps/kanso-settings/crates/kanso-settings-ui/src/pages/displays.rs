@@ -1491,6 +1491,7 @@ pub fn build_displays_page(paths: KansoPaths) -> BuiltPage {
             move || do_reset_undo(),
         )),
         reload: Some(reload_live_displays),
+        anchors: Default::default(),
     }
 }
 

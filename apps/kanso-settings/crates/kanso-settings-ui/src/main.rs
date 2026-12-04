@@ -1,3 +1,4 @@
+mod glint;
 mod layer_shell;
 mod pages;
 mod style;

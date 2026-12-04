@@ -280,6 +280,7 @@ pub fn build_fonts_page(paths: KansoPaths) -> BuiltPage {
         scroller: scrolled,
         undo: Some(undo_handle),
         reload: Some(do_reload),
+        anchors: Default::default(),
     }
 }
 

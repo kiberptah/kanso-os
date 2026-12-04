@@ -990,6 +990,7 @@ pub fn build_input_page(paths: KansoPaths) -> BuiltPage {
         scroller: scrolled,
         undo: Some(undo_handle),
         reload: Some(do_reload),
+        anchors: Default::default(),
     }
 }
 

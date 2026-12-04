@@ -261,6 +261,7 @@ pub fn build_updates_page(paths: KansoPaths) -> BuiltPage {
         scroller: scrolled,
         undo: None,
         reload: Some(do_reload),
+        anchors: Default::default(),
     }
 }
 

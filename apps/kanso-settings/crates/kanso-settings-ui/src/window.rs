@@ -1,6 +1,7 @@
+use crate::glint::{self, GlintOptions};
 use crate::pages::{
-    appearance, displays, fonts, input, taskbar, updates, utility, wallpaper, BuiltPage,
-    MAIN_WINDOW_TITLE,
+    appearance, displays, fonts, input, scroll_to_widget, taskbar, updates, utility, wallpaper,
+    BuiltPage, MAIN_WINDOW_TITLE,
 };
 use crate::style;
 use gtk::gdk::{self, ModifierType};
@@ -14,8 +15,8 @@ use gtk::{
 };
 use kanso_settings_core::acrylic::{present_process_view, refocus_process_view_if_active};
 use kanso_settings_core::instance::{
-    acquire_or_notify, normalize_page_arg, serve_single_connection, ActivateRequest,
-    ActivateResponse, InstanceAcquisition, InstanceAction,
+    acquire_or_notify, normalize_page_arg, parse_page_target, serve_single_connection,
+    ActivateRequest, ActivateResponse, InstanceAcquisition, InstanceAction,
 };
 use kanso_settings_core::paths::KansoPaths;
 use kanso_settings_core::tools::UTILITY_CATEGORIES;
@@ -57,16 +58,17 @@ struct MainWindowHandle {
 }
 
 impl MainWindowHandle {
-    fn resolve_page_id(&self, page: &str) -> String {
-        let canonical = match page {
-            "taskbar-clock" | "clock" => "taskbar",
-            other => other,
-        };
-        if self.page_rows.contains_key(canonical) {
-            canonical.to_string()
+    fn resolve_page_target(&self, page: &str) -> (String, Option<String>) {
+        let (canonical, anchor) = parse_page_target(page);
+        if self.page_rows.contains_key(&canonical) {
+            (canonical, anchor)
         } else {
-            "appearance".to_string()
+            ("appearance".to_string(), None)
         }
+    }
+
+    fn resolve_page_id(&self, page: &str) -> String {
+        self.resolve_page_target(page).0
     }
 
     fn ensure_page_built(&self, page_id: &str) -> bool {
@@ -167,29 +169,21 @@ impl MainWindowHandle {
         style::reload_provider(&self.css_provider, &self.paths);
 
         let was_visible = self.visible.get();
-        let target = match requested_page {
-            Some(p) => self.resolve_page_id(p),
-            None if !was_visible => "appearance".to_string(),
-            None => self.active_page.borrow().clone(),
+        let (target, anchor_id) = match requested_page {
+            Some(p) => self.resolve_page_target(p),
+            None if !was_visible => ("appearance".to_string(), None),
+            None => (self.active_page.borrow().clone(), None),
         };
 
-        let scroll_to_clock = matches!(requested_page, Some("taskbar-clock" | "clock"));
-        self.select_page(&target, !was_visible && !scroll_to_clock);
+        self.select_page(&target, !was_visible && anchor_id.is_none());
 
-        if scroll_to_clock {
-            if let Some(scroller) = self.pages.borrow().get(&target).map(|p| p.scroller.clone()) {
-                let scroll_bottom = move |sw: &ScrolledWindow| {
-                    let adj = sw.vadjustment();
-                    let max_val = (adj.upper() - adj.page_size()).max(0.0);
-                    adj.set_value(max_val);
-                };
-                scroll_bottom(&scroller);
-                let scroller_later = scroller.clone();
-                glib::timeout_add_local_once(Duration::from_millis(60), move || {
-                    scroll_bottom(&scroller_later);
-                });
-            }
-        }
+        let anchor_focus = anchor_id.as_deref().and_then(|aid| {
+            self.pages.borrow().get(&target).and_then(|p| {
+                p.anchors
+                    .get(aid)
+                    .map(|widget| (p.scroller.clone(), widget.clone()))
+            })
+        });
 
         if !was_visible {
             self.visible.set(true);
@@ -207,6 +201,32 @@ impl MainWindowHandle {
             self.window.deiconify();
             self.window.present();
             let _ = present_process_view(std::process::id(), MAIN_WINDOW_TITLE);
+        }
+
+        if let Some((scroller, target_widget)) = anchor_focus {
+            let _ = scroll_to_widget(&scroller, &target_widget);
+
+            // Re-apply scroll once GTK finishes mapping/allocating lazily-built pages.
+            let sw_retry = scroller.clone();
+            let w_retry = target_widget.clone();
+            let settle_ms = if was_visible { 40 } else { 65 };
+            glib::timeout_add_local_once(Duration::from_millis(settle_ms), move || {
+                if !scroll_to_widget(&sw_retry, &w_retry) {
+                    let sw_final = sw_retry.clone();
+                    let w_final = w_retry.clone();
+                    glib::timeout_add_local_once(Duration::from_millis(75), move || {
+                        let _ = scroll_to_widget(&sw_final, &w_final);
+                    });
+                }
+            });
+
+            glint::trigger_with_options(
+                &target_widget,
+                GlintOptions {
+                    delay_ms: if was_visible { 110 } else { 220 },
+                    ..GlintOptions::default()
+                },
+            );
         }
     }
 

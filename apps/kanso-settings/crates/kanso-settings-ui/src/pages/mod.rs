@@ -18,6 +18,7 @@ use gtk::{
 };
 use kanso_settings_core::acrylic::refocus_process_view_if_active;
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -134,6 +135,55 @@ pub struct BuiltPage {
     pub scroller: ScrolledWindow,
     pub undo: Option<PageUndoHandle>,
     pub reload: Option<Rc<dyn Fn()>>,
+    /// Named highlightable/scrollable UI targets (cards or rows) within this page,
+    /// addressable via `--page <page>#<anchor>` (e.g. `taskbar#clock`).
+    pub anchors: HashMap<String, Widget>,
+}
+
+impl BuiltPage {
+    /// Registers a scrollable/highlightable anchor widget on this page.
+    pub fn with_anchor<W: IsA<Widget>>(mut self, id: impl Into<String>, widget: &W) -> Self {
+        self.anchors
+            .insert(id.into(), widget.upcast_ref::<Widget>().clone());
+        self
+    }
+}
+
+/// Scrolls `scroller` so `target` sits comfortably in view, returning `true` when layout
+/// coordinates were ready and applied.
+pub fn scroll_to_widget(scroller: &ScrolledWindow, target: &Widget) -> bool {
+    let Some(scroll_child) = scroller.child() else {
+        return false;
+    };
+    let content: Widget = match scroll_child.clone().downcast::<Viewport>() {
+        Ok(vp) => vp.child().unwrap_or(scroll_child),
+        Err(_) => scroll_child,
+    };
+
+    let Some((_, y_i32)) = target.translate_coordinates(&content, 0, 0) else {
+        return false;
+    };
+
+    let adj = scroller.vadjustment();
+    let page_size = adj.page_size();
+    let upper = adj.upper();
+    if page_size <= 1.0 || upper <= 1.0 {
+        return false;
+    }
+
+    let target_y = y_i32 as f64;
+    let target_h = target.allocated_height() as f64;
+    let max_val = (upper - page_size).max(0.0);
+
+    let desired = if target_h > 0.0 && target_h < page_size {
+        // Place the target comfortably slightly above vertical center (38% down the viewport).
+        (target_y - (page_size - target_h) * 0.38).clamp(0.0, max_val)
+    } else {
+        // Target is taller than viewport: align its top with a small breathing margin.
+        (target_y - 16.0).clamp(0.0, max_val)
+    };
+    adj.set_value(desired);
+    true
 }
 
 /// Compact Undo / Redo icon buttons and live status label fixed at the bottom of an editable page.

@@ -936,7 +936,12 @@ pub fn build_taskbar_page(paths: KansoPaths) -> BuiltPage {
         scroller: scrolled,
         undo: Some(undo_handle),
         reload: Some(do_reload),
+        anchors: Default::default(),
     }
+    .with_anchor("layout", &layout_card)
+    .with_anchor("window-list", &list_card)
+    .with_anchor("modules", &mod_card)
+    .with_anchor("clock", &clock_card)
 }
 
 fn add_switch_row(card: &GtkBox, title: &str, description: &str, initial: bool) -> Switch {

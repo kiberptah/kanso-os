@@ -1040,6 +1040,7 @@ pub fn build_appearance_page(paths: KansoPaths, css_provider: Rc<CssProvider>) -
         scroller: scrolled,
         undo: Some(undo_handle),
         reload: Some(do_reload),
+        anchors: Default::default(),
     }
 }
 

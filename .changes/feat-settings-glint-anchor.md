@@ -1,0 +1,1 @@
+Added reusable one-shot diagonal light glint highlight effect (`glint.rs`) and generic `page#anchor` scroll/highlight routing in `kanso-settings`, wired to scroll to and subtly highlight the Taskbar Clock & Typography card (including existing `taskbar-clock` deep links from `sfwbar`).
