@@ -1,0 +1,1 @@
+- Add the Kanso inset top light bevel (`inset 0 2px 0 @kanso_top_bevel`) to pinned app tiles in `kanso-launcher` (preserving the bevel alongside the elevation shadow while dragging).

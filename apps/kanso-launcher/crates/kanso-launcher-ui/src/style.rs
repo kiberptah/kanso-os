@@ -502,6 +502,7 @@ list.kanso-app-list row.kanso-category-section-row.kanso-section-header-first {
 .kanso-pinned-tile {
     background-color: alpha(@card_bg_color, 0.58);
     border: 1px solid alpha(@kanso_border, 0.90);
+    box-shadow: inset 0 2px 0 @kanso_top_bevel;
     color: @kanso_fg;
     transition: background-color 110ms ease, border-color 110ms ease;
 }
@@ -529,7 +530,7 @@ list.kanso-app-list row.kanso-category-section-row.kanso-section-header-first {
 .kanso-pinned-tile.dragging {
     background-color: @kanso_active;
     border-color: @kanso_accent;
-    box-shadow: 0 8px 20px rgba(0, 0, 0, 0.32);
+    box-shadow: inset 0 2px 0 @kanso_top_bevel, 0 8px 20px rgba(0, 0, 0, 0.32);
     opacity: 0.94;
 }
 
@@ -724,4 +725,33 @@ fn sync_gtk_settings(paths: &KansoLauncherPaths, state: &mut AppliedStyleState) 
     }
 
     icon_theme_changed
+}
+
+#[cfg(test)]
+mod tests {
+    use super::STATIC_LAUNCHER_CSS;
+
+    #[test]
+    fn pinned_tiles_include_top_bevel_in_default_and_dragging_states() {
+        let tile_block = STATIC_LAUNCHER_CSS
+            .split(".kanso-pinned-tile {")
+            .nth(1)
+            .and_then(|s| s.split('}').next())
+            .expect(".kanso-pinned-tile rule must exist");
+        assert!(
+            tile_block.contains("box-shadow: inset 0 2px 0 @kanso_top_bevel;"),
+            "expected .kanso-pinned-tile to include the Kanso inset top bevel"
+        );
+
+        let dragging_block = STATIC_LAUNCHER_CSS
+            .split(".kanso-pinned-tile.dragging {")
+            .nth(1)
+            .and_then(|s| s.split('}').next())
+            .expect(".kanso-pinned-tile.dragging rule must exist");
+        assert!(
+            dragging_block
+                .contains("box-shadow: inset 0 2px 0 @kanso_top_bevel, 0 8px 20px rgba(0, 0, 0, 0.32);"),
+            "expected .kanso-pinned-tile.dragging to preserve the top bevel alongside its drop shadow"
+        );
+    }
 }
