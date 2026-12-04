@@ -1,0 +1,17 @@
+[package]
+name = "kanso-switcher-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Zero-GTK fast CLI client and headless tools for Kanso OS Window Switcher"
+
+[[bin]]
+name = "kanso-switcher"
+path = "src/main.rs"
+
+[dependencies]
+clap = { version = "4", features = ["derive"] }
+kanso-switcher-core = { path = "../kanso-switcher-core" }
+libc = "0.2"
+serde_json = "1"

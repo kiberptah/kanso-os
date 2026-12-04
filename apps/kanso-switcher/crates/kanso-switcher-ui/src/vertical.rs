@@ -18,8 +18,8 @@
 use crate::capture;
 use crate::layer_shell::{self, Edge, KeyboardMode, Layer};
 use crate::ui_common::{
-    apply_rgba_visual, cairo_rounded_rect, is_emulated_scroll_event, load_icon_pixbuf,
-    lookup_accent_rgba, set_window_input_passthrough, snapshot_widget,
+    apply_rgba_visual, cairo_rounded_rect, is_emulated_scroll_event, lookup_accent_rgba,
+    set_window_input_passthrough, snapshot_widget, IconCache,
 };
 use gtk::cairo::{self, Operator};
 use gtk::gdk::keys::constants as keys;
@@ -45,7 +45,7 @@ use kanso_switcher_core::vertical_layout::{
     vertical_title_baseline, VerticalListLayout, VERTICAL_FRAME_CHROME_Y_NO_SCROLL_PX,
     VERTICAL_NAV_BAR_HEIGHT_PX, VERTICAL_NAV_GAP_PX, VERTICAL_ROW_PADDING_Y_PX,
 };
-use kanso_switcher_core::wayfire::WayfireIpc;
+use kanso_switcher_core::wayfire::WayfireIpcClient;
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
 use std::time::{Duration, Instant};
@@ -72,6 +72,7 @@ struct CollapsingRow {
 pub struct VerticalSwitcher {
     self_weak: Weak<RefCell<Self>>,
     paths: KansoSwitcherPaths,
+    wf_ipc: Rc<RefCell<WayfireIpcClient>>,
     config: SwitcherConfig,
     theme_mode: ThemeMode,
 
@@ -86,6 +87,7 @@ pub struct VerticalSwitcher {
     monitor_width: i32,
     monitor_height: i32,
     visible: bool,
+    open_seq: u64,
     drag_passthrough: bool,
     outside_scroll_accum: ScrollStepAccumulator,
     opened_at: Option<Instant>,
@@ -106,6 +108,7 @@ pub struct VerticalSwitcher {
 impl VerticalSwitcher {
     pub fn new(
         paths: KansoSwitcherPaths,
+        wf_ipc: Rc<RefCell<WayfireIpcClient>>,
         config: SwitcherConfig,
         theme_mode: ThemeMode,
     ) -> Rc<RefCell<Self>> {
@@ -295,9 +298,18 @@ impl VerticalSwitcher {
         frame.pack_start(&bottom_nav_btn, false, false, 0);
         window.add(&frame);
 
+        // Pre-show static container hierarchy and warm CSS/Pango layout once at startup
+        // so `present_session()` avoids recursive `show_all()` walks on the open hot path.
+        frame.show_all();
+        top_nav_btn.hide();
+        bottom_nav_btn.hide();
+        let _ = frame.preferred_size();
+        let _ = frame.create_pango_layout(Some("Ag")).pixel_extents();
+
         let ui = Rc::new(RefCell::new(Self {
             self_weak: Weak::new(),
             paths,
+            wf_ipc,
             config,
             theme_mode,
             session: None,
@@ -311,6 +323,7 @@ impl VerticalSwitcher {
             monitor_width: 1920,
             monitor_height: 1080,
             visible: false,
+            open_seq: 0,
             drag_passthrough: false,
             outside_scroll_accum: ScrollStepAccumulator::default(),
             opened_at: None,
@@ -662,6 +675,7 @@ impl VerticalSwitcher {
         config: SwitcherConfig,
         theme_mode: ThemeMode,
         icon_index: &DesktopIconIndex,
+        icon_cache: &mut IconCache,
         monitor_width: i32,
         monitor_height: i32,
         drag_passthrough: bool,
@@ -681,18 +695,23 @@ impl VerticalSwitcher {
             monitor_height,
             &this.config,
         );
-        this.rebuild_rows(ui_rc, &session, &layout, icon_index);
+        this.rebuild_rows(ui_rc, &session, &layout, icon_index, icon_cache);
 
-        // Capture at 2x the preview tile size (scaled for HiDPI) so cover-cropping
-        // widescreen or portrait windows inside the 72x72 rounded preview stays razor-sharp.
+        // Capture targets computed now; actual `start_capture()` calls run in the
+        // post-present idle tick so cached thumbnails paint on frame 1 without
+        // delaying initial layer-shell presentation.
         let scale_factor = this.window.scale_factor().max(1);
         let interval_ms = this.config.capture_interval_ms();
-        if capture::capture_available() {
-            for (win, row_geo) in session.windows.iter().zip(layout.rows.iter()) {
-                let capture_max = row_geo.preview_size * 2 * scale_factor;
-                capture::start_capture(win.id, capture_max, capture_max, interval_ms);
-            }
-        }
+        let capture_targets: Vec<(i64, i32)> = if capture::capture_available() {
+            session
+                .windows
+                .iter()
+                .zip(layout.rows.iter())
+                .map(|(win, row_geo)| (win.id, row_geo.preview_size * 2 * scale_factor))
+                .collect()
+        } else {
+            Vec::new()
+        };
 
         let needs_scroll = layout.needs_scroll;
         let frame_ctx = this.frame.style_context();
@@ -725,6 +744,16 @@ impl VerticalSwitcher {
             .set_size_request(layout.viewport_width, VERTICAL_NAV_BAR_HEIGHT_PX);
         this.bottom_nav_btn
             .set_size_request(layout.viewport_width, VERTICAL_NAV_BAR_HEIGHT_PX);
+        if needs_scroll {
+            this.top_nav_btn.show();
+            this.bottom_nav_btn.show();
+        } else {
+            this.top_nav_btn.hide();
+            this.bottom_nav_btn.hide();
+        }
+
+        this.open_seq = this.open_seq.wrapping_add(1);
+        let open_seq = this.open_seq;
 
         this.session = Some(session);
         this.layout = Some(layout);
@@ -746,27 +775,30 @@ impl VerticalSwitcher {
         if drag_passthrough {
             this.backdrop.hide();
         } else {
-            this.backdrop.show_all();
+            this.backdrop.show();
         }
         this.window.resize(1, 1);
-        this.window.show_all();
-        if !needs_scroll {
-            this.top_nav_btn.hide();
-            this.bottom_nav_btn.hide();
-        }
+        this.window.show();
         this.update_scroll_indicators();
         this.window.present();
         set_window_input_passthrough(&this.window, drag_passthrough);
         capture::set_watched_window(&this.window);
+        if let Some(disp) = Display::default() {
+            disp.flush();
+        }
 
-        // Re-align scroll & top/bottom overflow indicators after GTK finishes initial allocation.
+        // Re-align scroll & top/bottom overflow indicators and start live preview
+        // capture right after GTK commits the initial frame.
         let d_post = Rc::downgrade(ui_rc);
         glib::idle_add_local_once(move || {
             if let Some(d) = d_post.upgrade() {
                 if let Ok(state) = d.try_borrow() {
-                    if state.visible {
+                    if state.visible && state.open_seq == open_seq {
                         state.scroll_selected_into_view();
                         state.update_scroll_indicators();
+                        for (view_id, capture_max) in capture_targets {
+                            capture::start_capture(view_id, capture_max, capture_max, interval_ms);
+                        }
                     }
                 }
             }
@@ -878,6 +910,7 @@ impl VerticalSwitcher {
         session: &SwitcherSession,
         layout: &VerticalListLayout,
         icon_index: &DesktopIconIndex,
+        icon_cache: &mut IconCache,
     ) {
         self.cancel_collapses(true);
         for child in self.list_box.children() {
@@ -928,9 +961,9 @@ impl VerticalSwitcher {
                     .clamp(0, preview_size / 2),
             );
 
-            // 1. Left: resolved app icon (2x classic horizontal icon size = 72x72px).
-            let candidates = icon_index.icon_candidates(&win.app_id);
-            let icon_pb = load_icon_pixbuf(&candidates, icon_theme.as_ref(), icon_size);
+            // 1. Left: resolved app icon (2x classic horizontal icon size = 72x72px), served from memory cache.
+            let icon_pb =
+                icon_cache.pixbuf_for_app(&win.app_id, icon_index, icon_theme.as_ref(), icon_size);
             let icon_image = match icon_pb {
                 Some(ref pb) => Image::from_pixbuf(Some(pb)),
                 None => {
@@ -1079,6 +1112,7 @@ impl VerticalSwitcher {
             } else {
                 self.config.vertical_row_spacing_px
             });
+            event_box.show_all();
             self.list_box.pack_start(&event_box, false, false, 0);
             self.rows.push(RowWidgets {
                 view_id: win.id,
@@ -1366,7 +1400,7 @@ impl VerticalSwitcher {
     }
 
     fn close_window_by_id(ui_rc: &Rc<RefCell<Self>>, view_id: i64) {
-        let sock = {
+        let (paths, wf_ipc) = {
             let this = ui_rc.borrow();
             if !this.visible {
                 return;
@@ -1379,15 +1413,10 @@ impl VerticalSwitcher {
             if !exists {
                 return;
             }
-            this.paths.wayfire_socket()
+            (this.paths.clone(), Rc::clone(&this.wf_ipc))
         };
 
-        let Some(sock) = sock else {
-            eprintln!("[kanso-switcher] Wayfire IPC socket not found; cannot close view {view_id}");
-            return;
-        };
-
-        if let Err(err) = WayfireIpc::connect(&sock).and_then(|mut ipc| ipc.close_window(view_id)) {
+        if let Err(err) = wf_ipc.borrow_mut().close_window(&paths, view_id) {
             eprintln!("[kanso-switcher] {err}");
             return;
         }
@@ -1718,12 +1747,12 @@ impl VerticalSwitcher {
         }
 
         if let Some((view_id, was_minimized)) = target {
-            if let Some(sock) = self.paths.wayfire_socket() {
-                if let Ok(mut ipc) = WayfireIpc::connect(&sock) {
-                    if let Err(err) = ipc.activate_window(view_id, was_minimized) {
-                        eprintln!("[kanso-switcher] {err}");
-                    }
-                }
+            if let Err(err) =
+                self.wf_ipc
+                    .borrow_mut()
+                    .activate_window(&self.paths, view_id, was_minimized)
+            {
+                eprintln!("[kanso-switcher] {err}");
             }
         }
     }

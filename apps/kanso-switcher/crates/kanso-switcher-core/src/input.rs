@@ -116,6 +116,42 @@ pub fn bitmap_has_pointer_button(bitmap: &[u8]) -> bool {
         || bit_is_set(bitmap, BTN_TOUCH)
 }
 
+/// Test whether bit `code` is set in a Linux `/sys/class/input/*/device/capabilities/*`
+/// space-separated hex bitmap (most-significant `unsigned long` word first).
+pub fn sysfs_bitmap_has_bit(raw: &str, code: u16, word_bits: u32) -> bool {
+    if word_bits == 0 || word_bits > 64 {
+        return false;
+    }
+    let word_idx = u32::from(code) / word_bits;
+    let bit_idx = u32::from(code) % word_bits;
+    let Some(word_str) = raw.split_whitespace().rev().nth(word_idx as usize) else {
+        return false;
+    };
+    let Ok(word) = u64::from_str_radix(word_str, 16) else {
+        return false;
+    };
+    (word & (1u64 << bit_idx)) != 0
+}
+
+/// Returns true if a sysfs `capabilities/ev` bitmap advertises `EV_KEY`.
+pub fn sysfs_ev_has_key(ev_raw: &str, word_bits: u32) -> bool {
+    sysfs_bitmap_has_bit(ev_raw, EV_KEY, word_bits)
+}
+
+/// Returns true if a sysfs `capabilities/key` bitmap advertises Left or Right Alt.
+pub fn sysfs_key_has_alt(key_raw: &str, word_bits: u32) -> bool {
+    sysfs_bitmap_has_bit(key_raw, KEY_LEFTALT, word_bits)
+        || sysfs_bitmap_has_bit(key_raw, KEY_RIGHTALT, word_bits)
+}
+
+/// Returns true if a sysfs `capabilities/key` bitmap advertises any primary pointer/touch button.
+pub fn sysfs_key_has_pointer_button(key_raw: &str, word_bits: u32) -> bool {
+    sysfs_bitmap_has_bit(key_raw, BTN_LEFT, word_bits)
+        || sysfs_bitmap_has_bit(key_raw, BTN_RIGHT, word_bits)
+        || sysfs_bitmap_has_bit(key_raw, BTN_MIDDLE, word_bits)
+        || sysfs_bitmap_has_bit(key_raw, BTN_TOUCH, word_bits)
+}
+
 /// Map a raw evdev `EV_KEY` `(code, value)` event to a fallback switcher action.
 ///
 /// Intentionally ignores `KEY_TAB` (Wayfire `[command]` bindings remain the single
@@ -233,6 +269,8 @@ mod linux_evdev {
     use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
     use std::os::unix::ffi::OsStrExt;
     use std::path::{Path, PathBuf};
+    use std::sync::{mpsc, Mutex, OnceLock};
+    use std::time::SystemTime;
 
     // Linux asm-generic/ioctl.h encoding:
     //   _IOC(dir, type, nr, size) = (dir << 30) | (size << 16) | (type << 8) | nr
@@ -248,6 +286,46 @@ mod linux_evdev {
     const EVIOCGBIT_KEY: libc::c_ulong =
         evioc_read(0x20 + EV_KEY as libc::c_ulong, KEY_BITMAP_BYTES);
     const EVIOCGKEY: libc::c_ulong = evioc_read(0x18, KEY_BITMAP_BYTES);
+
+    /// Close evdev file descriptors on a dedicated background thread.
+    ///
+    /// Linux's `evdev_release()` calls `synchronize_rcu()` on every `close()`,
+    /// blocking for ~4–29 ms per fd. Offloading `drop(fds)` keeps zero evdev
+    /// descriptors open at idle while preventing RCU grace periods from stalling
+    /// the GTK main thread when opening or hiding the switcher.
+    fn close_fds_async(fds: Vec<OwnedFd>) {
+        if fds.is_empty() {
+            return;
+        }
+        static CLOSER: OnceLock<mpsc::Sender<Vec<OwnedFd>>> = OnceLock::new();
+        let tx = CLOSER.get_or_init(|| {
+            let (tx, rx) = mpsc::channel::<Vec<OwnedFd>>();
+            let _ = std::thread::Builder::new()
+                .name("kanso-evdev-close".to_string())
+                .spawn(move || {
+                    for batch in rx {
+                        drop(batch);
+                    }
+                });
+            tx
+        });
+        if let Err(err) = tx.send(fds) {
+            drop(err.0);
+        }
+    }
+
+    #[derive(Clone, Default)]
+    struct EvdevDeviceList {
+        pointer_paths: Vec<PathBuf>,
+        alt_keyboard_paths: Vec<PathBuf>,
+    }
+
+    #[derive(Default)]
+    struct EvdevDeviceCache {
+        dev_dir_mtime: Option<SystemTime>,
+        devices: EvdevDeviceList,
+        initialized: bool,
+    }
 
     fn list_event_devices() -> Vec<PathBuf> {
         let Ok(entries) = fs::read_dir("/dev/input") else {
@@ -269,8 +347,8 @@ mod linux_evdev {
         paths
     }
 
-    fn open_evdev_readonly(path: &Path) -> Option<OwnedFd> {
-        let c_path = CString::new(path.as_os_str().as_bytes()).ok()?;
+    fn open_evdev_readonly(path: &Path) -> Result<OwnedFd, i32> {
+        let c_path = CString::new(path.as_os_str().as_bytes()).map_err(|_| libc::EINVAL)?;
         let fd = unsafe {
             libc::open(
                 c_path.as_ptr(),
@@ -278,9 +356,12 @@ mod linux_evdev {
             )
         };
         if fd < 0 {
-            return None;
+            let err = std::io::Error::last_os_error()
+                .raw_os_error()
+                .unwrap_or(libc::EIO);
+            return Err(err);
         }
-        Some(unsafe { OwnedFd::from_raw_fd(fd) })
+        Ok(unsafe { OwnedFd::from_raw_fd(fd) })
     }
 
     fn query_device_key_caps(fd: RawFd) -> Option<[u8; KEY_BITMAP_BYTES]> {
@@ -306,71 +387,213 @@ mod linux_evdev {
         Some(key_state)
     }
 
-    /// Perform a fast one-shot query of physical pointer buttons and Alt keys
-    /// across all readable `/dev/input/event*` devices (closes every fd immediately).
-    pub fn probe_evdev_input() -> InputProbe {
-        let mut pointer_button_held = false;
-        let mut saw_alt_keyboard = false;
-        let mut alt_down = false;
-
-        for path in list_event_devices() {
-            let Some(fd) = open_evdev_readonly(&path) else {
-                continue;
-            };
-            let raw = fd.as_raw_fd();
-            let Some(caps) = query_device_key_caps(raw) else {
-                continue;
-            };
-            let has_alt = bitmap_has_alt(&caps);
-            let has_btn = bitmap_has_pointer_button(&caps);
-            if !has_alt && !has_btn {
-                continue;
-            }
-            let Some(state) = query_key_state(raw) else {
-                continue;
-            };
-            if has_alt {
-                saw_alt_keyboard = true;
-                if bitmap_has_alt(&state) {
-                    alt_down = true;
+    /// Classify an `/dev/input/eventN` device into `(has_alt, has_pointer_button)`
+    /// via `/sys/class/input/eventN/device/capabilities/{ev,key}` without opening
+    /// the evdev character device (avoiding USB HID wakeups and `synchronize_rcu()`
+    /// close stalls on non-input devices like RGB controllers or HDMI audio jacks).
+    fn classify_event_device(path: &Path, fallback_close_bag: &mut Vec<OwnedFd>) -> (bool, bool) {
+        let word_bits = usize::BITS;
+        if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
+            let caps_dir = PathBuf::from("/sys/class/input")
+                .join(name)
+                .join("device")
+                .join("capabilities");
+            if let Ok(ev_raw) = fs::read_to_string(caps_dir.join("ev")) {
+                if !sysfs_ev_has_key(&ev_raw, word_bits) {
+                    return (false, false);
                 }
-            }
-            if has_btn && bitmap_has_pointer_button(&state) {
-                pointer_button_held = true;
+                if let Ok(key_raw) = fs::read_to_string(caps_dir.join("key")) {
+                    return (
+                        sysfs_key_has_alt(&key_raw, word_bits),
+                        sysfs_key_has_pointer_button(&key_raw, word_bits),
+                    );
+                }
+                return (false, false);
             }
         }
 
-        InputProbe {
-            pointer_button_held,
-            alt_held: if saw_alt_keyboard {
-                Some(alt_down)
-            } else {
-                None
-            },
+        // Fallback when sysfs capabilities are unavailable (e.g., restricted container).
+        let Ok(fd) = open_evdev_readonly(path) else {
+            return (false, false);
+        };
+        let result = query_device_key_caps(fd.as_raw_fd())
+            .map(|caps| (bitmap_has_alt(&caps), bitmap_has_pointer_button(&caps)))
+            .unwrap_or((false, false));
+        fallback_close_bag.push(fd);
+        result
+    }
+
+    fn scan_evdev_devices() -> EvdevDeviceList {
+        let mut list = EvdevDeviceList::default();
+        let mut fallback_fds = Vec::new();
+        for path in list_event_devices() {
+            let (has_alt, has_btn) = classify_event_device(&path, &mut fallback_fds);
+            if has_btn {
+                list.pointer_paths.push(path.clone());
+            }
+            if has_alt {
+                list.alt_keyboard_paths.push(path);
+            }
         }
+        close_fds_async(fallback_fds);
+        list
+    }
+
+    fn cached_evdev_devices(force_refresh: bool) -> EvdevDeviceList {
+        static CACHE: OnceLock<Mutex<EvdevDeviceCache>> = OnceLock::new();
+        let mutex = CACHE.get_or_init(|| Mutex::new(EvdevDeviceCache::default()));
+        let current_mtime = fs::metadata("/dev/input").and_then(|m| m.modified()).ok();
+
+        let Ok(mut guard) = mutex.lock() else {
+            return scan_evdev_devices();
+        };
+        if !force_refresh && guard.initialized && guard.dev_dir_mtime == current_mtime {
+            return guard.devices.clone();
+        }
+
+        let scanned = scan_evdev_devices();
+        guard.dev_dir_mtime = current_mtime;
+        guard.devices = scanned.clone();
+        guard.initialized = true;
+        scanned
+    }
+
+    fn is_device_gone_errno(err: i32) -> bool {
+        err == libc::ENOENT || err == libc::ENODEV
+    }
+
+    /// Perform an ultra-low-latency one-shot query of physical pointer buttons (and
+    /// Alt keys only when a pointer drag button is held) using cached sysfs-filtered
+    /// `/dev/input/event*` paths and background `close()` offloading.
+    pub fn probe_evdev_input() -> InputProbe {
+        for attempt in 0..2 {
+            let devices = cached_evdev_devices(attempt > 0);
+            let mut opened_fds = Vec::new();
+            let mut pointer_button_held = false;
+            let mut saw_alt_keyboard = false;
+            let mut alt_down = false;
+            let mut stale_device = false;
+            let mut combo_alt_checked: Vec<PathBuf> = Vec::new();
+
+            for path in &devices.pointer_paths {
+                let fd = match open_evdev_readonly(path) {
+                    Ok(fd) => fd,
+                    Err(err) => {
+                        if is_device_gone_errno(err) {
+                            stale_device = true;
+                        }
+                        continue;
+                    }
+                };
+                let raw = fd.as_raw_fd();
+                if let Some(state) = query_key_state(raw) {
+                    if bitmap_has_pointer_button(&state) {
+                        pointer_button_held = true;
+                    }
+                    if devices.alt_keyboard_paths.contains(path) {
+                        saw_alt_keyboard = true;
+                        if bitmap_has_alt(&state) {
+                            alt_down = true;
+                        }
+                        combo_alt_checked.push(path.clone());
+                    }
+                }
+                opened_fds.push(fd);
+            }
+
+            if stale_device && attempt == 0 {
+                close_fds_async(opened_fds);
+                continue;
+            }
+
+            // Fast path (99.9% of Alt+Tab presses): no drag button is held, so
+            // `decide_open_input_mode()` always chooses `Normal` without needing
+            // to open any keyboard devices.
+            if !pointer_button_held {
+                close_fds_async(opened_fds);
+                return InputProbe {
+                    pointer_button_held: false,
+                    alt_held: None,
+                };
+            }
+
+            // Drag active: query Alt key state across keyboard devices so fast
+            // Alt+Tab taps during a drag commit immediately without flashing UI.
+            for path in &devices.alt_keyboard_paths {
+                if combo_alt_checked.contains(path) {
+                    continue;
+                }
+                let fd = match open_evdev_readonly(path) {
+                    Ok(fd) => fd,
+                    Err(err) => {
+                        if is_device_gone_errno(err) {
+                            stale_device = true;
+                        }
+                        continue;
+                    }
+                };
+                if let Some(state) = query_key_state(fd.as_raw_fd()) {
+                    saw_alt_keyboard = true;
+                    if bitmap_has_alt(&state) {
+                        alt_down = true;
+                    }
+                }
+                opened_fds.push(fd);
+            }
+
+            close_fds_async(opened_fds);
+
+            if stale_device && attempt == 0 {
+                continue;
+            }
+
+            return InputProbe {
+                pointer_button_held: true,
+                alt_held: if saw_alt_keyboard {
+                    Some(alt_down)
+                } else {
+                    None
+                },
+            };
+        }
+
+        InputProbe::default()
     }
 
     /// Transient non-blocking monitor over Alt-capable `/dev/input/event*` keyboards.
     /// Opened only while `kanso-switcher` is visible without Wayland keyboard focus,
-    /// and dropped immediately on hide or `wl_keyboard.enter`.
+    /// and dropped immediately on hide or `wl_keyboard.enter` (closing fds off-thread).
     pub struct EvdevKeyboardMonitor {
         fds: Vec<OwnedFd>,
     }
 
+    impl Drop for EvdevKeyboardMonitor {
+        fn drop(&mut self) {
+            let fds = std::mem::take(&mut self.fds);
+            close_fds_async(fds);
+        }
+    }
+
     impl EvdevKeyboardMonitor {
         pub fn open() -> Self {
-            let mut fds = Vec::new();
-            for path in list_event_devices() {
-                let Some(fd) = open_evdev_readonly(&path) else {
-                    continue;
-                };
-                if let Some(caps) = query_device_key_caps(fd.as_raw_fd()) {
-                    if bitmap_has_alt(&caps) {
-                        fds.push(fd);
+            for attempt in 0..2 {
+                let devices = cached_evdev_devices(attempt > 0);
+                let mut fds = Vec::new();
+                let mut stale_device = false;
+                for path in &devices.alt_keyboard_paths {
+                    match open_evdev_readonly(path) {
+                        Ok(fd) => fds.push(fd),
+                        Err(err) if is_device_gone_errno(err) => stale_device = true,
+                        Err(_) => {}
                     }
                 }
+                if stale_device && attempt == 0 {
+                    close_fds_async(fds);
+                    continue;
+                }
+                return Self { fds };
             }
-            Self { fds }
+            Self { fds: Vec::new() }
         }
 
         pub fn is_empty(&self) -> bool {
@@ -727,5 +950,44 @@ mod tests {
             acc.push_smooth(-1.0, 0.0, false),
             Some((StepDirection::Prev, 1))
         );
+    }
+
+    #[test]
+    fn sysfs_capability_bitmaps_detect_ev_key_alt_and_pointer_buttons() {
+        // Real 64-bit sysfs EV bitmaps:
+        // - Keyboard: 120013 (bit 1 = EV_KEY set)
+        // - RGB controller (MSI Mystic Light): 9 (bits 0 and 3 only, no EV_KEY)
+        // - HDMI audio jack: 21 (bits 0 and 5 only, no EV_KEY)
+        assert!(sysfs_ev_has_key("120013", 64));
+        assert!(sysfs_ev_has_key("17", 64));
+        assert!(!sysfs_ev_has_key("9", 64));
+        assert!(!sysfs_ev_has_key("21", 64));
+        assert!(!sysfs_ev_has_key("", 64));
+
+        // 64-bit word 0 covers codes 0..63 (KEY_LEFTALT = 56 -> 1 << 56),
+        // word 1 covers codes 64..127 (KEY_RIGHTALT = 100 -> bit 36 -> 1 << 36),
+        // word 4 covers codes 256..319 (BTN_LEFT = 272 -> bit 16 -> 1 << 16).
+        let left_alt_64 = format!("{:x}", 1u64 << 56);
+        assert!(sysfs_key_has_alt(&left_alt_64, 64));
+        assert!(!sysfs_key_has_pointer_button(&left_alt_64, 64));
+
+        let right_alt_64 = format!("{:x} 0", 1u64 << (KEY_RIGHTALT - 64));
+        assert!(sysfs_key_has_alt(&right_alt_64, 64));
+        assert!(!sysfs_key_has_pointer_button(&right_alt_64, 64));
+
+        let mouse_btn_left_64 = format!("{:x} 0 0 0 0", 1u64 << (BTN_LEFT - 256));
+        assert!(sysfs_key_has_pointer_button(&mouse_btn_left_64, 64));
+        assert!(!sysfs_key_has_alt(&mouse_btn_left_64, 64));
+
+        // Power button (code 116 -> word 1 bit 52): neither Alt nor pointer button.
+        let power_btn_64 = format!("{:x} 0", 1u64 << (116 - 64));
+        assert!(!sysfs_key_has_alt(&power_btn_64, 64));
+        assert!(!sysfs_key_has_pointer_button(&power_btn_64, 64));
+
+        // 32-bit word layout check (KEY_LEFTALT = 56 -> word 1 bit 24; BTN_TOUCH = 330 -> word 10 bit 10).
+        let left_alt_32 = format!("{:x} 0", 1u64 << (KEY_LEFTALT - 32));
+        assert!(sysfs_key_has_alt(&left_alt_32, 32));
+        let touch_32 = format!("{:x} 0 0 0 0 0 0 0 0 0 0", 1u64 << (BTN_TOUCH - 320));
+        assert!(sysfs_key_has_pointer_button(&touch_32, 32));
     }
 }

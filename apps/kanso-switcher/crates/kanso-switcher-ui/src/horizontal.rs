@@ -4,8 +4,8 @@
 use crate::capture;
 use crate::layer_shell::{self, Edge, KeyboardMode, Layer};
 use crate::ui_common::{
-    apply_rgba_visual, cairo_rounded_rect, is_emulated_scroll_event, load_icon_pixbuf,
-    lookup_accent_rgba, set_window_input_passthrough, snapshot_widget,
+    apply_rgba_visual, cairo_rounded_rect, is_emulated_scroll_event, lookup_accent_rgba,
+    set_window_input_passthrough, snapshot_widget, IconCache,
 };
 use gtk::cairo::{self, Operator};
 use gtk::gdk::keys::constants as keys;
@@ -31,7 +31,7 @@ use kanso_switcher_core::layout::{
 };
 use kanso_switcher_core::model::{StepDirection, SwitcherSession};
 use kanso_switcher_core::paths::{KansoSwitcherPaths, ThemeMode};
-use kanso_switcher_core::wayfire::WayfireIpc;
+use kanso_switcher_core::wayfire::WayfireIpcClient;
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
 use std::time::{Duration, Instant};
@@ -58,6 +58,7 @@ struct CollapsingCard {
 pub struct HorizontalSwitcher {
     self_weak: Weak<RefCell<Self>>,
     paths: KansoSwitcherPaths,
+    wf_ipc: Rc<RefCell<WayfireIpcClient>>,
     config: SwitcherConfig,
     theme_mode: ThemeMode,
 
@@ -72,6 +73,7 @@ pub struct HorizontalSwitcher {
     caption_follows_hover: bool,
     monitor_width: i32,
     visible: bool,
+    open_seq: u64,
     drag_passthrough: bool,
     outside_scroll_accum: ScrollStepAccumulator,
     opened_at: Option<Instant>,
@@ -95,6 +97,7 @@ pub struct HorizontalSwitcher {
 impl HorizontalSwitcher {
     pub fn new(
         paths: KansoSwitcherPaths,
+        wf_ipc: Rc<RefCell<WayfireIpcClient>>,
         config: SwitcherConfig,
         theme_mode: ThemeMode,
     ) -> Rc<RefCell<Self>> {
@@ -346,9 +349,17 @@ impl HorizontalSwitcher {
         frame.pack_start(&caption_area, false, false, 0);
         window.add(&frame);
 
+        // Pre-show static container hierarchy and warm CSS/Pango layout once at startup.
+        frame.show_all();
+        left_nav_btn.hide();
+        right_nav_btn.hide();
+        let _ = frame.preferred_size();
+        let _ = caption_area.create_pango_layout(Some("Ag")).pixel_extents();
+
         let ui = Rc::new(RefCell::new(Self {
             self_weak: Weak::new(),
             paths,
+            wf_ipc,
             config,
             theme_mode,
             session: None,
@@ -362,6 +373,7 @@ impl HorizontalSwitcher {
             caption_follows_hover: false,
             monitor_width: 1920,
             visible: false,
+            open_seq: 0,
             drag_passthrough: false,
             outside_scroll_accum: ScrollStepAccumulator::default(),
             opened_at: None,
@@ -729,6 +741,7 @@ impl HorizontalSwitcher {
         config: SwitcherConfig,
         theme_mode: ThemeMode,
         icon_index: &DesktopIconIndex,
+        icon_cache: &mut IconCache,
         monitor_width: i32,
         drag_passthrough: bool,
     ) {
@@ -741,17 +754,26 @@ impl HorizontalSwitcher {
         capture::bind_windows(&session.windows);
 
         let layout = compute_strip_layout(&session.windows, monitor_width, &this.config);
-        this.rebuild_cards(ui_rc, &session, &layout, icon_index);
+        this.rebuild_cards(ui_rc, &session, &layout, icon_index, icon_cache);
 
         let scale_factor = this.window.scale_factor().max(1);
         let interval_ms = this.config.capture_interval_ms();
-        if capture::capture_available() {
-            for (win, card_geo) in session.windows.iter().zip(layout.cards.iter()) {
-                let target_w = card_geo.preview_width * scale_factor;
-                let target_h = card_geo.preview_height * scale_factor;
-                capture::start_capture(win.id, target_w, target_h, interval_ms);
-            }
-        }
+        let capture_targets: Vec<(i64, i32, i32)> = if capture::capture_available() {
+            session
+                .windows
+                .iter()
+                .zip(layout.cards.iter())
+                .map(|(win, card_geo)| {
+                    (
+                        win.id,
+                        card_geo.preview_width * scale_factor,
+                        card_geo.preview_height * scale_factor,
+                    )
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
 
         let scrollbar_allowance = if layout.needs_scroll { 18 } else { 0 };
         let card_height = this.config.preview_height_px + this.config.icon_size_px + 34;
@@ -770,9 +792,20 @@ impl HorizontalSwitcher {
 
         let needs_scroll = layout.needs_scroll;
         this.has_scrollbar.set(needs_scroll);
+        if needs_scroll {
+            this.left_nav_btn.show();
+            this.right_nav_btn.show();
+        } else {
+            this.left_nav_btn.hide();
+            this.right_nav_btn.hide();
+        }
         this.sync_caption_height();
         this.caption_area
             .set_visible(this.config.show_selected_title);
+
+        this.open_seq = this.open_seq.wrapping_add(1);
+        let open_seq = this.open_seq;
+
         this.session = Some(session);
         this.layout = Some(layout);
         this.hovered_view_id = None;
@@ -794,29 +827,28 @@ impl HorizontalSwitcher {
         if drag_passthrough {
             this.backdrop.hide();
         } else {
-            this.backdrop.show_all();
+            this.backdrop.show();
         }
         this.window.resize(1, 1);
-        this.window.show_all();
-        if !needs_scroll {
-            this.left_nav_btn.hide();
-            this.right_nav_btn.hide();
-        }
-        if !this.config.show_selected_title {
-            this.caption_area.hide();
-        }
+        this.window.show();
         this.update_scroll_indicators();
         this.window.present();
         set_window_input_passthrough(&this.window, drag_passthrough);
         capture::set_watched_window(&this.window);
+        if let Some(disp) = Display::default() {
+            disp.flush();
+        }
 
         let d_post = Rc::downgrade(ui_rc);
         glib::idle_add_local_once(move || {
             if let Some(d) = d_post.upgrade() {
                 if let Ok(state) = d.try_borrow() {
-                    if state.visible {
+                    if state.visible && state.open_seq == open_seq {
                         state.scroll_selected_into_view();
                         state.update_scroll_indicators();
+                        for (view_id, target_w, target_h) in capture_targets {
+                            capture::start_capture(view_id, target_w, target_h, interval_ms);
+                        }
                     }
                 }
             }
@@ -924,6 +956,7 @@ impl HorizontalSwitcher {
         session: &SwitcherSession,
         layout: &StripLayout,
         icon_index: &DesktopIconIndex,
+        icon_cache: &mut IconCache,
     ) {
         self.cancel_collapses(true);
         for child in self.row_box.children() {
@@ -964,9 +997,10 @@ impl HorizontalSwitcher {
                 vbox.style_context().add_class("minimized");
             }
 
-            let candidates = icon_index.icon_candidates(&win.app_id);
-            let icon_pb = load_icon_pixbuf(&candidates, icon_theme.as_ref(), icon_size);
-            let placeholder_pb = load_icon_pixbuf(&candidates, icon_theme.as_ref(), 48);
+            let icon_pb =
+                icon_cache.pixbuf_for_app(&win.app_id, icon_index, icon_theme.as_ref(), icon_size);
+            let placeholder_pb =
+                icon_cache.pixbuf_for_app(&win.app_id, icon_index, icon_theme.as_ref(), 48);
 
             let preview_area = DrawingArea::new();
             preview_area.set_size_request(card_geo.preview_width, card_geo.preview_height);
@@ -1094,6 +1128,7 @@ impl HorizontalSwitcher {
             } else {
                 self.config.card_spacing_px
             });
+            event_box.show_all();
             self.row_box.pack_start(&event_box, false, false, 0);
             self.cards.push(CardWidgets {
                 view_id: win.id,
@@ -1397,7 +1432,7 @@ impl HorizontalSwitcher {
     }
 
     fn close_window_by_id(ui_rc: &Rc<RefCell<Self>>, view_id: i64) {
-        let sock = {
+        let (paths, wf_ipc) = {
             let this = ui_rc.borrow();
             if !this.visible {
                 return;
@@ -1410,15 +1445,10 @@ impl HorizontalSwitcher {
             if !exists {
                 return;
             }
-            this.paths.wayfire_socket()
+            (this.paths.clone(), Rc::clone(&this.wf_ipc))
         };
 
-        let Some(sock) = sock else {
-            eprintln!("[kanso-switcher] Wayfire IPC socket not found; cannot close view {view_id}");
-            return;
-        };
-
-        if let Err(err) = WayfireIpc::connect(&sock).and_then(|mut ipc| ipc.close_window(view_id)) {
+        if let Err(err) = wf_ipc.borrow_mut().close_window(&paths, view_id) {
             eprintln!("[kanso-switcher] {err}");
             return;
         }
@@ -1736,12 +1766,12 @@ impl HorizontalSwitcher {
         }
 
         if let Some((view_id, was_minimized)) = target {
-            if let Some(sock) = self.paths.wayfire_socket() {
-                if let Ok(mut ipc) = WayfireIpc::connect(&sock) {
-                    if let Err(err) = ipc.activate_window(view_id, was_minimized) {
-                        eprintln!("[kanso-switcher] {err}");
-                    }
-                }
+            if let Err(err) =
+                self.wf_ipc
+                    .borrow_mut()
+                    .activate_window(&self.paths, view_id, was_minimized)
+            {
+                eprintln!("[kanso-switcher] {err}");
             }
         }
     }

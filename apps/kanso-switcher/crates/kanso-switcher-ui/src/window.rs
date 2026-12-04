@@ -8,9 +8,13 @@
 use crate::capture;
 use crate::horizontal::HorizontalSwitcher;
 use crate::style::{create_provider, reload_provider};
+use crate::ui_common::IconCache;
 use crate::vertical::VerticalSwitcher;
+use gtk::gio::prelude::{FileExt, FileMonitorExt};
+use gtk::gio::{Cancellable, File as GioFile, FileMonitor, FileMonitorEvent, FileMonitorFlags};
 use gtk::glib;
-use gtk::CssProvider;
+use gtk::prelude::IconThemeExt;
+use gtk::{CssProvider, IconTheme};
 use kanso_switcher_core::config::{
     load_switcher_config, SwitcherConfig, SwitcherLayoutMode, WorkspaceFilter,
 };
@@ -24,18 +28,31 @@ use kanso_switcher_core::model::{StepDirection, SwitcherSession};
 use kanso_switcher_core::paths::{
     fingerprint_theme_files, read_theme_mode, KansoSwitcherPaths, ThemeMode,
 };
-use kanso_switcher_core::wayfire::WayfireIpc;
+use kanso_switcher_core::wayfire::WayfireIpcClient;
 use std::cell::RefCell;
+use std::collections::{BTreeMap, HashSet};
 use std::ffi::{c_int, c_void};
 use std::fs;
-use std::io::{BufRead, BufReader, Write};
-use std::os::fd::RawFd;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::os::fd::{AsRawFd, RawFd};
 use std::os::unix::fs::PermissionsExt;
-use std::os::unix::net::UnixListener;
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::PathBuf;
 use std::rc::{Rc, Weak};
 use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
+
+/// Coalesces bursts of filesystem events (e.g., `pacman -S` or `kanso-theme-toggle`)
+/// into a single background refresh while keeping the Alt+Tab open hot-path disk-free.
+const MONITOR_REFRESH_DEBOUNCE: Duration = Duration::from_millis(150);
+
+#[derive(Debug, Clone, Copy, Default)]
+struct WatchFlags {
+    config: bool,
+    style: bool,
+    apps: bool,
+}
 
 enum ActiveUi {
     Horizontal(Rc<RefCell<HorizontalSwitcher>>),
@@ -46,15 +63,16 @@ impl ActiveUi {
     fn create(
         mode: SwitcherLayoutMode,
         paths: KansoSwitcherPaths,
+        wf_ipc: Rc<RefCell<WayfireIpcClient>>,
         config: SwitcherConfig,
         theme_mode: ThemeMode,
     ) -> Self {
         match mode {
             SwitcherLayoutMode::Horizontal => {
-                Self::Horizontal(HorizontalSwitcher::new(paths, config, theme_mode))
+                Self::Horizontal(HorizontalSwitcher::new(paths, wf_ipc, config, theme_mode))
             }
             SwitcherLayoutMode::Vertical => {
-                Self::Vertical(VerticalSwitcher::new(paths, config, theme_mode))
+                Self::Vertical(VerticalSwitcher::new(paths, wf_ipc, config, theme_mode))
             }
         }
     }
@@ -108,6 +126,7 @@ impl ActiveUi {
         config: SwitcherConfig,
         theme_mode: ThemeMode,
         icon_index: &DesktopIconIndex,
+        icon_cache: &mut IconCache,
         monitor_width: i32,
         monitor_height: i32,
         drag_passthrough: bool,
@@ -119,6 +138,7 @@ impl ActiveUi {
                 config,
                 theme_mode,
                 icon_index,
+                icon_cache,
                 monitor_width,
                 drag_passthrough,
             ),
@@ -128,6 +148,7 @@ impl ActiveUi {
                 config,
                 theme_mode,
                 icon_index,
+                icon_cache,
                 monitor_width,
                 monitor_height,
                 drag_passthrough,
@@ -241,13 +262,23 @@ impl ActiveEvdevWatch {
 struct DaemonHost {
     self_weak: Weak<RefCell<Self>>,
     paths: KansoSwitcherPaths,
+    wf_ipc: Rc<RefCell<WayfireIpcClient>>,
     config: SwitcherConfig,
     icon_index: DesktopIconIndex,
+    icon_cache: IconCache,
+    config_fingerprint: u64,
     apps_fingerprint: u64,
     theme_fingerprint: u64,
     theme_mode: ThemeMode,
     provider: CssProvider,
     active_ui: ActiveUi,
+    monitors: Vec<FileMonitor>,
+    monitored_dirs: HashSet<PathBuf>,
+    pending_config_refresh: bool,
+    pending_style_refresh: bool,
+    pending_apps_refresh: bool,
+    force_reindex_on_refresh: bool,
+    refresh_debounce_source: Option<glib::SourceId>,
     kb_focused: bool,
     watch_seq: u64,
     evdev_watch: Option<ActiveEvdevWatch>,
@@ -258,14 +289,19 @@ impl DaemonHost {
     fn new(paths: KansoSwitcherPaths) -> Rc<RefCell<Self>> {
         let config = load_switcher_config(&paths);
         let app_dirs = paths.application_dirs();
+        let config_fingerprint = paths.fingerprint_config_file();
         let apps_fingerprint = fingerprint_app_dirs(&app_dirs);
         let theme_fingerprint = fingerprint_theme_files(&paths);
         let icon_index = DesktopIconIndex::build(&app_dirs);
+        let icon_cache = IconCache::new();
         let theme_mode = read_theme_mode(&paths);
         let provider = create_provider(&paths);
+        let wf_ipc = Rc::new(RefCell::new(WayfireIpcClient::new()));
+        wf_ipc.borrow_mut().warm_connect(&paths);
         let active_ui = ActiveUi::create(
             config.layout_mode,
             paths.clone(),
+            Rc::clone(&wf_ipc),
             config.clone(),
             theme_mode,
         );
@@ -273,20 +309,196 @@ impl DaemonHost {
         let host = Rc::new(RefCell::new(Self {
             self_weak: Weak::new(),
             paths,
+            wf_ipc,
             config,
             icon_index,
+            icon_cache,
+            config_fingerprint,
             apps_fingerprint,
             theme_fingerprint,
             theme_mode,
             provider,
             active_ui,
+            monitors: Vec::new(),
+            monitored_dirs: HashSet::new(),
+            pending_config_refresh: false,
+            pending_style_refresh: false,
+            pending_apps_refresh: false,
+            force_reindex_on_refresh: false,
+            refresh_debounce_source: None,
             kb_focused: false,
             watch_seq: 0,
             evdev_watch: None,
             kb_enter_fallback_timer: None,
         }));
         host.borrow_mut().self_weak = Rc::downgrade(&host);
+        Self::attach_missing_monitors(&host);
+
+        if let Some(icon_theme) = IconTheme::default() {
+            let weak = Rc::downgrade(&host);
+            icon_theme.connect_changed(move |_| {
+                if let Some(h) = weak.upgrade() {
+                    if let Ok(mut state) = h.try_borrow_mut() {
+                        state.icon_cache.clear();
+                    }
+                }
+            });
+        }
+
         host
+    }
+
+    /// Attaches inotify-backed `gio::FileMonitor` watchers to every existing config,
+    /// theme, and `.desktop` directory so live changes refresh in the background
+    /// instead of blocking the `Alt+Tab` hot path.
+    fn attach_missing_monitors(host: &Rc<RefCell<Self>>) {
+        let dirs_to_watch: BTreeMap<PathBuf, WatchFlags> = {
+            let state = host.borrow();
+            let mut map: BTreeMap<PathBuf, WatchFlags> = BTreeMap::new();
+            for dir in state.paths.watched_config_dirs() {
+                map.entry(dir).or_default().config = true;
+            }
+            for dir in state.paths.watched_style_dirs() {
+                map.entry(dir).or_default().style = true;
+            }
+            for dir in state.paths.application_dirs() {
+                map.entry(dir).or_default().apps = true;
+            }
+            map
+        };
+
+        let mut new_monitors = Vec::new();
+        for (dir, flags) in dirs_to_watch {
+            if !dir.is_dir() {
+                continue;
+            }
+            if host.borrow().monitored_dirs.contains(&dir) {
+                continue;
+            }
+
+            let file = GioFile::for_path(&dir);
+            let Ok(monitor) = file.monitor_directory(FileMonitorFlags::NONE, Cancellable::NONE)
+            else {
+                continue;
+            };
+
+            let host_weak = Rc::downgrade(host);
+            monitor.connect_changed(move |_, _, _, event| {
+                if !is_relevant_monitor_event(event) {
+                    return;
+                }
+                if let Some(h) = host_weak.upgrade() {
+                    if let Ok(mut state) = h.try_borrow_mut() {
+                        state.pending_config_refresh |= flags.config;
+                        state.pending_style_refresh |= flags.style;
+                        if flags.apps {
+                            state.pending_apps_refresh = true;
+                            state.force_reindex_on_refresh = true;
+                        }
+                        state.schedule_debounced_refresh();
+                    }
+                }
+            });
+
+            new_monitors.push((dir, monitor));
+        }
+
+        if !new_monitors.is_empty() {
+            let mut state = host.borrow_mut();
+            for (dir, monitor) in new_monitors {
+                state.monitored_dirs.insert(dir);
+                state.monitors.push(monitor);
+            }
+        }
+    }
+
+    fn cancel_debounced_refresh(&mut self) {
+        if let Some(src) = self.refresh_debounce_source.take() {
+            src.remove();
+        }
+    }
+
+    fn schedule_debounced_refresh(&mut self) {
+        if self.refresh_debounce_source.is_some() {
+            return;
+        }
+        let weak = self.self_weak.clone();
+        self.refresh_debounce_source = Some(glib::timeout_add_local_once(
+            MONITOR_REFRESH_DEBOUNCE,
+            move || {
+                if let Some(h) = weak.upgrade() {
+                    if let Ok(mut state) = h.try_borrow_mut() {
+                        state.refresh_debounce_source = None;
+                        state.sync_from_disk(false);
+                    }
+                    Self::attach_missing_monitors(&h);
+                }
+            },
+        ));
+    }
+
+    fn flush_pending_refreshes(&mut self) {
+        if !self.pending_config_refresh && !self.pending_style_refresh && !self.pending_apps_refresh
+        {
+            return;
+        }
+        self.cancel_debounced_refresh();
+        self.sync_from_disk(false);
+    }
+
+    fn sync_from_disk(&mut self, force: bool) {
+        let check_config = force || self.pending_config_refresh;
+        let check_style = force || self.pending_style_refresh;
+        let check_apps = force || self.pending_apps_refresh;
+        let force_reindex = force || self.force_reindex_on_refresh;
+
+        self.pending_config_refresh = false;
+        self.pending_style_refresh = false;
+        self.pending_apps_refresh = false;
+        self.force_reindex_on_refresh = false;
+
+        let mut ui_needs_reload = false;
+
+        if check_config {
+            let current_cfg_fp = self.paths.fingerprint_config_file();
+            if force || current_cfg_fp != self.config_fingerprint {
+                self.config_fingerprint = current_cfg_fp;
+                self.config = load_switcher_config(&self.paths);
+                ui_needs_reload = true;
+            }
+        }
+
+        if check_style {
+            let current_mode = read_theme_mode(&self.paths);
+            let current_theme_fp = fingerprint_theme_files(&self.paths);
+            if force
+                || current_mode != self.theme_mode
+                || current_theme_fp != self.theme_fingerprint
+            {
+                self.theme_mode = current_mode;
+                self.theme_fingerprint = current_theme_fp;
+                reload_provider(&self.provider, &self.paths);
+                self.icon_cache.clear();
+                ui_needs_reload = true;
+            }
+        }
+
+        if check_apps {
+            let app_dirs = self.paths.application_dirs();
+            let fp = fingerprint_app_dirs(&app_dirs);
+            if force_reindex || fp != self.apps_fingerprint {
+                self.apps_fingerprint = fp;
+                self.icon_index = DesktopIconIndex::build(&app_dirs);
+                self.icon_cache.clear();
+            }
+        }
+
+        if self.active_ui.mode() != self.config.layout_mode {
+            self.ensure_layout_mode();
+        } else if ui_needs_reload {
+            self.active_ui
+                .apply_reload(self.config.clone(), self.theme_mode);
+        }
     }
 
     fn stop_input_watchers(&mut self) {
@@ -503,6 +715,7 @@ impl DaemonHost {
             self.active_ui = ActiveUi::create(
                 self.config.layout_mode,
                 self.paths.clone(),
+                Rc::clone(&self.wf_ipc),
                 self.config.clone(),
                 self.theme_mode,
             );
@@ -510,38 +723,8 @@ impl DaemonHost {
     }
 
     fn reload(&mut self) {
-        self.config = load_switcher_config(&self.paths);
-        self.theme_mode = read_theme_mode(&self.paths);
-        self.theme_fingerprint = fingerprint_theme_files(&self.paths);
-        reload_provider(&self.provider, &self.paths);
-
-        let app_dirs = self.paths.application_dirs();
-        self.apps_fingerprint = fingerprint_app_dirs(&app_dirs);
-        self.icon_index = DesktopIconIndex::build(&app_dirs);
-
-        if self.active_ui.mode() != self.config.layout_mode {
-            self.ensure_layout_mode();
-        } else {
-            self.active_ui
-                .apply_reload(self.config.clone(), self.theme_mode);
-        }
-    }
-
-    fn refresh_if_stale(&mut self) {
-        let current_mode = read_theme_mode(&self.paths);
-        let current_theme_fp = fingerprint_theme_files(&self.paths);
-        if current_mode != self.theme_mode || current_theme_fp != self.theme_fingerprint {
-            self.theme_mode = current_mode;
-            self.theme_fingerprint = current_theme_fp;
-            reload_provider(&self.provider, &self.paths);
-        }
-
-        let app_dirs = self.paths.application_dirs();
-        let fp = fingerprint_app_dirs(&app_dirs);
-        if fp != self.apps_fingerprint {
-            self.apps_fingerprint = fp;
-            self.icon_index = DesktopIconIndex::build(&app_dirs);
-        }
+        self.cancel_debounced_refresh();
+        self.sync_from_disk(true);
     }
 
     fn handle_open_or_step(
@@ -578,9 +761,8 @@ impl DaemonHost {
         self.stop_input_watchers();
         self.kb_focused = false;
 
-        self.config = load_switcher_config(&self.paths);
-        self.refresh_if_stale();
-        self.ensure_layout_mode();
+        // Zero disk I/O in the common case where inotify monitors flagged no pending changes.
+        self.flush_pending_refreshes();
 
         let filter = match all_workspaces_override {
             Some(true) => WorkspaceFilter::All,
@@ -588,12 +770,11 @@ impl DaemonHost {
             None => self.config.workspace_filter,
         };
         let include_minimized = self.config.include_minimized;
-        let Some(sock_path) = self.paths.wayfire_socket() else {
-            return IpcResponse::err("Wayfire IPC socket not found");
-        };
 
-        let query_res = WayfireIpc::connect(&sock_path)
-            .and_then(|mut ipc| ipc.query_windows(filter, include_minimized));
+        let query_res =
+            self.wf_ipc
+                .borrow_mut()
+                .query_windows(&self.paths, filter, include_minimized);
         let (focused_output, mut windows) = match query_res {
             Ok(pair) => pair,
             Err(err) => return IpcResponse::err(err),
@@ -636,10 +817,12 @@ impl DaemonHost {
         match decide_open_input_mode(hold_mode, probe) {
             OpenInputMode::ImmediateCommitDuringDrag => {
                 if let Some(target) = session.selected_window() {
-                    if let Ok(mut ipc) = WayfireIpc::connect(&sock_path) {
-                        if let Err(err) = ipc.activate_window(target.id, target.minimized) {
-                            eprintln!("[kanso-switcher] {err}");
-                        }
+                    if let Err(err) = self.wf_ipc.borrow_mut().activate_window(
+                        &self.paths,
+                        target.id,
+                        target.minimized,
+                    ) {
+                        eprintln!("[kanso-switcher] {err}");
                     }
                 }
                 return IpcResponse {
@@ -657,6 +840,7 @@ impl DaemonHost {
                     self.config.clone(),
                     self.theme_mode,
                     &self.icon_index,
+                    &mut self.icon_cache,
                     monitor_width,
                     monitor_height,
                     true,
@@ -669,6 +853,7 @@ impl DaemonHost {
                     self.config.clone(),
                     self.theme_mode,
                     &self.icon_index,
+                    &mut self.icon_cache,
                     monitor_width,
                     monitor_height,
                     false,
@@ -748,25 +933,34 @@ struct IncomingIpc {
 }
 
 pub fn run_daemon(paths: KansoSwitcherPaths, show_on_start: bool) -> Result<(), String> {
-    gtk::init().map_err(|e| format!("failed to initialize GTK3: {e}"))?;
-
     let sock_path = paths.socket_path();
+
+    // If another daemon is already healthy on this socket, exit cleanly (or show it).
+    if sock_path.exists() {
+        if kanso_switcher_core::ipc::send_request(&sock_path, &IpcRequest::Status).is_ok() {
+            if show_on_start {
+                let _ = kanso_switcher_core::ipc::send_request(
+                    &sock_path,
+                    &IpcRequest::Show {
+                        all_workspaces: None,
+                    },
+                );
+            }
+            return Ok(());
+        }
+        let _ = fs::remove_file(&sock_path);
+    }
+
     if let Some(parent) = sock_path.parent() {
         fs::create_dir_all(parent)
             .map_err(|e| format!("failed to create socket dir {}: {e}", parent.display()))?;
     }
 
-    // If another daemon is already healthy on this socket, exit cleanly.
-    if kanso_switcher_core::ipc::send_request(&sock_path, &IpcRequest::Status).is_ok() {
-        return Ok(());
-    }
-    if sock_path.exists() {
-        let _ = fs::remove_file(&sock_path);
-    }
-
     let listener = UnixListener::bind(&sock_path)
         .map_err(|e| format!("failed to bind IPC socket {}: {e}", sock_path.display()))?;
     let _ = fs::set_permissions(&sock_path, fs::Permissions::from_mode(0o600));
+
+    gtk::init().map_err(|e| format!("failed to initialize GTK3: {e}"))?;
 
     let host = DaemonHost::new(paths);
 
@@ -781,8 +975,101 @@ pub fn run_daemon(paths: KansoSwitcherPaths, show_on_start: bool) -> Result<(), 
         cb_ctx as *mut c_void,
     );
 
+    let (mut wake_rx, mut wake_tx) =
+        UnixStream::pair().map_err(|e| format!("failed to create IPC wake socket pair: {e}"))?;
+    wake_rx
+        .set_nonblocking(true)
+        .map_err(|e| format!("failed to configure IPC wake receiver: {e}"))?;
+    wake_tx
+        .set_nonblocking(true)
+        .map_err(|e| format!("failed to configure IPC wake sender: {e}"))?;
+
     let (ipc_tx, ipc_rx) = mpsc::channel::<IncomingIpc>();
     let sock_for_cleanup = sock_path.clone();
+
+    // Event-driven IPC dispatch on the GTK main loop (zero polling latency).
+    let d_ipc = Rc::clone(&host);
+    let wake_fd = wake_rx.as_raw_fd();
+    glib::source::unix_fd_add_local(
+        wake_fd,
+        glib::IOCondition::IN | glib::IOCondition::HUP | glib::IOCondition::ERR,
+        move |_, cond| {
+            let mut drain_buf = [0u8; 64];
+            loop {
+                match wake_rx.read(&mut drain_buf) {
+                    Ok(0) | Err(_) => break,
+                    Ok(_) => continue,
+                }
+            }
+
+            let mut need_monitor_check = false;
+            while let Ok(msg) = ipc_rx.try_recv() {
+                if matches!(msg.req, IpcRequest::Reload) {
+                    need_monitor_check = true;
+                }
+                let resp =
+                    match msg.req {
+                        IpcRequest::Next { all_workspaces } => d_ipc
+                            .borrow_mut()
+                            .handle_open_or_step(StepDirection::Next, true, all_workspaces),
+                        IpcRequest::Prev { all_workspaces } => d_ipc
+                            .borrow_mut()
+                            .handle_open_or_step(StepDirection::Prev, true, all_workspaces),
+                        IpcRequest::Show { all_workspaces } => d_ipc
+                            .borrow_mut()
+                            .handle_open_or_step(StepDirection::Next, false, all_workspaces),
+                        IpcRequest::Hide => {
+                            d_ipc.borrow_mut().handle_hide();
+                            IpcResponse::ok(false)
+                        }
+                        IpcRequest::Reload => {
+                            let mut h = d_ipc.borrow_mut();
+                            h.reload();
+                            IpcResponse {
+                                ok: true,
+                                visible: h.active_ui.is_visible(),
+                                window_count: None,
+                                selected_index: None,
+                                layout_mode: Some(h.active_ui.mode().as_str().to_string()),
+                                message: None,
+                            }
+                        }
+                        IpcRequest::Status => {
+                            let h = d_ipc.borrow();
+                            let (window_count, selected_index) = h.active_ui.status_counts();
+                            IpcResponse {
+                                ok: true,
+                                visible: h.active_ui.is_visible(),
+                                window_count,
+                                selected_index,
+                                layout_mode: Some(h.active_ui.mode().as_str().to_string()),
+                                message: None,
+                            }
+                        }
+                        IpcRequest::Quit => {
+                            {
+                                let mut h = d_ipc.borrow_mut();
+                                h.cancel_debounced_refresh();
+                                h.handle_hide();
+                            }
+                            let _ = msg.reply_tx.send(IpcResponse::ok(false));
+                            gtk::main_quit();
+                            return glib::ControlFlow::Break;
+                        }
+                    };
+                let _ = msg.reply_tx.send(resp);
+            }
+            if need_monitor_check {
+                DaemonHost::attach_missing_monitors(&d_ipc);
+            }
+
+            if cond.intersects(glib::IOCondition::HUP | glib::IOCondition::ERR) {
+                glib::ControlFlow::Break
+            } else {
+                glib::ControlFlow::Continue
+            }
+        },
+    );
 
     thread::spawn(move || {
         for stream_res in listener.incoming() {
@@ -818,6 +1105,7 @@ pub fn run_daemon(paths: KansoSwitcherPaths, show_on_start: bool) -> Result<(), 
             if ipc_tx.send(IncomingIpc { req, reply_tx }).is_err() {
                 break;
             }
+            let _ = wake_tx.write(&[1u8]);
 
             let resp = reply_rx
                 .recv_timeout(Duration::from_millis(1500))
@@ -832,66 +1120,6 @@ pub fn run_daemon(paths: KansoSwitcherPaths, show_on_start: bool) -> Result<(), 
                 break;
             }
         }
-    });
-
-    // Poll IPC channel on GTK main loop with low-latency tick (10ms).
-    let d_ipc = Rc::clone(&host);
-    glib::timeout_add_local(Duration::from_millis(10), move || {
-        while let Ok(msg) = ipc_rx.try_recv() {
-            let resp = match msg.req {
-                IpcRequest::Next { all_workspaces } => d_ipc.borrow_mut().handle_open_or_step(
-                    StepDirection::Next,
-                    true,
-                    all_workspaces,
-                ),
-                IpcRequest::Prev { all_workspaces } => d_ipc.borrow_mut().handle_open_or_step(
-                    StepDirection::Prev,
-                    true,
-                    all_workspaces,
-                ),
-                IpcRequest::Show { all_workspaces } => d_ipc.borrow_mut().handle_open_or_step(
-                    StepDirection::Next,
-                    false,
-                    all_workspaces,
-                ),
-                IpcRequest::Hide => {
-                    d_ipc.borrow_mut().handle_hide();
-                    IpcResponse::ok(false)
-                }
-                IpcRequest::Reload => {
-                    let mut h = d_ipc.borrow_mut();
-                    h.reload();
-                    IpcResponse {
-                        ok: true,
-                        visible: h.active_ui.is_visible(),
-                        window_count: None,
-                        selected_index: None,
-                        layout_mode: Some(h.active_ui.mode().as_str().to_string()),
-                        message: None,
-                    }
-                }
-                IpcRequest::Status => {
-                    let h = d_ipc.borrow();
-                    let (window_count, selected_index) = h.active_ui.status_counts();
-                    IpcResponse {
-                        ok: true,
-                        visible: h.active_ui.is_visible(),
-                        window_count,
-                        selected_index,
-                        layout_mode: Some(h.active_ui.mode().as_str().to_string()),
-                        message: None,
-                    }
-                }
-                IpcRequest::Quit => {
-                    d_ipc.borrow_mut().handle_hide();
-                    let _ = msg.reply_tx.send(IpcResponse::ok(false));
-                    gtk::main_quit();
-                    return glib::ControlFlow::Break;
-                }
-            };
-            let _ = msg.reply_tx.send(resp);
-        }
-        glib::ControlFlow::Continue
     });
 
     if show_on_start {
@@ -911,4 +1139,18 @@ pub fn run_daemon(paths: KansoSwitcherPaths, show_on_start: bool) -> Result<(), 
     }
     let _ = fs::remove_file(&sock_for_cleanup);
     Ok(())
+}
+
+fn is_relevant_monitor_event(event: FileMonitorEvent) -> bool {
+    matches!(
+        event,
+        FileMonitorEvent::Changed
+            | FileMonitorEvent::ChangesDoneHint
+            | FileMonitorEvent::Created
+            | FileMonitorEvent::Deleted
+            | FileMonitorEvent::Moved
+            | FileMonitorEvent::MovedIn
+            | FileMonitorEvent::MovedOut
+            | FileMonitorEvent::Renamed
+    )
 }

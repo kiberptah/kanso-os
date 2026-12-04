@@ -1,10 +1,11 @@
 use crate::config::WorkspaceFilter;
 use crate::model::{WindowEntry, WindowGeometry};
+use crate::paths::KansoSwitcherPaths;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::os::unix::net::UnixStream;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -78,7 +79,11 @@ impl WayfireIpc {
         include_minimized: bool,
     ) -> Result<(Option<OutputInfo>, Vec<WindowEntry>), String> {
         let focused_val = self.call("window-rules/get-focused-output", json!({})).ok();
-        let outputs_val = self.call("window-rules/list-outputs", json!({})).ok();
+        let outputs_val = if filter == WorkspaceFilter::Current {
+            self.call("window-rules/list-outputs", json!({})).ok()
+        } else {
+            None
+        };
         let views_val = self.call("window-rules/list-views", json!({}))?;
 
         let focused = focused_val.as_ref().and_then(parse_focused_output);
@@ -112,6 +117,127 @@ impl WayfireIpc {
         let resp = self.call("window-rules/close-view", json!({ "id": view_id }))?;
         parse_close_view_response(view_id, &resp)
     }
+}
+
+/// Persistent, auto-reconnecting Wayfire IPC client that caches the resolved
+/// socket path and reuses a single live `UnixStream` across opens/commits/closes.
+#[derive(Default)]
+pub struct WayfireIpcClient {
+    socket_path: Option<PathBuf>,
+    conn: Option<WayfireIpc>,
+}
+
+impl WayfireIpcClient {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn warm_connect(&mut self, paths: &KansoSwitcherPaths) {
+        let _ = self.ensure_connected(paths, false);
+    }
+
+    fn ensure_connected(
+        &mut self,
+        paths: &KansoSwitcherPaths,
+        force_rediscover: bool,
+    ) -> Result<&mut WayfireIpc, String> {
+        if force_rediscover {
+            self.conn = None;
+            self.socket_path = None;
+        }
+        if self.conn.is_none() {
+            let sock = match self.socket_path.clone() {
+                Some(p) if p.exists() => p,
+                _ => {
+                    let resolved = paths
+                        .wayfire_socket()
+                        .ok_or_else(|| "Wayfire IPC socket not found".to_string())?;
+                    self.socket_path = Some(resolved.clone());
+                    resolved
+                }
+            };
+            self.conn = Some(WayfireIpc::connect(&sock)?);
+        }
+        Ok(self.conn.as_mut().expect("connection established"))
+    }
+
+    pub fn query_windows(
+        &mut self,
+        paths: &KansoSwitcherPaths,
+        filter: WorkspaceFilter,
+        include_minimized: bool,
+    ) -> Result<(Option<OutputInfo>, Vec<WindowEntry>), String> {
+        let had_existing = self.conn.is_some();
+        match self
+            .ensure_connected(paths, false)
+            .and_then(|ipc| ipc.query_windows(filter, include_minimized))
+        {
+            Ok(res) => Ok(res),
+            Err(_) if had_existing => self
+                .ensure_connected(paths, true)
+                .and_then(|ipc| ipc.query_windows(filter, include_minimized)),
+            Err(err) => {
+                self.conn = None;
+                self.socket_path = None;
+                Err(err)
+            }
+        }
+    }
+
+    pub fn activate_window(
+        &mut self,
+        paths: &KansoSwitcherPaths,
+        view_id: i64,
+        was_minimized: bool,
+    ) -> Result<(), String> {
+        let had_existing = self.conn.is_some();
+        match self
+            .ensure_connected(paths, false)
+            .and_then(|ipc| ipc.activate_window(view_id, was_minimized))
+        {
+            Ok(()) => Ok(()),
+            Err(err) if had_existing && is_transport_error(&err) => self
+                .ensure_connected(paths, true)
+                .and_then(|ipc| ipc.activate_window(view_id, was_minimized)),
+            Err(err) => {
+                if is_transport_error(&err) {
+                    self.conn = None;
+                    self.socket_path = None;
+                }
+                Err(err)
+            }
+        }
+    }
+
+    pub fn close_window(
+        &mut self,
+        paths: &KansoSwitcherPaths,
+        view_id: i64,
+    ) -> Result<CloseWindowOutcome, String> {
+        let had_existing = self.conn.is_some();
+        match self
+            .ensure_connected(paths, false)
+            .and_then(|ipc| ipc.close_window(view_id))
+        {
+            Ok(outcome) => Ok(outcome),
+            Err(err) if had_existing && is_transport_error(&err) => self
+                .ensure_connected(paths, true)
+                .and_then(|ipc| ipc.close_window(view_id)),
+            Err(err) => {
+                if is_transport_error(&err) {
+                    self.conn = None;
+                    self.socket_path = None;
+                }
+                Err(err)
+            }
+        }
+    }
+}
+
+fn is_transport_error(err: &str) -> bool {
+    err.starts_with("failed to connect to Wayfire IPC")
+        || err.starts_with("failed to write Wayfire IPC")
+        || err.starts_with("failed to read Wayfire IPC")
 }
 
 pub fn parse_close_view_response(view_id: i64, resp: &Value) -> Result<CloseWindowOutcome, String> {
@@ -440,5 +566,73 @@ mod tests {
         assert_eq!(ipc.close_window(320).unwrap(), CloseWindowOutcome::Closed);
         server.join().unwrap();
         let _ = std::fs::remove_file(&sock_path);
+    }
+
+    #[test]
+    fn persistent_client_reuses_connection_and_reconnects_after_drop() {
+        use std::os::unix::net::UnixListener;
+        use std::thread;
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        let uniq = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let home = std::env::temp_dir().join(format!("ks-wf-{:x}", uniq & 0xffff_ffff));
+        let paths = KansoSwitcherPaths::new(Some(home.clone()));
+        let rt_dir = paths.socket_path().parent().unwrap().to_path_buf();
+        std::fs::create_dir_all(&rt_dir).unwrap();
+        let sock_path = rt_dir.join("wayfire-t-1.socket");
+        let _ = std::fs::remove_file(&sock_path);
+        let listener = UnixListener::bind(&sock_path).unwrap();
+
+        let server = thread::spawn(move || {
+            // Connection 1 handles two back-to-back calls, then drops.
+            {
+                let (mut stream, _) = listener.accept().unwrap();
+                for expected_id in [10, 11] {
+                    let mut hdr = [0u8; 4];
+                    stream.read_exact(&mut hdr).unwrap();
+                    let len = u32::from_le_bytes(hdr) as usize;
+                    let mut body = vec![0u8; len];
+                    stream.read_exact(&mut body).unwrap();
+                    let req: Value = serde_json::from_slice(&body).unwrap();
+                    assert_eq!(req["data"]["id"], expected_id);
+
+                    let resp = serde_json::to_vec(&json!({ "result": "ok" })).unwrap();
+                    stream
+                        .write_all(&(resp.len() as u32).to_le_bytes())
+                        .unwrap();
+                    stream.write_all(&resp).unwrap();
+                }
+            }
+            // Connection 2 after server closed connection 1.
+            {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut hdr = [0u8; 4];
+                stream.read_exact(&mut hdr).unwrap();
+                let len = u32::from_le_bytes(hdr) as usize;
+                let mut body = vec![0u8; len];
+                stream.read_exact(&mut body).unwrap();
+                let req: Value = serde_json::from_slice(&body).unwrap();
+                assert_eq!(req["data"]["id"], 12);
+
+                let resp = serde_json::to_vec(&json!({ "result": "ok" })).unwrap();
+                stream
+                    .write_all(&(resp.len() as u32).to_le_bytes())
+                    .unwrap();
+                stream.write_all(&resp).unwrap();
+            }
+        });
+
+        let mut client = WayfireIpcClient::new();
+        client.socket_path = Some(sock_path.clone());
+        client.activate_window(&paths, 10, false).unwrap();
+        client.activate_window(&paths, 11, false).unwrap();
+        // Server closed conn 1; client should seamlessly reconnect and succeed.
+        client.activate_window(&paths, 12, false).unwrap();
+
+        server.join().unwrap();
+        let _ = std::fs::remove_dir_all(&home);
     }
 }

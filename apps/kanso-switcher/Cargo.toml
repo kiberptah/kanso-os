@@ -2,6 +2,7 @@
 resolver = "2"
 members = [
     "crates/kanso-switcher-core",
+    "crates/kanso-switcher-cli",
     "crates/kanso-switcher-ui",
 ]
 

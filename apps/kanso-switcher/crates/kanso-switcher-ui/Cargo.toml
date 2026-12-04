@@ -7,7 +7,7 @@ repository.workspace = true
 description = "Kanso OS Horizontal Live-Preview Window Switcher (GTK3 / gtk-layer-shell / Rust, zero GNOME/KDE dependencies)"
 
 [[bin]]
-name = "kanso-switcher"
+name = "kanso-switcher-daemon"
 path = "src/main.rs"
 
 [dependencies]

@@ -5,6 +5,8 @@ use gtk::cairo::{self, Operator};
 use gtk::gdk_pixbuf::Pixbuf;
 use gtk::prelude::*;
 use gtk::{DrawingArea, IconLookupFlags, IconTheme, Window};
+use kanso_switcher_core::icon::DesktopIconIndex;
+use std::collections::HashMap;
 use std::path::Path;
 
 /// Render a realized widget cleanly into a HiDPI offscreen Cairo `ImageSurface`
@@ -53,7 +55,58 @@ pub fn lookup_accent_rgba(area: &DrawingArea) -> (f64, f64, f64) {
     (0.208, 0.518, 0.894)
 }
 
-pub fn load_icon_pixbuf(
+/// In-memory `(app_id, size_px)` `GdkPixbuf` cache so repeated `Alt+Tab` opens
+/// never re-read or re-rasterize icons from disk unless the icon theme or
+/// `.desktop` index reloads.
+#[derive(Default)]
+pub struct IconCache {
+    entries: HashMap<(String, i32), Option<Pixbuf>>,
+    fallbacks: HashMap<i32, Option<Pixbuf>>,
+}
+
+impl IconCache {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn clear(&mut self) {
+        self.entries.clear();
+        self.fallbacks.clear();
+    }
+
+    pub fn pixbuf_for_app(
+        &mut self,
+        app_id: &str,
+        icon_index: &DesktopIconIndex,
+        theme: Option<&IconTheme>,
+        size: i32,
+    ) -> Option<Pixbuf> {
+        let key = (app_id.trim().to_ascii_lowercase(), size);
+        if let Some(cached) = self.entries.get(&key) {
+            if let Some(pb) = cached {
+                return Some(pb.clone());
+            }
+            return self.fallback_pixbuf(theme, size);
+        }
+
+        let candidates = icon_index.icon_candidates(app_id);
+        let loaded = load_app_icon_pixbuf_no_fallback(&candidates, theme, size);
+        let result = loaded.clone();
+        self.entries.insert(key, loaded);
+        result.or_else(|| self.fallback_pixbuf(theme, size))
+    }
+
+    fn fallback_pixbuf(&mut self, theme: Option<&IconTheme>, size: i32) -> Option<Pixbuf> {
+        if let Some(cached) = self.fallbacks.get(&size) {
+            return cached.clone();
+        }
+        let loaded = load_fallback_pixbuf(theme, size);
+        self.fallbacks.insert(size, loaded.clone());
+        loaded
+    }
+}
+
+fn load_app_icon_pixbuf_no_fallback(
     candidates: &[String],
     theme: Option<&IconTheme>,
     size: i32,
@@ -78,7 +131,10 @@ pub fn load_icon_pixbuf(
             }
         }
     }
+    None
+}
 
+fn load_fallback_pixbuf(theme: Option<&IconTheme>, size: i32) -> Option<Pixbuf> {
     if let Some(theme) = theme {
         for fallback in [
             "application-x-executable",

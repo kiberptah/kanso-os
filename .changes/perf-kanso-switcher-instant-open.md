@@ -1,0 +1,5 @@
+- **`kanso-switcher` (`0.1.0-19`):** Eliminated `Alt+Tab` open latency (~340 ms -> sub-frame):
+  - Filtered `/dev/input/event*` probing via cached `/sys/class/input/*/device/capabilities/{ev,key}` bitmaps, probing only pointer devices unless a drag button is held, and offloaded evdev `close()` (`synchronize_rcu()`) to a background thread (eliminating ~317 ms of synchronous kernel stalls while keeping zero idle evdev descriptors).
+  - Split `kanso-switcher` into a zero-GTK fast CLI (`kanso-switcher-cli`) + resident GTK3/layer-shell daemon (`kanso-switcher-daemon`) matching `kanso-launcher`.
+  - Replaced the 10 ms GTK IPC polling loop with event-driven `UnixStream::pair()` + `glib::source::unix_fd_add_local` wakeup.
+  - Added a persistent auto-reconnecting `WayfireIpcClient`, in-memory `IconCache`, inotify-backed `gio::FileMonitor` background config/theme/desktop refreshes, pre-warmed static UI containers, and post-present deferred live capture startup.

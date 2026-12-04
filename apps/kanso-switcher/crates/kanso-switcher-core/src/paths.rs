@@ -82,6 +82,41 @@ impl KansoSwitcherPaths {
         self.runtime_dir.join("kanso-switcher.sock")
     }
 
+    /// Directories containing `switcher.json` config (monitored via `gio::FileMonitor`).
+    pub fn watched_config_dirs(&self) -> Vec<PathBuf> {
+        vec![self.kanso_dir()]
+    }
+
+    /// Directories containing Kanso Acrylic theme/tokens CSS and GTK3 icon/font settings.
+    pub fn watched_style_dirs(&self) -> Vec<PathBuf> {
+        let mut dirs = vec![self.kanso_dir()];
+        let gtk3_dir = self.config_dir().join("gtk-3.0");
+        if !dirs.contains(&gtk3_dir) {
+            dirs.push(gtk3_dir);
+        }
+        dirs
+    }
+
+    /// Fast mtime + file-length fingerprint of `switcher.json`.
+    pub fn fingerprint_config_file(&self) -> u64 {
+        use std::time::UNIX_EPOCH;
+
+        let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+        if let Ok(meta) = fs::metadata(self.switcher_config()) {
+            hash ^= meta.len();
+            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+            if let Ok(modified) = meta.modified() {
+                if let Ok(dur) = modified.duration_since(UNIX_EPOCH) {
+                    hash ^= dur.as_secs();
+                    hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+                    hash ^= u64::from(dur.subsec_nanos());
+                    hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+                }
+            }
+        }
+        hash
+    }
+
     /// Standard XDG `.desktop` application directories in priority order.
     pub fn application_dirs(&self) -> Vec<PathBuf> {
         let mut dirs = Vec::new();
@@ -124,23 +159,33 @@ impl KansoSwitcherPaths {
 
     /// Locate the active Wayfire IPC Unix socket.
     pub fn wayfire_socket(&self) -> Option<PathBuf> {
-        if let Some(env_sock) = env::var_os("WAYFIRE_SOCKET").filter(|v| !v.is_empty()) {
-            let p = PathBuf::from(env_sock);
-            if p.exists() {
-                return Some(p);
+        if self.home_override.is_none() {
+            if let Some(env_sock) = env::var_os("WAYFIRE_SOCKET").filter(|v| !v.is_empty()) {
+                let p = PathBuf::from(env_sock);
+                if p.exists() {
+                    return Some(p);
+                }
             }
         }
 
-        let wayland_display = env::var("WAYLAND_DISPLAY").ok().filter(|v| !v.is_empty());
+        let wayland_display = if self.home_override.is_none() {
+            env::var("WAYLAND_DISPLAY").ok().filter(|v| !v.is_empty())
+        } else {
+            None
+        };
 
         let mut search_dirs = Vec::new();
-        if let Some(xdg_rt) = env::var_os("XDG_RUNTIME_DIR").filter(|v| !v.is_empty()) {
-            search_dirs.push(PathBuf::from(xdg_rt));
-        }
-        if !search_dirs.contains(&self.runtime_dir) {
+        if self.home_override.is_none() {
+            if let Some(xdg_rt) = env::var_os("XDG_RUNTIME_DIR").filter(|v| !v.is_empty()) {
+                search_dirs.push(PathBuf::from(xdg_rt));
+            }
+            if !search_dirs.contains(&self.runtime_dir) {
+                search_dirs.push(self.runtime_dir.clone());
+            }
+            search_dirs.push(PathBuf::from("/tmp"));
+        } else {
             search_dirs.push(self.runtime_dir.clone());
         }
-        search_dirs.push(PathBuf::from("/tmp"));
 
         let mut fallback: Option<PathBuf> = None;
         for dir in search_dirs {

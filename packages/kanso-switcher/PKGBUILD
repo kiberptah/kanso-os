@@ -2,7 +2,7 @@
 
 pkgname=kanso-switcher
 pkgver=0.1.0
-pkgrel=18
+pkgrel=19
 pkgdesc='Kanso OS Live-Preview Window Switcher (GTK3 / gtk-layer-shell / Rust, zero GNOME/KDE dependencies)'
 arch=('x86_64')
 url='https://github.com/kiberptah/kanso-os'
@@ -37,7 +37,7 @@ build() {
   cd "${srcdir}/kanso-switcher"
   export RUSTUP_TOOLCHAIN=stable
   export CARGO_TARGET_DIR=target
-  cargo build --frozen --release --bin kanso-switcher
+  cargo build --frozen --release --bin kanso-switcher --bin kanso-switcher-daemon
 }
 
 check() {
@@ -51,6 +51,8 @@ package() {
   cd "${srcdir}/kanso-switcher"
   install -Dm755 "target/release/kanso-switcher" \
     "${pkgdir}/usr/bin/kanso-switcher"
+  install -Dm755 "target/release/kanso-switcher-daemon" \
+    "${pkgdir}/usr/bin/kanso-switcher-daemon"
   install -Dm644 "SPEC.md" \
     "${pkgdir}/usr/share/doc/${pkgname}/SPEC.md"
 }

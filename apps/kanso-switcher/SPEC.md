@@ -2,7 +2,7 @@
 
 * **Status:** `MVP` *(Replaces Wayfire's built-in 3D carousel `[switcher]` plugin for `Alt+Tab`)*
 * **Tech Stack:** Rust + GTK3 + `gtk-layer-shell` + Wayland `ext-image-copy-capture-v1` (zero GNOME, libadwaita, Qt, or KDE runtime dependencies)
-* **Architecture:** Pure headless library (`kanso-switcher-core`) + thin GTK3 / `wlr-layer-shell` resident daemon & CLI client (`kanso-switcher`) with hot-swappable **Vertical List (default)** and **Classic Horizontal Strip** UI backends
+* **Architecture:** Pure headless library (`kanso-switcher-core`) + fast zero-GTK CLI client (`kanso-switcher`) + resident GTK3 / `wlr-layer-shell` daemon (`kanso-switcher-daemon`) with event-driven IPC wakeup, inotify background config/theme/desktop refresh, cached icons, persistent Wayfire IPC, sysfs-filtered non-blocking evdev probing, and hot-swappable **Vertical List (default)** and **Classic Horizontal Strip** UI backends
 
 ---
 
