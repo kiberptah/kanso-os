@@ -1,0 +1,690 @@
+diff --git a/plugins/common/move-drag-interface.cpp b/plugins/common/move-drag-interface.cpp
+index 4043d0d7..a68f1471 100644
+--- a/plugins/common/move-drag-interface.cpp
++++ b/plugins/common/move-drag-interface.cpp
+@@ -6,7 +6,9 @@
+ #include "wayfire/seat.hpp"
+ #include "wayfire/signal-definitions.hpp"
+ #include <wayfire/util/log.hpp>
++#include <algorithm>
+ #include <cmath>
++#include <wayfire/workarea.hpp>
+ #include <wayfire/view-transform.hpp>
+ #include <wayfire/util/duration.hpp>
+ #include <wayfire/nonstd/wlroots-full.hpp>
+@@ -68,6 +70,18 @@ class scale_around_grab_t : public wf::scene::transformer_base_node_t
+      */
+     wf::pointf_t grab_position;
+ 
++    /**
++     * The dragged view, used to keep the WM top edge anchored when
++     * pinned_wm_top_offset is active.
++     */
++    std::weak_ptr<wf::toplevel_view_interface_t> view;
++
++    /**
++     * Optional fixed pixel offset from the WM top edge to the pointer, keeping
++     * the header pinned while height shrinks from the bottom.
++     */
++    std::optional<double> pinned_wm_top_offset;
++
+     scale_around_grab_t() : transformer_base_node_t(false)
+     {}
+ 
+@@ -76,11 +90,29 @@ class scale_around_grab_t : public wf::scene::transformer_base_node_t
+         return "move-drag";
+     }
+ 
++    wf::pointf_t effective_relative_grab(const wf::geometry_t& bbox) const
++    {
++        wf::pointf_t rel = relative_grab;
++        if (pinned_wm_top_offset.has_value() && (bbox.height > 0.0))
++        {
++            if (auto v = view.lock())
++            {
++                const auto wm = v->get_geometry();
++                const double wm_offset_y = wm.y - bbox.y;
++                const double target_bbox_offset_y = *pinned_wm_top_offset + wm_offset_y;
++                rel.y = std::clamp(target_bbox_offset_y / bbox.height, 0.0, 1.0);
++            }
++        }
++
++        return rel;
++    }
++
+     wf::pointf_t scale_around_grab(wf::pointf_t point, double factor)
+     {
+         auto bbox = get_children_bounding_box();
+-        auto gx   = bbox.x + bbox.width * relative_grab.x;
+-        auto gy   = bbox.y + bbox.height * relative_grab.y;
++        auto rel  = effective_relative_grab(bbox);
++        auto gx   = bbox.x + bbox.width * rel.x;
++        auto gy   = bbox.y + bbox.height * rel.y;
+ 
+         return {
+             (point.x - gx) * factor + gx,
+@@ -103,7 +135,7 @@ class scale_around_grab_t : public wf::scene::transformer_base_node_t
+         auto bbox = get_children_bounding_box();
+         double w  = bbox.width / scale_factor;
+         double h  = bbox.height / scale_factor;
+-        return find_geometry_around({w, h}, grab_position, relative_grab);
++        return find_geometry_around({w, h}, grab_position, effective_relative_grab(bbox));
+     }
+ 
+     class render_instance_t :
+@@ -361,6 +393,7 @@ void core_drag_t::start_drag(wayfire_toplevel_view grab_view, wf::pointf_t relat
+         auto tr = std::make_shared<scale_around_grab_t>();
+         dragged.transformer = {tr};
+ 
++        tr->view = v->weak_from_this();
+         tr->relative_grab = find_relative_grab(
+             wf::view_bounding_box_up_to(v, "wobbly"), rel_grab_pos);
+         tr->grab_position = *tentative_grab_position;
+@@ -429,6 +462,38 @@ void core_drag_t::handle_motion(wf::pointf_t to)
+                 set_tiled_wobbly(v.view, false);
+             }
+ 
++            if (view && view->pending_tiled_edges() && !view->pending_fullscreen())
++            {
++                const auto current_geom = view->get_pending_geometry();
++                const auto workarea     = view->get_output() ?
++                    view->get_output()->workarea->get_workarea() : wf::geometry_t{0, 0, 0, 0};
++                const auto old_windowed = wf::get_core().default_wm->get_last_windowed_geometry(view);
++                const auto snap_result  = compute_snap_off_geometry(
++                    view->pending_tiled_edges(), current_geom, workarea, old_windowed);
++                const wf::geometry_t target_geom = snap_result.override_geometry.value_or(
++                    old_windowed.value_or(current_geom));
++
++                if (snap_result.cut_from_bottom || priv->params.initiated_by_header)
++                {
++                    for (auto& v : priv->all_views)
++                    {
++                        if (v.view != view)
++                        {
++                            continue;
++                        }
++
++                        const auto old_bbox = wf::view_bounding_box_up_to(v.view, "wobbly");
++                        const auto old_wm   = v.view->get_geometry();
++                        const double grab_local_y  = old_bbox.y + v.transformer->relative_grab.y * old_bbox.height;
++                        const double wm_top_offset = grab_local_y - old_wm.y;
++                        if ((wm_top_offset >= 0.0) && (wm_top_offset <= target_geom.height))
++                        {
++                            v.transformer->pinned_wm_top_offset = wm_top_offset;
++                        }
++                    }
++                }
++            }
++
+             update_current_output(to);
+             snap_off_signal data;
+             data.focus_output = current_output;
+@@ -476,8 +541,10 @@ void core_drag_t::handle_input_released()
+     data.grab_position = priv->all_views.front().transformer->grab_position;
+     for (auto& v : priv->all_views)
+     {
++        auto rel = v.transformer->effective_relative_grab(
++            wf::view_bounding_box_up_to(v.view, "wobbly"));
+         data.all_views.push_back(
+-            {v.view, v.transformer->relative_grab});
++            {v.view, rel, v.transformer->pinned_wm_top_offset});
+     }
+ 
+     data.main_view = this->view;
+@@ -492,7 +559,8 @@ void core_drag_t::handle_input_released()
+     for (auto& v : priv->all_views)
+     {
+         auto grab_position = v.transformer->grab_position;
+-        auto rel_pos = v.transformer->relative_grab;
++        auto rel_pos = v.transformer->effective_relative_grab(
++            wf::view_bounding_box_up_to(v.view, "wobbly"));
+ 
+         // Restore view to where it was before
+         wf::scene::set_node_enabled(v.view->get_transformed_node(), true);
+@@ -629,6 +697,10 @@ void adjust_view_on_output(drag_done_signal *ev)
+         auto wm   = v.view->get_geometry();
+ 
+         wf::pointf_t wm_offset = wf::origin(wm) + -wf::origin(bbox);
++        wf::dimensionsf_t bbox_padding{
++            bbox.width - wm.width,
++            bbox.height - wm.height,
++        };
+         bbox = wf::move_drag::find_geometry_around(
+             wf::fdimensions(bbox), grab, v.relative_grab);
+ 
+@@ -640,6 +712,16 @@ void adjust_view_on_output(drag_done_signal *ev)
+         } else if (v.view->pending_tiled_edges())
+         {
+             wf::get_core().default_wm->tile_request(v.view, v.view->pending_tiled_edges(), target_ws);
++        } else
++        {
++            drag_drop_reposition_signal drop_ev;
++            drop_ev.view = v.view;
++            drop_ev.grab = grab;
++            drop_ev.relative_grab = v.relative_grab;
++            drop_ev.pinned_wm_top_offset = v.pinned_wm_top_offset;
++            drop_ev.wm_offset    = wm_offset;
++            drop_ev.bbox_padding = bbox_padding;
++            v.view->emit(&drop_ev);
+         }
+ 
+         // check focus timestamp and select the last focused view to (re)focus
+@@ -670,6 +752,18 @@ void adjust_view_on_snap_off(wayfire_toplevel_view view)
+ {
+     if (view->pending_tiled_edges() && !view->pending_fullscreen())
+     {
++        const auto current_geom = view->get_pending_geometry();
++        const auto workarea     = view->get_output() ?
++            view->get_output()->workarea->get_workarea() : wf::geometry_t{0, 0, 0, 0};
++        const auto old_windowed = wf::get_core().default_wm->get_last_windowed_geometry(view);
++        const auto snap_result  = compute_snap_off_geometry(
++            view->pending_tiled_edges(), current_geom, workarea, old_windowed);
++        if (snap_result.override_geometry.has_value())
++        {
++            wf::get_core().default_wm->update_last_windowed_geometry(
++                view, *snap_result.override_geometry);
++        }
++
+         wf::get_core().default_wm->tile_request(view, 0);
+     }
+ }
+diff --git a/plugins/common/wayfire/plugins/common/move-drag-interface.hpp b/plugins/common/wayfire/plugins/common/move-drag-interface.hpp
+index d774af98..02d6cb8c 100644
+--- a/plugins/common/wayfire/plugins/common/move-drag-interface.hpp
++++ b/plugins/common/wayfire/plugins/common/move-drag-interface.hpp
+@@ -2,7 +2,10 @@
+ 
+ #include "wayfire/toplevel-view.hpp"
+ #include "wayfire/geometry.hpp"
++#include <algorithm>
++#include <cmath>
+ #include <memory>
++#include <optional>
+ #include <wayfire/object.hpp>
+ #include <wayfire/signal-provider.hpp>
+ 
+@@ -89,6 +92,12 @@ struct drag_done_signal
+          * See scale_around_grab_t::relative_grab
+          */
+         wf::pointf_t relative_grab;
++
++        /**
++         * If set, the WM top edge was anchored at this pixel offset above the
++         * pointer during snap-off resizing (e.g., header drag or cut-from-bottom).
++         */
++        std::optional<double> pinned_wm_top_offset;
+     };
+ 
+     /** All views which were dragged. */
+@@ -148,8 +157,104 @@ struct drag_options_t
+     bool join_views = false;
+ 
+     double initial_scale = 1.0;
++
++    /**
++     * Whether the drag was initiated via a window header / client move request
++     * (SSD titlebar or CSD xdg_toplevel.move) rather than a generic modifier grab.
++     */
++    bool initiated_by_header = false;
++};
++
++/**
++ * Emitted on a view when adjust_view_on_output() repositions it at the end of a
++ * drag, allowing active resize animations (e.g., grid live-resize) to retarget
++ * cleanly around the drop point instead of aborting mid-animation.
++ */
++struct drag_drop_reposition_signal
++{
++    wayfire_toplevel_view view;
++    wf::pointf_t grab;
++    wf::pointf_t relative_grab;
++    std::optional<double> pinned_wm_top_offset;
++    wf::pointf_t wm_offset;
++    wf::dimensionsf_t bbox_padding;
++};
++
++struct snap_off_geometry_result_t
++{
++    /**
++     * When set, override the view's restored windowed geometry before untiling.
++     * When empty, Wayfire restores the previously stored windowed geometry.
++     */
++    std::optional<wf::geometry_t> override_geometry;
++
++    /**
++     * When true, keep the WM top edge anchored relative to the pointer during
++     * the resize so height reduction visually cuts from the bottom.
++     */
++    bool cut_from_bottom = false;
+ };
+ 
++/**
++ * Compute snap-off target geometry adjustments when moving a tiled or maximized view:
++ * - Tiled (non-maximized): if there is no previous windowed size smaller than the
++ *   current tiled size in at least one dimension (old_w >= cur_w && old_h >= cur_h,
++ *   or no previous windowed size exists), keep current width and shrink height to
++ *   3/4 of current height (cut from bottom).
++ * - Maximized: if the restore target exceeds 3/4 of the workarea's width or height
++ *   (or no previous windowed size exists), resize to 3/4 of the workarea dimensions.
++ */
++inline snap_off_geometry_result_t compute_snap_off_geometry(
++    uint32_t tiled_edges,
++    wf::geometry_t current_geometry,
++    wf::geometry_t workarea,
++    std::optional<wf::geometry_t> old_windowed_geometry)
++{
++    if ((tiled_edges == 0) || (current_geometry.width <= 0.0) || (current_geometry.height <= 0.0))
++    {
++        return {};
++    }
++
++    const bool has_valid_old = old_windowed_geometry.has_value() &&
++        (old_windowed_geometry->width > 0.0) &&
++        (old_windowed_geometry->height > 0.0);
++
++    if (tiled_edges == wf::TILED_EDGES_ALL)
++    {
++        const double max_w = (workarea.width > 0.0) ? workarea.width : current_geometry.width;
++        const double max_h = (workarea.height > 0.0) ? workarea.height : current_geometry.height;
++        const double three_quarter_w = std::max(1.0, std::round(max_w * 0.75));
++        const double three_quarter_h = std::max(1.0, std::round(max_h * 0.75));
++
++        const bool needs_override = !has_valid_old ||
++            (std::round(old_windowed_geometry->width) > three_quarter_w) ||
++            (std::round(old_windowed_geometry->height) > three_quarter_h);
++
++        if (needs_override)
++        {
++            wf::geometry_t target = current_geometry;
++            target.width  = three_quarter_w;
++            target.height = three_quarter_h;
++            return {target, false};
++        }
++
++        return {};
++    }
++
++    const bool old_not_smaller_in_any_dim = !has_valid_old ||
++        ((std::round(old_windowed_geometry->width) >= std::round(current_geometry.width)) &&
++         (std::round(old_windowed_geometry->height) >= std::round(current_geometry.height)));
++
++    if (old_not_smaller_in_any_dim)
++    {
++        wf::geometry_t target = current_geometry;
++        target.height = std::max(1.0, std::round(current_geometry.height * 0.75));
++        return {target, true};
++    }
++
++    return {};
++}
++
+ /**
+  * An object for storing global move drag data (i.e shared between all outputs).
+  *
+diff --git a/plugins/grid/wayfire/plugins/crossfade.hpp b/plugins/grid/wayfire/plugins/crossfade.hpp
+index 6190ca32..816f8cd0 100644
+--- a/plugins/grid/wayfire/plugins/crossfade.hpp
++++ b/plugins/grid/wayfire/plugins/crossfade.hpp
+@@ -18,9 +18,11 @@
+ #include <wayfire/output.hpp>
+ #include <wayfire/nonstd/wlroots.hpp>
+ #include <wayfire/plugins/common/geometry-animation.hpp>
++#include <wayfire/plugins/common/move-drag-interface.hpp>
+ #include <wayfire/render-manager.hpp>
+ #include <wayfire/plugins/wobbly/wobbly-signal.hpp>
+ #include <wayfire/toplevel.hpp>
++#include <wayfire/workarea.hpp>
+ #include <wayfire/txn/transaction-manager.hpp>
+ #include <wayfire/txn/transaction-object.hpp>
+ #include <wayfire/window-manager.hpp>
+@@ -259,6 +261,7 @@ class grid_animation_t : public wf::custom_data_t
+ 
+         output->render->add_effect(&pre_hook, wf::OUTPUT_EFFECT_PRE);
+         output->connect(&on_disappear);
++        view->connect(&on_drag_drop_reposition);
+     }
+ 
+     /**
+@@ -489,6 +492,55 @@ class grid_animation_t : public wf::custom_data_t
+         view->erase_data<grid_animation_t>();
+     }
+ 
++    void retarget_dropped_resize(wf::geometry_t new_start, wf::geometry_t new_target)
++    {
++        if ((type != RESIZE) || !resize_active)
++        {
++            return;
++        }
++
++        const auto snapped_new_start  = snap_geometry_to_integers(new_start);
++        const auto snapped_new_target = snap_geometry_to_integers(new_target);
++
++        resize_target = new_target;
++        if (has_saved_windowed_target)
++        {
++            saved_windowed_target = output ?
++                wf::clamp(new_target, output->workarea->get_workarea()) : new_target;
++        }
++
++        if (!view->get_output() || (view->get_output() != output) ||
++            (snapped_new_start == snapped_new_target))
++        {
++            view->toplevel()->pending().gravity  = WLR_EDGE_LEFT | WLR_EDGE_TOP;
++            view->toplevel()->pending().geometry = new_target;
++            wf::get_core().tx_manager->schedule_object(view->toplevel());
++            return destroy();
++        }
++
++        const double progress = animation.progress();
++        if (!animation.running() || (progress >= 0.95))
++        {
++            view->toplevel()->pending().gravity  = WLR_EDGE_LEFT | WLR_EDGE_TOP;
++            view->toplevel()->pending().geometry = new_target;
++            wf::get_core().tx_manager->schedule_object(view->toplevel());
++            return destroy();
++        }
++
++        const double inv_rem = 1.0 / (1.0 - progress);
++        wf::geometry_t virtual_start{
++            (new_start.x - new_target.x * progress) * inv_rem,
++            (new_start.y - new_target.y * progress) * inv_rem,
++            (new_start.width - new_target.width * progress) * inv_rem,
++            (new_start.height - new_target.height * progress) * inv_rem,
++        };
++        animation.set_start(virtual_start);
++        animation.set_end(new_target);
++        last_scheduled_resize = view->toplevel()->pending().geometry;
++        has_scheduled_resize  = true;
++        output->render->schedule_redraw();
++    }
++
+     void start_crossfade(wf::geometry_t start_geometry, wf::geometry_t target_geometry)
+     {
+         const auto current_displayed = animation.running() ? wf::geometry_t(animation) : start_geometry;
+@@ -523,6 +575,37 @@ class grid_animation_t : public wf::custom_data_t
+             destroy();
+         }
+     };
++    wf::signal::connection_t<wf::move_drag::drag_drop_reposition_signal> on_drag_drop_reposition =
++        [=] (wf::move_drag::drag_drop_reposition_signal *ev)
++    {
++        if ((type != RESIZE) || !resize_active || (ev->view != view))
++        {
++            return;
++        }
++
++        const double final_bbox_w = resize_target.width + ev->bbox_padding.width;
++        const double final_bbox_h = resize_target.height + ev->bbox_padding.height;
++        wf::geometry_t new_target = resize_target;
++        new_target.x = ev->grab.x - ev->relative_grab.x * final_bbox_w + ev->wm_offset.x;
++        if (ev->pinned_wm_top_offset.has_value())
++        {
++            new_target.y = ev->grab.y - *ev->pinned_wm_top_offset;
++        } else
++        {
++            new_target.y = ev->grab.y - ev->relative_grab.y * final_bbox_h + ev->wm_offset.y;
++        }
++
++        new_target = snap_geometry_to_integers(new_target);
++        if (has_saved_windowed_target)
++        {
++            const auto saved_rect = view->get_output() ?
++                wf::clamp(new_target, view->get_output()->workarea->get_workarea()) : new_target;
++            wf::get_core().default_wm->update_last_windowed_geometry(view, saved_rect);
++        }
++
++        const wf::geometry_t cur_pending = view->toplevel()->pending().geometry;
++        retarget_dropped_resize(cur_pending, new_target);
++    };
+ 
+     wf::geometry_animation_t animation;
+     bool waiting_for_transaction = false;
+diff --git a/plugins/single_plugins/move.cpp b/plugins/single_plugins/move.cpp
+index 486cb19c..4f339f65 100644
+--- a/plugins/single_plugins/move.cpp
++++ b/plugins/single_plugins/move.cpp
+@@ -184,7 +184,7 @@ class wayfire_move : public wf::per_output_plugin_instance_t,
+             auto view = toplevel_cast(wf::get_core().get_cursor_focus_view());
+             if (view && (view->role != wf::VIEW_ROLE_DESKTOP_ENVIRONMENT) && !drag_helper->view)
+             {
+-                initiate(view, get_global_input_coords());
++                initiate(view, get_global_input_coords(), false);
+             }
+ 
+             // Even if we initiated, we want the button press to go to the grab node
+@@ -241,7 +241,7 @@ class wayfire_move : public wf::per_output_plugin_instance_t,
+     {
+         if (!drag_helper->view)
+         {
+-            initiate(ev->view, last_input_press_position);
++            initiate(ev->view, last_input_press_position, true);
+         }
+     };
+ 
+@@ -311,7 +311,8 @@ class wayfire_move : public wf::per_output_plugin_instance_t,
+         return true;
+     }
+ 
+-    bool initiate(wayfire_toplevel_view view, wf::pointf_t grab_position)
++    bool initiate(wayfire_toplevel_view view, wf::pointf_t grab_position,
++        bool initiated_by_header = false)
+     {
+         // First, make sure that the view is on the output the input is.
+         auto target_output = wf::get_core().output_layout->find_closest_output(grab_position);
+@@ -347,8 +348,9 @@ class wayfire_move : public wf::per_output_plugin_instance_t,
+         wf::move_drag::drag_options_t opts;
+         opts.enable_snap_off = move_enable_snap_off &&
+             (view->pending_fullscreen() || view->pending_tiled_edges());
+-        opts.snap_off_threshold = move_snap_off_threshold;
+-        opts.join_views = join_views;
++        opts.snap_off_threshold  = move_snap_off_threshold;
++        opts.join_views          = join_views;
++        opts.initiated_by_header = initiated_by_header;
+ 
+         if (join_views)
+         {
+diff --git a/test/plugins/meson.build b/test/plugins/meson.build
+index 1d860bd4..6b1544d9 100644
+--- a/test/plugins/meson.build
++++ b/test/plugins/meson.build
+@@ -1 +1,2 @@
+ subdir('command')
++subdir('move')
+diff --git a/test/plugins/move/meson.build b/test/plugins/move/meson.build
+new file mode 100644
+index 00000000..8db47e2a
+--- /dev/null
++++ b/test/plugins/move/meson.build
+@@ -0,0 +1,8 @@
++move_snap_off_test = executable(
++    'move-snap-off-test',
++    'snap-off-test.cpp',
++    include_directories: [plugins_common_inc],
++    dependencies: [doctest, libwayfire],
++    install: false)
++
++test('Move snap-off geometry test', move_snap_off_test)
+diff --git a/test/plugins/move/snap-off-test.cpp b/test/plugins/move/snap-off-test.cpp
+new file mode 100644
+index 00000000..d0e67c7e
+--- /dev/null
++++ b/test/plugins/move/snap-off-test.cpp
+@@ -0,0 +1,178 @@
++#define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
++#include <doctest/doctest.h>
++
++#include <wlr/util/edges.h>
++#include <wayfire/plugins/common/move-drag-interface.hpp>
++
++using wf::move_drag::compute_snap_off_geometry;
++
++namespace
++{
++constexpr uint32_t EDGES_LEFT  = WLR_EDGE_TOP | WLR_EDGE_BOTTOM | WLR_EDGE_LEFT;
++constexpr uint32_t EDGES_RIGHT = WLR_EDGE_TOP | WLR_EDGE_BOTTOM | WLR_EDGE_RIGHT;
++constexpr uint32_t EDGES_TL    = WLR_EDGE_TOP | WLR_EDGE_LEFT;
++constexpr uint32_t EDGES_BR    = WLR_EDGE_BOTTOM | WLR_EDGE_RIGHT;
++}
++
++TEST_CASE("Snap-off leaves floating windows untouched")
++{
++    const wf::geometry_t wa{0, 0, 1920, 1032};
++    const wf::geometry_t cur{100, 100, 960, 1032};
++    const wf::geometry_t old{50, 50, 1600, 1032};
++
++    auto res = compute_snap_off_geometry(0, cur, wa, old);
++    CHECK_FALSE(res.override_geometry.has_value());
++    CHECK_FALSE(res.cut_from_bottom);
++}
++
++TEST_CASE("Tiled non-maximized snap-off shrinks height to 3/4 cut from bottom when old size is not smaller in any dimension")
++{
++    const wf::geometry_t wa{0, 0, 1920, 1032};
++    const wf::geometry_t right_tile{960, 0, 960, 1032};
++
++    SUBCASE("Old size larger in width and equal in height")
++    {
++        auto res = compute_snap_off_geometry(EDGES_RIGHT, right_tile, wa, wf::geometry_t{100, 0, 1400, 1032});
++        REQUIRE(res.override_geometry.has_value());
++        CHECK(res.cut_from_bottom);
++        CHECK(res.override_geometry->x == doctest::Approx(960.0));
++        CHECK(res.override_geometry->y == doctest::Approx(0.0));
++        CHECK(res.override_geometry->width == doctest::Approx(960.0));
++        CHECK(res.override_geometry->height == doctest::Approx(774.0));
++    }
++
++    SUBCASE("Old size equal in both dimensions")
++    {
++        auto res = compute_snap_off_geometry(EDGES_LEFT, wf::geometry_t{0, 0, 960, 1032}, wa,
++            wf::geometry_t{200, 0, 960, 1032});
++        REQUIRE(res.override_geometry.has_value());
++        CHECK(res.cut_from_bottom);
++        CHECK(res.override_geometry->width == doctest::Approx(960.0));
++        CHECK(res.override_geometry->height == doctest::Approx(774.0));
++    }
++
++    SUBCASE("Quarter tile with larger old size in both dimensions")
++    {
++        const wf::geometry_t br_tile{960, 516, 960, 516};
++        auto res = compute_snap_off_geometry(EDGES_BR, br_tile, wa, wf::geometry_t{100, 100, 1200, 800});
++        REQUIRE(res.override_geometry.has_value());
++        CHECK(res.cut_from_bottom);
++        CHECK(res.override_geometry->x == doctest::Approx(960.0));
++        CHECK(res.override_geometry->y == doctest::Approx(516.0));
++        CHECK(res.override_geometry->width == doctest::Approx(960.0));
++        CHECK(res.override_geometry->height == doctest::Approx(387.0));
++    }
++
++    SUBCASE("No previous windowed geometry falls back to 3/4 height cut from bottom")
++    {
++        auto res = compute_snap_off_geometry(EDGES_RIGHT, right_tile, wa, std::nullopt);
++        REQUIRE(res.override_geometry.has_value());
++        CHECK(res.cut_from_bottom);
++        CHECK(res.override_geometry->width == doctest::Approx(960.0));
++        CHECK(res.override_geometry->height == doctest::Approx(774.0));
++    }
++}
++
++TEST_CASE("Tiled non-maximized snap-off restores old size when old size is smaller in at least one dimension")
++{
++    const wf::geometry_t wa{0, 0, 1920, 1032};
++    const wf::geometry_t right_tile{960, 0, 960, 1032};
++
++    SUBCASE("Old height smaller, old width wider")
++    {
++        auto res = compute_snap_off_geometry(EDGES_RIGHT, right_tile, wa, wf::geometry_t{100, 50, 1400, 900});
++        CHECK_FALSE(res.override_geometry.has_value());
++        CHECK_FALSE(res.cut_from_bottom);
++    }
++
++    SUBCASE("Old width smaller, old height equal")
++    {
++        auto res = compute_snap_off_geometry(EDGES_RIGHT, right_tile, wa, wf::geometry_t{100, 0, 800, 1032});
++        CHECK_FALSE(res.override_geometry.has_value());
++        CHECK_FALSE(res.cut_from_bottom);
++    }
++
++    SUBCASE("Subsequent snap-off after 3/4 height cut is idempotent")
++    {
++        auto res = compute_snap_off_geometry(EDGES_RIGHT, right_tile, wa, wf::geometry_t{960, 0, 960, 774});
++        CHECK_FALSE(res.override_geometry.has_value());
++        CHECK_FALSE(res.cut_from_bottom);
++    }
++
++    SUBCASE("Quarter tile with smaller old width restores old size")
++    {
++        const wf::geometry_t tl_tile{0, 0, 960, 516};
++        auto res = compute_snap_off_geometry(EDGES_TL, tl_tile, wa, wf::geometry_t{50, 50, 800, 600});
++        CHECK_FALSE(res.override_geometry.has_value());
++        CHECK_FALSE(res.cut_from_bottom);
++    }
++}
++
++TEST_CASE("Maximized snap-off switches to 3/4 of workarea when old size exceeds 3/4 max width or height")
++{
++    const wf::geometry_t wa{0, 0, 1920, 1032};
++    const wf::geometry_t max_geom = wa;
++
++    SUBCASE("Old width exceeds 3/4 max width only")
++    {
++        auto res = compute_snap_off_geometry(wf::TILED_EDGES_ALL, max_geom, wa,
++            wf::geometry_t{100, 100, 1500, 600});
++        REQUIRE(res.override_geometry.has_value());
++        CHECK_FALSE(res.cut_from_bottom);
++        CHECK(res.override_geometry->width == doctest::Approx(1440.0));
++        CHECK(res.override_geometry->height == doctest::Approx(774.0));
++    }
++
++    SUBCASE("Old height exceeds 3/4 max height only")
++    {
++        auto res = compute_snap_off_geometry(wf::TILED_EDGES_ALL, max_geom, wa,
++            wf::geometry_t{100, 100, 900, 900});
++        REQUIRE(res.override_geometry.has_value());
++        CHECK_FALSE(res.cut_from_bottom);
++        CHECK(res.override_geometry->width == doctest::Approx(1440.0));
++        CHECK(res.override_geometry->height == doctest::Approx(774.0));
++    }
++
++    SUBCASE("Both dimensions exceed 3/4 max")
++    {
++        auto res = compute_snap_off_geometry(wf::TILED_EDGES_ALL, max_geom, wa,
++            wf::geometry_t{0, 0, 1850, 1000});
++        REQUIRE(res.override_geometry.has_value());
++        CHECK(res.override_geometry->width == doctest::Approx(1440.0));
++        CHECK(res.override_geometry->height == doctest::Approx(774.0));
++    }
++
++    SUBCASE("No previous windowed geometry falls back to 3/4 max size")
++    {
++        auto res = compute_snap_off_geometry(wf::TILED_EDGES_ALL, max_geom, wa, std::nullopt);
++        REQUIRE(res.override_geometry.has_value());
++        CHECK(res.override_geometry->width == doctest::Approx(1440.0));
++        CHECK(res.override_geometry->height == doctest::Approx(774.0));
++    }
++
++    SUBCASE("Old size at or below 3/4 max restores old unmaximized size")
++    {
++        auto exact = compute_snap_off_geometry(wf::TILED_EDGES_ALL, max_geom, wa,
++            wf::geometry_t{240, 120, 1440, 774});
++        CHECK_FALSE(exact.override_geometry.has_value());
++
++        auto smaller = compute_snap_off_geometry(wf::TILED_EDGES_ALL, max_geom, wa,
++            wf::geometry_t{240, 120, 1000, 600});
++        CHECK_FALSE(smaller.override_geometry.has_value());
++    }
++
++    SUBCASE("Odd workarea dimensions round cleanly and stay idempotent")
++    {
++        const wf::geometry_t odd_wa{0, 48, 1920, 1033};
++        // round(1033 * 0.75) = 775
++        auto at_limit = compute_snap_off_geometry(wf::TILED_EDGES_ALL, odd_wa, odd_wa,
++            wf::geometry_t{100, 100, 900, 775});
++        CHECK_FALSE(at_limit.override_geometry.has_value());
++
++        auto over_limit = compute_snap_off_geometry(wf::TILED_EDGES_ALL, odd_wa, odd_wa,
++            wf::geometry_t{100, 100, 900, 776});
++        REQUIRE(over_limit.override_geometry.has_value());
++        CHECK(over_limit.override_geometry->width == doctest::Approx(1440.0));
++        CHECK(over_limit.override_geometry->height == doctest::Approx(775.0));
++    }
++}
