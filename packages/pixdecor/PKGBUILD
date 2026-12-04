@@ -3,7 +3,7 @@
 pkgname=pixdecor
 _commit='d74909d3056565a8f2cbfbc33c6951960d486e63'
 pkgver=0.11.0.d74909d
-pkgrel=10
+pkgrel=11
 pkgdesc='Wayfire window decoration plugin for customizable titlebars, shadows, rounded corners, and symbolic SVG icons'
 arch=('x86_64')
 url='https://github.com/soreau/pixdecor'
@@ -48,7 +48,7 @@ sha256sums=(
   'be0a7975fbd5a6d4e02452ee4f0aa76a984443a3c9dba6b0e6b9af721940f1f8'
   '4a92dde960b734190b0575566c8c31c3ffea26b7e812f19115cfe3772f37cc2a'
   'a53605248a638f27211b81ccb2517b82bc2a3af5d2a7e9f7793408fdf044ad58'
-  '134f697a32628abbc4496ec6900ebbf95e41ec7ae6985a8d83dad7aac89a6e85'
+  '1bdf502f16a27445163ddcba6fa6c60550873bff5f37ba814357e538aee1ab2b'
 )
 
 prepare() {

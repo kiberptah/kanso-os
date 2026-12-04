@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""Tests for pixdecor configurable 8px resize collider and top rounded-corner grab zones."""
+"""Tests for pixdecor configurable 8px resize collider and 4-corner rounded SDF hit-testing."""
 
 from __future__ import annotations
 
 import configparser
 import hashlib
+import math
 from pathlib import Path
 import unittest
 
@@ -12,6 +13,27 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 WAYFIRE_INI = REPO_ROOT / "configs" / "skel" / ".config" / "wayfire.ini"
 PIXDECOR_PKGBUILD = REPO_ROOT / "packages" / "pixdecor" / "PKGBUILD"
 RESIZE_PATCH = REPO_ROOT / "packages" / "pixdecor" / "resize-handle-size.patch"
+
+
+def eval_rounded_box_sdf(
+    width: int,
+    height: int,
+    shadow_radius: int,
+    corner_radius: int,
+    px: float,
+    py: float,
+) -> float:
+    pad = max(0, shadow_radius) * 2.0
+    inner_x0, inner_y0 = pad, pad
+    inner_x1, inner_y1 = width - pad, height - pad
+    cx = (inner_x0 + inner_x1) * 0.5
+    cy = (inner_y0 + inner_y1) * 0.5
+    hx = (inner_x1 - inner_x0) * 0.5
+    hy = (inner_y1 - inner_y0) * 0.5
+    r = min(corner_radius + 0.5, min(hx, hy)) if corner_radius > 0 else 0.0
+    qx = abs(px - cx) - (hx - r)
+    qy = abs(py - cy) - (hy - r)
+    return math.hypot(max(qx, 0.0), max(qy, 0.0)) + min(max(qx, qy), 0.0) - r
 
 
 class TestPixdecorResizeHandleSize(unittest.TestCase):
@@ -38,7 +60,7 @@ class TestPixdecorResizeHandleSize(unittest.TestCase):
         self.assertIn('patch -Np1 -i "${srcdir}/resize-handle-size.patch"', pkgbuild)
         self.assertIn(f"'{digest}'", pkgbuild)
 
-    def test_resize_handle_patch_exposes_option_and_corner_grab(self) -> None:
+    def test_resize_handle_patch_exposes_option_and_rounded_sdf_corner_collider(self) -> None:
         patch_text = RESIZE_PATCH.read_text(encoding="utf-8")
 
         self.assertIn('<option name="resize_handle_size" type="int">', patch_text)
@@ -46,8 +68,60 @@ class TestPixdecorResizeHandleSize(unittest.TestCase):
         self.assertIn("#define MIN_RESIZE_HANDLE_SIZE 8", patch_text)
         self.assertIn("get_min_resize_handle_size", patch_text)
         self.assertIn("resize_handle_size.set_callback", patch_text)
-        self.assertIn("top_rounded_corner_resize_edges", patch_text)
+        self.assertIn("compute_rounded_frame_metrics", patch_text)
+        self.assertIn("eval_rounded_box_sdf", patch_text)
+        self.assertIn("rounded_corner_resize_edges", patch_text)
+        self.assertIn("classify_rounded_corner_input", patch_text)
+        self.assertIn("find_decoration_node_at", patch_text)
         self.assertIn("std::max(0.0, r - (min_resize_handle", patch_text)
+
+    def test_rounded_sdf_rejects_bounding_box_corners_and_hugs_curved_corners(self) -> None:
+        w, h = 1000, 600
+        shadow_radius = 4
+        corner_radius = 20
+        outer_grab = 7.0
+        inner_grab = 1.0
+
+        # Empty bounding-box corners & visible-box square corners must be rejected (> outer_grab).
+        for px, py in (
+            (2.5, 2.5),
+            (w - 2.5, 2.5),
+            (2.5, h - 2.5),
+            (w - 2.5, h - 2.5),
+            (8.5, 8.5),
+            (w - 8.5, 8.5),
+            (8.5, h - 8.5),
+            (w - 8.5, h - 8.5),
+        ):
+            self.assertGreater(
+                eval_rounded_box_sdf(w, h, shadow_radius, corner_radius, px, py),
+                outer_grab,
+            )
+
+        # Curved 45-degree corner arc (both 1px outside and 6.4px outside) must be inside the halo.
+        for px, py in (
+            (13.5, 13.5),
+            (w - 13.5, 13.5),
+            (13.5, h - 13.5),
+            (w - 13.5, h - 13.5),
+            (9.5, 9.5),
+            (w - 9.5, 9.5),
+            (9.5, h - 9.5),
+            (w - 9.5, h - 9.5),
+        ):
+            sdf = eval_rounded_box_sdf(w, h, shadow_radius, corner_radius, px, py)
+            self.assertGreater(sdf, 0.0)
+            self.assertLessEqual(sdf, outer_grab)
+
+        # 1px visible curved outline must fall in (-inner_grab, 0], while 2px inside is client interior.
+        self.assertGreater(
+            eval_rounded_box_sdf(w, h, shadow_radius, corner_radius, w - 14.5, h - 14.5),
+            -inner_grab,
+        )
+        self.assertLessEqual(
+            eval_rounded_box_sdf(w, h, shadow_radius, corner_radius, w - 15.5, h - 15.5),
+            -inner_grab,
+        )
 
 
 if __name__ == "__main__":

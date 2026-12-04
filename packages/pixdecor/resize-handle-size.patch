@@ -17,10 +17,20 @@ index f752dc3..1b85df6 100644
  				<_short>When to render the titlebar</_short>
  				<_long>When to render a titlebar with title text and buttons.</_long>
 diff --git a/src/deco-layout.cpp b/src/deco-layout.cpp
-index 7e8942b..b9bccab 100644
+index 7e8942b..5b7127f 100644
 --- a/src/deco-layout.cpp
 +++ b/src/deco-layout.cpp
-@@ -353,8 +353,9 @@ void pixdecor_layout_t::resize(int width, int height)
+@@ -311,7 +311,8 @@ wf::geometry_t pixdecor_layout_t::create_right_buttons(int width, int radius)
+ /** Regenerate layout using the new size */
+ void pixdecor_layout_t::resize(int width, int height)
+ {
+-    this->cached_width = width;
++    this->cached_width  = width;
++    this->cached_height = height;
+     wf::option_wrapper_t<int> shadow_radius{"pixdecor/shadow_radius"};
+     wf::option_wrapper_t<std::string> overlay_engine{"pixdecor/overlay_engine"};
+     wf::option_wrapper_t<bool> maximized_borders{"pixdecor/maximized_borders"};
+@@ -353,8 +354,9 @@ void pixdecor_layout_t::resize(int width, int height)
          };
      }
  
@@ -32,7 +42,7 @@ index 7e8942b..b9bccab 100644
  
      if (!maximized || maximized_borders)
      {
-@@ -364,28 +365,28 @@ void pixdecor_layout_t::resize(int width, int height)
+@@ -364,28 +366,28 @@ void pixdecor_layout_t::resize(int width, int height)
          /* Resizing edges - top */
          wf::geometry_t border_geometry =
          {0 + (radius * 2), -inverse_border + (radius * 2),
@@ -65,7 +75,7 @@ index 7e8942b..b9bccab 100644
          this->layout_areas.push_back(std::make_unique<decoration_area_t>(
              DECORATION_AREA_RESIZE_RIGHT, border_geometry));
  
-@@ -435,6 +436,7 @@ std::vector<nonstd::observer_ptr<decoration_area_t>> pixdecor_layout_t::get_rend
+@@ -435,6 +437,7 @@ std::vector<nonstd::observer_ptr<decoration_area_t>> pixdecor_layout_t::get_rend
  wf::regionf_t pixdecor_layout_t::calculate_region() const
  {
      wf::regionf_t r{};
@@ -73,7 +83,7 @@ index 7e8942b..b9bccab 100644
      for (auto& area : layout_areas)
      {
          auto g   = area->get_geometry();
-@@ -446,7 +448,7 @@ wf::regionf_t pixdecor_layout_t::calculate_region() const
+@@ -446,7 +449,7 @@ wf::regionf_t pixdecor_layout_t::calculate_region() const
  
          if (area->get_type() & DECORATION_AREA_RESIZE_BIT)
          {
@@ -82,96 +92,141 @@ index 7e8942b..b9bccab 100644
              {
                  g = wf::expand_geometry_by_margins(g, wf::decoration_margins_t{b, b, b, b});
              } else if ((area->get_type() == DECORATION_AREA_RESIZE_TOP) ||
-@@ -677,6 +679,77 @@ bool pixdecor_layout_t::is_outside_top_rounded_corner(wf::point_t point) const
+@@ -677,6 +680,108 @@ bool pixdecor_layout_t::is_outside_top_rounded_corner(wf::point_t point) const
      return false;
  }
  
-+uint32_t pixdecor_layout_t::top_rounded_corner_resize_edges(wf::point_t point) const
++rounded_frame_metrics_t compute_rounded_frame_metrics(
++    int width, int height, const pixdecor_theme_t& theme)
 +{
-+    wf::option_wrapper_t<bool> maximized_borders{"pixdecor/maximized_borders"};
-+    if ((theme.is_maximized() && !maximized_borders) || cached_width <= 0)
++    rounded_frame_metrics_t m{};
++    if (width <= 0 || height <= 0)
 +    {
-+        return 0;
++        return m;
 +    }
 +
 +    wf::option_wrapper_t<std::string> overlay_engine{"pixdecor/overlay_engine"};
 +    wf::option_wrapper_t<int> rounded_corner_radius{"pixdecor/rounded_corner_radius"};
-+    if (std::string(overlay_engine) != "rounded_corners" || int(rounded_corner_radius) <= 0)
++    wf::option_wrapper_t<int> shadow_radius{"pixdecor/shadow_radius"};
++    wf::option_wrapper_t<bool> maximized_shadows{"pixdecor/maximized_shadows"};
++    wf::option_wrapper_t<bool> maximized_rounded_corners{"pixdecor/maximized_rounded_corners"};
++
++    const bool maximized = theme.is_maximized();
++    const bool is_rc = (std::string(overlay_engine) == "rounded_corners");
++    const double pad = (is_rc && (!maximized || bool(maximized_shadows)))
++        ? static_cast<double>(std::max(0, int(shadow_radius)) * 2) : 0.0;
++
++    m.inner_x0 = pad;
++    m.inner_y0 = pad;
++    m.inner_x1 = static_cast<double>(width) - pad;
++    m.inner_y1 = static_cast<double>(height) - pad;
++    if (m.inner_x1 <= m.inner_x0 || m.inner_y1 <= m.inner_y0)
++    {
++        return m;
++    }
++
++    m.cx = (m.inner_x0 + m.inner_x1) * 0.5;
++    m.cy = (m.inner_y0 + m.inner_y1) * 0.5;
++    m.hx = (m.inner_x1 - m.inner_x0) * 0.5;
++    m.hy = (m.inner_y1 - m.inner_y0) * 0.5;
++
++    const bool round_this_view = is_rc && (!maximized || bool(maximized_rounded_corners));
++    const int crad = round_this_view ? std::max(0, int(rounded_corner_radius)) : 0;
++    m.corner_r = (crad > 0)
++        ? std::min(static_cast<double>(crad) + 0.5, std::min(m.hx, m.hy)) : 0.0;
++
++    const int border_sz  = std::max(0, theme.get_border_size());
++    const int min_handle = theme.get_min_resize_handle_size();
++    const double desired_outer = static_cast<double>(min_handle - std::min(border_sz, min_handle));
++    m.border_size = static_cast<double>(border_sz);
++    m.outer_grab  = std::min(pad, desired_outer);
++    m.valid = true;
++    return m;
++}
++
++double eval_rounded_box_sdf(const rounded_frame_metrics_t& m, double px, double py)
++{
++    const double qx = std::abs(px - m.cx) - (m.hx - m.corner_r);
++    const double qy = std::abs(py - m.cy) - (m.hy - m.corner_r);
++    const double ox = std::max(qx, 0.0);
++    const double oy = std::max(qy, 0.0);
++    return std::hypot(ox, oy) + std::min(std::max(qx, qy), 0.0) - m.corner_r;
++}
++
++uint32_t pixdecor_layout_t::rounded_corner_resize_edges(wf::point_t point) const
++{
++    wf::option_wrapper_t<bool> maximized_borders{"pixdecor/maximized_borders"};
++    if (theme.is_maximized() && !maximized_borders)
 +    {
 +        return 0;
 +    }
 +
-+    wf::option_wrapper_t<int> shadow_radius{"pixdecor/shadow_radius"};
-+    wf::option_wrapper_t<bool> maximized_shadows{"pixdecor/maximized_shadows"};
-+    const double pad = (!theme.is_maximized() || maximized_shadows)
-+        ? static_cast<double>(std::max(0, int(shadow_radius)) * 2) : 0.0;
-+    const double inner_x0 = pad;
-+    const double inner_y0 = pad;
-+    const double inner_x1 = static_cast<double>(cached_width) - pad;
-+    const double r = std::min(static_cast<double>(int(rounded_corner_radius)) + 0.5,
-+        std::max(0.0, (inner_x1 - inner_x0) * 0.5));
-+    if (r <= 0.0 || point.y >= inner_y0 + r)
++    const auto m = compute_rounded_frame_metrics(cached_width, cached_height, theme);
++    if (!m.valid || m.corner_r <= 0.0)
 +    {
 +        return 0;
 +    }
 +
 +    const double px = static_cast<double>(point.x) + 0.5;
 +    const double py = static_cast<double>(point.y) + 0.5;
-+
-+    if (px > inner_x1 - r && py < inner_y0 + r)
++    const double qx = std::abs(px - m.cx) - (m.hx - m.corner_r);
++    const double qy = std::abs(py - m.cy) - (m.hy - m.corner_r);
++    if (qx <= 0.0 || qy <= 0.0)
 +    {
-+        const double dx = px - (inner_x1 - r);
-+        const double dy = (inner_y0 + r) - py;
-+        if ((dx * dx + dy * dy) > (r * r))
-+        {
-+            if (dy >= 2.0 * dx)
-+            {
-+                return WLR_EDGE_TOP;
-+            }
-+            if (dx >= 2.0 * dy)
-+            {
-+                return WLR_EDGE_RIGHT;
-+            }
-+            return WLR_EDGE_TOP | WLR_EDGE_RIGHT;
-+        }
++        return 0;
 +    }
 +
-+    if (px < inner_x0 + r && py < inner_y0 + r)
++    const double sdf = std::hypot(qx, qy) - m.corner_r;
++    const double inner_grab = std::min(m.border_size, 1.0);
++    if (sdf <= -inner_grab || sdf > (m.outer_grab + 0.75))
 +    {
-+        const double dx = (inner_x0 + r) - px;
-+        const double dy = (inner_y0 + r) - py;
-+        if ((dx * dx + dy * dy) > (r * r))
-+        {
-+            if (dy >= 2.0 * dx)
-+            {
-+                return WLR_EDGE_TOP;
-+            }
-+            if (dx >= 2.0 * dy)
-+            {
-+                return WLR_EDGE_LEFT;
-+            }
-+            return WLR_EDGE_TOP | WLR_EDGE_LEFT;
-+        }
++        return 0;
 +    }
 +
-+    return 0;
++    const uint32_t h_edge = (px < m.cx) ? WLR_EDGE_LEFT : WLR_EDGE_RIGHT;
++    const uint32_t v_edge = (py < m.cy) ? WLR_EDGE_TOP : WLR_EDGE_BOTTOM;
++
++    if (qy >= 2.0 * qx)
++    {
++        return v_edge;
++    }
++    if (qx >= 2.0 * qy)
++    {
++        return h_edge;
++    }
++
++    return v_edge | h_edge;
 +}
 +
  /**
   * Find the layout area at the given coordinates, if any
   * @return The layout area or null on failure
-@@ -684,7 +757,9 @@ bool pixdecor_layout_t::is_outside_top_rounded_corner(wf::point_t point) const
+@@ -684,7 +789,23 @@ bool pixdecor_layout_t::is_outside_top_rounded_corner(wf::point_t point) const
  nonstd::observer_ptr<decoration_area_t> pixdecor_layout_t::find_area_at(
      wf::point_t point)
  {
 -    const bool outside_corner = is_outside_top_rounded_corner(point);
++    wf::option_wrapper_t<bool> maximized_borders{"pixdecor/maximized_borders"};
++    const auto rounded_metrics = compute_rounded_frame_metrics(cached_width, cached_height, theme);
++    if ((!theme.is_maximized() || bool(maximized_borders)) &&
++        rounded_metrics.valid && (rounded_metrics.corner_r > 0.0))
++    {
++        const double sdf = eval_rounded_box_sdf(rounded_metrics,
++            static_cast<double>(point.x) + 0.5, static_cast<double>(point.y) + 0.5);
++        if (sdf > (rounded_metrics.outer_grab + 0.75))
++        {
++            return nullptr;
++        }
++    }
++
 +    const bool outside_corner   = is_outside_top_rounded_corner(point);
 +    const int min_resize_handle = theme.get_min_resize_handle_size();
++    const uint32_t corner_edges = rounded_corner_resize_edges(point);
 +    nonstd::observer_ptr<decoration_area_t> top_resize_area = nullptr;
  
      for (auto& area : this->layout_areas)
      {
-@@ -700,9 +775,14 @@ nonstd::observer_ptr<decoration_area_t> pixdecor_layout_t::find_area_at(
+@@ -700,9 +821,14 @@ nonstd::observer_ptr<decoration_area_t> pixdecor_layout_t::find_area_at(
              continue;
          }
  
@@ -187,12 +242,12 @@ index 7e8942b..b9bccab 100644
              {
                  g = wf::expand_geometry_by_margins(g, wf::decoration_margins_t{b, b, b, b});
              } else if ((area->get_type() == DECORATION_AREA_RESIZE_TOP) ||
-@@ -721,12 +801,23 @@ nonstd::observer_ptr<decoration_area_t> pixdecor_layout_t::find_area_at(
+@@ -721,12 +847,23 @@ nonstd::observer_ptr<decoration_area_t> pixdecor_layout_t::find_area_at(
              g.height += b;
          }
  
-+        if ((area->get_type() == DECORATION_AREA_SHADOW) && outside_corner &&
-+            top_resize_area && (top_rounded_corner_resize_edges(point) != 0))
++        if ((area->get_type() == DECORATION_AREA_SHADOW) &&
++            top_resize_area && (corner_edges != 0))
 +        {
 +            return top_resize_area;
 +        }
@@ -203,7 +258,7 @@ index 7e8942b..b9bccab 100644
          }
      }
  
-+    if (outside_corner && top_resize_area && (top_rounded_corner_resize_edges(point) != 0))
++    if (top_resize_area && (corner_edges != 0))
 +    {
 +        return top_resize_area;
 +    }
@@ -211,9 +266,24 @@ index 7e8942b..b9bccab 100644
      for (auto& area : this->layout_areas)
      {
          auto g = area->get_geometry();
-@@ -761,16 +852,15 @@ uint32_t pixdecor_layout_t::calculate_resize_edges() const
+@@ -760,17 +897,30 @@ uint32_t pixdecor_layout_t::calculate_resize_edges() const
+ {
      wf::option_wrapper_t<int> shadow_radius{"pixdecor/shadow_radius"};
      wf::option_wrapper_t<std::string> overlay_engine{"pixdecor/overlay_engine"};
++    wf::option_wrapper_t<bool> maximized_borders{"pixdecor/maximized_borders"};
++    const auto rounded_metrics = compute_rounded_frame_metrics(cached_width, cached_height, theme);
++    if ((!theme.is_maximized() || bool(maximized_borders)) &&
++        rounded_metrics.valid && (rounded_metrics.corner_r > 0.0))
++    {
++        const double sdf = eval_rounded_box_sdf(rounded_metrics,
++            static_cast<double>(this->current_input.x) + 0.5,
++            static_cast<double>(this->current_input.y) + 0.5);
++        if (sdf > (rounded_metrics.outer_grab + 0.75))
++        {
++            return 0;
++        }
++    }
++
      int radius     = (std::string(overlay_engine) == "rounded_corners") ? int(shadow_radius) : 0;
 +    const int min_resize_handle = theme.get_min_resize_handle_size();
      uint32_t edges = 0;
@@ -230,7 +300,7 @@ index 7e8942b..b9bccab 100644
              {
                  g = wf::expand_geometry_by_margins(g, wf::decoration_margins_t{b, b, b, b});
              } else if ((area->get_type() == DECORATION_AREA_RESIZE_TOP) ||
-@@ -784,7 +874,7 @@ uint32_t pixdecor_layout_t::calculate_resize_edges() const
+@@ -784,7 +934,7 @@ uint32_t pixdecor_layout_t::calculate_resize_edges() const
              }
          }
  
@@ -239,11 +309,11 @@ index 7e8942b..b9bccab 100644
          {
              g.height /= 2;
          }
-@@ -798,20 +888,22 @@ uint32_t pixdecor_layout_t::calculate_resize_edges() const
+@@ -798,20 +948,22 @@ uint32_t pixdecor_layout_t::calculate_resize_edges() const
          }
      }
  
-+    edges |= top_rounded_corner_resize_edges(this->current_input);
++    edges |= rounded_corner_resize_edges(this->current_input);
 +
      return edges;
  }
@@ -265,21 +335,59 @@ index 7e8942b..b9bccab 100644
          wlr_xcursor_get_resize_name((wlr_edges)edges) : "default";
      wf::get_core().set_cursor(cursor_name);
 diff --git a/src/deco-layout.hpp b/src/deco-layout.hpp
-index 885c757..3b398f1 100644
+index 885c757..9d1b93a 100644
 --- a/src/deco-layout.hpp
 +++ b/src/deco-layout.hpp
-@@ -203,6 +203,9 @@ class pixdecor_layout_t
+@@ -72,6 +72,27 @@ struct decoration_area_t
+ };
+ 
+ 
++struct rounded_frame_metrics_t
++{
++    bool valid = false;
++    double inner_x0 = 0.0;
++    double inner_y0 = 0.0;
++    double inner_x1 = 0.0;
++    double inner_y1 = 0.0;
++    double cx = 0.0;
++    double cy = 0.0;
++    double hx = 0.0;
++    double hy = 0.0;
++    double corner_r = 0.0;
++    double border_size = 0.0;
++    double outer_grab = 0.0;
++};
++
++rounded_frame_metrics_t compute_rounded_frame_metrics(
++    int width, int height, const pixdecor_theme_t& theme);
++
++double eval_rounded_box_sdf(const rounded_frame_metrics_t& m, double px, double py);
++
+ /**
+  * Action which needs to be taken in response to an input event
+  */
+@@ -172,7 +193,8 @@ class pixdecor_layout_t
+ 
+     std::vector<std::unique_ptr<decoration_area_t>> layout_areas;
+     wf::geometry_t cached_titlebar;
+-    int cached_width = 0;
++    int cached_width  = 0;
++    int cached_height = 0;
+ 
+     bool is_grabbed = false;
+     /* Position where the grab has started */
+@@ -203,6 +225,9 @@ class pixdecor_layout_t
  
      /** @return True when @point lies in the clipped-out outside of a top rounded corner */
      bool is_outside_top_rounded_corner(wf::point_t point) const;
 +
-+    /** @return Resize edges when @point lies outside a top rounded corner */
-+    uint32_t top_rounded_corner_resize_edges(wf::point_t point) const;
++    /** @return Resize edges when @point lies in the border/outer grab halo of any rounded corner */
++    uint32_t rounded_corner_resize_edges(wf::point_t point) const;
  };
  }
  }
 diff --git a/src/deco-subsurface.cpp b/src/deco-subsurface.cpp
-index 40495a5..09cda9f 100644
+index 40495a5..d4c3b98 100644
 --- a/src/deco-subsurface.cpp
 +++ b/src/deco-subsurface.cpp
 @@ -241,10 +241,11 @@ class simple_decoration_node_t : public wf::scene::node_t, public wf::pointer_in
@@ -295,7 +403,27 @@ index 40495a5..09cda9f 100644
          wf::pointf_t local = at - wf::pointf_t{get_offset()};
          if (auto view = _view.lock())
          {
-@@ -521,8 +522,11 @@ class simple_decoration_node_t : public wf::scene::node_t, public wf::pointer_in
+@@ -255,6 +256,19 @@ class simple_decoration_node_t : public wf::scene::node_t, public wf::pointer_in
+ 
+             if (deco_region.contains_pointf(local))
+             {
++                if (!maximized || maximized_borders)
++                {
++                    const auto m = compute_rounded_frame_metrics(size.width, size.height, theme);
++                    if (m.valid && m.corner_r > 0.0)
++                    {
++                        const double sdf = eval_rounded_box_sdf(m, local.x, local.y);
++                        if (sdf > m.outer_grab)
++                        {
++                            return {};
++                        }
++                    }
++                }
++
+                 return wf::scene::input_node_t{
+                     .node = this,
+                     .local_coords = local,
+@@ -521,8 +535,11 @@ class simple_decoration_node_t : public wf::scene::node_t, public wf::pointer_in
              return;
          }
  
@@ -308,6 +436,78 @@ index 40495a5..09cda9f 100644
          const auto off = get_offset();
          const double side = static_cast<double>(-off.x);
          const double top  = static_cast<double>(-off.y);
+@@ -672,6 +689,47 @@ void simple_decorator_t::update_decoration_size()
+     deco->update_decoration_size();
+ }
+ 
++simple_decorator_t::rounded_input_region_t simple_decorator_t::classify_rounded_corner_input(
++    const wf::pointf_t& surface_local) const
++{
++    if (!deco || !view)
++    {
++        return ROUNDED_INPUT_PASSTHROUGH;
++    }
++
++    const wf::pointf_t local = surface_local - wf::pointf_t{deco->get_offset()};
++    const auto m = compute_rounded_frame_metrics(deco->size.width, deco->size.height, deco->theme);
++    if (!m.valid || m.corner_r <= 0.0)
++    {
++        return ROUNDED_INPUT_PASSTHROUGH;
++    }
++
++    const double sdf = eval_rounded_box_sdf(m, local.x, local.y);
++    if (sdf > m.outer_grab)
++    {
++        return ROUNDED_INPUT_OUTSIDE;
++    }
++
++    const double inner_grab = std::min(m.border_size, 1.0);
++    if (sdf > -inner_grab)
++    {
++        return ROUNDED_INPUT_DECO_BORDER;
++    }
++
++    return ROUNDED_INPUT_PASSTHROUGH;
++}
++
++std::optional<wf::scene::input_node_t> simple_decorator_t::find_decoration_node_at(
++    const wf::pointf_t& surface_local) const
++{
++    if (!deco)
++    {
++        return {};
++    }
++
++    return deco->find_node_at(surface_local);
++}
++
+ void simple_decorator_t::update_colors()
+ {
+     deco->theme.update_colors();
+diff --git a/src/deco-subsurface.hpp b/src/deco-subsurface.hpp
+index 8f56e00..edf99ab 100644
+--- a/src/deco-subsurface.hpp
++++ b/src/deco-subsurface.hpp
+@@ -46,10 +46,19 @@ class simple_decorator_t : public wf::custom_data_t
+     wf::signal::connection_t<wf::view_mapped_signal> on_view_mapped;
+ 
+   public:
++    enum rounded_input_region_t
++    {
++        ROUNDED_INPUT_PASSTHROUGH,
++        ROUNDED_INPUT_DECO_BORDER,
++        ROUNDED_INPUT_OUTSIDE,
++    };
++
+     void update_colors();
+     void effect_updated();
+     void recreate_frame();
+     void update_decoration_size();
++    rounded_input_region_t classify_rounded_corner_input(const wf::pointf_t& surface_local) const;
++    std::optional<wf::scene::input_node_t> find_decoration_node_at(const wf::pointf_t& surface_local) const;
+     simple_decorator_t(wayfire_toplevel_view view);
+     ~simple_decorator_t();
+     wf::decoration_margins_t get_margins(const wf::toplevel_state_t& state);
 diff --git a/src/deco-theme.cpp b/src/deco-theme.cpp
 index 895a5f4..2d8204d 100644
 --- a/src/deco-theme.cpp
@@ -380,3 +580,43 @@ index 5225ea7..847778f 100644
          effect_type.set_callback([=] {option_changed_cb(false, false);});
          overlay_engine.set_callback([=]
          {
+diff --git a/src/rounded-corners.hpp b/src/rounded-corners.hpp
+index 407adad..4bc5be1 100644
+--- a/src/rounded-corners.hpp
++++ b/src/rounded-corners.hpp
+@@ -425,6 +425,35 @@ class pixdecor_rounded_corners_t : public wf::scene::transformer_base_node_t
+     {
+         instances.push_back(std::make_unique<render_instance_t>(this, push_damage, shown_on));
+     }
++
++    std::optional<wf::scene::input_node_t> find_node_at(const wf::pointf_t& at) override
++    {
++        if (auto toplevel = _view.lock())
++        {
++            auto deco = toplevel->toplevel()->get_data<simple_decorator_t>();
++            const bool shaded = toplevel->get_transformed_node() &&
++                toplevel->get_transformed_node()->get_transformer("pixdecor_shade");
++            if (deco && !shaded && !toplevel->toplevel()->current().fullscreen)
++            {
++                const bool maximized = (toplevel->pending_tiled_edges() != 0);
++                if (!maximized || bool(maximized_borders))
++                {
++                    const auto surface_local = toplevel->get_surface_root_node()->to_local(at);
++                    const auto hit = deco->classify_rounded_corner_input(surface_local);
++                    if (hit == simple_decorator_t::ROUNDED_INPUT_OUTSIDE)
++                    {
++                        return {};
++                    }
++                    if (hit == simple_decorator_t::ROUNDED_INPUT_DECO_BORDER)
++                    {
++                        return deco->find_decoration_node_at(surface_local);
++                    }
++                }
++            }
++        }
++
++        return floating_inner_node_t::find_node_at(at);
++    }
+ };
+ }
+ }
