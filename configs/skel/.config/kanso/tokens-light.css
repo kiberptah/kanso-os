@@ -4,7 +4,7 @@
  */
 
 @define-color kanso_bg           rgba(246, 246, 246, 0.50);
-@define-color kanso_bg_elevated  rgba(236, 236, 236, 0.00);
+@define-color kanso_bg_elevated  rgba(236, 236, 236, 0.20);
 @define-color kanso_bg_popover   rgba(250, 250, 250, 0.60);
 @define-color kanso_bg_bar       rgba(242, 242, 242, 0.48);
 @define-color kanso_border       rgba(0, 0, 0, 0.11);
