@@ -840,7 +840,7 @@ diff -ruN a/src/gui/taskbarpopup.h b/src/gui/taskbarpopup.h
 diff -ruN a/src/gui/winpreview.c b/src/gui/winpreview.c
 --- a/src/gui/winpreview.c	1969-12-31 19:00:00.000000000 -0500
 +++ b/src/gui/winpreview.c	2026-12-02 20:14:38.465826264 -0500
-@@ -0,0 +1,2108 @@
+@@ -0,0 +1,2170 @@
 +/* This entire file is licensed under GNU General Public License v3.0
 + *
 + * Kanso OS — Live graphical hover window preview popover for sfwbar.
@@ -881,6 +881,9 @@ diff -ruN a/src/gui/winpreview.c b/src/gui/winpreview.c
 +  gpointer win_uid;
 +  gboolean orig_minimized;
 +  gboolean gl_failed;
++  gboolean thumb_drawn;
++  gint thumb_w;
++  gint thumb_h;
 +  GtkWidget *event_box;
 +  GtkWidget *card_box;
 +  GtkWidget *title_lbl;
@@ -2071,8 +2074,12 @@ diff -ruN a/src/gui/winpreview.c b/src/gui/winpreview.c
 +  for(iter = active_cards; iter; iter = g_list_next(iter))
 +  {
 +    preview_card_t *card = iter->data;
-+    if(card && card->gl_view)
-+      winpreview_gl_view_detach(card->gl_view);
++    if(card)
++    {
++      card->thumb_drawn = FALSE;
++      if(card->gl_view)
++        winpreview_gl_view_detach(card->gl_view);
++    }
 +  }
 +}
 +
@@ -2191,10 +2198,13 @@ diff -ruN a/src/gui/winpreview.c b/src/gui/winpreview.c
 +    return FALSE;
 +  if(!gtk_widget_get_visible(preview_win) || !gtk_widget_get_mapped(preview_win))
 +    return FALSE;
++  if(!in_draw && !card->thumb_drawn)
++    return FALSE;
 +
 +  aw = gtk_widget_get_allocated_width(card->thumb_area);
 +  ah = gtk_widget_get_allocated_height(card->thumb_area);
-+  if(aw <= 0 || ah <= 0)
++  /* Reject GTK3's initial 1x1 unallocated widget geometry before layout */
++  if(aw < 16 || ah < 16)
 +    return FALSE;
 +
 +  if(!gtk_widget_translate_coordinates(card->thumb_area, preview_win,
@@ -2211,6 +2221,33 @@ diff -ruN a/src/gui/winpreview.c b/src/gui/winpreview.c
 +  return TRUE;
 +}
 +
++static gboolean preview_card_present_gl ( preview_card_t *card,
++    const ext_capture_dmabuf_t *dmabuf, gboolean in_draw,
++    gboolean trigger_fallback )
++{
++  gboolean was_presented;
++
++  if(!card || !card->gl_view || card->gl_failed || !dmabuf)
++    return FALSE;
++
++  was_presented = winpreview_gl_view_has_presented(card->gl_view);
++  if(!winpreview_gl_view_present(card->gl_view, dmabuf))
++  {
++    card->gl_failed = TRUE;
++    winpreview_gl_view_free(card->gl_view);
++    card->gl_view = NULL;
++    if(trigger_fallback && card->capture)
++      ext_capture_fallback_shm(card->capture);
++    return FALSE;
++  }
++
++  if(!in_draw)
++    winpreview_wl_flush();
++  if(!was_presented && !in_draw && card->thumb_area)
++    gtk_widget_queue_draw(card->thumb_area);
++  return TRUE;
++}
++
 +static gboolean preview_thumb_draw_cb ( GtkWidget *area, cairo_t *cr,
 +    gpointer data )
 +{
@@ -2218,8 +2255,10 @@ diff -ruN a/src/gui/winpreview.c b/src/gui/winpreview.c
 +  gint aw = gtk_widget_get_allocated_width(area);
 +  gint ah = gtk_widget_get_allocated_height(area);
 +
-+  if(aw <= 0 || ah <= 0)
++  if(aw < 16 || ah < 16)
 +    return FALSE;
++
++  card->thumb_drawn = TRUE;
 +
 +  if(card->gl_view && !card->gl_failed)
 +  {
@@ -2229,13 +2268,8 @@ diff -ruN a/src/gui/winpreview.c b/src/gui/winpreview.c
 +      {
 +        const ext_capture_dmabuf_t *dmabuf =
 +            ext_capture_get_latest_dmabuf(card->capture);
-+        if(dmabuf && !winpreview_gl_view_present(card->gl_view, dmabuf))
-+        {
-+          card->gl_failed = TRUE;
-+          winpreview_gl_view_free(card->gl_view);
-+          card->gl_view = NULL;
-+          ext_capture_fallback_shm(card->capture);
-+        }
++        if(dmabuf)
++          preview_card_present_gl(card, dmabuf, TRUE, TRUE);
 +      }
 +      if(card->gl_view && winpreview_gl_view_has_presented(card->gl_view))
 +        return TRUE;
@@ -2285,9 +2319,14 @@ diff -ruN a/src/gui/winpreview.c b/src/gui/winpreview.c
 +  preview_card_t *card = data;
 +  gint scale_factor;
 +
-+  if(!card || !alloc || alloc->width <= 0 || alloc->height <= 0)
++  if(!card || !alloc || alloc->width < 16 || alloc->height < 16)
 +    return;
-+  if(!g_list_find(active_cards, card) || !card->capture)
++  if(!g_list_find(active_cards, card))
++    return;
++
++  card->thumb_w = alloc->width;
++  card->thumb_h = alloc->height;
++  if(!card->capture)
 +    return;
 +
 +  scale_factor = preview_win ?
@@ -2300,7 +2339,7 @@ diff -ruN a/src/gui/winpreview.c b/src/gui/winpreview.c
 +    const ext_capture_dmabuf_t *dmabuf =
 +        ext_capture_get_latest_dmabuf(card->capture);
 +    if(dmabuf)
-+      winpreview_gl_view_present(card->gl_view, dmabuf);
++      preview_card_present_gl(card, dmabuf, FALSE, TRUE);
 +  }
 +}
 +
@@ -2323,30 +2362,23 @@ diff -ruN a/src/gui/winpreview.c b/src/gui/winpreview.c
 +    gpointer data )
 +{
 +  preview_card_t *card = data;
-+  gboolean was_presented;
 +
 +  if(!g_list_find(active_cards, card))
 +    return FALSE;
 +  if(!card->gl_view || card->gl_failed)
 +    return FALSE;
 +
-+  /* If preview_win is not yet mapped/allocated, keep DMA-BUF active;
-+   * preview_thumb_draw_cb / alloc will present the cached frame once ready. */
++  /* If preview_win has not painted its first configured frame yet, keep
++   * DMA-BUF active and queue a draw so preview_thumb_draw_cb presents the
++   * cached frame once layout is complete. */
 +  if(!preview_card_sync_gl(card, FALSE))
-+    return TRUE;
-+
-+  was_presented = winpreview_gl_view_has_presented(card->gl_view);
-+  if(!winpreview_gl_view_present(card->gl_view, dmabuf))
 +  {
-+    card->gl_failed = TRUE;
-+    winpreview_gl_view_free(card->gl_view);
-+    card->gl_view = NULL;
-+    return FALSE;
++    if(card->thumb_area)
++      gtk_widget_queue_draw(card->thumb_area);
++    return TRUE;
 +  }
 +
-+  if(!was_presented && card->thumb_area)
-+    gtk_widget_queue_draw(card->thumb_area);
-+  return TRUE;
++  return preview_card_present_gl(card, dmabuf, FALSE, FALSE);
 +}
 +
 +static gboolean winpreview_scroll_pointer_still_locked ( GtkWidget *w,
@@ -2502,7 +2534,6 @@ diff -ruN a/src/gui/winpreview.c b/src/gui/winpreview.c
 +  GtkWidget *header, *icon, *close_btn, *close_img;
 +  gchar *appid;
 +  gint thumb_w = WINPREVIEW_DEFAULT_W, thumb_h = WINPREVIEW_DEFAULT_H;
-+  gint scale_factor;
 +
 +  card = g_malloc0(sizeof(*card));
 +  card->win_uid = win->uid;
@@ -2605,7 +2636,8 @@ diff -ruN a/src/gui/winpreview.c b/src/gui/winpreview.c
 +
 +  if(card->thumb_area)
 +  {
-+    scale_factor = MAX(1, gtk_widget_get_scale_factor(preview_win));
++    card->thumb_w = thumb_w;
++    card->thumb_h = thumb_h;
 +    if(ext_capture_dmabuf_is_available() && winpreview_gl_is_available())
 +    {
 +      card->gl_view = winpreview_gl_view_new();
@@ -2613,8 +2645,34 @@ diff -ruN a/src/gui/winpreview.c b/src/gui/winpreview.c
 +        winpreview_gl_view_set_opacity(card->gl_view,
 +            (win->state & WS_MINIMIZED) ? 0.85 : 1.0);
 +    }
++  }
++}
++
++static void winpreview_start_captures ( void )
++{
++  GList *iter;
++  gint scale_factor;
++
++  if(!preview_win || !gtk_widget_get_visible(preview_win) || !active_cards)
++    return;
++
++  scale_factor = MAX(1, gtk_widget_get_scale_factor(preview_win));
++  for(iter = active_cards; iter; iter = g_list_next(iter))
++  {
++    preview_card_t *card = iter->data;
++    window_t *win;
++    gint tw, th;
++
++    if(!card || !card->thumb_area || card->capture)
++      continue;
++    win = wintree_from_id(card->win_uid);
++    if(!win)
++      continue;
++
++    tw = (card->thumb_w >= 16) ? card->thumb_w : WINPREVIEW_DEFAULT_W;
++    th = (card->thumb_h >= 16) ? card->thumb_h : WINPREVIEW_DEFAULT_H;
 +    card->capture = ext_capture_start(win,
-+        thumb_w * scale_factor, thumb_h * scale_factor,
++        tw * scale_factor, th * scale_factor,
 +        preview_card_frame_cb,
 +        card->gl_view ? preview_card_dmabuf_cb : NULL,
 +        card);
@@ -2805,6 +2863,10 @@ diff -ruN a/src/gui/winpreview.c b/src/gui/winpreview.c
 +  }
 +  else
 +    popup_show(anchor, preview_win, seat);
++
++  /* Start Wayland capture sessions after gtk_widget_show() completes its
++   * layer-shell configure roundtrip so frames cannot race pre-layout state. */
++  winpreview_start_captures();
 +}
 +
 +static gboolean winpreview_is_shown_for ( GtkWidget *anchor )
@@ -2952,7 +3014,7 @@ diff -ruN a/src/gui/winpreview.c b/src/gui/winpreview.c
 diff -ruN a/src/gui/winpreview-gl.c b/src/gui/winpreview-gl.c
 --- a/src/gui/winpreview-gl.c	1969-12-31 19:00:00.000000000 -0500
 +++ b/src/gui/winpreview-gl.c	2026-12-02 20:11:33.647202872 -0500
-@@ -0,0 +1,1065 @@
+@@ -0,0 +1,1068 @@
 +/* This entire file is licensed under GNU General Public License v3.0
 + *
 + * Kanso OS — Zero-copy DMA-BUF Wayland EGL subsurface renderer for live
@@ -3700,6 +3762,9 @@ diff -ruN a/src/gui/winpreview-gl.c b/src/gui/winpreview-gl.c
 +    view->width = width;
 +    view->height = height;
 +    view->scale = scale;
++    view->presented = FALSE;
++    if(parent_needs_commit)
++      *parent_needs_commit = TRUE;
 +  }
 +
 +  return TRUE;

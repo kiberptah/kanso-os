@@ -23,12 +23,15 @@
 #   - showdesktop-wayfire-ipc.patch: route both the Show Desktop corner widget
 #     and taskbar context menu Show Desktop action through Wayfire's unified
 #     wm-actions/toggle_showdesktop IPC handler
+#   - taskbar-edge-hover.patch: forward hover, tooltip, window-preview, and
+#     drag-reorder events across BaseWidget outer screen-edge margins into
+#     wrapped GtkButton children so screen-edge clicks and highlights match
 # Note: Rework/drop window-previews.patch (and taskbar-dnd.patch) if upstream sfwbar
 # implements native live hover previews / Wayland live drag-reordering.
 
 pkgname=sfwbar
 pkgver=1.0_beta17
-pkgrel=1.31
+pkgrel=1.32
 pkgdesc='S* Floating Window taskBar with Kanso OS live drag-reorder, hover window previews, and pinned apps'
 arch=('x86_64')
 url='https://github.com/LBCrion/sfwbar'
@@ -69,11 +72,12 @@ source=(
   'sni-pixmap.patch'
   'taskbar-minimize-rect.patch'
   'showdesktop-wayfire-ipc.patch'
+  'taskbar-edge-hover.patch'
 )
 sha256sums=(
   'a4915bc7dd0873c45d0d6b01b070e39a91fd16cfadf730d6a9e48db68a8cd09e'
   '529eba909b8fc3b27fd17e155310bb935e18be30358f9e162481e189006d3727'
-  'e648b37e8e94286608924c0e2d07d41f4398c5aa9fbb9e9e0494dded7e7b94d9'
+  'cfee0d71521e3a06f8d2e690d769b5b44a789824bc58114045d7f5c30917edf6'
   '403690f1f9218cce02a2b8f54174317bbfcba880f3dfa29afdc505b4cf142cf3'
   'ea6f2f77cfd3920be86357981c6d1d8259fd51398035628857a0e38ef0407bf4'
   'e2cbdf7b658363ab7a81eb9c03de9714eab37923823f323bd353940d3a4b84a2'
@@ -82,6 +86,7 @@ sha256sums=(
   '03c3ef88d85faf7ba2f7d058da17194b9f47b2c862ef25c1b96bc22adcac36fc'
   'efd32b2029f3dccf2113ff1f1f9ff0b690b7c12b46ccacb93e910387b16fba2d'
   'b92992240546343aa79f33ca5353d48b1f4ba72aa6e0236b32d171022a20f4b2'
+  'cade60f22909785ac26c128c33b52706e821f1560ca847d66e1d63094d572306'
 )
 
 prepare() {
@@ -97,6 +102,7 @@ prepare() {
   patch -Np1 -i "${srcdir}/sni-pixmap.patch"
   patch -Np1 -i "${srcdir}/taskbar-minimize-rect.patch"
   patch -Np1 -i "${srcdir}/showdesktop-wayfire-ipc.patch"
+  patch -Np1 -i "${srcdir}/taskbar-edge-hover.patch"
 }
 
 build() {

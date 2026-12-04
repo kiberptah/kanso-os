@@ -1,0 +1,788 @@
+diff -ruN a/src/gui/basewidget.c b/src/gui/basewidget.c
+--- a/src/gui/basewidget.c	2026-12-04 12:01:39.903202421 -0500
++++ b/src/gui/basewidget.c	2026-12-04 12:11:44.881772925 -0500
+@@ -41,6 +41,140 @@
+ static GThreadPool *pool;
+ static gint base_widget_double_click_time;
+ 
++static void base_widget_hover_sync ( GtkWidget *self )
++{
++  BaseWidgetPrivate *priv;
++
++  g_return_if_fail(IS_BASE_WIDGET(self));
++  priv = base_widget_get_instance_private(BASE_WIDGET(self));
++
++  if(!priv->hover_btn || !GTK_IS_WIDGET(priv->hover_btn))
++    return;
++
++  if(priv->hover_self || priv->hover_child)
++    gtk_widget_set_state_flags(priv->hover_btn, GTK_STATE_FLAG_PRELIGHT, FALSE);
++  else
++    gtk_widget_unset_state_flags(priv->hover_btn, GTK_STATE_FLAG_PRELIGHT);
++}
++
++static void base_widget_hover_reset ( GtkWidget *self )
++{
++  BaseWidgetPrivate *priv;
++
++  g_return_if_fail(IS_BASE_WIDGET(self));
++  priv = base_widget_get_instance_private(BASE_WIDGET(self));
++
++  if(!priv->hover_self && !priv->hover_child)
++    return;
++  priv->hover_self = FALSE;
++  priv->hover_child = FALSE;
++  base_widget_hover_sync(self);
++}
++
++static gboolean base_widget_btn_enter_cb ( GtkWidget *btn,
++    GdkEventCrossing *ev, gpointer data )
++{
++  GtkWidget *self = data;
++  BaseWidgetPrivate *priv;
++
++  if(ev && (ev->detail == GDK_NOTIFY_INFERIOR ||
++        gtk_get_event_widget((GdkEvent *)ev) != btn))
++    return FALSE;
++
++  priv = base_widget_get_instance_private(BASE_WIDGET(self));
++  priv->hover_child = TRUE;
++  base_widget_hover_sync(self);
++  return FALSE;
++}
++
++static gboolean base_widget_btn_leave_cb ( GtkWidget *btn,
++    GdkEventCrossing *ev, gpointer data )
++{
++  GtkWidget *self = data;
++  BaseWidgetPrivate *priv;
++
++  if(ev && (ev->detail == GDK_NOTIFY_INFERIOR ||
++        gtk_get_event_widget((GdkEvent *)ev) != btn))
++    return FALSE;
++
++  priv = base_widget_get_instance_private(BASE_WIDGET(self));
++  priv->hover_child = FALSE;
++  return FALSE;
++}
++
++static void base_widget_hover_unmap_cb ( GtkWidget *self, gpointer data )
++{
++  (void)data;
++  base_widget_hover_reset(self);
++}
++
++static void base_widget_hover_grab_cb ( GtkWidget *self,
++    gboolean was_grabbed, gpointer data )
++{
++  (void)data;
++  if(!was_grabbed)
++    base_widget_hover_reset(self);
++}
++
++static void base_widget_hover_attach_btn ( GtkWidget *self, GtkWidget *btn )
++{
++  BaseWidgetPrivate *priv;
++
++  g_return_if_fail(IS_BASE_WIDGET(self));
++  priv = base_widget_get_instance_private(BASE_WIDGET(self));
++
++  if(priv->hover_btn == btn)
++    return;
++
++  if(priv->hover_btn)
++  {
++    g_signal_handlers_disconnect_by_func(priv->hover_btn,
++        G_CALLBACK(base_widget_btn_enter_cb), self);
++    g_signal_handlers_disconnect_by_func(priv->hover_btn,
++        G_CALLBACK(base_widget_btn_leave_cb), self);
++    g_object_remove_weak_pointer(G_OBJECT(priv->hover_btn),
++        (gpointer *)&priv->hover_btn);
++    priv->hover_btn = NULL;
++  }
++
++  priv->hover_self = FALSE;
++  priv->hover_child = FALSE;
++
++  if(btn && GTK_IS_BUTTON(btn))
++  {
++    priv->hover_btn = btn;
++    g_object_add_weak_pointer(G_OBJECT(priv->hover_btn),
++        (gpointer *)&priv->hover_btn);
++    gtk_widget_add_events(self, GDK_ENTER_NOTIFY_MASK |
++        GDK_LEAVE_NOTIFY_MASK | GDK_POINTER_MOTION_MASK);
++    gtk_widget_add_events(btn, GDK_ENTER_NOTIFY_MASK |
++        GDK_LEAVE_NOTIFY_MASK);
++    g_signal_connect_after(btn, "enter-notify-event",
++        G_CALLBACK(base_widget_btn_enter_cb), self);
++    g_signal_connect_after(btn, "leave-notify-event",
++        G_CALLBACK(base_widget_btn_leave_cb), self);
++  }
++}
++
++static void base_widget_add_cb ( GtkContainer *container, GtkWidget *child,
++    gpointer data )
++{
++  (void)data;
++  if(GTK_IS_BUTTON(child))
++    base_widget_hover_attach_btn(GTK_WIDGET(container), child);
++}
++
++static void base_widget_remove_cb ( GtkContainer *container, GtkWidget *child,
++    gpointer data )
++{
++  BaseWidgetPrivate *priv;
++
++  (void)data;
++  priv = base_widget_get_instance_private(BASE_WIDGET(container));
++  if(priv->hover_btn == child)
++    base_widget_hover_attach_btn(GTK_WIDGET(container), NULL);
++}
++
+ static base_widget_attachment_t *base_widget_attachment_new ( GBytes *code, gint ev,
+     GdkModifierType mods )
+ {
+@@ -195,6 +329,7 @@
+   g_clear_pointer(&priv->tooltip, expr_cache_unref);
+   g_clear_pointer(&priv->actions, g_ptr_array_unref);
+   priv->trigger = NULL;
++  base_widget_hover_attach_btn(self, NULL);
+ 
+   GTK_WIDGET_CLASS(base_widget_parent_class)->destroy(self);
+ }
+@@ -294,6 +429,68 @@
+         GINT_TO_POINTER(event), base_widget_attachment_event, NULL);
+ }
+ 
++static gboolean base_widget_enter_notify_event ( GtkWidget *self,
++    GdkEventCrossing *ev )
++{
++  BaseWidgetPrivate *priv;
++
++  g_return_val_if_fail(IS_BASE_WIDGET(self), FALSE);
++  priv = base_widget_get_instance_private(BASE_WIDGET(self));
++
++  if(priv->hover_btn && ev && gtk_get_event_widget((GdkEvent *)ev) == self)
++  {
++    priv->hover_self = TRUE;
++    base_widget_hover_sync(self);
++  }
++
++  if(GTK_WIDGET_CLASS(base_widget_parent_class)->enter_notify_event)
++    return GTK_WIDGET_CLASS(base_widget_parent_class)->enter_notify_event(
++        self, ev);
++  return FALSE;
++}
++
++static gboolean base_widget_motion_notify_event ( GtkWidget *self,
++    GdkEventMotion *ev )
++{
++  BaseWidgetPrivate *priv;
++
++  g_return_val_if_fail(IS_BASE_WIDGET(self), FALSE);
++  priv = base_widget_get_instance_private(BASE_WIDGET(self));
++
++  if(priv->hover_btn && ev && gtk_get_event_widget((GdkEvent *)ev) == self &&
++      !priv->hover_self)
++  {
++    priv->hover_self = TRUE;
++    base_widget_hover_sync(self);
++  }
++
++  if(GTK_WIDGET_CLASS(base_widget_parent_class)->motion_notify_event)
++    return GTK_WIDGET_CLASS(base_widget_parent_class)->motion_notify_event(
++        self, ev);
++  return FALSE;
++}
++
++static gboolean base_widget_leave_notify_event ( GtkWidget *self,
++    GdkEventCrossing *ev )
++{
++  BaseWidgetPrivate *priv;
++
++  g_return_val_if_fail(IS_BASE_WIDGET(self), FALSE);
++  priv = base_widget_get_instance_private(BASE_WIDGET(self));
++
++  if(priv->hover_btn && ev && gtk_get_event_widget((GdkEvent *)ev) == self)
++  {
++    priv->hover_self = FALSE;
++    if(ev->detail != GDK_NOTIFY_INFERIOR)
++      base_widget_hover_sync(self);
++  }
++
++  if(GTK_WIDGET_CLASS(base_widget_parent_class)->leave_notify_event)
++    return GTK_WIDGET_CLASS(base_widget_parent_class)->leave_notify_event(
++        self, ev);
++  return FALSE;
++}
++
+ static gboolean base_widget_button_press_event ( GtkWidget *self,
+     GdkEventButton *ev )
+ {
+@@ -841,6 +1038,12 @@
+     base_widget_button_release_event;
+   GTK_WIDGET_CLASS(kclass)->button_press_event =
+     base_widget_button_press_event;
++  GTK_WIDGET_CLASS(kclass)->enter_notify_event =
++    base_widget_enter_notify_event;
++  GTK_WIDGET_CLASS(kclass)->motion_notify_event =
++    base_widget_motion_notify_event;
++  GTK_WIDGET_CLASS(kclass)->leave_notify_event =
++    base_widget_leave_notify_event;
+   GTK_WIDGET_CLASS(kclass)->scroll_event = base_widget_scroll_event;
+   GTK_WIDGET_CLASS(kclass)->drag_motion = base_widget_drag_motion;
+   GTK_WIDGET_CLASS(kclass)->drag_leave = base_widget_drag_leave;
+@@ -917,6 +1120,16 @@
+   gtk_widget_add_events(GTK_WIDGET(self),
+       GDK_BUTTON_PRESS_MASK | GDK_BUTTON_RELEASE_MASK |
+       GDK_BUTTON1_MOTION_MASK | GDK_SCROLL_MASK);
++  g_signal_connect_after(G_OBJECT(self), "add",
++      G_CALLBACK(base_widget_add_cb), NULL);
++  g_signal_connect_after(G_OBJECT(self), "remove",
++      G_CALLBACK(base_widget_remove_cb), NULL);
++  g_signal_connect(G_OBJECT(self), "unmap",
++      G_CALLBACK(base_widget_hover_unmap_cb), NULL);
++  g_signal_connect(G_OBJECT(self), "hide",
++      G_CALLBACK(base_widget_hover_unmap_cb), NULL);
++  g_signal_connect(G_OBJECT(self), "grab-notify",
++      G_CALLBACK(base_widget_hover_grab_cb), NULL);
+   if(!gtk_drag_dest_get_target_list(GTK_WIDGET(self)))
+     gtk_drag_dest_set(GTK_WIDGET(self), GTK_DEST_DEFAULT_ALL, NULL, 0,
+         GDK_ACTION_MOVE);
+diff -ruN a/src/gui/basewidget.h b/src/gui/basewidget.h
+--- a/src/gui/basewidget.h	2026-12-04 12:01:39.903462339 -0500
++++ b/src/gui/basewidget.h	2026-12-04 12:11:28.755561059 -0500
+@@ -57,6 +57,9 @@
+   GPtrArray *actions;
+   GList *mirror_children;
+   GtkWidget *mirror_parent;
++  GtkWidget *hover_btn;
++  gboolean hover_self;
++  gboolean hover_child;
+   GMutex mutex;
+   vm_store_t *store, *pstore;
+ };
+diff -ruN a/src/gui/flowgrid.c b/src/gui/flowgrid.c
+--- a/src/gui/flowgrid.c	2026-12-04 12:01:39.894428845 -0500
++++ b/src/gui/flowgrid.c	2026-12-04 12:13:01.442726759 -0500
+@@ -1361,12 +1361,22 @@
+   gtk_widget_queue_draw(self);
+ }
+ 
++static GtkWidget *flow_grid_drag_visual_widget ( GtkWidget *press_src )
++{
++  GtkWidget *btn;
++
++  if(!press_src)
++    return NULL;
++  btn = g_object_get_data(G_OBJECT(press_src), "flow-item-btn");
++  return btn ? btn : press_src;
++}
++
+ static gboolean flow_grid_drag_start ( GtkWidget *self, gdouble gx, gdouble gy )
+ {
+   FlowGridPrivate *priv;
+   FlowGridDragSlot *s_drag;
+   FlowGridAnimItem *existing, *drag_item;
+-  GtkWidget *toplevel;
++  GtkWidget *toplevel, *vis;
+   gdouble start_vis_x, start_vis_y, want_x, want_y;
+ 
+   g_return_val_if_fail(IS_FLOW_GRID(self), FALSE);
+@@ -1417,8 +1427,9 @@
+   drag_item->vel_x = 0.0;
+   drag_item->vel_y = 0.0;
+ 
+-  gtk_widget_unset_state_flags(priv->press_src, GTK_STATE_FLAG_ACTIVE);
+-  gtk_widget_set_state_flags(priv->press_src, GTK_STATE_FLAG_PRELIGHT, FALSE);
++  vis = flow_grid_drag_visual_widget(priv->press_src);
++  gtk_widget_unset_state_flags(vis, GTK_STATE_FLAG_ACTIVE);
++  gtk_widget_set_state_flags(vis, GTK_STATE_FLAG_PRELIGHT, FALSE);
+ 
+   toplevel = gtk_widget_get_ancestor(priv->press_src, GTK_TYPE_WINDOW);
+   if(toplevel)
+@@ -1525,10 +1536,11 @@
+ 
+   if(press_src)
+   {
++    GtkWidget *vis = flow_grid_drag_visual_widget(press_src);
+     if(cursor_in_target)
+-      gtk_widget_unset_state_flags(press_src, GTK_STATE_FLAG_ACTIVE);
++      gtk_widget_unset_state_flags(vis, GTK_STATE_FLAG_ACTIVE);
+     else
+-      gtk_widget_unset_state_flags(press_src,
++      gtk_widget_unset_state_flags(vis,
+           GTK_STATE_FLAG_ACTIVE | GTK_STATE_FLAG_PRELIGHT);
+ 
+     toplevel = gtk_widget_get_ancestor(self, GTK_TYPE_WINDOW);
+@@ -1582,6 +1594,8 @@
+ 
+   if(ev->type != GDK_BUTTON_PRESS || ev->button != 1)
+     return FALSE;
++  if(gtk_get_event_widget((GdkEvent *)ev) != src)
++    return FALSE;
+   if(priv->sort || priv->shared_dnd_target || priv->drag_active)
+     return FALSE;
+ 
+@@ -1658,8 +1672,11 @@
+ 
+   priv->drag_cursor_x = gx;
+   priv->drag_cursor_y = gy;
+-  gtk_widget_unset_state_flags(src, GTK_STATE_FLAG_ACTIVE);
+-  gtk_widget_set_state_flags(src, GTK_STATE_FLAG_PRELIGHT, FALSE);
++  {
++    GtkWidget *vis = flow_grid_drag_visual_widget(src);
++    gtk_widget_unset_state_flags(vis, GTK_STATE_FLAG_ACTIVE);
++    gtk_widget_set_state_flags(vis, GTK_STATE_FLAG_PRELIGHT, FALSE);
++  }
+   flow_grid_drag_recompute_targets(self);
+ 
+   return TRUE;
+@@ -1896,6 +1913,9 @@
+   if(src)
+   {
+     g_object_set_data(G_OBJECT(src), "flow-item-child", child);
++    g_object_set_data(G_OBJECT(src), "flow-item-btn", src);
++    g_object_set_data(G_OBJECT(child), "flow-item-child", child);
++    g_object_set_data(G_OBJECT(child), "flow-item-btn", src);
+     if(priv->shared_dnd_target)
+     {
+       gtk_drag_source_set(src, GDK_BUTTON1_MASK, priv->dnd_target, 1,
+@@ -1926,6 +1946,20 @@
+           G_CALLBACK(flow_grid_drag_grab_broken_cb), self);
+       g_signal_connect(G_OBJECT(src), "unmap",
+           G_CALLBACK(flow_grid_drag_unmap_cb), self);
++      if(child != src)
++      {
++        gtk_widget_add_events(child, GDK_BUTTON_PRESS_MASK |
++            GDK_BUTTON_RELEASE_MASK | GDK_BUTTON1_MOTION_MASK |
++            GDK_POINTER_MOTION_MASK);
++        g_signal_connect(G_OBJECT(child), "button-press-event",
++            G_CALLBACK(flow_grid_drag_press_cb), self);
++        g_signal_connect(G_OBJECT(child), "motion-notify-event",
++            G_CALLBACK(flow_grid_drag_motion_cb), self);
++        g_signal_connect(G_OBJECT(child), "grab-broken-event",
++            G_CALLBACK(flow_grid_drag_grab_broken_cb), self);
++        g_signal_connect(G_OBJECT(child), "unmap",
++            G_CALLBACK(flow_grid_drag_unmap_cb), self);
++      }
+       g_signal_connect(G_OBJECT(child), "button-release-event",
+           G_CALLBACK(flow_grid_drag_release_cb), self);
+     }
+diff -ruN a/src/gui/taskbaritem.c b/src/gui/taskbaritem.c
+--- a/src/gui/taskbaritem.c	2026-12-04 12:01:39.906630108 -0500
++++ b/src/gui/taskbaritem.c	2026-12-04 12:13:01.213724027 -0500
+@@ -24,6 +24,11 @@
+   g_return_if_fail(IS_TASKBAR_ITEM(self));
+   priv = taskbar_item_get_instance_private(TASKBAR_ITEM(self));
+ 
++  if(priv->hover_leave_idle)
++  {
++    g_source_remove(priv->hover_leave_idle);
++    priv->hover_leave_idle = 0;
++  }
+   g_clear_pointer(&priv->pin_appid, g_free);
+   g_clear_pointer(&priv->pin_desktop_id, g_free);
+   g_clear_pointer(&priv->pin_display_name, g_free);
+@@ -496,8 +501,12 @@
+ 
+     g_object_get(G_OBJECT(priv->taskbar), "tooltips", &tooltips, NULL);
+     gtk_widget_set_has_tooltip(btn, tooltips);
++    gtk_widget_set_has_tooltip(self, tooltips);
+     if(tooltips && disp)
++    {
+       gtk_widget_set_tooltip_text(btn, disp);
++      gtk_widget_set_tooltip_text(self, disp);
++    }
+ 
+     flow_item_set_active(self, taskbar_item_check(self));
+     priv->invalid = FALSE;
+@@ -532,11 +541,18 @@
+   {
+     g_object_get(G_OBJECT(priv->taskbar), "tooltips", &tooltips, NULL);
+     gtk_widget_set_has_tooltip(base_widget_get_child(self), tooltips);
++    gtk_widget_set_has_tooltip(self, tooltips);
+     if(tooltips)
++    {
+       gtk_widget_set_tooltip_text(base_widget_get_child(self), priv->win->title);
++      gtk_widget_set_tooltip_text(self, priv->win->title);
++    }
+   }
+   else
++  {
+     gtk_widget_set_has_tooltip(base_widget_get_child(self), FALSE);
++    gtk_widget_set_has_tooltip(self, FALSE);
++  }
+ 
+   flow_item_set_active(self, taskbar_item_check(self));
+ 
+@@ -593,10 +609,53 @@
+ {
+ }
+ 
+-static void taskbar_item_trigger_hover ( GtkWidget *widget,
+-    GdkEvent *ev, gpointer self )
++static void taskbar_item_cancel_leave_idle ( TaskbarItemPrivate *priv )
++{
++  if(priv->hover_leave_idle)
++  {
++    g_source_remove(priv->hover_leave_idle);
++    priv->hover_leave_idle = 0;
++  }
++}
++
++static gboolean taskbar_item_leave_idle_cb ( gpointer data )
++{
++  GtkWidget *self = data;
++  TaskbarItemPrivate *priv;
++  GtkWidget *btn;
++
++  g_return_val_if_fail(IS_TASKBAR_ITEM(self), G_SOURCE_REMOVE);
++  priv = taskbar_item_get_instance_private(TASKBAR_ITEM(self));
++  priv->hover_leave_idle = 0;
++
++  if(!priv->hover_self && !priv->hover_btn &&
++      (btn = base_widget_get_child(self)))
++    winpreview_hover_leave(btn);
++  return G_SOURCE_REMOVE;
++}
++
++static void taskbar_item_unmap_cb ( GtkWidget *self, gpointer data )
++{
++  TaskbarItemPrivate *priv;
++  GtkWidget *btn;
++
++  (void)data;
++  g_return_if_fail(IS_TASKBAR_ITEM(self));
++  priv = taskbar_item_get_instance_private(TASKBAR_ITEM(self));
++  taskbar_item_cancel_leave_idle(priv);
++  if(priv->hover_self || priv->hover_btn)
++  {
++    priv->hover_self = FALSE;
++    priv->hover_btn = FALSE;
++    if( (btn = base_widget_get_child(self)) )
++      winpreview_hover_leave(btn);
++  }
++}
++
++static void taskbar_item_trigger_hover ( GtkWidget *self, GdkEvent *ev )
+ {
+   TaskbarItemPrivate *priv;
++  GtkWidget *btn;
+   gboolean tooltips = TRUE;
+   GList *wins;
+ 
+@@ -610,36 +669,82 @@
+   if(!tooltips)
+     return;
+ 
++  btn = base_widget_get_child(self);
++  if(!btn)
++    return;
++
+   wins = g_list_prepend(NULL, priv->win);
+-  winpreview_hover_enter(widget, priv->taskbar, wins, ev);
++  winpreview_hover_enter(btn, priv->taskbar, wins, ev);
+   g_list_free(wins);
+ }
+ 
+ static gboolean taskbar_item_enter_cb ( GtkWidget *widget,
+     GdkEventCrossing *ev, gpointer self )
+ {
+-  if(ev && ev->detail == GDK_NOTIFY_INFERIOR)
++  TaskbarItemPrivate *priv;
++
++  g_return_val_if_fail(IS_TASKBAR_ITEM(self), FALSE);
++  if(ev && gtk_get_event_widget((GdkEvent *)ev) != widget)
+     return FALSE;
+-  taskbar_item_trigger_hover(widget, (GdkEvent *)ev, self);
++  if(ev && widget != self && ev->detail == GDK_NOTIFY_INFERIOR)
++    return FALSE;
++  priv = taskbar_item_get_instance_private(TASKBAR_ITEM(self));
++
++  if(widget == self)
++    priv->hover_self = TRUE;
++  else
++    priv->hover_btn = TRUE;
++  taskbar_item_cancel_leave_idle(priv);
++
++  taskbar_item_trigger_hover(self, (GdkEvent *)ev);
+   return FALSE;
+ }
+ 
+ static gboolean taskbar_item_motion_cb ( GtkWidget *widget,
+     GdkEventMotion *ev, gpointer self )
+ {
++  TaskbarItemPrivate *priv;
++  GtkWidget *btn;
++
++  g_return_val_if_fail(IS_TASKBAR_ITEM(self), FALSE);
++  if(ev && gtk_get_event_widget((GdkEvent *)ev) != widget)
++    return FALSE;
+   if(ev && (ev->state & GDK_BUTTON1_MASK))
+     return FALSE;
+-  if(!winpreview_is_hovered(widget))
+-    taskbar_item_trigger_hover(widget, (GdkEvent *)ev, self);
++  priv = taskbar_item_get_instance_private(TASKBAR_ITEM(self));
++
++  if(widget == self)
++    priv->hover_self = TRUE;
++  else
++    priv->hover_btn = TRUE;
++  taskbar_item_cancel_leave_idle(priv);
++
++  btn = base_widget_get_child(self);
++  if(btn && !winpreview_is_hovered(btn))
++    taskbar_item_trigger_hover(self, (GdkEvent *)ev);
+   return FALSE;
+ }
+ 
+ static gboolean taskbar_item_leave_cb ( GtkWidget *widget,
+     GdkEventCrossing *ev, gpointer self )
+ {
++  TaskbarItemPrivate *priv;
++
++  g_return_val_if_fail(IS_TASKBAR_ITEM(self), FALSE);
++  if(ev && gtk_get_event_widget((GdkEvent *)ev) != widget)
++    return FALSE;
+   if(ev && ev->detail == GDK_NOTIFY_INFERIOR)
+     return FALSE;
+-  winpreview_hover_leave(widget);
++  priv = taskbar_item_get_instance_private(TASKBAR_ITEM(self));
++
++  if(widget == self)
++    priv->hover_self = FALSE;
++  else
++    priv->hover_btn = FALSE;
++
++  if(!priv->hover_self && !priv->hover_btn && !priv->hover_leave_idle)
++    priv->hover_leave_idle = g_idle_add_full(GDK_PRIORITY_EVENTS + 1,
++        taskbar_item_leave_idle_cb, self, NULL);
+   return FALSE;
+ }
+ 
+@@ -695,8 +800,18 @@
+   flow_grid_child_dnd_enable(taskbar, self, button);
+   if(!taskbar_get_parent(taskbar))
+   {
++    gtk_widget_add_events(self, GDK_ENTER_NOTIFY_MASK |
++        GDK_LEAVE_NOTIFY_MASK | GDK_POINTER_MOTION_MASK);
+     gtk_widget_add_events(button, GDK_ENTER_NOTIFY_MASK |
+         GDK_LEAVE_NOTIFY_MASK | GDK_POINTER_MOTION_MASK);
++    g_signal_connect(self, "enter-notify-event",
++        G_CALLBACK(taskbar_item_enter_cb), self);
++    g_signal_connect(self, "motion-notify-event",
++        G_CALLBACK(taskbar_item_motion_cb), self);
++    g_signal_connect(self, "leave-notify-event",
++        G_CALLBACK(taskbar_item_leave_cb), self);
++    g_signal_connect(self, "unmap",
++        G_CALLBACK(taskbar_item_unmap_cb), NULL);
+     g_signal_connect(button, "enter-notify-event",
+         G_CALLBACK(taskbar_item_enter_cb), self);
+     g_signal_connect(button, "motion-notify-event",
+diff -ruN a/src/gui/taskbaritem.h b/src/gui/taskbaritem.h
+--- a/src/gui/taskbaritem.h	2026-12-04 12:01:39.906844565 -0500
++++ b/src/gui/taskbaritem.h	2026-12-04 12:12:22.299249455 -0500
+@@ -36,6 +36,9 @@
+   gchar *pin_display_name;
+   gchar *pin_icon_name;
+   gboolean invalid;
++  gboolean hover_self;
++  gboolean hover_btn;
++  guint hover_leave_idle;
+   GdkModifierType saved_modifiers;
+ };
+ 
+diff -ruN a/src/gui/taskbarpopup.c b/src/gui/taskbarpopup.c
+--- a/src/gui/taskbarpopup.c	2026-12-04 12:01:39.906959529 -0500
++++ b/src/gui/taskbarpopup.c	2026-12-04 12:12:07.902068528 -0500
+@@ -273,11 +273,67 @@
+   }
+ }
+ 
++static void taskbar_popup_cancel_leave_idle ( TaskbarPopupPrivate *priv )
++{
++  if(priv->hover_leave_idle)
++  {
++    g_source_remove(priv->hover_leave_idle);
++    priv->hover_leave_idle = 0;
++  }
++}
++
++static gboolean taskbar_popup_leave_idle_cb ( gpointer data )
++{
++  GtkWidget *self = data;
++  TaskbarPopupPrivate *priv;
++
++  g_return_val_if_fail(IS_TASKBAR_POPUP(self), G_SOURCE_REMOVE);
++  priv = taskbar_popup_get_instance_private(TASKBAR_POPUP(self));
++  priv->hover_leave_idle = 0;
++
++  if(!priv->hover_self && !priv->hover_btn)
++  {
++    window_unref(priv->button, priv->popover);
++    window_unref(self, priv->popover);
++    winpreview_hover_leave(priv->button);
++  }
++  return G_SOURCE_REMOVE;
++}
++
++static void taskbar_popup_unmap_cb ( GtkWidget *self, gpointer data )
++{
++  TaskbarPopupPrivate *priv;
++
++  (void)data;
++  g_return_if_fail(IS_TASKBAR_POPUP(self));
++  priv = taskbar_popup_get_instance_private(TASKBAR_POPUP(self));
++  taskbar_popup_cancel_leave_idle(priv);
++  if(priv->hover_self || priv->hover_btn)
++  {
++    priv->hover_self = FALSE;
++    priv->hover_btn = FALSE;
++    winpreview_hover_leave(priv->button);
++  }
++}
++
+ static gboolean taskbar_popup_enter_cb ( GtkWidget *widget,
+     GdkEventCrossing *event, gpointer self )
+ {
+-  if(event && event->detail == GDK_NOTIFY_INFERIOR)
++  TaskbarPopupPrivate *priv;
++
++  g_return_val_if_fail(IS_TASKBAR_POPUP(self), FALSE);
++  if(event && gtk_get_event_widget((GdkEvent *)event) != widget)
++    return FALSE;
++  if(event && widget != self && event->detail == GDK_NOTIFY_INFERIOR)
+     return FALSE;
++  priv = taskbar_popup_get_instance_private(TASKBAR_POPUP(self));
++
++  if(widget == self)
++    priv->hover_self = TRUE;
++  else
++    priv->hover_btn = TRUE;
++  taskbar_popup_cancel_leave_idle(priv);
++
+   taskbar_popup_trigger_hover(self, (GdkEvent *)event);
+   return FALSE;
+ }
+@@ -288,9 +344,18 @@
+   TaskbarPopupPrivate *priv;
+ 
+   g_return_val_if_fail(IS_TASKBAR_POPUP(self), FALSE);
++  if(event && gtk_get_event_widget((GdkEvent *)event) != widget)
++    return FALSE;
+   if(event && (event->state & GDK_BUTTON1_MASK))
+     return FALSE;
+   priv = taskbar_popup_get_instance_private(TASKBAR_POPUP(self));
++
++  if(widget == self)
++    priv->hover_self = TRUE;
++  else
++    priv->hover_btn = TRUE;
++  taskbar_popup_cancel_leave_idle(priv);
++
+   if(!winpreview_is_hovered(priv->button))
+     taskbar_popup_trigger_hover(self, (GdkEvent *)event);
+   return FALSE;
+@@ -327,12 +392,20 @@
+   TaskbarPopupPrivate *priv;
+ 
+   g_return_val_if_fail(IS_TASKBAR_POPUP(self),FALSE);
++  if(event && gtk_get_event_widget((GdkEvent *)event) != widget)
++    return FALSE;
+   if(event && event->detail == GDK_NOTIFY_INFERIOR)
+     return FALSE;
+   priv = taskbar_popup_get_instance_private(TASKBAR_POPUP(self));
+ 
+-  window_unref(widget, priv->popover);
+-  winpreview_hover_leave(priv->button);
++  if(widget == self)
++    priv->hover_self = FALSE;
++  else
++    priv->hover_btn = FALSE;
++
++  if(!priv->hover_self && !priv->hover_btn && !priv->hover_leave_idle)
++    priv->hover_leave_idle = g_idle_add_full(GDK_PRIORITY_EVENTS + 1,
++        taskbar_popup_leave_idle_cb, self, NULL);
+ 
+   return FALSE;
+ }
+@@ -370,6 +443,7 @@
+   g_return_if_fail(IS_TASKBAR_POPUP(self));
+   priv = taskbar_popup_get_instance_private(TASKBAR_POPUP(self));
+ 
++  taskbar_popup_cancel_leave_idle(priv);
+   if(priv->button)
+     winpreview_anchor_destroyed(priv->button);
+   if(priv->popover)
+@@ -550,12 +624,18 @@
+   {
+     g_object_get(G_OBJECT(priv->shell), "tooltips", &tooltips, NULL);
+     gtk_widget_set_has_tooltip(priv->button, tooltips);
++    gtk_widget_set_has_tooltip(self, tooltips);
+     if(tooltips && disp)
++    {
+       gtk_widget_set_tooltip_text(priv->button, disp);
++      gtk_widget_set_tooltip_text(self, disp);
++    }
+   }
+   else
++  {
+     gtk_widget_set_has_tooltip(priv->button, FALSE);
+-  gtk_widget_set_has_tooltip(self, FALSE);
++    gtk_widget_set_has_tooltip(self, FALSE);
++  }
+ 
+   priv->invalid = FALSE;
+ }
+@@ -700,9 +780,18 @@
+   gtk_widget_show(priv->tgroup);
+ 
+   gtk_widget_add_events(GTK_WIDGET(self), GDK_FOCUS_CHANGE_MASK |
+-      GDK_SCROLL_MASK);
++      GDK_SCROLL_MASK | GDK_ENTER_NOTIFY_MASK |
++      GDK_LEAVE_NOTIFY_MASK | GDK_POINTER_MOTION_MASK);
+   gtk_widget_add_events(priv->button, GDK_ENTER_NOTIFY_MASK |
+       GDK_LEAVE_NOTIFY_MASK | GDK_POINTER_MOTION_MASK);
++  g_signal_connect(self, "enter-notify-event",
++      G_CALLBACK(taskbar_popup_enter_cb), self);
++  g_signal_connect(self, "motion-notify-event",
++      G_CALLBACK(taskbar_popup_motion_cb), self);
++  g_signal_connect(self, "leave-notify-event",
++      G_CALLBACK(taskbar_popup_leave_cb), self);
++  g_signal_connect(self, "unmap",
++      G_CALLBACK(taskbar_popup_unmap_cb), NULL);
+   g_signal_connect(priv->button, "enter-notify-event",
+       G_CALLBACK(taskbar_popup_enter_cb), self);
+   g_signal_connect(priv->button, "motion-notify-event",
+diff -ruN a/src/gui/taskbarpopup.h b/src/gui/taskbarpopup.h
+--- a/src/gui/taskbarpopup.h	2026-12-04 12:01:39.907145394 -0500
++++ b/src/gui/taskbarpopup.h	2026-12-04 12:12:07.725066284 -0500
+@@ -40,6 +40,9 @@
+   gboolean pinned;
+   gboolean invalid;
+   gboolean single;
++  gboolean hover_self;
++  gboolean hover_btn;
++  guint hover_leave_idle;
+ };
+ 
+ GType taskbar_popup_get_type ( void );
+diff -ruN a/src/gui/trayitem.c b/src/gui/trayitem.c
+--- a/src/gui/trayitem.c	2026-03-18 03:53:36.000000000 -0400
++++ b/src/gui/trayitem.c	2026-12-04 12:12:22.447251299 -0500
+@@ -31,9 +31,14 @@
+   {
+     gtk_widget_set_tooltip_markup(priv->button, tooltip);
+     gtk_widget_set_has_tooltip(priv->button, TRUE);
++    gtk_widget_set_tooltip_markup(self, tooltip);
++    gtk_widget_set_has_tooltip(self, TRUE);
+   }
+   else
++  {
+     gtk_widget_set_has_tooltip(priv->button, FALSE);
++    gtk_widget_set_has_tooltip(self, FALSE);
++  }
+ 
+   if(priv->sni->string[SNI_PROP_STATUS])
+   {
