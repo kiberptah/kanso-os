@@ -4,6 +4,7 @@ pub mod desktop;
 pub mod ipc;
 pub mod model;
 pub mod paths;
+pub mod pinned;
 pub mod power;
 pub mod provider;
 pub mod search;

@@ -1,5 +1,6 @@
 mod launch;
 mod layer_shell;
+mod pinned_ui;
 mod style;
 mod window;
 

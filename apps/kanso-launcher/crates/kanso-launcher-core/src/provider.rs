@@ -1,5 +1,5 @@
 use crate::category::{CategoryDescriptor, CategoryId, StandardCategory};
-use crate::config::LauncherConfig;
+use crate::config::{AppGroupingMode, LauncherConfig};
 use crate::desktop::{discover_desktop_apps, DesktopApp};
 use crate::model::{ItemKind, LaunchAction, LauncherItem, LauncherSection};
 use crate::search::search_items;
@@ -166,7 +166,14 @@ impl LauncherIndex {
         sorted
     }
 
-    /// Builds the structured sections for the `All` view:
+    /// Finds an indexed application by desktop ID (case-insensitive).
+    pub fn find_item_by_id(&self, desktop_id: &str) -> Option<&LauncherItem> {
+        self.items
+            .iter()
+            .find(|item| item.id.eq_ignore_ascii_case(desktop_id))
+    }
+
+    /// Builds the structured sections for the `All` A–Z view:
     /// 1. "Recently added" (last `RECENTLY_ADDED_LIMIT` apps) on top
     /// 2. Alphabetical sections (`#`, `A`..`Z`, plus any non-ASCII initials)
     pub fn all_apps_sections(&self) -> Vec<LauncherSection> {
@@ -179,6 +186,7 @@ impl LauncherIndex {
         if !recent.is_empty() {
             sections.push(LauncherSection {
                 title: "Recently added".to_string(),
+                icon_name: None,
                 items: recent,
             });
         }
@@ -198,10 +206,46 @@ impl LauncherIndex {
         }
 
         for ((_, title), items) in grouped {
-            sections.push(LauncherSection { title, items });
+            sections.push(LauncherSection {
+                title,
+                icon_name: None,
+                items,
+            });
         }
 
         sections
+    }
+
+    /// Builds expanded (non-collapsed) category sections for every populated category,
+    /// preserving each category's label and symbolic icon.
+    pub fn categorized_apps_sections(&self) -> Vec<LauncherSection> {
+        let mut sections = Vec::new();
+        for cat in &self.categories {
+            if matches!(cat.id, CategoryId::All) {
+                continue;
+            }
+            let items: Vec<LauncherItem> = self
+                .items_for_category(&cat.id)
+                .into_iter()
+                .cloned()
+                .collect();
+            if !items.is_empty() {
+                sections.push(LauncherSection {
+                    title: cat.label.clone(),
+                    icon_name: Some(cat.icon_name.clone()),
+                    items,
+                });
+            }
+        }
+        sections
+    }
+
+    /// Returns the All Apps sections for the requested grouping mode.
+    pub fn sections_for_grouping(&self, mode: AppGroupingMode) -> Vec<LauncherSection> {
+        match mode {
+            AppGroupingMode::Alphabetical => self.all_apps_sections(),
+            AppGroupingMode::Categories => self.categorized_apps_sections(),
+        }
     }
 
     pub fn resolve_default_category(
@@ -398,5 +442,16 @@ mod tests {
             1
         );
         assert_eq!(index.resolve_default_category(None, &cfg), CategoryId::All);
+
+        let cat_sections = index.sections_for_grouping(AppGroupingMode::Categories);
+        let cat_titles: Vec<&str> = cat_sections.iter().map(|s| s.title.as_str()).collect();
+        assert_eq!(cat_titles, vec!["Favorites", "Internet", "System"]);
+        assert_eq!(
+            cat_sections[1].icon_name.as_deref(),
+            Some("applications-internet-symbolic")
+        );
+        assert_eq!(cat_sections[1].items.len(), 1);
+        assert_eq!(cat_sections[1].items[0].id, "firefox.desktop");
+        assert!(index.find_item_by_id("FIREFOX.DESKTOP").is_some());
     }
 }

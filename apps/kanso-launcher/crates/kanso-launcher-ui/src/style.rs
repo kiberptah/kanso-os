@@ -19,6 +19,7 @@ const FALLBACK_TOKENS: &str = r#"
 @define-color kanso_fg           #f2f2f2;
 @define-color kanso_fg_muted     #a6a6a6;
 @define-color kanso_urgent       #f87171;
+@define-color card_bg_color      rgba(255, 255, 255, 0.08);
 @define-color popover_bg_color   #282828;
 "#;
 
@@ -58,63 +59,6 @@ entry.kanso-search-entry image {
     color: @kanso_fg_muted;
 }
 
-.kanso-launcher-sidebar {
-    background-color: @kanso_bg_elevated;
-    border-right: 1px solid @kanso_border;
-    padding: 8px 8px;
-}
-
-list.kanso-category-list {
-    background-color: transparent;
-    padding: 0px;
-}
-
-list.kanso-category-list row {
-    border-radius: 8px;
-    padding: 6px 10px;
-    margin: 1px 0;
-    background-color: transparent;
-    color: @kanso_fg;
-    outline-style: none;
-}
-
-list.kanso-category-list row:hover {
-    background-color: @kanso_hover;
-}
-
-list.kanso-category-list row:selected {
-    background-color: @kanso_active;
-    color: @kanso_fg;
-}
-
-list.kanso-category-list row:selected .kanso-category-label {
-    font-weight: 700;
-}
-
-.kanso-category-icon {
-    color: @kanso_fg_muted;
-    margin-right: 8px;
-}
-
-list.kanso-category-list row:selected .kanso-category-icon {
-    color: @kanso_accent;
-}
-
-.kanso-category-label {
-    font-weight: 700;
-    font-size: 13pt;
-    color: @kanso_fg;
-}
-
-.kanso-category-count {
-    font-size: 11px;
-    color: @kanso_fg_muted;
-}
-
-.kanso-launcher-content {
-    background-color: transparent;
-}
-
 .kanso-action-rail {
     background-color: @kanso_bg_elevated;
     border-right: 1px solid @kanso_border;
@@ -147,7 +91,97 @@ button.kanso-rail-btn.active {
     color: @kanso_fg;
 }
 
-popover.kanso-power-popover {
+.kanso-apps-pane {
+    background-color: transparent;
+    border-right: 1px solid @kanso_border;
+}
+
+.kanso-pinned-pane {
+    background-color: transparent;
+}
+
+.kanso-pane-header {
+    background-color: transparent;
+    border-bottom: 1px solid alpha(@kanso_border, 0.7);
+    padding: 5px 10px 5px 12px;
+    min-height: 26px;
+}
+
+.kanso-pinned-header {
+    padding: 5px 12px 5px 14px;
+}
+
+.kanso-pane-title {
+    font-size: 11px;
+    font-weight: 700;
+    color: @kanso_fg_muted;
+}
+
+.kanso-icon-switch-group {
+    background-color: alpha(@kanso_fg, 0.04);
+    border: 1px solid @kanso_border;
+    border-radius: 7px;
+    padding: 2px;
+}
+
+button.kanso-header-icon-btn {
+    background-color: transparent;
+    background-image: none;
+    border: 1px solid transparent;
+    border-radius: 5px;
+    box-shadow: none;
+    outline-style: none;
+    color: @kanso_fg_muted;
+    min-width: 24px;
+    min-height: 22px;
+    padding: 0px 4px;
+    margin: 0px;
+}
+
+button.kanso-header-icon-btn:hover {
+    background-color: @kanso_hover;
+    color: @kanso_fg;
+}
+
+button.kanso-header-icon-btn.active {
+    background-color: @kanso_active;
+    border-color: alpha(@kanso_accent, 0.50);
+    color: @kanso_accent;
+}
+
+button.kanso-grid-toggle-btn {
+    background-color: alpha(@kanso_fg, 0.03);
+    background-image: none;
+    border: 1px solid @kanso_border;
+    border-radius: 7px;
+    box-shadow: none;
+    outline-style: none;
+    color: @kanso_fg_muted;
+    min-height: 24px;
+    padding: 1px 8px;
+    margin: 0px;
+    font-size: 11px;
+    font-weight: 600;
+}
+
+button.kanso-grid-toggle-btn:hover {
+    background-color: @kanso_hover;
+    border-color: @kanso_border_hi;
+    color: @kanso_fg;
+}
+
+button.kanso-grid-toggle-btn.active {
+    background-color: @kanso_active;
+    border-color: alpha(@kanso_accent, 0.55);
+    color: @kanso_fg;
+}
+
+button.kanso-grid-toggle-btn.active image {
+    color: @kanso_accent;
+}
+
+popover.kanso-power-popover,
+popover.kanso-context-popover {
     background-color: alpha(@popover_bg_color, 0.95);
     border: 1px solid @kanso_border_hi;
     border-radius: 10px;
@@ -155,12 +189,14 @@ popover.kanso-power-popover {
     box-shadow: 0 8px 24px rgba(0, 0, 0, 0.42);
 }
 
-.kanso-power-menu {
+.kanso-power-menu,
+.kanso-context-menu {
     background-color: transparent;
-    min-width: 156px;
+    min-width: 164px;
 }
 
-button.kanso-power-item {
+button.kanso-power-item,
+button.kanso-context-item {
     background-color: transparent;
     background-image: none;
     border: 1px solid transparent;
@@ -168,14 +204,21 @@ button.kanso-power-item {
     box-shadow: none;
     outline-style: none;
     color: @kanso_fg;
-    padding: 7px 10px;
+    padding: 6px 10px;
     margin: 1px 0px;
 }
 
 button.kanso-power-item:hover,
-button.kanso-power-item:focus {
+button.kanso-power-item:focus,
+button.kanso-context-item:hover,
+button.kanso-context-item:focus {
     background-color: @kanso_hover;
     border-color: @kanso_border;
+}
+
+button.kanso-context-item.active {
+    background-color: alpha(@kanso_active, 0.72);
+    border-color: alpha(@kanso_accent, 0.35);
 }
 
 button.kanso-power-item-danger:hover,
@@ -185,9 +228,14 @@ button.kanso-power-item-danger:focus {
     color: @kanso_fg;
 }
 
-.kanso-power-item-icon {
+.kanso-power-item-icon,
+.kanso-context-item-icon {
     color: @kanso_fg_muted;
     margin-right: 10px;
+}
+
+button.kanso-context-item.active .kanso-context-item-icon {
+    color: @kanso_accent;
 }
 
 button.kanso-power-item-danger:hover .kanso-power-item-icon,
@@ -195,12 +243,14 @@ button.kanso-power-item-danger:focus .kanso-power-item-icon {
     color: @kanso_urgent;
 }
 
-.kanso-power-item-label {
+.kanso-power-item-label,
+.kanso-context-item-label {
     font-weight: 500;
     color: @kanso_fg;
 }
 
-separator.kanso-power-sep {
+separator.kanso-power-sep,
+separator.kanso-context-sep {
     background-color: @kanso_border;
     min-height: 1px;
     margin: 4px 6px;
@@ -213,12 +263,12 @@ separator.kanso-power-sep {
 
 list.kanso-app-list {
     background-color: transparent;
-    padding: 6px 4px 6px 8px;
+    padding: 6px 4px 8px 8px;
 }
 
 list.kanso-app-list row {
     border-radius: 8px;
-    padding: 6px 8px;
+    padding: 5px 8px;
     margin: 1px 0;
     background-color: transparent;
     color: @kanso_fg;
@@ -253,6 +303,35 @@ list.kanso-app-list row.kanso-section-header-row.kanso-section-header-first {
     color: @kanso_fg_muted;
 }
 
+list.kanso-app-list row.kanso-category-section-row,
+list.kanso-app-list row.kanso-category-section-row:hover,
+list.kanso-app-list row.kanso-category-section-row:selected {
+    background-color: transparent;
+    border-radius: 0px;
+    padding: 12px 8px 5px 8px;
+    margin: 0px;
+}
+
+list.kanso-app-list row.kanso-category-section-row.kanso-section-header-first {
+    padding-top: 4px;
+}
+
+.kanso-category-icon {
+    color: @kanso_fg_muted;
+    margin-right: 8px;
+}
+
+.kanso-category-label {
+    font-weight: 700;
+    font-size: 13pt;
+    color: @kanso_fg;
+}
+
+.kanso-category-count {
+    font-size: 11px;
+    color: @kanso_fg_muted;
+}
+
 .kanso-app-icon {
     margin-right: 10px;
 }
@@ -270,6 +349,56 @@ list.kanso-app-list row.kanso-section-header-row.kanso-section-header-first {
 .kanso-empty-state {
     color: @kanso_fg_muted;
     padding: 24px;
+}
+
+.kanso-pinned-canvas {
+    background-color: transparent;
+}
+
+.kanso-pinned-empty {
+    color: @kanso_fg_muted;
+    font-size: 12px;
+    padding: 18px;
+}
+
+.kanso-pinned-tile {
+    background-color: alpha(@card_bg_color, 0.58);
+    border: 1px solid alpha(@kanso_border, 0.90);
+    color: @kanso_fg;
+    transition: background-color 110ms ease, border-color 110ms ease;
+}
+
+.kanso-pinned-tile-small {
+    border-radius: 10px;
+    padding: 0px;
+}
+
+.kanso-pinned-tile-big {
+    border-radius: 12px;
+    padding: 10px 9px 7px 9px;
+}
+
+.kanso-pinned-tile.hovered {
+    background-color: @kanso_hover;
+    border-color: @kanso_border_hi;
+}
+
+.kanso-pinned-tile.swap-target {
+    background-color: alpha(@kanso_active, 0.55);
+    border-color: alpha(@kanso_accent, 0.72);
+}
+
+.kanso-pinned-tile.dragging {
+    background-color: @kanso_active;
+    border-color: @kanso_accent;
+    box-shadow: 0 8px 20px rgba(0, 0, 0, 0.32);
+    opacity: 0.94;
+}
+
+.kanso-pinned-tile-label {
+    font-size: 11px;
+    font-weight: 500;
+    color: @kanso_fg;
 }
 
 .kanso-scroll scrollbar,
@@ -381,8 +510,11 @@ pub fn reload_provider(
 .kanso-action-rail {{
     border-radius: 0px 0px 0px {r_bl}px;
 }}
-.kanso-launcher-sidebar {{
+.kanso-apps-pane {{
     border-radius: 0px;
+}}
+.kanso-pinned-pane {{
+    border-radius: 0px 0px {r_br}px 0px;
 }}
 "#
     );

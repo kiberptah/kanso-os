@@ -25,18 +25,28 @@
 
 ## 2. MVP Scope (v0.1)
 
-* **Top Search Bar + Two-Pane Classic Start Layout:**
+* **Top Search Bar + Windows 10–Inspired Three-Band Start Layout:**
   * **Top Search Bar:** Always focused when the launcher opens so the user can type immediately; performs instant multi-term + fuzzy search across app names, keywords, desktop IDs, and descriptions, with `Up`/`Down` navigating results and `Enter` launching the highlighted match.
-  * **Left Sidebar:** Clean headerless category list using `title-4` typography with **`All`** always first and selected by default every time the launcher opens, followed by populated standard XDG categories (`Accessories`, `Development`, `Education`, `Games`, `Graphics`, `Internet`, `Multimedia`, `Office`, `Science`, `Settings`, `System`, `Other`).
-  * **Right Content Pane:** Headerless vertical scrollable **application list** with a fixed non-overlay scrollbar displaying crisp theme icons, display names, and subtle single-line descriptions. In the **`All`** view, apps are organized with a **`Recently added`** section on top (the 3 most recently installed apps) followed by **`A–Z`** (and `#`) alphabetical sections.
-  * **Left Utility Rail:** Slim Windows-10-style vertical rail on the far-left edge with bottom-aligned **Settings** (`kanso-settings`) and **Power** buttons; clicking Power opens a right-anchored Acrylic context popover with **Lock screen** (`kanso-lock`), **Sleep** (`systemctl suspend`), **Log out** (`pkill -TERM -x wayfire`), **Reboot** (`systemctl reboot`), and **Shut down** (`systemctl poweroff`).
+  * **Far-Left Utility Rail:** Slim Windows 10–style vertical rail on the far-left edge with bottom-aligned **Settings** (`kanso-settings`) and **Power** buttons; clicking Power opens a right-anchored Acrylic context popover with **Lock screen** (`kanso-lock`), **Sleep** (`systemctl suspend`), **Log out** (`pkill -TERM -x wayfire`), **Reboot** (`systemctl reboot`), and **Shut down** (`systemctl poweroff`).
+  * **Left Column — All Apps List (`A–Z` or Uncollapsed Categories):**
+    * Compact header with small icon switcher buttons to toggle between **`A–Z`** *(default: **`Recently added`** top-3 section followed by `#` and `A–Z` alphabetical sections)* and **Categories** *(all populated categories expanded inline — never collapsed — preserving the symbolic icon, bold `title-4` category label, and count look)*.
+    * Right-clicking either grouping icon opens an Acrylic context menu to mark that grouping as the persisted default (`default_grouping` in `launcher.json`).
+    * Right-clicking any app row (in A–Z, Categories, or search results) opens an Acrylic context menu to **Open** or **Pin/Unpin to Start**.
+  * **Right Column — Pinned Apps Board (Grid with Skipped Empty Space + Free Placement Mode):**
+    * Non-Metro, Kanso Acrylic frosted rounded tiles pre-seeded on first run with installed Kanso OS starter apps (`firefox.desktop`, `thunar.desktop`, `foot.desktop`, `kanso-settings.desktop`).
+    * Top **`Grid`** toggle enables/disables grid snapping:
+      * **Grid ON *(default)*:** Drag icons anywhere on the grid, freely leaving skipped empty cells between icons, with subtle live grid guides, drop-target preview, and same-size tile swap.
+      * **Grid OFF:** Icons can be dragged and placed completely freely at arbitrary pixel coordinates; re-enabling the grid snaps icons to their nearest unoccupied cells without overlapping.
+    * **Two Pinned Tile Sizes** (switchable via tile right-click context menu):
+      * **Big *(default, 2×2 cells)*:** Twice the small tile size (plus inner gap), crisp larger app icon with left-aligned single-line truncated label underneath.
+      * **Small *(1×1 cell)*:** Compact rounded icon-only tile at the current app-list icon size with no label (tooltip shows full name).
 * **Fast Launch & Keyboard Navigation:**
-  * `Up`/`Down` navigate the active list, `Left`/`Right` or `Tab` switch between categories and apps, `Enter`/`Space` launch the selected app, `Escape` closes the launcher, and clicking outside or pressing `Super` / Start again dismisses cleanly (with focus-out debounce so clicking `#start_btn` never re-opens immediately).
+  * `Up`/`Down` navigate the All Apps list from search, `Tab` switches between search and the All Apps list, `Enter`/`Space` launch the selected app, `Escape` closes any open popover or active drag before dismissing the launcher, and clicking outside or pressing `Super` / Start again dismisses cleanly (with focus-out debounce so clicking `#start_btn` never re-opens immediately).
   * Launches `.desktop` entries as detached processes (honoring `Exec=` field-code expansion, `Path=`, and `Terminal=true` via `foot -e`).
 * **Swift Screen-Edge Slide Animation:**
   * Slides in (`200 ms`, ease-out cubic) and slides out (`150 ms`, ease-out cubic) synced to the display frame clock along the adjacent physical screen edge (`FromLeft` for `bottom`/`top` taskbars; `FromTop` for `right`/`left` taskbars) via signed `wlr-layer-shell` margins — never overlapping `sfwbar`, supporting smooth mid-flight reversals, and releasing keyboard/backdrop input immediately on close.
 * **Warm UI & Background Live Refresh:**
-  * Keeps the GTK3 widget tree, CSS stylesheet, and decoded `GdkPixbuf` app icons warm in memory across opens (`show()` performs zero disk I/O, zero CSS reparsing, and zero widget reconstruction in the common case, resetting search/category state asynchronously after `hide()`).
+  * Keeps the GTK3 widget tree, CSS stylesheet, and multi-size decoded `GdkPixbuf` app icons warm in memory across opens (`show()` performs zero disk I/O, zero CSS reparsing, and zero widget reconstruction in the common case, resetting search/grouping state asynchronously after `hide()`).
   * Watches `~/.config/kanso`, `~/.config/sfwbar`, `~/.config/gtk-3.0`, and `.desktop` directories via inotify-backed `gio::FileMonitor` (debounced in the background) plus `kanso-launcher reload`, so newly installed apps, moved taskbars, or theme switches take effect immediately without blocking open latency.
 
 ---
@@ -102,4 +112,4 @@ Configuration lives at `~/.config/kanso/launcher.json` (`schema_version = 1`, op
 * `cargo fmt --check`, `cargo clippy -- -D warnings`, `cargo test` across the `apps/kanso-launcher` workspace.
 * Headless CLI checks (`kanso-launcher check`, `kanso-launcher list --json`, `kanso-launcher --dry-run`) succeed with `WAYLAND_DISPLAY` and `DISPLAY` unset.
 * Built Arch package passes `scripts/check-pkg-deps.sh` with zero GNOME/KDE dependency bleed.
-* Live Wayfire verification: daemon starts cleanly, attaches flush to `sfwbar`, defaults to `All` category with categories on the left and app list on the right, launches apps detached, and toggles/dismisses cleanly.
+* Live Wayfire verification: daemon starts cleanly, attaches flush to `sfwbar`, opens with All Apps (A–Z default, icon switcher to uncollapsed Categories) on the left and Pinned Apps (draggable grid/free-canvas with Big/Small tile sizing) on the right, launches apps detached, and toggles/dismisses cleanly.

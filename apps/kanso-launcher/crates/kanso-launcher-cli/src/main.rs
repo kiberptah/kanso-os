@@ -3,6 +3,9 @@ use kanso_launcher_core::category::CategoryId;
 use kanso_launcher_core::config::load_launcher_config;
 use kanso_launcher_core::ipc::{send_request, IpcRequest};
 use kanso_launcher_core::paths::KansoLauncherPaths;
+use kanso_launcher_core::pinned::{
+    resolve_installed_pins, seed_default_pins_if_needed, PinnedBoardMetrics,
+};
 use kanso_launcher_core::provider::LauncherIndex;
 use kanso_launcher_core::taskbar::{load_taskbar_hints, resolve_anchor_geometry};
 use std::env;
@@ -356,11 +359,16 @@ fn run_status(paths: &KansoLauncherPaths, json: bool) -> ExitCode {
 }
 
 fn run_check(paths: &KansoLauncherPaths, json: bool) -> ExitCode {
-    let cfg = load_launcher_config(paths);
+    let mut cfg = load_launcher_config(paths);
     let hints = load_taskbar_hints(paths);
     let anchor = resolve_anchor_geometry(&cfg, &hints);
     let app_dirs = paths.application_dirs();
     let index = LauncherIndex::build(&app_dirs, &cfg);
+    let pinned_viewport_w =
+        (cfg.width_px - cfg.action_rail_width_px - cfg.sidebar_width_px - 12).max(240);
+    let pinned_metrics = PinnedBoardMetrics::for_viewport_width(pinned_viewport_w);
+    seed_default_pins_if_needed(&mut cfg, &index, pinned_metrics);
+    let installed_pins = resolve_installed_pins(&cfg.pinned_items, &index);
 
     if json {
         let payload = serde_json::json!({
@@ -374,6 +382,9 @@ fn run_check(paths: &KansoLauncherPaths, json: bool) -> ExitCode {
             "app_count": index.items.len(),
             "category_count": index.categories.len(),
             "categories": index.categories,
+            "default_grouping": cfg.default_grouping,
+            "pinned_grid_enabled": cfg.pinned_grid_enabled,
+            "pinned_count": installed_pins.len(),
         });
         println!(
             "{}",
@@ -381,14 +392,15 @@ fn run_check(paths: &KansoLauncherPaths, json: bool) -> ExitCode {
         );
     } else {
         println!(
-            "[PASS] kanso-launcher check: apps={}, categories={}, edge={}, size={}x{}, layout={:?}, default_category={}",
+            "[PASS] kanso-launcher check: apps={}, categories={}, pinned={}, grid={}, grouping={}, edge={}, size={}x{}",
             index.items.len(),
             index.categories.len(),
+            installed_pins.len(),
+            cfg.pinned_grid_enabled,
+            cfg.default_grouping.as_str(),
             anchor.edge.as_str(),
             cfg.width_px,
             cfg.height_px,
-            cfg.layout_mode,
-            cfg.default_category
         );
         for cat in &index.categories {
             println!("  - {} ({}): {}", cat.label, cat.id.key(), cat.count);

@@ -1,0 +1,328 @@
+use gtk::cairo::Context;
+use gtk::gdk_pixbuf::Pixbuf;
+use gtk::pango::EllipsizeMode;
+use gtk::prelude::*;
+use gtk::{
+    Align, Box as GtkBox, Button, IconLookupFlags, IconTheme, Image, Label, Orientation,
+    ReliefStyle, Separator, StyleContext,
+};
+use kanso_launcher_core::config::PinnedTileSize;
+use kanso_launcher_core::model::LauncherItem;
+use kanso_launcher_core::pinned::{GridDropPlan, PinnedBoardMetrics};
+use std::collections::HashMap;
+use std::f64::consts::FRAC_PI_2;
+use std::path::Path;
+
+/// Multi-size in-memory `GdkPixbuf` cache so list rows (small icon size),
+/// small pinned tiles (same small icon size), and big pinned tiles (2x tile,
+/// larger crisp icon) never re-read or re-rasterize icons from disk unless the
+/// active icon theme or base icon size changes.
+pub struct IconCache {
+    base_icon_size_px: i32,
+    entries: HashMap<(String, i32), Option<Pixbuf>>,
+    fallbacks: HashMap<i32, Option<Pixbuf>>,
+}
+
+impl IconCache {
+    pub fn new(base_icon_size_px: i32) -> Self {
+        Self {
+            base_icon_size_px,
+            entries: HashMap::new(),
+            fallbacks: HashMap::new(),
+        }
+    }
+
+    pub fn invalidate(&mut self, base_icon_size_px: i32) {
+        self.base_icon_size_px = base_icon_size_px;
+        self.entries.clear();
+        self.fallbacks.clear();
+    }
+
+    /// Crisp icon size for big (`2x`) pinned tiles, scaled proportionally from the base icon size.
+    pub fn big_tile_icon_size(&self) -> i32 {
+        ((self.base_icon_size_px * 17) / 10).clamp(38, 56)
+    }
+
+    pub fn image_for(&mut self, icon_spec: Option<&str>, theme: Option<&IconTheme>) -> Image {
+        self.image_for_size(icon_spec, theme, self.base_icon_size_px)
+    }
+
+    pub fn image_for_size(
+        &mut self,
+        icon_spec: Option<&str>,
+        theme: Option<&IconTheme>,
+        size_px: i32,
+    ) -> Image {
+        let size = size_px.clamp(16, 96);
+        if let Some(spec) = icon_spec.map(str::trim).filter(|s| !s.is_empty()) {
+            let key = (spec.to_string(), size);
+            if let Some(cached) = self.entries.get(&key) {
+                if let Some(pb) = cached {
+                    return Image::from_pixbuf(Some(pb));
+                }
+            } else {
+                let loaded = resolve_app_pixbuf(spec, theme, size);
+                let result = loaded.as_ref().map(|pb| Image::from_pixbuf(Some(pb)));
+                self.entries.insert(key, loaded);
+                if let Some(img) = result {
+                    return img;
+                }
+            }
+        }
+
+        let fallback_pb = self.fallbacks.entry(size).or_insert_with(|| {
+            theme.and_then(|t| {
+                t.load_icon(
+                    "application-x-executable",
+                    size,
+                    IconLookupFlags::FORCE_SIZE,
+                )
+                .ok()
+                .flatten()
+            })
+        });
+
+        if let Some(pb) = fallback_pb {
+            return Image::from_pixbuf(Some(pb));
+        }
+
+        let fallback = Image::from_icon_name(Some("application-x-executable"), gtk::IconSize::Dnd);
+        fallback.set_pixel_size(size);
+        fallback
+    }
+}
+
+/// Live tile widget placed inside the pinned `gtk::Fixed` canvas.
+pub struct PinnedTileWidget {
+    pub desktop_id: String,
+    pub item: LauncherItem,
+    pub size: PinnedTileSize,
+    pub widget: GtkBox,
+    pub x: i32,
+    pub y: i32,
+    pub side_px: i32,
+}
+
+impl PinnedTileWidget {
+    pub fn contains_point(&self, px: f64, py: f64) -> bool {
+        let x0 = f64::from(self.x);
+        let y0 = f64::from(self.y);
+        let s = f64::from(self.side_px);
+        px >= x0 && px <= x0 + s && py >= y0 && py <= y0 + s
+    }
+
+    pub fn tooltip_text(&self) -> String {
+        match self.item.subtitle.as_deref() {
+            Some(sub) if !sub.trim().is_empty() => format!("{}\n{}", self.item.title, sub),
+            _ => self.item.title.clone(),
+        }
+    }
+}
+
+/// Active drag session state for a tile on the pinned Start board.
+pub struct PinnedDragState {
+    pub desktop_id: String,
+    pub size: PinnedTileSize,
+    pub press_x: f64,
+    pub press_y: f64,
+    pub orig_x: i32,
+    pub orig_y: i32,
+    pub offset_x: f64,
+    pub offset_y: f64,
+    pub current_x: i32,
+    pub current_y: i32,
+    pub dragging: bool,
+    pub preview_plan: Option<GridDropPlan>,
+}
+
+/// Builds a non-Metro, soft rounded Kanso Acrylic pinned tile widget.
+/// - `Small`: compact `1x1` square, icon-only at the current app-list icon size, no label.
+/// - `Big`: `2x2` square (`2x` small + gap), larger crisp icon with left-aligned single-line
+///   truncated label underneath.
+pub fn build_pinned_tile_widget(
+    item: &LauncherItem,
+    size: PinnedTileSize,
+    metrics: PinnedBoardMetrics,
+    icon_theme: Option<&IconTheme>,
+    icon_cache: &mut IconCache,
+) -> GtkBox {
+    let side = metrics.tile_size_px(size);
+    let tile = GtkBox::new(Orientation::Vertical, 4);
+    tile.set_size_request(side, side);
+    tile.set_hexpand(false);
+    tile.set_vexpand(false);
+    tile.style_context().add_class("kanso-pinned-tile");
+
+    match size {
+        PinnedTileSize::Small => {
+            tile.style_context().add_class("kanso-pinned-tile-small");
+            let icon = icon_cache.image_for(item.icon.as_deref(), icon_theme);
+            icon.set_halign(Align::Center);
+            icon.set_valign(Align::Center);
+            icon.set_hexpand(true);
+            icon.set_vexpand(true);
+            tile.pack_start(&icon, true, true, 0);
+        }
+        PinnedTileSize::Big => {
+            tile.style_context().add_class("kanso-pinned-tile-big");
+            let big_px = icon_cache.big_tile_icon_size();
+            let icon = icon_cache.image_for_size(item.icon.as_deref(), icon_theme, big_px);
+            icon.set_halign(Align::Center);
+            icon.set_valign(Align::Center);
+            icon.set_hexpand(true);
+            icon.set_vexpand(true);
+
+            // Constrain natural width to 1 char while filling the tile width so GtkFixed
+            // never expands the 2x2 tile beyond `side x side` for long application names.
+            let label = Label::new(Some(&item.title));
+            label.set_halign(Align::Fill);
+            label.set_xalign(0.0);
+            label.set_hexpand(true);
+            label.set_single_line_mode(true);
+            label.set_ellipsize(EllipsizeMode::End);
+            label.set_width_chars(1);
+            label.set_max_width_chars(1);
+            label.style_context().add_class("kanso-pinned-tile-label");
+
+            tile.pack_start(&icon, true, true, 0);
+            tile.pack_end(&label, false, false, 0);
+        }
+    }
+
+    tile
+}
+
+/// Builds a crisp Acrylic context-menu action button (reused across all context popovers).
+pub fn build_context_menu_button(icon_name: &str, label_text: &str, active: bool) -> Button {
+    let btn = Button::new();
+    btn.set_relief(ReliefStyle::None);
+    btn.style_context().add_class("kanso-context-item");
+    if active {
+        btn.style_context().add_class("active");
+    }
+
+    let hbox = GtkBox::new(Orientation::Horizontal, 0);
+    let icon = Image::from_icon_name(Some(icon_name), gtk::IconSize::Menu);
+    icon.set_pixel_size(15);
+    icon.style_context().add_class("kanso-context-item-icon");
+
+    let label = Label::new(Some(label_text));
+    label.set_halign(Align::Start);
+    label.set_hexpand(true);
+    label.style_context().add_class("kanso-context-item-label");
+
+    hbox.pack_start(&icon, false, false, 0);
+    hbox.pack_start(&label, true, true, 0);
+    btn.add(&hbox);
+    btn
+}
+
+pub fn build_context_separator() -> Separator {
+    let sep = Separator::new(Orientation::Horizontal);
+    sep.style_context().add_class("kanso-context-sep");
+    sep
+}
+
+/// Draws subtle grid cell guides and the live accent drop-target preview behind pinned tiles
+/// while a tile is actively being dragged in Grid mode.
+pub fn draw_pinned_grid_overlay(
+    cr: &Context,
+    style_ctx: &StyleContext,
+    metrics: PinnedBoardMetrics,
+    canvas_height_px: i32,
+    drag: &PinnedDragState,
+) {
+    let fg = style_ctx
+        .lookup_color("kanso_fg")
+        .map(|c| (c.red(), c.green(), c.blue()))
+        .unwrap_or((0.95, 0.95, 0.95));
+    let accent = style_ctx
+        .lookup_color("kanso_accent")
+        .map(|c| (c.red(), c.green(), c.blue()))
+        .unwrap_or((0.38, 0.65, 0.98));
+
+    let pitch = metrics.pitch_px().max(1);
+    let visible_rows = ((canvas_height_px - metrics.padding_px) / pitch).max(6);
+    let cell_side = f64::from(metrics.small_tile_px);
+
+    // 1. Subtle rounded cell guide outlines across the visible grid.
+    for row in 0..visible_rows {
+        for col in 0..metrics.columns {
+            let (x, y) = metrics.grid_to_px(col, row);
+            rounded_rect_path(
+                cr,
+                f64::from(x) + 0.5,
+                f64::from(y) + 0.5,
+                cell_side - 1.0,
+                cell_side - 1.0,
+                9.0,
+            );
+            cr.set_source_rgba(fg.0, fg.1, fg.2, 0.025);
+            let _ = cr.fill_preserve();
+            cr.set_source_rgba(fg.0, fg.1, fg.2, 0.075);
+            cr.set_line_width(1.0);
+            let _ = cr.stroke();
+        }
+    }
+
+    // 2. Highlighted drop-target slot matching the exact resolved GridDropPlan.
+    if let Some(ref plan) = drag.preview_plan {
+        let (col, row) = plan.destination_cell();
+        let (x, y) = metrics.grid_to_px(col, row);
+        let side = f64::from(metrics.tile_size_px(drag.size));
+        let radius = if drag.size == PinnedTileSize::Big {
+            12.0
+        } else {
+            10.0
+        };
+
+        rounded_rect_path(
+            cr,
+            f64::from(x) + 0.75,
+            f64::from(y) + 0.75,
+            side - 1.5,
+            side - 1.5,
+            radius,
+        );
+        cr.set_source_rgba(accent.0, accent.1, accent.2, 0.16);
+        let _ = cr.fill_preserve();
+        cr.set_source_rgba(accent.0, accent.1, accent.2, 0.75);
+        cr.set_line_width(1.5);
+        let _ = cr.stroke();
+    }
+}
+
+fn rounded_rect_path(cr: &Context, x: f64, y: f64, w: f64, h: f64, radius: f64) {
+    let r = radius.min(w / 2.0).min(h / 2.0).max(0.0);
+    cr.new_sub_path();
+    cr.arc(x + w - r, y + r, r, -FRAC_PI_2, 0.0);
+    cr.arc(x + w - r, y + h - r, r, 0.0, FRAC_PI_2);
+    cr.arc(x + r, y + h - r, r, FRAC_PI_2, std::f64::consts::PI);
+    cr.arc(x + r, y + r, r, std::f64::consts::PI, 3.0 * FRAC_PI_2);
+    cr.close_path();
+}
+
+fn resolve_app_pixbuf(spec: &str, theme: Option<&IconTheme>, size: i32) -> Option<Pixbuf> {
+    let p = Path::new(spec);
+    if p.is_absolute() && p.is_file() {
+        if let Ok(pb) = Pixbuf::from_file_at_scale(p, size, size, true) {
+            return Some(pb);
+        }
+    }
+
+    if let Some(theme) = theme {
+        if let Ok(Some(pb)) = theme.load_icon(spec, size, IconLookupFlags::FORCE_SIZE) {
+            return Some(pb);
+        }
+        // Some desktop entries include a file extension on an icon theme name (e.g. foo.png).
+        if let Some(stem) = Path::new(spec).file_stem().and_then(|s| s.to_str()) {
+            if stem != spec {
+                if let Ok(Some(pb)) = theme.load_icon(stem, size, IconLookupFlags::FORCE_SIZE) {
+                    return Some(pb);
+                }
+            }
+        }
+    }
+
+    None
+}
