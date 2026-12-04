@@ -733,10 +733,10 @@ pub fn load_acrylic_config(paths: &KansoPaths) -> AcrylicConfig {
         if let Some(v) = get_key(&wf_text, "blur", "tint_alpha").and_then(|s| s.parse().ok()) {
             cfg.tint_alpha = v;
         }
-        if let Some(v) =
-            get_key(&wf_text, "pixdecor", "rounded_corner_radius").and_then(|s| s.parse().ok())
+        if let Some(v) = get_key(&wf_text, "pixdecor", "rounded_corner_radius")
+            .and_then(|s| s.parse::<i32>().ok())
         {
-            cfg.corner_radius = v;
+            cfg.corner_radius = v.clamp(0, 20);
         }
         if let Some(v) = get_key(&wf_text, "pixdecor", "border_size").and_then(|s| s.parse().ok()) {
             cfg.border_size = v;
@@ -826,7 +826,7 @@ pub fn apply_acrylic_config(
     let inner_alpha = cfg.inner_surface_opacity.clamp(0.00, 1.00);
     let win_alpha = cfg.window_opacity.clamp(0.40, 1.00);
     let translucent_alpha = cfg.translucent_app_alpha.clamp(0.40, 1.00);
-    let corner_radius = cfg.corner_radius.clamp(0, 32);
+    let corner_radius = cfg.corner_radius.clamp(0, 20);
     let border_size = cfg.border_size.clamp(0, 8);
     let shadow_radius = cfg.shadow_radius.clamp(0, 40);
 
@@ -2215,7 +2215,7 @@ mod tests {
     }
 
     #[test]
-    fn default_corner_radius_is_20_and_clamps_to_32() {
+    fn default_corner_radius_is_20_and_clamps_to_20() {
         assert_eq!(
             AcrylicConfig::kanso_default(ThemeMode::Dark).corner_radius,
             20
@@ -2234,7 +2234,15 @@ mod tests {
         let mut cfg = AcrylicConfig::kanso_default(ThemeMode::Dark);
         cfg.corner_radius = 48;
         apply_acrylic_config(&paths, &cfg, false).unwrap();
-        assert_eq!(load_acrylic_config(&paths).corner_radius, 32);
+        assert_eq!(load_acrylic_config(&paths).corner_radius, 20);
+
+        // Out-of-range values already in wayfire.ini are also clamped on load.
+        fs::write(
+            paths.wayfire_ini(),
+            "[pixdecor]\nrounded_corner_radius = 32\n",
+        )
+        .unwrap();
+        assert_eq!(load_acrylic_config(&paths).corner_radius, 20);
     }
 
     #[test]

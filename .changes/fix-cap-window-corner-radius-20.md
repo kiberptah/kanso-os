@@ -1,0 +1,1 @@
+- Cap window rounded corner radius to a maximum of `20px` in `kanso-settings` (Appearance slider range `0–20px` and `0..=20` clamping on load/apply in `kanso-settings-core`).
