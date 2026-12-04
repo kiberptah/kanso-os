@@ -195,18 +195,22 @@ pub fn build_pinned_tile_widget(
 /// Builds a crisp Acrylic context-menu action item for Wayland `xdg_popup` `GtkMenu`s.
 pub fn build_context_menu_item(icon_name: &str, label_text: &str, active: bool) -> MenuItem {
     let item = MenuItem::new();
+    item.set_halign(Align::Fill);
     item.style_context().add_class("kanso-context-item");
     if active {
         item.style_context().add_class("active");
     }
 
     let hbox = GtkBox::new(Orientation::Horizontal, 0);
+    hbox.set_halign(Align::Fill);
     let icon = Image::from_icon_name(Some(icon_name), gtk::IconSize::Menu);
     icon.set_pixel_size(15);
+    icon.set_halign(Align::Start);
     icon.style_context().add_class("kanso-context-item-icon");
 
     let label = Label::new(Some(label_text));
     label.set_halign(Align::Start);
+    label.set_xalign(0.0);
     label.set_hexpand(true);
     label.style_context().add_class("kanso-context-item-label");
 

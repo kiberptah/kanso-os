@@ -196,7 +196,7 @@ menu.kanso-context-menu {
     border-radius: 10px;
     padding: 6px;
     box-shadow: inset 0 2px 0 @kanso_top_bevel;
-    min-width: 164px;
+    min-width: 0px;
 }
 
 menuitem.kanso-power-item,
@@ -208,6 +208,7 @@ menuitem.kanso-context-item {
     box-shadow: none;
     outline-style: none;
     color: @kanso_fg;
+    min-width: 0px;
     padding: 6px 10px;
     margin: 1px 0px;
 }
@@ -235,7 +236,7 @@ menuitem.kanso-power-item-danger:focus {
 .kanso-power-item-icon,
 .kanso-context-item-icon {
     color: @kanso_fg_muted;
-    margin-right: 10px;
+    margin-right: 8px;
 }
 
 menuitem.kanso-context-item.active .kanso-context-item-icon {

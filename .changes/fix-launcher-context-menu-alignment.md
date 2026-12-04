@@ -1,0 +1,1 @@
+- **kanso-launcher:** Left-align icons and labels in all launcher context menus and the power menu by disabling GTK3's reserved toggle gutter (`set_reserve_toggle_size(false)`), explicitly left-aligning item boxes/icons/labels, removing the forced `164px` menu `min-width`, and shrinking the reused context menu toplevel to fit its active items.

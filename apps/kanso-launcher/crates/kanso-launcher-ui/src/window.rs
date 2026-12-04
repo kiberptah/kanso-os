@@ -292,10 +292,12 @@ impl LauncherDaemon {
         // Native Wayland xdg_popup GtkMenus so Wayfire applies full Acrylic Kawase blur + noise
         // directly behind the menus (blurring the launcher contents underneath).
         let power_menu = Menu::new();
+        power_menu.set_reserve_toggle_size(false);
         power_menu.style_context().add_class("kanso-power-menu");
         power_menu.set_attach_widget(Some(&power_btn));
 
         let context_menu = Menu::new();
+        context_menu.set_reserve_toggle_size(false);
         context_menu.style_context().add_class("kanso-context-menu");
         context_menu.set_attach_widget(Some(&window));
 
@@ -1052,6 +1054,14 @@ impl LauncherDaemon {
             state.context_menu.append(&item);
         }
         state.context_menu.show_all();
+        state.context_menu.queue_resize();
+        if let Some(toplevel) = state
+            .context_menu
+            .toplevel()
+            .and_then(|w| w.downcast::<Window>().ok())
+        {
+            toplevel.resize(1, 1);
+        }
 
         let (win_x, win_y) = source
             .translate_coordinates(
@@ -2891,18 +2901,22 @@ fn build_grid_toggle_button() -> Button {
 
 fn build_power_menu_item(action: &PowerActionDescriptor) -> MenuItem {
     let item = MenuItem::new();
+    item.set_halign(Align::Fill);
     item.style_context().add_class("kanso-power-item");
     if action.destructive {
         item.style_context().add_class("kanso-power-item-danger");
     }
 
     let hbox = GtkBox::new(Orientation::Horizontal, 0);
+    hbox.set_halign(Align::Fill);
     let icon = Image::from_icon_name(Some(action.icon_name), gtk::IconSize::Menu);
     icon.set_pixel_size(16);
+    icon.set_halign(Align::Start);
     icon.style_context().add_class("kanso-power-item-icon");
 
     let label = Label::new(Some(action.label));
     label.set_halign(Align::Start);
+    label.set_xalign(0.0);
     label.set_hexpand(true);
     label.style_context().add_class("kanso-power-item-label");
 
