@@ -84,7 +84,7 @@
  {
    GtkWidget *menu, *toplevel, *item, *sep, *pos_sub;
    GList *old_children, *iter;
-@@ -743,12 +752,24 @@
+@@ -743,50 +752,62 @@
    if(toplevel && GTK_IS_WINDOW(toplevel))
      gtk_window_resize(GTK_WINDOW(toplevel), 1, 1);
  
@@ -94,9 +94,47 @@
 -  g_signal_connect(G_OBJECT(item), "activate",
 -      G_CALLBACK(barmenu_monitor_cb), NULL);
 -  gtk_menu_shell_append(GTK_MENU_SHELL(menu), item);
+-
+-  /* 2. Separator */
+-  sep = gtk_separator_menu_item_new();
+-  gtk_widget_set_name(sep, "taskbar_menu_sep");
+-  gtk_menu_shell_append(GTK_MENU_SHELL(menu), sep);
+-
+-  /* 3. Taskbar settings */
+-  item = barmenu_make_item("preferences-system",
+-      "preferences-system-symbolic", FALSE, "Taskbar settings");
+-  g_signal_connect(G_OBJECT(item), "activate",
+-      G_CALLBACK(barmenu_settings_cb), NULL);
+-  gtk_menu_shell_append(GTK_MENU_SHELL(menu), item);
+-
+-  /* 4. Taskbar position submenu (Bottom / Top / Left / Right) */
+-  item = barmenu_make_submenu_item("preferences-desktop-display-symbolic",
+-      NULL, TRUE, "Taskbar position");
+-  pos_sub = barmenu_build_position_submenu(edge);
+-  gtk_menu_item_set_submenu(GTK_MENU_ITEM(item), pos_sub);
+-  gtk_menu_shell_append(GTK_MENU_SHELL(menu), item);
+-
+-  /* 5. Lock taskbar toggle (on by default) */
+-  item = barmenu_make_item(
+-      locked ? "object-select-symbolic" : NULL, NULL, TRUE, "Lock taskbar");
+-  g_signal_connect(G_OBJECT(item), "activate",
+-      G_CALLBACK(barmenu_lock_cb), GINT_TO_POINTER(locked));
+-  gtk_menu_shell_append(GTK_MENU_SHELL(menu), item);
+-
+-  /* 6. Separator */
+-  sep = gtk_separator_menu_item_new();
+-  gtk_widget_set_name(sep, "taskbar_menu_sep");
+-  gtk_menu_shell_append(GTK_MENU_SHELL(menu), sep);
+-
+-  /* 7. Show desktop (at the bottom) */
+-  item = barmenu_make_item("video-display-symbolic",
+-      NULL, TRUE, "Show desktop");
+-  g_signal_connect(G_OBJECT(item), "activate",
+-      G_CALLBACK(barmenu_showdesktop_cb), NULL);
+-  gtk_menu_shell_append(GTK_MENU_SHELL(menu), item);
 +  if(clock_mode)
 +  {
-+    /* 1. Time & Date Settings */
++    /* Standalone clock context menu: Time & Date Settings */
 +    item = barmenu_make_item("preferences-system-time",
 +        "preferences-system-symbolic", FALSE, "Time & Date Settings");
 +    g_signal_connect(G_OBJECT(item), "activate",
@@ -111,10 +149,48 @@
 +    g_signal_connect(G_OBJECT(item), "activate",
 +        G_CALLBACK(barmenu_monitor_cb), NULL);
 +    gtk_menu_shell_append(GTK_MENU_SHELL(menu), item);
++
++    /* 2. Separator */
++    sep = gtk_separator_menu_item_new();
++    gtk_widget_set_name(sep, "taskbar_menu_sep");
++    gtk_menu_shell_append(GTK_MENU_SHELL(menu), sep);
++
++    /* 3. Taskbar settings */
++    item = barmenu_make_item("preferences-system",
++        "preferences-system-symbolic", FALSE, "Taskbar settings");
++    g_signal_connect(G_OBJECT(item), "activate",
++        G_CALLBACK(barmenu_settings_cb), NULL);
++    gtk_menu_shell_append(GTK_MENU_SHELL(menu), item);
++
++    /* 4. Taskbar position submenu (Bottom / Top / Left / Right) */
++    item = barmenu_make_submenu_item("preferences-desktop-display-symbolic",
++        NULL, TRUE, "Taskbar position");
++    pos_sub = barmenu_build_position_submenu(edge);
++    gtk_menu_item_set_submenu(GTK_MENU_ITEM(item), pos_sub);
++    gtk_menu_shell_append(GTK_MENU_SHELL(menu), item);
++
++    /* 5. Lock taskbar toggle (on by default) */
++    item = barmenu_make_item(
++        locked ? "object-select-symbolic" : NULL, NULL, TRUE, "Lock taskbar");
++    g_signal_connect(G_OBJECT(item), "activate",
++        G_CALLBACK(barmenu_lock_cb), GINT_TO_POINTER(locked));
++    gtk_menu_shell_append(GTK_MENU_SHELL(menu), item);
++
++    /* 6. Separator */
++    sep = gtk_separator_menu_item_new();
++    gtk_widget_set_name(sep, "taskbar_menu_sep");
++    gtk_menu_shell_append(GTK_MENU_SHELL(menu), sep);
++
++    /* 7. Show desktop (at the bottom) */
++    item = barmenu_make_item("video-display-symbolic",
++        NULL, TRUE, "Show desktop");
++    g_signal_connect(G_OBJECT(item), "activate",
++        G_CALLBACK(barmenu_showdesktop_cb), NULL);
++    gtk_menu_shell_append(GTK_MENU_SHELL(menu), item);
 +  }
  
-   /* 2. Separator */
-   sep = gtk_separator_menu_item_new();
+   gtk_widget_show_all(menu);
+   css_widget_cascade(menu, NULL);
 @@ -841,3 +862,13 @@
    gtk_menu_popup_at_rect(GTK_MENU(menu), bar_win, &rect,
        wanchor, manchor, event);

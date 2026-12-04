@@ -1,1 +1,1 @@
-- **Taskbar Clock Context Menu:** Right-clicking the taskbar clock now opens the context menu with a **Time & Date Settings** action that launches `kanso-settings --page taskbar-clock` and scrolls directly to the **Clock & Typography** section.
+- **Taskbar Clock Context Menu:** Right-clicking the taskbar clock now opens its own standalone context menu with **Time & Date Settings**, launching `kanso-settings --page taskbar-clock` and scrolling directly to the **Clock & Typography** section.
