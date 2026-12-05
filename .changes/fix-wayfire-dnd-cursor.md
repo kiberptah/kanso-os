@@ -1,0 +1,1 @@
+- **Wayfire:** Allow the active drag source client to update cursor surfaces and `cursor-shape-v1` shapes during Wayland pointer drags (fixing frozen pre-drag arrows/carets in GTK/Thunar, Firefox, and Qt/Telegram), default to the `grabbing` cursor on pointer drag start, cancel pending idle cursor resets when clients set a cursor, and reset to `default` when a pointer drag ends.

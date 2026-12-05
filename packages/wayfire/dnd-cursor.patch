@@ -1,0 +1,214 @@
+diff --git a/src/core/seat/cursor.cpp b/src/core/seat/cursor.cpp
+index c61dd3d9..63d1190d 100644
+--- a/src/core/seat/cursor.cpp
++++ b/src/core/seat/cursor.cpp
+@@ -1,4 +1,5 @@
+ #include "cursor.hpp"
++#include "drag-cursor.hpp"
+ #include "pointer.hpp"
+ #include "../core-impl.hpp"
+ #include "../../view/view-impl.hpp"
+@@ -144,6 +145,17 @@ bool wf::cursor_t::can_client_set_cursor()
+     return true;
+ }
+ 
++bool wf::cursor_t::is_client_allowed_to_set_cursor(const wlr_seat_client *client) const
++{
++    auto *drag = seat->priv->active_drag;
++    const bool is_pointer_drag = drag && (drag->grab_type == WLR_DRAG_GRAB_KEYBOARD_POINTER);
++    return is_cursor_client_authorized(
++        seat->seat->pointer_state.focused_client,
++        drag ? drag->seat_client : nullptr,
++        is_pointer_drag,
++        client);
++}
++
+ void wf::cursor_t::init_cursor_shape_manager()
+ {
+     cursor_shape_manager = wlr_cursor_shape_manager_v1_create(seat->seat->display, 1);
+@@ -151,15 +163,15 @@ void wf::cursor_t::init_cursor_shape_manager()
+     {
+         auto event = (wlr_cursor_shape_manager_v1_request_set_shape_event*)data;
+         const char *shape_name = wlr_cursor_shape_v1_name(event->shape);
+-        struct wlr_seat_client *focused_client = seat->seat->pointer_state.focused_client;
+ 
+-        if (focused_client != event->seat_client)
++        if (!is_client_allowed_to_set_cursor(event->seat_client))
+         {
+             return;
+         }
+ 
+         if (can_client_set_cursor())
+         {
++            idle_set_cursor.disconnect();
+             wlr_cursor_set_xcursor(cursor, xcursor, shape_name);
+             last_cursor_name = shape_name;
+         }
+@@ -228,15 +240,13 @@ void wf::cursor_t::set_cursor(
+         return;
+     }
+ 
+-    if (validate_request)
++    if (validate_request && !is_client_allowed_to_set_cursor(ev->seat_client))
+     {
+-        auto pointer_client = seat->seat->pointer_state.focused_client;
+-        if (pointer_client != ev->seat_client)
+-        {
+-            return;
+-        }
++        return;
+     }
+ 
++    idle_set_cursor.disconnect();
++
+     if (ev->surface)
+     {
+         wf::xwayland_adjust_cursor(ev->surface);
+diff --git a/src/core/seat/cursor.hpp b/src/core/seat/cursor.hpp
+index b0c0298d..67af1ec2 100644
+--- a/src/core/seat/cursor.hpp
++++ b/src/core/seat/cursor.hpp
+@@ -27,6 +27,7 @@ struct cursor_t
+         bool validate_request);
+     void set_cursor(std::string name);
+     bool can_client_set_cursor();
++    bool is_client_allowed_to_set_cursor(const wlr_seat_client *client) const;
+     void unhide_cursor();
+     void hide_cursor();
+     int hide_ref_counter = 0;
+diff --git a/src/core/seat/drag-cursor.hpp b/src/core/seat/drag-cursor.hpp
+new file mode 100644
+index 00000000..17ef3f42
+--- /dev/null
++++ b/src/core/seat/drag-cursor.hpp
+@@ -0,0 +1,41 @@
++#ifndef WF_SEAT_DRAG_CURSOR_HPP
++#define WF_SEAT_DRAG_CURSOR_HPP
++
++namespace wf
++{
++/**
++ * Return true if `request_client` is authorized to change the pointer cursor
++ * image or shape.
++ *
++ * Normally only the client currently holding wl_pointer focus may update the
++ * cursor. During an active Wayland pointer drag, wlroots clears pointer focus
++ * (`focused_client == nullptr`) and transfers input to the drag grab; in that
++ * state the drag source client (`drag_source_client`) is authorized to update
++ * the drag cursor (e.g. dnd-move/grabbing, dnd-copy, dnd-ask, no-drop).
++ */
++inline bool is_cursor_client_authorized(
++    const void *focused_client,
++    const void *drag_source_client,
++    bool is_pointer_drag,
++    const void *request_client)
++{
++    if (!request_client)
++    {
++        return false;
++    }
++
++    if (focused_client == request_client)
++    {
++        return true;
++    }
++
++    if (is_pointer_drag && drag_source_client && (drag_source_client == request_client))
++    {
++        return true;
++    }
++
++    return false;
++}
++}
++
++#endif /* end of include guard: WF_SEAT_DRAG_CURSOR_HPP */
+diff --git a/src/core/seat/seat.cpp b/src/core/seat/seat.cpp
+index 9f42c70f..a264d042 100644
+--- a/src/core/seat/seat.cpp
++++ b/src/core/seat/seat.cpp
+@@ -290,14 +290,23 @@ wf::seat_t::seat_t(wl_display *display, std::string name) : seat(wlr_seat_create
+         }
+ 
+         this->priv->active_drag = d;
+-        this->priv->drag_origin_button =
+-            (d->grab_type == WLR_DRAG_GRAB_KEYBOARD_POINTER) ?
++        const bool is_pointer_drag = (d->grab_type == WLR_DRAG_GRAB_KEYBOARD_POINTER);
++        this->priv->drag_origin_button = is_pointer_drag ?
+             seat->pointer_state.grab_button : 0;
+-        priv->end_drag.set_callback([&] (void*)
++        if (is_pointer_drag && this->priv->cursor)
++        {
++            this->priv->cursor->set_cursor("grabbing");
++        }
++
++        priv->end_drag.set_callback([this, is_pointer_drag] (void*)
+         {
+             this->priv->active_drag = nullptr;
+             this->priv->drag_origin_button = 0;
+-            priv->end_drag.disconnect();
++            this->priv->end_drag.disconnect();
++            if (is_pointer_drag && this->priv->cursor)
++            {
++                this->priv->cursor->set_cursor("default");
++            }
+         });
+         priv->end_drag.connect(&d->events.destroy);
+     });
+diff --git a/test/misc/drag-cursor-test.cpp b/test/misc/drag-cursor-test.cpp
+new file mode 100644
+index 00000000..28ee0a1d
+--- /dev/null
++++ b/test/misc/drag-cursor-test.cpp
+@@ -0,0 +1,35 @@
++#define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
++#include <doctest/doctest.h>
++
++#include "core/seat/drag-cursor.hpp"
++
++TEST_CASE("Cursor client authorization during normal hover and active drags")
++{
++    int client_a = 1;
++    int client_b = 2;
++
++    SUBCASE("Null request client is never authorized")
++    {
++        CHECK_FALSE(wf::is_cursor_client_authorized(nullptr, nullptr, false, nullptr));
++        CHECK_FALSE(wf::is_cursor_client_authorized(&client_a, &client_a, true, nullptr));
++    }
++
++    SUBCASE("Normal pointer focus without active drag")
++    {
++        CHECK(wf::is_cursor_client_authorized(&client_a, nullptr, false, &client_a));
++        CHECK_FALSE(wf::is_cursor_client_authorized(&client_a, nullptr, false, &client_b));
++        CHECK_FALSE(wf::is_cursor_client_authorized(nullptr, nullptr, false, &client_a));
++    }
++
++    SUBCASE("Active pointer drag authorizes drag source client while pointer focus is cleared")
++    {
++        CHECK(wf::is_cursor_client_authorized(nullptr, &client_a, true, &client_a));
++        CHECK_FALSE(wf::is_cursor_client_authorized(nullptr, &client_a, true, &client_b));
++    }
++
++    SUBCASE("Non-pointer (touch/keyboard) drag does not authorize pointer cursor updates")
++    {
++        CHECK_FALSE(wf::is_cursor_client_authorized(nullptr, &client_a, false, &client_a));
++        CHECK(wf::is_cursor_client_authorized(&client_b, &client_a, false, &client_b));
++    }
++}
+diff --git a/test/misc/meson.build b/test/misc/meson.build
+index 0a081dca..35f35964 100644
+--- a/test/misc/meson.build
++++ b/test/misc/meson.build
+@@ -34,3 +34,11 @@ drag_cancel = executable(
+     include_directories: tests_include_dirs,
+     install: false)
+ test('Drag cancel test', drag_cancel)
++
++drag_cursor = executable(
++    'drag-cursor-test',
++    'drag-cursor-test.cpp',
++    dependencies: [doctest],
++    include_directories: tests_include_dirs,
++    install: false)
++test('Drag cursor test', drag_cursor)

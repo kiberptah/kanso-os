@@ -3,7 +3,7 @@
 
 pkgname=wayfire
 pkgver=0.11.0
-pkgrel=1.24
+pkgrel=1.25
 pkgdesc='3D Wayland compositor with Kanso OS Acrylic Kawase blur shader and ext-toplevel capture support'
 arch=('x86_64')
 url='https://wayfire.org/'
@@ -55,6 +55,7 @@ source=(
   'move-drag-preserve-layer.patch'
   'mouse-accel-curves.patch'
   'dnd-cancel.patch'
+  'dnd-cursor.patch'
 )
 b2sums=(
   'e647a8c659fdcad29dfdc3fdbf0041607030c79ba176e6eea6fcdca533feb56411ec7d86b12cc1372849c594e416b9a162d0466a553013827e3cfffa06db2e33'
@@ -71,6 +72,7 @@ b2sums=(
   '3a1ea76b05ab8c9fe2f3e3a5da2ecfb5de42afe9b368344b5ad98c3b73b48ca0e7d9125a6696684ba451557e5902950499418b7c85acb75bc190fc7ae583a51a'
   '9b8e17a487bc8a3dd2d2443057e4be5a53a2d3513abc2dca9537edf88909548e7adeee5d9b4106ebe4c68995d09947cdfa49fb818713fb92ecc57bc4dbf104ff'
   '5fcc95a01af57552956bcbe5b7d3006c05e40b825394d4534996f67befdb5d0da8bdd6bbe77b302f49c15dd0a0a2bb17a4af32429fd9e216bcdd5adecd2e4ad8'
+  '4569a61a8ee2a158ad7ffea9232da6d27d7b2fac25162e23b06fffea83fe209b47f726e2343ce51a0d577716b2afb348a53dd9f0bca6f0f489edfa36bcaee01a'
 )
 
 prepare() {
@@ -111,6 +113,9 @@ prepare() {
 
   # System-wide Wayland DnD cancellation via opposite mouse button or Escape key
   patch -Np1 -i "${srcdir}/dnd-cancel.patch"
+
+  # Authorize drag source cursor updates during Wayland drags and set default grabbing cursor
+  patch -Np1 -i "${srcdir}/dnd-cursor.patch"
 }
 
 build() {
