@@ -3,8 +3,9 @@ set -euo pipefail
 
 # Kanso OS — Automatic GPU Hardware Detection Job (inside target chroot)
 # - If a modern Turing+ NVIDIA GPU (PCI vendor 10de, device ID >= 0x1e00) is detected
-#   AND live boot did not blacklist nvidia: keep nvidia-open-dkms stack, set LIBVA_DRIVER_NAME=nvidia,
-#   and enable NVIDIA power management services.
+#   AND live boot did not blacklist nvidia: keep nvidia-open-dkms stack, configure
+#   /etc/environment.d/60-kanso-nvidia.conf (LIBVA_DRIVER_NAME=nvidia + NVD_BACKEND=direct),
+#   avoid Firefox NVIDIA Vulkan-Video/VA-API hover-preview stalls, and enable power services.
 # - Otherwise (AMD, Intel, VM, or Fallback/Legacy NVIDIA): cleanly remove nvidia-* packages
 #   so the target OS uses a lean official mesa / vulkan-radeon / vulkan-intel stack.
 
@@ -39,9 +40,13 @@ has_modern_nvidia() {
 
 if has_modern_nvidia; then
     echo "[kanso-calamares] Configuring modern NVIDIA Open stack..."
-    if [[ -f /etc/environment.d/50-kanso.conf ]] && ! grep -q '^LIBVA_DRIVER_NAME=' /etc/environment.d/50-kanso.conf; then
-        echo "LIBVA_DRIVER_NAME=nvidia" >> /etc/environment.d/50-kanso.conf
-    fi
+    install -dm755 /etc/environment.d
+    cat > /etc/environment.d/60-kanso-nvidia.conf <<'EOF'
+# Kanso OS — Turing+ NVIDIA VA-API backend defaults (kept separate from
+# 50-kanso.conf so kanso-desktop-config upgrades never overwrite GPU variables).
+LIBVA_DRIVER_NAME=nvidia
+NVD_BACKEND=direct
+EOF
     install -dm755 /etc/modprobe.d
     cat > /etc/modprobe.d/kanso-nvidia.conf <<'EOF'
 # Kanso OS — Preserve NVIDIA VRAM across suspend and hibernate
@@ -49,10 +54,11 @@ options nvidia NVreg_PreserveVideoMemoryAllocations=1
 EOF
     if [[ -d /usr/lib/firefox/browser/defaults/preferences ]]; then
         cat > /usr/lib/firefox/browser/defaults/preferences/kanso-nvidia.js <<'EOF'
-// Kanso OS — Enable sandbox-safe Vulkan Video hardware decoding on Turing+ NVIDIA GPUs
-// Uses VK_KHR_video_decode_* while keeping Firefox's RDD process sandbox enabled.
-pref("media.hardware-video-decoding-vulkan.enabled", true);
-pref("media.hardware-video-decoding-vulkan.force-enabled", true);
+// Kanso OS — Disable Firefox hardware video decoding on NVIDIA Linux to avoid
+// Vulkan-Video / VA-API RDD pipeline stalls and cursor freezes on short-lived
+// video streams (e.g. YouTube hover-to-play previews), while keeping GPU
+// WebRender compositing, the RDD sandbox, and native NVDEC in mpv intact.
+pref("media.hardware-video-decoding.enabled", false);
 EOF
     fi
     for svc in nvidia-suspend.service nvidia-hibernate.service nvidia-resume.service nvidia-suspend-then-hibernate.service; do
@@ -60,6 +66,7 @@ EOF
     done
 else
     echo "[kanso-calamares] Non-NVIDIA / VM / Fallback system detected; stripping nvidia-* packages..."
+    rm -f /etc/environment.d/60-kanso-nvidia.conf
     rm -f /usr/lib/firefox/browser/defaults/preferences/kanso-nvidia.js
     NVIDIA_CANDIDATES=(
         lib32-nvidia-utils

@@ -3,7 +3,7 @@
 
 pkgname=wayfire
 pkgver=0.11.0
-pkgrel=1.22
+pkgrel=1.23
 pkgdesc='3D Wayland compositor with Kanso OS Acrylic Kawase blur shader and ext-toplevel capture support'
 arch=('x86_64')
 url='https://wayfire.org/'
@@ -62,7 +62,7 @@ b2sums=(
   'SKIP'
   'SKIP'
   'SKIP'
-  'e56b7fa93e0cea14355ae2d5b4da7b9979e24c0e67eaf0f5679e10e642215c35616b71563d48279f196110ce3a4890e0fb9d2777f12587aac464c3e3c1da363a'
+  '014b949d0059bcac4724f4c83c2115cfd7cd7e419c8070b99945c816d05f3ba3f1b76876cc15f2bcc6bf912ab38a7bf8a124dc4dd61032dacdf209d062050346'
   '6672693112d349b8de47c0ccc86128eff3a483bfe278c032e882c4e482edcf29540d63141736f4b36cd72107bb92afc7e953d56c358bb936c1e5c50695c0d65c'
   'bc2aca0dd3ea029db509652b57ffe721187ec1c05b3c774a030d4bc65555c631a333e500ff2443e80ede90f96b7a472925bfc69b97e8ae4f833504773187bfd2'
   'e2e7d1774c5b70afe0d7c60c80f8351784e652c33a27e79a7b3d4ba20b5edc9f65c71f9d943d17cefaae460c8e4ef042423853865bb5ef053233fdcb8ee6b3d7'

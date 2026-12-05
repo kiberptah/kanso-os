@@ -92,6 +92,22 @@ class AcrylicContextMenuTests(unittest.TestCase):
         self.assertIn("border: 1px solid @kanso_outline;", style_rs)
         self.assertGreaterEqual(style_rs.count("box-shadow: inset 0 2px 0 @kanso_top_bevel;"), 2)
 
+    def test_wayfire_blur_patch_has_opaque_region_fast_path(self) -> None:
+        patch = (REPO_ROOT / "packages/wayfire/acrylic-kawase.patch").read_text(encoding="utf-8")
+        self.assertIn("compute_blur_opaque_info", patch)
+        self.assertIn("map_blur_node_to_root", patch)
+        self.assertIn("strict_opaque", patch)
+        self.assertIn("needs_blur", patch)
+        self.assertIn("compute_visibility(wf::output_t *output, wf::regionf_t& visible)", patch)
+        self.assertIn("workarounds/enable_opaque_region_damage_optimizations", patch)
+
+    def test_nvidia_gpu_detect_avoids_firefox_vulkan_video_stalls(self) -> None:
+        script = (REPO_ROOT / "calamares/jobs/gpu-detect.sh").read_text(encoding="utf-8")
+        self.assertIn("/etc/environment.d/60-kanso-nvidia.conf", script)
+        self.assertIn("NVD_BACKEND=direct", script)
+        self.assertIn('pref("media.hardware-video-decoding.enabled", false);', script)
+        self.assertNotIn("media.hardware-video-decoding-vulkan.force-enabled", script)
+
 
 if __name__ == "__main__":
     unittest.main()
