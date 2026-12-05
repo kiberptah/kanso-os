@@ -1,0 +1,1 @@
+- **Thunar:** Replace the hard vertical cutoff between the icon cell's user-applied folder highlight and the selection background on selected Details view rows with a smooth horizontal gradient spanning across the icon and the first 120px of the Name column.

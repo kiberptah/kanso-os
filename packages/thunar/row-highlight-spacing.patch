@@ -1,6 +1,18 @@
+diff -ruN orig/thunar/thunar-details-view.c mod/thunar/thunar-details-view.c
+--- orig/thunar/thunar-details-view.c	2026-09-12 02:22:22.000000000 -0400
++++ mod/thunar/thunar-details-view.c	2026-12-05 04:59:49.217028226 -0500
+@@ -387,6 +387,8 @@
+           /* add the name renderer */
+           g_object_set (G_OBJECT (THUNAR_STANDARD_VIEW (details_view)->name_renderer),
+                         "xalign", 0.0, "ellipsize", PANGO_ELLIPSIZE_END, "width-chars", 60, NULL);
++          g_object_set_data (G_OBJECT (THUNAR_STANDARD_VIEW (details_view)->name_renderer),
++                             "kanso-is-name-renderer", GINT_TO_POINTER (TRUE));
+           gtk_tree_view_column_pack_start (details_view->columns[column], THUNAR_STANDARD_VIEW (details_view)->name_renderer, TRUE);
+           gtk_tree_view_column_set_attributes (details_view->columns[column], THUNAR_STANDARD_VIEW (details_view)->name_renderer,
+                                                "text", THUNAR_COLUMN_NAME,
 diff -ruN orig/thunar/thunar-properties-dialog.c mod/thunar/thunar-properties-dialog.c
 --- orig/thunar/thunar-properties-dialog.c	2026-09-12 02:22:23.000000000 -0400
-+++ mod/thunar/thunar-properties-dialog.c	2026-12-05 04:32:45.977922308 -0500
++++ mod/thunar/thunar-properties-dialog.c	2026-12-05 04:59:35.603341971 -0500
 @@ -51,6 +51,7 @@
  #include "thunar/thunar-properties-dialog.h"
  #include "thunar/thunar-size-label.h"
@@ -85,7 +97,7 @@ diff -ruN orig/thunar/thunar-properties-dialog.c mod/thunar/thunar-properties-di
  
 diff -ruN orig/thunar/thunar-standard-view.c mod/thunar/thunar-standard-view.c
 --- orig/thunar/thunar-standard-view.c	2026-09-12 02:22:23.000000000 -0400
-+++ mod/thunar/thunar-standard-view.c	2026-12-05 04:31:56.511170640 -0500
++++ mod/thunar/thunar-standard-view.c	2026-12-05 04:59:35.603602100 -0500
 @@ -4772,13 +4772,16 @@
        -1, NULL);
      }
@@ -108,20 +120,21 @@ diff -ruN orig/thunar/thunar-standard-view.c mod/thunar/thunar-standard-view.c
  
 diff -ruN orig/thunar/thunar-util.c mod/thunar/thunar-util.c
 --- orig/thunar/thunar-util.c	2026-09-12 02:22:23.000000000 -0400
-+++ mod/thunar/thunar-util.c	2026-12-05 04:32:45.993922213 -0500
-@@ -1013,7 +1013,11 @@
++++ mod/thunar/thunar-util.c	2026-12-05 04:59:49.280030162 -0500
+@@ -1013,7 +1013,12 @@
    GdkRGBA         *color = NULL;
    GdkRGBA          highlight_color_rgba;
    gboolean         color_selected = (flags & GTK_CELL_RENDERER_SELECTED) != 0;
 +  gboolean         color_prelit = (flags & GTK_CELL_RENDERER_PRELIT) != 0;
 +  gboolean         is_tree_view = GTK_IS_TREE_VIEW (widget);
++  gboolean         is_name_renderer = GPOINTER_TO_INT (g_object_get_data (G_OBJECT (cell), "kanso-is-name-renderer")) != 0;
    gboolean         rounded_corners;
 +  gboolean         use_color_alpha = FALSE;
 +  gboolean         is_custom_highlight = FALSE;
    gchar           *highlight_color;
    gdouble          radius = 0.0;
    gint             side = DRAW_ON_ALL_SIDES;
-@@ -1025,9 +1029,47 @@
+@@ -1025,9 +1030,48 @@
                  "rounded-corners", &rounded_corners,
                  NULL);
  
@@ -133,8 +146,9 @@ diff -ruN orig/thunar/thunar-util.c mod/thunar/thunar-util.c
 +  /* On GtkTreeView (Details view), let native GTK3 CSS render selection/hover
 +   * backgrounds directly so translucent selections and border-bottom row gaps
 +   * stay intact. Only paint custom per-file highlight colors here (preserving
-+   * the icon cell badge when a custom-highlighted row is selected). */
-+  if (is_tree_view && (highlight_color == NULL || (color_selected && !THUNAR_IS_ICON_RENDERER (cell))))
++   * a smooth gradient fade across the icon and name cells when a highlighted row
++   * is selected). */
++  if (is_tree_view && (highlight_color == NULL || (color_selected && !THUNAR_IS_ICON_RENDERER (cell) && !is_name_renderer)))
 +    {
 +      g_free (highlight_color);
 +      return;
@@ -170,7 +184,7 @@ diff -ruN orig/thunar/thunar-util.c mod/thunar/thunar-util.c
      {
        /* determine radius & the side to draw the rounded corners */
        thunar_util_determine_corner_properties (widget, cell,
-@@ -1039,38 +1081,89 @@
+@@ -1039,38 +1083,128 @@
  
    if (G_UNLIKELY (highlight_color != NULL))
      {
@@ -229,6 +243,9 @@ diff -ruN orig/thunar/thunar-util.c mod/thunar/thunar-util.c
  
    if (G_LIKELY (color != NULL))
      {
+-      gdk_cairo_set_source_rgba (cr, color);
+-      gdk_rgba_free (color);
+-      cairo_paint_with_alpha (cr, window_is_backdrop ? ALPHA_BACKDROP : ALPHA_FOCUSED);
 +      gdouble paint_alpha;
 +
 +      if (use_color_alpha)
@@ -247,10 +264,48 @@ diff -ruN orig/thunar/thunar-util.c mod/thunar/thunar-util.c
 +      else
 +        paint_alpha = window_is_backdrop ? ALPHA_BACKDROP : ALPHA_FOCUSED;
 +
-       gdk_cairo_set_source_rgba (cr, color);
-       gdk_rgba_free (color);
--      cairo_paint_with_alpha (cr, window_is_backdrop ? ALPHA_BACKDROP : ALPHA_FOCUSED);
-+      cairo_paint_with_alpha (cr, paint_alpha);
++      if (is_tree_view && color_selected && is_custom_highlight && (THUNAR_IS_ICON_RENDERER (cell) || is_name_renderer))
++        {
++          gboolean         is_rtl = (gtk_widget_get_direction (widget) == GTK_TEXT_DIR_RTL);
++          gdouble          seam_x;
++          gdouble          x0, x1;
++          gdouble          alpha = color->alpha * paint_alpha;
++          cairo_pattern_t *grad;
++
++          if (is_rtl)
++            {
++              seam_x = THUNAR_IS_ICON_RENDERER (cell)
++                       ? (gdouble) background_area->x
++                       : (gdouble) (background_area->x + background_area->width);
++              x0 = seam_x + 16.0;
++              x1 = seam_x - 120.0;
++            }
++          else
++            {
++              seam_x = THUNAR_IS_ICON_RENDERER (cell)
++                       ? (gdouble) (background_area->x + background_area->width)
++                       : (gdouble) background_area->x;
++              x0 = seam_x - 16.0;
++              x1 = seam_x + 120.0;
++            }
++
++          grad = cairo_pattern_create_linear (x0, 0.0, x1, 0.0);
++          cairo_pattern_add_color_stop_rgba (grad, 0.00, color->red, color->green, color->blue, alpha);
++          cairo_pattern_add_color_stop_rgba (grad, 0.25, color->red, color->green, color->blue, alpha * 0.84375);
++          cairo_pattern_add_color_stop_rgba (grad, 0.50, color->red, color->green, color->blue, alpha * 0.50);
++          cairo_pattern_add_color_stop_rgba (grad, 0.75, color->red, color->green, color->blue, alpha * 0.15625);
++          cairo_pattern_add_color_stop_rgba (grad, 1.00, color->red, color->green, color->blue, 0.0);
++          cairo_set_source (cr, grad);
++          cairo_paint (cr);
++          cairo_pattern_destroy (grad);
++          gdk_rgba_free (color);
++        }
++      else
++        {
++          gdk_cairo_set_source_rgba (cr, color);
++          gdk_rgba_free (color);
++          cairo_paint_with_alpha (cr, paint_alpha);
++        }
 +
 +      /* Preserve CSS hover feedback over unselected custom-highlighted rows in Details view */
 +      if (is_tree_view && color_prelit && !color_selected)

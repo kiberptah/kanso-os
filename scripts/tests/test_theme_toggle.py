@@ -299,6 +299,8 @@ class TestKansoThemeToggle(unittest.TestCase):
         self.assertIn("kanso_thunar_highlight_alpha", patch_text)
         self.assertIn("kanso_thunar_highlight_alpha_backdrop", patch_text)
         self.assertIn("thunar_window_queue_redraw", patch_text)
+        self.assertIn("kanso-is-name-renderer", patch_text)
+        self.assertIn("cairo_pattern_create_linear", patch_text)
 
     def test_default_thunar_settings(self) -> None:
         thunar_xml = SKEL_DIR / ".config" / "xfce4" / "xfconf" / "xfce-perchannel-xml" / "thunar.xml"
