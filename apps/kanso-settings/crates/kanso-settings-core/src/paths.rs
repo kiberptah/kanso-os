@@ -61,6 +61,16 @@ impl KansoPaths {
         self.kanso_dir().join("displays.ini")
     }
 
+    pub fn fonts_ini(&self) -> PathBuf {
+        self.kanso_dir().join("fonts.ini")
+    }
+
+    pub fn freetype_env_conf(&self) -> PathBuf {
+        self.config_dir()
+            .join("environment.d")
+            .join("60-kanso-fonts.conf")
+    }
+
     pub fn kanshi_config(&self) -> PathBuf {
         self.config_dir().join("kanshi").join("config")
     }

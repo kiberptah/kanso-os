@@ -1,13 +1,14 @@
 use crate::pages::{
-    disable_scroll_wheel, make_card, make_page_scaffold_with_undo, make_setting_row,
-    schedule_refocus_own_window, BuiltPage, FontPickerButton, PageUndoHandle,
+    add_card_separator, disable_scroll_wheel, make_card, make_page_scaffold_with_undo,
+    make_setting_row, schedule_refocus_own_window, BuiltPage, DropdownButton, FontPickerButton,
+    PageUndoHandle,
 };
 use gtk::glib;
 use gtk::prelude::*;
-use gtk::{Adjustment, Box as GtkBox, Button, Orientation, SpinButton};
+use gtk::{Adjustment, Align, Box as GtkBox, Button, Label, Orientation, SpinButton};
 use kanso_settings_core::fonts::{
-    apply_font_config, discover_fonts, load_font_config, FontConfig, CURATED_MONO_FONTS,
-    CURATED_UI_FONTS,
+    apply_font_config, discover_fonts, load_font_config, FontConfig, FontRenderingPreset,
+    StemWeight, SubpixelMode, CURATED_MONO_FONTS, CURATED_UI_FONTS,
 };
 use kanso_settings_core::history::UndoStack;
 use kanso_settings_core::paths::KansoPaths;
@@ -22,13 +23,18 @@ struct FontHandles {
     ui_size_spin: SpinButton,
     mono_font_picker: FontPickerButton,
     mono_size_spin: SpinButton,
+    rendering_preset_dd: DropdownButton,
+    rendering_desc_lbl: Label,
+    subpixel_dd: DropdownButton,
+    stem_weight_dd: DropdownButton,
+    stem_weight_hint_lbl: Label,
 }
 
 pub fn build_fonts_page(paths: KansoPaths) -> BuiltPage {
     let (container, scrolled, body, footer) = make_page_scaffold_with_undo(
         "Fonts",
-        "Synced atomically across GTK3/4, Qt5/6, Fontconfig, Foot, Taskbar, Launcher, Switcher, SwayNC, Hyprlock, and Pixdecor titlebars.",
-        "Selected fonts apply cleanly across all languages via automatic fallback.",
+        "Synced atomically across GTK3/4, Qt5/6, Fontconfig, FreeType, Foot, Taskbar, Launcher, Switcher, SwayNC, Hyprlock, and Pixdecor titlebars.",
+        "Selected fonts and rendering presets sync across all apps and languages.",
     );
 
     let state = Rc::new(RefCell::new(load_font_config(&paths)));
@@ -97,11 +103,80 @@ pub fn build_fonts_page(paths: KansoPaths) -> BuiltPage {
 
     body.pack_start(&font_card, false, false, 0);
 
+    // Card 2: Font Rendering & Aliasing Presets
+    let rendering_card = make_card(
+        "Font Rendering",
+        Some("Hinting engine, subpixel antialiasing, and FreeType stem density. GTK & Fontconfig update immediately; FreeType stem density applies to newly launched apps and after re-login."),
+    );
+
+    let preset_labels: Vec<&str> = FontRenderingPreset::ALL.iter().map(|p| p.label()).collect();
+    let (preset_row, preset_ctrl) = make_setting_row("Rendering Style", "");
+    let rendering_preset_dd = DropdownButton::new(&preset_labels, initial.rendering_preset.label());
+    rendering_preset_dd.set_width(235);
+    preset_ctrl.pack_start(&rendering_preset_dd.button, false, false, 0);
+    rendering_card.pack_start(&preset_row, false, false, 0);
+
+    let rendering_desc_lbl = Label::new(Some(initial.rendering_preset.description()));
+    rendering_desc_lbl.set_halign(Align::Start);
+    rendering_desc_lbl.set_xalign(0.0);
+    rendering_desc_lbl.set_line_wrap(true);
+    rendering_desc_lbl
+        .style_context()
+        .add_class("kanso-caption");
+    rendering_desc_lbl.style_context().add_class("kanso-muted");
+    rendering_card.pack_start(&rendering_desc_lbl, false, false, 0);
+
+    add_card_separator(&rendering_card);
+
+    let subpixel_labels: Vec<&str> = SubpixelMode::ALL.iter().map(|m| m.label()).collect();
+    let (subpixel_row, subpixel_ctrl) = make_setting_row(
+        "Subpixel Antialiasing",
+        "Use Grayscale on OLED, HiDPI, fractional scaling, or rotated displays.",
+    );
+    let subpixel_dd = DropdownButton::new(&subpixel_labels, initial.subpixel_mode.label());
+    subpixel_dd.set_width(235);
+    subpixel_ctrl.pack_start(&subpixel_dd.button, false, false, 0);
+    rendering_card.pack_start(&subpixel_row, false, false, 0);
+
+    add_card_separator(&rendering_card);
+
+    let stem_labels: Vec<&str> = StemWeight::ALL.iter().map(|w| w.label()).collect();
+    let (stem_row, stem_ctrl) = make_setting_row(
+        "Stem Weight (7–12 pt)",
+        "Counteracts stroke thinning at small sizes via FreeType stem darkening.",
+    );
+    let stem_weight_dd = DropdownButton::new(&stem_labels, initial.stem_weight.label());
+    stem_weight_dd.set_width(235);
+    stem_weight_dd
+        .button
+        .set_sensitive(!initial.rendering_preset.uses_bytecode_interpreter());
+    stem_ctrl.pack_start(&stem_weight_dd.button, false, false, 0);
+    rendering_card.pack_start(&stem_row, false, false, 0);
+
+    let stem_weight_hint_lbl = Label::new(Some(stem_weight_hint_text(initial.rendering_preset)));
+    stem_weight_hint_lbl.set_halign(Align::Start);
+    stem_weight_hint_lbl.set_xalign(0.0);
+    stem_weight_hint_lbl.set_line_wrap(true);
+    stem_weight_hint_lbl
+        .style_context()
+        .add_class("kanso-caption");
+    stem_weight_hint_lbl
+        .style_context()
+        .add_class("kanso-muted");
+    rendering_card.pack_start(&stem_weight_hint_lbl, false, false, 0);
+
+    body.pack_start(&rendering_card, false, false, 0);
+
     let handles = Rc::new(FontHandles {
         ui_font_picker,
         ui_size_spin,
         mono_font_picker,
         mono_size_spin,
+        rendering_preset_dd,
+        rendering_desc_lbl,
+        subpixel_dd,
+        stem_weight_dd,
+        stem_weight_hint_lbl,
     });
 
     // Discover full installed font lists asynchronously (single `fc-list` pass)
@@ -140,8 +215,11 @@ pub fn build_fonts_page(paths: KansoPaths) -> BuiltPage {
                     sync_widgets(&handles, &cfg, &suppress);
                     schedule_refocus_own_window();
                     footer.set_status_ok(&format!(
-                        "{prefix} '{}' ({:.0}pt) & '{}' ({:.1}pt).",
-                        cfg.ui_family, cfg.ui_size, cfg.mono_family, cfg.mono_size
+                        "{prefix} '{}' ({:.0}pt), {} · {} (new apps inherit FreeType settings immediately).",
+                        cfg.ui_family,
+                        cfg.ui_size,
+                        cfg.rendering_preset.label(),
+                        cfg.subpixel_mode.label(),
                     ));
                     true
                 }
@@ -154,6 +232,7 @@ pub fn build_fonts_page(paths: KansoPaths) -> BuiltPage {
     };
 
     {
+        let state = state.clone();
         let handles = handles.clone();
         let history = history.clone();
         let apply_and_sync = apply_and_sync.clone();
@@ -161,6 +240,7 @@ pub fn build_fonts_page(paths: KansoPaths) -> BuiltPage {
         apply_btn.connect_clicked(move |_| {
             let ui_family = handles.ui_font_picker.selected();
             let mono_family = handles.mono_font_picker.selected();
+            let cur = state.borrow().clone();
             let next = FontConfig {
                 ui_family: if ui_family.is_empty() {
                     "Google Sans".to_string()
@@ -174,10 +254,75 @@ pub fn build_fonts_page(paths: KansoPaths) -> BuiltPage {
                     mono_family
                 },
                 mono_size: handles.mono_size_spin.value(),
+                ..cur
             };
             if apply_and_sync(next.clone(), "Synced") {
                 history.borrow_mut().record(next);
                 refresh_undo_buttons();
+            }
+        });
+    }
+
+    {
+        let state = state.clone();
+        let suppress = suppress.clone();
+        let history = history.clone();
+        let apply_and_sync = apply_and_sync.clone();
+        let refresh_undo_buttons = refresh_undo_buttons.clone();
+        handles.rendering_preset_dd.connect_selected(move |idx, _| {
+            if suppress.get() {
+                return;
+            }
+            if let Some(&preset) = FontRenderingPreset::ALL.get(idx) {
+                let mut next = state.borrow().clone();
+                next.rendering_preset = preset;
+                next.stem_weight = preset.default_stem_weight();
+                if apply_and_sync(next.clone(), "Applied rendering preset:") {
+                    history.borrow_mut().record(next);
+                    refresh_undo_buttons();
+                }
+            }
+        });
+    }
+
+    {
+        let state = state.clone();
+        let suppress = suppress.clone();
+        let history = history.clone();
+        let apply_and_sync = apply_and_sync.clone();
+        let refresh_undo_buttons = refresh_undo_buttons.clone();
+        handles.subpixel_dd.connect_selected(move |idx, _| {
+            if suppress.get() {
+                return;
+            }
+            if let Some(&mode) = SubpixelMode::ALL.get(idx) {
+                let mut next = state.borrow().clone();
+                next.subpixel_mode = mode;
+                if apply_and_sync(next.clone(), "Updated subpixel mode:") {
+                    history.borrow_mut().record(next);
+                    refresh_undo_buttons();
+                }
+            }
+        });
+    }
+
+    {
+        let state = state.clone();
+        let suppress = suppress.clone();
+        let history = history.clone();
+        let apply_and_sync = apply_and_sync.clone();
+        let refresh_undo_buttons = refresh_undo_buttons.clone();
+        handles.stem_weight_dd.connect_selected(move |idx, _| {
+            if suppress.get() {
+                return;
+            }
+            if let Some(&weight) = StemWeight::ALL.get(idx) {
+                let mut next = state.borrow().clone();
+                next.stem_weight = weight;
+                if apply_and_sync(next.clone(), "Updated stem weight:") {
+                    history.borrow_mut().record(next);
+                    refresh_undo_buttons();
+                }
             }
         });
     }
@@ -283,6 +428,15 @@ pub fn build_fonts_page(paths: KansoPaths) -> BuiltPage {
         anchors: Default::default(),
     }
     .with_anchor("typography", &font_card)
+    .with_anchor("rendering", &rendering_card)
+}
+
+fn stem_weight_hint_text(preset: FontRenderingPreset) -> &'static str {
+    if preset.uses_bytecode_interpreter() {
+        "Disabled while using native TrueType bytecode hinting (v40 / v35), which ignores FreeType autofitter stem darkening."
+    } else {
+        "Balanced matches tuned DirectWrite density; Standard Dense uses FreeType's full curve for extra weight on dark backgrounds."
+    }
 }
 
 fn sync_widgets(h: &FontHandles, cfg: &FontConfig, suppress: &Rc<Cell<bool>>) {
@@ -291,5 +445,16 @@ fn sync_widgets(h: &FontHandles, cfg: &FontConfig, suppress: &Rc<Cell<bool>>) {
     h.ui_size_spin.set_value(cfg.ui_size);
     h.mono_font_picker.set_selected_quiet(&cfg.mono_family);
     h.mono_size_spin.set_value(cfg.mono_size);
+    h.rendering_preset_dd
+        .set_label_quiet(cfg.rendering_preset.label());
+    h.rendering_desc_lbl
+        .set_text(cfg.rendering_preset.description());
+    h.subpixel_dd.set_label_quiet(cfg.subpixel_mode.label());
+    h.stem_weight_dd.set_label_quiet(cfg.stem_weight.label());
+    h.stem_weight_dd
+        .button
+        .set_sensitive(!cfg.rendering_preset.uses_bytecode_interpreter());
+    h.stem_weight_hint_lbl
+        .set_text(stem_weight_hint_text(cfg.rendering_preset));
     suppress.set(false);
 }

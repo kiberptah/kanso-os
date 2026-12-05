@@ -84,12 +84,262 @@ const SUBVARIANT_SUFFIXES: &[&str] = &[
     "Mono",
 ];
 
+/// Curated font rendering / hinting presets exposed in `kanso-settings` → Fonts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum FontRenderingPreset {
+    /// Kanso / Linux default: slight vertical auto-hinting with default LCD filter.
+    #[default]
+    Smooth,
+    /// Windows DirectWrite-inspired density: slight vertical hinting + light LCD filter
+    /// paired with tuned FreeType stem darkening for consistent 9–11 pt visual weight.
+    WindowsDense,
+    /// Native FreeType TrueType v40 ClearType-style full bytecode hinting + light LCD filter.
+    CrispV40,
+    /// Unhinted glyph geometry preserving natural proportions (ideal for HiDPI / 4K / macOS feel).
+    Soft,
+    /// Classic TrueType v35 full pixel-grid hinting for maximum sharpness on low-DPI monitors.
+    ClassicV35,
+}
+
+impl FontRenderingPreset {
+    pub const ALL: &'static [Self] = &[
+        Self::Smooth,
+        Self::WindowsDense,
+        Self::CrispV40,
+        Self::Soft,
+        Self::ClassicV35,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Smooth => "smooth",
+            Self::WindowsDense => "windows",
+            Self::CrispV40 => "crisp",
+            Self::Soft => "soft",
+            Self::ClassicV35 => "classic",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Smooth => "Smooth (Default)",
+            Self::WindowsDense => "Balanced Dense (Windows)",
+            Self::CrispV40 => "Crisp (ClearType v40)",
+            Self::Soft => "Soft (macOS / HiDPI)",
+            Self::ClassicV35 => "Classic Sharp (GDI v35)",
+        }
+    }
+
+    pub fn description(self) -> &'static str {
+        match self {
+            Self::Smooth => {
+                "Slight vertical hinting with default LCD filtering. Balanced Linux default."
+            }
+            Self::WindowsDense => {
+                "Windows DirectWrite-inspired density with light LCD filtering and stem darkening for crisp 9–11 pt text."
+            }
+            Self::CrispV40 => {
+                "Full TrueType v40 ClearType bytecode hinting with light LCD filtering for sharp horizontal stems."
+            }
+            Self::Soft => {
+                "Unhinted glyph geometry preserving natural proportions. Ideal for 4K, HiDPI, and fractional scaling."
+            }
+            Self::ClassicV35 => {
+                "Classic TrueType v35 full pixel-grid hinting for maximum sharpness on low-DPI monitors."
+            }
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "smooth" | "default" | "linux" => Some(Self::Smooth),
+            "windows" | "windows-dense" | "balanced-dense" | "dense" | "directwrite" => {
+                Some(Self::WindowsDense)
+            }
+            "crisp" | "crisp-v40" | "cleartype" | "cleartype-v40" | "v40" => Some(Self::CrispV40),
+            "soft" | "unhinted" | "macos" | "hidpi" | "retina" => Some(Self::Soft),
+            "classic" | "classic-v35" | "gdi" | "gdi-v35" | "v35" => Some(Self::ClassicV35),
+            _ => None,
+        }
+    }
+
+    /// Recommended stem weight when switching to this preset.
+    pub fn default_stem_weight(self) -> StemWeight {
+        match self {
+            Self::WindowsDense => StemWeight::Balanced,
+            Self::Smooth | Self::CrispV40 | Self::Soft | Self::ClassicV35 => StemWeight::Default,
+        }
+    }
+
+    /// True when the preset uses FreeType's native TrueType bytecode interpreter (`v40`/`v35`),
+    /// which ignores FreeType's `autofitter` stem darkening on `.ttf` fonts.
+    pub fn uses_bytecode_interpreter(self) -> bool {
+        matches!(self, Self::CrispV40 | Self::ClassicV35)
+    }
+
+    pub fn hinting_enabled(self) -> bool {
+        !matches!(self, Self::Soft)
+    }
+
+    pub fn hintstyle_fc(self) -> &'static str {
+        match self {
+            Self::Smooth | Self::WindowsDense => "hintslight",
+            Self::CrispV40 | Self::ClassicV35 => "hintfull",
+            Self::Soft => "hintnone",
+        }
+    }
+
+    pub fn hinting_gsettings(self) -> &'static str {
+        match self {
+            Self::Smooth | Self::WindowsDense => "slight",
+            Self::CrispV40 | Self::ClassicV35 => "full",
+            Self::Soft => "none",
+        }
+    }
+
+    pub fn lcdfilter_fc(self) -> &'static str {
+        match self {
+            Self::Smooth | Self::Soft => "lcddefault",
+            Self::WindowsDense | Self::CrispV40 | Self::ClassicV35 => "lcdlight",
+        }
+    }
+
+    pub fn tt_interpreter_version(self) -> u8 {
+        match self {
+            Self::ClassicV35 => 35,
+            Self::Smooth | Self::WindowsDense | Self::CrispV40 | Self::Soft => 40,
+        }
+    }
+}
+
+/// Panel-dependent subpixel antialiasing mode (orthogonal to rendering preset).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum SubpixelMode {
+    /// Standard RGB subpixel layout (100% scale LCD monitors).
+    #[default]
+    Rgb,
+    /// Grayscale antialiasing (OLED, Wayland fractional scaling, HiDPI, or rotated displays).
+    Grayscale,
+    /// Inverted BGR subpixel layout.
+    Bgr,
+}
+
+impl SubpixelMode {
+    pub const ALL: &'static [Self] = &[Self::Rgb, Self::Grayscale, Self::Bgr];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Rgb => "rgb",
+            Self::Grayscale => "grayscale",
+            Self::Bgr => "bgr",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Rgb => "RGB (Standard LCD)",
+            Self::Grayscale => "Grayscale (OLED / HiDPI)",
+            Self::Bgr => "BGR (Inverted LCD)",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "rgb" => Some(Self::Rgb),
+            "grayscale" | "greyscale" | "none" | "off" => Some(Self::Grayscale),
+            "bgr" => Some(Self::Bgr),
+            _ => None,
+        }
+    }
+
+    pub fn fc_rgba(self) -> &'static str {
+        match self {
+            Self::Rgb => "rgb",
+            Self::Grayscale => "none",
+            Self::Bgr => "bgr",
+        }
+    }
+
+    pub fn gtk_xft_rgba(self) -> &'static str {
+        self.fc_rgba()
+    }
+
+    pub fn gsettings_antialiasing(self) -> &'static str {
+        match self {
+            Self::Rgb | Self::Bgr => "rgba",
+            Self::Grayscale => "grayscale",
+        }
+    }
+
+    pub fn gsettings_rgba_order(self) -> &'static str {
+        match self {
+            Self::Bgr => "bgr",
+            Self::Rgb | Self::Grayscale => "rgb",
+        }
+    }
+}
+
+/// Small-size (7–12 pt) stem darkening intensity via upstream FreeType `FREETYPE_PROPERTIES`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum StemWeight {
+    /// Upstream FreeType default (stem darkening disabled on autofitter).
+    #[default]
+    Default,
+    /// Dialed-back DirectWrite-like curve (`500,320,1000,220,1500,120,2000,0`) tuned for sRGB/dark UI.
+    Balanced,
+    /// Upstream FreeType standard stem-darkening curve (`500,400,1000,275,1667,275,2333,0`).
+    Strong,
+}
+
+impl StemWeight {
+    pub const ALL: &'static [Self] = &[Self::Default, Self::Balanced, Self::Strong];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Default => "default",
+            Self::Balanced => "balanced",
+            Self::Strong => "strong",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Default => "Off (Default)",
+            Self::Balanced => "Balanced (DirectWrite)",
+            Self::Strong => "Standard Dense (Dark Mode)",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "default" | "off" | "none" => Some(Self::Default),
+            "balanced" | "medium" | "directwrite" => Some(Self::Balanced),
+            "strong" | "dense" | "standard" | "high" => Some(Self::Strong),
+            _ => None,
+        }
+    }
+
+    pub fn darkening_parameters(self) -> Option<&'static str> {
+        match self {
+            Self::Default => None,
+            Self::Balanced => Some("500,320,1000,220,1500,120,2000,0"),
+            Self::Strong => Some("500,400,1000,275,1667,275,2333,0"),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct FontConfig {
     pub ui_family: String,
     pub ui_size: f64,
     pub mono_family: String,
     pub mono_size: f64,
+    #[serde(default)]
+    pub rendering_preset: FontRenderingPreset,
+    #[serde(default)]
+    pub subpixel_mode: SubpixelMode,
+    #[serde(default)]
+    pub stem_weight: StemWeight,
 }
 
 impl Default for FontConfig {
@@ -99,7 +349,31 @@ impl Default for FontConfig {
             ui_size: 10.0,
             mono_family: "JetBrainsMono Nerd Font".to_string(),
             mono_size: 10.5,
+            rendering_preset: FontRenderingPreset::default(),
+            subpixel_mode: SubpixelMode::default(),
+            stem_weight: StemWeight::default(),
         }
+    }
+}
+
+impl FontConfig {
+    /// Computes the upstream `FREETYPE_PROPERTIES` environment string for this rendering config.
+    pub fn freetype_properties(&self) -> String {
+        let mut parts = vec![format!(
+            "truetype:interpreter-version={}",
+            self.rendering_preset.tt_interpreter_version()
+        )];
+
+        if !self.rendering_preset.uses_bytecode_interpreter() {
+            if let Some(params) = self.stem_weight.darkening_parameters() {
+                for module in ["autofitter", "cff", "type1"] {
+                    parts.push(format!("{module}:no-stem-darkening=0"));
+                    parts.push(format!("{module}:darkening-parameters={params}"));
+                }
+            }
+        }
+
+        parts.join(" ")
     }
 }
 
@@ -308,15 +582,30 @@ pub fn find_script_companions(base_family: &str, all_raw: &BTreeSet<String>) -> 
     out
 }
 
-/// Loads the user's current UI & Monospace font configuration from GTK3 `settings.ini` and `foot.ini`.
+/// Loads the user's current UI & Monospace font configuration and rendering preset
+/// from GTK3 `settings.ini`, `foot.ini`, and `~/.config/kanso/fonts.ini`.
 pub fn load_font_config(paths: &KansoPaths) -> FontConfig {
     let mut cfg = FontConfig::default();
 
-    if let Ok(gtk) = fs::read_to_string(paths.gtk3_settings_ini()) {
-        if let Some(raw) = get_key(&gtk, "Settings", "gtk-font-name") {
+    let gtk_text = fs::read_to_string(paths.gtk3_settings_ini()).ok();
+    if let Some(ref gtk) = gtk_text {
+        if let Some(raw) = get_key(gtk, "Settings", "gtk-font-name") {
             if let Some((fam, sz)) = parse_family_and_size(&raw) {
                 cfg.ui_family = fam;
                 cfg.ui_size = sz;
+            }
+        }
+        // Fallback inference for pre-existing installs without ~/.config/kanso/fonts.ini
+        if let Some(hintstyle) = get_key(gtk, "Settings", "gtk-xft-hintstyle") {
+            match hintstyle.trim().to_ascii_lowercase().as_str() {
+                "hintnone" => cfg.rendering_preset = FontRenderingPreset::Soft,
+                "hintfull" => cfg.rendering_preset = FontRenderingPreset::CrispV40,
+                _ => cfg.rendering_preset = FontRenderingPreset::Smooth,
+            }
+        }
+        if let Some(rgba) = get_key(gtk, "Settings", "gtk-xft-rgba") {
+            if let Some(mode) = SubpixelMode::parse(&rgba) {
+                cfg.subpixel_mode = mode;
             }
         }
     }
@@ -330,11 +619,53 @@ pub fn load_font_config(paths: &KansoPaths) -> FontConfig {
         }
     }
 
+    if let Ok(fonts_ini) = fs::read_to_string(paths.fonts_ini()) {
+        if let Some(raw) = get_key(&fonts_ini, "Rendering", "preset") {
+            if let Some(preset) = FontRenderingPreset::parse(&raw) {
+                cfg.rendering_preset = preset;
+            }
+        }
+        if let Some(raw) = get_key(&fonts_ini, "Rendering", "subpixel") {
+            if let Some(mode) = SubpixelMode::parse(&raw) {
+                cfg.subpixel_mode = mode;
+            }
+        }
+        if let Some(raw) = get_key(&fonts_ini, "Rendering", "stem_weight") {
+            if let Some(weight) = StemWeight::parse(&raw) {
+                cfg.stem_weight = weight;
+            }
+        }
+    }
+
     cfg
 }
 
+/// Renders `~/.config/kanso/fonts.ini` persisting structured font rendering preferences.
+pub fn render_fonts_ini(cfg: &FontConfig) -> String {
+    format!(
+        "# Kanso OS — Font rendering preferences (managed by kanso-settings)\n\
+[Rendering]\n\
+preset={}\n\
+subpixel={}\n\
+stem_weight={}\n",
+        cfg.rendering_preset.as_str(),
+        cfg.subpixel_mode.as_str(),
+        cfg.stem_weight.as_str()
+    )
+}
+
+/// Renders `~/.config/environment.d/60-kanso-fonts.conf` for FreeType runtime properties.
+pub fn render_freetype_env_conf(cfg: &FontConfig) -> String {
+    format!(
+        "# Kanso OS — FreeType rendering properties (managed by kanso-settings)\n\
+# Loaded by systemd-environment-d-generator, kanso-session, and /etc/profile.d/50-kanso-session.sh.\n\
+FREETYPE_PROPERTIES=\"{}\"\n",
+        cfg.freetype_properties()
+    )
+}
+
 /// Applies `FontConfig` atomically across GTK3/4 (`kanso-launcher` included), Qt5/6,
-/// fontconfig, foot, swaync, hyprlock, and wayfire `pixdecor`.
+/// fontconfig, FreeType environment.d, foot, swaync, hyprlock, and wayfire `pixdecor`.
 pub fn apply_font_config(
     paths: &KansoPaths,
     cfg: &FontConfig,
@@ -347,12 +678,27 @@ pub fn apply_font_config(
     let mono_sz = cfg.mono_size.clamp(7.0, 24.0);
     let ui_sz_int = ui_sz.round() as i32;
     let mono_sz_int = mono_sz.round() as i32;
+    let preset = cfg.rendering_preset;
+    let subpixel = cfg.subpixel_mode;
 
-    // 1. GTK3 & GTK4 settings.ini
+    // 1. GTK3 & GTK4 settings.ini (font family/size + Xft hinting/antialiasing/subpixel)
     let gtk_font_val = format!("{ui_fam} {ui_sz_int}");
+    let gtk_hinting_val = if preset.hinting_enabled() { "1" } else { "0" };
     let gtk_updates = BTreeMap::from([(
         "Settings".to_string(),
-        BTreeMap::from([("gtk-font-name".to_string(), gtk_font_val.clone())]),
+        BTreeMap::from([
+            ("gtk-font-name".to_string(), gtk_font_val.clone()),
+            ("gtk-xft-antialias".to_string(), "1".to_string()),
+            ("gtk-xft-hinting".to_string(), gtk_hinting_val.to_string()),
+            (
+                "gtk-xft-hintstyle".to_string(),
+                preset.hintstyle_fc().to_string(),
+            ),
+            (
+                "gtk-xft-rgba".to_string(),
+                subpixel.gtk_xft_rgba().to_string(),
+            ),
+        ]),
     )]);
     for gtk_ini in [paths.gtk3_settings_ini(), paths.gtk4_settings_ini()] {
         if gtk_ini.is_file() {
@@ -401,11 +747,25 @@ pub fn apply_font_config(
         actions.push(write_or_plan(&paths.qt6ct_conf(), &updated, dry_run)?);
     }
 
-    // 3. Fontconfig (~/.config/fontconfig/fonts.conf) with automatic multilingual companions
+    // 3. Fontconfig (~/.config/fontconfig/fonts.conf) with automatic multilingual companions & rendering rules
     let installed_all = query_fc_list(&["--format=%{family}\n"]);
     let companions = find_script_companions(ui_fam, &installed_all);
-    let fc_xml = render_fontconfig_xml_with_companions(ui_fam, mono_fam, &companions);
+    let fc_xml = render_fontconfig_xml_full(ui_fam, mono_fam, &companions, preset, subpixel);
     actions.push(write_or_plan(&paths.fontconfig_xml(), &fc_xml, dry_run)?);
+
+    // 3b. Structured font rendering state (~/.config/kanso/fonts.ini)
+    let fonts_ini_content = render_fonts_ini(cfg);
+    actions.push(write_or_plan(
+        &paths.fonts_ini(),
+        &fonts_ini_content,
+        dry_run,
+    )?);
+
+    // 3c. FreeType runtime properties (~/.config/environment.d/60-kanso-fonts.conf)
+    let ft_env_content = render_freetype_env_conf(cfg);
+    let ft_env_action = write_or_plan(&paths.freetype_env_conf(), &ft_env_content, dry_run)?;
+    let ft_env_changed = ft_env_action.starts_with("[UPDATED]");
+    actions.push(ft_env_action);
 
     // 4. Foot terminal
     if paths.foot_ini().is_file() {
@@ -448,8 +808,10 @@ pub fn apply_font_config(
         actions.push(write_or_plan(&paths.hyprlock_conf(), &updated, dry_run)?);
     }
 
-    // 8. Live desktop portal / gsettings + swaync/kanso-launcher/kanso-switcher reload
+    // 8. Live desktop portal / gsettings + systemd user env + swaync/kanso-launcher/kanso-switcher reload
     let mono_gsettings = format!("{mono_fam} {mono_sz_int}");
+    let ft_props = cfg.freetype_properties();
+    let ft_env_arg = format!("FREETYPE_PROPERTIES={ft_props}");
     let cmds: &[(&str, &[&str])] = &[
         (
             "gsettings",
@@ -469,6 +831,43 @@ pub fn apply_font_config(
                 &mono_gsettings,
             ],
         ),
+        (
+            "gsettings",
+            &[
+                "set",
+                "org.gnome.desktop.interface",
+                "font-rendering",
+                "manual",
+            ],
+        ),
+        (
+            "gsettings",
+            &[
+                "set",
+                "org.gnome.desktop.interface",
+                "font-hinting",
+                preset.hinting_gsettings(),
+            ],
+        ),
+        (
+            "gsettings",
+            &[
+                "set",
+                "org.gnome.desktop.interface",
+                "font-antialiasing",
+                subpixel.gsettings_antialiasing(),
+            ],
+        ),
+        (
+            "gsettings",
+            &[
+                "set",
+                "org.gnome.desktop.interface",
+                "font-rgba-order",
+                subpixel.gsettings_rgba_order(),
+            ],
+        ),
+        ("systemctl", &["--user", "set-environment", &ft_env_arg]),
         ("swaync-client", &["--reload-css"]),
         ("kanso-launcher", &["reload"]),
         ("kanso-switcher", &["reload"]),
@@ -482,8 +881,19 @@ pub fn apply_font_config(
         }
     }
 
+    if dry_run {
+        actions.push(format!(
+            "[DRY-RUN] exec dbus-update-activation-environment --systemd {ft_env_arg}"
+        ));
+    } else if paths.is_live_home() {
+        let _ = Command::new("dbus-update-activation-environment")
+            .args(["--systemd", "FREETYPE_PROPERTIES"])
+            .env("FREETYPE_PROPERTIES", &ft_props)
+            .status();
+    }
+
     // 9. Taskbar (sfwbar.config) font family sync + automatic legacy px -> rem upgrade.
-    // Font-size-only changes leave sfwbar.config unchanged and rescale live via GSettings + rem.
+    // Restart sfwbar if sfwbar.config changed or FreeType properties changed (systemd-run inherits updated env).
     if paths.sfwbar_config().is_file() {
         let mut tb = crate::taskbar::load_taskbar_config(paths);
         tb.font_family = ui_fam.to_string();
@@ -491,7 +901,7 @@ pub fn apply_font_config(
             crate::taskbar::apply_taskbar_config_with_restart(paths, &tb, dry_run, false)?;
         let sfwbar_changed = sfwbar_actions.iter().any(|a| a.starts_with("[UPDATED]"));
         actions.extend(sfwbar_actions);
-        if sfwbar_changed && paths.is_live_home() {
+        if (sfwbar_changed || ft_env_changed) && !dry_run && paths.is_live_home() {
             crate::taskbar::restart_sfwbar()?;
             actions.push("[RESTARTED] sfwbar".to_string());
         }
@@ -515,6 +925,22 @@ pub fn render_fontconfig_xml_with_companions(
     ui_family: &str,
     mono_family: &str,
     ui_companions: &[String],
+) -> String {
+    render_fontconfig_xml_full(
+        ui_family,
+        mono_family,
+        ui_companions,
+        FontRenderingPreset::default(),
+        SubpixelMode::default(),
+    )
+}
+
+pub fn render_fontconfig_xml_full(
+    ui_family: &str,
+    mono_family: &str,
+    ui_companions: &[String],
+    preset: FontRenderingPreset,
+    subpixel: SubpixelMode,
 ) -> String {
     let mut ui_list = vec![ui_family.to_string()];
     for comp in ui_companions {
@@ -587,10 +1013,19 @@ pub fn render_fontconfig_xml_with_companions(
         )
     };
 
+    let hinting_bool = if preset.hinting_enabled() {
+        "true"
+    } else {
+        "false"
+    };
+    let hintstyle = preset.hintstyle_fc();
+    let rgba = subpixel.fc_rgba();
+    let lcdfilter = preset.lcdfilter_fc();
+
     format!(
         "<?xml version=\"1.0\"?>\n\
 <!DOCTYPE fontconfig SYSTEM \"urn:fontconfig:fonts.dtd\">\n\
-<!-- Kanso OS — Default system-wide font aliases (managed atomically by kanso-settings) -->\n\
+<!-- Kanso OS — Default system-wide font aliases & rendering (managed atomically by kanso-settings) -->\n\
 <fontconfig>\n\
 {family_companion_block}\
   <alias>\n\
@@ -611,6 +1046,15 @@ pub fn render_fontconfig_xml_with_companions(
       <family>Noto Color Emoji</family>\n\
     </prefer>\n\
   </alias>\n\
+  <match target=\"font\">\n\
+    <edit name=\"antialias\" mode=\"assign\"><bool>true</bool></edit>\n\
+    <edit name=\"hinting\" mode=\"assign\"><bool>{hinting_bool}</bool></edit>\n\
+    <edit name=\"hintstyle\" mode=\"assign\"><const>{hintstyle}</const></edit>\n\
+    <edit name=\"autohint\" mode=\"assign\"><bool>false</bool></edit>\n\
+    <edit name=\"rgba\" mode=\"assign\"><const>{rgba}</const></edit>\n\
+    <edit name=\"lcdfilter\" mode=\"assign\"><const>{lcdfilter}</const></edit>\n\
+    <edit name=\"embeddedbitmap\" mode=\"assign\"><bool>false</bool></edit>\n\
+  </match>\n\
 </fontconfig>\n"
     )
 }
@@ -863,20 +1307,41 @@ mod tests {
             ui_size: 11.0,
             mono_family: "IBM Plex Mono".into(),
             mono_size: 11.5,
+            rendering_preset: FontRenderingPreset::WindowsDense,
+            subpixel_mode: SubpixelMode::Grayscale,
+            stem_weight: StemWeight::Balanced,
         };
 
         let actions = apply_font_config(&paths, &next, false).unwrap();
-        assert!(actions.len() >= 7);
+        assert!(actions.len() >= 9);
 
         let reloaded = load_font_config(&paths);
         assert_eq!(reloaded.ui_family, "Inter");
         assert!((reloaded.ui_size - 11.0).abs() < 0.01);
         assert_eq!(reloaded.mono_family, "IBM Plex Mono");
         assert!((reloaded.mono_size - 11.5).abs() < 0.01);
+        assert_eq!(reloaded.rendering_preset, FontRenderingPreset::WindowsDense);
+        assert_eq!(reloaded.subpixel_mode, SubpixelMode::Grayscale);
+        assert_eq!(reloaded.stem_weight, StemWeight::Balanced);
 
         let fc = fs::read_to_string(paths.fontconfig_xml()).unwrap();
         assert!(fc.contains("<family>Inter</family>"));
         assert!(fc.contains("<family>IBM Plex Mono</family>"));
+        assert!(fc.contains("<const>hintslight</const>"));
+        assert!(fc.contains("<const>lcdlight</const>"));
+        assert!(fc.contains("<const>none</const>"));
+
+        let gtk3 = fs::read_to_string(paths.gtk3_settings_ini()).unwrap();
+        assert!(gtk3.contains("gtk-xft-hinting=1"));
+        assert!(gtk3.contains("gtk-xft-hintstyle=hintslight"));
+        assert!(gtk3.contains("gtk-xft-rgba=none"));
+
+        let ft_env = fs::read_to_string(paths.freetype_env_conf()).unwrap();
+        assert!(ft_env.contains("truetype:interpreter-version=40"));
+        assert!(ft_env.contains("autofitter:no-stem-darkening=0"));
+        assert!(ft_env.contains("autofitter:darkening-parameters=500,320,1000,220,1500,120,2000,0"));
+        assert!(ft_env.contains("cff:no-stem-darkening=0"));
+
         assert!(fs::read_to_string(paths.wayfire_ini())
             .unwrap()
             .contains("title_font = Inter Bold 11"));
@@ -922,6 +1387,98 @@ mod tests {
         assert!(fs::read_to_string(paths.wayfire_ini())
             .unwrap()
             .contains("title_font = Inter Bold 15"));
+    }
+
+    #[test]
+    fn rendering_presets_generate_expected_freetype_and_fontconfig_rules() {
+        // 1. Default Smooth
+        let smooth = FontConfig::default();
+        assert_eq!(
+            smooth.freetype_properties(),
+            "truetype:interpreter-version=40"
+        );
+        let fc_smooth = render_fontconfig_xml_full(
+            &smooth.ui_family,
+            &smooth.mono_family,
+            &[],
+            smooth.rendering_preset,
+            smooth.subpixel_mode,
+        );
+        assert!(fc_smooth.contains("<const>hintslight</const>"));
+        assert!(fc_smooth.contains("<const>lcddefault</const>"));
+        assert!(fc_smooth.contains("<const>rgb</const>"));
+
+        // 2. Windows Dense with Strong stem darkening
+        let win_strong = FontConfig {
+            rendering_preset: FontRenderingPreset::WindowsDense,
+            subpixel_mode: SubpixelMode::Rgb,
+            stem_weight: StemWeight::Strong,
+            ..FontConfig::default()
+        };
+        let props = win_strong.freetype_properties();
+        assert!(props.contains("autofitter:no-stem-darkening=0"));
+        assert!(props.contains("autofitter:darkening-parameters=500,400,1000,275,1667,275,2333,0"));
+
+        // 3. Classic GDI v35 ignores autofitter stem darkening and pins v35
+        let classic = FontConfig {
+            rendering_preset: FontRenderingPreset::ClassicV35,
+            subpixel_mode: SubpixelMode::Bgr,
+            stem_weight: StemWeight::Strong,
+            ..FontConfig::default()
+        };
+        assert_eq!(
+            classic.freetype_properties(),
+            "truetype:interpreter-version=35"
+        );
+        let fc_classic = render_fontconfig_xml_full(
+            &classic.ui_family,
+            &classic.mono_family,
+            &[],
+            classic.rendering_preset,
+            classic.subpixel_mode,
+        );
+        assert!(fc_classic.contains("<const>hintfull</const>"));
+        assert!(fc_classic.contains("<const>lcdlight</const>"));
+        assert!(fc_classic.contains("<const>bgr</const>"));
+
+        // 4. Soft (macOS / HiDPI) disables hinting
+        let soft = FontConfig {
+            rendering_preset: FontRenderingPreset::Soft,
+            subpixel_mode: SubpixelMode::Grayscale,
+            stem_weight: StemWeight::Default,
+            ..FontConfig::default()
+        };
+        let fc_soft = render_fontconfig_xml_full(
+            &soft.ui_family,
+            &soft.mono_family,
+            &[],
+            soft.rendering_preset,
+            soft.subpixel_mode,
+        );
+        assert!(
+            fc_soft.contains("<edit name=\"hinting\" mode=\"assign\"><bool>false</bool></edit>")
+        );
+        assert!(fc_soft.contains("<const>hintnone</const>"));
+        assert!(fc_soft.contains("<const>none</const>"));
+    }
+
+    #[test]
+    fn load_font_config_infers_legacy_gtk_rendering_without_fonts_ini() {
+        let tmp = TempDir::new().unwrap();
+        let paths = KansoPaths::new(tmp.path(), tmp.path());
+        fs::create_dir_all(paths.gtk3_settings_ini().parent().unwrap()).unwrap();
+        fs::write(
+            paths.gtk3_settings_ini(),
+            "[Settings]\ngtk-font-name=Inter 11\ngtk-xft-hintstyle=hintnone\ngtk-xft-rgba=none\n",
+        )
+        .unwrap();
+
+        let loaded = load_font_config(&paths);
+        assert_eq!(loaded.ui_family, "Inter");
+        assert!((loaded.ui_size - 11.0).abs() < 0.01);
+        assert_eq!(loaded.rendering_preset, FontRenderingPreset::Soft);
+        assert_eq!(loaded.subpixel_mode, SubpixelMode::Grayscale);
+        assert_eq!(loaded.stem_weight, StemWeight::Default);
     }
 
     #[test]

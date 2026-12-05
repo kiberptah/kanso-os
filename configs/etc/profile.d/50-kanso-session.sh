@@ -2,20 +2,25 @@
 # Kanso OS — Login session environment & VM-only Mesa llvmpipe GLES2 fallback
 # Sourced by /etc/profile (including greetd sessions). Bare-metal GPUs are untouched.
 
-if [ -f /etc/environment.d/50-kanso.conf ]; then
-    while IFS='=' read -r _k _v; do
-        case "${_k}" in
-            ''|'#'*) continue ;;
-        esac
-        _k="$(printf '%s' "${_k}" | tr -d '[:space:]')"
-        _v="${_v#\"}"
-        _v="${_v%\"}"
-        _v="${_v#\'}"
-        _v="${_v%\'}"
-        export "${_k}=${_v}"
-    done < /etc/environment.d/50-kanso.conf
-    unset _k _v
-fi
+for _env_file in \
+    /etc/environment.d/50-kanso.conf \
+    "${XDG_CONFIG_HOME:-${HOME}/.config}/environment.d/60-kanso-fonts.conf"; do
+    if [ -f "${_env_file}" ]; then
+        while IFS='=' read -r _k _v; do
+            case "${_k}" in
+                ''|'#'*) continue ;;
+            esac
+            _k="$(printf '%s' "${_k}" | tr -d '[:space:]')"
+            _v="${_v#\"}"
+            _v="${_v%\"}"
+            _v="${_v#\'}"
+            _v="${_v%\'}"
+            export "${_k}=${_v}"
+        done < "${_env_file}"
+        unset _k _v
+    fi
+done
+unset _env_file
 
 _kanso_virt="$(systemd-detect-virt --vm 2>/dev/null || true)"
 if [ -n "${_kanso_virt}" ] && [ "${_kanso_virt}" != "none" ]; then

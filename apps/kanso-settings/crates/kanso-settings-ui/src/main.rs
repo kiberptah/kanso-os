@@ -13,7 +13,9 @@ use kanso_settings_core::displays::{
     count_kanshi_profiles, format_refresh_mhz, format_scale_percent, load_display_preferences,
     query_live_displays, run_auto_scale_if_needed,
 };
-use kanso_settings_core::fonts::{apply_font_config, load_font_config};
+use kanso_settings_core::fonts::{
+    apply_font_config, load_font_config, FontRenderingPreset, StemWeight, SubpixelMode,
+};
 use kanso_settings_core::input::{apply_input_config, load_input_config, MouseAccelCurve};
 use kanso_settings_core::instance::{
     send_instance_command, spawn_detached_daemon, ActivateRequest,
@@ -134,6 +136,41 @@ enum Commands {
         /// Override monospace font size
         #[arg(long)]
         mono_size: Option<f64>,
+    },
+
+    /// Headless font family, size, rendering preset, subpixel, and stem-weight verification / mutations
+    Fonts {
+        /// Plan mutations without modifying any files or invoking live commands
+        #[arg(long)]
+        dry_run: bool,
+
+        /// Override UI font family
+        #[arg(long)]
+        ui_font: Option<String>,
+
+        /// Override UI font size
+        #[arg(long)]
+        ui_size: Option<f64>,
+
+        /// Override monospace font family
+        #[arg(long)]
+        mono_font: Option<String>,
+
+        /// Override monospace font size
+        #[arg(long)]
+        mono_size: Option<f64>,
+
+        /// Override font rendering preset (smooth, windows, crisp, soft, classic)
+        #[arg(long)]
+        preset: Option<String>,
+
+        /// Override subpixel antialiasing mode (rgb, grayscale, bgr)
+        #[arg(long)]
+        subpixel: Option<String>,
+
+        /// Override 7–12 pt FreeType stem darkening weight (default, balanced, strong)
+        #[arg(long)]
+        stem_weight: Option<String>,
     },
 
     /// Headless staged snapshot & space-guard update checks
@@ -302,6 +339,26 @@ fn main() -> ExitCode {
                 ui_size,
                 mono_font,
                 mono_size,
+            ),
+            Commands::Fonts {
+                dry_run,
+                ui_font,
+                ui_size,
+                mono_font,
+                mono_size,
+                preset,
+                subpixel,
+                stem_weight,
+            } => run_fonts_cli(
+                &paths,
+                dry_run,
+                ui_font,
+                ui_size,
+                mono_font,
+                mono_size,
+                preset,
+                subpixel,
+                stem_weight,
             ),
             Commands::Updates { check, json } => {
                 if !check {
@@ -598,6 +655,88 @@ fn run_appearance_cli(
         acrylic.noise_strength,
         fonts.ui_family,
         fonts.ui_size
+    );
+    ExitCode::SUCCESS
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_fonts_cli(
+    paths: &KansoPaths,
+    dry_run: bool,
+    ui_font: Option<String>,
+    ui_size: Option<f64>,
+    mono_font: Option<String>,
+    mono_size: Option<f64>,
+    preset: Option<String>,
+    subpixel: Option<String>,
+    stem_weight: Option<String>,
+) -> ExitCode {
+    let mut fonts = load_font_config(paths);
+    if let Some(f) = ui_font {
+        fonts.ui_family = f;
+    }
+    if let Some(s) = ui_size {
+        fonts.ui_size = s;
+    }
+    if let Some(f) = mono_font {
+        fonts.mono_family = f;
+    }
+    if let Some(s) = mono_size {
+        fonts.mono_size = s;
+    }
+    if let Some(preset_str) = preset {
+        let Some(p) = FontRenderingPreset::parse(&preset_str) else {
+            eprintln!(
+                "error: invalid --preset '{preset_str}' (expected smooth, windows, crisp, soft, or classic)"
+            );
+            return ExitCode::from(2);
+        };
+        fonts.rendering_preset = p;
+        if stem_weight.is_none() {
+            fonts.stem_weight = p.default_stem_weight();
+        }
+    }
+    if let Some(sub_str) = subpixel {
+        let Some(mode) = SubpixelMode::parse(&sub_str) else {
+            eprintln!("error: invalid --subpixel '{sub_str}' (expected rgb, grayscale, or bgr)");
+            return ExitCode::from(2);
+        };
+        fonts.subpixel_mode = mode;
+    }
+    if let Some(weight_str) = stem_weight {
+        let Some(w) = StemWeight::parse(&weight_str) else {
+            eprintln!(
+                "error: invalid --stem-weight '{weight_str}' (expected default, balanced, or strong)"
+            );
+            return ExitCode::from(2);
+        };
+        fonts.stem_weight = w;
+    }
+
+    let actions = match apply_font_config(paths, &fonts, dry_run) {
+        Ok(lines) => lines,
+        Err(err) => {
+            eprintln!("error applying font config: {err}");
+            return ExitCode::FAILURE;
+        }
+    };
+
+    notify_daemon_reload_if_live(paths, dry_run);
+
+    for line in actions {
+        println!("{line}");
+    }
+    println!(
+        "[PASS] kanso-settings fonts {} (ui_font='{} {:.0}', mono_font='{} {:.1}', preset={}, subpixel={}, stem_weight={}, freetype='{}')",
+        if dry_run { "dry-run" } else { "applied" },
+        fonts.ui_family,
+        fonts.ui_size,
+        fonts.mono_family,
+        fonts.mono_size,
+        fonts.rendering_preset.as_str(),
+        fonts.subpixel_mode.as_str(),
+        fonts.stem_weight.as_str(),
+        fonts.freetype_properties()
     );
     ExitCode::SUCCESS
 }

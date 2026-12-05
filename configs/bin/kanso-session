@@ -6,7 +6,9 @@ set -euo pipefail
 # 2. Enables Mesa llvmpipe GLES2 fallback ONLY inside VMs lacking hardware 3D (e.g. VirtualBox VMSVGA).
 #    Real hardware (NVIDIA / AMD / Intel) runs native hardware GLES2 with zero overrides.
 
-if [[ -f /etc/environment.d/50-kanso.conf ]]; then
+_load_env_file() {
+    local env_file="$1"
+    [[ -f "${env_file}" ]] || return 0
     while IFS='=' read -r key val; do
         [[ -z "${key}" || "${key}" == \#* ]] && continue
         key="${key//[[:space:]]/}"
@@ -15,8 +17,12 @@ if [[ -f /etc/environment.d/50-kanso.conf ]]; then
         val="${val#\'}"
         val="${val%\'}"
         export "${key}=${val}"
-    done < /etc/environment.d/50-kanso.conf
-fi
+    done < "${env_file}"
+}
+
+_load_env_file /etc/environment.d/50-kanso.conf
+_load_env_file "${XDG_CONFIG_HOME:-${HOME}/.config}/environment.d/60-kanso-fonts.conf"
+unset -f _load_env_file
 
 VIRT="$(systemd-detect-virt --vm 2>/dev/null || true)"
 if [[ -n "${VIRT}" && "${VIRT}" != "none" ]]; then
