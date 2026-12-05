@@ -1,0 +1,1 @@
+- **kanso-settings:** Anchor all dropdown popup windows (`DropdownButton` and `FontPickerButton`) by their right edge (`SouthEast` -> `NorthEast`) flush with the right side of each dropdown trigger button.

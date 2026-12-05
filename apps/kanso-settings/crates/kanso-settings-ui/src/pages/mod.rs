@@ -261,11 +261,11 @@ fn set_dropdown_arrow_open(arrow: &Image, open: bool) {
 type DropdownCallback = Rc<dyn Fn(usize, &str)>;
 
 /// Acrylic `GtkMenu`-backed dropdown button (`xdg_popup` surface) matching Kanso OS
-/// windows and context menus, with dynamic up/down arrow indicator and scroll-position
-/// preservation.
+/// windows and context menus, right-aligned to the trigger button with a dynamic up/down
+/// arrow indicator and scroll-position preservation.
 #[derive(Clone)]
 pub struct DropdownButton {
-    pub button: MenuButton,
+    pub button: ToggleButton,
     label: Label,
     menu: Menu,
     options: Rc<RefCell<Vec<String>>>,
@@ -282,7 +282,7 @@ impl DropdownButton {
         let callbacks: Rc<RefCell<Vec<DropdownCallback>>> = Rc::new(RefCell::new(Vec::new()));
         let min_menu_width = Rc::new(Cell::new(165));
 
-        let button = MenuButton::new();
+        let button = ToggleButton::new();
         button.set_width_request(155);
         button.style_context().add_class("kanso-font-btn");
         disable_scroll_wheel(&button);
@@ -301,6 +301,7 @@ impl DropdownButton {
         let menu = Menu::new();
         menu.set_reserve_toggle_size(false);
         menu.set_size_request(min_menu_width.get(), -1);
+        menu.set_property("rect-anchor-dy", 4i32);
         menu.style_context().add_class("kanso-dropdown-menu");
 
         rebuild_dropdown_menu_items(
@@ -311,15 +312,19 @@ impl DropdownButton {
             &selected_label,
             &callbacks,
         );
-        button.set_popup(Some(&menu));
 
         let saved_scroll: Rc<Cell<Option<f64>>> = Rc::new(Cell::new(None));
+        let toggling_guard = Rc::new(Cell::new(false));
         {
             let saved_scroll = saved_scroll.clone();
+            let toggling_guard = toggling_guard.clone();
             let arrow = arrow.clone();
             let menu = menu.clone();
             let min_menu_width = min_menu_width.clone();
             button.connect_toggled(move |btn| {
+                if toggling_guard.get() {
+                    return;
+                }
                 let open = btn.is_active();
                 set_dropdown_arrow_open(&arrow, open);
                 if open {
@@ -327,15 +332,29 @@ impl DropdownButton {
                     saved_scroll.set(pos);
                     let target_w = btn.allocated_width().max(min_menu_width.get());
                     menu.set_size_request(target_w, -1);
+                    menu.popup_at_widget(
+                        btn,
+                        gdk::Gravity::SouthEast,
+                        gdk::Gravity::NorthEast,
+                        None,
+                    );
+                } else {
+                    menu.popdown();
                 }
             });
         }
         {
             let saved_scroll = saved_scroll.clone();
+            let toggling_guard = toggling_guard.clone();
             let button = button.clone();
             let arrow = arrow.clone();
             menu.connect_deactivate(move |_| {
                 set_dropdown_arrow_open(&arrow, false);
+                if button.is_active() {
+                    toggling_guard.set(true);
+                    button.set_active(false);
+                    toggling_guard.set(false);
+                }
                 let Some(pos) = saved_scroll.take() else {
                     schedule_refocus_own_window();
                     return;
@@ -743,8 +762,8 @@ impl FontPickerButton {
                     ) {
                         popup_gdk.move_to_rect(
                             &rect,
-                            gdk::Gravity::SouthWest,
-                            gdk::Gravity::NorthWest,
+                            gdk::Gravity::SouthEast,
+                            gdk::Gravity::NorthEast,
                             gdk::AnchorHints::FLIP_Y
                                 | gdk::AnchorHints::SLIDE_X
                                 | gdk::AnchorHints::RESIZE_Y,
