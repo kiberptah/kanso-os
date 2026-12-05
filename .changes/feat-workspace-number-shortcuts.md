@@ -1,0 +1,1 @@
+- Bind `Super+1` through `Super+0` (`[vswitch]` `binding_1`–`binding_10`) in `wayfire.ini` for direct workspace switching.
