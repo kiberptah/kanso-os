@@ -1,0 +1,1 @@
+- **Wayfire:** Allow cancelling active system-wide Wayland/XWayland drag-and-drop operations by clicking the opposite mouse button (right-click for left-drag, left-click for right-drag, or left/right-click for middle-drag) or pressing `Esc`, cleanly swallowing leftover button releases and restoring pointer focus.

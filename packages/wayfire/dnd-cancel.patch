@@ -1,0 +1,505 @@
+diff --git a/src/core/seat/drag-cancel.hpp b/src/core/seat/drag-cancel.hpp
+new file mode 100644
+index 00000000..6de06abd
+--- /dev/null
++++ b/src/core/seat/drag-cancel.hpp
+@@ -0,0 +1,125 @@
++#ifndef WF_SEAT_DRAG_CANCEL_HPP
++#define WF_SEAT_DRAG_CANCEL_HPP
++
++#include <cstddef>
++#include <cstdint>
++#include <set>
++#include <linux/input-event-codes.h>
++#include <xkbcommon/xkbcommon.h>
++#include <xkbcommon/xkbcommon-keysyms.h>
++
++namespace wf
++{
++/**
++ * Return true if pressing `pressed_button` should cancel an active pointer
++ * drag that was initiated with `origin_button`.
++ *
++ * - Left-button drag  -> cancelled by right button
++ * - Right-button drag -> cancelled by left button (e.g. Thunar right-drag)
++ * - Middle-button drag -> cancelled by left or right button
++ */
++inline bool is_drag_cancel_button(uint32_t origin_button, uint32_t pressed_button)
++{
++    switch (origin_button)
++    {
++      case BTN_LEFT:
++        return pressed_button == BTN_RIGHT;
++
++      case BTN_RIGHT:
++        return pressed_button == BTN_LEFT;
++
++      case BTN_MIDDLE:
++        return (pressed_button == BTN_LEFT) || (pressed_button == BTN_RIGHT);
++
++      default:
++        return false;
++    }
++}
++
++/**
++ * Return true if a pressed key (identified by evdev keycode and/or resolved
++ * XKB keysyms) represents Escape and should cancel an active drag.
++ */
++inline bool is_drag_cancel_key(uint32_t keycode, const xkb_keysym_t *keysyms, int keysyms_len)
++{
++    if (keycode == KEY_ESC)
++    {
++        return true;
++    }
++
++    if (keysyms)
++    {
++        for (int i = 0; i < keysyms_len; i++)
++        {
++            if (keysyms[i] == XKB_KEY_Escape)
++            {
++                return true;
++            }
++        }
++    }
++
++    return false;
++}
++
++/**
++ * Tracks physically pressed pointer buttons and marks all currently held
++ * buttons as suppressed when a drag is cancelled, so their subsequent button
++ * release events are swallowed instead of leaking to clients (which could
++ * otherwise trigger stray clicks or context menus).
++ */
++struct drag_button_tracker_t
++{
++    std::multiset<uint32_t> pressed_buttons;
++    std::multiset<uint32_t> suppressed_buttons;
++
++    void record_press(uint32_t button)
++    {
++        pressed_buttons.insert(button);
++    }
++
++    /**
++     * Record a physical button release.
++     *
++     * @return true if this release belongs to a button suppressed by drag
++     * cancellation and must be swallowed instead of forwarded to clients.
++     */
++    bool record_release(uint32_t button)
++    {
++        if (auto it = pressed_buttons.find(button); it != pressed_buttons.end())
++        {
++            pressed_buttons.erase(it);
++        }
++
++        bool suppressed = false;
++        if (auto it = suppressed_buttons.find(button); it != suppressed_buttons.end())
++        {
++            suppressed_buttons.erase(it);
++            suppressed = true;
++        }
++
++        if (pressed_buttons.empty())
++        {
++            suppressed_buttons.clear();
++        }
++
++        return suppressed;
++    }
++
++    void suppress_currently_pressed()
++    {
++        suppressed_buttons = pressed_buttons;
++    }
++
++    std::size_t pressed_count() const
++    {
++        return pressed_buttons.size();
++    }
++
++    bool has_suppressed() const
++    {
++        return !suppressed_buttons.empty();
++    }
++};
++}
++
++#endif /* end of include guard: WF_SEAT_DRAG_CANCEL_HPP */
+diff --git a/src/core/seat/keyboard.cpp b/src/core/seat/keyboard.cpp
+index 9ff1c8a3..2f870deb 100644
+--- a/src/core/seat/keyboard.cpp
++++ b/src/core/seat/keyboard.cpp
+@@ -5,6 +5,7 @@
+ #include <xkbcommon/xkbcommon.h>
+ 
+ #include <wayfire/util/log.hpp>
++#include "drag-cancel.hpp"
+ #include "pointer.hpp"
+ #include "keyboard.hpp"
+ #include "../core-impl.hpp"
+@@ -42,6 +43,23 @@ void wf::keyboard_t::setup_listeners()
+             seat->priv->set_keyboard(this);
+         }
+ 
++        if (!is_im_sent &&
++            (mode == input_event_processing_mode_t::FULL) &&
++            (ev->state == WL_KEYBOARD_KEY_STATE_PRESSED) &&
++            seat->priv->is_drag_active())
++        {
++            const xkb_keysym_t *keysyms = nullptr;
++            const int keysyms_len = handle->xkb_state ?
++                xkb_state_key_get_syms(handle->xkb_state, ev->keycode + 8, &keysyms) : 0;
++            if (is_drag_cancel_key(ev->keycode, keysyms, keysyms_len))
++            {
++                seat->priv->break_mod_bindings();
++                seat->priv->cancel_drag();
++                emit_device_post_event_signal(ev, &handle->base);
++                return;
++            }
++        }
++
+         LOGC(IM, "Received key=", ev->keycode, " state=", ev->state, " im=", is_im_sent);
+         if ((is_im_sent || !handle_keyboard_key(ev->keycode, ev->state)) &&
+             (mode == input_event_processing_mode_t::FULL))
+diff --git a/src/core/seat/pointer.cpp b/src/core/seat/pointer.cpp
+index 90c001ae..41c73b9b 100644
+--- a/src/core/seat/pointer.cpp
++++ b/src/core/seat/pointer.cpp
+@@ -277,6 +277,38 @@ wf::input_grab_kind_t wf::pointer_t::get_current_grab_kind() const
+ }
+ 
+ /* ----------------------- Input event processing --------------------------- */
++void wf::pointer_t::handle_drag_cancelled()
++{
++    drag_buttons.suppress_currently_pressed();
++    currently_sent_buttons.clear();
++    seat->seat->pointer_state.button_count = 0;
++
++    set_grab(nullptr, input_grab_kind_t::NONE);
++    last_focus_coords = {};
++
++    if (!this->focus_enabled())
++    {
++        return;
++    }
++
++    wf::pointf_t gc   = seat->priv->cursor->get_cursor_position();
++    const auto& scene = wf::get_core().scene();
++    auto isec    = scene->find_node_at(gc);
++    auto hovered = isec ? isec->node->shared_from_this() : nullptr;
++
++    if (hovered != cursor_focus)
++    {
++        update_cursor_focus(hovered);
++    } else if (cursor_focus)
++    {
++        cursor_focus->pointer_interaction().handle_pointer_leave(input_grab_kind_t::NONE);
++        send_enter_to_focus();
++    } else
++    {
++        wf::get_core().set_cursor("default");
++    }
++}
++
+ void wf::pointer_t::handle_pointer_button(wlr_pointer_button_event *ev,
+     input_event_processing_mode_t mode)
+ {
+@@ -286,6 +318,16 @@ void wf::pointer_t::handle_pointer_button(wlr_pointer_button_event *ev,
+     if (ev->state == WL_POINTER_BUTTON_STATE_PRESSED)
+     {
+         count_pressed_buttons++;
++        drag_buttons.record_press(ev->button);
++
++        if ((mode == input_event_processing_mode_t::FULL) &&
++            seat->priv->is_drag_active() &&
++            is_drag_cancel_button(seat->priv->drag_origin_button, ev->button))
++        {
++            seat->priv->cancel_drag();
++            return;
++        }
++
+         if (count_pressed_buttons == 1)
+         {
+             /* Focus only the first click, since then we also start an implicit
+@@ -300,6 +342,17 @@ void wf::pointer_t::handle_pointer_button(wlr_pointer_button_event *ev,
+     } else
+     {
+         count_pressed_buttons--;
++        if (drag_buttons.record_release(ev->button))
++        {
++            if ((count_pressed_buttons == 0) &&
++                ((current_grab_kind == input_grab_kind_t::IMPLICIT) ||
++                 (current_grab_kind == input_grab_kind_t::DND)))
++            {
++                grab_surface(nullptr);
++            }
++
++            return;
++        }
+     }
+ 
+     send_button(ev, handled_in_binding);
+@@ -322,7 +375,8 @@ void wf::pointer_t::check_implicit_grab()
+     /* end the button held grab. We need to to this here after we have send
+      * the last button release event, so that buttons don't get stuck in clients */
+     if ((count_pressed_buttons == 0) &&
+-        (current_grab_kind == input_grab_kind_t::IMPLICIT))
++        ((current_grab_kind == input_grab_kind_t::IMPLICIT) ||
++         (current_grab_kind == input_grab_kind_t::DND)))
+     {
+         grab_surface(nullptr);
+     }
+diff --git a/src/core/seat/pointer.hpp b/src/core/seat/pointer.hpp
+index e39d9277..884530ab 100644
+--- a/src/core/seat/pointer.hpp
++++ b/src/core/seat/pointer.hpp
+@@ -3,6 +3,7 @@
+ 
+ #include <cmath>
+ #include <set>
++#include "drag-cancel.hpp"
+ #include <wayfire/nonstd/observer_ptr.h>
+ #include <wayfire/util.hpp>
+ #include <wayfire/option-wrapper.hpp>
+@@ -87,6 +88,12 @@ class pointer_t
+      */
+     void transfer_grab(scene::node_ptr node);
+ 
++    /**
++     * Clean up pointer grab, button state, and surface focus after a
++     * compositor-initiated drag cancellation.
++     */
++    void handle_drag_cancelled();
++
+   private:
+     nonstd::observer_ptr<wf::input_manager_t> input;
+     nonstd::observer_ptr<seat_t> seat;
+@@ -120,6 +127,9 @@ class pointer_t
+     /** Number of currently-pressed mouse buttons */
+     int count_pressed_buttons = 0;
+ 
++    /** Tracks physical pointer buttons and suppresses releases after drag cancel */
++    drag_button_tracker_t drag_buttons;
++
+     /** Check whether an implicit grab should start/end */
+     void check_implicit_grab();
+ 
+diff --git a/src/core/seat/seat-impl.hpp b/src/core/seat/seat-impl.hpp
+index 7739695d..6b448c7e 100644
+--- a/src/core/seat/seat-impl.hpp
++++ b/src/core/seat/seat-impl.hpp
+@@ -94,6 +94,8 @@ struct seat_t::impl
+     // The active drag, or NULL if no drag is in progress. Note we can have a
+     // drag without a drag icon, and active_drag->source may be NULL.
+     wlr_drag *active_drag = nullptr;
++    // Pointer button that initiated active_drag (0 for touch/non-pointer drags).
++    uint32_t drag_origin_button = 0;
+ 
+     // Is dragging active. Note we can have a drag without a drag icon.
+     bool is_drag_active() const
+@@ -101,6 +103,9 @@ struct seat_t::impl
+         return active_drag != nullptr;
+     }
+ 
++    /** Cancel the currently active drag-and-drop operation, if any. */
++    void cancel_drag();
++
+     /** Update the position of the drag icon, if it exists */
+     void update_drag_icon();
+ 
+diff --git a/src/core/seat/seat.cpp b/src/core/seat/seat.cpp
+index f32f1167..9f42c70f 100644
+--- a/src/core/seat/seat.cpp
++++ b/src/core/seat/seat.cpp
+@@ -290,9 +290,13 @@ wf::seat_t::seat_t(wl_display *display, std::string name) : seat(wlr_seat_create
+         }
+ 
+         this->priv->active_drag = d;
++        this->priv->drag_origin_button =
++            (d->grab_type == WLR_DRAG_GRAB_KEYBOARD_POINTER) ?
++            seat->pointer_state.grab_button : 0;
+         priv->end_drag.set_callback([&] (void*)
+         {
+             this->priv->active_drag = nullptr;
++            this->priv->drag_origin_button = 0;
+             priv->end_drag.disconnect();
+         });
+         priv->end_drag.connect(&d->events.destroy);
+@@ -471,6 +475,29 @@ void wf::seat_t::impl::validate_drag_request(wlr_seat_request_start_drag_event *
+     wlr_data_source_destroy(ev->drag->source);
+ }
+ 
++void wf::seat_t::impl::cancel_drag()
++{
++    auto *drag = active_drag;
++    if (!drag)
++    {
++        return;
++    }
++
++    const bool was_pointer_drag = (drag->grab_type == WLR_DRAG_GRAB_KEYBOARD_POINTER);
++    if (drag->source)
++    {
++        wlr_data_source_destroy(drag->source);
++    } else
++    {
++        wlr_seat_keyboard_end_grab(seat);
++    }
++
++    if (was_pointer_drag && lpointer)
++    {
++        lpointer->handle_drag_cancelled();
++    }
++}
++
+ void wf::seat_t::impl::update_drag_icon()
+ {
+     if (drag_icon)
+diff --git a/test/misc/drag-cancel-test.cpp b/test/misc/drag-cancel-test.cpp
+new file mode 100644
+index 00000000..8580f842
+--- /dev/null
++++ b/test/misc/drag-cancel-test.cpp
+@@ -0,0 +1,122 @@
++#define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
++#include <doctest/doctest.h>
++
++#include "core/seat/drag-cancel.hpp"
++
++TEST_CASE("Opposite mouse button detection for drag cancel")
++{
++    // Left-button drag is cancelled only by right-click
++    CHECK(wf::is_drag_cancel_button(BTN_LEFT, BTN_RIGHT));
++    CHECK_FALSE(wf::is_drag_cancel_button(BTN_LEFT, BTN_LEFT));
++    CHECK_FALSE(wf::is_drag_cancel_button(BTN_LEFT, BTN_MIDDLE));
++    CHECK_FALSE(wf::is_drag_cancel_button(BTN_LEFT, BTN_SIDE));
++    CHECK_FALSE(wf::is_drag_cancel_button(BTN_LEFT, BTN_EXTRA));
++
++    // Right-button drag (e.g. Thunar context drag) is cancelled only by left-click
++    CHECK(wf::is_drag_cancel_button(BTN_RIGHT, BTN_LEFT));
++    CHECK_FALSE(wf::is_drag_cancel_button(BTN_RIGHT, BTN_RIGHT));
++    CHECK_FALSE(wf::is_drag_cancel_button(BTN_RIGHT, BTN_MIDDLE));
++    CHECK_FALSE(wf::is_drag_cancel_button(BTN_RIGHT, BTN_SIDE));
++
++    // Middle-button drag can be cancelled by left or right click
++    CHECK(wf::is_drag_cancel_button(BTN_MIDDLE, BTN_LEFT));
++    CHECK(wf::is_drag_cancel_button(BTN_MIDDLE, BTN_RIGHT));
++    CHECK_FALSE(wf::is_drag_cancel_button(BTN_MIDDLE, BTN_MIDDLE));
++    CHECK_FALSE(wf::is_drag_cancel_button(BTN_MIDDLE, BTN_SIDE));
++
++    // Unknown or non-pointer drags (e.g. touch drag with origin_button == 0)
++    CHECK_FALSE(wf::is_drag_cancel_button(0, BTN_LEFT));
++    CHECK_FALSE(wf::is_drag_cancel_button(0, BTN_RIGHT));
++    CHECK_FALSE(wf::is_drag_cancel_button(BTN_SIDE, BTN_RIGHT));
++}
++
++TEST_CASE("Escape key detection for drag cancel")
++{
++    const xkb_keysym_t esc_syms[]   = {XKB_KEY_Escape};
++    const xkb_keysym_t other_syms[] = {XKB_KEY_a, XKB_KEY_Return};
++
++    // Physical KEY_ESC cancels regardless of XKB state
++    CHECK(wf::is_drag_cancel_key(KEY_ESC, nullptr, 0));
++    CHECK(wf::is_drag_cancel_key(KEY_ESC, esc_syms, 1));
++    CHECK(wf::is_drag_cancel_key(KEY_ESC, other_syms, 2));
++
++    // Remapped key (e.g. Caps Lock mapped to XKB_KEY_Escape) also cancels
++    CHECK(wf::is_drag_cancel_key(KEY_CAPSLOCK, esc_syms, 1));
++
++    // Unrelated keys do not cancel
++    CHECK_FALSE(wf::is_drag_cancel_key(KEY_A, other_syms, 2));
++    CHECK_FALSE(wf::is_drag_cancel_key(KEY_LEFTCTRL, nullptr, 0));
++    CHECK_FALSE(wf::is_drag_cancel_key(KEY_LEFTSHIFT, other_syms, 0));
++}
++
++TEST_CASE("Drag button tracker swallows post-cancel releases in both orders")
++{
++    SUBCASE("Left-drag cancelled by right-click, release right then left")
++    {
++        wf::drag_button_tracker_t tracker;
++        tracker.record_press(BTN_LEFT);
++        tracker.record_press(BTN_RIGHT);
++        tracker.suppress_currently_pressed();
++
++        CHECK(tracker.pressed_count() == 2);
++        CHECK(tracker.record_release(BTN_RIGHT));
++        CHECK(tracker.pressed_count() == 1);
++        CHECK(tracker.has_suppressed());
++        CHECK(tracker.record_release(BTN_LEFT));
++        CHECK(tracker.pressed_count() == 0);
++        CHECK_FALSE(tracker.has_suppressed());
++
++        // Subsequent normal clicks pass through unsuppressed
++        tracker.record_press(BTN_RIGHT);
++        CHECK_FALSE(tracker.record_release(BTN_RIGHT));
++    }
++
++    SUBCASE("Left-drag cancelled by right-click, release left then right")
++    {
++        wf::drag_button_tracker_t tracker;
++        tracker.record_press(BTN_LEFT);
++        tracker.record_press(BTN_RIGHT);
++        tracker.suppress_currently_pressed();
++
++        CHECK(tracker.record_release(BTN_LEFT));
++        CHECK(tracker.record_release(BTN_RIGHT));
++        CHECK(tracker.pressed_count() == 0);
++        CHECK_FALSE(tracker.has_suppressed());
++    }
++
++    SUBCASE("Right-drag cancelled by left-click")
++    {
++        wf::drag_button_tracker_t tracker;
++        tracker.record_press(BTN_RIGHT);
++        tracker.record_press(BTN_LEFT);
++        tracker.suppress_currently_pressed();
++
++        CHECK(tracker.record_release(BTN_LEFT));
++        CHECK(tracker.record_release(BTN_RIGHT));
++        CHECK(tracker.pressed_count() == 0);
++    }
++
++    SUBCASE("Left-drag cancelled by ESC, then normal right-click before releasing left")
++    {
++        wf::drag_button_tracker_t tracker;
++        tracker.record_press(BTN_LEFT);
++        tracker.suppress_currently_pressed();
++
++        // While left button is still physically held, a new right-click works normally
++        tracker.record_press(BTN_RIGHT);
++        CHECK_FALSE(tracker.record_release(BTN_RIGHT));
++
++        // Original left-button release is still swallowed
++        CHECK(tracker.record_release(BTN_LEFT));
++        CHECK(tracker.pressed_count() == 0);
++        CHECK_FALSE(tracker.has_suppressed());
++    }
++
++    SUBCASE("Unbalanced release clears state safely")
++    {
++        wf::drag_button_tracker_t tracker;
++        CHECK_FALSE(tracker.record_release(BTN_LEFT));
++        CHECK(tracker.pressed_count() == 0);
++        CHECK_FALSE(tracker.has_suppressed());
++    }
++}
+diff --git a/test/misc/meson.build b/test/misc/meson.build
+index 26e7eb17..0a081dca 100644
+--- a/test/misc/meson.build
++++ b/test/misc/meson.build
+@@ -26,3 +26,11 @@ mouse_accel_curves = executable(
+     include_directories: tests_include_dirs,
+     install: false)
+ test('Mouse acceleration curves test', mouse_accel_curves)
++
++drag_cancel = executable(
++    'drag-cancel-test',
++    'drag-cancel-test.cpp',
++    dependencies: [doctest, xkbcommon],
++    include_directories: tests_include_dirs,
++    install: false)
++test('Drag cancel test', drag_cancel)
