@@ -173,9 +173,9 @@ scrolledwindow > viewport {
 }
 
 /* Translucent selection tokens shared with patched Thunar Icon/Compact views */
-@define-color kanso_thunar_selected_bg          alpha(@kanso_accent, 0.44);
-@define-color kanso_thunar_selected_hover_bg    alpha(@kanso_accent, 0.50);
-@define-color kanso_thunar_selected_bg_backdrop alpha(@kanso_accent, 0.28);
+@define-color kanso_thunar_selected_bg          alpha(@kanso_accent, 0.22);
+@define-color kanso_thunar_selected_hover_bg    alpha(@kanso_accent, 0.25);
+@define-color kanso_thunar_selected_bg_backdrop alpha(@kanso_accent, 0.14);
 
 /* Translucent alpha multipliers for user-applied folder/file highlight backgrounds */
 @define-color kanso_thunar_highlight_alpha          rgba(0, 0, 0, 0.25);
@@ -223,14 +223,14 @@ scrolledwindow > viewport {
 .thunar .sidebar treeview.view:selected:focus,
 .thunar .shortcuts-pane treeview.view:selected,
 .thunar .shortcuts-pane treeview.view:selected:focus {
-    background-color: alpha(@kanso_accent, 0.44);
+    background-color: alpha(@kanso_accent, 0.22);
     color: @kanso_fg;
 }
 
 .thunar .standard-view .view:selected:hover,
 .thunar .sidebar treeview.view:selected:hover,
 .thunar .shortcuts-pane treeview.view:selected:hover {
-    background-color: alpha(@kanso_accent, 0.50);
+    background-color: alpha(@kanso_accent, 0.25);
     color: @kanso_fg;
 }
 
@@ -238,18 +238,18 @@ scrolledwindow > viewport {
 .thunar .standard-view treeview.view:selected:not(:backdrop),
 .thunar .standard-view treeview.view:selected:focus:not(:backdrop) {
     background-color: transparent;
-    background-image: image(alpha(@kanso_accent, 0.44));
+    background-image: image(alpha(@kanso_accent, 0.22));
 }
 
 .thunar .standard-view treeview.view:selected:hover:not(:backdrop) {
     background-color: transparent;
-    background-image: image(alpha(@kanso_accent, 0.50));
+    background-image: image(alpha(@kanso_accent, 0.25));
 }
 
 .thunar .standard-view .view:selected:backdrop,
 .thunar .sidebar treeview.view:selected:backdrop,
 .thunar .shortcuts-pane treeview.view:selected:backdrop {
-    background-color: alpha(@kanso_accent, 0.28);
+    background-color: alpha(@kanso_accent, 0.14);
     background-image: none;
     color: @kanso_fg;
 }

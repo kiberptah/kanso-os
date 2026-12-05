@@ -1,0 +1,1 @@
+- **Thunar:** Halve the `@kanso_accent` selection background alphas (`0.22` focused, `0.25` selected+hover, `0.14` backdrop) in GTK3 CSS.

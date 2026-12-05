@@ -267,15 +267,15 @@ class TestKansoThemeToggle(unittest.TestCase):
         self.assertIn(".thunar .standard-view treeview.view:not(:selected):hover", gtk3_css)
         self.assertIn("background-color: alpha(@kanso_accent, 0.20);", gtk3_css)
         self.assertIn(".thunar .standard-view .view:selected", gtk3_css)
-        self.assertIn("background-color: alpha(@kanso_accent, 0.44);", gtk3_css)
-        self.assertIn("background-image: image(alpha(@kanso_accent, 0.44));", gtk3_css)
-        self.assertIn("background-image: image(alpha(@kanso_accent, 0.50));", gtk3_css)
+        self.assertIn("background-color: alpha(@kanso_accent, 0.22);", gtk3_css)
+        self.assertIn("background-image: image(alpha(@kanso_accent, 0.22));", gtk3_css)
+        self.assertIn("background-image: image(alpha(@kanso_accent, 0.25));", gtk3_css)
         self.assertIn("color: @kanso_fg;", gtk3_css)
 
         # Translucent selection tokens shared with patched Thunar Icon/Compact views
-        self.assertIn("@define-color kanso_thunar_selected_bg          alpha(@kanso_accent, 0.44);", gtk3_css)
-        self.assertIn("@define-color kanso_thunar_selected_hover_bg    alpha(@kanso_accent, 0.50);", gtk3_css)
-        self.assertIn("@define-color kanso_thunar_selected_bg_backdrop alpha(@kanso_accent, 0.28);", gtk3_css)
+        self.assertIn("@define-color kanso_thunar_selected_bg          alpha(@kanso_accent, 0.22);", gtk3_css)
+        self.assertIn("@define-color kanso_thunar_selected_hover_bg    alpha(@kanso_accent, 0.25);", gtk3_css)
+        self.assertIn("@define-color kanso_thunar_selected_bg_backdrop alpha(@kanso_accent, 0.14);", gtk3_css)
 
         # Translucent alpha multipliers for user-applied folder/file highlight backgrounds
         self.assertIn("@define-color kanso_thunar_highlight_alpha          rgba(0, 0, 0, 0.25);", gtk3_css)
