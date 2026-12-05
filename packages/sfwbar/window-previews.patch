@@ -2161,8 +2161,8 @@ diff -ruN a/src/gui/winpreview.c b/src/gui/winpreview.c
 +  gtk_style_context_get(ctx, flags,
 +      "min-width", &css_w, "min-height", &css_h, NULL);
 +
-+  w = MAX(css_w, min_req.width);
-+  h = MAX(css_h, min_req.height);
++  w = (css_w > 0) ? css_w : min_req.width;
++  h = (css_h > 0) ? css_h : min_req.height;
 +
 +  if(w >= WINPREVIEW_MIN_W && w <= WINPREVIEW_MAX_W)
 +    *out_w = w;

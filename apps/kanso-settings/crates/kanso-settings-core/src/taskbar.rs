@@ -1150,7 +1150,7 @@ pub fn render_sfwbar_config(cfg: &TaskbarConfig) -> String {
     );
     out.push_str("box#taskbar_preview_box {\n  padding: 4px;\n}\n\n");
     out.push_str(
-        "box#taskbar_preview_card {\n  background-color: transparent;\n  border: 1px solid transparent;\n  border-radius: 9px;\n  padding: 6px;\n}\n\n",
+        "box#taskbar_preview_card {\n  background-color: transparent;\n  border: 1px solid transparent;\n  border-radius: 9px;\n  padding: 0px;\n}\n\n",
     );
     out.push_str(
         "box#taskbar_preview_card.hover {\n  background-color: @kanso_hover;\n  border-color: @kanso_border;\n}\n\n",
@@ -1159,18 +1159,24 @@ pub fn render_sfwbar_config(cfg: &TaskbarConfig) -> String {
         "box#taskbar_preview_card.focused {\n  background-color: @kanso_active;\n  border-color: @kanso_accent;\n}\n\n",
     );
     out.push_str("box#taskbar_preview_card.minimized {\n  opacity: 0.85;\n}\n\n");
-    out.push_str("#taskbar_preview_icon {\n  min-width: 16px;\n  min-height: 16px;\n}\n\n");
+    out.push_str("box#taskbar_preview_header {\n  padding: 0px 0px 0px 8px;\n}\n\n");
+    out.push_str(
+        "#taskbar_preview_icon {\n  min-width: 16px;\n  min-height: 16px;\n  -GtkWidget-valign: center;\n}\n\n",
+    );
     out.push_str(&format!(
-        "#taskbar_preview_thumb {{\n  min-width: {preview_w}px;\n  min-height: {preview_h}px;\n}}\n\n"
+        "#taskbar_preview_thumb {{\n  min-width: {preview_w}px;\n  min-height: {preview_h}px;\n  margin: 0px 6px 6px 6px;\n}}\n\n"
     ));
     out.push_str(
-        "label#taskbar_preview_title {\n  font-size: 0.9rem;\n  font-weight: 500;\n  color: @kanso_fg;\n}\n\n",
+        "label#taskbar_preview_title {\n  font-size: 0.9rem;\n  font-weight: 500;\n  color: @kanso_fg;\n  -GtkWidget-valign: center;\n}\n\n",
     );
     out.push_str(
-        "button#taskbar_preview_close {\n  background-color: transparent;\n  border: none;\n  border-radius: 6px;\n  padding: 2px 4px;\n  margin: 0px;\n  min-width: 18px;\n  min-height: 18px;\n}\n\n",
+        "button#taskbar_preview_close {\n  background-color: transparent;\n  border: none;\n  border-radius: 0px 8px 0px 0px;\n  padding: 0px 2px 0px 0px;\n  margin: 0px;\n  min-width: 40px;\n  min-height: 30px;\n  color: alpha(@kanso_fg, 0.88);\n  -GtkWidget-valign: fill;\n  transition: background-color 150ms ease, color 150ms ease;\n}\n\n",
     );
     out.push_str(
-        "button#taskbar_preview_close:hover {\n  background-color: @kanso_urgent;\n  color: #ffffff;\n}\n\n",
+        "button#taskbar_preview_close:hover {\n  background-color: rgba(225, 29, 72, 0.94);\n  color: #ffffff;\n}\n\n",
+    );
+    out.push_str(
+        "button#taskbar_preview_close:active {\n  background-color: rgba(190, 18, 60, 0.96);\n  color: #ffffff;\n}\n\n",
     );
     out.push_str("grid#taskbar_group {\n  padding: 4px;\n  -GtkWidget-direction: bottom;\n}\n\n");
     out.push_str(
@@ -1514,8 +1520,12 @@ mod tests {
         assert!(rendered_custom.contains("# kanso_preview_width = 300"));
         assert!(rendered_custom.contains("# kanso_app_spacing = 6"));
         assert!(rendered_custom.contains("grid#taskbar {\n  -GtkWidget-column-spacing: 6px;\n}"));
-        assert!(rendered_custom
-            .contains("#taskbar_preview_thumb {\n  min-width: 300px;\n  min-height: 174px;\n}"));
+        assert!(rendered_custom.contains(
+            "#taskbar_preview_thumb {\n  min-width: 300px;\n  min-height: 174px;\n  margin: 0px 6px 6px 6px;\n}"
+        ));
+        assert!(rendered_custom.contains("border-radius: 0px 8px 0px 0px;"));
+        assert!(rendered_custom.contains("min-width: 40px;\n  min-height: 30px;"));
+        assert!(rendered_custom.contains("rgba(225, 29, 72, 0.94)"));
         assert!(rendered_custom.contains("min-width: 32px;"));
         assert!(!rendered_custom.contains("# kanso_tray_icon_size"));
         assert!(rendered_custom.contains("background-color: transparent;"));

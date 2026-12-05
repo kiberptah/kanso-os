@@ -1,0 +1,3 @@
+- **Taskbar hover preview close button (`sfwbar 1.0_beta17-1.42`, `kanso-settings 0.1.0-76`, `kanso-desktop-config 0.1.0-82`):**
+  - Styled `button#taskbar_preview_close` to match `pixdecor` window header close buttons: enlarged to `40x30px`, placed flush in the top-right corner of `box#taskbar_preview_card` with `border-radius: 0px 8px 0px 0px` so it is cleanly cut by the card's rounded corner, with `rgba(225, 29, 72, 0.94)` hover and `rgba(190, 18, 60, 0.96)` active fills and a 150ms transition.
+  - Updated `winpreview_get_thumb_size()` in `packages/sfwbar/window-previews.patch` to prefer CSS `min-width`/`min-height` over widget preferred size so `#taskbar_preview_thumb` margins do not inflate preview dimensions.
