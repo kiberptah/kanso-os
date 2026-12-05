@@ -284,13 +284,15 @@ impl DropdownButton {
 
         let button = ToggleButton::new();
         button.set_width_request(155);
+        button.set_hexpand(false);
+        button.set_halign(Align::End);
         button.style_context().add_class("kanso-font-btn");
         disable_scroll_wheel(&button);
 
         let btn_box = GtkBox::new(Orientation::Horizontal, 8);
         let label = Label::new(Some(initial_label));
         label.set_halign(Align::Start);
-        label.set_hexpand(true);
+        label.set_xalign(0.0);
         label.set_ellipsize(gtk::pango::EllipsizeMode::End);
         let arrow = Image::from_icon_name(Some("pan-down-symbolic"), IconSize::Menu);
         arrow.set_pixel_size(14);
@@ -505,13 +507,15 @@ impl FontPickerButton {
 
         let button = ToggleButton::new();
         button.set_width_request(230);
+        button.set_hexpand(false);
+        button.set_halign(Align::End);
         button.style_context().add_class("kanso-font-btn");
         disable_scroll_wheel(&button);
 
         let btn_content = GtkBox::new(Orientation::Horizontal, 8);
         let label = Label::new(Some(&initial_selected));
         label.set_halign(Align::Start);
-        label.set_hexpand(true);
+        label.set_xalign(0.0);
         label.set_ellipsize(gtk::pango::EllipsizeMode::End);
         let arrow = Image::from_icon_name(Some("pan-down-symbolic"), IconSize::Menu);
         arrow.set_pixel_size(14);
@@ -1343,6 +1347,7 @@ pub fn make_setting_row(title: &str, description: &str) -> (GtkBox, GtkBox) {
     let right = GtkBox::new(Orientation::Horizontal, 8);
     right.set_valign(Align::Center);
     right.set_halign(Align::End);
+    right.set_hexpand(false);
 
     row.pack_start(&left, true, true, 0);
     row.pack_end(&right, false, false, 0);

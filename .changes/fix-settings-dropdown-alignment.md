@@ -1,0 +1,1 @@
+- **kanso-settings:** Fix misaligned dropdown and font picker buttons across all settings pages by preventing internal label `hexpand` propagation from splitting `make_setting_row` horizontal space with the right-hand control container.
