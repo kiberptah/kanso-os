@@ -36,12 +36,17 @@
 #     main and mirrored bar windows so compositor rules match app_id "sfwbar"
 #   - clock-context-menu.patch: right-clicking the taskbar clock opens a
 #     context menu with "Time & Date Settings" launching kanso-settings
+#   - wayfire-workspaces.patch: Wayfire IPC workspace & window-workspace
+#     tracking companion for wlr-foreign-toplevel so taskbar `filter = workspace`
+#     ("Current Workspace Only") filters windows/groups per active workspace,
+#     respects sticky windows, propagates filter to mirrored bars, and updates
+#     immediately on workspace switch
 # Note: Rework/drop window-previews.patch (and taskbar-dnd.patch) if upstream sfwbar
 # implements native live hover previews / Wayland live drag-reordering.
 
 pkgname=sfwbar
 pkgver=1.0_beta17
-pkgrel=1.40
+pkgrel=1.41
 pkgdesc='S* Floating Window taskBar with Kanso OS live drag-reorder, hover window previews, and pinned apps'
 arch=('x86_64')
 url='https://github.com/LBCrion/sfwbar'
@@ -87,6 +92,7 @@ source=(
   'label-fit-size.patch'
   'bar-namespace.patch'
   'clock-context-menu.patch'
+  'wayfire-workspaces.patch'
 )
 sha256sums=(
   'a4915bc7dd0873c45d0d6b01b070e39a91fd16cfadf730d6a9e48db68a8cd09e'
@@ -105,6 +111,7 @@ sha256sums=(
   '865bcc190a3a2e3ead59d83e154903d9c1bee58d8720ae13baeb50fd119d0c4e'
   '9d53798356aa2ec41342b416a3d465878d692f0c6ab2763bd437afc0bcb570f2'
   'a97139f7d395b8470d2c305ccc631996939ddefde0bb6b8a2d823a8cf7b9a249'
+  '7e6f95a84cc0558ff1463e52f32b80e0d72d9904984006069415c9ae29ba1e22'
 )
 
 prepare() {
@@ -125,6 +132,7 @@ prepare() {
   patch -Np1 -i "${srcdir}/label-fit-size.patch"
   patch -Np1 -i "${srcdir}/bar-namespace.patch"
   patch -Np1 -i "${srcdir}/clock-context-menu.patch"
+  patch -Np1 -i "${srcdir}/wayfire-workspaces.patch"
 }
 
 build() {

@@ -1,0 +1,1693 @@
+diff -ruN sfwbar-base/meson.build sfwbar-1.0_beta17/meson.build
+--- sfwbar-base/meson.build	2026-12-04 18:55:53.203213196 -0500
++++ sfwbar-1.0_beta17/meson.build	2026-12-04 19:04:37.872173607 -0500
+@@ -139,6 +139,7 @@
+     'src/ipc/hyprland.c',
+     'src/ipc/sway.c',
+     'src/ipc/wayfire.c',
++    'src/ipc/wayfire-workspaces.c',
+     'src/util/datalist.c',
+     'src/util/file.c',
+     'src/util/hash.c',
+diff -ruN sfwbar-base/src/gui/filter.c sfwbar-1.0_beta17/src/gui/filter.c
+--- sfwbar-base/src/gui/filter.c	2026-03-18 03:53:36.000000000 -0400
++++ sfwbar-1.0_beta17/src/gui/filter.c	2026-12-04 19:04:52.514363773 -0500
+@@ -41,8 +41,21 @@
+   if(filter & FILTER_OUTPUT && win->outputs && !g_list_find_custom(
+         win->outputs, bar_get_output(parent), (GCompareFunc)g_strcmp0))
+     return FALSE;
+-  if(filter & FILTER_WORKSPACE && win->workspace &&
+-      win->workspace->id != workspace_get_active(parent))
+-    return FALSE;
++  if(filter & FILTER_WORKSPACE && win->workspace)
++  {
++    if(win->state & WS_STICKY)
++    {
++      const gchar *bar_out = bar_get_output(parent);
++      if(bar_out && win->outputs && !g_list_find_custom(win->outputs,
++            bar_out, (GCompareFunc)g_strcmp0))
++        return FALSE;
++    }
++    else
++    {
++      gpointer active_ws = workspace_get_active(parent);
++      if(active_ws && win->workspace->id != active_ws)
++        return FALSE;
++    }
++  }
+   return !wintree_is_filtered(win);
+ }
+diff -ruN sfwbar-base/src/gui/taskbarshell.c sfwbar-1.0_beta17/src/gui/taskbarshell.c
+--- sfwbar-base/src/gui/taskbarshell.c	2026-12-04 18:55:53.205856771 -0500
++++ sfwbar-1.0_beta17/src/gui/taskbarshell.c	2026-12-04 19:04:52.538364084 -0500
+@@ -11,6 +11,7 @@
+ #include "gui/taskbarpager.h"
+ #include "gui/taskbarshell.h"
+ #include "gui/filter.h"
++#include "gui/winpreview.h"
+ 
+ G_DEFINE_TYPE_WITH_CODE (TaskbarShell, taskbar_shell, TASKBAR_TYPE,
+     G_ADD_PRIVATE (TaskbarShell))
+@@ -285,12 +286,34 @@
+   GTK_WIDGET_CLASS(taskbar_shell_parent_class)->destroy(self);
+ }
+ 
++static void taskbar_shell_mirror_filter_cb ( GObject *src, GParamSpec *pspec,
++    gpointer dest )
++{
++  TaskbarShellPrivate *spriv, *dpriv;
++
++  (void)pspec;
++  if(!IS_TASKBAR_SHELL(src) || !IS_TASKBAR_SHELL(dest))
++    return;
++  spriv = taskbar_shell_get_instance_private(TASKBAR_SHELL(src));
++  dpriv = taskbar_shell_get_instance_private(TASKBAR_SHELL(dest));
++  dpriv->filter = spriv->filter;
++  taskbar_shell_invalidate(GTK_WIDGET(dest));
++}
++
+ static void taskbar_shell_mirror ( GtkWidget *self, GtkWidget *src )
+ {
++  TaskbarShellPrivate *spriv, *dpriv;
++
+   g_return_if_fail(IS_TASKBAR_SHELL(self));
+   g_return_if_fail(IS_TASKBAR_SHELL(src));
+   BASE_WIDGET_CLASS(taskbar_shell_parent_class)->mirror(self, src);
+ 
++  spriv = taskbar_shell_get_instance_private(TASKBAR_SHELL(src));
++  dpriv = taskbar_shell_get_instance_private(TASKBAR_SHELL(self));
++  dpriv->filter = spriv->filter;
++  g_signal_connect_object(G_OBJECT(src), "notify::filter",
++      G_CALLBACK(taskbar_shell_mirror_filter_cb), self, 0);
++
+   g_object_bind_property(G_OBJECT(src), "group",
+       G_OBJECT(self), "group", G_BINDING_SYNC_CREATE);
+   g_object_bind_property(G_OBJECT(src), "group_cols",
+@@ -566,7 +589,10 @@
+ 
+ static void taskbar_shell_ws_invalidate ( workspace_t *ws, GtkWidget *self )
+ {
++  (void)ws;
++  winpreview_hide_now();
+   taskbar_shell_invalidate(self);
++  flow_grid_update(self);
+   taskbar_shell_schedule_rect_sync(self);
+ }
+ 
+diff -ruN sfwbar-base/src/ipc/wayfire-workspaces.c sfwbar-1.0_beta17/src/ipc/wayfire-workspaces.c
+--- sfwbar-base/src/ipc/wayfire-workspaces.c	1969-12-31 19:00:00.000000000 -0500
++++ sfwbar-1.0_beta17/src/ipc/wayfire-workspaces.c	2026-12-04 19:14:43.912554690 -0500
+@@ -0,0 +1,1451 @@
++/* This entire file is licensed under GNU General Public License v3.0
++ *
++ * Kanso OS — Wayfire IPC workspace & window-workspace tracker companion for
++ * wlr-foreign-toplevel-management-v1.
++ *
++ * Keeps wlr-foreign-toplevel as the primary wintree backend (preserving
++ * set_rectangle minimize hints, native maximize/minimize/activate/close, and
++ * clean toplevel filtering) while tracking Wayfire outputs, workspace sets,
++ * active workspaces, sticky windows, and per-window workspace membership in
++ * real time over Wayfire's ipc-rules UNIX socket.
++ */
++
++#include <errno.h>
++#include <fcntl.h>
++#include <math.h>
++#include <string.h>
++#include <sys/socket.h>
++#include <sys/time.h>
++#include <sys/un.h>
++#include <unistd.h>
++#include "wintree.h"
++#include "workspace.h"
++#include "util/json.h"
++#include "ipc/wayfire-workspaces.h"
++
++extern gchar *sockname;
++extern gboolean foreign_toplevel_is_active ( void );
++
++#define WF_WS_MAX_MSG_LEN (16u * 1024u * 1024u)
++
++/* Never returns NULL (0) or PAGER_PIN_ID (-1) for valid wset_index >= 0. */
++#define WF_WS_ID(wset_idx, wx, wy) \
++  GINT_TO_POINTER((((gint)(wset_idx) + 1) << 16) | \
++      (((gint)(wy) & 0xff) << 8) | ((gint)(wx) & 0xff))
++#define WF_WS_WSET_INDEX(wsid) ((GPOINTER_TO_INT(wsid) >> 16) - 1)
++#define WF_WS_X(wsid) (GPOINTER_TO_INT(wsid) & 0xff)
++#define WF_WS_Y(wsid) ((GPOINTER_TO_INT(wsid) >> 8) & 0xff)
++
++typedef struct _wf_ws_output {
++  gint id;
++  gchar *name;
++  gdouble geo_x, geo_y, geo_w, geo_h;
++  gint wset_index;
++} wf_ws_output_t;
++
++typedef struct _wf_ws_wset {
++  gint index;
++  gint output_id;
++  gchar *output_name;
++  gint w, h;
++  gint x, y;
++} wf_ws_wset_t;
++
++typedef struct _wf_ws_view {
++  gint id;
++  gint wset_index;
++  gint output_id;
++  gchar *output_name;
++  gchar *app_id;
++  gchar *title;
++  gdouble x, y, w, h;
++  gint abs_x, abs_y;
++  gboolean has_ws;
++  gboolean sticky;
++  gboolean minimized;
++  gboolean maximized;
++  gboolean fullscreen;
++  gboolean activated;
++  gboolean geom_dirty;
++  gpointer bound_uid;
++} wf_ws_view_t;
++
++static gchar *wf_sock_path;
++static gint event_fd = -1;
++static GIOChannel *event_chan;
++static guint event_watch_id;
++
++static guint8 rx_len_buf[4];
++static gsize rx_len_got;
++static gchar *rx_payload;
++static guint32 rx_payload_len;
++static gsize rx_payload_got;
++
++static GList *wf_outputs;
++static GList *wf_wsets;
++static GList *wf_views;
++static gint focused_output_id = -1;
++
++static guint sync_idle_id;
++static guint focus_check_timer_id;
++static gboolean in_set_workspace;
++static gboolean need_views_refresh;
++static gboolean need_ws_commit;
++
++static void wf_ws_schedule_sync ( void );
++static void wf_ws_schedule_focus_check ( void );
++
++static gboolean wf_str_valid ( const gchar *s )
++{
++  if(!s || !*s)
++    return FALSE;
++  if(!g_ascii_strcasecmp(s, "nil") || !g_ascii_strcasecmp(s, "unknown"))
++    return FALSE;
++  return TRUE;
++}
++
++static gboolean wf_str_eq_ci ( const gchar *a, const gchar *b )
++{
++  if(!wf_str_valid(a) || !wf_str_valid(b))
++    return FALSE;
++  return g_ascii_strcasecmp(a, b) == 0;
++}
++
++static gboolean wf_str_eq ( const gchar *a, const gchar *b )
++{
++  if(!wf_str_valid(a) || !wf_str_valid(b))
++    return FALSE;
++  return g_strcmp0(a, b) == 0;
++}
++
++static gchar *wf_ws_find_socket ( void )
++{
++  const gchar *env_sock;
++  const gchar *runtime_dir;
++  const gchar *wl_display;
++  gchar *candidate;
++  GDir *dir;
++
++  if(sockname && *sockname && g_file_test(sockname, G_FILE_TEST_EXISTS))
++    return g_strdup(sockname);
++
++  env_sock = g_getenv("WAYFIRE_SOCKET");
++  if(env_sock && *env_sock && g_file_test(env_sock, G_FILE_TEST_EXISTS))
++    return g_strdup(env_sock);
++
++  runtime_dir = g_get_user_runtime_dir();
++  if(!runtime_dir || !*runtime_dir)
++    return NULL;
++
++  wl_display = g_getenv("WAYLAND_DISPLAY");
++  if(!wl_display || !*wl_display)
++    wl_display = "wayland-1";
++
++  candidate = g_strdup_printf("%s/wayfire-%s-.socket",
++      runtime_dir, wl_display);
++  if(g_file_test(candidate, G_FILE_TEST_EXISTS))
++    return candidate;
++  g_free(candidate);
++
++  dir = g_dir_open(runtime_dir, 0, NULL);
++  if(dir)
++  {
++    const gchar *name;
++    while((name = g_dir_read_name(dir)) != NULL)
++    {
++      if(g_str_has_prefix(name, "wayfire-") &&
++          g_str_has_suffix(name, ".socket"))
++      {
++        candidate = g_build_filename(runtime_dir, name, NULL);
++        g_dir_close(dir);
++        return candidate;
++      }
++    }
++    g_dir_close(dir);
++  }
++
++  return NULL;
++}
++
++static gboolean wf_ws_write_all ( gint fd, const void *buf, gsize len )
++{
++  const guint8 *p = buf;
++  gsize rem = len;
++
++  while(rem > 0)
++  {
++    gssize n = send(fd, p, rem, MSG_NOSIGNAL);
++    if(n < 0)
++    {
++      if(errno == EINTR)
++        continue;
++      return FALSE;
++    }
++    if(n == 0)
++      return FALSE;
++    p += (gsize)n;
++    rem -= (gsize)n;
++  }
++  return TRUE;
++}
++
++static gboolean wf_ws_read_all ( gint fd, void *buf, gsize len )
++{
++  guint8 *p = buf;
++  gsize rem = len;
++
++  while(rem > 0)
++  {
++    gssize n = recv(fd, p, rem, 0);
++    if(n < 0)
++    {
++      if(errno == EINTR)
++        continue;
++      return FALSE;
++    }
++    if(n == 0)
++      return FALSE;
++    p += (gsize)n;
++    rem -= (gsize)n;
++  }
++  return TRUE;
++}
++
++static gint wf_ws_connect_blocking ( const gchar *path, gint timeout_ms )
++{
++  struct sockaddr_un addr;
++  struct timeval tv;
++  gint fd;
++
++  if(!path || strlen(path) >= sizeof(addr.sun_path))
++    return -1;
++
++  fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
++  if(fd < 0)
++    return -1;
++
++  tv.tv_sec = timeout_ms / 1000;
++  tv.tv_usec = (timeout_ms % 1000) * 1000;
++  setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
++  setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
++
++  memset(&addr, 0, sizeof(addr));
++  addr.sun_family = AF_UNIX;
++  g_strlcpy(addr.sun_path, path, sizeof(addr.sun_path));
++
++  if(connect(fd, (struct sockaddr *)&addr, sizeof(addr)) != 0)
++  {
++    close(fd);
++    return -1;
++  }
++  return fd;
++}
++
++static gboolean wf_ws_send_req ( gint fd, const gchar *method,
++    struct json_object *data )
++{
++  struct json_object *req;
++  const gchar *str;
++  guint32 len, len_le;
++  gboolean ok;
++
++  req = json_object_new_object();
++  json_object_object_add(req, "method", json_object_new_string(method));
++  json_object_object_add(req, "data",
++      data ? data : json_object_new_object());
++
++  str = json_object_to_json_string_ext(req, JSON_C_TO_STRING_PLAIN);
++  len = (guint32)strlen(str);
++  len_le = GUINT32_TO_LE(len);
++
++  ok = wf_ws_write_all(fd, &len_le, sizeof(len_le)) &&
++      wf_ws_write_all(fd, str, len);
++
++  json_object_put(req);
++  return ok;
++}
++
++static struct json_object *wf_ws_recv_blocking ( gint fd )
++{
++  guint32 len_le, len;
++  gchar *buf;
++  struct json_object *obj;
++
++  if(!wf_ws_read_all(fd, &len_le, sizeof(len_le)))
++    return NULL;
++  len = GUINT32_FROM_LE(len_le);
++  if(len == 0 || len > WF_WS_MAX_MSG_LEN)
++    return NULL;
++
++  buf = g_malloc(len + 1);
++  if(!wf_ws_read_all(fd, buf, len))
++  {
++    g_free(buf);
++    return NULL;
++  }
++  buf[len] = '\0';
++  obj = json_tokener_parse(buf);
++  g_free(buf);
++  return obj;
++}
++
++static struct json_object *wf_ws_oneshot_call ( const gchar *method,
++    struct json_object *data )
++{
++  gint fd;
++  struct json_object *resp = NULL;
++
++  if(!wf_sock_path)
++  {
++    if(data)
++      json_object_put(data);
++    return NULL;
++  }
++
++  fd = wf_ws_connect_blocking(wf_sock_path, 300);
++  if(fd < 0)
++  {
++    if(data)
++      json_object_put(data);
++    return NULL;
++  }
++
++  if(wf_ws_send_req(fd, method, data))
++    resp = wf_ws_recv_blocking(fd);
++  close(fd);
++  return resp;
++}
++
++static wf_ws_output_t *wf_output_find_by_id ( gint id )
++{
++  GList *iter;
++  for(iter = wf_outputs; iter; iter = g_list_next(iter))
++  {
++    wf_ws_output_t *o = iter->data;
++    if(o->id == id)
++      return o;
++  }
++  return NULL;
++}
++
++static wf_ws_wset_t *wf_wset_find_by_index ( gint idx )
++{
++  GList *iter;
++  for(iter = wf_wsets; iter; iter = g_list_next(iter))
++  {
++    wf_ws_wset_t *w = iter->data;
++    if(w->index == idx)
++      return w;
++  }
++  return NULL;
++}
++
++static wf_ws_wset_t *wf_wset_find_by_output ( gint output_id )
++{
++  GList *iter;
++  for(iter = wf_wsets; iter; iter = g_list_next(iter))
++  {
++    wf_ws_wset_t *w = iter->data;
++    if(w->output_id == output_id)
++      return w;
++  }
++  return NULL;
++}
++
++static wf_ws_view_t *wf_view_find_by_id ( gint id )
++{
++  GList *iter;
++  for(iter = wf_views; iter; iter = g_list_next(iter))
++  {
++    wf_ws_view_t *v = iter->data;
++    if(v->id == id)
++      return v;
++  }
++  return NULL;
++}
++
++static void wf_view_free ( wf_ws_view_t *v )
++{
++  if(!v)
++    return;
++  g_free(v->output_name);
++  g_free(v->app_id);
++  g_free(v->title);
++  g_free(v);
++}
++
++static void wf_ws_ensure_grid ( wf_ws_wset_t *wset )
++{
++  gint x, y;
++  workspace_t *active_ws = NULL;
++
++  if(!wset || wset->index < 0 || wset->w <= 0 || wset->h <= 0)
++    return;
++
++  for(y = 0; y < wset->h; y++)
++  {
++    for(x = 0; x < wset->w; x++)
++    {
++      gpointer wsid = WF_WS_ID(wset->index, x, y);
++      workspace_t *ws = workspace_new(wsid);
++      gchar *ws_name = g_strdup_printf("%d:%d", wset->index, y * wset->w + x + 1);
++      gboolean is_active = (x == wset->x && y == wset->y);
++
++      workspace_set_name(ws, ws_name);
++      g_free(ws_name);
++      workspace_mod_state(wsid, WS_STATE_VISIBLE, is_active);
++      if(is_active)
++        active_ws = ws;
++    }
++  }
++
++  if(active_ws)
++  {
++    if(wset->output_name && *wset->output_name)
++      workspace_set_active(active_ws, wset->output_name);
++    if(wset->output_id == focused_output_id)
++      workspace_change_focus(active_ws->id);
++    active_ws->state |= WS_STATE_INVALID;
++    workspace_commit(active_ws);
++  }
++}
++
++static wf_ws_output_t *wf_output_upsert ( struct json_object *json )
++{
++  wf_ws_output_t *o;
++  struct json_object *geo;
++  const gchar *name;
++  gint id;
++
++  if(!json || !json_object_is_type(json, json_type_object))
++    return NULL;
++
++  id = (gint)json_int_by_name(json, "id", -1);
++  if(id < 0)
++    return NULL;
++
++  o = wf_output_find_by_id(id);
++  if(!o)
++  {
++    o = g_malloc0(sizeof(*o));
++    o->id = id;
++    o->wset_index = -1;
++    wf_outputs = g_list_prepend(wf_outputs, o);
++  }
++
++  name = json_string_by_name(json, "name");
++  if(name && *name && g_strcmp0(o->name, name))
++  {
++    g_free(o->name);
++    o->name = g_strdup(name);
++  }
++
++  if(json_object_object_get_ex(json, "geometry", &geo) &&
++      json_object_is_type(geo, json_type_object))
++  {
++    o->geo_x = json_double_by_name(geo, "x", o->geo_x);
++    o->geo_y = json_double_by_name(geo, "y", o->geo_y);
++    o->geo_w = json_double_by_name(geo, "width", o->geo_w);
++    o->geo_h = json_double_by_name(geo, "height", o->geo_h);
++  }
++
++  o->wset_index = (gint)json_int_by_name(json, "wset-index", o->wset_index);
++
++  g_debug("wayfire-ws: output id=%d name=%s geo=%.0fx%.0f wset=%d",
++      o->id, o->name ? o->name : "", o->geo_w, o->geo_h, o->wset_index);
++  return o;
++}
++
++static wf_ws_wset_t *wf_wset_upsert ( struct json_object *json,
++    gboolean commit_grid )
++{
++  wf_ws_wset_t *wset;
++  struct json_object *ws_obj;
++  const gchar *out_name;
++  gint idx;
++
++  if(!json || !json_object_is_type(json, json_type_object))
++    return NULL;
++
++  idx = (gint)json_int_by_name(json, "index", -1);
++  if(idx < 0)
++    return NULL;
++
++  wset = wf_wset_find_by_index(idx);
++  if(!wset)
++  {
++    wset = g_malloc0(sizeof(*wset));
++    wset->index = idx;
++    wset->output_id = -1;
++    wset->w = 1;
++    wset->h = 1;
++    wf_wsets = g_list_prepend(wf_wsets, wset);
++  }
++
++  wset->output_id = (gint)json_int_by_name(json, "output-id", wset->output_id);
++  out_name = json_string_by_name(json, "output-name");
++  if(out_name && *out_name && g_strcmp0(wset->output_name, out_name))
++  {
++    g_free(wset->output_name);
++    wset->output_name = g_strdup(out_name);
++  }
++  else if((!wset->output_name || !*wset->output_name) && wset->output_id >= 0)
++  {
++    wf_ws_output_t *o = wf_output_find_by_id(wset->output_id);
++    if(o && o->name)
++    {
++      g_free(wset->output_name);
++      wset->output_name = g_strdup(o->name);
++    }
++  }
++
++  if(json_object_object_get_ex(json, "workspace", &ws_obj) &&
++      json_object_is_type(ws_obj, json_type_object))
++  {
++    gint gw = (gint)json_int_by_name(ws_obj, "grid_width", wset->w);
++    gint gh = (gint)json_int_by_name(ws_obj, "grid_height", wset->h);
++    if(gw > 0)
++      wset->w = gw;
++    if(gh > 0)
++      wset->h = gh;
++    wset->x = CLAMP((gint)json_int_by_name(ws_obj, "x", wset->x), 0, wset->w - 1);
++    wset->y = CLAMP((gint)json_int_by_name(ws_obj, "y", wset->y), 0, wset->h - 1);
++  }
++
++  g_debug("wayfire-ws: wset index=%d output=%d(%s) grid=%dx%d cur=(%d,%d)",
++      wset->index, wset->output_id,
++      wset->output_name ? wset->output_name : "",
++      wset->w, wset->h, wset->x, wset->y);
++
++  if(commit_grid)
++    wf_ws_ensure_grid(wset);
++  return wset;
++}
++
++static void wf_view_compute_ws_from_geom ( wf_ws_view_t *v )
++{
++  wf_ws_wset_t *wset = NULL;
++  wf_ws_output_t *out = NULL;
++
++  if(!v)
++    return;
++
++  if(v->wset_index >= 0)
++    wset = wf_wset_find_by_index(v->wset_index);
++  if(!wset && v->output_id >= 0)
++    wset = wf_wset_find_by_output(v->output_id);
++  if(!wset)
++    return;
++
++  v->wset_index = wset->index;
++
++  if(v->output_id >= 0)
++    out = wf_output_find_by_id(v->output_id);
++  if(!out && wset->output_id >= 0)
++    out = wf_output_find_by_id(wset->output_id);
++
++  if(out && out->geo_w > 1.0 && out->geo_h > 1.0 && v->w > 0.0 && v->h > 0.0)
++  {
++    gdouble cx = v->x + v->w * 0.5;
++    gdouble cy = v->y + v->h * 0.5;
++    gint ax = wset->x + (gint)floor(cx / out->geo_w);
++    gint ay = wset->y + (gint)floor(cy / out->geo_h);
++    v->abs_x = CLAMP(ax, 0, wset->w - 1);
++    v->abs_y = CLAMP(ay, 0, wset->h - 1);
++    v->has_ws = TRUE;
++  }
++  else if(!v->has_ws)
++  {
++    v->abs_x = CLAMP(wset->x, 0, wset->w - 1);
++    v->abs_y = CLAMP(wset->y, 0, wset->h - 1);
++    v->has_ws = TRUE;
++  }
++}
++
++static void wf_view_remove_by_id ( gint id )
++{
++  wf_ws_view_t *v = wf_view_find_by_id(id);
++  if(!v)
++    return;
++  wf_views = g_list_remove(wf_views, v);
++  wf_view_free(v);
++}
++
++static wf_ws_view_t *wf_view_upsert ( struct json_object *json,
++    gboolean allow_create, gboolean compute_ws )
++{
++  const gchar *type, *role, *app_id, *title, *out_name;
++  gboolean mapped;
++  gint id;
++  wf_ws_view_t *v;
++  struct json_object *geo;
++
++  if(!json || !json_object_is_type(json, json_type_object))
++    return NULL;
++
++  id = (gint)json_int_by_name(json, "id", -1);
++  if(id < 0)
++    return NULL;
++
++  type = json_string_by_name(json, "type");
++  role = json_string_by_name(json, "role");
++  mapped = json_bool_by_name(json, "mapped", FALSE);
++
++  if(g_strcmp0(type, "toplevel") != 0 || g_strcmp0(role, "toplevel") != 0 || !mapped)
++  {
++    wf_view_remove_by_id(id);
++    return NULL;
++  }
++
++  v = wf_view_find_by_id(id);
++  if(!v)
++  {
++    if(!allow_create)
++      return NULL;
++    v = g_malloc0(sizeof(*v));
++    v->id = id;
++    v->wset_index = -1;
++    v->output_id = -1;
++    wf_views = g_list_append(wf_views, v);
++  }
++
++  v->wset_index = (gint)json_int_by_name(json, "wset-index", v->wset_index);
++  v->output_id = (gint)json_int_by_name(json, "output-id", v->output_id);
++
++  out_name = json_string_by_name(json, "output-name");
++  if(out_name && g_strcmp0(out_name, "null") != 0 &&
++      g_strcmp0(v->output_name, out_name) != 0)
++  {
++    g_free(v->output_name);
++    v->output_name = g_strdup(out_name);
++  }
++
++  app_id = json_string_by_name(json, "app-id");
++  if(app_id && g_strcmp0(v->app_id, app_id) != 0)
++  {
++    g_free(v->app_id);
++    v->app_id = g_strdup(app_id);
++  }
++
++  title = json_string_by_name(json, "title");
++  if(title && g_strcmp0(v->title, title) != 0)
++  {
++    g_free(v->title);
++    v->title = g_strdup(title);
++  }
++
++  v->sticky = json_bool_by_name(json, "sticky", v->sticky);
++  v->minimized = json_bool_by_name(json, "minimized", v->minimized);
++  v->fullscreen = json_bool_by_name(json, "fullscreen", v->fullscreen);
++  v->maximized = (json_int_by_name(json, "tiled-edges", 0) == 15);
++  v->activated = json_bool_by_name(json, "activated", v->activated);
++
++  if((json_object_object_get_ex(json, "geometry", &geo) ||
++      json_object_object_get_ex(json, "base-geometry", &geo)) &&
++      json_object_is_type(geo, json_type_object))
++  {
++    v->x = json_double_by_name(geo, "x", v->x);
++    v->y = json_double_by_name(geo, "y", v->y);
++    v->w = json_double_by_name(geo, "width", v->w);
++    v->h = json_double_by_name(geo, "height", v->h);
++  }
++
++  if(compute_ws)
++    wf_view_compute_ws_from_geom(v);
++
++  return v;
++}
++
++static gboolean wf_uid_is_bound ( gpointer uid )
++{
++  GList *iter;
++  for(iter = wf_views; iter; iter = g_list_next(iter))
++  {
++    wf_ws_view_t *v = iter->data;
++    if(v->bound_uid == uid)
++      return TRUE;
++  }
++  return FALSE;
++}
++
++static gint wf_pair_score ( const wf_ws_view_t *v, const window_t *win )
++{
++  gboolean app_match, title_match;
++  gint score = 0;
++
++  if(!v || !win)
++    return 0;
++
++  app_match = wf_str_eq_ci(v->app_id, win->appid);
++  title_match = wf_str_eq(v->title, win->title);
++
++  if(!app_match && !title_match)
++    return 0;
++
++  if(app_match)
++    score += 100;
++  if(title_match)
++    score += 100;
++
++  if(v->output_name && *v->output_name && win->outputs &&
++      g_list_find_custom(win->outputs, v->output_name, (GCompareFunc)g_strcmp0))
++    score += 20;
++
++  if(wintree_is_focused(win->uid) == v->activated)
++    score += 10;
++  if(!!(win->state & WS_MINIMIZED) == v->minimized)
++    score += 8;
++  if(!!(win->state & WS_MAXIMIZED) == v->maximized)
++    score += 4;
++  if(!!(win->state & WS_FULLSCREEN) == v->fullscreen)
++    score += 4;
++
++  return score;
++}
++
++static void wf_ws_apply_to_wintree ( void )
++{
++  GList *iter, *witer;
++
++  /* 1. Drop stale or mismatched bindings */
++  for(iter = wf_views; iter; iter = g_list_next(iter))
++  {
++    wf_ws_view_t *v = iter->data;
++    window_t *win;
++    if(!v->bound_uid)
++      continue;
++    win = wintree_from_id(v->bound_uid);
++    if(!win ||
++        (wf_str_valid(v->app_id) && wf_str_valid(win->appid) &&
++         !wf_str_eq_ci(v->app_id, win->appid) &&
++         !wf_str_eq(v->title, win->title)))
++      v->bound_uid = NULL;
++  }
++
++  /* 2. Greedily bind highest-scoring compatible (view, window) pairs */
++  for(;;)
++  {
++    wf_ws_view_t *best_v = NULL;
++    window_t *best_w = NULL;
++    gint best_score = 0;
++
++    for(witer = wintree_get_list(); witer; witer = g_list_next(witer))
++    {
++      window_t *win = witer->data;
++      if(!win || wf_uid_is_bound(win->uid))
++        continue;
++      for(iter = wf_views; iter; iter = g_list_next(iter))
++      {
++        wf_ws_view_t *v = iter->data;
++        gint score;
++        if(v->bound_uid)
++          continue;
++        score = wf_pair_score(v, win);
++        if(score > best_score)
++        {
++          best_score = score;
++          best_v = v;
++          best_w = win;
++        }
++      }
++    }
++
++    if(!best_v || !best_w || best_score <= 0)
++      break;
++
++    best_v->bound_uid = best_w->uid;
++    g_debug("wayfire-ws: bound view=%d app='%s' title='%s' ws=(%d,%d) sticky=%d score=%d",
++        best_v->id,
++        best_v->app_id ? best_v->app_id : "",
++        best_v->title ? best_v->title : "",
++        best_v->abs_x, best_v->abs_y, best_v->sticky, best_score);
++  }
++
++  /* 3. Push workspace & sticky state to every bound window_t */
++  for(iter = wf_views; iter; iter = g_list_next(iter))
++  {
++    wf_ws_view_t *v = iter->data;
++    window_t *win;
++    gboolean sticky_changed;
++
++    if(!v->bound_uid)
++      continue;
++    win = wintree_from_id(v->bound_uid);
++    if(!win)
++      continue;
++
++    sticky_changed = (!!(win->state & WS_STICKY) != !!v->sticky);
++    if(sticky_changed)
++      set_bit(win->state, WS_STICKY, v->sticky);
++
++    if(v->has_ws && v->wset_index >= 0)
++    {
++      gpointer wsid = WF_WS_ID(v->wset_index, v->abs_x, v->abs_y);
++      if(!workspace_from_id(wsid))
++        wf_ws_ensure_grid(wf_wset_find_by_index(v->wset_index));
++
++      if(workspace_from_id(wsid) &&
++          (!win->workspace || win->workspace->id != wsid))
++      {
++        in_set_workspace = TRUE;
++        wintree_set_workspace(win->uid, wsid);
++        in_set_workspace = FALSE;
++        sticky_changed = FALSE;
++        wintree_commit(win);
++      }
++    }
++
++    if(sticky_changed)
++      wintree_commit(win);
++  }
++}
++
++static gboolean wf_ws_sync_idle_cb ( gpointer data )
++{
++  GList *iter;
++
++  (void)data;
++  sync_idle_id = 0;
++
++  if(need_views_refresh)
++  {
++    struct json_object *json;
++    gint i;
++
++    need_views_refresh = FALSE;
++    json = wf_ws_oneshot_call("window-rules/list-views", NULL);
++    if(json && json_object_is_type(json, json_type_array))
++    {
++      for(i = 0; i < (gint)json_object_array_length(json); i++)
++      {
++        wf_ws_view_t *v = wf_view_upsert(
++            json_object_array_get_idx(json, i), TRUE, TRUE);
++        if(v)
++          v->geom_dirty = FALSE;
++      }
++    }
++    if(json)
++      json_object_put(json);
++  }
++  else
++  {
++    for(iter = wf_views; iter; iter = g_list_next(iter))
++    {
++      wf_ws_view_t *v = iter->data;
++      if(v->geom_dirty)
++      {
++        v->geom_dirty = FALSE;
++        wf_view_compute_ws_from_geom(v);
++      }
++    }
++  }
++
++  wf_ws_apply_to_wintree();
++
++  if(need_ws_commit)
++  {
++    need_ws_commit = FALSE;
++    for(iter = wf_wsets; iter; iter = g_list_next(iter))
++      wf_ws_ensure_grid(iter->data);
++  }
++
++  return G_SOURCE_REMOVE;
++}
++
++static void wf_ws_schedule_sync ( void )
++{
++  if(!sync_idle_id)
++    sync_idle_id = g_idle_add_full(G_PRIORITY_DEFAULT_IDLE,
++        wf_ws_sync_idle_cb, NULL, NULL);
++}
++
++/* Self-correct binding if two identical (app_id, title) windows on different
++ * workspaces were paired in reverse order at startup: once the user focuses one
++ * of them and both Wayland + Wayfire IPC agree on the focused window, swap
++ * their bindings so each handle tracks its true workspace. */
++static gboolean wf_ws_focus_check_cb ( gpointer data )
++{
++  gpointer focused_uid;
++  window_t *fw;
++  wf_ws_view_t *fv = NULL, *other = NULL;
++  GList *iter;
++
++  (void)data;
++  focus_check_timer_id = 0;
++
++  focused_uid = wintree_get_focus();
++  fw = focused_uid ? wintree_from_id(focused_uid) : NULL;
++  if(!fw)
++    return G_SOURCE_REMOVE;
++
++  for(iter = wf_views; iter; iter = g_list_next(iter))
++  {
++    wf_ws_view_t *v = iter->data;
++    if(v->activated)
++    {
++      if(fv)
++        return G_SOURCE_REMOVE; /* ambiguous */
++      fv = v;
++    }
++  }
++  if(!fv || fv->bound_uid == fw->uid)
++    return G_SOURCE_REMOVE;
++
++  if(!wf_str_eq_ci(fv->app_id, fw->appid) && !wf_str_eq(fv->title, fw->title))
++    return G_SOURCE_REMOVE;
++
++  for(iter = wf_views; iter; iter = g_list_next(iter))
++  {
++    wf_ws_view_t *v = iter->data;
++    if(v != fv && v->bound_uid == fw->uid)
++    {
++      other = v;
++      break;
++    }
++  }
++
++  if(other)
++  {
++    gpointer prev_uid = fv->bound_uid;
++    other->bound_uid = prev_uid;
++    fv->bound_uid = fw->uid;
++    g_debug("wayfire-ws: swapped identical-window bindings view %d <-> %d",
++        fv->id, other->id);
++    wf_ws_apply_to_wintree();
++  }
++  else
++  {
++    fv->bound_uid = fw->uid;
++    wf_ws_apply_to_wintree();
++  }
++
++  return G_SOURCE_REMOVE;
++}
++
++static void wf_ws_schedule_focus_check ( void )
++{
++  if(focus_check_timer_id)
++    g_source_remove(focus_check_timer_id);
++  focus_check_timer_id = g_timeout_add(25, wf_ws_focus_check_cb, NULL);
++}
++
++static void wf_ws_refresh_topology ( void )
++{
++  struct json_object *json;
++  gint i;
++
++  json = wf_ws_oneshot_call("window-rules/list-outputs", NULL);
++  if(json && json_object_is_type(json, json_type_array))
++    for(i = 0; i < (gint)json_object_array_length(json); i++)
++      wf_output_upsert(json_object_array_get_idx(json, i));
++  if(json)
++    json_object_put(json);
++
++  json = wf_ws_oneshot_call("window-rules/list-wsets", NULL);
++  if(json && json_object_is_type(json, json_type_array))
++    for(i = 0; i < (gint)json_object_array_length(json); i++)
++      wf_wset_upsert(json_object_array_get_idx(json, i), TRUE);
++  if(json)
++    json_object_put(json);
++
++  need_views_refresh = TRUE;
++  wf_ws_schedule_sync();
++}
++
++static void wf_ws_handle_workspace_changed ( struct json_object *json )
++{
++  struct json_object *ptr;
++  wf_ws_output_t *out = NULL;
++  wf_ws_wset_t *wset = NULL;
++  gint x = -1, y = -1;
++
++  if(json_object_object_get_ex(json, "output-data", &ptr))
++    out = wf_output_upsert(ptr);
++  if(json_object_object_get_ex(json, "wset-data", &ptr))
++    wset = wf_wset_upsert(ptr, FALSE);
++
++  if(!wset && out && out->wset_index >= 0)
++    wset = wf_wset_find_by_index(out->wset_index);
++  if(!wset)
++    return;
++
++  if(json_object_object_get_ex(json, "new-workspace", &ptr) &&
++      json_object_is_type(ptr, json_type_object))
++  {
++    x = (gint)json_int_by_name(ptr, "x", wset->x);
++    y = (gint)json_int_by_name(ptr, "y", wset->y);
++  }
++  else
++  {
++    x = wset->x;
++    y = wset->y;
++  }
++
++  wset->x = CLAMP(x, 0, wset->w - 1);
++  wset->y = CLAMP(y, 0, wset->h - 1);
++  if(out && out->name && *out->name && g_strcmp0(wset->output_name, out->name))
++  {
++    g_free(wset->output_name);
++    wset->output_name = g_strdup(out->name);
++  }
++
++  g_debug("wayfire-ws: wset-workspace-changed wset=%d output=%s -> (%d,%d)",
++      wset->index, wset->output_name ? wset->output_name : "",
++      wset->x, wset->y);
++
++  /* Wayfire emits view-geometry-changed synchronously before
++   * wset-workspace-changed while shifting views by (dx, dy). Defer workspace
++   * commit + view refresh to a single idle pass once the burst is drained so
++   * every view's pending geometry matches the new (wset->x, wset->y). */
++  need_views_refresh = TRUE;
++  need_ws_commit = TRUE;
++  wf_ws_schedule_sync();
++}
++
++static void wf_ws_handle_focused_output ( struct json_object *out_json )
++{
++  wf_ws_output_t *out;
++  wf_ws_wset_t *wset;
++
++  if(!out_json || !json_object_is_type(out_json, json_type_object))
++    return;
++
++  out = wf_output_upsert(out_json);
++  if(!out)
++    return;
++
++  focused_output_id = out->id;
++  wset = (out->wset_index >= 0) ?
++      wf_wset_find_by_index(out->wset_index) :
++      wf_wset_find_by_output(out->id);
++  if(wset)
++    workspace_change_focus(WF_WS_ID(wset->index, wset->x, wset->y));
++}
++
++static void wf_ws_dispatch_event ( struct json_object *json )
++{
++  const gchar *event;
++  struct json_object *view_obj = NULL, *ptr = NULL;
++
++  if(!json || !json_object_is_type(json, json_type_object))
++    return;
++
++  event = json_string_by_name(json, "event");
++  if(!event)
++    return;
++
++  if(!g_strcmp0(event, "wset-workspace-changed"))
++  {
++    wf_ws_handle_workspace_changed(json);
++    return;
++  }
++
++  if(!g_strcmp0(event, "output-wset-changed"))
++  {
++    if(json_object_object_get_ex(json, "output-data", &ptr))
++      wf_output_upsert(ptr);
++    if(json_object_object_get_ex(json, "new-wset-data", &ptr))
++      wf_wset_upsert(ptr, TRUE);
++    if(json_object_object_get_ex(json, "output-data", &ptr) &&
++        json_int_by_name(ptr, "id", -1) == focused_output_id)
++      wf_ws_handle_focused_output(ptr);
++    wf_ws_schedule_sync();
++    return;
++  }
++
++  if(!g_strcmp0(event, "output-gain-focus"))
++  {
++    if(json_object_object_get_ex(json, "output", &ptr))
++      wf_ws_handle_focused_output(ptr);
++    return;
++  }
++
++  if(!g_strcmp0(event, "output-added") ||
++      !g_strcmp0(event, "output-removed") ||
++      !g_strcmp0(event, "output-layout-changed"))
++  {
++    wf_ws_refresh_topology();
++    return;
++  }
++
++  if(!json_object_object_get_ex(json, "view", &view_obj) ||
++      !json_object_is_type(view_obj, json_type_object))
++    return;
++
++  if(!g_strcmp0(event, "view-unmapped"))
++  {
++    wf_view_remove_by_id((gint)json_int_by_name(view_obj, "id", -1));
++    return;
++  }
++
++  if(!g_strcmp0(event, "view-mapped"))
++  {
++    if(wf_view_upsert(view_obj, TRUE, TRUE))
++      wf_ws_schedule_sync();
++    return;
++  }
++
++  if(!g_strcmp0(event, "view-workspace-changed"))
++  {
++    wf_ws_view_t *v = wf_view_upsert(view_obj, TRUE, FALSE);
++    if(v && json_object_object_get_ex(json, "to", &ptr) &&
++        json_object_is_type(ptr, json_type_object))
++    {
++      wf_ws_wset_t *wset = wf_wset_find_by_index(v->wset_index);
++      gint tx = (gint)json_int_by_name(ptr, "x", v->abs_x);
++      gint ty = (gint)json_int_by_name(ptr, "y", v->abs_y);
++      if(wset && wset->w > 0 && wset->h > 0)
++      {
++        tx = CLAMP(tx, 0, wset->w - 1);
++        ty = CLAMP(ty, 0, wset->h - 1);
++      }
++      v->abs_x = tx;
++      v->abs_y = ty;
++      v->has_ws = TRUE;
++      v->geom_dirty = FALSE;
++      wf_ws_schedule_sync();
++    }
++    return;
++  }
++
++  if(!g_strcmp0(event, "view-geometry-changed") ||
++      !g_strcmp0(event, "view-wset-changed") ||
++      !g_strcmp0(event, "view-set-output"))
++  {
++    wf_ws_view_t *v = wf_view_upsert(view_obj, TRUE, FALSE);
++    if(v)
++    {
++      v->geom_dirty = TRUE;
++      wf_ws_schedule_sync();
++    }
++    return;
++  }
++
++  if(!g_strcmp0(event, "view-focused"))
++  {
++    gint fid = (gint)json_int_by_name(view_obj, "id", -1);
++    GList *iter;
++    for(iter = wf_views; iter; iter = g_list_next(iter))
++    {
++      wf_ws_view_t *v = iter->data;
++      v->activated = (v->id == fid);
++    }
++    wf_view_upsert(view_obj, FALSE, FALSE);
++    wf_ws_schedule_focus_check();
++    return;
++  }
++
++  if(!g_strcmp0(event, "view-sticky") ||
++      !g_strcmp0(event, "view-minimized") ||
++      !g_strcmp0(event, "view-fullscreen") ||
++      !g_strcmp0(event, "view-tiled") ||
++      !g_strcmp0(event, "view-title-changed") ||
++      !g_strcmp0(event, "view-app-id-changed"))
++  {
++    if(wf_view_upsert(view_obj, FALSE, FALSE))
++      wf_ws_schedule_sync();
++    return;
++  }
++}
++
++static void wf_ws_close_event_socket ( void )
++{
++  if(event_watch_id)
++  {
++    g_source_remove(event_watch_id);
++    event_watch_id = 0;
++  }
++  if(event_chan)
++  {
++    g_io_channel_unref(event_chan);
++    event_chan = NULL;
++  }
++  if(event_fd >= 0)
++  {
++    close(event_fd);
++    event_fd = -1;
++  }
++  g_clear_pointer(&rx_payload, g_free);
++  rx_len_got = 0;
++  rx_payload_len = 0;
++  rx_payload_got = 0;
++}
++
++static gboolean wf_ws_event_cb ( GIOChannel *chan, GIOCondition cond,
++    gpointer data )
++{
++  (void)chan;
++  (void)data;
++
++  if(cond & (G_IO_HUP | G_IO_ERR | G_IO_NVAL))
++  {
++    g_warning("wayfire-ws: IPC event channel closed");
++    wf_ws_close_event_socket();
++    return G_SOURCE_REMOVE;
++  }
++
++  for(;;)
++  {
++    if(rx_len_got < 4)
++    {
++      gssize n = recv(event_fd, rx_len_buf + rx_len_got, 4 - rx_len_got, 0);
++      if(n < 0)
++      {
++        if(errno == EINTR)
++          continue;
++        if(errno == EAGAIN || errno == EWOULDBLOCK)
++          return G_SOURCE_CONTINUE;
++        wf_ws_close_event_socket();
++        return G_SOURCE_REMOVE;
++      }
++      if(n == 0)
++      {
++        wf_ws_close_event_socket();
++        return G_SOURCE_REMOVE;
++      }
++      rx_len_got += (gsize)n;
++      if(rx_len_got < 4)
++        continue;
++
++      memcpy(&rx_payload_len, rx_len_buf, 4);
++      rx_payload_len = GUINT32_FROM_LE(rx_payload_len);
++      if(rx_payload_len == 0 || rx_payload_len > WF_WS_MAX_MSG_LEN)
++      {
++        g_warning("wayfire-ws: invalid IPC message length %u", rx_payload_len);
++        wf_ws_close_event_socket();
++        return G_SOURCE_REMOVE;
++      }
++      rx_payload = g_malloc(rx_payload_len + 1);
++      rx_payload_got = 0;
++    }
++
++    while(rx_payload_got < rx_payload_len)
++    {
++      gssize n = recv(event_fd, rx_payload + rx_payload_got,
++          rx_payload_len - rx_payload_got, 0);
++      if(n < 0)
++      {
++        if(errno == EINTR)
++          continue;
++        if(errno == EAGAIN || errno == EWOULDBLOCK)
++          return G_SOURCE_CONTINUE;
++        wf_ws_close_event_socket();
++        return G_SOURCE_REMOVE;
++      }
++      if(n == 0)
++      {
++        wf_ws_close_event_socket();
++        return G_SOURCE_REMOVE;
++      }
++      rx_payload_got += (gsize)n;
++    }
++
++    rx_payload[rx_payload_len] = '\0';
++    {
++      struct json_object *obj = json_tokener_parse(rx_payload);
++      g_clear_pointer(&rx_payload, g_free);
++      rx_len_got = 0;
++      rx_payload_len = 0;
++      rx_payload_got = 0;
++
++      if(obj)
++      {
++        wf_ws_dispatch_event(obj);
++        json_object_put(obj);
++      }
++    }
++  }
++}
++
++static void wf_ws_window_new_cb ( window_t *win, void *data )
++{
++  (void)win;
++  (void)data;
++  if(in_set_workspace)
++    return;
++  wf_ws_schedule_sync();
++}
++
++static void wf_ws_window_invalidate_cb ( window_t *win, void *data )
++{
++  (void)win;
++  (void)data;
++  if(in_set_workspace)
++    return;
++  wf_ws_schedule_sync();
++}
++
++static void wf_ws_window_destroy_cb ( window_t *win, void *data )
++{
++  GList *iter;
++
++  (void)data;
++  if(in_set_workspace || !win)
++    return;
++  for(iter = wf_views; iter; iter = g_list_next(iter))
++  {
++    wf_ws_view_t *v = iter->data;
++    if(v->bound_uid == win->uid)
++      v->bound_uid = NULL;
++  }
++}
++
++static window_listener_t wf_ws_window_listener = {
++  .window_new = wf_ws_window_new_cb,
++  .window_invalidate = wf_ws_window_invalidate_cb,
++  .window_destroy = wf_ws_window_destroy_cb,
++};
++
++static void wf_ws_api_set_workspace ( workspace_t *ws )
++{
++  wf_ws_wset_t *wset;
++  struct json_object *req, *resp;
++
++  if(!ws)
++    return;
++  wset = wf_wset_find_by_index(WF_WS_WSET_INDEX(ws->id));
++  if(!wset || wset->output_id < 0)
++    return;
++
++  req = json_object_new_object();
++  json_object_object_add(req, "x", json_object_new_int(WF_WS_X(ws->id)));
++  json_object_object_add(req, "y", json_object_new_int(WF_WS_Y(ws->id)));
++  json_object_object_add(req, "output-id", json_object_new_int(wset->output_id));
++  resp = wf_ws_oneshot_call("vswitch/set-workspace", req);
++  if(resp)
++    json_object_put(resp);
++}
++
++static gboolean wf_ws_api_get_can_create ( void )
++{
++  return FALSE;
++}
++
++static gboolean wf_ws_api_check_monitor ( void *wsid, gchar *name )
++{
++  wf_ws_wset_t *wset;
++
++  if(!name)
++    return TRUE;
++  wset = wf_wset_find_by_index(WF_WS_WSET_INDEX(wsid));
++  if(!wset || !wset->output_name)
++    return FALSE;
++  return !g_strcmp0(wset->output_name, name);
++}
++
++static struct workspace_api wf_ws_workspace_api = {
++  .set_workspace = wf_ws_api_set_workspace,
++  .get_can_create = wf_ws_api_get_can_create,
++  .check_monitor = wf_ws_api_check_monitor,
++};
++
++void wayfire_workspaces_init ( void )
++{
++  static const gchar *watch_events[] = {
++    "view-mapped",
++    "view-unmapped",
++    "view-geometry-changed",
++    "view-workspace-changed",
++    "view-wset-changed",
++    "view-set-output",
++    "view-sticky",
++    "view-minimized",
++    "view-fullscreen",
++    "view-tiled",
++    "view-focused",
++    "view-title-changed",
++    "view-app-id-changed",
++    "wset-workspace-changed",
++    "output-wset-changed",
++    "output-gain-focus",
++    "output-added",
++    "output-removed",
++    "output-layout-changed",
++    NULL
++  };
++  struct json_object *json, *events, *req, *info;
++  gint i, flags;
++
++  if(!foreign_toplevel_is_active() || workspace_api_check())
++    return;
++
++  wf_sock_path = wf_ws_find_socket();
++  if(!wf_sock_path)
++    return;
++
++  event_fd = wf_ws_connect_blocking(wf_sock_path, 500);
++  if(event_fd < 0)
++  {
++    g_clear_pointer(&wf_sock_path, g_free);
++    return;
++  }
++
++  g_debug("wayfire-ws: connected to %s", wf_sock_path);
++
++  workspace_api_register(&wf_ws_workspace_api);
++
++  /* 1. Bootstrap outputs */
++  if(wf_ws_send_req(event_fd, "window-rules/list-outputs", NULL) &&
++      (json = wf_ws_recv_blocking(event_fd)))
++  {
++    if(json_object_is_type(json, json_type_array))
++      for(i = 0; i < (gint)json_object_array_length(json); i++)
++        wf_output_upsert(json_object_array_get_idx(json, i));
++    json_object_put(json);
++  }
++
++  /* 2. Bootstrap workspace sets */
++  if(wf_ws_send_req(event_fd, "window-rules/list-wsets", NULL) &&
++      (json = wf_ws_recv_blocking(event_fd)))
++  {
++    if(json_object_is_type(json, json_type_array))
++      for(i = 0; i < (gint)json_object_array_length(json); i++)
++        wf_wset_upsert(json_object_array_get_idx(json, i), TRUE);
++    json_object_put(json);
++  }
++
++  /* 3. Bootstrap focused output */
++  if(wf_ws_send_req(event_fd, "window-rules/get-focused-output", NULL) &&
++      (json = wf_ws_recv_blocking(event_fd)))
++  {
++    info = json_node_by_name(json, "info");
++    wf_ws_handle_focused_output(info ? info : json);
++    json_object_put(json);
++  }
++
++  /* 4. Bootstrap mapped toplevel views */
++  if(wf_ws_send_req(event_fd, "window-rules/list-views", NULL) &&
++      (json = wf_ws_recv_blocking(event_fd)))
++  {
++    if(json_object_is_type(json, json_type_array))
++      for(i = 0; i < (gint)json_object_array_length(json); i++)
++        wf_view_upsert(json_object_array_get_idx(json, i), TRUE, TRUE);
++    json_object_put(json);
++  }
++
++  /* 5. Subscribe to real-time Wayfire IPC events */
++  events = json_object_new_array();
++  for(i = 0; watch_events[i]; i++)
++    json_object_array_add(events, json_object_new_string(watch_events[i]));
++  req = json_object_new_object();
++  json_object_object_add(req, "events", events);
++  if(!wf_ws_send_req(event_fd, "window-rules/events/watch", req))
++  {
++    wf_ws_close_event_socket();
++    return;
++  }
++  if( (json = wf_ws_recv_blocking(event_fd)) )
++    json_object_put(json);
++
++  /* Switch event_fd to non-blocking before adding to GLib main loop */
++  flags = fcntl(event_fd, F_GETFL, 0);
++  if(flags >= 0)
++    fcntl(event_fd, F_SETFL, flags | O_NONBLOCK);
++
++  event_chan = g_io_channel_unix_new(event_fd);
++  event_watch_id = g_io_add_watch(event_chan,
++      G_IO_IN | G_IO_HUP | G_IO_ERR, wf_ws_event_cb, NULL);
++
++  wintree_listener_register(&wf_ws_window_listener, NULL);
++  wf_ws_apply_to_wintree();
++}
+diff -ruN sfwbar-base/src/ipc/wayfire-workspaces.h sfwbar-1.0_beta17/src/ipc/wayfire-workspaces.h
+--- sfwbar-base/src/ipc/wayfire-workspaces.h	1969-12-31 19:00:00.000000000 -0500
++++ sfwbar-1.0_beta17/src/ipc/wayfire-workspaces.h	2026-12-04 19:04:19.846938335 -0500
+@@ -0,0 +1,6 @@
++#ifndef __WAYFIRE_WORKSPACES_H__
++#define __WAYFIRE_WORKSPACES_H__
++
++void wayfire_workspaces_init ( void );
++
++#endif
+diff -ruN sfwbar-base/src/sfwbar.c sfwbar-1.0_beta17/src/sfwbar.c
+--- sfwbar-base/src/sfwbar.c	2026-12-04 18:55:53.198989162 -0500
++++ sfwbar-1.0_beta17/src/sfwbar.c	2026-12-04 19:04:52.554364291 -0500
+@@ -12,6 +12,7 @@
+ #include "config/config.h"
+ #include "ipc/ext-capture.h"
+ #include "ipc/sway.h"
++#include "ipc/wayfire-workspaces.h"
+ #include "gui/bar.h"
+ #include "gui/basewidget.h"
+ #include "gui/css.h"
+@@ -139,6 +140,7 @@
+   hypr_ipc_init();
+   wayfire_ipc_init();
+   foreign_toplevel_init();
++  wayfire_workspaces_init();
+   ext_capture_init();
+   ew_init();
+   cw_init();
+diff -ruN sfwbar-base/src/wintree.h sfwbar-1.0_beta17/src/wintree.h
+--- sfwbar-base/src/wintree.h	2026-12-04 18:55:53.206072575 -0500
++++ sfwbar-1.0_beta17/src/wintree.h	2026-12-04 19:04:37.880173710 -0500
+@@ -94,7 +94,8 @@
+   WS_URGENT =     1<<4,
+   WS_USERSTATE =  1<<5,
+   WS_USERSTATE2 = 1<<6,
+-  WS_CHILDREN =   1<<7
++  WS_CHILDREN =   1<<7,
++  WS_STICKY =     1<<8
+ };
+ 
+ #endif
+diff -ruN sfwbar-base/src/workspace.c sfwbar-1.0_beta17/src/workspace.c
+--- sfwbar-base/src/workspace.c	2026-03-18 03:53:36.000000000 -0400
++++ sfwbar-1.0_beta17/src/workspace.c	2026-12-04 19:04:37.907174062 -0500
+@@ -4,6 +4,7 @@
+  */
+ 
+ #include "workspace.h"
++#include "gui/bar.h"
+ #include "gui/monitor.h"
+ #include "util/string.h"
+ 
+@@ -210,35 +211,33 @@
+ 
+ gpointer workspace_get_active ( GtkWidget *widget )
+ {
++  const gchar *out_name;
+   GdkMonitor *mon;
++  gpointer active = NULL;
+ 
+-  if(!actives || !(mon = monitor_from_widget(widget)) )
+-    return NULL;
+-  return g_hash_table_lookup(actives, monitor_get_name(mon));
++  if(!actives)
++    return workspace_get_focused();
++
++  if(widget && (out_name = bar_get_output(widget)) )
++    active = g_hash_table_lookup(actives, out_name);
++  if(!active && widget && (mon = monitor_from_widget(widget)) &&
++      (out_name = monitor_get_name(mon)) )
++    active = g_hash_table_lookup(actives, out_name);
++  if(!active)
++    active = workspace_get_focused();
++  return active;
+ }
+ 
+ void workspace_set_active ( workspace_t *ws, const gchar *output )
+ {
+-  GdkDisplay *gdisp;
+-  GdkMonitor *gmon;
+-  gchar *name;
+-  gint i;
+-
+-  if(!output || !ws)
++  if(!output || !*output || !ws)
+     return;
+ 
+   if(!actives)
+     actives = g_hash_table_new_full((GHashFunc)str_nhash,
+         (GEqualFunc)str_nequal, g_free, NULL);
+ 
+-  gdisp = gdk_display_get_default();
+-  for(i=gdk_display_get_n_monitors(gdisp)-1; i>=0; i--)
+-  {
+-    gmon = gdk_display_get_monitor(gdisp, i);
+-    name = monitor_get_name(gmon);
+-    if(name && !g_strcmp0(name, output))
+-      g_hash_table_insert(actives, g_strdup(name), ws->id);
+-  }
++  g_hash_table_insert(actives, g_strdup(output), ws->id);
+ }
+ 
+ gpointer workspace_get_focused ( void )
+@@ -261,21 +260,24 @@
+ void workspace_mod_state ( gpointer id, gint32 mask, gboolean state )
+ {
+   workspace_t *ws;
++  gint32 bits = mask & WS_STATE_ALL;
+ 
+-  if( !(ws = workspace_from_id(id)) )
++  if( !(ws = workspace_from_id(id)) || !bits )
+     return;
+-  if((ws->state & WS_STATE_ALL) == state)
++  if( (!!(ws->state & bits)) == (!!state) )
+     return;
+ 
+   if(state)
+-    ws->state |= (mask & WS_STATE_ALL);
++    ws->state |= bits;
+   else
+-    ws->state &= ~mask;
++    ws->state &= ~bits;
+   ws->state |= WS_STATE_INVALID;
+ }
+ 
+ void workspace_change_focus ( gpointer id )
+ {
++  workspace_t *ws;
++
+   if( focus && (id == focus->id) )
+     return;
+ 
+@@ -285,6 +287,8 @@
+     workspace_commit(focus);
+   }
+   workspace_mod_state(id, WS_STATE_FOCUSED, TRUE);
++  if( (ws = workspace_from_id(id)) )
++    workspace_commit(ws);
+ }
+ 
+ void workspace_set_name ( workspace_t *ws, const gchar *name )

@@ -497,8 +497,9 @@ pub fn parse_sfwbar_config(raw: &str, fallback_font: &str) -> TaskbarConfig {
         }
         if t.starts_with("taskbar {") {
             in_taskbar = true;
-            // In sfwbar, omitting `group` inside `taskbar { ... }` disables grouping.
+            // In sfwbar, omitting `group` or `filter` inside `taskbar { ... }` disables them.
             cfg.group_windows = false;
+            cfg.filter_workspace = false;
             continue;
         }
         if t.starts_with("widget \"clock.widget\"") {
@@ -1534,6 +1535,7 @@ mod tests {
         let parsed_legacy = parse_sfwbar_config(legacy, "Plus Jakarta Sans");
         assert!(parsed_legacy.locked);
         assert!(!parsed_legacy.group_windows);
+        assert!(!parsed_legacy.filter_workspace);
         let normalized = render_sfwbar_config(&parsed_legacy);
         assert!(normalized.contains("icons = true"));
         assert!(normalized.contains("sort = false"));
@@ -1542,6 +1544,17 @@ mod tests {
         assert!(!normalized.contains("Exec(\"thunar\")"));
         assert!(!normalized.contains("Exec(\"kanso-theme-toggle\")"));
         assert!(!normalized.contains("quick_btn"));
+
+        // Explicit round-trip with Current Workspace Only disabled
+        let all_ws = TaskbarConfig {
+            filter_workspace: false,
+            ..TaskbarConfig::default()
+        };
+        let rendered_all_ws = render_sfwbar_config(&all_ws);
+        assert!(!rendered_all_ws.contains("filter = workspace"));
+        let parsed_all_ws = parse_sfwbar_config(&rendered_all_ws, "Google Sans");
+        assert!(!parsed_all_ws.filter_workspace);
+        assert_eq!(parsed_all_ws, all_ws);
     }
 
     #[test]
