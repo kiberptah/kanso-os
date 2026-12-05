@@ -1,6 +1,6 @@
 [Desktop Entry]
 Type=Application
-Name=Kanso Settings
+Name=System Settings
 GenericName=System Settings
 Comment=Configure Kanso OS Acrylic appearance, fonts, updates, and system utilities
 Exec=kanso-settings

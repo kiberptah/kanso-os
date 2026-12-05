@@ -1,0 +1,1 @@
+- **kanso-settings**: Rename the `.desktop` entry display name from `Kanso Settings` to `System Settings` while keeping the underlying application name (`kanso-settings`) unchanged.
