@@ -12,6 +12,20 @@ window.kanso-settings-window {
     color: @kanso_fg;
 }
 
+window.popup,
+window.popup.background,
+window.menu,
+window.menu.background,
+window.popup decoration,
+window.menu decoration,
+window.kanso-dropdown-popup-window,
+window.kanso-dropdown-popup-window.background {
+    background-color: transparent;
+    background-image: none;
+    border: none;
+    box-shadow: none;
+}
+
 .kanso-nav-pane {
     background-color: @kanso_bg_elevated;
     border-right: 1px solid @kanso_border;
@@ -296,6 +310,59 @@ popover.kanso-font-popover {
     border: 1px solid @kanso_outline;
     border-radius: 10px;
     box-shadow: inset 0 2px 0 @kanso_top_bevel;
+}
+
+menu.kanso-dropdown-menu {
+    background-color: @kanso_bg_popover;
+    border: 1px solid @kanso_outline;
+    border-radius: 10px;
+    padding: 6px;
+    box-shadow: inset 0 2px 0 @kanso_top_bevel;
+    min-width: 0px;
+}
+
+menuitem.kanso-dropdown-item {
+    background-color: transparent;
+    background-image: none;
+    border: 1px solid transparent;
+    border-radius: 6px;
+    box-shadow: none;
+    outline-style: none;
+    color: @kanso_fg;
+    min-width: 0px;
+    padding: 6px 10px;
+    margin: 1px 0px;
+}
+
+menuitem.kanso-dropdown-item:hover,
+menuitem.kanso-dropdown-item:focus {
+    background-color: @kanso_hover;
+    border-color: @kanso_border;
+}
+
+menuitem.kanso-dropdown-item.kanso-dropdown-item-selected {
+    background-color: @kanso_active;
+    color: @kanso_fg;
+    font-weight: 600;
+}
+
+menuitem.kanso-dropdown-item.kanso-dropdown-item-selected:hover,
+menuitem.kanso-dropdown-item.kanso-dropdown-item-selected:focus {
+    background-color: @kanso_active;
+    border-color: @kanso_accent;
+}
+
+.kanso-dropdown-surface {
+    background-color: @kanso_bg_popover;
+    border: 1px solid @kanso_outline;
+    border-radius: 10px;
+    padding: 8px;
+    box-shadow: inset 0 2px 0 @kanso_top_bevel;
+}
+
+scrolledwindow.kanso-font-scroll,
+scrolledwindow.kanso-font-scroll > viewport {
+    background-color: transparent;
 }
 
 entry.kanso-font-search {

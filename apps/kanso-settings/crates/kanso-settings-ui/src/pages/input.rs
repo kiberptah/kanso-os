@@ -1,14 +1,12 @@
 use crate::pages::{
     disable_scroll_wheel, make_card, make_page_scaffold_with_undo, make_setting_row,
-    schedule_refocus_own_window, BuiltPage, EditableSlider, PageUndoHandle,
+    schedule_refocus_own_window, BuiltPage, DropdownButton, EditableSlider, PageUndoHandle,
 };
 use gtk::cairo::{Context, FontSlant, FontWeight, LineCap, LineJoin, LinearGradient};
 use gtk::gdk::{EventMask, RGBA};
 use gtk::glib::{self, SourceId};
 use gtk::prelude::*;
-use gtk::{
-    Align, Box as GtkBox, Button, ComboBoxText, DrawingArea, Entry, Label, Orientation, Switch,
-};
+use gtk::{Align, Box as GtkBox, Button, DrawingArea, Entry, Label, Orientation, Switch};
 use kanso_settings_core::history::UndoStack;
 use kanso_settings_core::input::{
     apply_input_config, eval_mouse_curve, linear_ramp_speed_multiplier, load_input_config,
@@ -44,7 +42,7 @@ struct InputHandles {
     cursor_size: EditableSlider,
 
     tp_speed: EditableSlider,
-    tp_accel: ComboBoxText,
+    tp_accel: DropdownButton,
     tp_scroll: EditableSlider,
     tp_tap: Switch,
     tp_natural: Switch,
@@ -501,8 +499,8 @@ pub fn build_input_page(paths: KansoPaths) -> BuiltPage {
         "Touchpad Acceleration Profile",
         "Pointer acceleration curve for touchpad devices.",
     );
-    let tp_accel = build_accel_combo(initial.touchpad_accel_profile);
-    tp_accel_ctrl.pack_start(&tp_accel, false, false, 0);
+    let tp_accel = build_accel_dropdown(initial.touchpad_accel_profile);
+    tp_accel_ctrl.pack_start(&tp_accel.button, false, false, 0);
     tp_card.pack_start(&tp_accel_row, false, false, 0);
 
     let tp_scroll = EditableSlider::add_row(
@@ -843,15 +841,13 @@ pub fn build_input_page(paths: KansoPaths) -> BuiltPage {
         let suppress = suppress.clone();
         let schedule = schedule_live_apply.clone();
         let record = record_history_now.clone();
-        handles.tp_accel.connect_changed(move |combo| {
+        handles.tp_accel.connect_selected(move |idx, _| {
             if suppress.get() {
                 return;
             }
-            if let Some(idx) = combo.active() {
-                state.borrow_mut().touchpad_accel_profile = AccelProfile::from_index(idx);
-                schedule();
-                record();
-            }
+            state.borrow_mut().touchpad_accel_profile = AccelProfile::from_index(idx as u32);
+            schedule();
+            record();
         });
     }
 
@@ -1375,15 +1371,11 @@ fn add_switch_row(card: &GtkBox, title: &str, description: &str, initial: bool) 
     sw
 }
 
-fn build_accel_combo(active: AccelProfile) -> ComboBoxText {
-    let combo = ComboBoxText::new();
-    combo.set_width_request(210);
-    disable_scroll_wheel(&combo);
-    for profile in AccelProfile::ALL {
-        combo.append_text(profile.label());
-    }
-    combo.set_active(Some(active.index()));
-    combo
+fn build_accel_dropdown(active: AccelProfile) -> DropdownButton {
+    let labels: Vec<&str> = AccelProfile::ALL.iter().map(|p| p.label()).collect();
+    let dd = DropdownButton::new(&labels, active.label());
+    dd.set_width(210);
+    dd
 }
 
 fn wire_slider<M>(
@@ -1447,7 +1439,7 @@ fn sync_widgets(h: &InputHandles, cfg: &InputConfig, suppress: &Rc<Cell<bool>>) 
 
     h.tp_speed.set_value_quiet(cfg.touchpad_cursor_speed);
     h.tp_accel
-        .set_active(Some(cfg.touchpad_accel_profile.index()));
+        .set_label_quiet(cfg.touchpad_accel_profile.label());
     h.tp_scroll.set_value_quiet(cfg.touchpad_scroll_speed);
     h.tp_tap.set_active(cfg.tap_to_click);
     h.tp_natural.set_active(cfg.natural_scroll);

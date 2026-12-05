@@ -12,9 +12,9 @@ use gtk::gdk;
 use gtk::glib;
 use gtk::prelude::*;
 use gtk::{
-    Align, Box as GtkBox, Button, Entry, IconSize, Image, Label, ListBox, ListBoxRow, MenuButton,
-    Orientation, PolicyType, Popover, PopoverConstraint, PositionType, Scale, ScrolledWindow,
-    SearchEntry, SelectionMode, Separator, Viewport, Widget,
+    Align, Box as GtkBox, Button, Entry, IconSize, Image, Label, ListBox, ListBoxRow, Menu,
+    MenuButton, MenuItem, Orientation, PolicyType, Popover, Scale, ScrolledWindow, SearchEntry,
+    SelectionMode, Separator, ToggleButton, Viewport, Widget, Window as GtkWindow, WindowType,
 };
 use kanso_settings_core::acrylic::refocus_process_view_if_active;
 use std::cell::{Cell, RefCell};
@@ -219,22 +219,68 @@ impl UndoFooter {
     }
 }
 
-/// Compact popover dropdown button with zero dead space and scroll-position preservation.
+/// Computes `widget`'s bounding rectangle in `toplevel.window()` coordinates so
+/// `gdk::Window::move_to_rect` anchors Wayland `xdg_popup` surfaces accurately even
+/// inside scrolled `Viewport`s and CSD windows.
+fn widget_rect_in_toplevel_window<W: WidgetExt>(
+    widget: &W,
+    toplevel: &GtkWindow,
+) -> Option<gdk::Rectangle> {
+    let alloc = widget.allocation();
+    let (mut x, mut y) = if widget.has_window() {
+        (0.0, 0.0)
+    } else {
+        (alloc.x() as f64, alloc.y() as f64)
+    };
+    let top_gdk = toplevel.window()?;
+    let mut cur = widget.window()?;
+    while cur != top_gdk {
+        let (px, py) = cur.coords_to_parent(x, y);
+        x = px;
+        y = py;
+        cur = cur.parent()?;
+    }
+    Some(gdk::Rectangle::new(
+        x.round() as i32,
+        y.round() as i32,
+        alloc.width(),
+        alloc.height(),
+    ))
+}
+
+fn set_dropdown_arrow_open(arrow: &Image, open: bool) {
+    let icon_name = if open {
+        "pan-up-symbolic"
+    } else {
+        "pan-down-symbolic"
+    };
+    arrow.set_from_icon_name(Some(icon_name), IconSize::Menu);
+    arrow.set_pixel_size(14);
+}
+
+type DropdownCallback = Rc<dyn Fn(usize, &str)>;
+
+/// Acrylic `GtkMenu`-backed dropdown button (`xdg_popup` surface) matching Kanso OS
+/// windows and context menus, with dynamic up/down arrow indicator and scroll-position
+/// preservation.
 #[derive(Clone)]
 pub struct DropdownButton {
     pub button: MenuButton,
     label: Label,
-    list_box: ListBox,
-    popover: Popover,
-    pop_box: GtkBox,
-    scroll: ScrolledWindow,
+    menu: Menu,
     options: Rc<RefCell<Vec<String>>>,
+    selected_label: Rc<RefCell<String>>,
+    callbacks: Rc<RefCell<Vec<DropdownCallback>>>,
+    min_menu_width: Rc<Cell<i32>>,
 }
 
 impl DropdownButton {
     pub fn new(options: &[&str], initial_label: &str) -> Self {
         let opts: Vec<String> = options.iter().map(|s| (*s).to_string()).collect();
         let options_rc = Rc::new(RefCell::new(opts));
+        let selected_label = Rc::new(RefCell::new(initial_label.to_string()));
+        let callbacks: Rc<RefCell<Vec<DropdownCallback>>> = Rc::new(RefCell::new(Vec::new()));
+        let min_menu_width = Rc::new(Cell::new(165));
 
         let button = MenuButton::new();
         button.set_width_request(155);
@@ -252,139 +298,178 @@ impl DropdownButton {
         btn_box.pack_end(&arrow, false, false, 0);
         button.add(&btn_box);
 
-        let popover = Popover::new(Some(&button));
-        popover.set_position(PositionType::Bottom);
-        popover.set_constrain_to(PopoverConstraint::Window);
-        popover.style_context().add_class("kanso-font-popover");
+        let menu = Menu::new();
+        menu.set_reserve_toggle_size(false);
+        menu.set_size_request(min_menu_width.get(), -1);
+        menu.style_context().add_class("kanso-dropdown-menu");
 
-        let pop_box = GtkBox::new(Orientation::Vertical, 2);
-        pop_box.set_margin_top(6);
-        pop_box.set_margin_bottom(6);
-        pop_box.set_margin_start(6);
-        pop_box.set_margin_end(6);
-        pop_box.set_width_request(165);
+        rebuild_dropdown_menu_items(
+            &menu,
+            &options_rc.borrow(),
+            initial_label,
+            &label,
+            &selected_label,
+            &callbacks,
+        );
+        button.set_popup(Some(&menu));
 
-        let scroll = ScrolledWindow::new(gtk::Adjustment::NONE, gtk::Adjustment::NONE);
-        scroll.set_policy(PolicyType::Never, PolicyType::Automatic);
-        scroll.set_propagate_natural_height(true);
-        scroll.set_max_content_height(280);
-
-        let list_box = ListBox::new();
-        list_box.set_selection_mode(SelectionMode::Single);
-        list_box.set_activate_on_single_click(true);
-        list_box.style_context().add_class("kanso-font-list");
-
-        let mut initial_row: Option<ListBoxRow> = None;
-        for opt in options_rc.borrow().iter() {
-            let row = ListBoxRow::new();
-            let row_lbl = Label::new(Some(opt));
-            row_lbl.set_halign(Align::Start);
-            row_lbl.set_xalign(0.0);
-            row.add(&row_lbl);
-            list_box.add(&row);
-            if opt.eq_ignore_ascii_case(initial_label) {
-                initial_row = Some(row);
-            }
+        let saved_scroll: Rc<Cell<Option<f64>>> = Rc::new(Cell::new(None));
+        {
+            let saved_scroll = saved_scroll.clone();
+            let arrow = arrow.clone();
+            let menu = menu.clone();
+            let min_menu_width = min_menu_width.clone();
+            button.connect_toggled(move |btn| {
+                let open = btn.is_active();
+                set_dropdown_arrow_open(&arrow, open);
+                if open {
+                    let pos = find_ancestor_scrolled_window(btn).map(|sw| sw.vadjustment().value());
+                    saved_scroll.set(pos);
+                    let target_w = btn.allocated_width().max(min_menu_width.get());
+                    menu.set_size_request(target_w, -1);
+                }
+            });
         }
-        if let Some(r) = initial_row {
-            list_box.select_row(Some(&r));
+        {
+            let saved_scroll = saved_scroll.clone();
+            let button = button.clone();
+            let arrow = arrow.clone();
+            menu.connect_deactivate(move |_| {
+                set_dropdown_arrow_open(&arrow, false);
+                let Some(pos) = saved_scroll.take() else {
+                    schedule_refocus_own_window();
+                    return;
+                };
+                if let Some(sw) = find_ancestor_scrolled_window(&button) {
+                    sw.vadjustment().set_value(pos);
+                    let sw_idle = sw.clone();
+                    let btn_idle = button.clone();
+                    glib::idle_add_local_once(move || {
+                        btn_idle.grab_focus();
+                        sw_idle.vadjustment().set_value(pos);
+                        schedule_refocus_own_window();
+                    });
+                } else {
+                    schedule_refocus_own_window();
+                }
+            });
         }
-
-        scroll.add(&list_box);
-        pop_box.pack_start(&scroll, true, true, 0);
-        pop_box.show_all();
-        popover.add(&pop_box);
-        button.set_popover(Some(&popover));
-
-        preserve_page_scroll_across_popover(&button, &popover);
 
         Self {
             button,
             label,
-            list_box,
-            popover,
-            pop_box,
-            scroll,
+            menu,
             options: options_rc,
+            selected_label,
+            callbacks,
+            min_menu_width,
         }
     }
 
     pub fn set_width(&self, width: i32) {
         self.button.set_width_request(width);
-        self.pop_box.set_width_request((width + 16).max(165));
+        let menu_w = width.max(165);
+        self.min_menu_width.set(menu_w);
+        self.menu.set_size_request(menu_w, -1);
     }
 
     pub fn set_options(&self, new_options: &[String], selected_label: &str) {
         *self.options.borrow_mut() = new_options.to_vec();
-        for child in self.list_box.children() {
-            self.list_box.remove(&child);
-        }
-        let mut selected_row: Option<ListBoxRow> = None;
-        for opt in new_options {
-            let row = ListBoxRow::new();
-            let row_lbl = Label::new(Some(opt));
-            row_lbl.set_halign(Align::Start);
-            row_lbl.set_xalign(0.0);
-            row.add(&row_lbl);
-            row.show_all();
-            self.list_box.add(&row);
-            if opt.eq_ignore_ascii_case(selected_label) {
-                selected_row = Some(row);
-            }
-        }
+        *self.selected_label.borrow_mut() = selected_label.to_string();
         self.label.set_text(selected_label);
-        if let Some(r) = selected_row {
-            self.list_box.select_row(Some(&r));
-        } else {
-            self.list_box.unselect_all();
-        }
-        self.scroll.vadjustment().set_value(0.0);
+        rebuild_dropdown_menu_items(
+            &self.menu,
+            new_options,
+            selected_label,
+            &self.label,
+            &self.selected_label,
+            &self.callbacks,
+        );
     }
 
     pub fn set_label_quiet(&self, text: &str) {
+        *self.selected_label.borrow_mut() = text.to_string();
         self.label.set_text(text);
-        if let Some(pos) = self
-            .options
-            .borrow()
-            .iter()
-            .position(|o| o.eq_ignore_ascii_case(text))
-        {
-            if let Some(row) = self.list_box.row_at_index(pos as i32) {
-                self.list_box.select_row(Some(&row));
-            }
-        } else {
-            self.list_box.unselect_all();
-        }
+        sync_dropdown_menu_selection(&self.menu, &self.options.borrow(), text);
     }
 
     pub fn connect_selected<F>(&self, on_select: F)
     where
         F: Fn(usize, &str) + 'static,
     {
-        let options = self.options.clone();
-        let label = self.label.clone();
-        let popover = self.popover.clone();
-        self.list_box.connect_row_activated(move |_, row| {
-            let idx = row.index();
-            if idx >= 0 {
-                let maybe_opt = options.borrow().get(idx as usize).cloned();
-                if let Some(opt) = maybe_opt {
-                    label.set_text(&opt);
-                    popover.popdown();
-                    on_select(idx as usize, &opt);
-                }
-            }
-        });
+        self.callbacks.borrow_mut().push(Rc::new(on_select));
     }
 }
 
-/// Searchable popover-based font selector that replaces `GtkComboBoxText`.
+fn sync_dropdown_menu_selection(menu: &Menu, options: &[String], selected_label: &str) {
+    for (idx, child) in menu.children().into_iter().enumerate() {
+        let ctx = child.style_context();
+        let is_selected = options
+            .get(idx)
+            .map(|opt| opt.eq_ignore_ascii_case(selected_label))
+            .unwrap_or(false);
+        if is_selected {
+            ctx.add_class("kanso-dropdown-item-selected");
+        } else {
+            ctx.remove_class("kanso-dropdown-item-selected");
+        }
+    }
+}
+
+fn rebuild_dropdown_menu_items(
+    menu: &Menu,
+    options: &[String],
+    selected_label: &str,
+    button_label: &Label,
+    selected_state: &Rc<RefCell<String>>,
+    callbacks: &Rc<RefCell<Vec<DropdownCallback>>>,
+) {
+    for child in menu.children() {
+        menu.remove(&child);
+    }
+    let options_snapshot: Vec<String> = options.to_vec();
+    for (idx, opt) in options.iter().enumerate() {
+        let item = MenuItem::new();
+        item.style_context().add_class("kanso-dropdown-item");
+        if opt.eq_ignore_ascii_case(selected_label) {
+            item.style_context()
+                .add_class("kanso-dropdown-item-selected");
+        }
+        let item_lbl = Label::new(Some(opt));
+        item_lbl.set_halign(Align::Start);
+        item_lbl.set_xalign(0.0);
+        item_lbl.set_ellipsize(gtk::pango::EllipsizeMode::End);
+        item.add(&item_lbl);
+
+        let menu_ref = menu.clone();
+        let options_for_sync = options_snapshot.clone();
+        let opt_text = opt.clone();
+        let button_label = button_label.clone();
+        let selected_state = selected_state.clone();
+        let callbacks = callbacks.clone();
+        item.connect_activate(move |_| {
+            *selected_state.borrow_mut() = opt_text.clone();
+            button_label.set_text(&opt_text);
+            sync_dropdown_menu_selection(&menu_ref, &options_for_sync, &opt_text);
+            let cbs: Vec<DropdownCallback> = callbacks.borrow().iter().cloned().collect();
+            for cb in cbs {
+                cb(idx, &opt_text);
+            }
+        });
+
+        item.show_all();
+        menu.append(&item);
+    }
+}
+
+/// Searchable Acrylic `xdg_popup`-backed font selector that replaces `GtkComboBoxText`.
 ///
-/// Always anchors cleanly at row 0 with zero dead space above the first entries and
-/// preserves the enclosing page's scroll offset when closing.
+/// Renders in a real Wayland `xdg_popup` surface so Wayfire applies the same Acrylic Kawase
+/// blur shader as windows and context menus, flips its right-side arrow upward while open,
+/// always anchors cleanly at row 0, and preserves the enclosing page's scroll offset.
 #[derive(Clone)]
 pub struct FontPickerButton {
-    pub button: MenuButton,
+    pub button: ToggleButton,
     label: Label,
     list_box: ListBox,
     selected: Rc<RefCell<String>>,
@@ -399,7 +484,7 @@ impl FontPickerButton {
         let selected = Rc::new(RefCell::new(initial_selected.clone()));
         let rows_dirty = Rc::new(Cell::new(true));
 
-        let button = MenuButton::new();
+        let button = ToggleButton::new();
         button.set_width_request(230);
         button.style_context().add_class("kanso-font-btn");
         disable_scroll_wheel(&button);
@@ -415,16 +500,23 @@ impl FontPickerButton {
         btn_content.pack_end(&arrow, false, false, 0);
         button.add(&btn_content);
 
-        let popover = Popover::new(Some(&button));
-        popover.set_position(PositionType::Bottom);
-        popover.set_constrain_to(PopoverConstraint::Window);
-        popover.style_context().add_class("kanso-font-popover");
+        let popup = GtkWindow::new(WindowType::Popup);
+        popup.set_type_hint(gdk::WindowTypeHint::PopupMenu);
+        popup.set_decorated(false);
+        popup.set_resizable(false);
+        popup.set_skip_taskbar_hint(true);
+        popup.set_skip_pager_hint(true);
+        popup.set_app_paintable(true);
+        if let Some(visual) = WidgetExt::screen(&popup).and_then(|s| s.rgba_visual()) {
+            popup.set_visual(Some(&visual));
+        }
+        popup.style_context().add_class("popup");
+        popup
+            .style_context()
+            .add_class("kanso-dropdown-popup-window");
 
         let pop_box = GtkBox::new(Orientation::Vertical, 6);
-        pop_box.set_margin_top(8);
-        pop_box.set_margin_bottom(8);
-        pop_box.set_margin_start(8);
-        pop_box.set_margin_end(8);
+        pop_box.style_context().add_class("kanso-dropdown-surface");
         pop_box.set_width_request(255);
 
         let search = SearchEntry::new();
@@ -446,10 +538,47 @@ impl FontPickerButton {
         scroll.add(&list_box);
         pop_box.pack_start(&scroll, true, true, 0);
         pop_box.show_all();
-        popover.add(&pop_box);
-        button.set_popover(Some(&popover));
+        popup.add(&pop_box);
 
-        preserve_page_scroll_across_popover(&button, &popover);
+        let saved_scroll: Rc<Cell<Option<f64>>> = Rc::new(Cell::new(None));
+        let toggling_guard = Rc::new(Cell::new(false));
+
+        let close_popup: Rc<dyn Fn()> = {
+            let popup = popup.clone();
+            let button = button.clone();
+            let arrow = arrow.clone();
+            let saved_scroll = saved_scroll.clone();
+            let toggling_guard = toggling_guard.clone();
+            Rc::new(move || {
+                if let Some(display) = gdk::Display::default() {
+                    if let Some(seat) = display.default_seat() {
+                        seat.ungrab();
+                    }
+                }
+                popup.grab_remove();
+                popup.hide();
+                set_dropdown_arrow_open(&arrow, false);
+                if button.is_active() {
+                    toggling_guard.set(true);
+                    button.set_active(false);
+                    toggling_guard.set(false);
+                }
+                if let Some(pos) = saved_scroll.take() {
+                    if let Some(sw) = find_ancestor_scrolled_window(&button) {
+                        sw.vadjustment().set_value(pos);
+                        let sw_idle = sw.clone();
+                        let btn_idle = button.clone();
+                        glib::idle_add_local_once(move || {
+                            btn_idle.grab_focus();
+                            sw_idle.vadjustment().set_value(pos);
+                            schedule_refocus_own_window();
+                        });
+                        return;
+                    }
+                }
+                schedule_refocus_own_window();
+            })
+        };
 
         // Live case-insensitive search filtering
         let filter_query = Rc::new(RefCell::new(String::new()));
@@ -480,12 +609,12 @@ impl FontPickerButton {
             });
         }
 
-        // Row selection updates button text and closes popover cleanly
+        // Row selection updates button text and closes popup cleanly
         {
             let items = items.clone();
             let selected = selected.clone();
             let label = label.clone();
-            let popover = popover.clone();
+            let close_popup = close_popup.clone();
             list_box.connect_row_activated(move |_, row| {
                 let idx = row.index();
                 if idx >= 0 {
@@ -495,40 +624,152 @@ impl FontPickerButton {
                         label.set_text(&name);
                     }
                 }
-                popover.popdown();
+                close_popup();
             });
         }
 
-        // Lazily populate rows on popover open, clear search, and anchor cleanly at row 0
+        // Dismiss on Escape key
         {
+            let close_popup = close_popup.clone();
+            popup.connect_key_press_event(move |_, ev| {
+                if ev.keyval() == gdk::keys::constants::Escape {
+                    close_popup();
+                    return glib::Propagation::Stop;
+                }
+                glib::Propagation::Proceed
+            });
+        }
+
+        // Dismiss on click outside the popup frame
+        {
+            let close_popup = close_popup.clone();
+            popup.connect_button_press_event(move |win, ev| {
+                let (x, y) = ev.position();
+                let alloc = win.allocation();
+                let inside_win = ev
+                    .window()
+                    .and_then(|ev_win| {
+                        win.window().map(|popup_win| {
+                            let mut cur = Some(ev_win);
+                            while let Some(w) = cur {
+                                if w == popup_win {
+                                    return true;
+                                }
+                                cur = w.parent();
+                            }
+                            false
+                        })
+                    })
+                    .unwrap_or(false);
+                let in_bounds = inside_win
+                    && x >= 0.0
+                    && y >= 0.0
+                    && x <= alloc.width() as f64
+                    && y <= alloc.height() as f64;
+                if !in_bounds {
+                    close_popup();
+                    return glib::Propagation::Stop;
+                }
+                glib::Propagation::Proceed
+            });
+        }
+
+        // Dismiss if Wayland compositor cancels the grab (e.g. window switch / Super key)
+        {
+            let close_popup = close_popup.clone();
+            popup.connect_grab_broken_event(move |_, _| {
+                close_popup();
+                glib::Propagation::Proceed
+            });
+        }
+
+        // Lazily populate rows on open, anchor xdg_popup below button, grab seat & focus search
+        {
+            let popup = popup.clone();
+            let pop_box = pop_box.clone();
+            let arrow = arrow.clone();
             let search = search.clone();
             let scroll = scroll.clone();
             let list_box = list_box.clone();
             let items = items.clone();
             let selected = selected.clone();
             let rows_dirty = rows_dirty.clone();
+            let saved_scroll = saved_scroll.clone();
+            let toggling_guard = toggling_guard.clone();
+            let close_popup = close_popup.clone();
             button.connect_toggled(move |btn| {
-                if btn.is_active() {
-                    let cur = selected.borrow().clone();
-                    if rows_dirty.replace(false) {
-                        rebuild_font_list_rows(&list_box, &items.borrow(), &cur);
+                if toggling_guard.get() {
+                    return;
+                }
+                if !btn.is_active() {
+                    close_popup();
+                    return;
+                }
+
+                set_dropdown_arrow_open(&arrow, true);
+                let pos = find_ancestor_scrolled_window(btn).map(|sw| sw.vadjustment().value());
+                saved_scroll.set(pos);
+
+                let cur = selected.borrow().clone();
+                if rows_dirty.replace(false) {
+                    rebuild_font_list_rows(&list_box, &items.borrow(), &cur);
+                }
+                search.set_text("");
+                let idx_pos = items
+                    .borrow()
+                    .iter()
+                    .position(|f| f.eq_ignore_ascii_case(&cur));
+                if let Some(pos) = idx_pos {
+                    if let Some(row) = list_box.row_at_index(pos as i32) {
+                        list_box.select_row(Some(&row));
                     }
-                    search.set_text("");
-                    let pos = items
-                        .borrow()
-                        .iter()
-                        .position(|f| f.eq_ignore_ascii_case(&cur));
-                    if let Some(pos) = pos {
-                        if let Some(row) = list_box.row_at_index(pos as i32) {
-                            list_box.select_row(Some(&row));
-                        }
-                        if pos < 5 {
-                            scroll.vadjustment().set_value(0.0);
-                        }
-                    } else {
+                    if pos < 5 {
                         scroll.vadjustment().set_value(0.0);
                     }
+                } else {
+                    scroll.vadjustment().set_value(0.0);
                 }
+
+                let target_w = btn.allocated_width().max(255);
+                pop_box.set_width_request(target_w);
+
+                if let Some(toplevel) = btn.toplevel().and_then(|w| w.downcast::<GtkWindow>().ok())
+                {
+                    popup.set_transient_for(Some(&toplevel));
+                    popup.realize();
+                    if let (Some(popup_gdk), Some(rect)) = (
+                        popup.window(),
+                        widget_rect_in_toplevel_window(btn, &toplevel),
+                    ) {
+                        popup_gdk.move_to_rect(
+                            &rect,
+                            gdk::Gravity::SouthWest,
+                            gdk::Gravity::NorthWest,
+                            gdk::AnchorHints::FLIP_Y
+                                | gdk::AnchorHints::SLIDE_X
+                                | gdk::AnchorHints::RESIZE_Y,
+                            0,
+                            4,
+                        );
+                    }
+                }
+
+                popup.show();
+                popup.grab_add();
+                if let (Some(popup_gdk), Some(seat)) = (
+                    popup.window(),
+                    gdk::Display::default().and_then(|d| d.default_seat()),
+                ) {
+                    let _ = seat.grab(
+                        &popup_gdk,
+                        gdk::SeatCapabilities::ALL_POINTING | gdk::SeatCapabilities::KEYBOARD,
+                        true,
+                        None,
+                        None,
+                        None,
+                    );
+                }
+                search.grab_focus();
             });
         }
 
