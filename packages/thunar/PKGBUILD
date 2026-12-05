@@ -6,11 +6,12 @@
 #     render user-applied folder/file highlight backgrounds semi-transparently via
 #     kanso_thunar_highlight_alpha* CSS tokens (including the Properties preview),
 #     blend selected highlighted rows smoothly across icon + name cells via a
-#     linear gradient, and immediately redraw Thunar windows on highlight apply/reset
+#     linear gradient, render selected file/folder names in bold, and immediately
+#     redraw Thunar windows on highlight apply/reset
 
 pkgname=thunar
 pkgver=4.20.10
-pkgrel=1.4
+pkgrel=1.5
 pkgdesc='Modern, fast and easy-to-use file manager for Xfce (with Kanso OS row-spacing and translucent highlight patch)'
 arch=('x86_64')
 url='https://docs.xfce.org/xfce/thunar/start'
@@ -44,7 +45,7 @@ source=(
 )
 sha256sums=(
   'a5a32b51028dc821155e44cdec025fe70398bae193c619ae6ba8b1babf6f49f1'
-  'fd3a7b88485d82f88e6d31c73041731376823602f267b3b904f4bce34e4d856d'
+  '053b5bcddc8b88fee2c4d0242d0f4102aae203c1bba3a51fb69539b681b98187'
 )
 
 prepare() {

@@ -1,18 +1,6 @@
-diff -ruN orig/thunar/thunar-details-view.c mod/thunar/thunar-details-view.c
---- orig/thunar/thunar-details-view.c	2026-09-12 02:22:22.000000000 -0400
-+++ mod/thunar/thunar-details-view.c	2026-12-05 04:59:49.217028226 -0500
-@@ -387,6 +387,8 @@
-           /* add the name renderer */
-           g_object_set (G_OBJECT (THUNAR_STANDARD_VIEW (details_view)->name_renderer),
-                         "xalign", 0.0, "ellipsize", PANGO_ELLIPSIZE_END, "width-chars", 60, NULL);
-+          g_object_set_data (G_OBJECT (THUNAR_STANDARD_VIEW (details_view)->name_renderer),
-+                             "kanso-is-name-renderer", GINT_TO_POINTER (TRUE));
-           gtk_tree_view_column_pack_start (details_view->columns[column], THUNAR_STANDARD_VIEW (details_view)->name_renderer, TRUE);
-           gtk_tree_view_column_set_attributes (details_view->columns[column], THUNAR_STANDARD_VIEW (details_view)->name_renderer,
-                                                "text", THUNAR_COLUMN_NAME,
 diff -ruN orig/thunar/thunar-properties-dialog.c mod/thunar/thunar-properties-dialog.c
 --- orig/thunar/thunar-properties-dialog.c	2026-09-12 02:22:23.000000000 -0400
-+++ mod/thunar/thunar-properties-dialog.c	2026-12-05 04:59:35.603341971 -0500
++++ mod/thunar/thunar-properties-dialog.c	2026-12-05 05:06:06.037543018 -0500
 @@ -51,6 +51,7 @@
  #include "thunar/thunar-properties-dialog.h"
  #include "thunar/thunar-size-label.h"
@@ -97,8 +85,17 @@ diff -ruN orig/thunar/thunar-properties-dialog.c mod/thunar/thunar-properties-di
  
 diff -ruN orig/thunar/thunar-standard-view.c mod/thunar/thunar-standard-view.c
 --- orig/thunar/thunar-standard-view.c	2026-09-12 02:22:23.000000000 -0400
-+++ mod/thunar/thunar-standard-view.c	2026-12-05 04:59:35.603602100 -0500
-@@ -4772,13 +4772,16 @@
++++ mod/thunar/thunar-standard-view.c	2026-12-05 05:06:37.751591853 -0500
+@@ -964,6 +964,8 @@
+ 
+   /* setup the name renderer */
+   standard_view->name_renderer = thunar_text_renderer_new ();
++  g_object_set_data (G_OBJECT (standard_view->name_renderer),
++                     "kanso-is-name-renderer", GINT_TO_POINTER (TRUE));
+   g_object_set (standard_view->name_renderer,
+ #if PANGO_VERSION_CHECK(1, 44, 0)
+                 "attributes", thunar_pango_attr_disable_hyphens (),
+@@ -4772,13 +4774,16 @@
        -1, NULL);
      }
  
@@ -118,9 +115,47 @@ diff -ruN orig/thunar/thunar-standard-view.c mod/thunar/thunar-standard-view.c
    else
      gtk_style_context_remove_provider (context, GTK_STYLE_PROVIDER (standard_view->priv->css_provider));
  
+diff -ruN orig/thunar/thunar-text-renderer.c mod/thunar/thunar-text-renderer.c
+--- orig/thunar/thunar-text-renderer.c	2026-09-12 02:22:23.000000000 -0400
++++ mod/thunar/thunar-text-renderer.c	2026-12-05 05:06:37.798592689 -0500
+@@ -247,11 +247,34 @@
+                              const GdkRectangle  *cell_area,
+                              GtkCellRendererState flags)
+ {
++  gboolean is_selected_name = GPOINTER_TO_INT (g_object_get_data (G_OBJECT (cell), "kanso-is-name-renderer")) != 0
++                              && (flags & GTK_CELL_RENDERER_SELECTED) != 0;
++  gint     prev_weight = PANGO_WEIGHT_NORMAL;
++  gboolean prev_weight_set = FALSE;
++
+   if (THUNAR_TEXT_RENDERER (cell)->highlighting_enabled)
+     thunar_util_clip_view_background (cell, cr, background_area, widget, flags);
+ 
++  if (is_selected_name)
++    {
++      g_object_get (G_OBJECT (cell),
++                    "weight", &prev_weight,
++                    "weight-set", &prev_weight_set,
++                    NULL);
++      g_object_set (G_OBJECT (cell),
++                    "weight", PANGO_WEIGHT_BOLD,
++                    "weight-set", TRUE,
++                    NULL);
++    }
++
+   /* we only needed to manipulate the background_area, otherwise everything remains the same.
+      Hence, we are simply running the original render function now */
+   THUNAR_TEXT_RENDERER_GET_CLASS (THUNAR_TEXT_RENDERER (cell))
+   ->default_render_function (cell, cr, widget, background_area, cell_area, flags);
++
++  if (is_selected_name)
++    g_object_set (G_OBJECT (cell),
++                  "weight", prev_weight,
++                  "weight-set", prev_weight_set,
++                  NULL);
+ }
 diff -ruN orig/thunar/thunar-util.c mod/thunar/thunar-util.c
 --- orig/thunar/thunar-util.c	2026-09-12 02:22:23.000000000 -0400
-+++ mod/thunar/thunar-util.c	2026-12-05 04:59:49.280030162 -0500
++++ mod/thunar/thunar-util.c	2026-12-05 05:06:06.038044797 -0500
 @@ -1013,7 +1013,12 @@
    GdkRGBA         *color = NULL;
    GdkRGBA          highlight_color_rgba;

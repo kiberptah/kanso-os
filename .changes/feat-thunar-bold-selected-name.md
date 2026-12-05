@@ -1,0 +1,1 @@
+- **Thunar:** Render selected file/folder names in bold (`PANGO_WEIGHT_BOLD`) across Details, Icon, and Compact views while leaving secondary columns (Size, Type, Date Modified) normal weight.
