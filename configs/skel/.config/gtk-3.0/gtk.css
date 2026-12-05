@@ -178,8 +178,8 @@ scrolledwindow > viewport {
 @define-color kanso_thunar_selected_bg_backdrop alpha(@kanso_accent, 0.28);
 
 /* Translucent alpha multipliers for user-applied folder/file highlight backgrounds */
-@define-color kanso_thunar_highlight_alpha          rgba(0, 0, 0, 0.15);
-@define-color kanso_thunar_highlight_alpha_backdrop rgba(0, 0, 0, 0.10);
+@define-color kanso_thunar_highlight_alpha          rgba(0, 0, 0, 0.25);
+@define-color kanso_thunar_highlight_alpha_backdrop rgba(0, 0, 0, 0.16);
 
 /* Thunar file & sidebar rows: +1px vertical pitch with a 1px transparent gap between hover/selection highlights */
 .thunar .standard-view treeview.view,

@@ -278,8 +278,8 @@ class TestKansoThemeToggle(unittest.TestCase):
         self.assertIn("@define-color kanso_thunar_selected_bg_backdrop alpha(@kanso_accent, 0.28);", gtk3_css)
 
         # Translucent alpha multipliers for user-applied folder/file highlight backgrounds
-        self.assertIn("@define-color kanso_thunar_highlight_alpha          rgba(0, 0, 0, 0.15);", gtk3_css)
-        self.assertIn("@define-color kanso_thunar_highlight_alpha_backdrop rgba(0, 0, 0, 0.10);", gtk3_css)
+        self.assertIn("@define-color kanso_thunar_highlight_alpha          rgba(0, 0, 0, 0.25);", gtk3_css)
+        self.assertIn("@define-color kanso_thunar_highlight_alpha_backdrop rgba(0, 0, 0, 0.16);", gtk3_css)
 
         # Row spacing & 1px transparent gap between adjacent hover/selection highlights
         self.assertIn("-GtkTreeView-vertical-separator: 3;", gtk3_css)
