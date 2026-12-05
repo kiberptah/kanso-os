@@ -2,16 +2,16 @@
 # Based on Arch Linux official thunar PKGBUILD (4.20.10-1) with Kanso OS patches:
 #   - row-highlight-spacing.patch: preserve GTK3 CSS translucent selections and
 #     border-bottom row gaps in Details view alongside per-folder highlight colors,
-#     honor kanso_thunar_selected_bg* CSS color tokens in Icon/Compact views,
-#     render user-applied folder/file highlight backgrounds semi-transparently via
+#     honor kanso_thunar_{selected,hover}_bg* CSS color tokens, render user-applied
+#     folder/file highlight backgrounds semi-transparently via
 #     kanso_thunar_highlight_alpha* CSS tokens (including the Properties preview),
-#     blend selected highlighted rows smoothly across icon + name cells via a
-#     linear gradient, render selected file/folder names in bold, and immediately
-#     redraw Thunar windows on highlight apply/reset
+#     fade both hover and selection smoothly into the folder background (or into
+#     transparency when unset) across icon + name cells, render selected file/folder
+#     names in bold, and immediately redraw Thunar windows on highlight apply/reset
 
 pkgname=thunar
 pkgver=4.20.10
-pkgrel=1.5
+pkgrel=1.6
 pkgdesc='Modern, fast and easy-to-use file manager for Xfce (with Kanso OS row-spacing and translucent highlight patch)'
 arch=('x86_64')
 url='https://docs.xfce.org/xfce/thunar/start'
@@ -45,7 +45,7 @@ source=(
 )
 sha256sums=(
   'a5a32b51028dc821155e44cdec025fe70398bae193c619ae6ba8b1babf6f49f1'
-  '053b5bcddc8b88fee2c4d0242d0f4102aae203c1bba3a51fb69539b681b98187'
+  '63b6504090d174809938ba806ddbe4914d95c7994c467d0cac6849f50f6c500a'
 )
 
 prepare() {

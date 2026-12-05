@@ -172,10 +172,12 @@ scrolledwindow > viewport {
     color: @kanso_fg;
 }
 
-/* Translucent selection tokens shared with patched Thunar Icon/Compact views */
+/* Translucent selection & hover tokens shared with patched Thunar views */
 @define-color kanso_thunar_selected_bg          alpha(@kanso_accent, 0.22);
 @define-color kanso_thunar_selected_hover_bg    alpha(@kanso_accent, 0.25);
 @define-color kanso_thunar_selected_bg_backdrop alpha(@kanso_accent, 0.14);
+@define-color kanso_thunar_hover_bg             alpha(@kanso_accent, 0.20);
+@define-color kanso_thunar_hover_bg_backdrop    alpha(@kanso_accent, 0.12);
 
 /* Translucent alpha multipliers for user-applied folder/file highlight backgrounds */
 @define-color kanso_thunar_highlight_alpha          rgba(0, 0, 0, 0.25);

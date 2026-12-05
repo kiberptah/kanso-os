@@ -1,6 +1,6 @@
 diff -ruN orig/thunar/thunar-properties-dialog.c mod/thunar/thunar-properties-dialog.c
 --- orig/thunar/thunar-properties-dialog.c	2026-09-12 02:22:23.000000000 -0400
-+++ mod/thunar/thunar-properties-dialog.c	2026-12-05 05:06:06.037543018 -0500
++++ mod/thunar/thunar-properties-dialog.c	2026-12-05 05:14:05.530609806 -0500
 @@ -51,6 +51,7 @@
  #include "thunar/thunar-properties-dialog.h"
  #include "thunar/thunar-size-label.h"
@@ -85,7 +85,7 @@ diff -ruN orig/thunar/thunar-properties-dialog.c mod/thunar/thunar-properties-di
  
 diff -ruN orig/thunar/thunar-standard-view.c mod/thunar/thunar-standard-view.c
 --- orig/thunar/thunar-standard-view.c	2026-09-12 02:22:23.000000000 -0400
-+++ mod/thunar/thunar-standard-view.c	2026-12-05 05:06:37.751591853 -0500
++++ mod/thunar/thunar-standard-view.c	2026-12-05 05:15:32.459957459 -0500
 @@ -964,6 +964,8 @@
  
    /* setup the name renderer */
@@ -95,29 +95,37 @@ diff -ruN orig/thunar/thunar-standard-view.c mod/thunar/thunar-standard-view.c
    g_object_set (standard_view->name_renderer,
  #if PANGO_VERSION_CHECK(1, 44, 0)
                  "attributes", thunar_pango_attr_disable_hyphens (),
-@@ -4772,13 +4774,16 @@
+@@ -4768,16 +4770,24 @@
+       standard_view->priv->css_provider = gtk_css_provider_new ();
+       gtk_css_provider_load_from_data (
+       standard_view->priv->css_provider,
+-      ".standard-view .view:selected { background-color: rgba(0,0,0,0); outline: rgba(0,0,0,0); }",
++      ".standard-view .view:selected:not(:drop(active)), "
++      ".standard-view .view:selected:hover:not(:drop(active)), "
++      ".standard-view .view:selected:focus:not(:drop(active)), "
++      ".standard-view .view:selected:backdrop:not(:drop(active)), "
++      ".standard-view treeview.view:not(:selected):hover:not(:drop(active)), "
++      ".standard-view treeview.view:backdrop:not(:selected):hover:not(:drop(active)) "
++      "{ background-color: rgba(0,0,0,0); background-image: none; outline: rgba(0,0,0,0); }",
        -1, NULL);
      }
  
 -  /* if highlighting is enabled; add our custom css. */
--  if (show_highlight)
-+  /* On GtkTreeView (Details view), keep GTK3 CSS selection rendering so translucent selections
-+   * and border-bottom row gaps stay intact alongside per-file highlight colors. Only suppress
-+   * GTK's square selection box on icon/compact views where thunar_util_clip_view_background
-+   * draws rounded selection corners. */
-+  if (show_highlight && !GTK_IS_TREE_VIEW (view))
++  /* When highlighting is enabled, let thunar_util_clip_view_background render
++   * selection/hover backgrounds (with smooth left-edge gradients on Details view
++   * and rounded corners on Icon/Compact views) without GTK's flat box underneath. */
+   if (show_highlight)
      gtk_style_context_add_provider (
      context,
      GTK_STYLE_PROVIDER (standard_view->priv->css_provider),
-     GTK_STYLE_PROVIDER_PRIORITY_USER);
--  /* if highlighting is disabled; drop our custom css */
-+  /* if highlighting is disabled or tree view; drop our custom css */
+-    GTK_STYLE_PROVIDER_PRIORITY_USER);
++    GTK_STYLE_PROVIDER_PRIORITY_USER + 1);
+   /* if highlighting is disabled; drop our custom css */
    else
      gtk_style_context_remove_provider (context, GTK_STYLE_PROVIDER (standard_view->priv->css_provider));
- 
 diff -ruN orig/thunar/thunar-text-renderer.c mod/thunar/thunar-text-renderer.c
 --- orig/thunar/thunar-text-renderer.c	2026-09-12 02:22:23.000000000 -0400
-+++ mod/thunar/thunar-text-renderer.c	2026-12-05 05:06:37.798592689 -0500
++++ mod/thunar/thunar-text-renderer.c	2026-12-05 05:14:05.531078412 -0500
 @@ -247,11 +247,34 @@
                               const GdkRectangle  *cell_area,
                               GtkCellRendererState flags)
@@ -155,7 +163,7 @@ diff -ruN orig/thunar/thunar-text-renderer.c mod/thunar/thunar-text-renderer.c
  }
 diff -ruN orig/thunar/thunar-util.c mod/thunar/thunar-util.c
 --- orig/thunar/thunar-util.c	2026-09-12 02:22:23.000000000 -0400
-+++ mod/thunar/thunar-util.c	2026-12-05 05:06:06.038044797 -0500
++++ mod/thunar/thunar-util.c	2026-12-05 05:15:32.493957831 -0500
 @@ -1013,7 +1013,12 @@
    GdkRGBA         *color = NULL;
    GdkRGBA          highlight_color_rgba;
@@ -169,7 +177,7 @@ diff -ruN orig/thunar/thunar-util.c mod/thunar/thunar-util.c
    gchar           *highlight_color;
    gdouble          radius = 0.0;
    gint             side = DRAW_ON_ALL_SIDES;
-@@ -1025,9 +1030,48 @@
+@@ -1025,8 +1030,181 @@
                  "rounded-corners", &rounded_corners,
                  NULL);
  
@@ -178,28 +186,30 @@ diff -ruN orig/thunar/thunar-util.c mod/thunar/thunar-util.c
 +  if (GTK_IS_WINDOW (toplevel) && gtk_window_is_active (GTK_WINDOW (toplevel)))
 +    window_is_backdrop = FALSE;
 +
-+  /* On GtkTreeView (Details view), let native GTK3 CSS render selection/hover
-+   * backgrounds directly so translucent selections and border-bottom row gaps
-+   * stay intact. Only paint custom per-file highlight colors here (preserving
-+   * a smooth gradient fade across the icon and name cells when a highlighted row
-+   * is selected). */
-+  if (is_tree_view && (highlight_color == NULL || (color_selected && !THUNAR_IS_ICON_RENDERER (cell) && !is_name_renderer)))
-+    {
-+      g_free (highlight_color);
-+      return;
-+    }
-+
-   cairo_save (cr);
- 
--  if (G_LIKELY (rounded_corners))
-+  context = gtk_widget_get_style_context (widget);
-+
++  /* On GtkTreeView (Details view), paint both hover/selection and per-file
++   * highlight backgrounds directly in Cairo so border-bottom row gaps stay
++   * intact and hover/selection smoothly fade into the folder background color
++   * (or transparency when no folder background is set) toward the left end. */
 +  if (is_tree_view)
 +    {
 +      GtkBorder     border = { 0 };
-+      GtkStateFlags border_state = (gtk_style_context_get_state (context) & ~GTK_STATE_FLAG_DROP_ACTIVE)
-+                                   | GTK_STATE_FLAG_SELECTED;
++      GtkStateFlags border_state;
++      GdkRGBA       bg_rgba = { 0 };
++      GdkRGBA       state_rgba = { 0 };
++      gboolean      has_bg = FALSE;
++      gboolean      has_state = FALSE;
 +
++      if (!color_selected && !color_prelit && highlight_color == NULL)
++        {
++          g_free (highlight_color);
++          return;
++        }
++
++      cairo_save (cr);
++      context = gtk_widget_get_style_context (widget);
++
++      border_state = (gtk_style_context_get_state (context) & ~GTK_STATE_FLAG_DROP_ACTIVE)
++                     | GTK_STATE_FLAG_SELECTED;
 +      gtk_style_context_save (context);
 +      gtk_style_context_set_state (context, border_state);
 +      gtk_style_context_get_border (context, border_state, &border);
@@ -214,12 +224,142 @@ diff -ruN orig/thunar/thunar-util.c mod/thunar/thunar-util.c
 +                           background_area->height - border.bottom);
 +          cairo_clip (cr);
 +        }
++
++      if (G_UNLIKELY (highlight_color != NULL) && gdk_rgba_parse (&bg_rgba, highlight_color))
++        {
++          GdkRGBA highlight_alpha_rgba;
++          gdouble highlight_alpha;
++
++          if (window_is_backdrop && gtk_style_context_lookup_color (context, "kanso_thunar_highlight_alpha_backdrop", &highlight_alpha_rgba))
++            highlight_alpha = highlight_alpha_rgba.alpha;
++          else if (!window_is_backdrop && gtk_style_context_lookup_color (context, "kanso_thunar_highlight_alpha", &highlight_alpha_rgba))
++            highlight_alpha = highlight_alpha_rgba.alpha;
++          else
++            highlight_alpha = window_is_backdrop ? 0.16 : 0.25;
++
++          bg_rgba.alpha *= highlight_alpha;
++          has_bg = TRUE;
++        }
++
++      if (color_selected)
++        {
++          if (window_is_backdrop)
++            {
++              if (gtk_style_context_lookup_color (context, "kanso_thunar_selected_bg_backdrop", &state_rgba))
++                has_state = TRUE;
++              else if (gtk_style_context_lookup_color (context, "theme_unfocused_selected_bg_color", &state_rgba))
++                {
++                  state_rgba.alpha *= ALPHA_BACKDROP;
++                  has_state = TRUE;
++                }
++            }
++          else if (color_prelit && gtk_style_context_lookup_color (context, "kanso_thunar_selected_hover_bg", &state_rgba))
++            {
++              has_state = TRUE;
++            }
++          else if (gtk_style_context_lookup_color (context, "kanso_thunar_selected_bg", &state_rgba))
++            {
++              has_state = TRUE;
++            }
++          else if (gtk_style_context_lookup_color (context, "theme_selected_bg_color", &state_rgba))
++            {
++              state_rgba.alpha *= ALPHA_FOCUSED;
++              has_state = TRUE;
++            }
++        }
++      else if (color_prelit)
++        {
++          if (window_is_backdrop && gtk_style_context_lookup_color (context, "kanso_thunar_hover_bg_backdrop", &state_rgba))
++            has_state = TRUE;
++          else if (!window_is_backdrop && gtk_style_context_lookup_color (context, "kanso_thunar_hover_bg", &state_rgba))
++            has_state = TRUE;
++          else if (gtk_style_context_lookup_color (context, "theme_selected_bg_color", &state_rgba))
++            {
++              state_rgba.alpha *= window_is_backdrop ? 0.12 : 0.20;
++              has_state = TRUE;
++            }
++        }
++
++      if (has_state)
++        {
++          if (THUNAR_IS_ICON_RENDERER (cell) || is_name_renderer)
++            {
++              static const gdouble stops[5]   = { 0.00, 0.25, 0.50, 0.75, 1.00 };
++              static const gdouble weights[5] = { 0.00, 0.15625, 0.50, 0.84375, 1.00 };
++              gboolean             is_rtl = (gtk_widget_get_direction (widget) == GTK_TEXT_DIR_RTL);
++              gdouble              seam_x;
++              gdouble              x0, x1;
++              cairo_pattern_t     *grad;
++              gint                 i;
++
++              if (is_rtl)
++                {
++                  seam_x = THUNAR_IS_ICON_RENDERER (cell)
++                           ? (gdouble) background_area->x
++                           : (gdouble) (background_area->x + background_area->width);
++                  x0 = seam_x + 16.0;
++                  x1 = seam_x - 120.0;
++                }
++              else
++                {
++                  seam_x = THUNAR_IS_ICON_RENDERER (cell)
++                           ? (gdouble) (background_area->x + background_area->width)
++                           : (gdouble) background_area->x;
++                  x0 = seam_x - 16.0;
++                  x1 = seam_x + 120.0;
++                }
++
++              grad = cairo_pattern_create_linear (x0, 0.0, x1, 0.0);
++              for (i = 0; i < 5; i++)
++                {
++                  gdouble w = weights[i];
++                  if (has_bg)
++                    {
++                      gdouble a  = (1.0 - w) * bg_rgba.alpha + w * state_rgba.alpha;
++                      gdouble pr = (1.0 - w) * (bg_rgba.red * bg_rgba.alpha) + w * (state_rgba.red * state_rgba.alpha);
++                      gdouble pg = (1.0 - w) * (bg_rgba.green * bg_rgba.alpha) + w * (state_rgba.green * state_rgba.alpha);
++                      gdouble pb = (1.0 - w) * (bg_rgba.blue * bg_rgba.alpha) + w * (state_rgba.blue * state_rgba.alpha);
++                      gdouble r  = (a > 1e-6) ? (pr / a) : 0.0;
++                      gdouble g  = (a > 1e-6) ? (pg / a) : 0.0;
++                      gdouble b  = (a > 1e-6) ? (pb / a) : 0.0;
++                      cairo_pattern_add_color_stop_rgba (grad, stops[i], r, g, b, a);
++                    }
++                  else
++                    {
++                      cairo_pattern_add_color_stop_rgba (grad, stops[i],
++                                                         state_rgba.red, state_rgba.green, state_rgba.blue,
++                                                         state_rgba.alpha * w);
++                    }
++                }
++              cairo_set_source (cr, grad);
++              cairo_paint (cr);
++              cairo_pattern_destroy (grad);
++            }
++          else
++            {
++              gdk_cairo_set_source_rgba (cr, &state_rgba);
++              cairo_paint (cr);
++            }
++        }
++      else if (has_bg)
++        {
++          gdk_cairo_set_source_rgba (cr, &bg_rgba);
++          cairo_paint (cr);
++        }
++
++      g_free (highlight_color);
++      cairo_restore (cr);
++      return;
 +    }
-+  else if (G_LIKELY (rounded_corners))
++
+   cairo_save (cr);
+ 
++  context = gtk_widget_get_style_context (widget);
++
+   if (G_LIKELY (rounded_corners))
      {
        /* determine radius & the side to draw the rounded corners */
-       thunar_util_determine_corner_properties (widget, cell,
-@@ -1039,38 +1083,128 @@
+@@ -1039,38 +1217,68 @@
  
    if (G_UNLIKELY (highlight_color != NULL))
      {
@@ -245,8 +385,7 @@ diff -ruN orig/thunar/thunar-util.c mod/thunar/thunar-util.c
 +   * selected item's color. To distinguish between highlighted & non highlighted files, the background
 +   * area of icon renderer is left untouched if it already has a highlight color.
     **/
--  if (G_UNLIKELY (color_selected && !(THUNAR_IS_ICON_RENDERER (cell) && highlight_color != NULL)))
-+  if (G_UNLIKELY (!is_tree_view && color_selected && !(THUNAR_IS_ICON_RENDERER (cell) && highlight_color != NULL)))
+   if (G_UNLIKELY (color_selected && !(THUNAR_IS_ICON_RENDERER (cell) && highlight_color != NULL)))
      {
 -      context = gtk_widget_get_style_context (widget);
        if (window_is_backdrop)
@@ -278,9 +417,6 @@ diff -ruN orig/thunar/thunar-util.c mod/thunar/thunar-util.c
  
    if (G_LIKELY (color != NULL))
      {
--      gdk_cairo_set_source_rgba (cr, color);
--      gdk_rgba_free (color);
--      cairo_paint_with_alpha (cr, window_is_backdrop ? ALPHA_BACKDROP : ALPHA_FOCUSED);
 +      gdouble paint_alpha;
 +
 +      if (use_color_alpha)
@@ -294,74 +430,15 @@ diff -ruN orig/thunar/thunar-util.c mod/thunar/thunar-util.c
 +          else if (!window_is_backdrop && gtk_style_context_lookup_color (context, "kanso_thunar_highlight_alpha", &highlight_alpha_rgba))
 +            paint_alpha = highlight_alpha_rgba.alpha;
 +          else
-+            paint_alpha = window_is_backdrop ? 0.10 : 0.15;
++            paint_alpha = window_is_backdrop ? 0.16 : 0.25;
 +        }
 +      else
 +        paint_alpha = window_is_backdrop ? ALPHA_BACKDROP : ALPHA_FOCUSED;
 +
-+      if (is_tree_view && color_selected && is_custom_highlight && (THUNAR_IS_ICON_RENDERER (cell) || is_name_renderer))
-+        {
-+          gboolean         is_rtl = (gtk_widget_get_direction (widget) == GTK_TEXT_DIR_RTL);
-+          gdouble          seam_x;
-+          gdouble          x0, x1;
-+          gdouble          alpha = color->alpha * paint_alpha;
-+          cairo_pattern_t *grad;
-+
-+          if (is_rtl)
-+            {
-+              seam_x = THUNAR_IS_ICON_RENDERER (cell)
-+                       ? (gdouble) background_area->x
-+                       : (gdouble) (background_area->x + background_area->width);
-+              x0 = seam_x + 16.0;
-+              x1 = seam_x - 120.0;
-+            }
-+          else
-+            {
-+              seam_x = THUNAR_IS_ICON_RENDERER (cell)
-+                       ? (gdouble) (background_area->x + background_area->width)
-+                       : (gdouble) background_area->x;
-+              x0 = seam_x - 16.0;
-+              x1 = seam_x + 120.0;
-+            }
-+
-+          grad = cairo_pattern_create_linear (x0, 0.0, x1, 0.0);
-+          cairo_pattern_add_color_stop_rgba (grad, 0.00, color->red, color->green, color->blue, alpha);
-+          cairo_pattern_add_color_stop_rgba (grad, 0.25, color->red, color->green, color->blue, alpha * 0.84375);
-+          cairo_pattern_add_color_stop_rgba (grad, 0.50, color->red, color->green, color->blue, alpha * 0.50);
-+          cairo_pattern_add_color_stop_rgba (grad, 0.75, color->red, color->green, color->blue, alpha * 0.15625);
-+          cairo_pattern_add_color_stop_rgba (grad, 1.00, color->red, color->green, color->blue, 0.0);
-+          cairo_set_source (cr, grad);
-+          cairo_paint (cr);
-+          cairo_pattern_destroy (grad);
-+          gdk_rgba_free (color);
-+        }
-+      else
-+        {
-+          gdk_cairo_set_source_rgba (cr, color);
-+          gdk_rgba_free (color);
-+          cairo_paint_with_alpha (cr, paint_alpha);
-+        }
-+
-+      /* Preserve CSS hover feedback over unselected custom-highlighted rows in Details view */
-+      if (is_tree_view && color_prelit && !color_selected)
-+        {
-+          GtkStateFlags prelit_state = (gtk_style_context_get_state (context)
-+                                        & ~(GTK_STATE_FLAG_SELECTED | GTK_STATE_FLAG_DROP_ACTIVE))
-+                                       | GTK_STATE_FLAG_PRELIGHT;
-+          if (window_is_backdrop)
-+            prelit_state |= GTK_STATE_FLAG_BACKDROP;
-+          else
-+            prelit_state &= ~GTK_STATE_FLAG_BACKDROP;
-+
-+          gtk_style_context_save (context);
-+          gtk_style_context_set_state (context, prelit_state);
-+          gtk_render_background (context, cr,
-+                                 background_area->x,
-+                                 background_area->y,
-+                                 background_area->width,
-+                                 background_area->height);
-+          gtk_style_context_restore (context);
-+        }
+       gdk_cairo_set_source_rgba (cr, color);
+       gdk_rgba_free (color);
+-      cairo_paint_with_alpha (cr, window_is_backdrop ? ALPHA_BACKDROP : ALPHA_FOCUSED);
++      cairo_paint_with_alpha (cr, paint_alpha);
      }
  
    g_free (highlight_color);

@@ -1,0 +1,1 @@
+- **Thunar:** Render both hover and selection highlights in Details view with a smooth horizontal gradient across the icon and Name cells that fades into the folder/file's user-applied background color (or into transparency when no background color is set).

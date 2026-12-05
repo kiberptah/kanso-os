@@ -272,10 +272,12 @@ class TestKansoThemeToggle(unittest.TestCase):
         self.assertIn("background-image: image(alpha(@kanso_accent, 0.25));", gtk3_css)
         self.assertIn("color: @kanso_fg;", gtk3_css)
 
-        # Translucent selection tokens shared with patched Thunar Icon/Compact views
+        # Translucent selection & hover tokens shared with patched Thunar views
         self.assertIn("@define-color kanso_thunar_selected_bg          alpha(@kanso_accent, 0.22);", gtk3_css)
         self.assertIn("@define-color kanso_thunar_selected_hover_bg    alpha(@kanso_accent, 0.25);", gtk3_css)
         self.assertIn("@define-color kanso_thunar_selected_bg_backdrop alpha(@kanso_accent, 0.14);", gtk3_css)
+        self.assertIn("@define-color kanso_thunar_hover_bg             alpha(@kanso_accent, 0.20);", gtk3_css)
+        self.assertIn("@define-color kanso_thunar_hover_bg_backdrop    alpha(@kanso_accent, 0.12);", gtk3_css)
 
         # Translucent alpha multipliers for user-applied folder/file highlight backgrounds
         self.assertIn("@define-color kanso_thunar_highlight_alpha          rgba(0, 0, 0, 0.25);", gtk3_css)
@@ -301,6 +303,7 @@ class TestKansoThemeToggle(unittest.TestCase):
         self.assertIn("thunar_window_queue_redraw", patch_text)
         self.assertIn("kanso-is-name-renderer", patch_text)
         self.assertIn("cairo_pattern_create_linear", patch_text)
+        self.assertIn("kanso_thunar_hover_bg", patch_text)
         self.assertIn("PANGO_WEIGHT_BOLD", patch_text)
 
     def test_default_thunar_settings(self) -> None:
