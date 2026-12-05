@@ -1,0 +1,1 @@
+- Align Foot terminal background opacity (`alpha=0.50`) with `@kanso_bg` and `pixdecor` window headers by removing the `+0.06` Foot-specific opacity offset in `kanso-settings-core` and updating the default Foot dark/light palettes.

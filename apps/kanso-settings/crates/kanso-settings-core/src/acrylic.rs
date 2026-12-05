@@ -988,13 +988,13 @@ pub fn apply_acrylic_config(
         }
     }
 
-    // 4. Keep Foot terminal background alpha synced (1.00 in Performance / opaque mode)
+    // 4. Keep Foot terminal background alpha synced with Glass Surface Opacity (1.00 in opaque mode)
     let foot_alpha = if bg_alpha >= 0.995 {
         1.00
     } else if bg_alpha <= 0.005 {
         0.00
     } else {
-        (bg_alpha + 0.06).clamp(0.00, 0.99)
+        bg_alpha.clamp(0.00, 0.99)
     };
     for (foot_path, section) in [
         (paths.foot_theme_dark(), "colors-dark"),
@@ -2557,7 +2557,7 @@ mod tests {
         fs::write(paths.theme_state(), "dark\n").unwrap();
         fs::write(paths.tokens_dark_css(), "").unwrap();
         fs::write(paths.tokens_light_css(), "").unwrap();
-        fs::write(paths.foot_theme_dark(), "[colors-dark]\nalpha=0.56\n").unwrap();
+        fs::write(paths.foot_theme_dark(), "[colors-dark]\nalpha=0.50\n").unwrap();
 
         let mut cfg = AcrylicConfig::kanso_default(ThemeMode::Dark);
         cfg.surface_opacity = 0.0;
