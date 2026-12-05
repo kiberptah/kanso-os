@@ -1,0 +1,1 @@
+- **Thunar:** Immediately redraw open Thunar windows when clicking Apply or Reset in Properties -> Highlight so folder/file highlight changes appear live without closing the dialog.

@@ -14,7 +14,7 @@ This directory contains:
   * `kanso-prompter/` — Packages `apps/kanso-prompter/` (standalone D-Bus-activated GTK3/Rust `org.gnome.keyring.SystemPrompter` for `oo7-daemon`).
   * `kanso-settings/` — Packages `apps/kanso-settings/` (Stage 5).
   * `kanso-switcher/` — Packages `apps/kanso-switcher/` (horizontal rounded-preview GTK3/`gtk-layer-shell`/Rust Alt+Tab window switcher).
-  * `thunar/` — Arch official `thunar` (`4.20.10-1.2`) PKGBUILD + `row-highlight-spacing.patch` (preserves GTK3 CSS translucent selections and `border-bottom` row gaps alongside semi-transparent user-applied per-folder highlight colors in Details, Icon, and Compact views).
+  * `thunar/` — Arch official `thunar` (`4.20.10-1.3`) PKGBUILD + `row-highlight-spacing.patch` (preserves GTK3 CSS translucent selections and `border-bottom` row gaps alongside semi-transparent user-applied per-folder highlight colors with instant apply/reset redraws in Details, Icon, and Compact views).
   * `ttf-google-sans/` — Packages the official Google Fonts OFL `Google Sans` variable font family (`v14.000`).
 
 Every `target` package built here must pass `scripts/check-pkg-deps.sh` (zero GNOME/KDE dependency bleed).

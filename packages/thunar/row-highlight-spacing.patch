@@ -1,7 +1,40 @@
 diff -ruN orig/thunar/thunar-properties-dialog.c mod/thunar/thunar-properties-dialog.c
 --- orig/thunar/thunar-properties-dialog.c	2026-09-12 02:22:23.000000000 -0400
-+++ mod/thunar/thunar-properties-dialog.c	2026-12-05 04:08:03.662502092 -0500
-@@ -2166,20 +2166,44 @@
++++ mod/thunar/thunar-properties-dialog.c	2026-12-05 04:32:45.977922308 -0500
+@@ -51,6 +51,7 @@
+ #include "thunar/thunar-properties-dialog.h"
+ #include "thunar/thunar-size-label.h"
+ #include "thunar/thunar-util.h"
++#include "thunar/thunar-window.h"
+ 
+ #include <exo/exo.h>
+ #include <gdk/gdkkeysyms.h>
+@@ -1992,14 +1993,21 @@
+ _make_highlight_buttons_sensitive (gpointer data)
+ {
+   ThunarPropertiesDialog *dialog = THUNAR_PROPERTIES_DIALOG (data);
++  ThunarApplication      *application;
++  GList                  *windows;
++  GList                  *lp;
+ 
+   gtk_widget_set_sensitive (dialog->highlight_buttons, TRUE);
+   gtk_spinner_stop (GTK_SPINNER (dialog->highlighting_spinner));
+   gtk_widget_hide (dialog->highlighting_spinner);
+ 
+-  /* FIXME: this slows things down & is it required ? because the view is correctly updated */
+-  /* but without this the cells won't refresh unless we hover over it or scroll or select the window */
+-  // thunar_properties_dialog_reload (dialog);
++  /* redraw all Thunar windows immediately so highlight apply/reset takes effect without closing the dialog */
++  application = thunar_application_get ();
++  windows = thunar_application_get_windows (application);
++  for (lp = windows; lp != NULL; lp = lp->next)
++    thunar_window_queue_redraw (lp->data);
++  g_list_free (windows);
++  g_object_unref (application);
+ 
+   thunar_properties_dialog_update_apply_button (dialog);
+ 
+@@ -2166,20 +2174,44 @@
  {
    GtkCssProvider *provider = gtk_css_provider_new ();
    gchar          *css_data = NULL;
@@ -24,7 +57,7 @@ diff -ruN orig/thunar/thunar-properties-dialog.c mod/thunar/thunar-properties-di
 +        {
 +          GtkStyleContext *context = gtk_widget_get_style_context (dialog->example_box);
 +          GdkRGBA          highlight_alpha_rgba;
-+          gdouble          highlight_alpha = 0.44;
++          gdouble          highlight_alpha = 0.15;
 +
 +          if (gtk_style_context_lookup_color (context, "kanso_thunar_highlight_alpha", &highlight_alpha_rgba))
 +            highlight_alpha = highlight_alpha_rgba.alpha;
@@ -52,7 +85,7 @@ diff -ruN orig/thunar/thunar-properties-dialog.c mod/thunar/thunar-properties-di
  
 diff -ruN orig/thunar/thunar-standard-view.c mod/thunar/thunar-standard-view.c
 --- orig/thunar/thunar-standard-view.c	2026-09-12 02:22:23.000000000 -0400
-+++ mod/thunar/thunar-standard-view.c	2026-12-05 04:05:56.530074040 -0500
++++ mod/thunar/thunar-standard-view.c	2026-12-05 04:31:56.511170640 -0500
 @@ -4772,13 +4772,16 @@
        -1, NULL);
      }
@@ -75,7 +108,7 @@ diff -ruN orig/thunar/thunar-standard-view.c mod/thunar/thunar-standard-view.c
  
 diff -ruN orig/thunar/thunar-util.c mod/thunar/thunar-util.c
 --- orig/thunar/thunar-util.c	2026-09-12 02:22:23.000000000 -0400
-+++ mod/thunar/thunar-util.c	2026-12-05 04:08:03.659502060 -0500
++++ mod/thunar/thunar-util.c	2026-12-05 04:32:45.993922213 -0500
 @@ -1013,7 +1013,11 @@
    GdkRGBA         *color = NULL;
    GdkRGBA          highlight_color_rgba;
@@ -209,7 +242,7 @@ diff -ruN orig/thunar/thunar-util.c mod/thunar/thunar-util.c
 +          else if (!window_is_backdrop && gtk_style_context_lookup_color (context, "kanso_thunar_highlight_alpha", &highlight_alpha_rgba))
 +            paint_alpha = highlight_alpha_rgba.alpha;
 +          else
-+            paint_alpha = window_is_backdrop ? 0.28 : 0.44;
++            paint_alpha = window_is_backdrop ? 0.10 : 0.15;
 +        }
 +      else
 +        paint_alpha = window_is_backdrop ? ALPHA_BACKDROP : ALPHA_FOCUSED;
