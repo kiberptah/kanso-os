@@ -1,0 +1,218 @@
+diff -ruN sfwbar-orig/src/gui/bar.c sfwbar-1.0_beta17/src/gui/bar.c
+--- sfwbar-orig/src/gui/bar.c	2026-12-05 04:15:47.388633807 -0500
++++ sfwbar-1.0_beta17/src/gui/bar.c	2026-12-05 04:16:43.892730316 -0500
+@@ -55,9 +55,61 @@
+ 
+ static GHashTable *bar_list;
+ static gint bar_count;
++static gboolean bar_launcher_overlay_active;
+ static GtkCssProvider *bar_live_resize_provider;
+ extern GtkApplication *application;
+ 
++static void bar_apply_effective_layer ( GtkWidget *self )
++{
++  BarPrivate *priv;
++  GtkLayerShellLayer target;
++
++  g_return_if_fail(IS_BAR(self));
++  priv = bar_get_instance_private(BAR(self));
++  target = bar_launcher_overlay_active ?
++      GTK_LAYER_SHELL_LAYER_OVERLAY : priv->layer;
++
++#if GTK_LAYER_VER_MINOR > 5 || GTK_LAYER_VER_MAJOR > 0
++  if(target != gtk_layer_get_layer(GTK_WINDOW(self)))
++#endif
++  {
++    gtk_layer_set_layer(GTK_WINDOW(self), target);
++    if(gtk_widget_get_visible(self))
++      gtk_widget_queue_draw(self);
++  }
++}
++
++void bar_set_launcher_overlay ( gboolean active )
++{
++  GHashTableIter iter;
++  gpointer key, val;
++
++  active = !!active;
++  if(bar_launcher_overlay_active == active)
++    return;
++  bar_launcher_overlay_active = active;
++
++  if(!bar_list)
++    return;
++
++  g_hash_table_iter_init(&iter, bar_list);
++  while(g_hash_table_iter_next(&iter, &key, &val))
++  {
++    if(IS_BAR(val))
++    {
++      BarPrivate *priv = bar_get_instance_private(BAR(val));
++      GList *child;
++
++      bar_apply_effective_layer(GTK_WIDGET(val));
++      for(child = priv->mirror_children; child; child = g_list_next(child))
++      {
++        if(IS_BAR(child->data))
++          bar_apply_effective_layer(GTK_WIDGET(child->data));
++      }
++    }
++  }
++}
++
+ enum {
+   BAR_SIGNAL_GEOMETRY_CHANGED,
+   BAR_N_SIGNALS
+@@ -1721,10 +1773,7 @@
+   {
+     case BAR_LAYER:
+       priv->layer = g_value_get_enum(value);
+-#if GTK_LAYER_VER_MINOR > 5 || GTK_LAYER_VER_MAJOR > 0
+-      if(priv->layer != gtk_layer_get_layer(GTK_WINDOW(self)))
+-#endif
+-        gtk_layer_set_layer(GTK_WINDOW(self), priv->layer);
++      bar_apply_effective_layer(GTK_WIDGET(self));
+       break;
+     case BAR_MARGIN:
+       priv->margin = g_value_get_int(value);
+@@ -2108,6 +2157,7 @@
+     priv->layer = GTK_LAYER_SHELL_LAYER_OVERLAY;
+   else
+     priv->layer = GTK_LAYER_SHELL_LAYER_TOP;
++  bar_apply_effective_layer(self);
+ 
+ }
+ 
+@@ -2376,7 +2426,8 @@
+ #else
+   gtk_layer_set_keyboard_interactivity(GTK_WINDOW(self), FALSE);
+ #endif
+-  gtk_layer_set_layer(GTK_WINDOW(self), GTK_LAYER_SHELL_LAYER_TOP);
++  priv->layer = GTK_LAYER_SHELL_LAYER_TOP;
++  bar_apply_effective_layer(self);
+   gtk_layer_set_monitor(GTK_WINDOW(self), priv->current_monitor);
+   bar_style_updated(self);
+   bartooltip_attach_bar(self);
+diff -ruN sfwbar-orig/src/gui/bar.h sfwbar-1.0_beta17/src/gui/bar.h
+--- sfwbar-orig/src/gui/bar.h	2026-12-05 04:15:47.383323312 -0500
++++ sfwbar-1.0_beta17/src/gui/bar.h	2026-12-05 04:16:16.668472971 -0500
+@@ -103,6 +103,7 @@
+ GHashTable *bar_get_list ( void );
+ void bar_set_monitor ( GtkWidget *, const gchar * );
+ void bar_set_layer ( GtkWidget *, const gchar * );
++void bar_set_launcher_overlay ( gboolean active );
+ void bar_set_size ( GtkWidget *, const gchar * );
+ void bar_set_exclusive_zone ( GtkWidget *, const gchar * );
+ gchar *bar_get_output ( GtkWidget * );
+diff -ruN sfwbar-orig/src/ipc/wayfire-workspaces.c sfwbar-1.0_beta17/src/ipc/wayfire-workspaces.c
+--- sfwbar-orig/src/ipc/wayfire-workspaces.c	2026-12-05 04:15:47.390077481 -0500
++++ sfwbar-1.0_beta17/src/ipc/wayfire-workspaces.c	2026-12-05 04:16:59.572877979 -0500
+@@ -20,6 +20,7 @@
+ #include <unistd.h>
+ #include "wintree.h"
+ #include "workspace.h"
++#include "gui/bar.h"
+ #include "util/json.h"
+ #include "ipc/wayfire-workspaces.h"
+ 
+@@ -1022,6 +1023,52 @@
+     workspace_change_focus(WF_WS_ID(wset->index, wset->x, wset->y));
+ }
+ 
++static GHashTable *wf_launcher_views = NULL;
++
++static gboolean wf_ws_is_launcher_app_id ( const gchar *app_id )
++{
++  return app_id && (!g_strcmp0(app_id, "kanso-launcher") ||
++      !g_strcmp0(app_id, "kanso-launcher-backdrop"));
++}
++
++static void wf_ws_sync_launcher_overlay ( void )
++{
++  gboolean active = wf_launcher_views &&
++      g_hash_table_size(wf_launcher_views) > 0;
++  bar_set_launcher_overlay(active);
++}
++
++static void wf_ws_track_launcher_view ( struct json_object *view_obj,
++    gboolean mapped )
++{
++  gint id;
++  const gchar *app_id;
++
++  if(!view_obj || !json_object_is_type(view_obj, json_type_object))
++    return;
++
++  id = (gint)json_int_by_name(view_obj, "id", -1);
++  if(id < 0)
++    return;
++
++  if(!mapped)
++  {
++    if(wf_launcher_views &&
++        g_hash_table_remove(wf_launcher_views, GINT_TO_POINTER(id)))
++      wf_ws_sync_launcher_overlay();
++    return;
++  }
++
++  app_id = json_string_by_name(view_obj, "app-id");
++  if(!wf_ws_is_launcher_app_id(app_id))
++    return;
++
++  if(!wf_launcher_views)
++    wf_launcher_views = g_hash_table_new(g_direct_hash, g_direct_equal);
++  if(g_hash_table_add(wf_launcher_views, GINT_TO_POINTER(id)))
++    wf_ws_sync_launcher_overlay();
++}
++
+ static void wf_ws_dispatch_event ( struct json_object *json )
+ {
+   const gchar *event;
+@@ -1074,12 +1121,14 @@
+ 
+   if(!g_strcmp0(event, "view-unmapped"))
+   {
++    wf_ws_track_launcher_view(view_obj, FALSE);
+     wf_view_remove_by_id((gint)json_int_by_name(view_obj, "id", -1));
+     return;
+   }
+ 
+   if(!g_strcmp0(event, "view-mapped"))
+   {
++    wf_ws_track_launcher_view(view_obj, TRUE);
+     if(wf_view_upsert(view_obj, TRUE, TRUE))
+       wf_ws_schedule_sync();
+     return;
+@@ -1150,6 +1199,11 @@
+ 
+ static void wf_ws_close_event_socket ( void )
+ {
++  if(wf_launcher_views)
++  {
++    g_hash_table_remove_all(wf_launcher_views);
++    wf_ws_sync_launcher_overlay();
++  }
+   if(event_watch_id)
+   {
+     g_source_remove(event_watch_id);
+@@ -1413,13 +1467,18 @@
+     json_object_put(json);
+   }
+ 
+-  /* 4. Bootstrap mapped toplevel views */
++  /* 4. Bootstrap mapped toplevel views and any currently open launcher */
+   if(wf_ws_send_req(event_fd, "window-rules/list-views", NULL) &&
+       (json = wf_ws_recv_blocking(event_fd)))
+   {
+     if(json_object_is_type(json, json_type_array))
+       for(i = 0; i < (gint)json_object_array_length(json); i++)
+-        wf_view_upsert(json_object_array_get_idx(json, i), TRUE, TRUE);
++      {
++        struct json_object *v = json_object_array_get_idx(json, i);
++        if(json_bool_by_name(v, "mapped", FALSE))
++          wf_ws_track_launcher_view(v, TRUE);
++        wf_view_upsert(v, TRUE, TRUE);
++      }
+     json_object_put(json);
+   }
+ 
