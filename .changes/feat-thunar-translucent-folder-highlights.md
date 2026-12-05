@@ -1,0 +1,1 @@
+- **Thunar:** Render user-applied folder/file highlight backgrounds semi-transparently (44% alpha focused, 28% backdrop, themeable via `kanso_thunar_highlight_alpha` / `kanso_thunar_highlight_alpha_backdrop` in GTK3 CSS) across Details, Icon, and Compact views as well as the Properties -> Highlight preview box.

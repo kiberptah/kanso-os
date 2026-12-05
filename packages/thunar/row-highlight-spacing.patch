@@ -1,6 +1,58 @@
+diff -ruN orig/thunar/thunar-properties-dialog.c mod/thunar/thunar-properties-dialog.c
+--- orig/thunar/thunar-properties-dialog.c	2026-09-12 02:22:23.000000000 -0400
++++ mod/thunar/thunar-properties-dialog.c	2026-12-05 04:08:03.662502092 -0500
+@@ -2166,20 +2166,44 @@
+ {
+   GtkCssProvider *provider = gtk_css_provider_new ();
+   gchar          *css_data = NULL;
++  gchar          *effective_bg = NULL;
++  const gchar    *bg_css = NULL;
+ 
+   _thunar_return_if_fail (THUNAR_IS_PROPERTIES_DIALOG (dialog));
+ 
+   gtk_widget_reset_style (dialog->example_box);
+ 
+-  if (background != NULL && foreground != NULL)
+-    css_data = g_strdup_printf ("#example { background-color: %s; color: %s; }", background, foreground);
+-  else if (background != NULL)
+-    css_data = g_strdup_printf ("#example { background-color: %s; }", background);
++  if (background != NULL)
++    {
++      GdkRGBA bg_rgba;
++
++      if (gdk_rgba_parse (&bg_rgba, background))
++        {
++          GtkStyleContext *context = gtk_widget_get_style_context (dialog->example_box);
++          GdkRGBA          highlight_alpha_rgba;
++          gdouble          highlight_alpha = 0.44;
++
++          if (gtk_style_context_lookup_color (context, "kanso_thunar_highlight_alpha", &highlight_alpha_rgba))
++            highlight_alpha = highlight_alpha_rgba.alpha;
++
++          bg_rgba.alpha *= highlight_alpha;
++          effective_bg = gdk_rgba_to_string (&bg_rgba);
++        }
++    }
++
++  bg_css = effective_bg != NULL ? effective_bg : background;
++
++  if (bg_css != NULL && foreground != NULL)
++    css_data = g_strdup_printf ("#example { background-color: %s; color: %s; }", bg_css, foreground);
++  else if (bg_css != NULL)
++    css_data = g_strdup_printf ("#example { background-color: %s; }", bg_css);
+   else if (foreground != NULL)
+     css_data = g_strdup_printf ("#example { color: %s; }", foreground);
+   else
+     css_data = g_strdup_printf ("#example { color: inherit; background-color: inherit; }");
+ 
++  g_free (effective_bg);
++
+   if (css_data == NULL)
+     return;
+ 
 diff -ruN orig/thunar/thunar-standard-view.c mod/thunar/thunar-standard-view.c
 --- orig/thunar/thunar-standard-view.c	2026-09-12 02:22:23.000000000 -0400
-+++ mod/thunar/thunar-standard-view.c	2026-12-03 16:28:19.118615346 -0500
++++ mod/thunar/thunar-standard-view.c	2026-12-05 04:05:56.530074040 -0500
 @@ -4772,13 +4772,16 @@
        -1, NULL);
      }
@@ -23,8 +75,8 @@ diff -ruN orig/thunar/thunar-standard-view.c mod/thunar/thunar-standard-view.c
  
 diff -ruN orig/thunar/thunar-util.c mod/thunar/thunar-util.c
 --- orig/thunar/thunar-util.c	2026-09-12 02:22:23.000000000 -0400
-+++ mod/thunar/thunar-util.c	2026-12-03 16:28:19.936631745 -0500
-@@ -1013,7 +1013,10 @@
++++ mod/thunar/thunar-util.c	2026-12-05 04:08:03.659502060 -0500
+@@ -1013,7 +1013,11 @@
    GdkRGBA         *color = NULL;
    GdkRGBA          highlight_color_rgba;
    gboolean         color_selected = (flags & GTK_CELL_RENDERER_SELECTED) != 0;
@@ -32,10 +84,11 @@ diff -ruN orig/thunar/thunar-util.c mod/thunar/thunar-util.c
 +  gboolean         is_tree_view = GTK_IS_TREE_VIEW (widget);
    gboolean         rounded_corners;
 +  gboolean         use_color_alpha = FALSE;
++  gboolean         is_custom_highlight = FALSE;
    gchar           *highlight_color;
    gdouble          radius = 0.0;
    gint             side = DRAW_ON_ALL_SIDES;
-@@ -1025,9 +1028,47 @@
+@@ -1025,9 +1029,47 @@
                  "rounded-corners", &rounded_corners,
                  NULL);
  
@@ -84,14 +137,17 @@ diff -ruN orig/thunar/thunar-util.c mod/thunar/thunar-util.c
      {
        /* determine radius & the side to draw the rounded corners */
        thunar_util_determine_corner_properties (widget, cell,
-@@ -1039,27 +1080,35 @@
+@@ -1039,38 +1081,89 @@
  
    if (G_UNLIKELY (highlight_color != NULL))
      {
 -      gdk_rgba_parse (&highlight_color_rgba, highlight_color);
 -      color = gdk_rgba_copy (&highlight_color_rgba);
 +      if (gdk_rgba_parse (&highlight_color_rgba, highlight_color))
-+        color = gdk_rgba_copy (&highlight_color_rgba);
++        {
++          color = gdk_rgba_copy (&highlight_color_rgba);
++          is_custom_highlight = TRUE;
++        }
      }
  
 -  /* check the state of our window (active/backdrop) */
@@ -134,11 +190,30 @@ diff -ruN orig/thunar/thunar-util.c mod/thunar/thunar-util.c
  
        if (color)
          gdk_rgba_free (color);
-@@ -1068,9 +1117,31 @@
+       color = gdk_rgba_copy (&highlight_color_rgba);
++      is_custom_highlight = FALSE;
+     }
  
    if (G_LIKELY (color != NULL))
      {
-+      gdouble paint_alpha = use_color_alpha ? 1.0 : (window_is_backdrop ? ALPHA_BACKDROP : ALPHA_FOCUSED);
++      gdouble paint_alpha;
++
++      if (use_color_alpha)
++        paint_alpha = 1.0;
++      else if (is_custom_highlight)
++        {
++          GdkRGBA highlight_alpha_rgba;
++
++          if (window_is_backdrop && gtk_style_context_lookup_color (context, "kanso_thunar_highlight_alpha_backdrop", &highlight_alpha_rgba))
++            paint_alpha = highlight_alpha_rgba.alpha;
++          else if (!window_is_backdrop && gtk_style_context_lookup_color (context, "kanso_thunar_highlight_alpha", &highlight_alpha_rgba))
++            paint_alpha = highlight_alpha_rgba.alpha;
++          else
++            paint_alpha = window_is_backdrop ? 0.28 : 0.44;
++        }
++      else
++        paint_alpha = window_is_backdrop ? ALPHA_BACKDROP : ALPHA_FOCUSED;
++
        gdk_cairo_set_source_rgba (cr, color);
        gdk_rgba_free (color);
 -      cairo_paint_with_alpha (cr, window_is_backdrop ? ALPHA_BACKDROP : ALPHA_FOCUSED);

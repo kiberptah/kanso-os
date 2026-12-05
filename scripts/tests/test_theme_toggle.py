@@ -277,6 +277,10 @@ class TestKansoThemeToggle(unittest.TestCase):
         self.assertIn("@define-color kanso_thunar_selected_hover_bg    alpha(@kanso_accent, 0.50);", gtk3_css)
         self.assertIn("@define-color kanso_thunar_selected_bg_backdrop alpha(@kanso_accent, 0.28);", gtk3_css)
 
+        # Translucent alpha multipliers for user-applied folder/file highlight backgrounds
+        self.assertIn("@define-color kanso_thunar_highlight_alpha          rgba(0, 0, 0, 0.44);", gtk3_css)
+        self.assertIn("@define-color kanso_thunar_highlight_alpha_backdrop rgba(0, 0, 0, 0.28);", gtk3_css)
+
         # Row spacing & 1px transparent gap between adjacent hover/selection highlights
         self.assertIn("-GtkTreeView-vertical-separator: 3;", gtk3_css)
         self.assertIn(".thunar .standard-view treeview.view:selected:not(:drop(active))", gtk3_css)
@@ -289,7 +293,11 @@ class TestKansoThemeToggle(unittest.TestCase):
             encoding="utf-8"
         )
         self.assertIn('name="misc-highlighting-enabled" type="bool" value="true"', thunar_xml)
-        self.assertTrue((REPO_ROOT / "packages" / "thunar" / "row-highlight-spacing.patch").is_file())
+        patch_path = REPO_ROOT / "packages" / "thunar" / "row-highlight-spacing.patch"
+        self.assertTrue(patch_path.is_file())
+        patch_text = patch_path.read_text(encoding="utf-8")
+        self.assertIn("kanso_thunar_highlight_alpha", patch_text)
+        self.assertIn("kanso_thunar_highlight_alpha_backdrop", patch_text)
 
     def test_default_thunar_settings(self) -> None:
         thunar_xml = SKEL_DIR / ".config" / "xfce4" / "xfconf" / "xfce-perchannel-xml" / "thunar.xml"
