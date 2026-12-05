@@ -5,7 +5,7 @@ use crate::pinned_ui::{
     draw_pinned_grid_overlay, IconCache, PinnedDragState, PinnedTileWidget,
 };
 use crate::style::{create_provider, reload_provider, AppliedStyleState};
-use gtk::cairo::Operator;
+use gtk::cairo::{Operator, RectangleInt, Region};
 use gtk::gdk::keys::constants as keys;
 use gtk::gdk::{Display, EventMask, Gravity, Monitor, Rectangle, Screen, ScrollDirection};
 use gtk::gio::prelude::{FileExt, FileMonitorExt};
@@ -38,7 +38,7 @@ use kanso_launcher_core::power::{
 use kanso_launcher_core::provider::LauncherIndex;
 use kanso_launcher_core::taskbar::{
     interpolate_slide_progress, load_taskbar_hints, resolve_anchor_geometry, AnchorGeometry,
-    SlideSpec,
+    SlideSpec, SurfaceRect,
 };
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashSet};
@@ -149,6 +149,7 @@ struct LauncherDaemon {
     refresh_debounce_source: Option<glib::SourceId>,
     post_hide_source: Option<glib::SourceId>,
     slide: SlideAnimation,
+    last_backdrop_input_shape: Option<(i32, i32, SurfaceRect)>,
 
     // Pinned board state
     pinned_metrics: PinnedBoardMetrics,
@@ -458,6 +459,7 @@ impl LauncherDaemon {
             refresh_debounce_source: None,
             post_hide_source: None,
             slide: SlideAnimation::new(initial_slide_spec),
+            last_backdrop_input_shape: None,
             pinned_metrics,
             pinned_canvas_height: initial_canvas_h,
             pinned_tiles: Vec::new(),
@@ -555,11 +557,45 @@ impl LauncherDaemon {
         // Clicking outside on the transparent backdrop closes the launcher cleanly.
         {
             let daemon_ref = Rc::clone(daemon);
-            d.backdrop.connect_button_press_event(move |_, _| {
+            d.backdrop.connect_button_press_event(move |_, ev| {
                 if let Ok(mut state) = daemon_ref.try_borrow_mut() {
+                    let (px, py) = ev.position();
+                    if let Some((_, _, cutout)) = state.last_backdrop_input_shape {
+                        if cutout.contains_point(px, py) {
+                            return glib::Propagation::Stop;
+                        }
+                    }
                     state.hide(false);
                 }
                 glib::Propagation::Stop
+            });
+        }
+
+        // Keep a launcher-shaped hole punched out of the backdrop's Wayland input
+        // region so the full-screen backdrop can never steal hover or click events
+        // meant for the launcher, regardless of intra-layer stacking order.
+        {
+            let daemon_ref = Rc::clone(daemon);
+            d.backdrop.connect_map(move |_| {
+                if let Ok(mut state) = daemon_ref.try_borrow_mut() {
+                    state.update_backdrop_input_region(true);
+                }
+            });
+        }
+        {
+            let daemon_ref = Rc::clone(daemon);
+            d.backdrop.connect_size_allocate(move |_, _| {
+                if let Ok(mut state) = daemon_ref.try_borrow_mut() {
+                    state.update_backdrop_input_region(false);
+                }
+            });
+        }
+        {
+            let daemon_ref = Rc::clone(daemon);
+            d.window.connect_size_allocate(move |_, _| {
+                if let Ok(mut state) = daemon_ref.try_borrow_mut() {
+                    state.update_backdrop_input_region(false);
+                }
             });
         }
 
@@ -2214,6 +2250,7 @@ impl LauncherDaemon {
                 self.slide.last_applied_margin = None;
                 self.sync_grouping_buttons();
                 self.sync_grid_toggle_button();
+                self.update_backdrop_input_region(false);
             }
         }
 
@@ -2448,6 +2485,38 @@ impl LauncherDaemon {
         self.slide.last_applied_margin = None;
         self.window.hide();
         self.backdrop.hide();
+        self.last_backdrop_input_shape = None;
+    }
+
+    fn update_backdrop_input_region(&mut self, force: bool) {
+        let backdrop_w = self.backdrop.allocated_width();
+        let backdrop_h = self.backdrop.allocated_height();
+        let win_w = self.window.allocated_width().max(self.config.width_px);
+        let win_h = self.window.allocated_height().max(self.config.height_px);
+        let Some(cutout) = self
+            .anchor
+            .backdrop_cutout_rect(backdrop_w, backdrop_h, win_w, win_h)
+        else {
+            return;
+        };
+
+        let key = (backdrop_w, backdrop_h, cutout);
+        if !force && self.last_backdrop_input_shape == Some(key) {
+            return;
+        }
+
+        let region = Region::create_rectangle(&RectangleInt::new(0, 0, backdrop_w, backdrop_h));
+        let _ = region.subtract_rectangle(&RectangleInt::new(
+            cutout.x,
+            cutout.y,
+            cutout.width,
+            cutout.height,
+        ));
+        self.backdrop.input_shape_combine_region(Some(&region));
+        self.last_backdrop_input_shape = Some(key);
+        if self.backdrop.is_mapped() {
+            self.backdrop.queue_draw();
+        }
     }
 
     fn show(&mut self, output: Option<&str>, requested_category: Option<&str>, mode: Option<&str>) {
@@ -2488,6 +2557,7 @@ impl LauncherDaemon {
         self.last_focus_auto_hide = None;
 
         self.backdrop.show();
+        self.update_backdrop_input_region(true);
 
         if layer_supported {
             let already_mapped = matches!(
@@ -2559,6 +2629,7 @@ impl LauncherDaemon {
         }
 
         self.backdrop.hide();
+        self.last_backdrop_input_shape = None;
         if layer_shell::is_supported()
             && matches!(self.slide.phase, SlidePhase::Open | SlidePhase::Opening)
         {

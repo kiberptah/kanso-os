@@ -128,6 +128,26 @@ pub fn interpolate_slide_progress(start: f64, target: f64, t: f64) -> f64 {
     (start + (target - start) * ease_out_cubic(t)).clamp(0.0, 1.0)
 }
 
+/// Axis-aligned pixel rectangle inside the usable desktop area covered by the
+/// full-screen `kanso-launcher-backdrop` layer-shell surface.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SurfaceRect {
+    pub x: i32,
+    pub y: i32,
+    pub width: i32,
+    pub height: i32,
+}
+
+impl SurfaceRect {
+    pub fn contains_point(self, px: f64, py: f64) -> bool {
+        let x0 = f64::from(self.x);
+        let y0 = f64::from(self.y);
+        let x1 = f64::from(self.x + self.width);
+        let y1 = f64::from(self.y + self.height);
+        px >= x0 && px < x1 && py >= y0 && py < y1
+    }
+}
+
 impl AnchorGeometry {
     /// Resolves the screen-edge slide trajectory for this launcher anchor geometry.
     pub fn slide_spec(&self, width_px: i32, height_px: i32) -> SlideSpec {
@@ -143,6 +163,57 @@ impl AnchorGeometry {
                 resting_margin_px: self.margin_top,
             },
         }
+    }
+
+    /// Computes the launcher window's resting rectangle inside the usable desktop
+    /// area covered by the full-screen `kanso-launcher-backdrop` surface (both use
+    /// `exclusive_zone = 0` on the same monitor). Subtracting this rectangle from
+    /// the backdrop's Wayland input region guarantees the transparent backdrop can
+    /// never intercept pointer hover or clicks meant for the launcher, even if the
+    /// compositor stacks the two same-layer surfaces in arbitrary order.
+    pub fn backdrop_cutout_rect(
+        &self,
+        backdrop_width_px: i32,
+        backdrop_height_px: i32,
+        window_width_px: i32,
+        window_height_px: i32,
+    ) -> Option<SurfaceRect> {
+        if backdrop_width_px <= 0 || backdrop_height_px <= 0 {
+            return None;
+        }
+        let win_w = window_width_px.max(0);
+        let win_h = window_height_px.max(0);
+        if win_w == 0 || win_h == 0 {
+            return None;
+        }
+
+        let raw_x = if self.anchor_right && !self.anchor_left {
+            backdrop_width_px - self.margin_right - win_w
+        } else {
+            self.margin_left
+        };
+        let raw_y = if self.anchor_bottom && !self.anchor_top {
+            backdrop_height_px - self.margin_bottom - win_h
+        } else {
+            self.margin_top
+        };
+
+        let x0 = raw_x.clamp(0, backdrop_width_px);
+        let y0 = raw_y.clamp(0, backdrop_height_px);
+        let x1 = (raw_x + win_w).clamp(0, backdrop_width_px);
+        let y1 = (raw_y + win_h).clamp(0, backdrop_height_px);
+
+        let width = x1 - x0;
+        let height = y1 - y0;
+        if width <= 0 || height <= 0 {
+            return None;
+        }
+        Some(SurfaceRect {
+            x: x0,
+            y: y0,
+            width,
+            height,
+        })
     }
 }
 
@@ -390,5 +461,100 @@ window { min-height: 69px; }
         assert!(ease_out_cubic(0.5) > 0.8);
         assert!((interpolate_slide_progress(0.5, 0.0, 0.0) - 0.5).abs() < f64::EPSILON);
         assert!((interpolate_slide_progress(0.5, 0.0, 1.0) - 0.0).abs() < f64::EPSILON);
+    }
+
+    #[test]
+    fn computes_backdrop_cutout_rect_for_all_taskbar_edges() {
+        let cfg = LauncherConfig {
+            width_px: 680,
+            height_px: 560,
+            edge_gap_px: 6,
+            ..LauncherConfig::default()
+        };
+
+        // Bottom taskbar (anchored bottom-left)
+        let bottom = resolve_anchor_geometry(
+            &cfg,
+            &TaskbarHints {
+                edge: TaskbarEdge::Bottom,
+                margin_px: 10,
+                ..TaskbarHints::default()
+            },
+        );
+        assert_eq!(
+            bottom.backdrop_cutout_rect(1920, 1036, 680, 560),
+            Some(SurfaceRect {
+                x: 10,
+                y: 470,
+                width: 680,
+                height: 560,
+            })
+        );
+
+        // Top taskbar (anchored top-left)
+        let top = resolve_anchor_geometry(
+            &cfg,
+            &TaskbarHints {
+                edge: TaskbarEdge::Top,
+                margin_px: 10,
+                ..TaskbarHints::default()
+            },
+        );
+        assert_eq!(
+            top.backdrop_cutout_rect(1920, 1036, 680, 560),
+            Some(SurfaceRect {
+                x: 10,
+                y: 6,
+                width: 680,
+                height: 560,
+            })
+        );
+
+        // Left taskbar (anchored top-left)
+        let left = resolve_anchor_geometry(
+            &cfg,
+            &TaskbarHints {
+                edge: TaskbarEdge::Left,
+                margin_px: 8,
+                ..TaskbarHints::default()
+            },
+        );
+        assert_eq!(
+            left.backdrop_cutout_rect(1872, 1080, 680, 560),
+            Some(SurfaceRect {
+                x: 6,
+                y: 8,
+                width: 680,
+                height: 560,
+            })
+        );
+
+        // Right taskbar (anchored top-right)
+        let right = resolve_anchor_geometry(
+            &cfg,
+            &TaskbarHints {
+                edge: TaskbarEdge::Right,
+                margin_px: 8,
+                ..TaskbarHints::default()
+            },
+        );
+        let right_cutout = right
+            .backdrop_cutout_rect(1872, 1080, 680, 560)
+            .expect("right cutout");
+        assert_eq!(
+            right_cutout,
+            SurfaceRect {
+                x: 1872 - 6 - 680,
+                y: 8,
+                width: 680,
+                height: 560,
+            }
+        );
+        assert!(right_cutout.contains_point(1200.0, 100.0));
+        assert!(!right_cutout.contains_point(100.0, 100.0));
+
+        // Zero-sized surfaces return None
+        assert_eq!(bottom.backdrop_cutout_rect(0, 1036, 680, 560), None);
+        assert_eq!(bottom.backdrop_cutout_rect(1920, 1036, 0, 560), None);
     }
 }

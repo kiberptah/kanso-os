@@ -1,0 +1,1 @@
+- Subtract the launcher window rectangle from `kanso-launcher-backdrop`'s Wayland input region (`input_shape_combine_region`) so the full-screen click-outside backdrop can never intercept pointer hover or clicks meant for the launcher, even when reopened mid-close or stacked above the launcher on the same layer.
