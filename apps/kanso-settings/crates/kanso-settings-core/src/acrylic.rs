@@ -489,7 +489,7 @@ impl AcrylicConfig {
                 surface_opacity: 0.50,
                 inner_surface_opacity: 0.35,
                 corner_radius: 20,
-                shadow_radius: 4,
+                shadow_radius: 12,
                 opaque_apps: vec!["mpv".into(), "imv".into(), "firefox".into()],
                 translucent_apps: vec!["code".into(), "discord".into(), "obsidian".into()],
                 translucent_app_alpha: 0.90,
@@ -511,7 +511,7 @@ impl AcrylicConfig {
                 surface_opacity: 0.50,
                 inner_surface_opacity: 0.35,
                 corner_radius: 20,
-                shadow_radius: 4,
+                shadow_radius: 12,
                 opaque_apps: vec!["mpv".into(), "imv".into(), "firefox".into()],
                 translucent_apps: vec!["code".into(), "discord".into(), "obsidian".into()],
                 translucent_app_alpha: 0.90,
@@ -643,6 +643,8 @@ struct PixdecorNeutralPalette {
     inactive_outline: RgbaColor,
     top_bevel: RgbaColor,
     inactive_top_bevel: RgbaColor,
+    shadow: RgbaColor,
+    inactive_shadow: RgbaColor,
 }
 
 fn neutral_pixdecor_palette(mode: ThemeMode) -> PixdecorNeutralPalette {
@@ -658,6 +660,8 @@ fn neutral_pixdecor_palette(mode: ThemeMode) -> PixdecorNeutralPalette {
             inactive_outline: RgbaColor::new(1.000, 1.000, 1.000, 0.090),
             top_bevel: RgbaColor::new(1.000, 1.000, 1.000, 0.360),
             inactive_top_bevel: RgbaColor::new(1.000, 1.000, 1.000, 0.160),
+            shadow: RgbaColor::new(0.000, 0.000, 0.000, 0.480),
+            inactive_shadow: RgbaColor::new(0.000, 0.000, 0.000, 0.280),
         },
         ThemeMode::Light => PixdecorNeutralPalette {
             // Exact straight-alpha body color matching @kanso_bg (rgba(246, 246, 246, bg_alpha))
@@ -670,6 +674,8 @@ fn neutral_pixdecor_palette(mode: ThemeMode) -> PixdecorNeutralPalette {
             inactive_outline: RgbaColor::new(0.000, 0.000, 0.000, 0.100),
             top_bevel: RgbaColor::new(1.000, 1.000, 1.000, 0.780),
             inactive_top_bevel: RgbaColor::new(1.000, 1.000, 1.000, 0.420),
+            shadow: RgbaColor::new(0.000, 0.000, 0.000, 0.340),
+            inactive_shadow: RgbaColor::new(0.000, 0.000, 0.000, 0.200),
         },
     }
 }
@@ -899,6 +905,12 @@ pub fn apply_acrylic_config(
             ("border_size".to_string(), "0".to_string()),
             ("outline_width".to_string(), format!("{:.1}", outline_width)),
             ("shadow_radius".to_string(), shadow_radius.to_string()),
+            ("shadow_color".to_string(), pal.shadow.to_wayfire_str()),
+            (
+                "inactive_shadow_color".to_string(),
+                pal.inactive_shadow.to_wayfire_str(),
+            ),
+            ("shadow_vertical_bias".to_string(), "1.0".to_string()),
             (
                 "fg_color".to_string(),
                 pal.fg.premultiplied_with_alpha(pix_alpha).to_wayfire_str(),
@@ -1892,9 +1904,9 @@ mod tests {
     }
 
     #[test]
-    fn focused_window_always_stays_opaque_and_defaults_have_shadow_4() {
+    fn focused_window_always_stays_opaque_and_defaults_have_shadow_12() {
         let mut cfg = AcrylicConfig::kanso_default(ThemeMode::Dark);
-        assert_eq!(cfg.shadow_radius, 4);
+        assert_eq!(cfg.shadow_radius, 12);
         assert!((cfg.kawase_offset - 2.00).abs() < 1e-6);
         assert_eq!(cfg.kawase_iterations, 3);
         assert_eq!(cfg.kawase_degrade, 3);
@@ -2453,6 +2465,18 @@ mod tests {
             get_key(&wf_dark, "pixdecor", "inactive_top_bevel_color").as_deref(),
             Some("1.000 1.000 1.000 0.160")
         );
+        assert_eq!(
+            get_key(&wf_dark, "pixdecor", "shadow_color").as_deref(),
+            Some("0.000 0.000 0.000 0.480")
+        );
+        assert_eq!(
+            get_key(&wf_dark, "pixdecor", "inactive_shadow_color").as_deref(),
+            Some("0.000 0.000 0.000 0.280")
+        );
+        assert_eq!(
+            get_key(&wf_dark, "pixdecor", "shadow_vertical_bias").as_deref(),
+            Some("1.0")
+        );
         let dark_tokens = fs::read_to_string(paths.tokens_dark_css()).unwrap();
         assert!(dark_tokens.contains("@define-color kanso_bg_popover   rgba(28, 28, 28, 0.50);"));
         assert!(dark_tokens.contains("@define-color kanso_outline      rgba(255, 255, 255, 0.16);"));
@@ -2484,6 +2508,18 @@ mod tests {
         assert_eq!(
             get_key(&wf_light, "pixdecor", "inactive_top_bevel_color").as_deref(),
             Some("1.000 1.000 1.000 0.420")
+        );
+        assert_eq!(
+            get_key(&wf_light, "pixdecor", "shadow_color").as_deref(),
+            Some("0.000 0.000 0.000 0.340")
+        );
+        assert_eq!(
+            get_key(&wf_light, "pixdecor", "inactive_shadow_color").as_deref(),
+            Some("0.000 0.000 0.000 0.200")
+        );
+        assert_eq!(
+            get_key(&wf_light, "pixdecor", "shadow_vertical_bias").as_deref(),
+            Some("1.0")
         );
         let light_tokens = fs::read_to_string(paths.tokens_light_css()).unwrap();
         assert!(light_tokens

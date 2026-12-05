@@ -1,0 +1,1 @@
+- feat(pixdecor,desktop,settings): switch Acrylic window shadows to a two-layer top-lit elevation model (tight ambient contact shadow above the top bevel + softer downward-cast key shadow) with `shadow_vertical_bias = 1.0`, `shadow_radius = 12`, and mode-matched Dark/Light shadow opacities

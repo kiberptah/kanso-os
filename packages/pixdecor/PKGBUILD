@@ -3,7 +3,7 @@
 pkgname=pixdecor
 _commit='d74909d3056565a8f2cbfbc33c6951960d486e63'
 pkgver=0.11.0.d74909d
-pkgrel=12
+pkgrel=13
 pkgdesc='Wayfire window decoration plugin for customizable titlebars, shadows, rounded corners, and symbolic SVG icons'
 arch=('x86_64')
 url='https://github.com/soreau/pixdecor'
@@ -38,6 +38,7 @@ source=(
   'csd-corners-and-maximized-outline.patch'
   'resize-handle-size.patch'
   'title-text-alpha.patch'
+  'asymmetric-elevation-shadow.patch'
 )
 sha256sums=(
   'SKIP'
@@ -51,6 +52,7 @@ sha256sums=(
   'a53605248a638f27211b81ccb2517b82bc2a3af5d2a7e9f7793408fdf044ad58'
   '1bdf502f16a27445163ddcba6fa6c60550873bff5f37ba814357e538aee1ab2b'
   'd0000e466202740b062c31775aad06f4c95f2ae153ee2eba83cd07183c815f90'
+  '62c9889399599bc0857112a823d2e6a8b78d16359e2a184c23c19f9b06b5e231'
 )
 
 prepare() {
@@ -65,6 +67,7 @@ prepare() {
   patch -Np1 -i "${srcdir}/csd-corners-and-maximized-outline.patch"
   patch -Np1 -i "${srcdir}/resize-handle-size.patch"
   patch -Np1 -i "${srcdir}/title-text-alpha.patch"
+  patch -Np1 -i "${srcdir}/asymmetric-elevation-shadow.patch"
 }
 
 build() {
