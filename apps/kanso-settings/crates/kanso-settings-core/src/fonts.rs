@@ -5,7 +5,9 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io;
-use std::process::Command;
+use std::process::{Command, Stdio};
+use std::thread;
+use std::time::Duration;
 
 pub const CURATED_UI_FONTS: &[&str] = &[
     "Google Sans",
@@ -868,9 +870,6 @@ pub fn apply_font_config(
             ],
         ),
         ("systemctl", &["--user", "set-environment", &ft_env_arg]),
-        ("swaync-client", &["--reload-css"]),
-        ("kanso-launcher", &["reload"]),
-        ("kanso-switcher", &["reload"]),
     ];
 
     for (bin, args) in cmds {
@@ -892,6 +891,48 @@ pub fn apply_font_config(
             .status();
     }
 
+    // Reload or restart shell daemons so they inherit updated FREETYPE_PROPERTIES immediately.
+    if ft_env_changed {
+        if dry_run {
+            actions.push("[DRY-RUN] restart kanso-launcher, kanso-switcher, swaync".to_string());
+        } else if paths.is_live_home() {
+            if restart_shell_daemon_if_running(
+                r"^(/usr/bin/)?kanso-launcher-daemon($| )",
+                &["kanso-launcher", "quit"],
+                &["/usr/bin/kanso-launcher", "daemon"],
+            ) {
+                actions.push("[RESTARTED] kanso-launcher-daemon".to_string());
+            }
+            if restart_shell_daemon_if_running(
+                r"^(/usr/bin/)?kanso-switcher-daemon($| )",
+                &["kanso-switcher", "quit"],
+                &["/usr/bin/kanso-switcher", "daemon"],
+            ) {
+                actions.push("[RESTARTED] kanso-switcher-daemon".to_string());
+            }
+            if restart_shell_daemon_if_running(
+                r"^(/usr/bin/)?swaync($| )",
+                &["pkill", "-x", "swaync"],
+                &["/usr/bin/swaync"],
+            ) {
+                actions.push("[RESTARTED] swaync".to_string());
+            }
+        }
+    } else {
+        let reload_cmds: &[(&str, &[&str])] = &[
+            ("swaync-client", &["--reload-css"]),
+            ("kanso-launcher", &["reload"]),
+            ("kanso-switcher", &["reload"]),
+        ];
+        for (bin, args) in reload_cmds {
+            if dry_run {
+                actions.push(format!("[DRY-RUN] exec {bin} {}", args.join(" ")));
+            } else if paths.is_live_home() {
+                let _ = Command::new(bin).args(*args).status();
+            }
+        }
+    }
+
     // 9. Taskbar (sfwbar.config) font family sync + automatic legacy px -> rem upgrade.
     // Restart sfwbar if sfwbar.config changed or FreeType properties changed (systemd-run inherits updated env).
     if paths.sfwbar_config().is_file() {
@@ -908,6 +949,59 @@ pub fn apply_font_config(
     }
 
     Ok(actions)
+}
+
+/// Restarts a running Kanso shell daemon via `systemd-run --user --collect --no-block --property=KillMode=process`
+/// so it immediately inherits the updated `systemctl --user` environment (including `FREETYPE_PROPERTIES`).
+/// Uses `pgrep -f` because Linux truncates `/proc/<pid>/comm` at 15 characters (so `pgrep -x` cannot
+/// match `kanso-launcher-daemon` or `kanso-switcher-daemon`).
+fn restart_shell_daemon_if_running(
+    cmdline_pattern: &str,
+    stop_argv: &[&str],
+    start_argv: &[&str],
+) -> bool {
+    let is_running = || {
+        Command::new("pgrep")
+            .args(["-f", cmdline_pattern])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false)
+    };
+    if !is_running() || stop_argv.is_empty() || start_argv.is_empty() {
+        return false;
+    }
+
+    let _ = Command::new(stop_argv[0])
+        .args(&stop_argv[1..])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+
+    for _ in 0..20 {
+        if !is_running() {
+            break;
+        }
+        thread::sleep(Duration::from_millis(25));
+    }
+
+    Command::new("systemd-run")
+        .args([
+            "--user",
+            "--collect",
+            "--no-block",
+            "--property=KillMode=process",
+        ])
+        .args(start_argv)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false)
 }
 
 fn xml_escape(raw: &str) -> String {
