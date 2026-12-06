@@ -47,13 +47,15 @@
 #   - bar-widget-highlights.patch: forward hover/press states to interactive
 #     non-button taskbar widgets (clock), track active state for popups, tray/bar
 #     menus, kanso-launcher (start button), and swaync-control-center
-#     (notifications button), and keep live resize CSS aligned with widget pills
+#     (notifications button), suppress widget hover tooltips whenever their
+#     popup/menu/window (including pavucontrol) is already open, and keep live
+#     resize CSS aligned with widget pills
 # Note: Rework/drop window-previews.patch (and taskbar-dnd.patch) if upstream sfwbar
 # implements native live hover previews / Wayland live drag-reordering.
 
 pkgname=sfwbar
 pkgver=1.0_beta17
-pkgrel=1.44
+pkgrel=1.46
 pkgdesc='S* Floating Window taskBar with Kanso OS live drag-reorder, hover window previews, and pinned apps'
 arch=('x86_64')
 url='https://github.com/LBCrion/sfwbar'
@@ -122,7 +124,7 @@ sha256sums=(
   'a97139f7d395b8470d2c305ccc631996939ddefde0bb6b8a2d823a8cf7b9a249'
   '7e6f95a84cc0558ff1463e52f32b80e0d72d9904984006069415c9ae29ba1e22'
   '9c50a016884e0a42a1ad66004c89fae0280dc2df87cab8d3fd3afaf48485c418'
-  '482af013de4ade3affa9b117ad430a5f80253680890dfc652bb64cd8e5a3caa0'
+  'ed57ee72bad9ab09a595867ba17ae748b78a84670adc4d5d8aaa50264a1f5dc1'
 )
 
 prepare() {

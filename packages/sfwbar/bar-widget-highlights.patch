@@ -1,11 +1,12 @@
 diff -ruN a/src/gui/bar.c b/src/gui/bar.c
 --- a/src/gui/bar.c	2026-12-06 15:48:58.394805116 -0500
-+++ b/src/gui/bar.c	2026-12-06 16:01:38.065153199 -0500
-@@ -56,9 +56,55 @@
++++ b/src/gui/bar.c	2026-12-06 16:30:24.220230090 -0500
+@@ -56,9 +56,82 @@
  static GHashTable *bar_list;
  static gint bar_count;
  static gboolean bar_launcher_overlay_active;
 +static gboolean bar_notifications_active;
++static gboolean bar_audio_open;
  static GtkCssProvider *bar_live_resize_provider;
  extern GtkApplication *application;
  
@@ -31,6 +32,25 @@ diff -ruN a/src/gui/bar.c b/src/gui/bar.c
 +  return FALSE;
 +}
 +
++static gboolean bar_is_audio_btn ( GtkWidget *w )
++{
++  GtkWidget *parent;
++  const gchar *val;
++
++  if(!w || !GTK_IS_BUTTON(w))
++    return FALSE;
++  if(g_strcmp0(gtk_widget_get_name(w), "tray_btn") != 0)
++    return FALSE;
++  parent = gtk_widget_get_parent(w);
++  if(parent && IS_BASE_WIDGET(parent))
++  {
++    val = base_widget_get_value(parent);
++    if(val && g_strcmp0(val, "audio-volume-high-symbolic") == 0)
++      return TRUE;
++  }
++  return FALSE;
++}
++
 +static void bar_sync_widget_active_cb ( GtkWidget *w, gpointer data )
 +{
 +  (void)data;
@@ -42,6 +62,13 @@ diff -ruN a/src/gui/bar.c b/src/gui/bar.c
 +  else if(bar_is_notifications_btn(w))
 +    css_set_active_source(w, CSS_ACTIVE_SRC_NOTIFICATIONS,
 +        bar_notifications_active);
++  else if(bar_is_audio_btn(w))
++  {
++    g_object_set_data(G_OBJECT(w), "kanso-window-open",
++        GINT_TO_POINTER(bar_audio_open ? 1 : 0));
++    if(bar_audio_open)
++      bartooltip_hide_for_widget(w);
++  }
 +
 +  if(GTK_IS_CONTAINER(w))
 +    gtk_container_forall(GTK_CONTAINER(w), bar_sync_widget_active_cb, NULL);
@@ -57,7 +84,7 @@ diff -ruN a/src/gui/bar.c b/src/gui/bar.c
  static void bar_apply_effective_layer ( GtkWidget *self )
  {
    BarPrivate *priv;
-@@ -101,10 +147,45 @@
+@@ -101,10 +174,76 @@
        GList *child;
  
        bar_apply_effective_layer(GTK_WIDGET(val));
@@ -100,10 +127,41 @@ diff -ruN a/src/gui/bar.c b/src/gui/bar.c
 +      {
 +        if(IS_BAR(child->data))
 +          bar_sync_widget_active_states(GTK_WIDGET(child->data));
++      }
++    }
++  }
++}
++
++void bar_set_audio_open ( gboolean active )
++{
++  GHashTableIter iter;
++  gpointer key, val;
++
++  active = !!active;
++  if(bar_audio_open == active)
++    return;
++  bar_audio_open = active;
++
++  if(!bar_list)
++    return;
++
++  g_hash_table_iter_init(&iter, bar_list);
++  while(g_hash_table_iter_next(&iter, &key, &val))
++  {
++    if(IS_BAR(val))
++    {
++      BarPrivate *priv = bar_get_instance_private(BAR(val));
++      GList *child;
++
++      bar_sync_widget_active_states(GTK_WIDGET(val));
++      for(child = priv->mirror_children; child; child = g_list_next(child))
++      {
++        if(IS_BAR(child->data))
++          bar_sync_widget_active_states(GTK_WIDGET(child->data));
        }
      }
    }
-@@ -817,7 +898,7 @@
+@@ -817,7 +956,7 @@
  
  static void bar_apply_live_thickness_all ( GtkWidget *self, gint thickness )
  {
@@ -112,7 +170,7 @@ diff -ruN a/src/gui/bar.c b/src/gui/bar.c
    gboolean vertical;
    gchar *css;
    GdkScreen *screen;
-@@ -828,7 +909,7 @@
+@@ -828,7 +967,7 @@
    icon_px = CLAMP(thickness - 16, 14, 48);
    tray_icon_px = MAX(1, (icon_px * 2 + 1) / 3);
    compact_pad = (thickness < 34) ? 2 : 4;
@@ -121,8 +179,13 @@ diff -ruN a/src/gui/bar.c b/src/gui/bar.c
  
    if(vertical)
    {
-@@ -848,7 +929,11 @@
+@@ -846,9 +985,19 @@
+         "window.kanso-bar button#tray_btn image {\n"
+         "  min-width: %dpx; min-height: %dpx;\n"
          "}\n"
++        "window.kanso-bar button#tray_btn.notifications_btn image {\n"
++        "  min-width: %dpx; min-height: %dpx;\n"
++        "}\n"
          "window.kanso-bar button#start_btn,\n"
          "window.kanso-bar button#quick_btn {\n"
 -        "  padding: %dpx; margin: 2px %dpx;\n"
@@ -131,20 +194,30 @@ diff -ruN a/src/gui/bar.c b/src/gui/bar.c
 +        "window.kanso-bar button#tray_item,\n"
 +        "window.kanso-bar button#tray_btn {\n"
 +        "  padding: %dpx;\n"
++        "}\n"
++        "window.kanso-bar button#tray_btn.notifications_btn {\n"
++        "  padding: %dpx %dpx; margin: 1px 1px 2px 1px;\n"
          "}\n"
          "window.kanso-bar grid#taskbar button,\n"
          "window.kanso-bar button#taskbar_item,\n"
-@@ -856,7 +941,7 @@
+@@ -856,7 +1005,9 @@
          "  padding-left: %dpx; padding-right: %dpx;\n"
          "}\n",
          thickness, icon_px, icon_px, tray_icon_px, tray_icon_px,
 -        compact_pad, vmar, compact_pad, compact_pad);
-+        start_axis_pad, compact_pad, compact_pad, compact_pad, compact_pad);
++        icon_px, icon_px,
++        start_axis_pad, compact_pad, compact_pad,
++        start_axis_pad, compact_pad, compact_pad, compact_pad);
    }
    else
    {
-@@ -876,7 +961,11 @@
+@@ -874,9 +1025,19 @@
+         "window.kanso-bar button#tray_btn image {\n"
+         "  min-width: %dpx; min-height: %dpx;\n"
          "}\n"
++        "window.kanso-bar button#tray_btn.notifications_btn image {\n"
++        "  min-width: %dpx; min-height: %dpx;\n"
++        "}\n"
          "window.kanso-bar button#start_btn,\n"
          "window.kanso-bar button#quick_btn {\n"
 -        "  padding: %dpx 8px; margin: %dpx 2px;\n"
@@ -153,19 +226,24 @@ diff -ruN a/src/gui/bar.c b/src/gui/bar.c
 +        "window.kanso-bar button#tray_item,\n"
 +        "window.kanso-bar button#tray_btn {\n"
 +        "  padding: %dpx;\n"
++        "}\n"
++        "window.kanso-bar button#tray_btn.notifications_btn {\n"
++        "  padding: %dpx %dpx; margin: 1px 2px 1px 1px;\n"
          "}\n"
          "window.kanso-bar grid#taskbar button,\n"
          "window.kanso-bar button#taskbar_item,\n"
-@@ -884,7 +973,7 @@
+@@ -884,7 +1045,9 @@
          "  padding-top: %dpx; padding-bottom: %dpx;\n"
          "}\n",
          thickness, icon_px, icon_px, tray_icon_px, tray_icon_px,
 -        compact_pad, vmar, compact_pad, compact_pad);
-+        compact_pad, start_axis_pad, compact_pad, compact_pad, compact_pad);
++        icon_px, icon_px,
++        compact_pad, start_axis_pad, compact_pad,
++        compact_pad, start_axis_pad, compact_pad, compact_pad);
    }
  
    screen = gdk_screen_get_default();
-@@ -1685,6 +1774,7 @@
+@@ -1685,6 +1848,7 @@
    bar_update_resize_handle(self);
    bartooltip_attach_bar(self);
    bar_bump_geometry_gen(self);
@@ -175,12 +253,13 @@ diff -ruN a/src/gui/bar.c b/src/gui/bar.c
  static void bar_init ( Bar *self )
 diff -ruN a/src/gui/bar.h b/src/gui/bar.h
 --- a/src/gui/bar.h	2026-12-06 15:48:58.395205607 -0500
-+++ b/src/gui/bar.h	2026-12-06 16:00:52.769023125 -0500
-@@ -104,6 +104,7 @@
++++ b/src/gui/bar.h	2026-12-06 16:30:24.193229618 -0500
+@@ -104,6 +104,8 @@
  void bar_set_monitor ( GtkWidget *, const gchar * );
  void bar_set_layer ( GtkWidget *, const gchar * );
  void bar_set_launcher_overlay ( gboolean active );
 +void bar_set_notifications_active ( gboolean active );
++void bar_set_audio_open ( gboolean active );
  void bar_set_size ( GtkWidget *, const gchar * );
  void bar_set_exclusive_zone ( GtkWidget *, const gchar * );
  gchar *bar_get_output ( GtkWidget * );
@@ -283,6 +362,94 @@ diff -ruN a/src/gui/barmenu.c b/src/gui/barmenu.c
    gtk_widget_show(menu);
    window_ref(bar, menu);
    g_signal_handlers_disconnect_by_func(G_OBJECT(bar),
+diff -ruN a/src/gui/bartooltip.c b/src/gui/bartooltip.c
+--- a/src/gui/bartooltip.c	2026-12-06 15:48:58.377717563 -0500
++++ b/src/gui/bartooltip.c	2026-12-06 16:28:47.440389877 -0500
+@@ -145,6 +145,38 @@
+     bartooltip_hide();
+ }
+ 
++void bartooltip_hide_for_widget ( GtkWidget *widget )
++{
++  if(!widget)
++    return;
++  if(current_source == widget || current_anchor == widget ||
++      current_anchor_child == widget)
++    bartooltip_hide();
++}
++
++static gboolean bartooltip_widget_has_open_window ( GtkWidget *w )
++{
++  GtkWidget *child;
++
++  if(!w || !GTK_IS_WIDGET(w))
++    return FALSE;
++
++  if(g_object_get_data(G_OBJECT(w), "kanso-active-mask") ||
++      g_object_get_data(G_OBJECT(w), "kanso-window-open"))
++    return TRUE;
++
++  if(IS_BASE_WIDGET(w))
++  {
++    child = base_widget_get_child(w);
++    if(child && child != w &&
++        (g_object_get_data(G_OBJECT(child), "kanso-active-mask") ||
++          g_object_get_data(G_OBJECT(child), "kanso-window-open")))
++      return TRUE;
++  }
++
++  return FALSE;
++}
++
+ static gboolean bartooltip_anchor_leave_cb ( GtkWidget *widget,
+     GdkEventCrossing *ev, gpointer data )
+ {
+@@ -537,7 +569,9 @@
+       !gtk_widget_get_visible(current_anchor) ||
+       !gtk_widget_is_sensitive(current_source) ||
+       !gtk_layer_is_layer_window(GTK_WINDOW(current_bar)) ||
+-      gtk_grab_get_current() || bar_is_busy(current_bar))
++      gtk_grab_get_current() || bar_is_busy(current_bar) ||
++      bartooltip_widget_has_open_window(current_source) ||
++      bartooltip_widget_has_open_window(current_anchor))
+   {
+     bartooltip_hide();
+     return G_SOURCE_REMOVE;
+@@ -572,7 +606,9 @@
+   }
+ 
+   anchor = bartooltip_resolve_anchor(source);
+-  if(!anchor)
++  if(!anchor ||
++      bartooltip_widget_has_open_window(source) ||
++      bartooltip_widget_has_open_window(anchor))
+   {
+     bartooltip_hide();
+     return;
+@@ -658,6 +694,12 @@
+   }
+ 
+   anchor = bartooltip_resolve_anchor(widget);
++  if(bartooltip_widget_has_open_window(widget) ||
++      bartooltip_widget_has_open_window(anchor))
++  {
++    bartooltip_hide();
++    return FALSE;
++  }
+   if(tip_win && gtk_widget_get_visible(tip_win) &&
+       current_bar == bar_win &&
+       (current_source == widget || current_anchor == anchor))
+diff -ruN a/src/gui/bartooltip.h b/src/gui/bartooltip.h
+--- a/src/gui/bartooltip.h	2026-12-06 15:48:58.377871307 -0500
++++ b/src/gui/bartooltip.h	2026-12-06 16:28:47.273386427 -0500
+@@ -6,6 +6,7 @@
+ void bartooltip_attach_bar ( GtkWidget *bar );
+ void bartooltip_hide ( void );
+ void bartooltip_hide_for_bar ( GtkWidget *bar );
++void bartooltip_hide_for_widget ( GtkWidget *widget );
+ void bartooltip_check_motion ( GtkWidget *bar, GdkEvent *ev );
+ 
+ #endif
 diff -ruN a/src/gui/basewidget.c b/src/gui/basewidget.c
 --- a/src/gui/basewidget.c	2026-12-06 15:48:58.384901642 -0500
 +++ b/src/gui/basewidget.c	2026-12-06 15:59:56.354815969 -0500
@@ -452,8 +619,16 @@ diff -ruN a/src/gui/basewidget.c b/src/gui/basewidget.c
  
 diff -ruN a/src/gui/css.c b/src/gui/css.c
 --- a/src/gui/css.c	2026-12-06 15:48:58.388242084 -0500
-+++ b/src/gui/css.c	2026-12-06 15:59:25.297678620 -0500
-@@ -321,6 +321,25 @@
++++ b/src/gui/css.c	2026-12-06 16:30:24.179229374 -0500
+@@ -6,6 +6,7 @@
+ #include "scanner.h"
+ #include "window.h"
+ #include "gui/css.h"
++#include "gui/bartooltip.h"
+ #include "gui/basewidget.h"
+ #include "gui/label.h"
+ #include "util/file.h"
+@@ -321,6 +322,27 @@
      gtk_style_context_remove_class(context,css_class);
  }
  
@@ -474,6 +649,8 @@ diff -ruN a/src/gui/css.c b/src/gui/css.c
 +  g_object_set_data(G_OBJECT(widget), "kanso-active-mask",
 +      GUINT_TO_POINTER(next));
 +  css_set_class(widget, "active", next != 0);
++  if(next != 0)
++    bartooltip_hide_for_widget(widget);
 +}
 +
  gchar *css_legacy_preprocess ( gchar *css_string, gchar *fname )
@@ -699,16 +876,17 @@ diff -ruN a/src/gui/popup.c b/src/gui/popup.c
  
 diff -ruN a/src/ipc/wayfire-workspaces.c b/src/ipc/wayfire-workspaces.c
 --- a/src/ipc/wayfire-workspaces.c	2026-12-06 15:48:58.395358762 -0500
-+++ b/src/ipc/wayfire-workspaces.c	2026-12-06 16:01:24.843118379 -0500
-@@ -1024,6 +1024,7 @@
++++ b/src/ipc/wayfire-workspaces.c	2026-12-06 16:30:24.271230980 -0500
+@@ -1024,6 +1024,8 @@
  }
  
  static GHashTable *wf_launcher_views = NULL;
 +static GHashTable *wf_notifications_views = NULL;
++static GHashTable *wf_audio_views = NULL;
  
  static gboolean wf_ws_is_launcher_app_id ( const gchar *app_id )
  {
-@@ -1031,6 +1032,11 @@
+@@ -1031,6 +1033,17 @@
        !g_strcmp0(app_id, "kanso-launcher-backdrop"));
  }
  
@@ -717,10 +895,16 @@ diff -ruN a/src/ipc/wayfire-workspaces.c b/src/ipc/wayfire-workspaces.c
 +  return app_id && !g_strcmp0(app_id, "swaync-control-center");
 +}
 +
++static gboolean wf_ws_is_audio_app_id ( const gchar *app_id )
++{
++  return app_id && (!g_ascii_strcasecmp(app_id, "org.pulseaudio.pavucontrol") ||
++      !g_ascii_strcasecmp(app_id, "pavucontrol"));
++}
++
  static void wf_ws_sync_launcher_overlay ( void )
  {
    gboolean active = wf_launcher_views &&
-@@ -1038,6 +1044,13 @@
+@@ -1038,6 +1051,20 @@
    bar_set_launcher_overlay(active);
  }
  
@@ -731,16 +915,26 @@ diff -ruN a/src/ipc/wayfire-workspaces.c b/src/ipc/wayfire-workspaces.c
 +  bar_set_notifications_active(active);
 +}
 +
++static void wf_ws_sync_audio_open ( void )
++{
++  gboolean active = wf_audio_views &&
++      g_hash_table_size(wf_audio_views) > 0;
++  bar_set_audio_open(active);
++}
++
  static void wf_ws_track_launcher_view ( struct json_object *view_obj,
      gboolean mapped )
  {
-@@ -1056,17 +1069,27 @@
+@@ -1056,17 +1083,37 @@
      if(wf_launcher_views &&
          g_hash_table_remove(wf_launcher_views, GINT_TO_POINTER(id)))
        wf_ws_sync_launcher_overlay();
 +    if(wf_notifications_views &&
 +        g_hash_table_remove(wf_notifications_views, GINT_TO_POINTER(id)))
 +      wf_ws_sync_notifications_active();
++    if(wf_audio_views &&
++        g_hash_table_remove(wf_audio_views, GINT_TO_POINTER(id)))
++      wf_ws_sync_audio_open();
      return;
    }
  
@@ -766,10 +960,27 @@ diff -ruN a/src/ipc/wayfire-workspaces.c b/src/ipc/wayfire-workspaces.c
 +    if(g_hash_table_add(wf_notifications_views, GINT_TO_POINTER(id)))
 +      wf_ws_sync_notifications_active();
 +  }
++  else if(wf_ws_is_audio_app_id(app_id))
++  {
++    if(!wf_audio_views)
++      wf_audio_views = g_hash_table_new(g_direct_hash, g_direct_equal);
++    if(g_hash_table_add(wf_audio_views, GINT_TO_POINTER(id)))
++      wf_ws_sync_audio_open();
++  }
  }
  
  static void wf_ws_dispatch_event ( struct json_object *json )
-@@ -1204,6 +1227,11 @@
+@@ -1191,6 +1238,9 @@
+       !g_strcmp0(event, "view-title-changed") ||
+       !g_strcmp0(event, "view-app-id-changed"))
+   {
++    if(!g_strcmp0(event, "view-app-id-changed") &&
++        json_bool_by_name(view_obj, "mapped", TRUE))
++      wf_ws_track_launcher_view(view_obj, TRUE);
+     if(wf_view_upsert(view_obj, FALSE, FALSE))
+       wf_ws_schedule_sync();
+     return;
+@@ -1204,6 +1254,16 @@
      g_hash_table_remove_all(wf_launcher_views);
      wf_ws_sync_launcher_overlay();
    }
@@ -777,6 +988,11 @@ diff -ruN a/src/ipc/wayfire-workspaces.c b/src/ipc/wayfire-workspaces.c
 +  {
 +    g_hash_table_remove_all(wf_notifications_views);
 +    wf_ws_sync_notifications_active();
++  }
++  if(wf_audio_views)
++  {
++    g_hash_table_remove_all(wf_audio_views);
++    wf_ws_sync_audio_open();
 +  }
    if(event_watch_id)
    {

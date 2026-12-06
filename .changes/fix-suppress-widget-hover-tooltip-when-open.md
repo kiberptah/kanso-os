@@ -1,0 +1,1 @@
+- fix(sfwbar): suppress taskbar widget hover tooltips when their popup, menu, or associated window (`XCal`, `kanso-launcher`, `swaync-control-center`, `pavucontrol`, or tray/clock context menu) is already open, and immediately hide any visible/scheduled tooltip when the window opens.
