@@ -9,3 +9,4 @@ pub mod manager;
 pub mod paths;
 pub mod permissions;
 pub mod target;
+pub mod wayfire_pivot;

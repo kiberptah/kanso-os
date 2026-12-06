@@ -10,6 +10,8 @@ const FALLBACK_TOKENS: &str = r#"
 @define-color kanso_bg_popover   rgba(28, 28, 28, 0.80);
 @define-color kanso_border       rgba(255, 255, 255, 0.11);
 @define-color kanso_border_hi    rgba(255, 255, 255, 0.18);
+@define-color kanso_top_bevel          rgba(255, 255, 255, 0.36);
+@define-color kanso_top_bevel_inactive rgba(255, 255, 255, 0.16);
 @define-color kanso_hover        rgba(255, 255, 255, 0.09);
 @define-color kanso_active       rgba(53, 132, 228, 0.24);
 @define-color kanso_accent       #3584e4;
@@ -170,6 +172,29 @@ window.kanso-flatpak-window,
 window.kanso-flatpak-window.background {
     background-color: @kanso_bg;
     color: @kanso_fg;
+}
+
+window.kanso-flatpak-window.csd decoration {
+    margin: 0;
+    border: none;
+    border-radius: 0;
+    box-shadow: none;
+    background-color: transparent;
+}
+
+window.kanso-flatpak-window.csd > headerbar.kanso-flatpak-titlebar,
+window.kanso-flatpak-window.csd > headerbar.kanso-flatpak-titlebar:backdrop {
+    min-height: 38px;
+    padding: 0 4px;
+    border: none;
+    border-radius: 0;
+    background-color: @kanso_bg;
+    background-image: none;
+    box-shadow: inset 0 2px 0 @kanso_top_bevel;
+}
+
+window.kanso-flatpak-window.csd:backdrop > headerbar.kanso-flatpak-titlebar {
+    box-shadow: inset 0 2px 0 @kanso_top_bevel_inactive;
 }
 
 .kanso-flatpak-root {

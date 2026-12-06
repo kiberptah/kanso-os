@@ -226,6 +226,157 @@ impl InspectedTarget {
     }
 }
 
+#[derive(Debug, Clone)]
+pub struct InitialHint {
+    pub title: String,
+    pub subtitle: String,
+    pub meta_subtle: String,
+    pub app_id: Option<String>,
+    pub is_repo: bool,
+    pub icon: Option<LoadedIcon>,
+}
+
+/// Computes an immediate (<1ms, zero-network) display hint from a raw file path or URI
+/// so the unified installer window shows the app's name and cached icon on frame 1 while inspecting.
+pub fn initial_hint_for_input(paths: &KansoFlatpakPaths, raw_input: &str) -> InitialHint {
+    let trimmed = raw_input.trim();
+    let lower = trimmed.to_ascii_lowercase();
+
+    if lower.starts_with("appstream:") {
+        if let Ok(app_id) = parse_appstream_uri(trimmed) {
+            let icon = load_local_icon(paths, Some("flathub"), &app_id);
+            return InitialHint {
+                title: pretty_name_from_app_id(&app_id),
+                subtitle: "Looking up app details…".to_string(),
+                meta_subtle: format!("{app_id}  ·  AppStream Link"),
+                app_id: Some(app_id),
+                is_repo: false,
+                icon,
+            };
+        }
+    }
+
+    if lower.starts_with("flatpak+") {
+        if let Ok(https_url) = parse_flatpak_https_uri(trimmed) {
+            let is_flathub = is_flathub_url(&https_url);
+            let file_part = https_url
+                .rsplit('/')
+                .next()
+                .and_then(|s| s.split(['?', '#']).next())
+                .unwrap_or("");
+            let is_repo = file_part.to_ascii_lowercase().ends_with(".flatpakrepo");
+            let stem = file_part
+                .strip_suffix(".flatpakref")
+                .or_else(|| file_part.strip_suffix(".flatpakrepo"))
+                .or_else(|| file_part.strip_suffix(".flatpak"))
+                .unwrap_or(file_part);
+
+            if is_repo {
+                let title = prettify_stem(stem);
+                return InitialHint {
+                    title,
+                    subtitle: if is_flathub {
+                        "Fetching repository from Flathub…".to_string()
+                    } else {
+                        "Fetching repository details…".to_string()
+                    },
+                    meta_subtle: file_part.to_string(),
+                    app_id: None,
+                    is_repo: true,
+                    icon: None,
+                };
+            }
+
+            let app_id = is_valid_app_id(stem).then(|| stem.to_string());
+            let title = app_id
+                .as_deref()
+                .map(pretty_name_from_app_id)
+                .unwrap_or_else(|| prettify_stem(stem));
+            let icon = app_id
+                .as_deref()
+                .and_then(|id| load_local_icon(paths, is_flathub.then_some("flathub"), id));
+            return InitialHint {
+                title,
+                subtitle: if is_flathub {
+                    "Fetching details from Flathub…".to_string()
+                } else {
+                    "Fetching app details…".to_string()
+                },
+                meta_subtle: if is_flathub {
+                    format!("{file_part}  ·  Flathub")
+                } else {
+                    file_part.to_string()
+                },
+                app_id,
+                is_repo: false,
+                icon,
+            };
+        }
+    }
+
+    let local_path = if lower.starts_with("file://") {
+        parse_file_uri(trimmed).unwrap_or_else(|| PathBuf::from(trimmed))
+    } else {
+        PathBuf::from(trimmed)
+    };
+    let file_name = local_path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or(trimmed);
+    let file_lower = file_name.to_ascii_lowercase();
+    let is_repo = file_lower.ends_with(".flatpakrepo");
+    let stem = file_name
+        .strip_suffix(".flatpakref")
+        .or_else(|| file_name.strip_suffix(".flatpakrepo"))
+        .or_else(|| file_name.strip_suffix(".flatpak"))
+        .unwrap_or(file_name);
+
+    let app_id = (!is_repo && is_valid_app_id(stem)).then(|| stem.to_string());
+    let title = app_id
+        .as_deref()
+        .map(pretty_name_from_app_id)
+        .unwrap_or_else(|| prettify_stem(stem));
+    let icon = app_id
+        .as_deref()
+        .and_then(|id| load_local_icon(paths, Some("flathub"), id));
+    let subtitle = if is_repo {
+        "Inspecting Flatpak repository…".to_string()
+    } else if file_lower.ends_with(".flatpak") {
+        "Inspecting Flatpak bundle…".to_string()
+    } else {
+        "Inspecting Flatpak…".to_string()
+    };
+
+    InitialHint {
+        title,
+        subtitle,
+        meta_subtle: file_name.to_string(),
+        app_id,
+        is_repo,
+        icon,
+    }
+}
+
+fn prettify_stem(stem: &str) -> String {
+    let cleaned = stem.trim().replace(['_', '-'], " ");
+    let mut words = Vec::new();
+    for w in cleaned.split_whitespace() {
+        let mut chars = w.chars();
+        match chars.next() {
+            Some(first) if first.is_ascii_lowercase() => {
+                words.push(format!("{}{}", first.to_ascii_uppercase(), chars.as_str()));
+            }
+            Some(_) => words.push(w.to_string()),
+            None => {}
+        }
+    }
+    if words.is_empty() {
+        "Flatpak".to_string()
+    } else {
+        words.join(" ")
+    }
+}
+
 /// Inspects any supported Flatpak file, URI (`flatpak+https://`, `appstream://`, `file://`),
 /// or reverse-DNS application ID safely without installing or executing anything.
 pub fn inspect_target(
@@ -972,6 +1123,27 @@ mod tests {
             }
             _ => panic!("expected Repo target"),
         }
+    }
+
+    #[test]
+    fn computes_instant_initial_hints_for_links_and_files() {
+        let tmp = TempDir::new().unwrap();
+        let paths = KansoFlatpakPaths::from_home(tmp.path().to_path_buf());
+
+        let flathub_link = initial_hint_for_input(
+            &paths,
+            "flatpak+https://dl.flathub.org/repo/appstream/com.discordapp.Discord.flatpakref",
+        );
+        assert_eq!(flathub_link.title, "Discord");
+        assert_eq!(
+            flathub_link.app_id.as_deref(),
+            Some("com.discordapp.Discord")
+        );
+        assert!(!flathub_link.is_repo);
+
+        let repo_file = initial_hint_for_input(&paths, "/tmp/flathub-beta.flatpakrepo");
+        assert_eq!(repo_file.title, "Flathub Beta");
+        assert!(repo_file.is_repo);
     }
 
     #[test]

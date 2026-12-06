@@ -1,0 +1,5 @@
+Unified `kanso-flatpak` into a single continuously morphing Acrylic window with true screen centering and center-pivot resizing via Wayfire IPC (`WAYFIRE_SOCKET`):
+
+* Replaced the separate loading/confirm/progress/done stack pages with one persistent header (`72×72` fixed icon badge slot, instant zero-network inferred title/icon on frame 1) + dynamic body + persistent action row that updates smoothly in-place.
+* Added `wayfire_pivot` (`CenterPivotTracker` + `WayfireCenterPivot`) to center the dialog on the monitor's true physical center (`output.geometry`) on map and pivot symmetrically around its current center whenever the window resizes (Inspecting → Confirm → Progress → Done, or expanding/collapsing Details) while adopting any user-dragged position as the new pivot so moved windows never snap back to screen center.
+* Replaced server-side window buttons with a Kanso-matched 38px Acrylic CSD `HeaderBar` (`:minimize,close`) so the fixed-size installer window omits the Maximize button.
