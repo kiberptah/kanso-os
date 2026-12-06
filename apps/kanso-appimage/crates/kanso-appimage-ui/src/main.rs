@@ -11,8 +11,8 @@ use kanso_appimage_core::inspect::{inspect_appimage, shared_lib_installed, AppIm
 use kanso_appimage_core::manager::{
     find_existing_for_metadata, find_integrated_by_binary_path, find_integrated_by_query,
     install_appimage, install_inspected_appimage, list_integrated, prune_orphans, run_health_check,
-    spawn_appimage_detached, uninstall_appimage, uninstall_record, InstallOptions,
-    IntegratedAppSummary,
+    spawn_appimage_detached, spawn_appimage_once_detached, uninstall_appimage, uninstall_record,
+    InstallOptions, IntegratedAppSummary,
 };
 use kanso_appimage_core::paths::KansoAppImagePaths;
 use serde::Serialize;
@@ -288,7 +288,7 @@ fn cmd_open(
 
     match choice {
         OpenDialogChoice::Cancel => ExitCode::SUCCESS,
-        OpenDialogChoice::RunOnce => match spawn_appimage_detached(file, args) {
+        OpenDialogChoice::RunOnce => match spawn_appimage_once_detached(file, args) {
             Ok(()) => ExitCode::SUCCESS,
             Err(err) => {
                 eprintln!("kanso-appimage: {err}");
@@ -436,7 +436,7 @@ fn cmd_install(
 }
 
 fn cmd_run(file: &Path, args: &[String]) -> ExitCode {
-    match spawn_appimage_detached(file, args) {
+    match spawn_appimage_once_detached(file, args) {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
             eprintln!("kanso-appimage: {err}");

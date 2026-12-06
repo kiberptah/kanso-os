@@ -377,7 +377,7 @@ pub fn prune_orphans(paths: &KansoAppImagePaths) -> PruneReport {
     PruneReport { pruned }
 }
 
-/// Ensures owner execute permission (`u+x`) on an AppImage file.
+/// Ensures owner execute permission (`u+x`) permanently on an integrated AppImage file.
 pub fn ensure_executable(path: &Path) -> Result<(), String> {
     let meta =
         fs::metadata(path).map_err(|e| format!("failed to stat '{}': {e}", path.display()))?;
@@ -391,10 +391,43 @@ pub fn ensure_executable(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Launches an AppImage as a detached session process (survives parent exit cleanly).
+/// Launches an integrated AppImage as a detached session process (ensuring `+x` persists).
 pub fn spawn_appimage_detached(path: &Path, extra_args: &[String]) -> Result<(), String> {
     ensure_executable(path)?;
+    spawn_detached_raw(path, extra_args)
+}
 
+/// Launches an unintegrated AppImage once without permanently altering its execute bits.
+///
+/// Temporarily grants owner execute permission (`u+x`) only across `execve()`, then
+/// immediately restores the original mode once `Command::spawn()` completes (synchronized
+/// via Rust's internal `O_CLOEXEC` pipe) so double-clicking the file in Thunar continues
+/// to open the Kanso AppImage prompt on subsequent launches.
+pub fn spawn_appimage_once_detached(path: &Path, extra_args: &[String]) -> Result<(), String> {
+    let meta =
+        fs::metadata(path).map_err(|e| format!("failed to stat '{}': {e}", path.display()))?;
+    let orig_mode = meta.permissions().mode();
+    let added_exec = orig_mode & 0o100 == 0;
+
+    if added_exec {
+        fs::set_permissions(path, fs::Permissions::from_mode(orig_mode | 0o100)).map_err(|e| {
+            format!(
+                "failed to temporarily set execute bit on '{}': {e}",
+                path.display()
+            )
+        })?;
+    }
+
+    let spawn_res = spawn_detached_raw(path, extra_args);
+
+    if added_exec {
+        let _ = fs::set_permissions(path, fs::Permissions::from_mode(orig_mode));
+    }
+
+    spawn_res
+}
+
+fn spawn_detached_raw(path: &Path, extra_args: &[String]) -> Result<(), String> {
     let mut cmd = Command::new(path);
     cmd.args(extra_args)
         .stdin(Stdio::null())
@@ -666,5 +699,21 @@ mod tests {
         assert!(!rep3.appimage_path.exists());
         assert!(!rep3.desktop_path.exists());
         assert!(!rep3.icon_path.as_ref().unwrap().exists());
+    }
+
+    #[test]
+    fn run_once_executes_and_restores_non_executable_permissions() {
+        let tmp = TempDir::new().unwrap();
+        let bin_copy = tmp.path().join("OneShot.AppImage");
+        fs::copy("/usr/bin/true", &bin_copy).unwrap();
+        fs::set_permissions(&bin_copy, fs::Permissions::from_mode(0o644)).unwrap();
+
+        spawn_appimage_once_detached(&bin_copy, &[]).unwrap();
+
+        let mode_after = fs::metadata(&bin_copy).unwrap().permissions().mode() & 0o777;
+        assert_eq!(
+            mode_after, 0o644,
+            "Run Once must restore original non-executable mode so Thunar prompts again"
+        );
     }
 }

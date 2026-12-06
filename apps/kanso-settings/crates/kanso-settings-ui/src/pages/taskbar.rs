@@ -294,13 +294,13 @@ pub fn build_taskbar_page(paths: KansoPaths) -> BuiltPage {
         "",
         initial.show_audio_button,
     );
-    let show_clock = add_switch_row(&mod_card, "Clock & Calendar", "", initial.show_clock);
     let show_notifications = add_switch_row(
         &mod_card,
         "Notifications Button",
         "",
         initial.show_notifications_button,
     );
+    let show_clock = add_switch_row(&mod_card, "Clock & Calendar", "", initial.show_clock);
     let show_desktop = add_switch_row(
         &mod_card,
         "Show Desktop Corner",

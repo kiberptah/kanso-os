@@ -33,7 +33,7 @@
 | `kanso-appimage open <file> [--prompt]` | Default MIME handler. Launches already-integrated AppImages in `~/Applications/` directly (unless `--prompt` is passed); otherwise opens the Acrylic GTK3 **Run Once / Integrate & Run / Update & Run** dialog. |
 | `kanso-appimage inspect <file> [--json]` | Headless inspection of an AppImage (type, SquashFS offset, parsed `.desktop` metadata, icon detection, and matching existing integration) with zero execution. |
 | `kanso-appimage install <file> [--copy] [--no-launch] [--json]` | Headless CLI integration into `~/Applications/`, `~/.local/share/applications/`, and `~/.local/share/icons/kanso-appimage/`. |
-| `kanso-appimage run <file>` | Ensures owner execute bit and launches `<file>` detached without integrating. |
+| `kanso-appimage run <file>` | Temporarily grants owner execute permission across `execve()`, launches `<file>` detached, and restores the original file mode without integrating. |
 | `kanso-appimage uninstall <id-or-path> [--gui] [--yes] [--json]` | Removes the integrated `.AppImage` (inside `~/Applications/`), its `.desktop` entry, and its extracted icon. `--gui` shows an Acrylic GTK3 confirmation dialog. |
 | `kanso-appimage list [--json]` | Lists all Kanso-integrated AppImages and reports whether each target binary still exists. |
 | `kanso-appimage prune [--quiet] [--json]` | Removes orphaned `.desktop` entries and icons whose target AppImage no longer exists on disk. |
