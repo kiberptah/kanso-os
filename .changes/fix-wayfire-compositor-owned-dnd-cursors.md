@@ -1,0 +1,1 @@
+- **Wayfire:** Switch drag-and-drop cursors to compositor-owned control during active Wayland pointer drags, blocking client cursor overrides (such as Firefox URL bar carets or Qt/Telegram plain arrows) and dynamically mapping accepted `MOVE`/`COPY`/`ASK` actions to canonical `grabbing`, `copy`, and `context-menu` cursors.
