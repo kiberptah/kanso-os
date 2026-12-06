@@ -1,0 +1,1 @@
+- **Thunar:** Auto-switch image preview between Standalone (maximized) and Embedded (unmaximized) via `misc-image-preview-auto-switch`, and add an Image Preview toolbar button to the right of Search with a context menu containing `Side Preview` and `Auto-Switch` check items.

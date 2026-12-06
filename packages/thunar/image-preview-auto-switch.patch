@@ -1,0 +1,578 @@
+--- orig/thunar/thunar-preferences.c	2026-09-12 02:22:23.000000000 -0400
++++ mod/thunar/thunar-preferences.c	2026-12-06 16:24:11.552027318 -0500
+@@ -121,6 +121,7 @@
+   PROP_MISC_TRANSFER_USE_PARTIAL,
+   PROP_MISC_TRANSFER_VERIFY_FILE,
+   PROP_MISC_IMAGE_PREVIEW_FULL,
++  PROP_MISC_IMAGE_PREVIEW_AUTO_SWITCH,
+   PROP_SHORTCUTS_ICON_EMBLEMS,
+   PROP_SHORTCUTS_ICON_SIZE,
+   PROP_TREE_ICON_EMBLEMS,
+@@ -675,7 +676,7 @@
+                        "new-tab:0,new-window:0,toggle-split-view:0,"
+                        "undo:0,redo:0,zoom-out:0,zoom-in:0,zoom-reset:0,"
+                        "view-as-icons:0,view-as-detailed-list:0,view-as-compact-list:0,view-switcher:0,"
+-                       "location-bar:1,reload:0,search:1",
++                       "location-bar:1,reload:0,search:1,image-preview:1",
+                        EXO_PARAM_READWRITE);
+ 
+   /**
+@@ -1113,6 +1114,19 @@
+                      EXO_PARAM_READWRITE);
+ 
+   /**
++   * ThunarPreferences:misc-image-preview-auto-switch:
++   *
++   * Whether the image preview mode automatically switches to Standalone when
++   * the window is maximized and Embedded when unmaximized.
++   **/
++  preferences_props[PROP_MISC_IMAGE_PREVIEW_AUTO_SWITCH] =
++  g_param_spec_boolean ("misc-image-preview-auto-switch",
++                        "MiscImagePreviewAutoSwitch",
++                        NULL,
++                        TRUE,
++                        EXO_PARAM_READWRITE);
++
++  /**
+    * ThunarPreferences:misc-confirm-close-multiple-tabs:
+    *
+    * Ask the user for confirmation before closing a window with
+--- orig/thunar/thunar-preferences-dialog.c	2026-09-12 02:22:23.000000000 -0400
++++ mod/thunar/thunar-preferences-dialog.c	2026-12-06 16:24:33.843767743 -0500
+@@ -842,8 +842,25 @@
+   gtk_grid_attach (GTK_GRID (grid), combo, 1, row, 1, 1);
+   thunar_gtk_label_set_a11y_relation (GTK_LABEL (label), combo);
+   gtk_label_set_mnemonic_widget (GTK_LABEL (label), combo);
++  g_object_bind_property (G_OBJECT (dialog->preferences),
++                          "misc-image-preview-auto-switch",
++                          G_OBJECT (combo),
++                          "sensitive",
++                          G_BINDING_SYNC_CREATE | G_BINDING_INVERT_BOOLEAN);
+   gtk_widget_show (combo);
+ 
++  ++row;
++
++  button = gtk_check_button_new_with_mnemonic (_("Auto-switch preview mode when window is maximized"));
++  gtk_widget_set_tooltip_text (button, _("Use Standalone side preview when maximized and Embedded preview when unmaximized"));
++  g_object_bind_property (G_OBJECT (dialog->preferences),
++                          "misc-image-preview-auto-switch",
++                          G_OBJECT (button),
++                          "active",
++                          G_BINDING_BIDIRECTIONAL | G_BINDING_SYNC_CREATE);
++  gtk_grid_attach (GTK_GRID (grid), button, 0, row, 2, 1);
++  gtk_widget_show (button);
++
+ 
+   /*
+      Behavior
+--- orig/thunar/thunar-window.h	2026-09-12 02:22:23.000000000 -0400
++++ mod/thunar/thunar-window.h	2026-12-06 16:24:11.565027759 -0500
+@@ -111,6 +111,7 @@
+   THUNAR_WINDOW_ACTION_SEARCH_ALT,
+   THUNAR_WINDOW_ACTION_CANCEL_SEARCH,
+   THUNAR_WINDOW_ACTION_MENU,
++  THUNAR_WINDOW_ACTION_IMAGE_PREVIEW_MENU,
+ 
+   THUNAR_WINDOW_N_ACTIONS
+ } ThunarWindowAction;
+--- orig/thunar/thunar-window.c	2026-09-12 02:22:23.000000000 -0400
++++ mod/thunar/thunar-window.c	2026-12-06 16:25:34.241629022 -0500
+@@ -160,6 +160,9 @@
+ static gboolean
+ thunar_window_configure_event (GtkWidget         *widget,
+                                GdkEventConfigure *event);
++static gboolean
++thunar_window_window_state_event (GtkWidget           *widget,
++                                  GdkEventWindowState *event);
+ static void
+ thunar_window_notebook_switch_page (GtkWidget    *notebook,
+                                     GtkWidget    *page,
+@@ -332,6 +335,8 @@
+ static gboolean
+ thunar_window_action_menu (ThunarWindow *window);
+ static gboolean
++thunar_window_action_image_preview_menu (ThunarWindow *window);
++static gboolean
+ thunar_window_action_open_file_menu (ThunarWindow *window);
+ static void
+ thunar_window_update_title (ThunarWindow *window);
+@@ -507,9 +512,13 @@
+                                             guint         item_order);
+ static void
+ thunar_window_view_switcher_update (ThunarWindow *window);
++static ThunarImagePreviewMode
++thunar_window_get_image_preview_mode (ThunarWindow *window);
+ static gboolean
+ thunar_window_image_preview_mode_changed (ThunarWindow *window);
+ static void
++thunar_window_image_preview_auto_switch_changed (ThunarWindow *window);
++static void
+ image_preview_update (GtkWidget     *parent,
+                       GtkAllocation *allocation,
+                       GtkWidget     *image);
+@@ -611,6 +620,7 @@
+   GtkWidget *location_toolbar_item_compact_view;
+   GtkWidget *location_toolbar_item_view_switcher;
+   GtkWidget *location_toolbar_item_search;
++  GtkWidget *location_toolbar_item_image_preview;
+ 
+   ThunarActionManager *action_mgr;
+ 
+@@ -633,8 +643,11 @@
+   ThunarSidepaneType sidepane_type;
+ 
+   /* Image Preview thumbnail generation */
+-  ThunarFile *preview_image_file;
+-  GdkPixbuf  *preview_image_pixbuf;
++  ThunarFile            *preview_image_file;
++  GdkPixbuf             *preview_image_pixbuf;
++  gboolean               is_maximized;
++  gboolean               has_image_preview_mode_override;
++  ThunarImagePreviewMode image_preview_mode_override;
+ 
+   /* Reference to the global job operation history */
+   ThunarJobOperationHistory *job_operation_history;
+@@ -723,6 +736,7 @@
+     { THUNAR_WINDOW_ACTION_CANCEL_SEARCH,                  "<Actions>/ThunarWindow/cancel-search",                   "Escape",               XFCE_GTK_MENU_ITEM,       N_ ("Cancel search for files"),NULL,                                                                                "",                        G_CALLBACK (thunar_window_action_cancel_search),       },
+ 
+     { THUNAR_WINDOW_ACTION_MENU,                           "<Actions>/Thunarwindow/menu",                            "",                     XFCE_GTK_IMAGE_MENU_ITEM, N_ ("Menu"),                   N_ ("Show the menu"),                                                                "open-menu",               G_CALLBACK (thunar_window_action_menu),                },
++    { THUNAR_WINDOW_ACTION_IMAGE_PREVIEW_MENU,             "<Actions>/ThunarWindow/image-preview",                   "",                     XFCE_GTK_IMAGE_MENU_ITEM, N_ ("Image Preview"),          N_ ("Image preview options"),                                                        "insert-image",            G_CALLBACK (thunar_window_action_image_preview_menu),  },
+     { 0,                                                   "<Actions>/ThunarWindow/open-file-menu",                  "F10",                  0,                        NULL,                          NULL,                                                                                NULL,                      G_CALLBACK (thunar_window_action_open_file_menu),      },
+ };
+ /* clang-format on */
+@@ -757,6 +771,7 @@
+   gtkwidget_class->realize = thunar_window_realize;
+   gtkwidget_class->unrealize = thunar_window_unrealize;
+   gtkwidget_class->configure_event = thunar_window_configure_event;
++  gtkwidget_class->window_state_event = thunar_window_window_state_event;
+ 
+   klass->reload = thunar_window_reload;
+   klass->zoom_in = thunar_window_zoom_in;
+@@ -1011,6 +1026,10 @@
+   gtk_window_set_default_size (GTK_WINDOW (window), last_window_width, last_window_height);
+ 
+   /* restore the maximized state of the window */
++  window->is_maximized = last_window_maximized;
++  window->has_image_preview_mode_override = FALSE;
++  window->image_preview_mode_override = misc_image_preview_mode;
++  misc_image_preview_mode = thunar_window_get_image_preview_mode (window);
+   if (G_UNLIKELY (last_window_maximized))
+     gtk_window_maximize (GTK_WINDOW (window));
+ 
+@@ -1152,6 +1171,8 @@
+     gtk_widget_hide (window->right_pane);
+ 
+   g_signal_connect_swapped (window->preferences, "notify::misc-image-preview-mode", G_CALLBACK (thunar_window_image_preview_mode_changed), window);
++  g_signal_connect_swapped (window->preferences, "notify::misc-image-preview-auto-switch", G_CALLBACK (thunar_window_image_preview_auto_switch_changed), window);
++  g_signal_connect_swapped (window->preferences, "notify::last-image-preview-visible", G_CALLBACK (thunar_window_image_preview_mode_changed), window);
+ 
+   window->preview_image_pixbuf = NULL;
+   window->preview_image_file = NULL;
+@@ -2364,6 +2385,43 @@
+ 
+ 
+ 
++static gboolean
++thunar_window_window_state_event (GtkWidget           *widget,
++                                  GdkEventWindowState *event)
++{
++  ThunarWindow *window = THUNAR_WINDOW (widget);
++  gboolean      is_maximized;
++
++  is_maximized = (event->new_window_state & (GDK_WINDOW_STATE_MAXIMIZED | GDK_WINDOW_STATE_FULLSCREEN)) != 0;
++  if (is_maximized != window->is_maximized)
++    {
++      gboolean auto_switch;
++
++      window->is_maximized = is_maximized;
++      window->has_image_preview_mode_override = FALSE;
++
++      g_object_get (G_OBJECT (window->preferences),
++                    "misc-image-preview-auto-switch", &auto_switch,
++                    NULL);
++      if (auto_switch)
++        {
++          ThunarImagePreviewMode target_mode = is_maximized ? THUNAR_IMAGE_PREVIEW_MODE_STANDALONE
++                                                            : THUNAR_IMAGE_PREVIEW_MODE_EMBEDDED;
++          g_object_set (G_OBJECT (window->preferences),
++                        "misc-image-preview-mode", target_mode,
++                        NULL);
++          thunar_window_image_preview_mode_changed (window);
++        }
++    }
++
++  if (GTK_WIDGET_CLASS (thunar_window_parent_class)->window_state_event != NULL)
++    return (*GTK_WIDGET_CLASS (thunar_window_parent_class)->window_state_event) (widget, event);
++
++  return FALSE;
++}
++
++
++
+ static void
+ thunar_window_binding_destroyed (gpointer data,
+                                  GObject *binding)
+@@ -4133,20 +4191,48 @@
+ 
+ 
+ 
++static ThunarImagePreviewMode
++thunar_window_get_image_preview_mode (ThunarWindow *window)
++{
++  ThunarImagePreviewMode misc_image_preview_mode;
++  gboolean               auto_switch;
++
++  _thunar_return_val_if_fail (THUNAR_IS_WINDOW (window), THUNAR_IMAGE_PREVIEW_MODE_EMBEDDED);
++
++  g_object_get (G_OBJECT (window->preferences),
++                "misc-image-preview-mode", &misc_image_preview_mode,
++                "misc-image-preview-auto-switch", &auto_switch,
++                NULL);
++
++  if (auto_switch)
++    {
++      if (window->has_image_preview_mode_override)
++        return window->image_preview_mode_override;
++
++      return window->is_maximized ? THUNAR_IMAGE_PREVIEW_MODE_STANDALONE
++                                  : THUNAR_IMAGE_PREVIEW_MODE_EMBEDDED;
++    }
++
++  return misc_image_preview_mode;
++}
++
++
++
+ static gboolean
+ thunar_window_action_image_preview (ThunarWindow *window)
+ {
+-  ThunarImagePreviewMode misc_image_preview_mode;
++  ThunarImagePreviewMode effective_preview_mode;
+   gboolean               image_preview_visible;
+ 
+   _thunar_return_val_if_fail (THUNAR_IS_WINDOW (window), FALSE);
+ 
+-  g_object_get (window->preferences, "misc-image-preview-mode", &misc_image_preview_mode,
++  g_object_get (window->preferences,
+                 "last-image-preview-visible", &image_preview_visible, NULL);
++  effective_preview_mode = thunar_window_get_image_preview_mode (window);
+ 
+-  if (misc_image_preview_mode == THUNAR_IMAGE_PREVIEW_MODE_EMBEDDED)
++  if (effective_preview_mode == THUNAR_IMAGE_PREVIEW_MODE_EMBEDDED)
+     {
+-      gtk_widget_set_visible (window->sidepane_preview_image, !image_preview_visible);
++      gtk_widget_set_visible (window->sidepane_preview_image, !image_preview_visible && window->preview_image_pixbuf != NULL);
+       gtk_widget_set_visible (window->right_pane, FALSE);
+     }
+   else
+@@ -4166,21 +4252,32 @@
+ 
+ 
+ 
+-gboolean
++static gboolean
+ thunar_window_image_preview_mode_changed (ThunarWindow *window)
+ {
+-  ThunarImagePreviewMode misc_image_preview_mode;
++  ThunarImagePreviewMode effective_preview_mode;
+   gboolean               last_image_preview_visible;
+ 
+   _thunar_return_val_if_fail (THUNAR_IS_WINDOW (window), FALSE);
+ 
+   g_object_get (window->preferences,
+                 "last-image-preview-visible", &last_image_preview_visible,
+-                "misc-image-preview-mode", &misc_image_preview_mode,
+                 NULL);
++  effective_preview_mode = thunar_window_get_image_preview_mode (window);
+ 
+-  gtk_widget_set_visible (window->sidepane_preview_image, last_image_preview_visible && misc_image_preview_mode == THUNAR_IMAGE_PREVIEW_MODE_EMBEDDED);
+-  gtk_widget_set_visible (window->right_pane, last_image_preview_visible && misc_image_preview_mode == THUNAR_IMAGE_PREVIEW_MODE_STANDALONE);
++  gtk_widget_set_visible (window->sidepane_preview_image,
++                          last_image_preview_visible
++                          && effective_preview_mode == THUNAR_IMAGE_PREVIEW_MODE_EMBEDDED
++                          && window->preview_image_pixbuf != NULL);
++  gtk_widget_set_visible (window->right_pane,
++                          last_image_preview_visible
++                          && effective_preview_mode == THUNAR_IMAGE_PREVIEW_MODE_STANDALONE);
++
++  if (last_image_preview_visible && window->view != NULL)
++    {
++      thunar_window_update_embedded_image_preview (window);
++      thunar_window_update_standalone_image_preview (window);
++    }
+ 
+   /* required in case of shortcut activation, in order to signal that the accel key got handled */
+   return TRUE;
+@@ -4189,6 +4286,17 @@
+ 
+ 
+ static void
++thunar_window_image_preview_auto_switch_changed (ThunarWindow *window)
++{
++  _thunar_return_if_fail (THUNAR_IS_WINDOW (window));
++
++  window->has_image_preview_mode_override = FALSE;
++  thunar_window_image_preview_mode_changed (window);
++}
++
++
++
++static void
+ image_preview_update (GtkWidget     *parent,
+                       GtkAllocation *allocation,
+                       GtkWidget     *image)
+@@ -5155,6 +5263,173 @@
+ 
+ 
+ 
++static void
++thunar_window_action_image_preview_toggle_side_preview (ThunarWindow *window)
++{
++  ThunarImagePreviewMode current_mode;
++  ThunarImagePreviewMode target_mode;
++  gboolean               auto_switch;
++  gboolean               preview_visible;
++  gboolean               side_preview_active;
++
++  _thunar_return_if_fail (THUNAR_IS_WINDOW (window));
++
++  g_object_get (G_OBJECT (window->preferences),
++                "last-image-preview-visible", &preview_visible,
++                "misc-image-preview-auto-switch", &auto_switch,
++                NULL);
++
++  current_mode = thunar_window_get_image_preview_mode (window);
++  side_preview_active = preview_visible && (current_mode == THUNAR_IMAGE_PREVIEW_MODE_STANDALONE);
++  target_mode = side_preview_active ? THUNAR_IMAGE_PREVIEW_MODE_EMBEDDED
++                                    : THUNAR_IMAGE_PREVIEW_MODE_STANDALONE;
++
++  if (!side_preview_active && !preview_visible)
++    g_object_set (G_OBJECT (window->preferences), "last-image-preview-visible", TRUE, NULL);
++
++  if (auto_switch)
++    {
++      window->has_image_preview_mode_override = TRUE;
++      window->image_preview_mode_override = target_mode;
++    }
++  else
++    {
++      window->has_image_preview_mode_override = FALSE;
++    }
++
++  g_object_set (G_OBJECT (window->preferences), "misc-image-preview-mode", target_mode, NULL);
++  thunar_window_image_preview_mode_changed (window);
++
++  if (!preview_visible && !side_preview_active && window->view != NULL)
++    thunar_window_selection_changed (window);
++}
++
++
++
++static void
++thunar_window_action_image_preview_toggle_auto_switch (ThunarWindow *window)
++{
++  gboolean auto_switch;
++
++  _thunar_return_if_fail (THUNAR_IS_WINDOW (window));
++
++  g_object_get (G_OBJECT (window->preferences),
++                "misc-image-preview-auto-switch", &auto_switch,
++                NULL);
++
++  if (auto_switch)
++    {
++      ThunarImagePreviewMode current_mode = thunar_window_get_image_preview_mode (window);
++      window->has_image_preview_mode_override = FALSE;
++      g_object_set (G_OBJECT (window->preferences),
++                    "misc-image-preview-mode", current_mode,
++                    "misc-image-preview-auto-switch", FALSE,
++                    NULL);
++    }
++  else
++    {
++      ThunarImagePreviewMode target_mode = window->is_maximized ? THUNAR_IMAGE_PREVIEW_MODE_STANDALONE
++                                                                : THUNAR_IMAGE_PREVIEW_MODE_EMBEDDED;
++      window->has_image_preview_mode_override = FALSE;
++      g_object_set (G_OBJECT (window->preferences),
++                    "misc-image-preview-mode", target_mode,
++                    "misc-image-preview-auto-switch", TRUE,
++                    NULL);
++    }
++
++  thunar_window_image_preview_mode_changed (window);
++}
++
++
++
++static void
++thunar_window_action_image_preview_menu_deactivate (ThunarWindow *window,
++                                                    GtkWidget    *menu)
++{
++  _thunar_return_if_fail (THUNAR_IS_WINDOW (window));
++  _thunar_return_if_fail (GTK_IS_WIDGET (menu));
++
++  if (window->location_toolbar_item_image_preview != NULL)
++    {
++      g_signal_handlers_block_by_func (window->location_toolbar_item_image_preview,
++                                       get_action_entry (THUNAR_WINDOW_ACTION_IMAGE_PREVIEW_MENU)->callback,
++                                       window);
++      gtk_toggle_tool_button_set_active (GTK_TOGGLE_TOOL_BUTTON (window->location_toolbar_item_image_preview), FALSE);
++      g_signal_handlers_unblock_by_func (window->location_toolbar_item_image_preview,
++                                         get_action_entry (THUNAR_WINDOW_ACTION_IMAGE_PREVIEW_MENU)->callback,
++                                         window);
++    }
++}
++
++
++
++static void
++thunar_window_action_image_preview_menu_selection_done (GtkWidget *menu)
++{
++  _thunar_return_if_fail (GTK_IS_WIDGET (menu));
++
++  g_object_ref_sink (G_OBJECT (menu));
++  g_object_unref (G_OBJECT (menu));
++}
++
++
++
++static gboolean
++thunar_window_action_image_preview_menu (ThunarWindow *window)
++{
++  GtkWidget             *menu;
++  GtkWidget             *item;
++  ThunarImagePreviewMode current_mode;
++  gboolean               preview_visible;
++  gboolean               auto_switch;
++  gboolean               side_preview_active;
++
++  _thunar_return_val_if_fail (THUNAR_IS_WINDOW (window), FALSE);
++
++  if (window->location_toolbar_item_image_preview != NULL
++      && !gtk_toggle_tool_button_get_active (GTK_TOGGLE_TOOL_BUTTON (window->location_toolbar_item_image_preview)))
++    return TRUE;
++
++  g_object_get (G_OBJECT (window->preferences),
++                "last-image-preview-visible", &preview_visible,
++                "misc-image-preview-auto-switch", &auto_switch,
++                NULL);
++
++  current_mode = thunar_window_get_image_preview_mode (window);
++  side_preview_active = preview_visible && (current_mode == THUNAR_IMAGE_PREVIEW_MODE_STANDALONE);
++
++  menu = gtk_menu_new ();
++
++  item = gtk_check_menu_item_new_with_mnemonic (_("_Side Preview"));
++  gtk_check_menu_item_set_active (GTK_CHECK_MENU_ITEM (item), side_preview_active);
++  g_signal_connect_swapped (G_OBJECT (item), "activate",
++                            G_CALLBACK (thunar_window_action_image_preview_toggle_side_preview), window);
++  gtk_menu_shell_append (GTK_MENU_SHELL (menu), item);
++
++  item = gtk_check_menu_item_new_with_mnemonic (_("_Auto-Switch"));
++  gtk_check_menu_item_set_active (GTK_CHECK_MENU_ITEM (item), auto_switch);
++  g_signal_connect_swapped (G_OBJECT (item), "activate",
++                            G_CALLBACK (thunar_window_action_image_preview_toggle_auto_switch), window);
++  gtk_menu_shell_append (GTK_MENU_SHELL (menu), item);
++
++  gtk_widget_show_all (menu);
++
++  g_signal_connect_swapped (G_OBJECT (menu), "deactivate",
++                            G_CALLBACK (thunar_window_action_image_preview_menu_deactivate), window);
++  g_signal_connect (G_OBJECT (menu), "selection-done",
++                    G_CALLBACK (thunar_window_action_image_preview_menu_selection_done), NULL);
++
++  gtk_menu_popup_at_widget (GTK_MENU (menu),
++                            window->location_toolbar_item_image_preview,
++                            GDK_GRAVITY_SOUTH_EAST,
++                            GDK_GRAVITY_NORTH_EAST,
++                            NULL);
++
++  return TRUE;
++}
++
++
++
+ static gboolean
+ thunar_window_action_open_file_menu (ThunarWindow *window)
+ {
+@@ -6058,18 +6333,18 @@
+ static void
+ thunar_window_update_embedded_image_preview (ThunarWindow *window)
+ {
+-  ThunarImagePreviewMode misc_image_preview_mode;
++  ThunarImagePreviewMode effective_preview_mode;
+   gboolean               last_image_preview_visible;
+ 
+   g_object_get (G_OBJECT (window->preferences),
+                 "last-image-preview-visible", &last_image_preview_visible,
+-                "misc-image-preview-mode", &misc_image_preview_mode,
+                 NULL);
++  effective_preview_mode = thunar_window_get_image_preview_mode (window);
+ 
+   if (window->preview_image_pixbuf != NULL)
+     {
+       image_preview_update (window->sidepane_box, NULL, window->sidepane_preview_image);
+-      if (last_image_preview_visible == TRUE && misc_image_preview_mode == THUNAR_IMAGE_PREVIEW_MODE_EMBEDDED)
++      if (last_image_preview_visible == TRUE && effective_preview_mode == THUNAR_IMAGE_PREVIEW_MODE_EMBEDDED)
+         gtk_widget_show (window->sidepane_preview_image);
+       else
+         gtk_widget_hide (window->sidepane_preview_image);
+@@ -6088,7 +6363,7 @@
+ 
+   g_object_get (G_OBJECT (window->preferences), "misc-file_size_binary", &file_size_binary, NULL);
+ 
+-  if (window->preview_image_pixbuf != NULL)
++  if (window->preview_image_pixbuf != NULL && selected_files != NULL)
+     {
+       const gchar *display_name = thunar_file_get_display_name (selected_files->data);
+       gchar       *file_size = thunar_file_get_size_string_formatted (selected_files->data, file_size_binary);
+@@ -6794,6 +7069,7 @@
+   /* add remaining toolbar items */
+   thunar_window_create_toolbar_item_from_action (window, THUNAR_WINDOW_ACTION_RELOAD, item_order++);
+   window->location_toolbar_item_search = thunar_window_create_toolbar_toggle_item_from_action (window, THUNAR_WINDOW_ACTION_SEARCH, window->is_searching, item_order++);
++  window->location_toolbar_item_image_preview = thunar_window_create_toolbar_toggle_item_from_action (window, THUNAR_WINDOW_ACTION_IMAGE_PREVIEW_MENU, FALSE, item_order++);
+ 
+   /* add custom actions to the toolbar */
+   thunar_window_location_toolbar_add_ucas (window);
+@@ -7017,11 +7293,18 @@
+   g_free (tmp);
+ 
+   /* now rearrange the toolbar items according to the saved order */
++  gboolean has_image_preview = FALSE;
++  gint     search_position = -1;
+   for (guint i = 0; i < items_length; i++)
+     {
+       GList  *lp;
+       gchar **item_data = g_strsplit (items[i], ":", -1); /* id:visible */
+ 
++      if (g_strcmp0 (item_data[0], "image-preview") == 0)
++        has_image_preview = TRUE;
++      if (g_strcmp0 (item_data[0], "search") == 0)
++        search_position = (gint) i;
++
+       /* find matching toolbar item in the list */
+       for (lp = toolbar_items; lp != NULL; lp = lp->next)
+         {
+@@ -7054,6 +7337,22 @@
+       g_strfreev (item_data);
+     }
+ 
++  /* preserve the image preview button for users with pre-existing saved toolbar layouts */
++  if (!has_image_preview
++      && window->location_toolbar_item_image_preview != NULL
++      && g_list_find (toolbar_items, window->location_toolbar_item_image_preview) != NULL)
++    {
++      GtkWidget *item = window->location_toolbar_item_image_preview;
++      gint       insert_pos = search_position >= 0 ? search_position + 1 : -1;
++
++      g_object_ref (item);
++      gtk_container_remove (GTK_CONTAINER (window->location_toolbar), item);
++      gtk_toolbar_insert (GTK_TOOLBAR (window->location_toolbar), GTK_TOOL_ITEM (item), insert_pos);
++      g_object_unref (item);
++
++      toolbar_items = g_list_remove (toolbar_items, item);
++    }
++
+   /* hide remaining toolbar items which are not present in the saved order */
+   g_list_foreach (toolbar_items, (GFunc) (void (*) (void)) gtk_widget_hide, NULL);
+   g_list_free (toolbar_items);
