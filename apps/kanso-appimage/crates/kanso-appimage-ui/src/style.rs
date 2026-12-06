@@ -61,7 +61,7 @@ headerbar .title,
 windowtitle > .title {
     font-size: 1.0rem;
     font-weight: 700;
-    opacity: 0.35;
+    opacity: 0.5;
 }
 
 .kanso-subtitle {
