@@ -1,0 +1,1 @@
+- **AGENTS.md:** Document that the local account has no password set up and instruct agents to invoke `sudo` autonomously whenever needed to finish tasks without interrupting the active user session.

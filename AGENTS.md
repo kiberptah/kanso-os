@@ -81,6 +81,11 @@ All repository changes produced as the result of a prompt MUST be **automaticall
 2. **Commit:** Stage only the files belonging to the prompt's changes (including the `.changes/<type>-<slug>.md` fragment) and create a clean Conventional Commit on the active branch. Do not sweep in unrelated pre-existing dirty files unless requested.
 3. **Push:** Automatically push the commit(s) to `origin` (`git push`) before ending the turn.
 
+### Autonomous Privileged Execution (`sudo`)
+* **No Account Password:** The local development / live OS user account does **not** have a password set up. Do **not** pause to ask the user for a password, ask them to run privileged commands manually, or request confirmation before running routine `sudo` commands.
+* **Use `sudo` Automatically When Needed:** Whenever root privileges are required to finish the task (e.g., installing rebuilt packages via `sudo pacman -U --noconfirm`, updating system files under `/etc/` or `/usr/`, refreshing system caches/units, or running build/chroot tooling), invoke `sudo` directly on your own to complete the work end-to-end.
+* **Never Interrupt the Current User Session:** Only run privileged actions that will **not** disrupt or terminate the user's active interactive session. Never stop/restart the active `wayfire` compositor, `greetd` / display manager, or user login session, and never trigger a logout, reboot, or poweroff. If an applied update requires a re-login or reboot to take full effect, finish installing/applying it safely and inform the user instead.
+
 ### Tier 2 — Batched Version Cut & Release (Scheduled or On-Demand)
 1. Gather accumulated verified changes on `main` and aggregate `.changes/` fragments.
 2. Run `scripts/ai-audit.py`, bump `snapshot.env` + affected `pkgver`/`pkgrel`, rebuild changed packages into `[kanso-local]`, and cut a single ISO via `make iso`.
