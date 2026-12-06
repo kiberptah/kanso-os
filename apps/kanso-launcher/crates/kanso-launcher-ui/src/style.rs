@@ -249,9 +249,25 @@ button.kanso-rail-btn.active {
 .kanso-apps-pane {
     background-color: transparent;
     border-right: 1px solid @kanso_border;
+    transition: background-color 110ms ease, box-shadow 110ms ease;
+}
+
+.kanso-apps-pane.unpin-target {
+    background-color: alpha(@kanso_urgent, 0.08);
+    box-shadow: inset 0 0 0 1px alpha(@kanso_urgent, 0.48);
 }
 
 .kanso-pinned-pane {
+    background-color: transparent;
+    transition: background-color 110ms ease, box-shadow 110ms ease;
+}
+
+.kanso-pinned-pane.drop-target {
+    background-color: alpha(@kanso_accent, 0.06);
+    box-shadow: inset 0 0 0 1px alpha(@kanso_accent, 0.45);
+}
+
+.kanso-drag-overlay {
     background-color: transparent;
 }
 
@@ -440,6 +456,10 @@ list.kanso-app-list row:selected {
     color: @kanso_fg;
 }
 
+list.kanso-app-list row.drag-origin {
+    opacity: 0.45;
+}
+
 list.kanso-app-list row.kanso-section-header-row,
 list.kanso-app-list row.kanso-section-header-row:hover,
 list.kanso-app-list row.kanso-section-header-row:selected {
@@ -542,6 +562,16 @@ list.kanso-app-list row.kanso-category-section-row.kanso-section-header-first {
     border-color: @kanso_accent;
     box-shadow: inset 0 2px 0 @kanso_top_bevel, 0 8px 20px rgba(0, 0, 0, 0.32);
     opacity: 0.94;
+}
+
+.kanso-pinned-tile.dragging.unpin-ready {
+    background-color: alpha(@kanso_urgent, 0.24);
+    border-color: @kanso_urgent;
+    opacity: 0.86;
+}
+
+.kanso-pinned-tile.drag-origin-hidden {
+    opacity: 0.0;
 }
 
 .kanso-pinned-tile-label {

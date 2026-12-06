@@ -365,6 +365,165 @@ pub fn resolve_grid_drop(
     })
 }
 
+/// Axis-aligned rectangle in launcher window coordinates used for cross-pane drag hit-testing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PaneRect {
+    pub x: i32,
+    pub y: i32,
+    pub width: i32,
+    pub height: i32,
+}
+
+impl PaneRect {
+    pub fn contains_point(self, px: f64, py: f64) -> bool {
+        if self.width <= 0 || self.height <= 0 || !px.is_finite() || !py.is_finite() {
+            return false;
+        }
+        let x0 = f64::from(self.x);
+        let y0 = f64::from(self.y);
+        let x1 = x0 + f64::from(self.width);
+        let y1 = y0 + f64::from(self.height);
+        px >= x0 && px < x1 && py >= y0 && py < y1
+    }
+}
+
+/// High-level drop zone classification for pointer coordinates inside the launcher window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CrossPaneDropZone {
+    AppsList,
+    PinnedBoard,
+    Outside,
+}
+
+/// Classifies a pointer coordinate in launcher window space into the All Apps list,
+/// the Pinned board, or outside both interactive panes.
+pub fn classify_drop_zone(
+    win_x: f64,
+    win_y: f64,
+    apps_rect: PaneRect,
+    pinned_rect: PaneRect,
+) -> CrossPaneDropZone {
+    if pinned_rect.contains_point(win_x, win_y) {
+        CrossPaneDropZone::PinnedBoard
+    } else if apps_rect.contains_point(win_x, win_y) {
+        CrossPaneDropZone::AppsList
+    } else {
+        CrossPaneDropZone::Outside
+    }
+}
+
+/// Returns the tile size to use when dragging `desktop_id` from the All Apps list:
+/// preserves the existing pinned tile size if already pinned, otherwise defaults to `Big`.
+pub fn dragged_app_tile_size(entries: &[PinnedAppEntry], desktop_id: &str) -> PinnedTileSize {
+    entries
+        .iter()
+        .find(|e| e.desktop_id.eq_ignore_ascii_case(desktop_id))
+        .map(|e| e.size)
+        .unwrap_or(PinnedTileSize::Big)
+}
+
+/// Resolves the grid drop preview/destination for an app dragged from the All Apps list
+/// onto the pinned board.
+///
+/// * If `desktop_id` is already pinned, delegates to `resolve_grid_drop` (preserving its
+///   existing tile size and supporting same-size swaps).
+/// * If `desktop_id` is not yet pinned, places a new `Big` tile directly at
+///   `(target_col, target_row)` when free, or snaps to the nearest unoccupied `Big` cell.
+pub fn resolve_external_grid_drop(
+    entries: &[PinnedAppEntry],
+    desktop_id: &str,
+    target_col: i32,
+    target_row: i32,
+    cols: i32,
+) -> GridDropPlan {
+    if let Some(plan) = resolve_grid_drop(entries, desktop_id, target_col, target_row, cols) {
+        return plan;
+    }
+
+    let size = PinnedTileSize::Big;
+    let span = size.cell_span();
+    let max_col = (cols - span).max(0);
+    let col = target_col.clamp(0, max_col);
+    let row = target_row.max(0);
+
+    if is_grid_area_free(entries, None, col, row, span, cols) {
+        GridDropPlan::Place { col, row }
+    } else {
+        let (free_col, free_row) = find_nearest_free_slot(entries, None, col, row, size, cols);
+        GridDropPlan::NearestFree {
+            col: free_col,
+            row: free_row,
+        }
+    }
+}
+
+/// Pins `desktop_id` at `(target_col, target_row)` in grid mode (or repositions it if
+/// already pinned), keeping `free_x`/`free_y` synchronized.
+pub fn pin_or_move_entry_at_grid(
+    entries: &mut Vec<PinnedAppEntry>,
+    desktop_id: &str,
+    target_col: i32,
+    target_row: i32,
+    metrics: PinnedBoardMetrics,
+) -> bool {
+    let trimmed = desktop_id.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+
+    if is_pinned(entries, trimmed) {
+        return apply_grid_drop(entries, trimmed, target_col, target_row, metrics);
+    }
+
+    let plan =
+        resolve_external_grid_drop(entries, trimmed, target_col, target_row, metrics.columns);
+    let (col, row) = plan.destination_cell();
+    let (fx, fy) = metrics.grid_to_px(col, row);
+    entries.push(PinnedAppEntry {
+        desktop_id: trimmed.to_string(),
+        size: PinnedTileSize::Big,
+        grid_col: col,
+        grid_row: row,
+        free_x: fx,
+        free_y: fy,
+    });
+    true
+}
+
+/// Pins `desktop_id` at arbitrary free-placement coordinates `(raw_x, raw_y)` (or moves it
+/// and brings it to top of z-order if already pinned).
+pub fn pin_or_move_entry_at_free(
+    entries: &mut Vec<PinnedAppEntry>,
+    desktop_id: &str,
+    raw_x: i32,
+    raw_y: i32,
+    metrics: PinnedBoardMetrics,
+) -> bool {
+    let trimmed = desktop_id.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+
+    if is_pinned(entries, trimmed) {
+        return apply_free_move(entries, trimmed, raw_x, raw_y, metrics);
+    }
+
+    let size = PinnedTileSize::Big;
+    let (cx, cy) = metrics.clamp_free_pos(raw_x, raw_y, size);
+    let (target_col, target_row) = metrics.px_to_grid_nearest(cx, cy, size);
+    let (col, row) =
+        find_nearest_free_slot(entries, None, target_col, target_row, size, metrics.columns);
+    entries.push(PinnedAppEntry {
+        desktop_id: trimmed.to_string(),
+        size,
+        grid_col: col,
+        grid_row: row,
+        free_x: cx,
+        free_y: cy,
+    });
+    true
+}
+
 /// Applies a grid drop plan, keeping `free_x`/`free_y` synchronized so disabling the grid
 /// leaves every icon at its exact visual position.
 pub fn apply_grid_drop(
@@ -1030,5 +1189,140 @@ mod tests {
         let (scroll, h) = apply_drag_scroll_delta(550.0, 300.0, 400.0, 680, 1000);
         assert_eq!(scroll, 600.0);
         assert_eq!(h, 1000);
+    }
+
+    #[test]
+    fn classify_drop_zone_distinguishes_apps_pinned_and_outside() {
+        let apps = PaneRect {
+            x: 46,
+            y: 56,
+            width: 280,
+            height: 500,
+        };
+        let pinned = PaneRect {
+            x: 326,
+            y: 56,
+            width: 378,
+            height: 500,
+        };
+
+        assert_eq!(
+            classify_drop_zone(120.0, 200.0, apps, pinned),
+            CrossPaneDropZone::AppsList
+        );
+        assert_eq!(
+            classify_drop_zone(325.9, 200.0, apps, pinned),
+            CrossPaneDropZone::AppsList
+        );
+        assert_eq!(
+            classify_drop_zone(326.0, 200.0, apps, pinned),
+            CrossPaneDropZone::PinnedBoard
+        );
+        assert_eq!(
+            classify_drop_zone(520.0, 300.0, apps, pinned),
+            CrossPaneDropZone::PinnedBoard
+        );
+        // Utility rail on the far left and search bar on top are outside both panes.
+        assert_eq!(
+            classify_drop_zone(20.0, 200.0, apps, pinned),
+            CrossPaneDropZone::Outside
+        );
+        assert_eq!(
+            classify_drop_zone(400.0, 20.0, apps, pinned),
+            CrossPaneDropZone::Outside
+        );
+        assert_eq!(
+            classify_drop_zone(f64::NAN, 200.0, apps, pinned),
+            CrossPaneDropZone::Outside
+        );
+    }
+
+    #[test]
+    fn external_grid_drop_pins_new_app_at_target_or_nearest_free_and_moves_existing() {
+        let m = PinnedBoardMetrics::for_viewport_width(372);
+        let mut entries = Vec::new();
+
+        // Pin brand-new app directly onto empty skipped cell (4, 2)
+        assert_eq!(
+            dragged_app_tile_size(&entries, "firefox.desktop"),
+            PinnedTileSize::Big
+        );
+        assert_eq!(
+            resolve_external_grid_drop(&entries, "firefox.desktop", 4, 2, m.columns),
+            GridDropPlan::Place { col: 4, row: 2 }
+        );
+        assert!(pin_or_move_entry_at_grid(
+            &mut entries,
+            "firefox.desktop",
+            4,
+            2,
+            m
+        ));
+        assert_eq!(entries.len(), 1);
+        assert_eq!((entries[0].grid_col, entries[0].grid_row), (4, 2));
+
+        // Dropping a second new app right on top of (4, 2) snaps to nearest free slot without overlap
+        let plan = resolve_external_grid_drop(&entries, "foot.desktop", 4, 2, m.columns);
+        assert!(matches!(plan, GridDropPlan::NearestFree { .. }));
+        assert!(pin_or_move_entry_at_grid(
+            &mut entries,
+            "foot.desktop",
+            4,
+            2,
+            m
+        ));
+        assert_eq!(entries.len(), 2);
+        assert!(!cells_overlap(
+            entries[0].grid_col,
+            entries[0].grid_row,
+            entries[0].size.cell_span(),
+            entries[1].grid_col,
+            entries[1].grid_row,
+            entries[1].size.cell_span(),
+        ));
+
+        // Dragging an already-pinned small app from the left list preserves its Small size & moves it
+        entries[1].size = PinnedTileSize::Small;
+        assert_eq!(
+            dragged_app_tile_size(&entries, "foot.desktop"),
+            PinnedTileSize::Small
+        );
+        assert!(pin_or_move_entry_at_grid(
+            &mut entries,
+            "foot.desktop",
+            0,
+            0,
+            m
+        ));
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[1].size, PinnedTileSize::Small);
+        assert_eq!((entries[1].grid_col, entries[1].grid_row), (0, 0));
+    }
+
+    #[test]
+    fn external_free_drop_pins_new_app_at_clamped_coords_and_moves_existing() {
+        let m = PinnedBoardMetrics::for_viewport_width(372);
+        let mut entries = Vec::new();
+
+        assert!(pin_or_move_entry_at_free(
+            &mut entries,
+            "thunar.desktop",
+            142,
+            195,
+            m
+        ));
+        assert_eq!(entries.len(), 1);
+        assert_eq!((entries[0].free_x, entries[0].free_y), (142, 195));
+
+        // Dragging same app again repositions it instead of duplicating
+        assert!(pin_or_move_entry_at_free(
+            &mut entries,
+            "thunar.desktop",
+            48,
+            88,
+            m
+        ));
+        assert_eq!(entries.len(), 1);
+        assert_eq!((entries[0].free_x, entries[0].free_y), (48, 88));
     }
 }

@@ -122,6 +122,7 @@ impl PinnedTileWidget {
 /// Active drag session state for a tile on the pinned Start board.
 pub struct PinnedDragState {
     pub desktop_id: String,
+    pub item: LauncherItem,
     pub size: PinnedTileSize,
     pub press_x: f64,
     pub press_y: f64,
@@ -133,9 +134,34 @@ pub struct PinnedDragState {
     pub current_y: i32,
     pub last_view_x: f64,
     pub last_view_y: f64,
+    pub last_win_x: f64,
+    pub last_win_y: f64,
     pub max_canvas_height: i32,
     pub dragging: bool,
+    pub over_unpin_zone: bool,
     pub preview_plan: Option<GridDropPlan>,
+    pub ghost_widget: Option<GtkBox>,
+}
+
+/// Active drag session state for an app row dragged from the All Apps list toward
+/// the pinned Start board.
+pub struct AppListDragState {
+    pub item: LauncherItem,
+    pub row_index: i32,
+    pub size: PinnedTileSize,
+    pub press_win_x: f64,
+    pub press_win_y: f64,
+    pub last_win_x: f64,
+    pub last_win_y: f64,
+    pub last_pinned_view_x: f64,
+    pub last_pinned_view_y: f64,
+    pub target_x: i32,
+    pub target_y: i32,
+    pub max_canvas_height: i32,
+    pub dragging: bool,
+    pub over_pinned: bool,
+    pub preview_plan: Option<GridDropPlan>,
+    pub ghost_widget: Option<GtkBox>,
 }
 
 /// Builds a non-Metro, soft rounded Kanso Acrylic pinned tile widget.
@@ -232,13 +258,14 @@ pub fn build_context_separator() -> SeparatorMenuItem {
 }
 
 /// Draws subtle grid cell guides and the live accent drop-target preview behind pinned tiles
-/// while a tile is actively being dragged in Grid mode.
+/// while a tile or app row is actively being dragged over the board in Grid mode.
 pub fn draw_pinned_grid_overlay(
     cr: &Context,
     style_ctx: &StyleContext,
     metrics: PinnedBoardMetrics,
     canvas_height_px: i32,
-    drag: &PinnedDragState,
+    drag_size: PinnedTileSize,
+    preview_plan: Option<&GridDropPlan>,
 ) {
     let fg = style_ctx
         .lookup_color("kanso_fg")
@@ -274,11 +301,11 @@ pub fn draw_pinned_grid_overlay(
     }
 
     // 2. Highlighted drop-target slot matching the exact resolved GridDropPlan.
-    if let Some(ref plan) = drag.preview_plan {
+    if let Some(plan) = preview_plan {
         let (col, row) = plan.destination_cell();
         let (x, y) = metrics.grid_to_px(col, row);
-        let side = f64::from(metrics.tile_size_px(drag.size));
-        let radius = if drag.size == PinnedTileSize::Big {
+        let side = f64::from(metrics.tile_size_px(drag_size));
+        let radius = if drag_size == PinnedTileSize::Big {
             12.0
         } else {
             10.0

@@ -1,0 +1,1 @@
+- Added bidirectional cross-pane drag-and-drop in `kanso-launcher`: drag any app from the left All Apps list (A–Z, Categories, or search results) into the right Pinned board to pin (or reposition) it at the dropped grid cell or free coordinates with live preview and edge auto-scroll, and drag any pinned tile back into the left All Apps list to unpin it.

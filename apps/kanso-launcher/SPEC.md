@@ -31,9 +31,10 @@
   * **Left Column — All Apps List (`A–Z` or Uncollapsed Categories):**
     * Compact header with small icon switcher buttons to toggle between **`A–Z`** *(default: **`Recently added`** top-3 section followed by `#` and `A–Z` alphabetical sections)* and **Categories** *(all populated categories expanded inline — never collapsed — preserving the symbolic icon, bold `.kanso-title-4` category label from `~/.config/kanso/typography.css`, and count look)*.
     * Right-clicking either grouping icon opens an Acrylic context menu to mark that grouping as the persisted default (`default_grouping` in `launcher.json`).
-    * Right-clicking any app row (in A–Z, Categories, or search results) opens an Acrylic context menu to **Open** or **Pin/Unpin to Start**.
+    * Right-clicking any app row (in A–Z, Categories, or search results) opens an Acrylic context menu to **Open** or **Pin/Unpin to Start**, and dragging any app row into the Pinned board pins (or repositions) it directly at the dropped grid cell or free coordinates.
   * **Right Column — Pinned Apps Board (Grid with Skipped Empty Space + Free Placement Mode):**
     * Non-Metro, Kanso Acrylic frosted rounded tiles pre-seeded on first run with installed Kanso OS starter apps (`firefox.desktop`, `thunar.desktop`, `foot.desktop`, `kanso-settings.desktop`).
+    * Dragging a pinned tile back into the left All Apps list highlights the unpin zone and unpins it on release.
     * Top **`Grid`** toggle enables/disables grid snapping:
       * **Grid ON *(default)*:** Drag icons anywhere on the grid, freely leaving skipped empty cells between icons, with subtle live grid guides, drop-target preview, and same-size tile swap.
       * **Grid OFF:** Icons can be dragged and placed completely freely at arbitrary pixel coordinates; re-enabling the grid snaps icons to their nearest unoccupied cells without overlapping.

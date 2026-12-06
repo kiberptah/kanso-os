@@ -2,7 +2,7 @@ use crate::launch::{launch_item, spawn_detached};
 use crate::layer_shell::{self, Edge, KeyboardMode};
 use crate::pinned_ui::{
     build_context_menu_item, build_context_separator, build_pinned_tile_widget,
-    draw_pinned_grid_overlay, IconCache, PinnedDragState, PinnedTileWidget,
+    draw_pinned_grid_overlay, AppListDragState, IconCache, PinnedDragState, PinnedTileWidget,
 };
 use crate::style::{create_provider, reload_provider, AppliedStyleState};
 use gtk::cairo::{Operator, RectangleInt, Region};
@@ -17,8 +17,8 @@ use gtk::pango::EllipsizeMode;
 use gtk::prelude::*;
 use gtk::{
     Align, Box as GtkBox, Button, CssProvider, EventBox, Fixed, IconTheme, Image, Label, ListBox,
-    ListBoxRow, Menu, MenuItem, Orientation, PolicyType, ReliefStyle, ScrolledWindow, SearchEntry,
-    SelectionMode, SeparatorMenuItem, Widget, Window, WindowType,
+    ListBoxRow, Menu, MenuItem, Orientation, Overlay, PolicyType, ReliefStyle, ScrolledWindow,
+    SearchEntry, SelectionMode, SeparatorMenuItem, Widget, Window, WindowType,
 };
 use kanso_launcher_core::config::{
     load_launcher_config, save_launcher_config, AppGroupingMode, LauncherConfig, PinnedAppEntry,
@@ -29,10 +29,12 @@ use kanso_launcher_core::ipc::{IpcRequest, IpcResponse};
 use kanso_launcher_core::model::LauncherItem;
 use kanso_launcher_core::paths::KansoLauncherPaths;
 use kanso_launcher_core::pinned::{
-    apply_drag_scroll_delta, apply_free_move, apply_grid_drop, drag_edge_scroll_velocity,
-    is_pinned, pin_app, resize_pinned_app, resolve_grid_drop, resolve_installed_pins,
-    seed_default_pins_if_needed, snap_all_to_grid, sync_free_from_grid, unpin_app, GridDropPlan,
-    PinnedBoardMetrics, DRAG_EDGE_SCROLL_ZONE_PX,
+    apply_drag_scroll_delta, apply_free_move, apply_grid_drop, classify_drop_zone,
+    drag_edge_scroll_velocity, dragged_app_tile_size, is_pinned, pin_app,
+    pin_or_move_entry_at_free, pin_or_move_entry_at_grid, resize_pinned_app,
+    resolve_external_grid_drop, resolve_grid_drop, resolve_installed_pins,
+    seed_default_pins_if_needed, snap_all_to_grid, sync_free_from_grid, unpin_app,
+    CrossPaneDropZone, GridDropPlan, PaneRect, PinnedBoardMetrics, DRAG_EDGE_SCROLL_ZONE_PX,
 };
 use kanso_launcher_core::popup::{
     resolve_popup_placement, PopupMenuAnchor, PopupPlacementPreference, POPUP_EDGE_INSET_PX,
@@ -156,11 +158,13 @@ struct LauncherDaemon {
     slide: SlideAnimation,
     last_backdrop_input_shape: Option<(i32, i32, SurfaceRect)>,
 
-    // Pinned board state
+    // Pinned board & cross-pane drag state
     pinned_metrics: PinnedBoardMetrics,
     pinned_canvas_height: i32,
     pinned_tiles: Vec<PinnedTileWidget>,
     pinned_drag: Option<PinnedDragState>,
+    app_list_drag: Option<AppListDragState>,
+    suppress_app_row_activation: bool,
     pinned_drag_scroll_source: Option<glib::SourceId>,
     pinned_drag_scroll_last_tick: Option<Instant>,
 
@@ -168,6 +172,8 @@ struct LauncherDaemon {
     provider: CssProvider,
     backdrop: Window,
     window: Window,
+    root_overlay: Overlay,
+    drag_overlay_fixed: Fixed,
     frame: GtkBox,
     search_entry: SearchEntry,
     action_rail: GtkBox,
@@ -181,6 +187,7 @@ struct LauncherDaemon {
     btn_group_cat: Button,
     app_list: ListBox,
     app_scroll: ScrolledWindow,
+    pinned_pane: GtkBox,
     btn_grid_toggle: Button,
     pinned_scroll: ScrolledWindow,
     pinned_event_box: EventBox,
@@ -361,7 +368,13 @@ impl LauncherDaemon {
         app_list.set_selection_mode(SelectionMode::Single);
         app_list.set_activate_on_single_click(true);
         app_list.style_context().add_class("kanso-app-list");
-        app_list.add_events(EventMask::BUTTON_PRESS_MASK);
+        app_list.add_events(
+            EventMask::BUTTON_PRESS_MASK
+                | EventMask::BUTTON_RELEASE_MASK
+                | EventMask::POINTER_MOTION_MASK
+                | EventMask::SCROLL_MASK
+                | EventMask::SMOOTH_SCROLL_MASK,
+        );
         app_scroll.add(&app_list);
         apps_pane.pack_start(&app_scroll, true, true, 0);
 
@@ -428,7 +441,20 @@ impl LauncherDaemon {
         body.pack_start(&apps_pane, false, true, 0);
         body.pack_start(&pinned_pane, true, true, 0);
         frame.pack_start(&body, true, true, 0);
-        window.add(&frame);
+
+        let root_overlay = Overlay::new();
+        root_overlay.add(&frame);
+
+        let drag_overlay_fixed = Fixed::new();
+        drag_overlay_fixed.set_hexpand(true);
+        drag_overlay_fixed.set_vexpand(true);
+        drag_overlay_fixed
+            .style_context()
+            .add_class("kanso-drag-overlay");
+        root_overlay.add_overlay(&drag_overlay_fixed);
+        root_overlay.set_overlay_pass_through(&drag_overlay_fixed, true);
+
+        window.add(&root_overlay);
 
         let initial_grouping = config.default_grouping;
         let initial_slide_spec = anchor.slide_spec(config.width_px, config.height_px);
@@ -469,11 +495,15 @@ impl LauncherDaemon {
             pinned_canvas_height: initial_canvas_h,
             pinned_tiles: Vec::new(),
             pinned_drag: None,
+            app_list_drag: None,
+            suppress_app_row_activation: false,
             pinned_drag_scroll_source: None,
             pinned_drag_scroll_last_tick: None,
             provider,
             backdrop,
             window,
+            root_overlay,
+            drag_overlay_fixed,
             frame,
             search_entry,
             action_rail,
@@ -487,6 +517,7 @@ impl LauncherDaemon {
             btn_group_cat,
             app_list,
             app_scroll,
+            pinned_pane,
             btn_grid_toggle,
             pinned_scroll,
             pinned_event_box,
@@ -508,7 +539,7 @@ impl LauncherDaemon {
             // Pre-show child widgets and measure preferred layout once at startup so
             // even the very first `show()` skips recursive `show_all()`, CSS matching,
             // and initial Pango font layout warm-up.
-            state.frame.show_all();
+            state.root_overlay.show_all();
             let _ = state.frame.preferred_size();
         }
 
@@ -766,6 +797,11 @@ impl LauncherDaemon {
                     let Ok(state) = daemon_ref.try_borrow() else {
                         return;
                     };
+                    if state.suppress_app_row_activation
+                        || state.app_list_drag.as_ref().is_some_and(|d| d.dragging)
+                    {
+                        return;
+                    }
                     state
                         .displayed_rows
                         .get(idx as usize)
@@ -782,14 +818,45 @@ impl LauncherDaemon {
             });
         }
 
-        // Right-clicking an app row opens its Pin/Unpin + Open context menu.
+        // App list pointer press:
+        // - Left button arms a potential drag-to-pin gesture (short click still launches via row_activated).
+        // - Right button opens the Pin/Unpin + Open context menu.
         {
             let daemon_ref = Rc::clone(daemon);
             d.app_list.connect_button_press_event(move |list, ev| {
+                let (x, y) = ev.position();
+                if ev.button() == 1 {
+                    let Some(row) = list.row_at_y(y as i32) else {
+                        return glib::Propagation::Proceed;
+                    };
+                    let idx = row.index();
+                    if idx >= 0 {
+                        if let Ok(mut state) = daemon_ref.try_borrow_mut() {
+                            let (win_x, win_y) = event_coords_in_window_f64(
+                                ev.window().as_ref(),
+                                (x, y),
+                                &state.window,
+                            )
+                            .or_else(|| {
+                                list.translate_coordinates(
+                                    &state.window,
+                                    x.round() as i32,
+                                    y.round() as i32,
+                                )
+                                .map(|(wx, wy)| (f64::from(wx), f64::from(wy)))
+                            })
+                            .unwrap_or((x, y));
+                            state.begin_app_list_pointer_press(idx, win_x, win_y);
+                        }
+                    }
+                    return glib::Propagation::Proceed;
+                }
                 if ev.button() != 3 {
                     return glib::Propagation::Proceed;
                 }
-                let (x, y) = ev.position();
+                if let Ok(mut state) = daemon_ref.try_borrow_mut() {
+                    state.cancel_all_drags();
+                }
                 let Some(row) = list.row_at_y(y as i32) else {
                     return glib::Propagation::Stop;
                 };
@@ -820,6 +887,107 @@ impl LauncherDaemon {
             });
         }
 
+        // App list pointer motion: smoothly drag an app across into the Pinned board.
+        {
+            let daemon_ref = Rc::clone(daemon);
+            d.app_list.connect_motion_notify_event(move |list, ev| {
+                let Ok(mut state) = daemon_ref.try_borrow_mut() else {
+                    return glib::Propagation::Proceed;
+                };
+                if state.app_list_drag.is_none() {
+                    return glib::Propagation::Proceed;
+                }
+                let (x, y) = ev.position();
+                let (win_x, win_y) =
+                    event_coords_in_window_f64(ev.window().as_ref(), (x, y), &state.window)
+                        .or_else(|| {
+                            list.translate_coordinates(
+                                &state.window,
+                                x.round() as i32,
+                                y.round() as i32,
+                            )
+                            .map(|(wx, wy)| (f64::from(wx), f64::from(wy)))
+                        })
+                        .unwrap_or((x, y));
+                if state.handle_app_list_pointer_motion(win_x, win_y) {
+                    return glib::Propagation::Stop;
+                }
+                glib::Propagation::Proceed
+            });
+        }
+
+        // App list pointer release: commit drag-to-pin if dragged, otherwise allow click activation.
+        {
+            let daemon_ref = Rc::clone(daemon);
+            d.app_list.connect_button_release_event(move |list, ev| {
+                if ev.button() != 1 {
+                    return glib::Propagation::Proceed;
+                }
+                let handled_drag = {
+                    let Ok(mut state) = daemon_ref.try_borrow_mut() else {
+                        return glib::Propagation::Proceed;
+                    };
+                    if state.app_list_drag.is_none() {
+                        return glib::Propagation::Proceed;
+                    }
+                    let (x, y) = ev.position();
+                    let (win_x, win_y) =
+                        event_coords_in_window_f64(ev.window().as_ref(), (x, y), &state.window)
+                            .or_else(|| {
+                                list.translate_coordinates(
+                                    &state.window,
+                                    x.round() as i32,
+                                    y.round() as i32,
+                                )
+                                .map(|(wx, wy)| (f64::from(wx), f64::from(wy)))
+                            })
+                            .unwrap_or((x, y));
+                    let was_drag = state.finish_app_list_pointer_release(win_x, win_y);
+                    if was_drag {
+                        state.suppress_app_row_activation = true;
+                    }
+                    was_drag
+                };
+                if handled_drag {
+                    let daemon_idle = Rc::clone(&daemon_ref);
+                    glib::idle_add_local_once(move || {
+                        if let Ok(mut state) = daemon_idle.try_borrow_mut() {
+                            state.suppress_app_row_activation = false;
+                        }
+                    });
+                }
+                glib::Propagation::Proceed
+            });
+        }
+
+        // Scroll wheel / touchpad scroll while dragging from the app list over the pinned board.
+        {
+            let daemon_ref = Rc::clone(daemon);
+            d.app_list.connect_scroll_event(move |_, ev| {
+                let Ok(mut state) = daemon_ref.try_borrow_mut() else {
+                    return glib::Propagation::Proceed;
+                };
+                if !state.app_list_drag.as_ref().is_some_and(|d| d.dragging) {
+                    return glib::Propagation::Proceed;
+                }
+                let step = state
+                    .pinned_scroll
+                    .vadjustment()
+                    .step_increment()
+                    .max(f64::from(state.pinned_metrics.pitch_px()));
+                let delta_y = match ev.direction() {
+                    ScrollDirection::Up => -step,
+                    ScrollDirection::Down => step,
+                    ScrollDirection::Smooth => ev.delta().1 * step,
+                    _ => 0.0,
+                };
+                if delta_y.abs() > f64::EPSILON {
+                    state.handle_app_list_drag_scroll_wheel(delta_y);
+                }
+                glib::Propagation::Stop
+            });
+        }
+
         // Pinned pane top toggle: enable / disable grid snapping.
         {
             let daemon_ref = Rc::clone(daemon);
@@ -836,17 +1004,28 @@ impl LauncherDaemon {
             d.pinned_fixed.connect_draw(move |fixed, cr| {
                 if let Ok(state) = daemon_ref.try_borrow() {
                     if state.config.pinned_grid_enabled {
-                        if let Some(ref drag) = state.pinned_drag {
-                            if drag.dragging {
-                                let h = fixed.allocated_height().max(state.pinned_canvas_height);
-                                draw_pinned_grid_overlay(
-                                    cr,
-                                    &fixed.style_context(),
-                                    state.pinned_metrics,
-                                    h,
-                                    drag,
-                                );
-                            }
+                        let active_overlay = state
+                            .pinned_drag
+                            .as_ref()
+                            .filter(|d| d.dragging && !d.over_unpin_zone)
+                            .map(|d| (d.size, d.preview_plan.as_ref()))
+                            .or_else(|| {
+                                state
+                                    .app_list_drag
+                                    .as_ref()
+                                    .filter(|d| d.dragging && d.over_pinned)
+                                    .map(|d| (d.size, d.preview_plan.as_ref()))
+                            });
+                        if let Some((drag_size, preview_plan)) = active_overlay {
+                            let h = fixed.allocated_height().max(state.pinned_canvas_height);
+                            draw_pinned_grid_overlay(
+                                cr,
+                                &fixed.style_context(),
+                                state.pinned_metrics,
+                                h,
+                                drag_size,
+                                preview_plan,
+                            );
                         }
                     }
                 }
@@ -862,7 +1041,9 @@ impl LauncherDaemon {
                     let Ok(state) = daemon_ref.try_borrow() else {
                         return false;
                     };
-                    if state.pinned_drag.as_ref().is_some_and(|d| d.dragging) {
+                    if state.pinned_drag.as_ref().is_some_and(|d| d.dragging)
+                        || state.app_list_drag.as_ref().is_some_and(|d| d.dragging)
+                    {
                         return false;
                     }
                     if let Some(tile) = state.hit_test_pinned_tile(f64::from(x), f64::from(y)) {
@@ -881,7 +1062,22 @@ impl LauncherDaemon {
                     let (x, y) = ev.position();
                     if ev.button() == 1 {
                         if let Ok(mut state) = daemon_ref.try_borrow_mut() {
-                            if state.begin_pinned_pointer_press(x, y) {
+                            let (win_x, win_y) = event_coords_in_window_f64(
+                                ev.window().as_ref(),
+                                (x, y),
+                                &state.window,
+                            )
+                            .or_else(|| {
+                                evbox
+                                    .translate_coordinates(
+                                        &state.window,
+                                        x.round() as i32,
+                                        y.round() as i32,
+                                    )
+                                    .map(|(wx, wy)| (f64::from(wx), f64::from(wy)))
+                            })
+                            .unwrap_or((x, y));
+                            if state.begin_pinned_pointer_press(x, y, win_x, win_y) {
                                 return glib::Propagation::Stop;
                             }
                         }
@@ -892,7 +1088,7 @@ impl LauncherDaemon {
                             let Ok(mut state) = daemon_ref.try_borrow_mut() else {
                                 return glib::Propagation::Stop;
                             };
-                            state.cancel_pinned_drag();
+                            state.cancel_all_drags();
                             state
                                 .hit_test_pinned_tile(x, y)
                                 .map(|t| (t.desktop_id.clone(), t.item.clone(), t.size))
@@ -921,14 +1117,26 @@ impl LauncherDaemon {
                 });
         }
 
-        // Pinned canvas pointer motion (hover highlight + smooth live dragging).
+        // Pinned canvas pointer motion (hover highlight + smooth live dragging / cross-pane unpin).
         {
             let daemon_ref = Rc::clone(daemon);
             d.pinned_event_box
-                .connect_motion_notify_event(move |_, ev| {
+                .connect_motion_notify_event(move |evbox, ev| {
                     let (x, y) = ev.position();
                     if let Ok(mut state) = daemon_ref.try_borrow_mut() {
-                        if state.handle_pinned_pointer_motion(x, y) {
+                        let (win_x, win_y) =
+                            event_coords_in_window_f64(ev.window().as_ref(), (x, y), &state.window)
+                                .or_else(|| {
+                                    evbox
+                                        .translate_coordinates(
+                                            &state.window,
+                                            x.round() as i32,
+                                            y.round() as i32,
+                                        )
+                                        .map(|(wx, wy)| (f64::from(wx), f64::from(wy)))
+                                })
+                                .unwrap_or((x, y));
+                        if state.handle_pinned_pointer_motion(x, y, win_x, win_y) {
                             return glib::Propagation::Stop;
                         }
                     }
@@ -936,11 +1144,11 @@ impl LauncherDaemon {
                 });
         }
 
-        // Pinned canvas pointer release (click -> launch app; drag -> commit grid/free placement).
+        // Pinned canvas pointer release (click -> launch app; drag -> commit placement or unpin).
         {
             let daemon_ref = Rc::clone(daemon);
             d.pinned_event_box
-                .connect_button_release_event(move |_, ev| {
+                .connect_button_release_event(move |evbox, ev| {
                     if ev.button() != 1 {
                         return glib::Propagation::Proceed;
                     }
@@ -948,7 +1156,20 @@ impl LauncherDaemon {
                         let Ok(mut state) = daemon_ref.try_borrow_mut() else {
                             return glib::Propagation::Proceed;
                         };
-                        state.finish_pinned_pointer_release()
+                        let (x, y) = ev.position();
+                        let (win_x, win_y) =
+                            event_coords_in_window_f64(ev.window().as_ref(), (x, y), &state.window)
+                                .or_else(|| {
+                                    evbox
+                                        .translate_coordinates(
+                                            &state.window,
+                                            x.round() as i32,
+                                            y.round() as i32,
+                                        )
+                                        .map(|(wx, wy)| (f64::from(wx), f64::from(wy)))
+                                })
+                                .unwrap_or((x, y));
+                        state.finish_pinned_pointer_release(win_x, win_y)
                     };
                     if let Some(item) = launch_target {
                         if let Ok(mut state) = daemon_ref.try_borrow_mut() {
@@ -1105,8 +1326,8 @@ impl LauncherDaemon {
                     if let Ok(mut state) = daemon_ref.try_borrow_mut() {
                         if state.context_menu.is_visible() || state.power_menu.is_visible() {
                             state.close_popup_menus();
-                        } else if state.pinned_drag.is_some() {
-                            state.cancel_pinned_drag();
+                        } else if state.has_active_drag() {
+                            state.cancel_all_drags();
                         } else {
                             state.hide(false);
                         }
@@ -1782,7 +2003,7 @@ impl LauncherDaemon {
     }
 
     fn toggle_pinned_grid(&mut self) {
-        self.cancel_pinned_drag();
+        self.cancel_all_drags();
         self.pinned_metrics = compute_pinned_metrics(&self.config);
         let mut visible = self.visible_pinned_entries();
         if self.config.pinned_grid_enabled {
@@ -1808,7 +2029,7 @@ impl LauncherDaemon {
     }
 
     fn unpin_app_and_save(&mut self, desktop_id: &str) {
-        self.cancel_pinned_drag();
+        self.cancel_all_drags();
         if unpin_app(&mut self.config, desktop_id) {
             self.save_config_and_sync_fingerprint();
             self.rebuild_pinned_board();
@@ -1816,7 +2037,7 @@ impl LauncherDaemon {
     }
 
     fn resize_pinned_and_save(&mut self, desktop_id: &str, new_size: PinnedTileSize) {
-        self.cancel_pinned_drag();
+        self.cancel_all_drags();
         self.pinned_metrics = compute_pinned_metrics(&self.config);
         if resize_pinned_app(&mut self.config, desktop_id, new_size, self.pinned_metrics) {
             self.save_config_and_sync_fingerprint();
@@ -1836,7 +2057,14 @@ impl LauncherDaemon {
 
     fn rebuild_pinned_board(&mut self) {
         self.stop_pinned_drag_scroll_timer();
-        self.pinned_drag = None;
+        if let Some(drag) = self.pinned_drag.take() {
+            self.remove_drag_ghost(drag.ghost_widget);
+        }
+        if let Some(drag) = self.app_list_drag.take() {
+            self.remove_drag_ghost(drag.ghost_widget);
+            self.clear_app_list_drag_origin(drag.row_index);
+        }
+        self.clear_drag_zone_classes();
         self.pinned_dirty = false;
         self.pinned_tiles.clear();
         self.pinned_metrics = compute_pinned_metrics(&self.config);
@@ -1857,7 +2085,7 @@ impl LauncherDaemon {
         if resolved.is_empty() {
             self.pinned_canvas_height = min_h;
             self.pinned_fixed.set_size_request(canvas_w, min_h);
-            let empty = Label::new(Some("Right-click any app to pin it here"));
+            let empty = Label::new(Some("Drag or right-click any app to pin it here"));
             empty.style_context().add_class("kanso-caption");
             empty.style_context().add_class("kanso-pinned-empty");
             empty.set_size_request(canvas_w - 24, -1);
@@ -1995,16 +2223,124 @@ impl LauncherDaemon {
             }));
     }
 
+    fn has_active_drag(&self) -> bool {
+        self.pinned_drag.is_some() || self.app_list_drag.is_some()
+    }
+
+    fn widget_rect_in_window<W: WidgetExt>(&self, widget: &W) -> PaneRect {
+        let alloc = widget.allocation();
+        let (x, y) = widget
+            .translate_coordinates(&self.window, 0, 0)
+            .unwrap_or((alloc.x(), alloc.y()));
+        PaneRect {
+            x,
+            y,
+            width: alloc.width().max(0),
+            height: alloc.height().max(0),
+        }
+    }
+
+    fn pane_rects(&self) -> (PaneRect, PaneRect) {
+        (
+            self.widget_rect_in_window(&self.apps_pane),
+            self.widget_rect_in_window(&self.pinned_pane),
+        )
+    }
+
+    fn pinned_scroll_origin_in_window(&self) -> (f64, f64) {
+        let rect = self.widget_rect_in_window(&self.pinned_scroll);
+        (f64::from(rect.x), f64::from(rect.y))
+    }
+
+    fn clamp_ghost_pos(
+        &self,
+        size: PinnedTileSize,
+        win_x: f64,
+        win_y: f64,
+        offset_x: f64,
+        offset_y: f64,
+    ) -> (i32, i32) {
+        let (win_w, win_h) = self.current_window_dimensions();
+        let side = self.pinned_metrics.tile_size_px(size);
+        let max_x = (win_w - side).max(0);
+        let max_y = (win_h - side).max(0);
+        let gx = (win_x - offset_x).round() as i32;
+        let gy = (win_y - offset_y).round() as i32;
+        (gx.clamp(0, max_x), gy.clamp(0, max_y))
+    }
+
+    fn spawn_drag_ghost(
+        &mut self,
+        item: &LauncherItem,
+        size: PinnedTileSize,
+        win_x: f64,
+        win_y: f64,
+        offset_x: f64,
+        offset_y: f64,
+    ) -> GtkBox {
+        let icon_theme = IconTheme::default();
+        let ghost = build_pinned_tile_widget(
+            item,
+            size,
+            self.pinned_metrics,
+            icon_theme.as_ref(),
+            &mut self.icon_cache,
+        );
+        ghost.style_context().add_class("dragging");
+        let (gx, gy) = self.clamp_ghost_pos(size, win_x, win_y, offset_x, offset_y);
+        self.drag_overlay_fixed.put(&ghost, gx, gy);
+        ghost.show_all();
+        ghost
+    }
+
+    fn move_drag_ghost(
+        &self,
+        ghost: &GtkBox,
+        size: PinnedTileSize,
+        win_x: f64,
+        win_y: f64,
+        offset_x: f64,
+        offset_y: f64,
+    ) {
+        let (gx, gy) = self.clamp_ghost_pos(size, win_x, win_y, offset_x, offset_y);
+        self.drag_overlay_fixed.move_(ghost, gx, gy);
+    }
+
+    fn remove_drag_ghost(&self, ghost: Option<GtkBox>) {
+        if let Some(widget) = ghost {
+            self.drag_overlay_fixed.remove(&widget);
+        }
+    }
+
+    fn clear_drag_zone_classes(&self) {
+        self.apps_pane.style_context().remove_class("unpin-target");
+        self.pinned_pane.style_context().remove_class("drop-target");
+    }
+
+    fn clear_app_list_drag_origin(&self, row_index: i32) {
+        if let Some(row) = self.app_list.row_at_index(row_index) {
+            row.style_context().remove_class("drag-origin");
+        }
+    }
+
     fn tick_pinned_drag_edge_scroll(&mut self) -> bool {
         if !self.visible {
             return false;
         }
-        let Some(ref drag) = self.pinned_drag else {
+        let view_y = if let Some(ref drag) = self.pinned_drag {
+            if !drag.dragging || drag.over_unpin_zone {
+                return false;
+            }
+            drag.last_view_y
+        } else if let Some(ref drag) = self.app_list_drag {
+            if !drag.dragging || !drag.over_pinned {
+                return false;
+            }
+            drag.last_pinned_view_y
+        } else {
             return false;
         };
-        if !drag.dragging {
-            return false;
-        }
+
         let now = Instant::now();
         let dt = self
             .pinned_drag_scroll_last_tick
@@ -2014,13 +2350,17 @@ impl LauncherDaemon {
         self.pinned_drag_scroll_last_tick = Some(now);
 
         let vp_h = self.pinned_viewport_height();
-        let velocity = drag_edge_scroll_velocity(drag.last_view_y, vp_h, DRAG_EDGE_SCROLL_ZONE_PX);
+        let velocity = drag_edge_scroll_velocity(view_y, vp_h, DRAG_EDGE_SCROLL_ZONE_PX);
         if velocity.abs() <= f64::EPSILON {
             return false;
         }
 
         let delta_y = velocity * dt;
-        self.apply_pinned_drag_scroll(delta_y);
+        if self.pinned_drag.is_some() {
+            self.apply_pinned_drag_scroll(delta_y);
+        } else if self.app_list_drag.is_some() {
+            self.apply_app_list_drag_scroll(delta_y);
+        }
         true
     }
 
@@ -2028,6 +2368,10 @@ impl LauncherDaemon {
         let Some(mut drag) = self.pinned_drag.take() else {
             return;
         };
+        if drag.over_unpin_zone {
+            self.pinned_drag = Some(drag);
+            return;
+        }
         let vadj = self.pinned_scroll.vadjustment();
         let current_scroll = vadj.value();
         let vp_h = self.pinned_viewport_height();
@@ -2052,15 +2396,58 @@ impl LauncherDaemon {
             vadj.set_value(new_scroll);
             let px = drag.last_view_x;
             let py = drag.last_view_y + new_scroll;
-            self.update_pinned_drag_at_canvas_pos(&mut drag, px, py);
+            let win_x = drag.last_win_x;
+            let win_y = drag.last_win_y;
+            self.update_pinned_drag_at_pos(&mut drag, px, py, win_x, win_y);
         }
 
         self.pinned_drag = Some(drag);
     }
 
+    fn apply_app_list_drag_scroll(&mut self, delta_y: f64) {
+        let Some(mut drag) = self.app_list_drag.take() else {
+            return;
+        };
+        if !drag.over_pinned {
+            self.app_list_drag = Some(drag);
+            return;
+        }
+        let vadj = self.pinned_scroll.vadjustment();
+        let current_scroll = vadj.value();
+        let vp_h = self.pinned_viewport_height();
+        let (new_scroll, new_canvas_h) = apply_drag_scroll_delta(
+            current_scroll,
+            delta_y,
+            vp_h,
+            self.pinned_canvas_height,
+            drag.max_canvas_height,
+        );
+
+        if new_canvas_h > self.pinned_canvas_height {
+            self.pinned_canvas_height = new_canvas_h;
+            self.pinned_fixed
+                .set_size_request(self.pinned_metrics.canvas_width_px, new_canvas_h);
+            if vadj.upper() < f64::from(new_canvas_h) {
+                vadj.set_upper(f64::from(new_canvas_h));
+            }
+        }
+
+        if (new_scroll - current_scroll).abs() > 1e-4 {
+            vadj.set_value(new_scroll);
+            let win_x = drag.last_win_x;
+            let win_y = drag.last_win_y;
+            self.update_app_list_drag_preview(&mut drag, win_x, win_y);
+        }
+
+        self.app_list_drag = Some(drag);
+    }
+
     fn handle_pinned_drag_scroll_wheel(&mut self, px: f64, py: f64, delta_y: f64) {
         let scroll_y = self.pinned_scroll.vadjustment().value();
         if let Some(ref mut drag) = self.pinned_drag {
+            if drag.over_unpin_zone {
+                return;
+            }
             drag.last_view_x = px;
             drag.last_view_y = py - scroll_y;
         } else {
@@ -2070,12 +2457,31 @@ impl LauncherDaemon {
         self.sync_pinned_drag_edge_scroll_timer();
     }
 
+    fn handle_app_list_drag_scroll_wheel(&mut self, delta_y: f64) {
+        if !self
+            .app_list_drag
+            .as_ref()
+            .is_some_and(|d| d.dragging && d.over_pinned)
+        {
+            return;
+        }
+        self.apply_app_list_drag_scroll(delta_y);
+        self.sync_pinned_drag_edge_scroll_timer();
+    }
+
     fn sync_pinned_drag_edge_scroll_timer(&mut self) {
+        let vp_h = self.pinned_viewport_height();
         let should_scroll = self.pinned_drag.as_ref().is_some_and(|drag| {
             drag.dragging
+                && !drag.over_unpin_zone
+                && drag_edge_scroll_velocity(drag.last_view_y, vp_h, DRAG_EDGE_SCROLL_ZONE_PX).abs()
+                    > f64::EPSILON
+        }) || self.app_list_drag.as_ref().is_some_and(|drag| {
+            drag.dragging
+                && drag.over_pinned
                 && drag_edge_scroll_velocity(
-                    drag.last_view_y,
-                    self.pinned_viewport_height(),
+                    drag.last_pinned_view_y,
+                    vp_h,
                     DRAG_EDGE_SCROLL_ZONE_PX,
                 )
                 .abs()
@@ -2088,7 +2494,8 @@ impl LauncherDaemon {
         }
     }
 
-    fn begin_pinned_pointer_press(&mut self, px: f64, py: f64) -> bool {
+    fn begin_pinned_pointer_press(&mut self, px: f64, py: f64, win_x: f64, win_y: f64) -> bool {
+        self.cancel_app_list_drag();
         let Some(tile) = self.hit_test_pinned_tile(px, py) else {
             return false;
         };
@@ -2098,6 +2505,7 @@ impl LauncherDaemon {
         let max_canvas_height = self.pinned_canvas_height + extra_h;
         let drag = PinnedDragState {
             desktop_id: tile.desktop_id.clone(),
+            item: tile.item.clone(),
             size: tile.size,
             press_x: px,
             press_y: py,
@@ -2109,33 +2517,25 @@ impl LauncherDaemon {
             current_y: tile.y,
             last_view_x: px,
             last_view_y: py - scroll_y,
+            last_win_x: win_x,
+            last_win_y: win_y,
             max_canvas_height,
             dragging: false,
+            over_unpin_zone: false,
             preview_plan: None,
+            ghost_widget: None,
         };
         self.pinned_drag = Some(drag);
         true
     }
 
-    fn raise_pinned_tile(&mut self, desktop_id: &str) {
-        if let Some(pos) = self
-            .pinned_tiles
-            .iter()
-            .position(|t| t.desktop_id.eq_ignore_ascii_case(desktop_id))
-        {
-            let tile = self.pinned_tiles.remove(pos);
-            self.pinned_fixed.remove(&tile.widget);
-            self.pinned_fixed.put(&tile.widget, tile.x, tile.y);
-            tile.widget.show_all();
-            self.pinned_tiles.push(tile);
-        }
-    }
-
-    fn update_pinned_drag_at_canvas_pos(
+    fn update_pinned_drag_at_pos(
         &mut self,
         drag: &mut PinnedDragState,
         px: f64,
         py: f64,
+        win_x: f64,
+        win_y: f64,
     ) -> bool {
         if !drag.dragging {
             let dist = ((px - drag.press_x).powi(2) + (py - drag.press_y).powi(2)).sqrt();
@@ -2144,14 +2544,42 @@ impl LauncherDaemon {
             }
             drag.dragging = true;
             self.clear_pinned_hover();
-            self.raise_pinned_tile(&drag.desktop_id);
             if let Some(tile) = self
                 .pinned_tiles
                 .iter()
                 .find(|t| t.desktop_id.eq_ignore_ascii_case(&drag.desktop_id))
             {
-                tile.widget.style_context().add_class("dragging");
+                tile.widget.style_context().add_class("drag-origin-hidden");
             }
+            let ghost = self.spawn_drag_ghost(
+                &drag.item,
+                drag.size,
+                win_x,
+                win_y,
+                drag.offset_x,
+                drag.offset_y,
+            );
+            drag.ghost_widget = Some(ghost);
+        }
+
+        if let Some(ref ghost) = drag.ghost_widget {
+            self.move_drag_ghost(ghost, drag.size, win_x, win_y, drag.offset_x, drag.offset_y);
+        }
+
+        let (apps_rect, pinned_rect) = self.pane_rects();
+        let over_unpin =
+            classify_drop_zone(win_x, win_y, apps_rect, pinned_rect) == CrossPaneDropZone::AppsList;
+        drag.over_unpin_zone = over_unpin;
+        set_css_class(&self.apps_pane, "unpin-target", over_unpin);
+        if let Some(ref ghost) = drag.ghost_widget {
+            set_css_class(ghost, "unpin-ready", over_unpin);
+        }
+
+        if over_unpin {
+            drag.preview_plan = None;
+            self.clear_pinned_swap_targets();
+            self.pinned_fixed.queue_draw();
+            return true;
         }
 
         let raw_x = (px - drag.offset_x).round() as i32;
@@ -2171,16 +2599,6 @@ impl LauncherDaemon {
             self.pinned_canvas_height = needed_h;
             self.pinned_fixed
                 .set_size_request(self.pinned_metrics.canvas_width_px, needed_h);
-        }
-
-        if let Some(tile) = self
-            .pinned_tiles
-            .iter_mut()
-            .find(|t| t.desktop_id.eq_ignore_ascii_case(&drag.desktop_id))
-        {
-            tile.x = cx;
-            tile.y = cy;
-            self.pinned_fixed.move_(&tile.widget, cx, cy);
         }
 
         if self.config.pinned_grid_enabled {
@@ -2214,7 +2632,7 @@ impl LauncherDaemon {
         true
     }
 
-    fn handle_pinned_pointer_motion(&mut self, px: f64, py: f64) -> bool {
+    fn handle_pinned_pointer_motion(&mut self, px: f64, py: f64, win_x: f64, win_y: f64) -> bool {
         let Some(mut drag) = self.pinned_drag.take() else {
             // Hover feedback when not dragging.
             let hit_id = self
@@ -2232,16 +2650,20 @@ impl LauncherDaemon {
         let scroll_y = self.pinned_scroll.vadjustment().value();
         drag.last_view_x = px;
         drag.last_view_y = py - scroll_y;
+        drag.last_win_x = win_x;
+        drag.last_win_y = win_y;
 
-        self.update_pinned_drag_at_canvas_pos(&mut drag, px, py);
+        self.update_pinned_drag_at_pos(&mut drag, px, py, win_x, win_y);
         self.pinned_drag = Some(drag);
         self.sync_pinned_drag_edge_scroll_timer();
         true
     }
 
-    fn finish_pinned_pointer_release(&mut self) -> Option<LauncherItem> {
+    fn finish_pinned_pointer_release(&mut self, win_x: f64, win_y: f64) -> Option<LauncherItem> {
         self.stop_pinned_drag_scroll_timer();
         let drag = self.pinned_drag.take()?;
+        self.remove_drag_ghost(drag.ghost_widget);
+        self.clear_drag_zone_classes();
         self.clear_pinned_swap_targets();
         if let Some(tile) = self
             .pinned_tiles
@@ -2249,6 +2671,9 @@ impl LauncherDaemon {
             .find(|t| t.desktop_id.eq_ignore_ascii_case(&drag.desktop_id))
         {
             tile.widget.style_context().remove_class("dragging");
+            tile.widget
+                .style_context()
+                .remove_class("drag-origin-hidden");
         }
 
         if !drag.dragging {
@@ -2257,6 +2682,14 @@ impl LauncherDaemon {
                 .iter()
                 .find(|t| t.desktop_id.eq_ignore_ascii_case(&drag.desktop_id))
                 .map(|t| t.item.clone());
+        }
+
+        let (apps_rect, pinned_rect) = self.pane_rects();
+        let release_over_unpin =
+            classify_drop_zone(win_x, win_y, apps_rect, pinned_rect) == CrossPaneDropZone::AppsList;
+        if drag.over_unpin_zone || release_over_unpin {
+            self.unpin_app_and_save(&drag.desktop_id);
+            return None;
         }
 
         let mut visible = self.visible_pinned_entries();
@@ -2279,6 +2712,7 @@ impl LauncherDaemon {
                 drag.current_y,
                 self.pinned_metrics,
             );
+            self.raise_pinned_tile(&drag.desktop_id);
         }
         self.apply_visible_pins_back(visible);
         self.config.pinned_initialized = true;
@@ -2287,11 +2721,27 @@ impl LauncherDaemon {
         None
     }
 
+    fn raise_pinned_tile(&mut self, desktop_id: &str) {
+        if let Some(pos) = self
+            .pinned_tiles
+            .iter()
+            .position(|t| t.desktop_id.eq_ignore_ascii_case(desktop_id))
+        {
+            let tile = self.pinned_tiles.remove(pos);
+            self.pinned_fixed.remove(&tile.widget);
+            self.pinned_fixed.put(&tile.widget, tile.x, tile.y);
+            tile.widget.show_all();
+            self.pinned_tiles.push(tile);
+        }
+    }
+
     fn cancel_pinned_drag(&mut self) {
         self.stop_pinned_drag_scroll_timer();
         let Some(drag) = self.pinned_drag.take() else {
             return;
         };
+        self.remove_drag_ghost(drag.ghost_widget);
+        self.clear_drag_zone_classes();
         self.clear_pinned_swap_targets();
         if let Some(tile) = self
             .pinned_tiles
@@ -2299,12 +2749,232 @@ impl LauncherDaemon {
             .find(|t| t.desktop_id.eq_ignore_ascii_case(&drag.desktop_id))
         {
             tile.widget.style_context().remove_class("dragging");
+            tile.widget
+                .style_context()
+                .remove_class("drag-origin-hidden");
             tile.x = drag.orig_x;
             tile.y = drag.orig_y;
             self.pinned_fixed
                 .move_(&tile.widget, drag.orig_x, drag.orig_y);
         }
         self.reposition_pinned_tiles();
+    }
+
+    fn begin_app_list_pointer_press(&mut self, row_index: i32, win_x: f64, win_y: f64) -> bool {
+        self.cancel_pinned_drag();
+        self.cancel_app_list_drag();
+        let Some(Some(item)) = self.displayed_rows.get(row_index as usize).cloned() else {
+            return false;
+        };
+        let visible = self.visible_pinned_entries();
+        let size = dragged_app_tile_size(&visible, &item.id);
+        let extra_h =
+            (self.pinned_viewport_height().ceil() as i32).max(self.pinned_metrics.pitch_px() * 6);
+        let max_canvas_height = self.pinned_canvas_height + extra_h;
+        self.app_list_drag = Some(AppListDragState {
+            item,
+            row_index,
+            size,
+            press_win_x: win_x,
+            press_win_y: win_y,
+            last_win_x: win_x,
+            last_win_y: win_y,
+            last_pinned_view_x: 0.0,
+            last_pinned_view_y: 0.0,
+            target_x: 0,
+            target_y: 0,
+            max_canvas_height,
+            dragging: false,
+            over_pinned: false,
+            preview_plan: None,
+            ghost_widget: None,
+        });
+        true
+    }
+
+    fn update_app_list_drag_preview(
+        &mut self,
+        drag: &mut AppListDragState,
+        win_x: f64,
+        win_y: f64,
+    ) {
+        let side = self.pinned_metrics.tile_size_px(drag.size);
+        let half = f64::from(side) / 2.0;
+        if let Some(ref ghost) = drag.ghost_widget {
+            self.move_drag_ghost(ghost, drag.size, win_x, win_y, half, half);
+        }
+
+        let (apps_rect, pinned_rect) = self.pane_rects();
+        let over_pinned = classify_drop_zone(win_x, win_y, apps_rect, pinned_rect)
+            == CrossPaneDropZone::PinnedBoard;
+        drag.over_pinned = over_pinned;
+        set_css_class(&self.pinned_pane, "drop-target", over_pinned);
+
+        if !over_pinned {
+            drag.preview_plan = None;
+            self.clear_pinned_swap_targets();
+            self.pinned_fixed.queue_draw();
+            return;
+        }
+
+        let (vp_x, vp_y) = self.pinned_scroll_origin_in_window();
+        let scroll_y = self.pinned_scroll.vadjustment().value();
+        let view_x = win_x - vp_x;
+        let view_y = win_y - vp_y;
+        drag.last_pinned_view_x = view_x;
+        drag.last_pinned_view_y = view_y;
+
+        let raw_x = (view_x - half).round() as i32;
+        let raw_y = (view_y + scroll_y - half).round() as i32;
+        let max_y = (drag.max_canvas_height - side - self.pinned_metrics.padding_px).max(4);
+        let (cx, cy_unbounded) = self.pinned_metrics.clamp_free_pos(raw_x, raw_y, drag.size);
+        let cy = cy_unbounded.min(max_y);
+        drag.target_x = cx;
+        drag.target_y = cy;
+
+        let needed_h =
+            (cy + side + self.pinned_metrics.pitch_px() + self.pinned_metrics.padding_px)
+                .min(drag.max_canvas_height)
+                .max(self.pinned_canvas_height);
+        if needed_h > self.pinned_canvas_height {
+            self.pinned_canvas_height = needed_h;
+            self.pinned_fixed
+                .set_size_request(self.pinned_metrics.canvas_width_px, needed_h);
+        }
+
+        if self.config.pinned_grid_enabled {
+            let visible = self.visible_pinned_entries();
+            let (target_col, target_row) =
+                self.pinned_metrics.px_to_grid_nearest(cx, cy, drag.size);
+            let plan = resolve_external_grid_drop(
+                &visible,
+                &drag.item.id,
+                target_col,
+                target_row,
+                self.pinned_metrics.columns,
+            );
+            let swap_id = match plan {
+                GridDropPlan::Swap {
+                    ref swap_with_id, ..
+                } => Some(swap_with_id.as_str()),
+                _ => None,
+            };
+            for tile in &self.pinned_tiles {
+                let is_swap = swap_id.is_some_and(|id| tile.desktop_id.eq_ignore_ascii_case(id));
+                set_css_class(&tile.widget, "swap-target", is_swap);
+            }
+            drag.preview_plan = Some(plan);
+        } else {
+            drag.preview_plan = None;
+            self.clear_pinned_swap_targets();
+        }
+
+        self.pinned_fixed.queue_draw();
+    }
+
+    fn handle_app_list_pointer_motion(&mut self, win_x: f64, win_y: f64) -> bool {
+        let Some(mut drag) = self.app_list_drag.take() else {
+            return false;
+        };
+
+        drag.last_win_x = win_x;
+        drag.last_win_y = win_y;
+
+        if !drag.dragging {
+            let dist =
+                ((win_x - drag.press_win_x).powi(2) + (win_y - drag.press_win_y).powi(2)).sqrt();
+            if dist < DRAG_THRESHOLD_PX {
+                self.app_list_drag = Some(drag);
+                return false;
+            }
+            drag.dragging = true;
+            if let Some(row) = self.app_list.row_at_index(drag.row_index) {
+                row.style_context().add_class("drag-origin");
+            }
+            let side = self.pinned_metrics.tile_size_px(drag.size);
+            let half = f64::from(side) / 2.0;
+            let ghost = self.spawn_drag_ghost(&drag.item, drag.size, win_x, win_y, half, half);
+            drag.ghost_widget = Some(ghost);
+        }
+
+        self.update_app_list_drag_preview(&mut drag, win_x, win_y);
+        self.app_list_drag = Some(drag);
+        self.sync_pinned_drag_edge_scroll_timer();
+        true
+    }
+
+    fn finish_app_list_pointer_release(&mut self, win_x: f64, win_y: f64) -> bool {
+        self.stop_pinned_drag_scroll_timer();
+        let Some(mut drag) = self.app_list_drag.take() else {
+            return false;
+        };
+
+        if drag.dragging {
+            self.update_app_list_drag_preview(&mut drag, win_x, win_y);
+        }
+
+        self.remove_drag_ghost(drag.ghost_widget);
+        self.clear_app_list_drag_origin(drag.row_index);
+        self.clear_drag_zone_classes();
+        self.clear_pinned_swap_targets();
+
+        if !drag.dragging {
+            return false;
+        }
+
+        if drag.over_pinned {
+            self.pinned_metrics = compute_pinned_metrics(&self.config);
+            let mut visible = self.visible_pinned_entries();
+            let updated = if self.config.pinned_grid_enabled {
+                let (target_col, target_row) =
+                    self.pinned_metrics
+                        .px_to_grid_nearest(drag.target_x, drag.target_y, drag.size);
+                pin_or_move_entry_at_grid(
+                    &mut visible,
+                    &drag.item.id,
+                    target_col,
+                    target_row,
+                    self.pinned_metrics,
+                )
+            } else {
+                pin_or_move_entry_at_free(
+                    &mut visible,
+                    &drag.item.id,
+                    drag.target_x,
+                    drag.target_y,
+                    self.pinned_metrics,
+                )
+            };
+            if updated {
+                self.apply_visible_pins_back(visible);
+                self.config.pinned_initialized = true;
+                self.save_config_and_sync_fingerprint();
+                self.rebuild_pinned_board();
+                return true;
+            }
+        }
+
+        self.reposition_pinned_tiles();
+        true
+    }
+
+    fn cancel_app_list_drag(&mut self) {
+        self.stop_pinned_drag_scroll_timer();
+        let Some(drag) = self.app_list_drag.take() else {
+            return;
+        };
+        self.remove_drag_ghost(drag.ghost_widget);
+        self.clear_app_list_drag_origin(drag.row_index);
+        self.clear_drag_zone_classes();
+        self.clear_pinned_swap_targets();
+        if drag.dragging {
+            self.reposition_pinned_tiles();
+        }
+    }
+
+    fn cancel_all_drags(&mut self) {
+        self.cancel_pinned_drag();
+        self.cancel_app_list_drag();
     }
 
     fn schedule_debounced_refresh(&mut self) {
@@ -2720,7 +3390,7 @@ impl LauncherDaemon {
     }
 
     fn hide_immediately(&mut self) {
-        self.cancel_pinned_drag();
+        self.cancel_all_drags();
         self.close_popup_menus();
         self.visible = false;
         self.last_focus_auto_hide = None;
@@ -2865,7 +3535,7 @@ impl LauncherDaemon {
         if !self.visible {
             return;
         }
-        self.cancel_pinned_drag();
+        self.cancel_all_drags();
         self.close_popup_menus();
         self.visible = false;
         if from_focus_out {
@@ -2911,6 +3581,7 @@ impl LauncherDaemon {
     }
 
     fn populate_app_list(&mut self, grouping: AppGroupingMode) {
+        self.cancel_app_list_drag();
         self.active_grouping = grouping;
         self.showing_search_results = false;
         self.apps_dirty = false;
@@ -2981,6 +3652,7 @@ impl LauncherDaemon {
     }
 
     fn apply_search_query(&mut self, raw_query: &str) {
+        self.cancel_app_list_drag();
         let trimmed = raw_query.trim();
         if trimmed.is_empty() {
             if self.showing_search_results {
@@ -3353,16 +4025,28 @@ fn measure_menu_natural_size(menu: &Menu) -> (i32, i32) {
     )
 }
 
-/// Translates a `GdkEventButton`'s coordinates from its originating `GdkWindow` (including
-/// internal subwindows such as `GtkEntry`'s text area) directly into `target` coordinates.
-fn event_coords_in_window(ev: &EventButton, target: &Window) -> Option<(i32, i32)> {
+/// Translates subpixel event coordinates from their originating `GdkWindow` (including
+/// internal subwindows such as `GtkEntry`'s text area or scrolled `GtkViewport` children)
+/// directly into `target` window coordinates.
+fn event_coords_in_window_f64(
+    event_window: Option<&gtk::gdk::Window>,
+    pos: (f64, f64),
+    target: &Window,
+) -> Option<(f64, f64)> {
     let target_gdk = target.window()?;
-    let (mut x, mut y) = ev.position();
-    let mut cur = ev.window()?;
+    let (mut x, mut y) = pos;
+    let mut cur = event_window?.clone();
     while cur != target_gdk {
         (x, y) = cur.coords_to_parent(x, y);
         cur = cur.parent()?;
     }
+    Some((x, y))
+}
+
+/// Translates a `GdkEventButton`'s coordinates from its originating `GdkWindow` (including
+/// internal subwindows such as `GtkEntry`'s text area) directly into `target` coordinates.
+fn event_coords_in_window(ev: &EventButton, target: &Window) -> Option<(i32, i32)> {
+    let (x, y) = event_coords_in_window_f64(ev.window().as_ref(), ev.position(), target)?;
     Some((x.round() as i32, y.round() as i32))
 }
 
