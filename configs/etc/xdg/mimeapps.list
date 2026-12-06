@@ -1,0 +1,6 @@
+# Kanso OS — System-wide Default MIME Associations
+# User overrides in ~/.config/mimeapps.list always take precedence.
+
+[Default Applications]
+application/vnd.appimage=kanso-appimage.desktop
+application/x-iso9660-appimage=kanso-appimage.desktop

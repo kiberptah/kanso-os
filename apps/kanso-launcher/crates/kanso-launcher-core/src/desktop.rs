@@ -22,6 +22,8 @@ pub struct DesktopApp {
     pub raw_categories: Vec<String>,
     pub keywords: Vec<String>,
     pub desktop_path: PathBuf,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub appimage_id: Option<String>,
     #[serde(default)]
     pub added_epoch_secs: u64,
     #[serde(default)]
@@ -292,6 +294,10 @@ fn parse_desktop_file(
         .get("Keywords")
         .map(|s| split_list(s))
         .unwrap_or_default();
+    let appimage_id = values
+        .get("X-Kanso-AppImage-Id")
+        .map(|s| unescape_desktop_string(s))
+        .filter(|s| !s.trim().is_empty());
     let (added_epoch_secs, modified_epoch_secs) = file_timestamps(path);
 
     ParsedEntry::App(Box::new(DesktopApp {
@@ -307,6 +313,7 @@ fn parse_desktop_file(
         raw_categories,
         keywords,
         desktop_path: path.to_path_buf(),
+        appimage_id,
         added_epoch_secs,
         modified_epoch_secs,
     }))
@@ -588,5 +595,22 @@ mod tests {
         )
         .unwrap();
         assert_eq!(quoted, vec!["/usr/bin/my app", "--file=", "--pct=100%"]);
+    }
+
+    #[test]
+    fn parses_kanso_appimage_id_from_managed_desktop_entry() {
+        let tmp = TempDir::new().unwrap();
+        let user_apps = tmp.path().join("user");
+        fs::create_dir_all(&user_apps).unwrap();
+
+        fs::write(
+            user_apps.join("kanso-appimage-obsidian-12345678.desktop"),
+            "[Desktop Entry]\nType=Application\nName=Obsidian\nExec=/bin/true\nIcon=obsidian\nCategories=Office;\nX-Kanso-AppImage-Id=obsidian-12345678\n",
+        )
+        .unwrap();
+
+        let apps = discover_desktop_apps(&[user_apps]);
+        assert_eq!(apps.len(), 1);
+        assert_eq!(apps[0].appimage_id.as_deref(), Some("obsidian-12345678"));
     }
 }

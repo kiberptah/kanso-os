@@ -1,0 +1,19 @@
+[package]
+name = "kanso-appimage-ui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Kanso OS Native AppImage MIME Handler, Acrylic GTK3 Dialog, CLI & Thumbnailer"
+
+[[bin]]
+name = "kanso-appimage"
+path = "src/main.rs"
+
+[dependencies]
+clap = { version = "4", features = ["derive"] }
+gtk = "0.18"
+kanso-appimage-core = { path = "../kanso-appimage-core" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tempfile = "3"

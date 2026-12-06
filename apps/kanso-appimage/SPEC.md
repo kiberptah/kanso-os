@@ -1,0 +1,61 @@
+# `kanso-appimage` — Native AppImage Handler, Integrator & Thumbnailer for Kanso OS
+
+* **Status:** `MVP` *(Provides native double-click execution, desktop integration, Thunar thumbnails, and automatic orphan cleanup for AppImages without `binfmt_misc` hacks or GNOME/KDE dependencies)*
+* **Tech Stack:** Rust + GTK3 + `gdk-pixbuf2` + `squashfs-tools` (`unsquashfs`) + `fuse2` / `fuse3` (zero GNOME, `libadwaita`, Qt, or KDE runtime dependencies)
+* **Architecture:** Pure headless library (`kanso-appimage-core`) + thin GTK3 / CLI binary (`kanso-appimage`)
+
+---
+
+## 1. Design Principles
+
+1. **Zero Idle Overhead (MIME-Activated, No Resident Daemon):**
+   * Registered as the default handler for `application/vnd.appimage` and `application/x-iso9660-appimage` via `/usr/share/applications/kanso-appimage.desktop` (`NoDisplay=true`) and `/etc/xdg/mimeapps.list`.
+   * Spawns on demand when opening an `.AppImage` from Thunar, generating a thumbnail via `tumbler`, or running CLI commands; uses 0 MB RAM when idle.
+   * Deliberately avoids `binfmt_misc` interception so CLI scripts, build pipelines, and `--appimage-extract` invocations run directly without unexpected GUI dialogs.
+2. **Safe Pre-Execution Inspection:**
+   * Parses ELF headers and locates the embedded SquashFS (Type 2) or ISO9660 (Type 1) payload directly in Rust, then reads only the `.desktop` entry and icon via `unsquashfs` / `bsdtar` **without setting `+x` or executing a single byte of an untrusted AppImage** before the user chooses to run or integrate it.
+3. **Seamless Desktop & Launcher Integration:**
+   * Integrates AppImages into `~/Applications/`, writes content-hashed extracted icons to `~/.local/share/icons/kanso-appimage/`, and atomically writes `.desktop` entries with `TryExec=`, `X-Kanso-AppImage-Id=`, `X-Kanso-AppImage-Path=`, and `[Desktop Action Uninstall]` to `~/.local/share/applications/`.
+   * Deterministic app IDs allow newer AppImage versions to update existing integrations in place while preserving pinned tiles in `kanso-launcher` and `sfwbar`.
+   * `kanso-launcher` detects `X-Kanso-AppImage-Id` to offer **Uninstall AppImage** directly in the Start menu right-click context menu.
+4. **Thunar Thumbnails & Zero-RAM Auto-Prune:**
+   * Ships `/usr/share/thumbnailers/kanso-appimage.thumbnailer` so `tumbler` renders real app icons on `.AppImage` files in Thunar.
+   * Ships `kanso-appimage-prune.path` + `kanso-appimage-prune.service` systemd user units watching `~/Applications` via `PathChanged=%h/Applications` so manually deleting an `.AppImage` in Thunar automatically cleans up its `.desktop` shortcut and icon.
+5. **Unified Kanso Acrylic Design System:**
+   * Loads `~/.config/kanso/tokens-dark.css` / `tokens-light.css`, `~/.config/kanso/typography.css`, and `~/.config/gtk-3.0/settings.ini` so Dark/Light mode, `Google Sans`, `@kanso_accent`, and Wayfire Acrylic blur stay cohesive automatically.
+
+---
+
+## 2. CLI Interface
+
+| Command | Behavior |
+|---|---|
+| `kanso-appimage open <file> [--prompt]` | Default MIME handler. Launches already-integrated AppImages in `~/Applications/` directly (unless `--prompt` is passed); otherwise opens the Acrylic GTK3 **Run Once / Integrate & Run / Update & Run** dialog. |
+| `kanso-appimage inspect <file> [--json]` | Headless inspection of an AppImage (type, SquashFS offset, parsed `.desktop` metadata, icon detection, and matching existing integration) with zero execution. |
+| `kanso-appimage install <file> [--copy] [--no-launch] [--json]` | Headless CLI integration into `~/Applications/`, `~/.local/share/applications/`, and `~/.local/share/icons/kanso-appimage/`. |
+| `kanso-appimage run <file>` | Ensures owner execute bit and launches `<file>` detached without integrating. |
+| `kanso-appimage uninstall <id-or-path> [--gui] [--yes] [--json]` | Removes the integrated `.AppImage` (inside `~/Applications/`), its `.desktop` entry, and its extracted icon. `--gui` shows an Acrylic GTK3 confirmation dialog. |
+| `kanso-appimage list [--json]` | Lists all Kanso-integrated AppImages and reports whether each target binary still exists. |
+| `kanso-appimage prune [--quiet] [--json]` | Removes orphaned `.desktop` entries and icons whose target AppImage no longer exists on disk. |
+| `kanso-appimage thumbnail --input <file> --output <png> --size <px>` | Headless `tumbler` thumbnailer helper rendering the embedded AppImage icon to a scaled PNG. |
+| `kanso-appimage check [--json]` | **Headless verification mode** (zero `WAYLAND_DISPLAY`/`DISPLAY` required): verifies `fuse2`, `fuse3`, `unsquashfs`, `bsdtar`, desktop/thumbnailer assets, theme tokens, and managed entries. |
+| `kanso-appimage --dry-run` | Headless summary of resolved paths, runtime checks, and integrated AppImages without modifying files or opening a window. |
+| `kanso-appimage demo [--mode open\|update\|uninstall]` | Opens an interactive preview dialog locally to inspect Kanso Acrylic styling. |
+
+---
+
+## 3. Non-Goals
+
+* Never depend on GNOME (`gnome-shell`, `libadwaita`, `gnome-desktop`, `nautilus`) or KDE (`kf5-*`, `kf6-*`, `plasma-*`, `kio`) packages.
+* Never register global `binfmt_misc` execution hooks that interfere with CLI/scripted AppImages.
+* Never execute an untrusted AppImage binary merely to read its name, icon, or thumbnail.
+* Never delete files outside `~/Applications/`, `~/.local/share/applications/`, or `~/.local/share/icons/kanso-appimage/`.
+
+---
+
+## 4. Automated Acceptance Contract
+
+* `cargo fmt --check`, `cargo clippy -- -D warnings`, `cargo test` across `apps/kanso-appimage`.
+* Headless unit & integration tests build real ELF + SquashFS Type 2 test bundles via `mksquashfs` and verify safe offset detection, `.desktop`/icon extraction (including symlinked `.DirIcon`), install/update/uninstall/prune lifecycles, and PNG thumbnail rendering with `WAYLAND_DISPLAY` and `DISPLAY` unset.
+* Headless CLI checks (`kanso-appimage check`, `kanso-appimage check --json`, `kanso-appimage --dry-run`, `kanso-appimage list --json`) succeed without a display server.
+* Built Arch package passes `scripts/check-pkg-deps.sh` with zero GNOME/KDE dependency bleed.

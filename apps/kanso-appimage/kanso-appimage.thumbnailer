@@ -1,0 +1,4 @@
+[Thumbnailer Entry]
+TryExec=kanso-appimage
+Exec=kanso-appimage thumbnail --input %i --output %o --size %s
+MimeType=application/vnd.appimage;application/x-iso9660-appimage;

@@ -1,0 +1,65 @@
+# Maintainer: Kanso OS <https://github.com/kiberptah/kanso-os>
+
+pkgname=kanso-appimage
+pkgver=0.1.0
+pkgrel=1
+pkgdesc='Kanso OS Native AppImage MIME Handler, Safe Integrator, Thumbnailer & Auto-Pruner (GTK3 / Rust, zero GNOME/KDE dependencies)'
+arch=('x86_64')
+url='https://github.com/kiberptah/kanso-os'
+license=('MIT')
+depends=(
+  'cairo'
+  'fuse2'
+  'fuse3'
+  'gdk-pixbuf2'
+  'glib2'
+  'glibc'
+  'gtk3'
+  'libarchive'
+  'libgcc'
+  'pango'
+  'squashfs-tools'
+)
+makedepends=(
+  'cargo'
+  'pkgconf'
+)
+install='kanso-appimage.install'
+source=('kanso-appimage-src.tar.gz')
+sha256sums=('SKIP')
+
+prepare() {
+  cd "${srcdir}/kanso-appimage"
+  export RUSTUP_TOOLCHAIN=stable
+  cargo fetch --locked --target "$(rustc -vV | sed -n 's/host: //p')"
+}
+
+build() {
+  cd "${srcdir}/kanso-appimage"
+  export RUSTUP_TOOLCHAIN=stable
+  export CARGO_TARGET_DIR=target
+  cargo build --frozen --release --bin kanso-appimage
+}
+
+check() {
+  cd "${srcdir}/kanso-appimage"
+  export RUSTUP_TOOLCHAIN=stable
+  export CARGO_TARGET_DIR=target
+  cargo test --frozen --workspace
+}
+
+package() {
+  cd "${srcdir}/kanso-appimage"
+  install -Dm755 "target/release/kanso-appimage" \
+    "${pkgdir}/usr/bin/kanso-appimage"
+  install -Dm644 "kanso-appimage.desktop" \
+    "${pkgdir}/usr/share/applications/kanso-appimage.desktop"
+  install -Dm644 "kanso-appimage.thumbnailer" \
+    "${pkgdir}/usr/share/thumbnailers/kanso-appimage.thumbnailer"
+  install -Dm644 "systemd/kanso-appimage-prune.path" \
+    "${pkgdir}/usr/lib/systemd/user/kanso-appimage-prune.path"
+  install -Dm644 "systemd/kanso-appimage-prune.service" \
+    "${pkgdir}/usr/lib/systemd/user/kanso-appimage-prune.service"
+  install -Dm644 "SPEC.md" \
+    "${pkgdir}/usr/share/doc/${pkgname}/SPEC.md"
+}

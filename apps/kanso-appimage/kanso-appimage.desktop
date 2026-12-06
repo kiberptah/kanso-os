@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Kanso AppImage Manager
+Comment=Run or integrate AppImage application bundles on Kanso OS
+Exec=kanso-appimage open %f
+Icon=applications-other-symbolic
+Terminal=false
+NoDisplay=true
+StartupNotify=false
+MimeType=application/vnd.appimage;application/x-iso9660-appimage;

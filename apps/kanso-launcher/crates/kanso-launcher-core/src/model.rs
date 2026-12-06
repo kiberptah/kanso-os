@@ -38,6 +38,8 @@ pub struct LauncherItem {
     #[serde(default)]
     pub keywords: Vec<String>,
     pub desktop_path: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub appimage_id: Option<String>,
     #[serde(default)]
     pub added_epoch_secs: u64,
     #[serde(default)]

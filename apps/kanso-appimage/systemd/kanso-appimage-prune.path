@@ -1,0 +1,9 @@
+[Unit]
+Description=Watch ~/Applications for deleted Kanso-integrated AppImages
+
+[Path]
+PathChanged=%h/Applications
+Unit=kanso-appimage-prune.service
+
+[Install]
+WantedBy=default.target

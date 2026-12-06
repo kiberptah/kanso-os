@@ -1423,6 +1423,8 @@ impl LauncherDaemon {
             .try_borrow()
             .is_ok_and(|s| is_pinned(&s.config.pinned_items, &item.id));
 
+        let appimage_id = item.appimage_id.clone();
+
         // Open
         let open_item = build_context_menu_item("system-run-symbolic", "Open", false);
         {
@@ -1460,13 +1462,34 @@ impl LauncherDaemon {
             });
         }
 
-        Self::popup_context_menu(
-            daemon,
-            source,
-            local_x,
-            local_y,
-            vec![open_item, build_context_separator().upcast(), pin_item],
-        );
+        let mut menu_items: Vec<MenuItem> =
+            vec![open_item, build_context_separator().upcast(), pin_item];
+
+        // Uninstall option for Kanso-integrated AppImages
+        if let Some(appimage_id) = appimage_id {
+            let uninstall_item =
+                build_context_menu_item("edit-delete-symbolic", "Uninstall AppImage", false);
+            let daemon_ref = Rc::clone(daemon);
+            uninstall_item.connect_activate(move |_| {
+                if let Ok(mut state) = daemon_ref.try_borrow_mut() {
+                    state.close_popup_menus();
+                    state.hide(false);
+                }
+                let argv = vec![
+                    "kanso-appimage".to_string(),
+                    "uninstall".to_string(),
+                    "--gui".to_string(),
+                    appimage_id.clone(),
+                ];
+                if let Err(err) = spawn_detached(&argv, None) {
+                    eprintln!("[kanso-launcher] {err}");
+                }
+            });
+            menu_items.push(build_context_separator().upcast());
+            menu_items.push(uninstall_item);
+        }
+
+        Self::popup_context_menu(daemon, source, local_x, local_y, menu_items);
     }
 
     fn show_pinned_tile_context_menu(
@@ -1478,6 +1501,8 @@ impl LauncherDaemon {
         item: LauncherItem,
         current_size: PinnedTileSize,
     ) {
+        let appimage_id = item.appimage_id.clone();
+
         // Open
         let open_item = build_context_menu_item("system-run-symbolic", "Open", false);
         {
@@ -1549,20 +1574,39 @@ impl LauncherDaemon {
             });
         }
 
-        Self::popup_context_menu(
-            daemon,
-            source,
-            local_x,
-            local_y,
-            vec![
-                open_item,
-                build_context_separator().upcast(),
-                big_item,
-                small_item,
-                build_context_separator().upcast(),
-                unpin_item,
-            ],
-        );
+        let mut menu_items: Vec<MenuItem> = vec![
+            open_item,
+            build_context_separator().upcast(),
+            big_item,
+            small_item,
+            build_context_separator().upcast(),
+            unpin_item,
+        ];
+
+        if let Some(appimage_id) = appimage_id {
+            let uninstall_item =
+                build_context_menu_item("edit-delete-symbolic", "Uninstall AppImage", false);
+            let daemon_ref = Rc::clone(daemon);
+            uninstall_item.connect_activate(move |_| {
+                if let Ok(mut state) = daemon_ref.try_borrow_mut() {
+                    state.close_popup_menus();
+                    state.hide(false);
+                }
+                let argv = vec![
+                    "kanso-appimage".to_string(),
+                    "uninstall".to_string(),
+                    "--gui".to_string(),
+                    appimage_id.clone(),
+                ];
+                if let Err(err) = spawn_detached(&argv, None) {
+                    eprintln!("[kanso-launcher] {err}");
+                }
+            });
+            menu_items.push(build_context_separator().upcast());
+            menu_items.push(uninstall_item);
+        }
+
+        Self::popup_context_menu(daemon, source, local_x, local_y, menu_items);
     }
 
     fn show_pinned_board_context_menu(

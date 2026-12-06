@@ -795,6 +795,7 @@ mod tests {
             raw_categories: Vec::new(),
             keywords: Vec::new(),
             desktop_path: PathBuf::from(format!("/usr/share/applications/{id}")),
+            appimage_id: None,
             added_epoch_secs: 1000,
             modified_epoch_secs: 1000,
         }

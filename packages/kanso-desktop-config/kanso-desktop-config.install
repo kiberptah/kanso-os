@@ -4,6 +4,7 @@ post_install() {
   fi
   if command -v systemctl >/dev/null 2>&1; then
     systemctl --global enable oo7-daemon.service >/dev/null 2>&1 || true
+    systemctl --global enable kanso-appimage-prune.path >/dev/null 2>&1 || true
   fi
   if command -v gtk-update-icon-cache >/dev/null 2>&1; then
     gtk-update-icon-cache -q -t -f /usr/share/icons/Kanso-Fluent-Dark >/dev/null 2>&1 || true

@@ -1,0 +1,6 @@
+[Unit]
+Description=Prune orphaned Kanso AppImage desktop entries and icons
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/kanso-appimage prune --quiet

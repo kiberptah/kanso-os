@@ -2,13 +2,14 @@
 
 pkgname=kanso-desktop-config
 pkgver=0.1.0
-pkgrel=84
+pkgrel=86
 pkgdesc='Kanso OS turnkey /etc/skel desktop configs, dual Dark/Light Acrylic themes, greetd-regreet templates, and kanso-theme-toggle'
 arch=('any')
 url='https://github.com/kiberptah/kanso-os'
 license=('MIT')
 depends=(
   'adw-gtk-theme'
+  'kanso-appimage'
   'kanso-prompter'
   'kora-icon-theme'
   'kvantum'
@@ -21,6 +22,7 @@ depends=(
 )
 backup=(
   'etc/environment.d/50-kanso.conf'
+  'etc/xdg/mimeapps.list'
   'etc/greetd/kanso-wayfire-greeter.ini'
   'etc/greetd/kanso-regreet.toml'
   'etc/greetd/kanso-regreet.css'
@@ -39,6 +41,8 @@ package() {
   # 2. System-wide /etc defaults (conflict-free filenames; greetd target template under /usr/share/kanso)
   install -Dm644 "${src}/etc/environment.d/50-kanso.conf" \
     "${pkgdir}/etc/environment.d/50-kanso.conf"
+  install -Dm644 "${src}/etc/xdg/mimeapps.list" \
+    "${pkgdir}/etc/xdg/mimeapps.list"
   install -Dm644 "${src}/etc/greetd/kanso-wayfire-greeter.ini" \
     "${pkgdir}/etc/greetd/kanso-wayfire-greeter.ini"
   install -Dm644 "${src}/etc/greetd/kanso-regreet.toml" \

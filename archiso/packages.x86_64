@@ -29,6 +29,7 @@ openssh
 kanso-mirrorlist
 kanso-repo-config
 kanso-desktop-config
+kanso-appimage
 kanso-launcher
 kanso-prompter
 kanso-settings
@@ -145,6 +146,9 @@ ncdu
 distrobox
 podman
 flatpak
+fuse2
+fuse3
+squashfs-tools
 
 # kanso:live-only-begin
 # Live-ISO-only packages (strictly purged from target OS during Calamares install)
@@ -154,6 +158,5 @@ calamares
 kpmcore
 parted
 gptfdisk
-squashfs-tools
 xorg-xhost
 # kanso:live-only-end
