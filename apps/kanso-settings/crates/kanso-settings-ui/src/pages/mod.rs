@@ -668,28 +668,31 @@ impl FontPickerButton {
         {
             let close_popup = close_popup.clone();
             popup.connect_button_press_event(move |win, ev| {
-                let (x, y) = ev.position();
+                let (mut px, mut py) = ev.position();
                 let alloc = win.allocation();
                 let inside_win = ev
                     .window()
                     .and_then(|ev_win| {
                         win.window().map(|popup_win| {
-                            let mut cur = Some(ev_win);
-                            while let Some(w) = cur {
-                                if w == popup_win {
-                                    return true;
+                            let mut cur = ev_win;
+                            while cur != popup_win {
+                                let (nx, ny) = cur.coords_to_parent(px, py);
+                                px = nx;
+                                py = ny;
+                                match cur.parent() {
+                                    Some(parent) => cur = parent,
+                                    None => return false,
                                 }
-                                cur = w.parent();
                             }
-                            false
+                            true
                         })
                     })
                     .unwrap_or(false);
                 let in_bounds = inside_win
-                    && x >= 0.0
-                    && y >= 0.0
-                    && x <= alloc.width() as f64
-                    && y <= alloc.height() as f64;
+                    && px >= 0.0
+                    && py >= 0.0
+                    && px <= alloc.width() as f64
+                    && py <= alloc.height() as f64;
                 if !in_bounds {
                     close_popup();
                     return glib::Propagation::Stop;

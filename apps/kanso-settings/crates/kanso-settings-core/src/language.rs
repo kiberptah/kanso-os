@@ -1280,6 +1280,154 @@ fn parse_evdev_lst_layouts(lst: &str) -> Vec<XkbLayoutInfo> {
     layouts
 }
 
+/// Helper checking whether `needle` appears at a word boundary in `haystack`.
+fn contains_word_prefix(haystack: &str, needle: &str) -> bool {
+    if needle.is_empty() {
+        return true;
+    }
+    for (idx, _) in haystack.match_indices(needle) {
+        if idx == 0 {
+            return true;
+        }
+        if let Some(prev) = haystack[..idx].chars().next_back() {
+            if !prev.is_alphanumeric() {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Computes a relevance ranking key `(tier, tie_breaker)` for searching XKB keyboard layouts
+/// and variants. Lower `tier` values sort higher. Returns `None` when the entry does not match.
+///
+/// Ranking order for non-empty queries:
+/// - Tier 0: Base layout exact match on description or XKB layout code (e.g. `"Russian"`, `"ru"`).
+/// - Tier 1: Base layout whose description starts with the query (or exact short code).
+/// - Tier 2: Base layout matching the query at a word boundary (e.g. `"us"` in `"English (US)"`).
+/// - Tier 3: Base layout matching anywhere as a substring.
+/// - Tier 4: Variant exact match on variant code or full variant description (e.g. `"colemak"`).
+/// - Tier 5: Variant whose code starts with the query (e.g. `"colemak_dh"`).
+/// - Tier 6: Variant belonging to a layout whose own name/code matches (e.g. `Russian (phonetic)`).
+/// - Tier 7: Cross-layout variant whose description starts with or word-matches the query.
+/// - Tier 8: Substring match in variant description/code.
+pub fn score_xkb_search_match(
+    query: &str,
+    layout_code: &str,
+    layout_short: &str,
+    layout_desc: &str,
+    variant_code: &str,
+    variant_desc: &str,
+) -> Option<(u8, String)> {
+    let q = query.trim().to_ascii_lowercase();
+    let is_base = variant_code.trim().is_empty();
+    let l_code = layout_code.trim().to_ascii_lowercase();
+    let l_short = layout_short.trim().to_ascii_lowercase();
+    let l_desc = layout_desc.trim().to_ascii_lowercase();
+
+    if q.is_empty() {
+        return if is_base { Some((0, l_desc)) } else { None };
+    }
+
+    if is_base {
+        if l_desc == q || l_code == q {
+            return Some((0, l_desc));
+        }
+        if l_desc.starts_with(&q) || l_short == q {
+            return Some((1, l_desc));
+        }
+        if contains_word_prefix(&l_desc, &q) {
+            return Some((2, l_desc));
+        }
+        if l_desc.contains(&q) || l_code.contains(&q) || l_short.contains(&q) {
+            return Some((3, l_desc));
+        }
+        return None;
+    }
+
+    let v_code = variant_code.trim().to_ascii_lowercase();
+    let v_desc = variant_desc.trim().to_ascii_lowercase();
+    let tie = format!("{v_desc} ({l_desc})");
+
+    if v_code == q || v_desc == q {
+        return Some((4, tie));
+    }
+    if v_code.starts_with(&q) {
+        return Some((5, tie));
+    }
+    if l_desc == q || l_code == q || l_desc.starts_with(&q) {
+        return Some((6, tie));
+    }
+    if v_desc.starts_with(&q) {
+        return Some((7, tie));
+    }
+    if contains_word_prefix(&v_desc, &q) {
+        return Some((8, tie));
+    }
+    if v_desc.contains(&q) || v_code.contains(&q) || l_desc.contains(&q) || l_code.contains(&q) {
+        return Some((9, tie));
+    }
+    None
+}
+
+/// Computes a relevance ranking key `(tier, tie_breaker)` for searching glibc locales.
+/// Prioritizes exact language/code matches and canonical primary territories (e.g. `ru_RU`
+/// before `ru_UA` when searching `"Russian"`).
+pub fn score_locale_search_match(query: &str, info: &LocaleInfo) -> Option<(u8, String)> {
+    let q = query.trim().to_ascii_lowercase();
+    let disp = info.display_name.to_ascii_lowercase();
+    if q.is_empty() {
+        return Some((0, disp));
+    }
+
+    let native = info.native_name.to_ascii_lowercase();
+    let code = info.code.to_ascii_lowercase();
+    let short = strip_locale_codeset(&code);
+    let mut parts = short.split('_');
+    let lang_part = parts.next().unwrap_or("");
+    let terr_part = parts.next().unwrap_or("");
+
+    let is_canonical = !lang_part.is_empty()
+        && (lang_part == terr_part
+            || matches!(
+                short,
+                "en_us"
+                    | "en_gb"
+                    | "ja_jp"
+                    | "ko_kr"
+                    | "zh_cn"
+                    | "uk_ua"
+                    | "sv_se"
+                    | "da_dk"
+                    | "cs_cz"
+                    | "el_gr"
+                    | "he_il"
+                    | "hi_in"
+                    | "vi_vn"
+                    | "nb_no"
+                    | "sl_si"
+                    | "sr_rs"
+                    | "be_by"
+                    | "ka_ge"
+                    | "hy_am"
+                    | "kk_kz"
+            ));
+
+    if code == q || short == q || disp == q || native == q || lang_part == q {
+        return Some((if is_canonical { 0 } else { 1 }, disp));
+    }
+    if disp.starts_with(&q) || native.starts_with(&q) {
+        return Some((if is_canonical { 2 } else { 3 }, disp));
+    }
+    if contains_word_prefix(&disp, &q) || contains_word_prefix(&native, &q) {
+        return Some((4, disp));
+    }
+    if disp.contains(&q) || native.contains(&q) || code.contains(&q) {
+        return Some((5, disp));
+    }
+    None
+}
+
 // ── System Locale Discovery & Regional Format Previews ───────────────────────
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -2794,5 +2942,94 @@ LC_PAPER\ncopy \"i18n\"\nEND LC_PAPER\n",
             assert!(!jp.date_short.is_empty());
             assert!(!jp.currency_sample.is_empty());
         }
+    }
+
+    #[test]
+    fn xkb_search_ranks_exact_base_layout_before_cross_layout_variants() {
+        let ru_base = score_xkb_search_match("Russian", "ru", "ru", "Russian", "", "").unwrap();
+        let ru_phonetic = score_xkb_search_match(
+            "Russian",
+            "ru",
+            "ru",
+            "Russian",
+            "phonetic",
+            "Russian (phonetic)",
+        )
+        .unwrap();
+        let by_ru = score_xkb_search_match(
+            "Russian",
+            "by",
+            "be",
+            "Belarusian",
+            "ru",
+            "Russian (Belarus)",
+        )
+        .unwrap();
+        let kz_ru = score_xkb_search_match(
+            "Russian",
+            "kz",
+            "kk",
+            "Kazakh",
+            "kazrus",
+            "Kazakh (with Russian)",
+        )
+        .unwrap();
+
+        assert!(ru_base < ru_phonetic);
+        assert!(ru_phonetic < by_ru);
+        assert!(by_ru < kz_ru);
+
+        // Exact code search ("us") ranks English (US) above substring matches like Russian
+        let us_base = score_xkb_search_match("us", "us", "en", "English (US)", "", "").unwrap();
+        let ru_sub = score_xkb_search_match("us", "ru", "ru", "Russian", "", "").unwrap();
+        assert!(us_base < ru_sub);
+
+        // Variant search ("colemak") surfaces exact colemak variant above colemak_dh
+        let us_colemak = score_xkb_search_match(
+            "colemak",
+            "us",
+            "en",
+            "English (US)",
+            "colemak",
+            "English (Colemak)",
+        )
+        .unwrap();
+        let us_colemak_dh = score_xkb_search_match(
+            "colemak",
+            "us",
+            "en",
+            "English (US)",
+            "colemak_dh",
+            "English (Colemak-DH)",
+        )
+        .unwrap();
+        assert!(us_colemak < us_colemak_dh);
+    }
+
+    #[test]
+    fn locale_search_ranks_canonical_primary_locale_first() {
+        let ru_ru = LocaleInfo {
+            code: "ru_RU.UTF-8".to_string(),
+            display_name: "Russian (Russia)".to_string(),
+            native_name: "Русский".to_string(),
+            is_generated: false,
+        };
+        let ru_ua = LocaleInfo {
+            code: "ru_UA.UTF-8".to_string(),
+            display_name: "Russian (Ukraine)".to_string(),
+            native_name: "Русский".to_string(),
+            is_generated: false,
+        };
+        let be_by = LocaleInfo {
+            code: "be_BY.UTF-8".to_string(),
+            display_name: "Belarusian (Belarus)".to_string(),
+            native_name: "Беларуская".to_string(),
+            is_generated: false,
+        };
+
+        let s_ru_ru = score_locale_search_match("russian", &ru_ru).unwrap();
+        let s_ru_ua = score_locale_search_match("russian", &ru_ua).unwrap();
+        assert!(s_ru_ru < s_ru_ua);
+        assert!(score_locale_search_match("russian", &be_by).is_none());
     }
 }

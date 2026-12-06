@@ -10,8 +10,8 @@ use gtk::glib;
 use gtk::prelude::*;
 use gtk::{
     Align, Box as GtkBox, Button, DrawingArea, Entry, Grid, IconSize, Image, Label, ListBox,
-    ListBoxRow, Orientation, PolicyType, ScrolledWindow, SearchEntry, SelectionMode, Switch,
-    ToggleButton, Window as GtkWindow, WindowType,
+    ListBoxRow, Orientation, PolicyType, ScrolledWindow, SearchEntry, SelectionMode, Separator,
+    Switch, ToggleButton, Window as GtkWindow, WindowType,
 };
 use kanso_settings_core::history::UndoStack;
 use kanso_settings_core::language::{
@@ -20,9 +20,10 @@ use kanso_settings_core::language::{
     discover_xkb_catalog, evdev_keycode_to_wayfire_key, find_wayfire_binding_conflict,
     find_xkb_switch_preset, format_wayfire_binding, format_wayfire_binding_keycaps,
     load_language_config, query_wayfire_keyboard_state, run_pkexec_apply_system_wide,
-    run_pkexec_generate_locales, set_wayfire_keyboard_layout, FormatPreview, KeyboardLayoutEntry,
-    LanguageConfig, LayoutSwitchShortcut, LocaleInfo, MeasurementOverride, PaperOverride,
-    XkbCatalog, MAX_XKB_LAYOUTS, XKB_SWITCH_PRESETS,
+    run_pkexec_generate_locales, score_locale_search_match, score_xkb_search_match,
+    set_wayfire_keyboard_layout, FormatPreview, KeyboardLayoutEntry, LanguageConfig,
+    LayoutSwitchShortcut, LocaleInfo, MeasurementOverride, PaperOverride, XkbCatalog,
+    MAX_XKB_LAYOUTS, XKB_SWITCH_PRESETS,
 };
 use kanso_settings_core::paths::KansoPaths;
 use std::cell::{Cell, RefCell};
@@ -56,6 +57,13 @@ type LayoutAddSlot = Rc<RefCell<Option<Rc<dyn Fn(KeyboardLayoutEntry)>>>>;
 type SyncUiSlot = Rc<RefCell<Option<Rc<dyn Fn()>>>>;
 type CommitChangeFn = Rc<dyn Fn(LanguageConfig, &str, bool, bool)>;
 type CommitChangeSlot = Rc<RefCell<Option<CommitChangeFn>>>;
+
+fn row_item_index(row: &ListBoxRow) -> Option<usize> {
+    row.widget_name()
+        .as_str()
+        .strip_prefix("item-")
+        .and_then(|s| s.parse::<usize>().ok())
+}
 
 #[derive(Clone)]
 struct LocalePickerButton {
@@ -137,8 +145,8 @@ impl LocalePickerButton {
 
         let scroll = ScrolledWindow::new(gtk::Adjustment::NONE, gtk::Adjustment::NONE);
         scroll.set_policy(PolicyType::Never, PolicyType::Automatic);
-        scroll.set_propagate_natural_height(true);
-        scroll.set_max_content_height(280);
+        scroll.set_propagate_natural_height(false);
+        scroll.set_size_request(-1, 260);
         scroll.style_context().add_class("kanso-font-scroll");
 
         let list_box = ListBox::new();
@@ -196,25 +204,49 @@ impl LocalePickerButton {
             let locales = locales.clone();
             list_box.set_filter_func(Some(Box::new(move |row| {
                 let q = filter_query.borrow();
-                if q.is_empty() {
-                    return true;
+                let Some(idx) = row_item_index(row) else {
+                    return false;
+                };
+                let items = locales.borrow();
+                let Some(info) = items.get(idx) else {
+                    return false;
+                };
+                score_locale_search_match(&q, info).is_some()
+            })));
+        }
+        {
+            let filter_query = filter_query.clone();
+            let locales = locales.clone();
+            list_box.set_sort_func(Some(Box::new(move |a, b| {
+                let q = filter_query.borrow();
+                let items = locales.borrow();
+                let ka = row_item_index(a)
+                    .and_then(|i| items.get(i))
+                    .and_then(|info| score_locale_search_match(&q, info));
+                let kb = row_item_index(b)
+                    .and_then(|i| items.get(i))
+                    .and_then(|info| score_locale_search_match(&q, info));
+                match (ka, kb) {
+                    (Some(sa), Some(sb)) => match sa.cmp(&sb) {
+                        std::cmp::Ordering::Less => -1,
+                        std::cmp::Ordering::Greater => 1,
+                        std::cmp::Ordering::Equal => 0,
+                    },
+                    (Some(_), None) => -1,
+                    (None, Some(_)) => 1,
+                    (None, None) => 0,
                 }
-                let idx = row.index();
-                if idx >= 0 {
-                    let items = locales.borrow();
-                    if let Some(info) = items.get(idx as usize) {
-                        return info.search_haystack().contains(q.as_str());
-                    }
-                }
-                true
             })));
         }
         {
             let filter_query = filter_query.clone();
             let list_box = list_box.clone();
+            let scroll = scroll.clone();
             search.connect_search_changed(move |entry| {
                 *filter_query.borrow_mut() = entry.text().trim().to_ascii_lowercase();
                 list_box.invalidate_filter();
+                list_box.invalidate_sort();
+                scroll.vadjustment().set_value(0.0);
             });
         }
 
@@ -223,12 +255,8 @@ impl LocalePickerButton {
             let on_pick = on_pick.clone();
             let close_popup = close_popup.clone();
             list_box.connect_row_activated(move |_, row| {
-                let idx = row.index();
-                let picked = if idx >= 0 {
-                    locales.borrow().get(idx as usize).map(|l| l.code.clone())
-                } else {
-                    None
-                };
+                let picked = row_item_index(row)
+                    .and_then(|idx| locales.borrow().get(idx).map(|l| l.code.clone()));
                 close_popup();
                 if let Some(code) = picked {
                     let cb = on_pick.borrow().clone();
@@ -315,8 +343,9 @@ fn rebuild_locale_picker_rows(list_box: &ListBox, items: &[LocaleInfo]) {
     for child in list_box.children() {
         list_box.remove(&child);
     }
-    for info in items {
+    for (idx, info) in items.iter().enumerate() {
         let row = ListBoxRow::new();
+        row.set_widget_name(&format!("item-{idx}"));
         let hbox = GtkBox::new(Orientation::Horizontal, 8);
         hbox.set_hexpand(true);
 
@@ -353,23 +382,19 @@ fn rebuild_locale_picker_rows(list_box: &ListBox, items: &[LocaleInfo]) {
 #[derive(Clone)]
 struct LayoutSearchItem {
     entry: KeyboardLayoutEntry,
+    layout_short: String,
+    layout_desc: String,
+    variant_desc: String,
     title: String,
     subtitle: String,
-    is_variant_entry: bool,
-    haystack: String,
 }
 
 #[derive(Clone)]
 struct LayoutAddPickerButton {
     button: ToggleButton,
     list_box: ListBox,
-    variant_dd: DropdownButton,
-    variant_row: GtkBox,
-    add_confirm_btn: Button,
     catalog: Rc<RefCell<XkbCatalog>>,
     flat_items: Rc<RefCell<Vec<LayoutSearchItem>>>,
-    selected_entry: Rc<RefCell<Option<KeyboardLayoutEntry>>>,
-    variant_choices: Rc<RefCell<Vec<(String, String)>>>,
     rows_dirty: Rc<Cell<bool>>,
     on_add: LayoutAddSlot,
 }
@@ -412,21 +437,42 @@ impl LayoutAddPickerButton {
             .style_context()
             .add_class("kanso-dropdown-popup-window");
 
+        // Fixed-size two-pane Acrylic popup (Layouts | Variants):
+        // never resizes on selection or search and uses zero nested menus, preventing
+        // Wayland xdg_popup surface recreation or grab-broken dismissal.
         let pop_box = GtkBox::new(Orientation::Vertical, 8);
         pop_box.style_context().add_class("kanso-dropdown-surface");
-        pop_box.set_width_request(370);
+        pop_box.set_size_request(540, 355);
 
         let search = SearchEntry::new();
         search.set_placeholder_text(Some(
-            "Search layout or variant (e.g. Ukrainian, Colemak)...",
+            "Search language, layout, or variant (e.g. Russian, Ukrainian, Colemak)...",
         ));
         search.style_context().add_class("kanso-font-search");
         pop_box.pack_start(&search, false, false, 0);
 
+        let panes = GtkBox::new(Orientation::Horizontal, 8);
+        panes.set_hexpand(true);
+        panes.set_vexpand(true);
+
+        // Left pane: searchable ranked Layouts list
+        let left_col = GtkBox::new(Orientation::Vertical, 4);
+        left_col.set_size_request(280, -1);
+        left_col.set_hexpand(true);
+        left_col.set_vexpand(true);
+
+        let left_hdr = Label::new(Some("LAYOUTS"));
+        left_hdr.set_halign(Align::Start);
+        left_hdr.set_margin_start(4);
+        left_hdr.style_context().add_class("kanso-overline");
+        left_hdr.style_context().add_class("kanso-muted");
+        left_col.pack_start(&left_hdr, false, false, 0);
+
         let scroll = ScrolledWindow::new(gtk::Adjustment::NONE, gtk::Adjustment::NONE);
         scroll.set_policy(PolicyType::Never, PolicyType::Automatic);
-        scroll.set_propagate_natural_height(true);
-        scroll.set_max_content_height(250);
+        scroll.set_propagate_natural_height(false);
+        scroll.set_size_request(280, 235);
+        scroll.set_vexpand(true);
         scroll.style_context().add_class("kanso-font-scroll");
 
         let list_box = ListBox::new();
@@ -434,30 +480,57 @@ impl LayoutAddPickerButton {
         list_box.set_activate_on_single_click(false);
         list_box.style_context().add_class("kanso-font-list");
         scroll.add(&list_box);
-        pop_box.pack_start(&scroll, true, true, 0);
+        left_col.pack_start(&scroll, true, true, 0);
 
-        let variant_row = GtkBox::new(Orientation::Horizontal, 8);
-        let var_lbl = Label::new(Some("Variant"));
-        var_lbl.set_halign(Align::Start);
-        var_lbl.style_context().add_class("kanso-caption-strong");
-        var_lbl.style_context().add_class("kanso-muted");
-        let variant_dd = DropdownButton::new(&["Default"], "Default");
-        variant_dd.set_width(240);
-        variant_row.pack_start(&var_lbl, false, false, 0);
-        variant_row.pack_end(&variant_dd.button, false, false, 0);
-        pop_box.pack_start(&variant_row, false, false, 0);
+        let vsep = Separator::new(Orientation::Vertical);
+        vsep.style_context().add_class("kanso-card-sep");
+
+        // Right pane: inline Variants list for the selected layout
+        let right_col = GtkBox::new(Orientation::Vertical, 4);
+        right_col.set_size_request(225, -1);
+        right_col.set_hexpand(false);
+        right_col.set_vexpand(true);
+
+        let right_hdr = Label::new(Some("VARIANTS"));
+        right_hdr.set_halign(Align::Start);
+        right_hdr.set_margin_start(4);
+        right_hdr.style_context().add_class("kanso-overline");
+        right_hdr.style_context().add_class("kanso-muted");
+        right_col.pack_start(&right_hdr, false, false, 0);
+
+        let var_scroll = ScrolledWindow::new(gtk::Adjustment::NONE, gtk::Adjustment::NONE);
+        var_scroll.set_policy(PolicyType::Never, PolicyType::Automatic);
+        var_scroll.set_propagate_natural_height(false);
+        var_scroll.set_size_request(225, 235);
+        var_scroll.set_vexpand(true);
+        var_scroll.style_context().add_class("kanso-font-scroll");
+
+        let variant_list = ListBox::new();
+        variant_list.set_selection_mode(SelectionMode::Single);
+        variant_list.set_activate_on_single_click(false);
+        variant_list.style_context().add_class("kanso-font-list");
+        var_scroll.add(&variant_list);
+        right_col.pack_start(&var_scroll, true, true, 0);
+
+        panes.pack_start(&left_col, true, true, 0);
+        panes.pack_start(&vsep, false, false, 0);
+        panes.pack_start(&right_col, false, false, 0);
+        pop_box.pack_start(&panes, true, true, 0);
 
         let action_row = GtkBox::new(Orientation::Horizontal, 8);
-        let hint = Label::new(Some("Double-click a layout or click Add."));
-        hint.set_halign(Align::Start);
-        hint.style_context().add_class("kanso-micro");
-        hint.style_context().add_class("kanso-muted");
+        let selected_summary = Label::new(Some("Select a layout (double-click to add)"));
+        selected_summary.set_halign(Align::Start);
+        selected_summary.set_xalign(0.0);
+        selected_summary.set_ellipsize(gtk::pango::EllipsizeMode::End);
+        selected_summary.style_context().add_class("kanso-caption");
+        selected_summary.style_context().add_class("kanso-muted");
+
         let add_confirm_btn = Button::with_label("Add Layout");
         add_confirm_btn
             .style_context()
             .add_class("kanso-btn-primary");
         add_confirm_btn.set_sensitive(false);
-        action_row.pack_start(&hint, true, true, 0);
+        action_row.pack_start(&selected_summary, true, true, 0);
         action_row.pack_end(&add_confirm_btn, false, false, 0);
         pop_box.pack_start(&action_row, false, false, 0);
 
@@ -466,7 +539,7 @@ impl LayoutAddPickerButton {
 
         let saved_scroll: Rc<Cell<Option<f64>>> = Rc::new(Cell::new(None));
         let toggling_guard = Rc::new(Cell::new(false));
-        let suppress_var_dd = Rc::new(Cell::new(false));
+        let suppress_var_select = Rc::new(Cell::new(false));
 
         let close_popup: Rc<dyn Fn()> = {
             let popup = popup.clone();
@@ -503,99 +576,211 @@ impl LayoutAddPickerButton {
             })
         };
 
-        // Filter: when query is empty, show base layouts cleanly; when searching, show matching
-        // base layouts AND matching variants!
+        let update_summary: Rc<dyn Fn()> = {
+            let selected_entry = selected_entry.clone();
+            let catalog = catalog.clone();
+            let selected_summary = selected_summary.clone();
+            let add_confirm_btn = add_confirm_btn.clone();
+            Rc::new(move || {
+                if let Some(ref entry) = *selected_entry.borrow() {
+                    let (_, title, spec) = catalog.borrow().describe_entry(entry);
+                    selected_summary.set_text(&format!("{title}  [{spec}]"));
+                    add_confirm_btn.set_sensitive(true);
+                } else {
+                    selected_summary.set_text("Select a layout (double-click to add)");
+                    add_confirm_btn.set_sensitive(false);
+                }
+            })
+        };
+
+        let reset_variant_placeholder: Rc<dyn Fn()> = {
+            let variant_list = variant_list.clone();
+            let variant_choices = variant_choices.clone();
+            Rc::new(move || {
+                variant_choices.borrow_mut().clear();
+                for child in variant_list.children() {
+                    variant_list.remove(&child);
+                }
+                let row = ListBoxRow::new();
+                row.set_selectable(false);
+                row.set_activatable(false);
+                let lbl = Label::new(Some("Select a layout to view variants"));
+                lbl.set_halign(Align::Start);
+                lbl.set_xalign(0.0);
+                lbl.set_line_wrap(true);
+                lbl.style_context().add_class("kanso-caption");
+                lbl.style_context().add_class("kanso-muted");
+                row.add(&lbl);
+                variant_list.add(&row);
+                variant_list.show_all();
+            })
+        };
+
+        // Relevance-ranked search filtering & sorting
         let filter_query = Rc::new(RefCell::new(String::new()));
         {
             let filter_query = filter_query.clone();
             let flat_items = flat_items.clone();
             list_box.set_filter_func(Some(Box::new(move |row| {
                 let q = filter_query.borrow();
-                let idx = row.index();
-                if idx < 0 {
-                    return false;
-                }
-                let items = flat_items.borrow();
-                let Some(item) = items.get(idx as usize) else {
+                let Some(idx) = row_item_index(row) else {
                     return false;
                 };
-                if q.is_empty() {
-                    !item.is_variant_entry
-                } else {
-                    item.haystack.contains(q.as_str())
+                let items = flat_items.borrow();
+                let Some(item) = items.get(idx) else {
+                    return false;
+                };
+                score_xkb_search_match(
+                    &q,
+                    &item.entry.layout,
+                    &item.layout_short,
+                    &item.layout_desc,
+                    &item.entry.variant,
+                    &item.variant_desc,
+                )
+                .is_some()
+            })));
+        }
+        {
+            let filter_query = filter_query.clone();
+            let flat_items = flat_items.clone();
+            list_box.set_sort_func(Some(Box::new(move |a, b| {
+                let q = filter_query.borrow();
+                let items = flat_items.borrow();
+                let score_of = |r: &ListBoxRow| {
+                    row_item_index(r).and_then(|i| items.get(i)).and_then(|it| {
+                        score_xkb_search_match(
+                            &q,
+                            &it.entry.layout,
+                            &it.layout_short,
+                            &it.layout_desc,
+                            &it.entry.variant,
+                            &it.variant_desc,
+                        )
+                    })
+                };
+                match (score_of(a), score_of(b)) {
+                    (Some(sa), Some(sb)) => match sa.cmp(&sb) {
+                        std::cmp::Ordering::Less => -1,
+                        std::cmp::Ordering::Greater => 1,
+                        std::cmp::Ordering::Equal => 0,
+                    },
+                    (Some(_), None) => -1,
+                    (None, Some(_)) => 1,
+                    (None, None) => 0,
                 }
             })));
         }
         {
             let filter_query = filter_query.clone();
             let list_box = list_box.clone();
+            let scroll = scroll.clone();
             search.connect_search_changed(move |entry| {
                 *filter_query.borrow_mut() = entry.text().trim().to_ascii_lowercase();
                 list_box.invalidate_filter();
+                list_box.invalidate_sort();
+                scroll.vadjustment().set_value(0.0);
             });
         }
 
-        // Selecting a row updates selected_entry and populates the Variant dropdown
+        // Selecting a layout row updates selected_entry and populates the right-hand Variants list
         {
             let flat_items = flat_items.clone();
             let catalog = catalog.clone();
             let selected_entry = selected_entry.clone();
             let variant_choices = variant_choices.clone();
-            let variant_dd = variant_dd.clone();
-            let variant_row = variant_row.clone();
-            let add_confirm_btn = add_confirm_btn.clone();
-            let suppress_var_dd = suppress_var_dd.clone();
+            let variant_list = variant_list.clone();
+            let var_scroll = var_scroll.clone();
+            let suppress_var_select = suppress_var_select.clone();
+            let update_summary = update_summary.clone();
+            let reset_variant_placeholder = reset_variant_placeholder.clone();
             list_box.connect_row_selected(move |_, maybe_row| {
                 let Some(row) = maybe_row else {
                     *selected_entry.borrow_mut() = None;
-                    add_confirm_btn.set_sensitive(false);
+                    reset_variant_placeholder();
+                    update_summary();
                     return;
                 };
-                let idx = row.index();
-                if idx < 0 {
+                let Some(idx) = row_item_index(row) else {
                     return;
-                }
-                let item = match flat_items.borrow().get(idx as usize).cloned() {
+                };
+                let item = match flat_items.borrow().get(idx).cloned() {
                     Some(i) => i,
                     None => return,
                 };
                 *selected_entry.borrow_mut() = Some(item.entry.clone());
-                add_confirm_btn.set_sensitive(true);
 
-                let cat = catalog.borrow();
                 let mut choices = vec![(String::new(), "Default".to_string())];
-                if let Some(lay) = cat.find_layout(&item.entry.layout) {
+                if let Some(lay) = catalog.borrow().find_layout(&item.entry.layout) {
                     for v in &lay.variants {
                         choices.push((v.name.clone(), v.description.clone()));
                     }
                 }
-                let has_variants = choices.len() > 1;
-                let labels: Vec<String> = choices.iter().map(|(_, lbl)| lbl.clone()).collect();
-                let active_lbl = choices
+                let active_pos = choices
                     .iter()
-                    .find(|(code, _)| code == &item.entry.variant)
-                    .map(|(_, lbl)| lbl.clone())
-                    .unwrap_or_else(|| "Default".to_string());
+                    .position(|(code, _)| code == &item.entry.variant)
+                    .unwrap_or(0);
+
+                suppress_var_select.set(true);
+                for child in variant_list.children() {
+                    variant_list.remove(&child);
+                }
+                let mut target_row: Option<ListBoxRow> = None;
+                for (vidx, (vcode, vlabel)) in choices.iter().enumerate() {
+                    let vrow = ListBoxRow::new();
+                    vrow.set_widget_name(&format!("item-{vidx}"));
+                    let vbox = GtkBox::new(Orientation::Vertical, 1);
+                    let lbl = Label::new(Some(vlabel));
+                    lbl.set_halign(Align::Start);
+                    lbl.set_xalign(0.0);
+                    lbl.set_ellipsize(gtk::pango::EllipsizeMode::End);
+                    lbl.style_context().add_class("kanso-body");
+                    vbox.pack_start(&lbl, false, false, 0);
+                    if !vcode.is_empty() {
+                        let code_lbl = Label::new(Some(vcode));
+                        code_lbl.set_halign(Align::Start);
+                        code_lbl.set_xalign(0.0);
+                        code_lbl.style_context().add_class("kanso-micro");
+                        code_lbl.style_context().add_class("kanso-monospace");
+                        code_lbl.style_context().add_class("kanso-muted");
+                        vbox.pack_start(&code_lbl, false, false, 0);
+                    }
+                    vrow.add(&vbox);
+                    variant_list.add(&vrow);
+                    if vidx == active_pos {
+                        target_row = Some(vrow);
+                    }
+                }
                 *variant_choices.borrow_mut() = choices;
-                suppress_var_dd.set(true);
-                variant_dd.set_options(&labels, &active_lbl);
-                variant_row.set_visible(has_variants);
-                suppress_var_dd.set(false);
+                variant_list.show_all();
+                if let Some(r) = target_row {
+                    variant_list.select_row(Some(&r));
+                }
+                var_scroll.vadjustment().set_value(0.0);
+                suppress_var_select.set(false);
+                update_summary();
             });
         }
 
-        // Variant dropdown updates selected_entry.variant
+        // Selecting a variant row updates selected_entry.variant
         {
             let selected_entry = selected_entry.clone();
             let variant_choices = variant_choices.clone();
-            let suppress_var_dd = suppress_var_dd.clone();
-            variant_dd.connect_selected(move |idx, _| {
-                if suppress_var_dd.get() {
+            let suppress_var_select = suppress_var_select.clone();
+            let update_summary = update_summary.clone();
+            variant_list.connect_row_selected(move |_, maybe_row| {
+                if suppress_var_select.get() {
                     return;
                 }
-                if let Some((vcode, _)) = variant_choices.borrow().get(idx) {
-                    if let Some(ref mut entry) = *selected_entry.borrow_mut() {
-                        entry.variant = vcode.clone();
+                let Some(row) = maybe_row else {
+                    return;
+                };
+                if let Some(vidx) = row_item_index(row) {
+                    if let Some((vcode, _)) = variant_choices.borrow().get(vidx) {
+                        if let Some(ref mut entry) = *selected_entry.borrow_mut() {
+                            entry.variant = vcode.clone();
+                        }
+                        update_summary();
                     }
                 }
             });
@@ -626,10 +811,24 @@ impl LayoutAddPickerButton {
             let flat_items = flat_items.clone();
             let selected_entry = selected_entry.clone();
             list_box.connect_row_activated(move |_, row| {
-                let idx = row.index();
-                if idx >= 0 {
-                    if let Some(item) = flat_items.borrow().get(idx as usize) {
+                if let Some(idx) = row_item_index(row) {
+                    if let Some(item) = flat_items.borrow().get(idx) {
                         *selected_entry.borrow_mut() = Some(item.entry.clone());
+                        commit_add();
+                    }
+                }
+            });
+        }
+        {
+            let commit_add = commit_add.clone();
+            let variant_choices = variant_choices.clone();
+            let selected_entry = selected_entry.clone();
+            variant_list.connect_row_activated(move |_, row| {
+                if let Some(vidx) = row_item_index(row) {
+                    if let Some((vcode, _)) = variant_choices.borrow().get(vidx) {
+                        if let Some(ref mut entry) = *selected_entry.borrow_mut() {
+                            entry.variant = vcode.clone();
+                        }
                         commit_add();
                     }
                 }
@@ -648,8 +847,8 @@ impl LayoutAddPickerButton {
             let saved_scroll = saved_scroll.clone();
             let toggling_guard = toggling_guard.clone();
             let selected_entry = selected_entry.clone();
-            let variant_row = variant_row.clone();
-            let add_confirm_btn = add_confirm_btn.clone();
+            let reset_variant_placeholder = reset_variant_placeholder.clone();
+            let update_summary = update_summary.clone();
             let close_popup = close_popup.clone();
             button.connect_toggled(move |btn| {
                 if toggling_guard.get() {
@@ -665,10 +864,12 @@ impl LayoutAddPickerButton {
                     rebuild_layout_picker_rows(&list_box, &flat_items.borrow());
                 }
                 search.set_text("");
+                list_box.invalidate_filter();
+                list_box.invalidate_sort();
                 list_box.unselect_all();
                 *selected_entry.borrow_mut() = None;
-                add_confirm_btn.set_sensitive(false);
-                variant_row.set_visible(false);
+                reset_variant_placeholder();
+                update_summary();
                 scroll.vadjustment().set_value(0.0);
 
                 open_acrylic_popup(
@@ -684,13 +885,8 @@ impl LayoutAddPickerButton {
         Self {
             button,
             list_box,
-            variant_dd,
-            variant_row,
-            add_confirm_btn,
             catalog,
             flat_items,
-            selected_entry,
-            variant_choices,
             rows_dirty,
             on_add,
         }
@@ -706,13 +902,6 @@ impl LayoutAddPickerButton {
         } else {
             self.rows_dirty.set(true);
         }
-        let _ = (
-            &self.variant_dd,
-            &self.variant_row,
-            &self.add_confirm_btn,
-            &self.selected_entry,
-            &self.variant_choices,
-        );
     }
 
     fn connect_added<F: Fn(KeyboardLayoutEntry) + 'static>(&self, cb: F) {
@@ -725,15 +914,11 @@ fn build_flat_xkb_items(catalog: &XkbCatalog) -> Vec<LayoutSearchItem> {
     for lay in &catalog.layouts {
         let base_entry = KeyboardLayoutEntry::new(&lay.name, "");
         items.push(LayoutSearchItem {
-            haystack: format!(
-                "{} {} {}",
-                lay.description.to_ascii_lowercase(),
-                lay.name.to_ascii_lowercase(),
-                lay.short_description.to_ascii_lowercase()
-            ),
+            layout_short: lay.short_description.clone(),
+            layout_desc: lay.description.clone(),
+            variant_desc: String::new(),
             title: lay.description.clone(),
             subtitle: lay.name.clone(),
-            is_variant_entry: false,
             entry: base_entry,
         });
         for v in &lay.variants {
@@ -748,16 +933,11 @@ fn build_flat_xkb_items(catalog: &XkbCatalog) -> Vec<LayoutSearchItem> {
                 format!("{} — {}", lay.description, v.description)
             };
             items.push(LayoutSearchItem {
-                haystack: format!(
-                    "{} {} {} {}",
-                    lay.description.to_ascii_lowercase(),
-                    v.description.to_ascii_lowercase(),
-                    lay.name.to_ascii_lowercase(),
-                    v.name.to_ascii_lowercase()
-                ),
+                layout_short: lay.short_description.clone(),
+                layout_desc: lay.description.clone(),
+                variant_desc: v.description.clone(),
                 title,
                 subtitle: format!("{} ({})", lay.name, v.name),
-                is_variant_entry: true,
                 entry: var_entry,
             });
         }
@@ -769,8 +949,9 @@ fn rebuild_layout_picker_rows(list_box: &ListBox, items: &[LayoutSearchItem]) {
     for child in list_box.children() {
         list_box.remove(&child);
     }
-    for item in items {
+    for (idx, item) in items.iter().enumerate() {
         let row = ListBoxRow::new();
+        row.set_widget_name(&format!("item-{idx}"));
         let hbox = GtkBox::new(Orientation::Horizontal, 10);
         hbox.set_hexpand(true);
 
@@ -819,28 +1000,33 @@ fn wire_popup_dismiss(popup: &GtkWindow, close_popup: &Rc<dyn Fn()>) {
     {
         let close = close_popup.clone();
         popup.connect_button_press_event(move |win, ev| {
-            let (x, y) = ev.position();
+            let (mut px, mut py) = ev.position();
             let alloc = win.allocation();
+            // Convert child GdkWindow coordinates (e.g. GtkViewport bin_window when scrolled)
+            // back into popup toplevel coordinates before testing popup bounds.
             let inside_win = ev
                 .window()
                 .and_then(|ev_win| {
                     win.window().map(|popup_win| {
-                        let mut cur = Some(ev_win);
-                        while let Some(w) = cur {
-                            if w == popup_win {
-                                return true;
+                        let mut cur = ev_win;
+                        while cur != popup_win {
+                            let (nx, ny) = cur.coords_to_parent(px, py);
+                            px = nx;
+                            py = ny;
+                            match cur.parent() {
+                                Some(parent) => cur = parent,
+                                None => return false,
                             }
-                            cur = w.parent();
                         }
-                        false
+                        true
                     })
                 })
                 .unwrap_or(false);
             let in_bounds = inside_win
-                && x >= 0.0
-                && y >= 0.0
-                && x <= alloc.width() as f64
-                && y <= alloc.height() as f64;
+                && px >= 0.0
+                && py >= 0.0
+                && px <= alloc.width() as f64
+                && py <= alloc.height() as f64;
             if !in_bounds {
                 close();
                 return glib::Propagation::Stop;
@@ -875,7 +1061,7 @@ fn open_acrylic_popup(
                 &rect,
                 rect_anchor,
                 menu_anchor,
-                gdk::AnchorHints::FLIP_Y | gdk::AnchorHints::SLIDE_X | gdk::AnchorHints::RESIZE_Y,
+                gdk::AnchorHints::FLIP_Y | gdk::AnchorHints::SLIDE_X,
                 0,
                 4,
             );
