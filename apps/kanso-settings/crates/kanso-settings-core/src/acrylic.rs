@@ -653,8 +653,8 @@ fn neutral_pixdecor_palette(mode: ThemeMode) -> PixdecorNeutralPalette {
             // Exact straight-alpha body color matching @kanso_bg (rgba(22, 22, 22, bg_alpha))
             fg: RgbaColor::from_rgb_u8(22, 22, 22),
             bg: RgbaColor::from_rgb_u8(22, 22, 22),
-            fg_text: RgbaColor::new(0.950, 0.950, 0.950, 0.500),
-            bg_text: RgbaColor::new(0.640, 0.640, 0.640, 0.500),
+            fg_text: RgbaColor::new(0.950, 0.950, 0.950, 1.000),
+            bg_text: RgbaColor::new(0.640, 0.640, 0.640, 1.000),
             button: RgbaColor::new(0.950, 0.950, 0.950, 0.90),
             outline: RgbaColor::new(1.000, 1.000, 1.000, 0.160),
             inactive_outline: RgbaColor::new(1.000, 1.000, 1.000, 0.090),
@@ -667,8 +667,8 @@ fn neutral_pixdecor_palette(mode: ThemeMode) -> PixdecorNeutralPalette {
             // Exact straight-alpha body color matching @kanso_bg (rgba(246, 246, 246, bg_alpha))
             fg: RgbaColor::from_rgb_u8(246, 246, 246),
             bg: RgbaColor::from_rgb_u8(246, 246, 246),
-            fg_text: RgbaColor::new(0.094, 0.094, 0.094, 0.500),
-            bg_text: RgbaColor::new(0.380, 0.380, 0.380, 0.500),
+            fg_text: RgbaColor::new(0.094, 0.094, 0.094, 1.000),
+            bg_text: RgbaColor::new(0.380, 0.380, 0.380, 1.000),
             button: RgbaColor::new(0.094, 0.094, 0.094, 0.87),
             outline: RgbaColor::new(0.000, 0.000, 0.000, 0.180),
             inactive_outline: RgbaColor::new(0.000, 0.000, 0.000, 0.100),

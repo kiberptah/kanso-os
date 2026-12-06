@@ -1,0 +1,1 @@
+- feat(desktop,settings): set `.kanso-window-title` opacity to `1.0` (`fg_text_color` and `bg_text_color` alpha `1.000` in Wayfire `pixdecor`, `kanso-theme-toggle`, and `kanso-settings`, and `opacity: 1.0` in `typography.css` and Kanso GTK3 apps).

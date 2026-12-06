@@ -73,8 +73,8 @@ class TestKansoThemeToggle(unittest.TestCase):
             self.assertEqual(parser["pixdecor"]["button_layout"], ":minimize,maximize,close")
             self.assertEqual(parser["pixdecor"]["fg_color"], "0.482 0.482 0.482 0.500")
             self.assertEqual(parser["pixdecor"]["bg_color"], "0.482 0.482 0.482 0.500")
-            self.assertEqual(parser["pixdecor"]["fg_text_color"], "0.094 0.094 0.094 0.500")
-            self.assertEqual(parser["pixdecor"]["bg_text_color"], "0.380 0.380 0.380 0.500")
+            self.assertEqual(parser["pixdecor"]["fg_text_color"], "0.094 0.094 0.094 1.000")
+            self.assertEqual(parser["pixdecor"]["bg_text_color"], "0.380 0.380 0.380 1.000")
             self.assertEqual(parser["animate"]["open_animation"], "zoom")
             self.assertEqual(parser["animate"]["close_animation"], "zoom")
             self.assertEqual(parser["animate"]["minimize_animation"], "zoom")
@@ -113,8 +113,8 @@ class TestKansoThemeToggle(unittest.TestCase):
             self.assertEqual(wf_dark_parser["blur"]["noise_strength"], "0.015")
             self.assertEqual(wf_dark_parser["pixdecor"]["fg_color"], "0.043 0.043 0.043 0.500")
             self.assertEqual(wf_dark_parser["pixdecor"]["bg_color"], "0.043 0.043 0.043 0.500")
-            self.assertEqual(wf_dark_parser["pixdecor"]["fg_text_color"], "0.950 0.950 0.950 0.500")
-            self.assertEqual(wf_dark_parser["pixdecor"]["bg_text_color"], "0.640 0.640 0.640 0.500")
+            self.assertEqual(wf_dark_parser["pixdecor"]["fg_text_color"], "0.950 0.950 0.950 1.000")
+            self.assertEqual(wf_dark_parser["pixdecor"]["bg_text_color"], "0.640 0.640 0.640 1.000")
 
     def test_header_colors_match_acrylic_body_seamlessly(self) -> None:
         wf_parser = configparser.ConfigParser(interpolation=None, strict=False)
