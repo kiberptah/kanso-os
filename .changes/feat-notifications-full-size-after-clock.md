@@ -1,0 +1,1 @@
+- **Taskbar (sfwbar / kanso-settings / desktop config):** Move the Notifications toggle widget (`button#tray_btn.notifications_btn`) after the Clock & Calendar widget (right before Show Desktop) and size it at full taskbar icon dimensions (`icon_px` with full-size pill padding/margins, including during live drag-to-resize) across horizontal and vertical screen edges.
