@@ -76,7 +76,7 @@ pub fn show_open_dialog(
         } else {
             "Open AppImage"
         },
-        470,
+        500,
     );
 
     let root = GtkBox::new(Orientation::Vertical, 14);
@@ -86,21 +86,21 @@ pub fn show_open_dialog(
     root.set_margin_end(22);
     root.style_context().add_class("kanso-appimage-root");
 
-    // Header: extracted 48px icon badge + App Name + Subtitle/Metadata
-    let header = GtkBox::new(Orientation::Horizontal, 14);
-    header.set_valign(Align::Center);
+    // Header: extracted 72px (1.5x) icon badge top-aligned with App Name + Description + Metadata
+    let header = GtkBox::new(Orientation::Horizontal, 16);
+    header.set_valign(Align::Start);
 
     let icon_badge = GtkBox::new(Orientation::Vertical, 0);
-    icon_badge.set_valign(Align::Center);
+    icon_badge.set_valign(Align::Start);
     icon_badge
         .style_context()
         .add_class("kanso-appimage-icon-badge");
-    let icon_widget = build_icon_widget(input.icon, 48, "applications-other-symbolic");
+    let icon_widget = build_icon_widget(input.icon, 72, "applications-other-symbolic");
     icon_badge.pack_start(&icon_widget, false, false, 0);
 
     let text_col = GtkBox::new(Orientation::Vertical, 4);
     text_col.set_hexpand(true);
-    text_col.set_valign(Align::Center);
+    text_col.set_valign(Align::Start);
 
     let title_text = match input.version.filter(|v| !v.trim().is_empty()) {
         Some(ver) => format!("{}  v{}", input.display_name, ver.trim_start_matches('v')),
@@ -131,20 +131,33 @@ pub fn show_open_dialog(
         text_col.pack_start(&sub_lbl, false, false, 0);
     }
 
-    let meta_line = format!(
-        "{}  ·  {}  ·  {}",
-        input.file_name,
-        format_bytes(input.file_size_bytes),
-        input.kind.label()
-    );
-    let meta_lbl = Label::new(Some(&meta_line));
-    meta_lbl.set_halign(Align::Start);
-    meta_lbl.set_xalign(0.0);
-    meta_lbl.set_ellipsize(EllipsizeMode::Middle);
-    meta_lbl.set_max_width_chars(46);
-    meta_lbl.style_context().add_class("kanso-caption");
-    meta_lbl.style_context().add_class("kanso-appimage-meta");
-    text_col.pack_start(&meta_lbl, false, false, 0);
+    // Metadata row: size first in primary foreground color, followed by subtler filename & format
+    let meta_row = GtkBox::new(Orientation::Horizontal, 6);
+    meta_row.set_halign(Align::Fill);
+    meta_row.set_margin_top(2);
+
+    let size_lbl = Label::new(Some(&format_bytes(input.file_size_bytes)));
+    size_lbl.set_halign(Align::Start);
+    size_lbl.style_context().add_class("kanso-caption");
+    size_lbl
+        .style_context()
+        .add_class("kanso-appimage-meta-size");
+
+    let other_meta = format!("·  {}  ·  {}", input.file_name, input.kind.label());
+    let other_lbl = Label::new(Some(&other_meta));
+    other_lbl.set_halign(Align::Start);
+    other_lbl.set_xalign(0.0);
+    other_lbl.set_hexpand(true);
+    other_lbl.set_ellipsize(EllipsizeMode::Middle);
+    other_lbl.set_max_width_chars(38);
+    other_lbl.style_context().add_class("kanso-caption");
+    other_lbl
+        .style_context()
+        .add_class("kanso-appimage-meta-subtle");
+
+    meta_row.pack_start(&size_lbl, false, false, 0);
+    meta_row.pack_start(&other_lbl, true, true, 0);
+    text_col.pack_start(&meta_row, false, false, 0);
 
     header.pack_start(&icon_badge, false, false, 0);
     header.pack_start(&text_col, true, true, 0);
@@ -209,20 +222,7 @@ pub fn show_open_dialog(
         root.pack_start(&warn_box, false, false, 0);
     }
 
-    // Explanation + Move-to-~/Applications checkbox
-    let body_lbl = Label::new(Some(
-        "Integrating adds this app to the Kanso launcher with its icon and makes it easy to uninstall later.",
-    ));
-    body_lbl.set_halign(Align::Start);
-    body_lbl.set_xalign(0.0);
-    body_lbl.set_line_wrap(true);
-    body_lbl.set_max_width_chars(48);
-    body_lbl.style_context().add_class("kanso-body");
-    body_lbl
-        .style_context()
-        .add_class("kanso-appimage-subtitle");
-    root.pack_start(&body_lbl, false, false, 0);
-
+    // Move-to-~/Applications checkbox
     let move_check = CheckButton::with_label("Move file to ~/Applications");
     move_check.set_active(true);
     move_check.set_halign(Align::Start);
@@ -240,16 +240,26 @@ pub fn show_open_dialog(
         .add_class("kanso-appimage-secondary");
 
     let run_once_btn = Button::with_label("Run Once");
+    run_once_btn.set_tooltip_text(Some(
+        "Launch this AppImage now without adding it to the launcher or modifying the file.",
+    ));
     run_once_btn
         .style_context()
         .add_class("kanso-appimage-secondary");
 
-    let primary_label = if input.existing_match.is_some() {
-        "Update & Run"
+    let (primary_label, primary_tooltip) = if input.existing_match.is_some() {
+        (
+            "Update & Run",
+            "Replaces the existing app in ~/Applications with this version while keeping your launcher pins.",
+        )
     } else {
-        "Integrate & Run"
+        (
+            "Integrate & Run",
+            "Integrating adds this app to the Kanso launcher with its icon and makes it easy to uninstall later.",
+        )
     };
     let integrate_btn = Button::with_label(primary_label);
+    integrate_btn.set_tooltip_text(Some(primary_tooltip));
     integrate_btn.style_context().add_class("suggested-action");
     integrate_btn
         .style_context()
@@ -341,9 +351,10 @@ pub fn show_uninstall_dialog(
     header.set_valign(Align::Center);
 
     let icon_badge = GtkBox::new(Orientation::Vertical, 0);
+    icon_badge.set_valign(Align::Start);
     icon_badge
         .style_context()
-        .add_class("kanso-appimage-icon-badge");
+        .add_class("kanso-appimage-icon-badge-compact");
     let icon_widget = build_icon_from_path(record.icon_path.as_deref(), 44, "edit-delete-symbolic");
     icon_badge.pack_start(&icon_widget, false, false, 0);
 
@@ -590,7 +601,7 @@ fn build_icon_from_path(path: Option<&Path>, size_px: i32, fallback_symbolic: &s
 
 fn fallback_symbolic_image(name: &str, size_px: i32) -> Image {
     let img = Image::from_icon_name(Some(name), IconSize::Dialog);
-    img.set_pixel_size(size_px.min(32));
+    img.set_pixel_size((size_px * 2 / 3).max(24));
     img.style_context()
         .add_class("kanso-appimage-icon-fallback");
     img

@@ -1,0 +1,1 @@
+Polished the `kanso-appimage` open dialog layout: enlarged the app icon and Acrylic badge by 1.5× (`72px` icon / `12px` padding / `20px` radius) top-aligned with the app title, placed the file size first in primary foreground color followed by subtler filename and format metadata, and moved the integration/run-once explanations into button hover tooltips.

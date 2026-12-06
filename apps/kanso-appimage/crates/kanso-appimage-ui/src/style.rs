@@ -179,6 +179,13 @@ window.kanso-appimage-window.background {
 .kanso-appimage-icon-badge {
     background-color: @kanso_bg_elevated;
     border: 1px solid @kanso_border_hi;
+    border-radius: 20px;
+    padding: 12px;
+}
+
+.kanso-appimage-icon-badge-compact {
+    background-color: @kanso_bg_elevated;
+    border: 1px solid @kanso_border_hi;
     border-radius: 14px;
     padding: 8px;
 }
@@ -187,13 +194,18 @@ window.kanso-appimage-window.background {
     color: @kanso_accent;
 }
 
-.kanso-appimage-title {
+.kanso-appimage-title,
+.kanso-appimage-meta-size {
     color: @kanso_fg;
 }
 
-.kanso-appimage-subtitle,
-.kanso-appimage-meta {
+.kanso-appimage-subtitle {
     color: @kanso_fg_muted;
+}
+
+.kanso-appimage-meta-subtle {
+    color: @kanso_fg_muted;
+    opacity: 0.65;
 }
 
 .kanso-appimage-detail-card {
