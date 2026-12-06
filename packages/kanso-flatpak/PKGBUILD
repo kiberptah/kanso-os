@@ -1,0 +1,61 @@
+# Maintainer: Kanso OS <https://github.com/kiberptah/kanso-os>
+
+pkgname=kanso-flatpak
+pkgver=0.1.0
+pkgrel=1
+pkgdesc='Kanso OS Native Flatpak & Flathub MIME/URI Handler, Acrylic Installer & Bundle Thumbnailer (GTK3 / Rust, zero GNOME/KDE dependencies)'
+arch=('x86_64')
+url='https://github.com/kiberptah/kanso-os'
+license=('MIT')
+depends=(
+  'cairo'
+  'curl'
+  'flatpak'
+  'gdk-pixbuf2'
+  'glib2'
+  'glibc'
+  'gtk3'
+  'gzip'
+  'libgcc'
+  'pango'
+)
+makedepends=(
+  'cargo'
+  'ostree'
+  'pkgconf'
+)
+install='kanso-flatpak.install'
+source=('kanso-flatpak-src.tar.gz')
+sha256sums=('SKIP')
+
+prepare() {
+  cd "${srcdir}/kanso-flatpak"
+  export RUSTUP_TOOLCHAIN=stable
+  cargo fetch --locked --target "$(rustc -vV | sed -n 's/host: //p')"
+}
+
+build() {
+  cd "${srcdir}/kanso-flatpak"
+  export RUSTUP_TOOLCHAIN=stable
+  export CARGO_TARGET_DIR=target
+  cargo build --frozen --release --bin kanso-flatpak
+}
+
+check() {
+  cd "${srcdir}/kanso-flatpak"
+  export RUSTUP_TOOLCHAIN=stable
+  export CARGO_TARGET_DIR=target
+  cargo test --frozen --workspace
+}
+
+package() {
+  cd "${srcdir}/kanso-flatpak"
+  install -Dm755 "target/release/kanso-flatpak" \
+    "${pkgdir}/usr/bin/kanso-flatpak"
+  install -Dm644 "kanso-flatpak.desktop" \
+    "${pkgdir}/usr/share/applications/kanso-flatpak.desktop"
+  install -Dm644 "kanso-flatpak.thumbnailer" \
+    "${pkgdir}/usr/share/thumbnailers/kanso-flatpak.thumbnailer"
+  install -Dm644 "SPEC.md" \
+    "${pkgdir}/usr/share/doc/${pkgname}/SPEC.md"
+}

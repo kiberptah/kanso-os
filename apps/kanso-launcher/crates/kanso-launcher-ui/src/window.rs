@@ -1645,6 +1645,7 @@ impl LauncherDaemon {
             .is_ok_and(|s| is_pinned(&s.config.pinned_items, &item.id));
 
         let appimage_id = item.appimage_id.clone();
+        let flatpak_id = item.flatpak_id.clone();
 
         // Open
         let open_item = build_context_menu_item("system-run-symbolic", "Open", false);
@@ -1686,7 +1687,7 @@ impl LauncherDaemon {
         let mut menu_items: Vec<MenuItem> =
             vec![open_item, build_context_separator().upcast(), pin_item];
 
-        // Uninstall option for Kanso-integrated AppImages
+        // Uninstall option for Kanso-integrated AppImages and Flatpaks
         if let Some(appimage_id) = appimage_id {
             let uninstall_item =
                 build_context_menu_item("edit-delete-symbolic", "Uninstall AppImage", false);
@@ -1701,6 +1702,27 @@ impl LauncherDaemon {
                     "uninstall".to_string(),
                     "--gui".to_string(),
                     appimage_id.clone(),
+                ];
+                if let Err(err) = spawn_detached(&argv, None) {
+                    eprintln!("[kanso-launcher] {err}");
+                }
+            });
+            menu_items.push(build_context_separator().upcast());
+            menu_items.push(uninstall_item);
+        } else if let Some(flatpak_id) = flatpak_id {
+            let uninstall_item =
+                build_context_menu_item("edit-delete-symbolic", "Uninstall Flatpak", false);
+            let daemon_ref = Rc::clone(daemon);
+            uninstall_item.connect_activate(move |_| {
+                if let Ok(mut state) = daemon_ref.try_borrow_mut() {
+                    state.close_popup_menus();
+                    state.hide(false);
+                }
+                let argv = vec![
+                    "kanso-flatpak".to_string(),
+                    "uninstall".to_string(),
+                    "--gui".to_string(),
+                    flatpak_id.clone(),
                 ];
                 if let Err(err) = spawn_detached(&argv, None) {
                     eprintln!("[kanso-launcher] {err}");
@@ -1723,6 +1745,7 @@ impl LauncherDaemon {
         current_size: PinnedTileSize,
     ) {
         let appimage_id = item.appimage_id.clone();
+        let flatpak_id = item.flatpak_id.clone();
 
         // Open
         let open_item = build_context_menu_item("system-run-symbolic", "Open", false);
@@ -1818,6 +1841,27 @@ impl LauncherDaemon {
                     "uninstall".to_string(),
                     "--gui".to_string(),
                     appimage_id.clone(),
+                ];
+                if let Err(err) = spawn_detached(&argv, None) {
+                    eprintln!("[kanso-launcher] {err}");
+                }
+            });
+            menu_items.push(build_context_separator().upcast());
+            menu_items.push(uninstall_item);
+        } else if let Some(flatpak_id) = flatpak_id {
+            let uninstall_item =
+                build_context_menu_item("edit-delete-symbolic", "Uninstall Flatpak", false);
+            let daemon_ref = Rc::clone(daemon);
+            uninstall_item.connect_activate(move |_| {
+                if let Ok(mut state) = daemon_ref.try_borrow_mut() {
+                    state.close_popup_menus();
+                    state.hide(false);
+                }
+                let argv = vec![
+                    "kanso-flatpak".to_string(),
+                    "uninstall".to_string(),
+                    "--gui".to_string(),
+                    flatpak_id.clone(),
                 ];
                 if let Err(err) = spawn_detached(&argv, None) {
                     eprintln!("[kanso-launcher] {err}");

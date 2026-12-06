@@ -30,6 +30,7 @@ kanso-mirrorlist
 kanso-repo-config
 kanso-desktop-config
 kanso-appimage
+kanso-flatpak
 kanso-launcher
 kanso-prompter
 kanso-settings

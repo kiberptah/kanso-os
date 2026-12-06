@@ -173,6 +173,7 @@ mod tests {
             keywords: keywords.iter().map(|s| s.to_string()).collect(),
             desktop_path: None,
             appimage_id: None,
+            flatpak_id: None,
             added_epoch_secs: 0,
             modified_epoch_secs: 0,
             action: LaunchAction::ExecCommand {

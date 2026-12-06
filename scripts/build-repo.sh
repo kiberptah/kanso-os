@@ -272,6 +272,8 @@ build_one_pkgdir() {
         tar -C "${REPO_ROOT}/apps" --exclude='target' -czf "${stage_dir}/kanso-prompter-src.tar.gz" kanso-prompter
     elif [[ "${pkgname}" == "kanso-appimage" ]]; then
         tar -C "${REPO_ROOT}/apps" --exclude='target' -czf "${stage_dir}/kanso-appimage-src.tar.gz" kanso-appimage
+    elif [[ "${pkgname}" == "kanso-flatpak" ]]; then
+        tar -C "${REPO_ROOT}/apps" --exclude='target' -czf "${stage_dir}/kanso-flatpak-src.tar.gz" kanso-flatpak
     fi
 
     (
@@ -340,6 +342,7 @@ main() {
         sfwbar
         kanso-prompter
         kanso-appimage
+        kanso-flatpak
         kora-icon-theme
         phinger-cursors
         ttf-google-sans

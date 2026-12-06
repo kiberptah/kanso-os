@@ -4,3 +4,8 @@
 [Default Applications]
 application/vnd.appimage=kanso-appimage.desktop
 application/x-iso9660-appimage=kanso-appimage.desktop
+application/vnd.flatpak.ref=kanso-flatpak.desktop
+application/vnd.flatpak=kanso-flatpak.desktop
+application/vnd.flatpak.repo=kanso-flatpak.desktop
+x-scheme-handler/flatpak+https=kanso-flatpak.desktop
+x-scheme-handler/appstream=kanso-flatpak.desktop

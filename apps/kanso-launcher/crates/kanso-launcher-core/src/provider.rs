@@ -69,6 +69,7 @@ impl LauncherIndex {
                 keywords: app.keywords.clone(),
                 desktop_path: Some(app.desktop_path.clone()),
                 appimage_id: app.appimage_id.clone(),
+                flatpak_id: app.flatpak_id.clone(),
                 added_epoch_secs: app.added_epoch_secs,
                 modified_epoch_secs: app.modified_epoch_secs,
                 action: LaunchAction::ExecCommand {
@@ -336,6 +337,7 @@ mod tests {
             keywords: Vec::new(),
             desktop_path: PathBuf::from(format!("/usr/share/applications/{id}")),
             appimage_id: None,
+            flatpak_id: None,
             added_epoch_secs: added,
             modified_epoch_secs: modified,
         }

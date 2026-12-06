@@ -24,6 +24,8 @@ pub struct DesktopApp {
     pub desktop_path: PathBuf,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub appimage_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flatpak_id: Option<String>,
     #[serde(default)]
     pub added_epoch_secs: u64,
     #[serde(default)]
@@ -298,6 +300,10 @@ fn parse_desktop_file(
         .get("X-Kanso-AppImage-Id")
         .map(|s| unescape_desktop_string(s))
         .filter(|s| !s.trim().is_empty());
+    let flatpak_id = values
+        .get("X-Flatpak")
+        .map(|s| unescape_desktop_string(s))
+        .filter(|s| !s.trim().is_empty());
     let (added_epoch_secs, modified_epoch_secs) = file_timestamps(path);
 
     ParsedEntry::App(Box::new(DesktopApp {
@@ -314,6 +320,7 @@ fn parse_desktop_file(
         keywords,
         desktop_path: path.to_path_buf(),
         appimage_id,
+        flatpak_id,
         added_epoch_secs,
         modified_epoch_secs,
     }))
@@ -612,5 +619,24 @@ mod tests {
         let apps = discover_desktop_apps(&[user_apps]);
         assert_eq!(apps.len(), 1);
         assert_eq!(apps[0].appimage_id.as_deref(), Some("obsidian-12345678"));
+        assert_eq!(apps[0].flatpak_id, None);
+    }
+
+    #[test]
+    fn parses_x_flatpak_id_from_exported_flatpak_desktop_entry() {
+        let tmp = TempDir::new().unwrap();
+        let fp_apps = tmp.path().join("flatpak-apps");
+        fs::create_dir_all(&fp_apps).unwrap();
+
+        fs::write(
+            fp_apps.join("org.telegram.desktop.desktop"),
+            "[Desktop Entry]\nType=Application\nName=Telegram\nExec=/usr/bin/flatpak run org.telegram.desktop\nIcon=org.telegram.desktop\nCategories=Network;\nX-Flatpak=org.telegram.desktop\n",
+        )
+        .unwrap();
+
+        let apps = discover_desktop_apps(&[fp_apps]);
+        assert_eq!(apps.len(), 1);
+        assert_eq!(apps[0].flatpak_id.as_deref(), Some("org.telegram.desktop"));
+        assert_eq!(apps[0].appimage_id, None);
     }
 }

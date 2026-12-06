@@ -9,6 +9,7 @@
 * `kanso-repo-config/` — Configures `[kanso]` above `[extra]` in `/etc/pacman.conf` and wires staged mirrorlists idempotently.
 * `kanso-desktop-config/` — Packages `configs/` into `/etc/skel`, `/etc/`, `/usr/bin`, and `/usr/share/backgrounds`.
 * `kanso-appimage/` — Packages `apps/kanso-appimage/` (native GTK3/Rust AppImage MIME handler, safe SquashFS/ISO9660 inspector, integrator, Thunar thumbnailer, and auto-prune systemd user unit).
+* `kanso-flatpak/` — Packages `apps/kanso-flatpak/` (native GTK3/Rust Flatpak & Flathub MIME/URI handler for `.flatpakref`, `.flatpak`, `.flatpakrepo`, `flatpak+https://`, and `appstream://`, Acrylic installer, and `.flatpak` bundle Thunar thumbnailer).
 * `kanso-launcher/` — Packages `apps/kanso-launcher/` (taskbar-attached GTK3/`gtk-layer-shell`/Rust app launcher).
 * `kanso-prompter/` — Packages `apps/kanso-prompter/` (standalone D-Bus-activated GTK3/Rust `org.gnome.keyring.SystemPrompter` for `oo7-daemon`).
 * `kanso-settings/` — Packages `apps/kanso-settings/` (unified GTK3/Rust settings hub).

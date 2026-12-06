@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Kanso Flatpak Installer
+Comment=Install Flatpak apps, Flathub links, and repositories on Kanso OS
+Exec=kanso-flatpak open %u
+Icon=software-update-available-symbolic
+Terminal=false
+NoDisplay=true
+StartupNotify=false
+MimeType=application/vnd.flatpak.ref;application/vnd.flatpak;application/vnd.flatpak.repo;x-scheme-handler/flatpak+https;x-scheme-handler/appstream;

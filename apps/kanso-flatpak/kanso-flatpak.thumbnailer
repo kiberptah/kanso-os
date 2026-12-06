@@ -1,0 +1,4 @@
+[Thumbnailer Entry]
+TryExec=kanso-flatpak
+Exec=kanso-flatpak thumbnail --input %i --output %o --size %s
+MimeType=application/vnd.flatpak;

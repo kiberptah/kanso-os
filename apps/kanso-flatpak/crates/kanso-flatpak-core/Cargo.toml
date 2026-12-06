@@ -1,0 +1,16 @@
+[package]
+name = "kanso-flatpak-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Headless Flatpak/Flathub inspection, URI resolution, permission analysis, and transaction runner for Kanso OS"
+
+[dependencies]
+libc = "0.2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tempfile = "3"
+
+[dev-dependencies]
+tempfile = "3"
