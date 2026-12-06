@@ -1,0 +1,73 @@
+# Maintainer: Kanso OS <https://github.com/kiberptah/kanso-os>
+# kanso:live-only
+# Live-ISO-only GUI installer (purged from the installed OS via pacman -Rns during install cleanup).
+
+pkgname=calamares
+pkgver=3.4.3
+pkgrel=1
+pkgdesc='Distribution-independent Qt6 GUI installer framework (Kanso OS live-ISO only)'
+arch=('x86_64')
+url='https://codeberg.org/Calamares/calamares'
+license=('GPL-3.0-or-later')
+depends=(
+  'cryptsetup'
+  'dmidecode'
+  'dosfstools'
+  'efibootmgr'
+  'glibc'
+  'gptfdisk'
+  'icu'
+  'kconfig'
+  'kcoreaddons'
+  'ki18n'
+  'kpmcore'
+  'kwidgetsaddons'
+  'libpwquality'
+  'networkmanager'
+  'parted'
+  'polkit-qt6'
+  'python'
+  'qt6-base'
+  'qt6-declarative'
+  'qt6-svg'
+  'rsync'
+  'squashfs-tools'
+  'upower'
+  'yaml-cpp'
+)
+makedepends=(
+  'cmake'
+  'extra-cmake-modules'
+  'gettext'
+  'ninja'
+  'qt6-tools'
+  'qt6-translations'
+)
+source=(
+  "${pkgname}-${pkgver}.tar.gz::https://codeberg.org/Calamares/calamares/releases/download/v${pkgver}/${pkgname}-${pkgver}.tar.gz"
+)
+sha256sums=(
+  '144cbbf6bdcebfb21685950db4f0777218519df095f62f4aa392f28348110d18'
+)
+
+build() {
+  cmake -B build -S "${pkgname}-${pkgver}" -G Ninja \
+    -DCMAKE_BUILD_TYPE=Release \
+    -DCMAKE_INSTALL_PREFIX=/usr \
+    -DCMAKE_INSTALL_LIBDIR=lib \
+    -DWITH_QT6=ON \
+    -DWITH_PYTHON=ON \
+    -DWITH_PYBIND11=ON \
+    -DWITH_QML=ON \
+    -DINSTALL_POLKIT=ON \
+    -DINSTALL_COMPLETION=ON \
+    -DBUILD_TESTING=OFF \
+    -DBUILD_SCHEMA_TESTING=OFF \
+    -DBUILD_CRASH_REPORTING=OFF \
+    -DSKIP_MODULES='dracut dracutlukscfg dummycpp dummyprocess dummypython initramfs initramfscfg interactiveterminal mkinitfs openrcdmcryptcfg plasmalnf plymouthcfg services-openrc tracking webview zfs zfshostid'
+  cmake --build build
+}
+
+package() {
+  DESTDIR="${pkgdir}" cmake --install build
+}

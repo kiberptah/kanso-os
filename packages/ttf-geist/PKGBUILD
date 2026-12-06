@@ -1,0 +1,24 @@
+# Maintainer: Kanso OS <https://github.com/kiberptah/kanso-os>
+
+pkgname=ttf-geist
+pkgver=1.9.2
+pkgrel=2
+pkgdesc='Geist sans-serif font family by Vercel'
+arch=('any')
+url='https://github.com/vercel/geist-font'
+license=('OFL-1.1')
+depends=()
+provides=('ttf-font')
+source=(
+  "geist-font-v${pkgver}.zip::https://github.com/vercel/geist-font/releases/download/v${pkgver}/geist-font-v${pkgver}.zip"
+)
+sha256sums=(
+  '15f066d58dcb99fb10014a49913009fdaf41e464cfb8851a44b44e593c95d3d8'
+)
+
+package() {
+  cd geist-font
+
+  install -Dm644 Geist/ttf/Geist*.ttf -t "${pkgdir}/usr/share/fonts/TTF"
+  install -Dm644 OFL.txt "${pkgdir}/usr/share/licenses/${pkgname}/OFL.txt"
+}

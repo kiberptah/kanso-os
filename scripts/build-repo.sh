@@ -2,7 +2,8 @@
 set -euo pipefail
 
 # Kanso OS — Clean-chroot package & repository builder (Stage 1+ / Tier 1 & Tier 2).
-# Builds custom packages under packages/ and AUR packages listed in packages/aur-packages.txt
+# Builds all pinned local PKGBUILDs under packages/ (zero AUR dependency; every upstream
+# package is fetched directly from its official release/repo with pinned checksums)
 # strictly against SNAPSHOT_DATE from snapshot.env, audits every package with check-pkg-deps.sh,
 # and produces:
 #   - build/repo/x86_64/        ([kanso-local]: ALL packages incl. live-only for offline archiso)
@@ -17,7 +18,7 @@ usage() {
 Usage: build-repo.sh [--only <pkg>]... [--force] [--skip-live-only] [--nocheck]
   --only <pkg>       Build only the named package(s) (repeatable; Tier 1 fast build)
   --force            Rebuild even if a matching .pkg.tar.zst already exists in build/repo/
-  --skip-live-only   Skip live-only AUR packages (e.g. calamares)
+  --skip-live-only   Skip live-only packages (e.g. calamares)
   --nocheck          Pass --nocheck to makepkg inside the clean chroot
 EOF
     exit 2
@@ -86,12 +87,11 @@ CHROOT_DIR="/var/lib/kanso-chroot/ala-${SNAP_TAG}"
 
 LOCAL_REPO_DIR="${REPO_ROOT}/build/repo/x86_64"
 PUBLIC_REPO_DIR="${REPO_ROOT}/build/repo-public/x86_64"
-AUR_SRC_DIR="${REPO_ROOT}/build/aur-src"
 SRC_CACHE_DIR="${REPO_ROOT}/build/src-cache"
 CHROOT_CONF_DIR="${REPO_ROOT}/build/chroot-conf"
 LIVE_MANIFEST="${REPO_ROOT}/build/live-only-pkgs.txt"
 
-mkdir -p "${LOCAL_REPO_DIR}" "${PUBLIC_REPO_DIR}" "${AUR_SRC_DIR}" "${SRC_CACHE_DIR}" "${CHROOT_CONF_DIR}"
+mkdir -p "${LOCAL_REPO_DIR}" "${PUBLIC_REPO_DIR}" "${SRC_CACHE_DIR}" "${CHROOT_CONF_DIR}"
 export SRCDEST="${SRC_CACHE_DIR}"
 
 PACMAN_CONF_INIT="${CHROOT_CONF_DIR}/pacman-init.conf"
@@ -270,6 +270,8 @@ build_one_pkgdir() {
         tar -C "${REPO_ROOT}/apps" --exclude='target' -czf "${stage_dir}/kanso-switcher-src.tar.gz" kanso-switcher
     elif [[ "${pkgname}" == "kanso-prompter" ]]; then
         tar -C "${REPO_ROOT}/apps" --exclude='target' -czf "${stage_dir}/kanso-prompter-src.tar.gz" kanso-prompter
+    elif [[ "${pkgname}" == "kanso-appimage" ]]; then
+        tar -C "${REPO_ROOT}/apps" --exclude='target' -czf "${stage_dir}/kanso-appimage-src.tar.gz" kanso-appimage
     fi
 
     (
@@ -324,31 +326,11 @@ build_one_pkgdir() {
     echo "[PASS] Built and added ${pkgname} to [${KANSO_LOCAL_REPO_NAME}]."
 }
 
-fetch_aur_pkg() {
-    local pkgname="$1"
-    local pkgbase=""
-    pkgbase="$(curl -fsSG "https://aur.archlinux.org/rpc/v5/info" --data-urlencode "arg[]=${pkgname}" | jq -r '.results[0].PackageBase // empty' || true)"
-    if [[ -z "${pkgbase}" ]]; then
-        pkgbase="${pkgname}"
-    fi
-
-    local dest="${AUR_SRC_DIR}/${pkgname}"
-    if [[ -d "${dest}/.git" && -f "${dest}/PKGBUILD" ]]; then
-        echo "[INFO] Updating cached AUR repo: ${pkgname} (base=${pkgbase})"
-        git -C "${dest}" fetch --quiet origin
-        git -C "${dest}" reset --hard --quiet origin/master 2>/dev/null || git -C "${dest}" reset --hard --quiet origin/HEAD
-    else
-        echo "[INFO] Cloning AUR repo: ${pkgname} (base=${pkgbase})"
-        rm -rf "${dest}"
-        git clone --depth 1 "https://aur.archlinux.org/${pkgbase}.git" "${dest}"
-    fi
-}
-
 main() {
     touch "${LIVE_MANIFEST}"
     init_or_refresh_chroot
 
-    # 1. Core local packages required before AUR / meta-config packages
+    # 1. Core, compositor, and asset packages required before distro meta-config/app packages
     local ordered_local=(
         kanso-mirrorlist
         kanso-repo-config
@@ -357,6 +339,15 @@ main() {
         pixdecor
         sfwbar
         kanso-prompter
+        kanso-appimage
+        kora-icon-theme
+        phinger-cursors
+        ttf-google-sans
+        ttf-plus-jakarta-sans
+        ttf-geist
+        ttf-outfit
+        xfce-polkit
+        paru
     )
     local seen_local=" "
     local pkg
@@ -367,34 +358,16 @@ main() {
             if should_build_pkg "${pkg}"; then
                 local scope="target"
                 grep -q '# kanso:live-only' "${REPO_ROOT}/packages/${pkg}/PKGBUILD" && scope="live-only"
+                if [[ "${scope}" == "live-only" && "${SKIP_LIVE_ONLY}" -eq 1 ]]; then
+                    echo "[SKIP] Skipping live-only package: ${pkg}"
+                    continue
+                fi
                 build_one_pkgdir "${pkg}" "${REPO_ROOT}/packages/${pkg}" "${scope}"
             fi
         fi
     done
 
-    # 2. Upstream AUR packages from packages/aur-packages.txt (built before distro config/app meta-packages)
-    while IFS= read -r raw_line; do
-        local line="${raw_line%%#*}"
-        line="${line#"${line%%[![:space:]]*}"}"
-        line="${line%"${line##*[![:space:]]}"}"
-        [[ -z "${line}" ]] && continue
-
-        local scope="${line%%:*}"
-        local aur_pkg="${line#*:}"
-
-        if [[ "${scope}" == "live-only" && "${SKIP_LIVE_ONLY}" -eq 1 ]]; then
-            echo "[SKIP] Skipping live-only AUR package: ${aur_pkg}"
-            continue
-        fi
-        if ! should_build_pkg "${aur_pkg}"; then
-            continue
-        fi
-
-        fetch_aur_pkg "${aur_pkg}"
-        build_one_pkgdir "${aur_pkg}" "${AUR_SRC_DIR}/${aur_pkg}" "${scope}"
-    done < "${REPO_ROOT}/packages/aur-packages.txt"
-
-    # 3. Remaining Kanso config/app packages (e.g. kanso-desktop-config, kanso-settings) that may depend on AUR packages
+    # 2. Remaining Kanso packages under packages/ (e.g. kanso-desktop-config, kanso-settings, thunar, live-only calamares)
     for pkgbuild in "${REPO_ROOT}"/packages/*/PKGBUILD; do
         [[ -f "${pkgbuild}" ]] || continue
         pkg="$(basename "$(dirname "${pkgbuild}")")"
@@ -405,6 +378,7 @@ main() {
             local scope="target"
             grep -q '# kanso:live-only' "${pkgbuild}" && scope="live-only"
             if [[ "${scope}" == "live-only" && "${SKIP_LIVE_ONLY}" -eq 1 ]]; then
+                echo "[SKIP] Skipping live-only package: ${pkg}"
                 continue
             fi
             build_one_pkgdir "${pkg}" "$(dirname "${pkgbuild}")" "${scope}"

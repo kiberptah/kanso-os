@@ -1,20 +1,37 @@
 # Kanso OS Packages
 
-This directory contains:
+**Zero AUR Dependency:** Kanso OS never pulls PKGBUILDs or metadata from `aur.archlinux.org` at build time, install time, or OS update time. Every package shipped outside Official Arch `[core]`/`[extra]`/`[multilib]` is maintained right here under `packages/` with a version-pinned, checksum-verified `PKGBUILD` pulling directly from its official upstream release or source repository, and built into `[kanso-local]` (offline ISO) and `[kanso]` (installed OS updates) against `SNAPSHOT_DATE` in `snapshot.env`.
 
-* **`aur-packages.txt`** — Unpatched upstream AUR packages compiled into `[kanso-local]` and GitHub `[kanso]` against the snapshot date in `snapshot.env`.
-* **Custom PKGBUILDs:**
-  * `wayfire/` — Arch official `wayfire` (`0.11.0-1.2`) PKGBUILD + `acrylic-kawase.patch` (live-tunable full-resolution Acrylic shader on `plugins/blur/blur-base.cpp` and `metadata/blur.xml`).
-  * `wayfire-plugins-extra/` — Official `wayfire-plugins-extra` (`0.11.2`) built against patched `wayfire 0.11.0`.
-  * `pixdecor/` — Isolated `pixdecor` (`0.11.0.d74909d`) window decoration plugin built against patched `wayfire 0.11.0`.
-  * `kanso-mirrorlist/` — Generates `/etc/pacman.d/kanso-mirrorlist` pinned to `SNAPSHOT_DATE` from `snapshot.env`.
-  * `kanso-repo-config/` — Configures `[kanso]` above `[extra]` in `/etc/pacman.conf` and wires staged mirrorlists idempotently.
-  * `kanso-desktop-config/` — Packages `configs/` into `/etc/skel`, `/etc/`, `/usr/bin`, and `/usr/share/backgrounds` (Stage 2).
-  * `kanso-launcher/` — Packages `apps/kanso-launcher/` (taskbar-attached GTK3/`gtk-layer-shell`/Rust app launcher).
-  * `kanso-prompter/` — Packages `apps/kanso-prompter/` (standalone D-Bus-activated GTK3/Rust `org.gnome.keyring.SystemPrompter` for `oo7-daemon`).
-  * `kanso-settings/` — Packages `apps/kanso-settings/` (Stage 5).
-  * `kanso-switcher/` — Packages `apps/kanso-switcher/` (horizontal rounded-preview GTK3/`gtk-layer-shell`/Rust Alt+Tab window switcher).
-  * `thunar/` — Arch official `thunar` (`4.20.10-1.6`) PKGBUILD + `row-highlight-spacing.patch` (preserves GTK3 CSS translucent selections and `border-bottom` row gaps alongside semi-transparent user-applied per-folder highlight colors with smooth hover/selection-to-background-or-transparent gradients, bold selected file/folder names, and instant apply/reset redraws in Details, Icon, and Compact views).
-  * `ttf-google-sans/` — Packages the official Google Fonts OFL `Google Sans` variable font family (`v14.000`).
+## Pinned Local PKGBUILDs
 
-Every `target` package built here must pass `scripts/check-pkg-deps.sh` (zero GNOME/KDE dependency bleed).
+### Distro Infrastructure & Custom Kanso Apps
+* `kanso-mirrorlist/` — Generates `/etc/pacman.d/kanso-mirrorlist` pinned to `SNAPSHOT_DATE` from `snapshot.env`.
+* `kanso-repo-config/` — Configures `[kanso]` above `[extra]` in `/etc/pacman.conf` and wires staged mirrorlists idempotently.
+* `kanso-desktop-config/` — Packages `configs/` into `/etc/skel`, `/etc/`, `/usr/bin`, and `/usr/share/backgrounds`.
+* `kanso-appimage/` — Packages `apps/kanso-appimage/` (native GTK3/Rust AppImage MIME handler, safe SquashFS/ISO9660 inspector, integrator, Thunar thumbnailer, and auto-prune systemd user unit).
+* `kanso-launcher/` — Packages `apps/kanso-launcher/` (taskbar-attached GTK3/`gtk-layer-shell`/Rust app launcher).
+* `kanso-prompter/` — Packages `apps/kanso-prompter/` (standalone D-Bus-activated GTK3/Rust `org.gnome.keyring.SystemPrompter` for `oo7-daemon`).
+* `kanso-settings/` — Packages `apps/kanso-settings/` (unified GTK3/Rust settings hub).
+* `kanso-switcher/` — Packages `apps/kanso-switcher/` (horizontal rounded-preview GTK3/`gtk-layer-shell`/Rust Alt+Tab window switcher).
+
+### Patched Compositor, Shell & File Manager
+* `wayfire/` — Arch official `wayfire` (`0.11.0`) PKGBUILD + Kanso Acrylic Kawase shader, ext-toplevel capture, snap/resize, mouse accel, and DnD patches.
+* `wayfire-plugins-extra/` — Official `wayfire-plugins-extra` (`0.11.2`) built against patched `wayfire 0.11.0`.
+* `pixdecor/` — Pinned upstream `soreau/pixdecor` (`0.11.0.d74909d`) + Kanso symbolic icon, rounded corner, bevel, and asymmetric shadow patches.
+* `sfwbar/` — Pinned upstream `LBCrion/sfwbar` (`1.0_beta17`) + Kanso live DnD reorder, hover window previews, taskbar pinning, context menus, and Wayfire workspace patches.
+* `thunar/` — Arch official `thunar` (`4.20.10`) PKGBUILD + `row-highlight-spacing.patch`.
+
+### Pinned Upstream Desktop, Font & Utility Packages (Zero AUR)
+* `xfce-polkit/` — Pinned upstream `ncopa/xfce-polkit` (`0.3`) GTK3 PolicyKit agent.
+* `kora-icon-theme/` — Pinned upstream `bikass/kora` (`2.0.6`) SVG icon theme (`kora` + `kora-pgrey`).
+* `phinger-cursors/` — Pinned upstream `phisch/phinger-cursors` (`2.2`) XCursor theme variants.
+* `ttf-google-sans/` — Pinned upstream `googlefonts/googlesans` (`14.000`) official OFL variable font family (default UI font).
+* `ttf-plus-jakarta-sans/` — Pinned upstream `tokotype/PlusJakartaSans` (`2.7.1`) OFL font family.
+* `ttf-geist/` — Pinned upstream `vercel/geist-font` (`1.9.2`) OFL font family.
+* `ttf-outfit/` — Pinned upstream `Outfitio/Outfit-Fonts` (`1.1`) OFL font family.
+* `paru/` — Pinned upstream `Morganamilo/paru` (`2.2.1`) built from GitHub release tarball as an optional user convenience tool.
+
+### Live-ISO-Only Packages (`# kanso:live-only`)
+* `calamares/` — Pinned upstream `Calamares/calamares` (`3.4.3`) from Codeberg releases; included **only** in `[kanso-local]` on the live ISO and purged via `pacman -Rns` during install cleanup.
+
+Every `target` package built here must pass `scripts/lint.py` (zero GNOME/KDE target bleed & zero `aur.archlinux.org` references) and `scripts/check-pkg-deps.sh`.

@@ -1,0 +1,24 @@
+# Maintainer: Kanso OS <https://github.com/kiberptah/kanso-os>
+
+pkgname=ttf-outfit
+pkgver=1.1
+pkgrel=2
+pkgdesc='Outfit geometric sans-serif font family'
+arch=('any')
+url='https://github.com/Outfitio/Outfit-Fonts'
+license=('OFL-1.1')
+depends=()
+provides=('outfit-font' 'ttf-font')
+source=(
+  "Outfit-Fonts-${pkgver}.tar.gz::https://github.com/Outfitio/Outfit-Fonts/archive/refs/tags/${pkgver}.tar.gz"
+)
+sha256sums=(
+  'fcf014f408292b0282e78ac49165ad7bc56eb1bb1fe5ec471ef65e0ac4b4bbfa'
+)
+
+package() {
+  cd "Outfit-Fonts-${pkgver}"
+
+  install -Dm644 fonts/ttf/Outfit*.ttf -t "${pkgdir}/usr/share/fonts/TTF"
+  install -Dm644 OFL.txt "${pkgdir}/usr/share/licenses/${pkgname}/OFL.txt"
+}

@@ -20,7 +20,7 @@ test-lint: ## Run unit tests for scripts/lint.py
 check-snapshot: ## Validate snapshot.env format and date
 	$(PYTHON) scripts/lint.py --only snapshot
 
-check-deps: ## Run GNOME/KDE dependency-bleed guard across PKGBUILDs, AUR manifest, and archiso
+check-deps: ## Run GNOME/KDE dependency-bleed & zero-AUR guards across PKGBUILDs, scripts, and archiso
 	$(PYTHON) scripts/lint.py --only deps
 
 check-configs: ## Validate INI, YAML, TOML, JSON, CSS/rasi configs under configs/ and calamares/
@@ -41,7 +41,7 @@ check-changes: ## Verify .changes/ changelog fragments are well-formed
 test-chroot: ## Stage 0 exit gate: verify ALA-pinned clean-chroot package build inside Arch Build VM
 	bash scripts/test-chroot-build.sh
 
-repo: ## Build custom & AUR packages into build/repo/[kanso-local] and build/repo-public/[kanso]
+repo: ## Build pinned local packages into build/repo/[kanso-local] and build/repo-public/[kanso]
 	bash scripts/build-repo.sh
 
 publish-repo: ## Stage & validate GitHub Pages [kanso] repo (dry-run; pass PUSH=1 to push gh-pages)

@@ -99,4 +99,4 @@ make lint-strict
 make test-chroot
 ```
 
-When both commands exit `0`, **Stage 0 is complete** and the VM is ready for **Stage 1** (building patched `wayfire`, AUR packages, and `[kanso-local]`).
+When both commands exit `0`, **Stage 0 is complete** and the VM is ready for **Stage 1** (building patched `wayfire`, pinned upstream packages under `packages/`, and `[kanso-local]`).

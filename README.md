@@ -17,7 +17,7 @@ kanso-os/
 ├── .changes/                 # Changelog fragments aggregated on batched Tier 2 releases
 ├── docs/                     # Architecture plan, stage tracker, and VM build guides
 ├── apps/                     # Standalone Kanso GUI/CLI apps (e.g., kanso-settings)
-├── packages/                 # Custom PKGBUILDs (wayfire acrylic patch, kanso-*) & AUR manifest
+├── packages/                 # Self-contained pinned custom & upstream PKGBUILDs (zero AUR dependency)
 ├── configs/                  # Source dotfiles & /etc templates packaged by kanso-desktop-config
 ├── calamares/                # Live-only Calamares v1 MVP installer config & backend jobs
 ├── archiso/                  # UEFI-only (x86_64) archiso profile

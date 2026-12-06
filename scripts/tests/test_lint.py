@@ -82,6 +82,13 @@ class TestLintGuards(unittest.TestCase):
         ):
             self.assertFalse(lint.is_forbidden_pkg(pkg), f"Expected allowed: {pkg}")
 
+    def test_aur_url_guard_detects_aur_references(self) -> None:
+        self.assertTrue(lint.contains_aur_url("https://aur.archlinux.org/paru.git"))
+        self.assertTrue(lint.contains_aur_url("https://AUR.ARCHLINUX.ORG/rpc/v5/info"))
+        self.assertFalse(lint.contains_aur_url("https://github.com/Morganamilo/paru"))
+        self.assertFalse(lint.contains_aur_url("https://codeberg.org/Calamares/calamares"))
+        self.assertFalse((REPO_ROOT / "packages" / "aur-packages.txt").exists())
+
     def test_balanced_css_braces(self) -> None:
         self.assertTrue(lint.check_balanced_braces("window { background: rgba(0, 0, 0, 0.8); /* { */ }"))
         self.assertFalse(lint.check_balanced_braces("window { background: red;"))

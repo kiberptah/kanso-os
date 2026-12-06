@@ -10,8 +10,9 @@
 * **Target Architecture & Firmware:** **UEFI-only (`x86_64`)**. No legacy BIOS support. **Secure Boot is out of scope for v1** (may be revisited later).
 * **Bootloader & Partitioning Strategy:** Start with **`systemd-boot`** (dual kernels: `linux` + `linux-lts`) and set Calamares's default **EFI System Partition (ESP) size to 2 GB** (instead of 512 MB). This gives ample headroom for dual kernels and future UKIs, and leaves an easy path to swap to **Limine + `limine-snapper-sync` + `btrfs-overlayfs`** (for boot-menu Btrfs snapshots with matching kernels) later during the experimental/public stage without changing the Btrfs subvolume layout or partitioning scheme.
 * **Update & Release Model:** Phased **Staged Snapshot + Hosted Repo** model (no partial upgrades, zero reinstalls, GUI updater, AI-assisted audit gate):
-  * **Personal/Dev Stage:** Host the small `[kanso]` custom/AUR repo on **GitHub (GitHub Releases / Pages)** above `[extra]`, paired with date-pinned **Arch Linux Archive (ALA)** snapshots managed by `kanso-mirrorlist`, local VM smoke tests, an on-demand AI audit CLI, and a minimal GTK3/Rust GUI updater.
+  * **Personal/Dev Stage:** Host the small `[kanso]` custom/pinned-upstream repo on **GitHub (GitHub Releases / Pages)** above `[extra]`, paired with date-pinned **Arch Linux Archive (ALA)** snapshots managed by `kanso-mirrorlist`, local VM smoke tests, an on-demand AI audit CLI, and a minimal GTK3/Rust GUI updater.
   * **Public Release Stage:** Graduate seamlessly (via normal package updates to `kanso-mirrorlist` / `kanso-repo-config`) to self-hosted staged Arch mirrors (`testing` → `stable`), a fast-track `[kanso-security]` overlay, automated CI + AI triage gating, `kanso-keyring` GPG signing, and Limine boot-menu snapshot rollback.
+* **Zero AUR Dependency (Self-Contained Upstream Packaging):** Kanso OS does **not** rely on the Arch User Repository (`aur.archlinux.org`) in any way—neither at build time, install time, nor OS update/runtime. Every package not sourced from Official Arch `[core]`/`[extra]`/`[multilib]` is maintained directly inside this monorepo under `packages/` as a version-pinned, SHA-256-verified `PKGBUILD` pulling straight from its official upstream release/repository (enforced fail-closed by `scripts/lint.py`). *(Shipping `paru` built from upstream GitHub is strictly an optional convenience tool for end users who want third-party software on their own.)*
 * **Default v1 Shell, Greeter & Core Apps:** `sfwbar` (stacking taskbar/panel), `kanso-launcher` (taskbar-attached GTK3/`gtk-layer-shell`/Rust app launcher), `swaync` (notification sidebar/center), `greetd-regreet` (graphical GTK login greeter), `pavucontrol` (audio mixer), and `firefox` (default web browser).
 * **Visual Baseline & Dual-Mode Theme Stack:** Both **Dark (default)** and **Light** modes are first-class, supported, and maintained via an atomic theme switcher (`kanso-theme-toggle`). Stack: `adw-gtk-theme` (`adw-gtk3-dark` / `adw-gtk3`) + custom translucent Acrylic `gtk.css` overlays, custom Kvantum themes (`KansoAcrylicDark` / `KansoAcrylicLight`), two-layer icon stack (`Kanso-Fluent-Dark` / `Kanso-Fluent-Light` Fluent UI monochrome symbolic & tray overlay inheriting `kora-icon-theme` for colorful app/folder/mimetype icons), `bibata-cursor-theme-bin` (`Bibata-Modern-Classic`), `plus-jakarta-sans-font` (**default** UI font) with curated pre-installed UI alternatives (`inter-font`, `ttf-ibm-plex`, `noto-fonts`), `ttf-jetbrains-mono-nerd` (**default** monospace) + `ttf-cascadia-code-nerd` (alternative monospace), and `noto-fonts-emoji` (emoji fallback). All system fonts are switchable atomically via `kanso-settings`.
 * **Window Chrome & Default Keybindings:** `pixdecor` configured with Windows-style right-side buttons (`minimize / maximize / close`). Standard Windows-style shortcuts are defined strictly inside `wayfire.ini` so **all default keybindings are listed and rebindable in GUI via `wcm`**.
@@ -28,6 +29,7 @@
 
 * **Classic Stacking Only:** Strict adherence to floating, overlapping Windows-style window management. No tiling compositors, even via forced-floating workarounds.
 * **Ecosystem Independence:** Zero GNOME or KDE desktop infrastructure, background daemons, or core app suites on the installed OS. Standalone GTK3, C, and Rust tools are preferred to prevent dependency bloat. *(Live-ISO-only installer dependencies such as Calamares/KPMCore are strictly isolated to the live session and purged from the target system during installation.)*
+* **Zero AUR Reliance & Deterministic Upstream Sourcing:** Kanso OS never depends on `aur.archlinux.org` or third-party AUR maintainers anywhere in its build pipeline, ISO creation, or OS upgrade path. Every non-official Arch package lives in-tree under `packages/` with pinned upstream release URLs and verified checksums so builds remain reproducible and immune to AUR drift or outages.
 * **Turnkey, Ready-After-Install Experience:** Booting the live ISO launches directly into the Acrylic Wayfire desktop with a GUI installer for core setup (language, timezone, keyboard, disk/encryption, user account) and extensible custom options. Rebooting after install drops the user straight into a fully configured, themed desktop with zero manual `makepkg` or dotfile setup.
 * **Pragmatic "Just Works" Foundation:** Cut low-level friction wherever possible. Use proven Arch tooling (`archiso`, Calamares, DKMS, systemd timers, PipeWire, Btrfs snapshots) rather than hand-tuning fragile plumbing or reinventing disk partitioning from scratch.
 * **True Acrylic Aesthetics Everywhere:** Real Kawase blur combined with noise grain, contrast, and vibrancy applied consistently across windows at the compositor level—not faked with static transparency.
@@ -41,11 +43,11 @@
 | Package | Scope / Source | Purpose & Notes |
 | :--- | :--- | :--- |
 | `archiso` | Build Host (Official) | Builds the bootable live ISO image (`releng`-derived profile) with SquashFS/EROFS rootfs and embedded offline package repo. |
-| `calamares` | Live-ISO Only (Custom Repo / AUR) | Modular Qt6/QML GUI installer for locale, timezone, keyboard, Btrfs/LUKS2 partitioning, user creation, and future custom option modules. **Removed from target OS during install cleanup.** |
+| `calamares` | Live-ISO Only (Custom Repo, Pinned Upstream) | Modular Qt6/QML GUI installer built directly from pinned Codeberg releases (`packages/calamares/`) for locale, timezone, keyboard, Btrfs/LUKS2 partitioning, user creation, and future custom option modules. **Removed from target OS during install cleanup.** |
 | `kpmcore`, `parted`, `dosfstools`, `e2fsprogs`, `squashfs-tools` | Live-ISO Only (Official) | Partitioning, filesystem, and unpack backends required by Calamares; live-only packages are stripped from the installed rootfs. |
 | `kanso-desktop-config` | Custom Repo (Distro Package) | Versioned package shipping `/etc/skel` dotfiles, `wayfire.ini`, GTK3/Kvantum acrylic themes, `greetd` templates, `snapper` profiles, and default wallpapers. |
 | `kanso-mirrorlist` & `kanso-repo-config` | Custom Repo (Distro Packages) | Manage staged snapshot mirrorlists (ALA date-pinned in dev; self-hosted mirror in public) and `pacman.conf` repo priority (`[kanso]` above `[extra]`), enabling zero-reinstall migration between stages. |
-| `[kanso-local]` / `[kanso]` | On-ISO Local Repo / GitHub Repo | Pre-built `.pkg.tar.zst` repository created via `repo-add` containing patched `wayfire`, AUR packages, distro config packages, and selectable GPU/optional packages (bundled offline on ISO; hosted on **GitHub Releases/Pages** for post-install updates in Personal/Dev stage). |
+| `[kanso-local]` / `[kanso]` | On-ISO Local Repo / GitHub Repo | Pre-built `.pkg.tar.zst` repository created via `repo-add` containing patched `wayfire`, pinned in-tree upstream packages (`packages/*`), distro config packages, and selectable GPU/optional packages with zero AUR reliance (bundled offline on ISO; hosted on **GitHub Releases/Pages** for post-install updates in Personal/Dev stage). |
 
 ### Essential & Base System
 | Package | Source | Purpose & Notes |
@@ -74,14 +76,14 @@
 | `wayfire` (patched) | Custom Repo | Stacking Wayland compositor (0.11+ for explicit sync) pre-built with the Acrylic Kawase shader patch (noise grain, vibrancy, contrast). |
 | `wayfire-plugins-extra` | Official / Custom Repo | Extra plugins including `obs` (opacity/brightness/saturation) and window rules. |
 | `wcm` | Official / Custom Repo | GUI configuration manager for Wayfire settings. |
-| `pixdecor` | Custom Repo (AUR) | Wayfire window decoration plugin for customizable titlebars, shadows, and rounded corners. |
+| `pixdecor` | Custom Repo (Pinned Upstream) | Wayfire window decoration plugin (`packages/pixdecor/`) for customizable titlebars, shadows, and rounded corners. |
 | `greetd` | Official | Minimal, DE-agnostic login daemon (autologin in live ISO; launches `greetd-regreet` on installed OS). |
 | `greetd-regreet` | Official | Graphical GTK Wayland login greeter (run inside a minimal `wayfire` greeter session so the login screen matches Kanso OS's Acrylic aesthetics without adding another compositor). |
 
 ### Desktop Shell (Modular Components)
 | Package | Source | Purpose & Notes |
 | :--- | :--- | :--- |
-| `sfwbar` | Custom Repo (AUR) | Native Windows-style stacking taskbar, window list, system tray, and CSS-themeable panel. |
+| `sfwbar` | Custom Repo (Pinned Upstream) | Native Windows-style stacking taskbar, window list, system tray, and CSS-themeable panel (`packages/sfwbar/`). |
 | `kanso-launcher` | Custom Repo (Distro Package) | Taskbar-attached Windows-style app launcher (GTK3 / `gtk-layer-shell` / Rust) inheriting `~/.config/kanso/tokens.css`, with future roadmap for search/calculator, clipboard history, power controls, custom categories, and grid/free-canvas layouts. |
 | `swaync` | Official | Windows-like notification daemon and slide-out notification center with CSS transparency support. |
 | `awww` *(formerly `swww`)* | Official | Animated and static Wayland wallpaper daemon (upstream successor to `swww` in Official Arch `[extra]`). |
@@ -94,7 +96,7 @@
 | `xdg-desktop-portal` | Official | Core portal broker for sandboxed apps and Flatpaks. |
 | `xdg-desktop-portal-wlr` | Official | Screen sharing and screenshot backend for wlroots-based compositors. |
 | `xdg-desktop-portal-gtk` | Official | Native GTK file picker dialogs and theme/dark-mode portal hints. |
-| `xfce-polkit` | Custom Repo (AUR) | Lightweight GTK3 privilege elevation prompt (matches Thunar's toolkit without GNOME/KDE deps; also elevates Calamares in the live ISO). |
+| `xfce-polkit` | Custom Repo (Pinned Upstream) | Lightweight GTK3 privilege elevation prompt (`packages/xfce-polkit/`, matches Thunar's toolkit without GNOME/KDE deps; also elevates Calamares in the live ISO). |
 
 ### File Management
 | Package | Source | Purpose & Notes |
@@ -137,10 +139,10 @@
 | Package | Source | Purpose & Notes |
 | :--- | :--- | :--- |
 | `adw-gtk-theme` | Official | Base GTK3/GTK4 theme (`adw-gtk3-dark` default, `adw-gtk3` light) giving GTK3/GTK4 parity (including `greetd-regreet`) beneath custom translucent Acrylic `gtk.css` overlays. |
-| `kora-icon-theme` | Custom Repo (AUR) | Kora SVG icon theme (`kora`, from `bikass/kora`) used consistently across apps, tray, and Thunar with HiDPI & symbolic Dark/Light adaptation and zero DE dependencies. |
-| `bibata-cursor-theme-bin` | Custom Repo (AUR) | `Bibata-Modern-Classic` cursor theme with crisp Wayland HiDPI rendering. |
-| `ttf-plus-jakarta-sans` *(AUR base `plus-jakarta-sans-font`)* | Custom Repo (AUR) | **Default UI font (`Plus Jakarta Sans`)**, modern geometric sans-serif tuned for clean legibility over Acrylic glass surfaces. |
-| `ttf-google-sans`, `ttf-geist`, `ttf-outfit` | Custom Repo | Curated pre-installed UI fonts (`Google Sans` OFL variable font, `Geist`, `Outfit`) selectable in `kanso-settings`. |
+| `kora-icon-theme` | Custom Repo (Pinned Upstream) | Kora SVG icon theme (`packages/kora-icon-theme/`, from `bikass/kora`) used consistently across apps, tray, and Thunar with HiDPI & symbolic Dark/Light adaptation and zero DE dependencies. |
+| `phinger-cursors` | Custom Repo (Pinned Upstream) | `phinger-cursors-dark` / light cursor theme (`packages/phinger-cursors/`, from `phisch/phinger-cursors`) with crisp Wayland HiDPI rendering. |
+| `ttf-plus-jakarta-sans` | Custom Repo (Pinned Upstream) | Plus Jakarta Sans (`packages/ttf-plus-jakarta-sans/`, from `tokotype/PlusJakartaSans`), curated geometric sans-serif UI font option. |
+| `ttf-google-sans`, `ttf-geist`, `ttf-outfit` | Custom Repo (Pinned Upstream) | Default UI font (`Google Sans` OFL variable font, `packages/ttf-google-sans/`) plus curated pre-installed UI fonts (`Geist`, `Outfit`) selectable in `kanso-settings`. |
 | `inter-font`, `ttf-ubuntu-font-family`, `ttf-carlito`, `ttf-dejavu`, `ttf-ibm-plex` | Official | Curated pre-installed alternative UI fonts (`Inter`, `Ubuntu`, `Carlito`, `DejaVu Sans`, `IBM Plex Sans`, plus `IBM Plex Mono`, `DejaVu Sans Mono`, `Ubuntu Mono`) selectable in `kanso-settings`. |
 | `ttf-jetbrains-mono-nerd`, `ttf-cascadia-code-nerd` | Official | **Default monospace font (`JetBrains Mono Nerd Font`)** plus `Cascadia Code Nerd Font` alternative for `foot`, `btop`, and icon glyphs in `sfwbar`. |
 | `noto-fonts`, `noto-fonts-emoji` | Official | Broad Unicode and emoji fallbacks (`Noto Sans` also available as a UI font alternative) to prevent missing-glyph boxes in Firefox, Thunar, and `swaync`. *(Keep `noto-fonts-cjk` optional to avoid ~300 MB ISO bloat.)* |
@@ -152,7 +154,7 @@
 | Package | Source | Purpose & Notes |
 | :--- | :--- | :--- |
 | `kanso-settings` *(Planned)* | Custom Repo (GTK3 / Rust) | Unified Kanso Settings hub starting with **System Updates** (release notes, disk/ESP space check, `pacman -Syu` + `snap-pac` snapshots) and **Appearance & Acrylic** (Dark/Light toggle, system-wide UI/monospace font selector, live blur/noise/vibrancy/tint sliders, `pixdecor` corners, presets, `swww` wallpaper), plus sidebar links to existing standalone tools (`wdisplays`, `pavucontrol`, `blueman`, `nm-connection-editor`, `wcm`, `btrfs-assistant`). |
-| `paru` | Custom Repo (AUR) | Rust-based AUR helper with clean PKGBUILD review workflow. |
+| `paru` | Custom Repo (Pinned Upstream) | Optional end-user Rust AUR helper built directly from pinned GitHub releases (`packages/paru/`); Kanso OS itself does not depend on the AUR. |
 | `snapper`, `snap-pac`, `btrfs-assistant` | Official | Automatic pre/post Btrfs snapshots on every `pacman` upgrade + GUI rollback tool. *(Paired with `limine-snapper-sync` when/if transitioning to Limine.)* |
 | `pacman-contrib` | Official | Provides `paccache.timer` to auto-prune old package caches. |
 | `reflector` *(Optional / Rolling Only)* | Official | Only used if opting into live rolling Arch mirrors; **disabled under the staged-snapshot model** so it does not overwrite `kanso-mirrorlist`. |
@@ -175,7 +177,7 @@
   * **Default Boot Entry:** Includes both `nvidia-open-dkms` + `nvidia-utils` and `mesa` so AMD, Intel, VirtualBox, and modern Turing+ NVIDIA GPUs all boot automatically with official drivers and hardware-accelerated Wayfire Acrylic blur.
   * **Fallback / Legacy NVIDIA Boot Entry:** Appends `module_blacklist=nvidia,nvidia_modeset,nvidia_uvm,nvidia_drm` to the kernel command line so pre-Turing NVIDIA GPUs (GTX 900/1000) or troubleshooting scenarios fall back cleanly to `nouveau` / software rendering.
   * Autologins (`kanso` live user) via `greetd` (`initial_session`) directly into the Acrylic Wayfire desktop with a prominent **"Install Kanso OS"** launcher that invokes Calamares.
-* **Embedded Local Repository (`/opt/kanso-local`):** Pre-compiled `.pkg.tar.zst` archives—including patched `wayfire`, AUR packages (`paru`, `pixdecor`, `xfce-polkit`, `btrfs-assistant`, `sfwbar`, `wdisplays`, `bibata-cursor-theme-bin`, `plus-jakarta-sans-font`), `kanso-desktop-config`, and future optional bundles—are stored in a local Pacman repository on the ISO so installation works **100% offline** with no compilation step.
+* **Embedded Local Repository (`/opt/kanso-local`):** Pre-compiled `.pkg.tar.zst` archives—including patched `wayfire`, `pixdecor`, `sfwbar`, `thunar`, pinned upstream packages (`paru`, `xfce-polkit`, `kora-icon-theme`, `phinger-cursors`, `ttf-google-sans`, `ttf-plus-jakarta-sans`, `ttf-geist`, `ttf-outfit`, live-only `calamares`), `kanso-*` packages, and future optional bundles—are built strictly from official upstream sources (zero AUR) and stored in a local Pacman repository on the ISO so installation works **100% offline** with no compilation step.
 
 ### Calamares Installation Flow (v1 MVP)
 Calamares runs strictly in the live session and drives a deterministic offline deployment pipeline using **standard built-in UI pages only** in v1 (no custom QML pages until v2+):
@@ -220,7 +222,7 @@ Establishes all zero-reinstall abstractions immediately while keeping hosting fr
 1. **Package-Managed Repos & Mirrors (`kanso-mirrorlist`, `kanso-repo-config`):**
    * All repo definitions and mirrorlists live in versioned packages rather than hardcoded ISO files. Moving from personal dev URLs to a public CDN later is a normal `pacman` update—no reinstalls required.
 2. **GitHub-Hosted `[kanso]` Custom Repo (~50–200 MB):**
-   * Host *only* custom and AUR binaries—patched `wayfire`, `pixdecor`, `paru`, `xfce-polkit`, `sfwbar`, `wdisplays`, `btrfs-assistant`, `bibata-cursor-theme-bin`, `plus-jakarta-sans-font`, `kanso-*` config/settings packages (and `limine-snapper-sync` when adopted)—on **GitHub (GitHub Releases / GitHub Pages)**.
+   * Host *only* self-maintained custom and pinned upstream binaries—patched `wayfire`, `wayfire-plugins-extra`, `pixdecor`, `sfwbar`, `thunar`, `paru`, `xfce-polkit`, `kora-icon-theme`, `phinger-cursors`, `ttf-google-sans`, `ttf-plus-jakarta-sans`, `ttf-geist`, `ttf-outfit`, `kanso-*` config/app packages (and `limine-snapper-sync` when adopted)—on **GitHub (GitHub Releases / GitHub Pages)** with zero AUR build dependency.
    * List `[kanso]` **above `[extra]`** in `pacman.conf` so `pacman -Syu` never overwrites patched `wayfire` with upstream Arch's unpatched package.
 3. **Date-Pinned Arch Linux Archive (ALA) for Staged Snapshots (\$0 Mirror):**
    * Point `kanso-mirrorlist` at a frozen Arch Linux Archive date (`https://archive.archlinux.org/repos/YYYY/MM/DD/$repo/os/$arch`).
@@ -418,7 +420,7 @@ To keep autonomous agents reliable and prevent silent drift:
   * Bake official `nvidia-open-dkms` + `nvidia-utils` alongside `mesa` into the default live ISO boot (since `libglvnd` and kernel PCI binding keep AMD/Intel/VMs unaffected while giving Turing+ NVIDIA full Wayfire Acrylic blur immediately), and provide a secondary **"Fallback / Legacy NVIDIA"** ISO boot entry (`module_blacklist=nvidia,nvidia_modeset,nvidia_uvm,nvidia_drm`). During install, let the Calamares `lspci` hardware job keep + configure NVIDIA (enabling `nvidia-suspend.service`, `nvidia-hibernate.service`, `nvidia-resume.service`, and `LIBVA_DRIVER_NAME=nvidia`) on modern NVIDIA machines or cleanly purge `nvidia-*` on AMD/Intel/VM systems.
 
 ### 4. Maintenance Friction on Patched Wayfire & ABI Sync
-* **Concern:** Rolling Arch updates to `wlroots` or `wayfire` can break ABI compatibility with the patched Wayfire binary or AUR `pixdecor` on installed machines.
+* **Concern:** Rolling Arch updates to `wlroots` or `wayfire` can break ABI compatibility with the patched Wayfire binary or `pixdecor` on installed machines.
 * **Mitigation:** The **staged snapshot model** eliminates unsynchronized upstream `wlroots` surprises. Keep the shader diff isolated as a minimal git patch, rebuild `wayfire` + `pixdecor` together in a clean chroot against each new snapshot date before promoting `kanso-mirrorlist`, host `[kanso]` above `[extra]` (on GitHub in dev; self-hosted mirror in public), and rely on `snap-pac` Btrfs snapshots (and Limine boot-menu rollback when adopted) if anything regresses on specific hardware.
 
 ### 5. Live-Only KDE/Qt Bleed from Calamares
@@ -462,7 +464,7 @@ To keep autonomous agents reliable and prevent silent drift:
 | Stage | Name | Status | Primary Milestone |
 | :--- | :--- | :--- | :--- |
 | **Stage 0** | Monorepo, Agentic Guardrails & Build VM Setup | `Completed` | Repo skeleton, `AGENTS.md`, `snapshot.env`, lint checks, Arch VirtualBox build VM |
-| **Stage 1** | Patched Wayfire & Package Repo (`[kanso-local]` / `[kanso]`) | `Completed` | Clean chroot builds of patched `wayfire`, `wayfire-plugins-extra 0.11.2`, `pixdecor`, AUR stack (`paru`, `sfwbar`, `xfce-polkit`, `bibata-cursor-theme-bin`, `ttf-plus-jakarta-sans`, live-only `calamares`), `[kanso-local]` & GitHub `[kanso]` staging |
+| **Stage 1** | Patched Wayfire & Package Repo (`[kanso-local]` / `[kanso]`) | `Completed` | Clean chroot builds of patched `wayfire`, `wayfire-plugins-extra 0.11.2`, `pixdecor`, pinned upstream stack (`paru`, `sfwbar`, `xfce-polkit`, `kora-icon-theme`, `phinger-cursors`, `ttf-google-sans`, `ttf-plus-jakarta-sans`, `ttf-geist`, `ttf-outfit`, live-only `calamares`), `[kanso-local]` & GitHub `[kanso]` staging (zero AUR dependency) |
 | **Stage 2** | Turnkey Desktop & Dual-Mode Acrylic Config | `Completed` | `kanso-desktop-config` (`/etc/skel`, Dark/Light Acrylic CSS & Kvantum, `wayfire.ini`, `greetd-regreet`, `kanso-theme-toggle`, wallpapers) |
 | **Stage 3** | UEFI Live ISO & Calamares v1 MVP Installer | `Completed` | Offline UEFI `archiso` ISO + Calamares v1 MVP verified in air-gapped VirtualBox UEFI tests (both unencrypted Btrfs and LUKS2+Btrfs installs, dual-kernel `systemd-boot`, `greetd-regreet` -> Wayfire login, pristine `snapper`, offline PGP keyring, zero KDE/Calamares remnants) |
 | **Stage 4** | Real Hardware Validation (NVIDIA & Acrylic Polish) | `Completed` | Verified on real NVIDIA RTX 3070 hardware: full-res screen-space Acrylic shader (`wayfire 0.11.0-1.2`), explicit sync (`wp_linux_drm_syncobj_manager_v1`), sandbox-safe Firefox Vulkan Video + `mpv` NVDEC, reliable NVIDIA suspend/resume, and `kanso-lock` blank-password safety (`kanso-desktop-config 0.1.0-2`) |
@@ -481,11 +483,11 @@ To keep autonomous agents reliable and prevent silent drift:
 * **Exit Gate:** `make lint` runs non-interactively and passes; the VirtualBox build VM successfully compiles a clean chroot package against the pinned ALA date in `snapshot.env`.
 
 ### Stage 1 — Patched Wayfire & Package Repo (`[kanso-local]` & GitHub `[kanso]`)
-* **Goal:** Pre-compile all patched and AUR binaries against the pinned snapshot so nothing needs compiling during or after install.
+* **Goal:** Pre-compile all patched and pinned upstream binaries directly from official source releases against the pinned Arch snapshot (zero AUR dependency) so nothing needs compiling during or after install.
 * **Deliverables:**
-  * Build patched `wayfire` (with `plugins/blur/kawase.cpp` + `metadata/blur.xml` live-tunable Acrylic GLSL patch) and required AUR packages (`pixdecor`, `paru`, `xfce-polkit`, `btrfs-assistant`, `sfwbar`, `wdisplays`, `bibata-cursor-theme-bin`, `plus-jakarta-sans-font`, and live-only `calamares`) via `pkgctl build` / `makepkg`.
+  * Build patched `wayfire` (with `plugins/blur/blur-base.cpp` + `metadata/blur.xml` live-tunable Acrylic GLSL patch) and all pinned local `packages/*` recipes (`wayfire-plugins-extra`, `pixdecor`, `sfwbar`, `thunar`, `paru`, `xfce-polkit`, `kora-icon-theme`, `phinger-cursors`, `ttf-google-sans`, `ttf-plus-jakarta-sans`, `ttf-geist`, `ttf-outfit`, and live-only `calamares`) via clean-chroot `makepkg`.
   * Build `kanso-repo-config` (`[kanso]` prioritized above `[extra]`) and `kanso-mirrorlist` (pinned to the ALA snapshot date in `snapshot.env`).
-  * Implement `scripts/build-repo.sh` (`repo-add` into `[kanso-local]`) and `scripts/publish-repo.sh` (uploading custom/AUR binaries to GitHub Releases / GitHub Pages `[kanso]`).
+  * Implement `scripts/build-repo.sh` (`repo-add` into `[kanso-local]`) and `scripts/publish-repo.sh` (uploading custom/pinned-upstream binaries to GitHub Releases / GitHub Pages `[kanso]`).
 * **Exit Gate:** All packages build cleanly in chroots, `[kanso-local]` and GitHub `[kanso]` databases validate cleanly, and the dependency-bleed guard confirms zero GNOME/KDE bleed in target package `depends`.
 
 ### Stage 2 — Turnkey Desktop & Dual-Mode Acrylic Config (`kanso-desktop-config`)

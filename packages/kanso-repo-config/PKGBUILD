@@ -2,7 +2,7 @@
 
 pkgname=kanso-repo-config
 pkgver=0.1.0
-pkgrel=1
+pkgrel=2
 pkgdesc='Kanso OS Pacman repository configuration ([kanso] prioritized above [extra] + staged mirrorlist wiring)'
 arch=('any')
 url='https://github.com/kiberptah/kanso-os'

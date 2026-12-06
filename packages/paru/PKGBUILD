@@ -1,0 +1,63 @@
+# Maintainer: Kanso OS <https://github.com/kiberptah/kanso-os>
+
+pkgname=paru
+pkgver=2.2.1
+pkgrel=2
+pkgdesc='Feature packed AUR helper (built directly from upstream GitHub release)'
+arch=('x86_64')
+url='https://github.com/Morganamilo/paru'
+license=('GPL-3.0-or-later')
+depends=(
+  'git>=2.40'
+  'libalpm.so'
+  'libcrypto.so'
+  'libssl.so'
+  'pacman>=7.1'
+)
+makedepends=(
+  'cargo'
+  'gettext'
+)
+optdepends=(
+  'bat: colored pkgbuild printing'
+  'devtools: build in chroot and downloading pkgbuilds'
+)
+backup=('etc/paru.conf')
+source=(
+  "${pkgname}-${pkgver}.tar.gz::https://github.com/Morganamilo/paru/archive/refs/tags/v${pkgver}.tar.gz"
+)
+sha256sums=(
+  'caa4a3ff8702e65a3c8124bfb153e7ea6c29f9a888e7a6381db1b341e78b819b'
+)
+
+prepare() {
+  cd "${pkgname}-${pkgver}"
+  export RUSTUP_TOOLCHAIN=stable
+  cargo fetch --locked --target "$(rustc -vV | sed -n 's/host: //p')"
+}
+
+build() {
+  cd "${pkgname}-${pkgver}"
+  export RUSTUP_TOOLCHAIN=stable
+  export CARGO_TARGET_DIR=target
+  export OPENSSL_STATIC=0
+  cargo build --frozen --release --target-dir target
+}
+
+package() {
+  cd "${pkgname}-${pkgver}"
+
+  install -Dm755 target/release/paru "${pkgdir}/usr/bin/paru"
+  install -Dm644 paru.conf "${pkgdir}/etc/paru.conf"
+
+  install -Dm644 man/paru.8 "${pkgdir}/usr/share/man/man8/paru.8"
+  install -Dm644 man/paru.conf.5 "${pkgdir}/usr/share/man/man5/paru.conf.5"
+
+  install -Dm644 completions/bash "${pkgdir}/usr/share/bash-completion/completions/paru.bash"
+  install -Dm644 completions/fish "${pkgdir}/usr/share/fish/vendor_completions.d/paru.fish"
+  install -Dm644 completions/zsh "${pkgdir}/usr/share/zsh/site-functions/_paru"
+
+  ./scripts/mkmo "${pkgdir}/usr/share/locale"
+
+  install -Dm644 LICENSE "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
+}

@@ -1,0 +1,24 @@
+# Maintainer: Kanso OS <https://github.com/kiberptah/kanso-os>
+
+pkgname=ttf-plus-jakarta-sans
+pkgver=2.7.1
+pkgrel=3
+pkgdesc='Plus Jakarta Sans open-source geometric sans-serif font family'
+arch=('any')
+url='https://github.com/tokotype/PlusJakartaSans'
+license=('OFL-1.1')
+depends=()
+provides=('plus-jakarta-sans-font' 'ttf-font')
+source=(
+  "PlusJakartaSans-${pkgver}.zip::https://github.com/tokotype/PlusJakartaSans/releases/download/${pkgver}/PlusJakartaSans-${pkgver}.zip"
+)
+sha256sums=(
+  '4bfc5cdf97d750423bb3d1d40ed8e529bc92288924d9c65e18ff486acefac66c'
+)
+
+package() {
+  cd "PlusJakartaSans-${pkgver}"
+
+  install -Dm644 ttf/PlusJakartaSans*.ttf -t "${pkgdir}/usr/share/fonts/TTF"
+  install -Dm644 OFL.txt "${pkgdir}/usr/share/licenses/${pkgname}/OFL.txt"
+}

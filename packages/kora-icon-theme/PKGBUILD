@@ -1,0 +1,37 @@
+# Maintainer: Kanso OS <https://github.com/kiberptah/kanso-os>
+
+pkgname=kora-icon-theme
+pkgver=2.0.6
+pkgrel=2
+pkgdesc='SVG icon theme suitable for every desktop environment (dark and light versions, HiDPI support)'
+arch=('any')
+url='https://github.com/bikass/kora'
+license=('GPL-3.0-or-later')
+depends=('gtk-update-icon-cache')
+optdepends=(
+  'hicolor-icon-theme: fallback Freedesktop.org Hicolor icon theme'
+  'adwaita-icon-theme: fallback Adwaita icon theme'
+)
+options=('!strip' '!debug')
+source=(
+  "kora-${pkgver}.tar.gz::https://github.com/bikass/kora/archive/refs/tags/v${pkgver}.tar.gz"
+)
+sha256sums=(
+  '159bdb7a09409a12e54a71136ec8889c51b0bf7c145c8b20e3509dc1e90089bd'
+)
+
+package() {
+  cd "kora-${pkgver}"
+
+  install -dm755 "${pkgdir}/usr/share/icons"
+  cp -a kora kora-pgrey "${pkgdir}/usr/share/icons/"
+
+  # Remove pre-generated caches and helper scripts; pacman's gtk-update-icon-cache hook regenerates caches.
+  rm -f \
+    "${pkgdir}/usr/share/icons/kora/icon-theme.cache" \
+    "${pkgdir}/usr/share/icons/kora/create-new-icon-theme.cache.sh" \
+    "${pkgdir}/usr/share/icons/kora-pgrey/icon-theme.cache" \
+    "${pkgdir}/usr/share/icons/kora-pgrey/create-new-icon-theme.cache.sh"
+
+  install -Dm644 LICENSE "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
+}

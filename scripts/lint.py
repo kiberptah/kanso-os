@@ -3,7 +3,7 @@
 
 Checks:
   1. snapshot : Validates snapshot.env schema and pinned ALA date (YYYY/MM/DD).
-  2. deps     : Enforces zero GNOME/KDE dependency bleed across target packages.
+  2. deps     : Enforces zero GNOME/KDE dependency bleed across target packages & zero AUR pipeline references.
   3. configs  : Validates INI, YAML, TOML, JSON, and CSS/rasi syntax under configs/ & calamares/.
   4. icons    : Audits systemic Fluent monochrome icon manifest & 100% *-symbolic coverage across apps/configs.
   5. scripts  : Verifies LF line endings, Bash strict headers, shellcheck, and Python syntax.
@@ -184,6 +184,10 @@ def check_snapshot(res: LintResult, _strict: bool) -> None:
     res.ok(f"snapshot.env valid (version={env['KANSO_VERSION']}, SNAPSHOT_DATE={snap_date})")
 
 
+def contains_aur_url(text: str) -> bool:
+    return bool(re.search(r"aur\.archlinux\.org", text, flags=re.IGNORECASE))
+
+
 def parse_pkgbuild_depends(pkgbuild_path: Path) -> tuple[bool, list[str]]:
     text = pkgbuild_path.read_text(encoding="utf-8")
     is_live_only = "# kanso:live-only" in text
@@ -199,28 +203,33 @@ def parse_pkgbuild_depends(pkgbuild_path: Path) -> tuple[bool, list[str]]:
 def check_deps(res: LintResult, _strict: bool) -> None:
     had_error = False
 
-    # 1. packages/aur-packages.txt
-    aur_manifest = REPO_ROOT / "packages" / "aur-packages.txt"
-    if not aur_manifest.is_file():
-        res.error("packages/aur-packages.txt is missing")
-        return
+    # 1. Zero-AUR build/packaging invariant (all custom/third-party packages must be pinned local PKGBUILDs)
+    legacy_aur_manifest = REPO_ROOT / "packages" / "aur-packages.txt"
+    if legacy_aur_manifest.exists():
+        res.error(
+            "packages/aur-packages.txt must not exist (Kanso OS does not rely on the AUR; "
+            "maintain pinned upstream PKGBUILDs under packages/)"
+        )
+        had_error = True
 
-    for lineno, raw in enumerate(aur_manifest.read_text(encoding="utf-8").splitlines(), start=1):
-        line = raw.strip()
-        if not line or line.startswith("#"):
-            continue
-        m = re.fullmatch(r"(target|live-only):([a-z0-9@._+-]+)", line)
-        if not m:
-            res.error(f"packages/aur-packages.txt:{lineno}: invalid entry '{line}' (expected target:<pkg> or live-only:<pkg>)")
-            had_error = True
-            continue
-        scope, pkg = m.group(1), m.group(2)
-        if scope == "target" and is_forbidden_pkg(pkg):
-            res.error(f"packages/aur-packages.txt:{lineno}: forbidden GNOME/KDE dependency in target scope: '{pkg}'")
-            had_error = True
-        elif scope == "live-only" and is_forbidden_pkg(pkg) and pkg not in LIVE_ONLY_ALLOWED:
-            res.error(f"packages/aur-packages.txt:{lineno}: unexpected forbidden pkg in live-only scope: '{pkg}'")
-            had_error = True
+    for root_name in ("packages", "scripts", "archiso", "calamares"):
+        base = REPO_ROOT / root_name
+        for path in iter_repo_files(base):
+            rel = path.relative_to(REPO_ROOT).as_posix()
+            if rel == "scripts/lint.py" or rel.startswith("scripts/tests/"):
+                continue
+            if path.suffix.lower() in (".md", ".png", ".jpg", ".jpeg", ".webp", ".ico", ".svg", ".ttf", ".otf"):
+                continue
+            try:
+                text = path.read_text(encoding="utf-8")
+            except UnicodeDecodeError:
+                continue
+            if contains_aur_url(text):
+                res.error(
+                    f"{rel}: forbidden aur.archlinux.org reference in build/packaging pipeline "
+                    "(Kanso OS must pull only from official Arch repos or pinned upstream sources)"
+                )
+                had_error = True
 
     # 2. packages/*/PKGBUILD
     pkg_dir = REPO_ROOT / "packages"
@@ -259,7 +268,7 @@ def check_deps(res: LintResult, _strict: bool) -> None:
                 had_error = True
 
     if not had_error:
-        res.ok("dependency-bleed guard clean (zero forbidden GNOME/KDE target dependencies)")
+        res.ok("dependency-bleed & zero-AUR guards clean (zero forbidden GNOME/KDE target deps, zero AUR pipeline refs)")
 
 
 def check_balanced_braces(text: str) -> bool:

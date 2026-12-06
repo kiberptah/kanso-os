@@ -24,12 +24,16 @@ Do **not** alter any of the following locked decisions on your own:
 8. **Single Source of Truth for Keybindings:** Define **all** default Kanso OS keybindings strictly in `wayfire.ini` (so 100% are inspectable and rebindable in GUI via `wcm`). Do not add separate hotkey daemons.
 9. **Calamares v1 MVP Boundary:** Standard built-in UI pages only (`welcome`, `locale`, `keyboard`, `partition`, `users`) plus backend jobs (`greetd`, `lspci` GPU detection, `snapper`, live-only cleanup). Defer all custom QML chooser pages (`packagechooserq`) to v2+.
 10. **Linux Filesystem & Line Endings:** Never build inside a VirtualBox Shared Folder (`vboxsf`). All shell scripts, Python files, PKGBUILDs, patches, INI/CSS/YAML/TOML configs, and `Makefile` MUST use **LF** line endings (enforced by `.gitattributes` and `scripts/lint.py`).
+11. **Zero AUR Dependency (Self-Contained Upstream Packaging):** Kanso OS MUST NOT rely on the Arch User Repository (`aur.archlinux.org`) in any way—neither at build time, install time, nor OS runtime/update time. Every package not sourced from Official Arch `[core]`/`[extra]`/`[multilib]` MUST be maintained directly under `packages/` as a version-pinned, checksum-verified `PKGBUILD` pulling from its official upstream release/repository (never via `aur.archlinux.org` or an AUR manifest). *(Optional user convenience tools such as `paru` are themselves built from pinned upstream GitHub releases.)*
 
 ---
 
-## 2. Forbidden Target Dependencies (Hard Gate)
+## 2. Forbidden Target Dependencies & Packaging Gates (Hard Gate)
 
-`scripts/lint.py` and `scripts/check-pkg-deps.sh` fail closed if any **target** package (`packages/` except live-only, `packages/aur-packages.txt` `target:` entries, or target entries in `archiso/packages.x86_64`) depends on:
+`scripts/lint.py` and `scripts/check-pkg-deps.sh` fail closed on:
+
+* **Zero AUR build/packaging gate:** Any `packages/aur-packages.txt` manifest or any `aur.archlinux.org` reference under `packages/`, `scripts/`, `archiso/`, or `calamares/`.
+* **Zero GNOME/KDE target bleed:** Any **target** package (`packages/` except `# kanso:live-only`, or target entries in `archiso/packages.x86_64`) depending on:
 
 * `plasma-*`, `kwin*`, `kio*`, `kinit`, `kded*`, `kf5-*`, `kf6-*`, `discover`, `konsole`, `dolphin`, `systemsettings`, `sddm`, `kpmcore`, `calamares`
 * `gnome-shell`, `gnome-session`, `gnome-control-center`, `gnome-software`, `gnome-desktop*`, `gdm`, `mutter`, `nautilus`, `file-roller`, `libadwaita`, `packagekit*`
