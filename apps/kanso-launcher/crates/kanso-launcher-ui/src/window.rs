@@ -7,7 +7,9 @@ use crate::pinned_ui::{
 use crate::style::{create_provider, reload_provider, AppliedStyleState};
 use gtk::cairo::{Operator, RectangleInt, Region};
 use gtk::gdk::keys::constants as keys;
-use gtk::gdk::{Display, EventMask, Gravity, Monitor, Rectangle, Screen, ScrollDirection};
+use gtk::gdk::{
+    Display, EventButton, EventMask, Gravity, Monitor, Rectangle, Screen, ScrollDirection,
+};
 use gtk::gio::prelude::{FileExt, FileMonitorExt};
 use gtk::gio::{Cancellable, File as GioFile, FileMonitor, FileMonitorEvent, FileMonitorFlags};
 use gtk::glib;
@@ -31,6 +33,9 @@ use kanso_launcher_core::pinned::{
     is_pinned, pin_app, resize_pinned_app, resolve_grid_drop, resolve_installed_pins,
     seed_default_pins_if_needed, snap_all_to_grid, sync_free_from_grid, unpin_app, GridDropPlan,
     PinnedBoardMetrics, DRAG_EDGE_SCROLL_ZONE_PX,
+};
+use kanso_launcher_core::popup::{
+    resolve_popup_placement, PopupMenuAnchor, PopupPlacementPreference, POPUP_EDGE_INSET_PX,
 };
 use kanso_launcher_core::power::{
     default_power_actions, resolve_power_command, settings_command, PowerActionDescriptor,
@@ -659,6 +664,46 @@ impl LauncherDaemon {
             });
         }
 
+        // Right-clicking or invoking the context menu in the search bar opens a bounded
+        // Acrylic context menu inside the launcher instead of GTK3's unconstrained entry popup.
+        {
+            let daemon_ref = Rc::clone(daemon);
+            d.search_entry.connect_button_press_event(move |entry, ev| {
+                if ev.button() != 3 {
+                    return glib::Propagation::Proceed;
+                }
+                entry.grab_focus_without_selecting();
+                let coords = daemon_ref.try_borrow().ok().and_then(|state| {
+                    event_coords_in_window(ev, &state.window).or_else(|| {
+                        let (x, y) = ev.position();
+                        entry.translate_coordinates(
+                            &state.window,
+                            x.round() as i32,
+                            y.round() as i32,
+                        )
+                    })
+                });
+                if let Some((win_x, win_y)) = coords {
+                    Self::show_search_entry_context_menu(&daemon_ref, win_x, win_y);
+                }
+                glib::Propagation::Stop
+            });
+        }
+        {
+            let daemon_ref = Rc::clone(daemon);
+            d.search_entry.connect_popup_menu(move |entry| {
+                entry.grab_focus_without_selecting();
+                let alloc = entry.allocation();
+                let coords = daemon_ref.try_borrow().ok().and_then(|state| {
+                    entry.translate_coordinates(&state.window, alloc.width() / 2, alloc.height())
+                });
+                if let Some((win_x, win_y)) = coords {
+                    Self::show_search_entry_context_menu(&daemon_ref, win_x, win_y);
+                }
+                true
+            });
+        }
+
         // Grouping switcher: A–Z button (left click switches, right click opens default-grouping menu)
         {
             let daemon_ref = Rc::clone(daemon);
@@ -987,14 +1032,7 @@ impl LauncherDaemon {
                     if state.power_menu.is_visible() {
                         state.power_menu.popdown();
                     } else {
-                        state.popup_menu_open.set(true);
-                        state.power_btn.style_context().add_class("active");
-                        state.power_menu.popup_at_widget(
-                            &state.power_btn,
-                            Gravity::SouthEast,
-                            Gravity::SouthWest,
-                            None,
-                        );
+                        state.popup_power_menu();
                     }
                 }
             });
@@ -1012,7 +1050,7 @@ impl LauncherDaemon {
                             .popup_menu_open
                             .set(state.power_menu.is_visible() || state.context_menu.is_visible());
                         if state.visible && !state.popup_menu_open.get() {
-                            state.focus_search();
+                            state.focus_search_without_selecting();
                         }
                     }
                 });
@@ -1030,7 +1068,7 @@ impl LauncherDaemon {
                             .popup_menu_open
                             .set(state.power_menu.is_visible() || state.context_menu.is_visible());
                         if state.visible && !state.popup_menu_open.get() {
-                            state.focus_search();
+                            state.focus_search_without_selecting();
                         }
                     }
                 });
@@ -1110,11 +1148,94 @@ impl LauncherDaemon {
         }
     }
 
+    fn current_window_dimensions(&self) -> (i32, i32) {
+        let win_w = if self.window.allocated_width() > 1 {
+            self.window.allocated_width()
+        } else {
+            self.config.width_px
+        };
+        let win_h = if self.window.allocated_height() > 1 {
+            self.window.allocated_height()
+        } else {
+            self.config.height_px
+        };
+        (win_w.max(1), win_h.max(1))
+    }
+
+    fn popup_menu_bounded(
+        &self,
+        menu: &Menu,
+        win_x: i32,
+        win_y: i32,
+        pref: PopupPlacementPreference,
+    ) -> bool {
+        let Some(gdk_win) = self.window.window() else {
+            return false;
+        };
+        let (win_w, win_h) = self.current_window_dimensions();
+        let (menu_w, menu_h) = measure_menu_natural_size(menu);
+        let placement = resolve_popup_placement(
+            (win_x, win_y),
+            (menu_w, menu_h),
+            (win_w, win_h),
+            POPUP_EDGE_INSET_PX,
+            pref,
+        );
+        let rect_x = placement.anchor_x.clamp(0, (win_w - 1).max(0));
+        let rect_y = placement.anchor_y.clamp(0, (win_h - 1).max(0));
+        self.popup_menu_open.set(true);
+        menu.popup_at_rect(
+            &gdk_win,
+            &Rectangle::new(rect_x, rect_y, 1, 1),
+            Gravity::NorthWest,
+            popup_anchor_to_gravity(placement.menu_anchor),
+            None,
+        );
+        true
+    }
+
+    fn popup_power_menu(&self) {
+        let alloc = self.power_btn.allocation();
+        let (win_x, win_y) = self
+            .power_btn
+            .translate_coordinates(&self.window, alloc.width(), alloc.height())
+            .unwrap_or((self.config.action_rail_width_px, self.config.height_px));
+        if self.popup_menu_bounded(
+            &self.power_menu,
+            win_x,
+            win_y,
+            PopupPlacementPreference::POWER_MENU,
+        ) {
+            self.power_btn.style_context().add_class("active");
+        }
+    }
+
     fn popup_context_menu(
         daemon: &Rc<RefCell<Self>>,
         source: &Widget,
         local_x: f64,
         local_y: f64,
+        items: Vec<MenuItem>,
+    ) {
+        let (win_x, win_y) = {
+            let Ok(state) = daemon.try_borrow() else {
+                return;
+            };
+            source
+                .translate_coordinates(
+                    &state.window,
+                    local_x.round() as i32,
+                    local_y.round() as i32,
+                )
+                .unwrap_or((local_x.round() as i32, local_y.round() as i32))
+        };
+        Self::popup_context_menu_at_window_pos(daemon, win_x, win_y, items);
+    }
+
+    fn popup_context_menu_at_window_pos(
+        daemon: &Rc<RefCell<Self>>,
+        win_x: i32,
+        win_y: i32,
         items: Vec<MenuItem>,
     ) {
         let Ok(state) = daemon.try_borrow() else {
@@ -1142,24 +1263,106 @@ impl LauncherDaemon {
             toplevel.resize(1, 1);
         }
 
-        let (win_x, win_y) = source
-            .translate_coordinates(
-                &state.window,
-                local_x.round() as i32,
-                local_y.round() as i32,
-            )
-            .unwrap_or((local_x.round() as i32, local_y.round() as i32));
+        state.popup_menu_bounded(
+            &state.context_menu,
+            win_x,
+            win_y,
+            PopupPlacementPreference::CONTEXT_MENU,
+        );
+    }
 
-        let Some(gdk_win) = state.window.window() else {
-            return;
+    fn show_search_entry_context_menu(daemon: &Rc<RefCell<Self>>, win_x: i32, win_y: i32) {
+        let (has_selection, has_text, entry) = {
+            let Ok(state) = daemon.try_borrow() else {
+                return;
+            };
+            (
+                state.search_entry.selection_bounds().is_some(),
+                !state.search_entry.text().is_empty(),
+                state.search_entry.clone(),
+            )
         };
-        state.popup_menu_open.set(true);
-        state.context_menu.popup_at_rect(
-            &gdk_win,
-            &Rectangle::new(win_x, win_y, 1, 1),
-            Gravity::SouthEast,
-            Gravity::NorthWest,
-            None,
+
+        let cut_item = build_context_menu_item("edit-cut-symbolic", "Cut", false);
+        cut_item.set_sensitive(has_selection);
+        {
+            let daemon_ref = Rc::clone(daemon);
+            let entry_ref = entry.clone();
+            cut_item.connect_activate(move |_| {
+                entry_ref.cut_clipboard();
+                if let Ok(state) = daemon_ref.try_borrow() {
+                    state.close_popup_menus();
+                }
+            });
+        }
+
+        let copy_item = build_context_menu_item("edit-copy-symbolic", "Copy", false);
+        copy_item.set_sensitive(has_selection);
+        {
+            let daemon_ref = Rc::clone(daemon);
+            let entry_ref = entry.clone();
+            copy_item.connect_activate(move |_| {
+                entry_ref.copy_clipboard();
+                if let Ok(state) = daemon_ref.try_borrow() {
+                    state.close_popup_menus();
+                }
+            });
+        }
+
+        let paste_item = build_context_menu_item("edit-paste-symbolic", "Paste", false);
+        {
+            let daemon_ref = Rc::clone(daemon);
+            let entry_ref = entry.clone();
+            paste_item.connect_activate(move |_| {
+                entry_ref.grab_focus_without_selecting();
+                entry_ref.paste_clipboard();
+                if let Ok(state) = daemon_ref.try_borrow() {
+                    state.close_popup_menus();
+                }
+            });
+        }
+
+        let select_all_item =
+            build_context_menu_item("edit-select-all-symbolic", "Select All", false);
+        select_all_item.set_sensitive(has_text);
+        {
+            let daemon_ref = Rc::clone(daemon);
+            let entry_ref = entry.clone();
+            select_all_item.connect_activate(move |_| {
+                if let Ok(state) = daemon_ref.try_borrow() {
+                    state.close_popup_menus();
+                }
+                entry_ref.grab_focus_without_selecting();
+                entry_ref.select_region(0, -1);
+            });
+        }
+
+        let clear_item = build_context_menu_item("edit-clear-symbolic", "Clear", false);
+        clear_item.set_sensitive(has_text);
+        {
+            let daemon_ref = Rc::clone(daemon);
+            let entry_ref = entry.clone();
+            clear_item.connect_activate(move |_| {
+                if let Ok(state) = daemon_ref.try_borrow() {
+                    state.close_popup_menus();
+                }
+                entry_ref.set_text("");
+                entry_ref.grab_focus_without_selecting();
+            });
+        }
+
+        Self::popup_context_menu_at_window_pos(
+            daemon,
+            win_x,
+            win_y,
+            vec![
+                cut_item,
+                copy_item,
+                paste_item,
+                build_context_separator().upcast(),
+                select_all_item,
+                clear_item,
+            ],
         );
     }
 
@@ -2586,20 +2789,19 @@ impl LauncherDaemon {
 
         let open_power = mode.is_some_and(|m| m.eq_ignore_ascii_case("power"));
         if open_power {
-            let win = self.window.clone();
-            let btn = self.power_btn.clone();
-            let menu = self.power_menu.clone();
-            let menu_open = Rc::clone(&self.popup_menu_open);
+            let daemon_weak = self.self_weak.clone();
             let delay = if layer_supported {
                 SLIDE_OPEN_DURATION + Duration::from_millis(15)
             } else {
                 Duration::from_millis(50)
             };
             glib::timeout_add_local_once(delay, move || {
-                if win.is_visible() {
-                    menu_open.set(true);
-                    btn.style_context().add_class("active");
-                    menu.popup_at_widget(&btn, Gravity::SouthEast, Gravity::SouthWest, None);
+                if let Some(daemon_ref) = daemon_weak.upgrade() {
+                    if let Ok(state) = daemon_ref.try_borrow() {
+                        if state.visible && state.window.is_visible() {
+                            state.popup_power_menu();
+                        }
+                    }
                 }
             });
         } else {
@@ -2865,6 +3067,10 @@ impl LauncherDaemon {
         self.search_entry.grab_focus();
     }
 
+    fn focus_search_without_selecting(&self) {
+        self.search_entry.grab_focus_without_selecting();
+    }
+
     fn focus_app_list(&self) {
         let target = self
             .app_list
@@ -3074,6 +3280,46 @@ pub fn run_daemon(paths: KansoLauncherPaths, show_on_start: bool) -> Result<(), 
     gtk::main();
     let _ = fs::remove_file(&sock_path);
     Ok(())
+}
+
+fn popup_anchor_to_gravity(anchor: PopupMenuAnchor) -> Gravity {
+    match anchor {
+        PopupMenuAnchor::NorthWest => Gravity::NorthWest,
+        PopupMenuAnchor::NorthEast => Gravity::NorthEast,
+        PopupMenuAnchor::SouthWest => Gravity::SouthWest,
+        PopupMenuAnchor::SouthEast => Gravity::SouthEast,
+    }
+}
+
+/// Measures a `GtkMenu`'s full natural size before `popup_at_rect` without mapping its
+/// toplevel popup window (`GtkMenu::show_all()` only shows child `MenuItem`s, so the
+/// menu itself must be marked visible briefly for `preferred_size()` to return non-zero).
+fn measure_menu_natural_size(menu: &Menu) -> (i32, i32) {
+    let was_visible = menu.is_visible();
+    if !was_visible {
+        menu.show();
+    }
+    let (min, nat) = menu.preferred_size();
+    if !was_visible {
+        menu.hide();
+    }
+    (
+        nat.width.max(min.width).max(1),
+        nat.height.max(min.height).max(1),
+    )
+}
+
+/// Translates a `GdkEventButton`'s coordinates from its originating `GdkWindow` (including
+/// internal subwindows such as `GtkEntry`'s text area) directly into `target` coordinates.
+fn event_coords_in_window(ev: &EventButton, target: &Window) -> Option<(i32, i32)> {
+    let target_gdk = target.window()?;
+    let (mut x, mut y) = ev.position();
+    let mut cur = ev.window()?;
+    while cur != target_gdk {
+        (x, y) = cur.coords_to_parent(x, y);
+        cur = cur.parent()?;
+    }
+    Some((x.round() as i32, y.round() as i32))
 }
 
 fn compute_pinned_metrics(cfg: &LauncherConfig) -> PinnedBoardMetrics {

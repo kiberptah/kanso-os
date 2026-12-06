@@ -368,6 +368,16 @@ menuitem.kanso-context-item.active {
     border-color: alpha(@kanso_accent, 0.35);
 }
 
+menuitem.kanso-context-item:disabled {
+    opacity: 0.45;
+}
+
+menuitem.kanso-context-item:disabled:hover,
+menuitem.kanso-context-item:disabled:focus {
+    background-color: transparent;
+    border-color: transparent;
+}
+
 menuitem.kanso-power-item-danger:hover,
 menuitem.kanso-power-item-danger:focus {
     background-color: alpha(@kanso_urgent, 0.22);

@@ -5,6 +5,7 @@ pub mod ipc;
 pub mod model;
 pub mod paths;
 pub mod pinned;
+pub mod popup;
 pub mod power;
 pub mod provider;
 pub mod search;
