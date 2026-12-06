@@ -8,7 +8,8 @@ use crate::style::{create_provider, reload_provider, AppliedStyleState};
 use gtk::cairo::{Operator, RectangleInt, Region};
 use gtk::gdk::keys::constants as keys;
 use gtk::gdk::{
-    Display, EventButton, EventMask, Gravity, Monitor, Rectangle, Screen, ScrollDirection,
+    Display, EventButton, EventMask, Gravity, ModifierType, Monitor, Rectangle, Screen,
+    ScrollDirection,
 };
 use gtk::gio::prelude::{FileExt, FileMonitorExt};
 use gtk::gio::{Cancellable, File as GioFile, FileMonitor, FileMonitorEvent, FileMonitorFlags};
@@ -31,10 +32,12 @@ use kanso_launcher_core::paths::KansoLauncherPaths;
 use kanso_launcher_core::pinned::{
     apply_drag_scroll_delta, apply_free_move, apply_grid_drop, classify_drop_zone,
     drag_edge_scroll_velocity, dragged_app_tile_size, is_pinned, pin_app,
-    pin_or_move_entry_at_free, pin_or_move_entry_at_grid, resize_pinned_app,
-    resolve_external_grid_drop, resolve_grid_drop, resolve_installed_pins,
-    seed_default_pins_if_needed, snap_all_to_grid, sync_free_from_grid, unpin_app,
-    CrossPaneDropZone, GridDropPlan, PaneRect, PinnedBoardMetrics, DRAG_EDGE_SCROLL_ZONE_PX,
+    pin_or_move_entry_at_free, pin_or_move_entry_at_grid, pinned_drag_origin_id, resize_pinned_app,
+    resolve_app_list_drop_action, resolve_external_grid_drop, resolve_grid_drop,
+    resolve_installed_pins, resolve_right_click_action, seed_default_pins_if_needed,
+    snap_all_to_grid, sync_free_from_grid, unpin_app, AppListDropAction, CrossPaneDropZone,
+    DragGestureState, GridDropPlan, PaneRect, PinnedBoardMetrics, RightClickAction,
+    DRAG_EDGE_SCROLL_ZONE_PX,
 };
 use kanso_launcher_core::popup::{
     resolve_popup_placement, PopupMenuAnchor, PopupPlacementPreference, POPUP_EDGE_INSET_PX,
@@ -165,6 +168,7 @@ struct LauncherDaemon {
     pinned_drag: Option<PinnedDragState>,
     app_list_drag: Option<AppListDragState>,
     suppress_app_row_activation: bool,
+    suppress_cancelled_app_list_release: bool,
     pinned_drag_scroll_source: Option<glib::SourceId>,
     pinned_drag_scroll_last_tick: Option<Instant>,
 
@@ -254,6 +258,7 @@ impl LauncherDaemon {
         window.set_skip_taskbar_hint(true);
         window.set_skip_pager_hint(true);
         window.set_app_paintable(true);
+        window.add_events(EventMask::BUTTON_PRESS_MASK);
         window.style_context().add_class("kanso-launcher-window");
         apply_rgba_visual(&window);
         window.connect_draw(|_, cr| {
@@ -497,6 +502,7 @@ impl LauncherDaemon {
             pinned_drag: None,
             app_list_drag: None,
             suppress_app_row_activation: false,
+            suppress_cancelled_app_list_release: false,
             pinned_drag_scroll_source: None,
             pinned_drag_scroll_last_tick: None,
             provider,
@@ -590,11 +596,18 @@ impl LauncherDaemon {
     fn connect_signals(daemon: &Rc<RefCell<Self>>) {
         let d = daemon.borrow();
 
-        // Clicking outside on the transparent backdrop closes the launcher cleanly.
+        // Clicking outside on the transparent backdrop closes the launcher cleanly
+        // (unless a right-click is cancelling an active drag).
         {
             let daemon_ref = Rc::clone(daemon);
             d.backdrop.connect_button_press_event(move |_, ev| {
                 if let Ok(mut state) = daemon_ref.try_borrow_mut() {
+                    if ev.button() == 3 {
+                        let button1_held = ev.state().contains(ModifierType::BUTTON1_MASK);
+                        if state.cancel_drag_for_right_click(button1_held) {
+                            return glib::Propagation::Stop;
+                        }
+                    }
                     let (px, py) = ev.position();
                     if let Some((_, _, cutout)) = state.last_backdrop_input_shape {
                         if cutout.contains_point(px, py) {
@@ -604,6 +617,23 @@ impl LauncherDaemon {
                     state.hide(false);
                 }
                 glib::Propagation::Stop
+            });
+        }
+
+        // Right-clicking anywhere inside the launcher during an active drag cancels
+        // the drag without opening any context menu.
+        {
+            let daemon_ref = Rc::clone(daemon);
+            d.window.connect_button_press_event(move |_, ev| {
+                if ev.button() == 3 {
+                    let button1_held = ev.state().contains(ModifierType::BUTTON1_MASK);
+                    if let Ok(mut state) = daemon_ref.try_borrow_mut() {
+                        if state.cancel_drag_for_right_click(button1_held) {
+                            return glib::Propagation::Stop;
+                        }
+                    }
+                }
+                glib::Propagation::Proceed
             });
         }
 
@@ -703,6 +733,12 @@ impl LauncherDaemon {
                 if ev.button() != 3 {
                     return glib::Propagation::Proceed;
                 }
+                let button1_held = ev.state().contains(ModifierType::BUTTON1_MASK);
+                if let Ok(mut state) = daemon_ref.try_borrow_mut() {
+                    if state.cancel_drag_for_right_click(button1_held) {
+                        return glib::Propagation::Stop;
+                    }
+                }
                 entry.grab_focus_without_selecting();
                 let coords = daemon_ref.try_borrow().ok().and_then(|state| {
                     event_coords_in_window(ev, &state.window).or_else(|| {
@@ -723,6 +759,16 @@ impl LauncherDaemon {
         {
             let daemon_ref = Rc::clone(daemon);
             d.search_entry.connect_popup_menu(move |entry| {
+                if let Ok(mut state) = daemon_ref.try_borrow_mut() {
+                    if state.has_active_drag() {
+                        let had_app_list_drag = state.app_list_drag.is_some();
+                        state.cancel_all_drags();
+                        if had_app_list_drag {
+                            state.suppress_cancelled_app_list_release = true;
+                        }
+                        return true;
+                    }
+                }
                 entry.grab_focus_without_selecting();
                 let alloc = entry.allocation();
                 let coords = daemon_ref.try_borrow().ok().and_then(|state| {
@@ -749,6 +795,12 @@ impl LauncherDaemon {
             let daemon_ref = Rc::clone(daemon);
             d.btn_group_az.connect_button_press_event(move |btn, ev| {
                 if ev.button() == 3 {
+                    let button1_held = ev.state().contains(ModifierType::BUTTON1_MASK);
+                    if let Ok(mut state) = daemon_ref.try_borrow_mut() {
+                        if state.cancel_drag_for_right_click(button1_held) {
+                            return glib::Propagation::Stop;
+                        }
+                    }
                     Self::show_grouping_context_menu(
                         &daemon_ref,
                         btn.upcast_ref::<Widget>(),
@@ -774,6 +826,12 @@ impl LauncherDaemon {
             let daemon_ref = Rc::clone(daemon);
             d.btn_group_cat.connect_button_press_event(move |btn, ev| {
                 if ev.button() == 3 {
+                    let button1_held = ev.state().contains(ModifierType::BUTTON1_MASK);
+                    if let Ok(mut state) = daemon_ref.try_borrow_mut() {
+                        if state.cancel_drag_for_right_click(button1_held) {
+                            return glib::Propagation::Stop;
+                        }
+                    }
                     Self::show_grouping_context_menu(
                         &daemon_ref,
                         btn.upcast_ref::<Widget>(),
@@ -854,8 +912,11 @@ impl LauncherDaemon {
                 if ev.button() != 3 {
                     return glib::Propagation::Proceed;
                 }
+                let button1_held = ev.state().contains(ModifierType::BUTTON1_MASK);
                 if let Ok(mut state) = daemon_ref.try_borrow_mut() {
-                    state.cancel_all_drags();
+                    if state.cancel_drag_for_right_click(button1_held) {
+                        return glib::Propagation::Stop;
+                    }
                 }
                 let Some(row) = list.row_at_y(y as i32) else {
                     return glib::Propagation::Stop;
@@ -928,25 +989,32 @@ impl LauncherDaemon {
                         return glib::Propagation::Proceed;
                     };
                     if state.app_list_drag.is_none() {
-                        return glib::Propagation::Proceed;
+                        if state.suppress_cancelled_app_list_release {
+                            state.suppress_cancelled_app_list_release = false;
+                            state.suppress_app_row_activation = true;
+                            true
+                        } else {
+                            return glib::Propagation::Proceed;
+                        }
+                    } else {
+                        let (x, y) = ev.position();
+                        let (win_x, win_y) =
+                            event_coords_in_window_f64(ev.window().as_ref(), (x, y), &state.window)
+                                .or_else(|| {
+                                    list.translate_coordinates(
+                                        &state.window,
+                                        x.round() as i32,
+                                        y.round() as i32,
+                                    )
+                                    .map(|(wx, wy)| (f64::from(wx), f64::from(wy)))
+                                })
+                                .unwrap_or((x, y));
+                        let was_drag = state.finish_app_list_pointer_release(win_x, win_y);
+                        if was_drag {
+                            state.suppress_app_row_activation = true;
+                        }
+                        was_drag
                     }
-                    let (x, y) = ev.position();
-                    let (win_x, win_y) =
-                        event_coords_in_window_f64(ev.window().as_ref(), (x, y), &state.window)
-                            .or_else(|| {
-                                list.translate_coordinates(
-                                    &state.window,
-                                    x.round() as i32,
-                                    y.round() as i32,
-                                )
-                                .map(|(wx, wy)| (f64::from(wx), f64::from(wy)))
-                            })
-                            .unwrap_or((x, y));
-                    let was_drag = state.finish_app_list_pointer_release(win_x, win_y);
-                    if was_drag {
-                        state.suppress_app_row_activation = true;
-                    }
-                    was_drag
                 };
                 if handled_drag {
                     let daemon_idle = Rc::clone(&daemon_ref);
@@ -1084,11 +1152,14 @@ impl LauncherDaemon {
                         return glib::Propagation::Proceed;
                     }
                     if ev.button() == 3 {
+                        let button1_held = ev.state().contains(ModifierType::BUTTON1_MASK);
                         let hit_tile = {
                             let Ok(mut state) = daemon_ref.try_borrow_mut() else {
                                 return glib::Propagation::Stop;
                             };
-                            state.cancel_all_drags();
+                            if state.cancel_drag_for_right_click(button1_held) {
+                                return glib::Propagation::Stop;
+                            }
                             state
                                 .hit_test_pinned_tile(x, y)
                                 .map(|t| (t.desktop_id.clone(), t.item.clone(), t.size))
@@ -1327,7 +1398,11 @@ impl LauncherDaemon {
                         if state.context_menu.is_visible() || state.power_menu.is_visible() {
                             state.close_popup_menus();
                         } else if state.has_active_drag() {
+                            let had_app_list_drag = state.app_list_drag.is_some();
                             state.cancel_all_drags();
+                            if had_app_list_drag {
+                                state.suppress_cancelled_app_list_release = true;
+                            }
                         } else {
                             state.hide(false);
                         }
@@ -2271,6 +2346,59 @@ impl LauncherDaemon {
         self.pinned_drag.is_some() || self.app_list_drag.is_some()
     }
 
+    fn drag_gesture_states(&self) -> (DragGestureState, DragGestureState) {
+        let pinned = match self.pinned_drag.as_ref() {
+            None => DragGestureState::Idle,
+            Some(d) if d.dragging => DragGestureState::Dragging,
+            Some(_) => DragGestureState::Armed,
+        };
+        let app_list = match self.app_list_drag.as_ref() {
+            None => DragGestureState::Idle,
+            Some(d) if d.dragging => DragGestureState::Dragging,
+            Some(_) => DragGestureState::Armed,
+        };
+        (pinned, app_list)
+    }
+
+    /// Handles a right-click relative to any in-progress or armed drag gesture.
+    /// Returns `true` when an active drag was cancelled so the caller suppresses
+    /// opening any context menu.
+    fn cancel_drag_for_right_click(&mut self, primary_button_held: bool) -> bool {
+        let (pinned_state, app_list_state) = self.drag_gesture_states();
+        match resolve_right_click_action(pinned_state, app_list_state, primary_button_held) {
+            RightClickAction::CancelDragOnly => {
+                let had_app_list_drag = self.app_list_drag.is_some();
+                self.cancel_all_drags();
+                if had_app_list_drag {
+                    self.suppress_cancelled_app_list_release = true;
+                }
+                true
+            }
+            RightClickAction::OpenContextMenu => {
+                if self.has_active_drag() {
+                    self.cancel_all_drags();
+                }
+                false
+            }
+        }
+    }
+
+    fn set_pinned_tile_drag_origin(&self, desktop_id: &str, active: bool) {
+        if let Some(tile) = self
+            .pinned_tiles
+            .iter()
+            .find(|t| t.desktop_id.eq_ignore_ascii_case(desktop_id))
+        {
+            set_css_class(&tile.widget, "drag-origin", active);
+        }
+    }
+
+    fn clear_pinned_drag_origins(&self) {
+        for tile in &self.pinned_tiles {
+            tile.widget.style_context().remove_class("drag-origin");
+        }
+    }
+
     fn widget_rect_in_window<W: WidgetExt>(&self, widget: &W) -> PaneRect {
         let alloc = widget.allocation();
         let (x, y) = widget
@@ -2588,13 +2716,7 @@ impl LauncherDaemon {
             }
             drag.dragging = true;
             self.clear_pinned_hover();
-            if let Some(tile) = self
-                .pinned_tiles
-                .iter()
-                .find(|t| t.desktop_id.eq_ignore_ascii_case(&drag.desktop_id))
-            {
-                tile.widget.style_context().add_class("drag-origin-hidden");
-            }
+            self.set_pinned_tile_drag_origin(&drag.desktop_id, true);
             let ghost = self.spawn_drag_ghost(
                 &drag.item,
                 drag.size,
@@ -2678,6 +2800,10 @@ impl LauncherDaemon {
 
     fn handle_pinned_pointer_motion(&mut self, px: f64, py: f64, win_x: f64, win_y: f64) -> bool {
         let Some(mut drag) = self.pinned_drag.take() else {
+            if self.app_list_drag.as_ref().is_some_and(|d| d.dragging) {
+                self.clear_pinned_hover();
+                return false;
+            }
             // Hover feedback when not dragging.
             let hit_id = self
                 .hit_test_pinned_tile(px, py)
@@ -2709,15 +2835,13 @@ impl LauncherDaemon {
         self.remove_drag_ghost(drag.ghost_widget);
         self.clear_drag_zone_classes();
         self.clear_pinned_swap_targets();
+        self.clear_pinned_drag_origins();
         if let Some(tile) = self
             .pinned_tiles
             .iter()
             .find(|t| t.desktop_id.eq_ignore_ascii_case(&drag.desktop_id))
         {
             tile.widget.style_context().remove_class("dragging");
-            tile.widget
-                .style_context()
-                .remove_class("drag-origin-hidden");
         }
 
         if !drag.dragging {
@@ -2787,15 +2911,13 @@ impl LauncherDaemon {
         self.remove_drag_ghost(drag.ghost_widget);
         self.clear_drag_zone_classes();
         self.clear_pinned_swap_targets();
+        self.clear_pinned_drag_origins();
         if let Some(tile) = self
             .pinned_tiles
             .iter_mut()
             .find(|t| t.desktop_id.eq_ignore_ascii_case(&drag.desktop_id))
         {
             tile.widget.style_context().remove_class("dragging");
-            tile.widget
-                .style_context()
-                .remove_class("drag-origin-hidden");
             tile.x = drag.orig_x;
             tile.y = drag.orig_y;
             self.pinned_fixed
@@ -2807,6 +2929,8 @@ impl LauncherDaemon {
     fn begin_app_list_pointer_press(&mut self, row_index: i32, win_x: f64, win_y: f64) -> bool {
         self.cancel_pinned_drag();
         self.cancel_app_list_drag();
+        self.suppress_cancelled_app_list_release = false;
+        self.suppress_app_row_activation = false;
         let Some(Some(item)) = self.displayed_rows.get(row_index as usize).cloned() else {
             return false;
         };
@@ -2849,8 +2973,8 @@ impl LauncherDaemon {
         }
 
         let (apps_rect, pinned_rect) = self.pane_rects();
-        let over_pinned = classify_drop_zone(win_x, win_y, apps_rect, pinned_rect)
-            == CrossPaneDropZone::PinnedBoard;
+        let drop_zone = classify_drop_zone(win_x, win_y, apps_rect, pinned_rect);
+        let over_pinned = resolve_app_list_drop_action(drop_zone) == AppListDropAction::PinOrMove;
         drag.over_pinned = over_pinned;
         set_css_class(&self.pinned_pane, "drop-target", over_pinned);
 
@@ -2932,8 +3056,13 @@ impl LauncherDaemon {
                 return false;
             }
             drag.dragging = true;
+            self.clear_pinned_hover();
             if let Some(row) = self.app_list.row_at_index(drag.row_index) {
                 row.style_context().add_class("drag-origin");
+            }
+            let visible = self.visible_pinned_entries();
+            if let Some(pinned_id) = pinned_drag_origin_id(&visible, &drag.item.id) {
+                self.set_pinned_tile_drag_origin(pinned_id, true);
             }
             let side = self.pinned_metrics.tile_size_px(drag.size);
             let half = f64::from(side) / 2.0;
@@ -2959,6 +3088,7 @@ impl LauncherDaemon {
 
         self.remove_drag_ghost(drag.ghost_widget);
         self.clear_app_list_drag_origin(drag.row_index);
+        self.clear_pinned_drag_origins();
         self.clear_drag_zone_classes();
         self.clear_pinned_swap_targets();
 
@@ -2966,7 +3096,10 @@ impl LauncherDaemon {
             return false;
         }
 
-        if drag.over_pinned {
+        let (apps_rect, pinned_rect) = self.pane_rects();
+        let drop_action =
+            resolve_app_list_drop_action(classify_drop_zone(win_x, win_y, apps_rect, pinned_rect));
+        if drag.over_pinned && drop_action == AppListDropAction::PinOrMove {
             self.pinned_metrics = compute_pinned_metrics(&self.config);
             let mut visible = self.visible_pinned_entries();
             let updated = if self.config.pinned_grid_enabled {
@@ -2998,6 +3131,8 @@ impl LauncherDaemon {
             }
         }
 
+        // Returning an already-pinned app back to the All Apps list (or outside)
+        // never unpins it — simply restore its pinned origin copy and layout.
         self.reposition_pinned_tiles();
         true
     }
@@ -3009,6 +3144,7 @@ impl LauncherDaemon {
         };
         self.remove_drag_ghost(drag.ghost_widget);
         self.clear_app_list_drag_origin(drag.row_index);
+        self.clear_pinned_drag_origins();
         self.clear_drag_zone_classes();
         self.clear_pinned_swap_targets();
         if drag.dragging {
@@ -3435,6 +3571,8 @@ impl LauncherDaemon {
 
     fn hide_immediately(&mut self) {
         self.cancel_all_drags();
+        self.suppress_cancelled_app_list_release = false;
+        self.suppress_app_row_activation = false;
         self.close_popup_menus();
         self.visible = false;
         self.last_focus_auto_hide = None;
@@ -3497,6 +3635,8 @@ impl LauncherDaemon {
         }
 
         self.close_popup_menus();
+        self.suppress_cancelled_app_list_release = false;
+        self.suppress_app_row_activation = false;
 
         self.clear_search_entry_silently();
 
@@ -3580,6 +3720,8 @@ impl LauncherDaemon {
             return;
         }
         self.cancel_all_drags();
+        self.suppress_cancelled_app_list_release = false;
+        self.suppress_app_row_activation = false;
         self.close_popup_menus();
         self.visible = false;
         if from_focus_out {
@@ -3626,6 +3768,7 @@ impl LauncherDaemon {
 
     fn populate_app_list(&mut self, grouping: AppGroupingMode) {
         self.cancel_app_list_drag();
+        self.suppress_cancelled_app_list_release = false;
         self.active_grouping = grouping;
         self.showing_search_results = false;
         self.apps_dirty = false;
@@ -3697,6 +3840,7 @@ impl LauncherDaemon {
 
     fn apply_search_query(&mut self, raw_query: &str) {
         self.cancel_app_list_drag();
+        self.suppress_cancelled_app_list_release = false;
         let trimmed = raw_query.trim();
         if trimmed.is_empty() {
             if self.showing_search_results {

@@ -412,6 +412,85 @@ pub fn classify_drop_zone(
     }
 }
 
+/// Active pointer drag lifecycle state for a drag-capable pane.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DragGestureState {
+    /// No pointer drag is armed or active.
+    Idle,
+    /// Left mouse button was pressed, but movement has not yet exceeded the drag threshold.
+    Armed,
+    /// Active drag is in progress (ghost visible, threshold exceeded).
+    Dragging,
+}
+
+/// Outcome of pressing the right mouse button relative to any active drag gesture.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RightClickAction {
+    /// No active drag to interrupt — proceed to open the context menu normally.
+    OpenContextMenu,
+    /// Cancel the active/armed drag and suppress opening any context menu.
+    CancelDragOnly,
+}
+
+/// Determines whether a right-click should cancel an in-progress drag without opening a
+/// context menu, or proceed to open a context menu normally.
+///
+/// * If either a pinned-tile drag or an app-list drag is actively `Dragging`, right-click
+///   always cancels the drag and suppresses the context menu.
+/// * If either drag is `Armed` (left mouse button still held before crossing the threshold),
+///   right-click also cancels the gesture without opening a context menu.
+/// * Only when no drag is active (or a stale `Armed` state exists with the primary button
+///   already released) does right-click open the context menu.
+pub fn resolve_right_click_action(
+    pinned_drag: DragGestureState,
+    app_list_drag: DragGestureState,
+    primary_button_held: bool,
+) -> RightClickAction {
+    let active = matches!(pinned_drag, DragGestureState::Dragging)
+        || matches!(app_list_drag, DragGestureState::Dragging)
+        || (primary_button_held
+            && (matches!(pinned_drag, DragGestureState::Armed)
+                || matches!(app_list_drag, DragGestureState::Armed)));
+    if active {
+        RightClickAction::CancelDragOnly
+    } else {
+        RightClickAction::OpenContextMenu
+    }
+}
+
+/// Resolved drop outcome when releasing an app dragged from the All Apps list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AppListDropAction {
+    /// Dropped onto the Pinned board — pin (or reposition if already pinned).
+    PinOrMove,
+    /// Released back over the All Apps list or outside both panes — cancel without unpinning.
+    CancelNoUnpin,
+}
+
+/// Determines what should happen when an app dragged from the All Apps list is released.
+/// Returning an already-pinned app back to the All Apps list never unpins it.
+pub fn resolve_app_list_drop_action(zone: CrossPaneDropZone) -> AppListDropAction {
+    match zone {
+        CrossPaneDropZone::PinnedBoard => AppListDropAction::PinOrMove,
+        CrossPaneDropZone::AppsList | CrossPaneDropZone::Outside => {
+            AppListDropAction::CancelNoUnpin
+        }
+    }
+}
+
+/// Returns the matching pinned entry's `desktop_id` if `desktop_id` is already pinned
+/// (case-insensitive), so the UI can show a transparent origin copy at its pinned position
+/// while it is dragged from the All Apps list.
+pub fn pinned_drag_origin_id<'a>(
+    entries: &'a [PinnedAppEntry],
+    desktop_id: &str,
+) -> Option<&'a str> {
+    entries
+        .iter()
+        .find(|e| e.desktop_id.eq_ignore_ascii_case(desktop_id))
+        .map(|e| e.desktop_id.as_str())
+}
+
 /// Returns the tile size to use when dragging `desktop_id` from the All Apps list:
 /// preserves the existing pinned tile size if already pinned, otherwise defaults to `Big`.
 pub fn dragged_app_tile_size(entries: &[PinnedAppEntry], desktop_id: &str) -> PinnedTileSize {
@@ -1325,5 +1404,85 @@ mod tests {
         ));
         assert_eq!(entries.len(), 1);
         assert_eq!((entries[0].free_x, entries[0].free_y), (48, 88));
+    }
+
+    #[test]
+    fn right_click_cancels_active_drag_without_opening_context_menu() {
+        // Active pinned drag always cancels without opening context menu.
+        assert_eq!(
+            resolve_right_click_action(DragGestureState::Dragging, DragGestureState::Idle, true),
+            RightClickAction::CancelDragOnly
+        );
+        assert_eq!(
+            resolve_right_click_action(DragGestureState::Dragging, DragGestureState::Idle, false),
+            RightClickAction::CancelDragOnly
+        );
+
+        // Active app-list drag always cancels without opening context menu.
+        assert_eq!(
+            resolve_right_click_action(DragGestureState::Idle, DragGestureState::Dragging, true),
+            RightClickAction::CancelDragOnly
+        );
+        assert_eq!(
+            resolve_right_click_action(DragGestureState::Idle, DragGestureState::Dragging, false),
+            RightClickAction::CancelDragOnly
+        );
+
+        // Armed left-button press with primary button still held also cancels without menu.
+        assert_eq!(
+            resolve_right_click_action(DragGestureState::Armed, DragGestureState::Idle, true),
+            RightClickAction::CancelDragOnly
+        );
+        assert_eq!(
+            resolve_right_click_action(DragGestureState::Idle, DragGestureState::Armed, true),
+            RightClickAction::CancelDragOnly
+        );
+
+        // Normal idle right-click (or stale Armed without primary button held) opens menu.
+        assert_eq!(
+            resolve_right_click_action(DragGestureState::Idle, DragGestureState::Idle, false),
+            RightClickAction::OpenContextMenu
+        );
+        assert_eq!(
+            resolve_right_click_action(DragGestureState::Armed, DragGestureState::Idle, false),
+            RightClickAction::OpenContextMenu
+        );
+        assert_eq!(
+            resolve_right_click_action(DragGestureState::Idle, DragGestureState::Armed, false),
+            RightClickAction::OpenContextMenu
+        );
+    }
+
+    #[test]
+    fn already_pinned_list_drag_resolves_origin_and_returning_to_list_never_unpins() {
+        let m = PinnedBoardMetrics::for_viewport_width(372);
+        let mut cfg = LauncherConfig::default();
+        assert!(pin_app(&mut cfg, "Firefox.desktop", m));
+
+        // Already-pinned app resolves its matching pinned origin id (case-insensitively).
+        assert_eq!(
+            pinned_drag_origin_id(&cfg.pinned_items, "firefox.desktop"),
+            Some("Firefox.desktop")
+        );
+        // Unpinned app has no pinned origin copy to dim.
+        assert_eq!(
+            pinned_drag_origin_id(&cfg.pinned_items, "foot.desktop"),
+            None
+        );
+
+        // Dropping onto the pinned board pins/moves; returning to list or outside never unpins.
+        assert_eq!(
+            resolve_app_list_drop_action(CrossPaneDropZone::PinnedBoard),
+            AppListDropAction::PinOrMove
+        );
+        assert_eq!(
+            resolve_app_list_drop_action(CrossPaneDropZone::AppsList),
+            AppListDropAction::CancelNoUnpin
+        );
+        assert_eq!(
+            resolve_app_list_drop_action(CrossPaneDropZone::Outside),
+            AppListDropAction::CancelNoUnpin
+        );
+        assert!(is_pinned(&cfg.pinned_items, "firefox.desktop"));
     }
 }

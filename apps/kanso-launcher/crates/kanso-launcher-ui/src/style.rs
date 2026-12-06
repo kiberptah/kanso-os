@@ -570,8 +570,8 @@ list.kanso-app-list row.kanso-category-section-row.kanso-section-header-first {
     opacity: 0.86;
 }
 
-.kanso-pinned-tile.drag-origin-hidden {
-    opacity: 0.0;
+.kanso-pinned-tile.drag-origin {
+    opacity: 0.38;
 }
 
 .kanso-pinned-tile-label {
@@ -792,6 +792,34 @@ mod tests {
             dragging_block
                 .contains("box-shadow: inset 0 2px 0 @kanso_top_bevel, 0 8px 20px rgba(0, 0, 0, 0.32);"),
             "expected .kanso-pinned-tile.dragging to preserve the top bevel alongside its drop shadow"
+        );
+    }
+
+    #[test]
+    fn pinned_tile_drag_origin_renders_visible_transparent_copy() {
+        assert!(
+            !STATIC_LAUNCHER_CSS.contains(".kanso-pinned-tile.drag-origin-hidden"),
+            "drag-origin-hidden must not hide the original pinned tile during drag"
+        );
+        let origin_block = STATIC_LAUNCHER_CSS
+            .split(".kanso-pinned-tile.drag-origin {")
+            .nth(1)
+            .and_then(|s| s.split('}').next())
+            .expect(".kanso-pinned-tile.drag-origin rule must exist");
+        let opacity_val: f64 = origin_block
+            .lines()
+            .find_map(|line| {
+                let trimmed = line.trim();
+                trimmed
+                    .strip_prefix("opacity:")
+                    .map(|v| v.trim().trim_end_matches(';'))
+            })
+            .expect("opacity property must be set on .kanso-pinned-tile.drag-origin")
+            .parse()
+            .expect("opacity must be a valid float");
+        assert!(
+            opacity_val > 0.0 && opacity_val < 1.0,
+            "expected transparent copy opacity in (0.0, 1.0), got {opacity_val}"
         );
     }
 }
