@@ -509,6 +509,102 @@ window.kanso-identify-window {
 .kanso-identify-meta {
     color: rgba(244, 244, 246, 0.72);
 }
+
+.kanso-lang-row {
+    background-color: @kanso_hover;
+    border: 1px solid @kanso_border;
+    border-radius: 10px;
+    padding: 9px 12px;
+}
+
+.kanso-lang-row.kanso-lang-row-active {
+    background-color: @kanso_active;
+    border-color: @kanso_accent;
+}
+
+.kanso-lang-code-badge {
+    background-color: @kanso_bg_elevated;
+    color: @kanso_fg;
+    border: 1px solid @kanso_border;
+    border-radius: 6px;
+    padding: 3px 8px;
+    min-width: 34px;
+}
+
+.kanso-lang-code-badge.kanso-lang-code-active {
+    background-color: @kanso_accent;
+    color: @kanso_accent_fg;
+    border-color: @kanso_accent;
+}
+
+.kanso-badge-accent {
+    background-color: alpha(@kanso_accent, 0.22);
+    color: @kanso_accent;
+    border: 1px solid alpha(@kanso_accent, 0.48);
+    border-radius: 999px;
+    padding: 1px 8px;
+}
+
+.kanso-badge-warn {
+    background-color: alpha(@kanso_urgent, 0.16);
+    color: @kanso_urgent;
+    border: 1px solid alpha(@kanso_urgent, 0.40);
+    border-radius: 999px;
+    padding: 1px 8px;
+}
+
+.kanso-keycap {
+    background-color: @kanso_bg_elevated;
+    color: @kanso_fg;
+    border: 1px solid @kanso_border_hi;
+    border-radius: 6px;
+    padding: 2px 8px;
+    box-shadow: inset 0 -1px 0 @kanso_border;
+}
+
+.kanso-keycap-plus {
+    color: @kanso_fg_muted;
+}
+
+.kanso-info-banner {
+    background-color: @kanso_hover;
+    border: 1px solid @kanso_border_hi;
+    border-radius: 10px;
+    padding: 10px 12px;
+}
+
+.kanso-info-banner.kanso-info-banner-warn {
+    border-color: alpha(@kanso_urgent, 0.55);
+}
+
+.kanso-preview-box {
+    background-color: @kanso_hover;
+    border: 1px solid @kanso_border;
+    border-radius: 10px;
+    padding: 10px 14px;
+}
+
+entry.kanso-test-entry {
+    background-color: @kanso_hover;
+    color: @kanso_fg;
+    border: 1px solid @kanso_border;
+    border-radius: 8px;
+    padding: 6px 10px;
+}
+
+entry.kanso-test-entry:focus {
+    border-color: @kanso_accent;
+}
+
+button.kanso-record-btn.kanso-recording {
+    background-image: none;
+    background-color: @kanso_accent;
+    color: @kanso_accent_fg;
+    border: 1px solid @kanso_accent;
+    border-radius: 8px;
+    padding: 6px 12px;
+    font-weight: 600;
+}
 "#;
 
 pub fn create_provider(paths: &KansoPaths) -> CssProvider {

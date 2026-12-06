@@ -1,0 +1,783 @@
+diff -ruN a/src/gui/bar.c b/src/gui/bar.c
+--- a/src/gui/bar.c	2026-12-06 15:48:58.394805116 -0500
++++ b/src/gui/bar.c	2026-12-06 16:01:38.065153199 -0500
+@@ -56,9 +56,55 @@
+ static GHashTable *bar_list;
+ static gint bar_count;
+ static gboolean bar_launcher_overlay_active;
++static gboolean bar_notifications_active;
+ static GtkCssProvider *bar_live_resize_provider;
+ extern GtkApplication *application;
+ 
++static gboolean bar_is_notifications_btn ( GtkWidget *w )
++{
++  GtkWidget *parent;
++  const gchar *val;
++
++  if(!w || !GTK_IS_BUTTON(w))
++    return FALSE;
++  if(gtk_style_context_has_class(gtk_widget_get_style_context(w),
++        "notifications_btn"))
++    return TRUE;
++  if(g_strcmp0(gtk_widget_get_name(w), "tray_btn") != 0)
++    return FALSE;
++  parent = gtk_widget_get_parent(w);
++  if(parent && IS_BASE_WIDGET(parent))
++  {
++    val = base_widget_get_value(parent);
++    if(val && g_strcmp0(val, "preferences-system-notifications-symbolic") == 0)
++      return TRUE;
++  }
++  return FALSE;
++}
++
++static void bar_sync_widget_active_cb ( GtkWidget *w, gpointer data )
++{
++  (void)data;
++  if(!w)
++    return;
++  if(g_strcmp0(gtk_widget_get_name(w), "start_btn") == 0)
++    css_set_active_source(w, CSS_ACTIVE_SRC_LAUNCHER,
++        bar_launcher_overlay_active);
++  else if(bar_is_notifications_btn(w))
++    css_set_active_source(w, CSS_ACTIVE_SRC_NOTIFICATIONS,
++        bar_notifications_active);
++
++  if(GTK_IS_CONTAINER(w))
++    gtk_container_forall(GTK_CONTAINER(w), bar_sync_widget_active_cb, NULL);
++}
++
++static void bar_sync_widget_active_states ( GtkWidget *self )
++{
++  if(!self || !IS_BAR(self))
++    return;
++  bar_sync_widget_active_cb(self, NULL);
++}
++
+ static void bar_apply_effective_layer ( GtkWidget *self )
+ {
+   BarPrivate *priv;
+@@ -101,10 +147,45 @@
+       GList *child;
+ 
+       bar_apply_effective_layer(GTK_WIDGET(val));
++      bar_sync_widget_active_states(GTK_WIDGET(val));
+       for(child = priv->mirror_children; child; child = g_list_next(child))
+       {
+         if(IS_BAR(child->data))
++        {
+           bar_apply_effective_layer(GTK_WIDGET(child->data));
++          bar_sync_widget_active_states(GTK_WIDGET(child->data));
++        }
++      }
++    }
++  }
++}
++
++void bar_set_notifications_active ( gboolean active )
++{
++  GHashTableIter iter;
++  gpointer key, val;
++
++  active = !!active;
++  if(bar_notifications_active == active)
++    return;
++  bar_notifications_active = active;
++
++  if(!bar_list)
++    return;
++
++  g_hash_table_iter_init(&iter, bar_list);
++  while(g_hash_table_iter_next(&iter, &key, &val))
++  {
++    if(IS_BAR(val))
++    {
++      BarPrivate *priv = bar_get_instance_private(BAR(val));
++      GList *child;
++
++      bar_sync_widget_active_states(GTK_WIDGET(val));
++      for(child = priv->mirror_children; child; child = g_list_next(child))
++      {
++        if(IS_BAR(child->data))
++          bar_sync_widget_active_states(GTK_WIDGET(child->data));
+       }
+     }
+   }
+@@ -817,7 +898,7 @@
+ 
+ static void bar_apply_live_thickness_all ( GtkWidget *self, gint thickness )
+ {
+-  gint dir, icon_px, tray_icon_px, compact_pad, vmar;
++  gint dir, icon_px, tray_icon_px, compact_pad, start_axis_pad;
+   gboolean vertical;
+   gchar *css;
+   GdkScreen *screen;
+@@ -828,7 +909,7 @@
+   icon_px = CLAMP(thickness - 16, 14, 48);
+   tray_icon_px = MAX(1, (icon_px * 2 + 1) / 3);
+   compact_pad = (thickness < 34) ? 2 : 4;
+-  vmar = (thickness < 34) ? 1 : 3;
++  start_axis_pad = compact_pad + 1;
+ 
+   if(vertical)
+   {
+@@ -848,7 +929,11 @@
+         "}\n"
+         "window.kanso-bar button#start_btn,\n"
+         "window.kanso-bar button#quick_btn {\n"
+-        "  padding: %dpx; margin: 2px %dpx;\n"
++        "  padding: %dpx %dpx; margin: 2px 1px;\n"
++        "}\n"
++        "window.kanso-bar button#tray_item,\n"
++        "window.kanso-bar button#tray_btn {\n"
++        "  padding: %dpx;\n"
+         "}\n"
+         "window.kanso-bar grid#taskbar button,\n"
+         "window.kanso-bar button#taskbar_item,\n"
+@@ -856,7 +941,7 @@
+         "  padding-left: %dpx; padding-right: %dpx;\n"
+         "}\n",
+         thickness, icon_px, icon_px, tray_icon_px, tray_icon_px,
+-        compact_pad, vmar, compact_pad, compact_pad);
++        start_axis_pad, compact_pad, compact_pad, compact_pad, compact_pad);
+   }
+   else
+   {
+@@ -876,7 +961,11 @@
+         "}\n"
+         "window.kanso-bar button#start_btn,\n"
+         "window.kanso-bar button#quick_btn {\n"
+-        "  padding: %dpx 8px; margin: %dpx 2px;\n"
++        "  padding: %dpx %dpx; margin: 1px 2px;\n"
++        "}\n"
++        "window.kanso-bar button#tray_item,\n"
++        "window.kanso-bar button#tray_btn {\n"
++        "  padding: %dpx;\n"
+         "}\n"
+         "window.kanso-bar grid#taskbar button,\n"
+         "window.kanso-bar button#taskbar_item,\n"
+@@ -884,7 +973,7 @@
+         "  padding-top: %dpx; padding-bottom: %dpx;\n"
+         "}\n",
+         thickness, icon_px, icon_px, tray_icon_px, tray_icon_px,
+-        compact_pad, vmar, compact_pad, compact_pad);
++        compact_pad, start_axis_pad, compact_pad, compact_pad, compact_pad);
+   }
+ 
+   screen = gdk_screen_get_default();
+@@ -1685,6 +1774,7 @@
+   bar_update_resize_handle(self);
+   bartooltip_attach_bar(self);
+   bar_bump_geometry_gen(self);
++  bar_sync_widget_active_states(self);
+ }
+ 
+ static void bar_init ( Bar *self )
+diff -ruN a/src/gui/bar.h b/src/gui/bar.h
+--- a/src/gui/bar.h	2026-12-06 15:48:58.395205607 -0500
++++ b/src/gui/bar.h	2026-12-06 16:00:52.769023125 -0500
+@@ -104,6 +104,7 @@
+ void bar_set_monitor ( GtkWidget *, const gchar * );
+ void bar_set_layer ( GtkWidget *, const gchar * );
+ void bar_set_launcher_overlay ( gboolean active );
++void bar_set_notifications_active ( gboolean active );
+ void bar_set_size ( GtkWidget *, const gchar * );
+ void bar_set_exclusive_zone ( GtkWidget *, const gchar * );
+ gchar *bar_get_output ( GtkWidget * );
+diff -ruN a/src/gui/barmenu.c b/src/gui/barmenu.c
+--- a/src/gui/barmenu.c	2026-12-06 15:48:58.391651369 -0500
++++ b/src/gui/barmenu.c	2026-12-06 16:00:52.756023084 -0500
+@@ -598,6 +598,84 @@
+   barmenu_show_desktop_toggle();
+ }
+ 
++typedef struct {
++  GtkWidget *widget;
++} BarmenuActiveRef;
++
++static void barmenu_active_ref_free ( gpointer data )
++{
++  BarmenuActiveRef *ref = data;
++
++  if(!ref)
++    return;
++  if(ref->widget)
++  {
++    css_set_active_source(ref->widget, CSS_ACTIVE_SRC_MENU, FALSE);
++    g_object_remove_weak_pointer(G_OBJECT(ref->widget),
++        (gpointer *)&ref->widget);
++  }
++  g_free(ref);
++}
++
++static void barmenu_active_clear ( GtkWidget *menu, gpointer data )
++{
++  (void)data;
++  if(!menu)
++    return;
++  g_object_set_data(G_OBJECT(menu), "kanso-barmenu-active", NULL);
++}
++
++static void barmenu_active_bind ( GtkWidget *menu, GtkWidget *widget )
++{
++  BarmenuActiveRef *ref;
++
++  if(!menu)
++    return;
++  barmenu_active_clear(menu, NULL);
++  if(!widget)
++    return;
++
++  ref = g_new0(BarmenuActiveRef, 1);
++  ref->widget = widget;
++  g_object_add_weak_pointer(G_OBJECT(widget), (gpointer *)&ref->widget);
++  g_object_set_data_full(G_OBJECT(menu), "kanso-barmenu-active", ref,
++      barmenu_active_ref_free);
++  gtk_widget_unset_state_flags(widget, GTK_STATE_FLAG_PRELIGHT);
++  css_set_active_source(widget, CSS_ACTIVE_SRC_MENU, TRUE);
++
++  g_signal_handlers_disconnect_by_func(G_OBJECT(menu),
++      G_CALLBACK(barmenu_active_clear), NULL);
++  g_signal_connect(G_OBJECT(menu), "deactivate",
++      G_CALLBACK(barmenu_active_clear), NULL);
++  g_signal_connect(G_OBJECT(menu), "hide",
++      G_CALLBACK(barmenu_active_clear), NULL);
++}
++
++static void barmenu_find_clock_cb ( GtkWidget *widget, gpointer data )
++{
++  GtkWidget **found = data;
++
++  if(*found || !widget)
++    return;
++  if(g_strcmp0(gtk_widget_get_name(widget), "clock") == 0)
++  {
++    *found = widget;
++    return;
++  }
++  if(GTK_IS_CONTAINER(widget))
++    gtk_container_forall(GTK_CONTAINER(widget), barmenu_find_clock_cb, data);
++}
++
++static GtkWidget *barmenu_find_clock_widget ( GtkWidget *bar )
++{
++  GtkWidget *found = NULL;
++
++  if(!bar)
++    return NULL;
++  barmenu_find_clock_cb(bar, &found);
++  return found;
++}
++
+ static void barmenu_popdown_cb ( GtkWidget *widget, GtkWidget *menu )
+ {
+   (void)widget;
+@@ -852,6 +930,10 @@
+ 
+   g_signal_handlers_disconnect_matched(G_OBJECT(menu), G_SIGNAL_MATCH_FUNC,
+       0, 0, NULL, G_CALLBACK(window_unref), NULL);
++  if(clock_mode)
++    barmenu_active_bind(menu, barmenu_find_clock_widget(bar));
++  else
++    barmenu_active_clear(menu, NULL);
+   gtk_widget_show(menu);
+   window_ref(bar, menu);
+   g_signal_handlers_disconnect_by_func(G_OBJECT(bar),
+diff -ruN a/src/gui/basewidget.c b/src/gui/basewidget.c
+--- a/src/gui/basewidget.c	2026-12-06 15:48:58.384901642 -0500
++++ b/src/gui/basewidget.c	2026-12-06 15:59:56.354815969 -0500
+@@ -41,28 +41,69 @@
+ static GThreadPool *pool;
+ static gint base_widget_double_click_time;
+ 
++static gboolean base_widget_is_interactive_label ( GtkWidget *self,
++    GtkWidget *child )
++{
++  BaseWidgetPrivate *ppriv;
++
++  if(!child || !GTK_IS_LABEL(child))
++    return FALSE;
++  if(g_strcmp0(gtk_widget_get_name(child), "clock") == 0)
++    return TRUE;
++  ppriv = base_widget_get_instance_private(
++      BASE_WIDGET(base_widget_get_mirror_parent(self)));
++  return ppriv && ppriv->actions && ppriv->actions->len > 0;
++}
++
++static GtkWidget *base_widget_hover_target ( GtkWidget *self )
++{
++  BaseWidgetPrivate *priv;
++  GtkWidget *child;
++
++  g_return_val_if_fail(IS_BASE_WIDGET(self), NULL);
++  priv = base_widget_get_instance_private(BASE_WIDGET(self));
++
++  if(priv->hover_btn && GTK_IS_WIDGET(priv->hover_btn))
++    return priv->hover_btn;
++
++  child = base_widget_get_child(self);
++  if(base_widget_is_interactive_label(self, child))
++    return child;
++
++  return NULL;
++}
++
+ static void base_widget_hover_sync ( GtkWidget *self )
+ {
+   BaseWidgetPrivate *priv;
++  GtkWidget *target;
+ 
+   g_return_if_fail(IS_BASE_WIDGET(self));
+   priv = base_widget_get_instance_private(BASE_WIDGET(self));
++  target = base_widget_hover_target(self);
+ 
+-  if(!priv->hover_btn || !GTK_IS_WIDGET(priv->hover_btn))
++  if(!target)
+     return;
+ 
+   if(priv->hover_self || priv->hover_child)
+-    gtk_widget_set_state_flags(priv->hover_btn, GTK_STATE_FLAG_PRELIGHT, FALSE);
++    gtk_widget_set_state_flags(target, GTK_STATE_FLAG_PRELIGHT, FALSE);
+   else
+-    gtk_widget_unset_state_flags(priv->hover_btn, GTK_STATE_FLAG_PRELIGHT);
++    gtk_widget_unset_state_flags(target, GTK_STATE_FLAG_PRELIGHT);
+ }
+ 
+ static void base_widget_hover_reset ( GtkWidget *self )
+ {
+   BaseWidgetPrivate *priv;
++  GtkWidget *target;
+ 
+   g_return_if_fail(IS_BASE_WIDGET(self));
+   priv = base_widget_get_instance_private(BASE_WIDGET(self));
++  target = base_widget_hover_target(self);
++
++  if(target && target != priv->hover_btn)
++    gtk_widget_unset_state_flags(target, GTK_STATE_FLAG_ACTIVE);
++  else if(priv->hover_btn && priv->hover_self)
++    gtk_widget_unset_state_flags(priv->hover_btn, GTK_STATE_FLAG_ACTIVE);
+ 
+   if(!priv->hover_self && !priv->hover_child)
+     return;
+@@ -162,6 +203,9 @@
+   (void)data;
+   if(GTK_IS_BUTTON(child))
+     base_widget_hover_attach_btn(GTK_WIDGET(container), child);
++  else if(GTK_IS_LABEL(child))
++    gtk_widget_add_events(GTK_WIDGET(container), GDK_ENTER_NOTIFY_MASK |
++        GDK_LEAVE_NOTIFY_MASK | GDK_POINTER_MOTION_MASK);
+ }
+ 
+ static void base_widget_remove_cb ( GtkContainer *container, GtkWidget *child,
+@@ -437,7 +481,8 @@
+   g_return_val_if_fail(IS_BASE_WIDGET(self), FALSE);
+   priv = base_widget_get_instance_private(BASE_WIDGET(self));
+ 
+-  if(priv->hover_btn && ev && gtk_get_event_widget((GdkEvent *)ev) == self)
++  if(base_widget_hover_target(self) && ev &&
++      gtk_get_event_widget((GdkEvent *)ev) == self)
+   {
+     priv->hover_self = TRUE;
+     base_widget_hover_sync(self);
+@@ -457,8 +502,8 @@
+   g_return_val_if_fail(IS_BASE_WIDGET(self), FALSE);
+   priv = base_widget_get_instance_private(BASE_WIDGET(self));
+ 
+-  if(priv->hover_btn && ev && gtk_get_event_widget((GdkEvent *)ev) == self &&
+-      !priv->hover_self)
++  if(base_widget_hover_target(self) && ev &&
++      gtk_get_event_widget((GdkEvent *)ev) == self && !priv->hover_self)
+   {
+     priv->hover_self = TRUE;
+     base_widget_hover_sync(self);
+@@ -474,15 +519,21 @@
+     GdkEventCrossing *ev )
+ {
+   BaseWidgetPrivate *priv;
++  GtkWidget *target;
+ 
+   g_return_val_if_fail(IS_BASE_WIDGET(self), FALSE);
+   priv = base_widget_get_instance_private(BASE_WIDGET(self));
++  target = base_widget_hover_target(self);
+ 
+-  if(priv->hover_btn && ev && gtk_get_event_widget((GdkEvent *)ev) == self)
++  if(target && ev && gtk_get_event_widget((GdkEvent *)ev) == self)
+   {
+     priv->hover_self = FALSE;
+     if(ev->detail != GDK_NOTIFY_INFERIOR)
++    {
++      if(target != priv->hover_btn)
++        gtk_widget_unset_state_flags(target, GTK_STATE_FLAG_ACTIVE);
+       base_widget_hover_sync(self);
++    }
+   }
+ 
+   if(GTK_WIDGET_CLASS(base_widget_parent_class)->leave_notify_event)
+@@ -494,7 +545,19 @@
+ static gboolean base_widget_button_press_event ( GtkWidget *self,
+     GdkEventButton *ev )
+ {
++  BaseWidgetPrivate *priv;
++  GtkWidget *target;
++
+   g_return_val_if_fail(IS_BASE_WIDGET(self),FALSE);
++  priv = base_widget_get_instance_private(BASE_WIDGET(self));
++
++  if(ev->type == GDK_BUTTON_PRESS && (ev->button == 1 || ev->button == 3))
++  {
++    target = base_widget_hover_target(self);
++    if(target && (target != priv->hover_btn ||
++          gtk_get_event_widget((GdkEvent *)ev) == self))
++      gtk_widget_set_state_flags(target, GTK_STATE_FLAG_ACTIVE, FALSE);
++  }
+ 
+   if(ev->type !=  GDK_2BUTTON_PRESS)
+     return FALSE;
+@@ -506,11 +569,16 @@
+ static gboolean base_widget_button_release_event ( GtkWidget *self,
+     GdkEventButton *ev )
+ {
++  GtkWidget *target;
++
+   g_return_val_if_fail(IS_BASE_WIDGET(self),FALSE);
+ 
+   if(ev->type != GDK_BUTTON_RELEASE || ev->button < 1 || ev->button > 3 )
+     return FALSE;
+ 
++  if( (target = base_widget_hover_target(self)) )
++    gtk_widget_unset_state_flags(target, GTK_STATE_FLAG_ACTIVE);
++
+   return base_widget_action_exec(self, ev->button, (GdkEvent *)ev);
+ }
+ 
+diff -ruN a/src/gui/css.c b/src/gui/css.c
+--- a/src/gui/css.c	2026-12-06 15:48:58.388242084 -0500
++++ b/src/gui/css.c	2026-12-06 15:59:25.297678620 -0500
+@@ -321,6 +321,25 @@
+     gtk_style_context_remove_class(context,css_class);
+ }
+ 
++void css_set_active_source ( GtkWidget *widget, guint source_bit,
++    gboolean active )
++{
++  guint mask, next;
++
++  if(!widget || !GTK_IS_WIDGET(widget) || !source_bit)
++    return;
++
++  mask = GPOINTER_TO_UINT(g_object_get_data(G_OBJECT(widget),
++      "kanso-active-mask"));
++  next = active ? (mask | source_bit) : (mask & ~source_bit);
++  if(next == mask)
++    return;
++
++  g_object_set_data(G_OBJECT(widget), "kanso-active-mask",
++      GUINT_TO_POINTER(next));
++  css_set_class(widget, "active", next != 0);
++}
++
+ gchar *css_legacy_preprocess ( gchar *css_string, gchar *fname )
+ {
+   gchar *old[] = { "#taskbar_normal", "#taskbar_active",
+diff -ruN a/src/gui/css.h b/src/gui/css.h
+--- a/src/gui/css.h	2026-03-18 03:53:36.000000000 -0400
++++ b/src/gui/css.h	2026-12-06 15:59:25.291678591 -0500
+@@ -7,9 +7,16 @@
+ void css_file_load ( gchar * );
+ GtkCssProvider *css_widget_apply ( GtkWidget *widget, gchar *css );
+ void css_widget_cascade ( GtkWidget *widget, gpointer data );
++#define CSS_ACTIVE_SRC_MENU          (1u << 0)
++#define CSS_ACTIVE_SRC_POPUP         (1u << 1)
++#define CSS_ACTIVE_SRC_LAUNCHER      (1u << 2)
++#define CSS_ACTIVE_SRC_NOTIFICATIONS (1u << 3)
++
+ void css_add_class ( GtkWidget *widget, gchar *css_class );
+ void css_remove_class ( GtkWidget *widget, gchar *css_class );
+ void css_set_class ( GtkWidget *widget, gchar *css_class, gboolean state );
++void css_set_active_source ( GtkWidget *widget, guint source_bit,
++    gboolean active );
+ gchar *css_legacy_preprocess ( gchar *css_string, gchar *fname );
+ void css_provider_add ( gchar *css );
+ 
+diff -ruN a/src/gui/menu.c b/src/gui/menu.c
+--- a/src/gui/menu.c	2026-12-06 15:48:58.370328238 -0500
++++ b/src/gui/menu.c	2026-12-06 16:00:19.250906399 -0500
+@@ -5,6 +5,7 @@
+ 
+ #include "menu.h"
+ #include "window.h"
++#include "gui/css.h"
+ #include "gui/popup.h"
+ #include "gui/menuitem.h"
+ #include "gui/winpreview.h"
+@@ -86,6 +87,58 @@
+   return menu;
+ }
+ 
++typedef struct {
++  GtkWidget *widget;
++} MenuActiveRef;
++
++static void menu_active_ref_free ( gpointer data )
++{
++  MenuActiveRef *ref = data;
++
++  if(!ref)
++    return;
++  if(ref->widget)
++  {
++    css_set_active_source(ref->widget, CSS_ACTIVE_SRC_MENU, FALSE);
++    g_object_remove_weak_pointer(G_OBJECT(ref->widget),
++        (gpointer *)&ref->widget);
++  }
++  g_free(ref);
++}
++
++static void menu_active_clear ( GtkWidget *menu, gpointer data )
++{
++  (void)data;
++  if(!menu)
++    return;
++  g_object_set_data(G_OBJECT(menu), "kanso-menu-active", NULL);
++}
++
++static void menu_active_bind ( GtkWidget *menu, GtkWidget *widget )
++{
++  MenuActiveRef *ref;
++
++  if(!menu)
++    return;
++  menu_active_clear(menu, NULL);
++  if(!widget)
++    return;
++
++  ref = g_new0(MenuActiveRef, 1);
++  ref->widget = widget;
++  g_object_add_weak_pointer(G_OBJECT(widget), (gpointer *)&ref->widget);
++  g_object_set_data_full(G_OBJECT(menu), "kanso-menu-active", ref,
++      menu_active_ref_free);
++  css_set_active_source(widget, CSS_ACTIVE_SRC_MENU, TRUE);
++
++  g_signal_handlers_disconnect_by_func(G_OBJECT(menu),
++      G_CALLBACK(menu_active_clear), NULL);
++  g_signal_connect(G_OBJECT(menu), "deactivate",
++      G_CALLBACK(menu_active_clear), NULL);
++  g_signal_connect(G_OBJECT(menu), "hide",
++      G_CALLBACK(menu_active_clear), NULL);
++}
++
+ static void menu_popdown_cb ( GtkWidget *widget, GtkWidget *menu )
+ {
+   gtk_menu_popdown(GTK_MENU(menu));
+@@ -191,6 +244,7 @@
+   widget = GTK_IS_BIN(widget)?gtk_bin_get_child(GTK_BIN(widget)):widget;
+   gtk_widget_unset_state_flags(widget, GTK_STATE_FLAG_PRELIGHT);
+   popup_get_gravity(widget, &wanchor, &manchor);
++  menu_active_bind(menu, widget);
+   gtk_widget_show(menu);
+   window_ref(window, menu);
+   g_signal_handlers_disconnect_by_func(G_OBJECT(widget),
+diff -ruN a/src/gui/popup.c b/src/gui/popup.c
+--- a/src/gui/popup.c	2026-12-06 15:48:58.366476501 -0500
++++ b/src/gui/popup.c	2026-12-06 16:00:19.223906298 -0500
+@@ -65,6 +65,67 @@
+   }
+ }
+ 
++typedef struct {
++  GtkWidget *widget;
++} PopupActiveRef;
++
++static void popup_active_ref_free ( gpointer data )
++{
++  PopupActiveRef *ref = data;
++
++  if(!ref)
++    return;
++  if(ref->widget)
++  {
++    css_set_active_source(ref->widget, CSS_ACTIVE_SRC_POPUP, FALSE);
++    g_object_remove_weak_pointer(G_OBJECT(ref->widget),
++        (gpointer *)&ref->widget);
++  }
++  g_free(ref);
++}
++
++static void popup_active_clear ( GtkWidget *popup )
++{
++  if(!popup)
++    return;
++  g_object_set_data(G_OBJECT(popup), "kanso-popup-active", NULL);
++}
++
++static void popup_active_set ( GtkWidget *popup, GtkWidget *parent )
++{
++  GtkWidget *target;
++  PopupActiveRef *existing, *ref;
++
++  if(!popup || !parent)
++    return;
++
++  target = GTK_IS_BIN(parent) ? gtk_bin_get_child(GTK_BIN(parent)) : parent;
++  if(!target)
++    return;
++
++  existing = g_object_get_data(G_OBJECT(popup), "kanso-popup-active");
++  if(existing && existing->widget == target)
++  {
++    css_set_active_source(target, CSS_ACTIVE_SRC_POPUP, TRUE);
++    return;
++  }
++
++  popup_active_clear(popup);
++  ref = g_new0(PopupActiveRef, 1);
++  ref->widget = target;
++  g_object_add_weak_pointer(G_OBJECT(target), (gpointer *)&ref->widget);
++  g_object_set_data_full(G_OBJECT(popup), "kanso-popup-active", ref,
++      popup_active_ref_free);
++  css_set_active_source(target, CSS_ACTIVE_SRC_POPUP, TRUE);
++}
++
++static void popup_hide_cb ( GtkWidget *popup, gpointer data )
++{
++  (void)data;
++  if(!g_object_get_data(G_OBJECT(popup), "kanso-resizing"))
++    popup_active_clear(popup);
++}
++
+ static void popup_popdown ( GtkWidget *widget )
+ {
+   GdkSeat *seat;
+@@ -72,6 +133,7 @@
+   if(window_ref_check(widget))
+     return;
+   window_collapse_popups(widget);
++  popup_active_clear(widget);
+   gtk_widget_hide(widget);
+   if( (seat=g_object_get_data(G_OBJECT(widget), "seat")) )
+       gdk_seat_ungrab(seat);
+@@ -180,7 +242,11 @@
+   }
+ 
+   if(gtk_widget_get_visible(popup))
++  {
++    g_object_set_data(G_OBJECT(popup), "kanso-resizing", GINT_TO_POINTER(1));
+     gtk_widget_hide(popup);
++    g_object_set_data(G_OBJECT(popup), "kanso-resizing", NULL);
++  }
+ 
+   css_widget_cascade(child, NULL);
+   gtk_widget_unrealize(popup);
+@@ -213,6 +279,7 @@
+       GDK_ANCHOR_FLIP_X | GDK_ANCHOR_FLIP_Y |
+       GDK_ANCHOR_SLIDE_X | GDK_ANCHOR_SLIDE_Y, 0, 0);
+   css_widget_cascade(popup, NULL);
++  popup_active_set(popup, parent);
+   if(!gtk_widget_get_mapped(popup))
+     gtk_widget_show(popup);
+ 
+@@ -271,10 +338,12 @@
+   g_object_set_data(G_OBJECT(self), "width", GINT_TO_POINTER(req.width));
+   g_object_set_data(G_OBJECT(self), "height", GINT_TO_POINTER(req.height));
+ 
++  g_object_set_data(G_OBJECT(self), "kanso-resizing", GINT_TO_POINTER(1));
+   gtk_widget_hide(self);
+   gtk_window_resize(GTK_WINDOW(self), req.width, req.height);
+   popup_show(g_object_get_data(G_OBJECT(self), "parent"), self,
+       g_object_get_data(G_OBJECT(self), "seat"));
++  g_object_set_data(G_OBJECT(self), "kanso-resizing", NULL);
+   g_idle_add((GSourceFunc)popup_resize, gtk_bin_get_child(GTK_BIN(self)));
+ }
+ 
+@@ -305,6 +374,7 @@
+       win);
+   g_signal_connect(win, "window-state-event", G_CALLBACK(popup_state_cb),
+       NULL);
++  g_signal_connect(win, "hide", G_CALLBACK(popup_hide_cb), NULL);
+   g_signal_connect(grid, "size-allocate", G_CALLBACK(popup_size_allocate_cb),
+       win);
+ 
+diff -ruN a/src/ipc/wayfire-workspaces.c b/src/ipc/wayfire-workspaces.c
+--- a/src/ipc/wayfire-workspaces.c	2026-12-06 15:48:58.395358762 -0500
++++ b/src/ipc/wayfire-workspaces.c	2026-12-06 16:01:24.843118379 -0500
+@@ -1024,6 +1024,7 @@
+ }
+ 
+ static GHashTable *wf_launcher_views = NULL;
++static GHashTable *wf_notifications_views = NULL;
+ 
+ static gboolean wf_ws_is_launcher_app_id ( const gchar *app_id )
+ {
+@@ -1031,6 +1032,11 @@
+       !g_strcmp0(app_id, "kanso-launcher-backdrop"));
+ }
+ 
++static gboolean wf_ws_is_notifications_app_id ( const gchar *app_id )
++{
++  return app_id && !g_strcmp0(app_id, "swaync-control-center");
++}
++
+ static void wf_ws_sync_launcher_overlay ( void )
+ {
+   gboolean active = wf_launcher_views &&
+@@ -1038,6 +1044,13 @@
+   bar_set_launcher_overlay(active);
+ }
+ 
++static void wf_ws_sync_notifications_active ( void )
++{
++  gboolean active = wf_notifications_views &&
++      g_hash_table_size(wf_notifications_views) > 0;
++  bar_set_notifications_active(active);
++}
++
+ static void wf_ws_track_launcher_view ( struct json_object *view_obj,
+     gboolean mapped )
+ {
+@@ -1056,17 +1069,27 @@
+     if(wf_launcher_views &&
+         g_hash_table_remove(wf_launcher_views, GINT_TO_POINTER(id)))
+       wf_ws_sync_launcher_overlay();
++    if(wf_notifications_views &&
++        g_hash_table_remove(wf_notifications_views, GINT_TO_POINTER(id)))
++      wf_ws_sync_notifications_active();
+     return;
+   }
+ 
+   app_id = json_string_by_name(view_obj, "app-id");
+-  if(!wf_ws_is_launcher_app_id(app_id))
+-    return;
+-
+-  if(!wf_launcher_views)
+-    wf_launcher_views = g_hash_table_new(g_direct_hash, g_direct_equal);
+-  if(g_hash_table_add(wf_launcher_views, GINT_TO_POINTER(id)))
+-    wf_ws_sync_launcher_overlay();
++  if(wf_ws_is_launcher_app_id(app_id))
++  {
++    if(!wf_launcher_views)
++      wf_launcher_views = g_hash_table_new(g_direct_hash, g_direct_equal);
++    if(g_hash_table_add(wf_launcher_views, GINT_TO_POINTER(id)))
++      wf_ws_sync_launcher_overlay();
++  }
++  else if(wf_ws_is_notifications_app_id(app_id))
++  {
++    if(!wf_notifications_views)
++      wf_notifications_views = g_hash_table_new(g_direct_hash, g_direct_equal);
++    if(g_hash_table_add(wf_notifications_views, GINT_TO_POINTER(id)))
++      wf_ws_sync_notifications_active();
++  }
+ }
+ 
+ static void wf_ws_dispatch_event ( struct json_object *json )
+@@ -1204,6 +1227,11 @@
+     g_hash_table_remove_all(wf_launcher_views);
+     wf_ws_sync_launcher_overlay();
+   }
++  if(wf_notifications_views)
++  {
++    g_hash_table_remove_all(wf_notifications_views);
++    wf_ws_sync_notifications_active();
++  }
+   if(event_watch_id)
+   {
+     g_source_remove(event_watch_id);

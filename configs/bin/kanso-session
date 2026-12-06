@@ -22,6 +22,7 @@ _load_env_file() {
 
 _load_env_file /etc/environment.d/50-kanso.conf
 _load_env_file "${XDG_CONFIG_HOME:-${HOME}/.config}/environment.d/60-kanso-fonts.conf"
+_load_env_file "${XDG_CONFIG_HOME:-${HOME}/.config}/environment.d/65-kanso-locale.conf"
 unset -f _load_env_file
 
 VIRT="$(systemd-detect-virt --vm 2>/dev/null || true)"

@@ -3,6 +3,7 @@ pub mod color_picker;
 pub mod displays;
 pub mod fonts;
 pub mod input;
+pub mod language;
 pub mod taskbar;
 pub mod updates;
 pub mod utility;
@@ -222,7 +223,7 @@ impl UndoFooter {
 /// Computes `widget`'s bounding rectangle in `toplevel.window()` coordinates so
 /// `gdk::Window::move_to_rect` anchors Wayland `xdg_popup` surfaces accurately even
 /// inside scrolled `Viewport`s and CSD windows.
-fn widget_rect_in_toplevel_window<W: WidgetExt>(
+pub(crate) fn widget_rect_in_toplevel_window<W: WidgetExt>(
     widget: &W,
     toplevel: &GtkWindow,
 ) -> Option<gdk::Rectangle> {
@@ -248,7 +249,7 @@ fn widget_rect_in_toplevel_window<W: WidgetExt>(
     ))
 }
 
-fn set_dropdown_arrow_open(arrow: &Image, open: bool) {
+pub(crate) fn set_dropdown_arrow_open(arrow: &Image, open: bool) {
     let icon_name = if open {
         "pan-up-symbolic"
     } else {

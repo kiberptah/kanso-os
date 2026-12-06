@@ -1,0 +1,230 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Kanso OS — Privileged System Locale & Keyboard Layout Helper
+# Invoked via polkit (`pkexec`) by `kanso-settings` for:
+#   1. `generate <LOCALE>...`   : Enables validated UTF-8 locale(s) in /etc/locale.gen and runs locale-gen.
+#   2. `apply-system ...`       : Generates missing locales, updates /etc/locale.conf + VC/X11 keymap
+#                                 via localectl, and syncs greetd's Wayfire greeter [input] keymap.
+
+SUPPORTED_FILE="/usr/share/i18n/SUPPORTED"
+LOCALE_GEN_FILE="/etc/locale.gen"
+GREETER_INI="/etc/greetd/kanso-wayfire-greeter.ini"
+
+die() {
+    echo "kanso-locale-helper: $*" >&2
+    exit 1
+}
+
+is_supported_utf8_locale() {
+    local loc="$1"
+    if [[ "${loc}" == "C.UTF-8" ]]; then
+        return 0
+    fi
+    [[ "${loc}" =~ ^[A-Za-z0-9_@.+/-]+$ ]] || return 1
+    [[ -r "${SUPPORTED_FILE}" ]] || die "missing ${SUPPORTED_FILE}"
+    grep -Fxq "${loc} UTF-8" "${SUPPORTED_FILE}"
+}
+
+ensure_locale_in_gen() {
+    local loc="$1"
+    if [[ "${loc}" == "C.UTF-8" ]]; then
+        return 1
+    fi
+    is_supported_utf8_locale "${loc}" || die "unsupported UTF-8 locale: ${loc}"
+
+    local line="${loc} UTF-8"
+    touch "${LOCALE_GEN_FILE}"
+
+    if grep -Eq "^[[:space:]]*${loc//./\\.}[[:space:]]+UTF-8([[:space:]]|$)" "${LOCALE_GEN_FILE}"; then
+        return 1
+    fi
+
+    if grep -Eq "^#[[:space:]]*${loc//./\\.}[[:space:]]+UTF-8([[:space:]]|$)" "${LOCALE_GEN_FILE}"; then
+        python3 - "${LOCALE_GEN_FILE}" "${loc}" <<'PY'
+import re, sys
+path, loc = sys.argv[1], sys.argv[2]
+with open(path, "r", encoding="utf-8") as f:
+    lines = f.readlines()
+pat = re.compile(r"^#\s*" + re.escape(loc) + r"\s+UTF-8(\s|$)")
+replaced = False
+out = []
+for ln in lines:
+    if not replaced and pat.match(ln):
+        out.append(f"{loc} UTF-8\n")
+        replaced = True
+    else:
+        out.append(ln)
+with open(path, "w", encoding="utf-8") as f:
+    f.writelines(out)
+PY
+    else
+        printf '%s\n' "${line}" >> "${LOCALE_GEN_FILE}"
+    fi
+    return 0
+}
+
+cmd_generate() {
+    [[ $# -ge 1 ]] || die "usage: kanso-locale-helper generate <LOCALE>..."
+    local changed=0
+    local loc
+    for loc in "$@"; do
+        is_supported_utf8_locale "${loc}" || die "unsupported UTF-8 locale: ${loc}"
+        if ensure_locale_in_gen "${loc}"; then
+            changed=1
+        fi
+    done
+
+    # Always run locale-gen if newly enabled or if any requested locale is not yet compiled.
+    if [[ "${changed}" -eq 1 ]] || ! localectl list-locales >/dev/null 2>&1; then
+        locale-gen
+    else
+        local compiled
+        compiled="$(localectl list-locales 2>/dev/null || true)"
+        local need_gen=0
+        for loc in "$@"; do
+            if [[ "${loc}" != "C.UTF-8" ]] && ! printf '%s\n' "${compiled}" | grep -Fxq "${loc}"; then
+                need_gen=1
+                break
+            fi
+        done
+        if [[ "${need_gen}" -eq 1 ]]; then
+            locale-gen
+        fi
+    fi
+    echo "Generated locales: $*"
+}
+
+sync_greeter_xkb() {
+    local layout="$1"
+    local variant="$2"
+    local options="$3"
+    [[ -f "${GREETER_INI}" ]] || return 0
+
+    python3 - "${GREETER_INI}" "${layout}" "${variant}" "${options}" <<'PY'
+import sys
+path, layout, variant, options = sys.argv[1:5]
+updates = {
+    "xkb_layout": layout,
+    "xkb_variant": variant,
+    "xkb_options": options,
+}
+with open(path, "r", encoding="utf-8") as f:
+    lines = f.read().splitlines()
+
+out = []
+section = ""
+seen = set()
+
+def flush():
+    for k, v in updates.items():
+        if k not in seen:
+            out.append(f"{k} = {v}")
+            seen.add(k)
+
+for line in lines:
+    s = line.strip()
+    if s.startswith("[") and s.endswith("]") and len(s) >= 2:
+        if section == "input":
+            flush()
+        section = s[1:-1].strip()
+        out.append(line)
+        continue
+    if section == "input" and s and not s.startswith("#") and "=" in line:
+        k = line.split("=", 1)[0].strip()
+        if k in updates:
+            out.append(f"{k} = {updates[k]}")
+            seen.add(k)
+            continue
+    out.append(line)
+
+if section == "input":
+    flush()
+elif not seen:
+    if out and out[-1].strip():
+        out.append("")
+    out.append("[input]")
+    flush()
+
+with open(path, "w", encoding="utf-8") as f:
+    f.write("\n".join(out) + "\n")
+PY
+}
+
+cmd_apply_system() {
+    local locale_args=()
+    local locales_to_ensure=()
+    local xkb_layout=""
+    local xkb_variant=""
+    local xkb_options=""
+
+    local arg
+    for arg in "$@"; do
+        case "${arg}" in
+            --locale=*)
+                local kv="${arg#--locale=}"
+                local key="${kv%%=*}"
+                local val="${kv#*=}"
+                case "${key}" in
+                    LANG|LC_ADDRESS|LC_IDENTIFICATION|LC_MEASUREMENT|LC_MONETARY|LC_NAME|LC_NUMERIC|LC_PAPER|LC_TELEPHONE|LC_TIME)
+                        ;;
+                    *)
+                        die "disallowed locale variable: ${key}"
+                        ;;
+                esac
+                is_supported_utf8_locale "${val}" || die "unsupported UTF-8 locale: ${val}"
+                locale_args+=("${key}=${val}")
+                locales_to_ensure+=("${val}")
+                ;;
+            --xkb-layout=*)
+                xkb_layout="${arg#--xkb-layout=}"
+                [[ "${xkb_layout}" =~ ^[A-Za-z0-9_,-]*$ ]] || die "invalid xkb_layout: ${xkb_layout}"
+                ;;
+            --xkb-variant=*)
+                xkb_variant="${arg#--xkb-variant=}"
+                [[ "${xkb_variant}" =~ ^[A-Za-z0-9_,-]*$ ]] || die "invalid xkb_variant: ${xkb_variant}"
+                ;;
+            --xkb-options=*)
+                xkb_options="${arg#--xkb-options=}"
+                [[ "${xkb_options}" =~ ^[A-Za-z0-9_,:-]*$ ]] || die "invalid xkb_options: ${xkb_options}"
+                ;;
+            *)
+                die "unknown argument: ${arg}"
+                ;;
+        esac
+    done
+
+    if [[ ${#locales_to_ensure[@]} -gt 0 ]]; then
+        cmd_generate "${locales_to_ensure[@]}" >/dev/null
+    fi
+
+    if [[ ${#locale_args[@]} -gt 0 ]]; then
+        localectl set-locale "${locale_args[@]}"
+    fi
+
+    if [[ -n "${xkb_layout}" ]]; then
+        localectl set-x11-keymap "${xkb_layout}" "" "${xkb_variant}" "${xkb_options}"
+        sync_greeter_xkb "${xkb_layout}" "${xkb_variant}" "${xkb_options}"
+    fi
+
+    echo "Applied system locale and keyboard settings."
+}
+
+main() {
+    [[ $# -ge 1 ]] || die "usage: kanso-locale-helper <generate|apply-system> [args...]"
+    local sub="$1"
+    shift
+    case "${sub}" in
+        generate)
+            cmd_generate "$@"
+            ;;
+        apply-system)
+            cmd_apply_system "$@"
+            ;;
+        *)
+            die "unknown subcommand: ${sub}"
+            ;;
+    esac
+}
+
+main "$@"

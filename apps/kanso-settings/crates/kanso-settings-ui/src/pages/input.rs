@@ -6,13 +6,14 @@ use gtk::cairo::{Context, FontSlant, FontWeight, LineCap, LineJoin, LinearGradie
 use gtk::gdk::{EventMask, RGBA};
 use gtk::glib::{self, SourceId};
 use gtk::prelude::*;
-use gtk::{Align, Box as GtkBox, Button, DrawingArea, Entry, Label, Orientation, Switch};
+use gtk::{Align, Box as GtkBox, Button, DrawingArea, Label, Orientation, Switch};
 use kanso_settings_core::history::UndoStack;
 use kanso_settings_core::input::{
     apply_input_config, eval_mouse_curve, linear_ramp_speed_multiplier, load_input_config,
     sample_mouse_curve_for_plot, AccelProfile, InputConfig, LivePointerReadout, MouseAccelCurve,
     PointerVelocityTracker, WayfireCursorProbe,
 };
+use kanso_settings_core::language::load_language_config;
 use kanso_settings_core::paths::KansoPaths;
 use std::cell::{Cell, RefCell};
 use std::f64::consts::FRAC_PI_2;
@@ -49,11 +50,10 @@ struct InputHandles {
     tp_drag: Switch,
     tp_dwt: Switch,
 
-    kb_layout: Entry,
-    kb_variant: Entry,
     kb_delay: EditableSlider,
     kb_rate: EditableSlider,
     kb_numlock: Switch,
+    kb_lang_summary: Label,
 }
 
 pub fn build_input_page(paths: KansoPaths) -> BuiltPage {
@@ -545,7 +545,7 @@ pub fn build_input_page(paths: KansoPaths) -> BuiltPage {
     // ── Card 3: Keyboard ────────────────────────────────────────────────────
     let kb_card = make_card(
         "Keyboard",
-        Some("Key repeat timing, XKB layout/variant, and startup NumLock state."),
+        Some("Key repeat timing, startup NumLock state, and quick access to keyboard layouts."),
     );
 
     let kb_delay = EditableSlider::add_row(
@@ -579,31 +579,28 @@ pub fn build_input_page(paths: KansoPaths) -> BuiltPage {
         initial.kb_numlock_default_state,
     );
 
-    let (layout_row, layout_ctrl) = make_setting_row(
-        "XKB Layout",
-        "Comma-separated keyboard layouts (e.g. 'us' or 'us,de').",
+    let lang_cfg_summary = format_kb_language_summary(&paths);
+    let (lang_row, lang_ctrl) = make_setting_row(
+        "Keyboard Layouts & Switching",
+        "Manage input sources, variants, and language switching shortcuts in Language & Region.",
     );
-    let kb_layout = Entry::new();
-    kb_layout.set_width_chars(20);
-    kb_layout.set_text(&initial.xkb_layout);
-    layout_ctrl.pack_start(&kb_layout, false, false, 0);
-    kb_card.pack_start(&layout_row, false, false, 0);
-
-    let (var_row, var_ctrl) = make_setting_row(
-        "XKB Variant",
-        "Optional layout variant (e.g. 'dvorak', 'colemak', or blank).",
-    );
-    let kb_variant = Entry::new();
-    kb_variant.set_width_chars(20);
-    kb_variant.set_text(&initial.xkb_variant);
-    var_ctrl.pack_start(&kb_variant, false, false, 0);
-    kb_card.pack_start(&var_row, false, false, 0);
-
-    let kb_footer = GtkBox::new(Orientation::Horizontal, 8);
-    let apply_kb_btn = Button::with_label("Apply Keyboard Layout");
-    apply_kb_btn.style_context().add_class("kanso-btn-primary");
-    kb_footer.pack_end(&apply_kb_btn, false, false, 0);
-    kb_card.pack_start(&kb_footer, false, false, 0);
+    let kb_lang_summary = Label::new(Some(&lang_cfg_summary));
+    kb_lang_summary
+        .style_context()
+        .add_class("kanso-caption-strong");
+    kb_lang_summary
+        .style_context()
+        .add_class("kanso-value-badge");
+    let open_lang_btn = Button::with_label("Configure…");
+    open_lang_btn
+        .style_context()
+        .add_class("kanso-btn-secondary");
+    open_lang_btn.connect_clicked(|_| {
+        crate::window::navigate_to_page("language#keyboard");
+    });
+    lang_ctrl.pack_start(&kb_lang_summary, false, false, 0);
+    lang_ctrl.pack_start(&open_lang_btn, false, false, 0);
+    kb_card.pack_start(&lang_row, false, false, 0);
     body.pack_start(&kb_card, false, false, 0);
 
     let handles = Rc::new(InputHandles {
@@ -623,12 +620,19 @@ pub fn build_input_page(paths: KansoPaths) -> BuiltPage {
         tp_natural,
         tp_drag,
         tp_dwt,
-        kb_layout,
-        kb_variant,
         kb_delay,
         kb_rate,
         kb_numlock,
+        kb_lang_summary,
     });
+
+    {
+        let paths_map = paths.clone();
+        let summary_lbl = handles.kb_lang_summary.clone();
+        container.connect_map(move |_| {
+            summary_lbl.set_text(&format_kb_language_summary(&paths_map));
+        });
+    }
 
     type RestoreInputFn = Rc<dyn Fn(InputConfig, &str)>;
     let restore_input: RestoreInputFn = {
@@ -917,23 +921,6 @@ pub fn build_input_page(paths: KansoPaths) -> BuiltPage {
         |c, b| c.kb_numlock_default_state = b,
     );
 
-    // Wire Apply Keyboard Layout button
-    {
-        let handles = handles.clone();
-        let state = state.clone();
-        let schedule = schedule_live_apply.clone();
-        let record = record_history_now.clone();
-        apply_kb_btn.connect_clicked(move |_| {
-            {
-                let mut cfg = state.borrow_mut();
-                cfg.xkb_layout = handles.kb_layout.text().trim().to_string();
-                cfg.xkb_variant = handles.kb_variant.text().trim().to_string();
-            }
-            schedule();
-            record();
-        });
-    }
-
     // Wire Reset Input Defaults
     {
         let handles = handles.clone();
@@ -971,6 +958,9 @@ pub fn build_input_page(paths: KansoPaths) -> BuiltPage {
             let reloaded = load_input_config(&paths);
             *state.borrow_mut() = reloaded.clone();
             sync_widgets(&handles, &reloaded, &suppress);
+            handles
+                .kb_lang_summary
+                .set_text(&format_kb_language_summary(&paths));
             history.borrow_mut().reset(reloaded);
             refresh_undo_buttons();
         })
@@ -1446,10 +1436,23 @@ fn sync_widgets(h: &InputHandles, cfg: &InputConfig, suppress: &Rc<Cell<bool>>) 
     h.tp_drag.set_active(cfg.tap_and_drag);
     h.tp_dwt.set_active(cfg.disable_touchpad_while_typing);
 
-    h.kb_layout.set_text(&cfg.xkb_layout);
-    h.kb_variant.set_text(&cfg.xkb_variant);
     h.kb_delay.set_value_quiet(cfg.kb_repeat_delay as f64);
     h.kb_rate.set_value_quiet(cfg.kb_repeat_rate as f64);
     h.kb_numlock.set_active(cfg.kb_numlock_default_state);
     suppress.set(false);
+}
+
+fn format_kb_language_summary(paths: &KansoPaths) -> String {
+    let lang = load_language_config(paths);
+    let layouts: Vec<String> = lang
+        .keyboard_layouts
+        .iter()
+        .map(|l| l.short_badge())
+        .collect();
+    let shortcut = lang.switch_shortcut.display_label();
+    if lang.keyboard_layouts.len() > 1 {
+        format!("{} · {}", layouts.join(", "), shortcut)
+    } else {
+        layouts.join(", ")
+    }
 }

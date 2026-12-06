@@ -849,11 +849,6 @@ pub fn apply_input_config(
 ) -> io::Result<Vec<String>> {
     let mut actions = Vec::new();
     let cursor_sz = cfg.cursor_size.clamp(16, 64);
-    let layout = if cfg.xkb_layout.trim().is_empty() {
-        "us"
-    } else {
-        cfg.xkb_layout.trim()
-    };
 
     let wf_path = paths.wayfire_ini();
     let existing_wf = fs::read_to_string(&wf_path).unwrap_or_default();
@@ -902,11 +897,6 @@ pub fn apply_input_config(
         (
             "disable_touchpad_while_typing".to_string(),
             cfg.disable_touchpad_while_typing.to_string(),
-        ),
-        ("xkb_layout".to_string(), layout.to_string()),
-        (
-            "xkb_variant".to_string(),
-            cfg.xkb_variant.trim().to_string(),
         ),
         (
             "kb_repeat_delay".to_string(),

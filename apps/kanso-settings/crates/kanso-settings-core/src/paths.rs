@@ -65,10 +65,68 @@ impl KansoPaths {
         self.kanso_dir().join("fonts.ini")
     }
 
+    pub fn language_ini(&self) -> PathBuf {
+        self.kanso_dir().join("language.ini")
+    }
+
+    pub fn user_locale_conf(&self) -> PathBuf {
+        self.config_dir().join("locale.conf")
+    }
+
     pub fn freetype_env_conf(&self) -> PathBuf {
         self.config_dir()
             .join("environment.d")
             .join("60-kanso-fonts.conf")
+    }
+
+    pub fn locale_env_conf(&self) -> PathBuf {
+        self.config_dir()
+            .join("environment.d")
+            .join("65-kanso-locale.conf")
+    }
+
+    pub fn system_locale_conf(&self) -> PathBuf {
+        self.sys_root.join("etc").join("locale.conf")
+    }
+
+    pub fn system_locale_gen(&self) -> PathBuf {
+        self.sys_root.join("etc").join("locale.gen")
+    }
+
+    pub fn i18n_supported(&self) -> PathBuf {
+        self.sys_root
+            .join("usr")
+            .join("share")
+            .join("i18n")
+            .join("SUPPORTED")
+    }
+
+    pub fn i18n_locales_dir(&self) -> PathBuf {
+        self.sys_root
+            .join("usr")
+            .join("share")
+            .join("i18n")
+            .join("locales")
+    }
+
+    pub fn xkb_evdev_xml(&self) -> PathBuf {
+        self.sys_root
+            .join("usr")
+            .join("share")
+            .join("X11")
+            .join("xkb")
+            .join("rules")
+            .join("evdev.xml")
+    }
+
+    pub fn xkb_evdev_lst(&self) -> PathBuf {
+        self.sys_root
+            .join("usr")
+            .join("share")
+            .join("X11")
+            .join("xkb")
+            .join("rules")
+            .join("evdev.lst")
     }
 
     pub fn kanshi_config(&self) -> PathBuf {

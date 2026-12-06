@@ -1,7 +1,7 @@
 use crate::glint::{self, GlintOptions};
 use crate::pages::{
-    appearance, displays, fonts, input, scroll_to_widget, taskbar, updates, utility, wallpaper,
-    BuiltPage, MAIN_WINDOW_TITLE,
+    appearance, displays, fonts, input, language, scroll_to_widget, taskbar, updates, utility,
+    wallpaper, BuiltPage, MAIN_WINDOW_TITLE,
 };
 use crate::style;
 use gtk::gdk::{self, ModifierType};
@@ -286,6 +286,18 @@ struct UiActivationState {
 
 thread_local! {
     static ACTIVE_UI_STATE: RefCell<Option<UiActivationState>> = const { RefCell::new(None) };
+}
+
+/// Navigates the active Kanso Settings window to `<page>` or `<page>#<anchor>` with optional glint.
+pub fn navigate_to_page(target: &str) {
+    let target = target.to_string();
+    ACTIVE_UI_STATE.with(|slot| {
+        if let Some(state) = slot.borrow().as_ref() {
+            if let Some(handle) = state.active_window.borrow().as_ref() {
+                handle.show_and_present(Some(&target));
+            }
+        }
+    });
 }
 
 pub fn launch_gui(paths: KansoPaths, opts: LaunchOptions) -> ExitCode {
@@ -584,6 +596,7 @@ fn build_page_by_id(
         "taskbar" => Some(taskbar::build_taskbar_page(paths.clone())),
         "displays" => Some(displays::build_displays_page(paths.clone())),
         "input" => Some(input::build_input_page(paths.clone())),
+        "language" => Some(language::build_language_page(paths.clone())),
         "updates" => Some(updates::build_updates_page(paths.clone())),
         other => UTILITY_CATEGORIES
             .iter()
@@ -745,6 +758,14 @@ fn build_main_window(
     add_section_header(&nav_list, "SYSTEM");
     add_category_row(
         &nav_list,
+        "language",
+        "Language & Region",
+        "preferences-desktop-locale-symbolic",
+        &mut page_rows,
+        &mut row_to_page,
+    );
+    add_category_row(
+        &nav_list,
         "updates",
         "System Updates",
         "software-update-available-symbolic",
@@ -829,7 +850,14 @@ fn build_main_window(
     {
         let pages = pages.clone();
         let active_page = active_page.clone();
-        window.connect_key_press_event(move |_, event| {
+        window.connect_key_press_event(move |win, event| {
+            // Do not hijack keys while a custom shortcut recorder button is actively capturing.
+            if let Some(focused) = win.focused_widget() {
+                if focused.style_context().has_class("kanso-recording") {
+                    return glib::Propagation::Proceed;
+                }
+            }
+
             let mask = ModifierType::CONTROL_MASK
                 | ModifierType::SHIFT_MASK
                 | ModifierType::MOD1_MASK

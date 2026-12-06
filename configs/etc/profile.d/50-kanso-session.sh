@@ -4,7 +4,8 @@
 
 for _env_file in \
     /etc/environment.d/50-kanso.conf \
-    "${XDG_CONFIG_HOME:-${HOME}/.config}/environment.d/60-kanso-fonts.conf"; do
+    "${XDG_CONFIG_HOME:-${HOME}/.config}/environment.d/60-kanso-fonts.conf" \
+    "${XDG_CONFIG_HOME:-${HOME}/.config}/environment.d/65-kanso-locale.conf"; do
     if [ -f "${_env_file}" ]; then
         while IFS='=' read -r _k _v; do
             case "${_k}" in

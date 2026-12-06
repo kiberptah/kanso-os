@@ -6,6 +6,7 @@ pub mod history;
 pub mod ini;
 pub mod input;
 pub mod instance;
+pub mod language;
 pub mod paths;
 pub mod taskbar;
 pub mod tools;

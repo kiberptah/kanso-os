@@ -20,6 +20,12 @@ use kanso_settings_core::input::{apply_input_config, load_input_config, MouseAcc
 use kanso_settings_core::instance::{
     send_instance_command, spawn_detached_daemon, ActivateRequest,
 };
+use kanso_settings_core::language::{
+    apply_language_config, cycle_wayfire_keyboard_layout, discover_generated_locales,
+    is_valid_locale_token, load_language_config, normalize_locale_key,
+    query_wayfire_keyboard_state, KeyboardLayoutEntry, LayoutSwitchShortcut, MeasurementOverride,
+    PaperOverride, MAX_XKB_LAYOUTS,
+};
 use kanso_settings_core::paths::KansoPaths;
 use kanso_settings_core::taskbar::{
     apply_taskbar_config_with_restart, load_taskbar_config, TaskbarEdge, TaskbarLayer,
@@ -261,6 +267,53 @@ enum Commands {
         auto_scale: bool,
     },
 
+    /// Headless language, regional format, keyboard layout, and layout switching configuration
+    Language {
+        /// Plan mutations without modifying any files
+        #[arg(long)]
+        dry_run: bool,
+
+        /// Print current language, regional format, keyboard layouts, and active switching shortcut
+        #[arg(long)]
+        list: bool,
+
+        /// Emit machine-readable JSON output (with --list)
+        #[arg(long)]
+        json: bool,
+
+        /// Set primary display language locale (e.g. en_US.UTF-8, uk_UA.UTF-8, de_DE.UTF-8)
+        #[arg(long)]
+        display: Option<String>,
+
+        /// Set regional formats locale (e.g. en_GB.UTF-8, de_DE.UTF-8, or "auto" to match display language)
+        #[arg(long)]
+        formats: Option<String>,
+
+        /// Override measurement units (region, metric, imperial)
+        #[arg(long)]
+        measurement: Option<String>,
+
+        /// Override default paper size (region, a4, letter)
+        #[arg(long)]
+        paper: Option<String>,
+
+        /// Comma-separated keyboard layouts (e.g. "us,ua(phonetic),de")
+        #[arg(long)]
+        layouts: Option<String>,
+
+        /// Language switching shortcut (super+space, alt+shift, ctrl+shift, ctrl+space, caps, none, grp:..., or custom:<super> KEY_GRAVE)
+        #[arg(long)]
+        shortcut: Option<String>,
+
+        /// Switch the live Wayfire keyboard layout to the next layout immediately
+        #[arg(long)]
+        next_layout: bool,
+
+        /// Switch the live Wayfire keyboard layout to the previous layout immediately
+        #[arg(long)]
+        prev_layout: bool,
+    },
+
     /// Event-driven Wayfire IPC daemon keeping the focused window at 100% and dimming unfocused windows
     WatchOpacity,
 }
@@ -401,6 +454,32 @@ fn main() -> ExitCode {
                 dry_run,
                 auto_scale,
             } => run_displays_cli(&paths, list, json, dry_run, auto_scale),
+            Commands::Language {
+                dry_run,
+                list,
+                json,
+                display,
+                formats,
+                measurement,
+                paper,
+                layouts,
+                shortcut,
+                next_layout,
+                prev_layout,
+            } => run_language_cli(
+                &paths,
+                dry_run,
+                list,
+                json,
+                display,
+                formats,
+                measurement,
+                paper,
+                layouts,
+                shortcut,
+                next_layout,
+                prev_layout,
+            ),
             Commands::WatchOpacity => match run_opacity_watcher(&paths) {
                 Ok(()) => ExitCode::SUCCESS,
                 Err(err) => {
@@ -1055,6 +1134,214 @@ fn run_displays_cli(
                 return ExitCode::SUCCESS;
             }
             eprintln!("kanso-settings displays: {err}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_language_cli(
+    paths: &KansoPaths,
+    dry_run: bool,
+    list: bool,
+    json: bool,
+    display: Option<String>,
+    formats: Option<String>,
+    measurement: Option<String>,
+    paper: Option<String>,
+    layouts: Option<String>,
+    shortcut: Option<String>,
+    next_layout: bool,
+    prev_layout: bool,
+) -> ExitCode {
+    if next_layout || prev_layout {
+        let delta = if prev_layout { -1 } else { 1 };
+        return match cycle_wayfire_keyboard_layout(delta) {
+            Ok(state) => {
+                if json {
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&state).unwrap_or_else(|_| "{}".to_string())
+                    );
+                } else {
+                    println!("{} (index {})", state.layout, state.layout_index);
+                }
+                ExitCode::SUCCESS
+            }
+            Err(err) => {
+                eprintln!("kanso-settings language layout switch error: {err}");
+                ExitCode::FAILURE
+            }
+        };
+    }
+
+    let mut cfg = load_language_config(paths);
+    let mut mutated = false;
+
+    if let Some(disp) = display {
+        let norm = normalize_locale_key(&disp);
+        if !is_valid_locale_token(&norm) {
+            eprintln!("error: invalid --display locale '{disp}'");
+            return ExitCode::from(2);
+        }
+        cfg.preferred_languages.retain(|l| l != &norm);
+        cfg.preferred_languages.insert(0, norm);
+        mutated = true;
+    }
+
+    if let Some(fmt_raw) = formats {
+        let lower = fmt_raw.trim().to_ascii_lowercase();
+        if lower == "auto" || lower == "same" || lower == "default" {
+            cfg.formats_locale = None;
+        } else {
+            let norm = normalize_locale_key(&fmt_raw);
+            if !is_valid_locale_token(&norm) {
+                eprintln!("error: invalid --formats locale '{fmt_raw}'");
+                return ExitCode::from(2);
+            }
+            cfg.formats_locale = Some(norm);
+        }
+        mutated = true;
+    }
+
+    if let Some(meas_raw) = measurement {
+        let Some(parsed) = MeasurementOverride::parse(&meas_raw) else {
+            eprintln!(
+                "error: invalid --measurement '{meas_raw}' (expected region, metric, or imperial)"
+            );
+            return ExitCode::from(2);
+        };
+        cfg.measurement_override = parsed;
+        mutated = true;
+    }
+
+    if let Some(paper_raw) = paper {
+        let Some(parsed) = PaperOverride::parse(&paper_raw) else {
+            eprintln!("error: invalid --paper '{paper_raw}' (expected region, a4, or letter)");
+            return ExitCode::from(2);
+        };
+        cfg.paper_override = parsed;
+        mutated = true;
+    }
+
+    if let Some(layouts_raw) = layouts {
+        let mut parsed_list = Vec::new();
+        for tok in layouts_raw.split(',') {
+            if tok.trim().is_empty() {
+                continue;
+            }
+            let Some(entry) = KeyboardLayoutEntry::parse_spec(tok) else {
+                eprintln!(
+                    "error: invalid keyboard layout entry '{tok}' (expected e.g. 'us', 'ua(phonetic)', or 'us:colemak')"
+                );
+                return ExitCode::from(2);
+            };
+            if !parsed_list.contains(&entry) {
+                parsed_list.push(entry);
+            }
+        }
+        if parsed_list.is_empty() {
+            eprintln!("error: --layouts must contain at least one keyboard layout");
+            return ExitCode::from(2);
+        }
+        if parsed_list.len() > MAX_XKB_LAYOUTS {
+            eprintln!("error: at most {MAX_XKB_LAYOUTS} simultaneous XKB layouts are supported");
+            return ExitCode::from(2);
+        }
+        cfg.keyboard_layouts = parsed_list;
+        mutated = true;
+    }
+
+    if let Some(sc_raw) = shortcut {
+        let Some(parsed) = LayoutSwitchShortcut::parse_cli(&sc_raw) else {
+            eprintln!(
+                "error: invalid --shortcut '{sc_raw}' (expected super+space, alt+shift, ctrl+shift, ctrl+space, caps, none, grp:..., or custom:<super> KEY_GRAVE)"
+            );
+            return ExitCode::from(2);
+        };
+        cfg.switch_shortcut = parsed;
+        mutated = true;
+    }
+
+    if list && !mutated && !dry_run {
+        let generated = discover_generated_locales(paths);
+        let missing = cfg.missing_generated_locales(&generated);
+        let live = query_wayfire_keyboard_state();
+        if json {
+            let payload = serde_json::json!({
+                "config": cfg,
+                "missing_generated_locales": missing,
+                "live_keyboard": live,
+            });
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&payload).unwrap_or_else(|_| "{}".to_string())
+            );
+        } else {
+            println!("Display Language: {}", cfg.primary_language());
+            if cfg.preferred_languages.len() > 1 {
+                println!("Fallback Chain:   {}", cfg.language_fallback_chain());
+            }
+            println!(
+                "Regional Formats: {}{}",
+                cfg.effective_formats_locale(),
+                if cfg.formats_locale.is_none() {
+                    " (matches display)"
+                } else {
+                    ""
+                }
+            );
+            println!("Measurement:      {}", cfg.measurement_override.label());
+            println!("Paper Size:       {}", cfg.paper_override.label());
+            let lays: Vec<String> = cfg
+                .keyboard_layouts
+                .iter()
+                .map(|e| e.spec_string())
+                .collect();
+            println!("Keyboard Layouts: {}", lays.join(", "));
+            println!(
+                "Switch Shortcut:  {} ({})",
+                cfg.switch_shortcut.display_label(),
+                cfg.switch_shortcut.summary_value()
+            );
+            if let Some(kb) = live {
+                println!(
+                    "Active Layout:    {} (index {})",
+                    kb.layout, kb.layout_index
+                );
+            }
+            if !missing.is_empty() {
+                println!("Ungenerated:      {}", missing.join(", "));
+            }
+            println!("[PASS] kanso-settings language list");
+        }
+        return ExitCode::SUCCESS;
+    }
+
+    if !mutated && !dry_run {
+        eprintln!("kanso-settings language: pass --list, --dry-run, --next-layout, or mutation flags, or run `kanso-settings --page language` for GUI.");
+        return ExitCode::from(2);
+    }
+
+    match apply_language_config(paths, &cfg, dry_run) {
+        Ok(actions) => {
+            notify_daemon_reload_if_live(paths, dry_run);
+            for line in actions {
+                println!("{line}");
+            }
+            println!(
+                "[PASS] kanso-settings language {} (display={}, formats={}, layouts={}, variant='{}', shortcut={})",
+                if dry_run { "dry-run" } else { "applied" },
+                cfg.primary_language(),
+                cfg.effective_formats_locale(),
+                cfg.xkb_layout_string(),
+                cfg.xkb_variant_string(),
+                cfg.switch_shortcut.summary_value()
+            );
+            ExitCode::SUCCESS
+        }
+        Err(err) => {
+            eprintln!("error applying language config: {err}");
             ExitCode::FAILURE
         }
     }
