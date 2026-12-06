@@ -1,0 +1,1 @@
+- **Taskbar (sfwbar / kanso-settings / desktop config):** Remove the hover tooltip (`Applications (Super)`) from the Start / App Launcher button (`button#start_btn`) in `sfwbar.config` and `kanso-settings` taskbar config generation.

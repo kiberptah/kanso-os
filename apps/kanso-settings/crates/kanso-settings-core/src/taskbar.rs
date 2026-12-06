@@ -884,7 +884,6 @@ pub fn render_sfwbar_config(cfg: &TaskbarConfig) -> String {
         out.push_str("  button {\n");
         out.push_str("    style = \"start_btn\"\n");
         out.push_str("    value = \"view-app-grid-symbolic\"\n");
-        out.push_str("    tooltip = \"Applications (Super)\"\n");
         out.push_str("    action[LeftClick] = Exec(\"kanso-launcher toggle\")\n");
         out.push_str("  }\n");
     }
@@ -1982,6 +1981,22 @@ mod tests {
         assert_eq!(
             ClockDateFormat::DayMonth.label(ClockDateSeparator::Slash),
             "ddd, MMM d"
+        );
+    }
+
+    #[test]
+    fn start_button_omits_hover_tooltip() {
+        let rendered = render_sfwbar_config(&TaskbarConfig::default());
+        let start_idx = rendered
+            .find("style = \"start_btn\"")
+            .expect("start_btn block should be rendered");
+        let block_end = rendered[start_idx..]
+            .find('}')
+            .expect("start_btn block should close");
+        let start_block = &rendered[start_idx..start_idx + block_end];
+        assert!(
+            !start_block.contains("tooltip"),
+            "start_btn should not define a hover tooltip: {start_block}"
         );
     }
 }
