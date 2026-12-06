@@ -1,7 +1,15 @@
 diff -ruN a/src/gui/bar.c b/src/gui/bar.c
 --- a/src/gui/bar.c	2026-12-06 15:48:58.394805116 -0500
-+++ b/src/gui/bar.c	2026-12-06 16:54:19.907665996 -0500
-@@ -56,9 +56,82 @@
++++ b/src/gui/bar.c	2026-12-06 17:25:25.170155172 -0500
+@@ -21,6 +21,7 @@
+ #include "gui/monitor.h"
+ #include "gui/grid.h"
+ #include "gui/label.h"
++#include "gui/popup.h"
+ #include "gui/taskbarshell.h"
+ #include "gui/winpreview.h"
+ #include "util/string.h"
+@@ -56,9 +57,82 @@
  static GHashTable *bar_list;
  static gint bar_count;
  static gboolean bar_launcher_overlay_active;
@@ -84,7 +92,7 @@ diff -ruN a/src/gui/bar.c b/src/gui/bar.c
  static void bar_apply_effective_layer ( GtkWidget *self )
  {
    BarPrivate *priv;
-@@ -101,10 +174,76 @@
+@@ -101,10 +175,76 @@
        GList *child;
  
        bar_apply_effective_layer(GTK_WIDGET(val));
@@ -161,7 +169,7 @@ diff -ruN a/src/gui/bar.c b/src/gui/bar.c
        }
      }
    }
-@@ -817,7 +956,7 @@
+@@ -817,7 +957,7 @@
  
  static void bar_apply_live_thickness_all ( GtkWidget *self, gint thickness )
  {
@@ -170,7 +178,7 @@ diff -ruN a/src/gui/bar.c b/src/gui/bar.c
    gboolean vertical;
    gchar *css;
    GdkScreen *screen;
-@@ -828,7 +967,7 @@
+@@ -828,7 +968,7 @@
    icon_px = CLAMP(thickness - 16, 14, 48);
    tray_icon_px = MAX(1, (icon_px * 2 + 1) / 3);
    compact_pad = (thickness < 34) ? 2 : 4;
@@ -179,7 +187,7 @@ diff -ruN a/src/gui/bar.c b/src/gui/bar.c
  
    if(vertical)
    {
-@@ -848,7 +987,11 @@
+@@ -848,7 +988,11 @@
          "}\n"
          "window.kanso-bar button#start_btn,\n"
          "window.kanso-bar button#quick_btn {\n"
@@ -192,7 +200,7 @@ diff -ruN a/src/gui/bar.c b/src/gui/bar.c
          "}\n"
          "window.kanso-bar grid#taskbar button,\n"
          "window.kanso-bar button#taskbar_item,\n"
-@@ -856,7 +999,7 @@
+@@ -856,7 +1000,7 @@
          "  padding-left: %dpx; padding-right: %dpx;\n"
          "}\n",
          thickness, icon_px, icon_px, tray_icon_px, tray_icon_px,
@@ -201,7 +209,7 @@ diff -ruN a/src/gui/bar.c b/src/gui/bar.c
    }
    else
    {
-@@ -876,7 +1019,11 @@
+@@ -876,7 +1020,11 @@
          "}\n"
          "window.kanso-bar button#start_btn,\n"
          "window.kanso-bar button#quick_btn {\n"
@@ -214,7 +222,7 @@ diff -ruN a/src/gui/bar.c b/src/gui/bar.c
          "}\n"
          "window.kanso-bar grid#taskbar button,\n"
          "window.kanso-bar button#taskbar_item,\n"
-@@ -884,7 +1031,7 @@
+@@ -884,7 +1032,7 @@
          "  padding-top: %dpx; padding-bottom: %dpx;\n"
          "}\n",
          thickness, icon_px, icon_px, tray_icon_px, tray_icon_px,
@@ -223,14 +231,99 @@ diff -ruN a/src/gui/bar.c b/src/gui/bar.c
    }
  
    screen = gdk_screen_get_default();
-@@ -1685,6 +1832,7 @@
+@@ -1685,10 +1833,92 @@
    bar_update_resize_handle(self);
    bartooltip_attach_bar(self);
    bar_bump_geometry_gen(self);
 +  bar_sync_widget_active_states(self);
++}
++
++static gboolean bar_is_start_btn ( GtkWidget *w )
++{
++  return w && g_strcmp0(gtk_widget_get_name(w), "start_btn") == 0;
++}
++
++static gboolean bar_target_matches ( GtkWidget *bar, GtkWidget *target,
++    gboolean (*pred)(GtkWidget *) )
++{
++  GtkWidget *w;
++
++  if(!target || !pred)
++    return FALSE;
++  if(IS_BASE_WIDGET(target) && pred(base_widget_get_child(target)))
++    return TRUE;
++  for(w = target; w && w != bar; w = gtk_widget_get_parent(w))
++  {
++    if(pred(w))
++      return TRUE;
++  }
++  return FALSE;
++}
++
++static void bar_spawn_dismiss_cmd ( const gchar *const *argv )
++{
++  g_spawn_async(NULL, (gchar **)argv, NULL,
++      G_SPAWN_SEARCH_PATH | G_SPAWN_STDOUT_TO_DEV_NULL |
++      G_SPAWN_STDERR_TO_DEV_NULL,
++      NULL, NULL, NULL, NULL);
++}
++
++static void bar_capture_pressed_cb ( GtkGestureMultiPress *gesture,
++    gint n_press, gdouble x, gdouble y, GtkWidget *self )
++{
++  GdkEventSequence *seq;
++  const GdkEvent *ev;
++  GtkWidget *target;
++  guint button;
++
++  (void)n_press;
++  (void)x;
++  (void)y;
++
++  if(!self || !IS_BAR(self))
++    return;
++
++  seq = gtk_gesture_get_last_updated_sequence(GTK_GESTURE(gesture));
++  ev = gtk_gesture_get_last_event(GTK_GESTURE(gesture), seq);
++  target = ev ? gtk_get_event_widget((GdkEvent *)ev) : NULL;
++  button = gtk_gesture_single_get_current_button(GTK_GESTURE_SINGLE(gesture));
++
++  /* Dismiss any open sfwbar widget popup (e.g. XCal calendar) unless
++   * left-clicking the popup's own trigger widget (which toggles it). */
++  popup_popdown_all_except((button == 1) ? target : NULL);
++
++  /* Dismiss Notification Center unless left-clicking the notifications button. */
++  if(bar_notifications_active &&
++      !(button == 1 && bar_target_matches(self, target, bar_is_notifications_btn)))
++  {
++    static const gchar *const argv[] = { "swaync-client", "-cp", "-sw", NULL };
++    bar_spawn_dismiss_cmd(argv);
++  }
++
++  /* Dismiss kanso-launcher unless left-clicking the Start button. */
++  if(bar_launcher_overlay_active &&
++      !(button == 1 && bar_target_matches(self, target, bar_is_start_btn)))
++  {
++    static const gchar *const argv[] = { "kanso-launcher", "hide", NULL };
++    bar_spawn_dismiss_cmd(argv);
++  }
  }
  
  static void bar_init ( Bar *self )
+ {
++  GtkGesture *gesture;
++
++  gesture = gtk_gesture_multi_press_new(GTK_WIDGET(self));
++  gtk_gesture_single_set_button(GTK_GESTURE_SINGLE(gesture), 0);
++  gtk_event_controller_set_propagation_phase(GTK_EVENT_CONTROLLER(gesture),
++      GTK_PHASE_CAPTURE);
++  g_signal_connect(gesture, "pressed", G_CALLBACK(bar_capture_pressed_cb),
++      self);
++  g_object_set_data_full(G_OBJECT(self), "kanso-dismiss-gesture", gesture,
++      g_object_unref);
+ }
+ 
+ static void bar_margin_update ( GtkWidget *self, gint margin )
 diff -ruN a/src/gui/bar.h b/src/gui/bar.h
 --- a/src/gui/bar.h	2026-12-06 15:48:58.395205607 -0500
 +++ b/src/gui/bar.h	2026-12-06 16:30:24.193229618 -0500
@@ -736,7 +829,7 @@ diff -ruN a/src/gui/menu.c b/src/gui/menu.c
    g_signal_handlers_disconnect_by_func(G_OBJECT(widget),
 diff -ruN a/src/gui/popup.c b/src/gui/popup.c
 --- a/src/gui/popup.c	2026-12-06 15:48:58.366476501 -0500
-+++ b/src/gui/popup.c	2026-12-06 16:00:19.223906298 -0500
++++ b/src/gui/popup.c	2026-12-06 17:25:25.121154239 -0500
 @@ -65,6 +65,67 @@
    }
  }
@@ -813,7 +906,38 @@ diff -ruN a/src/gui/popup.c b/src/gui/popup.c
    gtk_widget_hide(widget);
    if( (seat=g_object_get_data(G_OBJECT(widget), "seat")) )
        gdk_seat_ungrab(seat);
-@@ -180,7 +242,11 @@
+@@ -94,6 +156,30 @@
+       popup_popdown(popup);
+ }
+ 
++void popup_popdown_all_except ( GtkWidget *source_widget )
++{
++  GHashTableIter iter;
++  GtkWidget *popup;
++
++  if(!popup_list)
++    return;
++
++  g_hash_table_iter_init(&iter, popup_list);
++  while(g_hash_table_iter_next(&iter, NULL, (gpointer *)&popup))
++  {
++    GtkWidget *parent;
++
++    if(!gtk_widget_get_visible(popup))
++      continue;
++    parent = g_object_get_data(G_OBJECT(popup), "parent");
++    if(source_widget && parent &&
++        (source_widget == parent ||
++         gtk_widget_is_ancestor(source_widget, parent)))
++      continue;
++    popup_popdown(popup);
++  }
++}
++
+ static gboolean popup_button_cb ( GtkWidget *widget, GdkEventButton *ev,
+     void *d )
+ {
+@@ -180,7 +266,11 @@
    }
  
    if(gtk_widget_get_visible(popup))
@@ -825,7 +949,7 @@ diff -ruN a/src/gui/popup.c b/src/gui/popup.c
  
    css_widget_cascade(child, NULL);
    gtk_widget_unrealize(popup);
-@@ -213,6 +279,7 @@
+@@ -213,6 +303,7 @@
        GDK_ANCHOR_FLIP_X | GDK_ANCHOR_FLIP_Y |
        GDK_ANCHOR_SLIDE_X | GDK_ANCHOR_SLIDE_Y, 0, 0);
    css_widget_cascade(popup, NULL);
@@ -833,7 +957,7 @@ diff -ruN a/src/gui/popup.c b/src/gui/popup.c
    if(!gtk_widget_get_mapped(popup))
      gtk_widget_show(popup);
  
-@@ -271,10 +338,12 @@
+@@ -271,10 +362,12 @@
    g_object_set_data(G_OBJECT(self), "width", GINT_TO_POINTER(req.width));
    g_object_set_data(G_OBJECT(self), "height", GINT_TO_POINTER(req.height));
  
@@ -846,7 +970,7 @@ diff -ruN a/src/gui/popup.c b/src/gui/popup.c
    g_idle_add((GSourceFunc)popup_resize, gtk_bin_get_child(GTK_BIN(self)));
  }
  
-@@ -305,6 +374,7 @@
+@@ -305,6 +398,7 @@
        win);
    g_signal_connect(win, "window-state-event", G_CALLBACK(popup_state_cb),
        NULL);
@@ -854,6 +978,16 @@ diff -ruN a/src/gui/popup.c b/src/gui/popup.c
    g_signal_connect(grid, "size-allocate", G_CALLBACK(popup_size_allocate_cb),
        win);
  
+diff -ruN a/src/gui/popup.h b/src/gui/popup.h
+--- a/src/gui/popup.h	2026-03-18 03:53:36.000000000 -0400
++++ b/src/gui/popup.h	2026-12-06 17:25:25.094153725 -0500
+@@ -18,5 +18,6 @@
+ void popup_show ( GtkWidget *parent, GtkWidget *popup, GdkSeat *seat );
+ void popup_get_gravity ( GtkWidget *widget, GdkGravity *, GdkGravity * );
+ void popup_popdown_autoclose ( void );
++void popup_popdown_all_except ( GtkWidget *source_widget );
+ 
+ #endif
 diff -ruN a/src/ipc/wayfire-workspaces.c b/src/ipc/wayfire-workspaces.c
 --- a/src/ipc/wayfire-workspaces.c	2026-12-06 15:48:58.395358762 -0500
 +++ b/src/ipc/wayfire-workspaces.c	2026-12-06 16:30:24.271230980 -0500

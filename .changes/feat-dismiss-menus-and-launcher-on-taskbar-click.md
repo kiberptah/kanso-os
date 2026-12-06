@@ -1,0 +1,1 @@
+- feat(sfwbar): clicking anywhere on the taskbar automatically closes any open widget popup (such as the Calendar `XCal`), Notification Center (`swaync`), or `kanso-launcher` without interfering with left-clicking each widget's own toggle button.
