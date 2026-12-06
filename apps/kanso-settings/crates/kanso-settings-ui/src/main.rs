@@ -301,9 +301,13 @@ enum Commands {
         #[arg(long)]
         layouts: Option<String>,
 
-        /// Language switching shortcut (super+space, alt+shift, ctrl+shift, ctrl+space, caps, none, grp:..., or custom:<super> KEY_GRAVE)
+        /// Language switching shortcut (super+space, alt+shift, ctrl+shift, ctrl+alt, ctrl+space, caps, none, grp:..., or custom:<super> KEY_GRAVE)
         #[arg(long)]
         shortcut: Option<String>,
+
+        /// Switch modifier-only shortcuts (Ctrl+Shift, Alt+Shift, Ctrl+Alt) on key release to ignore app combos (true/false)
+        #[arg(long)]
+        switch_on_release: Option<bool>,
 
         /// Switch the live Wayfire keyboard layout to the next layout immediately
         #[arg(long)]
@@ -464,6 +468,7 @@ fn main() -> ExitCode {
                 paper,
                 layouts,
                 shortcut,
+                switch_on_release,
                 next_layout,
                 prev_layout,
             } => run_language_cli(
@@ -477,6 +482,7 @@ fn main() -> ExitCode {
                 paper,
                 layouts,
                 shortcut,
+                switch_on_release,
                 next_layout,
                 prev_layout,
             ),
@@ -1151,6 +1157,7 @@ fn run_language_cli(
     paper: Option<String>,
     layouts: Option<String>,
     shortcut: Option<String>,
+    switch_on_release: Option<bool>,
     next_layout: bool,
     prev_layout: bool,
 ) -> ExitCode {
@@ -1255,11 +1262,16 @@ fn run_language_cli(
     if let Some(sc_raw) = shortcut {
         let Some(parsed) = LayoutSwitchShortcut::parse_cli(&sc_raw) else {
             eprintln!(
-                "error: invalid --shortcut '{sc_raw}' (expected super+space, alt+shift, ctrl+shift, ctrl+space, caps, none, grp:..., or custom:<super> KEY_GRAVE)"
+                "error: invalid --shortcut '{sc_raw}' (expected super+space, alt+shift, ctrl+shift, ctrl+alt, ctrl+space, caps, none, grp:..., or custom:<super> KEY_GRAVE)"
             );
             return ExitCode::from(2);
         };
         cfg.switch_shortcut = parsed;
+        mutated = true;
+    }
+
+    if let Some(rel) = switch_on_release {
+        cfg.switch_on_release = rel;
         mutated = true;
     }
 
@@ -1304,6 +1316,17 @@ fn run_language_cli(
                 cfg.switch_shortcut.display_label(),
                 cfg.switch_shortcut.summary_value()
             );
+            let rel_note = if let Some(b) = cfg
+                .switch_shortcut
+                .active_release_binding(cfg.switch_on_release)
+            {
+                format!("on (active via Wayfire `{b}`)")
+            } else if cfg.switch_on_release {
+                "on (applies to Ctrl+Shift, Alt+Shift, Ctrl+Alt)".to_string()
+            } else {
+                "off (XKB press mode)".to_string()
+            };
+            println!("Switch on Release: {rel_note}");
             if let Some(kb) = live {
                 println!(
                     "Active Layout:    {} (index {})",
@@ -1330,13 +1353,14 @@ fn run_language_cli(
                 println!("{line}");
             }
             println!(
-                "[PASS] kanso-settings language {} (display={}, formats={}, layouts={}, variant='{}', shortcut={})",
+                "[PASS] kanso-settings language {} (display={}, formats={}, layouts={}, variant='{}', shortcut={}, switch_on_release={})",
                 if dry_run { "dry-run" } else { "applied" },
                 cfg.primary_language(),
                 cfg.effective_formats_locale(),
                 cfg.xkb_layout_string(),
                 cfg.xkb_variant_string(),
-                cfg.switch_shortcut.summary_value()
+                cfg.switch_shortcut.summary_value(),
+                cfg.switch_on_release
             );
             ExitCode::SUCCESS
         }

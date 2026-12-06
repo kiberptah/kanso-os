@@ -1339,6 +1339,30 @@ pub fn build_language_page(paths: KansoPaths) -> BuiltPage {
     conflict_lbl.set_no_show_all(true);
     shortcut_card.pack_start(&conflict_lbl, false, false, 0);
 
+    add_card_separator(&shortcut_card);
+
+    // Switch on Key Release toggle (ON by default) — ignores app combos like Ctrl+Shift+T
+    let (release_row, release_ctrl) = make_setting_row(
+        "Switch on Key Release (Ignore App Shortcuts)",
+        "Wait until modifier keys are released before switching so app combos like Ctrl+Shift+T or Alt+Shift+Tab don't switch layouts. Applies to Ctrl+Shift, Alt+Shift, and Ctrl+Alt.",
+    );
+    let switch_on_release_sw = Switch::new();
+    switch_on_release_sw.set_active(initial.switch_on_release);
+    release_ctrl.pack_start(&switch_on_release_sw, false, false, 0);
+    shortcut_card.pack_start(&release_row, false, false, 0);
+
+    let release_mode_hint_lbl = Label::new(None);
+    release_mode_hint_lbl.set_halign(Align::Start);
+    release_mode_hint_lbl.set_xalign(0.0);
+    release_mode_hint_lbl.set_line_wrap(true);
+    release_mode_hint_lbl
+        .style_context()
+        .add_class("kanso-caption");
+    release_mode_hint_lbl
+        .style_context()
+        .add_class("kanso-muted");
+    shortcut_card.pack_start(&release_mode_hint_lbl, false, false, 0);
+
     body.pack_start(&shortcut_card, false, false, 0);
 
     // ── Card 4: Regional Formats ────────────────────────────────────────────
@@ -1466,6 +1490,8 @@ pub fn build_language_page(paths: KansoPaths) -> BuiltPage {
         let custom_caps_box = custom_caps_box.clone();
         let clear_custom_btn = clear_custom_btn.clone();
         let conflict_lbl = conflict_lbl.clone();
+        let switch_on_release_sw = switch_on_release_sw.clone();
+        let release_mode_hint_lbl = release_mode_hint_lbl.clone();
         let formats_same_sw = formats_same_sw.clone();
         let region_picker = region_picker.clone();
         let meas_dd = meas_dd.clone();
@@ -1823,9 +1849,42 @@ pub fn build_language_page(paths: KansoPaths) -> BuiltPage {
                     custom_caps_box.pack_start(&none_lbl, false, false, 0);
                     custom_caps_box.show_all();
                     clear_custom_btn.hide();
-                    conflict_lbl.hide();
+
+                    if let Some(rel_binding) = cfg
+                        .switch_shortcut
+                        .active_release_binding(cfg.switch_on_release)
+                    {
+                        let wf_text = fs::read_to_string(paths.wayfire_ini()).unwrap_or_default();
+                        if let Some(conflict) = find_wayfire_binding_conflict(&wf_text, rel_binding)
+                        {
+                            conflict_lbl.set_text(&format!(
+                                "Warning: `{rel_binding}` is also bound to `{conflict}` in wayfire.ini."
+                            ));
+                            conflict_lbl.show();
+                        } else {
+                            conflict_lbl.hide();
+                        }
+                    } else {
+                        conflict_lbl.hide();
+                    }
                 }
             }
+
+            switch_on_release_sw.set_active(cfg.switch_on_release);
+            let release_hint = if cfg.switch_shortcut.supports_release_only() {
+                if cfg.switch_on_release {
+                    "Active — tapping alone switches on release; app combos like Ctrl+Shift+T, Ctrl+Shift+Click, or Alt+Shift+Tab are ignored."
+                } else {
+                    "Off — switching triggers immediately on key press via XKB."
+                }
+            } else if cfg.switch_shortcut.is_key_based_xkb() {
+                "Not needed for key-based shortcuts — active automatically when Ctrl+Shift, Alt+Shift, or Ctrl+Alt is selected."
+            } else if matches!(cfg.switch_shortcut, LayoutSwitchShortcut::Xkb(_)) {
+                "This side-specific XKB toggle fires on press; choose Ctrl+Shift, Alt+Shift, or Ctrl+Alt for release-only switching."
+            } else {
+                "Applies automatically when Ctrl+Shift, Alt+Shift, or Ctrl+Alt is selected."
+            };
+            release_mode_hint_lbl.set_text(release_hint);
 
             // 4. Sync Regional Formats controls & live preview
             let same_as_display = cfg.formats_locale.is_none();
@@ -2218,6 +2277,34 @@ pub fn build_language_page(paths: KansoPaths) -> BuiltPage {
                 true,
                 false,
             );
+        });
+    }
+
+    // 6b. Switch on Key Release (Ignore App Shortcuts) toggle
+    {
+        let state = state.clone();
+        let suppress = suppress.clone();
+        let commit_change = commit_change.clone();
+        switch_on_release_sw.connect_state_set(move |_, active| {
+            if !suppress.get() {
+                let mut next = state.borrow().clone();
+                if next.switch_on_release != active {
+                    next.switch_on_release = active;
+                    let msg = if active {
+                        if next.switch_shortcut.supports_release_only() {
+                            "Enabled switch on key release (app shortcuts like Ctrl+Shift+T are now ignored)."
+                        } else {
+                            "Enabled switch on key release for modifier-only shortcuts."
+                        }
+                    } else if next.switch_shortcut.supports_release_only() {
+                        "Disabled switch on key release (switching now fires on press via XKB)."
+                    } else {
+                        "Disabled switch on key release for modifier-only shortcuts."
+                    };
+                    commit_change(next, msg, true, false);
+                }
+            }
+            glib::Propagation::Proceed
         });
     }
 

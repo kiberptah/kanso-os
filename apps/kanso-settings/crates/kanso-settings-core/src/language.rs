@@ -79,6 +79,13 @@ pub const XKB_SWITCH_PRESETS: &[XkbSwitchPreset] = &[
         featured: false,
     },
     XkbSwitchPreset {
+        option: "grp:ctrl_alt_toggle",
+        label: "Ctrl + Alt",
+        keys: &["Ctrl", "Alt"],
+        description: "Ctrl + Alt modifiers",
+        featured: false,
+    },
+    XkbSwitchPreset {
         option: "grp:shifts_toggle",
         label: "Both Shifts",
         keys: &["L Shift", "R Shift"],
@@ -188,6 +195,27 @@ pub const XKB_SWITCH_PRESETS: &[XkbSwitchPreset] = &[
 pub fn find_xkb_switch_preset(opt: &str) -> Option<&'static XkbSwitchPreset> {
     let trimmed = opt.trim();
     XKB_SWITCH_PRESETS.iter().find(|p| p.option == trimmed)
+}
+
+/// Maps XKB modifier-only `grp:*` options to their Wayfire release-only `[command]` activator
+/// equivalents so shortcuts like `Ctrl+Shift+T` or `Alt+Shift+Tab` never trigger a layout switch.
+pub fn xkb_opt_to_release_binding(opt: &str) -> Option<&'static str> {
+    match opt.trim() {
+        "grp:ctrl_shift_toggle" => Some("<ctrl> <shift>"),
+        "grp:alt_shift_toggle" => Some("<alt> <shift>"),
+        "grp:ctrl_alt_toggle" => Some("<ctrl> <alt>"),
+        _ => None,
+    }
+}
+
+/// Reverse-maps a Wayfire modifier-only layout switch binding back to its canonical XKB preset.
+pub fn release_binding_to_xkb_opt(binding: &str) -> Option<&'static str> {
+    match normalize_wayfire_chord(binding).as_str() {
+        "<ctrl> <shift>" => Some("grp:ctrl_shift_toggle"),
+        "<alt> <shift>" => Some("grp:alt_shift_toggle"),
+        "<ctrl> <alt>" => Some("grp:ctrl_alt_toggle"),
+        _ => None,
+    }
 }
 
 /// Optional measurement unit override independent of regional format locale.
@@ -364,6 +392,7 @@ impl LayoutSwitchShortcut {
             "super+space" | "win+space" | "win-space" | "super-space" => "grp:win_space_toggle",
             "alt+shift" | "alt-shift" => "grp:alt_shift_toggle",
             "ctrl+shift" | "ctrl-shift" => "grp:ctrl_shift_toggle",
+            "ctrl+alt" | "ctrl-alt" | "alt+ctrl" | "alt-ctrl" => "grp:ctrl_alt_toggle",
             "ctrl+space" | "ctrl-space" => "grp:ctrl_space_toggle",
             "alt+space" | "alt-space" => "grp:alt_space_toggle",
             "caps" | "capslock" | "caps-lock" => "grp:caps_toggle",
@@ -414,6 +443,47 @@ impl LayoutSwitchShortcut {
             Self::Custom(binding) => format!("custom:{binding}"),
         }
     }
+
+    /// True when this shortcut can be routed through Wayfire's native release-only modifier
+    /// activator (`<ctrl> <shift>`, `<alt> <shift>`, `<ctrl> <alt>`) to ignore app combos.
+    pub fn supports_release_only(&self) -> bool {
+        match self {
+            Self::Xkb(opt) => xkb_opt_to_release_binding(opt).is_some(),
+            Self::None | Self::Custom(_) => false,
+        }
+    }
+
+    /// True when this shortcut is an XKB preset containing a regular or dedicated non-modifier
+    /// key (e.g. Space, Caps Lock, Menu, Scroll Lock), which does not collide with modifier combos.
+    pub fn is_key_based_xkb(&self) -> bool {
+        matches!(
+            self,
+            Self::Xkb(opt)
+                if matches!(
+                    opt.as_str(),
+                    "grp:win_space_toggle"
+                        | "grp:ctrl_space_toggle"
+                        | "grp:alt_space_toggle"
+                        | "grp:caps_toggle"
+                        | "grp:shift_caps_toggle"
+                        | "grp:alt_caps_toggle"
+                        | "grp:menu_toggle"
+                        | "grp:sclk_toggle"
+                )
+        )
+    }
+
+    /// Returns the Wayfire release-only activator binding when `switch_on_release` is enabled
+    /// and this shortcut has a native Wayfire release-only equivalent.
+    pub fn active_release_binding(&self, switch_on_release: bool) -> Option<&'static str> {
+        if !switch_on_release {
+            return None;
+        }
+        match self {
+            Self::Xkb(opt) => xkb_opt_to_release_binding(opt),
+            Self::None | Self::Custom(_) => None,
+        }
+    }
 }
 
 /// Complete Language, Regional Formats, Keyboard Input Sources, and Layout Switching configuration.
@@ -429,6 +499,10 @@ pub struct LanguageConfig {
     pub keyboard_layouts: Vec<KeyboardLayoutEntry>,
     /// Language switching shortcut (`wayfire.ini` `[input] xkb_options` or `[command]`).
     pub switch_shortcut: LayoutSwitchShortcut,
+    /// When true (default), modifier-only shortcuts (`Ctrl+Shift`, `Alt+Shift`, `Ctrl+Alt`)
+    /// switch via Wayfire's release-only activator so app shortcuts like `Ctrl+Shift+T`
+    /// never accidentally switch keyboard layouts.
+    pub switch_on_release: bool,
 }
 
 impl Default for LanguageConfig {
@@ -440,6 +514,7 @@ impl Default for LanguageConfig {
             paper_override: PaperOverride::FromRegion,
             keyboard_layouts: vec![KeyboardLayoutEntry::new("us", "")],
             switch_shortcut: LayoutSwitchShortcut::None,
+            switch_on_release: true,
         }
     }
 }
@@ -2361,6 +2436,13 @@ pub fn load_language_config(paths: &KansoPaths) -> LanguageConfig {
         if let Some(p) = get_key(&ini, "Formats", "paper").and_then(|s| PaperOverride::parse(&s)) {
             cfg.paper_override = p;
         }
+        if let Some(rel) = get_key(&ini, "Shortcut", "switch_on_release") {
+            match rel.trim().to_ascii_lowercase().as_str() {
+                "true" | "1" | "yes" => cfg.switch_on_release = true,
+                "false" | "0" | "no" => cfg.switch_on_release = false,
+                _ => {}
+            }
+        }
     }
 
     // 3. Load keyboard layouts & switching shortcut strictly from ~/.config/wayfire.ini
@@ -2376,9 +2458,17 @@ pub fn load_language_config(paths: &KansoPaths) -> LanguageConfig {
         let grp_opt = extract_xkb_grp_option(&xkb_opts);
 
         cfg.switch_shortcut = if let Some(opt) = grp_opt {
+            if xkb_opt_to_release_binding(&opt).is_some() {
+                cfg.switch_on_release = false;
+            }
             LayoutSwitchShortcut::Xkb(opt)
         } else if let Some(binding) = custom_binding {
-            LayoutSwitchShortcut::Custom(binding)
+            if let Some(mapped_xkb) = release_binding_to_xkb_opt(&binding) {
+                cfg.switch_on_release = true;
+                LayoutSwitchShortcut::Xkb(mapped_xkb.to_string())
+            } else {
+                LayoutSwitchShortcut::Custom(binding)
+            }
         } else {
             LayoutSwitchShortcut::None
         };
@@ -2399,12 +2489,16 @@ preferred={}\n\
 same_as_display={}\n\
 locale={}\n\
 measurement={}\n\
-paper={}\n",
+paper={}\n\
+\n\
+[Shortcut]\n\
+switch_on_release={}\n",
         cfg.preferred_languages.join(","),
         same_as_display,
         formats_val,
         cfg.measurement_override.as_str(),
-        cfg.paper_override.as_str()
+        cfg.paper_override.as_str(),
+        cfg.switch_on_release
     )
 }
 
@@ -2439,9 +2533,19 @@ pub fn apply_language_config(
     let existing_wf = fs::read_to_string(&wf_path).unwrap_or_default();
     let existing_xkb_opts = get_key(&existing_wf, "input", "xkb_options").unwrap_or_default();
 
-    let grp_opt = match &cfg.switch_shortcut {
-        LayoutSwitchShortcut::Xkb(opt) => Some(opt.as_str()),
-        LayoutSwitchShortcut::None | LayoutSwitchShortcut::Custom(_) => None,
+    let (grp_opt, command_binding): (Option<&str>, Option<String>) = if let Some(rel_binding) = cfg
+        .switch_shortcut
+        .active_release_binding(cfg.switch_on_release)
+    {
+        (None, Some(rel_binding.to_string()))
+    } else {
+        match &cfg.switch_shortcut {
+            LayoutSwitchShortcut::Xkb(opt) => (Some(opt.as_str()), None),
+            LayoutSwitchShortcut::Custom(binding) if !binding.trim().is_empty() => {
+                (None, Some(binding.trim().to_string()))
+            }
+            LayoutSwitchShortcut::None | LayoutSwitchShortcut::Custom(_) => (None, None),
+        }
     };
     let merged_xkb_opts = merge_xkb_options(&existing_xkb_opts, grp_opt);
 
@@ -2452,31 +2556,25 @@ pub fn apply_language_config(
     ]);
 
     let mut updates = BTreeMap::from([("input".to_string(), input_map)]);
-    let mut updated_wf = match &cfg.switch_shortcut {
-        LayoutSwitchShortcut::Custom(binding) if !binding.trim().is_empty() => {
-            updates.insert(
-                "command".to_string(),
-                BTreeMap::from([
-                    (
-                        WAYFIRE_SWITCH_BINDING_KEY.to_string(),
-                        binding.trim().to_string(),
-                    ),
-                    (
-                        WAYFIRE_SWITCH_COMMAND_KEY.to_string(),
-                        WAYFIRE_SWITCH_COMMAND_VALUE.to_string(),
-                    ),
-                ]),
-            );
-            let cleaned = remove_key(&existing_wf, "command", WAYFIRE_SWITCH_LEGACY_BINDING_KEY);
-            update_sections(&cleaned, &updates, true)
-        }
-        _ => {
-            let mut cleaned = update_sections(&existing_wf, &updates, true);
-            cleaned = remove_key(&cleaned, "command", WAYFIRE_SWITCH_BINDING_KEY);
-            cleaned = remove_key(&cleaned, "command", WAYFIRE_SWITCH_LEGACY_BINDING_KEY);
-            cleaned = remove_key(&cleaned, "command", WAYFIRE_SWITCH_COMMAND_KEY);
-            cleaned
-        }
+    let mut updated_wf = if let Some(binding) = command_binding {
+        updates.insert(
+            "command".to_string(),
+            BTreeMap::from([
+                (WAYFIRE_SWITCH_BINDING_KEY.to_string(), binding),
+                (
+                    WAYFIRE_SWITCH_COMMAND_KEY.to_string(),
+                    WAYFIRE_SWITCH_COMMAND_VALUE.to_string(),
+                ),
+            ]),
+        );
+        let cleaned = remove_key(&existing_wf, "command", WAYFIRE_SWITCH_LEGACY_BINDING_KEY);
+        update_sections(&cleaned, &updates, true)
+    } else {
+        let mut cleaned = update_sections(&existing_wf, &updates, true);
+        cleaned = remove_key(&cleaned, "command", WAYFIRE_SWITCH_BINDING_KEY);
+        cleaned = remove_key(&cleaned, "command", WAYFIRE_SWITCH_LEGACY_BINDING_KEY);
+        cleaned = remove_key(&cleaned, "command", WAYFIRE_SWITCH_COMMAND_KEY);
+        cleaned
     };
     if !updated_wf.ends_with('\n') {
         updated_wf.push('\n');
@@ -2710,13 +2808,14 @@ mod tests {
         assert_eq!(cfg.primary_language(), "en_US.UTF-8");
         assert_eq!(cfg.keyboard_layouts.len(), 1);
         assert_eq!(cfg.switch_shortcut, LayoutSwitchShortcut::None);
+        assert!(cfg.switch_on_release);
 
         cfg.preferred_languages = vec!["uk_UA.UTF-8".to_string(), "en_US.UTF-8".to_string()];
         cfg.formats_locale = Some("de_DE.UTF-8".to_string());
         cfg.measurement_override = MeasurementOverride::Metric;
         cfg.paper_override = PaperOverride::A4;
         cfg.add_keyboard_layout(KeyboardLayoutEntry::new("ua", "phonetic"));
-        cfg.switch_shortcut = LayoutSwitchShortcut::Xkb("grp:alt_shift_toggle".to_string());
+        cfg.switch_shortcut = LayoutSwitchShortcut::Xkb("grp:win_space_toggle".to_string());
 
         let dry = apply_language_config(&paths, &cfg, true).unwrap();
         assert!(dry.iter().all(|l| l.starts_with("[DRY-RUN]")));
@@ -2726,7 +2825,7 @@ mod tests {
         let wf = fs::read_to_string(paths.wayfire_ini()).unwrap();
         assert!(wf.contains("xkb_layout = us,ua"));
         assert!(wf.contains("xkb_variant = ,phonetic"));
-        assert!(wf.contains("xkb_options = caps:escape,grp:alt_shift_toggle"));
+        assert!(wf.contains("xkb_options = caps:escape,grp:win_space_toggle"));
         assert!(wf.contains("kb_repeat_delay = 300"));
         assert!(!wf.contains(WAYFIRE_SWITCH_BINDING_KEY));
 
@@ -2756,6 +2855,90 @@ mod tests {
         assert!(!wf_none.contains(WAYFIRE_SWITCH_BINDING_KEY));
         assert!(!wf_none.contains(WAYFIRE_SWITCH_COMMAND_KEY));
         assert_eq!(load_language_config(&paths), cfg);
+    }
+
+    #[test]
+    fn switch_on_release_routes_modifier_shortcuts_and_roundtrips() {
+        let tmp = TempDir::new().unwrap();
+        let paths = KansoPaths::new(tmp.path(), tmp.path());
+        fs::create_dir_all(paths.config_dir()).unwrap();
+        fs::write(
+            paths.wayfire_ini(),
+            "[input]\nxkb_layout = us,ru\nxkb_options = caps:escape,grp:ctrl_shift_toggle\n",
+        )
+        .unwrap();
+
+        // Legacy wayfire.ini with grp:ctrl_shift_toggle in xkb_options accurately reflects
+        // press-mode (switch_on_release = false) until toggled on.
+        let legacy = load_language_config(&paths);
+        assert_eq!(
+            legacy.switch_shortcut,
+            LayoutSwitchShortcut::Xkb("grp:ctrl_shift_toggle".to_string())
+        );
+        assert!(!legacy.switch_on_release);
+
+        // Enabling switch_on_release routes Ctrl+Shift, Alt+Shift, Ctrl+Alt through Wayfire
+        // [command] release-only modifier activators and strips grp:* while preserving caps:escape.
+        for (opt, expected_binding) in [
+            ("grp:ctrl_shift_toggle", "<ctrl> <shift>"),
+            ("grp:alt_shift_toggle", "<alt> <shift>"),
+            ("grp:ctrl_alt_toggle", "<ctrl> <alt>"),
+        ] {
+            let mut cfg = legacy.clone();
+            cfg.switch_shortcut = LayoutSwitchShortcut::Xkb(opt.to_string());
+            cfg.switch_on_release = true;
+            assert!(cfg.switch_shortcut.supports_release_only());
+            assert_eq!(
+                cfg.switch_shortcut.active_release_binding(true),
+                Some(expected_binding)
+            );
+
+            apply_language_config(&paths, &cfg, false).unwrap();
+            let wf = fs::read_to_string(paths.wayfire_ini()).unwrap();
+            assert!(wf.contains("xkb_options = caps:escape\n"));
+            assert!(!wf.contains("grp:"));
+            assert!(wf.contains(&format!(
+                "always_binding_switch_layout = {expected_binding}"
+            )));
+            assert!(wf.contains("command_switch_layout = kanso-settings language --next-layout"));
+
+            // Reload maps the release-only binding back to the featured XKB preset + switch_on_release=true
+            let reloaded = load_language_config(&paths);
+            assert_eq!(reloaded, cfg);
+
+            // Apply System-Wide still passes the native XKB grp:* option to the greetd login screen
+            let sys_args = build_apply_system_args(&cfg).unwrap();
+            assert!(sys_args.contains(&format!("--xkb-options={opt}")));
+        }
+
+        // Disabling switch_on_release restores XKB grp:* on press and removes [command] keys
+        let mut press_cfg = load_language_config(&paths);
+        press_cfg.switch_shortcut = LayoutSwitchShortcut::Xkb("grp:ctrl_shift_toggle".to_string());
+        press_cfg.switch_on_release = false;
+        apply_language_config(&paths, &press_cfg, false).unwrap();
+        let wf_press = fs::read_to_string(paths.wayfire_ini()).unwrap();
+        assert!(wf_press.contains("xkb_options = caps:escape,grp:ctrl_shift_toggle"));
+        assert!(!wf_press.contains(WAYFIRE_SWITCH_BINDING_KEY));
+        assert!(!wf_press.contains(WAYFIRE_SWITCH_COMMAND_KEY));
+        assert_eq!(load_language_config(&paths), press_cfg);
+
+        // Non-release-only presets (e.g. Super+Space, Caps Lock, Both Shifts) keep using xkb_options
+        // even when switch_on_release is enabled, and preserve switch_on_release = true in language.ini.
+        for opt in [
+            "grp:win_space_toggle",
+            "grp:caps_toggle",
+            "grp:shifts_toggle",
+        ] {
+            let mut cfg = press_cfg.clone();
+            cfg.switch_shortcut = LayoutSwitchShortcut::Xkb(opt.to_string());
+            cfg.switch_on_release = true;
+            assert!(!cfg.switch_shortcut.supports_release_only());
+            apply_language_config(&paths, &cfg, false).unwrap();
+            let wf = fs::read_to_string(paths.wayfire_ini()).unwrap();
+            assert!(wf.contains(&format!("xkb_options = caps:escape,{opt}")));
+            assert!(!wf.contains(WAYFIRE_SWITCH_BINDING_KEY));
+            assert_eq!(load_language_config(&paths), cfg);
+        }
     }
 
     #[test]
@@ -2896,6 +3079,10 @@ LC_PAPER\ncopy \"i18n\"\nEND LC_PAPER\n",
             Some(LayoutSwitchShortcut::Xkb(
                 "grp:alt_shift_toggle".to_string()
             ))
+        );
+        assert_eq!(
+            LayoutSwitchShortcut::parse_cli("ctrl+alt"),
+            Some(LayoutSwitchShortcut::Xkb("grp:ctrl_alt_toggle".to_string()))
         );
         assert_eq!(
             LayoutSwitchShortcut::parse_cli("none"),
