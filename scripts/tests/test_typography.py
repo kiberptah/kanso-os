@@ -48,15 +48,15 @@ class TestKansoTypography(unittest.TestCase):
         wt = float(wt_rule["font-size"].removesuffix("rem"))
         self.assertAlmostEqual(wt, body)
         self.assertEqual(wt_rule["font-weight"], "700")
-        self.assertAlmostEqual(float(wt_rule["opacity"]), 1.0)
+        self.assertAlmostEqual(float(wt_rule["opacity"]), 0.6)
         self.assertEqual(rules["headerbar .title"], wt_rule)
         self.assertEqual(rules[".titlebar .title"], wt_rule)
         self.assertEqual(rules["windowtitle > .title"], wt_rule)
 
         wf_text = (REPO_ROOT / "configs/skel/.config/wayfire.ini").read_text(encoding="utf-8")
         self.assertIn("title_font = Google Sans Bold 10", wf_text)
-        self.assertIn("fg_text_color = 0.950 0.950 0.950 1.000", wf_text)
-        self.assertIn("bg_text_color = 0.640 0.640 0.640 1.000", wf_text)
+        self.assertIn("fg_text_color = 0.950 0.950 0.950 0.600", wf_text)
+        self.assertIn("bg_text_color = 0.640 0.640 0.640 0.600", wf_text)
 
     def test_gtk3_and_gtk4_parse_typography_and_overlays_without_errors(self) -> None:
         gtk3_css = REPO_ROOT / "configs/skel/.config/gtk-3.0/gtk.css"
