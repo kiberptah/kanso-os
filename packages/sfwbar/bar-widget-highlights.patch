@@ -1,6 +1,6 @@
 diff -ruN a/src/gui/bar.c b/src/gui/bar.c
 --- a/src/gui/bar.c	2026-12-06 15:48:58.394805116 -0500
-+++ b/src/gui/bar.c	2026-12-06 16:30:24.220230090 -0500
++++ b/src/gui/bar.c	2026-12-06 16:54:19.907665996 -0500
 @@ -56,9 +56,82 @@
  static GHashTable *bar_list;
  static gint bar_count;
@@ -179,13 +179,8 @@ diff -ruN a/src/gui/bar.c b/src/gui/bar.c
  
    if(vertical)
    {
-@@ -846,9 +985,19 @@
-         "window.kanso-bar button#tray_btn image {\n"
-         "  min-width: %dpx; min-height: %dpx;\n"
+@@ -848,7 +987,11 @@
          "}\n"
-+        "window.kanso-bar button#tray_btn.notifications_btn image {\n"
-+        "  min-width: %dpx; min-height: %dpx;\n"
-+        "}\n"
          "window.kanso-bar button#start_btn,\n"
          "window.kanso-bar button#quick_btn {\n"
 -        "  padding: %dpx; margin: 2px %dpx;\n"
@@ -194,30 +189,20 @@ diff -ruN a/src/gui/bar.c b/src/gui/bar.c
 +        "window.kanso-bar button#tray_item,\n"
 +        "window.kanso-bar button#tray_btn {\n"
 +        "  padding: %dpx;\n"
-+        "}\n"
-+        "window.kanso-bar button#tray_btn.notifications_btn {\n"
-+        "  padding: %dpx %dpx; margin: 1px 1px 2px 1px;\n"
          "}\n"
          "window.kanso-bar grid#taskbar button,\n"
          "window.kanso-bar button#taskbar_item,\n"
-@@ -856,7 +1005,9 @@
+@@ -856,7 +999,7 @@
          "  padding-left: %dpx; padding-right: %dpx;\n"
          "}\n",
          thickness, icon_px, icon_px, tray_icon_px, tray_icon_px,
 -        compact_pad, vmar, compact_pad, compact_pad);
-+        icon_px, icon_px,
-+        start_axis_pad, compact_pad, compact_pad,
-+        start_axis_pad, compact_pad, compact_pad, compact_pad);
++        start_axis_pad, compact_pad, compact_pad, compact_pad, compact_pad);
    }
    else
    {
-@@ -874,9 +1025,19 @@
-         "window.kanso-bar button#tray_btn image {\n"
-         "  min-width: %dpx; min-height: %dpx;\n"
+@@ -876,7 +1019,11 @@
          "}\n"
-+        "window.kanso-bar button#tray_btn.notifications_btn image {\n"
-+        "  min-width: %dpx; min-height: %dpx;\n"
-+        "}\n"
          "window.kanso-bar button#start_btn,\n"
          "window.kanso-bar button#quick_btn {\n"
 -        "  padding: %dpx 8px; margin: %dpx 2px;\n"
@@ -226,24 +211,19 @@ diff -ruN a/src/gui/bar.c b/src/gui/bar.c
 +        "window.kanso-bar button#tray_item,\n"
 +        "window.kanso-bar button#tray_btn {\n"
 +        "  padding: %dpx;\n"
-+        "}\n"
-+        "window.kanso-bar button#tray_btn.notifications_btn {\n"
-+        "  padding: %dpx %dpx; margin: 1px 2px 1px 1px;\n"
          "}\n"
          "window.kanso-bar grid#taskbar button,\n"
          "window.kanso-bar button#taskbar_item,\n"
-@@ -884,7 +1045,9 @@
+@@ -884,7 +1031,7 @@
          "  padding-top: %dpx; padding-bottom: %dpx;\n"
          "}\n",
          thickness, icon_px, icon_px, tray_icon_px, tray_icon_px,
 -        compact_pad, vmar, compact_pad, compact_pad);
-+        icon_px, icon_px,
-+        compact_pad, start_axis_pad, compact_pad,
-+        compact_pad, start_axis_pad, compact_pad, compact_pad);
++        compact_pad, start_axis_pad, compact_pad, compact_pad, compact_pad);
    }
  
    screen = gdk_screen_get_default();
-@@ -1685,6 +1848,7 @@
+@@ -1685,6 +1832,7 @@
    bar_update_resize_handle(self);
    bartooltip_attach_bar(self);
    bar_bump_geometry_gen(self);

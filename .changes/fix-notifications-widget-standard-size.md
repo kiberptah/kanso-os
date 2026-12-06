@@ -1,0 +1,1 @@
+- fix(sfwbar,kanso-settings): restore the Notifications taskbar widget (`button#tray_btn.notifications_btn`) to standard tray-button dimensions while keeping its position after the Clock & Calendar widget.

@@ -956,17 +956,6 @@ pub fn render_sfwbar_config(cfg: &TaskbarConfig) -> String {
         out.push_str("  }\n");
     }
 
-    if cfg.show_notifications_button {
-        out.push_str("\n  # Notification Center toggle\n");
-        out.push_str("  button {\n");
-        out.push_str("    style = \"tray_btn\"\n");
-        out.push_str("    class = \"notifications_btn\"\n");
-        out.push_str("    value = \"preferences-system-notifications-symbolic\"\n");
-        out.push_str("    tooltip = \"Notifications (Super+N)\"\n");
-        out.push_str("    action[LeftClick] = Exec(\"swaync-client -t\")\n");
-        out.push_str("  }\n");
-    }
-
     if cfg.show_clock {
         out.push_str("\n  widget \"clock.widget\" {\n");
         out.push_str("    disable = false\n");
@@ -983,6 +972,17 @@ pub fn render_sfwbar_config(cfg: &TaskbarConfig) -> String {
             cfg.week_starts_on_sunday
         ));
         out.push_str("    reset_on_popup = false\n");
+        out.push_str("  }\n");
+    }
+
+    if cfg.show_notifications_button {
+        out.push_str("\n  # Notification Center toggle\n");
+        out.push_str("  button {\n");
+        out.push_str("    style = \"tray_btn\"\n");
+        out.push_str("    class = \"notifications_btn\"\n");
+        out.push_str("    value = \"preferences-system-notifications-symbolic\"\n");
+        out.push_str("    tooltip = \"Notifications (Super+N)\"\n");
+        out.push_str("    action[LeftClick] = Exec(\"swaync-client -t\")\n");
         out.push_str("  }\n");
     }
 
@@ -1071,11 +1071,11 @@ pub fn render_sfwbar_config(cfg: &TaskbarConfig) -> String {
     };
     if vertical {
         out.push_str(&format!(
-            "label#clock {{\n  -GtkWidget-align: 0.5;\n  -GtkWidget-justify: center;\n  -GtkWidget-fit-size: {clock_fit_val};\n  -GtkWidget-halign: fill;\n  -GtkWidget-valign: fill;\n  -GtkWidget-hexpand: true;\n  -GtkWidget-vexpand: false;\n  background-color: transparent;\n  border: 1px solid transparent;\n  border-radius: 8px;\n  padding: 4px 2px;\n  margin: 1px 1px 2px 1px;\n}}\n\n"
+            "label#clock {{\n  -GtkWidget-align: 0.5;\n  -GtkWidget-justify: center;\n  -GtkWidget-fit-size: {clock_fit_val};\n  -GtkWidget-halign: fill;\n  -GtkWidget-valign: fill;\n  -GtkWidget-hexpand: true;\n  -GtkWidget-vexpand: false;\n  background-color: transparent;\n  border: 1px solid transparent;\n  border-radius: 8px;\n  padding: 4px 2px;\n  margin: 1px 1px;\n}}\n\n"
         ));
     } else {
         out.push_str(&format!(
-            "label#clock {{\n  -GtkWidget-align: 0.5;\n  -GtkWidget-justify: center;\n  -GtkWidget-fit-size: {clock_fit_val};\n  -GtkWidget-halign: fill;\n  -GtkWidget-valign: fill;\n  -GtkWidget-hexpand: false;\n  -GtkWidget-vexpand: true;\n  background-color: transparent;\n  border: 1px solid transparent;\n  border-radius: 8px;\n  padding: 2px 8px;\n  margin: 1px 2px 1px 1px;\n}}\n\n"
+            "label#clock {{\n  -GtkWidget-align: 0.5;\n  -GtkWidget-justify: center;\n  -GtkWidget-fit-size: {clock_fit_val};\n  -GtkWidget-halign: fill;\n  -GtkWidget-valign: fill;\n  -GtkWidget-hexpand: false;\n  -GtkWidget-vexpand: true;\n  background-color: transparent;\n  border: 1px solid transparent;\n  border-radius: 8px;\n  padding: 2px 8px;\n  margin: 1px 1px;\n}}\n\n"
         ));
     }
     out.push_str(&format!(
@@ -1614,7 +1614,7 @@ mod tests {
         assert!(rendered.contains("border-right: 1px solid @kanso_border;"));
         assert!(rendered.contains("time_format = \"%a\\n%b %-d\\n%H:%M\""));
         assert!(rendered.contains(
-            "label#clock {\n  -GtkWidget-align: 0.5;\n  -GtkWidget-justify: center;\n  -GtkWidget-fit-size: true;\n  -GtkWidget-halign: fill;\n  -GtkWidget-valign: fill;\n  -GtkWidget-hexpand: true;\n  -GtkWidget-vexpand: false;\n  background-color: transparent;\n  border: 1px solid transparent;\n  border-radius: 8px;\n  padding: 4px 2px;\n  margin: 1px 1px 2px 1px;\n}"
+            "label#clock {\n  -GtkWidget-align: 0.5;\n  -GtkWidget-justify: center;\n  -GtkWidget-fit-size: true;\n  -GtkWidget-halign: fill;\n  -GtkWidget-valign: fill;\n  -GtkWidget-hexpand: true;\n  -GtkWidget-vexpand: false;\n  background-color: transparent;\n  border: 1px solid transparent;\n  border-radius: 8px;\n  padding: 4px 2px;\n  margin: 1px 1px;\n}"
         ));
         assert!(rendered.contains("min-height: 0px;"));
         assert!(rendered.contains("grid#ebox {\n  margin-right: 1px;\n}"));
@@ -1703,7 +1703,7 @@ mod tests {
         let docked_h = render_sfwbar_config(&TaskbarConfig::default());
         assert!(!docked_h.contains("button#show_desktop"));
         assert!(docked_h.contains(
-            "label#clock {\n  -GtkWidget-align: 0.5;\n  -GtkWidget-justify: center;\n  -GtkWidget-fit-size: true;\n  -GtkWidget-halign: fill;\n  -GtkWidget-valign: fill;\n  -GtkWidget-hexpand: false;\n  -GtkWidget-vexpand: true;\n  background-color: transparent;\n  border: 1px solid transparent;\n  border-radius: 8px;\n  padding: 2px 8px;\n  margin: 1px 2px 1px 1px;\n}"
+            "label#clock {\n  -GtkWidget-align: 0.5;\n  -GtkWidget-justify: center;\n  -GtkWidget-fit-size: true;\n  -GtkWidget-halign: fill;\n  -GtkWidget-valign: fill;\n  -GtkWidget-hexpand: false;\n  -GtkWidget-vexpand: true;\n  background-color: transparent;\n  border: 1px solid transparent;\n  border-radius: 8px;\n  padding: 2px 8px;\n  margin: 1px 1px;\n}"
         ));
         assert!(docked_h.contains("button#showdesktop,\nbutton#showdesktop:focus {"));
         assert!(docked_h.contains("  min-width: 13px;\n  min-height: 0px;\n  padding: 0px;\n  margin: 0px;\n  border: none;\n  border-left: 1px solid alpha(@kanso_border, 0.60);\n  border-radius: 0px;\n  box-shadow: none;"));
@@ -1800,6 +1800,22 @@ mod tests {
             assert!(rendered.contains(
                 "button#tray_item grid,\nbutton#tray_active grid,\nbutton#tray_attention grid {\n  min-width: 0px;\n  min-height: 0px;\n  padding: 0px;\n  margin: 0px;\n  -GtkWidget-halign: center;\n  -GtkWidget-valign: center;\n}"
             ));
+
+            // Notifications widget appears after clock (and before showdesktop) at standard tray-button size
+            let clock_idx = rendered
+                .find("widget \"clock.widget\"")
+                .expect("clock widget present");
+            let notif_idx = rendered
+                .find("class = \"notifications_btn\"")
+                .expect("notifications button present");
+            let showdesktop_idx = rendered
+                .find("widget \"showdesktop.widget\"")
+                .expect("showdesktop widget present");
+            assert!(
+                clock_idx < notif_idx && notif_idx < showdesktop_idx,
+                "notifications widget must be placed after clock and before showdesktop"
+            );
+            assert!(!rendered.contains("button#tray_btn.notifications_btn"));
         }
     }
 
