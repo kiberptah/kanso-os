@@ -131,6 +131,20 @@ class TestKansoThemeToggle(unittest.TestCase):
             self.assertIn("border-bottom: none;", css)
             self.assertIn("box-shadow: none;", css)
 
+        # GTK3 gtk_window_draw does not paint window.background behind top-level CSD .titlebar
+        # (e.g. XfceTitledDialog / Thunar Preferences); painting @kanso_bg on direct CSD
+        # .titlebar children keeps Wayfire Acrylic blur & tint active without double-alpha.
+        gtk3_css = (SKEL_DIR / ".config" / "gtk-3.0" / "gtk.css").read_text(encoding="utf-8")
+        self.assertIn(
+            "window.csd:not(.popup):not(.tooltip):not(.menu) > .titlebar,",
+            gtk3_css,
+        )
+        self.assertIn(
+            "dialog.csd:not(.popup):not(.tooltip):not(.menu) > .titlebar,",
+            gtk3_css,
+        )
+        self.assertIn("notebook > stack:not(:only-child),", gtk3_css)
+
         # Custom surface opacity in tokens-dark.css is preserved in premultiplied pixdecor colors
         with tempfile.TemporaryDirectory() as tmp:
             home = self._make_fake_home(tmp)

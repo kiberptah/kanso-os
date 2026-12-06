@@ -1,0 +1,1 @@
+- **GTK3 Acrylic CSD Dialogs:** Paint `@kanso_bg` on top-level GTK3 CSD `.titlebar` headers (such as `XfceTitledDialog` / Thunar Preferences) and make `notebook > stack` transparent with translucent `@kanso_bg_elevated` tab headers so Wayfire Acrylic blur and tint apply uniformly instead of leaving CSD titlebars completely clear and unblurred.
