@@ -1,0 +1,192 @@
+diff -ruN orig/plugins/thunar-uca/thunar-uca-provider.c mod/plugins/thunar-uca/thunar-uca-provider.c
+--- orig/plugins/thunar-uca/thunar-uca-provider.c	2026-09-12 02:22:22.000000000 -0400
++++ mod/plugins/thunar-uca/thunar-uca-provider.c	2026-12-06 20:33:14.193931073 -0500
+@@ -241,9 +241,10 @@
+ 
+ 
+ static GList *
+-thunar_uca_provider_get_file_menu_items (ThunarxMenuProvider *menu_provider,
+-                                         GtkWidget           *window,
+-                                         GList               *files)
++thunar_uca_provider_get_file_menu_items_internal (ThunarxMenuProvider *menu_provider,
++                                                  GtkWidget           *window,
++                                                  GList               *files,
++                                                  gboolean             is_folder_menu)
+ {
+   GtkTreeRowReference *row;
+   ThunarUcaProvider   *uca_provider = THUNAR_UCA_PROVIDER (menu_provider);
+@@ -273,6 +274,9 @@
+       /* try to lookup the tree iter for the specified tree path */
+       if (gtk_tree_model_get_iter (GTK_TREE_MODEL (uca_provider->model), &iter, lp->data))
+         {
++          gboolean     is_terminal_action;
++          const gchar *effective_label;
++
+           /* determine the label, tooltip and stock-id for the item */
+           gtk_tree_model_get (GTK_TREE_MODEL (uca_provider->model), &iter,
+                               THUNAR_UCA_MODEL_COLUMN_NAME, &label,
+@@ -333,8 +337,20 @@
+             }
+           g_strfreev (sub_menus_as_array);
+ 
++          /* Use "Open Terminal There" when right-clicking a folder item,
++           * keeping "Open Terminal Here" for empty-space / current-folder menus. */
++          is_terminal_action = (parent_menu == NULL
++                                && (g_strcmp0 (label, "Open Terminal Here") == 0
++                                    || g_strcmp0 (label, _("Open Terminal Here")) == 0));
++          effective_label = (is_terminal_action && !is_folder_menu)
++                            ? "Open Terminal There"
++                            : label;
++
+           /* create the new menu item with the given parameters */
+-          item = thunarx_menu_item_new (name, label, tooltip, icon_name);
++          item = thunarx_menu_item_new (name, effective_label, tooltip, icon_name);
++
++          if (is_terminal_action)
++            g_object_set_data (G_OBJECT (item), "kanso-terminal-action", GINT_TO_POINTER (TRUE));
+ 
+           /* grab a tree row reference on the given path */
+           row = gtk_tree_row_reference_new (GTK_TREE_MODEL (uca_provider->model), lp->data);
+@@ -417,6 +433,16 @@
+ 
+ 
+ static GList *
++thunar_uca_provider_get_file_menu_items (ThunarxMenuProvider *menu_provider,
++                                         GtkWidget           *window,
++                                         GList               *files)
++{
++  return thunar_uca_provider_get_file_menu_items_internal (menu_provider, window, files, FALSE);
++}
++
++
++
++static GList *
+ thunar_uca_provider_get_folder_menu_items (ThunarxMenuProvider *menu_provider,
+                                            GtkWidget           *window,
+                                            ThunarxFileInfo     *folder)
+@@ -429,8 +455,8 @@
+   files.next = NULL;
+   files.prev = NULL;
+ 
+-  /* ...and use the get_file_menu_items() method */
+-  items = thunarx_menu_provider_get_file_menu_items (menu_provider, window, &files);
++  /* ...and use the internal helper marked as a folder-background menu */
++  items = thunar_uca_provider_get_file_menu_items_internal (menu_provider, window, &files, TRUE);
+ 
+   /* mark the menu items as folder menu items, so we can properly detect the working directory */
+   set_folder_quarks_recursive (items);
+diff -ruN orig/thunar/thunar-action-manager.c mod/thunar/thunar-action-manager.c
+--- orig/thunar/thunar-action-manager.c	2026-09-12 02:22:22.000000000 -0400
++++ mod/thunar/thunar-action-manager.c	2026-12-06 20:33:01.867790971 -0500
+@@ -2389,6 +2389,16 @@
+ thunar_action_manager_append_custom_actions (ThunarActionManager *action_mgr,
+                                              GtkMenuShell        *menu)
+ {
++  return thunar_action_manager_append_custom_actions_filtered (action_mgr, menu, NULL);
++}
++
++
++
++gboolean
++thunar_action_manager_append_custom_actions_filtered (ThunarActionManager *action_mgr,
++                                                      GtkMenuShell        *menu,
++                                                      GList              **deferred_terminal_items)
++{
+   gboolean                uca_added = FALSE;
+   GtkWidget              *window;
+   GtkWidget              *gtk_menu_item;
+@@ -2426,6 +2436,13 @@
+ 
+       for (lp_item = thunarx_menu_items; lp_item != NULL; lp_item = lp_item->next)
+         {
++          if (deferred_terminal_items != NULL
++              && g_object_get_data (G_OBJECT (lp_item->data), "kanso-terminal-action") != NULL)
++            {
++              *deferred_terminal_items = g_list_append (*deferred_terminal_items, lp_item->data);
++              continue;
++            }
++
+           gtk_menu_item = thunar_gtk_menu_thunarx_menu_item_new (lp_item->data, menu);
+ 
+           /* Each thunarx_menu_item will be destroyed together with its related gtk_menu_item*/
+diff -ruN orig/thunar/thunar-action-manager.h mod/thunar/thunar-action-manager.h
+--- orig/thunar/thunar-action-manager.h	2026-09-12 02:22:22.000000000 -0400
++++ mod/thunar/thunar-action-manager.h	2026-12-06 20:33:01.855790834 -0500
+@@ -123,6 +123,10 @@
+ thunar_action_manager_append_custom_actions (ThunarActionManager *action_mgr,
+                                              GtkMenuShell        *menu);
+ gboolean
++thunar_action_manager_append_custom_actions_filtered (ThunarActionManager *action_mgr,
++                                                      GtkMenuShell        *menu,
++                                                      GList              **deferred_terminal_items);
++gboolean
+ thunar_action_manager_check_uca_key_activation (ThunarActionManager *action_mgr,
+                                                 GdkEventKey         *key_event);
+ void
+diff -ruN orig/thunar/thunar-menu.c mod/thunar/thunar-menu.c
+--- orig/thunar/thunar-menu.c	2026-09-12 02:22:23.000000000 -0400
++++ mod/thunar/thunar-menu.c	2026-12-06 20:33:14.240931607 -0500
+@@ -85,6 +85,9 @@
+ 
+   /* detailed type of the thunar menu */
+   ThunarMenuType type;
++
++  /* terminal custom actions deferred to appear right before Properties */
++  GList *deferred_terminal_items;
+ };
+ 
+ 
+@@ -164,6 +167,7 @@
+   menu->type = FALSE;
+   menu->tab_support_disabled = FALSE;
+   menu->change_directory_support_disabled = FALSE;
++  menu->deferred_terminal_items = NULL;
+ }
+ 
+ 
+@@ -173,6 +177,9 @@
+ {
+   ThunarMenu *menu = THUNAR_MENU (object);
+ 
++  if (menu->deferred_terminal_items != NULL)
++    g_list_free_full (menu->deferred_terminal_items, g_object_unref);
++
+   g_object_unref (menu->action_mgr);
+ 
+   (*G_OBJECT_CLASS (thunar_menu_parent_class)->finalize) (object);
+@@ -332,7 +339,9 @@
+ 
+   if (menu_sections & THUNAR_MENU_SECTION_CUSTOM_ACTIONS)
+     {
+-      if (thunar_action_manager_append_custom_actions (menu->action_mgr, GTK_MENU_SHELL (menu)))
++      if (thunar_action_manager_append_custom_actions_filtered (menu->action_mgr,
++                                                                GTK_MENU_SHELL (menu),
++                                                                &menu->deferred_terminal_items))
+         xfce_gtk_menu_append_separator (GTK_MENU_SHELL (menu));
+     }
+ 
+@@ -359,7 +368,23 @@
+     }
+ 
+   if (menu_sections & THUNAR_MENU_SECTION_PROPERTIES)
+-    thunar_action_manager_append_menu_item (menu->action_mgr, GTK_MENU_SHELL (menu), THUNAR_ACTION_MANAGER_ACTION_PROPERTIES, FALSE);
++    {
++      if (menu->deferred_terminal_items != NULL)
++        {
++          GList *lp_item;
++
++          for (lp_item = menu->deferred_terminal_items; lp_item != NULL; lp_item = lp_item->next)
++            {
++              GtkWidget *gtk_menu_item = thunar_gtk_menu_thunarx_menu_item_new (lp_item->data, GTK_MENU_SHELL (menu));
++
++              g_signal_connect_swapped (G_OBJECT (gtk_menu_item), "destroy", G_CALLBACK (g_object_unref), lp_item->data);
++            }
++          g_list_free (menu->deferred_terminal_items);
++          menu->deferred_terminal_items = NULL;
++        }
++
++      thunar_action_manager_append_menu_item (menu->action_mgr, GTK_MENU_SHELL (menu), THUNAR_ACTION_MANAGER_ACTION_PROPERTIES, FALSE);
++    }
+ 
+   return TRUE;
+ }

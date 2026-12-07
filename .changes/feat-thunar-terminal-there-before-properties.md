@@ -1,0 +1,1 @@
+- Patch Thunar (`packages/thunar/terminal-action-menu.patch`) to label "Open Terminal Here" as "Open Terminal There" when right-clicking a folder item (keeping "Open Terminal Here" on empty space) and move the terminal action right before Properties under the same separator in both folder and empty-space context menus.

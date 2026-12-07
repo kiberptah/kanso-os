@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import configparser
+import hashlib
 from pathlib import Path
 import unittest
 import xml.etree.ElementTree as ET
@@ -12,6 +13,8 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 UCA_XML = REPO_ROOT / "configs" / "skel" / ".config" / "Thunar" / "uca.xml"
 HELPERS_RC = REPO_ROOT / "configs" / "skel" / ".config" / "xfce4" / "helpers.rc"
 DESIGN_DOC = REPO_ROOT / "docs" / "custom_arch_wayland_system_plan.md"
+THUNAR_PKGBUILD = REPO_ROOT / "packages" / "thunar" / "PKGBUILD"
+TERMINAL_MENU_PATCH = REPO_ROOT / "packages" / "thunar" / "terminal-action-menu.patch"
 
 FILE_ONLY_TAGS = (
     "audio-files",
@@ -74,6 +77,23 @@ class TestThunarTerminalAction(unittest.TestCase):
         self.assertIn("kanso-terminal", doc)
         self.assertIn("Thunar/uca.xml", doc)
         self.assertIn("xfce4/helpers.rc", doc)
+
+    def test_thunar_pkgbuild_references_terminal_menu_patch_and_sha256(self) -> None:
+        pkgbuild = THUNAR_PKGBUILD.read_text(encoding="utf-8")
+        digest = hashlib.sha256(TERMINAL_MENU_PATCH.read_bytes()).hexdigest()
+
+        self.assertIn("'terminal-action-menu.patch'", pkgbuild)
+        self.assertIn('patch -Np1 -i "${srcdir}/terminal-action-menu.patch"', pkgbuild)
+        self.assertIn(f"'{digest}'", pkgbuild)
+
+    def test_terminal_menu_patch_relabels_folder_and_defers_before_properties(self) -> None:
+        patch_text = TERMINAL_MENU_PATCH.read_text(encoding="utf-8")
+
+        self.assertIn('"Open Terminal There"', patch_text)
+        self.assertIn('"kanso-terminal-action"', patch_text)
+        self.assertIn("thunar_action_manager_append_custom_actions_filtered", patch_text)
+        self.assertIn("deferred_terminal_items", patch_text)
+        self.assertIn("THUNAR_MENU_SECTION_PROPERTIES", patch_text)
 
 
 if __name__ == "__main__":
