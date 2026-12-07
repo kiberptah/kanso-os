@@ -15,13 +15,14 @@ use gtk::gdk;
 use gtk::glib;
 use gtk::prelude::*;
 use gtk::{
-    Align, Box as GtkBox, Button, Entry, IconSize, Image, Label, ListBox, ListBoxRow, Menu,
-    MenuButton, MenuItem, Orientation, PolicyType, Popover, Scale, ScrolledWindow, SearchEntry,
-    SelectionMode, Separator, ToggleButton, Viewport, Widget, Window as GtkWindow, WindowType,
+    Align, Box as GtkBox, Button, CheckButton, ComboBox, Container, DrawingArea, Entry, IconSize,
+    Image, Label, ListBox, ListBoxRow, Menu, MenuButton, MenuItem, Orientation, PolicyType,
+    Popover, Range, Scale, ScrolledWindow, SearchEntry, SelectionMode, Separator, StateFlags,
+    Switch, TextView, ToggleButton, Viewport, Widget, Window as GtkWindow, WindowType,
 };
 use kanso_settings_core::acrylic::refocus_process_view_if_active;
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -1329,8 +1330,381 @@ pub fn add_card_separator(card: &GtkBox) {
     card.pack_start(&sep, false, false, 2);
 }
 
+/// CSS class toggled on a setting's label while any of its associated interactive controls
+/// is hovered, pressed/dragged, open (dropdown/popover/recorder), or focused for text editing.
+pub const SETTING_TITLE_ACTIVE_CLASS: &str = "kanso-setting-title-active";
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+struct ControlInteractState {
+    hovered: bool,
+    pressed: bool,
+    focused_editable: bool,
+    popup_or_toggle_open: bool,
+    gtk_prelight_or_active: bool,
+}
+
+impl ControlInteractState {
+    fn is_highlighted(self, sensitive: bool) -> bool {
+        sensitive
+            && (self.hovered
+                || self.pressed
+                || self.focused_editable
+                || self.popup_or_toggle_open
+                || self.gtk_prelight_or_active)
+    }
+
+    fn clear_transient(&mut self) {
+        self.hovered = false;
+        self.pressed = false;
+        self.gtk_prelight_or_active = false;
+    }
+
+    fn clear_all(&mut self) {
+        self.clear_transient();
+        self.focused_editable = false;
+        self.popup_or_toggle_open = false;
+    }
+}
+
+#[derive(Default)]
+struct HighlightGroupState {
+    next_id: u64,
+    active_widgets: HashMap<u64, bool>,
+    attached_ptrs: HashSet<usize>,
+}
+
+struct HighlightGroup {
+    label: glib::WeakRef<Label>,
+    state: RefCell<HighlightGroupState>,
+}
+
+impl HighlightGroup {
+    fn new(label: &Label) -> Rc<Self> {
+        Rc::new(Self {
+            label: label.downgrade(),
+            state: RefCell::new(HighlightGroupState::default()),
+        })
+    }
+
+    fn claim_widget_ptr(&self, ptr: usize) -> bool {
+        self.state.borrow_mut().attached_ptrs.insert(ptr)
+    }
+
+    fn release_widget_ptr(&self, ptr: usize) {
+        self.state.borrow_mut().attached_ptrs.remove(&ptr);
+    }
+
+    fn alloc_slot(&self) -> u64 {
+        let mut st = self.state.borrow_mut();
+        st.next_id = st.next_id.wrapping_add(1);
+        let id = st.next_id;
+        st.active_widgets.insert(id, false);
+        id
+    }
+
+    fn set_slot_active(&self, id: u64, active: bool) {
+        let any_active = {
+            let mut st = self.state.borrow_mut();
+            if let Some(entry) = st.active_widgets.get_mut(&id) {
+                *entry = active;
+            }
+            st.active_widgets.values().any(|&v| v)
+        };
+        self.apply_label_class(any_active);
+    }
+
+    fn remove_slot(&self, id: u64, ptr: usize) {
+        let any_active = {
+            let mut st = self.state.borrow_mut();
+            st.active_widgets.remove(&id);
+            st.attached_ptrs.remove(&ptr);
+            st.active_widgets.values().any(|&v| v)
+        };
+        self.apply_label_class(any_active);
+    }
+
+    fn apply_label_class(&self, active: bool) {
+        if let Some(lbl) = self.label.upgrade() {
+            let ctx = lbl.style_context();
+            if active {
+                ctx.add_class(SETTING_TITLE_ACTIVE_CLASS);
+            } else {
+                ctx.remove_class(SETTING_TITLE_ACTIVE_CLASS);
+            }
+        }
+    }
+}
+
+fn is_interactive_setting_control(widget: &Widget) -> bool {
+    widget.is::<Switch>()
+        || widget.is::<Range>()
+        || widget.is::<Entry>()
+        || widget.is::<Button>()
+        || widget.is::<ComboBox>()
+        || widget.is::<TextView>()
+        || (widget.is::<DrawingArea>()
+            && widget
+                .events()
+                .intersects(gdk::EventMask::BUTTON_PRESS_MASK | gdk::EventMask::ENTER_NOTIFY_MASK))
+}
+
+fn attach_highlight_widget_tree(group: &Rc<HighlightGroup>, widget: &Widget) {
+    if is_interactive_setting_control(widget) {
+        attach_highlight_control(group, widget);
+        return;
+    }
+
+    if let Some(container) = widget.downcast_ref::<Container>() {
+        let ptr = widget.as_ptr() as usize;
+        if !group.claim_widget_ptr(ptr) {
+            return;
+        }
+        for child in container.children() {
+            attach_highlight_widget_tree(group, &child);
+        }
+        {
+            let group = Rc::clone(group);
+            container.connect_add(move |_, child| {
+                attach_highlight_widget_tree(&group, child);
+            });
+        }
+        {
+            let group = Rc::clone(group);
+            widget.connect_destroy(move |_| {
+                group.release_widget_ptr(ptr);
+            });
+        }
+    }
+}
+
+fn attach_highlight_control(group: &Rc<HighlightGroup>, widget: &Widget) {
+    let ptr = widget.as_ptr() as usize;
+    if !group.claim_widget_ptr(ptr) {
+        return;
+    }
+
+    widget.add_events(
+        gdk::EventMask::ENTER_NOTIFY_MASK
+            | gdk::EventMask::LEAVE_NOTIFY_MASK
+            | gdk::EventMask::BUTTON_PRESS_MASK
+            | gdk::EventMask::BUTTON_RELEASE_MASK,
+    );
+
+    let slot_id = group.alloc_slot();
+    let is_editable = widget.is::<Entry>() || widget.is::<TextView>();
+    let is_popup_toggle = widget.is::<ToggleButton>() && !widget.is::<CheckButton>();
+
+    let init_flags = widget.state_flags();
+    let init_state = ControlInteractState {
+        hovered: false,
+        pressed: false,
+        focused_editable: is_editable && widget.has_focus(),
+        popup_or_toggle_open: if is_popup_toggle {
+            widget
+                .downcast_ref::<ToggleButton>()
+                .is_some_and(ToggleButtonExt::is_active)
+        } else if let Some(cb) = widget.downcast_ref::<ComboBox>() {
+            cb.is_popup_shown()
+        } else {
+            false
+        },
+        gtk_prelight_or_active: init_flags.contains(StateFlags::PRELIGHT)
+            || init_flags.contains(StateFlags::ACTIVE),
+    };
+    let ctrl_state = Rc::new(Cell::new(init_state));
+
+    let sync_state: Rc<dyn Fn(&Widget)> = {
+        let group = Rc::clone(group);
+        let ctrl_state = Rc::clone(&ctrl_state);
+        Rc::new(move |w: &Widget| {
+            let active = ctrl_state.get().is_highlighted(w.is_sensitive());
+            group.set_slot_active(slot_id, active);
+        })
+    };
+    sync_state(widget);
+
+    // Hover tracking (enter / leave, preserving hover across internal Entry/SpinButton subwindows)
+    {
+        let ctrl_state = Rc::clone(&ctrl_state);
+        let sync = Rc::clone(&sync_state);
+        widget.connect_enter_notify_event(move |w, _| {
+            let mut st = ctrl_state.get();
+            st.hovered = true;
+            ctrl_state.set(st);
+            sync(w);
+            glib::Propagation::Proceed
+        });
+    }
+    {
+        let ctrl_state = Rc::clone(&ctrl_state);
+        let sync = Rc::clone(&sync_state);
+        widget.connect_leave_notify_event(move |w, ev| {
+            if ev.detail() == gdk::NotifyType::Inferior && ev.mode() == gdk::CrossingMode::Normal {
+                return glib::Propagation::Proceed;
+            }
+            let mut st = ctrl_state.get();
+            st.hovered = false;
+            ctrl_state.set(st);
+            sync(w);
+            glib::Propagation::Proceed
+        });
+    }
+
+    // Click / press / drag tracking
+    {
+        let ctrl_state = Rc::clone(&ctrl_state);
+        let sync = Rc::clone(&sync_state);
+        widget.connect_button_press_event(move |w, _| {
+            let mut st = ctrl_state.get();
+            st.pressed = true;
+            ctrl_state.set(st);
+            sync(w);
+            glib::Propagation::Proceed
+        });
+    }
+    {
+        let ctrl_state = Rc::clone(&ctrl_state);
+        let sync = Rc::clone(&sync_state);
+        widget.connect_button_release_event(move |w, _| {
+            let mut st = ctrl_state.get();
+            st.pressed = false;
+            ctrl_state.set(st);
+            sync(w);
+            glib::Propagation::Proceed
+        });
+    }
+    {
+        let ctrl_state = Rc::clone(&ctrl_state);
+        let sync = Rc::clone(&sync_state);
+        widget.connect_grab_broken_event(move |w, _| {
+            let mut st = ctrl_state.get();
+            st.pressed = false;
+            ctrl_state.set(st);
+            sync(w);
+            glib::Propagation::Proceed
+        });
+    }
+    {
+        let ctrl_state = Rc::clone(&ctrl_state);
+        let sync = Rc::clone(&sync_state);
+        widget.connect_grab_notify(move |w, was_grabbed| {
+            if !was_grabbed {
+                let mut st = ctrl_state.get();
+                st.clear_transient();
+                ctrl_state.set(st);
+                sync(w);
+            }
+        });
+    }
+
+    // GTK PRELIGHT / ACTIVE state flags
+    {
+        let ctrl_state = Rc::clone(&ctrl_state);
+        let sync = Rc::clone(&sync_state);
+        widget.connect_state_flags_changed(move |w, _| {
+            let flags = w.state_flags();
+            let mut st = ctrl_state.get();
+            st.gtk_prelight_or_active =
+                flags.contains(StateFlags::PRELIGHT) || flags.contains(StateFlags::ACTIVE);
+            ctrl_state.set(st);
+            sync(w);
+        });
+    }
+
+    // Sensitivity changes (insensitive controls never highlight)
+    {
+        let ctrl_state = Rc::clone(&ctrl_state);
+        let sync = Rc::clone(&sync_state);
+        widget.connect_sensitive_notify(move |w| {
+            if !w.is_sensitive() {
+                let mut st = ctrl_state.get();
+                st.clear_all();
+                ctrl_state.set(st);
+            }
+            sync(w);
+        });
+    }
+
+    // Value fields (Entry / SpinButton / SearchEntry / TextView): stay highlighted while focused
+    if is_editable {
+        let ctrl_state = Rc::clone(&ctrl_state);
+        let sync = Rc::clone(&sync_state);
+        widget.connect_has_focus_notify(move |w| {
+            let mut st = ctrl_state.get();
+            st.focused_editable = w.has_focus();
+            ctrl_state.set(st);
+            sync(w);
+        });
+    }
+
+    // Dropdown / Popover / Shortcut-recorder ToggleButtons & MenuButtons: stay highlighted while open
+    if is_popup_toggle {
+        if let Some(tb) = widget.downcast_ref::<ToggleButton>() {
+            let ctrl_state = Rc::clone(&ctrl_state);
+            let sync = Rc::clone(&sync_state);
+            tb.connect_toggled(move |btn| {
+                let mut st = ctrl_state.get();
+                st.popup_or_toggle_open = btn.is_active();
+                if !btn.is_active() {
+                    st.pressed = false;
+                }
+                ctrl_state.set(st);
+                sync(btn.upcast_ref());
+            });
+        }
+    } else if let Some(cb) = widget.downcast_ref::<ComboBox>() {
+        let ctrl_state = Rc::clone(&ctrl_state);
+        let sync = Rc::clone(&sync_state);
+        cb.connect_popup_shown_notify(move |combo| {
+            let mut st = ctrl_state.get();
+            st.popup_or_toggle_open = combo.is_popup_shown();
+            ctrl_state.set(st);
+            sync(combo.upcast_ref());
+        });
+    }
+
+    // Clear stale highlight when widget is hidden, page-switched, or destroyed
+    {
+        let ctrl_state = Rc::clone(&ctrl_state);
+        let sync = Rc::clone(&sync_state);
+        widget.connect_unmap(move |w| {
+            let mut st = ctrl_state.get();
+            st.clear_all();
+            ctrl_state.set(st);
+            sync(w);
+        });
+    }
+    {
+        let group = Rc::clone(group);
+        widget.connect_destroy(move |_| {
+            group.remove_slot(slot_id, ptr);
+        });
+    }
+}
+
+/// Highlights `label` with the system accent color (`@kanso_accent`) whenever any interactive
+/// control inside `interactive_root` (including controls packed later or dynamically rebuilt)
+/// is hovered, clicked/dragged, open (dropdown/popover), or focused for value entry.
+pub fn bind_setting_label_highlight<W: IsA<Widget>>(label: &Label, interactive_root: &W) {
+    bind_setting_label_highlights(label, &[interactive_root.upcast_ref()]);
+}
+
+/// Highlights `label` with the system accent color (`@kanso_accent`) across multiple control
+/// widgets or containers sharing a single coordinated highlight state.
+pub fn bind_setting_label_highlights(label: &Label, interactive_roots: &[&Widget]) {
+    let group = HighlightGroup::new(label);
+    for root in interactive_roots {
+        attach_highlight_widget_tree(&group, root);
+    }
+}
+
 /// Creates a clean horizontal key/description + control row inside a card.
 /// Omits the description label completely when `description` is empty.
+///
+/// Automatically binds accent-color label highlighting (`bind_setting_label_highlight`) to the
+/// returned control container (`right`) so any toggle, slider, value field, dropdown, button,
+/// or picker packed into it highlights the setting title on hover/click/focus — including for
+/// all future settings added via this helper.
 pub fn make_setting_row(title: &str, description: &str) -> (GtkBox, GtkBox) {
     let row = GtkBox::new(Orientation::Horizontal, 16);
     row.set_hexpand(true);
@@ -1362,6 +1736,8 @@ pub fn make_setting_row(title: &str, description: &str) -> (GtkBox, GtkBox) {
     right.set_halign(Align::End);
     right.set_hexpand(false);
 
+    bind_setting_label_highlight(&title_lbl, &right);
+
     row.pack_start(&left, true, true, 0);
     row.pack_end(&right, false, false, 0);
     (row, right)
@@ -1379,5 +1755,39 @@ mod tests {
         assert!((parse_numeric_input("82%", 0.35, 1.00, 100.0).unwrap() - 0.82).abs() < 1e-9);
         assert!((parse_numeric_input("200", 0.35, 1.00, 100.0).unwrap() - 1.00).abs() < 1e-9);
         assert!(parse_numeric_input("not-a-number", 0.0, 1.0, 1.0).is_none());
+    }
+
+    #[test]
+    fn setting_label_highlight_state_tracks_hover_press_focus_popup_and_sensitivity() {
+        let mut st = ControlInteractState::default();
+        assert!(!st.is_highlighted(true));
+
+        st.hovered = true;
+        assert!(st.is_highlighted(true));
+        assert!(!st.is_highlighted(false));
+
+        st.hovered = false;
+        st.pressed = true;
+        assert!(st.is_highlighted(true));
+
+        st.clear_transient();
+        assert!(!st.is_highlighted(true));
+
+        st.focused_editable = true;
+        assert!(st.is_highlighted(true));
+        st.clear_transient();
+        assert!(st.is_highlighted(true));
+
+        st.clear_all();
+        assert!(!st.is_highlighted(true));
+
+        st.popup_or_toggle_open = true;
+        assert!(st.is_highlighted(true));
+        st.clear_transient();
+        assert!(st.is_highlighted(true));
+        assert!(!st.is_highlighted(false));
+
+        st.clear_all();
+        assert!(!st.is_highlighted(true));
     }
 }

@@ -1,0 +1,1 @@
+- Automatically highlight every setting's label name in the live system accent color (`@kanso_accent`) across all `kanso-settings` pages (and future settings built with `make_setting_row` or `bind_setting_label_highlight`) whenever its toggle, slider, value field, dropdown, button, or picker is hovered, clicked/dragged, open, or focused.

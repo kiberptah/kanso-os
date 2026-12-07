@@ -1,6 +1,7 @@
 use crate::pages::{
-    disable_scroll_wheel, make_card, make_page_scaffold_with_undo, make_setting_row,
-    schedule_refocus_own_window, BuiltPage, DropdownButton, EditableSlider, PageUndoHandle,
+    bind_setting_label_highlight, disable_scroll_wheel, make_card, make_page_scaffold_with_undo,
+    make_setting_row, schedule_refocus_own_window, BuiltPage, DropdownButton, EditableSlider,
+    PageUndoHandle,
 };
 use gtk::cairo::{Context, FontSlant, FontWeight, LineCap, LineJoin, LinearGradient};
 use gtk::gdk::{EventMask, RGBA};
@@ -209,6 +210,7 @@ pub fn build_input_page(paths: KansoPaths) -> BuiltPage {
     let selector_col = GtkBox::new(Orientation::Vertical, 6);
     selector_col.set_hexpand(true);
     selector_col.set_valign(Align::Center);
+    bind_setting_label_highlight(&curve_heading, &selector_col);
 
     let curve_plot = DrawingArea::new();
     curve_plot.set_size_request(264, 214);

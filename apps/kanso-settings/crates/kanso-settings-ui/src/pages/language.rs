@@ -1,8 +1,8 @@
 use crate::pages::{
-    add_card_separator, disable_scroll_wheel, find_ancestor_scrolled_window, make_card,
-    make_page_scaffold_with_undo, make_setting_row, schedule_refocus_own_window,
-    set_dropdown_arrow_open, widget_rect_in_toplevel_window, BuiltPage, DropdownButton,
-    PageUndoHandle,
+    add_card_separator, bind_setting_label_highlight, disable_scroll_wheel,
+    find_ancestor_scrolled_window, make_card, make_page_scaffold_with_undo, make_setting_row,
+    schedule_refocus_own_window, set_dropdown_arrow_open, widget_rect_in_toplevel_window,
+    BuiltPage, DropdownButton, PageUndoHandle,
 };
 use gtk::cairo::Context;
 use gtk::gdk::{self, ModifierType, RGBA};
@@ -1565,6 +1565,7 @@ pub fn build_language_page(paths: KansoPaths) -> BuiltPage {
 
                 let controls = GtkBox::new(Orientation::Horizontal, 4);
                 controls.set_valign(Align::Center);
+                bind_setting_label_highlight(&name_lbl, &controls);
 
                 if lang_count > 1 {
                     let up_btn = make_small_icon_btn("go-up-symbolic", "Move up");
@@ -1696,6 +1697,7 @@ pub fn build_language_page(paths: KansoPaths) -> BuiltPage {
 
                 let controls = GtkBox::new(Orientation::Horizontal, 4);
                 controls.set_valign(Align::Center);
+                bind_setting_label_highlight(&title_lbl, &controls);
 
                 if kb_count > 1 && !is_active {
                     let use_btn = Button::with_label("Use");

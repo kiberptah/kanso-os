@@ -1,8 +1,8 @@
 use crate::layer_shell;
 use crate::pages::{
-    add_card_separator, make_card, make_page_scaffold_with_undo, make_setting_row,
-    schedule_refocus_own_window, BuiltPage, DropdownButton, EditableSlider, PageUndoHandle,
-    UndoFooter,
+    add_card_separator, bind_setting_label_highlight, make_card, make_page_scaffold_with_undo,
+    make_setting_row, schedule_refocus_own_window, BuiltPage, DropdownButton, EditableSlider,
+    PageUndoHandle, UndoFooter,
 };
 use gtk::cairo::{Context, FontSlant, FontWeight};
 use gtk::gdk::{Cursor, Display as GdkDisplay, EventMask, Monitor, RGBA};
@@ -307,6 +307,7 @@ pub fn build_displays_page(paths: KansoPaths) -> BuiltPage {
     enabled_txt.pack_start(&enabled_desc, false, false, 0);
     let enabled_switch = Switch::new();
     enabled_switch.set_valign(Align::Center);
+    bind_setting_label_highlight(&enabled_lbl, &enabled_switch);
     enabled_row.pack_start(&enabled_txt, true, true, 0);
     enabled_row.pack_end(&enabled_switch, false, false, 0);
     detail_card.pack_start(&enabled_row, false, false, 0);
@@ -378,6 +379,7 @@ pub fn build_displays_page(paths: KansoPaths) -> BuiltPage {
     scale_preset_box
         .style_context()
         .add_class("kanso-pill-flow");
+    bind_setting_label_highlight(&scale_title, &scale_preset_box);
     detail_card.pack_start(&scale_preset_box, false, false, 0);
 
     let scale_slider = EditableSlider::add_row(
@@ -427,6 +429,7 @@ pub fn build_displays_page(paths: KansoPaths) -> BuiltPage {
     vrr_txt.pack_start(&vrr_desc, false, false, 0);
     let vrr_switch = Switch::new();
     vrr_switch.set_valign(Align::Center);
+    bind_setting_label_highlight(&vrr_lbl, &vrr_switch);
     vrr_row.pack_start(&vrr_txt, true, true, 0);
     vrr_row.pack_end(&vrr_switch, false, false, 0);
     detail_card.pack_start(&vrr_row, false, false, 0);

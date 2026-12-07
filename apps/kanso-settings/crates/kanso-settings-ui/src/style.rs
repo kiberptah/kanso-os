@@ -108,10 +108,12 @@ separator.kanso-card-sep {
 
 .kanso-setting-title {
     color: @kanso_fg;
+    transition: color 120ms ease-out;
 }
 
 .kanso-muted {
     color: @kanso_fg_muted;
+    transition: color 120ms ease-out;
 }
 
 .kanso-value-badge {
@@ -194,6 +196,7 @@ separator.kanso-accent-sep {
 
 .kanso-color-scope-title {
     color: @kanso_fg;
+    transition: color 120ms ease-out;
 }
 
 .kanso-color-scope-sub {
@@ -221,6 +224,13 @@ button.kanso-color-mode-btn {
 
 .kanso-color-chan-label {
     color: @kanso_fg_muted;
+    transition: color 120ms ease-out;
+}
+
+/* Highlighted setting label while its control is hovered, pressed, open, or focused. */
+label.kanso-setting-title-active {
+    color: @kanso_accent;
+    transition: color 120ms ease-out;
 }
 
 button.kanso-btn-secondary {

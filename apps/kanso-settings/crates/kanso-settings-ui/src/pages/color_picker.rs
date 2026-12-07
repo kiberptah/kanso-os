@@ -1,4 +1,7 @@
-use crate::pages::{disable_scroll_wheel, preserve_page_scroll_across_popover};
+use crate::pages::{
+    bind_setting_label_highlight, bind_setting_label_highlights, disable_scroll_wheel,
+    preserve_page_scroll_across_popover,
+};
 use gtk::cairo::{Context, LinearGradient, RadialGradient};
 use gtk::gdk::EventMask;
 use gtk::glib;
@@ -297,6 +300,7 @@ impl ColorPickerButton {
         hex_row.pack_start(&preview_swatch, false, false, 0);
         hex_row.pack_start(&hex_lbl, false, false, 0);
         hex_row.pack_start(&hex_entry, true, true, 0);
+        bind_setting_label_highlight(&hex_lbl, &hex_entry);
         root.pack_start(&hex_row, false, false, 0);
 
         // 4. RGB / HSV Mode Switcher
@@ -371,6 +375,7 @@ impl ColorPickerButton {
         same_for_both_switch.set_active(same_for_both);
         same_for_both_switch.set_valign(Align::Center);
         disable_scroll_wheel(&same_for_both_switch);
+        bind_setting_label_highlight(&scope_title, &same_for_both_switch);
 
         scope_row.pack_start(&scope_text, true, true, 0);
         scope_row.pack_end(&same_for_both_switch, false, false, 0);
@@ -960,6 +965,7 @@ fn make_channel_row(
     row.pack_start(&lbl, false, false, 0);
     row.pack_start(&bar, true, true, 0);
     row.pack_start(&entry, false, false, 0);
+    bind_setting_label_highlights(&lbl, &[bar.upcast_ref(), entry.upcast_ref()]);
 
     if !unit.is_empty() {
         let unit_lbl = Label::new(Some(unit));

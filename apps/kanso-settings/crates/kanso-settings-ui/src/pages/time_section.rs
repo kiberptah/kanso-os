@@ -1,7 +1,7 @@
 use crate::pages::{
-    disable_scroll_wheel, find_ancestor_scrolled_window, make_setting_row,
-    schedule_refocus_own_window, set_dropdown_arrow_open, widget_rect_in_toplevel_window,
-    UndoFooter,
+    bind_setting_label_highlight, bind_setting_label_highlights, disable_scroll_wheel,
+    find_ancestor_scrolled_window, make_setting_row, schedule_refocus_own_window,
+    set_dropdown_arrow_open, widget_rect_in_toplevel_window, UndoFooter,
 };
 use gtk::gdk;
 use gtk::glib;
@@ -696,6 +696,8 @@ pub fn build_system_time_section(
     controls_grid.attach(&date_group, 1, 0, 1, 1);
     controls_grid.attach(&time_tag, 0, 1, 1, 1);
     controls_grid.attach(&time_group, 1, 1, 1, 1);
+    bind_setting_label_highlight(&date_tag, &date_group);
+    bind_setting_label_highlight(&time_tag, &time_group);
 
     let manual_action_row = GtkBox::new(Orientation::Horizontal, 8);
     let apply_manual_btn = Button::with_label("Apply Time");
@@ -704,6 +706,10 @@ pub fn build_system_time_section(
         .add_class("kanso-btn-primary");
     apply_manual_btn.set_valign(Align::Center);
     manual_action_row.pack_end(&apply_manual_btn, false, false, 0);
+    bind_setting_label_highlights(
+        &manual_title,
+        &[fill_now_btn.upcast_ref(), apply_manual_btn.upcast_ref()],
+    );
 
     manual_box.pack_start(&controls_grid, false, false, 0);
     manual_box.pack_start(&manual_action_row, false, false, 0);
