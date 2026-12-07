@@ -661,6 +661,51 @@ pub fn create_provider(
     (provider, state)
 }
 
+pub(crate) fn build_frame_css(geo: &AnchorGeometry) -> String {
+    let [r_tl, r_tr, r_br, r_bl] = geo.corner_radii;
+    let [b_t, b_r, b_b, b_l] = geo.border_widths;
+    let bevel_y = geo.bevel_side.inset_y_offset_px();
+    let inner_r_tl = (r_tl - b_t.max(b_l)).max(0);
+    let inner_r_tr = (r_tr - b_t.max(b_r)).max(0);
+    let inner_r_br = (r_br - b_b.max(b_r)).max(0);
+    let inner_r_bl = (r_bl - b_b.max(b_l)).max(0);
+
+    format!(
+        r#"
+.kanso-launcher-frame {{
+    background-color: @kanso_bg_popover;
+    color: @kanso_fg;
+    border-style: solid;
+    border-color: @kanso_outline;
+    border-width: {b_t}px {b_r}px {b_b}px {b_l}px;
+    border-radius: {r_tl}px {r_tr}px {r_br}px {r_bl}px;
+    box-shadow: none;
+}}
+.kanso-launcher-bevel-overlay {{
+    background-color: transparent;
+    background-image: none;
+    border-style: solid;
+    border-color: transparent;
+    border-width: {b_t}px {b_r}px {b_b}px {b_l}px;
+    border-radius: {r_tl}px {r_tr}px {r_br}px {r_bl}px;
+    box-shadow: inset 0 {bevel_y}px 0 @kanso_top_bevel;
+}}
+.kanso-search-bar {{
+    border-radius: {inner_r_tl}px {inner_r_tr}px 0px 0px;
+}}
+.kanso-action-rail {{
+    border-radius: 0px 0px 0px {inner_r_bl}px;
+}}
+.kanso-apps-pane {{
+    border-radius: 0px;
+}}
+.kanso-pinned-pane {{
+    border-radius: 0px 0px {inner_r_br}px 0px;
+}}
+"#
+    )
+}
+
 pub fn reload_provider(
     provider: &CssProvider,
     state: &mut AppliedStyleState,
@@ -680,34 +725,7 @@ pub fn reload_provider(
         .or_else(|_| fs::read_to_string("/etc/skel/.config/kanso/typography.css"))
         .unwrap_or_else(|_| FALLBACK_TYPOGRAPHY.to_string());
 
-    let [r_tl, r_tr, r_br, r_bl] = geo.corner_radii;
-    let [b_t, b_r, b_b, b_l] = geo.border_widths;
-
-    let frame_css = format!(
-        r#"
-.kanso-launcher-frame {{
-    background-color: @kanso_bg_popover;
-    color: @kanso_fg;
-    border-style: solid;
-    border-color: @kanso_outline;
-    border-width: {b_t}px {b_r}px {b_b}px {b_l}px;
-    border-radius: {r_tl}px {r_tr}px {r_br}px {r_bl}px;
-    box-shadow: inset 0 2px 0 @kanso_top_bevel;
-}}
-.kanso-search-bar {{
-    border-radius: {r_tl}px {r_tr}px 0px 0px;
-}}
-.kanso-action-rail {{
-    border-radius: 0px 0px 0px {r_bl}px;
-}}
-.kanso-apps-pane {{
-    border-radius: 0px;
-}}
-.kanso-pinned-pane {{
-    border-radius: 0px 0px {r_br}px 0px;
-}}
-"#
-    );
+    let frame_css = build_frame_css(geo);
 
     let css = format!("{token_defs}\n{typography_defs}\n{STATIC_LAUNCHER_CSS}\n{frame_css}");
     if css != state.last_css {
@@ -778,7 +796,116 @@ fn sync_gtk_settings(paths: &KansoLauncherPaths, state: &mut AppliedStyleState) 
 
 #[cfg(test)]
 mod tests {
-    use super::STATIC_LAUNCHER_CSS;
+    use super::{build_frame_css, STATIC_LAUNCHER_CSS};
+    use kanso_launcher_core::config::LauncherConfig;
+    use kanso_launcher_core::taskbar::{resolve_anchor_geometry, TaskbarEdge, TaskbarHints};
+
+    #[test]
+    fn frame_css_syncs_dynamic_bevel_side_and_rounded_corners_per_taskbar_edge() {
+        let cfg = LauncherConfig::default();
+
+        let cases = [
+            (
+                TaskbarEdge::Bottom,
+                "border-width: 1px 1px 0px 0px;",
+                "border-radius: 0px 12px 0px 0px;",
+                "box-shadow: inset 0 2px 0 @kanso_top_bevel;",
+                "border-radius: 0px 0px 0px 0px;",
+            ),
+            (
+                TaskbarEdge::Top,
+                "border-width: 0px 1px 1px 0px;",
+                "border-radius: 0px 0px 12px 0px;",
+                "box-shadow: inset 0 -2px 0 @kanso_top_bevel;",
+                "border-radius: 0px 0px 0px 0px;",
+            ),
+            (
+                TaskbarEdge::Left,
+                "border-width: 0px 1px 1px 0px;",
+                "border-radius: 0px 0px 12px 0px;",
+                "box-shadow: inset 0 -2px 0 @kanso_top_bevel;",
+                "border-radius: 0px 0px 0px 0px;",
+            ),
+            (
+                TaskbarEdge::Right,
+                "border-width: 0px 0px 1px 1px;",
+                "border-radius: 0px 0px 0px 12px;",
+                "box-shadow: inset 0 -2px 0 @kanso_top_bevel;",
+                "border-radius: 0px 0px 0px 11px;",
+            ),
+        ];
+
+        for (edge, expected_border, expected_radius, expected_bevel, expected_rail_radius) in cases
+        {
+            let hints = TaskbarHints {
+                edge,
+                ..TaskbarHints::default()
+            };
+            let geo = resolve_anchor_geometry(&cfg, &hints);
+            let css = build_frame_css(&geo);
+
+            let frame_block = css
+                .split(".kanso-launcher-frame {")
+                .nth(1)
+                .and_then(|s| s.split('}').next())
+                .expect(".kanso-launcher-frame rule must exist");
+            assert!(frame_block.contains(expected_border));
+            assert!(frame_block.contains(expected_radius));
+            assert!(frame_block.contains("box-shadow: none;"));
+
+            let bevel_block = css
+                .split(".kanso-launcher-bevel-overlay {")
+                .nth(1)
+                .and_then(|s| s.split('}').next())
+                .expect(".kanso-launcher-bevel-overlay rule must exist");
+            assert!(bevel_block.contains(expected_border));
+            assert!(bevel_block.contains(expected_radius));
+            assert!(bevel_block.contains(expected_bevel));
+
+            let rail_block = css
+                .split(".kanso-action-rail {")
+                .nth(1)
+                .and_then(|s| s.split('}').next())
+                .expect(".kanso-action-rail rule must exist");
+            assert!(rail_block.contains(expected_rail_radius));
+        }
+
+        // Floating taskbar keeps all corners rounded while preserving edge-synced bevel side.
+        for (edge, expected_bevel) in [
+            (
+                TaskbarEdge::Bottom,
+                "box-shadow: inset 0 2px 0 @kanso_top_bevel;",
+            ),
+            (
+                TaskbarEdge::Top,
+                "box-shadow: inset 0 -2px 0 @kanso_top_bevel;",
+            ),
+            (
+                TaskbarEdge::Left,
+                "box-shadow: inset 0 -2px 0 @kanso_top_bevel;",
+            ),
+            (
+                TaskbarEdge::Right,
+                "box-shadow: inset 0 -2px 0 @kanso_top_bevel;",
+            ),
+        ] {
+            let hints = TaskbarHints {
+                edge,
+                margin_px: 8,
+                ..TaskbarHints::default()
+            };
+            let geo = resolve_anchor_geometry(&cfg, &hints);
+            let css = build_frame_css(&geo);
+            let bevel_block = css
+                .split(".kanso-launcher-bevel-overlay {")
+                .nth(1)
+                .and_then(|s| s.split('}').next())
+                .expect(".kanso-launcher-bevel-overlay rule must exist");
+            assert!(bevel_block.contains("border-radius: 12px 12px 12px 12px;"));
+            assert!(bevel_block.contains("border-width: 1px 1px 1px 1px;"));
+            assert!(bevel_block.contains(expected_bevel));
+        }
+    }
 
     #[test]
     fn pinned_tiles_include_top_bevel_and_strip_chrome_while_dragging() {

@@ -1,0 +1,1 @@
+- feat(kanso-launcher): dynamically sync the 2px inset light bevel side with the taskbar edge and rounded corners (`top` bevel for bottom taskbar, `bottom` bevel for top/left/right taskbars) on a pass-through frame bevel overlay so child panes never dim or interrupt the bevel.

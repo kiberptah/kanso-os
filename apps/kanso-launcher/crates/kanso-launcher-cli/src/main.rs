@@ -392,13 +392,14 @@ fn run_check(paths: &KansoLauncherPaths, json: bool) -> ExitCode {
         );
     } else {
         println!(
-            "[PASS] kanso-launcher check: apps={}, categories={}, pinned={}, grid={}, grouping={}, edge={}, size={}x{}",
+            "[PASS] kanso-launcher check: apps={}, categories={}, pinned={}, grid={}, grouping={}, edge={}, bevel={}, size={}x{}",
             index.items.len(),
             index.categories.len(),
             installed_pins.len(),
             cfg.pinned_grid_enabled,
             cfg.default_grouping.as_str(),
             anchor.edge.as_str(),
+            anchor.bevel_side.as_str(),
             cfg.width_px,
             cfg.height_px,
         );

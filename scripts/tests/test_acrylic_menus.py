@@ -92,6 +92,26 @@ class AcrylicContextMenuTests(unittest.TestCase):
         self.assertIn("border: 1px solid @kanso_outline;", style_rs)
         self.assertGreaterEqual(style_rs.count("box-shadow: inset 0 2px 0 @kanso_top_bevel;"), 2)
 
+    def test_kanso_launcher_dynamic_bevel_side_syncs_with_taskbar_edge(self) -> None:
+        taskbar_rs = (
+            REPO_ROOT / "apps/kanso-launcher/crates/kanso-launcher-core/src/taskbar.rs"
+        ).read_text(encoding="utf-8")
+        win_rs = (
+            REPO_ROOT / "apps/kanso-launcher/crates/kanso-launcher-ui/src/window.rs"
+        ).read_text(encoding="utf-8")
+        style_rs = (
+            REPO_ROOT / "apps/kanso-launcher/crates/kanso-launcher-ui/src/style.rs"
+        ).read_text(encoding="utf-8")
+
+        self.assertIn("pub enum BevelSide", taskbar_rs)
+        self.assertIn("bevel_side: BevelSide::Top", taskbar_rs)
+        self.assertEqual(taskbar_rs.count("bevel_side: BevelSide::Bottom"), 3)
+        self.assertIn("kanso-launcher-bevel-overlay", win_rs)
+        self.assertIn("kanso-launcher-bevel-overlay", style_rs)
+        self.assertIn("bevel_side.inset_y_offset_px()", style_rs)
+        self.assertIn("box-shadow: inset 0 {bevel_y}px 0 @kanso_top_bevel;", style_rs)
+        self.assertIn("new_anchor.bevel_side != self.anchor.bevel_side", win_rs)
+
     def test_wayfire_blur_patch_has_opaque_region_fast_path(self) -> None:
         patch = (REPO_ROOT / "packages/wayfire/acrylic-kawase.patch").read_text(encoding="utf-8")
         self.assertIn("compute_blur_opaque_info", patch)

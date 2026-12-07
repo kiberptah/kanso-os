@@ -17,6 +17,7 @@
    * If invoked while no daemon is running, `kanso-launcher toggle` / `show` automatically spawns `kanso-launcher-daemon` detached so launcher activation never fails.
 3. **Unified Kanso Acrylic Design System:**
    * Inherits `@kanso_*` design tokens directly from `~/.config/kanso/tokens.css` (`tokens-dark.css` / `tokens-light.css`) with live CSS reload on theme changes (`kanso-theme-toggle` / `kanso-settings`), eliminating separate non-GTK theme pipelines.
+   * Synchronizes the launcher's outline borders, rounded corners, and 2px inset light bevel side with the active taskbar edge (`top` bevel when the taskbar is at `bottom`; `bottom` bevel when the taskbar is at `top`, `left`, or `right`), rendered on a pass-through overlay so the bevel stays uniformly crisp above child panes.
    * Targets Wayfire Acrylic Kawase blur (`app_id is "kanso-launcher"`) and excludes `pixdecor` server-side window decorations.
 4. **Decoupled, Future-Proof Core:**
    * All `.desktop` discovery, category mapping, configuration, layout models, IPC protocol, and provider traits live in `kanso-launcher-core` with zero GTK/Wayland linkage and full headless unit-test coverage.

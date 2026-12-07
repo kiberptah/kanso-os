@@ -450,6 +450,20 @@ impl LauncherDaemon {
         let root_overlay = Overlay::new();
         root_overlay.add(&frame);
 
+        // Pass-through bevel overlay renders the dynamic 2px inset glass bevel strictly
+        // inside the frame's outline border and above child surfaces (e.g., `.kanso-action-rail`
+        // and scrolled list/pinned panes) so the bottom bevel stays uniformly crisp.
+        let bevel_overlay = GtkBox::new(Orientation::Vertical, 0);
+        bevel_overlay.set_hexpand(true);
+        bevel_overlay.set_vexpand(true);
+        bevel_overlay.set_halign(Align::Fill);
+        bevel_overlay.set_valign(Align::Fill);
+        bevel_overlay
+            .style_context()
+            .add_class("kanso-launcher-bevel-overlay");
+        root_overlay.add_overlay(&bevel_overlay);
+        root_overlay.set_overlay_pass_through(&bevel_overlay, true);
+
         let drag_overlay_fixed = Fixed::new();
         drag_overlay_fixed.set_hexpand(true);
         drag_overlay_fixed.set_vexpand(true);
@@ -3345,6 +3359,7 @@ impl LauncherDaemon {
                     }
                     if new_anchor.corner_radii != self.anchor.corner_radii
                         || new_anchor.border_widths != self.anchor.border_widths
+                        || new_anchor.bevel_side != self.anchor.bevel_side
                     {
                         anchor_css_changed = true;
                     }
