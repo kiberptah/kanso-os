@@ -1,0 +1,91 @@
+diff --git a/src/deco-layout.hpp b/src/deco-layout.hpp
+index 9611e8b..65794de 100644
+--- a/src/deco-layout.hpp
++++ b/src/deco-layout.hpp
+@@ -181,6 +181,34 @@ class pixdecor_layout_t
+      */
+     void handle_focus_lost();
+ 
++    /**
++     * @return true if a pointer/touch press is currently held inside a
++     * draggable (move) titlebar area before crossing the drag motion threshold.
++     */
++    bool has_pending_move_grab() const
++    {
++        return is_grabbed && grab_allows_move;
++    }
++
++    /**
++     * Consume a pending draggable titlebar grab (e.g. when a workspace switch
++     * shortcut promotes a 0-px titlebar hold into a window move) and cancel
++     * any pending click/double-click state.
++     */
++    bool consume_pending_move_grab()
++    {
++        if (!is_grabbed || !grab_allows_move)
++        {
++            return false;
++        }
++
++        is_grabbed              = false;
++        grab_allows_move        = false;
++        double_click_at_release = false;
++        timer.disconnect();
++        return true;
++    }
++
+     void set_maximize(bool state);
+ 
+   private:
+diff --git a/src/deco-subsurface.cpp b/src/deco-subsurface.cpp
+index 2e0823f..177e6b2 100644
+--- a/src/deco-subsurface.cpp
++++ b/src/deco-subsurface.cpp
+@@ -26,6 +26,7 @@
+ #include <wayfire/scene-render.hpp>
+ 
+ #include <wayfire/plugins/common/cairo-util.hpp>
++#include <wayfire/plugins/common/move-drag-interface.hpp>
+ 
+ #include <algorithm>
+ #include <cmath>
+@@ -122,6 +123,8 @@ class simple_decoration_node_t : public wf::scene::node_t, public wf::pointer_in
+     bool has_pointer_focus = false;
+     wf::wl_listener_wrapper on_pointer_grab_begin;
+     wf::wl_listener_wrapper on_pointer_grab_end;
++    wf::signal::connection_t<wf::move_drag::pending_header_drag_promote_signal>
++    on_pending_header_drag_promote;
+ 
+     bool handle_active_seat_pointer_grab()
+     {
+@@ -189,6 +192,30 @@ class simple_decoration_node_t : public wf::scene::node_t, public wf::pointer_in
+             on_pointer_grab_begin.connect(&seat->events.pointer_grab_begin);
+             on_pointer_grab_end.connect(&seat->events.pointer_grab_end);
+         }
++
++        on_pending_header_drag_promote =
++            [this] (wf::move_drag::pending_header_drag_promote_signal *ev)
++        {
++            if (!ev || ev->carried_out || !layout.has_pending_move_grab())
++            {
++                return;
++            }
++
++            auto view = _view.lock();
++            if (!view || !view->is_mapped() || view->sticky ||
++                (view->get_output() != ev->output) ||
++                !(view->get_allowed_actions() & wf::VIEW_ALLOW_MOVE))
++            {
++                return;
++            }
++
++            if (layout.consume_pending_move_grab())
++            {
++                wf::get_core().default_wm->move_request(view);
++                ev->carried_out = true;
++            }
++        };
++        wf::get_core().connect(&on_pending_header_drag_promote);
+     }
+ 
+     ~simple_decoration_node_t()

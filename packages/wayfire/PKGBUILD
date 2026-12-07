@@ -3,7 +3,7 @@
 
 pkgname=wayfire
 pkgver=0.11.0
-pkgrel=1.36
+pkgrel=1.37
 pkgdesc='3D Wayland compositor with Kanso OS Acrylic Kawase blur shader and ext-toplevel capture support'
 arch=('x86_64')
 url='https://wayfire.org/'
@@ -58,6 +58,7 @@ source=(
   'dnd-cursor.patch'
   'portal-dnd.patch'
   'move-workspace-switch-and-expo.patch'
+  'move-held-drag-workspace-transfer.patch'
   'popup-grab-cursor.patch'
   'system-fade-cursor.patch'
   'xdg-activation-layer-shell.patch'
@@ -80,6 +81,7 @@ b2sums=(
   '332bc84fe1862ffb5043092c5f2c077a2a18669a76812d432c63da888436f92be84b3852710303b94d7331eea78880cda84ff59f490a0951b39a66de4b6a2344'
   '0a3a2dc8acef2c711c82c3d170505f658c9fb46c76027971d28eab16c705fb4133bace8bee885be794944347e1e90026c3722affcbd12f2dda771e8b0c0025da'
   '50a9e3cac4014511aea9cd35f37bef1abd360c232ec048882c32df592ca15009d30848e59bdd1159f796d73360ee4bb7325454d8a3107b095b893aa16e39c85e'
+  '22ebd45382851629e8a28211484a343f8a200d5c667c06400bf4851f70492a5ced2a7fb63db15983c17ae28657dafb7ca5f2e5dbd62ddecde2c5de4921c0671c'
   '2a72a6c5cf4338cf72aa1f9e5bbe73845aaace378e424bb17e1d8c13f4a2a467418d7a6e31e68c7a2993952c56a3680d23bd357fcb6859065103443b94da7d9f'
   '6d41bb94efe4088cef95423257556e79b4804611d7ce7820f7ecc1ec774e6b1b3bb86fff79f1c026c2eb0551e2623cde45944d285c85d624753bef8be95dd4d7'
   '410a0e6e880ef5d60d03e30a1bbed703ded9f2e73f3d1ddf6b754119e1502b10a39054c01eb963705ede3b1a01ecdb1ff90facfd031cf0332f20d0fe95e1f14b'
@@ -132,6 +134,9 @@ prepare() {
 
   # Allow workspace switching (edge hold, vswitch shortcuts, and Expo Super+Tab handoff) while dragging windows
   patch -Np1 -i "${srcdir}/move-workspace-switch-and-expo.patch"
+
+  # Preserve tiling/maximize state when switching workspaces while holding a grabbed window before snap-off
+  patch -Np1 -i "${srcdir}/move-held-drag-workspace-transfer.patch"
 
   # Reset cursor to default when a non-DnD seat pointer grab (e.g. xdg_popup.grab) rejects client enter
   patch -Np1 -i "${srcdir}/popup-grab-cursor.patch"

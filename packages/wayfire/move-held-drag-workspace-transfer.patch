@@ -1,0 +1,580 @@
+diff --git a/plugins/common/move-drag-interface.cpp b/plugins/common/move-drag-interface.cpp
+index cb51dfea..c5ee35ef 100644
+--- a/plugins/common/move-drag-interface.cpp
++++ b/plugins/common/move-drag-interface.cpp
+@@ -296,6 +296,8 @@ struct core_drag_t::impl
+ 
+     // View is held in place, waiting for snap-off
+     bool view_held_in_place = false;
++    wf::output_t *initial_output = nullptr;
++    wf::point_t initial_workspace = {0, 0};
+ 
+     std::shared_ptr<dragged_view_node_t> render_node;
+     wf::scene::layer drag_layer = wf::scene::layer::WORKSPACE;
+@@ -446,6 +448,9 @@ void core_drag_t::start_drag(wayfire_toplevel_view grab_view, wf::pointf_t relat
+     this->view   = grab_view;
+     priv->params = options;
+     priv->drag_layer = wf::get_view_layer(grab_view).value_or(wf::scene::layer::WORKSPACE);
++    priv->initial_output = grab_view->get_output();
++    priv->initial_workspace = (priv->initial_output && priv->initial_output->wset()) ?
++        priv->initial_output->wset()->get_view_main_workspace(grab_view) : wf::point_t{0, 0};
+     wf::get_core().default_wm->set_view_grabbed(view, true);
+ 
+     auto target_views = get_target_views(grab_view, options.join_views);
+@@ -523,7 +528,9 @@ void core_drag_t::handle_motion(wf::pointf_t to)
+ {
+     if (priv->view_held_in_place)
+     {
+-        if (distance_to_grab_origin(to) >= (double)priv->params.snap_off_threshold)
++        const wf::pointf_t snap_origin =
++            priv->params.snap_off_origin.value_or(*tentative_grab_position);
++        if (abs(to - snap_origin) >= (double)priv->params.snap_off_threshold)
+         {
+             priv->view_held_in_place = false;
+             for (auto& v : priv->all_views)
+@@ -620,6 +627,9 @@ void core_drag_t::handle_input_released()
+     data.main_view = this->view;
+     data.focused_output = current_output;
+     data.join_views     = priv->params.join_views;
++    data.held_in_place  = priv->view_held_in_place;
++    data.initial_output = priv->initial_output;
++    data.initial_workspace = priv->initial_workspace;
+ 
+     // Remove overlay hooks and damage outputs BEFORE popping the transformer
+     priv->on_root_update.disconnect();
+@@ -668,6 +678,8 @@ void core_drag_t::handle_input_released()
+     // Lastly, let the plugins handle what happens on drag end.
+     emit(&data);
+     priv->view_held_in_place = false;
++    priv->initial_output = nullptr;
++    priv->initial_workspace = {0, 0};
+     priv->on_view_unmap.disconnect();
+ 
+     this->tentative_grab_position = {};
+@@ -804,6 +816,27 @@ void adjust_view_on_output(drag_done_signal *ev)
+             continue;
+         }
+ 
++        if (ev->held_in_place && !change_output)
++        {
++            // View never broke snap-off on the same output: preserve its exact
++            // tiled/maximized/fullscreen geometry and translate it onto
++            // target_ws without triggering a redundant grid resize animation.
++            const auto box   = v.view->get_pending_geometry();
++            const auto delta = compute_held_drag_workspace_offset(
++                box, current_ws, target_ws, output_geometry);
++            if ((delta.x != 0.0) || (delta.y != 0.0))
++            {
++                v.view->move(box.x + delta.x, box.y + delta.y);
++            }
++
++            if (get_focus_timestamp(v.view) > get_focus_timestamp(focus_view))
++            {
++                focus_view = v.view;
++            }
++
++            continue;
++        }
++
+         auto bbox = wf::view_bounding_box_up_to(v.view, "wobbly");
+         auto wm   = v.view->get_geometry();
+ 
+diff --git a/plugins/common/wayfire/plugins/common/move-drag-interface.hpp b/plugins/common/wayfire/plugins/common/move-drag-interface.hpp
+index c4daabaa..027b729f 100644
+--- a/plugins/common/wayfire/plugins/common/move-drag-interface.hpp
++++ b/plugins/common/wayfire/plugins/common/move-drag-interface.hpp
+@@ -112,6 +112,18 @@ struct drag_done_signal
+      * In output-layout coordinates.
+      */
+     wf::pointf_t grab_position;
++
++    /**
++     * Whether the dragged view was still held in place (never broke snap-off)
++     * when the drag ended.
++     */
++    bool held_in_place = false;
++
++    /** Output the dragged view started on. */
++    wf::output_t *initial_output = nullptr;
++
++    /** Workspace the dragged view started on. */
++    wf::point_t initial_workspace = {0, 0};
+ };
+ 
+ /**
+@@ -164,6 +176,14 @@ struct drag_options_t
+      * (SSD titlebar or CSD xdg_toplevel.move) rather than a generic modifier grab.
+      */
+     bool initiated_by_header = false;
++
++    /**
++     * Optional starting reference point for snap-off threshold distance checks.
++     * When set, snap-off distance is measured from this point rather than
++     * tentative_grab_position so toolkit drag-start thresholds do not consume
++     * the snap-off margin before untiling.
++     */
++    std::optional<wf::pointf_t> snap_off_origin;
+ };
+ 
+ /**
+@@ -418,6 +438,115 @@ inline uint32_t vswitch_binding_required_caps(
+     return move_active ? 0 : manage_desktop_cap;
+ }
+ 
++/**
++ * Emitted on wf::get_core() when a workspace switcher (e.g. vswitch or expo)
++ * is invoked via keyboard shortcut while no active `move` drag is running.
++ *
++ * A decoration plugin (e.g. pixdecor) that currently holds a pressed
++ * draggable titlebar grab on @output can immediately initiate a window move
++ * (`default_wm->move_request(view)`), clear its pending click/double-click
++ * state, and set @carried_out = true so the window is carried cleanly across
++ * the workspace switch without breaking snap-off.
++ */
++struct pending_header_drag_promote_signal
++{
++    wf::output_t *output = nullptr;
++    bool carried_out = false;
++};
++
++/**
++ * Determine whether a workspace switcher may ask decoration plugins to promote
++ * a pending (0-px held) titlebar grab into an active `move` drag before
++ * switching workspaces.
++ */
++inline bool should_promote_pending_header_drag(
++    bool has_drag_view,
++    bool move_active,
++    bool can_activate_custom_renderer)
++{
++    return !has_drag_view && !move_active && can_activate_custom_renderer;
++}
++
++/**
++ * Compute the snap-off distance reference point for header-initiated (SSD/CSD)
++ * moves. Toolkits typically wait ~4-10px before emitting xdg_toplevel.move;
++ * when the request arrives within @max_client_start_distance of the initial
++ * press, anchor snap-off checks at @current_position so the user retains the
++ * full snap_off_threshold margin before untiling. Fast tear-off drags beyond
++ * that distance keep @press_position so snap-off triggers immediately.
++ */
++inline std::optional<wf::pointf_t> compute_header_snap_off_origin(
++    bool initiated_by_header,
++    wf::pointf_t press_position,
++    wf::pointf_t current_position,
++    double max_client_start_distance = 16.0)
++{
++    if (!initiated_by_header)
++    {
++        return std::nullopt;
++    }
++
++    const double dist = std::hypot(
++        current_position.x - press_position.x,
++        current_position.y - press_position.y);
++    if (dist <= max_client_start_distance)
++    {
++        return current_position;
++    }
++
++    return std::nullopt;
++}
++
++/**
++ * Determine whether a drag that ended while still held in place (never broke
++ * snap-off) should relocate the view to the destination output/workspace while
++ * preserving its exact tiled, maximized, or fullscreen state.
++ */
++inline bool should_relocate_held_drag(
++    bool held_in_place,
++    const wf::output_t *initial_output,
++    wf::point_t initial_workspace,
++    const wf::output_t *target_output,
++    wf::point_t target_workspace)
++{
++    if (!held_in_place || !target_output)
++    {
++        return false;
++    }
++
++    return (initial_output != target_output) || (initial_workspace != target_workspace);
++}
++
++/**
++ * Compute the exact coordinate translation needed to move a held-in-place view
++ * (whose pending geometry is @pending_geometry relative to @current_ws) onto
++ * @target_ws on the same output while preserving its exact tiled/maximized or
++ * fullscreen geometry without a redundant resize animation.
++ */
++inline wf::pointf_t compute_held_drag_workspace_offset(
++    wf::geometry_t pending_geometry,
++    wf::point_t current_ws,
++    wf::point_t target_ws,
++    wf::geometry_t output_geometry)
++{
++    if ((output_geometry.width <= 0.0) || (output_geometry.height <= 0.0))
++    {
++        return {0.0, 0.0};
++    }
++
++    const double cx = pending_geometry.x + pending_geometry.width / 2.0;
++    const double cy = pending_geometry.y + pending_geometry.height / 2.0;
++    const wf::point_t from_ws{
++        current_ws.x + (int)std::floor(cx / output_geometry.width),
++        current_ws.y + (int)std::floor(cy / output_geometry.height),
++    };
++
++    return {
++        (target_ws.x - from_ws.x) * output_geometry.width,
++        (target_ws.y - from_ws.y) * output_geometry.height,
++    };
++}
++
+ /**
+  * Compute output-local coordinates for the center of @target_ws relative to
+  * @current_ws so keyboard workspace selection during an active Expo drag drops
+diff --git a/plugins/single_plugins/expo.cpp b/plugins/single_plugins/expo.cpp
+index 2f360d8e..c824caa3 100644
+--- a/plugins/single_plugins/expo.cpp
++++ b/plugins/single_plugins/expo.cpp
+@@ -266,13 +266,17 @@ class wayfire_expo : public wf::per_output_plugin_instance_t, public wf::keyboar
+         const bool use_target_ws_center = state.drop_on_target_ws;
+         state.drop_on_target_ws = false;
+ 
++        const bool relocate_held = wf::move_drag::should_relocate_held_drag(
++            ev->held_in_place, ev->initial_output, ev->initial_workspace,
++            output, target_ws);
++
+         if ((ev->focused_output == output) && can_handle_drag() &&
+-            (!drag_helper->is_view_held_in_place() || use_target_ws_center))
++            (!ev->held_in_place || use_target_ws_center || relocate_held))
+         {
+             bool same_output = ev->main_view->get_output() == output;
+ 
+             auto offset = wf::origin(output->get_layout_geometry());
+-            auto local  = use_target_ws_center ?
++            auto local  = (use_target_ws_center || relocate_held) ?
+                 wf::move_drag::compute_workspace_center_local_coords(
+                     target_ws,
+                     output->wset()->get_current_workspace(),
+@@ -293,7 +297,7 @@ class wayfire_expo : public wf::per_output_plugin_instance_t, public wf::keyboar
+             {
+                 wf::view_change_workspace_signal data;
+                 data.view = ev->main_view;
+-                data.from = move_started_ws;
++                data.from = (ev->initial_output == output) ? ev->initial_workspace : move_started_ws;
+                 data.to   = target_ws;
+                 output->emit(&data);
+             }
+@@ -307,6 +311,16 @@ class wayfire_expo : public wf::per_output_plugin_instance_t, public wf::keyboar
+ 
+     bool activate()
+     {
++        if (wf::move_drag::should_promote_pending_header_drag(
++                bool(drag_helper->view),
++                output->is_plugin_active("move"),
++                output->can_activate_plugin(wf::CAPABILITY_CUSTOM_RENDERER)))
++        {
++            wf::move_drag::pending_header_drag_promote_signal promote;
++            promote.output = output;
++            wf::get_core().emit(&promote);
++        }
++
+         bool handed_off_drag = false;
+         if (!output->activate_plugin(&grab_interface))
+         {
+diff --git a/plugins/single_plugins/move.cpp b/plugins/single_plugins/move.cpp
+index b502efce..2bd54c1f 100644
+--- a/plugins/single_plugins/move.cpp
++++ b/plugins/single_plugins/move.cpp
+@@ -105,46 +105,65 @@ class wayfire_move : public wf::per_output_plugin_instance_t,
+     wf::signal::connection_t<wf::move_drag::drag_done_signal> on_drag_done =
+         [=] (wf::move_drag::drag_done_signal *ev)
+     {
+-        if ((ev->focused_output == output) && can_handle_drag(ev->main_view) &&
+-            !drag_helper->is_view_held_in_place())
++        if ((ev->focused_output == output) && can_handle_drag(ev->main_view))
+         {
+-            // Mark the last windowed geometry (which is the geometry before the view was grabbed: grabs work
+-            // not by moving the view, but by translating it with a transformer. Therefore, the view geometry
+-            // is still the geometry before the drag.
+-            wf::get_core().default_wm->update_last_windowed_geometry(ev->main_view);
+-            // Artificially continue the grab for a little bit more, so that the last windowed geometry does
+-            // not get overwritten.
+-            wf::get_core().default_wm->set_view_grabbed(ev->main_view, true);
++            const wf::point_t current_ws = output->wset()->get_current_workspace();
++            const bool relocate_held = wf::move_drag::should_relocate_held_drag(
++                ev->held_in_place, ev->initial_output, ev->initial_workspace,
++                output, current_ws);
+ 
+-            wf::move_drag::adjust_view_on_output(ev);
+-
+-            if (enable_snap)
++            if (!ev->held_in_place || relocate_held)
+             {
+-                auto input = get_input_coords();
+-                wf::grid::grid_handle_move_signal grid_signal;
+-                grid_signal.output    = output;
+-                grid_signal.input     = input;
+-                grid_signal.operation = wf::grid::MOVE_OP_DROP;
+-                grid_signal.view = ev->main_view;
+-                wf::get_core().emit(&grid_signal);
+-
+-                if (!grid_signal.carried_out && (slot.slot_id != wf::grid::SLOT_NONE))
++                if (!relocate_held)
+                 {
+-                    wf::get_core().default_wm->tile_request(ev->main_view,
+-                        wf::grid::get_tiled_edges_for_slot(slot.slot_id));
++                    // Mark the last windowed geometry (which is the geometry before the view was grabbed: grabs work
++                    // not by moving the view, but by translating it with a transformer. Therefore, the view geometry
++                    // is still the geometry before the drag.
++                    wf::get_core().default_wm->update_last_windowed_geometry(ev->main_view);
++                }
++
++                // Artificially continue the grab for a little bit more, so that the last windowed geometry does
++                // not get overwritten.
++                wf::get_core().default_wm->set_view_grabbed(ev->main_view, true);
+ 
+-                    /* Update slot, will hide the preview as well */
+-                    update_slot(wf::grid::MOVE_OP_CLEAR_PREVIEW);
++                wf::move_drag::adjust_view_on_output(ev);
++
++                if (enable_snap && !relocate_held)
++                {
++                    auto input = get_input_coords();
++                    wf::grid::grid_handle_move_signal grid_signal;
++                    grid_signal.output    = output;
++                    grid_signal.input     = input;
++                    grid_signal.operation = wf::grid::MOVE_OP_DROP;
++                    grid_signal.view = ev->main_view;
++                    wf::get_core().emit(&grid_signal);
++
++                    if (!grid_signal.carried_out && (slot.slot_id != wf::grid::SLOT_NONE))
++                    {
++                        wf::get_core().default_wm->tile_request(ev->main_view,
++                            wf::grid::get_tiled_edges_for_slot(slot.slot_id));
++
++                        /* Update slot, will hide the preview as well */
++                        update_slot(wf::grid::MOVE_OP_CLEAR_PREVIEW);
++                    }
+                 }
+-            }
+ 
+-            wf::get_core().default_wm->set_view_grabbed(ev->main_view, false);
++                wf::get_core().default_wm->set_view_grabbed(ev->main_view, false);
+ 
+-            wf::view_change_workspace_signal data;
+-            data.view = ev->main_view;
+-            data.to   = output->wset()->get_current_workspace();
+-            data.old_workspace_valid = false;
+-            output->emit(&data);
++                wf::view_change_workspace_signal data;
++                data.view = ev->main_view;
++                data.to   = current_ws;
++                if (relocate_held && (ev->initial_output == output))
++                {
++                    data.from = ev->initial_workspace;
++                    data.old_workspace_valid = true;
++                } else
++                {
++                    data.old_workspace_valid = false;
++                }
++
++                output->emit(&data);
++            }
+         }
+ 
+         deactivate();
+@@ -359,12 +378,15 @@ class wayfire_move : public wf::per_output_plugin_instance_t,
+             return false;
+         }
+ 
++        const wf::pointf_t current_input = get_global_input_coords();
+         wf::move_drag::drag_options_t opts;
+         opts.enable_snap_off = move_enable_snap_off &&
+             (view->pending_fullscreen() || view->pending_tiled_edges());
+         opts.snap_off_threshold  = move_snap_off_threshold;
+         opts.join_views          = join_views;
+         opts.initiated_by_header = initiated_by_header;
++        opts.snap_off_origin     = wf::move_drag::compute_header_snap_off_origin(
++            initiated_by_header, grab_position, current_input);
+ 
+         if (join_views)
+         {
+@@ -374,7 +396,7 @@ class wayfire_move : public wf::per_output_plugin_instance_t,
+ 
+         drag_helper->set_pending_drag(grab_position);
+         drag_helper->start_drag(view, opts);
+-        drag_helper->handle_motion(get_global_input_coords());
++        drag_helper->handle_motion(current_input);
+         update_slot(wf::grid::MOVE_OP_CLEAR_PREVIEW);
+         return true;
+     }
+diff --git a/plugins/vswitch/vswitch.cpp b/plugins/vswitch/vswitch.cpp
+index c47959ec..99eeb53a 100644
+--- a/plugins/vswitch/vswitch.cpp
++++ b/plugins/vswitch/vswitch.cpp
+@@ -410,6 +410,17 @@ class vswitch : public wf::per_output_plugin_instance_t
+                 view = nullptr;
+             }
+ 
++            if (!only_view && (delta != wf::point_t{0, 0}) && !is_active() &&
++                wf::move_drag::should_promote_pending_header_drag(
++                    false,
++                    output->is_plugin_active("move"),
++                    output->can_activate_plugin(wf::CAPABILITY_CUSTOM_RENDERER)))
++            {
++                wf::move_drag::pending_header_drag_promote_signal promote;
++                promote.output = output;
++                wf::get_core().emit(&promote);
++            }
++
+             const bool move_dragging = output->is_plugin_active("move");
+             if (move_dragging && only_view)
+             {
+diff --git a/test/plugins/move/held-drag-workspace-test.cpp b/test/plugins/move/held-drag-workspace-test.cpp
+new file mode 100644
+index 00000000..7fdd3e97
+--- /dev/null
++++ b/test/plugins/move/held-drag-workspace-test.cpp
+@@ -0,0 +1,123 @@
++#define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
++#include <doctest/doctest.h>
++
++#include <wayfire/plugins/common/move-drag-interface.hpp>
++
++using wf::move_drag::compute_header_snap_off_origin;
++using wf::move_drag::compute_held_drag_workspace_offset;
++using wf::move_drag::should_promote_pending_header_drag;
++using wf::move_drag::should_relocate_held_drag;
++
++TEST_CASE("should_promote_pending_header_drag only fires when idle and custom renderer is free")
++{
++    CHECK(should_promote_pending_header_drag(false, false, true));
++    CHECK_FALSE(should_promote_pending_header_drag(true, false, true));
++    CHECK_FALSE(should_promote_pending_header_drag(false, true, true));
++    CHECK_FALSE(should_promote_pending_header_drag(true, true, true));
++    CHECK_FALSE(should_promote_pending_header_drag(false, false, false));
++}
++
++TEST_CASE("compute_header_snap_off_origin anchors within client drag threshold and falls back on fast tear-off")
++{
++    const wf::pointf_t press{500.0, 15.0};
++
++    SUBCASE("Modifier drag (non-header) never overrides snap-off origin")
++    {
++        CHECK_FALSE(compute_header_snap_off_origin(false, press, {505.0, 20.0}).has_value());
++    }
++
++    SUBCASE("0-px header promotion anchors at current position")
++    {
++        auto origin = compute_header_snap_off_origin(true, press, press);
++        REQUIRE(origin.has_value());
++        CHECK(origin->x == doctest::Approx(500.0));
++        CHECK(origin->y == doctest::Approx(15.0));
++    }
++
++    SUBCASE("Typical toolkit drag threshold (5-10px) anchors at move-start position")
++    {
++        auto pixdecor_nudge = compute_header_snap_off_origin(true, press, {504.0, 19.0});
++        REQUIRE(pixdecor_nudge.has_value());
++        CHECK(pixdecor_nudge->x == doctest::Approx(504.0));
++        CHECK(pixdecor_nudge->y == doctest::Approx(19.0));
++
++        auto gtk_nudge = compute_header_snap_off_origin(true, press, {500.0, 23.0});
++        REQUIRE(gtk_nudge.has_value());
++        CHECK(gtk_nudge->x == doctest::Approx(500.0));
++        CHECK(gtk_nudge->y == doctest::Approx(23.0));
++
++        auto boundary = compute_header_snap_off_origin(true, press, {500.0, 31.0});
++        REQUIRE(boundary.has_value());
++        CHECK(boundary->y == doctest::Approx(31.0));
++    }
++
++    SUBCASE("Fast tear-off beyond max_client_start_distance keeps press position so snap-off fires immediately")
++    {
++        CHECK_FALSE(compute_header_snap_off_origin(true, press, {500.0, 40.0}).has_value());
++        CHECK_FALSE(compute_header_snap_off_origin(true, press, {520.0, 35.0}).has_value());
++    }
++}
++
++TEST_CASE("should_relocate_held_drag triggers only when held in place and destination changed")
++{
++    const auto *out_a = reinterpret_cast<const wf::output_t*>(0x1000);
++    const auto *out_b = reinterpret_cast<const wf::output_t*>(0x2000);
++
++    CHECK_FALSE(should_relocate_held_drag(false, out_a, {0, 0}, out_a, {1, 0}));
++    CHECK_FALSE(should_relocate_held_drag(true, out_a, {0, 0}, nullptr, {1, 0}));
++    CHECK_FALSE(should_relocate_held_drag(true, out_a, {0, 0}, out_a, {0, 0}));
++    CHECK(should_relocate_held_drag(true, out_a, {0, 0}, out_a, {1, 0}));
++    CHECK(should_relocate_held_drag(true, out_a, {0, 0}, out_a, {0, 1}));
++    CHECK(should_relocate_held_drag(true, out_a, {0, 0}, out_b, {0, 0}));
++    CHECK(should_relocate_held_drag(true, out_a, {0, 0}, out_b, {1, 1}));
++}
++
++TEST_CASE("compute_held_drag_workspace_offset preserves exact tiled coordinates across workspaces")
++{
++    const wf::geometry_t og{0, 0, 1920, 1080};
++
++    SUBCASE("Left-half tiled view switched from (0, 0) to (1, 0) via vswitch")
++    {
++        // After set_workspace({1, 0}), pending geometry shifted by (-1920, 0)
++        const wf::geometry_t pending{-1920, 0, 933, 1080};
++        const auto delta = compute_held_drag_workspace_offset(pending, {1, 0}, {1, 0}, og);
++        CHECK(delta.x == doctest::Approx(1920.0));
++        CHECK(delta.y == doctest::Approx(0.0));
++        CHECK(pending.x + delta.x == doctest::Approx(0.0));
++        CHECK(pending.y + delta.y == doctest::Approx(0.0));
++    }
++
++    SUBCASE("Right-half tiled view switched from (0, 0) to (1, 0) via vswitch")
++    {
++        const wf::geometry_t pending{-987, 0, 933, 1080};
++        const auto delta = compute_held_drag_workspace_offset(pending, {1, 0}, {1, 0}, og);
++        CHECK(delta.x == doctest::Approx(1920.0));
++        CHECK(delta.y == doctest::Approx(0.0));
++        CHECK(pending.x + delta.x == doctest::Approx(933.0));
++    }
++
++    SUBCASE("Maximized view with top panel switched from (0, 0) to (0, 1) via vswitch")
++    {
++        const wf::geometry_t pending{0, -1032, 1920, 1032};
++        const auto delta = compute_held_drag_workspace_offset(pending, {0, 1}, {0, 1}, og);
++        CHECK(delta.x == doctest::Approx(0.0));
++        CHECK(delta.y == doctest::Approx(1080.0));
++        CHECK(pending.y + delta.y == doctest::Approx(48.0));
++    }
++
++    SUBCASE("Quarter-tiled view dropped onto (1, 1) from Expo while current_ws is still (0, 0)")
++    {
++        const wf::geometry_t pending{960, 540, 960, 540};
++        const auto delta = compute_held_drag_workspace_offset(pending, {0, 0}, {1, 1}, og);
++        CHECK(delta.x == doctest::Approx(1920.0));
++        CHECK(delta.y == doctest::Approx(1080.0));
++    }
++
++    SUBCASE("Released back on the original workspace produces zero translation")
++    {
++        const wf::geometry_t pending{0, 0, 933, 1080};
++        const auto delta = compute_held_drag_workspace_offset(pending, {0, 0}, {0, 0}, og);
++        CHECK(delta.x == doctest::Approx(0.0));
++        CHECK(delta.y == doctest::Approx(0.0));
++    }
++}
+diff --git a/test/plugins/move/meson.build b/test/plugins/move/meson.build
+index 0281214c..3fd19a55 100644
+--- a/test/plugins/move/meson.build
++++ b/test/plugins/move/meson.build
+@@ -24,3 +24,12 @@ move_workspace_switch_test = executable(
+     install: false)
+ 
+ test('Move workspace switch and expo handoff test', move_workspace_switch_test)
++
++move_held_drag_workspace_test = executable(
++    'move-held-drag-workspace-test',
++    'held-drag-workspace-test.cpp',
++    include_directories: [plugins_common_inc],
++    dependencies: [doctest, libwayfire],
++    install: false)
++
++test('Move held drag workspace transfer test', move_held_drag_workspace_test)
