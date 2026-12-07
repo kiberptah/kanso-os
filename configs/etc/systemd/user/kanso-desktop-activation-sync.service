@@ -1,0 +1,8 @@
+[Unit]
+Description=Sync StartupNotify=true desktop overlays for Wayland window activation
+
+[Service]
+Type=oneshot
+Nice=10
+IOSchedulingClass=best-effort
+ExecStart=/usr/lib/kanso/kanso-sync-desktop-activation.py --quiet

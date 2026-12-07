@@ -25,6 +25,24 @@ _load_env_file "${XDG_CONFIG_HOME:-${HOME}/.config}/environment.d/60-kanso-fonts
 _load_env_file "${XDG_CONFIG_HOME:-${HOME}/.config}/environment.d/65-kanso-locale.conf"
 unset -f _load_env_file
 
+# Ensure Kanso's StartupNotify=true desktop-activation overlay sits ahead of Flatpak
+# exports in XDG_DATA_DIRS (and below ~/.local/share) for Wayfire and native GIO apps.
+if [[ -n "${HOME:-}" ]]; then
+    _kanso_act_dir="${XDG_STATE_HOME:-${HOME}/.local/state}/kanso/desktop-activation"
+    if [[ -z "${XDG_DATA_DIRS:-}" ]]; then
+        XDG_DATA_DIRS="${XDG_DATA_HOME:-${HOME}/.local/share}/flatpak/exports/share:/var/lib/flatpak/exports/share:/usr/local/share:/usr/share"
+    fi
+    case ":${XDG_DATA_DIRS}:" in
+        *":${_kanso_act_dir}:"*) ;;
+        *) XDG_DATA_DIRS="${_kanso_act_dir}:${XDG_DATA_DIRS}" ;;
+    esac
+    export XDG_DATA_DIRS
+    unset _kanso_act_dir
+fi
+if [[ -x /usr/lib/kanso/kanso-sync-desktop-activation.py ]]; then
+    /usr/lib/kanso/kanso-sync-desktop-activation.py --quiet || true
+fi
+
 VIRT="$(systemd-detect-virt --vm 2>/dev/null || true)"
 if [[ -n "${VIRT}" && "${VIRT}" != "none" ]]; then
     if [[ "${VIRT}" == "oracle" ]] || [[ ! -e /dev/dri/renderD128 ]]; then

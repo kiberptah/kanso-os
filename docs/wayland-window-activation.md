@@ -24,21 +24,25 @@ Historically, `StartupNotify=true` opted an X11 app into a busy-cursor notificat
    * For `DBusActivatable=true` (non-terminal) desktop entries with a valid D-Bus name, `xdg-desktop-portal` invokes `org.freedesktop.Application.Open` directly with `"activation-token"` and `"desktop-startup-id"` populated in `platform_data`.
    * For standard `Exec=` entries, `xdg-desktop-portal` sets `XDG_ACTIVATION_TOKEN` and `DESKTOP_STARTUP_ID` directly on `GAppLaunchContext` before calling `g_app_info_launch_uris()`.
    * Desktop entries that already set `StartupNotify=true` stay on the unmodified upstream GLib path.
-2. **Spec-clean AppImage desktop entries (`apps/kanso-appimage/`):**
+2. **Native-GIO desktop-activation overlay & inotify sync (`kanso-desktop-config`):**
+   Non-sandboxed native browsers and file managers (such as Arch's native `firefox` and `thunar`) call GLib's `g_app_info_launch_uris()` directly in-process rather than routing through `xdg-desktop-portal`. To cover native callers too—without forking `[core]` `glib2` or injecting `LD_PRELOAD`—Kanso runs `/usr/lib/kanso/kanso-sync-desktop-activation.py` at session start (`kanso-session`) and automatically on filesystem changes via `kanso-desktop-activation-sync.path`:
+   * **System & Flatpak entries:** Mirrors only GUI URI/D-Bus handler `.desktop` files (`Type=Application`, `Hidden!=true`, `Terminal!=true`, `MimeType=` or `DBusActivatable=true`) lacking `StartupNotify=true` into `~/.local/state/kanso/desktop-activation/applications/` with `StartupNotify=true` inside `[Desktop Entry]`. That state directory is prepended ahead of Flatpak exports in `XDG_DATA_DIRS` (and below `~/.local/share`) via `90-kanso-activation` (systemd user-environment-generator), `/etc/profile.d/z90-kanso-activation.sh`, and `kanso-session`. Upstream updates refresh the mirror automatically, and uninstalled or fixed upstream entries are pruned.
+   * **Self-rewriting user entries (`~/.local/share/applications/`):** Standalone binaries such as non-Flatpak Telegram/`TSupport` write `.desktop` files directly into `$XDG_DATA_HOME/applications` (which always outranks `XDG_DATA_DIRS`). The sync helper patches regular files there in-place **only when `StartupNotify=` is absent**, respecting explicit user-written `StartupNotify=false` and `X-Kanso-Keep-StartupNotify=true`.
+   * Keeping `packages/xdg-desktop-portal/` alongside the overlay provides belt-and-suspenders coverage for sandboxed `OpenURI` callers (even for explicit `StartupNotify=false` user entries or before a session `XDG_DATA_DIRS` reload).
+3. **Spec-clean AppImage desktop entries (`apps/kanso-appimage/`):**
    `kanso-appimage` emits `StartupNotify=true` by default for non-terminal GUI AppImages when the embedded `.desktop` file omits `StartupNotify=` (while preserving any explicit embedded value and skipping `Terminal=true` tools).
 
-### Cost & Trade-Off Analysis: Why `xdg-desktop-portal` (`[extra]`) Instead of `glib2` (`[core]`)
+### Cost & Trade-Off Analysis: Why Overlay + `xdg-desktop-portal` (`[extra]`) Instead of `glib2` (`[core]`) or `LD_PRELOAD`
 
-Patching GLib (`gio/gdesktopappinfo.c`) directly would cover every `GDesktopAppInfo` caller on the system, not just `xdg-desktop-portal`. Kanso OS **deliberately does not fork `glib2`** for four concrete reasons:
+Patching GLib (`gio/gdesktopappinfo.c`) directly—or interposing `libgio-2.0.so` via `LD_PRELOAD`—would intercept `GDesktopAppInfo` in-process. Kanso OS **deliberately avoids both** for concrete operational reasons:
 
-| Dimension | Patching `glib2` (`[core]`) | Patching `xdg-desktop-portal` (`[extra]`) |
-| --- | --- | --- |
-| **Pacman repo precedence** | `/etc/pacman.conf` places `[kanso]` **below `[core]` and above `[extra]`** by policy; a `[kanso]` `glib2` would be shadowed by `[core]` unless Kanso weakened its repo ordering invariant. | `[kanso]` already takes precedence over `[extra]`, matching existing patched packages (`wayfire`, `sfwbar`, `thunar`). |
-| **Packaging footprint** | Split package (`glib2`, `glib2-devel`, `glib2-docs`), heavy build/introspection chain (`gobject-introspection`, `gi-docgen`, `sysprof`), slow builds, and strict `glib2` = `glib2-devel` version lockstep. | Single ~1.9 MB standalone Meson C daemon that builds in seconds. |
-| **Upgrade / ABI risk** | Foundational shared library (`libglib-2.0.so`, `libgio-2.0.so`) linked by almost every GUI/system binary; frequent `[core]` security/bugfix updates. | Standalone D-Bus daemon with infrequent releases and zero shared-library ABI surface. |
-| **Remaining boundary** | Covers all GIO callers (`OpenURI`, `gio launch`, Thunar, GTK apps). | Covers all browser/Flatpak `OpenURI` / `OpenFile` / `AppChooser` handoffs; direct non-portal `GDesktopAppInfo` launches still rely on `StartupNotify=true` in the target `.desktop` file until upstream GLib decouples `XDG_ACTIVATION_TOKEN` from `StartupNotify`. |
+| Dimension | Patching `glib2` (`[core]`) | `LD_PRELOAD` GIO shim | `xdg-desktop-portal` (`[extra]`) + `XDG_DATA_DIRS` overlay |
+| --- | --- | --- | --- |
+| **Pacman repo precedence** | `/etc/pacman.conf` places `[kanso]` **below `[core]` and above `[extra]`** by policy; a `[kanso]` `glib2` would be shadowed by `[core]` unless Kanso weakened its repo ordering invariant. | N/A (separate wrapper/library). | `[kanso]` already takes precedence over `[extra]`, matching existing patched packages (`wayfire`, `sfwbar`, `thunar`). |
+| **Packaging & runtime risk** | Split package (`glib2`, `glib2-devel`, `glib2-docs`), heavy build/introspection chain, frequent `[core]` updates, and system-wide shared-library ABI risk. | Global `LD_PRELOAD` causes `ELFCLASS64` errors in 32-bit/Steam/Wine processes, missing-file noise in Flatpak sandboxes, and anti-cheat friction; scoped `LD_PRELOAD` only covers wrapped apps. | Tiny ~1.9 MB standalone Meson daemon + pure-Python `inotify` `.path` sync; zero `LD_PRELOAD`, zero `[core]` ABI surface, untouched `/usr/share` & `/var/lib/flatpak` files. |
+| **Coverage** | Covers all GIO callers (`OpenURI`, Firefox, Thunar, `gio launch`). | Covers only apps launched with the preload shim. | Covers both sandboxed `OpenURI` callers (Chrome/Flatpaks) **and** native GIO callers (Firefox, Thunar, `gio launch`) across pacman, Flatpak, AppImage, and self-writing user `.desktop` files. |
 
-**Upstream drop criterion:** Drop `packages/xdg-desktop-portal/` once upstream GLib or `xdg-desktop-portal` forwards Wayland `XDG_ACTIVATION_TOKEN` / `activation-token` independently of legacy `StartupNotify=true`.
+**Upstream drop criterion:** Drop `packages/xdg-desktop-portal/` and the desktop-activation sync helper once upstream GLib decouples Wayland `XDG_ACTIVATION_TOKEN` / D-Bus `activation-token` forwarding from legacy X11 `StartupNotify=true`.
 
 ---
 

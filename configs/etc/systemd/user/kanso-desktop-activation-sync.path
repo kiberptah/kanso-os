@@ -1,0 +1,13 @@
+[Unit]
+Description=Watch application desktop directories for Wayland activation sync
+
+[Path]
+PathChanged=/usr/share/applications
+PathChanged=/usr/local/share/applications
+PathChanged=/var/lib/flatpak/exports/share/applications
+PathChanged=%h/.local/share/flatpak/exports/share/applications
+PathChanged=%h/.local/share/applications
+Unit=kanso-desktop-activation-sync.service
+
+[Install]
+WantedBy=default.target

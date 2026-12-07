@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Kanso OS — Prepend desktop-activation overlay ahead of Flatpak exports in XDG_DATA_DIRS
+# Runs after 60-flatpak in systemd user-environment-generators.
+if [[ -z "${HOME:-}" ]]; then
+    exit 0
+fi
+
+overlay_dir="${XDG_STATE_HOME:-${HOME}/.local/state}/kanso/desktop-activation"
+current="${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
+case ":${current}:" in
+    *":${overlay_dir}:"*)
+        printf 'XDG_DATA_DIRS=%s\n' "${current}"
+        ;;
+    *)
+        printf 'XDG_DATA_DIRS=%s:%s\n' "${overlay_dir}" "${current}"
+        ;;
+esac
