@@ -61,12 +61,17 @@
 #     while keeping calendar/clock, notifications, and show desktop fixed
 #   - bluetooth-left-click-menu.patch: make left-clicking the Bluetooth tray
 #     icon (blueman) open its tray context menu, matching right-click
+#   - docked-bar-menus.patch: anchor taskbar app, widget, SNI tray, and
+#     empty-bar context menus flush against the bar edge with .bar-docked /
+#     .edge-* classes, while drawing a live Cairo gap in the taskbar outline
+#     matched to the popup's final Wayland geometry (keeping submenus and
+#     preview-card menus floating)
 # Note: Rework/drop window-previews.patch (and taskbar-dnd.patch) if upstream sfwbar
 # implements native live hover previews / Wayland live drag-reordering.
 
 pkgname=sfwbar
 pkgver=1.0_beta17
-pkgrel=1.52
+pkgrel=1.53
 pkgdesc='S* Floating Window taskBar with Kanso OS live drag-reorder, hover window previews, and pinned apps'
 arch=('x86_64')
 url='https://github.com/LBCrion/sfwbar'
@@ -119,6 +124,7 @@ source=(
   'wayfire-keyboard-layout.patch'
   'tray-dnd.patch'
   'bluetooth-left-click-menu.patch'
+  'docked-bar-menus.patch'
 )
 sha256sums=(
   'a4915bc7dd0873c45d0d6b01b070e39a91fd16cfadf730d6a9e48db68a8cd09e'
@@ -143,6 +149,7 @@ sha256sums=(
   'c29c3206d90f03d18b6fface02aa78544b0d7f07014c059d8d0aa5d73ef3498e'
   'dcec86fca9d29af92d1c4c609c7b601d522b5f22bf0e9419499b4c233608e7fe'
   '40934582ad7fbe11d3c90ec2a918346866a1f8da2e0faf9e470895f927ccd2ff'
+  'a1cd806baf98719fa0c1af0ae9477404aab7192c918e89524a8336dc47791672'
 )
 
 prepare() {
@@ -169,6 +176,7 @@ prepare() {
   patch -Np1 -i "${srcdir}/wayfire-keyboard-layout.patch"
   patch -Np1 -i "${srcdir}/tray-dnd.patch"
   patch -Np1 -i "${srcdir}/bluetooth-left-click-menu.patch"
+  patch -Np1 -i "${srcdir}/docked-bar-menus.patch"
 }
 
 build() {

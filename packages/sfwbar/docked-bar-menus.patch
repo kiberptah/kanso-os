@@ -1,0 +1,831 @@
+diff --git a/src/gui/bar.c b/src/gui/bar.c
+--- a/src/gui/bar.c	2026-12-07 20:43:14.658894903 +0300
++++ b/src/gui/bar.c	2026-12-07 20:52:07.047445779 +0300
+@@ -63,8 +63,564 @@
+ static gboolean bar_notifications_active;
+ static gboolean bar_audio_open;
+ static GtkCssProvider *bar_live_resize_provider;
++static GtkCssProvider *bar_outline_css_provider;
+ extern GtkApplication *application;
+ 
++static void bar_ensure_outline_css ( GtkWidget *self )
++{
++  GtkStyleContext *ctx;
++  GdkScreen *screen;
++  GdkRGBA col;
++  gboolean has_token;
++
++  if(!self || !IS_BAR(self))
++    return;
++
++  screen = gtk_widget_get_screen(self);
++  if(!bar_outline_css_provider && screen)
++  {
++    bar_outline_css_provider = gtk_css_provider_new();
++    gtk_css_provider_load_from_data(bar_outline_css_provider,
++        "window.kanso-bar.kanso-outline-managed {\n"
++        "  border-top-color: transparent;\n"
++        "  border-right-color: transparent;\n"
++        "  border-bottom-color: transparent;\n"
++        "  border-left-color: transparent;\n"
++        "}\n",
++        -1, NULL);
++    gtk_style_context_add_provider_for_screen(screen,
++        GTK_STYLE_PROVIDER(bar_outline_css_provider),
++        GTK_STYLE_PROVIDER_PRIORITY_USER + 1);
++  }
++
++  ctx = gtk_widget_get_style_context(self);
++  has_token = gtk_style_context_lookup_color(ctx, "kanso_border", &col);
++  if(has_token && !gtk_style_context_has_class(ctx, "kanso-outline-managed"))
++    gtk_style_context_add_class(ctx, "kanso-outline-managed");
++  else if(!has_token && gtk_style_context_has_class(ctx, "kanso-outline-managed"))
++    gtk_style_context_remove_class(ctx, "kanso-outline-managed");
++}
++
++void bar_set_outline_gap ( GtkWidget *self, GtkWidget *owner,
++    gint start, gint end )
++{
++  BarPrivate *priv;
++
++  if(!self || !IS_BAR(self))
++    return;
++  priv = bar_get_instance_private(BAR(self));
++
++  if(end < start)
++  {
++    gint tmp = start;
++    start = end;
++    end = tmp;
++  }
++
++  if(priv->outline_gap_active && priv->outline_gap_owner == owner &&
++      priv->outline_gap_start == start && priv->outline_gap_end == end)
++    return;
++
++  priv->outline_gap_active = TRUE;
++  priv->outline_gap_owner = owner;
++  priv->outline_gap_start = start;
++  priv->outline_gap_end = end;
++  gtk_widget_queue_draw(self);
++}
++
++void bar_clear_outline_gap ( GtkWidget *self, GtkWidget *owner )
++{
++  BarPrivate *priv;
++
++  if(!self || !IS_BAR(self))
++    return;
++  priv = bar_get_instance_private(BAR(self));
++
++  if(owner && priv->outline_gap_owner && priv->outline_gap_owner != owner)
++    return;
++
++  if(!priv->outline_gap_active && !priv->outline_gap_owner)
++    return;
++
++  priv->outline_gap_active = FALSE;
++  priv->outline_gap_owner = NULL;
++  priv->outline_gap_start = 0;
++  priv->outline_gap_end = 0;
++  gtk_widget_queue_draw(self);
++}
++
++typedef struct {
++  GtkWidget *bar;
++  GtkWidget *menu;
++  gulong popped_up_hid;
++  gulong deactivate_hid;
++  gulong hide_hid;
++  gulong alloc_hid;
++  gint origin_x;
++  gint origin_y;
++  gboolean popped_up_seen;
++} BarDockedMenuRef;
++
++static void bar_dock_menu_apply_gap ( BarDockedMenuRef *ref,
++    gint x, gint y, gint w, gint h, gboolean includes_margin )
++{
++  GtkStyleContext *mctx;
++  GtkBorder mmargin = { 0, 0, 0, 0 };
++  gint edge, start, end;
++
++  if(!ref || !ref->bar || !IS_BAR(ref->bar) || !ref->menu || w <= 0 || h <= 0)
++    return;
++
++  mctx = gtk_widget_get_style_context(ref->menu);
++  gtk_style_context_get_margin(mctx, gtk_style_context_get_state(mctx),
++      &mmargin);
++
++  edge = bar_get_edge(ref->bar);
++  if(edge == GTK_POS_LEFT || edge == GTK_POS_RIGHT)
++  {
++    start = y + mmargin.top;
++    end = includes_margin ? (y + h - mmargin.bottom) : (start + h);
++  }
++  else
++  {
++    start = x + mmargin.left;
++    end = includes_margin ? (x + w - mmargin.right) : (start + w);
++  }
++
++  bar_set_outline_gap(ref->bar, ref->menu, start, end);
++}
++
++static void bar_dock_menu_popped_up_cb ( GtkMenu *menu,
++    const GdkRectangle *flipped_rect, const GdkRectangle *final_rect,
++    gboolean flipped_x, gboolean flipped_y, gpointer data )
++{
++  BarDockedMenuRef *ref = data;
++
++  (void)menu;
++  (void)flipped_rect;
++  (void)flipped_x;
++  (void)flipped_y;
++
++  if(!ref || !final_rect)
++    return;
++
++  ref->origin_x = final_rect->x;
++  ref->origin_y = final_rect->y;
++  ref->popped_up_seen = TRUE;
++  bar_dock_menu_apply_gap(ref, final_rect->x, final_rect->y,
++      final_rect->width, final_rect->height, TRUE);
++}
++
++static void bar_dock_menu_alloc_cb ( GtkWidget *menu, GtkAllocation *alloc,
++    gpointer data )
++{
++  BarDockedMenuRef *ref = data;
++
++  (void)menu;
++  if(!ref || !ref->popped_up_seen || !ref->menu ||
++      !gtk_widget_get_visible(ref->menu) || !alloc)
++    return;
++
++  bar_dock_menu_apply_gap(ref, ref->origin_x, ref->origin_y,
++      alloc->width, alloc->height, FALSE);
++}
++
++static void bar_dock_menu_clear_gap_cb ( GtkWidget *menu, gpointer data )
++{
++  BarDockedMenuRef *ref = data;
++
++  (void)menu;
++  if(!ref)
++    return;
++
++  ref->popped_up_seen = FALSE;
++  if(ref->bar && IS_BAR(ref->bar))
++    bar_clear_outline_gap(ref->bar, ref->menu);
++}
++
++static void bar_dock_menu_ref_free ( gpointer data )
++{
++  BarDockedMenuRef *ref = data;
++
++  if(!ref)
++    return;
++
++  if(ref->bar)
++  {
++    if(IS_BAR(ref->bar))
++      bar_clear_outline_gap(ref->bar, ref->menu);
++    g_object_remove_weak_pointer(G_OBJECT(ref->bar), (gpointer *)&ref->bar);
++  }
++
++  if(ref->menu)
++  {
++    if(ref->popped_up_hid &&
++        g_signal_handler_is_connected(ref->menu, ref->popped_up_hid))
++      g_signal_handler_disconnect(ref->menu, ref->popped_up_hid);
++    if(ref->deactivate_hid &&
++        g_signal_handler_is_connected(ref->menu, ref->deactivate_hid))
++      g_signal_handler_disconnect(ref->menu, ref->deactivate_hid);
++    if(ref->hide_hid &&
++        g_signal_handler_is_connected(ref->menu, ref->hide_hid))
++      g_signal_handler_disconnect(ref->menu, ref->hide_hid);
++    if(ref->alloc_hid &&
++        g_signal_handler_is_connected(ref->menu, ref->alloc_hid))
++      g_signal_handler_disconnect(ref->menu, ref->alloc_hid);
++    g_object_remove_weak_pointer(G_OBJECT(ref->menu), (gpointer *)&ref->menu);
++  }
++
++  g_free(ref);
++}
++
++static void bar_dock_menu_set_edge_classes ( GtkWidget *menu, gint edge,
++    gboolean docked )
++{
++  static const gchar *const edge_classes[] = {
++    "edge-bottom", "edge-top", "edge-left", "edge-right"
++  };
++  GtkWidget *toplevel;
++  const gchar *target = NULL;
++  gsize i;
++
++  if(!menu || !GTK_IS_WIDGET(menu))
++    return;
++
++  if(docked)
++  {
++    switch(edge)
++    {
++      case GTK_POS_TOP:
++        target = "edge-top";
++        break;
++      case GTK_POS_LEFT:
++        target = "edge-left";
++        break;
++      case GTK_POS_RIGHT:
++        target = "edge-right";
++        break;
++      default:
++        target = "edge-bottom";
++        break;
++    }
++  }
++
++  css_set_class(menu, "bar-docked", docked);
++  for(i = 0; i < G_N_ELEMENTS(edge_classes); i++)
++    css_set_class(menu, (gchar *)edge_classes[i],
++        docked && g_strcmp0(edge_classes[i], target) == 0);
++
++  if( (toplevel = gtk_widget_get_ancestor(menu, GTK_TYPE_WINDOW)) )
++    css_set_class(toplevel, "bar-docked-popup", docked);
++}
++
++void bar_dock_menu_clear ( GtkWidget *menu )
++{
++  if(!menu || !GTK_IS_WIDGET(menu))
++    return;
++
++  g_object_set_data(G_OBJECT(menu), "kanso-bar-dock-ref", NULL);
++  bar_dock_menu_set_edge_classes(menu, GTK_POS_BOTTOM, FALSE);
++}
++
++void bar_dock_menu_bind ( GtkWidget *self, GtkWidget *menu )
++{
++  BarDockedMenuRef *ref;
++  gint edge;
++
++  if(!menu || !GTK_IS_WIDGET(menu))
++    return;
++
++  if(!self || !IS_BAR(self))
++  {
++    bar_dock_menu_clear(menu);
++    return;
++  }
++
++  g_object_set_data(G_OBJECT(menu), "kanso-bar-dock-ref", NULL);
++
++  edge = bar_get_edge(self);
++  bar_dock_menu_set_edge_classes(menu, edge, TRUE);
++
++  ref = g_new0(BarDockedMenuRef, 1);
++  ref->bar = self;
++  ref->menu = menu;
++  g_object_add_weak_pointer(G_OBJECT(self), (gpointer *)&ref->bar);
++  g_object_add_weak_pointer(G_OBJECT(menu), (gpointer *)&ref->menu);
++
++  ref->popped_up_hid = g_signal_connect(G_OBJECT(menu), "popped-up",
++      G_CALLBACK(bar_dock_menu_popped_up_cb), ref);
++  ref->deactivate_hid = g_signal_connect(G_OBJECT(menu), "deactivate",
++      G_CALLBACK(bar_dock_menu_clear_gap_cb), ref);
++  ref->hide_hid = g_signal_connect(G_OBJECT(menu), "hide",
++      G_CALLBACK(bar_dock_menu_clear_gap_cb), ref);
++  ref->alloc_hid = g_signal_connect_after(G_OBJECT(menu), "size-allocate",
++      G_CALLBACK(bar_dock_menu_alloc_cb), ref);
++
++  g_object_set_data_full(G_OBJECT(menu), "kanso-bar-dock-ref", ref,
++      bar_dock_menu_ref_free);
++}
++
++void bar_dock_menu_compute_rect ( GtkWidget *self, GtkWidget *anchor_widget,
++    gint fallback_x, gint fallback_y, GdkRectangle *rect,
++    GdkGravity *wanchor, GdkGravity *manchor, GdkAnchorHints *hints )
++{
++  GdkWindow *bar_win;
++  gint bar_w, bar_h, edge;
++  gint ax = fallback_x, ay = fallback_y, aw = 1, ah = 1;
++
++  g_return_if_fail(IS_BAR(self) && rect && wanchor && manchor && hints);
++
++  bar_win = gtk_widget_get_window(self);
++  bar_w = bar_win ? MAX(1, gdk_window_get_width(bar_win)) :
++      MAX(1, gtk_widget_get_allocated_width(self));
++  bar_h = bar_win ? MAX(1, gdk_window_get_height(bar_win)) :
++      MAX(1, gtk_widget_get_allocated_height(self));
++
++  if(anchor_widget && GTK_IS_WIDGET(anchor_widget) &&
++      gtk_widget_translate_coordinates(anchor_widget, self, 0, 0, &ax, &ay))
++  {
++    aw = MAX(1, gtk_widget_get_allocated_width(anchor_widget));
++    ah = MAX(1, gtk_widget_get_allocated_height(anchor_widget));
++  }
++
++  edge = bar_get_edge(self);
++  switch(edge)
++  {
++    case GTK_POS_TOP:
++      rect->x = CLAMP(ax, 0, bar_w - 1);
++      rect->y = bar_h - 1;
++      rect->width = CLAMP(aw, 1, bar_w - rect->x);
++      rect->height = 1;
++      *wanchor = GDK_GRAVITY_SOUTH_WEST;
++      *manchor = GDK_GRAVITY_NORTH_WEST;
++      *hints = GDK_ANCHOR_SLIDE_X | GDK_ANCHOR_RESIZE;
++      break;
++    case GTK_POS_LEFT:
++      rect->x = bar_w - 1;
++      rect->y = CLAMP(ay, 0, bar_h - 1);
++      rect->width = 1;
++      rect->height = CLAMP(ah, 1, bar_h - rect->y);
++      *wanchor = GDK_GRAVITY_NORTH_EAST;
++      *manchor = GDK_GRAVITY_NORTH_WEST;
++      *hints = GDK_ANCHOR_SLIDE_Y | GDK_ANCHOR_RESIZE;
++      break;
++    case GTK_POS_RIGHT:
++      rect->x = 0;
++      rect->y = CLAMP(ay, 0, bar_h - 1);
++      rect->width = 1;
++      rect->height = CLAMP(ah, 1, bar_h - rect->y);
++      *wanchor = GDK_GRAVITY_NORTH_WEST;
++      *manchor = GDK_GRAVITY_NORTH_EAST;
++      *hints = GDK_ANCHOR_SLIDE_Y | GDK_ANCHOR_RESIZE;
++      break;
++    default: /* GTK_POS_BOTTOM */
++      rect->x = CLAMP(ax, 0, bar_w - 1);
++      rect->y = 0;
++      rect->width = CLAMP(aw, 1, bar_w - rect->x);
++      rect->height = 1;
++      *wanchor = GDK_GRAVITY_NORTH_WEST;
++      *manchor = GDK_GRAVITY_SOUTH_WEST;
++      *hints = GDK_ANCHOR_SLIDE_X | GDK_ANCHOR_RESIZE;
++      break;
++  }
++}
++
++static void bar_rounded_rect_path ( cairo_t *cr, gdouble x, gdouble y,
++    gdouble w, gdouble h, gdouble r )
++{
++  const gdouble pi = G_PI;
++
++  r = CLAMP(r, 0.0, MIN(w, h) * 0.5);
++  cairo_new_sub_path(cr);
++  cairo_arc(cr, x + w - r, y + r, r, -0.5 * pi, 0.0);
++  cairo_arc(cr, x + w - r, y + h - r, r, 0.0, 0.5 * pi);
++  cairo_arc(cr, x + r, y + h - r, r, 0.5 * pi, pi);
++  cairo_arc(cr, x + r, y + r, r, pi, 1.5 * pi);
++  cairo_close_path(cr);
++}
++
++static gboolean bar_draw ( GtkWidget *self, cairo_t *cr )
++{
++  BarPrivate *priv;
++  GtkStyleContext *ctx;
++  GtkStateFlags state;
++  GtkBorder border = { 0, 0, 0, 0 };
++  GdkRGBA col;
++  gint radius = 0;
++  gint alloc_w, alloc_h, dir;
++  gboolean ret, has_gap = FALSE;
++  gint g0 = 0, g1 = 0;
++
++  ret = GTK_WIDGET_CLASS(bar_parent_class)->draw(self, cr);
++
++  priv = bar_get_instance_private(BAR(self));
++  ctx = gtk_widget_get_style_context(self);
++  if(!gtk_style_context_has_class(ctx, "kanso-outline-managed") ||
++      gtk_style_context_has_class(ctx, "sensor"))
++    return ret;
++
++  if(!gtk_style_context_lookup_color(ctx, "kanso_border", &col) ||
++      col.alpha <= 0.0)
++    return ret;
++
++  alloc_w = gtk_widget_get_allocated_width(self);
++  alloc_h = gtk_widget_get_allocated_height(self);
++  if(alloc_w <= 0 || alloc_h <= 0)
++    return ret;
++
++  state = gtk_style_context_get_state(ctx);
++  gtk_style_context_get_border(ctx, state, &border);
++  if(border.top <= 0 && border.right <= 0 &&
++      border.bottom <= 0 && border.left <= 0)
++    return ret;
++
++  gtk_style_context_get(ctx, state,
++      GTK_STYLE_PROPERTY_BORDER_RADIUS, &radius, NULL);
++  dir = bar_get_edge(self);
++
++  if(priv->outline_gap_active)
++  {
++    gint axis_len = (dir == GTK_POS_TOP || dir == GTK_POS_BOTTOM) ?
++        alloc_w : alloc_h;
++    g0 = CLAMP(priv->outline_gap_start, 0, axis_len);
++    g1 = CLAMP(priv->outline_gap_end, 0, axis_len);
++    has_gap = (g1 - g0 > 2);
++  }
++
++  cairo_save(cr);
++  cairo_set_operator(cr, CAIRO_OPERATOR_OVER);
++  gdk_cairo_set_source_rgba(cr, &col);
++
++  if(radius > 0 && border.top > 0 && border.right > 0 &&
++      border.bottom > 0 && border.left > 0)
++  {
++    gdouble lw = (gdouble)MAX(1, border.top);
++    gdouble half = lw * 0.5;
++    gdouble rw = (gdouble)alloc_w - lw;
++    gdouble rh = (gdouble)alloc_h - lw;
++
++    if(rw > 0.0 && rh > 0.0)
++    {
++      if(has_gap)
++      {
++        gdouble gx = 0.0, gy = 0.0, gw = 0.0, gh = 0.0;
++        switch(dir)
++        {
++          case GTK_POS_TOP:
++            gx = (gdouble)(g0 + 1);
++            gy = (gdouble)(alloc_h - border.bottom);
++            gw = (gdouble)((g1 - 1) - (g0 + 1));
++            gh = (gdouble)border.bottom;
++            break;
++          case GTK_POS_LEFT:
++            gx = (gdouble)(alloc_w - border.right);
++            gy = (gdouble)(g0 + 1);
++            gw = (gdouble)border.right;
++            gh = (gdouble)((g1 - 1) - (g0 + 1));
++            break;
++          case GTK_POS_RIGHT:
++            gx = 0.0;
++            gy = (gdouble)(g0 + 1);
++            gw = (gdouble)border.left;
++            gh = (gdouble)((g1 - 1) - (g0 + 1));
++            break;
++          default: /* GTK_POS_BOTTOM */
++            gx = (gdouble)(g0 + 1);
++            gy = 0.0;
++            gw = (gdouble)((g1 - 1) - (g0 + 1));
++            gh = (gdouble)border.top;
++            break;
++        }
++        if(gw > 0.0 && gh > 0.0)
++        {
++          cairo_set_fill_rule(cr, CAIRO_FILL_RULE_EVEN_ODD);
++          cairo_rectangle(cr, 0.0, 0.0, (gdouble)alloc_w, (gdouble)alloc_h);
++          cairo_rectangle(cr, gx, gy, gw, gh);
++          cairo_clip(cr);
++          cairo_set_fill_rule(cr, CAIRO_FILL_RULE_WINDING);
++        }
++      }
++      bar_rounded_rect_path(cr, half, half, rw, rh, (gdouble)radius - half);
++      cairo_set_line_width(cr, lw);
++      cairo_stroke(cr);
++    }
++  }
++  else
++  {
++    gint top_h = MAX(0, border.top);
++    gint bot_h = MAX(0, border.bottom);
++    gint left_w = MAX(0, border.left);
++    gint right_w = MAX(0, border.right);
++
++    if(top_h > 0)
++    {
++      if(has_gap && dir == GTK_POS_BOTTOM)
++      {
++        if(g0 > 0)
++          cairo_rectangle(cr, 0, 0, MIN(alloc_w, g0 + 1), top_h);
++        if(g1 < alloc_w)
++          cairo_rectangle(cr, MAX(0, g1 - 1), 0,
++              alloc_w - MAX(0, g1 - 1), top_h);
++      }
++      else
++        cairo_rectangle(cr, 0, 0, alloc_w, top_h);
++    }
++    if(bot_h > 0)
++    {
++      gint by = MAX(0, alloc_h - bot_h);
++      if(has_gap && dir == GTK_POS_TOP)
++      {
++        if(g0 > 0)
++          cairo_rectangle(cr, 0, by, MIN(alloc_w, g0 + 1), bot_h);
++        if(g1 < alloc_w)
++          cairo_rectangle(cr, MAX(0, g1 - 1), by,
++              alloc_w - MAX(0, g1 - 1), bot_h);
++      }
++      else
++        cairo_rectangle(cr, 0, by, alloc_w, bot_h);
++    }
++    if(left_w > 0)
++    {
++      gint y0 = top_h;
++      gint y1 = MAX(y0, alloc_h - bot_h);
++      if(has_gap && dir == GTK_POS_RIGHT)
++      {
++        if(g0 > y0)
++          cairo_rectangle(cr, 0, y0, left_w, MIN(y1, g0 + 1) - y0);
++        if(g1 < y1)
++        {
++          gint s = MAX(y0, g1 - 1);
++          cairo_rectangle(cr, 0, s, left_w, y1 - s);
++        }
++      }
++      else if(y1 > y0)
++        cairo_rectangle(cr, 0, y0, left_w, y1 - y0);
++    }
++    if(right_w > 0)
++    {
++      gint bx = MAX(0, alloc_w - right_w);
++      gint y0 = top_h;
++      gint y1 = MAX(y0, alloc_h - bot_h);
++      if(has_gap && dir == GTK_POS_LEFT)
++      {
++        if(g0 > y0)
++          cairo_rectangle(cr, bx, y0, right_w, MIN(y1, g0 + 1) - y0);
++        if(g1 < y1)
++        {
++          gint s = MAX(y0, g1 - 1);
++          cairo_rectangle(cr, bx, s, right_w, y1 - s);
++        }
++      }
++      else if(y1 > y0)
++        cairo_rectangle(cr, bx, y0, right_w, y1 - y0);
++    }
++    cairo_fill(cr);
++  }
++
++  cairo_restore(cr);
++  return ret;
++}
++
+ static gboolean bar_is_notifications_btn ( GtkWidget *w )
+ {
+   GtkWidget *parent;
+@@ -1713,6 +2269,7 @@
+   BarPrivate *priv;
+ 
+   priv = bar_get_instance_private(BAR(self));
++  bar_clear_outline_gap(self, NULL);
+   bartooltip_hide_for_bar(self);
+   if(priv->resize_active)
+     bar_resize_finish(self, FALSE);
+@@ -1752,6 +2309,7 @@
+   BarPrivate *priv, *ppriv;
+ 
+   priv = bar_get_instance_private(BAR(self));
++  bar_clear_outline_gap(self, NULL);
+   bartooltip_hide_for_bar(self);
+   bar_resize_cancel_sync(priv);
+   bar_rect_detach_clock(priv);
+@@ -1799,6 +2357,7 @@
+   g_return_if_fail(IS_BAR(self));
+   priv = bar_get_instance_private(BAR(self));
+   GTK_WIDGET_CLASS(bar_parent_class)->style_updated(self);
++  bar_ensure_outline_css(self);
+ 
+   if(priv->overrides & BAR_OVERRIDE_HALIGN)
+     halign = priv->override_halign;
+@@ -1872,6 +2431,7 @@
+ static void bar_map ( GtkWidget *self )
+ {
+   GTK_WIDGET_CLASS(bar_parent_class)->map(self);
++  bar_ensure_outline_css(self);
+   bar_style_updated(self);
+   bar_update_resize_handle(self);
+   bartooltip_attach_bar(self);
+@@ -2125,6 +2685,7 @@
+   GTK_WIDGET_CLASS(kclass)->key_press_event = bar_key_press_event;
+   GTK_WIDGET_CLASS(kclass)->style_updated = bar_style_updated;
+   GTK_WIDGET_CLASS(kclass)->map = bar_map;
++  GTK_WIDGET_CLASS(kclass)->draw = bar_draw;
+ 
+   G_OBJECT_CLASS(kclass)->get_property = bar_get_property;
+   G_OBJECT_CLASS(kclass)->set_property = bar_set_property;
+@@ -2689,6 +3250,7 @@
+   gtk_layer_set_namespace(GTK_WINDOW(self), "sfwbar");
+   gtk_widget_set_name(self, priv->name);
+   css_add_class(self, "kanso-bar");
++  bar_ensure_outline_css(self);
+   gtk_widget_add_events(self,
+       GDK_BUTTON_PRESS_MASK | GDK_BUTTON_RELEASE_MASK |
+       GDK_POINTER_MOTION_MASK | GDK_BUTTON1_MOTION_MASK |
+diff --git a/src/gui/bar.h b/src/gui/bar.h
+--- a/src/gui/bar.h	2026-12-07 20:43:14.659169079 +0300
++++ b/src/gui/bar.h	2026-12-07 20:51:21.044019120 +0300
+@@ -89,6 +89,10 @@
+   GdkFrameClock *rect_clock;
+   gulong rect_paint_hid;
+   gboolean rect_post_paint_pending;
++  gboolean outline_gap_active;
++  gint outline_gap_start;
++  gint outline_gap_end;
++  GtkWidget *outline_gap_owner;
+ };
+ 
+ enum {
+@@ -134,5 +138,13 @@
+ gboolean bar_is_busy ( GtkWidget *self );
+ guint64 bar_get_geometry_gen ( GtkWidget *self );
+ void bar_adopt_tray_widgets ( GtkWidget *self );
++void bar_set_outline_gap ( GtkWidget *self, GtkWidget *owner,
++    gint start, gint end );
++void bar_clear_outline_gap ( GtkWidget *self, GtkWidget *owner );
++void bar_dock_menu_bind ( GtkWidget *self, GtkWidget *menu );
++void bar_dock_menu_clear ( GtkWidget *menu );
++void bar_dock_menu_compute_rect ( GtkWidget *self, GtkWidget *anchor_widget,
++    gint fallback_x, gint fallback_y, GdkRectangle *rect,
++    GdkGravity *wanchor, GdkGravity *manchor, GdkAnchorHints *hints );
+ 
+ #endif
+diff --git a/src/gui/barmenu.c b/src/gui/barmenu.c
+--- a/src/gui/barmenu.c	2026-12-07 20:43:14.657006676 +0300
++++ b/src/gui/barmenu.c	2026-12-07 20:52:44.570776621 +0300
+@@ -824,12 +824,13 @@
+ static void barmenu_popup_internal ( GtkWidget *bar, GdkEvent *event,
+     gint x, gint y, BarmenuMode mode )
+ {
+-  GtkWidget *menu, *toplevel, *item, *sep, *pos_sub;
++  GtkWidget *menu, *toplevel, *item, *sep, *pos_sub, *anchor_widget = NULL;
+   GList *old_children, *iter;
+   GdkWindow *bar_win;
+   GdkRectangle rect;
+   GdkGravity wanchor, manchor;
+-  gint edge, bar_w, bar_h;
++  GdkAnchorHints hints;
++  gint edge, bar_w;
+   gboolean locked;
+ 
+   if(!bar || !IS_BAR(bar))
+@@ -953,53 +954,33 @@
+     gtk_menu_shell_append(GTK_MENU_SHELL(menu), item);
+   }
+ 
++  bar_dock_menu_bind(bar, menu);
+   gtk_widget_show_all(menu);
+   css_widget_cascade(menu, NULL);
+   gtk_widget_queue_resize(menu);
+ 
++  if(mode == BARMENU_MODE_CLOCK)
++    anchor_widget = barmenu_find_named_widget(bar, "clock");
++  else if(mode == BARMENU_MODE_LANGUAGE)
++    anchor_widget = barmenu_find_named_widget(bar, "language");
++
+   bar_w = MAX(1, gdk_window_get_width(bar_win));
+-  bar_h = MAX(1, gdk_window_get_height(bar_win));
++  bar_dock_menu_compute_rect(bar, anchor_widget, x, y,
++      &rect, &wanchor, &manchor, &hints);
+   barmenu_current_edge = edge;
+   barmenu_bar_width = bar_w;
+-  barmenu_click_x = CLAMP(x, 0, bar_w - 1);
++  barmenu_click_x = CLAMP(rect.x, 0, bar_w - 1);
+   barmenu_popup_rect_valid = FALSE;
+-  rect.width = 1;
+-  rect.height = 1;
+-
+-  switch(edge)
+-  {
+-    case GTK_POS_TOP:
+-      rect.x = CLAMP(x, 0, bar_w - 1);
+-      rect.y = bar_h - 1;
+-      wanchor = GDK_GRAVITY_SOUTH_WEST;
+-      manchor = GDK_GRAVITY_NORTH_WEST;
+-      break;
+-    case GTK_POS_LEFT:
+-      rect.x = bar_w - 1;
+-      rect.y = CLAMP(y, 0, bar_h - 1);
+-      wanchor = GDK_GRAVITY_NORTH_EAST;
+-      manchor = GDK_GRAVITY_NORTH_WEST;
+-      break;
+-    case GTK_POS_RIGHT:
+-      rect.x = 0;
+-      rect.y = CLAMP(y, 0, bar_h - 1);
+-      wanchor = GDK_GRAVITY_NORTH_WEST;
+-      manchor = GDK_GRAVITY_NORTH_EAST;
+-      break;
+-    default: /* GTK_POS_BOTTOM */
+-      rect.x = CLAMP(x, 0, bar_w - 1);
+-      rect.y = 0;
+-      wanchor = GDK_GRAVITY_NORTH_WEST;
+-      manchor = GDK_GRAVITY_SOUTH_WEST;
+-      break;
+-  }
++  g_object_set(menu,
++      "anchor-hints", hints,
++      "rect-anchor-dx", 0,
++      "rect-anchor-dy", 0,
++      NULL);
+ 
+   g_signal_handlers_disconnect_matched(G_OBJECT(menu), G_SIGNAL_MATCH_FUNC,
+       0, 0, NULL, G_CALLBACK(window_unref), NULL);
+-  if(mode == BARMENU_MODE_CLOCK)
+-    barmenu_active_bind(menu, barmenu_find_named_widget(bar, "clock"));
+-  else if(mode == BARMENU_MODE_LANGUAGE)
+-    barmenu_active_bind(menu, barmenu_find_named_widget(bar, "language"));
++  if(anchor_widget)
++    barmenu_active_bind(menu, anchor_widget);
+   else
+     barmenu_active_clear(menu, NULL);
+   gtk_widget_show(menu);
+diff --git a/src/gui/css.c b/src/gui/css.c
+--- a/src/gui/css.c	2026-12-07 20:43:14.654670871 +0300
++++ b/src/gui/css.c	2026-12-07 20:52:44.576776673 +0300
+@@ -263,6 +263,8 @@
+     "menu#taskbar_menu menuitem label { -GtkWidget-align: 0.0; -GtkWidget-halign: fill; -GtkWidget-hexpand: true; }"\
+     "menu#taskbar_menu #taskbar_menu_icon, menu#taskbar_menu #taskbar_menu_action_icon { -GtkWidget-valign: center; }"\
+     "menu#taskbar_menu menuitem arrow { min-width: 12px; min-height: 12px; margin-left: 8px; }"\
++    "window.bar-docked-popup, window.bar-docked-popup decoration { background-color: transparent; background-image: none; border: none; box-shadow: none; margin: 0px; padding: 0px; min-width: 0px; min-height: 0px; }"\
++    "menu.bar-docked, menu#taskbar_menu.bar-docked { margin: 0px; }"\
+     "window#bar_drop_preview { background-color: transparent; border: none; }"\
+     "box#bar_drop_preview { background-color: rgba(120, 170, 255, 0.24); border: 2px solid rgba(120, 170, 255, 0.9); border-radius: 8px; }"\
+     "window#bar_tooltip { background-color: transparent; border: none; box-shadow: none; }"\
+diff --git a/src/gui/menu.c b/src/gui/menu.c
+--- a/src/gui/menu.c	2026-12-07 20:43:14.654927006 +0300
++++ b/src/gui/menu.c	2026-12-07 20:53:51.696333578 +0300
+@@ -5,6 +5,7 @@
+ 
+ #include "menu.h"
+ #include "window.h"
++#include "gui/bar.h"
+ #include "gui/css.h"
+ #include "gui/popup.h"
+ #include "gui/menuitem.h"
+@@ -201,6 +202,17 @@
+     if(gtk_widget_get_visible(menu))
+       gtk_menu_popdown(GTK_MENU(menu));
+ 
++    bar_dock_menu_clear(menu);
++    gtk_widget_queue_resize(menu);
++    g_object_set(menu,
++        "anchor-hints",
++        (GDK_ANCHOR_FLIP_X | GDK_ANCHOR_FLIP_Y |
++         GDK_ANCHOR_SLIDE_X | GDK_ANCHOR_SLIDE_Y |
++         GDK_ANCHOR_RESIZE),
++        "rect-anchor-dx", 0,
++        "rect-anchor-dy", 0,
++        NULL);
++
+     pw = MAX(1, gdk_window_get_width(pwin));
+     ph = MAX(1, gdk_window_get_height(pwin));
+     if(gdk_event_get_coords(event, &ex, &ey))
+@@ -243,6 +255,56 @@
+ 
+   widget = GTK_IS_BIN(widget)?gtk_bin_get_child(GTK_BIN(widget)):widget;
+   gtk_widget_unset_state_flags(widget, GTK_STATE_FLAG_PRELIGHT);
++
++  if(IS_BAR(window))
++  {
++    GdkWindow *bar_win = gtk_widget_get_window(window);
++    GtkWidget *toplevel;
++    GdkRectangle rect;
++    GdkAnchorHints hints;
++
++    if(bar_win)
++    {
++      if(gtk_widget_get_visible(menu))
++        gtk_menu_popdown(GTK_MENU(menu));
++
++      bar_dock_menu_bind(window, menu);
++      if( (toplevel = gtk_widget_get_ancestor(menu, GTK_TYPE_WINDOW)) &&
++          GTK_IS_WINDOW(toplevel) )
++        gtk_window_resize(GTK_WINDOW(toplevel), 1, 1);
++      gtk_widget_queue_resize(menu);
++
++      bar_dock_menu_compute_rect(window, widget, 0, 0,
++          &rect, &wanchor, &manchor, &hints);
++      g_object_set(menu,
++          "anchor-hints", hints,
++          "rect-anchor-dx", 0,
++          "rect-anchor-dy", 0,
++          NULL);
++
++      menu_active_bind(menu, widget);
++      gtk_widget_show(menu);
++      window_ref(window, menu);
++      g_signal_handlers_disconnect_by_func(G_OBJECT(widget),
++            G_CALLBACK(menu_popdown_cb), menu);
++      g_signal_connect(G_OBJECT(widget), "unrealize",
++            G_CALLBACK(menu_popdown_cb), menu);
++      gtk_menu_popup_at_rect(GTK_MENU(menu), bar_win, &rect,
++          wanchor, manchor, event);
++      return;
++    }
++  }
++
++  bar_dock_menu_clear(menu);
++  gtk_widget_queue_resize(menu);
++  g_object_set(menu,
++      "anchor-hints",
++      (GDK_ANCHOR_FLIP_X | GDK_ANCHOR_FLIP_Y |
++       GDK_ANCHOR_SLIDE_X | GDK_ANCHOR_SLIDE_Y |
++       GDK_ANCHOR_RESIZE),
++      "rect-anchor-dx", 0,
++      "rect-anchor-dy", 0,
++      NULL);
+   popup_get_gravity(widget, &wanchor, &manchor);
+   menu_active_bind(menu, widget);
+   gtk_widget_show(menu);

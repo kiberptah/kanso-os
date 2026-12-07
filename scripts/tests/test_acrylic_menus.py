@@ -75,6 +75,70 @@ class AcrylicContextMenuTests(unittest.TestCase):
         patch = (REPO_ROOT / "packages/sfwbar/bar-namespace.patch").read_text(encoding="utf-8")
         self.assertIn('gtk_layer_set_namespace(GTK_WINDOW(self), "sfwbar");', patch)
 
+    def test_sfwbar_docked_taskbar_menus_protrude_with_outline_gap(self) -> None:
+        pkgbuild = (REPO_ROOT / "packages/sfwbar/PKGBUILD").read_text(encoding="utf-8")
+        self.assertIn("'docked-bar-menus.patch'", pkgbuild)
+        self.assertIn('patch -Np1 -i "${srcdir}/docked-bar-menus.patch"', pkgbuild)
+
+        patch = (REPO_ROOT / "packages/sfwbar/docked-bar-menus.patch").read_text(encoding="utf-8")
+        for symbol in (
+            "bar_set_outline_gap",
+            "bar_clear_outline_gap",
+            "bar_dock_menu_bind",
+            "bar_dock_menu_clear",
+            "bar_dock_menu_compute_rect",
+            "bar_draw",
+            "kanso-outline-managed",
+            "bar-docked-popup",
+        ):
+            self.assertIn(symbol, patch)
+
+        sfwbar = (REPO_ROOT / "configs/skel/.config/sfwbar/sfwbar.config").read_text(
+            encoding="utf-8"
+        )
+        # Docked taskbar menus share bar background & border with zero margin
+        self.assertIn(
+            "menu.bar-docked,\nmenu#taskbar_menu.bar-docked {\n"
+            "  background-color: @kanso_bg_bar;\n"
+            "  border: 1px solid @kanso_border;\n"
+            "  margin: 0px;\n"
+            "  padding: 5px;\n"
+            "}",
+            sfwbar,
+        )
+        for edge, border_none, radius, bevel in (
+            ("edge-bottom", "border-bottom: none;", "10px 10px 0px 0px", "inset 0 2px 0 @kanso_top_bevel"),
+            ("edge-top", "border-top: none;", "0px 0px 10px 10px", "inset 0 -2px 0 @kanso_top_bevel"),
+            ("edge-left", "border-left: none;", "0px 10px 10px 0px", "inset -2px 0 0 @kanso_top_bevel"),
+            ("edge-right", "border-right: none;", "10px 0px 0px 10px", "inset 2px 0 0 @kanso_top_bevel"),
+        ):
+            self.assertIn(
+                f"menu.bar-docked.{edge},\nmenu#taskbar_menu.bar-docked.{edge} {{\n"
+                f"  {border_none}\n"
+                f"  border-radius: {radius};\n"
+                f"  box-shadow: {bevel};\n"
+                f"}}",
+                sfwbar,
+            )
+
+        # Floating submenus, preview menus, and system-wide GTK3 context menus stay unchanged
+        self.assertIn(
+            "menu#taskbar_menu {\n"
+            "  background-color: @kanso_bg_popover;\n"
+            "  border: 1px solid @kanso_outline;\n"
+            "  border-radius: 10px;\n"
+            "  box-shadow: inset 0 2px 0 @kanso_top_bevel;",
+            sfwbar,
+        )
+        gtk3 = (REPO_ROOT / "configs/skel/.config/gtk-3.0/gtk.css").read_text(encoding="utf-8")
+        self.assertNotIn("bar-docked", gtk3)
+        self.assertIn(
+            "popover.background,\nmenu,\n.context-menu {\n"
+            "    background-color: @kanso_bg_popover;\n"
+            "    border: 1px solid @kanso_outline;",
+            gtk3,
+        )
+
     def test_kanso_launcher_uses_native_gtk_menu_xdg_popup_with_acrylic_chrome(self) -> None:
         win_rs = (
             REPO_ROOT / "apps/kanso-launcher/crates/kanso-launcher-ui/src/window.rs"

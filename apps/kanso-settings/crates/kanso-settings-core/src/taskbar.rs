@@ -1312,21 +1312,41 @@ pub fn render_sfwbar_config(cfg: &TaskbarConfig) -> String {
     );
     out.push_str("label#bar_tooltip {\n  font-size: 0.9rem;\n  color: @kanso_fg;\n}\n\n");
     out.push_str(
-        "window.popup:not(#taskbar_popup),\nwindow#taskbar_menu,\nwindow.popup:not(#taskbar_popup) decoration,\nwindow#taskbar_menu decoration {\n  background-color: transparent;\n  background-image: none;\n  border: none;\n  box-shadow: none;\n  min-width: 0px;\n  min-height: 0px;\n}\n\n",
+        "window.popup:not(#taskbar_popup),\nwindow#taskbar_menu,\nwindow.bar-docked-popup,\nwindow.popup:not(#taskbar_popup) decoration,\nwindow#taskbar_menu decoration,\nwindow.bar-docked-popup decoration {\n  background-color: transparent;\n  background-image: none;\n  border: none;\n  border-radius: 0px;\n  box-shadow: none;\n  margin: 0px;\n  padding: 0px;\n  min-width: 0px;\n  min-height: 0px;\n}\n\n",
     );
     out.push_str(
         "menu#taskbar_menu {\n  background-color: @kanso_bg_popover;\n  border: 1px solid @kanso_outline;\n  border-radius: 10px;\n  box-shadow: inset 0 2px 0 @kanso_top_bevel;\n  padding: 5px;\n}\n\n",
     );
     out.push_str(
-        "menu#taskbar_menu menuitem {\n  border-radius: 6px;\n  padding: 6px 10px;\n  margin: 1px 0px;\n  color: @kanso_fg;\n}\n\n",
+        "menu.bar-docked,\nmenu#taskbar_menu.bar-docked {\n  background-color: @kanso_bg_bar;\n  border: 1px solid @kanso_border;\n  margin: 0px;\n  padding: 5px;\n}\n\n",
     );
     out.push_str(
-        "menu#taskbar_menu menuitem:hover {\n  background-color: @kanso_hover;\n  color: @kanso_fg;\n}\n\n",
+        "menu.bar-docked.edge-bottom,\nmenu#taskbar_menu.bar-docked.edge-bottom {\n  border-bottom: none;\n  border-radius: 10px 10px 0px 0px;\n  box-shadow: inset 0 2px 0 @kanso_top_bevel;\n}\n\n",
     );
     out.push_str(
-        "menu#taskbar_menu menuitem label {\n  padding-left: 0px;\n  color: @kanso_fg;\n  -GtkWidget-align: 0.0;\n  -GtkWidget-halign: fill;\n  -GtkWidget-hexpand: true;\n}\n\n",
+        "menu.bar-docked.edge-top,\nmenu#taskbar_menu.bar-docked.edge-top {\n  border-top: none;\n  border-radius: 0px 0px 10px 10px;\n  box-shadow: inset 0 -2px 0 @kanso_top_bevel;\n}\n\n",
     );
-    out.push_str("menu#taskbar_menu menuitem:hover label {\n  color: @kanso_fg;\n}\n\n");
+    out.push_str(
+        "menu.bar-docked.edge-left,\nmenu#taskbar_menu.bar-docked.edge-left {\n  border-left: none;\n  border-radius: 0px 10px 10px 0px;\n  box-shadow: inset -2px 0 0 @kanso_top_bevel;\n}\n\n",
+    );
+    out.push_str(
+        "menu.bar-docked.edge-right,\nmenu#taskbar_menu.bar-docked.edge-right {\n  border-right: none;\n  border-radius: 10px 0px 0px 10px;\n  box-shadow: inset 2px 0 0 @kanso_top_bevel;\n}\n\n",
+    );
+    out.push_str(
+        "menu.bar-docked menuitem,\nmenu#taskbar_menu menuitem {\n  border-radius: 6px;\n  padding: 6px 10px;\n  margin: 1px 0px;\n  color: @kanso_fg;\n}\n\n",
+    );
+    out.push_str(
+        "menu.bar-docked menuitem:hover,\nmenu#taskbar_menu menuitem:hover {\n  background-color: @kanso_hover;\n  color: @kanso_fg;\n}\n\n",
+    );
+    out.push_str(
+        "menu.bar-docked menuitem label,\nmenu#taskbar_menu menuitem label {\n  padding-left: 0px;\n  color: @kanso_fg;\n  -GtkWidget-align: 0.0;\n  -GtkWidget-halign: fill;\n  -GtkWidget-hexpand: true;\n}\n\n",
+    );
+    out.push_str(
+        "menu.bar-docked menuitem:hover label,\nmenu#taskbar_menu menuitem:hover label {\n  color: @kanso_fg;\n}\n\n",
+    );
+    out.push_str(
+        "menu.bar-docked menuitem:disabled,\nmenu.bar-docked menuitem:disabled label,\nmenu#taskbar_menu menuitem:disabled,\nmenu#taskbar_menu menuitem:disabled label,\nmenu#taskbar_menu.bar-docked menuitem:disabled label {\n  color: @kanso_fg_muted;\n}\n\n",
+    );
     out.push_str(
         "menu#taskbar_menu menuitem#taskbar_menu_window.focused label {\n  font-weight: 600;\n}\n\n",
     );
@@ -1337,15 +1357,17 @@ pub fn render_sfwbar_config(cfg: &TaskbarConfig) -> String {
         "menu#taskbar_menu menuitem#taskbar_menu_window.minimized:hover label {\n  color: @kanso_fg;\n}\n\n",
     );
     out.push_str(
-        "menu#taskbar_menu separator {\n  background-color: @kanso_border;\n  min-height: 1px;\n  margin: 4px 6px;\n}\n\n",
+        "menu.bar-docked separator,\nmenu#taskbar_menu separator {\n  background-color: @kanso_border;\n  min-height: 1px;\n  margin: 4px 6px;\n}\n\n",
     );
     out.push_str(
         "menu#taskbar_menu #taskbar_menu_icon,\nmenu#taskbar_menu #taskbar_menu_action_icon {\n  min-width: 16px;\n  min-height: 16px;\n  -GtkWidget-valign: center;\n  -ScaleImage-symbolic: false;\n}\n\n",
     );
     out.push_str(
-        "menu#taskbar_menu menuitem arrow {\n  color: @kanso_fg_muted;\n  min-width: 12px;\n  min-height: 12px;\n  margin-left: 8px;\n}\n\n",
+        "menu.bar-docked menuitem arrow,\nmenu#taskbar_menu menuitem arrow {\n  color: @kanso_fg_muted;\n  min-width: 12px;\n  min-height: 12px;\n  margin-left: 8px;\n}\n\n",
     );
-    out.push_str("menu#taskbar_menu menuitem:hover arrow {\n  color: @kanso_fg;\n}\n\n");
+    out.push_str(
+        "menu.bar-docked menuitem:hover arrow,\nmenu#taskbar_menu menuitem:hover arrow {\n  color: @kanso_fg;\n}\n\n",
+    );
     out.push_str(
         "window#bar_drop_preview {\n  background-color: transparent;\n  border: none;\n}\n\n",
     );
@@ -2244,5 +2266,35 @@ mod tests {
         let vert = render_sfwbar_config(&vert_cfg);
         assert!(vert.contains("  tray {\n    style = \"tray\"\n    cols = 1\n    sort = false\n"));
         assert_eq!(parse_sfwbar_config(&vert, "Google Sans"), vert_cfg);
+    }
+
+    #[test]
+    fn docked_bar_menus_match_bar_surface_bevel_and_keep_floating_submenus() {
+        let rendered = render_sfwbar_config(&TaskbarConfig::default());
+
+        // Floating submenus and preview-card menus keep popover elevation styling
+        assert!(rendered.contains(
+            "menu#taskbar_menu {\n  background-color: @kanso_bg_popover;\n  border: 1px solid @kanso_outline;\n  border-radius: 10px;\n  box-shadow: inset 0 2px 0 @kanso_top_bevel;\n  padding: 5px;\n}"
+        ));
+
+        // Docked root taskbar menus match bar surface/border with zero transparent margin
+        assert!(rendered.contains(
+            "menu.bar-docked,\nmenu#taskbar_menu.bar-docked {\n  background-color: @kanso_bg_bar;\n  border: 1px solid @kanso_border;\n  margin: 0px;\n  padding: 5px;\n}"
+        ));
+
+        // All four taskbar edges square the touching side and point the 2px bevel away from the bar
+        assert!(rendered.contains(
+            "menu.bar-docked.edge-bottom,\nmenu#taskbar_menu.bar-docked.edge-bottom {\n  border-bottom: none;\n  border-radius: 10px 10px 0px 0px;\n  box-shadow: inset 0 2px 0 @kanso_top_bevel;\n}"
+        ));
+        assert!(rendered.contains(
+            "menu.bar-docked.edge-top,\nmenu#taskbar_menu.bar-docked.edge-top {\n  border-top: none;\n  border-radius: 0px 0px 10px 10px;\n  box-shadow: inset 0 -2px 0 @kanso_top_bevel;\n}"
+        ));
+        assert!(rendered.contains(
+            "menu.bar-docked.edge-left,\nmenu#taskbar_menu.bar-docked.edge-left {\n  border-left: none;\n  border-radius: 0px 10px 10px 0px;\n  box-shadow: inset -2px 0 0 @kanso_top_bevel;\n}"
+        ));
+        assert!(rendered.contains(
+            "menu.bar-docked.edge-right,\nmenu#taskbar_menu.bar-docked.edge-right {\n  border-right: none;\n  border-radius: 10px 0px 0px 10px;\n  box-shadow: inset 2px 0 0 @kanso_top_bevel;\n}"
+        ));
+        assert!(rendered.contains("window.bar-docked-popup decoration"));
     }
 }
