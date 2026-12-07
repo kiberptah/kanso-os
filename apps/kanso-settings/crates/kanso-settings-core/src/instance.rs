@@ -171,7 +171,7 @@ pub fn parse_page_target(raw: &str) -> (String, Option<String>) {
     let trimmed = raw.trim().to_ascii_lowercase();
     if let Some((page_part, anchor_part)) = trimmed.split_once('#') {
         let page = match page_part.trim() {
-            "taskbar-clock" | "clock" => "taskbar".to_string(),
+            "taskbar-clock" | "clock" | "time" | "date-time" | "timezone" => "taskbar".to_string(),
             "languages" | "locale" | "region" | "language-region" => "language".to_string(),
             other => other.to_string(),
         };
@@ -185,7 +185,9 @@ pub fn parse_page_target(raw: &str) -> (String, Option<String>) {
     }
 
     match trimmed.as_str() {
-        "taskbar-clock" | "clock" => ("taskbar".to_string(), Some("clock".to_string())),
+        "taskbar-clock" | "clock" | "time" | "date-time" | "timezone" => {
+            ("taskbar".to_string(), Some("clock".to_string()))
+        }
         "languages" | "locale" | "region" | "language-region" => ("language".to_string(), None),
         "keyboard-layouts" | "input-sources" | "layout-shortcut" => {
             ("language".to_string(), Some("keyboard".to_string()))
@@ -684,6 +686,18 @@ mod tests {
         );
         assert_eq!(
             parse_page_target("clock"),
+            ("taskbar".to_string(), Some("clock".to_string()))
+        );
+        assert_eq!(
+            parse_page_target("time"),
+            ("taskbar".to_string(), Some("clock".to_string()))
+        );
+        assert_eq!(
+            parse_page_target("date-time"),
+            ("taskbar".to_string(), Some("clock".to_string()))
+        );
+        assert_eq!(
+            parse_page_target("timezone"),
             ("taskbar".to_string(), Some("clock".to_string()))
         );
         assert_eq!(

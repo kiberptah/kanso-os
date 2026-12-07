@@ -31,6 +31,11 @@ use kanso_settings_core::taskbar::{
     apply_taskbar_config_with_restart, load_taskbar_config, TaskbarEdge, TaskbarLayer,
     TASKBAR_MAX_THICKNESS_PX, TASKBAR_MIN_THICKNESS_PX,
 };
+use kanso_settings_core::time::{
+    discover_timezones, query_system_time_status, score_timezone_search_match,
+    set_system_local_rtc, set_system_manual_time, set_system_ntp, set_system_timezone,
+    snapshot_for_timezone, sync_system_time_now, ManualDateTime,
+};
 use kanso_settings_core::updates::run_update_check;
 use std::env;
 use std::path::PathBuf;
@@ -318,6 +323,49 @@ enum Commands {
         prev_layout: bool,
     },
 
+    /// Headless system date, current time, timezone, and NTP sync inspection / mutations
+    Time {
+        /// Plan mutations without modifying system time, timezone, or NTP state
+        #[arg(long)]
+        dry_run: bool,
+
+        /// Print current local time, timezone, NTP sync status, and hardware clock mode
+        #[arg(long)]
+        status: bool,
+
+        /// List available civil IANA timezones with live UTC offsets
+        #[arg(long)]
+        list_timezones: bool,
+
+        /// Filter listed timezones by city, country, region, or UTC offset
+        #[arg(long)]
+        search: Option<String>,
+
+        /// Emit machine-readable JSON output (with --status or --list-timezones)
+        #[arg(long)]
+        json: bool,
+
+        /// Set system IANA timezone (e.g. America/New_York, Europe/Kyiv, UTC)
+        #[arg(long)]
+        timezone: Option<String>,
+
+        /// Enable or disable automatic NTP time synchronization (true or false)
+        #[arg(long)]
+        ntp: Option<bool>,
+
+        /// Trigger an immediate NTP synchronization via systemd-timesyncd
+        #[arg(long)]
+        sync_now: bool,
+
+        /// Set manual local system date & time ('YYYY-MM-DD HH:MM:SS' or 'YYYY-MM-DD HH:MM')
+        #[arg(long)]
+        set_time: Option<String>,
+
+        /// Store local time in hardware RTC (true for Windows dual-boot, false for UTC)
+        #[arg(long)]
+        local_rtc: Option<bool>,
+    },
+
     /// Event-driven Wayfire IPC daemon keeping the focused window at 100% and dimming unfocused windows
     WatchOpacity,
 }
@@ -485,6 +533,30 @@ fn main() -> ExitCode {
                 switch_on_release,
                 next_layout,
                 prev_layout,
+            ),
+            Commands::Time {
+                dry_run,
+                status,
+                list_timezones,
+                search,
+                json,
+                timezone,
+                ntp,
+                sync_now,
+                set_time,
+                local_rtc,
+            } => run_time_cli(
+                &paths,
+                dry_run,
+                status,
+                list_timezones,
+                search,
+                json,
+                timezone,
+                ntp,
+                sync_now,
+                set_time,
+                local_rtc,
             ),
             Commands::WatchOpacity => match run_opacity_watcher(&paths) {
                 Ok(()) => ExitCode::SUCCESS,
@@ -1369,4 +1441,185 @@ fn run_language_cli(
             ExitCode::FAILURE
         }
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_time_cli(
+    paths: &KansoPaths,
+    dry_run: bool,
+    status: bool,
+    list_timezones: bool,
+    search: Option<String>,
+    json: bool,
+    timezone: Option<String>,
+    ntp: Option<bool>,
+    sync_now: bool,
+    set_time: Option<String>,
+    local_rtc: Option<bool>,
+) -> ExitCode {
+    if list_timezones {
+        let cur = query_system_time_status();
+        let query = search.as_deref().unwrap_or("").trim().to_ascii_lowercase();
+        let mut zones = discover_timezones(Some(&cur.timezone));
+        if !query.is_empty() {
+            let mut scored: Vec<_> = zones
+                .into_iter()
+                .filter_map(|z| score_timezone_search_match(&query, &z).map(|score| (score, z)))
+                .collect();
+            scored.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.city.cmp(&b.1.city)));
+            zones = scored.into_iter().map(|(_, z)| z).collect();
+        }
+        if json {
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&zones).unwrap_or_else(|_| "[]".to_string())
+            );
+        } else {
+            for z in &zones {
+                let marker = if z.id == cur.timezone { "*" } else { " " };
+                println!(
+                    "{marker} {:<30} {:<10} {}",
+                    z.id,
+                    z.utc_offset_label,
+                    z.picker_title()
+                );
+            }
+            println!(
+                "[PASS] kanso-settings time list-timezones ({} zone(s))",
+                zones.len()
+            );
+        }
+        return ExitCode::SUCCESS;
+    }
+
+    let has_mutation = timezone.is_some()
+        || ntp.is_some()
+        || sync_now
+        || set_time.is_some()
+        || local_rtc.is_some();
+
+    if status || (!has_mutation && dry_run) {
+        let st = query_system_time_status();
+        let snap = snapshot_for_timezone(&st.timezone);
+        let tb = load_taskbar_config(paths);
+        if json {
+            let payload = serde_json::json!({
+                "status": st,
+                "local_time": snap.format_time(tb.clock_24h, true),
+                "local_date": snap.format_long_date(),
+                "utc_offset": snap.utc_offset_label,
+                "abbr": snap.abbr,
+                "sync_summary": st.sync_summary_line(),
+            });
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&payload).unwrap_or_else(|_| "{}".to_string())
+            );
+        } else {
+            println!(
+                "Local Time:  {} ({})",
+                snap.format_time(tb.clock_24h, true),
+                snap.format_long_date()
+            );
+            println!(
+                "Time Zone:   {} ({}, {})",
+                st.timezone, snap.abbr, snap.utc_offset_label
+            );
+            println!(
+                "NTP Sync:    {} (synchronized={}, can_ntp={})",
+                if st.ntp_enabled { "on" } else { "off" },
+                st.ntp_synchronized,
+                st.can_ntp
+            );
+            println!("Sync Info:   {}", st.sync_summary_line());
+            println!(
+                "Hardware RTC: {}",
+                if st.local_rtc {
+                    "Local Time"
+                } else {
+                    "UTC (Recommended)"
+                }
+            );
+            println!(
+                "[PASS] kanso-settings time {}",
+                if dry_run { "dry-run" } else { "status" }
+            );
+        }
+        return ExitCode::SUCCESS;
+    }
+
+    if !has_mutation {
+        eprintln!("kanso-settings time: pass --status, --list-timezones, --dry-run, or mutation flags (--timezone, --ntp, --sync-now, --set-time, --local-rtc), or run `kanso-settings --page taskbar-clock` for GUI.");
+        return ExitCode::from(2);
+    }
+
+    let mut actions = Vec::new();
+
+    if let Some(tz) = timezone {
+        match set_system_timezone(&tz, dry_run) {
+            Ok(msg) => actions.push(msg),
+            Err(err) => {
+                eprintln!("error setting timezone: {err}");
+                return ExitCode::FAILURE;
+            }
+        }
+    }
+
+    // Apply --ntp before --set-time so disabling NTP + setting manual time works in one command
+    if let Some(enable_ntp) = ntp {
+        match set_system_ntp(enable_ntp, dry_run) {
+            Ok(msg) => actions.push(msg),
+            Err(err) => {
+                eprintln!("error updating NTP sync: {err}");
+                return ExitCode::FAILURE;
+            }
+        }
+    }
+
+    if let Some(dt_raw) = set_time {
+        let dt = match ManualDateTime::parse(&dt_raw) {
+            Ok(d) => d,
+            Err(err) => {
+                eprintln!("error: invalid --set-time '{dt_raw}': {err}");
+                return ExitCode::from(2);
+            }
+        };
+        match set_system_manual_time(dt, dry_run) {
+            Ok(msg) => actions.push(msg),
+            Err(err) => {
+                eprintln!("error setting system time: {err}");
+                return ExitCode::FAILURE;
+            }
+        }
+    }
+
+    if sync_now {
+        match sync_system_time_now(dry_run) {
+            Ok(msg) => actions.push(msg),
+            Err(err) => {
+                eprintln!("error synchronizing system time: {err}");
+                return ExitCode::FAILURE;
+            }
+        }
+    }
+
+    if let Some(rtc) = local_rtc {
+        match set_system_local_rtc(rtc, dry_run) {
+            Ok(msg) => actions.push(msg),
+            Err(err) => {
+                eprintln!("error updating hardware RTC mode: {err}");
+                return ExitCode::FAILURE;
+            }
+        }
+    }
+
+    notify_daemon_reload_if_live(paths, dry_run);
+    for line in actions {
+        println!("{line}");
+    }
+    println!(
+        "[PASS] kanso-settings time {}",
+        if dry_run { "dry-run" } else { "applied" }
+    );
+    ExitCode::SUCCESS
 }

@@ -584,6 +584,76 @@ window.kanso-identify-window {
     padding: 10px 14px;
 }
 
+.kanso-time-hero {
+    padding: 12px 16px;
+}
+
+.kanso-time-hero-clock {
+    font-size: 2.05rem;
+    font-weight: 700;
+    color: @kanso_fg;
+}
+
+.kanso-badge-neutral {
+    background-color: @kanso_bg_elevated;
+    color: @kanso_fg_muted;
+    border: 1px solid @kanso_border;
+    border-radius: 999px;
+    padding: 1px 8px;
+}
+
+.kanso-time-manual-box {
+    padding: 12px 14px;
+}
+
+spinbutton.kanso-time-spin {
+    background-color: @kanso_bg_elevated;
+    color: @kanso_fg;
+    border: 1px solid @kanso_border;
+    border-radius: 7px;
+    min-height: 28px;
+}
+
+spinbutton.kanso-time-spin:focus-within {
+    border-color: @kanso_accent;
+}
+
+spinbutton.kanso-time-spin entry {
+    background-color: transparent;
+    border: none;
+    box-shadow: none;
+    padding: 2px 4px;
+    min-width: 28px;
+}
+
+spinbutton.kanso-time-spin button {
+    background-color: transparent;
+    background-image: none;
+    border: none;
+    border-left: 1px solid @kanso_border;
+    color: @kanso_fg_muted;
+    padding: 0 5px;
+    min-width: 18px;
+}
+
+spinbutton.kanso-time-spin button:hover {
+    background-color: @kanso_hover;
+    color: @kanso_fg;
+}
+
+.kanso-time-sep {
+    color: @kanso_fg_muted;
+    font-weight: 600;
+}
+
+.kanso-tz-time-pill {
+    color: @kanso_fg;
+    background-color: @kanso_hover;
+    border: 1px solid @kanso_border;
+    border-radius: 6px;
+    padding: 2px 7px;
+}
+
 entry.kanso-test-entry {
     background-color: @kanso_hover;
     color: @kanso_fg;

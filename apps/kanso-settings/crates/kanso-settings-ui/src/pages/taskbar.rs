@@ -1,6 +1,7 @@
 use crate::pages::{
     add_card_separator, make_card, make_page_scaffold_with_undo, make_setting_row,
-    schedule_refocus_own_window, BuiltPage, DropdownButton, EditableSlider, PageUndoHandle,
+    schedule_refocus_own_window, time_section, BuiltPage, DropdownButton, EditableSlider,
+    PageUndoHandle,
 };
 use gtk::glib::{self, SourceId};
 use gtk::prelude::*;
@@ -295,13 +296,13 @@ pub fn build_taskbar_page(paths: KansoPaths) -> BuiltPage {
         "",
         initial.show_audio_button,
     );
+    let show_clock = add_switch_row(&mod_card, "Clock & Calendar", "", initial.show_clock);
     let show_notifications = add_switch_row(
         &mod_card,
         "Notifications Button",
         "",
         initial.show_notifications_button,
     );
-    let show_clock = add_switch_row(&mod_card, "Clock & Calendar", "", initial.show_clock);
     let show_desktop = add_switch_row(
         &mod_card,
         "Show Desktop Corner",
@@ -310,8 +311,11 @@ pub fn build_taskbar_page(paths: KansoPaths) -> BuiltPage {
     );
     body.pack_start(&mod_card, false, false, 0);
 
-    // ── Card 4: Clock & Typography ──────────────────────────────────────────
-    let clock_card = make_card("Clock & Typography", None);
+    // ── Card 4: Clock, Date & Time ──────────────────────────────────────────
+    let clock_card = make_card("Clock, Date & Time", None);
+    let time_section =
+        time_section::build_system_time_section(&clock_card, initial.clock_24h, footer.clone());
+    add_card_separator(&clock_card);
     let clock_24h = add_switch_row(&clock_card, "24-Hour Clock", "", initial.clock_24h);
     let clock_seconds = add_switch_row(&clock_card, "Show Seconds", "", initial.clock_show_seconds);
     let clock_date = add_switch_row(&clock_card, "Show Date in Bar", "", initial.clock_show_date);
@@ -448,11 +452,13 @@ pub fn build_taskbar_page(paths: KansoPaths) -> BuiltPage {
         let state = state.clone();
         let handles = handles.clone();
         let suppress = suppress.clone();
+        let time_section = time_section.clone();
         let footer = footer.clone();
         Rc::new(move |target: TaskbarConfig, msg: &str| {
             *state.borrow_mut() = target.clone();
             let _ = apply_taskbar_config(&paths, &target, false);
             sync_widgets(&handles, &target, &suppress);
+            time_section.set_clock_24h(target.clock_24h);
             schedule_refocus_own_window();
             footer.set_status_ok(msg);
         })
@@ -802,14 +808,22 @@ pub fn build_taskbar_page(paths: KansoPaths) -> BuiltPage {
         &record_history_now,
         |c, b| c.show_show_desktop = b,
     );
-    wire_switch(
-        &handles.clock_24h,
-        &state,
-        &suppress,
-        &schedule_live_apply,
-        &record_history_now,
-        |c, b| c.clock_24h = b,
-    );
+    {
+        let state = state.clone();
+        let suppress = suppress.clone();
+        let schedule = schedule_live_apply.clone();
+        let record = record_history_now.clone();
+        let time_section = time_section.clone();
+        handles.clock_24h.connect_state_set(move |_, active| {
+            if !suppress.get() {
+                state.borrow_mut().clock_24h = active;
+                time_section.set_clock_24h(active);
+                schedule();
+                record();
+            }
+            glib::Propagation::Proceed
+        });
+    }
     wire_switch(
         &handles.clock_seconds,
         &state,
@@ -922,6 +936,7 @@ pub fn build_taskbar_page(paths: KansoPaths) -> BuiltPage {
         let handles = handles.clone();
         let state = state.clone();
         let suppress = suppress.clone();
+        let time_section = time_section.clone();
         let schedule = schedule_live_apply.clone();
         let record = record_history_now.clone();
         let footer = footer.clone();
@@ -933,6 +948,7 @@ pub fn build_taskbar_page(paths: KansoPaths) -> BuiltPage {
             }
             *state.borrow_mut() = defaults.clone();
             sync_widgets(&handles, &defaults, &suppress);
+            time_section.set_clock_24h(defaults.clock_24h);
             schedule();
             record();
             footer.set_status_ok("Reset Taskbar to Kanso defaults.");
@@ -945,6 +961,7 @@ pub fn build_taskbar_page(paths: KansoPaths) -> BuiltPage {
         let history = history.clone();
         let handles = handles.clone();
         let suppress = suppress.clone();
+        let time_section = time_section.clone();
         let pending_apply = pending_apply.clone();
         let pending_history = pending_history.clone();
         let refresh_undo_buttons = refresh_undo_buttons.clone();
@@ -958,6 +975,8 @@ pub fn build_taskbar_page(paths: KansoPaths) -> BuiltPage {
             let reloaded = load_taskbar_config(&paths);
             *state.borrow_mut() = reloaded.clone();
             sync_widgets(&handles, &reloaded, &suppress);
+            time_section.set_clock_24h(reloaded.clock_24h);
+            time_section.refresh();
             history.borrow_mut().reset(reloaded);
             refresh_undo_buttons();
         })
