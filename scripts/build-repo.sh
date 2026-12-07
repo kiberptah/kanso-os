@@ -274,6 +274,8 @@ build_one_pkgdir() {
         tar -C "${REPO_ROOT}/apps" --exclude='target' -czf "${stage_dir}/kanso-appimage-src.tar.gz" kanso-appimage
     elif [[ "${pkgname}" == "kanso-flatpak" ]]; then
         tar -C "${REPO_ROOT}/apps" --exclude='target' -czf "${stage_dir}/kanso-flatpak-src.tar.gz" kanso-flatpak
+    elif [[ "${pkgname}" == "kanso-share-picker" ]]; then
+        tar -C "${REPO_ROOT}/apps" --exclude='target' -czf "${stage_dir}/kanso-share-picker-src.tar.gz" kanso-share-picker
     fi
 
     (
@@ -343,6 +345,7 @@ main() {
         kanso-prompter
         kanso-appimage
         kanso-flatpak
+        kanso-share-picker
         kora-icon-theme
         phinger-cursors
         ttf-google-sans

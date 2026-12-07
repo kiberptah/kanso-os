@@ -1,0 +1,10 @@
+[package]
+name = "kanso-share-picker-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Headless xdg-desktop-portal-wlr chooser protocol, multi-monitor layout, icon lookup, and picker state machine for Kanso OS"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }

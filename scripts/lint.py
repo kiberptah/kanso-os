@@ -326,7 +326,11 @@ def check_configs(res: LintResult, strict: bool) -> None:
                 except tomllib.TOMLDecodeError as exc:
                     res.error(f"{rel}: invalid TOML: {exc}")
                     had_error = True
-            elif suffix in (".ini", ".kvconfig", ".override") or path.name in ("qt5ct.conf", "qt6ct.conf", "portals.conf"):
+            elif (
+                suffix in (".ini", ".kvconfig", ".override")
+                or path.name in ("qt5ct.conf", "qt6ct.conf", "portals.conf")
+                or (path.name == "config" and path.parent.name == "xdg-desktop-portal-wlr")
+            ):
                 checked += 1
                 ini_text = text
                 # foot allows top-level include=... directives before [section] headers
@@ -811,6 +815,10 @@ def check_typography(res: LintResult, _strict: bool) -> None:
         ),
         (
             REPO_ROOT / "apps/kanso-flatpak/crates/kanso-flatpak-ui/src/style.rs",
+            "FALLBACK_TYPOGRAPHY",
+        ),
+        (
+            REPO_ROOT / "apps/kanso-share-picker/crates/kanso-share-picker-ui/src/style.rs",
             "FALLBACK_TYPOGRAPHY",
         ),
     )

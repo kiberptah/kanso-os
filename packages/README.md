@@ -13,6 +13,7 @@
 * `kanso-launcher/` — Packages `apps/kanso-launcher/` (taskbar-attached GTK3/`gtk-layer-shell`/Rust app launcher).
 * `kanso-prompter/` — Packages `apps/kanso-prompter/` (standalone D-Bus-activated GTK3/Rust `org.gnome.keyring.SystemPrompter` for `oo7-daemon`).
 * `kanso-settings/` — Packages `apps/kanso-settings/` (unified GTK3/Rust settings hub).
+* `kanso-share-picker/` — Packages `apps/kanso-share-picker/` (native Acrylic GTK3/Rust screen & window share picker for `xdg-desktop-portal-wlr` with live previews and multi-monitor layout map).
 * `kanso-switcher/` — Packages `apps/kanso-switcher/` (horizontal rounded-preview GTK3/`gtk-layer-shell`/Rust Alt+Tab window switcher).
 
 ### Patched Compositor, Shell & File Manager

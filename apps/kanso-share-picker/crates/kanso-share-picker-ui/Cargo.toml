@@ -1,0 +1,18 @@
+[package]
+name = "kanso-share-picker-ui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Kanso OS Native Acrylic Screen & Window Share Picker for xdg-desktop-portal-wlr (GTK3 / Rust, zero GNOME/KDE dependencies)"
+
+[[bin]]
+name = "kanso-share-picker"
+path = "src/main.rs"
+
+[dependencies]
+clap = { version = "4", features = ["derive"] }
+gtk = "0.18"
+kanso-share-picker-core = { path = "../kanso-share-picker-core" }
+libc = "0.2"
+serde_json = "1"

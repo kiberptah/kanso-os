@@ -1,0 +1,7 @@
+# Kanso OS — System-wide xdg-desktop-portal-wlr screencast chooser defaults
+# Uses Kanso's native Acrylic GTK3 picker with live monitor & window previews.
+# Users can override per-user in ~/.config/xdg-desktop-portal-wlr/config.
+
+[screencast]
+chooser_type=dmenu
+chooser_cmd=kanso-share-picker
