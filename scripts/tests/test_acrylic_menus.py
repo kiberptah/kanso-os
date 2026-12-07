@@ -105,11 +105,13 @@ class AcrylicContextMenuTests(unittest.TestCase):
 
         self.assertIn("pub enum BevelSide", taskbar_rs)
         self.assertIn("bevel_side: BevelSide::Top", taskbar_rs)
-        self.assertEqual(taskbar_rs.count("bevel_side: BevelSide::Bottom"), 3)
+        self.assertIn("bevel_side: BevelSide::Bottom", taskbar_rs)
+        self.assertIn("bevel_side: BevelSide::Right", taskbar_rs)
+        self.assertIn("bevel_side: BevelSide::Left", taskbar_rs)
         self.assertIn("kanso-launcher-bevel-overlay", win_rs)
         self.assertIn("kanso-launcher-bevel-overlay", style_rs)
-        self.assertIn("bevel_side.inset_y_offset_px()", style_rs)
-        self.assertIn("box-shadow: inset 0 {bevel_y}px 0 @kanso_top_bevel;", style_rs)
+        self.assertIn("bevel_side.inset_offset_px()", style_rs)
+        self.assertIn("box-shadow: inset {bevel_x}px {bevel_y}px 0 @kanso_top_bevel;", style_rs)
         self.assertIn("new_anchor.bevel_side != self.anchor.bevel_side", win_rs)
 
     def test_wayfire_blur_patch_has_opaque_region_fast_path(self) -> None:

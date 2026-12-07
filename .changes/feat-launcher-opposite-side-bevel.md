@@ -1,0 +1,1 @@
+- feat(kanso-launcher): place the dynamic 2px inset light bevel on the left edge when the taskbar is on the right edge and on the right edge when the taskbar is on the left edge (always opposite the taskbar edge).

@@ -42,16 +42,20 @@ pub enum SurfaceLayer {
     Overlay,
 }
 
-/// Which horizontal edge of the launcher frame receives the Kanso 2px inset light bevel.
-/// Always stays in sync with the launcher's exposed rounded side:
+/// Which edge of the launcher frame receives the Kanso 2px inset light bevel.
+/// Always sits on the side opposite the active taskbar edge:
 /// - `Top` when the taskbar is on the `Bottom` edge.
-/// - `Bottom` when the taskbar is on the `Top`, `Left`, or `Right` edge.
+/// - `Bottom` when the taskbar is on the `Top` edge.
+/// - `Right` when the taskbar is on the `Left` edge.
+/// - `Left` when the taskbar is on the `Right` edge.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum BevelSide {
     #[default]
     Top,
     Bottom,
+    Left,
+    Right,
 }
 
 impl BevelSide {
@@ -59,14 +63,18 @@ impl BevelSide {
         match self {
             Self::Top => "top",
             Self::Bottom => "bottom",
+            Self::Left => "left",
+            Self::Right => "right",
         }
     }
 
-    /// Vertical CSS `box-shadow: inset 0 <y>px 0` offset in pixels.
-    pub fn inset_y_offset_px(self) -> i32 {
+    /// CSS `box-shadow: inset <x>px <y>px 0` offset in pixels.
+    pub fn inset_offset_px(self) -> (i32, i32) {
         match self {
-            Self::Top => 2,
-            Self::Bottom => -2,
+            Self::Top => (0, 2),
+            Self::Bottom => (0, -2),
+            Self::Left => (2, 0),
+            Self::Right => (-2, 0),
         }
     }
 }
@@ -391,7 +399,7 @@ pub fn resolve_anchor_geometry(cfg: &LauncherConfig, hints: &TaskbarHints) -> An
             margin_bottom: 0,
             corner_radii: if floating { [r, r, r, r] } else { [0, 0, r, 0] },
             border_widths: if floating { [1, 1, 1, 1] } else { [0, 1, 1, 0] },
-            bevel_side: BevelSide::Bottom,
+            bevel_side: BevelSide::Right,
         },
         TaskbarEdge::Right => AnchorGeometry {
             edge,
@@ -406,7 +414,7 @@ pub fn resolve_anchor_geometry(cfg: &LauncherConfig, hints: &TaskbarHints) -> An
             margin_bottom: 0,
             corner_radii: if floating { [r, r, r, r] } else { [0, 0, 0, r] },
             border_widths: if floating { [1, 1, 1, 1] } else { [0, 0, 1, 1] },
-            bevel_side: BevelSide::Bottom,
+            bevel_side: BevelSide::Left,
         },
     }
 }
@@ -452,7 +460,7 @@ window { min-height: 69px; }
         assert_eq!(geo.corner_radii, [0, 12, 0, 0]);
         assert_eq!(geo.border_widths, [1, 1, 0, 0]);
         assert_eq!(geo.bevel_side, BevelSide::Top);
-        assert_eq!(geo.bevel_side.inset_y_offset_px(), 2);
+        assert_eq!(geo.bevel_side.inset_offset_px(), (0, 2));
     }
 
     #[test]
@@ -481,28 +489,28 @@ window { min-height: 69px; }
                 [0, r, 0, 0],
                 [1, 1, 0, 0],
                 BevelSide::Top,
-                2,
+                (0, 2),
             ),
             (
                 TaskbarEdge::Top,
                 [0, 0, r, 0],
                 [0, 1, 1, 0],
                 BevelSide::Bottom,
-                -2,
+                (0, -2),
             ),
             (
                 TaskbarEdge::Left,
                 [0, 0, r, 0],
                 [0, 1, 1, 0],
-                BevelSide::Bottom,
-                -2,
+                BevelSide::Right,
+                (-2, 0),
             ),
             (
                 TaskbarEdge::Right,
                 [0, 0, 0, r],
                 [0, 0, 1, 1],
-                BevelSide::Bottom,
-                -2,
+                BevelSide::Left,
+                (2, 0),
             ),
         ];
 
@@ -517,7 +525,7 @@ window { min-height: 69px; }
             assert_eq!(geo.corner_radii, expected_radii);
             assert_eq!(geo.border_widths, expected_borders);
             assert_eq!(geo.bevel_side, expected_bevel);
-            assert_eq!(geo.bevel_side.inset_y_offset_px(), expected_offset);
+            assert_eq!(geo.bevel_side.inset_offset_px(), expected_offset);
 
             let floating_hints = TaskbarHints {
                 edge,
@@ -528,7 +536,7 @@ window { min-height: 69px; }
             assert_eq!(floating_geo.corner_radii, [r, r, r, r]);
             assert_eq!(floating_geo.border_widths, [1, 1, 1, 1]);
             assert_eq!(floating_geo.bevel_side, expected_bevel);
-            assert_eq!(floating_geo.bevel_side.inset_y_offset_px(), expected_offset);
+            assert_eq!(floating_geo.bevel_side.inset_offset_px(), expected_offset);
 
             let fixed_cfg = LauncherConfig {
                 anchor_mode: AnchorMode::FixedEdge(edge),

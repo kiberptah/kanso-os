@@ -664,7 +664,7 @@ pub fn create_provider(
 pub(crate) fn build_frame_css(geo: &AnchorGeometry) -> String {
     let [r_tl, r_tr, r_br, r_bl] = geo.corner_radii;
     let [b_t, b_r, b_b, b_l] = geo.border_widths;
-    let bevel_y = geo.bevel_side.inset_y_offset_px();
+    let (bevel_x, bevel_y) = geo.bevel_side.inset_offset_px();
     let inner_r_tl = (r_tl - b_t.max(b_l)).max(0);
     let inner_r_tr = (r_tr - b_t.max(b_r)).max(0);
     let inner_r_br = (r_br - b_b.max(b_r)).max(0);
@@ -688,7 +688,7 @@ pub(crate) fn build_frame_css(geo: &AnchorGeometry) -> String {
     border-color: transparent;
     border-width: {b_t}px {b_r}px {b_b}px {b_l}px;
     border-radius: {r_tl}px {r_tr}px {r_br}px {r_bl}px;
-    box-shadow: inset 0 {bevel_y}px 0 @kanso_top_bevel;
+    box-shadow: inset {bevel_x}px {bevel_y}px 0 @kanso_top_bevel;
 }}
 .kanso-search-bar {{
     border-radius: {inner_r_tl}px {inner_r_tr}px 0px 0px;
@@ -809,28 +809,28 @@ mod tests {
                 TaskbarEdge::Bottom,
                 "border-width: 1px 1px 0px 0px;",
                 "border-radius: 0px 12px 0px 0px;",
-                "box-shadow: inset 0 2px 0 @kanso_top_bevel;",
+                "box-shadow: inset 0px 2px 0 @kanso_top_bevel;",
                 "border-radius: 0px 0px 0px 0px;",
             ),
             (
                 TaskbarEdge::Top,
                 "border-width: 0px 1px 1px 0px;",
                 "border-radius: 0px 0px 12px 0px;",
-                "box-shadow: inset 0 -2px 0 @kanso_top_bevel;",
+                "box-shadow: inset 0px -2px 0 @kanso_top_bevel;",
                 "border-radius: 0px 0px 0px 0px;",
             ),
             (
                 TaskbarEdge::Left,
                 "border-width: 0px 1px 1px 0px;",
                 "border-radius: 0px 0px 12px 0px;",
-                "box-shadow: inset 0 -2px 0 @kanso_top_bevel;",
+                "box-shadow: inset -2px 0px 0 @kanso_top_bevel;",
                 "border-radius: 0px 0px 0px 0px;",
             ),
             (
                 TaskbarEdge::Right,
                 "border-width: 0px 0px 1px 1px;",
                 "border-radius: 0px 0px 0px 12px;",
-                "box-shadow: inset 0 -2px 0 @kanso_top_bevel;",
+                "box-shadow: inset 2px 0px 0 @kanso_top_bevel;",
                 "border-radius: 0px 0px 0px 11px;",
             ),
         ];
@@ -874,19 +874,19 @@ mod tests {
         for (edge, expected_bevel) in [
             (
                 TaskbarEdge::Bottom,
-                "box-shadow: inset 0 2px 0 @kanso_top_bevel;",
+                "box-shadow: inset 0px 2px 0 @kanso_top_bevel;",
             ),
             (
                 TaskbarEdge::Top,
-                "box-shadow: inset 0 -2px 0 @kanso_top_bevel;",
+                "box-shadow: inset 0px -2px 0 @kanso_top_bevel;",
             ),
             (
                 TaskbarEdge::Left,
-                "box-shadow: inset 0 -2px 0 @kanso_top_bevel;",
+                "box-shadow: inset -2px 0px 0 @kanso_top_bevel;",
             ),
             (
                 TaskbarEdge::Right,
-                "box-shadow: inset 0 -2px 0 @kanso_top_bevel;",
+                "box-shadow: inset 2px 0px 0 @kanso_top_bevel;",
             ),
         ] {
             let hints = TaskbarHints {
