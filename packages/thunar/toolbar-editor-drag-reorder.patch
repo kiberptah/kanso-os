@@ -1,0 +1,236 @@
+diff -ruN orig/thunar/thunar-toolbar-editor.c mod/thunar/thunar-toolbar-editor.c
+--- orig/thunar/thunar-toolbar-editor.c	2026-09-12 09:22:23.000000000 +0300
++++ mod/thunar/thunar-toolbar-editor.c	2026-12-08 01:49:48.246915383 +0300
+@@ -58,6 +58,18 @@
+                                                           GtkTreeIter         *item1,
+                                                           GtkTreeIter         *item2);
+ static void
++thunar_toolbar_editor_move_toolbar_item_for_all_windows (gint old_index,
++                                                         gint new_index);
++static void
++thunar_toolbar_editor_row_inserted (GtkTreeModel        *model,
++                                    GtkTreePath         *path,
++                                    GtkTreeIter         *iter,
++                                    ThunarToolbarEditor *toolbar_editor);
++static void
++thunar_toolbar_editor_row_deleted (GtkTreeModel        *model,
++                                   GtkTreePath         *path,
++                                   ThunarToolbarEditor *toolbar_editor);
++static void
+ thunar_toolbar_editor_move_down (ThunarToolbarEditor *toolbar_editor,
+                                  GtkWidget           *button);
+ static void
+@@ -100,6 +112,8 @@
+   GtkWidget *tree_view;
+   GtkWidget *up_button;
+   GtkWidget *down_button;
++
++  gint dnd_insert_index;
+ };
+ 
+ 
+@@ -134,6 +148,7 @@
+ 
+   /* grab a reference on the preferences */
+   toolbar_editor->preferences = thunar_preferences_get ();
++  toolbar_editor->dnd_insert_index = -1;
+ 
+   /* grab a reference on the shared toolbar model */
+   toolbar_editor->model = gtk_list_store_new (N_COLS,
+@@ -189,6 +204,7 @@
+   /* create the tree view */
+   toolbar_editor->tree_view = gtk_tree_view_new_with_model (GTK_TREE_MODEL (toolbar_editor->model));
+   gtk_tree_view_set_headers_visible (GTK_TREE_VIEW (toolbar_editor->tree_view), FALSE);
++  gtk_tree_view_set_reorderable (GTK_TREE_VIEW (toolbar_editor->tree_view), TRUE);
+   gtk_tree_view_set_search_column (GTK_TREE_VIEW (toolbar_editor->tree_view), COL_LABEL);
+   gtk_tree_view_set_tooltip_column (GTK_TREE_VIEW (toolbar_editor->tree_view), COL_TOOLTIP);
+   gtk_container_add (GTK_CONTAINER (swin), toolbar_editor->tree_view);
+@@ -348,6 +364,104 @@
+ 
+ 
+ static void
++thunar_toolbar_editor_move_toolbar_item_for_all_windows (gint old_index,
++                                                         gint new_index)
++{
++  ThunarApplication *application;
++  GList             *windows;
++
++  if (old_index == new_index)
++    return;
++
++  application = thunar_application_get ();
++  windows = thunar_application_get_windows (application);
++  for (GList *lp = windows; lp != NULL; lp = lp->next)
++    {
++      ThunarWindow *window = lp->data;
++      thunar_window_toolbar_move_item (window, old_index, new_index);
++    }
++  g_object_unref (application);
++  g_list_free (windows);
++}
++
++
++
++static void
++thunar_toolbar_editor_row_inserted (GtkTreeModel        *model,
++                                    GtkTreePath         *path,
++                                    GtkTreeIter         *iter,
++                                    ThunarToolbarEditor *toolbar_editor)
++{
++  gint *indices;
++
++  _thunar_return_if_fail (THUNAR_IS_TOOLBAR_EDITOR (toolbar_editor));
++  _thunar_return_if_fail (path != NULL);
++
++  indices = gtk_tree_path_get_indices (path);
++  if (indices != NULL)
++    toolbar_editor->dnd_insert_index = indices[0];
++}
++
++
++
++static void
++thunar_toolbar_editor_row_deleted (GtkTreeModel        *model,
++                                   GtkTreePath         *path,
++                                   ThunarToolbarEditor *toolbar_editor)
++{
++  GtkTreeSelection *selection;
++  GtkTreePath      *new_path;
++  GtkTreeIter       iter;
++  gint             *indices;
++  gint              insert_index;
++  gint              delete_index;
++  gint              old_index;
++  gint              new_index;
++
++  _thunar_return_if_fail (THUNAR_IS_TOOLBAR_EDITOR (toolbar_editor));
++  _thunar_return_if_fail (path != NULL);
++
++  insert_index = toolbar_editor->dnd_insert_index;
++  toolbar_editor->dnd_insert_index = -1;
++  if (insert_index < 0)
++    return;
++
++  indices = gtk_tree_path_get_indices (path);
++  if (indices == NULL)
++    return;
++
++  delete_index = indices[0];
++  if (insert_index == delete_index)
++    return;
++
++  if (insert_index < delete_index)
++    {
++      old_index = delete_index - 1;
++      new_index = insert_index;
++    }
++  else
++    {
++      old_index = delete_index;
++      new_index = insert_index - 1;
++    }
++
++  thunar_toolbar_editor_move_toolbar_item_for_all_windows (old_index, new_index);
++
++  new_path = gtk_tree_path_new_from_indices (new_index, -1);
++  if (gtk_tree_model_get_iter (model, &iter, new_path))
++    {
++      selection = gtk_tree_view_get_selection (GTK_TREE_VIEW (toolbar_editor->tree_view));
++      gtk_tree_selection_select_iter (selection, &iter);
++      gtk_tree_view_set_cursor (GTK_TREE_VIEW (toolbar_editor->tree_view), new_path, NULL, FALSE);
++    }
++  gtk_tree_path_free (new_path);
++
++  thunar_toolbar_editor_update_buttons (toolbar_editor);
++}
++
++
++
++static void
+ thunar_toolbar_editor_move_down (ThunarToolbarEditor *toolbar_editor,
+                                  GtkWidget           *button)
+ {
+@@ -536,8 +650,9 @@
+ thunar_toolbar_editor_toggle_symbolic_icons (ThunarToolbarEditor *toolbar_editor)
+ {
+   /* clear the tree view */
+-  gtk_list_store_clear (toolbar_editor->model);
+   g_signal_handlers_disconnect_by_data (G_OBJECT (toolbar_editor->model), toolbar_editor);
++  toolbar_editor->dnd_insert_index = -1;
++  gtk_list_store_clear (toolbar_editor->model);
+ 
+   /* populate the tree view */
+   thunar_toolbar_editor_populate_model (toolbar_editor);
+@@ -648,6 +763,10 @@
+                          toolbar_editor, NULL, G_CONNECT_AFTER | G_CONNECT_SWAPPED);
+   g_signal_connect_data (G_OBJECT (toolbar_editor->model), "rows-reordered", G_CALLBACK (thunar_toolbar_editor_update_buttons),
+                          toolbar_editor, NULL, G_CONNECT_AFTER | G_CONNECT_SWAPPED);
++  g_signal_connect_after (G_OBJECT (toolbar_editor->model), "row-inserted",
++                          G_CALLBACK (thunar_toolbar_editor_row_inserted), toolbar_editor);
++  g_signal_connect_after (G_OBJECT (toolbar_editor->model), "row-deleted",
++                          G_CALLBACK (thunar_toolbar_editor_row_deleted), toolbar_editor);
+ 
+   /* set up the tree selection */
+   selection = gtk_tree_view_get_selection (GTK_TREE_VIEW (toolbar_editor->tree_view));
+diff -ruN orig/thunar/thunar-window.c mod/thunar/thunar-window.c
+--- orig/thunar/thunar-window.c	2026-12-08 01:46:16.737209726 +0300
++++ mod/thunar/thunar-window.c	2026-12-08 01:49:25.045530941 +0300
+@@ -7631,6 +7631,44 @@
+ 
+ 
+ 
++void
++thunar_window_toolbar_move_item (ThunarWindow *window,
++                                 gint          old_index,
++                                 gint          new_index)
++{
++  GList     *toolbar_items;
++  guint      n_items;
++  GtkWidget *item;
++
++  _thunar_return_if_fail (THUNAR_IS_WINDOW (window));
++  _thunar_return_if_fail (old_index >= 0);
++  _thunar_return_if_fail (new_index >= 0);
++
++  if (window->location_toolbar == NULL || old_index == new_index)
++    return;
++
++  toolbar_items = gtk_container_get_children (GTK_CONTAINER (window->location_toolbar));
++  n_items = g_list_length (toolbar_items);
++  if ((guint) old_index >= n_items || (guint) new_index >= n_items)
++    {
++      g_list_free (toolbar_items);
++      return;
++    }
++
++  item = g_list_nth_data (toolbar_items, (guint) old_index);
++  if (item != NULL)
++    {
++      g_object_ref (item);
++      gtk_container_remove (GTK_CONTAINER (window->location_toolbar), item);
++      gtk_toolbar_insert (GTK_TOOLBAR (window->location_toolbar), GTK_TOOL_ITEM (item), new_index);
++      g_object_unref (item);
++    }
++
++  g_list_free (toolbar_items);
++}
++
++
++
+ /**
+  * thunar_window_queue_redraw:
+  * @window      : a #ThunarWindow instance.
+diff -ruN orig/thunar/thunar-window.h mod/thunar/thunar-window.h
+--- orig/thunar/thunar-window.h	2026-12-08 01:46:16.736935600 +0300
++++ mod/thunar/thunar-window.h	2026-12-08 01:49:25.020530523 +0300
+@@ -190,6 +190,10 @@
+ thunar_window_toolbar_swap_items (ThunarWindow *window,
+                                   gint          index_a,
+                                   gint          index_b);
++void
++thunar_window_toolbar_move_item (ThunarWindow *window,
++                                 gint          old_index,
++                                 gint          new_index);
+ 
+ XfceGtkActionEntry *
+ thunar_window_get_action_entries (void);

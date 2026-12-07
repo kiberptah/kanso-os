@@ -1,0 +1,1 @@
+- **feat(thunar):** Enable drag-and-drop row reordering in Thunar's "Configure the Toolbar" dialog via `toolbar-editor-drag-reorder.patch`, syncing toolbar item order live across all open Thunar windows (`thunar` `4.20.10-1.9`).

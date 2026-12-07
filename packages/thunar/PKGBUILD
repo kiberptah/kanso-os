@@ -16,10 +16,13 @@
 #   - terminal-action-menu.patch: label "Open Terminal Here" as "Open Terminal
 #     There" when right-clicking a folder item, and place it directly before
 #     Properties under the same separator for both folder and empty-space menus.
+#   - toolbar-editor-drag-reorder.patch: allow drag-and-drop reordering of rows
+#     in the "Configure the Toolbar" list and immediately sync toolbar order
+#     across all open Thunar windows.
 
 pkgname=thunar
 pkgver=4.20.10
-pkgrel=1.8
+pkgrel=1.9
 pkgdesc='Modern, fast and easy-to-use file manager for Xfce (with Kanso OS row-spacing, highlight, and auto-switch image preview patches)'
 arch=('x86_64')
 url='https://docs.xfce.org/xfce/thunar/start'
@@ -52,12 +55,14 @@ source=(
   'row-highlight-spacing.patch'
   'image-preview-auto-switch.patch'
   'terminal-action-menu.patch'
+  'toolbar-editor-drag-reorder.patch'
 )
 sha256sums=(
   'a5a32b51028dc821155e44cdec025fe70398bae193c619ae6ba8b1babf6f49f1'
   '63b6504090d174809938ba806ddbe4914d95c7994c467d0cac6849f50f6c500a'
   '3c1d34f4a6c60d05dad8296a4e9a96b45e9e5be82eb12eaada3eaa00ab214dd4'
   '644bcaf2a6970e01c6b3f5e76b3179b3af572599c768a5f19fcbe98e01f850a9'
+  '7004831690908782157e51acb4658f1a195a5c7e5e65ecea17ba379c5ac2a982'
 )
 
 prepare() {
@@ -65,6 +70,7 @@ prepare() {
   patch -Np1 -i "${srcdir}/row-highlight-spacing.patch"
   patch -Np1 -i "${srcdir}/image-preview-auto-switch.patch"
   patch -Np1 -i "${srcdir}/terminal-action-menu.patch"
+  patch -Np1 -i "${srcdir}/toolbar-editor-drag-reorder.patch"
 }
 
 build() {
