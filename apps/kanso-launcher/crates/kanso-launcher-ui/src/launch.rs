@@ -1,10 +1,25 @@
 use kanso_launcher_core::model::{LaunchAction, LauncherItem};
 use kanso_launcher_core::power::resolve_power_command;
+use kanso_launcher_core::restart::{
+    build_restart_match_spec, collect_target_pids, view_matches_spec, ProcSnapshot,
+    RestartMatchSpec,
+};
+use serde_json::{json, Value};
 use std::env;
 use std::fs;
+use std::io::{Read, Write};
+use std::os::unix::fs::MetadataExt;
+use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::thread;
+use std::time::{Duration, Instant};
+
+const GRACEFUL_EXIT_TIMEOUT: Duration = Duration::from_millis(1500);
+const FORCE_KILL_TIMEOUT: Duration = Duration::from_millis(500);
+const EXIT_POLL_INTERVAL: Duration = Duration::from_millis(50);
+const WAYFIRE_IPC_TIMEOUT: Duration = Duration::from_millis(500);
 
 /// Launches a `LauncherItem` completely detached from the launcher daemon so
 /// restarting or stopping `kanso-launcher` never terminates user applications.
@@ -25,6 +40,282 @@ pub fn launch_item(item: &LauncherItem) -> Result<(), String> {
             spawn_detached(&argv, None)
         }
     }
+}
+
+/// Closes all windows and terminates all running processes belonging to `item`
+/// (gracefully via Wayfire IPC / `flatpak kill` / `SIGTERM`, escalating to `SIGKILL`
+/// for stubborn stragglers), then opens `item` fresh on a background thread so the
+/// launcher UI never blocks.
+pub fn restart_item(item: LauncherItem) {
+    let builder = thread::Builder::new().name("kanso-restart".to_string());
+    if let Err(err) = builder.spawn(move || {
+        restart_item_blocking(&item);
+    }) {
+        eprintln!("[kanso-launcher] failed to spawn restart thread: {err}");
+    }
+}
+
+fn restart_item_blocking(item: &LauncherItem) {
+    let spec = build_restart_match_spec(item);
+
+    // 1. Terminate Flatpak sandbox cleanly when applicable.
+    if let Some(ref flatpak_id) = spec.flatpak_id {
+        let _ = Command::new("flatpak")
+            .args(["kill", flatpak_id])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+
+    // 2. Ask Wayfire to close matching windows and collect their owning PIDs.
+    let wayfire_pids = close_matching_wayfire_views(&spec);
+
+    // 3. Find all matching user processes (and their descendants), excluding protected/self/ancestors.
+    let procs = scan_user_processes(spec.appimage_id.is_some());
+    let mut target_pids = collect_target_pids(&procs, &spec, &wayfire_pids, std::process::id());
+
+    // 4. Send SIGTERM and wait briefly for clean shutdown so single-instance locks release.
+    if !target_pids.is_empty() {
+        send_signal(&target_pids, libc::SIGTERM);
+        wait_for_pids_exit(&mut target_pids, GRACEFUL_EXIT_TIMEOUT);
+
+        // 5. Escalate to SIGKILL for any hung/stubborn processes.
+        if !target_pids.is_empty() {
+            send_signal(&target_pids, libc::SIGKILL);
+            wait_for_pids_exit(&mut target_pids, FORCE_KILL_TIMEOUT);
+        }
+    }
+
+    // 6. Launch a fresh instance.
+    if let Err(err) = launch_item(item) {
+        eprintln!(
+            "[kanso-launcher] restart launch failed for '{}': {err}",
+            item.id
+        );
+    }
+}
+
+fn send_signal(pids: &[u32], signal: libc::c_int) {
+    for &pid in pids {
+        if let Ok(raw_pid) = libc::pid_t::try_from(pid) {
+            if raw_pid > 1 {
+                // SAFETY: `kill` is called on validated user-owned PIDs > 1 with standard POSIX signals.
+                unsafe {
+                    libc::kill(raw_pid, signal);
+                }
+            }
+        }
+    }
+}
+
+fn wait_for_pids_exit(pids: &mut Vec<u32>, timeout: Duration) {
+    let deadline = Instant::now() + timeout;
+    loop {
+        pids.retain(|&pid| is_pid_alive(pid));
+        if pids.is_empty() || Instant::now() >= deadline {
+            break;
+        }
+        thread::sleep(EXIT_POLL_INTERVAL);
+    }
+}
+
+fn is_pid_alive(pid: u32) -> bool {
+    let stat_path = format!("/proc/{pid}/stat");
+    let Ok(stat) = fs::read_to_string(stat_path) else {
+        return false;
+    };
+    // Treat zombies ('Z' / 'X') as already exited so they never stall restart.
+    if let Some(rparen) = stat.rfind(')') {
+        if let Some(state) = stat[rparen + 1..].split_whitespace().next() {
+            if state == "Z" || state == "X" {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+fn scan_user_processes(read_appimage_env: bool) -> Vec<ProcSnapshot> {
+    // SAFETY: `geteuid` has no preconditions and always succeeds.
+    let my_uid = unsafe { libc::geteuid() };
+    let Ok(entries) = fs::read_dir("/proc") else {
+        return Vec::new();
+    };
+
+    let mut out = Vec::new();
+    for entry in entries.flatten() {
+        let Some(pid) = entry
+            .file_name()
+            .to_str()
+            .and_then(|s| s.parse::<u32>().ok())
+        else {
+            continue;
+        };
+        if pid <= 1 {
+            continue;
+        }
+        let path = entry.path();
+        let Ok(meta) = fs::metadata(&path) else {
+            continue;
+        };
+        if meta.uid() != my_uid {
+            continue;
+        }
+
+        let ppid = read_proc_ppid(&path).unwrap_or(0);
+        let comm = fs::read_to_string(path.join("comm"))
+            .map(|s| s.trim().to_string())
+            .unwrap_or_default();
+        let exe = fs::read_link(path.join("exe")).ok().map(|p| {
+            let s = p.to_string_lossy().into_owned();
+            s.strip_suffix(" (deleted)").unwrap_or(&s).to_string()
+        });
+        let cmdline = fs::read(path.join("cmdline"))
+            .map(|bytes| {
+                bytes
+                    .split(|&b| b == 0)
+                    .filter(|seg| !seg.is_empty())
+                    .map(|seg| String::from_utf8_lossy(seg).into_owned())
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        let appimage_env = if read_appimage_env {
+            read_proc_env_var(&path, "APPIMAGE")
+        } else {
+            None
+        };
+
+        out.push(ProcSnapshot {
+            pid,
+            ppid,
+            comm,
+            exe,
+            cmdline,
+            appimage_env,
+        });
+    }
+    out
+}
+
+fn read_proc_ppid(proc_dir: &Path) -> Option<u32> {
+    let stat = fs::read_to_string(proc_dir.join("stat")).ok()?;
+    let rparen = stat.rfind(')')?;
+    stat[rparen + 1..]
+        .split_whitespace()
+        .nth(1)?
+        .parse::<u32>()
+        .ok()
+}
+
+fn read_proc_env_var(proc_dir: &Path, key: &str) -> Option<String> {
+    let bytes = fs::read(proc_dir.join("environ")).ok()?;
+    let prefix = format!("{key}=");
+    for seg in bytes.split(|&b| b == 0) {
+        if let Ok(text) = std::str::from_utf8(seg) {
+            if let Some(val) = text.strip_prefix(&prefix) {
+                if !val.is_empty() {
+                    return Some(val.to_string());
+                }
+            }
+        }
+    }
+    None
+}
+
+fn discover_wayfire_socket() -> Option<PathBuf> {
+    if let Some(sock) = env::var_os("WAYFIRE_SOCKET").filter(|v| !v.is_empty()) {
+        let path = PathBuf::from(sock);
+        if path.exists() {
+            return Some(path);
+        }
+    }
+    let runtime_dir = env::var_os("XDG_RUNTIME_DIR")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            // SAFETY: `geteuid` always succeeds.
+            let uid = unsafe { libc::geteuid() };
+            PathBuf::from(format!("/run/user/{uid}"))
+        });
+    let entries = fs::read_dir(runtime_dir).ok()?;
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let s = name.to_string_lossy();
+        if s.starts_with("wayfire-") && s.ends_with(".socket") {
+            return Some(entry.path());
+        }
+    }
+    None
+}
+
+fn wayfire_ipc_call(stream: &mut UnixStream, method: &str, data: Value) -> Option<Value> {
+    let payload = json!({ "method": method, "data": data }).to_string();
+    let len = u32::try_from(payload.len()).ok()?;
+    stream.write_all(&len.to_le_bytes()).ok()?;
+    stream.write_all(payload.as_bytes()).ok()?;
+    stream.flush().ok()?;
+
+    let mut hdr = [0u8; 4];
+    stream.read_exact(&mut hdr).ok()?;
+    let resp_len = u32::from_le_bytes(hdr) as usize;
+    if resp_len == 0 || resp_len > 8 * 1024 * 1024 {
+        return None;
+    }
+    let mut buf = vec![0u8; resp_len];
+    stream.read_exact(&mut buf).ok()?;
+    serde_json::from_slice(&buf).ok()
+}
+
+fn close_matching_wayfire_views(spec: &RestartMatchSpec) -> Vec<u32> {
+    let Some(sock_path) = discover_wayfire_socket() else {
+        return Vec::new();
+    };
+    let Ok(mut stream) = UnixStream::connect(&sock_path) else {
+        return Vec::new();
+    };
+    let _ = stream.set_read_timeout(Some(WAYFIRE_IPC_TIMEOUT));
+    let _ = stream.set_write_timeout(Some(WAYFIRE_IPC_TIMEOUT));
+
+    let Some(resp) = wayfire_ipc_call(&mut stream, "window-rules/list-views", json!({})) else {
+        return Vec::new();
+    };
+    let Some(views) = resp.as_array() else {
+        return Vec::new();
+    };
+
+    let mut matched_view_ids = Vec::new();
+    let mut matched_pids = Vec::new();
+    for view in views {
+        let Some(app_id) = view.get("app-id").and_then(Value::as_str) else {
+            continue;
+        };
+        if !view_matches_spec(app_id, spec) {
+            continue;
+        }
+        if let Some(id) = view.get("id").and_then(Value::as_i64) {
+            matched_view_ids.push(id);
+        }
+        if let Some(pid) = view
+            .get("pid")
+            .and_then(Value::as_u64)
+            .and_then(|p| u32::try_from(p).ok())
+        {
+            if pid > 1 {
+                matched_pids.push(pid);
+            }
+        }
+    }
+
+    for view_id in matched_view_ids {
+        let _ = wayfire_ipc_call(
+            &mut stream,
+            "window-rules/close-view",
+            json!({ "id": view_id }),
+        );
+    }
+
+    matched_pids
 }
 
 pub fn spawn_detached(argv: &[String], working_dir: Option<&str>) -> Result<(), String> {

@@ -1,4 +1,4 @@
-use crate::launch::{launch_item, spawn_detached};
+use crate::launch::{launch_item, restart_item, spawn_detached};
 use crate::layer_shell::{self, Edge, KeyboardMode};
 use crate::pinned_ui::{
     build_context_menu_item, build_context_separator, build_pinned_tile_widget,
@@ -1738,6 +1738,20 @@ impl LauncherDaemon {
             });
         }
 
+        // Restart
+        let restart_menu_item = build_context_menu_item("view-refresh-symbolic", "Restart", false);
+        {
+            let daemon_ref = Rc::clone(daemon);
+            let item_clone = item.clone();
+            restart_menu_item.connect_activate(move |_| {
+                if let Ok(mut state) = daemon_ref.try_borrow_mut() {
+                    state.close_popup_menus();
+                    state.hide(false);
+                }
+                restart_item(item_clone.clone());
+            });
+        }
+
         // Pin / Unpin
         let pin_item = if currently_pinned {
             build_context_menu_item("list-remove-symbolic", "Unpin from Start", false)
@@ -1759,8 +1773,12 @@ impl LauncherDaemon {
             });
         }
 
-        let mut menu_items: Vec<MenuItem> =
-            vec![open_item, build_context_separator().upcast(), pin_item];
+        let mut menu_items: Vec<MenuItem> = vec![
+            open_item,
+            restart_menu_item,
+            build_context_separator().upcast(),
+            pin_item,
+        ];
 
         // Uninstall option for Kanso-integrated AppImages and Flatpaks
         if let Some(appimage_id) = appimage_id {
@@ -1826,14 +1844,29 @@ impl LauncherDaemon {
         let open_item = build_context_menu_item("system-run-symbolic", "Open", false);
         {
             let daemon_ref = Rc::clone(daemon);
+            let item_clone = item.clone();
             open_item.connect_activate(move |_| {
                 if let Ok(mut state) = daemon_ref.try_borrow_mut() {
                     state.close_popup_menus();
                     state.hide(false);
                 }
-                if let Err(err) = launch_item(&item) {
+                if let Err(err) = launch_item(&item_clone) {
                     eprintln!("[kanso-launcher] {err}");
                 }
+            });
+        }
+
+        // Restart
+        let restart_menu_item = build_context_menu_item("view-refresh-symbolic", "Restart", false);
+        {
+            let daemon_ref = Rc::clone(daemon);
+            let item_clone = item.clone();
+            restart_menu_item.connect_activate(move |_| {
+                if let Ok(mut state) = daemon_ref.try_borrow_mut() {
+                    state.close_popup_menus();
+                    state.hide(false);
+                }
+                restart_item(item_clone.clone());
             });
         }
 
@@ -1895,6 +1928,7 @@ impl LauncherDaemon {
 
         let mut menu_items: Vec<MenuItem> = vec![
             open_item,
+            restart_menu_item,
             build_context_separator().upcast(),
             big_item,
             small_item,

@@ -1,0 +1,1 @@
+- **kanso-launcher:** Add a **Restart** context menu entry directly under **Open** for both All Apps rows and pinned tiles that closes all matching windows, terminates running app processes (including Flatpaks, AppImages, and child processes), and launches the app fresh.
