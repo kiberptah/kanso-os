@@ -41,14 +41,14 @@ diff -ruN orig/thunar/thunar-standard-view.c mod/thunar/thunar-standard-view.c
  {
    GtkWidget *item;
    GtkWidget *submenu;
-@@ -4476,11 +4485,24 @@
+@@ -4476,11 +4485,23 @@
    gtk_menu_item_set_submenu (GTK_MENU_ITEM (item), GTK_WIDGET (submenu));
    gtk_widget_show (item);
  
 +  if (view_switcher_window != NULL)
 +    thunar_window_append_view_switcher_menu (view_switcher_window, menu);
-+
-   if (THUNAR_STANDARD_VIEW_GET_CLASS (standard_view)->append_menu_items != NULL)
+-  if (THUNAR_STANDARD_VIEW_GET_CLASS (standard_view)->append_menu_items != NULL)
++  else if (THUNAR_STANDARD_VIEW_GET_CLASS (standard_view)->append_menu_items != NULL)
      (*THUNAR_STANDARD_VIEW_GET_CLASS (standard_view)->append_menu_items) (standard_view, menu, accel_group);
  }
  

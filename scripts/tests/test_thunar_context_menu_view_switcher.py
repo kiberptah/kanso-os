@@ -41,6 +41,11 @@ class TestThunarContextMenuViewSwitcher(unittest.TestCase):
             "thunar_standard_view_append_menu_items_internal (standard_view, GTK_MENU (context_menu), NULL, THUNAR_WINDOW (window));",
             patch_text,
         )
+        # Empty-space context menu skips subclass append_menu_items ("Configure Columns..." / "Expandable Folders")
+        self.assertIn(
+            "else if (THUNAR_STANDARD_VIEW_GET_CLASS (standard_view)->append_menu_items != NULL)",
+            patch_text,
+        )
 
 
 if __name__ == "__main__":

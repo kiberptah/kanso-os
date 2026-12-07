@@ -21,12 +21,13 @@
 #     the "Configure the Toolbar" list, syncing toolbar order live across all
 #     open Thunar windows.
 #   - context-menu-view-switcher.patch: add a View submenu (Icon View, List
-#     View, Compact View) directly under "Arrange Items" in the empty-space
-#     folder context menu.
+#     View, Compact View) directly under "Arrange Items" and omit Details-view
+#     "Configure Columns..." / "Expandable Folders" from the empty-space
+#     folder context menu (keeping them in the View menubar menu).
 
 pkgname=thunar
 pkgver=4.20.10
-pkgrel=1.11
+pkgrel=1.12
 pkgdesc='Modern, fast and easy-to-use file manager for Xfce (with Kanso OS row-spacing, highlight, and auto-switch image preview patches)'
 arch=('x86_64')
 url='https://docs.xfce.org/xfce/thunar/start'
@@ -68,7 +69,7 @@ sha256sums=(
   '3c1d34f4a6c60d05dad8296a4e9a96b45e9e5be82eb12eaada3eaa00ab214dd4'
   '644bcaf2a6970e01c6b3f5e76b3179b3af572599c768a5f19fcbe98e01f850a9'
   '5333a2adab798e4d33ec19609e3f48ca0a2b74cf436bff159807b1ac67adad20'
-  '7c7cecba5288aa90e7559dddbc9272a8bc7150f47e5df53a845c7fa0e61d7b24'
+  '6a3977cf002a86ada8378e64902642b0b7dc99d7bfce2b5a646609f4e01fe7f6'
 )
 
 prepare() {

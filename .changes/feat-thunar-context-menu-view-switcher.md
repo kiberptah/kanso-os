@@ -1,1 +1,1 @@
-- **feat(thunar):** Add a View switcher submenu (Icon View, List View, Compact View) directly under "Arrange Items" in Thunar's empty-space folder context menu (`thunar` `4.20.10-1.11`).
+- **feat(thunar):** Add a View switcher submenu (Icon View, List View, Compact View) directly under "Arrange Items" and omit "Configure Columns..." and "Expandable Folders" from Thunar's empty-space folder context menu while keeping them in the View menubar menu (`thunar` `4.20.10-1.12`).
