@@ -191,7 +191,17 @@ impl KansoPaths {
             .join(name)
     }
 
+    /// Managed per-user Fontconfig fragment loaded before `~/.config/fontconfig/fonts.conf`
+    /// (via `/etc/fonts/conf.d/50-user.conf`) so manual user overrides in `fonts.conf` are preserved.
     pub fn fontconfig_xml(&self) -> PathBuf {
+        self.config_dir()
+            .join("fontconfig")
+            .join("conf.d")
+            .join("50-kanso-settings.conf")
+    }
+
+    /// Legacy `~/.config/fontconfig/fonts.conf` path used prior to `conf.d/50-kanso-settings.conf`.
+    pub fn legacy_fontconfig_xml(&self) -> PathBuf {
         self.config_dir().join("fontconfig").join("fonts.conf")
     }
 

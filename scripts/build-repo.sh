@@ -349,6 +349,8 @@ main() {
         kora-icon-theme
         phinger-cursors
         ttf-google-sans
+        ttf-google-sans-flex
+        ttf-google-sans-code
         ttf-plus-jakarta-sans
         ttf-geist
         ttf-outfit

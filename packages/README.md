@@ -28,6 +28,8 @@
 * `kora-icon-theme/` — Pinned upstream `bikass/kora` (`2.0.6`) SVG icon theme (`kora` + `kora-pgrey`).
 * `phinger-cursors/` — Pinned upstream `phisch/phinger-cursors` (`2.2`) XCursor theme variants.
 * `ttf-google-sans/` — Pinned upstream `googlefonts/googlesans` (`14.000`) official OFL variable font family (default UI font).
+* `ttf-google-sans-flex/` — Pinned upstream `google/fonts` (`5.000`) official OFL 5-axis variable font family (`Google Sans Flex`).
+* `ttf-google-sans-code/` — Pinned upstream `google/fonts` (`6.001`) official OFL variable monospace font family (`Google Sans Code`).
 * `ttf-plus-jakarta-sans/` — Pinned upstream `tokotype/PlusJakartaSans` (`2.7.1`) OFL font family.
 * `ttf-geist/` — Pinned upstream `vercel/geist-font` (`1.9.2`) OFL font family.
 * `ttf-outfit/` — Pinned upstream `Outfitio/Outfit-Fonts` (`1.1`) OFL font family.

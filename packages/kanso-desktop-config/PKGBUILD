@@ -2,7 +2,7 @@
 
 pkgname=kanso-desktop-config
 pkgver=0.1.0
-pkgrel=102
+pkgrel=103
 pkgdesc='Kanso OS turnkey /etc/skel desktop configs, dual Dark/Light Acrylic themes, greetd-regreet templates, and kanso-theme-toggle'
 arch=('any')
 url='https://github.com/kiberptah/kanso-os'
@@ -44,6 +44,8 @@ package() {
   # 2. System-wide /etc defaults (conflict-free filenames; greetd target template under /usr/share/kanso)
   install -Dm644 "${src}/etc/environment.d/50-kanso.conf" \
     "${pkgdir}/etc/environment.d/50-kanso.conf"
+  install -Dm644 "${src}/etc/fonts/conf.d/65-kanso-variable-fonts.conf" \
+    "${pkgdir}/etc/fonts/conf.d/65-kanso-variable-fonts.conf"
   install -Dm644 "${src}/etc/xdg/mimeapps.list" \
     "${pkgdir}/etc/xdg/mimeapps.list"
   install -Dm644 "${src}/etc/xdg/xdg-desktop-portal-wlr/config" \

@@ -491,7 +491,12 @@ impl AcrylicConfig {
                 corner_radius: 20,
                 shadow_radius: 12,
                 opaque_apps: vec!["mpv".into(), "imv".into(), "firefox".into()],
-                translucent_apps: vec!["code".into(), "discord".into(), "obsidian".into()],
+                translucent_apps: vec![
+                    "code".into(),
+                    "code-oss".into(),
+                    "discord".into(),
+                    "obsidian".into(),
+                ],
                 translucent_app_alpha: 0.90,
             },
             ThemeMode::Light => Self {
@@ -513,7 +518,12 @@ impl AcrylicConfig {
                 corner_radius: 20,
                 shadow_radius: 12,
                 opaque_apps: vec!["mpv".into(), "imv".into(), "firefox".into()],
-                translucent_apps: vec!["code".into(), "discord".into(), "obsidian".into()],
+                translucent_apps: vec![
+                    "code".into(),
+                    "code-oss".into(),
+                    "discord".into(),
+                    "obsidian".into(),
+                ],
                 translucent_app_alpha: 0.90,
             },
         }
@@ -943,7 +953,7 @@ pub fn apply_acrylic_config(
         rule_map.insert("rule_media_opaque".to_string(), opaque_rule);
     }
     if let Some(translucent_rule) =
-        build_window_rule("contains", &cfg.translucent_apps, translucent_alpha)
+        build_window_rule("is", &cfg.translucent_apps, translucent_alpha)
     {
         rule_map.insert("rule_electron_acrylic".to_string(), translucent_rule);
     }
@@ -1101,7 +1111,7 @@ pub fn compute_view_target_alpha(
     if cfg
         .translucent_apps
         .iter()
-        .any(|a| !a.trim().is_empty() && app_lower.contains(&a.trim().to_ascii_lowercase()))
+        .any(|a| !a.trim().is_empty() && app_lower == a.trim().to_ascii_lowercase())
     {
         return base_alpha.min(translucent_alpha);
     }
@@ -1930,6 +1940,24 @@ mod tests {
         assert!((compute_view_target_alpha(&cfg, false, false, "Firefox") - 1.0).abs() < 1e-6);
         // Unfocused fullscreen window stays 100%
         assert!((compute_view_target_alpha(&cfg, false, true, "thunar") - 1.0).abs() < 1e-6);
+
+        // Translucent Electron rules use exact app_id matching (case-insensitive) so generic
+        // "code" does not accidentally make unrelated apps like T3 Code translucent.
+        cfg.window_opacity = 1.00;
+        assert!((compute_view_target_alpha(&cfg, false, false, "code") - 0.90).abs() < 1e-6);
+        assert!((compute_view_target_alpha(&cfg, false, false, "code-oss") - 0.90).abs() < 1e-6);
+        assert!((compute_view_target_alpha(&cfg, false, false, "Discord") - 0.90).abs() < 1e-6);
+        assert!(
+            (compute_view_target_alpha(&cfg, false, false, "com.t3tools.T3Code") - 1.0).abs()
+                < 1e-6
+        );
+        assert!((compute_view_target_alpha(&cfg, false, false, "t3code") - 1.0).abs() < 1e-6);
+        assert_eq!(
+            build_window_rule("is", &cfg.translucent_apps, 0.90).as_deref(),
+            Some(
+                "on created if (app_id is \"code\" | app_id is \"code-oss\" | app_id is \"discord\" | app_id is \"obsidian\") then set alpha 0.90"
+            )
+        );
     }
 
     #[test]

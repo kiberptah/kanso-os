@@ -1,0 +1,32 @@
+# Maintainer: Kanso OS <https://github.com/kiberptah/kanso-os>
+
+pkgname=ttf-google-sans-code
+pkgver=6.001
+pkgrel=1
+pkgdesc='Google Sans Code variable monospace font family (official OFL release from Google Fonts)'
+arch=('any')
+url='https://fonts.google.com/specimen/Google+Sans+Code'
+license=('OFL-1.1')
+depends=()
+provides=('ttf-font')
+_commit='9e108e1439daa51f8dddeb8834e9617816b50c01'
+source=(
+  "GoogleSansCode-${pkgver}.ttf::https://raw.githubusercontent.com/google/fonts/${_commit}/ofl/googlesanscode/GoogleSansCode%5Bwght%5D.ttf"
+  "GoogleSansCode-Italic-${pkgver}.ttf::https://raw.githubusercontent.com/google/fonts/${_commit}/ofl/googlesanscode/GoogleSansCode-Italic%5Bwght%5D.ttf"
+  "OFL-${pkgver}.txt::https://raw.githubusercontent.com/google/fonts/${_commit}/ofl/googlesanscode/OFL.txt"
+)
+sha256sums=(
+  'c9649573afcd966f61096b1e9c3c3115e7b54315ca2adf9839c6f8b17d5f8e1f'
+  'bdf116292f27aca16e2aefb5534042a25f244d3a9187a521ce97fc2117a4a844'
+  'ff8f4fbc4f1a71c7d4c6481c48dc2b21c43f8dc15872536667fee45c15d20928'
+)
+
+package() {
+  install -Dm644 "${srcdir}/GoogleSansCode-${pkgver}.ttf" \
+    "${pkgdir}/usr/share/fonts/TTF/GoogleSansCode[wght].ttf"
+  install -Dm644 "${srcdir}/GoogleSansCode-Italic-${pkgver}.ttf" \
+    "${pkgdir}/usr/share/fonts/TTF/GoogleSansCode-Italic[wght].ttf"
+
+  install -Dm644 "${srcdir}/OFL-${pkgver}.txt" \
+    "${pkgdir}/usr/share/licenses/${pkgname}/OFL.txt"
+}

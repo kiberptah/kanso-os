@@ -7,6 +7,7 @@ import hashlib
 import subprocess
 import sys
 import unittest
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
 SCRIPTS_DIR = Path(__file__).resolve().parent.parent
@@ -106,6 +107,70 @@ if errors:
         self.assertIn("'title-text-alpha.patch'", pkgbuild_text)
         self.assertIn(f"'{digest}'", pkgbuild_text)
         self.assertIn('patch -Np1 -i "${srcdir}/title-text-alpha.patch"', pkgbuild_text)
+
+    def test_fontconfig_variable_rules_are_per_family_and_non_clobbering(self) -> None:
+        sys_conf = REPO_ROOT / "configs/etc/fonts/conf.d/65-kanso-variable-fonts.conf"
+        user_conf = REPO_ROOT / "configs/skel/.config/fontconfig/conf.d/50-kanso-settings.conf"
+        legacy_conf = REPO_ROOT / "configs/skel/.config/fontconfig/fonts.conf"
+
+        self.assertTrue(sys_conf.is_file(), f"Missing {sys_conf}")
+        self.assertTrue(user_conf.is_file(), f"Missing {user_conf}")
+        self.assertFalse(
+            legacy_conf.exists(),
+            "Legacy skel fontconfig/fonts.conf should be replaced by conf.d/50-kanso-settings.conf",
+        )
+
+        # Every <match> editing variable=true across both files MUST be scoped with:
+        # 1. <test name="family" qual="first" compare="eq"> (never matches fallback lists on static fonts)
+        # 2. <test name="charset" qual="all" compare="eq"> (never blocks emoji/CJK glyph fallback)
+        sys_variable_families: list[str] = []
+        for conf in (sys_conf, user_conf):
+            root = ET.fromstring(conf.read_text(encoding="utf-8"))
+            for match in root.findall("match"):
+                edits_variable = any(
+                    edit.attrib.get("name") == "variable" for edit in match.findall("edit")
+                )
+                if not edits_variable:
+                    continue
+                self.assertEqual(match.attrib.get("target"), "pattern")
+                family_tests = [
+                    t
+                    for t in match.findall("test")
+                    if t.attrib.get("name") == "family"
+                    and t.attrib.get("qual") == "first"
+                    and t.attrib.get("compare") == "eq"
+                ]
+                self.assertTrue(
+                    family_tests,
+                    f"variable=true match without qual='first' family test found in {conf}",
+                )
+                charset_guards = [
+                    t
+                    for t in match.findall("test")
+                    if t.attrib.get("name") == "charset"
+                    and t.attrib.get("qual") == "all"
+                    and t.attrib.get("compare") == "eq"
+                ]
+                self.assertTrue(
+                    charset_guards,
+                    f"variable=true match without absent-charset guard found in {conf}",
+                )
+                if conf == sys_conf:
+                    for test in family_tests:
+                        for s in test.findall("string"):
+                            if s.text:
+                                sys_variable_families.append(s.text.strip())
+        self.assertIn("Google Sans", sys_variable_families)
+        self.assertIn("Google Sans Flex", sys_variable_families)
+        self.assertIn("Google Sans Code", sys_variable_families)
+
+    def test_wayfire_electron_acrylic_rule_uses_exact_app_id_matching(self) -> None:
+        wf_text = (REPO_ROOT / "configs/skel/.config/wayfire.ini").read_text(encoding="utf-8")
+        self.assertIn(
+            'rule_electron_acrylic = on created if (app_id is "code" | app_id is "code-oss" | app_id is "discord" | app_id is "obsidian") then set alpha 0.90',
+            wf_text,
+        )
+        self.assertNotIn('app_id contains "code"', wf_text)
 
 
 if __name__ == "__main__":

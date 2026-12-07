@@ -344,7 +344,17 @@ def check_configs(res: LintResult, strict: bool) -> None:
                 except configparser.Error as exc:
                     res.error(f"{rel}: invalid INI: {exc}")
                     had_error = True
-            elif suffix == ".xml" or path.name == "fonts.conf":
+            elif (
+                suffix == ".xml"
+                or path.name == "fonts.conf"
+                or (
+                    suffix == ".conf"
+                    and (
+                        "fontconfig" in path.parts
+                        or (path.parent.name == "conf.d" and path.parent.parent.name == "fonts")
+                    )
+                )
+            ):
                 checked += 1
                 try:
                     ET.fromstring(text)

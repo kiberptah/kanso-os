@@ -1,0 +1,28 @@
+# Maintainer: Kanso OS <https://github.com/kiberptah/kanso-os>
+
+pkgname=ttf-google-sans-flex
+pkgver=5.000
+pkgrel=1
+pkgdesc='Google Sans Flex 5-axis variable font family (official OFL release from Google Fonts)'
+arch=('any')
+url='https://fonts.google.com/specimen/Google+Sans+Flex'
+license=('OFL-1.1')
+depends=()
+provides=('ttf-font')
+_commit='fa826bb2a3e26df8c1bee99351fc0d039aeed7d2'
+source=(
+  "GoogleSansFlex-${pkgver}.ttf::https://raw.githubusercontent.com/google/fonts/${_commit}/ofl/googlesansflex/GoogleSansFlex%5BROND%2Copsz%2Cslnt%2Cwdth%2Cwght%5D.ttf"
+  "OFL-${pkgver}.txt::https://raw.githubusercontent.com/google/fonts/${_commit}/ofl/googlesansflex/OFL.txt"
+)
+sha256sums=(
+  'a9ac770798857d5e8ac593ced42b22e40a7c08cec98319f92b0eccc2783a77ba'
+  'fc13d69f63e36d284b6e383d4d1463d8ad404f0aa065e57cf961252d51063137'
+)
+
+package() {
+  install -Dm644 "${srcdir}/GoogleSansFlex-${pkgver}.ttf" \
+    "${pkgdir}/usr/share/fonts/TTF/GoogleSansFlex[ROND,opsz,slnt,wdth,wght].ttf"
+
+  install -Dm644 "${srcdir}/OFL-${pkgver}.txt" \
+    "${pkgdir}/usr/share/licenses/${pkgname}/OFL.txt"
+}

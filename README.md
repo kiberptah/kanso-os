@@ -5,6 +5,7 @@
 * **Repository:** `https://github.com/kiberptah/kanso-os`
 * **Architecture Plan & Stage Tracker:** [docs/custom_arch_wayland_system_plan.md](docs/custom_arch_wayland_system_plan.md)
 * **Build VM Setup Guide:** [docs/build-vm-guide.md](docs/build-vm-guide.md)
+* **Font Rendering & App Workarounds:** [docs/font-rendering-and-app-workarounds.md](docs/font-rendering-and-app-workarounds.md)
 * **Agentic Development Contract:** [AGENTS.md](AGENTS.md)
 
 ## Monorepo Layout
