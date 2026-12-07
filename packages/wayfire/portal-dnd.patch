@@ -1,0 +1,2274 @@
+diff --git a/meson.build b/meson.build
+index 26547b84..99a0e810 100644
+--- a/meson.build
++++ b/meson.build
+@@ -43,6 +43,10 @@ pixman         = dependency('pixman-1')
+ xkbcommon      = dependency('xkbcommon')
+ libdl          = cpp.find_library('dl')
+ udev           = dependency('libudev')
++libsystemd     = dependency('libsystemd', required: false)
++if libsystemd.found()
++  add_project_arguments('-DHAVE_LIBSYSTEMD=1', language : ['cpp', 'c'])
++endif
+ json           = subproject('wf-json', default_options: ['install_header=true']).get_variable('wfjson')
+ 
+ wlroots_base_version = '0.20'
+diff --git a/src/core/seat/portal-dnd.cpp b/src/core/seat/portal-dnd.cpp
+new file mode 100644
+index 00000000..d4f3d091
+--- /dev/null
++++ b/src/core/seat/portal-dnd.cpp
+@@ -0,0 +1,1207 @@
++#include "portal-dnd.hpp"
++
++#include <atomic>
++#include <cerrno>
++#include <chrono>
++#include <cstring>
++#include <cstdlib>
++#include <fcntl.h>
++#include <limits.h>
++#include <poll.h>
++#include <signal.h>
++#include <string>
++#include <sys/stat.h>
++#include <thread>
++#include <type_traits>
++#include <unistd.h>
++#include <unordered_map>
++#include <utility>
++#include <vector>
++
++#ifdef HAVE_LIBSYSTEMD
++#include <systemd/sd-bus.h>
++#endif
++
++#include <wayfire/nonstd/wlroots-full.hpp>
++#include <wayfire/util.hpp>
++#include <wayfire/util/log.hpp>
++
++namespace wf
++{
++namespace portal_dnd
++{
++namespace
++{
++constexpr std::size_t MAX_INFO_FILE_BYTES   = 64 * 1024;
++constexpr std::size_t MAX_REWRITE_BYTES     = 1024 * 1024;
++constexpr std::size_t MAX_FDS_PER_BATCH     = 64;
++constexpr int MAX_CONCURRENT_RELAYS         = 8;
++constexpr int PIPE_IO_TIMEOUT_MS            = 5000;
++constexpr uint64_t PORTAL_DBUS_TIMEOUT_USEC = 5ULL * 1000ULL * 1000ULL;
++
++constexpr uint32_t DOC_PORTAL_FLAG_REUSE_EXISTING   = 1u;
++constexpr uint32_t DOC_PORTAL_FLAG_AS_NEEDED_BY_APP = 4u;
++constexpr uint32_t DOC_PORTAL_FLAG_EXPORT_DIRECTORY = 8u;
++
++std::atomic<int> g_active_relays{0};
++
++std::string read_small_file(const std::string& path, std::size_t max_bytes)
++{
++    int fd = open(path.c_str(), O_RDONLY | O_CLOEXEC | O_NONBLOCK);
++    if (fd < 0)
++    {
++        return {};
++    }
++
++    std::string data;
++    char buf[4096];
++    while (data.size() < max_bytes)
++    {
++        const std::size_t want = std::min<std::size_t>(sizeof(buf), max_bytes - data.size());
++        const ssize_t n = read(fd, buf, want);
++        if (n > 0)
++        {
++            data.append(buf, static_cast<std::size_t>(n));
++        } else if (n == 0)
++        {
++            break;
++        } else if (errno == EINTR)
++        {
++            continue;
++        } else
++        {
++            break;
++        }
++    }
++
++    close(fd);
++    return data;
++}
++
++std::string get_local_hostname()
++{
++    char buf[256] = {};
++    if (gethostname(buf, sizeof(buf) - 1) == 0)
++    {
++        buf[sizeof(buf) - 1] = '\0';
++        return std::string(buf);
++    }
++
++    return {};
++}
++
++std::string resolve_flatpak_app_id(struct wl_client *client)
++{
++    if (!client)
++    {
++        return {};
++    }
++
++    pid_t pid = 0;
++    uid_t uid = 0;
++    gid_t gid = 0;
++    wl_client_get_credentials(client, &pid, &uid, &gid);
++    if ((pid <= 0) || (uid != geteuid()))
++    {
++        return {};
++    }
++
++    // 1. Primary path: read /.flatpak-info inside the client's mount namespace.
++    const std::string proc_info_path =
++        "/proc/" + std::to_string(pid) + "/root/.flatpak-info";
++    if (const std::string info = read_small_file(proc_info_path, MAX_INFO_FILE_BYTES);
++        !info.empty())
++    {
++        if (std::string app_id = parse_flatpak_app_id_from_info(info); !app_id.empty())
++        {
++            return app_id;
++        }
++    }
++
++    // 2. Fallback: locate instance ID from /proc/<pid>/cgroup and read
++    //    $XDG_RUNTIME_DIR/.flatpak/<instance>/info.
++    const char *runtime_dir = std::getenv("XDG_RUNTIME_DIR");
++    if (!runtime_dir || (runtime_dir[0] == '\0'))
++    {
++        return {};
++    }
++
++    const std::string cgroup_path = "/proc/" + std::to_string(pid) + "/cgroup";
++    const std::string cgroup = read_small_file(cgroup_path, MAX_INFO_FILE_BYTES);
++    const std::string instance_id = parse_flatpak_instance_from_cgroup(cgroup);
++    if (instance_id.empty())
++    {
++        return {};
++    }
++
++    const std::string runtime_info_path =
++        std::string(runtime_dir) + "/.flatpak/" + instance_id + "/info";
++    const std::string runtime_info = read_small_file(runtime_info_path, MAX_INFO_FILE_BYTES);
++    return parse_flatpak_app_id_from_info(runtime_info);
++}
++
++bool source_offers_portal_uri_mime(const struct wlr_data_source *source)
++{
++    if (!source)
++    {
++        return false;
++    }
++
++    auto *arr = const_cast<struct wl_array*>(&source->mime_types);
++    for (char **p = static_cast<char**>(arr->data);
++         arr->data &&
++         (reinterpret_cast<char*>(p) < static_cast<char*>(arr->data) + arr->size);
++         ++p)
++    {
++        if (*p && is_portal_uri_mime_type(*p))
++        {
++            return true;
++        }
++    }
++
++    return false;
++}
++
++std::string readlink_fd_path(int fd)
++{
++    const std::string link_path = "/proc/self/fd/" + std::to_string(fd);
++    std::vector<char> buf(PATH_MAX);
++
++    for (int attempt = 0; attempt < 4; ++attempt)
++    {
++        const ssize_t n = readlink(link_path.c_str(), buf.data(), buf.size());
++        if (n < 0)
++        {
++            return {};
++        }
++
++        if (static_cast<std::size_t>(n) < buf.size())
++        {
++            return std::string(buf.data(), static_cast<std::size_t>(n));
++        }
++
++        buf.resize(buf.size() * 2);
++    }
++
++    return {};
++}
++
++std::string path_basename(std::string_view path)
++{
++    while ((path.size() > 1) && (path.back() == '/'))
++    {
++        path.remove_suffix(1);
++    }
++
++    if (path.empty() || (path == "/"))
++    {
++        return {};
++    }
++
++    const std::size_t slash = path.rfind('/');
++    std::string_view base = (slash == std::string_view::npos) ? path : path.substr(slash + 1);
++    if (base.empty() || (base == ".") || (base == ".."))
++    {
++        return {};
++    }
++
++    return std::string(base);
++}
++
++#ifdef HAVE_LIBSYSTEMD
++std::string bytes_to_cstring(const void *ptr, std::size_t len)
++{
++    if (!ptr || (len == 0))
++    {
++        return {};
++    }
++
++    const char *c = static_cast<const char*>(ptr);
++    while ((len > 0) && (c[len - 1] == '\0'))
++    {
++        --len;
++    }
++
++    return std::string(c, len);
++}
++
++std::string query_document_portal_mountpoint(sd_bus *bus)
++{
++    sd_bus_error error = SD_BUS_ERROR_NULL;
++    sd_bus_message *reply = nullptr;
++
++    int r = sd_bus_call_method(
++        bus,
++        "org.freedesktop.portal.Documents",
++        "/org/freedesktop/portal/documents",
++        "org.freedesktop.portal.Documents",
++        "GetMountPoint",
++        &error,
++        &reply,
++        "");
++
++    std::string mountpoint;
++    if ((r >= 0) && reply)
++    {
++        const void *ptr = nullptr;
++        std::size_t len = 0;
++        if (sd_bus_message_read_array(reply, 'y', &ptr, &len) >= 0)
++        {
++            mountpoint = bytes_to_cstring(ptr, len);
++        }
++    }
++
++    sd_bus_error_free(&error);
++    sd_bus_message_unref(reply);
++
++    while ((mountpoint.size() > 1) && (mountpoint.back() == '/'))
++    {
++        mountpoint.pop_back();
++    }
++
++    return mountpoint;
++}
++
++std::unordered_map<std::string, std::string> query_document_host_paths(
++    sd_bus *bus,
++    const std::vector<std::string>& doc_ids)
++{
++    std::unordered_map<std::string, std::string> host_paths;
++    if (doc_ids.empty())
++    {
++        return host_paths;
++    }
++
++    sd_bus_message *call = nullptr;
++    sd_bus_message *reply = nullptr;
++    sd_bus_error error = SD_BUS_ERROR_NULL;
++
++    int r = sd_bus_message_new_method_call(
++        bus, &call,
++        "org.freedesktop.portal.Documents",
++        "/org/freedesktop/portal/documents",
++        "org.freedesktop.portal.Documents",
++        "GetHostPaths");
++    if (r < 0)
++    {
++        return host_paths;
++    }
++
++    r = sd_bus_message_open_container(call, 'a', "s");
++    for (const auto& id : doc_ids)
++    {
++        if (r < 0)
++        {
++            break;
++        }
++
++        r = sd_bus_message_append_basic(call, 's', id.c_str());
++    }
++
++    if (r >= 0)
++    {
++        r = sd_bus_message_close_container(call);
++    }
++
++    if (r >= 0)
++    {
++        r = sd_bus_call(bus, call, PORTAL_DBUS_TIMEOUT_USEC, &error, &reply);
++    }
++
++    if ((r >= 0) && reply)
++    {
++        if (sd_bus_message_enter_container(reply, 'a', "{say}") >= 0)
++        {
++            while (sd_bus_message_enter_container(reply, 'e', "say") > 0)
++            {
++                const char *key = nullptr;
++                const void *ptr = nullptr;
++                std::size_t len = 0;
++                if ((sd_bus_message_read_basic(reply, 's', &key) >= 0) &&
++                    (sd_bus_message_read_array(reply, 'y', &ptr, &len) >= 0) &&
++                    key)
++                {
++                    std::string hp = bytes_to_cstring(ptr, len);
++                    if (!hp.empty())
++                    {
++                        host_paths.emplace(key, std::move(hp));
++                    }
++                }
++
++                sd_bus_message_exit_container(reply);
++            }
++
++            sd_bus_message_exit_container(reply);
++        }
++    }
++
++    sd_bus_error_free(&error);
++    sd_bus_message_unref(call);
++    sd_bus_message_unref(reply);
++    return host_paths;
++}
++
++struct export_entry_t
++{
++    std::size_t orig_index = 0;
++    int fd = -1;
++    std::string resolved_basename;
++};
++
++void export_batch_add_full(
++    sd_bus *bus,
++    const std::string& target_app_id,
++    uint32_t flags,
++    const std::vector<export_entry_t>& entries,
++    std::string& mountpoint,
++    std::vector<std::string>& rewritten)
++{
++    for (std::size_t offset = 0; offset < entries.size(); offset += MAX_FDS_PER_BATCH)
++    {
++        const std::size_t count = std::min(MAX_FDS_PER_BATCH, entries.size() - offset);
++
++        sd_bus_message *call = nullptr;
++        sd_bus_message *reply = nullptr;
++        sd_bus_error error = SD_BUS_ERROR_NULL;
++
++        int r = sd_bus_message_new_method_call(
++            bus, &call,
++            "org.freedesktop.portal.Documents",
++            "/org/freedesktop/portal/documents",
++            "org.freedesktop.portal.Documents",
++            "AddFull");
++        if (r < 0)
++        {
++            continue;
++        }
++
++        r = sd_bus_message_open_container(call, 'a', "h");
++        for (std::size_t i = 0; (i < count) && (r >= 0); ++i)
++        {
++            int fd = entries[offset + i].fd;
++            r = sd_bus_message_append_basic(call, 'h', &fd);
++        }
++
++        if (r >= 0)
++        {
++            r = sd_bus_message_close_container(call);
++        }
++
++        if (r >= 0)
++        {
++            r = sd_bus_message_append_basic(call, 'u', &flags);
++        }
++
++        if (r >= 0)
++        {
++            r = sd_bus_message_append_basic(call, 's', target_app_id.c_str());
++        }
++
++        if (r >= 0)
++        {
++            r = sd_bus_message_open_container(call, 'a', "s");
++            const char *perm_read  = "read";
++            const char *perm_write = "write";
++            if (r >= 0)
++            {
++                r = sd_bus_message_append_basic(call, 's', perm_read);
++            }
++
++            if (r >= 0)
++            {
++                r = sd_bus_message_append_basic(call, 's', perm_write);
++            }
++
++            if (r >= 0)
++            {
++                r = sd_bus_message_close_container(call);
++            }
++        }
++
++        if (r >= 0)
++        {
++            r = sd_bus_call(bus, call, PORTAL_DBUS_TIMEOUT_USEC, &error, &reply);
++        }
++
++        if ((r >= 0) && reply)
++        {
++            std::vector<std::string> doc_ids;
++            doc_ids.reserve(count);
++
++            if (sd_bus_message_enter_container(reply, 'a', "s") >= 0)
++            {
++                const char *id = nullptr;
++                while (sd_bus_message_read_basic(reply, 's', &id) > 0)
++                {
++                    doc_ids.emplace_back(id ? id : "");
++                }
++
++                sd_bus_message_exit_container(reply);
++            }
++
++            if (sd_bus_message_enter_container(reply, 'a', "{sv}") >= 0)
++            {
++                while (sd_bus_message_enter_container(reply, 'e', "sv") > 0)
++                {
++                    const char *key = nullptr;
++                    if ((sd_bus_message_read_basic(reply, 's', &key) >= 0) &&
++                        key && (std::strcmp(key, "mountpoint") == 0))
++                    {
++                        if (sd_bus_message_enter_container(reply, 'v', "ay") >= 0)
++                        {
++                            const void *ptr = nullptr;
++                            std::size_t len = 0;
++                            if (sd_bus_message_read_array(reply, 'y', &ptr, &len) >= 0)
++                            {
++                                std::string mp = bytes_to_cstring(ptr, len);
++                                while ((mp.size() > 1) && (mp.back() == '/'))
++                                {
++                                    mp.pop_back();
++                                }
++
++                                if (!mp.empty())
++                                {
++                                    mountpoint = std::move(mp);
++                                }
++                            }
++
++                            sd_bus_message_exit_container(reply);
++                        } else
++                        {
++                            sd_bus_message_skip(reply, "v");
++                        }
++                    } else
++                    {
++                        sd_bus_message_skip(reply, "v");
++                    }
++
++                    sd_bus_message_exit_container(reply);
++                }
++
++                sd_bus_message_exit_container(reply);
++            }
++
++            if (!mountpoint.empty() && (doc_ids.size() == count))
++            {
++                for (std::size_t i = 0; i < count; ++i)
++                {
++                    if (!doc_ids[i].empty())
++                    {
++                        const auto& entry = entries[offset + i];
++                        rewritten[entry.orig_index] =
++                            mountpoint + "/" + doc_ids[i] + "/" + entry.resolved_basename;
++                    }
++                }
++            }
++        } else if (error.message)
++        {
++            LOGD("portal-dnd: Documents.AddFull failed for ", target_app_id,
++                ": ", error.message);
++        }
++
++        sd_bus_error_free(&error);
++        sd_bus_message_unref(call);
++        sd_bus_message_unref(reply);
++    }
++}
++#endif
++
++bool write_all_with_timeout(int fd, const char *data, std::size_t len, int timeout_ms)
++{
++    const auto deadline = std::chrono::steady_clock::now() +
++        std::chrono::milliseconds(timeout_ms);
++    std::size_t offset = 0;
++
++    while (offset < len)
++    {
++        const auto now = std::chrono::steady_clock::now();
++        if (now >= deadline)
++        {
++            return false;
++        }
++
++        const int remaining = static_cast<int>(
++            std::chrono::duration_cast<std::chrono::milliseconds>(deadline - now).count());
++
++        struct pollfd pfd{};
++        pfd.fd     = fd;
++        pfd.events = POLLOUT;
++        const int pr = poll(&pfd, 1, std::max(1, remaining));
++        if (pr < 0)
++        {
++            if (errno == EINTR)
++            {
++                continue;
++            }
++
++            return false;
++        }
++
++        if (pr == 0)
++        {
++            return false;
++        }
++
++        if (pfd.revents & (POLLERR | POLLHUP | POLLNVAL))
++        {
++            return false;
++        }
++
++        const ssize_t n = write(fd, data + offset, len - offset);
++        if (n > 0)
++        {
++            offset += static_cast<std::size_t>(n);
++        } else if ((n < 0) && ((errno == EINTR) || (errno == EAGAIN) || (errno == EWOULDBLOCK)))
++        {
++            continue;
++        } else
++        {
++            return false;
++        }
++    }
++
++    return true;
++}
++
++void run_portal_uri_relay(
++    int src_read_fd,
++    int dst_write_fd,
++    std::string mime_type,
++    std::string target_app_id)
++{
++    struct active_guard_t
++    {
++        ~active_guard_t()
++        {
++            g_active_relays.fetch_sub(1, std::memory_order_relaxed);
++        }
++    } guard;
++
++    // Ensure SIGPIPE cannot terminate the process even in standalone tests.
++    sigset_t sigpipe_set;
++    sigemptyset(&sigpipe_set);
++    sigaddset(&sigpipe_set, SIGPIPE);
++    pthread_sigmask(SIG_BLOCK, &sigpipe_set, nullptr);
++
++    std::string payload;
++    payload.reserve(1024);
++
++    bool overflowed = false;
++    const auto deadline = std::chrono::steady_clock::now() +
++        std::chrono::milliseconds(PIPE_IO_TIMEOUT_MS);
++
++    char buf[4096];
++    while (true)
++    {
++        const auto now = std::chrono::steady_clock::now();
++        if (now >= deadline)
++        {
++            break;
++        }
++
++        const int remaining = static_cast<int>(
++            std::chrono::duration_cast<std::chrono::milliseconds>(deadline - now).count());
++
++        struct pollfd pfd{};
++        pfd.fd     = src_read_fd;
++        pfd.events = POLLIN;
++        const int pr = poll(&pfd, 1, std::max(1, remaining));
++        if (pr < 0)
++        {
++            if (errno == EINTR)
++            {
++                continue;
++            }
++
++            break;
++        }
++
++        if (pr == 0)
++        {
++            break;
++        }
++
++        const ssize_t n = read(src_read_fd, buf, sizeof(buf));
++        if (n > 0)
++        {
++            if (payload.size() + static_cast<std::size_t>(n) > MAX_REWRITE_BYTES)
++            {
++                overflowed = true;
++                if (!write_all_with_timeout(dst_write_fd, payload.data(), payload.size(),
++                    PIPE_IO_TIMEOUT_MS))
++                {
++                    break;
++                }
++
++                payload.clear();
++                if (!write_all_with_timeout(dst_write_fd, buf, static_cast<std::size_t>(n),
++                    PIPE_IO_TIMEOUT_MS))
++                {
++                    break;
++                }
++
++                // Stream any remaining oversized payload verbatim without rewriting.
++                while (true)
++                {
++                    struct pollfd spfd{src_read_fd, POLLIN, 0};
++                    const int spr = poll(&spfd, 1, PIPE_IO_TIMEOUT_MS);
++                    if (spr <= 0)
++                    {
++                        break;
++                    }
++
++                    const ssize_t sn = read(src_read_fd, buf, sizeof(buf));
++                    if (sn <= 0)
++                    {
++                        if ((sn < 0) && ((errno == EINTR) || (errno == EAGAIN)))
++                        {
++                            continue;
++                        }
++
++                        break;
++                    }
++
++                    if (!write_all_with_timeout(dst_write_fd, buf, static_cast<std::size_t>(sn),
++                        PIPE_IO_TIMEOUT_MS))
++                    {
++                        break;
++                    }
++                }
++
++                break;
++            }
++
++            payload.append(buf, static_cast<std::size_t>(n));
++        } else if (n == 0)
++        {
++            break;
++        } else if ((errno == EINTR) || (errno == EAGAIN) || (errno == EWOULDBLOCK))
++        {
++            continue;
++        } else
++        {
++            break;
++        }
++    }
++
++    close(src_read_fd);
++
++    if (!overflowed && !payload.empty())
++    {
++        const std::string hostname = get_local_hostname();
++        const std::string rewritten = rewrite_uri_payload(
++            mime_type,
++            payload,
++            hostname,
++            [&] (const std::vector<std::string>& local_paths)
++        {
++            return export_paths_via_document_portal(target_app_id, local_paths);
++        });
++
++        write_all_with_timeout(dst_write_fd, rewritten.data(), rewritten.size(),
++            PIPE_IO_TIMEOUT_MS);
++    }
++
++    close(dst_write_fd);
++}
++
++struct portal_data_source_state_t
++{
++    struct wlr_data_source *orig_source = nullptr;
++    struct wlr_seat *seat = nullptr;
++
++    bool is_drag = false;
++    bool dropped = false;
++    std::string source_app_id;
++    std::string drop_app_id;
++
++    wf::wl_listener_wrapper orig_destroy;
++    wf::wl_listener_wrapper seat_destroy;
++    wf::wl_listener_wrapper drag_drop;
++    wf::wl_listener_wrapper drag_destroy;
++};
++
++struct portal_data_source_t
++{
++    struct wlr_data_source base;
++    struct wlr_data_source_impl impl;
++    portal_data_source_state_t *state;
++};
++
++static_assert(std::is_standard_layout_v<portal_data_source_t>,
++    "portal_data_source_t must remain standard-layout for wlr_data_source cast");
++
++void proxy_send(struct wlr_data_source *wlr_source, const char *mime_type, int32_t fd);
++
++bool is_portal_proxy_source(const struct wlr_data_source *source)
++{
++    return source && source->impl && (source->impl->send == proxy_send);
++}
++
++portal_data_source_t *proxy_from_wlr_source(struct wlr_data_source *wlr_source)
++{
++    return reinterpret_cast<portal_data_source_t*>(wlr_source);
++}
++
++void proxy_accept(struct wlr_data_source *wlr_source, uint32_t serial, const char *mime_type)
++{
++    auto *proxy = proxy_from_wlr_source(wlr_source);
++    if (proxy->state->orig_source)
++    {
++        wlr_data_source_accept(proxy->state->orig_source, serial, mime_type);
++    }
++}
++
++void proxy_dnd_drop(struct wlr_data_source *wlr_source)
++{
++    auto *proxy = proxy_from_wlr_source(wlr_source);
++    if (proxy->state->orig_source)
++    {
++        wlr_data_source_dnd_drop(proxy->state->orig_source);
++    }
++}
++
++void proxy_dnd_finish(struct wlr_data_source *wlr_source)
++{
++    auto *proxy = proxy_from_wlr_source(wlr_source);
++    if (proxy->state->orig_source)
++    {
++        wlr_data_source_dnd_finish(proxy->state->orig_source);
++    }
++}
++
++void proxy_dnd_action(struct wlr_data_source *wlr_source,
++    enum wl_data_device_manager_dnd_action action)
++{
++    auto *proxy = proxy_from_wlr_source(wlr_source);
++    if (proxy->state->orig_source)
++    {
++        wlr_data_source_dnd_action(proxy->state->orig_source, action);
++    }
++}
++
++void proxy_send(struct wlr_data_source *wlr_source, const char *mime_type, int32_t dst_fd)
++{
++    auto *proxy = proxy_from_wlr_source(wlr_source);
++    auto *state = proxy->state;
++    if (!state->orig_source)
++    {
++        close(dst_fd);
++        return;
++    }
++
++    if (!mime_type || !is_portal_uri_mime_type(mime_type))
++    {
++        wlr_data_source_send(state->orig_source, mime_type, dst_fd);
++        return;
++    }
++
++    std::string target_app_id;
++    if (state->is_drag)
++    {
++        target_app_id = state->drop_app_id;
++    } else if (state->seat && state->seat->keyboard_state.focused_client)
++    {
++        target_app_id = resolve_flatpak_app_id(
++            state->seat->keyboard_state.focused_client->client);
++    }
++
++    if (!should_rewrite_portal_transfer(
++        state->is_drag, state->dropped, state->source_app_id, target_app_id))
++    {
++        wlr_data_source_send(state->orig_source, mime_type, dst_fd);
++        return;
++    }
++
++    const int active = g_active_relays.fetch_add(1, std::memory_order_relaxed);
++    if (active >= MAX_CONCURRENT_RELAYS)
++    {
++        g_active_relays.fetch_sub(1, std::memory_order_relaxed);
++        wlr_data_source_send(state->orig_source, mime_type, dst_fd);
++        return;
++    }
++
++    int pfd[2] = {-1, -1};
++    if (pipe2(pfd, O_CLOEXEC) != 0)
++    {
++        g_active_relays.fetch_sub(1, std::memory_order_relaxed);
++        wlr_data_source_send(state->orig_source, mime_type, dst_fd);
++        return;
++    }
++
++    // Keep pfd[1] blocking for the source client; make only our read end non-blocking.
++    const int rflags = fcntl(pfd[0], F_GETFL, 0);
++    if (rflags >= 0)
++    {
++        fcntl(pfd[0], F_SETFL, rflags | O_NONBLOCK);
++    }
++
++    // wlr_data_source_send hands pfd[1] to the source client and closes it here.
++    wlr_data_source_send(state->orig_source, mime_type, pfd[1]);
++
++    try
++    {
++        std::thread(
++            run_portal_uri_relay,
++            pfd[0],
++            dst_fd,
++            std::string(mime_type),
++            std::move(target_app_id)).detach();
++    } catch (...)
++    {
++        g_active_relays.fetch_sub(1, std::memory_order_relaxed);
++        close(pfd[0]);
++        close(dst_fd);
++    }
++}
++
++void proxy_destroy(struct wlr_data_source *wlr_source)
++{
++    auto *proxy = proxy_from_wlr_source(wlr_source);
++    auto *state = proxy->state;
++
++    state->drag_drop.disconnect();
++    state->drag_destroy.disconnect();
++    state->seat_destroy.disconnect();
++    state->orig_destroy.disconnect();
++
++    struct wlr_data_source *orig = state->orig_source;
++    state->orig_source = nullptr;
++
++    // Destroy orig before deleting proxy so any listener on orig->events.destroy
++    // (such as wlr_drag's source_destroy) sees a live proxy address.
++    if (orig)
++    {
++        wlr_data_source_destroy(orig);
++    }
++
++    delete state;
++    delete proxy;
++}
++
++portal_data_source_t *create_proxy_source(
++    struct wlr_seat *seat,
++    struct wlr_data_source *orig_source,
++    bool is_drag)
++{
++    auto *proxy = new portal_data_source_t{};
++    auto *state = new portal_data_source_state_t{};
++    proxy->state = state;
++
++    proxy->impl.send    = proxy_send;
++    proxy->impl.destroy = proxy_destroy;
++
++    if (orig_source->impl->accept)
++    {
++        proxy->impl.accept = proxy_accept;
++    }
++
++    if (orig_source->impl->dnd_drop)
++    {
++        proxy->impl.dnd_drop = proxy_dnd_drop;
++    }
++
++    if (orig_source->impl->dnd_finish)
++    {
++        proxy->impl.dnd_finish = proxy_dnd_finish;
++    }
++
++    if (orig_source->impl->dnd_action)
++    {
++        proxy->impl.dnd_action = proxy_dnd_action;
++    }
++
++    wlr_data_source_init(&proxy->base, &proxy->impl);
++    proxy->base.actions            = orig_source->actions;
++    proxy->base.accepted           = orig_source->accepted;
++    proxy->base.current_dnd_action = orig_source->current_dnd_action;
++    proxy->base.compositor_action  = orig_source->compositor_action;
++
++    // Duplicate offered MIME types into the proxy source.
++    for (char **p = static_cast<char**>(orig_source->mime_types.data);
++         orig_source->mime_types.data &&
++         (reinterpret_cast<char*>(p) <
++             static_cast<char*>(orig_source->mime_types.data) + orig_source->mime_types.size);
++         ++p)
++    {
++        if (!*p)
++        {
++            continue;
++        }
++
++        char *dup = strdup(*p);
++        if (!dup)
++        {
++            continue;
++        }
++
++        char **slot = static_cast<char**>(wl_array_add(&proxy->base.mime_types, sizeof(char*)));
++        if (!slot)
++        {
++            free(dup);
++            continue;
++        }
++
++        *slot = dup;
++    }
++
++    state->orig_source = orig_source;
++    state->seat        = seat;
++    state->is_drag     = is_drag;
++
++    state->orig_destroy.set_callback([proxy] (void*)
++    {
++        proxy->state->orig_source = nullptr;
++        proxy->state->orig_destroy.disconnect();
++        wlr_data_source_destroy(&proxy->base);
++    });
++    state->orig_destroy.connect(&orig_source->events.destroy);
++
++    if (seat)
++    {
++        state->seat_destroy.set_callback([proxy] (void*)
++        {
++            proxy->state->seat = nullptr;
++            proxy->state->seat_destroy.disconnect();
++        });
++        state->seat_destroy.connect(&seat->events.destroy);
++    }
++
++    return proxy;
++}
++} // namespace
++
++std::vector<std::string> export_paths_via_document_portal(
++    const std::string& target_app_id,
++    const std::vector<std::string>& input_paths)
++{
++    std::vector<std::string> rewritten(input_paths.size());
++
++#ifndef HAVE_LIBSYSTEMD
++    (void)target_app_id;
++    return rewritten;
++#else
++    if (target_app_id.empty() || input_paths.empty())
++    {
++        return rewritten;
++    }
++
++    sd_bus *bus = nullptr;
++    if ((sd_bus_open_user(&bus) < 0) || !bus)
++    {
++        return rewritten;
++    }
++
++    std::string mountpoint = query_document_portal_mountpoint(bus);
++    if (mountpoint.empty())
++    {
++        if (const char *rt = std::getenv("XDG_RUNTIME_DIR"); rt && (rt[0] != '\0'))
++        {
++            mountpoint = std::string(rt) + "/doc";
++        }
++    }
++
++    // Resolve any incoming document-portal paths (Flatpak-to-Flatpak transfer)
++    // back to their underlying host paths before opening with O_PATH.
++    std::vector<std::string> resolved_inputs = input_paths;
++    if (!mountpoint.empty())
++    {
++        std::vector<std::pair<std::size_t, document_portal_ref_t>> portal_refs;
++        std::vector<std::string> lookup_ids;
++        std::unordered_map<std::string, bool> seen_ids;
++
++        for (std::size_t i = 0; i < input_paths.size(); ++i)
++        {
++            if (auto ref = extract_document_portal_ref(input_paths[i], mountpoint))
++            {
++                if (seen_ids.emplace(ref->doc_id, true).second)
++                {
++                    lookup_ids.push_back(ref->doc_id);
++                }
++
++                portal_refs.emplace_back(i, std::move(*ref));
++            }
++        }
++
++        if (!lookup_ids.empty())
++        {
++            const auto host_map = query_document_host_paths(bus, lookup_ids);
++            for (const auto& [idx, ref] : portal_refs)
++            {
++                if (auto it = host_map.find(ref.doc_id); it != host_map.end())
++                {
++                    if (std::string host = resolve_document_portal_host_path(it->second, ref);
++                        !host.empty())
++                    {
++                        resolved_inputs[idx] = std::move(host);
++                    }
++                }
++            }
++        }
++    }
++
++    std::vector<export_entry_t> regular_entries;
++    std::vector<export_entry_t> dir_entries;
++
++    for (std::size_t i = 0; i < resolved_inputs.size(); ++i)
++    {
++        const std::string& path = resolved_inputs[i];
++        if (path.empty() || (path == "/"))
++        {
++            continue;
++        }
++
++        // O_PATH without O_NOFOLLOW follows symlinks without blocking on FIFOs.
++        const int fd = open(path.c_str(), O_PATH | O_NONBLOCK | O_CLOEXEC);
++        if (fd < 0)
++        {
++            continue;
++        }
++
++        struct stat st{};
++        if ((fstat(fd, &st) != 0) || (st.st_nlink == 0))
++        {
++            close(fd);
++            continue;
++        }
++
++        const bool is_reg = S_ISREG(st.st_mode);
++        const bool is_dir = S_ISDIR(st.st_mode);
++        if (!is_reg && !is_dir)
++        {
++            close(fd);
++            continue;
++        }
++
++        // Use the resolved target's basename because xdg-document-portal exposes
++        // symlink targets under the target's basename, not the symlink's name.
++        std::string canonical = readlink_fd_path(fd);
++        if (canonical.empty())
++        {
++            canonical = path;
++        }
++
++        std::string base = path_basename(canonical);
++        if (base.empty())
++        {
++            close(fd);
++            continue;
++        }
++
++        export_entry_t entry{i, fd, std::move(base)};
++        if (is_dir)
++        {
++            dir_entries.push_back(std::move(entry));
++        } else
++        {
++            regular_entries.push_back(std::move(entry));
++        }
++    }
++
++    if (!regular_entries.empty())
++    {
++        export_batch_add_full(
++            bus,
++            target_app_id,
++            DOC_PORTAL_FLAG_REUSE_EXISTING | DOC_PORTAL_FLAG_AS_NEEDED_BY_APP,
++            regular_entries,
++            mountpoint,
++            rewritten);
++    }
++
++    if (!dir_entries.empty())
++    {
++        export_batch_add_full(
++            bus,
++            target_app_id,
++            DOC_PORTAL_FLAG_REUSE_EXISTING | DOC_PORTAL_FLAG_AS_NEEDED_BY_APP |
++            DOC_PORTAL_FLAG_EXPORT_DIRECTORY,
++            dir_entries,
++            mountpoint,
++            rewritten);
++    }
++
++    for (const auto& entry : regular_entries)
++    {
++        close(entry.fd);
++    }
++
++    for (const auto& entry : dir_entries)
++    {
++        close(entry.fd);
++    }
++
++    sd_bus_unref(bus);
++    return rewritten;
++#endif
++}
++
++void wrap_drag_source(struct wlr_seat *seat, struct wlr_drag *drag)
++{
++    if (!drag || !drag->source || is_portal_proxy_source(drag->source))
++    {
++        return;
++    }
++
++    if (!source_offers_portal_uri_mime(drag->source))
++    {
++        return;
++    }
++
++    auto *proxy = create_proxy_source(seat, drag->source, true);
++    auto *state = proxy->state;
++    if (drag->seat_client)
++    {
++        state->source_app_id = resolve_flatpak_app_id(drag->seat_client->client);
++    }
++
++    state->drag_drop.set_callback([proxy] (void *data)
++    {
++        auto *ev = static_cast<struct wlr_drag_drop_event*>(data);
++        proxy->state->dropped = true;
++        if (ev && ev->drag && ev->drag->focus_client)
++        {
++            proxy->state->drop_app_id =
++                resolve_flatpak_app_id(ev->drag->focus_client->client);
++        }
++    });
++    state->drag_drop.connect(&drag->events.drop);
++
++    state->drag_destroy.set_callback([proxy] (void*)
++    {
++        proxy->state->drag_drop.disconnect();
++        proxy->state->drag_destroy.disconnect();
++    });
++    state->drag_destroy.connect(&drag->events.destroy);
++
++    drag->source = &proxy->base;
++}
++
++struct wlr_data_source *wrap_selection_source(
++    struct wlr_seat *seat,
++    struct wlr_data_source *source)
++{
++    if (!source || is_portal_proxy_source(source))
++    {
++        return source;
++    }
++
++    if (seat && seat->selection_source && is_portal_proxy_source(seat->selection_source))
++    {
++        auto *existing = proxy_from_wlr_source(seat->selection_source);
++        if (existing->state->orig_source == source)
++        {
++            return seat->selection_source;
++        }
++    }
++
++    if (!source_offers_portal_uri_mime(source))
++    {
++        return source;
++    }
++
++    auto *proxy = create_proxy_source(seat, source, false);
++    return &proxy->base;
++}
++} // namespace portal_dnd
++} // namespace wf
+diff --git a/src/core/seat/portal-dnd.hpp b/src/core/seat/portal-dnd.hpp
+new file mode 100644
+index 00000000..f270b6ed
+--- /dev/null
++++ b/src/core/seat/portal-dnd.hpp
+@@ -0,0 +1,722 @@
++#ifndef WF_SEAT_PORTAL_DND_HPP
++#define WF_SEAT_PORTAL_DND_HPP
++
++#include <algorithm>
++#include <cctype>
++#include <cstddef>
++#include <cstdint>
++#include <functional>
++#include <optional>
++#include <string>
++#include <string_view>
++#include <unordered_map>
++#include <vector>
++
++struct wlr_data_source;
++struct wlr_drag;
++struct wlr_seat;
++
++namespace wf
++{
++namespace portal_dnd
++{
++/**
++ * Parsed reference to a path inside the xdg-document-portal FUSE mountpoint
++ * (e.g. /run/user/1000/doc/<doc_id>/<first_segment>[/<tail>]).
++ */
++struct document_portal_ref_t
++{
++    std::string doc_id;
++    std::string first_segment;
++    std::string tail;
++};
++
++/**
++ * Return true if `mime_type` carries file URIs that should be rewritten through
++ * xdg-document-portal when delivered to a sandboxed Flatpak client.
++ */
++inline bool is_portal_uri_mime_type(std::string_view mime_type)
++{
++    return (mime_type == "text/uri-list") ||
++           (mime_type == "x-special/gnome-copied-files");
++}
++
++/**
++ * Return true if `app_id` looks like a valid Flatpak application ID
++ * (reverse-DNS identifier with safe characters and no path traversal).
++ */
++inline bool is_valid_flatpak_app_id(std::string_view app_id)
++{
++    if (app_id.empty() || (app_id.size() > 255))
++    {
++        return false;
++    }
++
++    if ((app_id.front() == '.') || (app_id.back() == '.'))
++    {
++        return false;
++    }
++
++    bool has_dot   = false;
++    bool prev_dot  = false;
++    for (unsigned char ch : app_id)
++    {
++        if (ch == '.')
++        {
++            if (prev_dot)
++            {
++                return false;
++            }
++
++            has_dot  = true;
++            prev_dot = true;
++            continue;
++        }
++
++        prev_dot = false;
++        const bool ok = std::isalnum(ch) || (ch == '_') || (ch == '-');
++        if (!ok)
++        {
++            return false;
++        }
++    }
++
++    return has_dot;
++}
++
++/**
++ * Parse `[Application] name=<app_id>` from a Flatpak `.flatpak-info` or
++ * `$XDG_RUNTIME_DIR/.flatpak/<instance>/info` file.
++ */
++inline std::string parse_flatpak_app_id_from_info(std::string_view info_text)
++{
++    bool in_application_section = false;
++    std::size_t pos = 0;
++
++    while (pos < info_text.size())
++    {
++        std::size_t end = info_text.find('\n', pos);
++        if (end == std::string_view::npos)
++        {
++            end = info_text.size();
++        }
++
++        std::string_view line = info_text.substr(pos, end - pos);
++        pos = (end < info_text.size()) ? (end + 1) : end;
++
++        while (!line.empty() &&
++               ((line.back() == '\r') || (line.back() == ' ') || (line.back() == '\t')))
++        {
++            line.remove_suffix(1);
++        }
++
++        while (!line.empty() && ((line.front() == ' ') || (line.front() == '\t')))
++        {
++            line.remove_prefix(1);
++        }
++
++        if (line.empty() || (line.front() == '#') || (line.front() == ';'))
++        {
++            continue;
++        }
++
++        if ((line.front() == '[') && (line.back() == ']'))
++        {
++            in_application_section = (line == "[Application]");
++            continue;
++        }
++
++        if (!in_application_section)
++        {
++            continue;
++        }
++
++        const std::size_t eq = line.find('=');
++        if (eq == std::string_view::npos)
++        {
++            continue;
++        }
++
++        std::string_view key = line.substr(0, eq);
++        while (!key.empty() && ((key.back() == ' ') || (key.back() == '\t')))
++        {
++            key.remove_suffix(1);
++        }
++
++        if (key != "name")
++        {
++            continue;
++        }
++
++        std::string_view val = line.substr(eq + 1);
++        while (!val.empty() && ((val.front() == ' ') || (val.front() == '\t')))
++        {
++            val.remove_prefix(1);
++        }
++
++        if (is_valid_flatpak_app_id(val))
++        {
++            return std::string(val);
++        }
++
++        return {};
++    }
++
++    return {};
++}
++
++/**
++ * Extract the Flatpak instance ID (digits) from `/proc/<pid>/cgroup` lines such as
++ * `0::/user.slice/.../app-flatpak-org.telegram.desktop-4011726420.scope`.
++ */
++inline std::string parse_flatpak_instance_from_cgroup(std::string_view cgroup_text)
++{
++    constexpr std::string_view prefix = "app-flatpak-";
++    constexpr std::string_view suffix = ".scope";
++
++    std::size_t pos = 0;
++    while (pos < cgroup_text.size())
++    {
++        std::size_t end = cgroup_text.find('\n', pos);
++        if (end == std::string_view::npos)
++        {
++            end = cgroup_text.size();
++        }
++
++        std::string_view line = cgroup_text.substr(pos, end - pos);
++        pos = (end < cgroup_text.size()) ? (end + 1) : end;
++
++        while (!line.empty() && (line.back() == '\r'))
++        {
++            line.remove_suffix(1);
++        }
++
++        const std::size_t p = line.rfind(prefix);
++        if (p == std::string_view::npos)
++        {
++            continue;
++        }
++
++        std::string_view segment = line.substr(p);
++        const std::size_t slash = segment.find('/');
++        if (slash != std::string_view::npos)
++        {
++            segment = segment.substr(0, slash);
++        }
++
++        if ((segment.size() <= prefix.size() + suffix.size()) ||
++            (segment.substr(segment.size() - suffix.size()) != suffix))
++        {
++            continue;
++        }
++
++        std::string_view body = segment.substr(
++            prefix.size(), segment.size() - prefix.size() - suffix.size());
++        const std::size_t last_dash = body.rfind('-');
++        if ((last_dash == std::string_view::npos) || (last_dash + 1 >= body.size()))
++        {
++            continue;
++        }
++
++        std::string_view instance = body.substr(last_dash + 1);
++        const bool all_digits = !instance.empty() &&
++            std::all_of(instance.begin(), instance.end(),
++                [] (unsigned char ch) { return std::isdigit(ch) != 0; });
++        if (all_digits)
++        {
++            return std::string(instance);
++        }
++    }
++
++    return {};
++}
++
++inline int hex_nibble(char ch)
++{
++    if ((ch >= '0') && (ch <= '9'))
++    {
++        return ch - '0';
++    }
++
++    if ((ch >= 'a') && (ch <= 'f'))
++    {
++        return 10 + (ch - 'a');
++    }
++
++    if ((ch >= 'A') && (ch <= 'F'))
++    {
++        return 10 + (ch - 'A');
++    }
++
++    return -1;
++}
++
++/**
++ * Percent-decode a URI path segment. Returns std::nullopt on malformed escapes
++ * or embedded NUL bytes (`%00`).
++ */
++inline std::optional<std::string> percent_decode_uri_path(std::string_view encoded)
++{
++    std::string out;
++    out.reserve(encoded.size());
++
++    for (std::size_t i = 0; i < encoded.size(); ++i)
++    {
++        if (encoded[i] == '%')
++        {
++            if (i + 2 >= encoded.size())
++            {
++                return std::nullopt;
++            }
++
++            const int hi = hex_nibble(encoded[i + 1]);
++            const int lo = hex_nibble(encoded[i + 2]);
++            if ((hi < 0) || (lo < 0))
++            {
++                return std::nullopt;
++            }
++
++            const unsigned char byte = static_cast<unsigned char>((hi << 4) | lo);
++            if (byte == 0)
++            {
++                return std::nullopt;
++            }
++
++            out.push_back(static_cast<char>(byte));
++            i += 2;
++        } else
++        {
++            if (encoded[i] == '\0')
++            {
++                return std::nullopt;
++            }
++
++            out.push_back(encoded[i]);
++        }
++    }
++
++    return out;
++}
++
++/**
++ * Percent-encode an absolute filesystem path for use in a `file://` URI.
++ * Preserves `/` and RFC 3986 unreserved characters.
++ */
++inline std::string percent_encode_uri_path(std::string_view raw_path)
++{
++    static constexpr char hex[] = "0123456789ABCDEF";
++    std::string out;
++    out.reserve(raw_path.size() + 16);
++
++    for (unsigned char ch : raw_path)
++    {
++        const bool unreserved =
++            ((ch >= 'A') && (ch <= 'Z')) ||
++            ((ch >= 'a') && (ch <= 'z')) ||
++            ((ch >= '0') && (ch <= '9')) ||
++            (ch == '-') || (ch == '.') || (ch == '_') || (ch == '~') ||
++            (ch == '/');
++        if (unreserved)
++        {
++            out.push_back(static_cast<char>(ch));
++        } else
++        {
++            out.push_back('%');
++            out.push_back(hex[(ch >> 4) & 0xF]);
++            out.push_back(hex[ch & 0xF]);
++        }
++    }
++
++    return out;
++}
++
++inline bool ascii_iequals(std::string_view a, std::string_view b)
++{
++    if (a.size() != b.size())
++    {
++        return false;
++    }
++
++    for (std::size_t i = 0; i < a.size(); ++i)
++    {
++        if (std::tolower(static_cast<unsigned char>(a[i])) !=
++            std::tolower(static_cast<unsigned char>(b[i])))
++        {
++            return false;
++        }
++    }
++
++    return true;
++}
++
++/**
++ * Parse a local `file://` URI (`file:///...`, `file://localhost/...`, or
++ * `file://<local_hostname>/...`) into a decoded absolute host path.
++ * Returns std::nullopt for non-file URIs, remote hostnames, or invalid escapes.
++ */
++inline std::optional<std::string> parse_local_file_uri(
++    std::string_view uri,
++    std::string_view local_hostname = {})
++{
++    if (uri.size() < 8)
++    {
++        return std::nullopt;
++    }
++
++    if (!ascii_iequals(uri.substr(0, 7), "file://"))
++    {
++        return std::nullopt;
++    }
++
++    std::string_view rest = uri.substr(7);
++    const std::size_t slash = rest.find('/');
++    if (slash == std::string_view::npos)
++    {
++        return std::nullopt;
++    }
++
++    std::string_view authority = rest.substr(0, slash);
++    const bool local_authority =
++        authority.empty() ||
++        ascii_iequals(authority, "localhost") ||
++        (!local_hostname.empty() && ascii_iequals(authority, local_hostname));
++    if (!local_authority)
++    {
++        return std::nullopt;
++    }
++
++    std::string_view encoded_path = rest.substr(slash);
++    // Strip unencoded RFC 8089 query/fragment if present; literal '?'/'#' in
++    // filenames are percent-encoded as %3F/%23 in standard file:// URIs.
++    const std::size_t qf = encoded_path.find_first_of("?#");
++    if (qf != std::string_view::npos)
++    {
++        encoded_path = encoded_path.substr(0, qf);
++    }
++
++    auto decoded = percent_decode_uri_path(encoded_path);
++    if (!decoded || decoded->empty() || (decoded->front() != '/'))
++    {
++        return std::nullopt;
++    }
++
++    return decoded;
++}
++
++/**
++ * Build a canonical `file:///...` URI from an absolute filesystem path.
++ */
++inline std::string build_file_uri(std::string_view absolute_path)
++{
++    std::string uri = "file://";
++    uri += percent_encode_uri_path(absolute_path);
++    return uri;
++}
++
++/**
++ * Check whether `path` resides inside the xdg-document-portal FUSE mountpoint
++ * (either `<mountpoint>/<doc_id>/<name>[/<tail>]` or
++ * `<mountpoint>/by-app/<app_id>/<doc_id>/<name>[/<tail>]`) and extract its
++ * components for host-path resolution.
++ */
++inline std::optional<document_portal_ref_t> extract_document_portal_ref(
++    std::string_view path,
++    std::string_view mountpoint)
++{
++    while ((mountpoint.size() > 1) && (mountpoint.back() == '/'))
++    {
++        mountpoint.remove_suffix(1);
++    }
++
++    if (mountpoint.empty() || (path.size() <= mountpoint.size() + 1))
++    {
++        return std::nullopt;
++    }
++
++    if ((path.substr(0, mountpoint.size()) != mountpoint) ||
++        (path[mountpoint.size()] != '/'))
++    {
++        return std::nullopt;
++    }
++
++    std::string_view rel = path.substr(mountpoint.size() + 1);
++    while (!rel.empty() && (rel.front() == '/'))
++    {
++        rel.remove_prefix(1);
++    }
++
++    auto next_component = [&] () -> std::string_view
++    {
++        const std::size_t sep = rel.find('/');
++        if (sep == std::string_view::npos)
++        {
++            std::string_view comp = rel;
++            rel = {};
++            return comp;
++        }
++
++        std::string_view comp = rel.substr(0, sep);
++        rel.remove_prefix(sep + 1);
++        while (!rel.empty() && (rel.front() == '/'))
++        {
++            rel.remove_prefix(1);
++        }
++
++        return comp;
++    };
++
++    std::string_view doc_id = next_component();
++    if (doc_id == "by-app")
++    {
++        std::string_view app_seg = next_component();
++        if (app_seg.empty())
++        {
++            return std::nullopt;
++        }
++
++        doc_id = next_component();
++    }
++
++    std::string_view first_seg = next_component();
++    if (doc_id.empty() || first_seg.empty())
++    {
++        return std::nullopt;
++    }
++
++    while (!rel.empty() && (rel.back() == '/'))
++    {
++        rel.remove_suffix(1);
++    }
++
++    return document_portal_ref_t{
++        std::string(doc_id),
++        std::string(first_seg),
++        std::string(rel)
++    };
++}
++
++/**
++ * Reconstruct a host filesystem path from a `Documents.GetHostPaths` result and
++ * a parsed `document_portal_ref_t`.
++ */
++inline std::string resolve_document_portal_host_path(
++    std::string_view base_host_path,
++    const document_portal_ref_t& ref)
++{
++    while ((base_host_path.size() > 1) && (base_host_path.back() == '/'))
++    {
++        base_host_path.remove_suffix(1);
++    }
++
++    if (base_host_path.empty())
++    {
++        return {};
++    }
++
++    if (ref.tail.empty())
++    {
++        return std::string(base_host_path);
++    }
++
++    std::string full(base_host_path);
++    full.push_back('/');
++    full += ref.tail;
++    return full;
++}
++
++/**
++ * Security & policy gate deciding whether a `text/uri-list` or
++ * `x-special/gnome-copied-files` transfer should be exported via
++ * xdg-document-portal for the receiving client.
++ *
++ * - Native (unsandboxed) targets (`target_app_id.empty()`) are passed through.
++ * - Drag transfers are NEVER exported prior to an explicit user drop
++ *   (`is_drag && !drag_dropped`), preventing hover-snooping leaks.
++ * - Intra-app transfers (`source_app_id == target_app_id`) are skipped.
++ */
++inline bool should_rewrite_portal_transfer(
++    bool is_drag,
++    bool drag_dropped,
++    std::string_view source_app_id,
++    std::string_view target_app_id)
++{
++    if (target_app_id.empty())
++    {
++        return false;
++    }
++
++    if (is_drag && !drag_dropped)
++    {
++        return false;
++    }
++
++    if (!source_app_id.empty() && (source_app_id == target_app_id))
++    {
++        return false;
++    }
++
++    return true;
++}
++
++/**
++ * Rewrite `file://` URIs inside a `text/uri-list` or
++ * `x-special/gnome-copied-files` payload using a batched `rewriter` callback.
++ *
++ * `rewriter` receives the deduplicated list of local filesystem paths and must
++ * return a vector of the same size where each entry is either the replacement
++ * absolute path (e.g. `/run/user/1000/doc/<id>/<name>`) or an empty string /
++ * unchanged path to keep the original URI line verbatim.
++ */
++template<typename BatchRewriter>
++std::string rewrite_uri_payload(
++    std::string_view mime_type,
++    std::string_view payload,
++    std::string_view local_hostname,
++    BatchRewriter&& rewriter)
++{
++    if (!is_portal_uri_mime_type(mime_type) || payload.empty())
++    {
++        return std::string(payload);
++    }
++
++    const bool is_gnome_copied = (mime_type == "x-special/gnome-copied-files");
++
++    struct line_entry_t
++    {
++        std::string_view content;
++        std::string_view ending;
++        std::optional<std::size_t> path_index;
++    };
++
++    std::vector<line_entry_t> lines;
++    std::vector<std::string> unique_paths;
++    std::unordered_map<std::string, std::size_t> path_to_index;
++
++    std::size_t pos = 0;
++    std::size_t line_no = 0;
++    while (pos < payload.size())
++    {
++        const std::size_t nl = payload.find('\n', pos);
++        std::string_view content;
++        std::string_view ending;
++
++        if (nl == std::string_view::npos)
++        {
++            content = payload.substr(pos);
++            pos     = payload.size();
++        } else if ((nl > pos) && (payload[nl - 1] == '\r'))
++        {
++            content = payload.substr(pos, nl - 1 - pos);
++            ending  = payload.substr(nl - 1, 2);
++            pos     = nl + 1;
++        } else
++        {
++            content = payload.substr(pos, nl - pos);
++            ending  = payload.substr(nl, 1);
++            pos     = nl + 1;
++        }
++
++        line_entry_t entry{content, ending, std::nullopt};
++
++        bool parse_as_uri = true;
++        if (content.empty())
++        {
++            parse_as_uri = false;
++        } else if (is_gnome_copied && (line_no == 0))
++        {
++            // First line is the operation ("copy" or "cut").
++            parse_as_uri = false;
++        } else if (!is_gnome_copied && (content.front() == '#'))
++        {
++            // RFC 2483 comment line in text/uri-list.
++            parse_as_uri = false;
++        }
++
++        if (parse_as_uri)
++        {
++            if (auto local_path = parse_local_file_uri(content, local_hostname))
++            {
++                auto it = path_to_index.find(*local_path);
++                if (it == path_to_index.end())
++                {
++                    const std::size_t idx = unique_paths.size();
++                    path_to_index.emplace(*local_path, idx);
++                    unique_paths.push_back(std::move(*local_path));
++                    entry.path_index = idx;
++                } else
++                {
++                    entry.path_index = it->second;
++                }
++            }
++        }
++
++        lines.push_back(entry);
++        ++line_no;
++    }
++
++    if (unique_paths.empty())
++    {
++        return std::string(payload);
++    }
++
++    const std::vector<std::string> rewritten = rewriter(unique_paths);
++    if (rewritten.size() != unique_paths.size())
++    {
++        return std::string(payload);
++    }
++
++    std::string result;
++    result.reserve(payload.size() + unique_paths.size() * 32);
++
++    for (const auto& entry : lines)
++    {
++        if (entry.path_index.has_value())
++        {
++            const std::size_t idx = *entry.path_index;
++            if (!rewritten[idx].empty() && (rewritten[idx] != unique_paths[idx]))
++            {
++                result += build_file_uri(rewritten[idx]);
++            } else
++            {
++                result.append(entry.content.data(), entry.content.size());
++            }
++        } else
++        {
++            result.append(entry.content.data(), entry.content.size());
++        }
++
++        result.append(entry.ending.data(), entry.ending.size());
++    }
++
++    return result;
++}
++
++/**
++ * Export host paths (or incoming document-portal paths) to `target_app_id` via
++ * `org.freedesktop.portal.Documents.AddFull`. Returns a vector of the same size
++ * as `input_paths`, where each entry is either the exported portal path or empty
++ * if unchanged / skipped (`as-needed-by-app` or portal unavailable).
++ */
++std::vector<std::string> export_paths_via_document_portal(
++    const std::string& target_app_id,
++    const std::vector<std::string>& input_paths);
++
++/**
++ * Wrap `drag->source` in a transparent document-portal bridge if the drag
++ * offers file URI MIME types (`text/uri-list` or `x-special/gnome-copied-files`).
++ * Safe to call on any validated drag before `wlr_seat_start_*_drag()`.
++ */
++void wrap_drag_source(struct wlr_seat *seat, struct wlr_drag *drag);
++
++/**
++ * Wrap a clipboard selection `wlr_data_source` in a transparent document-portal
++ * bridge if it offers file URI MIME types. Returns `source` unchanged if NULL,
++ * non-URI, or already wrapped.
++ */
++struct wlr_data_source *wrap_selection_source(
++    struct wlr_seat *seat,
++    struct wlr_data_source *source);
++}
++}
++
++#endif /* end of include guard: WF_SEAT_PORTAL_DND_HPP */
+diff --git a/src/core/seat/seat.cpp b/src/core/seat/seat.cpp
+index 65fd1b46..285f8a78 100644
+--- a/src/core/seat/seat.cpp
++++ b/src/core/seat/seat.cpp
+@@ -24,6 +24,7 @@
+ 
+ #include "drag-cursor.hpp"
+ #include "drag-icon.hpp"
++#include "portal-dnd.hpp"
+ #include "wayfire/util.hpp"
+ #include "wayfire/view.hpp"
+ 
+@@ -343,7 +344,9 @@ wf::seat_t::seat_t(wl_display *display, std::string name) : seat(wlr_seat_create
+     priv->request_set_selection.set_callback([&] (void *data)
+     {
+         auto ev = static_cast<wlr_seat_request_set_selection_event*>(data);
+-        wlr_seat_set_selection(wf::get_core().get_current_seat(), ev->source, ev->serial);
++        auto *current_seat = wf::get_core().get_current_seat();
++        auto *source = wf::portal_dnd::wrap_selection_source(current_seat, ev->source);
++        wlr_seat_set_selection(current_seat, source, ev->serial);
+     });
+     priv->request_set_selection.connect(&seat->events.request_set_selection);
+ 
+@@ -496,6 +499,7 @@ void wf::seat_t::impl::validate_drag_request(wlr_seat_request_start_drag_event *
+ 
+     if (wlr_seat_validate_pointer_grab_serial(seat, ev->origin, ev->serial))
+     {
++        wf::portal_dnd::wrap_drag_source(seat, ev->drag);
+         wlr_seat_start_pointer_drag(seat, ev->drag, ev->serial);
+         return;
+     }
+@@ -503,6 +507,7 @@ void wf::seat_t::impl::validate_drag_request(wlr_seat_request_start_drag_event *
+     struct wlr_touch_point *point;
+     if (wlr_seat_validate_touch_grab_serial(seat, ev->origin, ev->serial, &point))
+     {
++        wf::portal_dnd::wrap_drag_source(seat, ev->drag);
+         wlr_seat_start_touch_drag(seat, ev->drag, ev->serial, point);
+         return;
+     }
+diff --git a/src/meson.build b/src/meson.build
+index 2bff1b8b..93d1859d 100644
+--- a/src/meson.build
++++ b/src/meson.build
+@@ -29,6 +29,7 @@ wayfire_sources = ['geometry.cpp',
+                    'core/seat/bindings-repository.cpp',
+                    'core/seat/hotspot-manager.cpp',
+                    'core/seat/drag-icon.cpp',
++                   'core/seat/portal-dnd.cpp',
+                    'core/seat/keyboard.cpp',
+                    'core/seat/pointer.cpp',
+                    'core/seat/cursor.cpp',
+@@ -69,7 +70,7 @@ json_flags = json.partial_dependency(compile_args: true, includes: true, link_ar
+ wayfire_dependencies = [wayland_server, wlroots, xkbcommon, libinput,
+                        pixman, drm, egl, glesv2, glm, wf_protos, libdl,
+                        wfconfig, libinotify, backtrace, wfutils, xcb,
+-                       wftouch, json_flags, udev]
++                       wftouch, json_flags, udev, libsystemd]
+ 
+ if use_vulkan
+   wayfire_dependencies += vulkan
+diff --git a/test/misc/meson.build b/test/misc/meson.build
+index 2884e440..96329683 100644
+--- a/test/misc/meson.build
++++ b/test/misc/meson.build
+@@ -42,3 +42,11 @@ drag_cursor = executable(
+     include_directories: tests_include_dirs,
+     install: false)
+ test('Drag cursor test', drag_cursor)
++
++portal_dnd = executable(
++    'portal-dnd-test',
++    'portal-dnd-test.cpp',
++    dependencies: [doctest],
++    include_directories: tests_include_dirs,
++    install: false)
++test('Portal DnD test', portal_dnd)
+diff --git a/test/misc/portal-dnd-test.cpp b/test/misc/portal-dnd-test.cpp
+new file mode 100644
+index 00000000..ec8f05f3
+--- /dev/null
++++ b/test/misc/portal-dnd-test.cpp
+@@ -0,0 +1,236 @@
++#define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
++#include <doctest/doctest.h>
++
++#include <string>
++#include <vector>
++
++#include "core/seat/portal-dnd.hpp"
++
++using namespace wf::portal_dnd;
++
++TEST_CASE("Portal URI MIME type detection")
++{
++    CHECK(is_portal_uri_mime_type("text/uri-list"));
++    CHECK(is_portal_uri_mime_type("x-special/gnome-copied-files"));
++
++    CHECK_FALSE(is_portal_uri_mime_type(""));
++    CHECK_FALSE(is_portal_uri_mime_type("text/plain"));
++    CHECK_FALSE(is_portal_uri_mime_type("text/plain;charset=utf-8"));
++    CHECK_FALSE(is_portal_uri_mime_type("image/png"));
++    CHECK_FALSE(is_portal_uri_mime_type("application/vnd.portal.filetransfer"));
++}
++
++TEST_CASE("Flatpak app-id validation and .flatpak-info parsing")
++{
++    const std::string info =
++        "[Application]\n"
++        "name=org.telegram.desktop\n"
++        "runtime=runtime/org.gnome.Platform/x86_64/51\n"
++        "\n"
++        "[Instance]\n"
++        "name=should.not.win\n"
++        "instance-id=4011726420\n";
++
++    CHECK(parse_flatpak_app_id_from_info(info) == "org.telegram.desktop");
++
++    // Handles CRLF, whitespace, comments, and hyphens/underscores in app IDs
++    const std::string crlf_info =
++        "# comment\r\n"
++        "[Instance]\r\n"
++        "name=wrong.section\r\n"
++        "[Application]\r\n"
++        "  name = org.desktop_plus.desktop-plus  \r\n";
++    CHECK(parse_flatpak_app_id_from_info(crlf_info) == "org.desktop_plus.desktop-plus");
++
++    // Rejects invalid / path-traversal / non-reverse-DNS app IDs
++    CHECK(parse_flatpak_app_id_from_info("[Application]\nname=nodot\n").empty());
++    CHECK(parse_flatpak_app_id_from_info("[Application]\nname=../evil.app\n").empty());
++    CHECK(parse_flatpak_app_id_from_info("[Application]\nname=org.app/sub\n").empty());
++    CHECK(parse_flatpak_app_id_from_info("[Application]\nname=.leading.dot\n").empty());
++    CHECK(parse_flatpak_app_id_from_info("[Instance]\nname=org.telegram.desktop\n").empty());
++}
++
++TEST_CASE("Flatpak instance extraction from /proc/<pid>/cgroup")
++{
++    CHECK(parse_flatpak_instance_from_cgroup(
++        "0::/user.slice/user-1001.slice/user@1001.service/app.slice/"
++        "app-flatpak-org.telegram.desktop-4011726420.scope\n") == "4011726420");
++
++    // App ID containing hyphens and systemd escapes
++    CHECK(parse_flatpak_instance_from_cgroup(
++        "0::/user.slice/user-1000.slice/app.slice/"
++        "app-flatpak-org.desktop_plus.desktop\\x2dplus-987654321.scope/child\n") == "987654321");
++
++    // Non-flatpak processes return empty string
++    CHECK(parse_flatpak_instance_from_cgroup(
++        "0::/user.slice/user-1001.slice/session-3.scope\n").empty());
++    CHECK(parse_flatpak_instance_from_cgroup(
++        "0::/user.slice/app-flatpak-invalid-notdigits.scope\n").empty());
++}
++
++TEST_CASE("URI percent-decoding, encoding, and local file:// parsing")
++{
++    // Standard local file URIs with spaces, UTF-8, #, %, ?
++    auto p1 = parse_local_file_uri("file:///home/test/Downloads/hello%20world%20%231%20%25%20%C3%A9.png");
++    REQUIRE(p1.has_value());
++    CHECK(*p1 == "/home/test/Downloads/hello world #1 % \xC3\xA9.png");
++    CHECK(build_file_uri(*p1) == "file:///home/test/Downloads/hello%20world%20%231%20%25%20%C3%A9.png");
++
++    // Authority variants: localhost and matching local hostname
++    auto p_localhost = parse_local_file_uri("file://localhost/tmp/a.txt", "kanso-box");
++    REQUIRE(p_localhost.has_value());
++    CHECK(*p_localhost == "/tmp/a.txt");
++
++    auto p_host = parse_local_file_uri("FILE://KANSO-BOX/home/test/pic.jpg", "kanso-box");
++    REQUIRE(p_host.has_value());
++    CHECK(*p_host == "/home/test/pic.jpg");
++
++    // Foreign hostnames, web links, and malformed escapes are rejected
++    CHECK_FALSE(parse_local_file_uri("file://otherhost/share/doc.pdf", "kanso-box").has_value());
++    CHECK_FALSE(parse_local_file_uri("https://example.com/file.png", "kanso-box").has_value());
++    CHECK_FALSE(parse_local_file_uri("file:///tmp/bad%2", "kanso-box").has_value());
++    CHECK_FALSE(parse_local_file_uri("file:///tmp/bad%ZZ.txt", "kanso-box").has_value());
++    CHECK_FALSE(parse_local_file_uri("file:///tmp/nul%00byte.txt", "kanso-box").has_value());
++}
++
++TEST_CASE("Document portal path extraction and host-path reconstruction")
++{
++    const std::string mp = "/run/user/1001/doc";
++
++    // Individual exported file
++    auto ref_file = extract_document_portal_ref("/run/user/1001/doc/abc123/photo.png", mp);
++    REQUIRE(ref_file.has_value());
++    CHECK(ref_file->doc_id == "abc123");
++    CHECK(ref_file->first_segment == "photo.png");
++    CHECK(ref_file->tail.empty());
++    CHECK(resolve_document_portal_host_path("/home/test/Pictures/photo.png", *ref_file) ==
++        "/home/test/Pictures/photo.png");
++
++    // Nested file inside an exported directory
++    auto ref_dir_child = extract_document_portal_ref(
++        "/run/user/1001/doc/dir999/my folder/sub/notes.md", mp);
++    REQUIRE(ref_dir_child.has_value());
++    CHECK(ref_dir_child->doc_id == "dir999");
++    CHECK(ref_dir_child->first_segment == "my folder");
++    CHECK(ref_dir_child->tail == "sub/notes.md");
++    CHECK(resolve_document_portal_host_path("/home/test/my folder", *ref_dir_child) ==
++        "/home/test/my folder/sub/notes.md");
++
++    // by-app/<app_id>/<doc_id>/... form
++    auto ref_by_app = extract_document_portal_ref(
++        "/run/user/1001/doc/by-app/org.telegram.desktop/xyz789/report.pdf", mp);
++    REQUIRE(ref_by_app.has_value());
++    CHECK(ref_by_app->doc_id == "xyz789");
++    CHECK(ref_by_app->first_segment == "report.pdf");
++    CHECK(ref_by_app->tail.empty());
++
++    // Paths outside the portal mountpoint return nullopt
++    CHECK_FALSE(extract_document_portal_ref("/home/test/Downloads/a.txt", mp).has_value());
++    CHECK_FALSE(extract_document_portal_ref("/run/user/1001/doc/abc123", mp).has_value());
++    CHECK_FALSE(extract_document_portal_ref("/run/user/1001/doc2/abc123/a.txt", mp).has_value());
++}
++
++TEST_CASE("Security policy gate blocks pre-drop hover leaks and intra-app rewrites")
++{
++    // Native target: never rewrite
++    CHECK_FALSE(should_rewrite_portal_transfer(true, true, "", ""));
++    CHECK_FALSE(should_rewrite_portal_transfer(false, false, "", ""));
++
++    // Drag hover before explicit drop: NEVER rewrite
++    CHECK_FALSE(should_rewrite_portal_transfer(true, false, "", "org.telegram.desktop"));
++
++    // Drag after explicit drop onto Flatpak: rewrite
++    CHECK(should_rewrite_portal_transfer(true, true, "", "org.telegram.desktop"));
++    CHECK(should_rewrite_portal_transfer(true, true, "com.google.Chrome", "org.telegram.desktop"));
++
++    // Drag within the same Flatpak app: skip rewrite
++    CHECK_FALSE(should_rewrite_portal_transfer(
++        true, true, "org.telegram.desktop", "org.telegram.desktop"));
++
++    // Clipboard paste into focused Flatpak: rewrite
++    CHECK(should_rewrite_portal_transfer(false, false, "", "org.telegram.desktop"));
++}
++
++TEST_CASE("text/uri-list rewriting preserves comments, CRLF, non-file URIs, and deduplicates")
++{
++    const std::string payload =
++        "# dragged from thunar\r\n"
++        "file:///home/test/Downloads/my%20photo.png\r\n"
++        "https://kanso-os.org/docs\r\n"
++        "file:///home/test/already-accessible.txt\r\n"
++        "file:///home/test/Downloads/my%20photo.png\r\n"
++        "file:///home/test/My%20Folder\r\n";
++
++    std::vector<std::string> seen_batch;
++    const std::string out = rewrite_uri_payload(
++        "text/uri-list",
++        payload,
++        "kanso-box",
++        [&] (const std::vector<std::string>& paths) -> std::vector<std::string>
++    {
++        seen_batch = paths;
++        std::vector<std::string> res(paths.size());
++        for (std::size_t i = 0; i < paths.size(); ++i)
++        {
++            if (paths[i] == "/home/test/Downloads/my photo.png")
++            {
++                res[i] = "/run/user/1001/doc/doc1/my photo.png";
++            } else if (paths[i] == "/home/test/My Folder")
++            {
++                res[i] = "/run/user/1001/doc/doc2/My Folder";
++            }
++            // already-accessible.txt stays empty -> preserved verbatim
++        }
++
++        return res;
++    });
++
++    // Deduplicated to 3 unique local paths
++    REQUIRE(seen_batch.size() == 3);
++    CHECK(seen_batch[0] == "/home/test/Downloads/my photo.png");
++    CHECK(seen_batch[1] == "/home/test/already-accessible.txt");
++    CHECK(seen_batch[2] == "/home/test/My Folder");
++
++    const std::string expected =
++        "# dragged from thunar\r\n"
++        "file:///run/user/1001/doc/doc1/my%20photo.png\r\n"
++        "https://kanso-os.org/docs\r\n"
++        "file:///home/test/already-accessible.txt\r\n"
++        "file:///run/user/1001/doc/doc1/my%20photo.png\r\n"
++        "file:///run/user/1001/doc/doc2/My%20Folder\r\n";
++    CHECK(out == expected);
++}
++
++TEST_CASE("x-special/gnome-copied-files preserves copy/cut header and rewrites URIs")
++{
++    const std::string payload =
++        "copy\n"
++        "file:///home/test/Downloads/archive%20%232.tar.gz\n"
++        "file:///home/test/Downloads/readme.md";
++
++    const std::string out = rewrite_uri_payload(
++        "x-special/gnome-copied-files",
++        payload,
++        "kanso-box",
++        [] (const std::vector<std::string>& paths) -> std::vector<std::string>
++    {
++        std::vector<std::string> res(paths.size());
++        for (std::size_t i = 0; i < paths.size(); ++i)
++        {
++            if (paths[i] == "/home/test/Downloads/archive #2.tar.gz")
++            {
++                res[i] = "/run/user/1001/doc/d1/archive #2.tar.gz";
++            } else if (paths[i] == "/home/test/Downloads/readme.md")
++            {
++                res[i] = "/run/user/1001/doc/d2/readme.md";
++            }
++        }
++
++        return res;
++    });
++
++    CHECK(out ==
++        "copy\n"
++        "file:///run/user/1001/doc/d1/archive%20%232.tar.gz\n"
++        "file:///run/user/1001/doc/d2/readme.md");
++}
