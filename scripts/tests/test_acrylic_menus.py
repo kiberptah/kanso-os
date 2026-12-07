@@ -29,6 +29,20 @@ class AcrylicContextMenuTests(unittest.TestCase):
         self.assertIn("xdg->geometry.width", patch)
         self.assertIn("set_clip_region(clip_rect, 0.0f, data.target.scale)", patch)
 
+    def test_wayfire_acrylic_patch_shares_pre_panel_blur_with_docked_popups(self) -> None:
+        patch = (REPO_ROOT / "packages/wayfire/acrylic-kawase.patch").read_text(encoding="utf-8")
+        for symbol in (
+            "copy_prepared_blur_to",
+            "render_with_prepared_blur",
+            "is_edge_panel_blur_node",
+            "are_boxes_flush_adjacent",
+            "find_docked_panel_for_popup",
+            "collect_docked_popups_for_panel_local",
+            "shared_blur_fb",
+            "on_render_pass_end",
+        ):
+            self.assertIn(symbol, patch)
+
     def test_tokens_sync_bar_and_popover_alpha_and_window_outline(self) -> None:
         dark = (REPO_ROOT / "configs/skel/.config/kanso/tokens-dark.css").read_text(encoding="utf-8")
         light = (REPO_ROOT / "configs/skel/.config/kanso/tokens-light.css").read_text(encoding="utf-8")

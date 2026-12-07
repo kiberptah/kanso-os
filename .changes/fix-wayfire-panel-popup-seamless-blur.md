@@ -1,0 +1,1 @@
+Eliminate the visible Acrylic blur seam between edge panels (`sfwbar`) and their flush-docked child `xdg_popup` context menus in Wayfire's `blur` plugin by padding edge-panel blur sample boxes across the pre-panel framebuffer and sharing the panel's single prepared blur texture directly with flush-docked same-layer child popups.

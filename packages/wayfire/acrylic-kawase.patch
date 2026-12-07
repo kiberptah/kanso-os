@@ -1,6 +1,6 @@
 diff -ruN a/metadata/blur.xml b/metadata/blur.xml
---- a/metadata/blur.xml	2026-07-27 04:26:17.000000000 -0400
-+++ b/metadata/blur.xml	2026-12-04 21:41:00.443084780 -0500
+--- a/metadata/blur.xml	2026-07-27 11:26:17.000000000 +0300
++++ b/metadata/blur.xml	2026-12-07 21:41:22.683357014 +0300
 @@ -125,6 +125,40 @@
  			<min>0</min>
  			<max>10</max>
@@ -43,8 +43,8 @@ diff -ruN a/metadata/blur.xml b/metadata/blur.xml
  		<option name="bokeh_offset" type="double">
  			<_short>Bokeh offset</_short>
 diff -ruN a/plugins/blur/blur-base.cpp b/plugins/blur/blur-base.cpp
---- a/plugins/blur/blur-base.cpp	2026-07-27 04:26:17.000000000 -0400
-+++ b/plugins/blur/blur-base.cpp	2026-12-04 21:41:00.443169400 -0500
+--- a/plugins/blur/blur-base.cpp	2026-07-27 11:26:17.000000000 +0300
++++ b/plugins/blur/blur-base.cpp	2026-12-07 21:55:33.250500082 +0300
 @@ -8,6 +8,43 @@
  #include <wayfire/output.hpp>
  #include <wayfire/workspace-set.hpp>
@@ -268,14 +268,14 @@ diff -ruN a/plugins/blur/blur-base.cpp b/plugins/blur/blur-base.cpp
 -    out_box.y     = degrade * int(box.y / degrade);
 -    out_box.width = round_up(box.width, degrade);
 -    out_box.height = round_up(box.height, degrade);
-+    align = std::max(1, align);
-+    box   = wf::clamp(box, bounds);
- 
+-
 -    if (out_box.x + out_box.width < box.x + box.width)
 -    {
 -        out_box.width += degrade;
 -    }
--
++    align = std::max(1, align);
++    box   = wf::clamp(box, bounds);
+ 
 -    if (out_box.y + out_box.height < box.y + box.height)
 -    {
 -        out_box.height += degrade;
@@ -295,7 +295,7 @@ diff -ruN a/plugins/blur/blur-base.cpp b/plugins/blur/blur-base.cpp
  
      return wf::clamp(out_box, bounds);
  }
-@@ -166,11 +304,13 @@
+@@ -166,13 +304,16 @@
      auto source_box =
          source.framebuffer_box_from_geometry_box(source.geometry);
  
@@ -313,8 +313,11 @@ diff -ruN a/plugins/blur/blur-base.cpp b/plugins/blur/blur-base.cpp
 +    int degraded_height = std::max(1, subbox.height / degrade);
      result.allocate({degraded_width, degraded_height});
  
++    GL_CALL(glDisable(GL_SCISSOR_TEST));
      GLuint src_fb = wf::gles::ensure_render_buffer_fb_id(source);
-@@ -182,7 +322,7 @@
+     GLuint dst_fb = wf::gles::ensure_render_buffer_fb_id(result.get_renderbuffer());
+     GL_CALL(glBindFramebuffer(GL_READ_FRAMEBUFFER, src_fb));
+@@ -182,7 +323,7 @@
          subbox.x, subbox.y,
          subbox.x + subbox.width, subbox.y + subbox.height,
          0, 0, degraded_width, degraded_height,
@@ -323,7 +326,54 @@ diff -ruN a/plugins/blur/blur-base.cpp b/plugins/blur/blur-base.cpp
  
      return subbox;
  }
-@@ -283,9 +423,52 @@
+@@ -217,6 +358,46 @@
+     prepared_geometry = wf::from_integer_box(damage_box);
+ }
+ 
++bool wf_blur_base::copy_prepared_blur_to(wf::auxilliary_buffer_t& dst, wf::geometry_t& out_geometry)
++{
++    auto sz = fb[0].get_size();
++    if (!fb[0].get_buffer() || sz.width <= 0 || sz.height <= 0 ||
++        prepared_geometry.width <= 0.0 || prepared_geometry.height <= 0.0)
++    {
++        return false;
++    }
++
++    if (dst.allocate(sz) == wf::buffer_reallocation_result_t::FAILED)
++    {
++        return false;
++    }
++
++    GL_CALL(glDisable(GL_SCISSOR_TEST));
++    GLuint src_fb = wf::gles::ensure_render_buffer_fb_id(fb[0].get_renderbuffer());
++    GLuint dst_fb = wf::gles::ensure_render_buffer_fb_id(dst.get_renderbuffer());
++    GL_CALL(glBindFramebuffer(GL_READ_FRAMEBUFFER, src_fb));
++    GL_CALL(glBindFramebuffer(GL_DRAW_FRAMEBUFFER, dst_fb));
++    GL_CALL(glBlitFramebuffer(
++        0, 0, sz.width, sz.height,
++        0, 0, sz.width, sz.height,
++        GL_COLOR_BUFFER_BIT, GL_NEAREST));
++
++    out_geometry = prepared_geometry;
++    return true;
++}
++
++void wf_blur_base::render_with_prepared_blur(wf::gles_texture_t src_tex, wf::geometry_t src_box,
++    const wf::regionf_t& damage, const wf::render_target_t& background_source_fb,
++    const wf::render_target_t& target_fb, wf::auxilliary_buffer_t& blur_fb,
++    wf::geometry_t blur_geometry)
++{
++    std::swap(fb[0], blur_fb);
++    std::swap(prepared_geometry, blur_geometry);
++    render(src_tex, src_box, damage, background_source_fb, target_fb);
++    std::swap(fb[0], blur_fb);
++    std::swap(prepared_geometry, blur_geometry);
++}
++
+ static wf::pointf_t get_center(wf::geometry_t g)
+ {
+     return {g.x + g.width / 2.0, g.y + g.height / 2.0};
+@@ -283,9 +464,52 @@
      blend_program.uniform1f("alpha_threshold", alpha_threshold_opt);
      blend_program.uniform1f("alpha_exponent", alpha_exponent_opt);
  
@@ -377,14 +427,16 @@ diff -ruN a/plugins/blur/blur-base.cpp b/plugins/blur/blur-base.cpp
      /* Render it to target_fb */
      wf::gles::bind_render_buffer(target_fb);
 diff -ruN a/plugins/blur/blur.cpp b/plugins/blur/blur.cpp
---- a/plugins/blur/blur.cpp	2026-07-27 04:26:17.000000000 -0400
-+++ b/plugins/blur/blur.cpp	2026-12-04 21:42:32.484004335 -0500
-@@ -1,8 +1,15 @@
+--- a/plugins/blur/blur.cpp	2026-07-27 11:26:17.000000000 +0300
++++ b/plugins/blur/blur.cpp	2026-12-07 21:58:42.214195991 +0300
+@@ -1,8 +1,18 @@
  #include <wayfire/per-output-plugin.hpp>
 +#include <algorithm>
 +#include <cmath>
++#include <cstdint>
  #include <memory>
  #include <list>
++#include <utility>
 +#include <vector>
 +#include <wayfire/config/config-manager.hpp>
  #include <wayfire/config/types.hpp>
@@ -392,10 +444,11 @@ diff -ruN a/plugins/blur/blur.cpp b/plugins/blur/blur.cpp
  #include <wayfire/plugin.hpp>
 +#include <wayfire/toplevel-view.hpp>
 +#include <wayfire/toplevel.hpp>
++#include <wayfire/view-helpers.hpp>
  #include <wayfire/view.hpp>
  #include <wayfire/matcher.hpp>
  #include <wayfire/output.hpp>
-@@ -43,6 +50,14 @@
+@@ -43,6 +53,36 @@
  {
  namespace scene
  {
@@ -407,10 +460,32 @@ diff -ruN a/plugins/blur/blur.cpp b/plugins/blur/blur.cpp
 +    return nodes;
 +}
 +
++struct active_render_pass_state_t
++{
++    std::vector<std::pair<const wf::render_pass_t*, uint64_t>> stack;
++    uint64_t next_pass_id = 0;
++
++    uint64_t current_pass_id(const wf::render_pass_t *pass) const
++    {
++        if (!pass || stack.empty() || stack.back().first != pass)
++        {
++            return 0;
++        }
++
++        return stack.back().second;
++    }
++};
++
++static active_render_pass_state_t& get_active_render_pass_state()
++{
++    static active_render_pass_state_t state;
++    return state;
++}
++
  class blur_node_t : public transformer_base_node_t
  {
    public:
-@@ -50,6 +65,13 @@
+@@ -50,6 +90,43 @@
      blur_node_t(blur_algorithm_provider provider) : transformer_base_node_t(false)
      {
          this->provider = provider;
@@ -419,12 +494,42 @@ diff -ruN a/plugins/blur/blur.cpp b/plugins/blur/blur.cpp
 +
 +    ~blur_node_t() override
 +    {
++        clear_shared_blur(true);
 +        auto& nodes = get_active_blur_nodes();
 +        nodes.erase(std::remove(nodes.begin(), nodes.end(), this), nodes.end());
++    }
++
++    // Shared pre-panel blur state so a panel and its flush-docked child xdg_popup(s)
++    // sample the exact same blurred backdrop with zero color or kernel discontinuity.
++    wf::auxilliary_buffer_t shared_blur_fb;
++    wf::geometry_t shared_blur_geometry{0, 0, 0, 0};
++    uint64_t shared_blur_pass_id = 0;
++    wlr_buffer *shared_target_buffer = nullptr;
++    wf::dimensions_t shared_target_size{0, 0};
++    wl_output_transform shared_target_transform = WL_OUTPUT_TRANSFORM_NORMAL;
++    std::optional<wf::geometry_t> shared_target_subbuffer;
++    float shared_target_scale = 1.0f;
++
++    void clear_shared_blur(bool release_buffer)
++    {
++        shared_blur_pass_id = 0;
++        shared_blur_geometry = {0, 0, 0, 0};
++        shared_target_buffer = nullptr;
++        shared_target_size = {0, 0};
++        shared_target_transform = WL_OUTPUT_TRANSFORM_NORMAL;
++        shared_target_subbuffer.reset();
++        shared_target_scale = 1.0f;
++        if (release_buffer && shared_blur_fb.get_buffer())
++        {
++            wf::gles::run_in_context_if_gles([&]
++            {
++                shared_blur_fb.free();
++            });
++        }
      }
  
      std::string stringify() const override
-@@ -90,39 +112,319 @@
+@@ -90,39 +167,537 @@
      }
  };
  
@@ -713,9 +818,227 @@ diff -ruN a/plugins/blur/blur.cpp b/plugins/blur/blur.cpp
 +    return true;
 +}
 +
++static wf::geometry_t get_xdg_popup_frame_local(blur_node_t *node)
++{
++    wf::geometry_t frame = node ? node->get_bounding_box() : wf::geometry_t{0, 0, 0, 0};
++    if (!node)
++    {
++        return frame;
++    }
++
++    auto view = wf::node_to_view(node);
++    auto *surf = view ? view->get_wlr_surface() : nullptr;
++    auto *popup = surf ? wlr_xdg_popup_try_from_wlr_surface(surf) : nullptr;
++    if (!popup || !popup->base)
++    {
++        return frame;
++    }
++
++    auto *xdg = popup->base;
++    auto surf_root = view->get_surface_root_node();
++    wf::geometry_t surf_bbox = surf_root
++        ? surf_root->get_bounding_box() : wf::geometry_t{0, 0, 0, 0};
++    if (xdg->geometry.width > 0 && xdg->geometry.height > 0 &&
++        surf_bbox.width > 0.0 && surf_bbox.height > 0.0)
++    {
++        const double gx = std::clamp(static_cast<double>(xdg->geometry.x), 0.0, surf_bbox.width);
++        const double gy = std::clamp(static_cast<double>(xdg->geometry.y), 0.0, surf_bbox.height);
++        const double gw = std::min(static_cast<double>(xdg->geometry.width), surf_bbox.width - gx);
++        const double gh = std::min(static_cast<double>(xdg->geometry.height), surf_bbox.height - gy);
++        if (gw > 0.0 && gh > 0.0)
++        {
++            frame = {surf_bbox.x + gx, surf_bbox.y + gy, gw, gh};
++        }
++    }
++
++    return frame;
++}
++
++static bool is_edge_panel_blur_node(blur_node_t *node)
++{
++    if (!node)
++    {
++        return false;
++    }
++
++    auto view = wf::node_to_view(node);
++    if (!view || view->role != wf::VIEW_ROLE_DESKTOP_ENVIRONMENT)
++    {
++        return false;
++    }
++
++    auto *surf = view->get_wlr_surface();
++    auto *lsurf = surf ? wlr_layer_surface_v1_try_from_wlr_surface(surf) : nullptr;
++    if (!lsurf)
++    {
++        return false;
++    }
++
++    const bool above_workspace =
++        lsurf->current.layer == ZWLR_LAYER_SHELL_V1_LAYER_TOP ||
++        lsurf->current.layer == ZWLR_LAYER_SHELL_V1_LAYER_OVERLAY;
++    return above_workspace && lsurf->current.exclusive_zone > 0;
++}
++
++static bool are_boxes_flush_adjacent(const wf::geometry_t& a, const wf::geometry_t& b)
++{
++    if (a.width <= 0.0 || a.height <= 0.0 || b.width <= 0.0 || b.height <= 0.0)
++    {
++        return false;
++    }
++
++    constexpr double eps = 1.5;
++    const double ax1 = a.x, ay1 = a.y, ax2 = a.x + a.width, ay2 = a.y + a.height;
++    const double bx1 = b.x, by1 = b.y, bx2 = b.x + b.width, by2 = b.y + b.height;
++
++    const double overlap_x = std::min(ax2, bx2) - std::max(ax1, bx1);
++    const double overlap_y = std::min(ay2, by2) - std::max(ay1, by1);
++
++    const bool touch_h = (std::abs(ax2 - bx1) <= eps || std::abs(bx2 - ax1) <= eps) && overlap_y > 0.5;
++    const bool touch_v = (std::abs(ay2 - by1) <= eps || std::abs(by2 - ay1) <= eps) && overlap_x > 0.5;
++    return touch_h || touch_v;
++}
++
++static blur_node_t *find_docked_panel_for_popup(blur_node_t *popup_node,
++    wf::geometry_t *out_popup_global = nullptr, wf::geometry_t *out_panel_global = nullptr)
++{
++    if (!popup_node)
++    {
++        return nullptr;
++    }
++
++    auto view = wf::node_to_view(popup_node);
++    if (!view)
++    {
++        return nullptr;
++    }
++
++    auto *surf = view->get_wlr_surface();
++    auto *popup = surf ? wlr_xdg_popup_try_from_wlr_surface(surf) : nullptr;
++    if (!popup || !popup->parent)
++    {
++        return nullptr;
++    }
++
++    auto popup_layer = wf::get_view_layer(view);
++    if (!popup_layer)
++    {
++        return nullptr;
++    }
++
++    wf::pointf_t pop_off{0.0, 0.0};
++    bool pop_non_translational = false;
++    if (!map_blur_node_to_root(popup_node, pop_off, pop_non_translational) || pop_non_translational)
++    {
++        return nullptr;
++    }
++
++    wf::geometry_t pop_local = get_xdg_popup_frame_local(popup_node);
++    wf::geometry_t pop_global = {
++        pop_local.x + pop_off.x,
++        pop_local.y + pop_off.y,
++        pop_local.width,
++        pop_local.height,
++    };
++
++    for (auto *cand : get_active_blur_nodes())
++    {
++        if (cand == popup_node)
++        {
++            continue;
++        }
++
++        auto cview = wf::node_to_view(cand);
++        if (!cview || cview->role != wf::VIEW_ROLE_DESKTOP_ENVIRONMENT)
++        {
++            continue;
++        }
++
++        if (cview->get_wlr_surface() != popup->parent)
++        {
++            continue;
++        }
++
++        // Only share pre-panel blur when panel and popup reside in the exact same
++        // scene layer (TOP/OVERLAY) so no WORKSPACE window can ever sit between them.
++        auto cand_layer = wf::get_view_layer(cview);
++        if (!cand_layer || *cand_layer != *popup_layer)
++        {
++            continue;
++        }
++
++        wf::pointf_t pan_off{0.0, 0.0};
++        bool pan_non_translational = false;
++        if (!map_blur_node_to_root(cand, pan_off, pan_non_translational) || pan_non_translational)
++        {
++            continue;
++        }
++
++        wf::geometry_t pan_local = cand->get_bounding_box();
++        wf::geometry_t pan_global = {
++            pan_local.x + pan_off.x,
++            pan_local.y + pan_off.y,
++            pan_local.width,
++            pan_local.height,
++        };
++
++        if (!are_boxes_flush_adjacent(pop_global, pan_global))
++        {
++            continue;
++        }
++
++        if (out_popup_global)
++        {
++            *out_popup_global = pop_global;
++        }
++
++        if (out_panel_global)
++        {
++            *out_panel_global = pan_global;
++        }
++
++        return cand;
++    }
++
++    return nullptr;
++}
++
++static std::vector<wf::geometry_t> collect_docked_popups_for_panel_local(
++    blur_node_t *panel_node, const wf::pointf_t& panel_offset)
++{
++    std::vector<wf::geometry_t> result;
++    if (!panel_node)
++    {
++        return result;
++    }
++
++    for (auto *cand : get_active_blur_nodes())
++    {
++        if (cand == panel_node)
++        {
++            continue;
++        }
++
++        wf::geometry_t pop_global{0, 0, 0, 0};
++        if (find_docked_panel_for_popup(cand, &pop_global) == panel_node)
++        {
++            result.push_back(wf::geometry_t{
++                pop_global.x - panel_offset.x,
++                pop_global.y - panel_offset.y,
++                pop_global.width,
++                pop_global.height,
++            });
++        }
++    }
++
++    return result;
++}
++
  class blur_render_instance_t : public transformer_render_instance_t<blur_node_t>
  {
      blur_node_t::saved_pixels_t *saved_pixels = nullptr;
++    wf::regionf_t blur_sample_region;
++    bool panel_share_blur = false;
  
    public:
      using transformer_render_instance_t::transformer_render_instance_t;
@@ -761,7 +1084,7 @@ diff -ruN a/plugins/blur/blur.cpp b/plugins/blur/blur.cpp
          }
  
          return damage;
-@@ -133,6 +435,7 @@
+@@ -133,6 +708,7 @@
      {
          const int padding = calculate_damage_padding(target, self->provider()->calculate_blur_radius());
          auto bbox = self->get_bounding_box();
@@ -769,7 +1092,7 @@ diff -ruN a/plugins/blur/blur.cpp b/plugins/blur/blur.cpp
  
          // In order to render a part of the blurred background, we need to sample
          // from area which is larger than the damaged area. However, the edges
-@@ -144,18 +447,27 @@
+@@ -144,18 +720,27 @@
          // were never damaged.
          auto padded_region = damage & bbox;
  
@@ -803,7 +1126,84 @@ diff -ruN a/plugins/blur/blur.cpp b/plugins/blur/blur.cpp
              return;
          }
  
-@@ -217,12 +529,156 @@
+@@ -170,18 +755,73 @@
+         // Actual region which will be repainted by this render instance.
+         wf::regionf_t we_repaint = padded_region;
+ 
++        this->blur_sample_region.clear();
++        this->panel_share_blur = false;
++
++        wf::regionf_t save_and_damage_region = padded_region;
++
++        // For edge panels (and any panel with a flush-docked child xdg_popup), expand
++        // the blur sample box by the full Kawase blur radius across the pre-panel
++        // framebuffer (and union any repainting flush-docked child popup). This gives
++        // edge panels true frosted-glass continuity across thickness changes and lets
++        // flush-docked taskbar menus share the exact same pre-panel blur texture.
++        wf::pointf_t pan_off{0.0, 0.0};
++        bool pan_non_translational = false;
++        const bool is_mapped_panel =
++            map_blur_node_to_root(self.get(), pan_off, pan_non_translational) && !pan_non_translational;
++        std::vector<wf::geometry_t> docked_popups_local;
++        if (is_mapped_panel)
++        {
++            docked_popups_local = collect_docked_popups_for_panel_local(self.get(), pan_off);
++        }
++
++        const bool use_panel_sample_box = is_mapped_panel &&
++            (is_edge_panel_blur_node(self.get()) || !docked_popups_local.empty());
++        if (use_panel_sample_box)
++        {
++            self->shared_blur_pass_id = 0;
++
++            wf::regionf_t sample_region = we_repaint;
++            bool has_repainting_popup = false;
++            for (const auto& pop_local : docked_popups_local)
++            {
++                wf::regionf_t pop_on_target = wf::regionf_t{pop_local} & target.geometry;
++                if (!(damage & pop_on_target).empty())
++                {
++                    sample_region |= pop_on_target;
++                    has_repainting_popup = true;
++                }
++            }
++
++            sample_region.expand_edges(padding);
++            sample_region &= target.geometry;
++
++            if (!sample_region.empty())
++            {
++                const int align_pad = calculate_damage_padding(target, self->provider()->get_alignment());
++                wf::regionf_t sample_extents{geometry_from_pixman_box(sample_region.get_extents())};
++                sample_extents.expand_edges(align_pad);
++                sample_extents &= target.geometry;
++
++                this->blur_sample_region = sample_region;
++                this->panel_share_blur = has_repainting_popup;
++                save_and_damage_region |= sample_extents;
++            }
++        }
++
+         this->saved_pixels   = self->acquire_saved_pixel_buffer();
+         saved_pixels->region =
+-            target.framebuffer_region_from_geometry_region(padded_region) ^
++            target.framebuffer_region_from_geometry_region(save_and_damage_region) ^
+             target.framebuffer_region_from_geometry_region(damage);
+ 
+-        // Nodes below should re-render the padded areas so that we can sample from them
+-        damage |= padded_region;
++        // Nodes below should re-render the padded/sampled areas so that we can sample from them
++        damage |= save_and_damage_region;
+ 
+         saved_pixels->pixels.allocate(target.get_size());
+ 
+         wf::gles::run_in_context_if_gles([&]
+         {
++            GL_CALL(glDisable(GL_SCISSOR_TEST));
+             GLuint target_fb = wf::gles::ensure_render_buffer_fb_id(target);
+ 
+             wf::gles::bind_render_buffer(saved_pixels->pixels.get_renderbuffer());
+@@ -217,14 +857,228 @@
              auto tex = wf::gles_texture_t{contents};
              if (!data.damage.empty())
              {
@@ -831,7 +1231,59 @@ diff -ruN a/plugins/blur/blur.cpp b/plugins/blur/blur.cpp
 +                    OpenGL::clear_cached();
 +                } else
 +                {
-+                    self->provider()->prepare_blur(data.target, translucent_damage);
++                    blur_node_t *shared_panel = nullptr;
++                    const uint64_t cur_pass_id =
++                        get_active_render_pass_state().current_pass_id(data.pass);
++                    if (cur_pass_id != 0)
++                    {
++                        if (auto *parent_panel = find_docked_panel_for_popup(self.get()))
++                        {
++                            if (parent_panel->shared_blur_pass_id == cur_pass_id &&
++                                parent_panel->shared_blur_fb.get_buffer() &&
++                                parent_panel->shared_target_buffer == data.target.get_buffer() &&
++                                parent_panel->shared_target_size == data.target.get_size() &&
++                                parent_panel->shared_target_transform == data.target.wl_transform &&
++                                parent_panel->shared_target_subbuffer == data.target.subbuffer &&
++                                std::abs(parent_panel->shared_target_scale - data.target.scale) < 1e-4f)
++                            {
++                                auto fb_extents = data.target.framebuffer_box_from_geometry_box(
++                                    geometry_from_pixman_box(translucent_damage.get_extents()));
++                                const auto& sb = parent_panel->shared_blur_geometry;
++                                if (fb_extents.x >= sb.x - 0.5 &&
++                                    fb_extents.y >= sb.y - 0.5 &&
++                                    (fb_extents.x + fb_extents.width) <= (sb.x + sb.width + 0.5) &&
++                                    (fb_extents.y + fb_extents.height) <= (sb.y + sb.height + 0.5))
++                                {
++                                    shared_panel = parent_panel;
++                                }
++                            }
++                        }
++                    }
++
++                    if (!shared_panel)
++                    {
++                        const wf::regionf_t& prepare_region =
++                            !this->blur_sample_region.empty() ? this->blur_sample_region : translucent_damage;
++                        self->provider()->prepare_blur(data.target, prepare_region);
++
++                        if (this->panel_share_blur && cur_pass_id != 0)
++                        {
++                            wf::geometry_t copied_geom{0, 0, 0, 0};
++                            if (self->provider()->copy_prepared_blur_to(self->shared_blur_fb, copied_geom))
++                            {
++                                self->shared_blur_geometry = copied_geom;
++                                self->shared_blur_pass_id = cur_pass_id;
++                                self->shared_target_buffer = data.target.get_buffer();
++                                self->shared_target_size = data.target.get_size();
++                                self->shared_target_transform = data.target.wl_transform;
++                                self->shared_target_subbuffer = data.target.subbuffer;
++                                self->shared_target_scale = data.target.scale;
++                            }
++                        } else if (self->shared_blur_fb.get_buffer())
++                        {
++                            self->clear_shared_blur(true);
++                        }
++                    }
 +
 +                    // Exclude drop-shadow regions (both pixdecor SSD shadows and CSD shadows outside
 +                    // xdg_surface geometry) from blur and Acrylic noise grain.
@@ -945,25 +1397,45 @@ diff -ruN a/plugins/blur/blur.cpp b/plugins/blur/blur.cpp
 +                                    const double gh = std::min(static_cast<double>(xdg->geometry.height), surf_bbox.height - gy);
 +                                    if (gw > 0.0 && gh > 0.0)
 +                                    {
-+                                        wf::geometry_t clip_rect = {
-+                                            render_geometry.x + gx * sx,
-+                                            render_geometry.y + gy * sy,
-+                                            gw * sx,
-+                                            gh * sy,
-+                                        };
-+                                        self->provider()->set_clip_region(clip_rect, 0.0f, data.target.scale);
++                                        const bool has_margin =
++                                            gx > 0.5 || gy > 0.5 ||
++                                            (gw < surf_bbox.width - 0.5) ||
++                                            (gh < surf_bbox.height - 0.5);
++                                        if (has_margin)
++                                        {
++                                            wf::geometry_t clip_rect = {
++                                                render_geometry.x + gx * sx,
++                                                render_geometry.y + gy * sy,
++                                                gw * sx,
++                                                gh * sy,
++                                            };
++                                            self->provider()->set_clip_region(clip_rect, 0.0f, data.target.scale);
++                                        }
 +                                    }
 +                                }
 +                            }
 +                        }
 +                    }
 +
-+                    self->provider()->render(tex, render_geometry, data.damage, data.target, data.target);
++                    if (shared_panel)
++                    {
++                        self->provider()->render_with_prepared_blur(tex, render_geometry, data.damage,
++                            data.target, data.target, shared_panel->shared_blur_fb,
++                            shared_panel->shared_blur_geometry);
++                    } else
++                    {
++                        self->provider()->render(tex, render_geometry, data.damage, data.target, data.target);
++                    }
 +                }
              }
  
++            this->blur_sample_region.clear();
++            this->panel_share_blur = false;
++
              GL_CALL(glDisable(GL_SCISSOR_TEST));
-@@ -253,6 +709,31 @@
+ 
+             GLuint saved_fb = wf::gles::ensure_render_buffer_fb_id(saved_pixels->pixels.get_renderbuffer());
+@@ -253,6 +1107,31 @@
          });
      }
  
@@ -995,7 +1467,7 @@ diff -ruN a/plugins/blur/blur.cpp b/plugins/blur/blur.cpp
      direct_scanout try_scanout(wf::output_t *output) override
      {
          // Enable direct scanout if it is possible
-@@ -275,22 +756,80 @@
+@@ -275,22 +1154,148 @@
  
  class wayfire_blur : public wf::plugin_interface_t
  {
@@ -1011,6 +1483,14 @@ diff -ruN a/plugins/blur/blur.cpp b/plugins/blur/blur.cpp
      on_render_pass_begin = [=] (wf::render_pass_begin_signal *ev)
      {
 -        if (!provider)
++        auto& pass_state = wf::scene::get_active_render_pass_state();
++        pass_state.next_pass_id++;
++        if (pass_state.next_pass_id == 0)
++        {
++            pass_state.next_pass_id = 1;
++        }
++        pass_state.stack.emplace_back(&ev->pass, pass_state.next_pass_id);
++
 +        if (!provider || ev->damage.empty())
          {
              return;
@@ -1080,14 +1560,91 @@ diff -ruN a/plugins/blur/blur.cpp b/plugins/blur/blur.cpp
 +        expanded.expand_edges(padding);
 +        expanded &= blur_regions;
 +        ev->damage |= expanded;
++
++        // Keep flush-docked panel popups and their adjacent panel seam strip in lockstep:
++        // whenever damage reaches a docked popup (or within blur radius of it), repaint the
++        // whole docked popup and the adjacent panel strip in the same render pass so the
++        // parent panel can compute one unified pre-panel blur texture shared by both.
++        wf::regionf_t docked_sync_damage;
++        for (auto *node : wf::scene::get_active_blur_nodes())
++        {
++            wf::geometry_t pop_global{0, 0, 0, 0};
++            wf::geometry_t pan_global{0, 0, 0, 0};
++            if (!wf::scene::find_docked_panel_for_popup(node, &pop_global, &pan_global))
++            {
++                continue;
++            }
++
++            wf::regionf_t pop_on_target = wf::regionf_t{pop_global} & target.geometry;
++            if (pop_on_target.empty())
++            {
++                continue;
++            }
++
++            wf::regionf_t expanded_check = ev->damage;
++            expanded_check.expand_edges(padding);
++            if ((expanded_check & pop_on_target).empty())
++            {
++                continue;
++            }
++
++            docked_sync_damage |= pop_on_target;
++
++            wf::regionf_t seam_strip{pop_global};
++            seam_strip.expand_edges(padding);
++            seam_strip &= wf::regionf_t{pan_global};
++            seam_strip &= target.geometry;
++            docked_sync_damage |= seam_strip;
++        }
++
++        ev->damage |= docked_sync_damage;
 +        ev->damage &= target.geometry;
++    };
++
++    wf::signal::connection_t<wf::render_pass_end_signal>
++    on_render_pass_end = [=] (wf::render_pass_end_signal *ev)
++    {
++        auto& pass_state = wf::scene::get_active_render_pass_state();
++        for (auto it = pass_state.stack.rbegin(); it != pass_state.stack.rend(); ++it)
++        {
++            if (it->first == &ev->pass)
++            {
++                const uint64_t ended_id = it->second;
++                pass_state.stack.erase(std::next(it).base());
++                for (auto *node : wf::scene::get_active_blur_nodes())
++                {
++                    if (node->shared_blur_pass_id == ended_id)
++                    {
++                        node->shared_blur_pass_id = 0;
++                    }
++                }
++                break;
++            }
++        }
      };
  
    public:
+@@ -353,6 +1358,7 @@
+         }
+ 
+         wf::get_core().connect(&on_render_pass_begin);
++        wf::get_core().connect(&on_render_pass_end);
+         blur_method_changed = [=] ()
+         {
+             blur_algorithm = create_blur_from_name(method_opt);
+@@ -398,6 +1404,8 @@
+ 
+     void fini() override
+     {
++        auto& pass_state = wf::scene::get_active_render_pass_state();
++        pass_state.stack.clear();
+         remove_transformers();
+         wf::get_core().bindings->rem_binding(&button_toggle);
+ 
 diff -ruN a/plugins/blur/blur.hpp b/plugins/blur/blur.hpp
---- a/plugins/blur/blur.hpp	2026-07-27 04:26:17.000000000 -0400
-+++ b/plugins/blur/blur.hpp	2026-12-04 21:41:00.443342931 -0500
-@@ -132,6 +132,14 @@
+--- a/plugins/blur/blur.hpp	2026-07-27 11:26:17.000000000 +0300
++++ b/plugins/blur/blur.hpp	2026-12-07 21:55:33.247500072 +0300
+@@ -132,6 +132,30 @@
      virtual ~wf_blur_base();
  
      virtual int calculate_blur_radius();
@@ -1099,12 +1656,28 @@ diff -ruN a/plugins/blur/blur.hpp b/plugins/blur/blur.hpp
 +     */
 +    void set_clip_region(wf::geometry_t rect, float corner_radius, float scale);
 +    void clear_clip_region();
++
++    /**
++     * Snapshot the most recently prepared blurred background texture and its
++     * framebuffer-space geometry so a flush-docked child surface rendered later
++     * in the same pass can sample the exact same pre-panel blur.
++     */
++    bool copy_prepared_blur_to(wf::auxilliary_buffer_t& dst, wf::geometry_t& out_geometry);
++
++    /**
++     * Render a view using a previously snapshotted blurred background texture
++     * instead of the algorithm's current internal @fb[0].
++     */
++    void render_with_prepared_blur(wf::gles_texture_t src_tex, wf::geometry_t src_box,
++        const wf::regionf_t& damage, const wf::render_target_t& background_source_fb,
++        const wf::render_target_t& target_fb, wf::auxilliary_buffer_t& blur_fb,
++        wf::geometry_t blur_geometry);
  
      /**
       * Calculate the blurred background region.
 diff -ruN a/plugins/blur/kawase.cpp b/plugins/blur/kawase.cpp
---- a/plugins/blur/kawase.cpp	2026-07-27 04:26:17.000000000 -0400
-+++ b/plugins/blur/kawase.cpp	2026-12-04 21:41:00.443391592 -0500
+--- a/plugins/blur/kawase.cpp	2026-07-27 11:26:17.000000000 +0300
++++ b/plugins/blur/kawase.cpp	2026-12-07 21:41:22.684299604 +0300
 @@ -1,4 +1,5 @@
  #include "blur.hpp"
 +#include <algorithm>
@@ -1174,8 +1747,8 @@ diff -ruN a/plugins/blur/kawase.cpp b/plugins/blur/kawase.cpp
  };
  
 diff -ruN a/plugins/blur/meson.build b/plugins/blur/meson.build
---- a/plugins/blur/meson.build	2026-07-27 04:26:17.000000000 -0400
-+++ b/plugins/blur/meson.build	2026-12-04 21:41:00.443429502 -0500
+--- a/plugins/blur/meson.build	2026-07-27 11:26:17.000000000 +0300
++++ b/plugins/blur/meson.build	2026-12-07 21:41:22.684386372 +0300
 @@ -9,5 +9,5 @@
  blur = shared_module('blur', ['blur.cpp'],
       link_with: blur_base,
