@@ -1,0 +1,1 @@
+- **feat(desktop):** Match Thunar notebook tab height (`26px` tab / `27px` header bar) to the height of Places/Devices/Network sidebar rows (`27px`) in `configs/skel/.config/gtk-3.0/gtk.css` (`kanso-desktop-config` `0.1.0-119`).

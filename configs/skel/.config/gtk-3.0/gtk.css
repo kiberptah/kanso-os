@@ -180,6 +180,40 @@ scrolledwindow > viewport {
     border-color: @kanso_border;
 }
 
+/* Match Thunar tab height (26px tab / 27px bar) to Places/Devices/Network sidebar rows (27px) */
+.thunar notebook > header.top {
+    padding: 0;
+}
+
+.thunar notebook > header.top > tabs {
+    margin: 0;
+}
+
+.thunar notebook > header > tabs > tab {
+    min-height: 26px;
+    padding: 0 8px;
+}
+
+.thunar notebook > header > tabs > tab.reorderable-page {
+    margin: 0 2px;
+    border-radius: 6px;
+}
+
+.thunar notebook > header > tabs > tab button.flat {
+    min-height: 20px;
+    min-width: 20px;
+    border: 0;
+    margin-top: 3px;
+    margin-bottom: 3px;
+    padding: 0;
+}
+
+.thunar notebook > header > tabs > arrow {
+    min-height: 26px;
+    padding-top: 0;
+    padding-bottom: 0;
+}
+
 .thunar .split-view-inactive-pane .view {
     background-color: alpha(@kanso_bg, 0.35);
 }
