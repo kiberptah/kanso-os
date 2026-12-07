@@ -337,6 +337,13 @@ class TestKansoThemeToggle(unittest.TestCase):
             "last-window-maximized": ("bool", "false"),
             "last-separator-position": ("int", "179"),
             "last-location-bar": ("string", "ThunarLocationButtons"),
+            "last-toolbar-items": (
+                "string",
+                "menu:0,open-home:1,back:1,forward:1,open-parent:0,new-tab:0,new-window:0,"
+                "toggle-split-view:0,undo:0,redo:0,zoom-out:0,zoom-in:0,zoom-reset:0,"
+                "view-as-icons:0,view-as-detailed-list:0,view-as-compact-list:0,view-switcher:0,"
+                "location-bar:1,reload:0,search:1,image-preview:1",
+            ),
             "last-sort-column": ("string", "THUNAR_COLUMN_NAME"),
             "last-sort-order": ("string", "GTK_SORT_ASCENDING"),
             "last-image-preview-visible": ("bool", "true"),

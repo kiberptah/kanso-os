@@ -1,0 +1,1 @@
+- **feat(desktop):** Customize Thunar's default toolbar (`last-toolbar-items` in `thunar.xml`) to hide the open-parent folder button (`open-parent:0`) and place the Home button (`open-home:1`) to the left of Back/Forward (`kanso-desktop-config` `0.1.0-114`).
