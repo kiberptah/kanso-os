@@ -41,6 +41,7 @@ class AcrylicContextMenuTests(unittest.TestCase):
             "collect_docked_popups_for_panel_local",
             "shared_blur_fb",
             "on_render_pass_end",
+            "sfwbar-preview",
         ):
             self.assertIn(symbol, patch)
 
@@ -97,6 +98,20 @@ class AcrylicContextMenuTests(unittest.TestCase):
         pkgbuild = (REPO_ROOT / "packages/sfwbar/PKGBUILD").read_text(encoding="utf-8")
         self.assertIn("'docked-bar-menus.patch'", pkgbuild)
         self.assertIn('patch -Np1 -i "${srcdir}/docked-bar-menus.patch"', pkgbuild)
+        self.assertIn("'docked-window-previews.patch'", pkgbuild)
+        self.assertIn('patch -Np1 -i "${srcdir}/docked-window-previews.patch"', pkgbuild)
+
+        preview_patch = (
+            REPO_ROOT / "packages/sfwbar/docked-window-previews.patch"
+        ).read_text(encoding="utf-8")
+        for symbol in (
+            "winpreview_set_docked_classes",
+            "winpreview_update_bar_gap",
+            "winpreview_clear_bar_gap",
+            "bar_set_outline_gap",
+            "bar_clear_outline_gap",
+        ):
+            self.assertIn(symbol, preview_patch)
 
         patch = (REPO_ROOT / "packages/sfwbar/docked-bar-menus.patch").read_text(encoding="utf-8")
         for symbol in (
@@ -134,6 +149,14 @@ class AcrylicContextMenuTests(unittest.TestCase):
         ):
             self.assertIn(
                 f"menu.bar-docked.{edge},\nmenu#taskbar_menu.bar-docked.{edge} {{\n"
+                f"  {border_none}\n"
+                f"  border-radius: {radius};\n"
+                f"  box-shadow: {bevel};\n"
+                f"}}",
+                sfwbar,
+            )
+            self.assertIn(
+                f"window#taskbar_preview.bar-docked.{edge} {{\n"
                 f"  {border_none}\n"
                 f"  border-radius: {radius};\n"
                 f"  box-shadow: {bevel};\n"
@@ -213,6 +236,55 @@ class AcrylicContextMenuTests(unittest.TestCase):
         self.assertIn("NVD_BACKEND=direct", script)
         self.assertIn('pref("media.hardware-video-decoding.enabled", false);', script)
         self.assertNotIn("media.hardware-video-decoding-vulkan.force-enabled", script)
+
+    def test_volume_widget_removes_hover_tooltip_and_uses_protruding_scroll_osd(self) -> None:
+        pkgbuild = (REPO_ROOT / "packages/sfwbar/PKGBUILD").read_text(encoding="utf-8")
+        self.assertIn("'volume-scroll-osd.patch'", pkgbuild)
+        self.assertIn('patch -Np1 -i "${srcdir}/volume-scroll-osd.patch"', pkgbuild)
+
+        patch = (REPO_ROOT / "packages/sfwbar/volume-scroll-osd.patch").read_text(encoding="utf-8")
+        for symbol in (
+            "bar_volume_osd_show",
+            "bar_volume_osd_hide",
+            "bar_volume_osd_hide_for_bar",
+            "bar_set_outline_gap",
+            "bar_clear_outline_gap",
+            "sfwbar-volume-osd",
+            "bar_is_audio_widget",
+        ):
+            self.assertIn(symbol, patch)
+
+        sfwbar = (REPO_ROOT / "configs/skel/.config/sfwbar/sfwbar.config").read_text(
+            encoding="utf-8"
+        )
+        audio_block = sfwbar.split('class = "audio_btn"', 1)[1].split("\n  }", 1)[0]
+        self.assertNotIn("tooltip =", audio_block)
+        self.assertIn('action[ScrollUp] = VolumeCtl("sink-volume-clamped +5")', audio_block)
+        self.assertIn('action[ScrollDown] = VolumeCtl("sink-volume-clamped -5")', audio_block)
+
+        self.assertIn(
+            "box#volume_osd {\n"
+            "  background-color: @kanso_bg_bar;\n"
+            "  border: 1px solid @kanso_border;\n"
+            "  margin: 0px;\n"
+            "  padding: 5px 10px;\n"
+            "}",
+            sfwbar,
+        )
+        for edge, border_none, radius, bevel in (
+            ("edge-bottom", "border-bottom: none;", "9px 9px 0px 0px", "inset 0 2px 0 @kanso_top_bevel"),
+            ("edge-top", "border-top: none;", "0px 0px 9px 9px", "inset 0 -2px 0 @kanso_top_bevel"),
+            ("edge-left", "border-left: none;", "0px 9px 9px 0px", "inset -2px 0 0 @kanso_top_bevel"),
+            ("edge-right", "border-right: none;", "9px 0px 0px 9px", "inset 2px 0 0 @kanso_top_bevel"),
+        ):
+            self.assertIn(
+                f"box#volume_osd.{edge} {{\n"
+                f"  {border_none}\n"
+                f"  border-radius: {radius};\n"
+                f"  box-shadow: {bevel};\n"
+                f"}}",
+                sfwbar,
+            )
 
 
 if __name__ == "__main__":

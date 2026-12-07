@@ -76,12 +76,19 @@
 #     enable scroll events on wrapped GtkButton widgets (including smooth
 #     scroll fallback), and add 0..100%-clamped integer VolumeCtl stepping in
 #     pulsectl.so
+#   - docked-window-previews.patch: apply .bar-docked / .edge-* classes to
+#     flush-docked window preview popups and drive a live taskbar outline gap
+#     across show, resize, scroll-shift, and hide/unmap events
+#   - volume-scroll-osd.patch: spawn a compact, click-through gtk-layer-shell
+#     volume percentage OSD (e.g. 50%) protruding seamlessly from the taskbar
+#     border (with live Cairo outline gap) when volume is adjusted via
+#     mousewheel scroll on the audio widget
 # Note: Rework/drop window-previews.patch (and taskbar-dnd.patch) if upstream sfwbar
 # implements native live hover previews / Wayland live drag-reordering.
 
 pkgname=sfwbar
 pkgver=1.0_beta17
-pkgrel=1.58
+pkgrel=1.60
 pkgdesc='S* Floating Window taskBar with Kanso OS live drag-reorder, hover window previews, and pinned apps'
 arch=('x86_64')
 url='https://github.com/LBCrion/sfwbar'
@@ -137,6 +144,8 @@ source=(
   'docked-bar-menus.patch'
   'taskbar-workspace-order.patch'
   'audio-widget-control.patch'
+  'docked-window-previews.patch'
+  'volume-scroll-osd.patch'
 )
 sha256sums=(
   'a4915bc7dd0873c45d0d6b01b070e39a91fd16cfadf730d6a9e48db68a8cd09e'
@@ -164,6 +173,8 @@ sha256sums=(
   '0332c37b125babb2bb35d1333750bf70d6955710f95e2604edb4527056d60fc2'
   '83ec11d3860f55bb1c5134854b51d7cecd7df97c558b10b76bdd97d2e9279e9a'
   '85f95854c0317cab504df8d2244fcb647ce3c1fd8ae59192bc53ed261cc46a59'
+  '9f288a7bc1a5702fe41345f93329fc08b7ffeeb1c48cd3a799927f333b408f33'
+  '17bf01252b238a98a4e5e1e07f6555969f1b60ad301af0370dc54ab8e5429ba9'
 )
 
 prepare() {
@@ -193,6 +204,8 @@ prepare() {
   patch -Np1 -i "${srcdir}/docked-bar-menus.patch"
   patch -Np1 -i "${srcdir}/taskbar-workspace-order.patch"
   patch -Np1 -i "${srcdir}/audio-widget-control.patch"
+  patch -Np1 -i "${srcdir}/docked-window-previews.patch"
+  patch -Np1 -i "${srcdir}/volume-scroll-osd.patch"
 }
 
 build() {

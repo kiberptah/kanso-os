@@ -1,0 +1,178 @@
+--- a/src/gui/winpreview.c
++++ b/src/gui/winpreview.c
+@@ -54,6 +54,7 @@
+ static GtkWidget *preview_box;
+ static GtkWidget *current_anchor;
+ static GtkWidget *current_shell;
++static GtkWidget *current_bar;
+ static GtkWidget *hovered_anchor;
+ static GtkWidget *pending_anchor;
+ static GtkWidget *pending_shell;
+@@ -69,6 +70,8 @@
+ static gint preview_dir = GTK_POS_BOTTOM;
+ static gint preview_base_margin;
+ static gint preview_scroll_shift;
++static gint preview_bar_axis_origin;
++static gint preview_est_span;
+ static gboolean scroll_anchor_valid;
+ static gint scroll_anchor_card_pos;
+ static gboolean scroll_pointer_locked;
+@@ -488,12 +491,82 @@
+   winpreview_hide_now();
+ }
+ 
++static void winpreview_set_docked_classes ( GtkWidget *win, gint dir,
++    gboolean docked )
++{
++  static const gchar *const edge_classes[] = {
++    "edge-bottom", "edge-top", "edge-left", "edge-right"
++  };
++  const gchar *target = NULL;
++  gsize i;
++
++  if(!win || !GTK_IS_WIDGET(win))
++    return;
++
++  if(docked)
++  {
++    switch(dir)
++    {
++      case GTK_POS_TOP:
++        target = "edge-top";
++        break;
++      case GTK_POS_LEFT:
++        target = "edge-left";
++        break;
++      case GTK_POS_RIGHT:
++        target = "edge-right";
++        break;
++      default:
++        target = "edge-bottom";
++        break;
++    }
++  }
++
++  css_set_class(win, "bar-docked", docked);
++  for(i = 0; i < G_N_ELEMENTS(edge_classes); i++)
++    css_set_class(win, (gchar *)edge_classes[i],
++        docked && g_strcmp0(edge_classes[i], target) == 0);
++}
++
++static void winpreview_clear_bar_gap ( void )
++{
++  if(current_bar && IS_BAR(current_bar) && preview_win)
++    bar_clear_outline_gap(current_bar, preview_win);
++  set_weak_widget(&current_bar, NULL);
++  preview_bar_axis_origin = 0;
++  preview_est_span = 0;
++}
++
++static void winpreview_update_bar_gap ( gint alloc_w, gint alloc_h )
++{
++  gint span, start, end;
++
++  if(!preview_win || !use_layer_shell || !current_bar || !IS_BAR(current_bar))
++    return;
++  if(!gtk_widget_get_visible(preview_win) || !active_cards)
++    return;
++
++  if(preview_dir == GTK_POS_LEFT || preview_dir == GTK_POS_RIGHT)
++    span = (alloc_h > 2) ? alloc_h : preview_est_span;
++  else
++    span = (alloc_w > 2) ? alloc_w : preview_est_span;
++
++  if(span <= 2)
++    return;
++
++  start = (preview_base_margin + preview_scroll_shift) -
++      preview_bar_axis_origin;
++  end = start + span;
++  bar_set_outline_gap(current_bar, preview_win, start, end);
++}
++
+ void winpreview_hide_now ( void )
+ {
+   winpreview_peek_revert();
+   session_orig_focus_uid = NULL;
+   winpreview_clear_pending();
+   winpreview_cancel_hide();
++  winpreview_clear_bar_gap();
+   set_weak_widget(&hovered_anchor, NULL);
+   set_weak_widget(&current_anchor, NULL);
+   set_weak_widget(&current_shell, NULL);
+@@ -556,6 +629,8 @@
+     gtk_layer_set_margin(GTK_WINDOW(preview_win), GTK_LAYER_SHELL_EDGE_LEFT,
+         preview_base_margin + preview_scroll_shift);
+ 
++  winpreview_update_bar_gap(gtk_widget_get_allocated_width(preview_win),
++      gtk_widget_get_allocated_height(preview_win));
+   gtk_widget_queue_draw(preview_win);
+ }
+ 
+@@ -1228,6 +1303,7 @@
+ 
+   (void)w;
+   (void)data;
++  winpreview_clear_bar_gap();
+   for(iter = active_cards; iter; iter = g_list_next(iter))
+   {
+     preview_card_t *card = iter->data;
+@@ -1240,6 +1316,15 @@
+   }
+ }
+ 
++static void preview_win_alloc_cb ( GtkWidget *w, GdkRectangle *alloc,
++    gpointer data )
++{
++  (void)w;
++  (void)data;
++  if(alloc)
++    winpreview_update_bar_gap(alloc->width, alloc->height);
++}
++
+ static void winpreview_ensure_window ( void )
+ {
+   GdkScreen *screen;
+@@ -1304,6 +1389,8 @@
+       G_CALLBACK(preview_win_scroll_cb), NULL);
+   g_signal_connect(preview_win, "unmap",
+       G_CALLBACK(preview_win_unmap_cb), NULL);
++  g_signal_connect_after(preview_win, "size-allocate",
++      G_CALLBACK(preview_win_alloc_cb), NULL);
+ }
+ 
+ static void winpreview_get_thumb_size ( GtkWidget *thumb,
+@@ -1957,6 +2044,17 @@
+       break;
+   }
+ 
++  preview_bar_axis_origin =
++      (preview_dir == GTK_POS_LEFT || preview_dir == GTK_POS_RIGHT) ?
++      bar_y : bar_x;
++  preview_est_span =
++      (preview_dir == GTK_POS_LEFT || preview_dir == GTK_POS_RIGHT) ?
++      pop_h : pop_w;
++  if(current_bar && current_bar != bar_win && IS_BAR(current_bar))
++    bar_clear_outline_gap(current_bar, preview_win);
++  set_weak_widget(&current_bar, IS_BAR(bar_win) ? bar_win : NULL);
++  winpreview_set_docked_classes(preview_win, preview_dir, IS_BAR(bar_win));
++
+   window_ref(bar_win, preview_win);
+ }
+ 
+@@ -2017,9 +2115,15 @@
+     winpreview_position_layer(anchor);
+     css_widget_cascade(preview_win, NULL);
+     gtk_widget_show(preview_win);
++    winpreview_update_bar_gap(gtk_widget_get_allocated_width(preview_win),
++        gtk_widget_get_allocated_height(preview_win));
+   }
+   else
++  {
++    winpreview_clear_bar_gap();
++    winpreview_set_docked_classes(preview_win, preview_dir, FALSE);
+     popup_show(anchor, preview_win, seat);
++  }
+ 
+   /* Start Wayland capture sessions after gtk_widget_show() completes its
+    * layer-shell configure roundtrip so frames cannot race pre-layout state. */

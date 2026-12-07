@@ -1,0 +1,1 @@
+Style taskbar app window previews (`window#taskbar_preview`) as a seamless protruding extension of the taskbar matching docked taskbar context menus: `.bar-docked` / `.edge-*` surface, border, squared touching corners, outward 2 px Acrylic bevel, live taskbar outline gap across show/resize/scroll/hide, and shared pre-panel Wayfire Acrylic blur for `sfwbar-preview` surfaces.

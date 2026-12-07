@@ -1014,7 +1014,6 @@ pub fn render_sfwbar_config(cfg: &TaskbarConfig) -> String {
         out.push_str("    style = \"tray_btn\"\n");
         out.push_str("    class = \"audio_btn\"\n");
         out.push_str("    value = If(!Ident(Volume) | Volume(\"sink-count\") = 0, \"audio-volume-high-symbolic\", If(Volume(\"sink-mute\") | Volume(\"sink-volume\") < 0.5, \"audio-volume-muted-symbolic\", If(Volume(\"sink-volume\") <= 33.5, \"audio-volume-low-symbolic\", If(Volume(\"sink-volume\") <= 66.5, \"audio-volume-medium-symbolic\", \"audio-volume-high-symbolic\"))))\n");
-        out.push_str("    tooltip = If(!Ident(Volume) | Volume(\"sink-count\") = 0, \"Volume\", \"Volume: \" + Str(Volume(\"sink-volume\"), 0) + \"%\" + If(Volume(\"sink-mute\"), \" (Muted)\", \"\"))\n");
         out.push_str("    trigger = \"volume\"\n");
         out.push_str("    action[LeftClick] = Exec(\"kanso-volume toggle\")\n");
         out.push_str("    action[MiddleClick] = VolumeCtl(\"sink-mute toggle\")\n");
@@ -1272,6 +1271,21 @@ pub fn render_sfwbar_config(cfg: &TaskbarConfig) -> String {
     out.push_str(
         "window#taskbar_preview,\nwindow#taskbar_popup {\n  background-color: @kanso_bg_popover;\n  border: 1px solid @kanso_outline;\n  border-radius: 12px;\n  box-shadow: inset 0 2px 0 @kanso_top_bevel;\n  min-width: 0px;\n  min-height: 0px;\n}\n\n",
     );
+    out.push_str(
+        "window#taskbar_preview.bar-docked {\n  background-color: @kanso_bg_bar;\n  border: 1px solid @kanso_border;\n  border-radius: 0px;\n  box-shadow: none;\n}\n\n",
+    );
+    out.push_str(
+        "window#taskbar_preview.bar-docked.edge-bottom {\n  border-bottom: none;\n  border-radius: 10px 10px 0px 0px;\n  box-shadow: inset 0 2px 0 @kanso_top_bevel;\n}\n\n",
+    );
+    out.push_str(
+        "window#taskbar_preview.bar-docked.edge-top {\n  border-top: none;\n  border-radius: 0px 0px 10px 10px;\n  box-shadow: inset 0 -2px 0 @kanso_top_bevel;\n}\n\n",
+    );
+    out.push_str(
+        "window#taskbar_preview.bar-docked.edge-left {\n  border-left: none;\n  border-radius: 0px 10px 10px 0px;\n  box-shadow: inset -2px 0 0 @kanso_top_bevel;\n}\n\n",
+    );
+    out.push_str(
+        "window#taskbar_preview.bar-docked.edge-right {\n  border-right: none;\n  border-radius: 10px 0px 0px 10px;\n  box-shadow: inset 2px 0 0 @kanso_top_bevel;\n}\n\n",
+    );
     out.push_str("box#taskbar_preview_box {\n  padding: 4px;\n}\n\n");
     out.push_str(
         "box#taskbar_preview_card {\n  background-color: transparent;\n  border: 1px solid transparent;\n  border-radius: 9px;\n  padding: 0px;\n}\n\n",
@@ -1322,6 +1336,28 @@ pub fn render_sfwbar_config(cfg: &TaskbarConfig) -> String {
         "box#bar_tooltip {\n  background-color: @kanso_bg_popover;\n  border: 1px solid @kanso_outline;\n  border-radius: 8px;\n  box-shadow: inset 0 2px 0 @kanso_top_bevel;\n  padding: 5px 9px;\n}\n\n",
     );
     out.push_str("label#bar_tooltip {\n  font-size: 0.9rem;\n  color: @kanso_fg;\n}\n\n");
+    out.push_str(
+        "window#volume_osd {\n  background-color: transparent;\n  background-image: none;\n  border: none;\n  box-shadow: none;\n  min-width: 0px;\n  min-height: 0px;\n}\n\n",
+    );
+    out.push_str(
+        "box#volume_osd {\n  background-color: @kanso_bg_bar;\n  border: 1px solid @kanso_border;\n  margin: 0px;\n  padding: 5px 10px;\n}\n\n",
+    );
+    out.push_str(
+        "box#volume_osd.edge-bottom {\n  border-bottom: none;\n  border-radius: 9px 9px 0px 0px;\n  box-shadow: inset 0 2px 0 @kanso_top_bevel;\n}\n\n",
+    );
+    out.push_str(
+        "box#volume_osd.edge-top {\n  border-top: none;\n  border-radius: 0px 0px 9px 9px;\n  box-shadow: inset 0 -2px 0 @kanso_top_bevel;\n}\n\n",
+    );
+    out.push_str(
+        "box#volume_osd.edge-left {\n  border-left: none;\n  border-radius: 0px 9px 9px 0px;\n  box-shadow: inset -2px 0 0 @kanso_top_bevel;\n}\n\n",
+    );
+    out.push_str(
+        "box#volume_osd.edge-right {\n  border-right: none;\n  border-radius: 9px 0px 0px 9px;\n  box-shadow: inset 2px 0 0 @kanso_top_bevel;\n}\n\n",
+    );
+    out.push_str(
+        "label#volume_osd {\n  font-size: 0.95rem;\n  font-weight: 600;\n  color: @kanso_fg;\n  -GtkWidget-align: 0.5;\n}\n\n",
+    );
+    out.push_str("label#volume_osd.muted {\n  color: @kanso_fg_muted;\n}\n\n");
     out.push_str(
         "window.popup:not(#taskbar_popup),\nwindow#taskbar_menu,\nwindow.bar-docked-popup,\nwindow.popup:not(#taskbar_popup) decoration,\nwindow#taskbar_menu decoration,\nwindow.bar-docked-popup decoration {\n  background-color: transparent;\n  background-image: none;\n  border: none;\n  border-radius: 0px;\n  box-shadow: none;\n  margin: 0px;\n  padding: 0px;\n  min-width: 0px;\n  min-height: 0px;\n}\n\n",
     );
@@ -1928,10 +1964,28 @@ mod tests {
             // Keyboard layout appears after audio and before clock; notifications after clock and before showdesktop
             assert!(rendered.contains("module(\"pulsectl\")"));
             assert!(rendered.contains("class = \"audio_btn\""));
+            let audio_block = rendered
+                .split("class = \"audio_btn\"")
+                .nth(1)
+                .and_then(|rest| rest.split("\n  }").next())
+                .expect("audio button block");
+            assert!(
+                !audio_block.contains("tooltip ="),
+                "audio button should not define a hover tooltip: {audio_block}"
+            );
             assert!(rendered.contains("action[LeftClick] = Exec(\"kanso-volume toggle\")"));
             assert!(rendered.contains("action[MiddleClick] = VolumeCtl(\"sink-mute toggle\")"));
             assert!(rendered.contains("action[ScrollUp] = VolumeCtl(\"sink-volume-clamped +5\")"));
             assert!(rendered.contains("action[ScrollDown] = VolumeCtl(\"sink-volume-clamped -5\")"));
+            assert!(rendered.contains("window#volume_osd {"));
+            assert!(rendered.contains(
+                "box#volume_osd {\n  background-color: @kanso_bg_bar;\n  border: 1px solid @kanso_border;\n  margin: 0px;\n  padding: 5px 10px;\n}"
+            ));
+            assert!(rendered.contains("box#volume_osd.edge-bottom {"));
+            assert!(rendered.contains("box#volume_osd.edge-top {"));
+            assert!(rendered.contains("box#volume_osd.edge-left {"));
+            assert!(rendered.contains("box#volume_osd.edge-right {"));
+            assert!(rendered.contains("label#volume_osd {"));
             let audio_idx = rendered
                 .find("class = \"audio_btn\"")
                 .expect("audio button present");
@@ -2313,5 +2367,22 @@ mod tests {
             "menu.bar-docked.edge-right,\nmenu#taskbar_menu.bar-docked.edge-right {\n  border-right: none;\n  border-radius: 10px 0px 0px 10px;\n  box-shadow: inset 2px 0 0 @kanso_top_bevel;\n}"
         ));
         assert!(rendered.contains("window.bar-docked-popup decoration"));
+
+        // Docked window previews match bar surface/border with outward bevel on all four edges
+        assert!(rendered.contains(
+            "window#taskbar_preview.bar-docked {\n  background-color: @kanso_bg_bar;\n  border: 1px solid @kanso_border;\n  border-radius: 0px;\n  box-shadow: none;\n}"
+        ));
+        assert!(rendered.contains(
+            "window#taskbar_preview.bar-docked.edge-bottom {\n  border-bottom: none;\n  border-radius: 10px 10px 0px 0px;\n  box-shadow: inset 0 2px 0 @kanso_top_bevel;\n}"
+        ));
+        assert!(rendered.contains(
+            "window#taskbar_preview.bar-docked.edge-top {\n  border-top: none;\n  border-radius: 0px 0px 10px 10px;\n  box-shadow: inset 0 -2px 0 @kanso_top_bevel;\n}"
+        ));
+        assert!(rendered.contains(
+            "window#taskbar_preview.bar-docked.edge-left {\n  border-left: none;\n  border-radius: 0px 10px 10px 0px;\n  box-shadow: inset -2px 0 0 @kanso_top_bevel;\n}"
+        ));
+        assert!(rendered.contains(
+            "window#taskbar_preview.bar-docked.edge-right {\n  border-right: none;\n  border-radius: 10px 0px 0px 10px;\n  box-shadow: inset 2px 0 0 @kanso_top_bevel;\n}"
+        ));
     }
 }

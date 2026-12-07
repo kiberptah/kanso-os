@@ -428,12 +428,13 @@ diff -ruN a/plugins/blur/blur-base.cpp b/plugins/blur/blur-base.cpp
      wf::gles::bind_render_buffer(target_fb);
 diff -ruN a/plugins/blur/blur.cpp b/plugins/blur/blur.cpp
 --- a/plugins/blur/blur.cpp	2026-07-27 11:26:17.000000000 +0300
-+++ b/plugins/blur/blur.cpp	2026-12-07 21:58:42.214195991 +0300
-@@ -1,8 +1,18 @@
++++ b/plugins/blur/blur.cpp	2026-12-08 02:09:30.339420823 +0300
+@@ -1,8 +1,19 @@
  #include <wayfire/per-output-plugin.hpp>
 +#include <algorithm>
 +#include <cmath>
 +#include <cstdint>
++#include <cstring>
  #include <memory>
  #include <list>
 +#include <utility>
@@ -448,7 +449,7 @@ diff -ruN a/plugins/blur/blur.cpp b/plugins/blur/blur.cpp
  #include <wayfire/view.hpp>
  #include <wayfire/matcher.hpp>
  #include <wayfire/output.hpp>
-@@ -43,6 +53,36 @@
+@@ -43,6 +54,36 @@
  {
  namespace scene
  {
@@ -485,7 +486,7 @@ diff -ruN a/plugins/blur/blur.cpp b/plugins/blur/blur.cpp
  class blur_node_t : public transformer_base_node_t
  {
    public:
-@@ -50,6 +90,43 @@
+@@ -50,6 +91,43 @@
      blur_node_t(blur_algorithm_provider provider) : transformer_base_node_t(false)
      {
          this->provider = provider;
@@ -529,12 +530,14 @@ diff -ruN a/plugins/blur/blur.cpp b/plugins/blur/blur.cpp
      }
  
      std::string stringify() const override
-@@ -90,39 +167,537 @@
+@@ -90,39 +168,578 @@
      }
  };
  
+-class blur_render_instance_t : public transformer_render_instance_t<blur_node_t>
 +struct blur_opaque_info_t
-+{
+ {
+-    blur_node_t::saved_pixels_t *saved_pixels = nullptr;
 +    // True when no opacity-reducing or geometric transform sits between blur_node_t
 +    // and its underlying opaque_region_node_t.
 +    bool valid = false;
@@ -543,7 +546,10 @@ diff -ruN a/plugins/blur/blur.cpp b/plugins/blur/blur.cpp
 +    wf::regionf_t strict_opaque;
 +    wf::regionf_t needs_blur;
 +};
-+
+ 
+-  public:
+-    using transformer_render_instance_t::transformer_render_instance_t;
+-    bool is_fully_opaque(wf::regionf_t damage)
 +static blur_opaque_info_t compute_blur_opaque_info(blur_node_t *self)
 +{
 +    blur_opaque_info_t info;
@@ -564,10 +570,12 @@ diff -ruN a/plugins/blur/blur.cpp b/plugins/blur/blur.cpp
 +    opaque_region_node_t *opaque_node = nullptr;
 +
 +    while (cur && cur->get_children().size() == 1)
-+    {
+     {
+-        if (self->get_children().size() == 1)
 +        wf::scene::node_t *child = cur->get_children().front().get();
 +        if (auto *op = dynamic_cast<opaque_region_node_t*>(child))
-+        {
+         {
+-            if (auto opaque = dynamic_cast<opaque_region_node_t*>(self->get_children().front().get()))
 +            opaque_node = op;
 +            break;
 +        }
@@ -587,15 +595,16 @@ diff -ruN a/plugins/blur/blur.cpp b/plugins/blur/blur.cpp
 +                std::abs(v2d->get_translation_x()) < 1e-4f &&
 +                std::abs(v2d->get_translation_y()) < 1e-4f &&
 +                std::abs(v2d->get_angle()) < 1e-4f)
-+            {
+             {
+-                return (damage ^ opaque->get_opaque_region()).empty();
 +                info.has_identity_2d = true;
 +                cur = child;
 +                continue;
-+            }
+             }
 +
 +            return info;
-+        }
-+
+         }
+ 
 +        return info;
 +    }
 +
@@ -774,9 +783,10 @@ diff -ruN a/plugins/blur/blur.cpp b/plugins/blur/blur.cpp
 +{
 +    if (!node || !node->is_enabled())
 +    {
-+        return false;
-+    }
-+
+         return false;
+     }
+ 
+-    wf::regionf_t calculate_translucent_damage(const wf::render_target_t& target, wf::regionf_t damage)
 +    wf::pointf_t p0{0.0, 0.0};
 +    wf::pointf_t px{1.0, 0.0};
 +    wf::pointf_t py{0.0, 1.0};
@@ -785,7 +795,8 @@ diff -ruN a/plugins/blur/blur.cpp b/plugins/blur/blur.cpp
 +    bool reached_root = false;
 +
 +    while (cur)
-+    {
+     {
+-        if (self->get_children().size() == 1)
 +        if (!cur->is_enabled())
 +        {
 +            return false;
@@ -795,7 +806,8 @@ diff -ruN a/plugins/blur/blur.cpp b/plugins/blur/blur.cpp
 +        px = cur->to_global(px);
 +        py = cur->to_global(py);
 +        if (cur == root)
-+        {
+         {
+-            if (auto opaque = dynamic_cast<opaque_region_node_t*>(self->get_children().front().get()))
 +            reached_root = true;
 +            break;
 +        }
@@ -914,14 +926,27 @@ diff -ruN a/plugins/blur/blur.cpp b/plugins/blur/blur.cpp
 +    }
 +
 +    auto *surf = view->get_wlr_surface();
-+    auto *popup = surf ? wlr_xdg_popup_try_from_wlr_surface(surf) : nullptr;
-+    if (!popup || !popup->parent)
++    if (!surf)
++    {
++        return nullptr;
++    }
++
++    auto *popup = wlr_xdg_popup_try_from_wlr_surface(surf);
++    auto *lsurf = popup ? nullptr : wlr_layer_surface_v1_try_from_wlr_surface(surf);
++    const bool is_docked_preview_layer =
++        lsurf && lsurf->namespace_t && std::strcmp(lsurf->namespace_t, "sfwbar-preview") == 0;
++    if ((!popup || !popup->parent) && !is_docked_preview_layer)
 +    {
 +        return nullptr;
 +    }
 +
 +    auto popup_layer = wf::get_view_layer(view);
 +    if (!popup_layer)
++    {
++        return nullptr;
++    }
++
++    if (is_docked_preview_layer && (int)*popup_layer <= (int)wf::scene::layer::WORKSPACE)
 +    {
 +        return nullptr;
 +    }
@@ -954,17 +979,51 @@ diff -ruN a/plugins/blur/blur.cpp b/plugins/blur/blur.cpp
 +            continue;
 +        }
 +
-+        if (cview->get_wlr_surface() != popup->parent)
++        auto cand_layer = wf::get_view_layer(cview);
++        if (!cand_layer)
 +        {
 +            continue;
 +        }
 +
-+        // Only share pre-panel blur when panel and popup reside in the exact same
-+        // scene layer (TOP/OVERLAY) so no WORKSPACE window can ever sit between them.
-+        auto cand_layer = wf::get_view_layer(cview);
-+        if (!cand_layer || *cand_layer != *popup_layer)
++        if (popup)
 +        {
-+            continue;
++            if (cview->get_wlr_surface() != popup->parent)
+             {
+-                const int padding =
+-                    calculate_damage_padding(target, self->provider()->calculate_blur_radius());
+-                auto opaque_region = opaque->get_opaque_region();
+-                opaque_region.expand_edges(-padding);
++                continue;
++            }
++
++            // Only share pre-panel blur when panel and popup reside in the exact same
++            // scene layer (TOP/OVERLAY) so no WORKSPACE window can ever sit between them.
++            if (*cand_layer != *popup_layer)
++            {
++                continue;
++            }
++        } else
++        {
++            // Flush-docked sfwbar-preview layer surface: match the sfwbar panel on the
++            // same output when both sit strictly above WORKSPACE (TOP/OVERLAY).
++            auto *csurf = cview->get_wlr_surface();
++            auto *clsurf = csurf ? wlr_layer_surface_v1_try_from_wlr_surface(csurf) : nullptr;
++            if (!clsurf || !clsurf->namespace_t || std::strcmp(clsurf->namespace_t, "sfwbar") != 0)
++            {
++                continue;
++            }
+ 
+-                wf::regionf_t translucent_region = damage ^ opaque_region;
+-                return translucent_region;
++            if (cview->get_output() != view->get_output())
++            {
++                continue;
+             }
++
++            if ((int)*cand_layer <= (int)wf::scene::layer::WORKSPACE)
++            {
++                continue;
++            }
 +        }
 +
 +        wf::pointf_t pan_off{0.0, 0.0};
@@ -1034,57 +1093,40 @@ diff -ruN a/plugins/blur/blur.cpp b/plugins/blur/blur.cpp
 +    return result;
 +}
 +
- class blur_render_instance_t : public transformer_render_instance_t<blur_node_t>
- {
-     blur_node_t::saved_pixels_t *saved_pixels = nullptr;
++class blur_render_instance_t : public transformer_render_instance_t<blur_node_t>
++{
++    blur_node_t::saved_pixels_t *saved_pixels = nullptr;
 +    wf::regionf_t blur_sample_region;
 +    bool panel_share_blur = false;
- 
-   public:
-     using transformer_render_instance_t::transformer_render_instance_t;
--    bool is_fully_opaque(wf::regionf_t damage)
++
++  public:
++    using transformer_render_instance_t::transformer_render_instance_t;
 +    bool is_fully_opaque(wf::regionf_t damage, const blur_opaque_info_t& opaque_info)
-     {
--        if (self->get_children().size() == 1)
++    {
 +        if (opaque_info.valid)
-         {
--            if (auto opaque = dynamic_cast<opaque_region_node_t*>(self->get_children().front().get()))
--            {
--                return (damage ^ opaque->get_opaque_region()).empty();
--            }
++        {
 +            return (damage & opaque_info.needs_blur).empty();
-         }
- 
-         return false;
-     }
- 
--    wf::regionf_t calculate_translucent_damage(const wf::render_target_t& target, wf::regionf_t damage)
++        }
++
++        return false;
++    }
++
 +    wf::regionf_t calculate_translucent_damage(const wf::render_target_t& target, wf::regionf_t damage,
 +        const blur_opaque_info_t& opaque_info)
-     {
--        if (self->get_children().size() == 1)
++    {
 +        if (opaque_info.valid && !opaque_info.surface_opaque.empty())
-         {
--            if (auto opaque = dynamic_cast<opaque_region_node_t*>(self->get_children().front().get()))
--            {
--                const int padding =
--                    calculate_damage_padding(target, self->provider()->calculate_blur_radius());
--                auto opaque_region = opaque->get_opaque_region();
--                opaque_region.expand_edges(-padding);
++        {
 +            const int padding =
 +                calculate_damage_padding(target, self->provider()->calculate_blur_radius());
 +            auto opaque_region = opaque_info.surface_opaque;
 +            opaque_region.expand_edges(-padding);
- 
--                wf::regionf_t translucent_region = damage ^ opaque_region;
--                return translucent_region;
--            }
++
 +            wf::regionf_t translucent_region = damage ^ opaque_region;
 +            return translucent_region;
          }
  
          return damage;
-@@ -133,6 +708,7 @@
+@@ -133,6 +750,7 @@
      {
          const int padding = calculate_damage_padding(target, self->provider()->calculate_blur_radius());
          auto bbox = self->get_bounding_box();
@@ -1092,7 +1134,7 @@ diff -ruN a/plugins/blur/blur.cpp b/plugins/blur/blur.cpp
  
          // In order to render a part of the blurred background, we need to sample
          // from area which is larger than the damaged area. However, the edges
-@@ -144,18 +720,27 @@
+@@ -144,18 +762,27 @@
          // were never damaged.
          auto padded_region = damage & bbox;
  
@@ -1126,7 +1168,7 @@ diff -ruN a/plugins/blur/blur.cpp b/plugins/blur/blur.cpp
              return;
          }
  
-@@ -170,18 +755,73 @@
+@@ -170,18 +797,73 @@
          // Actual region which will be repainted by this render instance.
          wf::regionf_t we_repaint = padded_region;
  
@@ -1203,7 +1245,7 @@ diff -ruN a/plugins/blur/blur.cpp b/plugins/blur/blur.cpp
              GLuint target_fb = wf::gles::ensure_render_buffer_fb_id(target);
  
              wf::gles::bind_render_buffer(saved_pixels->pixels.get_renderbuffer());
-@@ -217,14 +857,228 @@
+@@ -217,14 +899,228 @@
              auto tex = wf::gles_texture_t{contents};
              if (!data.damage.empty())
              {
@@ -1435,7 +1477,7 @@ diff -ruN a/plugins/blur/blur.cpp b/plugins/blur/blur.cpp
              GL_CALL(glDisable(GL_SCISSOR_TEST));
  
              GLuint saved_fb = wf::gles::ensure_render_buffer_fb_id(saved_pixels->pixels.get_renderbuffer());
-@@ -253,6 +1107,31 @@
+@@ -253,6 +1149,31 @@
          });
      }
  
@@ -1467,7 +1509,7 @@ diff -ruN a/plugins/blur/blur.cpp b/plugins/blur/blur.cpp
      direct_scanout try_scanout(wf::output_t *output) override
      {
          // Enable direct scanout if it is possible
-@@ -275,22 +1154,148 @@
+@@ -275,22 +1196,148 @@
  
  class wayfire_blur : public wf::plugin_interface_t
  {
@@ -1624,7 +1666,7 @@ diff -ruN a/plugins/blur/blur.cpp b/plugins/blur/blur.cpp
      };
  
    public:
-@@ -353,6 +1358,7 @@
+@@ -353,6 +1400,7 @@
          }
  
          wf::get_core().connect(&on_render_pass_begin);
@@ -1632,7 +1674,7 @@ diff -ruN a/plugins/blur/blur.cpp b/plugins/blur/blur.cpp
          blur_method_changed = [=] ()
          {
              blur_algorithm = create_blur_from_name(method_opt);
-@@ -398,6 +1404,8 @@
+@@ -398,6 +1446,8 @@
  
      void fini() override
      {
