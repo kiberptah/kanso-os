@@ -16,9 +16,9 @@ use gtk::glib::{self, ControlFlow, Propagation};
 use gtk::pango::{EllipsizeMode, WrapMode};
 use gtk::prelude::*;
 use gtk::{
-    Align, Box as GtkBox, Button, CheckButton, DrawingArea, Expander, HeaderBar, IconSize, Image,
-    Label, Orientation, Overlay, PolicyType, ProgressBar, ReliefStyle, ScrolledWindow, ShadowType,
-    TextView, Viewport, Window, WindowPosition, WindowType,
+    Align, Box as GtkBox, Button, CheckButton, Expander, HeaderBar, IconSize, Image, Label,
+    Orientation, PolicyType, ProgressBar, ReliefStyle, ScrolledWindow, ShadowType, TextView,
+    Viewport, Window, WindowPosition, WindowType,
 };
 use kanso_flatpak_core::format::{format_bytes, LoadedIcon};
 use kanso_flatpak_core::manager::{
@@ -52,12 +52,29 @@ enum WorkerMessage {
     Done(Result<String, String>),
 }
 
+struct ActiveOperation {
+    handle: Arc<CancelHandle>,
+    cancel_btn: Option<Button>,
+}
+
+impl ActiveOperation {
+    fn trigger_cancel(&self) {
+        if let Some(ref btn) = self.cancel_btn {
+            btn.set_sensitive(false);
+            btn.set_label("Cancelling…");
+        }
+        self.handle.cancel();
+    }
+}
+
+type ActiveCancelSlot = Rc<RefCell<Option<ActiveOperation>>>;
+
 /// Persistent single-window UI shell whose header, body, and action bar update in-place
 /// and smoothly morph in size around the window's true center at 60 FPS.
 #[derive(Clone)]
 struct UnifiedDialogShell {
     window: Window,
-    titlebar: Overlay,
+    titlebar: HeaderBar,
     chrome: PixdecorChromeMetrics,
     min_width: i32,
     content_scroller: ScrolledWindow,
@@ -320,28 +337,60 @@ impl UnifiedDialogShell {
         self.meta_row.show();
     }
 
-    /// Measures exact natural `(content_w, content_h)` and action-bar height for current children.
-    fn measure_natural_content_size(&self) -> (i32, i32, i32) {
+    /// Returns the maximum content-scroller height that keeps the entire dialog safely inside
+    /// the active monitor workarea (with breathing margin).
+    fn max_content_height(&self, action_h: i32) -> i32 {
+        let title_h = self
+            .titlebar
+            .preferred_height()
+            .1
+            .max(self.chrome.title_height);
+        let chrome_overhead =
+            title_h + OUTER_MARGIN_TOP + OUTER_SPACING + action_h + OUTER_MARGIN_BOTTOM + 96;
+
+        let monitor_h = gtk::prelude::WidgetExt::window(&self.window)
+            .and_then(|gdk_win| {
+                let display = gdk_win.display();
+                display.monitor_at_window(&gdk_win)
+            })
+            .or_else(|| {
+                gtk::gdk::Display::default()
+                    .and_then(|d| d.primary_monitor().or_else(|| d.monitor(0)))
+            })
+            .map(|m| m.workarea().height())
+            .unwrap_or(900);
+
+        (monitor_h - chrome_overhead).max(260)
+    }
+
+    /// Resets the content scroller back to top (used when switching dialog phases).
+    fn reset_scroll(&self) {
+        self.content_scroller.vadjustment().set_value(0.0);
+    }
+
+    /// Measures natural `(content_w, clamped_content_h, action_h, overflows_height)` for current children.
+    fn measure_natural_content_size(&self) -> (i32, i32, i32, bool) {
         let min_cw = (self.min_width - 2 * OUTER_MARGIN_H).max(280);
         let (_, nat_cw) = self.content_box.preferred_width();
         let (_, action_w) = self.action_row.preferred_width();
         let cw = nat_cw.max(action_w).max(min_cw);
         let (_, nat_ch) = self.content_box.preferred_height_for_width(cw);
         let (_, action_h) = self.action_row.preferred_height_for_width(cw);
-        (cw, nat_ch.max(64), action_h.max(32))
+        let action_h = action_h.max(32);
+        let max_ch = self.max_content_height(action_h);
+        let raw_ch = nat_ch.max(64);
+        let overflows = raw_ch > max_ch;
+        (cw, raw_ch.min(max_ch), action_h, overflows)
     }
 
     /// Returns `(gtk_w, gtk_h, wayfire_w, wayfire_h)` where `gtk_h` is the exact body height
     /// passed to `window.resize()` (GTK3 adds the CSD titlebar height on top), and `wayfire_h`
     /// is the full decorated frame height (`gtk_h + titlebar_h`) used by Wayfire IPC.
+    /// Note: `action_h` from `action_row.preferred_height_for_width()` already includes
+    /// `ACTION_ROW_MARGIN_TOP`, so we must not add it a second time.
     fn compute_frame_sizes(&self, cw: i32, ch: i32, action_h: i32) -> (i32, i32, i32, i32) {
         let w = cw + 2 * OUTER_MARGIN_H;
-        let gtk_h = OUTER_MARGIN_TOP
-            + ch
-            + OUTER_SPACING
-            + ACTION_ROW_MARGIN_TOP
-            + action_h
-            + OUTER_MARGIN_BOTTOM;
+        let gtk_h = OUTER_MARGIN_TOP + ch + OUTER_SPACING + action_h + OUTER_MARGIN_BOTTOM;
         let title_h = self
             .titlebar
             .preferred_height()
@@ -351,26 +400,44 @@ impl UnifiedDialogShell {
     }
 
     /// Applies initial exact size before first `show_all()` (no animation on map).
+    /// Intentionally avoids `set_default_size(w, h)` because GTK3 treats `default_size` as a
+    /// non-shrinkable floor on `resizable = false` windows, which would block shrinking when
+    /// collapsing `Details & Permissions` or morphing from Confirm -> Progress -> Done.
     fn snap_initial_size(&self) {
-        let (cw, ch, action_h) = self.measure_natural_content_size();
+        let (cw, ch, action_h, overflows) = self.measure_natural_content_size();
         self.current_content_size.set((cw, ch));
+        self.content_scroller.set_policy(
+            PolicyType::External,
+            if overflows {
+                PolicyType::Automatic
+            } else {
+                PolicyType::External
+            },
+        );
         self.content_scroller.set_size_request(cw, ch);
         let (gtk_w, gtk_h, _, _) = self.compute_frame_sizes(cw, ch, action_h);
-        self.window.set_default_size(gtk_w, gtk_h);
         self.window.resize(gtk_w, gtk_h);
     }
 
     /// Smoothly morphs the window size at 60 FPS (ease-out cubic) pivoting around its current
     /// center via `WayfireCenterPivot`, while optionally fading in updated `body_box` content.
     fn morph_to_natural_size(&self, fade_body: bool) {
-        let (target_cw, target_ch, action_h) = self.measure_natural_content_size();
+        let (target_cw, target_ch, action_h, overflows) = self.measure_natural_content_size();
         let (start_cw, start_ch) = self.current_content_size.get();
 
         let gen = self.morph_generation.get().wrapping_add(1);
         self.morph_generation.set(gen);
 
+        let final_vpolicy = if overflows {
+            PolicyType::Automatic
+        } else {
+            PolicyType::External
+        };
+
         if (target_cw - start_cw).abs() <= 1 && (target_ch - start_ch).abs() <= 1 {
             self.current_content_size.set((target_cw, target_ch));
+            self.content_scroller
+                .set_policy(PolicyType::External, final_vpolicy);
             self.content_scroller.set_size_request(target_cw, target_ch);
             let (gtk_w, gtk_h, wf_w, wf_h) =
                 self.compute_frame_sizes(target_cw, target_ch, action_h);
@@ -381,6 +448,10 @@ impl UnifiedDialogShell {
             self.body_box.set_opacity(1.0);
             return;
         }
+
+        // Keep scrollbars hidden during the morph so intermediate frames never flash a scrollbar
+        self.content_scroller
+            .set_policy(PolicyType::External, PolicyType::External);
 
         if fade_body {
             self.body_box.set_opacity(0.0);
@@ -415,6 +486,9 @@ impl UnifiedDialogShell {
             }
 
             if progress >= 1.0 {
+                shell_anim
+                    .content_scroller
+                    .set_policy(PolicyType::External, final_vpolicy);
                 shell_anim.body_box.set_opacity(1.0);
                 ControlFlow::Break
             } else {
@@ -433,7 +507,7 @@ pub fn show_open_flow(paths: &KansoFlatpakPaths, raw_input: &str) -> Result<bool
     let pivot = WayfireCenterPivot::start_for_current_process("kanso-flatpak");
 
     let shell = UnifiedDialogShell::new("Flatpak Installer", 500, 72, false, chrome, pivot);
-    let active_cancel: Rc<RefCell<Option<Arc<CancelHandle>>>> = Rc::new(RefCell::new(None));
+    let active_cancel: ActiveCancelSlot = Rc::new(RefCell::new(None));
     let succeeded = Rc::new(Cell::new(false));
 
     // Populate frame 1 immediately with zero-network inferred title/icon/subtitle
@@ -493,18 +567,17 @@ pub fn show_open_flow(paths: &KansoFlatpakPaths, raw_input: &str) -> Result<bool
         let shell_ui = shell.clone();
         let cancel_ui = Rc::clone(&active_cancel);
         let ok_ui = Rc::clone(&succeeded);
-        let paths_ui = paths.clone();
         glib::timeout_add_local(Duration::from_millis(75), move || {
             match inspect_rx.try_recv() {
                 Ok(Ok(target)) => {
                     let target_rc = Rc::new(RefCell::new(Some(target)));
                     populate_confirm_state(
                         &shell_ui,
-                        &paths_ui,
                         target_rc,
                         Rc::clone(&cancel_ui),
                         Rc::clone(&ok_ui),
                         true,
+                        false,
                     );
                     ControlFlow::Break
                 }
@@ -557,7 +630,7 @@ fn show_uninstall_dialog_for_app(
     let pivot = WayfireCenterPivot::start_for_current_process("kanso-flatpak");
 
     let shell = UnifiedDialogShell::new("Uninstall Flatpak", 460, 44, true, chrome, pivot);
-    let active_cancel: Rc<RefCell<Option<Arc<CancelHandle>>>> = Rc::new(RefCell::new(None));
+    let active_cancel: ActiveCancelSlot = Rc::new(RefCell::new(None));
     let uninstalled = Rc::new(Cell::new(false));
 
     let icon_path = paths.find_exported_icon(&app.app_id);
@@ -649,18 +722,16 @@ fn show_uninstall_dialog_for_app(
         let app_clone = app.clone();
 
         remove_btn.connect_clicked(move |_| {
-            if demo_mode {
-                done_flag.set(true);
-                shell_ui.window.close();
-                return;
-            }
             let delete_data = chk.is_active();
             let handle = CancelHandle::new();
-            *cancel_ref.borrow_mut() = Some(Arc::clone(&handle));
 
             shell_ui.set_title_text(&format!("Uninstalling {}…", app_clone.name));
             shell_ui.set_subtitle(Some("Removing Flatpak application and launcher entry."));
-            let (bar, status_lbl) = populate_progress_state(&shell_ui, &handle);
+            let (bar, status_lbl, cancel_btn) = populate_progress_state(&shell_ui, &handle);
+            *cancel_ref.borrow_mut() = Some(ActiveOperation {
+                handle: Arc::clone(&handle),
+                cancel_btn: Some(cancel_btn),
+            });
 
             let (tx, rx) = mpsc::channel::<WorkerMessage>();
             let app_id_bg = app_clone.app_id.clone();
@@ -668,9 +739,15 @@ fn show_uninstall_dialog_for_app(
             let handle_bg = Arc::clone(&handle);
 
             std::thread::spawn(move || {
-                let res = execute_uninstall(&app_id_bg, scope_bg, delete_data, &handle_bg, |upd| {
-                    let _ = tx.send(WorkerMessage::Progress(upd));
-                });
+                let res = if demo_mode {
+                    simulate_demo_progress(&handle_bg, "Uninstalling", &app_id_bg, |upd| {
+                        let _ = tx.send(WorkerMessage::Progress(upd));
+                    })
+                } else {
+                    execute_uninstall(&app_id_bg, scope_bg, delete_data, &handle_bg, |upd| {
+                        let _ = tx.send(WorkerMessage::Progress(upd));
+                    })
+                };
                 let _ = tx.send(WorkerMessage::Done(res));
             });
 
@@ -763,7 +840,7 @@ pub fn show_error_dialog(paths: &KansoFlatpakPaths, title_text: &str, detail: &s
     let pivot = WayfireCenterPivot::start_for_current_process("kanso-flatpak");
 
     let shell = UnifiedDialogShell::new("Flatpak Error", 440, 44, true, chrome, pivot);
-    let active_cancel: Rc<RefCell<Option<Arc<CancelHandle>>>> = Rc::new(RefCell::new(None));
+    let active_cancel: ActiveCancelSlot = Rc::new(RefCell::new(None));
     populate_error_state(&shell, title_text, detail, None, false);
     attach_window_lifecycle(&shell.window, &active_cancel);
 
@@ -806,17 +883,17 @@ pub fn show_demo_dialog(paths: &KansoFlatpakPaths, mode: &str) -> Result<(), Str
         other => {
             let pivot = WayfireCenterPivot::start_for_current_process("kanso-flatpak");
             let shell = UnifiedDialogShell::new("Flatpak Installer", 500, 72, false, chrome, pivot);
-            let cancel_ref = Rc::new(RefCell::new(None));
+            let cancel_ref: ActiveCancelSlot = Rc::new(RefCell::new(None));
             let ok_flag = Rc::new(Cell::new(false));
             let target_rc = Rc::new(RefCell::new(Some(build_demo_target(other))));
 
             populate_confirm_state(
                 &shell,
-                paths,
                 target_rc,
                 Rc::clone(&cancel_ref),
                 ok_flag,
                 false,
+                true,
             );
             attach_window_lifecycle(&shell.window, &cancel_ref);
 
@@ -831,11 +908,11 @@ pub fn show_demo_dialog(paths: &KansoFlatpakPaths, mode: &str) -> Result<(), Str
 
 fn populate_confirm_state(
     shell: &UnifiedDialogShell,
-    paths: &KansoFlatpakPaths,
     target_rc: Rc<RefCell<Option<InspectedTarget>>>,
-    active_cancel: Rc<RefCell<Option<Arc<CancelHandle>>>>,
+    active_cancel: ActiveCancelSlot,
     succeeded: Rc<Cell<bool>>,
     animate: bool,
+    demo_mode: bool,
 ) {
     let borrow = target_rc.borrow();
     let Some(target) = borrow.as_ref() else {
@@ -846,12 +923,12 @@ fn populate_confirm_state(
         InspectedTarget::App(app) => {
             populate_app_confirm_state(
                 shell,
-                paths,
                 app,
                 Rc::clone(&target_rc),
                 active_cancel,
                 succeeded,
                 animate,
+                demo_mode,
             );
         }
         InspectedTarget::Repo(repo) => {
@@ -862,6 +939,7 @@ fn populate_confirm_state(
                 active_cancel,
                 succeeded,
                 animate,
+                demo_mode,
             );
         }
     }
@@ -870,13 +948,14 @@ fn populate_confirm_state(
 #[allow(clippy::too_many_arguments)]
 fn populate_app_confirm_state(
     shell: &UnifiedDialogShell,
-    paths: &KansoFlatpakPaths,
     app: &InspectedApp,
     target_rc: Rc<RefCell<Option<InspectedTarget>>>,
-    active_cancel: Rc<RefCell<Option<Arc<CancelHandle>>>>,
+    active_cancel: ActiveCancelSlot,
     succeeded: Rc<Cell<bool>>,
     animate: bool,
+    demo_mode: bool,
 ) {
+    shell.reset_scroll();
     let is_installed = app.existing_install.is_some();
     let same_version = app.existing_install.as_ref().is_some_and(|ex| {
         matches!((ex.version.as_deref(), app.version.as_deref()), (Some(a), Some(b)) if a == b)
@@ -1027,61 +1106,77 @@ fn populate_app_confirm_state(
     let default_focus_btn: Button;
 
     if is_installed {
-        let launch_btn = Button::with_label("Launch");
-        launch_btn.set_tooltip_text(Some("Launch the currently installed version immediately."));
-        {
-            let win = shell.window.clone();
-            let id = app_id_launch.clone();
-            let br = app_branch_launch.clone();
-            let sc = existing_scope;
-            let ok = Rc::clone(&succeeded);
-            let paths_err = paths.clone();
-            launch_btn.connect_clicked(move |_| {
-                match launch_flatpak_app_detached(&id, Some(&br), sc) {
-                    Ok(()) => {
-                        ok.set(true);
-                        win.close();
-                    }
-                    Err(err) => {
-                        show_error_dialog(&paths_err, "Launch failed", &err);
-                    }
-                }
-            });
-        }
-
         let action_btn = Button::with_label(if same_version { "Reinstall" } else { "Update" });
         action_btn.set_tooltip_text(Some(if same_version {
-            "Re-downloads and reinstalls this Flatpak app while keeping user data."
+            "Re-downloads and reinstalls this Flatpak while keeping user data."
         } else {
-            "Updates this Flatpak app and its runtimes to the latest version."
+            "Updates this Flatpak and its runtimes to the latest version."
         }));
 
-        if same_version {
-            launch_btn.style_context().add_class("suggested-action");
-            launch_btn
-                .style_context()
-                .add_class("kanso-flatpak-primary");
-            launch_btn.set_can_default(true);
-            action_btn
-                .style_context()
-                .add_class("kanso-flatpak-secondary");
-            shell.action_row.pack_end(&launch_btn, false, false, 0);
-            shell.action_row.pack_end(&action_btn, false, false, 0);
-            shell.window.set_default(Some(&launch_btn));
-            default_focus_btn = launch_btn;
-        } else {
+        if is_runtime {
             action_btn.style_context().add_class("suggested-action");
             action_btn
                 .style_context()
                 .add_class("kanso-flatpak-primary");
             action_btn.set_can_default(true);
-            launch_btn
-                .style_context()
-                .add_class("kanso-flatpak-secondary");
             shell.action_row.pack_end(&action_btn, false, false, 0);
-            shell.action_row.pack_end(&launch_btn, false, false, 0);
             shell.window.set_default(Some(&action_btn));
             default_focus_btn = action_btn.clone();
+        } else {
+            let launch_btn = Button::with_label("Launch");
+            launch_btn
+                .set_tooltip_text(Some("Launch the currently installed version immediately."));
+            {
+                let shell_err = shell.clone();
+                let id = app_id_launch.clone();
+                let br = app_branch_launch.clone();
+                let sc = existing_scope;
+                let ok = Rc::clone(&succeeded);
+                launch_btn.connect_clicked(move |_| {
+                    if demo_mode {
+                        ok.set(true);
+                        shell_err.window.close();
+                        return;
+                    }
+                    match launch_flatpak_app_detached(&id, Some(&br), sc) {
+                        Ok(()) => {
+                            ok.set(true);
+                            shell_err.window.close();
+                        }
+                        Err(err) => {
+                            populate_error_state(&shell_err, "Launch failed", &err, None, true);
+                        }
+                    }
+                });
+            }
+
+            if same_version {
+                launch_btn.style_context().add_class("suggested-action");
+                launch_btn
+                    .style_context()
+                    .add_class("kanso-flatpak-primary");
+                launch_btn.set_can_default(true);
+                action_btn
+                    .style_context()
+                    .add_class("kanso-flatpak-secondary");
+                shell.action_row.pack_end(&launch_btn, false, false, 0);
+                shell.action_row.pack_end(&action_btn, false, false, 0);
+                shell.window.set_default(Some(&launch_btn));
+                default_focus_btn = launch_btn;
+            } else {
+                action_btn.style_context().add_class("suggested-action");
+                action_btn
+                    .style_context()
+                    .add_class("kanso-flatpak-primary");
+                action_btn.set_can_default(true);
+                launch_btn
+                    .style_context()
+                    .add_class("kanso-flatpak-secondary");
+                shell.action_row.pack_end(&action_btn, false, false, 0);
+                shell.action_row.pack_end(&launch_btn, false, false, 0);
+                shell.window.set_default(Some(&action_btn));
+                default_focus_btn = action_btn.clone();
+            }
         }
 
         wire_install_button(
@@ -1107,6 +1202,7 @@ fn populate_app_confirm_state(
                 "Updated"
             },
             !is_runtime,
+            demo_mode,
         );
     } else {
         let install_btn = Button::with_label("Install");
@@ -1137,6 +1233,7 @@ fn populate_app_confirm_state(
             "Installing",
             "Installed",
             !is_runtime,
+            demo_mode,
         );
     }
 
@@ -1151,10 +1248,12 @@ fn populate_repo_confirm_state(
     shell: &UnifiedDialogShell,
     repo: &InspectedRepo,
     target_rc: Rc<RefCell<Option<InspectedTarget>>>,
-    active_cancel: Rc<RefCell<Option<Arc<CancelHandle>>>>,
+    active_cancel: ActiveCancelSlot,
     succeeded: Rc<Cell<bool>>,
     animate: bool,
+    demo_mode: bool,
 ) {
+    shell.reset_scroll();
     shell.set_icon(build_icon_widget(
         repo.icon.as_ref(),
         None,
@@ -1261,6 +1360,7 @@ fn populate_repo_confirm_state(
         "Adding",
         "Added repository",
         false,
+        demo_mode,
     );
 
     shell.action_row.show_all();
@@ -1275,7 +1375,7 @@ fn wire_install_button(
     btn: &Button,
     shell: &UnifiedDialogShell,
     target_rc: Rc<RefCell<Option<InspectedTarget>>>,
-    active_cancel: Rc<RefCell<Option<Arc<CancelHandle>>>>,
+    active_cancel: ActiveCancelSlot,
     succeeded: Rc<Cell<bool>>,
     fixed_scope: Option<InstallScope>,
     user_chk: Option<CheckButton>,
@@ -1286,6 +1386,7 @@ fn wire_install_button(
     verb_ing: &'static str,
     verb_done: &'static str,
     can_launch: bool,
+    demo_mode: bool,
 ) {
     let shell_ui = shell.clone();
     btn.connect_clicked(move |_| {
@@ -1301,16 +1402,25 @@ fn wire_install_button(
         });
 
         let handle = CancelHandle::new();
-        *active_cancel.borrow_mut() = Some(Arc::clone(&handle));
-
-        let (bar, status_lbl) = populate_progress_state(&shell_ui, &handle);
+        let (bar, status_lbl, cancel_btn) = populate_progress_state(&shell_ui, &handle);
+        *active_cancel.borrow_mut() = Some(ActiveOperation {
+            handle: Arc::clone(&handle),
+            cancel_btn: Some(cancel_btn),
+        });
 
         let (tx, rx) = mpsc::channel::<WorkerMessage>();
         let handle_bg = Arc::clone(&handle);
+        let name_bg = display_name.clone();
         std::thread::spawn(move || {
-            let res = execute_install(&target, scope, reinstall, &handle_bg, |upd| {
-                let _ = tx.send(WorkerMessage::Progress(upd));
-            });
+            let res = if demo_mode {
+                simulate_demo_progress(&handle_bg, verb_ing, &name_bg, |upd| {
+                    let _ = tx.send(WorkerMessage::Progress(upd));
+                })
+            } else {
+                execute_install(&target, scope, reinstall, &handle_bg, |upd| {
+                    let _ = tx.send(WorkerMessage::Progress(upd));
+                })
+            };
             drop(target);
             let _ = tx.send(WorkerMessage::Done(res));
         });
@@ -1361,6 +1471,7 @@ fn wire_install_button(
                                         branch_done.clone(),
                                         scope,
                                     )),
+                                    demo_mode,
                                 );
                             }
                             Err(err) => {
@@ -1399,10 +1510,35 @@ fn wire_install_button(
     });
 }
 
+fn simulate_demo_progress<F>(
+    cancel: &CancelHandle,
+    verb_ing: &str,
+    label: &str,
+    mut on_progress: F,
+) -> Result<String, String>
+where
+    F: FnMut(ProgressUpdate),
+{
+    for step in 0..=20 {
+        if cancel.is_cancelled() {
+            return Err("Operation cancelled.".to_string());
+        }
+        let pct = step * 5;
+        on_progress(ProgressUpdate {
+            fraction: Some(pct as f64 / 100.0),
+            status: format!("{verb_ing} {label}… {pct}% (demo)"),
+            log_line: None,
+        });
+        std::thread::sleep(Duration::from_millis(75));
+    }
+    Ok(String::new())
+}
+
 fn populate_progress_state(
     shell: &UnifiedDialogShell,
     cancel_handle: &Arc<CancelHandle>,
-) -> (ProgressBar, Label) {
+) -> (ProgressBar, Label, Button) {
+    shell.reset_scroll();
     clear_box(&shell.body_box);
     clear_box(&shell.action_row);
 
@@ -1444,7 +1580,7 @@ fn populate_progress_state(
     shell.action_row.show_all();
     shell.morph_to_natural_size(true);
 
-    (bar, status_lbl)
+    (bar, status_lbl, cancel_btn)
 }
 
 fn populate_done_state(
@@ -1452,7 +1588,9 @@ fn populate_done_state(
     done_headline: &str,
     done_detail: &str,
     launch_spec: Option<(String, String, InstallScope)>,
+    demo_mode: bool,
 ) {
+    shell.reset_scroll();
     clear_box(&shell.body_box);
     clear_box(&shell.action_row);
 
@@ -1502,10 +1640,18 @@ fn populate_done_state(
         open_btn.style_context().add_class("kanso-flatpak-primary");
         open_btn.set_can_default(true);
         {
-            let win = shell.window.clone();
+            let shell_open = shell.clone();
             open_btn.connect_clicked(move |_| {
-                let _ = launch_flatpak_app_detached(&app_id, Some(&branch), Some(scope));
-                win.close();
+                if demo_mode {
+                    shell_open.window.close();
+                    return;
+                }
+                match launch_flatpak_app_detached(&app_id, Some(&branch), Some(scope)) {
+                    Ok(()) => shell_open.window.close(),
+                    Err(err) => {
+                        populate_error_state(&shell_open, "Launch failed", &err, None, true);
+                    }
+                }
             });
         }
         shell.action_row.pack_end(&open_btn, false, false, 0);
@@ -1538,6 +1684,7 @@ fn populate_error_state(
     log_output: Option<&str>,
     animate: bool,
 ) {
+    shell.reset_scroll();
     let err_icon = Image::from_icon_name(Some("dialog-error-symbolic"), IconSize::Dialog);
     err_icon.set_pixel_size(36);
     err_icon
@@ -1824,17 +1971,14 @@ fn build_demo_target(mode: &str) -> InspectedTarget {
     }))
 }
 
-fn attach_window_lifecycle(
-    window: &Window,
-    active_cancel: &Rc<RefCell<Option<Arc<CancelHandle>>>>,
-) {
+fn attach_window_lifecycle(window: &Window, active_cancel: &ActiveCancelSlot) {
     {
         let cancel_ref = Rc::clone(active_cancel);
         let win = window.clone();
         window.connect_key_press_event(move |_, ev| {
             if ev.keyval() == keys::Escape {
-                if let Some(handle) = cancel_ref.borrow().as_ref() {
-                    handle.cancel();
+                if let Some(op) = cancel_ref.borrow().as_ref() {
+                    op.trigger_cancel();
                 } else {
                     win.close();
                 }
@@ -1847,8 +1991,8 @@ fn attach_window_lifecycle(
     {
         let cancel_ref = Rc::clone(active_cancel);
         window.connect_destroy(move |_| {
-            if let Some(handle) = cancel_ref.borrow().as_ref() {
-                handle.cancel();
+            if let Some(op) = cancel_ref.borrow().as_ref() {
+                op.handle.cancel();
             }
             gtk::main_quit();
         });
@@ -1867,7 +2011,7 @@ fn init_gtk_app() -> Result<(), String> {
     gtk::init().map_err(|e| format!("failed to initialize GTK3 display: {e}"))
 }
 
-fn build_kanso_dialog_window(title: &str, chrome: PixdecorChromeMetrics) -> (Window, Overlay) {
+fn build_kanso_dialog_window(title: &str, chrome: PixdecorChromeMetrics) -> (Window, HeaderBar) {
     let window = Window::new(WindowType::Toplevel);
     window.set_title(title);
     window.set_role("kanso-flatpak");
@@ -1876,9 +2020,11 @@ fn build_kanso_dialog_window(title: &str, chrome: PixdecorChromeMetrics) -> (Win
     window.set_icon_name(Some("software-update-available-symbolic"));
     window.style_context().add_class("kanso-flatpak-window");
 
-    // Kanso-standard 38px CSD HeaderBar:
+    // Kanso-standard 38px CSD HeaderBar (mounted DIRECTLY as window titlebar with zero Overlay /
+    // DrawingArea so native Minimize/Close clicks, hovers, tooltips, and titlebar dragging work):
     // - Centered `.kanso-window-title`
-    // - Curved Cairo top specular light bevel matching pixdecor's `in_pad - in_shifted` SDF shader
+    // - `@kanso_bg` + curved Cairo top specular light bevel drawn in `header_bar.connect_draw`
+    //   right before GTK draws the children (`title_lbl`, `min_btn`, `close_btn`) cleanly on top
     // - Flush top-right Minimize (46×35) + Close (51×35, 19px corner radius) buttons, zero Maximize
     let header_bar = HeaderBar::new();
     header_bar.set_show_close_button(false);
@@ -1927,56 +2073,62 @@ fn build_kanso_dialog_window(title: &str, chrome: PixdecorChromeMetrics) -> (Win
     btn_box.pack_start(&close_btn, false, false, 0);
     header_bar.pack_end(&btn_box);
 
-    // Layer a pass-through Cairo DrawingArea over HeaderBar so the curved pixdecor top light
-    // bevel renders strictly on top of @kanso_bg with zero alpha dimming and zero input capture.
-    let titlebar_overlay = Overlay::new();
-    titlebar_overlay
-        .style_context()
-        .add_class("kanso-flatpak-titlebar-wrap");
-    titlebar_overlay.add(&header_bar);
-
-    let bevel_area = DrawingArea::new();
-    bevel_area.set_can_focus(false);
-    bevel_area.set_halign(Align::Fill);
-    bevel_area.set_valign(Align::Fill);
     {
         let win_weak = window.downgrade();
-        bevel_area.connect_draw(move |widget, cr| {
+        header_bar.connect_draw(move |hb, cr| {
             let active = win_weak.upgrade().is_some_and(|w| w.is_active());
-            draw_pixdecor_top_bevel(widget, cr, chrome, active);
+            draw_pixdecor_header_bg_and_bevel(hb, cr, chrome, active);
             Propagation::Proceed
         });
     }
-    titlebar_overlay.add_overlay(&bevel_area);
-    titlebar_overlay.set_overlay_pass_through(&bevel_area, true);
 
     {
-        let bevel_weak = bevel_area.downgrade();
+        let hb_weak = header_bar.downgrade();
         window.connect_is_active_notify(move |_| {
-            if let Some(area) = bevel_weak.upgrade() {
-                area.queue_draw();
+            if let Some(hb) = hb_weak.upgrade() {
+                hb.queue_draw();
             }
         });
     }
 
-    window.set_titlebar(Some(&titlebar_overlay));
+    window.set_titlebar(Some(&header_bar));
 
     if let Some(screen) = gtk::prelude::WidgetExt::screen(&window) {
         if let Some(visual) = screen.rgba_visual() {
             window.set_visual(Some(&visual));
         }
     }
-    (window, titlebar_overlay)
+    (window, header_bar)
 }
 
-/// Renders Kanso's curved inset top-edge specular light bevel analytically matching
-/// `pixdecor`'s `top-light-bevel.patch` GLSL shader (`in_pad - in_shifted`).
-fn draw_pixdecor_top_bevel(
-    widget: &DrawingArea,
+/// Paints the CSD HeaderBar's rounded `@kanso_bg` surface (live Light/Dark + opacity token)
+/// followed immediately by Kanso's curved inset top-edge specular light bevel analytically
+/// matching `pixdecor`'s `top-light-bevel.patch` GLSL shader (`in_pad - in_shifted`).
+fn draw_pixdecor_header_bg_and_bevel(
+    header_bar: &HeaderBar,
     cr: &CairoContext,
     chrome: PixdecorChromeMetrics,
     active: bool,
 ) {
+    let w = header_bar.allocated_width() as f64;
+    let h = header_bar.allocated_height() as f64;
+    if w <= 2.0 || h <= 2.0 {
+        return;
+    }
+
+    // 1. Paint exact live `@kanso_bg` across the rounded top headerbar area
+    let bg = header_bar
+        .style_context()
+        .lookup_color("kanso_bg")
+        .unwrap_or_else(|| gtk::gdk::RGBA::new(22.0 / 255.0, 22.0 / 255.0, 22.0 / 255.0, 0.70));
+    let outer_r = (chrome.rounded_corner_radius as f64).min(w * 0.5);
+    let _ = cr.save();
+    trace_top_rounded_rect(cr, 0.0, 0.0, w, h, outer_r);
+    cr.set_source_rgba(bg.red(), bg.green(), bg.blue(), bg.alpha());
+    let _ = cr.fill();
+    let _ = cr.restore();
+
+    // 2. Paint curved specular top light bevel strictly inside the 1px outer outline
     let bevel_w = chrome.top_bevel_width;
     let color = if active {
         chrome.top_bevel_color
@@ -1987,12 +2139,9 @@ fn draw_pixdecor_top_bevel(
         return;
     }
 
-    let alloc = widget.allocation();
-    let w = alloc.width() as f64;
-    let h = alloc.height() as f64;
     let inset = chrome.outline_width.max(0.0);
     let inner_w = w - 2.0 * inset;
-    if inner_w <= 2.0 || h <= 2.0 {
+    if inner_w <= 2.0 {
         return;
     }
 

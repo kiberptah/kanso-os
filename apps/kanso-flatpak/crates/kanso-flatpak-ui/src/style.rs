@@ -350,6 +350,16 @@ button.kanso-flatpak-primary {
     box-shadow: none;
 }
 
+button.kanso-flatpak-primary:hover {
+    background-color: shade(@kanso_accent, 1.08);
+    border-color: shade(@kanso_accent, 1.08);
+}
+
+button.kanso-flatpak-primary:active {
+    background-color: shade(@kanso_accent, 0.92);
+    border-color: shade(@kanso_accent, 0.92);
+}
+
 button.kanso-flatpak-danger {
     background-color: @kanso_urgent;
     background-image: none;
@@ -359,6 +369,16 @@ button.kanso-flatpak-danger {
     padding: 7px 16px;
     font-weight: 600;
     box-shadow: none;
+}
+
+button.kanso-flatpak-danger:hover {
+    background-color: shade(@kanso_urgent, 1.08);
+    border-color: shade(@kanso_urgent, 1.08);
+}
+
+button.kanso-flatpak-danger:active {
+    background-color: shade(@kanso_urgent, 0.90);
+    border-color: shade(@kanso_urgent, 0.90);
 }
 "#;
 
@@ -388,30 +408,20 @@ window.kanso-flatpak-window.csd decoration {{
 
 window.kanso-flatpak-window.csd > .titlebar,
 window.kanso-flatpak-window.csd:backdrop > .titlebar,
-overlay.kanso-flatpak-titlebar-wrap,
-overlay.kanso-flatpak-titlebar-wrap:backdrop {{
-    background-color: transparent;
-    background-image: none;
-    border: none;
-    border-radius: {r}px {r}px 0 0;
-    box-shadow: none;
-    padding: 0;
-    margin: 0;
-}}
-
-window.kanso-flatpak-window.csd headerbar.kanso-flatpak-titlebar,
-window.kanso-flatpak-window.csd headerbar.kanso-flatpak-titlebar:backdrop {{
+window.kanso-flatpak-window.csd > headerbar.kanso-flatpak-titlebar,
+window.kanso-flatpak-window.csd > headerbar.kanso-flatpak-titlebar:backdrop,
+window.kanso-flatpak-window.csd:backdrop > headerbar.kanso-flatpak-titlebar {{
     min-height: {header_h}px;
     padding: 0;
     margin: 0;
     border: none;
     border-radius: {r}px {r}px 0 0;
-    background-color: @kanso_bg;
+    background-color: transparent;
     background-image: none;
     box-shadow: none;
 }}
 
-window.kanso-flatpak-window.csd headerbar.kanso-flatpak-titlebar > box {{
+window.kanso-flatpak-window.csd > headerbar.kanso-flatpak-titlebar > box {{
     padding: 0;
     margin: 0;
 }}

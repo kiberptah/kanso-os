@@ -19,7 +19,9 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+const ANIMATION_ECHO_GRACE: Duration = Duration::from_millis(180);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WindowRect {
@@ -265,6 +267,7 @@ pub struct CenterPivotTracker {
     pub last_geom: Option<WindowRect>,
     pub pivot_center: Option<(f64, f64)>,
     pub pending_configure: Option<WindowRect>,
+    pub animating_until: Option<Instant>,
 }
 
 impl Default for CenterPivotTracker {
@@ -282,6 +285,7 @@ impl CenterPivotTracker {
             last_geom: None,
             pivot_center: None,
             pending_configure: None,
+            animating_until: None,
         }
     }
 
@@ -335,6 +339,7 @@ impl CenterPivotTracker {
         self.output = output;
         self.last_geom = Some(geom);
         self.pending_configure = None;
+        self.animating_until = None;
 
         let (cx, cy) = output
             .map(OutputMetrics::true_screen_center)
@@ -358,6 +363,16 @@ impl CenterPivotTracker {
         width: i32,
         height: i32,
     ) -> Option<(u64, u64, WindowRect)> {
+        self.compute_animated_step_at(width, height, Instant::now())
+    }
+
+    /// Deterministic version of `compute_animated_step` for unit tests.
+    pub fn compute_animated_step_at(
+        &mut self,
+        width: i32,
+        height: i32,
+        now: Instant,
+    ) -> Option<(u64, u64, WindowRect)> {
         let view_id = self.view_id?;
         let output_id = self.output_id.unwrap_or(1);
         let (cx, cy) = self
@@ -367,6 +382,7 @@ impl CenterPivotTracker {
         let target = Self::compute_centered_rect(cx, cy, width, height, clamp);
         self.pending_configure = Some(target);
         self.last_geom = Some(target);
+        self.animating_until = Some(now + ANIMATION_ECHO_GRACE);
         Some((view_id, output_id, target))
     }
 
@@ -375,13 +391,26 @@ impl CenterPivotTracker {
     /// - If this echoes our own `configure-view`, acknowledges it without changing `pivot_center`.
     /// - If position changed while `(width, height)` stayed identical, records a user drag by
     ///   updating `pivot_center` to the window's new center (never snaps back to screen center).
-    /// - If `(width, height)` changed (content morph / expander toggle), returns `Some(target_rect)`
+    /// - If `(width, height)` changed while our 60 FPS morph animation is actively running,
+    ///   absorbs stale intermediate echoes without issuing competing `configure-view` calls.
+    /// - If `(width, height)` changed outside an active animation, returns `Some(target_rect)`
     ///   to keep the window symmetrically pivoted around `pivot_center`.
     pub fn on_geometry_changed(
         &mut self,
         geom: WindowRect,
         new_output_id: Option<u64>,
         new_output: Option<OutputMetrics>,
+    ) -> Option<WindowRect> {
+        self.on_geometry_changed_at(geom, new_output_id, new_output, Instant::now())
+    }
+
+    /// Deterministic version of `on_geometry_changed` for unit tests.
+    pub fn on_geometry_changed_at(
+        &mut self,
+        geom: WindowRect,
+        new_output_id: Option<u64>,
+        new_output: Option<OutputMetrics>,
+        now: Instant,
     ) -> Option<WindowRect> {
         if let Some(oid) = new_output_id {
             self.output_id = Some(oid);
@@ -414,13 +443,20 @@ impl CenterPivotTracker {
             if pos_changed {
                 // User moved the window (or workspace offset shifted): adopt the new visual center.
                 self.pending_configure = None;
+                self.animating_until = None;
                 self.pivot_center = Some(geom.center());
             }
             self.last_geom = Some(geom);
             return None;
         }
 
-        // Size changed (window morphed content): pivot smoothly around `pivot_center`!
+        // Absorb stale intermediate size echoes while our 60 FPS animation loop is driving
+        // configure-view frames so the background watch thread never fights the animator.
+        if self.animating_until.is_some_and(|until| now < until) {
+            return None;
+        }
+
+        // Size changed (window morphed content outside active animation): pivot around `pivot_center`!
         self.last_geom = Some(geom);
         let (cx, cy) = self.pivot_center.unwrap_or_else(|| prev.center());
         let clamp = self.active_clamp_workarea(cx, cy);
@@ -439,6 +475,7 @@ impl CenterPivotTracker {
         self.view_id = None;
         self.last_geom = None;
         self.pending_configure = None;
+        self.animating_until = None;
     }
 }
 
@@ -642,6 +679,10 @@ fn handle_ipc_event(
             }
         }
         "view-geometry-changed" => {
+            // Never configure a minimized window (avoids interfering with Minimize button)
+            if view.get("minimized").and_then(Value::as_bool) == Some(true) {
+                return;
+            }
             let Some(geom) = parse_rect(view.get("geometry")) else {
                 return;
             };
@@ -1020,5 +1061,49 @@ inactive_top_bevel_color = 1.000 1.000 1.000 0.160
             .expect("should clamp inside workarea");
         assert!(clamped.y >= 0);
         assert!(clamped.x + clamped.width <= out.workarea.width);
+    }
+
+    #[test]
+    fn ignores_stale_size_echoes_during_active_animation_without_fighting_pivot() {
+        let out = sample_output_with_right_taskbar();
+        let mut tracker = CenterPivotTracker::new();
+        let initial = WindowRect {
+            x: 710,
+            y: 440,
+            width: 500,
+            height: 200,
+        };
+        assert_eq!(tracker.on_mapped(42, 1, initial, Some(out)), None);
+
+        let t0 = Instant::now();
+        // Frame 1 then Frame 2 emitted 16ms later before Frame 1's echo returns
+        let (_, _, f1) = tracker
+            .compute_animated_step_at(510, 240, t0)
+            .expect("frame 1");
+        let (_, _, f2) = tracker
+            .compute_animated_step_at(520, 280, t0 + Duration::from_millis(16))
+            .expect("frame 2");
+
+        // Delayed echo of Frame 1 arrives at t0 + 20ms: must be absorbed (no competing configure!)
+        assert_eq!(
+            tracker.on_geometry_changed_at(f1, None, None, t0 + Duration::from_millis(20)),
+            None
+        );
+        // Pivot and latest frame size must stay intact!
+        assert_eq!(tracker.pivot_center, Some((960.0, 540.0)));
+        assert_eq!(tracker.last_geom, Some(f2));
+
+        // After animation grace expires, an external resize still pivots around (960, 540)
+        let after_grace = t0 + Duration::from_millis(400);
+        let uncentered_resize = WindowRect {
+            x: f2.x,
+            y: f2.y,
+            width: 520,
+            height: 340,
+        };
+        let recentered = tracker
+            .on_geometry_changed_at(uncentered_resize, None, None, after_grace)
+            .expect("should pivot after grace window");
+        assert_eq!(recentered.center(), (960.0, 540.0));
     }
 }

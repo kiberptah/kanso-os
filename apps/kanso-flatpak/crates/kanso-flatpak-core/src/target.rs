@@ -971,6 +971,91 @@ fn load_local_icon(
     None
 }
 
+/// Builds the exact `flatpak` CLI argument vector for installing/updating/reinstalling
+/// an inspected Flatpak target or adding a Flatpak repository.
+pub fn build_install_args(
+    target: &InspectedTarget,
+    scope: InstallScope,
+    reinstall: bool,
+) -> Vec<String> {
+    match target {
+        InspectedTarget::App(app) => {
+            let mut args = vec![
+                "install".to_string(),
+                scope.cli_flag().to_string(),
+                "--assumeyes".to_string(),
+            ];
+            let existing_in_scope = app.existing_install.as_ref().filter(|e| e.scope == scope);
+
+            match &app.install_source {
+                AppInstallSource::RefFile(path) => {
+                    // `flatpak install --from <.flatpakref>` rejects already-installed apps even
+                    // with `--or-update` or `--reinstall` on Flatpak 1.18+. When the app is already
+                    // installed in the target scope from a known origin, target the remote directly.
+                    if let Some(ex) = existing_in_scope.filter(|e| !e.origin.is_empty()) {
+                        args.push(if reinstall {
+                            "--reinstall".to_string()
+                        } else {
+                            "--or-update".to_string()
+                        });
+                        args.push(ex.origin.clone());
+                        if !app.branch.is_empty() {
+                            args.push(format!("{}//{}", app.app_id, app.branch));
+                        } else {
+                            args.push(app.app_id.clone());
+                        }
+                    } else {
+                        args.push(if reinstall {
+                            "--reinstall".to_string()
+                        } else {
+                            "--or-update".to_string()
+                        });
+                        args.push("--from".to_string());
+                        args.push(path.to_string_lossy().into_owned());
+                    }
+                }
+                AppInstallSource::BundleFile(path) => {
+                    // `flatpak install --or-update --bundle` fails when the same commit is already
+                    // installed, whereas `--reinstall --bundle` cleanly handles both upgrades and
+                    // same-version reinstalls.
+                    if reinstall || existing_in_scope.is_some() {
+                        args.push("--reinstall".to_string());
+                    } else {
+                        args.push("--or-update".to_string());
+                    }
+                    args.push("--bundle".to_string());
+                    args.push(path.to_string_lossy().into_owned());
+                }
+                AppInstallSource::RemoteRef {
+                    remote,
+                    app_id,
+                    branch,
+                } => {
+                    args.push(if reinstall {
+                        "--reinstall".to_string()
+                    } else {
+                        "--or-update".to_string()
+                    });
+                    args.push(remote.clone());
+                    match branch.as_deref().filter(|b| !b.is_empty()) {
+                        Some(b) => args.push(format!("{app_id}//{b}")),
+                        None => args.push(app_id.clone()),
+                    }
+                }
+            }
+            args
+        }
+        InspectedTarget::Repo(repo) => vec![
+            "remote-add".to_string(),
+            scope.cli_flag().to_string(),
+            "--if-not-exists".to_string(),
+            "--from".to_string(),
+            repo.remote_name.clone(),
+            repo.repo_file_path.to_string_lossy().into_owned(),
+        ],
+    }
+}
+
 /// Executes installation of an inspected Flatpak app or addition of a Flatpak repository.
 pub fn execute_install<F>(
     target: &InspectedTarget,
@@ -982,64 +1067,16 @@ pub fn execute_install<F>(
 where
     F: FnMut(ProgressUpdate),
 {
-    match target {
-        InspectedTarget::App(app) => {
-            // If user selected `--user` scope for a Flathub app and user Flathub remote isn't set yet,
-            // auto-seed it from Arch's local `/usr/share/flatpak/remotes.d/flathub.flatpakrepo`.
-            if scope == InstallScope::User
-                && (app.remote_name == "flathub"
-                    || app.remote_url.as_deref().is_some_and(is_flathub_url))
-            {
-                let _ = ensure_flathub_remote_for_scope(InstallScope::User);
-            }
-
-            let mut args = vec![
-                "install".to_string(),
-                scope.cli_flag().to_string(),
-                "--assumeyes".to_string(),
-            ];
-            if reinstall {
-                args.push("--reinstall".to_string());
-            } else {
-                args.push("--or-update".to_string());
-            }
-
-            match &app.install_source {
-                AppInstallSource::RefFile(path) => {
-                    args.push("--from".to_string());
-                    args.push(path.to_string_lossy().into_owned());
-                }
-                AppInstallSource::BundleFile(path) => {
-                    args.push("--bundle".to_string());
-                    args.push(path.to_string_lossy().into_owned());
-                }
-                AppInstallSource::RemoteRef {
-                    remote,
-                    app_id,
-                    branch,
-                } => {
-                    args.push(remote.clone());
-                    match branch.as_deref().filter(|b| !b.is_empty()) {
-                        Some(b) => args.push(format!("{app_id}//{b}")),
-                        None => args.push(app_id.clone()),
-                    }
-                }
-            }
-
-            run_flatpak_with_pty(&args, cancel, &mut on_progress)
-        }
-        InspectedTarget::Repo(repo) => {
-            let args = vec![
-                "remote-add".to_string(),
-                scope.cli_flag().to_string(),
-                "--if-not-exists".to_string(),
-                "--from".to_string(),
-                repo.remote_name.clone(),
-                repo.repo_file_path.to_string_lossy().into_owned(),
-            ];
-            run_flatpak_with_pty(&args, cancel, &mut on_progress)
+    if let InspectedTarget::App(app) = target {
+        // Ensure Flathub remote exists in the target scope (e.g., if user checked `--user`
+        // when Flathub is only configured system-wide, or vice versa).
+        if app.remote_name == "flathub" || app.remote_url.as_deref().is_some_and(is_flathub_url) {
+            let _ = ensure_flathub_remote_for_scope(scope);
         }
     }
+
+    let args = build_install_args(target, scope, reinstall);
+    run_flatpak_with_pty(&args, cancel, &mut on_progress)
 }
 
 /// Uninstalls an installed Flatpak application (and optionally removes `~/.var/app/<id>`).
@@ -1157,5 +1194,129 @@ mod tests {
         )
         .unwrap_err();
         assert!(err.contains("flatpak+http://"));
+    }
+
+    #[test]
+    fn builds_correct_flatpak_cli_args_for_fresh_update_and_reinstall_cases() {
+        let make_app = |source: AppInstallSource, existing: Option<InstalledApp>| {
+            InspectedTarget::App(Box::new(InspectedApp {
+                kind: TargetKind::FlatpakRefFile,
+                raw_input: "test".to_string(),
+                source_label: "test".to_string(),
+                app_id: "com.discordapp.Discord".to_string(),
+                display_name: "Discord".to_string(),
+                version: Some("1.0".to_string()),
+                branch: "stable".to_string(),
+                summary: None,
+                developer_name: None,
+                license: None,
+                homepage: None,
+                remote_name: "flathub".to_string(),
+                remote_url: Some("https://dl.flathub.org/repo/".to_string()),
+                remote_configured: true,
+                verification: None,
+                download_size: None,
+                installed_size: None,
+                bundle_file_size_bytes: None,
+                runtime: None,
+                is_runtime: false,
+                has_gpg_key: true,
+                sandbox: SandboxSummary::default(),
+                existing_install: existing,
+                preferred_scope: InstallScope::System,
+                icon: None,
+                install_source: source,
+                temp_guard: None,
+            }))
+        };
+
+        let installed_sys = InstalledApp {
+            app_id: "com.discordapp.Discord".to_string(),
+            name: "Discord".to_string(),
+            version: Some("1.0".to_string()),
+            branch: "stable".to_string(),
+            origin: "flathub".to_string(),
+            scope: InstallScope::System,
+            installed_size: None,
+            comment: None,
+            runtime: None,
+        };
+
+        // 1. Fresh .flatpakref -> uses --from
+        let fresh_ref = make_app(
+            AppInstallSource::RefFile(PathBuf::from("/tmp/discord.flatpakref")),
+            None,
+        );
+        assert_eq!(
+            build_install_args(&fresh_ref, InstallScope::System, false),
+            vec![
+                "install",
+                "--system",
+                "--assumeyes",
+                "--or-update",
+                "--from",
+                "/tmp/discord.flatpakref"
+            ]
+        );
+
+        // 2. Already-installed .flatpakref in same scope -> targets origin directly (not --from!)
+        let existing_ref = make_app(
+            AppInstallSource::RefFile(PathBuf::from("/tmp/discord.flatpakref")),
+            Some(installed_sys.clone()),
+        );
+        assert_eq!(
+            build_install_args(&existing_ref, InstallScope::System, false),
+            vec![
+                "install",
+                "--system",
+                "--assumeyes",
+                "--or-update",
+                "flathub",
+                "com.discordapp.Discord//stable"
+            ]
+        );
+        assert_eq!(
+            build_install_args(&existing_ref, InstallScope::System, true),
+            vec![
+                "install",
+                "--system",
+                "--assumeyes",
+                "--reinstall",
+                "flathub",
+                "com.discordapp.Discord//stable"
+            ]
+        );
+
+        // 3. Fresh .flatpak bundle -> --or-update --bundle; already-installed -> --reinstall --bundle
+        let fresh_bundle = make_app(
+            AppInstallSource::BundleFile(PathBuf::from("/tmp/app.flatpak")),
+            None,
+        );
+        assert_eq!(
+            build_install_args(&fresh_bundle, InstallScope::User, false),
+            vec![
+                "install",
+                "--user",
+                "--assumeyes",
+                "--or-update",
+                "--bundle",
+                "/tmp/app.flatpak"
+            ]
+        );
+        let existing_bundle = make_app(
+            AppInstallSource::BundleFile(PathBuf::from("/tmp/app.flatpak")),
+            Some(installed_sys),
+        );
+        assert_eq!(
+            build_install_args(&existing_bundle, InstallScope::System, false),
+            vec![
+                "install",
+                "--system",
+                "--assumeyes",
+                "--reinstall",
+                "--bundle",
+                "/tmp/app.flatpak"
+            ]
+        );
     }
 }
