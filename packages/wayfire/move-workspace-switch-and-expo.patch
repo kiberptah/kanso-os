@@ -1,0 +1,504 @@
+diff --git a/plugins/common/wayfire/plugins/common/move-drag-interface.hpp b/plugins/common/wayfire/plugins/common/move-drag-interface.hpp
+index 5d78a2c1..0607fc50 100644
+--- a/plugins/common/wayfire/plugins/common/move-drag-interface.hpp
++++ b/plugins/common/wayfire/plugins/common/move-drag-interface.hpp
+@@ -376,6 +376,48 @@ inline bool should_promote_for_root_child(
+     return false;
+ }
+ 
++/**
++ * Emitted on core_drag_t when another drag-capable plugin (such as expo)
++ * requests ownership of an active window drag on @output.
++ *
++ * The current drag owner (e.g. move) clears previews/timers and releases its
++ * input grab and plugin activation without ending the drag, then sets
++ * @carried_out = true.
++ */
++struct drag_handoff_request_signal
++{
++    wf::output_t *output = nullptr;
++    bool carried_out = false;
++};
++
++/**
++ * Determine whether expo may take over an active window drag from `move`.
++ * Only allowed when a drag is active, `move` owns the output, and no
++ * custom-renderer plugin or inhibit (such as vswitch, scale, or session-lock)
++ * is blocking custom-renderer activation.
++ */
++inline bool should_handoff_move_drag_to_expo(
++    bool has_drag_view,
++    bool move_active,
++    bool can_activate_custom_renderer)
++{
++    return has_drag_view && move_active && can_activate_custom_renderer;
++}
++
++/**
++ * Determine additional plugin capabilities required by vswitch keyboard
++ * bindings. While `move` is actively dragging a window, vswitch only needs
++ * CAPABILITY_CUSTOM_RENDERER (matching workspace_change_request_signal) so
++ * workspace switches work smoothly mid-drag without conflicting with move's
++ * CAPABILITY_MANAGE_DESKTOP.
++ */
++inline uint32_t vswitch_binding_required_caps(
++    bool move_active,
++    uint32_t manage_desktop_cap)
++{
++    return move_active ? 0 : manage_desktop_cap;
++}
++
+ /**
+  * An object for storing global move drag data (i.e shared between all outputs).
+  *
+diff --git a/plugins/grid/wayfire/plugins/grid.hpp b/plugins/grid/wayfire/plugins/grid.hpp
+index 29477910..a9ce63c2 100644
+--- a/plugins/grid/wayfire/plugins/grid.hpp
++++ b/plugins/grid/wayfire/plugins/grid.hpp
+@@ -132,23 +132,21 @@ inline wf::geometry_t get_slot_dimensions(wf::output_t *output, int n)
+ }
+ 
+ /* Calculate the slot to which the view would be snapped if the input
+- * is released at output-local coordinates (x, y) */
+-inline wf::grid::slot_t calc_slot(wf::output_t *output, wf::point_t point, int snap_threshold,
+-    int quarter_snap_threshold)
++ * is released at output-local coordinates (x, y) within workarea @g */
++inline wf::grid::slot_t calc_slot_for_workarea(wf::geometry_t g, wf::point_t point,
++    int snap_threshold, int quarter_snap_threshold)
+ {
+-    auto g = output->workarea->get_workarea();
+-
+     int threshold = snap_threshold;
+ 
+     bool is_left   = point.x - g.x <= threshold;
+     bool is_right  = g.x + g.width - point.x <= threshold;
+     bool is_top    = point.y - g.y < threshold;
+-    bool is_bottom = g.x + g.height - point.y < threshold;
++    bool is_bottom = g.y + g.height - point.y < threshold;
+ 
+     bool is_far_left   = point.x - g.x <= quarter_snap_threshold;
+     bool is_far_right  = g.x + g.width - point.x <= quarter_snap_threshold;
+     bool is_far_top    = point.y - g.y < quarter_snap_threshold;
+-    bool is_far_bottom = g.x + g.height - point.y < quarter_snap_threshold;
++    bool is_far_bottom = g.y + g.height - point.y < quarter_snap_threshold;
+ 
+     wf::grid::slot_t slot = wf::grid::SLOT_NONE;
+     if ((is_left && is_far_top) || (is_far_left && is_top))
+@@ -180,5 +178,52 @@ inline wf::grid::slot_t calc_slot(wf::output_t *output, wf::point_t point, int s
+ 
+     return slot;
+ }
++
++/* Calculate the slot to which the view would be snapped if the input
++ * is released at output-local coordinates (x, y) */
++inline wf::grid::slot_t calc_slot(wf::output_t *output, wf::point_t point, int snap_threshold,
++    int quarter_snap_threshold)
++{
++    return calc_slot_for_workarea(output->workarea->get_workarea(), point,
++        snap_threshold, quarter_snap_threshold);
++}
++
++/* Convert a snap slot from calc_slot() into the adjacent workspace delta (dx, dy).
++ * Note: calc_slot() returns SLOT_CENTER when dragging against the top edge
++ * (for maximize preview), so SLOT_CENTER also maps to switching upward (dy = -1). */
++inline wf::point_t compute_workspace_switch_delta(wf::grid::slot_t slot_id)
++{
++    switch (slot_id)
++    {
++      case SLOT_TL:
++        return {-1, -1};
++
++      case SLOT_TOP:
++      case SLOT_CENTER:
++        return {0, -1};
++
++      case SLOT_TR:
++        return {1, -1};
++
++      case SLOT_LEFT:
++        return {-1, 0};
++
++      case SLOT_RIGHT:
++        return {1, 0};
++
++      case SLOT_BL:
++        return {-1, 1};
++
++      case SLOT_BOTTOM:
++        return {0, 1};
++
++      case SLOT_BR:
++        return {1, 1};
++
++      case SLOT_NONE:
++      default:
++        return {0, 0};
++    }
++}
+ }
+ }
+diff --git a/plugins/single_plugins/expo.cpp b/plugins/single_plugins/expo.cpp
+index 90bb41a1..5da3d0f5 100644
+--- a/plugins/single_plugins/expo.cpp
++++ b/plugins/single_plugins/expo.cpp
+@@ -199,7 +199,9 @@ class wayfire_expo : public wf::per_output_plugin_instance_t, public wf::keyboar
+             return;
+         }
+ 
+-        handle_input_press(0, 0, WLR_BUTTON_RELEASED);
++        auto og = output->get_layout_geometry();
++        handle_input_press(lift_off_position.x - og.x, lift_off_position.y - og.y,
++            WLR_BUTTON_RELEASED);
+     }
+ 
+     void handle_touch_motion(uint32_t time_ms, int finger_id, wf::pointf_t position) override
+@@ -276,9 +278,44 @@ class wayfire_expo : public wf::per_output_plugin_instance_t, public wf::keyboar
+ 
+     bool activate()
+     {
++        bool handed_off_drag = false;
+         if (!output->activate_plugin(&grab_interface))
+         {
+-            return false;
++            if (wf::move_drag::should_handoff_move_drag_to_expo(
++                    bool(drag_helper->view),
++                    output->is_plugin_active("move"),
++                    output->can_activate_plugin(wf::CAPABILITY_CUSTOM_RENDERER)))
++            {
++                wf::move_drag::drag_handoff_request_signal handoff;
++                handoff.output = output;
++                drag_helper->emit(&handoff);
++
++                if (handoff.carried_out)
++                {
++                    if (output->activate_plugin(&grab_interface))
++                    {
++                        handed_off_drag = true;
++                    } else
++                    {
++                        wf::move_drag::drag_focus_output_signal recover;
++                        recover.focus_output = output;
++                        recover.previous_focus_output = output;
++                        drag_helper->emit(&recover);
++                        return false;
++                    }
++                } else
++                {
++                    return false;
++                }
++            } else
++            {
++                return false;
++            }
++        }
++
++        if (handed_off_drag)
++        {
++            input_grab->set_wants_raw_input(true);
+         }
+ 
+         input_grab->grab_input(wf::scene::layer::OVERLAY);
+@@ -303,6 +340,17 @@ class wayfire_expo : public wf::per_output_plugin_instance_t, public wf::keyboar
+         on_workspace_grid_changed.disconnect();
+         output->wset()->connect(&on_workspace_grid_changed);
+         highlight_active_workspace();
++
++        if (handed_off_drag && drag_helper->view)
++        {
++            state.button_pressed = true;
++            move_started_ws = initial_ws;
++            auto [vw, vh] = output->wset()->get_workspace_grid_size();
++            drag_helper->set_scale(std::max(vw, vh));
++            auto gc = output->get_cursor_position();
++            update_target_workspace(gc.x, gc.y);
++        }
++
+         return true;
+     }
+ 
+@@ -409,6 +457,7 @@ class wayfire_expo : public wf::per_output_plugin_instance_t, public wf::keyboar
+             deactivate();
+         } else if (state == WLR_BUTTON_RELEASED)
+         {
++            update_target_workspace(x, y);
+             this->state.button_pressed = false;
+             this->drag_helper->handle_input_released();
+         } else
+@@ -694,6 +743,11 @@ class wayfire_expo : public wf::per_output_plugin_instance_t, public wf::keyboar
+         if (zoom_animation.running())
+         {
+             wall->set_viewport(zoom_animation);
++            if (state.zoom_in && state.button_pressed && drag_helper->view)
++            {
++                auto gc = output->get_cursor_position();
++                update_target_workspace(gc.x, gc.y);
++            }
+         } else if (!state.zoom_in)
+         {
+             finalize_and_exit();
+diff --git a/plugins/single_plugins/move.cpp b/plugins/single_plugins/move.cpp
+index 4f339f65..b502efce 100644
+--- a/plugins/single_plugins/move.cpp
++++ b/plugins/single_plugins/move.cpp
+@@ -89,6 +89,19 @@ class wayfire_move : public wf::per_output_plugin_instance_t,
+         }
+     };
+ 
++    wf::signal::connection_t<wf::move_drag::drag_handoff_request_signal> on_drag_handoff =
++        [=] (wf::move_drag::drag_handoff_request_signal *ev)
++    {
++        if ((ev->output == output) &&
++            output->is_plugin_active(grab_interface.name) &&
++            drag_helper->view)
++        {
++            update_slot(wf::grid::MOVE_OP_CLEAR_PREVIEW);
++            deactivate();
++            ev->carried_out = true;
++        }
++    };
++
+     wf::signal::connection_t<wf::move_drag::drag_done_signal> on_drag_done =
+         [=] (wf::move_drag::drag_done_signal *ev)
+     {
+@@ -204,6 +217,7 @@ class wayfire_move : public wf::per_output_plugin_instance_t,
+ 
+         drag_helper->connect(&on_drag_output_focus);
+         drag_helper->connect(&on_drag_snap_off);
++        drag_helper->connect(&on_drag_handoff);
+         drag_helper->connect(&on_drag_done);
+     }
+ 
+@@ -367,6 +381,8 @@ class wayfire_move : public wf::per_output_plugin_instance_t,
+ 
+     void deactivate()
+     {
++        workspace_switch_timer.disconnect();
++        workspace_switch_slot_id = wf::grid::SLOT_NONE;
+         input_grab->ungrab_input();
+         output->deactivate_plugin(&grab_interface);
+     }
+@@ -391,35 +407,15 @@ class wayfire_move : public wf::per_output_plugin_instance_t,
+         }
+ 
+         workspace_switch_slot_id = slot_id;
+-        if ((workspace_switch_after == -1) || (slot_id == wf::grid::SLOT_NONE))
++        if ((workspace_switch_after < 0) || (slot_id == wf::grid::SLOT_NONE))
+         {
+             workspace_switch_timer.disconnect();
+ 
+             return;
+         }
+ 
+-        int dx = 0, dy = 0;
+-        if (slot_id >= 7)
+-        {
+-            dy = -1;
+-        }
+-
+-        if (slot_id <= 3)
+-        {
+-            dy = 1;
+-        }
+-
+-        if (slot_id % 3 == 1)
+-        {
+-            dx = -1;
+-        }
+-
+-        if (slot_id % 3 == 0)
+-        {
+-            dx = 1;
+-        }
+-
+-        if ((dx == 0) && (dy == 0))
++        const wf::point_t delta = wf::grid::compute_workspace_switch_delta(slot_id);
++        if ((delta.x == 0) && (delta.y == 0))
+         {
+             workspace_switch_timer.disconnect();
+ 
+@@ -427,7 +423,7 @@ class wayfire_move : public wf::per_output_plugin_instance_t,
+         }
+ 
+         wf::point_t cws = output->wset()->get_current_workspace();
+-        wf::point_t tws = {cws.x + dx, cws.y + dy};
++        wf::point_t tws = {cws.x + delta.x, cws.y + delta.y};
+         wf::dimensions_t ws_dim = output->wset()->get_workspace_grid_size();
+         wf::geometry_t possible = {
+             0.0, 0.0, (double)ws_dim.width, (double)ws_dim.height
+@@ -450,7 +446,11 @@ class wayfire_move : public wf::per_output_plugin_instance_t,
+     void update_slot(wf::grid::move_op_t operation)
+     {
+         auto input = get_input_coords();
+-        if (!is_snap_enabled() || !(output->get_relative_geometry() & input))
++        const bool inside_output = (output->get_relative_geometry() & input);
++        const bool can_switch_ws = (operation != wf::grid::MOVE_OP_CLEAR_PREVIEW) &&
++            inside_output && drag_helper->view && !drag_helper->is_view_held_in_place();
++
++        if (!is_snap_enabled() || !inside_output)
+         {
+             operation = wf::grid::MOVE_OP_CLEAR_PREVIEW;
+         }
+@@ -463,10 +463,12 @@ class wayfire_move : public wf::per_output_plugin_instance_t,
+ 
+         if (grid_signal.carried_out)
+         {
+-            update_workspace_switch_timeout(input, !operation);
++            update_workspace_switch_timeout(input, !can_switch_ws);
+             return;
+         }
+ 
++        update_workspace_switch_timeout(input, !can_switch_ws);
++
+         /* if the grid plugin isn't loaded, we're handling the preview for maximize */
+         wf::grid::slot_t old_slot_id = slot.slot_id;
+         slot.slot_id = !operation ? wf::grid::SLOT_NONE :
+@@ -499,8 +501,6 @@ class wayfire_move : public wf::per_output_plugin_instance_t,
+                 slot.preview->set_target_geometry(slot_geometry, 1);
+             }
+         }
+-
+-        update_workspace_switch_timeout(input, !operation);
+     }
+ 
+     /* Returns the currently used input coordinates in global compositor space */
+diff --git a/plugins/vswitch/vswitch.cpp b/plugins/vswitch/vswitch.cpp
+index 9967dfbd..c47959ec 100644
+--- a/plugins/vswitch/vswitch.cpp
++++ b/plugins/vswitch/vswitch.cpp
+@@ -7,6 +7,7 @@
+ #include <wayfire/seat.hpp>
+ #include "wayfire/plugins/ipc/ipc-method-repository.hpp"
+ #include "wayfire/plugins/common/shared-core-data.hpp"
++#include "wayfire/plugins/common/move-drag-interface.hpp"
+ #include "wayfire/unstable/translation-node.hpp"
+ #include "wayfire/scene-operations.hpp"
+ #include "wayfire/render-manager.hpp"
+@@ -409,7 +410,15 @@ class vswitch : public wf::per_output_plugin_instance_t
+                 view = nullptr;
+             }
+ 
+-            if (this->set_capabilities(wf::CAPABILITY_MANAGE_DESKTOP))
++            const bool move_dragging = output->is_plugin_active("move");
++            if (move_dragging && only_view)
++            {
++                return false;
++            }
++
++            const uint32_t req_caps = wf::move_drag::vswitch_binding_required_caps(
++                move_dragging, wf::CAPABILITY_MANAGE_DESKTOP);
++            if (this->set_capabilities(req_caps))
+             {
+                 if (delta == wf::point_t{0, 0})
+                 {
+@@ -428,7 +437,9 @@ class vswitch : public wf::per_output_plugin_instance_t
+                     return true;
+                 }
+ 
+-                return add_direction(delta, view);
++                // While move is actively dragging a window, core_drag_t already
++                // renders and carries the dragged window across the workspace switch.
++                return add_direction(delta, move_dragging ? nullptr : view);
+             } else
+             {
+                 return false;
+diff --git a/test/plugins/move/meson.build b/test/plugins/move/meson.build
+index 692c56e6..0281214c 100644
+--- a/test/plugins/move/meson.build
++++ b/test/plugins/move/meson.build
+@@ -15,3 +15,12 @@ move_drag_layer_test = executable(
+     install: false)
+ 
+ test('Move drag layer placement test', move_drag_layer_test)
++
++move_workspace_switch_test = executable(
++    'move-workspace-switch-test',
++    'workspace-switch-test.cpp',
++    include_directories: [plugins_common_inc, grid_inc],
++    dependencies: [doctest, libwayfire],
++    install: false)
++
++test('Move workspace switch and expo handoff test', move_workspace_switch_test)
+diff --git a/test/plugins/move/workspace-switch-test.cpp b/test/plugins/move/workspace-switch-test.cpp
+new file mode 100644
+index 00000000..9b65fc3f
+--- /dev/null
++++ b/test/plugins/move/workspace-switch-test.cpp
+@@ -0,0 +1,78 @@
++#define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
++#include <doctest/doctest.h>
++
++#include <wayfire/plugin.hpp>
++#include <wayfire/plugins/common/move-drag-interface.hpp>
++#include <wayfire/plugins/grid.hpp>
++
++using wf::grid::calc_slot_for_workarea;
++using wf::grid::compute_workspace_switch_delta;
++using wf::grid::slot_t;
++using wf::move_drag::should_handoff_move_drag_to_expo;
++using wf::move_drag::vswitch_binding_required_caps;
++
++TEST_CASE("compute_workspace_switch_delta maps all screen edges including top edge (SLOT_CENTER)")
++{
++    CHECK(compute_workspace_switch_delta(slot_t::SLOT_NONE) == wf::point_t{0, 0});
++    CHECK(compute_workspace_switch_delta(slot_t::SLOT_LEFT) == wf::point_t{-1, 0});
++    CHECK(compute_workspace_switch_delta(slot_t::SLOT_RIGHT) == wf::point_t{1, 0});
++    CHECK(compute_workspace_switch_delta(slot_t::SLOT_TOP) == wf::point_t{0, -1});
++    CHECK(compute_workspace_switch_delta(slot_t::SLOT_CENTER) == wf::point_t{0, -1});
++    CHECK(compute_workspace_switch_delta(slot_t::SLOT_BOTTOM) == wf::point_t{0, 1});
++    CHECK(compute_workspace_switch_delta(slot_t::SLOT_TL) == wf::point_t{-1, -1});
++    CHECK(compute_workspace_switch_delta(slot_t::SLOT_TR) == wf::point_t{1, -1});
++    CHECK(compute_workspace_switch_delta(slot_t::SLOT_BL) == wf::point_t{-1, 1});
++    CHECK(compute_workspace_switch_delta(slot_t::SLOT_BR) == wf::point_t{1, 1});
++}
++
++TEST_CASE("calc_slot_for_workarea detects edges accurately with top, bottom, and right panels")
++{
++    constexpr int snap = 10;
++    constexpr int quarter = 50;
++
++    SUBCASE("Top panel (g.y > 0) uses g.y + g.height for bottom edge")
++    {
++        const wf::geometry_t workarea{0, 54, 1920, 1026};
++        // 59px above bottom edge must NOT falsely trigger SLOT_BOTTOM
++        CHECK(calc_slot_for_workarea(workarea, {960, 1020}, snap, quarter) == slot_t::SLOT_NONE);
++        // True bottom edge triggers SLOT_BOTTOM
++        CHECK(calc_slot_for_workarea(workarea, {960, 1075}, snap, quarter) == slot_t::SLOT_BOTTOM);
++        // Top edge (panel boundary and physical top) triggers SLOT_CENTER (maximize / switch up)
++        CHECK(calc_slot_for_workarea(workarea, {960, 56}, snap, quarter) == slot_t::SLOT_CENTER);
++        CHECK(calc_slot_for_workarea(workarea, {960, 0}, snap, quarter) == slot_t::SLOT_CENTER);
++    }
++
++    SUBCASE("Right panel (g.width < output.width) still triggers right edge")
++    {
++        const wf::geometry_t workarea{0, 0, 1866, 1080};
++        CHECK(calc_slot_for_workarea(workarea, {1860, 540}, snap, quarter) == slot_t::SLOT_RIGHT);
++        CHECK(calc_slot_for_workarea(workarea, {1919, 540}, snap, quarter) == slot_t::SLOT_RIGHT);
++        CHECK(calc_slot_for_workarea(workarea, {5, 540}, snap, quarter) == slot_t::SLOT_LEFT);
++        CHECK(calc_slot_for_workarea(workarea, {960, 540}, snap, quarter) == slot_t::SLOT_NONE);
++    }
++
++    SUBCASE("Corners trigger diagonal quarter slots")
++    {
++        const wf::geometry_t workarea{0, 0, 1920, 1080};
++        CHECK(calc_slot_for_workarea(workarea, {2, 2}, snap, quarter) == slot_t::SLOT_TL);
++        CHECK(calc_slot_for_workarea(workarea, {1918, 2}, snap, quarter) == slot_t::SLOT_TR);
++        CHECK(calc_slot_for_workarea(workarea, {2, 1078}, snap, quarter) == slot_t::SLOT_BL);
++        CHECK(calc_slot_for_workarea(workarea, {1918, 1078}, snap, quarter) == slot_t::SLOT_BR);
++    }
++}
++
++TEST_CASE("Expo drag handoff from move requires active drag, active move, and free custom renderer")
++{
++    CHECK(should_handoff_move_drag_to_expo(true, true, true));
++    CHECK_FALSE(should_handoff_move_drag_to_expo(false, true, true));
++    CHECK_FALSE(should_handoff_move_drag_to_expo(true, false, true));
++    CHECK_FALSE(should_handoff_move_drag_to_expo(true, true, false));
++    CHECK_FALSE(should_handoff_move_drag_to_expo(false, false, false));
++}
++
++TEST_CASE("vswitch keyboard bindings drop CAPABILITY_MANAGE_DESKTOP only while move is dragging")
++{
++    CHECK(vswitch_binding_required_caps(true, wf::CAPABILITY_MANAGE_DESKTOP) == 0);
++    CHECK(vswitch_binding_required_caps(false, wf::CAPABILITY_MANAGE_DESKTOP) ==
++        wf::CAPABILITY_MANAGE_DESKTOP);
++}
