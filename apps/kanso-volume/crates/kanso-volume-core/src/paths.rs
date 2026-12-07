@@ -81,6 +81,10 @@ impl KansoVolumePaths {
     pub fn socket_path(&self) -> PathBuf {
         self.runtime_dir.join("kanso-volume.sock")
     }
+
+    pub fn anchor_hint_path(&self) -> PathBuf {
+        self.runtime_dir.join("kanso-volume-anchor.json")
+    }
 }
 
 pub fn read_theme_mode(paths: &KansoVolumePaths) -> ThemeMode {

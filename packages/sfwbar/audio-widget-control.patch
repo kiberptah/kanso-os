@@ -61,7 +61,7 @@ diff -ruN a/modules/pulsectl.c b/modules/pulsectl.c
      pulse_mute_adjust(iface, info, command+4);
 diff -ruN a/src/gui/bar.c b/src/gui/bar.c
 --- a/src/gui/bar.c	2026-12-07 23:12:27.737695830 +0300
-+++ b/src/gui/bar.c	2026-12-07 23:16:34.929012376 +0300
++++ b/src/gui/bar.c	2026-12-08 00:20:38.923247544 +0300
 @@ -62,6 +62,7 @@
  static gboolean bar_launcher_overlay_active;
  static gboolean bar_notifications_active;
@@ -157,10 +157,114 @@ diff -ruN a/src/gui/bar.c b/src/gui/bar.c
  enum {
    BAR_SIGNAL_GEOMETRY_CHANGED,
    BAR_N_SIGNALS
-@@ -2612,6 +2657,15 @@
+@@ -2548,21 +2593,93 @@
+   return w && g_strcmp0(gtk_widget_get_name(w), "start_btn") == 0;
+ }
+ 
+-static gboolean bar_target_matches ( GtkWidget *bar, GtkWidget *target,
++static GtkWidget *bar_find_target_widget ( GtkWidget *bar, GtkWidget *target,
+     gboolean (*pred)(GtkWidget *) )
+ {
+   GtkWidget *w;
+ 
+   if(!target || !pred)
+-    return FALSE;
+-  if(IS_BASE_WIDGET(target) && pred(base_widget_get_child(target)))
+-    return TRUE;
++    return NULL;
++  if(IS_BASE_WIDGET(target))
++  {
++    GtkWidget *child = base_widget_get_child(target);
++    if(pred(child))
++      return child;
++  }
+   for(w = target; w && w != bar; w = gtk_widget_get_parent(w))
+   {
+     if(pred(w))
+-      return TRUE;
++      return w;
+   }
+-  return FALSE;
++  return NULL;
++}
++
++static gboolean bar_target_matches ( GtkWidget *bar, GtkWidget *target,
++    gboolean (*pred)(GtkWidget *) )
++{
++  return bar_find_target_widget(bar, target, pred) != NULL;
++}
++
++static void bar_write_volume_anchor ( GtkWidget *self, GtkWidget *target )
++{
++  BarPrivate *priv;
++  GtkWidget *btn;
++  GdkWindow *bar_win;
++  gint bar_w, bar_h, ax = 0, ay = 0, aw = 1, ah = 1, edge;
++  const gchar *edge_str = "bottom";
++  const gchar *runtime_dir;
++  const gchar *output;
++  gchar *path, *json, *out_escaped;
++
++  if(!self || !IS_BAR(self))
++    return;
++
++  btn = bar_find_target_widget(self, target, bar_is_audio_btn);
++  if(!btn)
++    return;
++
++  priv = bar_get_instance_private(BAR(self));
++  bar_win = gtk_widget_get_window(self);
++  bar_w = bar_win ? MAX(1, gdk_window_get_width(bar_win)) :
++      MAX(1, gtk_widget_get_allocated_width(self));
++  bar_h = bar_win ? MAX(1, gdk_window_get_height(bar_win)) :
++      MAX(1, gtk_widget_get_allocated_height(self));
++
++  if(!gtk_widget_translate_coordinates(btn, self, 0, 0, &ax, &ay))
++    return;
++  aw = MAX(1, gtk_widget_get_allocated_width(btn));
++  ah = MAX(1, gtk_widget_get_allocated_height(btn));
++
++  edge = bar_get_edge(self);
++  switch(edge)
++  {
++    case GTK_POS_TOP:    edge_str = "top"; break;
++    case GTK_POS_LEFT:   edge_str = "left"; break;
++    case GTK_POS_RIGHT:  edge_str = "right"; break;
++    default:             edge_str = "bottom"; break;
++  }
++
++  runtime_dir = g_get_user_runtime_dir();
++  if(!runtime_dir || !*runtime_dir)
++    return;
++
++  output = bar_get_output(self);
++  out_escaped = output ? g_strescape(output, NULL) : NULL;
++  path = g_build_filename(runtime_dir, "kanso-volume-anchor.json", NULL);
++  json = g_strdup_printf(
++      "{\"edge\":\"%s\",\"output\":%s%s%s,\"margin_px\":%d,"
++      "\"bar_width\":%d,\"bar_height\":%d,"
++      "\"widget_x\":%d,\"widget_y\":%d,\"widget_width\":%d,\"widget_height\":%d}\n",
++      edge_str,
++      out_escaped ? "\"" : "null",
++      out_escaped ? out_escaped : "",
++      out_escaped ? "\"" : "",
++      (gint)priv->margin,
++      bar_w, bar_h, ax, ay, aw, ah);
++  g_file_set_contents(path, json, -1, NULL);
++  g_free(out_escaped);
++  g_free(json);
++  g_free(path);
+ }
+ 
+ static void bar_spawn_dismiss_cmd ( const gchar *const *argv )
+@@ -2612,6 +2729,19 @@
      static const gchar *const argv[] = { "kanso-launcher", "hide", NULL };
      bar_spawn_dismiss_cmd(argv);
    }
++
++  /* Export live audio widget geometry before kanso-volume toggle runs on release. */
++  if(button == 1 && bar_target_matches(self, target, bar_is_audio_btn))
++    bar_write_volume_anchor(self, target);
 +
 +  /* Dismiss kanso-volume unless clicking/middle-clicking the audio button. */
 +  if(bar_volume_overlay_active &&

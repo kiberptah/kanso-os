@@ -15,7 +15,8 @@ use kanso_volume_core::ipc::{IpcRequest, IpcResponse};
 use kanso_volume_core::model::{volume_icon_name, AppStream, AudioSnapshot};
 use kanso_volume_core::paths::KansoVolumePaths;
 use kanso_volume_core::taskbar::{
-    load_taskbar_hints, resolve_anchor_geometry, AnchorGeometry, SurfaceRect,
+    load_taskbar_hints, load_widget_anchor_hint, resolve_aligned_anchor_geometry,
+    resolve_anchor_geometry, AnchorGeometry, SurfaceRect, WidgetAnchorHint,
 };
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -50,6 +51,8 @@ struct AppRowWidgets {
 struct DaemonState {
     paths: KansoVolumePaths,
     anchor: AnchorGeometry,
+    widget_hint: Option<WidgetAnchorHint>,
+    last_popup_size: (i32, i32),
     provider: CssProvider,
     backdrop: Window,
     window: Window,
@@ -168,18 +171,55 @@ impl DaemonState {
         }
     }
 
-    fn reload_theme_and_anchor(&mut self) {
+    fn current_popup_size(&self) -> (i32, i32) {
+        let (_, nat) = self.window.preferred_size();
+        let alloc_w = self.window.allocated_width();
+        let alloc_h = self.window.allocated_height();
+        let w = if alloc_w > 1 {
+            alloc_w
+        } else {
+            nat.width.max(POPUP_WIDTH_PX)
+        };
+        let h = if alloc_h > 1 {
+            alloc_h
+        } else {
+            nat.height.max(160)
+        };
+        (w.max(POPUP_WIDTH_PX), h.max(1))
+    }
+
+    fn apply_aligned_anchor(&mut self, force_css: bool) {
         let hints = load_taskbar_hints(&self.paths);
-        self.anchor = resolve_anchor_geometry(&hints);
-        reload_provider(&self.provider, &self.paths, &self.anchor);
-        if layer_shell::is_supported() {
-            layer_shell::set_layer(
-                &self.backdrop,
-                layer_shell::surface_layer_to_layer(self.anchor.layer),
-            );
-            layer_shell::apply_anchor_geometry(&self.window, &self.anchor);
+        let (w, h) = self.current_popup_size();
+        let new_anchor = resolve_aligned_anchor_geometry(&hints, self.widget_hint.as_ref(), w, h);
+        let frame_changed = new_anchor.edge != self.anchor.edge
+            || new_anchor.corner_radii != self.anchor.corner_radii
+            || new_anchor.border_widths != self.anchor.border_widths
+            || new_anchor.bevel_side != self.anchor.bevel_side;
+        if force_css || frame_changed {
+            self.anchor = new_anchor;
+            reload_provider(&self.provider, &self.paths, &self.anchor);
+            if layer_shell::is_supported() {
+                layer_shell::set_layer(
+                    &self.backdrop,
+                    layer_shell::surface_layer_to_layer(self.anchor.layer),
+                );
+                layer_shell::apply_anchor_geometry(&self.window, &self.anchor);
+            }
+            self.last_backdrop_input_shape = None;
+        } else if new_anchor != self.anchor {
+            self.anchor = new_anchor;
+            if layer_shell::is_supported() {
+                layer_shell::apply_anchor_geometry(&self.window, &self.anchor);
+            }
+            self.last_backdrop_input_shape = None;
         }
-        self.last_backdrop_input_shape = None;
+        self.last_popup_size = (w, h);
+    }
+
+    fn reload_theme_and_anchor(&mut self) {
+        self.widget_hint = load_widget_anchor_hint(&self.paths);
+        self.apply_aligned_anchor(true);
         if self.visible {
             self.update_backdrop_input_region(true);
         }
@@ -217,28 +257,22 @@ impl DaemonState {
     }
 
     fn show(&mut self, output: Option<&str>) {
-        // Refresh taskbar anchor hints in case the user moved the bar
-        let hints = load_taskbar_hints(&self.paths);
-        let new_anchor = resolve_anchor_geometry(&hints);
-        if new_anchor != self.anchor {
-            self.anchor = new_anchor;
-            reload_provider(&self.provider, &self.paths, &self.anchor);
-            if layer_shell::is_supported() {
-                layer_shell::apply_anchor_geometry(&self.window, &self.anchor);
-            }
-        }
+        self.widget_hint = load_widget_anchor_hint(&self.paths);
+        self.apply_aligned_anchor(false);
 
         if let Some(pulse) = &self.pulse {
             pulse.refresh();
         }
 
         if layer_shell::is_supported() {
-            let requested_output = output.map(str::to_owned);
-            if requested_output != self.last_output {
-                let monitor = output.and_then(find_monitor_by_name);
+            let effective_output = output
+                .map(str::to_owned)
+                .or_else(|| self.widget_hint.as_ref().and_then(|h| h.output.clone()));
+            if effective_output != self.last_output {
+                let monitor = effective_output.as_deref().and_then(find_monitor_by_name);
                 layer_shell::set_monitor(&self.backdrop, monitor.as_ref());
                 layer_shell::set_monitor(&self.window, monitor.as_ref());
-                self.last_output = requested_output;
+                self.last_output = effective_output;
             }
             layer_shell::set_keyboard_mode(&self.window, KeyboardMode::OnDemand);
         }
@@ -251,6 +285,7 @@ impl DaemonState {
         } else {
             self.empty_box.hide();
         }
+        self.apply_aligned_anchor(false);
         self.window.present();
         self.visible = true;
         self.update_backdrop_input_region(true);
@@ -823,6 +858,8 @@ pub fn run_daemon(paths: KansoVolumePaths, show_on_start: bool) -> Result<(), St
     let state = Rc::new(RefCell::new(DaemonState {
         paths: paths.clone(),
         anchor,
+        widget_hint: None,
+        last_popup_size: (POPUP_WIDTH_PX, 160),
         provider,
         backdrop: backdrop.clone(),
         window: window.clone(),
@@ -940,9 +977,13 @@ pub fn run_daemon(paths: KansoVolumePaths, show_on_start: bool) -> Result<(), St
     }
     {
         let state_ref = state.clone();
-        window.connect_size_allocate(move |_, _| {
+        window.connect_size_allocate(move |_, alloc| {
             if let Ok(mut st) = state_ref.try_borrow_mut() {
                 if st.visible {
+                    let size = (alloc.width().max(POPUP_WIDTH_PX), alloc.height().max(1));
+                    if size != st.last_popup_size {
+                        st.apply_aligned_anchor(false);
+                    }
                     st.update_backdrop_input_region(false);
                 }
             }
