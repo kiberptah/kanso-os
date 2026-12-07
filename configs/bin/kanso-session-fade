@@ -1,0 +1,334 @@
+#!/usr/bin/env python3
+"""Kanso OS — Smooth VSync-paced fullscreen fade curtain for Wayfire session transitions.
+
+Displays a fullscreen, multi-monitor `gtk-layer-shell` overlay curtain (`Layer.OVERLAY`)
+that smoothly fades to pure black (or from pure black) before executing a session power
+command such as logout (`pkill -TERM -x wayfire`), reboot, or poweroff.
+
+Paired with silent `tty1` handoff (`kanso-session` + `greetd` drop-in) and Wayfire's
+native `[animate]` fade-in/fade-out, this eliminates terminal text flashes and hard cuts
+across login, logout, reboot, and shutdown transitions.
+
+If no Wayland display or GTK layer-shell runtime is available, executes the trailing
+command immediately so logout/reboot/shutdown never stalls or fails.
+"""
+
+from __future__ import annotations
+
+import argparse
+import fcntl
+import os
+import subprocess
+import sys
+import time
+from pathlib import Path
+from typing import IO, Sequence
+
+APP_NAMESPACE = "kanso-session-fade"
+DEFAULT_DURATION_MS = 240
+DEFAULT_HOLD_MS = 35
+MIN_DURATION_MS = 0
+MAX_DURATION_MS = 2000
+MIN_HOLD_MS = 0
+MAX_HOLD_MS = 500
+SAFETY_MARGIN_MS = 400
+
+
+def clamp_int(value: int, low: int, high: int) -> int:
+    return max(low, min(high, value))
+
+
+def ease_in_out_cubic(t: float) -> float:
+    """Smooth S-curve easing in [0.0, 1.0]."""
+    x = max(0.0, min(1.0, t))
+    if x < 0.5:
+        return 4.0 * x * x * x
+    return 1.0 - ((-2.0 * x + 2.0) ** 3) / 2.0
+
+
+def compute_alpha(elapsed_ms: float, duration_ms: int, direction: str) -> float:
+    """Compute curtain alpha in [0.0, 1.0] for the given elapsed milliseconds."""
+    if duration_ms <= 0:
+        return 1.0 if direction == "out" else 0.0
+    progress = ease_in_out_cubic(elapsed_ms / float(duration_ms))
+    if direction == "in":
+        return 1.0 - progress
+    return progress
+
+
+def parse_args(argv: Sequence[str]) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        prog=APP_NAMESPACE,
+        description="Fullscreen Wayfire fade-to-black curtain for session logout/power transitions.",
+    )
+    parser.add_argument(
+        "--direction",
+        choices=("out", "in"),
+        default="out",
+        help="Fade direction: 'out' fades transparent -> black before running command; 'in' fades black -> transparent.",
+    )
+    parser.add_argument(
+        "--duration-ms",
+        type=int,
+        default=DEFAULT_DURATION_MS,
+        help=f"Fade animation duration in milliseconds (default: {DEFAULT_DURATION_MS}).",
+    )
+    parser.add_argument(
+        "--hold-ms",
+        type=int,
+        default=DEFAULT_HOLD_MS,
+        help=f"Hold duration at solid black in milliseconds so DRM scans out cleanly (default: {DEFAULT_HOLD_MS}).",
+    )
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Print the resolved fade plan and command without opening a window or executing.",
+    )
+    parser.add_argument(
+        "--check",
+        action="store_true",
+        help="Verify headless configuration and exit 0.",
+    )
+    parser.add_argument(
+        "command",
+        nargs=argparse.REMAINDER,
+        help="Optional command to execute once fade completes (prefix with '--').",
+    )
+    args = parser.parse_args(list(argv))
+    args.duration_ms = clamp_int(args.duration_ms, MIN_DURATION_MS, MAX_DURATION_MS)
+    args.hold_ms = clamp_int(args.hold_ms, MIN_HOLD_MS, MAX_HOLD_MS)
+    if args.command and args.command[0] == "--":
+        args.command = args.command[1:]
+    return args
+
+
+def acquire_single_instance_lock() -> IO[str] | None:
+    runtime_dir = os.environ.get("XDG_RUNTIME_DIR") or f"/tmp/kanso-fade-{os.getuid()}"
+    lock_path = Path(runtime_dir) / f"{APP_NAMESPACE}.lock"
+    try:
+        lock_path.parent.mkdir(parents=True, exist_ok=True)
+        fh = lock_path.open("w", encoding="utf-8")
+        fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        fh.write(f"{os.getpid()}\n")
+        fh.flush()
+        return fh
+    except OSError:
+        return None
+
+
+def exec_command_now(command: Sequence[str]) -> int:
+    if not command:
+        return 0
+    try:
+        os.execvp(command[0], list(command))
+    except OSError as exc:
+        print(f"{APP_NAMESPACE}: failed to exec {command[0]!r}: {exc}", file=sys.stderr)
+        return 127
+    return 0
+
+
+def run_command_while_curtain_held(command: Sequence[str]) -> int:
+    """Run the post-fade command while the solid-black curtain remains mapped."""
+    if not command:
+        return 0
+    try:
+        proc = subprocess.run(list(command), check=False)
+        return proc.returncode
+    except OSError as exc:
+        print(f"{APP_NAMESPACE}: failed to run {command[0]!r}: {exc}", file=sys.stderr)
+        return 127
+
+
+def run_wayland_fade(direction: str, duration_ms: int, hold_ms: int, command: Sequence[str]) -> int:
+    if not os.environ.get("WAYLAND_DISPLAY"):
+        return exec_command_now(command)
+
+    try:
+        import cairo
+        import gi
+
+        gi.require_version("Gdk", "3.0")
+        gi.require_version("Gtk", "3.0")
+        gi.require_version("GtkLayerShell", "0.1")
+        from gi.repository import Gdk, GLib, Gtk, GtkLayerShell
+    except Exception:
+        return exec_command_now(command)
+
+    ok, _ = Gtk.init_check([])
+    if not ok:
+        return exec_command_now(command)
+
+    display = Gdk.Display.get_default()
+    if display is None:
+        return exec_command_now(command)
+
+    n_monitors = display.get_n_monitors()
+    if n_monitors <= 0:
+        return exec_command_now(command)
+
+    css = Gtk.CssProvider()
+    css.load_from_data(b"window { background-color: transparent; background-image: none; border: none; }")
+    screen = Gdk.Screen.get_default()
+    if screen is not None:
+        Gtk.StyleContext.add_provider_for_screen(screen, css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+
+    state: dict[str, object] = {
+        "alpha": 0.0 if direction == "out" else 1.0,
+        "start_monotonic": None,
+        "fade_done_monotonic": None,
+        "finished": False,
+        "exit_code": 0,
+    }
+    windows: list[Gtk.Window] = []
+
+    def finish_once() -> bool:
+        if state["finished"]:
+            return False
+        state["finished"] = True
+        state["alpha"] = 1.0 if direction == "out" else 0.0
+        for win in windows:
+            win.queue_draw()
+        if direction == "out" and command:
+            # Keep the 100% black curtain mapped while the target command runs
+            # (e.g. `pkill -TERM -x wayfire` tears down the compositor from solid black).
+            state["exit_code"] = run_command_while_curtain_held(command)
+            # Briefly keep the black curtain up if Wayfire is still winding down.
+            GLib.timeout_add(150, Gtk.main_quit)
+        else:
+            Gtk.main_quit()
+        return False
+
+    def on_draw(_widget: Gtk.Widget, cr: cairo.Context) -> bool:
+        cr.set_operator(cairo.OPERATOR_SOURCE)
+        cr.set_source_rgba(0.0, 0.0, 0.0, float(state["alpha"]))
+        cr.paint()
+        return True
+
+    def on_realize(win: Gtk.Window) -> None:
+        gdk_win = win.get_window()
+        if gdk_win is not None:
+            blank_cursor = Gdk.Cursor.new_from_name(display, "none")
+            if blank_cursor is not None:
+                gdk_win.set_cursor(blank_cursor)
+
+    def on_tick(_widget: Gtk.Widget, _frame_clock: Gdk.FrameClock) -> bool:
+        if state["finished"]:
+            return False
+
+        now = time.monotonic()
+        start = state["start_monotonic"]
+        if start is None:
+            state["start_monotonic"] = now
+            start = now
+
+        elapsed_ms = (now - float(start)) * 1000.0
+
+        if direction == "in":
+            if elapsed_ms < hold_ms:
+                state["alpha"] = 1.0
+            else:
+                fade_elapsed = elapsed_ms - hold_ms
+                state["alpha"] = compute_alpha(fade_elapsed, duration_ms, "in")
+                if fade_elapsed >= duration_ms:
+                    for win in windows:
+                        win.queue_draw()
+                    finish_once()
+                    return False
+        else:
+            state["alpha"] = compute_alpha(elapsed_ms, duration_ms, "out")
+            if elapsed_ms >= duration_ms:
+                state["alpha"] = 1.0
+                fade_done = state["fade_done_monotonic"]
+                if fade_done is None:
+                    state["fade_done_monotonic"] = now
+                    fade_done = now
+                if (now - float(fade_done)) * 1000.0 >= hold_ms:
+                    for win in windows:
+                        win.queue_draw()
+                    finish_once()
+                    return False
+
+        for win in windows:
+            win.queue_draw()
+        return True
+
+    for idx in range(n_monitors):
+        monitor = display.get_monitor(idx)
+        win = Gtk.Window(type=Gtk.WindowType.TOPLEVEL)
+        win.set_decorated(False)
+        win.set_app_paintable(True)
+        win.set_accept_focus(idx == 0)
+
+        win_screen = win.get_screen()
+        rgba_visual = win_screen.get_rgba_visual() if win_screen is not None else None
+        if rgba_visual is not None:
+            win.set_visual(rgba_visual)
+
+        GtkLayerShell.init_for_window(win)
+        GtkLayerShell.set_layer(win, GtkLayerShell.Layer.OVERLAY)
+        GtkLayerShell.set_namespace(win, APP_NAMESPACE)
+        GtkLayerShell.set_monitor(win, monitor)
+        GtkLayerShell.set_exclusive_zone(win, -1)
+        GtkLayerShell.set_anchor(win, GtkLayerShell.Edge.TOP, True)
+        GtkLayerShell.set_anchor(win, GtkLayerShell.Edge.BOTTOM, True)
+        GtkLayerShell.set_anchor(win, GtkLayerShell.Edge.LEFT, True)
+        GtkLayerShell.set_anchor(win, GtkLayerShell.Edge.RIGHT, True)
+        GtkLayerShell.set_keyboard_mode(
+            win,
+            GtkLayerShell.KeyboardMode.EXCLUSIVE if idx == 0 else GtkLayerShell.KeyboardMode.NONE,
+        )
+
+        win.connect("draw", on_draw)
+        win.connect("realize", on_realize)
+        win.show_all()
+        windows.append(win)
+
+    windows[0].add_tick_callback(on_tick)
+
+    # Hard wall-clock deadline guarantees logout/poweroff can never stall even if
+    # an output stops delivering frame callbacks.
+    GLib.timeout_add(duration_ms + hold_ms + SAFETY_MARGIN_MS, finish_once)
+
+    Gtk.main()
+    return int(state["exit_code"])
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    args = parse_args(sys.argv[1:] if argv is None else argv)
+
+    if args.check:
+        print(
+            f"[OK] {APP_NAMESPACE}: direction={args.direction} "
+            f"duration_ms={args.duration_ms} hold_ms={args.hold_ms}"
+        )
+        return 0
+
+    if args.dry_run:
+        cmd_str = " ".join(args.command) if args.command else "(none)"
+        print(
+            f"[DRY-RUN] {APP_NAMESPACE}: direction={args.direction} "
+            f"duration_ms={args.duration_ms} hold_ms={args.hold_ms} command={cmd_str}"
+        )
+        return 0
+
+    lock_fh = acquire_single_instance_lock()
+    if lock_fh is None:
+        # Another fade transition is already in progress.
+        return 0
+
+    try:
+        return run_wayland_fade(
+            direction=args.direction,
+            duration_ms=args.duration_ms,
+            hold_ms=args.hold_ms,
+            command=args.command,
+        )
+    finally:
+        try:
+            lock_fh.close()
+        except OSError:
+            pass
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -2,13 +2,14 @@
 
 pkgname=kanso-desktop-config
 pkgver=0.1.0
-pkgrel=104
+pkgrel=105
 pkgdesc='Kanso OS turnkey /etc/skel desktop configs, dual Dark/Light Acrylic themes, greetd-regreet templates, and kanso-theme-toggle'
 arch=('any')
 url='https://github.com/kiberptah/kanso-os'
 license=('MIT')
 depends=(
   'adw-gtk-theme'
+  'gtk-layer-shell'
   'kanso-appimage'
   'kanso-flatpak'
   'kanso-prompter'
@@ -18,6 +19,8 @@ depends=(
   'oo7'
   'phinger-cursors'
   'python'
+  'python-cairo'
+  'python-gobject'
   'ttf-google-sans'
   'ttf-jetbrains-mono-nerd'
   'ttf-plus-jakarta-sans'
@@ -81,11 +84,13 @@ package() {
   install -Dm644 "${src}/icons/LICENSE.fluent-ui-system-icons" \
     "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE.fluent-ui-system-icons"
 
-  # 5. Atomic Dark <-> Light switcher CLI, Wayfire session/lock wrappers & login profile hook
+  # 5. Atomic Dark <-> Light switcher CLI, Wayfire session/fade/lock wrappers & login profile hook
   install -Dm755 "${src}/bin/kanso-theme-toggle" \
     "${pkgdir}/usr/bin/kanso-theme-toggle"
   install -Dm755 "${src}/bin/kanso-session" \
     "${pkgdir}/usr/bin/kanso-session"
+  install -Dm755 "${src}/bin/kanso-session-fade" \
+    "${pkgdir}/usr/bin/kanso-session-fade"
   install -Dm755 "${src}/bin/kanso-lock" \
     "${pkgdir}/usr/bin/kanso-lock"
   install -Dm755 "${src}/bin/kanso-kill-app" \
@@ -93,11 +98,13 @@ package() {
   install -Dm644 "${src}/etc/profile.d/50-kanso-session.sh" \
     "${pkgdir}/etc/profile.d/50-kanso-session.sh"
 
-  # 6. oo7 Secret Service PAM helper, locale helper, portal override unit, daemon drop-in, and systemd user preset
+  # 6. oo7 Secret Service PAM helper, locale helper, portal override unit, daemon/greetd drop-ins, and systemd user preset
   install -Dm755 "${src}/lib/sync-oo7-pam.py" \
     "${pkgdir}/usr/lib/kanso/sync-oo7-pam.py"
   install -Dm755 "${src}/lib/kanso-locale-helper" \
     "${pkgdir}/usr/lib/kanso/kanso-locale-helper"
+  install -Dm644 "${src}/etc/systemd/system/greetd.service.d/kanso.conf" \
+    "${pkgdir}/usr/lib/systemd/system/greetd.service.d/kanso.conf"
   install -Dm644 "${src}/etc/systemd/user/oo7-portal.service" \
     "${pkgdir}/etc/systemd/user/oo7-portal.service"
   install -Dm644 "${src}/etc/systemd/user/oo7-daemon.service.d/kanso.conf" \

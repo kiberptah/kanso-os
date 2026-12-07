@@ -504,6 +504,7 @@ def check_scripts(res: LintResult, strict: bool) -> None:
     for extra_py in (
         REPO_ROOT / "configs" / "bin" / "kanso-theme-toggle",
         REPO_ROOT / "configs" / "bin" / "kanso-kill-app",
+        REPO_ROOT / "configs" / "bin" / "kanso-session-fade",
     ):
         if extra_py.is_file():
             py_files.append(extra_py)

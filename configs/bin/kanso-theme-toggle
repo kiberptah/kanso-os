@@ -234,7 +234,7 @@ def apply_mode(home: Path, target_mode: str, dry_run: bool) -> list[str]:
         bg_alpha = read_kanso_bg_alpha(cfg / "kanso" / m["tokens_import"])
         pix_body = premultiplied_pixdecor_color(int(m["pix_body_rgb"]), bg_alpha)
         wf_updates = {
-            "core": {"background_color": m["wf_bg"]},
+            "core": {"background_color": "0.0 0.0 0.0 1.0"},
             "expo": {"background": m["wf_bg"]},
             "blur": {
                 "tint_color": m["wf_tint_color"],

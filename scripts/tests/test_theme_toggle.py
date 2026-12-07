@@ -75,12 +75,13 @@ class TestKansoThemeToggle(unittest.TestCase):
             self.assertEqual(parser["pixdecor"]["bg_color"], "0.482 0.482 0.482 0.500")
             self.assertEqual(parser["pixdecor"]["fg_text_color"], "0.094 0.094 0.094 0.600")
             self.assertEqual(parser["pixdecor"]["bg_text_color"], "0.380 0.380 0.380 0.600")
+            self.assertEqual(parser["core"]["background_color"], "0.0 0.0 0.0 1.0")
             self.assertEqual(parser["animate"]["open_animation"], "zoom")
             self.assertEqual(parser["animate"]["close_animation"], "zoom")
             self.assertEqual(parser["animate"]["minimize_animation"], "zoom")
             self.assertEqual(
                 parser["animate"]["fade_enabled_for"],
-                'type equals "overlay" & !(app_id is "sfwbar-preview") & !(app_id is "kanso-launcher-backdrop") & !(app_id is "kanso-switcher") & !(app_id is "kanso-switcher-backdrop")',
+                'type equals "overlay" & !(app_id is "sfwbar-preview") & !(app_id is "kanso-launcher-backdrop") & !(app_id is "kanso-switcher") & !(app_id is "kanso-switcher-backdrop") & !(app_id is "kanso-share-picker-backdrop") & !(app_id is "kanso-session-fade")',
             )
             self.assertEqual(parser["command"]["binding_launcher"], "<super>")
             self.assertEqual(parser["command"]["command_launcher"], "kanso-launcher toggle")

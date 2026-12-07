@@ -36,4 +36,16 @@ if [[ -n "${VIRT}" && "${VIRT}" != "none" ]]; then
     fi
 fi
 
-exec /usr/bin/wayfire "$@"
+# Wipe the active VT and hide the cursor before Wayfire takes DRM master so any brief
+# kernel fbcon handoff on login/logout stays pure black with zero terminal text.
+if [[ -t 1 ]]; then
+    printf '\033[?25l\033[2J\033[H' || true
+fi
+
+# Route Wayfire and autostarted session stdout/stderr to journald instead of the VT
+# so wlroots/Wayfire/regreet logs never flash on tty1 during login or logout.
+if command -v systemd-cat >/dev/null 2>&1; then
+    exec systemd-cat -t kanso-session -- /usr/bin/wayfire "$@"
+fi
+
+exec /usr/bin/wayfire "$@" >/dev/null 2>&1

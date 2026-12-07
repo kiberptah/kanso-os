@@ -79,13 +79,25 @@ pub fn resolve_power_command(verb: &str) -> Option<Vec<String>> {
         "lock" => Some(vec!["kanso-lock".to_string()]),
         "sleep" | "suspend" => Some(vec!["systemctl".to_string(), "suspend".to_string()]),
         "logout" | "log-out" | "signout" | "sign-out" => Some(vec![
+            "kanso-session-fade".to_string(),
+            "--".to_string(),
             "pkill".to_string(),
             "-TERM".to_string(),
             "-x".to_string(),
             "wayfire".to_string(),
         ]),
-        "reboot" | "restart" => Some(vec!["systemctl".to_string(), "reboot".to_string()]),
-        "shutdown" | "poweroff" => Some(vec!["systemctl".to_string(), "poweroff".to_string()]),
+        "reboot" | "restart" => Some(vec![
+            "kanso-session-fade".to_string(),
+            "--".to_string(),
+            "systemctl".to_string(),
+            "reboot".to_string(),
+        ]),
+        "shutdown" | "poweroff" => Some(vec![
+            "kanso-session-fade".to_string(),
+            "--".to_string(),
+            "systemctl".to_string(),
+            "poweroff".to_string(),
+        ]),
         _ => None,
     }
 }
@@ -124,6 +136,8 @@ mod tests {
             Some(vec!["systemctl".into(), "suspend".into()])
         );
         let expected_logout = Some(vec![
+            "kanso-session-fade".into(),
+            "--".into(),
             "pkill".into(),
             "-TERM".into(),
             "-x".into(),
@@ -135,11 +149,21 @@ mod tests {
         assert_eq!(resolve_power_command("sign-out"), expected_logout);
         assert_eq!(
             resolve_power_command("reboot"),
-            Some(vec!["systemctl".into(), "reboot".into()])
+            Some(vec![
+                "kanso-session-fade".into(),
+                "--".into(),
+                "systemctl".into(),
+                "reboot".into(),
+            ])
         );
         assert_eq!(
             resolve_power_command("shutdown"),
-            Some(vec!["systemctl".into(), "poweroff".into()])
+            Some(vec![
+                "kanso-session-fade".into(),
+                "--".into(),
+                "systemctl".into(),
+                "poweroff".into(),
+            ])
         );
         assert_eq!(resolve_power_command("unknown"), None);
         assert_eq!(settings_command(), vec!["kanso-settings".to_string()]);

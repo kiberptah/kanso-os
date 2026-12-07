@@ -1,0 +1,5 @@
+- **kanso-desktop-config (`0.1.0-105`), kanso-launcher (`0.1.0-37`), wayfire (`0.11.0-1.31`), calamares/archiso:** Eliminate terminal text and cursor flashes on `tty1` during Wayfire login/logout and add smooth fade-to-black / fade-from-black transitions:
+  - Suppress `tty1` console output and blinking cursor via kernel cmdline (`loglevel=3 rd.udev.log_level=3 vt.global_cursor_default=0`), a `greetd.service.d/kanso.conf` drop-in, and VT clearing + `systemd-cat` log routing in `kanso-session`.
+  - Wire `/usr/share/wayland-sessions/wayfire.desktop` to `/usr/bin/kanso-session` so user logins from `regreet` stay completely silent on `tty1` while preserving Wayfire logs in `journald`.
+  - Add `/usr/bin/kanso-session-fade` (multi-monitor VSync-paced GTK3/`gtk-layer-shell` fade-to-black curtain) and route `kanso-launcher` Logout/Reboot/Shut down and `regreet` Reboot/Power off through it.
+  - Enable `[animate]` fade-in/fade-out and pure-black `background_color = 0.0 0.0 0.0 1.0` across `kanso-wayfire-greeter.ini`, `wayfire.ini`, and `kanso-theme-toggle`, and replace the fixed `sleep 0.4` wallpaper startup stall with a fast `awww query` readiness poll.

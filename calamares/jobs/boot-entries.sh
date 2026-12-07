@@ -15,6 +15,9 @@ if [[ -f /etc/kernel/cmdline ]]; then
     CMDLINE="$(python3 - <<'PY'
 from pathlib import Path
 tokens = Path("/etc/kernel/cmdline").read_text(encoding="utf-8").split()
+for extra in ("quiet", "loglevel=3", "rd.udev.log_level=3", "vt.global_cursor_default=0"):
+    if extra not in tokens:
+        tokens.append(extra)
 seen = set()
 dedup = []
 for t in tokens:
@@ -28,7 +31,7 @@ fi
 
 if [[ -z "${CMDLINE}" ]]; then
     ROOT_UUID="$(findmnt -n -o UUID / 2>/dev/null || true)"
-    CMDLINE="root=UUID=${ROOT_UUID} rw quiet"
+    CMDLINE="root=UUID=${ROOT_UUID} rw quiet loglevel=3 rd.udev.log_level=3 vt.global_cursor_default=0"
     if [[ "$(findmnt -n -o FSTYPE / 2>/dev/null || true)" == "btrfs" ]]; then
         CMDLINE="${CMDLINE} rootflags=subvol=/@"
     fi

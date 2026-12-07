@@ -3,7 +3,7 @@
 
 pkgname=wayfire
 pkgver=0.11.0
-pkgrel=1.30
+pkgrel=1.31
 pkgdesc='3D Wayland compositor with Kanso OS Acrylic Kawase blur shader and ext-toplevel capture support'
 arch=('x86_64')
 url='https://wayfire.org/'
@@ -139,6 +139,10 @@ check() {
 
 package() {
   meson install -C build --destdir "${pkgdir}"
+  if [[ -f "${pkgdir}/usr/share/wayland-sessions/wayfire.desktop" ]]; then
+    sed -i 's|^Exec=wayfire$|Exec=/usr/bin/kanso-session|' \
+      "${pkgdir}/usr/share/wayland-sessions/wayfire.desktop"
+  fi
   install -Dm644 -t "${pkgdir}/usr/share/doc/${pkgname}" "${pkgname}/wayfire.ini"
   install -Dm644 -t "${pkgdir}/usr/share/licenses/${pkgname}" "${pkgname}/LICENSE"
 }
