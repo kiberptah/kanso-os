@@ -213,7 +213,7 @@ index d774af98..78835009 100644
      };
  
      /** All views which were dragged. */
-@@ -148,8 +157,130 @@ struct drag_options_t
+@@ -148,8 +157,134 @@ struct drag_options_t
      bool join_views = false;
  
      double initial_scale = 1.0;
@@ -285,10 +285,11 @@ index d774af98..78835009 100644
 + * Compute snap-off target geometry adjustments when moving a tiled or maximized view:
 + * - Tiled (non-maximized): if the previous windowed size is not smaller than the
 + *   current tiled size in any dimension (old_w >= cur_w || old_h >= cur_h, or no
-+ *   previous windowed size exists), keep current width and shrink height to 3/4 of
-+ *   current height (cut from bottom).
++ *   previous windowed size exists), shrink height to 3/4 of current height (cut
++ *   from bottom) and set width to 4:3 of that height (capped at 3/4 of workarea width).
 + * - Maximized: if the restore target exceeds 3/4 of the workarea's width or height
-+ *   (or no previous windowed size exists), resize to 3/4 of the workarea dimensions.
++ *   (or no previous windowed size exists), resize to 4:3 at 3/4 of workarea height
++ *   (with width capped at 3/4 of workarea width).
 + */
 +inline snap_off_geometry_result_t compute_snap_off_geometry(
 +    uint32_t tiled_edges,
@@ -305,13 +306,13 @@ index d774af98..78835009 100644
 +        (old_windowed_geometry->width > 0.0) &&
 +        (old_windowed_geometry->height > 0.0);
 +
++    const double max_w = (workarea.width > 0.0) ? workarea.width : current_geometry.width;
++    const double max_h = (workarea.height > 0.0) ? workarea.height : current_geometry.height;
++    const double three_quarter_w = std::max(1.0, std::round(max_w * 0.75));
++    const double three_quarter_h = std::max(1.0, std::round(max_h * 0.75));
++
 +    if (tiled_edges == wf::TILED_EDGES_ALL)
 +    {
-+        const double max_w = (workarea.width > 0.0) ? workarea.width : current_geometry.width;
-+        const double max_h = (workarea.height > 0.0) ? workarea.height : current_geometry.height;
-+        const double three_quarter_w = std::max(1.0, std::round(max_w * 0.75));
-+        const double three_quarter_h = std::max(1.0, std::round(max_h * 0.75));
-+
 +        const bool needs_override = !has_valid_old ||
 +            (std::round(old_windowed_geometry->width) > three_quarter_w) ||
 +            (std::round(old_windowed_geometry->height) > three_quarter_h);
@@ -319,8 +320,9 @@ index d774af98..78835009 100644
 +        if (needs_override)
 +        {
 +            wf::geometry_t target = current_geometry;
-+            target.width  = three_quarter_w;
 +            target.height = three_quarter_h;
++            target.width  = std::min(three_quarter_w,
++                std::max(1.0, std::round(target.height * 4.0 / 3.0)));
 +            return {target, false};
 +        }
 +
@@ -335,6 +337,8 @@ index d774af98..78835009 100644
 +    {
 +        wf::geometry_t target = current_geometry;
 +        target.height = std::max(1.0, std::round(current_geometry.height * 0.75));
++        target.width  = std::min(three_quarter_w,
++            std::max(1.0, std::round(target.height * 4.0 / 3.0)));
 +        return {target, true};
 +    }
 +
@@ -532,7 +536,7 @@ new file mode 100644
 index 00000000..ceea48e6
 --- /dev/null
 +++ b/test/plugins/move/snap-off-test.cpp
-@@ -0,0 +1,253 @@
+@@ -0,0 +1,271 @@
 +#define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 +#include <doctest/doctest.h>
 +
@@ -561,7 +565,7 @@ index 00000000..ceea48e6
 +    CHECK_FALSE(res.cut_from_bottom);
 +}
 +
-+TEST_CASE("Tiled non-maximized snap-off shrinks height to 3/4 cut from bottom when old size is not smaller in any dimension")
++TEST_CASE("Tiled non-maximized snap-off resizes to 4:3 at 3/4 height cut from bottom when old size is not smaller in any dimension")
 +{
 +    const wf::geometry_t wa{0, 0, 1920, 1032};
 +    const wf::geometry_t right_tile{960, 0, 960, 1032};
@@ -576,7 +580,7 @@ index 00000000..ceea48e6
 +        CHECK(res.cut_from_bottom);
 +        CHECK(res.override_geometry->x == doctest::Approx(0.0));
 +        CHECK(res.override_geometry->y == doctest::Approx(0.0));
-+        CHECK(res.override_geometry->width == doctest::Approx(932.0));
++        CHECK(res.override_geometry->width == doctest::Approx(1080.0));
 +        CHECK(res.override_geometry->height == doctest::Approx(810.0));
 +    }
 +
@@ -587,7 +591,7 @@ index 00000000..ceea48e6
 +        CHECK(res.cut_from_bottom);
 +        CHECK(res.override_geometry->x == doctest::Approx(960.0));
 +        CHECK(res.override_geometry->y == doctest::Approx(0.0));
-+        CHECK(res.override_geometry->width == doctest::Approx(960.0));
++        CHECK(res.override_geometry->width == doctest::Approx(1032.0));
 +        CHECK(res.override_geometry->height == doctest::Approx(774.0));
 +    }
 +
@@ -596,7 +600,7 @@ index 00000000..ceea48e6
 +        auto res = compute_snap_off_geometry(EDGES_RIGHT, right_tile, wa, wf::geometry_t{100, 0, 800, 1032});
 +        REQUIRE(res.override_geometry.has_value());
 +        CHECK(res.cut_from_bottom);
-+        CHECK(res.override_geometry->width == doctest::Approx(960.0));
++        CHECK(res.override_geometry->width == doctest::Approx(1032.0));
 +        CHECK(res.override_geometry->height == doctest::Approx(774.0));
 +    }
 +
@@ -606,7 +610,7 @@ index 00000000..ceea48e6
 +            wf::geometry_t{200, 0, 960, 1032});
 +        REQUIRE(res.override_geometry.has_value());
 +        CHECK(res.cut_from_bottom);
-+        CHECK(res.override_geometry->width == doctest::Approx(960.0));
++        CHECK(res.override_geometry->width == doctest::Approx(1032.0));
 +        CHECK(res.override_geometry->height == doctest::Approx(774.0));
 +    }
 +
@@ -616,7 +620,7 @@ index 00000000..ceea48e6
 +        auto res = compute_snap_off_geometry(EDGES_TL, tl_tile, wa, wf::geometry_t{50, 50, 800, 600});
 +        REQUIRE(res.override_geometry.has_value());
 +        CHECK(res.cut_from_bottom);
-+        CHECK(res.override_geometry->width == doctest::Approx(960.0));
++        CHECK(res.override_geometry->width == doctest::Approx(516.0));
 +        CHECK(res.override_geometry->height == doctest::Approx(387.0));
 +    }
 +
@@ -628,25 +632,25 @@ index 00000000..ceea48e6
 +        CHECK(res.cut_from_bottom);
 +        CHECK(res.override_geometry->x == doctest::Approx(960.0));
 +        CHECK(res.override_geometry->y == doctest::Approx(516.0));
-+        CHECK(res.override_geometry->width == doctest::Approx(960.0));
++        CHECK(res.override_geometry->width == doctest::Approx(516.0));
 +        CHECK(res.override_geometry->height == doctest::Approx(387.0));
 +    }
 +
-+    SUBCASE("Subsequent snap-off after 3/4 height cut keeps the same 3/4 height")
++    SUBCASE("Subsequent snap-off after 4:3 resize keeps the same 4:3 size")
 +    {
-+        auto res = compute_snap_off_geometry(EDGES_RIGHT, right_tile, wa, wf::geometry_t{960, 0, 960, 774});
++        auto res = compute_snap_off_geometry(EDGES_RIGHT, right_tile, wa, wf::geometry_t{960, 0, 1032, 774});
 +        REQUIRE(res.override_geometry.has_value());
 +        CHECK(res.cut_from_bottom);
-+        CHECK(res.override_geometry->width == doctest::Approx(960.0));
++        CHECK(res.override_geometry->width == doctest::Approx(1032.0));
 +        CHECK(res.override_geometry->height == doctest::Approx(774.0));
 +    }
 +
-+    SUBCASE("No previous windowed geometry falls back to 3/4 height cut from bottom")
++    SUBCASE("No previous windowed geometry falls back to 4:3 at 3/4 height cut from bottom")
 +    {
 +        auto res = compute_snap_off_geometry(EDGES_RIGHT, right_tile, wa, std::nullopt);
 +        REQUIRE(res.override_geometry.has_value());
 +        CHECK(res.cut_from_bottom);
-+        CHECK(res.override_geometry->width == doctest::Approx(960.0));
++        CHECK(res.override_geometry->width == doctest::Approx(1032.0));
 +        CHECK(res.override_geometry->height == doctest::Approx(774.0));
 +    }
 +}
@@ -672,7 +676,7 @@ index 00000000..ceea48e6
 +    }
 +}
 +
-+TEST_CASE("Maximized snap-off switches to 3/4 of workarea when old size exceeds 3/4 max width or height")
++TEST_CASE("Maximized snap-off switches to 4:3 at 3/4 workarea height when old size exceeds 3/4 max width or height")
 +{
 +    const wf::geometry_t wa{0, 0, 1920, 1032};
 +    const wf::geometry_t max_geom = wa;
@@ -683,7 +687,7 @@ index 00000000..ceea48e6
 +            wf::geometry_t{100, 100, 1500, 600});
 +        REQUIRE(res.override_geometry.has_value());
 +        CHECK_FALSE(res.cut_from_bottom);
-+        CHECK(res.override_geometry->width == doctest::Approx(1440.0));
++        CHECK(res.override_geometry->width == doctest::Approx(1032.0));
 +        CHECK(res.override_geometry->height == doctest::Approx(774.0));
 +    }
 +
@@ -693,7 +697,7 @@ index 00000000..ceea48e6
 +            wf::geometry_t{100, 100, 900, 900});
 +        REQUIRE(res.override_geometry.has_value());
 +        CHECK_FALSE(res.cut_from_bottom);
-+        CHECK(res.override_geometry->width == doctest::Approx(1440.0));
++        CHECK(res.override_geometry->width == doctest::Approx(1032.0));
 +        CHECK(res.override_geometry->height == doctest::Approx(774.0));
 +    }
 +
@@ -702,16 +706,34 @@ index 00000000..ceea48e6
 +        auto res = compute_snap_off_geometry(wf::TILED_EDGES_ALL, max_geom, wa,
 +            wf::geometry_t{0, 0, 1850, 1000});
 +        REQUIRE(res.override_geometry.has_value());
-+        CHECK(res.override_geometry->width == doctest::Approx(1440.0));
++        CHECK(res.override_geometry->width == doctest::Approx(1032.0));
 +        CHECK(res.override_geometry->height == doctest::Approx(774.0));
 +    }
 +
-+    SUBCASE("No previous windowed geometry falls back to 3/4 max size")
++    SUBCASE("No previous windowed geometry falls back to 4:3 at 3/4 height")
 +    {
 +        auto res = compute_snap_off_geometry(wf::TILED_EDGES_ALL, max_geom, wa, std::nullopt);
 +        REQUIRE(res.override_geometry.has_value());
-+        CHECK(res.override_geometry->width == doctest::Approx(1440.0));
++        CHECK(res.override_geometry->width == doctest::Approx(1032.0));
 +        CHECK(res.override_geometry->height == doctest::Approx(774.0));
++    }
++
++    SUBCASE("Side-panel 1866x1080 workarea snaps off to 1080x810")
++    {
++        const wf::geometry_t side_wa{0, 0, 1866, 1080};
++        auto res = compute_snap_off_geometry(wf::TILED_EDGES_ALL, side_wa, side_wa, std::nullopt);
++        REQUIRE(res.override_geometry.has_value());
++        CHECK(res.override_geometry->width == doctest::Approx(1080.0));
++        CHECK(res.override_geometry->height == doctest::Approx(810.0));
++    }
++
++    SUBCASE("Portrait workarea caps 4:3 width at 3/4 of workarea width")
++    {
++        const wf::geometry_t portrait_wa{0, 0, 1080, 1920};
++        auto res = compute_snap_off_geometry(wf::TILED_EDGES_ALL, portrait_wa, portrait_wa, std::nullopt);
++        REQUIRE(res.override_geometry.has_value());
++        CHECK(res.override_geometry->width == doctest::Approx(810.0));
++        CHECK(res.override_geometry->height == doctest::Approx(1440.0));
 +    }
 +
 +    SUBCASE("Old size at or below 3/4 max restores old unmaximized size")
@@ -728,7 +750,7 @@ index 00000000..ceea48e6
 +    SUBCASE("Odd workarea dimensions round cleanly and stay idempotent")
 +    {
 +        const wf::geometry_t odd_wa{0, 48, 1920, 1033};
-+        // round(1033 * 0.75) = 775
++        // round(1033 * 0.75) = 775; round(775 * 4 / 3) = 1033
 +        auto at_limit = compute_snap_off_geometry(wf::TILED_EDGES_ALL, odd_wa, odd_wa,
 +            wf::geometry_t{100, 100, 900, 775});
 +        CHECK_FALSE(at_limit.override_geometry.has_value());
@@ -736,7 +758,7 @@ index 00000000..ceea48e6
 +        auto over_limit = compute_snap_off_geometry(wf::TILED_EDGES_ALL, odd_wa, odd_wa,
 +            wf::geometry_t{100, 100, 900, 776});
 +        REQUIRE(over_limit.override_geometry.has_value());
-+        CHECK(over_limit.override_geometry->width == doctest::Approx(1440.0));
++        CHECK(over_limit.override_geometry->width == doctest::Approx(1033.0));
 +        CHECK(over_limit.override_geometry->height == doctest::Approx(775.0));
 +    }
 +}
