@@ -1,0 +1,1 @@
+- **kanso-launcher:** Remove background highlights, borders, and box shadows from the dragged tile and from the semi-transparent drag-origin ghost copy at its previous position.

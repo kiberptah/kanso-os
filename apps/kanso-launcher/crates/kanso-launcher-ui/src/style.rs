@@ -456,7 +456,12 @@ list.kanso-app-list row:selected {
     color: @kanso_fg;
 }
 
-list.kanso-app-list row.drag-origin {
+list.kanso-app-list row.drag-origin,
+list.kanso-app-list row.drag-origin:hover,
+list.kanso-app-list row.drag-origin:selected {
+    background-color: transparent;
+    border-color: transparent;
+    box-shadow: none;
     opacity: 0.45;
 }
 
@@ -558,19 +563,23 @@ list.kanso-app-list row.kanso-category-section-row.kanso-section-header-first {
 }
 
 .kanso-pinned-tile.dragging {
-    background-color: @kanso_active;
-    border-color: @kanso_accent;
-    box-shadow: inset 0 2px 0 @kanso_top_bevel, 0 8px 20px rgba(0, 0, 0, 0.32);
+    background-color: transparent;
+    border-color: transparent;
+    box-shadow: none;
     opacity: 0.94;
 }
 
 .kanso-pinned-tile.dragging.unpin-ready {
-    background-color: alpha(@kanso_urgent, 0.24);
-    border-color: @kanso_urgent;
+    background-color: transparent;
+    border-color: transparent;
+    box-shadow: none;
     opacity: 0.86;
 }
 
 .kanso-pinned-tile.drag-origin {
+    background-color: transparent;
+    border-color: transparent;
+    box-shadow: none;
     opacity: 0.38;
 }
 
@@ -772,7 +781,7 @@ mod tests {
     use super::STATIC_LAUNCHER_CSS;
 
     #[test]
-    fn pinned_tiles_include_top_bevel_in_default_and_dragging_states() {
+    fn pinned_tiles_include_top_bevel_and_strip_chrome_while_dragging() {
         let tile_block = STATIC_LAUNCHER_CSS
             .split(".kanso-pinned-tile {")
             .nth(1)
@@ -783,20 +792,32 @@ mod tests {
             "expected .kanso-pinned-tile to include the Kanso inset top bevel"
         );
 
-        let dragging_block = STATIC_LAUNCHER_CSS
-            .split(".kanso-pinned-tile.dragging {")
-            .nth(1)
-            .and_then(|s| s.split('}').next())
-            .expect(".kanso-pinned-tile.dragging rule must exist");
-        assert!(
-            dragging_block
-                .contains("box-shadow: inset 0 2px 0 @kanso_top_bevel, 0 8px 20px rgba(0, 0, 0, 0.32);"),
-            "expected .kanso-pinned-tile.dragging to preserve the top bevel alongside its drop shadow"
-        );
+        for selector in [
+            ".kanso-pinned-tile.dragging {",
+            ".kanso-pinned-tile.dragging.unpin-ready {",
+        ] {
+            let block = STATIC_LAUNCHER_CSS
+                .split(selector)
+                .nth(1)
+                .and_then(|s| s.split('}').next())
+                .unwrap_or_else(|| panic!("{selector} rule must exist"));
+            assert!(
+                block.contains("background-color: transparent;"),
+                "expected {selector} to have no highlight background"
+            );
+            assert!(
+                block.contains("border-color: transparent;"),
+                "expected {selector} to have no visible border"
+            );
+            assert!(
+                block.contains("box-shadow: none;"),
+                "expected {selector} to have no box-shadow"
+            );
+        }
     }
 
     #[test]
-    fn pinned_tile_drag_origin_renders_visible_transparent_copy() {
+    fn pinned_tile_drag_origin_renders_borderless_transparent_copy() {
         assert!(
             !STATIC_LAUNCHER_CSS.contains(".kanso-pinned-tile.drag-origin-hidden"),
             "drag-origin-hidden must not hide the original pinned tile during drag"
@@ -806,6 +827,18 @@ mod tests {
             .nth(1)
             .and_then(|s| s.split('}').next())
             .expect(".kanso-pinned-tile.drag-origin rule must exist");
+        assert!(
+            origin_block.contains("background-color: transparent;"),
+            "expected .kanso-pinned-tile.drag-origin to have no highlight background"
+        );
+        assert!(
+            origin_block.contains("border-color: transparent;"),
+            "expected .kanso-pinned-tile.drag-origin to have no visible border"
+        );
+        assert!(
+            origin_block.contains("box-shadow: none;"),
+            "expected .kanso-pinned-tile.drag-origin to have no box-shadow"
+        );
         let opacity_val: f64 = origin_block
             .lines()
             .find_map(|line| {
@@ -820,6 +853,16 @@ mod tests {
         assert!(
             opacity_val > 0.0 && opacity_val < 1.0,
             "expected transparent copy opacity in (0.0, 1.0), got {opacity_val}"
+        );
+
+        let app_origin_block = STATIC_LAUNCHER_CSS
+            .split("list.kanso-app-list row.drag-origin:selected {")
+            .nth(1)
+            .and_then(|s| s.split('}').next())
+            .expect("list.kanso-app-list row.drag-origin rule must exist");
+        assert!(
+            app_origin_block.contains("background-color: transparent;"),
+            "expected app list drag-origin row to have no highlight background"
         );
     }
 }
