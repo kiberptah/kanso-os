@@ -401,21 +401,12 @@ pub fn build_taskbar_page(paths: KansoPaths) -> BuiltPage {
     let show_clock = add_switch_row(&mod_card, "Clock & Calendar", "", initial.show_clock);
 
     // Shortcut directly under the time widget toggle to open the dedicated Time & Date page with glare.
-    let time_link_row = GtkBox::new(Orientation::Horizontal, 16);
+    let time_link_row = GtkBox::new(Orientation::Horizontal, 8);
     time_link_row.set_hexpand(true);
-    time_link_row.set_margin_start(14);
     time_link_row.set_margin_bottom(2);
 
-    let time_link_hint = Label::new(Some(
-        "Configure system time, time zone, NTP sync, and taskbar clock format.",
-    ));
-    time_link_hint.set_halign(Align::Start);
-    time_link_hint.set_xalign(0.0);
-    time_link_hint.set_line_wrap(true);
-    time_link_hint.style_context().add_class("kanso-caption");
-    time_link_hint.style_context().add_class("kanso-muted");
-
     let open_time_btn = Button::new();
+    open_time_btn.set_halign(Align::Start);
     open_time_btn.set_valign(Align::Center);
     open_time_btn
         .style_context()
@@ -435,8 +426,7 @@ pub fn build_taskbar_page(paths: KansoPaths) -> BuiltPage {
         crate::window::navigate_to_page("time#system");
     });
 
-    time_link_row.pack_start(&time_link_hint, true, true, 0);
-    time_link_row.pack_end(&open_time_btn, false, false, 0);
+    time_link_row.pack_start(&open_time_btn, false, false, 0);
     mod_card.pack_start(&time_link_row, false, false, 0);
 
     let show_notifications = add_switch_row(
