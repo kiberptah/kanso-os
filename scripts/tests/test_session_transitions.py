@@ -5,9 +5,14 @@ from __future__ import annotations
 
 import importlib.machinery
 import importlib.util
+import json
 import os
+import socket
+import struct
 import subprocess
 import sys
+import tempfile
+import threading
 import unittest
 from pathlib import Path
 
@@ -24,6 +29,7 @@ BOOT_ENTRIES_SH = REPO_ROOT / "calamares" / "jobs" / "boot-entries.sh"
 ARCHISO_ENTRY = REPO_ROOT / "archiso" / "efiboot" / "loader" / "entries" / "01-kanso-default.conf"
 DESKTOP_PKGBUILD = REPO_ROOT / "packages" / "kanso-desktop-config" / "PKGBUILD"
 WAYFIRE_PKGBUILD = REPO_ROOT / "packages" / "wayfire" / "PKGBUILD"
+WAYFIRE_FADE_PATCH = REPO_ROOT / "packages" / "wayfire" / "system-fade-cursor.patch"
 
 
 def load_fade_module():
@@ -92,6 +98,39 @@ class TestSessionFadeCli(unittest.TestCase):
         self.assertEqual(res.returncode, 0, res.stderr)
         self.assertEqual(res.stdout.strip(), "fade-fallback-ok")
 
+    def test_wayfire_ipc_fade_out_roundtrip(self) -> None:
+        mod = load_fade_module()
+        received: list[dict[str, object]] = []
+        with tempfile.TemporaryDirectory() as tmp:
+            sock_path = Path(tmp) / "wayfire-test.socket"
+            srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            srv.bind(str(sock_path))
+            srv.listen(1)
+
+            def serve_once() -> None:
+                conn, _ = srv.accept()
+                with conn:
+                    hdr = conn.recv(4)
+                    (n,) = struct.unpack("<I", hdr)
+                    req = json.loads(conn.recv(n).decode("utf-8"))
+                    received.append(req)
+                    reply = json.dumps({"result": "ok", "duration_ms": 220}).encode("utf-8")
+                    conn.sendall(struct.pack("<I", len(reply)) + reply)
+
+            t = threading.Thread(target=serve_once, daemon=True)
+            t.start()
+            try:
+                actual = mod.trigger_wayfire_ipc_fade_out(240, sock_path=sock_path)
+            finally:
+                t.join(timeout=2.0)
+                srv.close()
+
+            self.assertEqual(actual, 220)
+            self.assertEqual(
+                received,
+                [{"method": "animate/fade-out", "data": {"duration_ms": 240}}],
+            )
+
 
 class TestSilentTtyAndTransitionConfigs(unittest.TestCase):
     def test_kanso_session_wipes_tty_and_routes_logs_to_journald(self) -> None:
@@ -110,10 +149,12 @@ class TestSilentTtyAndTransitionConfigs(unittest.TestCase):
         text = GREETER_INI.read_text(encoding="utf-8")
         self.assertIn("plugins = animate autostart blur ipc", text)
         self.assertIn("background_color = 0.0 0.0 0.0 1.0", text)
-        self.assertIn("open_animation = fade", text)
-        self.assertIn("close_animation = fade", text)
+        self.assertIn("open_animation = none", text)
+        self.assertIn("close_animation = none", text)
+        self.assertIn('system_fade_out_for = app_id is "apps.regreet"', text)
+        self.assertIn("fade_out_duration = 250ms circle", text)
         self.assertIn("startup_duration =", text)
-        self.assertIn("sleep 0.30; pkill -TERM -x wayfire", text)
+        self.assertIn("sleep 0.32; pkill -TERM -x wayfire", text)
 
     def test_regreet_power_commands_use_session_fade(self) -> None:
         text = REGREET_TOML.read_text(encoding="utf-8")
@@ -128,6 +169,7 @@ class TestSilentTtyAndTransitionConfigs(unittest.TestCase):
         self.assertIn('!(app_id is "kanso-session-fade")', text)
         self.assertIn('app_id is "kanso-session-fade"', text)
         self.assertIn("startup_duration = 450ms circle", text)
+        self.assertIn("fade_out_duration = 240ms circle", text)
 
     def test_theme_toggle_keeps_core_background_pure_black(self) -> None:
         text = THEME_CLI.read_text(encoding="utf-8")
@@ -150,6 +192,13 @@ class TestSilentTtyAndTransitionConfigs(unittest.TestCase):
 
         wf_pkg = WAYFIRE_PKGBUILD.read_text(encoding="utf-8")
         self.assertIn("Exec=/usr/bin/kanso-session", wf_pkg)
+        self.assertIn("system-fade-cursor.patch", wf_pkg)
+
+        fade_patch = WAYFIRE_FADE_PATCH.read_text(encoding="utf-8")
+        self.assertIn("set_system_fade_alpha", fade_patch)
+        self.assertIn("wlr_output_lock_software_cursors", fade_patch)
+        self.assertIn("animate/fade-out", fade_patch)
+        self.assertIn("system_fade_out_for", fade_patch)
 
 
 if __name__ == "__main__":

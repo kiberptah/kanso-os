@@ -3,7 +3,7 @@
 
 pkgname=wayfire
 pkgver=0.11.0
-pkgrel=1.33
+pkgrel=1.34
 pkgdesc='3D Wayland compositor with Kanso OS Acrylic Kawase blur shader and ext-toplevel capture support'
 arch=('x86_64')
 url='https://wayfire.org/'
@@ -59,6 +59,7 @@ source=(
   'portal-dnd.patch'
   'move-workspace-switch-and-expo.patch'
   'popup-grab-cursor.patch'
+  'system-fade-cursor.patch'
 )
 b2sums=(
   'e647a8c659fdcad29dfdc3fdbf0041607030c79ba176e6eea6fcdca533feb56411ec7d86b12cc1372849c594e416b9a162d0466a553013827e3cfffa06db2e33'
@@ -79,6 +80,7 @@ b2sums=(
   '0a3a2dc8acef2c711c82c3d170505f658c9fb46c76027971d28eab16c705fb4133bace8bee885be794944347e1e90026c3722affcbd12f2dda771e8b0c0025da'
   '50a9e3cac4014511aea9cd35f37bef1abd360c232ec048882c32df592ca15009d30848e59bdd1159f796d73360ee4bb7325454d8a3107b095b893aa16e39c85e'
   '2a72a6c5cf4338cf72aa1f9e5bbe73845aaace378e424bb17e1d8c13f4a2a467418d7a6e31e68c7a2993952c56a3680d23bd357fcb6859065103443b94da7d9f'
+  '6d41bb94efe4088cef95423257556e79b4804611d7ce7820f7ecc1ec774e6b1b3bb86fff79f1c026c2eb0551e2623cde45944d285c85d624753bef8be95dd4d7'
 )
 
 prepare() {
@@ -131,6 +133,9 @@ prepare() {
 
   # Reset cursor to default when a non-DnD seat pointer grab (e.g. xdg_popup.grab) rejects client enter
   patch -Np1 -i "${srcdir}/popup-grab-cursor.patch"
+
+  # Post-cursor full-output system fade (inhibit/fade-in/fade-out) so the mouse cursor fades in lockstep with the screen
+  patch -Np1 -i "${srcdir}/system-fade-cursor.patch"
 }
 
 build() {

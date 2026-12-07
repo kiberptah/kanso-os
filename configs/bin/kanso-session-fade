@@ -1,23 +1,24 @@
 #!/usr/bin/env python3
-"""Kanso OS — Smooth VSync-paced fullscreen fade curtain for Wayfire session transitions.
+"""Kanso OS — Smooth full-output (screen + cursor) fade for Wayfire session transitions.
 
-Displays a fullscreen, multi-monitor `gtk-layer-shell` overlay curtain (`Layer.OVERLAY`)
-that smoothly fades to pure black (or from pure black) before executing a session power
-command such as logout (`pkill -TERM -x wayfire`), reboot, or poweroff.
+Prefers Wayfire's native post-cursor compositor fade (`animate/fade-out` IPC), which
+temporarily switches hardware cursors to software cursors and composites the black fade
+veil AFTER software cursors so the entire screen AND mouse cursor fade together in
+100% pixel-accurate lockstep before executing logout/reboot/poweroff.
 
-Paired with silent `tty1` handoff (`kanso-session` + `greetd` drop-in) and Wayfire's
-native `[animate]` fade-in/fade-out, this eliminates terminal text flashes and hard cuts
-across login, logout, reboot, and shutdown transitions.
-
-If no Wayland display or GTK layer-shell runtime is available, executes the trailing
-command immediately so logout/reboot/shutdown never stalls or fails.
+Falls back to a fullscreen multi-monitor `gtk-layer-shell` overlay curtain if Wayfire
+IPC is unavailable, and executes the target command directly when running headlessly so
+logout/reboot/shutdown never stalls or fails.
 """
 
 from __future__ import annotations
 
 import argparse
 import fcntl
+import json
 import os
+import socket
+import struct
 import subprocess
 import sys
 import time
@@ -26,12 +27,13 @@ from typing import IO, Sequence
 
 APP_NAMESPACE = "kanso-session-fade"
 DEFAULT_DURATION_MS = 240
-DEFAULT_HOLD_MS = 35
+DEFAULT_HOLD_MS = 45
 MIN_DURATION_MS = 0
 MAX_DURATION_MS = 2000
 MIN_HOLD_MS = 0
 MAX_HOLD_MS = 500
 SAFETY_MARGIN_MS = 400
+IPC_TIMEOUT_SECS = 0.4
 
 
 def clamp_int(value: int, low: int, high: int) -> int:
@@ -59,7 +61,7 @@ def compute_alpha(elapsed_ms: float, duration_ms: int, direction: str) -> float:
 def parse_args(argv: Sequence[str]) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         prog=APP_NAMESPACE,
-        description="Fullscreen Wayfire fade-to-black curtain for session logout/power transitions.",
+        description="Full-output (screen + cursor) Wayfire fade curtain for session logout/power transitions.",
     )
     parser.add_argument(
         "--direction",
@@ -102,6 +104,74 @@ def parse_args(argv: Sequence[str]) -> argparse.Namespace:
     return args
 
 
+def discover_wayfire_socket() -> Path | None:
+    env_sock = os.environ.get("WAYFIRE_SOCKET", "").strip()
+    if env_sock:
+        path = Path(env_sock)
+        if path.exists():
+            return path
+
+    runtime_dir = Path(os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}")
+    try:
+        candidates = sorted(runtime_dir.glob("wayfire-*.socket"))
+    except OSError:
+        return None
+    for cand in candidates:
+        if cand.exists():
+            return cand
+    return None
+
+
+def _recv_exact(sock: socket.socket, n: int) -> bytes:
+    buf = bytearray()
+    while len(buf) < n:
+        chunk = sock.recv(n - len(buf))
+        if not chunk:
+            raise EOFError("short read from Wayfire IPC socket")
+        buf.extend(chunk)
+    return bytes(buf)
+
+
+def trigger_wayfire_ipc_fade_out(duration_ms: int, sock_path: Path | None = None) -> int | None:
+    """Invoke Wayfire's post-cursor `animate/fade-out` IPC method.
+
+    Returns the effective fade duration in ms if Wayfire accepted the request,
+    or None if Wayfire IPC is unavailable or does not expose `animate/fade-out`.
+    """
+    target = sock_path if sock_path is not None else discover_wayfire_socket()
+    if target is None:
+        return None
+
+    payload = json.dumps(
+        {
+            "method": "animate/fade-out",
+            "data": {"duration_ms": duration_ms},
+        }
+    ).encode("utf-8")
+
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+            sock.settimeout(IPC_TIMEOUT_SECS)
+            sock.connect(str(target))
+            sock.sendall(struct.pack("<I", len(payload)) + payload)
+            hdr = _recv_exact(sock, 4)
+            (resp_len,) = struct.unpack("<I", hdr)
+            if resp_len <= 0 or resp_len > 1024 * 1024:
+                return None
+            resp = json.loads(_recv_exact(sock, resp_len).decode("utf-8"))
+    except (OSError, EOFError, ValueError, struct.error):
+        return None
+
+    if not isinstance(resp, dict) or resp.get("result") != "ok":
+        return None
+
+    actual_ms = resp.get("duration_ms", duration_ms)
+    try:
+        return clamp_int(int(actual_ms), MIN_DURATION_MS, MAX_DURATION_MS)
+    except (TypeError, ValueError):
+        return duration_ms
+
+
 def acquire_single_instance_lock() -> IO[str] | None:
     runtime_dir = os.environ.get("XDG_RUNTIME_DIR") or f"/tmp/kanso-fade-{os.getuid()}"
     lock_path = Path(runtime_dir) / f"{APP_NAMESPACE}.lock"
@@ -142,6 +212,16 @@ def run_command_while_curtain_held(command: Sequence[str]) -> int:
 def run_wayland_fade(direction: str, duration_ms: int, hold_ms: int, command: Sequence[str]) -> int:
     if not os.environ.get("WAYLAND_DISPLAY"):
         return exec_command_now(command)
+
+    # Prefer Wayfire's native post-cursor compositor fade so both screen and mouse cursor
+    # fade smoothly to pure black in 100% pixel lockstep (and stay pure black until exit).
+    if direction == "out":
+        ipc_duration_ms = trigger_wayfire_ipc_fade_out(duration_ms)
+        if ipc_duration_ms is not None:
+            wait_secs = max(0.0, (ipc_duration_ms + hold_ms) / 1000.0)
+            if wait_secs > 0.0:
+                time.sleep(wait_secs)
+            return exec_command_now(command)
 
     try:
         import cairo
@@ -189,10 +269,7 @@ def run_wayland_fade(direction: str, duration_ms: int, hold_ms: int, command: Se
         for win in windows:
             win.queue_draw()
         if direction == "out" and command:
-            # Keep the 100% black curtain mapped while the target command runs
-            # (e.g. `pkill -TERM -x wayfire` tears down the compositor from solid black).
             state["exit_code"] = run_command_while_curtain_held(command)
-            # Briefly keep the black curtain up if Wayfire is still winding down.
             GLib.timeout_add(150, Gtk.main_quit)
         else:
             Gtk.main_quit()
@@ -313,7 +390,6 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     lock_fh = acquire_single_instance_lock()
     if lock_fh is None:
-        # Another fade transition is already in progress.
         return 0
 
     try:
