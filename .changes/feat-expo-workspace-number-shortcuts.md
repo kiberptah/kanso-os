@@ -1,0 +1,1 @@
+- Support selecting workspaces directly inside the `Super+Tab` Expo overview using `1`..`0`, numpad `KP1`..`KP0`, or `Super+1`..`Super+0` (`[expo] select_workspace_1..10`), including live config/grid reload and dropping a dragged window onto the selected workspace.

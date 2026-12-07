@@ -1,8 +1,8 @@
 diff --git a/plugins/common/wayfire/plugins/common/move-drag-interface.hpp b/plugins/common/wayfire/plugins/common/move-drag-interface.hpp
-index 5d78a2c1..0607fc50 100644
+index 5d78a2c1..c4daabaa 100644
 --- a/plugins/common/wayfire/plugins/common/move-drag-interface.hpp
 +++ b/plugins/common/wayfire/plugins/common/move-drag-interface.hpp
-@@ -376,6 +376,48 @@ inline bool should_promote_for_root_child(
+@@ -376,6 +376,64 @@ inline bool should_promote_for_root_child(
      return false;
  }
  
@@ -46,6 +46,22 @@ index 5d78a2c1..0607fc50 100644
 +    uint32_t manage_desktop_cap)
 +{
 +    return move_active ? 0 : manage_desktop_cap;
++}
++
++/**
++ * Compute output-local coordinates for the center of @target_ws relative to
++ * @current_ws so keyboard workspace selection during an active Expo drag drops
++ * the window cleanly onto @target_ws.
++ */
++inline wf::pointf_t compute_workspace_center_local_coords(
++    wf::point_t target_ws,
++    wf::point_t current_ws,
++    wf::geometry_t output_geometry)
++{
++    return {
++        (target_ws.x - current_ws.x + 0.5) * output_geometry.width,
++        (target_ws.y - current_ws.y + 0.5) * output_geometry.height,
++    };
 +}
 +
  /**
@@ -138,10 +154,53 @@ index 29477910..a9ce63c2 100644
  }
  }
 diff --git a/plugins/single_plugins/expo.cpp b/plugins/single_plugins/expo.cpp
-index 90bb41a1..5da3d0f5 100644
+index 90bb41a1..2f360d8e 100644
 --- a/plugins/single_plugins/expo.cpp
 +++ b/plugins/single_plugins/expo.cpp
-@@ -199,7 +199,9 @@ class wayfire_expo : public wf::per_output_plugin_instance_t, public wf::keyboar
+@@ -63,6 +63,7 @@ class wayfire_expo : public wf::per_output_plugin_instance_t, public wf::keyboar
+         bool button_pressed = false;
+         bool zoom_in = false;
+         bool accepting_input = false;
++        bool drop_on_target_ws = false;
+     } state;
+ 
+     wf::point_t target_ws, initial_ws;
+@@ -76,8 +77,20 @@ class wayfire_expo : public wf::per_output_plugin_instance_t, public wf::keyboar
+     std::unique_ptr<wf::input_grab_t> input_grab;
+ 
+   public:
++    void unregister_workspace_bindings()
++    {
++        for (size_t i = 0; i < keyboard_select_cbs.size(); i++)
++        {
++            output->rem_binding(&keyboard_select_cbs[i]);
++        }
++    }
++
+     void setup_workspace_bindings_from_config()
+     {
++        unregister_workspace_bindings();
++        keyboard_select_options.clear();
++        keyboard_select_cbs.clear();
++
+         for (const auto& [workspace, binding] : workspace_bindings.value())
+         {
+             int workspace_index = atoi(workspace.c_str());
+@@ -107,6 +120,13 @@ class wayfire_expo : public wf::per_output_plugin_instance_t, public wf::keyboar
+                             shade_workspace(target_ws, false);
+                         }
+ 
++                        if (drag_helper->view)
++                        {
++                            state.drop_on_target_ws = true;
++                            state.button_pressed = false;
++                            drag_helper->handle_input_released();
++                        }
++
+                         deactivate();
+                     }
+                 }
+@@ -199,7 +219,9 @@ class wayfire_expo : public wf::per_output_plugin_instance_t, public wf::keyboar
              return;
          }
  
@@ -152,7 +211,33 @@ index 90bb41a1..5da3d0f5 100644
      }
  
      void handle_touch_motion(uint32_t time_ms, int finger_id, wf::pointf_t position) override
-@@ -276,9 +278,44 @@ class wayfire_expo : public wf::per_output_plugin_instance_t, public wf::keyboar
+@@ -241,13 +263,22 @@ class wayfire_expo : public wf::per_output_plugin_instance_t, public wf::keyboar
+     wf::signal::connection_t<wf::move_drag::drag_done_signal> on_drag_done =
+         [=] (wf::move_drag::drag_done_signal *ev)
+     {
+-        if ((ev->focused_output == output) && can_handle_drag() && !drag_helper->is_view_held_in_place())
++        const bool use_target_ws_center = state.drop_on_target_ws;
++        state.drop_on_target_ws = false;
++
++        if ((ev->focused_output == output) && can_handle_drag() &&
++            (!drag_helper->is_view_held_in_place() || use_target_ws_center))
+         {
+             bool same_output = ev->main_view->get_output() == output;
+ 
+             auto offset = wf::origin(output->get_layout_geometry());
+-            auto local  = input_coordinates_to_output_local_coordinates(
+-                ev->grab_position + -offset);
++            auto local  = use_target_ws_center ?
++                wf::move_drag::compute_workspace_center_local_coords(
++                    target_ws,
++                    output->wset()->get_current_workspace(),
++                    output->get_relative_geometry()) :
++                input_coordinates_to_output_local_coordinates(
++                    ev->grab_position + -offset);
+ 
+             for (auto& v :
+                  wf::move_drag::get_target_views(ev->main_view, ev->join_views))
+@@ -276,15 +307,51 @@ class wayfire_expo : public wf::per_output_plugin_instance_t, public wf::keyboar
  
      bool activate()
      {
@@ -198,7 +283,22 @@ index 90bb41a1..5da3d0f5 100644
          }
  
          input_grab->grab_input(wf::scene::layer::OVERLAY);
-@@ -303,6 +340,17 @@ class wayfire_expo : public wf::per_output_plugin_instance_t, public wf::keyboar
+         state.active = true;
+         state.button_pressed  = false;
+         state.accepting_input = true;
++        state.drop_on_target_ws = false;
+         start_zoom(true);
+ 
+         wall->start_output_renderer();
+@@ -294,6 +361,7 @@ class wayfire_expo : public wf::per_output_plugin_instance_t, public wf::keyboar
+         auto cws = output->wset()->get_current_workspace();
+         initial_ws = target_ws = cws;
+ 
++        setup_workspace_bindings_from_config();
+         for (size_t i = 0; i < keyboard_select_cbs.size(); i++)
+         {
+             output->add_activator(keyboard_select_options[i], &keyboard_select_cbs[i]);
+@@ -303,6 +371,17 @@ class wayfire_expo : public wf::per_output_plugin_instance_t, public wf::keyboar
          on_workspace_grid_changed.disconnect();
          output->wset()->connect(&on_workspace_grid_changed);
          highlight_active_workspace();
@@ -216,7 +316,19 @@ index 90bb41a1..5da3d0f5 100644
          return true;
      }
  
-@@ -409,6 +457,7 @@ class wayfire_expo : public wf::per_output_plugin_instance_t, public wf::keyboar
+@@ -347,10 +426,7 @@ class wayfire_expo : public wf::per_output_plugin_instance_t, public wf::keyboar
+         state.accepting_input = false;
+         start_zoom(false);
+         output->wset()->set_workspace(target_ws);
+-        for (size_t i = 0; i < keyboard_select_cbs.size(); i++)
+-        {
+-            output->rem_binding(&keyboard_select_cbs[i]);
+-        }
++        unregister_workspace_bindings();
+     }
+ 
+     wf::geometry_t get_grid_geometry()
+@@ -409,6 +485,7 @@ class wayfire_expo : public wf::per_output_plugin_instance_t, public wf::keyboar
              deactivate();
          } else if (state == WLR_BUTTON_RELEASED)
          {
@@ -224,7 +336,7 @@ index 90bb41a1..5da3d0f5 100644
              this->state.button_pressed = false;
              this->drag_helper->handle_input_released();
          } else
-@@ -694,6 +743,11 @@ class wayfire_expo : public wf::per_output_plugin_instance_t, public wf::keyboar
+@@ -694,6 +771,11 @@ class wayfire_expo : public wf::per_output_plugin_instance_t, public wf::keyboar
          if (zoom_animation.running())
          {
              wall->set_viewport(zoom_animation);
@@ -236,6 +348,15 @@ index 90bb41a1..5da3d0f5 100644
          } else if (!state.zoom_in)
          {
              finalize_and_exit();
+@@ -754,6 +836,8 @@ class wayfire_expo : public wf::per_output_plugin_instance_t, public wf::keyboar
+     void finalize_and_exit()
+     {
+         state.active = false;
++        state.drop_on_target_ws = false;
++        unregister_workspace_bindings();
+         if (drag_helper->view)
+         {
+             drag_helper->handle_input_released();
 diff --git a/plugins/single_plugins/move.cpp b/plugins/single_plugins/move.cpp
 index 4f339f65..b502efce 100644
 --- a/plugins/single_plugins/move.cpp
@@ -420,10 +541,10 @@ index 692c56e6..0281214c 100644
 +test('Move workspace switch and expo handoff test', move_workspace_switch_test)
 diff --git a/test/plugins/move/workspace-switch-test.cpp b/test/plugins/move/workspace-switch-test.cpp
 new file mode 100644
-index 00000000..9b65fc3f
+index 00000000..e3fb0d6c
 --- /dev/null
 +++ b/test/plugins/move/workspace-switch-test.cpp
-@@ -0,0 +1,78 @@
+@@ -0,0 +1,99 @@
 +#define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 +#include <doctest/doctest.h>
 +
@@ -434,6 +555,7 @@ index 00000000..9b65fc3f
 +using wf::grid::calc_slot_for_workarea;
 +using wf::grid::compute_workspace_switch_delta;
 +using wf::grid::slot_t;
++using wf::move_drag::compute_workspace_center_local_coords;
 +using wf::move_drag::should_handoff_move_drag_to_expo;
 +using wf::move_drag::vswitch_binding_required_caps;
 +
@@ -501,4 +623,24 @@ index 00000000..9b65fc3f
 +    CHECK(vswitch_binding_required_caps(true, wf::CAPABILITY_MANAGE_DESKTOP) == 0);
 +    CHECK(vswitch_binding_required_caps(false, wf::CAPABILITY_MANAGE_DESKTOP) ==
 +        wf::CAPABILITY_MANAGE_DESKTOP);
++}
++
++TEST_CASE("compute_workspace_center_local_coords targets the selected workspace center")
++{
++    const wf::geometry_t og{0, 0, 1920, 1080};
++
++    // Dropping on current workspace (0, 0) lands at (960, 540)
++    auto same = compute_workspace_center_local_coords({0, 0}, {0, 0}, og);
++    CHECK(same.x == doctest::Approx(960.0));
++    CHECK(same.y == doctest::Approx(540.0));
++
++    // Dropping on workspace (1, 0) from (0, 0) lands at (1920 + 960, 540)
++    auto right = compute_workspace_center_local_coords({1, 0}, {0, 0}, og);
++    CHECK(right.x == doctest::Approx(2880.0));
++    CHECK(right.y == doctest::Approx(540.0));
++
++    // Dropping on workspace (0, 1) from (1, 0) lands at (-960, 1620)
++    auto diag = compute_workspace_center_local_coords({0, 1}, {1, 0}, og);
++    CHECK(diag.x == doctest::Approx(-960.0));
++    CHECK(diag.y == doctest::Approx(1620.0));
 +}
