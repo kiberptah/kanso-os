@@ -42,6 +42,13 @@ const CARD_FOOTER_HEIGHT: i32 = 54; // 8px top + 8px gap + ~30px icon/2-line tex
 const ARRANGEMENT_BLOCK_HEIGHT: i32 = 124; // arrangement card (caption + 84px map + padding) + 12px gap
 const SEARCH_BLOCK_HEIGHT: i32 = 48; // search entry + 12px gap
 
+/// Target frame interval (ms) for live monitor previews: `60 / screen_count` FPS
+/// (e.g., 1 screen → 60 FPS / 16 ms, 2 screens → 30 FPS / 33 ms, 3 screens → 20 FPS / 50 ms).
+pub fn screen_capture_interval_ms(monitor_count: usize) -> u32 {
+    let count = monitor_count.max(1) as u32;
+    (1000u32.saturating_mul(count) / 60).clamp(16, 1000)
+}
+
 /// Computes a locked outer dialog size (`dialog_width`, `body_height`) and harmonious
 /// per-tab card metrics for both `Screens` and `Windows` across any display/window counts.
 pub fn compute_session_layout(
@@ -441,5 +448,15 @@ mod tests {
             Some(rects[1].monitor_id)
         );
         assert_eq!(hit_test_arrangement(&rects, 0.0, 0.0), None);
+    }
+
+    #[test]
+    fn screen_capture_interval_scales_as_60_divided_by_screen_count() {
+        assert_eq!(screen_capture_interval_ms(0), 16);
+        assert_eq!(screen_capture_interval_ms(1), 16); // 60 FPS
+        assert_eq!(screen_capture_interval_ms(2), 33); // 30 FPS
+        assert_eq!(screen_capture_interval_ms(3), 50); // 20 FPS
+        assert_eq!(screen_capture_interval_ms(4), 66); // 15 FPS
+        assert_eq!(screen_capture_interval_ms(6), 100); // 10 FPS
     }
 }

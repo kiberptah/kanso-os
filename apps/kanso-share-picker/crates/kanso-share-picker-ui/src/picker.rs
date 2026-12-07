@@ -27,8 +27,8 @@ use gtk::{
 };
 use kanso_share_picker_core::icon::DesktopAppIndex;
 use kanso_share_picker_core::layout::{
-    compute_arrangement_rects, compute_session_layout, hit_test_arrangement, ArrangementRect,
-    PickerSessionLayout, TabGridMetrics,
+    compute_arrangement_rects, compute_session_layout, hit_test_arrangement,
+    screen_capture_interval_ms, ArrangementRect, PickerSessionLayout, TabGridMetrics,
 };
 use kanso_share_picker_core::paths::{KansoSharePickerPaths, ThemeMode};
 use kanso_share_picker_core::protocol::{
@@ -970,8 +970,15 @@ impl PickerUi {
                 }
                 let cap_w = self.layout.screens.preview_width * scale_factor;
                 let cap_h = self.layout.screens.preview_height * scale_factor;
+                let interval_ms = screen_capture_interval_ms(self.state.sources.monitors.len());
                 for mon in &self.state.sources.monitors {
-                    capture::start_monitor_capture(mon.id, &mon.connector, cap_w, cap_h, 160);
+                    capture::start_monitor_capture(
+                        mon.id,
+                        &mon.connector,
+                        cap_w,
+                        cap_h,
+                        interval_ms,
+                    );
                 }
             }
             SourceTab::Windows => {

@@ -1,0 +1,1 @@
+- Set `kanso-share-picker` live screen preview cadence to `60 / screen_count` FPS (`16 ms` for 1 screen, `33 ms` for 2, `50 ms` for 3, etc., leaving window previews at ~7 FPS) and added strided box-filter sampling for monitor captures to keep 60 FPS lightweight on 1080p/4K displays.
