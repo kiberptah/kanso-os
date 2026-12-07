@@ -1459,13 +1459,55 @@ fn attach_highlight_widget_tree(group: &Rc<HighlightGroup>, widget: &Widget) {
         if !group.claim_widget_ptr(ptr) {
             return;
         }
-        for child in container.children() {
-            attach_highlight_widget_tree(group, &child);
-        }
+        let scan_children: Rc<dyn Fn(&Container)> = {
+            let group = Rc::clone(group);
+            Rc::new(move |c: &Container| {
+                for child in c.children() {
+                    attach_highlight_widget_tree(&group, &child);
+                }
+            })
+        };
+        scan_children(container);
+
+        // `GtkBox::pack_start` / `pack_end` and `Grid::attach` do NOT emit `GtkContainer::add`
+        // in GTK3, so also scan on `show`, `realize`, `map`, and `size-allocate` (deduped in O(1)
+        // per child via `claim_widget_ptr`).
         {
             let group = Rc::clone(group);
             container.connect_add(move |_, child| {
                 attach_highlight_widget_tree(&group, child);
+            });
+        }
+        {
+            let scan = Rc::clone(&scan_children);
+            widget.connect_show(move |w| {
+                if let Some(c) = w.downcast_ref::<Container>() {
+                    scan(c);
+                }
+            });
+        }
+        {
+            let scan = Rc::clone(&scan_children);
+            widget.connect_realize(move |w| {
+                if let Some(c) = w.downcast_ref::<Container>() {
+                    scan(c);
+                }
+            });
+        }
+        {
+            let scan = Rc::clone(&scan_children);
+            widget.connect_map(move |w| {
+                if let Some(c) = w.downcast_ref::<Container>() {
+                    scan(c);
+                }
+            });
+        }
+        {
+            let scan = Rc::clone(&scan_children);
+            widget.connect_size_allocate(move |w, _| {
+                if let Some(c) = w.downcast_ref::<Container>() {
+                    scan(c);
+                }
             });
         }
         {
@@ -1744,7 +1786,7 @@ pub fn make_setting_row(title: &str, description: &str) -> (GtkBox, GtkBox) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[test]
@@ -1789,5 +1831,79 @@ mod tests {
 
         st.clear_all();
         assert!(!st.is_highlighted(true));
+    }
+
+    /// Invoked from the single GTK main-thread test in `window::tests` because GTK3
+    /// cannot be initialized concurrently across parallel Rust test threads.
+    pub(crate) fn assert_make_setting_row_highlights_label_for_pack_start_controls() {
+        let (row, ctrl) = make_setting_row("Sample Setting", "Description");
+        let left = row
+            .children()
+            .into_iter()
+            .next()
+            .unwrap()
+            .downcast::<GtkBox>()
+            .unwrap();
+        let title_lbl = left
+            .children()
+            .into_iter()
+            .next()
+            .unwrap()
+            .downcast::<Label>()
+            .unwrap();
+
+        let sw = Switch::new();
+        let scale = Scale::with_range(Orientation::Horizontal, 0.0, 100.0, 1.0);
+        let entry = Entry::new();
+        let toggle = ToggleButton::with_label("Dropdown");
+        ctrl.pack_start(&sw, false, false, 0);
+        ctrl.pack_start(&scale, false, false, 0);
+        ctrl.pack_start(&entry, false, false, 0);
+        ctrl.pack_start(&toggle, false, false, 0);
+
+        row.show_all();
+        assert!(!title_lbl
+            .style_context()
+            .has_class(SETTING_TITLE_ACTIVE_CLASS));
+
+        // Switch hover (PRELIGHT) highlights title; clearing removes highlight.
+        sw.set_state_flags(StateFlags::PRELIGHT, false);
+        assert!(title_lbl
+            .style_context()
+            .has_class(SETTING_TITLE_ACTIVE_CLASS));
+        sw.unset_state_flags(StateFlags::PRELIGHT);
+        assert!(!title_lbl
+            .style_context()
+            .has_class(SETTING_TITLE_ACTIVE_CLASS));
+
+        // Scale press/hover highlights title.
+        scale.set_state_flags(StateFlags::ACTIVE, false);
+        assert!(title_lbl
+            .style_context()
+            .has_class(SETTING_TITLE_ACTIVE_CLASS));
+        scale.unset_state_flags(StateFlags::ACTIVE);
+        assert!(!title_lbl
+            .style_context()
+            .has_class(SETTING_TITLE_ACTIVE_CLASS));
+
+        // Entry hover highlights title.
+        entry.set_state_flags(StateFlags::PRELIGHT, false);
+        assert!(title_lbl
+            .style_context()
+            .has_class(SETTING_TITLE_ACTIVE_CLASS));
+        entry.unset_state_flags(StateFlags::PRELIGHT);
+        assert!(!title_lbl
+            .style_context()
+            .has_class(SETTING_TITLE_ACTIVE_CLASS));
+
+        // Dropdown ToggleButton open highlights title; closing removes highlight.
+        toggle.set_active(true);
+        assert!(title_lbl
+            .style_context()
+            .has_class(SETTING_TITLE_ACTIVE_CLASS));
+        toggle.set_active(false);
+        assert!(!title_lbl
+            .style_context()
+            .has_class(SETTING_TITLE_ACTIVE_CLASS));
     }
 }

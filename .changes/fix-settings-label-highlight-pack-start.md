@@ -1,0 +1,1 @@
+- Fix `kanso-settings` setting-label accent highlighting for controls packed via `GtkBox::pack_start` / `pack_end` and `Grid::attach` by scanning container children on `show`, `realize`, `map`, and `size-allocate` in addition to `Container::add`.

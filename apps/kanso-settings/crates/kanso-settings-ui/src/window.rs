@@ -1223,5 +1223,7 @@ mod tests {
             "Pages forced window minimum size above {MIN_WINDOW_WIDTH}x{MIN_WINDOW_HEIGHT}:\n{}",
             violations.join("\n")
         );
+
+        crate::pages::tests::assert_make_setting_row_highlights_label_for_pack_start_controls();
     }
 }
