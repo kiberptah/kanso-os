@@ -13,9 +13,9 @@ use gtk::{
 };
 use kanso_settings_core::time::{
     curated_fallback_timezones, days_in_month, discover_timezones, format_time_for_offset,
-    now_unix_secs, query_system_time_status, score_timezone_search_match, set_system_local_rtc,
-    set_system_manual_time, set_system_ntp, set_system_timezone, snapshot_for_timezone,
-    sync_system_time_now, ManualDateTime, SystemTimeStatus, TimezoneEntry,
+    group_timezones_by_rule, now_unix_secs, query_system_time_status, score_timezone_search_match,
+    set_system_local_rtc, set_system_manual_time, set_system_ntp, set_system_timezone,
+    snapshot_for_timezone, sync_system_time_now, ManualDateTime, SystemTimeStatus, TimezoneEntry,
 };
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -76,8 +76,8 @@ impl TimezonePickerButton {
         let initial_btn_text = entries
             .borrow()
             .iter()
-            .find(|e| e.id == initial_tz)
-            .map(|e| e.button_label())
+            .find(|e| e.contains_id(initial_tz))
+            .map(|e| e.button_label_for(initial_tz))
             .unwrap_or_else(|| initial_tz.to_string());
         let label = Label::new(Some(&initial_btn_text));
         label.set_halign(Align::Start);
@@ -107,7 +107,7 @@ impl TimezonePickerButton {
 
         let pop_box = GtkBox::new(Orientation::Vertical, 6);
         pop_box.style_context().add_class("kanso-dropdown-surface");
-        pop_box.set_width_request(395);
+        pop_box.set_width_request(435);
 
         let search = SearchEntry::new();
         search.set_placeholder_text(Some("Search city, country, region, or UTC offset…"));
@@ -222,11 +222,22 @@ impl TimezonePickerButton {
         }
         {
             let entries = entries.clone();
+            let active_tz = active_tz.clone();
+            let filter_query = filter_query.clone();
             let on_pick = on_pick.clone();
             let close_popup = close_popup.clone();
             list_box.connect_row_activated(move |_, row| {
-                let picked = tz_row_index(row)
-                    .and_then(|idx| entries.borrow().get(idx).map(|tz| tz.id.clone()));
+                let q = filter_query.borrow().clone();
+                let cur_tz = active_tz.borrow().clone();
+                let picked = tz_row_index(row).and_then(|idx| {
+                    entries.borrow().get(idx).map(|tz| {
+                        if q.is_empty() && tz.contains_id(&cur_tz) {
+                            cur_tz.clone()
+                        } else {
+                            tz.resolve_target_id(&q)
+                        }
+                    })
+                });
                 close_popup();
                 if let Some(tz_id) = picked {
                     let cb = on_pick.borrow().clone();
@@ -273,7 +284,7 @@ impl TimezonePickerButton {
                 search.set_text("");
                 scroll.vadjustment().set_value(0.0);
 
-                let target_w = btn.allocated_width().max(395);
+                let target_w = btn.allocated_width().max(435);
                 pop_box.set_width_request(target_w);
 
                 open_tz_popup(btn, &popup, &search);
@@ -315,8 +326,8 @@ impl TimezonePickerButton {
             .entries
             .borrow()
             .iter()
-            .find(|e| e.id == tz_id)
-            .map(|e| e.button_label())
+            .find(|e| e.contains_id(&tz_id))
+            .map(|e| e.button_label_for(&tz_id))
             .unwrap_or(tz_id);
         self.label.set_text(&text);
     }
@@ -371,7 +382,7 @@ fn rebuild_timezone_picker_rows(
         time_pill.style_context().add_class("kanso-tz-time-pill");
         right.pack_start(&time_pill, false, false, 0);
 
-        if tz.id == active_tz {
+        if tz.contains_id(active_tz) {
             let ok_icon = Image::from_icon_name(Some("object-select-symbolic"), IconSize::Menu);
             ok_icon.set_pixel_size(13);
             ok_icon.set_tooltip_text(Some("Current timezone"));
@@ -575,7 +586,8 @@ pub fn build_system_time_section(
         "Time Zone",
         "System timezone for the taskbar clock, calendar, and all applications.",
     );
-    let initial_tz_list = curated_fallback_timezones(now_unix_secs());
+    let now0 = now_unix_secs();
+    let initial_tz_list = group_timezones_by_rule(curated_fallback_timezones(now0), now0);
     let tz_picker =
         TimezonePickerButton::new(initial_tz_list, &initial_status.timezone, use_24h.clone());
     tz_ctrl.pack_start(&tz_picker.button, false, false, 0);
@@ -761,11 +773,11 @@ pub fn build_system_time_section(
             let tz_part =
                 if snap.abbr.is_empty() || snap.abbr.starts_with('+') || snap.abbr.starts_with('-')
                 {
-                    format!("{} ({})", st.timezone, snap.utc_offset_label)
+                    format!("{} · {}", snap.utc_offset_label, st.timezone)
                 } else {
                     format!(
                         "{} · {} ({})",
-                        st.timezone, snap.abbr, snap.utc_offset_label
+                        snap.utc_offset_label, st.timezone, snap.abbr
                     )
                 };
             hero_meta_lbl.set_text(&format!("{tz_part}  •  {}", st.sync_summary_line()));

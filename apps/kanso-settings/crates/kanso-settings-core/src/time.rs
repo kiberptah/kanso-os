@@ -114,43 +114,140 @@ pub struct TimezoneEntry {
     pub utc_offset_secs: i32,
     pub utc_offset_label: String,
     pub abbr: String,
+    #[serde(default)]
+    pub observes_dst: bool,
+    #[serde(default)]
+    pub member_ids: Vec<String>,
+    #[serde(default)]
+    pub member_cities: Vec<String>,
 }
 
 impl TimezoneEntry {
+    pub fn contains_id(&self, tz_id: &str) -> bool {
+        self.id == tz_id || self.member_ids.iter().any(|m| m == tz_id)
+    }
+
+    /// Returns the best IANA timezone ID to apply when this grouped entry is chosen.
+    /// If the user's active search query matches a specific member city/ID in this group,
+    /// preserves that exact IANA zone; otherwise returns the group's canonical representative.
+    pub fn resolve_target_id(&self, query_lower: &str) -> String {
+        let q = query_lower.trim();
+        if !q.is_empty() && self.member_ids.len() > 1 {
+            let mut best: Option<(u8, &str)> = None;
+            for (idx, mid) in self.member_ids.iter().enumerate() {
+                let mid_l = mid.to_ascii_lowercase();
+                let city_l = self
+                    .member_cities
+                    .get(idx)
+                    .map(|c| c.to_ascii_lowercase())
+                    .unwrap_or_else(|| split_tz_region_city(mid).1.to_ascii_lowercase());
+                let rank = if city_l == q || mid_l == q {
+                    Some(0)
+                } else if city_l.starts_with(q) || mid_l.starts_with(q) {
+                    Some(1)
+                } else if city_l.contains(q) || mid_l.contains(q) {
+                    Some(2)
+                } else {
+                    None
+                };
+                if let Some(r) = rank {
+                    if best.is_none_or(|(br, _)| r < br) {
+                        best = Some((r, mid.as_str()));
+                    }
+                }
+            }
+            if let Some((_, matched_id)) = best {
+                return matched_id.to_string();
+            }
+        }
+        self.id.clone()
+    }
+
     pub fn button_label(&self) -> String {
-        if self.id == "UTC" {
-            return "UTC (UTC+00:00)".to_string();
+        self.button_label_for(&self.id)
+    }
+
+    pub fn button_label_for(&self, active_tz: &str) -> String {
+        if self.id == "UTC" || active_tz == "UTC" || active_tz == "Etc/UTC" {
+            return format!("{} · Coordinated Universal Time", self.utc_offset_label);
         }
-        if self.abbr.is_empty() || self.abbr.starts_with('+') || self.abbr.starts_with('-') {
-            format!("{} ({})", self.city, self.utc_offset_label)
+        let city = if let Some(pos) = self.member_ids.iter().position(|m| m == active_tz) {
+            self.member_cities
+                .get(pos)
+                .cloned()
+                .unwrap_or_else(|| split_tz_region_city(active_tz).1)
         } else {
-            format!("{} ({}, {})", self.city, self.abbr, self.utc_offset_label)
-        }
+            self.city.clone()
+        };
+        format!("{} · {city}", self.utc_offset_label)
     }
 
     pub fn picker_title(&self) -> String {
         if self.id == "UTC" {
-            "UTC — Coordinated Universal Time".to_string()
-        } else if !self.country_names.is_empty() {
-            let primary_country = &self.country_names[0];
+            return format!("{} · Coordinated Universal Time", self.utc_offset_label);
+        }
+        if self.member_cities.len() > 1 {
+            let shown: Vec<&str> = self
+                .member_cities
+                .iter()
+                .take(4)
+                .map(String::as_str)
+                .collect();
+            return format!("{} · {}", self.utc_offset_label, shown.join(", "));
+        }
+        if let Some(primary_country) = self
+            .country_names
+            .first()
+            .filter(|c| !c.eq_ignore_ascii_case(&self.city))
+        {
             if self.comment.is_empty() {
-                format!("{}, {}", self.city, primary_country)
+                format!(
+                    "{} · {}, {}",
+                    self.utc_offset_label, self.city, primary_country
+                )
             } else {
-                format!("{}, {} — {}", self.city, primary_country, self.comment)
+                format!(
+                    "{} · {}, {} — {}",
+                    self.utc_offset_label, self.city, primary_country, self.comment
+                )
             }
         } else if !self.comment.is_empty() {
-            format!("{} — {}", self.city, self.comment)
+            format!(
+                "{} · {} — {}",
+                self.utc_offset_label, self.city, self.comment
+            )
         } else {
-            self.city.clone()
+            format!("{} · {}", self.utc_offset_label, self.city)
         }
     }
 
     pub fn picker_subtitle(&self) -> String {
-        if self.abbr.is_empty() || self.abbr.starts_with('+') || self.abbr.starts_with('-') {
-            format!("{} · {}", self.id, self.utc_offset_label)
-        } else {
-            format!("{} · {} ({})", self.id, self.abbr, self.utc_offset_label)
+        if self.id == "UTC" {
+            return "No DST · UTC".to_string();
         }
+        let mut parts: Vec<String> = Vec::new();
+        parts.push(if self.observes_dst {
+            "DST".to_string()
+        } else {
+            "No DST".to_string()
+        });
+        if !self.abbr.is_empty()
+            && !self.abbr.starts_with('+')
+            && !self.abbr.starts_with('-')
+            && self.abbr != "UTC"
+        {
+            parts.push(self.abbr.clone());
+        }
+        if self.member_cities.len() > 4 {
+            parts.push(format!(
+                "{} (+{} more)",
+                self.id,
+                self.member_cities.len() - 4
+            ));
+        } else {
+            parts.push(self.id.clone());
+        }
+        parts.join(" · ")
     }
 }
 
@@ -357,7 +454,19 @@ pub fn format_utc_offset(offset_secs: i32) -> String {
     let abs = offset_secs.unsigned_abs();
     let hours = abs / 3600;
     let mins = (abs % 3600) / 60;
-    format!("UTC{sign}{hours:02}:{mins:02}")
+    if mins == 0 {
+        format!("UTC {sign}{hours}")
+    } else {
+        format!("UTC {sign}{hours}:{mins:02}")
+    }
+}
+
+fn format_padded_utc_offset_lower(offset_secs: i32) -> String {
+    let sign = if offset_secs < 0 { '-' } else { '+' };
+    let abs = offset_secs.unsigned_abs();
+    let hours = abs / 3600;
+    let mins = (abs % 3600) / 60;
+    format!("utc{sign}{hours:02}:{mins:02}")
 }
 
 /// Converts a Unix timestamp + fixed UTC offset into a civil date/time + weekday (`0 = Sunday`).
@@ -438,22 +547,50 @@ pub fn format_time_for_offset(unix_secs: i64, offset_secs: i32, use_24h: bool) -
     }
 }
 
+/// Parsed TZif runtime state + upcoming transition rule signature for DST-safe grouping.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TzifRuleInfo {
+    pub utc_offset_secs: i32,
+    pub abbr: String,
+    /// Upcoming offset-changing transitions `(unix_secs, new_utoff_secs)` over `[now, now + 3yr]`.
+    pub future_transitions: Vec<(i64, i32)>,
+}
+
+const RULE_HORIZON_SECS: i64 = 3 * 365 * 86_400;
+
 /// Resolves `(utc_offset_secs, abbr)` for an IANA timezone ID at `unix_secs` by reading
 /// `/usr/share/zoneinfo/<timezone>` directly (pure, thread-safe, zero env mutation).
 pub fn resolve_timezone_offset_at(timezone: &str, unix_secs: i64) -> Option<(i32, String)> {
+    let info = resolve_timezone_rule_at(timezone, unix_secs)?;
+    Some((info.utc_offset_secs, info.abbr))
+}
+
+/// Resolves current offset, abbreviation, and upcoming DST transition signature for `timezone`.
+pub fn resolve_timezone_rule_at(timezone: &str, unix_secs: i64) -> Option<TzifRuleInfo> {
     if timezone == "UTC" || timezone == "Etc/UTC" || timezone == "GMT" {
-        return Some((0, "UTC".to_string()));
+        return Some(TzifRuleInfo {
+            utc_offset_secs: 0,
+            abbr: "UTC".to_string(),
+            future_transitions: Vec::new(),
+        });
     }
     if !is_safe_timezone_syntax(timezone) {
         return None;
     }
     let path = Path::new(ZONEINFO_DIR).join(timezone);
     let data = fs::read(path).ok()?;
-    parse_tzif_offset_at(&data, unix_secs)
+    parse_tzif_rule_at(&data, unix_secs)
 }
 
 /// Pure RFC 8536 TZif v1/v2/v3 parser returning `(utoff_secs, abbr)` at `unix_secs`.
 pub fn parse_tzif_offset_at(data: &[u8], unix_secs: i64) -> Option<(i32, String)> {
+    let info = parse_tzif_rule_at(data, unix_secs)?;
+    Some((info.utc_offset_secs, info.abbr))
+}
+
+/// Pure RFC 8536 TZif v1/v2/v3 parser returning current offset, abbreviation, and
+/// offset-changing transitions within `[unix_secs, unix_secs + 3 years]`.
+pub fn parse_tzif_rule_at(data: &[u8], unix_secs: i64) -> Option<TzifRuleInfo> {
     if data.len() < 44 || &data[0..4] != b"TZif" {
         return None;
     }
@@ -539,7 +676,31 @@ pub fn parse_tzif_offset_at(data: &[u8], unix_secs: i64) -> Option<(i32, String)
         String::new()
     };
 
-    Some((utoff, abbr))
+    // Collect offset-changing transitions in (unix_secs, unix_secs + 3yr]
+    let horizon = unix_secs.saturating_add(RULE_HORIZON_SECS);
+    let mut future_transitions = Vec::new();
+    let mut prev_off = utoff;
+    let start_pos = transitions.partition_point(|&t| t <= unix_secs);
+    for (i, &t) in transitions.iter().enumerate().skip(start_pos) {
+        if t > horizon {
+            break;
+        }
+        let raw_idx = data[idx_start + i] as usize;
+        if raw_idx < typecnt {
+            if let Some(next_off) = read_be_i32(data, ttinfo_start + raw_idx * 6) {
+                if next_off != prev_off {
+                    future_transitions.push((t, next_off));
+                    prev_off = next_off;
+                }
+            }
+        }
+    }
+
+    Some(TzifRuleInfo {
+        utc_offset_secs: utoff,
+        abbr,
+        future_transitions,
+    })
 }
 
 fn read_be_u32(data: &[u8], off: usize) -> Option<u32> {
@@ -718,19 +879,25 @@ pub fn parse_zone1970_tab(
             .filter_map(|code| countries.get(code).cloned())
             .collect();
         let (region, city) = split_tz_region_city(&id);
-        let (offset_secs, abbr) =
-            resolve_timezone_offset_at(&id, unix_secs).unwrap_or((0, String::new()));
+        let rule = resolve_timezone_rule_at(&id, unix_secs).unwrap_or(TzifRuleInfo {
+            utc_offset_secs: 0,
+            abbr: String::new(),
+            future_transitions: Vec::new(),
+        });
 
         out.push(TimezoneEntry {
-            id,
+            id: id.clone(),
             region,
-            city,
+            city: city.clone(),
             country_codes: codes,
             country_names,
             comment,
-            utc_offset_secs: offset_secs,
-            utc_offset_label: format_utc_offset(offset_secs),
-            abbr,
+            utc_offset_secs: rule.utc_offset_secs,
+            utc_offset_label: format_utc_offset(rule.utc_offset_secs),
+            abbr: rule.abbr,
+            observes_dst: !rule.future_transitions.is_empty(),
+            member_ids: vec![id],
+            member_cities: vec![city],
         });
     }
 
@@ -751,29 +918,267 @@ pub fn make_timezone_entry_for_id(
             country_names: Vec::new(),
             comment: "Coordinated Universal Time".to_string(),
             utc_offset_secs: 0,
-            utc_offset_label: "UTC+00:00".to_string(),
+            utc_offset_label: format_utc_offset(0),
             abbr: "UTC".to_string(),
+            observes_dst: false,
+            member_ids: vec![id.to_string()],
+            member_cities: vec!["UTC".to_string()],
         };
     }
     let _ = countries;
     let (region, city) = split_tz_region_city(id);
-    let (offset_secs, abbr) =
-        resolve_timezone_offset_at(id, unix_secs).unwrap_or((0, String::new()));
+    let rule = resolve_timezone_rule_at(id, unix_secs).unwrap_or(TzifRuleInfo {
+        utc_offset_secs: 0,
+        abbr: String::new(),
+        future_transitions: Vec::new(),
+    });
     TimezoneEntry {
         id: id.to_string(),
         region,
-        city,
+        city: city.clone(),
         country_codes: Vec::new(),
         country_names: Vec::new(),
         comment: String::new(),
-        utc_offset_secs: offset_secs,
-        utc_offset_label: format_utc_offset(offset_secs),
-        abbr,
+        utc_offset_secs: rule.utc_offset_secs,
+        utc_offset_label: format_utc_offset(rule.utc_offset_secs),
+        abbr: rule.abbr,
+        observes_dst: !rule.future_transitions.is_empty(),
+        member_ids: vec![id.to_string()],
+        member_cities: vec![city],
     }
 }
 
-/// Discovers all modern civil IANA timezones from `/usr/share/zoneinfo/zone1970.tab`
-/// enriched with ISO-3166 country names and live UTC offsets/abbreviations.
+/// Curated priority order of major world cities so grouped Windows-style timezone rows
+/// surface recognizable cities first (e.g. `New York, Toronto, Detroit` instead of `Iqaluit`).
+const PROMINENT_TIMEZONE_IDS: &[&str] = &[
+    "UTC",
+    "Pacific/Honolulu",
+    "America/Anchorage",
+    "America/Los_Angeles",
+    "America/Vancouver",
+    "America/Tijuana",
+    "America/Phoenix",
+    "America/Denver",
+    "America/Edmonton",
+    "America/Chicago",
+    "America/Mexico_City",
+    "America/Winnipeg",
+    "America/Regina",
+    "America/New_York",
+    "America/Toronto",
+    "America/Detroit",
+    "America/Bogota",
+    "America/Lima",
+    "America/Havana",
+    "America/Halifax",
+    "America/Caracas",
+    "America/La_Paz",
+    "America/Santiago",
+    "America/St_Johns",
+    "America/Sao_Paulo",
+    "America/Argentina/Buenos_Aires",
+    "America/Montevideo",
+    "Atlantic/Azores",
+    "Atlantic/Cape_Verde",
+    "Atlantic/Reykjavik",
+    "Europe/London",
+    "Europe/Dublin",
+    "Europe/Lisbon",
+    "Africa/Casablanca",
+    "Africa/Abidjan",
+    "Europe/Berlin",
+    "Europe/Paris",
+    "Europe/Rome",
+    "Europe/Madrid",
+    "Europe/Warsaw",
+    "Europe/Amsterdam",
+    "Europe/Vienna",
+    "Europe/Brussels",
+    "Europe/Prague",
+    "Europe/Zurich",
+    "Europe/Stockholm",
+    "Europe/Budapest",
+    "Europe/Belgrade",
+    "Africa/Lagos",
+    "Africa/Algiers",
+    "Africa/Tunis",
+    "Europe/Kyiv",
+    "Europe/Helsinki",
+    "Europe/Athens",
+    "Europe/Bucharest",
+    "Europe/Sofia",
+    "Europe/Riga",
+    "Europe/Tallinn",
+    "Europe/Vilnius",
+    "Africa/Cairo",
+    "Asia/Jerusalem",
+    "Asia/Beirut",
+    "Africa/Johannesburg",
+    "Africa/Maputo",
+    "Europe/Kaliningrad",
+    "Europe/Moscow",
+    "Europe/Istanbul",
+    "Europe/Minsk",
+    "Asia/Riyadh",
+    "Asia/Baghdad",
+    "Africa/Nairobi",
+    "Asia/Qatar",
+    "Asia/Amman",
+    "Asia/Tehran",
+    "Asia/Dubai",
+    "Asia/Baku",
+    "Asia/Tbilisi",
+    "Asia/Yerevan",
+    "Asia/Kabul",
+    "Asia/Karachi",
+    "Asia/Tashkent",
+    "Asia/Almaty",
+    "Asia/Yekaterinburg",
+    "Asia/Kolkata",
+    "Asia/Colombo",
+    "Asia/Kathmandu",
+    "Asia/Dhaka",
+    "Asia/Bishkek",
+    "Asia/Omsk",
+    "Asia/Yangon",
+    "Asia/Bangkok",
+    "Asia/Jakarta",
+    "Asia/Ho_Chi_Minh",
+    "Asia/Novosibirsk",
+    "Asia/Shanghai",
+    "Asia/Singapore",
+    "Asia/Hong_Kong",
+    "Asia/Taipei",
+    "Asia/Manila",
+    "Australia/Perth",
+    "Asia/Tokyo",
+    "Asia/Seoul",
+    "Australia/Adelaide",
+    "Australia/Darwin",
+    "Australia/Sydney",
+    "Australia/Melbourne",
+    "Australia/Brisbane",
+    "Asia/Vladivostok",
+    "Pacific/Guam",
+    "Pacific/Auckland",
+    "Pacific/Fiji",
+];
+
+fn prominent_timezone_rank(id: &str) -> usize {
+    PROMINENT_TIMEZONE_IDS
+        .iter()
+        .position(|&p| p == id)
+        .unwrap_or(usize::MAX)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+enum TimezoneRuleKey {
+    Utc,
+    Rule(i32, Vec<(i64, i32)>),
+}
+
+/// Groups raw IANA entries into Windows-style entries sharing the exact same current UTC offset
+/// AND upcoming DST transition schedule, preventing duplicate rows without breaking DST.
+pub fn group_timezones_by_rule(
+    raw_entries: Vec<TimezoneEntry>,
+    unix_secs: i64,
+) -> Vec<TimezoneEntry> {
+    let mut buckets: HashMap<TimezoneRuleKey, Vec<TimezoneEntry>> = HashMap::new();
+
+    for entry in raw_entries {
+        let key = if entry.id == "UTC" || entry.id == "Etc/UTC" {
+            TimezoneRuleKey::Utc
+        } else {
+            let rule = resolve_timezone_rule_at(&entry.id, unix_secs).unwrap_or(TzifRuleInfo {
+                utc_offset_secs: entry.utc_offset_secs,
+                abbr: entry.abbr.clone(),
+                future_transitions: Vec::new(),
+            });
+            TimezoneRuleKey::Rule(rule.utc_offset_secs, rule.future_transitions)
+        };
+        buckets.entry(key).or_default().push(entry);
+    }
+
+    let mut grouped = Vec::with_capacity(buckets.len());
+    for (key, mut members) in buckets {
+        members.sort_by(|a, b| {
+            prominent_timezone_rank(&a.id)
+                .cmp(&prominent_timezone_rank(&b.id))
+                .then_with(|| a.city.cmp(&b.city))
+                .then_with(|| a.id.cmp(&b.id))
+        });
+
+        let Some(primary) = members.first().cloned() else {
+            continue;
+        };
+
+        let observes_dst = match &key {
+            TimezoneRuleKey::Utc => false,
+            TimezoneRuleKey::Rule(_, trans) => !trans.is_empty(),
+        };
+
+        let mut member_ids = Vec::with_capacity(members.len());
+        let mut member_cities = Vec::with_capacity(members.len());
+        let mut seen_cities = HashSet::new();
+        let mut country_codes = Vec::new();
+        let mut seen_codes = HashSet::new();
+        let mut country_names = Vec::new();
+        let mut seen_countries = HashSet::new();
+
+        for m in &members {
+            member_ids.push(m.id.clone());
+            if seen_cities.insert(m.city.clone()) {
+                member_cities.push(m.city.clone());
+            }
+            for c in &m.country_codes {
+                if seen_codes.insert(c.clone()) {
+                    country_codes.push(c.clone());
+                }
+            }
+            for cn in &m.country_names {
+                if seen_countries.insert(cn.clone()) {
+                    country_names.push(cn.clone());
+                }
+            }
+        }
+
+        let comment = if members.len() == 1 {
+            primary.comment
+        } else {
+            String::new()
+        };
+
+        grouped.push(TimezoneEntry {
+            id: primary.id,
+            region: primary.region,
+            city: primary.city,
+            country_codes,
+            country_names,
+            comment,
+            utc_offset_secs: primary.utc_offset_secs,
+            utc_offset_label: format_utc_offset(primary.utc_offset_secs),
+            abbr: primary.abbr,
+            observes_dst,
+            member_ids,
+            member_cities,
+        });
+    }
+
+    grouped.sort_by(|a, b| {
+        a.utc_offset_secs
+            .cmp(&b.utc_offset_secs)
+            .then_with(|| (a.id != "UTC").cmp(&(b.id != "UTC")))
+            .then_with(|| a.observes_dst.cmp(&b.observes_dst))
+            .then_with(|| prominent_timezone_rank(&a.id).cmp(&prominent_timezone_rank(&b.id)))
+            .then_with(|| a.city.cmp(&b.city))
+            .then_with(|| a.id.cmp(&b.id))
+    });
+    grouped
+}
+
+/// Discovers civil IANA timezones from `/usr/share/zoneinfo/zone1970.tab`, enriches them
+/// with ISO-3166 country names and live TZif offsets/DST rules, and groups zones that share
+/// identical offset + DST transition schedules into Windows-style deduplicated rows.
 pub fn discover_timezones(active_tz: Option<&str>) -> Vec<TimezoneEntry> {
     let unix_secs = now_unix_secs();
     let countries = fs::read_to_string(ISO3166_TAB)
@@ -794,13 +1199,7 @@ pub fn discover_timezones(active_tz: Option<&str>) -> Vec<TimezoneEntry> {
         }
     }
 
-    entries.sort_by(|a, b| {
-        a.utc_offset_secs
-            .cmp(&b.utc_offset_secs)
-            .then_with(|| a.city.cmp(&b.city))
-            .then_with(|| a.id.cmp(&b.id))
-    });
-    entries
+    group_timezones_by_rule(entries, unix_secs)
 }
 
 pub fn curated_fallback_timezones(unix_secs: i64) -> Vec<TimezoneEntry> {
@@ -833,12 +1232,15 @@ pub fn curated_fallback_timezones(unix_secs: i64) -> Vec<TimezoneEntry> {
         .iter()
         .map(|&(id, country, comment)| {
             let (region, city) = split_tz_region_city(id);
-            let (offset_secs, abbr) =
-                resolve_timezone_offset_at(id, unix_secs).unwrap_or((0, String::new()));
+            let rule = resolve_timezone_rule_at(id, unix_secs).unwrap_or(TzifRuleInfo {
+                utc_offset_secs: 0,
+                abbr: String::new(),
+                future_transitions: Vec::new(),
+            });
             TimezoneEntry {
                 id: id.to_string(),
                 region,
-                city,
+                city: city.clone(),
                 country_codes: Vec::new(),
                 country_names: if country.is_empty() {
                     Vec::new()
@@ -846,9 +1248,12 @@ pub fn curated_fallback_timezones(unix_secs: i64) -> Vec<TimezoneEntry> {
                     vec![country.to_string()]
                 },
                 comment: comment.to_string(),
-                utc_offset_secs: offset_secs,
-                utc_offset_label: format_utc_offset(offset_secs),
-                abbr,
+                utc_offset_secs: rule.utc_offset_secs,
+                utc_offset_label: format_utc_offset(rule.utc_offset_secs),
+                abbr: rule.abbr,
+                observes_dst: !rule.future_transitions.is_empty(),
+                member_ids: vec![id.to_string()],
+                member_cities: vec![city],
             }
         })
         .collect()
@@ -869,6 +1274,17 @@ pub fn score_timezone_search_match(query_lower: &str, tz: &TimezoneEntry) -> Opt
     let abbr_l = tz.abbr.to_ascii_lowercase();
     let offset_l = tz.utc_offset_label.to_ascii_lowercase();
     let offset_short = format_short_utc_offset(tz.utc_offset_secs);
+    let offset_padded = format_padded_utc_offset_lower(tz.utc_offset_secs);
+    let member_cities_l: Vec<String> = tz
+        .member_cities
+        .iter()
+        .map(|s| s.to_ascii_lowercase())
+        .collect();
+    let member_ids_l: Vec<String> = tz
+        .member_ids
+        .iter()
+        .map(|s| s.to_ascii_lowercase())
+        .collect();
     let countries_l: Vec<String> = tz
         .country_names
         .iter()
@@ -882,25 +1298,39 @@ pub fn score_timezone_search_match(query_lower: &str, tz: &TimezoneEntry) -> Opt
 
     let mut best_rank: u8 = 9;
     for tok in q.split_whitespace() {
-        let tok_rank = if city_l == tok || id_l == tok || abbr_l == tok {
+        let tok_rank = if city_l == tok
+            || id_l == tok
+            || abbr_l == tok
+            || member_cities_l.iter().any(|c| c == tok)
+            || member_ids_l.iter().any(|m| m == tok)
+        {
             0
-        } else if city_l.starts_with(tok) {
+        } else if city_l.starts_with(tok) || member_cities_l.iter().any(|c| c.starts_with(tok)) {
             1
         } else if countries_l.iter().any(|c| c.starts_with(tok)) || codes_l.iter().any(|c| c == tok)
         {
             2
         } else if id_l.starts_with(tok)
+            || member_ids_l.iter().any(|m| m.starts_with(tok))
             || offset_l == tok
             || offset_short == tok
+            || offset_padded == tok
             || offset_l.contains(tok)
             || offset_short.contains(tok)
+            || offset_padded.contains(tok)
         {
             3
-        } else if city_l.contains(tok) || id_l.contains(tok) || abbr_l.starts_with(tok) {
+        } else if city_l.contains(tok)
+            || id_l.contains(tok)
+            || member_cities_l.iter().any(|c| c.contains(tok))
+            || member_ids_l.iter().any(|m| m.contains(tok))
+            || abbr_l.starts_with(tok)
+        {
             4
         } else if countries_l.iter().any(|c| c.contains(tok))
             || region_l.contains(tok)
             || comment_l.contains(tok)
+            || (tok == "dst" && tz.observes_dst)
         {
             5
         } else {
@@ -1261,5 +1691,122 @@ NTPMessage={ Leap=0, Version=4, ReceiveTimestamp=Mon 2026-12-07 11:06:01 EST, Pa
         assert!(man.contains("2026-12-07 10:30:00"));
         let rtc = set_system_local_rtc(false, true).unwrap();
         assert!(rtc.contains("set-local-rtc 0"));
+    }
+
+    #[test]
+    fn formats_compact_utc_offsets_and_places_offset_first() {
+        assert_eq!(format_utc_offset(0), "UTC +0");
+        assert_eq!(format_utc_offset(3 * 3600), "UTC +3");
+        assert_eq!(format_utc_offset(-5 * 3600), "UTC -5");
+        assert_eq!(format_utc_offset(12 * 3600), "UTC +12");
+        assert_eq!(format_utc_offset(5 * 3600 + 30 * 60), "UTC +5:30");
+        assert_eq!(format_utc_offset(-3 * 3600 - 30 * 60), "UTC -3:30");
+        assert_eq!(format_utc_offset(5 * 3600 + 45 * 60), "UTC +5:45");
+
+        let utc = make_timezone_entry_for_id("UTC", &HashMap::new(), 1_796_644_800);
+        assert_eq!(utc.picker_title(), "UTC +0 · Coordinated Universal Time");
+        assert_eq!(utc.button_label(), "UTC +0 · Coordinated Universal Time");
+
+        let grouped = TimezoneEntry {
+            id: "Europe/Kyiv".to_string(),
+            region: "Europe".to_string(),
+            city: "Kyiv".to_string(),
+            country_codes: vec!["UA".to_string(), "FI".to_string()],
+            country_names: vec!["Ukraine".to_string(), "Finland".to_string()],
+            comment: String::new(),
+            utc_offset_secs: 2 * 3600,
+            utc_offset_label: format_utc_offset(2 * 3600),
+            abbr: "EET".to_string(),
+            observes_dst: true,
+            member_ids: vec![
+                "Europe/Kyiv".to_string(),
+                "Europe/Helsinki".to_string(),
+                "Europe/Athens".to_string(),
+            ],
+            member_cities: vec![
+                "Kyiv".to_string(),
+                "Helsinki".to_string(),
+                "Athens".to_string(),
+            ],
+        };
+        assert_eq!(grouped.picker_title(), "UTC +2 · Kyiv, Helsinki, Athens");
+        assert_eq!(grouped.button_label(), "UTC +2 · Kyiv");
+        assert_eq!(
+            grouped.button_label_for("Europe/Helsinki"),
+            "UTC +2 · Helsinki"
+        );
+        assert!(grouped.contains_id("Europe/Helsinki"));
+        assert_eq!(grouped.resolve_target_id("helsinki"), "Europe/Helsinki");
+        assert_eq!(grouped.resolve_target_id(""), "Europe/Kyiv");
+        assert!(score_timezone_search_match("utc +2", &grouped).is_some());
+        assert!(score_timezone_search_match("utc+2", &grouped).is_some());
+        assert!(score_timezone_search_match("+02:00", &grouped).is_some());
+        assert!(score_timezone_search_match("helsinki", &grouped).is_some());
+    }
+
+    #[test]
+    fn groups_by_transition_rule_without_merging_distinct_dst_schedules() {
+        if !Path::new(ZONEINFO_DIR).is_dir() {
+            return;
+        }
+        let winter_ts = 1_796_644_800; // 2026-12-07 12:00:00 UTC
+        let countries = fs::read_to_string(ISO3166_TAB)
+            .map(|r| parse_iso3166_tab(&r))
+            .unwrap_or_default();
+        let raw_ids = [
+            "UTC",
+            "Europe/Kyiv",
+            "Europe/Helsinki",
+            "Europe/Sofia",
+            "Africa/Cairo",
+            "Asia/Jerusalem",
+            "Africa/Maputo",
+            "America/Denver",
+            "America/Phoenix",
+            "Europe/Moscow",
+            "Europe/Istanbul",
+        ];
+        let raw: Vec<TimezoneEntry> = raw_ids
+            .iter()
+            .map(|id| make_timezone_entry_for_id(id, &countries, winter_ts))
+            .collect();
+        let grouped = group_timezones_by_rule(raw, winter_ts);
+
+        // Kyiv, Helsinki, Sofia share identical EU EET/EEST transitions -> 1 group
+        let eu_eet = grouped
+            .iter()
+            .find(|g| g.contains_id("Europe/Kyiv"))
+            .expect("EU EET group present");
+        assert!(eu_eet.contains_id("Europe/Helsinki"));
+        assert!(eu_eet.contains_id("Europe/Sofia"));
+        assert!(eu_eet.observes_dst);
+        assert!(eu_eet.picker_title().starts_with("UTC +2 · "));
+
+        // Cairo, Jerusalem, and Maputo (no DST) must stay separate from Kyiv
+        assert!(!eu_eet.contains_id("Africa/Cairo"));
+        assert!(!eu_eet.contains_id("Asia/Jerusalem"));
+        assert!(!eu_eet.contains_id("Africa/Maputo"));
+
+        // Denver (DST) and Phoenix (no DST) share UTC -7 in winter but must not merge
+        let denver = grouped
+            .iter()
+            .find(|g| g.contains_id("America/Denver"))
+            .expect("Denver present");
+        let phoenix = grouped
+            .iter()
+            .find(|g| g.contains_id("America/Phoenix"))
+            .expect("Phoenix present");
+        assert!(denver.observes_dst);
+        assert!(!phoenix.observes_dst);
+        assert!(!denver.contains_id("America/Phoenix"));
+
+        // Moscow and Istanbul share permanent UTC +3 -> merged into one non-DST group
+        let msk = grouped
+            .iter()
+            .find(|g| g.contains_id("Europe/Moscow"))
+            .expect("Moscow present");
+        assert!(msk.contains_id("Europe/Istanbul"));
+        assert!(!msk.observes_dst);
+        assert!(msk.picker_title().starts_with("UTC +3 · "));
     }
 }

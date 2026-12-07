@@ -1476,13 +1476,12 @@ fn run_time_cli(
             );
         } else {
             for z in &zones {
-                let marker = if z.id == cur.timezone { "*" } else { " " };
-                println!(
-                    "{marker} {:<30} {:<10} {}",
-                    z.id,
-                    z.utc_offset_label,
-                    z.picker_title()
-                );
+                let marker = if z.contains_id(&cur.timezone) {
+                    "*"
+                } else {
+                    " "
+                };
+                println!("{marker} {:<48} [{}]", z.picker_title(), z.id);
             }
             println!(
                 "[PASS] kanso-settings time list-timezones ({} zone(s))",
