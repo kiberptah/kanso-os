@@ -16,13 +16,14 @@
 #   - terminal-action-menu.patch: label "Open Terminal Here" as "Open Terminal
 #     There" when right-clicking a folder item, and place it directly before
 #     Properties under the same separator for both folder and empty-space menus.
-#   - toolbar-editor-drag-reorder.patch: allow drag-and-drop reordering of rows
-#     in the "Configure the Toolbar" list and immediately sync toolbar order
-#     across all open Thunar windows.
+#   - toolbar-editor-drag-reorder.patch: allow direct taskbar-style live drag
+#     reordering with spring-animated row displacement and edge auto-scroll in
+#     the "Configure the Toolbar" list, syncing toolbar order live across all
+#     open Thunar windows.
 
 pkgname=thunar
 pkgver=4.20.10
-pkgrel=1.9
+pkgrel=1.10
 pkgdesc='Modern, fast and easy-to-use file manager for Xfce (with Kanso OS row-spacing, highlight, and auto-switch image preview patches)'
 arch=('x86_64')
 url='https://docs.xfce.org/xfce/thunar/start'
@@ -62,7 +63,7 @@ sha256sums=(
   '63b6504090d174809938ba806ddbe4914d95c7994c467d0cac6849f50f6c500a'
   '3c1d34f4a6c60d05dad8296a4e9a96b45e9e5be82eb12eaada3eaa00ab214dd4'
   '644bcaf2a6970e01c6b3f5e76b3179b3af572599c768a5f19fcbe98e01f850a9'
-  '7004831690908782157e51acb4658f1a195a5c7e5e65ecea17ba379c5ac2a982'
+  '5333a2adab798e4d33ec19609e3f48ca0a2b74cf436bff159807b1ac67adad20'
 )
 
 prepare() {

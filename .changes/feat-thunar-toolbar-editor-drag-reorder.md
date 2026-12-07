@@ -1,1 +1,1 @@
-- **feat(thunar):** Enable drag-and-drop row reordering in Thunar's "Configure the Toolbar" dialog via `toolbar-editor-drag-reorder.patch`, syncing toolbar item order live across all open Thunar windows (`thunar` `4.20.10-1.9`).
+- **feat(thunar):** Replace static `GtkTreeView` DnD in Thunar's "Configure the Toolbar" dialog with taskbar-style direct pointer dragging, spring-animated live row displacement, scrolled edge auto-scroll, Escape/right-click cancel, and real-time toolbar sync across all open Thunar windows (`thunar` `4.20.10-1.10`).
