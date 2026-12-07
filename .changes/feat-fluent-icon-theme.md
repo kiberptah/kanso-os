@@ -1,0 +1,2 @@
+- Switch the system base icon theme from `kora-icon-theme` to pinned upstream `vinceliuice/Fluent-icon-theme` (`fluent-icon-theme` `2026.07.27`, installing `Fluent`, `Fluent-light`, and `Fluent-dark`).
+- Update `Kanso-Fluent-Dark` and `Kanso-Fluent-Light` monochrome overlay themes to inherit `Fluent-dark,hicolor` and `Fluent-light,hicolor` respectively, and switch `kanso-desktop-config` and `archiso/packages.x86_64` to `fluent-icon-theme`.

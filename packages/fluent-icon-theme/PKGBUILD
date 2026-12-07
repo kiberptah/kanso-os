@@ -1,0 +1,34 @@
+# Maintainer: Kanso OS <https://github.com/kiberptah/kanso-os>
+
+pkgname=fluent-icon-theme
+_tag=2026-07-27
+pkgver=2026.07.27
+pkgrel=1
+pkgdesc='Fluent icon theme for Linux desktops (standard, light, and dark variants)'
+arch=('any')
+url='https://github.com/vinceliuice/Fluent-icon-theme'
+license=('GPL-3.0-or-later')
+depends=('gtk-update-icon-cache')
+optdepends=(
+  'hicolor-icon-theme: fallback Freedesktop.org Hicolor icon theme'
+  'adwaita-icon-theme: fallback Adwaita icon theme'
+)
+options=('!strip' '!debug')
+source=(
+  "fluent-icon-theme-${_tag}.tar.gz::https://github.com/vinceliuice/Fluent-icon-theme/archive/refs/tags/${_tag}.tar.gz"
+)
+sha256sums=(
+  '24a8aca29a5b652a0e60ff8e5f12b86fe4b9c4c969565fad7c3fa7c1742b3631'
+)
+
+package() {
+  cd "Fluent-icon-theme-${_tag}"
+
+  install -dm755 "${pkgdir}/usr/share/icons"
+  ./install.sh -d "${pkgdir}/usr/share/icons"
+
+  # Remove pre-generated caches; pacman's gtk-update-icon-cache hook regenerates them on install.
+  find "${pkgdir}/usr/share/icons" -maxdepth 2 -name 'icon-theme.cache' -delete
+
+  install -Dm644 COPYING "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
+}

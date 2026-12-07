@@ -2,9 +2,9 @@
 """Materialize Kanso-Fluent-Dark and Kanso-Fluent-Light Freedesktop icon themes.
 
 Reads configs/icons/fluent-manifest.tsv and configs/icons/fluent-svg/*.svg and emits
-two lightweight monochrome UI overlay icon themes that inherit `kora,hicolor`:
-  - Kanso-Fluent-Dark  (default fill #ececec for dark surfaces / tray / Qt)
-  - Kanso-Fluent-Light (default fill #212121 for light surfaces / tray / Qt)
+two lightweight monochrome UI overlay icon themes that inherit Fluent-icon-theme:
+  - Kanso-Fluent-Dark  (default fill #ececec, inherits Fluent-dark,hicolor)
+  - Kanso-Fluent-Light (default fill #212121, inherits Fluent-light,hicolor)
 
 GTK3/GTK4 automatically recolor all `*-symbolic.svg` entries to the active widget CSS
 foreground color; emitting mode-tuned default fills also keeps non-symbolic tray icons
@@ -33,9 +33,9 @@ CATEGORY_META: dict[str, tuple[str, int]] = {
     "scalable/actions": ("Actions", 20),
 }
 
-MODES: tuple[tuple[str, str], ...] = (
-    ("Dark", "#ececec"),
-    ("Light", "#212121"),
+MODES: tuple[tuple[str, str, str], ...] = (
+    ("Dark", "#ececec", "Fluent-dark"),
+    ("Light", "#212121", "Fluent-light"),
 )
 
 FILL_RE = re.compile(r'fill="(?:#212121|#242424|#000000|#000|black)"', re.IGNORECASE)
@@ -62,13 +62,13 @@ def parse_manifest(manifest_path: Path) -> list[tuple[str, str, str, str]]:
     return entries
 
 
-def render_index_theme(mode: str, categories: list[str]) -> str:
+def render_index_theme(mode: str, inherits_base: str, categories: list[str]) -> str:
     dirs = ",".join(categories)
     lines = [
         "[Icon Theme]",
         f"Name=Kanso-Fluent-{mode}",
-        f"Comment=Kanso OS Fluent UI monochrome symbolic & tray overlay ({mode}), inheriting Kora for app/folder icons (MIT)",
-        "Inherits=kora,hicolor",
+        f"Comment=Kanso OS Fluent UI monochrome symbolic & tray overlay ({mode}), inheriting {inherits_base} for app/folder icons (MIT)",
+        f"Inherits={inherits_base},hicolor",
         "Example=view-app-grid-symbolic",
         "FollowsColorScheme=true",
         "",
@@ -114,13 +114,13 @@ def build_themes(src_icons_dir: Path, dest_icons_root: Path) -> None:
     # Preserve canonical order defined in CATEGORY_META
     ordered_cats = [c for c in CATEGORY_META if c in used_categories]
 
-    for mode, fill_hex in MODES:
+    for mode, fill_hex, inherits_base in MODES:
         theme_root = dest_icons_root / f"Kanso-Fluent-{mode}"
         if theme_root.exists():
             shutil.rmtree(theme_root)
         theme_root.mkdir(parents=True, exist_ok=True)
         (theme_root / "index.theme").write_text(
-            render_index_theme(mode, ordered_cats),
+            render_index_theme(mode, inherits_base, ordered_cats),
             encoding="utf-8",
         )
 

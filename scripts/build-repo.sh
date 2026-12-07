@@ -348,6 +348,7 @@ main() {
         kanso-appimage
         kanso-flatpak
         kanso-share-picker
+        fluent-icon-theme
         kora-icon-theme
         phinger-cursors
         ttf-google-sans

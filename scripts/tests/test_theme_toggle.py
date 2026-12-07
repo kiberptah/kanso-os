@@ -393,14 +393,17 @@ class TestKansoThemeToggle(unittest.TestCase):
                 check=False,
             )
             self.assertEqual(proc.returncode, 0, proc.stderr)
-            for mode, expected_fill in (("Dark", 'fill="#ececec"'), ("Light", 'fill="#212121"')):
+            for mode, expected_fill, expected_inherits in (
+                ("Dark", 'fill="#ececec"', "Fluent-dark,hicolor"),
+                ("Light", 'fill="#212121"', "Fluent-light,hicolor"),
+            ):
                 theme_dir = out_dir / f"Kanso-Fluent-{mode}"
                 index_file = theme_dir / "index.theme"
                 self.assertTrue(index_file.is_file(), f"Missing {index_file}")
                 parser = configparser.ConfigParser(interpolation=None, strict=False)
                 parser.read_string(index_file.read_text(encoding="utf-8"))
                 self.assertEqual(parser["Icon Theme"]["Name"], f"Kanso-Fluent-{mode}")
-                self.assertEqual(parser["Icon Theme"]["Inherits"], "kora,hicolor")
+                self.assertEqual(parser["Icon Theme"]["Inherits"], expected_inherits)
 
                 # Verify key UI & tray icons exist, resolve without dangling symlinks, and have mode-tuned fill
                 for rel_svg in (

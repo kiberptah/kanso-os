@@ -7,7 +7,7 @@
 #
 # Architecture:
 #   Kanso-Fluent-Dark / Kanso-Fluent-Light provide ONLY small monochrome UI, symbolic,
-#   and tray/action chrome icons, inheriting `kora,hicolor` for colorful app, folder,
+#   and tray/action chrome icons, inheriting `Fluent-dark,hicolor` / `Fluent-light,hicolor` for colorful app, folder,
 #   device, and mimetype icons.
 #
 #   Every quoted `*-symbolic` icon name referenced across apps/, configs/, and
@@ -153,7 +153,7 @@ symbolic/devices	camera-photo-symbolic	camera.svg	assets/Camera/SVG/ic_fluent_ca
 symbolic/devices	phone-symbolic	phone.svg	assets/Phone/SVG/ic_fluent_phone_20_regular.svg
 symbolic/devices	battery-symbolic	battery_8.svg	assets/Battery 8/SVG/ic_fluent_battery_8_20_regular.svg
 
-# === Places (Symbolic Only — colorful folders stay in kora) ===
+# === Places (Symbolic Only — colorful folders stay in Fluent-icon-theme) ===
 symbolic/places	folder-symbolic	folder.svg	assets/Folder/SVG/ic_fluent_folder_20_regular.svg
 symbolic/places	folder-open-symbolic	folder_open.svg	assets/Folder Open/SVG/ic_fluent_folder_open_20_regular.svg
 symbolic/places	folder-documents-symbolic	document_text.svg	assets/Document Text/SVG/ic_fluent_document_text_20_regular.svg
@@ -234,7 +234,7 @@ symbolic/ui	radio-checked-symbolic	radio_button.svg	assets/Radio Button/SVG/ic_f
 symbolic/ui	radio-symbolic	radio_button_off.svg	assets/Radio Button Off/SVG/ic_fluent_radio_button_off_16_regular.svg
 
 # === Non-Symbolic Tray & Taskbar Action Chrome (Dark=#ececec, Light=#212121) ===
-# Strictly limited to monochrome tray/menu glyphs; colorful app/folder icons inherit from kora.
+# Strictly limited to monochrome tray/menu glyphs; colorful app/folder icons inherit from Fluent-icon-theme.
 panel/24	nm-device-wired	plug_connected.svg	assets/Plug Connected/SVG/ic_fluent_plug_connected_20_regular.svg
 panel/24	nm-device-wireless	wifi_1.svg	assets/WiFi 1/SVG/ic_fluent_wifi_1_20_regular.svg
 panel/24	nm-device-wwan	cellular_data_1.svg	assets/Cellular Data 1/SVG/ic_fluent_cellular_data_1_20_regular.svg

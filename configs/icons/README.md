@@ -6,8 +6,8 @@ Kanso OS separates **small monochrome UI chrome icons** from **colorful applicat
    * Provides **only** monochrome `*-symbolic` icons (launcher, settings, taskbar, switcher, prompter, Thunar toolbar, GTK dialogs) plus monochrome tray/menu chrome (`nm-applet`, `blueman-applet`, `sfwbar` taskbar actions).
    * Sourced exclusively from **Microsoft Fluent UI System Icons** (`https://github.com/microsoft/fluentui-system-icons`, MIT license — see `LICENSE.fluent-ui-system-icons`), pinned in `fluent-manifest.tsv`.
    * Materialized from a single source of truth (`fluent-manifest.tsv` + `fluent-svg/*.svg`) at package time by `build-themes.py` so GTK `*-symbolic` icons recolor dynamically and non-symbolic tray/menu/Qt icons adapt cleanly between Dark (`#ececec`) and Light (`#212121`) modes.
-2. **Base Layer (`Inherits=kora,hicolor`):**
-   * Provides all colorful application icons, desktop folders, devices, and file-type mimetypes (`kora-icon-theme`).
+2. **Base Layer (`Inherits=Fluent-dark,hicolor` / `Inherits=Fluent-light,hicolor`):**
+   * Provides all colorful application icons, desktop folders, devices, and file-type mimetypes (`fluent-icon-theme`, upstream `vinceliuice/Fluent-icon-theme`).
 
 ## Adding or Updating a Monochrome Icon
 
