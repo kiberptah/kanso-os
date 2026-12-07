@@ -271,9 +271,16 @@ pub fn load_widget_anchor_hint(paths: &KansoVolumePaths) -> Option<WidgetAnchorH
     Some(hint)
 }
 
-/// Resolves the layer-shell anchor geometry aligned directly with the taskbar Sound
-/// widget icon (centered on its midpoint and clamped within the bar's screen span),
-/// falling back to tray-corner anchoring when no widget hint is available.
+/// Resolves the layer-shell anchor geometry so the popup's outer side/bottom edge
+/// aligns directly with the taskbar Sound widget icon's corresponding edge:
+/// - Horizontal bars (`bottom`/`top`): aligns right-to-right when the widget is in the
+///   right half of the bar, or left-to-left when in the left half.
+/// - Vertical bars (`left`/`right`): aligns bottom-to-bottom when the widget is in the
+///   bottom half of the bar (putting the Master slider beside the icon), or top-to-top
+///   when in the top half.
+///
+/// Clamps within the bar's screen span and falls back to tray-corner anchoring when
+/// no widget hint is available.
 pub fn resolve_aligned_anchor_geometry(
     hints: &TaskbarHints,
     widget: Option<&WidgetAnchorHint>,
@@ -289,27 +296,34 @@ pub fn resolve_aligned_anchor_geometry(
         ..hints.clone()
     };
     let mut geo = resolve_anchor_geometry(&effective_hints);
-    let edge_pad = 8;
     let pop_w = popup_width_px.max(1);
     let pop_h = popup_height_px.max(1);
 
     match w.edge {
         TaskbarEdge::Bottom | TaskbarEdge::Top => {
             let center_x = w.widget_x + w.widget_width / 2;
-            let max_left = (w.bar_width - pop_w - edge_pad).max(0);
-            let min_left = edge_pad.min(max_left);
+            let desired_left = if center_x >= w.bar_width / 2 {
+                (w.widget_x + w.widget_width) - pop_w
+            } else {
+                w.widget_x
+            };
+            let max_left = (w.bar_width - pop_w).max(0);
             geo.anchor_left = true;
             geo.anchor_right = false;
-            geo.margin_left = (center_x - pop_w / 2).clamp(min_left, max_left);
+            geo.margin_left = desired_left.clamp(0, max_left);
             geo.margin_right = 0;
         }
         TaskbarEdge::Right | TaskbarEdge::Left => {
             let center_y = w.widget_y + w.widget_height / 2;
-            let max_top = (w.bar_height - pop_h - edge_pad).max(0);
-            let min_top = edge_pad.min(max_top);
+            let desired_top = if center_y >= w.bar_height / 2 {
+                (w.widget_y + w.widget_height) - pop_h
+            } else {
+                w.widget_y
+            };
+            let max_top = (w.bar_height - pop_h).max(0);
             geo.anchor_top = true;
             geo.anchor_bottom = false;
-            geo.margin_top = (center_y - pop_h / 2).clamp(min_top, max_top);
+            geo.margin_top = desired_top.clamp(0, max_top);
             geo.margin_bottom = 0;
         }
     }
@@ -484,9 +498,10 @@ window { min-height: 57px; }
     }
 
     #[test]
-    fn aligns_popup_centered_on_widget_icon_and_clamps_to_screen_bounds() {
-        // Right vertical bar: widget at y=760..795 on 1080px screen, popup height=220
-        let right_hint = WidgetAnchorHint {
+    fn aligns_popup_edge_with_widget_icon_based_on_bar_and_widget_position() {
+        // Right vertical bar, widget in bottom half (y=760..795 on 1080px screen, popup height=220)
+        // -> bottom edge of popup aligns with bottom edge of icon (795 - 220 = 575)
+        let right_bottom = WidgetAnchorHint {
             edge: TaskbarEdge::Right,
             output: Some("DP-1".into()),
             margin_px: 0,
@@ -497,35 +512,68 @@ window { min-height: 57px; }
             widget_width: 49,
             widget_height: 35,
         };
-        let geo =
-            resolve_aligned_anchor_geometry(&TaskbarHints::default(), Some(&right_hint), 356, 220);
+        let geo = resolve_aligned_anchor_geometry(
+            &TaskbarHints::default(),
+            Some(&right_bottom),
+            356,
+            220,
+        );
         assert!(geo.anchor_right && !geo.anchor_left);
         assert!(geo.anchor_top && !geo.anchor_bottom);
         assert_eq!(geo.margin_right, 0);
-        // center_y = 777 -> 777 - 110 = 667
-        assert_eq!(geo.margin_top, 667);
+        assert_eq!(geo.margin_top, 575);
 
         let cutout = geo.backdrop_cutout_rect(1863, 1080, 356, 220).unwrap();
         assert_eq!(cutout.x, 1863 - 356);
-        assert_eq!(cutout.y, 667);
+        assert_eq!(cutout.y, 575);
 
-        // Bottom horizontal bar near right edge: clamps cleanly to 8px inset
-        let bottom_hint = WidgetAnchorHint {
+        // Left vertical bar, widget in top half (y=120..155) -> top edge aligns with icon top (120)
+        let left_top = WidgetAnchorHint {
+            edge: TaskbarEdge::Left,
+            output: Some("DP-1".into()),
+            margin_px: 0,
+            bar_width: 57,
+            bar_height: 1080,
+            widget_x: 4,
+            widget_y: 120,
+            widget_width: 49,
+            widget_height: 35,
+        };
+        let geo_lt =
+            resolve_aligned_anchor_geometry(&TaskbarHints::default(), Some(&left_top), 356, 220);
+        assert!(geo_lt.anchor_left && !geo_lt.anchor_right);
+        assert_eq!(geo_lt.margin_top, 120);
+
+        // Bottom horizontal bar, widget in right half (x=1720..1755) -> right edge aligns (1755 - 356 = 1399)
+        let bottom_right = WidgetAnchorHint {
             edge: TaskbarEdge::Bottom,
             output: Some("DP-1".into()),
             margin_px: 0,
             bar_width: 1920,
             bar_height: 53,
-            widget_x: 1850,
+            widget_x: 1720,
             widget_y: 4,
             widget_width: 35,
             widget_height: 45,
         };
-        let geo_b =
-            resolve_aligned_anchor_geometry(&TaskbarHints::default(), Some(&bottom_hint), 356, 220);
-        assert!(geo_b.anchor_bottom && !geo_b.anchor_top);
-        assert!(geo_b.anchor_left && !geo_b.anchor_right);
-        assert_eq!(geo_b.margin_bottom, 0);
-        assert_eq!(geo_b.margin_left, 1920 - 356 - 8);
+        let geo_br = resolve_aligned_anchor_geometry(
+            &TaskbarHints::default(),
+            Some(&bottom_right),
+            356,
+            220,
+        );
+        assert!(geo_br.anchor_bottom && !geo_br.anchor_top);
+        assert!(geo_br.anchor_left && !geo_br.anchor_right);
+        assert_eq!(geo_br.margin_bottom, 0);
+        assert_eq!(geo_br.margin_left, 1399);
+
+        // Bottom horizontal bar, widget in left half (x=100..135) -> left edge aligns (100)
+        let bottom_left = WidgetAnchorHint {
+            widget_x: 100,
+            ..bottom_right
+        };
+        let geo_bl =
+            resolve_aligned_anchor_geometry(&TaskbarHints::default(), Some(&bottom_left), 356, 220);
+        assert_eq!(geo_bl.margin_left, 100);
     }
 }

@@ -1,0 +1,1 @@
+- **Edge-Aligned `kanso-volume` Positioning:** Align the `kanso-volume` popup's outer bottom/top edge (on vertical taskbars) or right/left edge (on horizontal taskbars) directly with the Sound widget icon's corresponding edge instead of centering the popup on the icon.
