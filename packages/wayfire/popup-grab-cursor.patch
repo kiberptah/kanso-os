@@ -1,0 +1,130 @@
+diff --git a/src/core/seat/popup-grab-cursor.hpp b/src/core/seat/popup-grab-cursor.hpp
+new file mode 100644
+index 00000000..eca87e1d
+--- /dev/null
++++ b/src/core/seat/popup-grab-cursor.hpp
+@@ -0,0 +1,33 @@
++#ifndef WF_SEAT_POPUP_GRAB_CURSOR_HPP
++#define WF_SEAT_POPUP_GRAB_CURSOR_HPP
++
++namespace wf
++{
++/**
++ * Return true when a pointer enter attempt for `target_surface` was rejected by
++ * an active non-DnD wlr_seat pointer grab (such as wlr_xdg_popup_grab) and the
++ * compositor should reset the cursor image to "default".
++ *
++ * While a grabbed xdg_popup is open, wlroots's xdg_pointer_grab_enter() clears
++ * seat->pointer_state.focused_surface whenever the pointer enters another
++ * client's surface, without resetting the cursor. Because Wayfire's scene-graph
++ * focus node is non-null (that other client's surface), Wayfire's null-focus
++ * cursor reset does not fire either, leaving the prior cursor (e.g. resize
++ * arrows or an I-beam) stuck until the popup is dismissed.
++ */
++inline bool should_reset_cursor_on_rejected_enter(
++    const void *target_surface,
++    const void *focused_surface,
++    bool seat_has_pointer_grab,
++    bool is_dnd_active)
++{
++    if (!target_surface || is_dnd_active || !seat_has_pointer_grab)
++    {
++        return false;
++    }
++
++    return focused_surface != target_surface;
++}
++}
++
++#endif
+diff --git a/src/view/wlr-surface-pointer-interaction.hpp b/src/view/wlr-surface-pointer-interaction.hpp
+index 0617aa73..e1a8c43c 100644
+--- a/src/view/wlr-surface-pointer-interaction.hpp
++++ b/src/view/wlr-surface-pointer-interaction.hpp
+@@ -1,6 +1,7 @@
+ #include <wayfire/view.hpp>
+ #include <wayfire/scene.hpp>
+ #include "../core/core-impl.hpp"
++#include "core/seat/popup-grab-cursor.hpp"
+ #include "core/seat/seat-impl.hpp"
+ #include "view-impl.hpp"
+ #include "wayfire/core.hpp"
+@@ -278,6 +279,17 @@ class wlr_surface_pointer_interaction_t final : public wf::pointer_interaction_t
+             " buttons=", saved_button_count);
+         wlr_seat_pointer_notify_enter(seat, surface, local.x, local.y);
+ 
++        const bool is_dnd = (grab == input_grab_kind_t::DND) ||
++            wf::get_core_impl().seat->priv->is_drag_active();
++        if (wf::should_reset_cursor_on_rejected_enter(
++            surface,
++            seat->pointer_state.focused_surface,
++            wlr_seat_pointer_has_grab(seat),
++            is_dnd))
++        {
++            wf::get_core().set_cursor("default");
++        }
++
+         if ((grab == input_grab_kind_t::IMPLICIT) || (grab == input_grab_kind_t::DND))
+         {
+             std::copy_n(saved_buttons.begin(), saved_button_count,
+diff --git a/test/misc/meson.build b/test/misc/meson.build
+index 96329683..d6d656ab 100644
+--- a/test/misc/meson.build
++++ b/test/misc/meson.build
+@@ -50,3 +50,11 @@ portal_dnd = executable(
+     include_directories: tests_include_dirs,
+     install: false)
+ test('Portal DnD test', portal_dnd)
++
++popup_grab_cursor = executable(
++    'popup-grab-cursor-test',
++    'popup-grab-cursor-test.cpp',
++    dependencies: [doctest],
++    include_directories: tests_include_dirs,
++    install: false)
++test('Popup grab cursor test', popup_grab_cursor)
+diff --git a/test/misc/popup-grab-cursor-test.cpp b/test/misc/popup-grab-cursor-test.cpp
+new file mode 100644
+index 00000000..e604817b
+--- /dev/null
++++ b/test/misc/popup-grab-cursor-test.cpp
+@@ -0,0 +1,39 @@
++#define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
++#include <doctest/doctest.h>
++
++#include "core/seat/popup-grab-cursor.hpp"
++
++TEST_CASE("Rejected pointer enter during popup grab resets cursor to default")
++{
++    int surface_a = 1;
++    int surface_b = 2;
++
++    SUBCASE("Null target never triggers cursor reset")
++    {
++        CHECK_FALSE(wf::should_reset_cursor_on_rejected_enter(nullptr, nullptr, true, false));
++        CHECK_FALSE(wf::should_reset_cursor_on_rejected_enter(nullptr, &surface_a, true, false));
++    }
++
++    SUBCASE("Normal hover without a wlr_seat grab leaves cursor untouched")
++    {
++        CHECK_FALSE(wf::should_reset_cursor_on_rejected_enter(&surface_a, &surface_a, false, false));
++        CHECK_FALSE(wf::should_reset_cursor_on_rejected_enter(&surface_a, nullptr, false, false));
++    }
++
++    SUBCASE("Accepted enter within grabbing client leaves client cursor control intact")
++    {
++        CHECK_FALSE(wf::should_reset_cursor_on_rejected_enter(&surface_a, &surface_a, true, false));
++    }
++
++    SUBCASE("Rejected enter onto another client during popup grab resets cursor")
++    {
++        CHECK(wf::should_reset_cursor_on_rejected_enter(&surface_a, nullptr, true, false));
++        CHECK(wf::should_reset_cursor_on_rejected_enter(&surface_a, &surface_b, true, false));
++    }
++
++    SUBCASE("Active DnD drag never resets compositor-owned drag cursor")
++    {
++        CHECK_FALSE(wf::should_reset_cursor_on_rejected_enter(&surface_a, nullptr, true, true));
++        CHECK_FALSE(wf::should_reset_cursor_on_rejected_enter(&surface_a, &surface_b, true, true));
++    }
++}

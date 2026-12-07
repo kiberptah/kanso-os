@@ -1,0 +1,142 @@
+diff --git a/src/deco-subsurface.cpp b/src/deco-subsurface.cpp
+index 5d95941..1cab0ea 100644
+--- a/src/deco-subsurface.cpp
++++ b/src/deco-subsurface.cpp
+@@ -12,7 +12,9 @@
+ #include <wayfire/nonstd/wlroots.hpp>
++#include <wayfire/nonstd/wlroots-full.hpp>
+ #include <wayfire/output.hpp>
+ #include <wayfire/opengl.hpp>
+ #include <wayfire/core.hpp>
++#include <wayfire/util.hpp>
+ #include <wayfire/signal-definitions.hpp>
+ #include <wayfire/toplevel-view.hpp>
+ #include "deco-subsurface.hpp"
+@@ -117,6 +118,27 @@ class simple_decoration_node_t : public wf::scene::node_t, public wf::pointer_in
+     int current_thickness;
+     int current_titlebar;
+     wf::pointf_t current_cursor_position;
++    bool has_pointer_focus = false;
++    wf::wl_listener_wrapper on_pointer_grab_begin;
++    wf::wl_listener_wrapper on_pointer_grab_end;
++
++    bool handle_active_seat_pointer_grab()
++    {
++        auto *seat = wf::get_core().get_current_seat();
++        if (!seat || !wlr_seat_pointer_has_grab(seat))
++        {
++            return false;
++        }
++
++        layout.handle_focus_lost();
++        current_cursor_position.x = current_cursor_position.y = FLT_MIN;
++        if (seat->drag == nullptr)
++        {
++            wf::get_core().set_cursor("default");
++        }
++
++        return true;
++    }
+ 
+     simple_decoration_node_t(wayfire_toplevel_view view) :
+         node_t(false),
+@@ -133,6 +155,39 @@ class simple_decoration_node_t : public wf::scene::node_t, public wf::pointer_in
+         update_decoration_size();
+ 
+         current_cursor_position.x = current_cursor_position.y = FLT_MIN;
++
++        on_pointer_grab_begin.set_callback([this] (void*)
++        {
++            if (has_pointer_focus)
++            {
++                handle_active_seat_pointer_grab();
++            }
++        });
++        on_pointer_grab_end.set_callback([this] (void*)
++        {
++            if (!has_pointer_focus)
++            {
++                return;
++            }
++
++            auto *seat = wf::get_core().get_current_seat();
++            if (seat && (wlr_seat_pointer_has_grab(seat) || (seat->drag != nullptr)))
++            {
++                return;
++            }
++
++            auto isec = wf::get_core().scene()->find_node_at(wf::get_core().get_cursor_position());
++            if (isec && (isec->node.get() == this))
++            {
++                layout.handle_motion(isec->local_coords.x, isec->local_coords.y);
++                current_cursor_position = isec->local_coords;
++            }
++        });
++        if (auto *seat = wf::get_core().get_current_seat())
++        {
++            on_pointer_grab_begin.connect(&seat->events.pointer_grab_begin);
++            on_pointer_grab_end.connect(&seat->events.pointer_grab_end);
++        }
+     }
+ 
+     ~simple_decoration_node_t()
+@@ -372,18 +427,30 @@ class simple_decoration_node_t : public wf::scene::node_t, public wf::pointer_in
+     /* wf::compositor_surface_t implementation */
+     void handle_pointer_enter(wf::pointf_t point) override
+     {
++        has_pointer_focus = true;
++        if (handle_active_seat_pointer_grab())
++        {
++            return;
++        }
++
+         point -= wf::pointf_t{get_offset()};
+         layout.handle_motion(point.x, point.y);
+     }
+ 
+     void handle_pointer_leave() override
+     {
++        has_pointer_focus = false;
+         layout.handle_focus_lost();
+         current_cursor_position.x = current_cursor_position.y = FLT_MIN;
+     }
+ 
+     void handle_pointer_motion(wf::pointf_t to, uint32_t) override
+     {
++        if (handle_active_seat_pointer_grab())
++        {
++            return;
++        }
++
+         to -= wf::pointf_t{get_offset()};
+         handle_action(layout.handle_motion(to.x, to.y));
+         current_cursor_position = to;
+@@ -391,11 +458,28 @@ class simple_decoration_node_t : public wf::scene::node_t, public wf::pointer_in
+ 
+     void handle_pointer_button(const wlr_pointer_button_event& ev) override
+     {
++        auto *seat = wf::get_core().get_current_seat();
++        if (seat && wlr_seat_pointer_has_grab(seat))
++        {
++            if ((seat->drag == nullptr) && (ev.state == WL_POINTER_BUTTON_STATE_PRESSED))
++            {
++                wlr_seat_pointer_end_grab(seat);
++            }
++
++            return;
++        }
++
+         handle_action(layout.handle_press_event(ev.button, ev.state == WL_POINTER_BUTTON_STATE_PRESSED));
+     }
+ 
+     void handle_pointer_axis(const wlr_pointer_axis_event& ev) override
+     {
++        auto *seat = wf::get_core().get_current_seat();
++        if (seat && wlr_seat_pointer_has_grab(seat))
++        {
++            return;
++        }
++
+         if (ev.orientation == WL_POINTER_AXIS_VERTICAL_SCROLL)
+         {
+             handle_action(layout.handle_axis_event(ev.delta));

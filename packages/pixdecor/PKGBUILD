@@ -3,7 +3,7 @@
 pkgname=pixdecor
 _commit='d74909d3056565a8f2cbfbc33c6951960d486e63'
 pkgver=0.11.0.d74909d
-pkgrel=15
+pkgrel=16
 pkgdesc='Wayfire window decoration plugin for customizable titlebars, shadows, rounded corners, and symbolic SVG icons'
 arch=('x86_64')
 url='https://github.com/soreau/pixdecor'
@@ -40,6 +40,7 @@ source=(
   'title-text-alpha.patch'
   'asymmetric-elevation-shadow.patch'
   'no-drag-from-buttons.patch'
+  'respect-seat-pointer-grab.patch'
 )
 sha256sums=(
   'SKIP'
@@ -55,6 +56,7 @@ sha256sums=(
   'd0000e466202740b062c31775aad06f4c95f2ae153ee2eba83cd07183c815f90'
   '8afbbe646892b88c11df1ba229d12569e9eae40e1593be469e56774adc390240'
   'd8c47e69b03d2cb66aaca069eb93da9d91baceb137a7066704fbe52d9836c418'
+  'fa371e8ba197e7636e066cc02cc610e8881bb15679debfeef44678ab2b24ba20'
 )
 
 prepare() {
@@ -71,6 +73,7 @@ prepare() {
   patch -Np1 -i "${srcdir}/title-text-alpha.patch"
   patch -Np1 -i "${srcdir}/asymmetric-elevation-shadow.patch"
   patch -Np1 -i "${srcdir}/no-drag-from-buttons.patch"
+  patch -Np1 -i "${srcdir}/respect-seat-pointer-grab.patch"
 }
 
 build() {
