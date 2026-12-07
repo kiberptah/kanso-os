@@ -1,0 +1,37 @@
+diff -ruN a/src/gui/trayitem.c b/src/gui/trayitem.c
+--- a/src/gui/trayitem.c	2026-12-07 20:32:32.992848693 +0300
++++ b/src/gui/trayitem.c	2026-12-07 20:32:42.673859501 +0300
+@@ -116,6 +116,22 @@
+   return TRUE;
+ }
+ 
++static gboolean tray_item_is_bluetooth ( sni_item_t *sni )
++{
++  const gchar *id, *title;
++
++  if(!sni)
++    return FALSE;
++  id = sni->string[SNI_PROP_ID];
++  title = sni->string[SNI_PROP_TITLE];
++  if((id && !g_ascii_strcasecmp(id, "blueman")) ||
++      (title && !g_ascii_strcasecmp(title, "blueman")))
++    return TRUE;
++  if(sni->path && strstr(sni->path, "/org/blueman/"))
++    return TRUE;
++  return FALSE;
++}
++
+ static gboolean tray_item_action_exec ( GtkWidget *self, gint slot,
+     GdkEvent *ev )
+ {
+@@ -155,7 +171,9 @@
+   if(ev->type == GDK_BUTTON_RELEASE)
+   {
+     g_debug("sni %s: button: %d", priv->sni->dest, ev->button.button);
+-    if((ev->button.button == 1 && priv->sni->menu) || ev->button.button == 3)
++    if((ev->button.button == 1 &&
++          (priv->sni->menu || tray_item_is_bluetooth(priv->sni))) ||
++        ev->button.button == 3)
+     {
+       if(priv->sni->menu_path)
+         menu_popup(self, priv->sni->menu_obj, ev, NULL, NULL);

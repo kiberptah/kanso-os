@@ -28,6 +28,18 @@ class TrayDndTests(unittest.TestCase):
         self.assertIn('g_strdup("widget:language")', patch)
         self.assertIn("bar_adopt_tray_widgets", patch)
 
+    def test_bluetooth_left_click_opens_tray_menu(self) -> None:
+        pkgbuild = (REPO_ROOT / "packages/sfwbar/PKGBUILD").read_text(encoding="utf-8")
+        self.assertIn("'bluetooth-left-click-menu.patch'", pkgbuild)
+        self.assertIn('patch -Np1 -i "${srcdir}/bluetooth-left-click-menu.patch"', pkgbuild)
+
+        patch = (REPO_ROOT / "packages/sfwbar/bluetooth-left-click-menu.patch").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn("tray_item_is_bluetooth", patch)
+        self.assertIn('"blueman"', patch)
+        self.assertIn('"/org/blueman/"', patch)
+
 
 if __name__ == "__main__":
     unittest.main()

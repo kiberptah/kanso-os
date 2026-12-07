@@ -1,0 +1,1 @@
+- **sfwbar (`1.0_beta17-1.52`):** Make left-clicking the Bluetooth tray icon (`blueman`) open its tray menu, matching right-click behavior.
