@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Kanso Share Picker
+Comment=Choose a screen or window to share on Kanso OS
+Exec=kanso-share-picker --demo
+Icon=video-display-symbolic
+Terminal=false
+NoDisplay=true
+StartupNotify=false
+StartupWMClass=kanso-share-picker

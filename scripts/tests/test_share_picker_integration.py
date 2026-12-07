@@ -52,6 +52,30 @@ class TestSharePickerIntegration(unittest.TestCase):
         self.assertIn("kanso-share-picker-src.tar.gz", script)
         self.assertIn("kanso-share-picker", script)
 
+    def test_desktop_entry_and_layer_shell_wayfire_rules_configured(self) -> None:
+        desktop = configparser.ConfigParser(interpolation=None)
+        desktop.read(REPO_ROOT / "apps" / "kanso-share-picker" / "kanso-share-picker.desktop", encoding="utf-8")
+        entry = desktop["Desktop Entry"]
+        self.assertEqual(entry.get("Type"), "Application")
+        self.assertEqual(entry.get("NoDisplay"), "true")
+        self.assertEqual(entry.get("Icon"), "video-display-symbolic")
+        self.assertEqual(entry.get("StartupWMClass"), "kanso-share-picker")
+
+        pkgbuild = (REPO_ROOT / "packages" / "kanso-share-picker" / "PKGBUILD").read_text(encoding="utf-8")
+        self.assertIn("'gtk-layer-shell'", pkgbuild)
+        self.assertIn("kanso-share-picker.desktop", pkgbuild)
+
+        wf = (REPO_ROOT / "configs" / "skel" / ".config" / "wayfire.ini").read_text(encoding="utf-8")
+        self.assertIn('!(app_id is "kanso-share-picker-backdrop")', wf)
+        self.assertIn('app_id is "kanso-share-picker"', wf)
+
+        style_rs = (
+            REPO_ROOT / "apps" / "kanso-share-picker" / "crates" / "kanso-share-picker-ui" / "src" / "style.rs"
+        ).read_text(encoding="utf-8")
+        self.assertIn("background-color: @kanso_bg_popover;", style_rs)
+        self.assertIn("border: 1px solid @kanso_outline;", style_rs)
+        self.assertIn("box-shadow: inset 0 2px 0 @kanso_top_bevel;", style_rs)
+
 
 if __name__ == "__main__":
     unittest.main()

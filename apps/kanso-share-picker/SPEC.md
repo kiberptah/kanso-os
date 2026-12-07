@@ -1,8 +1,8 @@
 # `kanso-share-picker` — Native Screen & Window Share Picker for Kanso OS
 
 * **Status:** `v1` *(Native `xdg-desktop-portal-wlr` chooser with live monitor & window previews, multi-monitor arrangement diagram, and Kanso Acrylic Dark/Light UI)*
-* **Tech Stack:** Rust + GTK3 + C Wayland capture bridge (`ext-foreign-toplevel-list-v1`, `ext-image-capture-source-v1`, `ext-image-copy-capture-v1`, `xdg-output-unstable-v1`) — zero GNOME, libadwaita, Qt, or KDE runtime dependencies
-* **Architecture:** Pure headless library (`kanso-share-picker-core`) + thin on-demand GTK3 binary (`kanso-share-picker`)
+* **Tech Stack:** Rust + GTK3 + `gtk-layer-shell` + C Wayland capture bridge (`ext-foreign-toplevel-list-v1`, `ext-image-capture-source-v1`, `ext-image-copy-capture-v1`, `xdg-output-unstable-v1`) — zero GNOME, libadwaita, Qt, or KDE runtime dependencies
+* **Architecture:** Pure headless library (`kanso-share-picker-core`) + thin on-demand `Layer::Overlay` GTK3 binary (`kanso-share-picker`)
 
 ---
 
@@ -23,8 +23,11 @@
    * Matches every `Window: <title> (<identifier>)` entry directly by its unique `ext_foreign_toplevel_list_v1` identifier — guaranteeing exact 1:1 pairing even when multiple windows share identical titles or `app_id`s.
    * Captures live downscaled window previews via `ext-foreign-toplevel-image-capture-source-manager-v1` + `ext-image-copy-capture-manager-v1` and resolves XDG `.desktop` icons and friendly app names.
    * Zero background daemon and zero idle overhead: capture sessions run only for visible cards on the active tab and are torn down immediately on tab switch or dialog close.
-4. **Unified Kanso Acrylic Design System:**
-   * Inherits `@kanso_*` Dark/Light design tokens from `~/.config/kanso/tokens-dark.css` / `tokens-light.css`, canonical `.kanso-*` typography roles from `~/.config/kanso/typography.css`, and GTK3 icon/font settings from `~/.config/gtk-3.0/settings.ini`.
+4. **Transient Layer-Shell Overlay & Unified Kanso Acrylic Design System:**
+   * Runs as a centered `gtk-layer-shell` `Layer::Overlay` surface paired with a fullscreen transparent click-outside backdrop so it never appears in the `sfwbar` taskbar or `Alt+Tab` switcher and dismisses automatically on click-outside or focus change.
+   * Renders a close-only 36px Kanso header (no minimize or maximize buttons) inside a rounded Acrylic glass frame (`@kanso_bg_popover`, `@kanso_outline`, `@kanso_top_bevel`), inheriting Dark/Light & custom accent tokens from `~/.config/kanso/tokens-dark.css` / `tokens-light.css`, canonical `.kanso-*` typography from `~/.config/kanso/typography.css`, and GTK3 icon/font settings from `~/.config/gtk-3.0/settings.ini`.
+   * Locks outer width and body viewport height once per session across a homogeneous crossfade `Gtk::Stack` (`PickerSessionLayout`) so switching between **Screens** and **Windows** tabs or filtering windows never resizes the dialog, with balanced layouts across single-monitor, multi-monitor, and small or large window lists.
+   * Ships a hidden `NoDisplay=true` `kanso-share-picker.desktop` (`Icon=video-display-symbolic`) so any desktop fallback resolves a native Kanso icon.
    * Supports instant keyboard navigation (`Arrow` keys, `Home`/`End`, `Tab`, `Enter`, `Escape`, `Ctrl+F` search), single-click select, and double-click immediate share.
 5. **Decoupled Headless Core & Verification:**
    * All `xdpw` stdin/stdout parsing, `.desktop` icon/name indexing, multi-monitor arrangement normalization & hit-testing, responsive grid layout math, and search/selection state transitions live in `kanso-share-picker-core` with zero GTK/Wayland linkage.

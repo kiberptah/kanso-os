@@ -1,87 +1,238 @@
 use crate::protocol::{MonitorSource, SourceTab};
 use serde::{Deserialize, Serialize};
 
-/// Computed responsive dialog and preview-card grid metrics.
+/// Per-tab card grid dimensions computed to fit cleanly inside the locked outer dialog frame.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PickerGridLayout {
+pub struct TabGridMetrics {
     pub columns: usize,
     pub card_width: i32,
     pub preview_width: i32,
     pub preview_height: i32,
     pub card_spacing: i32,
-    pub dialog_width: i32,
-    pub max_scroll_height: i32,
+    /// Center cards vertically inside the fixed body viewport when all rows fit comfortably.
+    pub center_vertically: bool,
     pub show_arrangement_map: bool,
     pub show_search_bar: bool,
 }
 
-/// Computes balanced Acrylic grid geometry for screens or windows, safely clamped to monitor bounds.
-pub fn compute_grid_layout(
-    active_tab: SourceTab,
-    item_count: usize,
-    total_window_count: usize,
+/// Session-wide fixed geometry locked once at picker startup so switching between
+/// Screens and Windows tabs (or typing in search) never resizes the overlay window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PickerSessionLayout {
+    pub dialog_width: i32,
+    pub inner_width: i32,
+    pub body_height: i32,
+    pub screens: TabGridMetrics,
+    pub windows: TabGridMetrics,
+}
+
+impl PickerSessionLayout {
+    pub fn tab(&self, tab: SourceTab) -> TabGridMetrics {
+        match tab {
+            SourceTab::Screens => self.screens,
+            SourceTab::Windows => self.windows,
+        }
+    }
+}
+
+const OUTER_PAD_X: i32 = 44; // 22px start + 22px end inside frame body
+const CARD_SPACING: i32 = 12;
+const CARD_PAD_X: i32 = 16; // 8px start + 8px end inside card
+const CARD_FOOTER_HEIGHT: i32 = 54; // 8px top + 8px gap + ~30px icon/2-line text + 8px bottom
+const ARRANGEMENT_BLOCK_HEIGHT: i32 = 124; // arrangement card (caption + 84px map + padding) + 12px gap
+const SEARCH_BLOCK_HEIGHT: i32 = 48; // search entry + 12px gap
+
+/// Computes a locked outer dialog size (`dialog_width`, `body_height`) and harmonious
+/// per-tab card metrics for both `Screens` and `Windows` across any display/window counts.
+pub fn compute_session_layout(
     monitor_count: usize,
+    window_count: usize,
     monitor_width: i32,
     monitor_height: i32,
-) -> PickerGridLayout {
+) -> PickerSessionLayout {
     let mon_w = monitor_width.max(800);
     let mon_h = monitor_height.max(600);
     let max_dialog_w = ((f64::from(mon_w) * 0.80) as i32).clamp(520, 860);
-    let card_spacing = 12;
-    let outer_pad_x = 44; // 22px start + 22px end
+    let max_body_h = (mon_h - 270).clamp(280, 500);
 
-    let show_arrangement_map = active_tab == SourceTab::Screens && monitor_count >= 2;
-    let show_search_bar = active_tab == SourceTab::Windows && total_window_count >= 5;
+    let has_screens = monitor_count > 0;
+    let has_windows = window_count > 0;
 
-    let (columns, ideal_card_w, aspect_h_ratio) = match active_tab {
-        SourceTab::Screens => match item_count {
-            0 | 1 => (1usize, 460i32, 0.58f64),
-            2 => (2usize, 280i32, 0.58f64),
-            _ => (3usize, 240i32, 0.58f64),
-        },
-        SourceTab::Windows => match item_count {
-            0 | 1 => (1usize, 420i32, 0.60f64),
-            2..=4 => (2usize, 272i32, 0.60f64),
-            _ => (3usize, 244i32, 0.60f64),
-        },
+    // 1. Choose a single locked outer dialog width accommodating whichever tab needs more columns.
+    let screen_desired_cols = match monitor_count {
+        0 | 1 => 1usize,
+        2 => 2usize,
+        _ => 3usize,
+    };
+    let window_desired_cols = match window_count {
+        0 | 1 => 1usize,
+        2..=4 => 2usize,
+        _ => 3usize,
+    };
+    let peak_cols = match (has_screens, has_windows) {
+        (true, true) => screen_desired_cols.max(window_desired_cols),
+        (true, false) => screen_desired_cols,
+        (false, true) => window_desired_cols,
+        (false, false) => 1,
     };
 
-    // Ensure requested columns fit comfortably inside max_dialog_w; step down columns on small monitors.
-    let mut cols = columns.max(1);
-    let min_card_w = 212;
-    while cols > 1 {
-        let needed = outer_pad_x + (cols as i32) * min_card_w + ((cols as i32) - 1) * card_spacing;
+    let mut max_cols = peak_cols.max(1);
+    let min_card_w = 216;
+    while max_cols > 1 {
+        let needed =
+            OUTER_PAD_X + (max_cols as i32) * min_card_w + ((max_cols as i32) - 1) * CARD_SPACING;
         if needed <= max_dialog_w {
             break;
         }
-        cols -= 1;
+        max_cols -= 1;
     }
 
+    let ideal_dialog_w = match max_cols {
+        1 => {
+            if has_screens {
+                560
+            } else {
+                520
+            }
+        }
+        2 => 652,
+        _ => 820,
+    };
+    let dialog_width = ideal_dialog_w.min(max_dialog_w).max(500);
+    let inner_width = (dialog_width - OUTER_PAD_X).max(440);
+
+    // 2. Compute each tab's card sizing inside the exact same locked `inner_width`.
+    let screens = build_screens_metrics(monitor_count, inner_width, max_cols);
+    let windows = build_windows_metrics(window_count, inner_width, max_cols);
+
+    // 3. Compute each tab's natural body height and lock `body_height` once for both tabs.
+    let screens_nat_h = if has_screens {
+        natural_tab_height(monitor_count, screens)
+    } else {
+        0
+    };
+    let windows_nat_h = if has_windows {
+        natural_tab_height(window_count, windows)
+    } else {
+        0
+    };
+
+    let body_height = screens_nat_h.max(windows_nat_h).clamp(280, max_body_h);
+
+    // Re-evaluate vertical centering now that `body_height` is locked.
+    let mut screens_final = screens;
+    screens_final.center_vertically = screens_nat_h <= body_height;
+    let mut windows_final = windows;
+    windows_final.center_vertically = !windows.show_search_bar && windows_nat_h <= body_height;
+
+    // On a single-monitor tab inside a tall dual-tab frame (e.g. 1 screen + 13 windows),
+    // scale the single hero monitor preview up gracefully so it fills the canvas cleanly.
+    if has_screens && monitor_count == 1 && body_height >= 390 {
+        let hero_card_w = (inner_width - 120).clamp(440, 560);
+        let hero_prev_w = hero_card_w - CARD_PAD_X;
+        let max_prev_h = (body_height - CARD_FOOTER_HEIGHT - 28).clamp(220, 310);
+        let hero_prev_h = ((f64::from(hero_prev_w) * 0.5625).round() as i32).min(max_prev_h);
+        screens_final.card_width = hero_card_w;
+        screens_final.preview_width = hero_prev_w;
+        screens_final.preview_height = hero_prev_h;
+    }
+
+    // Similarly, if the Windows tab has only 1 window inside a wide dual-tab frame,
+    // give it a balanced centered hero card.
+    if has_windows && window_count == 1 && body_height >= 360 {
+        let hero_card_w = (inner_width - 160).clamp(420, 520);
+        let hero_prev_w = hero_card_w - CARD_PAD_X;
+        let max_prev_h = (body_height - CARD_FOOTER_HEIGHT - 28).clamp(210, 290);
+        let hero_prev_h = ((f64::from(hero_prev_w) * 0.58).round() as i32).min(max_prev_h);
+        windows_final.card_width = hero_card_w;
+        windows_final.preview_width = hero_prev_w;
+        windows_final.preview_height = hero_prev_h;
+    }
+
+    PickerSessionLayout {
+        dialog_width,
+        inner_width,
+        body_height,
+        screens: screens_final,
+        windows: windows_final,
+    }
+}
+
+fn build_screens_metrics(
+    monitor_count: usize,
+    inner_width: i32,
+    max_cols: usize,
+) -> TabGridMetrics {
+    let show_arrangement_map = monitor_count >= 2;
+    let columns = match monitor_count {
+        0 | 1 => 1,
+        2 => 2.min(max_cols),
+        _ => 3.min(max_cols),
+    };
     let max_card_for_cols =
-        (max_dialog_w - outer_pad_x - ((cols as i32) - 1) * card_spacing) / (cols as i32);
-    let card_width = ideal_card_w.min(max_card_for_cols).max(min_card_w);
-    let preview_width = (card_width - 16).max(180);
-    let preview_height =
-        ((f64::from(preview_width) * aspect_h_ratio).round() as i32).clamp(112, 266);
+        (inner_width - ((columns as i32) - 1) * CARD_SPACING) / (columns as i32);
+    let card_width = match columns {
+        1 => max_card_for_cols.clamp(420, 500),
+        2 => max_card_for_cols.clamp(240, 380),
+        _ => max_card_for_cols.clamp(216, 260),
+    };
+    let preview_width = (card_width - CARD_PAD_X).max(180);
+    let preview_height = ((f64::from(preview_width) * 0.5625).round() as i32).clamp(118, 280);
 
-    let natural_dialog_w =
-        outer_pad_x + (cols as i32) * card_width + ((cols as i32) - 1) * card_spacing;
-    let dialog_width = natural_dialog_w.clamp(500, max_dialog_w);
-
-    let chrome_reserve = if show_arrangement_map { 320 } else { 220 };
-    let max_scroll_height = (mon_h - chrome_reserve).clamp(240, 520);
-
-    PickerGridLayout {
-        columns: cols,
+    TabGridMetrics {
+        columns,
         card_width,
         preview_width,
         preview_height,
-        card_spacing,
-        dialog_width,
-        max_scroll_height,
+        card_spacing: CARD_SPACING,
+        center_vertically: true,
         show_arrangement_map,
+        show_search_bar: false,
+    }
+}
+
+fn build_windows_metrics(window_count: usize, inner_width: i32, max_cols: usize) -> TabGridMetrics {
+    let show_search_bar = window_count >= 5;
+    let columns = match window_count {
+        0 | 1 => 1,
+        2..=4 => 2.min(max_cols),
+        _ => 3.min(max_cols),
+    };
+    let max_card_for_cols =
+        (inner_width - ((columns as i32) - 1) * CARD_SPACING) / (columns as i32);
+    let card_width = match columns {
+        1 => max_card_for_cols.clamp(400, 480),
+        2 => max_card_for_cols.clamp(250, 356),
+        _ => max_card_for_cols.clamp(216, 256),
+    };
+    let preview_width = (card_width - CARD_PAD_X).max(180);
+    let preview_height = ((f64::from(preview_width) * 0.58).round() as i32).clamp(118, 260);
+
+    TabGridMetrics {
+        columns,
+        card_width,
+        preview_width,
+        preview_height,
+        card_spacing: CARD_SPACING,
+        center_vertically: !show_search_bar,
+        show_arrangement_map: false,
         show_search_bar,
     }
+}
+
+fn natural_tab_height(item_count: usize, m: TabGridMetrics) -> i32 {
+    let cols = m.columns.max(1);
+    let rows = item_count.max(1).div_ceil(cols) as i32;
+    let card_h = m.preview_height + CARD_FOOTER_HEIGHT;
+    let grid_h = rows * card_h + (rows - 1).max(0) * m.card_spacing;
+    let extra = if m.show_arrangement_map {
+        ARRANGEMENT_BLOCK_HEIGHT
+    } else if m.show_search_bar {
+        SEARCH_BLOCK_HEIGHT
+    } else {
+        0
+    };
+    grid_h + extra + 8
 }
 
 /// Normalized clickable rectangle inside the Multi-Monitor Arrangement Diagram.
@@ -199,28 +350,52 @@ mod tests {
     use crate::protocol::{ParsedSources, WaylandOutputInfo};
 
     #[test]
-    fn single_screen_uses_centered_hero_card_without_arrangement_map() {
-        let layout = compute_grid_layout(SourceTab::Screens, 1, 0, 1, 1920, 1080);
-        assert_eq!(layout.columns, 1);
-        assert!(!layout.show_arrangement_map);
-        assert!(!layout.show_search_bar);
-        assert!(layout.preview_width >= 400);
-    }
-
-    #[test]
-    fn multi_monitor_enables_arrangement_map_and_side_by_side_grid() {
-        let layout = compute_grid_layout(SourceTab::Screens, 2, 0, 2, 1920, 1080);
-        assert_eq!(layout.columns, 2);
-        assert!(layout.show_arrangement_map);
+    fn dual_tab_one_screen_and_many_windows_locks_single_outer_geometry() {
+        let layout = compute_session_layout(1, 13, 1920, 1080);
+        assert_eq!(layout.screens.columns, 1);
+        assert_eq!(layout.windows.columns, 3);
+        assert!(!layout.screens.show_arrangement_map);
+        assert!(layout.windows.show_search_bar);
+        // Single screen gets a generous centered hero card inside the locked tall dual-tab frame
+        assert!(layout.screens.card_width >= 480);
+        assert!(layout.screens.center_vertically);
+        assert!(layout.screens.preview_height + CARD_FOOTER_HEIGHT <= layout.body_height);
         assert!(layout.dialog_width <= 860);
     }
 
     #[test]
-    fn large_window_list_enables_three_columns_and_search_bar() {
-        let layout = compute_grid_layout(SourceTab::Windows, 8, 8, 1, 1920, 1080);
-        assert_eq!(layout.columns, 3);
-        assert!(layout.show_search_bar);
-        assert!(layout.dialog_width <= 860);
+    fn dual_tab_multi_monitor_and_few_windows_balances_both_tabs() {
+        let layout = compute_session_layout(2, 2, 1920, 1080);
+        assert_eq!(layout.screens.columns, 2);
+        assert_eq!(layout.windows.columns, 2);
+        assert!(layout.screens.show_arrangement_map);
+        assert!(!layout.windows.show_search_bar);
+        assert!(layout.screens.center_vertically);
+        assert!(layout.windows.center_vertically);
+        assert!(layout.screens.card_width * 2 + CARD_SPACING <= layout.inner_width);
+        assert!(layout.windows.card_width * 2 + CARD_SPACING <= layout.inner_width);
+    }
+
+    #[test]
+    fn single_screen_only_uses_compact_dialog_without_arrangement_map() {
+        let layout = compute_session_layout(1, 0, 1920, 1080);
+        assert_eq!(layout.screens.columns, 1);
+        assert!(!layout.screens.show_arrangement_map);
+        assert!(layout.dialog_width <= 560);
+        assert!(layout.screens.preview_width >= 400);
+    }
+
+    #[test]
+    fn windows_only_scales_cleanly_for_small_and_large_counts() {
+        let small = compute_session_layout(0, 2, 1920, 1080);
+        assert_eq!(small.windows.columns, 2);
+        assert!(!small.windows.show_search_bar);
+        assert!(small.dialog_width <= 660);
+
+        let large = compute_session_layout(0, 10, 1920, 1080);
+        assert_eq!(large.windows.columns, 3);
+        assert!(large.windows.show_search_bar);
+        assert!(large.dialog_width <= 860);
     }
 
     #[test]

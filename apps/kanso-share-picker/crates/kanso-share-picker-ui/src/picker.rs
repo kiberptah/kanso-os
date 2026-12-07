@@ -1,8 +1,19 @@
-//! Native Acrylic GTK3 Screen & Window Share Picker dialog for `xdg-desktop-portal-wlr`.
+//! Native Acrylic GTK3 / `gtk-layer-shell` Screen & Window Share Picker overlay
+//! for `xdg-desktop-portal-wlr`.
+//!
+//! - Runs as a centered `Layer::Overlay` surface with a fullscreen transparent backdrop so it
+//!   never appears in the `sfwbar` taskbar or `Alt+Tab` switcher and closes automatically on
+//!   click-outside or focus change.
+//! - Uses a close-only 36px Kanso top header (no minimize or maximize buttons) inside an Acrylic
+//!   rounded glass frame (`@kanso_bg_popover`, `@kanso_outline`, `@kanso_top_bevel`).
+//! - Locks outer dialog width and body viewport height once at open via `PickerSessionLayout`
+//!   and a homogeneous crossfade `Gtk::Stack` so switching between Screens and Windows tabs or
+//!   filtering windows never resizes or shifts the picker.
 
 use crate::capture;
+use crate::layer_shell::{self, Edge, KeyboardMode, Layer};
 use crate::style::install_css;
-use gtk::cairo;
+use gtk::cairo::{self, Operator};
 use gtk::gdk::keys::constants as keys;
 use gtk::gdk::{Display, EventMask, EventType, ModifierType};
 use gtk::gdk_pixbuf::Pixbuf;
@@ -12,12 +23,12 @@ use gtk::prelude::*;
 use gtk::{
     Align, Box as GtkBox, Button, DrawingArea, Entry, EntryIconPosition, EventBox, Grid,
     IconLookupFlags, IconSize, IconTheme, Image, Label, Orientation, PolicyType, ReliefStyle,
-    ScrolledWindow, Window, WindowPosition, WindowType,
+    ScrolledWindow, Stack, StackTransitionType, Window, WindowPosition, WindowType,
 };
 use kanso_share_picker_core::icon::DesktopAppIndex;
 use kanso_share_picker_core::layout::{
-    compute_arrangement_rects, compute_grid_layout, hit_test_arrangement, ArrangementRect,
-    PickerGridLayout,
+    compute_arrangement_rects, compute_session_layout, hit_test_arrangement, ArrangementRect,
+    PickerSessionLayout, TabGridMetrics,
 };
 use kanso_share_picker_core::paths::{KansoSharePickerPaths, ThemeMode};
 use kanso_share_picker_core::protocol::{
@@ -28,6 +39,7 @@ use std::collections::HashMap;
 use std::ffi::c_void;
 use std::path::Path;
 use std::rc::{Rc, Weak};
+use std::time::{Duration, Instant};
 
 struct FrameRegistry {
     areas: RefCell<HashMap<usize, DrawingArea>>,
@@ -122,33 +134,36 @@ fn load_icon_from_candidates(
 struct PickerUi {
     self_weak: Weak<RefCell<Self>>,
     state: PickerState,
-    layout: PickerGridLayout,
+    layout: PickerSessionLayout,
     theme_mode: ThemeMode,
-    monitor_w: i32,
-    monitor_h: i32,
     app_index: DesktopAppIndex,
     icon_cache: IconCache,
     frame_registry: Rc<FrameRegistry>,
+    opened_at: Instant,
+    had_focus: Cell<bool>,
+    closing: Cell<bool>,
 
+    backdrop: Window,
     window: Window,
     header_icon: Image,
     subtitle_label: Label,
     screens_tab_btn: Option<Button>,
     windows_tab_btn: Option<Button>,
+    stack: Stack,
+    arrangement_area: DrawingArea,
+    screens_grid: Grid,
+    screens_cards: Vec<CardHandle>,
     search_entry: Entry,
     search_revealed: bool,
-    arrangement_frame: GtkBox,
-    arrangement_area: DrawingArea,
-    scroll: ScrolledWindow,
-    grid: Grid,
-    cards: Vec<CardHandle>,
+    windows_grid: Grid,
+    windows_cards: Vec<CardHandle>,
     footer_status: Label,
     share_btn: Button,
 
     confirmed_line: Rc<RefCell<Option<String>>>,
 }
 
-/// Runs the native Acrylic GTK3 share picker.
+/// Runs the native Acrylic `gtk-layer-shell` share picker overlay.
 /// When `demo_live` is `true`, populates sources directly from live Wayfire outputs & toplevels.
 /// Returns `Ok(Some(verbatim_line))` when confirmed, or `Ok(None)` when cancelled.
 pub fn run_picker(
@@ -223,18 +238,31 @@ pub fn run_picker(
         Rc::clone(&confirmed_line),
     );
 
-    {
+    let (backdrop, window, share_btn) = {
         let mut guard = ui.borrow_mut();
-        guard.rebuild_view(&ui);
-        guard.window.show_all();
-        guard.sync_optional_bars();
-        guard.window.present();
-        guard.share_btn.grab_focus();
+        guard.populate_all_pages(&ui);
+        guard.sync_chrome_for_active_tab();
+        guard.sync_search_visibility();
+        (
+            guard.backdrop.clone(),
+            guard.window.clone(),
+            guard.share_btn.clone(),
+        )
+    };
+
+    backdrop.show();
+    window.show_all();
+    {
+        let guard = ui.borrow();
+        guard.sync_search_visibility();
+        guard.update_backdrop_cutout();
     }
+    window.present();
+    share_btn.grab_focus();
+    ui.borrow().start_active_tab_captures();
 
     gtk::main();
 
-    // Tear down all Wayland capture sessions BEFORE releasing the callback context.
     if wl_ready {
         capture::shutdown();
     }
@@ -257,44 +285,124 @@ impl PickerUi {
         confirmed_line: Rc<RefCell<Option<String>>>,
     ) -> Rc<RefCell<Self>> {
         let state = PickerState::new(sources);
-        let initial_count = state.visible_ids_for_active_tab().len();
-        let layout = compute_grid_layout(
-            state.active_tab,
-            initial_count,
-            state.sources.windows.len(),
+        let layout = compute_session_layout(
             state.sources.monitors.len(),
+            state.sources.windows.len(),
             monitor_w,
             monitor_h,
         );
+        let layer_supported = layer_shell::is_supported();
 
+        // Fullscreen transparent backdrop so clicking anywhere outside closes cleanly.
+        let backdrop = Window::new(WindowType::Toplevel);
+        backdrop.set_title("kanso-share-picker-backdrop");
+        backdrop.set_decorated(false);
+        backdrop.set_resizable(false);
+        backdrop.set_skip_taskbar_hint(true);
+        backdrop.set_skip_pager_hint(true);
+        backdrop.set_accept_focus(false);
+        backdrop.set_app_paintable(true);
+        backdrop.style_context().add_class("kanso-share-backdrop");
+        apply_rgba_visual(&backdrop);
+        backdrop.add_events(EventMask::BUTTON_PRESS_MASK);
+        backdrop.connect_draw(|_, cr| {
+            cr.set_operator(Operator::Source);
+            cr.set_source_rgba(0.0, 0.0, 0.0, 0.0);
+            let _ = cr.paint();
+            Propagation::Stop
+        });
+
+        if layer_supported {
+            layer_shell::init_for_window(&backdrop);
+            layer_shell::set_namespace(&backdrop, "kanso-share-picker-backdrop");
+            layer_shell::set_layer(&backdrop, Layer::Overlay);
+            layer_shell::set_exclusive_zone(&backdrop, 0);
+            layer_shell::set_keyboard_mode(&backdrop, KeyboardMode::None);
+            layer_shell::set_anchor(&backdrop, Edge::Left, true);
+            layer_shell::set_anchor(&backdrop, Edge::Right, true);
+            layer_shell::set_anchor(&backdrop, Edge::Top, true);
+            layer_shell::set_anchor(&backdrop, Edge::Bottom, true);
+        }
+
+        // Centered Acrylic overlay window (never shown in taskbar or Alt+Tab).
         let window = Window::new(WindowType::Toplevel);
         window.set_title(state.sources.dialog_title());
         window.set_role("kanso-share-picker");
         window.set_position(WindowPosition::Center);
+        window.set_decorated(false);
         window.set_resizable(false);
-        window.set_keep_above(true);
-        window.set_default_size(layout.dialog_width, -1);
-        window.set_size_request(layout.dialog_width, -1);
-        window.set_icon_name(Some(match state.active_tab {
-            SourceTab::Screens => "video-display-symbolic",
-            SourceTab::Windows => "preferences-desktop-multitasking-symbolic",
-        }));
+        window.set_skip_taskbar_hint(true);
+        window.set_skip_pager_hint(true);
+        window.set_app_paintable(true);
+        window.set_icon_name(Some("video-display-symbolic"));
         window.style_context().add_class("kanso-share-window");
+        apply_rgba_visual(&window);
+        window.add_events(EventMask::KEY_PRESS_MASK | EventMask::FOCUS_CHANGE_MASK);
+        window.connect_draw(|_, cr| {
+            let _ = cr.save();
+            cr.set_operator(Operator::Source);
+            cr.set_source_rgba(0.0, 0.0, 0.0, 0.0);
+            let _ = cr.paint();
+            let _ = cr.restore();
+            Propagation::Proceed
+        });
 
-        if let Some(screen) = gtk::prelude::WidgetExt::screen(&window) {
-            if let Some(visual) = screen.rgba_visual() {
-                window.set_visual(Some(&visual));
-            }
+        if layer_supported {
+            layer_shell::init_for_window(&window);
+            layer_shell::set_namespace(&window, "kanso-share-picker");
+            layer_shell::set_layer(&window, Layer::Overlay);
+            layer_shell::set_exclusive_zone(&window, 0);
+            layer_shell::set_keyboard_mode(&window, KeyboardMode::Exclusive);
+            layer_shell::set_anchor(&window, Edge::Left, false);
+            layer_shell::set_anchor(&window, Edge::Right, false);
+            layer_shell::set_anchor(&window, Edge::Top, false);
+            layer_shell::set_anchor(&window, Edge::Bottom, false);
         }
 
+        // Outer rounded Acrylic glass frame with locked width.
+        let frame = GtkBox::new(Orientation::Vertical, 0);
+        frame.set_size_request(layout.dialog_width, -1);
+        frame.style_context().add_class("kanso-share-frame");
+
+        // Close-only 36px top titlebar (zero Minimize / Maximize buttons).
+        let titlebar = GtkBox::new(Orientation::Horizontal, 0);
+        titlebar.style_context().add_class("kanso-share-titlebar");
+
+        let left_balance = GtkBox::new(Orientation::Horizontal, 0);
+        left_balance.set_size_request(48, -1);
+
+        let bar_title = Label::new(Some(state.sources.dialog_title()));
+        bar_title.set_halign(Align::Center);
+        bar_title.set_valign(Align::Center);
+        bar_title.set_hexpand(true);
+        bar_title.style_context().add_class("kanso-window-title");
+        bar_title
+            .style_context()
+            .add_class("kanso-share-titlebar-label");
+
+        let close_btn = Button::new();
+        close_btn.set_relief(ReliefStyle::None);
+        close_btn.set_can_focus(false);
+        close_btn.set_tooltip_text(Some("Close"));
+        close_btn.style_context().add_class("kanso-share-close-btn");
+        let close_icon = Image::from_icon_name(Some("window-close-symbolic"), IconSize::Menu);
+        close_icon.set_pixel_size(16);
+        close_btn.add(&close_icon);
+
+        titlebar.pack_start(&left_balance, false, false, 0);
+        titlebar.pack_start(&bar_title, true, true, 0);
+        titlebar.pack_end(&close_btn, false, false, 0);
+        frame.pack_start(&titlebar, false, false, 0);
+
+        // Main interior content root.
         let root = GtkBox::new(Orientation::Vertical, 14);
-        root.set_margin_top(18);
+        root.set_margin_top(6);
         root.set_margin_bottom(18);
         root.set_margin_start(22);
         root.set_margin_end(22);
         root.style_context().add_class("kanso-share-root");
 
-        // Header row: icon badge + title/subtitle + optional segmented Screens/Windows tab switcher
+        // Header row: icon badge + title/subtitle + optional segmented Screens/Windows tab bar.
         let header = GtkBox::new(Orientation::Horizontal, 14);
         header.set_valign(Align::Center);
 
@@ -365,18 +473,20 @@ impl PickerUi {
 
         root.pack_start(&header, false, false, 0);
 
-        // Search entry (shown for 5+ windows or on Ctrl+F / typing)
-        let search_entry = Entry::new();
-        search_entry.set_placeholder_text(Some("Filter windows by title or app…"));
-        search_entry
-            .set_icon_from_icon_name(EntryIconPosition::Primary, Some("system-search-symbolic"));
-        search_entry.set_icon_activatable(EntryIconPosition::Primary, false);
-        search_entry.set_icon_activatable(EntryIconPosition::Secondary, true);
-        search_entry.style_context().add_class("kanso-share-search");
-        search_entry.style_context().add_class("kanso-body");
-        root.pack_start(&search_entry, false, false, 0);
+        // Fixed-size homogeneous Stack so switching tabs or filtering NEVER resizes the overlay.
+        let stack = Stack::new();
+        stack.set_homogeneous(true);
+        stack.set_transition_type(StackTransitionType::Crossfade);
+        stack.set_transition_duration(110);
+        stack.set_size_request(layout.inner_width, layout.body_height);
+        stack.set_hexpand(true);
+        stack.set_vexpand(false);
 
-        // Interactive Multi-Monitor Arrangement Diagram (visible when 2+ monitors are on Screens tab)
+        // --- Page 1: Screens ---
+        let screens_page = GtkBox::new(Orientation::Vertical, 12);
+        screens_page.set_hexpand(true);
+        screens_page.set_vexpand(true);
+
         let arrangement_frame = GtkBox::new(Orientation::Vertical, 4);
         arrangement_frame
             .style_context()
@@ -391,7 +501,7 @@ impl PickerUi {
             .add_class("kanso-share-arrangement-label");
 
         let arrangement_area = DrawingArea::new();
-        arrangement_area.set_size_request(-1, 88);
+        arrangement_area.set_size_request(-1, 84);
         arrangement_area.set_hexpand(true);
         arrangement_area.add_events(
             EventMask::BUTTON_PRESS_MASK
@@ -401,25 +511,86 @@ impl PickerUi {
 
         arrangement_frame.pack_start(&arr_caption, false, false, 0);
         arrangement_frame.pack_start(&arrangement_area, true, true, 0);
-        root.pack_start(&arrangement_frame, false, false, 0);
+        if layout.screens.show_arrangement_map {
+            screens_page.pack_start(&arrangement_frame, false, false, 0);
+        }
 
-        // Scrollable Acrylic preview card grid
-        let scroll = ScrolledWindow::new(None::<&gtk::Adjustment>, None::<&gtk::Adjustment>);
-        scroll.set_policy(PolicyType::Never, PolicyType::Automatic);
-        scroll.set_overlay_scrolling(true);
-        scroll.set_propagate_natural_height(true);
-        scroll.set_max_content_height(layout.max_scroll_height);
-        scroll.style_context().add_class("kanso-share-scroll");
+        let screens_scroll =
+            ScrolledWindow::new(None::<&gtk::Adjustment>, None::<&gtk::Adjustment>);
+        screens_scroll.set_policy(PolicyType::Never, PolicyType::Automatic);
+        screens_scroll.set_overlay_scrolling(true);
+        screens_scroll.set_propagate_natural_width(false);
+        screens_scroll.set_propagate_natural_height(false);
+        screens_scroll.set_hexpand(true);
+        screens_scroll.set_vexpand(true);
+        screens_scroll
+            .style_context()
+            .add_class("kanso-share-scroll");
 
-        let grid = Grid::new();
-        grid.set_row_spacing(layout.card_spacing as u32);
-        grid.set_column_spacing(layout.card_spacing as u32);
-        grid.set_halign(Align::Center);
-        grid.set_valign(Align::Start);
-        scroll.add(&grid);
-        root.pack_start(&scroll, true, true, 0);
+        let screens_grid = Grid::new();
+        screens_grid.set_row_spacing(layout.screens.card_spacing as u32);
+        screens_grid.set_column_spacing(layout.screens.card_spacing as u32);
+        screens_grid.set_halign(Align::Center);
+        screens_grid.set_valign(if layout.screens.center_vertically {
+            Align::Center
+        } else {
+            Align::Start
+        });
+        screens_grid.set_vexpand(true);
+        screens_scroll.add(&screens_grid);
+        screens_page.pack_start(&screens_scroll, true, true, 0);
 
-        // Bottom action bar: selected source summary + Cancel / Share buttons
+        if !state.sources.monitors.is_empty() {
+            stack.add_named(&screens_page, "screens");
+        }
+
+        // --- Page 2: Windows ---
+        let windows_page = GtkBox::new(Orientation::Vertical, 12);
+        windows_page.set_hexpand(true);
+        windows_page.set_vexpand(true);
+
+        let search_entry = Entry::new();
+        search_entry.set_placeholder_text(Some("Filter windows by title or app…"));
+        search_entry
+            .set_icon_from_icon_name(EntryIconPosition::Primary, Some("system-search-symbolic"));
+        search_entry.set_icon_activatable(EntryIconPosition::Primary, false);
+        search_entry.set_icon_activatable(EntryIconPosition::Secondary, true);
+        search_entry.style_context().add_class("kanso-share-search");
+        search_entry.style_context().add_class("kanso-body");
+        windows_page.pack_start(&search_entry, false, false, 0);
+
+        let windows_scroll =
+            ScrolledWindow::new(None::<&gtk::Adjustment>, None::<&gtk::Adjustment>);
+        windows_scroll.set_policy(PolicyType::Never, PolicyType::Automatic);
+        windows_scroll.set_overlay_scrolling(true);
+        windows_scroll.set_propagate_natural_width(false);
+        windows_scroll.set_propagate_natural_height(false);
+        windows_scroll.set_hexpand(true);
+        windows_scroll.set_vexpand(true);
+        windows_scroll
+            .style_context()
+            .add_class("kanso-share-scroll");
+
+        let windows_grid = Grid::new();
+        windows_grid.set_row_spacing(layout.windows.card_spacing as u32);
+        windows_grid.set_column_spacing(layout.windows.card_spacing as u32);
+        windows_grid.set_halign(Align::Center);
+        windows_grid.set_valign(if layout.windows.center_vertically {
+            Align::Center
+        } else {
+            Align::Start
+        });
+        windows_grid.set_vexpand(true);
+        windows_scroll.add(&windows_grid);
+        windows_page.pack_start(&windows_scroll, true, true, 0);
+
+        if !state.sources.windows.is_empty() {
+            stack.add_named(&windows_page, "windows");
+        }
+
+        root.pack_start(&stack, true, true, 0);
+
+        // Bottom action bar: selected source summary + Cancel / Share buttons.
         let footer = GtkBox::new(Orientation::Horizontal, 10);
         footer.set_margin_top(2);
 
@@ -448,7 +619,8 @@ impl PickerUi {
         footer.pack_end(&cancel_btn, false, false, 0);
         root.pack_start(&footer, false, false, 0);
 
-        window.add(&root);
+        frame.pack_start(&root, true, true, 0);
+        window.add(&frame);
 
         let arrangement_rects: Rc<RefCell<Vec<ArrangementRect>>> =
             Rc::new(RefCell::new(Vec::new()));
@@ -459,35 +631,126 @@ impl PickerUi {
             state,
             layout,
             theme_mode,
-            monitor_w,
-            monitor_h,
             app_index,
             icon_cache: IconCache::default(),
             frame_registry,
+            opened_at: Instant::now(),
+            had_focus: Cell::new(false),
+            closing: Cell::new(false),
+            backdrop: backdrop.clone(),
             window: window.clone(),
             header_icon,
             subtitle_label,
             screens_tab_btn: screens_tab_btn.clone(),
             windows_tab_btn: windows_tab_btn.clone(),
+            stack,
+            arrangement_area: arrangement_area.clone(),
+            screens_grid,
+            screens_cards: Vec::new(),
             search_entry: search_entry.clone(),
             search_revealed: false,
-            arrangement_frame,
-            arrangement_area: arrangement_area.clone(),
-            scroll,
-            grid,
-            cards: Vec::new(),
+            windows_grid,
+            windows_cards: Vec::new(),
             footer_status,
             share_btn: share_btn.clone(),
             confirmed_line,
         }));
         ui.borrow_mut().self_weak = Rc::downgrade(&ui);
 
+        // Backdrop click-outside closes immediately, with a centered hole punched out for `window`.
+        {
+            let ui_weak = Rc::downgrade(&ui);
+            backdrop.connect_button_press_event(move |_, _| {
+                if let Some(u) = ui_weak.upgrade() {
+                    if let Ok(this) = u.try_borrow() {
+                        this.close_picker();
+                    }
+                }
+                Propagation::Stop
+            });
+        }
+        {
+            let bd = backdrop.clone();
+            let win = window.clone();
+            backdrop.connect_map(move |_| {
+                apply_backdrop_cutout(&bd, &win);
+            });
+        }
+        {
+            let bd = backdrop.clone();
+            let win = window.clone();
+            backdrop.connect_size_allocate(move |_, _| {
+                apply_backdrop_cutout(&bd, &win);
+            });
+        }
+        {
+            let bd = backdrop.clone();
+            let win = window.clone();
+            window.connect_size_allocate(move |_, _| {
+                apply_backdrop_cutout(&bd, &win);
+            });
+        }
+
+        // Auto-close on focus change (e.g., Alt+Tab, Super, clicking taskbar or another window).
+        {
+            let ui_weak = Rc::downgrade(&ui);
+            window.connect_focus_in_event(move |_, _| {
+                if let Some(u) = ui_weak.upgrade() {
+                    if let Ok(this) = u.try_borrow() {
+                        this.had_focus.set(true);
+                    }
+                }
+                Propagation::Proceed
+            });
+        }
+        {
+            let ui_weak = Rc::downgrade(&ui);
+            window.connect_focus_out_event(move |_, _| {
+                if let Some(u) = ui_weak.upgrade() {
+                    if let Ok(this) = u.try_borrow() {
+                        if this.had_focus.get()
+                            || this.opened_at.elapsed() >= Duration::from_millis(180)
+                        {
+                            this.close_picker();
+                        }
+                    }
+                }
+                Propagation::Proceed
+            });
+        }
+
+        // Close button & Cancel / Share buttons
+        {
+            let ui_weak = Rc::downgrade(&ui);
+            close_btn.connect_clicked(move |_| {
+                if let Some(u) = ui_weak.upgrade() {
+                    u.borrow().close_picker();
+                }
+            });
+        }
+        {
+            let ui_weak = Rc::downgrade(&ui);
+            cancel_btn.connect_clicked(move |_| {
+                if let Some(u) = ui_weak.upgrade() {
+                    u.borrow().close_picker();
+                }
+            });
+        }
+        {
+            let ui_weak = Rc::downgrade(&ui);
+            share_btn.connect_clicked(move |_| {
+                if let Some(u) = ui_weak.upgrade() {
+                    u.borrow_mut().confirm_and_close();
+                }
+            });
+        }
+
         // Wire segmented tab buttons
         if let Some(btn) = screens_tab_btn {
             let ui_weak = Rc::downgrade(&ui);
             btn.connect_clicked(move |_| {
                 if let Some(u) = ui_weak.upgrade() {
-                    u.borrow_mut().switch_tab(&u, SourceTab::Screens);
+                    u.borrow_mut().switch_tab(SourceTab::Screens);
                 }
             });
         }
@@ -495,7 +758,7 @@ impl PickerUi {
             let ui_weak = Rc::downgrade(&ui);
             btn.connect_clicked(move |_| {
                 if let Some(u) = ui_weak.upgrade() {
-                    u.borrow_mut().switch_tab(&u, SourceTab::Windows);
+                    u.borrow_mut().switch_tab(SourceTab::Windows);
                 }
             });
         }
@@ -597,22 +860,6 @@ impl PickerUi {
             });
         }
 
-        // Wire Cancel / Share buttons
-        {
-            let win = window.clone();
-            cancel_btn.connect_clicked(move |_| {
-                win.close();
-            });
-        }
-        {
-            let ui_weak = Rc::downgrade(&ui);
-            share_btn.connect_clicked(move |_| {
-                if let Some(u) = ui_weak.upgrade() {
-                    u.borrow_mut().confirm_and_close();
-                }
-            });
-        }
-
         // Wire global keyboard navigation & shortcuts
         {
             let ui_weak = Rc::downgrade(&ui);
@@ -620,7 +867,7 @@ impl PickerUi {
                 let Some(u) = ui_weak.upgrade() else {
                     return Propagation::Proceed;
                 };
-                let prop = u.borrow_mut().handle_key_press(&u, ev);
+                let prop = u.borrow_mut().handle_key_press(ev);
                 prop
             });
         }
@@ -633,37 +880,31 @@ impl PickerUi {
         ui
     }
 
-    fn switch_tab(&mut self, ui_rc: &Rc<RefCell<Self>>, tab: SourceTab) {
-        if self.state.active_tab == tab {
-            return;
-        }
-        self.state.set_tab(tab);
-        self.search_revealed = false;
-        self.state.set_search_query(String::new());
-        self.search_entry.set_text("");
-        self.rebuild_view(ui_rc);
+    fn update_backdrop_cutout(&self) {
+        apply_backdrop_cutout(&self.backdrop, &self.window);
     }
 
-    fn apply_search(&mut self, ui_rc: &Rc<RefCell<Self>>, query: String) {
-        if self.state.search_query == query {
+    fn close_picker(&self) {
+        if self.closing.replace(true) {
             return;
         }
-        self.state.set_search_query(query);
-        self.rebuild_cards(ui_rc);
-        self.sync_footer_and_buttons();
+        capture::stop_all_captures();
+        self.backdrop.hide();
+        self.backdrop.close();
+        self.window.close();
     }
 
-    fn rebuild_view(&mut self, ui_rc: &Rc<RefCell<Self>>) {
-        let visible_count = self.state.visible_ids_for_active_tab().len();
-        self.layout = compute_grid_layout(
-            self.state.active_tab,
-            visible_count,
-            self.state.sources.windows.len(),
-            self.state.sources.monitors.len(),
-            self.monitor_w,
-            self.monitor_h,
-        );
+    fn populate_all_pages(&mut self, ui_rc: &Rc<RefCell<Self>>) {
+        self.frame_registry.areas.borrow_mut().clear();
+        if !self.state.sources.monitors.is_empty() {
+            self.rebuild_screens_grid(ui_rc);
+        }
+        if !self.state.sources.windows.is_empty() {
+            self.rebuild_windows_grid(ui_rc);
+        }
+    }
 
+    fn sync_chrome_for_active_tab(&self) {
         let icon_name = match self.state.active_tab {
             SourceTab::Screens => "video-display-symbolic",
             SourceTab::Windows => "preferences-desktop-multitasking-symbolic",
@@ -681,53 +922,145 @@ impl PickerUi {
             set_css_class(btn, "active", self.state.active_tab == SourceTab::Windows);
         }
 
-        self.window.set_size_request(self.layout.dialog_width, -1);
-        self.scroll
-            .set_max_content_height(self.layout.max_scroll_height);
-        self.grid.set_row_spacing(self.layout.card_spacing as u32);
-        self.grid
-            .set_column_spacing(self.layout.card_spacing as u32);
-
-        self.sync_optional_bars();
-        self.rebuild_cards(ui_rc);
+        let page_name = match self.state.active_tab {
+            SourceTab::Screens => "screens",
+            SourceTab::Windows => "windows",
+        };
+        self.stack.set_visible_child_name(page_name);
         self.sync_footer_and_buttons();
         self.arrangement_area.queue_draw();
     }
 
-    fn sync_optional_bars(&self) {
-        let show_search = self.layout.show_search_bar
+    fn sync_search_visibility(&self) {
+        let show_search = self.layout.windows.show_search_bar
             || self.search_revealed
             || !self.state.search_query.is_empty();
         self.search_entry.set_visible(show_search);
-        self.arrangement_frame
-            .set_visible(self.layout.show_arrangement_map);
     }
 
-    fn rebuild_cards(&mut self, ui_rc: &Rc<RefCell<Self>>) {
-        capture::stop_all_captures();
-        self.frame_registry.areas.borrow_mut().clear();
-        for child in self.grid.children() {
-            self.grid.remove(&child);
+    fn switch_tab(&mut self, tab: SourceTab) {
+        if self.state.active_tab == tab {
+            return;
         }
-        self.cards.clear();
+        self.state.set_tab(tab);
+        self.sync_chrome_for_active_tab();
+        self.start_active_tab_captures();
+    }
 
-        let visible_ids = self.state.visible_ids_for_active_tab();
-        let selected_id = self.state.active_selected_id();
-        let cols = self.layout.columns.max(1);
+    fn apply_search(&mut self, ui_rc: &Rc<RefCell<Self>>, query: String) {
+        if self.state.search_query == query {
+            return;
+        }
+        self.state.set_search_query(query);
+        self.rebuild_windows_grid(ui_rc);
+        if self.state.active_tab == SourceTab::Windows {
+            self.start_active_tab_captures();
+        }
+        self.sync_footer_and_buttons();
+    }
+
+    fn start_active_tab_captures(&self) {
+        capture::stop_all_captures();
         let scale_factor = self.window.scale_factor().max(1);
-        let cap_w = self.layout.preview_width * scale_factor;
-        let cap_h = self.layout.preview_height * scale_factor;
+
+        match self.state.active_tab {
+            SourceTab::Screens => {
+                if !capture::output_capture_available() {
+                    return;
+                }
+                let cap_w = self.layout.screens.preview_width * scale_factor;
+                let cap_h = self.layout.screens.preview_height * scale_factor;
+                for mon in &self.state.sources.monitors {
+                    capture::start_monitor_capture(mon.id, &mon.connector, cap_w, cap_h, 160);
+                }
+            }
+            SourceTab::Windows => {
+                if !capture::toplevel_capture_available() {
+                    return;
+                }
+                let cap_w = self.layout.windows.preview_width * scale_factor;
+                let cap_h = self.layout.windows.preview_height * scale_factor;
+                let visible = self.state.visible_window_ids();
+                for sid in visible {
+                    if let Some(win) = self.state.sources.windows.iter().find(|w| w.id == sid) {
+                        capture::start_window_capture(
+                            win.id,
+                            &win.identifier,
+                            &win.title,
+                            cap_w,
+                            cap_h,
+                            140,
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    fn rebuild_screens_grid(&mut self, ui_rc: &Rc<RefCell<Self>>) {
+        for child in self.screens_grid.children() {
+            self.screens_grid.remove(&child);
+        }
+        self.screens_cards.clear();
+
+        let metrics = self.layout.screens;
+        let cols = metrics.columns.max(1);
+        let selected_id = self.state.selected_monitor_id;
+        let multi_monitor = self.state.sources.monitors.len() > 1;
+        let is_light = self.theme_mode == ThemeMode::Light;
+        let monitors = self.state.sources.monitors.clone();
+
+        for (idx, mon) in monitors.iter().enumerate() {
+            let col = (idx % cols) as i32;
+            let row = (idx / cols) as i32;
+            let is_selected = selected_id == Some(mon.id);
+            let handle =
+                self.build_monitor_card(ui_rc, mon, metrics, is_selected, multi_monitor, is_light);
+            self.frame_registry
+                .areas
+                .borrow_mut()
+                .insert(mon.id, handle.preview_area.clone());
+            self.screens_grid.attach(&handle.event_box, col, row, 1, 1);
+            self.screens_cards.push(handle.into_card_handle());
+        }
+        self.screens_grid.show_all();
+    }
+
+    fn rebuild_windows_grid(&mut self, ui_rc: &Rc<RefCell<Self>>) {
+        for child in self.windows_grid.children() {
+            self.windows_grid.remove(&child);
+        }
+        for old in self.windows_cards.drain(..) {
+            self.frame_registry
+                .areas
+                .borrow_mut()
+                .remove(&old.source_id);
+        }
+
+        let metrics = self.layout.windows;
+        let visible_ids = self.state.visible_window_ids();
+        let selected_id = self.state.selected_window_id;
+        let cols = metrics.columns.max(1);
         let is_light = self.theme_mode == ThemeMode::Light;
         let icon_theme = IconTheme::default();
+
+        // Keep results neatly anchored at top while actively filtering; center when unfiltered & small.
+        let center_v = metrics.center_vertically && self.state.search_query.trim().is_empty();
+        self.windows_grid.set_valign(if center_v {
+            Align::Center
+        } else {
+            Align::Start
+        });
 
         if visible_ids.is_empty() {
             let empty_box = GtkBox::new(Orientation::Vertical, 6);
             empty_box.set_hexpand(true);
-            empty_box.set_halign(Align::Fill);
-            empty_box.set_size_request(self.layout.dialog_width - 48, -1);
+            empty_box.set_halign(Align::Center);
+            empty_box.set_valign(Align::Center);
+            empty_box.set_size_request((self.layout.inner_width - 16).max(320), -1);
             empty_box.style_context().add_class("kanso-share-empty-box");
 
-            let lbl = Label::new(Some("No matching sources found"));
+            let lbl = Label::new(Some("No matching windows found"));
             lbl.style_context().add_class("kanso-body-strong");
             lbl.style_context().add_class("kanso-share-card-title");
 
@@ -737,109 +1070,67 @@ impl PickerUi {
 
             empty_box.pack_start(&lbl, false, false, 0);
             empty_box.pack_start(&sub, false, false, 0);
-            self.grid.attach(&empty_box, 0, 0, 1, 1);
-            self.grid.show_all();
+            self.windows_grid.set_valign(Align::Center);
+            self.windows_grid.attach(&empty_box, 0, 0, 1, 1);
+            self.windows_grid.show_all();
             return;
         }
 
-        let multi_monitor = self.state.sources.monitors.len() > 1;
-        let mut monitor_captures: Vec<(usize, String)> = Vec::new();
-        let mut window_captures: Vec<(usize, String, String)> = Vec::new();
-
         for (idx, source_id) in visible_ids.iter().copied().enumerate() {
+            let Some(win) = self
+                .state
+                .sources
+                .windows
+                .iter()
+                .find(|w| w.id == source_id)
+                .cloned()
+            else {
+                continue;
+            };
             let col = (idx % cols) as i32;
             let row = (idx / cols) as i32;
             let is_selected = selected_id == Some(source_id);
 
-            match self.state.active_tab {
-                SourceTab::Screens => {
-                    let Some(mon) = self
-                        .state
-                        .sources
-                        .monitors
-                        .iter()
-                        .find(|m| m.id == source_id)
-                        .cloned()
-                    else {
-                        continue;
-                    };
-                    let handle =
-                        self.build_monitor_card(ui_rc, &mon, is_selected, multi_monitor, is_light);
-                    self.frame_registry
-                        .areas
-                        .borrow_mut()
-                        .insert(source_id, handle.preview_area.clone());
-                    self.grid.attach(&handle.event_box, col, row, 1, 1);
-                    self.cards.push(handle.into_card_handle());
-                    monitor_captures.push((source_id, mon.connector));
-                }
-                SourceTab::Windows => {
-                    let Some(win) = self
-                        .state
-                        .sources
-                        .windows
-                        .iter()
-                        .find(|w| w.id == source_id)
-                        .cloned()
-                    else {
-                        continue;
-                    };
-                    let app_pb = self.icon_cache.pixbuf_for_app(
-                        &win.app_id,
-                        &self.app_index,
-                        icon_theme.as_ref(),
-                        24,
-                    );
-                    let placeholder_pb = self.icon_cache.pixbuf_for_app(
-                        &win.app_id,
-                        &self.app_index,
-                        icon_theme.as_ref(),
-                        48,
-                    );
-                    let handle = self.build_window_card(
-                        ui_rc,
-                        &win,
-                        is_selected,
-                        is_light,
-                        app_pb,
-                        placeholder_pb,
-                    );
-                    self.frame_registry
-                        .areas
-                        .borrow_mut()
-                        .insert(source_id, handle.preview_area.clone());
-                    self.grid.attach(&handle.event_box, col, row, 1, 1);
-                    self.cards.push(handle.into_card_handle());
-                    window_captures.push((source_id, win.identifier, win.title));
-                }
-            }
+            let app_pb = self.icon_cache.pixbuf_for_app(
+                &win.app_id,
+                &self.app_index,
+                icon_theme.as_ref(),
+                24,
+            );
+            let placeholder_pb = self.icon_cache.pixbuf_for_app(
+                &win.app_id,
+                &self.app_index,
+                icon_theme.as_ref(),
+                48,
+            );
+            let handle = self.build_window_card(
+                ui_rc,
+                &win,
+                metrics,
+                is_selected,
+                is_light,
+                app_pb,
+                placeholder_pb,
+            );
+            self.frame_registry
+                .areas
+                .borrow_mut()
+                .insert(source_id, handle.preview_area.clone());
+            self.windows_grid.attach(&handle.event_box, col, row, 1, 1);
+            self.windows_cards.push(handle.into_card_handle());
         }
-
-        self.grid.show_all();
-
-        // Start live Wayland preview captures for the currently visible tab only.
-        if capture::output_capture_available() {
-            for (sid, connector) in monitor_captures {
-                capture::start_monitor_capture(sid, &connector, cap_w, cap_h, 180);
-            }
-        }
-        if capture::toplevel_capture_available() {
-            for (sid, ident, title) in window_captures {
-                capture::start_window_capture(sid, &ident, &title, cap_w, cap_h, 150);
-            }
-        }
+        self.windows_grid.show_all();
     }
 
     fn build_monitor_card(
         &self,
         ui_rc: &Rc<RefCell<Self>>,
         mon: &MonitorSource,
+        metrics: TabGridMetrics,
         is_selected: bool,
         multi_monitor: bool,
         is_light: bool,
     ) -> BuiltCard {
-        let preview_w = self.layout.preview_width;
-        let preview_h = self.layout.preview_height;
         let source_id = mon.id;
         let disp_badge = if multi_monitor {
             Some(format!("Display {}", mon.display_number))
@@ -852,7 +1143,7 @@ impl PickerUi {
         let hovered_flag = Rc::new(Cell::new(false));
 
         let preview_area = DrawingArea::new();
-        preview_area.set_size_request(preview_w, preview_h);
+        preview_area.set_size_request(metrics.preview_width, metrics.preview_height);
         preview_area.set_halign(Align::Center);
         {
             let sel = Rc::clone(&selected_flag);
@@ -882,6 +1173,7 @@ impl PickerUi {
         self.wrap_card_shell(
             ui_rc,
             source_id,
+            metrics.card_width,
             preview_area,
             icon.upcast(),
             &mon.primary_label(),
@@ -891,24 +1183,24 @@ impl PickerUi {
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn build_window_card(
         &self,
         ui_rc: &Rc<RefCell<Self>>,
         win: &WindowSource,
+        metrics: TabGridMetrics,
         is_selected: bool,
         is_light: bool,
         app_icon_pb: Option<Pixbuf>,
         placeholder_pb: Option<Pixbuf>,
     ) -> BuiltCard {
-        let preview_w = self.layout.preview_width;
-        let preview_h = self.layout.preview_height;
         let source_id = win.id;
 
         let selected_flag = Rc::new(Cell::new(is_selected));
         let hovered_flag = Rc::new(Cell::new(false));
 
         let preview_area = DrawingArea::new();
-        preview_area.set_size_request(preview_w, preview_h);
+        preview_area.set_size_request(metrics.preview_width, metrics.preview_height);
         preview_area.set_halign(Align::Center);
         {
             let sel = Rc::clone(&selected_flag);
@@ -942,6 +1234,7 @@ impl PickerUi {
         self.wrap_card_shell(
             ui_rc,
             source_id,
+            metrics.card_width,
             preview_area,
             icon_widget,
             win.display_title(),
@@ -956,6 +1249,7 @@ impl PickerUi {
         &self,
         ui_rc: &Rc<RefCell<Self>>,
         source_id: usize,
+        card_width: i32,
         preview_area: DrawingArea,
         icon_widget: gtk::Widget,
         title: &str,
@@ -973,7 +1267,7 @@ impl PickerUi {
         );
 
         let card_box = GtkBox::new(Orientation::Vertical, 8);
-        card_box.set_size_request(self.layout.card_width, -1);
+        card_box.set_size_request(card_width, -1);
         card_box.style_context().add_class("kanso-share-card");
         if selected_flag.get() {
             card_box.style_context().add_class("selected");
@@ -1018,7 +1312,6 @@ impl PickerUi {
 
         event_box.add(&card_box);
 
-        // Hover state
         {
             let card_c = card_box.clone();
             let area_c = preview_area.clone();
@@ -1042,7 +1335,6 @@ impl PickerUi {
             });
         }
 
-        // Single-click selects, double-click confirms immediately
         {
             let ui_weak = Rc::downgrade(ui_rc);
             event_box.connect_button_press_event(move |_, ev| {
@@ -1072,7 +1364,11 @@ impl PickerUi {
     fn select_source(&mut self, source_id: usize) {
         self.state.select_id(source_id);
         let active_id = self.state.active_selected_id();
-        for card in &self.cards {
+        let cards = match self.state.active_tab {
+            SourceTab::Screens => &self.screens_cards,
+            SourceTab::Windows => &self.windows_cards,
+        };
+        for card in cards {
             let sel = active_id == Some(card.source_id);
             card.selected_flag.set(sel);
             set_css_class(&card.card_box, "selected", sel);
@@ -1097,26 +1393,21 @@ impl PickerUi {
             return;
         };
         *self.confirmed_line.borrow_mut() = Some(raw);
-        capture::stop_all_captures();
-        self.window.close();
+        self.close_picker();
     }
 
-    fn handle_key_press(
-        &mut self,
-        ui_rc: &Rc<RefCell<Self>>,
-        ev: &gtk::gdk::EventKey,
-    ) -> Propagation {
+    fn handle_key_press(&mut self, ev: &gtk::gdk::EventKey) -> Propagation {
         let keyval = ev.keyval();
         let mods = ev.state();
         let ctrl = mods.contains(ModifierType::CONTROL_MASK);
         let search_focused = self.search_entry.has_focus();
 
         if keyval == keys::Escape {
-            if !self.state.search_query.is_empty() {
+            if self.state.active_tab == SourceTab::Windows && !self.state.search_query.is_empty() {
                 self.search_entry.set_text("");
                 return Propagation::Stop;
             }
-            self.window.close();
+            self.close_picker();
             return Propagation::Stop;
         }
 
@@ -1125,9 +1416,12 @@ impl PickerUi {
             return Propagation::Stop;
         }
 
-        if ctrl && (keyval == keys::f || keyval == keys::F) {
+        if ctrl
+            && (keyval == keys::f || keyval == keys::F)
+            && self.state.active_tab == SourceTab::Windows
+        {
             self.search_revealed = true;
-            self.sync_optional_bars();
+            self.sync_search_visibility();
             self.search_entry.grab_focus();
             return Propagation::Stop;
         }
@@ -1139,7 +1433,7 @@ impl PickerUi {
                 SourceTab::Screens => SourceTab::Windows,
                 SourceTab::Windows => SourceTab::Screens,
             };
-            self.switch_tab(ui_rc, next);
+            self.switch_tab(next);
             return Propagation::Stop;
         }
 
@@ -1153,13 +1447,13 @@ impl PickerUi {
             _ => None,
         };
         if let Some(dir) = nav {
-            if let Some(next_id) = self.state.move_selection(dir, self.layout.columns) {
+            let cols = self.layout.tab(self.state.active_tab).columns;
+            if let Some(next_id) = self.state.move_selection(dir, cols) {
                 self.select_source(next_id);
             }
             return Propagation::Stop;
         }
 
-        // Type-to-search convenience on the Windows tab when 2+ windows are open
         if !search_focused
             && !ctrl
             && !mods.contains(ModifierType::MOD1_MASK)
@@ -1169,7 +1463,7 @@ impl PickerUi {
             if let Some(ch) = keyval.to_unicode() {
                 if !ch.is_control() && !ch.is_whitespace() {
                     self.search_revealed = true;
-                    self.sync_optional_bars();
+                    self.sync_search_visibility();
                     let mut current = self.search_entry.text().to_string();
                     current.push(ch);
                     self.search_entry.set_text(&current);
@@ -1199,6 +1493,29 @@ impl BuiltCard {
             card_box: self.card_box,
             preview_area: self.preview_area,
             selected_flag: self.selected_flag,
+        }
+    }
+}
+
+fn apply_backdrop_cutout(backdrop: &Window, window: &Window) {
+    let bw = backdrop.allocated_width();
+    let bh = backdrop.allocated_height();
+    let ww = window.allocated_width();
+    let wh = window.allocated_height();
+    if bw <= 1 || bh <= 1 || ww <= 1 || wh <= 1 {
+        return;
+    }
+    let cutout_x = ((bw - ww) / 2).max(0);
+    let cutout_y = ((bh - wh) / 2).max(0);
+    let region = cairo::Region::create_rectangle(&cairo::RectangleInt::new(0, 0, bw, bh));
+    let _ = region.subtract_rectangle(&cairo::RectangleInt::new(cutout_x, cutout_y, ww, wh));
+    backdrop.input_shape_combine_region(Some(&region));
+}
+
+fn apply_rgba_visual(window: &Window) {
+    if let Some(screen) = gtk::prelude::WidgetExt::screen(window) {
+        if let Some(visual) = screen.rgba_visual() {
+            window.set_visual(Some(&visual));
         }
     }
 }
@@ -1284,7 +1601,6 @@ fn draw_preview_surface(
     cairo_rounded_rect(cr, 0.5, 0.5, w - 1.0, h - 1.0, radius);
     cr.clip();
 
-    // Subtle preview canvas backdrop
     if is_light {
         cr.set_source_rgba(0.0, 0.0, 0.0, 0.07);
     } else {
@@ -1316,7 +1632,6 @@ fn draw_preview_surface(
         gtk::gdk::prelude::GdkContextExt::set_source_pixbuf(cr, pb, ox, oy);
         let _ = cr.paint_with_alpha(0.92);
     } else {
-        // Minimal geometric monitor/window placeholder while first frame arrives
         let bx = w * 0.32;
         let by = h * 0.28;
         let bw = w * 0.36;
@@ -1330,7 +1645,6 @@ fn draw_preview_surface(
         let _ = cr.fill();
     }
 
-    // Optional top-left display index pill (multi-monitor)
     if let Some(badge) = top_left_badge {
         draw_pill_badge(
             area,
@@ -1352,7 +1666,6 @@ fn draw_preview_surface(
         );
     }
 
-    // Optional bottom-right mode badge (resolution & refresh rate)
     if let Some(badge) = bottom_right_badge {
         draw_pill_badge(
             area,
@@ -1368,7 +1681,6 @@ fn draw_preview_surface(
 
     let _ = cr.restore();
 
-    // Crisp hairline preview border
     cairo_rounded_rect(cr, 0.5, 0.5, w - 1.0, h - 1.0, radius);
     if selected {
         cr.set_source_rgba(ar, ag, ab, 0.85);
@@ -1497,7 +1809,6 @@ fn draw_arrangement_diagram(
         }
         let _ = cr.stroke();
 
-        // Centered display number + connector label
         let num_text = format!("{}", r.display_number);
         let num_layout = area.create_pango_layout(Some(&num_text));
         let mut num_font = area.pango_context().font_description().unwrap_or_default();

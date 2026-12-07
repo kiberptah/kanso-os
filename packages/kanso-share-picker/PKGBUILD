@@ -2,8 +2,8 @@
 
 pkgname=kanso-share-picker
 pkgver=0.1.0
-pkgrel=1
-pkgdesc='Kanso OS Native Acrylic Screen & Window Share Picker for xdg-desktop-portal-wlr (GTK3 / Rust, zero GNOME/KDE dependencies)'
+pkgrel=2
+pkgdesc='Kanso OS Native Acrylic Screen & Window Share Picker for xdg-desktop-portal-wlr (GTK3 / gtk-layer-shell / Rust, zero GNOME/KDE dependencies)'
 arch=('x86_64')
 url='https://github.com/kiberptah/kanso-os'
 license=('MIT')
@@ -12,6 +12,7 @@ depends=(
   'gdk-pixbuf2'
   'glib2'
   'glibc'
+  'gtk-layer-shell'
   'gtk3'
   'libgcc'
   'pango'
@@ -49,6 +50,8 @@ package() {
   cd "${srcdir}/kanso-share-picker"
   install -Dm755 "target/release/kanso-share-picker" \
     "${pkgdir}/usr/bin/kanso-share-picker"
+  install -Dm644 "kanso-share-picker.desktop" \
+    "${pkgdir}/usr/share/applications/kanso-share-picker.desktop"
   install -Dm644 "SPEC.md" \
     "${pkgdir}/usr/share/doc/${pkgname}/SPEC.md"
 }

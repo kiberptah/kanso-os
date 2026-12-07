@@ -129,6 +129,10 @@ fn main() {
 
     println!("cargo:rustc-link-search=native={}", out_dir.display());
     println!("cargo:rustc-link-lib=static=kanso_share_picker_wl");
+    println!("cargo:rustc-link-lib=gtk-layer-shell");
     println!("cargo:rustc-link-lib=wayland-client");
+    println!("cargo:rustc-link-lib=cairo");
+    println!("cargo:rustc-link-lib=gdk-3");
+    println!("cargo:rustc-link-lib=glib-2.0");
     println!("cargo:rustc-link-lib=m");
 }

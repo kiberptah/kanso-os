@@ -5,18 +5,21 @@ use kanso_share_picker_core::paths::KansoSharePickerPaths;
 use std::fs;
 
 const FALLBACK_TOKENS: &str = r#"
-@define-color kanso_bg           rgba(22, 22, 22, 0.50);
-@define-color kanso_bg_elevated  rgba(32, 32, 32, 0.35);
-@define-color kanso_bg_popover   rgba(28, 28, 28, 0.50);
-@define-color kanso_border       rgba(255, 255, 255, 0.11);
-@define-color kanso_border_hi    rgba(255, 255, 255, 0.18);
-@define-color kanso_hover        rgba(255, 255, 255, 0.09);
-@define-color kanso_active       rgba(167, 139, 250, 0.24);
-@define-color kanso_accent       #a78bfa;
-@define-color kanso_accent_fg    #141414;
-@define-color kanso_fg           #f2f2f2;
-@define-color kanso_fg_muted     #a6a6a6;
-@define-color kanso_urgent       #f87171;
+@define-color kanso_bg                 rgba(22, 22, 22, 0.50);
+@define-color kanso_bg_elevated        rgba(32, 32, 32, 0.35);
+@define-color kanso_bg_popover         rgba(28, 28, 28, 0.50);
+@define-color kanso_border             rgba(255, 255, 255, 0.11);
+@define-color kanso_border_hi          rgba(255, 255, 255, 0.18);
+@define-color kanso_outline            rgba(255, 255, 255, 0.16);
+@define-color kanso_top_bevel          rgba(255, 255, 255, 0.36);
+@define-color kanso_top_bevel_inactive rgba(255, 255, 255, 0.16);
+@define-color kanso_hover              rgba(255, 255, 255, 0.09);
+@define-color kanso_active             rgba(167, 139, 250, 0.24);
+@define-color kanso_accent             #a78bfa;
+@define-color kanso_accent_fg          #141414;
+@define-color kanso_fg                 #f2f2f2;
+@define-color kanso_fg_muted           #a6a6a6;
+@define-color kanso_urgent             #f87171;
 "#;
 
 const FALLBACK_TYPOGRAPHY: &str = r#"
@@ -167,9 +170,56 @@ windowtitle > .title {
 
 const STATIC_PICKER_CSS: &str = r#"
 window.kanso-share-window,
-window.kanso-share-window.background {
-    background-color: @kanso_bg;
+window.kanso-share-window.background,
+window.kanso-share-backdrop,
+window.kanso-share-backdrop.background {
+    background-color: transparent;
+    background-image: none;
+    border: none;
+    box-shadow: none;
+}
+
+.kanso-share-frame {
+    background-color: @kanso_bg_popover;
     color: @kanso_fg;
+    border: 1px solid @kanso_outline;
+    border-radius: 20px;
+    box-shadow: inset 0 2px 0 @kanso_top_bevel;
+}
+
+.kanso-share-titlebar {
+    min-height: 36px;
+    background-color: transparent;
+    padding: 0;
+    margin: 0;
+}
+
+.kanso-share-titlebar-label {
+    color: @kanso_fg;
+}
+
+button.kanso-share-close-btn {
+    background-color: transparent;
+    background-image: none;
+    border: none;
+    border-radius: 0 19px 0 10px;
+    box-shadow: none;
+    outline-style: none;
+    color: @kanso_fg;
+    min-width: 48px;
+    min-height: 36px;
+    padding: 0;
+    margin: 0;
+}
+
+button.kanso-share-close-btn:hover {
+    background-color: rgba(248, 113, 113, 0.28);
+    color: @kanso_fg;
+}
+
+button.kanso-share-close-btn:active {
+    background-color: rgba(248, 113, 113, 0.45);
+    color: #ffffff;
 }
 
 .kanso-share-root,

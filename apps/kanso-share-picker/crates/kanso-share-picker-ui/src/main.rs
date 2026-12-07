@@ -1,10 +1,11 @@
 mod capture;
+mod layer_shell;
 mod picker;
 mod style;
 
 use clap::Parser;
 use kanso_share_picker_core::icon::DesktopAppIndex;
-use kanso_share_picker_core::layout::{compute_arrangement_rects, compute_grid_layout};
+use kanso_share_picker_core::layout::{compute_arrangement_rects, compute_session_layout};
 use kanso_share_picker_core::paths::KansoSharePickerPaths;
 use kanso_share_picker_core::protocol::{ParsedSources, PickerState};
 use std::io::{self, Read};
@@ -97,15 +98,8 @@ fn run_check(paths: &KansoSharePickerPaths) -> ExitCode {
     let index = DesktopAppIndex::build(&paths.application_dirs());
     let sample = ParsedSources::sample();
     let state = PickerState::new(sample.clone());
-    let layout = compute_grid_layout(
-        state.active_tab,
-        state.visible_ids_for_active_tab().len(),
-        sample.windows.len(),
-        sample.monitors.len(),
-        1920,
-        1080,
-    );
-    let rects = compute_arrangement_rects(&sample.monitors, 520.0, 88.0, 6.0);
+    let layout = compute_session_layout(sample.monitors.len(), sample.windows.len(), 1920, 1080);
+    let rects = compute_arrangement_rects(&sample.monitors, 520.0, 84.0, 6.0);
 
     let report = serde_json::json!({
         "status": "ok",
@@ -116,6 +110,7 @@ fn run_check(paths: &KansoSharePickerPaths) -> ExitCode {
         "sample_monitors": sample.monitors.len(),
         "sample_windows": sample.windows.len(),
         "sample_dialog_width": layout.dialog_width,
+        "sample_body_height": layout.body_height,
         "sample_arrangement_rects": rects.len(),
         "default_selection": state.confirm_raw_line(),
     });
@@ -170,14 +165,7 @@ fn run_dry_run(
     }
 
     let state = PickerState::new(sources.clone());
-    let layout = compute_grid_layout(
-        state.active_tab,
-        state.visible_ids_for_active_tab().len(),
-        sources.windows.len(),
-        sources.monitors.len(),
-        1920,
-        1080,
-    );
+    let layout = compute_session_layout(sources.monitors.len(), sources.windows.len(), 1920, 1080);
     let summary = serde_json::json!({
         "dialog_title": sources.dialog_title(),
         "default_tab": state.active_tab,
