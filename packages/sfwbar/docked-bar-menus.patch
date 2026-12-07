@@ -1,7 +1,7 @@
 diff --git a/src/gui/bar.c b/src/gui/bar.c
 --- a/src/gui/bar.c	2026-12-07 20:43:14.658894903 +0300
-+++ b/src/gui/bar.c	2026-12-07 20:52:07.047445779 +0300
-@@ -63,8 +63,564 @@
++++ b/src/gui/bar.c	2026-12-07 21:15:11.566275773 +0300
+@@ -63,8 +63,668 @@
  static gboolean bar_notifications_active;
  static gboolean bar_audio_open;
  static GtkCssProvider *bar_live_resize_provider;
@@ -94,10 +94,12 @@ diff --git a/src/gui/bar.c b/src/gui/bar.c
 +typedef struct {
 +  GtkWidget *bar;
 +  GtkWidget *menu;
++  GtkWidget *toplevel;
 +  gulong popped_up_hid;
 +  gulong deactivate_hid;
 +  gulong hide_hid;
 +  gulong alloc_hid;
++  gulong toplevel_cfg_hid;
 +  gint origin_x;
 +  gint origin_y;
 +  gboolean popped_up_seen;
@@ -132,36 +134,121 @@ diff --git a/src/gui/bar.c b/src/gui/bar.c
 +  bar_set_outline_gap(ref->bar, ref->menu, start, end);
 +}
 +
++static gboolean bar_dock_menu_resolve_origin ( BarDockedMenuRef *ref,
++    gint *out_x, gint *out_y, gint *out_w, gint *out_h,
++    gboolean *out_includes_margin )
++{
++  GtkWidget *toplevel;
++  GdkWindow *top_win;
++  gint px = 0, py = 0, mw, mh;
++
++  if(!ref || !ref->menu)
++    return FALSE;
++
++  toplevel = ref->toplevel ? ref->toplevel :
++      gtk_widget_get_ancestor(ref->menu, GTK_TYPE_WINDOW);
++  if(!toplevel)
++    return FALSE;
++  top_win = gtk_widget_get_window(toplevel);
++  if(!top_win)
++    return FALSE;
++
++  gdk_window_get_position(top_win, &px, &py);
++  mw = gtk_widget_get_allocated_width(ref->menu);
++  mh = gtk_widget_get_allocated_height(ref->menu);
++  if(mw > 1 && mh > 1)
++  {
++    *out_x = px;
++    *out_y = py;
++    *out_w = mw;
++    *out_h = mh;
++    *out_includes_margin = FALSE;
++    return TRUE;
++  }
++
++  mw = gdk_window_get_width(top_win);
++  mh = gdk_window_get_height(top_win);
++  if(mw > 0 && mh > 0)
++  {
++    *out_x = px;
++    *out_y = py;
++    *out_w = mw;
++    *out_h = mh;
++    *out_includes_margin = TRUE;
++    return TRUE;
++  }
++
++  return FALSE;
++}
++
 +static void bar_dock_menu_popped_up_cb ( GtkMenu *menu,
 +    const GdkRectangle *flipped_rect, const GdkRectangle *final_rect,
 +    gboolean flipped_x, gboolean flipped_y, gpointer data )
 +{
 +  BarDockedMenuRef *ref = data;
++  gint x = 0, y = 0, w = 0, h = 0;
++  gboolean includes_margin = TRUE;
 +
 +  (void)menu;
 +  (void)flipped_rect;
 +  (void)flipped_x;
 +  (void)flipped_y;
 +
-+  if(!ref || !final_rect)
++  if(!ref)
 +    return;
 +
-+  ref->origin_x = final_rect->x;
-+  ref->origin_y = final_rect->y;
++  if(final_rect && final_rect->width > 0 && final_rect->height > 0)
++  {
++    x = final_rect->x;
++    y = final_rect->y;
++    w = final_rect->width;
++    h = final_rect->height;
++    includes_margin = TRUE;
++  }
++  else if(!bar_dock_menu_resolve_origin(ref, &x, &y, &w, &h, &includes_margin))
++    return;
++
++  ref->origin_x = x;
++  ref->origin_y = y;
 +  ref->popped_up_seen = TRUE;
-+  bar_dock_menu_apply_gap(ref, final_rect->x, final_rect->y,
-+      final_rect->width, final_rect->height, TRUE);
++  bar_dock_menu_apply_gap(ref, x, y, w, h, includes_margin);
++}
++
++static gboolean bar_dock_menu_toplevel_cfg_cb ( GtkWidget *toplevel,
++    GdkEventConfigure *ev, gpointer data )
++{
++  BarDockedMenuRef *ref = data;
++  gint x = 0, y = 0, w = 0, h = 0;
++  gboolean includes_margin = FALSE;
++
++  (void)toplevel;
++  (void)ev;
++  if(!ref || !ref->popped_up_seen || !ref->menu ||
++      !gtk_widget_get_visible(ref->menu))
++    return FALSE;
++
++  if(bar_dock_menu_resolve_origin(ref, &x, &y, &w, &h, &includes_margin))
++  {
++    ref->origin_x = x;
++    ref->origin_y = y;
++    bar_dock_menu_apply_gap(ref, x, y, w, h, includes_margin);
++  }
++  return FALSE;
 +}
 +
 +static void bar_dock_menu_alloc_cb ( GtkWidget *menu, GtkAllocation *alloc,
 +    gpointer data )
 +{
 +  BarDockedMenuRef *ref = data;
++  GdkWindow *top_win;
 +
 +  (void)menu;
 +  if(!ref || !ref->popped_up_seen || !ref->menu ||
 +      !gtk_widget_get_visible(ref->menu) || !alloc)
 +    return;
++
++  if(ref->toplevel && (top_win = gtk_widget_get_window(ref->toplevel)))
++    gdk_window_get_position(top_win, &ref->origin_x, &ref->origin_y);
 +
 +  bar_dock_menu_apply_gap(ref, ref->origin_x, ref->origin_y,
 +      alloc->width, alloc->height, FALSE);
@@ -192,6 +279,15 @@ diff --git a/src/gui/bar.c b/src/gui/bar.c
 +    if(IS_BAR(ref->bar))
 +      bar_clear_outline_gap(ref->bar, ref->menu);
 +    g_object_remove_weak_pointer(G_OBJECT(ref->bar), (gpointer *)&ref->bar);
++  }
++
++  if(ref->toplevel)
++  {
++    if(ref->toplevel_cfg_hid &&
++        g_signal_handler_is_connected(ref->toplevel, ref->toplevel_cfg_hid))
++      g_signal_handler_disconnect(ref->toplevel, ref->toplevel_cfg_hid);
++    g_object_remove_weak_pointer(G_OBJECT(ref->toplevel),
++        (gpointer *)&ref->toplevel);
 +  }
 +
 +  if(ref->menu)
@@ -286,8 +382,16 @@ diff --git a/src/gui/bar.c b/src/gui/bar.c
 +  ref = g_new0(BarDockedMenuRef, 1);
 +  ref->bar = self;
 +  ref->menu = menu;
++  ref->toplevel = gtk_widget_get_ancestor(menu, GTK_TYPE_WINDOW);
 +  g_object_add_weak_pointer(G_OBJECT(self), (gpointer *)&ref->bar);
 +  g_object_add_weak_pointer(G_OBJECT(menu), (gpointer *)&ref->menu);
++  if(ref->toplevel)
++  {
++    g_object_add_weak_pointer(G_OBJECT(ref->toplevel),
++        (gpointer *)&ref->toplevel);
++    ref->toplevel_cfg_hid = g_signal_connect_after(G_OBJECT(ref->toplevel),
++        "configure-event", G_CALLBACK(bar_dock_menu_toplevel_cfg_cb), ref);
++  }
 +
 +  ref->popped_up_hid = g_signal_connect(G_OBJECT(menu), "popped-up",
 +      G_CALLBACK(bar_dock_menu_popped_up_cb), ref);
@@ -566,7 +670,7 @@ diff --git a/src/gui/bar.c b/src/gui/bar.c
  static gboolean bar_is_notifications_btn ( GtkWidget *w )
  {
    GtkWidget *parent;
-@@ -1713,6 +2269,7 @@
+@@ -1713,6 +2373,7 @@
    BarPrivate *priv;
  
    priv = bar_get_instance_private(BAR(self));
@@ -574,7 +678,7 @@ diff --git a/src/gui/bar.c b/src/gui/bar.c
    bartooltip_hide_for_bar(self);
    if(priv->resize_active)
      bar_resize_finish(self, FALSE);
-@@ -1752,6 +2309,7 @@
+@@ -1752,6 +2413,7 @@
    BarPrivate *priv, *ppriv;
  
    priv = bar_get_instance_private(BAR(self));
@@ -582,7 +686,7 @@ diff --git a/src/gui/bar.c b/src/gui/bar.c
    bartooltip_hide_for_bar(self);
    bar_resize_cancel_sync(priv);
    bar_rect_detach_clock(priv);
-@@ -1799,6 +2357,7 @@
+@@ -1799,6 +2461,7 @@
    g_return_if_fail(IS_BAR(self));
    priv = bar_get_instance_private(BAR(self));
    GTK_WIDGET_CLASS(bar_parent_class)->style_updated(self);
@@ -590,7 +694,7 @@ diff --git a/src/gui/bar.c b/src/gui/bar.c
  
    if(priv->overrides & BAR_OVERRIDE_HALIGN)
      halign = priv->override_halign;
-@@ -1872,6 +2431,7 @@
+@@ -1872,6 +2535,7 @@
  static void bar_map ( GtkWidget *self )
  {
    GTK_WIDGET_CLASS(bar_parent_class)->map(self);
@@ -598,7 +702,7 @@ diff --git a/src/gui/bar.c b/src/gui/bar.c
    bar_style_updated(self);
    bar_update_resize_handle(self);
    bartooltip_attach_bar(self);
-@@ -2125,6 +2685,7 @@
+@@ -2125,6 +2789,7 @@
    GTK_WIDGET_CLASS(kclass)->key_press_event = bar_key_press_event;
    GTK_WIDGET_CLASS(kclass)->style_updated = bar_style_updated;
    GTK_WIDGET_CLASS(kclass)->map = bar_map;
@@ -606,7 +710,7 @@ diff --git a/src/gui/bar.c b/src/gui/bar.c
  
    G_OBJECT_CLASS(kclass)->get_property = bar_get_property;
    G_OBJECT_CLASS(kclass)->set_property = bar_set_property;
-@@ -2689,6 +3250,7 @@
+@@ -2689,6 +3354,7 @@
    gtk_layer_set_namespace(GTK_WINDOW(self), "sfwbar");
    gtk_widget_set_name(self, priv->name);
    css_add_class(self, "kanso-bar");
@@ -644,8 +748,42 @@ diff --git a/src/gui/bar.h b/src/gui/bar.h
  #endif
 diff --git a/src/gui/barmenu.c b/src/gui/barmenu.c
 --- a/src/gui/barmenu.c	2026-12-07 20:43:14.657006676 +0300
-+++ b/src/gui/barmenu.c	2026-12-07 20:52:44.570776621 +0300
-@@ -824,12 +824,13 @@
++++ b/src/gui/barmenu.c	2026-12-07 21:15:11.577276154 +0300
+@@ -218,17 +218,31 @@
+     const GdkRectangle *flipped_rect, const GdkRectangle *final_rect,
+     gboolean flipped_x, gboolean flipped_y, gpointer data )
+ {
+-  (void)menu;
++  GtkWidget *toplevel;
++  GdkWindow *top_win;
++
+   (void)flipped_rect;
+   (void)flipped_x;
+   (void)flipped_y;
+   (void)data;
+ 
+-  if(final_rect)
++  if(final_rect && final_rect->width > 0 && final_rect->height > 0)
+   {
+     barmenu_popup_rect = *final_rect;
+     barmenu_popup_rect_valid = TRUE;
+   }
++  else if(menu &&
++      (toplevel = gtk_widget_get_ancestor(GTK_WIDGET(menu), GTK_TYPE_WINDOW)) &&
++      (top_win = gtk_widget_get_window(toplevel)))
++  {
++    gdk_window_get_position(top_win, &barmenu_popup_rect.x,
++        &barmenu_popup_rect.y);
++    barmenu_popup_rect.width = MAX(1,
++        gtk_widget_get_allocated_width(GTK_WIDGET(menu)));
++    barmenu_popup_rect.height = MAX(1,
++        gtk_widget_get_allocated_height(GTK_WIDGET(menu)));
++    barmenu_popup_rect_valid = TRUE;
++  }
+ }
+ 
+ static GtkWidget *barmenu_get_or_create ( void )
+@@ -824,12 +838,13 @@
  static void barmenu_popup_internal ( GtkWidget *bar, GdkEvent *event,
      gint x, gint y, BarmenuMode mode )
  {
@@ -661,7 +799,7 @@ diff --git a/src/gui/barmenu.c b/src/gui/barmenu.c
    gboolean locked;
  
    if(!bar || !IS_BAR(bar))
-@@ -953,53 +954,33 @@
+@@ -953,53 +968,33 @@
      gtk_menu_shell_append(GTK_MENU_SHELL(menu), item);
    }
  

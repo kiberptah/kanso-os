@@ -1,0 +1,1 @@
+- **sfwbar (`1.0_beta17-1.54`):** Fall back to `gdk_window_get_position()` and the menu's allocated size (plus toplevel `configure-event` updates) when GTK3 on Wayland emits `GtkMenu::popped-up` with `final_rect == NULL`, ensuring the taskbar outline gap is cut accurately at the docked menu seam.

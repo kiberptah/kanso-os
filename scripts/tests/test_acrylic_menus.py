@@ -87,6 +87,8 @@ class AcrylicContextMenuTests(unittest.TestCase):
             "bar_dock_menu_bind",
             "bar_dock_menu_clear",
             "bar_dock_menu_compute_rect",
+            "bar_dock_menu_resolve_origin",
+            "gdk_window_get_position",
             "bar_draw",
             "kanso-outline-managed",
             "bar-docked-popup",
