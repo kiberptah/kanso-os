@@ -16,10 +16,10 @@ use gtk::glib;
 use gtk::prelude::*;
 use gtk::subclass::prelude::ObjectSubclassIsExt;
 use gtk::{
-    Align, Box as GtkBox, Button, CheckButton, ComboBox, Container, DrawingArea, Entry, IconSize,
-    Image, Label, ListBox, ListBoxRow, Menu, MenuButton, MenuItem, Orientation, PolicyType,
-    Popover, Range, Scale, ScrolledWindow, SearchEntry, SelectionMode, Separator, StateFlags,
-    Switch, TextView, ToggleButton, Viewport, Widget, Window as GtkWindow, WindowType,
+    Align, Box as GtkBox, Button, CheckButton, ComboBox, Container, DrawingArea, Entry, EventBox,
+    IconSize, Image, Label, ListBox, ListBoxRow, Menu, MenuButton, MenuItem, Orientation,
+    PolicyType, Popover, Range, Scale, ScrolledWindow, SearchEntry, SelectionMode, Separator,
+    StateFlags, Switch, TextView, ToggleButton, Viewport, Widget, Window as GtkWindow, WindowType,
 };
 use kanso_settings_core::acrylic::refocus_process_view_if_active;
 use std::cell::{Cell, RefCell};
@@ -896,12 +896,144 @@ fn rebuild_font_list_rows(list_box: &ListBox, items: &[String], selected_name: &
     }
 }
 
-/// A paired `GtkScale` + directly editable `GtkEntry` (+ optional unit suffix) whose
-/// slider ignores scroll-wheel and PageUp/PageDown events and stays synced with typed values.
+/// Uniform width for all `EditableSlider` horizontal scale tracks so every slider
+/// starts and ends on the exact same vertical column across every card and page.
+pub const SLIDER_TRACK_WIDTH: i32 = 196;
+
+/// Uniform outer width for all `EditableSlider` value fields (with or without an
+/// inline auto-rendered unit suffix such as `%`, `x`, `px`, `ms`, `/s`).
+pub const SLIDER_VALUE_FIELD_WIDTH: i32 = 88;
+
+/// A fixed-width numeric input field that auto-renders an optional non-editable unit
+/// suffix (`%`, `x`, `px`, `ms`, `/s`, `°`, …) *inside* the field frame on the right.
+///
+/// Because the outer frame always has the exact same fixed width regardless of whether
+/// a unit is present or how wide it is, sibling sliders and value fields stay strictly
+/// aligned down every card and page.
+#[derive(Clone)]
+pub struct NumericValueField {
+    pub root: EventBox,
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub frame: GtkBox,
+    pub entry: Entry,
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub unit_label: Option<Label>,
+}
+
+impl NumericValueField {
+    pub fn new(unit: Option<&str>, width_px: i32) -> Self {
+        let root = EventBox::new();
+        root.set_visible_window(false);
+        root.set_above_child(false);
+        root.set_hexpand(false);
+        root.set_valign(Align::Center);
+        root.add_events(
+            gdk::EventMask::BUTTON_PRESS_MASK
+                | gdk::EventMask::ENTER_NOTIFY_MASK
+                | gdk::EventMask::LEAVE_NOTIFY_MASK,
+        );
+        root.style_context().add_class("kanso-value-field-root");
+        disable_scroll_wheel(&root);
+
+        let frame = GtkBox::new(Orientation::Horizontal, 3);
+        frame.set_width_request(width_px);
+        frame.set_hexpand(false);
+        frame.set_valign(Align::Center);
+        frame.style_context().add_class("kanso-value-field");
+
+        let entry = Entry::new();
+        entry.set_has_frame(false);
+        entry.set_width_chars(1);
+        entry.set_max_width_chars(1);
+        entry.set_alignment(1.0);
+        entry.set_hexpand(true);
+        entry.set_valign(Align::Center);
+        entry.style_context().add_class("kanso-caption-strong");
+        entry.style_context().add_class("kanso-monospace");
+        entry.style_context().add_class("kanso-value-field-entry");
+        disable_scroll_wheel(&entry);
+
+        frame.pack_start(&entry, true, true, 0);
+
+        let unit_label = unit.map(str::trim).filter(|u| !u.is_empty()).map(|u| {
+            let lbl = Label::new(Some(u));
+            lbl.set_selectable(false);
+            lbl.set_can_focus(false);
+            lbl.set_halign(Align::End);
+            lbl.set_valign(Align::Center);
+            lbl.style_context().add_class("kanso-caption");
+            lbl.style_context().add_class("kanso-monospace");
+            lbl.style_context().add_class("kanso-value-unit");
+            frame.pack_end(&lbl, false, false, 0);
+            lbl
+        });
+
+        root.add(&frame);
+
+        // Mirror focus ring onto the outer frame box whenever the inner entry is focused.
+        {
+            let frame_ref = frame.clone();
+            entry.connect_has_focus_notify(move |e| {
+                let ctx = frame_ref.style_context();
+                if e.has_focus() {
+                    ctx.add_class("kanso-value-field-focused");
+                } else {
+                    ctx.remove_class("kanso-value-field-focused");
+                }
+            });
+        }
+
+        // Mirror disabled appearance onto the outer frame + inline unit suffix.
+        {
+            let frame_ref = frame.clone();
+            let unit_ref = unit_label.clone();
+            entry.connect_sensitive_notify(move |e| {
+                let sensitive = e.is_sensitive();
+                let ctx = frame_ref.style_context();
+                if sensitive {
+                    ctx.remove_class("kanso-value-field-disabled");
+                } else {
+                    ctx.add_class("kanso-value-field-disabled");
+                }
+                if let Some(lbl) = &unit_ref {
+                    lbl.set_sensitive(sensitive);
+                }
+            });
+        }
+
+        // Clicking on the non-editable unit suffix or inner padding focuses the numeric entry.
+        {
+            let entry_ref = entry.clone();
+            root.connect_button_press_event(move |_, ev| {
+                if ev.button() == 1 && entry_ref.is_sensitive() {
+                    if !entry_ref.has_focus() {
+                        entry_ref.grab_focus();
+                    }
+                    entry_ref.set_position(-1);
+                    return glib::Propagation::Stop;
+                }
+                glib::Propagation::Proceed
+            });
+        }
+
+        Self {
+            root,
+            frame,
+            entry,
+            unit_label,
+        }
+    }
+}
+
+/// A paired `GtkScale` + directly editable `NumericValueField` (with optional inline
+/// non-editable unit suffix) whose slider ignores scroll-wheel and PageUp/PageDown
+/// events and stays synced with typed values.
 #[derive(Clone)]
 pub struct EditableSlider {
     pub scale: Scale,
     pub entry: Entry,
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub value_field: NumericValueField,
     pub min: f64,
     pub max: f64,
     pub display_scale: f64,
@@ -928,7 +1060,9 @@ impl EditableSlider {
 
         let scale = Scale::with_range(Orientation::Horizontal, min, max, step);
         scale.set_draw_value(false);
-        scale.set_width_request(195);
+        scale.set_width_request(SLIDER_TRACK_WIDTH);
+        scale.set_hexpand(false);
+        scale.set_valign(Align::Center);
         let clamped = initial.clamp(min, max);
         scale.set_value(clamped);
         disable_scroll_wheel(&scale);
@@ -947,18 +1081,13 @@ impl EditableSlider {
             glib::Propagation::Proceed
         });
 
-        let entry = Entry::new();
-        entry.set_width_chars(6);
-        entry.set_max_width_chars(8);
-        entry.set_alignment(1.0);
-        entry.style_context().add_class("kanso-caption-strong");
-        entry.style_context().add_class("kanso-monospace");
-        entry.style_context().add_class("kanso-value-entry");
-        disable_scroll_wheel(&entry);
+        let value_field = NumericValueField::new(unit, SLIDER_VALUE_FIELD_WIDTH);
+        let entry = value_field.entry.clone();
 
         let slider = Self {
             scale: scale.clone(),
             entry: entry.clone(),
+            value_field: value_field.clone(),
             min,
             max,
             display_scale,
@@ -969,14 +1098,7 @@ impl EditableSlider {
         entry.set_text(&slider.format_display(clamped));
 
         ctrl.pack_start(&scale, false, false, 0);
-        ctrl.pack_start(&entry, false, false, 0);
-        if let Some(u) = unit {
-            let unit_lbl = Label::new(Some(u));
-            unit_lbl.set_halign(Align::Start);
-            unit_lbl.style_context().add_class("kanso-micro");
-            unit_lbl.style_context().add_class("kanso-unit-label");
-            ctrl.pack_start(&unit_lbl, false, false, 0);
-        }
+        ctrl.pack_start(&value_field.root, false, false, 0);
         card.pack_start(&row, false, false, 0);
         slider
     }
@@ -1176,7 +1298,7 @@ pub fn format_numeric_value(internal_val: f64, display_scale: f64, decimals: usi
 
 pub fn parse_numeric_input(raw: &str, min: f64, max: f64, display_scale: f64) -> Option<f64> {
     let mut s = raw.trim();
-    for suffix in ["px", "ms", "/s", "%", "x", "X"] {
+    for suffix in ["px", "ms", "/s", "%", "x", "X", "°"] {
         if let Some(stripped) = s.strip_suffix(suffix) {
             s = stripped.trim();
             break;
@@ -1600,6 +1722,16 @@ fn attach_highlight_widget_tree(group: &Rc<HighlightGroup>, widget: &Widget) {
         return;
     }
 
+    if widget.is::<EventBox>() && widget.style_context().has_class("kanso-value-field-root") {
+        attach_highlight_control(group, widget);
+        if let Some(container) = widget.downcast_ref::<Container>() {
+            for child in container.children() {
+                attach_highlight_widget_tree(group, &child);
+            }
+        }
+        return;
+    }
+
     if let Some(container) = widget.downcast_ref::<Container>() {
         let ptr = widget.as_ptr() as usize;
         if !group.claim_widget_ptr(ptr) {
@@ -1951,6 +2083,7 @@ pub(crate) mod tests {
         assert!((parse_numeric_input("1.5x", 0.1, 5.0, 1.0).unwrap() - 1.5).abs() < 1e-9);
         assert!((parse_numeric_input("14 px", 0.0, 24.0, 1.0).unwrap() - 14.0).abs() < 1e-9);
         assert!((parse_numeric_input("82%", 0.35, 1.00, 100.0).unwrap() - 0.82).abs() < 1e-9);
+        assert!((parse_numeric_input("180°", 0.0, 360.0, 1.0).unwrap() - 180.0).abs() < 1e-9);
         assert!((parse_numeric_input("200", 0.35, 1.00, 100.0).unwrap() - 1.00).abs() < 1e-9);
         assert!(parse_numeric_input("not-a-number", 0.0, 1.0, 1.0).is_none());
     }
@@ -2061,5 +2194,141 @@ pub(crate) mod tests {
         assert!(!title_lbl
             .style_context()
             .has_class(SETTING_TITLE_ACTIVE_CLASS));
+    }
+
+    /// Invoked from the single GTK main-thread test in `window::tests` to verify that
+    /// every `EditableSlider` aligns its track and inline-unit value field identically
+    /// across unitless and unit-bearing rows regardless of title/description length.
+    pub(crate) fn assert_editable_sliders_align_with_inline_units() {
+        let card = make_card("Alignment Probe", None);
+        let pct = EditableSlider::add_row(
+            &card,
+            "Unfocused Window Opacity",
+            "",
+            0.40,
+            1.00,
+            0.01,
+            1.00,
+            100.0,
+            0,
+            Some("%"),
+        );
+        let unitless = EditableSlider::add_row(
+            &card,
+            "Blur Iterations",
+            "Number of Kawase passes (0 disables blur; higher = more GPU work & wider repaints).",
+            0.0,
+            6.0,
+            1.0,
+            3.0,
+            1.0,
+            0,
+            None,
+        );
+        let mult = EditableSlider::add_row(
+            &card,
+            "Blur Degrade Factor",
+            "Internal blur downsampling (higher = faster GPU performance; noise stays crisp 1:1).",
+            1.0,
+            6.0,
+            1.0,
+            3.0,
+            1.0,
+            0,
+            Some("x"),
+        );
+        let ms = EditableSlider::add_row(
+            &card,
+            "Auto-Hide Delay",
+            "Delay before hiding when pointer leaves (0 ms keeps taskbar always visible).",
+            0.0,
+            5000.0,
+            100.0,
+            5000.0,
+            1.0,
+            0,
+            Some("ms"),
+        );
+        let rate = EditableSlider::add_row(
+            &card,
+            "Key Repeat Rate",
+            "Characters per second once repeating starts.",
+            10.0,
+            100.0,
+            5.0,
+            40.0,
+            1.0,
+            0,
+            Some("/s"),
+        );
+
+        // Verify units live strictly inside the value field frame and are non-editable.
+        assert_eq!(pct.entry.text().as_str(), "100");
+        assert_eq!(unitless.entry.text().as_str(), "3");
+        assert_eq!(mult.entry.text().as_str(), "3");
+        assert_eq!(ms.entry.text().as_str(), "5000");
+        assert_eq!(rate.entry.text().as_str(), "40");
+
+        assert!(unitless.value_field.unit_label.is_none());
+        for (slider, expected_unit) in [(&pct, "%"), (&mult, "x"), (&ms, "ms"), (&rate, "/s")] {
+            let lbl = slider
+                .value_field
+                .unit_label
+                .as_ref()
+                .expect("unit label should exist inside value field");
+            assert_eq!(lbl.text().as_str(), expected_unit);
+            assert!(!lbl.is_selectable());
+            assert!(!lbl.can_focus());
+            assert_eq!(
+                lbl.parent().as_ref().map(|p| p.as_ptr()),
+                Some(slider.value_field.frame.upcast_ref::<Widget>().as_ptr()),
+                "unit label must be packed inside the value field frame, not outside it"
+            );
+        }
+
+        // Allocate the card at both standard (640px) and narrow (520px) widths and verify
+        // every slider track and every value box aligns to the exact same x and width.
+        card.show_all();
+        let sliders = [&pct, &unitless, &mult, &ms, &rate];
+        for card_w in [MAX_PAGE_CONTENT_WIDTH, 520] {
+            let (_min_h, nat_h) = card.preferred_height_for_width(card_w);
+            card.size_allocate(&gtk::Allocation::new(0, 0, card_w, nat_h.max(400)));
+
+            let ref_scale = sliders[0].scale.allocation();
+            let ref_frame = sliders[0].value_field.frame.allocation();
+            assert_eq!(ref_scale.width(), SLIDER_TRACK_WIDTH);
+            assert_eq!(ref_frame.width(), SLIDER_VALUE_FIELD_WIDTH);
+
+            for s in &sliders[1..] {
+                let sc = s.scale.allocation();
+                let fr = s.value_field.frame.allocation();
+                assert_eq!(
+                    (sc.x(), sc.width()),
+                    (ref_scale.x(), ref_scale.width()),
+                    "slider tracks must align identically across rows at width {card_w}"
+                );
+                assert_eq!(
+                    (fr.x(), fr.width()),
+                    (ref_frame.x(), ref_frame.width()),
+                    "value fields must align identically across rows at width {card_w}"
+                );
+            }
+        }
+
+        // Sensitivity on entry mirrors onto the outer value field frame and inline unit label.
+        pct.entry.set_sensitive(false);
+        assert!(pct
+            .value_field
+            .frame
+            .style_context()
+            .has_class("kanso-value-field-disabled"));
+        assert!(!pct.value_field.unit_label.as_ref().unwrap().is_sensitive());
+        pct.entry.set_sensitive(true);
+        assert!(!pct
+            .value_field
+            .frame
+            .style_context()
+            .has_class("kanso-value-field-disabled"));
+        assert!(pct.value_field.unit_label.as_ref().unwrap().is_sensitive());
     }
 }

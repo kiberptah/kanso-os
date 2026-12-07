@@ -1452,5 +1452,6 @@ mod tests {
         assert_eq!(narrow_alloc.x(), 24);
 
         crate::pages::tests::assert_make_setting_row_highlights_label_for_pack_start_controls();
+        crate::pages::tests::assert_editable_sliders_align_with_inline_units();
     }
 }

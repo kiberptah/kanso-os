@@ -1,6 +1,6 @@
 use crate::pages::{
     bind_setting_label_highlight, bind_setting_label_highlights, disable_scroll_wheel,
-    preserve_page_scroll_across_popover,
+    preserve_page_scroll_across_popover, NumericValueField,
 };
 use gtk::cairo::{Context, LinearGradient, RadialGradient};
 use gtk::gdk::EventMask;
@@ -20,6 +20,7 @@ pub const ACCENT_CIRCLE_SIZE: i32 = 26;
 const CANVAS_W: i32 = 272;
 const CANVAS_H: i32 = 156;
 const SLIDER_PAD: f64 = 8.0;
+const COLOR_CHANNEL_FIELD_WIDTH: i32 = 64;
 
 type ColorCallback = Rc<dyn Fn(RgbaColor, bool)>;
 type BoolCallback = Rc<dyn Fn(bool)>;
@@ -952,31 +953,16 @@ fn make_channel_row(
     bar.set_hexpand(true);
     bar.set_valign(Align::Center);
 
-    let entry = Entry::new();
-    entry.set_width_chars(4);
-    entry.set_max_width_chars(4);
-    entry.set_max_length(4);
-    entry.set_alignment(1.0);
-    entry.style_context().add_class("kanso-caption-strong");
-    entry.style_context().add_class("kanso-monospace");
-    entry.style_context().add_class("kanso-value-entry");
-    entry.set_valign(Align::Center);
+    let unit_opt = if unit.is_empty() { None } else { Some(unit) };
+    let value_field = NumericValueField::new(unit_opt, COLOR_CHANNEL_FIELD_WIDTH);
+    value_field.entry.set_max_length(4);
 
     row.pack_start(&lbl, false, false, 0);
     row.pack_start(&bar, true, true, 0);
-    row.pack_start(&entry, false, false, 0);
-    bind_setting_label_highlights(&lbl, &[bar.upcast_ref(), entry.upcast_ref()]);
+    row.pack_start(&value_field.root, false, false, 0);
+    bind_setting_label_highlights(&lbl, &[bar.upcast_ref(), value_field.root.upcast_ref()]);
 
-    if !unit.is_empty() {
-        let unit_lbl = Label::new(Some(unit));
-        unit_lbl.style_context().add_class("kanso-micro");
-        unit_lbl.style_context().add_class("kanso-unit-label");
-        unit_lbl.set_xalign(0.0);
-        unit_lbl.set_valign(Align::Center);
-        row.pack_start(&unit_lbl, false, false, 0);
-    }
-
-    (row, bar, entry)
+    (row, bar, value_field.entry)
 }
 
 fn scope_subtitle(mode: ThemeMode, same_for_both: bool) -> &'static str {

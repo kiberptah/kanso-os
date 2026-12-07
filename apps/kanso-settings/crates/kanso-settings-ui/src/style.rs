@@ -146,9 +146,44 @@ entry.kanso-value-entry:focus {
     border-color: @kanso_accent;
 }
 
-.kanso-unit-label {
+.kanso-value-field {
+    background-color: @kanso_hover;
+    border: 1px solid @kanso_border;
+    border-radius: 6px;
+    padding: 0 7px 0 6px;
+    min-height: 28px;
+}
+
+.kanso-value-field.kanso-value-field-focused {
+    border-color: @kanso_accent;
+}
+
+.kanso-value-field.kanso-value-field-disabled {
+    opacity: 0.55;
+}
+
+entry.kanso-value-field-entry,
+entry.kanso-value-field-entry:focus,
+entry.kanso-value-field-entry:hover,
+entry.kanso-value-field-entry:disabled {
+    color: @kanso_fg;
+    background-color: transparent;
+    background-image: none;
+    border: none;
+    border-radius: 0;
+    box-shadow: none;
+    outline: none;
+    outline-width: 0;
+    padding: 3px 0;
+    margin: 0;
+    min-height: 22px;
+    min-width: 0;
+}
+
+.kanso-value-unit {
     color: @kanso_fg_muted;
-    min-width: 18px;
+    padding: 0;
+    margin: 0;
 }
 
 button.kanso-btn-primary {
