@@ -111,7 +111,7 @@ enum Command {
     },
     /// Open an interactive Acrylic dialog preview locally
     Demo {
-        /// Preview mode: install | installed | update | repo | uninstall | error
+        /// Preview mode: inspecting | install | installed | update | repo | uninstall | error
         #[arg(long, default_value = "install")]
         mode: String,
     },

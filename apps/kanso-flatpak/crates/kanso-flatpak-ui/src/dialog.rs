@@ -11,13 +11,14 @@
 use crate::style::install_css;
 use gtk::cairo::{Context as CairoContext, FillRule};
 use gtk::gdk::keys::constants as keys;
+use gtk::gdk::prelude::GdkContextExt;
 use gtk::gdk_pixbuf::Pixbuf;
 use gtk::glib::{self, ControlFlow, Propagation};
 use gtk::pango::{EllipsizeMode, WrapMode};
 use gtk::prelude::*;
 use gtk::{
-    Align, Box as GtkBox, Button, CheckButton, Expander, HeaderBar, IconSize, Image, Label,
-    Orientation, PolicyType, ProgressBar, ReliefStyle, ScrolledWindow, ShadowType, TextView,
+    Align, Box as GtkBox, Button, CheckButton, DrawingArea, Expander, HeaderBar, IconSize, Image,
+    Label, Orientation, PolicyType, ProgressBar, ReliefStyle, ScrolledWindow, ShadowType, TextView,
     Viewport, Window, WindowPosition, WindowType,
 };
 use kanso_flatpak_core::format::{format_bytes, LoadedIcon};
@@ -46,6 +47,10 @@ const OUTER_MARGIN_H: i32 = 22;
 const OUTER_SPACING: i32 = 14;
 const ACTION_ROW_MARGIN_TOP: i32 = 4;
 const MORPH_DURATION_MS: f64 = 240.0;
+/// Full revolution period (seconds) for the inspection `view-refresh-symbolic` (`arrow_sync`) spinner.
+/// Driven by `add_tick_callback` using `GdkFrameClock::frame_time()` so angular velocity stays
+/// identical on 60 Hz, 120 Hz, 144 Hz, and 240 Hz monitors.
+const SYNC_SPIN_PERIOD_SECS: f64 = 1.25;
 
 enum WorkerMessage {
     Progress(ProgressUpdate),
@@ -249,12 +254,12 @@ impl UnifiedDialogShell {
         }
     }
 
-    fn set_icon(&self, img: Image) {
+    fn set_icon<W: IsA<gtk::Widget>>(&self, widget: W) {
         clear_box(&self.icon_slot);
-        img.set_halign(Align::Center);
-        img.set_valign(Align::Center);
-        self.icon_slot.pack_start(&img, true, true, 0);
-        img.show();
+        widget.set_halign(Align::Center);
+        widget.set_valign(Align::Center);
+        self.icon_slot.pack_start(&widget, true, true, 0);
+        widget.show();
     }
 
     fn set_title_text(&self, text: &str) {
@@ -510,19 +515,10 @@ pub fn show_open_flow(paths: &KansoFlatpakPaths, raw_input: &str) -> Result<bool
     let active_cancel: ActiveCancelSlot = Rc::new(RefCell::new(None));
     let succeeded = Rc::new(Cell::new(false));
 
-    // Populate frame 1 immediately with zero-network inferred title/icon/subtitle
+    // Populate frame 1 immediately with zero-network inferred title/subtitle and always show the
+    // VSync-driven rotating `arrow_sync` (`view-refresh-symbolic`) icon while inspecting.
     let hint = initial_hint_for_input(paths, raw_input);
-    let fallback_icon = if hint.is_repo {
-        "folder-remote-symbolic"
-    } else {
-        "software-update-available-symbolic"
-    };
-    shell.set_icon(build_icon_widget(
-        hint.icon.as_ref(),
-        hint.app_id.as_deref(),
-        72,
-        fallback_icon,
-    ));
+    shell.set_icon(build_rotating_sync_icon(72));
     shell.set_title_text(&hint.title);
     shell.set_subtitle(Some(&hint.subtitle));
     shell.set_trust_row(None, None);
@@ -636,7 +632,6 @@ fn show_uninstall_dialog_for_app(
     let icon_path = paths.find_exported_icon(&app.app_id);
     shell.set_icon(build_icon_for_installed(
         icon_path.as_deref(),
-        &app.app_id,
         44,
         "edit-delete-symbolic",
     ));
@@ -872,6 +867,46 @@ pub fn show_demo_dialog(paths: &KansoFlatpakPaths, mode: &str) -> Result<(), Str
             let _ = show_uninstall_dialog_for_app(paths, chrome, fake, true)?;
             Ok(())
         }
+        "inspecting" => {
+            let pivot = WayfireCenterPivot::start_for_current_process("kanso-flatpak");
+            let shell = UnifiedDialogShell::new("Flatpak Installer", 500, 72, false, chrome, pivot);
+            let cancel_ref: ActiveCancelSlot = Rc::new(RefCell::new(None));
+
+            shell.set_icon(build_rotating_sync_icon(72));
+            shell.set_title_text("Discord");
+            shell.set_subtitle(Some("Fetching details from Flathub…"));
+            shell.set_trust_row(None, None);
+            shell.set_meta(None, Some("com.discordapp.Discord.flatpakref  ·  Flathub"));
+
+            let loading_bar = ProgressBar::new();
+            loading_bar
+                .style_context()
+                .add_class("kanso-flatpak-progress");
+            loading_bar.set_pulse_step(0.18);
+            shell.body_box.pack_start(&loading_bar, false, false, 0);
+
+            let cancel_btn = Button::with_label("Cancel");
+            cancel_btn
+                .style_context()
+                .add_class("kanso-flatpak-secondary");
+            {
+                let win = shell.window.clone();
+                cancel_btn.connect_clicked(move |_| win.close());
+            }
+            shell.action_row.pack_start(&cancel_btn, false, false, 0);
+
+            attach_window_lifecycle(&shell.window, &cancel_ref);
+            shell.window.show_all();
+            shell.snap_initial_size();
+            shell.window.present();
+
+            glib::timeout_add_local(Duration::from_millis(75), move || {
+                loading_bar.pulse();
+                ControlFlow::Continue
+            });
+            gtk::main();
+            Ok(())
+        }
         "error" => {
             show_error_dialog(
                 paths,
@@ -963,7 +998,6 @@ fn populate_app_confirm_state(
 
     shell.set_icon(build_icon_widget(
         app.icon.as_ref(),
-        Some(&app.app_id),
         72,
         "software-update-available-symbolic",
     ));
@@ -1256,7 +1290,6 @@ fn populate_repo_confirm_state(
     shell.reset_scroll();
     shell.set_icon(build_icon_widget(
         repo.icon.as_ref(),
-        None,
         72,
         "folder-remote-symbolic",
     ));
@@ -2178,12 +2211,102 @@ fn trace_top_rounded_rect(cr: &CairoContext, x: f64, y: f64, w: f64, h: f64, r: 
     cr.close_path();
 }
 
-fn build_icon_widget(
-    loaded: Option<&LoadedIcon>,
-    theme_app_id: Option<&str>,
-    size_px: i32,
-    fallback_symbolic: &str,
-) -> Image {
+/// Builds a VSync-driven (`GdkFrameClock`) clockwise-rotating `view-refresh-symbolic`
+/// (`arrow_sync.svg`) widget tinted with `@kanso_accent`. Angular speed (`SYNC_SPIN_PERIOD_SECS`)
+/// is strictly time-based so rotation feels identical at 60 Hz, 120 Hz, 144 Hz, and 240 Hz.
+fn build_rotating_sync_icon(size_px: i32) -> DrawingArea {
+    let area = DrawingArea::new();
+    area.set_size_request(size_px, size_px);
+    area.set_can_focus(false);
+    area.set_halign(Align::Center);
+    area.set_valign(Align::Center);
+
+    let glyph_px = ((size_px * 2 / 3) & !1).max(24);
+    let angle = Rc::new(Cell::new(0.0_f64));
+    let cached_pb: Rc<RefCell<Option<(i32, Pixbuf)>>> = Rc::new(RefCell::new(None));
+
+    {
+        let angle_draw = Rc::clone(&angle);
+        let cache = Rc::clone(&cached_pb);
+        area.connect_draw(move |widget, cr| {
+            let scale = widget.scale_factor().max(1);
+            let mut cache_ref = cache.borrow_mut();
+            let needs_reload = cache_ref.as_ref().is_none_or(|(s, _)| *s != scale);
+            if needs_reload {
+                *cache_ref =
+                    load_tinted_symbolic_pixbuf(widget, "view-refresh-symbolic", glyph_px, scale)
+                        .map(|pb| (scale, pb));
+            }
+            let Some((_, ref pb)) = *cache_ref else {
+                return Propagation::Proceed;
+            };
+
+            let w = widget.allocated_width() as f64;
+            let h = widget.allocated_height() as f64;
+            let _ = cr.save();
+            cr.translate(w * 0.5, h * 0.5);
+            cr.rotate(angle_draw.get());
+            cr.scale(1.0 / scale as f64, 1.0 / scale as f64);
+            cr.set_source_pixbuf(pb, -(pb.width() as f64) * 0.5, -(pb.height() as f64) * 0.5);
+            let _ = cr.paint();
+            let _ = cr.restore();
+            Propagation::Proceed
+        });
+    }
+
+    let start_us: Rc<Cell<Option<i64>>> = Rc::new(Cell::new(None));
+    let angle_tick = Rc::clone(&angle);
+    area.add_tick_callback(move |widget, frame_clock| {
+        if widget.parent().is_none() {
+            return ControlFlow::Break;
+        }
+        let now_us = frame_clock.frame_time();
+        let origin = match start_us.get() {
+            Some(s) => s,
+            None => {
+                start_us.set(Some(now_us));
+                now_us
+            }
+        };
+        let elapsed_secs = ((now_us - origin).max(0) as f64) / 1_000_000.0;
+        let theta = ((elapsed_secs / SYNC_SPIN_PERIOD_SECS) * 2.0 * PI) % (2.0 * PI);
+        angle_tick.set(theta);
+        widget.queue_draw();
+        ControlFlow::Continue
+    });
+
+    area
+}
+
+fn load_tinted_symbolic_pixbuf(
+    widget: &DrawingArea,
+    icon_name: &str,
+    glyph_px: i32,
+    scale: i32,
+) -> Option<Pixbuf> {
+    let theme = gtk::IconTheme::default()?;
+    let info = theme.lookup_icon_for_scale(
+        icon_name,
+        glyph_px,
+        scale,
+        gtk::IconLookupFlags::FORCE_SYMBOLIC | gtk::IconLookupFlags::FORCE_SIZE,
+    )?;
+    let accent = widget
+        .style_context()
+        .lookup_color("kanso_accent")
+        .unwrap_or_else(|| {
+            gtk::gdk::RGBA::new(
+                0x35 as f64 / 255.0,
+                0x84 as f64 / 255.0,
+                0xe4 as f64 / 255.0,
+                1.0,
+            )
+        });
+    let (pb, _) = info.load_symbolic(&accent, None, None, None).ok()?;
+    Some(pb)
+}
+
+fn build_icon_widget(loaded: Option<&LoadedIcon>, size_px: i32, fallback_symbolic: &str) -> Image {
     if let Some(icon) = loaded {
         if let Ok(mut tmp) = Builder::new()
             .prefix("kanso-flatpak-preview-")
@@ -2197,22 +2320,11 @@ fn build_icon_widget(
             }
         }
     }
-    if let Some(id) = theme_app_id {
-        if let Some(theme) = gtk::IconTheme::default() {
-            if theme.has_icon(id) {
-                if let Ok(Some(pb)) = theme.load_icon(id, size_px, gtk::IconLookupFlags::FORCE_SIZE)
-                {
-                    return Image::from_pixbuf(Some(&pb));
-                }
-            }
-        }
-    }
     fallback_symbolic_image(fallback_symbolic, size_px)
 }
 
 fn build_icon_for_installed(
     exported_path: Option<&std::path::Path>,
-    app_id: &str,
     size_px: i32,
     fallback_symbolic: &str,
 ) -> Image {
@@ -2221,7 +2333,7 @@ fn build_icon_for_installed(
             return Image::from_pixbuf(Some(&pb));
         }
     }
-    build_icon_widget(None, Some(app_id), size_px, fallback_symbolic)
+    fallback_symbolic_image(fallback_symbolic, size_px)
 }
 
 fn fallback_symbolic_image(name: &str, size_px: i32) -> Image {

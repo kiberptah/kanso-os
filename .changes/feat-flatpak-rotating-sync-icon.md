@@ -1,0 +1,1 @@
+- **kanso-flatpak:** Always show a VSync-driven (`GdkFrameClock`), rate-independent clockwise-rotating Fluent `view-refresh-symbolic` (`arrow_sync`) icon during inspection (`1.25s`/rev), and never fall back to desktop theme icons for app artwork (avoiding icon mismatch between inspection and confirmation).
