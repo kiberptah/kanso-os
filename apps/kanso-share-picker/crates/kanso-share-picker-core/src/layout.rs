@@ -49,6 +49,19 @@ pub fn screen_capture_interval_ms(monitor_count: usize) -> u32 {
     (1000u32.saturating_mul(count) / 60).clamp(16, 1000)
 }
 
+/// Target frame interval (ms) for live window previews:
+/// `min(120, display_refresh_hz) / visible_window_count` FPS, with a 4 FPS (`250 ms`) floor.
+pub fn window_capture_interval_ms(visible_window_count: usize, display_refresh_mhz: i32) -> u32 {
+    let count = visible_window_count.max(1) as u32;
+    let refresh_hz = if display_refresh_mhz >= 1000 {
+        ((display_refresh_mhz + 500) / 1000).clamp(30, 360) as u32
+    } else {
+        60
+    };
+    let budget_fps = 120u32.min(refresh_hz);
+    (1000u32.saturating_mul(count) / budget_fps).clamp(8, 250)
+}
+
 /// Computes a locked outer dialog size (`dialog_width`, `body_height`) and harmonious
 /// per-tab card metrics for both `Screens` and `Windows` across any display/window counts.
 pub fn compute_session_layout(
@@ -458,5 +471,24 @@ mod tests {
         assert_eq!(screen_capture_interval_ms(3), 50); // 20 FPS
         assert_eq!(screen_capture_interval_ms(4), 66); // 15 FPS
         assert_eq!(screen_capture_interval_ms(6), 100); // 10 FPS
+    }
+
+    #[test]
+    fn window_capture_interval_starts_at_120_capped_to_display_refresh() {
+        // 144 Hz display caps budget at 120 FPS
+        assert_eq!(window_capture_interval_ms(1, 144_000), 8); // 120 FPS
+        assert_eq!(window_capture_interval_ms(2, 144_000), 16); // 60 FPS
+        assert_eq!(window_capture_interval_ms(4, 144_000), 33); // 30 FPS
+        assert_eq!(window_capture_interval_ms(10, 144_000), 83); // 12 FPS
+        assert_eq!(window_capture_interval_ms(40, 144_000), 250); // 4 FPS floor
+
+        // 60 Hz display caps budget at 60 FPS
+        assert_eq!(window_capture_interval_ms(1, 60_000), 16); // 60 FPS
+        assert_eq!(window_capture_interval_ms(2, 60_000), 33); // 30 FPS
+        assert_eq!(window_capture_interval_ms(4, 60_000), 66); // 15 FPS
+        assert_eq!(window_capture_interval_ms(20, 60_000), 250); // 4 FPS floor
+
+        // Unknown refresh falls back to 60 Hz
+        assert_eq!(window_capture_interval_ms(1, 0), 16);
     }
 }

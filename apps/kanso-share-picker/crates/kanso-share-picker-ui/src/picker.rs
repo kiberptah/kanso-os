@@ -28,7 +28,8 @@ use gtk::{
 use kanso_share_picker_core::icon::DesktopAppIndex;
 use kanso_share_picker_core::layout::{
     compute_arrangement_rects, compute_session_layout, hit_test_arrangement,
-    screen_capture_interval_ms, ArrangementRect, PickerSessionLayout, TabGridMetrics,
+    screen_capture_interval_ms, window_capture_interval_ms, ArrangementRect, PickerSessionLayout,
+    TabGridMetrics,
 };
 use kanso_share_picker_core::paths::{KansoSharePickerPaths, ThemeMode};
 use kanso_share_picker_core::protocol::{
@@ -136,6 +137,7 @@ struct PickerUi {
     state: PickerState,
     layout: PickerSessionLayout,
     theme_mode: ThemeMode,
+    display_refresh_mhz: i32,
     app_index: DesktopAppIndex,
     icon_cache: IconCache,
     frame_registry: Rc<FrameRegistry>,
@@ -226,6 +228,12 @@ pub fn run_picker(
     }
 
     let (monitor_w, monitor_h) = active_monitor_workarea();
+    let display_refresh_mhz = live_outputs
+        .iter()
+        .map(|o| o.refresh_mhz)
+        .max()
+        .filter(|&mhz| mhz >= 1000)
+        .unwrap_or(60_000);
     let confirmed_line: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(None));
 
     let ui = PickerUi::new(
@@ -233,6 +241,7 @@ pub fn run_picker(
         theme_mode,
         monitor_w,
         monitor_h,
+        display_refresh_mhz,
         app_index,
         Rc::clone(&frame_registry),
         Rc::clone(&confirmed_line),
@@ -275,11 +284,13 @@ pub fn run_picker(
 }
 
 impl PickerUi {
+    #[allow(clippy::too_many_arguments)]
     fn new(
         sources: ParsedSources,
         theme_mode: ThemeMode,
         monitor_w: i32,
         monitor_h: i32,
+        display_refresh_mhz: i32,
         app_index: DesktopAppIndex,
         frame_registry: Rc<FrameRegistry>,
         confirmed_line: Rc<RefCell<Option<String>>>,
@@ -631,6 +642,7 @@ impl PickerUi {
             state,
             layout,
             theme_mode,
+            display_refresh_mhz,
             app_index,
             icon_cache: IconCache::default(),
             frame_registry,
@@ -988,6 +1000,8 @@ impl PickerUi {
                 let cap_w = self.layout.windows.preview_width * scale_factor;
                 let cap_h = self.layout.windows.preview_height * scale_factor;
                 let visible = self.state.visible_window_ids();
+                let interval_ms =
+                    window_capture_interval_ms(visible.len(), self.display_refresh_mhz);
                 for sid in visible {
                     if let Some(win) = self.state.sources.windows.iter().find(|w| w.id == sid) {
                         capture::start_window_capture(
@@ -996,7 +1010,7 @@ impl PickerUi {
                             &win.title,
                             cap_w,
                             cap_h,
-                            140,
+                            interval_ms,
                         );
                     }
                 }

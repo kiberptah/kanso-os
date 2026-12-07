@@ -633,9 +633,9 @@ static cairo_surface_t *ksp_make_thumbnail(ksp_capture_session_t *session) {
 
             uint64_t sum0 = 0, sum1 = 0, sum2 = 0, sum3 = 0;
             uint64_t count = 0;
-            /* Stride sampling on large monitor captures keeps 60/N FPS lightweight on 1080p/4K. */
-            uint32_t step_y = (session->is_monitor && (sy1 - sy0) > 2u) ? ((sy1 - sy0) / 2u) : 1u;
-            uint32_t step_x = (session->is_monitor && (sx1 - sx0) > 2u) ? ((sx1 - sx0) / 2u) : 1u;
+            /* Stride sampling on large buffers keeps high-FPS screen/window previews lightweight. */
+            uint32_t step_y = ((sy1 - sy0) > 2u) ? ((sy1 - sy0) / 2u) : 1u;
+            uint32_t step_x = ((sx1 - sx0) > 2u) ? ((sx1 - sx0) / 2u) : 1u;
 
             for (uint32_t py = sy0; py < sy1; py += step_y) {
                 const uint8_t *srow = src + (size_t)py * (size_t)bw * 4u;

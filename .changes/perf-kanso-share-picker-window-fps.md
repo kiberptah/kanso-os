@@ -1,0 +1,1 @@
+- Scaled `kanso-share-picker` live window preview framerate dynamically as `min(120, display_refresh_hz) / visible_window_count` FPS (with a 4 FPS floor) and extended strided box-filter downscaling to large window buffers so single/few-window and filtered previews stay smooth with low CPU usage.
