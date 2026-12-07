@@ -1,0 +1,1 @@
+- Remove hover tooltip text from the taskbar volume widget and replace it with a compact, click-through gtk-layer-shell volume percentage OSD (`50%`) that protrudes seamlessly from the taskbar border (with a matching Cairo border outline gap) when scrolling the mousewheel over the volume button.
