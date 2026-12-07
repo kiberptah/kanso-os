@@ -401,8 +401,8 @@ class TestKansoThemeToggle(unittest.TestCase):
             )
             self.assertEqual(proc.returncode, 0, proc.stderr)
             for mode, expected_fill, expected_inherits in (
-                ("Dark", 'fill="#ececec"', "Fluent-dark,hicolor"),
-                ("Light", 'fill="#212121"', "Fluent-light,hicolor"),
+                ("Dark", 'fill="#ececec"', "Papirus-Dark,hicolor"),
+                ("Light", 'fill="#212121"', "Papirus-Light,hicolor"),
             ):
                 theme_dir = out_dir / f"Kanso-Fluent-{mode}"
                 index_file = theme_dir / "index.theme"

@@ -116,7 +116,7 @@ brightnessctl
 
 # === Theming, Fonts & Visual Consistency ===
 adw-gtk-theme
-fluent-icon-theme
+papirus-icon-theme
 phinger-cursors
 ttf-plus-jakarta-sans
 ttf-google-sans

@@ -2,9 +2,9 @@
 """Materialize Kanso-Fluent-Dark and Kanso-Fluent-Light Freedesktop icon themes.
 
 Reads configs/icons/fluent-manifest.tsv and configs/icons/fluent-svg/*.svg and emits
-two lightweight monochrome UI overlay icon themes that inherit Fluent-icon-theme:
-  - Kanso-Fluent-Dark  (default fill #ececec, inherits Fluent-dark,hicolor)
-  - Kanso-Fluent-Light (default fill #212121, inherits Fluent-light,hicolor)
+two lightweight monochrome UI overlay icon themes that inherit papirus-icon-theme:
+  - Kanso-Fluent-Dark  (default fill #ececec, inherits Papirus-Dark,hicolor)
+  - Kanso-Fluent-Light (default fill #212121, inherits Papirus-Light,hicolor)
 
 GTK3/GTK4 automatically recolor all `*-symbolic.svg` entries to the active widget CSS
 foreground color; emitting mode-tuned default fills also keeps non-symbolic tray icons
@@ -34,8 +34,8 @@ CATEGORY_META: dict[str, tuple[str, int]] = {
 }
 
 MODES: tuple[tuple[str, str, str], ...] = (
-    ("Dark", "#ececec", "Fluent-dark"),
-    ("Light", "#212121", "Fluent-light"),
+    ("Dark", "#ececec", "Papirus-Dark"),
+    ("Light", "#212121", "Papirus-Light"),
 )
 
 FILL_RE = re.compile(r'fill="(?:#212121|#242424|#000000|#000|black)"', re.IGNORECASE)

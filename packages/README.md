@@ -27,7 +27,7 @@
 
 ### Pinned Upstream Desktop, Font & Utility Packages (Zero AUR)
 * `xfce-polkit/` — Pinned upstream `ncopa/xfce-polkit` (`0.3`) GTK3 PolicyKit agent.
-* `fluent-icon-theme/` — Pinned upstream `vinceliuice/Fluent-icon-theme` (`2026-07-27`) SVG icon theme (`Fluent`, `Fluent-light`, `Fluent-dark`; default system base icon theme).
+* `fluent-icon-theme/` — Pinned upstream `vinceliuice/Fluent-icon-theme` (`2026-07-27`) SVG icon theme (`Fluent`, `Fluent-light`, `Fluent-dark`).
 * `kora-icon-theme/` — Pinned upstream `bikass/kora` (`2.0.6`) SVG icon theme (`kora` + `kora-pgrey`).
 * `phinger-cursors/` — Pinned upstream `phisch/phinger-cursors` (`2.2`) XCursor theme variants.
 * `ttf-google-sans/` — Pinned upstream `googlefonts/googlesans` (`14.000`) official OFL variable font family (default UI font).

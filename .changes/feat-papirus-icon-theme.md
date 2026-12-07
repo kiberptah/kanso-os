@@ -1,0 +1,2 @@
+- Switch the system base icon theme to `papirus-icon-theme` (Official Arch `[extra]`, `Papirus-Dark` / `Papirus-Light`).
+- Update `Kanso-Fluent-Dark` and `Kanso-Fluent-Light` monochrome overlay themes to inherit `Papirus-Dark,hicolor` and `Papirus-Light,hicolor` respectively, and switch `kanso-desktop-config` and `archiso/packages.x86_64` to `papirus-icon-theme`.
