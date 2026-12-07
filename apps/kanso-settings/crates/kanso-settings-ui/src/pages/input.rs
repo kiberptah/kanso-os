@@ -163,6 +163,7 @@ pub fn build_input_page(paths: KansoPaths) -> BuiltPage {
     };
 
     let initial = state.borrow().clone();
+    let defaults = InputConfig::default();
 
     // ── Card 1: Mouse ───────────────────────────────────────────────────────
     let mouse_card = make_card(
@@ -181,7 +182,8 @@ pub fn build_input_page(paths: KansoPaths) -> BuiltPage {
         1.0,
         2,
         None,
-    );
+    )
+    .with_default(defaults.mouse_cursor_speed);
 
     // ── Mouse Acceleration Curve Selector + Live 2D Preview Plot ────────────
     let curve_section = GtkBox::new(Orientation::Vertical, 8);
@@ -437,7 +439,8 @@ pub fn build_input_page(paths: KansoPaths) -> BuiltPage {
         1.0,
         2,
         Some("x"),
-    );
+    )
+    .with_default(defaults.mouse_scroll_speed);
 
     let mouse_natural = add_switch_row(
         &mouse_card,
@@ -469,7 +472,8 @@ pub fn build_input_page(paths: KansoPaths) -> BuiltPage {
         1.0,
         0,
         Some("px"),
-    );
+    )
+    .with_default(defaults.cursor_size as f64);
 
     let mouse_footer = GtkBox::new(Orientation::Horizontal, 10);
     let reset_btn = Button::with_label("Reset Input Defaults");
@@ -495,7 +499,8 @@ pub fn build_input_page(paths: KansoPaths) -> BuiltPage {
         1.0,
         2,
         None,
-    );
+    )
+    .with_default(defaults.touchpad_cursor_speed);
 
     let (tp_accel_row, tp_accel_ctrl) = make_setting_row(
         "Touchpad Acceleration Profile",
@@ -516,7 +521,8 @@ pub fn build_input_page(paths: KansoPaths) -> BuiltPage {
         1.0,
         2,
         Some("x"),
-    );
+    )
+    .with_default(defaults.touchpad_scroll_speed);
 
     let tp_tap = add_switch_row(
         &tp_card,
@@ -561,7 +567,8 @@ pub fn build_input_page(paths: KansoPaths) -> BuiltPage {
         1.0,
         0,
         Some("ms"),
-    );
+    )
+    .with_default(defaults.kb_repeat_delay as f64);
     let kb_rate = EditableSlider::add_row(
         &kb_card,
         "Key Repeat Rate",
@@ -573,7 +580,8 @@ pub fn build_input_page(paths: KansoPaths) -> BuiltPage {
         1.0,
         0,
         Some("/s"),
-    );
+    )
+    .with_default(defaults.kb_repeat_rate as f64);
     let kb_numlock = add_switch_row(
         &kb_card,
         "Enable NumLock on Startup",

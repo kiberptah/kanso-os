@@ -393,7 +393,8 @@ pub fn build_displays_page(paths: KansoPaths) -> BuiltPage {
         100.0,
         0,
         Some("%"),
-    );
+    )
+    .with_default(1.0);
 
     add_card_separator(&detail_card);
 
@@ -878,6 +879,7 @@ pub fn build_displays_page(paths: KansoPaths) -> BuiltPage {
             }
             handles.scale_preset_box.show_all();
 
+            handles.scale_slider.set_default_value(Some(rec_scale));
             handles.scale_slider.set_value_quiet(head.scale);
             handles.scale_slider.scale.set_sensitive(head.enabled);
             handles.scale_slider.entry.set_sensitive(head.enabled);

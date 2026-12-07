@@ -267,6 +267,7 @@ pub fn build_taskbar_page(paths: KansoPaths) -> BuiltPage {
     layer_ctrl.pack_start(&layer_dd.button, false, false, 0);
     layout_card.pack_start(&layer_row, false, false, 0);
 
+    let defaults = TaskbarConfig::default();
     let thickness = EditableSlider::add_row(
         &layout_card,
         "Thickness",
@@ -278,7 +279,8 @@ pub fn build_taskbar_page(paths: KansoPaths) -> BuiltPage {
         1.0,
         0,
         Some("px"),
-    );
+    )
+    .with_default(defaults.thickness_px as f64);
     let size_pct = EditableSlider::add_row(
         &layout_card,
         "Bar Length",
@@ -290,7 +292,8 @@ pub fn build_taskbar_page(paths: KansoPaths) -> BuiltPage {
         1.0,
         0,
         Some("%"),
-    );
+    )
+    .with_default(defaults.size_percent as f64);
     let margin = EditableSlider::add_row(
         &layout_card,
         "Outer Margin",
@@ -302,7 +305,8 @@ pub fn build_taskbar_page(paths: KansoPaths) -> BuiltPage {
         1.0,
         0,
         Some("px"),
-    );
+    )
+    .with_default(defaults.margin_px as f64);
     let auto_hide = EditableSlider::add_row(
         &layout_card,
         "Auto-Hide Delay",
@@ -314,7 +318,8 @@ pub fn build_taskbar_page(paths: KansoPaths) -> BuiltPage {
         1.0,
         0,
         Some("ms"),
-    );
+    )
+    .with_default(defaults.auto_hide_ms as f64);
     let font_size = EditableSlider::add_row(
         &layout_card,
         "Bar Font Size",
@@ -326,7 +331,8 @@ pub fn build_taskbar_page(paths: KansoPaths) -> BuiltPage {
         1.0,
         0,
         Some("px"),
-    );
+    )
+    .with_default(defaults.font_size_px as f64);
     body.pack_start(&layout_card, false, false, 0);
 
     // ── Card 2: Window List ─────────────────────────────────────────────────
@@ -355,7 +361,8 @@ pub fn build_taskbar_page(paths: KansoPaths) -> BuiltPage {
         1.0,
         0,
         Some("px"),
-    );
+    )
+    .with_default(defaults.app_spacing_px as f64);
     add_card_separator(&list_card);
     let show_tooltips = add_switch_row(
         &list_card,
@@ -374,7 +381,8 @@ pub fn build_taskbar_page(paths: KansoPaths) -> BuiltPage {
         1.0,
         0,
         Some("px"),
-    );
+    )
+    .with_default(defaults.preview_width_px as f64);
     body.pack_start(&list_card, false, false, 0);
 
     // ── Card 3: Bar Modules ─────────────────────────────────────────────────

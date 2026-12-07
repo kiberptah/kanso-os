@@ -260,6 +260,7 @@ pub fn build_appearance_page(paths: KansoPaths, css_provider: Rc<CssProvider>) -
     preset_ctrl.pack_start(&preset_dropdown.button, false, false, 0);
     acrylic_card.pack_start(&preset_row, false, false, 0);
 
+    let defaults = AcrylicConfig::kanso_default(initial.mode);
     let window_opacity = EditableSlider::add_row(
         &acrylic_card,
         "Unfocused Window Opacity",
@@ -271,7 +272,8 @@ pub fn build_appearance_page(paths: KansoPaths, css_provider: Rc<CssProvider>) -
         100.0,
         0,
         Some("%"),
-    );
+    )
+    .with_default(defaults.window_opacity);
     let surface_opacity = EditableSlider::add_row(
         &acrylic_card,
         "Glass Surface Opacity",
@@ -283,7 +285,8 @@ pub fn build_appearance_page(paths: KansoPaths, css_provider: Rc<CssProvider>) -
         100.0,
         0,
         Some("%"),
-    );
+    )
+    .with_default(defaults.surface_opacity);
     let inner_surface_opacity = EditableSlider::add_row(
         &acrylic_card,
         "Inner Section Opacity",
@@ -295,7 +298,8 @@ pub fn build_appearance_page(paths: KansoPaths, css_provider: Rc<CssProvider>) -
         100.0,
         0,
         Some("%"),
-    );
+    )
+    .with_default(defaults.inner_surface_opacity);
 
     add_card_separator(&acrylic_card);
 
@@ -310,7 +314,8 @@ pub fn build_appearance_page(paths: KansoPaths, css_provider: Rc<CssProvider>) -
         1.0,
         2,
         None,
-    );
+    )
+    .with_default(defaults.kawase_offset);
     let iterations = EditableSlider::add_row(
         &acrylic_card,
         "Blur Iterations",
@@ -322,7 +327,8 @@ pub fn build_appearance_page(paths: KansoPaths, css_provider: Rc<CssProvider>) -
         1.0,
         0,
         None,
-    );
+    )
+    .with_default(defaults.kawase_iterations as f64);
     let degrade = EditableSlider::add_row(
         &acrylic_card,
         "Blur Degrade Factor",
@@ -334,7 +340,8 @@ pub fn build_appearance_page(paths: KansoPaths, css_provider: Rc<CssProvider>) -
         1.0,
         0,
         Some("x"),
-    );
+    )
+    .with_default(defaults.kawase_degrade as f64);
 
     add_card_separator(&acrylic_card);
 
@@ -349,7 +356,8 @@ pub fn build_appearance_page(paths: KansoPaths, css_provider: Rc<CssProvider>) -
         1.0,
         2,
         None,
-    );
+    )
+    .with_default(defaults.vibrancy);
     let contrast = EditableSlider::add_row(
         &acrylic_card,
         "Contrast Curve",
@@ -361,7 +369,8 @@ pub fn build_appearance_page(paths: KansoPaths, css_provider: Rc<CssProvider>) -
         1.0,
         2,
         None,
-    );
+    )
+    .with_default(defaults.contrast);
 
     let (tint_row, tint_ctrl) = make_setting_row(
         "Acrylic Tint Color",
@@ -388,7 +397,8 @@ pub fn build_appearance_page(paths: KansoPaths, css_provider: Rc<CssProvider>) -
         100.0,
         0,
         Some("%"),
-    );
+    )
+    .with_default(defaults.tint_alpha);
     let noise = EditableSlider::add_row(
         &acrylic_card,
         "Noise Grain Strength",
@@ -400,7 +410,8 @@ pub fn build_appearance_page(paths: KansoPaths, css_provider: Rc<CssProvider>) -
         1.0,
         3,
         None,
-    );
+    )
+    .with_default(defaults.noise_strength);
     body.pack_start(&acrylic_card, false, false, 0);
 
     // ── Card 3: Window Borders ──────────────────────────────────────────────
@@ -416,7 +427,8 @@ pub fn build_appearance_page(paths: KansoPaths, css_provider: Rc<CssProvider>) -
         1.0,
         0,
         Some("px"),
-    );
+    )
+    .with_default(defaults.corner_radius as f64);
     let shadow_radius = EditableSlider::add_row(
         &chrome_card,
         "Shadow Radius",
@@ -428,7 +440,8 @@ pub fn build_appearance_page(paths: KansoPaths, css_provider: Rc<CssProvider>) -
         1.0,
         0,
         Some("px"),
-    );
+    )
+    .with_default(defaults.shadow_radius as f64);
     body.pack_start(&chrome_card, false, false, 0);
 
     // ── Card 4: App-specific Overrides ──────────────────────────────────────
@@ -468,7 +481,8 @@ pub fn build_appearance_page(paths: KansoPaths, css_provider: Rc<CssProvider>) -
         100.0,
         0,
         Some("%"),
-    );
+    )
+    .with_default(defaults.translucent_app_alpha);
 
     let rules_footer = GtkBox::new(Orientation::Horizontal, 8);
     let apply_rules_btn = Button::with_label("Apply Window Rules");
@@ -1109,6 +1123,8 @@ fn sync_widgets_from_state(h: &AppearanceHandles, cfg: &AcrylicConfig, suppress:
         cfg.tint_color.b,
         1.0,
     ));
+    h.tint_alpha
+        .set_default_value(Some(AcrylicConfig::kanso_default(cfg.mode).tint_alpha));
     h.tint_alpha.set_value_quiet(cfg.tint_alpha);
     h.corner_radius.set_value_quiet(cfg.corner_radius as f64);
     h.shadow_radius.set_value_quiet(cfg.shadow_radius as f64);

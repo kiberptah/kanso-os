@@ -11,6 +11,7 @@ pub mod updates;
 pub mod utility;
 pub mod wallpaper;
 
+use gtk::cairo;
 use gtk::gdk;
 use gtk::glib;
 use gtk::prelude::*;
@@ -18,8 +19,9 @@ use gtk::subclass::prelude::ObjectSubclassIsExt;
 use gtk::{
     Align, Box as GtkBox, Button, CheckButton, ComboBox, Container, DrawingArea, Entry, EventBox,
     IconSize, Image, Label, ListBox, ListBoxRow, Menu, MenuButton, MenuItem, Orientation,
-    PolicyType, Popover, Range, Scale, ScrolledWindow, SearchEntry, SelectionMode, Separator,
-    StateFlags, Switch, TextView, ToggleButton, Viewport, Widget, Window as GtkWindow, WindowType,
+    PolicyType, Popover, Range, Scale, ScrollType, ScrolledWindow, SearchEntry, SelectionMode,
+    Separator, StateFlags, Switch, TextView, ToggleButton, Viewport, Widget, Window as GtkWindow,
+    WindowType,
 };
 use kanso_settings_core::acrylic::refocus_process_view_if_active;
 use std::cell::{Cell, RefCell};
@@ -1025,9 +1027,69 @@ impl NumericValueField {
     }
 }
 
+/// Half-width (in logical pixels along the trough) within which dragging a slider
+/// snaps onto its default value marker.
+pub const SLIDER_DETENT_ENTER_PX: f64 = 4.5;
+
+/// Half-width (in logical pixels along the trough) the pointer must pull past the
+/// default value marker to break free once snapped, creating a subtle tactile detent.
+pub const SLIDER_DETENT_EXIT_PX: f64 = 7.0;
+
+/// Computes the exact horizontal X coordinate of a slider's default-value vertical tick
+/// inside `GtkScale` widget coordinates (`range_rect.x .. range_rect.x + range_rect.width`).
+pub fn default_tick_x(
+    range_x: f64,
+    range_w: f64,
+    min: f64,
+    max: f64,
+    default_val: f64,
+) -> Option<f64> {
+    let span = max - min;
+    if !span.is_finite() || span <= 0.0 || !range_w.is_finite() || range_w <= 0.0 {
+        return None;
+    }
+    let t = ((default_val.clamp(min, max) - min) / span).clamp(0.0, 1.0);
+    Some(range_x + t * range_w)
+}
+
+/// Applies subtle magnetic detent hysteresis around `default_val` for pointer drags and
+/// trough clicks, returning `(effective_value, is_snapped)`.
+pub fn apply_slider_detent(
+    raw_val: f64,
+    min: f64,
+    max: f64,
+    default_val: f64,
+    track_px: f64,
+    currently_snapped: bool,
+) -> (f64, bool) {
+    let span = max - min;
+    let clamped_raw = raw_val.clamp(min, max);
+    if !span.is_finite() || span <= 0.0 || !track_px.is_finite() || track_px <= 1.0 {
+        return (clamped_raw, false);
+    }
+    let clamped_def = default_val.clamp(min, max);
+    let dist_px = ((clamped_raw - clamped_def).abs() / span) * track_px;
+    let threshold_px = if currently_snapped {
+        SLIDER_DETENT_EXIT_PX
+    } else {
+        SLIDER_DETENT_ENTER_PX
+    };
+    if dist_px <= threshold_px {
+        (clamped_def, true)
+    } else {
+        (clamped_raw, false)
+    }
+}
+
+fn slider_value_matches_default(val: f64, default_val: f64, min: f64, max: f64) -> bool {
+    let eps = ((max - min).abs() * 1e-4).max(1e-6);
+    (val - default_val).abs() <= eps
+}
+
 /// A paired `GtkScale` + directly editable `NumericValueField` (with optional inline
 /// non-editable unit suffix) whose slider ignores scroll-wheel and PageUp/PageDown
-/// events and stays synced with typed values.
+/// events, optionally renders a subtle vertical default-value tick with a gentle
+/// magnetic detent, and stays synced with typed values.
 #[derive(Clone)]
 pub struct EditableSlider {
     pub scale: Scale,
@@ -1040,6 +1102,8 @@ pub struct EditableSlider {
     pub decimals: usize,
     internal_sync: Rc<Cell<bool>>,
     committed_val: Rc<Cell<f64>>,
+    default_val: Rc<Cell<Option<f64>>>,
+    detent_snapped: Rc<Cell<bool>>,
 }
 
 impl EditableSlider {
@@ -1066,6 +1130,97 @@ impl EditableSlider {
         let clamped = initial.clamp(min, max);
         scale.set_value(clamped);
         disable_scroll_wheel(&scale);
+
+        let default_val: Rc<Cell<Option<f64>>> = Rc::new(Cell::new(None));
+        let detent_snapped: Rc<Cell<bool>> = Rc::new(Cell::new(false));
+
+        // Draw a subtle vertical default-value tick behind the trough and handle.
+        {
+            let default_val = Rc::clone(&default_val);
+            scale.connect_draw(move |sc, cr| {
+                if let Some(def) = default_val.get() {
+                    let rr = sc.range_rect();
+                    if let Some(tx) =
+                        default_tick_x(rr.x() as f64, rr.width() as f64, min, max, def)
+                    {
+                        let alloc = sc.allocation();
+                        let cy = rr.y() as f64 + rr.height() as f64 * 0.5;
+                        let half_h = (alloc.height() as f64 * 0.5 - 5.0).clamp(8.0, 12.0);
+                        let at_default = slider_value_matches_default(sc.value(), def, min, max);
+                        let fg = sc.style_context().color(StateFlags::NORMAL);
+                        let mut alpha = if at_default { 0.44 } else { 0.30 };
+                        if !sc.is_sensitive() {
+                            alpha *= 0.45;
+                        }
+                        let x = tx.round() + 0.5;
+                        let y0 = (cy - half_h).round();
+                        let y1 = (cy + half_h).round();
+
+                        let _ = cr.save();
+                        cr.set_line_width(1.0);
+                        cr.set_line_cap(cairo::LineCap::Round);
+                        cr.set_source_rgba(fg.red(), fg.green(), fg.blue(), alpha);
+                        cr.move_to(x, y0);
+                        cr.line_to(x, y1);
+                        let _ = cr.stroke();
+                        let _ = cr.restore();
+                    }
+                }
+                glib::Propagation::Proceed
+            });
+        }
+
+        // Track whether a pointer drag started already parked on the default detent.
+        {
+            let default_val = Rc::clone(&default_val);
+            let detent_snapped = Rc::clone(&detent_snapped);
+            scale.connect_button_press_event(move |sc, _| {
+                let on_default = default_val
+                    .get()
+                    .is_some_and(|def| slider_value_matches_default(sc.value(), def, min, max));
+                detent_snapped.set(on_default);
+                glib::Propagation::Proceed
+            });
+        }
+        {
+            let detent_snapped = Rc::clone(&detent_snapped);
+            scale.connect_button_release_event(move |_, _| {
+                detent_snapped.set(false);
+                glib::Propagation::Proceed
+            });
+        }
+
+        // Apply subtle magnetic detent around the default value during pointer drag/click
+        // (leaving keyboard arrows and direct numeric entry completely free).
+        {
+            let default_val = Rc::clone(&default_val);
+            let detent_snapped = Rc::clone(&detent_snapped);
+            scale.connect_change_value(move |sc, scroll, raw_val| {
+                if scroll != ScrollType::Jump {
+                    detent_snapped.set(false);
+                    return glib::Propagation::Proceed;
+                }
+                let Some(def) = default_val.get() else {
+                    return glib::Propagation::Proceed;
+                };
+                let rr_w = sc.range_rect().width() as f64;
+                let track_px = if rr_w > 1.0 {
+                    rr_w
+                } else {
+                    (sc.allocated_width() as f64 - 24.0).max(1.0)
+                };
+                let (snapped_val, now_snapped) =
+                    apply_slider_detent(raw_val, min, max, def, track_px, detent_snapped.get());
+                detent_snapped.set(now_snapped);
+                if now_snapped {
+                    if (sc.value() - snapped_val).abs() > 1e-12 {
+                        sc.set_value(snapped_val);
+                    }
+                    return glib::Propagation::Stop;
+                }
+                glib::Propagation::Proceed
+            });
+        }
 
         // Prevent PageUp/PageDown on focused sliders from changing values;
         // the window-level handler scrolls the page instead.
@@ -1094,6 +1249,8 @@ impl EditableSlider {
             decimals,
             internal_sync: Rc::new(Cell::new(false)),
             committed_val: Rc::new(Cell::new(clamped)),
+            default_val,
+            detent_snapped,
         };
         entry.set_text(&slider.format_display(clamped));
 
@@ -1101,6 +1258,23 @@ impl EditableSlider {
         ctrl.pack_start(&value_field.root, false, false, 0);
         card.pack_start(&row, false, false, 0);
         slider
+    }
+
+    pub fn with_default(self, default: f64) -> Self {
+        self.set_default_value(Some(default));
+        self
+    }
+
+    pub fn set_default_value(&self, default: Option<f64>) {
+        let clamped = default.map(|d| d.clamp(self.min, self.max));
+        self.default_val.set(clamped);
+        self.detent_snapped.set(false);
+        self.scale.queue_draw();
+    }
+
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn default_value(&self) -> Option<f64> {
+        self.default_val.get()
     }
 
     pub fn format_display(&self, internal_val: f64) -> String {
@@ -2089,6 +2263,54 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn default_tick_x_maps_range_and_clamps() {
+        assert!((default_tick_x(12.0, 172.0, 0.0, 1.0, 0.0).unwrap() - 12.0).abs() < 1e-9);
+        assert!((default_tick_x(12.0, 172.0, 0.0, 1.0, 0.5).unwrap() - 98.0).abs() < 1e-9);
+        assert!((default_tick_x(12.0, 172.0, 0.0, 1.0, 1.0).unwrap() - 184.0).abs() < 1e-9);
+        // Out-of-bounds default clamps cleanly to range edges.
+        assert!((default_tick_x(12.0, 172.0, 0.4, 1.0, 2.0).unwrap() - 184.0).abs() < 1e-9);
+        assert!(default_tick_x(12.0, 0.0, 0.0, 1.0, 0.5).is_none());
+        assert!(default_tick_x(12.0, 172.0, 1.0, 1.0, 1.0).is_none());
+    }
+
+    #[test]
+    fn slider_detent_snaps_on_enter_and_holds_until_exit_threshold() {
+        // 172px trough over [0.0, 1.0], default at 0.50 (98px).
+        let track_px = 172.0;
+
+        // 1. Far from default (6px away > ENTER 4.5px) when unsnapped -> free movement.
+        let far = 0.50 - (6.0 / track_px);
+        let (v, snapped) = apply_slider_detent(far, 0.0, 1.0, 0.50, track_px, false);
+        assert!(!snapped);
+        assert!((v - far).abs() < 1e-9);
+
+        // 2. Within ENTER (3.0px <= 4.5px) -> snaps onto exact default.
+        let near = 0.50 - (3.0 / track_px);
+        let (v, snapped) = apply_slider_detent(near, 0.0, 1.0, 0.50, track_px, false);
+        assert!(snapped);
+        assert!((v - 0.50).abs() < 1e-9);
+
+        // 3. Once snapped, pulling 5.8px past default (between ENTER 4.5px and EXIT 7.0px)
+        // stays stuck on default.
+        let mid_pull = 0.50 + (5.8 / track_px);
+        let (v, snapped) = apply_slider_detent(mid_pull, 0.0, 1.0, 0.50, track_px, true);
+        assert!(snapped);
+        assert!((v - 0.50).abs() < 1e-9);
+
+        // 4. Pulling 8.0px past default (> EXIT 7.0px) breaks free smoothly.
+        let break_free = 0.50 + (8.0 / track_px);
+        let (v, snapped) = apply_slider_detent(break_free, 0.0, 1.0, 0.50, track_px, true);
+        assert!(!snapped);
+        assert!((v - break_free).abs() < 1e-9);
+
+        // 5. Edge default (1.00 on [0.40, 1.00]) holds until pulled past EXIT.
+        let edge_hold = 1.00 - (5.0 / track_px) * 0.60;
+        let (v, snapped) = apply_slider_detent(edge_hold, 0.40, 1.00, 1.00, track_px, true);
+        assert!(snapped);
+        assert!((v - 1.00).abs() < 1e-9);
+    }
+
+    #[test]
     fn setting_label_highlight_state_tracks_hover_press_focus_popup_and_sensitivity() {
         let mut st = ControlInteractState::default();
         assert!(!st.is_highlighted(true));
@@ -2330,5 +2552,14 @@ pub(crate) mod tests {
             .style_context()
             .has_class("kanso-value-field-disabled"));
         assert!(pct.value_field.unit_label.as_ref().unwrap().is_sensitive());
+
+        // Default value marker clamps to [min, max] and never overrides programmatic values.
+        assert_eq!(pct.default_value(), None);
+        pct.set_default_value(Some(0.80));
+        assert_eq!(pct.default_value(), Some(0.80));
+        pct.set_value_quiet(0.79);
+        assert!((pct.scale.value() - 0.79).abs() < 1e-9);
+        pct.set_default_value(Some(2.0));
+        assert_eq!(pct.default_value(), Some(1.00));
     }
 }
