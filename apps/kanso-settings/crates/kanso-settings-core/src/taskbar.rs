@@ -339,7 +339,7 @@ impl Default for TaskbarConfig {
             clock_date_format: ClockDateFormat::DayMonth,
             clock_date_separator: ClockDateSeparator::Dot,
             clock_fit_taskbar: true,
-            clock_fit_independent: false,
+            clock_fit_independent: true,
             clock_two_line: false,
             clock_time_first: false,
             week_starts_on_sunday: false,
@@ -1579,7 +1579,7 @@ mod tests {
             clock_date_format: ClockDateFormat::ShortDay,
             clock_date_separator: ClockDateSeparator::Dot,
             clock_fit_taskbar: false,
-            clock_fit_independent: true,
+            clock_fit_independent: false,
             clock_two_line: true,
             clock_time_first: true,
             week_starts_on_sunday: true,
@@ -1673,7 +1673,7 @@ mod tests {
         assert!(rendered.contains("border-right: 1px solid @kanso_border;"));
         assert!(rendered.contains("time_format = \"%a\\n%b %-d\\n%H:%M\""));
         assert!(rendered.contains(
-            "label#clock {\n  -GtkWidget-align: 0.5;\n  -GtkWidget-justify: center;\n  -GtkWidget-fit-size: true;\n  -GtkWidget-halign: fill;\n  -GtkWidget-valign: fill;\n  -GtkWidget-hexpand: true;\n  -GtkWidget-vexpand: false;\n  background-color: transparent;\n  border: 1px solid transparent;\n  border-radius: 8px;\n  padding: 4px 2px;\n  margin: 1px 1px;\n}"
+            "label#clock {\n  -GtkWidget-align: 0.5;\n  -GtkWidget-justify: center;\n  -GtkWidget-fit-size: true;\n  -GtkWidget-fit-size-split: 2;\n  -GtkWidget-halign: fill;\n  -GtkWidget-valign: fill;\n  -GtkWidget-hexpand: true;\n  -GtkWidget-vexpand: false;\n  background-color: transparent;\n  border: 1px solid transparent;\n  border-radius: 8px;\n  padding: 4px 2px;\n  margin: 1px 1px;\n}"
         ));
         assert!(rendered.contains("min-height: 0px;"));
         assert!(rendered.contains("grid#ebox {\n  margin-right: 1px;\n}"));
@@ -2078,11 +2078,25 @@ mod tests {
     #[test]
     fn clock_fit_independent_splits_time_and_date_on_vertical_bars() {
         let def = TaskbarConfig::default();
-        assert!(!def.clock_fit_independent);
+        assert!(def.clock_fit_independent);
         assert_eq!(def.clock_fit_split_lines(), 0);
         let rendered_def = render_sfwbar_config(&def);
-        assert!(rendered_def.contains("# kanso_clock_fit_independent = false\n"));
+        assert!(rendered_def.contains("# kanso_clock_fit_independent = true\n"));
         assert!(!rendered_def.contains("-GtkWidget-fit-size-split:"));
+
+        let v_disabled = TaskbarConfig {
+            edge: TaskbarEdge::Right,
+            clock_fit_independent: false,
+            ..TaskbarConfig::default()
+        };
+        assert_eq!(v_disabled.clock_fit_split_lines(), 0);
+        let rendered_v_dis = render_sfwbar_config(&v_disabled);
+        assert!(rendered_v_dis.contains("# kanso_clock_fit_independent = false\n"));
+        assert!(!rendered_v_dis.contains("-GtkWidget-fit-size-split:"));
+        assert_eq!(
+            parse_sfwbar_config(&rendered_v_dis, "Google Sans"),
+            v_disabled
+        );
 
         // Vertical two-line (time before date & date before time) splits at line 1
         let v_two_line = TaskbarConfig {

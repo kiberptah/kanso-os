@@ -1,0 +1,2 @@
+- **kanso-settings (`0.1.0-93`), kanso-desktop-config (`0.1.0-104`):**
+  - Enabled **Independent Time & Date Auto-Sizing** (`clock_fit_independent = true`) by default in `TaskbarConfig::default()` and `/etc/skel/.config/sfwbar/sfwbar.config`.
