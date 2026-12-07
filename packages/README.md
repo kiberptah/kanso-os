@@ -15,6 +15,7 @@
 * `kanso-settings/` — Packages `apps/kanso-settings/` (unified GTK3/Rust settings hub).
 * `kanso-share-picker/` — Packages `apps/kanso-share-picker/` (native Acrylic GTK3/Rust screen & window share picker for `xdg-desktop-portal-wlr` with live previews and multi-monitor layout map).
 * `kanso-switcher/` — Packages `apps/kanso-switcher/` (horizontal rounded-preview GTK3/`gtk-layer-shell`/Rust Alt+Tab window switcher).
+* `kanso-volume/` — Packages `apps/kanso-volume/` (taskbar-attached Acrylic GTK3/`gtk-layer-shell`/`libpulse`/Rust volume controller with per-app and master sliders).
 
 ### Patched Compositor, Shell & File Manager
 * `wayfire/` — Arch official `wayfire` (`0.11.0`) PKGBUILD + Kanso Acrylic Kawase shader, ext-toplevel capture, snap/resize, mouse accel, and DnD patches.

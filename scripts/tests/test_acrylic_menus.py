@@ -20,6 +20,7 @@ class AcrylicContextMenuTests(unittest.TestCase):
         self.assertIn('type is "overlay"', blur_line)
         self.assertIn('!(app_id is "kanso-launcher-backdrop")', blur_line)
         self.assertIn('!(app_id is "kanso-switcher-backdrop")', blur_line)
+        self.assertIn('!(app_id is "kanso-volume-backdrop")', blur_line)
         self.assertIn('!(app_id is "selection")', blur_line)
 
     def test_wayfire_acrylic_patch_clips_xdg_popups(self) -> None:
@@ -63,8 +64,11 @@ class AcrylicContextMenuTests(unittest.TestCase):
         switcher = (
             REPO_ROOT / "apps/kanso-switcher/crates/kanso-switcher-ui/src/style.rs"
         ).read_text(encoding="utf-8")
+        volume = (
+            REPO_ROOT / "apps/kanso-volume/crates/kanso-volume-ui/src/style.rs"
+        ).read_text(encoding="utf-8")
 
-        for css in (gtk3, gtk4, sfwbar, swaync, switcher):
+        for css in (gtk3, gtk4, sfwbar, swaync, switcher, volume):
             self.assertIn("border: 1px solid @kanso_outline;", css)
             self.assertIn("box-shadow: inset 0 2px 0 @kanso_top_bevel;", css)
 

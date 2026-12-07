@@ -276,6 +276,8 @@ build_one_pkgdir() {
         tar -C "${REPO_ROOT}/apps" --exclude='target' -czf "${stage_dir}/kanso-flatpak-src.tar.gz" kanso-flatpak
     elif [[ "${pkgname}" == "kanso-share-picker" ]]; then
         tar -C "${REPO_ROOT}/apps" --exclude='target' -czf "${stage_dir}/kanso-share-picker-src.tar.gz" kanso-share-picker
+    elif [[ "${pkgname}" == "kanso-volume" ]]; then
+        tar -C "${REPO_ROOT}/apps" --exclude='target' -czf "${stage_dir}/kanso-volume-src.tar.gz" kanso-volume
     fi
 
     (

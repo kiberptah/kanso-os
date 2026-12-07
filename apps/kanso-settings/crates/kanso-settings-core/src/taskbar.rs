@@ -461,7 +461,9 @@ pub fn parse_sfwbar_config(raw: &str, fallback_font: &str) -> TaskbarConfig {
     // Detect presence of optional module blocks inside the bar config
     cfg.show_start_button = body.contains("style = \"start_btn\"");
     cfg.show_tray = body.lines().any(|l| l.trim().starts_with("tray {"));
-    cfg.show_audio_button = body.contains("Exec(\"pavucontrol\")");
+    cfg.show_audio_button = body.contains("class = \"audio_btn\"")
+        || body.contains("Exec(\"kanso-volume")
+        || body.contains("Exec(\"pavucontrol\")");
     cfg.show_keyboard_layout = body.contains("widget \"language.widget\"");
     cfg.show_notifications_button = body.contains("Exec(\"swaync-client -t\")");
     cfg.show_clock = body.contains("widget \"clock.widget\"");
@@ -902,6 +904,9 @@ pub fn render_sfwbar_config(cfg: &TaskbarConfig) -> String {
     ));
     out.push_str("Set ImagePath = \"icons/misc\"\n");
     out.push_str(&format!("Set ThicknessHint = \"{thickness}px\"\n\n"));
+    if cfg.show_audio_button {
+        out.push_str("module(\"pulsectl\")\n");
+    }
     out.push_str("include \"winops.widget\"\n\n");
 
     let flow_dir = if vertical { "bottom" } else { "right" };
@@ -1004,12 +1009,18 @@ pub fn render_sfwbar_config(cfg: &TaskbarConfig) -> String {
     }
 
     if cfg.show_audio_button {
-        out.push_str("\n  # Audio mixer quick button\n");
+        out.push_str("\n  # Audio volume control (scroll ±5%, middle-click mute, left-click popup, right-click pavucontrol)\n");
         out.push_str("  button {\n");
         out.push_str("    style = \"tray_btn\"\n");
-        out.push_str("    value = \"audio-volume-high-symbolic\"\n");
-        out.push_str("    tooltip = \"Sound Mixer (pavucontrol)\"\n");
-        out.push_str("    action[LeftClick] = Exec(\"pavucontrol\")\n");
+        out.push_str("    class = \"audio_btn\"\n");
+        out.push_str("    value = If(!Ident(Volume) | Volume(\"sink-count\") = 0, \"audio-volume-high-symbolic\", If(Volume(\"sink-mute\") | Volume(\"sink-volume\") < 0.5, \"audio-volume-muted-symbolic\", If(Volume(\"sink-volume\") <= 33.5, \"audio-volume-low-symbolic\", If(Volume(\"sink-volume\") <= 66.5, \"audio-volume-medium-symbolic\", \"audio-volume-high-symbolic\"))))\n");
+        out.push_str("    tooltip = If(!Ident(Volume) | Volume(\"sink-count\") = 0, \"Volume\", \"Volume: \" + Str(Volume(\"sink-volume\"), 0) + \"%\" + If(Volume(\"sink-mute\"), \" (Muted)\", \"\"))\n");
+        out.push_str("    trigger = \"volume\"\n");
+        out.push_str("    action[LeftClick] = Exec(\"kanso-volume toggle\")\n");
+        out.push_str("    action[MiddleClick] = VolumeCtl(\"sink-mute toggle\")\n");
+        out.push_str("    action[RightClick] = Exec(\"pavucontrol\")\n");
+        out.push_str("    action[ScrollUp] = VolumeCtl(\"sink-volume-clamped +5\")\n");
+        out.push_str("    action[ScrollDown] = VolumeCtl(\"sink-volume-clamped -5\")\n");
         out.push_str("  }\n");
     }
 
@@ -1915,8 +1926,14 @@ mod tests {
             ));
 
             // Keyboard layout appears after audio and before clock; notifications after clock and before showdesktop
+            assert!(rendered.contains("module(\"pulsectl\")"));
+            assert!(rendered.contains("class = \"audio_btn\""));
+            assert!(rendered.contains("action[LeftClick] = Exec(\"kanso-volume toggle\")"));
+            assert!(rendered.contains("action[MiddleClick] = VolumeCtl(\"sink-mute toggle\")"));
+            assert!(rendered.contains("action[ScrollUp] = VolumeCtl(\"sink-volume-clamped +5\")"));
+            assert!(rendered.contains("action[ScrollDown] = VolumeCtl(\"sink-volume-clamped -5\")"));
             let audio_idx = rendered
-                .find("Exec(\"pavucontrol\")")
+                .find("class = \"audio_btn\"")
                 .expect("audio button present");
             let lang_idx = rendered
                 .find("widget \"language.widget\"")

@@ -1,0 +1,415 @@
+use crate::paths::KansoVolumePaths;
+use serde::{Deserialize, Serialize};
+use std::fs;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum TaskbarEdge {
+    #[default]
+    Bottom,
+    Top,
+    Left,
+    Right,
+}
+
+impl TaskbarEdge {
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().trim_matches('"').to_ascii_lowercase().as_str() {
+            "bottom" => Some(Self::Bottom),
+            "top" => Some(Self::Top),
+            "left" => Some(Self::Left),
+            "right" => Some(Self::Right),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Bottom => "bottom",
+            Self::Top => "top",
+            Self::Left => "left",
+            Self::Right => "right",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum SurfaceLayer {
+    #[default]
+    Top,
+    Overlay,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum BevelSide {
+    #[default]
+    Top,
+    Bottom,
+    Left,
+    Right,
+}
+
+impl BevelSide {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Top => "top",
+            Self::Bottom => "bottom",
+            Self::Left => "left",
+            Self::Right => "right",
+        }
+    }
+
+    /// CSS `box-shadow: inset <x>px <y>px 0` offset in pixels.
+    pub fn inset_offset_px(self) -> (i32, i32) {
+        match self {
+            Self::Top => (0, 2),
+            Self::Bottom => (0, -2),
+            Self::Left => (2, 0),
+            Self::Right => (-2, 0),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskbarHints {
+    pub edge: TaskbarEdge,
+    pub layer: SurfaceLayer,
+    pub margin_px: i32,
+    pub thickness_px: i32,
+}
+
+impl Default for TaskbarHints {
+    fn default() -> Self {
+        Self {
+            edge: TaskbarEdge::Bottom,
+            layer: SurfaceLayer::Top,
+            margin_px: 0,
+            thickness_px: 53,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SurfaceRect {
+    pub x: i32,
+    pub y: i32,
+    pub width: i32,
+    pub height: i32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AnchorGeometry {
+    pub edge: TaskbarEdge,
+    pub layer: SurfaceLayer,
+    pub anchor_left: bool,
+    pub anchor_right: bool,
+    pub anchor_top: bool,
+    pub anchor_bottom: bool,
+    pub margin_left: i32,
+    pub margin_right: i32,
+    pub margin_top: i32,
+    pub margin_bottom: i32,
+    /// CSS border-radius order: [top-left, top-right, bottom-right, bottom-left].
+    pub corner_radii: [i32; 4],
+    /// CSS border-width order: [top, right, bottom, left].
+    pub border_widths: [i32; 4],
+    /// Edge receiving the Kanso 2px inset light bevel (opposite the taskbar edge).
+    pub bevel_side: BevelSide,
+}
+
+impl AnchorGeometry {
+    /// Computes the volume popup's rectangle inside the usable desktop area covered by
+    /// the full-screen `kanso-volume-backdrop` surface so the backdrop never intercepts
+    /// clicks or pointer events meant for the popup itself.
+    pub fn backdrop_cutout_rect(
+        &self,
+        backdrop_width_px: i32,
+        backdrop_height_px: i32,
+        window_width_px: i32,
+        window_height_px: i32,
+    ) -> Option<SurfaceRect> {
+        if backdrop_width_px <= 0 || backdrop_height_px <= 0 {
+            return None;
+        }
+        let win_w = window_width_px.max(0);
+        let win_h = window_height_px.max(0);
+        if win_w == 0 || win_h == 0 {
+            return None;
+        }
+
+        let raw_x = if self.anchor_right && !self.anchor_left {
+            backdrop_width_px - self.margin_right - win_w
+        } else {
+            self.margin_left
+        };
+        let raw_y = if self.anchor_bottom && !self.anchor_top {
+            backdrop_height_px - self.margin_bottom - win_h
+        } else {
+            self.margin_top
+        };
+
+        let x0 = raw_x.clamp(0, backdrop_width_px);
+        let y0 = raw_y.clamp(0, backdrop_height_px);
+        let x1 = (raw_x + win_w).clamp(0, backdrop_width_px);
+        let y1 = (raw_y + win_h).clamp(0, backdrop_height_px);
+
+        let width = x1 - x0;
+        let height = y1 - y0;
+        if width <= 0 || height <= 0 {
+            return None;
+        }
+        Some(SurfaceRect {
+            x: x0,
+            y: y0,
+            width,
+            height,
+        })
+    }
+}
+
+pub fn parse_sfwbar_hints(content: &str) -> TaskbarHints {
+    let mut hints = TaskbarHints::default();
+    let mut in_bar = false;
+    let mut brace_depth: i32 = 0;
+
+    for raw_line in content.lines() {
+        let line = raw_line.split('#').next().unwrap_or("").trim();
+        if line.is_empty() {
+            continue;
+        }
+        if raw_line.trim_start().starts_with("#CSS") {
+            break;
+        }
+
+        if let Some(rest) = line.strip_prefix("Set ThicknessHint") {
+            if let Some((_, rhs)) = rest.split_once('=') {
+                let digits: String = rhs.chars().filter(|c| c.is_ascii_digit()).collect();
+                if let Ok(px) = digits.parse::<i32>() {
+                    hints.thickness_px = px.clamp(24, 96);
+                }
+            }
+            continue;
+        }
+
+        if !in_bar {
+            if line.starts_with("bar") && line.contains('{') {
+                in_bar = true;
+                brace_depth = 1;
+            }
+            continue;
+        }
+
+        let opens = line.chars().filter(|&c| c == '{').count() as i32;
+        let closes = line.chars().filter(|&c| c == '}').count() as i32;
+
+        if brace_depth == 1 {
+            if let Some((lhs, rhs)) = line.split_once('=') {
+                let key = lhs.trim();
+                let val = rhs.trim().trim_matches('"');
+                match key {
+                    "edge" => {
+                        if let Some(edge) = TaskbarEdge::parse(val) {
+                            hints.edge = edge;
+                        }
+                    }
+                    "layer" => {
+                        if val.eq_ignore_ascii_case("overlay") {
+                            hints.layer = SurfaceLayer::Overlay;
+                        } else {
+                            hints.layer = SurfaceLayer::Top;
+                        }
+                    }
+                    "margin" => {
+                        if let Ok(px) = val.parse::<i32>() {
+                            hints.margin_px = px.clamp(0, 64);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+
+        brace_depth += opens - closes;
+        if brace_depth <= 0 {
+            break;
+        }
+    }
+
+    hints
+}
+
+pub fn load_taskbar_hints(paths: &KansoVolumePaths) -> TaskbarHints {
+    match fs::read_to_string(paths.sfwbar_config()) {
+        Ok(content) => parse_sfwbar_hints(&content),
+        Err(_) => TaskbarHints::default(),
+    }
+}
+
+/// Resolves the layer-shell anchor geometry so `kanso-volume` docks cleanly at the
+/// tray end of `sfwbar` on any configured screen edge (`bottom`, `top`, `left`, `right`).
+pub fn resolve_anchor_geometry(hints: &TaskbarHints) -> AnchorGeometry {
+    let floating = hints.margin_px > 0;
+    let bar_gap = if floating { 6 } else { 0 };
+    let tray_inset = 8;
+
+    let (
+        anchor_left,
+        anchor_right,
+        anchor_top,
+        anchor_bottom,
+        margin_left,
+        margin_right,
+        margin_top,
+        margin_bottom,
+        corner_radii,
+        border_widths,
+        bevel_side,
+    ) = match hints.edge {
+        TaskbarEdge::Bottom => (
+            false,
+            true,
+            false,
+            true,
+            0,
+            tray_inset,
+            0,
+            bar_gap,
+            if floating {
+                [12, 12, 12, 12]
+            } else {
+                [12, 12, 0, 0]
+            },
+            if floating { [1, 1, 1, 1] } else { [1, 1, 0, 1] },
+            BevelSide::Top,
+        ),
+        TaskbarEdge::Top => (
+            false,
+            true,
+            true,
+            false,
+            0,
+            tray_inset,
+            bar_gap,
+            0,
+            if floating {
+                [12, 12, 12, 12]
+            } else {
+                [0, 0, 12, 12]
+            },
+            if floating { [1, 1, 1, 1] } else { [0, 1, 1, 1] },
+            BevelSide::Bottom,
+        ),
+        TaskbarEdge::Right => (
+            false,
+            true,
+            false,
+            true,
+            0,
+            bar_gap,
+            0,
+            tray_inset,
+            if floating {
+                [12, 12, 12, 12]
+            } else {
+                [12, 0, 0, 12]
+            },
+            if floating { [1, 1, 1, 1] } else { [1, 0, 1, 1] },
+            BevelSide::Left,
+        ),
+        TaskbarEdge::Left => (
+            true,
+            false,
+            false,
+            true,
+            bar_gap,
+            0,
+            0,
+            tray_inset,
+            if floating {
+                [12, 12, 12, 12]
+            } else {
+                [0, 12, 12, 0]
+            },
+            if floating { [1, 1, 1, 1] } else { [1, 1, 1, 0] },
+            BevelSide::Right,
+        ),
+    };
+
+    AnchorGeometry {
+        edge: hints.edge,
+        layer: SurfaceLayer::Overlay,
+        anchor_left,
+        anchor_right,
+        anchor_top,
+        anchor_bottom,
+        margin_left,
+        margin_right,
+        margin_top,
+        margin_bottom,
+        corner_radii,
+        border_widths,
+        bevel_side,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_sfwbar_edge_margin_and_thickness() {
+        let cfg = r#"
+Set ThicknessHint = "57px"
+bar {
+  edge = "right"
+  layer = "top"
+  margin = 4
+  button {
+    style = "tray_btn"
+  }
+}
+#CSS
+window { min-height: 57px; }
+"#;
+        let hints = parse_sfwbar_hints(cfg);
+        assert_eq!(hints.edge, TaskbarEdge::Right);
+        assert_eq!(hints.layer, SurfaceLayer::Top);
+        assert_eq!(hints.margin_px, 4);
+        assert_eq!(hints.thickness_px, 57);
+    }
+
+    #[test]
+    fn anchors_flush_to_tray_end_for_all_four_edges() {
+        for (edge, expected_radii, expected_bevel) in [
+            (TaskbarEdge::Bottom, [12, 12, 0, 0], BevelSide::Top),
+            (TaskbarEdge::Top, [0, 0, 12, 12], BevelSide::Bottom),
+            (TaskbarEdge::Right, [12, 0, 0, 12], BevelSide::Left),
+            (TaskbarEdge::Left, [0, 12, 12, 0], BevelSide::Right),
+        ] {
+            let geo = resolve_anchor_geometry(&TaskbarHints {
+                edge,
+                margin_px: 0,
+                ..TaskbarHints::default()
+            });
+            assert_eq!(geo.corner_radii, expected_radii);
+            assert_eq!(geo.bevel_side, expected_bevel);
+            assert_eq!(geo.layer, SurfaceLayer::Overlay);
+        }
+    }
+
+    #[test]
+    fn computes_backdrop_cutout_for_bottom_right_and_right_bottom() {
+        let geo = resolve_anchor_geometry(&TaskbarHints {
+            edge: TaskbarEdge::Bottom,
+            margin_px: 0,
+            ..TaskbarHints::default()
+        });
+        let cutout = geo.backdrop_cutout_rect(1920, 1027, 340, 220).unwrap();
+        assert_eq!(cutout.x, 1920 - 8 - 340);
+        assert_eq!(cutout.y, 1027 - 220);
+        assert_eq!(cutout.width, 340);
+        assert_eq!(cutout.height, 220);
+    }
+}

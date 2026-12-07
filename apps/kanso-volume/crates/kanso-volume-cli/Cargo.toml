@@ -1,0 +1,16 @@
+[package]
+name = "kanso-volume-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Fast zero-GTK CLI client and headless checker for Kanso OS Volume Controller"
+
+[[bin]]
+name = "kanso-volume"
+path = "src/main.rs"
+
+[dependencies]
+clap = { version = "4", features = ["derive"] }
+kanso-volume-core = { path = "../kanso-volume-core" }
+serde_json = "1"

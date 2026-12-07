@@ -1,0 +1,1062 @@
+use crate::layer_shell::{self, Edge, KeyboardMode};
+use crate::pulse::PulseClient;
+use crate::style::{create_provider, reload_provider};
+use gtk::cairo::{Operator, RectangleInt, Region};
+use gtk::gdk::{Display, EventMask, Monitor};
+use gtk::gio::{Cancellable, File, FileMonitor, FileMonitorFlags};
+use gtk::glib;
+use gtk::pango::EllipsizeMode;
+use gtk::prelude::*;
+use gtk::{
+    Adjustment, Align, Box as GtkBox, Button, CssProvider, IconSize, IconTheme, Image, Label,
+    Orientation, PolicyType, Scale, ScrolledWindow, Separator, Window, WindowType,
+};
+use kanso_volume_core::ipc::{IpcRequest, IpcResponse};
+use kanso_volume_core::model::{volume_icon_name, AppStream, AudioSnapshot};
+use kanso_volume_core::paths::KansoVolumePaths;
+use kanso_volume_core::taskbar::{
+    load_taskbar_hints, resolve_anchor_geometry, AnchorGeometry, SurfaceRect,
+};
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
+use std::fs;
+use std::io::{BufRead, BufReader, Write};
+use std::os::fd::AsRawFd;
+use std::os::unix::fs::PermissionsExt;
+use std::os::unix::net::UnixListener;
+use std::process::{Command, Stdio};
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+const POPUP_WIDTH_PX: i32 = 356;
+const APPS_MAX_HEIGHT_PX: i32 = 260;
+const ECHO_GUARD_DURATION: Duration = Duration::from_millis(160);
+
+struct AppRowWidgets {
+    container: GtkBox,
+    icon: Image,
+    title_label: Label,
+    subtitle_label: Label,
+    pct_label: Label,
+    mute_btn: Button,
+    mute_icon: Image,
+    scale: Scale,
+    dragging: Rc<Cell<bool>>,
+    last_user_write: Rc<Cell<Option<Instant>>>,
+    programmatic: Rc<Cell<bool>>,
+    current_muted: Rc<Cell<bool>>,
+}
+
+struct DaemonState {
+    paths: KansoVolumePaths,
+    anchor: AnchorGeometry,
+    provider: CssProvider,
+    backdrop: Window,
+    window: Window,
+    apps_box: GtkBox,
+    empty_box: GtkBox,
+    master_device_label: Label,
+    master_mute_btn: Button,
+    master_mute_icon: Image,
+    master_scale: Scale,
+    master_pct_label: Label,
+    master_dragging: Rc<Cell<bool>>,
+    master_last_write: Rc<Cell<Option<Instant>>>,
+    master_programmatic: Rc<Cell<bool>>,
+    master_muted_cell: Rc<Cell<bool>>,
+    app_rows: HashMap<u32, AppRowWidgets>,
+    app_order: Vec<u32>,
+    snapshot: AudioSnapshot,
+    pulse: Option<Rc<PulseClient>>,
+    visible: bool,
+    last_output: Option<String>,
+    last_backdrop_input_shape: Option<(i32, i32, SurfaceRect)>,
+    reload_timer: Option<glib::SourceId>,
+    _monitors: Vec<FileMonitor>,
+}
+
+impl DaemonState {
+    fn apply_snapshot(&mut self, snap: AudioSnapshot) {
+        self.snapshot = snap.clone();
+        self.sync_master_ui(&snap);
+        self.sync_apps_ui(&snap);
+        if self.visible {
+            self.update_backdrop_input_region(false);
+        }
+    }
+
+    fn sync_master_ui(&self, snap: &AudioSnapshot) {
+        let master = &snap.master;
+        let desc = if !snap.connected {
+            "Audio server unavailable"
+        } else if master.description.trim().is_empty() {
+            "Output Device"
+        } else {
+            master.description.as_str()
+        };
+        self.master_device_label.set_text(desc);
+        self.master_device_label.set_tooltip_text(Some(desc));
+
+        self.master_muted_cell.set(master.muted);
+        let icon = volume_icon_name(master.volume_percent, master.muted);
+        self.master_mute_icon
+            .set_from_icon_name(Some(icon), IconSize::Menu);
+        set_css_class(&self.master_mute_btn, "muted", master.muted);
+        set_css_class(&self.master_scale, "muted", master.muted);
+
+        let guard_active = self.master_dragging.get()
+            || self
+                .master_last_write
+                .get()
+                .is_some_and(|t| t.elapsed() < ECHO_GUARD_DURATION);
+        if !guard_active {
+            self.master_programmatic.set(true);
+            self.master_scale
+                .set_value(f64::from(master.volume_percent.min(100)));
+            self.master_programmatic.set(false);
+            self.master_pct_label
+                .set_text(&format!("{}%", master.volume_percent.min(100)));
+        }
+    }
+
+    fn sync_apps_ui(&mut self, snap: &AudioSnapshot) {
+        let new_order: Vec<u32> = snap.apps.iter().map(|a| a.index).collect();
+
+        // Remove streams that are no longer active
+        let stale: Vec<u32> = self
+            .app_rows
+            .keys()
+            .copied()
+            .filter(|id| !new_order.contains(id))
+            .collect();
+        for id in stale {
+            if let Some(row) = self.app_rows.remove(&id) {
+                self.apps_box.remove(&row.container);
+            }
+        }
+
+        // Create missing rows or update existing ones in-place
+        let pulse = self.pulse.clone();
+        for app in &snap.apps {
+            if !self.app_rows.contains_key(&app.index) {
+                let row = build_app_row(app, pulse.clone());
+                self.apps_box.pack_start(&row.container, false, false, 0);
+                row.container.show_all();
+                self.app_rows.insert(app.index, row);
+            }
+            if let Some(row) = self.app_rows.get(&app.index) {
+                update_app_row(row, app);
+            }
+        }
+
+        // Reconcile visual order only when stream ordering changes
+        if self.app_order != new_order {
+            for (pos, id) in new_order.iter().enumerate() {
+                if let Some(row) = self.app_rows.get(id) {
+                    self.apps_box.reorder_child(&row.container, pos as i32);
+                }
+            }
+            self.app_order = new_order;
+        }
+
+        if snap.apps.is_empty() {
+            self.empty_box.show_all();
+            self.apps_box.hide();
+        } else {
+            self.empty_box.hide();
+            self.apps_box.show();
+        }
+    }
+
+    fn reload_theme_and_anchor(&mut self) {
+        let hints = load_taskbar_hints(&self.paths);
+        self.anchor = resolve_anchor_geometry(&hints);
+        reload_provider(&self.provider, &self.paths, &self.anchor);
+        if layer_shell::is_supported() {
+            layer_shell::set_layer(
+                &self.backdrop,
+                layer_shell::surface_layer_to_layer(self.anchor.layer),
+            );
+            layer_shell::apply_anchor_geometry(&self.window, &self.anchor);
+        }
+        self.last_backdrop_input_shape = None;
+        if self.visible {
+            self.update_backdrop_input_region(true);
+        }
+    }
+
+    fn update_backdrop_input_region(&mut self, force: bool) {
+        let backdrop_w = self.backdrop.allocated_width();
+        let backdrop_h = self.backdrop.allocated_height();
+        let win_w = self.window.allocated_width().max(POPUP_WIDTH_PX);
+        let win_h = self.window.allocated_height().max(1);
+        let Some(cutout) = self
+            .anchor
+            .backdrop_cutout_rect(backdrop_w, backdrop_h, win_w, win_h)
+        else {
+            return;
+        };
+
+        let key = (backdrop_w, backdrop_h, cutout);
+        if !force && self.last_backdrop_input_shape == Some(key) {
+            return;
+        }
+
+        let region = Region::create_rectangle(&RectangleInt::new(0, 0, backdrop_w, backdrop_h));
+        let _ = region.subtract_rectangle(&RectangleInt::new(
+            cutout.x,
+            cutout.y,
+            cutout.width,
+            cutout.height,
+        ));
+        self.backdrop.input_shape_combine_region(Some(&region));
+        self.last_backdrop_input_shape = Some(key);
+        if self.backdrop.is_mapped() {
+            self.backdrop.queue_draw();
+        }
+    }
+
+    fn show(&mut self, output: Option<&str>) {
+        // Refresh taskbar anchor hints in case the user moved the bar
+        let hints = load_taskbar_hints(&self.paths);
+        let new_anchor = resolve_anchor_geometry(&hints);
+        if new_anchor != self.anchor {
+            self.anchor = new_anchor;
+            reload_provider(&self.provider, &self.paths, &self.anchor);
+            if layer_shell::is_supported() {
+                layer_shell::apply_anchor_geometry(&self.window, &self.anchor);
+            }
+        }
+
+        if let Some(pulse) = &self.pulse {
+            pulse.refresh();
+        }
+
+        if layer_shell::is_supported() {
+            let requested_output = output.map(str::to_owned);
+            if requested_output != self.last_output {
+                let monitor = output.and_then(find_monitor_by_name);
+                layer_shell::set_monitor(&self.backdrop, monitor.as_ref());
+                layer_shell::set_monitor(&self.window, monitor.as_ref());
+                self.last_output = requested_output;
+            }
+            layer_shell::set_keyboard_mode(&self.window, KeyboardMode::OnDemand);
+        }
+
+        self.last_backdrop_input_shape = None;
+        self.backdrop.show_all();
+        self.window.show_all();
+        if self.snapshot.apps.is_empty() {
+            self.apps_box.hide();
+        } else {
+            self.empty_box.hide();
+        }
+        self.window.present();
+        self.visible = true;
+        self.update_backdrop_input_region(true);
+    }
+
+    fn hide(&mut self) {
+        if !self.visible {
+            return;
+        }
+        if layer_shell::is_supported() {
+            layer_shell::set_keyboard_mode(&self.window, KeyboardMode::None);
+        }
+        self.window.hide();
+        self.backdrop.hide();
+        self.visible = false;
+        self.last_backdrop_input_shape = None;
+    }
+
+    fn toggle(&mut self, output: Option<&str>) {
+        if self.visible {
+            self.hide();
+        } else {
+            self.show(output);
+        }
+    }
+
+    fn status_response(&self, include_snapshot: bool) -> IpcResponse {
+        IpcResponse {
+            ok: true,
+            visible: self.visible,
+            master_volume: Some(self.snapshot.master.volume_percent),
+            master_muted: Some(self.snapshot.master.muted),
+            app_count: Some(self.snapshot.apps.len()),
+            snapshot: if include_snapshot {
+                Some(self.snapshot.clone())
+            } else {
+                None
+            },
+            message: None,
+        }
+    }
+}
+
+fn set_css_class(widget: &impl IsA<gtk::Widget>, class_name: &str, active: bool) {
+    let ctx = widget.style_context();
+    if active {
+        ctx.add_class(class_name);
+    } else {
+        ctx.remove_class(class_name);
+    }
+}
+
+fn apply_rgba_visual(window: &Window) {
+    if let Some(screen) = gtk::prelude::WidgetExt::screen(window) {
+        if let Some(visual) = screen.rgba_visual() {
+            window.set_visual(Some(&visual));
+        }
+    }
+}
+
+fn resolve_gtk_icon_name(preferred: Option<&str>) -> String {
+    let theme = IconTheme::default();
+    if let Some(name) = preferred.map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(ref t) = theme {
+            if t.has_icon(name) {
+                return name.to_string();
+            }
+        } else {
+            return name.to_string();
+        }
+    }
+    "applications-multimedia-symbolic".to_string()
+}
+
+fn build_app_row(app: &AppStream, pulse: Option<Rc<PulseClient>>) -> AppRowWidgets {
+    let container = GtkBox::new(Orientation::Vertical, 4);
+    container.style_context().add_class("kanso-volume-app-row");
+
+    let header = GtkBox::new(Orientation::Horizontal, 8);
+    let icon_name = resolve_gtk_icon_name(app.icon_name.as_deref());
+    let icon = Image::from_icon_name(Some(&icon_name), IconSize::Menu);
+    icon.set_pixel_size(18);
+    icon.set_valign(Align::Center);
+
+    let title_box = GtkBox::new(Orientation::Vertical, 1);
+    title_box.set_hexpand(true);
+    title_box.set_valign(Align::Center);
+
+    let title_label = Label::new(Some(&app.name));
+    title_label.set_halign(Align::Start);
+    title_label.set_xalign(0.0);
+    title_label.set_ellipsize(EllipsizeMode::End);
+    title_label.style_context().add_class("kanso-body-strong");
+    title_label
+        .style_context()
+        .add_class("kanso-volume-app-title");
+
+    let subtitle_label = Label::new(None);
+    subtitle_label.set_halign(Align::Start);
+    subtitle_label.set_xalign(0.0);
+    subtitle_label.set_ellipsize(EllipsizeMode::End);
+    subtitle_label.style_context().add_class("kanso-micro");
+    subtitle_label
+        .style_context()
+        .add_class("kanso-volume-muted-label");
+
+    title_box.pack_start(&title_label, false, false, 0);
+    title_box.pack_start(&subtitle_label, false, false, 0);
+
+    let pct_label = Label::new(Some(&format!("{}%", app.volume_percent)));
+    pct_label.set_halign(Align::End);
+    pct_label.set_xalign(1.0);
+    pct_label.set_width_chars(4);
+    pct_label.set_valign(Align::Center);
+    pct_label.style_context().add_class("kanso-caption-strong");
+    pct_label.style_context().add_class("kanso-volume-pct");
+
+    header.pack_start(&icon, false, false, 0);
+    header.pack_start(&title_box, true, true, 0);
+    header.pack_end(&pct_label, false, false, 0);
+
+    let controls = GtkBox::new(Orientation::Horizontal, 8);
+    let mute_btn = Button::new();
+    mute_btn.set_relief(gtk::ReliefStyle::None);
+    mute_btn.set_focus_on_click(false);
+    mute_btn.set_tooltip_text(Some("Mute / Unmute application"));
+    mute_btn.style_context().add_class("kanso-volume-mute-btn");
+    let mute_icon = Image::from_icon_name(
+        Some(volume_icon_name(app.volume_percent, app.muted)),
+        IconSize::Menu,
+    );
+    mute_icon.set_pixel_size(16);
+    mute_btn.set_image(Some(&mute_icon));
+
+    let adj = Adjustment::new(f64::from(app.volume_percent), 0.0, 100.0, 1.0, 5.0, 0.0);
+    let scale = Scale::new(Orientation::Horizontal, Some(&adj));
+    scale.set_draw_value(false);
+    scale.set_hexpand(true);
+    scale.set_digits(0);
+    scale.set_round_digits(0);
+    scale.style_context().add_class("kanso-volume-slider");
+
+    // Critical requirement: scrolling over a per-app slider must NOT move the slider;
+    // stop GtkRange's default scroll-event handler and propagate the wheel event up
+    // to the enclosing GtkScrolledWindow so the app list scrolls smoothly instead.
+    scale.connect_scroll_event(|w, _| {
+        w.stop_signal_emission_by_name("scroll-event");
+        glib::Propagation::Proceed
+    });
+
+    controls.pack_start(&mute_btn, false, false, 0);
+    controls.pack_start(&scale, true, true, 0);
+
+    container.pack_start(&header, false, false, 0);
+    container.pack_start(&controls, false, false, 0);
+
+    let dragging = Rc::new(Cell::new(false));
+    let last_user_write = Rc::new(Cell::new(None));
+    let programmatic = Rc::new(Cell::new(false));
+    let current_muted = Rc::new(Cell::new(app.muted));
+    let stream_index = app.index;
+
+    {
+        let dragging = dragging.clone();
+        scale.connect_button_press_event(move |_, _| {
+            dragging.set(true);
+            glib::Propagation::Proceed
+        });
+    }
+    {
+        let dragging = dragging.clone();
+        let last_write = last_user_write.clone();
+        scale.connect_button_release_event(move |_, _| {
+            dragging.set(false);
+            last_write.set(Some(Instant::now()));
+            glib::Propagation::Proceed
+        });
+    }
+    {
+        let programmatic = programmatic.clone();
+        let last_write = last_user_write.clone();
+        let pct_label = pct_label.clone();
+        let mute_icon = mute_icon.clone();
+        let current_muted = current_muted.clone();
+        let pulse = pulse.clone();
+        scale.connect_value_changed(move |s| {
+            let pct = s.value().round().clamp(0.0, 100.0) as u32;
+            pct_label.set_text(&format!("{pct}%"));
+            if programmatic.get() {
+                return;
+            }
+            last_write.set(Some(Instant::now()));
+            mute_icon.set_from_icon_name(
+                Some(volume_icon_name(pct, current_muted.get())),
+                IconSize::Menu,
+            );
+            if let Some(ref pa) = pulse {
+                pa.set_app_volume(stream_index, pct);
+            }
+        });
+    }
+    {
+        let current_muted = current_muted.clone();
+        let last_write = last_user_write.clone();
+        mute_btn.connect_clicked(move |_| {
+            let next = !current_muted.get();
+            current_muted.set(next);
+            last_write.set(Some(Instant::now()));
+            if let Some(ref pa) = pulse {
+                pa.set_app_mute(stream_index, next);
+            }
+        });
+    }
+
+    AppRowWidgets {
+        container,
+        icon,
+        title_label,
+        subtitle_label,
+        pct_label,
+        mute_btn,
+        mute_icon,
+        scale,
+        dragging,
+        last_user_write,
+        programmatic,
+        current_muted,
+    }
+}
+
+fn update_app_row(row: &AppRowWidgets, app: &AppStream) {
+    let icon_name = resolve_gtk_icon_name(app.icon_name.as_deref());
+    row.icon
+        .set_from_icon_name(Some(&icon_name), IconSize::Menu);
+    row.title_label.set_text(&app.name);
+    if let Some(ref sub) = app.media_name {
+        row.subtitle_label.set_text(sub);
+        row.subtitle_label.set_tooltip_text(Some(sub));
+        row.subtitle_label.show();
+    } else {
+        row.subtitle_label.hide();
+    }
+
+    row.current_muted.set(app.muted);
+    row.mute_icon.set_from_icon_name(
+        Some(volume_icon_name(app.volume_percent, app.muted)),
+        IconSize::Menu,
+    );
+    set_css_class(&row.mute_btn, "muted", app.muted);
+    set_css_class(&row.scale, "muted", app.muted);
+
+    let guard_active = row.dragging.get()
+        || row
+            .last_user_write
+            .get()
+            .is_some_and(|t| t.elapsed() < ECHO_GUARD_DURATION);
+    if !guard_active {
+        row.programmatic.set(true);
+        row.scale.set_value(f64::from(app.volume_percent.min(100)));
+        row.programmatic.set(false);
+        row.pct_label
+            .set_text(&format!("{}%", app.volume_percent.min(100)));
+    }
+}
+
+fn find_monitor_by_name(name: &str) -> Option<Monitor> {
+    let display = Display::default()?;
+    let n = display.n_monitors();
+    for i in 0..n {
+        if let Some(mon) = display.monitor(i) {
+            if mon.model().is_some_and(|m| m.as_str() == name) {
+                return Some(mon);
+            }
+        }
+    }
+    None
+}
+
+fn bind_ipc_socket(paths: &KansoVolumePaths) -> Result<UnixListener, String> {
+    let sock_path = paths.socket_path();
+    if let Some(parent) = sock_path.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|e| format!("create socket parent dir {}: {e}", parent.display()))?;
+    }
+    if sock_path.exists() {
+        let _ = fs::remove_file(&sock_path);
+    }
+    let listener = UnixListener::bind(&sock_path)
+        .map_err(|e| format!("bind IPC socket {}: {e}", sock_path.display()))?;
+    let _ = fs::set_permissions(&sock_path, fs::Permissions::from_mode(0o600));
+    listener
+        .set_nonblocking(true)
+        .map_err(|e| format!("set socket nonblocking: {e}"))?;
+    Ok(listener)
+}
+
+fn spawn_pavucontrol_detached() {
+    let _ = Command::new("pavucontrol")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn();
+}
+
+fn attach_config_monitors(state: &Rc<RefCell<DaemonState>>) -> Vec<FileMonitor> {
+    let dirs = {
+        let s = state.borrow();
+        vec![
+            s.paths.kanso_dir(),
+            s.paths.sfwbar_dir(),
+            s.paths.gtk3_dir(),
+        ]
+    };
+    let mut monitors = Vec::new();
+    for dir in dirs {
+        if !dir.exists() {
+            continue;
+        }
+        let gfile = File::for_path(&dir);
+        if let Ok(mon) = gfile.monitor_directory(FileMonitorFlags::NONE, Cancellable::NONE) {
+            let state_weak = Rc::downgrade(state);
+            mon.connect_changed(move |_, file, _, _| {
+                let Some(name) = file.basename().and_then(|b| b.to_str().map(str::to_owned)) else {
+                    return;
+                };
+                let interesting = matches!(
+                    name.as_str(),
+                    "tokens.css"
+                        | "tokens-dark.css"
+                        | "tokens-light.css"
+                        | "typography.css"
+                        | "theme-state"
+                        | "sfwbar.config"
+                        | "gtk.css"
+                        | "settings.ini"
+                );
+                if !interesting {
+                    return;
+                }
+                if let Some(st_rc) = state_weak.upgrade() {
+                    let mut st = st_rc.borrow_mut();
+                    if let Some(id) = st.reload_timer.take() {
+                        id.remove();
+                    }
+                    let weak_inner = Rc::downgrade(&st_rc);
+                    st.reload_timer = Some(glib::timeout_add_local_once(
+                        Duration::from_millis(120),
+                        move || {
+                            if let Some(rc) = weak_inner.upgrade() {
+                                let mut s = rc.borrow_mut();
+                                s.reload_timer = None;
+                                s.reload_theme_and_anchor();
+                            }
+                        },
+                    ));
+                }
+            });
+            monitors.push(mon);
+        }
+    }
+    monitors
+}
+
+pub fn run_daemon(paths: KansoVolumePaths, show_on_start: bool) -> Result<(), String> {
+    gtk::init().map_err(|e| format!("GTK3 initialization failed: {e}"))?;
+
+    let listener = bind_ipc_socket(&paths)?;
+    let hints = load_taskbar_hints(&paths);
+    let anchor = resolve_anchor_geometry(&hints);
+    let provider = create_provider(&paths, &anchor);
+    let layer_supported = layer_shell::is_supported();
+
+    // Transparent full-desktop click-outside backdrop (exclusive_zone=0 keeps taskbar clickable)
+    let backdrop = Window::new(WindowType::Toplevel);
+    backdrop.set_title("kanso-volume-backdrop");
+    backdrop.set_decorated(false);
+    backdrop.set_resizable(false);
+    backdrop.set_skip_taskbar_hint(true);
+    backdrop.set_skip_pager_hint(true);
+    backdrop.set_accept_focus(false);
+    backdrop.set_app_paintable(true);
+    backdrop.style_context().add_class("kanso-volume-backdrop");
+    apply_rgba_visual(&backdrop);
+    backdrop.add_events(EventMask::BUTTON_PRESS_MASK);
+    backdrop.connect_draw(|_, cr| {
+        cr.set_operator(Operator::Source);
+        cr.set_source_rgba(0.0, 0.0, 0.0, 0.0);
+        let _ = cr.paint();
+        glib::Propagation::Stop
+    });
+
+    if layer_supported {
+        layer_shell::init_for_window(&backdrop);
+        layer_shell::set_namespace(&backdrop, "kanso-volume-backdrop");
+        layer_shell::set_layer(&backdrop, layer_shell::surface_layer_to_layer(anchor.layer));
+        layer_shell::set_exclusive_zone(&backdrop, 0);
+        layer_shell::set_keyboard_mode(&backdrop, KeyboardMode::None);
+        layer_shell::set_anchor(&backdrop, Edge::Left, true);
+        layer_shell::set_anchor(&backdrop, Edge::Right, true);
+        layer_shell::set_anchor(&backdrop, Edge::Top, true);
+        layer_shell::set_anchor(&backdrop, Edge::Bottom, true);
+    }
+
+    // Main volume popup window
+    let window = Window::new(WindowType::Toplevel);
+    window.set_title("Kanso Volume");
+    window.set_decorated(false);
+    window.set_resizable(false);
+    window.set_skip_taskbar_hint(true);
+    window.set_skip_pager_hint(true);
+    window.set_app_paintable(true);
+    window.set_size_request(POPUP_WIDTH_PX, -1);
+    window.style_context().add_class("kanso-volume-window");
+    apply_rgba_visual(&window);
+    window.connect_draw(|_, cr| {
+        cr.save().ok();
+        cr.set_operator(Operator::Source);
+        cr.set_source_rgba(0.0, 0.0, 0.0, 0.0);
+        let _ = cr.paint();
+        cr.restore().ok();
+        glib::Propagation::Proceed
+    });
+
+    if layer_supported {
+        layer_shell::init_for_window(&window);
+        layer_shell::set_namespace(&window, "kanso-volume");
+        layer_shell::apply_anchor_geometry(&window, &anchor);
+        layer_shell::set_keyboard_mode(&window, KeyboardMode::None);
+    }
+
+    // Root Acrylic frame
+    let frame = GtkBox::new(Orientation::Vertical, 0);
+    frame.set_size_request(POPUP_WIDTH_PX, -1);
+    frame.style_context().add_class("kanso-volume-frame");
+
+    // 1. Top Section: Per-App Volumes (scrollable; scroll never moves sliders)
+    let apps_header = Label::new(Some("APPLICATIONS"));
+    apps_header.set_halign(Align::Start);
+    apps_header.set_xalign(0.0);
+    apps_header.style_context().add_class("kanso-overline");
+    apps_header
+        .style_context()
+        .add_class("kanso-volume-section-header");
+    frame.pack_start(&apps_header, false, false, 0);
+
+    let scroll = ScrolledWindow::new(gtk::Adjustment::NONE, gtk::Adjustment::NONE);
+    scroll.set_policy(PolicyType::Never, PolicyType::Automatic);
+    scroll.set_propagate_natural_height(true);
+    scroll.set_max_content_height(APPS_MAX_HEIGHT_PX);
+    scroll.set_overlay_scrolling(true);
+    scroll.style_context().add_class("kanso-volume-scroll");
+
+    let scroll_inner = GtkBox::new(Orientation::Vertical, 0);
+
+    let empty_box = GtkBox::new(Orientation::Vertical, 4);
+    empty_box.set_valign(Align::Center);
+    empty_box
+        .style_context()
+        .add_class("kanso-volume-empty-box");
+    let empty_label = Label::new(Some("No applications playing audio"));
+    empty_label.set_halign(Align::Center);
+    empty_label.style_context().add_class("kanso-caption");
+    empty_label
+        .style_context()
+        .add_class("kanso-volume-empty-label");
+    empty_box.pack_start(&empty_label, false, false, 0);
+
+    let apps_box = GtkBox::new(Orientation::Vertical, 8);
+    apps_box.style_context().add_class("kanso-volume-apps-list");
+
+    scroll_inner.pack_start(&empty_box, false, false, 0);
+    scroll_inner.pack_start(&apps_box, false, false, 0);
+    scroll.add(&scroll_inner);
+    frame.pack_start(&scroll, true, true, 0);
+
+    // 2. Divider
+    let divider = Separator::new(Orientation::Horizontal);
+    divider.style_context().add_class("kanso-volume-divider");
+    frame.pack_start(&divider, false, false, 0);
+
+    // 3. Bottom Section: Master Volume (pinned at bottom)
+    let master_section = GtkBox::new(Orientation::Vertical, 6);
+    master_section
+        .style_context()
+        .add_class("kanso-volume-master-section");
+
+    let master_header = GtkBox::new(Orientation::Horizontal, 8);
+    let master_device_label = Label::new(Some("Output Device"));
+    master_device_label.set_halign(Align::Start);
+    master_device_label.set_xalign(0.0);
+    master_device_label.set_hexpand(true);
+    master_device_label.set_ellipsize(EllipsizeMode::End);
+    master_device_label
+        .style_context()
+        .add_class("kanso-caption-strong");
+    master_device_label
+        .style_context()
+        .add_class("kanso-volume-device-label");
+
+    let mixer_btn = Button::new();
+    mixer_btn.set_relief(gtk::ReliefStyle::None);
+    mixer_btn.set_focus_on_click(false);
+    mixer_btn.set_tooltip_text(Some("Open Sound Mixer (pavucontrol)"));
+    mixer_btn
+        .style_context()
+        .add_class("kanso-volume-mixer-btn");
+    let mixer_icon = Image::from_icon_name(Some("preferences-system-symbolic"), IconSize::Menu);
+    mixer_icon.set_pixel_size(15);
+    mixer_btn.set_image(Some(&mixer_icon));
+
+    master_header.pack_start(&master_device_label, true, true, 0);
+    master_header.pack_end(&mixer_btn, false, false, 0);
+
+    let master_controls = GtkBox::new(Orientation::Horizontal, 8);
+    let master_mute_btn = Button::new();
+    master_mute_btn.set_relief(gtk::ReliefStyle::None);
+    master_mute_btn.set_focus_on_click(false);
+    master_mute_btn.set_tooltip_text(Some("Mute / Unmute Master"));
+    master_mute_btn
+        .style_context()
+        .add_class("kanso-volume-mute-btn");
+    let master_mute_icon =
+        Image::from_icon_name(Some("audio-volume-high-symbolic"), IconSize::Menu);
+    master_mute_icon.set_pixel_size(18);
+    master_mute_btn.set_image(Some(&master_mute_icon));
+
+    let master_adj = Adjustment::new(0.0, 0.0, 100.0, 1.0, 5.0, 0.0);
+    let master_scale = Scale::new(Orientation::Horizontal, Some(&master_adj));
+    master_scale.set_draw_value(false);
+    master_scale.set_hexpand(true);
+    master_scale.set_digits(0);
+    master_scale.set_round_digits(0);
+    master_scale
+        .style_context()
+        .add_class("kanso-volume-slider");
+
+    // Disable mouse wheel on Master slider as well for consistent popup behavior.
+    master_scale.connect_scroll_event(|w, _| {
+        w.stop_signal_emission_by_name("scroll-event");
+        glib::Propagation::Stop
+    });
+
+    let master_pct_label = Label::new(Some("0%"));
+    master_pct_label.set_halign(Align::End);
+    master_pct_label.set_xalign(1.0);
+    master_pct_label.set_width_chars(4);
+    master_pct_label.set_valign(Align::Center);
+    master_pct_label
+        .style_context()
+        .add_class("kanso-body-strong");
+    master_pct_label
+        .style_context()
+        .add_class("kanso-volume-pct");
+
+    master_controls.pack_start(&master_mute_btn, false, false, 0);
+    master_controls.pack_start(&master_scale, true, true, 0);
+    master_controls.pack_end(&master_pct_label, false, false, 0);
+
+    master_section.pack_start(&master_header, false, false, 0);
+    master_section.pack_start(&master_controls, false, false, 0);
+    frame.pack_end(&master_section, false, false, 0);
+
+    window.add(&frame);
+
+    let master_dragging = Rc::new(Cell::new(false));
+    let master_last_write = Rc::new(Cell::new(None));
+    let master_programmatic = Rc::new(Cell::new(false));
+    let master_muted_cell = Rc::new(Cell::new(false));
+
+    let state = Rc::new(RefCell::new(DaemonState {
+        paths: paths.clone(),
+        anchor,
+        provider,
+        backdrop: backdrop.clone(),
+        window: window.clone(),
+        apps_box,
+        empty_box,
+        master_device_label,
+        master_mute_btn: master_mute_btn.clone(),
+        master_mute_icon: master_mute_icon.clone(),
+        master_scale: master_scale.clone(),
+        master_pct_label: master_pct_label.clone(),
+        master_dragging: master_dragging.clone(),
+        master_last_write: master_last_write.clone(),
+        master_programmatic: master_programmatic.clone(),
+        master_muted_cell: master_muted_cell.clone(),
+        app_rows: HashMap::new(),
+        app_order: Vec::new(),
+        snapshot: AudioSnapshot::default(),
+        pulse: None,
+        visible: false,
+        last_output: None,
+        last_backdrop_input_shape: None,
+        reload_timer: None,
+        _monitors: Vec::new(),
+    }));
+
+    // Connect live PulseAudio / PipeWire-Pulse bridge on GLib main loop
+    let pulse = {
+        let state_weak = Rc::downgrade(&state);
+        Rc::new(PulseClient::new(move |snap| {
+            if let Some(rc) = state_weak.upgrade() {
+                rc.borrow_mut().apply_snapshot(snap);
+            }
+        }))
+    };
+    state.borrow_mut().pulse = Some(pulse.clone());
+
+    // Attach config/theme directory file monitors
+    let monitors = attach_config_monitors(&state);
+    state.borrow_mut()._monitors = monitors;
+
+    // Master slider & mute wiring
+    {
+        let dragging = master_dragging.clone();
+        master_scale.connect_button_press_event(move |_, _| {
+            dragging.set(true);
+            glib::Propagation::Proceed
+        });
+    }
+    {
+        let dragging = master_dragging.clone();
+        let last_write = master_last_write.clone();
+        master_scale.connect_button_release_event(move |_, _| {
+            dragging.set(false);
+            last_write.set(Some(Instant::now()));
+            glib::Propagation::Proceed
+        });
+    }
+    {
+        let programmatic = master_programmatic.clone();
+        let last_write = master_last_write.clone();
+        let pct_label = master_pct_label.clone();
+        let mute_icon = master_mute_icon.clone();
+        let muted_cell = master_muted_cell.clone();
+        let pa = pulse.clone();
+        master_scale.connect_value_changed(move |s| {
+            let pct = s.value().round().clamp(0.0, 100.0) as u32;
+            pct_label.set_text(&format!("{pct}%"));
+            if programmatic.get() {
+                return;
+            }
+            last_write.set(Some(Instant::now()));
+            mute_icon.set_from_icon_name(
+                Some(volume_icon_name(pct, muted_cell.get())),
+                IconSize::Menu,
+            );
+            pa.set_master_volume(pct);
+        });
+    }
+    {
+        let muted_cell = master_muted_cell.clone();
+        let last_write = master_last_write.clone();
+        let pa = pulse.clone();
+        master_mute_btn.connect_clicked(move |_| {
+            let next = !muted_cell.get();
+            muted_cell.set(next);
+            last_write.set(Some(Instant::now()));
+            pa.set_master_mute(next);
+        });
+    }
+    {
+        let state_ref = state.clone();
+        mixer_btn.connect_clicked(move |_| {
+            state_ref.borrow_mut().hide();
+            spawn_pavucontrol_detached();
+        });
+    }
+
+    // Backdrop click-outside dismissal + input-region cutout maintenance
+    {
+        let state_ref = state.clone();
+        backdrop.connect_button_press_event(move |_, _| {
+            state_ref.borrow_mut().hide();
+            glib::Propagation::Stop
+        });
+    }
+    {
+        let state_ref = state.clone();
+        backdrop.connect_size_allocate(move |_, _| {
+            if let Ok(mut st) = state_ref.try_borrow_mut() {
+                if st.visible {
+                    st.update_backdrop_input_region(false);
+                }
+            }
+        });
+    }
+    {
+        let state_ref = state.clone();
+        window.connect_size_allocate(move |_, _| {
+            if let Ok(mut st) = state_ref.try_borrow_mut() {
+                if st.visible {
+                    st.update_backdrop_input_region(false);
+                }
+            }
+        });
+    }
+    {
+        let state_ref = state.clone();
+        window.connect_key_press_event(move |_, ev| {
+            if ev.keyval() == gtk::gdk::keys::constants::Escape {
+                state_ref.borrow_mut().hide();
+                return glib::Propagation::Stop;
+            }
+            glib::Propagation::Proceed
+        });
+    }
+
+    // Event-driven GLib FD watch on the Unix IPC socket (zero polling)
+    let raw_fd = listener.as_raw_fd();
+    let listener_holder = Rc::new(listener);
+    {
+        let state_ref = state.clone();
+        let listener_ref = listener_holder.clone();
+        glib::unix_fd_add_local(raw_fd, glib::IOCondition::IN, move |_, _| {
+            loop {
+                match listener_ref.accept() {
+                    Ok((mut stream, _)) => {
+                        let _ = stream.set_nonblocking(false);
+                        let _ = stream.set_read_timeout(Some(Duration::from_secs(1)));
+                        let _ = stream.set_write_timeout(Some(Duration::from_secs(1)));
+                        let mut line = String::new();
+                        let read_ok = stream
+                            .try_clone()
+                            .ok()
+                            .and_then(|s| BufReader::new(s).read_line(&mut line).ok())
+                            .unwrap_or(0);
+                        if read_ok == 0 {
+                            continue;
+                        }
+                        let mut quit_after = false;
+                        let resp = match serde_json::from_str::<IpcRequest>(line.trim()) {
+                            Ok(IpcRequest::Toggle { output }) => {
+                                let mut st = state_ref.borrow_mut();
+                                st.toggle(output.as_deref());
+                                st.status_response(false)
+                            }
+                            Ok(IpcRequest::Show { output }) => {
+                                let mut st = state_ref.borrow_mut();
+                                st.show(output.as_deref());
+                                st.status_response(false)
+                            }
+                            Ok(IpcRequest::Hide) => {
+                                let mut st = state_ref.borrow_mut();
+                                st.hide();
+                                st.status_response(false)
+                            }
+                            Ok(IpcRequest::Reload) => {
+                                let mut st = state_ref.borrow_mut();
+                                st.reload_theme_and_anchor();
+                                st.status_response(false)
+                            }
+                            Ok(IpcRequest::Status) => state_ref.borrow().status_response(false),
+                            Ok(IpcRequest::List) => state_ref.borrow().status_response(true),
+                            Ok(IpcRequest::Quit) => {
+                                quit_after = true;
+                                state_ref.borrow_mut().hide();
+                                IpcResponse {
+                                    ok: true,
+                                    visible: false,
+                                    master_volume: None,
+                                    master_muted: None,
+                                    app_count: None,
+                                    snapshot: None,
+                                    message: Some("quitting".to_string()),
+                                }
+                            }
+                            Err(err) => IpcResponse {
+                                ok: false,
+                                visible: state_ref.borrow().visible,
+                                master_volume: None,
+                                master_muted: None,
+                                app_count: None,
+                                snapshot: None,
+                                message: Some(format!("invalid IPC request: {err}")),
+                            },
+                        };
+                        if let Ok(payload) = serde_json::to_string(&resp) {
+                            let _ = writeln!(stream, "{payload}");
+                            let _ = stream.flush();
+                        }
+                        if quit_after {
+                            gtk::main_quit();
+                            return glib::ControlFlow::Break;
+                        }
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
+                    Err(_) => break,
+                }
+            }
+            glib::ControlFlow::Continue
+        });
+    }
+
+    if show_on_start {
+        let state_ref = state.clone();
+        glib::idle_add_local_once(move || {
+            state_ref.borrow_mut().show(None);
+        });
+    }
+
+    gtk::main();
+
+    // Clean shutdown
+    let _ = fs::remove_file(paths.socket_path());
+    drop(listener_holder);
+    state.borrow_mut().pulse = None;
+    Ok(())
+}

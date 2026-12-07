@@ -1,0 +1,312 @@
+diff -ruN a/modules/pulsectl.c b/modules/pulsectl.c
+--- a/modules/pulsectl.c	2026-03-18 10:53:36.000000000 +0300
++++ b/modules/pulsectl.c	2026-12-07 23:16:34.959012883 +0300
+@@ -530,6 +530,46 @@
+       "volume adjust");
+ }
+ 
++static gint pulse_round_double ( gdouble v )
++{
++  return (v >= 0.0) ? (gint)(v + 0.5) : (gint)(v - 0.5);
++}
++
++static void pulse_volume_adjust_clamped ( pulse_interface_t *iface,
++    pulse_info *info, gint cidx, gchar *vstr )
++{
++  gint cur_pct, delta_pct, target_pct;
++  pa_volume_t target;
++
++  if(!vstr || !info)
++    return;
++
++  while(*vstr == ' ')
++    vstr++;
++
++  cur_pct = pulse_round_double(
++      100.0 * (gdouble)pulse_volume_get(info, cidx) / (gdouble)PA_VOLUME_NORM);
++  delta_pct = pulse_round_double(g_ascii_strtod(vstr, NULL));
++  if(*vstr == '+' || *vstr == '-')
++    target_pct = cur_pct + delta_pct;
++  else
++    target_pct = delta_pct;
++
++  target_pct = CLAMP(target_pct, 0, 100);
++  target = (pa_volume_t)CLAMP(
++      pulse_round_double((gdouble)target_pct * (gdouble)PA_VOLUME_NORM / 100.0),
++      0, (gint)PA_VOLUME_NORM);
++
++  if(!cidx)
++    pa_cvolume_set(&info->cvol,
++        info->cvol.channels > 0 ? info->cvol.channels : 2, target);
++  else if(cidx > 0 && cidx <= info->cvol.channels)
++    info->cvol.values[cidx - 1] = target;
++
++  pulse_operation(iface->set_volume(pctx, info->idx, &info->cvol, NULL, NULL),
++      "volume adjust clamped");
++}
++
+ static void pulse_mute_adjust ( pulse_interface_t *iface, pulse_info *info,
+     gchar *cmd )
+ {
+@@ -629,7 +669,9 @@
+           &cidx)) )
+     return value_na;
+ 
+-  if(!g_ascii_strncasecmp(command, "volume", 6))
++  if(!g_ascii_strncasecmp(command, "volume-clamped", 14))
++    pulse_volume_adjust_clamped(iface, info, cidx, command+14);
++  else if(!g_ascii_strncasecmp(command, "volume", 6))
+     pulse_volume_adjust(iface, info, cidx, command+6);
+   else if(!g_ascii_strncasecmp(command, "mute", 4))
+     pulse_mute_adjust(iface, info, command+4);
+diff -ruN a/src/gui/bar.c b/src/gui/bar.c
+--- a/src/gui/bar.c	2026-12-07 23:12:27.737695830 +0300
++++ b/src/gui/bar.c	2026-12-07 23:16:34.929012376 +0300
+@@ -62,6 +62,7 @@
+ static gboolean bar_launcher_overlay_active;
+ static gboolean bar_notifications_active;
+ static gboolean bar_audio_open;
++static gboolean bar_volume_overlay_active;
+ static GtkCssProvider *bar_live_resize_provider;
+ static GtkCssProvider *bar_outline_css_provider;
+ extern GtkApplication *application;
+@@ -754,13 +755,19 @@
+ 
+   if(!w || !GTK_IS_BUTTON(w))
+     return FALSE;
++  if(gtk_style_context_has_class(gtk_widget_get_style_context(w),
++        "audio_btn"))
++    return TRUE;
+   if(g_strcmp0(gtk_widget_get_name(w), "tray_btn") != 0)
+     return FALSE;
+   parent = gtk_widget_get_parent(w);
+   if(parent && IS_BASE_WIDGET(parent))
+   {
++    if(gtk_style_context_has_class(gtk_widget_get_style_context(parent),
++          "audio_btn"))
++      return TRUE;
+     val = base_widget_get_value(parent);
+-    if(val && g_strcmp0(val, "audio-volume-high-symbolic") == 0)
++    if(val && g_str_has_prefix(val, "audio-volume-"))
+       return TRUE;
+   }
+   return FALSE;
+@@ -779,9 +786,12 @@
+         bar_notifications_active);
+   else if(bar_is_audio_btn(w))
+   {
++    gboolean any_audio_open = bar_audio_open || bar_volume_overlay_active;
++    css_set_active_source(w, CSS_ACTIVE_SRC_VOLUME,
++        bar_volume_overlay_active);
+     g_object_set_data(G_OBJECT(w), "kanso-window-open",
+-        GINT_TO_POINTER(bar_audio_open ? 1 : 0));
+-    if(bar_audio_open)
++        GINT_TO_POINTER(any_audio_open ? 1 : 0));
++    if(any_audio_open)
+       bartooltip_hide_for_widget(w);
+   }
+ 
+@@ -803,7 +813,7 @@
+ 
+   g_return_if_fail(IS_BAR(self));
+   priv = bar_get_instance_private(BAR(self));
+-  target = bar_launcher_overlay_active ?
++  target = (bar_launcher_overlay_active || bar_volume_overlay_active) ?
+       GTK_LAYER_SHELL_LAYER_OVERLAY : priv->layer;
+ 
+ #if GTK_LAYER_VER_MINOR > 5 || GTK_LAYER_VER_MAJOR > 0
+@@ -913,6 +923,41 @@
+   }
+ }
+ 
++void bar_set_volume_overlay ( gboolean active )
++{
++  GHashTableIter iter;
++  gpointer key, val;
++
++  active = !!active;
++  if(bar_volume_overlay_active == active)
++    return;
++  bar_volume_overlay_active = active;
++
++  if(!bar_list)
++    return;
++
++  g_hash_table_iter_init(&iter, bar_list);
++  while(g_hash_table_iter_next(&iter, &key, &val))
++  {
++    if(IS_BAR(val))
++    {
++      BarPrivate *priv = bar_get_instance_private(BAR(val));
++      GList *child;
++
++      bar_apply_effective_layer(GTK_WIDGET(val));
++      bar_sync_widget_active_states(GTK_WIDGET(val));
++      for(child = priv->mirror_children; child; child = g_list_next(child))
++      {
++        if(IS_BAR(child->data))
++        {
++          bar_apply_effective_layer(GTK_WIDGET(child->data));
++          bar_sync_widget_active_states(GTK_WIDGET(child->data));
++        }
++      }
++    }
++  }
++}
++
+ enum {
+   BAR_SIGNAL_GEOMETRY_CHANGED,
+   BAR_N_SIGNALS
+@@ -2612,6 +2657,15 @@
+     static const gchar *const argv[] = { "kanso-launcher", "hide", NULL };
+     bar_spawn_dismiss_cmd(argv);
+   }
++
++  /* Dismiss kanso-volume unless clicking/middle-clicking the audio button. */
++  if(bar_volume_overlay_active &&
++      !((button == 1 || button == 2) &&
++        bar_target_matches(self, target, bar_is_audio_btn)))
++  {
++    static const gchar *const argv[] = { "kanso-volume", "hide", NULL };
++    bar_spawn_dismiss_cmd(argv);
++  }
+ }
+ 
+ static void bar_init ( Bar *self )
+diff -ruN a/src/gui/bar.h b/src/gui/bar.h
+--- a/src/gui/bar.h	2026-12-07 23:12:27.737877744 +0300
++++ b/src/gui/bar.h	2026-12-07 23:16:34.920012224 +0300
+@@ -110,6 +110,7 @@
+ void bar_set_launcher_overlay ( gboolean active );
+ void bar_set_notifications_active ( gboolean active );
+ void bar_set_audio_open ( gboolean active );
++void bar_set_volume_overlay ( gboolean active );
+ void bar_set_size ( GtkWidget *, const gchar * );
+ void bar_set_exclusive_zone ( GtkWidget *, const gchar * );
+ gchar *bar_get_output ( GtkWidget * );
+diff -ruN a/src/gui/basewidget.c b/src/gui/basewidget.c
+--- a/src/gui/basewidget.c	2026-12-07 23:12:27.732979770 +0300
++++ b/src/gui/basewidget.c	2026-12-07 23:16:34.949012714 +0300
+@@ -190,7 +190,7 @@
+     gtk_widget_add_events(self, GDK_ENTER_NOTIFY_MASK |
+         GDK_LEAVE_NOTIFY_MASK | GDK_POINTER_MOTION_MASK);
+     gtk_widget_add_events(btn, GDK_ENTER_NOTIFY_MASK |
+-        GDK_LEAVE_NOTIFY_MASK);
++        GDK_LEAVE_NOTIFY_MASK | GDK_SCROLL_MASK);
+     g_signal_connect_after(btn, "enter-notify-event",
+         G_CALLBACK(base_widget_btn_enter_cb), self);
+     g_signal_connect_after(btn, "leave-notify-event",
+@@ -552,7 +552,8 @@
+   g_return_val_if_fail(IS_BASE_WIDGET(self),FALSE);
+   priv = base_widget_get_instance_private(BASE_WIDGET(self));
+ 
+-  if(ev->type == GDK_BUTTON_PRESS && (ev->button == 1 || ev->button == 3))
++  if(ev->type == GDK_BUTTON_PRESS &&
++      (ev->button >= 1 && ev->button <= 3))
+   {
+     target = base_widget_hover_target(self);
+     if(target && (target != priv->hover_btn ||
+@@ -604,6 +605,18 @@
+     case GDK_SCROLL_RIGHT:
+       slot = 7;
+       break;
++    case GDK_SCROLL_SMOOTH:
++      if(ev->delta_y < -0.01)
++        slot = 4;
++      else if(ev->delta_y > 0.01)
++        slot = 5;
++      else if(ev->delta_x < -0.01)
++        slot = 6;
++      else if(ev->delta_x > 0.01)
++        slot = 7;
++      else
++        return FALSE;
++      break;
+     default:
+       return FALSE;
+   }
+diff -ruN a/src/gui/css.h b/src/gui/css.h
+--- a/src/gui/css.h	2026-12-07 23:12:27.730565033 +0300
++++ b/src/gui/css.h	2026-12-07 23:16:34.914012123 +0300
+@@ -11,6 +11,7 @@
+ #define CSS_ACTIVE_SRC_POPUP         (1u << 1)
+ #define CSS_ACTIVE_SRC_LAUNCHER      (1u << 2)
+ #define CSS_ACTIVE_SRC_NOTIFICATIONS (1u << 3)
++#define CSS_ACTIVE_SRC_VOLUME        (1u << 4)
+ 
+ void css_add_class ( GtkWidget *widget, gchar *css_class );
+ void css_remove_class ( GtkWidget *widget, gchar *css_class );
+diff -ruN a/src/ipc/wayfire-workspaces.c b/src/ipc/wayfire-workspaces.c
+--- a/src/ipc/wayfire-workspaces.c	2026-12-07 23:12:27.739658058 +0300
++++ b/src/ipc/wayfire-workspaces.c	2026-12-07 23:16:34.938012528 +0300
+@@ -1228,6 +1228,7 @@
+ static GHashTable *wf_launcher_views = NULL;
+ static GHashTable *wf_notifications_views = NULL;
+ static GHashTable *wf_audio_views = NULL;
++static GHashTable *wf_volume_views = NULL;
+ 
+ static gboolean wf_ws_is_launcher_app_id ( const gchar *app_id )
+ {
+@@ -1246,6 +1247,12 @@
+       !g_ascii_strcasecmp(app_id, "pavucontrol"));
+ }
+ 
++static gboolean wf_ws_is_volume_app_id ( const gchar *app_id )
++{
++  return app_id && (!g_strcmp0(app_id, "kanso-volume") ||
++      !g_strcmp0(app_id, "kanso-volume-backdrop"));
++}
++
+ static void wf_ws_sync_launcher_overlay ( void )
+ {
+   gboolean active = wf_launcher_views &&
+@@ -1267,6 +1274,13 @@
+   bar_set_audio_open(active);
+ }
+ 
++static void wf_ws_sync_volume_overlay ( void )
++{
++  gboolean active = wf_volume_views &&
++      g_hash_table_size(wf_volume_views) > 0;
++  bar_set_volume_overlay(active);
++}
++
+ static void wf_ws_track_launcher_view ( struct json_object *view_obj,
+     gboolean mapped )
+ {
+@@ -1291,6 +1305,9 @@
+     if(wf_audio_views &&
+         g_hash_table_remove(wf_audio_views, GINT_TO_POINTER(id)))
+       wf_ws_sync_audio_open();
++    if(wf_volume_views &&
++        g_hash_table_remove(wf_volume_views, GINT_TO_POINTER(id)))
++      wf_ws_sync_volume_overlay();
+     return;
+   }
+ 
+@@ -1316,6 +1333,13 @@
+     if(g_hash_table_add(wf_audio_views, GINT_TO_POINTER(id)))
+       wf_ws_sync_audio_open();
+   }
++  else if(wf_ws_is_volume_app_id(app_id))
++  {
++    if(!wf_volume_views)
++      wf_volume_views = g_hash_table_new(g_direct_hash, g_direct_equal);
++    if(g_hash_table_add(wf_volume_views, GINT_TO_POINTER(id)))
++      wf_ws_sync_volume_overlay();
++  }
+ }
+ 
+ static void wf_ws_dispatch_event ( struct json_object *json )
+@@ -1474,6 +1498,11 @@
+     g_hash_table_remove_all(wf_audio_views);
+     wf_ws_sync_audio_open();
+   }
++  if(wf_volume_views)
++  {
++    g_hash_table_remove_all(wf_volume_views);
++    wf_ws_sync_volume_overlay();
++  }
+   if(event_watch_id)
+   {
+     g_source_remove(event_watch_id);

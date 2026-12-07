@@ -1,6 +1,6 @@
 /* Kanso OS — Shared Dynamic Typography Scale
  * Single source of truth for text styles and relative rem sizing across GTK3, GTK4,
- * and native Kanso apps (kanso-settings, kanso-launcher, kanso-switcher, kanso-prompter).
+ * and native Kanso apps (kanso-settings, kanso-launcher, kanso-switcher, kanso-prompter, kanso-volume).
  *
  * Anchor: 1rem = system UI font size (default: Google Sans 10pt in settings.ini / gsettings).
  *

@@ -1,0 +1,57 @@
+# Maintainer: Kanso OS <https://github.com/kiberptah/kanso-os>
+
+pkgname=kanso-volume
+pkgver=0.1.0
+pkgrel=1
+pkgdesc='Kanso OS Taskbar-Attached Acrylic Volume Controller (GTK3 / gtk-layer-shell / libpulse / Rust, zero GNOME/KDE dependencies)'
+arch=('x86_64')
+url='https://github.com/kiberptah/kanso-os'
+license=('MIT')
+depends=(
+  'cairo'
+  'gdk-pixbuf2'
+  'glib2'
+  'glibc'
+  'gtk-layer-shell'
+  'gtk3'
+  'kanso-desktop-config'
+  'libgcc'
+  'libpulse'
+  'pango'
+)
+makedepends=(
+  'cargo'
+  'pkgconf'
+)
+source=('kanso-volume-src.tar.gz')
+sha256sums=('SKIP')
+
+prepare() {
+  cd "${srcdir}/kanso-volume"
+  export RUSTUP_TOOLCHAIN=stable
+  cargo fetch --locked --target "$(rustc -vV | sed -n 's/host: //p')"
+}
+
+build() {
+  cd "${srcdir}/kanso-volume"
+  export RUSTUP_TOOLCHAIN=stable
+  export CARGO_TARGET_DIR=target
+  cargo build --frozen --release --bin kanso-volume --bin kanso-volume-daemon
+}
+
+check() {
+  cd "${srcdir}/kanso-volume"
+  export RUSTUP_TOOLCHAIN=stable
+  export CARGO_TARGET_DIR=target
+  cargo test --frozen --workspace
+}
+
+package() {
+  cd "${srcdir}/kanso-volume"
+  install -Dm755 "target/release/kanso-volume" \
+    "${pkgdir}/usr/bin/kanso-volume"
+  install -Dm755 "target/release/kanso-volume-daemon" \
+    "${pkgdir}/usr/bin/kanso-volume-daemon"
+  install -Dm644 "SPEC.md" \
+    "${pkgdir}/usr/share/doc/${pkgname}/SPEC.md"
+}

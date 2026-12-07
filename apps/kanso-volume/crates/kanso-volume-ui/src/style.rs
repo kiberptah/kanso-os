@@ -1,0 +1,543 @@
+use gtk::gdk::Screen;
+use gtk::prelude::{CssProviderExt, ObjectExt};
+use gtk::{CssProvider, Settings, StyleContext, STYLE_PROVIDER_PRIORITY_USER};
+use kanso_volume_core::paths::{read_theme_mode, KansoVolumePaths, ThemeMode};
+use kanso_volume_core::taskbar::AnchorGeometry;
+use std::fs;
+
+const FALLBACK_TOKENS: &str = r#"
+@define-color kanso_bg           rgba(22, 22, 22, 0.50);
+@define-color kanso_bg_elevated  rgba(32, 32, 32, 0.35);
+@define-color kanso_bg_popover   rgba(28, 28, 28, 0.50);
+@define-color kanso_bg_bar       rgba(22, 22, 22, 0.50);
+@define-color kanso_border       rgba(255, 255, 255, 0.11);
+@define-color kanso_border_hi    rgba(255, 255, 255, 0.18);
+@define-color kanso_outline      rgba(255, 255, 255, 0.16);
+@define-color kanso_top_bevel          rgba(255, 255, 255, 0.36);
+@define-color kanso_top_bevel_inactive rgba(255, 255, 255, 0.16);
+@define-color kanso_hover        rgba(255, 255, 255, 0.09);
+@define-color kanso_active       rgba(167, 139, 250, 0.24);
+@define-color kanso_accent       #a78bfa;
+@define-color kanso_accent_fg    #141414;
+@define-color kanso_fg           #f2f2f2;
+@define-color kanso_fg_muted     #a6a6a6;
+@define-color kanso_urgent       #f87171;
+"#;
+
+const FALLBACK_TYPOGRAPHY: &str = r#"
+.kanso-large-title,
+.large-title {
+    font-size: 2.4rem;
+    font-weight: 300;
+}
+
+.kanso-title-1,
+.title-1 {
+    font-size: 2.0rem;
+    font-weight: 800;
+}
+
+.kanso-page-title {
+    font-size: 1.65rem;
+    font-weight: 700;
+}
+
+.kanso-title-2,
+.title-2 {
+    font-size: 1.5rem;
+    font-weight: 800;
+}
+
+.kanso-title-3,
+.title-3 {
+    font-size: 1.5rem;
+    font-weight: 700;
+}
+
+.kanso-title-4,
+.title-4 {
+    font-size: 1.3rem;
+    font-weight: 700;
+}
+
+.kanso-window-title,
+headerbar .title,
+.titlebar .title,
+windowtitle > .title {
+    font-size: 1.0rem;
+    font-weight: 700;
+    opacity: 0.6;
+}
+
+.kanso-subtitle {
+    font-size: 1.2rem;
+    font-weight: 700;
+}
+
+.kanso-heading,
+.heading {
+    font-size: 1.1rem;
+    font-weight: 700;
+}
+
+.kanso-subheading {
+    font-size: 1.05rem;
+    font-weight: 700;
+}
+
+.kanso-body-lg,
+.body {
+    font-size: 1.1rem;
+    font-weight: 400;
+}
+
+.kanso-body {
+    font-size: 1.0rem;
+    font-weight: 400;
+}
+
+.kanso-body-medium {
+    font-size: 1.0rem;
+    font-weight: 500;
+}
+
+.kanso-body-strong {
+    font-size: 0.975rem;
+    font-weight: 600;
+}
+
+.kanso-caption-heading,
+.caption-heading {
+    font-size: 0.9rem;
+    font-weight: 700;
+}
+
+.kanso-caption-strong {
+    font-size: 0.9rem;
+    font-weight: 600;
+}
+
+.kanso-caption,
+.caption {
+    font-size: 0.9rem;
+    font-weight: 400;
+}
+
+.kanso-micro-heading {
+    font-size: 0.825rem;
+    font-weight: 700;
+}
+
+.kanso-micro-strong {
+    font-size: 0.825rem;
+    font-weight: 600;
+}
+
+.kanso-micro-medium {
+    font-size: 0.825rem;
+    font-weight: 500;
+}
+
+.kanso-micro {
+    font-size: 0.825rem;
+    font-weight: 400;
+}
+
+.kanso-overline {
+    font-size: 0.75rem;
+    font-weight: 700;
+}
+
+.kanso-monospace,
+.monospace {
+    font-family: monospace;
+}
+
+.h1 {
+    font-size: 2.0rem;
+}
+
+.h2 {
+    font-size: 1.6rem;
+}
+
+.h3 {
+    font-size: 1.1rem;
+}
+
+.welcome {
+    font-size: 1.0rem;
+}
+"#;
+
+const STATIC_VOLUME_CSS: &str = r#"
+window.kanso-volume-window,
+window.kanso-volume-backdrop {
+    background-color: transparent;
+    background-image: none;
+    border: none;
+    box-shadow: none;
+}
+
+.kanso-volume-frame {
+    background-color: @kanso_bg_popover;
+    color: @kanso_fg;
+    border: 1px solid @kanso_outline;
+    box-shadow: inset 0 2px 0 @kanso_top_bevel;
+}
+
+.kanso-volume-section-header {
+    padding: 10px 14px 4px 14px;
+    color: @kanso_fg_muted;
+    letter-spacing: 0.05em;
+}
+
+scrolledwindow.kanso-volume-scroll {
+    background-color: transparent;
+    border: none;
+}
+
+scrolledwindow.kanso-volume-scroll viewport {
+    background-color: transparent;
+}
+
+scrolledwindow.kanso-volume-scroll scrollbar {
+    background-color: transparent;
+    border: none;
+    min-width: 6px;
+}
+
+scrolledwindow.kanso-volume-scroll scrollbar slider {
+    background-color: alpha(@kanso_fg_muted, 0.35);
+    border-radius: 999px;
+    min-width: 4px;
+    min-height: 24px;
+    margin: 2px 1px;
+}
+
+scrolledwindow.kanso-volume-scroll scrollbar slider:hover {
+    background-color: alpha(@kanso_fg_muted, 0.58);
+}
+
+.kanso-volume-apps-list {
+    padding: 6px 12px 10px 12px;
+}
+
+.kanso-volume-empty-box {
+    padding: 18px 16px;
+}
+
+.kanso-volume-empty-label {
+    color: @kanso_fg_muted;
+}
+
+.kanso-volume-app-row {
+    background-color: alpha(@kanso_fg, 0.04);
+    border: 1px solid alpha(@kanso_border, 0.65);
+    border-radius: 10px;
+    padding: 8px 10px 6px 10px;
+}
+
+.kanso-volume-app-row:hover {
+    background-color: alpha(@kanso_fg, 0.07);
+    border-color: @kanso_border;
+}
+
+.kanso-volume-app-title {
+    color: @kanso_fg;
+}
+
+.kanso-volume-muted-label {
+    color: @kanso_fg_muted;
+}
+
+.kanso-volume-pct {
+    color: @kanso_fg_muted;
+    min-width: 36px;
+}
+
+separator.kanso-volume-divider {
+    background-color: @kanso_border;
+    min-height: 1px;
+    margin: 0px;
+}
+
+.kanso-volume-master-section {
+    background-color: alpha(@kanso_bg_elevated, 0.55);
+    padding: 10px 12px 12px 12px;
+}
+
+.kanso-volume-device-label {
+    color: @kanso_fg;
+}
+
+button.kanso-volume-mute-btn,
+button.kanso-volume-mixer-btn {
+    background-color: transparent;
+    background-image: none;
+    border: 1px solid transparent;
+    border-radius: 8px;
+    box-shadow: none;
+    outline-style: none;
+    color: @kanso_fg;
+    min-width: 28px;
+    min-height: 28px;
+    padding: 2px;
+    margin: 0px;
+}
+
+button.kanso-volume-mute-btn:hover,
+button.kanso-volume-mixer-btn:hover {
+    background-color: @kanso_hover;
+    border-color: @kanso_border;
+}
+
+button.kanso-volume-mute-btn:active,
+button.kanso-volume-mixer-btn:active {
+    background-color: @kanso_active;
+    border-color: @kanso_accent;
+}
+
+button.kanso-volume-mute-btn.muted {
+    color: @kanso_urgent;
+    background-color: alpha(@kanso_urgent, 0.14);
+    border-color: alpha(@kanso_urgent, 0.35);
+}
+
+button.kanso-volume-mute-btn.muted:hover {
+    background-color: alpha(@kanso_urgent, 0.22);
+    border-color: alpha(@kanso_urgent, 0.50);
+}
+
+button.kanso-volume-mixer-btn {
+    color: @kanso_fg_muted;
+    min-width: 26px;
+    min-height: 26px;
+}
+
+button.kanso-volume-mixer-btn:hover {
+    color: @kanso_fg;
+}
+
+scale.kanso-volume-slider {
+    padding: 6px 0px;
+    margin: 0px;
+}
+
+scale.kanso-volume-slider contents trough {
+    background-color: alpha(@kanso_fg, 0.18);
+    background-image: none;
+    border: none;
+    border-radius: 999px;
+    min-height: 6px;
+    box-shadow: none;
+}
+
+scale.kanso-volume-slider contents trough highlight {
+    background-color: @kanso_accent;
+    background-image: none;
+    border: none;
+    border-radius: 999px;
+    min-height: 6px;
+    box-shadow: none;
+}
+
+scale.kanso-volume-slider.muted contents trough highlight {
+    background-color: alpha(@kanso_fg_muted, 0.45);
+}
+
+scale.kanso-volume-slider contents trough slider {
+    background-color: @kanso_fg;
+    background-image: none;
+    border: 2px solid @kanso_accent;
+    border-radius: 999px;
+    min-width: 14px;
+    min-height: 14px;
+    margin: -5px 0px;
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
+}
+
+scale.kanso-volume-slider.muted contents trough slider {
+    background-color: @kanso_fg_muted;
+    border-color: alpha(@kanso_fg_muted, 0.70);
+}
+
+scale.kanso-volume-slider:hover contents trough slider {
+    min-width: 16px;
+    min-height: 16px;
+    margin: -6px 0px;
+}
+
+tooltip {
+    background-color: @kanso_bg_popover;
+    border: 1px solid @kanso_outline;
+    border-radius: 8px;
+    box-shadow: inset 0 2px 0 @kanso_top_bevel;
+    color: @kanso_fg;
+}
+"#;
+
+pub fn build_frame_css(anchor: &AnchorGeometry) -> String {
+    let [tl, tr, br, bl] = anchor.corner_radii;
+    let [bt, brw, bb, blw] = anchor.border_widths;
+    let (bx, by) = anchor.bevel_side.inset_offset_px();
+    let master_bl = (bl - 1).max(0);
+    let master_br = (br - 1).max(0);
+
+    format!(
+        r#"
+.kanso-volume-frame {{
+    border-radius: {tl}px {tr}px {br}px {bl}px;
+    border-style: solid;
+    border-color: @kanso_outline;
+    border-width: {bt}px {brw}px {bb}px {blw}px;
+    box-shadow: inset {bx}px {by}px 0 @kanso_top_bevel;
+}}
+
+.kanso-volume-master-section {{
+    border-radius: 0px 0px {master_br}px {master_bl}px;
+}}
+"#
+    )
+}
+
+pub fn load_tokens_css(paths: &KansoVolumePaths) -> String {
+    let active_file = match read_theme_mode(paths) {
+        ThemeMode::Dark => paths.tokens_dark_css(),
+        ThemeMode::Light => paths.tokens_light_css(),
+    };
+    fs::read_to_string(&active_file)
+        .ok()
+        .filter(|raw| !raw.trim().is_empty())
+        .or_else(|| {
+            fs::read_to_string(paths.tokens_css())
+                .ok()
+                .filter(|raw| !raw.trim().is_empty() && !raw.contains("@import"))
+        })
+        .unwrap_or_else(|| FALLBACK_TOKENS.to_string())
+}
+
+pub fn load_typography_css(paths: &KansoVolumePaths) -> String {
+    fs::read_to_string(paths.typography_css())
+        .ok()
+        .filter(|raw| !raw.trim().is_empty())
+        .or_else(|| {
+            fs::read_to_string("/etc/skel/.config/kanso/typography.css")
+                .ok()
+                .filter(|raw| !raw.trim().is_empty())
+        })
+        .unwrap_or_else(|| FALLBACK_TYPOGRAPHY.to_string())
+}
+
+pub fn sync_gtk_theme_settings(paths: &KansoVolumePaths) {
+    let Some(settings) = Settings::default() else {
+        return;
+    };
+    let dark = read_theme_mode(paths) == ThemeMode::Dark;
+    let mut theme_name = if dark {
+        "adw-gtk3-dark".to_string()
+    } else {
+        "adw-gtk3".to_string()
+    };
+    let mut icon_theme = if dark {
+        "Kanso-Fluent-Dark".to_string()
+    } else {
+        "Kanso-Fluent-Light".to_string()
+    };
+    let mut font_name: Option<String> = None;
+    let mut prefer_dark = dark;
+
+    if let Ok(raw) = fs::read_to_string(paths.gtk3_dir().join("settings.ini")) {
+        for line in raw.lines() {
+            let trimmed = line.trim();
+            if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with('[') {
+                continue;
+            }
+            if let Some((k, v)) = trimmed.split_once('=') {
+                let key = k.trim();
+                let val = v.trim();
+                if val.is_empty() {
+                    continue;
+                }
+                match key {
+                    "gtk-theme-name" => theme_name = val.to_string(),
+                    "gtk-icon-theme-name" => icon_theme = val.to_string(),
+                    "gtk-font-name" => font_name = Some(val.to_string()),
+                    "gtk-application-prefer-dark-theme" => {
+                        prefer_dark = val == "1" || val.eq_ignore_ascii_case("true");
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    settings.set_property("gtk-application-prefer-dark-theme", prefer_dark);
+    settings.set_property("gtk-theme-name", &theme_name);
+    settings.set_property("gtk-icon-theme-name", &icon_theme);
+    if let Some(font) = font_name {
+        settings.set_property("gtk-font-name", &font);
+    }
+}
+
+pub fn create_provider(paths: &KansoVolumePaths, anchor: &AnchorGeometry) -> CssProvider {
+    let provider = CssProvider::new();
+    reload_provider(&provider, paths, anchor);
+    if let Some(screen) = Screen::default() {
+        StyleContext::add_provider_for_screen(&screen, &provider, STYLE_PROVIDER_PRIORITY_USER);
+    }
+    provider
+}
+
+pub fn reload_provider(provider: &CssProvider, paths: &KansoVolumePaths, anchor: &AnchorGeometry) {
+    sync_gtk_theme_settings(paths);
+    let tokens = load_tokens_css(paths);
+    let typography = load_typography_css(paths);
+    let frame = build_frame_css(anchor);
+    let combined = format!("{tokens}\n{typography}\n{STATIC_VOLUME_CSS}\n{frame}");
+    if let Err(err) = provider.load_from_data(combined.as_bytes()) {
+        eprintln!("[WARN] kanso-volume CSS load error: {err}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kanso_volume_core::taskbar::{resolve_anchor_geometry, TaskbarEdge, TaskbarHints};
+
+    #[test]
+    fn frame_css_matches_all_taskbar_edges_and_bevels() {
+        for (edge, expected_bevel, expected_radii) in [
+            (
+                TaskbarEdge::Bottom,
+                "box-shadow: inset 0px 2px 0 @kanso_top_bevel;",
+                "border-radius: 12px 12px 0px 0px;",
+            ),
+            (
+                TaskbarEdge::Top,
+                "box-shadow: inset 0px -2px 0 @kanso_top_bevel;",
+                "border-radius: 0px 0px 12px 12px;",
+            ),
+            (
+                TaskbarEdge::Right,
+                "box-shadow: inset 2px 0px 0 @kanso_top_bevel;",
+                "border-radius: 12px 0px 0px 12px;",
+            ),
+            (
+                TaskbarEdge::Left,
+                "box-shadow: inset -2px 0px 0 @kanso_top_bevel;",
+                "border-radius: 0px 12px 12px 0px;",
+            ),
+        ] {
+            let geo = resolve_anchor_geometry(&TaskbarHints {
+                edge,
+                margin_px: 0,
+                ..TaskbarHints::default()
+            });
+            let css = build_frame_css(&geo);
+            assert!(css.contains(expected_bevel), "{edge:?}: {css}");
+            assert!(css.contains(expected_radii), "{edge:?}: {css}");
+            assert!(!css.contains("-1px"), "{edge:?} negative radius: {css}");
+        }
+    }
+}

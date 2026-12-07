@@ -36,6 +36,7 @@ kanso-prompter
 kanso-settings
 kanso-share-picker
 kanso-switcher
+kanso-volume
 
 # === Graphics, NVIDIA Open & Wayland Plumbing ===
 nvidia-open-dkms

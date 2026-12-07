@@ -8,7 +8,7 @@ Switches mode cohesively across:
   4. qt5ct, qt6ct, and Kvantum (KansoAcrylicDark <-> KansoAcrylicLight)
   5. foot and hyprlock palettes
   6. wayfire.ini ([blur] Acrylic tint/curve + [pixdecor] titlebar chrome + backgrounds)
-  7. Live shell reloads (swaync CSS reload + kanso-launcher/kanso-switcher reload + awww wallpaper transition when not --dry-run)
+  7. Live shell reloads (swaync CSS reload + kanso-launcher/kanso-switcher/kanso-volume reload + awww wallpaper transition when not --dry-run)
 """
 
 from __future__ import annotations
@@ -268,6 +268,7 @@ def apply_mode(home: Path, target_mode: str, dry_run: bool) -> list[str]:
         ["swaync-client", "--reload-css"],
         ["kanso-launcher", "reload"],
         ["kanso-switcher", "reload"],
+        ["kanso-volume", "reload"],
         *([] if os.environ.get("KANSO_SETTINGS_INTERNAL") == "1" else [["kanso-settings", "reload"]]),
         ["awww", "img", m["wallpaper"], "--transition-type", "fade", "--transition-duration", "0.5"],
     ]
