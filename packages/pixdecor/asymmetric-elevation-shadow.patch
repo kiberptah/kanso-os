@@ -100,14 +100,14 @@ index 4bc5be1..b148d65 100644
 +        if (bias > 0.001)
 +        {
 +            float amb_sigma = max(shadow_ambient_sigma, 0.5);
-+            float amb_a = shadow_color.a * 0.34 * erfc_approx(d / (1.41421356 * amb_sigma));
++            float amb_a = shadow_color.a * 0.26 * erfc_approx(d / (1.41421356 * amb_sigma));
 +
-+            float oy = shadow_radius * 0.52;
-+            float shrink = shadow_radius * 0.14;
++            float oy = shadow_radius * 0.72;
++            float shrink = shadow_radius * 0.16;
 +            vec2 key_half = max(inner_rect.zw - vec2(shrink), vec2(1.0));
 +            float key_r = clamp(r - shrink * 0.5, 0.0, min(key_half.x, key_half.y));
 +            float key_sdf = sd_rounded_box(rel - vec2(0.0, oy), key_half, key_r);
-+            float key_sigma = max(shadow_radius * 0.48, 0.5);
++            float key_sigma = max(shadow_radius * 0.46, 0.5);
 +            float key_a = shadow_color.a * 0.5 * erfc_approx(key_sdf / (1.41421356 * key_sigma));
 +
 +            sa_asym = 1.0 - (1.0 - amb_a) * (1.0 - key_a);
@@ -139,9 +139,9 @@ index 4bc5be1..b148d65 100644
                  const double min_pad    = std::min({left_pad, top_pad, right_pad, bottom_pad});
                  if (min_pad >= 2.0)
                  {
-+                    const double top_need  = 2.0 - 1.15 * vbias;
-+                    const double side_need = 2.0 - 0.65 * vbias;
-+                    const double bot_need  = 2.0 - 0.15 * vbias;
++                    const double top_need  = 2.0 - 1.35 * vbias;
++                    const double side_need = 2.0 - 0.75 * vbias;
++                    const double bot_need  = 2.0 - 0.10 * vbias;
 +                    const double max_srad  = std::min({
 +                        left_pad / side_need,
 +                        right_pad / side_need,
@@ -159,7 +159,7 @@ index 4bc5be1..b148d65 100644
                  const float eff_bevel_w = bevel_w * scale_min;
                  const float eff_shadow_r = static_cast<float>(srad) * scale_min;
 +                const float eff_ambient_sigma =
-+                    std::min(0.26f * static_cast<float>(srad) + 0.65f, 3.8f) * scale_min;
++                    std::min(0.20f * static_cast<float>(srad) + 0.55f, 2.8f) * scale_min;
                  const float aa = std::clamp(
                      0.5f / std::max(1.0f, static_cast<float>(data.target.scale)), 0.1f, 0.5f);
  

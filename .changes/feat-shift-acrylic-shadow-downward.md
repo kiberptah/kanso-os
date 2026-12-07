@@ -1,0 +1,1 @@
+- feat(pixdecor): shift asymmetric Acrylic window shadows further downward (`oy = 0.72 * R`, tighter `0.26` ambient contact halo above the top bevel) while preserving clean top-bevel contrast
