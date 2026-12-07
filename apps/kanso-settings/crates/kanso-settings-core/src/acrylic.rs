@@ -1265,9 +1265,288 @@ pub fn find_view_for_process(
     fallback
 }
 
+/// Usable logical workarea of a Wayfire output (excluding panels/taskbars).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OutputWorkarea {
+    pub output_id: Option<i64>,
+    pub x: i32,
+    pub y: i32,
+    pub width: i32,
+    pub height: i32,
+}
+
+/// Server-side `pixdecor` chrome dimensions added around a GTK client surface.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WindowDecorationInsets {
+    pub title_height: i32,
+    pub border_size: i32,
+    /// Invisible drop-shadow apron (`2 * shadow_radius`) included in Wayfire's floating
+    /// `geometry` on all four sides when `pixdecor` uses `overlay_engine = rounded_corners`.
+    pub shadow_margin: i32,
+}
+
+impl Default for WindowDecorationInsets {
+    fn default() -> Self {
+        Self {
+            title_height: 38,
+            border_size: 0,
+            shadow_margin: 24,
+        }
+    }
+}
+
+/// Target centered, full-height initial window geometry in Wayland logical pixels.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct InitialWindowGeometry {
+    pub output_id: Option<i64>,
+    /// Outer Wayfire window geometry in output workarea coordinates (including `pixdecor`
+    /// titlebar, borders, and floating drop-shadow apron).
+    pub outer_x: i32,
+    pub outer_y: i32,
+    pub outer_width: i32,
+    pub outer_height: i32,
+    /// GTK client content surface size (excluding `pixdecor` titlebar, borders, and shadow).
+    pub client_width: i32,
+    pub client_height: i32,
+}
+
+fn json_number_to_i32(v: Option<&Value>) -> Option<i32> {
+    v.and_then(Value::as_f64)
+        .filter(|n| n.is_finite())
+        .map(|n| n.round() as i32)
+}
+
+fn json_rect(obj: &Value) -> Option<(i32, i32, i32, i32)> {
+    let x = json_number_to_i32(obj.get("x"))?;
+    let y = json_number_to_i32(obj.get("y"))?;
+    let w = json_number_to_i32(obj.get("width"))?;
+    let h = json_number_to_i32(obj.get("height"))?;
+    if w > 0 && h > 0 {
+        Some((x, y, w, h))
+    } else {
+        None
+    }
+}
+
+/// Parses Wayfire's `window-rules/get-focused-output` response into an [`OutputWorkarea`].
+pub fn parse_focused_output_workarea(resp: &Value) -> Option<OutputWorkarea> {
+    let info = resp.get("info").unwrap_or(resp);
+    let output_id = info.get("id").and_then(Value::as_i64);
+    let (x, y, width, height) = info
+        .get("workarea")
+        .and_then(json_rect)
+        .or_else(|| info.get("geometry").and_then(json_rect))?;
+    Some(OutputWorkarea {
+        output_id,
+        x,
+        y,
+        width,
+        height,
+    })
+}
+
+fn titlebar_mode_disables_titlebar(raw: &str) -> bool {
+    matches!(
+        raw.trim().to_ascii_lowercase().as_str(),
+        "false" | "never" | "none" | "0" | "off"
+    )
+}
+
+/// Parses `[pixdecor]` `titlebar`, `title_height`, `border_size`, `overlay_engine`, and
+/// `shadow_radius` from `wayfire.ini`.
+pub fn parse_pixdecor_insets_from_ini(ini_text: &str) -> WindowDecorationInsets {
+    let defaults = WindowDecorationInsets::default();
+    let titlebar_disabled = get_key(ini_text, "pixdecor", "titlebar")
+        .is_some_and(|v| titlebar_mode_disables_titlebar(&v));
+    let title_height = if titlebar_disabled {
+        0
+    } else {
+        get_key(ini_text, "pixdecor", "title_height")
+            .and_then(|s| s.trim().parse::<i32>().ok())
+            .unwrap_or(defaults.title_height)
+            .max(0)
+    };
+    let border_size = get_key(ini_text, "pixdecor", "border_size")
+        .and_then(|s| s.trim().parse::<i32>().ok())
+        .unwrap_or(defaults.border_size)
+        .max(0);
+    let rounded_engine = get_key(ini_text, "pixdecor", "overlay_engine")
+        .map(|s| s.trim().eq_ignore_ascii_case("rounded_corners"))
+        .unwrap_or(true);
+    let shadow_margin = if rounded_engine {
+        get_key(ini_text, "pixdecor", "shadow_radius")
+            .and_then(|s| s.trim().parse::<i32>().ok())
+            .map(|r| r.max(0).saturating_mul(2))
+            .unwrap_or(defaults.shadow_margin)
+    } else {
+        0
+    };
+    WindowDecorationInsets {
+        title_height,
+        border_size,
+        shadow_margin,
+    }
+}
+
+/// Computes a centered, full-workarea-height window placement with the requested visible width.
+///
+/// Accounts for server-side `pixdecor` titlebar, border, and floating drop-shadow apron insets
+/// so the visible window frame fills the full usable workarea height and exact desired width
+/// without overflowing or leaving shadow-margin gaps around the screen edges.
+pub fn compute_centered_full_height_geometry(
+    workarea: OutputWorkarea,
+    insets: WindowDecorationInsets,
+    desired_visible_width: i32,
+    min_client_width: i32,
+    min_client_height: i32,
+) -> InitialWindowGeometry {
+    let work_w = workarea.width.max(1);
+    let work_h = workarea.height.max(1);
+    let border_x = insets.border_size.max(0).saturating_mul(2);
+    let frame_chrome_y = insets.title_height.max(0).saturating_add(border_x);
+    let shadow = insets.shadow_margin.max(0);
+
+    let min_visible_w = min_client_width.max(1).saturating_add(border_x);
+    let visible_width = desired_visible_width
+        .max(min_visible_w)
+        .min(work_w)
+        .max(min_visible_w.min(work_w));
+    let client_width = (visible_width - border_x)
+        .max(min_client_width.min(work_w))
+        .max(1);
+
+    let visible_height = work_h;
+    let client_height = (visible_height - frame_chrome_y)
+        .max(min_client_height.min(work_h))
+        .max(1);
+
+    let visible_x = workarea.x + (work_w - visible_width) / 2;
+    let visible_y = workarea.y + (work_h - visible_height) / 2;
+
+    let outer_x = visible_x - shadow;
+    let outer_y = visible_y - shadow;
+    let outer_width = visible_width.saturating_add(shadow.saturating_mul(2));
+    let outer_height = visible_height.saturating_add(shadow.saturating_mul(2));
+
+    InitialWindowGeometry {
+        output_id: workarea.output_id,
+        outer_x,
+        outer_y,
+        outer_width,
+        outer_height,
+        client_width,
+        client_height,
+    }
+}
+
+/// Returns `true` if a Wayfire `window-rules/list-views` entry already matches `expected`
+/// within `tolerance_px` and is floating (neither tiled nor fullscreen).
+pub fn view_matches_geometry(
+    view: &Value,
+    expected: InitialWindowGeometry,
+    tolerance_px: i32,
+) -> bool {
+    let Some((x, y, w, h)) = view.get("geometry").and_then(json_rect) else {
+        return false;
+    };
+    if view
+        .get("fullscreen")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+    {
+        return false;
+    }
+    if view.get("tiled-edges").and_then(Value::as_u64).unwrap_or(0) != 0 {
+        return false;
+    }
+    if let Some(exp_output) = expected.output_id {
+        if view.get("output-id").and_then(Value::as_i64) != Some(exp_output) {
+            return false;
+        }
+    }
+    let tol = tolerance_px.max(0);
+    (x - expected.outer_x).abs() <= tol
+        && (y - expected.outer_y).abs() <= tol
+        && (w - expected.outer_width).abs() <= tol
+        && (h - expected.outer_height).abs() <= tol
+}
+
+fn ipc_config_option_str(sock_path: &Path, option: &str) -> Option<String> {
+    let resp = wayfire_ipc_call(
+        sock_path,
+        "wayfire/get-config-option",
+        Some(json!({ "option": option })),
+    )
+    .ok()?;
+    match resp.get("value")? {
+        Value::String(s) => Some(s.clone()),
+        Value::Number(n) => Some(n.to_string()),
+        Value::Bool(b) => Some(b.to_string()),
+        _ => None,
+    }
+}
+
+/// Queries the currently focused Wayfire output workarea and live `pixdecor` chrome insets,
+/// falling back to `~/.config/wayfire.ini` for insets when Wayfire IPC is unavailable.
+pub fn query_focused_output_workarea_and_insets(
+    paths: &KansoPaths,
+) -> (Option<OutputWorkarea>, WindowDecorationInsets) {
+    let fallback_insets = fs::read_to_string(paths.wayfire_ini())
+        .map(|s| parse_pixdecor_insets_from_ini(&s))
+        .unwrap_or_default();
+
+    let Some(sock) = discover_wayfire_socket() else {
+        return (None, fallback_insets);
+    };
+
+    let workarea = wayfire_ipc_call(&sock, "window-rules/get-focused-output", None)
+        .ok()
+        .and_then(|resp| parse_focused_output_workarea(&resp));
+
+    let titlebar_disabled = ipc_config_option_str(&sock, "pixdecor/titlebar")
+        .is_some_and(|v| titlebar_mode_disables_titlebar(&v));
+    let title_height = if titlebar_disabled {
+        0
+    } else {
+        ipc_config_option_str(&sock, "pixdecor/title_height")
+            .and_then(|s| s.trim().parse::<i32>().ok())
+            .unwrap_or(fallback_insets.title_height)
+            .max(0)
+    };
+    let border_size = ipc_config_option_str(&sock, "pixdecor/border_size")
+        .and_then(|s| s.trim().parse::<i32>().ok())
+        .unwrap_or(fallback_insets.border_size)
+        .max(0);
+    let rounded_engine = ipc_config_option_str(&sock, "pixdecor/overlay_engine")
+        .map(|s| s.trim().eq_ignore_ascii_case("rounded_corners"))
+        .unwrap_or(fallback_insets.shadow_margin > 0);
+    let shadow_margin = if rounded_engine {
+        ipc_config_option_str(&sock, "pixdecor/shadow_radius")
+            .and_then(|s| s.trim().parse::<i32>().ok())
+            .map(|r| r.max(0).saturating_mul(2))
+            .unwrap_or(fallback_insets.shadow_margin)
+    } else {
+        0
+    };
+
+    (
+        workarea,
+        WindowDecorationInsets {
+            title_height,
+            border_size,
+            shadow_margin,
+        },
+    )
+}
+
 /// Brings an existing Wayfire toplevel window belonging to `pid` to the foreground:
-/// unminimizes it if minimized, then raises and focuses it via Wayfire IPC.
-pub fn present_process_view(pid: u32, expected_title: &str) -> io::Result<bool> {
+/// unminimizes it if minimized, optionally enforces `target_geom` via `window-rules/configure-view`
+/// when Wayfire did not already place it there, and raises/focuses it.
+pub fn present_and_position_process_view(
+    pid: u32,
+    expected_title: &str,
+    target_geom: Option<InitialWindowGeometry>,
+) -> io::Result<bool> {
     let Some(sock) = discover_wayfire_socket() else {
         return Ok(false);
     };
@@ -1285,8 +1564,36 @@ pub fn present_process_view(pid: u32, expected_title: &str) -> io::Result<bool> 
             Some(json!({ "view_id": id, "state": false })),
         );
     }
+    if let Some(target) = target_geom {
+        let matched = views
+            .iter()
+            .find(|v| v.get("id").and_then(Value::as_u64) == Some(id))
+            .is_some_and(|v| view_matches_geometry(v, target, 2));
+        if !matched {
+            let mut cfg_data = json!({
+                "id": id,
+                "geometry": {
+                    "x": target.outer_x,
+                    "y": target.outer_y,
+                    "width": target.outer_width,
+                    "height": target.outer_height,
+                },
+                "tiled-edges": 0,
+            });
+            if let Some(output_id) = target.output_id {
+                cfg_data["output_id"] = json!(output_id);
+            }
+            let _ = wayfire_ipc_call(&sock, "window-rules/configure-view", Some(cfg_data));
+        }
+    }
     let _ = wayfire_ipc_call(&sock, "window-rules/focus-view", Some(json!({ "id": id })))?;
     Ok(true)
+}
+
+/// Brings an existing Wayfire toplevel window belonging to `pid` to the foreground:
+/// unminimizes it if minimized, then raises and focuses it via Wayfire IPC.
+pub fn present_process_view(pid: u32, expected_title: &str) -> io::Result<bool> {
+    present_and_position_process_view(pid, expected_title, None)
 }
 
 /// Re-asserts Wayfire keyboard focus on this process's toplevel window ONLY if Wayfire
@@ -2640,5 +2947,192 @@ mod tests {
             get_key(&foot_dark, "colors-dark", "alpha").as_deref(),
             Some("0.00")
         );
+    }
+
+    #[test]
+    fn parses_wayfire_focused_output_workarea_and_pixdecor_insets() {
+        let ipc_resp = json!({
+            "result": "ok",
+            "info": {
+                "id": 1,
+                "name": "HDMI-A-2",
+                "geometry": { "x": 0.0, "y": 0.0, "width": 1920.0, "height": 1080.0 },
+                "workarea": { "x": 0.0, "y": 0.0, "width": 1866.0, "height": 1080.0 }
+            }
+        });
+        assert_eq!(
+            parse_focused_output_workarea(&ipc_resp),
+            Some(OutputWorkarea {
+                output_id: Some(1),
+                x: 0,
+                y: 0,
+                width: 1866,
+                height: 1080,
+            })
+        );
+
+        let ini = "[pixdecor]\noverlay_engine = rounded_corners\ntitlebar = always\ntitle_height = 42\nborder_size = 2\nshadow_radius = 12\n";
+        assert_eq!(
+            parse_pixdecor_insets_from_ini(ini),
+            WindowDecorationInsets {
+                title_height: 42,
+                border_size: 2,
+                shadow_margin: 24,
+            }
+        );
+
+        let ini_no_title = "[pixdecor]\noverlay_engine = none\ntitlebar = never\ntitle_height = 38\nborder_size = 0\nshadow_radius = 12\n";
+        assert_eq!(
+            parse_pixdecor_insets_from_ini(ini_no_title),
+            WindowDecorationInsets {
+                title_height: 0,
+                border_size: 0,
+                shadow_margin: 0,
+            }
+        );
+    }
+
+    #[test]
+    fn computes_centered_full_height_geometry_across_aspect_ratios_and_taskbar_edges() {
+        let insets = WindowDecorationInsets {
+            title_height: 38,
+            border_size: 0,
+            shadow_margin: 24,
+        };
+
+        // 16:9 1080p with right-edge 54px taskbar -> visible (461, 0, 944, 1080),
+        // outer with 24px shadow apron = (437, -24, 992, 1128), client = (944, 1042).
+        let g_1080_right = compute_centered_full_height_geometry(
+            OutputWorkarea {
+                output_id: Some(1),
+                x: 0,
+                y: 0,
+                width: 1866,
+                height: 1080,
+            },
+            insets,
+            944,
+            820,
+            560,
+        );
+        assert_eq!(g_1080_right.outer_x, 437);
+        assert_eq!(g_1080_right.outer_y, -24);
+        assert_eq!(g_1080_right.outer_width, 992);
+        assert_eq!(g_1080_right.outer_height, 1128);
+        assert_eq!(g_1080_right.client_width, 944);
+        assert_eq!(g_1080_right.client_height, 1042);
+
+        // 16:9 1080p with top-edge 54px taskbar -> visible starts at y=54, outer_y = 54 - 24 = 30
+        let g_1080_top = compute_centered_full_height_geometry(
+            OutputWorkarea {
+                output_id: Some(1),
+                x: 0,
+                y: 54,
+                width: 1920,
+                height: 1026,
+            },
+            insets,
+            944,
+            820,
+            560,
+        );
+        assert_eq!(g_1080_top.outer_x, 464);
+        assert_eq!(g_1080_top.outer_y, 30);
+        assert_eq!(g_1080_top.outer_width, 992);
+        assert_eq!(g_1080_top.outer_height, 1074);
+        assert_eq!(g_1080_top.client_height, 988);
+
+        // 21:9 ultrawide 1440p with shadow_radius=0 -> visible == outer (1248, 0, 944, 1440)
+        let g_ultrawide = compute_centered_full_height_geometry(
+            OutputWorkarea {
+                output_id: Some(2),
+                x: 0,
+                y: 0,
+                width: 3440,
+                height: 1440,
+            },
+            WindowDecorationInsets {
+                title_height: 38,
+                border_size: 0,
+                shadow_margin: 0,
+            },
+            944,
+            820,
+            560,
+        );
+        assert_eq!(g_ultrawide.outer_x, 1248);
+        assert_eq!(g_ultrawide.outer_y, 0);
+        assert_eq!(g_ultrawide.outer_width, 944);
+        assert_eq!(g_ultrawide.outer_height, 1440);
+        assert_eq!(g_ultrawide.client_width, 944);
+        assert_eq!(g_ultrawide.client_height, 1402);
+
+        // Narrow portrait screen (800x1280) -> clamps visible width gracefully to 800
+        let g_narrow = compute_centered_full_height_geometry(
+            OutputWorkarea {
+                output_id: Some(3),
+                x: 0,
+                y: 0,
+                width: 800,
+                height: 1280,
+            },
+            insets,
+            944,
+            820,
+            560,
+        );
+        assert_eq!(g_narrow.outer_x, -24);
+        assert_eq!(g_narrow.outer_width, 848);
+        assert_eq!(g_narrow.outer_height, 1328);
+        assert_eq!(g_narrow.client_width, 800);
+        assert_eq!(g_narrow.client_height, 1242);
+    }
+
+    #[test]
+    fn view_matches_geometry_detects_mismatched_position_tiling_and_output() {
+        let target = InitialWindowGeometry {
+            output_id: Some(1),
+            outer_x: 461,
+            outer_y: 0,
+            outer_width: 944,
+            outer_height: 1080,
+            client_width: 944,
+            client_height: 1042,
+        };
+        let exact = json!({
+            "id": 10,
+            "output-id": 1,
+            "tiled-edges": 0,
+            "fullscreen": false,
+            "geometry": { "x": 461.0, "y": 0.0, "width": 944.0, "height": 1080.0 }
+        });
+        assert!(view_matches_geometry(&exact, target, 2));
+
+        let tiled = json!({
+            "id": 10,
+            "output-id": 1,
+            "tiled-edges": 5,
+            "fullscreen": false,
+            "geometry": { "x": 461.0, "y": 0.0, "width": 944.0, "height": 1080.0 }
+        });
+        assert!(!view_matches_geometry(&tiled, target, 2));
+
+        let wrong_x = json!({
+            "id": 10,
+            "output-id": 1,
+            "tiled-edges": 0,
+            "fullscreen": false,
+            "geometry": { "x": 933.0, "y": 0.0, "width": 944.0, "height": 1080.0 }
+        });
+        assert!(!view_matches_geometry(&wrong_x, target, 2));
+
+        let wrong_output = json!({
+            "id": 10,
+            "output-id": 2,
+            "tiled-edges": 0,
+            "fullscreen": false,
+            "geometry": { "x": 461.0, "y": 0.0, "width": 944.0, "height": 1080.0 }
+        });
+        assert!(!view_matches_geometry(&wrong_output, target, 2));
     }
 }

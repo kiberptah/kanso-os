@@ -14,6 +14,7 @@ pub mod wallpaper;
 use gtk::gdk;
 use gtk::glib;
 use gtk::prelude::*;
+use gtk::subclass::prelude::ObjectSubclassIsExt;
 use gtk::{
     Align, Box as GtkBox, Button, CheckButton, ComboBox, Container, DrawingArea, Entry, IconSize,
     Image, Label, ListBox, ListBoxRow, Menu, MenuButton, MenuItem, Orientation, PolicyType,
@@ -1188,7 +1189,141 @@ pub fn parse_numeric_input(raw: &str, min: f64, max: f64, display_scale: f64) ->
     Some((parsed / display_scale).clamp(min, max))
 }
 
-/// Creates a scrollable right-hand settings page container with a title, subtitle, and content column.
+/// Uniform maximum inner content column width shared by every `kanso-settings` page
+/// and undo footer so label-to-control eye distance stays compact on wide/maximized windows
+/// and never dynamically changes across pages.
+pub const MAX_PAGE_CONTENT_WIDTH: i32 = 640;
+
+/// Horizontal breathing margin around the clamped content column inside the scrollable pane
+/// (matching the `24px` horizontal padding of `.kanso-undo-footer` for exact edge alignment).
+pub const PAGE_HORIZONTAL_MARGIN: i32 = 24;
+
+/// Computes the child allocation width for [`KansoClamp`]: shrinks responsively below
+/// `max_width`, stops growing once `available_width` reaches `max_width`, and respects
+/// `min_child_width` whenever the available space can accommodate it.
+pub fn clamp_allocation_width(available_width: i32, min_child_width: i32, max_width: i32) -> i32 {
+    if available_width <= 0 {
+        return 0;
+    }
+    let cap = max_width.max(1);
+    let clamped = available_width.min(cap);
+    if min_child_width <= available_width {
+        clamped.max(min_child_width.max(0))
+    } else {
+        available_width
+    }
+}
+
+mod kanso_clamp {
+    use super::clamp_allocation_width;
+    use gtk::glib;
+    use gtk::prelude::*;
+    use gtk::subclass::prelude::*;
+    use gtk::{Allocation, Bin, SizeRequestMode};
+    use std::cell::Cell;
+
+    #[derive(Default)]
+    pub struct KansoClampInner {
+        pub(super) max_width: Cell<i32>,
+    }
+
+    #[glib::object_subclass]
+    impl ObjectSubclass for KansoClampInner {
+        const NAME: &'static str = "KansoSettingsClamp";
+        type Type = super::KansoClamp;
+        type ParentType = Bin;
+    }
+
+    impl ObjectImpl for KansoClampInner {}
+
+    impl WidgetImpl for KansoClampInner {
+        fn request_mode(&self) -> SizeRequestMode {
+            SizeRequestMode::HeightForWidth
+        }
+
+        fn preferred_width(&self) -> (i32, i32) {
+            let Some(child) = self.obj().child().filter(|c| c.is_visible()) else {
+                return (0, 0);
+            };
+            let (min_w, nat_w) = child.preferred_width();
+            let max_w = self.max_width.get().max(1);
+            let nat = nat_w.min(max_w).max(min_w);
+            (min_w, nat)
+        }
+
+        fn preferred_width_for_height(&self, _height: i32) -> (i32, i32) {
+            self.preferred_width()
+        }
+
+        fn preferred_height(&self) -> (i32, i32) {
+            let Some(child) = self.obj().child().filter(|c| c.is_visible()) else {
+                return (0, 0);
+            };
+            child.preferred_height()
+        }
+
+        fn preferred_height_for_width(&self, width: i32) -> (i32, i32) {
+            let Some(child) = self.obj().child().filter(|c| c.is_visible()) else {
+                return (0, 0);
+            };
+            let (min_w, _) = child.preferred_width();
+            let clamped_w = clamp_allocation_width(width, min_w, self.max_width.get());
+            child.preferred_height_for_width(clamped_w)
+        }
+
+        fn size_allocate(&self, allocation: &Allocation) {
+            let obj = self.obj();
+            obj.set_allocation(allocation);
+
+            let mut clip = *allocation;
+            if let Some(child) = obj.child().filter(|c| c.is_visible()) {
+                let (min_w, _) = child.preferred_width();
+                let child_w =
+                    clamp_allocation_width(allocation.width(), min_w, self.max_width.get());
+                let offset_x = (allocation.width() - child_w).max(0) / 2;
+                let child_alloc = Allocation::new(
+                    allocation.x() + offset_x,
+                    allocation.y(),
+                    child_w,
+                    allocation.height(),
+                );
+                child.size_allocate(&child_alloc);
+                clip = clip.union(&child.clip());
+            }
+            obj.set_clip(&clip);
+        }
+    }
+
+    impl ContainerImpl for KansoClampInner {}
+    impl BinImpl for KansoClampInner {}
+}
+
+glib::wrapper! {
+    /// Responsive GTK3 width-clamping container (pure GTK3 `Bin`, zero `libadwaita` dependency)
+    /// that shrinks below `max_width` and horizontally centers its child at `max_width` once
+    /// the allocated width exceeds it.
+    pub struct KansoClamp(ObjectSubclass<kanso_clamp::KansoClampInner>)
+        @extends gtk::Bin, gtk::Container, gtk::Widget,
+        @implements gtk::Buildable;
+}
+
+impl KansoClamp {
+    pub fn new(max_width: i32) -> Self {
+        let clamp: Self = glib::Object::new();
+        clamp.imp().max_width.set(max_width.max(1));
+        clamp.set_hexpand(true);
+        clamp.set_halign(Align::Fill);
+        clamp
+    }
+
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn max_width(&self) -> i32 {
+        self.imp().max_width.get()
+    }
+}
+
+/// Creates a scrollable right-hand settings page container with a title, subtitle, and uniformly
+/// clamped content column (`MAX_PAGE_CONTENT_WIDTH`).
 pub fn make_page_scaffold(title: &str, subtitle: &str) -> (ScrolledWindow, GtkBox) {
     let scrolled = ScrolledWindow::new(gtk::Adjustment::NONE, gtk::Adjustment::NONE);
     scrolled.set_policy(PolicyType::Automatic, PolicyType::Automatic);
@@ -1197,11 +1332,14 @@ pub fn make_page_scaffold(title: &str, subtitle: &str) -> (ScrolledWindow, GtkBo
     scrolled.set_vexpand(true);
     scrolled.style_context().add_class("kanso-content-pane");
 
+    let clamp = KansoClamp::new(MAX_PAGE_CONTENT_WIDTH);
+    clamp.set_margin_start(PAGE_HORIZONTAL_MARGIN);
+    clamp.set_margin_end(PAGE_HORIZONTAL_MARGIN);
+    clamp.set_vexpand(true);
+
     let outer = GtkBox::new(Orientation::Vertical, 16);
     outer.set_margin_top(24);
     outer.set_margin_bottom(28);
-    outer.set_margin_start(30);
-    outer.set_margin_end(30);
     outer.set_hexpand(true);
 
     let header = GtkBox::new(Orientation::Vertical, 4);
@@ -1223,7 +1361,8 @@ pub fn make_page_scaffold(title: &str, subtitle: &str) -> (ScrolledWindow, GtkBo
     }
     outer.pack_start(&header, false, false, 4);
 
-    scrolled.add(&outer);
+    clamp.add(&outer);
+    scrolled.add(&clamp);
     // Detach GTK3's automatic focus-yank scroll adjustment on the viewport using a disconnected
     // dummy adjustment so closing popovers or focusing controls never jumps the page to the top.
     if let Some(child) = scrolled.child() {
@@ -1248,8 +1387,13 @@ pub fn make_page_scaffold_with_undo(
 
     let (scrolled, body) = make_page_scaffold(title, subtitle);
 
-    let footer_bar = GtkBox::new(Orientation::Horizontal, 8);
+    let footer_bar = GtkBox::new(Orientation::Horizontal, 0);
+    footer_bar.set_hexpand(true);
     footer_bar.style_context().add_class("kanso-undo-footer");
+
+    let footer_clamp = KansoClamp::new(MAX_PAGE_CONTENT_WIDTH);
+    let footer_inner = GtkBox::new(Orientation::Horizontal, 8);
+    footer_inner.set_hexpand(true);
 
     let status_lbl = Label::new(Some(initial_status));
     status_lbl.set_halign(Align::Start);
@@ -1281,8 +1425,10 @@ pub fn make_page_scaffold_with_undo(
     btn_box.pack_start(&undo_btn, false, false, 0);
     btn_box.pack_start(&redo_btn, false, false, 0);
 
-    footer_bar.pack_start(&status_lbl, true, true, 0);
-    footer_bar.pack_end(&btn_box, false, false, 0);
+    footer_inner.pack_start(&status_lbl, true, true, 0);
+    footer_inner.pack_end(&btn_box, false, false, 0);
+    footer_clamp.add(&footer_inner);
+    footer_bar.pack_start(&footer_clamp, true, true, 0);
 
     container.pack_start(&scrolled, true, true, 0);
     container.pack_end(&footer_bar, false, false, 0);
@@ -1788,6 +1934,16 @@ pub fn make_setting_row(title: &str, description: &str) -> (GtkBox, GtkBox) {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    #[test]
+    fn clamp_allocation_width_shrinks_below_cap_and_freezes_above_cap() {
+        assert_eq!(clamp_allocation_width(0, 200, 640), 0);
+        assert_eq!(clamp_allocation_width(516, 400, 640), 516);
+        assert_eq!(clamp_allocation_width(640, 400, 640), 640);
+        assert_eq!(clamp_allocation_width(1562, 400, 640), 640);
+        // Never exceeds available width when available < child minimum
+        assert_eq!(clamp_allocation_width(300, 420, 640), 300);
+    }
 
     #[test]
     fn parses_typed_values_with_units_clamping_and_percentages() {

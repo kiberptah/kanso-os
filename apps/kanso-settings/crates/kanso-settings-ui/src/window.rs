@@ -1,7 +1,8 @@
 use crate::glint::{self, GlintOptions};
 use crate::pages::{
     appearance, displays, fonts, input, language, scroll_to_widget, taskbar, time, updates,
-    utility, wallpaper, BuiltPage, MAIN_WINDOW_TITLE,
+    utility, wallpaper, BuiltPage, MAIN_WINDOW_TITLE, MAX_PAGE_CONTENT_WIDTH,
+    PAGE_HORIZONTAL_MARGIN,
 };
 use crate::style;
 use gtk::gdk::{self, ModifierType};
@@ -13,7 +14,11 @@ use gtk::{
     ListBox, ListBoxRow, Orientation, PolicyType, ScrolledWindow, SelectionMode, Separator, Stack,
     StackTransitionType,
 };
-use kanso_settings_core::acrylic::{present_process_view, refocus_process_view_if_active};
+use kanso_settings_core::acrylic::{
+    compute_centered_full_height_geometry, present_and_position_process_view, present_process_view,
+    query_focused_output_workarea_and_insets, refocus_process_view_if_active,
+    InitialWindowGeometry, OutputWorkarea,
+};
 use kanso_settings_core::instance::{
     acquire_or_notify, normalize_page_arg, parse_page_target, serve_single_connection,
     ActivateRequest, ActivateResponse, InstanceAcquisition, InstanceAction,
@@ -206,6 +211,14 @@ impl MainWindowHandle {
         glint::cancel_all();
 
         if !was_visible {
+            let target_geom = resolve_initial_window_geometry(&self.paths, &self.window);
+            self.window.unmaximize();
+            self.window.unfullscreen();
+            self.window
+                .set_default_size(target_geom.client_width, target_geom.client_height);
+            self.window
+                .resize(target_geom.client_width, target_geom.client_height);
+
             self.visible.set(true);
             self.visible_shared.store(true, Ordering::SeqCst);
             self.window.show();
@@ -213,8 +226,23 @@ impl MainWindowHandle {
             let visible_check = self.visible.clone();
             let pid = std::process::id();
             glib::timeout_add_local_once(Duration::from_millis(40), move || {
-                if visible_check.get() {
-                    let _ = present_process_view(pid, MAIN_WINDOW_TITLE);
+                if !visible_check.get() {
+                    return;
+                }
+                let applied =
+                    present_and_position_process_view(pid, MAIN_WINDOW_TITLE, Some(target_geom))
+                        .unwrap_or(false);
+                if !applied {
+                    let visible_retry = visible_check.clone();
+                    glib::timeout_add_local_once(Duration::from_millis(90), move || {
+                        if visible_retry.get() {
+                            let _ = present_and_position_process_view(
+                                pid,
+                                MAIN_WINDOW_TITLE,
+                                Some(target_geom),
+                            );
+                        }
+                    });
                 }
             });
         } else {
@@ -622,8 +650,56 @@ fn build_page_by_id(
     }
 }
 
+const NAV_PANE_WIDTH: i32 = 256;
+const DEFAULT_WINDOW_WIDTH: i32 =
+    NAV_PANE_WIDTH + MAX_PAGE_CONTENT_WIDTH + 2 * PAGE_HORIZONTAL_MARGIN;
+const FALLBACK_WINDOW_HEIGHT: i32 = 720;
 const MIN_WINDOW_WIDTH: i32 = 820;
 const MIN_WINDOW_HEIGHT: i32 = 560;
+
+fn fallback_gdk_workarea(window: &ApplicationWindow) -> Option<OutputWorkarea> {
+    let display = gdk::Display::default()?;
+    let monitor = window
+        .window()
+        .and_then(|gdk_win| display.monitor_at_window(&gdk_win))
+        .or_else(|| display.primary_monitor())
+        .or_else(|| display.monitor(0))?;
+    let wa = monitor.workarea();
+    if wa.width() > 0 && wa.height() > 0 {
+        Some(OutputWorkarea {
+            output_id: None,
+            x: wa.x(),
+            y: wa.y(),
+            width: wa.width(),
+            height: wa.height(),
+        })
+    } else {
+        None
+    }
+}
+
+fn resolve_initial_window_geometry(
+    paths: &KansoPaths,
+    window: &ApplicationWindow,
+) -> InitialWindowGeometry {
+    let (ipc_workarea, insets) = query_focused_output_workarea_and_insets(paths);
+    let workarea = ipc_workarea
+        .or_else(|| fallback_gdk_workarea(window))
+        .unwrap_or(OutputWorkarea {
+            output_id: None,
+            x: 0,
+            y: 0,
+            width: DEFAULT_WINDOW_WIDTH,
+            height: FALLBACK_WINDOW_HEIGHT + insets.title_height + insets.border_size * 2,
+        });
+    compute_centered_full_height_geometry(
+        workarea,
+        insets,
+        DEFAULT_WINDOW_WIDTH,
+        MIN_WINDOW_WIDTH,
+        MIN_WINDOW_HEIGHT,
+    )
+}
 
 fn build_main_window(
     app: &Application,
@@ -635,7 +711,7 @@ fn build_main_window(
 
     let window = ApplicationWindow::new(app);
     window.set_title(MAIN_WINDOW_TITLE);
-    window.set_default_size(1080, 740);
+    window.set_default_size(DEFAULT_WINDOW_WIDTH, FALLBACK_WINDOW_HEIGHT);
     window.set_size_request(MIN_WINDOW_WIDTH, MIN_WINDOW_HEIGHT);
     window.set_icon_name(Some("preferences-system"));
     window.style_context().add_class("kanso-settings-window");
@@ -647,7 +723,7 @@ fn build_main_window(
 
     // ── Left Navigation Pane ────────────────────────────────────────────────
     let nav_pane = GtkBox::new(Orientation::Vertical, 8);
-    nav_pane.set_width_request(255);
+    nav_pane.set_width_request(NAV_PANE_WIDTH);
     nav_pane.set_hexpand(false);
     nav_pane.set_vexpand(true);
     nav_pane.style_context().add_class("kanso-nav-pane");
@@ -1108,6 +1184,7 @@ fn classify_undo_shortcut(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::pages::KansoClamp;
 
     #[test]
     fn classifies_undo_and_redo_shortcuts_including_ctrl_shift_z_and_ctrl_y() {
@@ -1189,7 +1266,7 @@ mod tests {
         let nav_min_w = handle
             .nav_scroll
             .parent()
-            .map_or(255, |p| p.preferred_width().0);
+            .map_or(NAV_PANE_WIDTH, |p| p.preferred_width().0);
         let content_budget_w = MIN_WINDOW_WIDTH - nav_min_w;
 
         let mut violations = Vec::new();
@@ -1216,6 +1293,23 @@ mod tests {
                     "{page_id}: win_min=({win_min_w}, {win_min_h}) content_min_w={content_min_w} exceeds window ({MIN_WINDOW_WIDTH}, {MIN_WINDOW_HEIGHT}) / content budget {content_budget_w}"
                 ));
             }
+
+            // Every page MUST share the exact same KansoClamp max width so column width never
+            // dynamically changes when switching between pages.
+            let clamp_max_w = handle
+                .pages
+                .borrow()
+                .get(page_id)
+                .and_then(|p| p.scroller.child())
+                .and_then(|c| c.downcast::<gtk::Viewport>().ok())
+                .and_then(|vp| vp.child())
+                .and_then(|c| c.downcast::<KansoClamp>().ok())
+                .map(|clamp| clamp.max_width());
+            assert_eq!(
+                clamp_max_w,
+                Some(MAX_PAGE_CONTENT_WIDTH),
+                "{page_id}: page must use uniform KansoClamp({MAX_PAGE_CONTENT_WIDTH})"
+            );
         }
 
         assert!(
@@ -1223,6 +1317,29 @@ mod tests {
             "Pages forced window minimum size above {MIN_WINDOW_WIDTH}x{MIN_WINDOW_HEIGHT}:\n{}",
             violations.join("\n")
         );
+
+        // Verify KansoClamp centers at MAX_PAGE_CONTENT_WIDTH on wide allocations and shrinks cleanly below it.
+        let clamp_probe = KansoClamp::new(MAX_PAGE_CONTENT_WIDTH);
+        let probe_child = GtkBox::new(Orientation::Vertical, 0);
+        let wide_lbl = Label::new(Some(&"Settings description word ".repeat(60)));
+        wide_lbl.set_line_wrap(true);
+        probe_child.pack_start(&wide_lbl, false, false, 0);
+        clamp_probe.add(&probe_child);
+        clamp_probe.show_all();
+
+        let (clamp_min_w, clamp_nat_w) = clamp_probe.preferred_width();
+        assert!(clamp_min_w < MAX_PAGE_CONTENT_WIDTH);
+        assert_eq!(clamp_nat_w, MAX_PAGE_CONTENT_WIDTH);
+
+        clamp_probe.size_allocate(&gtk::Allocation::new(24, 0, 1562, 800));
+        let wide_alloc = probe_child.allocation();
+        assert_eq!(wide_alloc.width(), MAX_PAGE_CONTENT_WIDTH);
+        assert_eq!(wide_alloc.x(), 24 + (1562 - MAX_PAGE_CONTENT_WIDTH) / 2);
+
+        clamp_probe.size_allocate(&gtk::Allocation::new(24, 0, 516, 800));
+        let narrow_alloc = probe_child.allocation();
+        assert_eq!(narrow_alloc.width(), 516);
+        assert_eq!(narrow_alloc.x(), 24);
 
         crate::pages::tests::assert_make_setting_row_highlights_label_for_pack_start_controls();
     }
