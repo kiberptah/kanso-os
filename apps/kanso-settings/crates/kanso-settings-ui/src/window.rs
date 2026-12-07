@@ -1,7 +1,7 @@
 use crate::glint::{self, GlintOptions};
 use crate::pages::{
     appearance, displays, fonts, input, language, scroll_to_widget, taskbar, time, updates,
-    utility, wallpaper, BuiltPage, MAIN_WINDOW_TITLE, MAX_PAGE_CONTENT_WIDTH,
+    utility, wallpaper, BuiltPage, KansoClamp, MAIN_WINDOW_TITLE, MAX_PAGE_CONTENT_WIDTH,
     PAGE_HORIZONTAL_MARGIN,
 };
 use crate::style;
@@ -716,10 +716,13 @@ fn build_main_window(
     window.set_icon_name(Some("preferences-system"));
     window.style_context().add_class("kanso-settings-window");
 
-    // Root two-pane layout: left category list + right main settings space
+    // Root two-pane layout: left category list + right main settings space, wrapped in a
+    // top-level KansoClamp(DEFAULT_WINDOW_WIDTH) so when maximized or widened the sidebar and
+    // content pane stay centered side-by-side instead of drifting apart to screen edges.
     let root = GtkBox::new(Orientation::Horizontal, 0);
     root.set_hexpand(true);
     root.set_vexpand(true);
+    root.style_context().add_class("kanso-main-shell");
 
     // ── Left Navigation Pane ────────────────────────────────────────────────
     let nav_pane = GtkBox::new(Orientation::Vertical, 8);
@@ -1045,10 +1048,64 @@ fn build_main_window(
     root.pack_start(&nav_pane, false, false, 0);
     root.pack_start(&stack, true, true, 0);
 
-    // Show child widgets inside `root` without mapping the toplevel window yet so hidden
+    let root_clamp = KansoClamp::new(DEFAULT_WINDOW_WIDTH);
+    root_clamp.set_vexpand(true);
+    root_clamp.add(&root);
+    {
+        let root_ref = root.clone();
+        let was_clamped = Cell::new(false);
+        root_clamp.connect_size_allocate(move |_, alloc| {
+            let clamped = alloc.width() > DEFAULT_WINDOW_WIDTH;
+            if clamped != was_clamped.get() {
+                was_clamped.set(clamped);
+                let ctx = root_ref.style_context();
+                if clamped {
+                    ctx.add_class("kanso-main-shell-clamped");
+                } else {
+                    ctx.remove_class("kanso-main-shell-clamped");
+                }
+            }
+        });
+    }
+
+    // Allow wheel scrolling in the empty left/right Acrylic gutters of a widened/maximized window
+    // to scroll the active settings page seamlessly.
+    window.add_events(gdk::EventMask::SCROLL_MASK | gdk::EventMask::SMOOTH_SCROLL_MASK);
+    {
+        let root_ref = root.clone();
+        let pages = pages.clone();
+        let active_page = active_page.clone();
+        window.connect_scroll_event(move |_, event| {
+            let (px, _) = event.position();
+            let ra = root_ref.allocation();
+            if px >= ra.x() as f64 && px < (ra.x() + ra.width()) as f64 {
+                return glib::Propagation::Proceed;
+            }
+            let page_id = active_page.borrow().clone();
+            let Some(scroller) = pages.borrow().get(&page_id).map(|p| p.scroller.clone()) else {
+                return glib::Propagation::Proceed;
+            };
+            let vadj = scroller.vadjustment();
+            let step = vadj.step_increment().max(48.0);
+            let delta = match event.direction() {
+                gdk::ScrollDirection::Up => -step,
+                gdk::ScrollDirection::Down => step,
+                gdk::ScrollDirection::Smooth => event.delta().1 * step,
+                _ => return glib::Propagation::Proceed,
+            };
+            if delta.abs() <= f64::EPSILON {
+                return glib::Propagation::Proceed;
+            }
+            let max_val = (vadj.upper() - vadj.page_size()).max(vadj.lower());
+            vadj.set_value((vadj.value() + delta).clamp(vadj.lower(), max_val));
+            glib::Propagation::Stop
+        });
+    }
+
+    // Show child widgets inside `root_clamp` without mapping the toplevel window yet so hidden
     // daemon startup produces zero flash and zero taskbar entry until `show_and_present()`.
-    root.show_all();
-    window.add(&root);
+    root_clamp.show_all();
+    window.add(&root_clamp);
 
     MainWindowHandle {
         paths,
@@ -1184,7 +1241,6 @@ fn classify_undo_shortcut(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::pages::KansoClamp;
 
     #[test]
     fn classifies_undo_and_redo_shortcuts_including_ctrl_shift_z_and_ctrl_y() {
@@ -1317,6 +1373,60 @@ mod tests {
             "Pages forced window minimum size above {MIN_WINDOW_WIDTH}x{MIN_WINDOW_HEIGHT}:\n{}",
             violations.join("\n")
         );
+
+        // Verify the top-level shell clamp keeps the left sidebar and right content column
+        // centered side-by-side at DEFAULT_WINDOW_WIDTH on maximized/wide allocations instead of
+        // letting either column drift to the screen edge.
+        let top_clamp = handle
+            .window
+            .child()
+            .and_then(|c| c.downcast::<KansoClamp>().ok())
+            .expect("main window child must be top-level KansoClamp");
+        assert_eq!(top_clamp.max_width(), DEFAULT_WINDOW_WIDTH);
+        let shell_box = top_clamp
+            .child()
+            .and_then(|c| c.downcast::<GtkBox>().ok())
+            .expect("top-level KansoClamp child must be main two-pane GtkBox");
+        let nav_widget = handle
+            .nav_scroll
+            .parent()
+            .expect("nav_scroll must have nav_pane parent");
+
+        top_clamp.size_allocate(&gtk::Allocation::new(0, 0, 1866, 1080));
+        let shell_wide = shell_box.allocation();
+        let nav_wide = nav_widget.allocation();
+        let stack_wide = handle.stack.allocation();
+        let expected_x = (1866 - DEFAULT_WINDOW_WIDTH) / 2;
+        assert_eq!(shell_wide.width(), DEFAULT_WINDOW_WIDTH);
+        assert_eq!(shell_wide.x(), expected_x);
+        assert_eq!(nav_wide.x(), expected_x);
+        assert_eq!(nav_wide.width(), NAV_PANE_WIDTH);
+        assert_eq!(
+            stack_wide.x(),
+            nav_wide.x() + nav_wide.width(),
+            "right column must stay directly adjacent to left sidebar"
+        );
+        assert_eq!(
+            stack_wide.width(),
+            DEFAULT_WINDOW_WIDTH - NAV_PANE_WIDTH,
+            "right column must not stretch to the window edge when maximized"
+        );
+        assert!(shell_box
+            .style_context()
+            .has_class("kanso-main-shell-clamped"));
+
+        top_clamp.size_allocate(&gtk::Allocation::new(
+            0,
+            0,
+            MIN_WINDOW_WIDTH,
+            MIN_WINDOW_HEIGHT,
+        ));
+        let shell_narrow = shell_box.allocation();
+        assert_eq!(shell_narrow.x(), 0);
+        assert_eq!(shell_narrow.width(), MIN_WINDOW_WIDTH);
+        assert!(!shell_box
+            .style_context()
+            .has_class("kanso-main-shell-clamped"));
 
         // Verify KansoClamp centers at MAX_PAGE_CONTENT_WIDTH on wide allocations and shrinks cleanly below it.
         let clamp_probe = KansoClamp::new(MAX_PAGE_CONTENT_WIDTH);

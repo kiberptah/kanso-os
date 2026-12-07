@@ -1242,7 +1242,7 @@ mod kanso_clamp {
         }
 
         fn preferred_width(&self) -> (i32, i32) {
-            let Some(child) = self.obj().child().filter(|c| c.is_visible()) else {
+            let Some(child) = self.obj().child().filter(|c| c.get_visible()) else {
                 return (0, 0);
             };
             let (min_w, nat_w) = child.preferred_width();
@@ -1256,14 +1256,14 @@ mod kanso_clamp {
         }
 
         fn preferred_height(&self) -> (i32, i32) {
-            let Some(child) = self.obj().child().filter(|c| c.is_visible()) else {
+            let Some(child) = self.obj().child().filter(|c| c.get_visible()) else {
                 return (0, 0);
             };
             child.preferred_height()
         }
 
         fn preferred_height_for_width(&self, width: i32) -> (i32, i32) {
-            let Some(child) = self.obj().child().filter(|c| c.is_visible()) else {
+            let Some(child) = self.obj().child().filter(|c| c.get_visible()) else {
                 return (0, 0);
             };
             let (min_w, _) = child.preferred_width();
@@ -1276,7 +1276,7 @@ mod kanso_clamp {
             obj.set_allocation(allocation);
 
             let mut clip = *allocation;
-            if let Some(child) = obj.child().filter(|c| c.is_visible()) {
+            if let Some(child) = obj.child().filter(|c| c.get_visible()) {
                 let (min_w, _) = child.preferred_width();
                 let child_w =
                     clamp_allocation_width(allocation.width(), min_w, self.max_width.get());

@@ -32,6 +32,15 @@ window.kanso-dropdown-popup-window.background {
     padding: 14px 10px 14px 10px;
 }
 
+.kanso-main-shell.kanso-main-shell-clamped .kanso-nav-pane {
+    box-shadow: inset 1px 0 0 @kanso_border;
+}
+
+.kanso-main-shell.kanso-main-shell-clamped .kanso-content-pane,
+.kanso-main-shell.kanso-main-shell-clamped .kanso-undo-footer {
+    box-shadow: inset -1px 0 0 @kanso_border;
+}
+
 .kanso-brand-title {
     color: @kanso_fg;
 }
