@@ -2,7 +2,7 @@
 
 pkgname=kanso-desktop-config
 pkgver=0.1.0
-pkgrel=98
+pkgrel=99
 pkgdesc='Kanso OS turnkey /etc/skel desktop configs, dual Dark/Light Acrylic themes, greetd-regreet templates, and kanso-theme-toggle'
 arch=('any')
 url='https://github.com/kiberptah/kanso-os'
@@ -86,6 +86,8 @@ package() {
     "${pkgdir}/usr/bin/kanso-session"
   install -Dm755 "${src}/bin/kanso-lock" \
     "${pkgdir}/usr/bin/kanso-lock"
+  install -Dm755 "${src}/bin/kanso-kill-app" \
+    "${pkgdir}/usr/bin/kanso-kill-app"
   install -Dm644 "${src}/etc/profile.d/50-kanso-session.sh" \
     "${pkgdir}/etc/profile.d/50-kanso-session.sh"
 

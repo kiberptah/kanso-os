@@ -491,12 +491,15 @@ def check_scripts(res: LintResult, strict: bool) -> None:
 
     # 2. Python syntax compile check (all .py files + executable Python CLIs under configs/bin)
     py_files = [p for p in iter_repo_files(REPO_ROOT) if p.suffix == ".py"]
-    theme_cli = REPO_ROOT / "configs" / "bin" / "kanso-theme-toggle"
-    if theme_cli.is_file():
-        py_files.append(theme_cli)
-        if b"\r\n" in theme_cli.read_bytes():
-            res.error("configs/bin/kanso-theme-toggle: CRLF line endings detected (must use LF)")
-            had_error = True
+    for extra_py in (
+        REPO_ROOT / "configs" / "bin" / "kanso-theme-toggle",
+        REPO_ROOT / "configs" / "bin" / "kanso-kill-app",
+    ):
+        if extra_py.is_file():
+            py_files.append(extra_py)
+            if b"\r\n" in extra_py.read_bytes():
+                res.error(f"{extra_py.relative_to(REPO_ROOT).as_posix()}: CRLF line endings detected (must use LF)")
+                had_error = True
     for py_path in py_files:
         try:
             py_compile.compile(str(py_path), doraise=True)

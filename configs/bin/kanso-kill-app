@@ -1,0 +1,722 @@
+#!/usr/bin/env python3
+"""Kanso OS — Force-stop the currently focused application via Wayfire IPC.
+
+Bound to Alt+F4 in wayfire.ini [command] while leaving Super+Q (Wayfire
+close_top_view) and Ctrl+Q (app-handled quit) untouched.
+
+Behavior:
+  1. Queries Wayfire IPC (`window-rules/get-focused-view`) for the active view.
+  2. Ignores desktop shell layers (`panel`, `background`, `overlay`, etc.).
+  3. Protects critical compositor/session daemons (wayfire, Xwayland, portals,
+     polkit, kanso-prompter, sfwbar, swaync, etc.): if a protected toplevel
+     dialog (e.g. a portal file picker or polkit prompt) is focused, falls back
+     to `window-rules/close-view` instead of terminating the system daemon.
+  4. Stops Flatpak apps completely via `flatpak kill <app-id>`.
+  5. Stops native/Electron/AppImage/XWayland apps completely by terminating the
+     focused PID, its descendant tree, and (when it is the root of a dedicated
+     systemd `app.slice/*.scope` or process group) its helper processes via
+     SIGTERM followed by automatic SIGKILL escalation for stubborn/hung apps.
+"""
+
+from __future__ import annotations
+
+import argparse
+import configparser
+import glob
+import json
+import os
+import re
+import shutil
+import signal
+import socket
+import struct
+import subprocess
+import sys
+import time
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+DEFAULT_GRACE_MS = 500
+SIGKILL_WAIT_MS = 250
+POLL_INTERVAL_S = 0.025
+WAYFIRE_IPC_TIMEOUT_S = 1.0
+MAX_IPC_PAYLOAD_BYTES = 8 * 1024 * 1024
+MAX_PARENT_VIEW_HOPS = 5
+
+# Desktop shell views that must never be terminated by Alt+F4.
+IGNORED_VIEW_ROLES = frozenset({"desktop-environment"})
+IGNORED_VIEW_TYPES = frozenset({"panel", "background", "desktop-widget", "overlay"})
+
+# Critical desktop/session processes that must never be killed by Alt+F4.
+# Note: Linux /proc/<pid>/comm is truncated to 15 bytes, so we match both
+# /proc/<pid>/comm and the basename of /proc/<pid>/exe (and argv[0]).
+PROTECTED_PROCESS_NAMES = frozenset(
+    {
+        "wayfire",
+        "xwayland",
+        "kanso-launcher",
+        "kanso-launcher-daemon",
+        "kanso-launcher-",
+        "kanso-switcher",
+        "kanso-switcher-daemon",
+        "kanso-switcher-",
+        "kanso-prompter",
+        "kanso-share-picker",
+        "kanso-share-pic",
+        "sfwbar",
+        "swaync",
+        "awww-daemon",
+        "hyprlock",
+        "swayidle",
+        "greetd",
+        "regreet",
+        "systemd",
+        "dbus-daemon",
+        "dbus-broker",
+        "pipewire",
+        "wireplumber",
+        "xdg-desktop-portal",
+        "xdg-desktop-por",
+        "xdg-desktop-portal-wlr",
+        "xdg-desktop-portal-gtk",
+        "xdg-document-portal",
+        "xdg-document-po",
+        "xdg-permission-store",
+        "xdg-permission-",
+        "flatpak-portal",
+        "flatpak-session-helper",
+        "flatpak-session",
+        "polkitd",
+        "xfce-polkit",
+        "nm-applet",
+        "blueman-applet",
+        "kanshi",
+        "login",
+        "sshd",
+    }
+)
+
+FLATPAK_SCOPE_RE = re.compile(r"/app\.slice/app-flatpak-(.+)-[^/]+\.scope$")
+DEDICATED_APP_SCOPE_RE = re.compile(r"/app\.slice/([^/]+\.scope)$")
+SYSTEMD_HEX_ESCAPE_RE = re.compile(r"\\x([0-9a-fA-F]{2})")
+
+
+@dataclass(frozen=True)
+class ProcInfo:
+    pid: int
+    ppid: int
+    pgid: int
+    comm: str
+    exe: str | None
+    cmdline: tuple[str, ...]
+    cgroup: str | None
+
+
+def unescape_systemd_unit(name: str) -> str:
+    """Decode systemd unit \\xHH hex escapes (e.g. \\x2d -> '-')."""
+    return SYSTEMD_HEX_ESCAPE_RE.sub(lambda m: chr(int(m.group(1), 16)), name)
+
+
+def discover_wayfire_socket() -> str | None:
+    env_sock = os.environ.get("WAYFIRE_SOCKET", "").strip()
+    if env_sock and os.path.exists(env_sock):
+        return env_sock
+
+    runtime_dir = os.environ.get("XDG_RUNTIME_DIR", "").strip()
+    if not runtime_dir:
+        runtime_dir = f"/run/user/{os.geteuid()}"
+
+    candidates = sorted(glob.glob(os.path.join(runtime_dir, "wayfire-*.socket")))
+    return candidates[0] if candidates else None
+
+
+def _recv_exact(sock: socket.socket, length: int) -> bytes:
+    chunks: list[bytes] = []
+    remaining = length
+    while remaining > 0:
+        chunk = sock.recv(remaining)
+        if not chunk:
+            raise EOFError("Wayfire IPC socket closed unexpectedly")
+        chunks.append(chunk)
+        remaining -= len(chunk)
+    return b"".join(chunks)
+
+
+def wayfire_ipc_call(
+    sock_path: str,
+    method: str,
+    data: dict[str, Any] | None = None,
+    timeout: float = WAYFIRE_IPC_TIMEOUT_S,
+) -> dict[str, Any] | list[Any] | None:
+    payload: dict[str, Any] = {"method": method}
+    if data is not None:
+        payload["data"] = data
+    raw = json.dumps(payload).encode("utf-8")
+
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+        sock.settimeout(timeout)
+        sock.connect(sock_path)
+        sock.sendall(struct.pack("<I", len(raw)) + raw)
+        hdr = _recv_exact(sock, 4)
+        resp_len = struct.unpack("<I", hdr)[0]
+        if resp_len == 0 or resp_len > MAX_IPC_PAYLOAD_BYTES:
+            return None
+        body = _recv_exact(sock, resp_len)
+        return json.loads(body.decode("utf-8"))
+
+
+def is_killable_view(view: dict[str, Any]) -> bool:
+    """Return True if a Wayfire IPC view represents a regular app window."""
+    if not isinstance(view, dict):
+        return False
+    if view.get("mapped") is False:
+        return False
+    role = str(view.get("role") or "").strip().lower()
+    if role in IGNORED_VIEW_ROLES:
+        return False
+    view_type = str(view.get("type") or "").strip().lower()
+    if view_type in IGNORED_VIEW_TYPES:
+        return False
+    return True
+
+
+def resolve_view_pid(
+    view: dict[str, Any],
+    sock_path: str | None = None,
+) -> int | None:
+    """Extract a valid PID (> 1) from a view, walking parent views if needed."""
+    current: dict[str, Any] | None = view
+    visited: set[int] = set()
+
+    for _ in range(MAX_PARENT_VIEW_HOPS + 1):
+        if not isinstance(current, dict):
+            return None
+        raw_pid = current.get("pid")
+        if isinstance(raw_pid, int) and not isinstance(raw_pid, bool) and raw_pid > 1:
+            return raw_pid
+
+        parent_id = current.get("parent")
+        if (
+            not sock_path
+            or not isinstance(parent_id, int)
+            or isinstance(parent_id, bool)
+            or parent_id <= 0
+            or parent_id in visited
+        ):
+            return None
+        visited.add(parent_id)
+        try:
+            resp = wayfire_ipc_call(sock_path, "window-rules/view-info", {"id": parent_id})
+        except OSError:
+            return None
+        if isinstance(resp, dict) and resp.get("result") == "ok" and isinstance(resp.get("info"), dict):
+            current = resp["info"]
+        else:
+            return None
+
+    return None
+
+
+def parse_proc_stat(stat_text: str) -> tuple[str, int, int] | None:
+    """Parse (state, ppid, pgid) from /proc/<pid>/stat."""
+    rparen = stat_text.rfind(")")
+    if rparen == -1:
+        return None
+    fields = stat_text[rparen + 1 :].split()
+    if len(fields) < 3:
+        return None
+    state = fields[0]
+    try:
+        ppid = int(fields[1])
+        pgid = int(fields[2])
+    except ValueError:
+        return None
+    return state, ppid, pgid
+
+
+def parse_proc_cgroup(cgroup_text: str) -> str | None:
+    """Return the unified cgroup v2 path (hierarchy 0), or first available path."""
+    fallback: str | None = None
+    for line in cgroup_text.splitlines():
+        parts = line.split(":", 2)
+        if len(parts) != 3:
+            continue
+        hierarchy, _controllers, path = parts
+        path = path.strip()
+        if not path:
+            continue
+        if hierarchy == "0":
+            return path
+        if fallback is None:
+            fallback = path
+    return fallback
+
+
+def extract_flatpak_id_from_cgroup(cgroup_path: str | None) -> str | None:
+    if not cgroup_path:
+        return None
+    m = FLATPAK_SCOPE_RE.search(cgroup_path)
+    if not m:
+        return None
+    app_id = unescape_systemd_unit(m.group(1)).strip()
+    return app_id or None
+
+
+def parse_flatpak_info(info_text: str) -> str | None:
+    parser = configparser.ConfigParser(interpolation=None, strict=False)
+    try:
+        parser.read_string(info_text)
+    except configparser.Error:
+        return None
+    if parser.has_section("Application"):
+        name = parser.get("Application", "name", fallback="").strip()
+        if name:
+            return name
+    return None
+
+
+def detect_flatpak_id(pid: int, proc_info: ProcInfo | None = None, proc_root: Path = Path("/proc")) -> str | None:
+    """Detect the Flatpak application ID for `pid`, if it runs inside a Flatpak sandbox."""
+    flatpak_info = proc_root / str(pid) / "root" / ".flatpak-info"
+    try:
+        info_text = flatpak_info.read_text(encoding="utf-8")
+    except OSError:
+        info_text = ""
+    if info_text:
+        app_id = parse_flatpak_info(info_text)
+        if app_id:
+            return app_id
+
+    cgroup_path = proc_info.cgroup if proc_info is not None else None
+    if cgroup_path is None:
+        try:
+            cgroup_path = parse_proc_cgroup((proc_root / str(pid) / "cgroup").read_text(encoding="utf-8"))
+        except OSError:
+            cgroup_path = None
+    return extract_flatpak_id_from_cgroup(cgroup_path)
+
+
+def is_protected_process(proc: ProcInfo) -> bool:
+    """Return True if `proc` is a critical desktop/session process."""
+    candidates: set[str] = set()
+    if proc.comm:
+        candidates.add(proc.comm.strip().lower())
+    if proc.exe:
+        candidates.add(os.path.basename(proc.exe).strip().lower())
+    if proc.cmdline:
+        argv0 = os.path.basename(proc.cmdline[0]).strip().lower()
+        if argv0:
+            candidates.add(argv0)
+
+    if any(name in PROTECTED_PROCESS_NAMES for name in candidates):
+        return True
+
+    # Protect the background opacity watcher while still letting Alt+F4 stop
+    # the interactive kanso-settings window/daemon (which auto-respawns on demand).
+    if "kanso-settings" in candidates and "watch-opacity" in proc.cmdline[1:]:
+        return True
+
+    return False
+
+
+def scan_user_processes(uid: int | None = None, proc_root: Path = Path("/proc")) -> dict[int, ProcInfo]:
+    """Snapshot all processes in /proc owned by `uid` (default: current euid)."""
+    target_uid = os.geteuid() if uid is None else uid
+    procs: dict[int, ProcInfo] = {}
+
+    try:
+        entries = list(proc_root.iterdir())
+    except OSError:
+        return procs
+
+    for entry in entries:
+        if not entry.name.isdigit():
+            continue
+        pid = int(entry.name)
+        if pid <= 1:
+            continue
+        try:
+            st = entry.stat()
+        except OSError:
+            continue
+        if st.st_uid != target_uid:
+            continue
+
+        try:
+            stat_parsed = parse_proc_stat((entry / "stat").read_text(encoding="utf-8"))
+        except OSError:
+            continue
+        if stat_parsed is None:
+            continue
+        state, ppid, pgid = stat_parsed
+        if state in ("Z", "X"):
+            continue
+
+        try:
+            comm = (entry / "comm").read_text(encoding="utf-8").strip()
+        except OSError:
+            comm = ""
+
+        try:
+            exe = os.readlink(entry / "exe")
+            if exe.endswith(" (deleted)"):
+                exe = exe[: -len(" (deleted)")]
+        except OSError:
+            exe = None
+
+        try:
+            raw_cmd = (entry / "cmdline").read_bytes()
+            cmdline = tuple(seg.decode("utf-8", errors="replace") for seg in raw_cmd.split(b"\x00") if seg)
+        except OSError:
+            cmdline = ()
+
+        try:
+            cgroup = parse_proc_cgroup((entry / "cgroup").read_text(encoding="utf-8"))
+        except OSError:
+            cgroup = None
+
+        procs[pid] = ProcInfo(
+            pid=pid,
+            ppid=ppid,
+            pgid=pgid,
+            comm=comm,
+            exe=exe,
+            cmdline=cmdline,
+            cgroup=cgroup,
+        )
+
+    return procs
+
+
+def collect_self_and_ancestors(self_pid: int, procs: dict[int, ProcInfo], proc_root: Path = Path("/proc")) -> set[int]:
+    """Return `self_pid` and all ancestor PIDs up to PID 1."""
+    ancestors: set[int] = set()
+    cur = self_pid
+    while cur > 1 and cur not in ancestors:
+        ancestors.add(cur)
+        info = procs.get(cur)
+        if info is not None:
+            nxt = info.ppid
+        else:
+            try:
+                parsed = parse_proc_stat((proc_root / str(cur) / "stat").read_text(encoding="utf-8"))
+                nxt = parsed[1] if parsed else 0
+            except OSError:
+                nxt = 0
+        if nxt <= 1 or nxt == cur:
+            break
+        cur = nxt
+    return ancestors
+
+
+def is_dedicated_app_scope(cgroup_path: str | None) -> bool:
+    """Return True if `cgroup_path` is a dedicated systemd app.slice/*.scope unit."""
+    if not cgroup_path:
+        return False
+    m = DEDICATED_APP_SCOPE_RE.search(cgroup_path)
+    if not m:
+        return False
+    unit = m.group(1)
+    if unit.startswith("session-") or unit == "init.scope":
+        return False
+    return True
+
+
+def collect_target_pids(
+    target_pid: int,
+    procs: dict[int, ProcInfo],
+    self_pid: int,
+    ancestors: set[int] | None = None,
+) -> list[int]:
+    """Collect all user-owned PIDs that should be terminated to stop `target_pid` completely.
+
+    Returns an empty list if `target_pid` is missing, protected, self, or an ancestor.
+    """
+    if target_pid <= 1:
+        return []
+
+    target_proc = procs.get(target_pid)
+    if target_proc is None:
+        return []
+
+    protected_pids = set(ancestors) if ancestors is not None else {self_pid}
+    protected_pids.add(self_pid)
+    for pid, proc in procs.items():
+        if is_protected_process(proc):
+            protected_pids.add(pid)
+
+    if target_pid in protected_pids:
+        return []
+
+    seeds: set[int] = {target_pid}
+
+    # 1. If target_pid is a root process of a dedicated systemd app.slice/*.scope
+    #    (i.e. its parent is outside that scope, and no protected/ancestor process
+    #    lives in that scope), include all user-owned PIDs in that scope. This catches
+    #    detached helper processes (e.g. Firefox crashhelper reparented to PID 1)
+    #    without ever touching a parent terminal if the app was launched from a shell.
+    target_cgroup = target_proc.cgroup
+    self_cgroup = procs[self_pid].cgroup if self_pid in procs else None
+    if is_dedicated_app_scope(target_cgroup) and target_cgroup != self_cgroup:
+        parent_proc = procs.get(target_proc.ppid)
+        parent_in_same_scope = parent_proc is not None and parent_proc.cgroup == target_cgroup
+        if not parent_in_same_scope:
+            scope_pids = {pid for pid, proc in procs.items() if proc.cgroup == target_cgroup}
+            if not (scope_pids & protected_pids):
+                seeds.update(scope_pids)
+
+    # 2. If target_pid leads its own process group (pgid == target_pid) and no
+    #    protected/ancestor process shares that PGID, include its PGID peers.
+    if target_proc.pgid == target_pid and target_proc.pgid > 1:
+        pgid_pids = {pid for pid, proc in procs.items() if proc.pgid == target_pid}
+        if not (pgid_pids & protected_pids):
+            seeds.update(pgid_pids)
+
+    # 3. Walk all descendants recursively via ppid -> children.
+    children_by_ppid: dict[int, list[int]] = {}
+    for pid, proc in procs.items():
+        children_by_ppid.setdefault(proc.ppid, []).append(pid)
+
+    collected: set[int] = set()
+    queue = list(seeds)
+    while queue:
+        cur = queue.pop()
+        if cur <= 1 or cur in collected or cur in protected_pids:
+            continue
+        collected.add(cur)
+        for child in children_by_ppid.get(cur, ()):
+            if child not in collected and child not in protected_pids:
+                queue.append(child)
+
+    # Order descendants first and root last (or deterministic sorted order).
+    return sorted(collected)
+
+
+def is_pid_alive(pid: int, proc_root: Path = Path("/proc")) -> bool:
+    try:
+        parsed = parse_proc_stat((proc_root / str(pid) / "stat").read_text(encoding="utf-8"))
+    except OSError:
+        return False
+    if parsed is None:
+        return False
+    state, _ppid, _pgid = parsed
+    return state not in ("Z", "X")
+
+
+def send_signal_to_pids(pids: list[int], sig: int) -> None:
+    for pid in pids:
+        if pid <= 1:
+            continue
+        try:
+            os.kill(pid, sig)
+        except (ProcessLookupError, PermissionError, OSError):
+            pass
+
+
+def wait_for_pids_exit(pids: list[int], timeout_s: float, proc_root: Path = Path("/proc")) -> list[int]:
+    alive = [pid for pid in pids if is_pid_alive(pid, proc_root=proc_root)]
+    if not alive or timeout_s <= 0:
+        return alive
+    deadline = time.monotonic() + timeout_s
+    while alive and time.monotonic() < deadline:
+        time.sleep(min(POLL_INTERVAL_S, max(0.0, deadline - time.monotonic())))
+        alive = [pid for pid in alive if is_pid_alive(pid, proc_root=proc_root)]
+    return alive
+
+
+def close_wayfire_view(sock_path: str | None, view_id: int | None) -> bool:
+    if not sock_path or view_id is None or view_id < 0:
+        return False
+    try:
+        resp = wayfire_ipc_call(sock_path, "window-rules/close-view", {"id": view_id})
+        return isinstance(resp, dict) and resp.get("result") == "ok"
+    except OSError:
+        return False
+
+
+def stop_focused_app(
+    *,
+    dry_run: bool = False,
+    force: bool = False,
+    grace_ms: int = DEFAULT_GRACE_MS,
+    pid_override: int | None = None,
+    view_override: dict[str, Any] | None = None,
+    sock_path: str | None = None,
+) -> int:
+    """Stop the focused application completely. Returns exit status."""
+    view: dict[str, Any] | None = view_override
+    view_id: int | None = None
+    target_pid: int | None = pid_override
+
+    if target_pid is None:
+        if view is None:
+            sock_path = sock_path or discover_wayfire_socket()
+            if not sock_path:
+                if dry_run:
+                    print("[DRY-RUN] no Wayfire IPC socket found; nothing to kill")
+                return 0
+            try:
+                resp = wayfire_ipc_call(sock_path, "window-rules/get-focused-view")
+            except OSError as exc:
+                print(f"kanso-kill-app: Wayfire IPC query failed: {exc}", file=sys.stderr)
+                return 1
+            if not isinstance(resp, dict) or resp.get("result") != "ok":
+                if dry_run:
+                    print("[DRY-RUN] no focused view")
+                return 0
+            info = resp.get("info")
+            if not isinstance(info, dict):
+                if dry_run:
+                    print("[DRY-RUN] no focused view")
+                return 0
+            view = info
+
+        if not is_killable_view(view):
+            if dry_run:
+                print(
+                    f"[DRY-RUN] ignoring non-app view id={view.get('id')} "
+                    f"role={view.get('role')} type={view.get('type')} app_id={view.get('app-id')}"
+                )
+            return 0
+
+        raw_vid = view.get("id")
+        if isinstance(raw_vid, int) and not isinstance(raw_vid, bool):
+            view_id = raw_vid
+
+        target_pid = resolve_view_pid(view, sock_path=sock_path)
+        if target_pid is None:
+            if dry_run:
+                print(f"[DRY-RUN] view id={view_id} has no PID; fallback close-view")
+                return 0
+            close_wayfire_view(sock_path, view_id)
+            return 0
+
+    self_pid = os.getpid()
+    procs = scan_user_processes()
+    ancestors = collect_self_and_ancestors(self_pid, procs)
+    target_proc = procs.get(target_pid)
+
+    if target_proc is None:
+        if dry_run:
+            print(f"[DRY-RUN] pid={target_pid} not found or not owned by current user")
+        elif view_id is not None:
+            close_wayfire_view(sock_path, view_id)
+        return 0
+
+    if target_pid in ancestors or is_protected_process(target_proc):
+        if dry_run:
+            print(
+                f"[DRY-RUN] protected process pid={target_pid} comm={target_proc.comm!r}; "
+                f"fallback close-view (view_id={view_id})"
+            )
+            return 0
+        if view_id is not None:
+            close_wayfire_view(sock_path, view_id)
+        return 0
+
+    flatpak_id = detect_flatpak_id(target_pid, proc_info=target_proc)
+    target_pids = collect_target_pids(target_pid, procs, self_pid=self_pid, ancestors=ancestors)
+
+    if dry_run:
+        if flatpak_id:
+            print(f"[DRY-RUN] flatpak kill {flatpak_id} (fallback pids={target_pids})")
+        else:
+            mode = "SIGKILL" if force else f"SIGTERM -> {grace_ms}ms -> SIGKILL"
+            print(
+                f"[DRY-RUN] kill app pid={target_pid} comm={target_proc.comm!r} "
+                f"targets={target_pids} strategy={mode}"
+            )
+        return 0
+
+    # 1. Flatpak sandbox: `flatpak kill` cleanly terminates the entire sandbox
+    #    including bwrap, xdg-dbus-proxy, and portal-spawned zypak children.
+    if flatpak_id and shutil.which("flatpak"):
+        try:
+            subprocess.run(
+                ["flatpak", "kill", flatpak_id],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=5.0,
+                check=False,
+            )
+        except (OSError, subprocess.SubprocessError):
+            pass
+        survivors = wait_for_pids_exit(target_pids, 0.25)
+        if not survivors:
+            return 0
+        target_pids = survivors
+
+    if not target_pids:
+        return 0
+
+    # 2. Terminate process tree completely.
+    if force:
+        send_signal_to_pids(target_pids, signal.SIGKILL)
+        wait_for_pids_exit(target_pids, SIGKILL_WAIT_MS / 1000.0)
+        return 0
+
+    send_signal_to_pids(target_pids, signal.SIGTERM)
+    survivors = wait_for_pids_exit(target_pids, max(0, grace_ms) / 1000.0)
+    if survivors:
+        # Re-scan once so any children forked during shutdown are also caught.
+        fresh_procs = scan_user_processes()
+        fresh_ancestors = collect_self_and_ancestors(self_pid, fresh_procs)
+        kill_set: set[int] = set(survivors)
+        for spid in survivors:
+            kill_set.update(
+                collect_target_pids(spid, fresh_procs, self_pid=self_pid, ancestors=fresh_ancestors)
+            )
+        kill_list = sorted(kill_set)
+        send_signal_to_pids(kill_list, signal.SIGKILL)
+        wait_for_pids_exit(kill_list, SIGKILL_WAIT_MS / 1000.0)
+
+    return 0
+
+
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        prog="kanso-kill-app",
+        description="Stop the currently focused Wayfire application completely by killing its process tree.",
+    )
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Inspect the focused window / target PID and print what would be killed without sending signals.",
+    )
+    parser.add_argument(
+        "--force",
+        action="store_true",
+        help="Send SIGKILL immediately without waiting for SIGTERM grace period.",
+    )
+    parser.add_argument(
+        "--grace-ms",
+        type=int,
+        default=DEFAULT_GRACE_MS,
+        help=f"Milliseconds to wait after SIGTERM before escalating to SIGKILL (default: {DEFAULT_GRACE_MS}).",
+    )
+    parser.add_argument(
+        "--pid",
+        type=int,
+        default=None,
+        help="Target an explicit user-owned PID instead of querying Wayfire IPC (useful for testing).",
+    )
+    return parser.parse_args(argv)
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = parse_args(argv)
+    if args.grace_ms < 0:
+        print("kanso-kill-app: --grace-ms must be >= 0", file=sys.stderr)
+        return 2
+    return stop_focused_app(
+        dry_run=args.dry_run,
+        force=args.force,
+        grace_ms=args.grace_ms,
+        pid_override=args.pid,
+    )
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

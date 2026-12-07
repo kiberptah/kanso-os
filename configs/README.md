@@ -5,5 +5,5 @@ Human-editable source files packaged into `kanso-desktop-config`:
 * `skel/.config/` — `wayfire.ini` (single source of truth for all shortcuts in `wcm`), `kanso/tokens.css`, `sfwbar/`, `swaync/`, `foot/`, `gtk-3.0/gtk.css`, `gtk-4.0/gtk.css`, `Thunar/uca.xml`, `xfce4/helpers.rc`, `xfce4/xfconf/`, `Kvantum/` (`KansoAcrylicDark`, `KansoAcrylicLight`), `qt5ct/`, `qt6ct/`, `fontconfig/`, `xdg-desktop-portal/portals.conf`, and `xdg-desktop-portal-wlr/config`.
 * `icons/` — Systemic two-layer monochrome UI icon source (`fluent-manifest.tsv`, `fluent-svg/`, `build-themes.py`) generating `Kanso-Fluent-Dark` & `Kanso-Fluent-Light` from Microsoft Fluent UI System Icons (MIT), inheriting `kora,hicolor` for colorful app/folder icons.
 * `etc/` — Installed `greetd` (`greetd-regreet` + minimal `wayfire-greeter.ini`), `environment.d/kanso.conf`, `xdg/xdg-desktop-portal-wlr/config`, and `snapper` baseline config.
-* `bin/` — `kanso-theme-toggle` (atomic Dark ↔ Light mode switcher).
+* `bin/` — `kanso-theme-toggle` (atomic Dark ↔ Light mode switcher), `kanso-kill-app` (`Alt+F4` focused-app process terminator), `kanso-lock`, and `kanso-session`.
 * `wallpapers/` — Default Dark and Light wallpapers.
