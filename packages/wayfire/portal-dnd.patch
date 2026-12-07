@@ -15,10 +15,10 @@ index 26547b84..99a0e810 100644
  wlroots_base_version = '0.20'
 diff --git a/src/core/seat/portal-dnd.cpp b/src/core/seat/portal-dnd.cpp
 new file mode 100644
-index 00000000..d4f3d091
+index 00000000..497b273e
 --- /dev/null
 +++ b/src/core/seat/portal-dnd.cpp
-@@ -0,0 +1,1207 @@
+@@ -0,0 +1,1507 @@
 +#include "portal-dnd.hpp"
 +
 +#include <atomic>
@@ -28,6 +28,7 @@ index 00000000..d4f3d091
 +#include <cstdlib>
 +#include <fcntl.h>
 +#include <limits.h>
++#include <memory>
 +#include <poll.h>
 +#include <signal.h>
 +#include <string>
@@ -373,9 +374,10 @@ index 00000000..d4f3d091
 +    sd_bus *bus,
 +    const std::string& target_app_id,
 +    uint32_t flags,
++    bool read_only,
 +    const std::vector<export_entry_t>& entries,
 +    std::string& mountpoint,
-+    std::vector<std::string>& rewritten)
++    portal_export_result_t& result)
 +{
 +    for (std::size_t offset = 0; offset < entries.size(); offset += MAX_FDS_PER_BATCH)
 +    {
@@ -428,7 +430,7 @@ index 00000000..d4f3d091
 +                r = sd_bus_message_append_basic(call, 's', perm_read);
 +            }
 +
-+            if (r >= 0)
++            if ((r >= 0) && !read_only)
 +            {
 +                r = sd_bus_message_append_basic(call, 's', perm_write);
 +            }
@@ -509,8 +511,9 @@ index 00000000..d4f3d091
 +                    if (!doc_ids[i].empty())
 +                    {
 +                        const auto& entry = entries[offset + i];
-+                        rewritten[entry.orig_index] =
++                        result.rewritten_paths[entry.orig_index] =
 +                            mountpoint + "/" + doc_ids[i] + "/" + entry.resolved_basename;
++                        result.created_doc_ids.push_back(doc_ids[i]);
 +                    }
 +                }
 +            }
@@ -526,6 +529,40 @@ index 00000000..d4f3d091
 +    }
 +}
 +#endif
++
++void spawn_delete_docs(std::vector<std::string> doc_ids)
++{
++    if (doc_ids.empty())
++    {
++        return;
++    }
++
++    try
++    {
++        std::thread([ids = std::move(doc_ids)] ()
++        {
++            delete_docs_via_document_portal(ids);
++        }).detach();
++    } catch (...)
++    {}
++}
++
++void spawn_grant_write(std::string app_id, std::vector<std::string> doc_ids)
++{
++    if (app_id.empty() || doc_ids.empty())
++    {
++        return;
++    }
++
++    try
++    {
++        std::thread([app = std::move(app_id), ids = std::move(doc_ids)] ()
++        {
++            grant_write_permissions_via_document_portal(app, ids);
++        }).detach();
++    } catch (...)
++    {}
++}
 +
 +bool write_all_with_timeout(int fd, const char *data, std::size_t len, int timeout_ms)
 +{
@@ -588,7 +625,9 @@ index 00000000..d4f3d091
 +    int src_read_fd,
 +    int dst_write_fd,
 +    std::string mime_type,
-+    std::string target_app_id)
++    std::string target_app_id,
++    portal_export_mode_t mode,
++    std::shared_ptr<hover_grant_session_t> hover_session)
 +{
 +    struct active_guard_t
 +    {
@@ -598,7 +637,6 @@ index 00000000..d4f3d091
 +        }
 +    } guard;
 +
-+    // Ensure SIGPIPE cannot terminate the process even in standalone tests.
 +    sigset_t sigpipe_set;
 +    sigemptyset(&sigpipe_set);
 +    sigaddset(&sigpipe_set, SIGPIPE);
@@ -661,7 +699,6 @@ index 00000000..d4f3d091
 +                    break;
 +                }
 +
-+                // Stream any remaining oversized payload verbatim without rewriting.
 +                while (true)
 +                {
 +                    struct pollfd spfd{src_read_fd, POLLIN, 0};
@@ -709,17 +746,50 @@ index 00000000..d4f3d091
 +
 +    if (!overflowed && !payload.empty())
 +    {
++        const bool provisional_ro = (mode == portal_export_mode_t::HOVER_PROVISIONAL_RO);
++        if (provisional_ro && hover_session && hover_session->is_aborted())
++        {
++            // Hover already left this Flatpak window before the source finished
++            // sending the URI list; do not export anything to the portal.
++            write_all_with_timeout(dst_write_fd, payload.data(), payload.size(),
++                PIPE_IO_TIMEOUT_MS);
++            close(dst_write_fd);
++            return;
++        }
++
 +        const std::string hostname = get_local_hostname();
++        bool revoked_in_flight     = false;
++
 +        const std::string rewritten = rewrite_uri_payload(
 +            mime_type,
 +            payload,
 +            hostname,
-+            [&] (const std::vector<std::string>& local_paths)
++            [&] (const std::vector<std::string>& local_paths) -> std::vector<std::string>
 +        {
-+            return export_paths_via_document_portal(target_app_id, local_paths);
++            auto exported = export_paths_via_document_portal_ex(
++                target_app_id, local_paths, provisional_ro);
++
++            if (provisional_ro && hover_session && !exported.created_doc_ids.empty())
++            {
++                const auto action = hover_session->record_exported_docs(
++                    exported.created_doc_ids);
++                if (action == hover_record_action_t::REVOKE_NOW)
++                {
++                    delete_docs_via_document_portal(exported.created_doc_ids);
++                    revoked_in_flight = true;
++                    return std::vector<std::string>(local_paths.size());
++                } else if (action == hover_record_action_t::UPGRADE_NOW)
++                {
++                    grant_write_permissions_via_document_portal(
++                        target_app_id, exported.created_doc_ids);
++                }
++            }
++
++            return std::move(exported.rewritten_paths);
 +        });
 +
-+        write_all_with_timeout(dst_write_fd, rewritten.data(), rewritten.size(),
++        const std::string& to_send = revoked_in_flight ? payload : rewritten;
++        write_all_with_timeout(dst_write_fd, to_send.data(), to_send.size(),
 +            PIPE_IO_TIMEOUT_MS);
 +    }
 +
@@ -734,10 +804,13 @@ index 00000000..d4f3d091
 +    bool is_drag = false;
 +    bool dropped = false;
 +    std::string source_app_id;
++    std::string focus_app_id;
 +    std::string drop_app_id;
++    std::shared_ptr<hover_grant_session_t> hover_session;
 +
 +    wf::wl_listener_wrapper orig_destroy;
 +    wf::wl_listener_wrapper seat_destroy;
++    wf::wl_listener_wrapper drag_focus;
 +    wf::wl_listener_wrapper drag_drop;
 +    wf::wl_listener_wrapper drag_destroy;
 +};
@@ -762,6 +835,18 @@ index 00000000..d4f3d091
 +portal_data_source_t *proxy_from_wlr_source(struct wlr_data_source *wlr_source)
 +{
 +    return reinterpret_cast<portal_data_source_t*>(wlr_source);
++}
++
++void revoke_active_hover_session(portal_data_source_state_t *state)
++{
++    if (!state->hover_session)
++    {
++        return;
++    }
++
++    auto to_delete = state->hover_session->cancel_on_leave();
++    state->hover_session.reset();
++    spawn_delete_docs(std::move(to_delete));
 +}
 +
 +void proxy_accept(struct wlr_data_source *wlr_source, uint32_t serial, const char *mime_type)
@@ -818,17 +903,26 @@ index 00000000..d4f3d091
 +    }
 +
 +    std::string target_app_id;
++    std::shared_ptr<hover_grant_session_t> hover_session;
 +    if (state->is_drag)
 +    {
-+        target_app_id = state->drop_app_id;
++        if (state->dropped)
++        {
++            target_app_id = state->drop_app_id;
++        } else
++        {
++            target_app_id = state->focus_app_id;
++            hover_session = state->hover_session;
++        }
 +    } else if (state->seat && state->seat->keyboard_state.focused_client)
 +    {
 +        target_app_id = resolve_flatpak_app_id(
 +            state->seat->keyboard_state.focused_client->client);
 +    }
 +
-+    if (!should_rewrite_portal_transfer(
-+        state->is_drag, state->dropped, state->source_app_id, target_app_id))
++    const auto mode = decide_portal_export_mode(
++        state->is_drag, state->dropped, state->source_app_id, target_app_id);
++    if (mode == portal_export_mode_t::NONE)
 +    {
 +        wlr_data_source_send(state->orig_source, mime_type, dst_fd);
 +        return;
@@ -850,14 +944,12 @@ index 00000000..d4f3d091
 +        return;
 +    }
 +
-+    // Keep pfd[1] blocking for the source client; make only our read end non-blocking.
 +    const int rflags = fcntl(pfd[0], F_GETFL, 0);
 +    if (rflags >= 0)
 +    {
 +        fcntl(pfd[0], F_SETFL, rflags | O_NONBLOCK);
 +    }
 +
-+    // wlr_data_source_send hands pfd[1] to the source client and closes it here.
 +    wlr_data_source_send(state->orig_source, mime_type, pfd[1]);
 +
 +    try
@@ -867,7 +959,9 @@ index 00000000..d4f3d091
 +            pfd[0],
 +            dst_fd,
 +            std::string(mime_type),
-+            std::move(target_app_id)).detach();
++            std::move(target_app_id),
++            mode,
++            std::move(hover_session)).detach();
 +    } catch (...)
 +    {
 +        g_active_relays.fetch_sub(1, std::memory_order_relaxed);
@@ -881,6 +975,15 @@ index 00000000..d4f3d091
 +    auto *proxy = proxy_from_wlr_source(wlr_source);
 +    auto *state = proxy->state;
 +
++    if (!state->dropped)
++    {
++        revoke_active_hover_session(state);
++    } else
++    {
++        state->hover_session.reset();
++    }
++
++    state->drag_focus.disconnect();
 +    state->drag_drop.disconnect();
 +    state->drag_destroy.disconnect();
 +    state->seat_destroy.disconnect();
@@ -889,8 +992,6 @@ index 00000000..d4f3d091
 +    struct wlr_data_source *orig = state->orig_source;
 +    state->orig_source = nullptr;
 +
-+    // Destroy orig before deleting proxy so any listener on orig->events.destroy
-+    // (such as wlr_drag's source_destroy) sees a live proxy address.
 +    if (orig)
 +    {
 +        wlr_data_source_destroy(orig);
@@ -938,7 +1039,6 @@ index 00000000..d4f3d091
 +    proxy->base.current_dnd_action = orig_source->current_dnd_action;
 +    proxy->base.compositor_action  = orig_source->compositor_action;
 +
-+    // Duplicate offered MIME types into the proxy source.
 +    for (char **p = static_cast<char**>(orig_source->mime_types.data);
 +         orig_source->mime_types.data &&
 +         (reinterpret_cast<char*>(p) <
@@ -992,25 +1092,28 @@ index 00000000..d4f3d091
 +}
 +} // namespace
 +
-+std::vector<std::string> export_paths_via_document_portal(
++portal_export_result_t export_paths_via_document_portal_ex(
 +    const std::string& target_app_id,
-+    const std::vector<std::string>& input_paths)
++    const std::vector<std::string>& input_paths,
++    bool provisional_ro)
 +{
-+    std::vector<std::string> rewritten(input_paths.size());
++    portal_export_result_t result;
++    result.rewritten_paths.resize(input_paths.size());
 +
 +#ifndef HAVE_LIBSYSTEMD
 +    (void)target_app_id;
-+    return rewritten;
++    (void)provisional_ro;
++    return result;
 +#else
 +    if (target_app_id.empty() || input_paths.empty())
 +    {
-+        return rewritten;
++        return result;
 +    }
 +
 +    sd_bus *bus = nullptr;
 +    if ((sd_bus_open_user(&bus) < 0) || !bus)
 +    {
-+        return rewritten;
++        return result;
 +    }
 +
 +    std::string mountpoint = query_document_portal_mountpoint(bus);
@@ -1022,8 +1125,6 @@ index 00000000..d4f3d091
 +        }
 +    }
 +
-+    // Resolve any incoming document-portal paths (Flatpak-to-Flatpak transfer)
-+    // back to their underlying host paths before opening with O_PATH.
 +    std::vector<std::string> resolved_inputs = input_paths;
 +    if (!mountpoint.empty())
 +    {
@@ -1072,7 +1173,6 @@ index 00000000..d4f3d091
 +            continue;
 +        }
 +
-+        // O_PATH without O_NOFOLLOW follows symlinks without blocking on FIFOs.
 +        const int fd = open(path.c_str(), O_PATH | O_NONBLOCK | O_CLOEXEC);
 +        if (fd < 0)
 +        {
@@ -1094,8 +1194,6 @@ index 00000000..d4f3d091
 +            continue;
 +        }
 +
-+        // Use the resolved target's basename because xdg-document-portal exposes
-+        // symlink targets under the target's basename, not the symlink's name.
 +        std::string canonical = readlink_fd_path(fd);
 +        if (canonical.empty())
 +        {
@@ -1119,15 +1217,20 @@ index 00000000..d4f3d091
 +        }
 +    }
 +
++    const uint32_t base_flags = provisional_ro ?
++        DOC_PORTAL_FLAG_AS_NEEDED_BY_APP :
++        (DOC_PORTAL_FLAG_REUSE_EXISTING | DOC_PORTAL_FLAG_AS_NEEDED_BY_APP);
++
 +    if (!regular_entries.empty())
 +    {
 +        export_batch_add_full(
 +            bus,
 +            target_app_id,
-+            DOC_PORTAL_FLAG_REUSE_EXISTING | DOC_PORTAL_FLAG_AS_NEEDED_BY_APP,
++            base_flags,
++            provisional_ro,
 +            regular_entries,
 +            mountpoint,
-+            rewritten);
++            result);
 +    }
 +
 +    if (!dir_entries.empty())
@@ -1135,11 +1238,11 @@ index 00000000..d4f3d091
 +        export_batch_add_full(
 +            bus,
 +            target_app_id,
-+            DOC_PORTAL_FLAG_REUSE_EXISTING | DOC_PORTAL_FLAG_AS_NEEDED_BY_APP |
-+            DOC_PORTAL_FLAG_EXPORT_DIRECTORY,
++            base_flags | DOC_PORTAL_FLAG_EXPORT_DIRECTORY,
++            provisional_ro,
 +            dir_entries,
 +            mountpoint,
-+            rewritten);
++            result);
 +    }
 +
 +    for (const auto& entry : regular_entries)
@@ -1153,7 +1256,139 @@ index 00000000..d4f3d091
 +    }
 +
 +    sd_bus_unref(bus);
-+    return rewritten;
++    return result;
++#endif
++}
++
++std::vector<std::string> export_paths_via_document_portal(
++    const std::string& target_app_id,
++    const std::vector<std::string>& input_paths)
++{
++    return export_paths_via_document_portal_ex(target_app_id, input_paths, false)
++        .rewritten_paths;
++}
++
++void grant_write_permissions_via_document_portal(
++    const std::string& target_app_id,
++    const std::vector<std::string>& doc_ids)
++{
++#ifndef HAVE_LIBSYSTEMD
++    (void)target_app_id;
++    (void)doc_ids;
++#else
++    if (target_app_id.empty() || doc_ids.empty())
++    {
++        return;
++    }
++
++    sd_bus *bus = nullptr;
++    if ((sd_bus_open_user(&bus) < 0) || !bus)
++    {
++        return;
++    }
++
++    for (const auto& doc_id : doc_ids)
++    {
++        if (doc_id.empty())
++        {
++            continue;
++        }
++
++        sd_bus_message *call  = nullptr;
++        sd_bus_message *reply = nullptr;
++        sd_bus_error error    = SD_BUS_ERROR_NULL;
++
++        int r = sd_bus_message_new_method_call(
++            bus, &call,
++            "org.freedesktop.portal.Documents",
++            "/org/freedesktop/portal/documents",
++            "org.freedesktop.portal.Documents",
++            "GrantPermissions");
++        if (r >= 0)
++        {
++            r = sd_bus_message_append_basic(call, 's', doc_id.c_str());
++        }
++
++        if (r >= 0)
++        {
++            r = sd_bus_message_append_basic(call, 's', target_app_id.c_str());
++        }
++
++        if (r >= 0)
++        {
++            r = sd_bus_message_open_container(call, 'a', "s");
++            const char *perm_r = "read";
++            const char *perm_w = "write";
++            if (r >= 0)
++            {
++                r = sd_bus_message_append_basic(call, 's', perm_r);
++            }
++
++            if (r >= 0)
++            {
++                r = sd_bus_message_append_basic(call, 's', perm_w);
++            }
++
++            if (r >= 0)
++            {
++                r = sd_bus_message_close_container(call);
++            }
++        }
++
++        if (r >= 0)
++        {
++            sd_bus_call(bus, call, PORTAL_DBUS_TIMEOUT_USEC, &error, &reply);
++        }
++
++        sd_bus_error_free(&error);
++        sd_bus_message_unref(call);
++        sd_bus_message_unref(reply);
++    }
++
++    sd_bus_unref(bus);
++#endif
++}
++
++void delete_docs_via_document_portal(const std::vector<std::string>& doc_ids)
++{
++#ifndef HAVE_LIBSYSTEMD
++    (void)doc_ids;
++#else
++    if (doc_ids.empty())
++    {
++        return;
++    }
++
++    sd_bus *bus = nullptr;
++    if ((sd_bus_open_user(&bus) < 0) || !bus)
++    {
++        return;
++    }
++
++    for (const auto& doc_id : doc_ids)
++    {
++        if (doc_id.empty())
++        {
++            continue;
++        }
++
++        sd_bus_error error    = SD_BUS_ERROR_NULL;
++        sd_bus_message *reply = nullptr;
++        sd_bus_call_method(
++            bus,
++            "org.freedesktop.portal.Documents",
++            "/org/freedesktop/portal/documents",
++            "org.freedesktop.portal.Documents",
++            "Delete",
++            &error,
++            &reply,
++            "s",
++            doc_id.c_str());
++        sd_bus_error_free(&error);
++        sd_bus_message_unref(reply);
++    }
++
++    sd_bus_unref(bus);
 +#endif
 +}
 +
@@ -1176,22 +1411,87 @@ index 00000000..d4f3d091
 +        state->source_app_id = resolve_flatpak_app_id(drag->seat_client->client);
 +    }
 +
++    state->drag_focus.set_callback([proxy] (void *data)
++    {
++        auto *st = proxy->state;
++        if (st->dropped)
++        {
++            return;
++        }
++
++        auto *d = static_cast<struct wlr_drag*>(data);
++        std::string new_app_id;
++        if (d && d->focus_client)
++        {
++            new_app_id = resolve_flatpak_app_id(d->focus_client->client);
++        }
++
++        // Moving across subsurfaces / drop overlays of the same Flatpak app
++        // must keep the active hover session intact.
++        if (st->hover_session && (st->hover_session->app_id == new_app_id))
++        {
++            return;
++        }
++
++        revoke_active_hover_session(st);
++        st->focus_app_id = new_app_id;
++
++        if (decide_portal_export_mode(true, false, st->source_app_id, new_app_id) ==
++            portal_export_mode_t::HOVER_PROVISIONAL_RO)
++        {
++            st->hover_session = std::make_shared<hover_grant_session_t>(new_app_id);
++        }
++    });
++    state->drag_focus.connect(&drag->events.focus);
++
 +    state->drag_drop.set_callback([proxy] (void *data)
 +    {
++        auto *st = proxy->state;
 +        auto *ev = static_cast<struct wlr_drag_drop_event*>(data);
-+        proxy->state->dropped = true;
++        st->dropped = true;
++
++        std::string drop_app;
 +        if (ev && ev->drag && ev->drag->focus_client)
 +        {
-+            proxy->state->drop_app_id =
-+                resolve_flatpak_app_id(ev->drag->focus_client->client);
++            drop_app = resolve_flatpak_app_id(ev->drag->focus_client->client);
++        } else
++        {
++            drop_app = st->focus_app_id;
++        }
++
++        st->drop_app_id = drop_app;
++
++        if (st->hover_session)
++        {
++            if (st->hover_session->app_id == drop_app)
++            {
++                auto to_upgrade = st->hover_session->commit_on_drop();
++                spawn_grant_write(drop_app, std::move(to_upgrade));
++            } else
++            {
++                auto to_delete = st->hover_session->cancel_on_leave();
++                spawn_delete_docs(std::move(to_delete));
++            }
++
++            st->hover_session.reset();
 +        }
 +    });
 +    state->drag_drop.connect(&drag->events.drop);
 +
 +    state->drag_destroy.set_callback([proxy] (void*)
 +    {
-+        proxy->state->drag_drop.disconnect();
-+        proxy->state->drag_destroy.disconnect();
++        auto *st = proxy->state;
++        if (!st->dropped)
++        {
++            revoke_active_hover_session(st);
++        } else
++        {
++            st->hover_session.reset();
++        }
++
++        st->drag_focus.disconnect();
++        st->drag_drop.disconnect();
++        st->drag_destroy.disconnect();
 +    });
 +    state->drag_destroy.connect(&drag->events.destroy);
 +
@@ -1228,10 +1528,10 @@ index 00000000..d4f3d091
 +} // namespace wf
 diff --git a/src/core/seat/portal-dnd.hpp b/src/core/seat/portal-dnd.hpp
 new file mode 100644
-index 00000000..f270b6ed
+index 00000000..fd0abc2c
 --- /dev/null
 +++ b/src/core/seat/portal-dnd.hpp
-@@ -0,0 +1,722 @@
+@@ -0,0 +1,840 @@
 +#ifndef WF_SEAT_PORTAL_DND_HPP
 +#define WF_SEAT_PORTAL_DND_HPP
 +
@@ -1240,10 +1540,12 @@ index 00000000..f270b6ed
 +#include <cstddef>
 +#include <cstdint>
 +#include <functional>
++#include <mutex>
 +#include <optional>
 +#include <string>
 +#include <string_view>
 +#include <unordered_map>
++#include <utility>
 +#include <vector>
 +
 +struct wlr_data_source;
@@ -1263,6 +1565,125 @@ index 00000000..f270b6ed
 +    std::string doc_id;
 +    std::string first_segment;
 +    std::string tail;
++};
++
++/**
++ * Policy decision for a file-URI data transfer to a target Wayland client.
++ */
++enum class portal_export_mode_t
++{
++    /** Do not rewrite (native target or intra-app transfer). */
++    NONE,
++    /**
++     * Drag hover before explicit drop: export unique, non-reused read-only
++     * document-portal entries so toolkits that eagerly fetch and cache
++     * `text/uri-list` on drag-enter (Qt6 / Telegram, Chromium / Electron /
++     * Discord) receive valid sandbox paths, while allowing instant revocation
++     * via `Documents.Delete` if the user leaves or cancels without dropping.
++     */
++    HOVER_PROVISIONAL_RO,
++    /** Committed drop or clipboard paste: export reusable read+write entries. */
++    COMMITTED_RW,
++};
++
++/**
++ * Action returned when a worker thread records newly created provisional hover
++ * document IDs into a `hover_grant_session_t`.
++ */
++enum class hover_record_action_t
++{
++    KEEP_PENDING,
++    UPGRADE_NOW,
++    REVOKE_NOW,
++};
++
++/**
++ * Thread-safe lifecycle tracker for provisional read-only document-portal
++ * grants minted while dragging over a Flatpak window prior to drop.
++ */
++struct hover_grant_session_t
++{
++    std::string app_id;
++    std::mutex mutex;
++    bool active    = true;
++    bool committed = false;
++    std::vector<std::string> pending_doc_ids;
++
++    explicit hover_grant_session_t(std::string target_app_id) :
++        app_id(std::move(target_app_id))
++    {}
++
++    hover_record_action_t record_exported_docs(const std::vector<std::string>& doc_ids)
++    {
++        std::lock_guard<std::mutex> lock(mutex);
++        if (committed)
++        {
++            return hover_record_action_t::UPGRADE_NOW;
++        }
++
++        if (!active)
++        {
++            return hover_record_action_t::REVOKE_NOW;
++        }
++
++        for (const auto& id : doc_ids)
++        {
++            if (!id.empty())
++            {
++                pending_doc_ids.push_back(id);
++            }
++        }
++
++        return hover_record_action_t::KEEP_PENDING;
++    }
++
++    /**
++     * Commit provisional hover grants on explicit user drop. Returns all
++     * pending doc IDs to upgrade to read+write.
++     */
++    std::vector<std::string> commit_on_drop()
++    {
++        std::lock_guard<std::mutex> lock(mutex);
++        committed = true;
++        active    = false;
++        std::vector<std::string> out;
++        out.swap(pending_doc_ids);
++        return out;
++    }
++
++    /**
++     * End hover without dropping (pointer left this Flatpak app or drag was
++     * cancelled). Returns all pending doc IDs to delete from the document
++     * portal; returns empty if already committed on drop.
++     */
++    std::vector<std::string> cancel_on_leave()
++    {
++        std::lock_guard<std::mutex> lock(mutex);
++        active = false;
++        if (committed)
++        {
++            return {};
++        }
++
++        std::vector<std::string> out;
++        out.swap(pending_doc_ids);
++        return out;
++    }
++
++    bool is_aborted()
++    {
++        std::lock_guard<std::mutex> lock(mutex);
++        return !active && !committed;
++    }
++};
++
++/**
++ * Result of exporting a batch of paths via `org.freedesktop.portal.Documents.AddFull`.
++ */
++struct portal_export_result_t
++{
++    std::vector<std::string> rewritten_paths;
++    std::vector<std::string> created_doc_ids;
 +};
 +
 +/**
@@ -1291,8 +1712,8 @@ index 00000000..f270b6ed
 +        return false;
 +    }
 +
-+    bool has_dot   = false;
-+    bool prev_dot  = false;
++    bool has_dot  = false;
++    bool prev_dot = false;
 +    for (unsigned char ch : app_id)
 +    {
 +        if (ch == '.')
@@ -1620,8 +2041,6 @@ index 00000000..f270b6ed
 +    }
 +
 +    std::string_view encoded_path = rest.substr(slash);
-+    // Strip unencoded RFC 8089 query/fragment if present; literal '?'/'#' in
-+    // filenames are percent-encoded as %3F/%23 in standard file:// URIs.
 +    const std::size_t qf = encoded_path.find_first_of("?#");
 +    if (qf != std::string_view::npos)
 +    {
@@ -1759,16 +2178,10 @@ index 00000000..f270b6ed
 +}
 +
 +/**
-+ * Security & policy gate deciding whether a `text/uri-list` or
-+ * `x-special/gnome-copied-files` transfer should be exported via
-+ * xdg-document-portal for the receiving client.
-+ *
-+ * - Native (unsandboxed) targets (`target_app_id.empty()`) are passed through.
-+ * - Drag transfers are NEVER exported prior to an explicit user drop
-+ *   (`is_drag && !drag_dropped`), preventing hover-snooping leaks.
-+ * - Intra-app transfers (`source_app_id == target_app_id`) are skipped.
++ * Decide how (or whether) to export file URIs through xdg-document-portal for
++ * a receiving client.
 + */
-+inline bool should_rewrite_portal_transfer(
++inline portal_export_mode_t decide_portal_export_mode(
 +    bool is_drag,
 +    bool drag_dropped,
 +    std::string_view source_app_id,
@@ -1776,30 +2189,25 @@ index 00000000..f270b6ed
 +{
 +    if (target_app_id.empty())
 +    {
-+        return false;
-+    }
-+
-+    if (is_drag && !drag_dropped)
-+    {
-+        return false;
++        return portal_export_mode_t::NONE;
 +    }
 +
 +    if (!source_app_id.empty() && (source_app_id == target_app_id))
 +    {
-+        return false;
++        return portal_export_mode_t::NONE;
 +    }
 +
-+    return true;
++    if (is_drag && !drag_dropped)
++    {
++        return portal_export_mode_t::HOVER_PROVISIONAL_RO;
++    }
++
++    return portal_export_mode_t::COMMITTED_RW;
 +}
 +
 +/**
 + * Rewrite `file://` URIs inside a `text/uri-list` or
 + * `x-special/gnome-copied-files` payload using a batched `rewriter` callback.
-+ *
-+ * `rewriter` receives the deduplicated list of local filesystem paths and must
-+ * return a vector of the same size where each entry is either the replacement
-+ * absolute path (e.g. `/run/user/1000/doc/<id>/<name>`) or an empty string /
-+ * unchanged path to keep the original URI line verbatim.
 + */
 +template<typename BatchRewriter>
 +std::string rewrite_uri_payload(
@@ -1826,7 +2234,7 @@ index 00000000..f270b6ed
 +    std::vector<std::string> unique_paths;
 +    std::unordered_map<std::string, std::size_t> path_to_index;
 +
-+    std::size_t pos = 0;
++    std::size_t pos     = 0;
 +    std::size_t line_no = 0;
 +    while (pos < payload.size())
 +    {
@@ -1858,11 +2266,9 @@ index 00000000..f270b6ed
 +            parse_as_uri = false;
 +        } else if (is_gnome_copied && (line_no == 0))
 +        {
-+            // First line is the operation ("copy" or "cut").
 +            parse_as_uri = false;
 +        } else if (!is_gnome_copied && (content.front() == '#'))
 +        {
-+            // RFC 2483 comment line in text/uri-list.
 +            parse_as_uri = false;
 +        }
 +
@@ -1927,25 +2333,37 @@ index 00000000..f270b6ed
 +
 +/**
 + * Export host paths (or incoming document-portal paths) to `target_app_id` via
-+ * `org.freedesktop.portal.Documents.AddFull`. Returns a vector of the same size
-+ * as `input_paths`, where each entry is either the exported portal path or empty
-+ * if unchanged / skipped (`as-needed-by-app` or portal unavailable).
++ * `org.freedesktop.portal.Documents.AddFull`.
++ *
++ * When `provisional_ro` is true (drag hover prior to drop), entries are created
++ * without `reuse_existing` and with `["read"]` permission so they can be cleanly
++ * deleted if the user leaves or cancels without affecting any prior drop.
 + */
++portal_export_result_t export_paths_via_document_portal_ex(
++    const std::string& target_app_id,
++    const std::vector<std::string>& input_paths,
++    bool provisional_ro);
++
 +std::vector<std::string> export_paths_via_document_portal(
 +    const std::string& target_app_id,
 +    const std::vector<std::string>& input_paths);
 +
++void grant_write_permissions_via_document_portal(
++    const std::string& target_app_id,
++    const std::vector<std::string>& doc_ids);
++
++void delete_docs_via_document_portal(
++    const std::vector<std::string>& doc_ids);
++
 +/**
 + * Wrap `drag->source` in a transparent document-portal bridge if the drag
 + * offers file URI MIME types (`text/uri-list` or `x-special/gnome-copied-files`).
-+ * Safe to call on any validated drag before `wlr_seat_start_*_drag()`.
 + */
 +void wrap_drag_source(struct wlr_seat *seat, struct wlr_drag *drag);
 +
 +/**
 + * Wrap a clipboard selection `wlr_data_source` in a transparent document-portal
-+ * bridge if it offers file URI MIME types. Returns `source` unchanged if NULL,
-+ * non-URI, or already wrapped.
++ * bridge if it offers file URI MIME types.
 + */
 +struct wlr_data_source *wrap_selection_source(
 +    struct wlr_seat *seat,
@@ -2032,10 +2450,10 @@ index 2884e440..96329683 100644
 +test('Portal DnD test', portal_dnd)
 diff --git a/test/misc/portal-dnd-test.cpp b/test/misc/portal-dnd-test.cpp
 new file mode 100644
-index 00000000..ec8f05f3
+index 00000000..2e738812
 --- /dev/null
 +++ b/test/misc/portal-dnd-test.cpp
-@@ -0,0 +1,236 @@
+@@ -0,0 +1,300 @@
 +#define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 +#include <doctest/doctest.h>
 +
@@ -2168,25 +2586,89 @@ index 00000000..ec8f05f3
 +    CHECK_FALSE(extract_document_portal_ref("/run/user/1001/doc2/abc123/a.txt", mp).has_value());
 +}
 +
-+TEST_CASE("Security policy gate blocks pre-drop hover leaks and intra-app rewrites")
++TEST_CASE("Export policy distinguishes hover provisional RO, committed RW, and passthrough")
 +{
 +    // Native target: never rewrite
-+    CHECK_FALSE(should_rewrite_portal_transfer(true, true, "", ""));
-+    CHECK_FALSE(should_rewrite_portal_transfer(false, false, "", ""));
++    CHECK(decide_portal_export_mode(true, true, "", "") == portal_export_mode_t::NONE);
++    CHECK(decide_portal_export_mode(true, false, "", "") == portal_export_mode_t::NONE);
++    CHECK(decide_portal_export_mode(false, false, "", "") == portal_export_mode_t::NONE);
 +
-+    // Drag hover before explicit drop: NEVER rewrite
-+    CHECK_FALSE(should_rewrite_portal_transfer(true, false, "", "org.telegram.desktop"));
++    // Drag hover before explicit drop: provisional read-only export (auto-revoked on leave)
++    CHECK(decide_portal_export_mode(true, false, "", "org.telegram.desktop") ==
++        portal_export_mode_t::HOVER_PROVISIONAL_RO);
++    CHECK(decide_portal_export_mode(true, false, "com.google.Chrome", "com.discordapp.Discord") ==
++        portal_export_mode_t::HOVER_PROVISIONAL_RO);
 +
-+    // Drag after explicit drop onto Flatpak: rewrite
-+    CHECK(should_rewrite_portal_transfer(true, true, "", "org.telegram.desktop"));
-+    CHECK(should_rewrite_portal_transfer(true, true, "com.google.Chrome", "org.telegram.desktop"));
++    // Drag after explicit drop onto Flatpak: committed read+write
++    CHECK(decide_portal_export_mode(true, true, "", "org.telegram.desktop") ==
++        portal_export_mode_t::COMMITTED_RW);
++    CHECK(decide_portal_export_mode(true, true, "com.google.Chrome", "org.telegram.desktop") ==
++        portal_export_mode_t::COMMITTED_RW);
 +
-+    // Drag within the same Flatpak app: skip rewrite
-+    CHECK_FALSE(should_rewrite_portal_transfer(
-+        true, true, "org.telegram.desktop", "org.telegram.desktop"));
++    // Drag within the same Flatpak app: skip rewrite on both hover and drop
++    CHECK(decide_portal_export_mode(
++        true, false, "org.telegram.desktop", "org.telegram.desktop") ==
++        portal_export_mode_t::NONE);
++    CHECK(decide_portal_export_mode(
++        true, true, "org.telegram.desktop", "org.telegram.desktop") ==
++        portal_export_mode_t::NONE);
 +
-+    // Clipboard paste into focused Flatpak: rewrite
-+    CHECK(should_rewrite_portal_transfer(false, false, "", "org.telegram.desktop"));
++    // Clipboard paste into focused Flatpak: committed read+write
++    CHECK(decide_portal_export_mode(false, false, "", "org.telegram.desktop") ==
++        portal_export_mode_t::COMMITTED_RW);
++}
++
++TEST_CASE("Hover grant session handles drop upgrade, leave revoke, and in-flight races")
++{
++    SUBCASE("Normal hover export followed by drop commits and upgrades doc IDs")
++    {
++        hover_grant_session_t session("org.telegram.desktop");
++        CHECK_FALSE(session.is_aborted());
++        CHECK(session.record_exported_docs({"docA", "", "docB"}) ==
++            hover_record_action_t::KEEP_PENDING);
++
++        auto upgraded = session.commit_on_drop();
++        REQUIRE(upgraded.size() == 2);
++        CHECK(upgraded[0] == "docA");
++        CHECK(upgraded[1] == "docB");
++
++        // Subsequent drag_set_focus(NULL) during drag_destroy must NOT revoke committed drop
++        CHECK(session.cancel_on_leave().empty());
++        CHECK_FALSE(session.is_aborted());
++    }
++
++    SUBCASE("Hover export followed by leave without drop revokes doc IDs")
++    {
++        hover_grant_session_t session("com.discordapp.Discord");
++        CHECK(session.record_exported_docs({"docX"}) ==
++            hover_record_action_t::KEEP_PENDING);
++
++        auto revoked = session.cancel_on_leave();
++        REQUIRE(revoked.size() == 1);
++        CHECK(revoked[0] == "docX");
++        CHECK(session.is_aborted());
++
++        // Second cancel is idempotent
++        CHECK(session.cancel_on_leave().empty());
++    }
++
++    SUBCASE("Fast leave before AddFull completes instructs worker to revoke immediately")
++    {
++        hover_grant_session_t session("org.telegram.desktop");
++        CHECK(session.cancel_on_leave().empty());
++        CHECK(session.is_aborted());
++        CHECK(session.record_exported_docs({"lateDoc"}) ==
++            hover_record_action_t::REVOKE_NOW);
++    }
++
++    SUBCASE("Fast drop before AddFull completes instructs worker to upgrade immediately")
++    {
++        hover_grant_session_t session("org.telegram.desktop");
++        CHECK(session.commit_on_drop().empty());
++        CHECK_FALSE(session.is_aborted());
++        CHECK(session.record_exported_docs({"lateDoc"}) ==
++            hover_record_action_t::UPGRADE_NOW);
++    }
 +}
 +
 +TEST_CASE("text/uri-list rewriting preserves comments, CRLF, non-file URIs, and deduplicates")
