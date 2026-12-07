@@ -1,0 +1,136 @@
+diff -ruN orig/thunar/thunar-standard-view.c mod/thunar/thunar-standard-view.c
+--- orig/thunar/thunar-standard-view.c	2026-12-08 02:05:05.343705965 +0300
++++ mod/thunar/thunar-standard-view.c	2026-12-08 02:07:16.124025731 +0300
+@@ -4144,6 +4144,14 @@
+ 
+ 
+ 
++static void
++thunar_standard_view_append_menu_items_internal (ThunarStandardView *standard_view,
++                                                 GtkMenu            *menu,
++                                                 GtkAccelGroup      *accel_group,
++                                                 ThunarWindow       *view_switcher_window);
++
++
++
+ /**
+  * thunar_standard_view_context_menu:
+  * @standard_view : a #ThunarStandardView instance.
+@@ -4190,7 +4198,7 @@
+                                               | THUNAR_MENU_SECTION_COPY_PASTE
+                                               | THUNAR_MENU_SECTION_EMPTY_TRASH
+                                               | THUNAR_MENU_SECTION_CUSTOM_ACTIONS);
+-      thunar_standard_view_append_menu_items (standard_view, GTK_MENU (context_menu), NULL);
++      thunar_standard_view_append_menu_items_internal (standard_view, GTK_MENU (context_menu), NULL, THUNAR_WINDOW (window));
+       xfce_gtk_menu_append_separator (GTK_MENU_SHELL (context_menu));
+       thunar_menu_add_sections (context_menu, THUNAR_MENU_SECTION_ZOOM
+                                               | THUNAR_MENU_SECTION_PROPERTIES);
+@@ -4442,10 +4450,11 @@
+  * Appends widget-specific menu items to a #GtkMenu and connects them to the passed #GtkAccelGroup
+  * The concrete implementation depends on the concrete widget which is implementing this view
+  **/
+-void
+-thunar_standard_view_append_menu_items (ThunarStandardView *standard_view,
+-                                        GtkMenu            *menu,
+-                                        GtkAccelGroup      *accel_group)
++static void
++thunar_standard_view_append_menu_items_internal (ThunarStandardView *standard_view,
++                                                 GtkMenu            *menu,
++                                                 GtkAccelGroup      *accel_group,
++                                                 ThunarWindow       *view_switcher_window)
+ {
+   GtkWidget *item;
+   GtkWidget *submenu;
+@@ -4476,11 +4485,24 @@
+   gtk_menu_item_set_submenu (GTK_MENU_ITEM (item), GTK_WIDGET (submenu));
+   gtk_widget_show (item);
+ 
++  if (view_switcher_window != NULL)
++    thunar_window_append_view_switcher_menu (view_switcher_window, menu);
++
+   if (THUNAR_STANDARD_VIEW_GET_CLASS (standard_view)->append_menu_items != NULL)
+     (*THUNAR_STANDARD_VIEW_GET_CLASS (standard_view)->append_menu_items) (standard_view, menu, accel_group);
+ }
+ 
+ 
++
++void
++thunar_standard_view_append_menu_items (ThunarStandardView *standard_view,
++                                        GtkMenu            *menu,
++                                        GtkAccelGroup      *accel_group)
++{
++  thunar_standard_view_append_menu_items_internal (standard_view, menu, accel_group, NULL);
++}
++
++
+ 
+ /**
+  * thunar_standard_view_append_menu_item:
+diff -ruN orig/thunar/thunar-window.c mod/thunar/thunar-window.c
+--- orig/thunar/thunar-window.c	2026-12-08 02:05:05.348668140 +0300
++++ mod/thunar/thunar-window.c	2026-12-08 02:07:16.104025520 +0300
+@@ -7685,3 +7685,51 @@
+ 
+   // TODO: Redraw as well all other parts of the window
+ }
++
++
++
++/**
++ * thunar_window_append_view_switcher_menu:
++ * @window : a #ThunarWindow instance.
++ * @menu   : the #GtkMenu to append the View submenu to.
++ *
++ * Appends a "View" submenu with radio items for Icon View, List View, and
++ * Compact View to @menu (used in the empty-space folder context menu).
++ **/
++void
++thunar_window_append_view_switcher_menu (ThunarWindow *window,
++                                         GtkMenu      *menu)
++{
++  GtkWidget *item;
++  GtkWidget *submenu;
++  GtkWidget *view_item;
++
++  _thunar_return_if_fail (THUNAR_IS_WINDOW (window));
++  _thunar_return_if_fail (GTK_IS_MENU (menu));
++
++  item = xfce_gtk_menu_item_new_from_action_entry (get_action_entry (THUNAR_WINDOW_ACTION_VIEW_MENU),
++                                                   NULL, GTK_MENU_SHELL (menu));
++  submenu = gtk_menu_new ();
++
++  view_item = xfce_gtk_toggle_menu_item_new_from_action_entry (get_action_entry (THUNAR_WINDOW_ACTION_VIEW_AS_ICONS),
++                                                               G_OBJECT (window),
++                                                               window->view_type == THUNAR_TYPE_ICON_VIEW,
++                                                               GTK_MENU_SHELL (submenu));
++  if (window->is_searching == TRUE)
++    gtk_widget_set_sensitive (view_item, FALSE);
++
++  xfce_gtk_toggle_menu_item_new_from_action_entry (get_action_entry (THUNAR_WINDOW_ACTION_VIEW_AS_DETAILED_LIST),
++                                                   G_OBJECT (window),
++                                                   window->view_type == THUNAR_TYPE_DETAILS_VIEW,
++                                                   GTK_MENU_SHELL (submenu));
++
++  view_item = xfce_gtk_toggle_menu_item_new_from_action_entry (get_action_entry (THUNAR_WINDOW_ACTION_VIEW_AS_COMPACT_LIST),
++                                                               G_OBJECT (window),
++                                                               window->view_type == THUNAR_TYPE_COMPACT_VIEW,
++                                                               GTK_MENU_SHELL (submenu));
++  if (window->is_searching == TRUE)
++    gtk_widget_set_sensitive (view_item, FALSE);
++
++  gtk_menu_item_set_submenu (GTK_MENU_ITEM (item), GTK_WIDGET (submenu));
++  gtk_widget_show_all (item);
++}
+diff -ruN orig/thunar/thunar-window.h mod/thunar/thunar-window.h
+--- orig/thunar/thunar-window.h	2026-12-08 02:05:05.348977703 +0300
++++ mod/thunar/thunar-window.h	2026-12-08 02:07:16.084025310 +0300
+@@ -205,6 +205,9 @@
+                           GtkWidget    *view);
+ void
+ thunar_window_queue_redraw (ThunarWindow *window);
++void
++thunar_window_append_view_switcher_menu (ThunarWindow *window,
++                                         GtkMenu      *menu);
+ 
+ 
+ G_END_DECLS;
