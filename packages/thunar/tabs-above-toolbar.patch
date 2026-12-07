@@ -1,0 +1,377 @@
+diff -ruN orig/thunar/thunar-window.c mod/thunar/thunar-window.c
+--- orig/thunar/thunar-window.c	2026-12-08 02:21:12.954091480 +0300
++++ mod/thunar/thunar-window.c	2026-12-08 02:23:55.131688710 +0300
+@@ -201,6 +201,25 @@
+ thunar_window_notebook_insert_page (ThunarWindow *window,
+                                     gint          position,
+                                     GtkWidget    *view);
++static GtkWidget *
++thunar_window_create_tab_label (ThunarWindow *window,
++                                GtkWidget    *view);
++static void
++thunar_window_top_tab_bar_sync (ThunarWindow *window);
++static void
++thunar_window_top_tab_bar_switch_page (GtkWidget    *notebook,
++                                       GtkWidget    *page,
++                                       guint         page_num,
++                                       ThunarWindow *window);
++static void
++thunar_window_top_tab_bar_page_reordered (GtkWidget    *notebook,
++                                          GtkWidget    *child,
++                                          guint         page_num,
++                                          ThunarWindow *window);
++static gboolean
++thunar_window_top_tab_bar_button_press_event (GtkWidget      *notebook,
++                                              GdkEventButton *event,
++                                              ThunarWindow   *window);
+ static void
+ thunar_window_notebook_select_current_page (ThunarWindow *window);
+ static GtkWidget *
+@@ -584,6 +603,8 @@
+   GtkWidget *notebook_selected;
+   GtkWidget *notebook_left;
+   GtkWidget *notebook_right;
++  GtkWidget *top_tab_bar;
++  gboolean   top_tab_bar_syncing;
+ 
+   GtkWidget *view;
+   GtkWidget *statusbar;
+@@ -924,6 +945,12 @@
+                                        GtkWidget    *widget,
+                                        ThunarWindow *window)
+ {
++  window->top_tab_bar_syncing = TRUE;
++  if (window->top_tab_bar != NULL)
++    {
++      gtk_widget_destroy (window->top_tab_bar);
++      window->top_tab_bar = NULL;
++    }
+   if (window->notebook_left)
+     {
+       gtk_widget_destroy (window->notebook_left);
+@@ -1078,7 +1105,7 @@
+       infobar = gtk_info_bar_new ();
+       gtk_info_bar_set_message_type (GTK_INFO_BAR (infobar), GTK_MESSAGE_WARNING);
+       gtk_widget_set_hexpand (infobar, TRUE);
+-      gtk_grid_attach (GTK_GRID (window->grid), infobar, 0, 2, 1, 1);
++      gtk_grid_attach (GTK_GRID (window->grid), infobar, 0, 3, 1, 1);
+       gtk_widget_show (infobar);
+ 
+       /* add the label with the root warning */
+@@ -1202,11 +1229,26 @@
+   /* get a reference of the global job operation history */
+   window->job_operation_history = thunar_job_operation_history_get_default ();
+ 
++  /* add top tab bar (shown above the location toolbar in non-split mode) */
++  window->top_tab_bar = gtk_notebook_new ();
++  window->top_tab_bar_syncing = FALSE;
++  gtk_widget_set_hexpand (window->top_tab_bar, TRUE);
++  gtk_widget_set_vexpand (window->top_tab_bar, FALSE);
++  gtk_notebook_set_show_border (GTK_NOTEBOOK (window->top_tab_bar), FALSE);
++  gtk_notebook_set_scrollable (GTK_NOTEBOOK (window->top_tab_bar), TRUE);
++  gtk_notebook_set_show_tabs (GTK_NOTEBOOK (window->top_tab_bar), TRUE);
++  gtk_container_set_border_width (GTK_CONTAINER (window->top_tab_bar), 0);
++  gtk_style_context_add_class (gtk_widget_get_style_context (window->top_tab_bar), "top-tab-bar");
++  g_signal_connect (G_OBJECT (window->top_tab_bar), "switch-page", G_CALLBACK (thunar_window_top_tab_bar_switch_page), window);
++  g_signal_connect (G_OBJECT (window->top_tab_bar), "page-reordered", G_CALLBACK (thunar_window_top_tab_bar_page_reordered), window);
++  g_signal_connect (G_OBJECT (window->top_tab_bar), "button-press-event", G_CALLBACK (thunar_window_top_tab_bar_button_press_event), window);
++  g_signal_connect (G_OBJECT (window->top_tab_bar), "popup-menu", G_CALLBACK (thunar_window_notebook_popup_menu), window);
++
+   /* add location toolbar */
+   window->location_toolbar = NULL;
+   thunar_window_location_toolbar_create (window);
+ 
+-  /* Create client-side decoration if needed and add menubar and toolbar */
++  /* Create client-side decoration if needed and add menubar, top tab bar, and toolbar */
+   if (misc_use_csd)
+     {
+       GtkWidget *header_bar = gtk_header_bar_new ();
+@@ -1214,13 +1256,15 @@
+       gtk_window_set_titlebar (GTK_WINDOW (window), header_bar);
+ 
+       thunar_window_csd_update (window);
++      gtk_grid_attach (GTK_GRID (window->grid), window->top_tab_bar, 0, 1, 1, 1);
+ 
+       gtk_widget_show (header_bar);
+     }
+   else
+     {
+       gtk_grid_attach (GTK_GRID (window->grid), window->menubar, 0, 0, 1, 1);
+-      gtk_grid_attach (GTK_GRID (window->grid), window->location_toolbar, 0, 1, 1, 1);
++      gtk_grid_attach (GTK_GRID (window->grid), window->top_tab_bar, 0, 1, 1, 1);
++      gtk_grid_attach (GTK_GRID (window->grid), window->location_toolbar, 0, 2, 1, 1);
+     }
+ 
+   /* setup setting the location bar visibility on-demand */
+@@ -2624,6 +2668,19 @@
+ 
+   g_object_get (G_OBJECT (window->preferences), "misc-always-show-tabs", &always_show_tabs, NULL);
+ 
++  if (window->top_tab_bar != NULL && !thunar_window_split_view_is_active (window))
++    {
++      if (window->notebook_left)
++        gtk_notebook_set_show_tabs (GTK_NOTEBOOK (window->notebook_left), FALSE);
++      if (window->notebook_right)
++        gtk_notebook_set_show_tabs (GTK_NOTEBOOK (window->notebook_right), FALSE);
++      thunar_window_top_tab_bar_sync (window);
++      return;
++    }
++
++  if (window->top_tab_bar != NULL)
++    gtk_widget_hide (window->top_tab_bar);
++
+   /* check both notebooks, maybe not the selected one get clicked */
+   if (window->notebook_left)
+     {
+@@ -2963,10 +3020,9 @@
+ 
+ 
+ 
+-static void
+-thunar_window_notebook_insert_page (ThunarWindow *window,
+-                                    gint          position,
+-                                    GtkWidget    *view)
++static GtkWidget *
++thunar_window_create_tab_label (ThunarWindow *window,
++                                GtkWidget    *view)
+ {
+   GtkWidget *label;
+   GtkWidget *label_box;
+@@ -2974,7 +3030,7 @@
+   GtkWidget *spinner;
+   GtkWidget *icon;
+ 
+-  _thunar_return_if_fail (THUNAR_IS_WINDOW (window));
++  _thunar_return_val_if_fail (THUNAR_IS_WINDOW (window), NULL);
+ 
+   label_box = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 0);
+ 
+@@ -3022,6 +3078,202 @@
+   gtk_container_add (GTK_CONTAINER (button), icon);
+   gtk_widget_show (icon);
+ 
++  return label_box;
++}
++
++
++
++static void
++thunar_window_top_tab_bar_sync (ThunarWindow *window)
++{
++  GtkNotebook *src;
++  GtkNotebook *dst;
++  gboolean     always_show_tabs;
++  gint         n_pages;
++  gint         dst_pages;
++  gint         current_page;
++  gboolean     matches = TRUE;
++
++  if (window->top_tab_bar == NULL
++      || window->notebook_selected == NULL
++      || gtk_widget_in_destruction (GTK_WIDGET (window)))
++    return;
++
++  if (thunar_window_split_view_is_active (window))
++    {
++      gtk_widget_hide (window->top_tab_bar);
++      return;
++    }
++
++  src = GTK_NOTEBOOK (window->notebook_selected);
++  dst = GTK_NOTEBOOK (window->top_tab_bar);
++  n_pages = gtk_notebook_get_n_pages (src);
++  dst_pages = gtk_notebook_get_n_pages (dst);
++  current_page = gtk_notebook_get_current_page (src);
++
++  g_object_get (G_OBJECT (window->preferences), "misc-always-show-tabs", &always_show_tabs, NULL);
++
++  if (n_pages != dst_pages)
++    {
++      matches = FALSE;
++    }
++  else
++    {
++      for (gint i = 0; i < n_pages; i++)
++        {
++          GtkWidget *placeholder = gtk_notebook_get_nth_page (dst, i);
++          GtkWidget *view = gtk_notebook_get_nth_page (src, i);
++          if (g_object_get_data (G_OBJECT (placeholder), "thunar-view") != view)
++            {
++              matches = FALSE;
++              break;
++            }
++        }
++    }
++
++  window->top_tab_bar_syncing = TRUE;
++
++  if (!matches)
++    {
++      while (gtk_notebook_get_n_pages (dst) > 0)
++        gtk_notebook_remove_page (dst, 0);
++
++      for (gint i = 0; i < n_pages; i++)
++        {
++          GtkWidget *view = gtk_notebook_get_nth_page (src, i);
++          GtkWidget *placeholder = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 0);
++          GtkWidget *label_box = thunar_window_create_tab_label (window, view);
++
++          gtk_widget_set_size_request (placeholder, 0, 0);
++          gtk_widget_show (placeholder);
++          g_object_set_data (G_OBJECT (placeholder), "thunar-view", view);
++
++          gtk_notebook_insert_page (dst, placeholder, label_box, i);
++          gtk_container_child_set (GTK_CONTAINER (dst), placeholder, "tab-expand", TRUE, NULL);
++          gtk_notebook_set_tab_reorderable (dst, placeholder, TRUE);
++        }
++    }
++
++  if (current_page >= 0 && current_page < gtk_notebook_get_n_pages (dst))
++    gtk_notebook_set_current_page (dst, current_page);
++
++  window->top_tab_bar_syncing = FALSE;
++
++  gtk_widget_set_visible (window->top_tab_bar, (n_pages > 1 || always_show_tabs));
++}
++
++
++
++static void
++thunar_window_top_tab_bar_switch_page (GtkWidget    *notebook,
++                                       GtkWidget    *page,
++                                       guint         page_num,
++                                       ThunarWindow *window)
++{
++  if (window->top_tab_bar_syncing
++      || window->notebook_selected == NULL
++      || gtk_widget_in_destruction (GTK_WIDGET (window)))
++    return;
++
++  if ((gint) page_num != gtk_notebook_get_current_page (GTK_NOTEBOOK (window->notebook_selected)))
++    gtk_notebook_set_current_page (GTK_NOTEBOOK (window->notebook_selected), (gint) page_num);
++}
++
++
++
++static void
++thunar_window_top_tab_bar_page_reordered (GtkWidget    *notebook,
++                                          GtkWidget    *child,
++                                          guint         page_num,
++                                          ThunarWindow *window)
++{
++  GtkWidget *view;
++
++  if (window->top_tab_bar_syncing
++      || window->notebook_selected == NULL
++      || gtk_widget_in_destruction (GTK_WIDGET (window)))
++    return;
++
++  view = g_object_get_data (G_OBJECT (child), "thunar-view");
++  if (view != NULL)
++    gtk_notebook_reorder_child (GTK_NOTEBOOK (window->notebook_selected), view, (gint) page_num);
++}
++
++
++
++static gboolean
++thunar_window_top_tab_bar_button_press_event (GtkWidget      *notebook,
++                                              GdkEventButton *event,
++                                              ThunarWindow   *window)
++{
++  gint          page_num = 0;
++  GtkWidget    *placeholder;
++  GtkWidget    *view;
++  GtkWidget    *label_box;
++  GtkAllocation alloc;
++  gint          x, y;
++  gboolean      close_tab;
++
++  if (window->notebook_selected == NULL)
++    return FALSE;
++
++  if ((event->button == 2 || event->button == 3)
++      && event->type == GDK_BUTTON_PRESS)
++    {
++      gdk_window_get_position (event->window, &x, &y);
++      x += event->x;
++      y += event->y;
++
++      while ((placeholder = gtk_notebook_get_nth_page (GTK_NOTEBOOK (notebook), page_num)) != NULL)
++        {
++          label_box = gtk_notebook_get_tab_label (GTK_NOTEBOOK (notebook), placeholder);
++          gtk_widget_get_allocation (label_box, &alloc);
++
++          if (x >= alloc.x && x < alloc.x + alloc.width
++              && y >= alloc.y && y < alloc.y + alloc.height)
++            break;
++
++          page_num++;
++        }
++
++      if (placeholder == NULL)
++        return FALSE;
++
++      view = g_object_get_data (G_OBJECT (placeholder), "thunar-view");
++      if (view == NULL)
++        return FALSE;
++
++      if (event->button == 2)
++        {
++          g_object_get (window->preferences, "misc-tab-close-middle-click", &close_tab, NULL);
++          if (close_tab)
++            gtk_widget_destroy (view);
++        }
++      else if (event->button == 3)
++        {
++          gtk_notebook_set_current_page (GTK_NOTEBOOK (window->notebook_selected), page_num);
++          thunar_window_notebook_popup_menu (window->notebook_selected, window);
++        }
++
++      return TRUE;
++    }
++
++  return FALSE;
++}
++
++
++
++static void
++thunar_window_notebook_insert_page (ThunarWindow *window,
++                                    gint          position,
++                                    GtkWidget    *view)
++{
++  GtkWidget *label_box;
++
++  _thunar_return_if_fail (THUNAR_IS_WINDOW (window));
++
++  label_box = thunar_window_create_tab_label (window, view);
++
+   /* insert the new page */
+   gtk_notebook_insert_page (GTK_NOTEBOOK (window->notebook_selected), view, label_box, position);
+ 
+@@ -3282,6 +3534,16 @@
+                                         gint          tab)
+ {
+   gtk_notebook_set_current_page (GTK_NOTEBOOK (window->notebook_selected), tab);
++  if (window->top_tab_bar != NULL
++      && !window->top_tab_bar_syncing
++      && !thunar_window_split_view_is_active (window)
++      && tab >= 0
++      && tab < gtk_notebook_get_n_pages (GTK_NOTEBOOK (window->top_tab_bar)))
++    {
++      window->top_tab_bar_syncing = TRUE;
++      gtk_notebook_set_current_page (GTK_NOTEBOOK (window->top_tab_bar), tab);
++      window->top_tab_bar_syncing = FALSE;
++    }
+ }
+ 
+ 
+@@ -4103,6 +4365,8 @@
+       g_signal_handlers_unblock_by_func (window->location_toolbar_item_split_view, get_action_entry (THUNAR_WINDOW_ACTION_VIEW_SPLIT)->callback, window);
+     }
+ 
++  thunar_window_notebook_show_tabs (window);
++
+   /* required in case of shortcut activation, in order to signal that the accel key got handled */
+   return TRUE;
+ }

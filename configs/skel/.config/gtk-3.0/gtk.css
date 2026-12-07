@@ -196,7 +196,15 @@ scrolledwindow > viewport {
 
 .thunar notebook > header > tabs > tab.reorderable-page {
     margin: 0 2px;
-    border-radius: 6px;
+    border-radius: 6px 6px 0 0;
+}
+
+.thunar notebook.top-tab-bar,
+.thunar notebook.top-tab-bar > stack {
+    min-height: 0;
+    border: 0;
+    padding: 0;
+    margin: 0;
 }
 
 .thunar notebook > header > tabs > tab button.flat {

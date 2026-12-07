@@ -1,0 +1,1 @@
+- **feat(thunar):** Place Thunar's tab bar above the location toolbar in single-pane mode (`tabs-above-toolbar.patch`, `thunar` `4.20.10-1.13`) and remove roundness from tab bottom corners (`border-radius: 6px 6px 0 0`, `kanso-desktop-config` `0.1.0-121`).
