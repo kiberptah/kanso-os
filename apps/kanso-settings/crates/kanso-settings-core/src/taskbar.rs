@@ -288,6 +288,7 @@ pub struct TaskbarConfig {
     pub show_start_button: bool,
     pub show_tray: bool,
     pub show_audio_button: bool,
+    pub show_keyboard_layout: bool,
     pub show_notifications_button: bool,
     pub show_clock: bool,
     pub show_show_desktop: bool,
@@ -329,6 +330,7 @@ impl Default for TaskbarConfig {
             show_start_button: true,
             show_tray: true,
             show_audio_button: true,
+            show_keyboard_layout: true,
             show_notifications_button: true,
             show_clock: true,
             show_show_desktop: true,
@@ -460,6 +462,7 @@ pub fn parse_sfwbar_config(raw: &str, fallback_font: &str) -> TaskbarConfig {
     cfg.show_start_button = body.contains("style = \"start_btn\"");
     cfg.show_tray = body.lines().any(|l| l.trim().starts_with("tray {"));
     cfg.show_audio_button = body.contains("Exec(\"pavucontrol\")");
+    cfg.show_keyboard_layout = body.contains("widget \"language.widget\"");
     cfg.show_notifications_button = body.contains("Exec(\"swaync-client -t\")");
     cfg.show_clock = body.contains("widget \"clock.widget\"");
     cfg.show_show_desktop = body.contains("widget \"showdesktop.widget\"");
@@ -1008,6 +1011,11 @@ pub fn render_sfwbar_config(cfg: &TaskbarConfig) -> String {
         out.push_str("  }\n");
     }
 
+    if cfg.show_keyboard_layout {
+        out.push_str("\n  # Active keyboard layout indicator\n");
+        out.push_str("  widget \"language.widget\"\n");
+    }
+
     if cfg.show_clock {
         out.push_str("\n  widget \"clock.widget\" {\n");
         out.push_str("    disable = false\n");
@@ -1142,6 +1150,22 @@ pub fn render_sfwbar_config(cfg: &TaskbarConfig) -> String {
     out.push_str(&format!(
         "label#clock:active,\nlabel#clock.active {{\n  background-color: @kanso_hover;\n  background-image: none;\n  border-color: @kanso_border;\n  box-shadow: {indicator_shadow} @kanso_fg_muted;\n}}\n\n"
     ));
+    if vertical {
+        out.push_str(
+            "label#language {\n  -GtkWidget-align: 0.5;\n  -GtkWidget-justify: center;\n  -GtkWidget-fit-size: true;\n  -GtkWidget-halign: fill;\n  -GtkWidget-valign: fill;\n  -GtkWidget-hexpand: true;\n  -GtkWidget-vexpand: false;\n  font-weight: 500;\n  background-color: transparent;\n  border: 1px solid transparent;\n  border-radius: 8px;\n  padding: 4px 2px;\n  margin: 1px 1px;\n}\n\n",
+        );
+    } else {
+        out.push_str(
+            "label#language {\n  -GtkWidget-align: 0.5;\n  -GtkWidget-justify: center;\n  -GtkWidget-fit-size: true;\n  -GtkWidget-halign: fill;\n  -GtkWidget-valign: fill;\n  -GtkWidget-hexpand: false;\n  -GtkWidget-vexpand: true;\n  font-weight: 500;\n  min-width: 24px;\n  background-color: transparent;\n  border: 1px solid transparent;\n  border-radius: 8px;\n  padding: 2px 6px;\n  margin: 1px 1px;\n}\n\n",
+        );
+    }
+    out.push_str(&format!(
+        "label#language:hover {{\n  background-color: alpha(@kanso_hover, 0.38);\n  background-image: none;\n  border-color: alpha(@kanso_border, 0.38);\n  box-shadow: {indicator_shadow} alpha(@kanso_fg_muted, 0.35);\n}}\n\n"
+    ));
+    out.push_str(&format!(
+        "label#language:active,\nlabel#language.active {{\n  background-color: @kanso_hover;\n  background-image: none;\n  border-color: @kanso_border;\n  box-shadow: {indicator_shadow} @kanso_fg_muted;\n}}\n\n"
+    ));
+    out.push_str("label#hidden {\n  -GtkWidget-visible: false;\n}\n\n");
     out.push_str(
         "grid#cal_popup_grid {\n  background-color: @kanso_bg_popover;\n  border: 1px solid @kanso_outline;\n  border-radius: 12px;\n  box-shadow: inset 0 2px 0 @kanso_top_bevel;\n}\n\n",
     );
@@ -1570,6 +1594,7 @@ mod tests {
             show_start_button: true,
             show_tray: true,
             show_audio_button: false,
+            show_keyboard_layout: false,
             show_notifications_button: true,
             show_clock: true,
             show_show_desktop: false,
@@ -1845,6 +1870,11 @@ mod tests {
             assert!(rendered.contains(&format!(
                 "label#clock:active,\nlabel#clock.active {{\n{active_body}"
             )));
+            assert!(rendered.contains(&format!("label#language:hover {{\n{hover_body}")));
+            assert!(rendered.contains(&format!(
+                "label#language:active,\nlabel#language.active {{\n{active_body}"
+            )));
+            assert!(rendered.contains("label#hidden {\n  -GtkWidget-visible: false;\n}"));
 
             // Tray icons and tray buttons fill the bar thickness while sizing naturally to their width/height
             let expand_rules = format!(
@@ -1860,7 +1890,13 @@ mod tests {
                 "button#tray_item grid,\nbutton#tray_active grid,\nbutton#tray_attention grid {\n  min-width: 0px;\n  min-height: 0px;\n  padding: 0px;\n  margin: 0px;\n  -GtkWidget-halign: center;\n  -GtkWidget-valign: center;\n}"
             ));
 
-            // Notifications widget appears after clock (and before showdesktop) at standard tray-button size
+            // Keyboard layout appears after audio and before clock; notifications after clock and before showdesktop
+            let audio_idx = rendered
+                .find("Exec(\"pavucontrol\")")
+                .expect("audio button present");
+            let lang_idx = rendered
+                .find("widget \"language.widget\"")
+                .expect("language widget present");
             let clock_idx = rendered
                 .find("widget \"clock.widget\"")
                 .expect("clock widget present");
@@ -1870,6 +1906,10 @@ mod tests {
             let showdesktop_idx = rendered
                 .find("widget \"showdesktop.widget\"")
                 .expect("showdesktop widget present");
+            assert!(
+                audio_idx < lang_idx && lang_idx < clock_idx,
+                "keyboard layout widget must be placed after audio and before clock"
+            );
             assert!(
                 clock_idx < notif_idx && notif_idx < showdesktop_idx,
                 "notifications widget must be placed after clock and before showdesktop"

@@ -1,0 +1,713 @@
+diff -ruN a/config/language.widget b/config/language.widget
+--- a/config/language.widget	2026-03-18 03:53:36.000000000 -0400
++++ b/config/language.widget	2026-12-07 11:20:05.178857248 -0500
+@@ -2,44 +2,12 @@
+ 
+ module("xkbmap")
+ 
+-TriggerAction "language-list", LayoutMenuBuild();
+-
+-Function LayoutName ( lang )
+-{
+-  if(CustomIPC() = "hyprland")
+-    Return XkbMap(lang, "name", "description");
+-  Else
+-    Return lang;
+-}
+-
+-Function LayoutMenuBuild()
+-{
+-  Var i, l = LayoutList();
+-
+-  MenuClear("LayoutList");
+-  for(i = 0; i<ArraySize(l); i=i+1)
+-    Config(ReplaceAll(LayoutMenuTmpl,
+-          "%NAME%", LayoutName(l[i]),
+-          "%LAYOUT%", l[i]));
+-}
+-
+ Private {
+ 
+-  Var LayoutMenuTmpl = "
+-    Menu('LayoutList') {
+-      Item {
+-        value = '%NAME%';
+-        action = SetLayout('%LAYOUT%');
+-      }
+-    }"
+-
+   export label "language" {
+     style = If(Layout()!="", "language", "hidden");
+     value = Upper(XkbMap(Layout(), "description", "name"));
+-    tooltip = "Language: " + Layout();
+-    action[0] = LayoutMenuBuild();
+-    action[1] = SetLayout("next");
+-    action[3] = Menu("LayoutList");
++    tooltip = "Keyboard Layout: " + Layout();
+     trigger = "language";
+   }
+ }
+@@ -48,5 +16,5 @@
+ 
+ label#language {
+   -GtkWidget-vexpand: true;
+-  -GtWidget-valign: center;
++  -GtkWidget-valign: center;
+ }
+diff -ruN a/modules/xkbmap.c b/modules/xkbmap.c
+--- a/modules/xkbmap.c	2026-03-18 03:53:36.000000000 -0400
++++ b/modules/xkbmap.c	2026-12-07 11:20:05.174857189 -0500
+@@ -3,6 +3,8 @@
+  * Copyright 2023- Sfwbar maintainers
+  */
+ 
++#include <ctype.h>
++#include <unistd.h>
+ #include <gdk/gdkwayland.h>
+ #include <xkbcommon/xkbregistry.h>
+ #include <xkbcommon/xkbcommon.h>
+@@ -26,23 +28,41 @@
+   struct xkb_state *xkb_state;
+   xkb_layout_index_t maxl, l;
+ 
++  (void)data;
++  (void)wl_keyboard;
+ 
+-  if(format==WL_KEYBOARD_KEYMAP_FORMAT_XKB_V1)
++  if(format == WL_KEYBOARD_KEYMAP_FORMAT_XKB_V1 &&
++      !input_api_check() && !input_layout_get() && size > 0)
+   {
+     xkb_string = mmap(NULL, size, PROT_READ, MAP_PRIVATE, fd, 0);
+-    xkb_context = xkb_context_new(XKB_CONTEXT_NO_FLAGS);
+-    xkb_keymap = xkb_keymap_new_from_string(xkb_context, xkb_string, format,
+-      XKB_KEYMAP_COMPILE_NO_FLAGS);
+-
+-    xkb_state = xkb_state_new(xkb_keymap);
+-    maxl = xkb_keymap_num_layouts(xkb_keymap);
+-    for(l=0; l<maxl; l++)
+-      if(xkb_state_layout_index_is_active(xkb_state, l, XKB_STATE_LAYOUT_EFFECTIVE))
+-        input_layout_set(xkb_keymap_layout_get_name(xkb_keymap, l));
+-    xkb_state_unref(xkb_state);
+-    xkb_keymap_unref(xkb_keymap);
+-    xkb_context_unref(xkb_context);
++    if(xkb_string != MAP_FAILED)
++    {
++      xkb_context = xkb_context_new(XKB_CONTEXT_NO_FLAGS);
++      if(xkb_context)
++      {
++        xkb_keymap = xkb_keymap_new_from_string(xkb_context, xkb_string,
++            format, XKB_KEYMAP_COMPILE_NO_FLAGS);
++        if(xkb_keymap)
++        {
++          xkb_state = xkb_state_new(xkb_keymap);
++          if(xkb_state)
++          {
++            maxl = xkb_keymap_num_layouts(xkb_keymap);
++            for(l = 0; l < maxl; l++)
++              if(xkb_state_layout_index_is_active(xkb_state, l,
++                    XKB_STATE_LAYOUT_EFFECTIVE))
++                input_layout_set(xkb_keymap_layout_get_name(xkb_keymap, l));
++            xkb_state_unref(xkb_state);
++          }
++          xkb_keymap_unref(xkb_keymap);
++        }
++        xkb_context_unref(xkb_context);
++      }
++      munmap(xkb_string, size);
++    }
+   }
++  if(fd >= 0)
++    close(fd);
+ }
+ 
+ static void handle_enter(void *data, struct wl_keyboard *wl_keyboard,
+@@ -94,27 +114,58 @@
+     return rxkb_layout_get_variant(layout);
+   if(!g_ascii_strcasecmp(type,"brief"))
+     return rxkb_layout_get_brief(layout);
+-  return g_strdup_printf("XkbMap: Invalid type: %s",type);
++  return NULL;
++}
++
++static gchar *xkb_fallback_short_code ( const gchar *desc )
++{
++  gchar buf[3];
++  gint n = 0;
++  const gchar *p;
++
++  for(p = desc; p && *p && n < 2; p++)
++  {
++    if(g_ascii_isalpha(*p))
++      buf[n++] = *p;
++  }
++  if(n == 0)
++    return g_strdup("?");
++  buf[n] = '\0';
++  return g_strdup(buf);
+ }
+ 
+ static value_t xkb_map_expr_func ( vm_t *vm, value_t p[], gint np )
+ {
+   struct rxkb_layout *layout;
++  const gchar *needle, *src_type, *dst_type;
+ 
++  (void)vm;
+   if(np!=3 || !value_is_string(p[0]) || !value_is_string(p[1]) ||
+       !value_is_string(p[2]))
+-    return value_new_string(g_strdup("XkbMap: missing parameter(s)"));
++    return value_new_string(g_strdup(""));
++
++  needle = value_get_string(p[0]);
++  src_type = value_get_string(p[1]);
++  dst_type = value_get_string(p[2]);
++  if(!needle || !*needle)
++    return value_new_string(g_strdup(""));
+ 
+   for(layout=rxkb_layout_first(ctx); layout; layout=rxkb_layout_next(layout))
+   {
+-    if(!g_strcmp0(value_get_string(p[0]),
+-          xkb_get_value(layout, value_get_string(p[1]))))
+-      return value_new_string(g_strdup(
+-            xkb_get_value(layout, value_get_string(p[2]))));
++    const gchar *src = xkb_get_value(layout, (gchar *)src_type);
++    if(src && !g_strcmp0(needle, src))
++    {
++      const gchar *dst = xkb_get_value(layout, (gchar *)dst_type);
++      if(dst && *dst)
++        return value_new_string(g_strdup(dst));
++    }
+   }
+ 
+-  return value_new_string(g_strdup_printf("XkbMap: Unknown layout: %s",
+-      value_get_string(p[0])));
++  if(!g_ascii_strcasecmp(dst_type, "name") ||
++      !g_ascii_strcasecmp(dst_type, "brief"))
++    return value_new_string(xkb_fallback_short_code(needle));
++
++  return value_new_string(g_strdup(needle));
+ }
+ 
+ gboolean sfwbar_module_init ( void )
+diff -ruN a/src/gui/bar.c b/src/gui/bar.c
+--- a/src/gui/bar.c	2026-12-07 11:13:53.244733006 -0500
++++ b/src/gui/bar.c	2026-12-07 11:20:05.198857540 -0500
+@@ -8,6 +8,7 @@
+ #include <glib-unix.h>
+ #include <gdk/gdkwayland.h>
+ #include <wayland-client.h>
++#include "input.h"
+ #include "window.h"
+ #include "meson.h"
+ #include "trigger.h"
+@@ -651,51 +652,65 @@
+   return TRUE;
+ }
+ 
+-static gboolean bar_is_empty_target ( GtkWidget *bar, GtkWidget *target )
++static gboolean bar_is_named_target ( GtkWidget *bar, GtkWidget *target,
++    const gchar *name )
+ {
+   GtkWidget *w = target;
+ 
+-  if(!bar || !target)
++  if(!bar || !target || !name)
+     return FALSE;
+ 
+   while(w && w != bar)
+   {
+-    if(GTK_IS_BUTTON(w) || IS_FLOW_ITEM(w))
+-      return FALSE;
+-    if(IS_BASE_WIDGET(w) && !IS_GRID(w) && !IS_FLOW_GRID(w))
++    if(g_strcmp0(gtk_widget_get_name(w), name) == 0)
++      return TRUE;
++    if(IS_BASE_WIDGET(w))
+     {
+-      if(base_widget_check_action_slot(w, 1) ||
+-          base_widget_check_action_slot(w, 2) ||
+-          base_widget_check_action_slot(w, 3))
+-        return FALSE;
++      GtkWidget *child = base_widget_get_child(w);
++      if(child && g_strcmp0(gtk_widget_get_name(child), name) == 0)
++        return TRUE;
+     }
+     w = gtk_widget_get_parent(w);
+   }
+ 
+-  return (w == bar);
++  return FALSE;
+ }
+ 
+-static gboolean bar_is_clock_target ( GtkWidget *bar, GtkWidget *target )
++static gboolean bar_is_empty_target ( GtkWidget *bar, GtkWidget *target )
+ {
+   GtkWidget *w = target;
+ 
+   if(!bar || !target)
+     return FALSE;
+ 
++  if(bar_is_named_target(bar, target, "language"))
++    return FALSE;
++
+   while(w && w != bar)
+   {
+-    if(g_strcmp0(gtk_widget_get_name(w), "clock") == 0)
+-      return TRUE;
+-    if(IS_BASE_WIDGET(w))
++    if(GTK_IS_BUTTON(w) || IS_FLOW_ITEM(w))
++      return FALSE;
++    if(IS_BASE_WIDGET(w) && !IS_GRID(w) && !IS_FLOW_GRID(w))
+     {
+-      GtkWidget *child = base_widget_get_child(w);
+-      if(child && g_strcmp0(gtk_widget_get_name(child), "clock") == 0)
+-        return TRUE;
++      if(base_widget_check_action_slot(w, 1) ||
++          base_widget_check_action_slot(w, 2) ||
++          base_widget_check_action_slot(w, 3))
++        return FALSE;
+     }
+     w = gtk_widget_get_parent(w);
+   }
+ 
+-  return FALSE;
++  return (w == bar);
++}
++
++static gboolean bar_is_clock_target ( GtkWidget *bar, GtkWidget *target )
++{
++  return bar_is_named_target(bar, target, "clock");
++}
++
++static gboolean bar_is_language_target ( GtkWidget *bar, GtkWidget *target )
++{
++  return bar_is_named_target(bar, target, "language");
+ }
+ 
+ static void bar_update_resize_handle ( GtkWidget *self )
+@@ -1577,6 +1592,26 @@
+       return TRUE;
+     }
+   }
++
++  if((ev->button == 1 || ev->button == 3) &&
++      bar_is_language_target(self, gtk_get_event_widget((GdkEvent *)ev)))
++  {
++    if(ev->button == 1)
++    {
++      gchar **layouts = input_layout_list_get();
++      if(layouts && layouts[0] && layouts[1])
++      {
++        input_layout_next();
++        return TRUE;
++      }
++    }
++    if(bar_event_to_bar_coords(self, (GdkEvent *)ev, &bx, &by))
++    {
++      barmenu_popup_language(self, (GdkEvent *)ev, (gint)llround(bx),
++          (gint)llround(by));
++      return TRUE;
++    }
++  }
+ 
+   if(ev->button == 3 &&
+       ((priv->resize_win && ev->window == priv->resize_win) ||
+diff -ruN a/src/gui/barmenu.c b/src/gui/barmenu.c
+--- a/src/gui/barmenu.c	2026-12-07 11:13:53.245603597 -0500
++++ b/src/gui/barmenu.c	2026-12-07 11:20:05.190857424 -0500
+@@ -11,6 +11,7 @@
+ #include <unistd.h>
+ #include <gdk/gdkwayland.h>
+ #include <wayland-client.h>
++#include "input.h"
+ #include "window.h"
+ #include "wintree.h"
+ #include "gui/bar.h"
+@@ -572,6 +573,22 @@
+   barmenu_spawn_detached(argv);
+ }
+ 
++static void barmenu_language_select_cb ( GtkMenuItem *item, gpointer data )
++{
++  const gchar *layout = g_object_get_data(G_OBJECT(item), "kanso-layout-name");
++  (void)data;
++  if(layout && *layout)
++    input_layout_change((gchar *)layout);
++}
++
++static void barmenu_language_settings_cb ( GtkMenuItem *item, gpointer data )
++{
++  gchar *argv[] = { "kanso-settings", "--page", "language", NULL };
++  (void)item;
++  (void)data;
++  barmenu_spawn_detached(argv);
++}
++
+ static void barmenu_edge_cb ( GtkMenuItem *item, gpointer data )
+ {
+   gint edge = GPOINTER_TO_INT(data);
+@@ -651,29 +668,35 @@
+       G_CALLBACK(barmenu_active_clear), NULL);
+ }
+ 
+-static void barmenu_find_clock_cb ( GtkWidget *widget, gpointer data )
++typedef struct {
++  const gchar *name;
++  GtkWidget *found;
++} BarmenuFindCtx;
++
++static void barmenu_find_named_cb ( GtkWidget *widget, gpointer data )
+ {
+-  GtkWidget **found = data;
++  BarmenuFindCtx *ctx = data;
+ 
+-  if(*found || !widget)
++  if(ctx->found || !widget)
+     return;
+-  if(g_strcmp0(gtk_widget_get_name(widget), "clock") == 0)
++  if(g_strcmp0(gtk_widget_get_name(widget), ctx->name) == 0)
+   {
+-    *found = widget;
++    ctx->found = widget;
+     return;
+   }
+   if(GTK_IS_CONTAINER(widget))
+-    gtk_container_forall(GTK_CONTAINER(widget), barmenu_find_clock_cb, data);
++    gtk_container_forall(GTK_CONTAINER(widget), barmenu_find_named_cb, data);
+ }
+ 
+-static GtkWidget *barmenu_find_clock_widget ( GtkWidget *bar )
++static GtkWidget *barmenu_find_named_widget ( GtkWidget *bar,
++    const gchar *name )
+ {
+-  GtkWidget *found = NULL;
++  BarmenuFindCtx ctx = { .name = name, .found = NULL };
+ 
+-  if(!bar)
++  if(!bar || !name)
+     return NULL;
+-  barmenu_find_clock_cb(bar, &found);
+-  return found;
++  barmenu_find_named_cb(bar, &ctx);
++  return ctx.found;
+ }
+ 
+ static void barmenu_popdown_cb ( GtkWidget *widget, GtkWidget *menu )
+@@ -792,8 +815,14 @@
+   return sub;
+ }
+ 
++typedef enum {
++  BARMENU_MODE_BAR = 0,
++  BARMENU_MODE_CLOCK,
++  BARMENU_MODE_LANGUAGE
++} BarmenuMode;
++
+ static void barmenu_popup_internal ( GtkWidget *bar, GdkEvent *event,
+-    gint x, gint y, gboolean clock_mode )
++    gint x, gint y, BarmenuMode mode )
+ {
+   GtkWidget *menu, *toplevel, *item, *sep, *pos_sub;
+   GList *old_children, *iter;
+@@ -830,7 +859,7 @@
+   if(toplevel && GTK_IS_WINDOW(toplevel))
+     gtk_window_resize(GTK_WINDOW(toplevel), 1, 1);
+ 
+-  if(clock_mode)
++  if(mode == BARMENU_MODE_CLOCK)
+   {
+     /* Standalone clock context menu: Time & Date Settings */
+     item = barmenu_make_item("preferences-system-time",
+@@ -839,6 +868,43 @@
+         G_CALLBACK(barmenu_clock_settings_cb), NULL);
+     gtk_menu_shell_append(GTK_MENU_SHELL(menu), item);
+   }
++  else if(mode == BARMENU_MODE_LANGUAGE)
++  {
++    gchar **layouts = input_layout_list_get();
++    const gchar *active = input_layout_get();
++
++    if(layouts && layouts[0])
++    {
++      gint i;
++      for(i = 0; layouts[i]; i++)
++      {
++        gboolean is_active = (active && g_strcmp0(layouts[i], active) == 0);
++        item = barmenu_make_item(
++            is_active ? "object-select-symbolic" : NULL, NULL, TRUE, layouts[i]);
++        if(is_active)
++        {
++          gtk_widget_set_name(item, "taskbar_menu_window");
++          gtk_style_context_add_class(gtk_widget_get_style_context(item),
++              "focused");
++        }
++        g_object_set_data_full(G_OBJECT(item), "kanso-layout-name",
++            g_strdup(layouts[i]), g_free);
++        g_signal_connect(G_OBJECT(item), "activate",
++            G_CALLBACK(barmenu_language_select_cb), NULL);
++        gtk_menu_shell_append(GTK_MENU_SHELL(menu), item);
++      }
++
++      sep = gtk_separator_menu_item_new();
++      gtk_widget_set_name(sep, "taskbar_menu_sep");
++      gtk_menu_shell_append(GTK_MENU_SHELL(menu), sep);
++    }
++
++    item = barmenu_make_item("preferences-desktop-locale-symbolic",
++        "input-keyboard-symbolic", TRUE, "Language & Keyboard Settings");
++    g_signal_connect(G_OBJECT(item), "activate",
++        G_CALLBACK(barmenu_language_settings_cb), NULL);
++    gtk_menu_shell_append(GTK_MENU_SHELL(menu), item);
++  }
+   else
+   {
+     /* 1. System Monitor */
+@@ -930,8 +996,10 @@
+ 
+   g_signal_handlers_disconnect_matched(G_OBJECT(menu), G_SIGNAL_MATCH_FUNC,
+       0, 0, NULL, G_CALLBACK(window_unref), NULL);
+-  if(clock_mode)
+-    barmenu_active_bind(menu, barmenu_find_clock_widget(bar));
++  if(mode == BARMENU_MODE_CLOCK)
++    barmenu_active_bind(menu, barmenu_find_named_widget(bar, "clock"));
++  else if(mode == BARMENU_MODE_LANGUAGE)
++    barmenu_active_bind(menu, barmenu_find_named_widget(bar, "language"));
+   else
+     barmenu_active_clear(menu, NULL);
+   gtk_widget_show(menu);
+@@ -947,10 +1015,15 @@
+ 
+ void barmenu_popup ( GtkWidget *bar, GdkEvent *event, gint x, gint y )
+ {
+-  barmenu_popup_internal(bar, event, x, y, FALSE);
++  barmenu_popup_internal(bar, event, x, y, BARMENU_MODE_BAR);
+ }
+ 
+ void barmenu_popup_clock ( GtkWidget *bar, GdkEvent *event, gint x, gint y )
+ {
+-  barmenu_popup_internal(bar, event, x, y, TRUE);
++  barmenu_popup_internal(bar, event, x, y, BARMENU_MODE_CLOCK);
++}
++
++void barmenu_popup_language ( GtkWidget *bar, GdkEvent *event, gint x, gint y )
++{
++  barmenu_popup_internal(bar, event, x, y, BARMENU_MODE_LANGUAGE);
+ }
+diff -ruN a/src/gui/barmenu.h b/src/gui/barmenu.h
+--- a/src/gui/barmenu.h	2026-12-07 11:13:53.241752944 -0500
++++ b/src/gui/barmenu.h	2026-12-07 11:20:05.186857365 -0500
+@@ -10,6 +10,7 @@
+ 
+ void barmenu_popup ( GtkWidget *bar, GdkEvent *event, gint x, gint y );
+ void barmenu_popup_clock ( GtkWidget *bar, GdkEvent *event, gint x, gint y );
++void barmenu_popup_language ( GtkWidget *bar, GdkEvent *event, gint x, gint y );
+ void barmenu_set_edge ( gint edge );
+ void barmenu_persist_locked ( gboolean locked );
+ void barmenu_persist_thickness ( gint thickness_px );
+diff -ruN a/src/gui/basewidget.c b/src/gui/basewidget.c
+--- a/src/gui/basewidget.c	2026-12-07 11:13:53.245779220 -0500
++++ b/src/gui/basewidget.c	2026-12-07 11:20:05.182857307 -0500
+@@ -48,7 +48,8 @@
+ 
+   if(!child || !GTK_IS_LABEL(child))
+     return FALSE;
+-  if(g_strcmp0(gtk_widget_get_name(child), "clock") == 0)
++  if(g_strcmp0(gtk_widget_get_name(child), "clock") == 0 ||
++      g_strcmp0(gtk_widget_get_name(child), "language") == 0)
+     return TRUE;
+   ppriv = base_widget_get_instance_private(
+       BASE_WIDGET(base_widget_get_mirror_parent(self)));
+diff -ruN a/src/ipc/wayfire-workspaces.c b/src/ipc/wayfire-workspaces.c
+--- a/src/ipc/wayfire-workspaces.c	2026-12-07 11:13:53.246106466 -0500
++++ b/src/ipc/wayfire-workspaces.c	2026-12-07 11:20:19.046059292 -0500
+@@ -18,10 +18,12 @@
+ #include <sys/time.h>
+ #include <sys/un.h>
+ #include <unistd.h>
++#include "input.h"
+ #include "wintree.h"
+ #include "workspace.h"
+ #include "gui/bar.h"
+ #include "util/json.h"
++#include "util/string.h"
+ #include "ipc/wayfire-workspaces.h"
+ 
+ extern gchar *sockname;
+@@ -87,12 +89,133 @@
+ static GList *wf_views;
+ static gint focused_output_id = -1;
+ 
++static gint wf_layout_count;
++static gint wf_layout_current = -1;
++static gchar **wf_layout_list;
++
+ static guint sync_idle_id;
+ static guint focus_check_timer_id;
+ static gboolean in_set_workspace;
+ static gboolean need_views_refresh;
+ static gboolean need_ws_commit;
+ 
++static struct json_object *wf_ws_oneshot_call ( const gchar *method,
++    struct json_object *data );
++
++static void wf_ws_handle_keyboard_state ( struct json_object *json )
++{
++  struct json_object *possible;
++  const gchar *lay;
++
++  if(!json || !json_object_is_type(json, json_type_object))
++    return;
++
++  if( (possible = json_array_by_name(json, "possible-layouts")) )
++  {
++    gint n = (gint)json_object_array_length(possible);
++    gboolean same = (wf_layout_list != NULL && wf_layout_count == n);
++    gint i;
++
++    if(same)
++    {
++      for(i = 0; i < n; i++)
++      {
++        struct json_object *item = json_object_array_get_idx(possible, i);
++        const gchar *s = (item && json_object_is_type(item, json_type_string))
++            ? json_object_get_string(item) : "";
++        if(g_strcmp0(wf_layout_list[i], s) != 0)
++        {
++          same = FALSE;
++          break;
++        }
++      }
++    }
++
++    if(!same)
++    {
++      gchar **old_list = wf_layout_list;
++      gchar **next_list = g_new0(gchar *, (gsize)n + 1);
++      gint out = 0;
++
++      for(i = 0; i < n; i++)
++      {
++        struct json_object *item = json_object_array_get_idx(possible, i);
++        if(item && json_object_is_type(item, json_type_string))
++        {
++          const gchar *s = json_object_get_string(item);
++          if(s)
++            next_list[out++] = g_strdup(s);
++        }
++      }
++      wf_layout_list = next_list;
++      wf_layout_count = out;
++      input_layout_list_set(wf_layout_list);
++      g_strfreev(old_list);
++    }
++  }
++
++  wf_layout_current = (gint)json_int_by_name(json, "layout-index", -1);
++  lay = json_string_by_name(json, "layout");
++  if((!lay || !*lay) && wf_layout_list && wf_layout_current >= 0 &&
++      wf_layout_current < wf_layout_count)
++    lay = wf_layout_list[wf_layout_current];
++  if(lay && *lay)
++    input_layout_set(lay);
++}
++
++static void wf_ws_layout_set_index ( gint index )
++{
++  struct json_object *req, *resp;
++
++  if(index < 0 || index >= wf_layout_count)
++    return;
++
++  req = json_object_new_object();
++  json_object_object_add(req, "layout-index", json_object_new_int(index));
++  resp = wf_ws_oneshot_call("wayfire/set-keyboard-state", req);
++  if(resp)
++    json_object_put(resp);
++}
++
++static void wf_ws_layout_prev ( void )
++{
++  gint cur;
++
++  if(wf_layout_count <= 1)
++    return;
++  cur = (wf_layout_current >= 0 && wf_layout_current < wf_layout_count)
++      ? wf_layout_current : 0;
++  wf_ws_layout_set_index((cur > 0 ? cur : wf_layout_count) - 1);
++}
++
++static void wf_ws_layout_next ( void )
++{
++  gint cur;
++
++  if(wf_layout_count <= 1)
++    return;
++  cur = (wf_layout_current >= 0 && wf_layout_current < wf_layout_count)
++      ? wf_layout_current : 0;
++  wf_ws_layout_set_index((cur + 1) % wf_layout_count);
++}
++
++static void wf_ws_layout_active_set ( gchar *layout )
++{
++  gint idx;
++
++  if(!layout || !wf_layout_list)
++    return;
++  idx = strv_index(wf_layout_list, layout);
++  if(idx >= 0)
++    wf_ws_layout_set_index(idx);
++}
++
++static struct input_api wf_ws_input_api = {
++  .layout_prev = wf_ws_layout_prev,
++  .layout_next = wf_ws_layout_next,
++  .layout_set = wf_ws_layout_active_set,
++};
++
+ static void wf_ws_schedule_sync ( void );
+ static void wf_ws_schedule_focus_check ( void );
+ 
+@@ -1154,6 +1277,13 @@
+     return;
+   }
+ 
++  if(!g_strcmp0(event, "keyboard-modifier-state-changed"))
++  {
++    if(json_object_object_get_ex(json, "state", &ptr))
++      wf_ws_handle_keyboard_state(ptr);
++    return;
++  }
++
+   if(!g_strcmp0(event, "output-added") ||
+       !g_strcmp0(event, "output-removed") ||
+       !g_strcmp0(event, "output-layout-changed"))
+@@ -1475,6 +1605,7 @@
+     "output-added",
+     "output-removed",
+     "output-layout-changed",
++    "keyboard-modifier-state-changed",
+     NULL
+   };
+   struct json_object *json, *events, *req, *info;
+@@ -1497,6 +1628,8 @@
+   g_debug("wayfire-ws: connected to %s", wf_sock_path);
+ 
+   workspace_api_register(&wf_ws_workspace_api);
++  if(!input_api_check())
++    input_api_register(&wf_ws_input_api);
+ 
+   /* 1. Bootstrap outputs */
+   if(wf_ws_send_req(event_fd, "window-rules/list-outputs", NULL) &&
+@@ -1542,6 +1675,14 @@
+     json_object_put(json);
+   }
+ 
++  /* 4b. Bootstrap active keyboard layout state */
++  if(wf_ws_send_req(event_fd, "wayfire/get-keyboard-state", NULL) &&
++      (json = wf_ws_recv_blocking(event_fd)))
++  {
++    wf_ws_handle_keyboard_state(json);
++    json_object_put(json);
++  }
++
+   /* 5. Subscribe to real-time Wayfire IPC events */
+   events = json_object_new_array();
+   for(i = 0; watch_events[i]; i++)

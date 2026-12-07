@@ -38,6 +38,7 @@ struct TaskbarHandles {
     show_start: Switch,
     show_tray: Switch,
     show_audio: Switch,
+    show_keyboard_layout: Switch,
     show_notifications: Switch,
     show_clock: Switch,
     show_desktop: Switch,
@@ -296,6 +297,12 @@ pub fn build_taskbar_page(paths: KansoPaths) -> BuiltPage {
         "",
         initial.show_audio_button,
     );
+    let show_keyboard_layout = add_switch_row(
+        &mod_card,
+        "Keyboard Layout Indicator",
+        "",
+        initial.show_keyboard_layout,
+    );
     let show_clock = add_switch_row(&mod_card, "Clock & Calendar", "", initial.show_clock);
     let show_notifications = add_switch_row(
         &mod_card,
@@ -430,6 +437,7 @@ pub fn build_taskbar_page(paths: KansoPaths) -> BuiltPage {
         show_start,
         show_tray,
         show_audio,
+        show_keyboard_layout,
         show_notifications,
         show_clock,
         show_desktop,
@@ -785,6 +793,14 @@ pub fn build_taskbar_page(paths: KansoPaths) -> BuiltPage {
         |c, b| c.show_audio_button = b,
     );
     wire_switch(
+        &handles.show_keyboard_layout,
+        &state,
+        &suppress,
+        &schedule_live_apply,
+        &record_history_now,
+        |c, b| c.show_keyboard_layout = b,
+    );
+    wire_switch(
         &handles.show_notifications,
         &state,
         &suppress,
@@ -1078,6 +1094,7 @@ fn sync_widgets(h: &TaskbarHandles, cfg: &TaskbarConfig, suppress: &Rc<Cell<bool
     h.show_start.set_active(cfg.show_start_button);
     h.show_tray.set_active(cfg.show_tray);
     h.show_audio.set_active(cfg.show_audio_button);
+    h.show_keyboard_layout.set_active(cfg.show_keyboard_layout);
     h.show_notifications
         .set_active(cfg.show_notifications_button);
     h.show_clock.set_active(cfg.show_clock);
