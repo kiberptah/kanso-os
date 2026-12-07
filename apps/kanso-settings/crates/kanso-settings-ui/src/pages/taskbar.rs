@@ -1,22 +1,115 @@
 use crate::pages::{
     add_card_separator, make_card, make_page_scaffold_with_undo, make_setting_row,
-    schedule_refocus_own_window, time_section, BuiltPage, DropdownButton, EditableSlider,
-    PageUndoHandle,
+    schedule_refocus_own_window, BuiltPage, DropdownButton, EditableSlider, PageUndoHandle,
 };
 use gtk::glib::{self, SourceId};
 use gtk::prelude::*;
-use gtk::{Box as GtkBox, Button, Orientation, Switch};
+use gtk::{Align, Box as GtkBox, Button, IconSize, Image, Label, Orientation, Switch};
 use kanso_settings_core::fonts::load_font_config;
 use kanso_settings_core::history::UndoStack;
 use kanso_settings_core::paths::KansoPaths;
 use kanso_settings_core::taskbar::{
-    apply_taskbar_config, load_taskbar_config, restart_sfwbar, ClockDateFormat, ClockDateSeparator,
-    TaskbarConfig, TaskbarEdge, TaskbarLayer, TaskbarMonitorMode, TASKBAR_MAX_THICKNESS_PX,
-    TASKBAR_MIN_THICKNESS_PX,
+    apply_taskbar_config, load_taskbar_config, restart_sfwbar, TaskbarConfig, TaskbarEdge,
+    TaskbarLayer, TaskbarMonitorMode, TASKBAR_MAX_THICKNESS_PX, TASKBAR_MIN_THICKNESS_PX,
 };
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Duration;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct TaskbarPageSettings {
+    locked: bool,
+    edge: TaskbarEdge,
+    monitor_mode: TaskbarMonitorMode,
+    layer: TaskbarLayer,
+    thickness_px: i32,
+    size_percent: i32,
+    margin_px: i32,
+    auto_hide_ms: i32,
+    font_size_px: i32,
+    font_family: String,
+
+    group_windows: bool,
+    show_labels: bool,
+    filter_workspace: bool,
+    app_spacing_px: i32,
+    show_tooltips: bool,
+    preview_width_px: i32,
+
+    show_start_button: bool,
+    show_tray: bool,
+    show_audio_button: bool,
+    show_keyboard_layout: bool,
+    show_notifications_button: bool,
+    show_clock: bool,
+    show_show_desktop: bool,
+}
+
+impl TaskbarPageSettings {
+    fn from_taskbar(cfg: &TaskbarConfig) -> Self {
+        Self {
+            locked: cfg.locked,
+            edge: cfg.edge,
+            monitor_mode: cfg.monitor_mode,
+            layer: cfg.layer,
+            thickness_px: cfg.thickness_px,
+            size_percent: cfg.size_percent,
+            margin_px: cfg.margin_px,
+            auto_hide_ms: cfg.auto_hide_ms,
+            font_size_px: cfg.font_size_px,
+            font_family: cfg.font_family.clone(),
+            group_windows: cfg.group_windows,
+            show_labels: cfg.show_labels,
+            filter_workspace: cfg.filter_workspace,
+            app_spacing_px: cfg.app_spacing_px,
+            show_tooltips: cfg.show_tooltips,
+            preview_width_px: cfg.preview_width_px,
+            show_start_button: cfg.show_start_button,
+            show_tray: cfg.show_tray,
+            show_audio_button: cfg.show_audio_button,
+            show_keyboard_layout: cfg.show_keyboard_layout,
+            show_notifications_button: cfg.show_notifications_button,
+            show_clock: cfg.show_clock,
+            show_show_desktop: cfg.show_show_desktop,
+        }
+    }
+
+    fn apply_into(&self, cfg: &mut TaskbarConfig) {
+        cfg.locked = self.locked;
+        cfg.edge = self.edge;
+        cfg.monitor_mode = self.monitor_mode;
+        cfg.layer = self.layer;
+        cfg.thickness_px = self.thickness_px;
+        cfg.size_percent = self.size_percent;
+        cfg.margin_px = self.margin_px;
+        cfg.auto_hide_ms = self.auto_hide_ms;
+        cfg.font_size_px = self.font_size_px;
+        cfg.font_family = self.font_family.clone();
+        cfg.group_windows = self.group_windows;
+        cfg.show_labels = self.show_labels;
+        cfg.filter_workspace = self.filter_workspace;
+        cfg.app_spacing_px = self.app_spacing_px;
+        cfg.show_tooltips = self.show_tooltips;
+        cfg.preview_width_px = self.preview_width_px;
+        cfg.show_start_button = self.show_start_button;
+        cfg.show_tray = self.show_tray;
+        cfg.show_audio_button = self.show_audio_button;
+        cfg.show_keyboard_layout = self.show_keyboard_layout;
+        cfg.show_notifications_button = self.show_notifications_button;
+        cfg.show_clock = self.show_clock;
+        cfg.show_show_desktop = self.show_show_desktop;
+    }
+}
+
+fn persist_taskbar_settings(paths: &KansoPaths, bar: &TaskbarPageSettings) -> Result<(), String> {
+    let mut cfg = load_taskbar_config(paths);
+    bar.apply_into(&mut cfg);
+    apply_taskbar_config(paths, &cfg, false)
+        .map(|_| {
+            crate::window::mark_page_dirty("time");
+        })
+        .map_err(|err| err.to_string())
+}
 
 struct TaskbarHandles {
     locked: Switch,
@@ -27,6 +120,7 @@ struct TaskbarHandles {
     size_pct: EditableSlider,
     margin: EditableSlider,
     auto_hide: EditableSlider,
+    font_size: EditableSlider,
 
     group_windows: Switch,
     show_labels: Switch,
@@ -42,28 +136,17 @@ struct TaskbarHandles {
     show_notifications: Switch,
     show_clock: Switch,
     show_desktop: Switch,
-
-    clock_24h: Switch,
-    clock_seconds: Switch,
-    clock_date: Switch,
-    clock_date_format_dd: DropdownButton,
-    clock_date_separator_dd: DropdownButton,
-    clock_two_line: Switch,
-    clock_time_first: Switch,
-    clock_fit_taskbar: Switch,
-    clock_fit_independent: Switch,
-    week_sunday: Switch,
-    font_size: EditableSlider,
 }
 
 pub fn build_taskbar_page(paths: KansoPaths) -> BuiltPage {
     let (container, scrolled, body, footer) = make_page_scaffold_with_undo(
         "Taskbar",
-        "Configure the sfwbar desktop taskbar position, window list, modules, and clock.",
+        "Configure the sfwbar desktop taskbar position, window list, and modules.",
         "Changes write ~/.config/sfwbar/sfwbar.config and reload sfwbar live.",
     );
 
-    let state = Rc::new(RefCell::new(load_taskbar_config(&paths)));
+    let initial_tb = load_taskbar_config(&paths);
+    let state = Rc::new(RefCell::new(TaskbarPageSettings::from_taskbar(&initial_tb)));
     let history = Rc::new(RefCell::new(UndoStack::new(state.borrow().clone())));
     let suppress = Rc::new(Cell::new(false));
     let pending_apply: Rc<RefCell<Option<SourceId>>> = Rc::new(RefCell::new(None));
@@ -105,8 +188,8 @@ pub fn build_taskbar_page(paths: KansoPaths) -> BuiltPage {
             if let Some(id) = pending_apply.borrow_mut().take() {
                 id.remove();
             }
-            let cfg = state.borrow().clone();
-            match apply_taskbar_config(&paths, &cfg, false) {
+            let bar = state.borrow().clone();
+            match persist_taskbar_settings(&paths, &bar) {
                 Ok(_) => {
                     schedule_refocus_own_window();
                     footer.set_status_ok("Applied live to sfwbar.");
@@ -232,6 +315,18 @@ pub fn build_taskbar_page(paths: KansoPaths) -> BuiltPage {
         0,
         Some("ms"),
     );
+    let font_size = EditableSlider::add_row(
+        &layout_card,
+        "Bar Font Size",
+        "Base size at 10 pt system font (scales dynamically with system UI font size).",
+        10.0,
+        18.0,
+        1.0,
+        initial.font_size_px as f64,
+        1.0,
+        0,
+        Some("px"),
+    );
     body.pack_start(&layout_card, false, false, 0);
 
     // ── Card 2: Window List ─────────────────────────────────────────────────
@@ -304,6 +399,46 @@ pub fn build_taskbar_page(paths: KansoPaths) -> BuiltPage {
         initial.show_keyboard_layout,
     );
     let show_clock = add_switch_row(&mod_card, "Clock & Calendar", "", initial.show_clock);
+
+    // Shortcut directly under the time widget toggle to open the dedicated Time & Date page with glare.
+    let time_link_row = GtkBox::new(Orientation::Horizontal, 16);
+    time_link_row.set_hexpand(true);
+    time_link_row.set_margin_start(14);
+    time_link_row.set_margin_bottom(2);
+
+    let time_link_hint = Label::new(Some(
+        "Configure system time, time zone, NTP sync, and taskbar clock format.",
+    ));
+    time_link_hint.set_halign(Align::Start);
+    time_link_hint.set_xalign(0.0);
+    time_link_hint.set_line_wrap(true);
+    time_link_hint.style_context().add_class("kanso-caption");
+    time_link_hint.style_context().add_class("kanso-muted");
+
+    let open_time_btn = Button::new();
+    open_time_btn.set_valign(Align::Center);
+    open_time_btn
+        .style_context()
+        .add_class("kanso-btn-secondary");
+    let open_time_box = GtkBox::new(Orientation::Horizontal, 6);
+    let open_time_icon =
+        Image::from_icon_name(Some("preferences-system-time-symbolic"), IconSize::Menu);
+    open_time_icon.set_pixel_size(14);
+    let open_time_lbl = Label::new(Some("Time & Date Settings"));
+    let open_time_arrow = Image::from_icon_name(Some("go-next-symbolic"), IconSize::Menu);
+    open_time_arrow.set_pixel_size(14);
+    open_time_box.pack_start(&open_time_icon, false, false, 0);
+    open_time_box.pack_start(&open_time_lbl, false, false, 0);
+    open_time_box.pack_start(&open_time_arrow, false, false, 0);
+    open_time_btn.add(&open_time_box);
+    open_time_btn.connect_clicked(|_| {
+        crate::window::navigate_to_page("time#system");
+    });
+
+    time_link_row.pack_start(&time_link_hint, true, true, 0);
+    time_link_row.pack_end(&open_time_btn, false, false, 0);
+    mod_card.pack_start(&time_link_row, false, false, 0);
+
     let show_notifications = add_switch_row(
         &mod_card,
         "Notifications Button",
@@ -317,97 +452,6 @@ pub fn build_taskbar_page(paths: KansoPaths) -> BuiltPage {
         initial.show_show_desktop,
     );
     body.pack_start(&mod_card, false, false, 0);
-
-    // ── Card 4: Clock, Date & Time ──────────────────────────────────────────
-    let clock_card = make_card("Clock, Date & Time", None);
-    let time_section =
-        time_section::build_system_time_section(&clock_card, initial.clock_24h, footer.clone());
-    add_card_separator(&clock_card);
-    let clock_24h = add_switch_row(&clock_card, "24-Hour Clock", "", initial.clock_24h);
-    let clock_seconds = add_switch_row(&clock_card, "Show Seconds", "", initial.clock_show_seconds);
-    let clock_date = add_switch_row(&clock_card, "Show Date in Bar", "", initial.clock_show_date);
-
-    let (date_fmt_row, date_fmt_ctrl) = make_setting_row("Date Format", "");
-    let initial_date_fmt_labels: Vec<String> = ClockDateFormat::ALL
-        .iter()
-        .map(|f| f.label(initial.clock_date_separator))
-        .collect();
-    let initial_date_fmt_refs: Vec<&str> =
-        initial_date_fmt_labels.iter().map(String::as_str).collect();
-    let initial_date_fmt_selected = initial
-        .clock_date_format
-        .label(initial.clock_date_separator);
-    let clock_date_format_dd =
-        DropdownButton::new(&initial_date_fmt_refs, &initial_date_fmt_selected);
-    clock_date_format_dd
-        .button
-        .set_sensitive(initial.clock_show_date);
-    date_fmt_ctrl.pack_start(&clock_date_format_dd.button, false, false, 0);
-    clock_card.pack_start(&date_fmt_row, false, false, 0);
-
-    let (date_sep_row, date_sep_ctrl) = make_setting_row(
-        "Date Separator",
-        "Separator between date parts (not used by text-only format).",
-    );
-    let date_sep_labels: Vec<&str> = ClockDateSeparator::ALL.iter().map(|s| s.label()).collect();
-    let clock_date_separator_dd =
-        DropdownButton::new(&date_sep_labels, initial.clock_date_separator.label());
-    clock_date_separator_dd
-        .button
-        .set_sensitive(initial.clock_show_date && initial.clock_date_format.uses_separator());
-    date_sep_ctrl.pack_start(&clock_date_separator_dd.button, false, false, 0);
-    clock_card.pack_start(&date_sep_row, false, false, 0);
-
-    let clock_two_line = add_switch_row(
-        &clock_card,
-        "Two-Line Time & Date",
-        "Stack time and date on two lines (keeps 2 lines on vertical taskbars without splitting the weekday onto a third line).",
-        initial.clock_two_line,
-    );
-    clock_two_line.set_sensitive(initial.clock_show_date);
-
-    let clock_time_first = add_switch_row(
-        &clock_card,
-        "Time Before Date",
-        "Display time before the date (when off, shows date first).",
-        initial.clock_time_first,
-    );
-    clock_time_first.set_sensitive(initial.clock_show_date);
-
-    let clock_fit_taskbar = add_switch_row(
-        &clock_card,
-        "Fit Taskbar Size",
-        "Automatically reduce clock font size from the selected size until it fits inside the current taskbar thickness.",
-        initial.clock_fit_taskbar,
-    );
-
-    let clock_fit_independent = add_switch_row(
-        &clock_card,
-        "Independent Time & Date Auto-Sizing",
-        "Auto-size time and date separately on vertical taskbars so shorter lines stay larger instead of shrinking together.",
-        initial.clock_fit_independent,
-    );
-    clock_fit_independent.set_sensitive(initial.clock_show_date && initial.clock_fit_taskbar);
-
-    let week_sunday = add_switch_row(
-        &clock_card,
-        "Week Starts on Sunday",
-        "",
-        initial.week_starts_on_sunday,
-    );
-    let font_size = EditableSlider::add_row(
-        &clock_card,
-        "Bar Font Size",
-        "Base size at 10 pt system font (scales dynamically with system UI font size).",
-        10.0,
-        18.0,
-        1.0,
-        initial.font_size_px as f64,
-        1.0,
-        0,
-        Some("px"),
-    );
-    body.pack_start(&clock_card, false, false, 0);
 
     // ── Bottom Actions ──────────────────────────────────────────────────────
     let bottom_actions = GtkBox::new(Orientation::Horizontal, 8);
@@ -428,6 +472,7 @@ pub fn build_taskbar_page(paths: KansoPaths) -> BuiltPage {
         size_pct,
         margin,
         auto_hide,
+        font_size,
         group_windows,
         show_labels,
         filter_workspace,
@@ -441,32 +486,19 @@ pub fn build_taskbar_page(paths: KansoPaths) -> BuiltPage {
         show_notifications,
         show_clock,
         show_desktop,
-        clock_24h,
-        clock_seconds,
-        clock_date,
-        clock_date_format_dd,
-        clock_date_separator_dd,
-        clock_two_line,
-        clock_time_first,
-        clock_fit_taskbar,
-        clock_fit_independent,
-        week_sunday,
-        font_size,
     });
 
-    type RestoreTaskbarFn = Rc<dyn Fn(TaskbarConfig, &str)>;
+    type RestoreTaskbarFn = Rc<dyn Fn(TaskbarPageSettings, &str)>;
     let restore_taskbar: RestoreTaskbarFn = {
         let paths = paths.clone();
         let state = state.clone();
         let handles = handles.clone();
         let suppress = suppress.clone();
-        let time_section = time_section.clone();
         let footer = footer.clone();
-        Rc::new(move |target: TaskbarConfig, msg: &str| {
+        Rc::new(move |target: TaskbarPageSettings, msg: &str| {
             *state.borrow_mut() = target.clone();
-            let _ = apply_taskbar_config(&paths, &target, false);
+            let _ = persist_taskbar_settings(&paths, &target);
             sync_widgets(&handles, &target, &suppress);
-            time_section.set_clock_24h(target.clock_24h);
             schedule_refocus_own_window();
             footer.set_status_ok(msg);
         })
@@ -540,8 +572,8 @@ pub fn build_taskbar_page(paths: KansoPaths) -> BuiltPage {
         Rc::new(move || {
             if let Some(id) = pending_apply.borrow_mut().take() {
                 id.remove();
-                let cfg = state.borrow().clone();
-                let _ = apply_taskbar_config(&paths, &cfg, false);
+                let bar = state.borrow().clone();
+                let _ = persist_taskbar_settings(&paths, &bar);
             }
             if let Some(id) = pending_history.borrow_mut().take() {
                 id.remove();
@@ -613,61 +645,6 @@ pub fn build_taskbar_page(paths: KansoPaths) -> BuiltPage {
             }
         });
     }
-    {
-        let state = state.clone();
-        let suppress = suppress.clone();
-        let schedule = schedule_live_apply.clone();
-        let record = record_history_now.clone();
-        let sep_dd = handles.clock_date_separator_dd.clone();
-        handles
-            .clock_date_format_dd
-            .connect_selected(move |idx, _| {
-                if suppress.get() {
-                    return;
-                }
-                if let Some(&fmt) = ClockDateFormat::ALL.get(idx) {
-                    let show_date = {
-                        let mut cfg = state.borrow_mut();
-                        cfg.clock_date_format = fmt;
-                        cfg.clock_show_date
-                    };
-                    sep_dd
-                        .button
-                        .set_sensitive(show_date && fmt.uses_separator());
-                    schedule();
-                    record();
-                }
-            });
-    }
-    {
-        let state = state.clone();
-        let suppress = suppress.clone();
-        let schedule = schedule_live_apply.clone();
-        let record = record_history_now.clone();
-        let fmt_dd = handles.clock_date_format_dd.clone();
-        handles
-            .clock_date_separator_dd
-            .connect_selected(move |idx, _| {
-                if suppress.get() {
-                    return;
-                }
-                if let Some(&sep) = ClockDateSeparator::ALL.get(idx) {
-                    let active_fmt = {
-                        let mut cfg = state.borrow_mut();
-                        cfg.clock_date_separator = sep;
-                        cfg.clock_date_format
-                    };
-                    let labels: Vec<String> =
-                        ClockDateFormat::ALL.iter().map(|f| f.label(sep)).collect();
-                    let selected = active_fmt.label(sep);
-                    suppress.set(true);
-                    fmt_dd.set_options(&labels, &selected);
-                    suppress.set(false);
-                    schedule();
-                    record();
-                }
-            });
-    }
 
     // Wire sliders (apply & restart sfwbar ONLY on release / text commit — never mid-drag)
     wire_slider(
@@ -703,6 +680,14 @@ pub fn build_taskbar_page(paths: KansoPaths) -> BuiltPage {
         |c, v| c.auto_hide_ms = v.round() as i32,
     );
     wire_slider(
+        &handles.font_size,
+        &state,
+        &suppress,
+        &apply_live_now,
+        &record_history_now,
+        |c, v| c.font_size_px = v.round() as i32,
+    );
+    wire_slider(
         &handles.app_spacing,
         &state,
         &suppress,
@@ -717,14 +702,6 @@ pub fn build_taskbar_page(paths: KansoPaths) -> BuiltPage {
         &apply_live_now,
         &record_history_now,
         |c, v| c.preview_width_px = v.round() as i32,
-    );
-    wire_slider(
-        &handles.font_size,
-        &state,
-        &suppress,
-        &apply_live_now,
-        &record_history_now,
-        |c, v| c.font_size_px = v.round() as i32,
     );
 
     // Wire switches
@@ -824,115 +801,6 @@ pub fn build_taskbar_page(paths: KansoPaths) -> BuiltPage {
         &record_history_now,
         |c, b| c.show_show_desktop = b,
     );
-    {
-        let state = state.clone();
-        let suppress = suppress.clone();
-        let schedule = schedule_live_apply.clone();
-        let record = record_history_now.clone();
-        let time_section = time_section.clone();
-        handles.clock_24h.connect_state_set(move |_, active| {
-            if !suppress.get() {
-                state.borrow_mut().clock_24h = active;
-                time_section.set_clock_24h(active);
-                schedule();
-                record();
-            }
-            glib::Propagation::Proceed
-        });
-    }
-    wire_switch(
-        &handles.clock_seconds,
-        &state,
-        &suppress,
-        &schedule_live_apply,
-        &record_history_now,
-        |c, b| c.clock_show_seconds = b,
-    );
-    {
-        let state = state.clone();
-        let suppress = suppress.clone();
-        let schedule = schedule_live_apply.clone();
-        let record = record_history_now.clone();
-        let fmt_dd = handles.clock_date_format_dd.clone();
-        let sep_dd = handles.clock_date_separator_dd.clone();
-        let two_line_sw = handles.clock_two_line.clone();
-        let time_first_sw = handles.clock_time_first.clone();
-        let fit_indep_sw = handles.clock_fit_independent.clone();
-        handles.clock_date.connect_state_set(move |_, active| {
-            if !suppress.get() {
-                let (uses_sep, fit_enabled) = {
-                    let mut cfg = state.borrow_mut();
-                    cfg.clock_show_date = active;
-                    (
-                        cfg.clock_date_format.uses_separator(),
-                        cfg.clock_fit_taskbar,
-                    )
-                };
-                fmt_dd.button.set_sensitive(active);
-                sep_dd.button.set_sensitive(active && uses_sep);
-                two_line_sw.set_sensitive(active);
-                time_first_sw.set_sensitive(active);
-                fit_indep_sw.set_sensitive(active && fit_enabled);
-                schedule();
-                record();
-            }
-            glib::Propagation::Proceed
-        });
-    }
-    wire_switch(
-        &handles.clock_two_line,
-        &state,
-        &suppress,
-        &schedule_live_apply,
-        &record_history_now,
-        |c, b| c.clock_two_line = b,
-    );
-    wire_switch(
-        &handles.clock_time_first,
-        &state,
-        &suppress,
-        &schedule_live_apply,
-        &record_history_now,
-        |c, b| c.clock_time_first = b,
-    );
-    {
-        let state = state.clone();
-        let suppress = suppress.clone();
-        let schedule = schedule_live_apply.clone();
-        let record = record_history_now.clone();
-        let fit_indep_sw = handles.clock_fit_independent.clone();
-        handles
-            .clock_fit_taskbar
-            .connect_state_set(move |_, active| {
-                if !suppress.get() {
-                    let show_date = {
-                        let mut cfg = state.borrow_mut();
-                        cfg.clock_fit_taskbar = active;
-                        cfg.clock_show_date
-                    };
-                    fit_indep_sw.set_sensitive(active && show_date);
-                    schedule();
-                    record();
-                }
-                glib::Propagation::Proceed
-            });
-    }
-    wire_switch(
-        &handles.clock_fit_independent,
-        &state,
-        &suppress,
-        &schedule_live_apply,
-        &record_history_now,
-        |c, b| c.clock_fit_independent = b,
-    );
-    wire_switch(
-        &handles.week_sunday,
-        &state,
-        &suppress,
-        &schedule_live_apply,
-        &record_history_now,
-        |c, b| c.week_starts_on_sunday = b,
-    );
 
     // Wire Restart Taskbar
     {
@@ -952,19 +820,17 @@ pub fn build_taskbar_page(paths: KansoPaths) -> BuiltPage {
         let handles = handles.clone();
         let state = state.clone();
         let suppress = suppress.clone();
-        let time_section = time_section.clone();
         let schedule = schedule_live_apply.clone();
         let record = record_history_now.clone();
         let footer = footer.clone();
         btn_reset.connect_clicked(move |_| {
-            let mut defaults = TaskbarConfig::default();
+            let mut defaults = TaskbarPageSettings::from_taskbar(&TaskbarConfig::default());
             let ui_font = load_font_config(&paths).ui_family;
             if !ui_font.trim().is_empty() {
                 defaults.font_family = ui_font;
             }
             *state.borrow_mut() = defaults.clone();
             sync_widgets(&handles, &defaults, &suppress);
-            time_section.set_clock_24h(defaults.clock_24h);
             schedule();
             record();
             footer.set_status_ok("Reset Taskbar to Kanso defaults.");
@@ -977,7 +843,6 @@ pub fn build_taskbar_page(paths: KansoPaths) -> BuiltPage {
         let history = history.clone();
         let handles = handles.clone();
         let suppress = suppress.clone();
-        let time_section = time_section.clone();
         let pending_apply = pending_apply.clone();
         let pending_history = pending_history.clone();
         let refresh_undo_buttons = refresh_undo_buttons.clone();
@@ -988,11 +853,9 @@ pub fn build_taskbar_page(paths: KansoPaths) -> BuiltPage {
             if let Some(id) = pending_history.borrow_mut().take() {
                 id.remove();
             }
-            let reloaded = load_taskbar_config(&paths);
+            let reloaded = TaskbarPageSettings::from_taskbar(&load_taskbar_config(&paths));
             *state.borrow_mut() = reloaded.clone();
             sync_widgets(&handles, &reloaded, &suppress);
-            time_section.set_clock_24h(reloaded.clock_24h);
-            time_section.refresh();
             history.borrow_mut().reset(reloaded);
             refresh_undo_buttons();
         })
@@ -1013,7 +876,7 @@ pub fn build_taskbar_page(paths: KansoPaths) -> BuiltPage {
     .with_anchor("layout", &layout_card)
     .with_anchor("window-list", &list_card)
     .with_anchor("modules", &mod_card)
-    .with_anchor("clock", &clock_card)
+    .with_anchor("clock", &time_link_row)
 }
 
 fn add_switch_row(card: &GtkBox, title: &str, description: &str, initial: bool) -> Switch {
@@ -1027,13 +890,13 @@ fn add_switch_row(card: &GtkBox, title: &str, description: &str, initial: bool) 
 
 fn wire_slider<M>(
     slider: &EditableSlider,
-    state: &Rc<RefCell<TaskbarConfig>>,
+    state: &Rc<RefCell<TaskbarPageSettings>>,
     suppress: &Rc<Cell<bool>>,
     apply_on_commit: &Rc<dyn Fn()>,
     record_history: &Rc<dyn Fn()>,
     mutate: M,
 ) where
-    M: Fn(&mut TaskbarConfig, f64) + 'static,
+    M: Fn(&mut TaskbarPageSettings, f64) + 'static,
 {
     let state = state.clone();
     let suppress = suppress.clone();
@@ -1051,13 +914,13 @@ fn wire_slider<M>(
 
 fn wire_switch<M>(
     sw: &Switch,
-    state: &Rc<RefCell<TaskbarConfig>>,
+    state: &Rc<RefCell<TaskbarPageSettings>>,
     suppress: &Rc<Cell<bool>>,
     schedule_apply: &Rc<dyn Fn()>,
     record_history: &Rc<dyn Fn()>,
     mutate: M,
 ) where
-    M: Fn(&mut TaskbarConfig, bool) + 'static,
+    M: Fn(&mut TaskbarPageSettings, bool) + 'static,
 {
     let state = state.clone();
     let suppress = suppress.clone();
@@ -1073,7 +936,7 @@ fn wire_switch<M>(
     });
 }
 
-fn sync_widgets(h: &TaskbarHandles, cfg: &TaskbarConfig, suppress: &Rc<Cell<bool>>) {
+fn sync_widgets(h: &TaskbarHandles, cfg: &TaskbarPageSettings, suppress: &Rc<Cell<bool>>) {
     suppress.set(true);
     h.locked.set_active(cfg.locked);
     h.edge_dd.set_label_quiet(cfg.edge.label());
@@ -1083,6 +946,7 @@ fn sync_widgets(h: &TaskbarHandles, cfg: &TaskbarConfig, suppress: &Rc<Cell<bool
     h.size_pct.set_value_quiet(cfg.size_percent as f64);
     h.margin.set_value_quiet(cfg.margin_px as f64);
     h.auto_hide.set_value_quiet(cfg.auto_hide_ms as f64);
+    h.font_size.set_value_quiet(cfg.font_size_px as f64);
 
     h.group_windows.set_active(cfg.group_windows);
     h.show_labels.set_active(cfg.show_labels);
@@ -1099,35 +963,41 @@ fn sync_widgets(h: &TaskbarHandles, cfg: &TaskbarConfig, suppress: &Rc<Cell<bool
         .set_active(cfg.show_notifications_button);
     h.show_clock.set_active(cfg.show_clock);
     h.show_desktop.set_active(cfg.show_show_desktop);
-
-    h.clock_24h.set_active(cfg.clock_24h);
-    h.clock_seconds.set_active(cfg.clock_show_seconds);
-    h.clock_date.set_active(cfg.clock_show_date);
-    let date_fmt_labels: Vec<String> = ClockDateFormat::ALL
-        .iter()
-        .map(|f| f.label(cfg.clock_date_separator))
-        .collect();
-    let date_fmt_selected = cfg.clock_date_format.label(cfg.clock_date_separator);
-    h.clock_date_format_dd
-        .set_options(&date_fmt_labels, &date_fmt_selected);
-    h.clock_date_format_dd
-        .button
-        .set_sensitive(cfg.clock_show_date);
-    h.clock_date_separator_dd
-        .set_label_quiet(cfg.clock_date_separator.label());
-    h.clock_date_separator_dd
-        .button
-        .set_sensitive(cfg.clock_show_date && cfg.clock_date_format.uses_separator());
-    h.clock_two_line.set_active(cfg.clock_two_line);
-    h.clock_two_line.set_sensitive(cfg.clock_show_date);
-    h.clock_time_first.set_active(cfg.clock_time_first);
-    h.clock_time_first.set_sensitive(cfg.clock_show_date);
-    h.clock_fit_taskbar.set_active(cfg.clock_fit_taskbar);
-    h.clock_fit_independent
-        .set_active(cfg.clock_fit_independent);
-    h.clock_fit_independent
-        .set_sensitive(cfg.clock_show_date && cfg.clock_fit_taskbar);
-    h.week_sunday.set_active(cfg.week_starts_on_sunday);
-    h.font_size.set_value_quiet(cfg.font_size_px as f64);
     suppress.set(false);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kanso_settings_core::taskbar::{ClockDateFormat, ClockDateSeparator};
+
+    #[test]
+    fn taskbar_page_settings_apply_preserves_clock_fields() {
+        let mut tb = TaskbarConfig {
+            clock_24h: false,
+            clock_show_seconds: true,
+            clock_date_format: ClockDateFormat::Iso,
+            clock_date_separator: ClockDateSeparator::Hyphen,
+            week_starts_on_sunday: true,
+            ..TaskbarConfig::default()
+        };
+
+        let mut bar = TaskbarPageSettings::from_taskbar(&tb);
+        bar.edge = TaskbarEdge::Top;
+        bar.thickness_px = 42;
+        bar.font_size_px = 14;
+        bar.show_clock = false;
+
+        bar.apply_into(&mut tb);
+
+        assert_eq!(tb.edge, TaskbarEdge::Top);
+        assert_eq!(tb.thickness_px, 42);
+        assert_eq!(tb.font_size_px, 14);
+        assert!(!tb.show_clock);
+        assert!(!tb.clock_24h);
+        assert!(tb.clock_show_seconds);
+        assert_eq!(tb.clock_date_format, ClockDateFormat::Iso);
+        assert_eq!(tb.clock_date_separator, ClockDateSeparator::Hyphen);
+        assert!(tb.week_starts_on_sunday);
+    }
 }

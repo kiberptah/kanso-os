@@ -119,6 +119,7 @@ symbolic/apps	preferences-desktop-font-symbolic	text_font.svg	assets/Text Font/S
 symbolic/apps	preferences-desktop-multitasking-symbolic	window_multiple.svg	assets/Window Multiple/SVG/ic_fluent_window_multiple_20_regular.svg
 symbolic/apps	preferences-desktop-display-symbolic	desktop.svg	assets/Desktop/SVG/ic_fluent_desktop_20_regular.svg
 symbolic/apps	preferences-desktop-locale-symbolic	globe.svg	assets/Globe/SVG/ic_fluent_globe_20_regular.svg
+symbolic/apps	preferences-system-time-symbolic	clock.svg	assets/Clock/SVG/ic_fluent_clock_20_regular.svg
 symbolic/apps	preferences-desktop-keyboard-shortcuts-symbolic	keyboard.svg	assets/Keyboard/SVG/ic_fluent_keyboard_20_regular.svg
 symbolic/apps	preferences-system-notifications-symbolic	alert.svg	assets/Alert/SVG/ic_fluent_alert_20_regular.svg
 symbolic/apps	utilities-system-monitor-symbolic	pulse.svg	assets/Pulse/SVG/ic_fluent_pulse_20_regular.svg

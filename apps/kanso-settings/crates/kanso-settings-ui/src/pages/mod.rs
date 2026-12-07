@@ -5,6 +5,7 @@ pub mod fonts;
 pub mod input;
 pub mod language;
 pub mod taskbar;
+pub mod time;
 pub mod time_section;
 pub mod updates;
 pub mod utility;

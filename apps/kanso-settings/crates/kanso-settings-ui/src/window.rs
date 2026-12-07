@@ -1,7 +1,7 @@
 use crate::glint::{self, GlintOptions};
 use crate::pages::{
-    appearance, displays, fonts, input, language, scroll_to_widget, taskbar, updates, utility,
-    wallpaper, BuiltPage, MAIN_WINDOW_TITLE,
+    appearance, displays, fonts, input, language, scroll_to_widget, taskbar, time, updates,
+    utility, wallpaper, BuiltPage, MAIN_WINDOW_TITLE,
 };
 use crate::style;
 use gtk::gdk::{self, ModifierType};
@@ -45,6 +45,7 @@ struct MainWindowHandle {
     paths: KansoPaths,
     css_provider: Rc<CssProvider>,
     window: ApplicationWindow,
+    nav_scroll: ScrolledWindow,
     nav_list: ListBox,
     stack: Stack,
     page_rows: HashMap<String, ListBoxRow>,
@@ -168,6 +169,7 @@ impl MainWindowHandle {
             self.suppress_row_select.set(true);
             self.nav_list.select_row(Some(row));
             self.suppress_row_select.set(false);
+            ensure_row_visible_in_scroller(&self.nav_scroll, row);
         }
         self.stack.set_visible_child_name(&target);
     }
@@ -295,6 +297,20 @@ pub fn navigate_to_page(target: &str) {
         if let Some(state) = slot.borrow().as_ref() {
             if let Some(handle) = state.active_window.borrow().as_ref() {
                 handle.show_and_present(Some(&target));
+            }
+        }
+    });
+}
+
+/// Marks a cached page as needing a fresh config reload the next time it is opened.
+pub fn mark_page_dirty(page_id: &str) {
+    let page_id = page_id.to_string();
+    ACTIVE_UI_STATE.with(|slot| {
+        if let Some(state) = slot.borrow().as_ref() {
+            if let Some(handle) = state.active_window.borrow().as_ref() {
+                if handle.pages.borrow().contains_key(&page_id) {
+                    handle.dirty_pages.borrow_mut().insert(page_id);
+                }
             }
         }
     });
@@ -597,6 +613,7 @@ fn build_page_by_id(
         "displays" => Some(displays::build_displays_page(paths.clone())),
         "input" => Some(input::build_input_page(paths.clone())),
         "language" => Some(language::build_language_page(paths.clone())),
+        "time" => Some(time::build_time_page(paths.clone())),
         "updates" => Some(updates::build_updates_page(paths.clone())),
         other => UTILITY_CATEGORIES
             .iter()
@@ -761,6 +778,14 @@ fn build_main_window(
         "language",
         "Language & Region",
         "preferences-desktop-locale-symbolic",
+        &mut page_rows,
+        &mut row_to_page,
+    );
+    add_category_row(
+        &nav_list,
+        "time",
+        "Time & Date",
+        "preferences-system-time-symbolic",
         &mut page_rows,
         &mut row_to_page,
     );
@@ -950,6 +975,7 @@ fn build_main_window(
         paths,
         css_provider,
         window,
+        nav_scroll,
         nav_list,
         stack,
         page_rows,
@@ -961,6 +987,34 @@ fn build_main_window(
         nav_generation,
         visible_shared,
         active_page_shared,
+    }
+}
+
+fn ensure_row_visible_in_scroller(scroller: &ScrolledWindow, row: &ListBoxRow) {
+    let Some(scroll_child) = scroller.child() else {
+        return;
+    };
+    let content = match scroll_child.clone().downcast::<gtk::Viewport>() {
+        Ok(vp) => vp.child().unwrap_or(scroll_child),
+        Err(_) => scroll_child,
+    };
+    let Some((_, y_i32)) = row.translate_coordinates(&content, 0, 0) else {
+        return;
+    };
+    let adj = scroller.vadjustment();
+    let page_size = adj.page_size();
+    let upper = adj.upper();
+    if page_size <= 1.0 || upper <= page_size {
+        return;
+    }
+    let y = y_i32 as f64;
+    let h = (row.allocated_height() as f64).max(32.0);
+    let cur = adj.value();
+    let max_val = (upper - page_size).max(0.0);
+    if y < cur {
+        adj.set_value((y - 6.0).clamp(0.0, max_val));
+    } else if y + h > cur + page_size {
+        adj.set_value((y + h - page_size + 6.0).clamp(0.0, max_val));
     }
 }
 

@@ -165,13 +165,16 @@ pub fn normalize_page_arg(page: Option<String>) -> Option<String> {
 
 /// Splits a `--page` target into `(canonical_page_id, optional_anchor_id)`.
 ///
-/// Supports explicit fragment syntax (`"taskbar#clock"`) as well as legacy/friendly aliases
-/// (`"taskbar-clock"`, `"clock"` -> `("taskbar", Some("clock"))`).
+/// Supports explicit fragment syntax (`"time#clock"`, `"taskbar#modules"`) as well as
+/// legacy/friendly aliases (`"taskbar-clock"`, `"timezone"` -> `("time", Some("system"))`,
+/// `"clock"` -> `("time", Some("clock"))`).
 pub fn parse_page_target(raw: &str) -> (String, Option<String>) {
     let trimmed = raw.trim().to_ascii_lowercase();
     if let Some((page_part, anchor_part)) = trimmed.split_once('#') {
         let page = match page_part.trim() {
-            "taskbar-clock" | "clock" | "time" | "date-time" | "timezone" => "taskbar".to_string(),
+            "taskbar-clock" | "clock" | "time" | "date-time" | "time-date" | "timezone" | "ntp" => {
+                "time".to_string()
+            }
             "languages" | "locale" | "region" | "language-region" => "language".to_string(),
             other => other.to_string(),
         };
@@ -185,9 +188,9 @@ pub fn parse_page_target(raw: &str) -> (String, Option<String>) {
     }
 
     match trimmed.as_str() {
-        "taskbar-clock" | "clock" | "time" | "date-time" | "timezone" => {
-            ("taskbar".to_string(), Some("clock".to_string()))
-        }
+        "time" | "date-time" | "time-date" => ("time".to_string(), None),
+        "taskbar-clock" | "timezone" | "ntp" => ("time".to_string(), Some("system".to_string())),
+        "clock" => ("time".to_string(), Some("clock".to_string())),
         "languages" | "locale" | "region" | "language-region" => ("language".to_string(), None),
         "keyboard-layouts" | "input-sources" | "layout-shortcut" => {
             ("language".to_string(), Some("keyboard".to_string()))
@@ -680,29 +683,36 @@ mod tests {
             ("taskbar".to_string(), Some("clock".to_string()))
         );
         assert_eq!(parse_page_target("taskbar#"), ("taskbar".to_string(), None));
+        assert_eq!(parse_page_target("time"), ("time".to_string(), None));
+        assert_eq!(parse_page_target("date-time"), ("time".to_string(), None));
+        assert_eq!(parse_page_target("time-date"), ("time".to_string(), None));
         assert_eq!(
             parse_page_target("taskbar-clock"),
-            ("taskbar".to_string(), Some("clock".to_string()))
-        );
-        assert_eq!(
-            parse_page_target("clock"),
-            ("taskbar".to_string(), Some("clock".to_string()))
-        );
-        assert_eq!(
-            parse_page_target("time"),
-            ("taskbar".to_string(), Some("clock".to_string()))
-        );
-        assert_eq!(
-            parse_page_target("date-time"),
-            ("taskbar".to_string(), Some("clock".to_string()))
+            ("time".to_string(), Some("system".to_string()))
         );
         assert_eq!(
             parse_page_target("timezone"),
-            ("taskbar".to_string(), Some("clock".to_string()))
+            ("time".to_string(), Some("system".to_string()))
         );
         assert_eq!(
-            parse_page_target("taskbar-clock#modules"),
-            ("taskbar".to_string(), Some("modules".to_string()))
+            parse_page_target("ntp"),
+            ("time".to_string(), Some("system".to_string()))
+        );
+        assert_eq!(
+            parse_page_target("clock"),
+            ("time".to_string(), Some("clock".to_string()))
+        );
+        assert_eq!(
+            parse_page_target("time#system"),
+            ("time".to_string(), Some("system".to_string()))
+        );
+        assert_eq!(
+            parse_page_target("time#clock"),
+            ("time".to_string(), Some("clock".to_string()))
+        );
+        assert_eq!(
+            parse_page_target("taskbar-clock#clock"),
+            ("time".to_string(), Some("clock".to_string()))
         );
         assert_eq!(
             parse_page_target("#clock"),

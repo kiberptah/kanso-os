@@ -52,7 +52,7 @@ use window::LaunchOptions;
 )]
 struct Cli {
     /// Open the GUI directly to a specific category page or section anchor (`<page>` or
-    /// `<page>#<anchor>`, e.g. `taskbar#clock`, `appearance#acrylic`; defaults to "appearance" on
+    /// `<page>#<anchor>`, e.g. `time#clock`, `appearance#acrylic`; defaults to "appearance" on
     /// new launch, or preserves the active page when focusing an already-open window)
     #[arg(long)]
     page: Option<String>,
@@ -1548,7 +1548,7 @@ fn run_time_cli(
     }
 
     if !has_mutation {
-        eprintln!("kanso-settings time: pass --status, --list-timezones, --dry-run, or mutation flags (--timezone, --ntp, --sync-now, --set-time, --local-rtc), or run `kanso-settings --page taskbar-clock` for GUI.");
+        eprintln!("kanso-settings time: pass --status, --list-timezones, --dry-run, or mutation flags (--timezone, --ntp, --sync-now, --set-time, --local-rtc), or run `kanso-settings --page time` for GUI.");
         return ExitCode::from(2);
     }
 
