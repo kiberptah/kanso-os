@@ -1340,22 +1340,22 @@ pub fn render_sfwbar_config(cfg: &TaskbarConfig) -> String {
         "window#volume_osd {\n  background-color: transparent;\n  background-image: none;\n  border: none;\n  box-shadow: none;\n  min-width: 0px;\n  min-height: 0px;\n}\n\n",
     );
     out.push_str(
-        "box#volume_osd {\n  background-color: @kanso_bg_bar;\n  border: 1px solid @kanso_border;\n  margin: 0px;\n  padding: 5px 10px;\n}\n\n",
+        "box#volume_osd {\n  background-color: @kanso_bg_bar;\n  border: 1px solid @kanso_border;\n  margin: 0px;\n  padding: 0px;\n}\n\n",
     );
     out.push_str(
-        "box#volume_osd.edge-bottom {\n  border-bottom: none;\n  border-radius: 9px 9px 0px 0px;\n  box-shadow: inset 0 2px 0 @kanso_top_bevel;\n}\n\n",
+        "box#volume_osd.edge-bottom {\n  border-bottom: none;\n  border-radius: 8px 8px 0px 0px;\n  box-shadow: inset 0 2px 0 @kanso_top_bevel;\n}\n\n",
     );
     out.push_str(
-        "box#volume_osd.edge-top {\n  border-top: none;\n  border-radius: 0px 0px 9px 9px;\n  box-shadow: inset 0 -2px 0 @kanso_top_bevel;\n}\n\n",
+        "box#volume_osd.edge-top {\n  border-top: none;\n  border-radius: 0px 0px 8px 8px;\n  box-shadow: inset 0 -2px 0 @kanso_top_bevel;\n}\n\n",
     );
     out.push_str(
-        "box#volume_osd.edge-left {\n  border-left: none;\n  border-radius: 0px 9px 9px 0px;\n  box-shadow: inset -2px 0 0 @kanso_top_bevel;\n}\n\n",
+        "box#volume_osd.edge-left {\n  border-left: none;\n  border-radius: 0px 8px 8px 0px;\n  box-shadow: inset -2px 0 0 @kanso_top_bevel;\n}\n\n",
     );
     out.push_str(
-        "box#volume_osd.edge-right {\n  border-right: none;\n  border-radius: 9px 0px 0px 9px;\n  box-shadow: inset 2px 0 0 @kanso_top_bevel;\n}\n\n",
+        "box#volume_osd.edge-right {\n  border-right: none;\n  border-radius: 8px 0px 0px 8px;\n  box-shadow: inset 2px 0 0 @kanso_top_bevel;\n}\n\n",
     );
     out.push_str(
-        "label#volume_osd {\n  font-size: 0.95rem;\n  font-weight: 600;\n  color: @kanso_fg;\n  -GtkWidget-align: 0.5;\n}\n\n",
+        "label#volume_osd {\n  font-weight: 600;\n  color: @kanso_fg;\n  -GtkWidget-align: 0.5;\n}\n\n",
     );
     out.push_str("label#volume_osd.muted {\n  color: @kanso_fg_muted;\n}\n\n");
     out.push_str(
@@ -1979,7 +1979,7 @@ mod tests {
             assert!(rendered.contains("action[ScrollDown] = VolumeCtl(\"sink-volume-clamped -5\")"));
             assert!(rendered.contains("window#volume_osd {"));
             assert!(rendered.contains(
-                "box#volume_osd {\n  background-color: @kanso_bg_bar;\n  border: 1px solid @kanso_border;\n  margin: 0px;\n  padding: 5px 10px;\n}"
+                "box#volume_osd {\n  background-color: @kanso_bg_bar;\n  border: 1px solid @kanso_border;\n  margin: 0px;\n  padding: 0px;\n}"
             ));
             assert!(rendered.contains("box#volume_osd.edge-bottom {"));
             assert!(rendered.contains("box#volume_osd.edge-top {"));

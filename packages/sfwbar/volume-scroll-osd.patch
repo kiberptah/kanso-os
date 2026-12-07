@@ -116,8 +116,8 @@ diff -ruN a/src/gui/bar.h b/src/gui/bar.h
  gchar *bar_get_output ( GtkWidget * );
 diff -ruN a/src/gui/barvolumeosd.c b/src/gui/barvolumeosd.c
 --- a/src/gui/barvolumeosd.c	1970-01-01 03:00:00.000000000 +0300
-+++ b/src/gui/barvolumeosd.c	2026-12-08 02:09:22.778342922 +0300
-@@ -0,0 +1,645 @@
++++ b/src/gui/barvolumeosd.c	2026-12-08 02:18:59.807279780 +0300
+@@ -0,0 +1,750 @@
 +/* This entire file is licensed under GNU General Public License v3.0
 + *
 + * Kanso OS — Compact taskbar-protruding scroll volume OSD for sfwbar.
@@ -156,6 +156,9 @@ diff -ruN a/src/gui/barvolumeosd.c b/src/gui/barvolumeosd.c
 +static gint last_edge = -1;
 +static gint last_depth_margin = -1;
 +static gint last_pos_margin = -1;
++static gint last_fit_w;
++static gint last_fit_h;
++static gint last_fit_edge = -1;
 +static GdkMonitor *last_mon;
 +
 +static void bar_volume_osd_position_layer ( GtkWidget *anchor,
@@ -260,6 +263,9 @@ diff -ruN a/src/gui/barvolumeosd.c b/src/gui/barvolumeosd.c
 +  last_edge = -1;
 +  last_depth_margin = -1;
 +  last_pos_margin = -1;
++  last_fit_w = 0;
++  last_fit_h = 0;
++  last_fit_edge = -1;
 +  last_mon = NULL;
 +  if(osd_win && gtk_widget_get_visible(osd_win))
 +    gtk_widget_hide(osd_win);
@@ -399,9 +405,11 @@ diff -ruN a/src/gui/barvolumeosd.c b/src/gui/barvolumeosd.c
 +  osd_label = gtk_label_new(NULL);
 +  gtk_widget_set_name(osd_label, "volume_osd");
 +  gtk_label_set_xalign(GTK_LABEL(osd_label), 0.5f);
++  gtk_label_set_single_line_mode(GTK_LABEL(osd_label), TRUE);
++  gtk_label_set_ellipsize(GTK_LABEL(osd_label), PANGO_ELLIPSIZE_NONE);
++  gtk_label_set_line_wrap(GTK_LABEL(osd_label), FALSE);
 +  gtk_widget_set_halign(osd_label, GTK_ALIGN_CENTER);
 +  gtk_widget_set_valign(osd_label, GTK_ALIGN_CENTER);
-+  gtk_label_set_width_chars(GTK_LABEL(osd_label), 4);
 +  gtk_box_pack_start(GTK_BOX(osd_box), osd_label, TRUE, TRUE, 0);
 +
 +  gtk_widget_show(osd_label);
@@ -453,6 +461,104 @@ diff -ruN a/src/gui/barvolumeosd.c b/src/gui/barvolumeosd.c
 +  for(i = 0; i < G_N_ELEMENTS(edge_classes); i++)
 +    css_set_class(osd_box, (gchar *)edge_classes[i],
 +        g_strcmp0(edge_classes[i], target) == 0);
++}
++
++static void bar_volume_osd_fit_font ( gint box_w, gint box_h, gint edge )
++{
++  GtkStyleContext *box_ctx, *lbl_ctx;
++  GtkStateFlags box_state, lbl_state;
++  GtkBorder border = { 0, 0, 0, 0 }, pad = { 0, 0, 0, 0 };
++  PangoFontDescription *base_desc = NULL, *try_desc;
++  PangoContext *pctx;
++  PangoLayout *layout;
++  PangoAttrList *attrs;
++  PangoRectangle ink, logical;
++  gint bevel_h, bevel_v, h_pad, v_pad, avail_w, avail_h;
++  gint lo, hi, best;
++
++  if(!osd_box || !osd_label || box_w <= 1 || box_h <= 1)
++    return;
++
++  if(last_fit_w == box_w && last_fit_h == box_h && last_fit_edge == edge)
++    return;
++
++  box_ctx = gtk_widget_get_style_context(osd_box);
++  box_state = gtk_style_context_get_state(box_ctx);
++  gtk_style_context_get_border(box_ctx, box_state, &border);
++  gtk_style_context_get_padding(box_ctx, box_state, &pad);
++
++  bevel_h = (edge == GTK_POS_LEFT || edge == GTK_POS_RIGHT) ? 2 : 0;
++  bevel_v = (edge == GTK_POS_TOP || edge == GTK_POS_BOTTOM) ? 2 : 0;
++  h_pad = (box_w <= 42) ? 2 : CLAMP(box_w / 10, 3, 6);
++  v_pad = (box_h <= 32) ? 2 : CLAMP(box_h / 6, 3, 6);
++
++  avail_w = MAX(1, box_w - border.left - border.right -
++      pad.left - pad.right - bevel_h - 2 * h_pad);
++  avail_h = MAX(1, box_h - border.top - border.bottom -
++      pad.top - pad.bottom - bevel_v - 2 * v_pad);
++
++  lbl_ctx = gtk_widget_get_style_context(osd_label);
++  lbl_state = gtk_style_context_get_state(lbl_ctx);
++  gtk_style_context_get(lbl_ctx, lbl_state,
++      GTK_STYLE_PROPERTY_FONT, &base_desc, NULL);
++  if(!base_desc)
++    return;
++
++  pctx = gtk_widget_get_pango_context(osd_label);
++  if(!pctx)
++  {
++    pango_font_description_free(base_desc);
++    return;
++  }
++
++  layout = pango_layout_new(pctx);
++  pango_layout_set_text(layout, "100%", -1);
++  try_desc = pango_font_description_copy(base_desc);
++
++  lo = 6 * PANGO_SCALE;
++  hi = MAX(8, avail_h) * PANGO_SCALE;
++  best = lo;
++
++  while(lo <= hi)
++  {
++    gint mid = lo + (hi - lo) / 2;
++    gint snapped = (mid / 256) * 256;
++    gint mw, mh;
++
++    if(snapped < 6 * PANGO_SCALE)
++      snapped = 6 * PANGO_SCALE;
++
++    pango_font_description_set_absolute_size(try_desc, snapped);
++    pango_layout_set_font_description(layout, try_desc);
++    pango_layout_get_pixel_extents(layout, &ink, &logical);
++    mw = MAX(ink.width, logical.width);
++    mh = MAX(ink.height, logical.height);
++
++    if(mw <= avail_w && mh <= avail_h)
++    {
++      best = snapped;
++      lo = snapped + 256;
++    }
++    else
++    {
++      if(snapped <= 6 * PANGO_SCALE)
++        break;
++      hi = snapped - 256;
++    }
++  }
++
++  attrs = pango_attr_list_new();
++  pango_attr_list_insert(attrs, pango_attr_size_new_absolute(best));
++  gtk_label_set_attributes(GTK_LABEL(osd_label), attrs);
++  pango_attr_list_unref(attrs);
++
++  g_object_unref(layout);
++  pango_font_description_free(try_desc);
++  pango_font_description_free(base_desc);
++
++  last_fit_w = box_w;
++  last_fit_h = box_h;
++  last_fit_edge = edge;
 +}
 +
 +static void bar_volume_osd_position_layer ( GtkWidget *anchor,
@@ -554,22 +660,20 @@ diff -ruN a/src/gui/barvolumeosd.c b/src/gui/barvolumeosd.c
 +  bar_volume_osd_set_edge_classes(dir);
 +  css_widget_cascade(osd_box, NULL);
 +
++  /* Match the volume widget's own visual pill dimensions and fit text to it. */
++  osd_w = MAX(1, aw);
++  osd_h = MAX(1, ah);
++  bar_volume_osd_fit_font(osd_w, osd_h, dir);
++  gtk_widget_set_size_request(osd_box, osd_w, osd_h);
++
 +  if(use_allocated && gtk_widget_get_visible(osd_win))
 +  {
 +    gint alloc_w = gtk_widget_get_allocated_width(osd_win);
 +    gint alloc_h = gtk_widget_get_allocated_height(osd_win);
-+    if(alloc_w > 1 && alloc_h > 1)
-+    {
++    if(alloc_w > osd_w)
 +      osd_w = alloc_w;
++    if(alloc_h > osd_h)
 +      osd_h = alloc_h;
-+    }
-+  }
-+  if(osd_w <= 1 || osd_h <= 1)
-+  {
-+    gtk_widget_get_preferred_width(osd_box, NULL, &osd_w);
-+    osd_w = MAX(1, osd_w);
-+    gtk_widget_get_preferred_height_for_width(osd_box, osd_w, NULL, &osd_h);
-+    osd_h = MAX(1, osd_h);
 +  }
 +
 +  bar_ctx = gtk_widget_get_style_context(bar_win);
@@ -630,6 +734,7 @@ diff -ruN a/src/gui/barvolumeosd.c b/src/gui/barvolumeosd.c
 +
 +  if(geom_changed)
 +  {
++    gtk_window_resize(GTK_WINDOW(osd_win), osd_w, osd_h);
 +    gtk_layer_set_monitor(GTK_WINDOW(osd_win), mon);
 +    gtk_layer_set_anchor(GTK_WINDOW(osd_win), GTK_LAYER_SHELL_EDGE_TOP, FALSE);
 +    gtk_layer_set_anchor(GTK_WINDOW(osd_win), GTK_LAYER_SHELL_EDGE_BOTTOM,
@@ -806,7 +911,7 @@ diff -ruN a/src/gui/basewidget.c b/src/gui/basewidget.c
  static gboolean base_widget_action_exec_impl ( GtkWidget *self, gint slot,
 diff -ruN a/src/gui/css.c b/src/gui/css.c
 --- a/src/gui/css.c	2026-12-08 02:03:32.159050813 +0300
-+++ b/src/gui/css.c	2026-12-08 02:09:52.403647722 +0300
++++ b/src/gui/css.c	2026-12-08 02:18:59.816280935 +0300
 @@ -269,7 +269,10 @@
      "box#bar_drop_preview { background-color: rgba(120, 170, 255, 0.24); border: 2px solid rgba(120, 170, 255, 0.9); border-radius: 8px; }"\
      "window#bar_tooltip { background-color: transparent; border: none; box-shadow: none; }"\
@@ -814,8 +919,8 @@ diff -ruN a/src/gui/css.c b/src/gui/css.c
 -    "label#bar_tooltip { color: #f2f2f2; font-size: 12px; }";
 +    "label#bar_tooltip { color: #f2f2f2; font-size: 12px; }"\
 +    "window#volume_osd { background-color: transparent; border: none; box-shadow: none; }"\
-+    "box#volume_osd { background-color: rgba(22, 22, 22, 0.90); border: 1px solid rgba(255, 255, 255, 0.11); padding: 5px 10px; }"\
-+    "label#volume_osd { color: #f2f2f2; font-size: 13px; font-weight: 600; }";
++    "box#volume_osd { background-color: rgba(22, 22, 22, 0.90); border: 1px solid rgba(255, 255, 255, 0.11); padding: 0px; }"\
++    "label#volume_osd { color: #f2f2f2; font-weight: 600; }";
    css_provider_add(css_str);
  
    css_file_load(cssname);

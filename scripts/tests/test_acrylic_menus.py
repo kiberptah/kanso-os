@@ -253,10 +253,12 @@ class AcrylicContextMenuTests(unittest.TestCase):
             "bar_volume_osd_show",
             "bar_volume_osd_hide",
             "bar_volume_osd_hide_for_bar",
+            "bar_volume_osd_fit_font",
             "bar_set_outline_gap",
             "bar_clear_outline_gap",
             "sfwbar-volume-osd",
             "bar_is_audio_widget",
+            "gtk_widget_set_size_request(osd_box, osd_w, osd_h)",
         ):
             self.assertIn(symbol, patch)
 
@@ -273,15 +275,15 @@ class AcrylicContextMenuTests(unittest.TestCase):
             "  background-color: @kanso_bg_bar;\n"
             "  border: 1px solid @kanso_border;\n"
             "  margin: 0px;\n"
-            "  padding: 5px 10px;\n"
+            "  padding: 0px;\n"
             "}",
             sfwbar,
         )
         for edge, border_none, radius, bevel in (
-            ("edge-bottom", "border-bottom: none;", "9px 9px 0px 0px", "inset 0 2px 0 @kanso_top_bevel"),
-            ("edge-top", "border-top: none;", "0px 0px 9px 9px", "inset 0 -2px 0 @kanso_top_bevel"),
-            ("edge-left", "border-left: none;", "0px 9px 9px 0px", "inset -2px 0 0 @kanso_top_bevel"),
-            ("edge-right", "border-right: none;", "9px 0px 0px 9px", "inset 2px 0 0 @kanso_top_bevel"),
+            ("edge-bottom", "border-bottom: none;", "8px 8px 0px 0px", "inset 0 2px 0 @kanso_top_bevel"),
+            ("edge-top", "border-top: none;", "0px 0px 8px 8px", "inset 0 -2px 0 @kanso_top_bevel"),
+            ("edge-left", "border-left: none;", "0px 8px 8px 0px", "inset -2px 0 0 @kanso_top_bevel"),
+            ("edge-right", "border-right: none;", "8px 0px 0px 8px", "inset 2px 0 0 @kanso_top_bevel"),
         ):
             self.assertIn(
                 f"box#volume_osd.{edge} {{\n"

@@ -1,0 +1,1 @@
+- Match the protruding taskbar volume scroll OSD dimensions exactly to the volume widget pill and dynamically fit its percentage text size to the widget box.
