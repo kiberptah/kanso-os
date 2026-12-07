@@ -1,0 +1,1 @@
+- **Exact Painted Pill Bounds for `kanso-volume` Anchor:** Inset `bar_write_volume_anchor()` in `packages/sfwbar/audio-widget-control.patch` by `button#tray_btn`'s CSS margin (`gtk_style_context_get_margin`) so the exported widget rectangle matches the painted pill border box pixel-for-pixel instead of the outer margin allocation box.
