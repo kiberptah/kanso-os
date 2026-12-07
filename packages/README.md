@@ -17,11 +17,12 @@
 * `kanso-switcher/` — Packages `apps/kanso-switcher/` (horizontal rounded-preview GTK3/`gtk-layer-shell`/Rust Alt+Tab window switcher).
 * `kanso-volume/` — Packages `apps/kanso-volume/` (taskbar-attached Acrylic GTK3/`gtk-layer-shell`/`libpulse`/Rust volume controller with per-app and master sliders).
 
-### Patched Compositor, Shell & File Manager
-* `wayfire/` — Arch official `wayfire` (`0.11.0`) PKGBUILD + Kanso Acrylic Kawase shader, ext-toplevel capture, snap/resize, mouse accel, and DnD patches.
+### Patched Compositor, Shell, Portal & File Manager
+* `wayfire/` — Arch official `wayfire` (`0.11.0`) PKGBUILD + Kanso Acrylic Kawase shader, ext-toplevel capture, snap/resize, mouse accel, DnD, and layer-shell `xdg-activation` patches.
 * `wayfire-plugins-extra/` — Official `wayfire-plugins-extra` (`0.11.2`) built against patched `wayfire 0.11.0`.
 * `pixdecor/` — Pinned upstream `soreau/pixdecor` (`0.11.0.d74909d`) + Kanso symbolic icon, rounded corner, bevel, and asymmetric shadow patches.
 * `sfwbar/` — Pinned upstream `LBCrion/sfwbar` (`1.0_beta17`) + Kanso live DnD reorder, hover window previews, taskbar pinning, context menus, and Wayfire workspace patches.
+* `xdg-desktop-portal/` — Arch official `xdg-desktop-portal` (`1.22.1`) PKGBUILD + Kanso `open-uri-activation-token.patch` (forwards `OpenURI` Wayland `activation_token` even when target `.desktop` entries omit `StartupNotify=true`; see `docs/wayland-window-activation.md`).
 * `thunar/` — Arch official `thunar` (`4.20.10`) PKGBUILD + `row-highlight-spacing.patch`.
 
 ### Pinned Upstream Desktop, Font & Utility Packages (Zero AUR)

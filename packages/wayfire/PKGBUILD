@@ -3,7 +3,7 @@
 
 pkgname=wayfire
 pkgver=0.11.0
-pkgrel=1.35
+pkgrel=1.36
 pkgdesc='3D Wayland compositor with Kanso OS Acrylic Kawase blur shader and ext-toplevel capture support'
 arch=('x86_64')
 url='https://wayfire.org/'
@@ -60,6 +60,7 @@ source=(
   'move-workspace-switch-and-expo.patch'
   'popup-grab-cursor.patch'
   'system-fade-cursor.patch'
+  'xdg-activation-layer-shell.patch'
 )
 b2sums=(
   'e647a8c659fdcad29dfdc3fdbf0041607030c79ba176e6eea6fcdca533feb56411ec7d86b12cc1372849c594e416b9a162d0466a553013827e3cfffa06db2e33'
@@ -81,6 +82,7 @@ b2sums=(
   '50a9e3cac4014511aea9cd35f37bef1abd360c232ec048882c32df592ca15009d30848e59bdd1159f796d73360ee4bb7325454d8a3107b095b893aa16e39c85e'
   '2a72a6c5cf4338cf72aa1f9e5bbe73845aaace378e424bb17e1d8c13f4a2a467418d7a6e31e68c7a2993952c56a3680d23bd357fcb6859065103443b94da7d9f'
   '6d41bb94efe4088cef95423257556e79b4804611d7ce7820f7ecc1ec774e6b1b3bb86fff79f1c026c2eb0551e2623cde45944d285c85d624753bef8be95dd4d7'
+  '410a0e6e880ef5d60d03e30a1bbed703ded9f2e73f3d1ddf6b754119e1502b10a39054c01eb963705ede3b1a01ecdb1ff90facfd031cf0332f20d0fe95e1f14b'
 )
 
 prepare() {
@@ -136,6 +138,9 @@ prepare() {
 
   # Post-cursor full-output system fade (inhibit/fade-in/fade-out) so the mouse cursor fades in lockstep with the screen
   patch -Np1 -i "${srcdir}/system-fade-cursor.patch"
+
+  # Allow seatless xdg-activation-v1 tokens from mapped TOP/OVERLAY wlr-layer-shell surfaces (e.g. swaync notifications)
+  patch -Np1 -i "${srcdir}/xdg-activation-layer-shell.patch"
 }
 
 build() {

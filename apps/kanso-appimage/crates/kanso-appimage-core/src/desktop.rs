@@ -290,6 +290,8 @@ pub fn render_integrated_desktop(params: &RenderDesktopParams<'_>) -> String {
         .filter(|s| !s.is_empty())
     {
         lines.push(format!("StartupNotify={}", sanitize_value(notify)));
+    } else if !params.embedded.terminal {
+        lines.push("StartupNotify=true".to_string());
     }
     if let Some(smw) = params
         .embedded
@@ -519,6 +521,7 @@ mod tests {
         assert!(rendered.contains("Actions=Uninstall;"));
         assert!(rendered.contains("Exec=kanso-appimage uninstall --gui obsidian-12345678"));
         assert!(rendered.contains("Name[uk]=Обсидіан"));
+        assert!(rendered.contains("StartupNotify=true"));
 
         let parsed = parse_managed_desktop(
             Path::new(
@@ -533,5 +536,45 @@ mod tests {
         assert_eq!(parsed.version.as_deref(), Some("1.8.0"));
         assert_eq!(parsed.appimage_path, app_path);
         assert_eq!(parsed.icon_path.as_deref(), Some(icon_path.as_path()));
+    }
+
+    #[test]
+    fn startup_notify_preserves_explicit_value_and_skips_terminal_default() {
+        let explicit_false = parse_embedded_desktop(
+            "[Desktop Entry]\n\
+             Type=Application\n\
+             Name=Explicit\n\
+             Exec=explicit %U\n\
+             StartupNotify=false\n",
+        );
+        let app_path = PathBuf::from("/home/test/Applications/Explicit.AppImage");
+        let rendered_false = render_integrated_desktop(&RenderDesktopParams {
+            id: "explicit-12345678",
+            app_key: "explicit",
+            fallback_name: "Explicit",
+            appimage_path: &app_path,
+            icon_path: None,
+            embedded: &explicit_false,
+        });
+        assert!(rendered_false.contains("StartupNotify=false"));
+        assert!(!rendered_false.contains("StartupNotify=true"));
+
+        let terminal_app = parse_embedded_desktop(
+            "[Desktop Entry]\n\
+             Type=Application\n\
+             Name=CliTool\n\
+             Exec=clitool\n\
+             Terminal=true\n",
+        );
+        let rendered_term = render_integrated_desktop(&RenderDesktopParams {
+            id: "clitool-12345678",
+            app_key: "clitool",
+            fallback_name: "CliTool",
+            appimage_path: &app_path,
+            icon_path: None,
+            embedded: &terminal_app,
+        });
+        assert!(rendered_term.contains("Terminal=true"));
+        assert!(!rendered_term.contains("StartupNotify="));
     }
 }

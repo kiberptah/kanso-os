@@ -1,0 +1,133 @@
+diff --git a/src/open-uri.c b/src/open-uri.c
+index 8e15a569..1b65a9bc 100644
+--- a/src/open-uri.c
++++ b/src/open-uri.c
+@@ -233,6 +233,103 @@ is_file_uri (const char *uri)
+   return FALSE;
+ }
+ 
++static char *
++object_path_from_app_id (const char *app_id)
++{
++  char *object_path = g_strconcat ("/", app_id, NULL);
++
++  for (char *p = object_path; *p; p++)
++    {
++      if (*p == '.')
++        *p = '/';
++      else if (*p == '-')
++        *p = '_';
++    }
++
++  return object_path;
++}
++
++static void
++dbus_open_with_token_cb (GObject      *source_object,
++                         GAsyncResult *res,
++                         gpointer      user_data)
++{
++  g_autoptr(GError) error = NULL;
++  g_autoptr(GVariant) result = NULL;
++
++  result = g_dbus_connection_call_finish (G_DBUS_CONNECTION (source_object), res, &error);
++  if (error != NULL)
++    g_warning ("Failed to open URI via org.freedesktop.Application.Open: %s", error->message);
++}
++
++static gboolean
++launch_dbus_activatable_with_token (GDesktopAppInfo *info,
++                                    const char      *ruri,
++                                    const char      *activation_token)
++{
++  const char *filename;
++  g_autofree char *basename = NULL;
++  char *last_dot;
++  g_autoptr(GDBusConnection) session_bus = NULL;
++  g_autofree char *object_path = NULL;
++  GVariantBuilder uris_builder;
++  GVariantBuilder platform_data;
++
++  if (!g_desktop_app_info_get_boolean (info, G_KEY_FILE_DESKTOP_KEY_DBUS_ACTIVATABLE))
++    return FALSE;
++
++  if (g_desktop_app_info_get_boolean (info, G_KEY_FILE_DESKTOP_KEY_TERMINAL))
++    return FALSE;
++
++  filename = g_desktop_app_info_get_filename (info);
++  if (filename == NULL)
++    return FALSE;
++
++  basename = g_path_get_basename (filename);
++  last_dot = strrchr (basename, '.');
++  if (last_dot == NULL || !g_str_equal (last_dot, ".desktop"))
++    return FALSE;
++
++  *last_dot = '\0';
++  if (!g_dbus_is_name (basename) || basename[0] == ':')
++    return FALSE;
++
++  session_bus = g_bus_get_sync (G_BUS_TYPE_SESSION, NULL, NULL);
++  if (session_bus == NULL)
++    return FALSE;
++
++  object_path = object_path_from_app_id (basename);
++
++  g_variant_builder_init (&uris_builder, G_VARIANT_TYPE_STRING_ARRAY);
++  g_variant_builder_add (&uris_builder, "s", ruri);
++
++  g_variant_builder_init (&platform_data, G_VARIANT_TYPE_VARDICT);
++  g_variant_builder_add (&platform_data, "{sv}", "desktop-startup-id",
++                         g_variant_new_string (activation_token));
++  g_variant_builder_add (&platform_data, "{sv}", "activation-token",
++                         g_variant_new_string (activation_token));
++
++  g_debug ("Launching DBusActivatable %s with activation_token via org.freedesktop.Application.Open",
++           basename);
++
++  g_dbus_connection_call (session_bus,
++                          basename,
++                          object_path,
++                          "org.freedesktop.Application",
++                          "Open",
++                          g_variant_new ("(@as@a{sv})",
++                                         g_variant_builder_end (&uris_builder),
++                                         g_variant_builder_end (&platform_data)),
++                          NULL,
++                          G_DBUS_CALL_FLAGS_NONE,
++                          -1,
++                          NULL,
++                          dbus_open_with_token_cb,
++                          NULL);
++
++  return TRUE;
++}
++
+ static gboolean
+ launch_application_with_uri (const char *choice_id,
+                              const char *uri,
+@@ -281,6 +378,24 @@ launch_application_with_uri (const char *choice_id,
+ 
+   xdp_app_launch_context_set_activation_token (xdp_context, activation_token);
+ 
++  /* GLib's GDesktopAppInfo only forwards activation tokens from GAppLaunchContext
++   * when the target .desktop file declares StartupNotify=true. Many Wayland apps
++   * (e.g. Telegram, Discord, Obsidian, qBittorrent, mpv) omit StartupNotify or
++   * set it to false due to legacy X11 busy-cursor semantics, which causes OpenURI
++   * to silently drop the caller's activation_token. Forward it on both D-Bus and
++   * Exec spawn paths whenever the caller supplied a non-empty token.
++   */
++  if (activation_token != NULL &&
++      activation_token[0] != '\0' &&
++      !g_desktop_app_info_get_boolean (info, G_KEY_FILE_DESKTOP_KEY_STARTUP_NOTIFY))
++    {
++      if (launch_dbus_activatable_with_token (info, ruri, activation_token))
++        return TRUE;
++
++      g_app_launch_context_setenv (context, "XDG_ACTIVATION_TOKEN", activation_token);
++      g_app_launch_context_setenv (context, "DESKTOP_STARTUP_ID", activation_token);
++    }
++
+   uris.data = (gpointer)ruri;
+   uris.next = NULL;
+ 

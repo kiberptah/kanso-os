@@ -1,0 +1,76 @@
+# Maintainer: Kanso OS <https://github.com/kiberptah/kanso-os>
+# Based on Arch Linux official xdg-desktop-portal PKGBUILD (1.22.1-2) with Kanso OS patches:
+#   - allow-no-graphical-session-target.patch: Arch upstream patch allowing service start
+#     without graphical-session.target.
+#   - open-uri-activation-token.patch: forward OpenURI activation_token on both
+#     DBusActivatable (org.freedesktop.Application.Open) and Exec spawn paths even when
+#     the target .desktop file omits StartupNotify=true or sets StartupNotify=false.
+
+pkgname=xdg-desktop-portal
+pkgver=1.22.1
+pkgrel=2.1
+pkgdesc='Desktop integration portals for sandboxed apps (with Kanso OS OpenURI activation-token forwarding patch)'
+url='https://flatpak.github.io/xdg-desktop-portal/'
+arch=('x86_64')
+license=('LGPL-2.1-or-later')
+depends=(
+  'fuse3'
+  'gdk-pixbuf2'
+  'glib2'
+  'glibc'
+  'gst-plugins-base-libs'
+  'gstreamer'
+  'json-glib'
+  'libgcc'
+  'libgudev'
+  'libpipewire'
+  'pipewire'
+  'systemd'
+  'systemd-libs'
+)
+makedepends=(
+  'bubblewrap'
+  'flatpak'
+  'geoclue'
+  'glib2-devel'
+  'meson'
+)
+optdepends=(
+  'gamemode: GameMode portal'
+  'geoclue: Location portal'
+  'rtkit: Realtime portal'
+  'xdg-desktop-portal-impl: Portal backends'
+)
+source=(
+  "https://github.com/flatpak/xdg-desktop-portal/releases/download/${pkgver}/${pkgname}-${pkgver}.tar.xz"
+  'allow-no-graphical-session-target.patch'
+  'open-uri-activation-token.patch'
+)
+b2sums=(
+  'ec058b0cb87ff1791b4da089eb25f784bb3f7abdaa95503865711786308aded801d8ec1f5d44720cc8b8ac85c6a36077f37332c2002c53a58a6637b18517040d'
+  '85efcfd292bdee12974c0faea524204461ceea0b998188b836f8b163c917e4548bfd26fb623a5c1aeee827277d3082f06f0c4dcabd0cdf9b484d27d631a58f7d'
+  'e08834279aa842b4bbbff324af4abcb59bdbd77cf969f974a95ef8fd49d488ad414ba7d72e2dbaed68ef9cdcecff570c7c117d9de4f8e0c6d549b08c71d18a63'
+)
+
+prepare() {
+  cd "${pkgname}-${pkgver}"
+
+  # Allow service start even if graphical-session.target is not reached (Arch 1.22.1-2)
+  patch -Np1 -i "${srcdir}/allow-no-graphical-session-target.patch"
+
+  # Forward Wayland activation_token on OpenURI regardless of legacy StartupNotify= key
+  patch -Np1 -i "${srcdir}/open-uri-activation-token.patch"
+}
+
+build() {
+  arch-meson "${pkgname}-${pkgver}" build \
+    -Ddocumentation=disabled \
+    -Dman-pages=disabled \
+    -Dtests=disabled \
+    -Dgeoclue=enabled
+  meson compile -C build
+}
+
+package() {
+  meson install -C build --destdir "${pkgdir}"
+}

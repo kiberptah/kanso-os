@@ -1,0 +1,201 @@
+diff --git a/metadata/xdg-activation.xml b/metadata/xdg-activation.xml
+index 6eb8c551..4053293d 100644
+--- a/metadata/xdg-activation.xml
++++ b/metadata/xdg-activation.xml
+@@ -9,6 +9,11 @@
+ 			<_long>Whether to reject creating activation requests if no source view exists. Without this option, any view can grab to focus at any time.</_long>
+ 			<default>false</default>
+ 		</option>
++		<option name="allow_layer_shell_without_seat" type="bool">
++			<_short>Allow seatless layer-shell tokens</_short>
++			<_long>Whether to accept xdg-activation-v1 tokens created without an input seat/serial when the requesting surface is a mapped TOP or OVERLAY wlr-layer-shell surface (such as swaync notification popups or shell panels).</_long>
++			<default>true</default>
++		</option>
+ 		<option name="only_last_request" type="bool">
+ 			<_short>Restrict to the most recent activation request</_short>
+ 			<_long>Whether to reject activation requests if a newer request has arrived since their creation.</_long>
+diff --git a/plugins/protocols/xdg-activation-policy.hpp b/plugins/protocols/xdg-activation-policy.hpp
+new file mode 100644
+index 00000000..c696bceb
+--- /dev/null
++++ b/plugins/protocols/xdg-activation-policy.hpp
+@@ -0,0 +1,32 @@
++#ifndef WF_PROTOCOLS_XDG_ACTIVATION_POLICY_HPP
++#define WF_PROTOCOLS_XDG_ACTIVATION_POLICY_HPP
++
++namespace wf
++{
++/**
++ * Determine whether a newly committed xdg-activation-v1 token should be
++ * accepted for later focus activation.
++ *
++ * Normal client windows must supply a valid wl_seat/serial (already verified by
++ * wlroots before emitting new_token). Mapped TOP/OVERLAY wlr-layer-shell
++ * surfaces (e.g. swaync notification popups and control center) may omit
++ * set_serial() when allow_layer_shell_without_seat is enabled, without opening
++ * background toplevel applications to unsolicited focus stealing.
++ */
++inline bool should_accept_activation_token(
++    bool has_seat,
++    bool has_surface,
++    bool is_interactive_layer_shell_surface,
++    bool check_surface,
++    bool allow_layer_shell_without_seat)
++{
++    if (has_seat)
++    {
++        return !check_surface || has_surface;
++    }
++
++    return allow_layer_shell_without_seat && is_interactive_layer_shell_surface;
++}
++}
++
++#endif
+diff --git a/plugins/protocols/xdg-activation.cpp b/plugins/protocols/xdg-activation.cpp
+index d87beee5..ead300cf 100644
+--- a/plugins/protocols/xdg-activation.cpp
++++ b/plugins/protocols/xdg-activation.cpp
+@@ -9,6 +9,31 @@
+ #include <wayfire/window-manager.hpp>
+ #include <wayfire/util.hpp>
+ #include "config.h"
++#include "xdg-activation-policy.hpp"
++
++namespace
++{
++char accepted_token_sentinel = 0;
++
++bool is_interactive_layer_shell_surface(struct wlr_surface *surface)
++{
++    if (!surface)
++    {
++        return false;
++    }
++
++    struct wlr_surface *root = wlr_surface_get_root_surface(surface);
++    if (!root || !root->mapped)
++    {
++        return false;
++    }
++
++    auto *layer_surface = wlr_layer_surface_v1_try_from_wlr_surface(root);
++    return layer_surface &&
++        ((layer_surface->current.layer == ZWLR_LAYER_SHELL_V1_LAYER_TOP) ||
++            (layer_surface->current.layer == ZWLR_LAYER_SHELL_V1_LAYER_OVERLAY));
++}
++}
+ 
+ class wayfire_xdg_activation_protocol_impl : public wf::plugin_interface_t
+ {
+@@ -50,7 +75,7 @@ class wayfire_xdg_activation_protocol_impl : public wf::plugin_interface_t
+         {
+             auto event = static_cast<const struct wlr_xdg_activation_v1_request_activate_event*>(data);
+ 
+-            if (!event->token->seat)
++            if (event->token->data != &accepted_token_sentinel)
+             {
+                 LOGI("Denying focus request, token was rejected at creation");
+                 return;
+@@ -85,20 +110,30 @@ class wayfire_xdg_activation_protocol_impl : public wf::plugin_interface_t
+         xdg_activation_new_token.set_callback([this] (void *data)
+         {
+             auto token = static_cast<struct wlr_xdg_activation_token_v1*>(data);
+-            if (!token->seat)
++            const bool is_layer_shell = is_interactive_layer_shell_surface(token->surface);
++            if (!wf::should_accept_activation_token(
++                token->seat != nullptr,
++                token->surface != nullptr,
++                is_layer_shell,
++                check_surface,
++                allow_layer_shell_without_seat))
+             {
+-                // note: for a valid seat, wlroots already checks that the serial is valid
+-                LOGI("Not registering activation token, seat was not supplied");
++                if (!token->seat)
++                {
++                    // note: for a valid seat, wlroots already checks that the serial is valid
++                    LOGI("Not registering activation token, seat was not supplied");
++                } else
++                {
++                    // note: for a valid surface, wlroots already checks that this is the active surface
++                    LOGI("Not registering activation token, surface was not supplied");
++                    token->seat = nullptr; // this will ensure that this token will be rejected later
++                }
++
++                token->data = nullptr;
+                 return;
+             }
+ 
+-            if (check_surface && !token->surface)
+-            {
+-                // note: for a valid surface, wlroots already checks that this is the active surface
+-                LOGI("Not registering activation token, surface was not supplied");
+-                token->seat = nullptr; // this will ensure that this token will be rejected later
+-                return;
+-            }
++            token->data = &accepted_token_sentinel;
+ 
+             // update our token and connect its destroy signal
+             last_token = token;
+@@ -132,6 +167,8 @@ class wayfire_xdg_activation_protocol_impl : public wf::plugin_interface_t
+     struct wlr_xdg_activation_token_v1 *last_token = nullptr;
+ 
+     wf::option_wrapper_t<bool> check_surface{"xdg-activation/check_surface"};
++    wf::option_wrapper_t<bool> allow_layer_shell_without_seat{
++        "xdg-activation/allow_layer_shell_without_seat"};
+     wf::option_wrapper_t<bool> only_last_token{"xdg-activation/only_last_request"};
+     wf::option_wrapper_t<int> timeout{"xdg-activation/timeout"};
+ };
+diff --git a/test/misc/meson.build b/test/misc/meson.build
+index d6d656ab..86f86c10 100644
+--- a/test/misc/meson.build
++++ b/test/misc/meson.build
+@@ -58,3 +58,11 @@ popup_grab_cursor = executable(
+     include_directories: tests_include_dirs,
+     install: false)
+ test('Popup grab cursor test', popup_grab_cursor)
++
++xdg_activation_policy = executable(
++    'xdg-activation-policy-test',
++    'xdg-activation-policy-test.cpp',
++    dependencies: [doctest],
++    include_directories: [tests_include_dirs, include_directories('../../plugins/protocols')],
++    install: false)
++test('XDG activation policy test', xdg_activation_policy)
+diff --git a/test/misc/xdg-activation-policy-test.cpp b/test/misc/xdg-activation-policy-test.cpp
+new file mode 100644
+index 00000000..e4fe0b41
+--- /dev/null
++++ b/test/misc/xdg-activation-policy-test.cpp
+@@ -0,0 +1,30 @@
++#define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
++#include <doctest/doctest.h>
++
++#include "xdg-activation-policy.hpp"
++
++TEST_CASE("XDG activation token acceptance policy")
++{
++    SUBCASE("Seat-backed tokens follow check_surface policy")
++    {
++        CHECK(wf::should_accept_activation_token(true, true, false, false, true));
++        CHECK(wf::should_accept_activation_token(true, true, false, true, true));
++        CHECK(wf::should_accept_activation_token(true, false, false, false, true));
++        CHECK_FALSE(wf::should_accept_activation_token(true, false, false, true, true));
++    }
++
++    SUBCASE("Seatless tokens from normal views or missing surfaces are always rejected")
++    {
++        CHECK_FALSE(wf::should_accept_activation_token(false, false, false, false, true));
++        CHECK_FALSE(wf::should_accept_activation_token(false, true, false, false, true));
++        CHECK_FALSE(wf::should_accept_activation_token(false, true, false, true, true));
++    }
++
++    SUBCASE("Seatless tokens from mapped TOP/OVERLAY layer-shell surfaces follow option")
++    {
++        CHECK(wf::should_accept_activation_token(false, true, true, false, true));
++        CHECK(wf::should_accept_activation_token(false, true, true, true, true));
++        CHECK_FALSE(wf::should_accept_activation_token(false, true, true, false, false));
++        CHECK_FALSE(wf::should_accept_activation_token(false, true, true, true, false));
++    }
++}
