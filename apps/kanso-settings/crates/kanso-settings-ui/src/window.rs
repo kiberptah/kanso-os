@@ -1,8 +1,8 @@
 use crate::glint::{self, GlintOptions};
 use crate::pages::{
     appearance, displays, fonts, input, language, scroll_to_widget, taskbar, time, updates,
-    utility, wallpaper, BuiltPage, KansoClamp, MAIN_WINDOW_TITLE, MAX_PAGE_CONTENT_WIDTH,
-    PAGE_HORIZONTAL_MARGIN,
+    utility, wallpaper, workspaces, BuiltPage, KansoClamp, MAIN_WINDOW_TITLE,
+    MAX_PAGE_CONTENT_WIDTH, PAGE_HORIZONTAL_MARGIN,
 };
 use crate::style;
 use gtk::gdk::{self, ModifierType};
@@ -638,6 +638,7 @@ fn build_page_by_id(
         "wallpaper" => Some(wallpaper::build_wallpaper_page(paths.clone())),
         "fonts" => Some(fonts::build_fonts_page(paths.clone())),
         "taskbar" => Some(taskbar::build_taskbar_page(paths.clone())),
+        "workspaces" => Some(workspaces::build_workspaces_page(paths.clone())),
         "displays" => Some(displays::build_displays_page(paths.clone())),
         "input" => Some(input::build_input_page(paths.clone())),
         "language" => Some(language::build_language_page(paths.clone())),
@@ -820,6 +821,14 @@ fn build_main_window(
         "taskbar",
         "Taskbar",
         "preferences-desktop-multitasking-symbolic",
+        &mut page_rows,
+        &mut row_to_page,
+    );
+    add_category_row(
+        &nav_list,
+        "workspaces",
+        "Workspaces",
+        "view-grid-symbolic",
         &mut page_rows,
         &mut row_to_page,
     );
@@ -1309,6 +1318,7 @@ mod tests {
             "wallpaper".into(),
             "fonts".into(),
             "taskbar".into(),
+            "workspaces".into(),
             "displays".into(),
             "input".into(),
             "language".into(),

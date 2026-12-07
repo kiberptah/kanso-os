@@ -107,6 +107,7 @@ fn persist_taskbar_settings(paths: &KansoPaths, bar: &TaskbarPageSettings) -> Re
     apply_taskbar_config(paths, &cfg, false)
         .map(|_| {
             crate::window::mark_page_dirty("time");
+            crate::window::mark_page_dirty("workspaces");
         })
         .map_err(|err| err.to_string())
 }

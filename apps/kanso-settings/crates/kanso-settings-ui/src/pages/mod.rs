@@ -10,6 +10,7 @@ pub mod time_section;
 pub mod updates;
 pub mod utility;
 pub mod wallpaper;
+pub mod workspaces;
 
 use gtk::cairo;
 use gtk::gdk;

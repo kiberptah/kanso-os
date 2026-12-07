@@ -13,3 +13,4 @@ pub mod time;
 pub mod tools;
 pub mod typography;
 pub mod updates;
+pub mod workspaces;

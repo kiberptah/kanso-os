@@ -176,6 +176,8 @@ pub fn parse_page_target(raw: &str) -> (String, Option<String>) {
                 "time".to_string()
             }
             "languages" | "locale" | "region" | "language-region" => "language".to_string(),
+            "workspace" | "workspaces" | "virtual-desktops" | "desktops" | "expo" | "vswitch"
+            | "vswipe" => "workspaces".to_string(),
             other => other.to_string(),
         };
         let anchor = anchor_part.trim();
@@ -195,6 +197,11 @@ pub fn parse_page_target(raw: &str) -> (String, Option<String>) {
         "keyboard-layouts" | "input-sources" | "layout-shortcut" => {
             ("language".to_string(), Some("keyboard".to_string()))
         }
+        "workspace" | "workspaces" | "virtual-desktops" | "desktops" | "vswitch" => {
+            ("workspaces".to_string(), None)
+        }
+        "expo" => ("workspaces".to_string(), Some("overview".to_string())),
+        "vswipe" => ("workspaces".to_string(), Some("gestures".to_string())),
         _ => (trimmed, None),
     }
 }
@@ -721,6 +728,26 @@ mod tests {
         assert_eq!(
             parse_page_target("appearance"),
             ("appearance".to_string(), None)
+        );
+        assert_eq!(
+            parse_page_target("workspaces"),
+            ("workspaces".to_string(), None)
+        );
+        assert_eq!(
+            parse_page_target("virtual-desktops"),
+            ("workspaces".to_string(), None)
+        );
+        assert_eq!(
+            parse_page_target("expo"),
+            ("workspaces".to_string(), Some("overview".to_string()))
+        );
+        assert_eq!(
+            parse_page_target("vswipe"),
+            ("workspaces".to_string(), Some("gestures".to_string()))
+        );
+        assert_eq!(
+            parse_page_target("workspace#navigation"),
+            ("workspaces".to_string(), Some("navigation".to_string()))
         );
     }
 }

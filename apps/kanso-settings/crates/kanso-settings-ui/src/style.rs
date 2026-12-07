@@ -739,6 +739,19 @@ button.kanso-record-btn.kanso-recording {
     padding: 6px 12px;
     font-weight: 600;
 }
+
+.kanso-ws-index-badge {
+    background-color: @kanso_hover;
+    color: @kanso_fg_muted;
+    border: 1px solid @kanso_border;
+    border-radius: 6px;
+    padding: 3px 6px;
+    min-width: 28px;
+}
+
+.kanso-ws-shortcut-row {
+    padding: 2px 0;
+}
 "#;
 
 pub fn create_provider(paths: &KansoPaths) -> CssProvider {

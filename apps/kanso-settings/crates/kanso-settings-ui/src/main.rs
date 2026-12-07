@@ -37,6 +37,10 @@ use kanso_settings_core::time::{
     snapshot_for_timezone, sync_system_time_now, ManualDateTime,
 };
 use kanso_settings_core::updates::run_update_check;
+use kanso_settings_core::workspaces::{
+    apply_workspaces_config, load_workspaces_config, query_live_workspace_state,
+    WorkspaceOsdPosition, WorkspaceWraparound, MAX_GRID_AXIS, MIN_GRID_AXIS,
+};
 use std::env;
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -366,6 +370,93 @@ enum Commands {
         local_rtc: Option<bool>,
     },
 
+    /// Headless Wayfire workspace layout, switching, Expo overview, vswipe, and indicator configuration
+    Workspaces {
+        /// Plan mutations without modifying wayfire.ini
+        #[arg(long)]
+        dry_run: bool,
+
+        /// Print current workspace grid layout, switching, overview, and gesture settings
+        #[arg(long)]
+        list: bool,
+
+        /// Emit machine-readable JSON output (with --list)
+        #[arg(long)]
+        json: bool,
+
+        /// Override horizontal workspace count (core.vwidth, 1 to 10)
+        #[arg(long)]
+        columns: Option<i32>,
+
+        /// Override vertical workspace count (core.vheight, 1 to 10)
+        #[arg(long)]
+        rows: Option<i32>,
+
+        /// Override wraparound mode (false/off, true/grid, on_end/continuous)
+        #[arg(long)]
+        wraparound: Option<String>,
+
+        /// Override workspace switch animation duration in milliseconds (0 to 1000)
+        #[arg(long)]
+        switch_duration: Option<i32>,
+
+        /// Override gap between workspaces during switch slide in pixels (0 to 100)
+        #[arg(long)]
+        switch_gap: Option<i32>,
+
+        /// Enable or disable switching workspace when dragging a window to the screen edge
+        #[arg(long)]
+        edge_drag: Option<bool>,
+
+        /// Override drag-window-to-edge hold delay in milliseconds (0 to 1500)
+        #[arg(long)]
+        edge_delay: Option<i32>,
+
+        /// Override Expo overview zoom animation duration in milliseconds (0 to 1000)
+        #[arg(long)]
+        expo_duration: Option<i32>,
+
+        /// Override Expo tile spacing in pixels (0 to 60)
+        #[arg(long)]
+        expo_offset: Option<i32>,
+
+        /// Override Expo inactive workspace brightness (0.0 to 1.0)
+        #[arg(long)]
+        expo_brightness: Option<f64>,
+
+        /// Enable or disable keyboard navigation inside Expo overview (true or false)
+        #[arg(long)]
+        expo_keyboard: Option<bool>,
+
+        /// Enable or disable multi-finger touchpad workspace swipe plugin (vswipe)
+        #[arg(long)]
+        vswipe: Option<bool>,
+
+        /// Override touchpad swipe finger count (3 or 4)
+        #[arg(long)]
+        vswipe_fingers: Option<i32>,
+
+        /// Enable or disable smooth 1:1 touchpad swipe transition (true or false)
+        #[arg(long)]
+        vswipe_smooth: Option<bool>,
+
+        /// Enable or disable diagonal / multi-workspace free swipe movement (true or false)
+        #[arg(long)]
+        vswipe_free: Option<bool>,
+
+        /// Enable or disable on-screen workspace name indicator on switch (workspace-names plugin)
+        #[arg(long)]
+        osd: Option<bool>,
+
+        /// Override workspace indicator screen position (top_left, top_center, center, bottom_center, ...)
+        #[arg(long)]
+        osd_position: Option<String>,
+
+        /// Override workspace indicator display duration in milliseconds (100 to 3000)
+        #[arg(long)]
+        osd_duration: Option<i32>,
+    },
+
     /// Event-driven Wayfire IPC daemon keeping the focused window at 100% and dimming unfocused windows
     WatchOpacity,
 }
@@ -557,6 +648,52 @@ fn main() -> ExitCode {
                 sync_now,
                 set_time,
                 local_rtc,
+            ),
+            Commands::Workspaces {
+                dry_run,
+                list,
+                json,
+                columns,
+                rows,
+                wraparound,
+                switch_duration,
+                switch_gap,
+                edge_drag,
+                edge_delay,
+                expo_duration,
+                expo_offset,
+                expo_brightness,
+                expo_keyboard,
+                vswipe,
+                vswipe_fingers,
+                vswipe_smooth,
+                vswipe_free,
+                osd,
+                osd_position,
+                osd_duration,
+            } => run_workspaces_cli(
+                &paths,
+                dry_run,
+                list,
+                json,
+                columns,
+                rows,
+                wraparound,
+                switch_duration,
+                switch_gap,
+                edge_drag,
+                edge_delay,
+                expo_duration,
+                expo_offset,
+                expo_brightness,
+                expo_keyboard,
+                vswipe,
+                vswipe_fingers,
+                vswipe_smooth,
+                vswipe_free,
+                osd,
+                osd_position,
+                osd_duration,
             ),
             Commands::WatchOpacity => match run_opacity_watcher(&paths) {
                 Ok(()) => ExitCode::SUCCESS,
@@ -1621,4 +1758,225 @@ fn run_time_cli(
         if dry_run { "dry-run" } else { "applied" }
     );
     ExitCode::SUCCESS
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_workspaces_cli(
+    paths: &KansoPaths,
+    dry_run: bool,
+    list: bool,
+    json: bool,
+    columns: Option<i32>,
+    rows: Option<i32>,
+    wraparound: Option<String>,
+    switch_duration: Option<i32>,
+    switch_gap: Option<i32>,
+    edge_drag: Option<bool>,
+    edge_delay: Option<i32>,
+    expo_duration: Option<i32>,
+    expo_offset: Option<i32>,
+    expo_brightness: Option<f64>,
+    expo_keyboard: Option<bool>,
+    vswipe: Option<bool>,
+    vswipe_fingers: Option<i32>,
+    vswipe_smooth: Option<bool>,
+    vswipe_free: Option<bool>,
+    osd: Option<bool>,
+    osd_position: Option<String>,
+    osd_duration: Option<i32>,
+) -> ExitCode {
+    let mut cfg = load_workspaces_config(paths);
+    let mut mutated = false;
+
+    if let Some(c) = columns {
+        cfg.vwidth = c.clamp(MIN_GRID_AXIS, MAX_GRID_AXIS);
+        mutated = true;
+    }
+    if let Some(r) = rows {
+        cfg.vheight = r.clamp(MIN_GRID_AXIS, MAX_GRID_AXIS);
+        mutated = true;
+    }
+    if let Some(w_raw) = wraparound {
+        let Some(parsed) = WorkspaceWraparound::parse(&w_raw) else {
+            eprintln!("error: invalid --wraparound '{w_raw}' (expected false/off, true/grid, or on_end/continuous)");
+            return ExitCode::from(2);
+        };
+        cfg.wraparound = parsed;
+        mutated = true;
+    }
+    if let Some(ms) = switch_duration {
+        cfg.switch_duration_ms = ms.clamp(0, 1000);
+        mutated = true;
+    }
+    if let Some(px) = switch_gap {
+        cfg.switch_gap_px = px.clamp(0, 100);
+        mutated = true;
+    }
+    if let Some(en) = edge_drag {
+        cfg.edge_drag_switch = en;
+        mutated = true;
+    }
+    if let Some(ms) = edge_delay {
+        cfg.edge_drag_delay_ms = ms.clamp(0, 1500);
+        mutated = true;
+    }
+    if let Some(ms) = expo_duration {
+        cfg.expo_duration_ms = ms.clamp(0, 1000);
+        mutated = true;
+    }
+    if let Some(px) = expo_offset {
+        cfg.expo_offset_px = px.clamp(0, 60);
+        mutated = true;
+    }
+    if let Some(b) = expo_brightness {
+        cfg.expo_inactive_brightness = (b.clamp(0.0, 1.0) * 100.0).round() / 100.0;
+        mutated = true;
+    }
+    if let Some(kb) = expo_keyboard {
+        cfg.expo_keyboard_interaction = kb;
+        mutated = true;
+    }
+    if let Some(en) = vswipe {
+        cfg.vswipe_enabled = en;
+        mutated = true;
+    }
+    if let Some(f) = vswipe_fingers {
+        if f != 3 && f != 4 {
+            eprintln!("error: invalid --vswipe-fingers '{f}' (expected 3 or 4)");
+            return ExitCode::from(2);
+        }
+        cfg.vswipe_fingers = f;
+        mutated = true;
+    }
+    if let Some(en) = vswipe_smooth {
+        cfg.vswipe_smooth_transition = en;
+        mutated = true;
+    }
+    if let Some(en) = vswipe_free {
+        cfg.vswipe_free_movement = en;
+        mutated = true;
+    }
+    if let Some(en) = osd {
+        cfg.osd_enabled = en;
+        mutated = true;
+    }
+    if let Some(pos_raw) = osd_position {
+        let Some(parsed) = WorkspaceOsdPosition::parse(&pos_raw) else {
+            eprintln!("error: invalid --osd-position '{pos_raw}' (expected top_left, top_center, top_right, center_left, center, center_right, bottom_left, bottom_center, or bottom_right)");
+            return ExitCode::from(2);
+        };
+        cfg.osd_position = parsed;
+        mutated = true;
+    }
+    if let Some(ms) = osd_duration {
+        cfg.osd_display_duration_ms = ms.clamp(100, 3000);
+        mutated = true;
+    }
+
+    if list && !mutated && !dry_run {
+        let live = if paths.is_live_home() {
+            query_live_workspace_state()
+        } else {
+            None
+        };
+        if json {
+            let payload = serde_json::json!({
+                "config": cfg,
+                "layout_mode": cfg.layout_mode(),
+                "total_workspaces": cfg.total_workspaces(),
+                "live": live.as_ref().map(|l| serde_json::json!({
+                    "output_id": l.output_id,
+                    "output_name": l.output_name,
+                    "active_x": l.active_x,
+                    "active_y": l.active_y,
+                    "grid_width": l.grid_width,
+                    "grid_height": l.grid_height,
+                })),
+            });
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&payload).unwrap_or_else(|_| "{}".to_string())
+            );
+        } else {
+            println!("Layout:            {}", cfg.layout_summary());
+            println!("Grid Size:         {} x {}", cfg.vwidth, cfg.vheight);
+            println!("Wraparound:        {}", cfg.wraparound.label());
+            println!(
+                "Switch Animation:  {}ms (gap {}px)",
+                cfg.switch_duration_ms, cfg.switch_gap_px
+            );
+            println!(
+                "Edge Drag Switch:  {}",
+                if cfg.edge_drag_switch {
+                    format!("on ({}ms hold)", cfg.edge_drag_delay_ms)
+                } else {
+                    "off".to_string()
+                }
+            );
+            println!(
+                "Expo Overview:     {}ms zoom, {}px spacing, {:.0}% inactive brightness, keyboard={}",
+                cfg.expo_duration_ms,
+                cfg.expo_offset_px,
+                cfg.expo_inactive_brightness * 100.0,
+                cfg.expo_keyboard_interaction
+            );
+            println!(
+                "Touchpad Swipe:    {} ({} fingers, smooth={}, free={})",
+                if cfg.vswipe_enabled { "on" } else { "off" },
+                cfg.vswipe_fingers,
+                cfg.vswipe_smooth_transition,
+                cfg.vswipe_free_movement
+            );
+            println!(
+                "Switch Indicator:  {} ({}, {}ms)",
+                if cfg.osd_enabled { "on" } else { "off" },
+                cfg.osd_position.label(),
+                cfg.osd_display_duration_ms
+            );
+            if let Some(l) = live {
+                let idx = (l.active_y * l.grid_width + l.active_x + 1).max(1);
+                println!(
+                    "Live Active:       {} — Workspace {} ({}, {}) on {}×{}",
+                    l.output_name, idx, l.active_x, l.active_y, l.grid_width, l.grid_height
+                );
+            }
+            println!("[PASS] kanso-settings workspaces list");
+        }
+        return ExitCode::SUCCESS;
+    }
+
+    if !mutated && !dry_run {
+        eprintln!("kanso-settings workspaces: pass --list, --dry-run, or mutation flags (--columns, --rows, --wraparound, --vswipe, --osd, ...), or run `kanso-settings --page workspaces` for GUI.");
+        return ExitCode::from(2);
+    }
+
+    match apply_workspaces_config(paths, &cfg, dry_run) {
+        Ok(actions) => {
+            notify_daemon_reload_if_live(paths, dry_run);
+            for line in actions {
+                println!("{line}");
+            }
+            println!(
+                "[PASS] kanso-settings workspaces {} (grid={}x{}, wraparound={}, switch={}ms, edge_drag={}, expo={}ms, vswipe={}, osd={})",
+                if dry_run { "dry-run" } else { "applied" },
+                cfg.vwidth,
+                cfg.vheight,
+                cfg.wraparound.as_wayfire_str(),
+                cfg.switch_duration_ms,
+                if cfg.edge_drag_switch {
+                    format!("{}ms", cfg.edge_drag_delay_ms)
+                } else {
+                    "off".to_string()
+                },
+                cfg.expo_duration_ms,
+                cfg.vswipe_enabled,
+                cfg.osd_enabled
+            );
+            ExitCode::SUCCESS
+        }
+        Err(err) => {
+            eprintln!("error applying workspaces config: {err}");
+            ExitCode::FAILURE
+        }
+    }
 }
