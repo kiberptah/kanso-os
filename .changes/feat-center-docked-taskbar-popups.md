@@ -1,0 +1,1 @@
+Center docked taskbar context menus and app window previews on their anchor icon/widget (or click point on empty taskbar space) along the taskbar axis across all four screen edges, offsetting automatically when centering would push the popup past the screen edge.

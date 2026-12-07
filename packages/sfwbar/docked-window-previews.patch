@@ -142,7 +142,65 @@
  }
  
  static void winpreview_get_thumb_size ( GtkWidget *thumb,
-@@ -1957,6 +2044,17 @@
+@@ -1845,7 +1932,7 @@
+   GtkRequisition pop_req = {0, 0};
+   gint bar_w, bar_h, bar_x = 0, bar_y = 0;
+   gint bar_m_top = 0, bar_m_bot = 0, bar_m_left = 0, bar_m_right = 0;
+-  gint ax = 0, ay = 0, btn_x, btn_y, pop_w, pop_h;
++  gint ax = 0, ay = 0, btn_x, btn_y, btn_w, btn_h, pop_w, pop_h;
+   gboolean a_left = FALSE, a_right = FALSE, a_top = FALSE, a_bot = FALSE;
+ 
+   bar_win = gtk_widget_get_ancestor(anchor, GTK_TYPE_WINDOW);
+@@ -1900,6 +1987,8 @@
+   gtk_widget_translate_coordinates(anchor, bar_win, 0, 0, &ax, &ay);
+   btn_x = bar_x + ax;
+   btn_y = bar_y + ay;
++  btn_w = MAX(1, gtk_widget_get_allocated_width(anchor));
++  btn_h = MAX(1, gtk_widget_get_allocated_height(anchor));
+ 
+   gtk_widget_get_preferred_size(preview_box, NULL, &pop_req);
+   pop_w = pop_req.width + 2;
+@@ -1920,7 +2009,8 @@
+   switch(preview_dir)
+   {
+     case GTK_POS_TOP:
+-      preview_base_margin = CLAMP(btn_x, 4, MAX(4, mon_geo.width - pop_w - 4));
++      preview_base_margin = CLAMP(btn_x + (btn_w - pop_w) / 2,
++          0, MAX(0, mon_geo.width - pop_w));
+       gtk_layer_set_anchor(GTK_WINDOW(preview_win), GTK_LAYER_SHELL_EDGE_LEFT, TRUE);
+       gtk_layer_set_anchor(GTK_WINDOW(preview_win), GTK_LAYER_SHELL_EDGE_TOP, TRUE);
+       gtk_layer_set_margin(GTK_WINDOW(preview_win), GTK_LAYER_SHELL_EDGE_TOP,
+@@ -1929,7 +2019,8 @@
+           preview_base_margin);
+       break;
+     case GTK_POS_LEFT:
+-      preview_base_margin = CLAMP(btn_y, 4, MAX(4, mon_geo.height - pop_h - 4));
++      preview_base_margin = CLAMP(btn_y + (btn_h - pop_h) / 2,
++          0, MAX(0, mon_geo.height - pop_h));
+       gtk_layer_set_anchor(GTK_WINDOW(preview_win), GTK_LAYER_SHELL_EDGE_LEFT, TRUE);
+       gtk_layer_set_anchor(GTK_WINDOW(preview_win), GTK_LAYER_SHELL_EDGE_TOP, TRUE);
+       gtk_layer_set_margin(GTK_WINDOW(preview_win), GTK_LAYER_SHELL_EDGE_LEFT,
+@@ -1938,7 +2029,8 @@
+           preview_base_margin);
+       break;
+     case GTK_POS_RIGHT:
+-      preview_base_margin = CLAMP(btn_y, 4, MAX(4, mon_geo.height - pop_h - 4));
++      preview_base_margin = CLAMP(btn_y + (btn_h - pop_h) / 2,
++          0, MAX(0, mon_geo.height - pop_h));
+       gtk_layer_set_anchor(GTK_WINDOW(preview_win), GTK_LAYER_SHELL_EDGE_RIGHT, TRUE);
+       gtk_layer_set_anchor(GTK_WINDOW(preview_win), GTK_LAYER_SHELL_EDGE_TOP, TRUE);
+       gtk_layer_set_margin(GTK_WINDOW(preview_win), GTK_LAYER_SHELL_EDGE_RIGHT,
+@@ -1947,7 +2039,8 @@
+           preview_base_margin);
+       break;
+     default:
+-      preview_base_margin = CLAMP(btn_x, 4, MAX(4, mon_geo.width - pop_w - 4));
++      preview_base_margin = CLAMP(btn_x + (btn_w - pop_w) / 2,
++          0, MAX(0, mon_geo.width - pop_w));
+       gtk_layer_set_anchor(GTK_WINDOW(preview_win), GTK_LAYER_SHELL_EDGE_LEFT, TRUE);
+       gtk_layer_set_anchor(GTK_WINDOW(preview_win), GTK_LAYER_SHELL_EDGE_BOTTOM, TRUE);
+       gtk_layer_set_margin(GTK_WINDOW(preview_win), GTK_LAYER_SHELL_EDGE_BOTTOM,
+@@ -1957,6 +2050,17 @@
        break;
    }
  
@@ -160,7 +218,7 @@
    window_ref(bar_win, preview_win);
  }
  
-@@ -2017,9 +2115,15 @@
+@@ -2017,9 +2121,15 @@
      winpreview_position_layer(anchor);
      css_widget_cascade(preview_win, NULL);
      gtk_widget_show(preview_win);

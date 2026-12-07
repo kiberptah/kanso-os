@@ -110,6 +110,8 @@ class AcrylicContextMenuTests(unittest.TestCase):
             "winpreview_clear_bar_gap",
             "bar_set_outline_gap",
             "bar_clear_outline_gap",
+            "(btn_w - pop_w) / 2",
+            "(btn_h - pop_h) / 2",
         ):
             self.assertIn(symbol, preview_patch)
 
@@ -125,6 +127,10 @@ class AcrylicContextMenuTests(unittest.TestCase):
             "bar_draw",
             "kanso-outline-managed",
             "bar-docked-popup",
+            "GDK_GRAVITY_SOUTH",
+            "GDK_GRAVITY_EAST",
+            "GDK_GRAVITY_WEST",
+            "GDK_GRAVITY_NORTH",
         ):
             self.assertIn(symbol, patch)
 

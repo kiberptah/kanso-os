@@ -437,8 +437,8 @@ diff --git a/src/gui/bar.c b/src/gui/bar.c
 +      rect->y = bar_h - 1;
 +      rect->width = CLAMP(aw, 1, bar_w - rect->x);
 +      rect->height = 1;
-+      *wanchor = GDK_GRAVITY_SOUTH_WEST;
-+      *manchor = GDK_GRAVITY_NORTH_WEST;
++      *wanchor = GDK_GRAVITY_SOUTH;
++      *manchor = GDK_GRAVITY_NORTH;
 +      *hints = GDK_ANCHOR_SLIDE_X | GDK_ANCHOR_RESIZE;
 +      break;
 +    case GTK_POS_LEFT:
@@ -446,8 +446,8 @@ diff --git a/src/gui/bar.c b/src/gui/bar.c
 +      rect->y = CLAMP(ay, 0, bar_h - 1);
 +      rect->width = 1;
 +      rect->height = CLAMP(ah, 1, bar_h - rect->y);
-+      *wanchor = GDK_GRAVITY_NORTH_EAST;
-+      *manchor = GDK_GRAVITY_NORTH_WEST;
++      *wanchor = GDK_GRAVITY_EAST;
++      *manchor = GDK_GRAVITY_WEST;
 +      *hints = GDK_ANCHOR_SLIDE_Y | GDK_ANCHOR_RESIZE;
 +      break;
 +    case GTK_POS_RIGHT:
@@ -455,8 +455,8 @@ diff --git a/src/gui/bar.c b/src/gui/bar.c
 +      rect->y = CLAMP(ay, 0, bar_h - 1);
 +      rect->width = 1;
 +      rect->height = CLAMP(ah, 1, bar_h - rect->y);
-+      *wanchor = GDK_GRAVITY_NORTH_WEST;
-+      *manchor = GDK_GRAVITY_NORTH_EAST;
++      *wanchor = GDK_GRAVITY_WEST;
++      *manchor = GDK_GRAVITY_EAST;
 +      *hints = GDK_ANCHOR_SLIDE_Y | GDK_ANCHOR_RESIZE;
 +      break;
 +    default: /* GTK_POS_BOTTOM */
@@ -464,8 +464,8 @@ diff --git a/src/gui/bar.c b/src/gui/bar.c
 +      rect->y = 0;
 +      rect->width = CLAMP(aw, 1, bar_w - rect->x);
 +      rect->height = 1;
-+      *wanchor = GDK_GRAVITY_NORTH_WEST;
-+      *manchor = GDK_GRAVITY_SOUTH_WEST;
++      *wanchor = GDK_GRAVITY_NORTH;
++      *manchor = GDK_GRAVITY_SOUTH;
 +      *hints = GDK_ANCHOR_SLIDE_X | GDK_ANCHOR_RESIZE;
 +      break;
 +  }
