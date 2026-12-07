@@ -991,11 +991,13 @@ pub fn render_sfwbar_config(cfg: &TaskbarConfig) -> String {
         out.push_str("    style = \"tray\"\n");
         if vertical {
             out.push_str("    cols = 1\n");
+            out.push_str("    sort = false\n");
             out.push_str(
                 "    css = \"* { -GtkWidget-direction: bottom; -GtkWidget-vexpand: false; }\"\n",
             );
         } else {
             out.push_str("    rows = 1\n");
+            out.push_str("    sort = false\n");
             out.push_str("    css = \"* { -GtkWidget-direction: right; }\"\n");
         }
         out.push_str("  }\n");
@@ -2228,5 +2230,19 @@ mod tests {
         let css_only = "#Api2\nbar {\n  edge = \"right\"\n}\n#CSS\nlabel#clock {\n  -GtkWidget-fit-size: true;\n  -GtkWidget-fit-size-split: 1;\n}\n";
         let parsed_css_only = parse_sfwbar_config(css_only, "Google Sans");
         assert!(parsed_css_only.clock_fit_independent);
+    }
+
+    #[test]
+    fn tray_emits_sort_false_for_drag_reorder_horizontal_and_vertical() {
+        let horiz = render_sfwbar_config(&TaskbarConfig::default());
+        assert!(horiz.contains("  tray {\n    style = \"tray\"\n    rows = 1\n    sort = false\n"));
+
+        let vert_cfg = TaskbarConfig {
+            edge: TaskbarEdge::Right,
+            ..TaskbarConfig::default()
+        };
+        let vert = render_sfwbar_config(&vert_cfg);
+        assert!(vert.contains("  tray {\n    style = \"tray\"\n    cols = 1\n    sort = false\n"));
+        assert_eq!(parse_sfwbar_config(&vert, "Google Sans"), vert_cfg);
     }
 }

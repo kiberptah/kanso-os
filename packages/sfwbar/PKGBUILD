@@ -55,12 +55,16 @@
 #     in wayfire-workspaces companion, harden xkbmap short-code resolution,
 #     add Kanso-styled layout switcher & Language Settings context menu, and
 #     enable hover/active pill highlights on label#language
+#   - tray-dnd.patch: enable spring-animated live drag-reordering for all tray
+#     icons (SNI items, sound mixer button, and keyboard layout indicator) with
+#     persistent ~/.config/sfwbar/tray-order.conf and multi-monitor mirror sync,
+#     while keeping calendar/clock, notifications, and show desktop fixed
 # Note: Rework/drop window-previews.patch (and taskbar-dnd.patch) if upstream sfwbar
 # implements native live hover previews / Wayland live drag-reordering.
 
 pkgname=sfwbar
 pkgver=1.0_beta17
-pkgrel=1.50
+pkgrel=1.51
 pkgdesc='S* Floating Window taskBar with Kanso OS live drag-reorder, hover window previews, and pinned apps'
 arch=('x86_64')
 url='https://github.com/LBCrion/sfwbar'
@@ -111,6 +115,7 @@ source=(
   'bar-launcher-overlay.patch'
   'bar-widget-highlights.patch'
   'wayfire-keyboard-layout.patch'
+  'tray-dnd.patch'
 )
 sha256sums=(
   'a4915bc7dd0873c45d0d6b01b070e39a91fd16cfadf730d6a9e48db68a8cd09e'
@@ -133,6 +138,7 @@ sha256sums=(
   '9c50a016884e0a42a1ad66004c89fae0280dc2df87cab8d3fd3afaf48485c418'
   '17270fc3e4aa19d27570362de391b5f4d9845b9ac33697e50f93997ea585ac04'
   'c29c3206d90f03d18b6fface02aa78544b0d7f07014c059d8d0aa5d73ef3498e'
+  'dcec86fca9d29af92d1c4c609c7b601d522b5f22bf0e9419499b4c233608e7fe'
 )
 
 prepare() {
@@ -157,6 +163,7 @@ prepare() {
   patch -Np1 -i "${srcdir}/bar-launcher-overlay.patch"
   patch -Np1 -i "${srcdir}/bar-widget-highlights.patch"
   patch -Np1 -i "${srcdir}/wayfire-keyboard-layout.patch"
+  patch -Np1 -i "${srcdir}/tray-dnd.patch"
 }
 
 build() {

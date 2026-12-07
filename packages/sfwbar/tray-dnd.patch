@@ -1,0 +1,1594 @@
+diff -ruN a/meson.build b/meson.build
+--- a/meson.build	2026-12-07 19:49:52.961219086 +0300
++++ b/meson.build	2026-12-07 20:02:55.146507892 +0300
+@@ -124,6 +124,8 @@
+     'src/gui/toplevel.c',
+     'src/gui/tray.c',
+     'src/gui/trayitem.c',
++    'src/gui/trayorder.c',
++    'src/gui/traywidgetitem.c',
+     'src/gui/winpreview.c',
+     'src/gui/winpreview-gl.c',
+     'src/config/base.c',
+diff -ruN a/src/gui/bar.c b/src/gui/bar.c
+--- a/src/gui/bar.c	2026-12-07 19:49:52.970183337 +0300
++++ b/src/gui/bar.c	2026-12-07 20:02:55.134507975 +0300
+@@ -24,6 +24,8 @@
+ #include "gui/label.h"
+ #include "gui/popup.h"
+ #include "gui/taskbarshell.h"
++#include "gui/tray.h"
++#include "gui/traywidgetitem.h"
+ #include "gui/winpreview.h"
+ #include "util/string.h"
+ 
+@@ -669,6 +671,12 @@
+       GtkWidget *child = base_widget_get_child(w);
+       if(child && g_strcmp0(gtk_widget_get_name(child), name) == 0)
+         return TRUE;
++      if(child && IS_BASE_WIDGET(child))
++      {
++        GtkWidget *leaf = base_widget_get_child(child);
++        if(leaf && g_strcmp0(gtk_widget_get_name(leaf), name) == 0)
++          return TRUE;
++      }
+     }
+     w = gtk_widget_get_parent(w);
+   }
+@@ -2794,3 +2802,168 @@
+   g_object_set(G_OBJECT(setts), "gtk-icon-theme-name", new_theme, NULL);
+   g_free(new_theme);
+ }
++
++typedef struct {
++  GtkWidget *widget;
++  gchar *key;
++  gint config_index;
++} BarTrayCandidate;
++
++static void bar_tray_candidate_free ( BarTrayCandidate *c )
++{
++  if(!c)
++    return;
++  g_free(c->key);
++  g_free(c);
++}
++
++static gchar *bar_tray_widget_key ( GtkWidget *w )
++{
++  GtkWidget *inner;
++  const gchar *id, *name, *val;
++
++  if(!w || !IS_BASE_WIDGET(w) || IS_GRID(w) || IS_FLOW_GRID(w))
++    return NULL;
++
++  id = base_widget_get_id(w);
++  inner = base_widget_get_child(w);
++  name = inner ? gtk_widget_get_name(inner) : NULL;
++
++  /* Explicitly keep Start button, Calendar/Clock, Notifications, and
++   * Show Desktop fixed outside the reorderable tray flow grid. */
++  if(!g_strcmp0(name, "start_btn") || !g_strcmp0(id, "start_btn"))
++    return NULL;
++  if(!g_strcmp0(name, "clock") || !g_strcmp0(id, "clock"))
++    return NULL;
++  if(!g_strcmp0(name, "showdesktop") || !g_strcmp0(id, "showdesktop"))
++    return NULL;
++  if(inner && bar_is_notifications_btn(inner))
++    return NULL;
++
++  if(inner && bar_is_audio_btn(inner))
++    return g_strdup("widget:audio");
++
++  if((id && !g_strcmp0(id, "language")) ||
++      (name && !g_strcmp0(name, "language")))
++    return g_strdup("widget:language");
++
++  if(inner && GTK_IS_BUTTON(inner) && !g_strcmp0(name, "tray_btn"))
++  {
++    val = base_widget_get_value(w);
++    if(val && *val)
++      return g_strdup_printf("widget:tray_btn:%s", val);
++    if(id && *id)
++      return g_strdup_printf("widget:tray_btn:%s", id);
++    return g_strdup("widget:tray_btn");
++  }
++
++  return NULL;
++}
++
++static void bar_adopt_tray_grid ( GtkWidget *bar, GtkWidget *grid )
++{
++  GList *children, *iter, *candidates = NULL;
++  GtkWidget *tray = NULL;
++  gint cfg_idx = 0;
++
++  if(!bar || !grid || !IS_GRID(grid))
++    return;
++
++  children = grid_get_children(grid);
++  for(iter = children; iter; iter = g_list_next(iter))
++  {
++    GtkWidget *w = iter->data;
++    gchar *key;
++
++    if(!tray && IS_TRAY(w))
++    {
++      tray = w;
++      continue;
++    }
++
++    if( (key = bar_tray_widget_key(w)) )
++    {
++      BarTrayCandidate *c = g_new0(BarTrayCandidate, 1);
++      c->widget = w;
++      c->key = key;
++      c->config_index = cfg_idx++;
++      candidates = g_list_append(candidates, c);
++    }
++  }
++  g_list_free(children);
++
++  if(!tray && g_list_length(candidates) >= 2)
++  {
++    BarTrayCandidate *first = candidates->data;
++    gint dir = bar_get_edge(bar);
++    gboolean vertical = (dir == GTK_POS_LEFT || dir == GTK_POS_RIGHT);
++
++    tray = tray_new();
++    g_object_ref_sink(tray);
++    tray_set_sni_enabled(tray, FALSE);
++    g_object_set(G_OBJECT(tray), "style", parser_string_build("tray"), NULL);
++    if(vertical)
++      g_object_set(G_OBJECT(tray), "cols", 1, "css",
++          "* { -GtkWidget-direction: bottom; -GtkWidget-vexpand: false; }",
++          NULL);
++    else
++      g_object_set(G_OBJECT(tray), "rows", 1, "css",
++          "* { -GtkWidget-direction: right; }", NULL);
++
++    g_object_ref(first->widget);
++    grid_replace_child(grid, first->widget, tray);
++    g_object_unref(tray);
++
++    tray_adopt_widget(tray, first->widget, first->key, first->config_index);
++    g_object_unref(first->widget);
++
++    for(iter = g_list_next(candidates); iter; iter = g_list_next(iter))
++    {
++      BarTrayCandidate *c = iter->data;
++      GtkWidget *p;
++
++      g_object_ref(c->widget);
++      grid_detach(c->widget, grid);
++      if( (p = gtk_widget_get_parent(c->widget)) )
++        gtk_container_remove(GTK_CONTAINER(p), c->widget);
++      tray_adopt_widget(tray, c->widget, c->key, c->config_index);
++      g_object_unref(c->widget);
++    }
++  }
++  else if(tray && candidates)
++  {
++    for(iter = candidates; iter; iter = g_list_next(iter))
++    {
++      BarTrayCandidate *c = iter->data;
++      GtkWidget *p;
++
++      g_object_ref(c->widget);
++      grid_detach(c->widget, grid);
++      if( (p = gtk_widget_get_parent(c->widget)) )
++        gtk_container_remove(GTK_CONTAINER(p), c->widget);
++      tray_adopt_widget(tray, c->widget, c->key, c->config_index);
++      g_object_unref(c->widget);
++    }
++  }
++
++  if(tray)
++  {
++    tray_apply_order(tray);
++    flow_grid_update(tray);
++  }
++
++  g_list_free_full(candidates, (GDestroyNotify)bar_tray_candidate_free);
++}
++
++void bar_adopt_tray_widgets ( GtkWidget *self )
++{
++  BarPrivate *priv;
++
++  if(!self || !IS_BAR(self))
++    return;
++  priv = bar_get_instance_private(BAR(self));
++
++  bar_adopt_tray_grid(self, priv->start);
++  bar_adopt_tray_grid(self, priv->center);
++  bar_adopt_tray_grid(self, priv->end);
++}
+diff -ruN a/src/gui/bar.h b/src/gui/bar.h
+--- a/src/gui/bar.h	2026-12-07 19:49:52.967316646 +0300
++++ b/src/gui/bar.h	2026-12-07 20:02:55.128508016 +0300
+@@ -133,5 +133,6 @@
+ gint bar_get_edge ( GtkWidget *self );
+ gboolean bar_is_busy ( GtkWidget *self );
+ guint64 bar_get_geometry_gen ( GtkWidget *self );
++void bar_adopt_tray_widgets ( GtkWidget *self );
+ 
+ #endif
+diff -ruN a/src/gui/bartooltip.c b/src/gui/bartooltip.c
+--- a/src/gui/bartooltip.c	2026-12-07 19:49:52.967608424 +0300
++++ b/src/gui/bartooltip.c	2026-12-07 20:01:00.345298589 +0300
+@@ -13,6 +13,7 @@
+ #include "gui/bartooltip.h"
+ #include "gui/basewidget.h"
+ #include "gui/css.h"
++#include "gui/flowgrid.h"
+ 
+ #define BARTOOLTIP_GAP_PX 6
+ #define BARTOOLTIP_EDGE_PAD_PX 6
+@@ -154,6 +155,16 @@
+     bartooltip_hide();
+ }
+ 
++static gboolean bartooltip_ancestor_dragging ( GtkWidget *w )
++{
++  GtkWidget *cur;
++
++  for(cur = w; cur; cur = gtk_widget_get_parent(cur))
++    if(IS_FLOW_GRID(cur) && flow_grid_is_dragging(cur))
++      return TRUE;
++  return FALSE;
++}
++
+ static gboolean bartooltip_widget_has_open_window ( GtkWidget *w )
+ {
+   GtkWidget *child;
+@@ -570,6 +581,7 @@
+       !gtk_widget_is_sensitive(current_source) ||
+       !gtk_layer_is_layer_window(GTK_WINDOW(current_bar)) ||
+       gtk_grab_get_current() || bar_is_busy(current_bar) ||
++      bartooltip_ancestor_dragging(current_anchor) ||
+       bartooltip_widget_has_open_window(current_source) ||
+       bartooltip_widget_has_open_window(current_anchor))
+   {
+@@ -599,7 +611,8 @@
+     return;
+   }
+ 
+-  if(gtk_grab_get_current() || bar_is_busy(bar_win))
++  if(gtk_grab_get_current() || bar_is_busy(bar_win) ||
++      bartooltip_ancestor_dragging(source))
+   {
+     bartooltip_hide();
+     return;
+@@ -665,6 +678,11 @@
+   (void)data;
+   if(!ev || gtk_get_event_widget((GdkEvent *)ev) != widget)
+     return FALSE;
++  if((ev->state & GDK_BUTTON1_MASK) || bartooltip_ancestor_dragging(widget))
++  {
++    bartooltip_hide();
++    return FALSE;
++  }
+   bartooltip_handle_hover(widget);
+   return FALSE;
+ }
+@@ -687,7 +705,8 @@
+ 
+   g_signal_stop_emission_by_name(widget, "query-tooltip");
+ 
+-  if(gtk_grab_get_current() || bar_is_busy(bar_win))
++  if(gtk_grab_get_current() || bar_is_busy(bar_win) ||
++      bartooltip_ancestor_dragging(widget))
+   {
+     bartooltip_hide();
+     return FALSE;
+diff -ruN a/src/gui/flowgrid.c b/src/gui/flowgrid.c
+--- a/src/gui/flowgrid.c	2026-12-07 19:49:52.954627980 +0300
++++ b/src/gui/flowgrid.c	2026-12-07 20:00:31.230499119 +0300
+@@ -5,6 +5,7 @@
+ 
+ #include "window.h"
+ #include "gui/bar.h"
++#include "gui/bartooltip.h"
+ #include "gui/css.h"
+ #include "gui/flowgrid.h"
+ #include "gui/flowitem.h"
+@@ -631,6 +632,70 @@
+   flow_item_invalidate(ref);
+ }
+ 
++void flow_grid_set_children_order ( GtkWidget *self, GList *ordered )
++{
++  FlowGridPrivate *priv;
++  GList *new_list = NULL, *iter, *oiter;
++  gboolean changed = FALSE;
++
++  g_return_if_fail(IS_FLOW_GRID(self));
++  priv = flow_grid_get_instance_private(FLOW_GRID(self));
++
++  if(!priv->children || !ordered)
++    return;
++
++  for(iter = ordered; iter; iter = g_list_next(iter))
++    if(g_list_find(priv->children, iter->data) &&
++        !g_list_find(new_list, iter->data))
++      new_list = g_list_append(new_list, iter->data);
++
++  for(iter = priv->children; iter; iter = g_list_next(iter))
++    if(!g_list_find(new_list, iter->data))
++      new_list = g_list_append(new_list, iter->data);
++
++  for(iter = priv->children, oiter = new_list; iter && oiter;
++      iter = g_list_next(iter), oiter = g_list_next(oiter))
++  {
++    if(iter->data != oiter->data)
++    {
++      changed = TRUE;
++      break;
++    }
++  }
++
++  if(changed)
++  {
++    g_list_free(priv->children);
++    priv->children = new_list;
++    flow_grid_invalidate(self);
++  }
++  else
++  {
++    g_list_free(new_list);
++  }
++}
++
++static gboolean flow_grid_child_is_visible ( GtkWidget *child )
++{
++  GtkWidget *inner;
++
++  if(!child || !flow_item_get_active(child) || !gtk_widget_get_visible(child))
++    return FALSE;
++  if(IS_BASE_WIDGET(child))
++  {
++    inner = base_widget_get_child(child);
++    if(inner && !gtk_widget_get_visible(inner))
++      return FALSE;
++    if(inner && IS_BASE_WIDGET(inner))
++    {
++      GtkWidget *leaf = base_widget_get_child(inner);
++      if(leaf && !gtk_widget_get_visible(leaf))
++        return FALSE;
++    }
++  }
++  return TRUE;
++}
++
+ static gdouble flow_grid_exp_neg ( gdouble u )
+ {
+   gdouble t, p;
+@@ -1018,9 +1083,8 @@
+     GtkWidget *child = iter->data;
+     GtkAllocation alloc;
+ 
+-    if(!flow_item_get_active(child) ||
+-        gtk_widget_get_parent(child) != priv->grid ||
+-        !gtk_widget_get_visible(child))
++    if(!flow_grid_child_is_visible(child) ||
++        gtk_widget_get_parent(child) != priv->grid)
+       continue;
+     gtk_widget_get_allocation(child, &alloc);
+     if(alloc.width <= 0 || alloc.height <= 0)
+@@ -1067,9 +1131,8 @@
+     GtkWidget *child = iter->data;
+     FlowGridDragSlot slot;
+ 
+-    if(!flow_item_get_active(child) ||
+-        gtk_widget_get_parent(child) != priv->grid ||
+-        !gtk_widget_get_visible(child))
++    if(!flow_grid_child_is_visible(child) ||
++        gtk_widget_get_parent(child) != priv->grid)
+       continue;
+     gtk_widget_get_allocation(child, &slot.alloc);
+     if(slot.alloc.width <= 0 || slot.alloc.height <= 0)
+@@ -1441,6 +1504,8 @@
+       window_ref(toplevel, priv->press_src);
+   }
+ 
++  bartooltip_hide();
++
+   g_signal_emit(self, flow_grid_signals[FLOW_GRID_SIGNAL_REORDER_BEGIN], 0,
+       priv->drag_src);
+ 
+@@ -1600,7 +1665,7 @@
+     return FALSE;
+ 
+   child = g_object_get_data(G_OBJECT(src), "flow-item-child");
+-  if(!child || !flow_item_get_active(child) ||
++  if(!child || !flow_grid_child_is_visible(child) ||
+       flow_grid_n_children(self) < 2)
+     return FALSE;
+ 
+@@ -1682,10 +1747,11 @@
+   return TRUE;
+ }
+ 
+-static gboolean flow_grid_drag_release_cb ( GtkWidget *child,
++static gboolean flow_grid_drag_release_cb ( GtkWidget *widget,
+     GdkEventButton *ev, gpointer self )
+ {
+   FlowGridPrivate *priv;
++  GtkWidget *child;
+   gdouble gx, gy;
+ 
+   g_return_val_if_fail(IS_FLOW_GRID(self), FALSE);
+@@ -1694,6 +1760,10 @@
+   if(ev->button != 1)
+     return FALSE;
+ 
++  child = g_object_get_data(G_OBJECT(widget), "flow-item-child");
++  if(!child)
++    child = widget;
++
+   if(priv->drag_active && priv->drag_src == child)
+   {
+     if(flow_grid_event_coords(self, (GdkEvent *)ev, &gx, &gy))
+@@ -1890,8 +1960,29 @@
+       8, (const guchar *)&data, sizeof(gpointer));
+ }
+ 
+-void flow_grid_child_dnd_enable ( GtkWidget *self, GtkWidget *child,
+-    GtkWidget *src )
++static void flow_grid_attach_drag_source ( GtkWidget *self, GtkWidget *child,
++    GtkWidget *target, GtkWidget *vis_widget )
++{
++  if(!target)
++    return;
++  g_object_set_data(G_OBJECT(target), "flow-item-child", child);
++  g_object_set_data(G_OBJECT(target), "flow-item-btn",
++      vis_widget ? vis_widget : target);
++  gtk_widget_add_events(target, GDK_BUTTON_PRESS_MASK |
++      GDK_BUTTON_RELEASE_MASK | GDK_BUTTON1_MOTION_MASK |
++      GDK_POINTER_MOTION_MASK);
++  g_signal_connect(G_OBJECT(target), "button-press-event",
++      G_CALLBACK(flow_grid_drag_press_cb), self);
++  g_signal_connect(G_OBJECT(target), "motion-notify-event",
++      G_CALLBACK(flow_grid_drag_motion_cb), self);
++  g_signal_connect(G_OBJECT(target), "grab-broken-event",
++      G_CALLBACK(flow_grid_drag_grab_broken_cb), self);
++  g_signal_connect(G_OBJECT(target), "unmap",
++      G_CALLBACK(flow_grid_drag_unmap_cb), self);
++}
++
++void flow_grid_child_dnd_enable_widget ( GtkWidget *self, GtkWidget *child,
++    GtkWidget *src, GtkWidget *release_target, GtkWidget *vis_widget )
+ {
+   FlowGridPrivate *priv;
+ 
+@@ -1912,10 +2003,11 @@
+ 
+   if(src)
+   {
++    GtkWidget *vis = vis_widget ? vis_widget : src;
+     g_object_set_data(G_OBJECT(src), "flow-item-child", child);
+-    g_object_set_data(G_OBJECT(src), "flow-item-btn", src);
++    g_object_set_data(G_OBJECT(src), "flow-item-btn", vis);
+     g_object_set_data(G_OBJECT(child), "flow-item-child", child);
+-    g_object_set_data(G_OBJECT(child), "flow-item-btn", src);
++    g_object_set_data(G_OBJECT(child), "flow-item-btn", vis);
+     if(priv->shared_dnd_target)
+     {
+       gtk_drag_source_set(src, GDK_BUTTON1_MASK, priv->dnd_target, 1,
+@@ -1935,33 +2027,22 @@
+     {
+       if(GTK_IS_EVENT_BOX(child) && !gtk_widget_get_realized(child))
+         gtk_event_box_set_visible_window(GTK_EVENT_BOX(child), FALSE);
+-      gtk_widget_add_events(src, GDK_BUTTON_PRESS_MASK |
+-          GDK_BUTTON_RELEASE_MASK | GDK_BUTTON1_MOTION_MASK |
+-          GDK_POINTER_MOTION_MASK);
+-      g_signal_connect(G_OBJECT(src), "button-press-event",
+-          G_CALLBACK(flow_grid_drag_press_cb), self);
+-      g_signal_connect(G_OBJECT(src), "motion-notify-event",
+-          G_CALLBACK(flow_grid_drag_motion_cb), self);
+-      g_signal_connect(G_OBJECT(src), "grab-broken-event",
+-          G_CALLBACK(flow_grid_drag_grab_broken_cb), self);
+-      g_signal_connect(G_OBJECT(src), "unmap",
+-          G_CALLBACK(flow_grid_drag_unmap_cb), self);
++      flow_grid_attach_drag_source(self, child, src, vis);
++      if(release_target && release_target != src && release_target != child)
++        flow_grid_attach_drag_source(self, child, release_target, vis);
+       if(child != src)
+-      {
+-        gtk_widget_add_events(child, GDK_BUTTON_PRESS_MASK |
+-            GDK_BUTTON_RELEASE_MASK | GDK_BUTTON1_MOTION_MASK |
+-            GDK_POINTER_MOTION_MASK);
+-        g_signal_connect(G_OBJECT(child), "button-press-event",
+-            G_CALLBACK(flow_grid_drag_press_cb), self);
+-        g_signal_connect(G_OBJECT(child), "motion-notify-event",
+-            G_CALLBACK(flow_grid_drag_motion_cb), self);
+-        g_signal_connect(G_OBJECT(child), "grab-broken-event",
+-            G_CALLBACK(flow_grid_drag_grab_broken_cb), self);
+-        g_signal_connect(G_OBJECT(child), "unmap",
+-            G_CALLBACK(flow_grid_drag_unmap_cb), self);
+-      }
++        flow_grid_attach_drag_source(self, child, child, vis);
++      if(release_target && release_target != child)
++        g_signal_connect(G_OBJECT(release_target), "button-release-event",
++            G_CALLBACK(flow_grid_drag_release_cb), self);
+       g_signal_connect(G_OBJECT(child), "button-release-event",
+           G_CALLBACK(flow_grid_drag_release_cb), self);
+     }
+   }
+ }
++
++void flow_grid_child_dnd_enable ( GtkWidget *self, GtkWidget *child,
++    GtkWidget *src )
++{
++  flow_grid_child_dnd_enable_widget(self, child, src, child, src);
++}
+diff -ruN a/src/gui/flowgrid.h b/src/gui/flowgrid.h
+--- a/src/gui/flowgrid.h	2026-12-07 19:49:52.939116483 +0300
++++ b/src/gui/flowgrid.h	2026-12-07 20:00:31.225499153 +0300
+@@ -89,6 +89,8 @@
+ GList *flow_grid_get_children ( GtkWidget *self );
+ gpointer flow_grid_find_child ( GtkWidget *, gconstpointer parent );
+ void flow_grid_child_dnd_enable ( GtkWidget *, GtkWidget *, GtkWidget *);
++void flow_grid_child_dnd_enable_widget ( GtkWidget *self, GtkWidget *child,
++    GtkWidget *src, GtkWidget *release_target, GtkWidget *vis_widget );
+ gboolean flow_grid_is_dragging ( GtkWidget *self );
+ GtkWidget *flow_grid_get_parent ( GtkWidget *self );
+ void flow_grid_set_parent ( GtkWidget *self, GtkWidget *parent );
+@@ -96,5 +98,6 @@
+ GtkTargetEntry  *flow_grid_get_dnd_target ( GtkWidget *self );
+ void flow_grid_children_order ( GtkWidget *self, GtkWidget *ref,
+     GtkWidget *child, gboolean after );
++void flow_grid_set_children_order ( GtkWidget *self, GList *ordered );
+ 
+ #endif
+diff -ruN a/src/gui/grid.c b/src/gui/grid.c
+--- a/src/gui/grid.c	2026-03-18 10:53:36.000000000 +0300
++++ b/src/gui/grid.c	2026-12-07 20:01:00.354298527 +0300
+@@ -291,3 +291,47 @@
+   for(iter=base_widget_get_mirror_children(self); iter; iter=g_list_next(iter))
+     grid_attach(iter->data, base_widget_mirror(child));
+ }
++
++GList *grid_get_children ( GtkWidget *self )
++{
++  GridPrivate *priv;
++
++  g_return_val_if_fail(IS_GRID(self), NULL);
++  priv = grid_get_instance_private(GRID(self));
++  return g_list_copy(priv->children);
++}
++
++void grid_replace_child ( GtkWidget *self, GtkWidget *old_child,
++    GtkWidget *new_child )
++{
++  GridPrivate *priv;
++  GList *link, *snapshot, *iter;
++
++  g_return_if_fail(IS_GRID(self));
++  g_return_if_fail(old_child && new_child);
++  priv = grid_get_instance_private(GRID(self));
++
++  link = g_list_find(priv->children, old_child);
++  if(!link)
++    return;
++
++  g_signal_handlers_disconnect_by_func(G_OBJECT(old_child),
++      (GCallback)grid_detach, self);
++  link->data = new_child;
++  g_signal_connect(G_OBJECT(new_child), "destroy",
++      (GCallback)grid_detach, self);
++
++  snapshot = g_list_copy(priv->children);
++  g_list_free(g_steal_pointer(&priv->last));
++  if(gtk_widget_get_parent(old_child) == priv->grid)
++    gtk_container_remove(GTK_CONTAINER(priv->grid), old_child);
++  for(iter = snapshot; iter; iter = g_list_next(iter))
++  {
++    g_object_ref(iter->data);
++    if(gtk_widget_get_parent(iter->data) == priv->grid)
++      gtk_container_remove(GTK_CONTAINER(priv->grid), iter->data);
++    grid_attach(self, iter->data);
++    g_object_unref(iter->data);
++  }
++  g_list_free(snapshot);
++}
+diff -ruN a/src/gui/grid.h b/src/gui/grid.h
+--- a/src/gui/grid.h	2026-03-18 10:53:36.000000000 +0300
++++ b/src/gui/grid.h	2026-12-07 20:01:00.350298555 +0300
+@@ -40,5 +40,8 @@
+ gboolean grid_attach ( GtkWidget *self, GtkWidget *child );
+ void grid_detach( GtkWidget *child, GtkWidget *self );
+ void grid_mirror_child ( GtkWidget *self, GtkWidget *child );
++GList *grid_get_children ( GtkWidget *self );
++void grid_replace_child ( GtkWidget *self, GtkWidget *old_child,
++    GtkWidget *new_child );
+ 
+ #endif
+diff -ruN a/src/gui/tray.c b/src/gui/tray.c
+--- a/src/gui/tray.c	2026-03-18 10:53:36.000000000 +0300
++++ b/src/gui/tray.c	2026-12-07 20:02:11.534808269 +0300
+@@ -3,35 +3,267 @@
+  * Copyright 2022- sfwbar maintainers
+  */
+ 
+-#include "trayitem.h"
+-#include "tray.h"
++#include <string.h>
++#include "gui/tray.h"
++#include "gui/trayitem.h"
++#include "gui/trayorder.h"
++#include "gui/traywidgetitem.h"
+ 
+ G_DEFINE_TYPE_WITH_CODE (Tray, tray, FLOW_GRID_TYPE, G_ADD_PRIVATE (Tray))
+ 
+-static void tray_destroy ( GtkWidget *self )
++static GList *tray_instances;
++
++typedef struct {
++  GtkWidget *child;
++  gint rank_major;
++  gint orig_pos;
++  gint config_index;
++  gboolean is_sni;
++  const gchar *sort_name;
++} TrayOrderEntry;
++
++static const gchar *tray_child_base_key ( GtkWidget *child )
+ {
+-  TrayPrivate *priv;
++  if(IS_TRAY_WIDGET_ITEM(child))
++    return tray_widget_item_get_key(child);
++  if(IS_TRAY_ITEM(child))
++    return tray_item_get_order_key(child);
++  return NULL;
++}
++
++static gchar *tray_make_occ_key ( const gchar *base_key, GHashTable *counts )
++{
++  guint count;
++
++  if(!base_key || !*base_key)
++    return NULL;
++  count = GPOINTER_TO_UINT(g_hash_table_lookup(counts, base_key)) + 1;
++  g_hash_table_insert(counts, (gpointer)base_key, GUINT_TO_POINTER(count));
++  if(count == 1)
++    return g_strdup(base_key);
++  return g_strdup_printf("%s#%u", base_key, count);
++}
++
++static gint tray_order_entry_cmp ( gconstpointer a, gconstpointer b,
++    gpointer user_data )
++{
++  const TrayOrderEntry *ea = a;
++  const TrayOrderEntry *eb = b;
++  gboolean has_saved = GPOINTER_TO_INT(user_data);
++
++  if(ea->rank_major != eb->rank_major)
++    return (ea->rank_major < eb->rank_major) ? -1 : 1;
++
++  if(!has_saved && ea->is_sni && eb->is_sni)
++  {
++    gint cmp = g_strcmp0(ea->sort_name, eb->sort_name);
++    if(cmp != 0)
++      return cmp;
++  }
++
++  if(!ea->is_sni && !eb->is_sni && ea->config_index != eb->config_index)
++    return (ea->config_index < eb->config_index) ? -1 : 1;
++
++  return (ea->orig_pos < eb->orig_pos) ? -1 :
++      (ea->orig_pos > eb->orig_pos) ? 1 : 0;
++}
++
++void tray_apply_order ( GtkWidget *self )
++{
++  GList *children, *iter, *ordered = NULL;
++  GHashTable *counts;
++  GArray *entries;
++  gboolean has_saved;
++  gint last_sni, pos = 0;
++  guint i;
++
++  if(!self || !IS_TRAY(self) || flow_grid_is_dragging(self))
++    return;
++
++  children = flow_grid_get_children(self);
++  if(!children || !children->next)
++  {
++    g_list_free(children);
++    return;
++  }
++
++  has_saved = tray_order_has_saved();
++  last_sni = tray_order_last_sni_index();
++  counts = g_hash_table_new(g_str_hash, g_str_equal);
++  entries = g_array_new(FALSE, FALSE, sizeof(TrayOrderEntry));
++
++  for(iter = children; iter; iter = g_list_next(iter), pos++)
++  {
++    GtkWidget *child = iter->data;
++    const gchar *base_key = tray_child_base_key(child);
++    gchar *occ_key = tray_make_occ_key(base_key, counts);
++    gint saved_idx = -1;
++    TrayOrderEntry entry = { 0 };
++
++    if(occ_key)
++    {
++      saved_idx = tray_order_index(occ_key);
++      if(saved_idx < 0 && base_key && g_strcmp0(occ_key, base_key) != 0)
++        saved_idx = tray_order_index(base_key);
++      g_free(occ_key);
++    }
++
++    entry.child = child;
++    entry.orig_pos = pos;
++    entry.is_sni = IS_TRAY_ITEM(child);
++
++    if(entry.is_sni)
++    {
++      sni_item_t *sni = tray_item_get_sni(child);
++      entry.sort_name = (sni && sni->string[SNI_PROP_TITLE] &&
++          *(sni->string[SNI_PROP_TITLE])) ?
++          sni->string[SNI_PROP_TITLE] : base_key;
++    }
++    else if(IS_TRAY_WIDGET_ITEM(child))
++    {
++      entry.config_index = tray_widget_item_get_config_index(child);
++    }
++
++    if(saved_idx >= 0)
++      entry.rank_major = saved_idx * 2;
++    else if(entry.is_sni)
++    {
++      if(!has_saved)
++        entry.rank_major = 0;
++      else if(last_sni >= 0)
++        entry.rank_major = last_sni * 2 + 1;
++      else
++        entry.rank_major = -1;
++    }
++    else
++      entry.rank_major = G_MAXINT / 2;
++
++    g_array_append_val(entries, entry);
++  }
++
++  g_array_sort_with_data(entries, tray_order_entry_cmp,
++      GINT_TO_POINTER(has_saved ? 1 : 0));
++
++  for(i = 0; i < entries->len; i++)
++    ordered = g_list_append(ordered,
++        g_array_index(entries, TrayOrderEntry, i).child);
++
++  flow_grid_set_children_order(self, ordered);
++
++  g_list_free(ordered);
++  g_array_free(entries, TRUE);
++  g_hash_table_destroy(counts);
++  g_list_free(children);
++}
+ 
++static GtkWidget *tray_find_widget_by_key ( GtkWidget *self, const gchar *key )
++{
++  GList *children, *iter;
++  GtkWidget *found = NULL;
++
++  if(!self || !key || !*key)
++    return NULL;
++
++  children = flow_grid_get_children(self);
++  for(iter = children; iter; iter = g_list_next(iter))
++  {
++    GtkWidget *child = iter->data;
++    if(IS_TRAY_WIDGET_ITEM(child) &&
++        !g_strcmp0(tray_widget_item_get_key(child), key))
++    {
++      found = child;
++      break;
++    }
++  }
++  g_list_free(children);
++  return found;
++}
++
++static void tray_sync_from_source ( GtkWidget *dest, GtkWidget *src )
++{
++  GList *src_children, *iter, *ordered = NULL;
++
++  if(!dest || !src || dest == src || !IS_TRAY(dest) || !IS_TRAY(src) ||
++      flow_grid_is_dragging(dest))
++    return;
++
++  src_children = flow_grid_get_children(src);
++  for(iter = src_children; iter; iter = g_list_next(iter))
++  {
++    GtkWidget *schild = iter->data;
++    GtkWidget *dchild = NULL;
++
++    if(IS_TRAY_ITEM(schild))
++      dchild = flow_grid_find_child(dest, tray_item_get_sni(schild));
++    else if(IS_TRAY_WIDGET_ITEM(schild))
++      dchild = tray_find_widget_by_key(dest, tray_widget_item_get_key(schild));
++
++    if(dchild && !g_list_find(ordered, dchild))
++      ordered = g_list_append(ordered, dchild);
++  }
++  g_list_free(src_children);
++
++  if(ordered)
++  {
++    flow_grid_set_children_order(dest, ordered);
++    flow_grid_update(dest);
++    g_list_free(ordered);
++  }
++}
++
++static void tray_reorder_end_cb ( GtkWidget *self, gpointer data )
++{
++  GList *children, *iter, *ordered_keys = NULL;
++  GHashTable *counts;
++
++  (void)data;
+   g_return_if_fail(IS_TRAY(self));
+-  priv = tray_get_instance_private(TRAY(self));
+-  if(priv->timer_h)
++
++  children = flow_grid_get_children(self);
++  counts = g_hash_table_new(g_str_hash, g_str_equal);
++  for(iter = children; iter; iter = g_list_next(iter))
+   {
+-    g_source_remove(priv->timer_h);
+-    priv->timer_h = 0;
++    const gchar *base_key = tray_child_base_key(iter->data);
++    gchar *occ_key = tray_make_occ_key(base_key, counts);
++    if(occ_key)
++      ordered_keys = g_list_append(ordered_keys, occ_key);
+   }
+-  GTK_WIDGET_CLASS(tray_parent_class)->destroy(self);
++  g_hash_table_destroy(counts);
++  g_list_free(children);
++
++  if(ordered_keys)
++  {
++    tray_order_sync(ordered_keys);
++    g_list_free_full(ordered_keys, g_free);
++  }
++
++  for(iter = tray_instances; iter; iter = g_list_next(iter))
++    if(iter->data != self)
++      tray_sync_from_source(GTK_WIDGET(iter->data), self);
+ }
+ 
+-static void tray_class_init ( TrayClass *kclass )
++static void tray_new_item ( sni_item_t *sni, GtkWidget *self )
+ {
+-  GTK_WIDGET_CLASS(kclass)->destroy = tray_destroy;
+-  BASE_WIDGET_CLASS(kclass)->action_exec = NULL;
+-  sni_init();
++  TrayPrivate *priv;
++
++  g_return_if_fail(IS_TRAY(self));
++  priv = tray_get_instance_private(TRAY(self));
++  if(!priv->sni_enabled || flow_grid_find_child(self, sni))
++    return;
++
++  tray_item_new(sni, self);
++  tray_apply_order(self);
+ }
+ 
+ static void tray_invalidate_item ( sni_item_t *sni, GtkWidget *self )
+ {
+-  flow_item_invalidate(flow_grid_find_child(self, sni));
++  GtkWidget *child;
++
++  if( !(child = flow_grid_find_child(self, sni)) )
++    return;
++  if(IS_TRAY_ITEM(child) && tray_item_refresh_order_key(child))
++    tray_apply_order(self);
++  flow_item_invalidate(child);
+ }
+ 
+ static void tray_destroy_item ( sni_item_t *sni, GtkWidget *self )
+@@ -40,22 +272,128 @@
+ }
+ 
+ static sni_listener_t tray_sni_listener = {
+-  .sni_new = (void (*)(sni_item_t *, void *))tray_item_new,
++  .sni_new = (void (*)(sni_item_t *, void *))tray_new_item,
+   .sni_invalidate = (void (*)(sni_item_t *, void *))tray_invalidate_item,
+   .sni_destroy = (void (*)(sni_item_t *, void *))tray_destroy_item,
+ };
+ 
++static void tray_constructed ( GObject *obj )
++{
++  if(G_OBJECT_CLASS(tray_parent_class)->constructed)
++    G_OBJECT_CLASS(tray_parent_class)->constructed(obj);
++
++  /* Default to manual drag-reorderable tray ordering unless config opts into
++   * sort = true. */
++  g_object_set(obj, "sort", FALSE, NULL);
++}
++
++static void tray_mirror ( GtkWidget *dest, GtkWidget *src )
++{
++  TrayPrivate *spriv;
++  GList *children, *iter;
++
++  BASE_WIDGET_CLASS(tray_parent_class)->mirror(dest, src);
++
++  spriv = tray_get_instance_private(TRAY(src));
++  if(!spriv->sni_enabled)
++    tray_set_sni_enabled(dest, FALSE);
++
++  children = flow_grid_get_children(src);
++  for(iter = children; iter; iter = g_list_next(iter))
++  {
++    GtkWidget *child = iter->data;
++    if(IS_TRAY_WIDGET_ITEM(child))
++    {
++      GtkWidget *orig = tray_widget_item_get_widget(child);
++      if(orig && IS_BASE_WIDGET(orig))
++      {
++        GtkWidget *mirrored = base_widget_mirror(orig);
++        tray_adopt_widget(dest, mirrored, tray_widget_item_get_key(child),
++            tray_widget_item_get_config_index(child));
++      }
++    }
++  }
++  g_list_free(children);
++
++  tray_apply_order(dest);
++  tray_sync_from_source(dest, src);
++}
++
++static void tray_destroy ( GtkWidget *self )
++{
++  TrayPrivate *priv;
++
++  g_return_if_fail(IS_TRAY(self));
++  priv = tray_get_instance_private(TRAY(self));
++  tray_instances = g_list_remove(tray_instances, self);
++  sni_listener_remove(self);
++  if(priv->timer_h)
++  {
++    g_source_remove(priv->timer_h);
++    priv->timer_h = 0;
++  }
++  GTK_WIDGET_CLASS(tray_parent_class)->destroy(self);
++}
++
++static void tray_class_init ( TrayClass *kclass )
++{
++  G_OBJECT_CLASS(kclass)->constructed = tray_constructed;
++  GTK_WIDGET_CLASS(kclass)->destroy = tray_destroy;
++  BASE_WIDGET_CLASS(kclass)->action_exec = NULL;
++  BASE_WIDGET_CLASS(kclass)->mirror = tray_mirror;
++  sni_init();
++}
++
+ static void tray_init ( Tray *self )
+ {
+   TrayPrivate *priv;
+ 
+-  sni_listener_register(&tray_sni_listener, self);
+   priv = tray_get_instance_private(TRAY(self));
++  priv->sni_enabled = TRUE;
++  tray_instances = g_list_append(tray_instances, self);
++
++  sni_listener_register(&tray_sni_listener, self);
+   priv->timer_h = g_timeout_add(100, (GSourceFunc)flow_grid_update, self);
+   gtk_grid_set_column_homogeneous(
+       GTK_GRID(base_widget_get_child(GTK_WIDGET(self))), FALSE);
++  g_signal_connect(G_OBJECT(self), "reorder-end",
++      G_CALLBACK(tray_reorder_end_cb), NULL);
++}
++
++void tray_set_sni_enabled ( GtkWidget *self, gboolean enabled )
++{
++  TrayPrivate *priv;
++  GList *children, *iter;
++
++  g_return_if_fail(IS_TRAY(self));
++  priv = tray_get_instance_private(TRAY(self));
++
++  enabled = !!enabled;
++  if(priv->sni_enabled == enabled)
++    return;
++  priv->sni_enabled = enabled;
+ 
+-  g_list_foreach(sni_item_get_list(), (GFunc)tray_item_new, self);
++  if(!enabled)
++  {
++    sni_listener_remove(self);
++    children = flow_grid_get_children(self);
++    for(iter = children; iter; iter = g_list_next(iter))
++      if(IS_TRAY_ITEM(iter->data))
++        flow_grid_remove_child_widget(self, iter->data);
++    g_list_free(children);
++    flow_grid_update(self);
++  }
++  else
++  {
++    sni_listener_register(&tray_sni_listener, self);
++  }
++}
++
++GtkWidget *tray_adopt_widget ( GtkWidget *self, GtkWidget *widget,
++    const gchar *key, gint config_index )
++{
++  g_return_val_if_fail(IS_TRAY(self) && widget, NULL);
++  return tray_widget_item_new(widget, self, key, config_index);
+ }
+ 
+ GtkWidget *tray_new ( void )
+diff -ruN a/src/gui/tray.h b/src/gui/tray.h
+--- a/src/gui/tray.h	2026-03-18 10:53:36.000000000 +0300
++++ b/src/gui/tray.h	2026-12-07 20:02:11.529808304 +0300
+@@ -28,11 +28,16 @@
+ struct _TrayPrivate
+ {
+   guint timer_h;
++  gboolean sni_enabled;
+ };
+ 
+ GType tray_get_type ( void );
+ 
+-GtkWidget *tray_new();
++GtkWidget *tray_new ( void );
++void tray_set_sni_enabled ( GtkWidget *self, gboolean enabled );
++GtkWidget *tray_adopt_widget ( GtkWidget *self, GtkWidget *widget,
++    const gchar *key, gint config_index );
++void tray_apply_order ( GtkWidget *self );
+ void tray_item_init_for_all ( sni_item_t *sni );
+ void tray_item_destroy ( sni_item_t *sni );
+ void tray_update ( void );
+diff -ruN a/src/gui/trayitem.c b/src/gui/trayitem.c
+--- a/src/gui/trayitem.c	2026-12-07 19:49:52.955304455 +0300
++++ b/src/gui/trayitem.c	2026-12-07 20:01:00.362298472 +0300
+@@ -74,6 +74,48 @@
+   return priv->sni;
+ }
+ 
++gchar *tray_item_build_base_key ( sni_item_t *sni )
++{
++  if(!sni)
++    return NULL;
++  if(sni->string[SNI_PROP_ID] && *(sni->string[SNI_PROP_ID]))
++    return g_strdup_printf("sni:%s", sni->string[SNI_PROP_ID]);
++  if(sni->string[SNI_PROP_TITLE] && *(sni->string[SNI_PROP_TITLE]))
++    return g_strdup_printf("sni:%s", sni->string[SNI_PROP_TITLE]);
++  if(sni->path && *(sni->path) &&
++      g_strcmp0(sni->path, "/StatusNotifierItem") != 0)
++    return g_strdup_printf("sni:%s", sni->path);
++  return NULL;
++}
++
++const gchar *tray_item_get_order_key ( GtkWidget *self )
++{
++  TrayItemPrivate *priv;
++
++  g_return_val_if_fail(IS_TRAY_ITEM(self), NULL);
++  priv = tray_item_get_instance_private(TRAY_ITEM(self));
++  return priv->order_key;
++}
++
++gboolean tray_item_refresh_order_key ( GtkWidget *self )
++{
++  TrayItemPrivate *priv;
++  gchar *key;
++
++  g_return_val_if_fail(IS_TRAY_ITEM(self), FALSE);
++  priv = tray_item_get_instance_private(TRAY_ITEM(self));
++
++  key = tray_item_build_base_key(priv->sni);
++  if(!g_strcmp0(priv->order_key, key))
++  {
++    g_free(key);
++    return FALSE;
++  }
++  g_free(priv->order_key);
++  priv->order_key = key;
++  return TRUE;
++}
++
+ static gboolean tray_item_action_exec ( GtkWidget *self, gint slot,
+     GdkEvent *ev )
+ {
+@@ -192,8 +234,19 @@
+   priv->invalid = TRUE;
+ }
+ 
++static void tray_item_destroy ( GtkWidget *self )
++{
++  TrayItemPrivate *priv;
++
++  g_return_if_fail(IS_TRAY_ITEM(self));
++  priv = tray_item_get_instance_private(TRAY_ITEM(self));
++  g_clear_pointer(&priv->order_key, g_free);
++  GTK_WIDGET_CLASS(tray_item_parent_class)->destroy(self);
++}
++
+ static void tray_item_class_init ( TrayItemClass *kclass )
+ {
++  GTK_WIDGET_CLASS(kclass)->destroy = tray_item_destroy;
+   BASE_WIDGET_CLASS(kclass)->action_exec = tray_item_action_exec;
+   FLOW_ITEM_CLASS(kclass)->update = tray_item_update;
+   FLOW_ITEM_CLASS(kclass)->compare = tray_item_compare;
+@@ -229,6 +282,7 @@
+   priv->label = gtk_label_new("");
+   priv->sni = sni;
+   priv->tray = tray;
++  priv->order_key = tray_item_build_base_key(sni);
+   priv->invalid = TRUE;
+ 
+   gtk_grid_attach_next_to(GTK_GRID(box), priv->icon, NULL, dir, 1, 1);
+diff -ruN a/src/gui/trayitem.h b/src/gui/trayitem.h
+--- a/src/gui/trayitem.h	2026-03-18 10:53:36.000000000 +0300
++++ b/src/gui/trayitem.h	2026-12-07 20:01:00.358298500 +0300
+@@ -32,11 +32,16 @@
+   GtkWidget *icon;
+   GtkWidget *label;
+   GtkWidget *tray;
++  gchar *order_key;
+   gboolean invalid;
+ };
+ 
+ GType tray_item_get_type ( void );
+ 
+ GtkWidget *tray_item_new( sni_item_t *sni, GtkWidget *tray );
++sni_item_t *tray_item_get_sni ( GtkWidget *self );
++gchar *tray_item_build_base_key ( sni_item_t *sni );
++const gchar *tray_item_get_order_key ( GtkWidget *self );
++gboolean tray_item_refresh_order_key ( GtkWidget *self );
+ 
+ #endif
+diff -ruN a/src/gui/trayorder.c b/src/gui/trayorder.c
+--- a/src/gui/trayorder.c	1970-01-01 03:00:00.000000000 +0300
++++ b/src/gui/trayorder.c	2026-12-07 19:59:35.035886161 +0300
+@@ -0,0 +1,210 @@
++/* This entire file is licensed under GNU General Public License v3.0
++ *
++ * Kanso OS — Persistent tray icon order store for sfwbar.
++ */
++
++#include <string.h>
++#include "gui/trayorder.h"
++
++static GList *saved_order;
++static gboolean order_initialized;
++
++static gchar *tray_order_config_path ( void )
++{
++  return g_build_filename(g_get_user_config_dir(), "sfwbar",
++      "tray-order.conf", NULL);
++}
++
++static gboolean tray_order_list_contains ( GList *list, const gchar *key )
++{
++  GList *iter;
++
++  for(iter = list; iter; iter = g_list_next(iter))
++    if(!g_strcmp0((const gchar *)iter->data, key))
++      return TRUE;
++  return FALSE;
++}
++
++static void tray_order_save ( void )
++{
++  gchar *path, *dir;
++  GString *buf;
++  GList *iter;
++  GError *err = NULL;
++
++  path = tray_order_config_path();
++  dir = g_path_get_dirname(path);
++  g_mkdir_with_parents(dir, 0755);
++  g_free(dir);
++
++  buf = g_string_new(
++      "# Kanso OS sfwbar tray icon order (one key per line)\n");
++  for(iter = saved_order; iter; iter = g_list_next(iter))
++  {
++    const gchar *key = iter->data;
++    if(key && *key)
++      g_string_append_printf(buf, "%s\n", key);
++  }
++
++  if(!g_file_set_contents(path, buf->str, buf->len, &err))
++  {
++    g_warning("trayorder: failed to save %s: %s", path,
++        err ? err->message : "unknown error");
++    g_clear_error(&err);
++  }
++
++  g_string_free(buf, TRUE);
++  g_free(path);
++}
++
++void tray_order_init ( void )
++{
++  gchar *path, *contents = NULL;
++  gchar **lines;
++  gint i;
++
++  if(order_initialized)
++    return;
++  order_initialized = TRUE;
++
++  path = tray_order_config_path();
++  if(!g_file_get_contents(path, &contents, NULL, NULL))
++  {
++    g_free(path);
++    return;
++  }
++  g_free(path);
++
++  lines = g_strsplit(contents, "\n", -1);
++  g_free(contents);
++
++  for(i = 0; lines && lines[i]; i++)
++  {
++    gchar *line = g_strstrip(lines[i]);
++    if(!*line || *line == '#')
++      continue;
++    if(tray_order_list_contains(saved_order, line))
++      continue;
++    saved_order = g_list_append(saved_order, g_strdup(line));
++  }
++
++  g_strfreev(lines);
++}
++
++gboolean tray_order_has_saved ( void )
++{
++  if(!order_initialized)
++    tray_order_init();
++  return saved_order != NULL;
++}
++
++gint tray_order_index ( const gchar *key )
++{
++  GList *iter;
++  gint idx = 0;
++
++  if(!order_initialized)
++    tray_order_init();
++  if(!key || !*key)
++    return -1;
++
++  for(iter = saved_order; iter; iter = g_list_next(iter), idx++)
++    if(!g_strcmp0((const gchar *)iter->data, key))
++      return idx;
++  return -1;
++}
++
++gint tray_order_last_sni_index ( void )
++{
++  GList *iter;
++  gint idx = 0, last = -1;
++
++  if(!order_initialized)
++    tray_order_init();
++
++  for(iter = saved_order; iter; iter = g_list_next(iter), idx++)
++  {
++    const gchar *key = iter->data;
++    if(key && g_str_has_prefix(key, "sni:"))
++      last = idx;
++  }
++  return last;
++}
++
++void tray_order_sync ( GList *ordered_keys )
++{
++  GList *dedup = NULL, *new_list = NULL;
++  GList *iter, *s_iter, *o_iter;
++  GHashTable *present;
++  gboolean changed = FALSE;
++
++  if(!order_initialized)
++    tray_order_init();
++  if(!ordered_keys)
++    return;
++
++  present = g_hash_table_new(g_str_hash, g_str_equal);
++  for(iter = ordered_keys; iter; iter = g_list_next(iter))
++  {
++    const gchar *key = iter->data;
++    if(!key || !*key || g_hash_table_contains(present, key))
++      continue;
++    g_hash_table_add(present, (gpointer)key);
++    dedup = g_list_append(dedup, (gpointer)key);
++  }
++
++  if(!dedup)
++  {
++    g_hash_table_destroy(present);
++    return;
++  }
++
++  o_iter = dedup;
++  for(s_iter = saved_order; s_iter; s_iter = g_list_next(s_iter))
++  {
++    const gchar *skey = s_iter->data;
++    if(g_hash_table_contains(present, skey))
++    {
++      if(o_iter)
++      {
++        new_list = g_list_append(new_list, g_strdup((const gchar *)o_iter->data));
++        o_iter = g_list_next(o_iter);
++      }
++    }
++    else
++    {
++      new_list = g_list_append(new_list, g_strdup(skey));
++    }
++  }
++  for(; o_iter; o_iter = g_list_next(o_iter))
++    new_list = g_list_append(new_list, g_strdup((const gchar *)o_iter->data));
++
++  g_list_free(dedup);
++  g_hash_table_destroy(present);
++
++  if(g_list_length(new_list) != g_list_length(saved_order))
++    changed = TRUE;
++  else
++  {
++    for(s_iter = saved_order, iter = new_list; s_iter && iter;
++        s_iter = g_list_next(s_iter), iter = g_list_next(iter))
++    {
++      if(g_strcmp0((const gchar *)s_iter->data, (const gchar *)iter->data) != 0)
++      {
++        changed = TRUE;
++        break;
++      }
++    }
++  }
++
++  if(changed)
++  {
++    g_list_free_full(saved_order, g_free);
++    saved_order = new_list;
++    tray_order_save();
++  }
++  else
++  {
++    g_list_free_full(new_list, g_free);
++  }
++}
+diff -ruN a/src/gui/trayorder.h b/src/gui/trayorder.h
+--- a/src/gui/trayorder.h	1970-01-01 03:00:00.000000000 +0300
++++ b/src/gui/trayorder.h	2026-12-07 19:59:35.032886181 +0300
+@@ -0,0 +1,12 @@
++#ifndef __TRAYORDER_H__
++#define __TRAYORDER_H__
++
++#include <glib.h>
++
++void tray_order_init ( void );
++gboolean tray_order_has_saved ( void );
++gint tray_order_index ( const gchar *key );
++gint tray_order_last_sni_index ( void );
++void tray_order_sync ( GList *ordered_keys );
++
++#endif
+diff -ruN a/src/gui/traywidgetitem.c b/src/gui/traywidgetitem.c
+--- a/src/gui/traywidgetitem.c	1970-01-01 03:00:00.000000000 +0300
++++ b/src/gui/traywidgetitem.c	2026-12-07 20:04:20.264682616 +0300
+@@ -0,0 +1,141 @@
++/* This entire file is licensed under GNU General Public License v3.0
++ *
++ * Kanso OS — FlowItem wrapper for reorderable static tray widgets
++ * (such as Sound Mixer button and Keyboard Layout indicator).
++ */
++
++#include "gui/flowgrid.h"
++#include "gui/traywidgetitem.h"
++
++G_DEFINE_TYPE_WITH_CODE (TrayWidgetItem, tray_widget_item, FLOW_ITEM_TYPE,
++    G_ADD_PRIVATE (TrayWidgetItem))
++
++static void tray_widget_item_destroy ( GtkWidget *self )
++{
++  TrayWidgetItemPrivate *priv;
++
++  g_return_if_fail(IS_TRAY_WIDGET_ITEM(self));
++  priv = tray_widget_item_get_instance_private(TRAY_WIDGET_ITEM(self));
++
++  g_clear_pointer(&priv->key, g_free);
++  priv->widget = NULL;
++  priv->tray = NULL;
++
++  GTK_WIDGET_CLASS(tray_widget_item_parent_class)->destroy(self);
++}
++
++static void tray_widget_item_update ( GtkWidget *self )
++{
++  (void)self;
++}
++
++static void tray_widget_item_invalidate ( GtkWidget *self )
++{
++  TrayWidgetItemPrivate *priv;
++
++  if(!self)
++    return;
++  g_return_if_fail(IS_TRAY_WIDGET_ITEM(self));
++  priv = tray_widget_item_get_instance_private(TRAY_WIDGET_ITEM(self));
++
++  if(priv->tray)
++    flow_grid_invalidate(priv->tray);
++}
++
++static void *tray_widget_item_get_source ( GtkWidget *self )
++{
++  TrayWidgetItemPrivate *priv;
++
++  g_return_val_if_fail(IS_TRAY_WIDGET_ITEM(self), NULL);
++  priv = tray_widget_item_get_instance_private(TRAY_WIDGET_ITEM(self));
++  return priv->widget;
++}
++
++static gint tray_widget_item_compare ( GtkWidget *a, GtkWidget *b,
++    GtkWidget *parent )
++{
++  TrayWidgetItemPrivate *p1, *p2;
++
++  (void)parent;
++  if(!IS_TRAY_WIDGET_ITEM(a) || !IS_TRAY_WIDGET_ITEM(b))
++    return 0;
++
++  p1 = tray_widget_item_get_instance_private(TRAY_WIDGET_ITEM(a));
++  p2 = tray_widget_item_get_instance_private(TRAY_WIDGET_ITEM(b));
++  return p1->config_index - p2->config_index;
++}
++
++static void tray_widget_item_class_init ( TrayWidgetItemClass *kclass )
++{
++  GTK_WIDGET_CLASS(kclass)->destroy = tray_widget_item_destroy;
++  BASE_WIDGET_CLASS(kclass)->action_exec = NULL;
++  FLOW_ITEM_CLASS(kclass)->update = tray_widget_item_update;
++  FLOW_ITEM_CLASS(kclass)->invalidate = tray_widget_item_invalidate;
++  FLOW_ITEM_CLASS(kclass)->get_source = tray_widget_item_get_source;
++  FLOW_ITEM_CLASS(kclass)->compare = tray_widget_item_compare;
++}
++
++static void tray_widget_item_init ( TrayWidgetItem *self )
++{
++  gtk_event_box_set_visible_window(GTK_EVENT_BOX(self), FALSE);
++}
++
++GtkWidget *tray_widget_item_get_widget ( GtkWidget *self )
++{
++  TrayWidgetItemPrivate *priv;
++
++  g_return_val_if_fail(IS_TRAY_WIDGET_ITEM(self), NULL);
++  priv = tray_widget_item_get_instance_private(TRAY_WIDGET_ITEM(self));
++  return priv->widget;
++}
++
++const gchar *tray_widget_item_get_key ( GtkWidget *self )
++{
++  TrayWidgetItemPrivate *priv;
++
++  g_return_val_if_fail(IS_TRAY_WIDGET_ITEM(self), NULL);
++  priv = tray_widget_item_get_instance_private(TRAY_WIDGET_ITEM(self));
++  return priv->key;
++}
++
++gint tray_widget_item_get_config_index ( GtkWidget *self )
++{
++  TrayWidgetItemPrivate *priv;
++
++  g_return_val_if_fail(IS_TRAY_WIDGET_ITEM(self), 0);
++  priv = tray_widget_item_get_instance_private(TRAY_WIDGET_ITEM(self));
++  return priv->config_index;
++}
++
++GtkWidget *tray_widget_item_new ( GtkWidget *widget, GtkWidget *tray,
++    const gchar *key, gint config_index )
++{
++  GtkWidget *self, *inner;
++  TrayWidgetItemPrivate *priv;
++
++  g_return_val_if_fail(widget && tray && IS_FLOW_GRID(tray), NULL);
++
++  self = GTK_WIDGET(g_object_new(TRAY_WIDGET_ITEM_TYPE, NULL));
++  priv = tray_widget_item_get_instance_private(TRAY_WIDGET_ITEM(self));
++
++  priv->widget = widget;
++  priv->tray = tray;
++  priv->key = g_strdup(key ? key : "");
++  priv->config_index = config_index;
++
++  if(GTK_IS_EVENT_BOX(widget) && !gtk_widget_get_realized(widget))
++    gtk_event_box_set_visible_window(GTK_EVENT_BOX(widget), FALSE);
++
++  gtk_container_add(GTK_CONTAINER(self), widget);
++
++  inner = IS_BASE_WIDGET(widget) ? base_widget_get_child(widget) : NULL;
++  if(inner && GTK_IS_BUTTON(inner))
++    flow_grid_child_dnd_enable_widget(tray, self, inner, widget, inner);
++  else
++    flow_grid_child_dnd_enable_widget(tray, self, widget, widget,
++        inner ? inner : widget);
++
++  g_object_ref_sink(self);
++  flow_grid_add_child(tray, self);
++  return self;
++}
+diff -ruN a/src/gui/traywidgetitem.h b/src/gui/traywidgetitem.h
+--- a/src/gui/traywidgetitem.h	1970-01-01 03:00:00.000000000 +0300
++++ b/src/gui/traywidgetitem.h	2026-12-07 19:59:35.038886140 +0300
+@@ -0,0 +1,43 @@
++#ifndef __TRAYWIDGETITEM_H__
++#define __TRAYWIDGETITEM_H__
++
++#include "gui/flowitem.h"
++
++#define TRAY_WIDGET_ITEM_TYPE            (tray_widget_item_get_type())
++#define TRAY_WIDGET_ITEM(obj)            (G_TYPE_CHECK_INSTANCE_CAST((obj), TRAY_WIDGET_ITEM_TYPE, TrayWidgetItem))
++#define TRAY_WIDGET_ITEM_CLASS(klass)    (G_TYPE_CHECK_CLASS_CAST((klass), TRAY_WIDGET_ITEM_TYPE, TrayWidgetItemClass))
++#define IS_TRAY_WIDGET_ITEM(obj)         (G_TYPE_CHECK_INSTANCE_TYPE((obj), TRAY_WIDGET_ITEM_TYPE))
++#define IS_TRAY_WIDGET_ITEM_CLASS(klass) (G_TYPE_CHECK_CLASS_TYPE((klass), TRAY_WIDGET_ITEM_TYPE))
++
++typedef struct _TrayWidgetItem TrayWidgetItem;
++typedef struct _TrayWidgetItemClass TrayWidgetItemClass;
++
++struct _TrayWidgetItem
++{
++  FlowItem item;
++};
++
++struct _TrayWidgetItemClass
++{
++  FlowItemClass parent_class;
++};
++
++typedef struct _TrayWidgetItemPrivate TrayWidgetItemPrivate;
++
++struct _TrayWidgetItemPrivate
++{
++  GtkWidget *widget;
++  GtkWidget *tray;
++  gchar *key;
++  gint config_index;
++};
++
++GType tray_widget_item_get_type ( void );
++
++GtkWidget *tray_widget_item_new ( GtkWidget *widget, GtkWidget *tray,
++    const gchar *key, gint config_index );
++GtkWidget *tray_widget_item_get_widget ( GtkWidget *self );
++const gchar *tray_widget_item_get_key ( GtkWidget *self );
++gint tray_widget_item_get_config_index ( GtkWidget *self );
++
++#endif
+diff -ruN a/src/sfwbar.c b/src/sfwbar.c
+--- a/src/sfwbar.c	2026-12-07 19:49:52.962040871 +0300
++++ b/src/sfwbar.c	2026-12-07 20:02:55.140507934 +0300
+@@ -20,6 +20,7 @@
+ #include "gui/monitor.h"
+ #include "gui/popup.h"
+ #include "gui/taskbarpin.h"
++#include "gui/trayorder.h"
+ #include "vm/vm.h"
+ 
+ extern gchar *confname;
+@@ -146,6 +147,7 @@
+   cw_init();
+   app_info_init();
+   taskbar_pin_init();
++  tray_order_init();
+ 
+   if(bar_id)
+     bar_address_all(NULL, bar_id, bar_set_id);
+@@ -160,6 +162,7 @@
+   for(iter = clist; iter; iter = g_list_next(iter) )
+     if(IS_BAR(iter->data))
+     {
++      bar_adopt_tray_widgets(GTK_WIDGET(iter->data));
+       css_widget_cascade(GTK_WIDGET(iter->data), NULL);
+       base_widget_autoexec(iter->data, NULL);
+       if(monitor)
