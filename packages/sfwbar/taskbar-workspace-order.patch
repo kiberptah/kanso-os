@@ -1,0 +1,254 @@
+diff -ruN a/src/gui/taskbarshell.c b/src/gui/taskbarshell.c
+--- a/src/gui/taskbarshell.c	2026-12-07 21:57:13.658174957 +0300
++++ b/src/gui/taskbarshell.c	2026-12-07 22:00:17.422622843 +0300
+@@ -581,10 +581,30 @@
+   taskbar_shell_schedule_rect_sync(self);
+ }
+ 
++static void taskbar_shell_item_workspace ( window_t *win,
++    workspace_t *old_ws, GtkWidget *self )
++{
++  TaskbarShellPrivate *priv;
++
++  priv = taskbar_shell_get_instance_private(TASKBAR_SHELL(self));
++  if(priv->api_id == API_PAGER)
++  {
++    workspace_t *new_ws = win->workspace;
++    win->workspace = old_ws;
++    taskbar_shell_item_destroy(win, self);
++    win->workspace = new_ws;
++    taskbar_shell_item_init(win, self);
++    return;
++  }
++  taskbar_shell_item_invalidate(win, self);
++}
++
+ static window_listener_t taskbar_shell_window_listener = {
+   .window_new = (void (*)(window_t *, void *))taskbar_shell_item_init,
+   .window_invalidate = (void (*)(window_t *, void *))taskbar_shell_item_invalidate,
+   .window_destroy = (void (*)(window_t *, void *))taskbar_shell_item_destroy,
++  .window_workspace = (void (*)(window_t *, workspace_t *, void *))
++      taskbar_shell_item_workspace,
+ };
+ 
+ static void taskbar_shell_ws_invalidate ( workspace_t *ws, GtkWidget *self )
+diff -ruN a/src/ipc/wayfire-workspaces.c b/src/ipc/wayfire-workspaces.c
+--- a/src/ipc/wayfire-workspaces.c	2026-12-07 21:57:13.665523006 +0300
++++ b/src/ipc/wayfire-workspaces.c	2026-12-07 22:00:40.542732773 +0300
+@@ -94,6 +94,7 @@
+ static gchar **wf_layout_list;
+ 
+ static guint sync_idle_id;
++static guint geom_sync_timer_id;
+ static guint focus_check_timer_id;
+ static gboolean in_set_workspace;
+ static gboolean need_views_refresh;
+@@ -217,6 +218,8 @@
+ };
+ 
+ static void wf_ws_schedule_sync ( void );
++static void wf_ws_schedule_geom_sync ( void );
++static void wf_ws_cancel_geom_sync ( void );
+ static void wf_ws_schedule_focus_check ( void );
+ 
+ static gboolean wf_str_valid ( const gchar *s )
+@@ -924,6 +927,71 @@
+   }
+ }
+ 
++static void wf_ws_cancel_geom_sync ( void )
++{
++  if(geom_sync_timer_id)
++  {
++    g_source_remove(geom_sync_timer_id);
++    geom_sync_timer_id = 0;
++  }
++}
++
++static gboolean wf_ws_geom_sync_cb ( gpointer data )
++{
++  GList *iter;
++  gboolean any_ws_changed = FALSE;
++
++  (void)data;
++  geom_sync_timer_id = 0;
++
++  if(need_views_refresh)
++  {
++    wf_ws_schedule_sync();
++    return G_SOURCE_REMOVE;
++  }
++
++  for(iter = wf_views; iter; iter = g_list_next(iter))
++  {
++    wf_ws_view_t *v = iter->data;
++    gint prev_x, prev_y;
++    gboolean prev_has_ws;
++    gpointer wsid;
++    window_t *win;
++
++    if(!v->geom_dirty)
++      continue;
++    prev_x = v->abs_x;
++    prev_y = v->abs_y;
++    prev_has_ws = v->has_ws;
++    wf_view_compute_ws_from_geom(v);
++    v->geom_dirty = FALSE;
++
++    wsid = (v->has_ws && v->wset_index >= 0) ?
++        WF_WS_ID(v->wset_index, v->abs_x, v->abs_y) : NULL;
++    win = v->bound_uid ? wintree_from_id(v->bound_uid) : NULL;
++    if(!prev_has_ws || v->abs_x != prev_x || v->abs_y != prev_y ||
++        (wsid && win && (!win->workspace || win->workspace->id != wsid)))
++      any_ws_changed = TRUE;
++  }
++
++  if(any_ws_changed)
++  {
++    /* Re-verify against Wayfire's authoritative wsets + views before pushing
++     * a workspace change to wintree, so an in-flight workspace switch cannot
++     * assign views to a stale workspace. */
++    need_views_refresh = TRUE;
++    wf_ws_schedule_sync();
++  }
++
++  return G_SOURCE_REMOVE;
++}
++
++static void wf_ws_schedule_geom_sync ( void )
++{
++  wf_ws_cancel_geom_sync();
++  geom_sync_timer_id = g_timeout_add(20, wf_ws_geom_sync_cb, NULL);
++}
++
+ static gboolean wf_ws_sync_idle_cb ( gpointer data )
+ {
+   GList *iter;
+@@ -937,6 +1005,28 @@
+     gint i;
+ 
+     need_views_refresh = FALSE;
++    wf_ws_cancel_geom_sync();
++
++    /* Refresh wsets immediately before list-views so wset->(x,y) matches the
++     * viewport coordinates returned by list-views even during rapid
++     * back-to-back workspace switches. */
++    json = wf_ws_oneshot_call("window-rules/list-wsets", NULL);
++    if(json && json_object_is_type(json, json_type_array))
++    {
++      for(i = 0; i < (gint)json_object_array_length(json); i++)
++      {
++        struct json_object *item = json_object_array_get_idx(json, i);
++        gint idx = (gint)json_int_by_name(item, "index", -1);
++        wf_ws_wset_t *prev = (idx >= 0) ? wf_wset_find_by_index(idx) : NULL;
++        gint old_x = prev ? prev->x : -1, old_y = prev ? prev->y : -1;
++        wf_ws_wset_t *cur = wf_wset_upsert(item, FALSE);
++        if(cur && (!prev || cur->x != old_x || cur->y != old_y))
++          need_ws_commit = TRUE;
++      }
++    }
++    if(json)
++      json_object_put(json);
++
+     json = wf_ws_oneshot_call("window-rules/list-views", NULL);
+     if(json && json_object_is_type(json, json_type_array))
+     {
+@@ -951,18 +1041,6 @@
+     if(json)
+       json_object_put(json);
+   }
+-  else
+-  {
+-    for(iter = wf_views; iter; iter = g_list_next(iter))
+-    {
+-      wf_ws_view_t *v = iter->data;
+-      if(v->geom_dirty)
+-      {
+-        v->geom_dirty = FALSE;
+-        wf_view_compute_ws_from_geom(v);
+-      }
+-    }
+-  }
+ 
+   wf_ws_apply_to_wintree();
+ 
+@@ -1118,9 +1196,10 @@
+       wset->x, wset->y);
+ 
+   /* Wayfire emits view-geometry-changed synchronously before
+-   * wset-workspace-changed while shifting views by (dx, dy). Defer workspace
+-   * commit + view refresh to a single idle pass once the burst is drained so
+-   * every view's pending geometry matches the new (wset->x, wset->y). */
++   * wset-workspace-changed while shifting views by (dx, dy). Cancel any
++   * pending debounced geometry sync and defer workspace commit + authoritative
++   * wset/view refresh to a single idle pass once the burst is drained. */
++  wf_ws_cancel_geom_sync();
+   need_views_refresh = TRUE;
+   need_ws_commit = TRUE;
+   wf_ws_schedule_sync();
+@@ -1342,7 +1421,7 @@
+     if(v)
+     {
+       v->geom_dirty = TRUE;
+-      wf_ws_schedule_sync();
++      wf_ws_schedule_geom_sync();
+     }
+     return;
+   }
+@@ -1379,6 +1458,7 @@
+ 
+ static void wf_ws_close_event_socket ( void )
+ {
++  wf_ws_cancel_geom_sync();
+   if(wf_launcher_views)
+   {
+     g_hash_table_remove_all(wf_launcher_views);
+diff -ruN a/src/wintree.c b/src/wintree.c
+--- a/src/wintree.c	2026-12-07 21:57:13.647977806 +0300
++++ b/src/wintree.c	2026-12-07 22:00:17.417622819 +0300
+@@ -239,19 +239,29 @@
+ void wintree_set_workspace ( gpointer wid, gpointer wsid )
+ {
+   window_t *win;
+-  workspace_t *ws;
++  workspace_t *ws, *old_ws;
++  GList *li;
+ 
+   win = wintree_from_id(wid);
+   ws = workspace_from_id(wsid);
+   if(!win || !ws || win->workspace == ws)
+     return;
+ 
+-  LISTENER_CALL(window_destroy, win);
+-  if(win->workspace)
+-    workspace_unref(win->workspace->id);
++  old_ws = win->workspace;
+   win->workspace = ws;
+   workspace_ref(wsid);
+-  LISTENER_CALL(window_new, win);
++
++  for(li = wintree_listeners; li; li = li->next)
++  {
++    window_listener_t *l = WINTREE_LISTENER(li->data);
++    if(l->window_workspace)
++      l->window_workspace(win, old_ws, l->data);
++    else if(l->window_invalidate)
++      l->window_invalidate(win, l->data);
++  }
++
++  if(old_ws)
++    workspace_unref(old_ws->id);
+ }
+ 
+ void wintree_set_float ( gpointer wid, gboolean floating )
+diff -ruN a/src/wintree.h b/src/wintree.h
+--- a/src/wintree.h	2026-12-07 21:57:13.658815190 +0300
++++ b/src/wintree.h	2026-12-07 22:00:17.415622810 +0300
+@@ -38,6 +38,7 @@
+   void (*window_new) ( window_t *, void *);
+   void (*window_invalidate) ( window_t *, void *);
+   void (*window_destroy) ( window_t *, void *);
++  void (*window_workspace) ( window_t *, workspace_t *, void *);
+   void *data;
+ } window_listener_t;
+ 

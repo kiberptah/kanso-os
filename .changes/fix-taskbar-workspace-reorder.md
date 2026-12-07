@@ -1,0 +1,1 @@
+- **sfwbar:** Prevent unpinned taskbar app icons from rearranging when switching workspaces by debouncing `view-geometry-changed` workspace recomputation against Wayfire's `wset-workspace-changed` burst, refreshing authoritative `list-wsets` before `list-views`, and updating non-pager taskbar items in place on workspace changes instead of destroying and re-appending them.

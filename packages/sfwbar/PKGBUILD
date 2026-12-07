@@ -66,12 +66,16 @@
 #     .edge-* classes, while drawing a live Cairo gap in the taskbar outline
 #     matched to the popup's final Wayland geometry (keeping submenus and
 #     preview-card menus floating)
+#   - taskbar-workspace-order.patch: debounce view-geometry-changed workspace
+#     recomputation against Wayfire's wset-workspace-changed burst, refresh
+#     authoritative wsets before list-views, and preserve FlowGrid icon order
+#     across workspace updates in non-pager taskbar shells
 # Note: Rework/drop window-previews.patch (and taskbar-dnd.patch) if upstream sfwbar
 # implements native live hover previews / Wayland live drag-reordering.
 
 pkgname=sfwbar
 pkgver=1.0_beta17
-pkgrel=1.54
+pkgrel=1.55
 pkgdesc='S* Floating Window taskBar with Kanso OS live drag-reorder, hover window previews, and pinned apps'
 arch=('x86_64')
 url='https://github.com/LBCrion/sfwbar'
@@ -125,6 +129,7 @@ source=(
   'tray-dnd.patch'
   'bluetooth-left-click-menu.patch'
   'docked-bar-menus.patch'
+  'taskbar-workspace-order.patch'
 )
 sha256sums=(
   'a4915bc7dd0873c45d0d6b01b070e39a91fd16cfadf730d6a9e48db68a8cd09e'
@@ -150,6 +155,7 @@ sha256sums=(
   'dcec86fca9d29af92d1c4c609c7b601d522b5f22bf0e9419499b4c233608e7fe'
   '40934582ad7fbe11d3c90ec2a918346866a1f8da2e0faf9e470895f927ccd2ff'
   '0332c37b125babb2bb35d1333750bf70d6955710f95e2604edb4527056d60fc2'
+  '83ec11d3860f55bb1c5134854b51d7cecd7df97c558b10b76bdd97d2e9279e9a'
 )
 
 prepare() {
@@ -177,6 +183,7 @@ prepare() {
   patch -Np1 -i "${srcdir}/tray-dnd.patch"
   patch -Np1 -i "${srcdir}/bluetooth-left-click-menu.patch"
   patch -Np1 -i "${srcdir}/docked-bar-menus.patch"
+  patch -Np1 -i "${srcdir}/taskbar-workspace-order.patch"
 }
 
 build() {
