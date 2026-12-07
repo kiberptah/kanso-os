@@ -1,0 +1,129 @@
+diff --git a/src/deco-layout.cpp b/src/deco-layout.cpp
+index 5b7127f..d6e96c1 100644
+--- a/src/deco-layout.cpp
++++ b/src/deco-layout.cpp
+@@ -322,6 +322,8 @@ void pixdecor_layout_t::resize(int width, int height)
+     double radius = (rounded_corners && !maximized) ? int(shadow_radius) : 0;
+ 
+     this->layout_areas.clear();
++    this->is_grabbed       = false;
++    this->grab_allows_move = false;
+ 
+     if (this->theme.get_title_height() > 0)
+     {
+@@ -494,7 +496,7 @@ pixdecor_layout_t::action_response_t pixdecor_layout_t::handle_motion(
+     auto previous_area = find_area_at(current_input);
+     auto current_area  = find_area_at({x, y});
+ 
+-    if ((previous_area == current_area) && is_grabbed && current_area &&
++    if ((previous_area == current_area) && is_grabbed && grab_allows_move && current_area &&
+         (current_area->get_type() & DECORATION_AREA_MOVE_BIT))
+     {
+         wf::point_t position = {x, y};
+@@ -502,9 +504,26 @@ pixdecor_layout_t::action_response_t pixdecor_layout_t::handle_motion(
+ 
+         if (wf::abs(wf::pointf_t{(double)delta.x, (double)delta.y}) > 5)
+         {
+-            is_grabbed = false;
++            is_grabbed              = false;
++            grab_allows_move        = false;
++            double_click_at_release = false;
+             return {DECORATION_ACTION_MOVE, 0};
+         }
++    } else if (is_grabbed && !grab_allows_move)
++    {
++        auto begin_area = find_area_at(grab_origin);
++        if (begin_area && (begin_area->get_type() == DECORATION_AREA_BUTTON))
++        {
++            const bool over_origin = (current_area == begin_area);
++            begin_area->as_button().set_hover(over_origin);
++            begin_area->as_button().set_pressed(over_origin);
++        }
++
++        if (previous_area && (previous_area != begin_area) &&
++            (previous_area->get_type() == DECORATION_AREA_BUTTON))
++        {
++            previous_area->as_button().set_hover(false);
++        }
+     } else
+     {
+         unset_hover(current_input);
+@@ -515,7 +534,13 @@ pixdecor_layout_t::action_response_t pixdecor_layout_t::handle_motion(
+     }
+ 
+     this->current_input = {x, y};
+-    update_cursor();
++    if (is_grabbed && !grab_allows_move)
++    {
++        wf::get_core().set_cursor("default");
++    } else
++    {
++        update_cursor();
++    }
+ 
+     return {DECORATION_ACTION_NONE, 0};
+ }
+@@ -580,19 +605,22 @@ pixdecor_layout_t::action_response_t pixdecor_layout_t::handle_press_event(uint3
+             area->as_button().set_pressed(true);
+         }
+ 
+-        is_grabbed  = true;
+-        grab_origin = current_input;
++        is_grabbed       = true;
++        grab_allows_move = area && (area->get_type() & DECORATION_AREA_MOVE_BIT);
++        grab_origin      = current_input;
+     }
+ 
+     if (!pressed && double_click_at_release)
+     {
+         double_click_at_release = false;
+-        is_grabbed = false;
++        is_grabbed       = false;
++        grab_allows_move = false;
+ 
+         return {DECORATION_ACTION_TOGGLE_MAXIMIZE, 0};
+     } else if (!pressed && is_grabbed)
+     {
+-        is_grabbed = false;
++        is_grabbed       = false;
++        grab_allows_move = false;
+         auto begin_area = find_area_at(grab_origin);
+         auto end_area   = find_area_at(current_input);
+ 
+@@ -617,6 +645,13 @@ pixdecor_layout_t::action_response_t pixdecor_layout_t::handle_press_event(uint3
+                 }
+             }
+         }
++
++        if (end_area && (end_area->get_type() == DECORATION_AREA_BUTTON))
++        {
++            end_area->as_button().set_hover(true);
++        }
++
++        update_cursor();
+     }
+ 
+     return {DECORATION_ACTION_NONE, 0};
+@@ -978,7 +1013,8 @@ void pixdecor_layout_t::handle_focus_lost()
+ {
+     if (is_grabbed)
+     {
+-        this->is_grabbed = false;
++        this->is_grabbed       = false;
++        this->grab_allows_move = false;
+         auto area = find_area_at(grab_origin);
+         if (area && (area->get_type() == DECORATION_AREA_BUTTON))
+         {
+diff --git a/src/deco-layout.hpp b/src/deco-layout.hpp
+index 9d1b93a..9611e8b 100644
+--- a/src/deco-layout.hpp
++++ b/src/deco-layout.hpp
+@@ -197,6 +197,8 @@ class pixdecor_layout_t
+     int cached_height = 0;
+ 
+     bool is_grabbed = false;
++    /* Whether the active grab started in a draggable (move) decoration area */
++    bool grab_allows_move = false;
+     /* Position where the grab has started */
+     wf::point_t grab_origin;
+     /* Last position of the input */

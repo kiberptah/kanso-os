@@ -421,7 +421,8 @@ window.kanso-flatpak-window.csd:backdrop > headerbar.kanso-flatpak-titlebar {{
     box-shadow: none;
 }}
 
-window.kanso-flatpak-window.csd > headerbar.kanso-flatpak-titlebar > box {{
+window.kanso-flatpak-window.csd > headerbar.kanso-flatpak-titlebar > box,
+window.kanso-flatpak-window.csd > headerbar.kanso-flatpak-titlebar box.kanso-win-btn-box {{
     padding: 0;
     margin: 0;
 }}

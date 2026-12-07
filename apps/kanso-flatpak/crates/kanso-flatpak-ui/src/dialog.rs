@@ -17,9 +17,9 @@ use gtk::glib::{self, ControlFlow, Propagation};
 use gtk::pango::{EllipsizeMode, WrapMode};
 use gtk::prelude::*;
 use gtk::{
-    Align, Box as GtkBox, Button, CheckButton, DrawingArea, Expander, HeaderBar, IconSize, Image,
-    Label, Orientation, PolicyType, ProgressBar, ReliefStyle, ScrolledWindow, ShadowType, TextView,
-    Viewport, Window, WindowPosition, WindowType,
+    Align, Box as GtkBox, Button, CheckButton, DrawingArea, EventBox, Expander, GestureDrag,
+    HeaderBar, IconSize, Image, Label, Orientation, PolicyType, ProgressBar, ReliefStyle,
+    ScrolledWindow, ShadowType, TextView, Viewport, Window, WindowPosition, WindowType,
 };
 use kanso_flatpak_core::format::{format_bytes, LoadedIcon};
 use kanso_flatpak_core::manager::{
@@ -80,6 +80,7 @@ type ActiveCancelSlot = Rc<RefCell<Option<ActiveOperation>>>;
 struct UnifiedDialogShell {
     window: Window,
     titlebar: HeaderBar,
+    _titlebar_drag_guards: Rc<Vec<GestureDrag>>,
     chrome: PixdecorChromeMetrics,
     min_width: i32,
     content_scroller: ScrolledWindow,
@@ -107,7 +108,7 @@ impl UnifiedDialogShell {
         chrome: PixdecorChromeMetrics,
         pivot: Option<Arc<WayfireCenterPivot>>,
     ) -> Self {
-        let (window, titlebar) = build_kanso_dialog_window(window_title, chrome);
+        let (window, titlebar, drag_guards) = build_kanso_dialog_window(window_title, chrome);
 
         let outer_box = GtkBox::new(Orientation::Vertical, OUTER_SPACING);
         outer_box.set_margin_top(OUTER_MARGIN_TOP);
@@ -235,6 +236,7 @@ impl UnifiedDialogShell {
         Self {
             window,
             titlebar,
+            _titlebar_drag_guards: Rc::new(drag_guards),
             chrome,
             min_width,
             content_scroller,
@@ -2044,7 +2046,10 @@ fn init_gtk_app() -> Result<(), String> {
     gtk::init().map_err(|e| format!("failed to initialize GTK3 display: {e}"))
 }
 
-fn build_kanso_dialog_window(title: &str, chrome: PixdecorChromeMetrics) -> (Window, HeaderBar) {
+fn build_kanso_dialog_window(
+    title: &str,
+    chrome: PixdecorChromeMetrics,
+) -> (Window, HeaderBar, Vec<GestureDrag>) {
     let window = Window::new(WindowType::Toplevel);
     window.set_title(title);
     window.set_role("kanso-flatpak");
@@ -2073,6 +2078,7 @@ fn build_kanso_dialog_window(title: &str, chrome: PixdecorChromeMetrics) -> (Win
 
     let btn_box = GtkBox::new(Orientation::Horizontal, 0);
     btn_box.set_valign(Align::Fill);
+    btn_box.style_context().add_class("kanso-win-btn-box");
 
     let min_btn = Button::new();
     min_btn.set_relief(ReliefStyle::None);
@@ -2104,7 +2110,25 @@ fn build_kanso_dialog_window(title: &str, chrome: PixdecorChromeMetrics) -> (Win
 
     btn_box.pack_start(&min_btn, false, false, 0);
     btn_box.pack_start(&close_btn, false, false, 0);
-    header_bar.pack_end(&btn_box);
+
+    // Prevent GTK3's capture-phase `GtkWindow` titlebar drag gesture from stealing pointer
+    // presses that start on Minimize/Close (or their bevel/edge insets) and initiating a
+    // window move drag. Attaching a passive `GestureDrag` makes GTK3's internal
+    // `_gtk_widget_consumes_motion()` return true, denying the window drag while leaving
+    // `GtkButton`'s native press/hover/cancel/click behavior intact.
+    let btn_guard = EventBox::new();
+    btn_guard.set_visible_window(false);
+    btn_guard.set_above_child(false);
+    btn_guard.set_valign(Align::Fill);
+    btn_guard.add(&btn_box);
+
+    let drag_guards = vec![
+        GestureDrag::new(&min_btn),
+        GestureDrag::new(&close_btn),
+        GestureDrag::new(&btn_guard),
+    ];
+
+    header_bar.pack_end(&btn_guard);
 
     {
         let win_weak = window.downgrade();
@@ -2131,7 +2155,7 @@ fn build_kanso_dialog_window(title: &str, chrome: PixdecorChromeMetrics) -> (Win
             window.set_visual(Some(&visual));
         }
     }
-    (window, header_bar)
+    (window, header_bar, drag_guards)
 }
 
 /// Paints the CSD HeaderBar's rounded `@kanso_bg` surface (live Light/Dark + opacity token)
