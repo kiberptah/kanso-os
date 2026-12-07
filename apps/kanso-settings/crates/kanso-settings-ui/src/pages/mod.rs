@@ -1035,6 +1035,25 @@ pub const SLIDER_DETENT_ENTER_PX: f64 = 4.5;
 /// default value marker to break free once snapped, creating a subtle tactile detent.
 pub const SLIDER_DETENT_EXIT_PX: f64 = 7.0;
 
+/// Minimum hit radius (in logical pixels) around the circular slider handle center
+/// for right-click-to-default interaction (covers the 20px handle with a 2px margin).
+pub const SLIDER_HANDLE_HIT_RADIUS_PX: f64 = 12.0;
+
+/// Returns `true` when `(px, py)` in `GtkScale` widget coordinates lands on the
+/// slider's circular handle.
+pub fn point_hits_slider_handle(
+    px: f64,
+    py: f64,
+    handle_cx: f64,
+    handle_cy: f64,
+    slider_span_px: f64,
+) -> bool {
+    let radius = (slider_span_px * 0.5 + 2.0).max(SLIDER_HANDLE_HIT_RADIUS_PX);
+    let dx = px - handle_cx;
+    let dy = py - handle_cy;
+    dx * dx + dy * dy <= radius * radius
+}
+
 /// Computes the exact horizontal X coordinate of a slider's default-value vertical tick
 /// inside `GtkScale` widget coordinates (`range_rect.x .. range_rect.x + range_rect.width`).
 pub fn default_tick_x(
@@ -1086,6 +1105,8 @@ fn slider_value_matches_default(val: f64, default_val: f64, min: f64, max: f64) 
     (val - default_val).abs() <= eps
 }
 
+type SliderCommitHook = Rc<RefCell<Option<Rc<dyn Fn()>>>>;
+
 /// A paired `GtkScale` + directly editable `NumericValueField` (with optional inline
 /// non-editable unit suffix) whose slider ignores scroll-wheel and PageUp/PageDown
 /// events, optionally renders a subtle vertical default-value tick with a gentle
@@ -1104,6 +1125,7 @@ pub struct EditableSlider {
     committed_val: Rc<Cell<f64>>,
     default_val: Rc<Cell<Option<f64>>>,
     detent_snapped: Rc<Cell<bool>>,
+    commit_hook: SliderCommitHook,
 }
 
 impl EditableSlider {
@@ -1133,6 +1155,7 @@ impl EditableSlider {
 
         let default_val: Rc<Cell<Option<f64>>> = Rc::new(Cell::new(None));
         let detent_snapped: Rc<Cell<bool>> = Rc::new(Cell::new(false));
+        let commit_hook: SliderCommitHook = Rc::new(RefCell::new(None));
 
         // Draw a subtle vertical default-value tick behind the trough and handle.
         {
@@ -1170,11 +1193,44 @@ impl EditableSlider {
             });
         }
 
-        // Track whether a pointer drag started already parked on the default detent.
+        // Right-clicking directly on the slider handle resets to its default value;
+        // left-clicking initializes whether the drag started already parked on the detent.
         {
             let default_val = Rc::clone(&default_val);
             let detent_snapped = Rc::clone(&detent_snapped);
-            scale.connect_button_press_event(move |sc, _| {
+            let commit_hook = Rc::clone(&commit_hook);
+            scale.connect_button_press_event(move |sc, ev| {
+                if ev.button() == 3 && sc.is_sensitive() {
+                    if let Some(def) = default_val.get() {
+                        let rr = sc.range_rect();
+                        let (s0, s1) = sc.slider_range();
+                        let slider_span = (s1 - s0).max(0) as f64;
+                        let handle_cx = if s1 > s0 {
+                            (s0 + s1) as f64 * 0.5
+                        } else if let Some(cx) =
+                            default_tick_x(rr.x() as f64, rr.width() as f64, min, max, sc.value())
+                        {
+                            cx
+                        } else {
+                            return glib::Propagation::Proceed;
+                        };
+                        let handle_cy = rr.y() as f64 + rr.height() as f64 * 0.5;
+                        let (px, py) = ev.position();
+                        if point_hits_slider_handle(px, py, handle_cx, handle_cy, slider_span) {
+                            if ev.event_type() == gdk::EventType::ButtonPress {
+                                detent_snapped.set(true);
+                                if (sc.value() - def).abs() > 1e-12 {
+                                    sc.set_value(def);
+                                }
+                                if let Some(commit) = commit_hook.borrow().as_ref().cloned() {
+                                    commit();
+                                }
+                            }
+                            return glib::Propagation::Stop;
+                        }
+                    }
+                    return glib::Propagation::Proceed;
+                }
                 let on_default = default_val
                     .get()
                     .is_some_and(|def| slider_value_matches_default(sc.value(), def, min, max));
@@ -1251,6 +1307,7 @@ impl EditableSlider {
             committed_val: Rc::new(Cell::new(clamped)),
             default_val,
             detent_snapped,
+            commit_hook,
         };
         entry.set_text(&slider.format_display(clamped));
 
@@ -1275,6 +1332,24 @@ impl EditableSlider {
     #[cfg_attr(not(test), allow(dead_code))]
     pub fn default_value(&self) -> Option<f64> {
         self.default_val.get()
+    }
+
+    /// Resets the slider to its configured default value (if any), updating the
+    /// numeric readout and firing any registered `connect_changed` / `connect_committed`
+    /// callback.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn reset_to_default(&self) -> bool {
+        let Some(def) = self.default_val.get() else {
+            return false;
+        };
+        self.detent_snapped.set(true);
+        if (self.scale.value() - def).abs() > 1e-12 {
+            self.scale.set_value(def);
+        }
+        if let Some(commit) = self.commit_hook.borrow().as_ref().cloned() {
+            commit();
+        }
+        true
     }
 
     pub fn format_display(&self, internal_val: f64) -> String {
@@ -1318,7 +1393,7 @@ impl EditableSlider {
             });
         }
 
-        let maybe_commit_scale = {
+        let maybe_commit_scale: Rc<dyn Fn()> = {
             let this = self.clone();
             let on_commit = on_commit.clone();
             Rc::new(move || {
@@ -1332,6 +1407,7 @@ impl EditableSlider {
                 }
             })
         };
+        *self.commit_hook.borrow_mut() = Some(Rc::clone(&maybe_commit_scale));
 
         // Mouse release on scale: defer to idle so GTK finishes trough-click value updates first
         {
@@ -2311,6 +2387,19 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn handle_hit_test_matches_circular_thumb_and_rejects_empty_trough() {
+        // Handle centered at (98, 17) with adw-gtk-theme 2px layout span -> 12px hit radius.
+        assert!(point_hits_slider_handle(98.0, 17.0, 98.0, 17.0, 2.0));
+        assert!(point_hits_slider_handle(106.0, 23.0, 98.0, 17.0, 2.0)); // dist = 10px <= 12px
+        assert!(!point_hits_slider_handle(118.0, 17.0, 98.0, 17.0, 2.0)); // 20px away on trough
+        assert!(!point_hits_slider_handle(98.0, 32.0, 98.0, 17.0, 2.0)); // 15px vertically off
+
+        // Wider theme slider span (24px) expands radius to 14px.
+        assert!(point_hits_slider_handle(111.0, 17.0, 98.0, 17.0, 24.0));
+        assert!(!point_hits_slider_handle(113.0, 17.0, 98.0, 17.0, 24.0));
+    }
+
+    #[test]
     fn setting_label_highlight_state_tracks_hover_press_focus_popup_and_sensitivity() {
         let mut st = ControlInteractState::default();
         assert!(!st.is_highlighted(true));
@@ -2555,10 +2644,27 @@ pub(crate) mod tests {
 
         // Default value marker clamps to [min, max] and never overrides programmatic values.
         assert_eq!(pct.default_value(), None);
+        assert!(!pct.reset_to_default());
         pct.set_default_value(Some(0.80));
         assert_eq!(pct.default_value(), Some(0.80));
         pct.set_value_quiet(0.79);
         assert!((pct.scale.value() - 0.79).abs() < 1e-9);
+
+        // Resetting to default updates scale, readout, and invokes commit callback exactly once.
+        let commits: Rc<RefCell<Vec<f64>>> = Rc::new(RefCell::new(Vec::new()));
+        {
+            let commits = Rc::clone(&commits);
+            pct.connect_committed(move |v| commits.borrow_mut().push(v));
+        }
+        assert!(pct.reset_to_default());
+        assert!((pct.scale.value() - 0.80).abs() < 1e-9);
+        assert_eq!(pct.entry.text().as_str(), "80");
+        assert_eq!(commits.borrow().len(), 1);
+        assert!((commits.borrow()[0] - 0.80).abs() < 1e-9);
+        // Repeating reset while already on default does not emit duplicate commits.
+        assert!(pct.reset_to_default());
+        assert_eq!(commits.borrow().len(), 1);
+
         pct.set_default_value(Some(2.0));
         assert_eq!(pct.default_value(), Some(1.00));
     }
