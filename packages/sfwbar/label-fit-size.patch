@@ -42,13 +42,17 @@
    }
    if(IS_BASE_WIDGET(widget))
    {
-@@ -147,6 +159,10 @@
+@@ -147,6 +159,14 @@
      g_param_spec_boolean("wrap","wap label text","wrap label text",
         FALSE, G_PARAM_READABLE));
    gtk_widget_class_install_style_property(widget_class,
 +    g_param_spec_boolean("fit-size","fit bar size",
 +      "shrink label font size to fit enclosing bar thickness",
 +       FALSE, G_PARAM_READABLE));
++  gtk_widget_class_install_style_property(widget_class,
++    g_param_spec_uint("fit-size-split","fit bar size split line",
++      "line count of first group for independent vertical fit-size (0 = uniform)",
++       0, G_MAXUINT, 0, G_PARAM_READABLE));
 +  gtk_widget_class_install_style_property(widget_class,
      g_param_spec_boolean("visible","show/hide a widget","show/hide a widget",
        TRUE, G_PARAM_READABLE));
@@ -65,14 +69,103 @@
  #endif
 --- a/src/gui/label.c
 +++ b/src/gui/label.c
-@@ -4,13 +4,234 @@
+@@ -4,13 +4,354 @@
   */
  
  #include "gui/label.h"
 +#include "gui/bar.h"
++#include <string.h>
  
  G_DEFINE_TYPE_WITH_CODE (Label, label, BASE_WIDGET_TYPE, G_ADD_PRIVATE (Label))
  
++typedef struct {
++  gboolean active;
++  gboolean split;
++  gboolean is_abs;
++  gboolean fits;
++  gint size1;
++  gint size2;
++  guint split_byte;
++  guint text_len;
++} LabelFitState;
++
++static LabelFitState *label_fit_get_state ( GtkWidget *label, gboolean create )
++{
++  LabelFitState *st = g_object_get_data(G_OBJECT(label), "kanso-fit-state");
++  if(!st && create)
++  {
++    st = g_new0(LabelFitState, 1);
++    g_object_set_data_full(G_OBJECT(label), "kanso-fit-state", st, g_free);
++  }
++  return st;
++}
++
++static void label_fit_clear ( GtkWidget *label )
++{
++  LabelFitState *st = label_fit_get_state(label, FALSE);
++  if(st && st->active)
++  {
++    gtk_label_set_attributes(GTK_LABEL(label), NULL);
++    st->active = FALSE;
++    gtk_widget_queue_resize(label);
++  }
++}
++
++static gboolean label_fit_find_size ( PangoLayout *layout,
++    const PangoFontDescription *base_desc, gint base_size, gint min_size,
++    gboolean is_abs, gboolean vertical, gint avail_px,
++    const gchar *text, gssize len, gint *out_size )
++{
++  PangoFontDescription *try_desc;
++  gint w = 0, h = 0, measured;
++  gint lo, hi, best;
++  gboolean fits = FALSE;
++
++  pango_layout_set_text(layout, text, len);
++  pango_layout_set_font_description(layout, base_desc);
++  pango_layout_get_pixel_size(layout, &w, &h);
++  measured = vertical ? w : h;
++  if(measured <= avail_px)
++  {
++    *out_size = base_size;
++    return TRUE;
++  }
++
++  lo = min_size;
++  hi = base_size;
++  best = min_size;
++  try_desc = pango_font_description_copy(base_desc);
++
++  while(lo <= hi)
++  {
++    gint mid = lo + (hi - lo) / 2;
++    gint snapped = (mid / 256) * 256;
++    if(snapped < min_size)
++      snapped = min_size;
++    if(is_abs)
++      pango_font_description_set_absolute_size(try_desc, snapped);
++    else
++      pango_font_description_set_size(try_desc, snapped);
++    pango_layout_set_font_description(layout, try_desc);
++    pango_layout_get_pixel_size(layout, &w, &h);
++    measured = vertical ? w : h;
++    if(measured <= avail_px)
++    {
++      best = snapped;
++      fits = TRUE;
++      lo = snapped + 256;
++    }
++    else
++    {
++      hi = snapped - 256;
++    }
++  }
++
++  pango_font_description_free(try_desc);
++  *out_size = best;
++  return fits;
++}
++
 +static void label_fit_update_for_thickness ( GtkWidget *label,
 +    gboolean enabled, gint override_target_px )
 +{
@@ -81,26 +174,23 @@
 +  GtkStateFlags win_state, lbl_state;
 +  GtkBorder win_border = {0}, win_pad = {0};
 +  GtkBorder lbl_border = {0}, lbl_pad = {0}, lbl_margin = {0};
-+  PangoFontDescription *base_desc = NULL, *try_desc;
++  PangoFontDescription *base_desc = NULL;
 +  PangoContext *pctx;
 +  PangoLayout *layout;
++  LabelFitState *st;
 +  const gchar *text;
++  gsize text_len, split_byte = 0;
++  guint fit_split = 0;
 +  gint dir, target_px = 0, chrome, avail_px;
-+  gint base_size, min_size, lo, hi, best, key, prev;
-+  gint w = 0, h = 0, measured;
-+  gboolean vertical, is_abs, fits = FALSE;
++  gint base_size, min_size, size1 = 0, size2 = 0;
++  gboolean vertical, is_abs, use_split = FALSE, fits = FALSE;
 +
 +  if(!label || !GTK_IS_LABEL(label))
 +    return;
 +
 +  if(!enabled)
 +  {
-+    if(g_object_get_data(G_OBJECT(label), "kanso-fit-active"))
-+    {
-+      gtk_label_set_attributes(GTK_LABEL(label), NULL);
-+      g_object_set_data(G_OBJECT(label), "kanso-fit-active", NULL);
-+      gtk_widget_queue_resize(label);
-+    }
++    label_fit_clear(label);
 +    return;
 +  }
 +
@@ -158,6 +248,7 @@
 +  text = gtk_label_get_text(GTK_LABEL(label));
 +  if(!text || !*text)
 +    return;
++  text_len = strlen(text);
 +
 +  gtk_style_context_get(lbl_ctx, lbl_state,
 +      GTK_STYLE_PROPERTY_FONT, &base_desc, NULL);
@@ -172,82 +263,115 @@
 +    return;
 +  }
 +
-+  pctx = gtk_widget_get_pango_context(label);
-+  layout = pango_layout_new(pctx);
-+  pango_layout_set_text(layout, text, -1);
-+  pango_layout_set_font_description(layout, base_desc);
-+  pango_layout_get_pixel_size(layout, &w, &h);
-+  measured = vertical ? w : h;
-+
-+  if(measured <= avail_px)
-+  {
-+    gtk_label_set_ellipsize(GTK_LABEL(label), PANGO_ELLIPSIZE_NONE);
-+    if(g_object_get_data(G_OBJECT(label), "kanso-fit-active"))
-+    {
-+      gtk_label_set_attributes(GTK_LABEL(label), NULL);
-+      g_object_set_data(G_OBJECT(label), "kanso-fit-active", NULL);
-+      gtk_widget_queue_resize(label);
-+    }
-+    g_object_unref(layout);
-+    pango_font_description_free(base_desc);
-+    return;
-+  }
-+
 +  min_size = is_abs ? (3 * PANGO_SCALE) : (2 * PANGO_SCALE);
 +  if(min_size >= base_size)
 +    min_size = MAX(256, ((base_size / 2) / 256) * 256);
 +
-+  lo = min_size;
-+  hi = base_size;
-+  best = min_size;
-+  try_desc = pango_font_description_copy(base_desc);
-+
-+  while(lo <= hi)
++  gtk_widget_style_get(label, "fit-size-split", &fit_split, NULL);
++  if(vertical && fit_split > 0)
 +  {
-+    gint mid = lo + (hi - lo) / 2;
-+    gint snapped = (mid / 256) * 256;
-+    if(snapped < min_size)
-+      snapped = min_size;
-+    if(is_abs)
-+      pango_font_description_set_absolute_size(try_desc, snapped);
-+    else
-+      pango_font_description_set_size(try_desc, snapped);
-+    pango_layout_set_font_description(layout, try_desc);
-+    pango_layout_get_pixel_size(layout, &w, &h);
-+    measured = vertical ? w : h;
-+    if(measured <= avail_px)
++    guint nl_seen = 0;
++    const gchar *p = text;
++    while(*p)
 +    {
-+      best = snapped;
-+      fits = TRUE;
-+      lo = snapped + 256;
-+    }
-+    else
-+    {
-+      hi = snapped - 256;
++      if(*p == '\n')
++      {
++        nl_seen++;
++        if(nl_seen == fit_split)
++        {
++          gsize idx = (gsize)(p - text);
++          if(idx > 0 && idx + 1 < text_len)
++          {
++            split_byte = idx + 1;
++            use_split = TRUE;
++          }
++          break;
++        }
++      }
++      p++;
 +    }
 +  }
 +
-+  pango_font_description_free(try_desc);
++  pctx = gtk_widget_get_pango_context(label);
++  layout = pango_layout_new(pctx);
++
++  if(use_split)
++  {
++    gboolean fits1 = label_fit_find_size(layout, base_desc, base_size,
++        min_size, is_abs, TRUE, avail_px, text, (gssize)(split_byte - 1),
++        &size1);
++    gboolean fits2 = label_fit_find_size(layout, base_desc, base_size,
++        min_size, is_abs, TRUE, avail_px, text + split_byte,
++        (gssize)(text_len - split_byte), &size2);
++    fits = fits1 && fits2;
++  }
++  else
++  {
++    fits = label_fit_find_size(layout, base_desc, base_size, min_size,
++        is_abs, vertical, avail_px, text, (gssize)text_len, &size1);
++    size2 = size1;
++  }
++
 +  g_object_unref(layout);
 +  pango_font_description_free(base_desc);
++
++  if(fits && size1 == base_size && size2 == base_size)
++  {
++    gtk_label_set_ellipsize(GTK_LABEL(label), PANGO_ELLIPSIZE_NONE);
++    label_fit_clear(label);
++    return;
++  }
 +
 +  /* Only fall back to ellipsizing if even min_size overflows, so the label
 +   * never blocks shrinking the taskbar below its text width. */
 +  gtk_label_set_ellipsize(GTK_LABEL(label),
 +      fits ? PANGO_ELLIPSIZE_NONE : PANGO_ELLIPSIZE_END);
 +
-+  key = (best << 2) | (is_abs ? 2 : 0) | (fits ? 1 : 0);
-+  prev = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(label), "kanso-fit-active"));
-+  if(prev != key)
++  st = label_fit_get_state(label, TRUE);
++  if(!st->active || st->split != use_split || st->is_abs != is_abs ||
++      st->fits != fits || st->size1 != size1 || st->size2 != size2 ||
++      st->split_byte != (guint)split_byte || st->text_len != (guint)text_len)
 +  {
 +    PangoAttrList *attrs = pango_attr_list_new();
-+    PangoAttribute *attr = is_abs
-+        ? pango_attr_size_new_absolute(best)
-+        : pango_attr_size_new(best);
-+    pango_attr_list_insert(attrs, attr);
++    if(use_split)
++    {
++      if(size1 != base_size)
++      {
++        PangoAttribute *attr = is_abs
++            ? pango_attr_size_new_absolute(size1)
++            : pango_attr_size_new(size1);
++        attr->start_index = 0;
++        attr->end_index = (guint)split_byte;
++        pango_attr_list_insert(attrs, attr);
++      }
++      if(size2 != base_size)
++      {
++        PangoAttribute *attr = is_abs
++            ? pango_attr_size_new_absolute(size2)
++            : pango_attr_size_new(size2);
++        attr->start_index = (guint)split_byte;
++        attr->end_index = (guint)text_len;
++        pango_attr_list_insert(attrs, attr);
++      }
++    }
++    else
++    {
++      PangoAttribute *attr = is_abs
++          ? pango_attr_size_new_absolute(size1)
++          : pango_attr_size_new(size1);
++      pango_attr_list_insert(attrs, attr);
++    }
 +    gtk_label_set_attributes(GTK_LABEL(label), attrs);
 +    pango_attr_list_unref(attrs);
-+    g_object_set_data(G_OBJECT(label), "kanso-fit-active", GINT_TO_POINTER(key));
++
++    st->active = TRUE;
++    st->split = use_split;
++    st->is_abs = is_abs;
++    st->fits = fits;
++    st->size1 = size1;
++    st->size2 = size2;
++    st->split_byte = (guint)split_byte;
++    st->text_len = (guint)text_len;
 +    gtk_widget_queue_resize(label);
 +  }
 +}
@@ -300,7 +424,7 @@
  
    g_return_if_fail(IS_LABEL(self));
    priv = label_get_instance_private(LABEL(self));
-@@ -20,6 +241,10 @@
+@@ -20,6 +361,10 @@
      gtk_label_set_markup(GTK_LABEL(priv->label), value);
    else
      gtk_label_set_text(GTK_LABEL(priv->label), value);
@@ -311,7 +435,7 @@
  }
  
  static void label_class_init ( LabelClass *kclass )
-@@ -37,5 +262,7 @@
+@@ -37,5 +382,7 @@
    gtk_label_set_ellipsize(GTK_LABEL(priv->label), PANGO_ELLIPSIZE_END);
    gtk_label_set_line_wrap(GTK_LABEL(priv->label), TRUE);
    gtk_label_set_line_wrap_mode(GTK_LABEL(priv->label), PANGO_WRAP_WORD_CHAR);

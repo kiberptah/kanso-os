@@ -1,0 +1,4 @@
+- **sfwbar (`1.0_beta17-1.49`), kanso-settings (`0.1.0-91`), kanso-desktop-config (`0.1.0-101`):**
+  - Added an optional **Independent Time & Date Auto-Sizing** toggle (off by default) under **Taskbar -> Clock & Typography** in `kanso-settings`.
+  - Extended `packages/sfwbar/label-fit-size.patch` with `-GtkWidget-fit-size-split` so `label#clock` can independently auto-size its time and date line groups to fit vertical taskbar widths (allowing shorter lines such as `HH:MM` to stay larger while wider lines such as `dd.MM.yy` shrink to fit), including live drag-resize updates.
+  - Persisted `# kanso_clock_fit_independent` in `sfwbar.config` (and `/etc/skel/.config/sfwbar/sfwbar.config` defaulting to `false`).

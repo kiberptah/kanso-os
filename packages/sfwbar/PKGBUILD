@@ -29,9 +29,10 @@
 #     wrapped GtkButton children so screen-edge clicks and highlights match
 #   - label-justify.patch: expose -GtkWidget-justify on GtkLabel widgets so
 #     multi-line labels (such as the vertical taskbar clock) can center lines
-#   - label-fit-size.patch: expose -GtkWidget-fit-size on GtkLabel widgets so
-#     labels shrink smoothly from their selected font size until they fit
-#     within the enclosing bar thickness (e.g. narrow vertical taskbars)
+#   - label-fit-size.patch: expose -GtkWidget-fit-size and -GtkWidget-fit-size-split
+#     on GtkLabel widgets so labels shrink smoothly from their selected font size
+#     until they fit within the enclosing bar thickness, with optional independent
+#     sizing for time and date groups on vertical taskbars
 #   - bar-namespace.patch: set explicit "sfwbar" gtk-layer-shell namespace on
 #     main and mirrored bar windows so compositor rules match app_id "sfwbar"
 #   - clock-context-menu.patch: right-clicking the taskbar clock opens a
@@ -55,7 +56,7 @@
 
 pkgname=sfwbar
 pkgver=1.0_beta17
-pkgrel=1.48
+pkgrel=1.49
 pkgdesc='S* Floating Window taskBar with Kanso OS live drag-reorder, hover window previews, and pinned apps'
 arch=('x86_64')
 url='https://github.com/LBCrion/sfwbar'
@@ -119,7 +120,7 @@ sha256sums=(
   'b92992240546343aa79f33ca5353d48b1f4ba72aa6e0236b32d171022a20f4b2'
   '166a1d27290c3ec7e3f2ca1216edc2be01771d98ca8948e6aef968f9250a3ade'
   'cabb85298fb8b7e969f03a6ef3e5a68c9a716a2096248cb7ad6b43835f47f8ae'
-  '865bcc190a3a2e3ead59d83e154903d9c1bee58d8720ae13baeb50fd119d0c4e'
+  '0c4961f36e8051050aba9a34daad18e5914b1a503cc37a99cd5a22df0cf83bf1'
   '9d53798356aa2ec41342b416a3d465878d692f0c6ab2763bd437afc0bcb570f2'
   'a97139f7d395b8470d2c305ccc631996939ddefde0bb6b8a2d823a8cf7b9a249'
   '7e6f95a84cc0558ff1463e52f32b80e0d72d9904984006069415c9ae29ba1e22'

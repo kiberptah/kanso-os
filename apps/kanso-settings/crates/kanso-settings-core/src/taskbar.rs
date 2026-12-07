@@ -299,6 +299,7 @@ pub struct TaskbarConfig {
     pub clock_date_format: ClockDateFormat,
     pub clock_date_separator: ClockDateSeparator,
     pub clock_fit_taskbar: bool,
+    pub clock_fit_independent: bool,
     pub clock_two_line: bool,
     pub clock_time_first: bool,
     pub week_starts_on_sunday: bool,
@@ -338,6 +339,7 @@ impl Default for TaskbarConfig {
             clock_date_format: ClockDateFormat::DayMonth,
             clock_date_separator: ClockDateSeparator::Dot,
             clock_fit_taskbar: true,
+            clock_fit_independent: false,
             clock_two_line: false,
             clock_time_first: false,
             week_starts_on_sunday: false,
@@ -394,6 +396,38 @@ impl TaskbarConfig {
             "%A, %d %B %Y — %I:%M %p"
         }
     }
+
+    /// Returns the number of lines in the first clock group (time or date) when
+    /// independent time/date auto-sizing splits `label#clock` on vertical taskbars,
+    /// or `0` when uniform sizing applies.
+    pub fn clock_fit_split_lines(&self) -> u32 {
+        if !self.clock_fit_taskbar || !self.clock_fit_independent || !self.clock_show_date {
+            return 0;
+        }
+        if !self.edge.is_vertical() {
+            return 0;
+        }
+        let split_weekday = !self.clock_two_line;
+        let time_lines = if !self.clock_24h && !self.clock_two_line {
+            2
+        } else {
+            1
+        };
+        let date_lines = if split_weekday
+            && matches!(
+                self.clock_date_format,
+                ClockDateFormat::ShortDay | ClockDateFormat::DayMonth
+            ) {
+            2
+        } else {
+            1
+        };
+        if self.clock_time_first {
+            time_lines
+        } else {
+            date_lines
+        }
+    }
 }
 
 /// Loads `TaskbarConfig` by parsing `~/.config/sfwbar/sfwbar.config` (falling back to Kanso defaults).
@@ -445,6 +479,7 @@ pub fn parse_sfwbar_config(raw: &str, fallback_font: &str) -> TaskbarConfig {
     let mut explicit_date_format: Option<ClockDateFormat> = None;
     let mut explicit_date_separator: Option<ClockDateSeparator> = None;
     let mut explicit_clock_fit_taskbar: Option<bool> = None;
+    let mut explicit_clock_fit_independent: Option<bool> = None;
     let mut explicit_clock_two_line: Option<bool> = None;
     let mut explicit_clock_time_first: Option<bool> = None;
 
@@ -477,6 +512,12 @@ pub fn parse_sfwbar_config(raw: &str, fallback_font: &str) -> TaskbarConfig {
         if let Some(rest) = t.strip_prefix("# kanso_clock_fit_taskbar =") {
             if let Some(b) = parse_bool(rest) {
                 explicit_clock_fit_taskbar = Some(b);
+            }
+            continue;
+        }
+        if let Some(rest) = t.strip_prefix("# kanso_clock_fit_independent =") {
+            if let Some(b) = parse_bool(rest) {
+                explicit_clock_fit_independent = Some(b);
             }
             continue;
         }
@@ -674,6 +715,10 @@ pub fn parse_sfwbar_config(raw: &str, fallback_font: &str) -> TaskbarConfig {
                 if let Some(b) = parse_bool(rest.trim().trim_end_matches(';')) {
                     cfg.clock_fit_taskbar = b;
                 }
+            } else if let Some(rest) = t.strip_prefix("-GtkWidget-fit-size-split:") {
+                if let Ok(lines) = rest.trim().trim_end_matches(';').trim().parse::<u32>() {
+                    cfg.clock_fit_independent = lines > 0;
+                }
             }
         } else if in_taskbar_grid_css {
             if let Some(rest) = t
@@ -707,6 +752,9 @@ pub fn parse_sfwbar_config(raw: &str, fallback_font: &str) -> TaskbarConfig {
     }
     if let Some(fit) = explicit_clock_fit_taskbar {
         cfg.clock_fit_taskbar = fit;
+    }
+    if let Some(fit_indep) = explicit_clock_fit_independent {
+        cfg.clock_fit_independent = fit_indep;
     }
     if let Some(two_line) = explicit_clock_two_line {
         cfg.clock_two_line = two_line;
@@ -836,6 +884,10 @@ pub fn render_sfwbar_config(cfg: &TaskbarConfig) -> String {
     out.push_str(&format!(
         "# kanso_clock_fit_taskbar = {}\n",
         cfg.clock_fit_taskbar
+    ));
+    out.push_str(&format!(
+        "# kanso_clock_fit_independent = {}\n",
+        cfg.clock_fit_independent
     ));
     out.push_str(&format!(
         "# kanso_clock_two_line = {}\n",
@@ -1069,9 +1121,15 @@ pub fn render_sfwbar_config(cfg: &TaskbarConfig) -> String {
     } else {
         "false"
     };
+    let clock_fit_split = cfg.clock_fit_split_lines();
+    let clock_fit_split_rule = if clock_fit_split > 0 {
+        format!("  -GtkWidget-fit-size-split: {clock_fit_split};\n")
+    } else {
+        String::new()
+    };
     if vertical {
         out.push_str(&format!(
-            "label#clock {{\n  -GtkWidget-align: 0.5;\n  -GtkWidget-justify: center;\n  -GtkWidget-fit-size: {clock_fit_val};\n  -GtkWidget-halign: fill;\n  -GtkWidget-valign: fill;\n  -GtkWidget-hexpand: true;\n  -GtkWidget-vexpand: false;\n  background-color: transparent;\n  border: 1px solid transparent;\n  border-radius: 8px;\n  padding: 4px 2px;\n  margin: 1px 1px;\n}}\n\n"
+            "label#clock {{\n  -GtkWidget-align: 0.5;\n  -GtkWidget-justify: center;\n  -GtkWidget-fit-size: {clock_fit_val};\n{clock_fit_split_rule}  -GtkWidget-halign: fill;\n  -GtkWidget-valign: fill;\n  -GtkWidget-hexpand: true;\n  -GtkWidget-vexpand: false;\n  background-color: transparent;\n  border: 1px solid transparent;\n  border-radius: 8px;\n  padding: 4px 2px;\n  margin: 1px 1px;\n}}\n\n"
         ));
     } else {
         out.push_str(&format!(
@@ -1521,6 +1579,7 @@ mod tests {
             clock_date_format: ClockDateFormat::ShortDay,
             clock_date_separator: ClockDateSeparator::Dot,
             clock_fit_taskbar: false,
+            clock_fit_independent: true,
             clock_two_line: true,
             clock_time_first: true,
             week_starts_on_sunday: true,
@@ -2014,5 +2073,106 @@ mod tests {
             !start_block.contains("tooltip"),
             "start_btn should not define a hover tooltip: {start_block}"
         );
+    }
+
+    #[test]
+    fn clock_fit_independent_splits_time_and_date_on_vertical_bars() {
+        let def = TaskbarConfig::default();
+        assert!(!def.clock_fit_independent);
+        assert_eq!(def.clock_fit_split_lines(), 0);
+        let rendered_def = render_sfwbar_config(&def);
+        assert!(rendered_def.contains("# kanso_clock_fit_independent = false\n"));
+        assert!(!rendered_def.contains("-GtkWidget-fit-size-split:"));
+
+        // Vertical two-line (time before date & date before time) splits at line 1
+        let v_two_line = TaskbarConfig {
+            edge: TaskbarEdge::Right,
+            clock_date_format: ClockDateFormat::Compact,
+            clock_two_line: true,
+            clock_time_first: true,
+            clock_fit_taskbar: true,
+            clock_fit_independent: true,
+            ..TaskbarConfig::default()
+        };
+        assert_eq!(v_two_line.clock_fit_split_lines(), 1);
+        let rendered_v2 = render_sfwbar_config(&v_two_line);
+        assert!(rendered_v2.contains("# kanso_clock_fit_independent = true\n"));
+        assert!(
+            rendered_v2.contains("  -GtkWidget-fit-size: true;\n  -GtkWidget-fit-size-split: 1;\n")
+        );
+        assert_eq!(parse_sfwbar_config(&rendered_v2, "Google Sans"), v_two_line);
+
+        // Vertical 3-line DayMonth (two_line=false): date group is 2 lines, time group is 1 line
+        let v_day_month_date_first = TaskbarConfig {
+            edge: TaskbarEdge::Left,
+            clock_date_format: ClockDateFormat::DayMonth,
+            clock_two_line: false,
+            clock_time_first: false,
+            clock_fit_independent: true,
+            ..TaskbarConfig::default()
+        };
+        assert_eq!(v_day_month_date_first.clock_fit_split_lines(), 2);
+        let rendered_vdm = render_sfwbar_config(&v_day_month_date_first);
+        assert!(rendered_vdm.contains("  -GtkWidget-fit-size-split: 2;\n"));
+        assert_eq!(
+            parse_sfwbar_config(&rendered_vdm, "Google Sans"),
+            v_day_month_date_first
+        );
+
+        let v_day_month_time_first = TaskbarConfig {
+            clock_time_first: true,
+            ..v_day_month_date_first.clone()
+        };
+        assert_eq!(v_day_month_time_first.clock_fit_split_lines(), 1);
+
+        // Vertical 12-hour mode (two_line=false) splits 2-line time (%I:%M\n%p) from date
+        let v_12h_time_first = TaskbarConfig {
+            edge: TaskbarEdge::Right,
+            clock_24h: false,
+            clock_date_format: ClockDateFormat::Compact,
+            clock_two_line: false,
+            clock_time_first: true,
+            clock_fit_independent: true,
+            ..TaskbarConfig::default()
+        };
+        assert_eq!(v_12h_time_first.clock_fit_split_lines(), 2);
+        let v_12h_date_first = TaskbarConfig {
+            clock_time_first: false,
+            ..v_12h_time_first.clone()
+        };
+        assert_eq!(v_12h_date_first.clock_fit_split_lines(), 1);
+
+        // Horizontal bar, disabled fit-size, or hidden date emits split=0 while preserving the toggle
+        let h_indep = TaskbarConfig {
+            edge: TaskbarEdge::Bottom,
+            clock_fit_independent: true,
+            ..TaskbarConfig::default()
+        };
+        assert_eq!(h_indep.clock_fit_split_lines(), 0);
+        let rendered_h = render_sfwbar_config(&h_indep);
+        assert!(rendered_h.contains("# kanso_clock_fit_independent = true\n"));
+        assert!(!rendered_h.contains("-GtkWidget-fit-size-split:"));
+        assert_eq!(parse_sfwbar_config(&rendered_h, "Google Sans"), h_indep);
+
+        let no_fit = TaskbarConfig {
+            edge: TaskbarEdge::Right,
+            clock_fit_taskbar: false,
+            clock_fit_independent: true,
+            ..TaskbarConfig::default()
+        };
+        assert_eq!(no_fit.clock_fit_split_lines(), 0);
+
+        let no_date = TaskbarConfig {
+            edge: TaskbarEdge::Right,
+            clock_show_date: false,
+            clock_fit_independent: true,
+            ..TaskbarConfig::default()
+        };
+        assert_eq!(no_date.clock_fit_split_lines(), 0);
+
+        // Hand-edited CSS with -GtkWidget-fit-size-split without header comment parses as enabled
+        let css_only = "#Api2\nbar {\n  edge = \"right\"\n}\n#CSS\nlabel#clock {\n  -GtkWidget-fit-size: true;\n  -GtkWidget-fit-size-split: 1;\n}\n";
+        let parsed_css_only = parse_sfwbar_config(css_only, "Google Sans");
+        assert!(parsed_css_only.clock_fit_independent);
     }
 }

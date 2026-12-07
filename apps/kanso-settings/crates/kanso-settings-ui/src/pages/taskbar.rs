@@ -49,6 +49,7 @@ struct TaskbarHandles {
     clock_two_line: Switch,
     clock_time_first: Switch,
     clock_fit_taskbar: Switch,
+    clock_fit_independent: Switch,
     week_sunday: Switch,
     font_size: EditableSlider,
 }
@@ -369,6 +370,14 @@ pub fn build_taskbar_page(paths: KansoPaths) -> BuiltPage {
         initial.clock_fit_taskbar,
     );
 
+    let clock_fit_independent = add_switch_row(
+        &clock_card,
+        "Independent Time & Date Auto-Sizing",
+        "Auto-size time and date separately on vertical taskbars so shorter lines stay larger instead of shrinking together.",
+        initial.clock_fit_independent,
+    );
+    clock_fit_independent.set_sensitive(initial.clock_show_date && initial.clock_fit_taskbar);
+
     let week_sunday = add_switch_row(
         &clock_card,
         "Week Starts on Sunday",
@@ -428,6 +437,7 @@ pub fn build_taskbar_page(paths: KansoPaths) -> BuiltPage {
         clock_two_line,
         clock_time_first,
         clock_fit_taskbar,
+        clock_fit_independent,
         week_sunday,
         font_size,
     });
@@ -817,17 +827,22 @@ pub fn build_taskbar_page(paths: KansoPaths) -> BuiltPage {
         let sep_dd = handles.clock_date_separator_dd.clone();
         let two_line_sw = handles.clock_two_line.clone();
         let time_first_sw = handles.clock_time_first.clone();
+        let fit_indep_sw = handles.clock_fit_independent.clone();
         handles.clock_date.connect_state_set(move |_, active| {
             if !suppress.get() {
-                let uses_sep = {
+                let (uses_sep, fit_enabled) = {
                     let mut cfg = state.borrow_mut();
                     cfg.clock_show_date = active;
-                    cfg.clock_date_format.uses_separator()
+                    (
+                        cfg.clock_date_format.uses_separator(),
+                        cfg.clock_fit_taskbar,
+                    )
                 };
                 fmt_dd.button.set_sensitive(active);
                 sep_dd.button.set_sensitive(active && uses_sep);
                 two_line_sw.set_sensitive(active);
                 time_first_sw.set_sensitive(active);
+                fit_indep_sw.set_sensitive(active && fit_enabled);
                 schedule();
                 record();
             }
@@ -850,13 +865,35 @@ pub fn build_taskbar_page(paths: KansoPaths) -> BuiltPage {
         &record_history_now,
         |c, b| c.clock_time_first = b,
     );
+    {
+        let state = state.clone();
+        let suppress = suppress.clone();
+        let schedule = schedule_live_apply.clone();
+        let record = record_history_now.clone();
+        let fit_indep_sw = handles.clock_fit_independent.clone();
+        handles
+            .clock_fit_taskbar
+            .connect_state_set(move |_, active| {
+                if !suppress.get() {
+                    let show_date = {
+                        let mut cfg = state.borrow_mut();
+                        cfg.clock_fit_taskbar = active;
+                        cfg.clock_show_date
+                    };
+                    fit_indep_sw.set_sensitive(active && show_date);
+                    schedule();
+                    record();
+                }
+                glib::Propagation::Proceed
+            });
+    }
     wire_switch(
-        &handles.clock_fit_taskbar,
+        &handles.clock_fit_independent,
         &state,
         &suppress,
         &schedule_live_apply,
         &record_history_now,
-        |c, b| c.clock_fit_taskbar = b,
+        |c, b| c.clock_fit_independent = b,
     );
     wire_switch(
         &handles.week_sunday,
@@ -1050,6 +1087,10 @@ fn sync_widgets(h: &TaskbarHandles, cfg: &TaskbarConfig, suppress: &Rc<Cell<bool
     h.clock_time_first.set_active(cfg.clock_time_first);
     h.clock_time_first.set_sensitive(cfg.clock_show_date);
     h.clock_fit_taskbar.set_active(cfg.clock_fit_taskbar);
+    h.clock_fit_independent
+        .set_active(cfg.clock_fit_independent);
+    h.clock_fit_independent
+        .set_sensitive(cfg.clock_show_date && cfg.clock_fit_taskbar);
     h.week_sunday.set_active(cfg.week_starts_on_sunday);
     h.font_size.set_value_quiet(cfg.font_size_px as f64);
     suppress.set(false);
