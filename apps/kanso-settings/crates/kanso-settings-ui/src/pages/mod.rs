@@ -509,7 +509,7 @@ impl FontPickerButton {
         let rows_dirty = Rc::new(Cell::new(true));
 
         let button = ToggleButton::new();
-        button.set_width_request(230);
+        button.set_width_request(200);
         button.set_hexpand(false);
         button.set_halign(Align::End);
         button.style_context().add_class("kanso-font-btn");
@@ -1190,7 +1190,8 @@ pub fn parse_numeric_input(raw: &str, min: f64, max: f64, display_scale: f64) ->
 /// Creates a scrollable right-hand settings page container with a title, subtitle, and content column.
 pub fn make_page_scaffold(title: &str, subtitle: &str) -> (ScrolledWindow, GtkBox) {
     let scrolled = ScrolledWindow::new(gtk::Adjustment::NONE, gtk::Adjustment::NONE);
-    scrolled.set_policy(PolicyType::Never, PolicyType::Automatic);
+    scrolled.set_policy(PolicyType::Automatic, PolicyType::Automatic);
+    scrolled.set_propagate_natural_width(false);
     scrolled.set_hexpand(true);
     scrolled.set_vexpand(true);
     scrolled.style_context().add_class("kanso-content-pane");
@@ -1205,6 +1206,8 @@ pub fn make_page_scaffold(title: &str, subtitle: &str) -> (ScrolledWindow, GtkBo
     let header = GtkBox::new(Orientation::Vertical, 4);
     let title_lbl = Label::new(Some(title));
     title_lbl.set_halign(Align::Start);
+    title_lbl.set_xalign(0.0);
+    title_lbl.set_line_wrap(true);
     title_lbl.style_context().add_class("kanso-page-title");
     header.pack_start(&title_lbl, false, false, 0);
 
@@ -1298,6 +1301,8 @@ pub fn make_card(title: &str, subtitle: Option<&str>) -> GtkBox {
 
     let heading = Label::new(Some(title));
     heading.set_halign(Align::Start);
+    heading.set_xalign(0.0);
+    heading.set_line_wrap(true);
     heading.style_context().add_class("kanso-subheading");
     heading.style_context().add_class("kanso-card-title");
     card.pack_start(&heading, false, false, 0);
@@ -1336,6 +1341,8 @@ pub fn make_setting_row(title: &str, description: &str) -> (GtkBox, GtkBox) {
 
     let title_lbl = Label::new(Some(title));
     title_lbl.set_halign(Align::Start);
+    title_lbl.set_xalign(0.0);
+    title_lbl.set_line_wrap(true);
     title_lbl.style_context().add_class("kanso-body-strong");
     title_lbl.style_context().add_class("kanso-setting-title");
     left.pack_start(&title_lbl, false, false, 0);

@@ -68,6 +68,8 @@ pub fn build_fonts_page(paths: KansoPaths) -> BuiltPage {
         1.0,
         0,
     );
+    ui_size_spin.set_width_chars(3);
+    ui_size_spin.set_max_width_chars(4);
     disable_scroll_wheel(&ui_size_spin);
     ui_font_ctrl.pack_start(&ui_font_picker.button, false, false, 0);
     ui_font_ctrl.pack_start(&ui_size_spin, false, false, 0);
@@ -87,6 +89,8 @@ pub fn build_fonts_page(paths: KansoPaths) -> BuiltPage {
         0.5,
         1,
     );
+    mono_size_spin.set_width_chars(4);
+    mono_size_spin.set_max_width_chars(5);
     disable_scroll_wheel(&mono_size_spin);
     mono_font_ctrl.pack_start(&mono_font_picker.button, false, false, 0);
     mono_font_ctrl.pack_start(&mono_size_spin, false, false, 0);

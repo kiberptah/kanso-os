@@ -622,6 +622,9 @@ fn build_page_by_id(
     }
 }
 
+const MIN_WINDOW_WIDTH: i32 = 820;
+const MIN_WINDOW_HEIGHT: i32 = 560;
+
 fn build_main_window(
     app: &Application,
     paths: KansoPaths,
@@ -633,7 +636,7 @@ fn build_main_window(
     let window = ApplicationWindow::new(app);
     window.set_title(MAIN_WINDOW_TITLE);
     window.set_default_size(1080, 740);
-    window.set_size_request(820, 560);
+    window.set_size_request(MIN_WINDOW_WIDTH, MIN_WINDOW_HEIGHT);
     window.set_icon_name(Some("preferences-system"));
     window.style_context().add_class("kanso-settings-window");
 
@@ -1144,6 +1147,81 @@ mod tests {
         assert_eq!(
             classify_undo_shortcut(gdk::keys::constants::z, 52, ctrl | ModifierType::MOD1_MASK),
             None
+        );
+    }
+
+    #[test]
+    fn no_settings_page_forces_window_minimum_size_above_baseline() {
+        if std::env::var_os("WAYLAND_DISPLAY").is_none() && std::env::var_os("DISPLAY").is_none() {
+            return;
+        }
+        if gtk::init().is_err() {
+            return;
+        }
+
+        let app = Application::new(
+            Some("org.kansoos.Settings.LayoutTest"),
+            ApplicationFlags::NON_UNIQUE,
+        );
+        if app.register(gtk::gio::Cancellable::NONE).is_err() {
+            return;
+        }
+        let paths = KansoPaths::from_env();
+        let visible_shared = Arc::new(AtomicBool::new(false));
+        let active_page_shared = Arc::new(Mutex::new("appearance".to_string()));
+        let handle = build_main_window(&app, paths, visible_shared, active_page_shared);
+
+        let mut page_ids: Vec<String> = vec![
+            "appearance".into(),
+            "wallpaper".into(),
+            "fonts".into(),
+            "taskbar".into(),
+            "displays".into(),
+            "input".into(),
+            "language".into(),
+            "time".into(),
+            "updates".into(),
+        ];
+        for cat in UTILITY_CATEGORIES {
+            page_ids.push(cat.id.to_string());
+        }
+
+        let nav_min_w = handle
+            .nav_scroll
+            .parent()
+            .map_or(255, |p| p.preferred_width().0);
+        let content_budget_w = MIN_WINDOW_WIDTH - nav_min_w;
+
+        let mut violations = Vec::new();
+        for page_id in &page_ids {
+            assert!(
+                handle.ensure_page_built(page_id),
+                "failed to build {page_id}"
+            );
+            handle.select_page(page_id, true);
+            let (win_min_w, _) = handle.window.preferred_width();
+            let (win_min_h, _) = handle.window.preferred_height();
+            let content_min_w = handle
+                .pages
+                .borrow()
+                .get(page_id)
+                .and_then(|p| p.scroller.child())
+                .map(|c| c.preferred_width().0)
+                .unwrap_or(0);
+            if win_min_w > MIN_WINDOW_WIDTH
+                || win_min_h > MIN_WINDOW_HEIGHT
+                || content_min_w > content_budget_w
+            {
+                violations.push(format!(
+                    "{page_id}: win_min=({win_min_w}, {win_min_h}) content_min_w={content_min_w} exceeds window ({MIN_WINDOW_WIDTH}, {MIN_WINDOW_HEIGHT}) / content budget {content_budget_w}"
+                ));
+            }
+        }
+
+        assert!(
+            violations.is_empty(),
+            "Pages forced window minimum size above {MIN_WINDOW_WIDTH}x{MIN_WINDOW_HEIGHT}:\n{}",
+            violations.join("\n")
         );
     }
 }

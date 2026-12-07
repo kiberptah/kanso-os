@@ -463,6 +463,16 @@ button.kanso-curve-option.kanso-curve-option-active:hover {
     padding: 10px 14px;
 }
 
+.kanso-pill-flow flowboxchild,
+.kanso-pill-flow flowboxchild:hover,
+.kanso-pill-flow flowboxchild:selected {
+    background-color: transparent;
+    padding: 0;
+    margin: 0;
+    border: none;
+    outline: none;
+}
+
 button.kanso-display-pill {
     background-image: none;
     background-color: @kanso_hover;

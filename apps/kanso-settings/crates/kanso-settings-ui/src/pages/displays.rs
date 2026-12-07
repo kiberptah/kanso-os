@@ -9,8 +9,8 @@ use gtk::gdk::{Cursor, Display as GdkDisplay, EventMask, Monitor, RGBA};
 use gtk::glib::{self, SourceId};
 use gtk::prelude::*;
 use gtk::{
-    Align, Box as GtkBox, Button, Dialog, DialogFlags, DrawingArea, Label, Orientation,
-    ResponseType, Switch, Window, WindowType,
+    Align, Box as GtkBox, Button, Dialog, DialogFlags, DrawingArea, FlowBox, Label, Orientation,
+    ResponseType, SelectionMode, Switch, Window, WindowType,
 };
 use kanso_settings_core::displays::{
     apply_display_layout, apply_topology_preset, attach_and_normalize_after_drop,
@@ -75,7 +75,7 @@ struct DisplayPageHandles {
     discard_btn: Button,
 
     canvas: DrawingArea,
-    selector_row: GtkBox,
+    selector_row: FlowBox,
     topology_row: GtkBox,
     topology_dd: DropdownButton,
     identify_btn: Button,
@@ -95,7 +95,7 @@ struct DisplayPageHandles {
     resolution_dd: DropdownButton,
     refresh_dd: DropdownButton,
     scale_desc: Label,
-    scale_preset_box: GtkBox,
+    scale_preset_box: FlowBox,
     scale_slider: EditableSlider,
     orientation_dd: DropdownButton,
     vrr_switch: Switch,
@@ -187,6 +187,8 @@ pub fn build_displays_page(paths: KansoPaths) -> BuiltPage {
     let arrange_title_col = GtkBox::new(Orientation::Vertical, 2);
     let arrange_title = Label::new(Some("Display Arrangement"));
     arrange_title.set_halign(Align::Start);
+    arrange_title.set_xalign(0.0);
+    arrange_title.set_line_wrap(true);
     arrange_title.style_context().add_class("kanso-subheading");
     arrange_title.style_context().add_class("kanso-card-title");
     let arrange_sub = Label::new(Some(
@@ -231,7 +233,7 @@ pub fn build_displays_page(paths: KansoPaths) -> BuiltPage {
         .style_context()
         .add_class("kanso-display-canvas-frame");
     let canvas = DrawingArea::new();
-    canvas.set_size_request(440, CANVAS_HEIGHT_PX);
+    canvas.set_size_request(360, CANVAS_HEIGHT_PX);
     canvas.set_hexpand(true);
     canvas.add_events(
         EventMask::BUTTON_PRESS_MASK
@@ -242,8 +244,15 @@ pub fn build_displays_page(paths: KansoPaths) -> BuiltPage {
     canvas_frame.pack_start(&canvas, true, true, 0);
     arrange_card.pack_start(&canvas_frame, false, false, 0);
 
-    let selector_row = GtkBox::new(Orientation::Horizontal, 8);
-    selector_row.set_halign(Align::Start);
+    let selector_row = FlowBox::new();
+    selector_row.set_selection_mode(SelectionMode::None);
+    selector_row.set_homogeneous(false);
+    selector_row.set_column_spacing(8);
+    selector_row.set_row_spacing(6);
+    selector_row.set_min_children_per_line(1);
+    selector_row.set_max_children_per_line(8);
+    selector_row.set_halign(Align::Fill);
+    selector_row.style_context().add_class("kanso-pill-flow");
     arrange_card.pack_start(&selector_row, false, false, 0);
 
     let (topology_row, topology_ctrl) = make_setting_row(
@@ -264,6 +273,8 @@ pub fn build_displays_page(paths: KansoPaths) -> BuiltPage {
     let detail_hdr = GtkBox::new(Orientation::Vertical, 2);
     let detail_title = Label::new(Some("Selected Display"));
     detail_title.set_halign(Align::Start);
+    detail_title.set_xalign(0.0);
+    detail_title.set_line_wrap(true);
     detail_title.style_context().add_class("kanso-subheading");
     detail_title.style_context().add_class("kanso-card-title");
     let detail_subtitle = Label::new(None);
@@ -282,6 +293,8 @@ pub fn build_displays_page(paths: KansoPaths) -> BuiltPage {
     enabled_txt.set_hexpand(true);
     let enabled_lbl = Label::new(Some("Enable Display"));
     enabled_lbl.set_halign(Align::Start);
+    enabled_lbl.set_xalign(0.0);
+    enabled_lbl.set_line_wrap(true);
     enabled_lbl.style_context().add_class("kanso-body-strong");
     enabled_lbl.style_context().add_class("kanso-setting-title");
     let enabled_desc = Label::new(Some("Turn this display output on or off."));
@@ -354,8 +367,17 @@ pub fn build_displays_page(paths: KansoPaths) -> BuiltPage {
     scale_header.pack_start(&scale_desc, false, false, 0);
     detail_card.pack_start(&scale_header, false, false, 0);
 
-    let scale_preset_box = GtkBox::new(Orientation::Horizontal, 6);
-    scale_preset_box.set_halign(Align::Start);
+    let scale_preset_box = FlowBox::new();
+    scale_preset_box.set_selection_mode(SelectionMode::None);
+    scale_preset_box.set_homogeneous(false);
+    scale_preset_box.set_column_spacing(6);
+    scale_preset_box.set_row_spacing(6);
+    scale_preset_box.set_min_children_per_line(1);
+    scale_preset_box.set_max_children_per_line(8);
+    scale_preset_box.set_halign(Align::Fill);
+    scale_preset_box
+        .style_context()
+        .add_class("kanso-pill-flow");
     detail_card.pack_start(&scale_preset_box, false, false, 0);
 
     let scale_slider = EditableSlider::add_row(
@@ -389,6 +411,8 @@ pub fn build_displays_page(paths: KansoPaths) -> BuiltPage {
     vrr_txt.set_hexpand(true);
     let vrr_lbl = Label::new(Some("Variable Refresh Rate (Adaptive Sync)"));
     vrr_lbl.set_halign(Align::Start);
+    vrr_lbl.set_xalign(0.0);
+    vrr_lbl.set_line_wrap(true);
     vrr_lbl.style_context().add_class("kanso-body-strong");
     vrr_lbl.style_context().add_class("kanso-setting-title");
     let vrr_desc = Label::new(Some(
@@ -665,9 +689,9 @@ pub fn build_displays_page(paths: KansoPaths) -> BuiltPage {
                         }
                     });
                     btn.show();
-                    handles.selector_row.pack_start(&btn, false, false, 0);
+                    handles.selector_row.add(&btn);
                 }
-                handles.selector_row.show();
+                handles.selector_row.show_all();
 
                 // Multiple Displays topology selector
                 let mut topo_presets = vec![DisplayTopologyPreset::Extend];
@@ -847,8 +871,9 @@ pub fn build_displays_page(paths: KansoPaths) -> BuiltPage {
                     }
                 });
                 btn.show();
-                handles.scale_preset_box.pack_start(&btn, false, false, 0);
+                handles.scale_preset_box.add(&btn);
             }
+            handles.scale_preset_box.show_all();
 
             handles.scale_slider.set_value_quiet(head.scale);
             handles.scale_slider.scale.set_sensitive(head.enabled);

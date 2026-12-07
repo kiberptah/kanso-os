@@ -585,6 +585,8 @@ pub fn build_input_page(paths: KansoPaths) -> BuiltPage {
         "Manage input sources, variants, and language switching shortcuts in Language & Region.",
     );
     let kb_lang_summary = Label::new(Some(&lang_cfg_summary));
+    kb_lang_summary.set_ellipsize(gtk::pango::EllipsizeMode::End);
+    kb_lang_summary.set_max_width_chars(18);
     kb_lang_summary
         .style_context()
         .add_class("kanso-caption-strong");

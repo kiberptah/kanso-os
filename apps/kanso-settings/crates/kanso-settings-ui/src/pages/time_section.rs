@@ -7,7 +7,7 @@ use gtk::gdk;
 use gtk::glib;
 use gtk::prelude::*;
 use gtk::{
-    Adjustment, Align, Box as GtkBox, Button, IconSize, Image, Label, ListBox, ListBoxRow,
+    Adjustment, Align, Box as GtkBox, Button, Grid, IconSize, Image, Label, ListBox, ListBoxRow,
     Orientation, PolicyType, Revealer, RevealerTransitionType, ScrolledWindow, SearchEntry,
     SelectionMode, SpinButton, Switch, ToggleButton, Window as GtkWindow, WindowType,
 };
@@ -539,6 +539,7 @@ pub fn build_system_time_section(
     let hero_date_lbl = Label::new(None);
     hero_date_lbl.set_halign(Align::Start);
     hero_date_lbl.set_xalign(0.0);
+    hero_date_lbl.set_line_wrap(true);
     hero_date_lbl.style_context().add_class("kanso-body");
 
     let hero_meta_lbl = Label::new(None);
@@ -620,6 +621,7 @@ pub fn build_system_time_section(
     let manual_title = Label::new(Some("Set Date & Time Manually"));
     manual_title.set_halign(Align::Start);
     manual_title.set_xalign(0.0);
+    manual_title.set_line_wrap(true);
     manual_title
         .style_context()
         .add_class("kanso-setting-title");
@@ -635,16 +637,20 @@ pub fn build_system_time_section(
     let initial_snap = snapshot_for_timezone(&initial_status.timezone);
     let dt0 = initial_snap.datetime;
 
-    let controls_row = GtkBox::new(Orientation::Horizontal, 14);
-    controls_row.set_hexpand(true);
+    let controls_grid = Grid::new();
+    controls_grid.set_column_spacing(10);
+    controls_grid.set_row_spacing(8);
+    controls_grid.set_hexpand(true);
 
     // Date inputs: YYYY - MM - DD
-    let date_group = GtkBox::new(Orientation::Horizontal, 4);
-    date_group.set_valign(Align::Center);
     let date_tag = Label::new(Some("Date"));
+    date_tag.set_halign(Align::Start);
+    date_tag.set_valign(Align::Center);
     date_tag.style_context().add_class("kanso-micro");
     date_tag.style_context().add_class("kanso-muted");
-    date_tag.set_margin_end(4);
+
+    let date_group = GtkBox::new(Orientation::Horizontal, 4);
+    date_group.set_valign(Align::Center);
 
     let spin_year = make_padded_spin(1970.0, 2099.0, f64::from(dt0.year), 4, false);
     spin_year.set_wrap(false);
@@ -656,7 +662,6 @@ pub fn build_system_time_section(
     let max_d0 = days_in_month(dt0.year, dt0.month);
     let spin_day = make_padded_spin(1.0, f64::from(max_d0), f64::from(dt0.day), 2, true);
 
-    date_group.pack_start(&date_tag, false, false, 0);
     date_group.pack_start(&spin_year, false, false, 0);
     date_group.pack_start(&sep_d1, false, false, 0);
     date_group.pack_start(&spin_month, false, false, 0);
@@ -664,12 +669,14 @@ pub fn build_system_time_section(
     date_group.pack_start(&spin_day, false, false, 0);
 
     // Time inputs: HH : MM : SS
-    let time_group = GtkBox::new(Orientation::Horizontal, 4);
-    time_group.set_valign(Align::Center);
     let time_tag = Label::new(Some("Time"));
+    time_tag.set_halign(Align::Start);
+    time_tag.set_valign(Align::Center);
     time_tag.style_context().add_class("kanso-micro");
     time_tag.style_context().add_class("kanso-muted");
-    time_tag.set_margin_end(4);
+
+    let time_group = GtkBox::new(Orientation::Horizontal, 4);
+    time_group.set_valign(Align::Center);
 
     let spin_hour = make_padded_spin(0.0, 23.0, f64::from(dt0.hour), 2, true);
     let sep_t1 = Label::new(Some(":"));
@@ -679,23 +686,27 @@ pub fn build_system_time_section(
     sep_t2.style_context().add_class("kanso-time-sep");
     let spin_sec = make_padded_spin(0.0, 59.0, f64::from(dt0.second), 2, true);
 
-    time_group.pack_start(&time_tag, false, false, 0);
     time_group.pack_start(&spin_hour, false, false, 0);
     time_group.pack_start(&sep_t1, false, false, 0);
     time_group.pack_start(&spin_min, false, false, 0);
     time_group.pack_start(&sep_t2, false, false, 0);
     time_group.pack_start(&spin_sec, false, false, 0);
 
+    controls_grid.attach(&date_tag, 0, 0, 1, 1);
+    controls_grid.attach(&date_group, 1, 0, 1, 1);
+    controls_grid.attach(&time_tag, 0, 1, 1, 1);
+    controls_grid.attach(&time_group, 1, 1, 1, 1);
+
+    let manual_action_row = GtkBox::new(Orientation::Horizontal, 8);
     let apply_manual_btn = Button::with_label("Apply Time");
     apply_manual_btn
         .style_context()
         .add_class("kanso-btn-primary");
     apply_manual_btn.set_valign(Align::Center);
+    manual_action_row.pack_end(&apply_manual_btn, false, false, 0);
 
-    controls_row.pack_start(&date_group, false, false, 0);
-    controls_row.pack_start(&time_group, false, false, 0);
-    controls_row.pack_end(&apply_manual_btn, false, false, 0);
-    manual_box.pack_start(&controls_row, false, false, 0);
+    manual_box.pack_start(&controls_grid, false, false, 0);
+    manual_box.pack_start(&manual_action_row, false, false, 0);
 
     manual_revealer.add(&manual_box);
     clock_card.pack_start(&manual_revealer, false, false, 2);

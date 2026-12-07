@@ -63,13 +63,14 @@ pub fn build_updates_page(paths: KansoPaths) -> BuiltPage {
     repo_ctrl.pack_start(&repo_val, false, false, 0);
     status_card.pack_start(&repo_row, false, false, 0);
 
-    let action_bar = GtkBox::new(Orientation::Horizontal, 10);
     let status_lbl = Label::new(Some("Ready to check for staged updates."));
     status_lbl.set_halign(Align::Start);
+    status_lbl.set_xalign(0.0);
     status_lbl.set_line_wrap(true);
     status_lbl.style_context().add_class("kanso-caption");
     status_lbl.style_context().add_class("kanso-muted");
 
+    let action_bar = GtkBox::new(Orientation::Horizontal, 8);
     let check_btn = Button::with_label("Check for Updates");
     check_btn.style_context().add_class("kanso-btn-secondary");
 
@@ -77,9 +78,9 @@ pub fn build_updates_page(paths: KansoPaths) -> BuiltPage {
     install_btn.style_context().add_class("kanso-btn-primary");
     install_btn.set_sensitive(false);
 
-    action_bar.pack_start(&status_lbl, true, true, 0);
-    action_bar.pack_start(&check_btn, false, false, 0);
-    action_bar.pack_start(&install_btn, false, false, 0);
+    action_bar.pack_end(&install_btn, false, false, 0);
+    action_bar.pack_end(&check_btn, false, false, 0);
+    status_card.pack_start(&status_lbl, false, false, 0);
     status_card.pack_start(&action_bar, false, false, 4);
     body.pack_start(&status_card, false, false, 0);
 
@@ -97,6 +98,8 @@ pub fn build_updates_page(paths: KansoPaths) -> BuiltPage {
         initial_space.root.total_gib()
     )));
     root_desc.set_halign(Align::Start);
+    root_desc.set_xalign(0.0);
+    root_desc.set_line_wrap(true);
     root_desc.style_context().add_class("kanso-body-strong");
     root_desc.style_context().add_class("kanso-setting-title");
     let root_bar = ProgressBar::new();
@@ -119,6 +122,8 @@ pub fn build_updates_page(paths: KansoPaths) -> BuiltPage {
             .unwrap_or_else(|| "ESP (/boot): not mounted".to_string()),
     ));
     esp_desc.set_halign(Align::Start);
+    esp_desc.set_xalign(0.0);
+    esp_desc.set_line_wrap(true);
     esp_desc.style_context().add_class("kanso-body-strong");
     esp_desc.style_context().add_class("kanso-setting-title");
     let esp_bar = ProgressBar::new();
@@ -143,6 +148,8 @@ pub fn build_updates_page(paths: KansoPaths) -> BuiltPage {
         "Click 'Check for Updates' to inspect pending updates.",
     ));
     placeholder_notice.set_halign(Align::Start);
+    placeholder_notice.set_xalign(0.0);
+    placeholder_notice.set_line_wrap(true);
     placeholder_notice
         .style_context()
         .add_class("kanso-caption");
@@ -159,6 +166,8 @@ pub fn build_updates_page(paths: KansoPaths) -> BuiltPage {
     let pkg_list_box = GtkBox::new(Orientation::Vertical, 4);
     let placeholder_pkg = Label::new(Some("No check performed yet."));
     placeholder_pkg.set_halign(Align::Start);
+    placeholder_pkg.set_xalign(0.0);
+    placeholder_pkg.set_line_wrap(true);
     placeholder_pkg.style_context().add_class("kanso-caption");
     placeholder_pkg.style_context().add_class("kanso-muted");
     pkg_list_box.pack_start(&placeholder_pkg, false, false, 0);

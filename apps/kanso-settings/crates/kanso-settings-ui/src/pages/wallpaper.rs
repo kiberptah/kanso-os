@@ -100,7 +100,7 @@ pub fn build_wallpaper_page(paths: KansoPaths) -> BuiltPage {
     preview_row.set_valign(Align::Center);
 
     let preview_img = Image::new();
-    preview_img.set_size_request(320, 180);
+    preview_img.set_size_request(256, 144);
     preview_img
         .style_context()
         .add_class("kanso-wallpaper-preview");
@@ -111,6 +111,9 @@ pub fn build_wallpaper_page(paths: KansoPaths) -> BuiltPage {
 
     let active_name = Label::new(Some(&wallpaper_display_name(&current_wp)));
     active_name.set_halign(Align::Start);
+    active_name.set_xalign(0.0);
+    active_name.set_line_wrap(true);
+    active_name.set_line_wrap_mode(gtk::pango::WrapMode::WordChar);
     active_name.style_context().add_class("kanso-body-strong");
     active_name.style_context().add_class("kanso-setting-title");
 
@@ -124,6 +127,8 @@ pub fn build_wallpaper_page(paths: KansoPaths) -> BuiltPage {
         "Ready — select a Kanso backdrop or custom image below.",
     ));
     status_lbl.set_halign(Align::Start);
+    status_lbl.set_xalign(0.0);
+    status_lbl.set_line_wrap(true);
     status_lbl.style_context().add_class("kanso-caption-strong");
     status_lbl.style_context().add_class("kanso-status-ok");
 
@@ -146,7 +151,7 @@ pub fn build_wallpaper_page(paths: KansoPaths) -> BuiltPage {
         Rc::new(move |wp: &Path| match apply_wallpaper(&paths, wp, false) {
             Ok(_) => {
                 *shown_wp.borrow_mut() = wp.to_path_buf();
-                load_scaled_image_async(&preview_img, wp, 320, 180);
+                load_scaled_image_async(&preview_img, wp, 256, 144);
                 let name = wallpaper_display_name(wp);
                 active_name.set_text(&name);
                 active_path.set_text(&wp.display().to_string());
@@ -166,7 +171,7 @@ pub fn build_wallpaper_page(paths: KansoPaths) -> BuiltPage {
 
     // ── Card 2: Built-In Kanso Backdrops ────────────────────────────────────
     let builtin_card = make_card("Built-In Backdrops", None);
-    let tiles_row = GtkBox::new(Orientation::Horizontal, 16);
+    let tiles_row = GtkBox::new(Orientation::Horizontal, 12);
 
     let dark_wp = paths.default_wallpaper(true);
     let light_wp = paths.default_wallpaper(false);
@@ -193,21 +198,21 @@ pub fn build_wallpaper_page(paths: KansoPaths) -> BuiltPage {
         let dark_bg = dark_wp.clone();
         let light_bg = light_wp.clone();
         thread::spawn(move || {
-            let dark_pb = Pixbuf::from_file_at_scale(&dark_bg, 320, 180, true).ok();
-            let light_pb = Pixbuf::from_file_at_scale(&light_bg, 320, 180, true).ok();
+            let dark_pb = Pixbuf::from_file_at_scale(&dark_bg, 256, 144, true).ok();
+            let light_pb = Pixbuf::from_file_at_scale(&light_bg, 256, 144, true).ok();
 
             let cur_decoded = if cur_bg == dark_bg {
                 dark_pb.as_ref().map(DecodedImage::from_pixbuf)
             } else if cur_bg == light_bg {
                 light_pb.as_ref().map(DecodedImage::from_pixbuf)
             } else {
-                decode_scaled_image(&cur_bg, 320, 180)
+                decode_scaled_image(&cur_bg, 256, 144)
             };
 
             let scale_tile = |pb: Option<Pixbuf>| -> Option<DecodedImage> {
                 let pb = pb?;
                 let scaled = pb
-                    .scale_simple(220, 124, InterpType::Bilinear)
+                    .scale_simple(196, 110, InterpType::Bilinear)
                     .unwrap_or(pb);
                 Some(DecodedImage::from_pixbuf(&scaled))
             };
@@ -284,7 +289,7 @@ pub fn build_wallpaper_page(paths: KansoPaths) -> BuiltPage {
                 *shown_wp.borrow_mut() = latest.clone();
                 active_name.set_text(&wallpaper_display_name(&latest));
                 active_path.set_text(&latest.display().to_string());
-                load_scaled_image_async(&preview_img, &latest, 320, 180);
+                load_scaled_image_async(&preview_img, &latest, 256, 144);
             }
         })
     };
@@ -311,7 +316,7 @@ fn build_wallpaper_tile(
 
     let vbox = GtkBox::new(Orientation::Vertical, 8);
     let img = Image::new();
-    img.set_size_request(220, 124);
+    img.set_size_request(196, 110);
     let lbl = Label::new(Some(label));
     lbl.set_halign(Align::Center);
     lbl.style_context().add_class("kanso-body-strong");

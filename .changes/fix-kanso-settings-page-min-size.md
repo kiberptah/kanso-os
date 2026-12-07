@@ -1,0 +1,2 @@
+### Fixed
+- Prevented Kanso Settings pages (`Time & Date`, `Wallpaper`, `Language & Region`, `Appearance & Acrylic`, `Fonts`, `Input`, `Displays`, `System Updates`) from forcing the window minimum size above the `820x560` baseline by making page scrollers non-propagating horizontally, enabling title/heading wrapping across setting rows and cards, stacking the manual date/time editor into a compact two-row grid, tightening wallpaper preview/tile and font picker minimum widths, and using wrapping `FlowBox` containers for display pills.

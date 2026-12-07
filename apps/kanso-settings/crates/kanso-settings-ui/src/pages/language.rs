@@ -1201,6 +1201,8 @@ pub fn build_language_page(paths: KansoPaths) -> BuiltPage {
     let add_layout_picker = LayoutAddPickerButton::new(&initial_xkb);
     let layout_cap_lbl = Label::new(Some(""));
     layout_cap_lbl.set_halign(Align::Start);
+    layout_cap_lbl.set_xalign(0.0);
+    layout_cap_lbl.set_line_wrap(true);
     layout_cap_lbl.style_context().add_class("kanso-caption");
     layout_cap_lbl.style_context().add_class("kanso-muted");
     add_layout_row.pack_start(&add_layout_picker.button, false, false, 0);
