@@ -1,0 +1,1 @@
+- Optically center the taskbar scroll volume OSD percentage text using tight Pango ink bounds inside the bevel-adjusted interior so digits and `%` sit dead-center both horizontally and vertically.

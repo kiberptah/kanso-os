@@ -254,6 +254,7 @@ class AcrylicContextMenuTests(unittest.TestCase):
             "bar_volume_osd_hide",
             "bar_volume_osd_hide_for_bar",
             "bar_volume_osd_fit_font",
+            "bar_volume_osd_label_draw_cb",
             "bar_set_outline_gap",
             "bar_clear_outline_gap",
             "sfwbar-volume-osd",

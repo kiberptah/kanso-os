@@ -116,8 +116,8 @@ diff -ruN a/src/gui/bar.h b/src/gui/bar.h
  gchar *bar_get_output ( GtkWidget * );
 diff -ruN a/src/gui/barvolumeosd.c b/src/gui/barvolumeosd.c
 --- a/src/gui/barvolumeosd.c	1970-01-01 03:00:00.000000000 +0300
-+++ b/src/gui/barvolumeosd.c	2026-12-08 02:18:59.807279780 +0300
-@@ -0,0 +1,750 @@
++++ b/src/gui/barvolumeosd.c	2026-12-08 02:30:03.011688041 +0300
+@@ -0,0 +1,796 @@
 +/* This entire file is licensed under GNU General Public License v3.0
 + *
 + * Kanso OS — Compact taskbar-protruding scroll volume OSD for sfwbar.
@@ -341,6 +341,45 @@ diff -ruN a/src/gui/barvolumeosd.c b/src/gui/barvolumeosd.c
 +  return TRUE;
 +}
 +
++static gboolean bar_volume_osd_label_draw_cb ( GtkWidget *label, cairo_t *cr,
++    gpointer data )
++{
++  PangoLayout *layout;
++  PangoRectangle ink;
++  gint lbl_w, lbl_h, in_l, in_r, in_t, in_b;
++  gdouble draw_x, draw_y;
++
++  (void)data;
++  if(!label || !GTK_IS_LABEL(label))
++    return FALSE;
++
++  lbl_w = gtk_widget_get_allocated_width(label);
++  lbl_h = gtk_widget_get_allocated_height(label);
++  if(lbl_w <= 1 || lbl_h <= 1)
++    return TRUE;
++
++  in_l = (last_edge == GTK_POS_RIGHT) ? 2 : 0;
++  in_r = lbl_w - ((last_edge == GTK_POS_LEFT) ? 2 : 0);
++  in_t = (last_edge == GTK_POS_BOTTOM) ? 2 : 0;
++  in_b = lbl_h - ((last_edge == GTK_POS_TOP) ? 2 : 0);
++
++  layout = gtk_label_get_layout(GTK_LABEL(label));
++  if(!layout)
++    return FALSE;
++
++  pango_layout_get_pixel_extents(layout, &ink, NULL);
++  draw_x = floor((gdouble)in_l +
++      ((gdouble)(in_r - in_l) - (gdouble)ink.width) * 0.5 -
++      (gdouble)ink.x + 0.5);
++  draw_y = floor((gdouble)in_t +
++      ((gdouble)(in_b - in_t) - (gdouble)ink.height) * 0.5 -
++      (gdouble)ink.y + 0.5);
++
++  gtk_render_layout(gtk_widget_get_style_context(label), cr,
++      draw_x, draw_y, layout);
++  return TRUE;
++}
++
 +static void bar_volume_osd_update_label ( gint pct, gboolean muted )
 +{
 +  gchar text[16];
@@ -351,6 +390,7 @@ diff -ruN a/src/gui/barvolumeosd.c b/src/gui/barvolumeosd.c
 +  g_snprintf(text, sizeof(text), "%d%%", CLAMP(pct, 0, 100));
 +  gtk_label_set_text(GTK_LABEL(osd_label), text);
 +  css_set_class(osd_label, "muted", muted);
++  gtk_widget_queue_draw(osd_label);
 +}
 +
 +static void bar_volume_osd_trigger_cb ( void *data, vm_store_t *store )
@@ -415,6 +455,8 @@ diff -ruN a/src/gui/barvolumeosd.c b/src/gui/barvolumeosd.c
 +  gtk_widget_show(osd_label);
 +  gtk_widget_show(osd_box);
 +
++  g_signal_connect(osd_label, "draw",
++      G_CALLBACK(bar_volume_osd_label_draw_cb), NULL);
 +  g_signal_connect(osd_win, "draw",
 +      G_CALLBACK(bar_volume_osd_win_draw_cb), NULL);
 +  g_signal_connect(osd_win, "realize",
@@ -489,8 +531,8 @@ diff -ruN a/src/gui/barvolumeosd.c b/src/gui/barvolumeosd.c
 +
 +  bevel_h = (edge == GTK_POS_LEFT || edge == GTK_POS_RIGHT) ? 2 : 0;
 +  bevel_v = (edge == GTK_POS_TOP || edge == GTK_POS_BOTTOM) ? 2 : 0;
-+  h_pad = (box_w <= 42) ? 2 : CLAMP(box_w / 10, 3, 6);
-+  v_pad = (box_h <= 32) ? 2 : CLAMP(box_h / 6, 3, 6);
++  h_pad = (box_w <= 42) ? 2 : 4;
++  v_pad = (box_h <= 32) ? 2 : 4;
 +
 +  avail_w = MAX(1, box_w - border.left - border.right -
 +      pad.left - pad.right - bevel_h - 2 * h_pad);
@@ -523,7 +565,10 @@ diff -ruN a/src/gui/barvolumeosd.c b/src/gui/barvolumeosd.c
 +  {
 +    gint mid = lo + (hi - lo) / 2;
 +    gint snapped = (mid / 256) * 256;
-+    gint mw, mh;
++    gint max_logical_w = MAX(1, box_w - border.left - border.right -
++        pad.left - pad.right);
++    gint max_logical_h = MAX(1, box_h - border.top - border.bottom -
++        pad.top - pad.bottom);
 +
 +    if(snapped < 6 * PANGO_SCALE)
 +      snapped = 6 * PANGO_SCALE;
@@ -531,10 +576,9 @@ diff -ruN a/src/gui/barvolumeosd.c b/src/gui/barvolumeosd.c
 +    pango_font_description_set_absolute_size(try_desc, snapped);
 +    pango_layout_set_font_description(layout, try_desc);
 +    pango_layout_get_pixel_extents(layout, &ink, &logical);
-+    mw = MAX(ink.width, logical.width);
-+    mh = MAX(ink.height, logical.height);
 +
-+    if(mw <= avail_w && mh <= avail_h)
++    if(ink.width <= avail_w && ink.height <= avail_h &&
++        logical.width <= max_logical_w && logical.height <= max_logical_h)
 +    {
 +      best = snapped;
 +      lo = snapped + 256;
@@ -659,6 +703,8 @@ diff -ruN a/src/gui/barvolumeosd.c b/src/gui/barvolumeosd.c
 +  dir = bar_get_edge(bar_win);
 +  bar_volume_osd_set_edge_classes(dir);
 +  css_widget_cascade(osd_box, NULL);
++  gtk_label_set_ellipsize(GTK_LABEL(osd_label), PANGO_ELLIPSIZE_NONE);
++  gtk_label_set_line_wrap(GTK_LABEL(osd_label), FALSE);
 +
 +  /* Match the volume widget's own visual pill dimensions and fit text to it. */
 +  osd_w = MAX(1, aw);
