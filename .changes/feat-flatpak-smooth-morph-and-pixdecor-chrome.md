@@ -1,0 +1,4 @@
+Polished `kanso-flatpak` window chrome and added smooth 60 FPS center-pivoted morphing:
+
+* Matched Kanso's `[pixdecor]` standard on the custom CSD titlebar: analytic Cairo curved top specular light bevel (`in_pad - in_shifted` along the `20px` top corners inside the `1px` outline), flush top-right `46×35` Minimize and `51×35` (`19px` corner radius) Close buttons (`18px` Fluent symbolic glyphs, zero Maximize button), and `24px` transparent CSD shadow pad so `pixdecor` renders its native asymmetric drop shadow.
+* Added smooth 60 FPS ease-out cubic size morphing (`240ms`) across Inspecting → Confirm → Progress → Done and Details expand/collapse, synchronized with `WayfireCenterPivot::pivot_to_size` so the window smoothly expands/contracts around its current center while the bottom action row glides cleanly with the bottom edge.

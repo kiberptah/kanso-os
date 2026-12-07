@@ -1,13 +1,15 @@
-//! True screen centering and center-pivot window morphing via Wayfire IPC (`WAYFIRE_SOCKET`).
+//! True screen centering, center-pivot window morphing, and live `[pixdecor]` chrome metrics
+//! via Wayfire IPC (`WAYFIRE_SOCKET`) and `~/.config/wayfire.ini`.
 //!
 //! Keeps Kanso dialog windows dead-center on their monitor (`output.geometry`) when first mapped,
-//! and whenever the window changes size (e.g., Inspecting -> Confirm, expanding Details, or
-//! Confirm -> Progress), repositions it to pivot symmetrically around its current center:
-//! - If the user never moved the window, it remains dead-center on screen regardless of size.
+//! and whenever the window morphs in size (Inspecting -> Confirm, expanding Details, or
+//! Confirm -> Progress), pivots smoothly around its current center at 60 FPS:
+//! - If the user never moved the window, it stays dead-center on screen regardless of size.
 //! - If the user dragged the window elsewhere, its new center becomes the pivot so morphing
 //!   never snaps it back to screen center.
 //! - Gracefully degrades to a silent no-op when Wayfire IPC is unavailable.
 
+use crate::paths::KansoFlatpakPaths;
 use serde_json::{json, Value};
 use std::env;
 use std::fs;
@@ -15,7 +17,7 @@ use std::io::{Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{mpsc, Arc};
+use std::sync::{mpsc, Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
@@ -58,6 +60,199 @@ impl OutputMetrics {
             self.screen_width as f64 / 2.0,
             self.screen_height as f64 / 2.0,
         )
+    }
+}
+
+/// RGBA color (`0.0..=1.0` channels) matching Wayfire/pixdecor INI color syntax.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RgbaColor {
+    pub r: f64,
+    pub g: f64,
+    pub b: f64,
+    pub a: f64,
+}
+
+/// Visual chrome parameters read from `[pixdecor]` in `wayfire.ini` so Kanso CSD dialog headers
+/// (top specular bevel, flush corner buttons, and CSD shadow pad) match native `pixdecor` SSD
+/// windows down to the sub-pixel.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PixdecorChromeMetrics {
+    pub title_height: i32,
+    pub button_width: i32,
+    pub rounded_corner_radius: i32,
+    pub shadow_radius: i32,
+    pub outline_width: f64,
+    pub top_bevel_width: f64,
+    pub top_bevel_color: RgbaColor,
+    pub inactive_top_bevel_color: RgbaColor,
+}
+
+impl Default for PixdecorChromeMetrics {
+    fn default() -> Self {
+        Self {
+            title_height: 38,
+            button_width: 46,
+            rounded_corner_radius: 20,
+            shadow_radius: 12,
+            outline_width: 1.0,
+            top_bevel_width: 2.0,
+            top_bevel_color: RgbaColor {
+                r: 1.0,
+                g: 1.0,
+                b: 1.0,
+                a: 0.36,
+            },
+            inactive_top_bevel_color: RgbaColor {
+                r: 1.0,
+                g: 1.0,
+                b: 1.0,
+                a: 0.16,
+            },
+        }
+    }
+}
+
+impl PixdecorChromeMetrics {
+    /// Reads live `[pixdecor]` values from `~/.config/wayfire.ini` (falling back to `/etc/skel`
+    /// and Kanso defaults).
+    pub fn load(paths: &KansoFlatpakPaths) -> Self {
+        let raw = fs::read_to_string(paths.config_home().join("wayfire.ini"))
+            .or_else(|_| fs::read_to_string("/etc/skel/.config/wayfire.ini"))
+            .unwrap_or_default();
+        Self::parse_wayfire_ini(&raw)
+    }
+
+    pub fn parse_wayfire_ini(raw: &str) -> Self {
+        let mut metrics = Self::default();
+        let mut in_pixdecor = false;
+        for line in raw.lines() {
+            let trimmed = line.trim();
+            if trimmed.is_empty() || trimmed.starts_with('#') {
+                continue;
+            }
+            if trimmed.starts_with('[') && trimmed.ends_with(']') {
+                in_pixdecor = trimmed == "[pixdecor]";
+                continue;
+            }
+            if !in_pixdecor {
+                continue;
+            }
+            let Some((k, v)) = trimmed.split_once('=') else {
+                continue;
+            };
+            let key = k.trim();
+            let val = v.trim();
+            match key {
+                "title_height" => {
+                    if let Ok(n) = val.parse::<i32>() {
+                        if n > 0 {
+                            metrics.title_height = n.clamp(24, 64);
+                        }
+                    }
+                }
+                "button_width" => {
+                    if let Ok(n) = val.parse::<i32>() {
+                        if n > 0 {
+                            metrics.button_width = n.clamp(24, 96);
+                        }
+                    }
+                }
+                "rounded_corner_radius" => {
+                    if let Ok(n) = val.parse::<i32>() {
+                        metrics.rounded_corner_radius = n.clamp(0, 40);
+                    }
+                }
+                "shadow_radius" => {
+                    if let Ok(n) = val.parse::<i32>() {
+                        metrics.shadow_radius = n.clamp(0, 32);
+                    }
+                }
+                "outline_width" => {
+                    if let Ok(f) = val.parse::<f64>() {
+                        metrics.outline_width = f.clamp(0.0, 8.0);
+                    }
+                }
+                "top_bevel_width" => {
+                    if let Ok(f) = val.parse::<f64>() {
+                        metrics.top_bevel_width = f.clamp(0.0, 8.0);
+                    }
+                }
+                "top_bevel_color" => {
+                    if let Some(c) = parse_wf_rgba(val) {
+                        metrics.top_bevel_color = c;
+                    }
+                }
+                "inactive_top_bevel_color" => {
+                    if let Some(c) = parse_wf_rgba(val) {
+                        metrics.inactive_top_bevel_color = c;
+                    }
+                }
+                _ => {}
+            }
+        }
+        metrics
+    }
+
+    /// Exact `pixdecor` flush corner extra width (`clamp(round(crad * 0.30), 0, 12)`).
+    pub fn corner_extra(self) -> i32 {
+        if self.rounded_corner_radius > 0 {
+            ((self.rounded_corner_radius as f64) * 0.30)
+                .round()
+                .clamp(0.0, 12.0) as i32
+        } else {
+            0
+        }
+    }
+
+    /// Exact `pixdecor` base button width (`button_width` if set, else `max(46, round(header_h * 1.21))`).
+    pub fn effective_button_width(self) -> i32 {
+        if self.button_width > 0 {
+            self.button_width.clamp(24, 96)
+        } else {
+            ((self.title_height as f64) * 1.21).round().max(46.0) as i32
+        }
+    }
+
+    /// Top inset below outer outline + top light bevel where flush button hover areas begin.
+    pub fn button_top_inset(self) -> i32 {
+        (self.outline_width + self.top_bevel_width).round().max(0.0) as i32
+    }
+
+    /// Right-side inset inside the outer outline.
+    pub fn side_inset(self) -> i32 {
+        self.outline_width.round().max(0.0) as i32
+    }
+
+    /// Inner corner radius inside the 1px outer outline (`max(0, corner_r - outline_w)`).
+    pub fn inner_corner_radius(self) -> f64 {
+        if self.rounded_corner_radius > 0 {
+            ((self.rounded_corner_radius as f64) + 0.5 - self.outline_width).max(0.0)
+        } else {
+            0.0
+        }
+    }
+
+    /// Transparent CSD margin (`shadow_radius * 2`) required for `pixdecor` to render its
+    /// native asymmetric elevation drop shadow around floating CSD windows.
+    pub fn csd_shadow_pad(self) -> i32 {
+        (self.shadow_radius * 2).clamp(0, 48)
+    }
+}
+
+fn parse_wf_rgba(raw: &str) -> Option<RgbaColor> {
+    let parts: Vec<f64> = raw
+        .split_whitespace()
+        .filter_map(|t| t.parse::<f64>().ok())
+        .collect();
+    if parts.len() == 4 {
+        Some(RgbaColor {
+            r: parts[0].clamp(0.0, 1.0),
+            g: parts[1].clamp(0.0, 1.0),
+            b: parts[2].clamp(0.0, 1.0),
+            a: parts[3].clamp(0.0, 1.0),
+        })
+    } else {
+        None
     }
 }
 
@@ -116,6 +311,16 @@ impl CenterPivotTracker {
         }
     }
 
+    fn active_clamp_workarea(&self, cx: f64, cy: f64) -> Option<WindowRect> {
+        self.output.and_then(|o| {
+            let on_active_ws = cx >= -o.screen_width as f64 * 0.25
+                && cx <= o.screen_width as f64 * 1.25
+                && cy >= -o.screen_height as f64 * 0.25
+                && cy <= o.screen_height as f64 * 1.25;
+            on_active_ws.then_some(o.workarea)
+        })
+    }
+
     /// Handles initial map (or first discovery) of our dialog view.
     /// Returns `Some(target_rect)` if `window-rules/configure-view` should move the view to true center.
     pub fn on_mapped(
@@ -144,6 +349,25 @@ impl CenterPivotTracker {
         } else {
             None
         }
+    }
+
+    /// Computes a synchronized animation step `(view_id, output_id, target_rect)` pivoting
+    /// `(width, height)` cleanly around the current `pivot_center`.
+    pub fn compute_animated_step(
+        &mut self,
+        width: i32,
+        height: i32,
+    ) -> Option<(u64, u64, WindowRect)> {
+        let view_id = self.view_id?;
+        let output_id = self.output_id.unwrap_or(1);
+        let (cx, cy) = self
+            .pivot_center
+            .or_else(|| self.last_geom.map(WindowRect::center))?;
+        let clamp = self.active_clamp_workarea(cx, cy);
+        let target = Self::compute_centered_rect(cx, cy, width, height, clamp);
+        self.pending_configure = Some(target);
+        self.last_geom = Some(target);
+        Some((view_id, output_id, target))
     }
 
     /// Handles a `view-geometry-changed` event for our tracked view.
@@ -199,17 +423,7 @@ impl CenterPivotTracker {
         // Size changed (window morphed content): pivot smoothly around `pivot_center`!
         self.last_geom = Some(geom);
         let (cx, cy) = self.pivot_center.unwrap_or_else(|| prev.center());
-
-        // Only clamp against output workarea when the window is on the active workspace
-        // (i.e. inside `[0, screen_width)` and `[0, screen_height)`). If the user switched to
-        // another workspace, keep pivoting cleanly on that workspace without pulling it back.
-        let clamp = self.output.and_then(|o| {
-            let on_active_ws = cx >= -o.screen_width as f64 * 0.25
-                && cx <= o.screen_width as f64 * 1.25
-                && cy >= -o.screen_height as f64 * 0.25
-                && cy <= o.screen_height as f64 * 1.25;
-            on_active_ws.then_some(o.workarea)
-        });
+        let clamp = self.active_clamp_workarea(cx, cy);
 
         let target = Self::compute_centered_rect(cx, cy, geom.width, geom.height, clamp);
         if target.x != geom.x || target.y != geom.y {
@@ -228,42 +442,103 @@ impl CenterPivotTracker {
     }
 }
 
-/// Active background handle managing Wayfire IPC true-center + center-pivot behavior for this process.
+/// Active handle managing Wayfire IPC true-center + 60 FPS center-pivot morphing for this process.
 pub struct WayfireCenterPivot {
+    sock_path: PathBuf,
+    tracker: Arc<Mutex<CenterPivotTracker>>,
+    cmd_stream: Mutex<Option<UnixStream>>,
     stop: Arc<AtomicBool>,
     join: Option<JoinHandle<()>>,
 }
 
 impl WayfireCenterPivot {
-    /// Starts the Wayfire IPC center-pivot watcher for the current PID (`app_id` filter optional).
-    /// Waits briefly (up to 60ms) for `window-rules/events/watch` subscription so `view-mapped` is
-    /// never missed. Returns `None` cleanly if Wayfire IPC is unavailable.
-    pub fn start_for_current_process(app_id_hint: &str) -> Option<Self> {
+    /// Starts the Wayfire IPC center-pivot watcher for the current PID.
+    /// Waits briefly (up to 80ms) for `window-rules/events/watch` subscription so `view-mapped`
+    /// is never missed. Returns `None` cleanly if Wayfire IPC is unavailable.
+    pub fn start_for_current_process(app_id_hint: &str) -> Option<Arc<Self>> {
         let sock_path = resolve_wayfire_socket()?;
+        let tracker = Arc::new(Mutex::new(CenterPivotTracker::new()));
         let stop = Arc::new(AtomicBool::new(false));
         let stop_bg = Arc::clone(&stop);
+        let tracker_bg = Arc::clone(&tracker);
+        let sock_bg = sock_path.clone();
         let pid = std::process::id() as i64;
         let app_id = app_id_hint.to_string();
         let (ready_tx, ready_rx) = mpsc::channel::<bool>();
 
         let join = thread::spawn(move || {
-            run_pivot_loop(&sock_path, pid, &app_id, &stop_bg, ready_tx);
+            run_pivot_loop(&sock_bg, pid, &app_id, &tracker_bg, &stop_bg, ready_tx);
         });
 
-        // Wait briefly for the watch subscription handshake so we catch the initial `view-mapped` event.
         let _ = ready_rx.recv_timeout(Duration::from_millis(80));
 
-        Some(Self {
+        Some(Arc::new(Self {
+            sock_path,
+            tracker,
+            cmd_stream: Mutex::new(None),
             stop,
             join: Some(join),
-        })
+        }))
+    }
+
+    /// Synchronously updates Wayfire's view position & size to pivot `(width, height)` smoothly
+    /// around the current center (using a persistent Unix socket for sub-millisecond 60 FPS frames).
+    pub fn pivot_to_size(&self, width: i32, height: i32) {
+        let step = {
+            let Ok(mut guard) = self.tracker.lock() else {
+                return;
+            };
+            guard.compute_animated_step(width, height)
+        };
+        let Some((view_id, output_id, target)) = step else {
+            return;
+        };
+        self.send_configure_fast(view_id, output_id, target);
+    }
+
+    fn send_configure_fast(&self, view_id: u64, output_id: u64, target: WindowRect) {
+        let req = json!({
+            "method": "window-rules/configure-view",
+            "data": {
+                "id": view_id,
+                "output_id": output_id,
+                "geometry": {
+                    "x": target.x,
+                    "y": target.y,
+                    "width": target.width,
+                    "height": target.height,
+                }
+            }
+        });
+
+        let Ok(mut stream_guard) = self.cmd_stream.lock() else {
+            return;
+        };
+
+        for _ in 0..2 {
+            if stream_guard.is_none() {
+                if let Ok(s) = UnixStream::connect(&self.sock_path) {
+                    let _ = s.set_write_timeout(Some(Duration::from_millis(200)));
+                    let _ = s.set_read_timeout(Some(Duration::from_millis(200)));
+                    *stream_guard = Some(s);
+                } else {
+                    return;
+                }
+            }
+            if let Some(stream) = stream_guard.as_mut() {
+                if write_ipc_frame(stream, &req).is_ok() && read_ipc_frame(stream).is_ok() {
+                    return;
+                }
+                // Reconnect once on broken pipe / stale stream
+                *stream_guard = None;
+            }
+        }
     }
 }
 
 impl Drop for WayfireCenterPivot {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::SeqCst);
-        // Do not block GTK exit if the watcher is waiting on read timeout; detach cleanly.
         let _ = self.join.take();
     }
 }
@@ -272,6 +547,7 @@ fn run_pivot_loop(
     sock_path: &Path,
     my_pid: i64,
     app_id_hint: &str,
+    tracker: &Mutex<CenterPivotTracker>,
     stop: &AtomicBool,
     ready_tx: mpsc::Sender<bool>,
 ) {
@@ -296,24 +572,25 @@ fn run_pivot_loop(
         let _ = ready_tx.send(false);
         return;
     }
-    // Use short read timeout so thread exits promptly when `stop` is set.
     let _ = watch_stream.set_read_timeout(Some(Duration::from_millis(120)));
     let _ = ready_tx.send(true);
-
-    let mut tracker = CenterPivotTracker::new();
 
     // Check once if our view already mapped before subscription finished.
     if let Some((view_id, output_id, geom)) = find_my_view(sock_path, my_pid, app_id_hint) {
         let output = query_output_metrics(sock_path, output_id);
-        if let Some(target) = tracker.on_mapped(view_id, output_id, geom, output) {
-            let _ = configure_view_geometry(sock_path, view_id, output_id, target);
+        let target = tracker
+            .lock()
+            .ok()
+            .and_then(|mut g| g.on_mapped(view_id, output_id, geom, output));
+        if let Some(rect) = target {
+            let _ = configure_view_geometry(sock_path, view_id, output_id, rect);
         }
     }
 
     while !stop.load(Ordering::SeqCst) {
         match read_ipc_frame(&mut watch_stream) {
             Ok(event) => {
-                handle_ipc_event(sock_path, my_pid, app_id_hint, &mut tracker, &event);
+                handle_ipc_event(sock_path, my_pid, app_id_hint, tracker, &event);
             }
             Err(err)
                 if err.kind() == std::io::ErrorKind::WouldBlock
@@ -330,7 +607,7 @@ fn handle_ipc_event(
     sock_path: &Path,
     my_pid: i64,
     app_id_hint: &str,
-    tracker: &mut CenterPivotTracker,
+    tracker: &Mutex<CenterPivotTracker>,
     event: &Value,
 ) {
     let Some(ev_name) = event.get("event").and_then(Value::as_str) else {
@@ -343,9 +620,8 @@ fn handle_ipc_event(
         return;
     };
 
-    // Match strictly by our PID (or already-tracked view_id)
-    let matches_me =
-        tracker.view_id == Some(view_id) || view_matches_process(view, my_pid, app_id_hint);
+    let tracked_id = tracker.lock().ok().and_then(|g| g.view_id);
+    let matches_me = tracked_id == Some(view_id) || view_matches_process(view, my_pid, app_id_hint);
     if !matches_me {
         return;
     }
@@ -357,8 +633,12 @@ fn handle_ipc_event(
             };
             let output_id = view.get("output-id").and_then(Value::as_u64).unwrap_or(1);
             let output = query_output_metrics(sock_path, output_id);
-            if let Some(target) = tracker.on_mapped(view_id, output_id, geom, output) {
-                let _ = configure_view_geometry(sock_path, view_id, output_id, target);
+            let target = tracker
+                .lock()
+                .ok()
+                .and_then(|mut g| g.on_mapped(view_id, output_id, geom, output));
+            if let Some(rect) = target {
+                let _ = configure_view_geometry(sock_path, view_id, output_id, rect);
             }
         }
         "view-geometry-changed" => {
@@ -366,28 +646,46 @@ fn handle_ipc_event(
                 return;
             };
             let output_id = view.get("output-id").and_then(Value::as_u64);
-            if tracker.view_id.is_none() {
+            let (is_untracked, prev_output_id) = tracker
+                .lock()
+                .ok()
+                .map(|g| (g.view_id.is_none(), g.output_id))
+                .unwrap_or((true, None));
+
+            if is_untracked {
                 let oid = output_id.unwrap_or(1);
                 let output = query_output_metrics(sock_path, oid);
-                if let Some(target) = tracker.on_mapped(view_id, oid, geom, output) {
-                    let _ = configure_view_geometry(sock_path, view_id, oid, target);
+                let target = tracker
+                    .lock()
+                    .ok()
+                    .and_then(|mut g| g.on_mapped(view_id, oid, geom, output));
+                if let Some(rect) = target {
+                    let _ = configure_view_geometry(sock_path, view_id, oid, rect);
                 }
                 return;
             }
 
-            let new_output = if output_id.is_some() && output_id != tracker.output_id {
+            let new_output = if output_id.is_some() && output_id != prev_output_id {
                 output_id.and_then(|oid| query_output_metrics(sock_path, oid))
             } else {
                 None
             };
 
-            if let Some(target) = tracker.on_geometry_changed(geom, output_id, new_output) {
-                let oid = tracker.output_id.unwrap_or(1);
-                let _ = configure_view_geometry(sock_path, view_id, oid, target);
+            let target = tracker.lock().ok().and_then(|mut g| {
+                let rect = g.on_geometry_changed(geom, output_id, new_output)?;
+                let oid = g.output_id.unwrap_or(1);
+                Some((oid, rect))
+            });
+            if let Some((oid, rect)) = target {
+                let _ = configure_view_geometry(sock_path, view_id, oid, rect);
             }
         }
-        "view-unmapped" if tracker.view_id == Some(view_id) => {
-            tracker.on_unmapped();
+        "view-unmapped" => {
+            if let Ok(mut g) = tracker.lock() {
+                if g.view_id == Some(view_id) {
+                    g.on_unmapped();
+                }
+            }
         }
         _ => {}
     }
@@ -595,10 +893,32 @@ mod tests {
     }
 
     #[test]
+    fn parses_pixdecor_chrome_metrics_from_wayfire_ini() {
+        let ini = r#"
+[pixdecor]
+rounded_corner_radius = 20
+shadow_radius = 12
+outline_width = 1.0
+title_height = 38
+button_width = 46
+top_bevel_width = 2.0
+top_bevel_color = 1.000 1.000 1.000 0.360
+inactive_top_bevel_color = 1.000 1.000 1.000 0.160
+"#;
+        let m = PixdecorChromeMetrics::parse_wayfire_ini(ini);
+        assert_eq!(m.title_height, 38);
+        assert_eq!(m.effective_button_width(), 46);
+        assert_eq!(m.corner_extra(), 6);
+        assert_eq!(m.button_top_inset(), 3);
+        assert_eq!(m.side_inset(), 1);
+        assert_eq!(m.csd_shadow_pad(), 24);
+        assert!((m.inner_corner_radius() - 19.5).abs() < 1e-6);
+    }
+
+    #[test]
     fn centers_on_true_screen_center_not_workarea_center() {
         let out = sample_output_with_right_taskbar();
         let mut tracker = CenterPivotTracker::new();
-        // Wayfire [place] mode=center initially placed a 500x200 window centered in workarea (x=683, y=440)
         let initial = WindowRect {
             x: 683,
             y: 440,
@@ -608,21 +928,20 @@ mod tests {
         let moved = tracker
             .on_mapped(42, 1, initial, Some(out))
             .expect("should nudge to true screen center");
-        // True screen center is (960, 540) -> x = 960 - 250 = 710, y = 540 - 100 = 440
         assert_eq!(
             moved,
             WindowRect {
                 x: 710,
                 y: 440,
                 width: 500,
-                height: 200
+                height: 200,
             }
         );
         assert_eq!(tracker.pivot_center, Some((960.0, 540.0)));
     }
 
     #[test]
-    fn morphing_from_inspect_to_install_stays_centered_at_true_screen_center() {
+    fn animated_steps_pivot_smoothly_around_current_center_and_respect_user_drag() {
         let out = sample_output_with_right_taskbar();
         let mut tracker = CenterPivotTracker::new();
         let initial = WindowRect {
@@ -633,71 +952,38 @@ mod tests {
         };
         assert_eq!(tracker.on_mapped(42, 1, initial, Some(out)), None);
 
-        // Morph to larger confirm prompt (540x380): Wayland keeps top-left (710, 440) pinned
-        let morphed = WindowRect {
-            x: 710,
-            y: 440,
-            width: 540,
-            height: 380,
-        };
-        let recentered = tracker
-            .on_geometry_changed(morphed, None, None)
-            .expect("should pivot from true center");
-        // Centered at (960, 540): x = 960 - 270 = 690, y = 540 - 190 = 350
+        // Animated midpoint (530x280) pivots cleanly around (960, 540)
+        let (_, _, mid) = tracker.compute_animated_step(530, 280).expect("step");
         assert_eq!(
-            recentered,
+            mid,
             WindowRect {
-                x: 690,
-                y: 350,
-                width: 540,
-                height: 380,
+                x: 695,
+                y: 400,
+                width: 530,
+                height: 280,
             }
         );
-
-        // Echo of our own configure-view should NOT trigger another move or shift pivot_center
-        assert_eq!(tracker.on_geometry_changed(recentered, None, None), None);
+        // Echo from Wayfire should be absorbed without shifting pivot
+        assert_eq!(tracker.on_geometry_changed(mid, None, None), None);
         assert_eq!(tracker.pivot_center, Some((960.0, 540.0)));
-    }
 
-    #[test]
-    fn user_drag_updates_pivot_so_subsequent_morph_never_snaps_back_to_center() {
-        let out = sample_output_with_right_taskbar();
-        let mut tracker = CenterPivotTracker::new();
-        let initial = WindowRect {
-            x: 710,
-            y: 440,
-            width: 500,
-            height: 200,
-        };
-        assert_eq!(tracker.on_mapped(42, 1, initial, Some(out)), None);
-
-        // User drags window to (200, 150) while inspecting
+        // Now user drags window to (200, 150) -> new pivot (465, 290)
         let dragged = WindowRect {
             x: 200,
             y: 150,
-            width: 500,
-            height: 200,
+            width: 530,
+            height: 280,
         };
         assert_eq!(tracker.on_geometry_changed(dragged, None, None), None);
-        // New pivot center is (200 + 250, 150 + 100) = (450, 250)
-        assert_eq!(tracker.pivot_center, Some((450.0, 250.0)));
+        assert_eq!(tracker.pivot_center, Some((465.0, 290.0)));
 
-        // Window morphs from 500x200 to 560x360: must pivot around (450, 250), NOT (960, 540)!
-        let morphed = WindowRect {
-            x: 200,
-            y: 150,
-            width: 560,
-            height: 360,
-        };
-        let pivoted = tracker
-            .on_geometry_changed(morphed, None, None)
-            .expect("should pivot around user's center");
-        // x = 450 - 280 = 170, y = 250 - 180 = 70
+        // Subsequent animated step (560x360) pivots around (465, 290), NOT screen center!
+        let (_, _, pivoted) = tracker.compute_animated_step(560, 360).expect("step 2");
         assert_eq!(
             pivoted,
             WindowRect {
-                x: 170,
-                y: 70,
+                x: 185,
+                y: 110,
                 width: 560,
                 height: 360,
             }
@@ -715,7 +1001,6 @@ mod tests {
             height: 200,
         };
         let _ = tracker.on_mapped(42, 1, initial, Some(out));
-        // Simulate user dragging near top-right corner
         let near_edge = WindowRect {
             x: 1360,
             y: 20,
@@ -724,7 +1009,6 @@ mod tests {
         };
         assert_eq!(tracker.on_geometry_changed(near_edge, None, None), None);
 
-        // Expanding height/width near top-right clamps cleanly inside workarea (x <= 1326, y >= 0)
         let expanded = WindowRect {
             x: 1360,
             y: 20,

@@ -2,6 +2,7 @@ use gtk::gdk::Screen;
 use gtk::prelude::{CssProviderExt, ObjectExt};
 use gtk::{CssProvider, Settings, StyleContext, STYLE_PROVIDER_PRIORITY_USER};
 use kanso_flatpak_core::paths::KansoFlatpakPaths;
+use kanso_flatpak_core::wayfire_pivot::PixdecorChromeMetrics;
 use std::fs;
 
 const FALLBACK_TOKENS: &str = r#"
@@ -174,31 +175,13 @@ window.kanso-flatpak-window.background {
     color: @kanso_fg;
 }
 
-window.kanso-flatpak-window.csd decoration {
-    margin: 0;
-    border: none;
-    border-radius: 0;
-    box-shadow: none;
+.kanso-flatpak-root,
+scrolledwindow.kanso-flatpak-scroller,
+scrolledwindow.kanso-flatpak-scroller > viewport {
     background-color: transparent;
-}
-
-window.kanso-flatpak-window.csd > headerbar.kanso-flatpak-titlebar,
-window.kanso-flatpak-window.csd > headerbar.kanso-flatpak-titlebar:backdrop {
-    min-height: 38px;
-    padding: 0 4px;
-    border: none;
-    border-radius: 0;
-    background-color: @kanso_bg;
     background-image: none;
-    box-shadow: inset 0 2px 0 @kanso_top_bevel;
-}
-
-window.kanso-flatpak-window.csd:backdrop > headerbar.kanso-flatpak-titlebar {
-    box-shadow: inset 0 2px 0 @kanso_top_bevel_inactive;
-}
-
-.kanso-flatpak-root {
-    background-color: transparent;
+    border: none;
+    box-shadow: none;
 }
 
 .kanso-flatpak-icon-badge {
@@ -379,16 +362,134 @@ button.kanso-flatpak-danger {
 }
 "#;
 
-pub fn install_css(paths: &KansoFlatpakPaths) -> CssProvider {
+/// Builds dynamic CSS matching Kanso's live `[pixdecor]` CSD shadow pad, header height,
+/// curved rounded corners, and flush top-right Minimize & Close buttons.
+fn build_pixdecor_chrome_css(chrome: PixdecorChromeMetrics) -> String {
+    let shadow_pad = chrome.csd_shadow_pad();
+    let r = chrome.rounded_corner_radius;
+    let header_h = chrome.title_height;
+    let top_inset = chrome.button_top_inset();
+    let side_inset = chrome.side_inset();
+    let btn_h = (header_h - top_inset).max(24);
+    let min_w = chrome.effective_button_width();
+    let extra = chrome.corner_extra();
+    let close_w = (min_w + extra - side_inset).max(min_w);
+    let close_r = chrome.inner_corner_radius().floor().max(0.0) as i32;
+
+    format!(
+        r#"
+window.kanso-flatpak-window.csd decoration {{
+    margin: {shadow_pad}px;
+    border: none;
+    border-radius: {r}px;
+    box-shadow: none;
+    background-color: transparent;
+}}
+
+window.kanso-flatpak-window.csd > .titlebar,
+window.kanso-flatpak-window.csd:backdrop > .titlebar,
+overlay.kanso-flatpak-titlebar-wrap,
+overlay.kanso-flatpak-titlebar-wrap:backdrop {{
+    background-color: transparent;
+    background-image: none;
+    border: none;
+    border-radius: {r}px {r}px 0 0;
+    box-shadow: none;
+    padding: 0;
+    margin: 0;
+}}
+
+window.kanso-flatpak-window.csd headerbar.kanso-flatpak-titlebar,
+window.kanso-flatpak-window.csd headerbar.kanso-flatpak-titlebar:backdrop {{
+    min-height: {header_h}px;
+    padding: 0;
+    margin: 0;
+    border: none;
+    border-radius: {r}px {r}px 0 0;
+    background-color: @kanso_bg;
+    background-image: none;
+    box-shadow: none;
+}}
+
+window.kanso-flatpak-window.csd headerbar.kanso-flatpak-titlebar > box {{
+    padding: 0;
+    margin: 0;
+}}
+
+.kanso-win-title {{
+    color: @kanso_fg;
+    margin-top: {top_inset}px;
+}}
+
+.kanso-win-title:backdrop {{
+    color: @kanso_fg_muted;
+}}
+
+button.kanso-win-btn {{
+    min-height: {btn_h}px;
+    margin: {top_inset}px 0 0 0;
+    padding: 0;
+    border: none;
+    border-radius: 0;
+    background-color: transparent;
+    background-image: none;
+    box-shadow: none;
+    color: alpha(@kanso_fg, 0.90);
+    transition: background-color 150ms ease, color 150ms ease;
+}}
+
+button.kanso-win-btn:backdrop {{
+    color: alpha(@kanso_fg, 0.60);
+}}
+
+button.kanso-win-btn.kanso-win-min {{
+    min-width: {min_w}px;
+}}
+
+button.kanso-win-btn.kanso-win-min:hover {{
+    background-color: alpha(@kanso_fg, 0.14);
+    color: @kanso_fg;
+}}
+
+button.kanso-win-btn.kanso-win-min:active {{
+    background-color: alpha(@kanso_fg, 0.22);
+    color: @kanso_fg;
+}}
+
+button.kanso-win-btn.kanso-win-close {{
+    min-width: {close_w}px;
+    margin-right: {side_inset}px;
+    padding-right: {extra}px;
+    border-radius: 0 {close_r}px 0 0;
+}}
+
+button.kanso-win-btn.kanso-win-close:hover {{
+    background-color: rgba(225, 29, 72, 0.94);
+    color: #ffffff;
+}}
+
+button.kanso-win-btn.kanso-win-close:active {{
+    background-color: rgba(190, 18, 60, 0.96);
+    color: #ffffff;
+}}
+"#
+    )
+}
+
+pub fn install_css(paths: &KansoFlatpakPaths, chrome: PixdecorChromeMetrics) -> CssProvider {
     let provider = CssProvider::new();
-    reload_css(&provider, paths);
+    reload_css(&provider, paths, chrome);
     if let Some(screen) = Screen::default() {
         StyleContext::add_provider_for_screen(&screen, &provider, STYLE_PROVIDER_PRIORITY_USER + 1);
     }
     provider
 }
 
-pub fn reload_css(provider: &CssProvider, paths: &KansoFlatpakPaths) {
+pub fn reload_css(
+    provider: &CssProvider,
+    paths: &KansoFlatpakPaths,
+    chrome: PixdecorChromeMetrics,
+) {
     sync_gtk_settings(paths);
 
     let token_defs = fs::read_to_string(paths.active_tokens_css())
@@ -398,8 +499,9 @@ pub fn reload_css(provider: &CssProvider, paths: &KansoFlatpakPaths) {
     let typography_defs = fs::read_to_string(paths.typography_css())
         .or_else(|_| fs::read_to_string("/etc/skel/.config/kanso/typography.css"))
         .unwrap_or_else(|_| FALLBACK_TYPOGRAPHY.to_string());
+    let chrome_css = build_pixdecor_chrome_css(chrome);
 
-    let css = format!("{token_defs}\n{typography_defs}\n{STATIC_FLATPAK_CSS}");
+    let css = format!("{token_defs}\n{typography_defs}\n{STATIC_FLATPAK_CSS}\n{chrome_css}");
     let _ = provider.load_from_data(css.as_bytes());
 }
 
