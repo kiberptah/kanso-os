@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Kanso OS - Default Thunar Custom Actions
+  NOTE: Launches `foot` in v1 (planned to be replaced with a custom Kanso
+  terminal, `kanso-terminal`, in a future release).
+  Restricted strictly to <directories/> (single folder or empty space); never
+  shown when right-clicking on files. Passes the working directory flag with %f
+  so right-clicking a folder opens inside the clicked folder rather than its parent.
+-->
+<actions>
+<action>
+	<icon>utilities-terminal</icon>
+	<name>Open Terminal Here</name>
+	<submenu></submenu>
+	<unique-id>1700000000000000-1</unique-id>
+	<command>foot --working-directory %f</command>
+	<description>Open a terminal in this folder</description>
+	<range>1-1</range>
+	<patterns>*</patterns>
+	<startup-notify/>
+	<directories/>
+</action>
+</actions>

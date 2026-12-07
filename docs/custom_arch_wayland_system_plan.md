@@ -128,7 +128,7 @@
 | `zathura` + `zathura-pdf-mupdf` | Official | Fast, minimal PDF/document viewer. |
 | `mousepad` | Official | Lightweight GTK3 text editor and quick notepad. |
 | `galculator` | Official | Standalone GTK3 scientific/basic calculator. |
-| `foot` | Official | Fast, lightweight Wayland-native terminal emulator (clean C codebase). |
+| `foot` | Official | Fast, lightweight Wayland-native terminal emulator (clean C codebase) used as the v1 default terminal (Wayfire shortcuts, Xfce/Exo `TerminalEmulator`, and Thunar "Open Terminal Here"); **planned to be replaced with a custom Kanso terminal (`kanso-terminal`) in a future release**. |
 | `imv` | Official | Minimal Wayland-native image viewer. |
 | `mpv` | Official | Lightweight media player with native NVIDIA VA-API/NVDEC hardware decoding. |
 | `grim`, `slurp`, `satty` | Official | Wayland screenshot capture (`grim`/`slurp`) and fast annotation editor (`satty`). |
@@ -206,7 +206,7 @@ Once the v1 ISO builds, boots, and installs reliably, Calamares's declarative `p
 
 ### Pre-Configured System Packaging (`kanso-desktop-config`, `kanso-mirrorlist`, `kanso-repo-config`)
 Instead of asking users to copy dotfiles or hand-edit `pacman.conf` after install, all default configuration lives in versioned Pacman packages installed into the ISO image:
-* `kanso-desktop-config` (`/etc/skel/.config/` & `/etc/`): `wayfire.ini` (Acrylic blur, `pixdecor` right-side `min/max/close`, all Windows-style keybinds exposed in `wcm`), panel (`sfwbar`), notifications (`swaync`), greeter (`regreet` + minimal `wayfire` greeter config), terminal (`foot`), dual Dark (default) & Light Acrylic theme assets (`gtk-3.0/gtk.css`, `gtk-4.0/gtk.css`, `KansoAcrylicDark`/`KansoAcrylicLight` Kvantum themes, shell CSS variants, `kanso-theme-toggle` switcher), `qt6ct`/`qt5ct`, `xdg-desktop-portal/portals.conf`, `greetd` installed template, `snapper` config, and environment defaults (`SAL_USE_VCLPLUGIN=gtk3`, `MOZ_ENABLE_WAYLAND=1`, Wayland hints).
+* `kanso-desktop-config` (`/etc/skel/.config/` & `/etc/`): `wayfire.ini` (Acrylic blur, `pixdecor` right-side `min/max/close`, all Windows-style keybinds exposed in `wcm`), panel (`sfwbar`), notifications (`swaync`), greeter (`regreet` + minimal `wayfire` greeter config), terminal (`foot`, planned to be replaced by a custom Kanso terminal), Thunar defaults (`Thunar/uca.xml` "Open Terminal Here" restricted to folders and empty space, opening inside the clicked folder via `--working-directory %f`, plus `xfce4/helpers.rc` `TerminalEmulator=foot`), dual Dark (default) & Light Acrylic theme assets (`gtk-3.0/gtk.css`, `gtk-4.0/gtk.css`, `KansoAcrylicDark`/`KansoAcrylicLight` Kvantum themes, shell CSS variants, `kanso-theme-toggle` switcher), `qt6ct`/`qt5ct`, `xdg-desktop-portal/portals.conf`, `greetd` installed template, `snapper` config, and environment defaults (`SAL_USE_VCLPLUGIN=gtk3`, `MOZ_ENABLE_WAYLAND=1`, Wayland hints).
 * `kanso-repo-config` & `kanso-mirrorlist`: Configure `pacman.conf` (`[kanso]` prioritized above `[extra]`, `[multilib]` ready, color/parallel downloads) and point Pacman at the active staged snapshot mirrors.
 
 ---
@@ -533,6 +533,7 @@ To keep autonomous agents reliable and prevent silent drift:
   * Add v2+ Calamares `packagechooserq` (QML) pages (optional shell presets, Acrylic intensity presets, Office/Gaming/Distrobox bundles, optional legacy NVIDIA).
   * Expand `kanso-settings` with native v1.2+ pages (Power & Idle via `power-profiles-daemon` + `swayidle`, Date/Time/Region/Keyboard, Users & Default Apps, About Kanso OS).
   * Expand `kanso-launcher` per `apps/kanso-launcher/SPEC.md` roadmap (clipboard history with Wayland persistence, power/session controls, instant search & built-in math calculator, custom categories, and Windows 10 grid / desktop-style free-placement layouts).
+  * Build a custom Wayland-native **Kanso terminal (`kanso-terminal`)** to replace `foot` across Wayfire keybindings, `xfce4/helpers.rc`, and Thunar's "Open Terminal Here" action.
   * Transition the bootloader on the existing 2 GB ESP to **Limine + `limine-snapper-sync` + `btrfs-overlayfs`** for boot-menu snapshot rollback.
   * Migrate `kanso-mirrorlist` / `kanso-repo-config` (via normal package update, zero reinstalls) from ALA + GitHub to self-hosted staged Arch mirrors (`testing` → `stable`), add the fast-track `[kanso-security]` overlay, automate the CI/AI fail-closed release gate, introduce `kanso-keyring` GPG signing + signed JSON release manifests, ship `apps/kanso-migrate/` for non-destructive config migrations, and evaluate optional Secure Boot.
 * **Exit Gate:** Existing Stage 6 installs migrate seamlessly to public signed mirrors via a single standard update—no reinstalls required.

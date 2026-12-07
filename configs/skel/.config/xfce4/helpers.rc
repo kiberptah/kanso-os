@@ -1,0 +1,4 @@
+# Kanso OS — Xfce/Exo Preferred Applications
+# NOTE: Uses `foot` in v1 (planned to be replaced with a custom Kanso terminal,
+# `kanso-terminal`, in a future release).
+TerminalEmulator=foot
