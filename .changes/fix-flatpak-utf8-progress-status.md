@@ -1,0 +1,1 @@
+- **kanso-flatpak:** Switched `flatpak` subprocesses from ASCII `LC_ALL=C` to `LC_ALL=C.UTF-8` and stripped unbracketed Unicode block progress glyphs + non-breaking spaces in status parsing so install progress renders cleanly (`Installing 2/2… 21% 17.4 MB/s`) with zero `?` replacement characters.

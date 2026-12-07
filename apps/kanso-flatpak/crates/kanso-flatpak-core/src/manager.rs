@@ -194,7 +194,7 @@ pub fn list_installed_apps(scope_filter: Option<InstallScope>) -> Vec<InstalledA
         cmd.arg(scope.cli_flag());
     }
     cmd.arg("--columns=application,name,version,branch,origin,installation,size");
-    cmd.env("LC_ALL", "C");
+    cmd.env("LC_ALL", "C.UTF-8");
 
     let Ok(output) = cmd.output() else {
         return Vec::new();
@@ -280,7 +280,7 @@ pub fn find_installed_app(
     // Enrich comment/runtime from `flatpak info`
     if let Ok(out) = Command::new("flatpak")
         .args(["info", found.scope.cli_flag(), &found.app_id])
-        .env("LC_ALL", "C")
+        .env("LC_ALL", "C.UTF-8")
         .output()
     {
         if out.status.success() {
@@ -326,7 +326,7 @@ pub fn list_remotes() -> Vec<ConfiguredRemote> {
                 "--show-disabled",
                 "--columns=name,title,url,options",
             ])
-            .env("LC_ALL", "C")
+            .env("LC_ALL", "C.UTF-8")
             .output()
         else {
             continue;
@@ -423,7 +423,7 @@ pub fn ensure_flathub_remote_for_scope(scope: InstallScope) -> Result<(), String
             "flathub",
             source,
         ])
-        .env("LC_ALL", "C")
+        .env("LC_ALL", "C.UTF-8")
         .output()
         .map_err(|e| format!("Failed to run flatpak remote-add: {e}"))?;
     if output.status.success() {
@@ -455,7 +455,7 @@ pub fn query_remote_info(
 
     let info_out = Command::new("flatpak")
         .args(["remote-info", scope.cli_flag(), remote, &ref_arg])
-        .env("LC_ALL", "C")
+        .env("LC_ALL", "C.UTF-8")
         .output()
         .ok()?;
     if !info_out.status.success() {
@@ -472,7 +472,7 @@ pub fn query_remote_info(
             remote,
             &ref_arg,
         ])
-        .env("LC_ALL", "C")
+        .env("LC_ALL", "C.UTF-8")
         .output()
     {
         if meta_out.status.success() {
@@ -548,7 +548,7 @@ where
 
     let mut cmd = Command::new(program);
     cmd.args(args)
-        .env("LC_ALL", "C")
+        .env("LC_ALL", "C.UTF-8")
         .env("TERM", "xterm-256color")
         .env("COLUMNS", "120");
 
@@ -791,10 +791,11 @@ pub fn strip_ansi_escapes(raw: &str) -> String {
 
 /// Parses a single ANSI-stripped Flatpak output line into a progress fraction and readable status.
 pub fn parse_progress_line(line: &str) -> ProgressUpdate {
-    let cleaned = line.trim();
+    let cleaned = line.replace('\u{a0}', " ");
+    let cleaned = cleaned.trim();
     let fraction = extract_percentage(cleaned).map(|p| (p as f64 / 100.0).clamp(0.0, 1.0));
 
-    // Strip ASCII progress bar blocks `[████    ]` to keep the UI status crisp
+    // Strip both bracketed `[████    ]` and unbracketed Unicode block bars (`████▌`) to keep UI crisp
     let status = strip_ascii_bar(cleaned);
     ProgressUpdate {
         fraction,
@@ -866,7 +867,12 @@ fn strip_ascii_bar(s: &str) -> String {
                 }
             }
         }
-        out.push(ch);
+        // Strip standalone Unicode Block Elements (`U+2580..=U+259F`, e.g. Flatpak's unbracketed `████▌`)
+        if ('\u{2580}'..='\u{259F}').contains(&ch) {
+            i += 1;
+            continue;
+        }
+        out.push(if ch == '\u{a0}' { ' ' } else { ch });
         i += 1;
     }
     // Collapse multiple spaces
@@ -1015,6 +1021,12 @@ Installed Size: 599.1 MB
         let upd = parse_progress_line(&clean);
         assert_eq!(upd.fraction, Some(0.60));
         assert_eq!(upd.status, "Installing 1/2… 60% 14.2 MB/s");
+
+        // Flatpak 1.18+ unbracketed Unicode block bar + non-breaking space in transfer rate
+        let unbracketed = "Installing 2/2… ████▌                21%  17.4\u{a0}MB/s";
+        let upd2 = parse_progress_line(unbracketed);
+        assert_eq!(upd2.fraction, Some(0.21));
+        assert_eq!(upd2.status, "Installing 2/2… 21% 17.4 MB/s");
     }
 
     #[test]
