@@ -1,0 +1,1 @@
+Make Wayfire `scale` mosaic hover headers and focus rings follow live system `[pixdecor]` corner roundness (`rounded_corner_radius`, `overlay_engine`, `maximized_rounded_corners`) and Kanso header metrics (`title_height`, `button_width`, `top_bevel_width`, `top_bevel_color`) dynamically, including exact sharp `0px` corners when rounded corners are disabled.
