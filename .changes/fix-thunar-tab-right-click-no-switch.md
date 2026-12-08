@@ -1,0 +1,1 @@
+- **fix(thunar):** Prevent right-clicking a tab in Thunar from switching to that tab (or split pane); open the tab context menu directly while targeting menu actions (Close Tab, Detach Tab, New Tab, Previous/Next Tab) at the right-clicked tab (`thunar` `4.20.10-1.23`).

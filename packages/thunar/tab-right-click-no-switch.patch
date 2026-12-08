@@ -1,0 +1,306 @@
+--- a/thunar/thunar-window.c
++++ b/thunar/thunar-window.c
+@@ -185,6 +185,10 @@
+                                            GdkEventButton *event,
+                                            ThunarWindow   *window);
+ static gboolean
++thunar_window_notebook_popup_menu_for_page (GtkWidget    *notebook,
++                                            GtkWidget    *page,
++                                            ThunarWindow *window);
++static gboolean
+ thunar_window_notebook_popup_menu (GtkWidget    *notebook,
+                                    ThunarWindow *window);
+ static gpointer
+@@ -265,9 +269,11 @@
+ static gboolean
+ thunar_window_action_toggle_split_view (ThunarWindow *window);
+ static gboolean
+-thunar_window_action_switch_next_tab (ThunarWindow *window);
++thunar_window_action_switch_next_tab (ThunarWindow *window,
++                                      GtkWidget    *menu_item);
+ static gboolean
+-thunar_window_action_switch_previous_tab (ThunarWindow *window);
++thunar_window_action_switch_previous_tab (ThunarWindow *window,
++                                          GtkWidget    *menu_item);
+ static gboolean
+ thunar_window_action_locationbar_entry (ThunarWindow *window);
+ static gboolean
+@@ -2413,7 +2419,8 @@
+ 
+ 
+ static gboolean
+-thunar_window_action_switch_next_tab (ThunarWindow *window)
++thunar_window_action_switch_next_tab (ThunarWindow *window,
++                                      GtkWidget    *menu_item)
+ {
+   gint current_page;
+   gint new_page;
+@@ -2421,6 +2428,15 @@
+ 
+   _thunar_return_val_if_fail (THUNAR_IS_WINDOW (window), FALSE);
+ 
++  if (GTK_IS_MENU_ITEM (menu_item))
++    {
++      GtkWidget *target_notebook = g_object_get_data (G_OBJECT (menu_item), "kanso-tab-notebook");
++      if (GTK_IS_NOTEBOOK (target_notebook)
++          && (target_notebook == window->notebook_left || target_notebook == window->notebook_right)
++          && window->notebook_selected != target_notebook)
++        thunar_window_paned_notebooks_switch (window);
++    }
++
+   current_page = gtk_notebook_get_current_page (GTK_NOTEBOOK (window->notebook_selected));
+   pages = gtk_notebook_get_n_pages (GTK_NOTEBOOK (window->notebook_selected));
+   new_page = (current_page + 1) % pages;
+@@ -2433,7 +2449,8 @@
+ 
+ 
+ static gboolean
+-thunar_window_action_switch_previous_tab (ThunarWindow *window)
++thunar_window_action_switch_previous_tab (ThunarWindow *window,
++                                          GtkWidget    *menu_item)
+ {
+   gint current_page;
+   gint new_page;
+@@ -2441,6 +2458,15 @@
+ 
+   _thunar_return_val_if_fail (THUNAR_IS_WINDOW (window), FALSE);
+ 
++  if (GTK_IS_MENU_ITEM (menu_item))
++    {
++      GtkWidget *target_notebook = g_object_get_data (G_OBJECT (menu_item), "kanso-tab-notebook");
++      if (GTK_IS_NOTEBOOK (target_notebook)
++          && (target_notebook == window->notebook_left || target_notebook == window->notebook_right)
++          && window->notebook_selected != target_notebook)
++        thunar_window_paned_notebooks_switch (window);
++    }
++
+   current_page = gtk_notebook_get_current_page (GTK_NOTEBOOK (window->notebook_selected));
+   pages = gtk_notebook_get_n_pages (GTK_NOTEBOOK (window->notebook_selected));
+   new_page = (current_page - 1) % pages;
+@@ -2944,11 +2970,8 @@
+         }
+       else if (event->button == 3)
+         {
+-          /* update the current tab before we show the menu */
+-          gtk_notebook_set_current_page (GTK_NOTEBOOK (notebook), page_num);
+-
+-          /* show the tab menu */
+-          thunar_window_notebook_popup_menu (notebook, window);
++          /* show the tab menu without switching to the clicked tab */
++          thunar_window_notebook_popup_menu_for_page (notebook, page, window);
+         }
+ 
+       return TRUE;
+@@ -2959,21 +2982,45 @@
+ 
+ 
+ 
++static void
++kanso_tab_menu_item_set_target (GtkWidget *item,
++                                GtkWidget *notebook,
++                                GtkWidget *page)
++{
++  if (item == NULL)
++    return;
++
++  if (GTK_IS_NOTEBOOK (notebook))
++    g_object_set_data_full (G_OBJECT (item), "kanso-tab-notebook", g_object_ref (notebook), g_object_unref);
++
++  if (GTK_IS_WIDGET (page))
++    g_object_set_data_full (G_OBJECT (item), "kanso-tab-page", g_object_ref (page), g_object_unref);
++}
++
++
++
+ static gboolean
+-thunar_window_notebook_popup_menu (GtkWidget    *notebook,
+-                                   ThunarWindow *window)
++thunar_window_notebook_popup_menu_for_page (GtkWidget    *notebook,
++                                            GtkWidget    *page,
++                                            ThunarWindow *window)
+ {
+   GtkWidget *menu;
++  GtkWidget *item;
+ 
+   menu = gtk_menu_new ();
+   gtk_menu_set_accel_group (GTK_MENU (menu), window->accel_group);
+-  xfce_gtk_menu_item_new_from_action_entry (get_action_entry (THUNAR_WINDOW_ACTION_NEW_TAB), G_OBJECT (window), GTK_MENU_SHELL (menu));
++  item = xfce_gtk_menu_item_new_from_action_entry (get_action_entry (THUNAR_WINDOW_ACTION_NEW_TAB), G_OBJECT (window), GTK_MENU_SHELL (menu));
++  kanso_tab_menu_item_set_target (item, notebook, page);
+   xfce_gtk_menu_append_separator (GTK_MENU_SHELL (menu));
+-  xfce_gtk_menu_item_new_from_action_entry (get_action_entry (THUNAR_WINDOW_ACTION_DETACH_TAB), G_OBJECT (window), GTK_MENU_SHELL (menu));
+-  xfce_gtk_menu_item_new_from_action_entry (get_action_entry (THUNAR_WINDOW_ACTION_SWITCH_PREV_TAB), G_OBJECT (window), GTK_MENU_SHELL (menu));
+-  xfce_gtk_menu_item_new_from_action_entry (get_action_entry (THUNAR_WINDOW_ACTION_SWITCH_NEXT_TAB), G_OBJECT (window), GTK_MENU_SHELL (menu));
++  item = xfce_gtk_menu_item_new_from_action_entry (get_action_entry (THUNAR_WINDOW_ACTION_DETACH_TAB), G_OBJECT (window), GTK_MENU_SHELL (menu));
++  kanso_tab_menu_item_set_target (item, notebook, page);
++  item = xfce_gtk_menu_item_new_from_action_entry (get_action_entry (THUNAR_WINDOW_ACTION_SWITCH_PREV_TAB), G_OBJECT (window), GTK_MENU_SHELL (menu));
++  kanso_tab_menu_item_set_target (item, notebook, page);
++  item = xfce_gtk_menu_item_new_from_action_entry (get_action_entry (THUNAR_WINDOW_ACTION_SWITCH_NEXT_TAB), G_OBJECT (window), GTK_MENU_SHELL (menu));
++  kanso_tab_menu_item_set_target (item, notebook, page);
+   xfce_gtk_menu_append_separator (GTK_MENU_SHELL (menu));
+-  xfce_gtk_menu_item_new_from_action_entry (get_action_entry (THUNAR_WINDOW_ACTION_CLOSE_TAB), G_OBJECT (window), GTK_MENU_SHELL (menu));
++  item = xfce_gtk_menu_item_new_from_action_entry (get_action_entry (THUNAR_WINDOW_ACTION_CLOSE_TAB), G_OBJECT (window), GTK_MENU_SHELL (menu));
++  kanso_tab_menu_item_set_target (item, notebook, page);
+   gtk_widget_show_all (menu);
+   thunar_gtk_menu_run (GTK_MENU (menu));
+   return TRUE;
+@@ -2981,6 +3028,15 @@
+ 
+ 
+ 
++static gboolean
++thunar_window_notebook_popup_menu (GtkWidget    *notebook,
++                                   ThunarWindow *window)
++{
++  return thunar_window_notebook_popup_menu_for_page (notebook, NULL, window);
++}
++
++
++
+ static gpointer
+ thunar_window_notebook_create_window (GtkWidget    *notebook,
+                                       GtkWidget    *page,
+@@ -2997,7 +3053,7 @@
+ 
+   _thunar_return_val_if_fail (THUNAR_IS_WINDOW (window), NULL);
+   _thunar_return_val_if_fail (GTK_IS_NOTEBOOK (notebook), NULL);
+-  _thunar_return_val_if_fail (window->notebook_selected == notebook, NULL);
++  _thunar_return_val_if_fail (window->notebook_left == notebook || window->notebook_right == notebook, NULL);
+   _thunar_return_val_if_fail (THUNAR_IS_VIEW (page), NULL);
+ 
+   /* do nothing if this window has only 1 tab */
+@@ -3897,9 +3953,7 @@
+ 
+   if (event->button == 3 && event->type == GDK_BUTTON_PRESS)
+     {
+-      kanso_pane_tab_bar_focus_pane (bar);
+-      gtk_notebook_set_current_page (GTK_NOTEBOOK (bar->notebook), page_num);
+-      thunar_window_notebook_popup_menu (bar->notebook, bar->window);
++      thunar_window_notebook_popup_menu_for_page (bar->notebook, page, bar->window);
+       return TRUE;
+     }
+ 
+@@ -5459,8 +5513,30 @@
+ thunar_window_action_open_new_tab (ThunarWindow *window,
+                                    GtkWidget    *menu_item)
+ {
+-  /* open new tab with current directory as default */
+-  thunar_window_notebook_add_new_tab (window, thunar_window_get_current_directory (window), THUNAR_NEW_TAB_BEHAVIOR_SWITCH);
++  ThunarFile *directory = thunar_window_get_current_directory (window);
++
++  if (GTK_IS_MENU_ITEM (menu_item))
++    {
++      GtkWidget *target_notebook = g_object_get_data (G_OBJECT (menu_item), "kanso-tab-notebook");
++      GtkWidget *target_page = g_object_get_data (G_OBJECT (menu_item), "kanso-tab-page");
++
++      if (GTK_IS_NOTEBOOK (target_notebook)
++          && (target_notebook == window->notebook_left || target_notebook == window->notebook_right)
++          && window->notebook_selected != target_notebook)
++        thunar_window_paned_notebooks_switch (window);
++
++      if (THUNAR_IS_NAVIGATOR (target_page)
++          && GTK_IS_NOTEBOOK (target_notebook)
++          && gtk_notebook_page_num (GTK_NOTEBOOK (target_notebook), target_page) >= 0)
++        {
++          ThunarFile *tab_dir = thunar_navigator_get_current_directory (THUNAR_NAVIGATOR (target_page));
++          if (tab_dir != NULL)
++            directory = tab_dir;
++        }
++    }
++
++  /* open new tab with target or current directory as default */
++  thunar_window_notebook_add_new_tab (window, directory, THUNAR_NEW_TAB_BEHAVIOR_SWITCH);
+ 
+   /* required in case of shortcut activation, in order to signal that the accel key got handled */
+   return TRUE;
+@@ -5520,18 +5596,33 @@
+ {
+   GtkWidget *notebook;
+   GtkWidget *label;
++  GtkWidget *source_notebook = window->notebook_selected;
+   GtkWidget *view = window->view;
+ 
++  if (GTK_IS_MENU_ITEM (menu_item))
++    {
++      GtkWidget *target_notebook = g_object_get_data (G_OBJECT (menu_item), "kanso-tab-notebook");
++      GtkWidget *target_page = g_object_get_data (G_OBJECT (menu_item), "kanso-tab-page");
++
++      if (GTK_IS_NOTEBOOK (target_notebook)
++          && THUNAR_IS_VIEW (target_page)
++          && gtk_notebook_page_num (GTK_NOTEBOOK (target_notebook), target_page) >= 0)
++        {
++          source_notebook = target_notebook;
++          view = target_page;
++        }
++    }
++
+   _thunar_return_val_if_fail (THUNAR_IS_VIEW (view), FALSE);
+   _thunar_return_val_if_fail (THUNAR_IS_WINDOW (window), FALSE);
+ 
+   /* create a new window */
+-  notebook = thunar_window_notebook_create_window (window->notebook_selected, view, -1, -1, window);
++  notebook = thunar_window_notebook_create_window (source_notebook, view, -1, -1, window);
+   if (notebook == NULL)
+     return TRUE;
+ 
+   /* get the current label */
+-  label = gtk_notebook_get_tab_label (GTK_NOTEBOOK (window->notebook_selected), view);
++  label = gtk_notebook_get_tab_label (GTK_NOTEBOOK (source_notebook), view);
+   _thunar_return_val_if_fail (GTK_IS_WIDGET (label), FALSE);
+ 
+   /* ref object so they don't destroy when removed from the container */
+@@ -5539,7 +5630,7 @@
+   g_object_ref (view);
+ 
+   /* remove view from the current notebook */
+-  gtk_container_remove (GTK_CONTAINER (window->notebook_selected), view);
++  gtk_container_remove (GTK_CONTAINER (source_notebook), view);
+ 
+   /* insert in the new notebook */
+   gtk_notebook_insert_page (GTK_NOTEBOOK (notebook), view, label, 0);
+@@ -5584,23 +5675,39 @@
+ thunar_window_action_close_tab (ThunarWindow *window,
+                                 GtkWidget    *menu_item)
+ {
+-  gboolean response;
++  gboolean   response;
++  GtkWidget *target_notebook = window->notebook_selected;
++  GtkWidget *target_page = window->view;
++
++  if (GTK_IS_MENU_ITEM (menu_item))
++    {
++      GtkWidget *menu_notebook = g_object_get_data (G_OBJECT (menu_item), "kanso-tab-notebook");
++      GtkWidget *menu_page = g_object_get_data (G_OBJECT (menu_item), "kanso-tab-page");
++
++      if (GTK_IS_NOTEBOOK (menu_notebook)
++          && THUNAR_IS_VIEW (menu_page)
++          && gtk_notebook_page_num (GTK_NOTEBOOK (menu_notebook), menu_page) >= 0)
++        {
++          target_notebook = menu_notebook;
++          target_page = menu_page;
++        }
++    }
+ 
+   if (thunar_window_split_view_is_active (window))
+     {
+-      if (window->view != NULL)
+-        gtk_widget_destroy (window->view);
++      if (target_page != NULL)
++        gtk_widget_destroy (target_page);
+     }
+   else
+     {
+-      if (gtk_notebook_get_n_pages (GTK_NOTEBOOK (window->notebook_selected)) == 1)
++      if (gtk_notebook_get_n_pages (GTK_NOTEBOOK (target_notebook)) == 1)
+         {
+           response = thunar_window_delete (GTK_WIDGET (window), NULL, NULL);
+           if (response == FALSE)
+             gtk_widget_destroy (GTK_WIDGET (window));
+         }
+-      else if (window->view != NULL)
+-        gtk_widget_destroy (window->view);
++      else if (target_page != NULL)
++        gtk_widget_destroy (target_page);
+     }
+ 
+   /* required in case of shortcut activation, in order to signal that the accel key got handled */

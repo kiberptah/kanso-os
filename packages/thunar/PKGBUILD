@@ -45,10 +45,14 @@
 #     (misc-confirm-close-multiple-tabs under Tabs and Windows;
 #     misc-confirm-move-to-trash and misc-show-about-templates under
 #     Confirmations and Prompts).
+#   - tab-right-click-no-switch.patch: right-clicking a tab opens its context
+#     menu without switching to that tab (or pane), while targeting tab context
+#     menu actions (Close Tab, Detach Tab, New Tab, etc.) at the right-clicked
+#     tab.
 
 pkgname=thunar
 pkgver=4.20.10
-pkgrel=1.22
+pkgrel=1.23
 pkgdesc='Modern, fast and easy-to-use file manager for Xfce (with Kanso OS row-spacing, highlight, and auto-switch image preview patches)'
 arch=('x86_64')
 url='https://docs.xfce.org/xfce/thunar/start'
@@ -87,6 +91,7 @@ source=(
   'smooth-pane-tabs.patch'
   'standalone-preview-details.patch'
   'preferences-confirmations.patch'
+  'tab-right-click-no-switch.patch'
 )
 sha256sums=(
   'a5a32b51028dc821155e44cdec025fe70398bae193c619ae6ba8b1babf6f49f1'
@@ -99,6 +104,7 @@ sha256sums=(
   '629c9da11aa1e07610720b14ba882bf4f883093f3b5f74cec024c9201ea3f915'
   'c18abb1115a7c666ee4c416e7bb96d03e2c986623984aa4305ba528860d53b91'
   '7f292e52ac0f2734099e799b87c7c6020aa21955bd0ff494603839e29e4a3e15'
+  '40e05d07a17f72a1139368eb9b8982d3778b489954c21ca13ec42696d9ed4e0e'
 )
 
 prepare() {
@@ -112,6 +118,7 @@ prepare() {
   patch -Np1 -i "${srcdir}/smooth-pane-tabs.patch"
   patch -Np1 -i "${srcdir}/standalone-preview-details.patch"
   patch -Np1 -i "${srcdir}/preferences-confirmations.patch"
+  patch -Np1 -i "${srcdir}/tab-right-click-no-switch.patch"
 }
 
 build() {
