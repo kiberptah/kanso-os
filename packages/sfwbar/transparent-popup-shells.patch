@@ -1,0 +1,174 @@
+diff -ruN a/src/gui/bartooltip.c b/src/gui/bartooltip.c
+--- a/src/gui/bartooltip.c	2026-12-08 07:30:38.580871258 +0300
++++ b/src/gui/bartooltip.c	2026-12-08 07:31:24.183491378 +0300
+@@ -217,6 +217,19 @@
+   bartooltip_hide();
+ }
+ 
++static gboolean bartooltip_win_draw_cb ( GtkWidget *win, cairo_t *cr,
++    gpointer data )
++{
++  (void)win;
++  (void)data;
++  cairo_save(cr);
++  cairo_set_operator(cr, CAIRO_OPERATOR_SOURCE);
++  cairo_set_source_rgba(cr, 0.0, 0.0, 0.0, 0.0);
++  cairo_paint(cr);
++  cairo_restore(cr);
++  return FALSE;
++}
++
+ static void bartooltip_ensure_window ( void )
+ {
+   GdkScreen *screen;
+@@ -262,6 +275,8 @@
+   gtk_widget_show(tip_label);
+   gtk_widget_show(tip_box);
+ 
++  g_signal_connect(tip_win, "draw",
++      G_CALLBACK(bartooltip_win_draw_cb), NULL);
+   g_signal_connect(tip_win, "realize",
+       G_CALLBACK(bartooltip_win_realize_cb), NULL);
+   g_signal_connect(tip_win, "map",
+diff -ruN a/src/gui/popup.c b/src/gui/popup.c
+--- a/src/gui/popup.c	2026-12-08 07:30:38.576727366 +0300
++++ b/src/gui/popup.c	2026-12-08 07:31:24.179491460 +0300
+@@ -376,9 +376,24 @@
+   popup_resize_maybe(win);
+ }
+ 
++static gboolean popup_win_draw_cb ( GtkWidget *win, cairo_t *cr,
++    gpointer data )
++{
++  (void)win;
++  (void)data;
++  cairo_save(cr);
++  cairo_set_operator(cr, CAIRO_OPERATOR_SOURCE);
++  cairo_set_source_rgba(cr, 0.0, 0.0, 0.0, 0.0);
++  cairo_paint(cr);
++  cairo_restore(cr);
++  return FALSE;
++}
++
+ GtkWidget *popup_new ( gchar *name )
+ {
+   GtkWidget *win, *grid;
++  GdkScreen *screen;
++  GdkVisual *visual;
+ 
+   if(!popup_list)
+     popup_list = g_hash_table_new((GHashFunc)str_nhash,(GEqualFunc)str_nequal);
+@@ -388,6 +403,12 @@
+     return win;
+   
+   win = g_object_new(POPUP_TYPE_WINDOW, "type", GTK_WINDOW_POPUP, NULL);
++  screen = gtk_widget_get_screen(win);
++  visual = screen ? gdk_screen_get_rgba_visual(screen) : NULL;
++  if(visual)
++    gtk_widget_set_visual(win, visual);
++  gtk_widget_set_app_paintable(win, TRUE);
++  g_signal_connect(win, "draw", G_CALLBACK(popup_win_draw_cb), NULL);
+   window_set_unref_func(win, (void(*)(gpointer))popup_resize_maybe);
+   grid = grid_new();
+   gtk_container_add(GTK_CONTAINER(win), grid);
+diff -ruN a/src/gui/winpreview.c b/src/gui/winpreview.c
+--- a/src/gui/winpreview.c	2026-12-08 07:30:38.592770487 +0300
++++ b/src/gui/winpreview.c	2026-12-08 07:31:24.174491563 +0300
+@@ -519,9 +519,6 @@
+   const gchar *target = NULL;
+   gsize i;
+ 
+-  if(!win || !GTK_IS_WIDGET(win))
+-    return;
+-
+   if(docked)
+   {
+     switch(dir)
+@@ -541,10 +538,20 @@
+     }
+   }
+ 
+-  css_set_class(win, "bar-docked", docked);
+-  for(i = 0; i < G_N_ELEMENTS(edge_classes); i++)
+-    css_set_class(win, (gchar *)edge_classes[i],
+-        docked && g_strcmp0(edge_classes[i], target) == 0);
++  if(win && GTK_IS_WIDGET(win))
++  {
++    css_set_class(win, "bar-docked", docked);
++    for(i = 0; i < G_N_ELEMENTS(edge_classes); i++)
++      css_set_class(win, (gchar *)edge_classes[i],
++          docked && g_strcmp0(edge_classes[i], target) == 0);
++  }
++  if(preview_box && GTK_IS_WIDGET(preview_box))
++  {
++    css_set_class(preview_box, "bar-docked", docked);
++    for(i = 0; i < G_N_ELEMENTS(edge_classes); i++)
++      css_set_class(preview_box, (gchar *)edge_classes[i],
++          docked && g_strcmp0(edge_classes[i], target) == 0);
++  }
+ }
+ 
+ static void winpreview_clear_bar_gap ( void )
+@@ -1608,6 +1615,19 @@
+     winpreview_update_bar_gap(alloc->width, alloc->height);
+ }
+ 
++static gboolean preview_win_draw_cb ( GtkWidget *w, cairo_t *cr,
++    gpointer data )
++{
++  (void)w;
++  (void)data;
++  cairo_save(cr);
++  cairo_set_operator(cr, CAIRO_OPERATOR_SOURCE);
++  cairo_set_source_rgba(cr, 0.0, 0.0, 0.0, 0.0);
++  cairo_paint(cr);
++  cairo_restore(cr);
++  return FALSE;
++}
++
+ static void winpreview_ensure_window ( void )
+ {
+   GdkScreen *screen;
+@@ -1630,6 +1650,7 @@
+   screen = gtk_widget_get_screen(preview_win);
+   if(screen && (visual = gdk_screen_get_rgba_visual(screen)) )
+     gtk_widget_set_visual(preview_win, visual);
++  gtk_widget_set_app_paintable(preview_win, TRUE);
+ 
+   gtk_widget_set_name(preview_win, "taskbar_preview");
+   gtk_window_set_decorated(GTK_WINDOW(preview_win), FALSE);
+@@ -1660,6 +1681,8 @@
+       GDK_ENTER_NOTIFY_MASK | GDK_LEAVE_NOTIFY_MASK |
+       GDK_BUTTON_PRESS_MASK | GDK_BUTTON_RELEASE_MASK |
+       GDK_SCROLL_MASK | GDK_SMOOTH_SCROLL_MASK);
++  g_signal_connect(preview_win, "draw",
++      G_CALLBACK(preview_win_draw_cb), NULL);
+   g_signal_connect(preview_win, "enter-notify-event",
+       G_CALLBACK(preview_win_enter_cb), NULL);
+   g_signal_connect(preview_win, "leave-notify-event",
+@@ -2279,11 +2302,14 @@
+   btn_w = MAX(1, gtk_widget_get_allocated_width(anchor));
+   btn_h = MAX(1, gtk_widget_get_allocated_height(anchor));
+ 
++  preview_dir = bar_get_toplevel_dir(anchor);
++  winpreview_set_docked_classes(preview_win, preview_dir, IS_BAR(bar_win));
++  css_widget_cascade(preview_box, NULL);
++
+   gtk_widget_get_preferred_size(preview_box, NULL, &pop_req);
+-  pop_w = pop_req.width + 2;
+-  pop_h = pop_req.height + 2;
++  pop_w = pop_req.width;
++  pop_h = pop_req.height;
+ 
+-  preview_dir = bar_get_toplevel_dir(anchor);
+   winpreview_reset_scroll_state();
+ 
+   gtk_layer_set_anchor(GTK_WINDOW(preview_win), GTK_LAYER_SHELL_EDGE_TOP, FALSE);
+@@ -2348,7 +2374,6 @@
+   if(current_bar && current_bar != bar_win && IS_BAR(current_bar))
+     bar_clear_outline_gap(current_bar, preview_win);
+   set_weak_widget(&current_bar, IS_BAR(bar_win) ? bar_win : NULL);
+-  winpreview_set_docked_classes(preview_win, preview_dir, IS_BAR(bar_win));
+ 
+   window_ref(bar_win, preview_win);
+ }

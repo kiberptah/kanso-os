@@ -100,6 +100,21 @@ class AcrylicContextMenuTests(unittest.TestCase):
         self.assertIn('patch -Np1 -i "${srcdir}/docked-bar-menus.patch"', pkgbuild)
         self.assertIn("'docked-window-previews.patch'", pkgbuild)
         self.assertIn('patch -Np1 -i "${srcdir}/docked-window-previews.patch"', pkgbuild)
+        self.assertIn("'transparent-popup-shells.patch'", pkgbuild)
+        self.assertIn('patch -Np1 -i "${srcdir}/transparent-popup-shells.patch"', pkgbuild)
+
+        transparent_patch = (
+            REPO_ROOT / "packages/sfwbar/transparent-popup-shells.patch"
+        ).read_text(encoding="utf-8")
+        for symbol in (
+            "preview_win_draw_cb",
+            "popup_win_draw_cb",
+            "bartooltip_win_draw_cb",
+            "gtk_widget_set_app_paintable(preview_win, TRUE)",
+            "gtk_widget_set_app_paintable(win, TRUE)",
+            'css_set_class(preview_box, "bar-docked", docked)',
+        ):
+            self.assertIn(symbol, transparent_patch)
 
         preview_patch = (
             REPO_ROOT / "packages/sfwbar/docked-window-previews.patch"
@@ -162,7 +177,7 @@ class AcrylicContextMenuTests(unittest.TestCase):
                 sfwbar,
             )
             self.assertIn(
-                f"window#taskbar_preview.bar-docked.{edge} {{\n"
+                f"box#taskbar_preview_box.bar-docked.{edge} {{\n"
                 f"  {border_none}\n"
                 f"  border-radius: {radius};\n"
                 f"  box-shadow: {bevel};\n"
