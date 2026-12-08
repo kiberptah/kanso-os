@@ -1,0 +1,4 @@
+- **Frozen-Screen Region Screenshots (`Ctrl+PrtSc`):**
+  - Added `/usr/bin/kanso-screenshot-freeze` (multi-monitor opaque `gtk-layer-shell` `Layer::Overlay` freeze helper that immediately grabs the compositor framebuffer via `grim -t ppm` in parallel with GTK3 startup, holds the frozen frame across all outputs while `slurp` runs on top, unfreezes immediately on completion/cancel, and crops directly from the in-memory frozen capture).
+  - Updated `kanso-screenshot region` to use `kanso-screenshot-freeze` by default (with `KANSO_SCREENSHOT_NO_FREEZE=1` opt-out and automatic fallback to live `slurp` + `grim` when unavailable).
+  - Excluded `kanso-screenshot-freeze` from Wayfire `[blur]`, `[pixdecor]`, and `[animate] fade_enabled_for` so screen freeze/unfreeze transitions are instantaneous with zero visual distortion.

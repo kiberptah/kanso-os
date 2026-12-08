@@ -2,16 +2,27 @@
 set -euo pipefail
 
 # Kanso OS screenshot helper:
-# - region: select area via slurp (right-click or Esc cancels), copy PNG to
-#   clipboard, and show a clickable notification that opens Satty on click.
+# - region: freeze the current screen state via kanso-screenshot-freeze, select
+#   an area via slurp (right-click or Esc cancels), crop the frozen capture,
+#   copy PNG to clipboard, and show a clickable notification that opens Satty.
+#   Falls back cleanly to live slurp + grim if freeze is disabled or unavailable.
 # - full: capture full screen, copy PNG to clipboard, and show a clickable
 #   notification that opens Satty on click.
 
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
 SLURP_BIN="${KANSO_SLURP_BIN:-slurp}"
 GRIM_BIN="${KANSO_GRIM_BIN:-grim}"
 WL_COPY_BIN="${KANSO_WL_COPY_BIN:-wl-copy}"
 NOTIFY_SEND_BIN="${KANSO_NOTIFY_SEND_BIN:-notify-send}"
 SATTY_BIN="${KANSO_SATTY_BIN:-satty}"
+if [[ -n "${KANSO_FREEZE_BIN:-}" ]]; then
+  FREEZE_BIN="$KANSO_FREEZE_BIN"
+elif [[ -x "${SCRIPT_DIR}/kanso-screenshot-freeze" ]]; then
+  FREEZE_BIN="${SCRIPT_DIR}/kanso-screenshot-freeze"
+else
+  FREEZE_BIN="kanso-screenshot-freeze"
+fi
+NO_FREEZE="${KANSO_SCREENSHOT_NO_FREEZE:-0}"
 TOKEN_FILE=""
 
 cleanup_token() {
@@ -25,22 +36,31 @@ usage() {
 Usage: kanso-screenshot <region|full|--check|--help>
 
 Modes:
-  region   Select an area with slurp, copy to clipboard, and notify (click to open Satty)
+  region   Freeze screen, select area with slurp, copy to clipboard, and notify (click for Satty)
   full     Capture the full screen, copy to clipboard, and notify (click to open Satty)
   --check  Verify required screenshot tools are available
   --help   Show this help message
+
+Environment:
+  KANSO_SCREENSHOT_NO_FREEZE=1  Disable screen freeze during region selection
 EOF
 }
 
 check_deps() {
   local missing=0
   local bin
-  for bin in "$SLURP_BIN" "$GRIM_BIN" "$WL_COPY_BIN" "$NOTIFY_SEND_BIN" "$SATTY_BIN"; do
+  for bin in "$SLURP_BIN" "$GRIM_BIN" "$WL_COPY_BIN" "$NOTIFY_SEND_BIN" "$SATTY_BIN" "$FREEZE_BIN"; do
     if ! command -v "$bin" >/dev/null 2>&1; then
       printf 'kanso-screenshot: missing required executable: %s\n' "$bin" >&2
       missing=1
     fi
   done
+  if [[ "$missing" -eq 0 ]]; then
+    if ! "$FREEZE_BIN" --check >/dev/null; then
+      printf 'kanso-screenshot: freeze helper self-check failed: %s\n' "$FREEZE_BIN" >&2
+      missing=1
+    fi
+  fi
   return "$missing"
 }
 
@@ -81,20 +101,37 @@ main() {
       exit 0
     fi
 
-    local region=""
-    if ! region="$("$SLURP_BIN" 2>/dev/null)"; then
-      exec 9>&-
-      exit 0
-    fi
-    if [[ -z "$region" ]]; then
-      exec 9>&-
-      exit 0
+    local captured=0
+    if [[ "$NO_FREEZE" != "1" && -n "${WAYLAND_DISPLAY:-}" ]] && command -v "$FREEZE_BIN" >/dev/null 2>&1; then
+      local freeze_rc=0
+      "$FREEZE_BIN" --grim "$GRIM_BIN" --slurp "$SLURP_BIN" --output "$shot_file" || freeze_rc=$?
+      if [[ "$freeze_rc" -eq 0 && -s "$shot_file" ]]; then
+        captured=1
+      elif [[ "$freeze_rc" -eq 10 ]]; then
+        exec 9>&-
+        rm -f "$shot_file"
+        exit 0
+      else
+        rm -f "$shot_file"
+      fi
     fi
 
-    if ! "$GRIM_BIN" -g "$region" "$shot_file"; then
-      exec 9>&-
-      rm -f "$shot_file"
-      exit 1
+    if [[ "$captured" -eq 0 ]]; then
+      local region=""
+      if ! region="$("$SLURP_BIN" 2>/dev/null)"; then
+        exec 9>&-
+        exit 0
+      fi
+      if [[ -z "$region" ]]; then
+        exec 9>&-
+        exit 0
+      fi
+
+      if ! "$GRIM_BIN" -g "$region" "$shot_file"; then
+        exec 9>&-
+        rm -f "$shot_file"
+        exit 1
+      fi
     fi
     exec 9>&-
     body="Area capture copied to clipboard. Click to annotate in Satty."

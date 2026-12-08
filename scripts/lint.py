@@ -628,6 +628,7 @@ def check_scripts(res: LintResult, strict: bool) -> None:
         REPO_ROOT / "configs" / "bin" / "kanso-theme-toggle",
         REPO_ROOT / "configs" / "bin" / "kanso-kill-app",
         REPO_ROOT / "configs" / "bin" / "kanso-session-fade",
+        REPO_ROOT / "configs" / "bin" / "kanso-screenshot-freeze",
     ):
         if extra_py.is_file():
             py_files.append(extra_py)
@@ -645,6 +646,7 @@ def check_scripts(res: LintResult, strict: bool) -> None:
     sh_files = [p for p in iter_repo_files(REPO_ROOT) if p.suffix == ".sh"]
     for extra_sh in (
         REPO_ROOT / "configs" / "bin" / "kanso-lock",
+        REPO_ROOT / "configs" / "bin" / "kanso-screenshot",
         REPO_ROOT / "configs" / "bin" / "kanso-session",
         REPO_ROOT / "archiso" / "airootfs" / "usr" / "local" / "bin" / "kanso-live-session",
         REPO_ROOT / "archiso" / "airootfs" / "usr" / "local" / "bin" / "kanso-calamares-launch",

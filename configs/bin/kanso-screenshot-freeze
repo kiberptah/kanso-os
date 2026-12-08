@@ -1,0 +1,547 @@
+#!/usr/bin/env python3
+"""Kanso OS — Frozen-screen region selector for kanso-screenshot.
+
+Captures the full compositor output immediately via `grim -t ppm` (in parallel
+with GTK3/gtk-layer-shell startup so transient tooltips, menus, and fast
+animations are frozen at keypress time), displays the exact captured frame as
+an opaque fullscreen `Layer::Overlay` surface across every monitor, runs
+`slurp` on top so the user can take as long as needed to select a region
+(right-click or Esc cancels), unfreezes immediately, and crops the selected
+region directly from the in-memory frozen capture into the target PNG file.
+
+Exit codes:
+  0  Region selected and cropped PNG written to --output.
+  1  Freeze workflow unavailable or failed (caller may fall back to live slurp).
+  2  Invalid CLI usage.
+  10 Selection cancelled by user (Esc / right-click in slurp).
+"""
+
+from __future__ import annotations
+
+import argparse
+import os
+import re
+import signal
+import subprocess
+import sys
+import tempfile
+import threading
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Sequence
+
+APP_NAMESPACE = "kanso-screenshot-freeze"
+EXIT_OK = 0
+EXIT_FALLBACK = 1
+EXIT_USAGE = 2
+EXIT_CANCELLED = 10
+
+_SLURP_GEOM_RE = re.compile(r"^\s*(-?\d+)\s*,\s*(-?\d+)\s+(\d+)x(\d+)\s*$")
+
+
+@dataclass(frozen=True)
+class MonitorRect:
+    x: int
+    y: int
+    width: int
+    height: int
+    scale_factor: int = 1
+
+
+@dataclass(frozen=True)
+class CaptureLayout:
+    min_x: int
+    min_y: int
+    total_width: int
+    total_height: int
+    scale_x: float
+    scale_y: float
+
+
+@dataclass(frozen=True)
+class RegionRect:
+    x: int
+    y: int
+    width: int
+    height: int
+
+
+def parse_args(argv: Sequence[str]) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        prog=APP_NAMESPACE,
+        description="Freeze the current screen state, run slurp on top, and crop the frozen capture to PNG.",
+    )
+    parser.add_argument(
+        "--output",
+        type=Path,
+        default=None,
+        help="Destination PNG file path for the cropped region.",
+    )
+    parser.add_argument(
+        "--grim",
+        default=os.environ.get("KANSO_GRIM_BIN", "grim"),
+        help="Path or name of the grim executable (default: grim).",
+    )
+    parser.add_argument(
+        "--slurp",
+        default=os.environ.get("KANSO_SLURP_BIN", "slurp"),
+        help="Path or name of the slurp executable (default: slurp).",
+    )
+    parser.add_argument(
+        "--check",
+        action="store_true",
+        help="Verify headless configuration and GTK/GdkPixbuf imports without opening a window.",
+    )
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Print resolved freeze configuration without capturing or opening a window.",
+    )
+    return parser.parse_args(list(argv))
+
+
+def parse_slurp_geometry(text: str) -> RegionRect | None:
+    """Parse slurp's 'X,Y WxH' logical region output."""
+    match = _SLURP_GEOM_RE.match(text or "")
+    if not match:
+        return None
+    x, y, w, h = (int(group) for group in match.groups())
+    if w <= 0 or h <= 0:
+        return None
+    return RegionRect(x=x, y=y, width=w, height=h)
+
+
+def compute_capture_layout(
+    monitors: Sequence[MonitorRect],
+    image_width: int,
+    image_height: int,
+) -> CaptureLayout:
+    """Map logical compositor coordinates to captured pixel coordinates."""
+    if not monitors:
+        raise ValueError("at least one monitor is required")
+    if image_width <= 0 or image_height <= 0:
+        raise ValueError("captured image dimensions must be positive")
+
+    min_x = min(m.x for m in monitors)
+    min_y = min(m.y for m in monitors)
+    max_x = max(m.x + m.width for m in monitors)
+    max_y = max(m.y + m.height for m in monitors)
+    total_w = max_x - min_x
+    total_h = max_y - min_y
+    if total_w <= 0 or total_h <= 0:
+        raise ValueError("monitor bounding box dimensions must be positive")
+
+    return CaptureLayout(
+        min_x=min_x,
+        min_y=min_y,
+        total_width=total_w,
+        total_height=total_h,
+        scale_x=image_width / float(total_w),
+        scale_y=image_height / float(total_h),
+    )
+
+
+def compute_monitor_source_rect(
+    monitor: MonitorRect,
+    layout: CaptureLayout,
+) -> tuple[float, float, float, float]:
+    """Compute (src_x, src_y, src_w, src_h) in captured image pixels for one monitor."""
+    src_x = (monitor.x - layout.min_x) * layout.scale_x
+    src_y = (monitor.y - layout.min_y) * layout.scale_y
+    src_w = monitor.width * layout.scale_x
+    src_h = monitor.height * layout.scale_y
+    return (src_x, src_y, src_w, src_h)
+
+
+def compute_crop_rect(
+    region: RegionRect,
+    layout: CaptureLayout,
+    image_width: int,
+    image_height: int,
+) -> tuple[int, int, int, int]:
+    """Convert a logical slurp selection into clamped (x, y, width, height) pixel bounds."""
+    if image_width <= 0 or image_height <= 0:
+        raise ValueError("captured image dimensions must be positive")
+
+    x0 = int(round((region.x - layout.min_x) * layout.scale_x))
+    y0 = int(round((region.y - layout.min_y) * layout.scale_y))
+    x1 = int(round((region.x + region.width - layout.min_x) * layout.scale_x))
+    y1 = int(round((region.y + region.height - layout.min_y) * layout.scale_y))
+
+    x0 = max(0, min(image_width - 1, x0))
+    y0 = max(0, min(image_height - 1, y0))
+    x1 = max(x0 + 1, min(image_width, x1))
+    y1 = max(y0 + 1, min(image_height, y1))
+
+    return (x0, y0, x1 - x0, y1 - y0)
+
+
+def crop_image_file_to_png(
+    source_path: Path,
+    output_path: Path,
+    crop_rect: tuple[int, int, int, int],
+) -> None:
+    """Headless helper: load an image file via GdkPixbuf, crop it, and write PNG."""
+    import gi
+
+    gi.require_version("GdkPixbuf", "2.0")
+    from gi.repository import GdkPixbuf
+
+    pixbuf = GdkPixbuf.Pixbuf.new_from_file(str(source_path))
+    x, y, w, h = crop_rect
+    sub = pixbuf.new_subpixbuf(x, y, w, h)
+    sub.savev(str(output_path), "png", [], [])
+
+
+def check_headless() -> int:
+    try:
+        import cairo  # noqa: F401
+        import gi
+
+        gi.require_version("Gdk", "3.0")
+        gi.require_version("Gtk", "3.0")
+        gi.require_version("GdkPixbuf", "2.0")
+        gi.require_version("GtkLayerShell", "0.1")
+        from gi.repository import Gdk, GdkPixbuf, GLib, Gtk, GtkLayerShell  # noqa: F401
+    except Exception as exc:
+        print(f"{APP_NAMESPACE}: missing GTK3/layer-shell Python bindings: {exc}", file=sys.stderr)
+        return EXIT_FALLBACK
+
+    print(f"[OK] {APP_NAMESPACE}: namespace={APP_NAMESPACE}")
+    return EXIT_OK
+
+
+def _make_capture_temp_path() -> Path:
+    base_dir = Path(os.environ.get("XDG_RUNTIME_DIR") or tempfile.gettempdir()) / "kanso-screenshots"
+    base_dir.mkdir(parents=True, exist_ok=True)
+    fd, raw_path = tempfile.mkstemp(prefix="freeze-", suffix=".ppm", dir=str(base_dir))
+    os.close(fd)
+    return Path(raw_path)
+
+
+def run_frozen_capture(grim_bin: str, slurp_bin: str, output_path: Path) -> int:
+    if not os.environ.get("WAYLAND_DISPLAY"):
+        return EXIT_FALLBACK
+
+    # 1. Start full-screen capture IMMEDIATELY before importing GTK/Cairo so the
+    #    compositor framebuffer is grabbed within milliseconds of Ctrl+PrtSc,
+    #    freezing tooltips, context menus, and fast animations intact.
+    tmp_ppm = _make_capture_temp_path()
+    grim_proc: subprocess.Popen[bytes] | None = None
+    try:
+        try:
+            grim_proc = subprocess.Popen(
+                [grim_bin, "-t", "ppm", str(tmp_ppm)],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.PIPE,
+            )
+        except OSError as exc:
+            print(f"{APP_NAMESPACE}: failed to start {grim_bin!r}: {exc}", file=sys.stderr)
+            return EXIT_FALLBACK
+
+        # 2. Import GTK3/layer-shell while grim runs in parallel.
+        try:
+            import cairo
+            import gi
+
+            gi.require_version("Gdk", "3.0")
+            gi.require_version("Gtk", "3.0")
+            gi.require_version("GdkPixbuf", "2.0")
+            gi.require_version("GtkLayerShell", "0.1")
+            from gi.repository import Gdk, GdkPixbuf, GLib, Gtk, GtkLayerShell
+        except Exception as exc:
+            print(f"{APP_NAMESPACE}: GTK/layer-shell unavailable: {exc}", file=sys.stderr)
+            grim_proc.wait()
+            return EXIT_FALLBACK
+
+        ok, _ = Gtk.init_check([])
+        if not ok or not GtkLayerShell.is_supported():
+            grim_proc.wait()
+            return EXIT_FALLBACK
+
+        display = Gdk.Display.get_default()
+        if display is None:
+            grim_proc.wait()
+            return EXIT_FALLBACK
+
+        n_monitors = display.get_n_monitors()
+        if n_monitors <= 0:
+            grim_proc.wait()
+            return EXIT_FALLBACK
+
+        monitors: list[tuple[object, MonitorRect]] = []
+        for idx in range(n_monitors):
+            gdk_mon = display.get_monitor(idx)
+            geo = gdk_mon.get_geometry()
+            monitors.append(
+                (
+                    gdk_mon,
+                    MonitorRect(
+                        x=int(geo.x),
+                        y=int(geo.y),
+                        width=int(geo.width),
+                        height=int(geo.height),
+                        scale_factor=max(1, int(gdk_mon.get_scale_factor())),
+                    ),
+                )
+            )
+
+        # 3. Wait for grim to finish and decode the frozen capture into memory.
+        _, grim_err = grim_proc.communicate()
+        if grim_proc.returncode != 0 or not tmp_ppm.is_file() or tmp_ppm.stat().st_size == 0:
+            err_msg = (grim_err or b"").decode("utf-8", errors="replace").strip()
+            if err_msg:
+                print(f"{APP_NAMESPACE}: grim failed: {err_msg}", file=sys.stderr)
+            return EXIT_FALLBACK
+
+        try:
+            pixbuf = GdkPixbuf.Pixbuf.new_from_file(str(tmp_ppm))
+        except Exception as exc:
+            print(f"{APP_NAMESPACE}: failed to decode frozen capture: {exc}", file=sys.stderr)
+            return EXIT_FALLBACK
+        finally:
+            try:
+                tmp_ppm.unlink(missing_ok=True)
+            except OSError:
+                pass
+    finally:
+        if grim_proc is not None and grim_proc.poll() is None:
+            try:
+                grim_proc.terminate()
+                grim_proc.wait(timeout=1.0)
+            except Exception:
+                pass
+        try:
+            tmp_ppm.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+    img_w = int(pixbuf.get_width())
+    img_h = int(pixbuf.get_height())
+    try:
+        layout = compute_capture_layout([rect for _, rect in monitors], img_w, img_h)
+    except ValueError as exc:
+        print(f"{APP_NAMESPACE}: invalid monitor layout: {exc}", file=sys.stderr)
+        return EXIT_FALLBACK
+
+    css = Gtk.CssProvider()
+    css.load_from_data(b"window { background-color: #000000; background-image: none; border: none; }")
+    screen = Gdk.Screen.get_default()
+    if screen is not None:
+        Gtk.StyleContext.add_provider_for_screen(screen, css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+
+    windows: list[Gtk.Window] = []
+    drawn_indices: set[int] = set()
+    state: dict[str, object] = {
+        "slurp_scheduled": False,
+        "slurp_launched": False,
+        "slurp_proc": None,
+        "slurp_rc": None,
+        "slurp_stdout": "",
+        "slurp_spawn_error": None,
+        "quitting": False,
+    }
+
+    def close_freeze_windows() -> None:
+        for win in windows:
+            try:
+                win.hide()
+                win.destroy()
+            except Exception:
+                pass
+        windows.clear()
+        try:
+            display.flush()
+        except Exception:
+            pass
+
+    def finish_and_quit() -> bool:
+        if state["quitting"]:
+            return False
+        state["quitting"] = True
+        close_freeze_windows()
+        Gtk.main_quit()
+        return False
+
+    def on_slurp_done(rc: int | None, stdout: str, spawn_err: str | None) -> bool:
+        state["slurp_rc"] = rc
+        state["slurp_stdout"] = stdout
+        state["slurp_spawn_error"] = spawn_err
+        finish_and_quit()
+        return False
+
+    def _run_slurp_thread() -> None:
+        try:
+            proc = subprocess.Popen(
+                [slurp_bin],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                text=True,
+            )
+            state["slurp_proc"] = proc
+            stdout, _ = proc.communicate()
+            GLib.idle_add(on_slurp_done, proc.returncode, stdout or "", None)
+        except OSError as exc:
+            GLib.idle_add(on_slurp_done, None, "", str(exc))
+
+    def launch_slurp_now() -> bool:
+        if state["slurp_launched"] or state["quitting"]:
+            return False
+        state["slurp_launched"] = True
+        thread = threading.Thread(target=_run_slurp_thread, daemon=True)
+        thread.start()
+        return False
+
+    def schedule_slurp_launch() -> bool:
+        if state["slurp_scheduled"] or state["slurp_launched"] or state["quitting"]:
+            return False
+        state["slurp_scheduled"] = True
+        try:
+            display.flush()
+        except Exception:
+            pass
+        # Give Wayfire one frame (~20ms) to map our Layer::Overlay freeze surfaces
+        # before slurp maps its Layer::Overlay selection surfaces on top.
+        GLib.timeout_add(20, launch_slurp_now)
+        return False
+
+    def make_on_draw(mon_idx: int, mon_rect: MonitorRect):
+        src_x, src_y, src_w, src_h = compute_monitor_source_rect(mon_rect, layout)
+        use_nearest = (
+            abs(layout.scale_x - round(layout.scale_x)) < 1e-3
+            and abs(layout.scale_y - round(layout.scale_y)) < 1e-3
+        )
+
+        def _on_draw(widget: Gtk.Widget, cr: cairo.Context) -> bool:
+            alloc = widget.get_allocation()
+            alloc_w = max(1, int(alloc.width))
+            alloc_h = max(1, int(alloc.height))
+
+            cr.save()
+            cr.set_operator(cairo.OPERATOR_SOURCE)
+            if src_w > 0.0 and src_h > 0.0:
+                cr.scale(alloc_w / src_w, alloc_h / src_h)
+            Gdk.cairo_set_source_pixbuf(cr, pixbuf, -src_x, -src_y)
+            pattern = cr.get_source()
+            if pattern is not None:
+                pattern.set_filter(cairo.FILTER_NEAREST if use_nearest else cairo.FILTER_BILINEAR)
+            cr.paint()
+            cr.restore()
+
+            if mon_idx not in drawn_indices:
+                drawn_indices.add(mon_idx)
+                if len(drawn_indices) >= len(monitors):
+                    GLib.idle_add(schedule_slurp_launch)
+            return True
+
+        return _on_draw
+
+    def on_realize(win: Gtk.Window) -> None:
+        gdk_win = win.get_window()
+        if gdk_win is not None:
+            cursor = Gdk.Cursor.new_from_name(display, "crosshair")
+            if cursor is not None:
+                gdk_win.set_cursor(cursor)
+
+    def on_unix_signal() -> bool:
+        proc = state["slurp_proc"]
+        if isinstance(proc, subprocess.Popen) and proc.poll() is None:
+            try:
+                proc.terminate()
+            except OSError:
+                pass
+        finish_and_quit()
+        return False
+
+    try:
+        from gi.repository import GLibUnix
+
+        signal_add = GLibUnix.signal_add
+    except Exception:
+        signal_add = GLib.unix_signal_add
+
+    signal_add(GLib.PRIORITY_HIGH, signal.SIGTERM, on_unix_signal)
+    signal_add(GLib.PRIORITY_HIGH, signal.SIGINT, on_unix_signal)
+
+    # 4. Map an opaque fullscreen Layer::Overlay freeze surface on every monitor.
+    for idx, (gdk_mon, mon_rect) in enumerate(monitors):
+        win = Gtk.Window(type=Gtk.WindowType.TOPLEVEL)
+        win.set_decorated(False)
+        win.set_app_paintable(True)
+        win.set_accept_focus(False)
+        win.set_skip_taskbar_hint(True)
+        win.set_skip_pager_hint(True)
+
+        GtkLayerShell.init_for_window(win)
+        GtkLayerShell.set_layer(win, GtkLayerShell.Layer.OVERLAY)
+        GtkLayerShell.set_namespace(win, APP_NAMESPACE)
+        GtkLayerShell.set_monitor(win, gdk_mon)
+        GtkLayerShell.set_exclusive_zone(win, -1)
+        GtkLayerShell.set_anchor(win, GtkLayerShell.Edge.TOP, True)
+        GtkLayerShell.set_anchor(win, GtkLayerShell.Edge.BOTTOM, True)
+        GtkLayerShell.set_anchor(win, GtkLayerShell.Edge.LEFT, True)
+        GtkLayerShell.set_anchor(win, GtkLayerShell.Edge.RIGHT, True)
+        GtkLayerShell.set_keyboard_mode(win, GtkLayerShell.KeyboardMode.NONE)
+
+        win.connect("draw", make_on_draw(idx, mon_rect))
+        win.connect("realize", on_realize)
+        win.show_all()
+        windows.append(win)
+
+    # Fallback trigger in case a disconnected/headless monitor never emits draw.
+    GLib.timeout_add(250, launch_slurp_now)
+
+    Gtk.main()
+    close_freeze_windows()
+
+    # 5. Process slurp selection result and crop from the in-memory frozen frame.
+    if state["slurp_spawn_error"] is not None:
+        print(f"{APP_NAMESPACE}: failed to run {slurp_bin!r}: {state['slurp_spawn_error']}", file=sys.stderr)
+        return EXIT_FALLBACK
+
+    if state["slurp_rc"] != 0:
+        return EXIT_CANCELLED
+
+    region = parse_slurp_geometry(str(state["slurp_stdout"] or ""))
+    if region is None:
+        return EXIT_CANCELLED
+
+    crop_x, crop_y, crop_w, crop_h = compute_crop_rect(region, layout, img_w, img_h)
+    try:
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        cropped = pixbuf.new_subpixbuf(crop_x, crop_y, crop_w, crop_h)
+        cropped.savev(str(output_path), "png", [], [])
+    except Exception as exc:
+        print(f"{APP_NAMESPACE}: failed to save cropped PNG: {exc}", file=sys.stderr)
+        return EXIT_FALLBACK
+
+    return EXIT_OK
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    args = parse_args(sys.argv[1:] if argv is None else argv)
+
+    if args.check:
+        return check_headless()
+
+    if args.dry_run:
+        out_str = str(args.output) if args.output is not None else "(unset)"
+        print(
+            f"[DRY-RUN] {APP_NAMESPACE}: grim={args.grim} slurp={args.slurp} "
+            f"output={out_str} namespace={APP_NAMESPACE}"
+        )
+        return EXIT_OK
+
+    if args.output is None:
+        print(f"{APP_NAMESPACE}: --output is required", file=sys.stderr)
+        return EXIT_USAGE
+
+    return run_frozen_capture(
+        grim_bin=args.grim,
+        slurp_bin=args.slurp,
+        output_path=args.output,
+    )
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
