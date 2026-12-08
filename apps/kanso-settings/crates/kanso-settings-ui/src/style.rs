@@ -359,6 +359,20 @@ button.kanso-font-btn:checked {
     border-color: @kanso_accent;
 }
 
+button.kanso-font-btn:disabled,
+button.kanso-font-btn:disabled:hover,
+button.kanso-font-btn:disabled:checked {
+    background-color: transparent;
+    color: @kanso_fg_muted;
+    border-color: @kanso_border;
+    opacity: 0.45;
+}
+
+button.kanso-font-btn:disabled label,
+button.kanso-font-btn:disabled image {
+    color: @kanso_fg_muted;
+}
+
 popover.kanso-font-popover {
     background-color: @kanso_bg_popover;
     border: 1px solid @kanso_outline;
@@ -922,4 +936,17 @@ pub fn reload_provider(provider: &CssProvider, paths: &KansoPaths) {
 
     let css = format!("{token_defs}\n{typography_defs}\n{APP_CSS_BODY}");
     let _ = provider.load_from_data(css.as_bytes());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::APP_CSS_BODY;
+
+    #[test]
+    fn dropdown_buttons_define_disabled_style() {
+        assert!(
+            APP_CSS_BODY.contains("button.kanso-font-btn:disabled"),
+            "dropdown buttons must style :disabled state so insensitive dropdowns appear greyed out"
+        );
+    }
 }

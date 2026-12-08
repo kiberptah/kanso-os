@@ -1,0 +1,1 @@
+- **kanso-settings:** Grey out the Region Format dropdown (and other disabled `kanso-font-btn` dropdowns) when **Match Display Language** is enabled, close any open region picker popup on toggle, and show an explanatory tooltip while disabled.

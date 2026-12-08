@@ -1393,6 +1393,9 @@ pub fn build_language_page(paths: KansoPaths) -> BuiltPage {
         260,
         false,
     );
+    region_picker
+        .button
+        .set_sensitive(initial.formats_locale.is_some());
     region_ctrl.pack_start(&region_picker.button, false, false, 0);
     formats_card.pack_start(&region_row, false, false, 0);
 
@@ -1893,7 +1896,15 @@ pub fn build_language_page(paths: KansoPaths) -> BuiltPage {
             // 4. Sync Regional Formats controls & live preview
             let same_as_display = cfg.formats_locale.is_none();
             formats_same_sw.set_active(same_as_display);
+            if same_as_display && region_picker.button.is_active() {
+                region_picker.button.set_active(false);
+            }
             region_picker.button.set_sensitive(!same_as_display);
+            region_picker.button.set_tooltip_text(if same_as_display {
+                Some("Turn off \"Match Display Language\" to choose an independent region format.")
+            } else {
+                None
+            });
 
             let eff_fmt = cfg.effective_formats_locale();
             let region_label = loc_cat
