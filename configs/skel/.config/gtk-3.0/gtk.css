@@ -273,6 +273,128 @@ scrolledwindow > viewport {
     padding-bottom: 0;
 }
 
+/* Kanso smooth-scrolling per-pane tab bar (zero arrow/tab overlap, protruding compact tabs) */
+.thunar .kanso-pane-tab-bar {
+    padding: 3px 4px 0 4px;
+    border-bottom: 1px solid @kanso_border;
+    background-color: transparent;
+}
+
+.thunar scrolledwindow.kanso-pane-tab-scroll,
+.thunar scrolledwindow.kanso-pane-tab-scroll > viewport,
+.thunar scrolledwindow.kanso-pane-tab-scroll undershoot.left,
+.thunar scrolledwindow.kanso-pane-tab-scroll undershoot.right {
+    background-color: transparent;
+    background-image: none;
+    border: none;
+    box-shadow: none;
+    padding: 0;
+    margin: 0;
+}
+
+.thunar .kanso-pane-tab-strip {
+    padding: 0;
+    margin: 0;
+}
+
+.thunar .kanso-pane-tab {
+    min-height: 27px;
+    min-width: 112px;
+    padding: 0 6px 0 11px;
+    margin: 0;
+    border: 1px solid transparent;
+    border-bottom: none;
+    border-radius: 8px 8px 0 0;
+    background-color: transparent;
+    background-image: none;
+    box-shadow: none;
+    color: @kanso_fg_muted;
+    transition: none;
+}
+
+.thunar .kanso-pane-tab.hovered:not(.active) {
+    background-color: @kanso_hover;
+    color: @kanso_fg;
+}
+
+.thunar .kanso-pane-tab.active {
+    background-color: alpha(@kanso_border_hi, 0.58);
+    border-color: @kanso_border;
+    color: @kanso_fg;
+    font-weight: 500;
+}
+
+.thunar .kanso-pane-tab.active:backdrop {
+    background-color: alpha(@kanso_border_hi, 0.42);
+    border-color: @kanso_border;
+    color: alpha(@kanso_fg, 0.80);
+}
+
+.thunar .kanso-pane-tab button.kanso-pane-tab-close {
+    min-width: 20px;
+    min-height: 20px;
+    padding: 0;
+    margin: 0;
+    border: none;
+    border-radius: 5px;
+    background-color: transparent;
+    background-image: none;
+    box-shadow: none;
+    color: alpha(@kanso_fg_muted, 0.72);
+    transition: none;
+}
+
+.thunar .kanso-pane-tab.active button.kanso-pane-tab-close,
+.thunar .kanso-pane-tab.hovered button.kanso-pane-tab-close {
+    color: alpha(@kanso_fg, 0.78);
+}
+
+.thunar .kanso-pane-tab button.kanso-pane-tab-close:hover {
+    background-color: alpha(@kanso_fg, 0.14);
+    color: @kanso_fg;
+}
+
+.thunar .kanso-pane-tab button.kanso-pane-tab-close:active {
+    background-color: alpha(@kanso_fg, 0.22);
+    color: @kanso_fg;
+}
+
+.thunar button.kanso-pane-tab-arrow {
+    min-width: 24px;
+    min-height: 24px;
+    padding: 0;
+    margin: 0 0 2px 0;
+    border: none;
+    border-radius: 6px;
+    background-color: transparent;
+    background-image: none;
+    box-shadow: none;
+    color: @kanso_fg_muted;
+    transition: background-color 120ms ease, color 120ms ease;
+}
+
+.thunar button.kanso-pane-tab-arrow-prev {
+    margin-right: 4px;
+}
+
+.thunar button.kanso-pane-tab-arrow-next {
+    margin-left: 4px;
+}
+
+.thunar button.kanso-pane-tab-arrow:hover:not(:disabled) {
+    background-color: @kanso_hover;
+    color: @kanso_fg;
+}
+
+.thunar button.kanso-pane-tab-arrow:active:not(:disabled) {
+    background-color: alpha(@kanso_fg, 0.16);
+    color: @kanso_fg;
+}
+
+.thunar button.kanso-pane-tab-arrow:disabled {
+    color: alpha(@kanso_fg_muted, 0.35);
+}
+
 .thunar .split-view-inactive-pane .view {
     background-color: alpha(@kanso_bg, 0.35);
 }

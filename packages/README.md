@@ -24,7 +24,7 @@
 * `pixdecor/` — Pinned upstream `soreau/pixdecor` (`0.11.0.d74909d`) + Kanso symbolic icon, rounded corner, bevel, and asymmetric shadow patches.
 * `sfwbar/` — Pinned upstream `LBCrion/sfwbar` (`1.0_beta17`) + Kanso live DnD reorder, hover window previews, taskbar pinning, context menus, and Wayfire workspace patches.
 * `xdg-desktop-portal/` — Arch official `xdg-desktop-portal` (`1.22.1`) PKGBUILD + Kanso `open-uri-activation-token.patch` (forwards `OpenURI` Wayland `activation_token` even when target `.desktop` entries omit `StartupNotify=true`; see `docs/wayland-window-activation.md`).
-* `thunar/` — Arch official `thunar` (`4.20.10`) PKGBUILD + Kanso row-spacing/highlight, auto-switch image preview, terminal menu, live toolbar drag-reorder, context-menu view switcher, and compact non-expanding tabs patches.
+* `thunar/` — Arch official `thunar` (`4.20.10`) PKGBUILD + Kanso row-spacing/highlight, auto-switch image preview, terminal menu, live toolbar drag-reorder, context-menu view switcher, compact tabs, and smooth-scrolling per-pane tab bar patches.
 
 ### Pinned Upstream Desktop, Font & Utility Packages (Zero AUR)
 * `xfce-polkit/` — Pinned upstream `ncopa/xfce-polkit` (`0.3`) GTK3 PolicyKit agent.

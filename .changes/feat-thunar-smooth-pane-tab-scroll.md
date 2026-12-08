@@ -1,0 +1,1 @@
+- **feat(thunar):** Replace GTK3's overlapping teleporting `GtkNotebook` scroll arrows with a per-pane clipped tab bar featuring physically separated left/right arrows (`4px` clearance, zero arrow/tab overlap) and VSync-driven `150ms` cubic ease-out scrolling (`smooth-pane-tabs.patch`, `thunar` `4.20.10-1.18`, `kanso-desktop-config` `0.1.0-136`).
