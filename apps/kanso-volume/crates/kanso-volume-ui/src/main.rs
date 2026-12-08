@@ -1,3 +1,4 @@
+mod extrude;
 mod layer_shell;
 mod pulse;
 mod style;

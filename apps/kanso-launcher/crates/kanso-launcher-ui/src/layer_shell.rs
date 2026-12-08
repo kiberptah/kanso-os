@@ -4,7 +4,7 @@
 use gtk::gdk::Monitor;
 use gtk::glib::translate::ToGlibPtr;
 use gtk::Window;
-use kanso_launcher_core::taskbar::{AnchorGeometry, SlideDirection, SurfaceLayer};
+use kanso_launcher_core::taskbar::{AnchorGeometry, SurfaceLayer};
 use std::ffi::CString;
 use std::os::raw::{c_char, c_int};
 
@@ -122,13 +122,6 @@ pub fn surface_layer_to_layer(layer: SurfaceLayer) -> Layer {
     match layer {
         SurfaceLayer::Top => Layer::Top,
         SurfaceLayer::Overlay => Layer::Overlay,
-    }
-}
-
-pub fn slide_direction_to_edge(dir: SlideDirection) -> Edge {
-    match dir {
-        SlideDirection::FromLeft => Edge::Left,
-        SlideDirection::FromTop => Edge::Top,
     }
 }
 

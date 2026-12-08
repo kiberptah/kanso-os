@@ -172,6 +172,193 @@ windowtitle > .title {
 }
 "#;
 
+const FALLBACK_EXTRUDED: &str = r#"/* Kanso OS — Shared Extruded Surface Design Primitive
+ * System-wide styling for surfaces that grow seamlessly out of a parent surface
+ * (taskbar menus, hover previews, volume OSD, volume flyout, notification center,
+ * launcher, calendar, and future app headerbar/sidebar/toolbar extrusions).
+ *
+ * Imported by gtk-3.0/gtk.css, gtk-4.0/gtk.css, sfwbar, and native Kanso apps.
+ *
+ * Canonical classes:
+ *   .kanso-extruded-shell    Transparent outer window/popup chrome host
+ *   .kanso-extruded          Extruded surface frame (matches parent fill & border)
+ *   .kanso-extruded-bevel    Pass-through bevel overlay for multi-pane surfaces
+ *   .seam-bottom             Seam on bottom edge (extrudes upward)
+ *   .seam-top                Seam on top edge (extrudes downward)
+ *   .seam-left               Seam on left edge (extrudes rightward)
+ *   .seam-right              Seam on right edge (extrudes leftward)
+ *   .flush-left              Adjacent left edge flush with screen corner
+ *   .flush-right             Adjacent right edge flush with screen corner
+ *   .flush-top               Adjacent top edge flush with screen corner
+ *   .flush-bottom            Adjacent bottom edge flush with screen corner
+ *   .compact                 Compact extruded chip/pill variant (8px radius)
+ *   .floating                Detached fallback when parent floats (all corners 12px)
+ *   .host-window             Parent surface fill override for window/headerbar hosts
+ *   .host-elevated           Parent surface fill override for sidebar/rail hosts
+ */
+
+window.kanso-extruded-shell,
+window.kanso-extruded-shell decoration {
+    background-color: transparent;
+    background-image: none;
+    border: none;
+    border-radius: 0px;
+    box-shadow: none;
+    margin: 0px;
+    padding: 0px;
+    min-width: 0px;
+    min-height: 0px;
+}
+
+.kanso-extruded {
+    background-color: @kanso_bg_bar;
+    color: @kanso_fg;
+    border-style: solid;
+    border-color: @kanso_border;
+    border-width: 1px;
+    border-radius: 10px;
+    margin: 0px;
+    box-shadow: none;
+}
+
+.kanso-extruded.host-window {
+    background-color: @kanso_bg;
+}
+
+.kanso-extruded.host-elevated {
+    background-color: @kanso_bg_elevated;
+}
+
+.kanso-extruded-bevel {
+    background-color: transparent;
+    background-image: none;
+    border-style: solid;
+    border-color: transparent;
+    border-width: 1px;
+    border-radius: 10px;
+    margin: 0px;
+    box-shadow: none;
+}
+
+/* Seam-side border removal, squared seam corners, and opposite-edge 2px inset bevel */
+
+.kanso-extruded.seam-bottom {
+    border-bottom-width: 0px;
+    border-radius: 10px 10px 0px 0px;
+    box-shadow: inset 0px 2px 0 @kanso_top_bevel;
+}
+
+.kanso-extruded.seam-top {
+    border-top-width: 0px;
+    border-radius: 0px 0px 10px 10px;
+    box-shadow: inset 0px -2px 0 @kanso_top_bevel;
+}
+
+.kanso-extruded.seam-left {
+    border-left-width: 0px;
+    border-radius: 0px 10px 10px 0px;
+    box-shadow: inset -2px 0px 0 @kanso_top_bevel;
+}
+
+.kanso-extruded.seam-right {
+    border-right-width: 0px;
+    border-radius: 10px 0px 0px 10px;
+    box-shadow: inset 2px 0px 0 @kanso_top_bevel;
+}
+
+/* Compact extruded variant (8px outer corners, e.g. compact OSD chips) */
+
+.kanso-extruded.compact.seam-bottom {
+    border-radius: 8px 8px 0px 0px;
+}
+
+.kanso-extruded.compact.seam-top {
+    border-radius: 0px 0px 8px 8px;
+}
+
+.kanso-extruded.compact.seam-left {
+    border-radius: 0px 8px 8px 0px;
+}
+
+.kanso-extruded.compact.seam-right {
+    border-radius: 8px 0px 0px 8px;
+}
+
+/* Pass-through bevel overlay variants (for multi-pane surfaces with child fills) */
+
+.kanso-extruded.bevel-overlay-host {
+    box-shadow: none;
+}
+
+.kanso-extruded-bevel.seam-bottom {
+    border-bottom-width: 0px;
+    border-radius: 10px 10px 0px 0px;
+    box-shadow: inset 0px 2px 0 @kanso_top_bevel;
+}
+
+.kanso-extruded-bevel.seam-top {
+    border-top-width: 0px;
+    border-radius: 0px 0px 10px 10px;
+    box-shadow: inset 0px -2px 0 @kanso_top_bevel;
+}
+
+.kanso-extruded-bevel.seam-left {
+    border-left-width: 0px;
+    border-radius: 0px 10px 10px 0px;
+    box-shadow: inset -2px 0px 0 @kanso_top_bevel;
+}
+
+.kanso-extruded-bevel.seam-right {
+    border-right-width: 0px;
+    border-radius: 10px 0px 0px 10px;
+    box-shadow: inset 2px 0px 0 @kanso_top_bevel;
+}
+
+/* Adjacent screen-edge flush modifiers (corner-anchored extruded surfaces) */
+
+.kanso-extruded.flush-left,
+.kanso-extruded-bevel.flush-left {
+    border-left-width: 0px;
+    border-top-left-radius: 0px;
+    border-bottom-left-radius: 0px;
+}
+
+.kanso-extruded.flush-right,
+.kanso-extruded-bevel.flush-right {
+    border-right-width: 0px;
+    border-top-right-radius: 0px;
+    border-bottom-right-radius: 0px;
+}
+
+.kanso-extruded.flush-top,
+.kanso-extruded-bevel.flush-top {
+    border-top-width: 0px;
+    border-top-left-radius: 0px;
+    border-top-right-radius: 0px;
+}
+
+.kanso-extruded.flush-bottom,
+.kanso-extruded-bevel.flush-bottom {
+    border-bottom-width: 0px;
+    border-bottom-left-radius: 0px;
+    border-bottom-right-radius: 0px;
+}
+
+/* Detached floating fallback (when parent host is floating with outer margin) */
+
+.kanso-extruded.floating {
+    background-color: @kanso_bg_popover;
+    border-color: @kanso_outline;
+    border-width: 1px;
+    border-radius: 12px;
+}
+
+.kanso-extruded-bevel.floating {
+    border-width: 1px;
+    border-radius: 12px;
+}
+"#;
+
 const STATIC_LAUNCHER_CSS: &str = r#"
 window.kanso-launcher-window,
 window.kanso-launcher-backdrop,
@@ -664,7 +851,6 @@ pub fn create_provider(
 pub(crate) fn build_frame_css(geo: &AnchorGeometry) -> String {
     let [r_tl, r_tr, r_br, r_bl] = geo.corner_radii;
     let [b_t, b_r, b_b, b_l] = geo.border_widths;
-    let (bevel_x, bevel_y) = geo.bevel_side.inset_offset_px();
     let inner_r_tl = (r_tl - b_t.max(b_l)).max(0);
     let inner_r_tr = (r_tr - b_t.max(b_r)).max(0);
     let inner_r_br = (r_br - b_b.max(b_r)).max(0);
@@ -672,24 +858,6 @@ pub(crate) fn build_frame_css(geo: &AnchorGeometry) -> String {
 
     format!(
         r#"
-.kanso-launcher-frame {{
-    background-color: @kanso_bg_popover;
-    color: @kanso_fg;
-    border-style: solid;
-    border-color: @kanso_outline;
-    border-width: {b_t}px {b_r}px {b_b}px {b_l}px;
-    border-radius: {r_tl}px {r_tr}px {r_br}px {r_bl}px;
-    box-shadow: none;
-}}
-.kanso-launcher-bevel-overlay {{
-    background-color: transparent;
-    background-image: none;
-    border-style: solid;
-    border-color: transparent;
-    border-width: {b_t}px {b_r}px {b_b}px {b_l}px;
-    border-radius: {r_tl}px {r_tr}px {r_br}px {r_bl}px;
-    box-shadow: inset {bevel_x}px {bevel_y}px 0 @kanso_top_bevel;
-}}
 .kanso-search-bar {{
     border-radius: {inner_r_tl}px {inner_r_tr}px 0px 0px;
 }}
@@ -724,10 +892,21 @@ pub fn reload_provider(
     let typography_defs = fs::read_to_string(paths.typography_css())
         .or_else(|_| fs::read_to_string("/etc/skel/.config/kanso/typography.css"))
         .unwrap_or_else(|_| FALLBACK_TYPOGRAPHY.to_string());
+    let extruded_defs = fs::read_to_string(paths.extruded_css())
+        .ok()
+        .filter(|raw| !raw.trim().is_empty())
+        .or_else(|| {
+            fs::read_to_string("/etc/skel/.config/kanso/extruded.css")
+                .ok()
+                .filter(|raw| !raw.trim().is_empty())
+        })
+        .unwrap_or_else(|| FALLBACK_EXTRUDED.to_string());
 
     let frame_css = build_frame_css(geo);
 
-    let css = format!("{token_defs}\n{typography_defs}\n{STATIC_LAUNCHER_CSS}\n{frame_css}");
+    let css = format!(
+        "{token_defs}\n{typography_defs}\n{extruded_defs}\n{STATIC_LAUNCHER_CSS}\n{frame_css}"
+    );
     if css != state.last_css {
         let _ = provider.load_from_data(css.as_bytes());
         state.last_css = css;
@@ -796,47 +975,48 @@ fn sync_gtk_settings(paths: &KansoLauncherPaths, state: &mut AppliedStyleState) 
 
 #[cfg(test)]
 mod tests {
-    use super::{build_frame_css, STATIC_LAUNCHER_CSS};
+    use super::{build_frame_css, FALLBACK_EXTRUDED, STATIC_LAUNCHER_CSS};
     use kanso_launcher_core::config::LauncherConfig;
     use kanso_launcher_core::taskbar::{resolve_anchor_geometry, TaskbarEdge, TaskbarHints};
 
     #[test]
-    fn frame_css_syncs_dynamic_bevel_side_and_rounded_corners_per_taskbar_edge() {
+    fn extruded_css_and_inner_pane_radii_cover_all_taskbar_edges() {
+        assert!(FALLBACK_EXTRUDED.contains(".kanso-extruded {"));
+        assert!(FALLBACK_EXTRUDED.contains("background-color: @kanso_bg_bar;"));
+        assert!(FALLBACK_EXTRUDED.contains(".kanso-extruded-bevel.seam-bottom {"));
+        assert!(FALLBACK_EXTRUDED.contains(".kanso-extruded.flush-left,"));
+        assert!(FALLBACK_EXTRUDED.contains(".kanso-extruded.floating {"));
+
         let cfg = LauncherConfig::default();
 
         let cases = [
             (
                 TaskbarEdge::Bottom,
-                "border-width: 1px 1px 0px 0px;",
-                "border-radius: 0px 12px 0px 0px;",
-                "box-shadow: inset 0px 2px 0 @kanso_top_bevel;",
+                "border-radius: 0px 9px 0px 0px;",
+                "border-radius: 0px 0px 0px 0px;",
                 "border-radius: 0px 0px 0px 0px;",
             ),
             (
                 TaskbarEdge::Top,
-                "border-width: 0px 1px 1px 0px;",
-                "border-radius: 0px 0px 12px 0px;",
-                "box-shadow: inset 0px -2px 0 @kanso_top_bevel;",
                 "border-radius: 0px 0px 0px 0px;",
+                "border-radius: 0px 0px 0px 0px;",
+                "border-radius: 0px 0px 9px 0px;",
             ),
             (
                 TaskbarEdge::Left,
-                "border-width: 0px 1px 1px 0px;",
-                "border-radius: 0px 0px 12px 0px;",
-                "box-shadow: inset -2px 0px 0 @kanso_top_bevel;",
                 "border-radius: 0px 0px 0px 0px;",
+                "border-radius: 0px 0px 0px 0px;",
+                "border-radius: 0px 0px 9px 0px;",
             ),
             (
                 TaskbarEdge::Right,
-                "border-width: 0px 0px 1px 1px;",
-                "border-radius: 0px 0px 0px 12px;",
-                "box-shadow: inset 2px 0px 0 @kanso_top_bevel;",
-                "border-radius: 0px 0px 0px 11px;",
+                "border-radius: 0px 0px 0px 0px;",
+                "border-radius: 0px 0px 0px 9px;",
+                "border-radius: 0px 0px 0px 0px;",
             ),
         ];
 
-        for (edge, expected_border, expected_radius, expected_bevel, expected_rail_radius) in cases
-        {
+        for (edge, expected_search_radius, expected_rail_radius, expected_pinned_radius) in cases {
             let hints = TaskbarHints {
                 edge,
                 ..TaskbarHints::default()
@@ -844,23 +1024,12 @@ mod tests {
             let geo = resolve_anchor_geometry(&cfg, &hints);
             let css = build_frame_css(&geo);
 
-            let frame_block = css
-                .split(".kanso-launcher-frame {")
+            let search_block = css
+                .split(".kanso-search-bar {")
                 .nth(1)
                 .and_then(|s| s.split('}').next())
-                .expect(".kanso-launcher-frame rule must exist");
-            assert!(frame_block.contains(expected_border));
-            assert!(frame_block.contains(expected_radius));
-            assert!(frame_block.contains("box-shadow: none;"));
-
-            let bevel_block = css
-                .split(".kanso-launcher-bevel-overlay {")
-                .nth(1)
-                .and_then(|s| s.split('}').next())
-                .expect(".kanso-launcher-bevel-overlay rule must exist");
-            assert!(bevel_block.contains(expected_border));
-            assert!(bevel_block.contains(expected_radius));
-            assert!(bevel_block.contains(expected_bevel));
+                .expect(".kanso-search-bar rule must exist");
+            assert!(search_block.contains(expected_search_radius));
 
             let rail_block = css
                 .split(".kanso-action-rail {")
@@ -868,42 +1037,13 @@ mod tests {
                 .and_then(|s| s.split('}').next())
                 .expect(".kanso-action-rail rule must exist");
             assert!(rail_block.contains(expected_rail_radius));
-        }
 
-        // Floating taskbar keeps all corners rounded while preserving edge-synced bevel side.
-        for (edge, expected_bevel) in [
-            (
-                TaskbarEdge::Bottom,
-                "box-shadow: inset 0px 2px 0 @kanso_top_bevel;",
-            ),
-            (
-                TaskbarEdge::Top,
-                "box-shadow: inset 0px -2px 0 @kanso_top_bevel;",
-            ),
-            (
-                TaskbarEdge::Left,
-                "box-shadow: inset -2px 0px 0 @kanso_top_bevel;",
-            ),
-            (
-                TaskbarEdge::Right,
-                "box-shadow: inset 2px 0px 0 @kanso_top_bevel;",
-            ),
-        ] {
-            let hints = TaskbarHints {
-                edge,
-                margin_px: 8,
-                ..TaskbarHints::default()
-            };
-            let geo = resolve_anchor_geometry(&cfg, &hints);
-            let css = build_frame_css(&geo);
-            let bevel_block = css
-                .split(".kanso-launcher-bevel-overlay {")
+            let pinned_block = css
+                .split(".kanso-pinned-pane {")
                 .nth(1)
                 .and_then(|s| s.split('}').next())
-                .expect(".kanso-launcher-bevel-overlay rule must exist");
-            assert!(bevel_block.contains("border-radius: 12px 12px 12px 12px;"));
-            assert!(bevel_block.contains("border-width: 1px 1px 1px 1px;"));
-            assert!(bevel_block.contains(expected_bevel));
+                .expect(".kanso-pinned-pane rule must exist");
+            assert!(pinned_block.contains(expected_pinned_radius));
         }
     }
 

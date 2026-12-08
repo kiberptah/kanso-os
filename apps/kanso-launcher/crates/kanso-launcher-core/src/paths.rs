@@ -77,6 +77,10 @@ impl KansoLauncherPaths {
         self.kanso_config_dir().join("typography.css")
     }
 
+    pub fn extruded_css(&self) -> PathBuf {
+        self.kanso_config_dir().join("extruded.css")
+    }
+
     pub fn sfwbar_config(&self) -> PathBuf {
         self.config_dir().join("sfwbar").join("sfwbar.config")
     }
@@ -91,6 +95,10 @@ impl KansoLauncherPaths {
 
     pub fn socket_path(&self) -> PathBuf {
         self.runtime_dir.join("kanso-launcher.sock")
+    }
+
+    pub fn extruded_state_file_path(&self) -> PathBuf {
+        self.runtime_dir.join("kanso-extruded-launcher.json")
     }
 
     /// Directories holding launcher/taskbar config files watched for live reload.
@@ -116,6 +124,7 @@ impl KansoLauncherPaths {
             self.tokens_dark_css(),
             self.tokens_light_css(),
             self.typography_css(),
+            self.extruded_css(),
             self.gtk3_settings_ini(),
         ])
     }

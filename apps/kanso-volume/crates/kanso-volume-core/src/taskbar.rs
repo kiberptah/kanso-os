@@ -115,9 +115,9 @@ pub struct SurfaceRect {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct VolumePopupState {
+pub struct ExtrudedSurfaceState {
     pub visible: bool,
-    pub docked: bool,
+    pub extruded: bool,
     pub output: Option<String>,
     pub edge: TaskbarEdge,
     pub start: i32,
@@ -145,15 +145,15 @@ pub struct AnchorGeometry {
 }
 
 impl AnchorGeometry {
-    /// Returns true when the popup docks flush against the taskbar (omitting the
+    /// Returns true when the surface extrudes seamlessly from the taskbar (omitting the
     /// taskbar-touching border edge) rather than floating with a gap.
-    pub fn is_docked(&self) -> bool {
+    pub fn is_extruded(&self) -> bool {
         self.border_widths.contains(&0)
     }
 
     /// Computes the `(start, end)` span along the taskbar axis (in bar-local pixels)
-    /// where `sfwbar` should open its live Cairo outline gap so the volume popup
-    /// protrudes seamlessly from the taskbar border.
+    /// where `sfwbar` should open its live Cairo outline gap so the volume surface
+    /// extrudes seamlessly from the taskbar border.
     pub fn bar_gap_span(
         &self,
         popup_width_px: i32,
@@ -161,7 +161,7 @@ impl AnchorGeometry {
         widget: Option<&WidgetAnchorHint>,
         fallback_axis_len: i32,
     ) -> Option<(i32, i32)> {
-        if !self.is_docked() || popup_width_px <= 0 || popup_height_px <= 0 {
+        if !self.is_extruded() || popup_width_px <= 0 || popup_height_px <= 0 {
             return None;
         }
         let (axis_len, pop_span, from_far_edge, near_margin, far_margin) = match self.edge {
@@ -547,7 +547,7 @@ window { min-height: 57px; }
                 margin_px: 0,
                 ..TaskbarHints::default()
             });
-            assert!(geo.is_docked());
+            assert!(geo.is_extruded());
             assert_eq!(geo.corner_radii, expected_radii);
             assert_eq!(geo.bevel_side, expected_bevel);
             assert_eq!(geo.layer, SurfaceLayer::Overlay);
@@ -558,7 +558,7 @@ window { min-height: 57px; }
             margin_px: 4,
             ..TaskbarHints::default()
         });
-        assert!(!floating.is_docked());
+        assert!(!floating.is_extruded());
         assert_eq!(floating.corner_radii, [12, 12, 12, 12]);
     }
 

@@ -171,6 +171,193 @@ windowtitle > .title {
 }
 "#;
 
+const FALLBACK_EXTRUDED: &str = r#"/* Kanso OS — Shared Extruded Surface Design Primitive
+ * System-wide styling for surfaces that grow seamlessly out of a parent surface
+ * (taskbar menus, hover previews, volume OSD, volume flyout, notification center,
+ * launcher, calendar, and future app headerbar/sidebar/toolbar extrusions).
+ *
+ * Imported by gtk-3.0/gtk.css, gtk-4.0/gtk.css, sfwbar, and native Kanso apps.
+ *
+ * Canonical classes:
+ *   .kanso-extruded-shell    Transparent outer window/popup chrome host
+ *   .kanso-extruded          Extruded surface frame (matches parent fill & border)
+ *   .kanso-extruded-bevel    Pass-through bevel overlay for multi-pane surfaces
+ *   .seam-bottom             Seam on bottom edge (extrudes upward)
+ *   .seam-top                Seam on top edge (extrudes downward)
+ *   .seam-left               Seam on left edge (extrudes rightward)
+ *   .seam-right              Seam on right edge (extrudes leftward)
+ *   .flush-left              Adjacent left edge flush with screen corner
+ *   .flush-right             Adjacent right edge flush with screen corner
+ *   .flush-top               Adjacent top edge flush with screen corner
+ *   .flush-bottom            Adjacent bottom edge flush with screen corner
+ *   .compact                 Compact extruded chip/pill variant (8px radius)
+ *   .floating                Detached fallback when parent floats (all corners 12px)
+ *   .host-window             Parent surface fill override for window/headerbar hosts
+ *   .host-elevated           Parent surface fill override for sidebar/rail hosts
+ */
+
+window.kanso-extruded-shell,
+window.kanso-extruded-shell decoration {
+    background-color: transparent;
+    background-image: none;
+    border: none;
+    border-radius: 0px;
+    box-shadow: none;
+    margin: 0px;
+    padding: 0px;
+    min-width: 0px;
+    min-height: 0px;
+}
+
+.kanso-extruded {
+    background-color: @kanso_bg_bar;
+    color: @kanso_fg;
+    border-style: solid;
+    border-color: @kanso_border;
+    border-width: 1px;
+    border-radius: 10px;
+    margin: 0px;
+    box-shadow: none;
+}
+
+.kanso-extruded.host-window {
+    background-color: @kanso_bg;
+}
+
+.kanso-extruded.host-elevated {
+    background-color: @kanso_bg_elevated;
+}
+
+.kanso-extruded-bevel {
+    background-color: transparent;
+    background-image: none;
+    border-style: solid;
+    border-color: transparent;
+    border-width: 1px;
+    border-radius: 10px;
+    margin: 0px;
+    box-shadow: none;
+}
+
+/* Seam-side border removal, squared seam corners, and opposite-edge 2px inset bevel */
+
+.kanso-extruded.seam-bottom {
+    border-bottom-width: 0px;
+    border-radius: 10px 10px 0px 0px;
+    box-shadow: inset 0px 2px 0 @kanso_top_bevel;
+}
+
+.kanso-extruded.seam-top {
+    border-top-width: 0px;
+    border-radius: 0px 0px 10px 10px;
+    box-shadow: inset 0px -2px 0 @kanso_top_bevel;
+}
+
+.kanso-extruded.seam-left {
+    border-left-width: 0px;
+    border-radius: 0px 10px 10px 0px;
+    box-shadow: inset -2px 0px 0 @kanso_top_bevel;
+}
+
+.kanso-extruded.seam-right {
+    border-right-width: 0px;
+    border-radius: 10px 0px 0px 10px;
+    box-shadow: inset 2px 0px 0 @kanso_top_bevel;
+}
+
+/* Compact extruded variant (8px outer corners, e.g. compact OSD chips) */
+
+.kanso-extruded.compact.seam-bottom {
+    border-radius: 8px 8px 0px 0px;
+}
+
+.kanso-extruded.compact.seam-top {
+    border-radius: 0px 0px 8px 8px;
+}
+
+.kanso-extruded.compact.seam-left {
+    border-radius: 0px 8px 8px 0px;
+}
+
+.kanso-extruded.compact.seam-right {
+    border-radius: 8px 0px 0px 8px;
+}
+
+/* Pass-through bevel overlay variants (for multi-pane surfaces with child fills) */
+
+.kanso-extruded.bevel-overlay-host {
+    box-shadow: none;
+}
+
+.kanso-extruded-bevel.seam-bottom {
+    border-bottom-width: 0px;
+    border-radius: 10px 10px 0px 0px;
+    box-shadow: inset 0px 2px 0 @kanso_top_bevel;
+}
+
+.kanso-extruded-bevel.seam-top {
+    border-top-width: 0px;
+    border-radius: 0px 0px 10px 10px;
+    box-shadow: inset 0px -2px 0 @kanso_top_bevel;
+}
+
+.kanso-extruded-bevel.seam-left {
+    border-left-width: 0px;
+    border-radius: 0px 10px 10px 0px;
+    box-shadow: inset -2px 0px 0 @kanso_top_bevel;
+}
+
+.kanso-extruded-bevel.seam-right {
+    border-right-width: 0px;
+    border-radius: 10px 0px 0px 10px;
+    box-shadow: inset 2px 0px 0 @kanso_top_bevel;
+}
+
+/* Adjacent screen-edge flush modifiers (corner-anchored extruded surfaces) */
+
+.kanso-extruded.flush-left,
+.kanso-extruded-bevel.flush-left {
+    border-left-width: 0px;
+    border-top-left-radius: 0px;
+    border-bottom-left-radius: 0px;
+}
+
+.kanso-extruded.flush-right,
+.kanso-extruded-bevel.flush-right {
+    border-right-width: 0px;
+    border-top-right-radius: 0px;
+    border-bottom-right-radius: 0px;
+}
+
+.kanso-extruded.flush-top,
+.kanso-extruded-bevel.flush-top {
+    border-top-width: 0px;
+    border-top-left-radius: 0px;
+    border-top-right-radius: 0px;
+}
+
+.kanso-extruded.flush-bottom,
+.kanso-extruded-bevel.flush-bottom {
+    border-bottom-width: 0px;
+    border-bottom-left-radius: 0px;
+    border-bottom-right-radius: 0px;
+}
+
+/* Detached floating fallback (when parent host is floating with outer margin) */
+
+.kanso-extruded.floating {
+    background-color: @kanso_bg_popover;
+    border-color: @kanso_outline;
+    border-width: 1px;
+    border-radius: 12px;
+}
+
+.kanso-extruded-bevel.floating {
+    border-width: 1px;
+    border-radius: 12px;
+}
+"#;
+
 const STATIC_NOTIFICATIONS_CSS: &str = r#"
 window.kanso-notif-center-window,
 window.kanso-notif-backdrop,
@@ -179,13 +366,6 @@ window.kanso-notif-toast-window {
     background-image: none;
     border: none;
     box-shadow: none;
-}
-
-.kanso-notif-center-frame {
-    background-color: @kanso_bg_popover;
-    color: @kanso_fg;
-    border: 1px solid @kanso_outline;
-    box-shadow: inset 0 2px 0 @kanso_top_bevel;
 }
 
 /* ---------------- Center Header ---------------- */
@@ -763,27 +943,29 @@ tooltip {
 "#;
 
 pub fn build_frame_css(anchor: &AnchorGeometry) -> String {
-    let [tl, tr, br, bl] = anchor.corner_radii;
-    let [bt, brw, bb, blw] = anchor.border_widths;
-    let (bx, by) = anchor.bevel_side.inset_offset_px();
+    let [_, _, br, bl] = anchor.corner_radii;
     let footer_bl = (bl - 1).max(0);
     let footer_br = (br - 1).max(0);
 
     format!(
         r#"
-.kanso-notif-center-frame {{
-    border-radius: {tl}px {tr}px {br}px {bl}px;
-    border-style: solid;
-    border-color: @kanso_outline;
-    border-width: {bt}px {brw}px {bb}px {blw}px;
-    box-shadow: inset {bx}px {by}px 0 @kanso_top_bevel;
-}}
-
 .kanso-notif-footer {{
     border-radius: 0px 0px {footer_br}px {footer_bl}px;
 }}
 "#
     )
+}
+
+pub fn load_extruded_css(paths: &KansoNotificationPaths) -> String {
+    fs::read_to_string(paths.extruded_css())
+        .ok()
+        .filter(|raw| !raw.trim().is_empty())
+        .or_else(|| {
+            fs::read_to_string("/etc/skel/.config/kanso/extruded.css")
+                .ok()
+                .filter(|raw| !raw.trim().is_empty())
+        })
+        .unwrap_or_else(|| FALLBACK_EXTRUDED.to_string())
 }
 
 pub fn load_tokens_css(paths: &KansoNotificationPaths) -> String {
@@ -882,8 +1064,10 @@ pub fn reload_provider(
     sync_gtk_theme_settings(paths);
     let tokens = load_tokens_css(paths);
     let typography = load_typography_css(paths);
+    let extruded = load_extruded_css(paths);
     let frame = build_frame_css(anchor);
-    let combined = format!("{tokens}\n{typography}\n{STATIC_NOTIFICATIONS_CSS}\n{frame}");
+    let combined =
+        format!("{tokens}\n{typography}\n{extruded}\n{STATIC_NOTIFICATIONS_CSS}\n{frame}");
     if let Err(err) = provider.load_from_data(combined.as_bytes()) {
         eprintln!("[WARN] kanso-notifications CSS load error: {err}");
     }
@@ -895,28 +1079,19 @@ mod tests {
     use kanso_notifications_core::taskbar::{resolve_anchor_geometry, TaskbarEdge, TaskbarHints};
 
     #[test]
-    fn frame_css_matches_all_taskbar_edges_and_bevels() {
-        for (edge, expected_bevel, expected_radii) in [
-            (
-                TaskbarEdge::Bottom,
-                "box-shadow: inset 0px 2px 0 @kanso_top_bevel;",
-                "border-radius: 12px 12px 0px 0px;",
-            ),
-            (
-                TaskbarEdge::Top,
-                "box-shadow: inset 0px -2px 0 @kanso_top_bevel;",
-                "border-radius: 0px 0px 12px 12px;",
-            ),
-            (
-                TaskbarEdge::Right,
-                "box-shadow: inset 2px 0px 0 @kanso_top_bevel;",
-                "border-radius: 12px 0px 0px 12px;",
-            ),
-            (
-                TaskbarEdge::Left,
-                "box-shadow: inset -2px 0px 0 @kanso_top_bevel;",
-                "border-radius: 0px 12px 12px 0px;",
-            ),
+    fn extruded_css_and_footer_radii_cover_all_taskbar_edges() {
+        assert!(FALLBACK_EXTRUDED.contains(".kanso-extruded {"));
+        assert!(FALLBACK_EXTRUDED.contains("background-color: @kanso_bg_bar;"));
+        assert!(FALLBACK_EXTRUDED.contains(".kanso-extruded.seam-bottom {"));
+        assert!(FALLBACK_EXTRUDED.contains(".kanso-extruded.seam-top {"));
+        assert!(FALLBACK_EXTRUDED.contains(".kanso-extruded.seam-left {"));
+        assert!(FALLBACK_EXTRUDED.contains(".kanso-extruded.seam-right {"));
+
+        for (edge, expected_footer_radii) in [
+            (TaskbarEdge::Bottom, "border-radius: 0px 0px 0px 0px;"),
+            (TaskbarEdge::Top, "border-radius: 0px 0px 9px 9px;"),
+            (TaskbarEdge::Right, "border-radius: 0px 0px 0px 9px;"),
+            (TaskbarEdge::Left, "border-radius: 0px 0px 9px 0px;"),
         ] {
             let geo = resolve_anchor_geometry(&TaskbarHints {
                 edge,
@@ -924,8 +1099,7 @@ mod tests {
                 ..TaskbarHints::default()
             });
             let css = build_frame_css(&geo);
-            assert!(css.contains(expected_bevel), "{edge:?}: {css}");
-            assert!(css.contains(expected_radii), "{edge:?}: {css}");
+            assert!(css.contains(expected_footer_radii), "{edge:?}: {css}");
             assert!(!css.contains("-1px"), "{edge:?} negative radius: {css}");
         }
     }

@@ -1084,12 +1084,111 @@ def check_typography(res: LintResult, _strict: bool) -> None:
         )
 
 
+def check_extruded(res: LintResult, strict: bool) -> None:
+    """Validate Kanso OS single-source-of-truth Extruded Surface system (extruded.css)."""
+    extruded_path = REPO_ROOT / "configs" / "skel" / ".config" / "kanso" / "extruded.css"
+    if not extruded_path.is_file():
+        res.error("configs/skel/.config/kanso/extruded.css is missing")
+        return
+
+    extruded_text = extruded_path.read_text(encoding="utf-8")
+    if extruded_text.count("{") != extruded_text.count("}"):
+        res.error("configs/skel/.config/kanso/extruded.css: unbalanced curly braces")
+        return
+
+    canonical_rules = parse_css_rules(extruded_text)
+    had_error = False
+
+    required_selectors = (
+        ".kanso-extruded",
+        ".kanso-extruded.seam-bottom",
+        ".kanso-extruded.seam-top",
+        ".kanso-extruded.seam-left",
+        ".kanso-extruded.seam-right",
+        ".kanso-extruded.floating",
+        ".kanso-extruded-bevel",
+        "window.kanso-extruded-shell",
+    )
+    for sel in required_selectors:
+        if sel not in canonical_rules:
+            res.error(f"extruded.css: missing required canonical selector '{sel}'")
+            had_error = True
+
+    # Verify GTK3 & GTK4 overlays import extruded.css
+    for gtk_rel in ("configs/skel/.config/gtk-3.0/gtk.css", "configs/skel/.config/gtk-4.0/gtk.css"):
+        gtk_path = REPO_ROOT / gtk_rel
+        if not gtk_path.is_file():
+            res.error(f"Missing {gtk_rel}")
+            had_error = True
+            continue
+        gtk_text = gtk_path.read_text(encoding="utf-8")
+        if '@import url("../kanso/extruded.css");' not in gtk_text:
+            res.error(f"{gtk_rel}: must import ../kanso/extruded.css")
+            had_error = True
+
+    # Ensure sfwbar.config does not re-introduce legacy .bar-docked shell duplicates
+    sfwbar_cfg = REPO_ROOT / "configs/skel/.config/sfwbar/sfwbar.config"
+    if sfwbar_cfg.is_file():
+        sfwbar_text = sfwbar_cfg.read_text(encoding="utf-8")
+        if ".bar-docked" in sfwbar_text:
+            res.error(
+                "configs/skel/.config/sfwbar/sfwbar.config: legacy '.bar-docked' rule detected "
+                "(use system-wide .kanso-extruded from extruded.css)"
+            )
+            had_error = True
+
+    # Verify compiled FALLBACK_EXTRUDED constants match extruded.css
+    fallback_sources = (
+        (
+            REPO_ROOT / "apps/kanso-launcher/crates/kanso-launcher-ui/src/style.rs",
+            "FALLBACK_EXTRUDED",
+        ),
+        (
+            REPO_ROOT / "apps/kanso-volume/crates/kanso-volume-ui/src/style.rs",
+            "FALLBACK_EXTRUDED",
+        ),
+        (
+            REPO_ROOT / "apps/kanso-notifications/crates/kanso-notifications-ui/src/style.rs",
+            "FALLBACK_EXTRUDED",
+        ),
+    )
+    for src_path, const_name in fallback_sources:
+        rel = src_path.relative_to(REPO_ROOT).as_posix()
+        if not src_path.is_file():
+            res.error(f"Missing {rel}")
+            had_error = True
+            continue
+        src_text = src_path.read_text(encoding="utf-8")
+        m_const = re.search(
+            rf'const\s+{re.escape(const_name)}\s*:\s*&str\s*=\s*r#"(.*?)"#;',
+            src_text,
+            re.DOTALL,
+        )
+        if not m_const:
+            res.error(f"{rel}: could not locate {const_name} raw string literal")
+            had_error = True
+            continue
+        fb_rules = parse_css_rules(m_const.group(1))
+        if fb_rules != canonical_rules:
+            res.error(
+                f"{rel}: {const_name} drifted from configs/skel/.config/kanso/extruded.css"
+            )
+            had_error = True
+
+    if not had_error:
+        res.ok(
+            f"extruded surface single source of truth verified ({len(required_selectors)} core selectors, "
+            f"{len(fallback_sources)} synced app fallbacks)"
+        )
+
+
 CHECKS = {
     "snapshot": check_snapshot,
     "deps": check_deps,
     "configs": check_configs,
     "tokens": check_tokens,
     "typography": check_typography,
+    "extruded": check_extruded,
     "icons": check_icons,
     "scripts": check_scripts,
     "changes": check_changes,

@@ -15,9 +15,9 @@
    * Autostarted hidden by Wayfire (`kanso-launcher daemon`, which `exec`s `kanso-launcher-daemon`) listening on a Unix domain socket at `$XDG_RUNTIME_DIR/kanso-launcher.sock` with event-driven GLib FD wakeup (zero polling timer).
    * Both Wayfire's `<super>` release keybinding (`wayfire.ini`) and `sfwbar`'s Start button invoke the tiny zero-GTK `kanso-launcher toggle` binary (no GTK/Wayland shared libraries loaded on toggle).
    * If invoked while no daemon is running, `kanso-launcher toggle` / `show` automatically spawns `kanso-launcher-daemon` detached so launcher activation never fails.
-3. **Unified Kanso Acrylic Design System:**
-   * Inherits `@kanso_*` design tokens directly from `~/.config/kanso/tokens.css` (`tokens-dark.css` / `tokens-light.css`) with live CSS reload on theme changes (`kanso-theme-toggle` / `kanso-settings`), eliminating separate non-GTK theme pipelines.
-   * Synchronizes the launcher's outline borders, rounded corners, and 2px inset light bevel side with the active taskbar edge (`top` bevel for `bottom` taskbar, `bottom` bevel for `top` taskbar, `right` bevel for `left` taskbar, and `left` bevel for `right` taskbar), rendered on a pass-through overlay so the bevel stays uniformly crisp above child panes.
+3. **Unified Kanso Acrylic & Extruded Surface Design System:**
+   * Inherits `@kanso_*` design tokens from `~/.config/kanso/tokens.css`, typography from `~/.config/kanso/typography.css`, and system-wide `.kanso-extruded` / `.kanso-extruded-bevel` / `.seam-*` / `.flush-*` styling from `~/.config/kanso/extruded.css` with live CSS reload on theme changes (`kanso-theme-toggle` / `kanso-settings`).
+   * Publishes its live extruded span to `$XDG_RUNTIME_DIR/kanso-extruded-launcher.json` so `sfwbar` opens a seamless taskbar border cutout across the launcher junction, while rendering the opposite-edge 2px inset light bevel on a pass-through `.kanso-extruded-bevel` overlay above child panes.
    * Targets Wayfire Acrylic Kawase blur (`app_id is "kanso-launcher"`) and excludes `pixdecor` server-side window decorations.
 4. **Decoupled, Future-Proof Core:**
    * All `.desktop` discovery, category mapping, configuration, layout models, IPC protocol, and provider traits live in `kanso-launcher-core` with zero GTK/Wayland linkage and full headless unit-test coverage.
@@ -46,8 +46,8 @@
 * **Fast Launch & Keyboard Navigation:**
   * `Up`/`Down` navigate the All Apps list from search, `Tab` switches between search and the All Apps list, `Enter`/`Space` launch the selected app, `Escape` closes any open popover or active drag before dismissing the launcher, and clicking outside or pressing `Super` / Start again dismisses cleanly (with focus-out debounce so clicking `#start_btn` never re-opens immediately).
   * Launches `.desktop` entries as detached processes (honoring `Exec=` field-code expansion, `Path=`, and `Terminal=true` via `foot -e`).
-* **Swift Screen-Edge Slide Animation:**
-  * Slides in (`200 ms`, ease-out cubic) and slides out (`150 ms`, ease-out cubic) synced to the display frame clock along the adjacent physical screen edge (`FromLeft` for `bottom`/`top` taskbars; `FromTop` for `right`/`left` taskbars) via signed `wlr-layer-shell` margins — never overlapping `sfwbar`, supporting smooth mid-flight reversals, and releasing keyboard/backdrop input immediately on close.
+* **Smooth Extrusion Animation:**
+  * Smoothly extrudes out of the active taskbar seam (`170 ms`, ease-out cubic) and retracts cleanly back into it (`130 ms`, ease-out cubic) synced to the display frame clock via VSync Cairo clip+translate — never overlapping `sfwbar`, holding the taskbar border cutout open until retraction finishes, supporting smooth mid-flight reversals, and releasing keyboard/backdrop input immediately on close.
 * **Warm UI & Background Live Refresh:**
   * Keeps the GTK3 widget tree, CSS stylesheet, and multi-size decoded `GdkPixbuf` app icons warm in memory across opens (`show()` performs zero disk I/O, zero CSS reparsing, and zero widget reconstruction in the common case, resetting search/grouping state asynchronously after `hide()`).
   * Watches `~/.config/kanso`, `~/.config/sfwbar`, `~/.config/gtk-3.0`, and `.desktop` directories via inotify-backed `gio::FileMonitor` (debounced in the background) plus `kanso-launcher reload`, so newly installed apps, moved taskbars, or theme switches take effect immediately without blocking open latency.

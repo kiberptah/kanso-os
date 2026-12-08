@@ -1,5 +1,6 @@
 mod activation;
 mod dbus;
+mod extrude;
 mod layer_shell;
 mod style;
 mod wayfire;

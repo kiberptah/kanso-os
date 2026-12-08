@@ -26,8 +26,9 @@
      * Compact **Mic Quick-Mute** toggle button beside the Settings gear button (`microphone-sensitivity-high-symbolic` / `microphone-sensitivity-muted-symbolic`, tinted when muted, hidden when no physical input microphone is available).
      * Quick-launch button for Kanso Settings Sound (`kanso-settings --page sound` for full device/profile/input/routing control).
      * Master mute toggle, horizontal slider (`0%–100%` or `0%–150%` with a `100%` mark when over-amplification is enabled; scroll disabled), and percentage readout.
-5. **Unified Kanso Acrylic Design System:**
-   * Inherits `@kanso_*` tokens from `~/.config/kanso/tokens.css` and dynamic `rem` typography from `~/.config/kanso/typography.css` with live reload via `kanso-volume reload` and `kanso-theme-toggle`.
+5. **Unified Kanso Acrylic & Extruded Surface Design System:**
+   * Inherits `@kanso_*` tokens from `~/.config/kanso/tokens.css`, dynamic `rem` typography from `~/.config/kanso/typography.css`, and system-wide `.kanso-extruded` / `.seam-*` / `.kanso-extruded-shell` styling from `~/.config/kanso/extruded.css` with live reload via `kanso-volume reload` and `kanso-theme-toggle`.
+   * Publishes its live extruded span to `$XDG_RUNTIME_DIR/kanso-extruded-volume.json` for `sfwbar`'s seamless taskbar border cutout and smoothly extrudes (`170ms` ease-out cubic) / retracts (`130ms`) perpendicular to the active taskbar seam.
 
 ---
 

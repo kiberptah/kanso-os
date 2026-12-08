@@ -1,0 +1,344 @@
+use gtk::cairo::{Context, Operator};
+use gtk::glib;
+use gtk::prelude::{BinExt, ContainerExt, StyleContextExt, WidgetExt, WidgetExtManual};
+use gtk::{Widget, Window};
+use kanso_volume_core::taskbar::TaskbarEdge;
+use std::cell::RefCell;
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+pub const EXTRUDE_OPEN_MS: u64 = 170;
+pub const EXTRUDE_CLOSE_MS: u64 = 130;
+const EXTRUDE_MIN_REVERSAL_MS: u64 = 45;
+const EXTRUDE_WATCHDOG_SLACK_MS: u64 = 120;
+
+const SEAM_CLASSES: [&str; 4] = ["seam-bottom", "seam-top", "seam-left", "seam-right"];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExtrudeSeam {
+    Bottom,
+    Top,
+    Left,
+    Right,
+}
+
+impl From<TaskbarEdge> for ExtrudeSeam {
+    fn from(edge: TaskbarEdge) -> Self {
+        match edge {
+            TaskbarEdge::Bottom => Self::Bottom,
+            TaskbarEdge::Top => Self::Top,
+            TaskbarEdge::Left => Self::Left,
+            TaskbarEdge::Right => Self::Right,
+        }
+    }
+}
+
+impl ExtrudeSeam {
+    pub fn css_class(self) -> &'static str {
+        match self {
+            Self::Bottom => "seam-bottom",
+            Self::Top => "seam-top",
+            Self::Left => "seam-left",
+            Self::Right => "seam-right",
+        }
+    }
+}
+
+fn set_class(widget: &Widget, name: &str, active: bool) {
+    let ctx = widget.style_context();
+    if active {
+        ctx.add_class(name);
+    } else {
+        ctx.remove_class(name);
+    }
+}
+
+pub fn apply_extruded_classes(
+    surface: &Widget,
+    shell: &Window,
+    seam: ExtrudeSeam,
+    extruded: bool,
+    floating: bool,
+) {
+    let target = seam.css_class();
+    set_class(surface, "kanso-extruded", true);
+    set_class(surface, "floating", floating || !extruded);
+    for cls in SEAM_CLASSES {
+        set_class(surface, cls, cls == target);
+    }
+    let shell_ctx = shell.style_context();
+    shell_ctx.add_class("kanso-extruded-shell");
+}
+
+fn ease_out_cubic(t: f64) -> f64 {
+    let inv = 1.0 - t.clamp(0.0, 1.0);
+    1.0 - inv * inv * inv
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AnimPhase {
+    IdleOpen,
+    Opening,
+    Closing,
+}
+
+struct AnimInner {
+    window: Window,
+    phase: AnimPhase,
+    seam: ExtrudeSeam,
+    progress: f64,
+    start_progress: f64,
+    target_progress: f64,
+    started_at: Option<Instant>,
+    duration: Duration,
+    tick_id: Option<gtk::TickCallbackId>,
+    watchdog_id: Option<glib::SourceId>,
+    on_done: Option<Box<dyn FnOnce(bool)>>,
+}
+
+impl AnimInner {
+    fn stop_timers(&mut self) {
+        if let Some(tick) = self.tick_id.take() {
+            tick.remove();
+        }
+        if let Some(wd) = self.watchdog_id.take() {
+            wd.remove();
+        }
+    }
+}
+
+pub struct ExtrudeAnimator {
+    inner: Rc<RefCell<AnimInner>>,
+}
+
+impl ExtrudeAnimator {
+    pub fn attach(window: &Window) -> Rc<Self> {
+        let inner = Rc::new(RefCell::new(AnimInner {
+            window: window.clone(),
+            phase: AnimPhase::IdleOpen,
+            seam: ExtrudeSeam::Bottom,
+            progress: 1.0,
+            start_progress: 1.0,
+            target_progress: 1.0,
+            started_at: None,
+            duration: Duration::from_millis(EXTRUDE_OPEN_MS),
+            tick_id: None,
+            watchdog_id: None,
+            on_done: None,
+        }));
+
+        let inner_draw = Rc::clone(&inner);
+        window.connect_draw(move |win, cr| {
+            let _ = cr.save();
+            cr.set_operator(Operator::Source);
+            cr.set_source_rgba(0.0, 0.0, 0.0, 0.0);
+            let _ = cr.paint();
+            let _ = cr.restore();
+
+            let (progress, seam, active) = {
+                let st = inner_draw.borrow();
+                (st.progress, st.seam, st.phase != AnimPhase::IdleOpen)
+            };
+
+            if let Some(child) = win.child() {
+                if !active && progress >= 0.999 {
+                    win.propagate_draw(&child, cr);
+                } else if progress > 0.001 {
+                    let _ = cr.save();
+                    if progress < 0.999 {
+                        apply_clip_and_translate(
+                            cr,
+                            win.allocated_width(),
+                            win.allocated_height(),
+                            seam,
+                            progress,
+                        );
+                    }
+                    win.propagate_draw(&child, cr);
+                    let _ = cr.restore();
+                }
+            }
+            glib::Propagation::Stop
+        });
+
+        Rc::new(Self { inner })
+    }
+
+    pub fn is_closing(&self) -> bool {
+        self.inner.borrow().phase == AnimPhase::Closing
+    }
+
+    pub fn open(&self, seam: ExtrudeSeam) {
+        self.start(seam, true, None);
+    }
+
+    pub fn close<F>(&self, seam: ExtrudeSeam, on_done: F)
+    where
+        F: FnOnce(bool) + 'static,
+    {
+        self.start(seam, false, Some(Box::new(on_done)));
+    }
+
+    pub fn cancel(&self) {
+        let mut st = self.inner.borrow_mut();
+        st.stop_timers();
+        st.phase = AnimPhase::IdleOpen;
+        st.progress = 1.0;
+        st.started_at = None;
+        st.on_done = None;
+    }
+
+    fn start(&self, seam: ExtrudeSeam, opening: bool, on_done: Option<Box<dyn FnOnce(bool)>>) {
+        let (window, dur_ms) = {
+            let mut st = self.inner.borrow_mut();
+            let start_p = match st.phase {
+                AnimPhase::Opening | AnimPhase::Closing => st.progress.clamp(0.0, 1.0),
+                AnimPhase::IdleOpen => {
+                    if opening {
+                        0.0
+                    } else {
+                        1.0
+                    }
+                }
+            };
+            let target_p = if opening { 1.0 } else { 0.0 };
+            let frac = (target_p - start_p).abs().clamp(0.25, 1.0);
+            let base_ms = if opening {
+                EXTRUDE_OPEN_MS
+            } else {
+                EXTRUDE_CLOSE_MS
+            };
+            let dur_ms = ((base_ms as f64) * frac)
+                .round()
+                .max(EXTRUDE_MIN_REVERSAL_MS as f64) as u64;
+
+            st.stop_timers();
+            st.seam = seam;
+            st.phase = if opening {
+                AnimPhase::Opening
+            } else {
+                AnimPhase::Closing
+            };
+            st.start_progress = start_p;
+            st.progress = start_p;
+            st.target_progress = target_p;
+            st.started_at = if st.window.is_mapped() {
+                Some(Instant::now())
+            } else {
+                None
+            };
+            st.duration = Duration::from_millis(dur_ms);
+            st.on_done = on_done;
+            (st.window.clone(), dur_ms)
+        };
+
+        let inner_tick = Rc::clone(&self.inner);
+        let tick_id = window.add_tick_callback(move |win, _| {
+            let done_cb = {
+                let mut st = inner_tick.borrow_mut();
+                if st.phase == AnimPhase::IdleOpen {
+                    st.tick_id = None;
+                    return glib::ControlFlow::Break;
+                }
+                let started = *st.started_at.get_or_insert_with(Instant::now);
+                let elapsed = started.elapsed().as_secs_f64();
+                let dur = st.duration.as_secs_f64().max(0.001);
+                let t = (elapsed / dur).clamp(0.0, 1.0);
+                if t >= 1.0 {
+                    let opened = st.phase == AnimPhase::Opening;
+                    st.tick_id = None;
+                    if let Some(wd) = st.watchdog_id.take() {
+                        wd.remove();
+                    }
+                    st.progress = if opened { 1.0 } else { 0.0 };
+                    st.phase = AnimPhase::IdleOpen;
+                    st.started_at = None;
+                    win.queue_draw();
+                    Some((st.on_done.take(), opened))
+                } else {
+                    let eased = ease_out_cubic(t);
+                    st.progress = (st.start_progress
+                        + (st.target_progress - st.start_progress) * eased)
+                        .clamp(0.0, 1.0);
+                    win.queue_draw();
+                    None
+                }
+            };
+            if let Some((cb, opened)) = done_cb {
+                if let Some(f) = cb {
+                    f(opened);
+                }
+                return glib::ControlFlow::Break;
+            }
+            glib::ControlFlow::Continue
+        });
+
+        let inner_wd = Rc::clone(&self.inner);
+        let wd_id = glib::timeout_add_local_once(
+            Duration::from_millis(dur_ms + EXTRUDE_WATCHDOG_SLACK_MS),
+            move || {
+                let done_cb = {
+                    let mut st = inner_wd.borrow_mut();
+                    st.watchdog_id = None;
+                    if st.phase == AnimPhase::IdleOpen {
+                        None
+                    } else {
+                        let opened = st.phase == AnimPhase::Opening;
+                        if let Some(tk) = st.tick_id.take() {
+                            tk.remove();
+                        }
+                        st.progress = if opened { 1.0 } else { 0.0 };
+                        st.phase = AnimPhase::IdleOpen;
+                        st.started_at = None;
+                        st.window.queue_draw();
+                        Some((st.on_done.take(), opened))
+                    }
+                };
+                if let Some((Some(f), opened)) = done_cb {
+                    f(opened);
+                }
+            },
+        );
+
+        let mut st = self.inner.borrow_mut();
+        st.tick_id = Some(tick_id);
+        st.watchdog_id = Some(wd_id);
+        if window.is_visible() {
+            window.queue_draw();
+        }
+    }
+}
+
+fn apply_clip_and_translate(cr: &Context, w: i32, h: i32, seam: ExtrudeSeam, progress: f64) {
+    if w <= 0 || h <= 0 {
+        return;
+    }
+    let wf = f64::from(w);
+    let hf = f64::from(h);
+    match seam {
+        ExtrudeSeam::Bottom => {
+            let vis = (hf * progress).round().max(1.0);
+            cr.rectangle(0.0, hf - vis, wf, vis);
+            cr.clip();
+            cr.translate(0.0, hf - vis);
+        }
+        ExtrudeSeam::Top => {
+            let vis = (hf * progress).round().max(1.0);
+            cr.rectangle(0.0, 0.0, wf, vis);
+            cr.clip();
+            cr.translate(0.0, -(hf - vis));
+        }
+        ExtrudeSeam::Left => {
+            let vis = (wf * progress).round().max(1.0);
+            cr.rectangle(0.0, 0.0, vis, hf);
+            cr.clip();
+            cr.translate(-(wf - vis), 0.0);
+        }
+        ExtrudeSeam::Right => {
+            let vis = (wf * progress).round().max(1.0);
+            cr.rectangle(wf - vis, 0.0, vis, hf);
+            cr.clip();
+            cr.translate(wf - vis, 0.0);
+        }
+    }
+}

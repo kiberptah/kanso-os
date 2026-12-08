@@ -115,6 +115,16 @@ pub struct SurfaceRect {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExtrudedSurfaceState {
+    pub visible: bool,
+    pub extruded: bool,
+    pub output: Option<String>,
+    pub edge: TaskbarEdge,
+    pub start: i32,
+    pub end: i32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AnchorGeometry {
     pub edge: TaskbarEdge,
     pub layer: SurfaceLayer,
@@ -135,6 +145,55 @@ pub struct AnchorGeometry {
 }
 
 impl AnchorGeometry {
+    pub fn is_extruded(&self) -> bool {
+        self.border_widths.contains(&0)
+    }
+
+    pub fn bar_gap_span(
+        &self,
+        popup_width_px: i32,
+        popup_height_px: i32,
+        widget: Option<&WidgetAnchorHint>,
+        fallback_axis_len: i32,
+    ) -> Option<(i32, i32)> {
+        if !self.is_extruded() || popup_width_px <= 0 || popup_height_px <= 0 {
+            return None;
+        }
+        let (axis_len, pop_span, from_far_edge, near_margin, far_margin) = match self.edge {
+            TaskbarEdge::Bottom | TaskbarEdge::Top => (
+                widget
+                    .map(|w| w.bar_width)
+                    .filter(|&v| v > 0)
+                    .unwrap_or(fallback_axis_len),
+                popup_width_px,
+                self.anchor_right && !self.anchor_left,
+                self.margin_left,
+                self.margin_right,
+            ),
+            TaskbarEdge::Left | TaskbarEdge::Right => (
+                widget
+                    .map(|w| w.bar_height)
+                    .filter(|&v| v > 0)
+                    .unwrap_or(fallback_axis_len),
+                popup_height_px,
+                self.anchor_bottom && !self.anchor_top,
+                self.margin_top,
+                self.margin_bottom,
+            ),
+        };
+        if axis_len <= 0 {
+            return None;
+        }
+        let raw_start = if from_far_edge {
+            axis_len - far_margin - pop_span
+        } else {
+            near_margin
+        };
+        let start = raw_start.clamp(0, axis_len);
+        let end = (raw_start + pop_span).clamp(0, axis_len);
+        (end - start > 2).then_some((start, end))
+    }
+
     pub fn backdrop_cutout_rect(
         &self,
         backdrop_width_px: i32,
@@ -286,7 +345,7 @@ pub fn load_widget_anchor_hint(paths: &KansoNotificationPaths) -> Option<WidgetA
 pub fn resolve_anchor_geometry(hints: &TaskbarHints) -> AnchorGeometry {
     let floating = hints.margin_px > 0;
     let gap = if floating { 6 } else { 0 };
-    let r = 12;
+    let r = if floating { 12 } else { 10 };
 
     match hints.edge {
         TaskbarEdge::Bottom => AnchorGeometry {

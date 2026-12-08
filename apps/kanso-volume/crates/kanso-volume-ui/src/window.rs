@@ -1,3 +1,4 @@
+use crate::extrude::{apply_extruded_classes, ExtrudeAnimator, ExtrudeSeam};
 use crate::layer_shell::{self, Edge, KeyboardMode};
 use crate::pulse::PulseClient;
 use crate::style::{create_provider, reload_provider};
@@ -23,8 +24,8 @@ use kanso_volume_core::paths::{
 };
 use kanso_volume_core::taskbar::{
     load_taskbar_hints, load_widget_anchor_hint, resolve_aligned_anchor_geometry,
-    resolve_anchor_geometry, AnchorGeometry, SurfaceRect, TaskbarEdge, TaskbarHints,
-    VolumePopupState, WidgetAnchorHint,
+    resolve_anchor_geometry, AnchorGeometry, ExtrudedSurfaceState, SurfaceRect, TaskbarEdge,
+    TaskbarHints, WidgetAnchorHint,
 };
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -34,7 +35,7 @@ use std::os::fd::AsRawFd;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixListener;
 use std::process::{Command, Stdio};
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 use std::time::{Duration, Instant};
 
 const POPUP_WIDTH_PX: i32 = 356;
@@ -69,10 +70,13 @@ struct DaemonState {
     anchor: AnchorGeometry,
     widget_hint: Option<WidgetAnchorHint>,
     last_popup_size: (i32, i32),
-    last_published_state: Option<VolumePopupState>,
+    last_published_state: Option<ExtrudedSurfaceState>,
     provider: CssProvider,
     backdrop: Window,
     window: Window,
+    frame: GtkBox,
+    extrude_anim: Rc<ExtrudeAnimator>,
+    self_weak: Weak<RefCell<DaemonState>>,
     apps_scroll: ScrolledWindow,
     scroll_inner: GtkBox,
     apps_box: GtkBox,
@@ -455,8 +459,8 @@ impl DaemonState {
     }
 
     fn publish_popup_state(&mut self, visible: bool, size_override: Option<(i32, i32)>) {
-        let docked = visible && self.anchor.is_docked();
-        let (start, end) = if docked {
+        let extruded = visible && self.anchor.is_extruded();
+        let (start, end) = if extruded {
             let (w, h) = size_override.unwrap_or_else(|| self.current_popup_size());
             let fallback_axis = match self.anchor.edge {
                 TaskbarEdge::Bottom | TaskbarEdge::Top => self.backdrop.allocated_width(),
@@ -468,9 +472,9 @@ impl DaemonState {
         } else {
             (0, 0)
         };
-        let state = VolumePopupState {
+        let state = ExtrudedSurfaceState {
             visible,
-            docked: docked && end - start > 2,
+            extruded: extruded && end - start > 2,
             output: self
                 .last_output
                 .clone()
@@ -531,6 +535,13 @@ impl DaemonState {
             || new_anchor.bevel_side != self.anchor.bevel_side;
         if force_css || frame_changed {
             self.anchor = new_anchor;
+            apply_extruded_classes(
+                self.frame.upcast_ref(),
+                &self.window,
+                ExtrudeSeam::from(self.anchor.edge),
+                self.anchor.is_extruded(),
+                !self.anchor.is_extruded(),
+            );
             reload_provider(&self.provider, &self.paths, &self.anchor);
             if layer_shell::is_supported() {
                 layer_shell::set_layer(
@@ -593,6 +604,7 @@ impl DaemonState {
     }
 
     fn show(&mut self, output: Option<&str>) {
+        let was_closing = self.extrude_anim.is_closing();
         self.stop_apps_height_anim();
         self.taskbar_hints = load_taskbar_hints(&self.paths);
         self.widget_hint = load_widget_anchor_hint(&self.paths);
@@ -637,14 +649,35 @@ impl DaemonState {
         self.apply_aligned_anchor(false);
         let (target_w, target_h) = self.current_popup_size();
         self.window.resize(target_w, target_h);
-        // Publish docked outline-gap span BEFORE mapping so sfwbar opens its border gap
+        // Publish extruded outline-gap span BEFORE mapping so sfwbar opens its border gap
         // in lockstep with frame 1 (zero seam flicker on open).
         self.publish_popup_state(true, Some((target_w, target_h)));
+        if !self.visible || was_closing {
+            self.extrude_anim.open(ExtrudeSeam::from(self.anchor.edge));
+        }
         self.backdrop.show();
         self.window.show();
         self.window.present();
         self.visible = true;
         self.update_backdrop_input_region(true);
+    }
+
+    fn finish_hide(&mut self) {
+        self.extrude_anim.cancel();
+        self.publish_popup_state(false, None);
+        self.window.hide();
+        self.backdrop.hide();
+        self.visible = false;
+        self.last_backdrop_input_shape = None;
+    }
+
+    fn hide_immediately(&mut self) {
+        self.stop_apps_height_anim();
+        self.set_output_expanded(false);
+        if layer_shell::is_supported() {
+            layer_shell::set_keyboard_mode(&self.window, KeyboardMode::None);
+        }
+        self.finish_hide();
     }
 
     fn hide(&mut self) {
@@ -653,14 +686,29 @@ impl DaemonState {
         }
         self.stop_apps_height_anim();
         self.set_output_expanded(false);
-        self.publish_popup_state(false, None);
         if layer_shell::is_supported() {
             layer_shell::set_keyboard_mode(&self.window, KeyboardMode::None);
         }
-        self.window.hide();
         self.backdrop.hide();
         self.visible = false;
         self.last_backdrop_input_shape = None;
+
+        if self.window.is_visible() && self.window.is_mapped() {
+            let weak = self.self_weak.clone();
+            self.extrude_anim
+                .close(ExtrudeSeam::from(self.anchor.edge), move |opened| {
+                    if !opened {
+                        if let Some(rc) = weak.upgrade() {
+                            let mut st = rc.borrow_mut();
+                            if !st.visible {
+                                st.finish_hide();
+                            }
+                        }
+                    }
+                });
+        } else {
+            self.finish_hide();
+        }
     }
 
     fn toggle(&mut self, output: Option<&str>) {
@@ -1038,6 +1086,7 @@ fn attach_config_monitors(state: &Rc<RefCell<DaemonState>>) -> Vec<FileMonitor> 
                         | "tokens-dark.css"
                         | "tokens-light.css"
                         | "typography.css"
+                        | "extruded.css"
                         | "theme-state"
                         | "sound.ini"
                         | "audio-routing.json"
@@ -1126,14 +1175,7 @@ pub fn run_daemon(paths: KansoVolumePaths, show_on_start: bool) -> Result<(), St
     window.set_size_request(POPUP_WIDTH_PX, -1);
     window.style_context().add_class("kanso-volume-window");
     apply_rgba_visual(&window);
-    window.connect_draw(|_, cr| {
-        cr.save().ok();
-        cr.set_operator(Operator::Source);
-        cr.set_source_rgba(0.0, 0.0, 0.0, 0.0);
-        let _ = cr.paint();
-        cr.restore().ok();
-        glib::Propagation::Proceed
-    });
+    let extrude_anim = ExtrudeAnimator::attach(&window);
 
     if layer_supported {
         layer_shell::init_for_window(&window);
@@ -1142,10 +1184,17 @@ pub fn run_daemon(paths: KansoVolumePaths, show_on_start: bool) -> Result<(), St
         layer_shell::set_keyboard_mode(&window, KeyboardMode::None);
     }
 
-    // Root Acrylic frame
+    // Root Extruded Acrylic frame
     let frame = GtkBox::new(Orientation::Vertical, 0);
     frame.set_size_request(POPUP_WIDTH_PX, -1);
     frame.style_context().add_class("kanso-volume-frame");
+    apply_extruded_classes(
+        frame.upcast_ref(),
+        &window,
+        ExtrudeSeam::from(anchor.edge),
+        anchor.is_extruded(),
+        !anchor.is_extruded(),
+    );
 
     // 1. Top Section: Per-App Volumes (scrollable; scroll never moves sliders)
     let apps_header = Label::new(Some("APPLICATIONS"));
@@ -1371,6 +1420,9 @@ pub fn run_daemon(paths: KansoVolumePaths, show_on_start: bool) -> Result<(), St
         provider,
         backdrop: backdrop.clone(),
         window: window.clone(),
+        frame,
+        extrude_anim,
+        self_weak: Weak::new(),
         apps_scroll: scroll,
         scroll_inner,
         apps_box,
@@ -1407,6 +1459,8 @@ pub fn run_daemon(paths: KansoVolumePaths, show_on_start: bool) -> Result<(), St
         reload_timer: None,
         _monitors: Vec::new(),
     }));
+
+    state.borrow_mut().self_weak = Rc::downgrade(&state);
 
     // Connect live PulseAudio / PipeWire-Pulse bridge on GLib main loop
     let pulse = {
@@ -1611,7 +1665,7 @@ pub fn run_daemon(paths: KansoVolumePaths, show_on_start: bool) -> Result<(), St
                             }
                             Ok(IpcRequest::Quit) => {
                                 quit_after = true;
-                                state_ref.borrow_mut().hide();
+                                state_ref.borrow_mut().hide_immediately();
                                 IpcResponse {
                                     ok: true,
                                     visible: false,

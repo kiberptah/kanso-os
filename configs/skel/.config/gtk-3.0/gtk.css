@@ -1,6 +1,7 @@
 /* Kanso OS — GTK3 Neutral Grayscale Acrylic Overlay (layered cleanly over adw-gtk-theme) */
 @import url("../kanso/tokens.css");
 @import url("../kanso/typography.css");
+@import url("../kanso/extruded.css");
 
 window.background:not(.popup):not(.tooltip):not(.menu),
 dialog.background,

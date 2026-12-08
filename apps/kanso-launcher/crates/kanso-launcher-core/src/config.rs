@@ -170,7 +170,7 @@ impl Default for LauncherConfig {
             action_rail_width_px: 48,
             edge_gap_px: 0,
             screen_margin_px: 0,
-            corner_radius_px: 12,
+            corner_radius_px: 10,
             icon_size_px: 26,
             show_descriptions: true,
             default_category: "all".to_string(),

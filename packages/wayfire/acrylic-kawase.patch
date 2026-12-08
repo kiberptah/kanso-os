@@ -541,7 +541,7 @@ index 4c27a419..5825bb3f 100644
      }
  
      std::string stringify() const override
-@@ -90,39 +168,587 @@ class blur_node_t : public transformer_base_node_t
+@@ -90,39 +168,590 @@ class blur_node_t : public transformer_base_node_t
      }
  };
  
@@ -925,7 +925,10 @@ index 4c27a419..5825bb3f 100644
 +    return ns && (
 +        std::strcmp(ns, "sfwbar-preview") == 0 ||
 +        std::strcmp(ns, "sfwbar-volume-osd") == 0 ||
-+        std::strcmp(ns, "kanso-volume") == 0);
++        std::strcmp(ns, "kanso-volume") == 0 ||
++        std::strcmp(ns, "kanso-launcher") == 0 ||
++        std::strcmp(ns, "kanso-notifications") == 0 ||
++        std::strncmp(ns, "kanso-extruded-", 15) == 0);
 +}
 +
 +static blur_node_t *find_docked_panel_for_popup(blur_node_t *popup_node,
@@ -1146,7 +1149,7 @@ index 4c27a419..5825bb3f 100644
          }
  
          return damage;
-@@ -133,6 +759,7 @@ class blur_render_instance_t : public transformer_render_instance_t<blur_node_t>
+@@ -133,6 +762,7 @@ class blur_render_instance_t : public transformer_render_instance_t<blur_node_t>
      {
          const int padding = calculate_damage_padding(target, self->provider()->calculate_blur_radius());
          auto bbox = self->get_bounding_box();
@@ -1154,7 +1157,7 @@ index 4c27a419..5825bb3f 100644
  
          // In order to render a part of the blurred background, we need to sample
          // from area which is larger than the damaged area. However, the edges
-@@ -144,18 +771,27 @@ class blur_render_instance_t : public transformer_render_instance_t<blur_node_t>
+@@ -144,18 +774,27 @@ class blur_render_instance_t : public transformer_render_instance_t<blur_node_t>
          // were never damaged.
          auto padded_region = damage & bbox;
  
@@ -1188,7 +1191,7 @@ index 4c27a419..5825bb3f 100644
              return;
          }
  
-@@ -170,18 +806,73 @@ class blur_render_instance_t : public transformer_render_instance_t<blur_node_t>
+@@ -170,18 +809,73 @@ class blur_render_instance_t : public transformer_render_instance_t<blur_node_t>
          // Actual region which will be repainted by this render instance.
          wf::regionf_t we_repaint = padded_region;
  
@@ -1265,7 +1268,7 @@ index 4c27a419..5825bb3f 100644
              GLuint target_fb = wf::gles::ensure_render_buffer_fb_id(target);
  
              wf::gles::bind_render_buffer(saved_pixels->pixels.get_renderbuffer());
-@@ -217,14 +908,228 @@ class blur_render_instance_t : public transformer_render_instance_t<blur_node_t>
+@@ -217,14 +911,228 @@ class blur_render_instance_t : public transformer_render_instance_t<blur_node_t>
              auto tex = wf::gles_texture_t{contents};
              if (!data.damage.empty())
              {
@@ -1497,7 +1500,7 @@ index 4c27a419..5825bb3f 100644
              GL_CALL(glDisable(GL_SCISSOR_TEST));
  
              GLuint saved_fb = wf::gles::ensure_render_buffer_fb_id(saved_pixels->pixels.get_renderbuffer());
-@@ -253,6 +1158,31 @@ class blur_render_instance_t : public transformer_render_instance_t<blur_node_t>
+@@ -253,6 +1161,31 @@ class blur_render_instance_t : public transformer_render_instance_t<blur_node_t>
          });
      }
  
@@ -1529,7 +1532,7 @@ index 4c27a419..5825bb3f 100644
      direct_scanout try_scanout(wf::output_t *output) override
      {
          // Enable direct scanout if it is possible
-@@ -275,22 +1205,148 @@ void blur_node_t::gen_render_instances(std::vector<render_instance_uptr>& instan
+@@ -275,22 +1208,148 @@ void blur_node_t::gen_render_instances(std::vector<render_instance_uptr>& instan
  
  class wayfire_blur : public wf::plugin_interface_t
  {
@@ -1686,7 +1689,7 @@ index 4c27a419..5825bb3f 100644
      };
  
    public:
-@@ -353,6 +1409,7 @@ class wayfire_blur : public wf::plugin_interface_t
+@@ -353,6 +1412,7 @@ class wayfire_blur : public wf::plugin_interface_t
          }
  
          wf::get_core().connect(&on_render_pass_begin);
@@ -1694,7 +1697,7 @@ index 4c27a419..5825bb3f 100644
          blur_method_changed = [=] ()
          {
              blur_algorithm = create_blur_from_name(method_opt);
-@@ -398,6 +1455,8 @@ class wayfire_blur : public wf::plugin_interface_t
+@@ -398,6 +1458,8 @@ class wayfire_blur : public wf::plugin_interface_t
  
      void fini() override
      {

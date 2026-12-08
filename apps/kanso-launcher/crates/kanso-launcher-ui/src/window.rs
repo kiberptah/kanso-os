@@ -1,3 +1,4 @@
+use crate::extrude::{apply_extruded_classes, ExtrudeAnimator, ExtrudeSeam, EXTRUDE_OPEN_MS};
 use crate::launch::{launch_item, restart_item, spawn_detached};
 use crate::layer_shell::{self, Edge, KeyboardMode};
 use crate::pinned_ui::{
@@ -47,8 +48,7 @@ use kanso_launcher_core::power::{
 };
 use kanso_launcher_core::provider::LauncherIndex;
 use kanso_launcher_core::taskbar::{
-    interpolate_slide_progress, load_taskbar_hints, resolve_anchor_geometry, AnchorGeometry,
-    SlideSpec, SurfaceRect,
+    load_taskbar_hints, resolve_anchor_geometry, AnchorGeometry, ExtrudedSurfaceState, SurfaceRect,
 };
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashSet};
@@ -71,54 +71,10 @@ const FOCUS_OUT_TOGGLE_DEBOUNCE: Duration = Duration::from_millis(220);
 /// into a single background refresh while keeping the open hot-path disk-free.
 const MONITOR_REFRESH_DEBOUNCE: Duration = Duration::from_millis(150);
 
-/// Swift screen-edge slide-in / slide-out animation timings (synced to monitor VSync).
-const SLIDE_OPEN_DURATION: Duration = Duration::from_millis(200);
-const SLIDE_CLOSE_DURATION: Duration = Duration::from_millis(150);
-const SLIDE_MIN_REVERSAL_DURATION: Duration = Duration::from_millis(25);
-const SLIDE_WATCHDOG_SLACK: Duration = Duration::from_millis(80);
-
 /// Pointer travel in pixels before a left-click on a pinned tile becomes a drag.
 const DRAG_THRESHOLD_PX: f64 = 6.0;
 /// Frame interval for smooth edge auto-scrolling while dragging a pinned tile.
 const DRAG_AUTO_SCROLL_TICK: Duration = Duration::from_millis(16);
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum SlidePhase {
-    Hidden,
-    Opening,
-    Open,
-    Closing,
-}
-
-struct SlideAnimation {
-    phase: SlidePhase,
-    progress: f64,
-    start_progress: f64,
-    target_progress: f64,
-    started_at: Instant,
-    duration: Duration,
-    spec: SlideSpec,
-    last_applied_margin: Option<(Edge, i32)>,
-    tick_id: Option<gtk::TickCallbackId>,
-    watchdog_source: Option<glib::SourceId>,
-}
-
-impl SlideAnimation {
-    fn new(spec: SlideSpec) -> Self {
-        Self {
-            phase: SlidePhase::Hidden,
-            progress: 0.0,
-            start_progress: 0.0,
-            target_progress: 0.0,
-            started_at: Instant::now(),
-            duration: SLIDE_OPEN_DURATION,
-            spec,
-            last_applied_margin: None,
-            tick_id: None,
-            watchdog_source: None,
-        }
-    }
-}
 
 #[derive(Debug, Clone, Copy, Default)]
 struct WatchFlags {
@@ -158,7 +114,8 @@ struct LauncherDaemon {
     monitored_dirs: HashSet<PathBuf>,
     refresh_debounce_source: Option<glib::SourceId>,
     post_hide_source: Option<glib::SourceId>,
-    slide: SlideAnimation,
+    extrude_anim: Rc<ExtrudeAnimator>,
+    last_extruded_state: Option<ExtrudedSurfaceState>,
     last_backdrop_input_shape: Option<(i32, i32, SurfaceRect)>,
 
     // Pinned board & cross-pane drag state
@@ -179,6 +136,7 @@ struct LauncherDaemon {
     root_overlay: Overlay,
     drag_overlay_fixed: Fixed,
     frame: GtkBox,
+    bevel_overlay: GtkBox,
     search_entry: SearchEntry,
     action_rail: GtkBox,
     settings_btn: Button,
@@ -261,14 +219,7 @@ impl LauncherDaemon {
         window.add_events(EventMask::BUTTON_PRESS_MASK);
         window.style_context().add_class("kanso-launcher-window");
         apply_rgba_visual(&window);
-        window.connect_draw(|_, cr| {
-            cr.save().ok();
-            cr.set_operator(Operator::Source);
-            cr.set_source_rgba(0.0, 0.0, 0.0, 0.0);
-            let _ = cr.paint();
-            cr.restore().ok();
-            glib::Propagation::Proceed
-        });
+        let extrude_anim = ExtrudeAnimator::attach(&window);
         window.set_size_request(config.width_px, config.height_px);
 
         if layer_supported {
@@ -461,6 +412,12 @@ impl LauncherDaemon {
         bevel_overlay
             .style_context()
             .add_class("kanso-launcher-bevel-overlay");
+        apply_extruded_classes(
+            frame.upcast_ref(),
+            bevel_overlay.upcast_ref(),
+            &window,
+            &anchor,
+        );
         root_overlay.add_overlay(&bevel_overlay);
         root_overlay.set_overlay_pass_through(&bevel_overlay, true);
 
@@ -476,7 +433,6 @@ impl LauncherDaemon {
         window.add(&root_overlay);
 
         let initial_grouping = config.default_grouping;
-        let initial_slide_spec = anchor.slide_spec(config.width_px, config.height_px);
         let initial_canvas_h = (config.height_px - 96).max(240);
 
         let daemon = Rc::new(RefCell::new(Self {
@@ -508,7 +464,8 @@ impl LauncherDaemon {
             monitored_dirs: HashSet::new(),
             refresh_debounce_source: None,
             post_hide_source: None,
-            slide: SlideAnimation::new(initial_slide_spec),
+            extrude_anim,
+            last_extruded_state: None,
             last_backdrop_input_shape: None,
             pinned_metrics,
             pinned_canvas_height: initial_canvas_h,
@@ -525,6 +482,7 @@ impl LauncherDaemon {
             root_overlay,
             drag_overlay_fixed,
             frame,
+            bevel_overlay,
             search_entry,
             action_rail,
             settings_btn,
@@ -3390,13 +3348,18 @@ impl LauncherDaemon {
                 self.config = new_config;
                 self.anchor = new_anchor;
                 self.pinned_metrics = new_metrics;
-                self.slide.spec = self
-                    .anchor
-                    .slide_spec(self.config.width_px, self.config.height_px);
-                self.slide.last_applied_margin = None;
+                apply_extruded_classes(
+                    self.frame.upcast_ref(),
+                    self.bevel_overlay.upcast_ref(),
+                    &self.window,
+                    &self.anchor,
+                );
                 self.sync_grouping_buttons();
                 self.sync_grid_toggle_button();
                 self.update_backdrop_input_region(false);
+                if self.visible {
+                    self.publish_extruded_state(true);
+                }
             }
         }
 
@@ -3494,128 +3457,48 @@ impl LauncherDaemon {
         }
     }
 
-    fn cancel_slide_animation(&mut self) {
-        if let Some(tick_id) = self.slide.tick_id.take() {
-            tick_id.remove();
-        }
-        if let Some(watchdog) = self.slide.watchdog_source.take() {
-            watchdog.remove();
-        }
-    }
-
-    fn apply_slide_margin(&mut self, edge: Edge, margin: i32) {
-        if self.slide.last_applied_margin != Some((edge, margin)) {
-            layer_shell::set_margin(&self.window, edge, margin);
-            self.slide.last_applied_margin = Some((edge, margin));
-        }
-    }
-
-    fn finish_slide(&mut self) {
-        self.cancel_slide_animation();
-        match self.slide.phase {
-            SlidePhase::Opening => {
-                self.slide.phase = SlidePhase::Open;
-                self.slide.progress = 1.0;
-                let edge = layer_shell::slide_direction_to_edge(self.slide.spec.direction);
-                self.apply_slide_margin(edge, self.slide.spec.resting_margin_px);
-            }
-            SlidePhase::Closing => {
-                self.slide.phase = SlidePhase::Hidden;
-                self.slide.progress = 0.0;
-                self.slide.last_applied_margin = None;
-                self.window.hide();
-                if layer_shell::is_supported() {
-                    layer_shell::apply_anchor_geometry(&self.window, &self.anchor);
-                }
-                self.schedule_post_hide_reset();
-            }
-            SlidePhase::Open | SlidePhase::Hidden => {}
-        }
-    }
-
-    fn step_slide_animation(&mut self) -> glib::ControlFlow {
-        if !matches!(self.slide.phase, SlidePhase::Opening | SlidePhase::Closing) {
-            self.slide.tick_id = None;
-            if let Some(watchdog) = self.slide.watchdog_source.take() {
-                watchdog.remove();
-            }
-            return glib::ControlFlow::Break;
-        }
-
-        let elapsed = self.slide.started_at.elapsed().as_secs_f64();
-        let dur = self.slide.duration.as_secs_f64().max(0.001);
-        let t = (elapsed / dur).clamp(0.0, 1.0);
-        let progress =
-            interpolate_slide_progress(self.slide.start_progress, self.slide.target_progress, t);
-        self.slide.progress = progress;
-
-        let edge = layer_shell::slide_direction_to_edge(self.slide.spec.direction);
-        let margin = self.slide.spec.margin_for_progress(progress);
-        self.apply_slide_margin(edge, margin);
-
-        if t >= 1.0 {
-            self.slide.tick_id = None;
-            self.finish_slide();
-            return glib::ControlFlow::Break;
-        }
-
-        glib::ControlFlow::Continue
-    }
-
-    fn start_slide_animation(&mut self, opening: bool) {
-        self.cancel_slide_animation();
-
-        let spec = self
-            .anchor
-            .slide_spec(self.config.width_px, self.config.height_px);
-        let start_progress = self.slide.progress.clamp(0.0, 1.0);
-        let target_progress = if opening { 1.0 } else { 0.0 };
-        let base_dur = if opening {
-            SLIDE_OPEN_DURATION
+    fn publish_extruded_state(&mut self, visible: bool) {
+        let extruded = visible && self.anchor.is_extruded();
+        let (start, end) = if extruded {
+            let w = self.window.allocated_width().max(self.config.width_px);
+            let h = self.window.allocated_height().max(self.config.height_px);
+            self.anchor.bar_gap_span(w, h).unwrap_or((0, 0))
         } else {
-            SLIDE_CLOSE_DURATION
+            (0, 0)
         };
-        let fraction = (target_progress - start_progress).abs().clamp(0.0, 1.0);
-        let duration = Duration::from_secs_f64(
-            (base_dur.as_secs_f64() * fraction).max(SLIDE_MIN_REVERSAL_DURATION.as_secs_f64()),
-        );
-
-        self.slide.spec = spec;
-        self.slide.phase = if opening {
-            SlidePhase::Opening
-        } else {
-            SlidePhase::Closing
+        let state = ExtrudedSurfaceState {
+            visible,
+            extruded: extruded && end - start > 2,
+            output: self.last_output.clone(),
+            edge: self.anchor.edge,
+            start,
+            end,
         };
-        self.slide.start_progress = start_progress;
-        self.slide.target_progress = target_progress;
-        self.slide.started_at = Instant::now();
-        self.slide.duration = duration;
+        if self.last_extruded_state.as_ref() == Some(&state) {
+            return;
+        }
+        self.last_extruded_state = Some(state.clone());
 
-        let daemon_weak = self.self_weak.clone();
-        let tick_id = self.window.add_tick_callback(move |_, _| {
-            if let Some(daemon_ref) = daemon_weak.upgrade() {
-                if let Ok(mut state) = daemon_ref.try_borrow_mut() {
-                    return state.step_slide_animation();
-                }
+        if let Ok(json_line) = serde_json::to_string(&state) {
+            let path = self.paths.extruded_state_file_path();
+            if let Some(parent) = path.parent() {
+                let _ = fs::create_dir_all(parent);
             }
-            glib::ControlFlow::Break
-        });
-        self.slide.tick_id = Some(tick_id);
+            let tmp = path.with_extension("json.tmp");
+            if fs::write(&tmp, format!("{json_line}\n")).is_ok() {
+                let _ = fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600));
+                let _ = fs::rename(&tmp, &path);
+            }
+        }
+    }
 
-        let daemon_weak_wd = self.self_weak.clone();
-        self.slide.watchdog_source = Some(glib::timeout_add_local_once(
-            duration + SLIDE_WATCHDOG_SLACK,
-            move || {
-                if let Some(daemon_ref) = daemon_weak_wd.upgrade() {
-                    if let Ok(mut state) = daemon_ref.try_borrow_mut() {
-                        state.slide.watchdog_source = None;
-                        if matches!(state.slide.phase, SlidePhase::Opening | SlidePhase::Closing) {
-                            state.finish_slide();
-                        }
-                    }
-                }
-            },
-        ));
+    fn finish_hide(&mut self) {
+        self.extrude_anim.cancel();
+        self.publish_extruded_state(false);
+        self.window.hide();
+        self.backdrop.hide();
+        self.last_backdrop_input_shape = None;
+        self.schedule_post_hide_reset();
     }
 
     fn hide_immediately(&mut self) {
@@ -3625,12 +3508,13 @@ impl LauncherDaemon {
         self.close_popup_menus();
         self.visible = false;
         self.last_focus_auto_hide = None;
-        self.cancel_slide_animation();
         self.cancel_post_hide_reset();
         self.cancel_debounced_refresh();
-        self.slide.phase = SlidePhase::Hidden;
-        self.slide.progress = 0.0;
-        self.slide.last_applied_margin = None;
+        if layer_shell::is_supported() {
+            layer_shell::set_keyboard_mode(&self.window, KeyboardMode::None);
+        }
+        self.extrude_anim.cancel();
+        self.publish_extruded_state(false);
         self.window.hide();
         self.backdrop.hide();
         self.last_backdrop_input_shape = None;
@@ -3708,40 +3592,15 @@ impl LauncherDaemon {
 
         self.backdrop.show();
         self.update_backdrop_input_region(true);
-
-        if layer_supported {
-            let already_mapped = matches!(
-                self.slide.phase,
-                SlidePhase::Closing | SlidePhase::Opening | SlidePhase::Open
-            );
-            if !already_mapped {
-                let spec = self
-                    .anchor
-                    .slide_spec(self.config.width_px, self.config.height_px);
-                let edge = layer_shell::slide_direction_to_edge(spec.direction);
-                self.slide.spec = spec;
-                self.slide.progress = 0.0;
-                self.slide.last_applied_margin = None;
-                self.apply_slide_margin(edge, spec.initial_mapped_margin_px());
-                self.window.show();
-            }
-            self.window.present();
-            self.start_slide_animation(true);
-        } else {
-            self.slide.phase = SlidePhase::Open;
-            self.slide.progress = 1.0;
-            self.window.show();
-            self.window.present();
-        }
+        self.publish_extruded_state(true);
+        self.extrude_anim.open(ExtrudeSeam::from(self.anchor.edge));
+        self.window.show();
+        self.window.present();
 
         let open_power = mode.is_some_and(|m| m.eq_ignore_ascii_case("power"));
         if open_power {
             let daemon_weak = self.self_weak.clone();
-            let delay = if layer_supported {
-                SLIDE_OPEN_DURATION + Duration::from_millis(15)
-            } else {
-                Duration::from_millis(50)
-            };
+            let delay = Duration::from_millis(EXTRUDE_OPEN_MS + 15);
             glib::timeout_add_local_once(delay, move || {
                 if let Some(daemon_ref) = daemon_weak.upgrade() {
                     if let Ok(state) = daemon_ref.try_borrow() {
@@ -3781,18 +3640,26 @@ impl LauncherDaemon {
 
         self.backdrop.hide();
         self.last_backdrop_input_shape = None;
-        if layer_shell::is_supported()
-            && matches!(self.slide.phase, SlidePhase::Open | SlidePhase::Opening)
-        {
+        if layer_shell::is_supported() {
             layer_shell::set_keyboard_mode(&self.window, KeyboardMode::None);
-            self.start_slide_animation(false);
+        }
+
+        if self.window.is_visible() && self.window.is_mapped() {
+            let daemon_weak = self.self_weak.clone();
+            self.extrude_anim
+                .close(ExtrudeSeam::from(self.anchor.edge), move |opened| {
+                    if !opened {
+                        if let Some(daemon_ref) = daemon_weak.upgrade() {
+                            if let Ok(mut state) = daemon_ref.try_borrow_mut() {
+                                if !state.visible {
+                                    state.finish_hide();
+                                }
+                            }
+                        }
+                    }
+                });
         } else {
-            self.cancel_slide_animation();
-            self.slide.phase = SlidePhase::Hidden;
-            self.slide.progress = 0.0;
-            self.slide.last_applied_margin = None;
-            self.window.hide();
-            self.schedule_post_hide_reset();
+            self.finish_hide();
         }
     }
 

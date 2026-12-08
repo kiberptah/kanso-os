@@ -1,6 +1,7 @@
 /* Kanso OS — GTK4 Translucent Acrylic Overlay */
 @import url("../kanso/tokens.css");
 @import url("../kanso/typography.css");
+@import url("../kanso/extruded.css");
 
 window.background:not(.popup):not(.tooltip):not(.menu) {
     background-color: @kanso_bg;

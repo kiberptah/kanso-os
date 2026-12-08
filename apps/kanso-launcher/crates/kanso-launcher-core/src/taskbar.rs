@@ -101,6 +101,16 @@ impl Default for TaskbarHints {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExtrudedSurfaceState {
+    pub visible: bool,
+    pub extruded: bool,
+    pub output: Option<String>,
+    pub edge: TaskbarEdge,
+    pub start: i32,
+    pub end: i32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AnchorGeometry {
     pub edge: TaskbarEdge,
     pub layer: SurfaceLayer,
@@ -189,6 +199,24 @@ impl SurfaceRect {
 }
 
 impl AnchorGeometry {
+    pub fn is_extruded(&self) -> bool {
+        self.border_widths.contains(&0)
+    }
+
+    /// Computes the `(start, end)` span along the taskbar axis (in bar-local pixels)
+    /// where `sfwbar` opens its seamless border outline cutout for the extruded launcher.
+    pub fn bar_gap_span(&self, width_px: i32, height_px: i32) -> Option<(i32, i32)> {
+        if !self.is_extruded() || width_px <= 0 || height_px <= 0 {
+            return None;
+        }
+        let (start, span) = match self.edge {
+            TaskbarEdge::Bottom | TaskbarEdge::Top => (self.margin_left.max(0), width_px),
+            TaskbarEdge::Left | TaskbarEdge::Right => (self.margin_top.max(0), height_px),
+        };
+        let end = start + span;
+        (end - start > 2).then_some((start, end))
+    }
+
     /// Resolves the screen-edge slide trajectory for this launcher anchor geometry.
     pub fn slide_spec(&self, width_px: i32, height_px: i32) -> SlideSpec {
         match self.edge {
@@ -352,8 +380,12 @@ pub fn resolve_anchor_geometry(cfg: &LauncherConfig, hints: &TaskbarHints) -> An
 
     let bar_gap = cfg.edge_gap_px.max(0);
     let side_margin = cfg.screen_margin_px.max(hints.margin_px).max(0);
-    let r = cfg.corner_radius_px.max(0);
     let floating = bar_gap > 0 || side_margin > 0;
+    let r = if floating {
+        12
+    } else {
+        cfg.corner_radius_px.max(0)
+    };
 
     match edge {
         TaskbarEdge::Bottom => AnchorGeometry {
@@ -457,7 +489,7 @@ window { min-height: 69px; }
         assert!(!geo.anchor_top && !geo.anchor_right);
         assert_eq!(geo.margin_bottom, 0);
         assert_eq!(geo.margin_left, 0);
-        assert_eq!(geo.corner_radii, [0, 12, 0, 0]);
+        assert_eq!(geo.corner_radii, [0, 10, 0, 0]);
         assert_eq!(geo.border_widths, [1, 1, 0, 0]);
         assert_eq!(geo.bevel_side, BevelSide::Top);
         assert_eq!(geo.bevel_side.inset_offset_px(), (0, 2));
@@ -533,7 +565,7 @@ window { min-height: 69px; }
                 ..TaskbarHints::default()
             };
             let floating_geo = resolve_anchor_geometry(&cfg, &floating_hints);
-            assert_eq!(floating_geo.corner_radii, [r, r, r, r]);
+            assert_eq!(floating_geo.corner_radii, [12, 12, 12, 12]);
             assert_eq!(floating_geo.border_widths, [1, 1, 1, 1]);
             assert_eq!(floating_geo.bevel_side, expected_bevel);
             assert_eq!(floating_geo.bevel_side.inset_offset_px(), expected_offset);

@@ -38,8 +38,9 @@
 6. **Minimal Taskbar Indicator (`sfwbar`):**
    * Atomically publishes live state to `$XDG_RUNTIME_DIR/kanso-notifications-state.json` (plus NDJSON `watch` stream) with zero polling.
    * `sfwbar` displays a crisp minimal `@kanso_accent` dot on the bell icon when unread notifications exist, swaps to `notifications-disabled-symbolic` when DND or an inhibitor is active, shows live unread/DND counts in the tooltip, highlights the bell pill while the Center is open, and toggles DND on middle-click.
-7. **Unified Kanso Acrylic Design System:**
-   * Inherits `@kanso_*` Dark/Light tokens from `~/.config/kanso/tokens-dark.css` / `tokens-light.css` and dynamic `rem` typography from `~/.config/kanso/typography.css` with zero-restart live reload via `kanso-notifications reload` and inotify file monitors.
+7. **Unified Kanso Acrylic & Extruded Surface Design System:**
+   * Inherits `@kanso_*` Dark/Light tokens from `~/.config/kanso/tokens-dark.css` / `tokens-light.css`, dynamic `rem` typography from `~/.config/kanso/typography.css`, and system-wide `.kanso-extruded` / `.seam-*` / `.kanso-extruded-shell` styling from `~/.config/kanso/extruded.css` with zero-restart live reload via `kanso-notifications reload` and inotify file monitors.
+   * Publishes its live extruded span to `$XDG_RUNTIME_DIR/kanso-extruded-notifications.json` for `sfwbar`'s seamless taskbar border cutout and smoothly extrudes (`170ms` ease-out cubic) / retracts (`130ms`) perpendicular to the active taskbar seam.
 
 ---
 

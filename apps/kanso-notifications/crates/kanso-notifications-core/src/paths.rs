@@ -96,6 +96,10 @@ impl KansoNotificationPaths {
         self.kanso_dir().join("typography.css")
     }
 
+    pub fn extruded_css(&self) -> PathBuf {
+        self.kanso_dir().join("extruded.css")
+    }
+
     pub fn theme_state(&self) -> PathBuf {
         self.kanso_dir().join("theme-state")
     }
@@ -122,6 +126,10 @@ impl KansoNotificationPaths {
 
     pub fn state_file_path(&self) -> PathBuf {
         self.runtime_dir.join("kanso-notifications-state.json")
+    }
+
+    pub fn extruded_state_file_path(&self) -> PathBuf {
+        self.runtime_dir.join("kanso-extruded-notifications.json")
     }
 
     pub fn launcher_socket_path(&self) -> PathBuf {

@@ -1,3 +1,4 @@
+mod extrude;
 mod launch;
 mod layer_shell;
 mod pinned_ui;

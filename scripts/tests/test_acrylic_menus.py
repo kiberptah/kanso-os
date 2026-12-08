@@ -47,6 +47,9 @@ class AcrylicContextMenuTests(unittest.TestCase):
             "sfwbar-preview",
             "sfwbar-volume-osd",
             "kanso-volume",
+            "kanso-launcher",
+            "kanso-notifications",
+            "kanso-extruded-",
             "GL_CALL(glEnable(GL_BLEND));",
             "GL_CALL(glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA));",
         ):
@@ -81,23 +84,27 @@ class AcrylicContextMenuTests(unittest.TestCase):
             REPO_ROOT / "apps/kanso-window-menu/crates/kanso-window-menu-ui/src/style.rs"
         ).read_text(encoding="utf-8")
 
-        for css in (gtk3, gtk4, sfwbar, notifications, switcher, volume, window_menu):
+        for css in (gtk3, gtk4, sfwbar, notifications, switcher, window_menu):
             self.assertIn("border: 1px solid @kanso_outline;", css)
             self.assertIn("box-shadow: inset 0 2px 0 @kanso_top_bevel;", css)
+        # kanso-volume inherits extruded/floating chrome from extruded.css
+        self.assertIn("border-color: @kanso_outline;", volume)
+        self.assertIn("box-shadow: inset 0px 2px 0 @kanso_top_bevel;", volume)
 
         # Taskbar bar window itself keeps plain material without a top bevel
         win_block = sfwbar.split("window {", 1)[1].split("}", 1)[0]
         self.assertIn("background-color: @kanso_bg_bar;", win_block)
         self.assertNotIn("kanso_top_bevel", win_block)
 
-        # Taskbar calendar popup uses Acrylic glass + outline + top bevel
-        cal_block = sfwbar.split("grid#cal_popup_grid {", 1)[1].split("}", 1)[0]
+        # Taskbar calendar popup uses Acrylic glass + outline + top bevel when floating
+        cal_block = sfwbar.split("grid#cal_popup_grid:not(.kanso-extruded) {", 1)[1].split("}", 1)[0]
         self.assertIn("background-color: @kanso_bg_popover;", cal_block)
         self.assertIn("border: 1px solid @kanso_outline;", cal_block)
         self.assertIn("box-shadow: inset 0 2px 0 @kanso_top_bevel;", cal_block)
 
-        # Native notification center and floating toast cards both have Acrylic outline + top bevel
-        self.assertGreaterEqual(notifications.count("box-shadow: inset 0 2px 0 @kanso_top_bevel;"), 2)
+        # Native notification center and floating toast cards have Acrylic outline + top bevel
+        self.assertIn("box-shadow: inset 0px 2px 0 @kanso_top_bevel;", notifications)
+        self.assertIn("box-shadow: inset 0 2px 0 @kanso_top_bevel;", notifications)
 
         # Both horizontal and vertical switcher frames have Acrylic outline + top bevel
         self.assertGreaterEqual(switcher.count("box-shadow: inset 0 2px 0 @kanso_top_bevel;"), 2)
@@ -114,92 +121,57 @@ class AcrylicContextMenuTests(unittest.TestCase):
         self.assertIn('patch -Np1 -i "${srcdir}/docked-window-previews.patch"', pkgbuild)
         self.assertIn("'transparent-popup-shells.patch'", pkgbuild)
         self.assertIn('patch -Np1 -i "${srcdir}/transparent-popup-shells.patch"', pkgbuild)
+        self.assertIn("'extruded-surfaces.patch'", pkgbuild)
+        self.assertIn('patch -Np1 -i "${srcdir}/extruded-surfaces.patch"', pkgbuild)
 
-        transparent_patch = (
-            REPO_ROOT / "packages/sfwbar/transparent-popup-shells.patch"
+        extruded_patch = (
+            REPO_ROOT / "packages/sfwbar/extruded-surfaces.patch"
         ).read_text(encoding="utf-8")
         for symbol in (
-            "preview_win_draw_cb",
-            "popup_win_draw_cb",
-            "bartooltip_win_draw_cb",
-            "gtk_widget_set_app_paintable(preview_win, TRUE)",
-            "gtk_widget_set_app_paintable(win, TRUE)",
-            'css_set_class(preview_box, "bar-docked", docked)',
+            "kanso_extrude_apply_classes",
+            "kanso_extrude_anim_open",
+            "kanso_extrude_anim_close",
+            "kanso-extruded-shell",
+            "kanso-extruded",
+            "kanso-extruded-",
+            "extruded.css",
+            "bar_ext_extruded_clear_id",
+            "popup_update_bar_gap",
         ):
-            self.assertIn(symbol, transparent_patch)
+            self.assertIn(symbol, extruded_patch)
 
-        preview_patch = (
-            REPO_ROOT / "packages/sfwbar/docked-window-previews.patch"
+        extruded_css = (
+            REPO_ROOT / "configs/skel/.config/kanso/extruded.css"
         ).read_text(encoding="utf-8")
-        for symbol in (
-            "winpreview_set_docked_classes",
-            "winpreview_update_bar_gap",
-            "winpreview_clear_bar_gap",
-            "bar_set_outline_gap",
-            "bar_clear_outline_gap",
-            "(btn_w - pop_w) / 2",
-            "(btn_h - pop_h) / 2",
+        self.assertIn("window.kanso-extruded-shell,", extruded_css)
+        self.assertIn(".kanso-extruded {", extruded_css)
+        self.assertIn("background-color: @kanso_bg_bar;", extruded_css)
+        self.assertIn("border-color: @kanso_border;", extruded_css)
+        for seam, border_prop, radius, bevel in (
+            ("seam-bottom", "border-bottom-width: 0px;", "10px 10px 0px 0px", "inset 0px 2px 0 @kanso_top_bevel"),
+            ("seam-top", "border-top-width: 0px;", "0px 0px 10px 10px", "inset 0px -2px 0 @kanso_top_bevel"),
+            ("seam-left", "border-left-width: 0px;", "0px 10px 10px 0px", "inset -2px 0px 0 @kanso_top_bevel"),
+            ("seam-right", "border-right-width: 0px;", "10px 0px 0px 10px", "inset 2px 0px 0 @kanso_top_bevel"),
         ):
-            self.assertIn(symbol, preview_patch)
-
-        patch = (REPO_ROOT / "packages/sfwbar/docked-bar-menus.patch").read_text(encoding="utf-8")
-        for symbol in (
-            "bar_set_outline_gap",
-            "bar_clear_outline_gap",
-            "bar_dock_menu_bind",
-            "bar_dock_menu_clear",
-            "bar_dock_menu_compute_rect",
-            "bar_dock_menu_resolve_origin",
-            "gdk_window_get_position",
-            "bar_draw",
-            "kanso-outline-managed",
-            "bar-docked-popup",
-            "GDK_GRAVITY_SOUTH",
-            "GDK_GRAVITY_EAST",
-            "GDK_GRAVITY_WEST",
-            "GDK_GRAVITY_NORTH",
-        ):
-            self.assertIn(symbol, patch)
+            self.assertIn(
+                f".kanso-extruded.{seam} {{\n"
+                f"    {border_prop}\n"
+                f"    border-radius: {radius};\n"
+                f"    box-shadow: {bevel};\n"
+                f"}}",
+                extruded_css,
+            )
 
         sfwbar = (REPO_ROOT / "configs/skel/.config/sfwbar/sfwbar.config").read_text(
             encoding="utf-8"
         )
-        # Docked taskbar menus share bar background & border with zero margin
-        self.assertIn(
-            "menu.bar-docked,\nmenu#taskbar_menu.bar-docked {\n"
-            "  background-color: @kanso_bg_bar;\n"
-            "  border: 1px solid @kanso_border;\n"
-            "  margin: 0px;\n"
-            "  padding: 5px;\n"
-            "}",
-            sfwbar,
-        )
-        for edge, border_none, radius, bevel in (
-            ("edge-bottom", "border-bottom: none;", "10px 10px 0px 0px", "inset 0 2px 0 @kanso_top_bevel"),
-            ("edge-top", "border-top: none;", "0px 0px 10px 10px", "inset 0 -2px 0 @kanso_top_bevel"),
-            ("edge-left", "border-left: none;", "0px 10px 10px 0px", "inset -2px 0 0 @kanso_top_bevel"),
-            ("edge-right", "border-right: none;", "10px 0px 0px 10px", "inset 2px 0 0 @kanso_top_bevel"),
-        ):
-            self.assertIn(
-                f"menu.bar-docked.{edge},\nmenu#taskbar_menu.bar-docked.{edge} {{\n"
-                f"  {border_none}\n"
-                f"  border-radius: {radius};\n"
-                f"  box-shadow: {bevel};\n"
-                f"}}",
-                sfwbar,
-            )
-            self.assertIn(
-                f"box#taskbar_preview_box.bar-docked.{edge} {{\n"
-                f"  {border_none}\n"
-                f"  border-radius: {radius};\n"
-                f"  box-shadow: {bevel};\n"
-                f"}}",
-                sfwbar,
-            )
+        # No legacy taskbar-specific .bar-docked / .edge-* overrides remain in sfwbar.config
+        self.assertNotIn(".bar-docked", sfwbar)
+        self.assertNotIn("edge-bottom", sfwbar)
 
         # Floating submenus, preview menus, and system-wide GTK3 context menus stay unchanged
         self.assertIn(
-            "menu#taskbar_menu {\n"
+            "menu#taskbar_menu:not(.kanso-extruded) {\n"
             "  background-color: @kanso_bg_popover;\n"
             "  border: 1px solid @kanso_outline;\n"
             "  border-radius: 10px;\n"
@@ -207,6 +179,9 @@ class AcrylicContextMenuTests(unittest.TestCase):
             sfwbar,
         )
         gtk3 = (REPO_ROOT / "configs/skel/.config/gtk-3.0/gtk.css").read_text(encoding="utf-8")
+        gtk4 = (REPO_ROOT / "configs/skel/.config/gtk-4.0/gtk.css").read_text(encoding="utf-8")
+        self.assertIn('@import url("../kanso/extruded.css");', gtk3)
+        self.assertIn('@import url("../kanso/extruded.css");', gtk4)
         self.assertNotIn("bar-docked", gtk3)
         self.assertIn(
             "popover.background,\nmenu,\n.context-menu {\n"
@@ -223,14 +198,13 @@ class AcrylicContextMenuTests(unittest.TestCase):
             REPO_ROOT / "apps/kanso-launcher/crates/kanso-launcher-ui/src/style.rs"
         ).read_text(encoding="utf-8")
 
-        self.assertIn("popup_at_widget", win_rs)
         self.assertIn("popup_at_rect", win_rs)
         self.assertIn("popup_menu_open", win_rs)
         self.assertIn("menu.kanso-context-menu", style_rs)
         self.assertIn("border-color: @kanso_outline;", style_rs)
         self.assertIn("background-color: @kanso_bg_popover;", style_rs)
         self.assertIn("border: 1px solid @kanso_outline;", style_rs)
-        self.assertGreaterEqual(style_rs.count("box-shadow: inset 0 2px 0 @kanso_top_bevel;"), 2)
+        self.assertIn("box-shadow: inset 0 2px 0 @kanso_top_bevel;", style_rs)
 
     def test_kanso_launcher_dynamic_bevel_side_syncs_with_taskbar_edge(self) -> None:
         taskbar_rs = (
@@ -239,8 +213,8 @@ class AcrylicContextMenuTests(unittest.TestCase):
         win_rs = (
             REPO_ROOT / "apps/kanso-launcher/crates/kanso-launcher-ui/src/window.rs"
         ).read_text(encoding="utf-8")
-        style_rs = (
-            REPO_ROOT / "apps/kanso-launcher/crates/kanso-launcher-ui/src/style.rs"
+        extrude_rs = (
+            REPO_ROOT / "apps/kanso-launcher/crates/kanso-launcher-ui/src/extrude.rs"
         ).read_text(encoding="utf-8")
 
         self.assertIn("pub enum BevelSide", taskbar_rs)
@@ -248,11 +222,12 @@ class AcrylicContextMenuTests(unittest.TestCase):
         self.assertIn("bevel_side: BevelSide::Bottom", taskbar_rs)
         self.assertIn("bevel_side: BevelSide::Right", taskbar_rs)
         self.assertIn("bevel_side: BevelSide::Left", taskbar_rs)
+        self.assertIn("pub fn is_extruded(&self) -> bool", taskbar_rs)
         self.assertIn("kanso-launcher-bevel-overlay", win_rs)
-        self.assertIn("kanso-launcher-bevel-overlay", style_rs)
-        self.assertIn("bevel_side.inset_offset_px()", style_rs)
-        self.assertIn("box-shadow: inset {bevel_x}px {bevel_y}px 0 @kanso_top_bevel;", style_rs)
-        self.assertIn("new_anchor.bevel_side != self.anchor.bevel_side", win_rs)
+        self.assertIn("ExtrudeAnimator", win_rs)
+        self.assertIn("kanso-extruded-bevel", extrude_rs)
+        self.assertIn("bevel-overlay-host", extrude_rs)
+        self.assertIn("apply_extruded_classes", extrude_rs)
 
     def test_wayfire_blur_patch_has_opaque_region_fast_path(self) -> None:
         patch = (REPO_ROOT / "packages/wayfire/acrylic-kawase.patch").read_text(encoding="utf-8")
@@ -298,58 +273,43 @@ class AcrylicContextMenuTests(unittest.TestCase):
         self.assertIn('action[ScrollUp] = VolumeCtl("sink-volume-clamped +5")', audio_block)
         self.assertIn('action[ScrollDown] = VolumeCtl("sink-volume-clamped -5")', audio_block)
 
-        self.assertIn(
-            "box#volume_osd {\n"
-            "  background-color: @kanso_bg_bar;\n"
-            "  border: 1px solid @kanso_border;\n"
-            "  margin: 0px;\n"
-            "  padding: 0px;\n"
-            "}",
-            sfwbar,
-        )
-        for edge, border_none, radius, bevel in (
-            ("edge-bottom", "border-bottom: none;", "8px 8px 0px 0px", "inset 0 2px 0 @kanso_top_bevel"),
-            ("edge-top", "border-top: none;", "0px 0px 8px 8px", "inset 0 -2px 0 @kanso_top_bevel"),
-            ("edge-left", "border-left: none;", "0px 8px 8px 0px", "inset -2px 0 0 @kanso_top_bevel"),
-            ("edge-right", "border-right: none;", "8px 0px 0px 8px", "inset 2px 0 0 @kanso_top_bevel"),
+        extruded_css = (
+            REPO_ROOT / "configs/skel/.config/kanso/extruded.css"
+        ).read_text(encoding="utf-8")
+        self.assertIn("box#volume_osd {\n  padding: 0px;\n}", sfwbar)
+        for seam, radius in (
+            ("seam-bottom", "8px 8px 0px 0px"),
+            ("seam-top", "0px 0px 8px 8px"),
+            ("seam-left", "0px 8px 8px 0px"),
+            ("seam-right", "8px 0px 0px 8px"),
         ):
             self.assertIn(
-                f"box#volume_osd.{edge} {{\n"
-                f"  {border_none}\n"
-                f"  border-radius: {radius};\n"
-                f"  box-shadow: {bevel};\n"
-                f"}}",
-                sfwbar,
+                f".kanso-extruded.compact.{seam} {{\n    border-radius: {radius};\n}}",
+                extruded_css,
             )
 
     def test_volume_popup_protrudes_seamlessly_like_docked_tray_menus(self) -> None:
         pkgbuild = (REPO_ROOT / "packages/sfwbar/PKGBUILD").read_text(encoding="utf-8")
         self.assertIn("'docked-volume-popup.patch'", pkgbuild)
         self.assertIn('patch -Np1 -i "${srcdir}/docked-volume-popup.patch"', pkgbuild)
+        self.assertIn("'extruded-surfaces.patch'", pkgbuild)
 
-        patch = (REPO_ROOT / "packages/sfwbar/docked-volume-popup.patch").read_text(
-            encoding="utf-8"
-        )
-        for symbol in (
-            "bar_set_volume_popup_geometry",
-            "bar_clear_volume_popup_geometry",
-            "bar_apply_volume_outline_gap_for_bar",
-            "BAR_VOLUME_GAP_OWNER",
-            "wf_ws_sync_volume_popup_geometry",
-            "GTK_LAYER_SHELL_LAYER_TOP",
-        ):
-            self.assertIn(symbol, patch)
+        extrude_rs = (
+            REPO_ROOT / "apps/kanso-volume/crates/kanso-volume-ui/src/extrude.rs"
+        ).read_text(encoding="utf-8")
+        self.assertIn("ExtrudeAnimator", extrude_rs)
+        self.assertIn("apply_extruded_classes", extrude_rs)
 
         style_rs = (
             REPO_ROOT / "apps/kanso-volume/crates/kanso-volume-ui/src/style.rs"
         ).read_text(encoding="utf-8")
-        self.assertIn('("@kanso_bg_bar", "@kanso_border")', style_rs)
+        self.assertIn("load_extruded_css", style_rs)
         self.assertIn("background-color: transparent;\n    padding: 10px 12px 12px 12px;", style_rs)
 
         taskbar_rs = (
             REPO_ROOT / "apps/kanso-volume/crates/kanso-volume-core/src/taskbar.rs"
         ).read_text(encoding="utf-8")
-        self.assertIn("pub fn is_docked(&self) -> bool", taskbar_rs)
+        self.assertIn("pub fn is_extruded(&self) -> bool", taskbar_rs)
         self.assertIn("[10, 10, 0, 0]", taskbar_rs)
         self.assertIn("geo.anchor_bottom = true;", taskbar_rs)
         self.assertIn("geo.anchor_right = true;", taskbar_rs)
@@ -361,6 +321,8 @@ class AcrylicContextMenuTests(unittest.TestCase):
         )
         self.assertIn('!(app_id is "kanso-volume")', fade_line)
         self.assertIn('!(app_id is "sfwbar-volume-osd")', fade_line)
+        self.assertIn('!(app_id is "kanso-launcher")', fade_line)
+        self.assertIn('!(app_id is "kanso-notifications")', fade_line)
 
     def test_audio_widget_right_click_opens_protruding_context_menu(self) -> None:
         pkgbuild = (REPO_ROOT / "packages/sfwbar/PKGBUILD").read_text(encoding="utf-8")

@@ -1,0 +1,1690 @@
+diff --git a/config/cal.widget b/config/cal.widget
+index 003a5f6..2c3cebe 100644
+--- a/config/cal.widget
++++ b/config/cal.widget
+@@ -189,11 +189,7 @@ window#XCal {
+ }
+ 
+ grid#cal_popup_grid {
+-  border-radius: 10px;
+-  border: 1px solid @borders;
+-  margin: 5px;
+   padding: 10px;
+-  background-color: @theme_bg_color;
+   -GtkWidget-hexpand: true;
+   -GtkWidget-vexpand: false;
+   -GtkWidget-direction: bottom;
+diff --git a/meson.build b/meson.build
+index 6faa982..eada6e5 100644
+--- a/meson.build
++++ b/meson.build
+@@ -100,6 +100,7 @@ libsrc = [
+     'src/gui/chart.c',
+     'src/gui/css.c',
+     'src/gui/entry.c',
++    'src/gui/extrude.c',
+     'src/gui/filter.c',
+     'src/gui/flowgrid.c',
+     'src/gui/flowitem.c',
+diff --git a/src/gui/bar.c b/src/gui/bar.c
+index 6659bef..e86e4f7 100644
+--- a/src/gui/bar.c
++++ b/src/gui/bar.c
+@@ -21,6 +21,7 @@
+ #include "gui/barvolumeosd.h"
+ #include "gui/barworkspaces.h"
+ #include "gui/basewidget.h"
++#include "gui/extrude.h"
+ #include "gui/flowgrid.h"
+ #include "gui/flowitem.h"
+ #include "gui/monitor.h"
+@@ -71,14 +72,20 @@ static gboolean bar_volume_overlay_active;
+ static gboolean bar_volume_popup_geom_valid;
+ static gchar *bar_volume_popup_output;
+ static GdkRectangle bar_volume_popup_rect;
+-static gboolean bar_volume_state_active;
+-static gchar *bar_volume_state_output;
+-static gint bar_volume_state_edge = GTK_POS_BOTTOM;
+-static gint bar_volume_state_start;
+-static gint bar_volume_state_end;
+-static gint bar_volume_gap_owner_token;
+-#define BAR_VOLUME_GAP_OWNER ((GtkWidget *)&bar_volume_gap_owner_token)
+-static void bar_volume_reload_state ( void );
++typedef struct {
++  gboolean active;
++  gchar *output;
++  gint edge;
++  gint start;
++  gint end;
++  gint64 updated_us;
++} BarExternalExtrudedState;
++static GHashTable *bar_ext_extruded_states;
++static gint bar_ext_gap_owner_token;
++#define BAR_EXT_GAP_OWNER ((GtkWidget *)&bar_ext_gap_owner_token)
++static void bar_ext_extruded_reload_file ( const gchar *basename );
++static void bar_ext_extruded_scan_dir ( void );
++static void bar_ext_extruded_clear_id ( const gchar *basename );
+ static GFileMonitor *bar_notif_state_monitor;
+ static gint bar_notif_unread_count;
+ static gboolean bar_notif_dnd;
+@@ -400,6 +407,9 @@ static void bar_dock_menu_popped_up_cb ( GtkMenu *menu,
+   ref->origin_y = y;
+   ref->popped_up_seen = TRUE;
+   bar_dock_menu_apply_gap(ref, x, y, w, h, includes_margin);
++  if(ref->toplevel && ref->bar && IS_BAR(ref->bar))
++    kanso_extrude_anim_open(ref->toplevel,
++        kanso_extrude_seam_from_pos(bar_get_edge(ref->bar)), NULL, NULL);
+ }
+ 
+ static gboolean bar_dock_menu_toplevel_cfg_cb ( GtkWidget *toplevel,
+@@ -451,6 +461,8 @@ static void bar_dock_menu_clear_gap_cb ( GtkWidget *menu, gpointer data )
+     return;
+ 
+   ref->popped_up_seen = FALSE;
++  if(ref->toplevel)
++    kanso_extrude_anim_cancel(ref->toplevel);
+   if(ref->bar && IS_BAR(ref->bar))
+     bar_clear_outline_gap(ref->bar, ref->menu);
+ }
+@@ -501,42 +513,14 @@ static void bar_dock_menu_ref_free ( gpointer data )
+ static void bar_dock_menu_set_edge_classes ( GtkWidget *menu, gint edge,
+     gboolean docked )
+ {
+-  static const gchar *const edge_classes[] = {
+-    "edge-bottom", "edge-top", "edge-left", "edge-right"
+-  };
+   GtkWidget *toplevel;
+-  const gchar *target = NULL;
+-  gsize i;
+ 
+   if(!menu || !GTK_IS_WIDGET(menu))
+     return;
+ 
+-  if(docked)
+-  {
+-    switch(edge)
+-    {
+-      case GTK_POS_TOP:
+-        target = "edge-top";
+-        break;
+-      case GTK_POS_LEFT:
+-        target = "edge-left";
+-        break;
+-      case GTK_POS_RIGHT:
+-        target = "edge-right";
+-        break;
+-      default:
+-        target = "edge-bottom";
+-        break;
+-    }
+-  }
+-
+-  css_set_class(menu, "bar-docked", docked);
+-  for(i = 0; i < G_N_ELEMENTS(edge_classes); i++)
+-    css_set_class(menu, (gchar *)edge_classes[i],
+-        docked && g_strcmp0(edge_classes[i], target) == 0);
+-
+-  if( (toplevel = gtk_widget_get_ancestor(menu, GTK_TYPE_WINDOW)) )
+-    css_set_class(toplevel, "bar-docked-popup", docked);
++  toplevel = gtk_widget_get_ancestor(menu, GTK_TYPE_WINDOW);
++  kanso_extrude_apply_classes(menu, toplevel,
++      kanso_extrude_seam_from_pos(edge), docked, FALSE, FALSE);
+ }
+ 
+ void bar_dock_menu_clear ( GtkWidget *menu )
+@@ -575,6 +559,7 @@ void bar_dock_menu_bind ( GtkWidget *self, GtkWidget *menu )
+   g_object_add_weak_pointer(G_OBJECT(menu), (gpointer *)&ref->menu);
+   if(ref->toplevel)
+   {
++    kanso_extrude_anim_attach(ref->toplevel);
+     g_object_add_weak_pointer(G_OBJECT(ref->toplevel),
+         (gpointer *)&ref->toplevel);
+     ref->toplevel_cfg_hid = g_signal_connect_after(G_OBJECT(ref->toplevel),
+@@ -1063,13 +1048,22 @@ static void bar_notif_reload_state ( void )
+   bar_notif_sync_all_bars();
+ }
+ 
++static gboolean bar_is_extruded_state_filename ( const gchar *base )
++{
++  if(!base)
++    return FALSE;
++  if(g_strcmp0(base, "kanso-volume-state.json") == 0)
++    return TRUE;
++  return g_str_has_prefix(base, "kanso-extruded-") &&
++      g_str_has_suffix(base, ".json");
++}
++
+ static void bar_notif_state_dir_changed_cb ( GFileMonitor *mon, GFile *file,
+     GFile *other_file, GFileMonitorEvent ev, gpointer data )
+ {
+   gchar *base = NULL;
+   gchar *other_base = NULL;
+   gboolean match_notif = FALSE;
+-  gboolean match_volume = FALSE;
+ 
+   (void)mon;
+   (void)ev;
+@@ -1080,24 +1074,23 @@ static void bar_notif_state_dir_changed_cb ( GFileMonitor *mon, GFile *file,
+     base = g_file_get_basename(file);
+     if(base && g_strcmp0(base, "kanso-notifications-state.json") == 0)
+       match_notif = TRUE;
+-    if(base && g_strcmp0(base, "kanso-volume-state.json") == 0)
+-      match_volume = TRUE;
++    if(bar_is_extruded_state_filename(base))
++      bar_ext_extruded_reload_file(base);
+   }
+   if(other_file)
+   {
+     other_base = g_file_get_basename(other_file);
+     if(other_base && g_strcmp0(other_base, "kanso-notifications-state.json") == 0)
+       match_notif = TRUE;
+-    if(other_base && g_strcmp0(other_base, "kanso-volume-state.json") == 0)
+-      match_volume = TRUE;
++    if(bar_is_extruded_state_filename(other_base) &&
++        g_strcmp0(other_base, base) != 0)
++      bar_ext_extruded_reload_file(other_base);
+   }
+   g_free(base);
+   g_free(other_base);
+ 
+   if(match_notif)
+     bar_notif_reload_state();
+-  if(match_volume)
+-    bar_volume_reload_state();
+ }
+ 
+ static void bar_notif_ensure_monitor ( void )
+@@ -1122,7 +1115,7 @@ static void bar_notif_ensure_monitor ( void )
+         G_CALLBACK(bar_notif_state_dir_changed_cb), NULL);
+ 
+   bar_notif_reload_state();
+-  bar_volume_reload_state();
++  bar_ext_extruded_scan_dir();
+ }
+ 
+ static gboolean bar_is_audio_btn ( GtkWidget *w )
+@@ -1218,9 +1211,8 @@ static void bar_apply_effective_layer ( GtkWidget *self )
+ 
+   g_return_if_fail(IS_BAR(self));
+   priv = bar_get_instance_private(BAR(self));
+-  if(bar_launcher_overlay_active || bar_notifications_active)
+-    target = GTK_LAYER_SHELL_LAYER_OVERLAY;
+-  else if(bar_volume_overlay_active &&
++  if((bar_launcher_overlay_active || bar_notifications_active ||
++        bar_volume_overlay_active) &&
+       priv->layer < GTK_LAYER_SHELL_LAYER_TOP)
+     target = GTK_LAYER_SHELL_LAYER_TOP;
+   else
+@@ -1245,6 +1237,8 @@ void bar_set_launcher_overlay ( gboolean active )
+   if(bar_launcher_overlay_active == active)
+     return;
+   bar_launcher_overlay_active = active;
++  if(!active)
++    bar_ext_extruded_clear_id("kanso-extruded-launcher.json");
+ 
+   if(!bar_list)
+     return;
+@@ -1280,6 +1274,8 @@ void bar_set_notifications_active ( gboolean active )
+   if(bar_notifications_active == active)
+     return;
+   bar_notifications_active = active;
++  if(!active)
++    bar_ext_extruded_clear_id("kanso-extruded-notifications.json");
+ 
+   if(!bar_list)
+     return;
+@@ -1337,6 +1333,48 @@ void bar_set_audio_open ( gboolean active )
+   }
+ }
+ 
++static void bar_ext_extruded_state_free ( gpointer data )
++{
++  BarExternalExtrudedState *st = data;
++
++  if(!st)
++    return;
++  g_free(st->output);
++  g_free(st);
++}
++
++static BarExternalExtrudedState *bar_find_active_extruded_for_bar (
++    GtkWidget *self )
++{
++  GHashTableIter iter;
++  gpointer key, val;
++  BarExternalExtrudedState *best = NULL;
++  const gchar *bar_out;
++  gint edge;
++
++  if(!bar_ext_extruded_states || !self || !IS_BAR(self))
++    return NULL;
++
++  bar_out = bar_get_output(self);
++  edge = bar_get_edge(self);
++
++  g_hash_table_iter_init(&iter, bar_ext_extruded_states);
++  while(g_hash_table_iter_next(&iter, &key, &val))
++  {
++    BarExternalExtrudedState *st = val;
++    if(!st || !st->active)
++      continue;
++    if(st->edge != edge)
++      continue;
++    if(st->output && *st->output && bar_out && *bar_out &&
++        g_strcmp0(bar_out, st->output) != 0)
++      continue;
++    if(!best || st->updated_us >= best->updated_us)
++      best = st;
++  }
++  return best;
++}
++
+ static void bar_apply_volume_outline_gap_for_bar ( GtkWidget *self )
+ {
+   GdkDisplay *disp;
+@@ -1344,6 +1382,7 @@ static void bar_apply_volume_outline_gap_for_bar ( GtkWidget *self )
+   GdkWindow *bar_gdk;
+   GdkRectangle mon_geo = { 0, 0, 1920, 1080 };
+   const gchar *bar_out;
++  BarExternalExtrudedState *ext_st;
+   gint bar_w, bar_h, bar_x = 0, bar_y = 0, edge;
+   gint bar_m_top = 0, bar_m_bot = 0, bar_m_left = 0, bar_m_right = 0;
+   gboolean a_left = FALSE, a_right = FALSE, a_top = FALSE, a_bot = FALSE;
+@@ -1354,36 +1393,21 @@ static void bar_apply_volume_outline_gap_for_bar ( GtkWidget *self )
+   if(!self || !IS_BAR(self))
+     return;
+ 
+-  if(bar_volume_state_active)
++  if( (ext_st = bar_find_active_extruded_for_bar(self)) )
+   {
+-    bar_out = bar_get_output(self);
+-    if(bar_volume_state_output && *bar_volume_state_output &&
+-        bar_out && *bar_out &&
+-        g_strcmp0(bar_out, bar_volume_state_output) != 0)
+-    {
+-      bar_clear_outline_gap(self, BAR_VOLUME_GAP_OWNER);
+-      return;
+-    }
+-
+     edge = bar_get_edge(self);
+-    if(edge != bar_volume_state_edge)
+-    {
+-      bar_clear_outline_gap(self, BAR_VOLUME_GAP_OWNER);
+-      return;
+-    }
+-
+     bar_gdk = gtk_widget_get_window(self);
+     bar_w = bar_gdk ? MAX(1, gdk_window_get_width(bar_gdk)) :
+         MAX(1, gtk_widget_get_allocated_width(self));
+     bar_h = bar_gdk ? MAX(1, gdk_window_get_height(bar_gdk)) :
+         MAX(1, gtk_widget_get_allocated_height(self));
+     axis_len = (edge == GTK_POS_LEFT || edge == GTK_POS_RIGHT) ? bar_h : bar_w;
+-    start = CLAMP(bar_volume_state_start, 0, axis_len);
+-    end = CLAMP(bar_volume_state_end, 0, axis_len);
++    start = CLAMP(ext_st->start, 0, axis_len);
++    end = CLAMP(ext_st->end, 0, axis_len);
+     if(end > 2 && start < axis_len - 2 && end - start > 2)
+-      bar_set_outline_gap(self, BAR_VOLUME_GAP_OWNER, start, end);
++      bar_set_outline_gap(self, BAR_EXT_GAP_OWNER, start, end);
+     else
+-      bar_clear_outline_gap(self, BAR_VOLUME_GAP_OWNER);
++      bar_clear_outline_gap(self, BAR_EXT_GAP_OWNER);
+     return;
+   }
+ 
+@@ -1391,7 +1415,7 @@ static void bar_apply_volume_outline_gap_for_bar ( GtkWidget *self )
+       bar_volume_popup_rect.width <= 0 ||
+       bar_volume_popup_rect.height <= 0)
+   {
+-    bar_clear_outline_gap(self, BAR_VOLUME_GAP_OWNER);
++    bar_clear_outline_gap(self, BAR_EXT_GAP_OWNER);
+     return;
+   }
+ 
+@@ -1400,7 +1424,7 @@ static void bar_apply_volume_outline_gap_for_bar ( GtkWidget *self )
+       bar_out && *bar_out &&
+       g_strcmp0(bar_out, bar_volume_popup_output) != 0)
+   {
+-    bar_clear_outline_gap(self, BAR_VOLUME_GAP_OWNER);
++    bar_clear_outline_gap(self, BAR_EXT_GAP_OWNER);
+     return;
+   }
+ 
+@@ -1494,9 +1518,9 @@ static void bar_apply_volume_outline_gap_for_bar ( GtkWidget *self )
+   }
+ 
+   if(flush && end > 2 && start < axis_len - 2 && end - start > 2)
+-    bar_set_outline_gap(self, BAR_VOLUME_GAP_OWNER, start, end);
++    bar_set_outline_gap(self, BAR_EXT_GAP_OWNER, start, end);
+   else
+-    bar_clear_outline_gap(self, BAR_VOLUME_GAP_OWNER);
++    bar_clear_outline_gap(self, BAR_EXT_GAP_OWNER);
+ }
+ 
+ static void bar_sync_volume_outline_gaps ( void )
+@@ -1552,20 +1576,36 @@ void bar_set_volume_popup_geometry ( const gchar *output_name,
+   bar_sync_volume_outline_gaps();
+ }
+ 
+-static void bar_volume_reload_state ( void )
++static void bar_ext_extruded_clear_id ( const gchar *basename )
++{
++  if(!bar_ext_extruded_states || !basename)
++    return;
++  if(g_hash_table_remove(bar_ext_extruded_states, basename))
++    bar_sync_volume_outline_gaps();
++}
++
++static void bar_ext_extruded_reload_file ( const gchar *basename )
+ {
+   const gchar *runtime_dir;
+   gchar *path, *contents = NULL;
+   struct json_object *root = NULL, *obj = NULL;
+-  gboolean visible = FALSE, docked = FALSE, active = FALSE;
++  gboolean visible = FALSE, extruded = FALSE, active = FALSE;
+   const gchar *out_str = NULL, *edge_str = NULL;
+   gint edge = GTK_POS_BOTTOM, start = 0, end = 0;
++  BarExternalExtrudedState *prev;
++
++  if(!basename || !*basename)
++    return;
+ 
+   runtime_dir = g_get_user_runtime_dir();
+   if(!runtime_dir || !*runtime_dir)
+     return;
+ 
+-  path = g_build_filename(runtime_dir, "kanso-volume-state.json", NULL);
++  if(!bar_ext_extruded_states)
++    bar_ext_extruded_states = g_hash_table_new_full(g_str_hash, g_str_equal,
++        g_free, bar_ext_extruded_state_free);
++
++  path = g_build_filename(runtime_dir, basename, NULL);
+   if(g_file_get_contents(path, &contents, NULL, NULL) && contents)
+   {
+     root = json_tokener_parse(contents);
+@@ -1573,8 +1613,10 @@ static void bar_volume_reload_state ( void )
+     {
+       if(json_object_object_get_ex(root, "visible", &obj) && obj)
+         visible = json_object_get_boolean(obj);
+-      if(json_object_object_get_ex(root, "docked", &obj) && obj)
+-        docked = json_object_get_boolean(obj);
++      if(json_object_object_get_ex(root, "extruded", &obj) && obj)
++        extruded = json_object_get_boolean(obj);
++      else if(json_object_object_get_ex(root, "docked", &obj) && obj)
++        extruded = json_object_get_boolean(obj);
+       if(json_object_object_get_ex(root, "output", &obj) && obj &&
+           json_object_is_type(obj, json_type_string))
+         out_str = json_object_get_string(obj);
+@@ -1597,23 +1639,38 @@ static void bar_volume_reload_state ( void )
+         else
+           edge = GTK_POS_BOTTOM;
+       }
+-      active = (visible && docked && end - start > 2);
++      active = (visible && extruded && end - start > 2);
+     }
+   }
+ 
+-  if(bar_volume_state_active != active ||
+-      g_strcmp0(bar_volume_state_output, out_str) != 0 ||
+-      bar_volume_state_edge != edge ||
+-      bar_volume_state_start != start ||
+-      bar_volume_state_end != end)
++  prev = g_hash_table_lookup(bar_ext_extruded_states, basename);
++  if(!active)
+   {
+-    bar_volume_state_active = active;
+-    g_free(bar_volume_state_output);
+-    bar_volume_state_output = active && out_str ? g_strdup(out_str) : NULL;
+-    bar_volume_state_edge = edge;
+-    bar_volume_state_start = active ? start : 0;
+-    bar_volume_state_end = active ? end : 0;
+-    bar_sync_volume_outline_gaps();
++    if(prev)
++    {
++      g_hash_table_remove(bar_ext_extruded_states, basename);
++      bar_sync_volume_outline_gaps();
++    }
++  }
++  else
++  {
++    gboolean changed = (!prev || !prev->active ||
++        g_strcmp0(prev->output, out_str) != 0 ||
++        prev->edge != edge ||
++        prev->start != start ||
++        prev->end != end);
++    if(changed)
++    {
++      BarExternalExtrudedState *st = g_new0(BarExternalExtrudedState, 1);
++      st->active = TRUE;
++      st->output = out_str ? g_strdup(out_str) : NULL;
++      st->edge = edge;
++      st->start = start;
++      st->end = end;
++      st->updated_us = g_get_monotonic_time();
++      g_hash_table_replace(bar_ext_extruded_states, g_strdup(basename), st);
++      bar_sync_volume_outline_gaps();
++    }
+   }
+ 
+   if(root)
+@@ -1622,11 +1679,29 @@ static void bar_volume_reload_state ( void )
+   g_free(path);
+ }
+ 
+-void bar_clear_volume_popup_geometry ( void )
++static void bar_ext_extruded_scan_dir ( void )
+ {
+-  if(!bar_volume_popup_geom_valid && !bar_volume_popup_output &&
+-      !bar_volume_state_active && !bar_volume_state_output)
++  const gchar *runtime_dir = g_get_user_runtime_dir();
++  GDir *dir;
++  const gchar *name;
++
++  if(!runtime_dir || !*runtime_dir)
++    return;
++  dir = g_dir_open(runtime_dir, 0, NULL);
++  if(!dir)
+     return;
++  while( (name = g_dir_read_name(dir)) )
++  {
++    if(bar_is_extruded_state_filename(name))
++      bar_ext_extruded_reload_file(name);
++  }
++  g_dir_close(dir);
++}
++
++void bar_clear_volume_popup_geometry ( void )
++{
++  gboolean had_state = (bar_volume_popup_geom_valid ||
++      bar_volume_popup_output != NULL);
+ 
+   bar_volume_popup_geom_valid = FALSE;
+   g_clear_pointer(&bar_volume_popup_output, g_free);
+@@ -1634,11 +1709,10 @@ void bar_clear_volume_popup_geometry ( void )
+   bar_volume_popup_rect.y = 0;
+   bar_volume_popup_rect.width = 0;
+   bar_volume_popup_rect.height = 0;
+-  bar_volume_state_active = FALSE;
+-  g_clear_pointer(&bar_volume_state_output, g_free);
+-  bar_volume_state_start = 0;
+-  bar_volume_state_end = 0;
+-  bar_sync_volume_outline_gaps();
++  bar_ext_extruded_clear_id("kanso-extruded-volume.json");
++  bar_ext_extruded_clear_id("kanso-volume-state.json");
++  if(had_state)
++    bar_sync_volume_outline_gaps();
+ }
+ 
+ void bar_set_volume_overlay ( gboolean active )
+@@ -3383,7 +3457,7 @@ static void bar_map ( GtkWidget *self )
+   bar_bump_geometry_gen(self);
+   bar_notif_ensure_monitor();
+   bar_sync_widget_active_states(self);
+-  if(bar_volume_state_active || bar_volume_popup_geom_valid)
++  if(bar_find_active_extruded_for_bar(self) || bar_volume_popup_geom_valid)
+     bar_apply_volume_outline_gap_for_bar(self);
+ }
+ 
+diff --git a/src/gui/barvolumeosd.c b/src/gui/barvolumeosd.c
+index c4fa4ba..e26928a 100644
+--- a/src/gui/barvolumeosd.c
++++ b/src/gui/barvolumeosd.c
+@@ -15,6 +15,7 @@
+ #include "gui/barvolumeosd.h"
+ #include "gui/basewidget.h"
+ #include "gui/css.h"
++#include "gui/extrude.h"
+ 
+ #define BARVOLUMEOSD_HIDE_DELAY_MS 1200
+ 
+@@ -137,6 +138,8 @@ static void bar_volume_osd_clear_anchor_signals ( void )
+ void bar_volume_osd_hide ( void )
+ {
+   bar_volume_osd_cancel_timer();
++  if(osd_win)
++    kanso_extrude_anim_cancel(osd_win);
+   bar_volume_osd_clear_anchor_signals();
+   last_osd_w = 0;
+   last_osd_h = 0;
+@@ -162,11 +165,24 @@ GtkWidget *bar_volume_osd_get_window ( void )
+   return osd_win;
+ }
+ 
++static void bar_volume_osd_close_done_cb ( GtkWidget *win, gboolean opened,
++    gpointer data )
++{
++  (void)win;
++  (void)data;
++  if(!opened)
++    bar_volume_osd_hide();
++}
++
+ static gboolean bar_volume_osd_hide_timer_cb ( gpointer data )
+ {
+   (void)data;
+   hide_timer = 0;
+-  bar_volume_osd_hide();
++  if(osd_win && gtk_widget_get_visible(osd_win) && last_edge >= 0)
++    kanso_extrude_anim_close(osd_win, kanso_extrude_seam_from_pos(last_edge),
++        bar_volume_osd_close_done_cb, NULL);
++  else
++    bar_volume_osd_hide();
+   return G_SOURCE_REMOVE;
+ }
+ 
+@@ -339,6 +355,7 @@ static void bar_volume_osd_ensure_window ( void )
+       G_CALLBACK(bar_volume_osd_label_draw_cb), NULL);
+   g_signal_connect(osd_win, "draw",
+       G_CALLBACK(bar_volume_osd_win_draw_cb), NULL);
++  kanso_extrude_anim_attach(osd_win);
+   g_signal_connect(osd_win, "realize",
+       G_CALLBACK(bar_volume_osd_win_realize_cb), NULL);
+   g_signal_connect(osd_win, "map",
+@@ -355,34 +372,8 @@ static void bar_volume_osd_ensure_window ( void )
+ 
+ static void bar_volume_osd_set_edge_classes ( gint edge )
+ {
+-  static const gchar *const edge_classes[] = {
+-    "edge-bottom", "edge-top", "edge-left", "edge-right"
+-  };
+-  const gchar *target;
+-  gsize i;
+-
+-  if(!osd_box)
+-    return;
+-
+-  switch(edge)
+-  {
+-    case GTK_POS_TOP:
+-      target = "edge-top";
+-      break;
+-    case GTK_POS_LEFT:
+-      target = "edge-left";
+-      break;
+-    case GTK_POS_RIGHT:
+-      target = "edge-right";
+-      break;
+-    default:
+-      target = "edge-bottom";
+-      break;
+-  }
+-
+-  for(i = 0; i < G_N_ELEMENTS(edge_classes); i++)
+-    css_set_class(osd_box, (gchar *)edge_classes[i],
+-        g_strcmp0(edge_classes[i], target) == 0);
++  kanso_extrude_apply_classes(osd_box, osd_win,
++      kanso_extrude_seam_from_pos(edge), TRUE, TRUE, FALSE);
+ }
+ 
+ static void bar_volume_osd_fit_font ( gint box_w, gint box_h, gint edge )
+@@ -778,15 +769,23 @@ void bar_volume_osd_show ( GtkWidget *anchor )
+   if(!same_target)
+   {
+     if(gtk_widget_get_visible(osd_win))
++    {
++      kanso_extrude_anim_cancel(osd_win);
+       gtk_widget_hide(osd_win);
++    }
+     bar_volume_osd_attach_anchor(anchor, bar_win);
+     gtk_window_resize(GTK_WINDOW(osd_win), 1, 1);
+     bar_volume_osd_position_layer(anchor, bar_win, FALSE);
++    kanso_extrude_anim_open(osd_win,
++        kanso_extrude_seam_from_pos(bar_get_edge(bar_win)), NULL, NULL);
+     gtk_widget_show(osd_win);
+     bar_volume_osd_apply_input_passthrough(osd_win);
+   }
+   else
+   {
++    if(kanso_extrude_anim_is_closing(osd_win))
++      kanso_extrude_anim_open(osd_win,
++          kanso_extrude_seam_from_pos(bar_get_edge(bar_win)), NULL, NULL);
+     bar_volume_osd_position_layer(anchor, bar_win, TRUE);
+   }
+ 
+diff --git a/src/gui/css.c b/src/gui/css.c
+index 210a5ea..a096058 100644
+--- a/src/gui/css.c
++++ b/src/gui/css.c
+@@ -13,6 +13,90 @@
+ #include "util/string.h"
+ 
+ static void (*css_style_updated_original)(GtkWidget *);
++static GtkCssProvider *kanso_extruded_provider;
++static GFileMonitor *kanso_extruded_monitor;
++
++static void css_reload_extruded_stylesheet ( void )
++{
++  GdkScreen *screen;
++  const gchar *cfg_dir;
++  gchar *user_path = NULL;
++  gchar *contents = NULL;
++
++  screen = gdk_screen_get_default();
++  if(!screen)
++    return;
++
++  cfg_dir = g_get_user_config_dir();
++  if(cfg_dir && *cfg_dir)
++  {
++    user_path = g_build_filename(cfg_dir, "kanso", "extruded.css", NULL);
++    if(!g_file_get_contents(user_path, &contents, NULL, NULL))
++      g_clear_pointer(&contents, g_free);
++    g_free(user_path);
++  }
++  if(!contents)
++  {
++    if(!g_file_get_contents("/etc/skel/.config/kanso/extruded.css",
++          &contents, NULL, NULL))
++      g_clear_pointer(&contents, g_free);
++  }
++  if(!contents)
++    return;
++
++  if(!kanso_extruded_provider)
++  {
++    kanso_extruded_provider = gtk_css_provider_new();
++    gtk_style_context_add_provider_for_screen(screen,
++        GTK_STYLE_PROVIDER(kanso_extruded_provider),
++        GTK_STYLE_PROVIDER_PRIORITY_USER + 1);
++  }
++  gtk_css_provider_load_from_data(kanso_extruded_provider,
++      contents, -1, NULL);
++  g_free(contents);
++}
++
++static void css_extruded_dir_changed_cb ( GFileMonitor *mon, GFile *file,
++    GFile *other_file, GFileMonitorEvent ev, gpointer data )
++{
++  gchar *base = file ? g_file_get_basename(file) : NULL;
++  gchar *other = other_file ? g_file_get_basename(other_file) : NULL;
++  gboolean match = (base && g_strcmp0(base, "extruded.css") == 0) ||
++      (other && g_strcmp0(other, "extruded.css") == 0);
++
++  (void)mon;
++  (void)ev;
++  (void)data;
++  g_free(base);
++  g_free(other);
++
++  if(match)
++    css_reload_extruded_stylesheet();
++}
++
++static void css_init_extruded_stylesheet ( void )
++{
++  const gchar *cfg_dir;
++  gchar *kanso_dir;
++  GFile *dir;
++
++  css_reload_extruded_stylesheet();
++
++  if(kanso_extruded_monitor)
++    return;
++  cfg_dir = g_get_user_config_dir();
++  if(!cfg_dir || !*cfg_dir)
++    return;
++  kanso_dir = g_build_filename(cfg_dir, "kanso", NULL);
++  dir = g_file_new_for_path(kanso_dir);
++  kanso_extruded_monitor = g_file_monitor_directory(dir,
++      G_FILE_MONITOR_WATCH_MOVES, NULL, NULL);
++  if(kanso_extruded_monitor)
++    g_signal_connect(kanso_extruded_monitor, "changed",
++        G_CALLBACK(css_extruded_dir_changed_cb), NULL);
++  g_object_unref(dir);
++  g_free(kanso_dir);
++}
+ 
+ void css_provider_add ( gchar *css )
+ {
+@@ -263,19 +347,20 @@ void css_init ( gchar *cssname )
+     "menu#taskbar_menu menuitem label { -GtkWidget-align: 0.0; -GtkWidget-halign: fill; -GtkWidget-hexpand: true; }"\
+     "menu#taskbar_menu #taskbar_menu_icon, menu#taskbar_menu #taskbar_menu_action_icon { -GtkWidget-valign: center; }"\
+     "menu#taskbar_menu menuitem arrow { min-width: 12px; min-height: 12px; margin-left: 8px; }"\
+-    "window.bar-docked-popup, window.bar-docked-popup decoration { background-color: transparent; background-image: none; border: none; box-shadow: none; margin: 0px; padding: 0px; min-width: 0px; min-height: 0px; }"\
+-    "menu.bar-docked, menu#taskbar_menu.bar-docked { margin: 0px; }"\
++    "window.kanso-extruded-shell, window.kanso-extruded-shell decoration { background-color: transparent; background-image: none; border: none; box-shadow: none; margin: 0px; padding: 0px; min-width: 0px; min-height: 0px; }"\
++    "menu.kanso-extruded, menu#taskbar_menu.kanso-extruded { margin: 0px; }"\
+     "window#bar_drop_preview { background-color: transparent; border: none; }"\
+     "box#bar_drop_preview { background-color: rgba(120, 170, 255, 0.24); border: 2px solid rgba(120, 170, 255, 0.9); border-radius: 8px; }"\
+     "window#bar_tooltip { background-color: transparent; border: none; box-shadow: none; }"\
+     "box#bar_tooltip { background-color: rgba(32, 32, 32, 0.94); border: 1px solid rgba(255, 255, 255, 0.14); border-radius: 8px; padding: 5px 9px; }"\
+     "label#bar_tooltip { color: #f2f2f2; font-size: 12px; }"\
+     "window#volume_osd { background-color: transparent; border: none; box-shadow: none; }"\
+-    "box#volume_osd { background-color: rgba(22, 22, 22, 0.90); border: 1px solid rgba(255, 255, 255, 0.11); padding: 0px; }"\
++    "box#volume_osd { padding: 0px; }"\
+     "label#volume_osd { color: #f2f2f2; font-weight: 600; }";
+   css_provider_add(css_str);
+ 
+   css_file_load(cssname);
++  css_init_extruded_stylesheet();
+ }
+ 
+ GtkCssProvider *css_widget_apply ( GtkWidget *widget, gchar *css )
+diff --git a/src/gui/extrude.c b/src/gui/extrude.c
+new file mode 100644
+index 0000000..366cbb0
+--- /dev/null
++++ b/src/gui/extrude.c
+@@ -0,0 +1,422 @@
++/* This entire file is licensed under GNU General Public License v3.0
++ *
++ * Kanso OS — Shared Extruded Surface class helper and VSync Cairo
++ * extrusion/retraction animator for sfwbar popups, menus, previews, and OSDs.
++ */
++
++#include <math.h>
++#include <cairo.h>
++#include "gui/css.h"
++#include "gui/extrude.h"
++
++#define KANSO_EXTRUDE_ANIM_KEY "kanso-extrude-anim-state"
++
++typedef enum {
++  EXTRUDE_PHASE_IDLE_OPEN = 0,
++  EXTRUDE_PHASE_OPENING,
++  EXTRUDE_PHASE_CLOSING
++} ExtrudePhase;
++
++typedef struct {
++  GtkWidget *win;
++  ExtrudePhase phase;
++  KansoExtrudeSeam seam;
++  gdouble progress;
++  gdouble start_progress;
++  gdouble target_progress;
++  gint64 start_us;
++  gint64 duration_us;
++  guint tick_id;
++  guint watchdog_id;
++  gulong draw_before_hid;
++  gulong draw_after_hid;
++  gulong unmap_hid;
++  gboolean cairo_saved;
++  KansoExtrudeDoneCb done_cb;
++  gpointer done_data;
++} KansoExtrudeAnim;
++
++static const gchar *const seam_classes[] = {
++  "seam-bottom", "seam-top", "seam-left", "seam-right"
++};
++
++KansoExtrudeSeam kanso_extrude_seam_from_pos ( gint pos )
++{
++  switch(pos)
++  {
++    case GTK_POS_TOP:
++      return KANSO_EXTRUDE_SEAM_TOP;
++    case GTK_POS_LEFT:
++      return KANSO_EXTRUDE_SEAM_LEFT;
++    case GTK_POS_RIGHT:
++      return KANSO_EXTRUDE_SEAM_RIGHT;
++    default:
++      return KANSO_EXTRUDE_SEAM_BOTTOM;
++  }
++}
++
++const gchar *kanso_extrude_seam_class ( KansoExtrudeSeam seam )
++{
++  switch(seam)
++  {
++    case KANSO_EXTRUDE_SEAM_TOP:
++      return "seam-top";
++    case KANSO_EXTRUDE_SEAM_LEFT:
++      return "seam-left";
++    case KANSO_EXTRUDE_SEAM_RIGHT:
++      return "seam-right";
++    default:
++      return "seam-bottom";
++  }
++}
++
++void kanso_extrude_apply_classes ( GtkWidget *surface, GtkWidget *shell,
++    KansoExtrudeSeam seam, gboolean extruded, gboolean compact,
++    gboolean floating )
++{
++  const gchar *target = kanso_extrude_seam_class(seam);
++  gsize i;
++
++  if(surface && GTK_IS_WIDGET(surface))
++  {
++    css_set_class(surface, "kanso-extruded", extruded);
++    css_set_class(surface, "compact", extruded && compact && !floating);
++    css_set_class(surface, "floating", extruded && floating);
++    for(i = 0; i < G_N_ELEMENTS(seam_classes); i++)
++      css_set_class(surface, (gchar *)seam_classes[i],
++          extruded && g_strcmp0(seam_classes[i], target) == 0);
++  }
++
++  if(shell && GTK_IS_WIDGET(shell))
++    css_set_class(shell, "kanso-extruded-shell", extruded);
++}
++
++static gdouble ease_out_cubic ( gdouble t )
++{
++  gdouble clamped = CLAMP(t, 0.0, 1.0);
++  gdouble inv = 1.0 - clamped;
++  return 1.0 - inv * inv * inv;
++}
++
++static void extrude_anim_stop_timers ( KansoExtrudeAnim *anim )
++{
++  if(!anim)
++    return;
++  if(anim->tick_id && anim->win)
++  {
++    gtk_widget_remove_tick_callback(anim->win, anim->tick_id);
++    anim->tick_id = 0;
++  }
++  if(anim->watchdog_id)
++  {
++    g_source_remove(anim->watchdog_id);
++    anim->watchdog_id = 0;
++  }
++}
++
++static void extrude_anim_finish ( KansoExtrudeAnim *anim )
++{
++  KansoExtrudeDoneCb cb;
++  gpointer cb_data;
++  gboolean opened;
++  GtkWidget *win;
++
++  if(!anim || anim->phase == EXTRUDE_PHASE_IDLE_OPEN)
++    return;
++
++  extrude_anim_stop_timers(anim);
++  opened = (anim->phase == EXTRUDE_PHASE_OPENING);
++  anim->progress = opened ? 1.0 : 0.0;
++  anim->phase = EXTRUDE_PHASE_IDLE_OPEN;
++  cb = anim->done_cb;
++  cb_data = anim->done_data;
++  anim->done_cb = NULL;
++  anim->done_data = NULL;
++  win = anim->win;
++
++  if(win && gtk_widget_get_visible(win))
++    gtk_widget_queue_draw(win);
++
++  if(cb && win)
++    cb(win, opened, cb_data);
++}
++
++static gboolean extrude_anim_watchdog_cb ( gpointer data )
++{
++  KansoExtrudeAnim *anim = data;
++
++  if(!anim)
++    return G_SOURCE_REMOVE;
++  anim->watchdog_id = 0;
++  extrude_anim_finish(anim);
++  return G_SOURCE_REMOVE;
++}
++
++static gboolean extrude_anim_tick_cb ( GtkWidget *widget,
++    GdkFrameClock *clock, gpointer data )
++{
++  KansoExtrudeAnim *anim = data;
++  gint64 now_us;
++  gdouble t, eased;
++
++  (void)clock;
++  if(!anim || anim->phase == EXTRUDE_PHASE_IDLE_OPEN)
++  {
++    if(anim)
++      anim->tick_id = 0;
++    return G_SOURCE_REMOVE;
++  }
++
++  now_us = g_get_monotonic_time();
++  if(anim->start_us <= 0)
++    anim->start_us = now_us;
++
++  t = (anim->duration_us > 0) ?
++      ((gdouble)(now_us - anim->start_us) / (gdouble)anim->duration_us) : 1.0;
++  if(t >= 1.0)
++  {
++    anim->tick_id = 0;
++    extrude_anim_finish(anim);
++    return G_SOURCE_REMOVE;
++  }
++
++  eased = ease_out_cubic(t);
++  anim->progress = CLAMP(
++      anim->start_progress + (anim->target_progress - anim->start_progress) * eased,
++      0.0, 1.0);
++  gtk_widget_queue_draw(widget);
++  return G_SOURCE_CONTINUE;
++}
++
++static gboolean extrude_anim_draw_before_cb ( GtkWidget *win, cairo_t *cr,
++    gpointer data )
++{
++  KansoExtrudeAnim *anim = data;
++  gint w, h;
++  gdouble vis;
++
++  if(!anim)
++    return FALSE;
++
++  anim->cairo_saved = FALSE;
++  if(anim->phase == EXTRUDE_PHASE_IDLE_OPEN && anim->progress >= 0.999)
++    return FALSE;
++
++  cairo_save(cr);
++  cairo_set_operator(cr, CAIRO_OPERATOR_SOURCE);
++  cairo_set_source_rgba(cr, 0.0, 0.0, 0.0, 0.0);
++  cairo_paint(cr);
++  cairo_restore(cr);
++
++  cairo_save(cr);
++  anim->cairo_saved = TRUE;
++
++  if(anim->progress <= 0.001)
++  {
++    cairo_rectangle(cr, 0.0, 0.0, 0.0, 0.0);
++    cairo_clip(cr);
++    return FALSE;
++  }
++
++  if(anim->progress >= 0.999)
++    return FALSE;
++
++  w = gtk_widget_get_allocated_width(win);
++  h = gtk_widget_get_allocated_height(win);
++  if(w <= 0 || h <= 0)
++    return FALSE;
++
++  switch(anim->seam)
++  {
++    case KANSO_EXTRUDE_SEAM_TOP:
++      vis = MAX(1.0, floor((gdouble)h * anim->progress + 0.5));
++      cairo_rectangle(cr, 0.0, 0.0, (gdouble)w, vis);
++      cairo_clip(cr);
++      cairo_translate(cr, 0.0, -((gdouble)h - vis));
++      break;
++    case KANSO_EXTRUDE_SEAM_LEFT:
++      vis = MAX(1.0, floor((gdouble)w * anim->progress + 0.5));
++      cairo_rectangle(cr, 0.0, 0.0, vis, (gdouble)h);
++      cairo_clip(cr);
++      cairo_translate(cr, -((gdouble)w - vis), 0.0);
++      break;
++    case KANSO_EXTRUDE_SEAM_RIGHT:
++      vis = MAX(1.0, floor((gdouble)w * anim->progress + 0.5));
++      cairo_rectangle(cr, (gdouble)w - vis, 0.0, vis, (gdouble)h);
++      cairo_clip(cr);
++      cairo_translate(cr, (gdouble)w - vis, 0.0);
++      break;
++    default: /* KANSO_EXTRUDE_SEAM_BOTTOM */
++      vis = MAX(1.0, floor((gdouble)h * anim->progress + 0.5));
++      cairo_rectangle(cr, 0.0, (gdouble)h - vis, (gdouble)w, vis);
++      cairo_clip(cr);
++      cairo_translate(cr, 0.0, (gdouble)h - vis);
++      break;
++  }
++
++  return FALSE;
++}
++
++static gboolean extrude_anim_draw_after_cb ( GtkWidget *win, cairo_t *cr,
++    gpointer data )
++{
++  KansoExtrudeAnim *anim = data;
++
++  (void)win;
++  if(anim && anim->cairo_saved)
++  {
++    cairo_restore(cr);
++    anim->cairo_saved = FALSE;
++  }
++  return FALSE;
++}
++
++static void extrude_anim_unmap_cb ( GtkWidget *win, gpointer data )
++{
++  KansoExtrudeAnim *anim = data;
++
++  (void)win;
++  if(!anim)
++    return;
++  extrude_anim_stop_timers(anim);
++  anim->phase = EXTRUDE_PHASE_IDLE_OPEN;
++  anim->progress = 1.0;
++  anim->done_cb = NULL;
++  anim->done_data = NULL;
++}
++
++static void extrude_anim_free ( gpointer data )
++{
++  KansoExtrudeAnim *anim = data;
++
++  if(!anim)
++    return;
++  extrude_anim_stop_timers(anim);
++  if(anim->win)
++  {
++    if(anim->draw_before_hid &&
++        g_signal_handler_is_connected(anim->win, anim->draw_before_hid))
++      g_signal_handler_disconnect(anim->win, anim->draw_before_hid);
++    if(anim->draw_after_hid &&
++        g_signal_handler_is_connected(anim->win, anim->draw_after_hid))
++      g_signal_handler_disconnect(anim->win, anim->draw_after_hid);
++    if(anim->unmap_hid &&
++        g_signal_handler_is_connected(anim->win, anim->unmap_hid))
++      g_signal_handler_disconnect(anim->win, anim->unmap_hid);
++    anim->win = NULL;
++  }
++  g_free(anim);
++}
++
++static KansoExtrudeAnim *extrude_anim_get ( GtkWidget *win, gboolean create )
++{
++  KansoExtrudeAnim *anim;
++
++  if(!win || !GTK_IS_WIDGET(win))
++    return NULL;
++
++  anim = g_object_get_data(G_OBJECT(win), KANSO_EXTRUDE_ANIM_KEY);
++  if(anim || !create)
++    return anim;
++
++  anim = g_new0(KansoExtrudeAnim, 1);
++  anim->win = win;
++  anim->phase = EXTRUDE_PHASE_IDLE_OPEN;
++  anim->seam = KANSO_EXTRUDE_SEAM_BOTTOM;
++  anim->progress = 1.0;
++  anim->draw_before_hid = g_signal_connect(win, "draw",
++      G_CALLBACK(extrude_anim_draw_before_cb), anim);
++  anim->draw_after_hid = g_signal_connect_after(win, "draw",
++      G_CALLBACK(extrude_anim_draw_after_cb), anim);
++  anim->unmap_hid = g_signal_connect(win, "unmap",
++      G_CALLBACK(extrude_anim_unmap_cb), anim);
++  g_object_set_data_full(G_OBJECT(win), KANSO_EXTRUDE_ANIM_KEY, anim,
++      extrude_anim_free);
++  return anim;
++}
++
++void kanso_extrude_anim_attach ( GtkWidget *win )
++{
++  (void)extrude_anim_get(win, TRUE);
++}
++
++static void extrude_anim_start ( GtkWidget *win, KansoExtrudeSeam seam,
++    gboolean opening, KansoExtrudeDoneCb on_done, gpointer user_data )
++{
++  KansoExtrudeAnim *anim = extrude_anim_get(win, TRUE);
++  gdouble start_p, target_p, frac;
++  gint base_ms, dur_ms;
++
++  if(!anim)
++    return;
++
++  if(opening)
++    start_p = (anim->phase == EXTRUDE_PHASE_CLOSING ||
++        anim->phase == EXTRUDE_PHASE_OPENING) ?
++        CLAMP(anim->progress, 0.0, 1.0) : 0.0;
++  else
++    start_p = (anim->phase == EXTRUDE_PHASE_OPENING ||
++        anim->phase == EXTRUDE_PHASE_CLOSING) ?
++        CLAMP(anim->progress, 0.0, 1.0) : 1.0;
++
++  target_p = opening ? 1.0 : 0.0;
++  frac = fabs(target_p - start_p);
++  base_ms = opening ? KANSO_EXTRUDE_OPEN_MS : KANSO_EXTRUDE_CLOSE_MS;
++  dur_ms = MAX(45, (gint)floor((gdouble)base_ms * MAX(0.25, frac) + 0.5));
++
++  extrude_anim_stop_timers(anim);
++  anim->seam = seam;
++  anim->phase = opening ? EXTRUDE_PHASE_OPENING : EXTRUDE_PHASE_CLOSING;
++  anim->start_progress = start_p;
++  anim->progress = start_p;
++  anim->target_progress = target_p;
++  anim->start_us = gtk_widget_get_mapped(win) ? g_get_monotonic_time() : 0;
++  anim->duration_us = (gint64)dur_ms * 1000;
++  anim->done_cb = on_done;
++  anim->done_data = user_data;
++
++  anim->tick_id = gtk_widget_add_tick_callback(win, extrude_anim_tick_cb,
++      anim, NULL);
++  anim->watchdog_id = g_timeout_add((guint)(dur_ms + 120),
++      extrude_anim_watchdog_cb, anim);
++
++  if(gtk_widget_get_visible(win))
++    gtk_widget_queue_draw(win);
++}
++
++void kanso_extrude_anim_open ( GtkWidget *win, KansoExtrudeSeam seam,
++    KansoExtrudeDoneCb on_done, gpointer user_data )
++{
++  extrude_anim_start(win, seam, TRUE, on_done, user_data);
++}
++
++void kanso_extrude_anim_close ( GtkWidget *win, KansoExtrudeSeam seam,
++    KansoExtrudeDoneCb on_done, gpointer user_data )
++{
++  extrude_anim_start(win, seam, FALSE, on_done, user_data);
++}
++
++void kanso_extrude_anim_cancel ( GtkWidget *win )
++{
++  KansoExtrudeAnim *anim = extrude_anim_get(win, FALSE);
++
++  if(!anim)
++    return;
++  extrude_anim_stop_timers(anim);
++  anim->phase = EXTRUDE_PHASE_IDLE_OPEN;
++  anim->progress = 1.0;
++  anim->done_cb = NULL;
++  anim->done_data = NULL;
++}
++
++gboolean kanso_extrude_anim_is_active ( GtkWidget *win )
++{
++  KansoExtrudeAnim *anim = extrude_anim_get(win, FALSE);
++  return anim != NULL && anim->phase != EXTRUDE_PHASE_IDLE_OPEN;
++}
++
++gboolean kanso_extrude_anim_is_closing ( GtkWidget *win )
++{
++  KansoExtrudeAnim *anim = extrude_anim_get(win, FALSE);
++  return anim != NULL && anim->phase == EXTRUDE_PHASE_CLOSING;
++}
+diff --git a/src/gui/extrude.h b/src/gui/extrude.h
+new file mode 100644
+index 0000000..6174a8b
+--- /dev/null
++++ b/src/gui/extrude.h
+@@ -0,0 +1,34 @@
++#ifndef __EXTRUDE_H__
++#define __EXTRUDE_H__
++
++#include <gtk/gtk.h>
++
++#define KANSO_EXTRUDE_OPEN_MS  170
++#define KANSO_EXTRUDE_CLOSE_MS 130
++
++typedef enum {
++  KANSO_EXTRUDE_SEAM_BOTTOM = 0,
++  KANSO_EXTRUDE_SEAM_TOP,
++  KANSO_EXTRUDE_SEAM_LEFT,
++  KANSO_EXTRUDE_SEAM_RIGHT
++} KansoExtrudeSeam;
++
++typedef void (*KansoExtrudeDoneCb)(GtkWidget *win, gboolean opened,
++    gpointer user_data);
++
++KansoExtrudeSeam kanso_extrude_seam_from_pos ( gint pos );
++const gchar *kanso_extrude_seam_class ( KansoExtrudeSeam seam );
++void kanso_extrude_apply_classes ( GtkWidget *surface, GtkWidget *shell,
++    KansoExtrudeSeam seam, gboolean extruded, gboolean compact,
++    gboolean floating );
++
++void kanso_extrude_anim_attach ( GtkWidget *win );
++void kanso_extrude_anim_open ( GtkWidget *win, KansoExtrudeSeam seam,
++    KansoExtrudeDoneCb on_done, gpointer user_data );
++void kanso_extrude_anim_close ( GtkWidget *win, KansoExtrudeSeam seam,
++    KansoExtrudeDoneCb on_done, gpointer user_data );
++void kanso_extrude_anim_cancel ( GtkWidget *win );
++gboolean kanso_extrude_anim_is_active ( GtkWidget *win );
++gboolean kanso_extrude_anim_is_closing ( GtkWidget *win );
++
++#endif
+diff --git a/src/gui/popup.c b/src/gui/popup.c
+index 2b87343..fb8a4c0 100644
+--- a/src/gui/popup.c
++++ b/src/gui/popup.c
+@@ -6,6 +6,7 @@
+ #include "window.h"
+ #include "gui/bar.h"
+ #include "gui/css.h"
++#include "gui/extrude.h"
+ #include "gui/grid.h"
+ #include "gui/popup.h"
+ #include "util/string.h"
+@@ -119,25 +120,118 @@ static void popup_active_set ( GtkWidget *popup, GtkWidget *parent )
+   css_set_active_source(target, CSS_ACTIVE_SRC_POPUP, TRUE);
+ }
+ 
++static void popup_clear_bar_gap ( GtkWidget *popup )
++{
++  GtkWidget *parent_win;
++
++  if(!popup)
++    return;
++  parent_win = g_object_get_data(G_OBJECT(popup), "parent_window");
++  if(parent_win && IS_BAR(parent_win))
++    bar_clear_outline_gap(parent_win, popup);
++}
++
++static void popup_update_bar_gap ( GtkWidget *popup )
++{
++  GtkWidget *parent_win, *child;
++  GdkWindow *gpopup;
++  gint px = 0, py = 0, pw = 0, ph = 0, edge, start, end;
++
++  if(!popup || !gtk_widget_get_visible(popup))
++    return;
++  parent_win = g_object_get_data(G_OBJECT(popup), "parent_window");
++  if(!parent_win || !IS_BAR(parent_win))
++    return;
++  gpopup = gtk_widget_get_window(popup);
++  if(!gpopup)
++    return;
++
++  gdk_window_get_position(gpopup, &px, &py);
++  child = gtk_bin_get_child(GTK_BIN(popup));
++  pw = child ? gtk_widget_get_allocated_width(child) : 0;
++  ph = child ? gtk_widget_get_allocated_height(child) : 0;
++  if(pw <= 1 || ph <= 1)
++  {
++    pw = gdk_window_get_width(gpopup);
++    ph = gdk_window_get_height(gpopup);
++  }
++  if(pw <= 2 || ph <= 2)
++    return;
++
++  edge = bar_get_edge(parent_win);
++  if(edge == GTK_POS_LEFT || edge == GTK_POS_RIGHT)
++  {
++    start = py;
++    end = py + ph;
++  }
++  else
++  {
++    start = px;
++    end = px + pw;
++  }
++  bar_set_outline_gap(parent_win, popup, start, end);
++}
++
++static gboolean popup_configure_cb ( GtkWidget *popup, GdkEventConfigure *ev,
++    gpointer data )
++{
++  (void)ev;
++  (void)data;
++  popup_update_bar_gap(popup);
++  return FALSE;
++}
++
+ static void popup_hide_cb ( GtkWidget *popup, gpointer data )
+ {
+   (void)data;
+   if(!g_object_get_data(G_OBJECT(popup), "kanso-resizing"))
++  {
+     popup_active_clear(popup);
++    popup_clear_bar_gap(popup);
++  }
+ }
+ 
+-static void popup_popdown ( GtkWidget *widget )
++static void popup_popdown_finish ( GtkWidget *widget )
+ {
+   GdkSeat *seat;
+ 
+-  if(window_ref_check(widget))
++  if(!widget)
+     return;
++  kanso_extrude_anim_cancel(widget);
+   window_collapse_popups(widget);
+   popup_active_clear(widget);
++  popup_clear_bar_gap(widget);
+   gtk_widget_hide(widget);
+   if( (seat=g_object_get_data(G_OBJECT(widget), "seat")) )
+       gdk_seat_ungrab(seat);
+-  gtk_grab_remove(gtk_bin_get_child(GTK_BIN(widget)));
++  if(gtk_bin_get_child(GTK_BIN(widget)))
++    gtk_grab_remove(gtk_bin_get_child(GTK_BIN(widget)));
++}
++
++static void popup_extrude_close_done_cb ( GtkWidget *win, gboolean opened,
++    gpointer data )
++{
++  (void)data;
++  if(!opened)
++    popup_popdown_finish(win);
++}
++
++static void popup_popdown ( GtkWidget *widget )
++{
++  GtkWidget *parent_win;
++
++  if(window_ref_check(widget))
++    return;
++  parent_win = g_object_get_data(G_OBJECT(widget), "parent_window");
++  if(parent_win && IS_BAR(parent_win) && gtk_widget_get_visible(widget) &&
++      gtk_widget_get_mapped(widget) && !kanso_extrude_anim_is_closing(widget))
++  {
++    kanso_extrude_anim_close(widget,
++        kanso_extrude_seam_from_pos(bar_get_edge(parent_win)),
++        popup_extrude_close_done_cb, NULL);
++    return;
++  }
++  popup_popdown_finish(widget);
+ }
+ 
+ void popup_popdown_autoclose ( void )
+@@ -248,21 +342,26 @@ static void popup_transfer_window_grab (GtkWidget *widget, GdkSeat *seat)
+ void popup_show ( GtkWidget *parent, GtkWidget *popup, GdkSeat *seat )
+ {
+   GdkRectangle rect;
+-  GtkWidget *child, *old_popup;
++  GtkWidget *child, *old_popup, *parent_win;
+   GdkWindow *gparent, *gpopup, *transfer;
+   GdkGravity wanchor, panchor;
++  GdkAnchorHints hints = GDK_ANCHOR_FLIP_X | GDK_ANCHOR_FLIP_Y |
++      GDK_ANCHOR_SLIDE_X | GDK_ANCHOR_SLIDE_Y;
++  gboolean resizing, extruded = FALSE;
++  KansoExtrudeSeam seam = KANSO_EXTRUDE_SEAM_BOTTOM;
+   GHashTableIter iter;
+ 
+   child = gtk_bin_get_child(GTK_BIN(popup));
+   if(!child)
+     return;
+ 
++  resizing = (g_object_get_data(G_OBJECT(popup), "kanso-resizing") != NULL);
+   if(popup_list)
+   {
+     g_hash_table_iter_init(&iter, popup_list);
+     while(g_hash_table_iter_next(&iter, NULL, (gpointer *)&old_popup))
+       if(old_popup != popup && gtk_widget_get_visible(old_popup))
+-        popup_popdown(old_popup);
++        popup_popdown_finish(old_popup);
+   }
+ 
+   if(gtk_widget_get_visible(popup))
+@@ -272,40 +371,57 @@ void popup_show ( GtkWidget *parent, GtkWidget *popup, GdkSeat *seat )
+     g_object_set_data(G_OBJECT(popup), "kanso-resizing", NULL);
+   }
+ 
++  parent_win = gtk_widget_get_ancestor(parent, GTK_TYPE_WINDOW);
++  if(parent_win && IS_BAR(parent_win))
++  {
++    extruded = TRUE;
++    seam = kanso_extrude_seam_from_pos(bar_get_edge(parent_win));
++  }
++  kanso_extrude_apply_classes(child, popup, seam, extruded, FALSE, FALSE);
++
+   css_widget_cascade(child, NULL);
+   gtk_widget_unrealize(popup);
+   gtk_widget_realize(popup);
+-  gparent = gtk_widget_get_window(parent);
+   gpopup = gtk_widget_get_window(
+       gtk_widget_get_ancestor(popup, GTK_TYPE_WINDOW));
+ 
+-  rect.x = 0;
+-  rect.y = 0;
+-  rect.width = gdk_window_get_width(gparent);
+-  rect.height = gdk_window_get_height(gparent);
+-  popup_get_gravity(parent,&wanchor,&panchor);
+-  window_ref(gtk_widget_get_ancestor(parent, GTK_TYPE_WINDOW), popup);
++  if(extruded && parent_win && gtk_widget_get_window(parent_win))
++  {
++    gparent = gtk_widget_get_window(parent_win);
++    bar_dock_menu_compute_rect(parent_win, parent, 0, 0,
++        &rect, &wanchor, &panchor, &hints);
++  }
++  else
++  {
++    gparent = gtk_widget_get_window(parent);
++    rect.x = 0;
++    rect.y = 0;
++    rect.width = gdk_window_get_width(gparent);
++    rect.height = gdk_window_get_height(gparent);
++    popup_get_gravity(parent,&wanchor,&panchor);
++  }
++  window_ref(parent_win, popup);
+ 
+   if(!seat)
+     seat = gdk_display_get_default_seat(gdk_display_get_default());
+ 
+-  g_object_set_data(G_OBJECT(popup), "parent_window",
+-      gtk_widget_get_ancestor(parent, GTK_TYPE_WINDOW));
++  g_object_set_data(G_OBJECT(popup), "parent_window", parent_win);
+   g_object_set_data(G_OBJECT(popup), "parent", parent);
+   g_object_set_data(G_OBJECT(popup), "seat", seat);
+ 
+   popup_transfer_window_grab(popup, seat);
+-  gtk_window_set_transient_for(GTK_WINDOW(popup),
+-      GTK_WINDOW(gtk_widget_get_ancestor(parent, GTK_TYPE_WINDOW)));
++  gtk_window_set_transient_for(GTK_WINDOW(popup), GTK_WINDOW(parent_win));
+ 
+   gdk_window_set_transient_for(gpopup, gparent);
+-  gdk_window_move_to_rect(gpopup, &rect, wanchor, panchor,
+-      GDK_ANCHOR_FLIP_X | GDK_ANCHOR_FLIP_Y |
+-      GDK_ANCHOR_SLIDE_X | GDK_ANCHOR_SLIDE_Y, 0, 0);
++  gdk_window_move_to_rect(gpopup, &rect, wanchor, panchor, hints, 0, 0);
+   css_widget_cascade(popup, NULL);
+   popup_active_set(popup, parent);
++  if(extruded && !resizing)
++    kanso_extrude_anim_open(popup, seam, NULL, NULL);
+   if(!gtk_widget_get_mapped(popup))
+     gtk_widget_show(popup);
++  if(extruded)
++    popup_update_bar_gap(popup);
+ 
+   transfer = g_object_get_data(G_OBJECT(gpopup), "gdk-attached-grab-window");
+   if(transfer)
+@@ -373,6 +489,9 @@ static void popup_resize_maybe ( GtkWidget *self )
+ 
+ static void popup_size_allocate_cb ( GtkWidget *g, gpointer d, GtkWidget *win )
+ {
++  (void)g;
++  (void)d;
++  popup_update_bar_gap(win);
+   popup_resize_maybe(win);
+ }
+ 
+@@ -409,6 +528,9 @@ GtkWidget *popup_new ( gchar *name )
+     gtk_widget_set_visual(win, visual);
+   gtk_widget_set_app_paintable(win, TRUE);
+   g_signal_connect(win, "draw", G_CALLBACK(popup_win_draw_cb), NULL);
++  kanso_extrude_anim_attach(win);
++  g_signal_connect_after(win, "configure-event",
++      G_CALLBACK(popup_configure_cb), NULL);
+   window_set_unref_func(win, (void(*)(gpointer))popup_resize_maybe);
+   grid = grid_new();
+   gtk_container_add(GTK_CONTAINER(win), grid);
+diff --git a/src/gui/winpreview.c b/src/gui/winpreview.c
+index 2feb1ef..cc09290 100644
+--- a/src/gui/winpreview.c
++++ b/src/gui/winpreview.c
+@@ -15,6 +15,7 @@
+ #include "gui/bar.h"
+ #include "gui/basewidget.h"
+ #include "gui/css.h"
++#include "gui/extrude.h"
+ #include "gui/flowgrid.h"
+ #include "gui/popup.h"
+ #include "gui/scaleimage.h"
+@@ -517,47 +518,39 @@ void winpreview_menu_action_commit ( void )
+ static void winpreview_set_docked_classes ( GtkWidget *win, gint dir,
+     gboolean docked )
+ {
+-  static const gchar *const edge_classes[] = {
+-    "edge-bottom", "edge-top", "edge-left", "edge-right"
+-  };
+-  const gchar *target = NULL;
+-  gsize i;
++  kanso_extrude_apply_classes(preview_box, win,
++      kanso_extrude_seam_from_pos(dir), docked, FALSE, !docked);
++}
+ 
+-  if(docked)
+-  {
+-    switch(dir)
+-    {
+-      case GTK_POS_TOP:
+-        target = "edge-top";
+-        break;
+-      case GTK_POS_LEFT:
+-        target = "edge-left";
+-        break;
+-      case GTK_POS_RIGHT:
+-        target = "edge-right";
+-        break;
+-      default:
+-        target = "edge-bottom";
+-        break;
+-    }
+-  }
++static void winpreview_detach_all_gl ( void )
++{
++  GList *iter;
+ 
+-  if(win && GTK_IS_WIDGET(win))
+-  {
+-    css_set_class(win, "bar-docked", docked);
+-    for(i = 0; i < G_N_ELEMENTS(edge_classes); i++)
+-      css_set_class(win, (gchar *)edge_classes[i],
+-          docked && g_strcmp0(edge_classes[i], target) == 0);
+-  }
+-  if(preview_box && GTK_IS_WIDGET(preview_box))
++  for(iter = active_cards; iter; iter = g_list_next(iter))
+   {
+-    css_set_class(preview_box, "bar-docked", docked);
+-    for(i = 0; i < G_N_ELEMENTS(edge_classes); i++)
+-      css_set_class(preview_box, (gchar *)edge_classes[i],
+-          docked && g_strcmp0(edge_classes[i], target) == 0);
++    preview_card_t *card = iter->data;
++    if(card && card->gl_view)
++      winpreview_gl_view_detach(card->gl_view);
+   }
+ }
+ 
++static void winpreview_extrude_open_done_cb ( GtkWidget *win, gboolean opened,
++    gpointer data )
++{
++  (void)data;
++  if(opened && win && gtk_widget_get_visible(win))
++    gtk_widget_queue_draw(win);
++}
++
++static void winpreview_extrude_close_done_cb ( GtkWidget *win, gboolean opened,
++    gpointer data )
++{
++  (void)win;
++  (void)data;
++  if(!opened)
++    winpreview_hide_now();
++}
++
+ static void winpreview_clear_bar_gap ( void )
+ {
+   if(current_bar && IS_BAR(current_bar) && preview_win)
+@@ -873,6 +866,7 @@ void winpreview_hide_now ( void )
+   winpreview_clear_cards();
+   if(preview_win)
+   {
++    kanso_extrude_anim_cancel(preview_win);
+     winpreview_set_keyboard_interactivity(FALSE);
+     window_collapse_popups(preview_win);
+     gtk_widget_hide(preview_win);
+@@ -897,7 +891,18 @@ static gboolean winpreview_hide_timer_cb ( gpointer data )
+   hide_timer = 0;
+   if(!hovered_anchor && !pointer_in_popup && !winpreview_menu_is_open() &&
+       !handoff_pending)
+-    winpreview_hide_now();
++  {
++    if(preview_win && use_layer_shell && gtk_widget_get_visible(preview_win))
++    {
++      winpreview_peek_revert();
++      winpreview_detach_all_gl();
++      kanso_extrude_anim_close(preview_win,
++          kanso_extrude_seam_from_pos(preview_dir),
++          winpreview_extrude_close_done_cb, NULL);
++    }
++    else
++      winpreview_hide_now();
++  }
+   return G_SOURCE_REMOVE;
+ }
+ 
+@@ -1443,6 +1448,10 @@ static gboolean preview_win_enter_cb ( GtkWidget *w, GdkEventCrossing *ev,
+     return FALSE;
+   pointer_in_popup = TRUE;
+   winpreview_cancel_hide();
++  if(preview_win && kanso_extrude_anim_is_closing(preview_win))
++    kanso_extrude_anim_open(preview_win,
++        kanso_extrude_seam_from_pos(preview_dir),
++        winpreview_extrude_open_done_cb, NULL);
+   if(winpreview_menu_is_open())
+     return FALSE;
+   if(active_cards && !active_cards->next)
+@@ -1716,6 +1725,7 @@ static void winpreview_ensure_window ( void )
+       GDK_SCROLL_MASK | GDK_SMOOTH_SCROLL_MASK);
+   g_signal_connect(preview_win, "draw",
+       G_CALLBACK(preview_win_draw_cb), NULL);
++  kanso_extrude_anim_attach(preview_win);
+   g_signal_connect(preview_win, "enter-notify-event",
+       G_CALLBACK(preview_win_enter_cb), NULL);
+   g_signal_connect(preview_win, "leave-notify-event",
+@@ -1781,6 +1791,8 @@ static gboolean preview_card_sync_gl ( preview_card_t *card, gboolean in_draw )
+     return FALSE;
+   if(!gtk_widget_get_visible(preview_win) || !gtk_widget_get_mapped(preview_win))
+     return FALSE;
++  if(kanso_extrude_anim_is_active(preview_win))
++    return FALSE;
+   if(!in_draw && !card->thumb_drawn)
+     return FALSE;
+ 
+@@ -2014,6 +2026,10 @@ static gboolean preview_card_enter_cb ( GtkWidget *w, GdkEventCrossing *ev,
+     return FALSE;
+   pointer_in_popup = TRUE;
+   winpreview_cancel_hide();
++  if(preview_win && kanso_extrude_anim_is_closing(preview_win))
++    kanso_extrude_anim_open(preview_win,
++        kanso_extrude_seam_from_pos(preview_dir),
++        winpreview_extrude_open_done_cb, NULL);
+   if(winpreview_menu_is_open())
+     return FALSE;
+   if(!card || !g_list_find(active_cards, card))
+@@ -2050,6 +2066,10 @@ static gboolean preview_card_motion_cb ( GtkWidget *w, GdkEventMotion *ev,
+     return FALSE;
+   pointer_in_popup = TRUE;
+   winpreview_cancel_hide();
++  if(preview_win && kanso_extrude_anim_is_closing(preview_win))
++    kanso_extrude_anim_open(preview_win,
++        kanso_extrude_seam_from_pos(preview_dir),
++        winpreview_extrude_open_done_cb, NULL);
+   scroll_anchor_card_pos = winpreview_card_axis_pos(card) + preview_scroll_shift;
+   scroll_anchor_valid = TRUE;
+   if(hovered_card != card)
+@@ -2436,6 +2456,9 @@ static void winpreview_present ( GtkWidget *anchor, GtkWidget *shell,
+   winpreview_ensure_window();
+   winpreview_cancel_hide();
+ 
++  gboolean was_open = (gtk_widget_get_visible(preview_win) &&
++      !kanso_extrude_anim_is_closing(preview_win));
++
+   /* Clear cards (and detach subsurfaces) before hiding parent surface */
+   winpreview_peek_revert();
+   pointer_in_popup = FALSE;
+@@ -2443,6 +2466,7 @@ static void winpreview_present ( GtkWidget *anchor, GtkWidget *shell,
+   winpreview_clear_cards();
+   if(gtk_widget_get_visible(preview_win))
+   {
++    kanso_extrude_anim_cancel(preview_win);
+     window_collapse_popups(preview_win);
+     gtk_widget_hide(preview_win);
+   }
+@@ -2478,6 +2502,10 @@ static void winpreview_present ( GtkWidget *anchor, GtkWidget *shell,
+   {
+     winpreview_position_layer(anchor);
+     css_widget_cascade(preview_win, NULL);
++    if(!was_open)
++      kanso_extrude_anim_open(preview_win,
++          kanso_extrude_seam_from_pos(preview_dir),
++          winpreview_extrude_open_done_cb, NULL);
+     gtk_widget_show(preview_win);
+     winpreview_update_bar_gap(gtk_widget_get_allocated_width(preview_win),
+         gtk_widget_get_allocated_height(preview_win));
+@@ -2580,6 +2608,10 @@ void winpreview_hover_enter ( GtkWidget *anchor, GtkWidget *shell,
+   if(is_visible && current_anchor == anchor)
+   {
+     winpreview_clear_pending();
++    if(kanso_extrude_anim_is_closing(preview_win))
++      kanso_extrude_anim_open(preview_win,
++          kanso_extrude_seam_from_pos(preview_dir),
++          winpreview_extrude_open_done_cb, NULL);
+     return;
+   }
+   if(show_timer != 0 && pending_anchor == anchor)
