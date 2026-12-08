@@ -428,12 +428,29 @@ scrolledwindow > viewport {
     background-color: @kanso_bg_elevated;
     border: 1px solid @kanso_border;
     border-radius: 8px;
-    padding: 10px 12px;
+    padding: 0;
     margin-bottom: 14px;
 }
 
-.thunar .kanso-preview-text-snippet {
-    color: alpha(@kanso_fg, 0.88);
+.thunar .kanso-preview-text-scroll,
+.thunar .kanso-preview-text-scroll:backdrop,
+.thunar .kanso-preview-text-snippet,
+.thunar .kanso-preview-text-snippet:backdrop,
+.thunar .kanso-preview-text-snippet text,
+.thunar .kanso-preview-text-snippet:backdrop text {
+    background-color: transparent;
+    background-image: none;
+    border: none;
+}
+
+.thunar .kanso-preview-text-snippet,
+.thunar .kanso-preview-text-snippet text {
+    color: alpha(@kanso_fg, 0.90);
+}
+
+.thunar .kanso-preview-text-snippet.kanso-preview-text-empty,
+.thunar .kanso-preview-text-snippet.kanso-preview-text-empty text {
+    color: @kanso_fg_muted;
 }
 
 .thunar .kanso-preview-empty {

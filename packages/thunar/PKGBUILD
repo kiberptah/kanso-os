@@ -34,8 +34,9 @@
 #     smooth spring-animated live drag-to-reorder with edge auto-scroll.
 #   - standalone-preview-details.patch: upgrade only the right-hand Standalone
 #     preview pane (leaving bottom-left Embedded thumbnail unchanged) with a
-#     top-anchored layout, bold wrapped filename + MIME subtitle, monospace text
-#     snippet card, crisp icon/multi-selection views, and minimal per-type
+#     top-anchored layout, >= 1.0rem system-default typography, bold wrapped
+#     filename + MIME subtitle, 28-line fully scrollable monospace text preview
+#     card (up to 2 MiB), crisp icon/multi-selection views, and minimal per-type
 #     metadata (Dimensions with faded aspect/MP hint + Size for images;
 #     Resolution/Duration/Codec/Artist/Album/Format/Pages/Lines/Items/Target
 #     for other formats via async non-blocking probes).
@@ -47,7 +48,7 @@
 
 pkgname=thunar
 pkgver=4.20.10
-pkgrel=1.21
+pkgrel=1.22
 pkgdesc='Modern, fast and easy-to-use file manager for Xfce (with Kanso OS row-spacing, highlight, and auto-switch image preview patches)'
 arch=('x86_64')
 url='https://docs.xfce.org/xfce/thunar/start'
@@ -96,7 +97,7 @@ sha256sums=(
   '6a3977cf002a86ada8378e64902642b0b7dc99d7bfce2b5a646609f4e01fe7f6'
   '8979fb6ce2eaf9829b83d3eab320ddf0fa1961cd39860231ac199b8f8a25009b'
   '629c9da11aa1e07610720b14ba882bf4f883093f3b5f74cec024c9201ea3f915'
-  '6a5c2ff0f1c5a4921fdc17ae6cb1c854fa80dc0babada6ed79385efba0a5e495'
+  'c18abb1115a7c666ee4c416e7bb96d03e2c986623984aa4305ba528860d53b91'
   '7f292e52ac0f2734099e799b87c7c6020aa21955bd0ff494603839e29e4a3e15'
 )
 

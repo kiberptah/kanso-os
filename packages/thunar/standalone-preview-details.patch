@@ -1,5 +1,5 @@
---- orig/thunar/thunar-window.c	2026-12-08 18:19:44.533620072 +0300
-+++ mod/thunar/thunar-window.c	2026-12-08 18:31:21.135306618 +0300
+--- orig/thunar/thunar-window.c	2026-12-08 19:59:54.109259257 +0300
++++ mod/thunar/thunar-window.c	2026-12-08 20:02:58.822513894 +0300
 @@ -42,6 +42,7 @@
  #include "thunar/thunar-gobject-extensions.h"
  #include "thunar/thunar-gtk-extensions.h"
@@ -16,7 +16,7 @@
  
  
  
-@@ -529,6 +531,20 @@
+@@ -529,6 +531,22 @@
  image_preview_update (GtkWidget     *parent,
                        GtkAllocation *allocation,
                        GtkWidget     *image);
@@ -26,6 +26,8 @@
 +kanso_standalone_preview_size_allocate (GtkWidget     *widget,
 +                                        GtkAllocation *allocation,
 +                                        ThunarWindow  *window);
++static void
++kanso_standalone_preview_update_text_height (ThunarWindow *window);
 +
 +typedef enum
 +{
@@ -37,7 +39,7 @@
  
  
  
-@@ -576,11 +592,17 @@
+@@ -576,11 +594,18 @@
    GtkWidget *sidepane_preview_image;
    GtkWidget *right_pane;
    GtkWidget *right_pane_box;
@@ -45,7 +47,8 @@
 +  GtkWidget *right_pane_preview_stack;
    GtkWidget *right_pane_preview_image;
 +  GtkWidget *right_pane_text_frame;
-+  GtkWidget *right_pane_text_label;
++  GtkWidget *right_pane_text_scroll;
++  GtkWidget *right_pane_text_view;
 +  GtkWidget *right_pane_empty_box;
 +  GtkWidget *right_pane_empty_label;
 +  GtkWidget *right_pane_header_box;
@@ -58,7 +61,7 @@
    GtkWidget *view_box;
    GtkWidget *trash_infobar;
    GtkWidget *trash_infobar_restore_button;
-@@ -656,6 +678,16 @@
+@@ -656,6 +681,17 @@
    gboolean               has_image_preview_mode_override;
    ThunarImagePreviewMode image_preview_mode_override;
  
@@ -71,11 +74,12 @@
 +  gchar                 *right_pane_probe_uri;
 +  gint                   right_pane_last_max_w;
 +  gint                   right_pane_last_max_h;
++  gint                   right_pane_last_text_max_h;
 +
    /* Reference to the global job operation history */
    ThunarJobOperationHistory *job_operation_history;
  };
-@@ -1134,46 +1166,122 @@
+@@ -1134,46 +1170,135 @@
  
    /* right sidepane */
    window->right_pane = gtk_scrolled_window_new (NULL, NULL);
@@ -122,20 +126,33 @@
 +  gtk_widget_set_hexpand (window->right_pane_text_frame, TRUE);
 +  gtk_widget_set_halign (window->right_pane_text_frame, GTK_ALIGN_FILL);
 +  gtk_style_context_add_class (gtk_widget_get_style_context (window->right_pane_text_frame), "kanso-preview-text-card");
-+  window->right_pane_text_label = gtk_label_new ("");
-+  gtk_label_set_xalign (GTK_LABEL (window->right_pane_text_label), 0.0);
-+  gtk_label_set_yalign (GTK_LABEL (window->right_pane_text_label), 0.0);
-+  gtk_label_set_line_wrap (GTK_LABEL (window->right_pane_text_label), TRUE);
-+  gtk_label_set_line_wrap_mode (GTK_LABEL (window->right_pane_text_label), PANGO_WRAP_WORD_CHAR);
-+  gtk_label_set_lines (GTK_LABEL (window->right_pane_text_label), 14);
-+  gtk_label_set_ellipsize (GTK_LABEL (window->right_pane_text_label), PANGO_ELLIPSIZE_END);
-+  gtk_label_set_width_chars (GTK_LABEL (window->right_pane_text_label), 1);
-+  gtk_label_set_selectable (GTK_LABEL (window->right_pane_text_label), TRUE);
-+  gtk_widget_set_can_focus (window->right_pane_text_label, FALSE);
-+  gtk_style_context_add_class (gtk_widget_get_style_context (window->right_pane_text_label), "kanso-preview-text-snippet");
-+  gtk_style_context_add_class (gtk_widget_get_style_context (window->right_pane_text_label), "kanso-monospace");
-+  gtk_style_context_add_class (gtk_widget_get_style_context (window->right_pane_text_label), "kanso-micro");
-+  gtk_box_pack_start (GTK_BOX (window->right_pane_text_frame), window->right_pane_text_label, TRUE, TRUE, 0);
++
++  window->right_pane_text_scroll = gtk_scrolled_window_new (NULL, NULL);
++  gtk_scrolled_window_set_shadow_type (GTK_SCROLLED_WINDOW (window->right_pane_text_scroll), GTK_SHADOW_NONE);
++  gtk_scrolled_window_set_policy (GTK_SCROLLED_WINDOW (window->right_pane_text_scroll), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
++  gtk_scrolled_window_set_overlay_scrolling (GTK_SCROLLED_WINDOW (window->right_pane_text_scroll), TRUE);
++  gtk_scrolled_window_set_propagate_natural_height (GTK_SCROLLED_WINDOW (window->right_pane_text_scroll), TRUE);
++  gtk_scrolled_window_set_max_content_height (GTK_SCROLLED_WINDOW (window->right_pane_text_scroll), 524);
++  gtk_widget_set_hexpand (window->right_pane_text_scroll, TRUE);
++  gtk_style_context_add_class (gtk_widget_get_style_context (window->right_pane_text_scroll), "kanso-preview-text-scroll");
++
++  window->right_pane_text_view = gtk_text_view_new ();
++  gtk_text_view_set_editable (GTK_TEXT_VIEW (window->right_pane_text_view), FALSE);
++  gtk_text_view_set_cursor_visible (GTK_TEXT_VIEW (window->right_pane_text_view), FALSE);
++  gtk_text_view_set_wrap_mode (GTK_TEXT_VIEW (window->right_pane_text_view), GTK_WRAP_WORD_CHAR);
++  gtk_text_view_set_monospace (GTK_TEXT_VIEW (window->right_pane_text_view), TRUE);
++  gtk_text_view_set_left_margin (GTK_TEXT_VIEW (window->right_pane_text_view), 12);
++  gtk_text_view_set_right_margin (GTK_TEXT_VIEW (window->right_pane_text_view), 12);
++  gtk_text_view_set_top_margin (GTK_TEXT_VIEW (window->right_pane_text_view), 10);
++  gtk_text_view_set_bottom_margin (GTK_TEXT_VIEW (window->right_pane_text_view), 10);
++  gtk_widget_set_hexpand (window->right_pane_text_view, TRUE);
++  gtk_style_context_add_class (gtk_widget_get_style_context (window->right_pane_text_view), "kanso-preview-text-snippet");
++  gtk_style_context_add_class (gtk_widget_get_style_context (window->right_pane_text_view), "kanso-monospace");
++  gtk_style_context_add_class (gtk_widget_get_style_context (window->right_pane_text_view), "kanso-body");
++  g_signal_connect_swapped (G_OBJECT (window->right_pane_text_view), "style-updated", G_CALLBACK (kanso_standalone_preview_update_text_height), window);
++
++  gtk_container_add (GTK_CONTAINER (window->right_pane_text_scroll), window->right_pane_text_view);
++  gtk_box_pack_start (GTK_BOX (window->right_pane_text_frame), window->right_pane_text_scroll, TRUE, TRUE, 0);
 +  gtk_stack_add_named (GTK_STACK (window->right_pane_preview_stack), window->right_pane_text_frame, "text");
 +
 +  window->right_pane_empty_box = gtk_box_new (GTK_ORIENTATION_VERTICAL, 0);
@@ -148,7 +165,7 @@
 +  gtk_label_set_line_wrap (GTK_LABEL (window->right_pane_empty_label), TRUE);
 +  gtk_label_set_width_chars (GTK_LABEL (window->right_pane_empty_label), 1);
 +  gtk_style_context_add_class (gtk_widget_get_style_context (window->right_pane_empty_label), "kanso-preview-empty");
-+  gtk_style_context_add_class (gtk_widget_get_style_context (window->right_pane_empty_label), "kanso-caption");
++  gtk_style_context_add_class (gtk_widget_get_style_context (window->right_pane_empty_label), "kanso-body");
 +  gtk_box_pack_start (GTK_BOX (window->right_pane_empty_box), window->right_pane_empty_label, TRUE, TRUE, 0);
 +  gtk_stack_add_named (GTK_STACK (window->right_pane_preview_stack), window->right_pane_empty_box, "empty");
 +
@@ -158,8 +175,7 @@
 +  gtk_widget_set_hexpand (window->right_pane_header_box, TRUE);
 +  gtk_style_context_add_class (gtk_widget_get_style_context (window->right_pane_header_box), "kanso-preview-header");
 +  gtk_box_pack_start (GTK_BOX (window->right_pane_box), window->right_pane_header_box, FALSE, TRUE, 0);
- 
--  /* right sidepane - text */
++
 +  window->right_pane_image_label = gtk_label_new ("");
 +  gtk_label_set_xalign (GTK_LABEL (window->right_pane_image_label), 0.0);
 +  gtk_label_set_line_wrap (GTK_LABEL (window->right_pane_image_label), TRUE);
@@ -168,7 +184,7 @@
 +  gtk_label_set_selectable (GTK_LABEL (window->right_pane_image_label), TRUE);
 +  gtk_widget_set_can_focus (window->right_pane_image_label, FALSE);
 +  gtk_style_context_add_class (gtk_widget_get_style_context (window->right_pane_image_label), "kanso-preview-title");
-+  gtk_style_context_add_class (gtk_widget_get_style_context (window->right_pane_image_label), "kanso-body-strong");
++  gtk_style_context_add_class (gtk_widget_get_style_context (window->right_pane_image_label), "kanso-subheading");
 +  gtk_box_pack_start (GTK_BOX (window->right_pane_header_box), window->right_pane_image_label, FALSE, TRUE, 0);
 +
 +  window->right_pane_type_label = gtk_label_new ("");
@@ -177,14 +193,15 @@
 +  gtk_label_set_line_wrap_mode (GTK_LABEL (window->right_pane_type_label), PANGO_WRAP_WORD_CHAR);
 +  gtk_label_set_width_chars (GTK_LABEL (window->right_pane_type_label), 1);
 +  gtk_style_context_add_class (gtk_widget_get_style_context (window->right_pane_type_label), "kanso-preview-subtitle");
-+  gtk_style_context_add_class (gtk_widget_get_style_context (window->right_pane_type_label), "kanso-caption");
++  gtk_style_context_add_class (gtk_widget_get_style_context (window->right_pane_type_label), "kanso-body");
 +  gtk_box_pack_start (GTK_BOX (window->right_pane_header_box), window->right_pane_type_label, FALSE, TRUE, 0);
 +
 +  /* right sidepane - subtle separator */
 +  window->right_pane_separator = gtk_separator_new (GTK_ORIENTATION_HORIZONTAL);
 +  gtk_style_context_add_class (gtk_widget_get_style_context (window->right_pane_separator), "kanso-preview-separator");
 +  gtk_box_pack_start (GTK_BOX (window->right_pane_box), window->right_pane_separator, FALSE, TRUE, 0);
-+
+ 
+-  /* right sidepane - text */
 +  /* right sidepane - compact metadata grid */
    window->right_pane_grid = gtk_grid_new ();
 -  gtk_widget_set_halign (window->right_pane_grid, GTK_ALIGN_CENTER);
@@ -224,7 +241,7 @@
  
    /* right sidepane - visibility */
    if (last_image_preview_visible == FALSE || misc_image_preview_mode == THUNAR_IMAGE_PREVIEW_MODE_EMBEDDED)
-@@ -1185,6 +1293,14 @@
+@@ -1185,6 +1310,15 @@
  
    window->preview_image_pixbuf = NULL;
    window->preview_image_file = NULL;
@@ -236,10 +253,11 @@
 +  window->right_pane_probe_uri = NULL;
 +  window->right_pane_last_max_w = 0;
 +  window->right_pane_last_max_h = 0;
++  window->right_pane_last_text_max_h = 0;
  
    /* split view: Create panes where the two notebooks */
    window->paned_notebooks = gtk_paned_new (GTK_ORIENTATION_HORIZONTAL);
-@@ -1822,6 +1938,11 @@
+@@ -1822,6 +1956,11 @@
        window->accel_group = NULL;
      }
  
@@ -251,7 +269,7 @@
    /* destroy the save geometry timer source */
    if (G_UNLIKELY (window->save_geometry_timer_id != 0))
      g_source_remove (window->save_geometry_timer_id);
-@@ -5265,6 +5386,11 @@
+@@ -5810,6 +5949,11 @@
        thunar_window_update_embedded_image_preview (window);
        thunar_window_update_standalone_image_preview (window);
      }
@@ -263,7 +281,7 @@
  
    /* required in case of shortcut activation, in order to signal that the accel key got handled */
    return TRUE;
-@@ -7342,34 +7468,1866 @@
+@@ -7887,34 +8031,1977 @@
  
  
  
@@ -324,6 +342,7 @@
 +  /* Text */
 +  gboolean text_valid;
 +  gboolean text_empty;
++  gboolean text_truncated;
 +  gchar   *snippet;
 +  gboolean has_line_count;
 +  guint64  line_count;
@@ -955,18 +974,20 @@
 +  GFileInputStream *stream;
 +  gchar             head_buf[8192];
 +  gssize            n_read;
++  GByteArray       *raw;
++  gchar             chunk[65536];
++  guint64           newlines = 0;
++  gchar             last_byte = '\n';
++  gboolean          count_lines;
++  const gsize       max_preview_bytes = 2 * 1024 * 1024;
 +  const gchar      *start;
 +  gsize             valid_len;
 +  const gchar      *end_ptr = NULL;
-+  GString          *snippet;
++  GString          *clean;
 +  const gchar      *p;
 +  const gchar      *limit;
-+  gint              line_num = 0;
-+  gint              col = 0;
-+  gboolean          line_truncated = FALSE;
-+  gboolean          truncated = FALSE;
-+  const gint        max_lines = 14;
-+  const gint        max_cols = 72;
++  gboolean          has_visible_content = FALSE;
++  gssize            k;
 +
 +  if (stat (path, &st) != 0 || !S_ISREG (st.st_mode))
 +    return;
@@ -993,15 +1014,102 @@
 +      return;
 +    }
 +
-+  /* Reject binary files containing NUL bytes */
++  /* Fast-reject binary files containing NUL bytes in the leading 8 KiB */
 +  if (memchr (head_buf, '\0', (gsize) n_read) != NULL)
 +    {
 +      g_object_unref (stream);
 +      return;
 +    }
 +
++  /* Fast-reject non-UTF-8 files before allocating full preview buffer */
 +  start = head_buf;
 +  valid_len = (gsize) n_read;
++  if (valid_len >= 3
++      && (guchar) start[0] == 0xEF
++      && (guchar) start[1] == 0xBB
++      && (guchar) start[2] == 0xBF)
++    {
++      start += 3;
++      valid_len -= 3;
++    }
++  if (!g_utf8_validate (start, (gssize) valid_len, &end_ptr))
++    {
++      gsize offset = (gsize) (end_ptr - start);
++      if (!((gsize) n_read == sizeof (head_buf) && valid_len - offset <= 3))
++        {
++          g_object_unref (stream);
++          return;
++        }
++    }
++
++  count_lines = (st.st_size <= (off_t) (5 * 1024 * 1024));
++  raw = g_byte_array_sized_new ((guint) MIN ((gsize) st.st_size, max_preview_bytes));
++  g_byte_array_append (raw, (const guint8 *) head_buf, (guint) n_read);
++
++  last_byte = head_buf[n_read - 1];
++  if (count_lines)
++    {
++      for (k = 0; k < n_read; k++)
++        {
++          if (head_buf[k] == '\n')
++            newlines++;
++        }
++    }
++
++  while (!g_cancellable_is_cancelled (cancellable))
++    {
++      gboolean need_more_preview = (raw->len < max_preview_bytes);
++      gssize   got;
++
++      if (!need_more_preview && !count_lines)
++        {
++          res->text_truncated = TRUE;
++          break;
++        }
++
++      got = g_input_stream_read (G_INPUT_STREAM (stream), chunk, sizeof (chunk), cancellable, NULL);
++      if (got <= 0)
++        break;
++
++      if (need_more_preview)
++        {
++          gsize take = MIN ((gsize) got, max_preview_bytes - raw->len);
++          if (memchr (chunk, '\0', take) != NULL)
++            {
++              g_byte_array_unref (raw);
++              g_object_unref (stream);
++              return;
++            }
++          g_byte_array_append (raw, (const guint8 *) chunk, (guint) take);
++          if ((gsize) got > take)
++            res->text_truncated = TRUE;
++        }
++      else
++        {
++          res->text_truncated = TRUE;
++        }
++
++      if (count_lines)
++        {
++          last_byte = chunk[got - 1];
++          for (k = 0; k < got; k++)
++            {
++              if (chunk[k] == '\n')
++                newlines++;
++            }
++        }
++    }
++
++  g_object_unref (stream);
++
++  if (g_cancellable_is_cancelled (cancellable))
++    {
++      g_byte_array_unref (raw);
++      return;
++    }
++
++  start = (const gchar *) raw->data;
++  valid_len = raw->len;
 +
 +  /* Strip UTF-8 BOM if present */
 +  if (valid_len >= 3
@@ -1013,20 +1121,20 @@
 +      valid_len -= 3;
 +    }
 +
-+  /* Trim up to 3 trailing bytes in case the 8 KiB boundary split a multi-byte UTF-8 char */
++  /* Trim up to 3 trailing bytes if the 2 MiB cap split a multi-byte UTF-8 sequence */
 +  if (!g_utf8_validate (start, (gssize) valid_len, &end_ptr))
 +    {
 +      gsize offset = (gsize) (end_ptr - start);
-+      if ((gsize) n_read == sizeof (head_buf) && valid_len - offset <= 3)
++      if (res->text_truncated && valid_len - offset <= 3)
 +        valid_len = offset;
 +      else
 +        {
-+          g_object_unref (stream);
++          g_byte_array_unref (raw);
 +          return;
 +        }
 +    }
 +
-+  snippet = g_string_sized_new (512);
++  clean = g_string_sized_new (valid_len + 64);
 +  p = start;
 +  limit = start + valid_len;
 +  while (p < limit)
@@ -1035,114 +1143,45 @@
 +      p = g_utf8_next_char (p);
 +
 +      if (ch == '\r')
-+        continue;
-+
-+      if (ch == '\n')
 +        {
-+          line_num++;
-+          if (line_num >= max_lines)
-+            {
-+              if (p < limit || (goffset) n_read < st.st_size)
-+                truncated = TRUE;
-+              break;
-+            }
-+          g_string_append_c (snippet, '\n');
-+          col = 0;
-+          line_truncated = FALSE;
-+          continue;
++          if (p < limit && *p == '\n')
++            continue;
++          g_string_append_c (clean, '\n');
 +        }
-+
-+      if (line_truncated)
-+        continue;
-+
-+      if (ch == '\t')
++      else if (ch == '\n' || ch == '\t')
 +        {
-+          gint spaces = (col + 2 <= max_cols) ? 2 : (max_cols - col);
-+          while (spaces-- > 0)
-+            {
-+              g_string_append_c (snippet, ' ');
-+              col++;
-+            }
-+          if (col >= max_cols)
-+            {
-+              g_string_append (snippet, "\342\200\246");
-+              line_truncated = TRUE;
-+            }
++          g_string_append_c (clean, (gchar) ch);
 +        }
 +      else if (g_unichar_iscntrl (ch))
 +        {
-+          /* Skip stray control characters to keep preview tidy */
 +          continue;
 +        }
 +      else
 +        {
-+          if (col >= max_cols)
-+            {
-+              g_string_append (snippet, "\342\200\246");
-+              line_truncated = TRUE;
-+            }
-+          else
-+            {
-+              g_string_append_unichar (snippet, ch);
-+              col++;
-+            }
++          if (!g_unichar_isspace (ch))
++            has_visible_content = TRUE;
++          g_string_append_unichar (clean, ch);
 +        }
 +    }
 +
-+  if (!truncated && (goffset) n_read < st.st_size)
-+    truncated = TRUE;
++  g_byte_array_unref (raw);
 +
-+  /* Trim trailing blank lines from snippet */
-+  while (snippet->len > 0 && (snippet->str[snippet->len - 1] == '\n' || snippet->str[snippet->len - 1] == ' '))
-+    g_string_truncate (snippet, snippet->len - 1);
++  /* Trim a single trailing newline so the bottom margin stays balanced */
++  if (clean->len > 0 && clean->str[clean->len - 1] == '\n')
++    g_string_truncate (clean, clean->len - 1);
 +
-+  if (truncated)
-+    {
-+      if (snippet->len > 0)
-+        g_string_append (snippet, "\n\342\200\246");
-+      else
-+        g_string_append (snippet, "\342\200\246");
-+    }
++  if (res->text_truncated)
++    g_string_append (clean, "\n\n\342\200\246 (preview truncated at 2 MiB)");
 +
 +  res->text_valid = TRUE;
-+  res->text_empty = (snippet->len == 0);
-+  res->snippet = g_string_free (snippet, FALSE);
++  res->text_empty = !has_visible_content;
++  res->snippet = g_string_free (clean, FALSE);
 +
-+  /* Count total lines quickly for local text files up to 5 MiB */
-+  if (st.st_size <= (off_t) (5 * 1024 * 1024))
++  if (count_lines)
 +    {
-+      guint64 newlines = 0;
-+      gchar   last_byte = head_buf[n_read - 1];
-+      gchar   chunk[65536];
-+      gssize  k;
-+
-+      for (k = 0; k < n_read; k++)
-+        {
-+          if (head_buf[k] == '\n')
-+            newlines++;
-+        }
-+
-+      while (!g_cancellable_is_cancelled (cancellable))
-+        {
-+          gssize got = g_input_stream_read (G_INPUT_STREAM (stream), chunk, sizeof (chunk), cancellable, NULL);
-+          if (got <= 0)
-+            break;
-+          last_byte = chunk[got - 1];
-+          for (k = 0; k < got; k++)
-+            {
-+              if (chunk[k] == '\n')
-+                newlines++;
-+            }
-+        }
-+
-+      if (!g_cancellable_is_cancelled (cancellable))
-+        {
-+          res->line_count = newlines + (last_byte != '\n' ? 1 : 0);
-+          res->has_line_count = TRUE;
-+        }
++      res->line_count = newlines + (last_byte != '\n' ? 1 : 0);
++      res->has_line_count = TRUE;
 +    }
-+
-+  g_object_unref (stream);
 +}
 +
 +static void
@@ -1308,7 +1347,7 @@
 +  gtk_widget_set_halign (key_label, GTK_ALIGN_START);
 +  gtk_widget_set_valign (key_label, GTK_ALIGN_START);
 +  gtk_style_context_add_class (gtk_widget_get_style_context (key_label), "kanso-preview-meta-key");
-+  gtk_style_context_add_class (gtk_widget_get_style_context (key_label), "kanso-caption");
++  gtk_style_context_add_class (gtk_widget_get_style_context (key_label), "kanso-body");
 +
 +  val_label = gtk_label_new (NULL);
 +  if (is_markup)
@@ -1326,7 +1365,7 @@
 +  gtk_widget_set_halign (val_label, GTK_ALIGN_FILL);
 +  gtk_widget_set_valign (val_label, GTK_ALIGN_START);
 +  gtk_style_context_add_class (gtk_widget_get_style_context (val_label), "kanso-preview-meta-value");
-+  gtk_style_context_add_class (gtk_widget_get_style_context (val_label), "kanso-caption");
++  gtk_style_context_add_class (gtk_widget_get_style_context (val_label), "kanso-body");
 +
 +  gtk_grid_attach (GTK_GRID (window->right_pane_grid), key_label, 0, *row, 1, 1);
 +  gtk_grid_attach (GTK_GRID (window->right_pane_grid), val_label, 1, *row, 1, 1);
@@ -1392,12 +1431,10 @@
 +
 +  if (scaled == NULL)
 +    return;
- 
--  g_object_get (G_OBJECT (window->preferences), "misc-file_size_binary", &file_size_binary, NULL);
++
 +  surface = cairo_image_surface_create (CAIRO_FORMAT_ARGB32, dst_w, dst_h);
 +  cr = cairo_create (surface);
- 
--  if (window->preview_image_pixbuf != NULL && selected_files != NULL)
++
 +  logical_w = (gdouble) dst_w / (gdouble) scale_factor;
 +  logical_h = (gdouble) dst_h / (gdouble) scale_factor;
 +  if (logical_w >= 48.0 && logical_h >= 48.0)
@@ -1422,7 +1459,8 @@
 +
 +  cairo_surface_set_device_scale (surface, scale_factor, scale_factor);
 +  gtk_image_set_from_surface (GTK_IMAGE (window->right_pane_preview_image), surface);
-+
+ 
+-  g_object_get (G_OBJECT (window->preferences), "misc-file_size_binary", &file_size_binary, NULL);
 +  cairo_surface_destroy (surface);
 +  g_object_unref (scaled);
 +
@@ -1431,7 +1469,8 @@
 +  window->right_pane_visual_mode = KANSO_PREVIEW_VISUAL_PIXBUF;
 +  gtk_stack_set_visible_child_name (GTK_STACK (window->right_pane_preview_stack), "image");
 +}
-+
+ 
+-  if (window->preview_image_pixbuf != NULL && selected_files != NULL)
 +static void
 +kanso_standalone_preview_render_file_icon (ThunarWindow *window,
 +                                           ThunarFile   *file)
@@ -1464,7 +1503,12 @@
 -      gchar       *file_size = thunar_file_get_size_string_formatted (selected_files->data, file_size_binary);
 +      gtk_image_set_from_icon_name (GTK_IMAGE (window->right_pane_preview_image), "text-x-generic", GTK_ICON_SIZE_DIALOG);
 +    }
-+
+ 
+-      image_preview_update (window->right_pane, NULL, window->right_pane_preview_image);
+-      if (display_name != NULL)
+-        gtk_label_set_text (GTK_LABEL (window->right_pane_image_label), display_name);
+-      gtk_widget_show (window->right_pane_size_label);
+-      gtk_label_set_text (GTK_LABEL (window->right_pane_size_value), file_size);
 +  g_object_unref (icon_factory);
 +  window->right_pane_visual_mode = KANSO_PREVIEW_VISUAL_ICON;
 +  gtk_stack_set_visible_child_name (GTK_STACK (window->right_pane_preview_stack), "image");
@@ -1479,15 +1523,10 @@
 +  GdkPixbuf                *icon = NULL;
 +  guint                     i;
  
--      image_preview_update (window->right_pane, NULL, window->right_pane_preview_image);
--      if (display_name != NULL)
--        gtk_label_set_text (GTK_LABEL (window->right_pane_image_label), display_name);
--      gtk_widget_show (window->right_pane_size_label);
--      gtk_label_set_text (GTK_LABEL (window->right_pane_size_value), file_size);
+-      g_free (file_size);
 +  scale_factor = MAX (1, gtk_widget_get_scale_factor (window->right_pane));
 +  theme = gtk_icon_theme_get_for_screen (gtk_widget_get_screen (GTK_WIDGET (window)));
- 
--      g_free (file_size);
++
 +  for (i = 0; i < G_N_ELEMENTS (candidates); i++)
 +    {
 +      if (gtk_icon_theme_has_icon (theme, candidates[i]))
@@ -1515,6 +1554,73 @@
 +}
 +
 +static void
++kanso_standalone_preview_update_text_height (ThunarWindow *window)
++{
++  PangoContext     *pango_ctx;
++  PangoFontMetrics *metrics;
++  gint              line_h = 18;
++  gint              char_w = 8;
++  gint              target_h;
++  PangoTabArray    *tabs;
++  gint              i;
++
++  if (window == NULL
++      || gtk_widget_in_destruction (GTK_WIDGET (window))
++      || window->right_pane_text_view == NULL
++      || window->right_pane_text_scroll == NULL)
++    return;
++
++  pango_ctx = gtk_widget_get_pango_context (window->right_pane_text_view);
++  metrics = pango_context_get_metrics (pango_ctx, NULL, NULL);
++  if (metrics != NULL)
++    {
++      gint px_h = PANGO_PIXELS_CEIL (pango_font_metrics_get_ascent (metrics)
++                                     + pango_font_metrics_get_descent (metrics));
++      gint px_w = PANGO_PIXELS_CEIL (pango_font_metrics_get_approximate_char_width (metrics));
++      if (px_h >= 10 && px_h <= 48)
++        line_h = px_h;
++      if (px_w >= 4 && px_w <= 32)
++        char_w = px_w;
++      pango_font_metrics_unref (metrics);
++    }
++
++  /* 28 visible lines (2x the original 14-line preview) + 20 px top/bottom textview margins */
++  target_h = line_h * 28 + 20;
++  if (ABS (target_h - window->right_pane_last_text_max_h) >= 2)
++    {
++      window->right_pane_last_text_max_h = target_h;
++      gtk_scrolled_window_set_max_content_height (GTK_SCROLLED_WINDOW (window->right_pane_text_scroll), target_h);
++    }
++
++  tabs = pango_tab_array_new (8, TRUE);
++  for (i = 0; i < 8; i++)
++    pango_tab_array_set_tab (tabs, i, PANGO_TAB_LEFT, (i + 1) * char_w * 4);
++  gtk_text_view_set_tabs (GTK_TEXT_VIEW (window->right_pane_text_view), tabs);
++  pango_tab_array_free (tabs);
++}
++
++static void
++kanso_standalone_preview_clear_text (ThunarWindow *window)
++{
++  GtkTextBuffer *buf;
++  GtkAdjustment *vadj;
++
++  if (window == NULL || window->right_pane_text_view == NULL)
++    return;
++
++  buf = gtk_text_view_get_buffer (GTK_TEXT_VIEW (window->right_pane_text_view));
++  gtk_text_buffer_set_text (buf, "", 0);
++  gtk_style_context_remove_class (gtk_widget_get_style_context (window->right_pane_text_view), "kanso-preview-text-empty");
++
++  if (window->right_pane_text_scroll != NULL)
++    {
++      vadj = gtk_scrolled_window_get_vadjustment (GTK_SCROLLED_WINDOW (window->right_pane_text_scroll));
++      if (vadj != NULL)
++        gtk_adjustment_set_value (vadj, 0.0);
++    }
++}
++
++static void
 +kanso_standalone_preview_size_allocate (GtkWidget     *widget,
 +                                        GtkAllocation *allocation,
 +                                        ThunarWindow  *window)
@@ -1523,6 +1629,12 @@
 +
 +  if (window == NULL || gtk_widget_in_destruction (GTK_WIDGET (window)))
 +    return;
++
++  if (window->right_pane_visual_mode == KANSO_PREVIEW_VISUAL_TEXT)
++    {
++      kanso_standalone_preview_update_text_height (window);
++      return;
++    }
 +
 +  if (window->right_pane_visual_mode != KANSO_PREVIEW_VISUAL_PIXBUF)
 +    return;
@@ -1803,22 +1915,34 @@
 +    {
 +      if (res->text_valid)
 +        {
++          GtkTextBuffer *buf = gtk_text_view_get_buffer (GTK_TEXT_VIEW (window->right_pane_text_view));
++          GtkTextIter    start_iter;
++          GtkAdjustment *vadj = gtk_scrolled_window_get_vadjustment (GTK_SCROLLED_WINDOW (window->right_pane_text_scroll));
++
 +          if (res->text_empty)
 +            {
 +              const gchar *placeholder = (res->has_line_count && res->line_count == 0) ? _("Empty file") : _("Blank text");
-+              gchar       *empty_markup = g_markup_printf_escaped ("<span alpha=\"55%%\">%s</span>", placeholder);
-+              gtk_label_set_markup (GTK_LABEL (window->right_pane_text_label), empty_markup);
-+              g_free (empty_markup);
++              gtk_text_buffer_set_text (buf, placeholder, -1);
++              gtk_style_context_add_class (gtk_widget_get_style_context (window->right_pane_text_view), "kanso-preview-text-empty");
 +            }
 +          else
 +            {
-+              gtk_label_set_text (GTK_LABEL (window->right_pane_text_label), res->snippet != NULL ? res->snippet : "");
++              gtk_text_buffer_set_text (buf, res->snippet != NULL ? res->snippet : "", -1);
++              gtk_style_context_remove_class (gtk_widget_get_style_context (window->right_pane_text_view), "kanso-preview-text-empty");
 +            }
++
++          gtk_text_buffer_get_start_iter (buf, &start_iter);
++          gtk_text_buffer_place_cursor (buf, &start_iter);
++          if (vadj != NULL)
++            gtk_adjustment_set_value (vadj, 0.0);
++
++          kanso_standalone_preview_update_text_height (window);
 +          window->right_pane_visual_mode = KANSO_PREVIEW_VISUAL_TEXT;
 +          gtk_stack_set_visible_child_name (GTK_STACK (window->right_pane_preview_stack), "text");
 +        }
 +      else
 +        {
++          kanso_standalone_preview_clear_text (window);
 +          kanso_standalone_preview_render_file_icon (window, res->file);
 +        }
 +    }
@@ -1915,6 +2039,7 @@
 +      kanso_standalone_preview_cancel_probe (window);
 +      g_clear_pointer (&window->right_pane_probe_uri, g_free);
 +      g_clear_object (&window->right_pane_fallback_pixbuf);
++      kanso_standalone_preview_clear_text (window);
        gtk_image_clear (GTK_IMAGE (window->right_pane_preview_image));
 -      gtk_label_set_text (GTK_LABEL (window->right_pane_image_label), _("Select an image to preview"));
 -      gtk_widget_hide (window->right_pane_size_label);
@@ -1949,6 +2074,7 @@
 +      kanso_standalone_preview_cancel_probe (window);
 +      g_clear_pointer (&window->right_pane_probe_uri, g_free);
 +      g_clear_object (&window->right_pane_fallback_pixbuf);
++      kanso_standalone_preview_clear_text (window);
 +
 +      for (lp = selected_files; lp != NULL; lp = lp->next)
 +        {
@@ -2058,17 +2184,20 @@
 +    /* Instant visual preview */
 +    if (cat != KANSO_PREVIEW_CAT_TEXT && window->preview_image_pixbuf != NULL)
 +      {
++        kanso_standalone_preview_clear_text (window);
 +        kanso_standalone_preview_render_pixbuf (window, window->preview_image_pixbuf, TRUE);
 +      }
 +    else if (cat == KANSO_PREVIEW_CAT_TEXT && thunar_file_is_local (file) && !is_broken_symlink)
 +      {
-+        /* Keep stack clean for the ~1 ms async snippet read to avoid flashing a 96 px icon */
-+        gtk_label_set_text (GTK_LABEL (window->right_pane_text_label), "");
++        /* Keep stack clean for the ~1 ms async full-text read to avoid flashing a 96 px icon */
++        kanso_standalone_preview_clear_text (window);
++        kanso_standalone_preview_update_text_height (window);
 +        window->right_pane_visual_mode = KANSO_PREVIEW_VISUAL_TEXT;
 +        gtk_stack_set_visible_child_name (GTK_STACK (window->right_pane_preview_stack), "text");
 +      }
 +    else
 +      {
++        kanso_standalone_preview_clear_text (window);
 +        kanso_standalone_preview_render_file_icon (window, file);
 +      }
 +
@@ -2146,7 +2275,7 @@
  }
  
  
-@@ -7377,6 +9335,10 @@
+@@ -7922,6 +10009,10 @@
  static void
  thunar_window_preview_file_destroyed (ThunarWindow *window)
  {

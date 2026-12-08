@@ -39,7 +39,7 @@ class TestThunarStandalonePreviewDetails(unittest.TestCase):
         self.assertNotIn("thunar_window_update_embedded_image_preview", changed_lines)
         self.assertNotIn("sidepane_preview_image", changed_lines)
 
-        # Standalone preview symbols, visual stack, and async probe pipeline
+        # Standalone preview symbols, scrollable 28-line text view, and async probe pipeline
         for symbol in (
             "kanso_preview_classify_file",
             "kanso_preview_format_type_subtitle",
@@ -52,15 +52,29 @@ class TestThunarStandalonePreviewDetails(unittest.TestCase):
             "kanso_standalone_preview_render_pixbuf",
             "kanso_standalone_preview_render_file_icon",
             "kanso_standalone_preview_render_multi_icon",
+            "kanso_standalone_preview_update_text_height",
+            "kanso_standalone_preview_clear_text",
             "kanso_standalone_preview_size_allocate",
             "kanso_standalone_preview_apply_single_meta",
             "right_pane_preview_stack",
             "right_pane_text_frame",
-            "right_pane_text_label",
+            "right_pane_text_scroll",
+            "right_pane_text_view",
             "right_pane_type_label",
             "right_pane_separator",
+            "gtk_scrolled_window_set_propagate_natural_height",
+            "gtk_scrolled_window_set_max_content_height",
+            "line_h * 28 + 20",
+            "2 * 1024 * 1024",
         ):
             self.assertIn(symbol, patch_text)
+
+        # All preview pane typography must be >= 1.0rem (system default) — no caption/micro/body-strong
+        self.assertIn('"kanso-subheading"', patch_text)
+        self.assertIn('"kanso-body"', patch_text)
+        self.assertNotIn('"kanso-caption"', changed_lines)
+        self.assertNotIn('"kanso-micro"', changed_lines)
+        self.assertNotIn('"kanso-body-strong"', changed_lines)
 
         # Images strictly show Dimensions (with faded hint) + Size, with no EXIF/timestamp bloat
         self.assertIn('<span alpha=\\"55%%\\">%s</span>', patch_text)
@@ -99,7 +113,9 @@ class TestThunarStandalonePreviewDetails(unittest.TestCase):
             ".thunar .kanso-preview-text-card {",
             "background-color: @kanso_bg_elevated;",
             "border: 1px solid @kanso_border;",
-            ".thunar .kanso-preview-text-snippet {",
+            ".thunar .kanso-preview-text-scroll,",
+            ".thunar .kanso-preview-text-snippet text,",
+            ".thunar .kanso-preview-text-snippet.kanso-preview-text-empty,",
             ".thunar .kanso-preview-title {",
             ".thunar .kanso-preview-subtitle {",
             ".thunar .kanso-preview-separator {",
