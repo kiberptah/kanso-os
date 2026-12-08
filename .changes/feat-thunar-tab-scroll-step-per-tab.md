@@ -1,0 +1,1 @@
+- **feat(thunar):** Align each mouse wheel scroll step on Thunar's pane tab bar to exactly one tab position so the previous or next tab smoothly takes the current leftmost tab's exact spot (while preserving continuous smooth panning on touchpads) (`thunar` `4.20.10-1.27`).

@@ -1,0 +1,186 @@
+--- a/thunar/thunar-window.c
++++ b/thunar/thunar-window.c
+@@ -3287,6 +3287,7 @@
+   gdouble        anim_from;
+   gdouble        anim_to;
+   gboolean       anim_active;
++  gdouble        wheel_accum;
+ 
+   guint          scroll_idle_id;
+   gboolean       pending_ensure_active;
+@@ -3857,6 +3858,73 @@
+ 
+ 
+ 
++static gdouble
++kanso_pane_tab_bar_step_tab_target (KansoPaneTabBar *bar,
++                                    gdouble          base_val,
++                                    gint             dir,
++                                    gdouble          max_scroll)
++{
++  GList   *children;
++  GList   *lp;
++  gdouble  target = base_val;
++  gboolean found = FALSE;
++
++  if (bar->strip == NULL)
++    return CLAMP (base_val, 0.0, max_scroll);
++
++  children = gtk_container_get_children (GTK_CONTAINER (bar->strip));
++  if (dir > 0)
++    {
++      for (lp = children; lp != NULL; lp = lp->next)
++        {
++          GtkWidget *child = GTK_WIDGET (lp->data);
++          gdouble    cx;
++
++          if (!gtk_widget_get_visible (child))
++            continue;
++
++          cx = (gdouble) kanso_pane_tab_bar_child_strip_x (bar, child);
++          if (cx > base_val + 4.0)
++            {
++              target = cx;
++              found = TRUE;
++              break;
++            }
++        }
++      if (!found)
++        target = max_scroll;
++    }
++  else if (dir < 0)
++    {
++      for (lp = children; lp != NULL; lp = lp->next)
++        {
++          GtkWidget *child = GTK_WIDGET (lp->data);
++          gdouble    cx;
++
++          if (!gtk_widget_get_visible (child))
++            continue;
++
++          cx = (gdouble) kanso_pane_tab_bar_child_strip_x (bar, child);
++          if (cx < base_val - 4.0)
++            {
++              target = cx;
++              found = TRUE;
++            }
++          else
++            {
++              break;
++            }
++        }
++      if (!found)
++        target = 0.0;
++    }
++  g_list_free (children);
++
++  return CLAMP (target, 0.0, max_scroll);
++}
++
++
++
+ static gboolean
+ kanso_pane_tab_bar_scroll_event (GtkWidget       *widget,
+                                  GdkEventScroll  *event,
+@@ -3864,9 +3932,9 @@
+ {
+   GtkAdjustment *hadj;
+   gdouble        delta = 0.0;
+-  gdouble        step = 97.5;
++  gint           step_dir = 0;
+   gdouble        base_val;
+-  gdouble        upper, page_size;
++  gdouble        upper, page_size, max_scroll;
+   gint64         duration_us = 90000;
+ 
+   if (bar->destroyed || bar->scroll == NULL)
+@@ -3878,7 +3946,8 @@
+ 
+   upper = gtk_adjustment_get_upper (hadj);
+   page_size = gtk_adjustment_get_page_size (hadj);
+-  if (upper <= page_size + 0.5)
++  max_scroll = MAX (0.0, upper - page_size);
++  if (max_scroll <= 0.5)
+     return FALSE;
+ 
+   /* Do not let user wheel scroll fight an active drag reorder */
+@@ -3886,9 +3955,15 @@
+     return TRUE;
+ 
+   if (event->direction == GDK_SCROLL_UP || event->direction == GDK_SCROLL_LEFT)
+-    delta = -step;
++    {
++      step_dir = -1;
++      bar->wheel_accum = 0.0;
++    }
+   else if (event->direction == GDK_SCROLL_DOWN || event->direction == GDK_SCROLL_RIGHT)
+-    delta = step;
++    {
++      step_dir = 1;
++      bar->wheel_accum = 0.0;
++    }
+   else if (event->direction == GDK_SCROLL_SMOOTH)
+     {
+       gdouble dx = 0.0, dy = 0.0;
+@@ -3898,27 +3973,56 @@
+           GdkDevice *dev = gdk_event_get_source_device ((GdkEvent *) event);
+           if (dev != NULL && gdk_device_get_source (dev) == GDK_SOURCE_TOUCHPAD)
+             {
++              bar->wheel_accum = 0.0;
+               delta = raw * 54.0;
+               duration_us = 55000;
+             }
+           else
+             {
+-              delta = raw * 82.5;
+-              duration_us = 90000;
++              if (raw == 0.0)
++                {
++                  bar->wheel_accum = 0.0;
++                  return TRUE;
++                }
++              if ((raw > 0.0 && bar->wheel_accum < 0.0) || (raw < 0.0 && bar->wheel_accum > 0.0))
++                bar->wheel_accum = 0.0;
++              bar->wheel_accum += raw;
++              if (bar->wheel_accum >= 0.8)
++                {
++                  step_dir = 1;
++                  bar->wheel_accum = (ABS (raw) >= 0.8) ? 0.0 : (bar->wheel_accum - 1.0);
++                }
++              else if (bar->wheel_accum <= -0.8)
++                {
++                  step_dir = -1;
++                  bar->wheel_accum = (ABS (raw) >= 0.8) ? 0.0 : (bar->wheel_accum + 1.0);
++                }
++              else
++                {
++                  return TRUE;
++                }
+             }
+         }
+       /* Consume zero-delta smooth axis-stop events so GtkScrolledWindow does not touch hadj */
+-      if (delta == 0.0)
++      if (step_dir == 0 && delta == 0.0)
+         return TRUE;
+     }
+ 
+-  if (delta == 0.0)
++  if (step_dir == 0 && delta == 0.0)
+     return FALSE;
+ 
+   /* Cancel any pending ensure-active so a prior tab switch cannot snap scroll back */
+   bar->pending_ensure_active = FALSE;
+   base_val = bar->anim_active ? bar->anim_to : gtk_adjustment_get_value (hadj);
+-  kanso_pane_tab_bar_scroll_to_duration (bar, base_val + delta, TRUE, duration_us);
++  if (step_dir != 0)
++    {
++      gdouble target = kanso_pane_tab_bar_step_tab_target (bar, base_val, step_dir, max_scroll);
++      kanso_pane_tab_bar_scroll_to_duration (bar, target, TRUE, duration_us);
++    }
++  else
++    {
++      kanso_pane_tab_bar_scroll_to_duration (bar, base_val + delta, TRUE, duration_us);
++    }
+   return TRUE;
+ }
+ 
