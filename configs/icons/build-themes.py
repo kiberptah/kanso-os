@@ -1,21 +1,23 @@
 #!/usr/bin/env python3
-"""Materialize Kanso-Fluent-Dark and Kanso-Fluent-Light Freedesktop icon themes.
+"""Materialize Kanso-Papirus-Dark and Kanso-Papirus-Light Freedesktop icon themes.
 
-Reads configs/icons/fluent-manifest.tsv and configs/icons/fluent-svg/*.svg and emits
-two lightweight monochrome UI overlay icon themes that inherit papirus-icon-theme:
-  - Kanso-Fluent-Dark  (default fill #ececec, inherits Papirus-Dark,hicolor)
-  - Kanso-Fluent-Light (default fill #212121, inherits Papirus-Light,hicolor)
+Emits two lightweight overlay icon themes that inherit papirus-icon-theme directly
+for all monochrome symbolic icons, panel/tray icons, actions, and colorful app/folder/mimetype
+icons:
+  - Kanso-Papirus-Dark  (inherits Papirus-Dark,hicolor)
+  - Kanso-Papirus-Light (inherits Papirus-Light,hicolor)
 
-GTK3/GTK4 automatically recolor all `*-symbolic.svg` entries to the active widget CSS
-foreground color; emitting mode-tuned default fills also keeps non-symbolic tray icons
-(`nm-applet`, `blueman-tray`), taskbar context menu icons, and Qt icons crisp in both
-Dark and Light modes.
+The overlay provides ONLY:
+  1. Symbolic alias symlinks listed in configs/icons/papirus-aliases.tsv pointing
+     into Papirus's native monochrome symbolic SVGs (bridging the few Freedesktop
+     *-symbolic names not present verbatim in stock papirus-icon-theme).
+  2. Curated Papirus-compliant programmatic app icon overrides from custom_app_icons.py
+     (currently system-file-manager / org.xfce.thunar across sizes 16..64 + @2x).
 """
 
 from __future__ import annotations
 
 import os
-import re
 import shutil
 import sys
 from pathlib import Path
@@ -27,44 +29,42 @@ from custom_app_icons import (
 )
 
 CATEGORY_META: dict[str, tuple[str, int]] = {
-    "symbolic/actions": ("Actions", 20),
-    "symbolic/apps": ("Applications", 20),
-    "symbolic/categories": ("Categories", 20),
-    "symbolic/devices": ("Devices", 20),
-    "symbolic/emblems": ("Emblems", 20),
-    "symbolic/places": ("Places", 20),
-    "symbolic/status": ("Status", 20),
-    "symbolic/ui": ("UI", 20),
-    "panel/24": ("Panel", 24),
-    "scalable/actions": ("Actions", 20),
+    "symbolic/actions": ("Actions", 16),
+    "symbolic/apps": ("Applications", 16),
+    "symbolic/categories": ("Categories", 16),
+    "symbolic/devices": ("Devices", 16),
+    "symbolic/emblems": ("Emblems", 16),
+    "symbolic/places": ("Places", 16),
+    "symbolic/status": ("Status", 16),
+    "symbolic/ui": ("UI", 16),
 }
 
-MODES: tuple[tuple[str, str, str], ...] = (
-    ("Dark", "#ececec", "Papirus-Dark"),
-    ("Light", "#212121", "Papirus-Light"),
+MODES: tuple[tuple[str, str], ...] = (
+    ("Dark", "Papirus-Dark"),
+    ("Light", "Papirus-Light"),
 )
 
-FILL_RE = re.compile(r'fill="(?:#212121|#242424|#000000|#000|black)"', re.IGNORECASE)
 
-
-def parse_manifest(manifest_path: Path) -> list[tuple[str, str, str, str]]:
-    entries: list[tuple[str, str, str, str]] = []
+def parse_aliases(aliases_path: Path) -> list[tuple[str, str, str]]:
+    entries: list[tuple[str, str, str]] = []
     seen: set[tuple[str, str]] = set()
-    for lineno, raw in enumerate(manifest_path.read_text(encoding="utf-8").splitlines(), start=1):
+    for lineno, raw in enumerate(aliases_path.read_text(encoding="utf-8").splitlines(), start=1):
         line = raw.strip()
         if not line or line.startswith("#"):
             continue
         parts = line.split("\t")
-        if len(parts) != 4:
-            raise ValueError(f"{manifest_path}:{lineno}: expected 4 tab-separated columns, got {len(parts)}")
-        category, icon_name, svg_file, upstream_path = parts
+        if len(parts) != 3:
+            raise ValueError(f"{aliases_path}:{lineno}: expected 3 tab-separated columns, got {len(parts)}")
+        category, icon_name, papirus_rel = parts
         if category not in CATEGORY_META:
-            raise ValueError(f"{manifest_path}:{lineno}: unsupported category '{category}'")
+            raise ValueError(f"{aliases_path}:{lineno}: unsupported category '{category}'")
+        if not papirus_rel.endswith(".svg") or papirus_rel.startswith("/") or ".." in Path(papirus_rel).parts:
+            raise ValueError(f"{aliases_path}:{lineno}: invalid Papirus target '{papirus_rel}'")
         key = (category, icon_name)
         if key in seen:
-            raise ValueError(f"{manifest_path}:{lineno}: duplicate entry ({category}, {icon_name})")
+            raise ValueError(f"{aliases_path}:{lineno}: duplicate entry ({category}, {icon_name})")
         seen.add(key)
-        entries.append((category, icon_name, svg_file, upstream_path))
+        entries.append((category, icon_name, papirus_rel))
     return entries
 
 
@@ -81,8 +81,8 @@ def render_index_theme(mode: str, inherits_base: str, categories: list[str]) -> 
     dirs = ",".join([*categories, *app_dirs])
     lines = [
         "[Icon Theme]",
-        f"Name=Kanso-Fluent-{mode}",
-        f"Comment=Kanso OS Fluent UI monochrome symbolic & tray overlay + curated Papirus-style app overrides ({mode}), inheriting {inherits_base} (MIT)",
+        f"Name=Kanso-Papirus-{mode}",
+        f"Comment=Kanso OS Papirus monochrome & curated Papirus-style app overlay ({mode}), inheriting {inherits_base}",
         f"Inherits={inherits_base},hicolor",
         "Example=view-app-grid-symbolic",
         "FollowsColorScheme=true",
@@ -122,25 +122,14 @@ def render_index_theme(mode: str, inherits_base: str, categories: list[str]) -> 
     return "\n".join(lines)
 
 
-def recolor_svg(svg_text: str, fill_hex: str) -> str:
-    return FILL_RE.sub(f'fill="{fill_hex}"', svg_text)
-
-
 def build_themes(src_icons_dir: Path, dest_icons_root: Path) -> None:
-    manifest_path = src_icons_dir / "fluent-manifest.tsv"
-    svg_dir = src_icons_dir / "fluent-svg"
-    entries = parse_manifest(manifest_path)
+    aliases_path = src_icons_dir / "papirus-aliases.tsv"
+    entries = parse_aliases(aliases_path)
 
-    svg_cache: dict[str, str] = {}
     used_categories: list[str] = []
-    for cat, _, svg_file, _ in entries:
+    for cat, _, _ in entries:
         if cat not in used_categories:
             used_categories.append(cat)
-        if svg_file not in svg_cache:
-            svg_path = svg_dir / svg_file
-            if not svg_path.is_file():
-                raise FileNotFoundError(f"Missing Fluent SVG asset: {svg_path}")
-            svg_cache[svg_file] = svg_path.read_text(encoding="utf-8")
 
     # Preserve canonical order defined in CATEGORY_META
     ordered_cats = [c for c in CATEGORY_META if c in used_categories]
@@ -148,8 +137,8 @@ def build_themes(src_icons_dir: Path, dest_icons_root: Path) -> None:
     # Pre-render curated Papirus-style app icon overrides once for both modes
     fm_svgs: dict[int, str] = {sz: render_file_manager_svg(sz) for sz in APP_ICON_SIZES}
 
-    for mode, fill_hex, inherits_base in MODES:
-        theme_root = dest_icons_root / f"Kanso-Fluent-{mode}"
+    for mode, inherits_base in MODES:
+        theme_root = dest_icons_root / f"Kanso-Papirus-{mode}"
         if theme_root.exists():
             shutil.rmtree(theme_root)
         theme_root.mkdir(parents=True, exist_ok=True)
@@ -158,18 +147,14 @@ def build_themes(src_icons_dir: Path, dest_icons_root: Path) -> None:
             encoding="utf-8",
         )
 
-        # Materialize icons with per-category symlink deduplication for shared Fluent SVGs
-        written_by_cat_svg: dict[tuple[str, str], str] = {}
-        for cat, icon_name, svg_file, _ in entries:
+        # Materialize symbolic alias symlinks pointing into /usr/share/icons/Papirus/
+        for cat, icon_name, papirus_rel in entries:
             cat_dir = theme_root / cat
             cat_dir.mkdir(parents=True, exist_ok=True)
             out_path = cat_dir / f"{icon_name}.svg"
-            dedup_key = (cat, svg_file)
-            if dedup_key in written_by_cat_svg:
-                os.symlink(written_by_cat_svg[dedup_key], out_path)
-            else:
-                out_path.write_text(recolor_svg(svg_cache[svg_file], fill_hex), encoding="utf-8")
-                written_by_cat_svg[dedup_key] = f"{icon_name}.svg"
+            depth = len(Path(cat).parts) + 1  # +1 for Kanso-Papirus-<Mode>
+            rel_prefix = "/".join([".."] * depth)
+            os.symlink(f"{rel_prefix}/Papirus/{papirus_rel}", out_path)
 
         # Materialize pixel-aligned Papirus-style custom app icons (and @2x directory symlinks)
         for sz in APP_ICON_SIZES:

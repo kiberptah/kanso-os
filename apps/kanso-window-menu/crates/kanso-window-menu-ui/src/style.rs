@@ -306,24 +306,35 @@ pub fn sync_gtk_settings(paths: &KansoWindowMenuPaths) {
         return;
     };
     let mode = read_theme_mode(paths);
-    let (theme_name, icon_theme, prefer_dark) = match mode {
-        ThemeMode::Dark => ("adw-gtk3-dark", "Kanso-Fluent-Dark", true),
-        ThemeMode::Light => ("adw-gtk3", "Kanso-Fluent-Light", false),
+    let (theme_name, default_icon_theme, prefer_dark) = match mode {
+        ThemeMode::Dark => ("adw-gtk3-dark", "Kanso-Papirus-Dark", true),
+        ThemeMode::Light => ("adw-gtk3", "Kanso-Papirus-Light", false),
     };
-    settings.set_property("gtk-theme-name", theme_name);
-    settings.set_property("gtk-icon-theme-name", icon_theme);
-    settings.set_property("gtk-application-prefer-dark-theme", prefer_dark);
+    let mut icon_theme = default_icon_theme.to_string();
+    let mut font_name: Option<String> = None;
 
     if let Ok(ini) = fs::read_to_string(paths.gtk3_dir().join("settings.ini")) {
         for line in ini.lines() {
             let trimmed = line.trim();
-            if let Some(val) = trimmed.strip_prefix("gtk-font-name=") {
+            if let Some(val) = trimmed.strip_prefix("gtk-icon-theme-name=") {
+                let name = val.trim();
+                if !name.is_empty() {
+                    icon_theme = name.to_string();
+                }
+            } else if let Some(val) = trimmed.strip_prefix("gtk-font-name=") {
                 let font = val.trim();
                 if !font.is_empty() {
-                    settings.set_property("gtk-font-name", font);
+                    font_name = Some(font.to_string());
                 }
             }
         }
+    }
+
+    settings.set_property("gtk-theme-name", theme_name);
+    settings.set_property("gtk-icon-theme-name", &icon_theme);
+    settings.set_property("gtk-application-prefer-dark-theme", prefer_dark);
+    if let Some(font) = font_name {
+        settings.set_property("gtk-font-name", font);
     }
 }
 

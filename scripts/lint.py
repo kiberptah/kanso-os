@@ -5,7 +5,7 @@ Checks:
   1. snapshot : Validates snapshot.env schema and pinned ALA date (YYYY/MM/DD).
   2. deps     : Enforces zero GNOME/KDE dependency bleed across target packages & zero AUR pipeline references.
   3. configs  : Validates INI, YAML, TOML, JSON, and CSS/rasi syntax under configs/ & calamares/.
-  4. icons    : Audits systemic Fluent monochrome icon manifest & 100% *-symbolic coverage across apps/configs.
+  4. icons    : Audits systemic Papirus monochrome icon overlay & 100% *-symbolic coverage across apps/configs.
   5. scripts  : Verifies LF line endings, Bash strict headers, shellcheck, and Python syntax.
   6. changes  : Validates .changes/ changelog fragment naming and non-empty content.
 """
@@ -397,60 +397,46 @@ def check_configs(res: LintResult, strict: bool) -> None:
 
 
 def check_icons(res: LintResult, _strict: bool) -> None:
-    """Enforce systemic Fluent monochrome icon overlay integrity & 100% *-symbolic coverage."""
+    """Enforce systemic Papirus monochrome icon overlay integrity & 100% *-symbolic coverage."""
     icons_dir = REPO_ROOT / "configs" / "icons"
-    manifest_path = icons_dir / "fluent-manifest.tsv"
-    svg_dir = icons_dir / "fluent-svg"
-    if not manifest_path.is_file():
-        res.error("configs/icons/fluent-manifest.tsv is missing")
+    aliases_path = icons_dir / "papirus-aliases.tsv"
+    if not aliases_path.is_file():
+        res.error("configs/icons/papirus-aliases.tsv is missing")
         return
 
     had_error = False
-    manifest_names: set[str] = set()
-    seen_pairs: set[tuple[str, str]] = set()
-    referenced_svgs: set[str] = set()
-    entry_count = 0
+    for obsolete in ("fluent-manifest.tsv", "fluent-svg", "LICENSE.fluent-ui-system-icons"):
+        if (icons_dir / obsolete).exists():
+            res.error(f"configs/icons/{obsolete}: obsolete Fluent icon overlay asset must be removed")
+            had_error = True
 
-    for lineno, raw in enumerate(manifest_path.read_text(encoding="utf-8").splitlines(), start=1):
+    alias_names: set[str] = set()
+    seen_pairs: set[tuple[str, str]] = set()
+    alias_targets: list[tuple[int, str, str, str]] = []
+
+    for lineno, raw in enumerate(aliases_path.read_text(encoding="utf-8").splitlines(), start=1):
         line = raw.strip()
         if not line or line.startswith("#"):
             continue
         parts = line.split("\t")
-        if len(parts) != 4:
-            res.error(f"configs/icons/fluent-manifest.tsv:{lineno}: expected 4 tab-separated columns")
+        if len(parts) != 3:
+            res.error(f"configs/icons/papirus-aliases.tsv:{lineno}: expected 3 tab-separated columns")
             had_error = True
             continue
-        cat, icon_name, svg_file, upstream_path = parts
-        if not upstream_path.startswith("assets/") or not upstream_path.endswith(".svg"):
-            res.error(f"configs/icons/fluent-manifest.tsv:{lineno}: invalid upstream path '{upstream_path}'")
+        cat, icon_name, papirus_rel = parts
+        if not cat.startswith("symbolic/"):
+            res.error(f"configs/icons/papirus-aliases.tsv:{lineno}: category must be under symbolic/ (got '{cat}')")
+            had_error = True
+        if not papirus_rel.endswith(".svg") or papirus_rel.startswith("/") or ".." in Path(papirus_rel).parts:
+            res.error(f"configs/icons/papirus-aliases.tsv:{lineno}: invalid Papirus target '{papirus_rel}'")
             had_error = True
         pair = (cat, icon_name)
         if pair in seen_pairs:
-            res.error(f"configs/icons/fluent-manifest.tsv:{lineno}: duplicate entry ({cat}, {icon_name})")
+            res.error(f"configs/icons/papirus-aliases.tsv:{lineno}: duplicate entry ({cat}, {icon_name})")
             had_error = True
         seen_pairs.add(pair)
-        manifest_names.add(icon_name)
-        referenced_svgs.add(svg_file)
-        entry_count += 1
-
-    # Validate every referenced SVG exists & is well-formed XML, with zero orphaned SVGs
-    for svg_file in sorted(referenced_svgs):
-        svg_path = svg_dir / svg_file
-        if not svg_path.is_file():
-            res.error(f"configs/icons/fluent-svg/{svg_file}: missing SVG referenced by fluent-manifest.tsv")
-            had_error = True
-            continue
-        try:
-            ET.fromstring(svg_path.read_text(encoding="utf-8"))
-        except ET.ParseError as exc:
-            res.error(f"configs/icons/fluent-svg/{svg_file}: invalid SVG XML: {exc}")
-            had_error = True
-
-    if svg_dir.is_dir():
-        for existing in sorted(svg_dir.glob("*.svg")):
-            if existing.name not in referenced_svgs:
-                res.error(f"configs/icons/fluent-svg/{existing.name}: orphaned SVG not referenced by fluent-manifest.tsv")
-                had_error = True
+        alias_names.add(icon_name)
+        alias_targets.append((lineno, cat, icon_name, papirus_rel))
 
     # Scan apps/, configs/ (excluding configs/icons/), and packages/sfwbar/ for all quoted *-symbolic names
     sym_re = re.compile(r"""["']([a-z0-9][a-z0-9._-]*-symbolic)["']""")
@@ -468,19 +454,45 @@ def check_icons(res: LintResult, _strict: bool) -> None:
             for m in sym_re.finditer(text):
                 used_symbolic.setdefault(m.group(1), set()).add(rel)
 
-    missing_symbolic = sorted(name for name in used_symbolic if name not in manifest_names)
-    for name in missing_symbolic:
-        refs = ", ".join(sorted(used_symbolic[name])[:3])
-        res.error(
-            f"unmapped symbolic icon '{name}' (used in {refs}): "
-            "add it to configs/icons/fluent-manifest.tsv and run python3 scripts/sync-fluent-icons.py"
-        )
-        had_error = True
+    papirus_root = Path("/usr/share/icons/Papirus")
+    if papirus_root.is_dir():
+        for lineno, _cat, _icon_name, papirus_rel in alias_targets:
+            target_path = papirus_root / papirus_rel
+            if not target_path.is_file():
+                res.error(
+                    f"configs/icons/papirus-aliases.tsv:{lineno}: target '{papirus_rel}' "
+                    f"not found under {papirus_root}"
+                )
+                had_error = True
 
-    if not had_error:
+        papirus_symbolic: set[str] = set()
+        for root, dirs, files in os.walk(papirus_root, followlinks=True):
+            dirs[:] = [d for d in dirs if "@2x" not in d and "up-to" not in d]
+            if "symbolic" not in Path(root).parts:
+                continue
+            for fname in files:
+                if fname.endswith(".svg"):
+                    papirus_symbolic.add(fname[:-4])
+
+        covered = papirus_symbolic | alias_names
+        missing_symbolic = sorted(name for name in used_symbolic if name not in covered)
+        for name in missing_symbolic:
+            refs = ", ".join(sorted(used_symbolic[name])[:3])
+            res.error(
+                f"unmapped symbolic icon '{name}' (used in {refs}): "
+                "not in papirus-icon-theme; add an alias in configs/icons/papirus-aliases.tsv"
+            )
+            had_error = True
+
+        if not had_error:
+            res.ok(
+                f"systemic Papirus icon audit passed ({len(alias_targets)} alias(es), "
+                f"{len(used_symbolic)}/{len(used_symbolic)} repo *-symbolic icons covered by Papirus)"
+            )
+    elif not had_error:
         res.ok(
-            f"systemic Fluent icon audit passed ({entry_count} mappings, {len(referenced_svgs)} SVGs, "
-            f"{len(used_symbolic)}/{len(used_symbolic)} repo *-symbolic icons covered)"
+            f"systemic Papirus icon alias manifest passed ({len(alias_targets)} alias(es); "
+            f"{len(used_symbolic)} repo *-symbolic icons; /usr/share/icons/Papirus not installed on host)"
         )
 
 

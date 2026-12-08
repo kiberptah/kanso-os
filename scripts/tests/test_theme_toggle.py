@@ -57,9 +57,9 @@ class TestKansoThemeToggle(unittest.TestCase):
             self.assertEqual((cfg / "kanso" / "theme-state").read_text(encoding="utf-8").strip(), "light")
             self.assertIn("tokens-light.css", (cfg / "kanso" / "tokens.css").read_text(encoding="utf-8"))
             self.assertIn("gtk-theme-name=adw-gtk3\n", (cfg / "gtk-3.0" / "settings.ini").read_text(encoding="utf-8"))
-            self.assertIn("gtk-icon-theme-name=Kanso-Fluent-Light", (cfg / "gtk-4.0" / "settings.ini").read_text(encoding="utf-8"))
+            self.assertIn("gtk-icon-theme-name=Kanso-Papirus-Light", (cfg / "gtk-4.0" / "settings.ini").read_text(encoding="utf-8"))
             self.assertIn("theme=KansoAcrylicLight", (cfg / "Kvantum" / "kvantum.kvconfig").read_text(encoding="utf-8"))
-            self.assertIn("icon_theme=Kanso-Fluent-Light", (cfg / "qt6ct" / "qt6ct.conf").read_text(encoding="utf-8"))
+            self.assertIn("icon_theme=Kanso-Papirus-Light", (cfg / "qt6ct" / "qt6ct.conf").read_text(encoding="utf-8"))
             self.assertIn("theme-light.ini", (cfg / "foot" / "theme.ini").read_text(encoding="utf-8"))
             self.assertIn("kanso-light.png", (cfg / "hypr" / "hyprlock.conf").read_text(encoding="utf-8"))
 
@@ -109,7 +109,7 @@ class TestKansoThemeToggle(unittest.TestCase):
             self.assertEqual(proc2.returncode, 0, proc2.stderr)
             self.assertEqual((cfg / "kanso" / "theme-state").read_text(encoding="utf-8").strip(), "dark")
             self.assertIn("tokens-dark.css", (cfg / "kanso" / "tokens.css").read_text(encoding="utf-8"))
-            self.assertIn("gtk-icon-theme-name=Kanso-Fluent-Dark", (cfg / "gtk-3.0" / "settings.ini").read_text(encoding="utf-8"))
+            self.assertIn("gtk-icon-theme-name=Kanso-Papirus-Dark", (cfg / "gtk-3.0" / "settings.ini").read_text(encoding="utf-8"))
             self.assertIn("theme=KansoAcrylicDark", (cfg / "Kvantum" / "kvantum.kvconfig").read_text(encoding="utf-8"))
             wf_dark_parser = configparser.ConfigParser(interpolation=None, strict=False)
             wf_dark_parser.read_string((cfg / "wayfire.ini").read_text(encoding="utf-8"))
@@ -369,25 +369,25 @@ class TestKansoThemeToggle(unittest.TestCase):
         for key, val in expected.items():
             self.assertEqual(props.get(key), val, f"Unexpected Thunar default for {key}")
 
-    def test_systemic_fluent_icon_overlay_defaults_and_build(self) -> None:
+    def test_systemic_papirus_icon_overlay_defaults_and_build(self) -> None:
         self.assertIn(
-            "gtk-icon-theme-name=Kanso-Fluent-Dark",
+            "gtk-icon-theme-name=Kanso-Papirus-Dark",
             (SKEL_DIR / ".config" / "gtk-3.0" / "settings.ini").read_text(encoding="utf-8"),
         )
         self.assertIn(
-            "gtk-icon-theme-name=Kanso-Fluent-Dark",
+            "gtk-icon-theme-name=Kanso-Papirus-Dark",
             (SKEL_DIR / ".config" / "gtk-4.0" / "settings.ini").read_text(encoding="utf-8"),
         )
         self.assertIn(
-            "icon_theme=Kanso-Fluent-Dark",
+            "icon_theme=Kanso-Papirus-Dark",
             (SKEL_DIR / ".config" / "qt5ct" / "qt5ct.conf").read_text(encoding="utf-8"),
         )
         self.assertIn(
-            "icon_theme=Kanso-Fluent-Dark",
+            "icon_theme=Kanso-Papirus-Dark",
             (SKEL_DIR / ".config" / "qt6ct" / "qt6ct.conf").read_text(encoding="utf-8"),
         )
         self.assertIn(
-            'icon_theme_name = "Kanso-Fluent-Dark"',
+            'icon_theme_name = "Kanso-Papirus-Dark"',
             (REPO_ROOT / "configs" / "etc" / "greetd" / "kanso-regreet.toml").read_text(encoding="utf-8"),
         )
 
@@ -397,7 +397,7 @@ class TestKansoThemeToggle(unittest.TestCase):
             thunar_xml.read_text(encoding="utf-8"),
         )
 
-        # Materialize both Kanso-Fluent-Dark and Kanso-Fluent-Light into a temp dir and validate output
+        # Materialize both Kanso-Papirus-Dark and Kanso-Papirus-Light into a temp dir and validate output
         icons_src = REPO_ROOT / "configs" / "icons"
         builder = icons_src / "build-themes.py"
         with tempfile.TemporaryDirectory() as tmp:
@@ -409,34 +409,40 @@ class TestKansoThemeToggle(unittest.TestCase):
                 check=False,
             )
             self.assertEqual(proc.returncode, 0, proc.stderr)
-            for mode, expected_fill, expected_inherits in (
-                ("Dark", 'fill="#ececec"', "Papirus-Dark,hicolor"),
-                ("Light", 'fill="#212121"', "Papirus-Light,hicolor"),
+            for mode, expected_inherits in (
+                ("Dark", "Papirus-Dark,hicolor"),
+                ("Light", "Papirus-Light,hicolor"),
             ):
-                theme_dir = out_dir / f"Kanso-Fluent-{mode}"
+                theme_dir = out_dir / f"Kanso-Papirus-{mode}"
                 index_file = theme_dir / "index.theme"
                 self.assertTrue(index_file.is_file(), f"Missing {index_file}")
                 parser = configparser.ConfigParser(interpolation=None, strict=False)
                 parser.read_string(index_file.read_text(encoding="utf-8"))
-                self.assertEqual(parser["Icon Theme"]["Name"], f"Kanso-Fluent-{mode}")
+                self.assertEqual(parser["Icon Theme"]["Name"], f"Kanso-Papirus-{mode}")
                 self.assertEqual(parser["Icon Theme"]["Inherits"], expected_inherits)
 
-                # Verify key UI & tray icons exist, resolve without dangling symlinks, and have mode-tuned fill
-                for rel_svg in (
-                    "symbolic/actions/view-app-grid-symbolic.svg",
-                    "symbolic/apps/preferences-desktop-appearance-symbolic.svg",
-                    "symbolic/status/audio-volume-high-symbolic.svg",
-                    "panel/24/nm-signal-75.svg",
-                    "panel/24/blueman-tray.svg",
-                    "scalable/actions/window-pin.svg",
+                # Verify symbolic alias symlinks point into Papirus's native monochrome SVGs
+                for rel_svg, expected_target in (
+                    (
+                        "symbolic/categories/applications-accessories-symbolic.svg",
+                        "../../../Papirus/16x16/symbolic/categories/applications-utilities-symbolic.svg",
+                    ),
+                    (
+                        "symbolic/apps/preferences-desktop-multitasking-symbolic.svg",
+                        "../../../Papirus/16x16/symbolic/actions/view-dual-symbolic.svg",
+                    ),
+                    (
+                        "symbolic/apps/preferences-desktop-theme-symbolic.svg",
+                        "../../../Papirus/16x16/symbolic/apps/preferences-desktop-appearance-symbolic.svg",
+                    ),
                 ):
                     p = theme_dir / rel_svg
-                    self.assertTrue(p.is_file(), f"Missing or broken icon: {p}")
-                    self.assertIn(expected_fill, p.read_text(encoding="utf-8"))
+                    self.assertTrue(p.is_symlink(), f"Missing alias symlink: {p}")
+                    self.assertEqual(str(p.readlink()), expected_target)
 
-                # Ensure no general folder/tray app icons were accidentally overridden
+                # Ensure no general folder/panel/Fluent icons are overridden in the overlay
                 self.assertFalse((theme_dir / "scalable" / "places" / "folder.svg").exists())
-                self.assertFalse((theme_dir / "panel" / "24" / "blueman.svg").exists())
+                self.assertFalse((theme_dir / "panel").exists())
 
                 # Verify redesigned Papirus-compliant file manager icon across all 6 sizes & @2x
                 for sz in (16, 22, 24, 32, 48, 64):

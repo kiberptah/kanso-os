@@ -552,9 +552,9 @@ pub fn sync_gtk_theme_settings(paths: &KansoVolumePaths) {
         "adw-gtk3".to_string()
     };
     let mut icon_theme = if dark {
-        "Kanso-Fluent-Dark".to_string()
+        "Kanso-Papirus-Dark".to_string()
     } else {
-        "Kanso-Fluent-Light".to_string()
+        "Kanso-Papirus-Light".to_string()
     };
     let mut font_name: Option<String> = None;
     let mut prefer_dark = dark;

@@ -1,0 +1,13 @@
+# Kanso OS — Papirus Monochrome Symbolic Alias Map
+#
+# Columns (tab-separated):
+#   1. category           : Target symbolic directory under Kanso-Papirus-{Dark,Light}
+#   2. icon_name          : Freedesktop icon name (without .svg) requested by Kanso OS
+#   3. papirus_rel_target : Relative path under /usr/share/icons/Papirus/ to symlink
+#
+# All other 95+ symbolic icons, panel tray icons (nm-applet, blueman), and action icons
+# are inherited directly from Papirus-Dark / Papirus-Light (papirus-icon-theme).
+#
+symbolic/categories	applications-accessories-symbolic	16x16/symbolic/categories/applications-utilities-symbolic.svg
+symbolic/apps	preferences-desktop-multitasking-symbolic	16x16/symbolic/actions/view-dual-symbolic.svg
+symbolic/apps	preferences-desktop-theme-symbolic	16x16/symbolic/apps/preferences-desktop-appearance-symbolic.svg

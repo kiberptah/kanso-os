@@ -9,7 +9,7 @@ button-layout=':minimize,maximize,close'
 [org.gnome.desktop.interface]
 color-scheme='prefer-dark'
 gtk-theme='adw-gtk3-dark'
-icon-theme='Kanso-Fluent-Dark'
+icon-theme='Kanso-Papirus-Dark'
 cursor-theme='phinger-cursors-dark'
 cursor-size=20
 font-name='Google Sans 10'
