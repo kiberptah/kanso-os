@@ -1,0 +1,1 @@
+- Make the taskbar workspace switcher button always render the active workspace number (instead of a miniature grid) and size it to half the length along the taskbar axis across horizontal and vertical orientations.

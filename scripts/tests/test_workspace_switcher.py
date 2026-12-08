@@ -35,7 +35,8 @@ class WorkspaceSwitcherTests(unittest.TestCase):
             "KansoWsMenu",
             "KansoWsCanvasItem",
             "bar_workspaces_attach_bar",
-            "window.kanso-bar button#workspace_btn image,",
+            "window.kanso-bar button#workspace_btn image {",
+            "ws_half_icon_px",
             'if(!g_strcmp0(name, "workspace_btn") || !g_strcmp0(id, "workspace_btn"))',
         ):
             self.assertIn(expected, patch)
@@ -54,8 +55,9 @@ class WorkspaceSwitcherTests(unittest.TestCase):
         self.assertLess(ws_idx, taskbar_idx)
 
         for selector in (
-            "button#workspace_btn image,",
+            "button#workspace_btn image {\n  min-width: 19px;\n  min-height: 37px;",
             "button#workspace_btn {",
+            "  padding: 4px 2px;\n  margin: 1px 2px;",
             "button#workspace_btn:hover {",
             "button#workspace_btn:active,\nbutton#workspace_btn.active {",
             "menu.workspace-menu menuitem#workspace_canvas_item,",

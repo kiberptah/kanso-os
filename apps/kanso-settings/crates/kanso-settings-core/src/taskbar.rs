@@ -1198,9 +1198,20 @@ pub fn render_sfwbar_config(cfg: &TaskbarConfig) -> String {
     out.push_str(
         "button,\nbutton image {\n  min-width: 0px;\n  min-height: 0px;\n  outline-style: none;\n  box-shadow: none;\n  background-image: none;\n  border-image: none;\n}\n\n",
     );
+    let ws_half_icon_px = ((icon_px + 1) / 2).max(10);
+    let ws_half_axis_pad = (start_axis_pad / 2).max(1);
     out.push_str(&format!(
-        "button#start_btn image,\nbutton#workspace_btn image,\nbutton#taskbar_item image,\nbutton#taskbar_popup image {{\n  min-width: {icon_px}px;\n  min-height: {icon_px}px;\n  padding: 0px;\n  margin: 0px;\n  -GtkWidget-halign: center;\n  -GtkWidget-valign: center;\n}}\n\n"
+        "button#start_btn image,\nbutton#taskbar_item image,\nbutton#taskbar_popup image {{\n  min-width: {icon_px}px;\n  min-height: {icon_px}px;\n  padding: 0px;\n  margin: 0px;\n  -GtkWidget-halign: center;\n  -GtkWidget-valign: center;\n}}\n\n"
     ));
+    if vertical {
+        out.push_str(&format!(
+            "button#workspace_btn image {{\n  min-width: {icon_px}px;\n  min-height: {ws_half_icon_px}px;\n  padding: 0px;\n  margin: 0px;\n  -GtkWidget-halign: center;\n  -GtkWidget-valign: center;\n}}\n\n"
+        ));
+    } else {
+        out.push_str(&format!(
+            "button#workspace_btn image {{\n  min-width: {ws_half_icon_px}px;\n  min-height: {icon_px}px;\n  padding: 0px;\n  margin: 0px;\n  -GtkWidget-halign: center;\n  -GtkWidget-valign: center;\n}}\n\n"
+        ));
+    }
     out.push_str(
         "button#taskbar_item grid,\nbutton#taskbar_popup grid {\n  min-width: 0px;\n  min-height: 0px;\n  padding: 0px;\n  margin: 0px;\n  -GtkWidget-halign: center;\n  -GtkWidget-valign: center;\n}\n\n",
     );
@@ -1228,11 +1239,11 @@ pub fn render_sfwbar_config(cfg: &TaskbarConfig) -> String {
     ));
     if vertical {
         out.push_str(&format!(
-            "  padding: {start_axis_pad}px {compact_pad}px;\n  margin: 2px 1px;\n}}\n\n"
+            "  padding: {ws_half_axis_pad}px {compact_pad}px;\n  margin: 2px 1px;\n}}\n\n"
         ));
     } else {
         out.push_str(&format!(
-            "  padding: {compact_pad}px {start_axis_pad}px;\n  margin: 1px 2px;\n}}\n\n"
+            "  padding: {compact_pad}px {ws_half_axis_pad}px;\n  margin: 1px 2px;\n}}\n\n"
         ));
     }
     out.push_str(&format!(
@@ -2473,7 +2484,17 @@ mod tests {
             assert!(rendered.contains(&format!(
                 "button#workspace_btn:active,\nbutton#workspace_btn.active {{\n  background-color: @kanso_hover;\n  background-image: none;\n  border-color: @kanso_border;\n  box-shadow: {shadow} @kanso_fg_muted;\n}}"
             )));
-            assert!(rendered.contains("button#workspace_btn image,"));
+            if matches!(edge, TaskbarEdge::Left | TaskbarEdge::Right) {
+                assert!(rendered.contains(
+                    "button#workspace_btn image {\n  min-width: 37px;\n  min-height: 19px;"
+                ));
+                assert!(rendered.contains("  padding: 2px 4px;\n  margin: 2px 1px;"));
+            } else {
+                assert!(rendered.contains(
+                    "button#workspace_btn image {\n  min-width: 19px;\n  min-height: 37px;"
+                ));
+                assert!(rendered.contains("  padding: 4px 2px;\n  margin: 1px 2px;"));
+            }
             assert!(rendered.contains("menu.workspace-menu menuitem#workspace_canvas_item,"));
 
             let parsed = parse_sfwbar_config(&rendered, "Google Sans");
