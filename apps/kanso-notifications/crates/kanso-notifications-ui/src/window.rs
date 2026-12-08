@@ -1,5 +1,6 @@
 use crate::activation::mint_activation_token;
 use crate::dbus::NotificationBus;
+use crate::extrude::{apply_extruded_classes, ExtrudeAnimator, ExtrudeSeam};
 use crate::layer_shell::{self, Edge, KeyboardMode};
 use crate::style::{create_provider, reload_provider};
 use crate::wayfire::start_wayfire_monitor;
@@ -29,8 +30,8 @@ use kanso_notifications_core::model::{
 use kanso_notifications_core::paths::KansoNotificationPaths;
 use kanso_notifications_core::taskbar::{
     load_taskbar_hints, load_widget_anchor_hint, resolve_aligned_anchor_geometry,
-    resolve_anchor_geometry, resolve_toast_anchor_geometry, AnchorGeometry, SurfaceRect,
-    TaskbarHints, ToastAnchorGeometry, WidgetAnchorHint,
+    resolve_anchor_geometry, resolve_toast_anchor_geometry, AnchorGeometry, ExtrudedSurfaceState,
+    SurfaceRect, TaskbarEdge, TaskbarHints, ToastAnchorGeometry, WidgetAnchorHint,
 };
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
@@ -40,7 +41,7 @@ use std::os::fd::AsRawFd;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::process::{Command, Stdio};
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const FALLBACK_MONITOR_HEIGHT_PX: i32 = 1080;
@@ -51,9 +52,9 @@ const CENTER_TOOLTIP_DELAY_MS: u64 = 600;
 const UNDO_BAR_TIMEOUT_MS: u64 = 4000;
 const CENTER_TICK_INTERVAL_SECS: u32 = 30;
 const GROUP_CHILD_INDENT_PX: i32 = 14;
-const GROUP_REVEAL_DURATION_MS: u32 = 200;
-const CENTER_RESIZE_DURATION_MS: u32 = 180;
-const UNDO_RESIZE_DURATION_MS: u32 = 160;
+const GROUP_REVEAL_DURATION_MS: u32 = 267;
+const CENTER_RESIZE_DURATION_MS: u32 = 240;
+const UNDO_RESIZE_DURATION_MS: u32 = 213;
 
 fn ease_out_cubic(t: f64) -> f64 {
     let inv = 1.0 - t.clamp(0.0, 1.0);
@@ -179,6 +180,9 @@ struct DaemonState {
     // IPC watch subscribers, persistence debounce, & file monitors
     watchers: Vec<UnixStream>,
     last_published_state: Option<StateSnapshot>,
+    last_extruded_state: Option<ExtrudedSurfaceState>,
+    extrude_anim: Rc<ExtrudeAnimator>,
+    self_weak: Weak<RefCell<DaemonState>>,
     persist_timer: Option<glib::SourceId>,
     reload_timer: Option<glib::SourceId>,
     _monitors: Vec<FileMonitor>,
@@ -802,6 +806,49 @@ impl DaemonState {
         }
     }
 
+    fn publish_extruded_state(&mut self, visible: bool, size_override: Option<(i32, i32)>) {
+        let extruded = visible && self.anchor.is_extruded();
+        let (start, end) = if extruded {
+            let (w, h) = size_override.unwrap_or_else(|| self.current_center_size());
+            let fallback_axis = match self.anchor.edge {
+                TaskbarEdge::Bottom | TaskbarEdge::Top => self.backdrop.allocated_width(),
+                TaskbarEdge::Left | TaskbarEdge::Right => self.backdrop.allocated_height(),
+            };
+            self.anchor
+                .bar_gap_span(w, h, self.widget_hint.as_ref(), fallback_axis)
+                .unwrap_or((0, 0))
+        } else {
+            (0, 0)
+        };
+        let state = ExtrudedSurfaceState {
+            visible,
+            extruded: extruded && end - start > 2,
+            output: self
+                .last_center_output
+                .clone()
+                .or_else(|| self.widget_hint.as_ref().and_then(|h| h.output.clone())),
+            edge: self.anchor.edge,
+            start,
+            end,
+        };
+        if self.last_extruded_state.as_ref() == Some(&state) {
+            return;
+        }
+        self.last_extruded_state = Some(state.clone());
+
+        if let Ok(json_line) = serde_json::to_string(&state) {
+            let path = self.paths.extruded_state_file_path();
+            if let Some(parent) = path.parent() {
+                let _ = fs::create_dir_all(parent);
+            }
+            let tmp = path.with_extension("json.tmp");
+            if fs::write(&tmp, format!("{json_line}\n")).is_ok() {
+                let _ = fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600));
+                let _ = fs::rename(&tmp, &path);
+            }
+        }
+    }
+
     fn publish_state(&mut self) {
         let snap = self.store.state_snapshot();
         if self.last_published_state.as_ref() == Some(&snap) {
@@ -1071,6 +1118,13 @@ impl DaemonState {
 
         if force_css || frame_changed {
             self.anchor = new_anchor;
+            apply_extruded_classes(
+                self.center_frame.upcast_ref(),
+                &self.center_window,
+                ExtrudeSeam::from(self.anchor.edge),
+                self.anchor.is_extruded(),
+                !self.anchor.is_extruded(),
+            );
             reload_provider(&self.provider, &self.paths, &self.anchor);
             if layer_shell::is_supported() {
                 layer_shell::set_layer(
@@ -1341,6 +1395,9 @@ impl DaemonState {
             s.sync_center_scroll_height();
             s.apply_anchors(false);
             s.last_backdrop_input_shape = None;
+            let (cw, ch) = s.current_center_size();
+            s.publish_extruded_state(true, Some((cw, ch)));
+            s.extrude_anim.open(ExtrudeSeam::from(s.anchor.edge));
             (
                 s.backdrop.clone(),
                 s.center_window.clone(),
@@ -1357,9 +1414,35 @@ impl DaemonState {
             s.sync_center_scroll_height();
             s.apply_anchors(false);
             s.update_backdrop_input_region(true);
+            s.publish_extruded_state(true, None);
             s.publish_state();
         }
         start_center_tick_timer(state_rc);
+    }
+
+    fn finish_hide_center(&mut self) {
+        self.extrude_anim.cancel();
+        self.publish_extruded_state(false, None);
+        self.center_window.hide();
+        self.backdrop.hide();
+        self.view_mode = CenterViewMode::Active;
+        self.session_new_ids.clear();
+        self.selected_nav = None;
+        self.last_backdrop_input_shape = None;
+        self.publish_state();
+    }
+
+    fn hide_center_immediately(&mut self) {
+        self.stop_center_height_anim();
+        self.stop_center_tick_timer();
+        if layer_shell::is_supported() {
+            layer_shell::set_keyboard_mode(&self.center_window, KeyboardMode::None);
+        }
+        self.hide_center_tooltip();
+        self.hide_undo_bar();
+        reset_window_cursor(&self.center_window);
+        let _ = self.store.set_center_visible(false, now_epoch_ms());
+        self.finish_hide_center();
     }
 
     fn hide_center(&mut self) {
@@ -1374,14 +1457,27 @@ impl DaemonState {
         self.hide_center_tooltip();
         self.hide_undo_bar();
         reset_window_cursor(&self.center_window);
-        self.center_window.hide();
         self.backdrop.hide();
         let _ = self.store.set_center_visible(false, now_epoch_ms());
-        self.view_mode = CenterViewMode::Active;
-        self.session_new_ids.clear();
-        self.selected_nav = None;
         self.last_backdrop_input_shape = None;
         self.publish_state();
+
+        if self.center_window.is_visible() && self.center_window.is_mapped() {
+            let weak = self.self_weak.clone();
+            self.extrude_anim
+                .close(ExtrudeSeam::from(self.anchor.edge), move |opened| {
+                    if !opened {
+                        if let Some(rc) = weak.upgrade() {
+                            let mut s = rc.borrow_mut();
+                            if !s.store.is_center_visible() {
+                                s.finish_hide_center();
+                            }
+                        }
+                    }
+                });
+        } else {
+            self.finish_hide_center();
+        }
     }
 
     fn status_response(&self, include_list: bool, archived_list: bool) -> IpcResponse {
@@ -3355,6 +3451,7 @@ fn handle_ipc_connection(state_rc: &Rc<RefCell<DaemonState>>, mut stream: UnixSt
                 s.apply_anchors(true);
                 if s.store.is_center_visible() {
                     s.update_backdrop_input_region(true);
+                    s.publish_extruded_state(true, None);
                 }
                 s.sync_center_header_and_banners();
                 s.publish_state();
@@ -3430,6 +3527,7 @@ fn attach_config_monitors(state: &Rc<RefCell<DaemonState>>) -> Vec<FileMonitor> 
                         | "tokens-dark.css"
                         | "tokens-light.css"
                         | "typography.css"
+                        | "extruded.css"
                         | "theme-state"
                         | "notifications.json"
                         | "sfwbar.config"
@@ -3571,12 +3669,7 @@ pub fn run_daemon(paths: KansoNotificationPaths, show_on_start: bool) -> Result<
         .style_context()
         .add_class("kanso-notif-center-window");
     apply_rgba_visual(&center_window);
-    center_window.connect_draw(|_, cr| {
-        cr.set_operator(Operator::Source);
-        cr.set_source_rgba(0.0, 0.0, 0.0, 0.0);
-        let _ = cr.paint();
-        glib::Propagation::Proceed
-    });
+    let extrude_anim = ExtrudeAnimator::attach(&center_window);
 
     if layer_shell::is_supported() {
         layer_shell::init_for_window(&center_window);
@@ -3590,6 +3683,13 @@ pub fn run_daemon(paths: KansoNotificationPaths, show_on_start: bool) -> Result<
     center_frame
         .style_context()
         .add_class("kanso-notif-center-frame");
+    apply_extruded_classes(
+        center_frame.upcast_ref(),
+        &center_window,
+        ExtrudeSeam::from(anchor.edge),
+        anchor.is_extruded(),
+        !anchor.is_extruded(),
+    );
 
     // Sticky Single-Row Header (adapts cleanly between Active & Archive views)
     let header_bar = GtkBox::new(Orientation::Horizontal, 6);
@@ -4013,11 +4113,16 @@ pub fn run_daemon(paths: KansoNotificationPaths, show_on_start: bool) -> Result<
         toast_reply_focused_count: 0,
         watchers: Vec::new(),
         last_published_state: None,
+        last_extruded_state: None,
+        extrude_anim,
+        self_weak: Weak::new(),
         persist_timer: None,
         reload_timer: None,
         _monitors: Vec::new(),
         _wayfire_src: None,
     }));
+
+    state.borrow_mut().self_weak = Rc::downgrade(&state);
 
     // Wire Center header, footer, and navigation buttons + strictly in-window hover tooltips
     attach_center_tooltip(&state, &center_back_btn, |_| {
@@ -4153,11 +4258,14 @@ pub fn run_daemon(paths: KansoNotificationPaths, show_on_start: bool) -> Result<
     }
     {
         let rc = state.clone();
-        center_window.connect_size_allocate(move |_, _| {
+        center_window.connect_size_allocate(move |_, alloc| {
             if let Ok(mut s) = rc.try_borrow_mut() {
                 if s.store.is_center_visible() {
                     s.apply_anchors(false);
                     s.update_backdrop_input_region(false);
+                    let w = alloc.width().max(s.config.center_width_px);
+                    let h = alloc.height().max(1);
+                    s.publish_extruded_state(true, Some((w, h)));
                 }
             }
         });
@@ -4412,6 +4520,7 @@ pub fn run_daemon(paths: KansoNotificationPaths, show_on_start: bool) -> Result<
     gtk::main();
 
     // Final synchronous flush of Active history on exit (Session Archive is dropped cleanly!)
+    state.borrow_mut().hide_center_immediately();
     state.borrow_mut().flush_persist_history();
     let _ = fs::remove_file(sock_cleanup);
     Ok(())

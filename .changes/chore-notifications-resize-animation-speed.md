@@ -1,0 +1,1 @@
+chore(notifications): slow notification center size-change animations to 0.75x speed (`GROUP_REVEAL_DURATION_MS` 200 -> 267 ms, `CENTER_RESIZE_DURATION_MS` 180 -> 240 ms, `UNDO_RESIZE_DURATION_MS` 160 -> 213 ms).
