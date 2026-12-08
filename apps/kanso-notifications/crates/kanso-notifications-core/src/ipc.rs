@@ -32,7 +32,15 @@ pub enum IpcRequest {
     Clear {
         #[serde(default)]
         app: Option<String>,
+        #[serde(default)]
+        permanent: bool,
     },
+    ArchiveList,
+    ArchiveClear,
+    ArchiveRestore {
+        id: u32,
+    },
+    Undo,
     Inhibit {
         id: String,
         #[serde(default)]
@@ -153,6 +161,7 @@ mod tests {
                     visible: true,
                     unread_count: 0,
                     total_count: 2,
+                    archive_count: 1,
                     dnd: false,
                     inhibited: false,
                     effective_dnd: false,
@@ -171,6 +180,7 @@ mod tests {
         assert!(resp.ok);
         assert!(resp.state.visible);
         assert_eq!(resp.state.total_count, 2);
+        assert_eq!(resp.state.archive_count, 1);
         server.join().unwrap();
     }
 }

@@ -208,6 +208,9 @@ window.kanso-notif-toast-window {
 
 button.kanso-notif-dnd-btn,
 button.kanso-notif-clear-btn,
+button.kanso-notif-archive-btn,
+button.kanso-notif-back-btn,
+button.kanso-notif-delete-all-btn,
 button.kanso-notif-resume-btn {
     background-color: alpha(@kanso_fg, 0.05);
     background-image: none;
@@ -221,21 +224,46 @@ button.kanso-notif-resume-btn {
     transition: background-color 120ms ease, border-color 120ms ease;
 }
 
+button.kanso-notif-back-btn {
+    padding: 4px 7px;
+    min-width: 26px;
+}
+
 button.kanso-notif-dnd-btn:hover,
 button.kanso-notif-clear-btn:hover,
+button.kanso-notif-archive-btn:hover,
+button.kanso-notif-back-btn:hover,
 button.kanso-notif-resume-btn:hover {
     background-color: @kanso_hover;
     border-color: @kanso_border_hi;
 }
 
-button.kanso-notif-dnd-btn.active {
+button.kanso-notif-delete-all-btn:hover {
+    background-color: alpha(@kanso_urgent, 0.16);
+    border-color: alpha(@kanso_urgent, 0.55);
+    color: @kanso_urgent;
+}
+
+button.kanso-notif-dnd-btn.active,
+button.kanso-notif-archive-btn.active {
     background-color: @kanso_active;
     border-color: alpha(@kanso_accent, 0.55);
     color: @kanso_accent;
 }
 
-button.kanso-notif-clear-btn:disabled {
+button.kanso-notif-clear-btn:disabled,
+button.kanso-notif-delete-all-btn:disabled {
     opacity: 0.40;
+}
+
+.kanso-notif-archive-banner {
+    background-color: alpha(@kanso_fg, 0.04);
+    border-bottom: 1px solid @kanso_border;
+    padding: 6px 14px;
+}
+
+.kanso-notif-archive-banner-label {
+    color: @kanso_fg_muted;
 }
 
 separator.kanso-notif-divider {
@@ -336,6 +364,32 @@ scrolledwindow.kanso-notif-scroll scrollbar slider:hover {
 .kanso-notif-card.critical {
     border-color: alpha(@kanso_urgent, 0.60);
     box-shadow: inset 3px 0 0 @kanso_urgent;
+}
+
+.kanso-notif-card.archived {
+    background-color: alpha(@kanso_bg_elevated, 0.72);
+    border-color: alpha(@kanso_border, 0.78);
+    opacity: 0.88;
+}
+
+.kanso-notif-card.archived:hover {
+    background-color: alpha(@kanso_fg, 0.07);
+    border-color: @kanso_border;
+    opacity: 0.96;
+}
+
+button.kanso-notif-empty-link {
+    background-color: transparent;
+    background-image: none;
+    border: none;
+    box-shadow: none;
+    outline-style: none;
+    color: @kanso_accent;
+    padding: 4px 8px;
+}
+
+button.kanso-notif-empty-link:hover {
+    text-decoration: underline;
 }
 
 .kanso-notif-group-peek {

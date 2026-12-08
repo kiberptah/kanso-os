@@ -24,10 +24,12 @@ impl ThemeMode {
 pub struct KansoNotificationPaths {
     pub home: PathBuf,
     pub runtime_dir: PathBuf,
+    pub state_home: PathBuf,
 }
 
 impl KansoNotificationPaths {
     pub fn new(home_override: Option<PathBuf>) -> Self {
+        let has_override = home_override.is_some();
         let home = home_override
             .or_else(|| env::var_os("HOME").map(PathBuf::from))
             .unwrap_or_else(|| PathBuf::from("/tmp"));
@@ -35,7 +37,19 @@ impl KansoNotificationPaths {
             .map(PathBuf::from)
             .filter(|p| !p.as_os_str().is_empty())
             .unwrap_or_else(env::temp_dir);
-        Self { home, runtime_dir }
+        let state_home = if has_override {
+            home.join(".local").join("state")
+        } else {
+            env::var_os("XDG_STATE_HOME")
+                .map(PathBuf::from)
+                .filter(|p| !p.as_os_str().is_empty())
+                .unwrap_or_else(|| home.join(".local").join("state"))
+        };
+        Self {
+            home,
+            runtime_dir,
+            state_home,
+        }
     }
 
     pub fn config_dir(&self) -> PathBuf {
@@ -48,6 +62,22 @@ impl KansoNotificationPaths {
 
     pub fn notifications_config(&self) -> PathBuf {
         self.kanso_dir().join("notifications.json")
+    }
+
+    pub fn state_dir(&self) -> PathBuf {
+        self.state_home.join("kanso")
+    }
+
+    pub fn history_file_path(&self) -> PathBuf {
+        self.state_dir().join("notifications-history.json")
+    }
+
+    pub fn thumbs_dir(&self) -> PathBuf {
+        self.state_dir().join("notification-thumbs")
+    }
+
+    pub fn thumb_path(&self, id: u32) -> PathBuf {
+        self.thumbs_dir().join(format!("{id}.png"))
     }
 
     pub fn tokens_css(&self) -> PathBuf {
@@ -123,6 +153,12 @@ mod tests {
         assert!(paths
             .notifications_config()
             .ends_with(".config/kanso/notifications.json"));
+        assert!(paths
+            .history_file_path()
+            .ends_with(".local/state/kanso/notifications-history.json"));
+        assert!(paths
+            .thumb_path(42)
+            .ends_with(".local/state/kanso/notification-thumbs/42.png"));
         assert!(paths.tokens_css().ends_with(".config/kanso/tokens.css"));
         assert!(paths
             .sfwbar_config()

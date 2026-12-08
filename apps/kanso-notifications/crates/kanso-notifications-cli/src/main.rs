@@ -63,6 +63,20 @@ enum TestNotifyKind {
     Progress,
     Critical,
     Group,
+    Transient,
+}
+
+#[derive(Debug, Subcommand)]
+enum ArchiveCommands {
+    /// List notifications currently in the in-memory Session Archive
+    List {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Restore a notification from the Session Archive back to the Active Center
+    Restore { id: u32 },
+    /// Permanently delete all notifications in the Session Archive
+    Clear,
 }
 
 #[derive(Debug, Subcommand)]
@@ -90,11 +104,21 @@ enum Commands {
         #[arg(value_enum, default_value_t = DndArg::Status)]
         mode: DndArg,
     },
-    /// Clear all notifications or a single application's group
+    /// Clear active notifications (moves to Session Archive unless --permanent is set)
     Clear {
         #[arg(long)]
         app: Option<String>,
+        /// Permanently delete instead of moving to the Session Archive
+        #[arg(long)]
+        permanent: bool,
     },
+    /// Inspect, restore, or permanently empty the in-memory Session Archive
+    Archive {
+        #[command(subcommand)]
+        action: ArchiveCommands,
+    },
+    /// Undo the most recent dismissal or Clear All batch from the Session Archive
+    Undo,
     /// Acquire a reference-counted popup inhibitor (e.g. screen-share)
     Inhibit {
         #[arg(long)]
@@ -113,7 +137,7 @@ enum Commands {
     ClearInhibitors,
     /// Live-reload config, Acrylic tokens, typography, and anchor geometry
     Reload,
-    /// Report daemon status, unread count, DND, and inhibitor state
+    /// Report daemon status, unread count, archive count, DND, and inhibitor state
     Status {
         #[arg(long)]
         json: bool,
@@ -210,7 +234,6 @@ fn run_headless_check(paths: &KansoNotificationPaths, as_json: bool) -> ExitCode
         resolve_toast_anchor_geometry(&hints, config.toast_corner, config.toast_margin_px);
     let desktop_index = DesktopAppIndex::load_default(&paths.home);
 
-    // Self-verify markup sanitizer invariants headlessly
     let (sanitized_markup, sanitized_plain) =
         sanitize_notification_body("<b>Kanso</b> &amp; <a href=\"https://kanso.os\">Check</a> < 3");
     let markup_ok =
@@ -222,6 +245,8 @@ fn run_headless_check(paths: &KansoNotificationPaths, as_json: bool) -> ExitCode
             "theme_mode": theme.as_str(),
             "socket_path": paths.socket_path(),
             "state_file_path": paths.state_file_path(),
+            "history_file_path": paths.history_file_path(),
+            "thumbs_dir": paths.thumbs_dir(),
             "config_path": paths.notifications_config(),
             "config": config,
             "taskbar_hints": hints,
@@ -239,6 +264,16 @@ fn run_headless_check(paths: &KansoNotificationPaths, as_json: bool) -> ExitCode
         println!("  theme_mode: {}", theme.as_str());
         println!("  socket: {}", paths.socket_path().display());
         println!("  state_file: {}", paths.state_file_path().display());
+        println!("  history_file: {}", paths.history_file_path().display());
+        println!(
+            "  limits: per_app={} total={} ttl={}h persist={} archive={} (cap={})",
+            config.max_per_app_history,
+            config.max_total_history,
+            config.retention_hours,
+            config.persist_history,
+            config.archive_enabled,
+            config.max_archive
+        );
         println!(
             "  taskbar: edge={} margin={}px thickness={}px",
             hints.edge.as_str(),
@@ -314,7 +349,7 @@ fn send_gdbus_notify(
 }
 
 fn run_test_notify(kind: TestNotifyKind) -> ExitCode {
-    let run_one = |k: TestNotifyKind| -> Result<(), String> {
+    fn send_one(k: TestNotifyKind) -> Result<(), String> {
         match k {
             TestNotifyKind::Basic => send_gdbus_notify(
                 "Kanso OS",
@@ -383,6 +418,15 @@ fn run_test_notify(kind: TestNotifyKind) -> ExitCode {
                 }
                 Ok(())
             }
+            TestNotifyKind::Transient => send_gdbus_notify(
+                "Kanso OSD",
+                "display-brightness-symbolic",
+                "Display Brightness",
+                "Brightness set to 75%",
+                &[],
+                "{'urgency': <byte 0>, 'transient': <true>, 'value': <int32 75>}",
+                3000,
+            ),
             TestNotifyKind::All => {
                 for item in [
                     TestNotifyKind::Basic,
@@ -390,89 +434,17 @@ fn run_test_notify(kind: TestNotifyKind) -> ExitCode {
                     TestNotifyKind::Reply,
                     TestNotifyKind::Progress,
                     TestNotifyKind::Group,
+                    TestNotifyKind::Transient,
                     TestNotifyKind::Critical,
                 ] {
-                    run_one_item(item)?;
+                    send_one(item)?;
                 }
                 Ok(())
             }
-        }
-    };
-
-    fn run_one_item(k: TestNotifyKind) -> Result<(), String> {
-        match k {
-            TestNotifyKind::Basic => send_gdbus_notify(
-                "Kanso OS",
-                "preferences-system-notifications-symbolic",
-                "Welcome to Kanso Notifications",
-                "Native <b>Acrylic</b> notifications with zero <i>libadwaita</i> overhead.",
-                &[("default", "Open")],
-                "{'urgency': <byte 1>}",
-                6000,
-            ),
-            TestNotifyKind::Actions => send_gdbus_notify(
-                "Kanso Screenshot",
-                "accessories-screenshot",
-                "Screenshot saved",
-                "Saved to ~/Pictures/Screenshots/kanso-capture.png",
-                &[
-                    ("default", "Open"),
-                    ("open_folder", "Show in Folder"),
-                    ("copy", "Copy Path"),
-                ],
-                "{'urgency': <byte 1>}",
-                8000,
-            ),
-            TestNotifyKind::Reply => send_gdbus_notify(
-                "Telegram",
-                "telegram",
-                "Alex Rivera",
-                "Are we still on for the Kanso build test at 3pm?",
-                &[
-                    ("default", "Open Chat"),
-                    ("inline-reply", "Reply to Alex..."),
-                    ("mark_read", "Mark as Read"),
-                ],
-                "{'urgency': <byte 1>, 'x-kde-reply-placeholder-text': <'Write a reply...'>}",
-                10000,
-            ),
-            TestNotifyKind::Progress => send_gdbus_notify(
-                "File Transfer",
-                "folder-download",
-                "Downloading kanso-os-2026.iso",
-                "64% complete — 42 MB/s",
-                &[],
-                "{'urgency': <byte 1>, 'value': <int32 64>, 'x-canonical-private-synchronous': <'kanso-demo-progress'>}",
-                6000,
-            ),
-            TestNotifyKind::Critical => send_gdbus_notify(
-                "Power Manager",
-                "battery-caution-symbolic",
-                "Battery critically low (5%)",
-                "Connect power adapter soon to avoid automatic suspend.",
-                &[("power_settings", "Power Settings")],
-                "{'urgency': <byte 2>}",
-                0,
-            ),
-            TestNotifyKind::Group => {
-                for i in 1..=3 {
-                    send_gdbus_notify(
-                        "Telegram",
-                        "telegram",
-                        &format!("Team Channel (#{i})"),
-                        &format!("Build pipeline check {i} passed cleanly."),
-                        &[("default", "Open")],
-                        "{'urgency': <byte 1>, 'desktop-entry': <'org.telegram.desktop'>}",
-                        6000,
-                    )?;
-                }
-                Ok(())
-            }
-            TestNotifyKind::All => Ok(()),
         }
     }
 
-    match run_one(kind) {
+    match send_one(kind) {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
             eprintln!("error: {err}");
@@ -541,8 +513,8 @@ fn main() -> ExitCode {
                 }
             }
         }
-        Commands::Clear { app } => {
-            match send_with_autostart(&paths, IpcRequest::Clear { app }, false) {
+        Commands::Clear { app, permanent } => {
+            match send_with_autostart(&paths, IpcRequest::Clear { app, permanent }, false) {
                 Ok(_) => ExitCode::SUCCESS,
                 Err(err) => {
                     eprintln!("error: {err}");
@@ -550,6 +522,65 @@ fn main() -> ExitCode {
                 }
             }
         }
+        Commands::Archive { action } => match action {
+            ArchiveCommands::List { json: as_json } => {
+                match send_with_autostart(&paths, IpcRequest::ArchiveList, false) {
+                    Ok(resp) => {
+                        let list = resp.notifications.unwrap_or_default();
+                        if as_json {
+                            println!(
+                                "{}",
+                                serde_json::to_string_pretty(&list).unwrap_or_default()
+                            );
+                        } else if list.is_empty() {
+                            println!("Session archive is empty.");
+                        } else {
+                            for n in &list {
+                                println!("[{}] {} — {}", n.id, n.app_name, n.summary);
+                            }
+                        }
+                        ExitCode::SUCCESS
+                    }
+                    Err(err) => {
+                        eprintln!("error: {err}");
+                        ExitCode::FAILURE
+                    }
+                }
+            }
+            ArchiveCommands::Restore { id } => {
+                match send_with_autostart(&paths, IpcRequest::ArchiveRestore { id }, false) {
+                    Ok(resp) if resp.ok => ExitCode::SUCCESS,
+                    Ok(resp) => {
+                        eprintln!(
+                            "error: {}",
+                            resp.message
+                                .unwrap_or_else(|| format!("archived notification {id} not found"))
+                        );
+                        ExitCode::FAILURE
+                    }
+                    Err(err) => {
+                        eprintln!("error: {err}");
+                        ExitCode::FAILURE
+                    }
+                }
+            }
+            ArchiveCommands::Clear => {
+                match send_with_autostart(&paths, IpcRequest::ArchiveClear, false) {
+                    Ok(_) => ExitCode::SUCCESS,
+                    Err(err) => {
+                        eprintln!("error: {err}");
+                        ExitCode::FAILURE
+                    }
+                }
+            }
+        },
+        Commands::Undo => match send_with_autostart(&paths, IpcRequest::Undo, false) {
+            Ok(_) => ExitCode::SUCCESS,
+            Err(err) => {
+                eprintln!("error: {err}");
+                ExitCode::FAILURE
+            }
+        },
         Commands::Inhibit { id, reason } => {
             match send_with_autostart(&paths, IpcRequest::Inhibit { id, reason }, false) {
                 Ok(_) => ExitCode::SUCCESS,
@@ -582,10 +613,11 @@ fn main() -> ExitCode {
                         );
                     } else {
                         println!(
-                            "running=true visible={} unread={} total={} dnd={} inhibited={} toasts={}",
+                            "running=true visible={} unread={} total={} archive={} dnd={} inhibited={} toasts={}",
                             resp.state.visible,
                             resp.state.unread_count,
                             resp.state.total_count,
+                            resp.state.archive_count,
                             resp.state.dnd,
                             resp.state.inhibited,
                             resp.state.visible_toast_count
@@ -597,7 +629,7 @@ fn main() -> ExitCode {
                     if as_json {
                         println!(
                             "{}",
-                            json!({"running": false, "visible": false, "unread_count": 0, "total_count": 0, "dnd": false, "inhibited": false})
+                            json!({"running": false, "visible": false, "unread_count": 0, "total_count": 0, "archive_count": 0, "dnd": false, "inhibited": false})
                         );
                     } else {
                         println!("running=false");

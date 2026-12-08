@@ -17,23 +17,28 @@
    * Anchors flush against `sfwbar` on any screen edge (`bottom`, `top`, `left`, `right`), edge-aligned to the taskbar Notification bell pill via `$XDG_RUNTIME_DIR/kanso-notifications-anchor.json`, with synchronized outer corner rounding and directional 2px inset light bevel.
    * **Adaptive floating card height:** Compact when empty or holding few notifications, expanding smoothly up to ~78% of monitor height before scrolling.
    * Uses a transparent click-outside backdrop (`namespace = "kanso-notifications-backdrop"`) with an exact window cutout in its Wayland input region so clicking outside or pressing `Escape` dismisses cleanly while keeping `sfwbar` clickable.
-   * Sticky single-row header (**Notifications** + unread count pill, **Do Not Disturb** pill toggle, **Clear All**), conditional **Auto-Paused** banner during active inhibitors, smart per-app collapsible notification groups (with stacked card visual cue for 2+ notifications from the same app), live relative timestamps, expandable long text, inline reply, action pills, and full keyboard navigation (`Up`/`Down`/`j`/`k`, `Enter`, `Delete`/`Backspace`, `d`, `Ctrl+Shift+C`, `Escape`).
-3. **Floating Toast Overlay (`Layer::Overlay`):**
+   * Sticky single-row header (**Notifications** + unread count pill, compact **Session Archive** switcher when `archive_count > 0`, **Do Not Disturb** pill toggle, **Clear All**), conditional **Auto-Paused** banner during active inhibitors, smart per-app collapsible notification groups (with stacked card visual cue for 2+ notifications from the same app), live relative timestamps, expandable long text, inline reply, action pills, and full keyboard navigation (`Up`/`Down`/`j`/`k`, `Enter`, `Delete`/`Backspace`, `Tab`/`a` Active↔Archive view toggle, `Ctrl+Z` Undo, `d`, `Ctrl+Shift+C`, `Escape`).
+3. **History Limits, Cross-Session Persistence & In-Memory Session Archive:**
+   * **Per-App & Global Active Caps + 72h TTL:** Defaults to `max_per_app_history = 20` (`5..=50`), `max_total_history = 150` (`50..=500`, keeping `max_history` as a backward-compatible config alias), and `retention_hours = 72` (3-day TTL; `0` disables TTL). Per-app cap overflow rolls the oldest item of that app into the Session Archive so no noisy app starves quieter apps; 72h TTL expiry prunes directly.
+   * **Active-Only Disk Persistence:** Undismissed non-transient Active notifications persist atomically (`0600` temp-file + rename, 250ms debounce + synchronous flush on `SIGTERM`/`SIGINT`/`quit`) to `~/.local/state/kanso/notifications-history.json`, with raw `image-data` contact avatars cached as auto-pruned `44×44` PNG thumbnails in `~/.local/state/kanso/notification-thumbs/<id>.png`. Restored items silently hydrate into Active Center on login (never re-popping as floating toasts), strip stale D-Bus actions/inline-reply, preserve clickable `<a href="...">` links, and launch/focus their owning `.desktop` app via `gtk-launch` + `xdg-activation-v1` on left-click.
+   * **In-Memory Session Archive (Cleared on Logout):** Bounded in-memory ring buffer (`max_archive = 100`, `10..=500`, never written to disk, never increments taskbar unread badge). Captures user-dismissed Active notifications, Clear Group / Clear All batches, per-app cap rollovers, and `transient` notifications (on expiry, toast `✕`, or when suppressed by DND/Center open). App-initiated `CloseNotification(id)` deletes directly from Active Center without archiving.
+   * **Archive View & Undo:** Dedicated **Archive** sub-view (`Back` button + `Delete All`, `"Dismissed this session · cleared on log out"` micro-banner, per-card **Restore** (`edit-undo-symbolic`) and permanent **Delete** (`window-close-symbolic`), empty-state shortcut link when Active is empty), `Ctrl+Z` single-level undo for the last dismissed item or Clear Group/All batch, and automatic reset to Active view whenever the Center is reopened.
+4. **Floating Toast Overlay (`Layer::Overlay`):**
    * Anchored by default to the **bottom-right** corner (automatically clearing `sfwbar`'s exclusive zone on all 4 taskbar edges; configurable in `~/.config/kanso/notifications.json`), with newest toasts nearest the taskbar pushing older toasts gently upward via smooth reveal animations.
    * Stack cap (default `3`) with clickable `"+N more in Notifications"` overflow chip when more arrive.
    * **Hover-to-Pause:** Hovering over any toast pauses its auto-dismiss countdown and resumes with a `2s` grace period on leave.
-   * **Toast Dismissal Semantics:**
-     * Left-click card body → invoke default action (minting a real `xdg-activation-v1` token for click-to-focus) and dismiss toast (unless `resident`).
-     * Click `✕` (or right-click) on a floating toast → **dismiss popup into Notification Center** (keeping non-transient items safely in history).
-     * Middle-click on a floating toast (or `✕` inside the Center) → **delete permanently** and emit `NotificationClosed(Dismissed)`.
+   * **Unified Pointer & Dismissal Semantics:**
+     * Auto-timeout or clicking `✕` on a floating toast → keeps non-transient notifications in **Active Center** (never archiving them); moves `transient` notifications into **Session Archive** first.
+     * Left-click card body → invoke default action (minting a real `xdg-activation-v1` token for click-to-focus) and archive (unless `resident`); for restored persisted cards in Active Center, launches/focuses the owning `.desktop` app.
+     * **Right-click AND Middle-click (unified):** Perform the exact same **Archive** action across both floating toasts and Active Center cards/groups (and emit `NotificationClosed(Dismissed)` for live items). Inside the Session Archive view itself, Right-click and Middle-click are safe no-ops so permanent deletion always requires explicit `✕` or **Delete All**.
    * **Inline Reply on Toasts:** Clicking a reply input switches the toast window's `gtk-layer-shell` keyboard mode to `ON_DEMAND` (and pauses expiry) without stealing focus on arrival; submitting emits `NotificationReplied(id, text)` and restores `KeyboardMode::None`.
-4. **Fullscreen & Screen-Share Auto-DND (Inhibitors):**
+5. **Fullscreen & Screen-Share Auto-DND (Inhibitors):**
    * Event-driven Wayfire IPC monitor (`window-rules/events/watch`) detects mapped fullscreen toplevel views and automatically pauses non-critical popups while fullscreen (routing them quietly into the Center and updating the taskbar indicator), and tracks the currently focused output for multi-monitor toast placement.
    * Reference-counted inhibitor IPC (`kanso-notifications inhibit --id screen-share --reason "Screen sharing"` / `uninhibit --id screen-share`) wired directly to `xdg-desktop-portal-wlr`'s `exec_before` / `exec_after` hooks suppresses popups automatically while screen-sharing, with a one-click **Resume** override inside the Notification Center.
-5. **Minimal Taskbar Indicator (`sfwbar`):**
+6. **Minimal Taskbar Indicator (`sfwbar`):**
    * Atomically publishes live state to `$XDG_RUNTIME_DIR/kanso-notifications-state.json` (plus NDJSON `watch` stream) with zero polling.
    * `sfwbar` displays a crisp minimal `@kanso_accent` dot on the bell icon when unread notifications exist, swaps to `notifications-disabled-symbolic` when DND or an inhibitor is active, shows live unread/DND counts in the tooltip, highlights the bell pill while the Center is open, and toggles DND on middle-click.
-6. **Unified Kanso Acrylic Design System:**
+7. **Unified Kanso Acrylic Design System:**
    * Inherits `@kanso_*` Dark/Light tokens from `~/.config/kanso/tokens-dark.css` / `tokens-light.css` and dynamic `rem` typography from `~/.config/kanso/typography.css` with zero-restart live reload via `kanso-notifications reload` and inotify file monitors.
 
 ---
@@ -47,17 +52,19 @@
 | `kanso-notifications show [--output <name>]` | Show Notification Center. |
 | `kanso-notifications hide` | Hide Notification Center if visible. |
 | `kanso-notifications dnd [on\|off\|toggle\|status]` | Control or query Do Not Disturb mode. |
-| `kanso-notifications clear [--app <name>]` | Clear all notifications or a single app's group. |
+| `kanso-notifications clear [--app <name>] [--permanent]` | Move all active notifications (or a single app's group) to Session Archive, or permanently delete when `--permanent` is passed. |
+| `kanso-notifications archive [list\|restore <id>\|clear] [--json]` | Inspect, restore to Active Center, or permanently wipe the in-memory Session Archive. |
+| `kanso-notifications undo` | Undo the most recent archive action (single card or Clear Group / Clear All batch). |
 | `kanso-notifications inhibit --id <id> [--reason <text>]` | Acquire a reference-counted popup inhibitor (e.g. `screen-share`). |
 | `kanso-notifications uninhibit --id <id> [--all]` | Release a popup inhibitor (or force-release all refs with `--all`). |
 | `kanso-notifications clear-inhibitors` | Clear all active manual/external inhibitors. |
 | `kanso-notifications reload` | Live-reload config, Acrylic CSS tokens, typography, and taskbar anchor geometry. |
-| `kanso-notifications status [--json]` | Report daemon reachability, visibility, unread/total counts, DND, and active inhibitors. |
+| `kanso-notifications status [--json]` | Report daemon reachability, visibility, unread/total/archive counts, DND, and active inhibitors. |
 | `kanso-notifications list [--json]` | Dump active notifications and grouped summary from the running daemon. |
 | `kanso-notifications watch [--json]` | Stream event-driven NDJSON state updates until disconnected (zero polling). |
 | `kanso-notifications check [--json]` | **Headless verification mode** (zero `WAYLAND_DISPLAY`/`DISPLAY` required): validates config, paths, theme mode, markup sanitizer, and taskbar/toast anchor geometry. |
 | `kanso-notifications --dry-run` | Headless summary of resolved paths, config, and anchor geometry without opening a window. |
-| `kanso-notifications test-notify [--kind <kind>]` | Emit sample freedesktop notifications (`basic`, `actions`, `reply`, `progress`, `critical`, `group`, `all`) for live QA. |
+| `kanso-notifications test-notify [--kind <kind>]` | Emit sample freedesktop notifications (`basic`, `actions`, `reply`, `progress`, `critical`, `group`, `transient`, `all`) for live QA. |
 | `kanso-notifications quit` | Gracefully stop the running daemon. |
 
 ---
@@ -75,4 +82,4 @@
 * `cargo fmt --check`, `cargo clippy -- -D warnings`, `cargo test` across `apps/kanso-notifications`.
 * Headless CLI checks (`kanso-notifications check`, `kanso-notifications --dry-run`) succeed with `WAYLAND_DISPLAY` and `DISPLAY` unset.
 * Built Arch package passes `scripts/check-pkg-deps.sh` with zero GNOME/KDE/`libadwaita` dependency bleed.
-* Live Wayfire verification: daemon owns `org.freedesktop.Notifications`, renders Acrylic toasts (with hover-pause, actions, inline reply, progress bar, `✕`-to-center, middle-click delete), docks the adaptive Notification Center flush to `sfwbar`, syncs the taskbar bell accent dot & DND icon live, activates clicked apps via `xdg-activation-v1`, and pauses popups during fullscreen / screen-share inhibitors.
+* Live Wayfire verification: daemon owns `org.freedesktop.Notifications`, renders Acrylic toasts (with hover-pause, actions, inline reply, progress bar, `✕`/auto-timeout-to-center, unified right/middle-click archive, transient-to-archive), persists Active notifications across daemon/session restart (`~/.local/state/kanso/notifications-history.json`) without re-popping toasts, keeps Session Archive strictly in-memory with `Restore` and `Ctrl+Z` undo, docks the adaptive Notification Center flush to `sfwbar`, syncs the taskbar bell accent dot & DND icon live, activates clicked apps via `xdg-activation-v1`, and pauses popups during fullscreen / screen-share inhibitors.

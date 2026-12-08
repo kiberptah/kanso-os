@@ -44,7 +44,21 @@ pub struct NotificationsConfig {
     pub critical_bypasses_dnd: bool,
     pub auto_dnd_fullscreen: bool,
     pub auto_dnd_screen_share: bool,
-    pub max_history: usize,
+    /// Per-application active Notification Center cap (Windows 11 default: 20).
+    pub max_per_app_history: usize,
+    /// Global active Notification Center cap across all apps (accepts legacy `max_history`).
+    #[serde(alias = "max_history")]
+    pub max_total_history: usize,
+    /// Active notification time-to-live in hours (default: 72h = 3 days; 0 disables TTL).
+    pub retention_hours: u32,
+    /// Persist undismissed Active Center notifications across relogin/reboot.
+    pub persist_history: bool,
+    /// Cache small 44x44 PNG thumbnails for raw `image-data` contact avatars across relogin.
+    pub persist_thumbnails: bool,
+    /// Enable in-memory Session Archive (cleared automatically on logout).
+    pub archive_enabled: bool,
+    /// Max items retained in the in-memory Session Archive before ring-buffer eviction.
+    pub max_archive: usize,
     pub center_width_px: i32,
     pub toast_width_px: i32,
     pub center_max_height_ratio: f64,
@@ -65,7 +79,13 @@ impl Default for NotificationsConfig {
             critical_bypasses_dnd: true,
             auto_dnd_fullscreen: true,
             auto_dnd_screen_share: true,
-            max_history: 100,
+            max_per_app_history: 20,
+            max_total_history: 150,
+            retention_hours: 72,
+            persist_history: true,
+            persist_thumbnails: true,
+            archive_enabled: true,
+            max_archive: 100,
             center_width_px: 388,
             toast_width_px: 360,
             center_max_height_ratio: 0.78,
@@ -85,12 +105,23 @@ impl NotificationsConfig {
         self.timeout_low_ms = self.timeout_low_ms.min(120_000);
         self.timeout_critical_ms = self.timeout_critical_ms.min(120_000);
         self.hover_resume_grace_ms = self.hover_resume_grace_ms.clamp(250, 30_000);
-        self.max_history = self.max_history.clamp(10, 500);
+        self.max_per_app_history = self.max_per_app_history.clamp(5, 50);
+        self.max_total_history = self.max_total_history.clamp(50, 500);
+        self.retention_hours = self.retention_hours.min(720);
+        self.max_archive = self.max_archive.clamp(10, 500);
         self.center_width_px = self.center_width_px.clamp(320, 520);
         self.toast_width_px = self.toast_width_px.clamp(280, 480);
         self.center_max_height_ratio = self.center_max_height_ratio.clamp(0.4, 0.92);
         self.toast_margin_px = self.toast_margin_px.clamp(4, 48);
         self
+    }
+
+    pub fn retention_ms(&self) -> Option<u64> {
+        if self.retention_hours == 0 {
+            None
+        } else {
+            Some(u64::from(self.retention_hours) * 3_600_000)
+        }
     }
 
     pub fn load(paths: &KansoNotificationPaths) -> Self {
@@ -114,6 +145,10 @@ mod tests {
     fn defaults_and_sanitization_are_safe() {
         let cfg = NotificationsConfig {
             max_visible_toasts: 99,
+            max_per_app_history: 200,
+            max_total_history: 10,
+            retention_hours: 9999,
+            max_archive: 1,
             center_width_px: 100,
             toast_width_px: 999,
             center_max_height_ratio: 2.5,
@@ -121,26 +156,33 @@ mod tests {
         }
         .sanitized();
         assert_eq!(cfg.max_visible_toasts, 8);
+        assert_eq!(cfg.max_per_app_history, 50);
+        assert_eq!(cfg.max_total_history, 50);
+        assert_eq!(cfg.retention_hours, 720);
+        assert_eq!(cfg.max_archive, 10);
         assert_eq!(cfg.center_width_px, 320);
         assert_eq!(cfg.toast_width_px, 480);
         assert!((cfg.center_max_height_ratio - 0.92).abs() < 1e-6);
     }
 
     #[test]
-    fn loads_partial_json_config_with_defaults() {
+    fn loads_partial_and_legacy_json_config_with_defaults() {
         let tmp = TempDir::new().unwrap();
         let paths = KansoNotificationPaths::new(Some(tmp.path().to_path_buf()));
         fs::create_dir_all(paths.kanso_dir()).unwrap();
         fs::write(
             paths.notifications_config(),
-            r#"{"toast_corner": "top_right", "max_visible_toasts": 4}"#,
+            r#"{"toast_corner": "top_right", "max_visible_toasts": 4, "max_history": 200}"#,
         )
         .unwrap();
         let cfg = NotificationsConfig::load(&paths);
         assert_eq!(cfg.toast_corner, ToastCorner::TopRight);
         assert_eq!(cfg.max_visible_toasts, 4);
-        assert_eq!(cfg.timeout_normal_ms, 6000);
-        assert!(cfg.auto_dnd_fullscreen);
-        assert!(cfg.auto_dnd_screen_share);
+        assert_eq!(cfg.max_total_history, 200);
+        assert_eq!(cfg.max_per_app_history, 20);
+        assert_eq!(cfg.retention_hours, 72);
+        assert!(cfg.persist_history);
+        assert!(cfg.archive_enabled);
+        assert_eq!(cfg.max_archive, 100);
     }
 }

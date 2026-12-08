@@ -17,10 +17,14 @@ use gtk::{
 };
 use kanso_notifications_core::config::NotificationsConfig;
 use kanso_notifications_core::desktop::DesktopAppIndex;
+use kanso_notifications_core::history::{
+    load_persisted_history, prune_orphaned_thumbnails, remove_thumbnails_for_ids,
+    save_persisted_history,
+};
 use kanso_notifications_core::ipc::{send_sibling_hide, DndCommand, IpcRequest, IpcResponse};
 use kanso_notifications_core::model::{
     format_relative_time, CloseReason, IncomingNotification, NotificationImage, NotificationRecord,
-    NotificationStore, RawImageData, StateSnapshot, Urgency, DEFAULT_ACTION_KEY,
+    NotificationStore, RawImageData, RemovalOutcome, StateSnapshot, Urgency, DEFAULT_ACTION_KEY,
 };
 use kanso_notifications_core::paths::KansoNotificationPaths;
 use kanso_notifications_core::taskbar::{
@@ -40,13 +44,21 @@ use std::rc::Rc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const FALLBACK_MONITOR_HEIGHT_PX: i32 = 1080;
-const HEADER_OVERHEAD_PX: i32 = 88;
+const HEADER_OVERHEAD_PX: i32 = 96;
 const BODY_EXPAND_CHAR_THRESHOLD: usize = 170;
+const PERSIST_DEBOUNCE_MS: u64 = 250;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CenterViewMode {
+    Active,
+    Archive,
+}
 
 #[derive(Debug, Clone)]
 enum CenterNavItem {
     Single(u32),
     CollapsedGroup { group_key: String },
+    Archived(u32),
 }
 
 struct ToastTimerEntry {
@@ -78,13 +90,20 @@ struct DaemonState {
     center_window: Window,
     toast_window: Window,
 
-    // Center Widgets
+    // Center Widgets & View Mode
+    view_mode: CenterViewMode,
+    center_back_btn: Button,
+    center_title_lbl: Label,
     center_count_pill: Label,
+    center_archive_btn: Button,
+    center_archive_count_lbl: Label,
     center_dnd_btn: Button,
     center_clear_btn: Button,
+    center_delete_all_btn: Button,
     inhibit_banner: GtkBox,
     inhibit_label: Label,
     inhibit_resume_btn: Button,
+    archive_banner: GtkBox,
     center_scroll: ScrolledWindow,
     center_feed: GtkBox,
     center_empty_box: GtkBox,
@@ -92,6 +111,7 @@ struct DaemonState {
     center_empty_title: Label,
     center_empty_sub: Label,
     center_empty_dnd_btn: Button,
+    center_empty_archive_link: Button,
 
     // Center selection & expand state
     expanded_bodies: HashSet<u32>,
@@ -104,9 +124,10 @@ struct DaemonState {
     toast_cards: HashMap<u32, GtkBox>,
     toast_reply_focused_count: usize,
 
-    // IPC watch subscribers & file monitors
+    // IPC watch subscribers, persistence debounce, & file monitors
     watchers: Vec<UnixStream>,
     last_published_state: Option<StateSnapshot>,
+    persist_timer: Option<glib::SourceId>,
     reload_timer: Option<glib::SourceId>,
     _monitors: Vec<FileMonitor>,
     _wayfire_src: Option<glib::SourceId>,
@@ -201,6 +222,32 @@ fn decode_raw_pixbuf(raw: &RawImageData) -> Option<Pixbuf> {
     ))
 }
 
+fn cache_raw_avatar_thumbnail(
+    paths: &KansoNotificationPaths,
+    id: u32,
+    raw: &RawImageData,
+) -> Option<String> {
+    let pb = decode_raw_pixbuf(raw)?;
+    let src_w = pb.width().max(1) as f64;
+    let src_h = pb.height().max(1) as f64;
+    let target = 44;
+    let scale = (f64::from(target) / src_w).max(f64::from(target) / src_h);
+    let sw = (src_w * scale).round().max(f64::from(target)) as i32;
+    let sh = (src_h * scale).round().max(f64::from(target)) as i32;
+    let scaled = pb.scale_simple(sw, sh, InterpType::Bilinear)?;
+    let ox = ((sw - target) / 2).max(0);
+    let oy = ((sh - target) / 2).max(0);
+    let cropped = scaled.new_subpixbuf(ox, oy, target.min(sw), target.min(sh));
+
+    let dir = paths.thumbs_dir();
+    fs::create_dir_all(&dir).ok()?;
+    let _ = fs::set_permissions(&dir, fs::Permissions::from_mode(0o700));
+    let dest = paths.thumb_path(id);
+    cropped.savev(&dest, "png", &[]).ok()?;
+    let _ = fs::set_permissions(&dest, fs::Permissions::from_mode(0o600));
+    Some(dest.to_string_lossy().into_owned())
+}
+
 fn load_notification_pixbuf(rec: &NotificationRecord) -> Option<Pixbuf> {
     if let Some(ref img) = rec.hints.image {
         match img {
@@ -223,6 +270,11 @@ fn load_notification_pixbuf(rec: &NotificationRecord) -> Option<Pixbuf> {
                     }
                 }
             }
+        }
+    }
+    if let Some(ref thumb) = rec.thumbnail_path {
+        if let Ok(pb) = Pixbuf::from_file(thumb) {
+            return Some(pb);
         }
     }
     if rec.app_icon.starts_with('/') {
@@ -250,8 +302,6 @@ fn draw_rounded_rect_path(cr: &Context, x: f64, y: f64, w: f64, h: f64, r: f64) 
     cr.close_path();
 }
 
-/// Renders a Pixbuf inside a rounded-corner `DrawingArea` (aspect-fill for avatars,
-/// aspect-fit for wide preview banners).
 fn build_rounded_pixbuf_widget(
     pb: &Pixbuf,
     target_w: i32,
@@ -318,12 +368,50 @@ fn spawn_open_uri_with_token(uri: &str, token: Option<&str>) {
     let _ = cmd.spawn();
 }
 
+fn spawn_desktop_app_with_token(desktop_id: &str, token: Option<&str>) {
+    let clean = desktop_id
+        .trim()
+        .strip_suffix(".desktop")
+        .unwrap_or(desktop_id.trim());
+    if clean.is_empty() {
+        return;
+    }
+    let mut cmd = Command::new("gtk-launch");
+    cmd.arg(clean)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    if let Some(tok) = token {
+        if !tok.is_empty() {
+            cmd.env("XDG_ACTIVATION_TOKEN", tok);
+            cmd.env("DESKTOP_STARTUP_ID", tok);
+        }
+    }
+    let _ = cmd.spawn();
+}
+
 impl DaemonState {
     fn emit_closed_list(&self, closed: &[(u32, CloseReason)]) {
         if let Some(ref bus) = self.bus {
             for &(id, reason) in closed {
                 bus.emit_closed(id, reason);
             }
+        }
+    }
+
+    fn handle_removal_outcome(&self, outcome: &RemovalOutcome) {
+        self.emit_closed_list(&outcome.closed_dbus);
+        if !outcome.permanently_removed.is_empty() {
+            remove_thumbnails_for_ids(&self.paths, &outcome.permanently_removed);
+        }
+    }
+
+    fn flush_persist_history(&mut self) {
+        if let Some(src) = self.persist_timer.take() {
+            src.remove();
+        }
+        if let Err(err) = save_persisted_history(&self.paths, &self.store, now_epoch_ms()) {
+            eprintln!("[WARN] kanso-notifications failed to save history: {err}");
         }
     }
 
@@ -335,7 +423,6 @@ impl DaemonState {
         self.last_published_state = Some(snap.clone());
 
         if let Ok(json_line) = serde_json::to_string(&snap) {
-            // 1. Atomic write to $XDG_RUNTIME_DIR/kanso-notifications-state.json for sfwbar
             let state_path = self.paths.state_file_path();
             if let Some(parent) = state_path.parent() {
                 let _ = fs::create_dir_all(parent);
@@ -346,7 +433,6 @@ impl DaemonState {
                 let _ = fs::rename(&tmp_path, &state_path);
             }
 
-            // 2. Push NDJSON line to any connected `kanso-notifications watch` streams
             self.watchers.retain_mut(|stream| {
                 writeln!(stream, "{json_line}").is_ok() && stream.flush().is_ok()
             });
@@ -368,6 +454,22 @@ impl DaemonState {
             }
         }
         self.toast_reply_focused_count = 0;
+    }
+
+    fn prune_stale_ui_state(&mut self) {
+        let store = &self.store;
+        self.toast_timers.retain(|id, entry| {
+            if store.get(*id).is_some_and(|r| r.toast_visible) {
+                true
+            } else {
+                if let Some(src) = entry.source_id.take() {
+                    src.remove();
+                }
+                false
+            }
+        });
+        let live_ids = store.all_live_ids();
+        self.expanded_bodies.retain(|id| live_ids.contains(id));
     }
 
     fn update_toast_keyboard_mode(&self) {
@@ -512,74 +614,150 @@ impl DaemonState {
 
     fn sync_center_header_and_banners(&self) {
         let snap = self.store.state_snapshot();
+        let archive_enabled = self.config.archive_enabled;
 
-        if snap.total_count > 0 {
-            self.center_count_pill
-                .set_text(&snap.total_count.to_string());
-            self.center_count_pill.show();
-        } else {
-            self.center_count_pill.hide();
-        }
+        match self.view_mode {
+            CenterViewMode::Active => {
+                self.center_back_btn.hide();
+                self.center_title_lbl.set_text("Notifications");
+                if snap.total_count > 0 {
+                    self.center_count_pill
+                        .set_text(&snap.total_count.to_string());
+                    self.center_count_pill.show();
+                } else {
+                    self.center_count_pill.hide();
+                }
 
-        set_css_class(&self.center_dnd_btn, "active", snap.dnd);
-        self.center_dnd_btn.set_tooltip_text(Some(if snap.dnd {
-            "Do Not Disturb is on (press D to turn off)"
-        } else {
-            "Turn on Do Not Disturb (press D)"
-        }));
-        self.center_clear_btn.set_sensitive(snap.total_count > 0);
+                if archive_enabled && snap.archive_count > 0 {
+                    self.center_archive_count_lbl
+                        .set_text(&snap.archive_count.to_string());
+                    self.center_archive_btn.set_tooltip_text(Some(&format!(
+                        "Session Archive — {} dismissed (Tab / A)",
+                        snap.archive_count
+                    )));
+                    set_css_class(&self.center_archive_btn, "active", false);
+                    self.center_archive_btn.show_all();
+                } else {
+                    self.center_archive_btn.hide();
+                }
 
-        if snap.inhibited {
-            let joined = snap.inhibit_reasons.join(" · ");
-            self.inhibit_label
-                .set_text(&format!("Popups paused — {joined}"));
-            // Show manual Resume button whenever an external inhibitor (like screen-share) is held.
-            let has_external = snap.inhibit_reasons.iter().any(|r| r != "Fullscreen app");
-            if has_external {
-                self.inhibit_resume_btn.show();
-            } else {
-                self.inhibit_resume_btn.hide();
+                self.center_dnd_btn.show();
+                set_css_class(&self.center_dnd_btn, "active", snap.dnd);
+                self.center_dnd_btn.set_tooltip_text(Some(if snap.dnd {
+                    "Do Not Disturb is on (press D to turn off)"
+                } else {
+                    "Turn on Do Not Disturb (press D)"
+                }));
+
+                self.center_clear_btn.show();
+                self.center_clear_btn.set_sensitive(snap.total_count > 0);
+                self.center_delete_all_btn.hide();
+                self.archive_banner.hide();
+
+                if snap.inhibited {
+                    let joined = snap.inhibit_reasons.join(" · ");
+                    self.inhibit_label
+                        .set_text(&format!("Popups paused — {joined}"));
+                    let has_external = snap.inhibit_reasons.iter().any(|r| r != "Fullscreen app");
+                    if has_external {
+                        self.inhibit_resume_btn.show();
+                    } else {
+                        self.inhibit_resume_btn.hide();
+                    }
+                    self.inhibit_banner.show();
+                } else {
+                    self.inhibit_banner.hide();
+                }
+
+                if snap.total_count == 0 {
+                    if snap.dnd {
+                        self.center_empty_icon.set_from_icon_name(
+                            Some("notifications-disabled-symbolic"),
+                            IconSize::Dialog,
+                        );
+                        self.center_empty_title.set_text("Do Not Disturb is on");
+                        self.center_empty_sub
+                            .set_text("Non-critical popups are silenced and collected here.");
+                        self.center_empty_dnd_btn.show();
+                    } else {
+                        self.center_empty_icon.set_from_icon_name(
+                            Some("preferences-system-notifications-symbolic"),
+                            IconSize::Dialog,
+                        );
+                        self.center_empty_title.set_text("You're all caught up");
+                        self.center_empty_sub
+                            .set_text("No notifications right now.");
+                        self.center_empty_dnd_btn.hide();
+                    }
+                    if archive_enabled && snap.archive_count > 0 {
+                        let word = if snap.archive_count == 1 {
+                            "notification"
+                        } else {
+                            "notifications"
+                        };
+                        self.center_empty_archive_link.set_label(&format!(
+                            "View {} dismissed {} from this session",
+                            snap.archive_count, word
+                        ));
+                        self.center_empty_archive_link.show();
+                    } else {
+                        self.center_empty_archive_link.hide();
+                    }
+                    self.center_empty_box.show();
+                    self.center_scroll.hide();
+                } else {
+                    self.center_empty_box.hide();
+                    self.center_scroll.show();
+                }
             }
-            self.inhibit_banner.show();
-        } else {
-            self.inhibit_banner.hide();
-        }
+            CenterViewMode::Archive => {
+                self.center_back_btn.show_all();
+                self.center_title_lbl.set_text("Archive");
+                if snap.archive_count > 0 {
+                    self.center_count_pill
+                        .set_text(&snap.archive_count.to_string());
+                    self.center_count_pill.show();
+                } else {
+                    self.center_count_pill.hide();
+                }
 
-        if snap.total_count == 0 {
-            if snap.dnd {
-                self.center_empty_icon
-                    .set_from_icon_name(Some("notifications-disabled-symbolic"), IconSize::Dialog);
-                self.center_empty_title.set_text("Do Not Disturb is on");
-                self.center_empty_sub
-                    .set_text("Non-critical popups are silenced and collected here.");
-                self.center_empty_dnd_btn.show();
-            } else {
-                self.center_empty_icon.set_from_icon_name(
-                    Some("preferences-system-notifications-symbolic"),
-                    IconSize::Dialog,
-                );
-                self.center_empty_title.set_text("You're all caught up");
-                self.center_empty_sub
-                    .set_text("No notifications right now.");
-                self.center_empty_dnd_btn.hide();
+                self.center_archive_btn.hide();
+                self.center_dnd_btn.hide();
+                self.center_clear_btn.hide();
+                self.center_delete_all_btn.show();
+                self.center_delete_all_btn
+                    .set_sensitive(snap.archive_count > 0);
+                self.inhibit_banner.hide();
+                self.archive_banner.show_all();
+
+                if snap.archive_count == 0 {
+                    self.center_empty_icon.set_from_icon_name(
+                        Some("document-open-recent-symbolic"),
+                        IconSize::Dialog,
+                    );
+                    self.center_empty_title.set_text("Session archive is empty");
+                    self.center_empty_sub
+                        .set_text("Dismissed notifications appear here until you log out.");
+                    self.center_empty_dnd_btn.hide();
+                    self.center_empty_archive_link.hide();
+                    self.center_empty_box.show();
+                    self.center_scroll.hide();
+                } else {
+                    self.center_empty_box.hide();
+                    self.center_scroll.show();
+                }
             }
-            self.center_empty_box.show();
-            self.center_scroll.hide();
-        } else {
-            self.center_empty_box.hide();
-            self.center_scroll.show();
         }
     }
 
     fn show_center(state_rc: &Rc<RefCell<Self>>, output: Option<&str>) {
-        // Mutual exclusion with sibling Kanso shell popups (fire-and-forget)
         {
             let s = state_rc.borrow();
             send_sibling_hide(&s.paths.launcher_socket_path());
             send_sibling_hide(&s.paths.volume_socket_path());
         }
 
-        {
+        let removal = {
             let mut s = state_rc.borrow_mut();
             s.clear_all_toast_timers();
             s.toast_cards.clear();
@@ -589,7 +767,9 @@ impl DaemonState {
             s.toast_window.hide();
             s.update_toast_keyboard_mode();
 
-            s.store.set_center_visible(true);
+            // Always reset to Active view on open so users never get stuck in Archive.
+            s.view_mode = CenterViewMode::Active;
+            let removal = s.store.set_center_visible(true, now_epoch_ms());
             s.selected_nav = None;
             s.widget_hint = load_widget_anchor_hint(&s.paths);
 
@@ -607,8 +787,11 @@ impl DaemonState {
                 layer_shell::set_keyboard_mode(&s.center_window, KeyboardMode::OnDemand);
             }
             s.update_center_max_height();
-        }
+            removal
+        };
 
+        state_rc.borrow().handle_removal_outcome(&removal);
+        schedule_persist_history(state_rc);
         rebuild_center_feed(state_rc);
 
         let (backdrop_win, center_win, center_w) = {
@@ -644,35 +827,58 @@ impl DaemonState {
         }
         self.center_window.hide();
         self.backdrop.hide();
-        self.store.set_center_visible(false);
+        let _ = self.store.set_center_visible(false, now_epoch_ms());
+        self.view_mode = CenterViewMode::Active;
         self.selected_nav = None;
         self.last_backdrop_input_shape = None;
         self.publish_state();
     }
 
-    fn status_response(&self, include_list: bool) -> IpcResponse {
+    fn status_response(&self, include_list: bool, archived_list: bool) -> IpcResponse {
+        let notifications = if include_list {
+            Some(if archived_list {
+                self.store
+                    .archived_records_newest_first()
+                    .into_iter()
+                    .map(|r| r.to_summary_dto(true))
+                    .collect()
+            } else {
+                self.store
+                    .all_records_newest_first()
+                    .into_iter()
+                    .map(|r| r.to_summary_dto(false))
+                    .collect()
+            })
+        } else {
+            None
+        };
         IpcResponse {
             ok: true,
             state: self.store.state_snapshot(),
-            notifications: if include_list {
-                Some(
-                    self.store
-                        .all_records_newest_first()
-                        .into_iter()
-                        .map(NotificationRecord::to_summary_dto)
-                        .collect(),
-                )
-            } else {
-                None
-            },
+            notifications,
             message: None,
         }
     }
 }
 
+fn schedule_persist_history(state_rc: &Rc<RefCell<DaemonState>>) {
+    let mut s = state_rc.borrow_mut();
+    if let Some(old) = s.persist_timer.take() {
+        old.remove();
+    }
+    let weak = Rc::downgrade(state_rc);
+    s.persist_timer = Some(glib::timeout_add_local_once(
+        Duration::from_millis(PERSIST_DEBOUNCE_MS),
+        move || {
+            if let Some(rc) = weak.upgrade() {
+                rc.borrow_mut().flush_persist_history();
+            }
+        },
+    ));
+}
+
 fn schedule_toast_expiry(state_rc: &Rc<RefCell<DaemonState>>, id: u32, timeout_ms: u32) {
     if timeout_ms == 0 {
-        // Persistent toast (e.g. critical or expire_timeout == 0)
         state_rc.borrow_mut().toast_timers.insert(
             id,
             ToastTimerEntry {
@@ -693,7 +899,7 @@ fn schedule_toast_expiry(state_rc: &Rc<RefCell<DaemonState>>, id: u32, timeout_m
             let Some(rc) = weak.upgrade() else {
                 return;
             };
-            let closed = {
+            let outcome = {
                 let mut s = rc.borrow_mut();
                 if let Some(entry) = s.toast_timers.get_mut(&id) {
                     entry.source_id = None;
@@ -702,11 +908,12 @@ fn schedule_toast_expiry(state_rc: &Rc<RefCell<DaemonState>>, id: u32, timeout_m
                     }
                 }
                 s.toast_timers.remove(&id);
-                s.store.dismiss_toast_to_center(id, CloseReason::Expired)
+                // Auto-timeout keeps non-transient notifications in Active Center (NOT Archive);
+                // transient notifications move into Session Archive first.
+                s.store
+                    .dismiss_toast_to_center(id, CloseReason::Expired, now_epoch_ms())
             };
-            if let Some(c) = closed {
-                rc.borrow().emit_closed_list(&[c]);
-            }
+            rc.borrow().handle_removal_outcome(&outcome);
             sync_toast_window(&rc);
             if rc.borrow().store.is_center_visible() {
                 rebuild_center_feed(&rc);
@@ -796,7 +1003,7 @@ fn invoke_notification_action(
     action_key: &str,
     from_toast: bool,
 ) {
-    let (token, app_id, bus, closed, hide_center_after) = {
+    let (token, bus, outcome, hide_center_after) = {
         let mut s = state_rc.borrow_mut();
         let rec = match s.store.get(id) {
             Some(r) => r.clone(),
@@ -817,22 +1024,19 @@ fn invoke_notification_action(
         let bus = s.bus.clone();
         s.cancel_toast_timer(id);
         s.toast_timers.remove(&id);
-        let closed = s.store.complete_action(id, from_toast);
+        let outcome = s.store.complete_action(id, from_toast, now_epoch_ms());
         let hide_center_after = !from_toast && s.store.is_center_visible();
-        (token, app_id, bus, closed, hide_center_after)
+        (token, bus, outcome, hide_center_after)
     };
-    let _ = app_id;
 
-    // Emit ActivationToken BEFORE ActionInvoked (and BEFORE hiding surface) per freedesktop spec.
     if let Some(ref b) = bus {
         if let Some(ref tok) = token {
             b.emit_activation_token(id, tok);
         }
         b.emit_action_invoked(id, action_key);
-        if let Some(c) = closed {
-            b.emit_closed(c.0, c.1);
-        }
     }
+    state_rc.borrow().handle_removal_outcome(&outcome);
+    schedule_persist_history(state_rc);
 
     if hide_center_after {
         state_rc.borrow_mut().hide_center();
@@ -842,6 +1046,33 @@ fn invoke_notification_action(
         rebuild_center_feed(state_rc);
     }
     state_rc.borrow_mut().publish_state();
+}
+
+fn activate_restored_notification_app(state_rc: &Rc<RefCell<DaemonState>>, id: u32) {
+    let (desktop_id, token) = {
+        let s = state_rc.borrow();
+        let Some(rec) = s.store.get(id) else {
+            return;
+        };
+        let de = rec
+            .hints
+            .desktop_entry
+            .clone()
+            .filter(|v| !v.trim().is_empty())
+            .or_else(|| {
+                s.desktop_index
+                    .lookup(rec.hints.desktop_entry.as_deref(), &rec.display_app_name)
+                    .map(|m| m.desktop_id.clone())
+            });
+        let Some(desktop_id) = de else {
+            return;
+        };
+        let token = mint_activation_token(&s.center_window, Some(&desktop_id));
+        (desktop_id, token)
+    };
+
+    spawn_desktop_app_with_token(&desktop_id, token.as_deref());
+    state_rc.borrow_mut().hide_center();
 }
 
 fn submit_inline_reply(
@@ -855,7 +1086,7 @@ fn submit_inline_reply(
         return;
     }
 
-    let (bus, closed) = {
+    let (bus, outcome) = {
         let mut s = state_rc.borrow_mut();
         if from_toast && s.toast_reply_focused_count > 0 {
             s.toast_reply_focused_count = 0;
@@ -864,16 +1095,15 @@ fn submit_inline_reply(
         s.cancel_toast_timer(id);
         s.toast_timers.remove(&id);
         let bus = s.bus.clone();
-        let closed = s.store.complete_action(id, from_toast);
-        (bus, closed)
+        let outcome = s.store.complete_action(id, from_toast, now_epoch_ms());
+        (bus, outcome)
     };
 
     if let Some(ref b) = bus {
         b.emit_replied(id, text);
-        if let Some(c) = closed {
-            b.emit_closed(c.0, c.1);
-        }
     }
+    state_rc.borrow().handle_removal_outcome(&outcome);
+    schedule_persist_history(state_rc);
 
     if from_toast {
         sync_toast_window(state_rc);
@@ -883,16 +1113,17 @@ fn submit_inline_reply(
     state_rc.borrow_mut().publish_state();
 }
 
+/// Dismisses a floating toast banner into Active Center (for non-transient)
+/// or into Session Archive (for transient).
 fn dismiss_toast_card(state_rc: &Rc<RefCell<DaemonState>>, id: u32) {
-    let closed = {
+    let outcome = {
         let mut s = state_rc.borrow_mut();
         s.cancel_toast_timer(id);
         s.toast_timers.remove(&id);
-        s.store.dismiss_toast_to_center(id, CloseReason::Dismissed)
+        s.store
+            .dismiss_toast_to_center(id, CloseReason::Dismissed, now_epoch_ms())
     };
-    if let Some(c) = closed {
-        state_rc.borrow().emit_closed_list(&[c]);
-    }
+    state_rc.borrow().handle_removal_outcome(&outcome);
     sync_toast_window(state_rc);
     if state_rc.borrow().store.is_center_visible() {
         rebuild_center_feed(state_rc);
@@ -900,33 +1131,105 @@ fn dismiss_toast_card(state_rc: &Rc<RefCell<DaemonState>>, id: u32) {
     state_rc.borrow_mut().publish_state();
 }
 
-fn delete_notification_card(state_rc: &Rc<RefCell<DaemonState>>, id: u32) {
-    let closed = {
+/// Archives an active notification (floating toast Right/Middle-click, or Active Center
+/// `✕` / Right-click / Middle-click) into Session Archive with undo support.
+fn archive_notification_card(state_rc: &Rc<RefCell<DaemonState>>, id: u32) {
+    let outcome = {
         let mut s = state_rc.borrow_mut();
         s.cancel_toast_timer(id);
         s.toast_timers.remove(&id);
         s.expanded_bodies.remove(&id);
-        s.store.delete_notification(id, CloseReason::Dismissed)
+        s.store
+            .archive_notification(id, CloseReason::Dismissed, now_epoch_ms(), true)
     };
-    if let Some(c) = closed {
-        state_rc.borrow().emit_closed_list(&[c]);
-    }
+    state_rc.borrow().handle_removal_outcome(&outcome);
+    schedule_persist_history(state_rc);
     sync_toast_window(state_rc);
     if state_rc.borrow().store.is_center_visible() {
         rebuild_center_feed(state_rc);
     }
     state_rc.borrow_mut().publish_state();
+}
+
+fn archive_group_cards(state_rc: &Rc<RefCell<DaemonState>>, group_key: &str) {
+    let outcome = {
+        let mut s = state_rc.borrow_mut();
+        let outcome = s.store.archive_group(group_key, now_epoch_ms());
+        s.prune_stale_ui_state();
+        outcome
+    };
+    state_rc.borrow().handle_removal_outcome(&outcome);
+    schedule_persist_history(state_rc);
+    sync_toast_window(state_rc);
+    if state_rc.borrow().store.is_center_visible() {
+        rebuild_center_feed(state_rc);
+    }
+    state_rc.borrow_mut().publish_state();
+}
+
+fn delete_archived_card(state_rc: &Rc<RefCell<DaemonState>>, id: u32) {
+    let removed = {
+        let mut s = state_rc.borrow_mut();
+        s.expanded_bodies.remove(&id);
+        s.store.delete_from_archive(id)
+    };
+    if let Some(rid) = removed {
+        remove_thumbnails_for_ids(&state_rc.borrow().paths, &[rid]);
+    }
+    if state_rc.borrow().store.is_center_visible() {
+        rebuild_center_feed(state_rc);
+    }
+    state_rc.borrow_mut().publish_state();
+}
+
+fn restore_archived_card(state_rc: &Rc<RefCell<DaemonState>>, id: u32) {
+    let ok = state_rc.borrow_mut().store.restore_from_archive(id);
+    if !ok {
+        return;
+    }
+    schedule_persist_history(state_rc);
+    if state_rc.borrow().store.is_center_visible() {
+        rebuild_center_feed(state_rc);
+    }
+    state_rc.borrow_mut().publish_state();
+}
+
+fn undo_last_archive_action(state_rc: &Rc<RefCell<DaemonState>>) {
+    let restored = state_rc.borrow_mut().store.undo_last_archive();
+    if restored.is_empty() {
+        return;
+    }
+    {
+        let mut s = state_rc.borrow_mut();
+        s.view_mode = CenterViewMode::Active;
+    }
+    schedule_persist_history(state_rc);
+    if state_rc.borrow().store.is_center_visible() {
+        rebuild_center_feed(state_rc);
+    }
+    state_rc.borrow_mut().publish_state();
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CardSurface {
+    Toast,
+    ActiveCenter,
+    ArchiveCenter,
 }
 
 fn build_notification_card(
     state_rc: &Rc<RefCell<DaemonState>>,
     rec: &NotificationRecord,
-    is_toast: bool,
+    surface: CardSurface,
     collapsed_more_count: Option<(String, usize)>,
     selected: bool,
 ) -> GtkBox {
     let id = rec.id;
-    let has_default_action = rec.has_default_action;
+    let is_toast = surface == CardSurface::Toast;
+    let is_archive = surface == CardSurface::ArchiveCenter;
+    let has_default_action = !is_archive && !rec.restored_from_disk && rec.has_default_action;
+    let is_restored_active = surface == CardSurface::ActiveCenter && rec.restored_from_disk;
+
     let card_width = if is_toast {
         state_rc.borrow().config.toast_width_px
     } else {
@@ -948,16 +1251,20 @@ fn build_notification_card(
     } else {
         "kanso-notif-card"
     });
-    match rec.hints.urgency {
-        Urgency::Low => card.style_context().add_class("low"),
-        Urgency::Critical => card.style_context().add_class("critical"),
-        Urgency::Normal => {}
+    if is_archive {
+        card.style_context().add_class("archived");
+    } else {
+        match rec.hints.urgency {
+            Urgency::Low => card.style_context().add_class("low"),
+            Urgency::Critical => card.style_context().add_class("critical"),
+            Urgency::Normal => {}
+        }
     }
     if selected {
         card.style_context().add_class("selected");
     }
 
-    // 1. Compact Header Strip: [app icon] [app name] [urgent tag] --- [relative time] [X]
+    // 1. Compact Header Strip: [app icon] [app name] [urgent tag] --- [relative time] [↩?] [X]
     let header = GtkBox::new(Orientation::Horizontal, 6);
     let icon_name = resolve_gtk_icon_name(&rec.app_icon);
     let app_icon_img = Image::from_icon_name(Some(&icon_name), IconSize::Menu);
@@ -974,7 +1281,7 @@ fn build_notification_card(
     header.pack_start(&app_icon_img, false, false, 0);
     header.pack_start(&app_label, false, false, 0);
 
-    if rec.hints.urgency == Urgency::Critical {
+    if !is_archive && rec.hints.urgency == Urgency::Critical {
         let urgent_tag = Label::new(Some("Urgent"));
         urgent_tag.style_context().add_class("kanso-overline");
         urgent_tag
@@ -1004,31 +1311,49 @@ fn build_notification_card(
     let close_icon = Image::from_icon_name(Some("window-close-symbolic"), IconSize::Menu);
     close_icon.set_pixel_size(13);
     close_btn.set_image(Some(&close_icon));
-    close_btn.set_tooltip_text(Some(if is_toast {
-        "Dismiss to Notification Center (middle-click card to delete)"
-    } else if collapsed_more_count.is_some() {
-        "Clear all notifications from this app"
-    } else {
-        "Dismiss notification"
+    close_btn.set_tooltip_text(Some(match surface {
+        CardSurface::Toast => "Hide banner to Notification Center (right/middle-click to archive)",
+        CardSurface::ActiveCenter if collapsed_more_count.is_some() => {
+            "Archive all notifications from this app"
+        }
+        CardSurface::ActiveCenter => "Move to Session Archive",
+        CardSurface::ArchiveCenter => "Delete permanently",
     }));
     {
         let rc = state_rc.clone();
-        let group_to_clear = collapsed_more_count.as_ref().map(|(k, _)| k.clone());
-        close_btn.connect_clicked(move |_| {
-            if is_toast {
-                // Decision 1A: X on floating toast dismisses to Notification Center
-                dismiss_toast_card(&rc, id);
-            } else if let Some(ref gk) = group_to_clear {
-                let closed = rc.borrow_mut().store.clear_group(gk);
-                rc.borrow().emit_closed_list(&closed);
-                rebuild_center_feed(&rc);
-                rc.borrow_mut().publish_state();
-            } else {
-                delete_notification_card(&rc, id);
+        let group_to_archive = collapsed_more_count.as_ref().map(|(k, _)| k.clone());
+        close_btn.connect_clicked(move |_| match surface {
+            CardSurface::Toast => dismiss_toast_card(&rc, id),
+            CardSurface::ActiveCenter => {
+                if let Some(ref gk) = group_to_archive {
+                    archive_group_cards(&rc, gk);
+                } else {
+                    archive_notification_card(&rc, id);
+                }
             }
+            CardSurface::ArchiveCenter => delete_archived_card(&rc, id),
         });
     }
     header.pack_end(&close_btn, false, false, 0);
+
+    if is_archive {
+        let restore_btn = Button::new();
+        restore_btn.set_relief(ReliefStyle::None);
+        restore_btn.set_focus_on_click(false);
+        restore_btn
+            .style_context()
+            .add_class("kanso-notif-mini-btn");
+        let restore_icon = Image::from_icon_name(Some("edit-undo-symbolic"), IconSize::Menu);
+        restore_icon.set_pixel_size(13);
+        restore_btn.set_image(Some(&restore_icon));
+        restore_btn.set_tooltip_text(Some("Restore to Active Notifications"));
+        let rc = state_rc.clone();
+        restore_btn.connect_clicked(move |_| {
+            restore_archived_card(&rc, id);
+        });
+        header.pack_end(&restore_btn, false, false, 0);
+    }
+
     card.pack_start(&header, false, false, 0);
 
     // 2. Main Content Row: [optional 44x44 avatar] + [summary + body]
@@ -1126,7 +1451,7 @@ fn build_notification_card(
     content_row.pack_start(&text_col, true, true, 0);
     card.pack_start(&content_row, false, false, 0);
 
-    // 3. Optional Wide Rich Image Preview (e.g. screenshot / photo attachment)
+    // 3. Optional Wide Rich Image Preview
     if wide_preview {
         if let Some(ref pb) = pixbuf {
             let preview =
@@ -1143,101 +1468,105 @@ fn build_notification_card(
         card.pack_start(&bar, false, false, 2);
     }
 
-    // 5. Optional Inline Reply Field (Decision 6: v1!)
-    if let Some(ref placeholder) = rec.inline_reply_label {
-        let reply_row = GtkBox::new(Orientation::Horizontal, 6);
-        let entry = Entry::new();
-        entry.set_hexpand(true);
-        entry.set_placeholder_text(Some(placeholder));
-        entry.style_context().add_class("kanso-caption");
-        entry.style_context().add_class("kanso-notif-reply-entry");
+    // 5. Optional Inline Reply Field (live notifications only)
+    if !is_archive && !rec.restored_from_disk {
+        if let Some(ref placeholder) = rec.inline_reply_label {
+            let reply_row = GtkBox::new(Orientation::Horizontal, 6);
+            let entry = Entry::new();
+            entry.set_hexpand(true);
+            entry.set_placeholder_text(Some(placeholder));
+            entry.style_context().add_class("kanso-caption");
+            entry.style_context().add_class("kanso-notif-reply-entry");
 
-        let send_btn = Button::with_label("Send");
-        send_btn.set_focus_on_click(false);
-        send_btn.style_context().add_class("kanso-caption-strong");
-        send_btn.style_context().add_class("kanso-notif-reply-send");
+            let send_btn = Button::with_label("Send");
+            send_btn.set_focus_on_click(false);
+            send_btn.style_context().add_class("kanso-caption-strong");
+            send_btn.style_context().add_class("kanso-notif-reply-send");
 
-        if is_toast {
-            {
-                let rc = state_rc.clone();
-                entry.connect_focus_in_event(move |_, _| {
-                    {
-                        let mut s = rc.borrow_mut();
-                        s.toast_reply_focused_count = s.toast_reply_focused_count.saturating_add(1);
-                        s.update_toast_keyboard_mode();
-                    }
-                    pause_toast_timer(&rc, id, None, Some(true));
-                    glib::Propagation::Proceed
-                });
-            }
-            {
-                let rc = state_rc.clone();
-                entry.connect_button_press_event(move |e, _| {
-                    {
-                        let mut s = rc.borrow_mut();
-                        if s.toast_reply_focused_count == 0 {
-                            s.toast_reply_focused_count = 1;
+            if is_toast {
+                {
+                    let rc = state_rc.clone();
+                    entry.connect_focus_in_event(move |_, _| {
+                        {
+                            let mut s = rc.borrow_mut();
+                            s.toast_reply_focused_count =
+                                s.toast_reply_focused_count.saturating_add(1);
                             s.update_toast_keyboard_mode();
                         }
+                        pause_toast_timer(&rc, id, None, Some(true));
+                        glib::Propagation::Proceed
+                    });
+                }
+                {
+                    let rc = state_rc.clone();
+                    entry.connect_button_press_event(move |e, _| {
+                        {
+                            let mut s = rc.borrow_mut();
+                            if s.toast_reply_focused_count == 0 {
+                                s.toast_reply_focused_count = 1;
+                                s.update_toast_keyboard_mode();
+                            }
+                        }
+                        pause_toast_timer(&rc, id, None, Some(true));
+                        e.grab_focus();
+                        glib::Propagation::Proceed
+                    });
+                }
+                {
+                    let rc = state_rc.clone();
+                    entry.connect_focus_out_event(move |_, _| {
+                        {
+                            let mut s = rc.borrow_mut();
+                            s.toast_reply_focused_count =
+                                s.toast_reply_focused_count.saturating_sub(1);
+                            s.update_toast_keyboard_mode();
+                        }
+                        resume_toast_timer_if_idle(&rc, id, None, Some(false));
+                        glib::Propagation::Proceed
+                    });
+                }
+            }
+
+            {
+                let rc = state_rc.clone();
+                entry.connect_key_press_event(move |e, ev| {
+                    if ev.keyval() == gtk::gdk::keys::constants::Escape {
+                        e.set_text("");
+                        if is_toast {
+                            let mut s = rc.borrow_mut();
+                            s.toast_reply_focused_count = 0;
+                            s.update_toast_keyboard_mode();
+                        } else {
+                            rc.borrow().center_window.set_focus(gtk::Widget::NONE);
+                        }
+                        return glib::Propagation::Stop;
                     }
-                    pause_toast_timer(&rc, id, None, Some(true));
-                    e.grab_focus();
                     glib::Propagation::Proceed
                 });
             }
             {
                 let rc = state_rc.clone();
-                entry.connect_focus_out_event(move |_, _| {
-                    {
-                        let mut s = rc.borrow_mut();
-                        s.toast_reply_focused_count = s.toast_reply_focused_count.saturating_sub(1);
-                        s.update_toast_keyboard_mode();
-                    }
-                    resume_toast_timer_if_idle(&rc, id, None, Some(false));
-                    glib::Propagation::Proceed
+                entry.connect_activate(move |e| {
+                    let txt = e.text().to_string();
+                    submit_inline_reply(&rc, id, &txt, is_toast);
                 });
             }
-        }
+            {
+                let rc = state_rc.clone();
+                let entry_clone = entry.clone();
+                send_btn.connect_clicked(move |_| {
+                    let txt = entry_clone.text().to_string();
+                    submit_inline_reply(&rc, id, &txt, is_toast);
+                });
+            }
 
-        {
-            let rc = state_rc.clone();
-            entry.connect_key_press_event(move |e, ev| {
-                if ev.keyval() == gtk::gdk::keys::constants::Escape {
-                    e.set_text("");
-                    if is_toast {
-                        let mut s = rc.borrow_mut();
-                        s.toast_reply_focused_count = 0;
-                        s.update_toast_keyboard_mode();
-                    } else {
-                        rc.borrow().center_window.set_focus(gtk::Widget::NONE);
-                    }
-                    return glib::Propagation::Stop;
-                }
-                glib::Propagation::Proceed
-            });
+            reply_row.pack_start(&entry, true, true, 0);
+            reply_row.pack_end(&send_btn, false, false, 0);
+            card.pack_start(&reply_row, false, false, 2);
         }
-        {
-            let rc = state_rc.clone();
-            entry.connect_activate(move |e| {
-                let txt = e.text().to_string();
-                submit_inline_reply(&rc, id, &txt, is_toast);
-            });
-        }
-        {
-            let rc = state_rc.clone();
-            let entry_clone = entry.clone();
-            send_btn.connect_clicked(move |_| {
-                let txt = entry_clone.text().to_string();
-                submit_inline_reply(&rc, id, &txt, is_toast);
-            });
-        }
-
-        reply_row.pack_start(&entry, true, true, 0);
-        reply_row.pack_end(&send_btn, false, false, 0);
-        card.pack_start(&reply_row, false, false, 2);
     }
 
-    // 6. Optional Action Pill Buttons
+    // 6. Optional Action Pill Buttons (live notifications only)
     let visible_actions = rec.visible_actions();
     if !visible_actions.is_empty() {
         let actions_row = GtkBox::new(Orientation::Horizontal, 6);
@@ -1257,7 +1586,7 @@ fn build_notification_card(
         card.pack_start(&actions_row, false, false, 2);
     }
 
-    // 7. Collapsed App Group Expand Row (only in Center when 2+ items from same app)
+    // 7. Collapsed App Group Expand Row (Active Center only)
     if let Some((ref group_key, more_count)) = collapsed_more_count {
         let expand_btn = Button::new();
         expand_btn.set_relief(ReliefStyle::None);
@@ -1286,7 +1615,9 @@ fn build_notification_card(
 
     event_box.add(&card);
 
-    // Card-level pointer interactions
+    // Unified pointer interactions across all contexts:
+    // - Right-click (3) AND Middle-click (2) perform the exact same action (Archive)
+    //   on both Floating Toasts and Active Center cards/groups, and are safe no-ops in Archive view.
     {
         let rc = state_rc.clone();
         let group_expand_key = collapsed_more_count.as_ref().map(|(k, _)| k.clone());
@@ -1302,36 +1633,39 @@ fn build_notification_card(
                         invoke_notification_action(&rc, id, DEFAULT_ACTION_KEY, is_toast);
                         return glib::Propagation::Stop;
                     }
+                    if is_restored_active {
+                        activate_restored_notification_app(&rc, id);
+                        return glib::Propagation::Stop;
+                    }
                     if is_toast {
-                        // Clicking a toast without a default action dismisses it to Center
                         dismiss_toast_card(&rc, id);
                         return glib::Propagation::Stop;
                     }
                 }
-                2 => {
-                    // Decision 1A: Middle-click permanently deletes (both toast and center)
-                    if let Some(ref gk) = group_expand_key {
-                        let closed = rc.borrow_mut().store.clear_group(gk);
-                        rc.borrow().emit_closed_list(&closed);
-                        rebuild_center_feed(&rc);
-                        rc.borrow_mut().publish_state();
-                    } else {
-                        delete_notification_card(&rc, id);
+                2 | 3 => match surface {
+                    CardSurface::Toast => {
+                        archive_notification_card(&rc, id);
+                        return glib::Propagation::Stop;
                     }
-                    return glib::Propagation::Stop;
-                }
-                3 if is_toast => {
-                    // Right-click on floating toast dismisses to Notification Center
-                    dismiss_toast_card(&rc, id);
-                    return glib::Propagation::Stop;
-                }
+                    CardSurface::ActiveCenter => {
+                        if let Some(ref gk) = group_expand_key {
+                            archive_group_cards(&rc, gk);
+                        } else {
+                            archive_notification_card(&rc, id);
+                        }
+                        return glib::Propagation::Stop;
+                    }
+                    CardSurface::ArchiveCenter => {
+                        // Safe no-op in Archive view so permanent delete always requires explicit X / Delete All.
+                        return glib::Propagation::Stop;
+                    }
+                },
                 _ => {}
             }
             glib::Propagation::Proceed
         });
     }
 
-    // Hover-to-pause on floating toasts (ignoring NotifyType::Inferior child widget crossings)
     if is_toast {
         {
             let rc = state_rc.clone();
@@ -1355,7 +1689,6 @@ fn build_notification_card(
 
     outer.pack_start(&event_box, false, false, 0);
 
-    // Subtle stacked-card depth peek underneath collapsed app groups
     if collapsed_more_count.is_some() {
         let peek = GtkBox::new(Orientation::Horizontal, 0);
         peek.style_context().add_class("kanso-notif-group-peek");
@@ -1366,18 +1699,9 @@ fn build_notification_card(
 }
 
 fn rebuild_center_feed(state_rc: &Rc<RefCell<DaemonState>>) {
-    let (groups, records_snapshot, selected_nav, center_width) = {
+    let (view_mode, selected_nav, center_width) = {
         let s = state_rc.borrow();
-        let groups = s.store.build_center_groups();
-        let mut map = HashMap::new();
-        for g in &groups {
-            for &id in &g.ids {
-                if let Some(rec) = s.store.get(id) {
-                    map.insert(id, rec.clone());
-                }
-            }
-        }
-        (groups, map, s.selected_nav, s.config.center_width_px)
+        (s.view_mode, s.selected_nav, s.config.center_width_px)
     };
 
     let feed = state_rc.borrow().center_feed.clone();
@@ -1387,124 +1711,161 @@ fn rebuild_center_feed(state_rc: &Rc<RefCell<DaemonState>>) {
 
     let mut nav_items = Vec::new();
 
-    for group in groups {
-        if group.ids.len() == 1 {
-            let id = group.ids[0];
-            if let Some(rec) = records_snapshot.get(&id) {
+    match view_mode {
+        CenterViewMode::Active => {
+            let (groups, records_snapshot) = {
+                let s = state_rc.borrow();
+                let groups = s.store.build_center_groups();
+                let mut map = HashMap::new();
+                for g in &groups {
+                    for &id in &g.ids {
+                        if let Some(rec) = s.store.get(id) {
+                            map.insert(id, rec.clone());
+                        }
+                    }
+                }
+                (groups, map)
+            };
+
+            for group in groups {
+                if group.ids.len() == 1 {
+                    let id = group.ids[0];
+                    if let Some(rec) = records_snapshot.get(&id) {
+                        let nav_idx = nav_items.len();
+                        nav_items.push(CenterNavItem::Single(id));
+                        let card = build_notification_card(
+                            state_rc,
+                            rec,
+                            CardSurface::ActiveCenter,
+                            None,
+                            selected_nav == Some(nav_idx),
+                        );
+                        feed.pack_start(&card, false, false, 0);
+                    }
+                } else if !group.expanded {
+                    let latest_id = group.ids[0];
+                    let more_count = group.ids.len() - 1;
+                    if let Some(rec) = records_snapshot.get(&latest_id) {
+                        let nav_idx = nav_items.len();
+                        nav_items.push(CenterNavItem::CollapsedGroup {
+                            group_key: group.group_key.clone(),
+                        });
+                        let card = build_notification_card(
+                            state_rc,
+                            rec,
+                            CardSurface::ActiveCenter,
+                            Some((group.group_key.clone(), more_count)),
+                            selected_nav == Some(nav_idx),
+                        );
+                        feed.pack_start(&card, false, false, 0);
+                    }
+                } else {
+                    let group_box = GtkBox::new(Orientation::Vertical, 6);
+
+                    let gh = GtkBox::new(Orientation::Horizontal, 6);
+                    gh.style_context().add_class("kanso-notif-group-header");
+                    let icon_name = resolve_gtk_icon_name(&group.app_icon);
+                    let icon = Image::from_icon_name(Some(&icon_name), IconSize::Menu);
+                    icon.set_pixel_size(14);
+                    let title = Label::new(Some(&format!(
+                        "{} · {}",
+                        group.display_app_name,
+                        group.ids.len()
+                    )));
+                    title.set_halign(Align::Start);
+                    title.set_hexpand(true);
+                    title.style_context().add_class("kanso-micro-strong");
+                    title.style_context().add_class("kanso-notif-app-name");
+
+                    let collapse_btn = Button::new();
+                    collapse_btn.set_relief(ReliefStyle::None);
+                    collapse_btn.set_focus_on_click(false);
+                    collapse_btn
+                        .style_context()
+                        .add_class("kanso-notif-mini-btn");
+                    collapse_btn.set_tooltip_text(Some("Collapse group"));
+                    let up_icon = Image::from_icon_name(Some("pan-up-symbolic"), IconSize::Menu);
+                    up_icon.set_pixel_size(13);
+                    collapse_btn.set_image(Some(&up_icon));
+                    {
+                        let rc = state_rc.clone();
+                        let gk = group.group_key.clone();
+                        collapse_btn.connect_clicked(move |_| {
+                            rc.borrow_mut().store.toggle_group_expanded(&gk);
+                            rebuild_center_feed(&rc);
+                        });
+                    }
+
+                    let clear_grp_btn = Button::new();
+                    clear_grp_btn.set_relief(ReliefStyle::None);
+                    clear_grp_btn.set_focus_on_click(false);
+                    clear_grp_btn
+                        .style_context()
+                        .add_class("kanso-notif-mini-btn");
+                    clear_grp_btn.set_tooltip_text(Some("Archive all notifications from this app"));
+                    let x_icon =
+                        Image::from_icon_name(Some("window-close-symbolic"), IconSize::Menu);
+                    x_icon.set_pixel_size(13);
+                    clear_grp_btn.set_image(Some(&x_icon));
+                    {
+                        let rc = state_rc.clone();
+                        let gk = group.group_key.clone();
+                        clear_grp_btn.connect_clicked(move |_| {
+                            archive_group_cards(&rc, &gk);
+                        });
+                    }
+
+                    gh.pack_start(&icon, false, false, 0);
+                    gh.pack_start(&title, true, true, 0);
+                    gh.pack_end(&clear_grp_btn, false, false, 0);
+                    gh.pack_end(&collapse_btn, false, false, 0);
+                    group_box.pack_start(&gh, false, false, 0);
+
+                    for id in group.ids {
+                        if let Some(rec) = records_snapshot.get(&id) {
+                            let nav_idx = nav_items.len();
+                            nav_items.push(CenterNavItem::Single(id));
+                            let card = build_notification_card(
+                                state_rc,
+                                rec,
+                                CardSurface::ActiveCenter,
+                                None,
+                                selected_nav == Some(nav_idx),
+                            );
+                            group_box.pack_start(&card, false, false, 0);
+                        }
+                    }
+                    feed.pack_start(&group_box, false, false, 0);
+                }
+            }
+        }
+        CenterViewMode::Archive => {
+            let archived: Vec<NotificationRecord> = state_rc
+                .borrow()
+                .store
+                .archived_records_newest_first()
+                .into_iter()
+                .cloned()
+                .collect();
+
+            for rec in &archived {
                 let nav_idx = nav_items.len();
-                nav_items.push(CenterNavItem::Single(id));
+                nav_items.push(CenterNavItem::Archived(rec.id));
                 let card = build_notification_card(
                     state_rc,
                     rec,
-                    false,
+                    CardSurface::ArchiveCenter,
                     None,
                     selected_nav == Some(nav_idx),
                 );
                 feed.pack_start(&card, false, false, 0);
             }
-        } else if !group.expanded {
-            let latest_id = group.ids[0];
-            let more_count = group.ids.len() - 1;
-            if let Some(rec) = records_snapshot.get(&latest_id) {
-                let nav_idx = nav_items.len();
-                nav_items.push(CenterNavItem::CollapsedGroup {
-                    group_key: group.group_key.clone(),
-                });
-                let card = build_notification_card(
-                    state_rc,
-                    rec,
-                    false,
-                    Some((group.group_key.clone(), more_count)),
-                    selected_nav == Some(nav_idx),
-                );
-                feed.pack_start(&card, false, false, 0);
-            }
-        } else {
-            // Expanded group: compact header + individual cards
-            let group_box = GtkBox::new(Orientation::Vertical, 6);
-
-            let gh = GtkBox::new(Orientation::Horizontal, 6);
-            gh.style_context().add_class("kanso-notif-group-header");
-            let icon_name = resolve_gtk_icon_name(&group.app_icon);
-            let icon = Image::from_icon_name(Some(&icon_name), IconSize::Menu);
-            icon.set_pixel_size(14);
-            let title = Label::new(Some(&format!(
-                "{} · {}",
-                group.display_app_name,
-                group.ids.len()
-            )));
-            title.set_halign(Align::Start);
-            title.set_hexpand(true);
-            title.style_context().add_class("kanso-micro-strong");
-            title.style_context().add_class("kanso-notif-app-name");
-
-            let collapse_btn = Button::new();
-            collapse_btn.set_relief(ReliefStyle::None);
-            collapse_btn.set_focus_on_click(false);
-            collapse_btn
-                .style_context()
-                .add_class("kanso-notif-mini-btn");
-            collapse_btn.set_tooltip_text(Some("Collapse group"));
-            let up_icon = Image::from_icon_name(Some("pan-up-symbolic"), IconSize::Menu);
-            up_icon.set_pixel_size(13);
-            collapse_btn.set_image(Some(&up_icon));
-            {
-                let rc = state_rc.clone();
-                let gk = group.group_key.clone();
-                collapse_btn.connect_clicked(move |_| {
-                    rc.borrow_mut().store.toggle_group_expanded(&gk);
-                    rebuild_center_feed(&rc);
-                });
-            }
-
-            let clear_grp_btn = Button::new();
-            clear_grp_btn.set_relief(ReliefStyle::None);
-            clear_grp_btn.set_focus_on_click(false);
-            clear_grp_btn
-                .style_context()
-                .add_class("kanso-notif-mini-btn");
-            clear_grp_btn.set_tooltip_text(Some("Clear all notifications from this app"));
-            let x_icon = Image::from_icon_name(Some("window-close-symbolic"), IconSize::Menu);
-            x_icon.set_pixel_size(13);
-            clear_grp_btn.set_image(Some(&x_icon));
-            {
-                let rc = state_rc.clone();
-                let gk = group.group_key.clone();
-                clear_grp_btn.connect_clicked(move |_| {
-                    let closed = rc.borrow_mut().store.clear_group(&gk);
-                    rc.borrow().emit_closed_list(&closed);
-                    rebuild_center_feed(&rc);
-                    rc.borrow_mut().publish_state();
-                });
-            }
-
-            gh.pack_start(&icon, false, false, 0);
-            gh.pack_start(&title, true, true, 0);
-            gh.pack_end(&clear_grp_btn, false, false, 0);
-            gh.pack_end(&collapse_btn, false, false, 0);
-            group_box.pack_start(&gh, false, false, 0);
-
-            for id in group.ids {
-                if let Some(rec) = records_snapshot.get(&id) {
-                    let nav_idx = nav_items.len();
-                    nav_items.push(CenterNavItem::Single(id));
-                    let card = build_notification_card(
-                        state_rc,
-                        rec,
-                        false,
-                        None,
-                        selected_nav == Some(nav_idx),
-                    );
-                    group_box.pack_start(&card, false, false, 0);
-                }
-            }
-            feed.pack_start(&group_box, false, false, 0);
         }
     }
 
     feed.show_all();
 
-    {
+    let (is_visible, center_win) = {
         let mut s = state_rc.borrow_mut();
         s.nav_items = nav_items;
         if let Some(idx) = s.selected_nav {
@@ -1515,12 +1876,13 @@ fn rebuild_center_feed(state_rc: &Rc<RefCell<DaemonState>>) {
             }
         }
         s.sync_center_header_and_banners();
-        if s.store.is_center_visible() {
-            // Shrink/grow adaptive card cleanly to its new natural height
-            s.center_window.resize(center_width, 1);
-            s.apply_anchors(false);
-            s.update_backdrop_input_region(false);
-        }
+        (s.store.is_center_visible(), s.center_window.clone())
+    };
+    if is_visible {
+        center_win.resize(center_width, 1);
+        let mut s = state_rc.borrow_mut();
+        s.apply_anchors(false);
+        s.update_backdrop_input_region(false);
     }
 }
 
@@ -1538,27 +1900,27 @@ fn sync_toast_window(state_rc: &Rc<RefCell<DaemonState>>) {
     };
 
     if visible_ids.is_empty() {
-        let mut s = state_rc.borrow_mut();
-        s.toast_cards.clear();
-        for child in s.toast_stack_box.children() {
-            s.toast_stack_box.remove(&child);
-        }
-        s.toast_reply_focused_count = 0;
-        s.update_toast_keyboard_mode();
-        s.toast_window.hide();
-        s.toast_window.resize(toast_width, 1);
+        let toast_win = {
+            let mut s = state_rc.borrow_mut();
+            s.toast_cards.clear();
+            for child in s.toast_stack_box.children() {
+                s.toast_stack_box.remove(&child);
+            }
+            s.toast_reply_focused_count = 0;
+            s.update_toast_keyboard_mode();
+            s.toast_window.clone()
+        };
+        toast_win.hide();
+        toast_win.resize(toast_width, 1);
         return;
     }
 
-    // Snapshot records to render
     let records: Vec<NotificationRecord> = {
         let s = state_rc.borrow();
         let mut list: Vec<NotificationRecord> = visible_ids
             .iter()
             .filter_map(|id| s.store.get(*id).cloned())
             .collect();
-        // visible_ids is newest-first. When newest_at_bottom is true (Decision 3A),
-        // pack older toasts at the top and newest toast at the bottom nearest the taskbar.
         if newest_at_bottom {
             list.reverse();
         }
@@ -1605,13 +1967,12 @@ fn sync_toast_window(state_rc: &Rc<RefCell<DaemonState>>) {
 
     for rec in &records {
         let id = rec.id;
-        let card = build_notification_card(state_rc, rec, true, None, false);
+        let card = build_notification_card(state_rc, rec, CardSurface::Toast, None, false);
         let revealer = Revealer::new();
         revealer.set_transition_type(transition);
         revealer.set_transition_duration(180);
         revealer.add(&card);
 
-        // Animate freshly arrived newest toast; keep already-visible cards revealed immediately.
         let already_shown = state_rc.borrow().toast_cards.contains_key(&id);
         if !already_shown && Some(id) == newest_id {
             revealer.set_reveal_child(false);
@@ -1652,7 +2013,9 @@ fn sync_toast_window(state_rc: &Rc<RefCell<DaemonState>>) {
     let weak = Rc::downgrade(state_rc);
     glib::idle_add_local_once(move || {
         if let Some(rc) = weak.upgrade() {
-            rc.borrow().update_toast_input_region();
+            if let Ok(s) = rc.try_borrow() {
+                s.update_toast_input_region();
+            }
         }
     });
 }
@@ -1661,7 +2024,16 @@ fn handle_incoming_notification(
     state_rc: &Rc<RefCell<DaemonState>>,
     mut incoming: IncomingNotification,
 ) -> u32 {
-    let outcome = {
+    let raw_for_thumb = if !incoming.hints.transient {
+        match incoming.hints.image {
+            Some(NotificationImage::Raw(ref raw)) => Some(raw.clone()),
+            _ => None,
+        }
+    } else {
+        None
+    };
+
+    let (outcome, paths_clone, persist_thumbs) = {
         let mut s = state_rc.borrow_mut();
         if let Some(meta) = s
             .desktop_index
@@ -1674,12 +2046,30 @@ fn handle_incoming_notification(
                 incoming.resolved_app_icon = meta.icon.clone();
             }
         }
-        s.store.notify(incoming, now_epoch_ms())
+        let outcome = s.store.notify(incoming, now_epoch_ms());
+        (outcome, s.paths.clone(), s.config.persist_thumbnails)
     };
+
+    // Cache tiny 44x44 PNG avatar thumbnail on disk for persisted raw `image-data` notifications
+    if persist_thumbs {
+        if let Some(ref raw) = raw_for_thumb {
+            if let Some(thumb_path) = cache_raw_avatar_thumbnail(&paths_clone, outcome.id, raw) {
+                state_rc
+                    .borrow_mut()
+                    .store
+                    .set_thumbnail_path(outcome.id, thumb_path);
+            }
+        }
+    }
 
     if !outcome.closed_ids.is_empty() {
         state_rc.borrow().emit_closed_list(&outcome.closed_ids);
     }
+    if !outcome.evicted_ids.is_empty() {
+        remove_thumbnails_for_ids(&paths_clone, &outcome.evicted_ids);
+    }
+
+    schedule_persist_history(state_rc);
 
     if outcome.show_toast {
         schedule_toast_expiry(state_rc, outcome.id, outcome.timeout_ms);
@@ -1693,16 +2083,16 @@ fn handle_incoming_notification(
 }
 
 fn handle_close_notification_call(state_rc: &Rc<RefCell<DaemonState>>, id: u32) {
-    let closed = {
+    // App-initiated CloseNotification(id) withdraws directly without cluttering Session Archive.
+    let outcome = {
         let mut s = state_rc.borrow_mut();
         s.cancel_toast_timer(id);
         s.toast_timers.remove(&id);
         s.expanded_bodies.remove(&id);
-        s.store.delete_notification(id, CloseReason::ClosedByCall)
+        s.store.close_by_app_call(id)
     };
-    if let Some(c) = closed {
-        state_rc.borrow().emit_closed_list(&[c]);
-    }
+    state_rc.borrow().handle_removal_outcome(&outcome);
+    schedule_persist_history(state_rc);
     sync_toast_window(state_rc);
     if state_rc.borrow().store.is_center_visible() {
         rebuild_center_feed(state_rc);
@@ -1760,15 +2150,15 @@ fn handle_ipc_connection(state_rc: &Rc<RefCell<DaemonState>>, mut stream: UnixSt
             } else {
                 DaemonState::show_center(state_rc, output.as_deref());
             }
-            state_rc.borrow().status_response(false)
+            state_rc.borrow().status_response(false, false)
         }
         IpcRequest::Show { output } => {
             DaemonState::show_center(state_rc, output.as_deref());
-            state_rc.borrow().status_response(false)
+            state_rc.borrow().status_response(false, false)
         }
         IpcRequest::Hide => {
             state_rc.borrow_mut().hide_center();
-            state_rc.borrow().status_response(false)
+            state_rc.borrow().status_response(false, false)
         }
         IpcRequest::Dnd { mode } => {
             {
@@ -1784,26 +2174,71 @@ fn handle_ipc_connection(state_rc: &Rc<RefCell<DaemonState>>, mut stream: UnixSt
                 s.sync_center_header_and_banners();
                 s.publish_state();
             }
-            state_rc.borrow().status_response(false)
+            state_rc.borrow().status_response(false, false)
         }
-        IpcRequest::Clear { app } => {
-            let closed = {
+        IpcRequest::Clear { app, permanent } => {
+            let outcome = {
                 let mut s = state_rc.borrow_mut();
                 if let Some(ref name) = app {
-                    s.store.clear_group(name)
+                    let outcome = if permanent {
+                        s.store.clear_group_permanently(name)
+                    } else {
+                        s.store.archive_group(name, now_epoch_ms())
+                    };
+                    s.prune_stale_ui_state();
+                    outcome
                 } else {
                     s.clear_all_toast_timers();
                     s.expanded_bodies.clear();
-                    s.store.clear_all()
+                    if permanent {
+                        s.store.clear_all_permanently()
+                    } else {
+                        s.store.archive_all(now_epoch_ms())
+                    }
                 }
             };
-            state_rc.borrow().emit_closed_list(&closed);
+            state_rc.borrow().handle_removal_outcome(&outcome);
+            schedule_persist_history(state_rc);
             sync_toast_window(state_rc);
             if state_rc.borrow().store.is_center_visible() {
                 rebuild_center_feed(state_rc);
             }
             state_rc.borrow_mut().publish_state();
-            state_rc.borrow().status_response(false)
+            state_rc.borrow().status_response(false, false)
+        }
+        IpcRequest::ArchiveList => state_rc.borrow().status_response(true, true),
+        IpcRequest::ArchiveClear => {
+            let removed = state_rc.borrow_mut().store.clear_archive();
+            if !removed.is_empty() {
+                remove_thumbnails_for_ids(&state_rc.borrow().paths, &removed);
+            }
+            if state_rc.borrow().store.is_center_visible() {
+                rebuild_center_feed(state_rc);
+            }
+            state_rc.borrow_mut().publish_state();
+            state_rc.borrow().status_response(false, false)
+        }
+        IpcRequest::ArchiveRestore { id } => {
+            let restored = state_rc.borrow_mut().store.restore_from_archive(id);
+            if restored {
+                schedule_persist_history(state_rc);
+                if state_rc.borrow().store.is_center_visible() {
+                    rebuild_center_feed(state_rc);
+                }
+                state_rc.borrow_mut().publish_state();
+                state_rc.borrow().status_response(false, false)
+            } else {
+                IpcResponse {
+                    ok: false,
+                    state: state_rc.borrow().store.state_snapshot(),
+                    notifications: None,
+                    message: Some(format!("archived notification {id} not found")),
+                }
+            }
+        }
+        IpcRequest::Undo => {
+            undo_last_archive_action(state_rc);
+            state_rc.borrow().status_response(false, false)
         }
         IpcRequest::Inhibit { id, reason } => {
             {
@@ -1813,7 +2248,7 @@ fn handle_ipc_connection(state_rc: &Rc<RefCell<DaemonState>>, mut stream: UnixSt
                 s.sync_center_header_and_banners();
                 s.publish_state();
             }
-            state_rc.borrow().status_response(false)
+            state_rc.borrow().status_response(false, false)
         }
         IpcRequest::Uninhibit { id, all } => {
             {
@@ -1822,7 +2257,7 @@ fn handle_ipc_connection(state_rc: &Rc<RefCell<DaemonState>>, mut stream: UnixSt
                 s.sync_center_header_and_banners();
                 s.publish_state();
             }
-            state_rc.borrow().status_response(false)
+            state_rc.borrow().status_response(false, false)
         }
         IpcRequest::ClearInhibitors => {
             {
@@ -1831,14 +2266,14 @@ fn handle_ipc_connection(state_rc: &Rc<RefCell<DaemonState>>, mut stream: UnixSt
                 s.sync_center_header_and_banners();
                 s.publish_state();
             }
-            state_rc.borrow().status_response(false)
+            state_rc.borrow().status_response(false, false)
         }
         IpcRequest::Reload => {
-            {
+            let outcome = {
                 let mut s = state_rc.borrow_mut();
                 let new_cfg = NotificationsConfig::load(&s.paths);
                 s.config = new_cfg.clone();
-                s.store.update_config(new_cfg);
+                let outcome = s.store.update_config(new_cfg, now_epoch_ms());
                 s.desktop_index = DesktopAppIndex::load_default(&s.paths.home);
                 s.widget_hint = load_widget_anchor_hint(&s.paths);
                 s.update_center_max_height();
@@ -1846,17 +2281,21 @@ fn handle_ipc_connection(state_rc: &Rc<RefCell<DaemonState>>, mut stream: UnixSt
                 if s.store.is_center_visible() {
                     s.update_backdrop_input_region(true);
                 }
+                s.sync_center_header_and_banners();
                 s.publish_state();
-            }
+                outcome
+            };
+            state_rc.borrow().handle_removal_outcome(&outcome);
+            schedule_persist_history(state_rc);
             sync_toast_window(state_rc);
-            state_rc.borrow().status_response(false)
+            state_rc.borrow().status_response(false, false)
         }
-        IpcRequest::Status => state_rc.borrow().status_response(false),
-        IpcRequest::List => state_rc.borrow().status_response(true),
+        IpcRequest::Status => state_rc.borrow().status_response(false, false),
+        IpcRequest::List => state_rc.borrow().status_response(true, false),
         IpcRequest::Watch => unreachable!(),
         IpcRequest::Quit => {
             should_quit = true;
-            state_rc.borrow().status_response(false)
+            state_rc.borrow().status_response(false, false)
         }
     };
 
@@ -1866,6 +2305,7 @@ fn handle_ipc_connection(state_rc: &Rc<RefCell<DaemonState>>, mut stream: UnixSt
     }
 
     if should_quit {
+        state_rc.borrow_mut().flush_persist_history();
         gtk::main_quit();
     }
 }
@@ -1935,12 +2375,12 @@ fn attach_config_monitors(state: &Rc<RefCell<DaemonState>>) -> Vec<FileMonitor> 
                     Duration::from_millis(120),
                     move || {
                         if let Some(rc2) = weak2.upgrade() {
-                            {
+                            let outcome = {
                                 let mut s2 = rc2.borrow_mut();
                                 s2.reload_timer = None;
                                 let new_cfg = NotificationsConfig::load(&s2.paths);
                                 s2.config = new_cfg.clone();
-                                s2.store.update_config(new_cfg);
+                                let outcome = s2.store.update_config(new_cfg, now_epoch_ms());
                                 s2.widget_hint = load_widget_anchor_hint(&s2.paths);
                                 s2.update_center_max_height();
                                 s2.apply_anchors(true);
@@ -1949,7 +2389,10 @@ fn attach_config_monitors(state: &Rc<RefCell<DaemonState>>) -> Vec<FileMonitor> 
                                 }
                                 s2.sync_center_header_and_banners();
                                 s2.publish_state();
-                            }
+                                outcome
+                            };
+                            rc2.borrow().handle_removal_outcome(&outcome);
+                            schedule_persist_history(&rc2);
                             sync_toast_window(&rc2);
                         }
                     },
@@ -1972,6 +2415,19 @@ pub fn run_daemon(paths: KansoNotificationPaths, show_on_start: bool) -> Result<
         resolve_toast_anchor_geometry(&hints, config.toast_corner, config.toast_margin_px);
     let provider = create_provider(&paths, &anchor);
     let desktop_index = DesktopAppIndex::load_default(&paths.home);
+
+    // Hydrate persisted Active notifications (filtering 72h TTL & caps) and prune orphan thumbnails
+    let mut store = NotificationStore::new(config.clone());
+    if config.persist_history {
+        let loaded = load_persisted_history(&paths);
+        let pruned = store.hydrate_persisted(loaded, now_epoch_ms());
+        prune_orphaned_thumbnails(&paths, &store.all_live_ids());
+        if !pruned.is_empty() {
+            let _ = save_persisted_history(&paths, &store, now_epoch_ms());
+        }
+    } else {
+        prune_orphaned_thumbnails(&paths, &HashSet::new());
+    }
 
     // 1. Transparent click-outside backdrop window
     let backdrop = Window::new(WindowType::Toplevel);
@@ -2002,7 +2458,7 @@ pub fn run_daemon(paths: KansoNotificationPaths, show_on_start: bool) -> Result<
         layer_shell::set_anchor(&backdrop, Edge::Bottom, true);
     }
 
-    // 2. Notification Center window (Adaptive floating card — Decision 2A)
+    // 2. Notification Center window (Adaptive floating card)
     let center_window = Window::new(WindowType::Toplevel);
     center_window.set_title("Notifications");
     center_window.set_decorated(false);
@@ -2029,21 +2485,32 @@ pub fn run_daemon(paths: KansoNotificationPaths, show_on_start: bool) -> Result<
         layer_shell::set_keyboard_mode(&center_window, KeyboardMode::None);
     }
 
-    // Build Center frame & layout (NO MPRIS — Decision 4)
     let center_frame = GtkBox::new(Orientation::Vertical, 0);
     center_frame.set_size_request(config.center_width_px, -1);
     center_frame
         .style_context()
         .add_class("kanso-notif-center-frame");
 
-    // Sticky Single-Row Header
-    let header_bar = GtkBox::new(Orientation::Horizontal, 8);
+    // Sticky Single-Row Header (adapts cleanly between Active & Archive views)
+    let header_bar = GtkBox::new(Orientation::Horizontal, 6);
     header_bar.style_context().add_class("kanso-notif-header");
 
-    let title_lbl = Label::new(Some("Notifications"));
-    title_lbl.set_halign(Align::Start);
-    title_lbl.style_context().add_class("kanso-heading");
-    title_lbl.style_context().add_class("kanso-notif-title");
+    let center_back_btn = Button::new();
+    center_back_btn.set_focus_on_click(false);
+    center_back_btn
+        .style_context()
+        .add_class("kanso-notif-back-btn");
+    let back_icon = Image::from_icon_name(Some("go-previous-symbolic"), IconSize::Menu);
+    back_icon.set_pixel_size(14);
+    center_back_btn.set_image(Some(&back_icon));
+    center_back_btn.set_tooltip_text(Some("Back to Active Notifications (Esc)"));
+
+    let center_title_lbl = Label::new(Some("Notifications"));
+    center_title_lbl.set_halign(Align::Start);
+    center_title_lbl.style_context().add_class("kanso-heading");
+    center_title_lbl
+        .style_context()
+        .add_class("kanso-notif-title");
 
     let center_count_pill = Label::new(Some("0"));
     center_count_pill
@@ -2056,6 +2523,23 @@ pub fn run_daemon(paths: KansoNotificationPaths, show_on_start: bool) -> Result<
 
     let header_spacer = GtkBox::new(Orientation::Horizontal, 0);
     header_spacer.set_hexpand(true);
+
+    // Compact Session Archive switcher pill (`[ history-icon N ]`)
+    let center_archive_btn = Button::new();
+    center_archive_btn.set_focus_on_click(false);
+    center_archive_btn
+        .style_context()
+        .add_class("kanso-notif-archive-btn");
+    let archive_inner = GtkBox::new(Orientation::Horizontal, 4);
+    let archive_icon = Image::from_icon_name(Some("document-open-recent-symbolic"), IconSize::Menu);
+    archive_icon.set_pixel_size(14);
+    let center_archive_count_lbl = Label::new(Some("0"));
+    center_archive_count_lbl
+        .style_context()
+        .add_class("kanso-micro-strong");
+    archive_inner.pack_start(&archive_icon, false, false, 0);
+    archive_inner.pack_start(&center_archive_count_lbl, false, false, 0);
+    center_archive_btn.add(&archive_inner);
 
     let center_dnd_btn = Button::new();
     center_dnd_btn.set_focus_on_click(false);
@@ -2079,12 +2563,26 @@ pub fn run_daemon(paths: KansoNotificationPaths, show_on_start: bool) -> Result<
     center_clear_btn
         .style_context()
         .add_class("kanso-notif-clear-btn");
+    center_clear_btn.set_tooltip_text(Some("Move all active notifications to Session Archive"));
 
-    header_bar.pack_start(&title_lbl, false, false, 0);
+    let center_delete_all_btn = Button::with_label("Delete All");
+    center_delete_all_btn.set_focus_on_click(false);
+    center_delete_all_btn
+        .style_context()
+        .add_class("kanso-micro-strong");
+    center_delete_all_btn
+        .style_context()
+        .add_class("kanso-notif-delete-all-btn");
+    center_delete_all_btn.set_tooltip_text(Some("Permanently delete all archived notifications"));
+
+    header_bar.pack_start(&center_back_btn, false, false, 0);
+    header_bar.pack_start(&center_title_lbl, false, false, 0);
     header_bar.pack_start(&center_count_pill, false, false, 0);
     header_bar.pack_start(&header_spacer, true, true, 0);
+    header_bar.pack_end(&center_delete_all_btn, false, false, 0);
     header_bar.pack_end(&center_clear_btn, false, false, 0);
     header_bar.pack_end(&center_dnd_btn, false, false, 0);
+    header_bar.pack_end(&center_archive_btn, false, false, 0);
 
     let header_sep = Separator::new(Orientation::Horizontal);
     header_sep.style_context().add_class("kanso-notif-divider");
@@ -2120,6 +2618,20 @@ pub fn run_daemon(paths: KansoNotificationPaths, show_on_start: bool) -> Result<
     inhibit_banner.pack_start(&inhibit_label, true, true, 0);
     inhibit_banner.pack_end(&inhibit_resume_btn, false, false, 0);
 
+    // Subtle Session Archive micro-banner (shown only in Archive view)
+    let archive_banner = GtkBox::new(Orientation::Horizontal, 6);
+    archive_banner
+        .style_context()
+        .add_class("kanso-notif-archive-banner");
+    let archive_banner_lbl = Label::new(Some("Dismissed this session · cleared on log out"));
+    archive_banner_lbl.set_halign(Align::Start);
+    archive_banner_lbl.set_xalign(0.0);
+    archive_banner_lbl.style_context().add_class("kanso-micro");
+    archive_banner_lbl
+        .style_context()
+        .add_class("kanso-notif-archive-banner-label");
+    archive_banner.pack_start(&archive_banner_lbl, true, true, 0);
+
     // Scrollable Feed (Adaptive height via propagate_natural_height)
     let center_scroll = ScrolledWindow::new(gtk::Adjustment::NONE, gtk::Adjustment::NONE);
     center_scroll.set_policy(PolicyType::Never, PolicyType::Automatic);
@@ -2134,7 +2646,7 @@ pub fn run_daemon(paths: KansoNotificationPaths, show_on_start: bool) -> Result<
     center_feed.style_context().add_class("kanso-notif-feed");
     center_scroll.add(&center_feed);
 
-    // Calm Empty State
+    // Calm Empty State (with subtle Session Archive link when Active is empty)
     let center_empty_box = GtkBox::new(Orientation::Vertical, 6);
     center_empty_box.set_halign(Align::Center);
     center_empty_box.set_valign(Align::Center);
@@ -2170,20 +2682,32 @@ pub fn run_daemon(paths: KansoNotificationPaths, show_on_start: bool) -> Result<
     center_empty_dnd_btn
         .style_context()
         .add_class("kanso-notif-dnd-btn");
+    let center_empty_archive_link = Button::with_label("View dismissed from this session");
+    center_empty_archive_link.set_relief(ReliefStyle::None);
+    center_empty_archive_link.set_focus_on_click(false);
+    center_empty_archive_link.set_halign(Align::Center);
+    center_empty_archive_link
+        .style_context()
+        .add_class("kanso-micro-strong");
+    center_empty_archive_link
+        .style_context()
+        .add_class("kanso-notif-empty-link");
 
     center_empty_box.pack_start(&center_empty_icon, false, false, 0);
     center_empty_box.pack_start(&center_empty_title, false, false, 2);
     center_empty_box.pack_start(&center_empty_sub, false, false, 0);
     center_empty_box.pack_start(&center_empty_dnd_btn, false, false, 6);
+    center_empty_box.pack_start(&center_empty_archive_link, false, false, 4);
 
     center_frame.pack_start(&header_bar, false, false, 0);
     center_frame.pack_start(&header_sep, false, false, 0);
     center_frame.pack_start(&inhibit_banner, false, false, 0);
+    center_frame.pack_start(&archive_banner, false, false, 0);
     center_frame.pack_start(&center_scroll, true, true, 0);
     center_frame.pack_start(&center_empty_box, true, true, 0);
     center_window.add(&center_frame);
 
-    // 3. Floating Toast Stack Window (`Layer::Overlay`, Decision 3A BottomRight default)
+    // 3. Floating Toast Stack Window (`Layer::Overlay`)
     let toast_window = Window::new(WindowType::Toplevel);
     toast_window.set_title("Kanso Notifications Toasts");
     toast_window.set_decorated(false);
@@ -2216,7 +2740,6 @@ pub fn run_daemon(paths: KansoNotificationPaths, show_on_start: bool) -> Result<
         .add_class("kanso-notif-toast-stack");
     toast_window.add(&toast_stack_box);
 
-    let store = NotificationStore::new(config.clone());
     let state = Rc::new(RefCell::new(DaemonState {
         paths: paths.clone(),
         config,
@@ -2233,12 +2756,19 @@ pub fn run_daemon(paths: KansoNotificationPaths, show_on_start: bool) -> Result<
         backdrop: backdrop.clone(),
         center_window: center_window.clone(),
         toast_window: toast_window.clone(),
+        view_mode: CenterViewMode::Active,
+        center_back_btn: center_back_btn.clone(),
+        center_title_lbl,
         center_count_pill,
+        center_archive_btn: center_archive_btn.clone(),
+        center_archive_count_lbl,
         center_dnd_btn: center_dnd_btn.clone(),
         center_clear_btn: center_clear_btn.clone(),
+        center_delete_all_btn: center_delete_all_btn.clone(),
         inhibit_banner,
         inhibit_label,
         inhibit_resume_btn: inhibit_resume_btn.clone(),
+        archive_banner,
         center_scroll,
         center_feed,
         center_empty_box,
@@ -2246,6 +2776,7 @@ pub fn run_daemon(paths: KansoNotificationPaths, show_on_start: bool) -> Result<
         center_empty_title,
         center_empty_sub,
         center_empty_dnd_btn: center_empty_dnd_btn.clone(),
+        center_empty_archive_link: center_empty_archive_link.clone(),
         expanded_bodies: HashSet::new(),
         nav_items: Vec::new(),
         selected_nav: None,
@@ -2255,12 +2786,46 @@ pub fn run_daemon(paths: KansoNotificationPaths, show_on_start: bool) -> Result<
         toast_reply_focused_count: 0,
         watchers: Vec::new(),
         last_published_state: None,
+        persist_timer: None,
         reload_timer: None,
         _monitors: Vec::new(),
         _wayfire_src: None,
     }));
 
-    // Wire Center header & banner buttons
+    // Wire Center header & navigation buttons
+    {
+        let rc = state.clone();
+        center_archive_btn.connect_clicked(move |_| {
+            {
+                let mut s = rc.borrow_mut();
+                s.view_mode = CenterViewMode::Archive;
+                s.selected_nav = None;
+            }
+            rebuild_center_feed(&rc);
+        });
+    }
+    {
+        let rc = state.clone();
+        center_empty_archive_link.connect_clicked(move |_| {
+            {
+                let mut s = rc.borrow_mut();
+                s.view_mode = CenterViewMode::Archive;
+                s.selected_nav = None;
+            }
+            rebuild_center_feed(&rc);
+        });
+    }
+    {
+        let rc = state.clone();
+        center_back_btn.connect_clicked(move |_| {
+            {
+                let mut s = rc.borrow_mut();
+                s.view_mode = CenterViewMode::Active;
+                s.selected_nav = None;
+            }
+            rebuild_center_feed(&rc);
+        });
+    }
     {
         let rc = state.clone();
         center_dnd_btn.connect_clicked(move |_| {
@@ -2282,13 +2847,25 @@ pub fn run_daemon(paths: KansoNotificationPaths, show_on_start: bool) -> Result<
     {
         let rc = state.clone();
         center_clear_btn.connect_clicked(move |_| {
-            let closed = {
+            let outcome = {
                 let mut s = rc.borrow_mut();
                 s.clear_all_toast_timers();
                 s.expanded_bodies.clear();
-                s.store.clear_all()
+                s.store.archive_all(now_epoch_ms())
             };
-            rc.borrow().emit_closed_list(&closed);
+            rc.borrow().handle_removal_outcome(&outcome);
+            schedule_persist_history(&rc);
+            rebuild_center_feed(&rc);
+            rc.borrow_mut().publish_state();
+        });
+    }
+    {
+        let rc = state.clone();
+        center_delete_all_btn.connect_clicked(move |_| {
+            let removed = rc.borrow_mut().store.clear_archive();
+            if !removed.is_empty() {
+                remove_thumbnails_for_ids(&rc.borrow().paths, &removed);
+            }
             rebuild_center_feed(&rc);
             rc.borrow_mut().publish_state();
         });
@@ -2303,7 +2880,7 @@ pub fn run_daemon(paths: KansoNotificationPaths, show_on_start: bool) -> Result<
         });
     }
 
-    // Wire click-outside backdrop dismissal
+    // Click-outside backdrop dismissal & re-entrancy-safe size-allocate hooks
     {
         let rc = state.clone();
         backdrop.connect_button_press_event(move |_, _| {
@@ -2341,14 +2918,13 @@ pub fn run_daemon(paths: KansoNotificationPaths, show_on_start: bool) -> Result<
         });
     }
 
-    // Center keyboard navigation
+    // Center keyboard navigation (Active & Archive + Ctrl+Z Undo + Tab/A view switch)
     {
         let rc = state.clone();
         center_window.connect_key_press_event(move |win, ev| {
             use gtk::gdk::keys::constants as keys;
             use gtk::gdk::ModifierType;
 
-            // If an inline-reply Entry has keyboard focus, let it receive keys normally.
             let focus_is_entry = win.focused_widget().is_some_and(|w| w.is::<Entry>());
             if focus_is_entry {
                 return glib::Propagation::Proceed;
@@ -2357,8 +2933,37 @@ pub fn run_daemon(paths: KansoNotificationPaths, show_on_start: bool) -> Result<
             let key = ev.keyval();
             let mods = ev.state();
             if key == keys::Escape {
-                rc.borrow_mut().hide_center();
+                let in_archive = rc.borrow().view_mode == CenterViewMode::Archive;
+                if in_archive {
+                    {
+                        let mut s = rc.borrow_mut();
+                        s.view_mode = CenterViewMode::Active;
+                        s.selected_nav = None;
+                    }
+                    rebuild_center_feed(&rc);
+                } else {
+                    rc.borrow_mut().hide_center();
+                }
                 return glib::Propagation::Stop;
+            }
+            if (key == keys::z || key == keys::Z) && mods.contains(ModifierType::CONTROL_MASK) {
+                undo_last_archive_action(&rc);
+                return glib::Propagation::Stop;
+            }
+            if (key == keys::Tab || key == keys::a) && !mods.contains(ModifierType::CONTROL_MASK) {
+                let archive_enabled = rc.borrow().config.archive_enabled;
+                if archive_enabled {
+                    {
+                        let mut s = rc.borrow_mut();
+                        s.view_mode = match s.view_mode {
+                            CenterViewMode::Active => CenterViewMode::Archive,
+                            CenterViewMode::Archive => CenterViewMode::Active,
+                        };
+                        s.selected_nav = None;
+                    }
+                    rebuild_center_feed(&rc);
+                    return glib::Propagation::Stop;
+                }
             }
             if key == keys::Down || key == keys::j {
                 {
@@ -2397,18 +3002,25 @@ pub fn run_daemon(paths: KansoNotificationPaths, show_on_start: bool) -> Result<
                 if let Some(item) = item {
                     match item {
                         CenterNavItem::Single(id) => {
-                            let has_def = rc
-                                .borrow()
-                                .store
-                                .get(id)
-                                .is_some_and(|r| r.has_default_action);
+                            let (has_def, is_restored) =
+                                rc.borrow().store.get(id).map_or((false, false), |r| {
+                                    (
+                                        r.has_default_action && !r.restored_from_disk,
+                                        r.restored_from_disk,
+                                    )
+                                });
                             if has_def {
                                 invoke_notification_action(&rc, id, DEFAULT_ACTION_KEY, false);
+                            } else if is_restored {
+                                activate_restored_notification_app(&rc, id);
                             }
                         }
                         CenterNavItem::CollapsedGroup { group_key } => {
                             rc.borrow_mut().store.toggle_group_expanded(&group_key);
                             rebuild_center_feed(&rc);
+                        }
+                        CenterNavItem::Archived(id) => {
+                            restore_archived_card(&rc, id);
                         }
                     }
                     return glib::Propagation::Stop;
@@ -2421,13 +3033,11 @@ pub fn run_daemon(paths: KansoNotificationPaths, show_on_start: bool) -> Result<
                 };
                 if let Some(item) = item {
                     match item {
-                        CenterNavItem::Single(id) => delete_notification_card(&rc, id),
+                        CenterNavItem::Single(id) => archive_notification_card(&rc, id),
                         CenterNavItem::CollapsedGroup { group_key } => {
-                            let closed = rc.borrow_mut().store.clear_group(&group_key);
-                            rc.borrow().emit_closed_list(&closed);
-                            rebuild_center_feed(&rc);
-                            rc.borrow_mut().publish_state();
+                            archive_group_cards(&rc, &group_key);
                         }
+                        CenterNavItem::Archived(id) => delete_archived_card(&rc, id),
                     }
                     return glib::Propagation::Stop;
                 }
@@ -2442,13 +3052,22 @@ pub fn run_daemon(paths: KansoNotificationPaths, show_on_start: bool) -> Result<
             if (key == keys::C || key == keys::c)
                 && mods.contains(ModifierType::CONTROL_MASK | ModifierType::SHIFT_MASK)
             {
-                let closed = {
-                    let mut s = rc.borrow_mut();
-                    s.clear_all_toast_timers();
-                    s.expanded_bodies.clear();
-                    s.store.clear_all()
-                };
-                rc.borrow().emit_closed_list(&closed);
+                let in_archive = rc.borrow().view_mode == CenterViewMode::Archive;
+                if in_archive {
+                    let removed = rc.borrow_mut().store.clear_archive();
+                    if !removed.is_empty() {
+                        remove_thumbnails_for_ids(&rc.borrow().paths, &removed);
+                    }
+                } else {
+                    let outcome = {
+                        let mut s = rc.borrow_mut();
+                        s.clear_all_toast_timers();
+                        s.expanded_bodies.clear();
+                        s.store.archive_all(now_epoch_ms())
+                    };
+                    rc.borrow().handle_removal_outcome(&outcome);
+                    schedule_persist_history(&rc);
+                }
                 rebuild_center_feed(&rc);
                 rc.borrow_mut().publish_state();
                 return glib::Propagation::Stop;
@@ -2458,7 +3077,7 @@ pub fn run_daemon(paths: KansoNotificationPaths, show_on_start: bool) -> Result<
         });
     }
 
-    // Start D-Bus org.freedesktop.Notifications server on the GLib main loop
+    // Start D-Bus org.freedesktop.Notifications server
     let bus = {
         let rc_notify = state.clone();
         let rc_close = state.clone();
@@ -2469,7 +3088,7 @@ pub fn run_daemon(paths: KansoNotificationPaths, show_on_start: bool) -> Result<
     };
     state.borrow_mut().bus = Some(bus);
 
-    // Start event-driven Wayfire IPC monitor (Fullscreen Auto-DND + focused monitor)
+    // Start event-driven Wayfire IPC monitor
     let wf_src = {
         let weak = Rc::downgrade(&state);
         start_wayfire_monitor(move |wf_state| {
@@ -2486,7 +3105,7 @@ pub fn run_daemon(paths: KansoNotificationPaths, show_on_start: bool) -> Result<
     };
     state.borrow_mut()._wayfire_src = wf_src;
 
-    // Bind Unix IPC socket and attach GLib non-blocking FD watch
+    // Bind Unix IPC socket
     let listener = bind_ipc_socket(&paths)?;
     let listener_fd = listener.as_raw_fd();
     let ipc_rc = state.clone();
@@ -2501,10 +3120,9 @@ pub fn run_daemon(paths: KansoNotificationPaths, show_on_start: bool) -> Result<
     let monitors = attach_config_monitors(&state);
     state.borrow_mut()._monitors = monitors;
 
-    // Publish initial clean state immediately for sfwbar
+    // Publish initial hydrated state immediately for sfwbar (so unread restored items show bell dot!)
     state.borrow_mut().publish_state();
 
-    // Prevent GTK from leaving stale socket on clean exit
     let sock_cleanup = paths.socket_path();
 
     if show_on_start {
@@ -2514,12 +3132,13 @@ pub fn run_daemon(paths: KansoNotificationPaths, show_on_start: bool) -> Result<
         });
     }
 
-    // Handle SIGTERM / SIGINT cleanly so socket is removed on exit
     let shutdown_flag = Rc::new(Cell::new(false));
     let _sigterm = glib::unix_signal_add_local(libc::SIGTERM, {
         let flag = shutdown_flag.clone();
+        let rc = state.clone();
         move || {
             if !flag.replace(true) {
+                rc.borrow_mut().flush_persist_history();
                 gtk::main_quit();
             }
             glib::ControlFlow::Break
@@ -2527,8 +3146,10 @@ pub fn run_daemon(paths: KansoNotificationPaths, show_on_start: bool) -> Result<
     });
     let _sigint = glib::unix_signal_add_local(libc::SIGINT, {
         let flag = shutdown_flag.clone();
+        let rc = state.clone();
         move || {
             if !flag.replace(true) {
+                rc.borrow_mut().flush_persist_history();
                 gtk::main_quit();
             }
             glib::ControlFlow::Break
@@ -2537,6 +3158,8 @@ pub fn run_daemon(paths: KansoNotificationPaths, show_on_start: bool) -> Result<
 
     gtk::main();
 
+    // Final synchronous flush of Active history on exit (Session Archive is dropped cleanly!)
+    state.borrow_mut().flush_persist_history();
     let _ = fs::remove_file(sock_cleanup);
     Ok(())
 }

@@ -102,6 +102,10 @@ pub struct NotificationSummaryDto {
     pub unread: bool,
     pub toast_visible: bool,
     pub in_center: bool,
+    #[serde(default)]
+    pub archived: bool,
+    #[serde(default)]
+    pub restored: bool,
     pub created_epoch_ms: u64,
     pub has_inline_reply: bool,
     pub progress: Option<i32>,
@@ -125,31 +129,48 @@ pub struct NotificationRecord {
     pub effective_timeout_ms: u32,
     pub created_epoch_ms: u64,
     pub updated_epoch_ms: u64,
+    pub archived_epoch_ms: Option<u64>,
     pub toast_visible: bool,
     pub in_center: bool,
     pub unread: bool,
+    /// True when hydrated from disk across relogin OR restored after D-Bus close
+    /// (live D-Bus actions/inline-reply are no longer bound to a live sender).
+    pub restored_from_disk: bool,
+    /// Optional cached 44x44 PNG thumbnail path on disk for raw `image-data` avatars.
+    pub thumbnail_path: Option<String>,
     pub group_key: String,
 }
 
 impl NotificationRecord {
-    pub fn to_summary_dto(&self) -> NotificationSummaryDto {
+    pub fn to_summary_dto(&self, archived: bool) -> NotificationSummaryDto {
         NotificationSummaryDto {
             id: self.id,
             app_name: self.display_app_name.clone(),
             summary: self.summary.clone(),
             body: self.body_plain.clone(),
             urgency: self.hints.urgency,
-            unread: self.unread,
-            toast_visible: self.toast_visible,
-            in_center: self.in_center,
+            unread: self.unread && !archived,
+            toast_visible: self.toast_visible && !archived,
+            in_center: self.in_center && !archived,
+            archived,
+            restored: self.restored_from_disk,
             created_epoch_ms: self.created_epoch_ms,
-            has_inline_reply: self.inline_reply_label.is_some(),
+            has_inline_reply: !archived
+                && !self.restored_from_disk
+                && self.inline_reply_label.is_some(),
             progress: self.hints.value,
-            action_count: self.actions.len(),
+            action_count: if archived || self.restored_from_disk {
+                0
+            } else {
+                self.actions.len()
+            },
         }
     }
 
     pub fn visible_actions(&self) -> Vec<&NotificationAction> {
+        if self.restored_from_disk || self.archived_epoch_ms.is_some() {
+            return Vec::new();
+        }
         self.actions
             .iter()
             .filter(|a| a.key != DEFAULT_ACTION_KEY && a.key != INLINE_REPLY_ACTION_KEY)
@@ -179,6 +200,8 @@ pub struct StateSnapshot {
     pub visible: bool,
     pub unread_count: usize,
     pub total_count: usize,
+    #[serde(default)]
+    pub archive_count: usize,
     pub dnd: bool,
     pub inhibited: bool,
     pub effective_dnd: bool,
@@ -195,16 +218,28 @@ pub struct NotifyOutcome {
     pub show_toast: bool,
     pub timeout_ms: u32,
     pub closed_ids: Vec<(u32, CloseReason)>,
+    pub evicted_ids: Vec<u32>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RemovalOutcome {
+    pub closed_dbus: Vec<(u32, CloseReason)>,
+    pub permanently_removed: Vec<u32>,
 }
 
 #[derive(Debug, Clone)]
 pub struct NotificationStore {
     next_id: u32,
     records: HashMap<u32, NotificationRecord>,
-    /// Ordered newest-first for center display.
+    /// Active Center/toast records ordered newest-first.
     order_newest_first: Vec<u32>,
-    /// Currently active toast IDs, ordered newest-first.
+    /// Currently visible floating toast IDs ordered newest-first.
     toast_queue: Vec<u32>,
+    /// Session-scoped Archive (strictly in-memory; never persisted to disk).
+    archive_records: HashMap<u32, NotificationRecord>,
+    archive_order_newest_first: Vec<u32>,
+    /// Stack of recent user archive batches (`[id]` or Clear Group / Clear All IDs) for Ctrl+Z undo.
+    undo_stack: Vec<Vec<u32>>,
     expanded_groups: HashSet<String>,
     center_visible: bool,
     dnd: bool,
@@ -220,6 +255,9 @@ impl NotificationStore {
             records: HashMap::new(),
             order_newest_first: Vec::new(),
             toast_queue: Vec::new(),
+            archive_records: HashMap::new(),
+            archive_order_newest_first: Vec::new(),
+            undo_stack: Vec::new(),
             expanded_groups: HashSet::new(),
             center_visible: false,
             dnd: false,
@@ -233,21 +271,102 @@ impl NotificationStore {
         &self.config
     }
 
-    pub fn update_config(&mut self, config: NotificationsConfig) {
+    pub fn update_config(
+        &mut self,
+        config: NotificationsConfig,
+        now_epoch_ms: u64,
+    ) -> RemovalOutcome {
         self.config = config.sanitized();
-        self.enforce_history_limit();
+        let mut out = self.prune_expired(now_epoch_ms);
+        let lim = self.enforce_history_limits(now_epoch_ms);
+        out.closed_dbus.extend(lim.closed_dbus);
+        out.permanently_removed.extend(lim.permanently_removed);
+        out.permanently_removed.extend(self.enforce_archive_limit());
+        out
+    }
+
+    /// Hydrates persisted Active Center notifications from disk on daemon startup.
+    /// Applies TTL expiration and per-app / global caps, ensures `next_id` never collides,
+    /// never shows floating toasts, and strips stale D-Bus actions/inline-reply.
+    /// Returns IDs of pruned/expired records (for thumbnail cleanup).
+    pub fn hydrate_persisted(
+        &mut self,
+        persisted: Vec<NotificationRecord>,
+        now_epoch_ms: u64,
+    ) -> Vec<u32> {
+        let mut pruned_ids = Vec::new();
+        let retention_ms = self.config.retention_ms();
+        let mut max_seen_id = 0u32;
+
+        // Sort newest-first so cap checks keep the most recent entries per app.
+        let mut sorted = persisted;
+        sorted.sort_by_key(|a| std::cmp::Reverse(a.updated_epoch_ms));
+
+        let mut per_app_counts: HashMap<String, usize> = HashMap::new();
+
+        for mut rec in sorted {
+            if rec.id == 0 {
+                continue;
+            }
+            max_seen_id = max_seen_id.max(rec.id);
+
+            // Enforce TTL on startup
+            if let Some(ttl) = retention_ms {
+                if now_epoch_ms.saturating_sub(rec.created_epoch_ms) >= ttl {
+                    pruned_ids.push(rec.id);
+                    continue;
+                }
+            }
+
+            // Enforce per-app & global active caps
+            let app_count = per_app_counts.entry(rec.group_key.clone()).or_insert(0);
+            if *app_count >= self.config.max_per_app_history
+                || self.order_newest_first.len() >= self.config.max_total_history
+            {
+                pruned_ids.push(rec.id);
+                continue;
+            }
+            *app_count += 1;
+
+            rec.toast_visible = false;
+            rec.in_center = true;
+            rec.restored_from_disk = true;
+            rec.archived_epoch_ms = None;
+            rec.actions.clear();
+            rec.has_default_action = false;
+            rec.inline_reply_label = None;
+            rec.hints.transient = false;
+
+            let id = rec.id;
+            self.records.insert(id, rec);
+            self.order_newest_first.push(id);
+        }
+
+        if max_seen_id >= self.next_id {
+            self.next_id = max_seen_id.saturating_add(1).max(1);
+        }
+
+        pruned_ids
     }
 
     pub fn is_center_visible(&self) -> bool {
         self.center_visible
     }
 
-    pub fn set_center_visible(&mut self, visible: bool) {
+    pub fn set_center_visible(&mut self, visible: bool, now_epoch_ms: u64) -> RemovalOutcome {
         self.center_visible = visible;
+        let mut out = RemovalOutcome::default();
         if visible {
-            // Opening Notification Center hides floating toasts and marks center items read.
-            for id in self.toast_queue.drain(..) {
-                if let Some(rec) = self.records.get_mut(&id) {
+            // Opening Notification Center hides floating toasts and marks Active items read.
+            let drained = std::mem::take(&mut self.toast_queue);
+            for id in drained {
+                let is_transient = self.records.get(&id).is_some_and(|r| r.hints.transient);
+                if is_transient {
+                    let arch =
+                        self.archive_notification(id, CloseReason::Expired, now_epoch_ms, false);
+                    out.closed_dbus.extend(arch.closed_dbus);
+                    out.permanently_removed.extend(arch.permanently_removed);
+                } else if let Some(rec) = self.records.get_mut(&id) {
                     rec.toast_visible = false;
                 }
             }
@@ -256,8 +375,12 @@ impl NotificationStore {
                     rec.unread = false;
                 }
             }
+            let exp = self.prune_expired(now_epoch_ms);
+            out.closed_dbus.extend(exp.closed_dbus);
+            out.permanently_removed.extend(exp.permanently_removed);
             self.prune_orphans();
         }
+        out
     }
 
     pub fn is_dnd(&self) -> bool {
@@ -358,11 +481,60 @@ impl NotificationStore {
         self.records.get(&id)
     }
 
+    pub fn get_mut(&mut self, id: u32) -> Option<&mut NotificationRecord> {
+        self.records.get_mut(&id)
+    }
+
+    pub fn get_archived(&self, id: u32) -> Option<&NotificationRecord> {
+        self.archive_records.get(&id)
+    }
+
+    pub fn set_thumbnail_path(&mut self, id: u32, path: String) {
+        if let Some(rec) = self.records.get_mut(&id) {
+            rec.thumbnail_path = Some(path.clone());
+        }
+        if let Some(rec) = self.archive_records.get_mut(&id) {
+            rec.thumbnail_path = Some(path);
+        }
+    }
+
+    pub fn all_live_ids(&self) -> HashSet<u32> {
+        let mut set: HashSet<u32> = self.records.keys().copied().collect();
+        set.extend(self.archive_records.keys().copied());
+        set
+    }
+
     pub fn all_records_newest_first(&self) -> Vec<&NotificationRecord> {
         self.order_newest_first
             .iter()
             .filter_map(|id| self.records.get(id))
             .collect()
+    }
+
+    pub fn active_records_for_persistence(&self) -> Vec<&NotificationRecord> {
+        self.order_newest_first
+            .iter()
+            .filter_map(|id| self.records.get(id))
+            .filter(|r| r.in_center && !r.hints.transient)
+            .collect()
+    }
+
+    pub fn archived_records_newest_first(&self) -> Vec<&NotificationRecord> {
+        self.archive_order_newest_first
+            .iter()
+            .filter_map(|id| self.archive_records.get(id))
+            .collect()
+    }
+
+    pub fn archive_len(&self) -> usize {
+        self.archive_records.len()
+    }
+
+    pub fn can_undo(&self) -> bool {
+        self.undo_stack
+            .iter()
+            .rev()
+            .any(|batch| batch.iter().any(|id| self.archive_records.contains_key(id)))
     }
 
     pub fn visible_toast_ids(&self) -> Vec<u32> {
@@ -384,12 +556,52 @@ impl NotificationStore {
         total.saturating_sub(self.config.max_visible_toasts)
     }
 
+    pub fn prune_expired(&mut self, now_epoch_ms: u64) -> RemovalOutcome {
+        let mut out = RemovalOutcome::default();
+        let Some(ttl) = self.config.retention_ms() else {
+            return out;
+        };
+
+        let expired_ids: Vec<u32> = self
+            .order_newest_first
+            .iter()
+            .copied()
+            .filter(|id| {
+                self.records.get(id).is_some_and(|r| {
+                    !r.toast_visible
+                        && r.in_center
+                        && now_epoch_ms.saturating_sub(r.created_epoch_ms) >= ttl
+                })
+            })
+            .collect();
+
+        for id in expired_ids {
+            self.toast_queue.retain(|&x| x != id);
+            self.order_newest_first.retain(|&x| x != id);
+            if let Some(rec) = self.records.remove(&id) {
+                if !rec.restored_from_disk {
+                    out.closed_dbus.push((id, CloseReason::Expired));
+                }
+                out.permanently_removed.push(id);
+            }
+        }
+        out
+    }
+
     pub fn notify(&mut self, incoming: IncomingNotification, now_epoch_ms: u64) -> NotifyOutcome {
-        let mut closed_ids = Vec::new();
+        let expired = self.prune_expired(now_epoch_ms);
+        let mut closed_ids = expired.closed_dbus;
+        let mut evicted_ids = expired.permanently_removed;
+
         let target_id = self.resolve_target_id(&incoming);
         let replaced_existing = self.records.contains_key(&target_id);
 
         let existing_created = self.records.get(&target_id).map(|r| r.created_epoch_ms);
+        let existing_thumb = self
+            .records
+            .get(&target_id)
+            .and_then(|r| r.thumbnail_path.clone());
+
         let display_app_name = incoming
             .resolved_app_name
             .clone()
@@ -460,18 +672,28 @@ impl NotificationStore {
             effective_timeout_ms,
             created_epoch_ms: existing_created.unwrap_or(now_epoch_ms),
             updated_epoch_ms: now_epoch_ms,
+            archived_epoch_ms: None,
             toast_visible: show_toast,
             in_center,
             unread,
+            restored_from_disk: false,
+            thumbnail_path: existing_thumb,
             group_key,
         };
 
-        // If transient and suppressed (neither toast nor center), don't store it and report expired.
+        // Transient arriving while suppressed (DND / inhibited / Center open):
+        // move straight into Session Archive so it's inspectable this session without entering Active Center.
         if !record.toast_visible && !record.in_center {
             if replaced_existing {
                 self.records.remove(&target_id);
                 self.order_newest_first.retain(|&id| id != target_id);
                 self.toast_queue.retain(|&id| id != target_id);
+            }
+            if self.config.archive_enabled {
+                let ev = self.push_into_archive(record, now_epoch_ms);
+                evicted_ids.extend(ev);
+            } else {
+                evicted_ids.push(target_id);
             }
             closed_ids.push((target_id, CloseReason::Expired));
             return NotifyOutcome {
@@ -480,8 +702,13 @@ impl NotificationStore {
                 show_toast: false,
                 timeout_ms: 0,
                 closed_ids,
+                evicted_ids,
             };
         }
+
+        // If the same ID was somehow in archive, remove old archive copy before re-inserting active.
+        self.archive_records.remove(&target_id);
+        self.archive_order_newest_first.retain(|&x| x != target_id);
 
         self.records.insert(target_id, record);
         self.order_newest_first.retain(|&id| id != target_id);
@@ -495,7 +722,9 @@ impl NotificationStore {
             self.toast_queue.retain(|&id| id != target_id);
         }
 
-        closed_ids.extend(self.enforce_history_limit());
+        let lim = self.enforce_history_limits(now_epoch_ms);
+        closed_ids.extend(lim.closed_dbus);
+        evicted_ids.extend(lim.permanently_removed);
 
         NotifyOutcome {
             id: target_id,
@@ -503,6 +732,7 @@ impl NotificationStore {
             show_toast,
             timeout_ms: effective_timeout_ms,
             closed_ids,
+            evicted_ids,
         }
     }
 
@@ -549,41 +779,95 @@ impl NotificationStore {
         }
     }
 
-    /// Decision 1A: Dismisses a floating toast banner into Notification Center history.
-    /// If the notification is `transient` (not kept in Center), it is removed and closed.
+    /// Floating toast auto-timeout OR toast `✕`:
+    /// - Non-transient: hides the floating banner and keeps the notification in **Active Center**
+    ///   (never archives on timeout or toast `✕`).
+    /// - Transient: moves into **Session Archive** first (skipping Active Center & disk persistence)
+    ///   and emits D-Bus `NotificationClosed`.
     pub fn dismiss_toast_to_center(
         &mut self,
         id: u32,
         reason: CloseReason,
-    ) -> Option<(u32, CloseReason)> {
+        now_epoch_ms: u64,
+    ) -> RemovalOutcome {
         self.toast_queue.retain(|&x| x != id);
-        let remove = {
-            let rec = self.records.get_mut(&id)?;
-            rec.toast_visible = false;
-            !rec.in_center
+        let is_transient = match self.records.get_mut(&id) {
+            Some(rec) => {
+                rec.toast_visible = false;
+                !rec.in_center
+            }
+            None => return RemovalOutcome::default(),
         };
-        if remove {
-            self.records.remove(&id);
-            self.order_newest_first.retain(|&x| x != id);
-            return Some((id, reason));
+        if is_transient {
+            return self.archive_notification(id, reason, now_epoch_ms, false);
         }
-        None
+        RemovalOutcome::default()
     }
 
-    /// Permanent deletion (Middle-click on floating toast, or `✕` inside Notification Center).
-    pub fn delete_notification(
+    /// Moves an active notification (floating toast or Active Center) into the in-memory
+    /// Session Archive (or permanently deletes if `archive_enabled == false`).
+    /// Used for: Right-click / Middle-click on floating toasts, `✕` / Right-click / Middle-click
+    /// in Active Center, per-app overflow, and non-resident action completion.
+    pub fn archive_notification(
         &mut self,
         id: u32,
         reason: CloseReason,
-    ) -> Option<(u32, CloseReason)> {
+        now_epoch_ms: u64,
+        record_undo: bool,
+    ) -> RemovalOutcome {
+        let mut out = RemovalOutcome::default();
         self.toast_queue.retain(|&x| x != id);
         self.order_newest_first.retain(|&x| x != id);
-        self.records.remove(&id).map(|_| (id, reason))
+
+        let Some(rec) = self.records.remove(&id) else {
+            return out;
+        };
+
+        if !rec.restored_from_disk {
+            out.closed_dbus.push((id, reason));
+        }
+
+        if self.config.archive_enabled {
+            let evicted = self.push_into_archive(rec, now_epoch_ms);
+            out.permanently_removed.extend(evicted);
+            if record_undo {
+                self.push_undo_batch(vec![id]);
+            }
+        } else {
+            out.permanently_removed.push(id);
+        }
+        out
+    }
+
+    /// App-initiated `CloseNotification(id)` over D-Bus:
+    /// Deletes directly (skips Session Archive because the sending app withdrew it as obsolete).
+    pub fn close_by_app_call(&mut self, id: u32) -> RemovalOutcome {
+        self.delete_active_permanently(id, CloseReason::ClosedByCall)
+    }
+
+    /// Permanent deletion of an active notification (bypassing Session Archive).
+    pub fn delete_active_permanently(&mut self, id: u32, reason: CloseReason) -> RemovalOutcome {
+        let mut out = RemovalOutcome::default();
+        self.toast_queue.retain(|&x| x != id);
+        self.order_newest_first.retain(|&x| x != id);
+        if let Some(rec) = self.records.remove(&id) {
+            if !rec.restored_from_disk {
+                out.closed_dbus.push((id, reason));
+            }
+            out.permanently_removed.push(id);
+        }
+        out
     }
 
     /// Triggered after an action button / default click / inline reply is invoked.
-    /// Keeps notification alive if `resident == true`; otherwise dismisses/removes it.
-    pub fn complete_action(&mut self, id: u32, from_toast: bool) -> Option<(u32, CloseReason)> {
+    /// Keeps notification alive in Active Center if `resident == true`;
+    /// otherwise moves it into Session Archive.
+    pub fn complete_action(
+        &mut self,
+        id: u32,
+        from_toast: bool,
+        now_epoch_ms: u64,
+    ) -> RemovalOutcome {
         let resident = self.records.get(&id).is_some_and(|r| r.hints.resident);
         if resident {
             if from_toast {
@@ -593,12 +877,12 @@ impl NotificationStore {
                     rec.unread = false;
                 }
             }
-            return None;
+            return RemovalOutcome::default();
         }
-        self.delete_notification(id, CloseReason::Dismissed)
+        self.archive_notification(id, CloseReason::Dismissed, now_epoch_ms, false)
     }
 
-    pub fn clear_group(&mut self, group_key: &str) -> Vec<(u32, CloseReason)> {
+    pub fn archive_group(&mut self, group_key: &str, now_epoch_ms: u64) -> RemovalOutcome {
         let needle = group_key.trim().to_ascii_lowercase();
         let ids: Vec<u32> = self
             .order_newest_first
@@ -613,22 +897,262 @@ impl NotificationStore {
             })
             .collect();
         self.expanded_groups.remove(&needle);
-        ids.into_iter()
-            .filter_map(|id| self.delete_notification(id, CloseReason::Dismissed))
-            .collect()
+
+        let mut out = RemovalOutcome::default();
+        let mut archived_batch = Vec::with_capacity(ids.len());
+        // Archive oldest-first so newest ends up at top of Session Archive.
+        for id in ids.into_iter().rev() {
+            let res = self.archive_notification(id, CloseReason::Dismissed, now_epoch_ms, false);
+            out.closed_dbus.extend(res.closed_dbus);
+            out.permanently_removed.extend(res.permanently_removed);
+            if self.archive_records.contains_key(&id) {
+                archived_batch.push(id);
+            }
+        }
+        if !archived_batch.is_empty() {
+            self.push_undo_batch(archived_batch);
+        }
+        out
     }
 
-    pub fn clear_all(&mut self) -> Vec<(u32, CloseReason)> {
+    pub fn archive_all(&mut self, now_epoch_ms: u64) -> RemovalOutcome {
         let ids = std::mem::take(&mut self.order_newest_first);
         self.toast_queue.clear();
         self.expanded_groups.clear();
-        let mut closed = Vec::with_capacity(ids.len());
-        for id in ids {
-            if self.records.remove(&id).is_some() {
-                closed.push((id, CloseReason::Dismissed));
+
+        let mut out = RemovalOutcome::default();
+        let mut archived_batch = Vec::with_capacity(ids.len());
+        // Archive oldest-first so newest ends up at top of Session Archive.
+        for id in ids.into_iter().rev() {
+            if let Some(rec) = self.records.remove(&id) {
+                if !rec.restored_from_disk {
+                    out.closed_dbus.push((id, CloseReason::Dismissed));
+                }
+                if self.config.archive_enabled {
+                    let evicted = self.push_into_archive(rec, now_epoch_ms);
+                    out.permanently_removed.extend(evicted);
+                    if self.archive_records.contains_key(&id) {
+                        archived_batch.push(id);
+                    }
+                } else {
+                    out.permanently_removed.push(id);
+                }
             }
         }
-        closed
+        if !archived_batch.is_empty() {
+            self.push_undo_batch(archived_batch);
+        }
+        out
+    }
+
+    pub fn clear_group_permanently(&mut self, group_key: &str) -> RemovalOutcome {
+        let needle = group_key.trim().to_ascii_lowercase();
+        let ids: Vec<u32> = self
+            .order_newest_first
+            .iter()
+            .copied()
+            .filter(|id| {
+                self.records.get(id).is_some_and(|r| {
+                    r.group_key == needle
+                        || r.display_app_name.eq_ignore_ascii_case(&needle)
+                        || r.app_name.eq_ignore_ascii_case(&needle)
+                })
+            })
+            .collect();
+        self.expanded_groups.remove(&needle);
+
+        let mut out = RemovalOutcome::default();
+        for id in ids {
+            let res = self.delete_active_permanently(id, CloseReason::Dismissed);
+            out.closed_dbus.extend(res.closed_dbus);
+            out.permanently_removed.extend(res.permanently_removed);
+        }
+        out
+    }
+
+    pub fn clear_all_permanently(&mut self) -> RemovalOutcome {
+        let ids = std::mem::take(&mut self.order_newest_first);
+        self.toast_queue.clear();
+        self.expanded_groups.clear();
+
+        let mut out = RemovalOutcome::default();
+        for id in ids {
+            if let Some(rec) = self.records.remove(&id) {
+                if !rec.restored_from_disk {
+                    out.closed_dbus.push((id, CloseReason::Dismissed));
+                }
+                out.permanently_removed.push(id);
+            }
+        }
+        out
+    }
+
+    pub fn delete_from_archive(&mut self, id: u32) -> Option<u32> {
+        self.archive_order_newest_first.retain(|&x| x != id);
+        self.archive_records.remove(&id).map(|_| id)
+    }
+
+    pub fn clear_archive(&mut self) -> Vec<u32> {
+        let ids = std::mem::take(&mut self.archive_order_newest_first);
+        self.archive_records.clear();
+        self.undo_stack.clear();
+        ids
+    }
+
+    /// Restores an archived notification back into Active Center (marked read & read-only
+    /// since D-Bus was already closed when it was archived).
+    pub fn restore_from_archive(&mut self, id: u32) -> bool {
+        let Some(mut rec) = self.archive_records.remove(&id) else {
+            return false;
+        };
+        self.archive_order_newest_first.retain(|&x| x != id);
+
+        rec.archived_epoch_ms = None;
+        rec.toast_visible = false;
+        rec.in_center = true;
+        rec.unread = false;
+        rec.restored_from_disk = true;
+        rec.hints.transient = false;
+        rec.actions.clear();
+        rec.has_default_action = false;
+        rec.inline_reply_label = None;
+
+        self.records.insert(id, rec);
+        self.order_newest_first.retain(|&x| x != id);
+        self.order_newest_first.insert(0, id);
+        // Re-sort active feed by updated_epoch_ms descending so restored items sit in natural order.
+        self.order_newest_first.sort_by(|a, b| {
+            let ta = self.records.get(a).map_or(0, |r| r.updated_epoch_ms);
+            let tb = self.records.get(b).map_or(0, |r| r.updated_epoch_ms);
+            tb.cmp(&ta)
+        });
+        true
+    }
+
+    /// Restores the most recently archived single notification or Clear All / Clear Group batch.
+    pub fn undo_last_archive(&mut self) -> Vec<u32> {
+        while let Some(batch) = self.undo_stack.pop() {
+            let mut restored = Vec::new();
+            for id in batch {
+                if self.restore_from_archive(id) {
+                    restored.push(id);
+                }
+            }
+            if !restored.is_empty() {
+                return restored;
+            }
+        }
+        Vec::new()
+    }
+
+    fn push_undo_batch(&mut self, ids: Vec<u32>) {
+        if ids.is_empty() {
+            return;
+        }
+        self.undo_stack.push(ids);
+        if self.undo_stack.len() > 24 {
+            self.undo_stack.remove(0);
+        }
+    }
+
+    fn push_into_archive(&mut self, mut rec: NotificationRecord, now_epoch_ms: u64) -> Vec<u32> {
+        let id = rec.id;
+        let mut evicted = Vec::new();
+
+        // Deduplicate synchronous tags inside archive (e.g. rapid OSD updates) so archive stays clean.
+        if let Some(ref sync_tag) = rec.hints.synchronous {
+            if !sync_tag.is_empty() {
+                let dup_ids: Vec<u32> = self
+                    .archive_records
+                    .iter()
+                    .filter(|(_, r)| r.hints.synchronous.as_deref() == Some(sync_tag.as_str()))
+                    .map(|(&dup_id, _)| dup_id)
+                    .collect();
+                for dup_id in dup_ids {
+                    self.archive_records.remove(&dup_id);
+                    self.archive_order_newest_first.retain(|&x| x != dup_id);
+                    if dup_id != id {
+                        evicted.push(dup_id);
+                    }
+                }
+            }
+        }
+
+        rec.toast_visible = false;
+        rec.in_center = false;
+        rec.unread = false;
+        rec.restored_from_disk = true;
+        rec.archived_epoch_ms = Some(now_epoch_ms);
+        rec.actions.clear();
+        rec.has_default_action = false;
+        rec.inline_reply_label = None;
+
+        self.archive_records.insert(id, rec);
+        self.archive_order_newest_first.retain(|&x| x != id);
+        self.archive_order_newest_first.insert(0, id);
+        evicted.extend(self.enforce_archive_limit());
+        evicted
+    }
+
+    fn enforce_archive_limit(&mut self) -> Vec<u32> {
+        let mut evicted = Vec::new();
+        let max = self.config.max_archive;
+        while self.archive_order_newest_first.len() > max {
+            if let Some(oldest_id) = self.archive_order_newest_first.pop() {
+                if self.archive_records.remove(&oldest_id).is_some() {
+                    evicted.push(oldest_id);
+                }
+            } else {
+                break;
+            }
+        }
+        evicted
+    }
+
+    fn enforce_history_limits(&mut self, now_epoch_ms: u64) -> RemovalOutcome {
+        let mut out = RemovalOutcome::default();
+
+        // 1. Per-app active cap (default: 20 per app — Windows 11 parity).
+        let max_per_app = self.config.max_per_app_history;
+        let mut counts_by_group: HashMap<String, usize> = HashMap::new();
+        let mut per_app_overflow: Vec<u32> = Vec::new();
+        for &id in &self.order_newest_first {
+            let Some(rec) = self.records.get(&id) else {
+                continue;
+            };
+            if !rec.in_center {
+                continue;
+            }
+            let count = counts_by_group.entry(rec.group_key.clone()).or_insert(0);
+            *count += 1;
+            if *count > max_per_app {
+                per_app_overflow.push(id);
+            }
+        }
+        for id in per_app_overflow {
+            let res = self.archive_notification(id, CloseReason::Expired, now_epoch_ms, false);
+            out.closed_dbus.extend(res.closed_dbus);
+            out.permanently_removed.extend(res.permanently_removed);
+        }
+
+        // 2. Global active cap (default: 150 across all apps).
+        let max_total = self.config.max_total_history;
+        while self.records.values().filter(|r| r.in_center).count() > max_total {
+            let oldest = self
+                .order_newest_first
+                .iter()
+                .rev()
+                .copied()
+                .find(|id| self.records.get(id).is_some_and(|r| r.in_center));
+            let Some(id) = oldest else {
+                break;
+            };
+            let res = self.archive_notification(id, CloseReason::Expired, now_epoch_ms, false);
+            out.closed_dbus.extend(res.closed_dbus);
+            out.permanently_removed.extend(res.permanently_removed);
+        }
+
+        out
     }
 
     pub fn toggle_group_expanded(&mut self, group_key: &str) -> bool {
@@ -688,6 +1212,7 @@ impl NotificationStore {
             visible: self.center_visible,
             unread_count,
             total_count,
+            archive_count: self.archive_records.len(),
             dnd: self.dnd,
             inhibited,
             effective_dnd: self.dnd || inhibited,
@@ -696,26 +1221,6 @@ impl NotificationStore {
             visible_toast_count: self.visible_toast_ids().len(),
             overflow_toast_count: self.overflow_toast_count(),
         }
-    }
-
-    fn enforce_history_limit(&mut self) -> Vec<(u32, CloseReason)> {
-        let mut closed = Vec::new();
-        let max = self.config.max_history;
-        while self.records.values().filter(|r| r.in_center).count() > max {
-            let oldest = self
-                .order_newest_first
-                .iter()
-                .rev()
-                .copied()
-                .find(|id| self.records.get(id).is_some_and(|r| r.in_center));
-            let Some(id) = oldest else {
-                break;
-            };
-            if let Some(c) = self.delete_notification(id, CloseReason::Expired) {
-                closed.push(c);
-            }
-        }
-        closed
     }
 
     fn prune_orphans(&mut self) {
@@ -773,28 +1278,38 @@ mod tests {
     }
 
     #[test]
-    fn dismiss_toast_keeps_persistent_notification_in_center() {
+    fn timeout_and_toast_close_keep_persistent_in_active_center_not_archive() {
         let mut store = NotificationStore::new(NotificationsConfig::default());
         let out = store.notify(sample_incoming("Telegram", "Hi", Urgency::Normal), 1_000);
         assert!(out.show_toast);
         assert_eq!(store.visible_toast_ids(), vec![out.id]);
-        assert_eq!(store.state_snapshot().unread_count, 1);
 
-        // Decision 1A: clicking X on toast hides toast, keeps item in Center
-        let closed = store.dismiss_toast_to_center(out.id, CloseReason::Dismissed);
-        assert!(closed.is_none());
+        // Auto-timeout keeps notification in Active Center (NOT Archive!)
+        let res = store.dismiss_toast_to_center(out.id, CloseReason::Expired, 7_000);
+        assert!(res.closed_dbus.is_empty());
         assert!(store.visible_toast_ids().is_empty());
         assert_eq!(store.state_snapshot().total_count, 1);
         assert_eq!(store.state_snapshot().unread_count, 1);
+        assert_eq!(store.state_snapshot().archive_count, 0);
 
-        // Permanent deletion (middle click or Center X) removes completely
-        let deleted = store.delete_notification(out.id, CloseReason::Dismissed);
-        assert_eq!(deleted, Some((out.id, CloseReason::Dismissed)));
+        // Archiving (Right-click / Middle-click / Center X) moves to Session Archive
+        let arch = store.archive_notification(out.id, CloseReason::Dismissed, 8_000, true);
+        assert_eq!(arch.closed_dbus, vec![(out.id, CloseReason::Dismissed)]);
         assert_eq!(store.state_snapshot().total_count, 0);
+        assert_eq!(store.state_snapshot().archive_count, 1);
+        assert!(store.get_archived(out.id).is_some());
+
+        // Ctrl+Z undo restores back to Active Center (read, restored_from_disk=true)
+        let restored = store.undo_last_archive();
+        assert_eq!(restored, vec![out.id]);
+        assert_eq!(store.state_snapshot().total_count, 1);
+        assert_eq!(store.state_snapshot().unread_count, 0);
+        assert_eq!(store.state_snapshot().archive_count, 0);
+        assert!(store.get(out.id).unwrap().restored_from_disk);
     }
 
     #[test]
-    fn transient_notification_never_enters_center() {
+    fn transient_moves_into_session_archive_on_expiry_and_when_suppressed() {
         let mut store = NotificationStore::new(NotificationsConfig::default());
         let mut inc = sample_incoming("OSD", "Brightness 70%", Urgency::Normal);
         inc.hints.transient = true;
@@ -802,9 +1317,95 @@ mod tests {
         assert!(out.show_toast);
         assert_eq!(store.state_snapshot().total_count, 0);
 
-        let closed = store.dismiss_toast_to_center(out.id, CloseReason::Expired);
-        assert_eq!(closed, Some((out.id, CloseReason::Expired)));
+        // Expiry moves transient into Session Archive (not Active Center, not deleted immediately)
+        let res = store.dismiss_toast_to_center(out.id, CloseReason::Expired, 5_000);
+        assert_eq!(res.closed_dbus, vec![(out.id, CloseReason::Expired)]);
         assert!(store.get(out.id).is_none());
+        assert_eq!(store.state_snapshot().archive_count, 1);
+        assert!(store.get_archived(out.id).is_some());
+
+        // Transient arriving during DND also moves directly into Session Archive
+        store.set_dnd(true);
+        let mut inc2 = sample_incoming("OSD", "Mic muted", Urgency::Normal);
+        inc2.hints.transient = true;
+        let out2 = store.notify(inc2, 6_000);
+        assert!(!out2.show_toast);
+        assert_eq!(store.state_snapshot().total_count, 0);
+        assert_eq!(store.state_snapshot().archive_count, 2);
+        assert!(store.get_archived(out2.id).is_some());
+    }
+
+    #[test]
+    fn per_app_cap_rolls_oldest_of_same_app_into_archive_without_starving_others() {
+        let cfg = NotificationsConfig {
+            max_per_app_history: 5,
+            max_total_history: 50,
+            ..NotificationsConfig::default()
+        };
+        let mut store = NotificationStore::new(cfg);
+        let other = store.notify(
+            sample_incoming("Email", "Important", Urgency::Normal),
+            1_000,
+        );
+
+        let mut chat_ids = Vec::new();
+        for i in 0..7 {
+            let o = store.notify(
+                sample_incoming("Chat", &format!("Msg {i}"), Urgency::Normal),
+                2_000 + i * 100,
+            );
+            chat_ids.push(o.id);
+        }
+
+        // Email notification must survive untouched; Chat capped at 5 active + 2 rolled to archive
+        assert!(store.get(other.id).is_some());
+        assert_eq!(store.state_snapshot().total_count, 6);
+        assert_eq!(store.state_snapshot().archive_count, 2);
+        assert!(store.get_archived(chat_ids[0]).is_some());
+        assert!(store.get_archived(chat_ids[1]).is_some());
+    }
+
+    #[test]
+    fn ttl_prunes_expired_active_notifications_directly_not_to_archive() {
+        let mut store = NotificationStore::new(NotificationsConfig::default()); // 72h TTL
+        let t0 = 1_000_000_000u64;
+        let old = store.notify(sample_incoming("App", "Old", Urgency::Normal), t0);
+        store.dismiss_toast_to_center(old.id, CloseReason::Expired, t0 + 6_000);
+
+        let after_73h = t0 + 73 * 3_600_000;
+        let fresh = store.notify(sample_incoming("App", "Fresh", Urgency::Normal), after_73h);
+        assert!(store.get(old.id).is_none());
+        assert!(store.get_archived(old.id).is_none());
+        assert!(store.get(fresh.id).is_some());
+        assert_eq!(store.state_snapshot().total_count, 1);
+    }
+
+    #[test]
+    fn app_close_notification_deletes_directly_skipping_archive() {
+        let mut store = NotificationStore::new(NotificationsConfig::default());
+        let n = store.notify(sample_incoming("Telegram", "Ping", Urgency::Normal), 1_000);
+        let res = store.close_by_app_call(n.id);
+        assert_eq!(res.closed_dbus, vec![(n.id, CloseReason::ClosedByCall)]);
+        assert_eq!(res.permanently_removed, vec![n.id]);
+        assert_eq!(store.state_snapshot().total_count, 0);
+        assert_eq!(store.state_snapshot().archive_count, 0);
+    }
+
+    #[test]
+    fn archive_all_and_undo_restores_entire_batch() {
+        let mut store = NotificationStore::new(NotificationsConfig::default());
+        let a = store.notify(sample_incoming("AppA", "One", Urgency::Normal), 1_000);
+        let b = store.notify(sample_incoming("AppB", "Two", Urgency::Normal), 2_000);
+        let arch = store.archive_all(3_000);
+        assert_eq!(arch.closed_dbus.len(), 2);
+        assert_eq!(store.state_snapshot().total_count, 0);
+        assert_eq!(store.state_snapshot().archive_count, 2);
+
+        let restored = store.undo_last_archive();
+        assert_eq!(restored.len(), 2);
+        assert!(store.get(a.id).is_some());
+        assert!(store.get(b.id).is_some());
+        assert_eq!(store.state_snapshot().archive_count, 0);
     }
 
     #[test]
@@ -822,7 +1423,6 @@ mod tests {
         let crit = store.notify(sample_incoming("Battery", "3%", Urgency::Critical), 2_000);
         assert!(crit.show_toast);
 
-        // Ref-counted uninhibit requires 2 releases unless all=true
         store.uninhibit("screen-share", false);
         assert!(store.is_inhibited());
         store.uninhibit("screen-share", false);
