@@ -4157,9 +4157,9 @@ fn event_coords_in_window(ev: &EventButton, target: &Window) -> Option<(i32, i32
 }
 
 fn compute_pinned_metrics(cfg: &LauncherConfig) -> PinnedBoardMetrics {
-    // Subtract utility rail, apps column, 2px hairline borders, and 10px fixed scrollbar + 1px edge gap.
+    // Subtract utility rail, apps column, 2px hairline borders, and 10px fixed scrollbar + up to 2px bevel clearance.
     let pinned_viewport_w =
-        (cfg.width_px - cfg.action_rail_width_px - cfg.sidebar_width_px - 13).max(240);
+        (cfg.width_px - cfg.action_rail_width_px - cfg.sidebar_width_px - 14).max(240);
     PinnedBoardMetrics::for_viewport_width(pinned_viewport_w)
 }
 

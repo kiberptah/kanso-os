@@ -2,7 +2,7 @@ use gtk::gdk::Screen;
 use gtk::prelude::{CssProviderExt, ObjectExt};
 use gtk::{CssProvider, Settings, StyleContext, STYLE_PROVIDER_PRIORITY_USER};
 use kanso_launcher_core::paths::{read_theme_mode, KansoLauncherPaths, ThemeMode};
-use kanso_launcher_core::taskbar::AnchorGeometry;
+use kanso_launcher_core::taskbar::{AnchorGeometry, BevelSide};
 use std::fs;
 
 const FALLBACK_TOKENS: &str = r#"
@@ -856,6 +856,11 @@ pub(crate) fn build_frame_css(geo: &AnchorGeometry) -> String {
     let inner_r_br = (r_br - b_b.max(b_r)).max(0);
     let inner_r_bl = (r_bl - b_b.max(b_l)).max(0);
     let pinned_scroll_bottom_pad = (inner_r_br - 4).max(0);
+    let pinned_scroll_right_pad = if geo.bevel_side == BevelSide::Right {
+        2
+    } else {
+        0
+    };
 
     format!(
         r#"
@@ -887,7 +892,7 @@ pub(crate) fn build_frame_css(geo: &AnchorGeometry) -> String {
 }}
 .kanso-pinned-pane .kanso-scroll scrollbar.vertical,
 .kanso-pinned-pane .kanso-scroll scrollbar.vertical:hover {{
-    margin-right: 1px;
+    margin-right: {pinned_scroll_right_pad}px;
     margin-bottom: {pinned_scroll_bottom_pad}px;
 }}
 "#
@@ -1070,11 +1075,15 @@ mod tests {
                 .nth(1)
                 .and_then(|s| s.split('}').next())
                 .expect("pinned vertical scrollbar margin rule must exist");
+            let expected_scroll_right = match edge {
+                TaskbarEdge::Left => "margin-right: 2px;",
+                TaskbarEdge::Bottom | TaskbarEdge::Top | TaskbarEdge::Right => "margin-right: 0px;",
+            };
             let expected_scroll_margin = match edge {
                 TaskbarEdge::Top | TaskbarEdge::Left => "margin-bottom: 5px;",
                 TaskbarEdge::Bottom | TaskbarEdge::Right => "margin-bottom: 0px;",
             };
-            assert!(scroll_block.contains("margin-right: 1px;"));
+            assert!(scroll_block.contains(expected_scroll_right));
             assert!(scroll_block.contains(expected_scroll_margin));
         }
     }
