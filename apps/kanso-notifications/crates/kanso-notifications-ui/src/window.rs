@@ -3669,7 +3669,6 @@ pub fn run_daemon(paths: KansoNotificationPaths, show_on_start: bool) -> Result<
         .style_context()
         .add_class("kanso-notif-center-window");
     apply_rgba_visual(&center_window);
-    let extrude_anim = ExtrudeAnimator::attach(&center_window);
 
     if layer_shell::is_supported() {
         layer_shell::init_for_window(&center_window);
@@ -3683,6 +3682,7 @@ pub fn run_daemon(paths: KansoNotificationPaths, show_on_start: bool) -> Result<
     center_frame
         .style_context()
         .add_class("kanso-notif-center-frame");
+    let extrude_anim = ExtrudeAnimator::attach(&center_window, &center_frame);
     apply_extruded_classes(
         center_frame.upcast_ref(),
         &center_window,

@@ -1175,7 +1175,6 @@ pub fn run_daemon(paths: KansoVolumePaths, show_on_start: bool) -> Result<(), St
     window.set_size_request(POPUP_WIDTH_PX, -1);
     window.style_context().add_class("kanso-volume-window");
     apply_rgba_visual(&window);
-    let extrude_anim = ExtrudeAnimator::attach(&window);
 
     if layer_supported {
         layer_shell::init_for_window(&window);
@@ -1188,6 +1187,7 @@ pub fn run_daemon(paths: KansoVolumePaths, show_on_start: bool) -> Result<(), St
     let frame = GtkBox::new(Orientation::Vertical, 0);
     frame.set_size_request(POPUP_WIDTH_PX, -1);
     frame.style_context().add_class("kanso-volume-frame");
+    let extrude_anim = ExtrudeAnimator::attach(&window, &frame);
     apply_extruded_classes(
         frame.upcast_ref(),
         &window,

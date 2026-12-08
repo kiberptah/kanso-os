@@ -351,6 +351,33 @@ class AcrylicContextMenuTests(unittest.TestCase):
         self.assertNotIn("action[RightClick]", audio_block)
         self.assertIn('action[LeftClick] = Exec("kanso-volume toggle")', audio_block)
 
+    def test_extruded_surfaces_fade_content_and_close_on_icon_release(self) -> None:
+        for app in ("kanso-volume", "kanso-launcher", "kanso-notifications"):
+            extrude_rs = (
+                REPO_ROOT / f"apps/{app}/crates/{app}-ui/src/extrude.rs"
+            ).read_text(encoding="utf-8")
+            self.assertIn("pub fn content_alpha_for_progress(progress: f64) -> f64", extrude_rs)
+            self.assertIn("draw_surface_with_faded_content", extrude_rs)
+            self.assertIn("paint_with_alpha", extrude_rs)
+
+        patch = (REPO_ROOT / "packages/sfwbar/extruded-surfaces.patch").read_text(
+            encoding="utf-8"
+        )
+        for symbol in (
+            "kanso_extrude_content_alpha",
+            "kanso_extrude_anim_attach_surface",
+            "extrude_anim_surface_draw_cb",
+            "extrude_anim_sync_menu_opacity",
+            "bar_dock_menu_set_anchor",
+            "bar_dock_menu_close_animated",
+            "bar_menu_event_hits_anchor",
+            "kanso_extrude_anim_attach_surface(osd_win, osd_box)",
+            "kanso_extrude_anim_attach_surface(preview_win, preview_box)",
+            "kanso_extrude_anim_attach_surface(popup, surface)",
+            "kanso_extrude_anim_attach_surface(ref->toplevel, menu)",
+        ):
+            self.assertIn(symbol, patch)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -219,7 +219,6 @@ impl LauncherDaemon {
         window.add_events(EventMask::BUTTON_PRESS_MASK);
         window.style_context().add_class("kanso-launcher-window");
         apply_rgba_visual(&window);
-        let extrude_anim = ExtrudeAnimator::attach(&window);
         window.set_size_request(config.width_px, config.height_px);
 
         if layer_supported {
@@ -234,6 +233,7 @@ impl LauncherDaemon {
         let frame = GtkBox::new(Orientation::Vertical, 0);
         frame.style_context().add_class("kanso-launcher-frame");
         frame.set_size_request(config.width_px, config.height_px);
+        let extrude_anim = ExtrudeAnimator::attach(&window, &frame);
 
         // Top search bar (always focused on open so the user can type immediately)
         let search_bar = GtkBox::new(Orientation::Horizontal, 0);

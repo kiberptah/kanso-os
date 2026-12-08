@@ -1,7 +1,7 @@
 use gtk::cairo::{Context, Operator};
 use gtk::glib;
 use gtk::prelude::{BinExt, ContainerExt, StyleContextExt, WidgetExt, WidgetExtManual};
-use gtk::{Widget, Window};
+use gtk::{Container, Widget, Window};
 use kanso_volume_core::taskbar::TaskbarEdge;
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -75,6 +75,11 @@ fn ease_out_cubic(t: f64) -> f64 {
     1.0 - inv * inv * inv
 }
 
+pub fn content_alpha_for_progress(progress: f64) -> f64 {
+    let p = progress.clamp(0.0, 1.0);
+    p * p
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum AnimPhase {
     IdleOpen,
@@ -112,7 +117,7 @@ pub struct ExtrudeAnimator {
 }
 
 impl ExtrudeAnimator {
-    pub fn attach(window: &Window) -> Rc<Self> {
+    pub fn attach(window: &Window, surface: &impl gtk::prelude::IsA<Container>) -> Rc<Self> {
         let inner = Rc::new(RefCell::new(AnimInner {
             window: window.clone(),
             phase: AnimPhase::IdleOpen,
@@ -158,6 +163,24 @@ impl ExtrudeAnimator {
                     let _ = cr.restore();
                 }
             }
+            glib::Propagation::Stop
+        });
+
+        let inner_surface = Rc::clone(&inner);
+        let surface: &Container = surface.as_ref();
+        surface.connect_draw(move |surf, cr| {
+            let (progress, active) = {
+                let st = inner_surface.borrow();
+                (st.progress, st.phase != AnimPhase::IdleOpen)
+            };
+            if !active && progress >= 0.999 {
+                return glib::Propagation::Proceed;
+            }
+            let alpha = content_alpha_for_progress(progress);
+            if alpha >= 0.999 {
+                return glib::Propagation::Proceed;
+            }
+            draw_surface_with_faded_content(surf, cr, alpha);
             glib::Propagation::Stop
         });
 
@@ -340,5 +363,47 @@ fn apply_clip_and_translate(cr: &Context, w: i32, h: i32, seam: ExtrudeSeam, pro
             cr.clip();
             cr.translate(wf - vis, 0.0);
         }
+    }
+}
+
+fn draw_surface_with_faded_content(surface: &Container, cr: &Context, content_alpha: f64) {
+    let ctx = surface.style_context();
+    let margin = ctx.margin(ctx.state());
+    let x = f64::from(margin.left);
+    let y = f64::from(margin.top);
+    let w = f64::from(surface.allocated_width() - i32::from(margin.left) - i32::from(margin.right));
+    let h =
+        f64::from(surface.allocated_height() - i32::from(margin.top) - i32::from(margin.bottom));
+    if w > 0.0 && h > 0.0 {
+        gtk::render_background(&ctx, cr, x, y, w, h);
+        gtk::render_frame(&ctx, cr, x, y, w, h);
+    }
+
+    if content_alpha > 0.001 {
+        cr.push_group();
+        for child in surface.children() {
+            if child.is_visible() {
+                surface.propagate_draw(&child, cr);
+            }
+        }
+        let _ = cr.pop_group_to_source();
+        let _ = cr.paint_with_alpha(content_alpha);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn content_alpha_is_monotonic_and_bounded() {
+        assert_eq!(content_alpha_for_progress(-0.2), 0.0);
+        assert_eq!(content_alpha_for_progress(0.0), 0.0);
+        assert_eq!(content_alpha_for_progress(1.0), 1.0);
+        assert_eq!(content_alpha_for_progress(1.5), 1.0);
+        let a25 = content_alpha_for_progress(0.25);
+        let a50 = content_alpha_for_progress(0.5);
+        let a75 = content_alpha_for_progress(0.75);
+        assert!(0.0 < a25 && a25 < a50 && a50 < a75 && a75 < 1.0);
     }
 }
