@@ -133,7 +133,7 @@ pub fn render_split_builder(
     container.pack_start(&hdr, false, false, 0);
 
     let hint = Label::new(Some(
-        "Assign hardware output channels to independent stereo devices. Use Test L / R to identify each jack live.",
+        "Assign hardware output channels to virtual stereo devices.",
     ));
     hint.set_halign(Align::Start);
     hint.set_xalign(0.0);

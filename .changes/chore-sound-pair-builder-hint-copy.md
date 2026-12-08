@@ -1,0 +1,1 @@
+- **chore(settings):** Simplify the Sound pair builder hint text to `"Assign hardware output channels to virtual stereo devices."`.
