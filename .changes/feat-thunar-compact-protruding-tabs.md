@@ -1,0 +1,1 @@
+- **feat(thunar):** Make native per-pane Thunar tabs compact (`tab-expand = FALSE`, `12–18` char label width via `compact-notebook-tabs.patch`, `thunar` `4.20.10-1.17`) and protrude cleanly from the bottom header separator with rounded top corners and square bottoms (`border-radius: 8px 8px 0 0`, `border-bottom: none`, `kanso-desktop-config` `0.1.0-134`).

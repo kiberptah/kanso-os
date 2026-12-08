@@ -1,0 +1,29 @@
+--- orig/thunar/thunar-window.c
++++ mod/thunar/thunar-window.c
+@@ -2995,6 +2995,8 @@
+   gtk_widget_set_margin_top (GTK_WIDGET (label), 3);
+   gtk_widget_set_margin_bottom (GTK_WIDGET (label), 3);
+   gtk_label_set_single_line_mode (GTK_LABEL (label), TRUE);
++  gtk_label_set_width_chars (GTK_LABEL (label), 12);
++  gtk_label_set_max_width_chars (GTK_LABEL (label), 18);
+   gtk_box_pack_start (GTK_BOX (label_box), label, TRUE, TRUE, 0);
+   gtk_widget_show (label);
+ 
+@@ -3026,7 +3028,7 @@
+   gtk_notebook_insert_page (GTK_NOTEBOOK (window->notebook_selected), view, label_box, position);
+ 
+   /* set tab child properties */
+-  gtk_container_child_set (GTK_CONTAINER (window->notebook_selected), view, "tab-expand", TRUE, NULL);
++  gtk_container_child_set (GTK_CONTAINER (window->notebook_selected), view, "tab-expand", FALSE, NULL);
+   gtk_notebook_set_tab_reorderable (GTK_NOTEBOOK (window->notebook_selected), view, TRUE);
+   gtk_notebook_set_tab_detachable (GTK_NOTEBOOK (window->notebook_selected), view, TRUE);
+ 
+@@ -3877,7 +3879,7 @@
+   gtk_notebook_insert_page (GTK_NOTEBOOK (notebook), view, label, 0);
+ 
+   /* set tab child properties */
+-  gtk_container_child_set (GTK_CONTAINER (notebook), view, "tab-expand", TRUE, NULL);
++  gtk_container_child_set (GTK_CONTAINER (notebook), view, "tab-expand", FALSE, NULL);
+   gtk_notebook_set_tab_reorderable (GTK_NOTEBOOK (notebook), view, TRUE);
+   gtk_notebook_set_tab_detachable (GTK_NOTEBOOK (notebook), view, TRUE);
+ 

@@ -180,9 +180,10 @@ scrolledwindow > viewport {
     border-color: @kanso_border;
 }
 
-/* Kanso pill tab size & style on native Thunar per-pane notebook tabs */
+/* Kanso compact protruding tabs on native Thunar per-pane notebook headers */
 .thunar notebook > header.top {
-    padding: 3px 4px;
+    padding: 3px 4px 0 4px;
+    border-bottom: 1px solid @kanso_border;
 }
 
 .thunar notebook > header.top > tabs {
@@ -192,10 +193,12 @@ scrolledwindow > viewport {
 .thunar notebook > header > tabs > tab,
 .thunar notebook > header > tabs > tab.reorderable-page {
     min-height: 27px;
+    min-width: 112px;
     padding: 0 6px 0 11px;
     margin: 0 2px;
     border: 1px solid transparent;
-    border-radius: 8px;
+    border-bottom: none;
+    border-radius: 8px 8px 0 0;
     background-color: transparent;
     background-image: none;
     box-shadow: none;

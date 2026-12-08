@@ -24,10 +24,13 @@
 #     View, Compact View) directly under "Arrange Items" and omit Details-view
 #     "Configure Columns..." / "Expandable Folders" from the empty-space
 #     folder context menu (keeping them in the View menubar menu).
+#   - compact-notebook-tabs.patch: disable tab-expand on Thunar notebook tabs
+#     and cap tab label width (12–18 chars) so tabs stay compact and left-aligned
+#     instead of stretching across the full pane width.
 
 pkgname=thunar
 pkgver=4.20.10
-pkgrel=1.16
+pkgrel=1.17
 pkgdesc='Modern, fast and easy-to-use file manager for Xfce (with Kanso OS row-spacing, highlight, and auto-switch image preview patches)'
 arch=('x86_64')
 url='https://docs.xfce.org/xfce/thunar/start'
@@ -62,6 +65,7 @@ source=(
   'terminal-action-menu.patch'
   'toolbar-editor-drag-reorder.patch'
   'context-menu-view-switcher.patch'
+  'compact-notebook-tabs.patch'
 )
 sha256sums=(
   'a5a32b51028dc821155e44cdec025fe70398bae193c619ae6ba8b1babf6f49f1'
@@ -70,6 +74,7 @@ sha256sums=(
   '644bcaf2a6970e01c6b3f5e76b3179b3af572599c768a5f19fcbe98e01f850a9'
   '5333a2adab798e4d33ec19609e3f48ca0a2b74cf436bff159807b1ac67adad20'
   '6a3977cf002a86ada8378e64902642b0b7dc99d7bfce2b5a646609f4e01fe7f6'
+  '8979fb6ce2eaf9829b83d3eab320ddf0fa1961cd39860231ac199b8f8a25009b'
 )
 
 prepare() {
@@ -79,6 +84,7 @@ prepare() {
   patch -Np1 -i "${srcdir}/terminal-action-menu.patch"
   patch -Np1 -i "${srcdir}/toolbar-editor-drag-reorder.patch"
   patch -Np1 -i "${srcdir}/context-menu-view-switcher.patch"
+  patch -Np1 -i "${srcdir}/compact-notebook-tabs.patch"
 }
 
 build() {
