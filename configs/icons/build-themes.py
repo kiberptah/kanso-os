@@ -20,6 +20,12 @@ import shutil
 import sys
 from pathlib import Path
 
+from custom_app_icons import (
+    APP_ICON_SIZES,
+    FILE_MANAGER_ALIASES,
+    render_file_manager_svg,
+)
+
 CATEGORY_META: dict[str, tuple[str, int]] = {
     "symbolic/actions": ("Actions", 20),
     "symbolic/apps": ("Applications", 20),
@@ -62,12 +68,21 @@ def parse_manifest(manifest_path: Path) -> list[tuple[str, str, str, str]]:
     return entries
 
 
+def _app_icon_dirs() -> list[str]:
+    dirs: list[str] = []
+    for sz in APP_ICON_SIZES:
+        dirs.append(f"{sz}x{sz}/apps")
+        dirs.append(f"{sz}x{sz}@2x/apps")
+    return dirs
+
+
 def render_index_theme(mode: str, inherits_base: str, categories: list[str]) -> str:
-    dirs = ",".join(categories)
+    app_dirs = _app_icon_dirs()
+    dirs = ",".join([*categories, *app_dirs])
     lines = [
         "[Icon Theme]",
         f"Name=Kanso-Fluent-{mode}",
-        f"Comment=Kanso OS Fluent UI monochrome symbolic & tray overlay ({mode}), inheriting {inherits_base} for app/folder icons (MIT)",
+        f"Comment=Kanso OS Fluent UI monochrome symbolic & tray overlay + curated Papirus-style app overrides ({mode}), inheriting {inherits_base} (MIT)",
         f"Inherits={inherits_base},hicolor",
         "Example=view-app-grid-symbolic",
         "FollowsColorScheme=true",
@@ -88,6 +103,22 @@ def render_index_theme(mode: str, inherits_base: str, categories: list[str]) -> 
                 "",
             ]
         )
+    for sz in APP_ICON_SIZES:
+        is_top = sz == APP_ICON_SIZES[-1]
+        for suffix, scale in (("", None), ("@2x", 2)):
+            stanza = [
+                f"[{sz}x{sz}{suffix}/apps]",
+                "Context=Applications",
+                f"Size={sz}",
+            ]
+            if scale is not None:
+                stanza.append(f"Scale={scale}")
+            if is_top:
+                stanza.extend(["MinSize=64", "MaxSize=512", "Type=Scalable"])
+            else:
+                stanza.append("Type=Fixed")
+            stanza.append("")
+            lines.extend(stanza)
     return "\n".join(lines)
 
 
@@ -114,6 +145,9 @@ def build_themes(src_icons_dir: Path, dest_icons_root: Path) -> None:
     # Preserve canonical order defined in CATEGORY_META
     ordered_cats = [c for c in CATEGORY_META if c in used_categories]
 
+    # Pre-render curated Papirus-style app icon overrides once for both modes
+    fm_svgs: dict[int, str] = {sz: render_file_manager_svg(sz) for sz in APP_ICON_SIZES}
+
     for mode, fill_hex, inherits_base in MODES:
         theme_root = dest_icons_root / f"Kanso-Fluent-{mode}"
         if theme_root.exists():
@@ -136,6 +170,17 @@ def build_themes(src_icons_dir: Path, dest_icons_root: Path) -> None:
             else:
                 out_path.write_text(recolor_svg(svg_cache[svg_file], fill_hex), encoding="utf-8")
                 written_by_cat_svg[dedup_key] = f"{icon_name}.svg"
+
+        # Materialize pixel-aligned Papirus-style custom app icons (and @2x directory symlinks)
+        for sz in APP_ICON_SIZES:
+            size_dir = f"{sz}x{sz}"
+            apps_dir = theme_root / size_dir / "apps"
+            apps_dir.mkdir(parents=True, exist_ok=True)
+            canonical = apps_dir / "system-file-manager.svg"
+            canonical.write_text(fm_svgs[sz], encoding="utf-8")
+            for alias in FILE_MANAGER_ALIASES:
+                os.symlink("system-file-manager.svg", apps_dir / f"{alias}.svg")
+            os.symlink(size_dir, theme_root / f"{size_dir}@2x")
 
 
 def main(argv: list[str]) -> int:

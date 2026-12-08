@@ -434,9 +434,26 @@ class TestKansoThemeToggle(unittest.TestCase):
                     self.assertTrue(p.is_file(), f"Missing or broken icon: {p}")
                     self.assertIn(expected_fill, p.read_text(encoding="utf-8"))
 
-                # Ensure no colorful app/folder icons were accidentally overridden
+                # Ensure no general folder/tray app icons were accidentally overridden
                 self.assertFalse((theme_dir / "scalable" / "places" / "folder.svg").exists())
                 self.assertFalse((theme_dir / "panel" / "24" / "blueman.svg").exists())
+
+                # Verify redesigned Papirus-compliant file manager icon across all 6 sizes & @2x
+                for sz in (16, 22, 24, 32, 48, 64):
+                    self.assertIn(f"{sz}x{sz}/apps", parser["Icon Theme"]["Directories"])
+                    self.assertIn(f"{sz}x{sz}@2x/apps", parser["Icon Theme"]["Directories"])
+                    fm_svg = theme_dir / f"{sz}x{sz}" / "apps" / "system-file-manager.svg"
+                    self.assertTrue(fm_svg.is_file(), f"Missing {fm_svg}")
+                    svg_text = fm_svg.read_text(encoding="utf-8")
+                    self.assertNotIn("Gradient", svg_text)
+                    self.assertNotIn("clipPath", svg_text)
+                    for hex_color in ("#6e6e6e", "#969696", "#5294e2", "#79d456", "#fecd38"):
+                        self.assertIn(hex_color, svg_text)
+                    for alias in ("org.xfce.thunar", "org.xfce.filemanager", "thunar", "file-manager"):
+                        alias_path = theme_dir / f"{sz}x{sz}" / "apps" / f"{alias}.svg"
+                        self.assertTrue(alias_path.is_file(), f"Missing or broken alias: {alias_path}")
+                    hi_dpi_path = theme_dir / f"{sz}x{sz}@2x" / "apps" / "org.xfce.thunar.svg"
+                    self.assertTrue(hi_dpi_path.is_file(), f"Missing or broken @2x icon: {hi_dpi_path}")
 
     def test_maximized_rounded_corners_across_pixdecor_and_wayfire_blur(self) -> None:
         wf_parser = configparser.ConfigParser(interpolation=None, strict=False)
