@@ -9,19 +9,12 @@ set -euo pipefail
 # - full: capture full screen, copy PNG to clipboard, and show a clickable
 #   notification that opens Satty on click.
 
-SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
 SLURP_BIN="${KANSO_SLURP_BIN:-slurp}"
 GRIM_BIN="${KANSO_GRIM_BIN:-grim}"
 WL_COPY_BIN="${KANSO_WL_COPY_BIN:-wl-copy}"
 NOTIFY_SEND_BIN="${KANSO_NOTIFY_SEND_BIN:-notify-send}"
 SATTY_BIN="${KANSO_SATTY_BIN:-satty}"
-if [[ -n "${KANSO_FREEZE_BIN:-}" ]]; then
-  FREEZE_BIN="$KANSO_FREEZE_BIN"
-elif [[ -x "${SCRIPT_DIR}/kanso-screenshot-freeze" ]]; then
-  FREEZE_BIN="${SCRIPT_DIR}/kanso-screenshot-freeze"
-else
-  FREEZE_BIN="kanso-screenshot-freeze"
-fi
+FREEZE_BIN="${KANSO_FREEZE_BIN:-kanso-screenshot-freeze}"
 NO_FREEZE="${KANSO_SCREENSHOT_NO_FREEZE:-0}"
 TOKEN_FILE=""
 

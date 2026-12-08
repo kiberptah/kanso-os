@@ -14,6 +14,7 @@
 * `kanso-launcher/` — Packages `apps/kanso-launcher/` (taskbar-attached GTK3/`gtk-layer-shell`/Rust app launcher).
 * `kanso-notifications/` — Packages `apps/kanso-notifications/` (native Acrylic GTK3/`gtk-layer-shell`/GDBus/Rust `org.freedesktop.Notifications` daemon, floating toast overlay, and taskbar-attached adaptive Notification Center).
 * `kanso-prompter/` — Packages `apps/kanso-prompter/` (standalone D-Bus-activated GTK3/Rust `org.gnome.keyring.SystemPrompter` for `oo7-daemon`).
+* `kanso-screenshot-freeze/` — Native zero-copy C11 Wayland (`wlr-screencopy` + `wlr-layer-shell` + `wp_viewporter` + `libpng`) screen-freeze and region-crop helper for `kanso-screenshot`.
 * `kanso-settings/` — Packages `apps/kanso-settings/` (unified GTK3/Rust settings hub).
 * `kanso-share-picker/` — Packages `apps/kanso-share-picker/` (native Acrylic GTK3/Rust screen & window share picker for `xdg-desktop-portal-wlr` with live previews and multi-monitor layout map).
 * `kanso-switcher/` — Packages `apps/kanso-switcher/` (horizontal rounded-preview GTK3/`gtk-layer-shell`/Rust Alt+Tab window switcher).

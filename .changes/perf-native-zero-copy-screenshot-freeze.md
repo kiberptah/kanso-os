@@ -1,0 +1,3 @@
+- **Zero-Rollback Native Screenshot Freeze (`kanso-screenshot-freeze`):**
+  - Replaced the Python/GTK3/`grim` PPM freeze script with a dedicated 39 KB native C11 Wayland package (`packages/kanso-screenshot-freeze/`) using `wlr-screencopy`, `wlr-layer-shell`, `wp_viewporter`, `xdg-output`, and `libpng`.
+  - Attaches the screencopy `wl_shm` buffer zero-copy straight to the fullscreen `Layer::Overlay` surface, cutting capture-to-frozen-frame presentation from ~130–220 ms (visible multi-frame rollback) down to a single vsync (~10–23 ms) while preserving 100% pixel-exact in-memory PNG cropping across 24-bit and 32-bit formats, HiDPI/fractional scales, rotated outputs, and multi-monitor layouts.

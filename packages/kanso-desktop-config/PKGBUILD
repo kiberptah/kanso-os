@@ -2,7 +2,7 @@
 
 pkgname=kanso-desktop-config
 pkgver=0.1.0
-pkgrel=157
+pkgrel=159
 pkgdesc='Kanso OS turnkey /etc/skel desktop configs, dual Dark/Light Acrylic themes, greetd-regreet templates, and kanso-theme-toggle'
 arch=('any')
 url='https://github.com/kiberptah/kanso-os'
@@ -13,6 +13,7 @@ depends=(
   'kanso-appimage'
   'kanso-flatpak'
   'kanso-prompter'
+  'kanso-screenshot-freeze'
   'kanso-share-picker'
   'papirus-icon-theme'
   'kvantum'
@@ -105,8 +106,6 @@ package() {
     "${pkgdir}/usr/bin/kanso-kill-app"
   install -Dm755 "${src}/bin/kanso-screenshot" \
     "${pkgdir}/usr/bin/kanso-screenshot"
-  install -Dm755 "${src}/bin/kanso-screenshot-freeze" \
-    "${pkgdir}/usr/bin/kanso-screenshot-freeze"
   install -Dm644 "${src}/etc/profile.d/50-kanso-session.sh" \
     "${pkgdir}/etc/profile.d/50-kanso-session.sh"
   install -Dm644 "${src}/etc/profile.d/z90-kanso-activation.sh" \

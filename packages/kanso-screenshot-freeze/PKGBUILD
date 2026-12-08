@@ -1,0 +1,67 @@
+# Maintainer: Kanso OS <https://github.com/kiberptah/kanso-os>
+
+pkgname=kanso-screenshot-freeze
+pkgver=0.1.0
+pkgrel=1
+pkgdesc='Native zero-copy Wayland screen-freeze & region-crop helper for Kanso OS screenshots'
+arch=('x86_64')
+url='https://github.com/kiberptah/kanso-os'
+license=('MIT')
+depends=(
+  'libpng'
+  'wayland'
+)
+makedepends=(
+  'gcc'
+  'pkgconf'
+  'wayland-protocols'
+  'wlr-protocols'
+)
+source=('kanso-screenshot-freeze.c')
+sha256sums=('9a754f28af34efce898b8002b5515bfb58ed80deefea71682163bf55057cc097')
+
+build() {
+  local wl_proto_dir wlr_proto_dir
+  wl_proto_dir="$(pkg-config --variable=pkgdatadir wayland-protocols)"
+  wlr_proto_dir="$(pkg-config --variable=pkgdatadir wlr-protocols)"
+
+  mkdir -p "${srcdir}/build"
+  cd "${srcdir}/build"
+
+  local proto_xmls=(
+    "${wl_proto_dir}/stable/xdg-shell/xdg-shell.xml"
+    "${wl_proto_dir}/stable/viewporter/viewporter.xml"
+    "${wl_proto_dir}/unstable/xdg-output/xdg-output-unstable-v1.xml"
+    "${wlr_proto_dir}/unstable/wlr-layer-shell-unstable-v1.xml"
+    "${wlr_proto_dir}/unstable/wlr-screencopy-unstable-v1.xml"
+  )
+
+  local proto_srcs=()
+  local xml base
+  for xml in "${proto_xmls[@]}"; do
+    base="$(basename "${xml}" .xml)"
+    wayland-scanner client-header "${xml}" "${base}-client-protocol.h"
+    wayland-scanner private-code "${xml}" "${base}-protocol.c"
+    proto_srcs+=("${base}-protocol.c")
+  done
+
+  # shellcheck disable=SC2046
+  gcc ${CFLAGS:-} ${CPPFLAGS:-} ${LDFLAGS:-} \
+    -std=c11 -O2 -Wall -Wextra -Werror \
+    -I"${srcdir}/build" \
+    $(pkg-config --cflags wayland-client libpng) \
+    "${srcdir}/kanso-screenshot-freeze.c" \
+    "${proto_srcs[@]}" \
+    -o "${srcdir}/build/kanso-screenshot-freeze" \
+    $(pkg-config --libs wayland-client libpng) -lm
+}
+
+check() {
+  "${srcdir}/build/kanso-screenshot-freeze" --check
+  "${srcdir}/build/kanso-screenshot-freeze" --selftest
+}
+
+package() {
+  install -Dm755 "${srcdir}/build/kanso-screenshot-freeze" \
+    "${pkgdir}/usr/bin/kanso-screenshot-freeze"
+}

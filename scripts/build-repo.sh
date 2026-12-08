@@ -351,6 +351,7 @@ main() {
         pixdecor
         sfwbar
         kanso-prompter
+        kanso-screenshot-freeze
         kanso-appimage
         kanso-flatpak
         kanso-share-picker

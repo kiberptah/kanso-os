@@ -628,7 +628,6 @@ def check_scripts(res: LintResult, strict: bool) -> None:
         REPO_ROOT / "configs" / "bin" / "kanso-theme-toggle",
         REPO_ROOT / "configs" / "bin" / "kanso-kill-app",
         REPO_ROOT / "configs" / "bin" / "kanso-session-fade",
-        REPO_ROOT / "configs" / "bin" / "kanso-screenshot-freeze",
     ):
         if extra_py.is_file():
             py_files.append(extra_py)
