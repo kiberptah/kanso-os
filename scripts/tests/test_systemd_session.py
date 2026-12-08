@@ -69,11 +69,15 @@ class TestSystemdSessionSupervision(unittest.TestCase):
         unit_text = (UNIT_DIR / "kanso-wallpaper.service").read_text(encoding="utf-8")
         self.assertIn("ExecStart=/usr/bin/awww-daemon", unit_text)
         self.assertIn("ExecStartPost=-/usr/lib/kanso/kanso-apply-wallpaper", unit_text)
+        self.assertIn("TimeoutStartSec=", unit_text)
+        self.assertIn("TimeoutStopSec=", unit_text)
         self.assertTrue(WALLPAPER_HELPER.is_file())
         helper_text = WALLPAPER_HELPER.read_text(encoding="utf-8")
         self.assertTrue(helper_text.startswith("#!/usr/bin/env bash\nset -euo pipefail\n"))
         self.assertIn("awww query", helper_text)
         self.assertIn("awww img", helper_text)
+        self.assertIn("MAINPID", helper_text)
+        self.assertIn("timeout ", helper_text)
 
     def test_wayfire_ini_bootstraps_systemd_target_without_duplicate_daemons(self) -> None:
         parser = configparser.ConfigParser(interpolation=None)

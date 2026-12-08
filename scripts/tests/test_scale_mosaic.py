@@ -66,6 +66,10 @@ class TestScaleMosaicConfigAndPatch(unittest.TestCase):
         self.assertIn("compute_mosaic_slots", patch_text)
         self.assertIn("get_close_button_view_at", patch_text)
         self.assertIn("scale_backdrop_node_t", patch_text)
+        self.assertIn("lock_live_toplevel", patch_text)
+        self.assertIn("std::weak_ptr<wf::view_interface_t> last_title_overlay", patch_text)
+        self.assertIn("ov->detach();", patch_text)
+        self.assertIn("view->disconnect(&view_geometry_changed);", patch_text)
 
     def test_theme_toggle_syncs_scale_colors_and_custom_accent(self) -> None:
         mod = _load_theme_toggle()

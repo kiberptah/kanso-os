@@ -94,7 +94,7 @@ index d4d26f06..048e02ec 100644
  		</group>
  	</plugin>
 diff --git a/plugins/scale/scale-title-overlay.cpp b/plugins/scale/scale-title-overlay.cpp
-index ace59de9..25177d91 100644
+index ace59de9..12817004 100644
 --- a/plugins/scale/scale-title-overlay.cpp
 +++ b/plugins/scale/scale-title-overlay.cpp
 @@ -10,6 +10,8 @@
@@ -106,7 +106,7 @@ index ace59de9..25177d91 100644
  #include <memory>
  #include <wayfire/opengl.hpp>
  #include <wayfire/util/log.hpp>
-@@ -17,51 +19,52 @@
+@@ -17,51 +19,75 @@
  #include <wayfire/scene.hpp>
  #include <wayfire/scene-render.hpp>
  
@@ -132,10 +132,6 @@ index ace59de9..25177d91 100644
 -     * the given box.
 -     */
 -    void update_overlay_texture(wf::dimensions_t dim)
--    {
--        par.max_size = dim;
--        update_overlay_texture();
--    }
 +bool colors_equal(const wf::color_t& a, const wf::color_t& b)
 +{
 +    return std::fabs(a.r - b.r) < 1e-4 &&
@@ -143,12 +139,7 @@ index ace59de9..25177d91 100644
 +           std::fabs(a.b - b.b) < 1e-4 &&
 +           std::fabs(a.a - b.a) < 1e-4;
 +}
- 
--    void update_overlay_texture()
--    {
--        auto res = overlay.render_text(view->get_title(), par);
--        overflow = res.width > overlay.get_size().width;
--    }
++
 +void cairo_rounded_rect(cairo_t *cr, double x, double y, double w, double h, double r)
 +{
 +    r = std::clamp(r, 0.0, std::min(w, h) * 0.5);
@@ -159,33 +150,26 @@ index ace59de9..25177d91 100644
 +    cairo_arc(cr, x + r, y + r, r, M_PI, M_PI * 1.5);
 +    cairo_close_path(cr);
 +}
- 
--    wf::signal::connection_t<wf::view_title_changed_signal> view_changed_title =
--        [=] (wf::view_title_changed_signal *ev)
++
 +wf::geometry_t union_geometry(const wf::geometry_t& a, const wf::geometry_t& b)
 +{
 +    if (a.width <= 0 || a.height <= 0)
      {
+-        par.max_size = dim;
 -        update_overlay_texture();
--    };
 +        return b;
-+    }
+     }
  
--    view_title_texture_t(wayfire_toplevel_view v, int font_size, const wf::color_t& bg_color,
--        const wf::color_t& text_color, float output_scale) : view(v)
+-    void update_overlay_texture()
 +    if (b.width <= 0 || b.height <= 0)
      {
--        par.font_size    = font_size;
--        par.bg_color     = bg_color;
--        par.text_color   = text_color;
--        par.exact_size   = true;
--        par.output_scale = output_scale;
--
--        view->connect(&view_changed_title);
+-        auto res = overlay.render_text(view->get_title(), par);
+-        overflow = res.width > overlay.get_size().width;
 +        return a;
      }
--};
-+
+ 
+-    wf::signal::connection_t<wf::view_title_changed_signal> view_changed_title =
+-        [=] (wf::view_title_changed_signal *ev)
 +    double x1 = std::min(a.x, b.x);
 +    double y1 = std::min(a.y, b.y);
 +    double x2 = std::max(a.x + a.width, b.x + b.width);
@@ -193,25 +177,60 @@ index ace59de9..25177d91 100644
 +    return {x1, y1, x2 - x1, y2 - y1};
 +}
 +}
++
++wayfire_toplevel_view scale_show_title_t::lock_live_toplevel(
++    const std::weak_ptr<wf::view_interface_t>& wp)
++{
++    auto sp = wp.lock();
++    if (!sp || !sp->is_mapped())
+     {
+-        update_overlay_texture();
+-    };
++        return nullptr;
++    }
+ 
+-    view_title_texture_t(wayfire_toplevel_view v, int font_size, const wf::color_t& bg_color,
+-        const wf::color_t& text_color, float output_scale) : view(v)
++    auto top = wf::toplevel_cast(sp.get());
++    if (!top || top->role != wf::VIEW_ROLE_TOPLEVEL)
+     {
+-        par.font_size    = font_size;
+-        par.bg_color     = bg_color;
+-        par.text_color   = text_color;
+-        par.exact_size   = true;
+-        par.output_scale = output_scale;
++        return nullptr;
++    }
+ 
+-        view->connect(&view_changed_title);
++    if (!top->get_transformed_node()->get_transformer("scale"))
++    {
++        return nullptr;
+     }
+-};
++
++    return top;
++}
  
  namespace wf
  {
-@@ -77,37 +80,55 @@ class title_overlay_node_t : public node_t
+@@ -77,37 +103,101 @@ class title_overlay_node_t : public node_t
          BOTTOM,
      };
  
 -    /* save the transformed view, since we need it in the destructor */
-     wayfire_toplevel_view view;
+-    wayfire_toplevel_view view;
 -    /* the position on the screen we currently render to */
 -    wf::geometry_t geometry{0, 0, 0, 0};
++    std::weak_ptr<wf::view_interface_t> view_weak;
      scale_show_title_t& parent;
 -    unsigned int text_height; /* set in the constructor, should not change */
 -    position pos = position::CENTER;
 -    /* Whether we are currently rendering the overlay by this transformer.
 -     * Set in the pre-render hook and used in the render function. */
 -    bool overlay_shown = false;
--    wf::wl_idle_call idle_update_title;
 +    position pos = position::BOTTOM;
++    bool detached = false;
 +
 +    /* Current cached draw geometries in output-local coordinates */
 +    wf::geometry_t ring_geometry{0, 0, 0, 0};
@@ -248,49 +267,90 @@ index ace59de9..25177d91 100644
 +    int cached_pill_h = 0;
 +    int cached_btn_d  = 0;
 +    int cached_btn_right_pad = 0;
++
+     wf::wl_idle_call idle_update_title;
++    wf::signal::connection_t<wf::view_title_changed_signal> on_title_changed =
++        [this] (wf::view_title_changed_signal*)
++    {
++        if (detached)
++        {
++            return;
++        }
  
 -  private:
 -    /**
 -     * Gets the overlay texture stored with the given view.
 -     */
 -    view_title_texture_t& get_overlay_texture(wayfire_toplevel_view view)
-+    wf::wl_idle_call idle_update_title;
-+    wf::signal::connection_t<wf::view_title_changed_signal> on_title_changed =
-+        [this] (wf::view_title_changed_signal*)
++        cached_title.clear();
++        update_overlay();
++    };
++
++    wayfire_toplevel_view lock_view() const
      {
 -        auto data = view->get_data<view_title_texture_t>();
 -        if (!data)
--        {
++        if (detached)
+         {
 -            auto new_data = new view_title_texture_t(view, parent.title_font_size,
 -                parent.bg_color, parent.text_color, parent.output->handle->scale);
 -            view->store_data<view_title_texture_t>(std::unique_ptr<view_title_texture_t>(
 -                new_data));
 -            return *new_data;
--        }
--
--        return *data.get();
--    }
-+        cached_title.clear();
-+        update_overlay();
-+    };
++            return nullptr;
+         }
  
+-        return *data.get();
++        return scale_show_title_t::lock_live_toplevel(view_weak);
+     }
+ 
++    void detach()
++    {
++        if (detached)
++        {
++            return;
++        }
++
++        detached = true;
++        idle_update_title.disconnect();
++        on_title_changed.disconnect();
++        parent.unregister_node(this);
++
++        auto old_bbox = total_geometry;
++        show_ring          = false;
++        show_pill          = false;
++        ring_geometry      = {0, 0, 0, 0};
++        pill_draw_geometry = {0, 0, 0, 0};
++        pill_box           = {0, 0, 0, 0};
++        close_box          = {0, 0, 0, 0};
++        total_geometry     = {0, 0, 0, 0};
++        ring_texture       = wf::owned_texture_t{};
++        pill_texture       = wf::owned_texture_t{};
++        view_weak.reset();
++
++        if (old_bbox.width > 0 && old_bbox.height > 0)
++        {
++            this->do_push_damage(old_bbox);
++        }
++    }
++
 +  private:
      wf::geometry_t get_scaled_bbox(wayfire_toplevel_view v)
      {
          auto tr = v->get_transformed_node()->
-@@ -122,141 +143,483 @@ class title_overlay_node_t : public node_t
+@@ -122,141 +212,509 @@ class title_overlay_node_t : public node_t
          return v->get_bounding_box();
      }
  
 -    wf::dimensions_t find_maximal_title_size()
-+    bool is_topmost_target()
++    bool is_topmost_target(wayfire_toplevel_view view)
      {
 -        wf::dimensions_t max_size = {0, 0};
 -        auto parent = find_topmost_parent(view);
 -
 -        for (auto v : parent->enumerate_views())
 +        auto top = find_topmost_parent(view);
-+        while (!top->children.empty())
++        while (top && !top->children.empty())
          {
 -            if (!v->get_transformed_node()->is_enabled())
 -            {
@@ -302,10 +362,10 @@ index ace59de9..25177d91 100644
 +        return view == top;
 +    }
 +
-+    bool is_hovered_view() const
++    bool is_hovered_view(wayfire_toplevel_view top) const
 +    {
-+        auto top = find_topmost_parent(view);
-+        return parent.last_title_overlay == top;
++        auto hovered = scale_show_title_t::lock_live_toplevel(parent.last_title_overlay);
++        return hovered && (hovered == top);
 +    }
  
 -            auto bbox = get_scaled_bbox(v);
@@ -369,11 +429,11 @@ index ace59de9..25177d91 100644
 -     * Check if this view should display an overlay.
 -     */
 -    bool should_have_overlay()
-+    void ensure_pill_texture(int bbox_w, float output_scale, bool close_hov)
++    void ensure_pill_texture(wayfire_toplevel_view top, int bbox_w,
++        float output_scale, bool close_hov)
      {
 -        if (this->parent.show_view_title_overlay ==
 -            scale_show_title_t::title_overlay_t::NEVER)
-+        auto top = find_topmost_parent(view);
 +        std::string title = top->get_title();
 +        if (title.empty())
          {
@@ -421,9 +481,8 @@ index ace59de9..25177d91 100644
          {
 -            parent = parent->children[0];
 +            return;
-         }
- 
--        return view == parent;
++        }
++
 +        cached_title             = title;
 +        cached_font              = font_name;
 +        cached_font_size         = font_size;
@@ -579,8 +638,9 @@ index ace59de9..25177d91 100644
 +            cairo_move_to(cr, cx + arm, cy - arm);
 +            cairo_line_to(cr, cx - arm, cy + arm);
 +            cairo_stroke(cr);
-+        }
-+
+         }
+ 
+-        return view == parent;
 +        cairo_surface_flush(surface);
 +        pill_texture = wf::owned_texture_t{surface};
 +
@@ -593,30 +653,26 @@ index ace59de9..25177d91 100644
 +    void update_overlay()
      {
 -        if (!should_have_overlay())
-+        auto old_bbox = total_geometry;
-+        auto top = find_topmost_parent(view);
-+
-+        if (!parent.overview_active || parent.animations_running || !is_topmost_target())
++        if (detached)
          {
 -            if (overlay_shown)
-+            show_ring = false;
-+            show_pill = false;
++            return;
++        }
++
++        auto old_bbox = total_geometry;
++        auto view = lock_view();
++        if (!view)
++        {
++            show_ring          = false;
++            show_pill          = false;
 +            ring_geometry      = {0, 0, 0, 0};
 +            pill_draw_geometry = {0, 0, 0, 0};
 +            pill_box           = {0, 0, 0, 0};
 +            close_box          = {0, 0, 0, 0};
 +            total_geometry     = {0, 0, 0, 0};
-+
-+            if (parent.active_box_view == top)
++            if (old_bbox.width > 0 && old_bbox.height > 0)
              {
 -                this->do_push_damage(get_bounding_box());
-+                parent.active_box_view  = nullptr;
-+                parent.active_pill_box  = {0, 0, 0, 0};
-+                parent.active_close_box = {0, 0, 0, 0};
-+            }
-+
-+            if (old_bbox.width > 0 && old_bbox.height > 0)
-+            {
 +                this->do_push_damage(old_bbox);
              }
  
@@ -625,22 +681,32 @@ index ace59de9..25177d91 100644
          }
  
 -        auto old_bbox = get_bounding_box();
-+        const bool hovered = is_hovered_view();
-+        const wf::color_t hc = parent.highlight_color;
-+
-+        show_ring = hovered && (hc.a > 0.001);
-+        switch (parent.show_view_title_overlay)
++        auto top = find_topmost_parent(view);
++        if (!parent.overview_active || parent.animations_running || !top || !is_topmost_target(view))
 +        {
-+          case scale_show_title_t::title_overlay_t::ALL:
-+            show_pill = true;
-+            break;
++            show_ring          = false;
++            show_pill          = false;
++            ring_geometry      = {0, 0, 0, 0};
++            pill_draw_geometry = {0, 0, 0, 0};
++            pill_box           = {0, 0, 0, 0};
++            close_box          = {0, 0, 0, 0};
++            total_geometry     = {0, 0, 0, 0};
++
++            auto box_view = scale_show_title_t::lock_live_toplevel(parent.active_box_view);
++            if (!box_view || box_view == top)
++            {
++                parent.active_box_view.reset();
++                parent.active_pill_box  = {0, 0, 0, 0};
++                parent.active_close_box = {0, 0, 0, 0};
++            }
  
 -        overlay_shown = true;
 -        auto box = find_maximal_title_size();
 -        auto output_scale = parent.output->handle->scale;
-+          case scale_show_title_t::title_overlay_t::MOUSE:
-+            show_pill = hovered;
-+            break;
++            if (old_bbox.width > 0 && old_bbox.height > 0)
++            {
++                this->do_push_damage(old_bbox);
++            }
  
 -        /**
 -         * regenerate the overlay texture in the following cases:
@@ -656,11 +722,45 @@ index ace59de9..25177d91 100644
 -            (tex.overlay.get_size().width > box.width * output_scale) ||
 -            (tex.overflow &&
 -             (tex.overlay.get_size().width < std::floor(box.width * output_scale))))
+-        {
+-            tex.par.output_scale = output_scale;
+-            tex.update_overlay_texture({box.width, box.height});
++            return;
+         }
+ 
+-        geometry.width  = tex.overlay.get_size().width / output_scale;
+-        geometry.height = tex.overlay.get_size().height / output_scale;
++        const bool hovered = is_hovered_view(top);
++        const wf::color_t hc = parent.highlight_color;
+ 
+-        auto bbox = get_scaled_bbox(view);
+-        geometry.x = bbox.x + bbox.width / 2 - geometry.width / 2;
+-        switch (pos)
++        show_ring = hovered && (hc.a > 0.001);
++        switch (parent.show_view_title_overlay)
+         {
+-          case position::TOP:
+-            geometry.y = bbox.y;
++          case scale_show_title_t::title_overlay_t::ALL:
++            show_pill = true;
+             break;
+ 
+-          case position::CENTER:
+-            geometry.y = bbox.y + bbox.height / 2 - geometry.height / 2;
++          case scale_show_title_t::title_overlay_t::MOUSE:
++            show_pill = hovered;
+             break;
+ 
+-          case position::BOTTOM:
+-            geometry.y = bbox.y + bbox.height - geometry.height / 2;
 +          case scale_show_title_t::title_overlay_t::NEVER:
 +            show_pill = false;
-+            break;
-+        }
-+
+             break;
+         }
+ 
+-        this->do_push_damage(old_bbox);
+-        this->do_push_damage(get_bounding_box());
+-    }
 +        if (!show_ring && !show_pill)
 +        {
 +            ring_geometry      = {0, 0, 0, 0};
@@ -669,13 +769,21 @@ index ace59de9..25177d91 100644
 +            close_box          = {0, 0, 0, 0};
 +            total_geometry     = {0, 0, 0, 0};
 +
-+            if (parent.active_box_view == top)
++            auto box_view = scale_show_title_t::lock_live_toplevel(parent.active_box_view);
++            if (!box_view || box_view == top)
 +            {
-+                parent.active_box_view  = nullptr;
++                parent.active_box_view.reset();
 +                parent.active_pill_box  = {0, 0, 0, 0};
 +                parent.active_close_box = {0, 0, 0, 0};
 +            }
-+
+ 
+-  public:
+-    title_overlay_node_t(
+-        wayfire_toplevel_view view_, position pos_, scale_show_title_t& parent_) :
+-        node_t(false), view(view_), parent(parent_), pos(pos_)
+-    {
+-        auto parent = find_topmost_parent(view);
+-        auto& title = get_overlay_texture(parent);
 +            if (old_bbox.width > 0 && old_bbox.height > 0)
 +            {
 +                this->do_push_damage(old_bbox);
@@ -686,11 +794,9 @@ index ace59de9..25177d91 100644
 +
 +        auto bbox = get_scaled_bbox(top);
 +        if (bbox.width <= 0 || bbox.height <= 0)
-         {
--            tex.par.output_scale = output_scale;
--            tex.update_overlay_texture({box.width, box.height});
-+            show_ring = false;
-+            show_pill = false;
++        {
++            show_ring      = false;
++            show_pill      = false;
 +            total_geometry = {0, 0, 0, 0};
 +            if (old_bbox.width > 0 && old_bbox.height > 0)
 +            {
@@ -698,23 +804,15 @@ index ace59de9..25177d91 100644
 +            }
 +
 +            return;
-         }
- 
--        geometry.width  = tex.overlay.get_size().width / output_scale;
--        geometry.height = tex.overlay.get_size().height / output_scale;
++        }
++
 +        const float output_scale = parent.output->handle->scale;
 +        auto tr = top->get_transformed_node()->
 +            get_transformer<wf::scene::view_2d_transformer_t>("scale");
 +        const double view_scale = tr ? std::clamp((double)tr->scale_x, 0.1, 1.0) : 1.0;
- 
--        auto bbox = get_scaled_bbox(view);
--        geometry.x = bbox.x + bbox.width / 2 - geometry.width / 2;
--        switch (pos)
++
 +        if (show_ring)
-         {
--          case position::TOP:
--            geometry.y = bbox.y;
--            break;
++        {
 +            ensure_ring_texture((int)std::round(bbox.width), (int)std::round(bbox.height),
 +                view_scale, output_scale, hc);
 +            ring_geometry = {
@@ -728,17 +826,14 @@ index ace59de9..25177d91 100644
 +            ring_geometry = {0, 0, 0, 0};
 +        }
  
--          case position::CENTER:
--            geometry.y = bbox.y + bbox.height / 2 - geometry.height / 2;
--            break;
+-        if (title.overlay.get_texture() != nullptr)
 +        if (show_pill)
-+        {
+         {
+-            text_height = (unsigned int)std::ceil(
+-                title.overlay.get_size().height / title.par.output_scale);
 +            const bool close_hov = hovered && parent.close_button_hovered;
-+            ensure_pill_texture((int)std::round(bbox.width), output_scale, close_hov);
- 
--          case position::BOTTOM:
--            geometry.y = bbox.y + bbox.height - geometry.height / 2;
--            break;
++            ensure_pill_texture(top, (int)std::round(bbox.width), output_scale, close_hov);
++
 +            pill_box.width  = (double)cached_pill_w;
 +            pill_box.height = (double)cached_pill_h;
 +            pill_box.x      = std::round(bbox.x + (bbox.width - pill_box.width) * 0.5);
@@ -781,25 +876,28 @@ index ace59de9..25177d91 100644
 +
 +            if (hovered)
 +            {
-+                parent.active_box_view  = top;
++                parent.active_box_view  = top->weak_from_this();
 +                parent.active_pill_box  = pill_box;
 +                parent.active_close_box = close_box;
 +            }
-+        } else
-+        {
+         } else
+         {
+-            text_height =
+-                wf::cairo_text_t::measure_height(title.par.font_size, true);
 +            pill_draw_geometry = {0, 0, 0, 0};
 +            pill_box           = {0, 0, 0, 0};
 +            close_box          = {0, 0, 0, 0};
-+            if (parent.active_box_view == top)
++
++            auto box_view = scale_show_title_t::lock_live_toplevel(parent.active_box_view);
++            if (!box_view || box_view == top)
 +            {
-+                parent.active_box_view  = nullptr;
++                parent.active_box_view.reset();
 +                parent.active_pill_box  = {0, 0, 0, 0};
 +                parent.active_close_box = {0, 0, 0, 0};
 +            }
          }
  
--        this->do_push_damage(old_bbox);
--        this->do_push_damage(get_bounding_box());
+-        idle_update_title.set_callback([=] () { update_title(); });
 +        total_geometry = union_geometry(ring_geometry, pill_draw_geometry);
 +
 +        if (old_bbox.width > 0 && old_bbox.height > 0)
@@ -811,30 +909,16 @@ index ace59de9..25177d91 100644
 +        {
 +            this->do_push_damage(total_geometry);
 +        }
-     }
- 
--  public:
-     title_overlay_node_t(
-         wayfire_toplevel_view view_, position pos_, scale_show_title_t& parent_) :
-         node_t(false), view(view_), parent(parent_), pos(pos_)
-     {
--        auto parent = find_topmost_parent(view);
--        auto& title = get_overlay_texture(parent);
--
--        if (title.overlay.get_texture() != nullptr)
--        {
--            text_height = (unsigned int)std::ceil(
--                title.overlay.get_size().height / title.par.output_scale);
--        } else
--        {
--            text_height =
--                wf::cairo_text_t::measure_height(title.par.font_size, true);
--        }
-+        auto top = find_topmost_parent(view);
++    }
++
++    title_overlay_node_t(
++        wayfire_toplevel_view view_, position pos_, scale_show_title_t& parent_) :
++        node_t(false), view_weak(view_->weak_from_this()), parent(parent_), pos(pos_)
++    {
++        auto top = find_topmost_parent(view_);
 +        top->connect(&on_title_changed);
 +        parent.register_node(this);
- 
--        idle_update_title.set_callback([=] () { update_title(); });
++
 +        idle_update_title.set_callback([this] () { update_overlay(); });
          idle_update_title.run_once();
      }
@@ -842,11 +926,11 @@ index ace59de9..25177d91 100644
      ~title_overlay_node_t()
      {
 -        view->erase_data<view_title_texture_t>();
-+        parent.unregister_node(this);
++        detach();
      }
  
      void gen_render_instances(
-@@ -277,7 +640,7 @@ class title_overlay_node_t : public node_t
+@@ -277,7 +735,7 @@ class title_overlay_node_t : public node_t
  
      wf::geometry_t get_bounding_box() override
      {
@@ -855,12 +939,12 @@ index ace59de9..25177d91 100644
      }
  };
  
-@@ -304,35 +667,41 @@ class title_overlay_render_instance_t : public render_instance_t
+@@ -304,35 +762,52 @@ class title_overlay_render_instance_t : public render_instance_t
      void schedule_instructions(std::vector<render_instruction_t>& instructions,
          const wf::render_target_t& target, wf::regionf_t& damage) override
      {
 -        if (!self->overlay_shown || !self->view->has_data<view_title_texture_t>())
-+        if (!self->show_ring && !self->show_pill)
++        if (self->detached || (!self->show_ring && !self->show_pill))
 +        {
 +            return;
 +        }
@@ -884,23 +968,33 @@ index ace59de9..25177d91 100644
      {
 -        auto& title = *self->view->get_data<view_title_texture_t>();
 -        auto tr     = self->view->get_transformed_node()
-+        auto tr = self->view->get_transformed_node()
-             ->get_transformer<wf::scene::view_2d_transformer_t>("scale");
-+        const float alpha = tr ? (float)tr->alpha : 1.0f;
+-            ->get_transformer<wf::scene::view_2d_transformer_t>("scale");
++        if (self->detached)
++        {
++            return;
++        }
  
 -        if (!title.overlay.get_texture())
-+        if (self->show_ring && self->ring_texture.get_texture())
++        auto view = self->lock_view();
++        if (!view)
          {
 -            /* this should not happen */
--            return;
-+            data.pass->add_texture(self->ring_texture.get_texture(), data.target,
-+                self->ring_geometry, data.damage, 1.0f);
+             return;
          }
  
 -        data.pass->add_texture(title.overlay.get_texture(), data.target, self->geometry, data.damage,
 -            tr->alpha);
--
++        auto tr = view->get_transformed_node()
++            ->get_transformer<wf::scene::view_2d_transformer_t>("scale");
++        const float alpha = tr ? (float)tr->alpha : 1.0f;
+ 
 -        self->idle_update_title.run_once();
++        if (self->show_ring && self->ring_texture.get_texture())
++        {
++            data.pass->add_texture(self->ring_texture.get_texture(), data.target,
++                self->ring_geometry, data.damage, 1.0f);
++        }
++
 +        if (self->show_pill && self->pill_texture.get_texture())
 +        {
 +            data.pass->add_texture(self->pill_texture.get_texture(), data.target,
@@ -909,7 +1003,7 @@ index ace59de9..25177d91 100644
      }
  };
  
-@@ -349,43 +718,62 @@ void title_overlay_node_t::gen_render_instances(
+@@ -349,43 +824,67 @@ void title_overlay_node_t::gen_render_instances(
  scale_show_title_t::scale_show_title_t() :
      view_filter{[this] (auto)
      {
@@ -919,14 +1013,14 @@ index ace59de9..25177d91 100644
  
      scale_end{[this] (auto)
      {
-+        overview_active        = false;
-+        animations_running     = false;
++        overview_active         = false;
++        animations_running      = false;
          show_view_title_overlay = title_overlay_t::NEVER;
 -        last_title_overlay = nullptr;
-+        auto prev = last_title_overlay;
-+        last_title_overlay     = nullptr;
++        auto prev = lock_live_toplevel(last_title_overlay);
++        last_title_overlay.reset();
 +        close_button_hovered   = false;
-+        active_box_view        = nullptr;
++        active_box_view.reset();
 +        active_pill_box        = {0, 0, 0, 0};
 +        active_close_box       = {0, 0, 0, 0};
 +        pointer_controls_hover = true;
@@ -948,11 +1042,12 @@ index ace59de9..25177d91 100644
      {
 -        const std::string& opt = show_view_title_overlay_opt;
 -        if (opt == "never")
--        {
++        if (!signal->view || !signal->view->is_mapped())
+         {
 -            /* TODO: support changing this option while scale is running! */
--            return;
--        }
--
+             return;
+         }
+ 
          using namespace wf::scene;
  
          const std::string& pos_opt = title_position;
@@ -963,14 +1058,14 @@ index ace59de9..25177d91 100644
              pos = title_overlay_node_t::position::TOP;
 -        } else if (pos_opt == "bottom")
 +        } else if (pos_opt == "center")
-         {
--            pos = title_overlay_node_t::position::BOTTOM;
++        {
 +            pos = title_overlay_node_t::position::CENTER;
 +        }
 +
 +        auto tr = signal->view->get_transformed_node()->get_transformer("scale");
 +        if (!tr || !tr->parent())
-+        {
+         {
+-            pos = title_overlay_node_t::position::BOTTOM;
 +            return;
          }
  
@@ -984,7 +1079,53 @@ index ace59de9..25177d91 100644
  
          auto node = std::make_shared<title_overlay_node_t>(signal->view, pos, *this);
          wf::scene::add_front(parent, node);
-@@ -414,15 +802,15 @@ rem_title_overlay{[] (scale_transformer_removed_signal *signal)
+@@ -393,17 +892,42 @@ add_title_overlay{[this] (scale_transformer_added_signal *signal)
+     }
+ },
+ 
+-rem_title_overlay{[] (scale_transformer_removed_signal *signal)
++rem_title_overlay{[this] (scale_transformer_removed_signal *signal)
+     {
+         using namespace wf::scene;
+-        node_t *tr = signal->view->get_transformed_node()->get_transformer("scale").get();
++        if (!signal->view)
++        {
++            return;
++        }
+ 
++        notify_view_removed(signal->view);
++
++        // Detach any overlay node referencing this view synchronously before removal
++        // so render instances holding a shared_ptr can never dereference a dying view.
++        const auto *target_ptr = signal->view.get();
++        auto nodes_copy = overlay_nodes;
++        for (auto *ov : nodes_copy)
++        {
++            if (!ov)
++            {
++                continue;
++            }
++
++            auto node_sp = ov->view_weak.lock();
++            if (!node_sp || node_sp.get() == target_ptr)
++            {
++                ov->detach();
++            }
++        }
++
++        node_t *tr = signal->view->get_transformed_node()->get_transformer("scale").get();
+         while (tr)
+         {
+             for (auto& ch : tr->get_children())
+             {
+-                if (dynamic_cast<title_overlay_node_t*>(ch.get()))
++                if (auto *ov = dynamic_cast<title_overlay_node_t*>(ch.get()))
+                 {
++                    ov->detach();
+                     remove_child(ch);
+                     break;
+                 }
+@@ -414,15 +938,15 @@ rem_title_overlay{[] (scale_transformer_removed_signal *signal)
      }
  },
  
@@ -1004,11 +1145,27 @@ index ace59de9..25177d91 100644
      }
  }
  
-@@ -441,6 +829,195 @@ void scale_show_title_t::fini()
+@@ -441,6 +965,232 @@ void scale_show_title_t::fini()
  {
      post_motion.disconnect();
      post_absolute_motion.disconnect();
++    auto nodes_copy = overlay_nodes;
++    for (auto *ov : nodes_copy)
++    {
++        if (ov)
++        {
++            ov->detach();
++        }
++    }
++
 +    overlay_nodes.clear();
++    last_title_overlay.reset();
++    active_box_view.reset();
++}
++
++wayfire_toplevel_view scale_show_title_t::get_hovered_view() const
++{
++    return lock_live_toplevel(last_title_overlay);
 +}
 +
 +void scale_show_title_t::register_node(wf::scene::title_overlay_node_t *node)
@@ -1025,15 +1182,22 @@ index ace59de9..25177d91 100644
 +
 +void scale_show_title_t::update_node_for_view(wayfire_toplevel_view view)
 +{
-+    if (!view)
++    if (!view || !view->is_mapped())
 +    {
 +        return;
 +    }
 +
 +    auto top = wf::find_topmost_parent(view);
-+    for (auto *node : overlay_nodes)
++    auto nodes_copy = overlay_nodes;
++    for (auto *node : nodes_copy)
 +    {
-+        if (node && wf::find_topmost_parent(node->view) == top)
++        if (!node || node->detached)
++        {
++            continue;
++        }
++
++        auto nv = node->lock_view();
++        if (nv && wf::find_topmost_parent(nv) == top)
 +        {
 +            node->update_overlay();
 +        }
@@ -1042,9 +1206,10 @@ index ace59de9..25177d91 100644
 +
 +void scale_show_title_t::update_all_nodes()
 +{
-+    for (auto *node : overlay_nodes)
++    auto nodes_copy = overlay_nodes;
++    for (auto *node : nodes_copy)
 +    {
-+        if (node)
++        if (node && !node->detached)
 +        {
 +            node->update_overlay();
 +        }
@@ -1085,13 +1250,20 @@ index ace59de9..25177d91 100644
 +        return;
 +    }
 +
-+    auto target = view ? wf::find_topmost_parent(view) : nullptr;
++    auto target = (view && view->is_mapped()) ? wf::find_topmost_parent(view) : nullptr;
 +    pointer_controls_hover = false;
 +    last_pointer_pos       = wf::get_core().get_cursor_position();
 +    has_last_pointer_pos   = true;
 +
-+    auto prev = last_title_overlay;
-+    last_title_overlay   = target;
++    auto prev = lock_live_toplevel(last_title_overlay);
++    if (target)
++    {
++        last_title_overlay = target->weak_from_this();
++    } else
++    {
++        last_title_overlay.reset();
++    }
++
 +    close_button_hovered = false;
 +
 +    if (prev != target)
@@ -1119,15 +1291,17 @@ index ace59de9..25177d91 100644
 +    }
 +
 +    auto top = wf::find_topmost_parent(view);
-+    if (last_title_overlay == top)
++    auto last_sp = last_title_overlay.lock();
++    if (!last_sp || last_sp.get() == view.get() || (top && last_sp.get() == top.get()))
 +    {
-+        last_title_overlay   = nullptr;
++        last_title_overlay.reset();
 +        close_button_hovered = false;
 +    }
 +
-+    if (active_box_view == top)
++    auto box_sp = active_box_view.lock();
++    if (!box_sp || box_sp.get() == view.get() || (top && box_sp.get() == top.get()))
 +    {
-+        active_box_view  = nullptr;
++        active_box_view.reset();
 +        active_pill_box  = {0, 0, 0, 0};
 +        active_close_box = {0, 0, 0, 0};
 +    }
@@ -1157,12 +1331,14 @@ index ace59de9..25177d91 100644
 +
 +wayfire_toplevel_view scale_show_title_t::get_close_button_view_at(wf::pointf_t global_pos) const
 +{
-+    if (!overview_active || animations_running || !show_close_button || !active_box_view)
++    if (!overview_active || animations_running || !show_close_button)
 +    {
 +        return nullptr;
 +    }
 +
-+    if (active_box_view != last_title_overlay)
++    auto box_view = lock_live_toplevel(active_box_view);
++    auto hovered  = lock_live_toplevel(last_title_overlay);
++    if (!box_view || box_view != hovered)
 +    {
 +        return nullptr;
 +    }
@@ -1171,7 +1347,7 @@ index ace59de9..25177d91 100644
 +    wf::pointf_t local{global_pos.x - offset.x, global_pos.y - offset.y};
 +    if (point_in_box(local, active_close_box, CLOSE_HIT_PAD))
 +    {
-+        return active_box_view;
++        return box_view;
 +    }
 +
 +    return nullptr;
@@ -1179,12 +1355,14 @@ index ace59de9..25177d91 100644
 +
 +wayfire_toplevel_view scale_show_title_t::get_pill_view_at(wf::pointf_t global_pos) const
 +{
-+    if (!overview_active || animations_running || !active_box_view)
++    if (!overview_active || animations_running)
 +    {
 +        return nullptr;
 +    }
 +
-+    if (active_box_view != last_title_overlay)
++    auto box_view = lock_live_toplevel(active_box_view);
++    auto hovered  = lock_live_toplevel(last_title_overlay);
++    if (!box_view || box_view != hovered)
 +    {
 +        return nullptr;
 +    }
@@ -1193,14 +1371,14 @@ index ace59de9..25177d91 100644
 +    wf::pointf_t local{global_pos.x - offset.x, global_pos.y - offset.y};
 +    if (point_in_box(local, active_pill_box, 0))
 +    {
-+        return active_box_view;
++        return box_view;
 +    }
 +
 +    return nullptr;
  }
  
  void scale_show_title_t::update_title_overlay_opt()
-@@ -457,41 +1034,93 @@ void scale_show_title_t::update_title_overlay_opt()
+@@ -457,41 +1207,110 @@ void scale_show_title_t::update_title_overlay_opt()
          show_view_title_overlay = title_overlay_t::NEVER;
      }
  
@@ -1228,25 +1406,26 @@ index ace59de9..25177d91 100644
 -    wayfire_toplevel_view v = scale_find_view_at(wf::get_core().get_cursor_position(), output);
 -    if (v)
 +    if (!overview_active || animations_running)
-+    {
-+        return;
-+    }
-+
-+    auto global_pos = wf::get_core().get_cursor_position();
-+    if (!force && !pointer_controls_hover)
      {
 -        v = wf::find_topmost_parent(v);
++        return;
++    }
+ 
+-        if (v->role != wf::VIEW_ROLE_TOPLEVEL)
++    auto global_pos = wf::get_core().get_cursor_position();
++    if (!force && !pointer_controls_hover)
++    {
 +        if (has_last_pointer_pos)
-+        {
+         {
+-            v = nullptr;
 +            double dx = global_pos.x - last_pointer_pos.x;
 +            double dy = global_pos.y - last_pointer_pos.y;
 +            if ((dx * dx + dy * dy) < 4.0)
 +            {
 +                return;
 +            }
-+        }
- 
--        if (v->role != wf::VIEW_ROLE_TOPLEVEL)
+         }
++
 +        pointer_controls_hover = true;
 +    }
 +
@@ -1256,42 +1435,57 @@ index ace59de9..25177d91 100644
 +    auto offset = wf::origin(output->get_layout_geometry());
 +    wf::pointf_t local{global_pos.x - offset.x, global_pos.y - offset.y};
 +
-+    wayfire_toplevel_view v = nullptr;
-+    if (active_box_view && active_box_view == last_title_overlay &&
-+        point_in_box(local, active_pill_box, 0))
++    auto prev     = lock_live_toplevel(last_title_overlay);
++    auto box_view = lock_live_toplevel(active_box_view);
++    if (!box_view)
 +    {
-+        v = active_box_view;
++        active_box_view.reset();
++        active_pill_box  = {0, 0, 0, 0};
++        active_close_box = {0, 0, 0, 0};
+     }
+ 
+-    if (v != last_title_overlay)
++    wayfire_toplevel_view v = nullptr;
++    if (box_view && box_view == prev && point_in_box(local, active_pill_box, 0))
+     {
+-        if (last_title_overlay)
++        v = box_view;
 +    } else
 +    {
 +        v = scale_find_view_at(global_pos, output);
 +        if (v)
          {
--            v = nullptr;
+-            last_title_overlay->damage();
 +            v = wf::find_topmost_parent(v);
-+            if (v->role != wf::VIEW_ROLE_TOPLEVEL)
++            if (!v || !v->is_mapped() ||
++                v->role != wf::VIEW_ROLE_TOPLEVEL ||
++                !v->get_transformed_node()->get_transformer("scale"))
 +            {
 +                v = nullptr;
 +            }
-         }
-     }
- 
--    if (v != last_title_overlay)
++        }
++    }
++
 +    bool over_close = false;
-+    if (v && v == active_box_view && show_close_button)
++    if (v && v == box_view && show_close_button)
 +    {
 +        over_close = point_in_box(local, active_close_box, CLOSE_HIT_PAD);
 +    }
 +
-+    if (v != last_title_overlay || over_close != close_button_hovered)
-     {
--        if (last_title_overlay)
-+        auto prev = last_title_overlay;
-+        last_title_overlay   = v;
++    if (v != prev || over_close != close_button_hovered)
++    {
++        if (v)
++        {
++            last_title_overlay = v->weak_from_this();
++        } else
++        {
++            last_title_overlay.reset();
++        }
++
 +        close_button_hovered = over_close;
 +
 +        if (prev && prev != v)
-         {
--            last_title_overlay->damage();
++        {
 +            update_node_for_view(prev);
          }
  
@@ -1302,7 +1496,8 @@ index ace59de9..25177d91 100644
 +            update_node_for_view(v);
 +
 +            // Re-check close button immediately once newly hovered pill's box is computed
-+            bool recheck_close = show_close_button && (v == active_box_view) &&
++            auto updated_box_view = lock_live_toplevel(active_box_view);
++            bool recheck_close = show_close_button && (v == updated_box_view) &&
 +                point_in_box(local, active_close_box, CLOSE_HIT_PAD);
 +            if (recheck_close != close_button_hovered)
 +            {
@@ -1313,18 +1508,20 @@ index ace59de9..25177d91 100644
      }
  }
 diff --git a/plugins/scale/scale-title-overlay.hpp b/plugins/scale/scale-title-overlay.hpp
-index 712424c7..267bf0b4 100644
+index 712424c7..1541e435 100644
 --- a/plugins/scale/scale-title-overlay.hpp
 +++ b/plugins/scale/scale-title-overlay.hpp
-@@ -3,6 +3,7 @@
+@@ -2,7 +2,9 @@
+ 
  #include "wayfire/signal-definitions.hpp"
  #include "wayfire/signal-provider.hpp"
++#include <memory>
  #include <string>
 +#include <vector>
  
  #include <wayfire/plugin.hpp>
  #include <wayfire/output.hpp>
-@@ -20,14 +21,19 @@ class title_overlay_node_t;
+@@ -20,14 +22,19 @@ class title_overlay_node_t;
  class scale_show_title_t
  {
    protected:
@@ -1346,7 +1543,7 @@ index 712424c7..267bf0b4 100644
  
    public:
      scale_show_title_t();
-@@ -36,6 +42,30 @@ class scale_show_title_t
+@@ -36,6 +43,27 @@ class scale_show_title_t
  
      void fini();
  
@@ -1368,16 +1565,13 @@ index 712424c7..267bf0b4 100644
 +    /* Hit-test the active hover pill (anywhere on pill) in global layout coordinates */
 +    wayfire_toplevel_view get_pill_view_at(wf::pointf_t global_pos) const;
 +
-+    /* Currently hovered or keyboard-highlighted topmost view */
-+    wayfire_toplevel_view get_hovered_view() const
-+    {
-+        return last_title_overlay;
-+    }
++    /* Currently hovered or keyboard-highlighted topmost view (null if destroyed/unmapped) */
++    wayfire_toplevel_view get_hovered_view() const;
 +
    protected:
      /* signals */
      wf::signal::connection_t<scale_filter_signal> view_filter;
-@@ -55,10 +85,31 @@ class scale_show_title_t
+@@ -55,10 +83,34 @@ class scale_show_title_t
  
      friend class wf::scene::title_overlay_node_t;
  
@@ -1391,17 +1585,20 @@ index 712424c7..267bf0b4 100644
 +    bool has_last_pointer_pos = false;
 +    wf::pointf_t last_pointer_pos{0.0, 0.0};
 +
-+    /* Currently hovered or keyboard-focused topmost view */
-+    wayfire_toplevel_view last_title_overlay = nullptr;
++    /* Weak references prevent any use-after-free when a view closes/unmaps mid-overview */
++    std::weak_ptr<wf::view_interface_t> last_title_overlay;
 +    bool close_button_hovered = false;
 +
 +    /* Active hit-test rectangles in output-local coordinates */
-+    wayfire_toplevel_view active_box_view = nullptr;
++    std::weak_ptr<wf::view_interface_t> active_box_view;
 +    wf::geometry_t active_pill_box{0, 0, 0, 0};
 +    wf::geometry_t active_close_box{0, 0, 0, 0};
 +
-+    /* Live overlay nodes */
++    /* Live overlay nodes (unregistered synchronously on detach / removal) */
 +    std::vector<wf::scene::title_overlay_node_t*> overlay_nodes;
++
++    static wayfire_toplevel_view lock_live_toplevel(
++        const std::weak_ptr<wf::view_interface_t>& wp);
 +
 +    void register_node(wf::scene::title_overlay_node_t *node);
 +    void unregister_node(wf::scene::title_overlay_node_t *node);
@@ -1414,7 +1611,7 @@ index 712424c7..267bf0b4 100644
 +    bool point_in_box(wf::pointf_t local_pos, const wf::geometry_t& box, int pad = 0) const;
  };
 diff --git a/plugins/scale/scale.cpp b/plugins/scale/scale.cpp
-index c9e2d16b..80c7911d 100644
+index c9e2d16b..79f553c0 100644
 --- a/plugins/scale/scale.cpp
 +++ b/plugins/scale/scale.cpp
 @@ -1,9 +1,12 @@
@@ -1569,7 +1766,15 @@ index c9e2d16b..80c7911d 100644
  
          setup_workspace_switching();
  
-@@ -254,7 +353,7 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
+@@ -241,6 +340,7 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
+         output->emit(&data);
+         view->get_transformed_node()->rem_transformer(SCALE_TRANSFORMER);
+         view->disconnect(&view_unmapped);
++        view->disconnect(&view_geometry_changed);
+         set_tiled_wobbly(view, false);
+     }
+ 
+@@ -254,7 +354,7 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
                  pop_transformer(toplevel);
              }
  
@@ -1578,7 +1783,7 @@ index c9e2d16b..80c7911d 100644
              {
                  wf::scene::set_node_enabled(e.first->get_root_node(), false);
              }
-@@ -281,7 +380,7 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
+@@ -281,7 +381,7 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
          if (active && (all_same_as_current_workspace_views() ||
                         (want_all_workspaces == this->all_workspaces)))
          {
@@ -1587,7 +1792,7 @@ index c9e2d16b..80c7911d 100644
              return true;
          }
  
-@@ -423,6 +522,11 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
+@@ -423,6 +523,11 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
          {
              last_selected_view = nullptr;
          }
@@ -1599,7 +1804,7 @@ index c9e2d16b..80c7911d 100644
      }
  
      /* Remove transformer from view and remove view from the scale_data map */
-@@ -433,11 +537,13 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
+@@ -433,16 +538,23 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
              return;
          }
  
@@ -1609,13 +1814,38 @@ index c9e2d16b..80c7911d 100644
              wf::scene::set_node_enabled(view->get_root_node(), false);
          }
  
+-        for (auto v : view->enumerate_views(false))
 +        show_title.notify_view_removed(view);
 +
-         for (auto v : view->enumerate_views(false))
++        auto subviews = view->enumerate_views(false);
++        for (auto v : subviews)
          {
              check_focus_view(v);
-@@ -456,23 +562,81 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
+-            pop_transformer(v);
+-            scale_data.erase(v);
++            show_title.notify_view_removed(v);
++            if (scale_data.count(v))
++            {
++                pop_transformer(v);
++                scale_data.erase(v);
++            }
+         }
+     }
  
+@@ -454,25 +566,99 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
+             return;
+         }
+ 
++        if (pending_close_view && !scale_data.count(pending_close_view))
++        {
++            pending_close_view = nullptr;
++        }
++
++        if (last_selected_view && !scale_data.count(last_selected_view))
++        {
++            last_selected_view = nullptr;
++        }
++
          if (state == WLR_BUTTON_PRESSED)
          {
 -            auto view = scale_find_view_at(input_position, output);
@@ -1646,7 +1876,10 @@ index c9e2d16b..80c7911d 100644
                  // Mark the view as the target of the next input release operation
 -                last_selected_view = view;
 +                last_selected_view = wf::find_topmost_parent(view);
-+                drag_helper->set_pending_drag(input_position);
++                if (button == BTN_LEFT)
++                {
++                    drag_helper->set_pending_drag(input_position);
++                }
              } else
              {
                  last_selected_view = nullptr;
@@ -1654,11 +1887,15 @@ index c9e2d16b..80c7911d 100644
 +                {
 +                    pending_empty_click = true;
 +                }
-+            }
-+
-+            return;
-+        }
-+
+             }
+ 
+-            drag_helper->set_pending_drag(input_position);
+             return;
+         }
+ 
+-        drag_helper->handle_input_released();
+-        auto view = scale_find_view_at(input_position, output);
+-        if (!view || (last_selected_view != view))
 +        if (button == BTN_LEFT && pending_close_view)
 +        {
 +            auto target = pending_close_view;
@@ -1667,15 +1904,15 @@ index c9e2d16b..80c7911d 100644
 +            if (release_close && wf::find_topmost_parent(release_close) == target)
 +            {
 +                target->close();
-             }
- 
--            drag_helper->set_pending_drag(input_position);
-             return;
-         }
- 
-         drag_helper->handle_input_released();
--        auto view = scale_find_view_at(input_position, output);
--        if (!view || (last_selected_view != view))
++            }
++
++            return;
++        }
++
++        if (button == BTN_LEFT || drag_helper->view)
++        {
++            drag_helper->handle_input_released();
++        }
 +
 +        if (button == BTN_LEFT && pending_empty_click)
 +        {
@@ -1701,7 +1938,7 @@ index c9e2d16b..80c7911d 100644
          {
              last_selected_view = nullptr;
              // Operation was cancelled, for ex. dragged outside of the view
-@@ -485,9 +649,10 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
+@@ -485,9 +671,10 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
          {
            case BTN_LEFT:
              // Focus the view under the mouse
@@ -1715,7 +1952,7 @@ index c9e2d16b..80c7911d 100644
  
              // End scale
              initial_focus_view.reset();
-@@ -495,10 +660,10 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
+@@ -495,10 +682,10 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
              break;
  
            case BTN_MIDDLE:
@@ -1728,8 +1965,13 @@ index c9e2d16b..80c7911d 100644
              }
  
              break;
-@@ -568,47 +733,128 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
-         return get_views().front();
+@@ -565,50 +752,132 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
+             }
+         }
+ 
+-        return get_views().front();
++        auto views = get_views();
++        return views.empty() ? nullptr : views.front();
      }
  
 -    /* Process key event */
@@ -1875,7 +2117,7 @@ index c9e2d16b..80c7911d 100644
              break;
  
            case KEY_LEFT:
-@@ -619,72 +865,96 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
+@@ -619,72 +888,96 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
              next_col++;
              break;
  
@@ -2014,7 +2256,7 @@ index c9e2d16b..80c7911d 100644
          for (auto& e : scale_data)
          {
              auto view = e.first;
-@@ -909,148 +1179,478 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
+@@ -909,150 +1202,480 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
              });
  
              current_focus_view = views.empty() ? nullptr : views.front();
@@ -2065,12 +2307,6 @@ index c9e2d16b..80c7911d 100644
          }
  
 -        filter_views(views);
--
--        auto workarea = output->workarea->get_workarea();
--        workarea.x     += outer_margin;
--        workarea.y     += outer_margin;
--        workarea.width -= outer_margin * 2;
--        workarea.height -= outer_margin * 2;
 +        const double gap = std::max(0.0, (double)(int)spacing);
 +        const double pad = (outer_margin > 0) ? (double)(int)outer_margin : gap;
 +        const double area_x = workarea.x + pad;
@@ -2078,6 +2314,12 @@ index c9e2d16b..80c7911d 100644
 +        const double avail_w = std::max(1.0, (double)workarea.width - 2.0 * pad);
 +        const double avail_h = std::max(1.0, (double)workarea.height - 2.0 * pad);
  
+-        auto workarea = output->workarea->get_workarea();
+-        workarea.x     += outer_margin;
+-        workarea.y     += outer_margin;
+-        workarea.width -= outer_margin * 2;
+-        workarea.height -= outer_margin * 2;
+-
 -        auto sorted_rows = view_sort(views);
 -        size_t cnt_rows  = sorted_rows.size();
 +        // Deterministic spatial ordering by vertical center, then horizontal center
@@ -2443,6 +2685,12 @@ index c9e2d16b..80c7911d 100644
 +            workarea.y     += outer_margin;
 +            workarea.width -= outer_margin * 2;
 +            workarea.height -= outer_margin * 2;
++
++            auto sorted_rows = view_sort(views);
++            size_t cnt_rows  = sorted_rows.size();
++            const double scaled_height = std::max((double)
++                (workarea.height - (cnt_rows + 1) * spacing) / cnt_rows, 1.0);
++            current_row_sizes.clear();
  
 -                    // Take padding into account
 -                    double scale = calculate_scale(wf::fdimensions(vg));
@@ -2450,12 +2698,6 @@ index c9e2d16b..80c7911d 100644
 -                    if (!allow_scale_zoom &&
 -                        (child != view) &&
 -                        (max_scale_child > 0.0))
-+            auto sorted_rows = view_sort(views);
-+            size_t cnt_rows  = sorted_rows.size();
-+            const double scaled_height = std::max((double)
-+                (workarea.height - (cnt_rows + 1) * spacing) / cnt_rows, 1.0);
-+            current_row_sizes.clear();
-+
 +            for (size_t i = 0; i < cnt_rows; i++)
 +            {
 +                size_t cnt_cols = sorted_rows[i].size();
@@ -2494,8 +2736,8 @@ index c9e2d16b..80c7911d 100644
 +                    slot.row        = (int)i;
 +                    slot.col        = (int)j;
 +                    planned_slots.push_back(slot);
-                 }
-             }
++                }
++            }
 +        } else
 +        {
 +            planned_slots = compute_mosaic_slots(views, workarea);
@@ -2556,7 +2798,7 @@ index c9e2d16b..80c7911d 100644
 +                {
 +                    setup_view_transform(child_data, 1, 1, 0, 0, 1);
 +                    continue;
-+                }
+                 }
 +
 +                auto vg = child->get_geometry();
 +                wf::pointf_t center = {vg.x + vg.width / 2.0, vg.y + vg.height / 2.0};
@@ -2582,16 +2824,36 @@ index c9e2d16b..80c7911d 100644
 +                const double dy = slot.slot_cy - center.y;
 +                setup_view_transform(child_data, scale, scale,
 +                    dx, dy, target_alpha);
-+            }
-+        }
-+
+             }
+         }
+ 
 +        if (active)
 +        {
 +            show_title.set_animating(true);
-         }
- 
++        }
++
          set_hook();
-@@ -1232,6 +1832,11 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
+         transform_views();
+     }
+@@ -1130,11 +1753,16 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
+ 
+     void handle_view_unmapped(wayfire_toplevel_view view)
+     {
++        if (!view || !scale_data.count(view))
++        {
++            return;
++        }
++
+         remove_view(view);
+         if (scale_data.empty())
+         {
+             finalize();
+-        } else if (!view->parent)
++        } else if (active && !view->parent)
+         {
+             layout_slots(get_views());
+         }
+@@ -1232,6 +1860,11 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
      /* Returns true if any scale animation is running */
      bool animation_running()
      {
@@ -2603,7 +2865,7 @@ index c9e2d16b..80c7911d 100644
          for (auto& e : scale_data)
          {
              if (e.second.fade_animation.running() ||
-@@ -1258,6 +1863,9 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
+@@ -1258,6 +1891,9 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
          if (running)
          {
              output->render->schedule_redraw();
@@ -2613,7 +2875,7 @@ index c9e2d16b..80c7911d 100644
          }
  
          if (active || running)
-@@ -1350,16 +1958,33 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
+@@ -1350,16 +1986,33 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
  
          // Make sure no leftover events from the activation binding
          // trigger an action in scale
@@ -2649,7 +2911,7 @@ index c9e2d16b..80c7911d 100644
          layout_slots(get_views());
  
          output->connect(&on_view_mapped);
-@@ -1373,10 +1998,35 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
+@@ -1373,10 +2026,35 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
          return true;
      }
  
@@ -2685,7 +2947,7 @@ index c9e2d16b..80c7911d 100644
  
          set_hook();
          on_view_mapped.disconnect();
-@@ -1388,9 +2038,16 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
+@@ -1388,9 +2066,16 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
          grab->ungrab_input();
          output->deactivate_plugin(&grab_interface);
  
@@ -2703,7 +2965,7 @@ index c9e2d16b..80c7911d 100644
              {
                  e.second.visibility =
                      view_scale_data::view_visibility_t::HIDING;
-@@ -1436,10 +2093,19 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
+@@ -1436,10 +2121,19 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
          }
  
          active = false;

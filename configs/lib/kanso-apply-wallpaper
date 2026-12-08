@@ -37,10 +37,31 @@ if [[ ! -f "${wallpaper}" ]]; then
     exit 0
 fi
 
+# Bail out immediately if the owning awww-daemon (MAINPID) already exited, and bound all
+# IPC probes with timeout so ExecStartPost can never wedge kanso-wallpaper.service across re-logins.
+daemon_alive() {
+    if [[ -n "${MAINPID:-}" ]] && ! kill -0 "${MAINPID}" 2>/dev/null; then
+        return 1
+    fi
+    return 0
+}
+
+ready=0
 i=0
-while ! awww query >/dev/null 2>&1 && [[ "${i}" -lt 80 ]]; do
+while [[ "${i}" -lt 80 ]]; do
+    if ! daemon_alive; then
+        exit 0
+    fi
+    if timeout 1 awww query >/dev/null 2>&1; then
+        ready=1
+        break
+    fi
     sleep 0.02
     i=$((i + 1))
 done
 
-exec awww img "${wallpaper}" --transition-type fade --transition-duration 0.45
+if [[ "${ready}" -ne 1 ]] || ! daemon_alive; then
+    exit 0
+fi
+
+exec timeout 5 awww img "${wallpaper}" --transition-type fade --transition-duration 0.45
