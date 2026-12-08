@@ -4,7 +4,7 @@ use crate::layer_shell::{self, Edge, KeyboardMode};
 use crate::style::{create_provider, reload_provider};
 use crate::wayfire::start_wayfire_monitor;
 use gtk::cairo::{Context, Operator, RectangleInt, Region};
-use gtk::gdk::{Display, EventMask, Monitor, NotifyType};
+use gtk::gdk::{Cursor, Display, EventMask, Monitor, NotifyType};
 use gtk::gdk_pixbuf::{Colorspace, InterpType, Pixbuf};
 use gtk::gio::{Cancellable, File, FileMonitor, FileMonitorFlags};
 use gtk::glib;
@@ -12,8 +12,8 @@ use gtk::pango::{EllipsizeMode, WrapMode};
 use gtk::prelude::*;
 use gtk::{
     Align, Box as GtkBox, Button, CssProvider, DrawingArea, Entry, EventBox, IconSize, IconTheme,
-    Image, Label, Orientation, PolicyType, ProgressBar, ReliefStyle, Revealer,
-    RevealerTransitionType, ScrolledWindow, Separator, Window, WindowType,
+    Image, Label, Orientation, Overlay, PolicyType, ProgressBar, ReliefStyle, Revealer,
+    RevealerTransitionType, ScrolledWindow, Separator, StateFlags, Window, WindowType,
 };
 use kanso_notifications_core::config::NotificationsConfig;
 use kanso_notifications_core::desktop::DesktopAppIndex;
@@ -44,9 +44,10 @@ use std::rc::Rc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const FALLBACK_MONITOR_HEIGHT_PX: i32 = 1080;
-const HEADER_OVERHEAD_PX: i32 = 96;
+const HEADER_OVERHEAD_PX: i32 = 144;
 const BODY_EXPAND_CHAR_THRESHOLD: usize = 170;
 const PERSIST_DEBOUNCE_MS: u64 = 250;
+const CENTER_TOOLTIP_DELAY_MS: u64 = 380;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum CenterViewMode {
@@ -92,12 +93,19 @@ struct DaemonState {
 
     // Center Widgets & View Mode
     view_mode: CenterViewMode,
+    center_frame: GtkBox,
+    center_tooltip_lbl: Label,
+    tooltip_timer: Option<glib::SourceId>,
     center_back_btn: Button,
     center_title_lbl: Label,
     center_count_pill: Label,
     center_archive_btn: Button,
     center_archive_count_lbl: Label,
+    center_footer_sep: Separator,
+    center_footer: GtkBox,
     center_dnd_btn: Button,
+    center_dnd_icon: Image,
+    center_dnd_lbl: Label,
     center_clear_btn: Button,
     center_delete_all_btn: Button,
     inhibit_banner: GtkBox,
@@ -111,7 +119,6 @@ struct DaemonState {
     center_empty_title: Label,
     center_empty_sub: Label,
     center_empty_dnd_btn: Button,
-    center_empty_archive_link: Button,
 
     // Center selection & expand state
     expanded_bodies: HashSet<u32>,
@@ -188,6 +195,161 @@ fn active_monitor_height(output_name: Option<&str>) -> i32 {
         }
     }
     FALLBACK_MONITOR_HEIGHT_PX
+}
+
+fn reset_window_cursor(window: &Window) {
+    if let Some(gdk_win) = window.window() {
+        gdk_win.set_cursor(None);
+    }
+}
+
+fn set_widget_cursor<W: WidgetExt>(widget: &W, name: Option<&str>) {
+    if let Some(gdk_win) = widget.window() {
+        let cursor = name.and_then(|n| Cursor::from_name(&gdk_win.display(), n));
+        gdk_win.set_cursor(cursor.as_ref());
+    }
+}
+
+/// Shows a hand (`pointer`) cursor while hovering sensitive interactive buttons,
+/// and resets cleanly on leave, disable, hide, or unmap so the cursor never sticks.
+fn attach_pointer_cursor<W: WidgetExt>(widget: &W) {
+    widget.add_events(EventMask::ENTER_NOTIFY_MASK | EventMask::LEAVE_NOTIFY_MASK);
+    widget.connect_enter_notify_event(|w, _| {
+        set_widget_cursor(w, w.is_sensitive().then_some("pointer"));
+        glib::Propagation::Proceed
+    });
+    widget.connect_leave_notify_event(|w, ev| {
+        if ev.detail() != NotifyType::Inferior {
+            set_widget_cursor(w, None);
+        }
+        glib::Propagation::Proceed
+    });
+    widget.connect_state_flags_changed(|w, _| {
+        let flags = w.state_flags();
+        if flags.contains(StateFlags::PRELIGHT) {
+            set_widget_cursor(w, w.is_sensitive().then_some("pointer"));
+        }
+    });
+    widget.connect_hide(|w| {
+        set_widget_cursor(w, None);
+    });
+    widget.connect_unmap(|w| {
+        set_widget_cursor(w, None);
+    });
+}
+
+/// Attaches a strictly in-window `GtkOverlay` hover tooltip pill to a Notification Center
+/// widget so tooltips are mathematically clamped inside `center_frame` and can never clip
+/// underneath `sfwbar` on any taskbar edge or compositor layer.
+fn attach_center_tooltip<W, F>(state_rc: &Rc<RefCell<DaemonState>>, widget: &W, text_fn: F)
+where
+    W: WidgetExt + Clone + 'static,
+    F: Fn(&DaemonState) -> Option<String> + 'static,
+{
+    widget.add_events(
+        EventMask::ENTER_NOTIFY_MASK | EventMask::LEAVE_NOTIFY_MASK | EventMask::BUTTON_PRESS_MASK,
+    );
+    let text_fn = Rc::new(text_fn);
+    {
+        let rc = state_rc.clone();
+        let anchor = widget.clone();
+        let tf = text_fn.clone();
+        widget.connect_enter_notify_event(move |w, _| {
+            if !w.is_sensitive() {
+                return glib::Propagation::Proceed;
+            }
+            let text = {
+                let mut s = rc.borrow_mut();
+                s.hide_center_tooltip();
+                tf(&s)
+            };
+            let Some(text) = text else {
+                return glib::Propagation::Proceed;
+            };
+            let weak_rc = Rc::downgrade(&rc);
+            let anchor_clone = anchor.clone();
+            let src = glib::timeout_add_local_once(
+                Duration::from_millis(CENTER_TOOLTIP_DELAY_MS),
+                move || {
+                    let Some(rc2) = weak_rc.upgrade() else {
+                        return;
+                    };
+                    let mut s = rc2.borrow_mut();
+                    s.tooltip_timer = None;
+                    if !s.store.is_center_visible()
+                        || !anchor_clone.is_mapped()
+                        || !anchor_clone.is_sensitive()
+                    {
+                        return;
+                    }
+                    let Some((bx, by)) = anchor_clone.translate_coordinates(&s.center_frame, 0, 0)
+                    else {
+                        return;
+                    };
+                    s.center_tooltip_lbl.set_text(&text);
+                    let (_, nat) = s.center_tooltip_lbl.preferred_size();
+                    let tip_w = nat.width.max(24);
+                    let tip_h = nat.height.max(20);
+                    let bw = anchor_clone.allocated_width().max(1);
+                    let bh = anchor_clone.allocated_height().max(1);
+                    let fw = s
+                        .center_frame
+                        .allocated_width()
+                        .max(s.config.center_width_px);
+                    let fh = s.center_frame.allocated_height().max(1);
+
+                    let margin_x = (bx + (bw - tip_w) / 2).clamp(8, (fw - tip_w - 8).max(8));
+                    let below_y = by + bh + 6;
+                    let margin_y = if below_y + tip_h <= fh - 8 {
+                        below_y
+                    } else {
+                        (by - tip_h - 6).max(8)
+                    };
+                    s.center_tooltip_lbl.set_margin_start(margin_x);
+                    s.center_tooltip_lbl.set_margin_top(margin_y);
+                    s.center_tooltip_lbl.show();
+                },
+            );
+            rc.borrow_mut().tooltip_timer = Some(src);
+            glib::Propagation::Proceed
+        });
+    }
+    {
+        let rc = state_rc.clone();
+        widget.connect_leave_notify_event(move |_, ev| {
+            if ev.detail() != NotifyType::Inferior {
+                if let Ok(mut s) = rc.try_borrow_mut() {
+                    s.hide_center_tooltip();
+                }
+            }
+            glib::Propagation::Proceed
+        });
+    }
+    {
+        let rc = state_rc.clone();
+        widget.connect_button_press_event(move |_, _| {
+            if let Ok(mut s) = rc.try_borrow_mut() {
+                s.hide_center_tooltip();
+            }
+            glib::Propagation::Proceed
+        });
+    }
+    {
+        let rc = state_rc.clone();
+        widget.connect_hide(move |_| {
+            if let Ok(mut s) = rc.try_borrow_mut() {
+                s.hide_center_tooltip();
+            }
+        });
+    }
+    {
+        let rc = state_rc.clone();
+        widget.connect_unmap(move |_| {
+            if let Ok(mut s) = rc.try_borrow_mut() {
+                s.hide_center_tooltip();
+            }
+        });
+    }
 }
 
 fn resolve_gtk_icon_name(preferred: &str) -> String {
@@ -439,6 +601,13 @@ impl DaemonState {
         }
     }
 
+    fn hide_center_tooltip(&mut self) {
+        if let Some(src) = self.tooltip_timer.take() {
+            src.remove();
+        }
+        self.center_tooltip_lbl.hide();
+    }
+
     fn cancel_toast_timer(&mut self, id: u32) {
         if let Some(entry) = self.toast_timers.get_mut(&id) {
             if let Some(src) = entry.source_id.take() {
@@ -494,24 +663,21 @@ impl DaemonState {
             - HEADER_OVERHEAD_PX)
             .clamp(220, 920);
         self.center_scroll.set_max_content_height(max_h);
+        let scroll_w = (self.config.center_width_px - 2).max(260);
+        self.center_scroll.set_min_content_width(scroll_w);
+        self.center_scroll.set_max_content_width(scroll_w);
     }
 
     fn current_center_size(&self) -> (i32, i32) {
         let (_, nat) = self.center_window.preferred_size();
-        let alloc_w = self.center_window.allocated_width();
         let alloc_h = self.center_window.allocated_height();
-        let min_w = self.config.center_width_px;
-        let w = if alloc_w > 1 {
-            alloc_w
-        } else {
-            nat.width.max(min_w)
-        };
+        let fixed_w = self.config.center_width_px;
         let h = if alloc_h > 1 {
             alloc_h
         } else {
             nat.height.max(140)
         };
-        (w.max(min_w), h.max(1))
+        (fixed_w, h.max(1))
     }
 
     fn apply_anchors(&mut self, force_css: bool) {
@@ -628,31 +794,43 @@ impl DaemonState {
                     self.center_count_pill.hide();
                 }
 
-                if archive_enabled && snap.archive_count > 0 {
-                    self.center_archive_count_lbl
-                        .set_text(&snap.archive_count.to_string());
-                    self.center_archive_btn.set_tooltip_text(Some(&format!(
-                        "Session Archive — {} dismissed (Tab / A)",
-                        snap.archive_count
-                    )));
-                    set_css_class(&self.center_archive_btn, "active", false);
-                    self.center_archive_btn.show_all();
-                } else {
-                    self.center_archive_btn.hide();
-                }
-
-                self.center_dnd_btn.show();
+                self.center_dnd_btn.show_all();
                 set_css_class(&self.center_dnd_btn, "active", snap.dnd);
-                self.center_dnd_btn.set_tooltip_text(Some(if snap.dnd {
-                    "Do Not Disturb is on (press D to turn off)"
+                if snap.dnd {
+                    self.center_dnd_icon.set_from_icon_name(
+                        Some("notifications-disabled-symbolic"),
+                        IconSize::Menu,
+                    );
+                    self.center_dnd_lbl.set_text("Muted");
                 } else {
-                    "Turn on Do Not Disturb (press D)"
-                }));
+                    self.center_dnd_icon.set_from_icon_name(
+                        Some("preferences-system-notifications-symbolic"),
+                        IconSize::Menu,
+                    );
+                    self.center_dnd_lbl.set_text("Mute");
+                }
 
                 self.center_clear_btn.show();
                 self.center_clear_btn.set_sensitive(snap.total_count > 0);
                 self.center_delete_all_btn.hide();
                 self.archive_banner.hide();
+
+                if archive_enabled {
+                    self.center_footer_sep.show();
+                    self.center_footer.show();
+                    self.center_archive_btn.show_all();
+                    if snap.archive_count > 0 {
+                        self.center_archive_count_lbl
+                            .set_text(&snap.archive_count.to_string());
+                        self.center_archive_count_lbl.show();
+                    } else {
+                        self.center_archive_count_lbl.hide();
+                    }
+                    set_css_class(&self.center_archive_btn, "active", false);
+                } else {
+                    self.center_footer_sep.hide();
+                    self.center_footer.hide();
+                }
 
                 if snap.inhibited {
                     let joined = snap.inhibit_reasons.join(" · ");
@@ -675,7 +853,7 @@ impl DaemonState {
                             Some("notifications-disabled-symbolic"),
                             IconSize::Dialog,
                         );
-                        self.center_empty_title.set_text("Do Not Disturb is on");
+                        self.center_empty_title.set_text("Notifications muted");
                         self.center_empty_sub
                             .set_text("Non-critical popups are silenced and collected here.");
                         self.center_empty_dnd_btn.show();
@@ -688,20 +866,6 @@ impl DaemonState {
                         self.center_empty_sub
                             .set_text("No notifications right now.");
                         self.center_empty_dnd_btn.hide();
-                    }
-                    if archive_enabled && snap.archive_count > 0 {
-                        let word = if snap.archive_count == 1 {
-                            "notification"
-                        } else {
-                            "notifications"
-                        };
-                        self.center_empty_archive_link.set_label(&format!(
-                            "View {} dismissed {} from this session",
-                            snap.archive_count, word
-                        ));
-                        self.center_empty_archive_link.show();
-                    } else {
-                        self.center_empty_archive_link.hide();
                     }
                     self.center_empty_box.show();
                     self.center_scroll.hide();
@@ -721,7 +885,6 @@ impl DaemonState {
                     self.center_count_pill.hide();
                 }
 
-                self.center_archive_btn.hide();
                 self.center_dnd_btn.hide();
                 self.center_clear_btn.hide();
                 self.center_delete_all_btn.show();
@@ -729,6 +892,8 @@ impl DaemonState {
                     .set_sensitive(snap.archive_count > 0);
                 self.inhibit_banner.hide();
                 self.archive_banner.show_all();
+                self.center_footer_sep.hide();
+                self.center_footer.hide();
 
                 if snap.archive_count == 0 {
                     self.center_empty_icon.set_from_icon_name(
@@ -739,7 +904,6 @@ impl DaemonState {
                     self.center_empty_sub
                         .set_text("Dismissed notifications appear here until you log out.");
                     self.center_empty_dnd_btn.hide();
-                    self.center_empty_archive_link.hide();
                     self.center_empty_box.show();
                     self.center_scroll.hide();
                 } else {
@@ -825,6 +989,8 @@ impl DaemonState {
         if layer_shell::is_supported() {
             layer_shell::set_keyboard_mode(&self.center_window, KeyboardMode::None);
         }
+        self.hide_center_tooltip();
+        reset_window_cursor(&self.center_window);
         self.center_window.hide();
         self.backdrop.hide();
         let _ = self.store.set_center_visible(false, now_epoch_ms());
@@ -1237,7 +1403,12 @@ fn build_notification_card(
     };
 
     let outer = GtkBox::new(Orientation::Vertical, 0);
-    outer.set_size_request(card_width, -1);
+    if is_toast {
+        outer.set_size_request(card_width, -1);
+    } else {
+        outer.set_hexpand(true);
+        outer.set_halign(Align::Fill);
+    }
 
     let event_box = EventBox::new();
     event_box.set_above_child(false);
@@ -1275,11 +1446,16 @@ fn build_notification_card(
     app_label.set_halign(Align::Start);
     app_label.set_xalign(0.0);
     app_label.set_ellipsize(EllipsizeMode::End);
+    if !is_toast {
+        app_label.set_max_width_chars(1);
+        app_label.set_hexpand(true);
+        app_label.set_halign(Align::Fill);
+    }
     app_label.style_context().add_class("kanso-micro-strong");
     app_label.style_context().add_class("kanso-notif-app-name");
 
     header.pack_start(&app_icon_img, false, false, 0);
-    header.pack_start(&app_label, false, false, 0);
+    header.pack_start(&app_label, !is_toast, !is_toast, 0);
 
     if !is_archive && rec.hints.urgency == Urgency::Critical {
         let urgent_tag = Label::new(Some("Urgent"));
@@ -1307,18 +1483,22 @@ fn build_notification_card(
     let close_btn = Button::new();
     close_btn.set_relief(ReliefStyle::None);
     close_btn.set_focus_on_click(false);
+    attach_pointer_cursor(&close_btn);
     close_btn.style_context().add_class("kanso-notif-close-btn");
     let close_icon = Image::from_icon_name(Some("window-close-symbolic"), IconSize::Menu);
     close_icon.set_pixel_size(13);
     close_btn.set_image(Some(&close_icon));
-    close_btn.set_tooltip_text(Some(match surface {
-        CardSurface::Toast => "Hide banner to Notification Center (right/middle-click to archive)",
-        CardSurface::ActiveCenter if collapsed_more_count.is_some() => {
-            "Archive all notifications from this app"
-        }
-        CardSurface::ActiveCenter => "Move to Session Archive",
+    let close_tip: &'static str = match surface {
+        CardSurface::Toast => "Hide banner to Notifications",
+        CardSurface::ActiveCenter if collapsed_more_count.is_some() => "Archive app group",
+        CardSurface::ActiveCenter => "Move to Archive",
         CardSurface::ArchiveCenter => "Delete permanently",
-    }));
+    };
+    if is_toast {
+        close_btn.set_tooltip_text(Some(close_tip));
+    } else {
+        attach_center_tooltip(state_rc, &close_btn, move |_| Some(close_tip.to_string()));
+    }
     {
         let rc = state_rc.clone();
         let group_to_archive = collapsed_more_count.as_ref().map(|(k, _)| k.clone());
@@ -1340,13 +1520,16 @@ fn build_notification_card(
         let restore_btn = Button::new();
         restore_btn.set_relief(ReliefStyle::None);
         restore_btn.set_focus_on_click(false);
+        attach_pointer_cursor(&restore_btn);
         restore_btn
             .style_context()
             .add_class("kanso-notif-mini-btn");
         let restore_icon = Image::from_icon_name(Some("edit-undo-symbolic"), IconSize::Menu);
         restore_icon.set_pixel_size(13);
         restore_btn.set_image(Some(&restore_icon));
-        restore_btn.set_tooltip_text(Some("Restore to Active Notifications"));
+        attach_center_tooltip(state_rc, &restore_btn, |_| {
+            Some("Restore to Notifications".to_string())
+        });
         let rc = state_rc.clone();
         restore_btn.connect_clicked(move |_| {
             restore_archived_card(&rc, id);
@@ -1373,13 +1556,14 @@ fn build_notification_card(
 
     if !rec.summary.is_empty() {
         let summary_lbl = Label::new(Some(&rec.summary));
-        summary_lbl.set_halign(Align::Start);
+        summary_lbl.set_halign(if is_toast { Align::Start } else { Align::Fill });
+        summary_lbl.set_hexpand(!is_toast);
         summary_lbl.set_xalign(0.0);
         summary_lbl.set_line_wrap(true);
         summary_lbl.set_line_wrap_mode(WrapMode::WordChar);
         summary_lbl.set_lines(2);
         summary_lbl.set_ellipsize(EllipsizeMode::End);
-        summary_lbl.set_max_width_chars(38);
+        summary_lbl.set_max_width_chars(if is_toast { 38 } else { 1 });
         summary_lbl.style_context().add_class("kanso-body-strong");
         summary_lbl.style_context().add_class("kanso-notif-summary");
         text_col.pack_start(&summary_lbl, false, false, 0);
@@ -1389,11 +1573,12 @@ fn build_notification_card(
         let is_expanded = !is_toast && state_rc.borrow().expanded_bodies.contains(&id);
         let body_lbl = Label::new(None);
         body_lbl.set_markup(&rec.body_markup);
-        body_lbl.set_halign(Align::Start);
+        body_lbl.set_halign(if is_toast { Align::Start } else { Align::Fill });
+        body_lbl.set_hexpand(!is_toast);
         body_lbl.set_xalign(0.0);
         body_lbl.set_line_wrap(true);
         body_lbl.set_line_wrap_mode(WrapMode::WordChar);
-        body_lbl.set_max_width_chars(40);
+        body_lbl.set_max_width_chars(if is_toast { 40 } else { 1 });
         body_lbl.set_track_visited_links(false);
         if !is_expanded {
             body_lbl.set_lines(if is_toast { 4 } else { 3 });
@@ -1430,6 +1615,7 @@ fn build_notification_card(
             toggle_btn.set_relief(ReliefStyle::None);
             toggle_btn.set_focus_on_click(false);
             toggle_btn.set_halign(Align::Start);
+            attach_pointer_cursor(&toggle_btn);
             toggle_btn.style_context().add_class("kanso-micro-strong");
             toggle_btn
                 .style_context()
@@ -1454,8 +1640,12 @@ fn build_notification_card(
     // 3. Optional Wide Rich Image Preview
     if wide_preview {
         if let Some(ref pb) = pixbuf {
-            let preview =
-                build_rounded_pixbuf_widget(pb, (card_width - 28).max(160), 156, 8.0, false);
+            let preview_w = if is_toast {
+                (card_width - 28).max(160)
+            } else {
+                (state_rc.borrow().config.center_width_px - 56).max(160)
+            };
+            let preview = build_rounded_pixbuf_widget(pb, preview_w, 156, 8.0, false);
             card.pack_start(&preview, false, false, 2);
         }
     }
@@ -1480,6 +1670,7 @@ fn build_notification_card(
 
             let send_btn = Button::with_label("Send");
             send_btn.set_focus_on_click(false);
+            attach_pointer_cursor(&send_btn);
             send_btn.style_context().add_class("kanso-caption-strong");
             send_btn.style_context().add_class("kanso-notif-reply-send");
 
@@ -1574,6 +1765,7 @@ fn build_notification_card(
         for act in visible_actions.into_iter().take(4) {
             let btn = Button::with_label(&act.label);
             btn.set_focus_on_click(false);
+            attach_pointer_cursor(&btn);
             btn.style_context().add_class("kanso-caption-strong");
             btn.style_context().add_class("kanso-notif-action-btn");
             let rc = state_rc.clone();
@@ -1592,6 +1784,7 @@ fn build_notification_card(
         expand_btn.set_relief(ReliefStyle::None);
         expand_btn.set_focus_on_click(false);
         expand_btn.set_halign(Align::Start);
+        attach_pointer_cursor(&expand_btn);
         expand_btn
             .style_context()
             .add_class("kanso-notif-expand-btn");
@@ -1700,7 +1893,9 @@ fn build_notification_card(
 
 fn rebuild_center_feed(state_rc: &Rc<RefCell<DaemonState>>) {
     let (view_mode, selected_nav, center_width) = {
-        let s = state_rc.borrow();
+        let mut s = state_rc.borrow_mut();
+        s.hide_center_tooltip();
+        reset_window_cursor(&s.center_window);
         (s.view_mode, s.selected_nav, s.config.center_width_px)
     };
 
@@ -1780,10 +1975,13 @@ fn rebuild_center_feed(state_rc: &Rc<RefCell<DaemonState>>) {
                     let collapse_btn = Button::new();
                     collapse_btn.set_relief(ReliefStyle::None);
                     collapse_btn.set_focus_on_click(false);
+                    attach_pointer_cursor(&collapse_btn);
                     collapse_btn
                         .style_context()
                         .add_class("kanso-notif-mini-btn");
-                    collapse_btn.set_tooltip_text(Some("Collapse group"));
+                    attach_center_tooltip(state_rc, &collapse_btn, |_| {
+                        Some("Collapse group".to_string())
+                    });
                     let up_icon = Image::from_icon_name(Some("pan-up-symbolic"), IconSize::Menu);
                     up_icon.set_pixel_size(13);
                     collapse_btn.set_image(Some(&up_icon));
@@ -1799,10 +1997,13 @@ fn rebuild_center_feed(state_rc: &Rc<RefCell<DaemonState>>) {
                     let clear_grp_btn = Button::new();
                     clear_grp_btn.set_relief(ReliefStyle::None);
                     clear_grp_btn.set_focus_on_click(false);
+                    attach_pointer_cursor(&clear_grp_btn);
                     clear_grp_btn
                         .style_context()
                         .add_class("kanso-notif-mini-btn");
-                    clear_grp_btn.set_tooltip_text(Some("Archive all notifications from this app"));
+                    attach_center_tooltip(state_rc, &clear_grp_btn, |_| {
+                        Some("Archive app group".to_string())
+                    });
                     let x_icon =
                         Image::from_icon_name(Some("window-close-symbolic"), IconSize::Menu);
                     x_icon.set_pixel_size(13);
@@ -1908,6 +2109,7 @@ fn sync_toast_window(state_rc: &Rc<RefCell<DaemonState>>) {
             }
             s.toast_reply_focused_count = 0;
             s.update_toast_keyboard_mode();
+            reset_window_cursor(&s.toast_window);
             s.toast_window.clone()
         };
         toast_win.hide();
@@ -1935,6 +2137,7 @@ fn sync_toast_window(state_rc: &Rc<RefCell<DaemonState>>) {
     let overflow_btn = if overflow_count > 0 {
         let btn = Button::with_label(&format!("+{overflow_count} more in Notifications"));
         btn.set_focus_on_click(false);
+        attach_pointer_cursor(&btn);
         btn.set_halign(if state_rc.borrow().toast_anchor.anchor_right {
             Align::End
         } else {
@@ -2497,13 +2700,13 @@ pub fn run_daemon(paths: KansoNotificationPaths, show_on_start: bool) -> Result<
 
     let center_back_btn = Button::new();
     center_back_btn.set_focus_on_click(false);
+    attach_pointer_cursor(&center_back_btn);
     center_back_btn
         .style_context()
         .add_class("kanso-notif-back-btn");
     let back_icon = Image::from_icon_name(Some("go-previous-symbolic"), IconSize::Menu);
     back_icon.set_pixel_size(14);
     center_back_btn.set_image(Some(&back_icon));
-    center_back_btn.set_tooltip_text(Some("Back to Active Notifications (Esc)"));
 
     let center_title_lbl = Label::new(Some("Notifications"));
     center_title_lbl.set_halign(Align::Start);
@@ -2524,56 +2727,46 @@ pub fn run_daemon(paths: KansoNotificationPaths, show_on_start: bool) -> Result<
     let header_spacer = GtkBox::new(Orientation::Horizontal, 0);
     header_spacer.set_hexpand(true);
 
-    // Compact Session Archive switcher pill (`[ history-icon N ]`)
-    let center_archive_btn = Button::new();
-    center_archive_btn.set_focus_on_click(false);
-    center_archive_btn
-        .style_context()
-        .add_class("kanso-notif-archive-btn");
-    let archive_inner = GtkBox::new(Orientation::Horizontal, 4);
-    let archive_icon = Image::from_icon_name(Some("document-open-recent-symbolic"), IconSize::Menu);
-    archive_icon.set_pixel_size(14);
-    let center_archive_count_lbl = Label::new(Some("0"));
-    center_archive_count_lbl
-        .style_context()
-        .add_class("kanso-micro-strong");
-    archive_inner.pack_start(&archive_icon, false, false, 0);
-    archive_inner.pack_start(&center_archive_count_lbl, false, false, 0);
-    center_archive_btn.add(&archive_inner);
-
     let center_dnd_btn = Button::new();
     center_dnd_btn.set_focus_on_click(false);
+    attach_pointer_cursor(&center_dnd_btn);
     center_dnd_btn
         .style_context()
         .add_class("kanso-notif-dnd-btn");
     let dnd_inner = GtkBox::new(Orientation::Horizontal, 5);
-    let dnd_icon = Image::from_icon_name(Some("notifications-disabled-symbolic"), IconSize::Menu);
-    dnd_icon.set_pixel_size(14);
-    let dnd_lbl = Label::new(Some("DND"));
-    dnd_lbl.style_context().add_class("kanso-micro-strong");
-    dnd_inner.pack_start(&dnd_icon, false, false, 0);
-    dnd_inner.pack_start(&dnd_lbl, false, false, 0);
+    dnd_inner.set_halign(Align::Center);
+    let center_dnd_icon = Image::from_icon_name(
+        Some("preferences-system-notifications-symbolic"),
+        IconSize::Menu,
+    );
+    center_dnd_icon.set_pixel_size(14);
+    let center_dnd_lbl = Label::new(Some("Mute"));
+    center_dnd_lbl
+        .style_context()
+        .add_class("kanso-micro-strong");
+    dnd_inner.pack_start(&center_dnd_icon, false, false, 0);
+    dnd_inner.pack_start(&center_dnd_lbl, false, false, 0);
     center_dnd_btn.add(&dnd_inner);
 
     let center_clear_btn = Button::with_label("Clear All");
     center_clear_btn.set_focus_on_click(false);
+    attach_pointer_cursor(&center_clear_btn);
     center_clear_btn
         .style_context()
         .add_class("kanso-micro-strong");
     center_clear_btn
         .style_context()
         .add_class("kanso-notif-clear-btn");
-    center_clear_btn.set_tooltip_text(Some("Move all active notifications to Session Archive"));
 
     let center_delete_all_btn = Button::with_label("Delete All");
     center_delete_all_btn.set_focus_on_click(false);
+    attach_pointer_cursor(&center_delete_all_btn);
     center_delete_all_btn
         .style_context()
         .add_class("kanso-micro-strong");
     center_delete_all_btn
         .style_context()
         .add_class("kanso-notif-delete-all-btn");
-    center_delete_all_btn.set_tooltip_text(Some("Permanently delete all archived notifications"));
 
     header_bar.pack_start(&center_back_btn, false, false, 0);
     header_bar.pack_start(&center_title_lbl, false, false, 0);
@@ -2582,7 +2775,6 @@ pub fn run_daemon(paths: KansoNotificationPaths, show_on_start: bool) -> Result<
     header_bar.pack_end(&center_delete_all_btn, false, false, 0);
     header_bar.pack_end(&center_clear_btn, false, false, 0);
     header_bar.pack_end(&center_dnd_btn, false, false, 0);
-    header_bar.pack_end(&center_archive_btn, false, false, 0);
 
     let header_sep = Separator::new(Orientation::Horizontal);
     header_sep.style_context().add_class("kanso-notif-divider");
@@ -2599,6 +2791,7 @@ pub fn run_daemon(paths: KansoNotificationPaths, show_on_start: bool) -> Result<
     inhibit_label.set_halign(Align::Start);
     inhibit_label.set_xalign(0.0);
     inhibit_label.set_hexpand(true);
+    inhibit_label.set_max_width_chars(1);
     inhibit_label.set_ellipsize(EllipsizeMode::End);
     inhibit_label
         .style_context()
@@ -2608,6 +2801,7 @@ pub fn run_daemon(paths: KansoNotificationPaths, show_on_start: bool) -> Result<
         .add_class("kanso-notif-inhibit-label");
     let inhibit_resume_btn = Button::with_label("Resume");
     inhibit_resume_btn.set_focus_on_click(false);
+    attach_pointer_cursor(&inhibit_resume_btn);
     inhibit_resume_btn
         .style_context()
         .add_class("kanso-micro-strong");
@@ -2626,29 +2820,40 @@ pub fn run_daemon(paths: KansoNotificationPaths, show_on_start: bool) -> Result<
     let archive_banner_lbl = Label::new(Some("Dismissed this session · cleared on log out"));
     archive_banner_lbl.set_halign(Align::Start);
     archive_banner_lbl.set_xalign(0.0);
+    archive_banner_lbl.set_max_width_chars(1);
+    archive_banner_lbl.set_ellipsize(EllipsizeMode::End);
     archive_banner_lbl.style_context().add_class("kanso-micro");
     archive_banner_lbl
         .style_context()
         .add_class("kanso-notif-archive-banner-label");
     archive_banner.pack_start(&archive_banner_lbl, true, true, 0);
 
-    // Scrollable Feed (Adaptive height via propagate_natural_height)
+    // Scrollable Feed (Adaptive height only; width strictly locked to center_width_px)
+    let scroll_inner_width = (config.center_width_px - 2).max(260);
     let center_scroll = ScrolledWindow::new(gtk::Adjustment::NONE, gtk::Adjustment::NONE);
     center_scroll.set_policy(PolicyType::Never, PolicyType::Automatic);
+    center_scroll.set_propagate_natural_width(false);
+    center_scroll.set_min_content_width(scroll_inner_width);
+    center_scroll.set_max_content_width(scroll_inner_width);
     center_scroll.set_propagate_natural_height(true);
     center_scroll.set_max_content_height(640);
     center_scroll.set_overlay_scrolling(true);
+    center_scroll.set_hexpand(true);
+    center_scroll.set_halign(Align::Fill);
     center_scroll
         .style_context()
         .add_class("kanso-notif-scroll");
 
     let center_feed = GtkBox::new(Orientation::Vertical, 8);
+    center_feed.set_hexpand(true);
+    center_feed.set_halign(Align::Fill);
     center_feed.style_context().add_class("kanso-notif-feed");
     center_scroll.add(&center_feed);
 
-    // Calm Empty State (with subtle Session Archive link when Active is empty)
+    // Calm Empty State (fills exact same fixed width as feed; only height adapts)
     let center_empty_box = GtkBox::new(Orientation::Vertical, 6);
-    center_empty_box.set_halign(Align::Center);
+    center_empty_box.set_hexpand(true);
+    center_empty_box.set_halign(Align::Fill);
     center_empty_box.set_valign(Align::Center);
     center_empty_box
         .style_context()
@@ -2658,10 +2863,12 @@ pub fn run_daemon(paths: KansoNotificationPaths, show_on_start: bool) -> Result<
         IconSize::Dialog,
     );
     center_empty_icon.set_pixel_size(32);
+    center_empty_icon.set_halign(Align::Center);
     center_empty_icon
         .style_context()
         .add_class("kanso-notif-empty-icon");
     let center_empty_title = Label::new(Some("You're all caught up"));
+    center_empty_title.set_halign(Align::Center);
     center_empty_title
         .style_context()
         .add_class("kanso-body-strong");
@@ -2669,35 +2876,69 @@ pub fn run_daemon(paths: KansoNotificationPaths, show_on_start: bool) -> Result<
         .style_context()
         .add_class("kanso-notif-empty-title");
     let center_empty_sub = Label::new(Some("No notifications right now."));
+    center_empty_sub.set_halign(Align::Fill);
+    center_empty_sub.set_xalign(0.5);
+    center_empty_sub.set_justify(gtk::Justification::Center);
+    center_empty_sub.set_line_wrap(true);
+    center_empty_sub.set_max_width_chars(1);
     center_empty_sub.style_context().add_class("kanso-caption");
     center_empty_sub
         .style_context()
         .add_class("kanso-notif-empty-sub");
-    let center_empty_dnd_btn = Button::with_label("Turn off Do Not Disturb");
+    let center_empty_dnd_btn = Button::with_label("Unmute notifications");
     center_empty_dnd_btn.set_focus_on_click(false);
     center_empty_dnd_btn.set_halign(Align::Center);
+    attach_pointer_cursor(&center_empty_dnd_btn);
     center_empty_dnd_btn
         .style_context()
         .add_class("kanso-caption-strong");
     center_empty_dnd_btn
         .style_context()
         .add_class("kanso-notif-dnd-btn");
-    let center_empty_archive_link = Button::with_label("View dismissed from this session");
-    center_empty_archive_link.set_relief(ReliefStyle::None);
-    center_empty_archive_link.set_focus_on_click(false);
-    center_empty_archive_link.set_halign(Align::Center);
-    center_empty_archive_link
-        .style_context()
-        .add_class("kanso-micro-strong");
-    center_empty_archive_link
-        .style_context()
-        .add_class("kanso-notif-empty-link");
 
     center_empty_box.pack_start(&center_empty_icon, false, false, 0);
     center_empty_box.pack_start(&center_empty_title, false, false, 2);
     center_empty_box.pack_start(&center_empty_sub, false, false, 0);
     center_empty_box.pack_start(&center_empty_dnd_btn, false, false, 6);
-    center_empty_box.pack_start(&center_empty_archive_link, false, false, 4);
+
+    // Persistent Bottom-Center "Archived" Footer (keeps empty & populated layouts identical)
+    let center_footer_sep = Separator::new(Orientation::Horizontal);
+    center_footer_sep
+        .style_context()
+        .add_class("kanso-notif-divider");
+
+    let center_footer = GtkBox::new(Orientation::Horizontal, 0);
+    center_footer.set_hexpand(true);
+    center_footer.set_halign(Align::Fill);
+    center_footer
+        .style_context()
+        .add_class("kanso-notif-footer");
+
+    let center_archive_btn = Button::new();
+    center_archive_btn.set_focus_on_click(false);
+    center_archive_btn.set_halign(Align::Center);
+    attach_pointer_cursor(&center_archive_btn);
+    center_archive_btn
+        .style_context()
+        .add_class("kanso-notif-archive-btn");
+    let archive_inner = GtkBox::new(Orientation::Horizontal, 6);
+    archive_inner.set_halign(Align::Center);
+    let archive_icon = Image::from_icon_name(Some("document-open-recent-symbolic"), IconSize::Menu);
+    archive_icon.set_pixel_size(14);
+    let archive_lbl = Label::new(Some("Archived"));
+    archive_lbl.style_context().add_class("kanso-micro-strong");
+    let center_archive_count_lbl = Label::new(Some("0"));
+    center_archive_count_lbl
+        .style_context()
+        .add_class("kanso-micro-strong");
+    center_archive_count_lbl
+        .style_context()
+        .add_class("kanso-notif-archive-pill");
+    archive_inner.pack_start(&archive_icon, false, false, 0);
+    archive_inner.pack_start(&archive_lbl, false, false, 0);
+    archive_inner.pack_start(&center_archive_count_lbl, false, false, 0);
+    center_archive_btn.add(&archive_inner);
+    center_footer.pack_start(&center_archive_btn, true, false, 0);
 
     center_frame.pack_start(&header_bar, false, false, 0);
     center_frame.pack_start(&header_sep, false, false, 0);
@@ -2705,7 +2946,28 @@ pub fn run_daemon(paths: KansoNotificationPaths, show_on_start: bool) -> Result<
     center_frame.pack_start(&archive_banner, false, false, 0);
     center_frame.pack_start(&center_scroll, true, true, 0);
     center_frame.pack_start(&center_empty_box, true, true, 0);
-    center_window.add(&center_frame);
+    center_frame.pack_start(&center_footer_sep, false, false, 0);
+    center_frame.pack_start(&center_footer, false, false, 0);
+
+    // Wrap center_frame in a GtkOverlay so hover tooltips render strictly inside the window
+    // bounds (pass-through, never creating an xdg_popup that could slip underneath sfwbar).
+    let center_overlay = Overlay::new();
+    center_overlay.add(&center_frame);
+
+    let center_tooltip_lbl = Label::new(None);
+    center_tooltip_lbl.set_halign(Align::Start);
+    center_tooltip_lbl.set_valign(Align::Start);
+    center_tooltip_lbl.set_no_show_all(true);
+    center_tooltip_lbl
+        .style_context()
+        .add_class("kanso-micro-medium");
+    center_tooltip_lbl
+        .style_context()
+        .add_class("kanso-notif-tooltip");
+    center_overlay.add_overlay(&center_tooltip_lbl);
+    center_overlay.set_overlay_pass_through(&center_tooltip_lbl, true);
+
+    center_window.add(&center_overlay);
 
     // 3. Floating Toast Stack Window (`Layer::Overlay`)
     let toast_window = Window::new(WindowType::Toplevel);
@@ -2757,12 +3019,19 @@ pub fn run_daemon(paths: KansoNotificationPaths, show_on_start: bool) -> Result<
         center_window: center_window.clone(),
         toast_window: toast_window.clone(),
         view_mode: CenterViewMode::Active,
+        center_frame,
+        center_tooltip_lbl,
+        tooltip_timer: None,
         center_back_btn: center_back_btn.clone(),
         center_title_lbl,
         center_count_pill,
         center_archive_btn: center_archive_btn.clone(),
         center_archive_count_lbl,
+        center_footer_sep,
+        center_footer,
         center_dnd_btn: center_dnd_btn.clone(),
+        center_dnd_icon,
+        center_dnd_lbl,
         center_clear_btn: center_clear_btn.clone(),
         center_delete_all_btn: center_delete_all_btn.clone(),
         inhibit_banner,
@@ -2776,7 +3045,6 @@ pub fn run_daemon(paths: KansoNotificationPaths, show_on_start: bool) -> Result<
         center_empty_title,
         center_empty_sub,
         center_empty_dnd_btn: center_empty_dnd_btn.clone(),
-        center_empty_archive_link: center_empty_archive_link.clone(),
         expanded_bodies: HashSet::new(),
         nav_items: Vec::new(),
         selected_nav: None,
@@ -2792,21 +3060,34 @@ pub fn run_daemon(paths: KansoNotificationPaths, show_on_start: bool) -> Result<
         _wayfire_src: None,
     }));
 
-    // Wire Center header & navigation buttons
+    // Wire Center header, footer, and navigation buttons + strictly in-window hover tooltips
+    attach_center_tooltip(&state, &center_back_btn, |_| {
+        Some("Back to Notifications (Esc)".to_string())
+    });
+    attach_center_tooltip(&state, &center_dnd_btn, |s| {
+        Some(if s.store.is_dnd() {
+            "Unmute notifications (D)".to_string()
+        } else {
+            "Mute notifications (D)".to_string()
+        })
+    });
+    attach_center_tooltip(&state, &center_clear_btn, |_| {
+        Some("Archive all notifications".to_string())
+    });
+    attach_center_tooltip(&state, &center_delete_all_btn, |_| {
+        Some("Delete all archived".to_string())
+    });
+    attach_center_tooltip(&state, &center_archive_btn, |s| {
+        let count = s.store.archive_len();
+        Some(if count > 0 {
+            format!("{count} dismissed this session (Tab / A)")
+        } else {
+            "Session Archive (Tab / A)".to_string()
+        })
+    });
     {
         let rc = state.clone();
         center_archive_btn.connect_clicked(move |_| {
-            {
-                let mut s = rc.borrow_mut();
-                s.view_mode = CenterViewMode::Archive;
-                s.selected_nav = None;
-            }
-            rebuild_center_feed(&rc);
-        });
-    }
-    {
-        let rc = state.clone();
-        center_empty_archive_link.connect_clicked(move |_| {
             {
                 let mut s = rc.borrow_mut();
                 s.view_mode = CenterViewMode::Archive;

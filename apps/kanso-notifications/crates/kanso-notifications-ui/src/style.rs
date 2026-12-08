@@ -191,6 +191,7 @@ window.kanso-notif-toast-window {
 
 .kanso-notif-header {
     padding: 12px 14px 10px 14px;
+    min-height: 30px;
 }
 
 .kanso-notif-title {
@@ -222,6 +223,10 @@ button.kanso-notif-resume-btn {
     padding: 4px 9px;
     min-height: 26px;
     transition: background-color 120ms ease, border-color 120ms ease;
+}
+
+button.kanso-notif-dnd-btn {
+    min-width: 72px;
 }
 
 button.kanso-notif-back-btn {
@@ -264,6 +269,23 @@ button.kanso-notif-delete-all-btn:disabled {
 
 .kanso-notif-archive-banner-label {
     color: @kanso_fg_muted;
+}
+
+.kanso-notif-footer {
+    padding: 8px 14px 10px 14px;
+}
+
+button.kanso-notif-archive-btn {
+    padding: 4px 12px;
+    min-height: 28px;
+}
+
+.kanso-notif-archive-pill {
+    background-color: @kanso_active;
+    color: @kanso_accent;
+    border-radius: 999px;
+    padding: 0px 6px;
+    min-width: 14px;
 }
 
 separator.kanso-notif-divider {
@@ -592,6 +614,15 @@ button.kanso-notif-reply-send {
 
 button.kanso-notif-reply-send:hover {
     opacity: 0.90;
+}
+
+.kanso-notif-tooltip {
+    background-color: @kanso_bg_popover;
+    border: 1px solid @kanso_outline;
+    border-radius: 8px;
+    box-shadow: inset 0 1px 0 @kanso_top_bevel, 0 4px 12px rgba(0, 0, 0, 0.35);
+    color: @kanso_fg;
+    padding: 4px 9px;
 }
 
 tooltip {
