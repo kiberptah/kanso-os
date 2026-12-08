@@ -1,0 +1,1 @@
+- feat(settings): group split stereo output devices under a shared device header with a single Edit button and Cairo tree connector lines instead of duplicate per-row edit buttons.

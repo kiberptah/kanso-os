@@ -788,6 +788,14 @@ button.kanso-sound-device-row.kanso-sound-device-active:hover {
     border-radius: 10px;
 }
 
+.kanso-sound-split-tree {
+    margin-top: 4px;
+}
+
+.kanso-sound-split-tree-header {
+    padding: 2px 2px 2px 2px;
+}
+
 .kanso-sound-app-row {
     background-color: @kanso_hover;
     border: 1px solid @kanso_border;

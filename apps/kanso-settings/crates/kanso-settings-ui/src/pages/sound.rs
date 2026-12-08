@@ -821,13 +821,9 @@ fn make_output_device_row(
     meta: &str,
     pill_badge: Option<&str>,
     parent_match: Option<String>,
-    edit_split_id: Option<String>,
     is_default: bool,
     on_activate: impl Fn() + 'static,
-) -> (GtkBox, Button) {
-    let wrap = GtkBox::new(Orientation::Horizontal, 6);
-    wrap.set_hexpand(true);
-
+) -> Button {
     let btn = Button::new();
     btn.set_relief(gtk::ReliefStyle::None);
     btn.set_hexpand(true);
@@ -914,28 +910,187 @@ fn make_output_device_row(
         });
     }
 
-    wrap.pack_start(&btn, true, true, 0);
+    btn
+}
 
-    if let Some(split_id) = edit_split_id {
-        let edit_btn = Button::new();
-        edit_btn.set_relief(gtk::ReliefStyle::None);
-        edit_btn.set_focus_on_click(false);
-        edit_btn.set_valign(Align::Center);
-        edit_btn.set_tooltip_text(Some("Edit stereo split pairs"));
-        edit_btn.style_context().add_class("kanso-icon-btn-sm");
-        let edit_img = Image::from_icon_name(Some("document-edit-symbolic"), IconSize::Menu);
-        edit_img.set_pixel_size(14);
-        edit_btn.set_image(Some(&edit_img));
+/// Builds a tree-grouped container for a split interface's output pairs:
+/// a single parent header with one Edit button on top, indented child rows below,
+/// and anti-aliased Cairo tree connector lines flowing from the header to each child.
+fn build_split_output_tree_group(
+    state: &Rc<RefCell<SoundPageState>>,
+    split_id: String,
+    device_label: &str,
+    device_match: String,
+    child_buttons: Vec<Button>,
+) -> GtkBox {
+    let group = GtkBox::new(Orientation::Vertical, 4);
+    group.set_hexpand(true);
+    group.style_context().add_class("kanso-sound-split-tree");
+
+    let header_ev = EventBox::new();
+    header_ev.set_visible_window(false);
+    {
+        let pm_enter = device_match.clone();
+        let st_enter = Rc::downgrade(state);
+        header_ev.connect_enter_notify_event(move |_, _| {
+            if let Some(rc) = st_enter.upgrade() {
+                set_parent_card_highlight(&rc, &pm_enter, true);
+            }
+            glib::Propagation::Proceed
+        });
+        let st_leave = Rc::downgrade(state);
+        header_ev.connect_leave_notify_event(move |_, _| {
+            if let Some(rc) = st_leave.upgrade() {
+                set_parent_card_highlight(&rc, &device_match, false);
+            }
+            glib::Propagation::Proceed
+        });
+    }
+
+    let header_row = GtkBox::new(Orientation::Horizontal, 8);
+    header_row
+        .style_context()
+        .add_class("kanso-sound-split-tree-header");
+
+    let header_icon = Image::from_icon_name(Some("view-dual-symbolic"), IconSize::Menu);
+    header_icon.set_pixel_size(15);
+    header_icon.set_margin_start(4);
+    header_icon.set_valign(Align::Center);
+    header_icon.style_context().add_class("kanso-muted");
+
+    let title_text = if device_label.trim().is_empty() {
+        "Split Audio Interface"
+    } else {
+        device_label.trim()
+    };
+    let title_lbl = Label::new(Some(title_text));
+    title_lbl.set_halign(Align::Start);
+    title_lbl.set_xalign(0.0);
+    title_lbl.set_ellipsize(EllipsizeMode::End);
+    title_lbl.style_context().add_class("kanso-caption-strong");
+
+    let pair_count = child_buttons.len();
+    let count_lbl = Label::new(Some(&format!(
+        "· {} {}",
+        pair_count,
+        if pair_count == 1 { "pair" } else { "pairs" }
+    )));
+    count_lbl.set_halign(Align::Start);
+    count_lbl.set_valign(Align::Center);
+    count_lbl.style_context().add_class("kanso-caption");
+    count_lbl.style_context().add_class("kanso-muted");
+
+    let edit_btn = Button::new();
+    edit_btn.set_relief(gtk::ReliefStyle::None);
+    edit_btn.set_focus_on_click(false);
+    edit_btn.set_valign(Align::Center);
+    edit_btn.set_tooltip_text(Some("Edit stereo split pairs"));
+    edit_btn.style_context().add_class("kanso-icon-btn-sm");
+    let edit_img = Image::from_icon_name(Some("document-edit-symbolic"), IconSize::Menu);
+    edit_img.set_pixel_size(14);
+    edit_btn.set_image(Some(&edit_img));
+    {
         let st_weak = Rc::downgrade(state);
         edit_btn.connect_clicked(move |_| {
             if let Some(rc) = st_weak.upgrade() {
                 open_split_builder_for_existing(&rc, &split_id);
             }
         });
-        wrap.pack_end(&edit_btn, false, false, 0);
     }
 
-    (wrap, btn)
+    header_row.pack_start(&header_icon, false, false, 0);
+    header_row.pack_start(&title_lbl, false, true, 0);
+    header_row.pack_start(&count_lbl, false, false, 0);
+    header_row.pack_end(&edit_btn, false, false, 0);
+    header_ev.add(&header_row);
+    group.pack_start(&header_ev, false, false, 0);
+
+    let children_box = GtkBox::new(Orientation::Vertical, 6);
+    children_box.set_hexpand(true);
+    for btn in &child_buttons {
+        btn.set_margin_start(26);
+        children_box.pack_start(btn, false, false, 0);
+    }
+    group.pack_start(&children_box, false, false, 0);
+
+    // Draw continuous rounded-elbow tree connectors from beneath the header icon to each child row.
+    {
+        let icon_ref = header_icon.clone();
+        let rows_ref = child_buttons;
+        group.connect_draw(move |grp, cr| {
+            let Some((ix, iy)) = icon_ref.translate_coordinates(grp, 0, 0) else {
+                return glib::Propagation::Proceed;
+            };
+            let iw = icon_ref.allocated_width();
+            let ih = icon_ref.allocated_height();
+            if iw <= 0 || ih <= 0 {
+                return glib::Propagation::Proceed;
+            }
+
+            let trunk_x = (ix as f64 + iw as f64 * 0.5).floor() + 0.5;
+            let trunk_start_y = (iy as f64 + ih as f64 + 4.0).floor() + 0.5;
+
+            let mut targets: Vec<(f64, f64)> = Vec::with_capacity(rows_ref.len());
+            for row_btn in &rows_ref {
+                if let Some((bx, by)) = row_btn.translate_coordinates(grp, 0, 0) {
+                    let bh = row_btn.allocated_height();
+                    if bh > 0 {
+                        let end_x = (bx as f64).floor() - 1.0;
+                        let mid_y = (by as f64 + bh as f64 * 0.5).floor() + 0.5;
+                        if end_x > trunk_x + 2.0 && mid_y > trunk_start_y {
+                            targets.push((end_x, mid_y));
+                        }
+                    }
+                }
+            }
+            if targets.is_empty() {
+                return glib::Propagation::Proceed;
+            }
+
+            let ctx = grp.style_context();
+            let line_col = lookup_rgba(&ctx, "kanso_border_hi", RGBA::new(0.55, 0.58, 0.65, 0.72));
+            let alpha = line_col.alpha().clamp(0.45, 0.82);
+
+            let _ = cr.save();
+            cr.set_source_rgba(line_col.red(), line_col.green(), line_col.blue(), alpha);
+            cr.set_line_width(1.5);
+            cr.set_line_cap(cairo::LineCap::Round);
+            cr.set_line_join(cairo::LineJoin::Round);
+
+            let corner_r = 6.0_f64;
+            let last_mid_y = targets[targets.len() - 1].1;
+            let last_r = corner_r
+                .min((targets[targets.len() - 1].0 - trunk_x).max(0.0))
+                .min((last_mid_y - trunk_start_y).max(0.0));
+
+            // Continuous vertical trunk from beneath header icon down to the final rounded elbow.
+            let trunk_end_y = (last_mid_y - last_r).max(trunk_start_y);
+            cr.move_to(trunk_x, trunk_start_y);
+            cr.line_to(trunk_x, trunk_end_y);
+            let _ = cr.stroke();
+
+            // Rounded elbow branch (`├─` / `╰─`) into the vertical center of each child row.
+            for &(end_x, mid_y) in &targets {
+                let r = corner_r
+                    .min((end_x - trunk_x).max(0.0))
+                    .min((mid_y - trunk_start_y).max(0.0));
+                if r >= 1.0 {
+                    cr.move_to(trunk_x, mid_y - r);
+                    cr.arc_negative(trunk_x + r, mid_y - r, r, PI, PI * 0.5);
+                    cr.line_to(end_x, mid_y);
+                } else {
+                    cr.move_to(trunk_x, mid_y);
+                    cr.line_to(end_x, mid_y);
+                }
+                let _ = cr.stroke();
+            }
+
+            let _ = cr.restore();
+            glib::Propagation::Proceed
+        });
+    }
+
+    group
 }
 
 fn sink_meta_line(s: &AudioSink, routing: &AudioRoutingConfig) -> String {
@@ -2401,7 +2556,8 @@ fn sync_output_section(state: &Rc<RefCell<SoundPageState>>, st: &mut SoundPageSt
         } else {
             let active_idx = st.snapshot.default_sink().map(|s| s.index);
             let mut glint_stagger: u64 = 0;
-            for sink in &visible_sinks {
+
+            let build_row = |sink: &AudioSink| -> Button {
                 let is_def = Some(sink.index) == active_idx;
                 let sink_name = sink.name.clone();
                 let desc = sink.description.clone();
@@ -2428,17 +2584,15 @@ fn sync_output_section(state: &Rc<RefCell<SoundPageState>>, st: &mut SoundPageSt
                                 None
                             }
                         });
-                let edit_split_id = split_info.map(|(sp, _)| sp.id.clone());
 
                 let st_weak = Rc::downgrade(state);
-                let (row_widget, row_btn) = make_output_device_row(
+                make_output_device_row(
                     state,
                     icon,
                     &desc,
                     &meta,
                     badge.as_deref(),
                     parent_match,
-                    edit_split_id,
                     is_def,
                     move || {
                         if is_def {
@@ -2455,19 +2609,66 @@ fn sync_output_section(state: &Rc<RefCell<SoundPageState>>, st: &mut SoundPageSt
                                 .set_status_ok(&format!("Output switched to {desc_for_cb}"));
                         }
                     },
-                );
-                st.out_devices_box.pack_start(&row_widget, false, false, 0);
-                row_widget.show_all();
-                if st.pending_glint_sinks.contains(&sink.name) {
-                    glint::trigger_with_options(
-                        &row_btn,
-                        GlintOptions::default()
-                            .with_delay_ms(70 + glint_stagger * 90)
-                            .with_duration_ms(740)
-                            .with_corner_radius(10.0)
-                            .with_intensity(1.3),
+                )
+            };
+
+            let mut idx = 0usize;
+            while idx < visible_sinks.len() {
+                if let Some((sp, _)) = find_split_for_sink(&visible_sinks[idx], &st.routing) {
+                    let split_id = sp.id.clone();
+                    let device_label = sp.device_label.clone();
+                    let device_match = sp.device_match.clone();
+                    let mut group_rows: Vec<(String, Button)> = Vec::new();
+                    while idx < visible_sinks.len() {
+                        let belongs = find_split_for_sink(&visible_sinks[idx], &st.routing)
+                            .is_some_and(|(other_sp, _)| other_sp.id == split_id);
+                        if !belongs {
+                            break;
+                        }
+                        let s = &visible_sinks[idx];
+                        group_rows.push((s.name.clone(), build_row(s)));
+                        idx += 1;
+                    }
+                    let buttons: Vec<Button> = group_rows.iter().map(|(_, b)| b.clone()).collect();
+                    let tree_group = build_split_output_tree_group(
+                        state,
+                        split_id,
+                        &device_label,
+                        device_match,
+                        buttons,
                     );
-                    glint_stagger += 1;
+                    st.out_devices_box.pack_start(&tree_group, false, false, 0);
+                    tree_group.show_all();
+                    for (sname, row_btn) in group_rows {
+                        if st.pending_glint_sinks.contains(&sname) {
+                            glint::trigger_with_options(
+                                &row_btn,
+                                GlintOptions::default()
+                                    .with_delay_ms(70 + glint_stagger * 90)
+                                    .with_duration_ms(740)
+                                    .with_corner_radius(10.0)
+                                    .with_intensity(1.3),
+                            );
+                            glint_stagger += 1;
+                        }
+                    }
+                } else {
+                    let sink = &visible_sinks[idx];
+                    let row_btn = build_row(sink);
+                    st.out_devices_box.pack_start(&row_btn, false, false, 0);
+                    row_btn.show_all();
+                    if st.pending_glint_sinks.contains(&sink.name) {
+                        glint::trigger_with_options(
+                            &row_btn,
+                            GlintOptions::default()
+                                .with_delay_ms(70 + glint_stagger * 90)
+                                .with_duration_ms(740)
+                                .with_corner_radius(10.0)
+                                .with_intensity(1.3),
+                        );
+                        glint_stagger += 1;
+                    }
+                    idx += 1;
                 }
             }
             st.pending_glint_sinks.clear();
