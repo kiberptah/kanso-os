@@ -249,6 +249,15 @@ pub struct NotificationStore {
     config: NotificationsConfig,
 }
 
+fn fallback_kanso_app_icon(app_name: &str) -> Option<&'static str> {
+    match app_name.trim().to_ascii_lowercase().as_str() {
+        "kanso screenshot" => Some("accessories-screenshot"),
+        "kanso settings" => Some("preferences-system"),
+        "kanso volume" => Some("audio-volume-high-symbolic"),
+        _ => None,
+    }
+}
+
 impl NotificationStore {
     pub fn new(config: NotificationsConfig) -> Self {
         Self {
@@ -328,6 +337,22 @@ impl NotificationStore {
                 continue;
             }
             *app_count += 1;
+
+            if rec.app_icon.trim().is_empty() {
+                if let Some(NotificationImage::IconName(ref name)) = rec.hints.image {
+                    let trimmed = name.trim();
+                    if !trimmed.is_empty() {
+                        rec.app_icon = trimmed.to_string();
+                    }
+                }
+            }
+            if rec.app_icon.trim().is_empty() {
+                if let Some(builtin) = fallback_kanso_app_icon(&rec.display_app_name)
+                    .or_else(|| fallback_kanso_app_icon(&rec.app_name))
+                {
+                    rec.app_icon = builtin.to_string();
+                }
+            }
 
             rec.toast_visible = false;
             rec.in_center = true;
@@ -623,8 +648,21 @@ impl NotificationStore {
 
         let app_icon = if !incoming.app_icon.trim().is_empty() {
             incoming.app_icon.trim().to_string()
+        } else if let Some(icon) = incoming
+            .resolved_app_icon
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            icon.to_string()
+        } else if let Some(NotificationImage::IconName(ref name)) = incoming.hints.image {
+            name.trim().to_string()
+        } else if let Some(builtin) = fallback_kanso_app_icon(&display_app_name)
+            .or_else(|| fallback_kanso_app_icon(&incoming.app_name))
+        {
+            builtin.to_string()
         } else {
-            incoming.resolved_app_icon.clone().unwrap_or_default()
+            String::new()
         };
 
         let group_key = incoming
@@ -1222,6 +1260,9 @@ impl NotificationStore {
             }
             if let Some(&idx) = index_by_key.get(&rec.group_key) {
                 groups[idx].ids.push(id);
+                if groups[idx].app_icon.trim().is_empty() && !rec.app_icon.trim().is_empty() {
+                    groups[idx].app_icon = rec.app_icon.clone();
+                }
             } else {
                 let idx = groups.len();
                 index_by_key.insert(rec.group_key.clone(), idx);
@@ -1535,6 +1576,51 @@ mod tests {
         assert!(out_center.closed_dbus.is_empty());
         assert_eq!(store.archive_len(), 0);
         assert!(store.get(pushed.id).is_some());
+    }
+
+    #[test]
+    fn app_icon_fallbacks_and_history_hydration_backfill() {
+        let mut store = NotificationStore::new(NotificationsConfig::default());
+
+        // 1. notify-send -i <icon-name> sets IconName hint with empty app_icon
+        let mut with_hint_icon = sample_incoming("CustomTool", "Done", Urgency::Normal);
+        with_hint_icon.hints.image = Some(NotificationImage::IconName("dialog-information".into()));
+        let n1 = store.notify(with_hint_icon, 1_000);
+        assert_eq!(store.get(n1.id).unwrap().app_icon, "dialog-information");
+
+        // 2. Built-in Kanso helper fallback when both app_icon and desktop lookup are empty
+        let n2 = store.notify(
+            sample_incoming("Kanso Screenshot", "Saved", Urgency::Normal),
+            2_000,
+        );
+        assert_eq!(store.get(n2.id).unwrap().app_icon, "accessories-screenshot");
+
+        // 3. Hydrating legacy persisted records with empty app_icon backfills built-in & hint icons
+        let mut persisted_screenshot = store.get(n2.id).unwrap().clone();
+        persisted_screenshot.app_icon.clear();
+        let mut persisted_hint = store.get(n1.id).unwrap().clone();
+        persisted_hint.app_icon.clear();
+
+        let mut hydrated_store = NotificationStore::new(NotificationsConfig::default());
+        hydrated_store.hydrate_persisted(vec![persisted_screenshot, persisted_hint], 3_000);
+        assert_eq!(
+            hydrated_store.get(n2.id).unwrap().app_icon,
+            "accessories-screenshot"
+        );
+        assert_eq!(
+            hydrated_store.get(n1.id).unwrap().app_icon,
+            "dialog-information"
+        );
+
+        // 4. Group header inherits non-empty app_icon from older record if newest record lacks one
+        let mut group_store = NotificationStore::new(NotificationsConfig::default());
+        let mut older = sample_incoming("MyApp", "First", Urgency::Normal);
+        older.app_icon = "utilities-terminal".to_string();
+        group_store.notify(older, 1_000);
+        group_store.notify(sample_incoming("MyApp", "Second", Urgency::Normal), 2_000);
+        let groups = group_store.build_center_groups();
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0].app_icon, "utilities-terminal");
     }
 
     #[test]

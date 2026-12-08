@@ -543,19 +543,57 @@ fn resolve_gtk_icon_name(preferred: &str) -> String {
     let theme = IconTheme::default();
     let trimmed = preferred.trim();
     if !trimmed.is_empty() {
+        let stripped = trimmed
+            .strip_suffix(".svg")
+            .or_else(|| trimmed.strip_suffix(".png"))
+            .or_else(|| trimmed.strip_suffix(".xpm"))
+            .unwrap_or(trimmed);
         if let Some(ref t) = theme {
-            if t.has_icon(trimmed) {
-                return trimmed.to_string();
-            }
-            let lower = trimmed.to_ascii_lowercase();
-            if t.has_icon(&lower) {
-                return lower;
+            for cand in [
+                trimmed,
+                stripped,
+                &trimmed.to_ascii_lowercase(),
+                &stripped.to_ascii_lowercase(),
+            ] {
+                if !cand.is_empty() && t.has_icon(cand) {
+                    return cand.to_string();
+                }
             }
         } else {
-            return trimmed.to_string();
+            return stripped.to_string();
         }
     }
     "preferences-system-notifications-symbolic".to_string()
+}
+
+fn build_app_icon_image(preferred: &str, pixel_size: i32) -> Image {
+    let trimmed = preferred.trim();
+    let file_path = if let Some(rest) = trimmed.strip_prefix("file://") {
+        Some(
+            glib::filename_from_uri(trimmed)
+                .ok()
+                .map(|(p, _)| p.to_string_lossy().into_owned())
+                .unwrap_or_else(|| rest.to_string()),
+        )
+    } else if trimmed.starts_with('/') {
+        Some(trimmed.to_string())
+    } else {
+        None
+    };
+
+    if let Some(path) = file_path {
+        if let Ok(pb) = Pixbuf::from_file_at_scale(&path, pixel_size, pixel_size, true) {
+            let img = Image::from_pixbuf(Some(&pb));
+            img.set_valign(Align::Center);
+            return img;
+        }
+    }
+
+    let icon_name = resolve_gtk_icon_name(trimmed);
+    let img = Image::from_icon_name(Some(&icon_name), IconSize::Menu);
+    img.set_pixel_size(pixel_size);
+    img.set_valign(Align::Center);
+    img
 }
 
 fn decode_raw_pixbuf(raw: &RawImageData) -> Option<Pixbuf> {
@@ -2008,10 +2046,7 @@ fn build_notification_card(
 
     // 1. Compact Header Strip: [app icon] [app name] [urgent tag] --- [relative time] [↩?] [X]
     let header = GtkBox::new(Orientation::Horizontal, 6);
-    let icon_name = resolve_gtk_icon_name(&rec.app_icon);
-    let app_icon_img = Image::from_icon_name(Some(&icon_name), IconSize::Menu);
-    app_icon_img.set_pixel_size(15);
-    app_icon_img.set_valign(Align::Center);
+    let app_icon_img = build_app_icon_image(&rec.app_icon, 15);
 
     let app_label = Label::new(Some(&rec.display_app_name));
     app_label.set_halign(Align::Start);
@@ -2590,10 +2625,7 @@ fn rebuild_center_feed(state_rc: &Rc<RefCell<DaemonState>>) {
                         .style_context()
                         .add_class("kanso-notif-group-header-bubble");
 
-                    let icon_name = resolve_gtk_icon_name(&group.app_icon);
-                    let icon = Image::from_icon_name(Some(&icon_name), IconSize::Menu);
-                    icon.set_pixel_size(16);
-                    icon.set_valign(Align::Center);
+                    let icon = build_app_icon_image(&group.app_icon, 16);
 
                     let title = Label::new(Some(&group.display_app_name));
                     title.set_halign(Align::Fill);
@@ -3395,10 +3427,35 @@ pub fn run_daemon(paths: KansoNotificationPaths, show_on_start: bool) -> Result<
     // Hydrate persisted Active notifications (filtering 72h TTL & caps) and prune orphan thumbnails
     let mut store = NotificationStore::new(config.clone());
     if config.persist_history {
-        let loaded = load_persisted_history(&paths);
+        let mut loaded = load_persisted_history(&paths);
+        let mut icons_backfilled = false;
+        for rec in &mut loaded {
+            if rec.app_icon.trim().is_empty() {
+                if let Some(meta) = desktop_index
+                    .lookup(rec.hints.desktop_entry.as_deref(), &rec.app_name)
+                    .or_else(|| {
+                        desktop_index
+                            .lookup(rec.hints.desktop_entry.as_deref(), &rec.display_app_name)
+                    })
+                {
+                    if let Some(ref icon) = meta.icon {
+                        if !icon.trim().is_empty() {
+                            rec.app_icon = icon.clone();
+                            icons_backfilled = true;
+                        }
+                    }
+                }
+            }
+        }
+        let had_empty_icons = loaded.iter().any(|r| r.app_icon.trim().is_empty());
         let pruned = store.hydrate_persisted(loaded, now_epoch_ms());
+        let filled_by_hydrate = had_empty_icons
+            && store
+                .all_records_newest_first()
+                .iter()
+                .any(|r| !r.app_icon.trim().is_empty());
         prune_orphaned_thumbnails(&paths, &store.all_live_ids());
-        if !pruned.is_empty() {
+        if !pruned.is_empty() || icons_backfilled || filled_by_hydrate {
             let _ = save_persisted_history(&paths, &store, now_epoch_ms());
         }
     } else {

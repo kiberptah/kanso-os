@@ -77,7 +77,7 @@ if has_blank_password; then
         exit 0
     fi
     if [[ "${MODE}" == "manual" ]] && command -v notify-send >/dev/null 2>&1; then
-        notify-send -a "Kanso OS" -u normal \
+        notify-send -a "Kanso OS" -n system-lock-screen-symbolic -u normal \
             "Screen Lock Skipped" \
             "Your account has no password. Set a password with 'passwd' to enable screen locking." \
             >/dev/null 2>&1 || true

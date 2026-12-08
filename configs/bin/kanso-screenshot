@@ -152,7 +152,7 @@ main() {
   action="$(
     "$NOTIFY_SEND_BIN" \
       -a "Kanso Screenshot" \
-      -i accessories-screenshot \
+      -n accessories-screenshot \
       -h "string:image-path:${shot_file}" \
       -t 5000 \
       --activation-token-fd=3 \

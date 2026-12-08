@@ -1,0 +1,1 @@
+fix(notifications,desktop-config): resolve app icons in notification history and pass `-n` app-icon from screenshot and lock scripts (`notify-send` 0.8.9 sends `-i` as `image-path`), backfill missing icons on history hydration, and support file-path/`file://` app icons in `kanso-notifications`.

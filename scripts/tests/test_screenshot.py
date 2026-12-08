@@ -169,6 +169,7 @@ printf 'satty:token=%s:%s\\n' "${{XDG_ACTIVATION_TOKEN:-}}" "$*" >> {str(log)!r}
             self.assertNotIn("slurp:", events)
             self.assertIn("wl-copy:-t image/png:FROZENPNG", events)
             self.assertIn("notify-send:", events)
+            self.assertIn("-n accessories-screenshot", events)
             self.assertIn("-A default=Annotate", events)
             self.assertNotIn("satty:", events)
 
