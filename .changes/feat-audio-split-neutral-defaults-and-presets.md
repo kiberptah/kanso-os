@@ -1,0 +1,1 @@
+Switch default multi-channel stereo split pair names to hardware-accurate neutral `Main Out (1-2)` / `Line Out (3-4)` (matching 100% of surveyed studio interfaces and Windows WDM drivers) and add 1-click role preset pills (`Main & Line`, `Monitors (1-2) & Headphones (3-4)`, `Headphones (1-2) & Monitors (3-4)`) inside the `kanso-settings` Stereo Pair Split Builder.

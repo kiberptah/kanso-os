@@ -659,13 +659,13 @@ pub fn build_default_stereo_pairs(
         let (id, name, icon) = match p {
             0 => (
                 "main".to_string(),
-                format!("{label} Monitors (1-2)"),
+                format!("{label} Main Out (1-2)"),
                 "audio-speakers-symbolic".to_string(),
             ),
             1 => (
                 "line".to_string(),
-                format!("{label} Headphones / Line Out (3-4)"),
-                "audio-headphones-symbolic".to_string(),
+                format!("{label} Line Out (3-4)"),
+                "audio-speakers-symbolic".to_string(),
             ),
             _ => (
                 format!("out-{}-{}", left + 1, right + 1),
@@ -1684,10 +1684,12 @@ mod tests {
         assert_eq!(split4.device_label, "Studio 26c");
         assert_eq!(split4.pairs.len(), 2);
         assert_eq!(split4.pairs[0].id, "main");
+        assert_eq!(split4.pairs[0].name, "Studio 26c Main Out (1-2)");
         assert_eq!(split4.pairs[0].icon, "audio-speakers-symbolic");
         assert_eq!(split4.pairs[0].channels, vec![0, 1]);
         assert_eq!(split4.pairs[1].id, "line");
-        assert_eq!(split4.pairs[1].icon, "audio-headphones-symbolic");
+        assert_eq!(split4.pairs[1].name, "Studio 26c Line Out (3-4)");
+        assert_eq!(split4.pairs[1].icon, "audio-speakers-symbolic");
         assert_eq!(split4.pairs[1].channels, vec![2, 3]);
 
         let split8 = build_default_stereo_pairs("usb-Focusrite_18i8-00", "Scarlett 18i8", 8);
