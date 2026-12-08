@@ -286,6 +286,7 @@ pub struct TaskbarConfig {
 
     // Modules & quick actions
     pub show_start_button: bool,
+    pub show_workspace_switcher: bool,
     pub show_tray: bool,
     pub show_audio_button: bool,
     pub show_keyboard_layout: bool,
@@ -328,6 +329,7 @@ impl Default for TaskbarConfig {
             filter_workspace: true,
 
             show_start_button: true,
+            show_workspace_switcher: true,
             show_tray: true,
             show_audio_button: true,
             show_keyboard_layout: true,
@@ -460,6 +462,7 @@ pub fn parse_sfwbar_config(raw: &str, fallback_font: &str) -> TaskbarConfig {
 
     // Detect presence of optional module blocks inside the bar config
     cfg.show_start_button = body.contains("style = \"start_btn\"");
+    cfg.show_workspace_switcher = body.contains("widget \"workspaces.widget\"");
     cfg.show_tray = body.lines().any(|l| l.trim().starts_with("tray {"));
     cfg.show_audio_button = body.contains("class = \"audio_btn\"")
         || body.contains("Exec(\"kanso-volume")
@@ -949,6 +952,13 @@ pub fn render_sfwbar_config(cfg: &TaskbarConfig) -> String {
         out.push_str("  }\n");
     }
 
+    if cfg.show_workspace_switcher {
+        out.push_str(
+            "\n  # Workspace switcher (scroll to switch, click for schematic grid menu)\n",
+        );
+        out.push_str("  widget \"workspaces.widget\"\n");
+    }
+
     out.push_str("\n  # Classic stacking window taskbar\n");
     out.push_str("  taskbar {\n");
     out.push_str("    style = \"taskbar\"\n");
@@ -1189,7 +1199,7 @@ pub fn render_sfwbar_config(cfg: &TaskbarConfig) -> String {
         "button,\nbutton image {\n  min-width: 0px;\n  min-height: 0px;\n  outline-style: none;\n  box-shadow: none;\n  background-image: none;\n  border-image: none;\n}\n\n",
     );
     out.push_str(&format!(
-        "button#start_btn image,\nbutton#taskbar_item image,\nbutton#taskbar_popup image {{\n  min-width: {icon_px}px;\n  min-height: {icon_px}px;\n  padding: 0px;\n  margin: 0px;\n  -GtkWidget-halign: center;\n  -GtkWidget-valign: center;\n}}\n\n"
+        "button#start_btn image,\nbutton#workspace_btn image,\nbutton#taskbar_item image,\nbutton#taskbar_popup image {{\n  min-width: {icon_px}px;\n  min-height: {icon_px}px;\n  padding: 0px;\n  margin: 0px;\n  -GtkWidget-halign: center;\n  -GtkWidget-valign: center;\n}}\n\n"
     ));
     out.push_str(
         "button#taskbar_item grid,\nbutton#taskbar_popup grid {\n  min-width: 0px;\n  min-height: 0px;\n  padding: 0px;\n  margin: 0px;\n  -GtkWidget-halign: center;\n  -GtkWidget-valign: center;\n}\n\n",
@@ -1211,6 +1221,25 @@ pub fn render_sfwbar_config(cfg: &TaskbarConfig) -> String {
     ));
     out.push_str(&format!(
         "button#start_btn:active,\nbutton#start_btn.active {{\n  background-color: @kanso_hover;\n  background-image: none;\n  border-color: @kanso_border;\n  box-shadow: {indicator_shadow} @kanso_fg_muted;\n}}\n\n"
+    ));
+
+    out.push_str(&format!(
+        "button#workspace_btn {{\n  background-color: transparent;\n  border: 1px solid transparent;\n  border-radius: 8px;\n  min-width: 0px;\n  min-height: 0px;\n  -GtkWidget-halign: fill;\n  -GtkWidget-valign: fill;\n  -GtkWidget-hexpand: {item_hexpand};\n  -GtkWidget-vexpand: {item_vexpand};\n"
+    ));
+    if vertical {
+        out.push_str(&format!(
+            "  padding: {start_axis_pad}px {compact_pad}px;\n  margin: 2px 1px;\n}}\n\n"
+        ));
+    } else {
+        out.push_str(&format!(
+            "  padding: {compact_pad}px {start_axis_pad}px;\n  margin: 1px 2px;\n}}\n\n"
+        ));
+    }
+    out.push_str(&format!(
+        "button#workspace_btn:hover {{\n  background-color: alpha(@kanso_hover, 0.38);\n  background-image: none;\n  border-color: alpha(@kanso_border, 0.38);\n  box-shadow: {indicator_shadow} alpha(@kanso_fg_muted, 0.35);\n}}\n\n"
+    ));
+    out.push_str(&format!(
+        "button#workspace_btn:active,\nbutton#workspace_btn.active {{\n  background-color: @kanso_hover;\n  background-image: none;\n  border-color: @kanso_border;\n  box-shadow: {indicator_shadow} @kanso_fg_muted;\n}}\n\n"
     ));
 
     if vertical {
@@ -1419,6 +1448,16 @@ pub fn render_sfwbar_config(cfg: &TaskbarConfig) -> String {
     );
     out.push_str(
         "menu.bar-docked menuitem:hover arrow,\nmenu#taskbar_menu menuitem:hover arrow {\n  color: @kanso_fg;\n}\n\n",
+    );
+    out.push_str(
+        "menu.workspace-menu menuitem#workspace_canvas_item,\nmenu.workspace-menu menuitem#workspace_canvas_item:hover,\nmenu.workspace-menu menuitem#workspace_canvas_item:selected {\n  background-color: transparent;\n  background-image: none;\n  border: none;\n  box-shadow: none;\n  padding: 0px;\n  margin: 0px;\n}\n\n",
+    );
+    out.push_str("box#workspace_menu_header {\n  padding: 3px 6px 2px 6px;\n}\n\n");
+    out.push_str(
+        "label#workspace_menu_title {\n  font-size: 0.92rem;\n  font-weight: 600;\n  color: @kanso_fg;\n}\n\n",
+    );
+    out.push_str(
+        "label#workspace_menu_meta {\n  font-size: 0.82rem;\n  font-weight: 500;\n  color: @kanso_fg_muted;\n}\n\n",
     );
     out.push_str(
         "window#bar_drop_preview {\n  background-color: transparent;\n  border: none;\n}\n\n",
@@ -1668,6 +1707,7 @@ mod tests {
             group_windows: false,
             filter_workspace: true,
             show_start_button: true,
+            show_workspace_switcher: true,
             show_tray: true,
             show_audio_button: false,
             show_keyboard_layout: false,
@@ -2393,5 +2433,60 @@ mod tests {
         assert!(rendered.contains(
             "box#taskbar_preview_box.bar-docked.edge-right {\n  border-right: none;\n  border-radius: 10px 0px 0px 10px;\n  box-shadow: inset 2px 0 0 @kanso_top_bevel;\n}"
         ));
+    }
+
+    #[test]
+    fn workspace_switcher_widget_placement_roundtrip_and_css_parity() {
+        let edges = [
+            (TaskbarEdge::Bottom, "inset 0 -2px 0", "false", "true"),
+            (TaskbarEdge::Top, "inset 0 2px 0", "false", "true"),
+            (TaskbarEdge::Left, "inset 2px 0 0", "true", "false"),
+            (TaskbarEdge::Right, "inset -2px 0 0", "true", "false"),
+        ];
+
+        for (edge, shadow, hexpand, vexpand) in edges {
+            let cfg = TaskbarConfig {
+                edge,
+                ..TaskbarConfig::default()
+            };
+            let rendered = render_sfwbar_config(&cfg);
+            assert!(cfg.show_workspace_switcher);
+
+            let start_idx = rendered
+                .find("style = \"start_btn\"")
+                .expect("start_btn present");
+            let ws_idx = rendered
+                .find("widget \"workspaces.widget\"")
+                .expect("workspaces.widget present");
+            let tb_idx = rendered.find("  taskbar {").expect("taskbar block present");
+            assert!(
+                start_idx < ws_idx && ws_idx < tb_idx,
+                "workspaces.widget must sit right next to start_btn before taskbar on {edge:?}"
+            );
+
+            assert!(rendered.contains(&format!(
+                "button#workspace_btn {{\n  background-color: transparent;\n  border: 1px solid transparent;\n  border-radius: 8px;\n  min-width: 0px;\n  min-height: 0px;\n  -GtkWidget-halign: fill;\n  -GtkWidget-valign: fill;\n  -GtkWidget-hexpand: {hexpand};\n  -GtkWidget-vexpand: {vexpand};"
+            )));
+            assert!(rendered.contains(&format!(
+                "button#workspace_btn:hover {{\n  background-color: alpha(@kanso_hover, 0.38);\n  background-image: none;\n  border-color: alpha(@kanso_border, 0.38);\n  box-shadow: {shadow} alpha(@kanso_fg_muted, 0.35);\n}}"
+            )));
+            assert!(rendered.contains(&format!(
+                "button#workspace_btn:active,\nbutton#workspace_btn.active {{\n  background-color: @kanso_hover;\n  background-image: none;\n  border-color: @kanso_border;\n  box-shadow: {shadow} @kanso_fg_muted;\n}}"
+            )));
+            assert!(rendered.contains("button#workspace_btn image,"));
+            assert!(rendered.contains("menu.workspace-menu menuitem#workspace_canvas_item,"));
+
+            let parsed = parse_sfwbar_config(&rendered, "Google Sans");
+            assert_eq!(parsed, cfg);
+        }
+
+        let hidden = TaskbarConfig {
+            show_workspace_switcher: false,
+            ..TaskbarConfig::default()
+        };
+        let rendered_hidden = render_sfwbar_config(&hidden);
+        assert!(!rendered_hidden.contains("widget \"workspaces.widget\""));
+        let parsed_hidden = parse_sfwbar_config(&rendered_hidden, "Google Sans");
+        assert!(!parsed_hidden.show_workspace_switcher);
     }
 }

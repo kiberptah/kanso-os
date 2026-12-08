@@ -1,0 +1,2429 @@
+diff -ruN sfwbar-orig/config/workspaces.widget sfwbar-1.0_beta17/config/workspaces.widget
+--- sfwbar-orig/config/workspaces.widget	1970-01-01 03:00:00.000000000 +0300
++++ sfwbar-1.0_beta17/config/workspaces.widget	2026-12-08 07:46:31.107290264 +0300
+@@ -0,0 +1,15 @@
++#Api2
++
++Private {
++  export button "workspace_btn" {
++    style = "workspace_btn"
++    class = "module"
++    action[LeftClick] = WorkspaceMenu()
++    action[MiddleClick] = WorkspaceExpo()
++    action[RightClick] = WorkspaceContextMenu()
++    action[ScrollUp] = WorkspaceSwitch("prev")
++    action[ScrollDown] = WorkspaceSwitch("next")
++    action[ScrollLeft] = WorkspaceSwitch("prev")
++    action[ScrollRight] = WorkspaceSwitch("next")
++  }
++}
+diff -ruN sfwbar-orig/meson.build sfwbar-1.0_beta17/meson.build
+--- sfwbar-orig/meson.build	2026-12-08 07:46:31.060570651 +0300
++++ sfwbar-1.0_beta17/meson.build	2026-12-08 07:46:31.107474086 +0300
+@@ -93,6 +93,7 @@
+     'src/gui/barmenu.c',
+     'src/gui/bartooltip.c',
+     'src/gui/barvolumeosd.c',
++    'src/gui/barworkspaces.c',
+     'src/gui/basewidget.c',
+     'src/gui/button.c',
+     'src/gui/cchart.c',
+diff -ruN sfwbar-orig/src/actionlib.c sfwbar-1.0_beta17/src/actionlib.c
+--- sfwbar-orig/src/actionlib.c	2026-12-08 07:46:31.037099219 +0300
++++ sfwbar-1.0_beta17/src/actionlib.c	2026-12-08 07:46:31.107795839 +0300
+@@ -12,6 +12,7 @@
+ #include "config/config.h"
+ #include "gui/bar.h"
+ #include "gui/barmenu.h"
++#include "gui/barworkspaces.h"
+ #include "gui/basewidget.h"
+ #include "gui/menu.h"
+ #include "gui/menuitem.h"
+@@ -169,6 +170,52 @@
+   return value_na;
+ }
+ 
++static value_t action_workspace_menu ( vm_t *vm, value_t p[], gint np )
++{
++  GtkWidget *widget;
++
++  vm_param_check_np(vm, np, 0, "WorkspaceMenu");
++  (void)p;
++  widget = vm_widget_get(vm, NULL);
++  bar_workspaces_popup_menu(widget, vm->event);
++  return value_na;
++}
++
++static value_t action_workspace_context_menu ( vm_t *vm, value_t p[], gint np )
++{
++  GtkWidget *widget;
++
++  vm_param_check_np(vm, np, 0, "WorkspaceContextMenu");
++  (void)p;
++  widget = vm_widget_get(vm, NULL);
++  bar_workspaces_popup_context_menu(widget, vm->event);
++  return value_na;
++}
++
++static value_t action_workspace_switch ( vm_t *vm, value_t p[], gint np )
++{
++  GtkWidget *widget;
++  const gchar *dir = "next";
++
++  vm_param_check_np_range(vm, np, 0, 1, "WorkspaceSwitch");
++  if(np == 1)
++  {
++    vm_param_check_string(vm, p, 0, "WorkspaceSwitch");
++    dir = value_get_string(p[0]);
++  }
++  widget = vm_widget_get(vm, NULL);
++  bar_workspaces_action_switch(widget, vm->event, dir);
++  return value_na;
++}
++
++static value_t action_workspace_expo ( vm_t *vm, value_t p[], gint np )
++{
++  vm_param_check_np(vm, np, 0, "WorkspaceExpo");
++  (void)p;
++  bar_workspaces_action_expo();
++  return value_na;
++}
++
+ static value_t action_config ( vm_t *vm, value_t p[], gint np )
+ {
+   vm_param_check_np(vm, np, 1, "Config");
+@@ -872,6 +919,10 @@
+   vm_func_add("menu", action_menu, TRUE, FALSE);
+   vm_func_add("taskbarmenu", action_taskbar_menu, TRUE, FALSE);
+   vm_func_add("barshowdesktop", action_bar_show_desktop, TRUE, FALSE);
++  vm_func_add("workspacemenu", action_workspace_menu, TRUE, FALSE);
++  vm_func_add("workspacecontextmenu", action_workspace_context_menu, TRUE, FALSE);
++  vm_func_add("workspaceswitch", action_workspace_switch, TRUE, FALSE);
++  vm_func_add("workspaceexpo", action_workspace_expo, TRUE, FALSE);
+   vm_func_add("config", action_config, TRUE, FALSE);
+   vm_func_add("mapappid", action_map_appid, TRUE, TRUE);
+   vm_func_add("mapicon", action_map_icon, TRUE, TRUE);
+diff -ruN sfwbar-orig/src/gui/bar.c sfwbar-1.0_beta17/src/gui/bar.c
+--- sfwbar-orig/src/gui/bar.c	2026-12-08 07:46:31.062716102 +0300
++++ sfwbar-1.0_beta17/src/gui/bar.c	2026-12-08 07:46:31.108177692 +0300
+@@ -17,6 +17,7 @@
+ #include "gui/barmenu.h"
+ #include "gui/bartooltip.h"
+ #include "gui/barvolumeosd.h"
++#include "gui/barworkspaces.h"
+ #include "gui/basewidget.h"
+ #include "gui/flowgrid.h"
+ #include "gui/flowitem.h"
+@@ -1731,6 +1732,7 @@
+     css = g_strdup_printf(
+         "window.kanso-bar { min-width: %dpx; }\n"
+         "window.kanso-bar button#start_btn image,\n"
++        "window.kanso-bar button#workspace_btn image,\n"
+         "window.kanso-bar button#quick_btn image,\n"
+         "window.kanso-bar button#taskbar_item image,\n"
+         "window.kanso-bar button#taskbar_popup image {\n"
+@@ -1743,6 +1745,7 @@
+         "  min-width: %dpx; min-height: %dpx;\n"
+         "}\n"
+         "window.kanso-bar button#start_btn,\n"
++        "window.kanso-bar button#workspace_btn,\n"
+         "window.kanso-bar button#quick_btn {\n"
+         "  padding: %dpx %dpx; margin: 2px 1px;\n"
+         "}\n"
+@@ -1763,6 +1766,7 @@
+     css = g_strdup_printf(
+         "window.kanso-bar { min-height: %dpx; }\n"
+         "window.kanso-bar button#start_btn image,\n"
++        "window.kanso-bar button#workspace_btn image,\n"
+         "window.kanso-bar button#quick_btn image,\n"
+         "window.kanso-bar button#taskbar_item image,\n"
+         "window.kanso-bar button#taskbar_popup image {\n"
+@@ -1775,6 +1779,7 @@
+         "  min-width: %dpx; min-height: %dpx;\n"
+         "}\n"
+         "window.kanso-bar button#start_btn,\n"
++        "window.kanso-bar button#workspace_btn,\n"
+         "window.kanso-bar button#quick_btn {\n"
+         "  padding: %dpx %dpx; margin: 1px 2px;\n"
+         "}\n"
+@@ -2620,6 +2625,7 @@
+   bar_style_updated(self);
+   bar_update_resize_handle(self);
+   bartooltip_attach_bar(self);
++  bar_workspaces_attach_bar(self);
+   bar_bump_geometry_gen(self);
+   bar_sync_widget_active_states(self);
+ }
+@@ -3679,6 +3685,8 @@
+    * Show Desktop fixed outside the reorderable tray flow grid. */
+   if(!g_strcmp0(name, "start_btn") || !g_strcmp0(id, "start_btn"))
+     return NULL;
++  if(!g_strcmp0(name, "workspace_btn") || !g_strcmp0(id, "workspace_btn"))
++    return NULL;
+   if(!g_strcmp0(name, "clock") || !g_strcmp0(id, "clock"))
+     return NULL;
+   if(!g_strcmp0(name, "showdesktop") || !g_strcmp0(id, "showdesktop"))
+diff -ruN sfwbar-orig/src/gui/barworkspaces.c sfwbar-1.0_beta17/src/gui/barworkspaces.c
+--- sfwbar-orig/src/gui/barworkspaces.c	1970-01-01 03:00:00.000000000 +0300
++++ sfwbar-1.0_beta17/src/gui/barworkspaces.c	2026-12-08 07:47:21.408656579 +0300
+@@ -0,0 +1,1598 @@
++/* This entire file is licensed under GNU General Public License v3.0
++ *
++ * Kanso OS — Taskbar Workspace Switcher Widget & Docked Schematic Menu for sfwbar.
++ *
++ * Renders a live Cairo miniature schematic of the active output's workspace grid
++ * inside button#workspace_btn, supports wheel/touchpad scroll switching, and
++ * opens a flush-docked Acrylic menu (sharing sfwbar's live Cairo outline gap
++ * and Wayfire's zero-seam pre-panel blur) displaying a clickable schematic
++ * layout of all workspaces and their open windows.
++ */
++
++#include <math.h>
++#include <string.h>
++#include <cairo.h>
++#include <pango/pangocairo.h>
++#include "gui/bar.h"
++#include "gui/barworkspaces.h"
++#include "gui/basewidget.h"
++#include "gui/css.h"
++#include "gui/menu.h"
++#include "ipc/wayfire-workspaces.h"
++
++#define WS_MENU_TOGGLE_DEBOUNCE_US 220000
++#define WS_SMOOTH_SCROLL_RESET_US  250000
++
++typedef struct _WsCellRect {
++  gint col;
++  gint row;
++  gint index_1based;
++  gdouble x;
++  gdouble y;
++  gdouble w;
++  gdouble h;
++} WsCellRect;
++
++static GList *ws_buttons;
++static GtkCssProvider *ws_css_provider;
++static gulong ws_map_emission_hook_id;
++
++static GtkWidget *ws_menu;
++static GtkWidget *ws_context_menu;
++static GtkWidget *ws_canvas_item;
++static GtkWidget *ws_canvas;
++static GtkWidget *ws_header_title;
++static GtkWidget *ws_header_meta;
++static gchar *ws_menu_output;
++static GtkWidget *ws_menu_last_caller;
++static gint64 ws_menu_last_hide_us;
++
++static gint ws_hovered_col = -1;
++static gint ws_hovered_row = -1;
++static gint ws_pressed_col = -1;
++static gint ws_pressed_row = -1;
++
++static gdouble ws_scroll_accum;
++static gint64 ws_scroll_last_us;
++
++static void bar_ws_update_menu_live ( void );
++
++/* ── Custom GtkMenu & GtkMenuItem subclasses ─────────────────────────────── */
++
++typedef struct _KansoWsMenu {
++  GtkMenu parent_instance;
++} KansoWsMenu;
++
++typedef struct _KansoWsMenuClass {
++  GtkMenuClass parent_class;
++} KansoWsMenuClass;
++
++G_DEFINE_TYPE (KansoWsMenu, kanso_ws_menu, GTK_TYPE_MENU)
++
++static gint kanso_ws_menu_get_popup_delay ( GtkMenuShell *menu_shell )
++{
++  (void)menu_shell;
++  return 0;
++}
++
++static void kanso_ws_menu_class_init ( KansoWsMenuClass *klass )
++{
++  GTK_MENU_SHELL_CLASS(klass)->get_popup_delay = kanso_ws_menu_get_popup_delay;
++}
++
++static void kanso_ws_menu_init ( KansoWsMenu *self )
++{
++  gtk_widget_add_events(GTK_WIDGET(self),
++      GDK_SCROLL_MASK | GDK_SMOOTH_SCROLL_MASK);
++}
++
++typedef struct _KansoWsCanvasItem {
++  GtkMenuItem parent_instance;
++} KansoWsCanvasItem;
++
++typedef struct _KansoWsCanvasItemClass {
++  GtkMenuItemClass parent_class;
++} KansoWsCanvasItemClass;
++
++G_DEFINE_TYPE (KansoWsCanvasItem, kanso_ws_canvas_item, GTK_TYPE_MENU_ITEM)
++
++static void kanso_ws_canvas_item_noop ( GtkMenuItem *item )
++{
++  (void)item;
++}
++
++static void kanso_ws_canvas_item_class_init ( KansoWsCanvasItemClass *klass )
++{
++  GtkMenuItemClass *item_class = GTK_MENU_ITEM_CLASS(klass);
++  item_class->select = kanso_ws_canvas_item_noop;
++  item_class->deselect = kanso_ws_canvas_item_noop;
++  item_class->activate_item = kanso_ws_canvas_item_noop;
++}
++
++static void kanso_ws_canvas_item_init ( KansoWsCanvasItem *self )
++{
++  gtk_widget_add_events(GTK_WIDGET(self),
++      GDK_POINTER_MOTION_MASK | GDK_ENTER_NOTIFY_MASK |
++      GDK_LEAVE_NOTIFY_MASK | GDK_BUTTON_PRESS_MASK |
++      GDK_BUTTON_RELEASE_MASK | GDK_SCROLL_MASK | GDK_SMOOTH_SCROLL_MASK);
++}
++
++/* ── Helpers ─────────────────────────────────────────────────────────────── */
++
++static void bar_ws_ensure_css ( GtkWidget *widget )
++{
++  GdkScreen *screen;
++
++  if(ws_css_provider || !widget)
++    return;
++  screen = gtk_widget_get_screen(widget);
++  if(!screen)
++    return;
++
++  ws_css_provider = gtk_css_provider_new();
++  gtk_css_provider_load_from_data(ws_css_provider,
++      "menu.workspace-menu menuitem#workspace_canvas_item,\n"
++      "menu.workspace-menu menuitem#workspace_canvas_item:hover,\n"
++      "menu.workspace-menu menuitem#workspace_canvas_item:selected {\n"
++      "  background-color: transparent;\n"
++      "  background-image: none;\n"
++      "  border: none;\n"
++      "  box-shadow: none;\n"
++      "  padding: 0px;\n"
++      "  margin: 0px;\n"
++      "}\n"
++      "box#workspace_menu_header {\n"
++      "  padding: 3px 6px 2px 6px;\n"
++      "}\n"
++      "label#workspace_menu_title {\n"
++      "  font-size: 0.92rem;\n"
++      "  font-weight: 600;\n"
++      "  color: @kanso_fg;\n"
++      "}\n"
++      "label#workspace_menu_meta {\n"
++      "  font-size: 0.82rem;\n"
++      "  font-weight: 500;\n"
++      "  color: @kanso_fg_muted;\n"
++      "}\n",
++      -1, NULL);
++  gtk_style_context_add_provider_for_screen(screen,
++      GTK_STYLE_PROVIDER(ws_css_provider),
++      GTK_STYLE_PROVIDER_PRIORITY_USER + 1);
++}
++
++static const gchar *bar_ws_output_for_widget ( GtkWidget *widget )
++{
++  GtkWidget *toplevel;
++
++  if(!widget)
++    return NULL;
++  toplevel = gtk_widget_get_ancestor(widget, GTK_TYPE_WINDOW);
++  if(toplevel && IS_BAR(toplevel))
++    return bar_get_output(toplevel);
++  return NULL;
++}
++
++static gboolean bar_ws_snapshot_or_default ( const gchar *output_name,
++    wf_ws_snapshot_t *snap )
++{
++  if(wayfire_workspaces_get_snapshot(output_name, snap))
++    return TRUE;
++
++  memset(snap, 0, sizeof(*snap));
++  snap->output_id = -1;
++  snap->output_name = g_strdup(output_name ? output_name : "");
++  snap->output_w = 1920.0;
++  snap->output_h = 1080.0;
++  snap->grid_w = 2;
++  snap->grid_h = 2;
++  snap->active_x = 0;
++  snap->active_y = 0;
++  snap->windows = g_array_new(FALSE, TRUE, sizeof(wf_ws_window_rect_t));
++  return FALSE;
++}
++
++static void bar_ws_lookup_color ( GtkStyleContext *ctx, const gchar *name,
++    gdouble r, gdouble g, gdouble b, gdouble a, GdkRGBA *out )
++{
++  if(ctx && gtk_style_context_lookup_color(ctx, name, out))
++    return;
++  out->red = r;
++  out->green = g;
++  out->blue = b;
++  out->alpha = a;
++}
++
++static void bar_ws_rounded_rect ( cairo_t *cr, gdouble x, gdouble y,
++    gdouble w, gdouble h, gdouble radius )
++{
++  gdouble r = CLAMP(radius, 0.0, MIN(w, h) * 0.5);
++
++  cairo_new_sub_path(cr);
++  cairo_arc(cr, x + w - r, y + r, r, -0.5 * G_PI, 0.0);
++  cairo_arc(cr, x + w - r, y + h - r, r, 0.0, 0.5 * G_PI);
++  cairo_arc(cr, x + r, y + h - r, r, 0.5 * G_PI, G_PI);
++  cairo_arc(cr, x + r, y + r, r, G_PI, 1.5 * G_PI);
++  cairo_close_path(cr);
++}
++
++static gint bar_ws_count_windows ( const wf_ws_snapshot_t *snap,
++    gint col, gint row )
++{
++  guint i;
++  gint count = 0;
++
++  if(!snap || !snap->windows)
++    return 0;
++
++  for(i = 0; i < snap->windows->len; i++)
++  {
++    const wf_ws_window_rect_t *w =
++        &g_array_index(snap->windows, wf_ws_window_rect_t, i);
++    if(w->ws_x == col && w->ws_y == row)
++      count++;
++  }
++  return count;
++}
++
++static gchar *bar_ws_display_name ( const wf_ws_snapshot_t *snap,
++    gint index_1based )
++{
++  gchar *custom = wayfire_workspaces_get_name(
++      snap ? snap->output_name : NULL, index_1based);
++  if(custom && *custom)
++    return custom;
++  g_free(custom);
++  return g_strdup_printf("Workspace %d", index_1based);
++}
++
++static void bar_ws_set_cursor ( GtkWidget *widget, const gchar *cursor_name )
++{
++  GdkWindow *win;
++  GdkDisplay *disp;
++  GdkCursor *cursor;
++
++  if(!widget)
++    return;
++  win = gtk_widget_get_window(widget);
++  if(!win)
++    return;
++  disp = gdk_window_get_display(win);
++  cursor = cursor_name ? gdk_cursor_new_from_name(disp, cursor_name) : NULL;
++  gdk_window_set_cursor(win, cursor);
++  if(cursor)
++    g_object_unref(cursor);
++}
++
++static void bar_ws_child_setup ( gpointer data )
++{
++  (void)data;
++  setsid();
++}
++
++static void bar_ws_spawn_detached ( gchar *const *argv )
++{
++  g_spawn_async(NULL, (gchar **)argv, NULL,
++      G_SPAWN_SEARCH_PATH | G_SPAWN_STDOUT_TO_DEV_NULL |
++      G_SPAWN_STDERR_TO_DEV_NULL,
++      bar_ws_child_setup, NULL, NULL, NULL);
++}
++
++static gboolean bar_ws_handle_scroll_event ( const gchar *output_name,
++    GdkEvent *ev, const gchar *fallback_dir )
++{
++  gint step = 0;
++
++  if(ev && ev->type == GDK_SCROLL)
++  {
++    GdkEventScroll *sev = (GdkEventScroll *)ev;
++    switch(sev->direction)
++    {
++      case GDK_SCROLL_UP:
++      case GDK_SCROLL_LEFT:
++        step = -1;
++        ws_scroll_accum = 0.0;
++        break;
++      case GDK_SCROLL_DOWN:
++      case GDK_SCROLL_RIGHT:
++        step = 1;
++        ws_scroll_accum = 0.0;
++        break;
++      case GDK_SCROLL_SMOOTH:
++      {
++        gdouble d = (fabs(sev->delta_y) >= fabs(sev->delta_x)) ?
++            sev->delta_y : sev->delta_x;
++        gint64 now = g_get_monotonic_time();
++
++        if(fabs(d) < 1e-4)
++          return TRUE;
++        if(now - ws_scroll_last_us > WS_SMOOTH_SCROLL_RESET_US ||
++            (ws_scroll_accum != 0.0 &&
++              ((d > 0.0) != (ws_scroll_accum > 0.0))))
++          ws_scroll_accum = 0.0;
++        ws_scroll_last_us = now;
++        ws_scroll_accum += d;
++
++        if(fabs(ws_scroll_accum) < 1.0)
++          return TRUE;
++
++        step = (ws_scroll_accum > 0.0) ? 1 : -1;
++        ws_scroll_accum -= (gdouble)step;
++        if(fabs(ws_scroll_accum) < 0.05)
++          ws_scroll_accum = 0.0;
++        break;
++      }
++      default:
++        return FALSE;
++    }
++  }
++  else if(fallback_dir)
++  {
++    step = (!g_ascii_strcasecmp(fallback_dir, "prev") ||
++        !g_ascii_strcasecmp(fallback_dir, "left") ||
++        !g_ascii_strcasecmp(fallback_dir, "up")) ? -1 : 1;
++  }
++
++  if(step != 0)
++    return wayfire_workspaces_step(output_name, step);
++  return FALSE;
++}
++
++/* ── Taskbar Button Miniature Schematic Renderer ─────────────────────────── */
++
++static gboolean bar_ws_btn_icon_draw_cb ( GtkWidget *image, cairo_t *cr,
++    gpointer data )
++{
++  GtkWidget *btn = GTK_WIDGET(data);
++  GtkStyleContext *ctx;
++  GtkStateFlags state;
++  GdkRGBA fg;
++  wf_ws_snapshot_t snap;
++  gint alloc_w, alloc_h, cols, rows, max_dim, c, r;
++  gdouble box_size, active_alpha;
++  gboolean highlighted;
++
++  if(!image || !btn)
++    return FALSE;
++
++  alloc_w = gtk_widget_get_allocated_width(image);
++  alloc_h = gtk_widget_get_allocated_height(image);
++  if(alloc_w <= 2 || alloc_h <= 2)
++    return TRUE;
++
++  bar_ws_snapshot_or_default(bar_ws_output_for_widget(btn), &snap);
++  cols = CLAMP(snap.grid_w, 1, 10);
++  rows = CLAMP(snap.grid_h, 1, 10);
++  max_dim = MAX(cols, rows);
++
++  ctx = gtk_widget_get_style_context(btn);
++  state = gtk_style_context_get_state(ctx);
++  highlighted = !!(state & (GTK_STATE_FLAG_PRELIGHT | GTK_STATE_FLAG_ACTIVE)) ||
++      gtk_style_context_has_class(ctx, "active");
++  if(!gtk_style_context_lookup_color(ctx, "kanso_fg", &fg))
++    gtk_style_context_get_color(ctx, state, &fg);
++  active_alpha = highlighted ? 0.98 : 0.92;
++
++  /* Match Fluent symbolic icon optical weight (~78% of button image slot). */
++  box_size = floor((gdouble)MIN(alloc_w, alloc_h) * 0.78 + 0.5);
++  box_size = MAX(12.0, box_size);
++
++  cairo_save(cr);
++  cairo_set_antialias(cr, CAIRO_ANTIALIAS_BEST);
++
++  if(cols <= 5 && rows <= 5)
++  {
++    gdouble gap, cell_aspect, avail_w, avail_h, cw, ch, total_w, total_h;
++    gdouble ox, oy, radius, stroke_w;
++
++    if(max_dim <= 2)
++      gap = 2.6 * (box_size / 26.0);
++    else if(max_dim <= 3)
++      gap = 2.0 * (box_size / 26.0);
++    else
++      gap = 1.5 * (box_size / 26.0);
++    gap = CLAMP(gap, 1.2, 4.0);
++
++    if(cols == 1 && rows == 1)
++      cell_aspect = 1.45;
++    else if(cols == rows)
++      cell_aspect = 1.28;
++    else if(cols > rows)
++      cell_aspect = 1.15;
++    else
++      cell_aspect = 1.45;
++
++    avail_w = MAX(2.0, box_size - gap * (gdouble)(cols - 1));
++    avail_h = MAX(2.0, box_size - gap * (gdouble)(rows - 1));
++
++    ch = MIN(avail_h / (gdouble)rows, (avail_w / (gdouble)cols) / cell_aspect);
++    cw = ch * cell_aspect;
++
++    if(cols == 1 && rows == 1)
++    {
++      cw = box_size * 0.86;
++      ch = cw / cell_aspect;
++    }
++
++    total_w = cw * (gdouble)cols + gap * (gdouble)(cols - 1);
++    total_h = ch * (gdouble)rows + gap * (gdouble)(rows - 1);
++    ox = floor(((gdouble)alloc_w - total_w) * 0.5 + 0.5);
++    oy = floor(((gdouble)alloc_h - total_h) * 0.5 + 0.5);
++    radius = CLAMP(MIN(cw, ch) * 0.24, 1.2, 3.0);
++    stroke_w = (box_size >= 20.0) ? 1.5 : 1.25;
++
++    for(r = 0; r < rows; r++)
++    {
++      for(c = 0; c < cols; c++)
++      {
++        gdouble x = ox + (gdouble)c * (cw + gap);
++        gdouble y = oy + (gdouble)r * (ch + gap);
++        gboolean is_active = (c == snap.active_x && r == snap.active_y);
++        gint win_count = bar_ws_count_windows(&snap, c, r);
++
++        if(is_active)
++        {
++          bar_ws_rounded_rect(cr, x, y, cw, ch, radius);
++          cairo_set_source_rgba(cr, fg.red, fg.green, fg.blue, active_alpha);
++          cairo_fill(cr);
++        }
++        else
++        {
++          gdouble half = stroke_w * 0.5;
++          bar_ws_rounded_rect(cr, x + half, y + half,
++              MAX(1.0, cw - stroke_w), MAX(1.0, ch - stroke_w),
++              MAX(0.6, radius - half));
++          if(win_count > 0)
++          {
++            cairo_set_source_rgba(cr, fg.red, fg.green, fg.blue,
++                highlighted ? 0.30 : 0.22);
++            cairo_fill_preserve(cr);
++            cairo_set_source_rgba(cr, fg.red, fg.green, fg.blue,
++                highlighted ? 0.80 : 0.68);
++          }
++          else
++          {
++            cairo_set_source_rgba(cr, fg.red, fg.green, fg.blue,
++                highlighted ? 0.64 : 0.50);
++          }
++          cairo_set_line_width(cr, stroke_w);
++          cairo_stroke(cr);
++        }
++      }
++    }
++  }
++  else
++  {
++    /* Compact numeric monitor badge for grids larger than 5x5. */
++    gdouble fw = box_size;
++    gdouble fh = floor(box_size * 0.78 + 0.5);
++    gdouble fx = ((gdouble)alloc_w - fw) * 0.5;
++    gdouble fy = ((gdouble)alloc_h - fh) * 0.5;
++    gdouble stroke_w = 1.4;
++    gint active_num = snap.active_y * cols + snap.active_x + 1;
++    gchar num_buf[16];
++    PangoLayout *layout;
++    PangoFontDescription *desc = NULL;
++    PangoRectangle ink;
++
++    bar_ws_rounded_rect(cr, fx + stroke_w * 0.5, fy + stroke_w * 0.5,
++        fw - stroke_w, fh - stroke_w, 3.0);
++    cairo_set_source_rgba(cr, fg.red, fg.green, fg.blue, 0.14);
++    cairo_fill_preserve(cr);
++    cairo_set_source_rgba(cr, fg.red, fg.green, fg.blue, active_alpha * 0.85);
++    cairo_set_line_width(cr, stroke_w);
++    cairo_stroke(cr);
++
++    g_snprintf(num_buf, sizeof(num_buf), "%d", active_num);
++    layout = pango_cairo_create_layout(cr);
++    gtk_style_context_get(ctx, state, GTK_STYLE_PROPERTY_FONT, &desc, NULL);
++    if(!desc)
++      desc = pango_font_description_from_string("sans-serif");
++    pango_font_description_set_weight(desc, PANGO_WEIGHT_BOLD);
++    pango_font_description_set_absolute_size(desc,
++        (gint)(CLAMP(fh * 0.55, 8.0, 14.0) * PANGO_SCALE));
++    pango_layout_set_font_description(layout, desc);
++    pango_layout_set_text(layout, num_buf, -1);
++    pango_layout_get_pixel_extents(layout, &ink, NULL);
++    cairo_set_source_rgba(cr, fg.red, fg.green, fg.blue, active_alpha);
++    cairo_move_to(cr,
++        fx + (fw - (gdouble)ink.width) * 0.5 - (gdouble)ink.x,
++        fy + (fh - (gdouble)ink.height) * 0.5 - (gdouble)ink.y);
++    pango_cairo_show_layout(cr, layout);
++    g_object_unref(layout);
++    pango_font_description_free(desc);
++  }
++
++  cairo_restore(cr);
++  wayfire_workspaces_snapshot_clear(&snap);
++  return TRUE;
++}
++
++static void bar_ws_btn_update_tooltip ( GtkWidget *btn )
++{
++  wf_ws_snapshot_t snap;
++  gint active_num, total;
++  gchar *name, *tip;
++
++  if(!btn || !GTK_IS_WIDGET(btn))
++    return;
++
++  bar_ws_snapshot_or_default(bar_ws_output_for_widget(btn), &snap);
++  total = snap.grid_w * snap.grid_h;
++  active_num = snap.active_y * snap.grid_w + snap.active_x + 1;
++  name = bar_ws_display_name(&snap, active_num);
++  if(total > 1)
++    tip = g_strdup_printf("%s (%d/%d)", name, active_num, total);
++  else
++    tip = g_strdup(name);
++
++  gtk_widget_set_tooltip_text(btn, tip);
++  g_free(name);
++  g_free(tip);
++  wayfire_workspaces_snapshot_clear(&snap);
++}
++
++static void bar_ws_btn_weak_notify ( gpointer data, GObject *where_the_object_was )
++{
++  (void)data;
++  ws_buttons = g_list_remove(ws_buttons, where_the_object_was);
++  if((gpointer)ws_menu_last_caller == (gpointer)where_the_object_was)
++    ws_menu_last_caller = NULL;
++}
++
++static void bar_ws_btn_style_updated_cb ( GtkWidget *btn, gpointer data )
++{
++  GtkWidget *child = GTK_WIDGET(data);
++  (void)btn;
++  if(child && GTK_IS_WIDGET(child))
++    gtk_widget_queue_draw(child);
++}
++
++static void bar_ws_btn_state_flags_cb ( GtkWidget *btn, GtkStateFlags prev,
++    gpointer data )
++{
++  GtkWidget *child = GTK_WIDGET(data);
++  (void)btn;
++  (void)prev;
++  if(child && GTK_IS_WIDGET(child))
++    gtk_widget_queue_draw(child);
++}
++
++static gboolean bar_ws_is_workspace_button ( GtkWidget *widget )
++{
++  GtkWidget *parent;
++
++  if(!widget || !GTK_IS_BUTTON(widget))
++    return FALSE;
++  if(g_strcmp0(gtk_widget_get_name(widget), "workspace_btn") == 0)
++    return TRUE;
++  parent = gtk_widget_get_parent(widget);
++  if(parent && IS_BASE_WIDGET(parent) &&
++      g_strcmp0(base_widget_get_id(parent), "workspace_btn") == 0)
++    return TRUE;
++  return FALSE;
++}
++
++static void bar_ws_attach_recursive ( GtkWidget *widget, gpointer data )
++{
++  (void)data;
++  if(!widget)
++    return;
++
++  if(bar_ws_is_workspace_button(widget))
++  {
++    if(!g_object_get_data(G_OBJECT(widget), "kanso-ws-attached"))
++    {
++      GtkWidget *child = gtk_bin_get_child(GTK_BIN(widget));
++      g_object_set_data(G_OBJECT(widget), "kanso-ws-attached",
++          GINT_TO_POINTER(1));
++      ws_buttons = g_list_prepend(ws_buttons, widget);
++      g_object_weak_ref(G_OBJECT(widget), bar_ws_btn_weak_notify, NULL);
++      if(child)
++      {
++        g_signal_connect(child, "draw",
++            G_CALLBACK(bar_ws_btn_icon_draw_cb), widget);
++        g_signal_connect(widget, "style-updated",
++            G_CALLBACK(bar_ws_btn_style_updated_cb), child);
++        g_signal_connect(widget, "state-flags-changed",
++            G_CALLBACK(bar_ws_btn_state_flags_cb), child);
++      }
++      bar_ws_btn_update_tooltip(widget);
++      gtk_widget_queue_draw(widget);
++    }
++    return;
++  }
++
++  if(GTK_IS_CONTAINER(widget))
++    gtk_container_forall(GTK_CONTAINER(widget), bar_ws_attach_recursive, NULL);
++}
++
++static gboolean bar_ws_map_hook ( GSignalInvocationHint *ihint,
++    guint n_param_values, const GValue *param_values, gpointer data )
++{
++  GtkWidget *widget;
++
++  (void)ihint;
++  (void)data;
++  if(n_param_values < 1)
++    return TRUE;
++
++  widget = g_value_get_object(&param_values[0]);
++  if(!widget || !GTK_IS_WIDGET(widget))
++    return TRUE;
++
++  if(bar_ws_is_workspace_button(widget))
++  {
++    GtkWidget *bar = gtk_widget_get_ancestor(widget, BAR_TYPE);
++    if(bar)
++      bar_ws_ensure_css(bar);
++    bar_ws_attach_recursive(widget, NULL);
++  }
++  return TRUE;
++}
++
++static void bar_ws_ensure_map_hook ( void )
++{
++  guint sig_id;
++
++  if(ws_map_emission_hook_id)
++    return;
++
++  g_type_class_unref(g_type_class_ref(GTK_TYPE_WIDGET));
++  sig_id = g_signal_lookup("map", GTK_TYPE_WIDGET);
++  if(sig_id)
++    ws_map_emission_hook_id = g_signal_add_emission_hook(sig_id, 0,
++        bar_ws_map_hook, NULL, NULL);
++}
++
++void bar_workspaces_attach_bar ( GtkWidget *bar )
++{
++  if(!bar || !IS_BAR(bar))
++    return;
++  bar_ws_ensure_map_hook();
++  bar_ws_ensure_css(bar);
++  bar_ws_attach_recursive(bar, NULL);
++}
++
++/* ── Schematic Menu Layout Math & Rendering ──────────────────────────────── */
++
++static void bar_ws_compute_canvas_size ( const wf_ws_snapshot_t *snap,
++    gint *out_w, gint *out_h )
++{
++  gint cols = CLAMP(snap ? snap->grid_w : 2, 1, 10);
++  gint rows = CLAMP(snap ? snap->grid_h : 2, 1, 10);
++  gint max_dim = MAX(cols, rows);
++  gdouble aspect = (snap && snap->output_h > 1.0) ?
++      CLAMP(snap->output_w / snap->output_h, 1.25, 2.20) : (16.0 / 9.0);
++  gdouble base_h, gap, pad = 6.0;
++  gdouble cw, ch, total_w, total_h, max_w = 420.0, max_h = 300.0;
++
++  if(max_dim <= 2)
++  {
++    base_h = (cols == 1 && rows == 1) ? 74.0 : 56.0;
++    gap = 8.0;
++  }
++  else if(max_dim <= 3)
++  {
++    base_h = 52.0;
++    gap = 7.0;
++  }
++  else if(max_dim <= 4)
++  {
++    base_h = 46.0;
++    gap = 6.0;
++  }
++  else if(max_dim <= 6)
++  {
++    base_h = 40.0;
++    gap = 5.0;
++  }
++  else
++  {
++    base_h = 32.0;
++    gap = 4.0;
++  }
++
++  ch = base_h;
++  cw = ch * aspect;
++  total_w = cw * (gdouble)cols + gap * (gdouble)(cols - 1);
++  total_h = ch * (gdouble)rows + gap * (gdouble)(rows - 1);
++
++  if(total_w > max_w)
++  {
++    gdouble avail_w = MAX(20.0, max_w - gap * (gdouble)(cols - 1));
++    cw = avail_w / (gdouble)cols;
++    ch = cw / aspect;
++    total_w = cw * (gdouble)cols + gap * (gdouble)(cols - 1);
++    total_h = ch * (gdouble)rows + gap * (gdouble)(rows - 1);
++  }
++  if(total_h > max_h)
++  {
++    gdouble avail_h = MAX(20.0, max_h - gap * (gdouble)(rows - 1));
++    ch = avail_h / (gdouble)rows;
++    cw = ch * aspect;
++    total_w = cw * (gdouble)cols + gap * (gdouble)(cols - 1);
++    total_h = ch * (gdouble)rows + gap * (gdouble)(rows - 1);
++  }
++
++  *out_w = MAX(208, (gint)ceil(total_w + 2.0 * pad));
++  *out_h = MAX(72, (gint)ceil(total_h + 2.0 * pad));
++}
++
++static GArray *bar_ws_compute_cells ( gdouble canvas_w, gdouble canvas_h,
++    const wf_ws_snapshot_t *snap )
++{
++  gint cols = CLAMP(snap ? snap->grid_w : 2, 1, 10);
++  gint rows = CLAMP(snap ? snap->grid_h : 2, 1, 10);
++  gint max_dim = MAX(cols, rows);
++  gdouble aspect = (snap && snap->output_h > 1.0) ?
++      CLAMP(snap->output_w / snap->output_h, 1.25, 2.20) : (16.0 / 9.0);
++  gdouble pad = 6.0;
++  gdouble gap = (max_dim <= 2) ? 8.0 : (max_dim <= 4 ? 6.0 : (max_dim <= 6 ? 5.0 : 4.0));
++  gdouble avail_w, avail_h, ch, cw, total_w, total_h, ox, oy;
++  GArray *cells;
++  gint r, c;
++
++  cells = g_array_sized_new(FALSE, TRUE, sizeof(WsCellRect),
++      (guint)(cols * rows));
++  if(canvas_w <= 8.0 || canvas_h <= 8.0)
++    return cells;
++
++  avail_w = MAX(8.0, canvas_w - 2.0 * pad - gap * (gdouble)(cols - 1));
++  avail_h = MAX(8.0, canvas_h - 2.0 * pad - gap * (gdouble)(rows - 1));
++  ch = MIN(avail_h / (gdouble)rows, (avail_w / (gdouble)cols) / aspect);
++  cw = ch * aspect;
++
++  total_w = cw * (gdouble)cols + gap * (gdouble)(cols - 1);
++  total_h = ch * (gdouble)rows + gap * (gdouble)(rows - 1);
++  ox = MAX(pad * 0.5, (canvas_w - total_w) * 0.5);
++  oy = MAX(pad * 0.5, (canvas_h - total_h) * 0.5);
++
++  for(r = 0; r < rows; r++)
++  {
++    for(c = 0; c < cols; c++)
++    {
++      WsCellRect cell;
++      cell.col = c;
++      cell.row = r;
++      cell.index_1based = r * cols + c + 1;
++      cell.x = ox + (gdouble)c * (cw + gap);
++      cell.y = oy + (gdouble)r * (ch + gap);
++      cell.w = cw;
++      cell.h = ch;
++      g_array_append_val(cells, cell);
++    }
++  }
++
++  return cells;
++}
++
++static gboolean bar_ws_hit_test ( GArray *cells, gdouble px, gdouble py,
++    WsCellRect *out_cell )
++{
++  guint i;
++
++  if(!cells)
++    return FALSE;
++
++  for(i = 0; i < cells->len; i++)
++  {
++    const WsCellRect *c = &g_array_index(cells, WsCellRect, i);
++    if(px >= c->x && px <= c->x + c->w && py >= c->y && py <= c->y + c->h)
++    {
++      if(out_cell)
++        *out_cell = *c;
++      return TRUE;
++    }
++  }
++  return FALSE;
++}
++
++static void bar_ws_update_header_labels ( void )
++{
++  wf_ws_snapshot_t snap;
++  gint col, row, idx, wins;
++  gboolean is_active;
++  gchar *name, *meta;
++
++  if(!ws_header_title || !ws_header_meta)
++    return;
++
++  bar_ws_snapshot_or_default(ws_menu_output, &snap);
++
++  if(ws_hovered_col >= 0 && ws_hovered_col < snap.grid_w &&
++      ws_hovered_row >= 0 && ws_hovered_row < snap.grid_h)
++  {
++    col = ws_hovered_col;
++    row = ws_hovered_row;
++  }
++  else
++  {
++    col = snap.active_x;
++    row = snap.active_y;
++  }
++
++  idx = row * snap.grid_w + col + 1;
++  wins = bar_ws_count_windows(&snap, col, row);
++  is_active = (col == snap.active_x && row == snap.active_y);
++  name = bar_ws_display_name(&snap, idx);
++
++  if(is_active)
++  {
++    if(wins == 0)
++      meta = g_strdup("Active");
++    else if(wins == 1)
++      meta = g_strdup("Active • 1 window");
++    else
++      meta = g_strdup_printf("Active • %d windows", wins);
++  }
++  else
++  {
++    if(wins == 0)
++      meta = g_strdup("Empty");
++    else if(wins == 1)
++      meta = g_strdup("1 window");
++    else
++      meta = g_strdup_printf("%d windows", wins);
++  }
++
++  gtk_label_set_text(GTK_LABEL(ws_header_title), name);
++  gtk_label_set_text(GTK_LABEL(ws_header_meta), meta);
++  g_free(name);
++  g_free(meta);
++  wayfire_workspaces_snapshot_clear(&snap);
++}
++
++static gboolean bar_ws_canvas_draw_cb ( GtkWidget *area, cairo_t *cr,
++    gpointer data )
++{
++  wf_ws_snapshot_t snap;
++  GtkStyleContext *ctx;
++  GtkStateFlags state;
++  GdkRGBA fg, fg_muted, accent, border;
++  PangoFontDescription *base_font = NULL;
++  GArray *cells;
++  gint alloc_w, alloc_h;
++  guint i, wi;
++
++  (void)data;
++  if(!area)
++    return FALSE;
++
++  alloc_w = gtk_widget_get_allocated_width(area);
++  alloc_h = gtk_widget_get_allocated_height(area);
++  if(alloc_w <= 4 || alloc_h <= 4)
++    return TRUE;
++
++  bar_ws_snapshot_or_default(ws_menu_output, &snap);
++  cells = bar_ws_compute_cells((gdouble)alloc_w, (gdouble)alloc_h, &snap);
++
++  ctx = gtk_widget_get_style_context(ws_menu ? ws_menu : area);
++  state = gtk_style_context_get_state(ctx);
++  bar_ws_lookup_color(ctx, "kanso_fg", 0.95, 0.95, 0.95, 1.0, &fg);
++  bar_ws_lookup_color(ctx, "kanso_fg_muted", 0.65, 0.65, 0.65, 1.0, &fg_muted);
++  bar_ws_lookup_color(ctx, "kanso_accent", 0.65, 0.55, 0.98, 1.0, &accent);
++  bar_ws_lookup_color(ctx, "kanso_border", 0.5, 0.5, 0.5, 0.25, &border);
++
++  gtk_style_context_get(ctx, state, GTK_STYLE_PROPERTY_FONT, &base_font, NULL);
++  if(!base_font)
++    base_font = pango_font_description_from_string("Google Sans 10");
++
++  cairo_save(cr);
++  cairo_set_antialias(cr, CAIRO_ANTIALIAS_BEST);
++
++  for(i = 0; i < cells->len; i++)
++  {
++    const WsCellRect *cell = &g_array_index(cells, WsCellRect, i);
++    gboolean is_active = (cell->col == snap.active_x && cell->row == snap.active_y);
++    gboolean is_hovered = (cell->col == ws_hovered_col && cell->row == ws_hovered_row);
++    gboolean is_pressed = (cell->col == ws_pressed_col && cell->row == ws_pressed_row);
++    gdouble radius = CLAMP(cell->h * 0.14, 4.0, 8.0);
++    gchar *custom_name = wayfire_workspaces_get_name(snap.output_name,
++        cell->index_1based);
++    gboolean show_name = (custom_name && *custom_name &&
++        cell->h >= 46.0 && cell->w >= 68.0);
++    gint pass;
++
++    /* 1. Tile background fill */
++    bar_ws_rounded_rect(cr, cell->x, cell->y, cell->w, cell->h, radius);
++    if(is_active)
++      cairo_set_source_rgba(cr, accent.red, accent.green, accent.blue,
++          is_pressed ? 0.30 : (is_hovered ? 0.26 : 0.21));
++    else if(is_pressed)
++      cairo_set_source_rgba(cr, accent.red, accent.green, accent.blue, 0.18);
++    else if(is_hovered)
++      cairo_set_source_rgba(cr, accent.red, accent.green, accent.blue, 0.11);
++    else
++      cairo_set_source_rgba(cr, fg.red, fg.green, fg.blue, 0.045);
++    cairo_fill_preserve(cr);
++
++    /* 2. Tile outline */
++    if(is_active)
++    {
++      cairo_set_line_width(cr, 1.75);
++      cairo_set_source_rgba(cr, accent.red, accent.green, accent.blue, 0.95);
++    }
++    else if(is_hovered || is_pressed)
++    {
++      cairo_set_line_width(cr, 1.3);
++      cairo_set_source_rgba(cr, accent.red, accent.green, accent.blue, 0.65);
++    }
++    else
++    {
++      cairo_set_line_width(cr, 1.0);
++      cairo_set_source_rgba(cr, border.red, border.green, border.blue,
++          MAX(border.alpha, 0.28));
++    }
++    cairo_stroke(cr);
++
++    /* 3. Miniature schematic windows inside the workspace tile */
++    if(snap.windows && snap.windows->len > 0 &&
++        cell->w >= 24.0 && cell->h >= 16.0)
++    {
++      gdouble inset = 3.5;
++      gdouble ix = cell->x + inset;
++      gdouble iy = cell->y + inset;
++      gdouble iw = MAX(1.0, cell->w - 2.0 * inset);
++      gdouble ih = MAX(1.0, cell->h - 2.0 * inset);
++
++      cairo_save(cr);
++      bar_ws_rounded_rect(cr, ix, iy, iw, ih, MAX(1.5, radius - inset * 0.6));
++      cairo_clip(cr);
++
++      /* Draw background windows first, then active/focused window on top */
++      for(pass = 0; pass < 2; pass++)
++      {
++        gboolean draw_focused = (pass == 1);
++        for(wi = 0; wi < snap.windows->len; wi++)
++        {
++          const wf_ws_window_rect_t *w =
++              &g_array_index(snap.windows, wf_ws_window_rect_t, wi);
++          gdouble wx, wy, ww, wh, wr;
++
++          if(w->ws_x != cell->col || w->ws_y != cell->row)
++            continue;
++          if(!!w->activated != draw_focused)
++            continue;
++
++          wx = ix + w->nx * iw;
++          wy = iy + w->ny * ih;
++          ww = MAX(4.0, w->nw * iw);
++          wh = MAX(3.0, w->nh * ih);
++          if(wx + ww > ix + iw)
++            wx = MAX(ix, (ix + iw) - ww);
++          if(wy + wh > iy + ih)
++            wy = MAX(iy, (iy + ih) - wh);
++          ww = MIN(ww, ix + iw - wx);
++          wh = MIN(wh, iy + ih - wy);
++          wr = CLAMP(MIN(ww, wh) * 0.16, 1.0, 3.0);
++
++          bar_ws_rounded_rect(cr, wx + 0.5, wy + 0.5,
++              MAX(1.0, ww - 1.0), MAX(1.0, wh - 1.0), wr);
++          if(draw_focused)
++          {
++            if(is_active)
++              cairo_set_source_rgba(cr, accent.red, accent.green, accent.blue,
++                  0.24);
++            else
++              cairo_set_source_rgba(cr, fg.red, fg.green, fg.blue, 0.19);
++            cairo_fill_preserve(cr);
++            cairo_set_source_rgba(cr, fg.red, fg.green, fg.blue, 0.45);
++            cairo_set_line_width(cr, 0.9);
++            cairo_stroke(cr);
++          }
++          else
++          {
++            cairo_set_source_rgba(cr, fg.red, fg.green, fg.blue, 0.11);
++            cairo_fill_preserve(cr);
++            cairo_set_source_rgba(cr, fg.red, fg.green, fg.blue, 0.26);
++            cairo_set_line_width(cr, 0.8);
++            cairo_stroke(cr);
++          }
++        }
++      }
++
++      cairo_restore(cr);
++    }
++
++    /* 4. Active workspace corner indicator dot */
++    if(is_active && cell->w >= 36.0 && cell->h >= 24.0)
++    {
++      gdouble dot_r = CLAMP(cell->h * 0.06, 2.0, 3.2);
++      cairo_arc(cr,
++          cell->x + cell->w - dot_r * 2.3,
++          cell->y + dot_r * 2.3,
++          dot_r, 0.0, 2.0 * G_PI);
++      cairo_set_source_rgba(cr, accent.red, accent.green, accent.blue, 0.95);
++      cairo_fill(cr);
++    }
++
++    /* 5. Workspace number & optional custom name */
++    {
++      PangoLayout *layout = pango_cairo_create_layout(cr);
++      PangoFontDescription *num_desc = pango_font_description_copy(base_font);
++      PangoRectangle ink;
++      gchar num_buf[16];
++      gdouble num_size = CLAMP(cell->h * 0.30, 9.0, 15.0);
++      gdouble shift_y = show_name ? (-cell->h * 0.13) : 0.0;
++
++      g_snprintf(num_buf, sizeof(num_buf), "%d", cell->index_1based);
++      pango_font_description_set_weight(num_desc, PANGO_WEIGHT_BOLD);
++      pango_font_description_set_absolute_size(num_desc,
++          (gint)(num_size * PANGO_SCALE));
++      pango_layout_set_font_description(layout, num_desc);
++      pango_layout_set_text(layout, num_buf, -1);
++      pango_layout_get_pixel_extents(layout, &ink, NULL);
++
++      cairo_set_source_rgba(cr, fg.red, fg.green, fg.blue,
++          is_active ? 0.98 : (is_hovered ? 0.92 : 0.82));
++      cairo_move_to(cr,
++          cell->x + (cell->w - (gdouble)ink.width) * 0.5 - (gdouble)ink.x,
++          cell->y + (cell->h - (gdouble)ink.height) * 0.5 - (gdouble)ink.y +
++              shift_y);
++      pango_cairo_show_layout(cr, layout);
++      pango_font_description_free(num_desc);
++
++      if(show_name)
++      {
++        PangoFontDescription *name_desc = pango_font_description_copy(base_font);
++        gdouble name_size = CLAMP(cell->h * 0.165, 8.5, 10.5);
++        gint max_w_pango = (gint)(MAX(16.0, cell->w - 12.0) * PANGO_SCALE);
++
++        pango_font_description_set_weight(name_desc, PANGO_WEIGHT_NORMAL);
++        pango_font_description_set_absolute_size(name_desc,
++            (gint)(name_size * PANGO_SCALE));
++        pango_layout_set_font_description(layout, name_desc);
++        pango_layout_set_ellipsize(layout, PANGO_ELLIPSIZE_END);
++        pango_layout_set_width(layout, max_w_pango);
++        pango_layout_set_alignment(layout, PANGO_ALIGN_CENTER);
++        pango_layout_set_text(layout, custom_name, -1);
++        pango_layout_get_pixel_extents(layout, &ink, NULL);
++
++        if(is_active)
++          cairo_set_source_rgba(cr, fg.red, fg.green, fg.blue, 0.90);
++        else
++          cairo_set_source_rgba(cr, fg_muted.red, fg_muted.green,
++              fg_muted.blue, 0.90);
++        cairo_move_to(cr,
++            cell->x + 6.0,
++            cell->y + cell->h * 0.62);
++        pango_cairo_show_layout(cr, layout);
++        pango_font_description_free(name_desc);
++      }
++
++      g_object_unref(layout);
++    }
++
++    g_free(custom_name);
++  }
++
++  cairo_restore(cr);
++  pango_font_description_free(base_font);
++  g_array_free(cells, TRUE);
++  wayfire_workspaces_snapshot_clear(&snap);
++  return TRUE;
++}
++
++/* ── Schematic Menu Interaction Handlers ─────────────────────────────────── */
++
++static gboolean bar_ws_item_coords_to_canvas ( GtkWidget *item,
++    gdouble ex, gdouble ey, gdouble *out_cx, gdouble *out_cy )
++{
++  gint ox = 0, oy = 0;
++
++  if(!item || !ws_canvas)
++    return FALSE;
++  if(!gtk_widget_translate_coordinates(item, ws_canvas, 0, 0, &ox, &oy))
++    return FALSE;
++  *out_cx = ex + (gdouble)ox;
++  *out_cy = ey + (gdouble)oy;
++  return TRUE;
++}
++
++static gboolean bar_ws_item_hit_test ( GtkWidget *item, gdouble ex, gdouble ey,
++    WsCellRect *out_cell )
++{
++  wf_ws_snapshot_t snap;
++  GArray *cells;
++  gdouble cx = 0.0, cy = 0.0;
++  gint cw, ch;
++  gboolean hit;
++
++  if(!ws_canvas || !bar_ws_item_coords_to_canvas(item, ex, ey, &cx, &cy))
++    return FALSE;
++
++  cw = gtk_widget_get_allocated_width(ws_canvas);
++  ch = gtk_widget_get_allocated_height(ws_canvas);
++  if(cw <= 4 || ch <= 4)
++    return FALSE;
++
++  bar_ws_snapshot_or_default(ws_menu_output, &snap);
++  cells = bar_ws_compute_cells((gdouble)cw, (gdouble)ch, &snap);
++  hit = bar_ws_hit_test(cells, cx, cy, out_cell);
++  g_array_free(cells, TRUE);
++  wayfire_workspaces_snapshot_clear(&snap);
++  return hit;
++}
++
++static gboolean bar_ws_item_enter_cb ( GtkWidget *item,
++    GdkEventCrossing *ev, gpointer data )
++{
++  GtkWidget *parent;
++
++  (void)ev;
++  (void)data;
++  parent = gtk_widget_get_parent(item);
++  if(parent && GTK_IS_MENU_SHELL(parent))
++    gtk_menu_shell_deselect(GTK_MENU_SHELL(parent));
++  return TRUE;
++}
++
++static gboolean bar_ws_item_motion_cb ( GtkWidget *item,
++    GdkEventMotion *ev, gpointer data )
++{
++  GtkWidget *parent;
++  WsCellRect cell;
++  gint next_c = -1, next_r = -1;
++
++  (void)data;
++  parent = gtk_widget_get_parent(item);
++  if(parent && GTK_IS_MENU_SHELL(parent))
++    gtk_menu_shell_deselect(GTK_MENU_SHELL(parent));
++
++  if(ev && bar_ws_item_hit_test(item, ev->x, ev->y, &cell))
++  {
++    next_c = cell.col;
++    next_r = cell.row;
++  }
++
++  if(next_c != ws_hovered_col || next_r != ws_hovered_row)
++  {
++    ws_hovered_col = next_c;
++    ws_hovered_row = next_r;
++    bar_ws_set_cursor(item, (next_c >= 0) ? "pointer" : "default");
++    bar_ws_update_header_labels();
++    if(ws_canvas)
++      gtk_widget_queue_draw(ws_canvas);
++  }
++  return TRUE;
++}
++
++static gboolean bar_ws_item_leave_cb ( GtkWidget *item,
++    GdkEventCrossing *ev, gpointer data )
++{
++  (void)data;
++  if(ev && ev->detail == GDK_NOTIFY_INFERIOR)
++    return TRUE;
++  if(ws_hovered_col != -1 || ws_hovered_row != -1 ||
++      ws_pressed_col != -1 || ws_pressed_row != -1)
++  {
++    ws_hovered_col = -1;
++    ws_hovered_row = -1;
++    ws_pressed_col = -1;
++    ws_pressed_row = -1;
++    bar_ws_set_cursor(item, "default");
++    bar_ws_update_header_labels();
++    if(ws_canvas)
++      gtk_widget_queue_draw(ws_canvas);
++  }
++  return TRUE;
++}
++
++static gboolean bar_ws_item_button_press_cb ( GtkWidget *item,
++    GdkEventButton *ev, gpointer data )
++{
++  WsCellRect cell;
++
++  (void)data;
++  if(!ev)
++    return TRUE;
++  if(ev->button != 1)
++    return TRUE;
++
++  if(bar_ws_item_hit_test(item, ev->x, ev->y, &cell))
++  {
++    ws_pressed_col = cell.col;
++    ws_pressed_row = cell.row;
++    if(ws_canvas)
++      gtk_widget_queue_draw(ws_canvas);
++  }
++  return TRUE;
++}
++
++static gboolean bar_ws_item_button_release_cb ( GtkWidget *item,
++    GdkEventButton *ev, gpointer data )
++{
++  WsCellRect cell;
++  gint pressed_c = ws_pressed_col;
++  gint pressed_r = ws_pressed_row;
++  gboolean had_press = (pressed_c >= 0 && pressed_r >= 0);
++
++  (void)data;
++  ws_pressed_col = -1;
++  ws_pressed_row = -1;
++
++  if(!ev || ev->button != 1)
++  {
++    if(had_press && ws_canvas)
++      gtk_widget_queue_draw(ws_canvas);
++    return TRUE;
++  }
++
++  if(bar_ws_item_hit_test(item, ev->x, ev->y, &cell) &&
++      (!had_press || (pressed_c == cell.col && pressed_r == cell.row)))
++  {
++    wayfire_workspaces_switch_to(ws_menu_output, cell.col, cell.row);
++    if(ws_menu && gtk_widget_get_visible(ws_menu))
++      gtk_menu_popdown(GTK_MENU(ws_menu));
++    return TRUE;
++  }
++
++  if(had_press && ws_canvas)
++    gtk_widget_queue_draw(ws_canvas);
++  return TRUE;
++}
++
++static gboolean bar_ws_menu_scroll_cb ( GtkWidget *widget,
++    GdkEventScroll *ev, gpointer data )
++{
++  (void)widget;
++  (void)data;
++  if(!ev)
++    return FALSE;
++  bar_ws_handle_scroll_event(ws_menu_output, (GdkEvent *)ev, NULL);
++  bar_ws_update_menu_live();
++  return TRUE;
++}
++
++static gboolean bar_ws_menu_key_press_cb ( GtkWidget *menu,
++    GdkEventKey *ev, gpointer data )
++{
++  wf_ws_snapshot_t snap;
++  gint num = 0;
++
++  (void)data;
++  if(!ev)
++    return FALSE;
++
++  switch(ev->keyval)
++  {
++    case GDK_KEY_1: case GDK_KEY_KP_1: num = 1; break;
++    case GDK_KEY_2: case GDK_KEY_KP_2: num = 2; break;
++    case GDK_KEY_3: case GDK_KEY_KP_3: num = 3; break;
++    case GDK_KEY_4: case GDK_KEY_KP_4: num = 4; break;
++    case GDK_KEY_5: case GDK_KEY_KP_5: num = 5; break;
++    case GDK_KEY_6: case GDK_KEY_KP_6: num = 6; break;
++    case GDK_KEY_7: case GDK_KEY_KP_7: num = 7; break;
++    case GDK_KEY_8: case GDK_KEY_KP_8: num = 8; break;
++    case GDK_KEY_9: case GDK_KEY_KP_9: num = 9; break;
++    case GDK_KEY_0: case GDK_KEY_KP_0: num = 10; break;
++    default:
++      return FALSE;
++  }
++
++  bar_ws_snapshot_or_default(ws_menu_output, &snap);
++  if(num >= 1 && num <= snap.grid_w * snap.grid_h)
++  {
++    gint idx = num - 1;
++    wayfire_workspaces_switch_to(ws_menu_output,
++        idx % snap.grid_w, idx / snap.grid_w);
++    gtk_menu_popdown(GTK_MENU(menu));
++    wayfire_workspaces_snapshot_clear(&snap);
++    return TRUE;
++  }
++
++  wayfire_workspaces_snapshot_clear(&snap);
++  return FALSE;
++}
++
++static void bar_ws_menu_hidden_cb ( GtkWidget *menu, gpointer data )
++{
++  (void)menu;
++  (void)data;
++  ws_menu_last_hide_us = g_get_monotonic_time();
++  ws_hovered_col = -1;
++  ws_hovered_row = -1;
++  ws_pressed_col = -1;
++  ws_pressed_row = -1;
++  if(ws_canvas_item)
++    bar_ws_set_cursor(ws_canvas_item, "default");
++}
++
++static void bar_ws_action_expo_cb ( GtkMenuItem *item, gpointer data )
++{
++  (void)item;
++  (void)data;
++  wayfire_workspaces_toggle_expo();
++}
++
++static void bar_ws_action_settings_cb ( GtkMenuItem *item, gpointer data )
++{
++  gchar *argv[] = { "kanso-settings", "--page", "workspaces", NULL };
++  (void)item;
++  (void)data;
++  bar_ws_spawn_detached(argv);
++}
++
++static GtkWidget *bar_ws_make_action_item ( const gchar *icon_name,
++    const gchar *label_text )
++{
++  GtkWidget *item, *box, *icon, *lbl;
++
++  item = gtk_menu_item_new();
++  gtk_widget_set_name(item, "taskbar_menu_action");
++
++  box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
++  gtk_widget_set_name(box, "taskbar_menu_row");
++  gtk_widget_set_halign(box, GTK_ALIGN_FILL);
++
++  if(icon_name && *icon_name)
++  {
++    icon = gtk_image_new_from_icon_name(icon_name, GTK_ICON_SIZE_MENU);
++    gtk_image_set_pixel_size(GTK_IMAGE(icon), 16);
++    gtk_widget_set_size_request(icon, 16, 16);
++    gtk_widget_set_valign(icon, GTK_ALIGN_CENTER);
++  }
++  else
++  {
++    icon = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
++    gtk_widget_set_size_request(icon, 16, 16);
++    gtk_widget_set_valign(icon, GTK_ALIGN_CENTER);
++  }
++  gtk_box_pack_start(GTK_BOX(box), icon, FALSE, FALSE, 0);
++
++  lbl = gtk_label_new(label_text ? label_text : "");
++  gtk_label_set_xalign(GTK_LABEL(lbl), 0.0f);
++  gtk_label_set_justify(GTK_LABEL(lbl), GTK_JUSTIFY_LEFT);
++  gtk_widget_set_halign(lbl, GTK_ALIGN_FILL);
++  gtk_box_pack_start(GTK_BOX(box), lbl, TRUE, TRUE, 0);
++
++  gtk_container_add(GTK_CONTAINER(item), box);
++  return item;
++}
++
++static GtkWidget *bar_ws_get_or_create_menu ( GtkWidget **slot,
++    gboolean with_events )
++{
++  GtkWidget *toplevel;
++
++  if(*slot)
++    return *slot;
++
++  *slot = g_object_new(kanso_ws_menu_get_type(), NULL);
++  g_object_ref_sink(G_OBJECT(*slot));
++  gtk_widget_set_name(*slot, "taskbar_menu");
++  css_add_class(*slot, "workspace-menu");
++  if( (toplevel = gtk_widget_get_ancestor(*slot, GTK_TYPE_WINDOW)) )
++    gtk_widget_set_name(toplevel, "taskbar_menu");
++  gtk_menu_set_reserve_toggle_size(GTK_MENU(*slot), FALSE);
++
++  if(with_events)
++  {
++    g_signal_connect(*slot, "scroll-event",
++        G_CALLBACK(bar_ws_menu_scroll_cb), NULL);
++    g_signal_connect(*slot, "key-press-event",
++        G_CALLBACK(bar_ws_menu_key_press_cb), NULL);
++    g_signal_connect(*slot, "deactivate",
++        G_CALLBACK(bar_ws_menu_hidden_cb), NULL);
++    g_signal_connect(*slot, "hide",
++        G_CALLBACK(bar_ws_menu_hidden_cb), NULL);
++  }
++  return *slot;
++}
++
++static void bar_ws_clear_menu_children ( GtkWidget *menu )
++{
++  GList *children, *iter;
++  GtkWidget *toplevel;
++
++  children = gtk_container_get_children(GTK_CONTAINER(menu));
++  for(iter = children; iter; iter = g_list_next(iter))
++    gtk_widget_destroy(GTK_WIDGET(iter->data));
++  g_list_free(children);
++
++  if( (toplevel = gtk_widget_get_ancestor(menu, GTK_TYPE_WINDOW)) &&
++      GTK_IS_WINDOW(toplevel) )
++    gtk_window_resize(GTK_WINDOW(toplevel), 1, 1);
++}
++
++static void bar_ws_update_menu_live ( void )
++{
++  if(!ws_menu || !gtk_widget_get_visible(ws_menu))
++    return;
++  bar_ws_update_header_labels();
++  if(ws_canvas)
++    gtk_widget_queue_draw(ws_canvas);
++}
++
++static void bar_ws_on_state_changed ( void )
++{
++  GList *iter;
++
++  for(iter = ws_buttons; iter; iter = g_list_next(iter))
++  {
++    GtkWidget *btn = GTK_WIDGET(iter->data);
++    GtkWidget *child;
++    if(!btn || !GTK_IS_WIDGET(btn))
++      continue;
++    bar_ws_btn_update_tooltip(btn);
++    if( (child = gtk_bin_get_child(GTK_BIN(btn))) )
++      gtk_widget_queue_draw(child);
++    gtk_widget_queue_draw(btn);
++  }
++
++  bar_ws_update_menu_live();
++}
++
++/* ── Public Actions ──────────────────────────────────────────────────────── */
++
++void bar_workspaces_init ( void )
++{
++  bar_ws_ensure_map_hook();
++  wayfire_workspaces_set_change_cb(bar_ws_on_state_changed);
++}
++
++void bar_workspaces_popup_menu ( GtkWidget *caller, GdkEvent *event )
++{
++  GtkWidget *menu, *vbox, *hdr, *sep, *item, *btn;
++  wf_ws_snapshot_t snap;
++  gint canvas_w = 224, canvas_h = 136;
++
++  if(!caller)
++    return;
++
++  bar_ws_ensure_css(caller);
++  btn = GTK_IS_BIN(caller) ? gtk_bin_get_child(GTK_BIN(caller)) : caller;
++  bar_ws_attach_recursive(btn, NULL);
++
++  if(ws_menu && gtk_widget_get_visible(ws_menu))
++  {
++    gtk_menu_popdown(GTK_MENU(ws_menu));
++    return;
++  }
++
++  if(ws_menu_last_caller == btn && ws_menu_last_hide_us > 0 &&
++      (g_get_monotonic_time() - ws_menu_last_hide_us) < WS_MENU_TOGGLE_DEBOUNCE_US)
++    return;
++
++  if(ws_context_menu && gtk_widget_get_visible(ws_context_menu))
++    gtk_menu_popdown(GTK_MENU(ws_context_menu));
++
++  wayfire_workspaces_refresh_now();
++  g_free(ws_menu_output);
++  ws_menu_output = g_strdup(bar_ws_output_for_widget(caller));
++  ws_menu_last_caller = btn;
++  ws_hovered_col = -1;
++  ws_hovered_row = -1;
++  ws_pressed_col = -1;
++  ws_pressed_row = -1;
++
++  bar_ws_snapshot_or_default(ws_menu_output, &snap);
++  bar_ws_compute_canvas_size(&snap, &canvas_w, &canvas_h);
++  wayfire_workspaces_snapshot_clear(&snap);
++
++  menu = bar_ws_get_or_create_menu(&ws_menu, TRUE);
++  ws_canvas_item = NULL;
++  ws_canvas = NULL;
++  ws_header_title = NULL;
++  ws_header_meta = NULL;
++  bar_ws_clear_menu_children(menu);
++
++  /* 1. Interactive schematic workspace layout block */
++  ws_canvas_item = g_object_new(kanso_ws_canvas_item_get_type(), NULL);
++  gtk_widget_set_name(ws_canvas_item, "workspace_canvas_item");
++
++  vbox = gtk_box_new(GTK_ORIENTATION_VERTICAL, 2);
++  gtk_widget_set_name(vbox, "workspace_menu_body");
++
++  hdr = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 10);
++  gtk_widget_set_name(hdr, "workspace_menu_header");
++
++  ws_header_title = gtk_label_new("");
++  gtk_widget_set_name(ws_header_title, "workspace_menu_title");
++  gtk_label_set_xalign(GTK_LABEL(ws_header_title), 0.0f);
++  gtk_label_set_ellipsize(GTK_LABEL(ws_header_title), PANGO_ELLIPSIZE_END);
++  gtk_widget_set_halign(ws_header_title, GTK_ALIGN_START);
++  gtk_box_pack_start(GTK_BOX(hdr), ws_header_title, TRUE, TRUE, 0);
++
++  ws_header_meta = gtk_label_new("");
++  gtk_widget_set_name(ws_header_meta, "workspace_menu_meta");
++  gtk_label_set_xalign(GTK_LABEL(ws_header_meta), 1.0f);
++  gtk_widget_set_halign(ws_header_meta, GTK_ALIGN_END);
++  gtk_box_pack_end(GTK_BOX(hdr), ws_header_meta, FALSE, FALSE, 0);
++
++  ws_canvas = gtk_drawing_area_new();
++  gtk_widget_set_name(ws_canvas, "workspace_menu_canvas");
++  gtk_widget_set_size_request(ws_canvas, canvas_w, canvas_h);
++  g_signal_connect(ws_canvas, "draw",
++      G_CALLBACK(bar_ws_canvas_draw_cb), NULL);
++
++  gtk_box_pack_start(GTK_BOX(vbox), hdr, FALSE, FALSE, 0);
++  gtk_box_pack_start(GTK_BOX(vbox), ws_canvas, TRUE, TRUE, 0);
++  gtk_container_add(GTK_CONTAINER(ws_canvas_item), vbox);
++
++  g_signal_connect(ws_canvas_item, "enter-notify-event",
++      G_CALLBACK(bar_ws_item_enter_cb), NULL);
++  g_signal_connect(ws_canvas_item, "motion-notify-event",
++      G_CALLBACK(bar_ws_item_motion_cb), NULL);
++  g_signal_connect(ws_canvas_item, "leave-notify-event",
++      G_CALLBACK(bar_ws_item_leave_cb), NULL);
++  g_signal_connect(ws_canvas_item, "button-press-event",
++      G_CALLBACK(bar_ws_item_button_press_cb), NULL);
++  g_signal_connect(ws_canvas_item, "button-release-event",
++      G_CALLBACK(bar_ws_item_button_release_cb), NULL);
++  g_signal_connect(ws_canvas_item, "scroll-event",
++      G_CALLBACK(bar_ws_menu_scroll_cb), NULL);
++
++  gtk_menu_shell_append(GTK_MENU_SHELL(menu), ws_canvas_item);
++
++  /* 2. Hairline separator */
++  sep = gtk_separator_menu_item_new();
++  gtk_widget_set_name(sep, "taskbar_menu_sep");
++  gtk_menu_shell_append(GTK_MENU_SHELL(menu), sep);
++
++  /* 3. Workspace Overview (Expo) */
++  item = bar_ws_make_action_item("view-grid-symbolic", "Workspace Overview");
++  g_signal_connect(item, "activate",
++      G_CALLBACK(bar_ws_action_expo_cb), NULL);
++  gtk_menu_shell_append(GTK_MENU_SHELL(menu), item);
++
++  /* 4. Workspace Settings */
++  item = bar_ws_make_action_item("preferences-system-symbolic",
++      "Workspace Settings");
++  g_signal_connect(item, "activate",
++      G_CALLBACK(bar_ws_action_settings_cb), NULL);
++  gtk_menu_shell_append(GTK_MENU_SHELL(menu), item);
++
++  bar_ws_update_header_labels();
++  gtk_widget_show_all(menu);
++  css_widget_cascade(menu, NULL);
++  gtk_widget_queue_resize(menu);
++
++  menu_popup(caller, menu, event, NULL, NULL);
++}
++
++void bar_workspaces_popup_context_menu ( GtkWidget *caller, GdkEvent *event )
++{
++  GtkWidget *menu, *item;
++
++  if(!caller)
++    return;
++
++  bar_ws_ensure_css(caller);
++  if(ws_menu && gtk_widget_get_visible(ws_menu))
++    gtk_menu_popdown(GTK_MENU(ws_menu));
++
++  menu = bar_ws_get_or_create_menu(&ws_context_menu, FALSE);
++  if(gtk_widget_get_visible(menu))
++    gtk_menu_popdown(GTK_MENU(menu));
++  bar_ws_clear_menu_children(menu);
++
++  item = bar_ws_make_action_item("view-grid-symbolic", "Workspace Overview");
++  g_signal_connect(item, "activate",
++      G_CALLBACK(bar_ws_action_expo_cb), NULL);
++  gtk_menu_shell_append(GTK_MENU_SHELL(menu), item);
++
++  item = bar_ws_make_action_item("preferences-system-symbolic",
++      "Workspace Settings");
++  g_signal_connect(item, "activate",
++      G_CALLBACK(bar_ws_action_settings_cb), NULL);
++  gtk_menu_shell_append(GTK_MENU_SHELL(menu), item);
++
++  gtk_widget_show_all(menu);
++  css_widget_cascade(menu, NULL);
++  gtk_widget_queue_resize(menu);
++
++  menu_popup(caller, menu, event, NULL, NULL);
++}
++
++void bar_workspaces_action_switch ( GtkWidget *caller, GdkEvent *event,
++    const gchar *direction )
++{
++  bar_ws_handle_scroll_event(bar_ws_output_for_widget(caller), event,
++      direction);
++}
++
++void bar_workspaces_action_expo ( void )
++{
++  wayfire_workspaces_toggle_expo();
++}
+diff -ruN sfwbar-orig/src/gui/barworkspaces.h sfwbar-1.0_beta17/src/gui/barworkspaces.h
+--- sfwbar-orig/src/gui/barworkspaces.h	1970-01-01 03:00:00.000000000 +0300
++++ sfwbar-1.0_beta17/src/gui/barworkspaces.h	2026-12-08 07:46:31.109065481 +0300
+@@ -0,0 +1,14 @@
++#ifndef __BARWORKSPACES_H__
++#define __BARWORKSPACES_H__
++
++#include <gtk/gtk.h>
++
++void bar_workspaces_init ( void );
++void bar_workspaces_attach_bar ( GtkWidget *bar );
++void bar_workspaces_popup_menu ( GtkWidget *caller, GdkEvent *event );
++void bar_workspaces_popup_context_menu ( GtkWidget *caller, GdkEvent *event );
++void bar_workspaces_action_switch ( GtkWidget *caller, GdkEvent *event,
++    const gchar *direction );
++void bar_workspaces_action_expo ( void );
++
++#endif
+diff -ruN sfwbar-orig/src/ipc/wayfire-workspaces.c sfwbar-1.0_beta17/src/ipc/wayfire-workspaces.c
+--- sfwbar-orig/src/ipc/wayfire-workspaces.c	2026-12-08 07:46:31.058848665 +0300
++++ sfwbar-1.0_beta17/src/ipc/wayfire-workspaces.c	2026-12-08 07:46:31.109376294 +0300
+@@ -15,9 +15,12 @@
+ #include <math.h>
+ #include <string.h>
+ #include <sys/socket.h>
++#include <sys/stat.h>
+ #include <sys/time.h>
+ #include <sys/un.h>
+ #include <unistd.h>
++#include <gio/gio.h>
++#include <glib/gstdio.h>
+ #include "input.h"
+ #include "wintree.h"
+ #include "workspace.h"
+@@ -96,10 +99,29 @@
+ static guint sync_idle_id;
+ static guint geom_sync_timer_id;
+ static guint focus_check_timer_id;
++static guint config_reload_timer_id;
++static GFileMonitor *wf_ini_monitor;
++static wf_ws_change_cb_t wf_ws_change_cb;
+ static gboolean in_set_workspace;
+ static gboolean need_views_refresh;
+ static gboolean need_ws_commit;
+ 
++typedef struct _wf_ws_name_entry {
++  gchar *output_prefix;
++  gint index_1based;
++  gchar *name;
++} wf_ws_name_entry_t;
++
++static GList *wf_ws_names;
++static gint64 wf_ini_mtime_sec = -1;
++static gint64 wf_ini_mtime_nsec = -1;
++
++static void wf_ws_notify_change ( void )
++{
++  if(wf_ws_change_cb)
++    wf_ws_change_cb();
++}
++
+ static struct json_object *wf_ws_oneshot_call ( const gchar *method,
+     struct json_object *data );
+ 
+@@ -1019,8 +1041,10 @@
+         gint idx = (gint)json_int_by_name(item, "index", -1);
+         wf_ws_wset_t *prev = (idx >= 0) ? wf_wset_find_by_index(idx) : NULL;
+         gint old_x = prev ? prev->x : -1, old_y = prev ? prev->y : -1;
++        gint old_w = prev ? prev->w : -1, old_h = prev ? prev->h : -1;
+         wf_ws_wset_t *cur = wf_wset_upsert(item, FALSE);
+-        if(cur && (!prev || cur->x != old_x || cur->y != old_y))
++        if(cur && (!prev || cur->x != old_x || cur->y != old_y ||
++              cur->w != old_w || cur->h != old_h))
+           need_ws_commit = TRUE;
+       }
+     }
+@@ -1051,6 +1075,8 @@
+       wf_ws_ensure_grid(iter->data);
+   }
+ 
++  wf_ws_notify_change();
++
+   return G_SOURCE_REMOVE;
+ }
+ 
+@@ -1403,6 +1429,7 @@
+   {
+     wf_ws_track_launcher_view(view_obj, FALSE);
+     wf_view_remove_by_id((gint)json_int_by_name(view_obj, "id", -1));
++    wf_ws_notify_change();
+     return;
+   }
+ 
+@@ -1461,6 +1488,7 @@
+     }
+     wf_view_upsert(view_obj, FALSE, FALSE);
+     wf_ws_schedule_focus_check();
++    wf_ws_notify_change();
+     return;
+   }
+ 
+@@ -1692,6 +1720,474 @@
+   .check_monitor = wf_ws_api_check_monitor,
+ };
+ 
++static void wf_ws_name_entry_free ( wf_ws_name_entry_t *e )
++{
++  if(!e)
++    return;
++  g_free(e->output_prefix);
++  g_free(e->name);
++  g_free(e);
++}
++
++static gchar *wf_ws_wayfire_ini_path ( void )
++{
++  const gchar *cfg = g_get_user_config_dir();
++  if(!cfg || !*cfg)
++    return NULL;
++  return g_build_filename(cfg, "wayfire.ini", NULL);
++}
++
++static void wf_ws_reload_names_if_needed ( gboolean force )
++{
++  gchar *path, *contents = NULL;
++  struct stat st;
++  gchar **lines;
++  gsize i;
++  gboolean in_ws_names = FALSE;
++
++  path = wf_ws_wayfire_ini_path();
++  if(!path)
++    return;
++
++  if(g_stat(path, &st) != 0)
++  {
++    g_free(path);
++    return;
++  }
++
++  if(!force &&
++      (gint64)st.st_mtim.tv_sec == wf_ini_mtime_sec &&
++      (gint64)st.st_mtim.tv_nsec == wf_ini_mtime_nsec)
++  {
++    g_free(path);
++    return;
++  }
++
++  wf_ini_mtime_sec = (gint64)st.st_mtim.tv_sec;
++  wf_ini_mtime_nsec = (gint64)st.st_mtim.tv_nsec;
++
++  g_list_free_full(wf_ws_names, (GDestroyNotify)wf_ws_name_entry_free);
++  wf_ws_names = NULL;
++
++  if(!g_file_get_contents(path, &contents, NULL, NULL) || !contents)
++  {
++    g_free(path);
++    return;
++  }
++  g_free(path);
++
++  lines = g_strsplit(contents, "\n", -1);
++  g_free(contents);
++  if(!lines)
++    return;
++
++  for(i = 0; lines[i]; i++)
++  {
++    gchar *line = g_strstrip(lines[i]);
++    gchar *eq, *key, *val, *marker, *endptr = NULL;
++    glong idx_val;
++
++    if(!*line || *line == '#' || *line == ';')
++      continue;
++
++    if(*line == '[')
++    {
++      in_ws_names = (g_strcmp0(line, "[workspace-names]") == 0);
++      continue;
++    }
++
++    if(!in_ws_names)
++      continue;
++
++    eq = strchr(line, '=');
++    if(!eq)
++      continue;
++
++    *eq = '\0';
++    key = g_strstrip(line);
++    val = g_strstrip(eq + 1);
++    if(!*key || !*val)
++      continue;
++
++    marker = g_strrstr(key, "_workspace_");
++    if(!marker || marker == key)
++      continue;
++
++    idx_val = strtol(marker + 11, &endptr, 10);
++    if(!endptr || *endptr != '\0' || idx_val < 1 || idx_val > 100)
++      continue;
++
++    {
++      wf_ws_name_entry_t *entry = g_new0(wf_ws_name_entry_t, 1);
++      entry->output_prefix = g_strndup(key, (gsize)(marker - key));
++      entry->index_1based = (gint)idx_val;
++      entry->name = g_strdup(val);
++      wf_ws_names = g_list_append(wf_ws_names, entry);
++    }
++  }
++
++  g_strfreev(lines);
++}
++
++static wf_ws_wset_t *wf_wset_resolve_for_output ( const gchar *output_name )
++{
++  GList *iter;
++  wf_ws_output_t *out;
++
++  if(output_name && *output_name)
++  {
++    for(iter = wf_wsets; iter; iter = g_list_next(iter))
++    {
++      wf_ws_wset_t *w = iter->data;
++      if(w->output_name && !g_strcmp0(w->output_name, output_name))
++        return w;
++    }
++    for(iter = wf_outputs; iter; iter = g_list_next(iter))
++    {
++      out = iter->data;
++      if(out->name && !g_strcmp0(out->name, output_name))
++      {
++        wf_ws_wset_t *w = (out->wset_index >= 0) ?
++            wf_wset_find_by_index(out->wset_index) :
++            wf_wset_find_by_output(out->id);
++        if(w)
++          return w;
++      }
++    }
++  }
++
++  if(focused_output_id >= 0 && (out = wf_output_find_by_id(focused_output_id)))
++  {
++    wf_ws_wset_t *w = (out->wset_index >= 0) ?
++        wf_wset_find_by_index(out->wset_index) :
++        wf_wset_find_by_output(out->id);
++    if(w)
++      return w;
++  }
++
++  return wf_wsets ? wf_wsets->data : NULL;
++}
++
++void wayfire_workspaces_set_change_cb ( wf_ws_change_cb_t cb )
++{
++  wf_ws_change_cb = cb;
++}
++
++void wayfire_workspaces_snapshot_clear ( wf_ws_snapshot_t *snap )
++{
++  if(!snap)
++    return;
++  g_clear_pointer(&snap->output_name, g_free);
++  if(snap->windows)
++  {
++    g_array_free(snap->windows, TRUE);
++    snap->windows = NULL;
++  }
++}
++
++gboolean wayfire_workspaces_get_snapshot ( const gchar *output_name,
++    wf_ws_snapshot_t *out )
++{
++  wf_ws_wset_t *wset;
++  wf_ws_output_t *o = NULL;
++  GList *iter;
++  gdouble ow, oh;
++
++  if(!out)
++    return FALSE;
++  memset(out, 0, sizeof(*out));
++
++  wset = wf_wset_resolve_for_output(output_name);
++  if(!wset)
++    return FALSE;
++
++  if(wset->output_id >= 0)
++    o = wf_output_find_by_id(wset->output_id);
++
++  ow = (o && o->geo_w > 1.0) ? o->geo_w : 1920.0;
++  oh = (o && o->geo_h > 1.0) ? o->geo_h : 1080.0;
++
++  out->output_id = wset->output_id;
++  out->output_name = g_strdup(wset->output_name ? wset->output_name :
++      (o && o->name ? o->name : ""));
++  out->output_w = ow;
++  out->output_h = oh;
++  out->grid_w = CLAMP(wset->w, 1, 10);
++  out->grid_h = CLAMP(wset->h, 1, 10);
++  out->active_x = CLAMP(wset->x, 0, out->grid_w - 1);
++  out->active_y = CLAMP(wset->y, 0, out->grid_h - 1);
++  out->windows = g_array_new(FALSE, TRUE, sizeof(wf_ws_window_rect_t));
++
++  for(iter = wf_views; iter; iter = g_list_next(iter))
++  {
++    wf_ws_view_t *v = iter->data;
++    wf_ws_window_rect_t rec;
++    gint ws_x, ws_y;
++    gdouble rel_x, rel_y, x0, y0, x1, y1;
++
++    if(!v || v->minimized || !v->has_ws || v->w <= 1.0 || v->h <= 1.0)
++      continue;
++    if(v->wset_index >= 0)
++    {
++      if(v->wset_index != wset->index)
++        continue;
++    }
++    else if(wset->output_id >= 0 && v->output_id != wset->output_id)
++      continue;
++
++    if(v->sticky)
++    {
++      ws_x = out->active_x;
++      ws_y = out->active_y;
++      rel_x = v->x;
++      rel_y = v->y;
++    }
++    else
++    {
++      ws_x = CLAMP(v->abs_x, 0, out->grid_w - 1);
++      ws_y = CLAMP(v->abs_y, 0, out->grid_h - 1);
++      rel_x = v->x - (gdouble)(ws_x - out->active_x) * ow;
++      rel_y = v->y - (gdouble)(ws_y - out->active_y) * oh;
++    }
++
++    x0 = CLAMP(rel_x / ow, 0.0, 1.0);
++    y0 = CLAMP(rel_y / oh, 0.0, 1.0);
++    x1 = CLAMP((rel_x + v->w) / ow, 0.0, 1.0);
++    y1 = CLAMP((rel_y + v->h) / oh, 0.0, 1.0);
++    if(x1 - x0 < 0.01 || y1 - y0 < 0.01)
++      continue;
++
++    memset(&rec, 0, sizeof(rec));
++    rec.ws_x = ws_x;
++    rec.ws_y = ws_y;
++    rec.nx = x0;
++    rec.ny = y0;
++    rec.nw = x1 - x0;
++    rec.nh = y1 - y0;
++    rec.activated = v->activated;
++    rec.maximized = v->maximized;
++    rec.fullscreen = v->fullscreen;
++    rec.sticky = v->sticky;
++    g_array_append_val(out->windows, rec);
++  }
++
++  return TRUE;
++}
++
++gchar *wayfire_workspaces_get_name ( const gchar *output_name,
++    gint index_1based )
++{
++  GList *iter;
++  const gchar *fallback = NULL;
++
++  if(index_1based < 1)
++    return NULL;
++
++  wf_ws_reload_names_if_needed(FALSE);
++
++  for(iter = wf_ws_names; iter; iter = g_list_next(iter))
++  {
++    wf_ws_name_entry_t *e = iter->data;
++    if(e->index_1based != index_1based || !e->name || !*e->name)
++      continue;
++    if(output_name && *output_name && e->output_prefix &&
++        !g_strcmp0(e->output_prefix, output_name))
++      return g_strdup(e->name);
++    if(!fallback)
++      fallback = e->name;
++  }
++
++  return fallback ? g_strdup(fallback) : NULL;
++}
++
++void wayfire_workspaces_refresh_now ( void )
++{
++  struct json_object *json;
++  gint i;
++
++  wf_ws_reload_names_if_needed(FALSE);
++  if(!wf_sock_path)
++    return;
++
++  json = wf_ws_oneshot_call("window-rules/list-outputs", NULL);
++  if(json && json_object_is_type(json, json_type_array))
++    for(i = 0; i < (gint)json_object_array_length(json); i++)
++      wf_output_upsert(json_object_array_get_idx(json, i));
++  if(json)
++    json_object_put(json);
++
++  json = wf_ws_oneshot_call("window-rules/list-wsets", NULL);
++  if(json && json_object_is_type(json, json_type_array))
++    for(i = 0; i < (gint)json_object_array_length(json); i++)
++      wf_wset_upsert(json_object_array_get_idx(json, i), TRUE);
++  if(json)
++    json_object_put(json);
++
++  json = wf_ws_oneshot_call("window-rules/list-views", NULL);
++  if(json && json_object_is_type(json, json_type_array))
++  {
++    GHashTable *seen = g_hash_table_new(g_direct_hash, g_direct_equal);
++    GList *iter, *next;
++
++    for(i = 0; i < (gint)json_object_array_length(json); i++)
++    {
++      wf_ws_view_t *v = wf_view_upsert(
++          json_object_array_get_idx(json, i), TRUE, TRUE);
++      if(v)
++      {
++        v->geom_dirty = FALSE;
++        g_hash_table_add(seen, GINT_TO_POINTER(v->id));
++      }
++    }
++
++    for(iter = wf_views; iter; iter = next)
++    {
++      wf_ws_view_t *v = iter->data;
++      next = g_list_next(iter);
++      if(!g_hash_table_contains(seen, GINT_TO_POINTER(v->id)))
++      {
++        wf_views = g_list_delete_link(wf_views, iter);
++        wf_view_free(v);
++      }
++    }
++    g_hash_table_destroy(seen);
++  }
++  if(json)
++    json_object_put(json);
++
++  wf_ws_apply_to_wintree();
++  wf_ws_notify_change();
++}
++
++gboolean wayfire_workspaces_switch_to ( const gchar *output_name,
++    gint x, gint y )
++{
++  wf_ws_wset_t *wset;
++  struct json_object *req, *resp;
++  gboolean ok = FALSE;
++
++  wset = wf_wset_resolve_for_output(output_name);
++  if(!wset || wset->output_id < 0 || wset->w <= 0 || wset->h <= 0)
++    return FALSE;
++
++  x = CLAMP(x, 0, wset->w - 1);
++  y = CLAMP(y, 0, wset->h - 1);
++  if(wset->x == x && wset->y == y)
++    return TRUE;
++
++  req = json_object_new_object();
++  json_object_object_add(req, "x", json_object_new_int(x));
++  json_object_object_add(req, "y", json_object_new_int(y));
++  json_object_object_add(req, "output-id", json_object_new_int(wset->output_id));
++  resp = wf_ws_oneshot_call("vswitch/set-workspace", req);
++  if(resp)
++  {
++    struct json_object *err_obj = NULL;
++    ok = !json_object_object_get_ex(resp, "error", &err_obj);
++    json_object_put(resp);
++  }
++
++  if(ok)
++  {
++    wset->x = x;
++    wset->y = y;
++    wf_ws_notify_change();
++  }
++  return ok;
++}
++
++gboolean wayfire_workspaces_step ( const gchar *output_name, gint delta )
++{
++  wf_ws_wset_t *wset;
++  gint total, cur, next, nx, ny;
++
++  if(delta == 0)
++    return TRUE;
++
++  wset = wf_wset_resolve_for_output(output_name);
++  if(!wset || wset->w <= 0 || wset->h <= 0)
++    return FALSE;
++
++  total = wset->w * wset->h;
++  if(total <= 1)
++    return FALSE;
++
++  cur = CLAMP(wset->y, 0, wset->h - 1) * wset->w +
++      CLAMP(wset->x, 0, wset->w - 1);
++  next = ((cur + delta) % total + total) % total;
++  nx = next % wset->w;
++  ny = next / wset->w;
++
++  return wayfire_workspaces_switch_to(output_name, nx, ny);
++}
++
++gboolean wayfire_workspaces_toggle_expo ( void )
++{
++  struct json_object *resp;
++  gboolean ok = FALSE;
++
++  resp = wf_ws_oneshot_call("expo/toggle", NULL);
++  if(resp)
++  {
++    struct json_object *err_obj = NULL;
++    ok = !json_object_object_get_ex(resp, "error", &err_obj);
++    json_object_put(resp);
++  }
++  return ok;
++}
++
++static gboolean wf_ws_config_reload_cb ( gpointer data )
++{
++  (void)data;
++  config_reload_timer_id = 0;
++  wf_ws_reload_names_if_needed(TRUE);
++  wayfire_workspaces_refresh_now();
++  return G_SOURCE_REMOVE;
++}
++
++static void wf_ws_ini_changed_cb ( GFileMonitor *monitor, GFile *file,
++    GFile *other_file, GFileMonitorEvent event_type, gpointer data )
++{
++  (void)monitor;
++  (void)file;
++  (void)other_file;
++  (void)data;
++
++  if(event_type != G_FILE_MONITOR_EVENT_CHANGED &&
++      event_type != G_FILE_MONITOR_EVENT_CHANGES_DONE_HINT &&
++      event_type != G_FILE_MONITOR_EVENT_CREATED &&
++      event_type != G_FILE_MONITOR_EVENT_MOVED_IN)
++    return;
++
++  if(config_reload_timer_id)
++    g_source_remove(config_reload_timer_id);
++  config_reload_timer_id = g_timeout_add(150, wf_ws_config_reload_cb, NULL);
++}
++
++static void wf_ws_watch_wayfire_ini ( void )
++{
++  gchar *path;
++  GFile *file;
++
++  if(wf_ini_monitor)
++    return;
++
++  path = wf_ws_wayfire_ini_path();
++  if(!path)
++    return;
++
++  file = g_file_new_for_path(path);
++  g_free(path);
++  if(!file)
++    return;
++
++  wf_ini_monitor = g_file_monitor_file(file, G_FILE_MONITOR_NONE, NULL, NULL);
++  g_object_unref(file);
++  if(wf_ini_monitor)
++    g_signal_connect(wf_ini_monitor, "changed",
++        G_CALLBACK(wf_ws_ini_changed_cb), NULL);
++}
++
+ void wayfire_workspaces_init ( void )
+ {
+   static const gchar *watch_events[] = {
+@@ -1816,5 +2312,8 @@
+       G_IO_IN | G_IO_HUP | G_IO_ERR, wf_ws_event_cb, NULL);
+ 
+   wintree_listener_register(&wf_ws_window_listener, NULL);
++  wf_ws_reload_names_if_needed(TRUE);
++  wf_ws_watch_wayfire_ini();
+   wf_ws_apply_to_wintree();
++  wf_ws_notify_change();
+ }
+diff -ruN sfwbar-orig/src/ipc/wayfire-workspaces.h sfwbar-1.0_beta17/src/ipc/wayfire-workspaces.h
+--- sfwbar-orig/src/ipc/wayfire-workspaces.h	2026-12-08 07:46:31.044658131 +0300
++++ sfwbar-1.0_beta17/src/ipc/wayfire-workspaces.h	2026-12-08 07:46:31.109629086 +0300
+@@ -1,6 +1,46 @@
+ #ifndef __WAYFIRE_WORKSPACES_H__
+ #define __WAYFIRE_WORKSPACES_H__
+ 
++#include <glib.h>
++
++typedef struct _wf_ws_window_rect {
++  gint ws_x;
++  gint ws_y;
++  gdouble nx;
++  gdouble ny;
++  gdouble nw;
++  gdouble nh;
++  gboolean activated;
++  gboolean maximized;
++  gboolean fullscreen;
++  gboolean sticky;
++} wf_ws_window_rect_t;
++
++typedef struct _wf_ws_snapshot {
++  gint output_id;
++  gchar *output_name;
++  gdouble output_w;
++  gdouble output_h;
++  gint grid_w;
++  gint grid_h;
++  gint active_x;
++  gint active_y;
++  GArray *windows; /* wf_ws_window_rect_t */
++} wf_ws_snapshot_t;
++
++typedef void (*wf_ws_change_cb_t) ( void );
++
+ void wayfire_workspaces_init ( void );
++void wayfire_workspaces_set_change_cb ( wf_ws_change_cb_t cb );
++gboolean wayfire_workspaces_get_snapshot ( const gchar *output_name,
++    wf_ws_snapshot_t *out );
++void wayfire_workspaces_snapshot_clear ( wf_ws_snapshot_t *snap );
++gchar *wayfire_workspaces_get_name ( const gchar *output_name,
++    gint index_1based );
++void wayfire_workspaces_refresh_now ( void );
++gboolean wayfire_workspaces_switch_to ( const gchar *output_name,
++    gint x, gint y );
++gboolean wayfire_workspaces_step ( const gchar *output_name, gint delta );
++gboolean wayfire_workspaces_toggle_expo ( void );
+ 
+ #endif
+diff -ruN sfwbar-orig/src/sfwbar.c sfwbar-1.0_beta17/src/sfwbar.c
+--- sfwbar-orig/src/sfwbar.c	2026-12-08 07:46:31.053310693 +0300
++++ sfwbar-1.0_beta17/src/sfwbar.c	2026-12-08 07:47:12.101565832 +0300
+@@ -14,6 +14,7 @@
+ #include "ipc/sway.h"
+ #include "ipc/wayfire-workspaces.h"
+ #include "gui/bar.h"
++#include "gui/barworkspaces.h"
+ #include "gui/basewidget.h"
+ #include "gui/css.h"
+ #include "gui/menuitem.h"
+@@ -142,6 +143,7 @@
+   wayfire_ipc_init();
+   foreign_toplevel_init();
+   wayfire_workspaces_init();
++  bar_workspaces_init();
+   ext_capture_init();
+   ew_init();
+   cw_init();
+@@ -163,6 +165,7 @@
+     if(IS_BAR(iter->data))
+     {
+       bar_adopt_tray_widgets(GTK_WIDGET(iter->data));
++      bar_workspaces_attach_bar(GTK_WIDGET(iter->data));
+       css_widget_cascade(GTK_WIDGET(iter->data), NULL);
+       base_widget_autoexec(iter->data, NULL);
+       if(monitor)

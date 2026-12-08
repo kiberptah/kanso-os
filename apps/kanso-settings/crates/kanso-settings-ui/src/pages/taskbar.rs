@@ -37,6 +37,7 @@ struct TaskbarPageSettings {
     preview_width_px: i32,
 
     show_start_button: bool,
+    show_workspace_switcher: bool,
     show_tray: bool,
     show_audio_button: bool,
     show_keyboard_layout: bool,
@@ -65,6 +66,7 @@ impl TaskbarPageSettings {
             show_tooltips: cfg.show_tooltips,
             preview_width_px: cfg.preview_width_px,
             show_start_button: cfg.show_start_button,
+            show_workspace_switcher: cfg.show_workspace_switcher,
             show_tray: cfg.show_tray,
             show_audio_button: cfg.show_audio_button,
             show_keyboard_layout: cfg.show_keyboard_layout,
@@ -92,6 +94,7 @@ impl TaskbarPageSettings {
         cfg.show_tooltips = self.show_tooltips;
         cfg.preview_width_px = self.preview_width_px;
         cfg.show_start_button = self.show_start_button;
+        cfg.show_workspace_switcher = self.show_workspace_switcher;
         cfg.show_tray = self.show_tray;
         cfg.show_audio_button = self.show_audio_button;
         cfg.show_keyboard_layout = self.show_keyboard_layout;
@@ -131,6 +134,7 @@ struct TaskbarHandles {
     preview_width: EditableSlider,
 
     show_start: Switch,
+    show_workspace_switcher: Switch,
     show_tray: Switch,
     show_audio: Switch,
     show_keyboard_layout: Switch,
@@ -394,6 +398,12 @@ pub fn build_taskbar_page(paths: KansoPaths) -> BuiltPage {
         "",
         initial.show_start_button,
     );
+    let show_workspace_switcher = add_switch_row(
+        &mod_card,
+        "Workspace Switcher",
+        "Scroll to switch workspaces or click to open a schematic layout grid.",
+        initial.show_workspace_switcher,
+    );
     let show_tray = add_switch_row(&mod_card, "System Tray", "", initial.show_tray);
     let show_audio = add_switch_row(
         &mod_card,
@@ -479,6 +489,7 @@ pub fn build_taskbar_page(paths: KansoPaths) -> BuiltPage {
         show_tooltips,
         preview_width,
         show_start,
+        show_workspace_switcher,
         show_tray,
         show_audio,
         show_keyboard_layout,
@@ -753,6 +764,14 @@ pub fn build_taskbar_page(paths: KansoPaths) -> BuiltPage {
         |c, b| c.show_start_button = b,
     );
     wire_switch(
+        &handles.show_workspace_switcher,
+        &state,
+        &suppress,
+        &schedule_live_apply,
+        &record_history_now,
+        |c, b| c.show_workspace_switcher = b,
+    );
+    wire_switch(
         &handles.show_tray,
         &state,
         &suppress,
@@ -955,6 +974,8 @@ fn sync_widgets(h: &TaskbarHandles, cfg: &TaskbarPageSettings, suppress: &Rc<Cel
     h.preview_width.set_value_quiet(cfg.preview_width_px as f64);
 
     h.show_start.set_active(cfg.show_start_button);
+    h.show_workspace_switcher
+        .set_active(cfg.show_workspace_switcher);
     h.show_tray.set_active(cfg.show_tray);
     h.show_audio.set_active(cfg.show_audio_button);
     h.show_keyboard_layout.set_active(cfg.show_keyboard_layout);
