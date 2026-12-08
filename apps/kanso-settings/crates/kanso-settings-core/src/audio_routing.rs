@@ -1570,6 +1570,13 @@ enum PendingSplitVolumeKind {
         /// from `pro-output-*` back to a standard profile after WirePlumber restarts.
         removed_was_pro_audio: bool,
     },
+    ProfilePreview {
+        /// Parent hardware `device_match` pattern whose card is previewing `pro-audio`.
+        parent_device_match: String,
+        /// True when the original sink on this card was the active default output.
+        was_default: bool,
+        default_switched: bool,
+    },
 }
 
 /// Tracks asynchronous volume inheritance while WirePlumber and `kanso-audio-router`
@@ -1700,6 +1707,34 @@ impl PendingSplitVolumeSync {
         })
     }
 
+    /// Captures a hardware sink's current volume/mute/default before switching its card
+    /// into `pro-audio` preview inside the Split Builder or device picker, preventing a
+    /// sudden jump to 100% when `pro-output-*` appears.
+    pub fn for_pro_audio_preview(
+        snapshot: &SoundSnapshot,
+        device_match: &str,
+        preferred_sink_name: Option<&str>,
+        now: Instant,
+    ) -> Option<Self> {
+        let source_sink = find_matching_parent_sink(snapshot, device_match, preferred_sink_name)?;
+        let was_default = !snapshot.server.default_sink_name.is_empty()
+            && snapshot.server.default_sink_name == source_sink.name;
+
+        Some(Self {
+            kind: PendingSplitVolumeKind::ProfilePreview {
+                parent_device_match: device_match.trim().to_string(),
+                was_default,
+                default_switched: false,
+            },
+            inherited: InheritedSinkVolume::from_sink(source_sink),
+            attempts: HashMap::new(),
+            confirmed_indices: HashSet::new(),
+            user_adjusted_nodes: HashSet::new(),
+            user_adjusted_indices: HashSet::new(),
+            expires_at: now + SPLIT_VOLUME_SYNC_TTL,
+        })
+    }
+
     pub fn parent_device_match(&self) -> &str {
         match &self.kind {
             PendingSplitVolumeKind::SplitCreated {
@@ -1709,9 +1744,73 @@ impl PendingSplitVolumeSync {
             | PendingSplitVolumeKind::SplitRemoved {
                 parent_device_match,
                 ..
+            }
+            | PendingSplitVolumeKind::ProfilePreview {
+                parent_device_match,
+                ..
             } => parent_device_match,
         }
     }
+}
+
+fn card_supports_available_pro_audio(card: &AudioCard) -> bool {
+    !card.is_bluetooth
+        && (card.has_pro_audio
+            || card
+                .profiles
+                .iter()
+                .any(|p| p.name == "pro-audio" && p.available))
+}
+
+/// Returns the hardware [`AudioCard`] for a sink/split if that card supports an available
+/// `pro-audio` profile and is NOT currently using `pro-audio`.
+pub fn find_card_for_pro_audio_preview<'a>(
+    snapshot: &'a SoundSnapshot,
+    device_match: &str,
+    card_index: Option<u32>,
+) -> Option<&'a AudioCard> {
+    let card = card_index
+        .and_then(|idx| snapshot.cards.iter().find(|c| c.index == idx))
+        .or_else(|| {
+            snapshot.cards.iter().find(|c| {
+                device_id_matches(device_match, &c.device_bus_id, &c.name, &c.device_serial)
+            })
+        })?;
+    if !card_supports_available_pro_audio(card)
+        || card.active_profile.as_deref() == Some("pro-audio")
+    {
+        return None;
+    }
+    Some(card)
+}
+
+/// Returns non-Bluetooth hardware cards that support `pro-audio`, are not currently in
+/// `pro-audio`, and do not already expose a `>= 4`-channel sink (e.g. a multi-output
+/// USB interface whose default ALSA profile fell back to 2ch stereo).
+pub fn find_pro_audio_preview_candidates(snapshot: &SoundSnapshot) -> Vec<&AudioCard> {
+    snapshot
+        .cards
+        .iter()
+        .filter(|card| {
+            if !card_supports_available_pro_audio(card)
+                || card.active_profile.as_deref() == Some("pro-audio")
+            {
+                return false;
+            }
+            let has_mc_sink = snapshot.sinks.iter().any(|s| {
+                !s.kanso_managed
+                    && s.channels.len() >= 4
+                    && (s.card_index == Some(card.index)
+                        || device_id_matches(
+                            &stable_card_match_id(card),
+                            &s.device_bus_id,
+                            &s.name,
+                            &s.device_serial,
+                        ))
+            });
+            !has_mc_sink
+        })
+        .collect()
 }
 
 fn find_matching_parent_sink<'a>(
@@ -2000,6 +2099,68 @@ pub fn reconcile_pending_split_volumes(
                             balance: inherited.balance,
                         });
                     }
+                }
+                true
+            }
+            PendingSplitVolumeKind::ProfilePreview {
+                parent_device_match,
+                was_default,
+                default_switched,
+            } => {
+                let Some(pro_sink) = snapshot.sinks.iter().find(|s| {
+                    !s.kanso_managed
+                        && is_pro_audio_node_name(&s.name)
+                        && device_id_matches(
+                            parent_device_match,
+                            &s.device_bus_id,
+                            &s.name,
+                            &s.device_serial,
+                        )
+                }) else {
+                    return true;
+                };
+
+                if item.user_adjusted_indices.contains(&pro_sink.index)
+                    || item.user_adjusted_nodes.contains(&pro_sink.name)
+                {
+                    return false;
+                }
+
+                if *was_default && !*default_switched {
+                    *default_switched = true;
+                    if snapshot.server.default_sink_name != pro_sink.name {
+                        actions.push(SplitVolumeAction::SetDefaultSink {
+                            sink_name: pro_sink.name.clone(),
+                        });
+                    }
+                }
+
+                if inherited.matches_sink(pro_sink) {
+                    item.confirmed_indices.insert(pro_sink.index);
+                    return false;
+                }
+
+                let should_send = match item.attempts.get(&pro_sink.index) {
+                    None => true,
+                    Some((last_sent, count)) => {
+                        *count < SPLIT_VOLUME_MAX_ATTEMPTS_PER_INDEX
+                            && now.duration_since(*last_sent) >= SPLIT_VOLUME_RETRY_COOLDOWN
+                    }
+                };
+                if should_send {
+                    let next_count = item
+                        .attempts
+                        .get(&pro_sink.index)
+                        .map(|(_, c)| c.saturating_add(1))
+                        .unwrap_or(1);
+                    item.attempts.insert(pro_sink.index, (now, next_count));
+                    actions.push(SplitVolumeAction::ApplySinkVolume {
+                        sink_index: pro_sink.index,
+                        sink_name: pro_sink.name.clone(),
+                        volume_percent: inherited.volume_percent,
+                        muted: inherited.muted,
+                        balance: inherited.balance,
+                    });
                 }
                 true
             }
@@ -3350,5 +3511,98 @@ mod tests {
                 line_node.as_str(),
             ]
         );
+    }
+
+    #[test]
+    fn pro_audio_preview_inherits_volume_and_filters_cards_cleanly() {
+        use crate::sound::AudioCardProfile;
+
+        let now = Instant::now();
+        let bus = "usb-PreSonus_Studio_1824c-00";
+        let mut orig = mk_sink(
+            10,
+            "alsa_output.usb-PreSonus_Studio_1824c-00.analog-surround-71",
+            "Studio 1824c Analog Surround 7.1",
+            bus,
+            8,
+            false,
+        );
+        orig.volume_percent = 35;
+        orig.muted = false;
+
+        let card_71 = AudioCard {
+            index: 1,
+            name: format!("alsa_card.{bus}"),
+            description: "Studio 1824c".to_string(),
+            driver: "alsa".to_string(),
+            bus: "usb".to_string(),
+            icon_name: "audio-card".to_string(),
+            active_profile: Some("output:analog-surround-71".to_string()),
+            device_bus_id: bus.to_string(),
+            device_serial: String::new(),
+            alsa_components: String::new(),
+            is_bluetooth: false,
+            has_pro_audio: true,
+            profiles: vec![AudioCardProfile {
+                name: "pro-audio".to_string(),
+                description: "Pro Audio".to_string(),
+                n_sinks: 1,
+                n_sources: 1,
+                priority: 1,
+                available: true,
+            }],
+            ports: Vec::new(),
+        };
+
+        let mut snap_before = mk_snap(&orig.name, vec![orig.clone()]);
+        snap_before.cards.push(card_71);
+
+        assert!(find_card_for_pro_audio_preview(&snap_before, bus, Some(1)).is_some());
+        // Already has an 8ch sink, so not listed in 2ch fallback picker candidates.
+        assert!(find_pro_audio_preview_candidates(&snap_before).is_empty());
+
+        let sync =
+            PendingSplitVolumeSync::for_pro_audio_preview(&snap_before, bus, Some(&orig.name), now)
+                .expect("should build preview volume sync");
+        let mut pending = vec![sync];
+
+        let mut pro_sink = mk_sink(
+            20,
+            "alsa_output.usb-PreSonus_Studio_1824c-00.pro-output-0",
+            "Studio 1824c Pro",
+            bus,
+            18,
+            false,
+        );
+        pro_sink.volume_percent = 100;
+        let snap_after = mk_snap("other_sink", vec![pro_sink.clone()]);
+
+        let actions = reconcile_pending_split_volumes(
+            &mut pending,
+            &snap_after,
+            now + Duration::from_millis(80),
+        );
+        assert!(actions.contains(&SplitVolumeAction::SetDefaultSink {
+            sink_name: pro_sink.name.clone(),
+        }));
+        assert!(actions.contains(&SplitVolumeAction::ApplySinkVolume {
+            sink_index: 20,
+            sink_name: pro_sink.name.clone(),
+            volume_percent: 35,
+            muted: false,
+            balance: 0.0,
+        }));
+        assert_eq!(pending.len(), 1);
+
+        pro_sink.volume_percent = 35;
+        let pro_sink_name = pro_sink.name.clone();
+        let snap_confirmed = mk_snap(&pro_sink_name, vec![pro_sink]);
+        let actions2 = reconcile_pending_split_volumes(
+            &mut pending,
+            &snap_confirmed,
+            now + Duration::from_millis(160),
+        );
+        assert!(actions2.is_empty());
+        assert!(pending.is_empty());
     }
 }

@@ -23,9 +23,9 @@ use gtk::{
 use kanso_settings_core::audio_routing::{
     apply_router_policy, build_default_stereo_pairs, clean_device_label, detect_patchbay_tool,
     detect_unsplit_multichannel_sinks, device_id_matches, enqueue_pending_split_volume_sync,
-    evaluate_split_transition, find_device_quirk, find_split_for_sink, get_mono_mic_mode,
-    input_split_node_name, is_collapsed_split_parent, load_audio_routing_config,
-    mark_sink_user_adjusted, mirror_node_name, query_router_status,
+    evaluate_split_transition, find_card_for_pro_audio_preview, find_device_quirk,
+    find_split_for_sink, get_mono_mic_mode, input_split_node_name, is_collapsed_split_parent,
+    load_audio_routing_config, mark_sink_user_adjusted, mirror_node_name, query_router_status,
     reconcile_pending_split_volumes, reload_router, reset_wireplumber_state,
     rnnoise_ladspa_available, run_audio_diagnostics, save_audio_routing_config, set_mono_mic_mode,
     sort_output_sinks_for_display, split_channel_badge, split_pair_node_name, stable_card_match_id,
@@ -529,6 +529,7 @@ struct SoundPageState {
     split_transition_timer: Option<SourceId>,
     split_transition_completion_msg: Option<String>,
     pending_glint_sinks: HashSet<String>,
+    pending_pro_audio_open: Option<(u32, String, Instant)>,
     virtual_add_view: VirtualAddView,
     expanded_quirk_cards: HashSet<String>,
     hardware_card_widgets: Vec<(String, String, GtkBox)>,
@@ -1355,6 +1356,9 @@ fn open_split_builder_for_sink(state: &Rc<RefCell<SoundPageState>>, sink_index: 
             .find(|s| s.index == sink_index)
             .map(|sink| {
                 let dev_match = stable_sink_device_match(sink);
+                let pro_preview_card =
+                    find_card_for_pro_audio_preview(&st.snapshot, &dev_match, sink.card_index)
+                        .and_then(|c| c.active_profile.clone().map(|p| (c.index, p)));
                 if let Some(existing) = st.routing.output_splits.iter().find(|sp| {
                     device_id_matches(
                         &sp.device_match,
@@ -1378,6 +1382,9 @@ fn open_split_builder_for_sink(state: &Rc<RefCell<SoundPageState>>, sink_index: 
                         channel_count: sink.channels.len().max(max_ch).max(4),
                         profile_mode: existing.profile_mode.clone(),
                         pairs: existing.pairs.clone(),
+                        pro_audio_preview_card: pro_preview_card,
+                        pro_audio_switching: false,
+                        revert_profile_on_cancel: None,
                     }
                 } else {
                     let default_split = build_default_stereo_pairs(
@@ -1393,6 +1400,9 @@ fn open_split_builder_for_sink(state: &Rc<RefCell<SoundPageState>>, sink_index: 
                         channel_count: sink.channels.len().max(4),
                         profile_mode: default_split.profile_mode,
                         pairs: default_split.pairs,
+                        pro_audio_preview_card: pro_preview_card,
+                        pro_audio_switching: false,
+                        revert_profile_on_cancel: None,
                     }
                 }
             })
@@ -1446,6 +1456,12 @@ fn open_split_builder_for_existing(state: &Rc<RefCell<SoundPageState>>, split_id
                     .unwrap_or(max_ch)
                     .max(max_ch)
                     .max(4);
+                let pro_preview_card = find_card_for_pro_audio_preview(
+                    &st.snapshot,
+                    &sp.device_match,
+                    hw_sink.and_then(|s| s.card_index),
+                )
+                .and_then(|c| c.active_profile.clone().map(|p| (c.index, p)));
                 SplitBuilderDraft {
                     editing_id: Some(sp.id.clone()),
                     device_match: sp.device_match.clone(),
@@ -1454,6 +1470,9 @@ fn open_split_builder_for_existing(state: &Rc<RefCell<SoundPageState>>, split_id
                     channel_count: ch_count,
                     profile_mode: sp.profile_mode.clone(),
                     pairs: sp.pairs.clone(),
+                    pro_audio_preview_card: pro_preview_card,
+                    pro_audio_switching: false,
+                    revert_profile_on_cancel: None,
                 }
             })
     };
@@ -1481,6 +1500,7 @@ fn refresh_split_builder_ui(state: &Rc<RefCell<SoundPageState>>) {
     };
 
     let st_test = Rc::downgrade(state);
+    let st_preview_pro = Rc::downgrade(state);
     let st_apply = Rc::downgrade(state);
     let st_remove = Rc::downgrade(state);
     let st_cancel = Rc::downgrade(state);
@@ -1492,6 +1512,63 @@ fn refresh_split_builder_ui(state: &Rc<RefCell<SoundPageState>>) {
             on_test_channel: Rc::new(move |node, ch0, ch1, side| {
                 if let Some(rc) = st_test.upgrade() {
                     spawn_test_hardware_channels(&rc, node, ch0, ch1, side);
+                }
+            }),
+            on_preview_pro_audio: Rc::new(move || {
+                if let Some(rc) = st_preview_pro.upgrade() {
+                    let preview_info = {
+                        let mut st = rc.borrow_mut();
+                        let info = {
+                            let mut dguard = st.split_draft.borrow_mut();
+                            if let Some(d) = dguard.as_mut() {
+                                if let Some((card_idx, prev_prof)) =
+                                    d.pro_audio_preview_card.clone()
+                                {
+                                    d.pro_audio_switching = true;
+                                    d.profile_mode = "pro-audio".to_string();
+                                    if d.revert_profile_on_cancel.is_none() {
+                                        d.revert_profile_on_cancel =
+                                            Some((card_idx, prev_prof.clone()));
+                                    }
+                                    Some((
+                                        card_idx,
+                                        d.device_match.clone(),
+                                        d.test_node_name.clone(),
+                                        d.device_label.clone(),
+                                    ))
+                                } else {
+                                    None
+                                }
+                            } else {
+                                None
+                            }
+                        };
+                        if let Some((card_idx, ref dev_match, ref test_node, ref label)) = info {
+                            if let Some(sync) = PendingSplitVolumeSync::for_pro_audio_preview(
+                                &st.snapshot,
+                                dev_match,
+                                Some(test_node.as_str()),
+                                Instant::now(),
+                            ) {
+                                enqueue_pending_split_volume_sync(
+                                    &mut st.pending_split_volumes,
+                                    sync,
+                                );
+                            }
+                            st.footer.set_status_ok(&format!(
+                                "Switching {label} to Pro Audio to reveal all channels…"
+                            ));
+                            Some((card_idx, st.client.clone()))
+                        } else {
+                            None
+                        }
+                    };
+                    if let Some((card_idx, client_opt)) = preview_info {
+                        refresh_split_builder_ui(&rc);
+                        if let Some(c) = client_opt {
+                            c.set_card_profile(card_idx, "pro-audio");
+                        }
+                    }
                 }
             }),
             on_apply: Rc::new(move |draft| {
@@ -1588,8 +1665,20 @@ fn refresh_split_builder_ui(state: &Rc<RefCell<SoundPageState>>) {
             }),
             on_cancel: Rc::new(move || {
                 if let Some(rc) = st_cancel.upgrade() {
-                    *rc.borrow().split_draft.borrow_mut() = None;
+                    let revert = {
+                        let st = rc.borrow();
+                        let rev = st
+                            .split_draft
+                            .borrow()
+                            .as_ref()
+                            .and_then(|d| d.revert_profile_on_cancel.clone());
+                        *st.split_draft.borrow_mut() = None;
+                        rev.map(|(card_idx, prev_prof)| (card_idx, prev_prof, st.client.clone()))
+                    };
                     refresh_split_builder_ui(&rc);
+                    if let Some((card_idx, prev_prof, Some(c))) = revert {
+                        c.set_card_profile(card_idx, &prev_prof);
+                    }
                 }
             }),
         },
@@ -1612,6 +1701,7 @@ fn refresh_virtual_add_ui(state: &Rc<RefCell<SoundPageState>>) {
 
     let st_view = Rc::downgrade(state);
     let st_split = Rc::downgrade(state);
+    let st_switch_pro = Rc::downgrade(state);
     let st_mic = Rc::downgrade(state);
     let st_mirror = Rc::downgrade(state);
     let st_vchan = Rc::downgrade(state);
@@ -1656,6 +1746,48 @@ fn refresh_virtual_add_ui(state: &Rc<RefCell<SoundPageState>>) {
                     rc.borrow_mut().virtual_add_view = VirtualAddView::Hidden;
                     refresh_virtual_add_ui(&rc);
                     open_split_builder_for_sink(&rc, sink_idx);
+                }
+            }),
+            on_switch_card_pro_audio: Rc::new(move |card_idx| {
+                if let Some(rc) = st_switch_pro.upgrade() {
+                    let client_opt = {
+                        let mut st = rc.borrow_mut();
+                        let card_info =
+                            st.snapshot
+                                .cards
+                                .iter()
+                                .find(|c| c.index == card_idx)
+                                .map(|c| {
+                                    (
+                                        stable_card_match_id(c),
+                                        clean_device_label(&c.description),
+                                        c.active_profile.clone().unwrap_or_default(),
+                                    )
+                                });
+                        if let Some((dev_match, label, prev_prof)) = card_info {
+                            if let Some(sync) = PendingSplitVolumeSync::for_pro_audio_preview(
+                                &st.snapshot,
+                                &dev_match,
+                                None,
+                                Instant::now(),
+                            ) {
+                                enqueue_pending_split_volume_sync(
+                                    &mut st.pending_split_volumes,
+                                    sync,
+                                );
+                            }
+                            st.pending_pro_audio_open = Some((card_idx, prev_prof, Instant::now()));
+                            st.footer.set_status_ok(&format!(
+                                "Switching {label} to Pro Audio to reveal all channels…"
+                            ));
+                            st.client.clone()
+                        } else {
+                            None
+                        }
+                    };
+                    if let Some(c) = client_opt {
+                        c.set_card_profile(card_idx, "pro-audio");
+                    }
                 }
             }),
             on_create_mono_mic: Rc::new(move |mut split| {
@@ -2097,11 +2229,99 @@ fn sync_snapshot_to_ui(state: &Rc<RefCell<SoundPageState>>, snap: SoundSnapshot)
 
     sync_routing_policy_widgets(&st);
 
+    // Keep an open Split Builder draft synced if its hardware card switched into Pro Audio
+    // (updating available channels & test node live and hiding the inline Pro Audio prompt).
+    let mut need_refresh_split_builder = false;
+    {
+        let mut dguard = st.split_draft.borrow_mut();
+        if let Some(draft) = dguard.as_mut() {
+            let hw_sink = st.snapshot.sinks.iter().find(|s| {
+                !s.kanso_managed
+                    && device_id_matches(
+                        &draft.device_match,
+                        &s.device_bus_id,
+                        &s.name,
+                        &s.device_serial,
+                    )
+            });
+            if let Some(hw) = hw_sink {
+                let next_preview = find_card_for_pro_audio_preview(
+                    &st.snapshot,
+                    &draft.device_match,
+                    hw.card_index,
+                )
+                .and_then(|c| c.active_profile.clone().map(|p| (c.index, p)));
+                let now_pro = hw.name.contains(".pro-output-") || next_preview.is_none();
+                let ch_changed = hw.channels.len() > draft.channel_count
+                    || (draft.pro_audio_switching && now_pro);
+                if ch_changed || draft.pro_audio_preview_card != next_preview {
+                    draft.test_node_name = hw.name.clone();
+                    if hw.channels.len() >= 4 {
+                        draft.channel_count = hw.channels.len();
+                    }
+                    draft.pro_audio_preview_card = next_preview;
+                    if now_pro {
+                        draft.pro_audio_switching = false;
+                    }
+                    need_refresh_split_builder = true;
+                }
+            }
+        }
+    }
+
+    // Complete pending "Apply Pro Audio" from PickSplitDevice once `pro-output-*` appears.
+    let mut open_split_after_pro: Option<(u32, u32, String)> = None;
+    let mut refresh_picker_only = false;
+    if let Some((card_idx, prev_prof, started_at)) = st.pending_pro_audio_open.clone() {
+        if started_at.elapsed() >= Duration::from_secs(6) {
+            st.pending_pro_audio_open = None;
+        } else if let Some((pro_idx, pro_ch_len, pro_desc)) = st
+            .snapshot
+            .sinks
+            .iter()
+            .find(|s| {
+                !s.kanso_managed
+                    && s.card_index == Some(card_idx)
+                    && s.name.contains(".pro-output-")
+            })
+            .map(|s| (s.index, s.channels.len(), s.description.clone()))
+        {
+            st.pending_pro_audio_open = None;
+            if pro_ch_len >= 4 {
+                open_split_after_pro = Some((pro_idx, card_idx, prev_prof));
+            } else {
+                st.footer.set_status_ok(&format!(
+                    "{} exposes {} output channel(s) in Pro Audio (4+ needed to split)",
+                    clean_device_label(&pro_desc),
+                    pro_ch_len
+                ));
+                refresh_picker_only = true;
+            }
+        }
+    }
+
     if let Some(msg) = transition_completion_msg {
         st.footer.set_status_ok(&msg);
     }
 
     st.suppress_ui.set(false);
+    drop(st);
+
+    if need_refresh_split_builder {
+        refresh_split_builder_ui(state);
+    }
+    if let Some((sink_idx, card_idx, prev_prof)) = open_split_after_pro {
+        state.borrow_mut().virtual_add_view = VirtualAddView::Hidden;
+        refresh_virtual_add_ui(state);
+        open_split_builder_for_sink(state, sink_idx);
+        if !prev_prof.is_empty() {
+            if let Some(d) = state.borrow().split_draft.borrow_mut().as_mut() {
+                d.revert_profile_on_cancel = Some((card_idx, prev_prof));
+            }
+        }
+    } else if refresh_picker_only {
+        refresh_virtual_add_ui(state);
+    }
 }
 
 fn sync_output_section(state: &Rc<RefCell<SoundPageState>>, st: &mut SoundPageState) {
@@ -5248,6 +5468,7 @@ pub fn build_sound_page(paths: KansoPaths) -> BuiltPage {
         split_transition_timer: None,
         split_transition_completion_msg: None,
         pending_glint_sinks: HashSet::new(),
+        pending_pro_audio_open: None,
         virtual_add_view: VirtualAddView::Hidden,
         expanded_quirk_cards: HashSet::new(),
         hardware_card_widgets: Vec::new(),

@@ -1,0 +1,1 @@
+- feat(settings): add an inline "Missing channels? Try applying \"Pro Audio\" first [Apply]" prompt in the Split Stereo Pairs builder and device picker with volume-safe preview switching and automatic profile revert on Cancel.

@@ -6,8 +6,9 @@ use gtk::{
     Orientation, SelectionMode, Switch,
 };
 use kanso_settings_core::audio_routing::{
-    clean_device_label, sanitize_id, stable_source_device_match, AudioDiagnostics, InputSplit,
-    OutputMirror, OutputSplit, OutputSplitPair, RouterStatus, VirtualChannel,
+    clean_device_label, find_pro_audio_preview_candidates, sanitize_id, stable_source_device_match,
+    AudioDiagnostics, InputSplit, OutputMirror, OutputSplit, OutputSplitPair, RouterStatus,
+    VirtualChannel,
 };
 use kanso_settings_core::sound::SoundSnapshot;
 use std::cell::RefCell;
@@ -24,6 +25,13 @@ pub struct SplitBuilderDraft {
     pub channel_count: usize,
     pub profile_mode: String,
     pub pairs: Vec<OutputSplitPair>,
+    /// `Some((card_index, current_profile))` when the device exposes an available `pro-audio`
+    /// profile and is not currently using it, allowing an inline one-click preview switch.
+    pub pro_audio_preview_card: Option<(u32, String)>,
+    /// True while waiting for the card's `pro-output-*` sink to appear after clicking Apply.
+    pub pro_audio_switching: bool,
+    /// Previous `(card_index, profile_name)` to restore cleanly if the user cancels after previewing Pro Audio.
+    pub revert_profile_on_cancel: Option<(u32, String)>,
 }
 
 impl SplitBuilderDraft {
@@ -81,6 +89,7 @@ impl SplitBuilderDraft {
 
 pub struct SplitBuilderCallbacks {
     pub on_test_channel: Rc<dyn Fn(String, u32, u32, &'static str)>,
+    pub on_preview_pro_audio: Rc<dyn Fn()>,
     pub on_apply: Rc<dyn Fn(SplitBuilderDraft)>,
     pub on_remove: Rc<dyn Fn(String)>,
     pub on_cancel: Rc<dyn Fn()>,
@@ -227,6 +236,7 @@ pub fn render_split_builder(
             let dcell = Rc::clone(draft_cell);
             let cont = container.clone();
             let on_test = Rc::clone(&callbacks.on_test_channel);
+            let on_preview_pro = Rc::clone(&callbacks.on_preview_pro_audio);
             let on_apply = Rc::clone(&callbacks.on_apply);
             let on_remove = Rc::clone(&callbacks.on_remove);
             let on_cancel = Rc::clone(&callbacks.on_cancel);
@@ -250,6 +260,7 @@ pub fn render_split_builder(
                         &dcell,
                         SplitBuilderCallbacks {
                             on_test_channel: Rc::clone(&on_test),
+                            on_preview_pro_audio: Rc::clone(&on_preview_pro),
                             on_apply: Rc::clone(&on_apply),
                             on_remove: Rc::clone(&on_remove),
                             on_cancel: Rc::clone(&on_cancel),
@@ -368,6 +379,51 @@ pub fn render_split_builder(
     }
     container.pack_start(&pairs_box, false, false, 0);
 
+    // Contextual Pro Audio preview hint (only when card supports Pro Audio and isn't using it yet)
+    if draft_snapshot.pro_audio_preview_card.is_some() {
+        let pro_hint_row = GtkBox::new(Orientation::Horizontal, 8);
+        pro_hint_row
+            .style_context()
+            .add_class("kanso-sound-pair-row");
+
+        let info_icon = Image::from_icon_name(Some("dialog-information-symbolic"), IconSize::Menu);
+        info_icon.set_pixel_size(14);
+        info_icon.set_valign(Align::Center);
+        info_icon.style_context().add_class("kanso-muted");
+
+        let pro_hint_lbl = Label::new(Some("Missing channels? Try applying \"Pro Audio\" first."));
+        pro_hint_lbl.set_halign(Align::Start);
+        pro_hint_lbl.set_xalign(0.0);
+        pro_hint_lbl.set_hexpand(true);
+        pro_hint_lbl.set_line_wrap(true);
+        pro_hint_lbl.style_context().add_class("kanso-caption");
+        pro_hint_lbl.style_context().add_class("kanso-muted");
+
+        let pro_apply_btn = Button::with_label(if draft_snapshot.pro_audio_switching {
+            "Switching…"
+        } else {
+            "Apply"
+        });
+        pro_apply_btn.set_focus_on_click(false);
+        pro_apply_btn.set_valign(Align::Center);
+        pro_apply_btn.set_sensitive(!draft_snapshot.pro_audio_switching);
+        pro_apply_btn
+            .style_context()
+            .add_class("kanso-btn-secondary");
+        pro_apply_btn.set_tooltip_text(Some(
+            "Switch this interface to Pro Audio now to reveal all hardware channels for splitting and testing (reverts if you Cancel)",
+        ));
+        {
+            let on_preview_pro = Rc::clone(&callbacks.on_preview_pro_audio);
+            pro_apply_btn.connect_clicked(move |_| on_preview_pro());
+        }
+
+        pro_hint_row.pack_start(&info_icon, false, false, 0);
+        pro_hint_row.pack_start(&pro_hint_lbl, true, true, 0);
+        pro_hint_row.pack_end(&pro_apply_btn, false, false, 0);
+        container.pack_start(&pro_hint_row, false, false, 0);
+    }
+
     // Add Pair + Profile Mode row
     let opts_row = GtkBox::new(Orientation::Horizontal, 8);
     let add_pair_btn = Button::new();
@@ -385,6 +441,7 @@ pub fn render_split_builder(
         let dcell = Rc::clone(draft_cell);
         let cont = container.clone();
         let on_test = Rc::clone(&callbacks.on_test_channel);
+        let on_preview_pro = Rc::clone(&callbacks.on_preview_pro_audio);
         let on_apply = Rc::clone(&callbacks.on_apply);
         let on_remove = Rc::clone(&callbacks.on_remove);
         let on_cancel = Rc::clone(&callbacks.on_cancel);
@@ -408,6 +465,7 @@ pub fn render_split_builder(
                 &dcell,
                 SplitBuilderCallbacks {
                     on_test_channel: Rc::clone(&on_test),
+                    on_preview_pro_audio: Rc::clone(&on_preview_pro),
                     on_apply: Rc::clone(&on_apply),
                     on_remove: Rc::clone(&on_remove),
                     on_cancel: Rc::clone(&on_cancel),
@@ -540,6 +598,7 @@ pub enum VirtualAddView {
 pub struct VirtualAddCallbacks {
     pub on_change_view: Rc<dyn Fn(VirtualAddView)>,
     pub on_open_split_for_sink: Rc<dyn Fn(u32)>,
+    pub on_switch_card_pro_audio: Rc<dyn Fn(u32)>,
     pub on_create_mono_mic: Rc<dyn Fn(InputSplit)>,
     pub on_save_mirror: Rc<dyn Fn(Option<String>, OutputMirror)>,
     pub on_save_vchan: Rc<dyn Fn(Option<String>, VirtualChannel)>,
@@ -651,9 +710,11 @@ pub fn render_virtual_add_panel(
                 .iter()
                 .filter(|s| !s.kanso_managed && s.channels.len() >= 4)
                 .collect();
-            if candidates.is_empty() {
+            let pro_candidates = find_pro_audio_preview_candidates(snapshot);
+
+            if candidates.is_empty() && pro_candidates.is_empty() {
                 let msg = Label::new(Some(
-                    "No multi-channel (4+ output) audio interfaces are currently connected. Switch your interface profile to Pro Audio or Surround 4.0+ under Audio Hardware & Profiles first.",
+                    "No multi-channel (4+ output) audio interfaces are currently connected.",
                 ));
                 msg.set_halign(Align::Start);
                 msg.set_xalign(0.0);
@@ -662,36 +723,78 @@ pub fn render_virtual_add_panel(
                 msg.style_context().add_class("kanso-muted");
                 container.pack_start(&msg, false, false, 2);
             } else {
-                let msg = Label::new(Some(
-                    "Select a multi-channel interface to configure its stereo output pairs:",
-                ));
-                msg.set_halign(Align::Start);
-                msg.set_xalign(0.0);
-                msg.style_context().add_class("kanso-caption");
-                msg.style_context().add_class("kanso-muted");
-                container.pack_start(&msg, false, false, 0);
+                if !candidates.is_empty() {
+                    let msg = Label::new(Some(
+                        "Select a multi-channel interface to configure its stereo output pairs:",
+                    ));
+                    msg.set_halign(Align::Start);
+                    msg.set_xalign(0.0);
+                    msg.set_line_wrap(true);
+                    msg.style_context().add_class("kanso-caption");
+                    msg.style_context().add_class("kanso-muted");
+                    container.pack_start(&msg, false, false, 0);
 
-                for sink in candidates {
-                    let btn = Button::new();
-                    btn.set_relief(gtk::ReliefStyle::None);
-                    btn.set_focus_on_click(false);
-                    btn.style_context().add_class("kanso-sound-template-btn");
-                    let bx = GtkBox::new(Orientation::Horizontal, 8);
-                    let lbl = Label::new(Some(&format!(
-                        "{} ({} channels)",
-                        clean_device_label(&sink.description),
-                        sink.channels.len()
-                    )));
-                    lbl.set_halign(Align::Start);
-                    lbl.set_hexpand(true);
-                    lbl.style_context().add_class("kanso-body-strong");
-                    bx.pack_start(&lbl, true, true, 0);
-                    btn.add(&bx);
+                    for sink in candidates {
+                        let btn = Button::new();
+                        btn.set_relief(gtk::ReliefStyle::None);
+                        btn.set_focus_on_click(false);
+                        btn.style_context().add_class("kanso-sound-template-btn");
+                        let bx = GtkBox::new(Orientation::Horizontal, 8);
+                        let lbl = Label::new(Some(&format!(
+                            "{} ({} channels)",
+                            clean_device_label(&sink.description),
+                            sink.channels.len()
+                        )));
+                        lbl.set_halign(Align::Start);
+                        lbl.set_hexpand(true);
+                        lbl.style_context().add_class("kanso-body-strong");
+                        bx.pack_start(&lbl, true, true, 0);
+                        btn.add(&bx);
 
-                    let sink_idx = sink.index;
-                    let on_open = Rc::clone(&callbacks.on_open_split_for_sink);
-                    btn.connect_clicked(move |_| on_open(sink_idx));
-                    container.pack_start(&btn, false, false, 0);
+                        let sink_idx = sink.index;
+                        let on_open = Rc::clone(&callbacks.on_open_split_for_sink);
+                        btn.connect_clicked(move |_| on_open(sink_idx));
+                        container.pack_start(&btn, false, false, 0);
+                    }
+                }
+
+                if !pro_candidates.is_empty() {
+                    let hint = Label::new(Some(
+                        "Missing a device or channels? Try applying \"Pro Audio\" first:",
+                    ));
+                    hint.set_halign(Align::Start);
+                    hint.set_xalign(0.0);
+                    hint.set_line_wrap(true);
+                    hint.style_context().add_class("kanso-caption");
+                    hint.style_context().add_class("kanso-muted");
+                    container.pack_start(&hint, false, false, 4);
+
+                    for card in pro_candidates {
+                        let row = GtkBox::new(Orientation::Horizontal, 8);
+                        row.style_context().add_class("kanso-sound-pair-row");
+
+                        let lbl = Label::new(Some(&clean_device_label(&card.description)));
+                        lbl.set_halign(Align::Start);
+                        lbl.set_xalign(0.0);
+                        lbl.set_hexpand(true);
+                        lbl.set_ellipsize(EllipsizeMode::End);
+                        lbl.style_context().add_class("kanso-body-strong");
+
+                        let apply_btn = Button::with_label("Apply");
+                        apply_btn.set_focus_on_click(false);
+                        apply_btn.set_valign(Align::Center);
+                        apply_btn.style_context().add_class("kanso-btn-secondary");
+                        apply_btn.set_tooltip_text(Some(
+                            "Switch this card to Pro Audio to reveal all physical outputs",
+                        ));
+                        let card_idx = card.index;
+                        let on_switch = Rc::clone(&callbacks.on_switch_card_pro_audio);
+                        apply_btn.connect_clicked(move |_| on_switch(card_idx));
+
+                        row.pack_start(&lbl, true, true, 0);
+                        row.pack_end(&apply_btn, false, false, 0);
+                        container.pack_start(&row, false, false, 0);
+                    }
                 }
             }
         }
