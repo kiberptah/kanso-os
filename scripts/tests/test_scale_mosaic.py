@@ -76,6 +76,25 @@ class TestScaleMosaicConfigAndPatch(unittest.TestCase):
         self.assertIn("ov->detach();", patch_text)
         self.assertIn("view->disconnect(&view_geometry_changed);", patch_text)
 
+    def test_wayfire_pkgbuild_wires_gles2_downscale_filter_for_scale_and_expo(self) -> None:
+        patch_path = REPO_ROOT / "packages" / "wayfire" / "gles2-downscale-filter.patch"
+        pkgbuild_text = (REPO_ROOT / "packages" / "wayfire" / "PKGBUILD").read_text(
+            encoding="utf-8"
+        )
+        self.assertTrue(
+            patch_path.is_file(), "packages/wayfire/gles2-downscale-filter.patch is missing"
+        )
+        digest = hashlib.blake2b(patch_path.read_bytes()).hexdigest()
+        self.assertIn("'gles2-downscale-filter.patch'", pkgbuild_text)
+        self.assertIn(f"'{digest}'", pkgbuild_text)
+        self.assertIn('patch -Np1 -i "${srcdir}/gles2-downscale-filter.patch"', pkgbuild_text)
+
+        patch_text = patch_path.read_text(encoding="utf-8")
+        self.assertIn("downscale_fragment_shader_source", patch_text)
+        self.assertIn("render_downscaled_texture", patch_text)
+        self.assertIn("src/view/view-3d.cpp", patch_text)
+        self.assertIn("plugins/common/workspace-wall.cpp", patch_text)
+
     def test_theme_toggle_syncs_scale_colors_and_custom_accent(self) -> None:
         mod = _load_theme_toggle()
         with tempfile.TemporaryDirectory() as tmp:
