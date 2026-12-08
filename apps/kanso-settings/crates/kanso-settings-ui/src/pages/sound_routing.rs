@@ -322,12 +322,15 @@ pub fn render_split_builder(
             let dcell = Rc::clone(draft_cell);
             let on_test = Rc::clone(&callbacks.on_test_channel);
             test_l_btn.connect_clicked(move |_| {
-                if let Some(d) = dcell.borrow().as_ref() {
-                    if let Some(p) = d.pairs.get(idx) {
+                let target = dcell.borrow().as_ref().and_then(|d| {
+                    d.pairs.get(idx).map(|p| {
                         let ch0 = p.channels.first().copied().unwrap_or(0);
                         let ch1 = p.channels.get(1).copied().unwrap_or(ch0);
-                        on_test(d.test_node_name.clone(), ch0, ch1, "left");
-                    }
+                        (d.test_node_name.clone(), ch0, ch1)
+                    })
+                });
+                if let Some((node, ch0, ch1)) = target {
+                    on_test(node, ch0, ch1, "left");
                 }
             });
         }
@@ -340,12 +343,15 @@ pub fn render_split_builder(
             let dcell = Rc::clone(draft_cell);
             let on_test = Rc::clone(&callbacks.on_test_channel);
             test_r_btn.connect_clicked(move |_| {
-                if let Some(d) = dcell.borrow().as_ref() {
-                    if let Some(p) = d.pairs.get(idx) {
+                let target = dcell.borrow().as_ref().and_then(|d| {
+                    d.pairs.get(idx).map(|p| {
                         let ch0 = p.channels.first().copied().unwrap_or(0);
                         let ch1 = p.channels.get(1).copied().unwrap_or(ch0);
-                        on_test(d.test_node_name.clone(), ch0, ch1, "right");
-                    }
+                        (d.test_node_name.clone(), ch0, ch1)
+                    })
+                });
+                if let Some((node, ch0, ch1)) = target {
+                    on_test(node, ch0, ch1, "right");
                 }
             });
         }
@@ -462,7 +468,8 @@ pub fn render_split_builder(
         let dcell = Rc::clone(draft_cell);
         let on_apply = Rc::clone(&callbacks.on_apply);
         apply_btn.connect_clicked(move |_| {
-            if let Some(draft) = dcell.borrow().clone() {
+            let draft_opt = dcell.borrow().clone();
+            if let Some(draft) = draft_opt {
                 on_apply(draft);
             }
         });
@@ -778,7 +785,8 @@ pub fn render_virtual_add_panel(
                     let entry_c = name_entry.clone();
                     ch_dd.connect_selected(move |ch_idx, _| {
                         *sel_ch.borrow_mut() = ch_idx as u32;
-                        if let Some((_, label, _)) = data.get(*sel_src.borrow()) {
+                        let src_idx = *sel_src.borrow();
+                        if let Some((_, label, _)) = data.get(src_idx) {
                             entry_c.set_text(&format!("{label} Mic {} (Mono)", ch_idx + 1));
                         }
                     });
@@ -943,6 +951,7 @@ pub fn render_virtual_add_panel(
                         nm
                     };
                     let id = edit_id.clone().unwrap_or_else(|| sanitize_id(&final_name));
+                    let latency_compensate = *lc.borrow();
                     on_save(
                         edit_id.clone(),
                         OutputMirror {
@@ -950,7 +959,7 @@ pub fn render_virtual_add_panel(
                             enabled: true,
                             name: final_name,
                             targets: tgts,
-                            latency_compensate: *lc.borrow(),
+                            latency_compensate,
                         },
                     );
                 });
@@ -1090,14 +1099,16 @@ pub fn render_virtual_add_panel(
                         nm
                     };
                     let id = edit_id.clone().unwrap_or_else(|| sanitize_id(&final_name));
+                    let role = rc_role.borrow().clone();
+                    let target_sink = tc.borrow().clone();
                     on_save(
                         edit_id.clone(),
                         VirtualChannel {
                             id,
                             enabled: true,
                             name: final_name,
-                            role: rc_role.borrow().clone(),
-                            target_sink: tc.borrow().clone(),
+                            role,
+                            target_sink,
                         },
                     );
                 });

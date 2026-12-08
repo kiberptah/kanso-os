@@ -1,0 +1,1 @@
+- fix(settings): drop `RefCell` borrows before invoking Sound routing callbacks to prevent a `RefCell already borrowed` panic when clicking **Apply Split** in the Split Stereo Pairs builder.
