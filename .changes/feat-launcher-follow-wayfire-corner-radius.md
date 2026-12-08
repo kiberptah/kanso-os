@@ -1,0 +1,1 @@
+- `kanso-launcher`: Follow `[pixdecor] rounded_corner_radius` from `wayfire.ini` (matching Kanso Settings Appearance corner radius) for both docked and floating launcher corners, with live reload when `wayfire.ini` changes.

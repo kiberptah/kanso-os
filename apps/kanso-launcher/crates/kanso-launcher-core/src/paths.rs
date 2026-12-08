@@ -93,6 +93,10 @@ impl KansoLauncherPaths {
         self.config_dir().join("gtk-3.0").join("settings.ini")
     }
 
+    pub fn wayfire_ini(&self) -> PathBuf {
+        self.config_dir().join("wayfire.ini")
+    }
+
     pub fn socket_path(&self) -> PathBuf {
         self.runtime_dir.join("kanso-launcher.sock")
     }
@@ -101,9 +105,13 @@ impl KansoLauncherPaths {
         self.runtime_dir.join("kanso-extruded-launcher.json")
     }
 
-    /// Directories holding launcher/taskbar config files watched for live reload.
+    /// Directories holding launcher/taskbar/compositor config files watched for live reload.
     pub fn watched_config_dirs(&self) -> Vec<PathBuf> {
-        vec![self.kanso_config_dir(), self.config_dir().join("sfwbar")]
+        vec![
+            self.config_dir(),
+            self.kanso_config_dir(),
+            self.config_dir().join("sfwbar"),
+        ]
     }
 
     /// Directories holding theme/style files watched for live CSS & GTK reload.
@@ -111,9 +119,13 @@ impl KansoLauncherPaths {
         vec![self.kanso_config_dir(), self.config_dir().join("gtk-3.0")]
     }
 
-    /// Lightweight metadata fingerprint covering `launcher.json` and `sfwbar.config`.
+    /// Lightweight metadata fingerprint covering `launcher.json`, `sfwbar.config`, and `wayfire.ini`.
     pub fn config_fingerprint(&self) -> u64 {
-        fingerprint_files(&[self.launcher_config(), self.sfwbar_config()])
+        fingerprint_files(&[
+            self.launcher_config(),
+            self.sfwbar_config(),
+            self.wayfire_ini(),
+        ])
     }
 
     /// Lightweight metadata fingerprint covering theme state, CSS tokens, typography, and GTK3 settings.

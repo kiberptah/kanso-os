@@ -381,11 +381,7 @@ pub fn resolve_anchor_geometry(cfg: &LauncherConfig, hints: &TaskbarHints) -> An
     let bar_gap = cfg.edge_gap_px.max(0);
     let side_margin = cfg.screen_margin_px.max(hints.margin_px).max(0);
     let floating = bar_gap > 0 || side_margin > 0;
-    let r = if floating {
-        12
-    } else {
-        cfg.corner_radius_px.max(0)
-    };
+    let r = cfg.corner_radius_px.max(0);
 
     match edge {
         TaskbarEdge::Bottom => AnchorGeometry {
@@ -505,7 +501,7 @@ window { min-height: 69px; }
         };
         let geo = resolve_anchor_geometry(&cfg, &hints);
         assert_eq!(geo.margin_left, 8);
-        assert_eq!(geo.corner_radii, [12, 12, 12, 12]);
+        assert_eq!(geo.corner_radii, [10, 10, 10, 10]);
         assert_eq!(geo.border_widths, [1, 1, 1, 1]);
         assert_eq!(geo.bevel_side, BevelSide::Top);
     }
@@ -565,7 +561,7 @@ window { min-height: 69px; }
                 ..TaskbarHints::default()
             };
             let floating_geo = resolve_anchor_geometry(&cfg, &floating_hints);
-            assert_eq!(floating_geo.corner_radii, [12, 12, 12, 12]);
+            assert_eq!(floating_geo.corner_radii, [r, r, r, r]);
             assert_eq!(floating_geo.border_widths, [1, 1, 1, 1]);
             assert_eq!(floating_geo.bevel_side, expected_bevel);
             assert_eq!(floating_geo.bevel_side.inset_offset_px(), expected_offset);

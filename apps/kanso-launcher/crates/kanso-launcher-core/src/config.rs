@@ -227,14 +227,54 @@ impl LauncherConfig {
     }
 }
 
+/// Parses `[pixdecor] rounded_corner_radius` from a `wayfire.ini` document.
+pub fn parse_wayfire_corner_radius(ini_text: &str) -> Option<i32> {
+    let mut in_pixdecor = false;
+    let mut radius: Option<i32> = None;
+
+    for raw_line in ini_text.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() || line.starts_with('#') || line.starts_with(';') {
+            continue;
+        }
+        if line.starts_with('[') && line.ends_with(']') {
+            let section = line[1..line.len() - 1].trim();
+            in_pixdecor = section.eq_ignore_ascii_case("pixdecor");
+            continue;
+        }
+        if !in_pixdecor {
+            continue;
+        }
+        if let Some((key, val)) = line.split_once('=') {
+            if key.trim().eq_ignore_ascii_case("rounded_corner_radius") {
+                if let Ok(parsed) = val.trim().parse::<i32>() {
+                    radius = Some(parsed.clamp(0, 28));
+                }
+            }
+        }
+    }
+
+    radius
+}
+
+/// Reads `[pixdecor] rounded_corner_radius` from the user's `wayfire.ini`, if present.
+pub fn load_wayfire_corner_radius(paths: &KansoLauncherPaths) -> Option<i32> {
+    let raw = fs::read_to_string(paths.wayfire_ini()).ok()?;
+    parse_wayfire_corner_radius(&raw)
+}
+
 pub fn load_launcher_config(paths: &KansoLauncherPaths) -> LauncherConfig {
     let path = paths.launcher_config();
-    match fs::read_to_string(&path) {
+    let mut cfg = match fs::read_to_string(&path) {
         Ok(raw) => serde_json::from_str::<LauncherConfig>(&raw)
             .unwrap_or_default()
             .sanitized(),
         Err(_) => LauncherConfig::default(),
+    };
+    if let Some(radius) = load_wayfire_corner_radius(paths) {
+        cfg.corner_radius_px = radius;
     }
+    cfg.sanitized()
 }
 
 pub fn save_launcher_config(paths: &KansoLauncherPaths, cfg: &LauncherConfig) -> io::Result<()> {
@@ -320,5 +360,28 @@ mod tests {
         assert_eq!(cfg.height_px, 1200);
         assert_eq!(cfg.sidebar_width_px, 190);
         assert_eq!(cfg.edge_gap_px, 0);
+    }
+
+    #[test]
+    fn follows_wayfire_pixdecor_rounded_corner_radius() {
+        let tmp = TempDir::new().unwrap();
+        let paths = KansoLauncherPaths::new(Some(tmp.path().to_path_buf()));
+        fs::create_dir_all(paths.config_dir()).unwrap();
+        fs::write(
+            paths.wayfire_ini(),
+            "[blur]\nmethod = kawase\n\n[pixdecor]\n# Kanso Settings corner radius\nrounded_corner_radius = 18\n",
+        )
+        .unwrap();
+
+        let cfg = load_launcher_config(&paths);
+        assert_eq!(cfg.corner_radius_px, 18);
+
+        fs::write(
+            paths.wayfire_ini(),
+            "[pixdecor]\nrounded_corner_radius = 0\n",
+        )
+        .unwrap();
+        let square = load_launcher_config(&paths);
+        assert_eq!(square.corner_radius_px, 0);
     }
 }
