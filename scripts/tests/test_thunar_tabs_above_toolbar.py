@@ -46,6 +46,8 @@ class TestThunarNativeTabsStyling(unittest.TestCase):
             "border-bottom: none;",
             "border-radius: 8px 8px 0 0;",
             "background-color: alpha(@kanso_border_hi, 0.58);",
+            "transition: none;",
+            ".thunar notebook > header > tabs > tab label {",
             ".thunar notebook > header > tabs > tab button.flat {",
             "border-radius: 5px;",
         ):

@@ -1,0 +1,1 @@
+- **fix(desktop):** Disable CSS transitions (`transition: none`) on Thunar notebook tabs, labels, and close buttons (`gtk.css`, `kanso-desktop-config` `0.1.0-135`) so active tab selection stays frame-synced with instant `GtkNotebook` arrow scrolling without trailing flicker.
