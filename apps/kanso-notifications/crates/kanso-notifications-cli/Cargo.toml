@@ -1,0 +1,16 @@
+[package]
+name = "kanso-notifications-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Fast zero-GTK CLI client and headless verification tool for Kanso OS Notifications"
+
+[[bin]]
+name = "kanso-notifications"
+path = "src/main.rs"
+
+[dependencies]
+clap = { version = "4", features = ["derive"] }
+kanso-notifications-core = { path = "../kanso-notifications-core" }
+serde_json = "1"

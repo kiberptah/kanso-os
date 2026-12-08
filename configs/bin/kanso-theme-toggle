@@ -8,7 +8,7 @@ Switches mode cohesively across:
   4. qt5ct, qt6ct, and Kvantum (KansoAcrylicDark <-> KansoAcrylicLight)
   5. foot and hyprlock palettes
   6. wayfire.ini ([blur] Acrylic tint/curve + [pixdecor] titlebar chrome + backgrounds)
-  7. Live shell reloads (swaync CSS reload + kanso-launcher/kanso-switcher/kanso-volume reload + awww wallpaper transition when not --dry-run)
+  7. Live shell reloads (kanso-notifications/kanso-launcher/kanso-switcher/kanso-volume reload + awww wallpaper transition when not --dry-run)
 """
 
 from __future__ import annotations
@@ -260,12 +260,12 @@ def apply_mode(home: Path, target_mode: str, dry_run: bool) -> list[str]:
         updated = update_ini_keys(wf_ini.read_text(encoding="utf-8"), wf_updates, spaced=True)
         write_or_plan(wf_ini, updated, dry_run, actions)
 
-    # 6. Live session notifications (portal gsettings, swaync reload, awww wallpaper)
+    # 6. Live session notifications (portal gsettings, Kanso shell reloads, awww wallpaper)
     live_cmds: list[list[str]] = [
         ["gsettings", "set", "org.gnome.desktop.interface", "color-scheme", m["portal_scheme"]],
         ["gsettings", "set", "org.gnome.desktop.interface", "gtk-theme", m["gtk_theme"]],
         ["gsettings", "set", "org.gnome.desktop.interface", "icon-theme", m["icon_theme"]],
-        ["swaync-client", "--reload-css"],
+        ["kanso-notifications", "reload"],
         ["kanso-launcher", "reload"],
         ["kanso-switcher", "reload"],
         ["kanso-volume", "reload"],

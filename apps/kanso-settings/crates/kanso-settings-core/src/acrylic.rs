@@ -1067,16 +1067,18 @@ pub fn apply_acrylic_config(
 
     // 5. Notify live shell components & apply unfocused window opacity live via Wayfire IPC
     if dry_run {
-        actions.push("[DRY-RUN] exec swaync-client --reload-css".to_string());
+        actions.push("[DRY-RUN] exec kanso-notifications reload".to_string());
         actions.push("[DRY-RUN] exec kanso-launcher reload".to_string());
         actions.push("[DRY-RUN] exec kanso-switcher reload".to_string());
+        actions.push("[DRY-RUN] exec kanso-volume reload".to_string());
         actions.push(format!(
             "[DRY-RUN] ipc wayfire wf/alpha/set-view-alpha (unfocused={win_alpha:.2}, focused=1.00, translucent_app_alpha={translucent_alpha:.2})"
         ));
     } else if paths.is_live_home() {
-        let _ = Command::new("swaync-client").arg("--reload-css").status();
+        let _ = Command::new("kanso-notifications").arg("reload").status();
         let _ = Command::new("kanso-launcher").arg("reload").status();
         let _ = Command::new("kanso-switcher").arg("reload").status();
+        let _ = Command::new("kanso-volume").arg("reload").status();
         let _ = apply_live_window_opacity_ipc(cfg);
         if win_alpha < 0.995 {
             ensure_opacity_watcher_running();
@@ -1956,7 +1958,7 @@ pub fn render_tokens_css(
     match mode {
         ThemeMode::Dark => format!(
             "/* Kanso OS — Shared Dark Acrylic Design Tokens (Default, Pure Neutral Grayscale)\n\
- * Imported by gtk-3.0/gtk.css, gtk-4.0/gtk.css, sfwbar, and swaync.\n\
+ * Imported by gtk-3.0/gtk.css, gtk-4.0/gtk.css, sfwbar, and native Kanso shell components.\n\
  * Managed atomically by kanso-theme-toggle and kanso-settings.\n\
  */\n\
 \n\
@@ -2011,7 +2013,7 @@ pub fn render_tokens_css(
         ),
         ThemeMode::Light => format!(
             "/* Kanso OS — Shared Light Acrylic Design Tokens (Pure Neutral Grayscale)\n\
- * Imported by gtk-3.0/gtk.css, gtk-4.0/gtk.css, sfwbar, and swaync.\n\
+ * Imported by gtk-3.0/gtk.css, gtk-4.0/gtk.css, sfwbar, and native Kanso shell components.\n\
  * Managed atomically by kanso-theme-toggle and kanso-settings.\n\
  */\n\
 \n\

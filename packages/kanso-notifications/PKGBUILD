@@ -1,0 +1,59 @@
+# Maintainer: Kanso OS <https://github.com/kiberptah/kanso-os>
+
+pkgname=kanso-notifications
+pkgver=0.1.0
+pkgrel=1
+pkgdesc='Kanso OS Native Acrylic Notification Daemon & Center (GTK3 / gtk-layer-shell / GDBus / Rust, zero GNOME/KDE/libadwaita dependencies)'
+arch=('x86_64')
+url='https://github.com/kiberptah/kanso-os'
+license=('MIT')
+provides=('notification-daemon')
+depends=(
+  'cairo'
+  'gdk-pixbuf2'
+  'glib2'
+  'glibc'
+  'gtk-layer-shell'
+  'gtk3'
+  'kanso-desktop-config'
+  'libgcc'
+  'pango'
+  'wayland'
+)
+makedepends=(
+  'cargo'
+  'pkgconf'
+  'wayland-protocols'
+)
+source=('kanso-notifications-src.tar.gz')
+sha256sums=('SKIP')
+
+prepare() {
+  cd "${srcdir}/kanso-notifications"
+  export RUSTUP_TOOLCHAIN=stable
+  cargo fetch --locked --target "$(rustc -vV | sed -n 's/host: //p')"
+}
+
+build() {
+  cd "${srcdir}/kanso-notifications"
+  export RUSTUP_TOOLCHAIN=stable
+  export CARGO_TARGET_DIR=target
+  cargo build --frozen --release --bin kanso-notifications --bin kanso-notifications-daemon
+}
+
+check() {
+  cd "${srcdir}/kanso-notifications"
+  export RUSTUP_TOOLCHAIN=stable
+  export CARGO_TARGET_DIR=target
+  cargo test --frozen --workspace
+}
+
+package() {
+  cd "${srcdir}/kanso-notifications"
+  install -Dm755 "target/release/kanso-notifications" \
+    "${pkgdir}/usr/bin/kanso-notifications"
+  install -Dm755 "target/release/kanso-notifications-daemon" \
+    "${pkgdir}/usr/bin/kanso-notifications-daemon"
+  install -Dm644 "SPEC.md" \
+    "${pkgdir}/usr/share/doc/${pkgname}/SPEC.md"
+}

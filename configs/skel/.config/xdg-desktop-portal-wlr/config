@@ -4,3 +4,5 @@
 [screencast]
 chooser_type=dmenu
 chooser_cmd=kanso-share-picker
+exec_before=kanso-notifications inhibit --id screen-share --reason "Screen sharing"
+exec_after=kanso-notifications uninhibit --id screen-share

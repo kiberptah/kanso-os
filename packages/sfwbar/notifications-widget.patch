@@ -1,0 +1,441 @@
+diff -ruN a/src/gui/bar.c b/src/gui/bar.c
+--- a/src/gui/bar.c	2026-12-08 08:00:55.469950520 +0300
++++ b/src/gui/bar.c	2026-12-08 08:03:11.281818613 +0300
+@@ -6,6 +6,8 @@
+ #include <math.h>
+ #include <string.h>
+ #include <glib-unix.h>
++#include <gio/gio.h>
++#include <json.h>
+ #include <gdk/gdkwayland.h>
+ #include <wayland-client.h>
+ #include "input.h"
+@@ -25,6 +27,7 @@
+ #include "gui/grid.h"
+ #include "gui/label.h"
+ #include "gui/popup.h"
++#include "gui/scaleimage.h"
+ #include "gui/taskbarshell.h"
+ #include "gui/tray.h"
+ #include "gui/traywidgetitem.h"
+@@ -65,6 +68,11 @@
+ static gboolean bar_notifications_active;
+ static gboolean bar_audio_open;
+ static gboolean bar_volume_overlay_active;
++static GFileMonitor *bar_notif_state_monitor;
++static gint bar_notif_unread_count;
++static gboolean bar_notif_dnd;
++static gboolean bar_notif_inhibited;
++static gchar *bar_notif_tooltip;
+ static GtkCssProvider *bar_live_resize_provider;
+ static GtkCssProvider *bar_outline_css_provider;
+ static gboolean bar_rmb_press_armed;
+@@ -757,13 +765,253 @@
+   parent = gtk_widget_get_parent(w);
+   if(parent && IS_BASE_WIDGET(parent))
+   {
++    if(gtk_style_context_has_class(gtk_widget_get_style_context(parent),
++          "notifications_btn"))
++      return TRUE;
+     val = base_widget_get_value(parent);
+-    if(val && g_strcmp0(val, "preferences-system-notifications-symbolic") == 0)
++    if(val && (g_strcmp0(val, "preferences-system-notifications-symbolic") == 0 ||
++        g_strcmp0(val, "notifications-disabled-symbolic") == 0))
+       return TRUE;
+   }
+   return FALSE;
+ }
+ 
++static gboolean bar_notif_btn_draw_after_cb ( GtkWidget *btn, cairo_t *cr,
++    gpointer data )
++{
++  GtkAllocation alloc;
++  GtkStyleContext *ctx;
++  GdkRGBA accent = { 0.655, 0.545, 0.980, 1.0 };
++  GdkRGBA halo = { 0.086, 0.086, 0.086, 0.90 };
++  gdouble cx, cy, r = 3.2;
++
++  (void)data;
++  if(!btn || bar_notif_unread_count <= 0)
++    return FALSE;
++
++  gtk_widget_get_allocation(btn, &alloc);
++  if(alloc.width < 12 || alloc.height < 12)
++    return FALSE;
++
++  ctx = gtk_widget_get_style_context(btn);
++  if(ctx)
++  {
++    gtk_style_context_lookup_color(ctx, "kanso_accent", &accent);
++    if(!gtk_style_context_lookup_color(ctx, "kanso_bg_bar", &halo))
++      halo.alpha = 0.85;
++    else
++      halo.alpha = 0.92;
++  }
++
++  cx = floor(alloc.width * 0.5) + 7.0;
++  cy = floor(alloc.height * 0.5) - 6.5;
++  if(cx > alloc.width - r - 2.5)
++    cx = alloc.width - r - 2.5;
++  if(cy < r + 2.5)
++    cy = r + 2.5;
++
++  cairo_save(cr);
++  cairo_arc(cr, cx, cy, r + 1.4, 0, 2.0 * G_PI);
++  cairo_set_source_rgba(cr, halo.red, halo.green, halo.blue, halo.alpha);
++  cairo_fill(cr);
++
++  cairo_arc(cr, cx, cy, r, 0, 2.0 * G_PI);
++  cairo_set_source_rgba(cr, accent.red, accent.green, accent.blue,
++      (bar_notif_dnd || bar_notif_inhibited) ? 0.68 : 1.0);
++  cairo_fill(cr);
++  cairo_restore(cr);
++
++  return FALSE;
++}
++
++static void bar_sync_notifications_btn ( GtkWidget *w )
++{
++  GtkWidget *child, *parent;
++  const gchar *icon_name;
++  const gchar *tip;
++
++  if(!bar_is_notifications_btn(w))
++    return;
++
++  if(!g_object_get_data(G_OBJECT(w), "kanso-notif-dot-hooked"))
++  {
++    g_object_set_data(G_OBJECT(w), "kanso-notif-dot-hooked",
++        GINT_TO_POINTER(1));
++    g_signal_connect_after(w, "draw",
++        G_CALLBACK(bar_notif_btn_draw_after_cb), NULL);
++  }
++
++  icon_name = (bar_notif_dnd || bar_notif_inhibited) ?
++      "notifications-disabled-symbolic" :
++      "preferences-system-notifications-symbolic";
++  child = gtk_bin_get_child(GTK_BIN(w));
++  if(child && IS_SCALE_IMAGE(child))
++    scale_image_set_image(child, icon_name, NULL);
++
++  tip = (bar_notif_tooltip && *bar_notif_tooltip) ?
++      bar_notif_tooltip : "Notifications (Super+N)";
++  g_object_set_data_full(G_OBJECT(w), "kanso-dynamic-tooltip",
++      g_strdup(tip), g_free);
++  parent = gtk_widget_get_parent(w);
++  if(parent && IS_BASE_WIDGET(parent))
++    g_object_set_data_full(G_OBJECT(parent), "kanso-dynamic-tooltip",
++        g_strdup(tip), g_free);
++
++  gtk_widget_queue_draw(w);
++}
++
++static void bar_sync_widget_active_states ( GtkWidget *self );
++
++static void bar_notif_sync_all_bars ( void )
++{
++  GHashTableIter iter;
++  gpointer key, val;
++
++  if(!bar_list)
++    return;
++
++  g_hash_table_iter_init(&iter, bar_list);
++  while(g_hash_table_iter_next(&iter, &key, &val))
++  {
++    if(IS_BAR(val))
++    {
++      BarPrivate *priv = bar_get_instance_private(BAR(val));
++      GList *child;
++
++      bar_sync_widget_active_states(GTK_WIDGET(val));
++      for(child = priv->mirror_children; child; child = g_list_next(child))
++      {
++        if(IS_BAR(child->data))
++          bar_sync_widget_active_states(GTK_WIDGET(child->data));
++      }
++    }
++  }
++}
++
++static void bar_notif_reload_state ( void )
++{
++  const gchar *runtime_dir;
++  gchar *path, *raw = NULL;
++  gsize len = 0;
++  struct json_object *root, *val;
++  gint unread = 0;
++  gboolean dnd = FALSE, inhibited = FALSE;
++  const gchar *reason = NULL;
++  gchar *new_tip;
++
++  runtime_dir = g_get_user_runtime_dir();
++  if(!runtime_dir || !*runtime_dir)
++    return;
++
++  path = g_build_filename(runtime_dir, "kanso-notifications-state.json", NULL);
++  if(g_file_get_contents(path, &raw, &len, NULL) && raw && len > 0)
++  {
++    root = json_tokener_parse(raw);
++    if(root && json_object_is_type(root, json_type_object))
++    {
++      if(json_object_object_get_ex(root, "unread_count", &val) && val)
++        unread = MAX(0, json_object_get_int(val));
++      if(json_object_object_get_ex(root, "dnd", &val) && val)
++        dnd = json_object_get_boolean(val);
++      if(json_object_object_get_ex(root, "inhibited", &val) && val)
++        inhibited = json_object_get_boolean(val);
++      if(json_object_object_get_ex(root, "inhibit_reasons", &val) && val &&
++          json_object_is_type(val, json_type_array) &&
++          json_object_array_length(val) > 0)
++      {
++        struct json_object *first = json_object_array_get_idx(val, 0);
++        if(first)
++          reason = json_object_get_string(first);
++      }
++    }
++    if(root)
++      json_object_put(root);
++  }
++  g_free(raw);
++  g_free(path);
++
++  if(dnd && unread > 0)
++    new_tip = g_strdup_printf(
++        "Notifications — Do Not Disturb, %d silenced (Super+N)", unread);
++  else if(dnd)
++    new_tip = g_strdup("Notifications — Do Not Disturb (Super+N)");
++  else if(inhibited && unread > 0)
++    new_tip = g_strdup_printf(
++        "Notifications — Paused (%s), %d silenced (Super+N)",
++        reason ? reason : "Inhibited", unread);
++  else if(inhibited)
++    new_tip = g_strdup_printf(
++        "Notifications — Paused (%s) (Super+N)",
++        reason ? reason : "Inhibited");
++  else if(unread > 0)
++    new_tip = g_strdup_printf(
++        "Notifications — %d unread (Super+N)", unread);
++  else
++    new_tip = g_strdup("Notifications (Super+N)");
++
++  bar_notif_unread_count = unread;
++  bar_notif_dnd = dnd;
++  bar_notif_inhibited = inhibited;
++  g_free(bar_notif_tooltip);
++  bar_notif_tooltip = new_tip;
++
++  bar_notif_sync_all_bars();
++}
++
++static void bar_notif_state_dir_changed_cb ( GFileMonitor *mon, GFile *file,
++    GFile *other_file, GFileMonitorEvent ev, gpointer data )
++{
++  gchar *base = NULL;
++  gchar *other_base = NULL;
++  gboolean match = FALSE;
++
++  (void)mon;
++  (void)ev;
++  (void)data;
++
++  if(file)
++  {
++    base = g_file_get_basename(file);
++    if(base && g_strcmp0(base, "kanso-notifications-state.json") == 0)
++      match = TRUE;
++  }
++  if(!match && other_file)
++  {
++    other_base = g_file_get_basename(other_file);
++    if(other_base && g_strcmp0(other_base, "kanso-notifications-state.json") == 0)
++      match = TRUE;
++  }
++  g_free(base);
++  g_free(other_base);
++
++  if(match)
++    bar_notif_reload_state();
++}
++
++static void bar_notif_ensure_monitor ( void )
++{
++  const gchar *runtime_dir;
++  GFile *dir;
++
++  if(bar_notif_state_monitor)
++    return;
++
++  runtime_dir = g_get_user_runtime_dir();
++  if(!runtime_dir || !*runtime_dir)
++    return;
++
++  dir = g_file_new_for_path(runtime_dir);
++  bar_notif_state_monitor = g_file_monitor_directory(dir,
++      G_FILE_MONITOR_WATCH_MOVES, NULL, NULL);
++  g_object_unref(dir);
++
++  if(bar_notif_state_monitor)
++    g_signal_connect(bar_notif_state_monitor, "changed",
++        G_CALLBACK(bar_notif_state_dir_changed_cb), NULL);
++
++  bar_notif_reload_state();
++}
++
+ static gboolean bar_is_audio_btn ( GtkWidget *w )
+ {
+   GtkWidget *parent;
+@@ -819,8 +1067,15 @@
+     css_set_active_source(w, CSS_ACTIVE_SRC_LAUNCHER,
+         bar_launcher_overlay_active);
+   else if(bar_is_notifications_btn(w))
++  {
+     css_set_active_source(w, CSS_ACTIVE_SRC_NOTIFICATIONS,
+         bar_notifications_active);
++    g_object_set_data(G_OBJECT(w), "kanso-window-open",
++        GINT_TO_POINTER(bar_notifications_active ? 1 : 0));
++    if(bar_notifications_active)
++      bartooltip_hide_for_widget(w);
++    bar_sync_notifications_btn(w);
++  }
+   else if(bar_is_audio_btn(w))
+   {
+     gboolean any_audio_open = bar_audio_open || bar_volume_overlay_active;
+@@ -850,7 +1105,8 @@
+ 
+   g_return_if_fail(IS_BAR(self));
+   priv = bar_get_instance_private(BAR(self));
+-  target = (bar_launcher_overlay_active || bar_volume_overlay_active) ?
++  target = (bar_launcher_overlay_active || bar_volume_overlay_active ||
++      bar_notifications_active) ?
+       GTK_LAYER_SHELL_LAYER_OVERLAY : priv->layer;
+ 
+ #if GTK_LAYER_VER_MINOR > 5 || GTK_LAYER_VER_MAJOR > 0
+@@ -919,11 +1175,15 @@
+       BarPrivate *priv = bar_get_instance_private(BAR(val));
+       GList *child;
+ 
++      bar_apply_effective_layer(GTK_WIDGET(val));
+       bar_sync_widget_active_states(GTK_WIDGET(val));
+       for(child = priv->mirror_children; child; child = g_list_next(child))
+       {
+         if(IS_BAR(child->data))
++        {
++          bar_apply_effective_layer(GTK_WIDGET(child->data));
+           bar_sync_widget_active_states(GTK_WIDGET(child->data));
++        }
+       }
+     }
+   }
+@@ -2649,6 +2909,7 @@
+   bartooltip_attach_bar(self);
+   bar_workspaces_attach_bar(self);
+   bar_bump_geometry_gen(self);
++  bar_notif_ensure_monitor();
+   bar_sync_widget_active_states(self);
+ }
+ 
+@@ -2684,7 +2945,8 @@
+   return bar_find_target_widget(bar, target, pred) != NULL;
+ }
+ 
+-static void bar_write_volume_anchor ( GtkWidget *self, GtkWidget *target )
++static void bar_write_widget_anchor_file ( GtkWidget *self, GtkWidget *target,
++    gboolean (*pred)(GtkWidget *), const gchar *filename )
+ {
+   BarPrivate *priv;
+   GtkWidget *btn;
+@@ -2695,10 +2957,10 @@
+   const gchar *output;
+   gchar *path, *json, *out_escaped;
+ 
+-  if(!self || !IS_BAR(self))
++  if(!self || !IS_BAR(self) || !filename)
+     return;
+ 
+-  btn = bar_find_target_widget(self, target, bar_is_audio_btn);
++  btn = bar_find_target_widget(self, target, pred);
+   if(!btn)
+     return;
+ 
+@@ -2739,7 +3001,7 @@
+ 
+   output = bar_get_output(self);
+   out_escaped = output ? g_strescape(output, NULL) : NULL;
+-  path = g_build_filename(runtime_dir, "kanso-volume-anchor.json", NULL);
++  path = g_build_filename(runtime_dir, filename, NULL);
+   json = g_strdup_printf(
+       "{\"edge\":\"%s\",\"output\":%s%s%s,\"margin_px\":%d,"
+       "\"bar_width\":%d,\"bar_height\":%d,"
+@@ -2756,6 +3018,18 @@
+   g_free(path);
+ }
+ 
++static void bar_write_volume_anchor ( GtkWidget *self, GtkWidget *target )
++{
++  bar_write_widget_anchor_file(self, target, bar_is_audio_btn,
++      "kanso-volume-anchor.json");
++}
++
++static void bar_write_notifications_anchor ( GtkWidget *self, GtkWidget *target )
++{
++  bar_write_widget_anchor_file(self, target, bar_is_notifications_btn,
++      "kanso-notifications-anchor.json");
++}
++
+ static void bar_spawn_dismiss_cmd ( const gchar *const *argv )
+ {
+   g_spawn_async(NULL, (gchar **)argv, NULL,
+@@ -2788,11 +3062,16 @@
+    * left-clicking the popup's own trigger widget (which toggles it). */
+   popup_popdown_all_except((button == 1) ? target : NULL);
+ 
+-  /* Dismiss Notification Center unless left-clicking the notifications button. */
++  /* Export live notifications widget geometry before toggle runs on release. */
++  if(button == 1 && bar_target_matches(self, target, bar_is_notifications_btn))
++    bar_write_notifications_anchor(self, target);
++
++  /* Dismiss Notification Center unless clicking/middle-clicking the notifications button. */
+   if(bar_notifications_active &&
+-      !(button == 1 && bar_target_matches(self, target, bar_is_notifications_btn)))
++      !((button == 1 || button == 2) &&
++        bar_target_matches(self, target, bar_is_notifications_btn)))
+   {
+-    static const gchar *const argv[] = { "swaync-client", "-cp", "-sw", NULL };
++    static const gchar *const argv[] = { "kanso-notifications", "hide", NULL };
+     bar_spawn_dismiss_cmd(argv);
+   }
+ 
+diff -ruN a/src/gui/bartooltip.c b/src/gui/bartooltip.c
+--- a/src/gui/bartooltip.c	2026-12-08 08:00:55.467049598 +0300
++++ b/src/gui/bartooltip.c	2026-12-08 08:02:52.119543622 +0300
+@@ -550,9 +550,15 @@
+ 
+ static gchar *bartooltip_eval_widget_markup ( GtkWidget *widget )
+ {
++  const gchar *dyn_tip;
++
+   if(!widget || !GTK_IS_WIDGET(widget) || !gtk_widget_get_has_tooltip(widget))
+     return NULL;
+ 
++  dyn_tip = g_object_get_data(G_OBJECT(widget), "kanso-dynamic-tooltip");
++  if(dyn_tip && *dyn_tip)
++    return g_strdup(dyn_tip);
++
+   if(IS_BASE_WIDGET(widget))
+   {
+     const gchar *bw_markup = base_widget_eval_tooltip(widget);
+diff -ruN a/src/ipc/wayfire-workspaces.c b/src/ipc/wayfire-workspaces.c
+--- a/src/ipc/wayfire-workspaces.c	2026-12-08 08:00:55.468861164 +0300
++++ b/src/ipc/wayfire-workspaces.c	2026-12-08 08:02:52.138543896 +0300
+@@ -1264,7 +1264,9 @@
+ 
+ static gboolean wf_ws_is_notifications_app_id ( const gchar *app_id )
+ {
+-  return app_id && !g_strcmp0(app_id, "swaync-control-center");
++  return app_id && (!g_strcmp0(app_id, "kanso-notifications") ||
++      !g_strcmp0(app_id, "kanso-notifications-backdrop") ||
++      !g_strcmp0(app_id, "swaync-control-center"));
+ }
+ 
+ static gboolean wf_ws_is_audio_app_id ( const gchar *app_id )

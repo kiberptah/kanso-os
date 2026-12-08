@@ -59,6 +59,8 @@ const PROTECTED_PROCESS_NAMES: &[&str] = &[
     "wayfire",
     "kanso-launcher",
     "kanso-launcher-daemon",
+    "kanso-notifications",
+    "kanso-notifications-daemon",
     "sfwbar",
     "swaync",
     "greetd",

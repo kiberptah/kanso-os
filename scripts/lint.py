@@ -839,6 +839,10 @@ def check_typography(res: LintResult, _strict: bool) -> None:
             REPO_ROOT / "apps/kanso-volume/crates/kanso-volume-ui/src/style.rs",
             "FALLBACK_TYPOGRAPHY",
         ),
+        (
+            REPO_ROOT / "apps/kanso-notifications/crates/kanso-notifications-ui/src/style.rs",
+            "FALLBACK_TYPOGRAPHY",
+        ),
     )
     for src_path, const_name in fallback_sources:
         rel = src_path.relative_to(REPO_ROOT).as_posix()

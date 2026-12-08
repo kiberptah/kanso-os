@@ -21,6 +21,7 @@ class AcrylicContextMenuTests(unittest.TestCase):
         self.assertIn('!(app_id is "kanso-launcher-backdrop")', blur_line)
         self.assertIn('!(app_id is "kanso-switcher-backdrop")', blur_line)
         self.assertIn('!(app_id is "kanso-volume-backdrop")', blur_line)
+        self.assertIn('!(app_id is "kanso-notifications-backdrop")', blur_line)
         self.assertIn('!(app_id is "selection")', blur_line)
 
     def test_wayfire_acrylic_patch_clips_xdg_popups(self) -> None:
@@ -63,7 +64,9 @@ class AcrylicContextMenuTests(unittest.TestCase):
         gtk3 = (REPO_ROOT / "configs/skel/.config/gtk-3.0/gtk.css").read_text(encoding="utf-8")
         gtk4 = (REPO_ROOT / "configs/skel/.config/gtk-4.0/gtk.css").read_text(encoding="utf-8")
         sfwbar = (REPO_ROOT / "configs/skel/.config/sfwbar/sfwbar.config").read_text(encoding="utf-8")
-        swaync = (REPO_ROOT / "configs/skel/.config/swaync/style.css").read_text(encoding="utf-8")
+        notifications = (
+            REPO_ROOT / "apps/kanso-notifications/crates/kanso-notifications-ui/src/style.rs"
+        ).read_text(encoding="utf-8")
         switcher = (
             REPO_ROOT / "apps/kanso-switcher/crates/kanso-switcher-ui/src/style.rs"
         ).read_text(encoding="utf-8")
@@ -71,7 +74,7 @@ class AcrylicContextMenuTests(unittest.TestCase):
             REPO_ROOT / "apps/kanso-volume/crates/kanso-volume-ui/src/style.rs"
         ).read_text(encoding="utf-8")
 
-        for css in (gtk3, gtk4, sfwbar, swaync, switcher, volume):
+        for css in (gtk3, gtk4, sfwbar, notifications, switcher, volume):
             self.assertIn("border: 1px solid @kanso_outline;", css)
             self.assertIn("box-shadow: inset 0 2px 0 @kanso_top_bevel;", css)
 
@@ -86,8 +89,8 @@ class AcrylicContextMenuTests(unittest.TestCase):
         self.assertIn("border: 1px solid @kanso_outline;", cal_block)
         self.assertIn("box-shadow: inset 0 2px 0 @kanso_top_bevel;", cal_block)
 
-        # SwayNC control center and notifications both have Acrylic outline + top bevel
-        self.assertGreaterEqual(swaync.count("box-shadow: inset 0 2px 0 @kanso_top_bevel;"), 2)
+        # Native notification center and floating toast cards both have Acrylic outline + top bevel
+        self.assertGreaterEqual(notifications.count("box-shadow: inset 0 2px 0 @kanso_top_bevel;"), 2)
 
         # Both horizontal and vertical switcher frames have Acrylic outline + top bevel
         self.assertGreaterEqual(switcher.count("box-shadow: inset 0 2px 0 @kanso_top_bevel;"), 2)

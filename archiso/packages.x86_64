@@ -32,6 +32,7 @@ kanso-desktop-config
 kanso-appimage
 kanso-flatpak
 kanso-launcher
+kanso-notifications
 kanso-prompter
 kanso-settings
 kanso-share-picker
@@ -59,7 +60,6 @@ greetd-regreet
 
 # === Desktop Shell ===
 sfwbar
-swaync
 awww
 hyprlock
 swayidle

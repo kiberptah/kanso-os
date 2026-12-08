@@ -957,7 +957,10 @@ pub fn apply_font_config(
     // Reload or restart shell daemons so they inherit updated FREETYPE_PROPERTIES immediately.
     if ft_env_changed {
         if dry_run {
-            actions.push("[DRY-RUN] restart kanso-launcher, kanso-switcher, swaync".to_string());
+            actions.push(
+                "[DRY-RUN] restart kanso-launcher, kanso-switcher, kanso-notifications, kanso-volume"
+                    .to_string(),
+            );
         } else if paths.is_live_home() {
             if restart_shell_daemon_if_running(
                 r"^(/usr/bin/)?kanso-launcher-daemon($| )",
@@ -974,18 +977,26 @@ pub fn apply_font_config(
                 actions.push("[RESTARTED] kanso-switcher-daemon".to_string());
             }
             if restart_shell_daemon_if_running(
-                r"^(/usr/bin/)?swaync($| )",
-                &["pkill", "-x", "swaync"],
-                &["/usr/bin/swaync"],
+                r"^(/usr/bin/)?kanso-notifications-daemon($| )",
+                &["kanso-notifications", "quit"],
+                &["/usr/bin/kanso-notifications", "daemon"],
             ) {
-                actions.push("[RESTARTED] swaync".to_string());
+                actions.push("[RESTARTED] kanso-notifications-daemon".to_string());
+            }
+            if restart_shell_daemon_if_running(
+                r"^(/usr/bin/)?kanso-volume-daemon($| )",
+                &["kanso-volume", "quit"],
+                &["/usr/bin/kanso-volume", "daemon"],
+            ) {
+                actions.push("[RESTARTED] kanso-volume-daemon".to_string());
             }
         }
     } else {
         let reload_cmds: &[(&str, &[&str])] = &[
-            ("swaync-client", &["--reload-css"]),
+            ("kanso-notifications", &["reload"]),
             ("kanso-launcher", &["reload"]),
             ("kanso-switcher", &["reload"]),
+            ("kanso-volume", &["reload"]),
         ];
         for (bin, args) in reload_cmds {
             if dry_run {

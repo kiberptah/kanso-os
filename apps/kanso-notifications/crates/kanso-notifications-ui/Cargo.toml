@@ -1,0 +1,18 @@
+[package]
+name = "kanso-notifications-ui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Kanso OS Native Acrylic Notification Daemon & Center (GTK3 / gtk-layer-shell / GDBus / Rust)"
+
+[[bin]]
+name = "kanso-notifications-daemon"
+path = "src/main.rs"
+
+[dependencies]
+clap = { version = "4", features = ["derive"] }
+gtk = "0.18"
+kanso-notifications-core = { path = "../kanso-notifications-core" }
+libc = "0.2"
+serde_json = "1"

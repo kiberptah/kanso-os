@@ -469,7 +469,9 @@ pub fn parse_sfwbar_config(raw: &str, fallback_font: &str) -> TaskbarConfig {
         || body.contains("Exec(\"kanso-settings --page sound\")")
         || body.contains("Exec(\"pavucontrol\")");
     cfg.show_keyboard_layout = body.contains("widget \"language.widget\"");
-    cfg.show_notifications_button = body.contains("Exec(\"swaync-client -t\")");
+    cfg.show_notifications_button = body.contains("class = \"notifications_btn\"")
+        || body.contains("Exec(\"kanso-notifications")
+        || body.contains("Exec(\"swaync-client -t\")");
     cfg.show_clock = body.contains("widget \"clock.widget\"");
     cfg.show_show_desktop = body.contains("widget \"showdesktop.widget\"");
     cfg.monitor_mode = if body
@@ -1065,7 +1067,8 @@ pub fn render_sfwbar_config(cfg: &TaskbarConfig) -> String {
         out.push_str("    class = \"notifications_btn\"\n");
         out.push_str("    value = \"preferences-system-notifications-symbolic\"\n");
         out.push_str("    tooltip = \"Notifications (Super+N)\"\n");
-        out.push_str("    action[LeftClick] = Exec(\"swaync-client -t\")\n");
+        out.push_str("    action[LeftClick] = Exec(\"kanso-notifications toggle\")\n");
+        out.push_str("    action[MiddleClick] = Exec(\"kanso-notifications dnd toggle\")\n");
         out.push_str("  }\n");
     }
 
