@@ -42,6 +42,8 @@ class AcrylicContextMenuTests(unittest.TestCase):
             "shared_blur_fb",
             "on_render_pass_end",
             "sfwbar-preview",
+            "GL_CALL(glEnable(GL_BLEND));",
+            "GL_CALL(glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA));",
         ):
             self.assertIn(symbol, patch)
 

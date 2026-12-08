@@ -373,7 +373,7 @@ diff -ruN a/plugins/blur/blur-base.cpp b/plugins/blur/blur-base.cpp
  static wf::pointf_t get_center(wf::geometry_t g)
  {
      return {g.x + g.width / 2.0, g.y + g.height / 2.0};
-@@ -283,9 +464,52 @@
+@@ -283,12 +464,60 @@
      blend_program.uniform1f("alpha_threshold", alpha_threshold_opt);
      blend_program.uniform1f("alpha_exponent", alpha_exponent_opt);
  
@@ -426,6 +426,14 @@ diff -ruN a/plugins/blur/blur-base.cpp b/plugins/blur/blur-base.cpp
  
      /* Render it to target_fb */
      wf::gles::bind_render_buffer(target_fb);
++    // Explicitly restore premultiplied blending before drawing: callers that reuse a
++    // shared pre-panel blur texture skip prepare_blur() (so blur_fb0()'s glEnable(GL_BLEND)
++    // never runs), and get_texture() / get_updated_contents() may leave GL_BLEND disabled.
++    GL_CALL(glEnable(GL_BLEND));
++    GL_CALL(glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA));
+ 
+     wf::gles::for_each_scissor_rect(target_fb, damage, [&]
+     {
 diff -ruN a/plugins/blur/blur.cpp b/plugins/blur/blur.cpp
 --- a/plugins/blur/blur.cpp	2026-07-27 11:26:17.000000000 +0300
 +++ b/plugins/blur/blur.cpp	2026-12-08 02:09:30.339420823 +0300
