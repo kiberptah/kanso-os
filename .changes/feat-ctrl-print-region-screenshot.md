@@ -1,0 +1,1 @@
+- Rebound region screenshot & annotate (`binding_screenshot_region`) in `wayfire.ini` from `Super + Shift + S` to `Ctrl + Print` (`<ctrl> KEY_SYSRQ | <ctrl> KEY_PRINT`).

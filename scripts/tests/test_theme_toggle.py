@@ -92,6 +92,10 @@ class TestKansoThemeToggle(unittest.TestCase):
             self.assertNotIn("fast-switcher", parser["core"]["plugins"].split())
             self.assertFalse(parser.has_section("fast-switcher"))
             self.assertEqual(parser["command"]["binding_screenshot_full"], "KEY_SYSRQ | KEY_PRINT")
+            self.assertEqual(
+                parser["command"]["binding_screenshot_region"],
+                "<ctrl> KEY_SYSRQ | <ctrl> KEY_PRINT",
+            )
             self.assertNotIn("release_binding_launcher", parser["command"])
             self.assertEqual(parser["command"]["command_files"], "thunar")
 

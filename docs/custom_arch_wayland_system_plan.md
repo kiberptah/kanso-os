@@ -320,7 +320,7 @@ Both **Dark** (default) and **Light** modes are first-class, maintained together
 | `Super + Down` | Unmaximize / Minimize Window | `wm-actions` (`minimize`) |
 | `Super + Left` / `Super + Right` | Snap Window Left / Right Half | `grid` (`slot_l` / `slot_r`) |
 | `Super + Tab` | Workspace & Window Overview | `expo` / `scale` |
-| `Super + Shift + S` | Region Screenshot & Annotate | `[command]` → `grim -g "$(slurp)" - \| satty --filename -` |
+| `Ctrl + Print` | Region Screenshot & Annotate | `[command]` → `grim -g "$(slurp)" - \| satty --filename -` |
 | `Print` | Full-Screen Screenshot to Clipboard | `[command]` → `grim - \| wl-copy` |
 | `Ctrl + Shift + Esc` | Open System Monitor | `[command]` → `foot -e btop` |
 | `XF86AudioRaiseVolume` / `Lower` / `Mute` | Volume Up / Down / Mute | `[command]` → `wpctl set-volume` / `set-mute` |
