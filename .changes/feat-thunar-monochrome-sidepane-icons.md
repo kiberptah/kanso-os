@@ -1,0 +1,1 @@
+- **feat(desktop):** Enable `misc-symbolic-icons-in-sidepane` by default in Thunar (`/etc/skel/.config/xfce4/xfconf/xfce-perchannel-xml/thunar.xml`) so all Places and side-pane icons (including Computer and Trash) render consistently as monochrome symbolic icons (`kanso-desktop-config` `0.1.0-154`).

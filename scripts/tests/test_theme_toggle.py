@@ -361,6 +361,7 @@ class TestKansoThemeToggle(unittest.TestCase):
             "last-statusbar-visible": ("bool", "true"),
             "last-menubar-visible": ("bool", "false"),
             "misc-symbolic-icons-in-toolbar": ("bool", "true"),
+            "misc-symbolic-icons-in-sidepane": ("bool", "true"),
             "misc-highlighting-enabled": ("bool", "true"),
             "misc-expandable-folders": ("bool", "true"),
             "misc-single-click": ("bool", "false"),
@@ -402,6 +403,10 @@ class TestKansoThemeToggle(unittest.TestCase):
         thunar_xml = SKEL_DIR / ".config" / "xfce4" / "xfconf" / "xfce-perchannel-xml" / "thunar.xml"
         self.assertIn(
             'name="misc-symbolic-icons-in-toolbar" type="bool" value="true"',
+            thunar_xml.read_text(encoding="utf-8"),
+        )
+        self.assertIn(
+            'name="misc-symbolic-icons-in-sidepane" type="bool" value="true"',
             thunar_xml.read_text(encoding="utf-8"),
         )
 
