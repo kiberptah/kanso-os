@@ -1,0 +1,1 @@
+- **kanso-settings (`0.1.0-122`):** Removed the diagonal glare (`glint`) highlight effect when opening Time & Date settings from the taskbar clock widget (`--page taskbar-clock`) or from the **Time & Date Settings** button on the Taskbar settings page.

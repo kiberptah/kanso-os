@@ -430,7 +430,7 @@ pub fn build_taskbar_page(paths: KansoPaths) -> BuiltPage {
     );
     let show_clock = add_switch_row(&mod_card, "Clock & Calendar", "", initial.show_clock);
 
-    // Shortcut directly under the time widget toggle to open the dedicated Time & Date page with glare.
+    // Shortcut directly under the time widget toggle to open the dedicated Time & Date page.
     let time_link_row = GtkBox::new(Orientation::Horizontal, 8);
     time_link_row.set_hexpand(true);
     time_link_row.set_margin_bottom(2);
@@ -453,7 +453,7 @@ pub fn build_taskbar_page(paths: KansoPaths) -> BuiltPage {
     open_time_box.pack_start(&open_time_arrow, false, false, 0);
     open_time_btn.add(&open_time_box);
     open_time_btn.connect_clicked(|_| {
-        crate::window::navigate_to_page("time#system");
+        crate::window::navigate_to_page("time");
     });
 
     time_link_row.pack_start(&open_time_btn, false, false, 0);

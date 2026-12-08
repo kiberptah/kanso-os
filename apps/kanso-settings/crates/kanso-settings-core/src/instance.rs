@@ -166,8 +166,8 @@ pub fn normalize_page_arg(page: Option<String>) -> Option<String> {
 /// Splits a `--page` target into `(canonical_page_id, optional_anchor_id)`.
 ///
 /// Supports explicit fragment syntax (`"time#clock"`, `"taskbar#modules"`) as well as
-/// legacy/friendly aliases (`"taskbar-clock"`, `"timezone"` -> `("time", Some("system"))`,
-/// `"clock"` -> `("time", Some("clock"))`).
+/// legacy/friendly aliases (`"taskbar-clock"` -> `("time", None)`,
+/// `"timezone"` -> `("time", Some("system"))`, `"clock"` -> `("time", Some("clock"))`).
 pub fn parse_page_target(raw: &str) -> (String, Option<String>) {
     let trimmed = raw.trim().to_ascii_lowercase();
     if let Some((page_part, anchor_part)) = trimmed.split_once('#') {
@@ -192,8 +192,8 @@ pub fn parse_page_target(raw: &str) -> (String, Option<String>) {
     }
 
     match trimmed.as_str() {
-        "time" | "date-time" | "time-date" => ("time".to_string(), None),
-        "taskbar-clock" | "timezone" | "ntp" => ("time".to_string(), Some("system".to_string())),
+        "time" | "date-time" | "time-date" | "taskbar-clock" => ("time".to_string(), None),
+        "timezone" | "ntp" => ("time".to_string(), Some("system".to_string())),
         "clock" => ("time".to_string(), Some("clock".to_string())),
         "languages" | "locale" | "region" | "language-region" => ("language".to_string(), None),
         "keyboard-layouts" | "input-sources" | "layout-shortcut" => {
@@ -701,7 +701,7 @@ mod tests {
         assert_eq!(parse_page_target("time-date"), ("time".to_string(), None));
         assert_eq!(
             parse_page_target("taskbar-clock"),
-            ("time".to_string(), Some("system".to_string()))
+            ("time".to_string(), None)
         );
         assert_eq!(
             parse_page_target("timezone"),
