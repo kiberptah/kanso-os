@@ -330,6 +330,15 @@ scrolledwindow > viewport {
     color: alpha(@kanso_fg, 0.80);
 }
 
+.thunar .kanso-pane-tab.dragging,
+.thunar .kanso-pane-tab.active.dragging {
+    background-color: @kanso_bg_elevated;
+    border-color: @kanso_border_hi;
+    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.28);
+    color: @kanso_fg;
+    font-weight: 500;
+}
+
 .thunar .kanso-pane-tab button.kanso-pane-tab-close {
     min-width: 20px;
     min-height: 20px;

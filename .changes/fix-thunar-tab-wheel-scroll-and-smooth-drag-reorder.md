@@ -1,0 +1,1 @@
+Fix Thunar per-pane tab bar mouse-wheel/touchpad scrolling snap-back and add smooth spring-animated drag-to-reorder with edge auto-scroll (`packages/thunar/smooth-pane-tabs.patch`, `configs/skel/.config/gtk-3.0/gtk.css`).

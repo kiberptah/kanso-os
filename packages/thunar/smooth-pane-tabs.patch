@@ -1,5 +1,5 @@
---- orig/thunar/thunar-window.c
-+++ mod/thunar/thunar-window.c
+--- a/thunar/thunar-window.c
++++ b/thunar/thunar-window.c
 @@ -202,6 +202,13 @@
                                      gint          position,
                                      GtkWidget    *view);
@@ -81,36 +81,57 @@
    /* do not forward double-click events to the parent widget "paned_notebooks"
     * to avoid resetting the split view separator when the clicks occurred on a tab */
    if (event->button == 1 && event->type == GDK_2BUTTON_PRESS)
-@@ -3052,10 +3060,981 @@
+@@ -3052,10 +3060,1526 @@
  
  
  
++typedef struct _KansoTabAnim
++{
++  gdouble cur_x;
++  gdouble vel_x;
++} KansoTabAnim;
++
 +typedef struct _KansoPaneTabBar
 +{
-+  ThunarWindow *window;
-+  GtkWidget    *notebook;
-+  GtkWidget    *pane_box;
-+  GtkWidget    *bar_box;
-+  GtkWidget    *prev_btn;
-+  GtkWidget    *next_btn;
-+  GtkWidget    *scroll;
-+  GtkWidget    *event_box;
-+  GtkWidget    *strip;
++  ThunarWindow  *window;
++  GtkWidget     *notebook;
++  GtkWidget     *pane_box;
++  GtkWidget     *bar_box;
++  GtkWidget     *prev_btn;
++  GtkWidget     *next_btn;
++  GtkWidget     *scroll;
++  GtkWidget     *event_box;
++  GtkWidget     *strip;
++  GtkAdjustment *hadj;
++  gulong         hadj_changed_id;
 +
-+  guint         anim_tick_id;
-+  gint64        anim_start_us;
-+  gint64        anim_duration_us;
-+  gdouble       anim_from;
-+  gdouble       anim_to;
-+  gboolean      anim_active;
++  guint          anim_tick_id;
++  gint64         anim_start_us;
++  gint64         anim_duration_us;
++  gdouble        anim_from;
++  gdouble        anim_to;
++  gboolean       anim_active;
 +
-+  guint         scroll_idle_id;
-+  gboolean      pending_animate;
-+  gboolean      destroyed;
++  guint          scroll_idle_id;
++  gboolean       pending_ensure_active;
++  gboolean       pending_animate;
++  gboolean       updating_arrows;
++  gboolean       destroyed;
++  GtkWidget     *last_active_page;
 +
-+  GtkWidget    *drag_page;
-+  gdouble       drag_start_x;
-+  gboolean      drag_moved;
++  /* Smooth spring-animated drag-to-reorder state */
++  GHashTable    *anim_offsets; /* GtkWidget *tab_eb -> KansoTabAnim * */
++  GtkWidget     *drag_page;
++  GtkWidget     *drag_eb;
++  GtkWidget     *top_eb;
++  gdouble        drag_start_vp_x;
++  gdouble        drag_vp_x;
++  gdouble        drag_grab_offset;
++  gdouble        drag_visual_x;
++  gboolean       drag_active;
++  gboolean       reordering_internally;
++  guint          drag_tick_id;
++  gint64         drag_last_us;
 +} KansoPaneTabBar;
 +
 +static void
@@ -120,7 +141,12 @@
 +                                          gboolean         animate);
 +static void
 +kanso_pane_tab_bar_queue_layout (KansoPaneTabBar *bar,
++                                 gboolean         ensure_active,
 +                                 gboolean         animate);
++static void
++kanso_pane_tab_bar_stop_drag_tick (KansoPaneTabBar *bar);
++static void
++kanso_pane_tab_bar_cancel_drag (KansoPaneTabBar *bar);
 +
 +
 +
@@ -138,16 +164,59 @@
 +
 +
 +static void
++kanso_pane_tab_bar_stop_drag_tick (KansoPaneTabBar *bar)
++{
++  if (bar->drag_tick_id != 0 && bar->strip != NULL)
++    {
++      gtk_widget_remove_tick_callback (bar->strip, bar->drag_tick_id);
++      bar->drag_tick_id = 0;
++    }
++  bar->drag_last_us = 0;
++}
++
++
++
++static void
++kanso_pane_tab_bar_cancel_drag (KansoPaneTabBar *bar)
++{
++  if (bar->drag_eb != NULL)
++    {
++      GtkWidget *inner = g_object_get_data (G_OBJECT (bar->drag_eb), "kanso-tab-inner");
++      if (inner != NULL)
++        gtk_style_context_remove_class (gtk_widget_get_style_context (inner), "dragging");
++    }
++
++  bar->drag_page = NULL;
++  bar->drag_eb = NULL;
++  bar->drag_active = FALSE;
++  bar->reordering_internally = FALSE;
++
++  if (bar->strip != NULL && !bar->destroyed)
++    gtk_widget_queue_draw (bar->strip);
++}
++
++
++
++static void
 +kanso_pane_tab_bar_on_destroy (GtkWidget       *widget,
 +                               KansoPaneTabBar *bar)
 +{
 +  bar->destroyed = TRUE;
 +  kanso_pane_tab_bar_stop_anim (bar);
++  kanso_pane_tab_bar_stop_drag_tick (bar);
 +  if (bar->scroll_idle_id != 0)
 +    {
 +      g_source_remove (bar->scroll_idle_id);
 +      bar->scroll_idle_id = 0;
 +    }
++  if (bar->hadj != NULL && bar->hadj_changed_id != 0)
++    {
++      g_signal_handler_disconnect (bar->hadj, bar->hadj_changed_id);
++      bar->hadj_changed_id = 0;
++    }
++  bar->hadj = NULL;
++  if (bar->anim_offsets != NULL)
++    g_hash_table_remove_all (bar->anim_offsets);
 +  bar->bar_box = NULL;
 +  bar->prev_btn = NULL;
 +  bar->next_btn = NULL;
@@ -155,6 +224,10 @@
 +  bar->event_box = NULL;
 +  bar->strip = NULL;
 +  bar->drag_page = NULL;
++  bar->drag_eb = NULL;
++  bar->top_eb = NULL;
++  bar->last_active_page = NULL;
++  bar->drag_active = FALSE;
 +}
 +
 +
@@ -169,12 +242,34 @@
 +
 +  bar->destroyed = TRUE;
 +  kanso_pane_tab_bar_stop_anim (bar);
++  kanso_pane_tab_bar_stop_drag_tick (bar);
 +  if (bar->scroll_idle_id != 0)
 +    {
 +      g_source_remove (bar->scroll_idle_id);
 +      bar->scroll_idle_id = 0;
 +    }
++  if (bar->hadj != NULL && bar->hadj_changed_id != 0)
++    {
++      g_signal_handler_disconnect (bar->hadj, bar->hadj_changed_id);
++      bar->hadj_changed_id = 0;
++    }
++  bar->hadj = NULL;
++  g_clear_pointer (&bar->anim_offsets, g_hash_table_destroy);
 +  g_free (bar);
++}
++
++
++
++static gint
++kanso_pane_tab_bar_child_strip_x (KansoPaneTabBar *bar,
++                                  GtkWidget       *child)
++{
++  GtkAllocation strip_alloc;
++  GtkAllocation child_alloc;
++
++  gtk_widget_get_allocation (bar->strip, &strip_alloc);
++  gtk_widget_get_allocation (child, &child_alloc);
++  return child_alloc.x - strip_alloc.x;
 +}
 +
 +
@@ -233,9 +328,10 @@
 +
 +
 +static void
-+kanso_pane_tab_bar_scroll_to (KansoPaneTabBar *bar,
-+                              gdouble          target,
-+                              gboolean         animate)
++kanso_pane_tab_bar_scroll_to_duration (KansoPaneTabBar *bar,
++                                       gdouble          target,
++                                       gboolean         animate,
++                                       gint64           duration_us)
 +{
 +  GtkAdjustment *hadj;
 +  gdouble        upper;
@@ -267,11 +363,21 @@
 +  bar->anim_from = cur_val;
 +  bar->anim_to = target;
 +  bar->anim_start_us = 0;
-+  bar->anim_duration_us = 150000; /* 150ms swift gradual glide */
++  bar->anim_duration_us = duration_us;
 +  bar->anim_active = TRUE;
 +
 +  if (bar->anim_tick_id == 0)
 +    bar->anim_tick_id = gtk_widget_add_tick_callback (bar->scroll, kanso_pane_tab_bar_anim_tick, bar, NULL);
++}
++
++
++
++static void
++kanso_pane_tab_bar_scroll_to (KansoPaneTabBar *bar,
++                              gdouble          target,
++                              gboolean         animate)
++{
++  kanso_pane_tab_bar_scroll_to_duration (bar, target, animate, 150000);
 +}
 +
 +
@@ -288,12 +394,14 @@
 +  gdouble        val = 0.0;
 +  gdouble        max_scroll = 0.0;
 +
-+  if (bar->destroyed || bar->bar_box == NULL || bar->strip == NULL || bar->scroll == NULL)
++  if (bar->destroyed || bar->updating_arrows || bar->bar_box == NULL || bar->strip == NULL || bar->scroll == NULL)
 +    return;
 +
 +  bar_w = gtk_widget_get_allocated_width (bar->bar_box);
 +  if (bar_w <= 2)
 +    return;
++
++  bar->updating_arrows = TRUE;
 +
 +  gtk_widget_get_preferred_width (bar->strip, NULL, &strip_nat_w);
 +  /* Use bar_box allocated width (invariant to arrow visibility) to prevent hysteresis oscillation */
@@ -307,13 +415,20 @@
 +  hadj = gtk_scrolled_window_get_hadjustment (GTK_SCROLLED_WINDOW (bar->scroll));
 +  if (hadj != NULL)
 +    {
-+      val = bar->anim_active ? bar->anim_to : gtk_adjustment_get_value (hadj);
++      gdouble cur_val = gtk_adjustment_get_value (hadj);
 +      max_scroll = MAX (0.0, gtk_adjustment_get_upper (hadj) - gtk_adjustment_get_page_size (hadj));
-+      if (!overflow && val > 0.5)
++      val = bar->anim_active ? CLAMP (bar->anim_to, 0.0, max_scroll) : cur_val;
++
++      if (!overflow && cur_val > 0.5)
 +        {
 +          kanso_pane_tab_bar_stop_anim (bar);
 +          gtk_adjustment_set_value (hadj, 0.0);
 +          val = 0.0;
++        }
++      else if (overflow && !bar->anim_active && cur_val > max_scroll + 0.5)
++        {
++          gtk_adjustment_set_value (hadj, max_scroll);
++          val = max_scroll;
 +        }
 +    }
 +
@@ -324,6 +439,18 @@
 +      gtk_widget_set_sensitive (bar->prev_btn, cur_page > 0 || val > 0.5);
 +      gtk_widget_set_sensitive (bar->next_btn, (cur_page >= 0 && cur_page + 1 < n_pages) || val < max_scroll - 0.5);
 +    }
++
++  bar->updating_arrows = FALSE;
++}
++
++
++
++static void
++kanso_pane_tab_bar_hadj_changed (GtkAdjustment   *hadj,
++                                 KansoPaneTabBar *bar)
++{
++  if (!bar->destroyed)
++    kanso_pane_tab_bar_update_arrows (bar);
 +}
 +
 +
@@ -371,7 +498,7 @@
 +  gdouble        max_scroll;
 +  gdouble        target;
 +
-+  if (bar->destroyed || bar->scroll == NULL || bar->strip == NULL || bar->notebook == NULL)
++  if (bar->destroyed || bar->drag_active || bar->scroll == NULL || bar->strip == NULL || bar->notebook == NULL)
 +    return;
 +
 +  kanso_pane_tab_bar_update_arrows (bar);
@@ -422,13 +549,20 @@
 +kanso_pane_tab_bar_layout_idle (gpointer user_data)
 +{
 +  KansoPaneTabBar *bar = user_data;
++  gboolean         ensure_active = bar->pending_ensure_active;
 +  gboolean         animate = bar->pending_animate;
 +
 +  bar->scroll_idle_id = 0;
++  bar->pending_ensure_active = FALSE;
 +  bar->pending_animate = FALSE;
 +
 +  if (!bar->destroyed)
-+    kanso_pane_tab_bar_ensure_active_visible (bar, animate);
++    {
++      if (ensure_active && !bar->drag_active)
++        kanso_pane_tab_bar_ensure_active_visible (bar, animate);
++      else
++        kanso_pane_tab_bar_update_arrows (bar);
++    }
 +
 +  return G_SOURCE_REMOVE;
 +}
@@ -437,11 +571,14 @@
 +
 +static void
 +kanso_pane_tab_bar_queue_layout (KansoPaneTabBar *bar,
++                                 gboolean         ensure_active,
 +                                 gboolean         animate)
 +{
 +  if (bar->destroyed)
 +    return;
 +
++  if (ensure_active)
++    bar->pending_ensure_active = TRUE;
 +  if (animate)
 +    bar->pending_animate = TRUE;
 +
@@ -519,9 +656,10 @@
 +{
 +  GtkAdjustment *hadj;
 +  gdouble        delta = 0.0;
-+  gdouble        step = 140.0;
++  gdouble        step = 130.0;
 +  gdouble        base_val;
 +  gdouble        upper, page_size;
++  gint64         duration_us = 140000;
 +
 +  if (bar->destroyed || bar->scroll == NULL)
 +    return FALSE;
@@ -535,6 +673,10 @@
 +  if (upper <= page_size + 0.5)
 +    return FALSE;
 +
++  /* Do not let user wheel scroll fight an active drag reorder */
++  if (bar->drag_active)
++    return TRUE;
++
 +  if (event->direction == GDK_SCROLL_UP || event->direction == GDK_SCROLL_LEFT)
 +    delta = -step;
 +  else if (event->direction == GDK_SCROLL_DOWN || event->direction == GDK_SCROLL_RIGHT)
@@ -543,14 +685,32 @@
 +    {
 +      gdouble dx = 0.0, dy = 0.0;
 +      if (gdk_event_get_scroll_deltas ((GdkEvent *) event, &dx, &dy))
-+        delta = (ABS (dx) > ABS (dy) ? dx : dy) * 72.0;
++        {
++          gdouble    raw = (ABS (dx) > ABS (dy)) ? dx : dy;
++          GdkDevice *dev = gdk_event_get_source_device ((GdkEvent *) event);
++          if (dev != NULL && gdk_device_get_source (dev) == GDK_SOURCE_TOUCHPAD)
++            {
++              delta = raw * 72.0;
++              duration_us = 80000;
++            }
++          else
++            {
++              delta = raw * 110.0;
++              duration_us = 140000;
++            }
++        }
++      /* Consume zero-delta smooth axis-stop events so GtkScrolledWindow does not touch hadj */
++      if (delta == 0.0)
++        return TRUE;
 +    }
 +
 +  if (delta == 0.0)
 +    return FALSE;
 +
++  /* Cancel any pending ensure-active so a prior tab switch cannot snap scroll back */
++  bar->pending_ensure_active = FALSE;
 +  base_val = bar->anim_active ? bar->anim_to : gtk_adjustment_get_value (hadj);
-+  kanso_pane_tab_bar_scroll_to (bar, base_val + delta, TRUE);
++  kanso_pane_tab_bar_scroll_to_duration (bar, base_val + delta, TRUE, duration_us);
 +  return TRUE;
 +}
 +
@@ -561,7 +721,8 @@
 +                                  GtkAllocation   *alloc,
 +                                  KansoPaneTabBar *bar)
 +{
-+  kanso_pane_tab_bar_queue_layout (bar, FALSE);
++  /* Only update overflow arrows and clamp bounds; never snap back to active tab */
++  kanso_pane_tab_bar_queue_layout (bar, FALSE, FALSE);
 +}
 +
 +
@@ -607,16 +768,9 @@
 +  if (page_num < 0)
 +    return FALSE;
 +
++  /* Button 1 activation and drag-to-reorder are handled in capture phase on bar->scroll */
 +  if (event->button == 1)
-+    {
-+      if (event->type == GDK_BUTTON_PRESS)
-+        {
-+          kanso_pane_tab_bar_focus_pane (bar);
-+          gtk_notebook_set_current_page (GTK_NOTEBOOK (bar->notebook), page_num);
-+          kanso_pane_tab_bar_ensure_active_visible (bar, TRUE);
-+        }
-+      return TRUE;
-+    }
++    return (event->type == GDK_2BUTTON_PRESS);
 +
 +  if (event->button == 2 && event->type == GDK_BUTTON_PRESS)
 +    {
@@ -641,19 +795,309 @@
 +
 +
 +static void
++kanso_pane_tab_bar_update_drag_position (KansoPaneTabBar *bar)
++{
++  GtkWidget *drag_eb;
++  GList     *children;
++  GList     *lp;
++  gint       sx = 0, sy = 0;
++  gint       strip_w;
++  gint       drag_w;
++  gint       cur_idx;
++  gint       target_idx;
++  gint       n_pages;
++  gdouble    pointer_strip_x;
++  gdouble    acc_x = 0.0;
++
++  if (bar->destroyed || !bar->drag_active || bar->drag_page == NULL || bar->strip == NULL || bar->scroll == NULL)
++    return;
++
++  drag_eb = bar->drag_eb != NULL ? bar->drag_eb : kanso_pane_tab_bar_widget_for_page (bar, bar->drag_page);
++  cur_idx = gtk_notebook_page_num (GTK_NOTEBOOK (bar->notebook), bar->drag_page);
++  n_pages = gtk_notebook_get_n_pages (GTK_NOTEBOOK (bar->notebook));
++  if (drag_eb == NULL || cur_idx < 0 || n_pages < 2)
++    return;
++
++  bar->drag_eb = drag_eb;
++  if (!gtk_widget_translate_coordinates (bar->strip, bar->scroll, 0, 0, &sx, &sy))
++    return;
++
++  strip_w = gtk_widget_get_allocated_width (bar->strip);
++  drag_w = gtk_widget_get_allocated_width (drag_eb);
++  pointer_strip_x = bar->drag_vp_x - (gdouble) sx;
++  bar->drag_visual_x = CLAMP (pointer_strip_x - bar->drag_grab_offset,
++                              0.0,
++                              MAX (0.0, (gdouble) (strip_w - drag_w)));
++
++  /* Oscillation-free monotonic slot computation from ordered non-dragged sibling widths */
++  target_idx = 0;
++  children = gtk_container_get_children (GTK_CONTAINER (bar->strip));
++  for (lp = children; lp != NULL; lp = lp->next)
++    {
++      GtkWidget *child = GTK_WIDGET (lp->data);
++      gdouble    cw;
++
++      if (child == drag_eb)
++        continue;
++
++      cw = (gdouble) gtk_widget_get_allocated_width (child);
++      if (bar->drag_visual_x > acc_x + (cw + 4.0) * 0.5)
++        target_idx++;
++      acc_x += cw + 4.0;
++    }
++
++  target_idx = CLAMP (target_idx, 0, n_pages - 1);
++  if (target_idx != cur_idx)
++    {
++      /* Snapshot current visual positions of all siblings before GTK reallocates */
++      for (lp = children; lp != NULL; lp = lp->next)
++        {
++          GtkWidget *child = GTK_WIDGET (lp->data);
++          if (child == drag_eb)
++            continue;
++          if (g_hash_table_lookup (bar->anim_offsets, child) == NULL)
++            {
++              KansoTabAnim *item = g_new0 (KansoTabAnim, 1);
++              item->cur_x = (gdouble) kanso_pane_tab_bar_child_strip_x (bar, child);
++              item->vel_x = 0.0;
++              g_hash_table_insert (bar->anim_offsets, child, item);
++            }
++        }
++
++      bar->reordering_internally = TRUE;
++      gtk_notebook_reorder_child (GTK_NOTEBOOK (bar->notebook), bar->drag_page, target_idx);
++      gtk_box_reorder_child (GTK_BOX (bar->strip), drag_eb, target_idx);
++      bar->reordering_internally = FALSE;
++    }
++
++  g_list_free (children);
++  gtk_widget_queue_draw (bar->strip);
++}
++
++
++
++static gboolean
++kanso_pane_tab_bar_drag_tick (GtkWidget     *widget,
++                              GdkFrameClock *frame_clock,
++                              gpointer       user_data)
++{
++  KansoPaneTabBar *bar = user_data;
++  gint64           now_us;
++  gdouble          dt;
++  gboolean         any_moving = FALSE;
++  GHashTableIter   iter;
++  gpointer         key;
++  gpointer         val;
++
++  if (bar->destroyed || bar->strip == NULL)
++    {
++      bar->drag_tick_id = 0;
++      return G_SOURCE_REMOVE;
++    }
++
++  now_us = gdk_frame_clock_get_frame_time (frame_clock);
++  if (bar->drag_last_us == 0)
++    dt = 1.0 / 60.0;
++  else
++    dt = CLAMP ((gdouble) (now_us - bar->drag_last_us) / 1000000.0, 0.001, 0.033);
++  bar->drag_last_us = now_us;
++
++  /* Smooth edge auto-scroll when dragging across overflowing tabs */
++  if (bar->drag_active && bar->drag_eb != NULL && bar->scroll != NULL)
++    {
++      GtkAdjustment *hadj = gtk_scrolled_window_get_hadjustment (GTK_SCROLLED_WINDOW (bar->scroll));
++      if (hadj != NULL)
++        {
++          gdouble       cur_scroll = gtk_adjustment_get_value (hadj);
++          gdouble       max_scroll = MAX (0.0, gtk_adjustment_get_upper (hadj) - gtk_adjustment_get_page_size (hadj));
++          gint          vp_w = gtk_widget_get_allocated_width (bar->scroll);
++          const gdouble edge_zone = 40.0;
++          gdouble       scroll_delta = 0.0;
++
++          if (max_scroll > 0.5 && vp_w > 80)
++            {
++              if (bar->drag_vp_x < edge_zone && cur_scroll > 0.5)
++                {
++                  gdouble factor = CLAMP ((edge_zone - bar->drag_vp_x) / edge_zone, 0.0, 1.5);
++                  scroll_delta = -factor * 380.0 * dt;
++                }
++              else if (bar->drag_vp_x > (gdouble) vp_w - edge_zone && cur_scroll < max_scroll - 0.5)
++                {
++                  gdouble factor = CLAMP ((bar->drag_vp_x - ((gdouble) vp_w - edge_zone)) / edge_zone, 0.0, 1.5);
++                  scroll_delta = factor * 380.0 * dt;
++                }
++            }
++
++          if (scroll_delta != 0.0)
++            {
++              gdouble next_scroll = CLAMP (cur_scroll + scroll_delta, 0.0, max_scroll);
++              if (ABS (next_scroll - cur_scroll) > 0.01)
++                {
++                  gtk_adjustment_set_value (hadj, next_scroll);
++                  kanso_pane_tab_bar_update_drag_position (bar);
++                }
++            }
++        }
++    }
++
++  /* Critically-damped spring integration for sliding sibling tabs and settling dropped tab */
++  if (bar->anim_offsets != NULL)
++    {
++      g_hash_table_iter_init (&iter, bar->anim_offsets);
++      while (g_hash_table_iter_next (&iter, &key, &val))
++        {
++          GtkWidget    *child = GTK_WIDGET (key);
++          KansoTabAnim *item = val;
++          gdouble       target_x;
++          gdouble       disp;
++          gdouble       acc;
++
++          if (bar->drag_active && child == bar->drag_eb)
++            {
++              g_hash_table_iter_remove (&iter);
++              continue;
++            }
++
++          target_x = (gdouble) kanso_pane_tab_bar_child_strip_x (bar, child);
++          disp = target_x - item->cur_x;
++          acc = 420.0 * disp - 40.0 * item->vel_x;
++          item->vel_x += acc * dt;
++          item->cur_x += item->vel_x * dt;
++
++          if (ABS (target_x - item->cur_x) < 0.35 && ABS (item->vel_x) < 1.5)
++            g_hash_table_iter_remove (&iter);
++          else
++            any_moving = TRUE;
++        }
++    }
++
++  gtk_widget_queue_draw (bar->strip);
++
++  if (!bar->drag_active && !any_moving)
++    {
++      bar->top_eb = NULL;
++      bar->drag_tick_id = 0;
++      bar->drag_last_us = 0;
++      return G_SOURCE_REMOVE;
++    }
++
++  return G_SOURCE_CONTINUE;
++}
++
++
++
++static void
++kanso_pane_tab_bar_ensure_drag_tick (KansoPaneTabBar *bar)
++{
++  if (bar->drag_tick_id == 0 && bar->strip != NULL && gtk_widget_get_mapped (bar->strip))
++    {
++      bar->drag_last_us = 0;
++      bar->drag_tick_id = gtk_widget_add_tick_callback (bar->strip, kanso_pane_tab_bar_drag_tick, bar, NULL);
++    }
++}
++
++
++
++static void
++kanso_pane_tab_bar_draw_tab (KansoPaneTabBar *bar,
++                             GtkWidget       *child,
++                             cairo_t         *cr)
++{
++  gdouble dx = 0.0;
++
++  if (!gtk_widget_get_visible (child))
++    return;
++
++  if (bar->drag_active && child == bar->drag_eb)
++    {
++      dx = bar->drag_visual_x - (gdouble) kanso_pane_tab_bar_child_strip_x (bar, child);
++    }
++  else if (bar->anim_offsets != NULL)
++    {
++      KansoTabAnim *item = g_hash_table_lookup (bar->anim_offsets, child);
++      if (item != NULL)
++        dx = item->cur_x - (gdouble) kanso_pane_tab_bar_child_strip_x (bar, child);
++    }
++
++  if (ABS (dx) > 0.01)
++    {
++      cairo_save (cr);
++      cairo_translate (cr, dx, 0.0);
++      gtk_container_propagate_draw (GTK_CONTAINER (bar->strip), child, cr);
++      cairo_restore (cr);
++    }
++  else
++    {
++      gtk_container_propagate_draw (GTK_CONTAINER (bar->strip), child, cr);
++    }
++}
++
++
++
++static gboolean
++kanso_pane_tab_bar_strip_draw (GtkWidget       *strip,
++                               cairo_t         *cr,
++                               KansoPaneTabBar *bar)
++{
++  GtkStyleContext *ctx;
++  GList           *children;
++  GList           *lp;
++  gboolean         draw_top = FALSE;
++
++  if (bar->destroyed)
++    return FALSE;
++
++  if (!bar->drag_active
++      && (bar->anim_offsets == NULL || g_hash_table_size (bar->anim_offsets) == 0))
++    return FALSE;
++
++  ctx = gtk_widget_get_style_context (strip);
++  gtk_render_background (ctx, cr, 0, 0,
++                         gtk_widget_get_allocated_width (strip),
++                         gtk_widget_get_allocated_height (strip));
++  gtk_render_frame (ctx, cr, 0, 0,
++                    gtk_widget_get_allocated_width (strip),
++                    gtk_widget_get_allocated_height (strip));
++
++  children = gtk_container_get_children (GTK_CONTAINER (strip));
++  for (lp = children; lp != NULL; lp = lp->next)
++    {
++      GtkWidget *child = GTK_WIDGET (lp->data);
++      if (child == bar->top_eb)
++        {
++          draw_top = TRUE;
++          continue;
++        }
++      kanso_pane_tab_bar_draw_tab (bar, child, cr);
++    }
++
++  if (draw_top && bar->top_eb != NULL)
++    kanso_pane_tab_bar_draw_tab (bar, bar->top_eb, cr);
++
++  g_list_free (children);
++  return TRUE;
++}
++
++
++
++static void
 +kanso_pane_tab_bar_drag_begin (GtkGestureDrag  *gesture,
 +                               gdouble          start_x,
 +                               gdouble          start_y,
 +                               KansoPaneTabBar *bar)
 +{
-+  GList *children;
-+  GList *lp;
++  GList     *children;
++  GList     *lp;
++  GtkWidget *hit_child = NULL;
++  gboolean   hit_close = FALSE;
 +
 +  bar->drag_page = NULL;
-+  bar->drag_moved = FALSE;
-+  bar->drag_start_x = start_x;
++  bar->drag_eb = NULL;
++  bar->drag_active = FALSE;
++  bar->drag_start_vp_x = start_x;
++  bar->drag_vp_x = start_x;
 +
-+  if (bar->destroyed || bar->strip == NULL || gtk_notebook_get_n_pages (GTK_NOTEBOOK (bar->notebook)) < 2)
++  if (bar->destroyed || bar->strip == NULL || bar->scroll == NULL || bar->notebook == NULL)
 +    return;
 +
 +  children = gtk_container_get_children (GTK_CONTAINER (bar->strip));
@@ -664,7 +1108,7 @@
 +      gint       cw = gtk_widget_get_allocated_width (child);
 +      gint       ch = gtk_widget_get_allocated_height (child);
 +
-+      if (!gtk_widget_translate_coordinates (child, bar->event_box, 0, 0, &cx, &cy))
++      if (!gtk_widget_translate_coordinates (child, bar->scroll, 0, 0, &cx, &cy))
 +        continue;
 +
 +      if (start_x >= cx && start_x < cx + cw && start_y >= cy && start_y < cy + ch)
@@ -675,15 +1119,50 @@
 +              gint bx = 0, by = 0;
 +              gint bw = gtk_widget_get_allocated_width (close_btn);
 +              gint bh = gtk_widget_get_allocated_height (close_btn);
-+              if (gtk_widget_translate_coordinates (close_btn, bar->event_box, 0, 0, &bx, &by)
++              if (gtk_widget_translate_coordinates (close_btn, bar->scroll, 0, 0, &bx, &by)
 +                  && start_x >= bx && start_x < bx + bw && start_y >= by && start_y < by + bh)
-+                break;
++                {
++                  hit_close = TRUE;
++                  break;
++                }
 +            }
-+          bar->drag_page = g_object_get_data (G_OBJECT (child), "kanso-page");
++          hit_child = child;
 +          break;
 +        }
 +    }
 +  g_list_free (children);
++
++  if (hit_close || hit_child == NULL)
++    {
++      gtk_gesture_set_state (GTK_GESTURE (gesture), GTK_EVENT_SEQUENCE_DENIED);
++      return;
++    }
++
++  {
++    GtkWidget *page = g_object_get_data (G_OBJECT (hit_child), "kanso-page");
++    gint       page_num = (page != NULL) ? gtk_notebook_page_num (GTK_NOTEBOOK (bar->notebook), page) : -1;
++    gint       sx = 0, sy = 0;
++
++    if (page_num >= 0)
++      {
++        kanso_pane_tab_bar_focus_pane (bar);
++        gtk_notebook_set_current_page (GTK_NOTEBOOK (bar->notebook), page_num);
++        kanso_pane_tab_bar_ensure_active_visible (bar, TRUE);
++      }
++
++    if (page != NULL
++        && gtk_notebook_get_n_pages (GTK_NOTEBOOK (bar->notebook)) >= 2
++        && gtk_widget_translate_coordinates (bar->strip, bar->scroll, 0, 0, &sx, &sy))
++      {
++        KansoTabAnim *existing = bar->anim_offsets != NULL ? g_hash_table_lookup (bar->anim_offsets, hit_child) : NULL;
++        gdouble       child_vis_x = existing != NULL ? existing->cur_x : (gdouble) kanso_pane_tab_bar_child_strip_x (bar, hit_child);
++
++        bar->drag_page = page;
++        bar->drag_eb = hit_child;
++        bar->drag_grab_offset = (start_x - (gdouble) sx) - child_vis_x;
++        bar->drag_visual_x = child_vis_x;
++      }
++  }
 +}
 +
 +
@@ -694,58 +1173,74 @@
 +                                gdouble          offset_y,
 +                                KansoPaneTabBar *bar)
 +{
-+  GtkWidget *drag_eb;
-+  GList     *children;
-+  GList     *lp;
-+  gdouble    cur_x;
-+  gint       cur_idx;
-+  gint       target_idx;
-+  gint       n_pages;
-+
-+  if (bar->destroyed || bar->drag_page == NULL || bar->strip == NULL)
++  if (bar->destroyed || bar->drag_page == NULL || bar->drag_eb == NULL || bar->strip == NULL)
 +    return;
 +
-+  if (!bar->drag_moved)
++  bar->drag_vp_x = bar->drag_start_vp_x + offset_x;
++
++  if (!bar->drag_active)
 +    {
-+      if (ABS (offset_x) < 8.0)
++      GtkWidget *inner;
++
++      if (ABS (offset_x) < 6.0)
 +        return;
-+      bar->drag_moved = TRUE;
++
++      bar->drag_active = TRUE;
++      bar->top_eb = bar->drag_eb;
++      kanso_pane_tab_bar_stop_anim (bar);
++      if (bar->anim_offsets != NULL)
++        g_hash_table_remove (bar->anim_offsets, bar->drag_eb);
++
 +      gtk_gesture_set_state (GTK_GESTURE (gesture), GTK_EVENT_SEQUENCE_CLAIMED);
++
++      inner = g_object_get_data (G_OBJECT (bar->drag_eb), "kanso-tab-inner");
++      if (inner != NULL)
++        gtk_style_context_add_class (gtk_widget_get_style_context (inner), "dragging");
++
++      kanso_pane_tab_bar_ensure_drag_tick (bar);
 +    }
 +
-+  drag_eb = kanso_pane_tab_bar_widget_for_page (bar, bar->drag_page);
-+  cur_idx = gtk_notebook_page_num (GTK_NOTEBOOK (bar->notebook), bar->drag_page);
-+  n_pages = gtk_notebook_get_n_pages (GTK_NOTEBOOK (bar->notebook));
-+  if (drag_eb == NULL || cur_idx < 0 || n_pages < 2)
-+    return;
++  kanso_pane_tab_bar_update_drag_position (bar);
++}
 +
-+  cur_x = bar->drag_start_x + offset_x;
-+  target_idx = 0;
 +
-+  children = gtk_container_get_children (GTK_CONTAINER (bar->strip));
-+  for (lp = children; lp != NULL; lp = lp->next)
++
++static void
++kanso_pane_tab_bar_finish_drag (KansoPaneTabBar *bar)
++{
++  GtkWidget *dropped_eb = bar->drag_eb;
++  gboolean   was_active = bar->drag_active;
++
++  if (dropped_eb != NULL)
 +    {
-+      GtkWidget *child = GTK_WIDGET (lp->data);
-+      gint       cx = 0, cy = 0;
-+      gint       cw;
++      GtkWidget *inner = g_object_get_data (G_OBJECT (dropped_eb), "kanso-tab-inner");
++      if (inner != NULL)
++        gtk_style_context_remove_class (gtk_widget_get_style_context (inner), "dragging");
++    }
 +
-+      if (child == drag_eb)
-+        continue;
++  bar->drag_active = FALSE;
++  bar->drag_page = NULL;
++  bar->drag_eb = NULL;
 +
-+      cw = gtk_widget_get_allocated_width (child);
-+      if (gtk_widget_translate_coordinates (child, bar->event_box, 0, 0, &cx, &cy))
++  if (was_active && dropped_eb != NULL && !bar->destroyed && bar->strip != NULL)
++    {
++      if (gtk_widget_get_mapped (bar->strip))
 +        {
-+          if (cur_x > cx + cw * 0.5)
-+            target_idx++;
++          KansoTabAnim *item = g_new0 (KansoTabAnim, 1);
++          item->cur_x = bar->drag_visual_x;
++          item->vel_x = 0.0;
++          g_hash_table_replace (bar->anim_offsets, dropped_eb, item);
++          bar->top_eb = dropped_eb;
++          kanso_pane_tab_bar_ensure_drag_tick (bar);
 +        }
-+    }
-+  g_list_free (children);
-+
-+  target_idx = CLAMP (target_idx, 0, n_pages - 1);
-+  if (target_idx != cur_idx)
-+    {
-+      gtk_notebook_reorder_child (GTK_NOTEBOOK (bar->notebook), bar->drag_page, target_idx);
-+      gtk_box_reorder_child (GTK_BOX (bar->strip), drag_eb, target_idx);
++      else
++        {
++          if (bar->anim_offsets != NULL)
++            g_hash_table_remove_all (bar->anim_offsets);
++          bar->top_eb = NULL;
++        }
++      kanso_pane_tab_bar_update_arrows (bar);
++      gtk_widget_queue_draw (bar->strip);
 +    }
 +}
 +
@@ -757,8 +1252,17 @@
 +                             gdouble          offset_y,
 +                             KansoPaneTabBar *bar)
 +{
-+  bar->drag_page = NULL;
-+  bar->drag_moved = FALSE;
++  kanso_pane_tab_bar_finish_drag (bar);
++}
++
++
++
++static void
++kanso_pane_tab_bar_drag_cancel (GtkGesture       *gesture,
++                                GdkEventSequence *sequence,
++                                KansoPaneTabBar  *bar)
++{
++  kanso_pane_tab_bar_finish_drag (bar);
 +}
 +
 +
@@ -777,7 +1281,11 @@
 +  tab_eb = gtk_event_box_new ();
 +  gtk_event_box_set_visible_window (GTK_EVENT_BOX (tab_eb), FALSE);
 +  gtk_event_box_set_above_child (GTK_EVENT_BOX (tab_eb), FALSE);
-+  gtk_widget_add_events (tab_eb, GDK_BUTTON_PRESS_MASK | GDK_ENTER_NOTIFY_MASK | GDK_LEAVE_NOTIFY_MASK);
++  gtk_widget_add_events (tab_eb,
++                         GDK_BUTTON_PRESS_MASK | GDK_BUTTON_RELEASE_MASK
++                         | GDK_POINTER_MOTION_MASK | GDK_ENTER_NOTIFY_MASK
++                         | GDK_LEAVE_NOTIFY_MASK | GDK_SCROLL_MASK
++                         | GDK_SMOOTH_SCROLL_MASK);
 +  gtk_widget_set_valign (tab_eb, GTK_ALIGN_FILL);
 +
 +  inner_box = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 4);
@@ -816,6 +1324,7 @@
 +  gtk_widget_set_focus_on_click (button, FALSE);
 +  gtk_button_set_relief (GTK_BUTTON (button), GTK_RELIEF_NONE);
 +  gtk_widget_set_tooltip_text (button, _("Close tab"));
++  gtk_widget_add_events (button, GDK_SCROLL_MASK | GDK_SMOOTH_SCROLL_MASK);
 +  gtk_style_context_add_class (gtk_widget_get_style_context (button), "flat");
 +  gtk_style_context_add_class (gtk_widget_get_style_context (button), "kanso-pane-tab-close");
 +  g_signal_connect_swapped (G_OBJECT (button), "clicked", G_CALLBACK (gtk_widget_destroy), view);
@@ -849,6 +1358,7 @@
 +  GtkWidget       *active_page;
 +  GList           *children;
 +  GList           *lp;
++  gboolean         active_changed;
 +
 +  if (notebook == NULL)
 +    return;
@@ -880,8 +1390,11 @@
 +    }
 +  g_list_free (children);
 +
++  active_changed = (active_page != bar->last_active_page);
++  bar->last_active_page = active_page;
++
 +  kanso_pane_tab_bar_update_arrows (bar);
-+  kanso_pane_tab_bar_queue_layout (bar, animate_scroll);
++  kanso_pane_tab_bar_queue_layout (bar, active_changed && !bar->drag_active, animate_scroll);
 +}
 +
 +
@@ -916,11 +1429,14 @@
 +      GtkWidget *page = g_object_get_data (G_OBJECT (tab_eb), "kanso-page");
 +      if (page == NULL || gtk_notebook_page_num (GTK_NOTEBOOK (notebook), page) < 0)
 +        {
-+          if (bar->drag_page == page)
-+            {
-+              bar->drag_page = NULL;
-+              bar->drag_moved = FALSE;
-+            }
++          if (bar->anim_offsets != NULL)
++            g_hash_table_remove (bar->anim_offsets, tab_eb);
++          if (bar->top_eb == tab_eb)
++            bar->top_eb = NULL;
++          if (bar->drag_eb == tab_eb || bar->drag_page == page)
++            kanso_pane_tab_bar_cancel_drag (bar);
++          if (bar->last_active_page == page)
++            bar->last_active_page = NULL;
 +          gtk_widget_destroy (tab_eb);
 +        }
 +    }
@@ -951,6 +1467,11 @@
 +                                      guint        page_num,
 +                                      gpointer     user_data)
 +{
++  KansoPaneTabBar *bar = g_object_get_data (G_OBJECT (notebook), "kanso-pane-tab-bar");
++
++  if (bar != NULL && bar->reordering_internally)
++    return;
++
 +  kanso_pane_tab_bar_sync (GTK_WIDGET (notebook), FALSE);
 +}
 +
@@ -968,6 +1489,7 @@
 +  bar = g_new0 (KansoPaneTabBar, 1);
 +  bar->window = window;
 +  bar->notebook = notebook;
++  bar->anim_offsets = g_hash_table_new_full (g_direct_hash, g_direct_equal, NULL, g_free);
 +
 +  bar->pane_box = gtk_box_new (GTK_ORIENTATION_VERTICAL, 0);
 +  gtk_widget_set_hexpand (bar->pane_box, TRUE);
@@ -977,6 +1499,8 @@
 +  gtk_widget_set_hexpand (bar->bar_box, TRUE);
 +  gtk_widget_set_vexpand (bar->bar_box, FALSE);
 +  gtk_style_context_add_class (gtk_widget_get_style_context (bar->bar_box), "kanso-pane-tab-bar");
++  gtk_widget_add_events (bar->bar_box, GDK_SCROLL_MASK | GDK_SMOOTH_SCROLL_MASK);
++  g_signal_connect (G_OBJECT (bar->bar_box), "scroll-event", G_CALLBACK (kanso_pane_tab_bar_scroll_event), bar);
 +  g_signal_connect (G_OBJECT (bar->bar_box), "size-allocate", G_CALLBACK (kanso_pane_tab_bar_size_allocate), bar);
 +  g_signal_connect (G_OBJECT (bar->bar_box), "destroy", G_CALLBACK (kanso_pane_tab_bar_on_destroy), bar);
 +
@@ -985,6 +1509,7 @@
 +  gtk_widget_set_can_focus (bar->prev_btn, FALSE);
 +  gtk_widget_set_focus_on_click (bar->prev_btn, FALSE);
 +  gtk_widget_set_valign (bar->prev_btn, GTK_ALIGN_CENTER);
++  gtk_widget_add_events (bar->prev_btn, GDK_SCROLL_MASK | GDK_SMOOTH_SCROLL_MASK);
 +  gtk_style_context_add_class (gtk_widget_get_style_context (bar->prev_btn), "kanso-pane-tab-arrow");
 +  gtk_style_context_add_class (gtk_widget_get_style_context (bar->prev_btn), "kanso-pane-tab-arrow-prev");
 +  prev_icon = gtk_image_new_from_icon_name ("pan-start-symbolic", GTK_ICON_SIZE_MENU);
@@ -992,6 +1517,7 @@
 +  gtk_container_add (GTK_CONTAINER (bar->prev_btn), prev_icon);
 +  gtk_widget_show (prev_icon);
 +  g_signal_connect (G_OBJECT (bar->prev_btn), "clicked", G_CALLBACK (kanso_pane_tab_bar_prev_clicked), bar);
++  g_signal_connect (G_OBJECT (bar->prev_btn), "scroll-event", G_CALLBACK (kanso_pane_tab_bar_scroll_event), bar);
 +  gtk_box_pack_start (GTK_BOX (bar->bar_box), bar->prev_btn, FALSE, FALSE, 0);
 +
 +  bar->scroll = gtk_scrolled_window_new (NULL, NULL);
@@ -1000,30 +1526,47 @@
 +  gtk_scrolled_window_set_propagate_natural_height (GTK_SCROLLED_WINDOW (bar->scroll), TRUE);
 +  gtk_scrolled_window_set_min_content_width (GTK_SCROLLED_WINDOW (bar->scroll), 60);
 +  gtk_scrolled_window_set_overlay_scrolling (GTK_SCROLLED_WINDOW (bar->scroll), TRUE);
++  gtk_scrolled_window_set_kinetic_scrolling (GTK_SCROLLED_WINDOW (bar->scroll), FALSE);
++  gtk_scrolled_window_set_capture_button_press (GTK_SCROLLED_WINDOW (bar->scroll), FALSE);
 +  gtk_widget_set_hexpand (bar->scroll, TRUE);
 +  gtk_style_context_add_class (gtk_widget_get_style_context (bar->scroll), "kanso-pane-tab-scroll");
-+  gtk_widget_add_events (bar->scroll, GDK_SCROLL_MASK | GDK_SMOOTH_SCROLL_MASK);
++  gtk_widget_add_events (bar->scroll,
++                         GDK_BUTTON_PRESS_MASK | GDK_BUTTON_RELEASE_MASK
++                         | GDK_POINTER_MOTION_MASK | GDK_SCROLL_MASK
++                         | GDK_SMOOTH_SCROLL_MASK);
 +  g_signal_connect (G_OBJECT (bar->scroll), "scroll-event", G_CALLBACK (kanso_pane_tab_bar_scroll_event), bar);
 +  g_signal_connect (G_OBJECT (bar->scroll), "size-allocate", G_CALLBACK (kanso_pane_tab_bar_size_allocate), bar);
++
++  bar->hadj = gtk_scrolled_window_get_hadjustment (GTK_SCROLLED_WINDOW (bar->scroll));
++  if (bar->hadj != NULL)
++    bar->hadj_changed_id = g_signal_connect (G_OBJECT (bar->hadj), "value-changed",
++                                             G_CALLBACK (kanso_pane_tab_bar_hadj_changed), bar);
 +
 +  bar->event_box = gtk_event_box_new ();
 +  gtk_event_box_set_visible_window (GTK_EVENT_BOX (bar->event_box), FALSE);
 +  gtk_event_box_set_above_child (GTK_EVENT_BOX (bar->event_box), FALSE);
++  gtk_widget_add_events (bar->event_box,
++                         GDK_BUTTON_PRESS_MASK | GDK_BUTTON_RELEASE_MASK
++                         | GDK_POINTER_MOTION_MASK | GDK_SCROLL_MASK
++                         | GDK_SMOOTH_SCROLL_MASK);
 +  gtk_widget_set_valign (bar->event_box, GTK_ALIGN_FILL);
 +
 +  bar->strip = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 4);
 +  gtk_widget_set_valign (bar->strip, GTK_ALIGN_FILL);
 +  gtk_style_context_add_class (gtk_widget_get_style_context (bar->strip), "kanso-pane-tab-strip");
++  g_signal_connect (G_OBJECT (bar->strip), "draw", G_CALLBACK (kanso_pane_tab_bar_strip_draw), bar);
 +  gtk_container_add (GTK_CONTAINER (bar->event_box), bar->strip);
 +  gtk_container_add (GTK_CONTAINER (bar->scroll), bar->event_box);
 +  gtk_widget_show_all (bar->scroll);
 +
-+  reorder_gesture = gtk_gesture_drag_new (bar->event_box);
++  reorder_gesture = gtk_gesture_drag_new (bar->scroll);
 +  gtk_gesture_single_set_button (GTK_GESTURE_SINGLE (reorder_gesture), 1);
++  gtk_event_controller_set_propagation_phase (GTK_EVENT_CONTROLLER (reorder_gesture), GTK_PHASE_CAPTURE);
 +  g_signal_connect (G_OBJECT (reorder_gesture), "drag-begin", G_CALLBACK (kanso_pane_tab_bar_drag_begin), bar);
 +  g_signal_connect (G_OBJECT (reorder_gesture), "drag-update", G_CALLBACK (kanso_pane_tab_bar_drag_update), bar);
 +  g_signal_connect (G_OBJECT (reorder_gesture), "drag-end", G_CALLBACK (kanso_pane_tab_bar_drag_end), bar);
-+  g_object_set_data_full (G_OBJECT (bar->event_box), "kanso-reorder-gesture", reorder_gesture, g_object_unref);
++  g_signal_connect (G_OBJECT (reorder_gesture), "cancel", G_CALLBACK (kanso_pane_tab_bar_drag_cancel), bar);
++  g_object_set_data_full (G_OBJECT (bar->scroll), "kanso-reorder-gesture", reorder_gesture, g_object_unref);
 +
 +  gtk_box_pack_start (GTK_BOX (bar->bar_box), bar->scroll, TRUE, TRUE, 0);
 +
@@ -1032,6 +1575,7 @@
 +  gtk_widget_set_can_focus (bar->next_btn, FALSE);
 +  gtk_widget_set_focus_on_click (bar->next_btn, FALSE);
 +  gtk_widget_set_valign (bar->next_btn, GTK_ALIGN_CENTER);
++  gtk_widget_add_events (bar->next_btn, GDK_SCROLL_MASK | GDK_SMOOTH_SCROLL_MASK);
 +  gtk_style_context_add_class (gtk_widget_get_style_context (bar->next_btn), "kanso-pane-tab-arrow");
 +  gtk_style_context_add_class (gtk_widget_get_style_context (bar->next_btn), "kanso-pane-tab-arrow-next");
 +  next_icon = gtk_image_new_from_icon_name ("pan-end-symbolic", GTK_ICON_SIZE_MENU);
@@ -1039,6 +1583,7 @@
 +  gtk_container_add (GTK_CONTAINER (bar->next_btn), next_icon);
 +  gtk_widget_show (next_icon);
 +  g_signal_connect (G_OBJECT (bar->next_btn), "clicked", G_CALLBACK (kanso_pane_tab_bar_next_clicked), bar);
++  g_signal_connect (G_OBJECT (bar->next_btn), "scroll-event", G_CALLBACK (kanso_pane_tab_bar_scroll_event), bar);
 +  gtk_box_pack_end (GTK_BOX (bar->bar_box), bar->next_btn, FALSE, FALSE, 0);
 +
 +  gtk_box_pack_start (GTK_BOX (bar->pane_box), bar->bar_box, FALSE, FALSE, 0);
@@ -1064,7 +1609,7 @@
    _thunar_return_val_if_fail (THUNAR_IS_WINDOW (window), NULL);
    _thunar_return_val_if_fail (!thunar_window_split_view_is_active (window), NULL);
  
-@@ -3069,19 +4048,22 @@
+@@ -3069,19 +4593,22 @@
    g_signal_connect (G_OBJECT (notebook), "popup-menu", G_CALLBACK (thunar_window_notebook_popup_menu), window);
    g_signal_connect (G_OBJECT (notebook), "create-window", G_CALLBACK (thunar_window_notebook_create_window), window);
  
@@ -1089,7 +1634,7 @@
        window->notebook_right = notebook;
      }
    return notebook;
-@@ -4058,7 +5040,10 @@
+@@ -4058,7 +5585,10 @@
              return TRUE;
          }
  
