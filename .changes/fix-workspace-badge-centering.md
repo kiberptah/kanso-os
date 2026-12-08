@@ -1,0 +1,1 @@
+- **fix(sfwbar):** Keep the taskbar workspace badge frame centered across all bar thicknesses, orientations, and two-digit workspace numbers by matching frame dimensions to allocation parity, removing integer floor rounding on `fx`/`fy`, and scaling frame/stroke/font bounds below 13 px so very thin bars never clip (`workspace-switcher.patch`, `sfwbar` `1.0_beta17-1.79`).

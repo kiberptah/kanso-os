@@ -1,0 +1,2159 @@
+--- orig/thunar/thunar-window.c	2026-12-08 18:19:44.533620072 +0300
++++ mod/thunar/thunar-window.c	2026-12-08 18:31:21.135306618 +0300
+@@ -42,6 +42,7 @@
+ #include "thunar/thunar-gobject-extensions.h"
+ #include "thunar/thunar-gtk-extensions.h"
+ #include "thunar/thunar-history.h"
++#include "thunar/thunar-icon-factory.h"
+ #include "thunar/thunar-icon-view.h"
+ #include "thunar/thunar-job-operation-history.h"
+ #include "thunar/thunar-location-buttons.h"
+@@ -63,6 +64,7 @@
+ #include <gdk/gdkkeysyms.h>
+ #include <glib.h>
+ #include <libxfce4util/libxfce4util.h>
++#include <sys/stat.h>
+ 
+ 
+ 
+@@ -529,6 +531,20 @@
+ image_preview_update (GtkWidget     *parent,
+                       GtkAllocation *allocation,
+                       GtkWidget     *image);
++static void
++kanso_standalone_preview_cancel_probe (ThunarWindow *window);
++static void
++kanso_standalone_preview_size_allocate (GtkWidget     *widget,
++                                        GtkAllocation *allocation,
++                                        ThunarWindow  *window);
++
++typedef enum
++{
++  KANSO_PREVIEW_VISUAL_EMPTY = 0,
++  KANSO_PREVIEW_VISUAL_PIXBUF,
++  KANSO_PREVIEW_VISUAL_ICON,
++  KANSO_PREVIEW_VISUAL_TEXT,
++} KansoPreviewVisualMode;
+ 
+ 
+ 
+@@ -576,11 +592,17 @@
+   GtkWidget *sidepane_preview_image;
+   GtkWidget *right_pane;
+   GtkWidget *right_pane_box;
+-  GtkWidget *right_pane_grid;
++  GtkWidget *right_pane_preview_stack;
+   GtkWidget *right_pane_preview_image;
++  GtkWidget *right_pane_text_frame;
++  GtkWidget *right_pane_text_label;
++  GtkWidget *right_pane_empty_box;
++  GtkWidget *right_pane_empty_label;
++  GtkWidget *right_pane_header_box;
+   GtkWidget *right_pane_image_label;
+-  GtkWidget *right_pane_size_label;
+-  GtkWidget *right_pane_size_value;
++  GtkWidget *right_pane_type_label;
++  GtkWidget *right_pane_separator;
++  GtkWidget *right_pane_grid;
+   GtkWidget *view_box;
+   GtkWidget *trash_infobar;
+   GtkWidget *trash_infobar_restore_button;
+@@ -656,6 +678,16 @@
+   gboolean               has_image_preview_mode_override;
+   ThunarImagePreviewMode image_preview_mode_override;
+ 
++  /* Standalone right-pane rich preview state (does not affect embedded bottom-left preview) */
++  KansoPreviewVisualMode right_pane_visual_mode;
++  GdkPixbuf             *right_pane_fallback_pixbuf;
++  GCancellable          *right_pane_probe_cancellable;
++  guint                  right_pane_probe_timeout_id;
++  guint64                right_pane_probe_seq;
++  gchar                 *right_pane_probe_uri;
++  gint                   right_pane_last_max_w;
++  gint                   right_pane_last_max_h;
++
+   /* Reference to the global job operation history */
+   ThunarJobOperationHistory *job_operation_history;
+ };
+@@ -1134,46 +1166,122 @@
+ 
+   /* right sidepane */
+   window->right_pane = gtk_scrolled_window_new (NULL, NULL);
+-  gtk_scrolled_window_set_shadow_type (GTK_SCROLLED_WINDOW (window->right_pane), GTK_SHADOW_IN);
++  gtk_scrolled_window_set_shadow_type (GTK_SCROLLED_WINDOW (window->right_pane), GTK_SHADOW_NONE);
+   gtk_scrolled_window_set_policy (GTK_SCROLLED_WINDOW (window->right_pane), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
++  gtk_widget_set_size_request (window->right_pane, 276, -1);
+   gtk_paned_pack2 (GTK_PANED (window->paned_right), window->right_pane, TRUE, FALSE);
+   gtk_widget_show (window->right_pane);
+ 
+   gtk_style_context_add_class (gtk_widget_get_style_context (GTK_WIDGET (window->right_pane)), "preview-pane");
++  gtk_style_context_add_class (gtk_widget_get_style_context (GTK_WIDGET (window->right_pane)), "kanso-preview-pane");
+ 
+-  /* right sidepane - container */
+-  window->right_pane_box = gtk_box_new (GTK_ORIENTATION_VERTICAL, 10);
+-  gtk_widget_set_margin_bottom (window->right_pane_box, 10);
++  /* right sidepane - top-anchored container */
++  window->right_pane_box = gtk_box_new (GTK_ORIENTATION_VERTICAL, 0);
++  gtk_widget_set_hexpand (window->right_pane_box, TRUE);
++  gtk_widget_set_vexpand (window->right_pane_box, TRUE);
++  gtk_style_context_add_class (gtk_widget_get_style_context (window->right_pane_box), "kanso-preview-container");
+   gtk_container_add (GTK_CONTAINER (window->right_pane), window->right_pane_box);
+ 
+-  /* right sidepane - preview */
+-  window->right_pane_preview_image = gtk_image_new_from_file ("");
+-  gtk_widget_set_size_request (window->right_pane_preview_image, 276, -1); /* large thumbnail size + 20 */
+-  gtk_box_set_center_widget (GTK_BOX (window->right_pane_box), window->right_pane_preview_image);
++  /* right sidepane - preview visual stack (thumbnail/icon, text snippet card, or empty state) */
++  window->right_pane_preview_stack = gtk_stack_new ();
++  gtk_stack_set_transition_type (GTK_STACK (window->right_pane_preview_stack), GTK_STACK_TRANSITION_TYPE_NONE);
++  gtk_stack_set_hhomogeneous (GTK_STACK (window->right_pane_preview_stack), FALSE);
++  gtk_stack_set_vhomogeneous (GTK_STACK (window->right_pane_preview_stack), FALSE);
++  gtk_widget_set_halign (window->right_pane_preview_stack, GTK_ALIGN_FILL);
++  gtk_widget_set_valign (window->right_pane_preview_stack, GTK_ALIGN_START);
++  gtk_box_pack_start (GTK_BOX (window->right_pane_box), window->right_pane_preview_stack, FALSE, TRUE, 0);
++
++  window->right_pane_preview_image = gtk_image_new ();
++  gtk_widget_set_halign (window->right_pane_preview_image, GTK_ALIGN_CENTER);
++  gtk_widget_set_valign (window->right_pane_preview_image, GTK_ALIGN_CENTER);
++  gtk_style_context_add_class (gtk_widget_get_style_context (window->right_pane_preview_image), "kanso-preview-image");
++  gtk_stack_add_named (GTK_STACK (window->right_pane_preview_stack), window->right_pane_preview_image, "image");
++
++  window->right_pane_text_frame = gtk_box_new (GTK_ORIENTATION_VERTICAL, 0);
++  gtk_widget_set_hexpand (window->right_pane_text_frame, TRUE);
++  gtk_widget_set_halign (window->right_pane_text_frame, GTK_ALIGN_FILL);
++  gtk_style_context_add_class (gtk_widget_get_style_context (window->right_pane_text_frame), "kanso-preview-text-card");
++  window->right_pane_text_label = gtk_label_new ("");
++  gtk_label_set_xalign (GTK_LABEL (window->right_pane_text_label), 0.0);
++  gtk_label_set_yalign (GTK_LABEL (window->right_pane_text_label), 0.0);
++  gtk_label_set_line_wrap (GTK_LABEL (window->right_pane_text_label), TRUE);
++  gtk_label_set_line_wrap_mode (GTK_LABEL (window->right_pane_text_label), PANGO_WRAP_WORD_CHAR);
++  gtk_label_set_lines (GTK_LABEL (window->right_pane_text_label), 14);
++  gtk_label_set_ellipsize (GTK_LABEL (window->right_pane_text_label), PANGO_ELLIPSIZE_END);
++  gtk_label_set_width_chars (GTK_LABEL (window->right_pane_text_label), 1);
++  gtk_label_set_selectable (GTK_LABEL (window->right_pane_text_label), TRUE);
++  gtk_widget_set_can_focus (window->right_pane_text_label, FALSE);
++  gtk_style_context_add_class (gtk_widget_get_style_context (window->right_pane_text_label), "kanso-preview-text-snippet");
++  gtk_style_context_add_class (gtk_widget_get_style_context (window->right_pane_text_label), "kanso-monospace");
++  gtk_style_context_add_class (gtk_widget_get_style_context (window->right_pane_text_label), "kanso-micro");
++  gtk_box_pack_start (GTK_BOX (window->right_pane_text_frame), window->right_pane_text_label, TRUE, TRUE, 0);
++  gtk_stack_add_named (GTK_STACK (window->right_pane_preview_stack), window->right_pane_text_frame, "text");
++
++  window->right_pane_empty_box = gtk_box_new (GTK_ORIENTATION_VERTICAL, 0);
++  gtk_widget_set_hexpand (window->right_pane_empty_box, TRUE);
++  gtk_widget_set_vexpand (window->right_pane_empty_box, TRUE);
++  gtk_widget_set_halign (window->right_pane_empty_box, GTK_ALIGN_CENTER);
++  gtk_widget_set_valign (window->right_pane_empty_box, GTK_ALIGN_CENTER);
++  window->right_pane_empty_label = gtk_label_new (_("Select a file to preview"));
++  gtk_label_set_justify (GTK_LABEL (window->right_pane_empty_label), GTK_JUSTIFY_CENTER);
++  gtk_label_set_line_wrap (GTK_LABEL (window->right_pane_empty_label), TRUE);
++  gtk_label_set_width_chars (GTK_LABEL (window->right_pane_empty_label), 1);
++  gtk_style_context_add_class (gtk_widget_get_style_context (window->right_pane_empty_label), "kanso-preview-empty");
++  gtk_style_context_add_class (gtk_widget_get_style_context (window->right_pane_empty_label), "kanso-caption");
++  gtk_box_pack_start (GTK_BOX (window->right_pane_empty_box), window->right_pane_empty_label, TRUE, TRUE, 0);
++  gtk_stack_add_named (GTK_STACK (window->right_pane_preview_stack), window->right_pane_empty_box, "empty");
++
++  /* right sidepane - header (bold wrapped filename + muted type subtitle) */
++  window->right_pane_header_box = gtk_box_new (GTK_ORIENTATION_VERTICAL, 2);
++  gtk_widget_set_halign (window->right_pane_header_box, GTK_ALIGN_FILL);
++  gtk_widget_set_hexpand (window->right_pane_header_box, TRUE);
++  gtk_style_context_add_class (gtk_widget_get_style_context (window->right_pane_header_box), "kanso-preview-header");
++  gtk_box_pack_start (GTK_BOX (window->right_pane_box), window->right_pane_header_box, FALSE, TRUE, 0);
+ 
+-  /* right sidepane - text */
++  window->right_pane_image_label = gtk_label_new ("");
++  gtk_label_set_xalign (GTK_LABEL (window->right_pane_image_label), 0.0);
++  gtk_label_set_line_wrap (GTK_LABEL (window->right_pane_image_label), TRUE);
++  gtk_label_set_line_wrap_mode (GTK_LABEL (window->right_pane_image_label), PANGO_WRAP_CHAR);
++  gtk_label_set_width_chars (GTK_LABEL (window->right_pane_image_label), 1);
++  gtk_label_set_selectable (GTK_LABEL (window->right_pane_image_label), TRUE);
++  gtk_widget_set_can_focus (window->right_pane_image_label, FALSE);
++  gtk_style_context_add_class (gtk_widget_get_style_context (window->right_pane_image_label), "kanso-preview-title");
++  gtk_style_context_add_class (gtk_widget_get_style_context (window->right_pane_image_label), "kanso-body-strong");
++  gtk_box_pack_start (GTK_BOX (window->right_pane_header_box), window->right_pane_image_label, FALSE, TRUE, 0);
++
++  window->right_pane_type_label = gtk_label_new ("");
++  gtk_label_set_xalign (GTK_LABEL (window->right_pane_type_label), 0.0);
++  gtk_label_set_line_wrap (GTK_LABEL (window->right_pane_type_label), TRUE);
++  gtk_label_set_line_wrap_mode (GTK_LABEL (window->right_pane_type_label), PANGO_WRAP_WORD_CHAR);
++  gtk_label_set_width_chars (GTK_LABEL (window->right_pane_type_label), 1);
++  gtk_style_context_add_class (gtk_widget_get_style_context (window->right_pane_type_label), "kanso-preview-subtitle");
++  gtk_style_context_add_class (gtk_widget_get_style_context (window->right_pane_type_label), "kanso-caption");
++  gtk_box_pack_start (GTK_BOX (window->right_pane_header_box), window->right_pane_type_label, FALSE, TRUE, 0);
++
++  /* right sidepane - subtle separator */
++  window->right_pane_separator = gtk_separator_new (GTK_ORIENTATION_HORIZONTAL);
++  gtk_style_context_add_class (gtk_widget_get_style_context (window->right_pane_separator), "kanso-preview-separator");
++  gtk_box_pack_start (GTK_BOX (window->right_pane_box), window->right_pane_separator, FALSE, TRUE, 0);
++
++  /* right sidepane - compact metadata grid */
+   window->right_pane_grid = gtk_grid_new ();
+-  gtk_widget_set_halign (window->right_pane_grid, GTK_ALIGN_CENTER);
+-  gtk_widget_set_vexpand (window->right_pane_grid, TRUE);
++  gtk_grid_set_row_spacing (GTK_GRID (window->right_pane_grid), 6);
++  gtk_grid_set_column_spacing (GTK_GRID (window->right_pane_grid), 12);
++  gtk_widget_set_halign (window->right_pane_grid, GTK_ALIGN_FILL);
++  gtk_widget_set_valign (window->right_pane_grid, GTK_ALIGN_START);
+   gtk_widget_set_hexpand (window->right_pane_grid, TRUE);
+-  gtk_box_pack_end (GTK_BOX (window->right_pane_box), window->right_pane_grid, FALSE, TRUE, 0);
+-
+-  window->right_pane_image_label = gtk_label_new ("");
+-  gtk_label_set_ellipsize (GTK_LABEL (window->right_pane_image_label), PANGO_ELLIPSIZE_END);
+-  gtk_widget_set_margin_start (window->right_pane_image_label, 10);
+-  gtk_widget_set_margin_end (window->right_pane_image_label, 10);
+-  gtk_grid_attach (GTK_GRID (window->right_pane_grid), window->right_pane_image_label, 0, 1, 2, 1);
+-
+-  window->right_pane_size_label = gtk_label_new (_("Size: "));
+-  gtk_label_set_xalign (GTK_LABEL (window->right_pane_size_label), 1.0);
+-  gtk_grid_attach (GTK_GRID (window->right_pane_grid), window->right_pane_size_label, 0, 2, 1, 1);
+-  window->right_pane_size_value = gtk_label_new ("");
+-  gtk_label_set_xalign (GTK_LABEL (window->right_pane_size_value), 0.0);
+-  gtk_grid_attach (GTK_GRID (window->right_pane_grid), window->right_pane_size_value, 1, 2, 1, 1);
++  gtk_style_context_add_class (gtk_widget_get_style_context (window->right_pane_grid), "kanso-preview-meta");
++  gtk_box_pack_start (GTK_BOX (window->right_pane_box), window->right_pane_grid, FALSE, TRUE, 0);
+ 
+   gtk_widget_show_all (window->right_pane_box);
++  gtk_stack_set_visible_child_name (GTK_STACK (window->right_pane_preview_stack), "empty");
++  gtk_widget_set_vexpand (window->right_pane_preview_stack, TRUE);
++  gtk_widget_set_valign (window->right_pane_preview_stack, GTK_ALIGN_CENTER);
++  gtk_widget_hide (window->right_pane_header_box);
++  gtk_widget_hide (window->right_pane_separator);
++  gtk_widget_hide (window->right_pane_grid);
+ 
+-  g_signal_connect (G_OBJECT (window->right_pane_box), "size-allocate", G_CALLBACK (image_preview_update), window->right_pane_preview_image);
++  g_signal_connect (G_OBJECT (window->right_pane), "size-allocate", G_CALLBACK (kanso_standalone_preview_size_allocate), window);
+ 
+   /* right sidepane - visibility */
+   if (last_image_preview_visible == FALSE || misc_image_preview_mode == THUNAR_IMAGE_PREVIEW_MODE_EMBEDDED)
+@@ -1185,6 +1293,14 @@
+ 
+   window->preview_image_pixbuf = NULL;
+   window->preview_image_file = NULL;
++  window->right_pane_visual_mode = KANSO_PREVIEW_VISUAL_EMPTY;
++  window->right_pane_fallback_pixbuf = NULL;
++  window->right_pane_probe_cancellable = NULL;
++  window->right_pane_probe_timeout_id = 0;
++  window->right_pane_probe_seq = 0;
++  window->right_pane_probe_uri = NULL;
++  window->right_pane_last_max_w = 0;
++  window->right_pane_last_max_h = 0;
+ 
+   /* split view: Create panes where the two notebooks */
+   window->paned_notebooks = gtk_paned_new (GTK_ORIENTATION_HORIZONTAL);
+@@ -1822,6 +1938,11 @@
+       window->accel_group = NULL;
+     }
+ 
++  /* cancel any pending standalone preview probe before child widgets are disposed */
++  kanso_standalone_preview_cancel_probe (window);
++  g_clear_object (&window->right_pane_fallback_pixbuf);
++  g_clear_pointer (&window->right_pane_probe_uri, g_free);
++
+   /* destroy the save geometry timer source */
+   if (G_UNLIKELY (window->save_geometry_timer_id != 0))
+     g_source_remove (window->save_geometry_timer_id);
+@@ -5265,6 +5386,11 @@
+       thunar_window_update_embedded_image_preview (window);
+       thunar_window_update_standalone_image_preview (window);
+     }
++  else
++    {
++      kanso_standalone_preview_cancel_probe (window);
++      g_clear_pointer (&window->right_pane_probe_uri, g_free);
++    }
+ 
+   /* required in case of shortcut activation, in order to signal that the accel key got handled */
+   return TRUE;
+@@ -7342,34 +7468,1866 @@
+ 
+ 
+ 
++typedef enum
++{
++  KANSO_PREVIEW_CAT_OTHER = 0,
++  KANSO_PREVIEW_CAT_FOLDER,
++  KANSO_PREVIEW_CAT_IMAGE,
++  KANSO_PREVIEW_CAT_VIDEO,
++  KANSO_PREVIEW_CAT_AUDIO,
++  KANSO_PREVIEW_CAT_PDF,
++  KANSO_PREVIEW_CAT_DOCUMENT,
++  KANSO_PREVIEW_CAT_ARCHIVE,
++  KANSO_PREVIEW_CAT_TEXT,
++} KansoPreviewCategory;
++
++typedef struct
++{
++  ThunarWindow        *window;
++  ThunarFile          *file;
++  gchar               *path;
++  gchar               *mime;
++  KansoPreviewCategory cat;
++  guint64              seq;
++  goffset              file_size;
++  gboolean             show_hidden;
++  gboolean             file_size_binary;
++  gboolean             need_fallback_pixbuf;
++} KansoPreviewProbeJob;
++
++typedef struct
++{
++  ThunarFile          *file;
++  KansoPreviewCategory cat;
++  guint64              seq;
++  gboolean             file_size_binary;
++
++  /* Image */
++  gint       img_w;
++  gint       img_h;
++  GdkPixbuf *fallback_pixbuf;
++
++  /* Video / Audio */
++  gint    vid_w;
++  gint    vid_h;
++  gdouble vid_fps;
++  gdouble duration_sec;
++  gchar  *vid_codec;
++  gchar  *aud_codec;
++  gint    aud_sample_rate;
++  gint64  aud_bitrate;
++  gchar  *artist;
++  gchar  *album;
++
++  /* PDF */
++  gint pdf_pages;
++
++  /* Text */
++  gboolean text_valid;
++  gboolean text_empty;
++  gchar   *snippet;
++  gboolean has_line_count;
++  guint64  line_count;
++
++  /* Folder */
++  gboolean has_folder_counts;
++  guint    folder_dirs;
++  guint    folder_files;
++  gboolean folder_capped;
++} KansoPreviewProbeResult;
++
+ static void
+-thunar_window_update_standalone_image_preview (ThunarWindow *window)
++kanso_preview_probe_job_free (gpointer data)
++{
++  KansoPreviewProbeJob *job = data;
++
++  if (job == NULL)
++    return;
++
++  g_clear_object (&job->file);
++  g_free (job->path);
++  g_free (job->mime);
++  g_free (job);
++}
++
++static void
++kanso_preview_probe_result_free (gpointer data)
++{
++  KansoPreviewProbeResult *res = data;
++
++  if (res == NULL)
++    return;
++
++  g_clear_object (&res->file);
++  g_clear_object (&res->fallback_pixbuf);
++  g_free (res->vid_codec);
++  g_free (res->aud_codec);
++  g_free (res->artist);
++  g_free (res->album);
++  g_free (res->snippet);
++  g_free (res);
++}
++
++static void
++kanso_standalone_preview_cancel_probe (ThunarWindow *window)
++{
++  _thunar_return_if_fail (THUNAR_IS_WINDOW (window));
++
++  window->right_pane_probe_seq++;
++
++  if (window->right_pane_probe_timeout_id != 0)
++    {
++      g_source_remove (window->right_pane_probe_timeout_id);
++      window->right_pane_probe_timeout_id = 0;
++    }
++
++  if (window->right_pane_probe_cancellable != NULL)
++    {
++      g_cancellable_cancel (window->right_pane_probe_cancellable);
++      g_clear_object (&window->right_pane_probe_cancellable);
++    }
++}
++
++static KansoPreviewCategory
++kanso_preview_classify_file (ThunarFile *file)
++{
++  const gchar *mime;
++
++  if (thunar_file_is_directory (file))
++    return KANSO_PREVIEW_CAT_FOLDER;
++
++  mime = thunar_file_get_content_type (file);
++  if (mime == NULL || g_content_type_equals (mime, "inode/symlink"))
++    return KANSO_PREVIEW_CAT_OTHER;
++
++  if (g_str_has_prefix (mime, "image/"))
++    return KANSO_PREVIEW_CAT_IMAGE;
++
++  if (g_str_has_prefix (mime, "video/"))
++    return KANSO_PREVIEW_CAT_VIDEO;
++
++  if (g_str_has_prefix (mime, "audio/"))
++    return KANSO_PREVIEW_CAT_AUDIO;
++
++  if (g_strcmp0 (mime, "application/pdf") == 0)
++    return KANSO_PREVIEW_CAT_PDF;
++
++  if (g_strcmp0 (mime, "application/epub+zip") == 0
++      || g_str_has_prefix (mime, "application/vnd.oasis.opendocument.")
++      || g_str_has_prefix (mime, "application/vnd.openxmlformats-officedocument.")
++      || g_strcmp0 (mime, "application/msword") == 0
++      || g_strcmp0 (mime, "application/vnd.ms-excel") == 0
++      || g_strcmp0 (mime, "application/vnd.ms-powerpoint") == 0
++      || g_strcmp0 (mime, "application/rtf") == 0)
++    return KANSO_PREVIEW_CAT_DOCUMENT;
++
++  if (g_strcmp0 (mime, "application/zip") == 0
++      || g_strcmp0 (mime, "application/x-tar") == 0
++      || g_strcmp0 (mime, "application/gzip") == 0
++      || g_strcmp0 (mime, "application/x-gzip") == 0
++      || g_strcmp0 (mime, "application/x-bzip") == 0
++      || g_strcmp0 (mime, "application/x-bzip2") == 0
++      || g_strcmp0 (mime, "application/x-xz") == 0
++      || g_strcmp0 (mime, "application/zstd") == 0
++      || g_strcmp0 (mime, "application/x-7z-compressed") == 0
++      || g_strcmp0 (mime, "application/vnd.rar") == 0
++      || g_strcmp0 (mime, "application/x-rar") == 0
++      || g_strcmp0 (mime, "application/x-compressed-tar") == 0
++      || g_strcmp0 (mime, "application/x-bzip-compressed-tar") == 0
++      || g_strcmp0 (mime, "application/x-xz-compressed-tar") == 0
++      || g_strcmp0 (mime, "application/x-zstd-compressed-tar") == 0
++      || g_strcmp0 (mime, "application/x-lzma-compressed-tar") == 0
++      || g_strcmp0 (mime, "application/x-archive") == 0
++      || g_strcmp0 (mime, "application/x-iso9660-image") == 0)
++    return KANSO_PREVIEW_CAT_ARCHIVE;
++
++  if (thunar_file_is_desktop_file (file))
++    return KANSO_PREVIEW_CAT_OTHER;
++
++  if (g_str_has_prefix (mime, "text/")
++      || g_content_type_is_a (mime, "text/plain")
++      || g_strcmp0 (mime, "application/json") == 0
++      || g_strcmp0 (mime, "application/xml") == 0
++      || g_strcmp0 (mime, "application/javascript") == 0
++      || g_strcmp0 (mime, "application/x-shellscript") == 0
++      || g_strcmp0 (mime, "application/toml") == 0
++      || g_strcmp0 (mime, "application/yaml") == 0
++      || g_strcmp0 (mime, "application/x-yaml") == 0
++      || g_strcmp0 (mime, "application/x-perl") == 0
++      || g_strcmp0 (mime, "application/x-ruby") == 0
++      || g_strcmp0 (mime, "application/x-php") == 0
++      || g_strcmp0 (mime, "application/sql") == 0)
++    return KANSO_PREVIEW_CAT_TEXT;
++
++  return KANSO_PREVIEW_CAT_OTHER;
++}
++
++static gchar *
++kanso_preview_format_type_subtitle (ThunarFile *file)
++{
++  const gchar *mime;
++  gchar       *desc;
++  gunichar     first_ch;
++  gunichar     upper_ch;
++
++  if (thunar_file_is_directory (file))
++    return g_strdup (_("Folder"));
++
++  mime = thunar_file_get_content_type (file);
++  if (mime == NULL)
++    return g_strdup ("");
++
++  if (g_content_type_equals (mime, "inode/symlink"))
++    return g_strdup (_("Broken link"));
++
++  desc = g_content_type_get_description (mime);
++  if (desc == NULL || *desc == '\0')
++    {
++      g_free (desc);
++      return g_strdup ("");
++    }
++
++  if (g_utf8_validate (desc, -1, NULL))
++    {
++      first_ch = g_utf8_get_char (desc);
++      upper_ch = g_unichar_toupper (first_ch);
++      if (upper_ch != first_ch)
++        {
++          gchar        utf8_buf[8];
++          gint         len = g_unichar_to_utf8 (upper_ch, utf8_buf);
++          const gchar *rest = g_utf8_next_char (desc);
++          gchar       *cap;
++
++          utf8_buf[len] = '\0';
++          cap = g_strconcat (utf8_buf, rest, NULL);
++          g_free (desc);
++          return cap;
++        }
++    }
++
++  return desc;
++}
++
++static gint
++kanso_preview_gcd (gint a,
++                   gint b)
++{
++  while (b != 0)
++    {
++      gint t = a % b;
++      a = b;
++      b = t;
++    }
++  return a > 0 ? a : 1;
++}
++
++static gchar *
++kanso_preview_format_dimensions_markup (gint width,
++                                        gint height)
++{
++  static const struct
++  {
++    const gchar *label;
++    gdouble      ratio;
++  } standard_ratios[] = {
++    { "1:1",   1.0 },
++    { "4:3",   4.0 / 3.0 },
++    { "3:4",   3.0 / 4.0 },
++    { "3:2",   3.0 / 2.0 },
++    { "2:3",   2.0 / 3.0 },
++    { "16:10", 16.0 / 10.0 },
++    { "10:16", 10.0 / 16.0 },
++    { "16:9",  16.0 / 9.0 },
++    { "9:16",  9.0 / 16.0 },
++    { "5:4",   5.0 / 4.0 },
++    { "4:5",   4.0 / 5.0 },
++    { "2:1",   2.0 },
++    { "1:2",   0.5 },
++    { "32:9",  32.0 / 9.0 },
++    { "9:32",  9.0 / 32.0 },
++  };
++  gdouble ratio;
++  gdouble mp;
++  gchar  *ratio_str = NULL;
++  gchar  *mp_str = NULL;
++  gchar  *hint = NULL;
++  gchar  *markup;
++  guint   i;
++
++  if (width <= 0 || height <= 0)
++    return NULL;
++
++  ratio = (gdouble) width / (gdouble) height;
++
++  if (ratio >= 2.30 && ratio <= 2.42)
++    {
++      ratio_str = g_strdup ("21:9");
++    }
++  else if (ratio >= (1.0 / 2.42) && ratio <= (1.0 / 2.30))
++    {
++      ratio_str = g_strdup ("9:21");
++    }
++  else
++    {
++      for (i = 0; i < G_N_ELEMENTS (standard_ratios); i++)
++        {
++          gdouble diff = ratio - standard_ratios[i].ratio;
++          if (diff < 0.0)
++            diff = -diff;
++          if (diff / standard_ratios[i].ratio <= 0.015)
++            {
++              ratio_str = g_strdup (standard_ratios[i].label);
++              break;
++            }
++        }
++    }
++
++  if (ratio_str == NULL)
++    {
++      gint g = kanso_preview_gcd (width, height);
++      gint rw = width / g;
++      gint rh = height / g;
++      if (rw <= 10 && rh <= 10)
++        ratio_str = g_strdup_printf ("%d:%d", rw, rh);
++    }
++
++  mp = ((gdouble) width * (gdouble) height) / 1000000.0;
++  if (mp >= 1.0)
++    mp_str = g_strdup_printf ("%.1f MP", mp);
++
++  if (ratio_str != NULL && mp_str != NULL)
++    hint = g_strdup_printf ("%s \302\267 %s", ratio_str, mp_str);
++  else if (ratio_str != NULL)
++    hint = g_strdup (ratio_str);
++  else if (mp_str != NULL)
++    hint = g_strdup (mp_str);
++
++  if (hint != NULL)
++    markup = g_markup_printf_escaped ("%d \303\227 %d  <span alpha=\"55%%\">%s</span>", width, height, hint);
++  else
++    markup = g_markup_printf_escaped ("%d \303\227 %d", width, height);
++
++  g_free (ratio_str);
++  g_free (mp_str);
++  g_free (hint);
++
++  return markup;
++}
++
++static gchar *
++kanso_preview_format_duration (gdouble seconds)
++{
++  gint64 total;
++  gint64 hours;
++  gint64 mins;
++  gint64 secs;
++
++  if (seconds <= 0.0)
++    return NULL;
++
++  total = (gint64) (seconds + 0.5);
++  hours = total / 3600;
++  mins = (total % 3600) / 60;
++  secs = total % 60;
++
++  if (hours > 0)
++    return g_strdup_printf ("%" G_GINT64_FORMAT ":%02" G_GINT64_FORMAT ":%02" G_GINT64_FORMAT, hours, mins, secs);
++
++  return g_strdup_printf ("%" G_GINT64_FORMAT ":%02" G_GINT64_FORMAT, mins, secs);
++}
++
++static gchar *
++kanso_preview_format_codec (const gchar *raw)
++{
++  if (raw == NULL || *raw == '\0')
++    return NULL;
++
++  if (g_ascii_strcasecmp (raw, "h264") == 0)
++    return g_strdup ("H.264");
++  if (g_ascii_strcasecmp (raw, "hevc") == 0 || g_ascii_strcasecmp (raw, "h265") == 0)
++    return g_strdup ("H.265");
++  if (g_ascii_strcasecmp (raw, "av1") == 0)
++    return g_strdup ("AV1");
++  if (g_ascii_strcasecmp (raw, "vp9") == 0)
++    return g_strdup ("VP9");
++  if (g_ascii_strcasecmp (raw, "vp8") == 0)
++    return g_strdup ("VP8");
++  if (g_ascii_strcasecmp (raw, "mpeg4") == 0)
++    return g_strdup ("MPEG-4");
++  if (g_ascii_strcasecmp (raw, "mpeg2video") == 0)
++    return g_strdup ("MPEG-2");
++  if (g_ascii_strcasecmp (raw, "prores") == 0)
++    return g_strdup ("ProRes");
++  if (g_ascii_strcasecmp (raw, "mjpeg") == 0)
++    return g_strdup ("MJPEG");
++  if (g_ascii_strcasecmp (raw, "theora") == 0)
++    return g_strdup ("Theora");
++  if (g_ascii_strcasecmp (raw, "aac") == 0)
++    return g_strdup ("AAC");
++  if (g_ascii_strcasecmp (raw, "opus") == 0)
++    return g_strdup ("Opus");
++  if (g_ascii_strcasecmp (raw, "vorbis") == 0)
++    return g_strdup ("Vorbis");
++  if (g_ascii_strcasecmp (raw, "flac") == 0)
++    return g_strdup ("FLAC");
++  if (g_ascii_strcasecmp (raw, "mp3") == 0)
++    return g_strdup ("MP3");
++  if (g_ascii_strcasecmp (raw, "ac3") == 0)
++    return g_strdup ("AC-3");
++  if (g_ascii_strcasecmp (raw, "eac3") == 0)
++    return g_strdup ("E-AC-3");
++  if (g_ascii_strcasecmp (raw, "alac") == 0)
++    return g_strdup ("ALAC");
++  if (g_ascii_strcasecmp (raw, "dts") == 0)
++    return g_strdup ("DTS");
++  if (g_str_has_prefix (raw, "pcm_"))
++    return g_strdup ("PCM");
++
++  return g_ascii_strup (raw, -1);
++}
++
++static gdouble
++kanso_preview_parse_rate_fraction (const gchar *str)
++{
++  const gchar *slash;
++  gdouble      num;
++  gdouble      den;
++
++  if (str == NULL || *str == '\0')
++    return 0.0;
++
++  slash = strchr (str, '/');
++  if (slash == NULL)
++    return g_ascii_strtod (str, NULL);
++
++  num = g_ascii_strtod (str, NULL);
++  den = g_ascii_strtod (slash + 1, NULL);
++  if (den <= 0.0 || num <= 0.0)
++    return 0.0;
++
++  return num / den;
++}
++
++static gchar *
++kanso_preview_unquote_ffprobe_value (const gchar *raw)
++{
++  GString *out;
++  gsize    len;
++  gsize    i;
++
++  if (raw == NULL)
++    return NULL;
++
++  len = strlen (raw);
++  if (len >= 2 && raw[0] == '"' && raw[len - 1] == '"')
++    {
++      raw++;
++      len -= 2;
++    }
++
++  out = g_string_sized_new (len);
++  for (i = 0; i < len; i++)
++    {
++      if (raw[i] == '\\' && i + 1 < len)
++        {
++          i++;
++          if (raw[i] == 'n')
++            g_string_append_c (out, ' ');
++          else if (raw[i] == 't')
++            g_string_append_c (out, ' ');
++          else
++            g_string_append_c (out, raw[i]);
++        }
++      else
++        {
++          g_string_append_c (out, raw[i]);
++        }
++    }
++
++  return g_string_free (out, FALSE);
++}
++
++static void
++kanso_preview_probe_ffprobe (const gchar             *path,
++                             GCancellable            *cancellable,
++                             KansoPreviewProbeResult *res)
++{
++  typedef struct
++  {
++    gboolean is_video;
++    gboolean is_audio;
++    gboolean attached_pic;
++    gchar   *codec_name;
++    gint     width;
++    gint     height;
++    gdouble  avg_fps;
++    gdouble  r_fps;
++    gint     sample_rate;
++    gint64   bit_rate;
++  } ProbeStream;
++
++  GSubprocess *proc;
++  gchar       *stdout_buf = NULL;
++  gchar      **lines;
++  ProbeStream  streams[16];
++  gint64       format_bitrate = 0;
++  guint        i;
++
++  memset (streams, 0, sizeof (streams));
++
++  proc = g_subprocess_new (G_SUBPROCESS_FLAGS_STDOUT_PIPE | G_SUBPROCESS_FLAGS_STDERR_SILENCE,
++                           NULL,
++                           "ffprobe",
++                           "-v", "error",
++                           "-print_format", "flat",
++                           "-show_entries",
++                           "format=duration,bit_rate:format_tags=artist,album,ARTIST,ALBUM:"
++                           "stream=codec_type,codec_name,width,height,avg_frame_rate,r_frame_rate,sample_rate,bit_rate:"
++                           "stream_disposition=attached_pic:stream_tags=artist,album,ARTIST,ALBUM",
++                           "-i", path,
++                           NULL);
++  if (proc == NULL)
++    return;
++
++  if (g_subprocess_communicate_utf8 (proc, NULL, cancellable, &stdout_buf, NULL, NULL)
++      && stdout_buf != NULL)
++    {
++      lines = g_strsplit (stdout_buf, "\n", -1);
++      for (i = 0; lines[i] != NULL; i++)
++        {
++          gchar *eq = strchr (lines[i], '=');
++          gchar *val;
++
++          if (eq == NULL)
++            continue;
++
++          *eq = '\0';
++          val = kanso_preview_unquote_ffprobe_value (eq + 1);
++          if (val == NULL)
++            continue;
++
++          if (g_strcmp0 (lines[i], "format.duration") == 0)
++            {
++              gdouble d = g_ascii_strtod (val, NULL);
++              if (d > 0.0)
++                res->duration_sec = d;
++            }
++          else if (g_strcmp0 (lines[i], "format.bit_rate") == 0)
++            {
++              gint64 br = g_ascii_strtoll (val, NULL, 10);
++              if (br > 0)
++                format_bitrate = br;
++            }
++          else if (g_str_has_prefix (lines[i], "format.tags."))
++            {
++              const gchar *tag = lines[i] + strlen ("format.tags.");
++              if (g_ascii_strcasecmp (tag, "artist") == 0 && res->artist == NULL && *val != '\0')
++                res->artist = g_strdup (val);
++              else if (g_ascii_strcasecmp (tag, "album") == 0 && res->album == NULL && *val != '\0')
++                res->album = g_strdup (val);
++            }
++          else if (g_str_has_prefix (lines[i], "streams.stream."))
++            {
++              const gchar *p = lines[i] + strlen ("streams.stream.");
++              gchar       *endptr = NULL;
++              gint64       idx = g_ascii_strtoll (p, &endptr, 10);
++
++              if (endptr != p && *endptr == '.' && idx >= 0 && idx < (gint64) G_N_ELEMENTS (streams))
++                {
++                  const gchar *field = endptr + 1;
++                  ProbeStream *st = &streams[idx];
++
++                  if (g_strcmp0 (field, "codec_type") == 0)
++                    {
++                      st->is_video = (g_strcmp0 (val, "video") == 0);
++                      st->is_audio = (g_strcmp0 (val, "audio") == 0);
++                    }
++                  else if (g_strcmp0 (field, "codec_name") == 0)
++                    {
++                      g_free (st->codec_name);
++                      st->codec_name = g_strdup (val);
++                    }
++                  else if (g_strcmp0 (field, "width") == 0)
++                    st->width = (gint) g_ascii_strtoll (val, NULL, 10);
++                  else if (g_strcmp0 (field, "height") == 0)
++                    st->height = (gint) g_ascii_strtoll (val, NULL, 10);
++                  else if (g_strcmp0 (field, "avg_frame_rate") == 0)
++                    st->avg_fps = kanso_preview_parse_rate_fraction (val);
++                  else if (g_strcmp0 (field, "r_frame_rate") == 0)
++                    st->r_fps = kanso_preview_parse_rate_fraction (val);
++                  else if (g_strcmp0 (field, "sample_rate") == 0)
++                    st->sample_rate = (gint) g_ascii_strtoll (val, NULL, 10);
++                  else if (g_strcmp0 (field, "bit_rate") == 0)
++                    st->bit_rate = g_ascii_strtoll (val, NULL, 10);
++                  else if (g_strcmp0 (field, "disposition.attached_pic") == 0)
++                    st->attached_pic = (g_strcmp0 (val, "1") == 0);
++                  else if (g_str_has_prefix (field, "tags."))
++                    {
++                      const gchar *tag = field + strlen ("tags.");
++                      if (g_ascii_strcasecmp (tag, "artist") == 0 && res->artist == NULL && *val != '\0')
++                        res->artist = g_strdup (val);
++                      else if (g_ascii_strcasecmp (tag, "album") == 0 && res->album == NULL && *val != '\0')
++                        res->album = g_strdup (val);
++                    }
++                }
++            }
++
++          g_free (val);
++        }
++      g_strfreev (lines);
++    }
++
++  for (i = 0; i < G_N_ELEMENTS (streams); i++)
++    {
++      if (streams[i].is_video && !streams[i].attached_pic && res->vid_codec == NULL && res->vid_w == 0)
++        {
++          res->vid_w = streams[i].width;
++          res->vid_h = streams[i].height;
++          if (streams[i].avg_fps >= 1.0 && streams[i].avg_fps <= 1000.0)
++            res->vid_fps = streams[i].avg_fps;
++          else if (streams[i].r_fps >= 1.0 && streams[i].r_fps <= 1000.0)
++            res->vid_fps = streams[i].r_fps;
++          res->vid_codec = kanso_preview_format_codec (streams[i].codec_name);
++        }
++      else if (streams[i].is_audio && res->aud_codec == NULL)
++        {
++          res->aud_codec = kanso_preview_format_codec (streams[i].codec_name);
++          res->aud_sample_rate = streams[i].sample_rate;
++          res->aud_bitrate = streams[i].bit_rate > 0 ? streams[i].bit_rate : format_bitrate;
++        }
++      g_free (streams[i].codec_name);
++    }
++
++  if (res->aud_bitrate <= 0 && format_bitrate > 0)
++    res->aud_bitrate = format_bitrate;
++
++  g_free (stdout_buf);
++  g_object_unref (proc);
++}
++
++static void
++kanso_preview_probe_pdf (const gchar             *path,
++                         GCancellable            *cancellable,
++                         KansoPreviewProbeResult *res)
++{
++  GSubprocess *proc;
++  gchar       *stdout_buf = NULL;
++  gchar      **lines;
++  guint        i;
++
++  proc = g_subprocess_new (G_SUBPROCESS_FLAGS_STDOUT_PIPE | G_SUBPROCESS_FLAGS_STDERR_SILENCE,
++                           NULL,
++                           "pdfinfo",
++                           "--",
++                           path,
++                           NULL);
++  if (proc == NULL)
++    return;
++
++  if (g_subprocess_communicate_utf8 (proc, NULL, cancellable, &stdout_buf, NULL, NULL)
++      && stdout_buf != NULL)
++    {
++      lines = g_strsplit (stdout_buf, "\n", -1);
++      for (i = 0; lines[i] != NULL; i++)
++        {
++          if (g_str_has_prefix (lines[i], "Pages:"))
++            {
++              gint64 pages = g_ascii_strtoll (lines[i] + strlen ("Pages:"), NULL, 10);
++              if (pages > 0)
++                res->pdf_pages = (gint) pages;
++              break;
++            }
++        }
++      g_strfreev (lines);
++    }
++
++  g_free (stdout_buf);
++  g_object_unref (proc);
++}
++
++static void
++kanso_preview_probe_text (const gchar             *path,
++                          GCancellable            *cancellable,
++                          KansoPreviewProbeResult *res)
++{
++  struct stat       st;
++  GFile            *gfile;
++  GFileInputStream *stream;
++  gchar             head_buf[8192];
++  gssize            n_read;
++  const gchar      *start;
++  gsize             valid_len;
++  const gchar      *end_ptr = NULL;
++  GString          *snippet;
++  const gchar      *p;
++  const gchar      *limit;
++  gint              line_num = 0;
++  gint              col = 0;
++  gboolean          line_truncated = FALSE;
++  gboolean          truncated = FALSE;
++  const gint        max_lines = 14;
++  const gint        max_cols = 72;
++
++  if (stat (path, &st) != 0 || !S_ISREG (st.st_mode))
++    return;
++
++  if (st.st_size == 0)
++    {
++      res->text_valid = TRUE;
++      res->text_empty = TRUE;
++      res->has_line_count = TRUE;
++      res->line_count = 0;
++      return;
++    }
++
++  gfile = g_file_new_for_path (path);
++  stream = g_file_read (gfile, cancellable, NULL);
++  g_object_unref (gfile);
++  if (stream == NULL)
++    return;
++
++  n_read = g_input_stream_read (G_INPUT_STREAM (stream), head_buf, sizeof (head_buf), cancellable, NULL);
++  if (n_read <= 0)
++    {
++      g_object_unref (stream);
++      return;
++    }
++
++  /* Reject binary files containing NUL bytes */
++  if (memchr (head_buf, '\0', (gsize) n_read) != NULL)
++    {
++      g_object_unref (stream);
++      return;
++    }
++
++  start = head_buf;
++  valid_len = (gsize) n_read;
++
++  /* Strip UTF-8 BOM if present */
++  if (valid_len >= 3
++      && (guchar) start[0] == 0xEF
++      && (guchar) start[1] == 0xBB
++      && (guchar) start[2] == 0xBF)
++    {
++      start += 3;
++      valid_len -= 3;
++    }
++
++  /* Trim up to 3 trailing bytes in case the 8 KiB boundary split a multi-byte UTF-8 char */
++  if (!g_utf8_validate (start, (gssize) valid_len, &end_ptr))
++    {
++      gsize offset = (gsize) (end_ptr - start);
++      if ((gsize) n_read == sizeof (head_buf) && valid_len - offset <= 3)
++        valid_len = offset;
++      else
++        {
++          g_object_unref (stream);
++          return;
++        }
++    }
++
++  snippet = g_string_sized_new (512);
++  p = start;
++  limit = start + valid_len;
++  while (p < limit)
++    {
++      gunichar ch = g_utf8_get_char (p);
++      p = g_utf8_next_char (p);
++
++      if (ch == '\r')
++        continue;
++
++      if (ch == '\n')
++        {
++          line_num++;
++          if (line_num >= max_lines)
++            {
++              if (p < limit || (goffset) n_read < st.st_size)
++                truncated = TRUE;
++              break;
++            }
++          g_string_append_c (snippet, '\n');
++          col = 0;
++          line_truncated = FALSE;
++          continue;
++        }
++
++      if (line_truncated)
++        continue;
++
++      if (ch == '\t')
++        {
++          gint spaces = (col + 2 <= max_cols) ? 2 : (max_cols - col);
++          while (spaces-- > 0)
++            {
++              g_string_append_c (snippet, ' ');
++              col++;
++            }
++          if (col >= max_cols)
++            {
++              g_string_append (snippet, "\342\200\246");
++              line_truncated = TRUE;
++            }
++        }
++      else if (g_unichar_iscntrl (ch))
++        {
++          /* Skip stray control characters to keep preview tidy */
++          continue;
++        }
++      else
++        {
++          if (col >= max_cols)
++            {
++              g_string_append (snippet, "\342\200\246");
++              line_truncated = TRUE;
++            }
++          else
++            {
++              g_string_append_unichar (snippet, ch);
++              col++;
++            }
++        }
++    }
++
++  if (!truncated && (goffset) n_read < st.st_size)
++    truncated = TRUE;
++
++  /* Trim trailing blank lines from snippet */
++  while (snippet->len > 0 && (snippet->str[snippet->len - 1] == '\n' || snippet->str[snippet->len - 1] == ' '))
++    g_string_truncate (snippet, snippet->len - 1);
++
++  if (truncated)
++    {
++      if (snippet->len > 0)
++        g_string_append (snippet, "\n\342\200\246");
++      else
++        g_string_append (snippet, "\342\200\246");
++    }
++
++  res->text_valid = TRUE;
++  res->text_empty = (snippet->len == 0);
++  res->snippet = g_string_free (snippet, FALSE);
++
++  /* Count total lines quickly for local text files up to 5 MiB */
++  if (st.st_size <= (off_t) (5 * 1024 * 1024))
++    {
++      guint64 newlines = 0;
++      gchar   last_byte = head_buf[n_read - 1];
++      gchar   chunk[65536];
++      gssize  k;
++
++      for (k = 0; k < n_read; k++)
++        {
++          if (head_buf[k] == '\n')
++            newlines++;
++        }
++
++      while (!g_cancellable_is_cancelled (cancellable))
++        {
++          gssize got = g_input_stream_read (G_INPUT_STREAM (stream), chunk, sizeof (chunk), cancellable, NULL);
++          if (got <= 0)
++            break;
++          last_byte = chunk[got - 1];
++          for (k = 0; k < got; k++)
++            {
++              if (chunk[k] == '\n')
++                newlines++;
++            }
++        }
++
++      if (!g_cancellable_is_cancelled (cancellable))
++        {
++          res->line_count = newlines + (last_byte != '\n' ? 1 : 0);
++          res->has_line_count = TRUE;
++        }
++    }
++
++  g_object_unref (stream);
++}
++
++static void
++kanso_preview_probe_folder (const gchar             *path,
++                            gboolean                 show_hidden,
++                            GCancellable            *cancellable,
++                            KansoPreviewProbeResult *res)
++{
++  GDir        *dir;
++  const gchar *name;
++  guint        dirs = 0;
++  guint        files = 0;
++  guint        total = 0;
++  const guint  max_entries = 50000;
++
++  dir = g_dir_open (path, 0, NULL);
++  if (dir == NULL)
++    return;
++
++  while ((name = g_dir_read_name (dir)) != NULL)
++    {
++      gchar      *child;
++      struct stat st;
++
++      if (!show_hidden && name[0] == '.')
++        continue;
++
++      if ((total & 255) == 0 && g_cancellable_is_cancelled (cancellable))
++        {
++          g_dir_close (dir);
++          return;
++        }
++
++      if (total >= max_entries)
++        {
++          res->folder_capped = TRUE;
++          break;
++        }
++
++      child = g_build_filename (path, name, NULL);
++      if (lstat (child, &st) == 0)
++        {
++          if (S_ISDIR (st.st_mode))
++            dirs++;
++          else
++            files++;
++        }
++      else
++        {
++          files++;
++        }
++      g_free (child);
++      total++;
++    }
++
++  g_dir_close (dir);
++  res->has_folder_counts = TRUE;
++  res->folder_dirs = dirs;
++  res->folder_files = files;
++}
++
++static void
++kanso_standalone_preview_probe_thread (GTask        *task,
++                                       gpointer      source_object,
++                                       gpointer      task_data,
++                                       GCancellable *cancellable)
++{
++  KansoPreviewProbeJob    *job = task_data;
++  KansoPreviewProbeResult *res;
++
++  if (g_cancellable_is_cancelled (cancellable))
++    {
++      g_task_return_pointer (task, NULL, NULL);
++      return;
++    }
++
++  res = g_new0 (KansoPreviewProbeResult, 1);
++  res->file = g_object_ref (job->file);
++  res->cat = job->cat;
++  res->seq = job->seq;
++  res->file_size_binary = job->file_size_binary;
++
++  switch (job->cat)
++    {
++    case KANSO_PREVIEW_CAT_IMAGE:
++      {
++        struct stat st;
++        if (stat (job->path, &st) == 0 && S_ISREG (st.st_mode))
++          {
++            gdk_pixbuf_get_file_info (job->path, &res->img_w, &res->img_h);
++            if (job->need_fallback_pixbuf
++                && !g_cancellable_is_cancelled (cancellable)
++                && st.st_size > 0
++                && st.st_size <= (off_t) (16 * 1024 * 1024))
++              {
++                GdkPixbuf *raw = gdk_pixbuf_new_from_file_at_scale (job->path, 512, 512, TRUE, NULL);
++                if (raw != NULL)
++                  {
++                    GdkPixbuf *oriented = gdk_pixbuf_apply_embedded_orientation (raw);
++                    g_object_unref (raw);
++                    res->fallback_pixbuf = oriented;
++                  }
++              }
++          }
++      }
++      break;
++
++    case KANSO_PREVIEW_CAT_VIDEO:
++    case KANSO_PREVIEW_CAT_AUDIO:
++      kanso_preview_probe_ffprobe (job->path, cancellable, res);
++      break;
++
++    case KANSO_PREVIEW_CAT_PDF:
++      kanso_preview_probe_pdf (job->path, cancellable, res);
++      break;
++
++    case KANSO_PREVIEW_CAT_TEXT:
++      kanso_preview_probe_text (job->path, cancellable, res);
++      break;
++
++    case KANSO_PREVIEW_CAT_FOLDER:
++      kanso_preview_probe_folder (job->path, job->show_hidden, cancellable, res);
++      break;
++
++    default:
++      break;
++    }
++
++  g_task_return_pointer (task, res, kanso_preview_probe_result_free);
++}
++
++static void
++kanso_standalone_preview_clear_meta (ThunarWindow *window)
+ {
+-  GList   *selected_files = thunar_view_get_selected_files (THUNAR_VIEW (window->view));
+-  gboolean file_size_binary;
++  GList *children;
++  GList *lp;
++
++  children = gtk_container_get_children (GTK_CONTAINER (window->right_pane_grid));
++  for (lp = children; lp != NULL; lp = lp->next)
++    gtk_widget_destroy (GTK_WIDGET (lp->data));
++  g_list_free (children);
++}
++
++static void
++kanso_standalone_preview_add_row (ThunarWindow  *window,
++                                  gint          *row,
++                                  const gchar   *key_text,
++                                  const gchar   *value_text,
++                                  gboolean       is_markup,
++                                  PangoWrapMode  wrap_mode)
++{
++  GtkWidget *key_label;
++  GtkWidget *val_label;
++
++  if (value_text == NULL || *value_text == '\0')
++    return;
++
++  key_label = gtk_label_new (key_text);
++  gtk_label_set_xalign (GTK_LABEL (key_label), 0.0);
++  gtk_label_set_yalign (GTK_LABEL (key_label), 0.0);
++  gtk_widget_set_halign (key_label, GTK_ALIGN_START);
++  gtk_widget_set_valign (key_label, GTK_ALIGN_START);
++  gtk_style_context_add_class (gtk_widget_get_style_context (key_label), "kanso-preview-meta-key");
++  gtk_style_context_add_class (gtk_widget_get_style_context (key_label), "kanso-caption");
++
++  val_label = gtk_label_new (NULL);
++  if (is_markup)
++    gtk_label_set_markup (GTK_LABEL (val_label), value_text);
++  else
++    gtk_label_set_text (GTK_LABEL (val_label), value_text);
++  gtk_label_set_xalign (GTK_LABEL (val_label), 0.0);
++  gtk_label_set_yalign (GTK_LABEL (val_label), 0.0);
++  gtk_label_set_line_wrap (GTK_LABEL (val_label), TRUE);
++  gtk_label_set_line_wrap_mode (GTK_LABEL (val_label), wrap_mode);
++  gtk_label_set_width_chars (GTK_LABEL (val_label), 1);
++  gtk_label_set_selectable (GTK_LABEL (val_label), TRUE);
++  gtk_widget_set_can_focus (val_label, FALSE);
++  gtk_widget_set_hexpand (val_label, TRUE);
++  gtk_widget_set_halign (val_label, GTK_ALIGN_FILL);
++  gtk_widget_set_valign (val_label, GTK_ALIGN_START);
++  gtk_style_context_add_class (gtk_widget_get_style_context (val_label), "kanso-preview-meta-value");
++  gtk_style_context_add_class (gtk_widget_get_style_context (val_label), "kanso-caption");
++
++  gtk_grid_attach (GTK_GRID (window->right_pane_grid), key_label, 0, *row, 1, 1);
++  gtk_grid_attach (GTK_GRID (window->right_pane_grid), val_label, 1, *row, 1, 1);
++  gtk_widget_show (key_label);
++  gtk_widget_show (val_label);
++  (*row)++;
++}
++
++static void
++kanso_standalone_preview_render_pixbuf (ThunarWindow *window,
++                                        GdkPixbuf    *pixbuf,
++                                        gboolean      force)
++{
++  GtkAllocation    alloc;
++  gint             pane_w;
++  gint             pane_h;
++  gint             max_w;
++  gint             max_h;
++  gint             scale_factor;
++  gint             src_w;
++  gint             src_h;
++  gdouble          fit_scale;
++  gdouble          scale;
++  gint             dst_w;
++  gint             dst_h;
++  gdouble          logical_w;
++  gdouble          logical_h;
++  GdkPixbuf       *scaled;
++  cairo_surface_t *surface;
++  cairo_t         *cr;
++
++  if (pixbuf == NULL)
++    return;
++
++  gtk_widget_get_allocation (window->right_pane, &alloc);
++  pane_w = alloc.width >= 80 ? alloc.width : 276;
++  pane_h = alloc.height >= 80 ? alloc.height : 600;
++  max_w = CLAMP (pane_w - 36, 96, 512);
++  max_h = CLAMP ((pane_h * 45) / 100, 140, 320);
++
++  if (!force
++      && ABS (max_w - window->right_pane_last_max_w) < 2
++      && ABS (max_h - window->right_pane_last_max_h) < 2)
++    return;
++
++  scale_factor = MAX (1, gtk_widget_get_scale_factor (window->right_pane));
++  src_w = gdk_pixbuf_get_width (pixbuf);
++  src_h = gdk_pixbuf_get_height (pixbuf);
++  if (src_w <= 0 || src_h <= 0)
++    return;
++
++  fit_scale = MIN ((gdouble) (max_w * scale_factor) / (gdouble) src_w,
++                   (gdouble) (max_h * scale_factor) / (gdouble) src_h);
++  /* Do not upscale tiny images past 1:1 logical pixels */
++  scale = MIN ((gdouble) scale_factor, fit_scale);
++  dst_w = MAX (1, (gint) (src_w * scale + 0.5));
++  dst_h = MAX (1, (gint) (src_h * scale + 0.5));
++
++  if (dst_w == src_w && dst_h == src_h)
++    scaled = g_object_ref (pixbuf);
++  else
++    scaled = gdk_pixbuf_scale_simple (pixbuf, dst_w, dst_h, GDK_INTERP_BILINEAR);
++
++  if (scaled == NULL)
++    return;
+ 
+-  g_object_get (G_OBJECT (window->preferences), "misc-file_size_binary", &file_size_binary, NULL);
++  surface = cairo_image_surface_create (CAIRO_FORMAT_ARGB32, dst_w, dst_h);
++  cr = cairo_create (surface);
+ 
+-  if (window->preview_image_pixbuf != NULL && selected_files != NULL)
++  logical_w = (gdouble) dst_w / (gdouble) scale_factor;
++  logical_h = (gdouble) dst_h / (gdouble) scale_factor;
++  if (logical_w >= 48.0 && logical_h >= 48.0)
++    {
++      const gdouble pi = 3.14159265358979323846;
++      gdouble       r = MIN (6.0, MIN (logical_w, logical_h) * 0.25) * (gdouble) scale_factor;
++      gdouble       w = (gdouble) dst_w;
++      gdouble       h = (gdouble) dst_h;
++
++      cairo_new_sub_path (cr);
++      cairo_arc (cr, w - r, r, r, -pi / 2.0, 0.0);
++      cairo_arc (cr, w - r, h - r, r, 0.0, pi / 2.0);
++      cairo_arc (cr, r, h - r, r, pi / 2.0, pi);
++      cairo_arc (cr, r, r, r, pi, 1.5 * pi);
++      cairo_close_path (cr);
++      cairo_clip (cr);
++    }
++
++  gdk_cairo_set_source_pixbuf (cr, scaled, 0.0, 0.0);
++  cairo_paint (cr);
++  cairo_destroy (cr);
++
++  cairo_surface_set_device_scale (surface, scale_factor, scale_factor);
++  gtk_image_set_from_surface (GTK_IMAGE (window->right_pane_preview_image), surface);
++
++  cairo_surface_destroy (surface);
++  g_object_unref (scaled);
++
++  window->right_pane_last_max_w = max_w;
++  window->right_pane_last_max_h = max_h;
++  window->right_pane_visual_mode = KANSO_PREVIEW_VISUAL_PIXBUF;
++  gtk_stack_set_visible_child_name (GTK_STACK (window->right_pane_preview_stack), "image");
++}
++
++static void
++kanso_standalone_preview_render_file_icon (ThunarWindow *window,
++                                           ThunarFile   *file)
++{
++  GtkIconTheme      *icon_theme;
++  ThunarIconFactory *icon_factory;
++  GdkPixbuf         *icon;
++  gint               scale_factor;
++
++  scale_factor = MAX (1, gtk_widget_get_scale_factor (window->right_pane));
++  icon_theme = gtk_icon_theme_get_for_screen (gtk_widget_get_screen (GTK_WIDGET (window)));
++  icon_factory = thunar_icon_factory_get_for_icon_theme (icon_theme);
++  icon = thunar_icon_factory_load_file_icon (icon_factory,
++                                             file,
++                                             THUNAR_FILE_ICON_STATE_DEFAULT,
++                                             96,
++                                             scale_factor,
++                                             FALSE,
++                                             gtk_widget_get_style_context (window->right_pane));
++  if (icon != NULL)
++    {
++      cairo_surface_t *surface = gdk_cairo_surface_create_from_pixbuf (icon, scale_factor, gtk_widget_get_window (window->right_pane));
++      gtk_image_set_from_surface (GTK_IMAGE (window->right_pane_preview_image), surface);
++      cairo_surface_destroy (surface);
++      g_object_unref (icon);
++    }
++  else
+     {
+-      const gchar *display_name = thunar_file_get_display_name (selected_files->data);
+-      gchar       *file_size = thunar_file_get_size_string_formatted (selected_files->data, file_size_binary);
++      gtk_image_set_from_icon_name (GTK_IMAGE (window->right_pane_preview_image), "text-x-generic", GTK_ICON_SIZE_DIALOG);
++    }
++
++  g_object_unref (icon_factory);
++  window->right_pane_visual_mode = KANSO_PREVIEW_VISUAL_ICON;
++  gtk_stack_set_visible_child_name (GTK_STACK (window->right_pane_preview_stack), "image");
++}
++
++static void
++kanso_standalone_preview_render_multi_icon (ThunarWindow *window)
++{
++  static const gchar *const candidates[] = { "document-multiple", "edit-copy", "folder-documents", "text-x-generic" };
++  GtkIconTheme             *theme;
++  gint                      scale_factor;
++  GdkPixbuf                *icon = NULL;
++  guint                     i;
+ 
+-      image_preview_update (window->right_pane, NULL, window->right_pane_preview_image);
+-      if (display_name != NULL)
+-        gtk_label_set_text (GTK_LABEL (window->right_pane_image_label), display_name);
+-      gtk_widget_show (window->right_pane_size_label);
+-      gtk_label_set_text (GTK_LABEL (window->right_pane_size_value), file_size);
++  scale_factor = MAX (1, gtk_widget_get_scale_factor (window->right_pane));
++  theme = gtk_icon_theme_get_for_screen (gtk_widget_get_screen (GTK_WIDGET (window)));
+ 
+-      g_free (file_size);
++  for (i = 0; i < G_N_ELEMENTS (candidates); i++)
++    {
++      if (gtk_icon_theme_has_icon (theme, candidates[i]))
++        {
++          icon = gtk_icon_theme_load_icon_for_scale (theme, candidates[i], 96, scale_factor, GTK_ICON_LOOKUP_USE_BUILTIN, NULL);
++          if (icon != NULL)
++            break;
++        }
++    }
++
++  if (icon != NULL)
++    {
++      cairo_surface_t *surface = gdk_cairo_surface_create_from_pixbuf (icon, scale_factor, gtk_widget_get_window (window->right_pane));
++      gtk_image_set_from_surface (GTK_IMAGE (window->right_pane_preview_image), surface);
++      cairo_surface_destroy (surface);
++      g_object_unref (icon);
+     }
+   else
+     {
++      gtk_image_set_from_icon_name (GTK_IMAGE (window->right_pane_preview_image), "text-x-generic", GTK_ICON_SIZE_DIALOG);
++    }
++
++  window->right_pane_visual_mode = KANSO_PREVIEW_VISUAL_ICON;
++  gtk_stack_set_visible_child_name (GTK_STACK (window->right_pane_preview_stack), "image");
++}
++
++static void
++kanso_standalone_preview_size_allocate (GtkWidget     *widget,
++                                        GtkAllocation *allocation,
++                                        ThunarWindow  *window)
++{
++  GdkPixbuf *pixbuf;
++
++  if (window == NULL || gtk_widget_in_destruction (GTK_WIDGET (window)))
++    return;
++
++  if (window->right_pane_visual_mode != KANSO_PREVIEW_VISUAL_PIXBUF)
++    return;
++
++  pixbuf = window->preview_image_pixbuf != NULL ? window->preview_image_pixbuf
++                                                : window->right_pane_fallback_pixbuf;
++  if (pixbuf != NULL)
++    kanso_standalone_preview_render_pixbuf (window, pixbuf, FALSE);
++}
++
++static void
++kanso_standalone_preview_apply_single_meta (ThunarWindow                  *window,
++                                            ThunarFile                    *file,
++                                            KansoPreviewCategory           cat,
++                                            const KansoPreviewProbeResult *probe,
++                                            gint                           sync_img_w,
++                                            gint                           sync_img_h,
++                                            gboolean                       file_size_binary)
++{
++  const gchar *mime;
++  gboolean     is_broken_symlink;
++  gint         row = 0;
++
++  kanso_standalone_preview_clear_meta (window);
++
++  mime = thunar_file_get_content_type (file);
++  is_broken_symlink = (mime != NULL && g_content_type_equals (mime, "inode/symlink"));
++
++  if (thunar_file_is_symlink (file))
++    {
++      const gchar *target = thunar_file_get_symlink_target (file);
++      if (target != NULL && *target != '\0')
++        kanso_standalone_preview_add_row (window, &row, _("Target"), target, FALSE, PANGO_WRAP_CHAR);
++      if (is_broken_symlink)
++        goto finalize_grid;
++    }
++
++  switch (cat)
++    {
++    case KANSO_PREVIEW_CAT_IMAGE:
++      {
++        gint w = (probe != NULL && probe->img_w > 0) ? probe->img_w : sync_img_w;
++        gint h = (probe != NULL && probe->img_h > 0) ? probe->img_h : sync_img_h;
++        if (w > 0 && h > 0)
++          {
++            gchar *dims = kanso_preview_format_dimensions_markup (w, h);
++            kanso_standalone_preview_add_row (window, &row, _("Dimensions"), dims, TRUE, PANGO_WRAP_WORD_CHAR);
++            g_free (dims);
++          }
++        {
++          gchar *size_str = thunar_file_get_size_string_formatted (file, file_size_binary);
++          kanso_standalone_preview_add_row (window, &row, _("Size"), size_str, FALSE, PANGO_WRAP_WORD_CHAR);
++          g_free (size_str);
++        }
++      }
++      break;
++
++    case KANSO_PREVIEW_CAT_VIDEO:
++      {
++        if (probe != NULL && probe->vid_w > 0 && probe->vid_h > 0)
++          {
++            gchar *res_markup;
++            if (probe->vid_fps >= 1.0)
++              {
++                gint    rounded = (gint) (probe->vid_fps + 0.5);
++                gdouble diff = probe->vid_fps - (gdouble) rounded;
++                gchar  *fps_str;
++                if (diff < 0.0)
++                  diff = -diff;
++                if (diff <= 0.05)
++                  fps_str = g_strdup_printf ("%d fps", rounded);
++                else
++                  fps_str = g_strdup_printf ("%.2f fps", probe->vid_fps);
++                res_markup = g_markup_printf_escaped ("%d \303\227 %d  <span alpha=\"55%%\">%s</span>",
++                                                      probe->vid_w, probe->vid_h, fps_str);
++                g_free (fps_str);
++              }
++            else
++              {
++                res_markup = g_markup_printf_escaped ("%d \303\227 %d", probe->vid_w, probe->vid_h);
++              }
++            kanso_standalone_preview_add_row (window, &row, _("Resolution"), res_markup, TRUE, PANGO_WRAP_WORD_CHAR);
++            g_free (res_markup);
++          }
++
++        if (probe != NULL && probe->duration_sec > 0.0)
++          {
++            gchar *dur = kanso_preview_format_duration (probe->duration_sec);
++            kanso_standalone_preview_add_row (window, &row, _("Duration"), dur, FALSE, PANGO_WRAP_WORD_CHAR);
++            g_free (dur);
++          }
++
++        if (probe != NULL && probe->vid_codec != NULL)
++          {
++            gchar *codec_markup;
++            if (probe->aud_codec != NULL)
++              codec_markup = g_markup_printf_escaped ("%s  <span alpha=\"55%%\">/ %s</span>",
++                                                      probe->vid_codec, probe->aud_codec);
++            else
++              codec_markup = g_markup_printf_escaped ("%s", probe->vid_codec);
++            kanso_standalone_preview_add_row (window, &row, _("Codec"), codec_markup, TRUE, PANGO_WRAP_WORD_CHAR);
++            g_free (codec_markup);
++          }
++
++        {
++          gchar *size_str = thunar_file_get_size_string_formatted (file, file_size_binary);
++          kanso_standalone_preview_add_row (window, &row, _("Size"), size_str, FALSE, PANGO_WRAP_WORD_CHAR);
++          g_free (size_str);
++        }
++      }
++      break;
++
++    case KANSO_PREVIEW_CAT_AUDIO:
++      {
++        if (probe != NULL && probe->artist != NULL)
++          kanso_standalone_preview_add_row (window, &row, _("Artist"), probe->artist, FALSE, PANGO_WRAP_WORD_CHAR);
++        if (probe != NULL && probe->album != NULL)
++          kanso_standalone_preview_add_row (window, &row, _("Album"), probe->album, FALSE, PANGO_WRAP_WORD_CHAR);
++
++        if (probe != NULL && probe->duration_sec > 0.0)
++          {
++            gchar *dur = kanso_preview_format_duration (probe->duration_sec);
++            kanso_standalone_preview_add_row (window, &row, _("Duration"), dur, FALSE, PANGO_WRAP_WORD_CHAR);
++            g_free (dur);
++          }
++
++        if (probe != NULL && (probe->aud_codec != NULL || probe->aud_sample_rate > 0 || probe->aud_bitrate > 0))
++          {
++            GString *details = g_string_new (NULL);
++            gchar   *fmt_markup;
++
++            if (probe->aud_sample_rate > 0)
++              {
++                if (probe->aud_sample_rate % 1000 == 0)
++                  g_string_append_printf (details, "%d kHz", probe->aud_sample_rate / 1000);
++                else
++                  g_string_append_printf (details, "%.1f kHz", (gdouble) probe->aud_sample_rate / 1000.0);
++              }
++            if (probe->aud_bitrate >= 1000)
++              {
++                if (details->len > 0)
++                  g_string_append (details, " \302\267 ");
++                g_string_append_printf (details, "%" G_GINT64_FORMAT " kbps", (probe->aud_bitrate + 500) / 1000);
++              }
++
++            if (probe->aud_codec != NULL && details->len > 0)
++              fmt_markup = g_markup_printf_escaped ("%s  <span alpha=\"55%%\">%s</span>", probe->aud_codec, details->str);
++            else if (probe->aud_codec != NULL)
++              fmt_markup = g_markup_printf_escaped ("%s", probe->aud_codec);
++            else
++              fmt_markup = g_markup_printf_escaped ("%s", details->str);
++
++            kanso_standalone_preview_add_row (window, &row, _("Format"), fmt_markup, TRUE, PANGO_WRAP_WORD_CHAR);
++            g_free (fmt_markup);
++            g_string_free (details, TRUE);
++          }
++
++        {
++          gchar *size_str = thunar_file_get_size_string_formatted (file, file_size_binary);
++          kanso_standalone_preview_add_row (window, &row, _("Size"), size_str, FALSE, PANGO_WRAP_WORD_CHAR);
++          g_free (size_str);
++        }
++      }
++      break;
++
++    case KANSO_PREVIEW_CAT_PDF:
++      {
++        if (probe != NULL && probe->pdf_pages > 0)
++          {
++            gchar *pages_str = g_strdup_printf ("%d", probe->pdf_pages);
++            kanso_standalone_preview_add_row (window, &row, _("Pages"), pages_str, FALSE, PANGO_WRAP_WORD_CHAR);
++            g_free (pages_str);
++          }
++        {
++          gchar *size_str = thunar_file_get_size_string_formatted (file, file_size_binary);
++          kanso_standalone_preview_add_row (window, &row, _("Size"), size_str, FALSE, PANGO_WRAP_WORD_CHAR);
++          g_free (size_str);
++        }
++      }
++      break;
++
++    case KANSO_PREVIEW_CAT_TEXT:
++      {
++        if (probe != NULL && probe->has_line_count)
++          {
++            gchar *lines_str = g_strdup_printf ("%" G_GUINT64_FORMAT, probe->line_count);
++            kanso_standalone_preview_add_row (window, &row, _("Lines"), lines_str, FALSE, PANGO_WRAP_WORD_CHAR);
++            g_free (lines_str);
++          }
++        {
++          gchar *size_str = thunar_file_get_size_string_formatted (file, file_size_binary);
++          kanso_standalone_preview_add_row (window, &row, _("Size"), size_str, FALSE, PANGO_WRAP_WORD_CHAR);
++          g_free (size_str);
++        }
++      }
++      break;
++
++    case KANSO_PREVIEW_CAT_FOLDER:
++      {
++        if (probe != NULL && probe->has_folder_counts)
++          {
++            guint total = probe->folder_dirs + probe->folder_files;
++            if (total == 0)
++              {
++                gchar *empty_markup = g_markup_printf_escaped ("<span alpha=\"55%%\">%s</span>", _("Empty"));
++                kanso_standalone_preview_add_row (window, &row, _("Items"), empty_markup, TRUE, PANGO_WRAP_WORD_CHAR);
++                g_free (empty_markup);
++              }
++            else if (probe->folder_dirs > 0 && probe->folder_files > 0)
++              {
++                const gchar *suffix = probe->folder_capped ? "+" : "";
++                gchar       *dir_part = g_strdup_printf (ngettext ("%u folder", "%u folders", probe->folder_dirs), probe->folder_dirs);
++                gchar       *file_part = g_strdup_printf (ngettext ("%u file", "%u files", probe->folder_files), probe->folder_files);
++                gchar       *items_markup = g_markup_printf_escaped ("%u%s  <span alpha=\"55%%\">%s, %s</span>",
++                                                                     total, suffix, dir_part, file_part);
++                kanso_standalone_preview_add_row (window, &row, _("Items"), items_markup, TRUE, PANGO_WRAP_WORD_CHAR);
++                g_free (dir_part);
++                g_free (file_part);
++                g_free (items_markup);
++              }
++            else if (probe->folder_dirs > 0)
++              {
++                const gchar *suffix = probe->folder_capped ? "+" : "";
++                gchar       *dirs_str = g_strdup_printf (ngettext ("%u%s folder", "%u%s folders", probe->folder_dirs),
++                                                         probe->folder_dirs, suffix);
++                kanso_standalone_preview_add_row (window, &row, _("Items"), dirs_str, FALSE, PANGO_WRAP_WORD_CHAR);
++                g_free (dirs_str);
++              }
++            else
++              {
++                const gchar *suffix = probe->folder_capped ? "+" : "";
++                gchar       *files_str = g_strdup_printf (ngettext ("%u%s file", "%u%s files", probe->folder_files),
++                                                          probe->folder_files, suffix);
++                kanso_standalone_preview_add_row (window, &row, _("Items"), files_str, FALSE, PANGO_WRAP_WORD_CHAR);
++                g_free (files_str);
++              }
++          }
++      }
++      break;
++
++    case KANSO_PREVIEW_CAT_DOCUMENT:
++    case KANSO_PREVIEW_CAT_ARCHIVE:
++    case KANSO_PREVIEW_CAT_OTHER:
++    default:
++      {
++        gchar *size_str = thunar_file_get_size_string_formatted (file, file_size_binary);
++        kanso_standalone_preview_add_row (window, &row, _("Size"), size_str, FALSE, PANGO_WRAP_WORD_CHAR);
++        g_free (size_str);
++      }
++      break;
++    }
++
++finalize_grid:
++  gtk_widget_set_visible (window->right_pane_separator, row > 0);
++  gtk_widget_set_visible (window->right_pane_grid, row > 0);
++}
++
++static void
++kanso_standalone_preview_probe_done (GObject      *source_object,
++                                     GAsyncResult *result,
++                                     gpointer      user_data)
++{
++  ThunarWindow            *window = THUNAR_WINDOW (source_object);
++  KansoPreviewProbeResult *res;
++
++  res = g_task_propagate_pointer (G_TASK (result), NULL);
++  if (res == NULL)
++    return;
++
++  if (gtk_widget_in_destruction (GTK_WIDGET (window))
++      || res->seq != window->right_pane_probe_seq)
++    {
++      kanso_preview_probe_result_free (res);
++      return;
++    }
++
++  if (res->cat == KANSO_PREVIEW_CAT_TEXT)
++    {
++      if (res->text_valid)
++        {
++          if (res->text_empty)
++            {
++              const gchar *placeholder = (res->has_line_count && res->line_count == 0) ? _("Empty file") : _("Blank text");
++              gchar       *empty_markup = g_markup_printf_escaped ("<span alpha=\"55%%\">%s</span>", placeholder);
++              gtk_label_set_markup (GTK_LABEL (window->right_pane_text_label), empty_markup);
++              g_free (empty_markup);
++            }
++          else
++            {
++              gtk_label_set_text (GTK_LABEL (window->right_pane_text_label), res->snippet != NULL ? res->snippet : "");
++            }
++          window->right_pane_visual_mode = KANSO_PREVIEW_VISUAL_TEXT;
++          gtk_stack_set_visible_child_name (GTK_STACK (window->right_pane_preview_stack), "text");
++        }
++      else
++        {
++          kanso_standalone_preview_render_file_icon (window, res->file);
++        }
++    }
++  else if (res->cat == KANSO_PREVIEW_CAT_IMAGE && res->fallback_pixbuf != NULL)
++    {
++      g_clear_object (&window->right_pane_fallback_pixbuf);
++      window->right_pane_fallback_pixbuf = g_object_ref (res->fallback_pixbuf);
++      if (window->preview_image_pixbuf == NULL)
++        kanso_standalone_preview_render_pixbuf (window, window->right_pane_fallback_pixbuf, TRUE);
++    }
++
++  kanso_standalone_preview_apply_single_meta (window, res->file, res->cat, res, 0, 0, res->file_size_binary);
++  kanso_preview_probe_result_free (res);
++}
++
++static void
++kanso_standalone_preview_launch_probe (ThunarWindow         *window,
++                                       KansoPreviewProbeJob *job)
++{
++  GTask *task;
++
++  g_clear_object (&window->right_pane_probe_cancellable);
++  window->right_pane_probe_cancellable = g_cancellable_new ();
++
++  task = g_task_new (window, window->right_pane_probe_cancellable, kanso_standalone_preview_probe_done, NULL);
++  g_task_set_task_data (task, job, kanso_preview_probe_job_free);
++  g_task_run_in_thread (task, kanso_standalone_preview_probe_thread);
++  g_object_unref (task);
++}
++
++static gboolean
++kanso_standalone_preview_probe_timeout_cb (gpointer user_data)
++{
++  KansoPreviewProbeJob *job = user_data;
++  ThunarWindow         *window = job->window;
++
++  if (window == NULL || gtk_widget_in_destruction (GTK_WIDGET (window)))
++    return G_SOURCE_REMOVE;
++
++  window->right_pane_probe_timeout_id = 0;
++
++  if (job->seq != window->right_pane_probe_seq)
++    return G_SOURCE_REMOVE;
++
++  /* Clone job for GTask ownership since timeout destroy-notify frees the original */
++  {
++    KansoPreviewProbeJob *task_job = g_new0 (KansoPreviewProbeJob, 1);
++    task_job->window = window;
++    task_job->file = g_object_ref (job->file);
++    task_job->path = g_strdup (job->path);
++    task_job->mime = g_strdup (job->mime);
++    task_job->cat = job->cat;
++    task_job->seq = job->seq;
++    task_job->file_size = job->file_size;
++    task_job->show_hidden = job->show_hidden;
++    task_job->file_size_binary = job->file_size_binary;
++    task_job->need_fallback_pixbuf = job->need_fallback_pixbuf;
++    kanso_standalone_preview_launch_probe (window, task_job);
++  }
++
++  return G_SOURCE_REMOVE;
++}
++
++static void
++thunar_window_update_standalone_image_preview (ThunarWindow *window)
++{
++  ThunarImagePreviewMode effective_preview_mode;
++  gboolean               last_image_preview_visible;
++  gboolean               file_size_binary;
++  GList                 *selected_files;
++  guint                  n_selected;
++
++  if (window->view == NULL)
++    return;
++
++  g_object_get (G_OBJECT (window->preferences),
++                "last-image-preview-visible", &last_image_preview_visible,
++                "misc-file_size_binary", &file_size_binary,
++                NULL);
++  effective_preview_mode = thunar_window_get_image_preview_mode (window);
++
++  if (!last_image_preview_visible || effective_preview_mode != THUNAR_IMAGE_PREVIEW_MODE_STANDALONE)
++    {
++      kanso_standalone_preview_cancel_probe (window);
++      g_clear_pointer (&window->right_pane_probe_uri, g_free);
++      return;
++    }
++
++  selected_files = thunar_view_get_selected_files (THUNAR_VIEW (window->view));
++  n_selected = g_list_length (selected_files);
++
++  if (n_selected == 0)
++    {
++      kanso_standalone_preview_cancel_probe (window);
++      g_clear_pointer (&window->right_pane_probe_uri, g_free);
++      g_clear_object (&window->right_pane_fallback_pixbuf);
+       gtk_image_clear (GTK_IMAGE (window->right_pane_preview_image));
+-      gtk_label_set_text (GTK_LABEL (window->right_pane_image_label), _("Select an image to preview"));
+-      gtk_widget_hide (window->right_pane_size_label);
+-      gtk_label_set_text (GTK_LABEL (window->right_pane_size_value), "");
++      gtk_stack_set_visible_child_name (GTK_STACK (window->right_pane_preview_stack), "empty");
++      gtk_widget_set_vexpand (window->right_pane_preview_stack, TRUE);
++      gtk_widget_set_valign (window->right_pane_preview_stack, GTK_ALIGN_CENTER);
++      gtk_widget_hide (window->right_pane_header_box);
++      gtk_widget_hide (window->right_pane_separator);
++      gtk_widget_hide (window->right_pane_grid);
++      kanso_standalone_preview_clear_meta (window);
++      window->right_pane_visual_mode = KANSO_PREVIEW_VISUAL_EMPTY;
++      return;
+     }
++
++  /* Switch stack from centered empty state to top-anchored content */
++  gtk_widget_set_vexpand (window->right_pane_preview_stack, FALSE);
++  gtk_widget_set_valign (window->right_pane_preview_stack, GTK_ALIGN_START);
++
++  if (n_selected > 1)
++    {
++      GList   *lp;
++      guint    n_dirs = 0;
++      guint    n_files = 0;
++      guint    n_images = 0;
++      guint    n_videos = 0;
++      guint    n_audio = 0;
++      guint64  total_size = 0;
++      gchar   *title;
++      gint     row = 0;
++
++      kanso_standalone_preview_cancel_probe (window);
++      g_clear_pointer (&window->right_pane_probe_uri, g_free);
++      g_clear_object (&window->right_pane_fallback_pixbuf);
++
++      for (lp = selected_files; lp != NULL; lp = lp->next)
++        {
++          ThunarFile          *f = THUNAR_FILE (lp->data);
++          KansoPreviewCategory c = kanso_preview_classify_file (f);
++          if (c == KANSO_PREVIEW_CAT_FOLDER)
++            {
++              n_dirs++;
++            }
++          else
++            {
++              n_files++;
++              if (!thunar_file_is_symlink (f))
++                total_size += thunar_file_get_size (f);
++              if (c == KANSO_PREVIEW_CAT_IMAGE)
++                n_images++;
++              else if (c == KANSO_PREVIEW_CAT_VIDEO)
++                n_videos++;
++              else if (c == KANSO_PREVIEW_CAT_AUDIO)
++                n_audio++;
++            }
++        }
++
++      kanso_standalone_preview_render_multi_icon (window);
++
++      if (n_dirs == n_selected)
++        title = g_strdup_printf (_("%u folders selected"), n_selected);
++      else if (n_images == n_selected)
++        title = g_strdup_printf (_("%u images selected"), n_selected);
++      else if (n_videos == n_selected)
++        title = g_strdup_printf (_("%u videos selected"), n_selected);
++      else if (n_audio == n_selected)
++        title = g_strdup_printf (_("%u audio files selected"), n_selected);
++      else
++        title = g_strdup_printf (_("%u items selected"), n_selected);
++
++      gtk_label_set_text (GTK_LABEL (window->right_pane_image_label), title);
++      g_free (title);
++      gtk_widget_hide (window->right_pane_type_label);
++      gtk_widget_show (window->right_pane_header_box);
++
++      kanso_standalone_preview_clear_meta (window);
++      if (n_files > 0)
++        {
++          gchar *total_str = g_format_size_full (total_size,
++                                                 file_size_binary ? G_FORMAT_SIZE_IEC_UNITS : G_FORMAT_SIZE_DEFAULT);
++          kanso_standalone_preview_add_row (window, &row, _("Total size"), total_str, FALSE, PANGO_WRAP_WORD_CHAR);
++          g_free (total_str);
++        }
++      if (n_files > 0 && n_dirs > 0)
++        {
++          gchar *file_part = g_strdup_printf (ngettext ("%u file", "%u files", n_files), n_files);
++          gchar *dir_part = g_strdup_printf (ngettext ("%u folder", "%u folders", n_dirs), n_dirs);
++          gchar *breakdown = g_strdup_printf ("%s, %s", file_part, dir_part);
++          kanso_standalone_preview_add_row (window, &row, _("Breakdown"), breakdown, FALSE, PANGO_WRAP_WORD_CHAR);
++          g_free (file_part);
++          g_free (dir_part);
++          g_free (breakdown);
++        }
++      gtk_widget_set_visible (window->right_pane_separator, row > 0);
++      gtk_widget_set_visible (window->right_pane_grid, row > 0);
++      return;
++    }
++
++  /* Single selected file */
++  {
++    ThunarFile          *file = THUNAR_FILE (selected_files->data);
++    gchar               *uri = thunar_file_dup_uri (file);
++    KansoPreviewCategory cat = kanso_preview_classify_file (file);
++    const gchar         *display_name = thunar_file_get_display_name (file);
++    const gchar         *mime = thunar_file_get_content_type (file);
++    gboolean             is_broken_symlink = (mime != NULL && g_content_type_equals (mime, "inode/symlink"));
++    gboolean             is_svg = (cat == KANSO_PREVIEW_CAT_IMAGE && g_strcmp0 (mime, "image/svg+xml") == 0);
++    gchar               *subtitle;
++    gint                 sync_img_w = 0;
++    gint                 sync_img_h = 0;
++
++    /* Fast path: thumbnail finished loading for the already-displayed file */
++    if (window->right_pane_probe_uri != NULL && g_strcmp0 (window->right_pane_probe_uri, uri) == 0)
++      {
++        g_free (uri);
++        if (window->preview_image_pixbuf != NULL && cat != KANSO_PREVIEW_CAT_TEXT)
++          kanso_standalone_preview_render_pixbuf (window, window->preview_image_pixbuf, TRUE);
++        return;
++      }
++
++    kanso_standalone_preview_cancel_probe (window);
++    g_clear_pointer (&window->right_pane_probe_uri, g_free);
++    g_clear_object (&window->right_pane_fallback_pixbuf);
++    window->right_pane_probe_uri = uri;
++
++    /* Header: filename + clean MIME subtitle */
++    gtk_label_set_text (GTK_LABEL (window->right_pane_image_label), display_name != NULL ? display_name : "");
++    subtitle = kanso_preview_format_type_subtitle (file);
++    if (subtitle != NULL && *subtitle != '\0')
++      {
++        gtk_label_set_text (GTK_LABEL (window->right_pane_type_label), subtitle);
++        gtk_widget_show (window->right_pane_type_label);
++      }
++    else
++      {
++        gtk_widget_hide (window->right_pane_type_label);
++      }
++    g_free (subtitle);
++    gtk_widget_show (window->right_pane_header_box);
++
++    /* Instant visual preview */
++    if (cat != KANSO_PREVIEW_CAT_TEXT && window->preview_image_pixbuf != NULL)
++      {
++        kanso_standalone_preview_render_pixbuf (window, window->preview_image_pixbuf, TRUE);
++      }
++    else if (cat == KANSO_PREVIEW_CAT_TEXT && thunar_file_is_local (file) && !is_broken_symlink)
++      {
++        /* Keep stack clean for the ~1 ms async snippet read to avoid flashing a 96 px icon */
++        gtk_label_set_text (GTK_LABEL (window->right_pane_text_label), "");
++        window->right_pane_visual_mode = KANSO_PREVIEW_VISUAL_TEXT;
++        gtk_stack_set_visible_child_name (GTK_STACK (window->right_pane_preview_stack), "text");
++      }
++    else
++      {
++        kanso_standalone_preview_render_file_icon (window, file);
++      }
++
++    /* Read SVG dimensions on main thread (safe for librsvg, bounded to 2 MiB) */
++    if (is_svg && thunar_file_is_local (file) && !is_broken_symlink)
++      {
++        gchar *svg_path = g_file_get_path (thunar_file_get_file (file));
++        if (svg_path != NULL)
++          {
++            struct stat st;
++            if (stat (svg_path, &st) == 0 && S_ISREG (st.st_mode) && st.st_size <= (off_t) (2 * 1024 * 1024))
++              {
++                gdk_pixbuf_get_file_info (svg_path, &sync_img_w, &sync_img_h);
++                if (window->preview_image_pixbuf == NULL)
++                  {
++                    GdkPixbuf *svg_pix = gdk_pixbuf_new_from_file_at_scale (svg_path, 512, 512, TRUE, NULL);
++                    if (svg_pix != NULL)
++                      {
++                        window->right_pane_fallback_pixbuf = svg_pix;
++                        kanso_standalone_preview_render_pixbuf (window, svg_pix, TRUE);
++                      }
++                  }
++              }
++            g_free (svg_path);
++          }
++      }
++
++    /* Populate instant synchronous metadata rows immediately */
++    kanso_standalone_preview_apply_single_meta (window, file, cat, NULL, sync_img_w, sync_img_h, file_size_binary);
++
++    /* Launch async background probe for local files needing deeper metadata */
++    if (thunar_file_is_local (file)
++        && !is_broken_symlink
++        && !is_svg
++        && (cat == KANSO_PREVIEW_CAT_IMAGE
++            || cat == KANSO_PREVIEW_CAT_VIDEO
++            || cat == KANSO_PREVIEW_CAT_AUDIO
++            || cat == KANSO_PREVIEW_CAT_PDF
++            || cat == KANSO_PREVIEW_CAT_TEXT
++            || cat == KANSO_PREVIEW_CAT_FOLDER))
++      {
++        gchar *local_path = g_file_get_path (thunar_file_get_file (file));
++        if (local_path != NULL)
++          {
++            KansoPreviewProbeJob *job = g_new0 (KansoPreviewProbeJob, 1);
++            job->window = window;
++            job->file = g_object_ref (file);
++            job->path = local_path;
++            job->mime = g_strdup (mime);
++            job->cat = cat;
++            job->seq = window->right_pane_probe_seq;
++            job->file_size = (goffset) thunar_file_get_size (file);
++            job->show_hidden = window->show_hidden;
++            job->file_size_binary = file_size_binary;
++            job->need_fallback_pixbuf = (cat == KANSO_PREVIEW_CAT_IMAGE && window->preview_image_pixbuf == NULL);
++
++            if (cat == KANSO_PREVIEW_CAT_VIDEO
++                || cat == KANSO_PREVIEW_CAT_AUDIO
++                || cat == KANSO_PREVIEW_CAT_PDF)
++              {
++                /* Brief 40 ms debounce avoids spawning ffprobe/pdfinfo storms on fast key-repeat */
++                window->right_pane_probe_timeout_id = g_timeout_add_full (G_PRIORITY_DEFAULT,
++                                                                          40,
++                                                                          kanso_standalone_preview_probe_timeout_cb,
++                                                                          job,
++                                                                          kanso_preview_probe_job_free);
++              }
++            else
++              {
++                kanso_standalone_preview_launch_probe (window, job);
++              }
++          }
++      }
++  }
+ }
+ 
+ 
+@@ -7377,6 +9335,10 @@
+ static void
+ thunar_window_preview_file_destroyed (ThunarWindow *window)
+ {
++  kanso_standalone_preview_cancel_probe (window);
++  g_clear_pointer (&window->right_pane_probe_uri, g_free);
++  g_clear_object (&window->right_pane_fallback_pixbuf);
++
+   if (window->preview_image_file != NULL)
+     {
+       g_signal_handlers_disconnect_by_data (window->preview_image_file, window);

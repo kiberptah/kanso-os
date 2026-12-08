@@ -399,6 +399,66 @@ scrolledwindow > viewport {
     background-color: alpha(@kanso_bg, 0.35);
 }
 
+/* Kanso standalone right-hand file preview pane (does not affect embedded bottom-left thumbnail) */
+.thunar .kanso-preview-pane,
+.thunar .kanso-preview-pane:backdrop,
+.thunar .kanso-preview-pane > viewport {
+    background-color: transparent;
+    border: none;
+}
+
+.thunar .kanso-preview-container {
+    padding: 16px 14px;
+}
+
+.thunar .kanso-preview-image {
+    margin-bottom: 14px;
+}
+
+.thunar .kanso-preview-text-card {
+    background-color: @kanso_bg_elevated;
+    border: 1px solid @kanso_border;
+    border-radius: 8px;
+    padding: 10px 12px;
+    margin-bottom: 14px;
+}
+
+.thunar .kanso-preview-text-snippet {
+    color: alpha(@kanso_fg, 0.88);
+}
+
+.thunar .kanso-preview-empty {
+    color: @kanso_fg_muted;
+    padding: 16px 12px;
+}
+
+.thunar .kanso-preview-header {
+    margin-bottom: 0;
+}
+
+.thunar .kanso-preview-title {
+    color: @kanso_fg;
+}
+
+.thunar .kanso-preview-subtitle {
+    color: @kanso_fg_muted;
+}
+
+.thunar .kanso-preview-separator {
+    background-color: @kanso_border;
+    min-height: 1px;
+    margin-top: 10px;
+    margin-bottom: 10px;
+}
+
+.thunar .kanso-preview-meta-key {
+    color: @kanso_fg_muted;
+}
+
+.thunar .kanso-preview-meta-value {
+    color: @kanso_fg;
+}
+
 .thunar .standard-view treeview.view header button,
 .thunar .standard-view treeview.view header button:active,
 .thunar .standard-view treeview.view header button:backdrop {

@@ -217,7 +217,7 @@ diff -ruN sfwbar-orig/src/gui/bar.c sfwbar-1.0_beta17/src/gui/bar.c
 diff -ruN sfwbar-orig/src/gui/barworkspaces.c sfwbar-1.0_beta17/src/gui/barworkspaces.c
 --- sfwbar-orig/src/gui/barworkspaces.c	1970-01-01 03:00:00.000000000 +0300
 +++ sfwbar-1.0_beta17/src/gui/barworkspaces.c	2026-12-08 08:31:02.390226530 +0300
-@@ -0,0 +1,1532 @@
+@@ -0,0 +1,1559 @@
 +/* This entire file is licensed under GNU General Public License v3.0
 + *
 + * Kanso OS — Taskbar Workspace Switcher Widget & Docked Schematic Menu for sfwbar.
@@ -559,6 +559,24 @@ diff -ruN sfwbar-orig/src/gui/barworkspaces.c sfwbar-1.0_beta17/src/gui/barworks
 +
 +/* ── Taskbar Button Workspace Number Renderer ────────────────────────────── */
 +
++static gint bar_ws_fit_parity ( gdouble target, gint parity, gint lo, gint hi )
++{
++  gint v = CLAMP((gint)floor(target + 0.5), lo, hi);
++
++  if((v & 1) != (parity & 1))
++  {
++    gint dn = v - 1;
++    gint up = v + 1;
++    if(dn >= lo && up <= hi)
++      v = (fabs((gdouble)up - target) < fabs((gdouble)dn - target)) ? up : dn;
++    else if(dn >= lo)
++      v = dn;
++    else if(up <= hi)
++      v = up;
++  }
++  return v;
++}
++
 +static gboolean bar_ws_btn_icon_draw_cb ( GtkWidget *image, cairo_t *cr,
 +    gpointer data )
 +{
@@ -567,8 +585,8 @@ diff -ruN sfwbar-orig/src/gui/barworkspaces.c sfwbar-1.0_beta17/src/gui/barworks
 +  GtkStateFlags state;
 +  GdkRGBA fg;
 +  wf_ws_snapshot_t snap;
-+  gint alloc_w, alloc_h, cols, active_num;
-+  gdouble min_dim, bw, bh, fx, fy, radius, stroke_w, font_px, active_alpha;
++  gint alloc_w, alloc_h, cols, active_num, min_dim_i, max_bh, min_bh, bh_i, bw_i;
++  gdouble raw_bh, bw, bh, fx, fy, radius, stroke_w, font_px, active_alpha;
 +  gdouble px1 = 0.0, py1 = 0.0, px2 = 0.0, py2 = 0.0;
 +  gboolean highlighted;
 +  gchar num_buf[16];
@@ -596,18 +614,27 @@ diff -ruN sfwbar-orig/src/gui/barworkspaces.c sfwbar-1.0_beta17/src/gui/barworks
 +  active_alpha = highlighted ? 1.0 : 0.92;
 +
 +  g_snprintf(num_buf, sizeof(num_buf), "%d", active_num);
-+  min_dim = (gdouble)MIN(alloc_w, alloc_h);
-+  bh = floor(CLAMP(min_dim * 0.92, 13.0, MAX(13.0, min_dim - 1.0)) + 0.5);
-+  bw = bh;
-+  if(active_num >= 10 && (gdouble)alloc_w >= bh + 5.0)
-+    bw = floor(MIN((gdouble)alloc_w - 2.0, bh * 1.24) + 0.5);
-+  fx = floor(((gdouble)alloc_w - bw) * 0.5 + 0.5);
-+  fy = floor(((gdouble)alloc_h - bh) * 0.5 + 0.5);
-+  stroke_w = (bh >= 18.0) ? 1.5 : 1.25;
-+  radius = CLAMP(bh * 0.24, 3.0, 5.0);
++  min_dim_i = MIN(alloc_w, alloc_h);
++  max_bh = MIN(min_dim_i, MAX(10, min_dim_i - 2));
++  min_bh = MIN(max_bh, 10);
++  raw_bh = CLAMP((gdouble)min_dim_i * 0.92, (gdouble)min_bh, (gdouble)max_bh);
++  bh_i = bar_ws_fit_parity(raw_bh, min_dim_i & 1, min_bh, max_bh);
++  bw_i = bh_i;
++  if(active_num >= 10 && alloc_w >= bh_i + 5)
++  {
++    gint max_bw = alloc_w - 2;
++    gdouble raw_bw = MIN((gdouble)max_bw, (gdouble)bh_i * 1.24);
++    bw_i = bar_ws_fit_parity(raw_bw, alloc_w & 1, bh_i, max_bw);
++  }
++  bw = (gdouble)bw_i;
++  bh = (gdouble)bh_i;
++  fx = ((gdouble)alloc_w - bw) * 0.5;
++  fy = ((gdouble)alloc_h - bh) * 0.5;
++  stroke_w = (bh >= 18.0) ? 1.5 : ((bh >= 13.0) ? 1.25 : 1.0);
++  radius = CLAMP(bh * 0.24, MIN(3.0, bh * 0.25), 5.0);
 +  font_px = (active_num >= 10)
-+      ? CLAMP(bh * 0.52, 8.5, 13.5)
-+      : CLAMP(bh * 0.60, 9.5, 15.5);
++      ? CLAMP(bh * 0.52, 5.0, 13.5)
++      : CLAMP(bh * 0.60, 5.5, 15.5);
 +
 +  cairo_save(cr);
 +  cairo_set_antialias(cr, CAIRO_ANTIALIAS_BEST);

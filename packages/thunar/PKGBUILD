@@ -31,10 +31,17 @@
 #     dedicated clipped container with physically separated left/right overflow
 #     arrows (zero arrow/tab overlap) and VSync-driven 150ms cubic ease-out
 #     scrolling on arrow clicks, wheel scroll, and tab switches.
+#   - standalone-preview-details.patch: upgrade only the right-hand Standalone
+#     preview pane (leaving bottom-left Embedded thumbnail unchanged) with a
+#     top-anchored layout, bold wrapped filename + MIME subtitle, monospace text
+#     snippet card, crisp icon/multi-selection views, and minimal per-type
+#     metadata (Dimensions with faded aspect/MP hint + Size for images;
+#     Resolution/Duration/Codec/Artist/Album/Format/Pages/Lines/Items/Target
+#     for other formats via async non-blocking probes).
 
 pkgname=thunar
 pkgver=4.20.10
-pkgrel=1.18
+pkgrel=1.19
 pkgdesc='Modern, fast and easy-to-use file manager for Xfce (with Kanso OS row-spacing, highlight, and auto-switch image preview patches)'
 arch=('x86_64')
 url='https://docs.xfce.org/xfce/thunar/start'
@@ -71,6 +78,7 @@ source=(
   'context-menu-view-switcher.patch'
   'compact-notebook-tabs.patch'
   'smooth-pane-tabs.patch'
+  'standalone-preview-details.patch'
 )
 sha256sums=(
   'a5a32b51028dc821155e44cdec025fe70398bae193c619ae6ba8b1babf6f49f1'
@@ -81,6 +89,7 @@ sha256sums=(
   '6a3977cf002a86ada8378e64902642b0b7dc99d7bfce2b5a646609f4e01fe7f6'
   '8979fb6ce2eaf9829b83d3eab320ddf0fa1961cd39860231ac199b8f8a25009b'
   '607b37be1866d3702990cb6bc753677ff547a1bf14d1a16bff2faabb1b41b903'
+  '6a5c2ff0f1c5a4921fdc17ae6cb1c854fa80dc0babada6ed79385efba0a5e495'
 )
 
 prepare() {
@@ -92,6 +101,7 @@ prepare() {
   patch -Np1 -i "${srcdir}/context-menu-view-switcher.patch"
   patch -Np1 -i "${srcdir}/compact-notebook-tabs.patch"
   patch -Np1 -i "${srcdir}/smooth-pane-tabs.patch"
+  patch -Np1 -i "${srcdir}/standalone-preview-details.patch"
 }
 
 build() {
