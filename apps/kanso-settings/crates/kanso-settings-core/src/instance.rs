@@ -171,15 +171,17 @@ pub fn normalize_page_arg(page: Option<String>) -> Option<String> {
 pub fn parse_page_target(raw: &str) -> (String, Option<String>) {
     let trimmed = raw.trim().to_ascii_lowercase();
     if let Some((page_part, anchor_part)) = trimmed.split_once('#') {
-        let page = match page_part.trim() {
-            "taskbar-clock" | "clock" | "time" | "date-time" | "time-date" | "timezone" | "ntp" => {
-                "time".to_string()
-            }
-            "languages" | "locale" | "region" | "language-region" => "language".to_string(),
-            "workspace" | "workspaces" | "virtual-desktops" | "desktops" | "expo" | "vswitch"
-            | "vswipe" => "workspaces".to_string(),
-            other => other.to_string(),
-        };
+        let page =
+            match page_part.trim() {
+                "taskbar-clock" | "clock" | "time" | "date-time" | "time-date" | "timezone"
+                | "ntp" => "time".to_string(),
+                "languages" | "locale" | "region" | "language-region" => "language".to_string(),
+                "workspace" | "workspaces" | "virtual-desktops" | "desktops" | "expo"
+                | "vswitch" | "vswipe" => "workspaces".to_string(),
+                "sound" | "audio" | "volume" | "mixer" | "pavucontrol" | "speakers"
+                | "microphone" => "sound".to_string(),
+                other => other.to_string(),
+            };
         let anchor = anchor_part.trim();
         let anchor_opt = if anchor.is_empty() {
             None
@@ -202,6 +204,10 @@ pub fn parse_page_target(raw: &str) -> (String, Option<String>) {
         }
         "expo" => ("workspaces".to_string(), Some("overview".to_string())),
         "vswipe" => ("workspaces".to_string(), Some("gestures".to_string())),
+        "sound" | "audio" | "volume" | "pavucontrol" => ("sound".to_string(), None),
+        "output" | "speakers" => ("sound".to_string(), Some("output".to_string())),
+        "microphone" | "mic" => ("sound".to_string(), Some("input".to_string())),
+        "mixer" | "volume-mixer" | "app-volume" => ("sound".to_string(), Some("apps".to_string())),
         _ => (trimmed, None),
     }
 }
@@ -748,6 +754,20 @@ mod tests {
         assert_eq!(
             parse_page_target("workspace#navigation"),
             ("workspaces".to_string(), Some("navigation".to_string()))
+        );
+        assert_eq!(parse_page_target("sound"), ("sound".to_string(), None));
+        assert_eq!(parse_page_target("audio"), ("sound".to_string(), None));
+        assert_eq!(
+            parse_page_target("microphone"),
+            ("sound".to_string(), Some("input".to_string()))
+        );
+        assert_eq!(
+            parse_page_target("mixer"),
+            ("sound".to_string(), Some("apps".to_string()))
+        );
+        assert_eq!(
+            parse_page_target("audio#hardware"),
+            ("sound".to_string(), Some("hardware".to_string()))
         );
     }
 }

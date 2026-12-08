@@ -23,6 +23,8 @@ fn main() {
     println!("cargo:rerun-if-changed=protocols/wlr-output-management-unstable-v1.xml");
     println!("cargo:rerun-if-changed=src/wlr_output_bridge.c");
     println!("cargo:rerun-if-changed=src/wlr_output_bridge.h");
+    println!("cargo:rerun-if-changed=src/pulse_bridge.c");
+    println!("cargo:rerun-if-changed=src/pulse_bridge.h");
 
     let out_dir = PathBuf::from(env::var("OUT_DIR").expect("OUT_DIR not set"));
     let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
@@ -52,10 +54,14 @@ fn main() {
         "wayland-scanner private-code wlr-output-management-unstable-v1",
     );
 
-    let c_sources = [proto_code, manifest_dir.join("src/wlr_output_bridge.c")];
+    let c_sources = [
+        proto_code,
+        manifest_dir.join("src/wlr_output_bridge.c"),
+        manifest_dir.join("src/pulse_bridge.c"),
+    ];
 
-    let cflags_raw =
-        pkg_config_stdout(&["--cflags", "wayland-client", "libdrm"]).unwrap_or_default();
+    let cflags_raw = pkg_config_stdout(&["--cflags", "wayland-client", "libdrm", "libpulse"])
+        .unwrap_or_default();
     let cflags: Vec<&str> = cflags_raw.split_whitespace().collect();
 
     let cc = env::var("CC").unwrap_or_else(|_| "cc".to_string());
@@ -101,4 +107,6 @@ fn main() {
     println!("cargo:rustc-link-lib=static=kanso_settings_wlr");
     println!("cargo:rustc-link-lib=wayland-client");
     println!("cargo:rustc-link-lib=drm");
+    println!("cargo:rustc-link-lib=pulse");
+    println!("cargo:rustc-link-lib=m");
 }

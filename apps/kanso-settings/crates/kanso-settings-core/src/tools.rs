@@ -22,19 +22,6 @@ pub struct UtilityCategory {
 
 pub const UTILITY_CATEGORIES: &[UtilityCategory] = &[
     UtilityCategory {
-        id: "sound",
-        title: "Sound",
-        subtitle: "PipeWire output devices, microphones, per-app volume, and audio profiles.",
-        icon_name: "audio-volume-high-symbolic",
-        tools: &[ToolLauncher {
-            label: "Open Volume Control (pavucontrol)",
-            binary: "pavucontrol",
-            args: &[],
-            description: "Manage PipeWire sinks, sources, HDMI/DP audio outputs, and per-application streams.",
-            icon_name: "audio-volume-high-symbolic",
-        }],
-    },
-    UtilityCategory {
         id: "network",
         title: "Network",
         subtitle: "Wi-Fi, Ethernet, VPN tunnels, DNS, and NetworkManager connection profiles.",
@@ -141,14 +128,6 @@ pub fn launch_detached(binary: &str, args: &[&str]) -> std::io::Result<()> {
 /// Returns concise, non-blocking status lines shown inside each Hardware & System category page.
 pub fn probe_category_summary(category_id: &str) -> Vec<(String, String)> {
     match category_id {
-        "sound" => {
-            let pipewire = systemd_user_active("pipewire.service");
-            let wireplumber = systemd_user_active("wireplumber.service");
-            vec![
-                ("PipeWire Audio Server".into(), pipewire),
-                ("WirePlumber Session Manager".into(), wireplumber),
-            ]
-        }
         "network" => {
             let nm = systemd_active("NetworkManager.service");
             let active = Command::new("nmcli")
@@ -231,16 +210,6 @@ fn systemd_enabled(unit: &str) -> String {
         .unwrap_or_else(|| "unknown".into())
 }
 
-fn systemd_user_active(unit: &str) -> String {
-    Command::new("systemctl")
-        .args(["--user", "is-active", unit])
-        .output()
-        .ok()
-        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "unknown".into())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -252,7 +221,6 @@ mod tests {
             .flat_map(|c| c.tools.iter().map(|t| t.binary))
             .collect();
         for required in [
-            "pavucontrol",
             "nm-connection-editor",
             "blueman-manager",
             "wcm",

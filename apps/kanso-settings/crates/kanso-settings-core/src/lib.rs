@@ -8,6 +8,7 @@ pub mod input;
 pub mod instance;
 pub mod language;
 pub mod paths;
+pub mod sound;
 pub mod taskbar;
 pub mod time;
 pub mod tools;

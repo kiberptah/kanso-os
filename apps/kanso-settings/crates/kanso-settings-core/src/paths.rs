@@ -69,6 +69,10 @@ impl KansoPaths {
         self.kanso_dir().join("language.ini")
     }
 
+    pub fn sound_ini(&self) -> PathBuf {
+        self.kanso_dir().join("sound.ini")
+    }
+
     pub fn user_locale_conf(&self) -> PathBuf {
         self.config_dir().join("locale.conf")
     }

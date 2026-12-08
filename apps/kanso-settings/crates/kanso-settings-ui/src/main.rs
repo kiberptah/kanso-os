@@ -27,6 +27,13 @@ use kanso_settings_core::language::{
     PaperOverride, MAX_XKB_LAYOUTS,
 };
 use kanso_settings_core::paths::KansoPaths;
+use kanso_settings_core::sound::{
+    apply_sound_preferences, format_balance, format_db, load_sound_preferences, query_live_sound,
+    resolve_sink_by_query, resolve_source_by_query, sync_set_card_profile, sync_set_default_sink,
+    sync_set_default_source, sync_set_sink_balance, sync_set_sink_mute, sync_set_sink_volume,
+    sync_set_source_mute, sync_set_source_volume, BOOST_MAX_VOLUME_PERCENT,
+    DEFAULT_SYNC_TIMEOUT_MS,
+};
 use kanso_settings_core::taskbar::{
     apply_taskbar_config_with_restart, load_taskbar_config, TaskbarEdge, TaskbarLayer,
     TASKBAR_MAX_THICKNESS_PX, TASKBAR_MIN_THICKNESS_PX,
@@ -457,6 +464,65 @@ enum Commands {
         osd_duration: Option<i32>,
     },
 
+    /// Headless PipeWire / PulseAudio device, volume, balance, profile, and sound preference control
+    Sound {
+        /// Plan mutations without modifying sound.ini, GTK configs, or live PipeWire state
+        #[arg(long)]
+        dry_run: bool,
+
+        /// List audio server status, output/input devices, hardware cards, and active app streams
+        #[arg(long)]
+        list: bool,
+
+        /// Emit machine-readable JSON output (with --list)
+        #[arg(long)]
+        json: bool,
+
+        /// Set default output device by index, PulseAudio name, or description substring
+        #[arg(long)]
+        output: Option<String>,
+
+        /// Set default input (microphone) device by index, PulseAudio name, or description substring
+        #[arg(long)]
+        input: Option<String>,
+
+        /// Set default output volume percentage (0 to 150)
+        #[arg(long)]
+        volume: Option<u32>,
+
+        /// Mute or unmute default output device (true or false)
+        #[arg(long)]
+        mute: Option<bool>,
+
+        /// Set default output left/right balance (-1.0 to 1.0)
+        #[arg(long, allow_hyphen_values = true)]
+        balance: Option<f64>,
+
+        /// Set default input (microphone) volume percentage (0 to 150)
+        #[arg(long)]
+        mic_volume: Option<u32>,
+
+        /// Mute or unmute default input (microphone) device (true or false)
+        #[arg(long)]
+        mic_mute: Option<bool>,
+
+        /// Set an audio card's active profile using `<card_index>:<profile_name>`
+        #[arg(long)]
+        card_profile: Option<String>,
+
+        /// Enable or disable Over-Amplification up to 150% (true or false)
+        #[arg(long)]
+        over_amplification: Option<bool>,
+
+        /// Show or hide output monitor loopback sources in Input Devices (true or false)
+        #[arg(long)]
+        show_monitors: Option<bool>,
+
+        /// Enable or disable system alert sounds (true or false)
+        #[arg(long)]
+        event_sounds: Option<bool>,
+    },
+
     /// Event-driven Wayfire IPC daemon keeping the focused window at 100% and dimming unfocused windows
     WatchOpacity,
 }
@@ -694,6 +760,38 @@ fn main() -> ExitCode {
                 osd,
                 osd_position,
                 osd_duration,
+            ),
+            Commands::Sound {
+                dry_run,
+                list,
+                json,
+                output,
+                input,
+                volume,
+                mute,
+                balance,
+                mic_volume,
+                mic_mute,
+                card_profile,
+                over_amplification,
+                show_monitors,
+                event_sounds,
+            } => run_sound_cli(
+                &paths,
+                dry_run,
+                list,
+                json,
+                output,
+                input,
+                volume,
+                mute,
+                balance,
+                mic_volume,
+                mic_mute,
+                card_profile,
+                over_amplification,
+                show_monitors,
+                event_sounds,
             ),
             Commands::WatchOpacity => match run_opacity_watcher(&paths) {
                 Ok(()) => ExitCode::SUCCESS,
@@ -1979,4 +2077,346 @@ fn run_workspaces_cli(
             ExitCode::FAILURE
         }
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_sound_cli(
+    paths: &KansoPaths,
+    dry_run: bool,
+    list: bool,
+    json: bool,
+    output: Option<String>,
+    input: Option<String>,
+    volume: Option<u32>,
+    mute: Option<bool>,
+    balance: Option<f64>,
+    mic_volume: Option<u32>,
+    mic_mute: Option<bool>,
+    card_profile: Option<String>,
+    over_amplification: Option<bool>,
+    show_monitors: Option<bool>,
+    event_sounds: Option<bool>,
+) -> ExitCode {
+    let mut prefs = load_sound_preferences(paths);
+    let mut pref_mutated = false;
+
+    if let Some(v) = over_amplification {
+        prefs.over_amplification = v;
+        pref_mutated = true;
+    }
+    if let Some(v) = show_monitors {
+        prefs.show_monitor_sources = v;
+        pref_mutated = true;
+    }
+    if let Some(v) = event_sounds {
+        prefs.event_sounds_enabled = v;
+        pref_mutated = true;
+    }
+
+    let live_mutated = output.is_some()
+        || input.is_some()
+        || volume.is_some()
+        || mute.is_some()
+        || balance.is_some()
+        || mic_volume.is_some()
+        || mic_mute.is_some()
+        || card_profile.is_some();
+
+    let live_result = query_live_sound(DEFAULT_SYNC_TIMEOUT_MS);
+
+    if list {
+        match live_result {
+            Ok(snap) => {
+                if json {
+                    let payload = serde_json::json!({
+                        "preferences": prefs,
+                        "snapshot": snap,
+                    });
+                    match serde_json::to_string_pretty(&payload) {
+                        Ok(s) => println!("{s}"),
+                        Err(e) => {
+                            eprintln!("failed to serialize sound status: {e}");
+                            return ExitCode::FAILURE;
+                        }
+                    }
+                } else {
+                    println!(
+                        "Audio Server:      {} ({})",
+                        snap.server.server_name, snap.server.default_sample_spec
+                    );
+                    println!(
+                        "Preferences:       over_amplification={}, show_monitors={}, event_sounds={}",
+                        prefs.over_amplification,
+                        prefs.show_monitor_sources,
+                        prefs.event_sounds_enabled
+                    );
+                    println!("Outputs ({}):", snap.sinks.len());
+                    for s in &snap.sinks {
+                        let mark = if s.name == snap.server.default_sink_name {
+                            "*"
+                        } else {
+                            " "
+                        };
+                        println!(
+                            "  {mark} [{}] {} — {}% ({}, {})",
+                            s.index,
+                            s.description,
+                            s.volume_percent,
+                            format_db(s.volume_db, s.muted),
+                            format_balance(s.balance)
+                        );
+                    }
+                    let visible_in = snap.visible_sources(prefs.show_monitor_sources);
+                    println!("Inputs ({}):", visible_in.len());
+                    for s in visible_in {
+                        let mark = if s.name == snap.server.default_source_name {
+                            "*"
+                        } else {
+                            " "
+                        };
+                        println!(
+                            "  {mark} [{}] {} — {}% ({})",
+                            s.index,
+                            s.description,
+                            s.volume_percent,
+                            format_db(s.volume_db, s.muted)
+                        );
+                    }
+                    println!("Hardware Cards ({}):", snap.cards.len());
+                    for c in &snap.cards {
+                        println!(
+                            "    [{}] {} — profile={}",
+                            c.index,
+                            c.description,
+                            c.active_profile.as_deref().unwrap_or("none")
+                        );
+                    }
+                    println!(
+                        "Active Streams:    {} playback, {} recording",
+                        snap.playback_streams.len(),
+                        snap.recording_streams.len()
+                    );
+                    println!("[PASS] kanso-settings sound list");
+                }
+                return ExitCode::SUCCESS;
+            }
+            Err(err) => {
+                if json {
+                    let payload = serde_json::json!({
+                        "connected": false,
+                        "error": err,
+                        "preferences": prefs,
+                    });
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&payload).unwrap_or_else(|_| "{}".into())
+                    );
+                } else {
+                    println!("Audio Server:      Disconnected ({err})");
+                    println!(
+                        "Preferences:       over_amplification={}, show_monitors={}, event_sounds={}",
+                        prefs.over_amplification,
+                        prefs.show_monitor_sources,
+                        prefs.event_sounds_enabled
+                    );
+                }
+                return ExitCode::SUCCESS;
+            }
+        }
+    }
+
+    if !pref_mutated && !live_mutated && !dry_run {
+        eprintln!("kanso-settings sound: pass --list, --dry-run, or mutation flags (--output, --input, --volume, --mute, --balance, --mic-volume, --mic-mute, --card-profile, --over-amplification), or run `kanso-settings --page sound` for GUI.");
+        return ExitCode::from(2);
+    }
+
+    let mut actions = Vec::new();
+    if pref_mutated || dry_run {
+        match apply_sound_preferences(paths, &prefs, dry_run) {
+            Ok(mut pref_actions) => actions.append(&mut pref_actions),
+            Err(err) => {
+                eprintln!("error applying sound preferences: {err}");
+                return ExitCode::FAILURE;
+            }
+        }
+    }
+
+    if live_mutated {
+        let snap = match live_result {
+            Ok(s) => s,
+            Err(err) => {
+                eprintln!("error connecting to audio server: {err}");
+                return ExitCode::FAILURE;
+            }
+        };
+
+        if let Some(q) = output.as_deref() {
+            let Some(sink) = resolve_sink_by_query(&snap, q) else {
+                eprintln!("no output device matching '{q}'");
+                return ExitCode::from(2);
+            };
+            actions.push(format!(
+                "Set default output -> {} ({})",
+                sink.description, sink.name
+            ));
+            if !dry_run {
+                if let Err(e) = sync_set_default_sink(&sink.name) {
+                    eprintln!("{e}");
+                    return ExitCode::FAILURE;
+                }
+            }
+        }
+        if let Some(q) = input.as_deref() {
+            let Some(src) = resolve_source_by_query(&snap, q) else {
+                eprintln!("no input device matching '{q}'");
+                return ExitCode::from(2);
+            };
+            actions.push(format!(
+                "Set default input -> {} ({})",
+                src.description, src.name
+            ));
+            if !dry_run {
+                if let Err(e) = sync_set_default_source(&src.name) {
+                    eprintln!("{e}");
+                    return ExitCode::FAILURE;
+                }
+            }
+        }
+        if let Some(vol) = volume {
+            if vol > BOOST_MAX_VOLUME_PERCENT {
+                eprintln!("volume {vol}% exceeds maximum {BOOST_MAX_VOLUME_PERCENT}%");
+                return ExitCode::from(2);
+            }
+            let Some(sink) = snap.default_sink() else {
+                eprintln!("no active output device available");
+                return ExitCode::FAILURE;
+            };
+            actions.push(format!(
+                "Set output '{}' volume -> {vol}%",
+                sink.description
+            ));
+            if !dry_run {
+                if let Err(e) = sync_set_sink_volume(sink.index, vol) {
+                    eprintln!("{e}");
+                    return ExitCode::FAILURE;
+                }
+            }
+        }
+        if let Some(m) = mute {
+            let Some(sink) = snap.default_sink() else {
+                eprintln!("no active output device available");
+                return ExitCode::FAILURE;
+            };
+            actions.push(format!(
+                "{} output '{}'",
+                if m { "Mute" } else { "Unmute" },
+                sink.description
+            ));
+            if !dry_run {
+                if let Err(e) = sync_set_sink_mute(sink.index, m) {
+                    eprintln!("{e}");
+                    return ExitCode::FAILURE;
+                }
+            }
+        }
+        if let Some(bal) = balance {
+            if !(-1.0..=1.0).contains(&bal) {
+                eprintln!("balance {bal} must be within -1.0..=1.0");
+                return ExitCode::from(2);
+            }
+            let Some(sink) = snap.default_sink() else {
+                eprintln!("no active output device available");
+                return ExitCode::FAILURE;
+            };
+            actions.push(format!(
+                "Set output '{}' balance -> {}",
+                sink.description,
+                format_balance(bal)
+            ));
+            if !dry_run {
+                if let Err(e) = sync_set_sink_balance(sink.index, bal) {
+                    eprintln!("{e}");
+                    return ExitCode::FAILURE;
+                }
+            }
+        }
+        if let Some(vol) = mic_volume {
+            if vol > BOOST_MAX_VOLUME_PERCENT {
+                eprintln!("mic volume {vol}% exceeds maximum {BOOST_MAX_VOLUME_PERCENT}%");
+                return ExitCode::from(2);
+            }
+            let Some(src) = snap.default_source(prefs.show_monitor_sources) else {
+                eprintln!("no active input device available");
+                return ExitCode::FAILURE;
+            };
+            actions.push(format!("Set input '{}' volume -> {vol}%", src.description));
+            if !dry_run {
+                if let Err(e) = sync_set_source_volume(src.index, vol) {
+                    eprintln!("{e}");
+                    return ExitCode::FAILURE;
+                }
+            }
+        }
+        if let Some(m) = mic_mute {
+            let Some(src) = snap.default_source(prefs.show_monitor_sources) else {
+                eprintln!("no active input device available");
+                return ExitCode::FAILURE;
+            };
+            actions.push(format!(
+                "{} input '{}'",
+                if m { "Mute" } else { "Unmute" },
+                src.description
+            ));
+            if !dry_run {
+                if let Err(e) = sync_set_source_mute(src.index, m) {
+                    eprintln!("{e}");
+                    return ExitCode::FAILURE;
+                }
+            }
+        }
+        if let Some(spec) = card_profile.as_deref() {
+            let Some((cid_str, pname)) = spec.split_once(':') else {
+                eprintln!("--card-profile expects '<card_index>:<profile_name>'");
+                return ExitCode::from(2);
+            };
+            let Ok(cid) = cid_str.trim().parse::<u32>() else {
+                eprintln!("invalid card index '{cid_str}'");
+                return ExitCode::from(2);
+            };
+            actions.push(format!("Set card #{cid} profile -> {pname}"));
+            if !dry_run {
+                if let Err(e) = sync_set_card_profile(cid, pname.trim()) {
+                    eprintln!("{e}");
+                    return ExitCode::FAILURE;
+                }
+            }
+        }
+    } else if dry_run {
+        match live_result {
+            Ok(snap) => actions.push(format!(
+                "PipeWire reachable ({}, {} outputs, {} inputs, {} cards)",
+                snap.server.server_name,
+                snap.sinks.len(),
+                snap.visible_sources(prefs.show_monitor_sources).len(),
+                snap.cards.len()
+            )),
+            Err(err) => actions.push(format!("PipeWire offline ({err})")),
+        }
+    }
+
+    if pref_mutated {
+        notify_daemon_reload_if_live(paths, dry_run);
+    }
+
+    for line in actions {
+        println!("{line}");
+    }
+    println!(
+        "[PASS] kanso-settings sound {} (over_amplification={}, show_monitors={}, event_sounds={})",
+        if dry_run { "dry-run" } else { "applied" },
+        prefs.over_amplification,
+        prefs.show_monitor_sources,
+        prefs.event_sounds_enabled
+    );
+    ExitCode::SUCCESS
 }

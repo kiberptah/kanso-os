@@ -752,6 +752,61 @@ button.kanso-record-btn.kanso-recording {
 .kanso-ws-shortcut-row {
     padding: 2px 0;
 }
+
+button.kanso-sound-device-row {
+    background-image: none;
+    background-color: @kanso_hover;
+    color: @kanso_fg;
+    border: 1px solid @kanso_border;
+    border-radius: 10px;
+    padding: 9px 12px;
+    box-shadow: none;
+}
+
+button.kanso-sound-device-row:hover {
+    border-color: @kanso_border_hi;
+    background-color: @kanso_active;
+}
+
+button.kanso-sound-device-row.kanso-sound-device-active,
+button.kanso-sound-device-row.kanso-sound-device-active:hover {
+    background-color: @kanso_active;
+    border-color: @kanso_accent;
+}
+
+.kanso-sound-app-row {
+    background-color: @kanso_hover;
+    border: 1px solid @kanso_border;
+    border-radius: 10px;
+    padding: 10px 12px;
+}
+
+button.kanso-sound-mute-btn {
+    background-image: none;
+    background-color: @kanso_hover;
+    color: @kanso_fg;
+    border: 1px solid @kanso_border;
+    border-radius: 8px;
+    padding: 4px 6px;
+    min-width: 28px;
+    min-height: 28px;
+    box-shadow: none;
+}
+
+button.kanso-sound-mute-btn:hover {
+    border-color: @kanso_accent;
+    background-color: @kanso_active;
+}
+
+button.kanso-sound-mute-btn.kanso-sound-mute-active {
+    background-color: alpha(@kanso_urgent, 0.16);
+    border-color: alpha(@kanso_urgent, 0.55);
+    color: @kanso_urgent;
+}
+
+.kanso-sound-meter {
+    background-color: transparent;
+}
 "#;
 
 pub fn create_provider(paths: &KansoPaths) -> CssProvider {

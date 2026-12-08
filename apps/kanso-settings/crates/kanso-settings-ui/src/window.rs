@@ -1,6 +1,6 @@
 use crate::glint::{self, GlintOptions};
 use crate::pages::{
-    appearance, displays, fonts, input, language, scroll_to_widget, taskbar, time, updates,
+    appearance, displays, fonts, input, language, scroll_to_widget, sound, taskbar, time, updates,
     utility, wallpaper, workspaces, BuiltPage, KansoClamp, MAIN_WINDOW_TITLE,
     MAX_PAGE_CONTENT_WIDTH, PAGE_HORIZONTAL_MARGIN,
 };
@@ -641,6 +641,7 @@ fn build_page_by_id(
         "workspaces" => Some(workspaces::build_workspaces_page(paths.clone())),
         "displays" => Some(displays::build_displays_page(paths.clone())),
         "input" => Some(input::build_input_page(paths.clone())),
+        "sound" => Some(sound::build_sound_page(paths.clone())),
         "language" => Some(language::build_language_page(paths.clone())),
         "time" => Some(time::build_time_page(paths.clone())),
         "updates" => Some(updates::build_updates_page(paths.clone())),
@@ -848,6 +849,14 @@ fn build_main_window(
         "input",
         "Input",
         "input-mouse-symbolic",
+        &mut page_rows,
+        &mut row_to_page,
+    );
+    add_category_row(
+        &nav_list,
+        "sound",
+        "Sound",
+        "audio-volume-high-symbolic",
         &mut page_rows,
         &mut row_to_page,
     );
@@ -1321,6 +1330,7 @@ mod tests {
             "workspaces".into(),
             "displays".into(),
             "input".into(),
+            "sound".into(),
             "language".into(),
             "time".into(),
             "updates".into(),

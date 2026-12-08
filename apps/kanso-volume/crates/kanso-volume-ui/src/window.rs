@@ -582,8 +582,9 @@ fn bind_ipc_socket(paths: &KansoVolumePaths) -> Result<UnixListener, String> {
     Ok(listener)
 }
 
-fn spawn_pavucontrol_detached() {
-    let _ = Command::new("pavucontrol")
+fn spawn_sound_settings_detached() {
+    let _ = Command::new("kanso-settings")
+        .args(["--page", "sound"])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -788,7 +789,7 @@ pub fn run_daemon(paths: KansoVolumePaths, show_on_start: bool) -> Result<(), St
     let mixer_btn = Button::new();
     mixer_btn.set_relief(gtk::ReliefStyle::None);
     mixer_btn.set_focus_on_click(false);
-    mixer_btn.set_tooltip_text(Some("Open Sound Mixer (pavucontrol)"));
+    mixer_btn.set_tooltip_text(Some("Sound Settings"));
     mixer_btn
         .style_context()
         .add_class("kanso-volume-mixer-btn");
@@ -953,7 +954,7 @@ pub fn run_daemon(paths: KansoVolumePaths, show_on_start: bool) -> Result<(), St
         let state_ref = state.clone();
         mixer_btn.connect_clicked(move |_| {
             state_ref.borrow_mut().hide();
-            spawn_pavucontrol_detached();
+            spawn_sound_settings_detached();
         });
     }
 

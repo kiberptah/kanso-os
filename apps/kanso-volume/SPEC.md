@@ -19,7 +19,7 @@
    * Preserves multi-channel sink/stream layouts (mono, stereo, surround) and suppresses incoming echo jitter during active slider drags.
 4. **Layout & Interaction Rules:**
    * **Per-App Volumes (Top, Scrollable):** Scrollable list of active audio playback applications with app icon, name/media subtitle, mute toggle, horizontal slider (`0%–100%`), and percentage readout. Scrolling over any slider scrolls the per-app list and never moves a slider.
-   * **Master Volume (Bottom, Fixed):** Pinned below a hairline divider at the bottom of the popup with the active output device label, quick-launch button for `pavucontrol` (advanced device/profile/input routing), mute toggle, horizontal slider (`0%–100%`, scroll disabled), and percentage readout.
+   * **Master Volume (Bottom, Fixed):** Pinned below a hairline divider at the bottom of the popup with the active output device label, quick-launch button for Kanso Settings Sound (`kanso-settings --page sound` for full device/profile/input/routing control), mute toggle, horizontal slider (`0%–100%`, scroll disabled), and percentage readout.
 5. **Unified Kanso Acrylic Design System:**
    * Inherits `@kanso_*` tokens from `~/.config/kanso/tokens.css` and dynamic `rem` typography from `~/.config/kanso/typography.css` with live reload via `kanso-volume reload` and `kanso-theme-toggle`.
 
@@ -45,7 +45,7 @@
 ## 3. Non-Goals
 
 * Never depend on GNOME (`gnome-shell`, `libadwaita`, `gnome-desktop`) or KDE (`kf5-*`, `kf6-*`, `plasma-*`, `kio`) libraries.
-* Do not replace `pavucontrol` for hardware card profiles, microphone/input configuration, or stream-to-sink routing; keep `pavucontrol` one click away.
+* Do not bloat the quick popover with hardware card profiles, microphone configuration, or stream-to-sink routing; keep full native Sound Settings (`kanso-settings --page sound`) one click away.
 * Never steal global keybindings outside `wayfire.ini`.
 
 ---
