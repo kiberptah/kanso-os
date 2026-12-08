@@ -1,0 +1,64 @@
+diff --git a/src/deco-layout.hpp b/src/deco-layout.hpp
+index 65794de..1c7088c 100644
+--- a/src/deco-layout.hpp
++++ b/src/deco-layout.hpp
+@@ -190,6 +190,15 @@ class pixdecor_layout_t
+         return is_grabbed && grab_allows_move;
+     }
+ 
++    /**
++     * @return true if a pointer/touch press is currently held inside a
++     * non-move decoration area (e.g. close/maximize/minimize buttons).
++     */
++    bool has_non_move_grab() const
++    {
++        return is_grabbed && !grab_allows_move;
++    }
++
+     /**
+      * Consume a pending draggable titlebar grab (e.g. when a workspace switch
+      * shortcut promotes a 0-px titlebar hold into a window move) and cancel
+diff --git a/src/deco-subsurface.cpp b/src/deco-subsurface.cpp
+index 177e6b2..ad7918c 100644
+--- a/src/deco-subsurface.cpp
++++ b/src/deco-subsurface.cpp
+@@ -125,6 +125,8 @@ class simple_decoration_node_t : public wf::scene::node_t, public wf::pointer_in
+     wf::wl_listener_wrapper on_pointer_grab_end;
+     wf::signal::connection_t<wf::move_drag::pending_header_drag_promote_signal>
+     on_pending_header_drag_promote;
++    wf::signal::connection_t<wf::move_drag::modifier_move_prepare_signal>
++    on_modifier_move_prepare;
+ 
+     bool handle_active_seat_pointer_grab()
+     {
+@@ -216,6 +218,30 @@ class simple_decoration_node_t : public wf::scene::node_t, public wf::pointer_in
+             }
+         };
+         wf::get_core().connect(&on_pending_header_drag_promote);
++
++        on_modifier_move_prepare =
++            [this] (wf::move_drag::modifier_move_prepare_signal *ev)
++        {
++            if (!ev)
++            {
++                return;
++            }
++
++            auto view = _view.lock();
++            if (!view || (view.get() != ev->view.get()))
++            {
++                return;
++            }
++
++            if (layout.has_non_move_grab())
++            {
++                ev->block_move = true;
++                return;
++            }
++
++            layout.consume_pending_move_grab();
++        };
++        wf::get_core().connect(&on_modifier_move_prepare);
+     }
+ 
+     ~simple_decoration_node_t()

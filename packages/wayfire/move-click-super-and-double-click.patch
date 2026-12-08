@@ -1,0 +1,510 @@
+diff --git a/plugins/common/wayfire/plugins/common/move-drag-interface.hpp b/plugins/common/wayfire/plugins/common/move-drag-interface.hpp
+index 027b729f..b6daf703 100644
+--- a/plugins/common/wayfire/plugins/common/move-drag-interface.hpp
++++ b/plugins/common/wayfire/plugins/common/move-drag-interface.hpp
+@@ -5,8 +5,10 @@
+ #include "wayfire/scene.hpp"
+ #include <algorithm>
+ #include <cmath>
++#include <cstdint>
+ #include <memory>
+ #include <optional>
++#include <wayfire/nonstd/wlroots-full.hpp>
+ #include <wayfire/object.hpp>
+ #include <wayfire/signal-provider.hpp>
+ 
+@@ -547,6 +549,130 @@ inline wf::pointf_t compute_held_drag_workspace_offset(
+     };
+ }
+ 
++/**
++ * Emitted on wf::get_core() before promoting a held pointer button + modifier
++ * press (e.g. BTN_LEFT -> Super) into a window move.
++ *
++ * Decoration plugins (e.g. pixdecor) inspect whether @view currently has a
++ * pointer grab in a non-move area (titlebar buttons, resize border) and set
++ * @block_move = true if so; otherwise if they hold a pending draggable titlebar
++ * grab, they clear its pending click/double-click state cleanly.
++ */
++struct modifier_move_prepare_signal
++{
++    wayfire_toplevel_view view;
++    bool block_move = false;
++};
++
++/**
++ * Determine whether pressing a modifier key (e.g. Super) while the move
++ * activation pointer button (e.g. BTN_LEFT) is already held should immediately
++ * initiate a window move drag — symmetric with pressing Super before BTN_LEFT.
++ *
++ * Skips when Wayland DnD or a seat pointer grab (popup/menu) is active, when a
++ * drag is already running, or when unrelated modifiers (Alt/Shift) are held.
++ * Allows Ctrl alongside the move modifier so Click -> Ctrl -> Super -> Arrow
++ * works cleanly for adjacent workspace switches.
++ */
++inline bool should_activate_move_on_modifier_press(
++    uint32_t required_mods,
++    uint32_t pressed_key_mod,
++    uint32_t current_mods,
++    bool move_button_held,
++    bool has_active_drag,
++    bool has_active_dnd,
++    bool has_seat_pointer_grab)
++{
++    if ((required_mods == 0) || !move_button_held || has_active_drag ||
++        has_active_dnd || has_seat_pointer_grab)
++    {
++        return false;
++    }
++
++    if ((pressed_key_mod & required_mods) == 0)
++    {
++        return false;
++    }
++
++    constexpr uint32_t ignored_lock_mods = WLR_MODIFIER_CAPS | WLR_MODIFIER_MOD2;
++    const uint32_t effective_mods = (current_mods | pressed_key_mod) & ~ignored_lock_mods;
++    if ((effective_mods & required_mods) != required_mods)
++    {
++        return false;
++    }
++
++    const uint32_t extra_mods = effective_mods & ~required_mods;
++    return (extra_mods & ~WLR_MODIFIER_CTRL) == 0;
++}
++
++inline constexpr uint32_t SUPER_DOUBLE_CLICK_TIMEOUT_MS = 400;
++inline constexpr double SUPER_DOUBLE_CLICK_MAX_DISTANCE = 6.0;
++
++/**
++ * Determine whether a Super + move-button press qualifies as the second click
++ * of a double-click to toggle maximize/unmaximize.
++ */
++inline bool is_super_double_click(
++    bool has_previous_click,
++    bool same_view,
++    uint32_t prev_press_time_ms,
++    uint32_t now_press_time_ms,
++    wf::pointf_t prev_pos,
++    wf::pointf_t now_pos,
++    uint32_t max_interval_ms = SUPER_DOUBLE_CLICK_TIMEOUT_MS,
++    double max_distance = SUPER_DOUBLE_CLICK_MAX_DISTANCE)
++{
++    if (!has_previous_click || !same_view)
++    {
++        return false;
++    }
++
++    const uint32_t elapsed = now_press_time_ms - prev_press_time_ms;
++    if (elapsed > max_interval_ms)
++    {
++        return false;
++    }
++
++    const double dist = std::hypot(now_pos.x - prev_pos.x, now_pos.y - prev_pos.y);
++    return dist <= max_distance;
++}
++
++/**
++ * Determine whether releasing the second click of a Super + double-click should
++ * toggle maximize/unmaximize instead of completing a drag.
++ */
++inline bool should_toggle_maximize_on_super_double_click(
++    bool pending_double_click,
++    bool held_in_place,
++    bool same_output_and_workspace,
++    double drag_distance,
++    bool is_fullscreen,
++    bool allow_resize,
++    double max_distance = SUPER_DOUBLE_CLICK_MAX_DISTANCE)
++{
++    return pending_double_click &&
++        held_in_place &&
++        same_output_and_workspace &&
++        !is_fullscreen &&
++        allow_resize &&
++        (drag_distance <= max_distance);
++}
++
++/**
++ * Compute target tiled edges when toggling maximize/unmaximize via
++ * Super + double-click (matches titlebar double-click semantics: maximized ->
++ * unmaximized; floating, half-tiled, or quarter-tiled -> maximized).
++ */
++inline uint32_t compute_toggle_maximize_edges(uint32_t current_tiled_edges)
++{
++    if ((current_tiled_edges & wf::TILED_EDGES_ALL) == wf::TILED_EDGES_ALL)
++    {
++        return 0;
++    }
++
++    return wf::TILED_EDGES_ALL;
++}
++
+ /**
+  * Compute output-local coordinates for the center of @target_ws relative to
+  * @current_ws so keyboard workspace selection during an active Expo drag drops
+diff --git a/plugins/single_plugins/move.cpp b/plugins/single_plugins/move.cpp
+index 2bd54c1f..cd7e2512 100644
+--- a/plugins/single_plugins/move.cpp
++++ b/plugins/single_plugins/move.cpp
+@@ -18,7 +18,11 @@
+ #include <wayfire/workarea.hpp>
+ #include <wayfire/window-manager.hpp>
+ 
++#include <cmath>
++#include <set>
+ #include <linux/input.h>
++#include <wayfire/nonstd/wlroots-full.hpp>
++#include <wayfire/seat.hpp>
+ #include <wayfire/signal-definitions.hpp>
+ #include <wayfire/plugins/common/preview-indication.hpp>
+ 
+@@ -50,6 +54,22 @@ class wayfire_move : public wf::per_output_plugin_instance_t,
+     wf::wl_timer<false> workspace_switch_timer;
+     wf::grid::slot_t workspace_switch_slot_id = wf::grid::SLOT_NONE;
+ 
++    struct
++    {
++        std::weak_ptr<wf::toplevel_view_interface_t> view;
++        wf::pointf_t position = {0.0, 0.0};
++        uint32_t time_ms = 0;
++        bool valid = false;
++    } last_super_click;
++
++    bool current_drag_is_super_activate = false;
++    bool pending_super_double_click = false;
++    wf::pointf_t current_drag_start_pos = {0.0, 0.0};
++    wf::point_t current_drag_start_ws = {0, 0};
++    uint32_t current_drag_press_time_ms = 0;
++
++    std::set<uint32_t> pressed_buttons;
++
+     wf::shared_data::ref_ptr_t<wf::move_drag::core_drag_t> drag_helper;
+ 
+     bool can_handle_drag(wayfire_toplevel_view view)
+@@ -85,6 +105,9 @@ class wayfire_move : public wf::per_output_plugin_instance_t,
+     {
+         if ((ev->focus_output == output) && can_handle_drag(drag_helper->view))
+         {
++            pending_super_double_click     = false;
++            current_drag_is_super_activate = false;
++            last_super_click.valid         = false;
+             wf::move_drag::adjust_view_on_snap_off(drag_helper->view);
+         }
+     };
+@@ -96,6 +119,9 @@ class wayfire_move : public wf::per_output_plugin_instance_t,
+             output->is_plugin_active(grab_interface.name) &&
+             drag_helper->view)
+         {
++            pending_super_double_click     = false;
++            current_drag_is_super_activate = false;
++            last_super_click.valid         = false;
+             update_slot(wf::grid::MOVE_OP_CLEAR_PREVIEW);
+             deactivate();
+             ev->carried_out = true;
+@@ -105,9 +131,39 @@ class wayfire_move : public wf::per_output_plugin_instance_t,
+     wf::signal::connection_t<wf::move_drag::drag_done_signal> on_drag_done =
+         [=] (wf::move_drag::drag_done_signal *ev)
+     {
++        const bool was_super_activate = current_drag_is_super_activate;
++        const bool was_pending_dbl    = pending_super_double_click;
++        current_drag_is_super_activate = false;
++        pending_super_double_click     = false;
++        current_drag_start_ws          = output->wset()->get_current_workspace();
++
+         if ((ev->focused_output == output) && can_handle_drag(ev->main_view))
+         {
+             const wf::point_t current_ws = output->wset()->get_current_workspace();
++            const bool same_ws_and_output = (ev->initial_output == output) &&
++                (current_drag_start_ws == current_ws);
++            const wf::pointf_t end_pos = get_global_input_coords();
++            const double drag_dist = std::hypot(
++                end_pos.x - current_drag_start_pos.x,
++                end_pos.y - current_drag_start_pos.y);
++
++            if (wf::move_drag::should_toggle_maximize_on_super_double_click(
++                    was_pending_dbl,
++                    ev->held_in_place,
++                    same_ws_and_output,
++                    drag_dist,
++                    ev->main_view->pending_fullscreen(),
++                    (ev->main_view->get_allowed_actions() & wf::VIEW_ALLOW_RESIZE) != 0))
++            {
++                last_super_click.valid = false;
++                auto view = ev->main_view;
++                const uint32_t target_edges = wf::move_drag::compute_toggle_maximize_edges(
++                    view->pending_tiled_edges());
++                deactivate();
++                wf::get_core().default_wm->tile_request(view, target_edges);
++                return;
++            }
++
+             const bool relocate_held = wf::move_drag::should_relocate_held_drag(
+                 ev->held_in_place, ev->initial_output, ev->initial_workspace,
+                 output, current_ws);
+@@ -164,6 +220,21 @@ class wayfire_move : public wf::per_output_plugin_instance_t,
+ 
+                 output->emit(&data);
+             }
++
++            if (was_super_activate && !was_pending_dbl && same_ws_and_output &&
++                (drag_dist <= wf::move_drag::SUPER_DOUBLE_CLICK_MAX_DISTANCE))
++            {
++                last_super_click.view     = ev->main_view->weak_from_this();
++                last_super_click.position = current_drag_start_pos;
++                last_super_click.time_ms  = current_drag_press_time_ms;
++                last_super_click.valid    = true;
++            } else
++            {
++                last_super_click.valid = false;
++            }
++        } else if (was_super_activate)
++        {
++            last_super_click.valid = false;
+         }
+ 
+         deactivate();
+@@ -183,10 +254,73 @@ class wayfire_move : public wf::per_output_plugin_instance_t,
+     {
+         if (ev->event->state == WL_POINTER_BUTTON_STATE_PRESSED)
+         {
++            pressed_buttons.insert(ev->event->button);
+             last_input_press_position = get_global_input_coords();
++            if (ev->event->button != activate_button.value().get_button())
++            {
++                last_super_click.valid = false;
++            }
++        } else if (ev->event->state == WL_POINTER_BUTTON_STATE_RELEASED)
++        {
++            pressed_buttons.erase(ev->event->button);
+         }
+     };
+ 
++    wf::signal::connection_t<wf::post_input_event_signal<wlr_keyboard_key_event>> on_post_keyboard_key =
++        [=] (wf::post_input_event_signal<wlr_keyboard_key_event> *ev)
++    {
++        if (ev->event->state != WL_KEYBOARD_KEY_STATE_PRESSED)
++        {
++            return;
++        }
++
++        const wf::pointf_t cursor_pos = get_global_input_coords();
++        if (wf::get_core().output_layout->find_closest_output(cursor_pos) != output)
++        {
++            return;
++        }
++
++        const uint32_t req_mods = activate_button.value().get_modifiers();
++        const uint32_t req_btn  = activate_button.value().get_button();
++        const uint32_t key_mod  = wf::get_core().seat->modifier_from_keycode(ev->event->keycode);
++        const uint32_t cur_mods = wf::get_core().seat->get_keyboard_modifiers();
++        auto *seat = wf::get_core().get_current_seat();
++
++        if (!wf::move_drag::should_activate_move_on_modifier_press(
++                req_mods,
++                key_mod,
++                cur_mods,
++                pressed_buttons.count(req_btn) > 0,
++                bool(drag_helper->view),
++                seat && (seat->drag != nullptr),
++                seat && wlr_seat_pointer_has_grab(seat)))
++        {
++            return;
++        }
++
++        auto view = toplevel_cast(wf::get_core().get_cursor_focus_view());
++        if (!view || (view->role == wf::VIEW_ROLE_DESKTOP_ENVIRONMENT))
++        {
++            return;
++        }
++
++        if (!can_move_view(get_target_view(view)))
++        {
++            return;
++        }
++
++        wf::move_drag::modifier_move_prepare_signal prep;
++        prep.view = view;
++        wf::get_core().emit(&prep);
++        if (prep.block_move)
++        {
++            return;
++        }
++
++        last_super_click.valid = false;
++        initiate(view, cursor_pos, false, false);
++    };
++
+     wf::signal::connection_t<wf::post_input_event_signal<wlr_touch_down_event>> on_raw_touch_down =
+         [=] (wf::post_input_event_signal<wlr_touch_down_event> *ev)
+     {
+@@ -206,6 +340,7 @@ class wayfire_move : public wf::per_output_plugin_instance_t,
+     void init() override
+     {
+         wf::get_core().connect(&on_raw_pointer_button);
++        wf::get_core().connect(&on_post_keyboard_key);
+         wf::get_core().connect(&on_raw_touch_down);
+ 
+         input_grab = std::make_unique<wf::input_grab_t>("move", output, nullptr, this, this);
+@@ -216,7 +351,32 @@ class wayfire_move : public wf::per_output_plugin_instance_t,
+             auto view = toplevel_cast(wf::get_core().get_cursor_focus_view());
+             if (view && (view->role != wf::VIEW_ROLE_DESKTOP_ENVIRONMENT) && !drag_helper->view)
+             {
+-                initiate(view, get_global_input_coords(), false);
++                const wf::pointf_t pos = get_global_input_coords();
++                const uint32_t now_ms  = wf::get_current_time();
++                auto target_view = get_target_view(view);
++                auto prev_view   = last_super_click.view.lock();
++                const bool is_dbl = wf::move_drag::is_super_double_click(
++                    last_super_click.valid,
++                    prev_view && (prev_view.get() == target_view.get()),
++                    last_super_click.time_ms,
++                    now_ms,
++                    last_super_click.position,
++                    pos) &&
++                    !target_view->pending_fullscreen() &&
++                    ((target_view->get_allowed_actions() & wf::VIEW_ALLOW_RESIZE) != 0);
++
++                if (is_dbl)
++                {
++                    last_super_click.valid = false;
++                }
++
++                if (initiate(view, pos, false, is_dbl))
++                {
++                    current_drag_is_super_activate = true;
++                    pending_super_double_click     = is_dbl;
++                    current_drag_start_pos         = pos;
++                    current_drag_press_time_ms     = now_ms;
++                }
+             }
+ 
+             // Even if we initiated, we want the button press to go to the grab node
+@@ -345,7 +505,7 @@ class wayfire_move : public wf::per_output_plugin_instance_t,
+     }
+ 
+     bool initiate(wayfire_toplevel_view view, wf::pointf_t grab_position,
+-        bool initiated_by_header = false)
++        bool initiated_by_header = false, bool hold_for_double_click = false)
+     {
+         // First, make sure that the view is on the output the input is.
+         auto target_output = wf::get_core().output_layout->find_closest_output(grab_position);
+@@ -378,11 +538,21 @@ class wayfire_move : public wf::per_output_plugin_instance_t,
+             return false;
+         }
+ 
++        current_drag_is_super_activate = false;
++        pending_super_double_click     = false;
++        current_drag_start_ws          = output->wset()->get_current_workspace();
++
+         const wf::pointf_t current_input = get_global_input_coords();
+         wf::move_drag::drag_options_t opts;
+         opts.enable_snap_off = move_enable_snap_off &&
+             (view->pending_fullscreen() || view->pending_tiled_edges());
+         opts.snap_off_threshold  = move_snap_off_threshold;
++        if (hold_for_double_click && !opts.enable_snap_off)
++        {
++            opts.enable_snap_off    = true;
++            opts.snap_off_threshold = (int)wf::move_drag::SUPER_DOUBLE_CLICK_MAX_DISTANCE;
++        }
++
+         opts.join_views          = join_views;
+         opts.initiated_by_header = initiated_by_header;
+         opts.snap_off_origin     = wf::move_drag::compute_header_snap_off_origin(
+diff --git a/test/plugins/move/held-drag-workspace-test.cpp b/test/plugins/move/held-drag-workspace-test.cpp
+index 7fdd3e97..d191bb29 100644
+--- a/test/plugins/move/held-drag-workspace-test.cpp
++++ b/test/plugins/move/held-drag-workspace-test.cpp
+@@ -5,8 +5,12 @@
+ 
+ using wf::move_drag::compute_header_snap_off_origin;
+ using wf::move_drag::compute_held_drag_workspace_offset;
++using wf::move_drag::compute_toggle_maximize_edges;
++using wf::move_drag::is_super_double_click;
++using wf::move_drag::should_activate_move_on_modifier_press;
+ using wf::move_drag::should_promote_pending_header_drag;
+ using wf::move_drag::should_relocate_held_drag;
++using wf::move_drag::should_toggle_maximize_on_super_double_click;
+ 
+ TEST_CASE("should_promote_pending_header_drag only fires when idle and custom renderer is free")
+ {
+@@ -121,3 +125,78 @@ TEST_CASE("compute_held_drag_workspace_offset preserves exact tiled coordinates
+         CHECK(delta.y == doctest::Approx(0.0));
+     }
+ }
++
++TEST_CASE("should_activate_move_on_modifier_press promotes BTN_LEFT -> Super safely")
++{
++    const uint32_t super_mod = WLR_MODIFIER_LOGO;
++
++    SUBCASE("Activates when BTN_LEFT is held and Super is pressed")
++    {
++        CHECK(should_activate_move_on_modifier_press(
++            super_mod, super_mod, 0, true, false, false, false));
++        // Lock modifiers (CapsLock / NumLock) are ignored
++        CHECK(should_activate_move_on_modifier_press(
++            super_mod, super_mod, WLR_MODIFIER_CAPS | WLR_MODIFIER_MOD2, true, false, false, false));
++        // Ctrl held before Super (Click -> Ctrl -> Super -> Arrow) is allowed
++        CHECK(should_activate_move_on_modifier_press(
++            super_mod, super_mod, WLR_MODIFIER_CTRL, true, false, false, false));
++    }
++
++    SUBCASE("Rejects when DnD, popup pointer grab, active drag, or unrelated modifiers are active")
++    {
++        CHECK_FALSE(should_activate_move_on_modifier_press(
++            super_mod, super_mod, 0, false, false, false, false));
++        CHECK_FALSE(should_activate_move_on_modifier_press(
++            super_mod, super_mod, 0, true, true, false, false));
++        CHECK_FALSE(should_activate_move_on_modifier_press(
++            super_mod, super_mod, 0, true, false, true, false));
++        CHECK_FALSE(should_activate_move_on_modifier_press(
++            super_mod, super_mod, 0, true, false, false, true));
++        CHECK_FALSE(should_activate_move_on_modifier_press(
++            super_mod, WLR_MODIFIER_CTRL, 0, true, false, false, false));
++        CHECK_FALSE(should_activate_move_on_modifier_press(
++            super_mod, super_mod, WLR_MODIFIER_ALT, true, false, false, false));
++        CHECK_FALSE(should_activate_move_on_modifier_press(
++            super_mod, super_mod, WLR_MODIFIER_SHIFT, true, false, false, false));
++        CHECK_FALSE(should_activate_move_on_modifier_press(
++            0, super_mod, 0, true, false, false, false));
++    }
++}
++
++TEST_CASE("Super + double-click detection and maximize/unmaximize toggle rules")
++{
++    const wf::pointf_t p1{500.0, 300.0};
++
++    SUBCASE("is_super_double_click enforces view, timeout, and distance thresholds")
++    {
++        CHECK(is_super_double_click(true, true, 1000, 1200, p1, {503.0, 302.0}));
++        CHECK(is_super_double_click(true, true, 1000, 1400, p1, {506.0, 300.0}));
++        CHECK_FALSE(is_super_double_click(false, true, 1000, 1100, p1, p1));
++        CHECK_FALSE(is_super_double_click(true, false, 1000, 1100, p1, p1));
++        CHECK_FALSE(is_super_double_click(true, true, 1000, 1401, p1, p1));
++        CHECK_FALSE(is_super_double_click(true, true, 1000, 1100, p1, {507.0, 300.0}));
++        // Unsigned timestamp wraparound stays accurate
++        CHECK(is_super_double_click(true, true, 0xFFFFFF00u, 0x00000050u, p1, p1));
++    }
++
++    SUBCASE("should_toggle_maximize_on_super_double_click rejects dragged, switched, fullscreen, or non-resizable views")
++    {
++        CHECK(should_toggle_maximize_on_super_double_click(true, true, true, 0.0, false, true));
++        CHECK(should_toggle_maximize_on_super_double_click(true, true, true, 6.0, false, true));
++        CHECK_FALSE(should_toggle_maximize_on_super_double_click(false, true, true, 0.0, false, true));
++        CHECK_FALSE(should_toggle_maximize_on_super_double_click(true, false, true, 0.0, false, true));
++        CHECK_FALSE(should_toggle_maximize_on_super_double_click(true, true, false, 0.0, false, true));
++        CHECK_FALSE(should_toggle_maximize_on_super_double_click(true, true, true, 7.0, false, true));
++        CHECK_FALSE(should_toggle_maximize_on_super_double_click(true, true, true, 0.0, true, true));
++        CHECK_FALSE(should_toggle_maximize_on_super_double_click(true, true, true, 0.0, false, false));
++    }
++
++    SUBCASE("compute_toggle_maximize_edges matches titlebar double-click semantics")
++    {
++        CHECK(compute_toggle_maximize_edges(0) == wf::TILED_EDGES_ALL);
++        CHECK(compute_toggle_maximize_edges(WLR_EDGE_LEFT | WLR_EDGE_TOP | WLR_EDGE_BOTTOM) ==
++            wf::TILED_EDGES_ALL);
++        CHECK(compute_toggle_maximize_edges(WLR_EDGE_TOP | WLR_EDGE_LEFT) == wf::TILED_EDGES_ALL);
++        CHECK(compute_toggle_maximize_edges(wf::TILED_EDGES_ALL) == 0u);
++    }
++}

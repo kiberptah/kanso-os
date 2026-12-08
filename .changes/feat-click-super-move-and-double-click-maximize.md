@@ -1,0 +1,1 @@
+- Support `BTN_LEFT -> Super` move activation anywhere on a window (symmetric with `Super + BTN_LEFT`), immediately showing the grabbing cursor at 0 px while skipping active Wayland DnD, popup pointer grabs, and pressed `pixdecor` titlebar buttons, and add `Super + double-click` anywhere on a window to toggle maximize/unmaximize.
