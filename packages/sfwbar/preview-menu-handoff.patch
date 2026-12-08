@@ -1,3 +1,26 @@
+diff --git a/src/gui/bar.c b/src/gui/bar.c
+--- a/src/gui/bar.c	2026-12-08 07:16:38.398776852 +0300
++++ b/src/gui/bar.c	2026-12-08 07:36:38.321899737 +0300
+@@ -2123,6 +2123,9 @@
+   if(ev->type != GDK_BUTTON_PRESS)
+     return FALSE;
+ 
++  if(ev->button == 3)
++    winpreview_right_button_press();
++
+   bartooltip_hide();
+ 
+   /* Right-click mid-drag/resize cancels cleanly */
+@@ -2302,6 +2305,9 @@
+   g_return_val_if_fail(IS_BAR(self), FALSE);
+   priv = bar_get_instance_private(BAR(self));
+ 
++  if(ev->button == 3)
++    winpreview_right_button_release();
++
+   if(ev->button == 1 && priv->resize_active)
+   {
+     bar_resize_finish(self, TRUE);
 diff --git a/src/gui/barmenu.c b/src/gui/barmenu.c
 --- a/src/gui/barmenu.c	2026-12-08 07:16:38.392533011 +0300
 +++ b/src/gui/barmenu.c	2026-12-08 07:26:58.283675875 +0300
@@ -21,6 +44,37 @@ diff --git a/src/gui/barmenu.c b/src/gui/barmenu.c
  }
  
  void barmenu_popup ( GtkWidget *bar, GdkEvent *event, gint x, gint y )
+diff --git a/src/gui/basewidget.c b/src/gui/basewidget.c
+--- a/src/gui/basewidget.c	2026-12-08 07:16:38.399612386 +0300
++++ b/src/gui/basewidget.c	2026-12-08 07:36:38.307899794 +0300
+@@ -13,6 +13,7 @@
+ #include "gui/flowgrid.h"
+ #include "gui/bar.h"
+ #include "gui/barvolumeosd.h"
++#include "gui/winpreview.h"
+ #include "util/string.h"
+ 
+ G_DEFINE_TYPE_WITH_CODE (BaseWidget, base_widget, GTK_TYPE_EVENT_BOX,
+@@ -553,6 +554,9 @@
+   g_return_val_if_fail(IS_BASE_WIDGET(self),FALSE);
+   priv = base_widget_get_instance_private(BASE_WIDGET(self));
+ 
++  if(ev->type == GDK_BUTTON_PRESS && ev->button == 3)
++    winpreview_right_button_press();
++
+   if(ev->type == GDK_BUTTON_PRESS &&
+       (ev->button >= 1 && ev->button <= 3))
+   {
+@@ -579,6 +583,9 @@
+   if(ev->type != GDK_BUTTON_RELEASE || ev->button < 1 || ev->button > 3 )
+     return FALSE;
+ 
++  if(ev->button == 3)
++    winpreview_right_button_release();
++
+   if( (target = base_widget_hover_target(self)) )
+     gtk_widget_unset_state_flags(target, GTK_STATE_FLAG_ACTIVE);
+ 
 diff --git a/src/gui/menu.c b/src/gui/menu.c
 --- a/src/gui/menu.c	2026-12-08 07:16:38.392686423 +0300
 +++ b/src/gui/menu.c	2026-12-08 07:26:58.279675796 +0300
@@ -144,8 +198,16 @@ diff --git a/src/gui/taskbarpopup.c b/src/gui/taskbarpopup.c
  
 diff --git a/src/gui/winpreview.c b/src/gui/winpreview.c
 --- a/src/gui/winpreview.c	2026-12-08 07:16:38.397388783 +0300
-+++ b/src/gui/winpreview.c	2026-12-08 07:28:00.326901366 +0300
-@@ -33,6 +33,7 @@
++++ b/src/gui/winpreview.c	2026-12-08 07:36:38.332280609 +0300
+@@ -7,6 +7,7 @@
+  */
+ 
+ #include <math.h>
++#include <linux/input-event-codes.h>
+ #include <gdk/gdkwayland.h>
+ #include <wayland-client.h>
+ #include "window.h"
+@@ -33,6 +34,7 @@
  #define WINPREVIEW_SWITCH_DELAY_MS 200
  #define WINPREVIEW_HIDE_DELAY_MS 200
  #define WINPREVIEW_PEEK_DELAY_MS 200
@@ -153,7 +215,7 @@ diff --git a/src/gui/winpreview.c b/src/gui/winpreview.c
  
  typedef struct _preview_card {
    gpointer win_uid;
-@@ -107,6 +108,24 @@
+@@ -107,6 +109,25 @@
  static guint peek_timer;
  static preview_card_t *peek_pending_card;
  
@@ -162,6 +224,7 @@ diff --git a/src/gui/winpreview.c b/src/gui/winpreview.c
 +static gboolean handoff_pending;
 +static gboolean handoff_popped_up;
 +static gboolean handoff_drawn;
++static gboolean right_button_pressed;
 +static guint handoff_timer;
 +static GtkWidget *handoff_menu;
 +static GtkWidget *handoff_toplevel;
@@ -178,7 +241,7 @@ diff --git a/src/gui/winpreview.c b/src/gui/winpreview.c
  static gboolean winpreview_menu_is_open ( void );
  
  static void set_weak_widget ( GtkWidget **slot, GtkWidget *widget )
-@@ -319,7 +338,7 @@
+@@ -319,7 +340,7 @@
    peek_pending_card = NULL;
  
    if(card && card == hovered_card && pointer_in_popup &&
@@ -187,7 +250,7 @@ diff --git a/src/gui/winpreview.c b/src/gui/winpreview.c
        gtk_widget_get_visible(preview_win) &&
        g_list_find(active_cards, card))
      winpreview_peek_card(card);
-@@ -560,8 +579,264 @@
+@@ -560,8 +581,275 @@
    bar_set_outline_gap(current_bar, preview_win, start, end);
  }
  
@@ -351,6 +414,17 @@ diff --git a/src/gui/winpreview.c b/src/gui/winpreview.c
 +  return FALSE;
 +}
 +
++void winpreview_right_button_press ( void )
++{
++  right_button_pressed = TRUE;
++  winpreview_clear_pending();
++}
++
++void winpreview_right_button_release ( void )
++{
++  right_button_pressed = FALSE;
++}
++
 +void winpreview_prepare_menu_handoff ( void )
 +{
 +  winpreview_clear_pending();
@@ -452,7 +526,7 @@ diff --git a/src/gui/winpreview.c b/src/gui/winpreview.c
    winpreview_peek_revert();
    session_orig_focus_uid = NULL;
    winpreview_clear_pending();
-@@ -597,7 +872,8 @@
+@@ -597,7 +885,8 @@
  static gboolean winpreview_hide_timer_cb ( gpointer data )
  {
    hide_timer = 0;
@@ -462,7 +536,7 @@ diff --git a/src/gui/winpreview.c b/src/gui/winpreview.c
      winpreview_hide_now();
    return G_SOURCE_REMOVE;
  }
-@@ -738,7 +1014,8 @@
+@@ -738,7 +1027,8 @@
    gint cur_pos, target_pos, dir, i, count;
  
    if(steps == 0 || !use_layer_shell || !preview_win ||
@@ -472,7 +546,21 @@ diff --git a/src/gui/winpreview.c b/src/gui/winpreview.c
      return FALSE;
  
    cur_card = (hovered_card && g_list_find(active_cards, hovered_card)) ?
-@@ -933,7 +1210,8 @@
+@@ -862,6 +1152,13 @@
+ static void wl_ptr_button ( void *data, struct wl_pointer *ptr, uint32_t serial,
+     uint32_t time, uint32_t button, uint32_t state )
+ {
++  if(button == BTN_RIGHT)
++  {
++    if(state == WL_POINTER_BUTTON_STATE_PRESSED)
++      winpreview_right_button_press();
++    else
++      winpreview_right_button_release();
++  }
+ }
+ 
+ static void wl_ptr_axis ( void *data, struct wl_pointer *ptr, uint32_t time,
+@@ -933,7 +1230,8 @@
    wl_frame_stop = FALSE;
  
    psurf = winpreview_get_wl_surface();
@@ -482,7 +570,7 @@ diff --git a/src/gui/winpreview.c b/src/gui/winpreview.c
      return;
  
    if(discrete_120 != 0)
-@@ -1131,6 +1409,8 @@
+@@ -1131,6 +1429,8 @@
  static gboolean preview_win_enter_cb ( GtkWidget *w, GdkEventCrossing *ev,
      gpointer data )
  {
@@ -491,7 +579,7 @@ diff --git a/src/gui/winpreview.c b/src/gui/winpreview.c
    pointer_in_popup = TRUE;
    winpreview_cancel_hide();
    if(winpreview_menu_is_open())
-@@ -1146,7 +1426,7 @@
+@@ -1146,7 +1446,7 @@
    if(ev && ev->detail == GDK_NOTIFY_INFERIOR)
      return FALSE;
    pointer_in_popup = FALSE;
@@ -500,7 +588,7 @@ diff --git a/src/gui/winpreview.c b/src/gui/winpreview.c
      return FALSE;
    if(!(scroll_pointer_locked && g_get_monotonic_time() < scroll_guard_until_us))
    {
-@@ -1162,6 +1442,8 @@
+@@ -1162,6 +1462,8 @@
  static gboolean preview_win_press_cb ( GtkWidget *w, GdkEventButton *ev,
      gpointer data )
  {
@@ -509,7 +597,7 @@ diff --git a/src/gui/winpreview.c b/src/gui/winpreview.c
    if(ev && (ev->button == 1 || ev->button == 2 || ev->button == 3))
      return TRUE;
    return FALSE;
-@@ -1172,7 +1454,8 @@
+@@ -1172,7 +1474,8 @@
  {
    preview_card_t *card;
  
@@ -519,7 +607,7 @@ diff --git a/src/gui/winpreview.c b/src/gui/winpreview.c
      return FALSE;
    if(scroll_pointer_locked && hovered_card &&
        g_list_find(active_cards, hovered_card))
-@@ -1671,6 +1954,8 @@
+@@ -1671,6 +1974,8 @@
      gpointer data )
  {
    preview_card_t *card = data;
@@ -528,7 +616,7 @@ diff --git a/src/gui/winpreview.c b/src/gui/winpreview.c
    pointer_in_popup = TRUE;
    winpreview_cancel_hide();
    if(winpreview_menu_is_open())
-@@ -1695,7 +1980,7 @@
+@@ -1695,7 +2000,7 @@
      gpointer data )
  {
    preview_card_t *card = data;
@@ -537,7 +625,7 @@ diff --git a/src/gui/winpreview.c b/src/gui/winpreview.c
      return FALSE;
    if(!card || !g_list_find(active_cards, card))
      return FALSE;
-@@ -1722,7 +2007,7 @@
+@@ -1722,7 +2027,7 @@
    preview_card_t *card = data;
    if(ev && ev->detail == GDK_NOTIFY_INFERIOR)
      return FALSE;
@@ -546,7 +634,7 @@ diff --git a/src/gui/winpreview.c b/src/gui/winpreview.c
      return FALSE;
    if(scroll_pointer_locked)
      return FALSE;
-@@ -1735,6 +2020,8 @@
+@@ -1735,6 +2040,8 @@
  static gboolean preview_card_press_cb ( GtkWidget *w, GdkEventButton *ev,
      gpointer data )
  {
@@ -555,7 +643,7 @@ diff --git a/src/gui/winpreview.c b/src/gui/winpreview.c
    if(ev && (ev->button == 1 || ev->button == 2 || ev->button == 3))
      return TRUE;
    return FALSE;
-@@ -1745,7 +2032,7 @@
+@@ -1745,7 +2052,7 @@
  {
    preview_card_t *card = data;
  
@@ -564,7 +652,7 @@ diff --git a/src/gui/winpreview.c b/src/gui/winpreview.c
      return FALSE;
    if(scroll_pointer_locked && hovered_card &&
        g_list_find(active_cards, hovered_card))
-@@ -1764,6 +2051,8 @@
+@@ -1764,6 +2071,8 @@
  static void preview_close_clicked_cb ( GtkButton *btn, gpointer data )
  {
    preview_card_t *card = data;
@@ -573,7 +661,7 @@ diff --git a/src/gui/winpreview.c b/src/gui/winpreview.c
    if(card)
    {
      if(peek_pending_card == card)
-@@ -2075,6 +2364,7 @@
+@@ -2075,6 +2384,7 @@
    if(shell && flow_grid_is_dragging(shell))
      return;
  
@@ -581,26 +669,44 @@ diff --git a/src/gui/winpreview.c b/src/gui/winpreview.c
    winpreview_ensure_window();
    winpreview_cancel_hide();
  
-@@ -2156,7 +2446,8 @@
+@@ -2156,7 +2466,8 @@
    pending_seat = NULL;
  
    if(anchor && hovered_anchor == anchor && !gtk_grab_get_current() &&
 -      !winpreview_menu_is_open() && !winpreview_is_shown_for(anchor))
 +      !winpreview_menu_is_open() && !handoff_pending &&
-+      !winpreview_is_shown_for(anchor))
++      !right_button_pressed && !winpreview_is_shown_for(anchor))
      winpreview_present(anchor, shell, uids, seat);
    g_list_free(uids);
    return G_SOURCE_REMOVE;
-@@ -2192,7 +2483,7 @@
+@@ -2187,12 +2498,25 @@
+     GList *windows, GdkEvent *event )
+ {
+   GdkSeat *seat = NULL;
++  GdkModifierType state = 0;
+   GList *uids;
+   gboolean is_visible;
  
    if(!anchor || !windows)
      return;
 -  if(gtk_grab_get_current() || winpreview_menu_is_open())
++  if(event && gdk_event_get_state(event, &state))
++  {
++    if(state & GDK_BUTTON3_MASK)
++    {
++      right_button_pressed = TRUE;
++      winpreview_clear_pending();
++      return;
++    }
++    right_button_pressed = FALSE;
++  }
++  else if(right_button_pressed)
++    return;
 +  if(gtk_grab_get_current() || winpreview_menu_is_open() || handoff_pending)
      return;
    if(shell && flow_grid_is_dragging(shell))
    {
-@@ -2247,7 +2538,7 @@
+@@ -2247,7 +2571,7 @@
      set_weak_widget(&hovered_anchor, NULL);
  
    if(!hovered_anchor && !pointer_in_popup && !winpreview_menu_is_open() &&
@@ -609,22 +715,24 @@ diff --git a/src/gui/winpreview.c b/src/gui/winpreview.c
      winpreview_schedule_hide(WINPREVIEW_HIDE_DELAY_MS);
  }
  
-@@ -2256,7 +2547,7 @@
+@@ -2256,7 +2580,7 @@
  {
    GList *uids;
  
 -  if(!anchor || !windows)
-+  if(!anchor || !windows || handoff_pending)
++  if(!anchor || !windows || handoff_pending || right_button_pressed)
      return;
    if(winpreview_is_shown_for(anchor))
    {
 diff --git a/src/gui/winpreview.h b/src/gui/winpreview.h
 --- a/src/gui/winpreview.h	2026-12-08 07:16:38.356185689 +0300
-+++ b/src/gui/winpreview.h	2026-12-08 07:26:58.268675580 +0300
-@@ -20,6 +20,9 @@
++++ b/src/gui/winpreview.h	2026-12-08 07:36:38.301899818 +0300
+@@ -20,6 +20,11 @@
  void winpreview_show_now ( GtkWidget *anchor, GtkWidget *shell,
      GList *windows, GdkSeat *seat );
  void winpreview_hide_now ( void );
++void winpreview_right_button_press ( void );
++void winpreview_right_button_release ( void );
 +void winpreview_prepare_menu_handoff ( void );
 +void winpreview_handoff_bind_menu ( GtkWidget *menu );
 +void winpreview_handoff_menu_shown ( GtkWidget *menu );

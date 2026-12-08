@@ -46,6 +46,16 @@ class PreviewMenuHandoffTests(unittest.TestCase):
         self.assertIn("winpreview_handoff_abort_cb", patch)
         self.assertIn("winpreview_handoff_cancel();", patch)
 
+    def test_right_mouse_button_press_suppresses_new_previews(self) -> None:
+        patch = (
+            REPO_ROOT / "packages/sfwbar/preview-menu-handoff.patch"
+        ).read_text(encoding="utf-8")
+        self.assertIn("winpreview_right_button_press();", patch)
+        self.assertIn("winpreview_right_button_release();", patch)
+        self.assertIn("state & GDK_BUTTON3_MASK", patch)
+        self.assertIn("button == BTN_RIGHT", patch)
+        self.assertIn("!right_button_pressed", patch)
+
 
 if __name__ == "__main__":
     unittest.main()

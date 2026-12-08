@@ -1,0 +1,1 @@
+- **fix(sfwbar):** Suppress opening new taskbar hover window previews while the right mouse button is pressed (cancelling any pending hover timer on button-3 press and ignoring `GDK_BUTTON3_MASK` / `BTN_RIGHT` while held, while preserving atomic handoff for already-visible previews, `sfwbar` `1.0_beta17-1.67`).
