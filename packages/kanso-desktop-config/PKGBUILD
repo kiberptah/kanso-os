@@ -2,7 +2,7 @@
 
 pkgname=kanso-desktop-config
 pkgver=0.1.0
-pkgrel=162
+pkgrel=163
 pkgdesc='Kanso OS turnkey /etc/skel desktop configs, dual Dark/Light Acrylic themes, greetd-regreet templates, and kanso-theme-toggle'
 arch=('any')
 url='https://github.com/kiberptah/kanso-os'
@@ -73,8 +73,6 @@ package() {
     "${pkgdir}/etc/pipewire/pipewire-pulse.conf.d/50-kanso-block-agc.conf"
   install -Dm644 "${src}/etc/udev/rules.d/50-kanso-usb-audio-power.rules" \
     "${pkgdir}/etc/udev/rules.d/50-kanso-usb-audio-power.rules"
-  install -Dm644 "${src}/etc/udev/rules.d/50-kanso-usb-storage-cache.rules" \
-    "${pkgdir}/etc/udev/rules.d/50-kanso-usb-storage-cache.rules"
   install -Dm644 "${src}/etc/udisks2/mount_options.conf" \
     "${pkgdir}/etc/udisks2/mount_options.conf"
   install -Dm644 "${src}/etc/modprobe.d/50-kanso-audio-powersave.conf" \

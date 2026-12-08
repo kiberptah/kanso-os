@@ -9,9 +9,9 @@ use gtk::{Align, Box as GtkBox, Button, Entry, IconSize, Image, Label, Orientati
 use kanso_settings_core::history::UndoStack;
 use kanso_settings_core::paths::KansoPaths;
 use kanso_settings_core::storage::{
-    apply_storage_config, discover_drives, format_bytes_human, load_storage_config, mount_drive,
-    open_mountpoint_in_file_manager, query_automount_service_active, remount_connected_drives,
-    run_pkexec_pin_drive, run_pkexec_unpin_drive, suggest_pin_name, unmount_drive,
+    apply_storage_config, discover_drives, eject_drive, format_bytes_human, load_storage_config,
+    mount_drive, open_mountpoint_in_file_manager, query_automount_service_active,
+    remount_connected_drives, run_pkexec_pin_drive, run_pkexec_unpin_drive, suggest_pin_name,
     validate_pin_name, RemountReport, StorageConfig, StorageDrive,
 };
 use std::cell::{Cell, RefCell};
@@ -98,10 +98,12 @@ fn drive_icon_name(drive: &StorageDrive) -> &'static str {
     }
 }
 
-fn has_mounted_affected_drives(drives: &[StorageDrive]) -> bool {
-    drives
+fn policy_sync_targets(drives: &[StorageDrive]) -> (bool, bool) {
+    let has_mounted = drives
         .iter()
-        .any(|d| d.is_connected && d.is_mounted() && (d.is_external || d.is_pinned()))
+        .any(|d| d.is_connected && d.is_mounted() && (d.is_external || d.is_pinned()));
+    let has_pinned = drives.iter().any(|d| d.is_pinned());
+    (has_mounted, has_pinned)
 }
 
 fn refresh_drives_async(refs: Rc<StorageUiRefs>) {
@@ -191,7 +193,8 @@ fn rebuild_drive_lists(refs: &Rc<StorageUiRefs>) {
         refs.internal_section.show_all();
     }
 
-    if !has_mounted_affected_drives(&drives) {
+    let (has_mounted, has_pinned) = policy_sync_targets(&drives);
+    if !has_mounted && !has_pinned {
         refs.remount_banner.hide();
     }
 }
@@ -317,20 +320,27 @@ fn build_drive_row(refs: &Rc<StorageUiRefs>, drive: &StorageDrive) -> GtkBox {
             Some("media-eject-symbolic"),
             IconSize::Button,
         )));
-        eject_btn.set_tooltip_text(Some("Safely unmount"));
+        eject_btn.set_tooltip_text(Some(if drive.is_external {
+            "Safely eject and power off"
+        } else {
+            "Safely unmount"
+        }));
         eject_btn.style_context().add_class("kanso-icon-btn-sm");
         let refs_c = refs.clone();
         let drive_c = drive.clone();
         eject_btn.connect_clicked(move |btn| {
             btn.set_sensitive(false);
             let name = drive_c.display_name();
-            refs_c
-                .footer
-                .set_status_ok(&format!("Unmounting {name}..."));
+            let verb = if drive_c.is_external {
+                "Ejecting"
+            } else {
+                "Unmounting"
+            };
+            refs_c.footer.set_status_ok(&format!("{verb} {name}..."));
             let refs_done = refs_c.clone();
             let d = drive_c.clone();
             spawn_async(
-                move || unmount_drive(&d),
+                move || eject_drive(&d),
                 move |res| match res {
                     Ok(msg) => {
                         refs_done.footer.set_status_ok(&msg);
@@ -619,7 +629,11 @@ fn summarize_remount_report(report: &RemountReport, quick_removal: bool) -> (boo
 
     let ok = report.busy.is_empty() && report.failed.is_empty() && report.policy_error.is_none();
     if parts.is_empty() {
-        (true, format!("Policy updated to {mode}."))
+        if report.policy_synced {
+            (true, format!("Updated pinned drive policy to {mode}."))
+        } else {
+            (true, format!("Policy updated to {mode}."))
+        }
     } else {
         (ok, parts.join(" · "))
     }
@@ -668,7 +682,7 @@ pub fn build_storage_page(paths: KansoPaths) -> BuiltPage {
 
     let (qr_row, qr_ctrl) = make_setting_row(
         "Quick Removal (Windows-like)",
-        "Disables USB drive write-back caching and flushes directory & journal metadata promptly (flush / dirsync / commit=1) for safer unplugging. Turn off for Better Performance (full write caching — always eject first).",
+        "Flushes directory and journal metadata promptly (flush / dirsync / commit=1) on external mounts for safer unplugging. Turn off for Better Performance (full async write caching — always eject first).",
     );
     let quick_removal_sw = Switch::new();
     quick_removal_sw.set_active(initial_cfg.quick_removal);
@@ -832,9 +846,9 @@ pub fn build_storage_page(paths: KansoPaths) -> BuiltPage {
         busy,
     });
 
-    let apply_cfg_now: Rc<dyn Fn(bool)> = {
+    let apply_cfg_now: Rc<dyn Fn(bool, bool)> = {
         let refs = refs.clone();
-        Rc::new(move |qr_changed: bool| {
+        Rc::new(move |qr_changed: bool, am_turned_on: bool| {
             let cfg = refs.state.borrow().clone();
             match apply_storage_config(&refs.paths, &cfg, false) {
                 Ok(_) => {
@@ -847,15 +861,38 @@ pub fn build_storage_page(paths: KansoPaths) -> BuiltPage {
                         "Saved storage settings (Auto-mount: {}, Mode: {mode}).",
                         if cfg.auto_mount { "On" } else { "Off" }
                     ));
-                    if qr_changed && has_mounted_affected_drives(&refs.drives.borrow()) {
-                        refs.remount_msg.set_text(&format!(
-                            "Switched to {mode}. New mounts use it automatically — remount connected drives to apply it now."
-                        ));
-                        refs.remount_banner.set_no_show_all(false);
-                        refs.remount_banner.show_all();
+                    if qr_changed {
+                        let (has_mounted, has_pinned) = policy_sync_targets(&refs.drives.borrow());
+                        if has_mounted || has_pinned {
+                            let (msg, btn_label) = match (has_mounted, has_pinned) {
+                                (true, true) => (
+                                    format!(
+                                        "Switched to {mode}. Apply now to remount connected drives and update pinned /etc/fstab entries."
+                                    ),
+                                    "Apply & Remount Drives",
+                                ),
+                                (true, false) => (
+                                    format!(
+                                        "Switched to {mode}. New mounts use it automatically — remount connected drives to apply it now."
+                                    ),
+                                    "Remount Connected Drives",
+                                ),
+                                (false, true) => (
+                                    format!(
+                                        "Switched to {mode}. Update pinned /etc/fstab entries so pinned drives use this mode on next mount."
+                                    ),
+                                    "Update Pinned Drive Policy",
+                                ),
+                                (false, false) => unreachable!(),
+                            };
+                            refs.remount_msg.set_text(&msg);
+                            refs.remount_btn.set_label(btn_label);
+                            refs.remount_banner.set_no_show_all(false);
+                            refs.remount_banner.show_all();
+                        }
                     }
                     // If auto_mount was just turned on, refresh drive state after automount sweep.
-                    if cfg.auto_mount {
+                    if am_turned_on && cfg.auto_mount {
                         let refs_delayed = refs.clone();
                         glib::timeout_add_local_once(Duration::from_millis(450), move || {
                             refresh_drives_async(refs_delayed);
@@ -879,10 +916,11 @@ pub fn build_storage_page(paths: KansoPaths) -> BuiltPage {
         let refresh_undo = refresh_undo_buttons.clone();
         auto_mount_sw.connect_state_set(move |_, active| {
             if !suppress.get() {
+                let was_on = state.borrow().auto_mount;
                 state.borrow_mut().auto_mount = active;
                 history.borrow_mut().record(state.borrow().clone());
                 refresh_undo();
-                apply(false);
+                apply(false, !was_on && active);
             }
             glib::Propagation::Proceed
         });
@@ -899,7 +937,7 @@ pub fn build_storage_page(paths: KansoPaths) -> BuiltPage {
                 state.borrow_mut().quick_removal = active;
                 history.borrow_mut().record(state.borrow().clone());
                 refresh_undo();
-                apply(true);
+                apply(true, false);
             }
             glib::Propagation::Proceed
         });
@@ -970,12 +1008,14 @@ pub fn build_storage_page(paths: KansoPaths) -> BuiltPage {
         let refresh_undo = refresh_undo_buttons.clone();
         reset_btn.connect_clicked(move |_| {
             let defaults = StorageConfig::default();
-            let qr_changed = state.borrow().quick_removal != defaults.quick_removal;
+            let prev = state.borrow().clone();
+            let qr_changed = prev.quick_removal != defaults.quick_removal;
+            let am_turned_on = !prev.auto_mount && defaults.auto_mount;
             *state.borrow_mut() = defaults.clone();
             sync(&defaults);
             history.borrow_mut().record(defaults);
             refresh_undo();
-            apply(qr_changed);
+            apply(qr_changed, am_turned_on);
         });
     }
 
@@ -989,11 +1029,13 @@ pub fn build_storage_page(paths: KansoPaths) -> BuiltPage {
         Rc::new(move || {
             let prev = history.borrow_mut().undo();
             if let Some(cfg) = prev {
-                let qr_changed = state.borrow().quick_removal != cfg.quick_removal;
+                let old = state.borrow().clone();
+                let qr_changed = old.quick_removal != cfg.quick_removal;
+                let am_turned_on = !old.auto_mount && cfg.auto_mount;
                 *state.borrow_mut() = cfg.clone();
                 sync(&cfg);
                 refresh_undo();
-                apply(qr_changed);
+                apply(qr_changed, am_turned_on);
                 true
             } else {
                 false
@@ -1010,11 +1052,13 @@ pub fn build_storage_page(paths: KansoPaths) -> BuiltPage {
         Rc::new(move || {
             let next = history.borrow_mut().redo();
             if let Some(cfg) = next {
-                let qr_changed = state.borrow().quick_removal != cfg.quick_removal;
+                let old = state.borrow().clone();
+                let qr_changed = old.quick_removal != cfg.quick_removal;
+                let am_turned_on = !old.auto_mount && cfg.auto_mount;
                 *state.borrow_mut() = cfg.clone();
                 sync(&cfg);
                 refresh_undo();
-                apply(qr_changed);
+                apply(qr_changed, am_turned_on);
                 true
             } else {
                 false

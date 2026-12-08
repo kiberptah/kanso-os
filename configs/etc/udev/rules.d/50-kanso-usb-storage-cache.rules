@@ -1,3 +1,0 @@
-# Kanso OS: Default Windows-like Quick Removal write-through cache on USB storage disks.
-# Set to "write through" unless /etc/kanso/storage-quick-removal-off exists.
-ACTION=="add|change", SUBSYSTEM=="scsi_disk", SUBSYSTEMS=="usb", TEST=="cache_type", TEST!="/etc/kanso/storage-quick-removal-off", ATTR{cache_type}="write through"

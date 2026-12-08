@@ -2809,11 +2809,12 @@ fn run_storage_cli(
 ) -> ExitCode {
     let mut cfg = load_storage_config(paths);
     let mutated = auto_mount.is_some() || quick_removal.is_some();
-    if let Some(v) = auto_mount {
-        cfg.auto_mount = v;
-    }
-    if let Some(v) = quick_removal {
-        cfg.quick_removal = v;
+
+    if (list || status) && mutated {
+        eprintln!(
+            "kanso-settings storage: cannot combine --list/--status with --auto-mount/--quick-removal; run mutations and inspection separately."
+        );
+        return ExitCode::from(2);
     }
 
     if list || status {
@@ -2897,11 +2898,28 @@ fn run_storage_cli(
         return ExitCode::from(2);
     }
 
+    if let Some(v) = auto_mount {
+        cfg.auto_mount = v;
+    }
+    if let Some(v) = quick_removal {
+        cfg.quick_removal = v;
+    }
+
     match apply_storage_config(paths, &cfg, dry_run) {
         Ok(report) => {
             notify_daemon_reload_if_live(paths, dry_run);
             for line in report.actions {
                 println!("{line}");
+            }
+            if quick_removal.is_some() && !dry_run {
+                let pins = load_pinned_entries(paths);
+                if !pins.is_empty() {
+                    let qr_flag = if cfg.quick_removal { "1" } else { "0" };
+                    println!(
+                        "Note: {} pinned drive(s) in /etc/fstab still use their previous mount options; run `pkexec /usr/lib/kanso/kanso-storage-helper sync-policy --quick-removal {qr_flag} --remount` or apply from Kanso Settings.",
+                        pins.len()
+                    );
+                }
             }
             println!(
                 "[PASS] kanso-settings storage {} (auto_mount={}, quick_removal={})",

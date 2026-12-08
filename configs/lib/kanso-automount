@@ -26,6 +26,12 @@ gi.require_version("Gio", "2.0")
 gi.require_version("GLib", "2.0")
 from gi.repository import Gio, GLib  # noqa: E402
 
+try:
+    gi.require_version("GLibUnix", "2.0")
+    from gi.repository import GLibUnix as _GLibUnix  # noqa: E402
+except (ImportError, ValueError):
+    _GLibUnix = None
+
 UDISKS2_BUS = "org.freedesktop.UDisks2"
 UDISKS2_ROOT = "/org/freedesktop/UDisks2"
 OBJ_MANAGER_IFACE = "org.freedesktop.DBus.ObjectManager"
@@ -33,9 +39,9 @@ BLOCK_IFACE = "org.freedesktop.UDisks2.Block"
 FS_IFACE = "org.freedesktop.UDisks2.Filesystem"
 DRIVE_IFACE = "org.freedesktop.UDisks2.Drive"
 
-EXTERNAL_BUSES = frozenset({"usb", "ieee1394", "sdio", "thumb", "thunderbolt"})
+EXTERNAL_BUSES = frozenset({"usb", "ieee1394", "mmc", "sdio", "thumb", "thunderbolt"})
 SKIP_FS_TYPES = frozenset({"", "swap", "crypto_LUKS", "LVM2_member", "linux_raid_member"})
-MOUNT_TIMEOUT_MSEC = 3000
+MOUNT_TIMEOUT_MSEC = 15000
 
 LOG = logging.getLogger("kanso-automount")
 
@@ -142,16 +148,21 @@ def is_session_locked(system_bus: Gio.DBusConnection) -> bool:
     try:
         res = system_bus.call_sync(
             "org.freedesktop.login1",
-            "/org/freedesktop/login1",
-            "org.freedesktop.login1.Manager",
-            "GetSessionByPID",
-            GLib.Variant("(u)", (os.getpid(),)),
-            GLib.VariantType("(o)"),
+            "/org/freedesktop/login1/user/self",
+            "org.freedesktop.DBus.Properties",
+            "Get",
+            GLib.Variant("(ss)", ("org.freedesktop.login1.User", "Display")),
+            GLib.VariantType("(v)"),
             Gio.DBusCallFlags.NONE,
             1000,
             None,
         )
-        session_path = res.unpack()[0]
+        display = res.unpack()[0]
+        if not isinstance(display, (tuple, list)) or len(display) < 2:
+            return False
+        session_path = str(display[1])
+        if not session_path or session_path == "/":
+            return False
         prop = system_bus.call_sync(
             "org.freedesktop.login1",
             session_path,
@@ -199,6 +210,7 @@ def get_managed_objects(system_bus: Gio.DBusConnection) -> dict[str, dict[str, d
 def collect_mount_candidates(
     objects: dict[str, dict[str, dict[str, Any]]],
     quick_removal: bool,
+    only_paths: set[str] | frozenset[str] | None = None,
 ) -> list[tuple[str, str, str, bool]]:
     """Return list of (obj_path, device_path, mount_opts, has_fstab) eligible to mount."""
     drives: dict[str, dict[str, Any]] = {}
@@ -208,6 +220,8 @@ def collect_mount_candidates(
 
     candidates: list[tuple[str, str, str, bool]] = []
     for obj_path, ifaces in sorted(objects.items()):
+        if only_paths is not None and obj_path not in only_paths:
+            continue
         fs = ifaces.get(FS_IFACE)
         block = ifaces.get(BLOCK_IFACE)
         if fs is None or block is None:
@@ -250,6 +264,29 @@ def collect_mount_candidates(
     return candidates
 
 
+def should_retry_without_options(err: GLib.Error) -> bool:
+    """Only fall back to default options when the failure is not a timeout or already-mounted race."""
+    try:
+        if err.matches(Gio.io_error_quark(), Gio.IOErrorEnum.TIMED_OUT):
+            return False
+    except Exception:
+        pass
+    msg = (err.message or "").lower()
+    if any(
+        token in msg
+        for token in (
+            "timed out",
+            "timeout",
+            "noreply",
+            "no reply",
+            "alreadymounted",
+            "already mounted",
+        )
+    ):
+        return False
+    return True
+
+
 def mount_one(
     system_bus: Gio.DBusConnection,
     obj_path: str,
@@ -281,7 +318,7 @@ def mount_one(
         LOG.info("Mounted %s -> %s (opts=%s)", dev_path, mountpoint, opts or "default")
         return True, mountpoint
     except GLib.Error as first_err:
-        if opts and not has_fstab:
+        if opts and not has_fstab and should_retry_without_options(first_err):
             LOG.warning(
                 "Mount %s with opts=%s failed (%s); retrying with UDisks2 defaults",
                 dev_path,
@@ -304,6 +341,7 @@ def sweep_once(
     *,
     is_hotplug: bool,
     dry_run: bool = False,
+    only_paths: set[str] | frozenset[str] | None = None,
 ) -> int:
     auto_mount, quick_removal = load_storage_config()
     if not auto_mount:
@@ -319,7 +357,7 @@ def sweep_once(
         LOG.warning("UDisks2 GetManagedObjects failed: %s", exc.message)
         return 0
 
-    candidates = collect_mount_candidates(objects, quick_removal)
+    candidates = collect_mount_candidates(objects, quick_removal, only_paths=only_paths)
     if not candidates:
         return 0
 
@@ -346,20 +384,33 @@ def sweep_once(
     return mounted
 
 
+def _add_unix_signal(signum: int, handler: Any) -> int:
+    if _GLibUnix is not None and hasattr(_GLibUnix, "signal_add"):
+        return int(_GLibUnix.signal_add(GLib.PRIORITY_DEFAULT, signum, handler))
+    return int(GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signum, handler))
+
+
 def run_daemon() -> int:
     system_bus = Gio.bus_get_sync(Gio.BusType.SYSTEM, None)
 
+    last_auto_mount = load_storage_config()[0]
+
     # Initial login sweep runs before READY=1 so services ordered After=kanso-automount.service
-    # see already-attached external drives immediately without race conditions.
+    # (e.g. xdg-desktop-autostart.target) see already-attached external drives immediately.
     sweep_once(system_bus, is_hotplug=False, dry_run=False)
     sd_notify("READY=1\nSTATUS=Watching for external drives")
 
     loop = GLib.MainLoop()
     pending_timer: list[int] = [0]
+    pending_paths: set[str] = set()
 
     def _run_debounced_hotplug() -> bool:
         pending_timer[0] = 0
-        sweep_once(system_bus, is_hotplug=True, dry_run=False)
+        if not pending_paths:
+            return False
+        paths = frozenset(pending_paths)
+        pending_paths.clear()
+        sweep_once(system_bus, is_hotplug=True, dry_run=False, only_paths=paths)
         return False
 
     def _schedule_sweep(delay_ms: int = 200) -> None:
@@ -376,10 +427,11 @@ def run_daemon() -> int:
         params: GLib.Variant,
     ) -> None:
         try:
-            _added_path, added_ifaces = params.unpack()
+            added_path, added_ifaces = params.unpack()
         except Exception:
             return
         if FS_IFACE in added_ifaces or BLOCK_IFACE in added_ifaces:
+            pending_paths.add(str(added_path))
             _schedule_sweep(200)
 
     sub_id = system_bus.signal_subscribe(
@@ -393,8 +445,18 @@ def run_daemon() -> int:
     )
 
     def _on_sighup() -> bool:
-        LOG.info("Received SIGHUP; reloading storage config and sweeping drives")
-        sweep_once(system_bus, is_hotplug=True, dry_run=False)
+        nonlocal last_auto_mount
+        new_auto_mount, new_quick_removal = load_storage_config()
+        LOG.info(
+            "Received SIGHUP; reloaded storage config (auto_mount=%s, quick_removal=%s)",
+            new_auto_mount,
+            new_quick_removal,
+        )
+        # Only sweep when auto_mount transitions Off -> On; never remount previously
+        # ejected drives on Quick Removal or other config reloads.
+        if not last_auto_mount and new_auto_mount:
+            sweep_once(system_bus, is_hotplug=True, dry_run=False)
+        last_auto_mount = new_auto_mount
         return True
 
     def _on_stop() -> bool:
@@ -402,9 +464,9 @@ def run_daemon() -> int:
         loop.quit()
         return False
 
-    GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGHUP, _on_sighup)
-    GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGTERM, _on_stop)
-    GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGINT, _on_stop)
+    _add_unix_signal(signal.SIGHUP, _on_sighup)
+    _add_unix_signal(signal.SIGTERM, _on_stop)
+    _add_unix_signal(signal.SIGINT, _on_stop)
 
     try:
         loop.run()

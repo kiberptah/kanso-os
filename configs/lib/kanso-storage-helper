@@ -10,13 +10,16 @@ set -euo pipefail
 #      Unmounts (if mounted), removes the fenced /etc/fstab entry, reloads systemd,
 #      removes `chattr -i`, and deletes the empty /mnt/<NAME> mountpoint.
 #   3. `sync-policy --quick-removal <0|1> [--remount]`
-#      Updates /etc/kanso/storage-quick-removal-off, applies write-through / write-back
-#      cache_type to connected USB scsi_disk devices (best-effort), refreshes Quick Removal
-#      flags on all Kanso-pinned /etc/fstab entries, and optionally remounts pinned drives.
+#      Refreshes Quick Removal mount flags on all Kanso-pinned /etc/fstab entries,
+#      reloads systemd, and optionally remounts currently-mounted pinned drives
+#      (emitting remounted:<mnt> / busy:<mnt> / failed:<mnt> status lines).
 
 FSTAB_FILE="/etc/fstab"
-QUICK_REMOVAL_OFF_MARKER="/etc/kanso/storage-quick-removal-off"
 MNT_ROOT="/mnt"
+if [[ "$(id -u)" -ne 0 ]]; then
+    FSTAB_FILE="${KANSO_STORAGE_TEST_FSTAB:-${FSTAB_FILE}}"
+    MNT_ROOT="${KANSO_STORAGE_TEST_MNT_ROOT:-${MNT_ROOT}}"
+fi
 PIN_BEGIN="# >>> kanso-storage-pins (managed by kanso-storage-helper; do not edit inside this block)"
 PIN_END="# <<< kanso-storage-pins"
 
@@ -112,10 +115,11 @@ ensure_safe_mountpoint() {
     local target="$1"
     local expected_dev="${2:-}"
 
-    if findmnt -n -o SOURCE --target "${target}" >/dev/null 2>&1; then
+    if findmnt -n -o SOURCE --mountpoint "${target}" >/dev/null 2>&1; then
         local current_src
-        current_src="$(findmnt -n -o SOURCE --target "${target}" | head -n 1 || true)"
-        if [[ -z "${expected_dev}" || "${current_src}" != "${expected_dev}" ]]; then
+        current_src="$(findmnt -n -o SOURCE --mountpoint "${target}" | head -n 1 || true)"
+        local current_dev="${current_src%%\[*}"
+        if [[ -z "${expected_dev}" || "${current_dev}" != "${expected_dev}" ]]; then
             die "mountpoint ${target} is already mounted by ${current_src}"
         fi
         return 0
@@ -142,7 +146,7 @@ ensure_safe_mountpoint() {
 cleanup_mountpoint() {
     local target="$1"
     [[ "${target}" == "${MNT_ROOT}/"* ]] || return 0
-    if findmnt -n --target "${target}" >/dev/null 2>&1; then
+    if findmnt -n --mountpoint "${target}" >/dev/null 2>&1; then
         return 0
     fi
     if [[ -d "${target}" ]]; then
@@ -313,7 +317,7 @@ cmd_pin() {
     fi
 
     if [[ -n "${dev}" ]]; then
-        if findmnt -n --target "${target}" >/dev/null 2>&1; then
+        if findmnt -n --mountpoint "${target}" >/dev/null 2>&1; then
             mount -o remount "${target}" || true
         else
             mount "${target}"
@@ -339,7 +343,7 @@ cmd_unpin() {
         die "UUID=${uuid} is not currently pinned"
     fi
 
-    if findmnt -n --target "${mnt}" >/dev/null 2>&1; then
+    if findmnt -n --mountpoint "${mnt}" >/dev/null 2>&1; then
         if ! umount "${mnt}" 2>/dev/null; then
             die "drive is currently in use at ${mnt}; close open files and try again"
         fi
@@ -353,25 +357,6 @@ cmd_unpin() {
     echo "Unpinned UUID=${uuid} (removed ${mnt})"
 }
 
-apply_usb_cache_type() {
-    local qr="$1"
-    local mode="write through"
-    if [[ "${qr}" == "0" ]]; then
-        mode="write back"
-    fi
-
-    local disk_dir
-    for disk_dir in /sys/class/scsi_disk/*; do
-        [[ -d "${disk_dir}" ]] || continue
-        local real_dev
-        real_dev="$(readlink -f "${disk_dir}/device" 2>/dev/null || true)"
-        [[ "${real_dev}" == *"/usb"* ]] || continue
-        if [[ -w "${disk_dir}/cache_type" ]]; then
-            printf '%s\n' "${mode}" > "${disk_dir}/cache_type" 2>/dev/null || true
-        fi
-    done
-}
-
 cmd_sync_policy() {
     local qr="" remount=0
     while [[ $# -gt 0 ]]; do
@@ -383,14 +368,6 @@ cmd_sync_policy() {
     done
 
     validate_bool01 "quick-removal" "${qr}"
-    mkdir -p /etc/kanso
-    if [[ "${qr}" == "1" ]]; then
-        rm -f "${QUICK_REMOVAL_OFF_MARKER}"
-    else
-        : > "${QUICK_REMOVAL_OFF_MARKER}"
-    fi
-
-    apply_usb_cache_type "${qr}"
 
     # Refresh Quick Removal flags inside existing Kanso-pinned fstab entries.
     local pinned_mounts=""
@@ -473,13 +450,19 @@ PY
         local mnt
         while IFS= read -r mnt; do
             [[ -n "${mnt}" ]] || continue
-            if findmnt -n --target "${mnt}" >/dev/null 2>&1; then
-                if ! mount -o remount "${mnt}" 2>/dev/null; then
-                    if umount "${mnt}" 2>/dev/null; then
-                        mount "${mnt}" || echo "warning: failed to remount ${mnt}" >&2
+            if findmnt -n --mountpoint "${mnt}" >/dev/null 2>&1; then
+                if mount -o remount "${mnt}" 2>/dev/null; then
+                    echo "remounted:${mnt}"
+                elif umount "${mnt}" 2>/dev/null; then
+                    if mount "${mnt}" 2>/dev/null; then
+                        echo "remounted:${mnt}"
                     else
-                        echo "busy: ${mnt}" >&2
+                        echo "failed:${mnt}"
+                        echo "warning: failed to remount ${mnt}" >&2
                     fi
+                else
+                    echo "busy:${mnt}"
+                    echo "busy: ${mnt}" >&2
                 fi
             fi
         done <<< "${pinned_mounts}"

@@ -366,8 +366,6 @@ struct LsblkNode {
     #[serde(default)]
     rm: bool,
     #[serde(default)]
-    hotplug: bool,
-    #[serde(default)]
     size: Option<u64>,
     #[serde(default)]
     ro: bool,
@@ -386,7 +384,6 @@ struct DiskContext {
     model: String,
     transport: String,
     rm: bool,
-    hotplug: bool,
 }
 
 fn is_system_mountpoint(mp: &str) -> bool {
@@ -491,7 +488,6 @@ fn collect_drives_recursive(
                 .filter(|s| !s.is_empty())
                 .unwrap_or_else(|| p.transport.clone()),
             rm: node.rm || p.rm,
-            hotplug: node.hotplug || p.hotplug,
         },
         None => DiskContext {
             model: own_model,
@@ -501,7 +497,6 @@ fn collect_drives_recursive(
                 .map(|s| s.trim().to_ascii_lowercase())
                 .unwrap_or_default(),
             rm: node.rm,
-            hotplug: node.hotplug,
         },
     };
 
@@ -531,8 +526,7 @@ fn collect_drives_recursive(
         return;
     }
 
-    let is_external =
-        ctx.rm || ctx.hotplug || EXTERNAL_TRANSPORTS.contains(&ctx.transport.as_str());
+    let is_external = ctx.rm || EXTERNAL_TRANSPORTS.contains(&ctx.transport.as_str());
 
     let pin = pin_map.get(&uuid).copied();
     let is_encrypted = fstype == "crypto_LUKS";
@@ -621,7 +615,7 @@ pub fn discover_drives(paths: &KansoPaths) -> Result<Vec<StorageDrive>, String> 
             "-J",
             "-b",
             "-o",
-            "NAME,PATH,TYPE,FSTYPE,UUID,LABEL,MODEL,VENDOR,TRAN,RM,HOTPLUG,SIZE,RO,MOUNTPOINT,MOUNTPOINTS,PKNAME,PARTTYPE",
+            "NAME,PATH,TYPE,FSTYPE,UUID,LABEL,MODEL,VENDOR,TRAN,RM,SIZE,RO,MOUNTPOINT,MOUNTPOINTS,PKNAME,PARTTYPE",
         ])
         .output()
         .map_err(|e| format!("Failed to run lsblk: {e}"))?;
@@ -734,6 +728,27 @@ pub fn unmount_drive(drive: &StorageDrive) -> Result<String, String> {
     }
 }
 
+pub fn eject_drive(drive: &StorageDrive) -> Result<String, String> {
+    let unmount_msg = unmount_drive(drive)?;
+    if !drive.is_external {
+        return Ok(unmount_msg);
+    }
+    // Best-effort power-off for external drives; UDisks2 refuses if sibling partitions
+    // remain mounted or if CanPowerOff=false, in which case unmount already succeeded.
+    if let Ok(output) = Command::new("udisksctl")
+        .args(["power-off", "-b", &drive.device])
+        .output()
+    {
+        if output.status.success() {
+            return Ok(format!(
+                "Safely ejected {} (powered off — safe to unplug).",
+                drive.display_name()
+            ));
+        }
+    }
+    Ok(unmount_msg)
+}
+
 pub fn open_mountpoint_in_file_manager(mountpoint: &str) -> Result<(), String> {
     let mp = mountpoint.trim();
     if mp.is_empty() {
@@ -823,9 +838,57 @@ pub fn run_pkexec_sync_policy(quick_removal: bool, remount_pinned: bool) -> Resu
     run_pkexec_storage_helper(&args)
 }
 
+/// Parses `remounted:<mnt>`, `busy:<mnt>`, and `failed:<mnt>` status lines emitted by
+/// `kanso-storage-helper sync-policy --remount`, mapping mountpoints to drive display names.
+pub fn parse_sync_policy_remount_output(
+    stdout: &str,
+    drives: &[StorageDrive],
+) -> (Vec<String>, Vec<String>, Vec<String>) {
+    let mount_to_name: HashMap<&str, String> = drives
+        .iter()
+        .filter_map(|d| {
+            d.pinned_mountpoint
+                .as_deref()
+                .map(|mp| (mp, d.display_name()))
+        })
+        .collect();
+    let label_for = |mnt: &str| -> String {
+        mount_to_name
+            .get(mnt)
+            .cloned()
+            .unwrap_or_else(|| mnt.to_string())
+    };
+
+    let mut remounted = Vec::new();
+    let mut busy = Vec::new();
+    let mut failed = Vec::new();
+
+    for raw_line in stdout.lines() {
+        let line = raw_line.trim();
+        if let Some(mnt) = line.strip_prefix("remounted:") {
+            let mnt = mnt.trim();
+            if !mnt.is_empty() {
+                remounted.push(label_for(mnt));
+            }
+        } else if let Some(mnt) = line.strip_prefix("busy:") {
+            let mnt = mnt.trim();
+            if !mnt.is_empty() {
+                busy.push(label_for(mnt));
+            }
+        } else if let Some(mnt) = line.strip_prefix("failed:") {
+            let mnt = mnt.trim();
+            if !mnt.is_empty() {
+                failed.push(format!("{}: failed to remount", label_for(mnt)));
+            }
+        }
+    }
+
+    (remounted, busy, failed)
+}
+
 /// Remounts currently mounted external (and pinned) drives so a Quick Removal toggle takes effect
 /// immediately. Unpinned external drives remount passwordlessly via `udisksctl`; if pinned drives
-/// exist or USB hardware cache policy needs updating, invokes `kanso-storage-helper sync-policy`.
+/// exist, invokes `kanso-storage-helper sync-policy` to update `/etc/fstab` and remount mounted pins.
 pub fn remount_connected_drives(paths: &KansoPaths, quick_removal: bool) -> RemountReport {
     let mut report = RemountReport::default();
     let drives = match discover_drives(paths) {
@@ -869,17 +932,16 @@ pub fn remount_connected_drives(paths: &KansoPaths, quick_removal: bool) -> Remo
         }
     }
 
-    if has_any_pinned || !report.remounted.is_empty() {
+    if has_any_pinned {
         match run_pkexec_sync_policy(quick_removal, has_mounted_pinned) {
-            Ok(_) => {
+            Ok(stdout) => {
                 report.policy_synced = true;
                 if has_mounted_pinned {
-                    for d in drives
-                        .iter()
-                        .filter(|d| d.is_pinned() && d.is_connected && d.is_mounted())
-                    {
-                        report.remounted.push(d.display_name());
-                    }
+                    let (pin_remounted, pin_busy, pin_failed) =
+                        parse_sync_policy_remount_output(&stdout, &drives);
+                    report.remounted.extend(pin_remounted);
+                    report.busy.extend(pin_busy);
+                    report.failed.extend(pin_failed);
                 }
             }
             Err(err) => {
@@ -1048,5 +1110,87 @@ mod tests {
         assert_eq!(quick_removal_mount_options("ntfs", true), Some("dirsync"));
         assert_eq!(quick_removal_mount_options("exfat", true), Some("dirsync"));
         assert_eq!(quick_removal_mount_options("ext4", false), None);
+    }
+
+    #[test]
+    fn hotplug_internal_sata_is_not_classified_external() {
+        let json = r#"{
+          "blockdevices": [
+            {
+              "name": "sdd", "path": "/dev/sdd", "type": "disk", "tran": "sata",
+              "rm": false, "hotplug": true, "model": "HotSwap Internal SATA", "size": 2000000000000,
+              "children": [
+                {
+                  "name": "sdd1", "path": "/dev/sdd1", "type": "part", "fstype": "ext4",
+                  "uuid": "SATA-HOTSWAP-1", "label": "Archive", "size": 2000000000000
+                }
+              ]
+            }
+          ]
+        }"#;
+        let drives = parse_lsblk_json(json, &[]).unwrap();
+        assert_eq!(drives.len(), 1);
+        assert!(!drives[0].is_external);
+    }
+
+    #[test]
+    fn parse_sync_policy_remount_output_categorizes_remounted_busy_and_failed() {
+        let drives = vec![
+            StorageDrive {
+                device: "/dev/sdc1".to_string(),
+                uuid: "U1".to_string(),
+                label: "Games SSD".to_string(),
+                model: String::new(),
+                fstype: "ext4".to_string(),
+                size_bytes: 0,
+                transport: "usb".to_string(),
+                is_external: true,
+                is_encrypted: false,
+                is_connected: true,
+                mountpoint: Some("/mnt/Games".to_string()),
+                pinned_mountpoint: Some("/mnt/Games".to_string()),
+                pinned_name: Some("Games".to_string()),
+                read_only: false,
+            },
+            StorageDrive {
+                device: "/dev/sdd1".to_string(),
+                uuid: "U2".to_string(),
+                label: "Backup HDD".to_string(),
+                model: String::new(),
+                fstype: "ntfs3".to_string(),
+                size_bytes: 0,
+                transport: "usb".to_string(),
+                is_external: true,
+                is_encrypted: false,
+                is_connected: true,
+                mountpoint: Some("/mnt/Backup".to_string()),
+                pinned_mountpoint: Some("/mnt/Backup".to_string()),
+                pinned_name: Some("Backup".to_string()),
+                read_only: false,
+            },
+            StorageDrive {
+                device: "/dev/sde1".to_string(),
+                uuid: "U3".to_string(),
+                label: "Media".to_string(),
+                model: String::new(),
+                fstype: "exfat".to_string(),
+                size_bytes: 0,
+                transport: "usb".to_string(),
+                is_external: true,
+                is_encrypted: false,
+                is_connected: true,
+                mountpoint: Some("/mnt/Media".to_string()),
+                pinned_mountpoint: Some("/mnt/Media".to_string()),
+                pinned_name: Some("Media".to_string()),
+                read_only: false,
+            },
+        ];
+
+        let stdout =
+            "remounted:/mnt/Games\nbusy:/mnt/Backup\nfailed:/mnt/Media\nSynced quick_removal=0\n";
+        let (remounted, busy, failed) = parse_sync_policy_remount_output(stdout, &drives);
+        assert_eq!(remounted, vec!["Games SSD"]);
+        assert_eq!(busy, vec!["Backup HDD"]);
+        assert_eq!(failed, vec!["Media: failed to remount"]);
     }
 }

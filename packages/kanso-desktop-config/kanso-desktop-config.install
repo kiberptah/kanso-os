@@ -11,6 +11,10 @@ post_install() {
     gtk-update-icon-cache -q -t -f /usr/share/icons/Kanso-Dark >/dev/null 2>&1 || true
     gtk-update-icon-cache -q -t -f /usr/share/icons/Kanso-Light >/dev/null 2>&1 || true
   fi
+  rm -f /etc/kanso/storage-quick-removal-off
+  if command -v udevadm >/dev/null 2>&1; then
+    udevadm control --reload-rules >/dev/null 2>&1 || true
+  fi
 }
 
 post_upgrade() {
