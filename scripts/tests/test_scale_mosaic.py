@@ -45,10 +45,11 @@ class TestScaleMosaicConfigAndPatch(unittest.TestCase):
         self.assertEqual(scale_keys.get("click_empty_close"), "true")
         self.assertEqual(scale_keys.get("show_close_button"), "true")
         self.assertEqual(scale_keys.get("title_overlay"), "mouse")
-        self.assertEqual(scale_keys.get("title_position"), "bottom")
+        self.assertEqual(scale_keys.get("title_position"), "top")
+        self.assertEqual(scale_keys.get("title_font"), "Google Sans Bold")
         self.assertEqual(scale_keys.get("inactive_alpha"), "1.0")
         self.assertIn("highlight_color", scale_keys)
-        self.assertIn("close_hover_color", scale_keys)
+        self.assertEqual(scale_keys.get("close_hover_color"), "0.882 0.114 0.282 0.940")
         self.assertIn("backdrop_color", scale_keys)
 
     def test_wayfire_pkgbuild_wires_scale_mosaic_patch_with_valid_b2sum(self) -> None:
@@ -64,6 +65,7 @@ class TestScaleMosaicConfigAndPatch(unittest.TestCase):
 
         patch_text = patch_path.read_text(encoding="utf-8")
         self.assertIn("compute_mosaic_slots", patch_text)
+        self.assertIn("ensure_header_texture", patch_text)
         self.assertIn("get_close_button_view_at", patch_text)
         self.assertIn("scale_backdrop_node_t", patch_text)
         self.assertIn("lock_live_toplevel", patch_text)
@@ -97,15 +99,15 @@ class TestScaleMosaicConfigAndPatch(unittest.TestCase):
 
             mod.apply_mode(home, "light", dry_run=False)
             light_wf = wf_ini.read_text(encoding="utf-8")
-            self.assertIn("bg_color = 0.965 0.965 0.965 0.920", light_wf)
-            self.assertIn("text_color = 0.094 0.094 0.094 0.960", light_wf)
+            self.assertIn("bg_color = 0.965 0.965 0.965 0.930", light_wf)
+            self.assertIn("text_color = 0.094 0.094 0.094 0.920", light_wf)
             # #1d4ed8 -> 0.114 0.306 0.847 0.850
             self.assertIn("highlight_color = 0.114 0.306 0.847 0.850", light_wf)
 
             mod.apply_mode(home, "dark", dry_run=False)
             dark_wf = wf_ini.read_text(encoding="utf-8")
-            self.assertIn("bg_color = 0.086 0.086 0.086 0.880", dark_wf)
-            self.assertIn("text_color = 0.950 0.950 0.950 0.960", dark_wf)
+            self.assertIn("bg_color = 0.086 0.086 0.086 0.900", dark_wf)
+            self.assertIn("text_color = 0.950 0.950 0.950 0.920", dark_wf)
             # #3b82f6 -> 0.231 0.510 0.965 0.850
             self.assertIn("highlight_color = 0.231 0.510 0.965 0.850", dark_wf)
 

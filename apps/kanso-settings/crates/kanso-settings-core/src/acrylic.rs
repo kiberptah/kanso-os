@@ -950,6 +950,38 @@ pub fn apply_acrylic_config(
         ]),
     );
 
+    let (scale_bg, scale_text, scale_border, scale_backdrop) = match cfg.mode {
+        ThemeMode::Dark => (
+            "0.086 0.086 0.086 0.900",
+            "0.950 0.950 0.950 0.920",
+            "1.000 1.000 1.000 0.160",
+            "0.000 0.000 0.000 0.280",
+        ),
+        ThemeMode::Light => (
+            "0.965 0.965 0.965 0.930",
+            "0.094 0.094 0.094 0.920",
+            "0.000 0.000 0.000 0.160",
+            "0.000 0.000 0.000 0.140",
+        ),
+    };
+    updates.insert(
+        "scale".to_string(),
+        BTreeMap::from([
+            ("bg_color".to_string(), scale_bg.to_string()),
+            ("text_color".to_string(), scale_text.to_string()),
+            ("border_color".to_string(), scale_border.to_string()),
+            (
+                "highlight_color".to_string(),
+                cfg.active_accent().with_alpha(0.85).to_wayfire_str(),
+            ),
+            (
+                "close_hover_color".to_string(),
+                "0.882 0.114 0.282 0.940".to_string(),
+            ),
+            ("backdrop_color".to_string(), scale_backdrop.to_string()),
+        ]),
+    );
+
     let mut rule_map = BTreeMap::new();
     if let Some(opaque_rule) = build_window_rule("contains", &cfg.opaque_apps, 1.0) {
         rule_map.insert("rule_media_opaque".to_string(), opaque_rule);
@@ -3209,6 +3241,39 @@ mod tests {
         assert!(
             !written.contains("opacity_watcher"),
             "systemd-supervised wayfire.ini should not get duplicate opacity_watcher entry: {written}"
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn apply_acrylic_syncs_scale_highlight_to_active_system_accent() {
+        let dir = std::env::temp_dir().join(format!(
+            "kanso-settings-acrylic-scale-accent-test-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        let paths = KansoPaths::new(&dir, &dir);
+        fs::create_dir_all(paths.config_dir()).unwrap();
+        fs::write(
+            paths.wayfire_ini(),
+            "[scale]\ntoggle = <super> KEY_TAB\nhighlight_color = 0.000 0.000 1.000 0.850\n",
+        )
+        .unwrap();
+
+        let mut cfg = AcrylicConfig::kanso_default(ThemeMode::Dark);
+        cfg.apply_accent_preset(AccentPreset::Rose);
+        let _ = apply_acrylic_config(&paths, &cfg, false).unwrap();
+        let written = fs::read_to_string(paths.wayfire_ini()).unwrap();
+        let expected = cfg.active_accent().with_alpha(0.85).to_wayfire_str();
+        assert_eq!(
+            get_key(&written, "scale", "highlight_color").as_deref(),
+            Some(expected.as_str()),
+            "expected [scale] highlight_color to match Rose system accent: {written}"
+        );
+        assert_eq!(
+            get_key(&written, "scale", "close_hover_color").as_deref(),
+            Some("0.882 0.114 0.282 0.940")
         );
 
         let _ = fs::remove_dir_all(&dir);

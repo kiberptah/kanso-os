@@ -1,5 +1,5 @@
 diff --git a/metadata/scale.xml b/metadata/scale.xml
-index d4d26f06..048e02ec 100644
+index d4d26f06..c73ebc26 100644
 --- a/metadata/scale.xml
 +++ b/metadata/scale.xml
 @@ -42,6 +42,29 @@
@@ -25,8 +25,8 @@ index d4d26f06..048e02ec 100644
 +				<default>true</default>
 +			</option>
 +			<option name="show_close_button" type="bool">
-+				<_short>Show close button on pill</_short>
-+				<_long>Whether to display an interactive close button inside the title pill.</_long>
++				<_short>Show close button in header</_short>
++				<_long>Whether to display a flush right-side close button in the Kanso hover header.</_long>
 +				<default>true</default>
 +			</option>
  		</group>
@@ -37,9 +37,9 @@ index d4d26f06..048e02ec 100644
  				</desc>
  			</option>
 +			<option name="title_font" type="string">
-+				<_short>Font for title pill</_short>
-+				<_long>Pango font family and weight used for the view title pill.</_long>
-+				<default>Google Sans Medium</default>
++				<_short>Font for header title</_short>
++				<_long>Pango font family and weight used for the Kanso hover header title.</_long>
++				<default>Google Sans Bold</default>
 +			</option>
  			<option name="title_font_size" type="int">
  				<_short>Font size for title</_short>
@@ -51,7 +51,7 @@ index d4d26f06..048e02ec 100644
  				<_short>Position for title</_short>
  				<_long>Position for overlays of views' titles when shown.</_long>
 -				<default>center</default>
-+				<default>bottom</default>
++				<default>top</default>
  				<desc>
  					<value>top</value>
  					<_name>Top</_name>
@@ -61,30 +61,30 @@ index d4d26f06..048e02ec 100644
  				<_short>Background color</_short>
 -				<_long>Background color for title overlay text.</_long>
 -				<default>0.1 0.1 0.1 0.9</default>
-+				<_long>Background color for title overlay pill.</_long>
-+				<default>0.086 0.086 0.086 0.880</default>
++				<_long>Background color for the hover header bar.</_long>
++				<default>0.086 0.086 0.086 0.900</default>
  			</option>
  			<option name="text_color" type="color">
  				<_short>Text color</_short>
 -				<_long>Text color for title overlay.</_long>
 -				<default>0.8 0.8 0.8 1.0</default>
-+				<_long>Text color for title overlay pill.</_long>
-+				<default>0.950 0.950 0.950 0.960</default>
++				<_long>Text color for the hover header title and close icon.</_long>
++				<default>0.950 0.950 0.950 0.920</default>
 +			</option>
 +			<option name="border_color" type="color">
-+				<_short>Pill border color</_short>
-+				<_long>Outline border color for title overlay pill.</_long>
-+				<default>1.000 1.000 1.000 0.180</default>
++				<_short>Header divider color</_short>
++				<_long>Hairline divider/outline color for the hover header bar.</_long>
++				<default>1.000 1.000 1.000 0.160</default>
 +			</option>
 +			<option name="highlight_color" type="color">
 +				<_short>Hover highlight color</_short>
-+				<_long>Accent ring color drawn around the hovered or selected window.</_long>
++				<_long>System accent ring color drawn around the hovered or selected window.</_long>
 +				<default>0.655 0.545 0.980 0.850</default>
 +			</option>
 +			<option name="close_hover_color" type="color">
 +				<_short>Close button hover color</_short>
-+				<_long>Fill color of the close button when hovered.</_long>
-+				<default>0.937 0.267 0.267 0.920</default>
++				<_long>Flush fill color of the close button when hovered.</_long>
++				<default>0.882 0.114 0.282 0.940</default>
 +			</option>
 +			<option name="backdrop_color" type="color">
 +				<_short>Backdrop scrim color</_short>
@@ -94,7 +94,7 @@ index d4d26f06..048e02ec 100644
  		</group>
  	</plugin>
 diff --git a/plugins/scale/scale-title-overlay.cpp b/plugins/scale/scale-title-overlay.cpp
-index ace59de9..12817004 100644
+index ace59de9..2894b93a 100644
 --- a/plugins/scale/scale-title-overlay.cpp
 +++ b/plugins/scale/scale-title-overlay.cpp
 @@ -10,6 +10,8 @@
@@ -106,7 +106,7 @@ index ace59de9..12817004 100644
  #include <memory>
  #include <wayfire/opengl.hpp>
  #include <wayfire/util/log.hpp>
-@@ -17,51 +19,75 @@
+@@ -17,51 +19,111 @@
  #include <wayfire/scene.hpp>
  #include <wayfire/scene-render.hpp>
  
@@ -121,11 +121,8 @@ index ace59de9..12817004 100644
 -    wf::cairo_text_t::params par;
 -    bool overflow = false;
 -    wayfire_toplevel_view dialog; /* the texture should be rendered on top of this dialog */
-+constexpr int PILL_SHADOW_X   = 8;
-+constexpr int PILL_SHADOW_TOP = 4;
-+constexpr int PILL_SHADOW_BOT = 10;
-+constexpr int RING_PAD        = 6;
-+constexpr int CLOSE_HIT_PAD   = 3;
++constexpr int HEADER_SHADOW_DEPTH = 6;
++constexpr int RING_PAD            = 6;
  
 -    /**
 -     * Render the overlay text in our texture, cropping it to the size by
@@ -140,36 +137,85 @@ index ace59de9..12817004 100644
 +           std::fabs(a.a - b.a) < 1e-4;
 +}
 +
-+void cairo_rounded_rect(cairo_t *cr, double x, double y, double w, double h, double r)
++void cairo_rounded_rect_corners(cairo_t *cr, double x, double y, double w, double h,
++    double r_tl, double r_tr, double r_br, double r_bl)
 +{
-+    r = std::clamp(r, 0.0, std::min(w, h) * 0.5);
-+    cairo_new_sub_path(cr);
-+    cairo_arc(cr, x + w - r, y + r, r, -M_PI * 0.5, 0.0);
-+    cairo_arc(cr, x + w - r, y + h - r, r, 0.0, M_PI * 0.5);
-+    cairo_arc(cr, x + r, y + h - r, r, M_PI * 0.5, M_PI);
-+    cairo_arc(cr, x + r, y + r, r, M_PI, M_PI * 1.5);
-+    cairo_close_path(cr);
-+}
++    const double max_r = std::min(w, h) * 0.5;
++    r_tl = std::clamp(r_tl, 0.0, max_r);
++    r_tr = std::clamp(r_tr, 0.0, max_r);
++    r_br = std::clamp(r_br, 0.0, max_r);
++    r_bl = std::clamp(r_bl, 0.0, max_r);
 +
-+wf::geometry_t union_geometry(const wf::geometry_t& a, const wf::geometry_t& b)
-+{
-+    if (a.width <= 0 || a.height <= 0)
++    cairo_new_sub_path(cr);
++    if (r_tr > 0.0)
++    {
++        cairo_arc(cr, x + w - r_tr, y + r_tr, r_tr, -M_PI * 0.5, 0.0);
++    } else
      {
 -        par.max_size = dim;
 -        update_overlay_texture();
-+        return b;
++        cairo_move_to(cr, x + w, y);
      }
  
 -    void update_overlay_texture()
-+    if (b.width <= 0 || b.height <= 0)
++    if (r_br > 0.0)
      {
 -        auto res = overlay.render_text(view->get_title(), par);
 -        overflow = res.width > overlay.get_size().width;
-+        return a;
++        cairo_arc(cr, x + w - r_br, y + h - r_br, r_br, 0.0, M_PI * 0.5);
++    } else
++    {
++        cairo_line_to(cr, x + w, y + h);
      }
  
 -    wf::signal::connection_t<wf::view_title_changed_signal> view_changed_title =
 -        [=] (wf::view_title_changed_signal *ev)
++    if (r_bl > 0.0)
+     {
+-        update_overlay_texture();
+-    };
++        cairo_arc(cr, x + r_bl, y + h - r_bl, r_bl, M_PI * 0.5, M_PI);
++    } else
++    {
++        cairo_line_to(cr, x, y + h);
++    }
+ 
+-    view_title_texture_t(wayfire_toplevel_view v, int font_size, const wf::color_t& bg_color,
+-        const wf::color_t& text_color, float output_scale) : view(v)
++    if (r_tl > 0.0)
+     {
+-        par.font_size    = font_size;
+-        par.bg_color     = bg_color;
+-        par.text_color   = text_color;
+-        par.exact_size   = true;
+-        par.output_scale = output_scale;
++        cairo_arc(cr, x + r_tl, y + r_tl, r_tl, M_PI, M_PI * 1.5);
++    } else
++    {
++        cairo_line_to(cr, x, y);
++    }
++
++    cairo_close_path(cr);
++}
++
++void cairo_rounded_rect(cairo_t *cr, double x, double y, double w, double h, double r)
++{
++    cairo_rounded_rect_corners(cr, x, y, w, h, r, r, r, r);
++}
+ 
+-        view->connect(&view_changed_title);
++wf::geometry_t union_geometry(const wf::geometry_t& a, const wf::geometry_t& b)
++{
++    if (a.width <= 0 || a.height <= 0)
++    {
++        return b;
++    }
++
++    if (b.width <= 0 || b.height <= 0)
++    {
++        return a;
++    }
++
 +    double x1 = std::min(a.x, b.x);
 +    double y1 = std::min(a.y, b.y);
 +    double x2 = std::max(a.x + a.width, b.x + b.width);
@@ -183,38 +229,28 @@ index ace59de9..12817004 100644
 +{
 +    auto sp = wp.lock();
 +    if (!sp || !sp->is_mapped())
-     {
--        update_overlay_texture();
--    };
++    {
 +        return nullptr;
 +    }
- 
--    view_title_texture_t(wayfire_toplevel_view v, int font_size, const wf::color_t& bg_color,
--        const wf::color_t& text_color, float output_scale) : view(v)
++
 +    auto top = wf::toplevel_cast(sp.get());
 +    if (!top || top->role != wf::VIEW_ROLE_TOPLEVEL)
-     {
--        par.font_size    = font_size;
--        par.bg_color     = bg_color;
--        par.text_color   = text_color;
--        par.exact_size   = true;
--        par.output_scale = output_scale;
-+        return nullptr;
-+    }
- 
--        view->connect(&view_changed_title);
-+    if (!top->get_transformed_node()->get_transformer("scale"))
 +    {
 +        return nullptr;
      }
 -};
++
++    if (!top->get_transformed_node()->get_transformer("scale"))
++    {
++        return nullptr;
++    }
 +
 +    return top;
 +}
  
  namespace wf
  {
-@@ -77,37 +103,101 @@ class title_overlay_node_t : public node_t
+@@ -77,37 +139,101 @@ class title_overlay_node_t : public node_t
          BOTTOM,
      };
  
@@ -229,7 +265,7 @@ index ace59de9..12817004 100644
 -    /* Whether we are currently rendering the overlay by this transformer.
 -     * Set in the pre-render hook and used in the render function. */
 -    bool overlay_shown = false;
-+    position pos = position::BOTTOM;
++    position pos = position::TOP;
 +    bool detached = false;
 +
 +    /* Current cached draw geometries in output-local coordinates */
@@ -255,7 +291,10 @@ index ace59de9..12817004 100644
 +    std::string cached_title;
 +    std::string cached_font;
 +    int cached_font_size = 0;
-+    int cached_max_pill_w = 0;
++    int cached_header_w = 0;
++    int cached_header_h = 0;
++    double cached_header_radius = 0.0;
++    position cached_header_pos = position::TOP;
 +    float cached_pill_scale = 0.0f;
 +    bool cached_has_close = false;
 +    bool cached_close_hovered = false;
@@ -263,10 +302,7 @@ index ace59de9..12817004 100644
 +    wf::color_t cached_text_color{0, 0, 0, 0};
 +    wf::color_t cached_border_color{0, 0, 0, 0};
 +    wf::color_t cached_close_hover_color{0, 0, 0, 0};
-+    int cached_pill_w = 0;
-+    int cached_pill_h = 0;
-+    int cached_btn_d  = 0;
-+    int cached_btn_right_pad = 0;
++    int cached_btn_w = 0;
 +
      wf::wl_idle_call idle_update_title;
 +    wf::signal::connection_t<wf::view_title_changed_signal> on_title_changed =
@@ -287,6 +323,16 @@ index ace59de9..12817004 100644
 +    };
 +
 +    wayfire_toplevel_view lock_view() const
++    {
++        if (detached)
++        {
++            return nullptr;
++        }
++
++        return scale_show_title_t::lock_live_toplevel(view_weak);
++    }
++
++    void detach()
      {
 -        auto data = view->get_data<view_title_texture_t>();
 -        if (!data)
@@ -297,20 +343,10 @@ index ace59de9..12817004 100644
 -            view->store_data<view_title_texture_t>(std::unique_ptr<view_title_texture_t>(
 -                new_data));
 -            return *new_data;
-+            return nullptr;
++            return;
          }
  
 -        return *data.get();
-+        return scale_show_title_t::lock_live_toplevel(view_weak);
-     }
- 
-+    void detach()
-+    {
-+        if (detached)
-+        {
-+            return;
-+        }
-+
 +        detached = true;
 +        idle_update_title.disconnect();
 +        on_title_changed.disconnect();
@@ -332,30 +368,22 @@ index ace59de9..12817004 100644
 +        {
 +            this->do_push_damage(old_bbox);
 +        }
-+    }
-+
+     }
+ 
 +  private:
      wf::geometry_t get_scaled_bbox(wayfire_toplevel_view v)
      {
          auto tr = v->get_transformed_node()->
-@@ -122,141 +212,509 @@ class title_overlay_node_t : public node_t
+@@ -122,141 +248,587 @@ class title_overlay_node_t : public node_t
          return v->get_bounding_box();
      }
  
 -    wf::dimensions_t find_maximal_title_size()
 +    bool is_topmost_target(wayfire_toplevel_view view)
-     {
--        wf::dimensions_t max_size = {0, 0};
--        auto parent = find_topmost_parent(view);
--
--        for (auto v : parent->enumerate_views())
++    {
 +        auto top = find_topmost_parent(view);
 +        while (top && !top->children.empty())
-         {
--            if (!v->get_transformed_node()->is_enabled())
--            {
--                continue;
--            }
++        {
 +            top = top->children[0];
 +        }
 +
@@ -363,33 +391,61 @@ index ace59de9..12817004 100644
 +    }
 +
 +    bool is_hovered_view(wayfire_toplevel_view top) const
-+    {
+     {
+-        wf::dimensions_t max_size = {0, 0};
+-        auto parent = find_topmost_parent(view);
 +        auto hovered = scale_show_title_t::lock_live_toplevel(parent.last_title_overlay);
 +        return hovered && (hovered == top);
 +    }
  
+-        for (auto v : parent->enumerate_views())
++    position resolve_position() const
++    {
++        const std::string& pos_opt = parent.title_position;
++        if (pos_opt == "bottom")
+         {
+-            if (!v->get_transformed_node()->is_enabled())
+-            {
+-                continue;
+-            }
++            return position::BOTTOM;
++        }
+ 
 -            auto bbox = get_scaled_bbox(v);
 -            max_size.width  = std::max(max_size.width, (int)std::ceil(bbox.width));
 -            max_size.height = std::max(max_size.height, (int)std::ceil(bbox.height));
-+    void ensure_ring_texture(int bbox_w, int bbox_h, double view_scale,
++        if (pos_opt == "center")
++        {
++            return position::CENTER;
+         }
+ 
+-        return max_size;
++        return position::TOP;
+     }
+ 
+-    /**
+-     * Check if this view should display an overlay.
+-     */
+-    bool should_have_overlay()
++    void ensure_ring_texture(int bbox_w, int bbox_h, double corner_r,
 +        float output_scale, const wf::color_t& hc)
-+    {
-+        double radius = std::round(std::clamp(20.0 * view_scale, 8.0, 20.0) * 2.0) * 0.5;
+     {
+-        if (this->parent.show_view_title_overlay ==
+-            scale_show_title_t::title_overlay_t::NEVER)
 +        if (ring_texture.get_texture() &&
 +            cached_ring_w == bbox_w &&
 +            cached_ring_h == bbox_h &&
 +            std::fabs(cached_ring_scale - output_scale) < 1e-3f &&
-+            std::fabs(cached_ring_radius - radius) < 1e-3 &&
++            std::fabs(cached_ring_radius - corner_r) < 1e-3 &&
 +            colors_equal(cached_ring_color, hc))
 +        {
 +            return;
-         }
- 
--        return max_size;
++        }
++
 +        cached_ring_w      = bbox_w;
 +        cached_ring_h      = bbox_h;
 +        cached_ring_scale  = output_scale;
-+        cached_ring_radius = radius;
++        cached_ring_radius = corner_r;
 +        cached_ring_color  = hc;
 +
 +        const int logical_w = bbox_w + 2 * RING_PAD;
@@ -399,21 +455,22 @@ index ace59de9..12817004 100644
 +
 +        cairo_surface_t *surface = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, surf_w, surf_h);
 +        cairo_t *cr = cairo_create(surface);
++        cairo_set_antialias(cr, CAIRO_ANTIALIAS_BEST);
 +        cairo_scale(cr, output_scale, output_scale);
 +        cairo_set_operator(cr, CAIRO_OPERATOR_CLEAR);
 +        cairo_paint(cr);
 +        cairo_set_operator(cr, CAIRO_OPERATOR_OVER);
 +
-+        // Soft outer accent halo
++        // Soft outer system-accent halo
 +        cairo_rounded_rect(cr, RING_PAD - 2.0, RING_PAD - 2.0,
-+            bbox_w + 4.0, bbox_h + 4.0, radius + 2.0);
++            bbox_w + 4.0, bbox_h + 4.0, corner_r + 2.0);
 +        cairo_set_source_rgba(cr, hc.r, hc.g, hc.b, hc.a * 0.24);
 +        cairo_set_line_width(cr, 5.0);
 +        cairo_stroke(cr);
 +
-+        // Crisp accent focus ring hugging the window frame
++        // Crisp system-accent focus ring hugging the entire window & header frame
 +        cairo_rounded_rect(cr, RING_PAD - 1.25, RING_PAD - 1.25,
-+            bbox_w + 2.5, bbox_h + 2.5, radius + 1.25);
++            bbox_w + 2.5, bbox_h + 2.5, corner_r + 1.25);
 +        cairo_set_source_rgba(cr, hc.r, hc.g, hc.b, hc.a);
 +        cairo_set_line_width(cr, 2.5);
 +        cairo_stroke(cr);
@@ -423,54 +480,53 @@ index ace59de9..12817004 100644
 +
 +        cairo_destroy(cr);
 +        cairo_surface_destroy(surface);
-     }
- 
--    /**
--     * Check if this view should display an overlay.
--     */
--    bool should_have_overlay()
-+    void ensure_pill_texture(wayfire_toplevel_view top, int bbox_w,
-+        float output_scale, bool close_hov)
-     {
--        if (this->parent.show_view_title_overlay ==
--            scale_show_title_t::title_overlay_t::NEVER)
++    }
++
++    /* Render a Kanso window-header-style bar (centered bold title + flush right close button,
++     * top rounded corners matching the window, top light bevel, and bottom hairline divider). */
++    void ensure_header_texture(wayfire_toplevel_view top, int bbox_w, int bbox_h,
++        double corner_r, position header_pos, float output_scale, bool close_hov)
++    {
 +        std::string title = top->get_title();
 +        if (title.empty())
-         {
--            return false;
++        {
 +            title = top->get_app_id();
-         }
- 
--        auto parent = find_topmost_parent(view);
++        }
++
 +        if (title.empty())
 +        {
 +            title = "Window";
 +        }
- 
--        if ((this->parent.show_view_title_overlay ==
--             scale_show_title_t::title_overlay_t::MOUSE) &&
--            (this->parent.last_title_overlay != parent))
++
 +        const std::string font_name = parent.title_font;
-+        const int font_size = std::clamp((int)parent.title_font_size, 9, 32);
++        const int font_size = std::clamp((int)parent.title_font_size, 9, 28);
 +        const bool has_close = parent.show_close_button;
 +        const wf::color_t bg = parent.bg_color;
 +        const wf::color_t tc = parent.text_color;
 +        const wf::color_t bc = parent.border_color;
 +        const wf::color_t ch = parent.close_hover_color;
 +
-+        int max_pill_w = std::clamp(bbox_w - 20, 96, 420);
-+        if (bbox_w < 116)
-         {
--            return false;
-+            max_pill_w = std::max(72, bbox_w - 8);
-         }
- 
--        while (!parent->children.empty())
++        const int header_w = (header_pos == position::CENTER)
++            ? std::clamp(bbox_w - 24, 96, 440)
++            : std::max(64, bbox_w);
++        int header_h = std::clamp(std::max(34, font_size + 23), 32, 42);
++        if (bbox_h > 0 && bbox_h < 96)
++        {
++            header_h = std::max(26, std::min(header_h, (int)std::round(bbox_h * 0.42)));
++        }
++
++        const int btn_w = has_close
++            ? std::clamp(46, 32, std::max(32, (int)std::round(header_w * 0.30)))
++            : 0;
++
 +        if (pill_texture.get_texture() &&
 +            cached_title == title &&
 +            cached_font == font_name &&
 +            cached_font_size == font_size &&
-+            cached_max_pill_w == max_pill_w &&
++            cached_header_w == header_w &&
++            cached_header_h == header_h &&
++            std::fabs(cached_header_radius - corner_r) < 1e-3 &&
++            cached_header_pos == header_pos &&
 +            std::fabs(cached_pill_scale - output_scale) < 1e-3f &&
 +            cached_has_close == has_close &&
 +            cached_close_hovered == close_hov &&
@@ -478,15 +534,17 @@ index ace59de9..12817004 100644
 +            colors_equal(cached_text_color, tc) &&
 +            colors_equal(cached_border_color, bc) &&
 +            colors_equal(cached_close_hover_color, ch))
-         {
--            parent = parent->children[0];
++        {
 +            return;
 +        }
 +
 +        cached_title             = title;
 +        cached_font              = font_name;
 +        cached_font_size         = font_size;
-+        cached_max_pill_w        = max_pill_w;
++        cached_header_w          = header_w;
++        cached_header_h          = header_h;
++        cached_header_radius     = corner_r;
++        cached_header_pos        = header_pos;
 +        cached_pill_scale        = output_scale;
 +        cached_has_close         = has_close;
 +        cached_close_hovered     = close_hov;
@@ -494,153 +552,193 @@ index ace59de9..12817004 100644
 +        cached_text_color        = tc;
 +        cached_border_color      = bc;
 +        cached_close_hover_color = ch;
++        cached_btn_w             = btn_w;
 +
-+        const double pill_h    = std::max(30.0, (double)font_size + 19.0);
-+        const double btn_d     = std::max(18.0, pill_h - 10.0);
-+        const double right_pad = has_close ? (pill_h - btn_d) * 0.5 : 14.0;
-+        const double left_pad  = 14.0;
-+        const double gap       = has_close ? 10.0 : 0.0;
-+        const double max_text_w = std::max(24.0,
-+            max_pill_w - left_pad - gap - (has_close ? btn_d : 0.0) - right_pad);
-+
-+        // Measure text with Pango on a tiny scratch surface
-+        cairo_surface_t *measure_surf = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 1, 1);
-+        cairo_t *measure_cr = cairo_create(measure_surf);
-+        PangoLayout *layout = pango_cairo_create_layout(measure_cr);
-+        PangoFontDescription *font_desc = pango_font_description_from_string(
-+            font_name.empty() ? "sans-serif Medium" : font_name.c_str());
-+        pango_font_description_set_absolute_size(font_desc, font_size * PANGO_SCALE);
-+        pango_layout_set_font_description(layout, font_desc);
-+        pango_layout_set_text(layout, title.c_str(), -1);
-+        pango_layout_set_single_paragraph_mode(layout, TRUE);
-+        pango_layout_set_ellipsize(layout, PANGO_ELLIPSIZE_END);
-+        pango_layout_set_width(layout, (int)std::floor(max_text_w * PANGO_SCALE));
-+
-+        PangoRectangle ink_rect, logical_rect;
-+        pango_layout_get_pixel_extents(layout, &ink_rect, &logical_rect);
-+
-+        const double text_w = std::min((double)logical_rect.width, max_text_w);
-+        const double min_pill_w = has_close ? 72.0 : 48.0;
-+        const double pill_w = std::clamp(
-+            std::ceil(left_pad + text_w + gap + (has_close ? btn_d : 0.0) + right_pad),
-+            min_pill_w, (double)max_pill_w);
-+
-+        g_object_unref(layout);
-+        cairo_destroy(measure_cr);
-+        cairo_surface_destroy(measure_surf);
-+
-+        cached_pill_w        = (int)std::round(pill_w);
-+        cached_pill_h        = (int)std::round(pill_h);
-+        cached_btn_d         = (int)std::round(btn_d);
-+        cached_btn_right_pad = (int)std::round(right_pad);
-+
-+        const int logical_surf_w = cached_pill_w + 2 * PILL_SHADOW_X;
-+        const int logical_surf_h = cached_pill_h + PILL_SHADOW_TOP + PILL_SHADOW_BOT;
++        const int shadow_top = (header_pos == position::BOTTOM) ? HEADER_SHADOW_DEPTH : 0;
++        const int shadow_bot = (header_pos != position::BOTTOM) ? HEADER_SHADOW_DEPTH : 0;
++        const int logical_surf_w = header_w;
++        const int logical_surf_h = header_h + shadow_top + shadow_bot;
 +        const int surf_w = std::max(1, (int)std::ceil(logical_surf_w * output_scale));
 +        const int surf_h = std::max(1, (int)std::ceil(logical_surf_h * output_scale));
 +
 +        cairo_surface_t *surface = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, surf_w, surf_h);
 +        cairo_t *cr = cairo_create(surface);
++        cairo_set_antialias(cr, CAIRO_ANTIALIAS_BEST);
 +        cairo_scale(cr, output_scale, output_scale);
 +        cairo_set_operator(cr, CAIRO_OPERATOR_CLEAR);
 +        cairo_paint(cr);
 +        cairo_set_operator(cr, CAIRO_OPERATOR_OVER);
 +
-+        const double px = PILL_SHADOW_X;
-+        const double py = PILL_SHADOW_TOP;
-+        const double pr = pill_h * 0.5;
++        const double bar_x = 0.0;
++        const double bar_y = (double)shadow_top;
++        const double bar_w = (double)header_w;
++        const double bar_h = (double)header_h;
++        const double r_top = (header_pos == position::BOTTOM) ? 0.0 : corner_r;
++        const double r_bot = (header_pos == position::TOP) ? 0.0 : corner_r;
 +
-+        // Soft multi-pass capsule drop shadow
-+        cairo_rounded_rect(cr, px - 2.0, py + 3.0, pill_w + 4.0, pill_h + 2.0, pr + 2.0);
-+        cairo_set_source_rgba(cr, 0.0, 0.0, 0.0, 0.08);
-+        cairo_fill(cr);
++        // Soft separation shadow cast onto the window preview beneath/above the header
++        if (shadow_bot > 0)
++        {
++            cairo_pattern_t *grad = cairo_pattern_create_linear(
++                0.0, bar_y + bar_h, 0.0, bar_y + bar_h + shadow_bot);
++            cairo_pattern_add_color_stop_rgba(grad, 0.0, 0.0, 0.0, 0.0, 0.24);
++            cairo_pattern_add_color_stop_rgba(grad, 1.0, 0.0, 0.0, 0.0, 0.0);
++            cairo_set_source(cr, grad);
++            cairo_rectangle(cr, bar_x, bar_y + bar_h, bar_w, shadow_bot);
++            cairo_fill(cr);
++            cairo_pattern_destroy(grad);
++        } else if (shadow_top > 0)
++        {
++            cairo_pattern_t *grad = cairo_pattern_create_linear(
++                0.0, bar_y, 0.0, bar_y - shadow_top);
++            cairo_pattern_add_color_stop_rgba(grad, 0.0, 0.0, 0.0, 0.0, 0.24);
++            cairo_pattern_add_color_stop_rgba(grad, 1.0, 0.0, 0.0, 0.0, 0.0);
++            cairo_set_source(cr, grad);
++            cairo_rectangle(cr, bar_x, 0.0, bar_w, shadow_top);
++            cairo_fill(cr);
++            cairo_pattern_destroy(grad);
++        }
 +
-+        cairo_rounded_rect(cr, px - 1.0, py + 2.0, pill_w + 2.0, pill_h + 1.0, pr + 1.0);
-+        cairo_set_source_rgba(cr, 0.0, 0.0, 0.0, 0.14);
-+        cairo_fill(cr);
++        const double lum = 0.299 * bg.r + 0.587 * bg.g + 0.114 * bg.b;
 +
-+        cairo_rounded_rect(cr, px, py + 1.0, pill_w, pill_h, pr);
-+        cairo_set_source_rgba(cr, 0.0, 0.0, 0.0, 0.22);
-+        cairo_fill(cr);
-+
-+        // Pill body
-+        cairo_rounded_rect(cr, px, py, pill_w, pill_h, pr);
-+        cairo_set_source_rgba(cr, bg.r, bg.g, bg.b, bg.a);
-+        cairo_fill(cr);
-+
-+        // Crisp 1px pill outline
-+        cairo_rounded_rect(cr, px + 0.5, py + 0.5, pill_w - 1.0, pill_h - 1.0, pr - 0.5);
-+        cairo_set_source_rgba(cr, bc.r, bc.g, bc.b, bc.a);
-+        cairo_set_line_width(cr, 1.0);
-+        cairo_stroke(cr);
-+
-+        // Title text
-+        PangoLayout *draw_layout = pango_cairo_create_layout(cr);
-+        pango_layout_set_font_description(draw_layout, font_desc);
-+        pango_layout_set_text(draw_layout, title.c_str(), -1);
-+        pango_layout_set_single_paragraph_mode(draw_layout, TRUE);
-+        pango_layout_set_ellipsize(draw_layout, PANGO_ELLIPSIZE_END);
-+        pango_layout_set_width(draw_layout, (int)std::floor(max_text_w * PANGO_SCALE));
-+
++        // Clip everything inside the Kanso header's rounded geometry
 +        cairo_save(cr);
-+        cairo_rectangle(cr, px + left_pad - 1.0, py, max_text_w + 2.0, pill_h);
++        cairo_rounded_rect_corners(cr, bar_x, bar_y, bar_w, bar_h, r_top, r_top, r_bot, r_bot);
 +        cairo_clip(cr);
 +
-+        const double text_x = px + left_pad;
-+        const double text_y = py + (pill_h - logical_rect.height) * 0.5 - logical_rect.y;
++        // 1. Header background fill
++        cairo_set_source_rgba(cr, bg.r, bg.g, bg.b, bg.a);
++        cairo_rectangle(cr, bar_x, bar_y, bar_w, bar_h);
++        cairo_fill(cr);
++
++        // 2. Flush top-right close button hover highlight (clipped cleanly to window corner)
++        if (has_close && close_hov && btn_w > 0)
++        {
++            cairo_set_source_rgba(cr, ch.r, ch.g, ch.b, ch.a);
++            cairo_rectangle(cr, bar_x + bar_w - btn_w, bar_y, btn_w, bar_h);
++            cairo_fill(cr);
++        }
++
++        // 3. Signature Kanso top light bevel along top edge & rounded top corners
++        if (header_pos != position::BOTTOM)
+         {
+-            return false;
++            const double bevel_r = std::clamp(r_top, 0.0, std::min(bar_w * 0.5, bar_h));
++            const double bevel_a = (lum < 0.5) ? 0.26 : 0.72;
++            cairo_new_path(cr);
++            if (bevel_r > 1.0)
++            {
++                cairo_arc(cr, bar_x + bevel_r, bar_y + bevel_r, bevel_r - 0.75, M_PI, M_PI * 1.5);
++                cairo_line_to(cr, bar_x + bar_w - bevel_r, bar_y + 0.75);
++                cairo_arc(cr, bar_x + bar_w - bevel_r, bar_y + bevel_r, bevel_r - 0.75, -M_PI * 0.5, 0.0);
++            } else
++            {
++                cairo_move_to(cr, bar_x, bar_y + 0.75);
++                cairo_line_to(cr, bar_x + bar_w, bar_y + 0.75);
++            }
++
++            cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, bevel_a);
++            cairo_set_line_width(cr, 1.5);
++            cairo_stroke(cr);
+         }
+ 
+-        auto parent = find_topmost_parent(view);
++        // 4. Crisp 1px separator hairline between header and window content
++        cairo_set_source_rgba(cr, bc.r, bc.g, bc.b, bc.a);
++        cairo_set_line_width(cr, 1.0);
++        if (header_pos == position::TOP)
++        {
++            cairo_move_to(cr, bar_x, bar_y + bar_h - 0.5);
++            cairo_line_to(cr, bar_x + bar_w, bar_y + bar_h - 0.5);
++            cairo_stroke(cr);
++        } else if (header_pos == position::BOTTOM)
++        {
++            cairo_move_to(cr, bar_x, bar_y + 0.5);
++            cairo_line_to(cr, bar_x + bar_w, bar_y + 0.5);
++            cairo_stroke(cr);
++        } else
++        {
++            cairo_rounded_rect(cr, bar_x + 0.5, bar_y + 0.5, bar_w - 1.0, bar_h - 1.0,
++                std::max(0.0, corner_r - 0.5));
++            cairo_stroke(cr);
++        }
+ 
+-        if ((this->parent.show_view_title_overlay ==
+-             scale_show_title_t::title_overlay_t::MOUSE) &&
+-            (this->parent.last_title_overlay != parent))
++        // 5. Centered window title matching pixdecor (title_text_align = 1, Google Sans Bold)
++        double left_pad  = 14.0;
++        double right_pad = has_close ? (double)btn_w + 6.0 : 14.0;
++        if (has_close && bar_w >= (double)(2 * btn_w + 72))
+         {
+-            return false;
++            // Symmetric padding keeps the title dead-center inside the window header
++            left_pad  = (double)btn_w + 6.0;
++            right_pad = (double)btn_w + 6.0;
+         }
+ 
+-        while (!parent->children.empty())
++        const double max_text_w = std::max(24.0, bar_w - left_pad - right_pad);
++
++        PangoLayout *layout = pango_cairo_create_layout(cr);
++        PangoFontDescription *font_desc = pango_font_description_from_string(
++            font_name.empty() ? "Google Sans Bold" : font_name.c_str());
++        pango_font_description_set_absolute_size(font_desc, font_size * PANGO_SCALE);
++        pango_layout_set_font_description(layout, font_desc);
++        pango_layout_set_text(layout, title.c_str(), -1);
++        pango_layout_set_single_paragraph_mode(layout, TRUE);
++        pango_layout_set_ellipsize(layout, PANGO_ELLIPSIZE_END);
++        pango_layout_set_alignment(layout, PANGO_ALIGN_CENTER);
++        pango_layout_set_width(layout, (int)std::floor(max_text_w * PANGO_SCALE));
++
++        PangoRectangle ink_rect, logical_rect;
++        pango_layout_get_pixel_extents(layout, &ink_rect, &logical_rect);
++
++        cairo_save(cr);
++        cairo_rectangle(cr, bar_x + left_pad, bar_y, max_text_w, bar_h);
++        cairo_clip(cr);
++
++        const double text_x = bar_x + left_pad;
++        const double text_y = bar_y + (bar_h - logical_rect.height) * 0.5 - logical_rect.y;
 +        cairo_move_to(cr, text_x, text_y);
 +        cairo_set_source_rgba(cr, tc.r, tc.g, tc.b, tc.a);
-+        pango_cairo_show_layout(cr, draw_layout);
++        pango_cairo_show_layout(cr, layout);
 +        cairo_restore(cr);
 +
-+        g_object_unref(draw_layout);
++        g_object_unref(layout);
 +        pango_font_description_free(font_desc);
 +
-+        // Concentric circular close button on the right end of the pill
-+        if (has_close)
-+        {
-+            const double cx = px + pill_w - right_pad - btn_d * 0.5;
-+            const double cy = py + pill_h * 0.5;
-+            const double br = btn_d * 0.5;
++        // 6. Flush right-side close button 'x' glyph (matches pixdecor flush-corner-buttons)
++        if (has_close && btn_w > 0)
+         {
+-            parent = parent->children[0];
++            const double corner_nudge = (header_pos != position::CENTER)
++                ? std::min(2.5, corner_r * 0.12)
++                : 0.0;
++            const double cx   = bar_x + bar_w - (double)btn_w * 0.5 - corner_nudge;
++            const double cy   = bar_y + bar_h * 0.5;
++            const double half = std::clamp(bar_h * 0.145, 4.2, 5.4);
 +
-+            cairo_new_sub_path(cr);
-+            cairo_arc(cr, cx, cy, br, 0.0, 2.0 * M_PI);
-+            if (close_hov)
-+            {
-+                cairo_set_source_rgba(cr, ch.r, ch.g, ch.b, ch.a);
-+            } else
-+            {
-+                const double lum = 0.299 * bg.r + 0.587 * bg.g + 0.114 * bg.b;
-+                if (lum < 0.5)
-+                {
-+                    cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.12);
-+                } else
-+                {
-+                    cairo_set_source_rgba(cr, 0.0, 0.0, 0.0, 0.08);
-+                }
-+            }
-+
-+            cairo_fill(cr);
-+
-+            const double arm = btn_d * 0.18;
 +            cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
-+            cairo_set_line_width(cr, close_hov ? 1.7 : 1.5);
++            cairo_set_line_width(cr, close_hov ? 1.5 : 1.3);
 +            if (close_hov)
 +            {
-+                cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.98);
++                cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 1.0);
 +            } else
 +            {
-+                cairo_set_source_rgba(cr, tc.r, tc.g, tc.b, tc.a * 0.85);
++                cairo_set_source_rgba(cr, tc.r, tc.g, tc.b, tc.a * 0.90);
 +            }
 +
-+            cairo_move_to(cr, cx - arm, cy - arm);
-+            cairo_line_to(cr, cx + arm, cy + arm);
-+            cairo_move_to(cr, cx + arm, cy - arm);
-+            cairo_line_to(cr, cx - arm, cy + arm);
++            cairo_move_to(cr, cx - half, cy - half);
++            cairo_line_to(cr, cx + half, cy + half);
++            cairo_move_to(cr, cx + half, cy - half);
++            cairo_line_to(cr, cx - half, cy + half);
 +            cairo_stroke(cr);
          }
  
 -        return view == parent;
++        cairo_restore(cr); // unclip header shape
++
 +        cairo_surface_flush(surface);
 +        pill_texture = wf::owned_texture_t{surface};
 +
@@ -654,15 +752,15 @@ index ace59de9..12817004 100644
      {
 -        if (!should_have_overlay())
 +        if (detached)
-         {
--            if (overlay_shown)
++        {
 +            return;
 +        }
 +
 +        auto old_bbox = total_geometry;
 +        auto view = lock_view();
 +        if (!view)
-+        {
+         {
+-            if (overlay_shown)
 +            show_ring          = false;
 +            show_pill          = false;
 +            ring_geometry      = {0, 0, 0, 0};
@@ -791,10 +889,13 @@ index ace59de9..12817004 100644
 +
 +            return;
 +        }
-+
+ 
+-        if (title.overlay.get_texture() != nullptr)
 +        auto bbox = get_scaled_bbox(top);
 +        if (bbox.width <= 0 || bbox.height <= 0)
-+        {
+         {
+-            text_height = (unsigned int)std::ceil(
+-                title.overlay.get_size().height / title.par.output_scale);
 +            show_ring      = false;
 +            show_pill      = false;
 +            total_geometry = {0, 0, 0, 0};
@@ -810,64 +911,79 @@ index ace59de9..12817004 100644
 +        auto tr = top->get_transformed_node()->
 +            get_transformer<wf::scene::view_2d_transformer_t>("scale");
 +        const double view_scale = tr ? std::clamp((double)tr->scale_x, 0.1, 1.0) : 1.0;
++        const double corner_r = std::round(std::clamp(20.0 * view_scale, 8.0, 20.0) * 2.0) * 0.5;
 +
 +        if (show_ring)
 +        {
 +            ensure_ring_texture((int)std::round(bbox.width), (int)std::round(bbox.height),
-+                view_scale, output_scale, hc);
++                corner_r, output_scale, hc);
 +            ring_geometry = {
 +                bbox.x - (double)RING_PAD,
 +                bbox.y - (double)RING_PAD,
 +                bbox.width + 2.0 * (double)RING_PAD,
 +                bbox.height + 2.0 * (double)RING_PAD,
 +            };
-+        } else
-+        {
-+            ring_geometry = {0, 0, 0, 0};
-+        }
- 
--        if (title.overlay.get_texture() != nullptr)
-+        if (show_pill)
+         } else
          {
--            text_height = (unsigned int)std::ceil(
--                title.overlay.get_size().height / title.par.output_scale);
+-            text_height =
+-                wf::cairo_text_t::measure_height(title.par.font_size, true);
++            ring_geometry = {0, 0, 0, 0};
+         }
+ 
+-        idle_update_title.set_callback([=] () { update_title(); });
++        if (show_pill)
++        {
++            pos = resolve_position();
 +            const bool close_hov = hovered && parent.close_button_hovered;
-+            ensure_pill_texture(top, (int)std::round(bbox.width), output_scale, close_hov);
++            ensure_header_texture(top, (int)std::round(bbox.width), (int)std::round(bbox.height),
++                corner_r, pos, output_scale, close_hov);
 +
-+            pill_box.width  = (double)cached_pill_w;
-+            pill_box.height = (double)cached_pill_h;
-+            pill_box.x      = std::round(bbox.x + (bbox.width - pill_box.width) * 0.5);
++            pill_box.width  = (double)cached_header_w;
++            pill_box.height = (double)cached_header_h;
 +
-+            const double inset = std::min(12.0, std::max(4.0, (bbox.height - pill_box.height) * 0.25));
 +            switch (pos)
 +            {
 +              case position::TOP:
-+                pill_box.y = std::round(bbox.y + inset);
-+                break;
-+
-+              case position::CENTER:
-+                pill_box.y = std::round(bbox.y + (bbox.height - pill_box.height) * 0.5);
++                pill_box.x = std::round(bbox.x);
++                pill_box.y = std::round(bbox.y);
++                pill_draw_geometry = {
++                    pill_box.x,
++                    pill_box.y,
++                    pill_box.width,
++                    pill_box.height + (double)HEADER_SHADOW_DEPTH,
++                };
 +                break;
 +
 +              case position::BOTTOM:
-+                pill_box.y = std::round(bbox.y + bbox.height - pill_box.height - inset);
++                pill_box.x = std::round(bbox.x);
++                pill_box.y = std::round(bbox.y + bbox.height - pill_box.height);
++                pill_draw_geometry = {
++                    pill_box.x,
++                    pill_box.y - (double)HEADER_SHADOW_DEPTH,
++                    pill_box.width,
++                    pill_box.height + (double)HEADER_SHADOW_DEPTH,
++                };
++                break;
++
++              case position::CENTER:
++                pill_box.x = std::round(bbox.x + (bbox.width - pill_box.width) * 0.5);
++                pill_box.y = std::round(bbox.y + (bbox.height - pill_box.height) * 0.5);
++                pill_draw_geometry = {
++                    pill_box.x,
++                    pill_box.y,
++                    pill_box.width,
++                    pill_box.height + (double)HEADER_SHADOW_DEPTH,
++                };
 +                break;
 +            }
 +
-+            pill_draw_geometry = {
-+                pill_box.x - (double)PILL_SHADOW_X,
-+                pill_box.y - (double)PILL_SHADOW_TOP,
-+                pill_box.width + 2.0 * (double)PILL_SHADOW_X,
-+                pill_box.height + (double)(PILL_SHADOW_TOP + PILL_SHADOW_BOT),
-+            };
-+
-+            if (cached_has_close)
++            if (cached_has_close && cached_btn_w > 0)
 +            {
 +                close_box = {
-+                    pill_box.x + pill_box.width - (double)cached_btn_right_pad - (double)cached_btn_d,
-+                    pill_box.y + std::round((pill_box.height - (double)cached_btn_d) * 0.5),
-+                    (double)cached_btn_d,
-+                    (double)cached_btn_d,
++                    pill_box.x + pill_box.width - (double)cached_btn_w,
++                    pill_box.y,
++                    (double)cached_btn_w,
++                    pill_box.height,
 +                };
 +            } else
 +            {
@@ -880,10 +996,8 @@ index ace59de9..12817004 100644
 +                parent.active_pill_box  = pill_box;
 +                parent.active_close_box = close_box;
 +            }
-         } else
-         {
--            text_height =
--                wf::cairo_text_t::measure_height(title.par.font_size, true);
++        } else
++        {
 +            pill_draw_geometry = {0, 0, 0, 0};
 +            pill_box           = {0, 0, 0, 0};
 +            close_box          = {0, 0, 0, 0};
@@ -895,9 +1009,8 @@ index ace59de9..12817004 100644
 +                parent.active_pill_box  = {0, 0, 0, 0};
 +                parent.active_close_box = {0, 0, 0, 0};
 +            }
-         }
- 
--        idle_update_title.set_callback([=] () { update_title(); });
++        }
++
 +        total_geometry = union_geometry(ring_geometry, pill_draw_geometry);
 +
 +        if (old_bbox.width > 0 && old_bbox.height > 0)
@@ -930,7 +1043,7 @@ index ace59de9..12817004 100644
      }
  
      void gen_render_instances(
-@@ -277,7 +735,7 @@ class title_overlay_node_t : public node_t
+@@ -277,7 +849,7 @@ class title_overlay_node_t : public node_t
  
      wf::geometry_t get_bounding_box() override
      {
@@ -939,7 +1052,7 @@ index ace59de9..12817004 100644
      }
  };
  
-@@ -304,35 +762,52 @@ class title_overlay_render_instance_t : public render_instance_t
+@@ -304,35 +876,54 @@ class title_overlay_render_instance_t : public render_instance_t
      void schedule_instructions(std::vector<render_instruction_t>& instructions,
          const wf::render_target_t& target, wf::regionf_t& damage) override
      {
@@ -987,6 +1100,14 @@ index ace59de9..12817004 100644
 +        auto tr = view->get_transformed_node()
 +            ->get_transformer<wf::scene::view_2d_transformer_t>("scale");
 +        const float alpha = tr ? (float)tr->alpha : 1.0f;
++
++        // Draw the flush Kanso header bar first so the system-accent focus ring
++        // cleanly wraps the outer perimeter of both the header and the window.
++        if (self->show_pill && self->pill_texture.get_texture())
++        {
++            data.pass->add_texture(self->pill_texture.get_texture(), data.target,
++                self->pill_draw_geometry, data.damage, std::max(alpha, 0.94f));
++        }
  
 -        self->idle_update_title.run_once();
 +        if (self->show_ring && self->ring_texture.get_texture())
@@ -994,16 +1115,10 @@ index ace59de9..12817004 100644
 +            data.pass->add_texture(self->ring_texture.get_texture(), data.target,
 +                self->ring_geometry, data.damage, 1.0f);
 +        }
-+
-+        if (self->show_pill && self->pill_texture.get_texture())
-+        {
-+            data.pass->add_texture(self->pill_texture.get_texture(), data.target,
-+                self->pill_draw_geometry, data.damage, std::max(alpha, 0.92f));
-+        }
      }
  };
  
-@@ -349,43 +824,67 @@ void title_overlay_node_t::gen_render_instances(
+@@ -349,43 +940,67 @@ void title_overlay_node_t::gen_render_instances(
  scale_show_title_t::scale_show_title_t() :
      view_filter{[this] (auto)
      {
@@ -1052,11 +1167,14 @@ index ace59de9..12817004 100644
  
          const std::string& pos_opt = title_position;
 -        title_overlay_node_t::position pos = title_overlay_node_t::position::CENTER;
-+        title_overlay_node_t::position pos = title_overlay_node_t::position::BOTTOM;
-         if (pos_opt == "top")
-         {
-             pos = title_overlay_node_t::position::TOP;
+-        if (pos_opt == "top")
+-        {
+-            pos = title_overlay_node_t::position::TOP;
 -        } else if (pos_opt == "bottom")
++        title_overlay_node_t::position pos = title_overlay_node_t::position::TOP;
++        if (pos_opt == "bottom")
+         {
+             pos = title_overlay_node_t::position::BOTTOM;
 +        } else if (pos_opt == "center")
 +        {
 +            pos = title_overlay_node_t::position::CENTER;
@@ -1064,8 +1182,7 @@ index ace59de9..12817004 100644
 +
 +        auto tr = signal->view->get_transformed_node()->get_transformer("scale");
 +        if (!tr || !tr->parent())
-         {
--            pos = title_overlay_node_t::position::BOTTOM;
++        {
 +            return;
          }
  
@@ -1079,7 +1196,7 @@ index ace59de9..12817004 100644
  
          auto node = std::make_shared<title_overlay_node_t>(signal->view, pos, *this);
          wf::scene::add_front(parent, node);
-@@ -393,17 +892,42 @@ add_title_overlay{[this] (scale_transformer_added_signal *signal)
+@@ -393,17 +1008,42 @@ add_title_overlay{[this] (scale_transformer_added_signal *signal)
      }
  },
  
@@ -1092,9 +1209,9 @@ index ace59de9..12817004 100644
 +        {
 +            return;
 +        }
- 
-+        notify_view_removed(signal->view);
 +
++        notify_view_removed(signal->view);
+ 
 +        // Detach any overlay node referencing this view synchronously before removal
 +        // so render instances holding a shared_ptr can never dereference a dying view.
 +        const auto *target_ptr = signal->view.get();
@@ -1125,7 +1242,7 @@ index ace59de9..12817004 100644
                      remove_child(ch);
                      break;
                  }
-@@ -414,15 +938,15 @@ rem_title_overlay{[] (scale_transformer_removed_signal *signal)
+@@ -414,15 +1054,15 @@ rem_title_overlay{[] (scale_transformer_removed_signal *signal)
      }
  },
  
@@ -1145,7 +1262,7 @@ index ace59de9..12817004 100644
      }
  }
  
-@@ -441,6 +965,232 @@ void scale_show_title_t::fini()
+@@ -441,6 +1081,232 @@ void scale_show_title_t::fini()
  {
      post_motion.disconnect();
      post_absolute_motion.disconnect();
@@ -1345,7 +1462,7 @@ index ace59de9..12817004 100644
 +
 +    auto offset = wf::origin(output->get_layout_geometry());
 +    wf::pointf_t local{global_pos.x - offset.x, global_pos.y - offset.y};
-+    if (point_in_box(local, active_close_box, CLOSE_HIT_PAD))
++    if (point_in_box(local, active_close_box, 0))
 +    {
 +        return box_view;
 +    }
@@ -1378,7 +1495,7 @@ index ace59de9..12817004 100644
  }
  
  void scale_show_title_t::update_title_overlay_opt()
-@@ -457,41 +1207,110 @@ void scale_show_title_t::update_title_overlay_opt()
+@@ -457,41 +1323,110 @@ void scale_show_title_t::update_title_overlay_opt()
          show_view_title_overlay = title_overlay_t::NEVER;
      }
  
@@ -1463,19 +1580,21 @@ index ace59de9..12817004 100644
 +            {
 +                v = nullptr;
 +            }
-+        }
+         }
 +    }
-+
+ 
+-        last_title_overlay = v;
 +    bool over_close = false;
 +    if (v && v == box_view && show_close_button)
 +    {
-+        over_close = point_in_box(local, active_close_box, CLOSE_HIT_PAD);
++        over_close = point_in_box(local, active_close_box, 0);
 +    }
 +
 +    if (v != prev || over_close != close_button_hovered)
 +    {
-+        if (v)
-+        {
+         if (v)
+         {
+-            v->damage();
 +            last_title_overlay = v->weak_from_this();
 +        } else
 +        {
@@ -1487,18 +1606,16 @@ index ace59de9..12817004 100644
 +        if (prev && prev != v)
 +        {
 +            update_node_for_view(prev);
-         }
- 
--        last_title_overlay = v;
-         if (v)
-         {
--            v->damage();
++        }
++
++        if (v)
++        {
 +            update_node_for_view(v);
 +
-+            // Re-check close button immediately once newly hovered pill's box is computed
++            // Re-check close button immediately once newly hovered header's box is computed
 +            auto updated_box_view = lock_live_toplevel(active_box_view);
 +            bool recheck_close = show_close_button && (v == updated_box_view) &&
-+                point_in_box(local, active_close_box, CLOSE_HIT_PAD);
++                point_in_box(local, active_close_box, 0);
 +            if (recheck_close != close_button_hovered)
 +            {
 +                close_button_hovered = recheck_close;

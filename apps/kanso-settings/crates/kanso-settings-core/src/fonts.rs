@@ -851,16 +851,27 @@ pub fn apply_font_config(
         actions.push(write_or_plan(&paths.swaync_style(), &updated, dry_run)?);
     }
 
-    // 6. Wayfire pixdecor title_font (mirrors .kanso-window-title scale from typography.css, e.g. 1.0x -> 10pt -> 10pt)
+    // 6. Wayfire pixdecor & scale header title_font (mirrors .kanso-window-title scale from typography.css)
     if paths.wayfire_ini().is_file() {
         let text = fs::read_to_string(paths.wayfire_ini())?;
         let window_title_scale = crate::typography::window_title_scale(paths);
         let title_pt = ((ui_sz * window_title_scale).round() as i32).max(1);
+        let title_px = (((title_pt as f64) * 96.0 / 72.0).round() as i32).clamp(9, 28);
         let title_font_val = format!("{ui_fam} Bold {title_pt}");
-        let updates = BTreeMap::from([(
-            "pixdecor".to_string(),
-            BTreeMap::from([("title_font".to_string(), title_font_val)]),
-        )]);
+        let scale_title_font = format!("{ui_fam} Bold");
+        let updates = BTreeMap::from([
+            (
+                "pixdecor".to_string(),
+                BTreeMap::from([("title_font".to_string(), title_font_val)]),
+            ),
+            (
+                "scale".to_string(),
+                BTreeMap::from([
+                    ("title_font".to_string(), scale_title_font),
+                    ("title_font_size".to_string(), title_px.to_string()),
+                ]),
+            ),
+        ]);
         let updated = update_sections(&text, &updates, true);
         actions.push(write_or_plan(&paths.wayfire_ini(), &updated, dry_run)?);
     }
