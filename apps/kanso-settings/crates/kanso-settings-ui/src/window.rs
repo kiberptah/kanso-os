@@ -716,7 +716,7 @@ fn build_main_window(
     window.set_title(MAIN_WINDOW_TITLE);
     window.set_default_size(DEFAULT_WINDOW_WIDTH, FALLBACK_WINDOW_HEIGHT);
     window.set_size_request(MIN_WINDOW_WIDTH, MIN_WINDOW_HEIGHT);
-    window.set_icon_name(Some("preferences-system"));
+    window.set_icon_name(Some("preferences-desktop-tweaks"));
     window.style_context().add_class("kanso-settings-window");
 
     // Root two-pane layout: left category list + right main settings space, wrapped in a

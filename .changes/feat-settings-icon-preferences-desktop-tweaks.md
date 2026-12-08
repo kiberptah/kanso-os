@@ -1,0 +1,1 @@
+Update the Kanso OS System Settings (`kanso-settings`) application icon from `preferences-system` to Papirus `preferences-desktop-tweaks` across its desktop entry, GTK window icon, and `kanso-notifications` fallback icon mapping.

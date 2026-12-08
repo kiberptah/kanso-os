@@ -252,7 +252,7 @@ pub struct NotificationStore {
 fn fallback_kanso_app_icon(app_name: &str) -> Option<&'static str> {
     match app_name.trim().to_ascii_lowercase().as_str() {
         "kanso screenshot" => Some("accessories-screenshot"),
-        "kanso settings" => Some("preferences-system"),
+        "kanso settings" => Some("preferences-desktop-tweaks"),
         "kanso volume" => Some("audio-volume-high-symbolic"),
         _ => None,
     }
