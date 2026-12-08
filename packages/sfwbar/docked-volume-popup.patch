@@ -1,18 +1,72 @@
 --- a/src/gui/bar.c
 +++ b/src/gui/bar.c
-@@ -68,6 +68,11 @@
+@@ -68,6 +68,17 @@
  static gboolean bar_notifications_active;
  static gboolean bar_audio_open;
  static gboolean bar_volume_overlay_active;
 +static gboolean bar_volume_popup_geom_valid;
 +static gchar *bar_volume_popup_output;
 +static GdkRectangle bar_volume_popup_rect;
++static gboolean bar_volume_state_active;
++static gchar *bar_volume_state_output;
++static gint bar_volume_state_edge = GTK_POS_BOTTOM;
++static gint bar_volume_state_start;
++static gint bar_volume_state_end;
 +static gint bar_volume_gap_owner_token;
 +#define BAR_VOLUME_GAP_OWNER ((GtkWidget *)&bar_volume_gap_owner_token)
++static void bar_volume_reload_state ( void );
  static GFileMonitor *bar_notif_state_monitor;
  static gint bar_notif_unread_count;
  static gboolean bar_notif_dnd;
-@@ -1199,9 +1204,13 @@
+@@ -1057,7 +1068,8 @@
+ {
+   gchar *base = NULL;
+   gchar *other_base = NULL;
+-  gboolean match = FALSE;
++  gboolean match_notif = FALSE;
++  gboolean match_volume = FALSE;
+ 
+   (void)mon;
+   (void)ev;
+@@ -1067,19 +1079,25 @@
+   {
+     base = g_file_get_basename(file);
+     if(base && g_strcmp0(base, "kanso-notifications-state.json") == 0)
+-      match = TRUE;
++      match_notif = TRUE;
++    if(base && g_strcmp0(base, "kanso-volume-state.json") == 0)
++      match_volume = TRUE;
+   }
+-  if(!match && other_file)
++  if(other_file)
+   {
+     other_base = g_file_get_basename(other_file);
+     if(other_base && g_strcmp0(other_base, "kanso-notifications-state.json") == 0)
+-      match = TRUE;
++      match_notif = TRUE;
++    if(other_base && g_strcmp0(other_base, "kanso-volume-state.json") == 0)
++      match_volume = TRUE;
+   }
+   g_free(base);
+   g_free(other_base);
+ 
+-  if(match)
++  if(match_notif)
+     bar_notif_reload_state();
++  if(match_volume)
++    bar_volume_reload_state();
+ }
+ 
+ static void bar_notif_ensure_monitor ( void )
+@@ -1104,6 +1122,7 @@
+         G_CALLBACK(bar_notif_state_dir_changed_cb), NULL);
+ 
+   bar_notif_reload_state();
++  bar_volume_reload_state();
+ }
+ 
+ static gboolean bar_is_audio_btn ( GtkWidget *w )
+@@ -1199,9 +1218,13 @@
  
    g_return_if_fail(IS_BAR(self));
    priv = bar_get_instance_private(BAR(self));
@@ -29,7 +83,7 @@
  
  #if GTK_LAYER_VER_MINOR > 5 || GTK_LAYER_VER_MAJOR > 0
    if(target != gtk_layer_get_layer(GTK_WINDOW(self)))
-@@ -1314,6 +1323,202 @@
+@@ -1314,6 +1337,310 @@
    }
  }
  
@@ -49,6 +103,39 @@
 +
 +  if(!self || !IS_BAR(self))
 +    return;
++
++  if(bar_volume_state_active)
++  {
++    bar_out = bar_get_output(self);
++    if(bar_volume_state_output && *bar_volume_state_output &&
++        bar_out && *bar_out &&
++        g_strcmp0(bar_out, bar_volume_state_output) != 0)
++    {
++      bar_clear_outline_gap(self, BAR_VOLUME_GAP_OWNER);
++      return;
++    }
++
++    edge = bar_get_edge(self);
++    if(edge != bar_volume_state_edge)
++    {
++      bar_clear_outline_gap(self, BAR_VOLUME_GAP_OWNER);
++      return;
++    }
++
++    bar_gdk = gtk_widget_get_window(self);
++    bar_w = bar_gdk ? MAX(1, gdk_window_get_width(bar_gdk)) :
++        MAX(1, gtk_widget_get_allocated_width(self));
++    bar_h = bar_gdk ? MAX(1, gdk_window_get_height(bar_gdk)) :
++        MAX(1, gtk_widget_get_allocated_height(self));
++    axis_len = (edge == GTK_POS_LEFT || edge == GTK_POS_RIGHT) ? bar_h : bar_w;
++    start = CLAMP(bar_volume_state_start, 0, axis_len);
++    end = CLAMP(bar_volume_state_end, 0, axis_len);
++    if(end > 2 && start < axis_len - 2 && end - start > 2)
++      bar_set_outline_gap(self, BAR_VOLUME_GAP_OWNER, start, end);
++    else
++      bar_clear_outline_gap(self, BAR_VOLUME_GAP_OWNER);
++    return;
++  }
 +
 +  if(!bar_volume_popup_geom_valid ||
 +      bar_volume_popup_rect.width <= 0 ||
@@ -215,9 +302,80 @@
 +  bar_sync_volume_outline_gaps();
 +}
 +
++static void bar_volume_reload_state ( void )
++{
++  const gchar *runtime_dir;
++  gchar *path, *contents = NULL;
++  struct json_object *root = NULL, *obj = NULL;
++  gboolean visible = FALSE, docked = FALSE, active = FALSE;
++  const gchar *out_str = NULL, *edge_str = NULL;
++  gint edge = GTK_POS_BOTTOM, start = 0, end = 0;
++
++  runtime_dir = g_get_user_runtime_dir();
++  if(!runtime_dir || !*runtime_dir)
++    return;
++
++  path = g_build_filename(runtime_dir, "kanso-volume-state.json", NULL);
++  if(g_file_get_contents(path, &contents, NULL, NULL) && contents)
++  {
++    root = json_tokener_parse(contents);
++    if(root && json_object_is_type(root, json_type_object))
++    {
++      if(json_object_object_get_ex(root, "visible", &obj) && obj)
++        visible = json_object_get_boolean(obj);
++      if(json_object_object_get_ex(root, "docked", &obj) && obj)
++        docked = json_object_get_boolean(obj);
++      if(json_object_object_get_ex(root, "output", &obj) && obj &&
++          json_object_is_type(obj, json_type_string))
++        out_str = json_object_get_string(obj);
++      if(json_object_object_get_ex(root, "edge", &obj) && obj &&
++          json_object_is_type(obj, json_type_string))
++        edge_str = json_object_get_string(obj);
++      if(json_object_object_get_ex(root, "start", &obj) && obj)
++        start = json_object_get_int(obj);
++      if(json_object_object_get_ex(root, "end", &obj) && obj)
++        end = json_object_get_int(obj);
++
++      if(edge_str)
++      {
++        if(g_strcmp0(edge_str, "top") == 0)
++          edge = GTK_POS_TOP;
++        else if(g_strcmp0(edge_str, "left") == 0)
++          edge = GTK_POS_LEFT;
++        else if(g_strcmp0(edge_str, "right") == 0)
++          edge = GTK_POS_RIGHT;
++        else
++          edge = GTK_POS_BOTTOM;
++      }
++      active = (visible && docked && end - start > 2);
++    }
++  }
++
++  if(bar_volume_state_active != active ||
++      g_strcmp0(bar_volume_state_output, out_str) != 0 ||
++      bar_volume_state_edge != edge ||
++      bar_volume_state_start != start ||
++      bar_volume_state_end != end)
++  {
++    bar_volume_state_active = active;
++    g_free(bar_volume_state_output);
++    bar_volume_state_output = active && out_str ? g_strdup(out_str) : NULL;
++    bar_volume_state_edge = edge;
++    bar_volume_state_start = active ? start : 0;
++    bar_volume_state_end = active ? end : 0;
++    bar_sync_volume_outline_gaps();
++  }
++
++  if(root)
++    json_object_put(root);
++  g_free(contents);
++  g_free(path);
++}
++
 +void bar_clear_volume_popup_geometry ( void )
 +{
-+  if(!bar_volume_popup_geom_valid && !bar_volume_popup_output)
++  if(!bar_volume_popup_geom_valid && !bar_volume_popup_output &&
++      !bar_volume_state_active && !bar_volume_state_output)
 +    return;
 +
 +  bar_volume_popup_geom_valid = FALSE;
@@ -226,13 +384,17 @@
 +  bar_volume_popup_rect.y = 0;
 +  bar_volume_popup_rect.width = 0;
 +  bar_volume_popup_rect.height = 0;
++  bar_volume_state_active = FALSE;
++  g_clear_pointer(&bar_volume_state_output, g_free);
++  bar_volume_state_start = 0;
++  bar_volume_state_end = 0;
 +  bar_sync_volume_outline_gaps();
 +}
 +
  void bar_set_volume_overlay ( gboolean active )
  {
    GHashTableIter iter;
-@@ -1325,6 +1530,8 @@
+@@ -1325,6 +1652,8 @@
    bar_volume_overlay_active = active;
    if(active)
      bar_volume_osd_hide();
@@ -241,11 +403,11 @@
  
    if(!bar_list)
      return;
-@@ -3020,6 +3227,8 @@
+@@ -3020,6 +3349,8 @@
    bar_bump_geometry_gen(self);
    bar_notif_ensure_monitor();
    bar_sync_widget_active_states(self);
-+  if(bar_volume_popup_geom_valid)
++  if(bar_volume_state_active || bar_volume_popup_geom_valid)
 +    bar_apply_volume_outline_gap_for_bar(self);
  }
  

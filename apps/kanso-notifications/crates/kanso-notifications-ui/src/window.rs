@@ -30,7 +30,7 @@ use kanso_notifications_core::paths::KansoNotificationPaths;
 use kanso_notifications_core::taskbar::{
     load_taskbar_hints, load_widget_anchor_hint, resolve_aligned_anchor_geometry,
     resolve_anchor_geometry, resolve_toast_anchor_geometry, AnchorGeometry, SurfaceRect,
-    ToastAnchorGeometry, WidgetAnchorHint,
+    TaskbarHints, ToastAnchorGeometry, WidgetAnchorHint,
 };
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
@@ -52,6 +52,13 @@ const UNDO_BAR_TIMEOUT_MS: u64 = 4000;
 const CENTER_TICK_INTERVAL_SECS: u32 = 30;
 const GROUP_CHILD_INDENT_PX: i32 = 14;
 const GROUP_REVEAL_DURATION_MS: u32 = 200;
+const CENTER_RESIZE_DURATION_MS: u32 = 180;
+const UNDO_RESIZE_DURATION_MS: u32 = 160;
+
+fn ease_out_cubic(t: f64) -> f64 {
+    let inv = 1.0 - t.clamp(0.0, 1.0);
+    1.0 - inv * inv * inv
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum CenterViewMode {
@@ -80,6 +87,7 @@ enum FeedEntry {
         first_id: u32,
         first_card: GtkBox,
         rest_revealer: Revealer,
+        rest_box: GtkBox,
         rest_items: Vec<(u32, GtkBox)>,
         toggle_card: GtkBox,
         toggle_icon: Image,
@@ -103,6 +111,7 @@ struct DaemonState {
     bus: Option<Rc<NotificationBus>>,
 
     // Geometry & Styling
+    taskbar_hints: TaskbarHints,
     anchor: AnchorGeometry,
     toast_anchor: ToastAnchorGeometry,
     widget_hint: Option<WidgetAnchorHint>,
@@ -110,6 +119,8 @@ struct DaemonState {
     last_center_output: Option<String>,
     focused_output: Option<String>,
     last_backdrop_input_shape: Option<(i32, i32, SurfaceRect)>,
+    center_scroll_max_h: i32,
+    height_anim_id: Option<gtk::TickCallbackId>,
 
     // Windows
     backdrop: Window,
@@ -947,7 +958,17 @@ impl DaemonState {
         layer_shell::set_keyboard_mode(&self.toast_window, mode);
     }
 
-    fn update_center_max_height(&self) {
+    fn stop_center_height_anim(&mut self) {
+        if let Some(id) = self.height_anim_id.take() {
+            id.remove();
+        }
+        self.center_scroll.set_min_content_height(-1);
+        self.center_scroll
+            .set_max_content_height(self.center_scroll_max_h);
+        self.center_empty_box.set_size_request(-1, -1);
+    }
+
+    fn update_center_max_height(&mut self) {
         let output = self
             .last_center_output
             .as_deref()
@@ -956,7 +977,10 @@ impl DaemonState {
         let max_h = ((f64::from(mon_h) * self.config.center_max_height_ratio) as i32
             - HEADER_OVERHEAD_PX)
             .clamp(220, 920);
-        self.center_scroll.set_max_content_height(max_h);
+        self.center_scroll_max_h = max_h;
+        if self.height_anim_id.is_none() {
+            self.center_scroll.set_max_content_height(max_h);
+        }
         let scroll_w = (self.config.center_width_px - 2).max(260);
         self.center_scroll.set_min_content_width(scroll_w);
         self.center_scroll.set_max_content_width(scroll_w);
@@ -975,11 +999,14 @@ impl DaemonState {
     }
 
     fn apply_anchors(&mut self, force_css: bool) {
-        let hints = load_taskbar_hints(&self.paths);
+        if force_css {
+            self.taskbar_hints = load_taskbar_hints(&self.paths);
+        }
         let (w, h) = self.current_center_size();
-        let new_anchor = resolve_aligned_anchor_geometry(&hints, self.widget_hint.as_ref(), w, h);
+        let new_anchor =
+            resolve_aligned_anchor_geometry(&self.taskbar_hints, self.widget_hint.as_ref(), w, h);
         let new_toast_anchor = resolve_toast_anchor_geometry(
-            &hints,
+            &self.taskbar_hints,
             self.config.toast_corner,
             self.config.toast_margin_px,
         );
@@ -1225,11 +1252,13 @@ impl DaemonState {
             s.update_toast_keyboard_mode();
 
             // Always reset to Active view on open so users never get stuck in Archive.
+            s.stop_center_height_anim();
             s.view_mode = CenterViewMode::Active;
             s.hide_undo_bar();
             s.session_new_ids = s.store.unread_active_ids();
             let removal = s.store.set_center_visible(true, now_epoch_ms());
             s.selected_nav = None;
+            s.taskbar_hints = load_taskbar_hints(&s.paths);
             s.widget_hint = load_widget_anchor_hint(&s.paths);
 
             let effective_output = output
@@ -1282,6 +1311,7 @@ impl DaemonState {
         if !self.store.is_center_visible() {
             return;
         }
+        self.stop_center_height_anim();
         self.stop_center_tick_timer();
         if layer_shell::is_supported() {
             layer_shell::set_keyboard_mode(&self.center_window, KeyboardMode::None);
@@ -1346,40 +1376,193 @@ fn show_undo_bar(state_rc: &Rc<RefCell<DaemonState>>, archived_count: usize) {
     if archived_count == 0 {
         return;
     }
-    let mut s = state_rc.borrow_mut();
-    if !s.store.is_center_visible() || !s.config.archive_enabled || !s.store.can_undo() {
-        return;
-    }
-    if let Some(old) = s.undo_bar_timer.take() {
-        old.remove();
-    }
-    let msg = if archived_count == 1 {
-        "Moved to Archive".to_string()
-    } else {
-        format!("Archived {archived_count} notifications")
+    let from_win_h = {
+        let mut s = state_rc.borrow_mut();
+        if !s.store.is_center_visible() || !s.config.archive_enabled || !s.store.can_undo() {
+            return;
+        }
+        let prev_h = if s.center_window.is_mapped() {
+            s.center_window.allocated_height()
+        } else {
+            0
+        };
+        if let Some(old) = s.undo_bar_timer.take() {
+            old.remove();
+        }
+        let msg = if archived_count == 1 {
+            "Moved to Archive".to_string()
+        } else {
+            format!("Archived {archived_count} notifications")
+        };
+        s.undo_label.set_text(&msg);
+        s.undo_bar.show_all();
+        let weak = Rc::downgrade(state_rc);
+        s.undo_bar_timer = Some(glib::timeout_add_local_once(
+            Duration::from_millis(UNDO_BAR_TIMEOUT_MS),
+            move || {
+                if let Some(rc) = weak.upgrade() {
+                    let hide_from_h = {
+                        let mut st = rc.borrow_mut();
+                        st.undo_bar_timer = None;
+                        let h = if st.store.is_center_visible() && st.center_window.is_mapped() {
+                            st.center_window.allocated_height()
+                        } else {
+                            0
+                        };
+                        st.undo_bar.hide();
+                        h
+                    };
+                    if hide_from_h > 1 {
+                        animate_center_height(&rc, hide_from_h, None, UNDO_RESIZE_DURATION_MS);
+                    }
+                }
+            },
+        ));
+        prev_h
     };
-    s.undo_label.set_text(&msg);
-    s.undo_bar.show_all();
+    if from_win_h > 1 {
+        animate_center_height(state_rc, from_win_h, None, UNDO_RESIZE_DURATION_MS);
+    }
+}
+
+/// Smoothly interpolates the Notification Center's window height on the monitor's VSync
+/// frame clock using a cubic ease-out curve. Locks the scroll/empty body constraint during
+/// the transition so GTK3 resizes the non-resizable layer-shell window cleanly frame by frame
+/// with zero 1px resize fighting or disk I/O.
+fn animate_center_height(
+    state_rc: &Rc<RefCell<DaemonState>>,
+    from_win_h: i32,
+    feed_height_override: Option<i32>,
+    duration_ms: u32,
+) {
+    let setup = {
+        let mut s = state_rc.borrow_mut();
+        s.stop_center_height_anim();
+        if !s.store.is_center_visible() || !s.center_window.is_mapped() || from_win_h <= 1 {
+            if s.store.is_center_visible() {
+                s.apply_anchors(false);
+                s.update_backdrop_input_region(false);
+            }
+            return;
+        }
+
+        let scroll_mode = s.center_scroll.is_visible();
+        let max_scroll_h = s.center_scroll_max_h;
+        let (target_win_h, non_body_h) = if scroll_mode {
+            let feed_h = feed_height_override.unwrap_or_else(|| s.center_feed.preferred_height().1);
+            let target_body_h = feed_h.clamp(1, max_scroll_h);
+            s.center_scroll.set_min_content_height(target_body_h);
+            s.center_scroll.set_max_content_height(target_body_h);
+            let win_h = s.center_window.preferred_size().1.height.max(target_body_h);
+            let non_body = (win_h - target_body_h).max(0);
+            (win_h, non_body)
+        } else {
+            let empty_h = s.center_empty_box.preferred_height().1.max(1);
+            let win_h = s.center_window.preferred_size().1.height.max(empty_h);
+            let non_body = (win_h - empty_h).max(0);
+            (win_h, non_body)
+        };
+
+        if (target_win_h - from_win_h).abs() <= 1 || duration_ms == 0 {
+            s.center_scroll.set_min_content_height(-1);
+            s.center_scroll.set_max_content_height(max_scroll_h);
+            s.center_empty_box.set_size_request(-1, -1);
+            s.apply_anchors(false);
+            s.update_backdrop_input_region(false);
+            return;
+        }
+
+        // Lock frame 0 to the previous window height so GTK never flashes at target_win_h.
+        let init_body_h = if scroll_mode {
+            (from_win_h - non_body_h).clamp(1, max_scroll_h)
+        } else {
+            (from_win_h - non_body_h).max(1)
+        };
+        if scroll_mode {
+            s.center_scroll.set_min_content_height(init_body_h);
+            s.center_scroll.set_max_content_height(init_body_h);
+        } else {
+            s.center_empty_box.set_size_request(-1, init_body_h);
+        }
+
+        (
+            s.center_window.clone(),
+            s.center_scroll.clone(),
+            s.center_empty_box.clone(),
+            scroll_mode,
+            max_scroll_h,
+            target_win_h,
+            non_body_h,
+            init_body_h,
+        )
+    };
+
+    let (
+        center_win,
+        center_scroll,
+        center_empty_box,
+        scroll_mode,
+        max_scroll_h,
+        target_win_h,
+        non_body_h,
+        init_body_h,
+    ) = setup;
+
     let weak = Rc::downgrade(state_rc);
-    s.undo_bar_timer = Some(glib::timeout_add_local_once(
-        Duration::from_millis(UNDO_BAR_TIMEOUT_MS),
-        move || {
+    let duration_us = f64::from(duration_ms) * 1000.0;
+    let start_us_cell = Cell::new(None::<i64>);
+    let last_body_cell = Cell::new(init_body_h);
+
+    let tick_id = center_win.add_tick_callback(move |_, clock| {
+        let now_us = clock.frame_time();
+        let start_us = match start_us_cell.get() {
+            Some(v) => v,
+            None => {
+                start_us_cell.set(Some(now_us));
+                now_us
+            }
+        };
+        let elapsed_us = (now_us - start_us).max(0) as f64;
+        let t = (elapsed_us / duration_us).clamp(0.0, 1.0);
+        let ease = ease_out_cubic(t);
+        let cur_win_h =
+            (f64::from(from_win_h) + f64::from(target_win_h - from_win_h) * ease).round() as i32;
+        let cur_body_h = if scroll_mode {
+            (cur_win_h - non_body_h).clamp(1, max_scroll_h)
+        } else {
+            (cur_win_h - non_body_h).max(1)
+        };
+
+        if cur_body_h != last_body_cell.get() {
+            last_body_cell.set(cur_body_h);
+            if scroll_mode {
+                center_scroll.set_min_content_height(cur_body_h);
+                center_scroll.set_max_content_height(cur_body_h);
+            } else {
+                center_empty_box.set_size_request(-1, cur_body_h);
+            }
+        }
+
+        if t >= 1.0 {
             if let Some(rc) = weak.upgrade() {
-                let mut st = rc.borrow_mut();
-                st.undo_bar_timer = None;
-                st.undo_bar.hide();
-                let (vis, win, w) = (
-                    st.store.is_center_visible(),
-                    st.center_window.clone(),
-                    st.config.center_width_px,
-                );
-                drop(st);
-                if vis {
-                    win.resize(w, 1);
+                if let Ok(mut s) = rc.try_borrow_mut() {
+                    s.height_anim_id = None;
+                    s.center_scroll.set_min_content_height(-1);
+                    s.center_scroll
+                        .set_max_content_height(s.center_scroll_max_h);
+                    s.center_empty_box.set_size_request(-1, -1);
+                    if s.store.is_center_visible() {
+                        s.apply_anchors(false);
+                        s.update_backdrop_input_region(false);
+                    }
                 }
             }
-        },
-    ));
+            return glib::ControlFlow::Break;
+        }
+        glib::ControlFlow::Continue
+    });
+
+    state_rc.borrow_mut().height_anim_id = Some(tick_id);
 }
 
 fn start_center_tick_timer(state_rc: &Rc<RefCell<DaemonState>>) {
@@ -2253,20 +2436,26 @@ fn build_notification_card(
 }
 
 /// Expands or collapses a grouped app section in place with a smooth `SlideDown`
-/// revealer animation, keeping the header bubble, bottom `+X more` / `Show less`
-/// bubble, keyboard navigation index, and adaptive layer-shell window height in sync.
+/// revealer animation and VSync-synced cubic ease-out window height transition.
 fn toggle_group_in_place(state_rc: &Rc<RefCell<DaemonState>>, group_key: &str) {
-    let (expanded, revealer_opt, center_win, center_width) = {
+    let (expanded, revealer_opt, from_win_h, target_feed_h) = {
         let mut s = state_rc.borrow_mut();
         s.hide_center_tooltip();
+        let prev_h = if s.store.is_center_visible() && s.center_window.is_mapped() {
+            s.center_window.allocated_height()
+        } else {
+            0
+        };
         let expanded = s.store.toggle_group_expanded(group_key);
         let mut rev = None;
+        let mut target_feed = None;
         for entry in &s.feed_entries {
             if let FeedEntry::Group {
                 group_key: gk,
                 more_count,
                 header_chevron,
                 rest_revealer,
+                rest_box,
                 toggle_icon,
                 toggle_label,
                 ..
@@ -2285,68 +2474,47 @@ fn toggle_group_in_place(state_rc: &Rc<RefCell<DaemonState>>, group_key: &str) {
                     } else {
                         toggle_label.set_text(&format!("+{more_count} more"));
                     }
+                    let rev_cur_h = rest_revealer.preferred_height().1;
+                    let rev_target_h = if expanded {
+                        rest_box.preferred_height().1
+                    } else {
+                        0
+                    };
+                    let feed_cur_h = s.center_feed.preferred_height().1;
+                    target_feed = Some((feed_cur_h - rev_cur_h + rev_target_h).max(1));
                     rev = Some(rest_revealer.clone());
                     break;
                 }
             }
         }
         s.sync_nav_from_feed_entries();
-        (
-            expanded,
-            rev,
-            s.center_window.clone(),
-            s.config.center_width_px,
-        )
+        (expanded, rev, prev_h, target_feed)
     };
 
     if let Some(revealer) = revealer_opt {
         revealer.set_reveal_child(expanded);
-        let weak = Rc::downgrade(state_rc);
-        let win_tick = center_win.clone();
-        let started_ms = now_epoch_ms();
-        let min_settle_ms = u64::from(GROUP_REVEAL_DURATION_MS) + 20;
-        let max_settle_ms = u64::from(GROUP_REVEAL_DURATION_MS) + 180;
-        revealer.add_tick_callback(move |rev, _| {
-            let Some(rc) = weak.upgrade() else {
-                return glib::ControlFlow::Break;
-            };
-            if !expanded {
-                win_tick.resize(center_width, 1);
-            }
-            if let Ok(mut s) = rc.try_borrow_mut() {
-                if s.store.is_center_visible() {
-                    s.apply_anchors(false);
-                    s.update_backdrop_input_region(false);
-                }
-            }
-            let elapsed = now_epoch_ms().saturating_sub(started_ms);
-            let settled =
-                rev.reveals_child() == rev.is_child_revealed() && elapsed >= min_settle_ms;
-            if settled || elapsed >= max_settle_ms {
-                if !expanded {
-                    win_tick.resize(center_width, 1);
-                }
-                if let Ok(mut s) = rc.try_borrow_mut() {
-                    if s.store.is_center_visible() {
-                        s.apply_anchors(false);
-                        s.update_backdrop_input_region(false);
-                    }
-                }
-                return glib::ControlFlow::Break;
-            }
-            glib::ControlFlow::Continue
-        });
+        animate_center_height(
+            state_rc,
+            from_win_h,
+            target_feed_h,
+            GROUP_REVEAL_DURATION_MS,
+        );
     } else {
         rebuild_center_feed(state_rc);
     }
 }
 
 fn rebuild_center_feed(state_rc: &Rc<RefCell<DaemonState>>) {
-    let (view_mode, center_width) = {
+    let (view_mode, from_win_h) = {
         let mut s = state_rc.borrow_mut();
         s.hide_center_tooltip();
         reset_window_cursor(&s.center_window);
-        (s.view_mode, s.config.center_width_px)
+        let prev_h = if s.store.is_center_visible() && s.center_window.is_mapped() {
+            s.center_window.allocated_height()
+        } else {
+            0
+        };
+        (s.view_mode, prev_h)
     };
 
     let feed = state_rc.borrow().center_feed.clone();
@@ -2626,6 +2794,7 @@ fn rebuild_center_feed(state_rc: &Rc<RefCell<DaemonState>>) {
                         first_id,
                         first_card,
                         rest_revealer,
+                        rest_box,
                         rest_items,
                         toggle_card,
                         toggle_icon,
@@ -2666,19 +2835,16 @@ fn rebuild_center_feed(state_rc: &Rc<RefCell<DaemonState>>) {
 
     feed.show_all();
 
-    let (is_visible, center_win) = {
+    let is_visible = {
         let mut s = state_rc.borrow_mut();
         s.feed_entries = feed_entries;
         s.live_time_labels = live_time_labels;
         s.sync_nav_from_feed_entries();
         s.sync_center_header_and_banners();
-        (s.store.is_center_visible(), s.center_window.clone())
+        s.store.is_center_visible()
     };
     if is_visible {
-        center_win.resize(center_width, 1);
-        let mut s = state_rc.borrow_mut();
-        s.apply_anchors(false);
-        s.update_backdrop_input_region(false);
+        animate_center_height(state_rc, from_win_h, None, CENTER_RESIZE_DURATION_MS);
     }
 }
 
@@ -3660,6 +3826,7 @@ pub fn run_daemon(paths: KansoNotificationPaths, show_on_start: bool) -> Result<
         desktop_index,
         store,
         bus: None,
+        taskbar_hints: hints,
         anchor,
         toast_anchor,
         widget_hint,
@@ -3667,6 +3834,8 @@ pub fn run_daemon(paths: KansoNotificationPaths, show_on_start: bool) -> Result<
         last_center_output: None,
         focused_output: None,
         last_backdrop_input_shape: None,
+        center_scroll_max_h: 640,
+        height_anim_id: None,
         backdrop: backdrop.clone(),
         center_window: center_window.clone(),
         toast_window: toast_window.clone(),

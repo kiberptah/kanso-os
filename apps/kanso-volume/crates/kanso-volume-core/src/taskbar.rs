@@ -115,6 +115,16 @@ pub struct SurfaceRect {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VolumePopupState {
+    pub visible: bool,
+    pub docked: bool,
+    pub output: Option<String>,
+    pub edge: TaskbarEdge,
+    pub start: i32,
+    pub end: i32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AnchorGeometry {
     pub edge: TaskbarEdge,
     pub layer: SurfaceLayer,
@@ -139,6 +149,54 @@ impl AnchorGeometry {
     /// taskbar-touching border edge) rather than floating with a gap.
     pub fn is_docked(&self) -> bool {
         self.border_widths.contains(&0)
+    }
+
+    /// Computes the `(start, end)` span along the taskbar axis (in bar-local pixels)
+    /// where `sfwbar` should open its live Cairo outline gap so the volume popup
+    /// protrudes seamlessly from the taskbar border.
+    pub fn bar_gap_span(
+        &self,
+        popup_width_px: i32,
+        popup_height_px: i32,
+        widget: Option<&WidgetAnchorHint>,
+        fallback_axis_len: i32,
+    ) -> Option<(i32, i32)> {
+        if !self.is_docked() || popup_width_px <= 0 || popup_height_px <= 0 {
+            return None;
+        }
+        let (axis_len, pop_span, from_far_edge, near_margin, far_margin) = match self.edge {
+            TaskbarEdge::Bottom | TaskbarEdge::Top => (
+                widget
+                    .map(|w| w.bar_width)
+                    .filter(|&v| v > 0)
+                    .unwrap_or(fallback_axis_len),
+                popup_width_px,
+                self.anchor_right && !self.anchor_left,
+                self.margin_left,
+                self.margin_right,
+            ),
+            TaskbarEdge::Left | TaskbarEdge::Right => (
+                widget
+                    .map(|w| w.bar_height)
+                    .filter(|&v| v > 0)
+                    .unwrap_or(fallback_axis_len),
+                popup_height_px,
+                self.anchor_bottom && !self.anchor_top,
+                self.margin_top,
+                self.margin_bottom,
+            ),
+        };
+        if axis_len <= 0 {
+            return None;
+        }
+        let raw_start = if from_far_edge {
+            axis_len - far_margin - pop_span
+        } else {
+            near_margin
+        };
+        let start = raw_start.clamp(0, axis_len);
+        let end = (raw_start + pop_span).clamp(0, axis_len);
+        (end - start > 2).then_some((start, end))
     }
 
     /// Computes the volume popup's rectangle inside the usable desktop area covered by
@@ -594,11 +652,57 @@ window { min-height: 57px; }
         // Bottom horizontal bar, widget in left half (x=100..135) -> left edge aligns (100)
         let bottom_left = WidgetAnchorHint {
             widget_x: 100,
-            ..bottom_right
+            ..bottom_right.clone()
         };
         let geo_bl =
             resolve_aligned_anchor_geometry(&TaskbarHints::default(), Some(&bottom_left), 356, 220);
         assert!(geo_bl.anchor_left && !geo_bl.anchor_right);
         assert_eq!(geo_bl.margin_left, 100);
+        assert_eq!(
+            geo_bl.bar_gap_span(356, 220, Some(&bottom_left), 1920),
+            Some((100, 456))
+        );
+        assert_eq!(
+            geo_br.bar_gap_span(356, 220, Some(&bottom_right), 1920),
+            Some((1399, 1755))
+        );
+        assert_eq!(
+            geo_lt.bar_gap_span(356, 220, Some(&left_top), 1080),
+            Some((120, 340))
+        );
+
+        let left_bottom = WidgetAnchorHint {
+            edge: TaskbarEdge::Left,
+            output: Some("HDMI-A-2".into()),
+            margin_px: 0,
+            bar_width: 54,
+            bar_height: 1080,
+            widget_x: 1,
+            widget_y: 907,
+            widget_width: 51,
+            widget_height: 37,
+        };
+        let geo_lb =
+            resolve_aligned_anchor_geometry(&TaskbarHints::default(), Some(&left_bottom), 356, 235);
+        assert_eq!(
+            geo_lb.bar_gap_span(356, 235, Some(&left_bottom), 1080),
+            Some((709, 944))
+        );
+
+        // Floating bar (margin_px > 0) is not docked, so no outline gap should be opened.
+        let floating_hint = WidgetAnchorHint {
+            margin_px: 6,
+            ..left_bottom
+        };
+        let geo_float = resolve_aligned_anchor_geometry(
+            &TaskbarHints::default(),
+            Some(&floating_hint),
+            356,
+            235,
+        );
+        assert_eq!(
+            geo_float.bar_gap_span(356, 235, Some(&floating_hint), 1080),
+            None
+        );
     }
 }

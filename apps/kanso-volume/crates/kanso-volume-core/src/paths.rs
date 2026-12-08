@@ -93,6 +93,10 @@ impl KansoVolumePaths {
     pub fn anchor_hint_path(&self) -> PathBuf {
         self.runtime_dir.join("kanso-volume-anchor.json")
     }
+
+    pub fn state_file_path(&self) -> PathBuf {
+        self.runtime_dir.join("kanso-volume-state.json")
+    }
 }
 
 pub fn read_theme_mode(paths: &KansoVolumePaths) -> ThemeMode {

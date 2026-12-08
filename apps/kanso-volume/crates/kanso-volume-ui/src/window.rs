@@ -23,7 +23,8 @@ use kanso_volume_core::paths::{
 };
 use kanso_volume_core::taskbar::{
     load_taskbar_hints, load_widget_anchor_hint, resolve_aligned_anchor_geometry,
-    resolve_anchor_geometry, AnchorGeometry, SurfaceRect, WidgetAnchorHint,
+    resolve_anchor_geometry, AnchorGeometry, SurfaceRect, TaskbarEdge, TaskbarHints,
+    VolumePopupState, WidgetAnchorHint,
 };
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -39,7 +40,13 @@ use std::time::{Duration, Instant};
 const POPUP_WIDTH_PX: i32 = 356;
 const APPS_MAX_HEIGHT_PX: i32 = 260;
 const OUTPUTS_MAX_HEIGHT_PX: i32 = 168;
+const RESIZE_ANIM_DURATION_MS: u32 = 180;
 const ECHO_GUARD_DURATION: Duration = Duration::from_millis(160);
+
+fn ease_out_cubic(t: f64) -> f64 {
+    let inv = 1.0 - t.clamp(0.0, 1.0);
+    1.0 - inv * inv * inv
+}
 
 struct AppRowWidgets {
     container: GtkBox,
@@ -58,14 +65,19 @@ struct AppRowWidgets {
 
 struct DaemonState {
     paths: KansoVolumePaths,
+    taskbar_hints: TaskbarHints,
     anchor: AnchorGeometry,
     widget_hint: Option<WidgetAnchorHint>,
     last_popup_size: (i32, i32),
+    last_published_state: Option<VolumePopupState>,
     provider: CssProvider,
     backdrop: Window,
     window: Window,
+    apps_scroll: ScrolledWindow,
+    scroll_inner: GtkBox,
     apps_box: GtkBox,
     empty_box: GtkBox,
+    apps_height_anim_id: Option<gtk::TickCallbackId>,
     output_btn: Button,
     output_device_icon: Image,
     master_device_label: Label,
@@ -328,6 +340,11 @@ impl DaemonState {
     }
 
     fn sync_apps_ui(&mut self, snap: &AudioSnapshot) {
+        let from_scroll_h = if self.visible && self.window.is_mapped() {
+            self.apps_scroll.allocated_height()
+        } else {
+            0
+        };
         let new_order: Vec<u32> = snap.apps.iter().map(|a| a.index).collect();
 
         // Remove streams that are no longer active
@@ -374,6 +391,110 @@ impl DaemonState {
             self.empty_box.hide();
             self.apps_box.show();
         }
+
+        if from_scroll_h > 1 {
+            self.animate_apps_scroll_height(from_scroll_h);
+        }
+    }
+
+    fn stop_apps_height_anim(&mut self) {
+        if let Some(id) = self.apps_height_anim_id.take() {
+            id.remove();
+        }
+        self.apps_scroll.set_min_content_height(-1);
+        self.apps_scroll.set_max_content_height(APPS_MAX_HEIGHT_PX);
+    }
+
+    fn animate_apps_scroll_height(&mut self, from_scroll_h: i32) {
+        self.stop_apps_height_anim();
+        let target_h = self
+            .scroll_inner
+            .preferred_height()
+            .1
+            .clamp(1, APPS_MAX_HEIGHT_PX);
+        if (target_h - from_scroll_h).abs() <= 1 {
+            return;
+        }
+
+        let init_h = from_scroll_h.clamp(1, APPS_MAX_HEIGHT_PX);
+        self.apps_scroll.set_min_content_height(init_h);
+        self.apps_scroll.set_max_content_height(init_h);
+
+        let scroll = self.apps_scroll.clone();
+        let duration_us = f64::from(RESIZE_ANIM_DURATION_MS) * 1000.0;
+        let start_us_cell = Cell::new(None::<i64>);
+        let last_h_cell = Cell::new(init_h);
+        let tick_id = self.window.add_tick_callback(move |_, clock| {
+            let now_us = clock.frame_time();
+            let start_us = match start_us_cell.get() {
+                Some(v) => v,
+                None => {
+                    start_us_cell.set(Some(now_us));
+                    now_us
+                }
+            };
+            let elapsed_us = (now_us - start_us).max(0) as f64;
+            let t = (elapsed_us / duration_us).clamp(0.0, 1.0);
+            let ease = ease_out_cubic(t);
+            let cur_h = (f64::from(init_h) + f64::from(target_h - init_h) * ease)
+                .round()
+                .clamp(1.0, f64::from(APPS_MAX_HEIGHT_PX)) as i32;
+            if cur_h != last_h_cell.get() {
+                last_h_cell.set(cur_h);
+                scroll.set_min_content_height(cur_h);
+                scroll.set_max_content_height(cur_h);
+            }
+            if t >= 1.0 {
+                scroll.set_min_content_height(-1);
+                scroll.set_max_content_height(APPS_MAX_HEIGHT_PX);
+                return glib::ControlFlow::Break;
+            }
+            glib::ControlFlow::Continue
+        });
+        self.apps_height_anim_id = Some(tick_id);
+    }
+
+    fn publish_popup_state(&mut self, visible: bool, size_override: Option<(i32, i32)>) {
+        let docked = visible && self.anchor.is_docked();
+        let (start, end) = if docked {
+            let (w, h) = size_override.unwrap_or_else(|| self.current_popup_size());
+            let fallback_axis = match self.anchor.edge {
+                TaskbarEdge::Bottom | TaskbarEdge::Top => self.backdrop.allocated_width(),
+                TaskbarEdge::Left | TaskbarEdge::Right => self.backdrop.allocated_height(),
+            };
+            self.anchor
+                .bar_gap_span(w, h, self.widget_hint.as_ref(), fallback_axis)
+                .unwrap_or((0, 0))
+        } else {
+            (0, 0)
+        };
+        let state = VolumePopupState {
+            visible,
+            docked: docked && end - start > 2,
+            output: self
+                .last_output
+                .clone()
+                .or_else(|| self.widget_hint.as_ref().and_then(|h| h.output.clone())),
+            edge: self.anchor.edge,
+            start,
+            end,
+        };
+        if self.last_published_state.as_ref() == Some(&state) {
+            return;
+        }
+        self.last_published_state = Some(state.clone());
+
+        if let Ok(json_line) = serde_json::to_string(&state) {
+            let path = self.paths.state_file_path();
+            if let Some(parent) = path.parent() {
+                let _ = fs::create_dir_all(parent);
+            }
+            let tmp = path.with_extension("json.tmp");
+            if fs::write(&tmp, format!("{json_line}\n")).is_ok() {
+                let _ = fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600));
+                let _ = fs::rename(&tmp, &path);
+            }
+        }
     }
 
     fn current_popup_size(&self) -> (i32, i32) {
@@ -398,9 +519,12 @@ impl DaemonState {
     }
 
     fn apply_aligned_anchor(&mut self, force_css: bool) {
-        let hints = load_taskbar_hints(&self.paths);
+        if force_css {
+            self.taskbar_hints = load_taskbar_hints(&self.paths);
+        }
         let (w, h) = self.current_popup_size();
-        let new_anchor = resolve_aligned_anchor_geometry(&hints, self.widget_hint.as_ref(), w, h);
+        let new_anchor =
+            resolve_aligned_anchor_geometry(&self.taskbar_hints, self.widget_hint.as_ref(), w, h);
         let frame_changed = new_anchor.edge != self.anchor.edge
             || new_anchor.corner_radii != self.anchor.corner_radii
             || new_anchor.border_widths != self.anchor.border_widths
@@ -427,11 +551,13 @@ impl DaemonState {
     }
 
     fn reload_theme_and_anchor(&mut self) {
+        self.taskbar_hints = load_taskbar_hints(&self.paths);
         self.widget_hint = load_widget_anchor_hint(&self.paths);
         self.sync_preferences();
         self.apply_aligned_anchor(true);
         if self.visible {
             self.update_backdrop_input_region(true);
+            self.publish_popup_state(true, None);
         }
     }
 
@@ -467,10 +593,11 @@ impl DaemonState {
     }
 
     fn show(&mut self, output: Option<&str>) {
+        self.stop_apps_height_anim();
+        self.taskbar_hints = load_taskbar_hints(&self.paths);
         self.widget_hint = load_widget_anchor_hint(&self.paths);
         self.sync_preferences();
         self.set_output_expanded(false);
-        self.apply_aligned_anchor(false);
 
         if let Some(pulse) = &self.pulse {
             pulse.refresh();
@@ -508,7 +635,11 @@ impl DaemonState {
             self.mic_mute_btn.show();
         }
         self.apply_aligned_anchor(false);
-        self.window.resize(POPUP_WIDTH_PX, 1);
+        let (target_w, target_h) = self.current_popup_size();
+        self.window.resize(target_w, target_h);
+        // Publish docked outline-gap span BEFORE mapping so sfwbar opens its border gap
+        // in lockstep with frame 1 (zero seam flicker on open).
+        self.publish_popup_state(true, Some((target_w, target_h)));
         self.backdrop.show();
         self.window.show();
         self.window.present();
@@ -520,7 +651,9 @@ impl DaemonState {
         if !self.visible {
             return;
         }
+        self.stop_apps_height_anim();
         self.set_output_expanded(false);
+        self.publish_popup_state(false, None);
         if layer_shell::is_supported() {
             layer_shell::set_keyboard_mode(&self.window, KeyboardMode::None);
         }
@@ -1139,7 +1272,7 @@ pub fn run_daemon(paths: KansoVolumePaths, show_on_start: bool) -> Result<(), St
     // Inline collapsible output device list right above the Master Volume slider
     let output_revealer = Revealer::new();
     output_revealer.set_transition_type(RevealerTransitionType::SlideDown);
-    output_revealer.set_transition_duration(140);
+    output_revealer.set_transition_duration(RESIZE_ANIM_DURATION_MS);
     output_revealer.set_reveal_child(false);
 
     let output_scroll = ScrolledWindow::new(gtk::Adjustment::NONE, gtk::Adjustment::NONE);
@@ -1230,14 +1363,19 @@ pub fn run_daemon(paths: KansoVolumePaths, show_on_start: bool) -> Result<(), St
 
     let state = Rc::new(RefCell::new(DaemonState {
         paths: paths.clone(),
+        taskbar_hints: hints,
         anchor,
         widget_hint: None,
         last_popup_size: (POPUP_WIDTH_PX, 160),
+        last_published_state: None,
         provider,
         backdrop: backdrop.clone(),
         window: window.clone(),
+        apps_scroll: scroll,
+        scroll_inner,
         apps_box,
         empty_box,
+        apps_height_anim_id: None,
         output_btn: output_btn.clone(),
         output_device_icon,
         master_device_label,
@@ -1401,6 +1539,7 @@ pub fn run_daemon(paths: KansoVolumePaths, show_on_start: bool) -> Result<(), St
                     let size = (alloc.width().max(POPUP_WIDTH_PX), alloc.height().max(1));
                     if size != st.last_popup_size {
                         st.apply_aligned_anchor(false);
+                        st.publish_popup_state(true, Some(size));
                     }
                     st.update_backdrop_input_region(false);
                 }
@@ -1524,6 +1663,7 @@ pub fn run_daemon(paths: KansoVolumePaths, show_on_start: bool) -> Result<(), St
     gtk::main();
 
     // Clean shutdown
+    state.borrow_mut().publish_popup_state(false, None);
     let _ = fs::remove_file(paths.socket_path());
     drop(listener_holder);
     state.borrow_mut().pulse = None;
