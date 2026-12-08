@@ -1,0 +1,633 @@
+diff --git a/src/gui/barmenu.c b/src/gui/barmenu.c
+--- a/src/gui/barmenu.c	2026-12-08 07:16:38.392533011 +0300
++++ b/src/gui/barmenu.c	2026-12-08 07:26:58.283675875 +0300
+@@ -853,7 +853,7 @@
+   if(!bar_win)
+     return;
+ 
+-  winpreview_hide_now();
++  winpreview_prepare_menu_handoff();
+ 
+   edge = bar_get_edge(bar);
+   locked = bar_get_locked(bar);
+@@ -1004,8 +1004,10 @@
+   g_signal_connect(G_OBJECT(bar), "unrealize",
+       G_CALLBACK(barmenu_popdown_cb), menu);
+ 
++  winpreview_handoff_bind_menu(menu);
+   gtk_menu_popup_at_rect(GTK_MENU(menu), bar_win, &rect,
+       wanchor, manchor, event);
++  winpreview_handoff_menu_shown(menu);
+ }
+ 
+ void barmenu_popup ( GtkWidget *bar, GdkEvent *event, gint x, gint y )
+diff --git a/src/gui/menu.c b/src/gui/menu.c
+--- a/src/gui/menu.c	2026-12-08 07:16:38.392686423 +0300
++++ b/src/gui/menu.c	2026-12-08 07:26:58.279675796 +0300
+@@ -177,7 +177,7 @@
+ 
+   on_preview = winpreview_matches_event(event);
+   if(!on_preview)
+-    winpreview_hide_now();
++    winpreview_prepare_menu_handoff();
+ 
+   menu_set_names(menu);
+ 
+@@ -246,7 +246,10 @@
+ 
+   window = gtk_widget_get_ancestor(widget,GTK_TYPE_WINDOW);
+   if(!window)
++  {
++    winpreview_hide_now();
+     return;
++  }
+   g_signal_handlers_disconnect_matched(G_OBJECT(menu), G_SIGNAL_MATCH_FUNC,
+       0, 0, NULL, G_CALLBACK(window_unref), NULL);
+   if(gtk_window_get_window_type(GTK_WINDOW(window)) == GTK_WINDOW_POPUP)
+@@ -289,8 +292,10 @@
+             G_CALLBACK(menu_popdown_cb), menu);
+       g_signal_connect(G_OBJECT(widget), "unrealize",
+             G_CALLBACK(menu_popdown_cb), menu);
++      winpreview_handoff_bind_menu(menu);
+       gtk_menu_popup_at_rect(GTK_MENU(menu), bar_win, &rect,
+           wanchor, manchor, event);
++      winpreview_handoff_menu_shown(menu);
+       return;
+     }
+   }
+@@ -313,6 +318,8 @@
+         G_CALLBACK(menu_popdown_cb), menu);
+   g_signal_connect(G_OBJECT(widget), "unrealize",
+         G_CALLBACK(menu_popdown_cb), menu);
++  winpreview_handoff_bind_menu(menu);
+   gtk_menu_popup_at_widget(GTK_MENU(menu), widget, wanchor, manchor, event);
++  winpreview_handoff_menu_shown(menu);
+ }
+ 
+diff --git a/src/gui/taskbaritem.c b/src/gui/taskbaritem.c
+--- a/src/gui/taskbaritem.c	2026-12-08 07:16:38.372829380 +0300
++++ b/src/gui/taskbaritem.c	2026-12-08 07:26:58.275675717 +0300
+@@ -63,9 +63,14 @@
+     {
+       mods = base_widget_get_modifiers(self);
+       action = base_widget_get_action(shell, slot, mods);
+-      winpreview_hide_now();
+-      vm_run_action(action, self, ev, NULL, NULL,
+-          base_widget_get_store(priv->taskbar), NULL);
++      if(action)
++      {
++        winpreview_prepare_menu_handoff();
++        vm_run_action(action, self, ev, NULL, NULL,
++            base_widget_get_store(priv->taskbar), NULL);
++      }
++      else
++        winpreview_hide_now();
+       return TRUE;
+     }
+     return FALSE;
+@@ -87,7 +92,12 @@
+   action = base_widget_get_action(shell, slot, mods);
+ 
+   if(!taskbar_get_parent(priv->taskbar))
+-    winpreview_hide_now();
++  {
++    if(slot == 3 && action)
++      winpreview_prepare_menu_handoff();
++    else
++      winpreview_hide_now();
++  }
+ 
+   if(IS_TASKBAR_SHELL(shell))
+     taskbar_shell_sync_minimize_rects_now(shell);
+diff --git a/src/gui/taskbarpopup.c b/src/gui/taskbarpopup.c
+--- a/src/gui/taskbarpopup.c	2026-12-08 07:16:38.373151735 +0300
++++ b/src/gui/taskbarpopup.c	2026-12-08 07:26:58.271675639 +0300
+@@ -675,11 +675,15 @@
+       }
+       if(slot == 3 && base_widget_check_action_slot(priv->shell, slot))
+       {
+-        winpreview_hide_now();
+         if( (action = base_widget_get_action(priv->shell, slot,
+             base_widget_get_modifiers(self))) )
++        {
++          winpreview_prepare_menu_handoff();
+           vm_run_action(action, self, (GdkEvent *)ev, NULL, NULL,
+               base_widget_get_store(priv->shell), NULL);
++        }
++        else
++          winpreview_hide_now();
+       }
+     }
+     return TRUE;
+@@ -697,14 +701,21 @@
+   }
+   else if(base_widget_check_action_slot(priv->shell, slot))
+   {
+-    winpreview_hide_now();
+     taskbar_shell_sync_minimize_rects_now(priv->shell);
+     win = taskbar_popup_pick_window(wins);
+     if( (action = base_widget_get_action(priv->shell, slot,
+         base_widget_get_modifiers(self))) )
++    {
++      if(slot == 3)
++        winpreview_prepare_menu_handoff();
++      else
++        winpreview_hide_now();
+       vm_run_action(action, self, (GdkEvent *)ev,
+           win?win:wintree_from_id(wintree_get_focus()), NULL,
+           base_widget_get_store(priv->shell), NULL);
++    }
++    else
++      winpreview_hide_now();
+   }
+   g_list_free(wins);
+ 
+diff --git a/src/gui/winpreview.c b/src/gui/winpreview.c
+--- a/src/gui/winpreview.c	2026-12-08 07:16:38.397388783 +0300
++++ b/src/gui/winpreview.c	2026-12-08 07:28:00.326901366 +0300
+@@ -33,6 +33,7 @@
+ #define WINPREVIEW_SWITCH_DELAY_MS 200
+ #define WINPREVIEW_HIDE_DELAY_MS 200
+ #define WINPREVIEW_PEEK_DELAY_MS 200
++#define WINPREVIEW_HANDOFF_TIMEOUT_MS 200
+ 
+ typedef struct _preview_card {
+   gpointer win_uid;
+@@ -107,6 +108,24 @@
+ static guint peek_timer;
+ static preview_card_t *peek_pending_card;
+ 
++/* Seamless preview -> context-menu handoff state (prevents a 1-frame gap
++ * between unmapping preview_win and mapping the newly created xdg_popup). */
++static gboolean handoff_pending;
++static gboolean handoff_popped_up;
++static gboolean handoff_drawn;
++static guint handoff_timer;
++static GtkWidget *handoff_menu;
++static GtkWidget *handoff_toplevel;
++static GdkFrameClock *handoff_clock;
++static gulong handoff_popped_up_hid;
++static gulong handoff_menu_draw_hid;
++static gulong handoff_menu_deact_hid;
++static gulong handoff_menu_hide_hid;
++static gulong handoff_top_draw_hid;
++static gulong handoff_top_unmap_hid;
++static gulong handoff_top_hide_hid;
++static gulong handoff_after_paint_hid;
++
+ static gboolean winpreview_menu_is_open ( void );
+ 
+ static void set_weak_widget ( GtkWidget **slot, GtkWidget *widget )
+@@ -319,7 +338,7 @@
+   peek_pending_card = NULL;
+ 
+   if(card && card == hovered_card && pointer_in_popup &&
+-      !winpreview_menu_is_open() && preview_win &&
++      !winpreview_menu_is_open() && !handoff_pending && preview_win &&
+       gtk_widget_get_visible(preview_win) &&
+       g_list_find(active_cards, card))
+     winpreview_peek_card(card);
+@@ -560,8 +579,264 @@
+   bar_set_outline_gap(current_bar, preview_win, start, end);
+ }
+ 
++static gboolean winpreview_can_handoff ( void )
++{
++  return (use_layer_shell && preview_win != NULL &&
++      gtk_widget_get_visible(preview_win) && active_cards != NULL);
++}
++
++static void winpreview_handoff_disconnect_clock ( void )
++{
++  if(handoff_clock)
++  {
++    if(handoff_after_paint_hid &&
++        g_signal_handler_is_connected(handoff_clock, handoff_after_paint_hid))
++      g_signal_handler_disconnect(handoff_clock, handoff_after_paint_hid);
++    g_object_remove_weak_pointer(G_OBJECT(handoff_clock),
++        (gpointer *)&handoff_clock);
++    handoff_clock = NULL;
++  }
++  handoff_after_paint_hid = 0;
++}
++
++static void winpreview_handoff_cancel ( void )
++{
++  if(handoff_timer)
++  {
++    g_source_remove(handoff_timer);
++    handoff_timer = 0;
++  }
++  winpreview_handoff_disconnect_clock();
++  if(handoff_toplevel)
++  {
++    if(handoff_top_draw_hid &&
++        g_signal_handler_is_connected(handoff_toplevel, handoff_top_draw_hid))
++      g_signal_handler_disconnect(handoff_toplevel, handoff_top_draw_hid);
++    if(handoff_top_unmap_hid &&
++        g_signal_handler_is_connected(handoff_toplevel, handoff_top_unmap_hid))
++      g_signal_handler_disconnect(handoff_toplevel, handoff_top_unmap_hid);
++    if(handoff_top_hide_hid &&
++        g_signal_handler_is_connected(handoff_toplevel, handoff_top_hide_hid))
++      g_signal_handler_disconnect(handoff_toplevel, handoff_top_hide_hid);
++    g_object_remove_weak_pointer(G_OBJECT(handoff_toplevel),
++        (gpointer *)&handoff_toplevel);
++    handoff_toplevel = NULL;
++  }
++  handoff_top_draw_hid = 0;
++  handoff_top_unmap_hid = 0;
++  handoff_top_hide_hid = 0;
++  if(handoff_menu)
++  {
++    if(handoff_popped_up_hid &&
++        g_signal_handler_is_connected(handoff_menu, handoff_popped_up_hid))
++      g_signal_handler_disconnect(handoff_menu, handoff_popped_up_hid);
++    if(handoff_menu_draw_hid &&
++        g_signal_handler_is_connected(handoff_menu, handoff_menu_draw_hid))
++      g_signal_handler_disconnect(handoff_menu, handoff_menu_draw_hid);
++    if(handoff_menu_deact_hid &&
++        g_signal_handler_is_connected(handoff_menu, handoff_menu_deact_hid))
++      g_signal_handler_disconnect(handoff_menu, handoff_menu_deact_hid);
++    if(handoff_menu_hide_hid &&
++        g_signal_handler_is_connected(handoff_menu, handoff_menu_hide_hid))
++      g_signal_handler_disconnect(handoff_menu, handoff_menu_hide_hid);
++    g_object_remove_weak_pointer(G_OBJECT(handoff_menu),
++        (gpointer *)&handoff_menu);
++    handoff_menu = NULL;
++  }
++  handoff_popped_up_hid = 0;
++  handoff_menu_draw_hid = 0;
++  handoff_menu_deact_hid = 0;
++  handoff_menu_hide_hid = 0;
++  handoff_pending = FALSE;
++  handoff_popped_up = FALSE;
++  handoff_drawn = FALSE;
++}
++
++static void winpreview_handoff_complete ( void )
++{
++  winpreview_hide_now();
++  winpreview_wl_flush();
++}
++
++static gboolean winpreview_handoff_timeout_cb ( gpointer data )
++{
++  (void)data;
++  handoff_timer = 0;
++  winpreview_handoff_complete();
++  return G_SOURCE_REMOVE;
++}
++
++static void winpreview_handoff_abort_cb ( GtkWidget *w, gpointer data )
++{
++  (void)w;
++  (void)data;
++  if(handoff_pending)
++    winpreview_handoff_complete();
++}
++
++static void winpreview_handoff_after_paint_cb ( GdkFrameClock *clock,
++    gpointer data )
++{
++  (void)clock;
++  (void)data;
++  if(!handoff_pending || !handoff_popped_up || !handoff_drawn)
++    return;
++  winpreview_handoff_complete();
++}
++
++static gboolean winpreview_handoff_attach_clock ( void )
++{
++  GdkWindow *top_win;
++  GdkFrameClock *clock;
++
++  if(!handoff_toplevel)
++    return FALSE;
++  top_win = gtk_widget_get_window(handoff_toplevel);
++  clock = top_win ? gdk_window_get_frame_clock(top_win) :
++      gtk_widget_get_frame_clock(handoff_toplevel);
++  if(!clock)
++    return FALSE;
++  if(handoff_clock == clock && handoff_after_paint_hid)
++    return TRUE;
++
++  winpreview_handoff_disconnect_clock();
++  handoff_clock = clock;
++  g_object_add_weak_pointer(G_OBJECT(handoff_clock),
++      (gpointer *)&handoff_clock);
++  /* Connect AFTER so GDK's Wayland on_frame_clock_after_paint commits the
++   * menu surface first; then we hide preview_win and flush both commits in a
++   * single Wayland write so the compositor swaps them atomically. */
++  handoff_after_paint_hid = g_signal_connect_after(G_OBJECT(handoff_clock),
++      "after-paint", G_CALLBACK(winpreview_handoff_after_paint_cb), NULL);
++  return TRUE;
++}
++
++static void winpreview_handoff_popped_up_cb ( GtkMenu *menu,
++    const GdkRectangle *flipped_rect, const GdkRectangle *final_rect,
++    gboolean flipped_x, gboolean flipped_y, gpointer data )
++{
++  (void)menu;
++  (void)flipped_rect;
++  (void)final_rect;
++  (void)flipped_x;
++  (void)flipped_y;
++  (void)data;
++  if(!handoff_pending)
++    return;
++  handoff_popped_up = TRUE;
++  handoff_drawn = FALSE;
++  winpreview_handoff_attach_clock();
++}
++
++static gboolean winpreview_handoff_draw_cb ( GtkWidget *w, cairo_t *cr,
++    gpointer data )
++{
++  (void)w;
++  (void)cr;
++  (void)data;
++  if(handoff_pending && handoff_popped_up)
++    handoff_drawn = TRUE;
++  return FALSE;
++}
++
++void winpreview_prepare_menu_handoff ( void )
++{
++  winpreview_clear_pending();
++  winpreview_cancel_hide();
++  winpreview_cancel_peek_timer();
++  if(!winpreview_can_handoff())
++  {
++    winpreview_hide_now();
++    return;
++  }
++
++  winpreview_peek_revert();
++  if(!winpreview_can_handoff())
++    return;
++
++  winpreview_handoff_cancel();
++  handoff_pending = TRUE;
++  handoff_timer = g_timeout_add(WINPREVIEW_HANDOFF_TIMEOUT_MS,
++      winpreview_handoff_timeout_cb, NULL);
++}
++
++void winpreview_handoff_bind_menu ( GtkWidget *menu )
++{
++  GtkWidget *toplevel;
++
++  if(!winpreview_can_handoff())
++  {
++    winpreview_hide_now();
++    return;
++  }
++
++  if(!menu || !GTK_IS_MENU(menu))
++  {
++    winpreview_hide_now();
++    return;
++  }
++
++  toplevel = gtk_widget_get_ancestor(menu, GTK_TYPE_WINDOW);
++  if(!toplevel || !GTK_IS_WINDOW(toplevel))
++  {
++    winpreview_hide_now();
++    return;
++  }
++
++  winpreview_clear_pending();
++  winpreview_cancel_hide();
++  winpreview_cancel_peek_timer();
++  winpreview_peek_revert();
++  if(!winpreview_can_handoff())
++    return;
++
++  winpreview_handoff_cancel();
++  handoff_pending = TRUE;
++  handoff_popped_up = FALSE;
++  handoff_drawn = FALSE;
++
++  handoff_menu = menu;
++  g_object_add_weak_pointer(G_OBJECT(handoff_menu),
++      (gpointer *)&handoff_menu);
++  handoff_popped_up_hid = g_signal_connect_after(G_OBJECT(handoff_menu),
++      "popped-up", G_CALLBACK(winpreview_handoff_popped_up_cb), NULL);
++  handoff_menu_draw_hid = g_signal_connect_after(G_OBJECT(handoff_menu),
++      "draw", G_CALLBACK(winpreview_handoff_draw_cb), NULL);
++  handoff_menu_deact_hid = g_signal_connect(G_OBJECT(handoff_menu),
++      "deactivate", G_CALLBACK(winpreview_handoff_abort_cb), NULL);
++  handoff_menu_hide_hid = g_signal_connect(G_OBJECT(handoff_menu),
++      "hide", G_CALLBACK(winpreview_handoff_abort_cb), NULL);
++
++  handoff_toplevel = toplevel;
++  g_object_add_weak_pointer(G_OBJECT(handoff_toplevel),
++      (gpointer *)&handoff_toplevel);
++  handoff_top_draw_hid = g_signal_connect_after(G_OBJECT(handoff_toplevel),
++      "draw", G_CALLBACK(winpreview_handoff_draw_cb), NULL);
++  handoff_top_unmap_hid = g_signal_connect(G_OBJECT(handoff_toplevel),
++      "unmap", G_CALLBACK(winpreview_handoff_abort_cb), NULL);
++  handoff_top_hide_hid = g_signal_connect(G_OBJECT(handoff_toplevel),
++      "hide", G_CALLBACK(winpreview_handoff_abort_cb), NULL);
++
++  handoff_timer = g_timeout_add(WINPREVIEW_HANDOFF_TIMEOUT_MS,
++      winpreview_handoff_timeout_cb, NULL);
++}
++
++void winpreview_handoff_menu_shown ( GtkWidget *menu )
++{
++  if(!handoff_pending || handoff_menu != menu)
++    return;
++  if(!handoff_toplevel || !gtk_widget_get_visible(handoff_toplevel))
++  {
++    winpreview_handoff_complete();
++    return;
++  }
++  if(!winpreview_handoff_attach_clock())
++    winpreview_handoff_complete();
++}
++
+ void winpreview_hide_now ( void )
+ {
++  winpreview_handoff_cancel();
+   winpreview_peek_revert();
+   session_orig_focus_uid = NULL;
+   winpreview_clear_pending();
+@@ -597,7 +872,8 @@
+ static gboolean winpreview_hide_timer_cb ( gpointer data )
+ {
+   hide_timer = 0;
+-  if(!hovered_anchor && !pointer_in_popup && !winpreview_menu_is_open())
++  if(!hovered_anchor && !pointer_in_popup && !winpreview_menu_is_open() &&
++      !handoff_pending)
+     winpreview_hide_now();
+   return G_SOURCE_REMOVE;
+ }
+@@ -738,7 +1014,8 @@
+   gint cur_pos, target_pos, dir, i, count;
+ 
+   if(steps == 0 || !use_layer_shell || !preview_win ||
+-      !active_cards || !active_cards->next || winpreview_menu_is_open())
++      !active_cards || !active_cards->next || winpreview_menu_is_open() ||
++      handoff_pending)
+     return FALSE;
+ 
+   cur_card = (hovered_card && g_list_find(active_cards, hovered_card)) ?
+@@ -933,7 +1210,8 @@
+   wl_frame_stop = FALSE;
+ 
+   psurf = winpreview_get_wl_surface();
+-  if(!psurf || wl_ptr_surface != psurf || !active_cards || !active_cards->next)
++  if(handoff_pending || !psurf || wl_ptr_surface != psurf ||
++      !active_cards || !active_cards->next)
+     return;
+ 
+   if(discrete_120 != 0)
+@@ -1131,6 +1409,8 @@
+ static gboolean preview_win_enter_cb ( GtkWidget *w, GdkEventCrossing *ev,
+     gpointer data )
+ {
++  if(handoff_pending)
++    return FALSE;
+   pointer_in_popup = TRUE;
+   winpreview_cancel_hide();
+   if(winpreview_menu_is_open())
+@@ -1146,7 +1426,7 @@
+   if(ev && ev->detail == GDK_NOTIFY_INFERIOR)
+     return FALSE;
+   pointer_in_popup = FALSE;
+-  if(winpreview_menu_is_open())
++  if(winpreview_menu_is_open() || handoff_pending)
+     return FALSE;
+   if(!(scroll_pointer_locked && g_get_monotonic_time() < scroll_guard_until_us))
+   {
+@@ -1162,6 +1442,8 @@
+ static gboolean preview_win_press_cb ( GtkWidget *w, GdkEventButton *ev,
+     gpointer data )
+ {
++  if(handoff_pending)
++    return FALSE;
+   if(ev && (ev->button == 1 || ev->button == 2 || ev->button == 3))
+     return TRUE;
+   return FALSE;
+@@ -1172,7 +1454,8 @@
+ {
+   preview_card_t *card;
+ 
+-  if(!ev || (ev->button != 1 && ev->button != 2 && ev->button != 3))
++  if(handoff_pending || !ev ||
++      (ev->button != 1 && ev->button != 2 && ev->button != 3))
+     return FALSE;
+   if(scroll_pointer_locked && hovered_card &&
+       g_list_find(active_cards, hovered_card))
+@@ -1671,6 +1954,8 @@
+     gpointer data )
+ {
+   preview_card_t *card = data;
++  if(handoff_pending)
++    return FALSE;
+   pointer_in_popup = TRUE;
+   winpreview_cancel_hide();
+   if(winpreview_menu_is_open())
+@@ -1695,7 +1980,7 @@
+     gpointer data )
+ {
+   preview_card_t *card = data;
+-  if(winpreview_menu_is_open())
++  if(winpreview_menu_is_open() || handoff_pending)
+     return FALSE;
+   if(!card || !g_list_find(active_cards, card))
+     return FALSE;
+@@ -1722,7 +2007,7 @@
+   preview_card_t *card = data;
+   if(ev && ev->detail == GDK_NOTIFY_INFERIOR)
+     return FALSE;
+-  if(winpreview_menu_is_open())
++  if(winpreview_menu_is_open() || handoff_pending)
+     return FALSE;
+   if(scroll_pointer_locked)
+     return FALSE;
+@@ -1735,6 +2020,8 @@
+ static gboolean preview_card_press_cb ( GtkWidget *w, GdkEventButton *ev,
+     gpointer data )
+ {
++  if(handoff_pending)
++    return FALSE;
+   if(ev && (ev->button == 1 || ev->button == 2 || ev->button == 3))
+     return TRUE;
+   return FALSE;
+@@ -1745,7 +2032,7 @@
+ {
+   preview_card_t *card = data;
+ 
+-  if(!ev)
++  if(handoff_pending || !ev)
+     return FALSE;
+   if(scroll_pointer_locked && hovered_card &&
+       g_list_find(active_cards, hovered_card))
+@@ -1764,6 +2051,8 @@
+ static void preview_close_clicked_cb ( GtkButton *btn, gpointer data )
+ {
+   preview_card_t *card = data;
++  if(handoff_pending)
++    return;
+   if(card)
+   {
+     if(peek_pending_card == card)
+@@ -2075,6 +2364,7 @@
+   if(shell && flow_grid_is_dragging(shell))
+     return;
+ 
++  winpreview_handoff_cancel();
+   winpreview_ensure_window();
+   winpreview_cancel_hide();
+ 
+@@ -2156,7 +2446,8 @@
+   pending_seat = NULL;
+ 
+   if(anchor && hovered_anchor == anchor && !gtk_grab_get_current() &&
+-      !winpreview_menu_is_open() && !winpreview_is_shown_for(anchor))
++      !winpreview_menu_is_open() && !handoff_pending &&
++      !winpreview_is_shown_for(anchor))
+     winpreview_present(anchor, shell, uids, seat);
+   g_list_free(uids);
+   return G_SOURCE_REMOVE;
+@@ -2192,7 +2483,7 @@
+ 
+   if(!anchor || !windows)
+     return;
+-  if(gtk_grab_get_current() || winpreview_menu_is_open())
++  if(gtk_grab_get_current() || winpreview_menu_is_open() || handoff_pending)
+     return;
+   if(shell && flow_grid_is_dragging(shell))
+   {
+@@ -2247,7 +2538,7 @@
+     set_weak_widget(&hovered_anchor, NULL);
+ 
+   if(!hovered_anchor && !pointer_in_popup && !winpreview_menu_is_open() &&
+-      preview_win && gtk_widget_get_visible(preview_win))
++      !handoff_pending && preview_win && gtk_widget_get_visible(preview_win))
+     winpreview_schedule_hide(WINPREVIEW_HIDE_DELAY_MS);
+ }
+ 
+@@ -2256,7 +2547,7 @@
+ {
+   GList *uids;
+ 
+-  if(!anchor || !windows)
++  if(!anchor || !windows || handoff_pending)
+     return;
+   if(winpreview_is_shown_for(anchor))
+   {
+diff --git a/src/gui/winpreview.h b/src/gui/winpreview.h
+--- a/src/gui/winpreview.h	2026-12-08 07:16:38.356185689 +0300
++++ b/src/gui/winpreview.h	2026-12-08 07:26:58.268675580 +0300
+@@ -20,6 +20,9 @@
+ void winpreview_show_now ( GtkWidget *anchor, GtkWidget *shell,
+     GList *windows, GdkSeat *seat );
+ void winpreview_hide_now ( void );
++void winpreview_prepare_menu_handoff ( void );
++void winpreview_handoff_bind_menu ( GtkWidget *menu );
++void winpreview_handoff_menu_shown ( GtkWidget *menu );
+ GtkWidget *winpreview_get_window ( void );
+ gboolean winpreview_matches_event ( GdkEvent *event );
+ void winpreview_menu_opened ( GtkWidget *menu );

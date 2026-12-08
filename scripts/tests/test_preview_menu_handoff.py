@@ -1,0 +1,51 @@
+"""Regression tests for gap-free sfwbar window-preview -> context-menu handoff."""
+
+from pathlib import Path
+import unittest
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+
+
+class PreviewMenuHandoffTests(unittest.TestCase):
+    def test_patch_wired_in_pkgbuild(self) -> None:
+        pkgbuild = (REPO_ROOT / "packages/sfwbar/PKGBUILD").read_text(encoding="utf-8")
+        self.assertIn("'preview-menu-handoff.patch'", pkgbuild)
+        self.assertIn(
+            'patch -Np1 -i "${srcdir}/preview-menu-handoff.patch"', pkgbuild
+        )
+
+    def test_right_click_defers_preview_hide_until_menu_commits(self) -> None:
+        patch = (
+            REPO_ROOT / "packages/sfwbar/preview-menu-handoff.patch"
+        ).read_text(encoding="utf-8")
+        # Both grouped (taskbarpopup) and ungrouped (taskbaritem) right-click paths
+        # must prepare handoff instead of hiding previews synchronously before the
+        # async VM action thread opens TaskbarMenu().
+        self.assertIn("diff --git a/src/gui/taskbarpopup.c b/src/gui/taskbarpopup.c", patch)
+        self.assertIn("diff --git a/src/gui/taskbaritem.c b/src/gui/taskbaritem.c", patch)
+        self.assertIn("winpreview_prepare_menu_handoff();", patch)
+        # Both menu_popup and barmenu_popup_internal bind the handoff around popup
+        # creation so preview_win unmaps right after the menu's first painted frame.
+        self.assertIn("winpreview_handoff_bind_menu(menu);", patch)
+        self.assertIn("winpreview_handoff_menu_shown(menu);", patch)
+
+    def test_handoff_commits_after_gdks_after_paint_and_flushes(self) -> None:
+        patch = (
+            REPO_ROOT / "packages/sfwbar/preview-menu-handoff.patch"
+        ).read_text(encoding="utf-8")
+        # Must connect AFTER GdkFrameClock::after-paint so GDK's Wayland
+        # on_frame_clock_after_paint calls wl_surface_commit on the menu first,
+        # then hides preview_win and flushes both commits in one Wayland write.
+        self.assertIn('g_signal_connect_after(G_OBJECT(handoff_clock),', patch)
+        self.assertIn('"after-paint", G_CALLBACK(winpreview_handoff_after_paint_cb)', patch)
+        self.assertIn('if(!handoff_pending || !handoff_popped_up || !handoff_drawn)', patch)
+        self.assertIn("winpreview_hide_now();", patch)
+        self.assertIn("winpreview_wl_flush();", patch)
+        # Safety fallbacks: timeout + menu/toplevel abort signals + cancellation in hide_now.
+        self.assertIn("WINPREVIEW_HANDOFF_TIMEOUT_MS", patch)
+        self.assertIn("winpreview_handoff_abort_cb", patch)
+        self.assertIn("winpreview_handoff_cancel();", patch)
+
+
+if __name__ == "__main__":
+    unittest.main()
