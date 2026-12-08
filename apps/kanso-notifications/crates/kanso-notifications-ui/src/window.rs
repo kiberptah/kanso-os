@@ -153,7 +153,7 @@ struct DaemonState {
     undo_bar_timer: Option<glib::SourceId>,
     center_scroll: ScrolledWindow,
     center_feed: GtkBox,
-    center_empty_box: GtkBox,
+    center_empty_host: GtkBox,
     center_empty_icon: Image,
     center_empty_title: Label,
     center_empty_sub: Label,
@@ -1003,7 +1003,13 @@ impl DaemonState {
         self.center_scroll.set_min_content_height(-1);
         self.center_scroll
             .set_max_content_height(self.center_scroll_max_h);
-        self.center_empty_box.set_size_request(-1, -1);
+        self.center_empty_host.set_size_request(-1, -1);
+    }
+
+    fn center_body_width(&self) -> i32 {
+        let center_w = self.config.center_width_px.max(260);
+        let horiz_border = self.anchor.border_widths[1] + self.anchor.border_widths[3];
+        (center_w - horiz_border).max(260)
     }
 
     fn update_center_max_height(&mut self) {
@@ -1224,10 +1230,10 @@ impl DaemonState {
                         self.center_empty_sub
                             .set_text("No notifications right now.");
                     }
-                    self.center_empty_box.show();
+                    self.center_empty_host.show_all();
                     self.center_scroll.hide();
                 } else {
-                    self.center_empty_box.hide();
+                    self.center_empty_host.hide();
                     self.center_scroll.show();
                 }
             }
@@ -1261,10 +1267,10 @@ impl DaemonState {
                     self.center_empty_title.set_text("Session archive is empty");
                     self.center_empty_sub
                         .set_text("Dismissed notifications appear here until you log out.");
-                    self.center_empty_box.show();
+                    self.center_empty_host.show_all();
                     self.center_scroll.hide();
                 } else {
-                    self.center_empty_box.hide();
+                    self.center_empty_host.hide();
                     self.center_scroll.show();
                 }
             }
@@ -1463,6 +1469,13 @@ fn show_undo_bar(state_rc: &Rc<RefCell<DaemonState>>, archived_count: usize) {
     }
 }
 
+fn lock_scroll_height(scroll: &ScrolledWindow, height: i32) {
+    let h = height.max(1);
+    scroll.set_min_content_height(-1);
+    scroll.set_max_content_height(h);
+    scroll.set_min_content_height(h);
+}
+
 /// Smoothly interpolates the Notification Center's window height on the monitor's VSync
 /// frame clock using a cubic ease-out curve. Locks the scroll/empty body constraint during
 /// the transition so GTK3 resizes the non-resizable layer-shell window cleanly frame by frame
@@ -1484,53 +1497,67 @@ fn animate_center_height(
             return;
         }
 
+        let center_w = s.config.center_width_px.max(260);
+        let body_w = s.center_body_width();
         let scroll_mode = s.center_scroll.is_visible();
         let max_scroll_h = s.center_scroll_max_h;
-        let (target_win_h, non_body_h) = if scroll_mode {
-            let feed_h = feed_height_override.unwrap_or_else(|| s.center_feed.preferred_height().1);
+        let (target_win_h, non_body_h, min_body_h) = if scroll_mode {
+            let feed_h = feed_height_override
+                .unwrap_or_else(|| s.center_feed.preferred_height_for_width(body_w).1);
             let target_body_h = feed_h.clamp(1, max_scroll_h);
-            s.center_scroll.set_min_content_height(target_body_h);
-            s.center_scroll.set_max_content_height(target_body_h);
-            let win_h = s.center_window.preferred_size().1.height.max(target_body_h);
+            lock_scroll_height(&s.center_scroll, target_body_h);
+            let win_h = s
+                .center_window
+                .preferred_height_for_width(center_w)
+                .1
+                .max(target_body_h);
             let non_body = (win_h - target_body_h).max(0);
-            (win_h, non_body)
+            (win_h, non_body, 1)
         } else {
-            let empty_h = s.center_empty_box.preferred_height().1.max(1);
-            let win_h = s.center_window.preferred_size().1.height.max(empty_h);
+            let empty_h = s
+                .center_empty_host
+                .preferred_height_for_width(body_w)
+                .1
+                .max(1);
+            let win_h = s
+                .center_window
+                .preferred_height_for_width(center_w)
+                .1
+                .max(empty_h);
             let non_body = (win_h - empty_h).max(0);
-            (win_h, non_body)
+            (win_h, non_body, empty_h)
         };
 
         if (target_win_h - from_win_h).abs() <= 1 || duration_ms == 0 {
             s.center_scroll.set_min_content_height(-1);
             s.center_scroll.set_max_content_height(max_scroll_h);
-            s.center_empty_box.set_size_request(-1, -1);
+            s.center_empty_host.set_size_request(-1, -1);
             s.apply_anchors(false);
             s.update_backdrop_input_region(false);
             return;
         }
 
-        // Lock frame 0 to the previous window height so GTK never flashes at target_win_h.
+        // Lock frame 0 to the previous window height so GTK never flashes taller or snaps early.
         let init_body_h = if scroll_mode {
             (from_win_h - non_body_h).clamp(1, max_scroll_h)
         } else {
-            (from_win_h - non_body_h).max(1)
+            (from_win_h - non_body_h).max(min_body_h)
         };
         if scroll_mode {
-            s.center_scroll.set_min_content_height(init_body_h);
-            s.center_scroll.set_max_content_height(init_body_h);
+            lock_scroll_height(&s.center_scroll, init_body_h);
         } else {
-            s.center_empty_box.set_size_request(-1, init_body_h);
+            s.center_empty_host.set_size_request(-1, init_body_h);
         }
 
         (
             s.center_window.clone(),
             s.center_scroll.clone(),
-            s.center_empty_box.clone(),
+            s.center_empty_host.clone(),
             scroll_mode,
             max_scroll_h,
             target_win_h,
             non_body_h,
+            min_body_h,
             init_body_h,
         )
     };
@@ -1538,11 +1565,12 @@ fn animate_center_height(
     let (
         center_win,
         center_scroll,
-        center_empty_box,
+        center_empty_host,
         scroll_mode,
         max_scroll_h,
         target_win_h,
         non_body_h,
+        min_body_h,
         init_body_h,
     ) = setup;
 
@@ -1568,16 +1596,15 @@ fn animate_center_height(
         let cur_body_h = if scroll_mode {
             (cur_win_h - non_body_h).clamp(1, max_scroll_h)
         } else {
-            (cur_win_h - non_body_h).max(1)
+            (cur_win_h - non_body_h).max(min_body_h)
         };
 
         if cur_body_h != last_body_cell.get() {
             last_body_cell.set(cur_body_h);
             if scroll_mode {
-                center_scroll.set_min_content_height(cur_body_h);
-                center_scroll.set_max_content_height(cur_body_h);
+                lock_scroll_height(&center_scroll, cur_body_h);
             } else {
-                center_empty_box.set_size_request(-1, cur_body_h);
+                center_empty_host.set_size_request(-1, cur_body_h);
             }
         }
 
@@ -1588,7 +1615,7 @@ fn animate_center_height(
                     s.center_scroll.set_min_content_height(-1);
                     s.center_scroll
                         .set_max_content_height(s.center_scroll_max_h);
-                    s.center_empty_box.set_size_request(-1, -1);
+                    s.center_empty_host.set_size_request(-1, -1);
                     if s.store.is_center_visible() {
                         s.apply_anchors(false);
                         s.update_backdrop_input_region(false);
@@ -2509,13 +2536,16 @@ fn toggle_group_in_place(state_rc: &Rc<RefCell<DaemonState>>, group_key: &str) {
                     } else {
                         toggle_label.set_text(&format!("+{more_count} more"));
                     }
-                    let rev_cur_h = rest_revealer.preferred_height().1;
+                    let body_w = s.center_body_width();
+                    let feed_w = s.center_feed.allocated_width().max(body_w);
+                    let rev_w = rest_revealer.allocated_width().max((feed_w - 24).max(200));
+                    let rev_cur_h = rest_revealer.preferred_height_for_width(rev_w).1;
                     let rev_target_h = if expanded {
-                        rest_box.preferred_height().1
+                        rest_box.preferred_height_for_width(rev_w).1
                     } else {
                         0
                     };
-                    let feed_cur_h = s.center_feed.preferred_height().1;
+                    let feed_cur_h = s.center_feed.preferred_height_for_width(feed_w).1;
                     target_feed = Some((feed_cur_h - rev_cur_h + rev_target_h).max(1));
                     rev = Some(rest_revealer.clone());
                     break;
@@ -3687,6 +3717,10 @@ pub fn run_daemon(paths: KansoNotificationPaths, show_on_start: bool) -> Result<
     center_scroll.add(&center_feed);
 
     // Calm Empty State (fills exact same fixed width as feed; only height adapts)
+    let center_empty_host = GtkBox::new(Orientation::Vertical, 0);
+    center_empty_host.set_hexpand(true);
+    center_empty_host.set_halign(Align::Fill);
+
     let center_empty_box = GtkBox::new(Orientation::Vertical, 6);
     center_empty_box.set_hexpand(true);
     center_empty_box.set_halign(Align::Fill);
@@ -3724,6 +3758,7 @@ pub fn run_daemon(paths: KansoNotificationPaths, show_on_start: bool) -> Result<
     center_empty_box.pack_start(&center_empty_icon, false, false, 0);
     center_empty_box.pack_start(&center_empty_title, false, false, 2);
     center_empty_box.pack_start(&center_empty_sub, false, false, 0);
+    center_empty_host.pack_start(&center_empty_box, true, true, 0);
 
     // Persistent Bottom Footer (identical 3-zone structure across Active & Archive views)
     let center_footer_sep = Separator::new(Orientation::Horizontal);
@@ -3802,7 +3837,7 @@ pub fn run_daemon(paths: KansoNotificationPaths, show_on_start: bool) -> Result<
     center_frame.pack_start(&header_sep, false, false, 0);
     center_frame.pack_start(&inhibit_banner, false, false, 0);
     center_frame.pack_start(&center_scroll, true, true, 0);
-    center_frame.pack_start(&center_empty_box, true, true, 0);
+    center_frame.pack_start(&center_empty_host, true, true, 0);
     center_frame.pack_start(&undo_bar, false, false, 0);
     center_frame.pack_start(&center_footer_sep, false, false, 0);
     center_frame.pack_start(&center_footer, false, false, 0);
@@ -3921,7 +3956,7 @@ pub fn run_daemon(paths: KansoNotificationPaths, show_on_start: bool) -> Result<
         undo_bar_timer: None,
         center_scroll,
         center_feed,
-        center_empty_box,
+        center_empty_host,
         center_empty_icon,
         center_empty_title,
         center_empty_sub,

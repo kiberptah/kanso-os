@@ -1,0 +1,1 @@
+fix(notifications): measure center empty-state and feed heights using `preferred_height_for_width` instead of unconstrained `preferred_height` (preventing empty Archive from jumping taller than the list before collapsing), wrap empty state in a vertically-centered host during transitions, and lock `ScrolledWindow` min/max content heights safely without GTK assertions.
