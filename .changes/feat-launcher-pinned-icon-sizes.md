@@ -1,0 +1,1 @@
+- `kanso-launcher`: Enlarge small pinned tile icons to `40px` inside the `50px` tile (matching the taskbar's 1px border + 4px padding icon-to-border ratio) and bump big pinned tile icons from `44px` to `54px`.

@@ -38,9 +38,15 @@ impl IconCache {
         self.fallbacks.clear();
     }
 
-    /// Crisp icon size for big (`2x`) pinned tiles, scaled proportionally from the base icon size.
+    /// Crisp icon size for small (`1x1`) pinned tiles, matching the taskbar's
+    /// icon-to-border proportion (`1px` border + `4px` inner clearance per side).
+    pub fn small_tile_icon_size(&self, tile_side_px: i32) -> i32 {
+        (tile_side_px - 10).clamp(24, 64)
+    }
+
+    /// Crisp icon size for big (`2x2`) pinned tiles with title labels.
     pub fn big_tile_icon_size(&self) -> i32 {
-        ((self.base_icon_size_px * 17) / 10).clamp(38, 56)
+        ((self.base_icon_size_px * 21) / 10).clamp(46, 62)
     }
 
     pub fn image_for(&mut self, icon_spec: Option<&str>, theme: Option<&IconTheme>) -> Image {
@@ -185,7 +191,8 @@ pub fn build_pinned_tile_widget(
     match size {
         PinnedTileSize::Small => {
             tile.style_context().add_class("kanso-pinned-tile-small");
-            let icon = icon_cache.image_for(item.icon.as_deref(), icon_theme);
+            let small_px = icon_cache.small_tile_icon_size(side);
+            let icon = icon_cache.image_for_size(item.icon.as_deref(), icon_theme, small_px);
             icon.set_halign(Align::Center);
             icon.set_valign(Align::Center);
             icon.set_hexpand(true);
