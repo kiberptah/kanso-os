@@ -112,12 +112,16 @@
 #     kanso-notifications-state.json via GFileMonitor for live DND icon swap
 #     (notifications-disabled-symbolic), live tooltip updates, and minimal
 #     @kanso_accent unread dot drawn over the bell button
+#   - docked-volume-popup.patch: drive a live Cairo taskbar outline gap for
+#     flush-docked kanso-volume popups from Wayfire IPC geometry events and
+#     keep TOP/OVERLAY bars stacked below kanso-volume so shared pre-panel
+#     Acrylic blur stays continuous across the junction
 # Note: Rework/drop window-previews.patch (and taskbar-dnd.patch) if upstream sfwbar
 # implements native live hover previews / Wayland live drag-reordering.
 
 pkgname=sfwbar
 pkgver=1.0_beta17
-pkgrel=1.81
+pkgrel=1.82
 pkgdesc='S* Floating Window taskBar with Kanso OS live drag-reorder, hover window previews, and pinned apps'
 arch=('x86_64')
 url='https://github.com/LBCrion/sfwbar'
@@ -181,6 +185,7 @@ source=(
   'right-click-menu-toggle.patch'
   'taskbar-menu-single-window.patch'
   'notifications-widget.patch'
+  'docked-volume-popup.patch'
 )
 sha256sums=(
   'a4915bc7dd0873c45d0d6b01b070e39a91fd16cfadf730d6a9e48db68a8cd09e'
@@ -216,6 +221,7 @@ sha256sums=(
   '9f764a1dd4e1502cb3f4cbaaaf611a1718a1df511ca04ec07305f5092708aca2'
   '6d8be69a65bc6f65d18dce2d0780216a2d4d845151cbb91dca942348553569a6'
   'a4d3bacb360bf5a1ade2befd31710a5e1a714a48cdc74a1605694125c5599684'
+  '35f5340e7d8e66675c8dc24c97a2dc256c86ccfc6a931ac12c0a50736f17b839'
 )
 
 prepare() {
@@ -253,6 +259,7 @@ prepare() {
   patch -Np1 -i "${srcdir}/right-click-menu-toggle.patch"
   patch -Np1 -i "${srcdir}/taskbar-menu-single-window.patch"
   patch -Np1 -i "${srcdir}/notifications-widget.patch"
+  patch -Np1 -i "${srcdir}/docked-volume-popup.patch"
 }
 
 build() {

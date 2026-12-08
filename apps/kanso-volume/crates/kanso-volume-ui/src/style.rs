@@ -263,7 +263,7 @@ separator.kanso-volume-divider {
 }
 
 .kanso-volume-master-section {
-    background-color: alpha(@kanso_bg_elevated, 0.55);
+    background-color: transparent;
     padding: 10px 12px 12px 12px;
 }
 
@@ -495,13 +495,19 @@ pub fn build_frame_css(anchor: &AnchorGeometry) -> String {
     let (bx, by) = anchor.bevel_side.inset_offset_px();
     let master_bl = (bl - 1).max(0);
     let master_br = (br - 1).max(0);
+    let (bg_token, border_token) = if anchor.is_docked() {
+        ("@kanso_bg_bar", "@kanso_border")
+    } else {
+        ("@kanso_bg_popover", "@kanso_outline")
+    };
 
     format!(
         r#"
 .kanso-volume-frame {{
+    background-color: {bg_token};
     border-radius: {tl}px {tr}px {br}px {bl}px;
     border-style: solid;
-    border-color: @kanso_outline;
+    border-color: {border_token};
     border-width: {bt}px {brw}px {bb}px {blw}px;
     box-shadow: inset {bx}px {by}px 0 @kanso_top_bevel;
 }}
@@ -623,22 +629,22 @@ mod tests {
             (
                 TaskbarEdge::Bottom,
                 "box-shadow: inset 0px 2px 0 @kanso_top_bevel;",
-                "border-radius: 12px 12px 0px 0px;",
+                "border-radius: 10px 10px 0px 0px;",
             ),
             (
                 TaskbarEdge::Top,
                 "box-shadow: inset 0px -2px 0 @kanso_top_bevel;",
-                "border-radius: 0px 0px 12px 12px;",
+                "border-radius: 0px 0px 10px 10px;",
             ),
             (
                 TaskbarEdge::Right,
                 "box-shadow: inset 2px 0px 0 @kanso_top_bevel;",
-                "border-radius: 12px 0px 0px 12px;",
+                "border-radius: 10px 0px 0px 10px;",
             ),
             (
                 TaskbarEdge::Left,
                 "box-shadow: inset -2px 0px 0 @kanso_top_bevel;",
-                "border-radius: 0px 12px 12px 0px;",
+                "border-radius: 0px 10px 10px 0px;",
             ),
         ] {
             let geo = resolve_anchor_geometry(&TaskbarHints {
@@ -647,9 +653,27 @@ mod tests {
                 ..TaskbarHints::default()
             });
             let css = build_frame_css(&geo);
+            assert!(
+                css.contains("background-color: @kanso_bg_bar;"),
+                "{edge:?}: {css}"
+            );
+            assert!(
+                css.contains("border-color: @kanso_border;"),
+                "{edge:?}: {css}"
+            );
             assert!(css.contains(expected_bevel), "{edge:?}: {css}");
             assert!(css.contains(expected_radii), "{edge:?}: {css}");
             assert!(!css.contains("-1px"), "{edge:?} negative radius: {css}");
         }
+
+        let floating = resolve_anchor_geometry(&TaskbarHints {
+            edge: TaskbarEdge::Bottom,
+            margin_px: 4,
+            ..TaskbarHints::default()
+        });
+        let float_css = build_frame_css(&floating);
+        assert!(float_css.contains("background-color: @kanso_bg_popover;"));
+        assert!(float_css.contains("border-color: @kanso_outline;"));
+        assert!(float_css.contains("border-radius: 12px 12px 12px 12px;"));
     }
 }

@@ -135,6 +135,12 @@ pub struct AnchorGeometry {
 }
 
 impl AnchorGeometry {
+    /// Returns true when the popup docks flush against the taskbar (omitting the
+    /// taskbar-touching border edge) rather than floating with a gap.
+    pub fn is_docked(&self) -> bool {
+        self.border_widths.contains(&0)
+    }
+
     /// Computes the volume popup's rectangle inside the usable desktop area covered by
     /// the full-screen `kanso-volume-backdrop` surface so the backdrop never intercepts
     /// clicks or pointer events meant for the popup itself.
@@ -302,29 +308,35 @@ pub fn resolve_aligned_anchor_geometry(
     match w.edge {
         TaskbarEdge::Bottom | TaskbarEdge::Top => {
             let center_x = w.widget_x + w.widget_width / 2;
-            let desired_left = if center_x >= w.bar_width / 2 {
-                (w.widget_x + w.widget_width) - pop_w
+            let max_span = (w.bar_width - pop_w).max(0);
+            if center_x >= w.bar_width / 2 {
+                let desired_right = w.bar_width - (w.widget_x + w.widget_width);
+                geo.anchor_left = false;
+                geo.anchor_right = true;
+                geo.margin_left = 0;
+                geo.margin_right = desired_right.clamp(0, max_span);
             } else {
-                w.widget_x
-            };
-            let max_left = (w.bar_width - pop_w).max(0);
-            geo.anchor_left = true;
-            geo.anchor_right = false;
-            geo.margin_left = desired_left.clamp(0, max_left);
-            geo.margin_right = 0;
+                geo.anchor_left = true;
+                geo.anchor_right = false;
+                geo.margin_left = w.widget_x.clamp(0, max_span);
+                geo.margin_right = 0;
+            }
         }
         TaskbarEdge::Right | TaskbarEdge::Left => {
             let center_y = w.widget_y + w.widget_height / 2;
-            let desired_top = if center_y >= w.bar_height / 2 {
-                (w.widget_y + w.widget_height) - pop_h
+            let max_span = (w.bar_height - pop_h).max(0);
+            if center_y >= w.bar_height / 2 {
+                let desired_bottom = w.bar_height - (w.widget_y + w.widget_height);
+                geo.anchor_top = false;
+                geo.anchor_bottom = true;
+                geo.margin_top = 0;
+                geo.margin_bottom = desired_bottom.clamp(0, max_span);
             } else {
-                w.widget_y
-            };
-            let max_top = (w.bar_height - pop_h).max(0);
-            geo.anchor_top = true;
-            geo.anchor_bottom = false;
-            geo.margin_top = desired_top.clamp(0, max_top);
-            geo.margin_bottom = 0;
+                geo.anchor_top = true;
+                geo.anchor_bottom = false;
+                geo.margin_top = w.widget_y.clamp(0, max_span);
+                geo.margin_bottom = 0;
+            }
         }
     }
 
@@ -363,7 +375,7 @@ pub fn resolve_anchor_geometry(hints: &TaskbarHints) -> AnchorGeometry {
             if floating {
                 [12, 12, 12, 12]
             } else {
-                [12, 12, 0, 0]
+                [10, 10, 0, 0]
             },
             if floating { [1, 1, 1, 1] } else { [1, 1, 0, 1] },
             BevelSide::Top,
@@ -380,7 +392,7 @@ pub fn resolve_anchor_geometry(hints: &TaskbarHints) -> AnchorGeometry {
             if floating {
                 [12, 12, 12, 12]
             } else {
-                [0, 0, 12, 12]
+                [0, 0, 10, 10]
             },
             if floating { [1, 1, 1, 1] } else { [0, 1, 1, 1] },
             BevelSide::Bottom,
@@ -397,7 +409,7 @@ pub fn resolve_anchor_geometry(hints: &TaskbarHints) -> AnchorGeometry {
             if floating {
                 [12, 12, 12, 12]
             } else {
-                [12, 0, 0, 12]
+                [10, 0, 0, 10]
             },
             if floating { [1, 1, 1, 1] } else { [1, 0, 1, 1] },
             BevelSide::Left,
@@ -414,7 +426,7 @@ pub fn resolve_anchor_geometry(hints: &TaskbarHints) -> AnchorGeometry {
             if floating {
                 [12, 12, 12, 12]
             } else {
-                [0, 12, 12, 0]
+                [0, 10, 10, 0]
             },
             if floating { [1, 1, 1, 1] } else { [1, 1, 1, 0] },
             BevelSide::Right,
@@ -467,20 +479,29 @@ window { min-height: 57px; }
     #[test]
     fn anchors_flush_to_tray_end_for_all_four_edges() {
         for (edge, expected_radii, expected_bevel) in [
-            (TaskbarEdge::Bottom, [12, 12, 0, 0], BevelSide::Top),
-            (TaskbarEdge::Top, [0, 0, 12, 12], BevelSide::Bottom),
-            (TaskbarEdge::Right, [12, 0, 0, 12], BevelSide::Left),
-            (TaskbarEdge::Left, [0, 12, 12, 0], BevelSide::Right),
+            (TaskbarEdge::Bottom, [10, 10, 0, 0], BevelSide::Top),
+            (TaskbarEdge::Top, [0, 0, 10, 10], BevelSide::Bottom),
+            (TaskbarEdge::Right, [10, 0, 0, 10], BevelSide::Left),
+            (TaskbarEdge::Left, [0, 10, 10, 0], BevelSide::Right),
         ] {
             let geo = resolve_anchor_geometry(&TaskbarHints {
                 edge,
                 margin_px: 0,
                 ..TaskbarHints::default()
             });
+            assert!(geo.is_docked());
             assert_eq!(geo.corner_radii, expected_radii);
             assert_eq!(geo.bevel_side, expected_bevel);
             assert_eq!(geo.layer, SurfaceLayer::Overlay);
         }
+
+        let floating = resolve_anchor_geometry(&TaskbarHints {
+            edge: TaskbarEdge::Bottom,
+            margin_px: 4,
+            ..TaskbarHints::default()
+        });
+        assert!(!floating.is_docked());
+        assert_eq!(floating.corner_radii, [12, 12, 12, 12]);
     }
 
     #[test]
@@ -519,9 +540,9 @@ window { min-height: 57px; }
             220,
         );
         assert!(geo.anchor_right && !geo.anchor_left);
-        assert!(geo.anchor_top && !geo.anchor_bottom);
+        assert!(geo.anchor_bottom && !geo.anchor_top);
         assert_eq!(geo.margin_right, 0);
-        assert_eq!(geo.margin_top, 575);
+        assert_eq!(geo.margin_bottom, 285);
 
         let cutout = geo.backdrop_cutout_rect(1863, 1080, 356, 220).unwrap();
         assert_eq!(cutout.x, 1863 - 356);
@@ -542,9 +563,10 @@ window { min-height: 57px; }
         let geo_lt =
             resolve_aligned_anchor_geometry(&TaskbarHints::default(), Some(&left_top), 356, 220);
         assert!(geo_lt.anchor_left && !geo_lt.anchor_right);
+        assert!(geo_lt.anchor_top && !geo_lt.anchor_bottom);
         assert_eq!(geo_lt.margin_top, 120);
 
-        // Bottom horizontal bar, widget in right half (x=1720..1755) -> right edge aligns (1755 - 356 = 1399)
+        // Bottom horizontal bar, widget in right half (x=1720..1755) -> right edge pinned (1920 - 1755 = 165)
         let bottom_right = WidgetAnchorHint {
             edge: TaskbarEdge::Bottom,
             output: Some("DP-1".into()),
@@ -563,9 +585,11 @@ window { min-height: 57px; }
             220,
         );
         assert!(geo_br.anchor_bottom && !geo_br.anchor_top);
-        assert!(geo_br.anchor_left && !geo_br.anchor_right);
+        assert!(geo_br.anchor_right && !geo_br.anchor_left);
         assert_eq!(geo_br.margin_bottom, 0);
-        assert_eq!(geo_br.margin_left, 1399);
+        assert_eq!(geo_br.margin_right, 165);
+        let cutout_br = geo_br.backdrop_cutout_rect(1920, 1027, 356, 220).unwrap();
+        assert_eq!(cutout_br.x, 1399);
 
         // Bottom horizontal bar, widget in left half (x=100..135) -> left edge aligns (100)
         let bottom_left = WidgetAnchorHint {
@@ -574,6 +598,7 @@ window { min-height: 57px; }
         };
         let geo_bl =
             resolve_aligned_anchor_geometry(&TaskbarHints::default(), Some(&bottom_left), 356, 220);
+        assert!(geo_bl.anchor_left && !geo_bl.anchor_right);
         assert_eq!(geo_bl.margin_left, 100);
     }
 }

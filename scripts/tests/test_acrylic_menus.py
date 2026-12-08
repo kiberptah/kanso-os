@@ -38,12 +38,15 @@ class AcrylicContextMenuTests(unittest.TestCase):
             "copy_prepared_blur_to",
             "render_with_prepared_blur",
             "is_edge_panel_blur_node",
+            "is_docked_panel_layer_namespace",
             "are_boxes_flush_adjacent",
             "find_docked_panel_for_popup",
             "collect_docked_popups_for_panel_local",
             "shared_blur_fb",
             "on_render_pass_end",
             "sfwbar-preview",
+            "sfwbar-volume-osd",
+            "kanso-volume",
             "GL_CALL(glEnable(GL_BLEND));",
             "GL_CALL(glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA));",
         ):
@@ -318,6 +321,46 @@ class AcrylicContextMenuTests(unittest.TestCase):
                 f"}}",
                 sfwbar,
             )
+
+    def test_volume_popup_protrudes_seamlessly_like_docked_tray_menus(self) -> None:
+        pkgbuild = (REPO_ROOT / "packages/sfwbar/PKGBUILD").read_text(encoding="utf-8")
+        self.assertIn("'docked-volume-popup.patch'", pkgbuild)
+        self.assertIn('patch -Np1 -i "${srcdir}/docked-volume-popup.patch"', pkgbuild)
+
+        patch = (REPO_ROOT / "packages/sfwbar/docked-volume-popup.patch").read_text(
+            encoding="utf-8"
+        )
+        for symbol in (
+            "bar_set_volume_popup_geometry",
+            "bar_clear_volume_popup_geometry",
+            "bar_apply_volume_outline_gap_for_bar",
+            "BAR_VOLUME_GAP_OWNER",
+            "wf_ws_sync_volume_popup_geometry",
+            "GTK_LAYER_SHELL_LAYER_TOP",
+        ):
+            self.assertIn(symbol, patch)
+
+        style_rs = (
+            REPO_ROOT / "apps/kanso-volume/crates/kanso-volume-ui/src/style.rs"
+        ).read_text(encoding="utf-8")
+        self.assertIn('("@kanso_bg_bar", "@kanso_border")', style_rs)
+        self.assertIn("background-color: transparent;\n    padding: 10px 12px 12px 12px;", style_rs)
+
+        taskbar_rs = (
+            REPO_ROOT / "apps/kanso-volume/crates/kanso-volume-core/src/taskbar.rs"
+        ).read_text(encoding="utf-8")
+        self.assertIn("pub fn is_docked(&self) -> bool", taskbar_rs)
+        self.assertIn("[10, 10, 0, 0]", taskbar_rs)
+        self.assertIn("geo.anchor_bottom = true;", taskbar_rs)
+        self.assertIn("geo.anchor_right = true;", taskbar_rs)
+
+        wf = (REPO_ROOT / "configs/skel/.config/wayfire.ini").read_text(encoding="utf-8")
+        fade_line = next(
+            (line for line in wf.splitlines() if line.strip().startswith("fade_enabled_for")),
+            "",
+        )
+        self.assertIn('!(app_id is "kanso-volume")', fade_line)
+        self.assertIn('!(app_id is "sfwbar-volume-osd")', fade_line)
 
 
 if __name__ == "__main__":

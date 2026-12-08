@@ -1,0 +1,362 @@
+--- a/src/gui/bar.c
++++ b/src/gui/bar.c
+@@ -68,6 +68,11 @@
+ static gboolean bar_notifications_active;
+ static gboolean bar_audio_open;
+ static gboolean bar_volume_overlay_active;
++static gboolean bar_volume_popup_geom_valid;
++static gchar *bar_volume_popup_output;
++static GdkRectangle bar_volume_popup_rect;
++static gint bar_volume_gap_owner_token;
++#define BAR_VOLUME_GAP_OWNER ((GtkWidget *)&bar_volume_gap_owner_token)
+ static GFileMonitor *bar_notif_state_monitor;
+ static gint bar_notif_unread_count;
+ static gboolean bar_notif_dnd;
+@@ -1199,9 +1204,13 @@
+ 
+   g_return_if_fail(IS_BAR(self));
+   priv = bar_get_instance_private(BAR(self));
+-  target = (bar_launcher_overlay_active || bar_volume_overlay_active ||
+-      bar_notifications_active) ?
+-      GTK_LAYER_SHELL_LAYER_OVERLAY : priv->layer;
++  if(bar_launcher_overlay_active || bar_notifications_active)
++    target = GTK_LAYER_SHELL_LAYER_OVERLAY;
++  else if(bar_volume_overlay_active &&
++      priv->layer < GTK_LAYER_SHELL_LAYER_TOP)
++    target = GTK_LAYER_SHELL_LAYER_TOP;
++  else
++    target = priv->layer;
+ 
+ #if GTK_LAYER_VER_MINOR > 5 || GTK_LAYER_VER_MAJOR > 0
+   if(target != gtk_layer_get_layer(GTK_WINDOW(self)))
+@@ -1314,6 +1323,202 @@
+   }
+ }
+ 
++static void bar_apply_volume_outline_gap_for_bar ( GtkWidget *self )
++{
++  GdkDisplay *disp;
++  GdkMonitor *mon = NULL;
++  GdkWindow *bar_gdk;
++  GdkRectangle mon_geo = { 0, 0, 1920, 1080 };
++  const gchar *bar_out;
++  gint bar_w, bar_h, bar_x = 0, bar_y = 0, edge;
++  gint bar_m_top = 0, bar_m_bot = 0, bar_m_left = 0, bar_m_right = 0;
++  gboolean a_left = FALSE, a_right = FALSE, a_top = FALSE, a_bot = FALSE;
++  gint vx, vy, vw, vh;
++  gint start = 0, end = 0, axis_len = 0;
++  gboolean flush = FALSE;
++
++  if(!self || !IS_BAR(self))
++    return;
++
++  if(!bar_volume_popup_geom_valid ||
++      bar_volume_popup_rect.width <= 0 ||
++      bar_volume_popup_rect.height <= 0)
++  {
++    bar_clear_outline_gap(self, BAR_VOLUME_GAP_OWNER);
++    return;
++  }
++
++  bar_out = bar_get_output(self);
++  if(bar_volume_popup_output && *bar_volume_popup_output &&
++      bar_out && *bar_out &&
++      g_strcmp0(bar_out, bar_volume_popup_output) != 0)
++  {
++    bar_clear_outline_gap(self, BAR_VOLUME_GAP_OWNER);
++    return;
++  }
++
++  disp = gdk_display_get_default();
++  if(gtk_layer_is_layer_window(GTK_WINDOW(self)))
++  {
++    mon = gtk_layer_get_monitor(GTK_WINDOW(self));
++    a_left = gtk_layer_get_anchor(GTK_WINDOW(self),
++        GTK_LAYER_SHELL_EDGE_LEFT);
++    a_right = gtk_layer_get_anchor(GTK_WINDOW(self),
++        GTK_LAYER_SHELL_EDGE_RIGHT);
++    a_top = gtk_layer_get_anchor(GTK_WINDOW(self),
++        GTK_LAYER_SHELL_EDGE_TOP);
++    a_bot = gtk_layer_get_anchor(GTK_WINDOW(self),
++        GTK_LAYER_SHELL_EDGE_BOTTOM);
++    bar_m_top = gtk_layer_get_margin(GTK_WINDOW(self),
++        GTK_LAYER_SHELL_EDGE_TOP);
++    bar_m_bot = gtk_layer_get_margin(GTK_WINDOW(self),
++        GTK_LAYER_SHELL_EDGE_BOTTOM);
++    bar_m_left = gtk_layer_get_margin(GTK_WINDOW(self),
++        GTK_LAYER_SHELL_EDGE_LEFT);
++    bar_m_right = gtk_layer_get_margin(GTK_WINDOW(self),
++        GTK_LAYER_SHELL_EDGE_RIGHT);
++  }
++
++  bar_gdk = gtk_widget_get_window(self);
++  if(!mon && disp && bar_gdk)
++    mon = gdk_display_get_monitor_at_window(disp, bar_gdk);
++  if(!mon && disp)
++    mon = gdk_display_get_primary_monitor(disp);
++  if(!mon && disp)
++    mon = gdk_display_get_monitor(disp, 0);
++  if(mon)
++    gdk_monitor_get_geometry(mon, &mon_geo);
++
++  bar_w = bar_gdk ? MAX(1, gdk_window_get_width(bar_gdk)) :
++      MAX(1, gtk_widget_get_allocated_width(self));
++  bar_h = bar_gdk ? MAX(1, gdk_window_get_height(bar_gdk)) :
++      MAX(1, gtk_widget_get_allocated_height(self));
++
++  if(a_left && a_right)
++    bar_x = bar_m_left;
++  else if(a_left)
++    bar_x = bar_m_left;
++  else if(a_right)
++    bar_x = mon_geo.width - bar_m_right - bar_w;
++  else
++    bar_x = (mon_geo.width - bar_w) / 2;
++
++  if(a_top && a_bot)
++    bar_y = bar_m_top;
++  else if(a_top)
++    bar_y = bar_m_top;
++  else if(a_bot)
++    bar_y = mon_geo.height - bar_m_bot - bar_h;
++  else
++    bar_y = (mon_geo.height - bar_h) / 2;
++
++  vx = bar_volume_popup_rect.x;
++  vy = bar_volume_popup_rect.y;
++  vw = bar_volume_popup_rect.width;
++  vh = bar_volume_popup_rect.height;
++
++  edge = bar_get_edge(self);
++  switch(edge)
++  {
++    case GTK_POS_TOP:
++      flush = ABS(vy - (bar_y + bar_h)) <= 2;
++      start = vx - bar_x;
++      end = start + vw;
++      axis_len = bar_w;
++      break;
++    case GTK_POS_LEFT:
++      flush = ABS(vx - (bar_x + bar_w)) <= 2;
++      start = vy - bar_y;
++      end = start + vh;
++      axis_len = bar_h;
++      break;
++    case GTK_POS_RIGHT:
++      flush = ABS((vx + vw) - bar_x) <= 2;
++      start = vy - bar_y;
++      end = start + vh;
++      axis_len = bar_h;
++      break;
++    default: /* GTK_POS_BOTTOM */
++      flush = ABS((vy + vh) - bar_y) <= 2;
++      start = vx - bar_x;
++      end = start + vw;
++      axis_len = bar_w;
++      break;
++  }
++
++  if(flush && end > 2 && start < axis_len - 2 && end - start > 2)
++    bar_set_outline_gap(self, BAR_VOLUME_GAP_OWNER, start, end);
++  else
++    bar_clear_outline_gap(self, BAR_VOLUME_GAP_OWNER);
++}
++
++static void bar_sync_volume_outline_gaps ( void )
++{
++  GHashTableIter iter;
++  gpointer key, val;
++
++  if(!bar_list)
++    return;
++
++  g_hash_table_iter_init(&iter, bar_list);
++  while(g_hash_table_iter_next(&iter, &key, &val))
++  {
++    if(IS_BAR(val))
++    {
++      BarPrivate *priv = bar_get_instance_private(BAR(val));
++      GList *child;
++
++      bar_apply_volume_outline_gap_for_bar(GTK_WIDGET(val));
++      for(child = priv->mirror_children; child; child = g_list_next(child))
++      {
++        if(IS_BAR(child->data))
++          bar_apply_volume_outline_gap_for_bar(GTK_WIDGET(child->data));
++      }
++    }
++  }
++}
++
++void bar_set_volume_popup_geometry ( const gchar *output_name,
++    gint x, gint y, gint w, gint h )
++{
++  if(w <= 0 || h <= 0)
++  {
++    bar_clear_volume_popup_geometry();
++    return;
++  }
++
++  if(bar_volume_popup_geom_valid &&
++      g_strcmp0(bar_volume_popup_output, output_name) == 0 &&
++      bar_volume_popup_rect.x == x &&
++      bar_volume_popup_rect.y == y &&
++      bar_volume_popup_rect.width == w &&
++      bar_volume_popup_rect.height == h)
++    return;
++
++  g_free(bar_volume_popup_output);
++  bar_volume_popup_output = g_strdup(output_name);
++  bar_volume_popup_rect.x = x;
++  bar_volume_popup_rect.y = y;
++  bar_volume_popup_rect.width = w;
++  bar_volume_popup_rect.height = h;
++  bar_volume_popup_geom_valid = TRUE;
++  bar_sync_volume_outline_gaps();
++}
++
++void bar_clear_volume_popup_geometry ( void )
++{
++  if(!bar_volume_popup_geom_valid && !bar_volume_popup_output)
++    return;
++
++  bar_volume_popup_geom_valid = FALSE;
++  g_clear_pointer(&bar_volume_popup_output, g_free);
++  bar_volume_popup_rect.x = 0;
++  bar_volume_popup_rect.y = 0;
++  bar_volume_popup_rect.width = 0;
++  bar_volume_popup_rect.height = 0;
++  bar_sync_volume_outline_gaps();
++}
++
+ void bar_set_volume_overlay ( gboolean active )
+ {
+   GHashTableIter iter;
+@@ -1325,6 +1530,8 @@
+   bar_volume_overlay_active = active;
+   if(active)
+     bar_volume_osd_hide();
++  else
++    bar_clear_volume_popup_geometry();
+ 
+   if(!bar_list)
+     return;
+@@ -3020,6 +3227,8 @@
+   bar_bump_geometry_gen(self);
+   bar_notif_ensure_monitor();
+   bar_sync_widget_active_states(self);
++  if(bar_volume_popup_geom_valid)
++    bar_apply_volume_outline_gap_for_bar(self);
+ }
+ 
+ static gboolean bar_is_start_btn ( GtkWidget *w )
+--- a/src/gui/bar.h
++++ b/src/gui/bar.h
+@@ -111,6 +111,9 @@
+ void bar_set_notifications_active ( gboolean active );
+ void bar_set_audio_open ( gboolean active );
+ void bar_set_volume_overlay ( gboolean active );
++void bar_set_volume_popup_geometry ( const gchar *output_name,
++    gint x, gint y, gint w, gint h );
++void bar_clear_volume_popup_geometry ( void );
+ gboolean bar_is_volume_overlay_active ( void );
+ gboolean bar_is_audio_widget ( GtkWidget *w );
+ void bar_set_size ( GtkWidget *, const gchar * );
+--- a/src/ipc/wayfire-workspaces.c
++++ b/src/ipc/wayfire-workspaces.c
+@@ -1255,6 +1255,7 @@
+ static GHashTable *wf_notifications_views = NULL;
+ static GHashTable *wf_audio_views = NULL;
+ static GHashTable *wf_volume_views = NULL;
++static gint wf_volume_popup_id = -1;
+ 
+ static gboolean wf_ws_is_launcher_app_id ( const gchar *app_id )
+ {
+@@ -1302,6 +1303,35 @@
+   bar_set_audio_open(active);
+ }
+ 
++static gboolean wf_ws_is_volume_popup_app_id ( const gchar *app_id )
++{
++  return app_id && !g_strcmp0(app_id, "kanso-volume");
++}
++
++static void wf_ws_sync_volume_popup_geometry ( struct json_object *view_obj )
++{
++  struct json_object *geo = NULL;
++  const gchar *output_name;
++  gint x, y, w, h;
++
++  if(!view_obj || !json_object_is_type(view_obj, json_type_object))
++    return;
++
++  if(!(json_object_object_get_ex(view_obj, "geometry", &geo) ||
++        json_object_object_get_ex(view_obj, "base-geometry", &geo)) ||
++      !json_object_is_type(geo, json_type_object))
++    return;
++
++  x = (gint)floor(json_double_by_name(geo, "x", 0.0) + 0.5);
++  y = (gint)floor(json_double_by_name(geo, "y", 0.0) + 0.5);
++  w = (gint)floor(json_double_by_name(geo, "width", 0.0) + 0.5);
++  h = (gint)floor(json_double_by_name(geo, "height", 0.0) + 0.5);
++  output_name = json_string_by_name(view_obj, "output-name");
++
++  if(w > 0 && h > 0)
++    bar_set_volume_popup_geometry(output_name, x, y, w, h);
++}
++
+ static void wf_ws_sync_volume_overlay ( void )
+ {
+   gboolean active = wf_volume_views &&
+@@ -1336,6 +1366,11 @@
+     if(wf_volume_views &&
+         g_hash_table_remove(wf_volume_views, GINT_TO_POINTER(id)))
+       wf_ws_sync_volume_overlay();
++    if(id == wf_volume_popup_id)
++    {
++      wf_volume_popup_id = -1;
++      bar_clear_volume_popup_geometry();
++    }
+     return;
+   }
+ 
+@@ -1367,6 +1402,11 @@
+       wf_volume_views = g_hash_table_new(g_direct_hash, g_direct_equal);
+     if(g_hash_table_add(wf_volume_views, GINT_TO_POINTER(id)))
+       wf_ws_sync_volume_overlay();
++    if(wf_ws_is_volume_popup_app_id(app_id))
++    {
++      wf_volume_popup_id = id;
++      wf_ws_sync_volume_popup_geometry(view_obj);
++    }
+   }
+ }
+ 
+@@ -1470,6 +1510,15 @@
+       !g_strcmp0(event, "view-wset-changed") ||
+       !g_strcmp0(event, "view-set-output"))
+   {
++    gint vid = (gint)json_int_by_name(view_obj, "id", -1);
++    const gchar *app_id = json_string_by_name(view_obj, "app-id");
++    if((vid >= 0 && vid == wf_volume_popup_id) ||
++        wf_ws_is_volume_popup_app_id(app_id))
++    {
++      if(vid >= 0 && wf_ws_is_volume_popup_app_id(app_id))
++        wf_volume_popup_id = vid;
++      wf_ws_sync_volume_popup_geometry(view_obj);
++    }
+     wf_ws_view_t *v = wf_view_upsert(view_obj, TRUE, FALSE);
+     if(v)
+     {
+@@ -1533,6 +1582,11 @@
+     g_hash_table_remove_all(wf_volume_views);
+     wf_ws_sync_volume_overlay();
+   }
++  if(wf_volume_popup_id >= 0)
++  {
++    wf_volume_popup_id = -1;
++    bar_clear_volume_popup_geometry();
++  }
+   if(event_watch_id)
+   {
+     g_source_remove(event_watch_id);

@@ -378,19 +378,23 @@ impl DaemonState {
 
     fn current_popup_size(&self) -> (i32, i32) {
         let (_, nat) = self.window.preferred_size();
-        let alloc_w = self.window.allocated_width();
-        let alloc_h = self.window.allocated_height();
-        let w = if alloc_w > 1 {
-            alloc_w
+        if self.visible {
+            let alloc_w = self.window.allocated_width();
+            let alloc_h = self.window.allocated_height();
+            let w = if alloc_w > 1 {
+                alloc_w
+            } else {
+                nat.width.max(POPUP_WIDTH_PX)
+            };
+            let h = if alloc_h > 1 {
+                alloc_h
+            } else {
+                nat.height.max(160)
+            };
+            (w.max(POPUP_WIDTH_PX), h.max(1))
         } else {
-            nat.width.max(POPUP_WIDTH_PX)
-        };
-        let h = if alloc_h > 1 {
-            alloc_h
-        } else {
-            nat.height.max(160)
-        };
-        (w.max(POPUP_WIDTH_PX), h.max(1))
+            (nat.width.max(POPUP_WIDTH_PX), nat.height.max(160))
+        }
     }
 
     fn apply_aligned_anchor(&mut self, force_css: bool) {
@@ -486,20 +490,27 @@ impl DaemonState {
         }
 
         self.last_backdrop_input_shape = None;
-        self.backdrop.show_all();
-        self.window.show_all();
         if self.snapshot.apps.is_empty() {
+            self.empty_box.show_all();
             self.apps_box.hide();
         } else {
             self.empty_box.hide();
+            self.apps_box.show();
         }
         if self.visible_outputs.len() <= 1 {
             self.output_chevron.hide();
+        } else {
+            self.output_chevron.show();
         }
         if !self.snapshot.connected || !self.snapshot.default_mic.available {
             self.mic_mute_btn.hide();
+        } else {
+            self.mic_mute_btn.show();
         }
         self.apply_aligned_anchor(false);
+        self.window.resize(POPUP_WIDTH_PX, 1);
+        self.backdrop.show();
+        self.window.show();
         self.window.present();
         self.visible = true;
         self.update_backdrop_input_region(true);
@@ -1202,6 +1213,14 @@ pub fn run_daemon(paths: KansoVolumePaths, show_on_start: bool) -> Result<(), St
     frame.pack_end(&master_section, false, false, 0);
 
     window.add(&frame);
+    frame.show_all();
+    apps_box.set_no_show_all(true);
+    empty_box.set_no_show_all(true);
+    output_chevron.set_no_show_all(true);
+    mic_mute_btn.set_no_show_all(true);
+    apps_box.hide();
+    output_chevron.hide();
+    mic_mute_btn.hide();
 
     let master_dragging = Rc::new(Cell::new(false));
     let master_last_write = Rc::new(Cell::new(None));
