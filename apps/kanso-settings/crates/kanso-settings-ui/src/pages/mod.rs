@@ -2308,6 +2308,33 @@ pub fn make_setting_row(title: &str, description: &str) -> (GtkBox, GtkBox) {
     right.set_valign(Align::Center);
     right.set_halign(Align::End);
     right.set_hexpand(false);
+    // Keep Switches at their natural height even when paired with taller sibling controls
+    // (such as a Preview button) inside the same horizontal control container.
+    // `GtkBox::pack_start` / `pack_end` do not emit `GtkContainer::add`, so also normalize
+    // children on `show`, `realize`, and `map`.
+    let center_switch_child = |child: &Widget| {
+        if child.is::<Switch>() && child.valign() == Align::Fill {
+            child.set_valign(Align::Center);
+        }
+    };
+    right.connect_add(move |_, child| {
+        center_switch_child(child);
+    });
+    right.connect_show(move |b| {
+        for child in b.children() {
+            center_switch_child(&child);
+        }
+    });
+    right.connect_realize(move |b| {
+        for child in b.children() {
+            center_switch_child(&child);
+        }
+    });
+    right.connect_map(move |b| {
+        for child in b.children() {
+            center_switch_child(&child);
+        }
+    });
 
     bind_setting_label_highlight(&title_lbl, &right);
 
@@ -2465,6 +2492,10 @@ pub(crate) mod tests {
         ctrl.pack_start(&toggle, false, false, 0);
 
         row.show_all();
+
+        // Switches paired with taller controls (e.g. buttons/entries) must stay vertically
+        // centered at their natural height instead of stretching to fill the control box.
+        assert_eq!(sw.valign(), Align::Center);
         assert!(!title_lbl
             .style_context()
             .has_class(SETTING_TITLE_ACTIVE_CLASS));

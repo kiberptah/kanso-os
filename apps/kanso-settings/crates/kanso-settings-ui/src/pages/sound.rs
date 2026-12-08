@@ -5058,12 +5058,14 @@ pub fn build_sound_page(paths: KansoPaths) -> BuiltPage {
     alert_preview_box.pack_start(&alert_preview_lbl, false, false, 0);
     alert_preview_btn.add(&alert_preview_box);
     alert_preview_btn.set_focus_on_click(false);
+    alert_preview_btn.set_valign(Align::Center);
     alert_preview_btn
         .style_context()
         .add_class("kanso-btn-secondary");
 
     let event_sounds_switch = Switch::new();
     event_sounds_switch.set_active(initial_prefs.event_sounds_enabled);
+    event_sounds_switch.set_valign(Align::Center);
     event_ctrl.pack_start(&alert_preview_btn, false, false, 0);
     event_ctrl.pack_start(&event_sounds_switch, false, false, 0);
     advanced_card.pack_start(&event_row, false, false, 0);

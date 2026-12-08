@@ -1,0 +1,1 @@
+- **fix(settings):** Prevent the `System Alert Sounds` toggle switch (and any `Switch` paired with taller sibling controls in `make_setting_row`) from stretching vertically to match the `Preview` button height by vertically centering switches at their natural height.
