@@ -18,6 +18,8 @@ WAYFIRE_INI = REPO_ROOT / "configs" / "skel" / ".config" / "wayfire.ini"
 DESKTOP_PKGBUILD = REPO_ROOT / "packages" / "kanso-desktop-config" / "PKGBUILD"
 SLURP_PKGBUILD = REPO_ROOT / "packages" / "slurp" / "PKGBUILD"
 SLURP_PATCH = REPO_ROOT / "packages" / "slurp" / "right-click-cancel.patch"
+SATTY_PKGBUILD = REPO_ROOT / "packages" / "satty" / "PKGBUILD"
+SATTY_PATCH = REPO_ROOT / "packages" / "satty" / "kanso-scroll-zoom-and-maximize.patch"
 
 
 def _make_exec(path: Path, content: str) -> Path:
@@ -195,6 +197,18 @@ printf 'satty:token=%s:%s\\n' "${{XDG_ACTIVATION_TOKEN:-}}" "$*" >> {str(log)!r}
         self.assertIn("button == BTN_RIGHT", patch_text)
         self.assertIn("button != BTN_LEFT", patch_text)
         self.assertIn("state->running = false;", patch_text)
+
+    def test_satty_pkgbuild_and_scroll_zoom_maximize_patch(self) -> None:
+        patch_bytes = SATTY_PATCH.read_bytes()
+        digest = hashlib.sha256(patch_bytes).hexdigest()
+        pkgbuild = SATTY_PKGBUILD.read_text(encoding="utf-8")
+        self.assertIn("kanso-scroll-zoom-and-maximize.patch", pkgbuild)
+        self.assertIn(digest, pkgbuild)
+        self.assertNotIn("'libadwaita'", pkgbuild)
+        patch_text = patch_bytes.decode("utf-8")
+        self.assertIn("!me.modifier.contains(ModifierType::CONTROL_MASK)", patch_text)
+        self.assertIn("root.maximize();", patch_text)
+        self.assertIn("use relm4::gtk::gdk::ModifierType;", patch_text)
 
 
 if __name__ == "__main__":

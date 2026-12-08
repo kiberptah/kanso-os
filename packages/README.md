@@ -24,6 +24,7 @@
 * `wayfire/` — Arch official `wayfire` (`0.11.0`) PKGBUILD + Kanso Acrylic Kawase shader, ext-toplevel capture, snap/resize, mouse accel, DnD, clipboard persistence, live primary-selection toggle, and layer-shell `xdg-activation` patches.
 * `wayfire-plugins-extra/` — Official `wayfire-plugins-extra` (`0.11.2`) built against patched `wayfire 0.11.0`.
 * `pixdecor/` — Pinned upstream `soreau/pixdecor` (`0.11.0.d74909d`) + Kanso symbolic icon, rounded corner, bevel, and asymmetric shadow patches.
+* `satty/` — Arch official `satty` (`0.22.0`) PKGBUILD + Kanso `kanso-scroll-zoom-and-maximize.patch` (drops unused `libadwaita` feature, zooms on plain scrollwheel by default, and auto-maximizes large/fullscreen screenshots).
 * `sfwbar/` — Pinned upstream `LBCrion/sfwbar` (`1.0_beta17`) + Kanso live DnD reorder, hover window previews, taskbar pinning, context menus, and Wayfire workspace patches.
 * `slurp/` — Arch official `slurp` (`1.5.0`) PKGBUILD + Kanso `right-click-cancel.patch` (right-click immediately cancels region selection and only left-click starts/completes selection).
 * `xdg-desktop-portal/` — Arch official `xdg-desktop-portal` (`1.22.1`) PKGBUILD + Kanso `open-uri-activation-token.patch` (forwards `OpenURI` Wayland `activation_token` even when target `.desktop` entries omit `StartupNotify=true`; see `docs/wayland-window-activation.md`).

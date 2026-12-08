@@ -1,0 +1,1 @@
+- **feat(satty):** Package patched `satty 0.22.0-1.1` with plain scrollwheel zoom by default (`Ctrl+scroll` pans), automatic maximize for fullscreen and large region captures (`>=65%` width/height or `>=45%` monitor area), and unused `libadwaita` feature removed.

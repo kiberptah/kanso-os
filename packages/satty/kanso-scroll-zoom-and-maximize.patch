@@ -1,0 +1,56 @@
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -22,7 +22,7 @@
+ 
+ [dependencies]
+ satty_cli.workspace = true
+-relm4 = { version = "0.10.1", features = ["macros", "libadwaita", "gnome_42"] }
++relm4 = { version = "0.10.1", features = ["macros", "gnome_42"] }
+ tokio = { version = "1.53.1", features = ["time"] }
+ tempfile = "3.27"
+ 
+--- a/src/tools/crop.rs
++++ b/src/tools/crop.rs
+@@ -10,7 +10,7 @@
+ };
+ use anyhow::Result;
+ use femtovg::{Color, Paint, Path};
+-use relm4::adw::gdk::ModifierType;
++use relm4::gtk::gdk::ModifierType;
+ use relm4::{Sender, gtk::gdk::Key};
+ 
+ #[derive(Debug, Clone)]
+--- a/src/sketch_board.rs
++++ b/src/sketch_board.rs
+@@ -234,7 +234,7 @@
+                 }
+ 
+                 MouseEventType::Scroll => {
+-                    if me.modifier.contains(ModifierType::CONTROL_MASK) {
++                    if !me.modifier.contains(ModifierType::CONTROL_MASK) {
+                         let mut factor = APP_CONFIG.read().zoom_factor();
+                         if me.is_touchpad {
+                             factor = 1.0 + (factor - 1.0) / 2.0; // decrease a bit
+--- a/src/main.rs
++++ b/src/main.rs
+@@ -168,6 +168,20 @@
+             }
+             _ => {}
+         }
++
++        if fullscreen.is_none()
++            && !matches!(resize, Some(Resize::Size { .. }))
++            && let Some(monitor_size) = monitor_size_opt
++        {
++            let mon_w = monitor_size.width() as f64;
++            let mon_h = monitor_size.height() as f64;
++            let big_enough = image_width >= mon_w * 0.65
++                || image_height >= mon_h * 0.65
++                || (image_width * image_height) >= (mon_w * mon_h) * 0.45;
++            if big_enough {
++                root.maximize();
++            }
++        }
+ 
+         if floating_hack {
+             // this is a horrible hack to let sway recognize the window as "not resizable" and

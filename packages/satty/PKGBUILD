@@ -1,0 +1,66 @@
+# Maintainer: Kanso OS <https://github.com/kiberptah/kanso-os>
+# Based on Arch Linux official satty PKGBUILD (0.22.0-1) with Kanso OS patches:
+#   - kanso-scroll-zoom-and-maximize.patch:
+#       * drop the unused libadwaita relm4 feature (pure GTK4, zero GNOME/Adwaita bleed),
+#       * zoom on plain scrollwheel by default (Ctrl+scrollwheel pans),
+#       * auto-maximize when the captured image is fullscreen or large relative
+#         to the target monitor (>=65% width/height or >=45% area).
+
+pkgname=satty
+pkgver=0.22.0
+pkgrel=1.1
+pkgdesc='Modern screenshot annotation tool (with Kanso OS scroll-to-zoom, auto-maximize, and zero-libadwaita patches)'
+arch=('x86_64')
+url='https://github.com/gabm/Satty'
+license=('MPL-2.0')
+depends=(
+  'fontconfig'
+  'gdk-pixbuf2'
+  'glib2'
+  'glibc'
+  'gtk4'
+  'hicolor-icon-theme'
+  'libepoxy'
+  'libgcc'
+  'pango'
+)
+makedepends=(
+  'cargo'
+  'pkgconf'
+)
+source=(
+  "${pkgname}-${pkgver}.tar.gz::https://github.com/gabm/Satty/archive/refs/tags/v${pkgver}.tar.gz"
+  'kanso-scroll-zoom-and-maximize.patch'
+)
+sha256sums=(
+  'eee18b5f9eabf164da69c7e6e916c98afb78dd296d83e28bb96d9f9636a5fe36'
+  'a7de056bc8f31619439966811c12c90c61f4c16fe3edba630571fba147b52ed0'
+)
+
+prepare() {
+  cd "Satty-${pkgver}"
+  patch -Np1 -i "${srcdir}/kanso-scroll-zoom-and-maximize.patch"
+  export RUSTUP_TOOLCHAIN=stable
+  cargo fetch --target "$(rustc -vV | sed -n 's/host: //p')"
+}
+
+build() {
+  cd "Satty-${pkgver}"
+  export RUSTUP_TOOLCHAIN=stable
+  export CARGO_TARGET_DIR=target
+  cargo build --offline --release --features ci-release
+}
+
+package() {
+  cd "Satty-${pkgver}"
+  install -Dm755 "target/release/satty" "${pkgdir}/usr/bin/satty"
+  install -Dm644 "satty.desktop" "${pkgdir}/usr/share/applications/satty.desktop"
+  install -Dm644 "assets/satty.svg" "${pkgdir}/usr/share/icons/hicolor/scalable/apps/satty.svg"
+  install -Dm644 "LICENSE" "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
+  install -Dm644 "README.md" "${pkgdir}/usr/share/doc/${pkgname}/README.md"
+  install -Dm644 "completions/satty.bash" "${pkgdir}/usr/share/bash-completion/completions/satty"
+  install -Dm644 "completions/_satty" "${pkgdir}/usr/share/zsh/site-functions/_satty"
+  install -Dm644 "completions/satty.fish" "${pkgdir}/usr/share/fish/vendor_completions.d/satty.fish"
+  install -Dm644 "completions/satty.elv" "${pkgdir}/usr/share/elvish/lib/satty.elv"
+  install -Dm644 "completions/satty.nu" "${pkgdir}/usr/share/nushell/completions/satty.nu"
+}
