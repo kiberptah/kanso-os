@@ -1,0 +1,1 @@
+Fix blank inline drawers (`Split Stereo Pairs`, `Add Virtual Device`, `Audio Diagnostics`, and `Port Latency Offset`) in `kanso-settings --page sound` where GTK3 `show_all()` was silently skipped on containers with `no_show_all = true` (replaced with `foreach(|child| child.show_all())`).

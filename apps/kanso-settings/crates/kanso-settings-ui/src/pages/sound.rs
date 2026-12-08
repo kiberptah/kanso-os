@@ -1456,7 +1456,7 @@ fn spawn_run_diagnostics(state: &Rc<RefCell<SoundPageState>>) {
         loading.style_context().add_class("kanso-caption");
         loading.style_context().add_class("kanso-muted");
         st.diag_box.pack_start(&loading, false, false, 0);
-        st.diag_box.show_all();
+        st.diag_box.foreach(|child| child.show_all());
         st.diag_box.set_visible(true);
         (st.slot_id, st.paths.clone(), st.snapshot.clone())
     };
@@ -3647,7 +3647,7 @@ fn sync_hardware_section(state: &Rc<RefCell<SoundPageState>>, st: &mut SoundPage
                 }
             });
         }
-        st.latency_box.show_all();
+        st.latency_box.foreach(|child| child.show_all());
     }
 }
 

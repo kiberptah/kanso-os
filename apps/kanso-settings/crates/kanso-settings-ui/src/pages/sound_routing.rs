@@ -476,7 +476,7 @@ pub fn render_split_builder(
     footer_row.pack_end(&cancel_btn, false, false, 0);
     container.pack_start(&footer_row, false, false, 0);
 
-    container.show_all();
+    container.foreach(|child| child.show_all());
 }
 
 fn make_compact_play_btn(label: &str, tooltip: &str) -> Button {
@@ -1094,7 +1094,7 @@ pub fn render_virtual_add_panel(
         }
     }
 
-    container.show_all();
+    container.foreach(|child| child.show_all());
 }
 
 fn pack_form_header(
@@ -1249,7 +1249,7 @@ pub fn render_diagnostics_results(container: &GtkBox, diag: &AudioDiagnostics) {
         container.pack_start(&warn_box, false, false, 0);
     }
 
-    container.show_all();
+    container.foreach(|child| child.show_all());
 }
 
 /// Builds a compact virtual device row inside `#routing`.
