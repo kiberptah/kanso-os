@@ -317,9 +317,9 @@
 +      return G_SOURCE_REMOVE;
 +    }
 +
-+  /* Swift cubic ease-out: fast launch, smooth landing */
++  /* Snappy quartic ease-out: crisp launch, tight landing */
 +  inv = 1.0 - t;
-+  eased = 1.0 - inv * inv * inv;
++  eased = 1.0 - inv * inv * inv * inv;
 +  val = bar->anim_from + (bar->anim_to - bar->anim_from) * eased;
 +  gtk_adjustment_set_value (hadj, val);
 +  return G_SOURCE_CONTINUE;
@@ -377,7 +377,7 @@
 +                              gdouble          target,
 +                              gboolean         animate)
 +{
-+  kanso_pane_tab_bar_scroll_to_duration (bar, target, animate, 150000);
++  kanso_pane_tab_bar_scroll_to_duration (bar, target, animate, 95000);
 +}
 +
 +
@@ -656,10 +656,10 @@
 +{
 +  GtkAdjustment *hadj;
 +  gdouble        delta = 0.0;
-+  gdouble        step = 130.0;
++  gdouble        step = 97.5;
 +  gdouble        base_val;
 +  gdouble        upper, page_size;
-+  gint64         duration_us = 140000;
++  gint64         duration_us = 90000;
 +
 +  if (bar->destroyed || bar->scroll == NULL)
 +    return FALSE;
@@ -690,13 +690,13 @@
 +          GdkDevice *dev = gdk_event_get_source_device ((GdkEvent *) event);
 +          if (dev != NULL && gdk_device_get_source (dev) == GDK_SOURCE_TOUCHPAD)
 +            {
-+              delta = raw * 72.0;
-+              duration_us = 80000;
++              delta = raw * 54.0;
++              duration_us = 55000;
 +            }
 +          else
 +            {
-+              delta = raw * 110.0;
-+              duration_us = 140000;
++              delta = raw * 82.5;
++              duration_us = 90000;
 +            }
 +        }
 +      /* Consume zero-delta smooth axis-stop events so GtkScrolledWindow does not touch hadj */

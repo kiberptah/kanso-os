@@ -1,0 +1,1 @@
+- **perf(thunar):** Make Thunar's pane tab-bar scroll animation snappier (quartic ease-out, 90–95 ms wheel/arrow and 55 ms touchpad durations) and reduce scroll step size to 3/4 of previous values (`thunar` `4.20.10-1.26`).
