@@ -223,6 +223,14 @@ enum Commands {
         /// Override mouse scroll wheel speed multiplier (0.1 to 5.0)
         #[arg(long)]
         mouse_scroll: Option<f64>,
+
+        /// Enable or disable classic Linux primary selection / middle-click paste (true or false)
+        #[arg(long)]
+        primary_selection: Option<bool>,
+
+        /// Enable or disable Windows-style middle-click autoscroll in browsers and Electron apps (true or false)
+        #[arg(long)]
+        middle_click_autoscroll: Option<bool>,
     },
 
     /// Headless sfwbar taskbar configuration verification / mutations
@@ -634,7 +642,17 @@ fn main() -> ExitCode {
                 mouse_speed,
                 mouse_accel,
                 mouse_scroll,
-            } => run_input_cli(&paths, dry_run, mouse_speed, mouse_accel, mouse_scroll),
+                primary_selection,
+                middle_click_autoscroll,
+            } => run_input_cli(
+                &paths,
+                dry_run,
+                mouse_speed,
+                mouse_accel,
+                mouse_scroll,
+                primary_selection,
+                middle_click_autoscroll,
+            ),
             Commands::Taskbar {
                 dry_run,
                 no_restart,
@@ -1213,6 +1231,8 @@ fn run_input_cli(
     mouse_speed: Option<f64>,
     mouse_accel: Option<String>,
     mouse_scroll: Option<f64>,
+    primary_selection: Option<bool>,
+    middle_click_autoscroll: Option<bool>,
 ) -> ExitCode {
     let mut cfg = load_input_config(paths);
     if let Some(speed) = mouse_speed {
@@ -1230,6 +1250,12 @@ fn run_input_cli(
     if let Some(scroll) = mouse_scroll {
         cfg.mouse_scroll_speed = scroll;
     }
+    if let Some(primary) = primary_selection {
+        cfg.primary_selection = primary;
+    }
+    if let Some(autoscroll) = middle_click_autoscroll {
+        cfg.middle_click_autoscroll = autoscroll;
+    }
 
     match apply_input_config(paths, &cfg, dry_run) {
         Ok(actions) => {
@@ -1238,11 +1264,13 @@ fn run_input_cli(
                 println!("{line}");
             }
             println!(
-                "[PASS] kanso-settings input {} (mouse_speed={:+.2}, accel={}, scroll={:.2}x)",
+                "[PASS] kanso-settings input {} (mouse_speed={:+.2}, accel={}, scroll={:.2}x, primary_selection={}, middle_click_autoscroll={})",
                 if dry_run { "dry-run" } else { "applied" },
                 cfg.mouse_cursor_speed,
                 cfg.mouse_accel_profile.as_str(),
-                cfg.mouse_scroll_speed
+                cfg.mouse_scroll_speed,
+                cfg.primary_selection,
+                cfg.middle_click_autoscroll
             );
             ExitCode::SUCCESS
         }

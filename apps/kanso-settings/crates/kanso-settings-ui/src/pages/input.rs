@@ -41,6 +41,8 @@ struct InputHandles {
     mouse_natural: Switch,
     left_handed: Switch,
     middle_emu: Switch,
+    middle_autoscroll: Switch,
+    primary_selection: Switch,
     cursor_size: EditableSlider,
 
     tp_speed: EditableSlider,
@@ -460,6 +462,18 @@ pub fn build_input_page(paths: KansoPaths) -> BuiltPage {
         "Press left and right buttons simultaneously to trigger middle click.",
         initial.middle_emulation,
     );
+    let middle_autoscroll = add_switch_row(
+        &mouse_card,
+        "Middle-Click Autoscroll",
+        "Click the mouse wheel to smoothly scroll in Firefox, Chrome, Chromium, and Electron apps (Windows-style). Applies on app restart.",
+        initial.middle_click_autoscroll,
+    );
+    let primary_selection = add_switch_row(
+        &mouse_card,
+        "Middle-Click Paste (Primary Selection)",
+        "Classic Linux behavior: highlight text to copy automatically and middle-click to paste. Keep off for explicit Ctrl+C / Ctrl+V clipboard only.",
+        initial.primary_selection,
+    );
 
     let cursor_size = EditableSlider::add_row(
         &mouse_card,
@@ -624,6 +638,8 @@ pub fn build_input_page(paths: KansoPaths) -> BuiltPage {
         mouse_natural,
         left_handed,
         middle_emu,
+        middle_autoscroll,
+        primary_selection,
         cursor_size,
         tp_speed,
         tp_accel,
@@ -891,6 +907,22 @@ pub fn build_input_page(paths: KansoPaths) -> BuiltPage {
         &schedule_live_apply,
         &record_history_now,
         |c, b| c.middle_emulation = b,
+    );
+    wire_switch(
+        &handles.middle_autoscroll,
+        &state,
+        &suppress,
+        &schedule_live_apply,
+        &record_history_now,
+        |c, b| c.middle_click_autoscroll = b,
+    );
+    wire_switch(
+        &handles.primary_selection,
+        &state,
+        &suppress,
+        &schedule_live_apply,
+        &record_history_now,
+        |c, b| c.primary_selection = b,
     );
     wire_switch(
         &handles.tp_tap,
@@ -1437,6 +1469,8 @@ fn sync_widgets(h: &InputHandles, cfg: &InputConfig, suppress: &Rc<Cell<bool>>) 
     h.mouse_natural.set_active(cfg.mouse_natural_scroll);
     h.left_handed.set_active(cfg.left_handed_mode);
     h.middle_emu.set_active(cfg.middle_emulation);
+    h.middle_autoscroll.set_active(cfg.middle_click_autoscroll);
+    h.primary_selection.set_active(cfg.primary_selection);
     h.cursor_size.set_value_quiet(cfg.cursor_size as f64);
 
     h.tp_speed.set_value_quiet(cfg.touchpad_cursor_speed);

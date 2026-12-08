@@ -65,6 +65,8 @@ class TestGSchemaOverride(unittest.TestCase):
         self.assertEqual(_strip_gvariant_str(iface["cursor-theme"]), gtk.get("Settings", "gtk-cursor-theme-name"))
         self.assertEqual(iface["cursor-size"].strip(), gtk.get("Settings", "gtk-cursor-theme-size"))
         self.assertEqual(_strip_gvariant_str(iface["font-name"]), gtk.get("Settings", "gtk-font-name"))
+        self.assertEqual(iface["gtk-enable-primary-paste"].strip(), "false")
+        self.assertEqual(gtk.get("Settings", "gtk-enable-primary-paste"), "0")
 
     def test_pkgbuild_installs_gschema_override(self) -> None:
         text = PKGBUILD_PATH.read_text(encoding="utf-8")
@@ -105,6 +107,7 @@ class TestGSchemaOverride(unittest.TestCase):
                 ("org.gnome.desktop.interface", "cursor-theme", "'phinger-cursors-dark'"),
                 ("org.gnome.desktop.interface", "color-scheme", "'prefer-dark'"),
                 ("org.gnome.desktop.interface", "cursor-size", "20"),
+                ("org.gnome.desktop.interface", "gtk-enable-primary-paste", "false"),
             ):
                 res = subprocess.run(
                     [gsettings, "get", schema, key],

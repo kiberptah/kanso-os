@@ -693,6 +693,8 @@ pub struct InputConfig {
     pub mouse_natural_scroll: bool,
     pub left_handed_mode: bool,
     pub middle_emulation: bool,
+    pub primary_selection: bool,
+    pub middle_click_autoscroll: bool,
     pub cursor_size: i32,
 
     // Touchpad
@@ -721,6 +723,8 @@ impl Default for InputConfig {
             mouse_natural_scroll: false,
             left_handed_mode: false,
             middle_emulation: false,
+            primary_selection: false,
+            middle_click_autoscroll: true,
             cursor_size: 20,
 
             touchpad_cursor_speed: 0.0,
@@ -781,6 +785,11 @@ pub fn load_input_config(paths: &KansoPaths) -> InputConfig {
         {
             cfg.middle_emulation = b;
         }
+        if let Some(b) =
+            get_key(&wf_text, "input", "primary_selection").and_then(|s| parse_bool(&s))
+        {
+            cfg.primary_selection = b;
+        }
         if let Some(v) = get_key(&wf_text, "input", "cursor_size").and_then(|s| s.parse().ok()) {
             cfg.cursor_size = v;
         }
@@ -837,11 +846,161 @@ pub fn load_input_config(paths: &KansoPaths) -> InputConfig {
         }
     }
 
+    if let Ok(input_text) = fs::read_to_string(paths.input_ini()) {
+        if let Some(b) =
+            get_key(&input_text, "mouse", "middle_click_autoscroll").and_then(|s| parse_bool(&s))
+        {
+            cfg.middle_click_autoscroll = b;
+        }
+    }
+
     cfg
 }
 
-/// Applies `InputConfig` atomically to `~/.config/wayfire.ini` `[input]` (live-reloaded by Wayfire)
-/// and syncs `gtk-cursor-theme-size` across GTK3/GTK4 configs.
+const AUTOSCROLL_BLINK_FEATURE: &str = "MiddleClickAutoscroll";
+const AUTOSCROLL_FLAG_PREFIX: &str = "--enable-blink-features=";
+const AUTOSCROLL_COMMENT: &str = "# Kanso OS — Enable Windows-style middle-click autoscroll";
+
+const FIREFOX_BLOCK_START: &str = "// >>> kanso-settings:input >>>";
+const FIREFOX_BLOCK_END: &str = "// <<< kanso-settings:input <<<";
+
+/// Known Flatpak Chromium / Electron apps and their relative flags file paths under `~/.var/app/<app-id>/`.
+const FLATPAK_CHROMIUM_FLAG_TARGETS: &[(&str, &str)] = &[
+    ("com.google.Chrome", "config/chrome-flags.conf"),
+    ("org.chromium.Chromium", "config/chromium-flags.conf"),
+    ("com.brave.Browser", "config/brave-flags.conf"),
+    ("com.microsoft.Edge", "config/edge-flags.conf"),
+    ("com.discordapp.Discord", "config/discord-flags.conf"),
+    ("md.obsidian.Obsidian", "config/obsidian/user-flags.conf"),
+    ("com.visualstudio.code", "config/code-flags.conf"),
+];
+
+/// Merges or removes `MiddleClickAutoscroll` in a Chromium/Electron `*-flags.conf` file while
+/// preserving all other user flags, comments, and unrelated `--enable-blink-features=` entries.
+pub fn sync_chromium_autoscroll_flag(existing: &str, enabled: bool) -> String {
+    let mut out: Vec<String> = Vec::new();
+    let mut handled_blink_line = false;
+
+    for raw_line in existing.lines() {
+        let trimmed = raw_line.trim();
+        if let Some(rest) = trimmed.strip_prefix(AUTOSCROLL_FLAG_PREFIX) {
+            let mut features: Vec<String> = Vec::new();
+            for feat in rest.split(',').map(str::trim).filter(|f| !f.is_empty()) {
+                if feat == AUTOSCROLL_BLINK_FEATURE {
+                    continue;
+                }
+                if !features.iter().any(|existing_f| existing_f == feat) {
+                    features.push(feat.to_string());
+                }
+            }
+
+            if enabled && !handled_blink_line {
+                features.push(AUTOSCROLL_BLINK_FEATURE.to_string());
+                handled_blink_line = true;
+            }
+
+            if features.is_empty() {
+                if out
+                    .last()
+                    .is_some_and(|prev| prev.trim() == AUTOSCROLL_COMMENT)
+                {
+                    out.pop();
+                }
+            } else {
+                out.push(format!("{AUTOSCROLL_FLAG_PREFIX}{}", features.join(",")));
+            }
+        } else {
+            out.push(raw_line.to_string());
+        }
+    }
+
+    if enabled && !handled_blink_line {
+        let has_comment = out
+            .last()
+            .is_some_and(|prev| prev.trim() == AUTOSCROLL_COMMENT);
+        if !has_comment {
+            out.push(AUTOSCROLL_COMMENT.to_string());
+        }
+        out.push(format!(
+            "{AUTOSCROLL_FLAG_PREFIX}{AUTOSCROLL_BLINK_FEATURE}"
+        ));
+    }
+
+    while out.last().is_some_and(|line| line.trim().is_empty()) {
+        out.pop();
+    }
+
+    if out.is_empty() {
+        String::new()
+    } else {
+        format!("{}\n", out.join("\n"))
+    }
+}
+
+/// Updates the delimited Kanso input preferences block in a Firefox profile `user.js` file
+/// without clobbering any other user preferences.
+pub fn sync_firefox_user_js(
+    existing: &str,
+    middle_click_autoscroll: bool,
+    primary_selection: bool,
+) -> String {
+    let mut preserved: Vec<&str> = Vec::new();
+    let mut in_block = false;
+
+    for line in existing.lines() {
+        let trimmed = line.trim();
+        if trimmed == FIREFOX_BLOCK_START {
+            in_block = true;
+            continue;
+        }
+        if in_block {
+            if trimmed == FIREFOX_BLOCK_END {
+                in_block = false;
+            }
+            continue;
+        }
+        preserved.push(line);
+    }
+
+    while preserved.last().is_some_and(|line| line.trim().is_empty()) {
+        preserved.pop();
+    }
+
+    let managed = format!(
+        "{FIREFOX_BLOCK_START}\nuser_pref(\"general.autoScroll\", {middle_click_autoscroll});\nuser_pref(\"middlemouse.paste\", {primary_selection});\n{FIREFOX_BLOCK_END}\n"
+    );
+
+    if preserved.is_empty() {
+        managed
+    } else {
+        format!("{}\n\n{managed}", preserved.join("\n"))
+    }
+}
+
+/// Updates `foot.ini` `[main] selection-target` and `[mouse-bindings] primary-paste`
+/// to match the Kanso primary-selection toggle while preserving all other terminal settings.
+pub fn sync_foot_primary_selection(existing: &str, primary_selection: bool) -> String {
+    let (selection_target, primary_paste) = if primary_selection {
+        ("primary", "BTN_MIDDLE")
+    } else {
+        ("none", "none")
+    };
+    let updates = BTreeMap::from([
+        (
+            "main".to_string(),
+            BTreeMap::from([("selection-target".to_string(), selection_target.to_string())]),
+        ),
+        (
+            "mouse-bindings".to_string(),
+            BTreeMap::from([("primary-paste".to_string(), primary_paste.to_string())]),
+        ),
+    ]);
+    update_sections(existing, &updates, false)
+}
+
+/// Applies `InputConfig` atomically to `~/.config/wayfire.ini` `[input]` (live-reloaded by Wayfire),
+/// `~/.config/kanso/input.ini`, GTK3/GTK4 + GSettings (`cursor-size` and `gtk-enable-primary-paste`),
+/// `foot.ini`, Chromium/Electron `*-flags.conf` (native & installed Flatpaks), and Firefox `user.js`.
 pub fn apply_input_config(
     paths: &KansoPaths,
     cfg: &InputConfig,
@@ -877,6 +1036,10 @@ pub fn apply_input_config(
         (
             "middle_emulation".to_string(),
             cfg.middle_emulation.to_string(),
+        ),
+        (
+            "primary_selection".to_string(),
+            cfg.primary_selection.to_string(),
         ),
         ("cursor_size".to_string(), cursor_sz.to_string()),
         (
@@ -916,10 +1079,30 @@ pub fn apply_input_config(
     let updated_wf = update_sections(&existing_wf, &updates, true);
     actions.push(write_or_plan(&wf_path, &updated_wf, dry_run)?);
 
-    // Sync cursor size in GTK3/GTK4 settings.ini
+    // Persist Kanso-specific mouse preferences (middle-click autoscroll)
+    let input_ini_path = paths.input_ini();
+    let existing_input_ini = fs::read_to_string(&input_ini_path).unwrap_or_default();
+    let input_ini_updates = BTreeMap::from([(
+        "mouse".to_string(),
+        BTreeMap::from([(
+            "middle_click_autoscroll".to_string(),
+            cfg.middle_click_autoscroll.to_string(),
+        )]),
+    )]);
+    let updated_input_ini = update_sections(&existing_input_ini, &input_ini_updates, true);
+    actions.push(write_or_plan(&input_ini_path, &updated_input_ini, dry_run)?);
+
+    // Sync cursor size and primary-paste toggle in GTK3/GTK4 settings.ini
+    let primary_paste_ini = if cfg.primary_selection { "1" } else { "0" };
     let gtk_updates = BTreeMap::from([(
         "Settings".to_string(),
-        BTreeMap::from([("gtk-cursor-theme-size".to_string(), cursor_sz.to_string())]),
+        BTreeMap::from([
+            ("gtk-cursor-theme-size".to_string(), cursor_sz.to_string()),
+            (
+                "gtk-enable-primary-paste".to_string(),
+                primary_paste_ini.to_string(),
+            ),
+        ]),
     )]);
     for gtk_ini in [paths.gtk3_settings_ini(), paths.gtk4_settings_ini()] {
         if gtk_ini.is_file() {
@@ -929,15 +1112,76 @@ pub fn apply_input_config(
         }
     }
 
+    let primary_paste_gsettings = if cfg.primary_selection {
+        "true"
+    } else {
+        "false"
+    };
     if dry_run {
         actions.push(format!(
             "[DRY-RUN] exec gsettings set org.gnome.desktop.interface cursor-size {cursor_sz}"
+        ));
+        actions.push(format!(
+            "[DRY-RUN] exec gsettings set org.gnome.desktop.interface gtk-enable-primary-paste {primary_paste_gsettings}"
         ));
     } else if paths.is_live_home() {
         let sz_str = cursor_sz.to_string();
         let _ = Command::new("gsettings")
             .args(["set", "org.gnome.desktop.interface", "cursor-size", &sz_str])
             .status();
+        let _ = Command::new("gsettings")
+            .args([
+                "set",
+                "org.gnome.desktop.interface",
+                "gtk-enable-primary-paste",
+                primary_paste_gsettings,
+            ])
+            .status();
+    }
+
+    // Sync foot terminal primary selection and middle-click paste
+    let foot_ini = paths.foot_ini();
+    if foot_ini.is_file() {
+        let text = fs::read_to_string(&foot_ini)?;
+        let updated = sync_foot_primary_selection(&text, cfg.primary_selection);
+        actions.push(write_or_plan(&foot_ini, &updated, dry_run)?);
+    }
+
+    // Sync Chromium / Chrome / Brave / Electron autoscroll flags (native + installed Flatpaks)
+    let mut flag_targets = paths.chromium_native_flags_files();
+    for &(app_id, rel_path) in FLATPAK_CHROMIUM_FLAG_TARGETS {
+        if paths.is_flatpak_app_present(app_id) {
+            flag_targets.push(paths.flatpak_app_root(app_id).join(rel_path));
+        }
+    }
+    for flag_path in flag_targets {
+        let exists = flag_path.is_file();
+        if !exists && !cfg.middle_click_autoscroll {
+            continue;
+        }
+        let existing = if exists {
+            fs::read_to_string(&flag_path)?
+        } else {
+            String::new()
+        };
+        let updated = sync_chromium_autoscroll_flag(&existing, cfg.middle_click_autoscroll);
+        if !exists || updated != existing {
+            actions.push(write_or_plan(&flag_path, &updated, dry_run)?);
+        }
+    }
+
+    // Sync existing Firefox profiles (native + Flatpak) via delimited managed block in user.js
+    for profile_dir in paths.firefox_profile_dirs() {
+        let user_js = profile_dir.join("user.js");
+        let existing = fs::read_to_string(&user_js).unwrap_or_default();
+        let updated = sync_firefox_user_js(
+            &existing,
+            cfg.middle_click_autoscroll,
+            cfg.primary_selection,
+        );
+        if !user_js.is_file() || updated != existing {
+            actions.push(write_or_plan(&user_js, &updated, dry_run)?);
+        }
     }
 
     Ok(actions)
@@ -1207,5 +1451,148 @@ mod tests {
         assert_eq!(last.v_in, 0.0);
         assert_eq!(last.visibility, 0.0);
         assert!(tracker.is_idle());
+    }
+
+    #[test]
+    fn windows_mouse_defaults_are_primary_off_and_autoscroll_on() {
+        let cfg = InputConfig::default();
+        assert!(!cfg.primary_selection);
+        assert!(cfg.middle_click_autoscroll);
+    }
+
+    #[test]
+    fn chromium_autoscroll_flag_merges_and_unmerges_cleanly() {
+        // Fresh file -> enable -> disable returns empty
+        let enabled = sync_chromium_autoscroll_flag("", true);
+        assert!(enabled.contains("--enable-blink-features=MiddleClickAutoscroll"));
+        assert_eq!(sync_chromium_autoscroll_flag(&enabled, true), enabled);
+        assert_eq!(sync_chromium_autoscroll_flag(&enabled, false), "");
+
+        // Existing unrelated flags and blink features are preserved
+        let existing = "--ozone-platform-hint=auto\n--enable-blink-features=CustomFeat\n";
+        let merged = sync_chromium_autoscroll_flag(existing, true);
+        assert_eq!(
+            merged,
+            "--ozone-platform-hint=auto\n--enable-blink-features=CustomFeat,MiddleClickAutoscroll\n"
+        );
+        let unmerged = sync_chromium_autoscroll_flag(&merged, false);
+        assert_eq!(unmerged, existing);
+    }
+
+    #[test]
+    fn firefox_user_js_preserves_custom_prefs_and_updates_managed_block() {
+        let initial = "// My custom prefs\nuser_pref(\"toolkit.telemetry.enabled\", false);\n";
+        let win = sync_firefox_user_js(initial, true, false);
+        assert!(win.contains("user_pref(\"toolkit.telemetry.enabled\", false);"));
+        assert!(win.contains("user_pref(\"general.autoScroll\", true);"));
+        assert!(win.contains("user_pref(\"middlemouse.paste\", false);"));
+
+        let linux = sync_firefox_user_js(&win, false, true);
+        assert!(linux.contains("user_pref(\"toolkit.telemetry.enabled\", false);"));
+        assert!(linux.contains("user_pref(\"general.autoScroll\", false);"));
+        assert!(linux.contains("user_pref(\"middlemouse.paste\", true);"));
+        assert_eq!(linux.matches(FIREFOX_BLOCK_START).count(), 1);
+        assert_eq!(linux.matches(FIREFOX_BLOCK_END).count(), 1);
+    }
+
+    #[test]
+    fn apply_input_config_syncs_primary_selection_and_autoscroll_across_targets() {
+        let tmp = TempDir::new().unwrap();
+        let home = tmp.path().join("home");
+        let sys_root = tmp.path().join("sys");
+        let paths = KansoPaths::new(&home, &sys_root);
+
+        fs::create_dir_all(paths.gtk3_settings_ini().parent().unwrap()).unwrap();
+        fs::create_dir_all(paths.gtk4_settings_ini().parent().unwrap()).unwrap();
+        fs::create_dir_all(paths.foot_ini().parent().unwrap()).unwrap();
+        fs::write(
+            paths.gtk3_settings_ini(),
+            "[Settings]\ngtk-cursor-theme-size=20\n",
+        )
+        .unwrap();
+        fs::write(
+            paths.gtk4_settings_ini(),
+            "[Settings]\ngtk-cursor-theme-size=20\n",
+        )
+        .unwrap();
+        fs::write(
+            paths.foot_ini(),
+            "[main]\nfont=JetBrainsMono Nerd Font:size=10.5\n",
+        )
+        .unwrap();
+
+        // Simulate installed Flatpak Chrome + Obsidian + XDG & legacy Firefox profiles
+        fs::create_dir_all(sys_root.join("var/lib/flatpak/app/com.google.Chrome")).unwrap();
+        fs::create_dir_all(home.join(".var/app/md.obsidian.Obsidian/config/obsidian")).unwrap();
+        let ff_xdg_profile = home.join(".config/mozilla/firefox/xdg123.default-release");
+        fs::create_dir_all(&ff_xdg_profile).unwrap();
+        fs::write(ff_xdg_profile.join("prefs.js"), "// firefox xdg prefs\n").unwrap();
+        let ff_profile = home.join(".mozilla/firefox/abc123.default-release");
+        fs::create_dir_all(&ff_profile).unwrap();
+        fs::write(ff_profile.join("prefs.js"), "// firefox prefs\n").unwrap();
+
+        // Apply Windows-like defaults (primary_selection=false, middle_click_autoscroll=true)
+        let mut cfg = InputConfig::default();
+        apply_input_config(&paths, &cfg, false).unwrap();
+
+        assert!(fs::read_to_string(paths.wayfire_ini())
+            .unwrap()
+            .contains("primary_selection = false"));
+        assert!(fs::read_to_string(paths.input_ini())
+            .unwrap()
+            .contains("middle_click_autoscroll = true"));
+        assert!(fs::read_to_string(paths.gtk3_settings_ini())
+            .unwrap()
+            .contains("gtk-enable-primary-paste=0"));
+        assert!(fs::read_to_string(paths.gtk4_settings_ini())
+            .unwrap()
+            .contains("gtk-enable-primary-paste=0"));
+        let foot = fs::read_to_string(paths.foot_ini()).unwrap();
+        assert!(foot.contains("selection-target=none"));
+        assert!(foot.contains("primary-paste=none"));
+        assert!(fs::read_to_string(home.join(".config/chrome-flags.conf"))
+            .unwrap()
+            .contains("--enable-blink-features=MiddleClickAutoscroll"));
+        assert!(fs::read_to_string(
+            home.join(".var/app/com.google.Chrome/config/chrome-flags.conf")
+        )
+        .unwrap()
+        .contains("--enable-blink-features=MiddleClickAutoscroll"));
+        assert!(fs::read_to_string(
+            home.join(".var/app/md.obsidian.Obsidian/config/obsidian/user-flags.conf")
+        )
+        .unwrap()
+        .contains("--enable-blink-features=MiddleClickAutoscroll"));
+        // Uninstalled Flatpak (Discord) must not be created spuriously
+        assert!(!home.join(".var/app/com.discordapp.Discord").exists());
+        let ff_user_js = fs::read_to_string(ff_profile.join("user.js")).unwrap();
+        assert!(ff_user_js.contains("user_pref(\"general.autoScroll\", true);"));
+        assert!(ff_user_js.contains("user_pref(\"middlemouse.paste\", false);"));
+        let ff_xdg_user_js = fs::read_to_string(ff_xdg_profile.join("user.js")).unwrap();
+        assert!(ff_xdg_user_js.contains("user_pref(\"general.autoScroll\", true);"));
+        assert!(ff_xdg_user_js.contains("user_pref(\"middlemouse.paste\", false);"));
+
+        // Switch to classic Linux behavior (primary_selection=true, middle_click_autoscroll=false)
+        cfg.primary_selection = true;
+        cfg.middle_click_autoscroll = false;
+        apply_input_config(&paths, &cfg, false).unwrap();
+
+        let reloaded = load_input_config(&paths);
+        assert!(reloaded.primary_selection);
+        assert!(!reloaded.middle_click_autoscroll);
+        assert!(fs::read_to_string(paths.gtk3_settings_ini())
+            .unwrap()
+            .contains("gtk-enable-primary-paste=1"));
+        let foot_linux = fs::read_to_string(paths.foot_ini()).unwrap();
+        assert!(foot_linux.contains("selection-target=primary"));
+        assert!(foot_linux.contains("primary-paste=BTN_MIDDLE"));
+        assert!(!fs::read_to_string(
+            home.join(".var/app/com.google.Chrome/config/chrome-flags.conf")
+        )
+        .unwrap()
+        .contains("MiddleClickAutoscroll"));
+        let ff_linux = fs::read_to_string(ff_profile.join("user.js")).unwrap();
+        assert!(ff_linux.contains("user_pref(\"general.autoScroll\", false);"));
+        assert!(ff_linux.contains("user_pref(\"middlemouse.paste\", true);"));
     }
 }

@@ -14,3 +14,4 @@ cursor-theme='phinger-cursors-dark'
 cursor-size=20
 font-name='Google Sans 10'
 monospace-font-name='JetBrainsMono Nerd Font 11'
+gtk-enable-primary-paste=false

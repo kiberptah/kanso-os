@@ -73,6 +73,86 @@ impl KansoPaths {
         self.kanso_dir().join("sound.ini")
     }
 
+    pub fn input_ini(&self) -> PathBuf {
+        self.kanso_dir().join("input.ini")
+    }
+
+    /// Standard native Chromium / Chrome / Brave / Electron flags files under `~/.config/`.
+    pub fn chromium_native_flags_files(&self) -> Vec<PathBuf> {
+        [
+            "chrome-flags.conf",
+            "chromium-flags.conf",
+            "brave-flags.conf",
+            "electron-flags.conf",
+            "code-flags.conf",
+        ]
+        .into_iter()
+        .map(|name| self.config_dir().join(name))
+        .collect()
+    }
+
+    pub fn flatpak_app_root(&self, app_id: &str) -> PathBuf {
+        self.home.join(".var").join("app").join(app_id)
+    }
+
+    /// Returns true if a Flatpak app is installed (system or user) or has an existing `~/.var/app/<id>` directory.
+    pub fn is_flatpak_app_present(&self, app_id: &str) -> bool {
+        self.flatpak_app_root(app_id).is_dir()
+            || self
+                .sys_root
+                .join("var")
+                .join("lib")
+                .join("flatpak")
+                .join("app")
+                .join(app_id)
+                .is_dir()
+            || self
+                .home
+                .join(".local")
+                .join("share")
+                .join("flatpak")
+                .join("app")
+                .join(app_id)
+                .is_dir()
+    }
+
+    /// Discovers existing native and Flatpak Firefox profile directories across both
+    /// XDG (`~/.config/mozilla/firefox`, Firefox 147+) and legacy (`~/.mozilla/firefox`) roots.
+    pub fn firefox_profile_dirs(&self) -> Vec<PathBuf> {
+        let mut profiles = Vec::new();
+        let roots = [
+            self.config_dir().join("mozilla").join("firefox"),
+            self.home.join(".mozilla").join("firefox"),
+            self.flatpak_app_root("org.mozilla.firefox")
+                .join("config")
+                .join("mozilla")
+                .join("firefox"),
+            self.flatpak_app_root("org.mozilla.firefox")
+                .join(".mozilla")
+                .join("firefox"),
+        ];
+        for root in roots {
+            let Ok(entries) = std::fs::read_dir(&root) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if !path.is_dir() {
+                    continue;
+                }
+                if path.join("prefs.js").is_file()
+                    || path.join("times.json").is_file()
+                    || path.join("user.js").is_file()
+                {
+                    profiles.push(path);
+                }
+            }
+        }
+        profiles.sort();
+        profiles.dedup();
+        profiles
+    }
+
     pub fn user_locale_conf(&self) -> PathBuf {
         self.config_dir().join("locale.conf")
     }

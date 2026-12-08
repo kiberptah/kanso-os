@@ -1,0 +1,222 @@
+diff --git a/metadata/input.xml b/metadata/input.xml
+index b843d0a6..7b2b0ec1 100644
+--- a/metadata/input.xml
++++ b/metadata/input.xml
+@@ -124,6 +124,11 @@
+ 				<_long>Enables or disables mouse natural (inverted) scrolling.</_long>
+ 				<default>false</default>
+ 			</option>
++			<option name="primary_selection" type="bool">
++				<_short>Primary selection (middle-click paste)</_short>
++				<_long>Enables classic Linux select-to-copy and middle-click paste (zwp_primary_selection_v1) live without restarting Wayfire. Disable for Windows-like explicit clipboard behavior.</_long>
++				<default>true</default>
++			</option>
+ 		</group>
+ 		<!-- Touchpad -->
+ 		<group>
+diff --git a/src/core/seat/primary-selection-policy.hpp b/src/core/seat/primary-selection-policy.hpp
+new file mode 100644
+index 00000000..e0553160
+--- /dev/null
++++ b/src/core/seat/primary-selection-policy.hpp
+@@ -0,0 +1,42 @@
++#pragma once
++
++namespace wf
++{
++namespace primary_selection_policy
++{
++enum class request_action_t
++{
++    ALLOW_SET,
++    REJECT_AND_KEEP_EMPTY,
++    REJECT_AND_CLEAR_EXISTING,
++};
++
++inline bool is_primary_selection_enabled(
++    bool input_primary_selection,
++    bool workarounds_disable_primary_selection) noexcept
++{
++    return input_primary_selection && !workarounds_disable_primary_selection;
++}
++
++inline request_action_t decide_request_action(
++    bool primary_selection_enabled,
++    bool has_existing_source) noexcept
++{
++    if (primary_selection_enabled)
++    {
++        return request_action_t::ALLOW_SET;
++    }
++
++    return has_existing_source
++        ? request_action_t::REJECT_AND_CLEAR_EXISTING
++        : request_action_t::REJECT_AND_KEEP_EMPTY;
++}
++
++inline bool should_clear_active_source(
++    bool primary_selection_enabled,
++    bool has_active_source) noexcept
++{
++    return !primary_selection_enabled && has_active_source;
++}
++}
++}
+diff --git a/src/core/seat/seat-impl.hpp b/src/core/seat/seat-impl.hpp
+index c10217d8..6ea14ae4 100644
+--- a/src/core/seat/seat-impl.hpp
++++ b/src/core/seat/seat-impl.hpp
+@@ -1,6 +1,7 @@
+ #pragma once
+ 
+ #include <wayfire/config/section.hpp>
++#include <wayfire/option-wrapper.hpp>
+ #include <wayfire/signal-definitions.hpp>
+ #include <wayfire/nonstd/wlroots-full.hpp>
+ #include <wayfire/seat.hpp>
+@@ -123,7 +124,11 @@ struct seat_t::impl
+ 
+     wf::wl_listener_wrapper request_start_drag, start_drag, end_drag,
+         drag_focus, drag_motion,
+-        request_set_selection, request_set_primary_selection;
++        request_set_selection, request_set_primary_selection,
++        set_primary_selection;
++    wf::wl_idle_call idle_clear_primary_selection;
++    wf::option_wrapper_t<bool> primary_selection_opt{"input/primary_selection"};
++    wf::option_wrapper_t<bool> disable_primary_selection_opt{"workarounds/disable_primary_selection"};
+     wf::wl_timer<true> drag_cursor_timer;
+ 
+     wf::signal::connection_t<wf::input_device_added_signal> on_new_device;
+diff --git a/src/core/seat/seat.cpp b/src/core/seat/seat.cpp
+index 2e679921..d7e504f5 100644
+--- a/src/core/seat/seat.cpp
++++ b/src/core/seat/seat.cpp
+@@ -26,6 +26,7 @@
+ #include "drag-cursor.hpp"
+ #include "drag-icon.hpp"
+ #include "portal-dnd.hpp"
++#include "primary-selection-policy.hpp"
+ #include "wayfire/util.hpp"
+ #include "wayfire/view.hpp"
+ 
+@@ -371,10 +372,67 @@ wf::seat_t::seat_t(wl_display *display, std::string name) : seat(wlr_seat_create
+     priv->request_set_primary_selection.set_callback([&] (void *data)
+     {
+         auto ev = static_cast<wlr_seat_request_set_primary_selection_event*>(data);
+-        wlr_seat_set_primary_selection(wf::get_core().get_current_seat(), ev->source, ev->serial);
++        auto *current_seat = wf::get_core().get_current_seat();
++        const bool enabled = wf::primary_selection_policy::is_primary_selection_enabled(
++            priv->primary_selection_opt, priv->disable_primary_selection_opt);
++        const auto action = wf::primary_selection_policy::decide_request_action(
++            enabled, current_seat && (current_seat->primary_selection_source != nullptr));
++        if (action != wf::primary_selection_policy::request_action_t::ALLOW_SET)
++        {
++            if (ev->source && (!current_seat || (ev->source != current_seat->primary_selection_source)))
++            {
++                wlr_primary_selection_source_destroy(ev->source);
++            }
++
++            if (action == wf::primary_selection_policy::request_action_t::REJECT_AND_CLEAR_EXISTING)
++            {
++                wlr_seat_set_primary_selection(current_seat, nullptr, ev->serial);
++            }
++
++            return;
++        }
++
++        wlr_seat_set_primary_selection(current_seat, ev->source, ev->serial);
+     });
+     priv->request_set_primary_selection.connect(&seat->events.request_set_primary_selection);
+ 
++    // Also guard direct wlr_seat_set_primary_selection() calls (e.g. XWayland incoming X11 PRIMARY).
++    priv->set_primary_selection.set_callback([this] (void*)
++    {
++        const bool enabled = wf::primary_selection_policy::is_primary_selection_enabled(
++            priv->primary_selection_opt, priv->disable_primary_selection_opt);
++        if (wf::primary_selection_policy::should_clear_active_source(
++            enabled, seat->primary_selection_source != nullptr))
++        {
++            priv->idle_clear_primary_selection.run_once([this] ()
++            {
++                const bool still_enabled = wf::primary_selection_policy::is_primary_selection_enabled(
++                    priv->primary_selection_opt, priv->disable_primary_selection_opt);
++                if (wf::primary_selection_policy::should_clear_active_source(
++                    still_enabled, seat->primary_selection_source != nullptr))
++                {
++                    wlr_seat_set_primary_selection(seat, nullptr,
++                        wl_display_next_serial(wf::get_core().display));
++                }
++            });
++        }
++    });
++    priv->set_primary_selection.connect(&seat->events.set_primary_selection);
++
++    auto clear_primary_if_disabled = [this] ()
++    {
++        const bool enabled = wf::primary_selection_policy::is_primary_selection_enabled(
++            priv->primary_selection_opt, priv->disable_primary_selection_opt);
++        if (wf::primary_selection_policy::should_clear_active_source(
++            enabled, seat->primary_selection_source != nullptr))
++        {
++            wlr_seat_set_primary_selection(seat, nullptr,
++                wl_display_next_serial(wf::get_core().display));
++        }
++    };
++    priv->primary_selection_opt.set_callback(clear_primary_if_disabled);
++    priv->disable_primary_selection_opt.set_callback(clear_primary_if_disabled);
++
+     priv->on_wlr_keyboard_grab_end.set_callback([&] (void*)
+     {
+         if (priv->keyboard_focus &&
+diff --git a/test/misc/meson.build b/test/misc/meson.build
+index 6bfe13c4..1ab99ebd 100644
+--- a/test/misc/meson.build
++++ b/test/misc/meson.build
+@@ -74,3 +74,11 @@ clipboard_persist = executable(
+     include_directories: tests_include_dirs,
+     install: false)
+ test('Clipboard persistence test', clipboard_persist)
++
++primary_selection_policy = executable(
++    'primary-selection-policy-test',
++    'primary-selection-policy-test.cpp',
++    dependencies: [doctest],
++    include_directories: tests_include_dirs,
++    install: false)
++test('Primary selection policy test', primary_selection_policy)
+diff --git a/test/misc/primary-selection-policy-test.cpp b/test/misc/primary-selection-policy-test.cpp
+new file mode 100644
+index 00000000..5e34240e
+--- /dev/null
++++ b/test/misc/primary-selection-policy-test.cpp
+@@ -0,0 +1,30 @@
++#define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
++#include <doctest/doctest.h>
++
++#include "core/seat/primary-selection-policy.hpp"
++
++using namespace wf::primary_selection_policy;
++
++TEST_CASE("is_primary_selection_enabled combines input and workarounds options")
++{
++    CHECK(is_primary_selection_enabled(true, false));
++    CHECK_FALSE(is_primary_selection_enabled(false, false));
++    CHECK_FALSE(is_primary_selection_enabled(true, true));
++    CHECK_FALSE(is_primary_selection_enabled(false, true));
++}
++
++TEST_CASE("decide_request_action rejects and clears when disabled")
++{
++    CHECK(decide_request_action(true, false) == request_action_t::ALLOW_SET);
++    CHECK(decide_request_action(true, true) == request_action_t::ALLOW_SET);
++    CHECK(decide_request_action(false, false) == request_action_t::REJECT_AND_KEEP_EMPTY);
++    CHECK(decide_request_action(false, true) == request_action_t::REJECT_AND_CLEAR_EXISTING);
++}
++
++TEST_CASE("should_clear_active_source triggers only when disabled with active source")
++{
++    CHECK_FALSE(should_clear_active_source(true, false));
++    CHECK_FALSE(should_clear_active_source(true, true));
++    CHECK_FALSE(should_clear_active_source(false, false));
++    CHECK(should_clear_active_source(false, true));
++}
