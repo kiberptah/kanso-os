@@ -1,0 +1,114 @@
+diff --git a/src/appinfo.c b/src/appinfo.c
+--- a/src/appinfo.c	2026-12-08 07:44:14.667398705 +0300
++++ b/src/appinfo.c	2026-12-08 07:59:07.151351998 +0300
+@@ -609,6 +609,20 @@
+   return FALSE;
+ }
+ 
++gboolean app_info_is_single_main_window ( const gchar *app_id,
++    const gchar *desktop_id )
++{
++  GDesktopAppInfo *app;
++  gboolean single = FALSE;
++
++  if( (app = app_info_desktop_resolve(app_id, desktop_id)) )
++  {
++    single = g_desktop_app_info_get_boolean(app, "SingleMainWindow");
++    g_object_unref(app);
++  }
++  return single;
++}
++
+ static gboolean app_info_launch_desktop_action ( GDesktopAppInfo *app,
+     const gchar *action_name )
+ {
+diff --git a/src/appinfo.h b/src/appinfo.h
+--- a/src/appinfo.h	2026-12-08 07:44:14.667677357 +0300
++++ b/src/appinfo.h	2026-12-08 07:59:07.135351775 +0300
+@@ -20,6 +20,8 @@
+     const gchar *desktop_id );
+ gboolean app_info_can_launch ( const gchar *app_id,
+     const gchar *desktop_id );
++gboolean app_info_is_single_main_window ( const gchar *app_id,
++    const gchar *desktop_id );
+ gboolean app_info_launch_app ( const gchar *app_id,
+     const gchar *desktop_id, gboolean new_window );
+ 
+diff --git a/src/gui/taskbarmenu.c b/src/gui/taskbarmenu.c
+--- a/src/gui/taskbarmenu.c	2026-12-08 07:44:14.668814656 +0300
++++ b/src/gui/taskbarmenu.c	2026-12-08 07:59:07.166352207 +0300
+@@ -350,21 +350,61 @@
+     }
+   }
+ 
+-  /* 3. <app icon> <app name> (open another window of the app) */
+-  launch_item = taskbar_menu_make_action_item(app_icon, NULL, appid,
+-      "taskbar_menu_icon", app_name);
+-  if(app_info_can_launch(appid, desktop_id))
++  /* 3. <app icon> Focus existing window (SingleMainWindow=true),
++   *    "New Window" (running multi-window launchable app), or <app name> */
+   {
+-    launch_ctx_t *lctx = g_malloc0(sizeof(*lctx));
+-    lctx->appid = g_strdup(appid);
+-    lctx->desktop_id = g_strdup(desktop_id);
+-    lctx->new_window = (n_windows > 0);
+-    g_signal_connect_data(G_OBJECT(launch_item), "activate",
+-        G_CALLBACK(taskbar_menu_launch_cb), lctx, launch_ctx_free, 0);
++    gboolean can_launch = app_info_can_launch(appid, desktop_id);
++    gboolean single_main = (n_windows > 0) &&
++        app_info_is_single_main_window(appid, desktop_id);
++    gpointer focus_uid = NULL;
++    const gchar *launch_label;
++
++    if(single_main)
++    {
++      for(iter = windows; iter; iter = g_list_next(iter))
++      {
++        window_t *w = iter->data;
++        if(w && w->uid)
++        {
++          if(!focus_uid)
++            focus_uid = w->uid;
++          if(wintree_is_focused(w->uid))
++          {
++            focus_uid = w->uid;
++            break;
++          }
++        }
++      }
++    }
++
++    if(single_main && focus_uid)
++    {
++      launch_label = app_name;
++      launch_item = taskbar_menu_make_action_item(app_icon, NULL, appid,
++          "taskbar_menu_icon", launch_label);
++      g_signal_connect(G_OBJECT(launch_item), "activate",
++          G_CALLBACK(taskbar_menu_focus_cb), focus_uid);
++    }
++    else if(can_launch)
++    {
++      launch_ctx_t *lctx = g_malloc0(sizeof(*lctx));
++      launch_label = (n_windows > 0) ? "New Window" : app_name;
++      launch_item = taskbar_menu_make_action_item(app_icon, NULL, appid,
++          "taskbar_menu_icon", launch_label);
++      lctx->appid = g_strdup(appid);
++      lctx->desktop_id = g_strdup(desktop_id);
++      lctx->new_window = (n_windows > 0);
++      g_signal_connect_data(G_OBJECT(launch_item), "activate",
++          G_CALLBACK(taskbar_menu_launch_cb), lctx, launch_ctx_free, 0);
++    }
++    else
++    {
++      launch_item = taskbar_menu_make_action_item(app_icon, NULL, appid,
++          "taskbar_menu_icon", app_name);
++      gtk_widget_set_sensitive(launch_item, FALSE);
++    }
++    gtk_menu_shell_append(GTK_MENU_SHELL(menu), launch_item);
+   }
+-  else
+-    gtk_widget_set_sensitive(launch_item, FALSE);
+-  gtk_menu_shell_append(GTK_MENU_SHELL(menu), launch_item);
+ 
+   /* 4. <pin/unpin icon> Pin to taskbar / Unpin from taskbar */
+   pin_item = taskbar_menu_make_action_item(

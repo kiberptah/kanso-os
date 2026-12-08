@@ -70,6 +70,20 @@ class PreviewMenuHandoffTests(unittest.TestCase):
         self.assertIn("bar_set_rmb_press_armed(FALSE);", patch)
         self.assertIn("preview_rmb_press_armed", patch)
 
+    def test_single_main_window_focuses_and_multi_window_shows_new_window(self) -> None:
+        pkgbuild = (REPO_ROOT / "packages/sfwbar/PKGBUILD").read_text(encoding="utf-8")
+        self.assertIn("'taskbar-menu-single-window.patch'", pkgbuild)
+        self.assertIn(
+            'patch -Np1 -i "${srcdir}/taskbar-menu-single-window.patch"', pkgbuild
+        )
+        patch = (
+            REPO_ROOT / "packages/sfwbar/taskbar-menu-single-window.patch"
+        ).read_text(encoding="utf-8")
+        self.assertIn("app_info_is_single_main_window", patch)
+        self.assertIn('"SingleMainWindow"', patch)
+        self.assertIn('G_CALLBACK(taskbar_menu_focus_cb), focus_uid', patch)
+        self.assertIn('(n_windows > 0) ? "New Window" : app_name', patch)
+
 
 if __name__ == "__main__":
     unittest.main()

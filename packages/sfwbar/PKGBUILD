@@ -102,12 +102,15 @@
 #     button-3 press before firing button-3 release actions so a second
 #     right-click while any context menu is open cleanly closes it instead of
 #     reopening on button release
+#   - taskbar-menu-single-window.patch: focus existing window on the app action
+#     row when the app's .desktop entry sets SingleMainWindow=true, and label
+#     the row "New Window" for running launchable apps without SingleMainWindow
 # Note: Rework/drop window-previews.patch (and taskbar-dnd.patch) if upstream sfwbar
 # implements native live hover previews / Wayland live drag-reordering.
 
 pkgname=sfwbar
 pkgver=1.0_beta17
-pkgrel=1.69
+pkgrel=1.70
 pkgdesc='S* Floating Window taskBar with Kanso OS live drag-reorder, hover window previews, and pinned apps'
 arch=('x86_64')
 url='https://github.com/LBCrion/sfwbar'
@@ -169,6 +172,7 @@ source=(
   'transparent-popup-shells.patch'
   'workspace-switcher.patch'
   'right-click-menu-toggle.patch'
+  'taskbar-menu-single-window.patch'
 )
 sha256sums=(
   'a4915bc7dd0873c45d0d6b01b070e39a91fd16cfadf730d6a9e48db68a8cd09e'
@@ -202,6 +206,7 @@ sha256sums=(
   '1b6b635ac16b6443a28135dd0ffe2a5f95b90ff248c0ec827fd31ae2b1b5bd2d'
   '5bc6ad95f19bf16fccf86a38f07f9ddc6fc88c948e0c64a12f8eb1876be83727'
   '4f0e3d9f2afd78f23d427ab5cdcdda8ec4639060fbc3c400c7a1d661404a708e'
+  '6d8be69a65bc6f65d18dce2d0780216a2d4d845151cbb91dca942348553569a6'
 )
 
 prepare() {
@@ -237,6 +242,7 @@ prepare() {
   patch -Np1 -i "${srcdir}/transparent-popup-shells.patch"
   patch -Np1 -i "${srcdir}/workspace-switcher.patch"
   patch -Np1 -i "${srcdir}/right-click-menu-toggle.patch"
+  patch -Np1 -i "${srcdir}/taskbar-menu-single-window.patch"
 }
 
 build() {

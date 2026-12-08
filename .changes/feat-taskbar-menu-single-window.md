@@ -1,0 +1,1 @@
+- **feat(sfwbar):** Focus the existing window from the taskbar app context menu's app entry when its `.desktop` file sets `SingleMainWindow=true`, and label the entry `New Window` for running launchable apps that do not set `SingleMainWindow=true` (`sfwbar` `1.0_beta17-1.70`).
