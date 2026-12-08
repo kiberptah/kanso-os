@@ -1,15 +1,32 @@
 //! Safe Rust wrapper around `src/pulse_bridge.c` (`libpulse` + `libpulse-mainloop-glib`).
 
 use kanso_volume_core::model::{
-    normalize_app_display_name, normalize_media_subtitle, resolve_app_icon_name, sort_app_streams,
-    AppStream, AudioSnapshot, MasterState,
+    normalize_app_display_name, normalize_media_subtitle, resolve_app_icon_name,
+    resolve_output_icon_name, sort_app_streams, sort_output_devices, AppStream, AudioSnapshot,
+    DefaultMicState, MasterState, OutputDevice, BOOST_MAX_VOLUME_PERCENT, MAX_VOLUME_PERCENT,
 };
-use std::ffi::{c_void, CStr};
+use std::ffi::{c_void, CStr, CString};
 use std::os::raw::c_char;
 
 #[repr(C)]
 struct KansoPaBridge {
     _private: [u8; 0],
+}
+
+#[repr(C)]
+struct KansoPaSinkInfo {
+    index: u32,
+    channels: u8,
+    volume_percent: u32,
+    muted: i32,
+    is_default: i32,
+    kanso_managed: i32,
+    name: *const c_char,
+    description: *const c_char,
+    icon_name: *const c_char,
+    form_factor: *const c_char,
+    kanso_parent_node: *const c_char,
+    kanso_parent_channels: *const c_char,
 }
 
 #[repr(C)]
@@ -33,6 +50,13 @@ struct KansoPaSnapshot {
     master_muted: i32,
     master_name: *const c_char,
     master_description: *const c_char,
+    sinks: *const KansoPaSinkInfo,
+    sink_count: u32,
+    has_mic: i32,
+    mic_index: u32,
+    mic_muted: i32,
+    mic_name: *const c_char,
+    mic_description: *const c_char,
     apps: *const KansoPaAppInfo,
     app_count: u32,
 }
@@ -45,6 +69,8 @@ extern "C" {
     fn kanso_pa_refresh(bridge: *mut KansoPaBridge);
     fn kanso_pa_set_master_volume(bridge: *mut KansoPaBridge, percent: u32);
     fn kanso_pa_set_master_mute(bridge: *mut KansoPaBridge, muted: i32);
+    fn kanso_pa_set_default_sink(bridge: *mut KansoPaBridge, sink_name: *const c_char);
+    fn kanso_pa_set_source_mute(bridge: *mut KansoPaBridge, index: u32, muted: i32);
     fn kanso_pa_set_sink_input_volume(bridge: *mut KansoPaBridge, index: u32, percent: u32);
     fn kanso_pa_set_sink_input_mute(bridge: *mut KansoPaBridge, index: u32, muted: i32);
 }
@@ -91,11 +117,57 @@ extern "C" fn snapshot_trampoline(raw: *const KansoPaSnapshot, user_data: *mut c
             sink_name: c_string_owned(s.master_name).unwrap_or_default(),
             description: c_string_owned(s.master_description)
                 .unwrap_or_else(|| "Output Device".to_string()),
-            volume_percent: s.master_volume_percent.min(100),
+            volume_percent: s.master_volume_percent.min(BOOST_MAX_VOLUME_PERCENT),
             muted: s.master_muted != 0,
         }
     } else {
         MasterState::default()
+    };
+
+    let mut outputs = Vec::new();
+    if !s.sinks.is_null() && s.sink_count > 0 {
+        let slice = unsafe { std::slice::from_raw_parts(s.sinks, s.sink_count as usize) };
+        for item in slice {
+            let name = c_string_owned(item.name).unwrap_or_default();
+            let description = c_string_owned(item.description).unwrap_or_else(|| {
+                if name.is_empty() {
+                    "Output Device".to_string()
+                } else {
+                    name.clone()
+                }
+            });
+            let raw_icon = c_str_opt(item.icon_name);
+            let raw_ff = c_str_opt(item.form_factor);
+            let resolved_icon =
+                resolve_output_icon_name(raw_ff, raw_icon, &name, &description).to_string();
+
+            outputs.push(OutputDevice {
+                index: item.index,
+                name,
+                description,
+                icon_name: resolved_icon,
+                is_default: item.is_default != 0,
+                channels: item.channels,
+                kanso_managed: item.kanso_managed != 0,
+                kanso_parent_node: c_string_owned(item.kanso_parent_node).unwrap_or_default(),
+                kanso_parent_channels: c_string_owned(item.kanso_parent_channels)
+                    .unwrap_or_default(),
+            });
+        }
+        sort_output_devices(&mut outputs);
+    }
+
+    let default_mic = if s.has_mic != 0 {
+        DefaultMicState {
+            index: Some(s.mic_index),
+            name: c_string_owned(s.mic_name).unwrap_or_default(),
+            description: c_string_owned(s.mic_description)
+                .unwrap_or_else(|| "Microphone".to_string()),
+            muted: s.mic_muted != 0,
+            available: true,
+        }
+    } else {
+        DefaultMicState::default()
     };
 
     let mut apps = Vec::new();
@@ -117,7 +189,7 @@ extern "C" fn snapshot_trampoline(raw: *const KansoPaSnapshot, user_data: *mut c
                 media_name: subtitle,
                 icon_name: Some(icon),
                 binary: raw_bin.map(str::to_owned),
-                volume_percent: item.volume_percent.min(100),
+                volume_percent: item.volume_percent.min(MAX_VOLUME_PERCENT),
                 muted: item.muted != 0,
                 corked: item.corked != 0,
             });
@@ -128,6 +200,8 @@ extern "C" fn snapshot_trampoline(raw: *const KansoPaSnapshot, user_data: *mut c
     (holder.cb)(AudioSnapshot {
         connected: s.connected != 0,
         master,
+        outputs,
+        default_mic,
         apps,
     });
 }
@@ -157,7 +231,7 @@ impl PulseClient {
 
     pub fn set_master_volume(&self, percent: u32) {
         if !self.ptr.is_null() {
-            unsafe { kanso_pa_set_master_volume(self.ptr, percent.min(100)) };
+            unsafe { kanso_pa_set_master_volume(self.ptr, percent.min(BOOST_MAX_VOLUME_PERCENT)) };
         }
     }
 
@@ -167,9 +241,26 @@ impl PulseClient {
         }
     }
 
+    pub fn set_default_sink(&self, sink_name: &str) {
+        if self.ptr.is_null() || sink_name.is_empty() {
+            return;
+        }
+        if let Ok(c_name) = CString::new(sink_name) {
+            unsafe { kanso_pa_set_default_sink(self.ptr, c_name.as_ptr()) };
+        }
+    }
+
+    pub fn set_source_mute(&self, index: u32, muted: bool) {
+        if !self.ptr.is_null() {
+            unsafe { kanso_pa_set_source_mute(self.ptr, index, i32::from(muted)) };
+        }
+    }
+
     pub fn set_app_volume(&self, index: u32, percent: u32) {
         if !self.ptr.is_null() {
-            unsafe { kanso_pa_set_sink_input_volume(self.ptr, index, percent.min(100)) };
+            unsafe {
+                kanso_pa_set_sink_input_volume(self.ptr, index, percent.min(MAX_VOLUME_PERCENT))
+            };
         }
     }
 

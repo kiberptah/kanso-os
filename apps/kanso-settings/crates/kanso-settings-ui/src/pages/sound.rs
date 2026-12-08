@@ -1,7 +1,12 @@
+use crate::pages::sound_routing::{
+    build_virtual_route_row, render_diagnostics_results, render_split_builder,
+    render_virtual_add_panel, resolve_route_status_badge, SplitBuilderCallbacks, SplitBuilderDraft,
+    VirtualAddCallbacks, VirtualAddView,
+};
 use crate::pages::{
     add_card_separator, bind_setting_label_highlight, disable_scroll_wheel, make_card,
-    make_page_scaffold_with_undo, make_setting_row, BuiltPage, DropdownButton, EditableSlider,
-    NumericValueField, PageUndoHandle, UndoFooter,
+    make_page_scaffold_with_undo, make_setting_row, scroll_to_widget, BuiltPage, DropdownButton,
+    EditableSlider, NumericValueField, PageUndoHandle, UndoFooter,
 };
 use crate::window::navigate_to_page;
 use gtk::cairo;
@@ -11,7 +16,18 @@ use gtk::pango::EllipsizeMode;
 use gtk::prelude::*;
 use gtk::{
     Align, Box as GtkBox, Button, DrawingArea, FlowBox, IconSize, Image, Label, Orientation, Scale,
-    SelectionMode, StateFlags, Switch, ToggleButton, Widget,
+    ScrolledWindow, SelectionMode, Separator, StateFlags, Switch, ToggleButton, Widget,
+};
+use kanso_settings_core::audio_routing::{
+    apply_router_policy, build_default_stereo_pairs, clean_device_label, detect_patchbay_tool,
+    detect_unsplit_multichannel_sinks, device_id_matches, find_device_quirk, find_split_for_sink,
+    get_mono_mic_mode, input_split_node_name, is_collapsed_split_parent, load_audio_routing_config,
+    mirror_node_name, query_router_status, reload_router, reset_wireplumber_state,
+    rnnoise_ladspa_available, run_audio_diagnostics, save_audio_routing_config, set_mono_mic_mode,
+    split_channel_badge, split_pair_node_name, stable_card_match_id, stable_sink_device_match,
+    stable_source_device_match, test_hardware_channels, unique_id, upsert_device_quirk,
+    virtual_channel_node_name, AudioRoutingConfig, LatencyPreset, LdacQuality, MonoMicMode,
+    RouterStatus,
 };
 use kanso_settings_core::history::UndoStack;
 use kanso_settings_core::paths::KansoPaths;
@@ -23,14 +39,34 @@ use kanso_settings_core::sound::{
     SoundSnapshot, MAX_LATENCY_OFFSET_MS, MIN_LATENCY_OFFSET_MS, STANDARD_MAX_VOLUME_PERCENT,
 };
 use std::cell::{Cell, RefCell};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::f64::consts::PI;
+use std::process::{Command, Stdio};
 use std::rc::Rc;
 use std::sync::{
-    atomic::{AtomicBool, Ordering},
+    atomic::{AtomicBool, AtomicU64, Ordering},
     Arc, Mutex,
 };
+use std::thread;
 use std::time::{Duration, Instant};
+
+thread_local! {
+    static SOUND_PAGE_SLOTS: RefCell<HashMap<u64, std::rc::Weak<RefCell<SoundPageState>>>> =
+        RefCell::new(HashMap::new());
+}
+static NEXT_SOUND_SLOT_ID: AtomicU64 = AtomicU64::new(1);
+
+fn dispatch_to_sound_page(
+    slot_id: u64,
+    f: impl FnOnce(&Rc<RefCell<SoundPageState>>) + Send + 'static,
+) {
+    glib::MainContext::default().invoke(move || {
+        let target = SOUND_PAGE_SLOTS.with(|m| m.borrow().get(&slot_id).and_then(|w| w.upgrade()));
+        if let Some(rc) = target {
+            f(&rc);
+        }
+    });
+}
 
 const METER_TICK_MS: u64 = 33;
 const ECHO_SUPPRESS_MS: u64 = 240;
@@ -297,6 +333,7 @@ fn attach_scale_tick(scale: &Scale, tick_value: Rc<Cell<Option<f64>>>) {
 #[derive(Debug, Clone, PartialEq)]
 struct SoundUndoState {
     prefs: SoundPreferences,
+    routing: AudioRoutingConfig,
     default_sink: String,
     default_source: String,
     sink_states: BTreeMap<u32, (u32, bool, i32)>,
@@ -305,7 +342,11 @@ struct SoundUndoState {
 }
 
 impl SoundUndoState {
-    fn from_live(prefs: &SoundPreferences, snap: &SoundSnapshot) -> Self {
+    fn from_live(
+        prefs: &SoundPreferences,
+        routing: &AudioRoutingConfig,
+        snap: &SoundSnapshot,
+    ) -> Self {
         let mut sink_states = BTreeMap::new();
         for s in &snap.sinks {
             sink_states.insert(
@@ -336,6 +377,7 @@ impl SoundUndoState {
         }
         Self {
             prefs: prefs.clone(),
+            routing: routing.clone(),
             default_sink: snap.server.default_sink_name.clone(),
             default_source: snap.server.default_source_name.clone(),
             sink_states,
@@ -371,8 +413,12 @@ type ChannelSliderRow = (Scale, Label, Rc<Cell<bool>>, Rc<Cell<Option<Instant>>>
 /* ── Page Shared Model & Widget Handles ───────────────────────────────────── */
 
 struct SoundPageState {
+    slot_id: u64,
+    scrolled: ScrolledWindow,
     paths: KansoPaths,
     prefs: SoundPreferences,
+    routing: AudioRoutingConfig,
+    router_status: RouterStatus,
     snapshot: SoundSnapshot,
     client: Option<Rc<LiveSoundClient>>,
     footer: UndoFooter,
@@ -380,6 +426,11 @@ struct SoundPageState {
     history_initialized: bool,
     suppress_ui: Rc<Cell<bool>>,
     visible: bool,
+    show_raw_hardware: bool,
+    split_draft: Rc<RefCell<Option<SplitBuilderDraft>>>,
+    virtual_add_view: VirtualAddView,
+    expanded_quirk_cards: HashSet<String>,
+    hardware_card_widgets: Vec<(String, String, GtkBox)>,
 
     /* Echo-suppression guards for primary output & input sliders */
     out_dragging: Rc<Cell<bool>>,
@@ -400,9 +451,14 @@ struct SoundPageState {
     disconnected_box: GtkBox,
 
     /* Output card widgets */
+    out_raw_toggle: ToggleButton,
     out_state_badge: Label,
     out_db_lbl: Label,
     out_meter: LevelMeterWidget,
+    out_mc_banner: GtkBox,
+    out_mc_title_lbl: Label,
+    out_mc_target_sink: Rc<Cell<Option<u32>>>,
+    out_split_builder_box: GtkBox,
     out_devices_box: GtkBox,
     out_devices_sig: String,
     out_controls_box: GtkBox,
@@ -455,6 +511,15 @@ struct SoundPageState {
     in_channels_box: GtkBox,
     in_channels_sig: String,
     in_channel_sliders: Vec<ChannelSliderRow>,
+    in_mono_mic_row: GtkBox,
+    in_mono_mic_dd: DropdownButton,
+    in_mono_mic_target: Rc<RefCell<Option<(String, String)>>>,
+    in_rnnoise_switch: Switch,
+    in_vad_row: GtkBox,
+    in_vad_slider: EditableSlider,
+    in_aec_switch: Switch,
+    in_bt_aec_warn: GtkBox,
+    in_agc_block_switch: Switch,
 
     /* Applications mixer widgets */
     playback_empty_lbl: Label,
@@ -464,6 +529,13 @@ struct SoundPageState {
     recording_list_box: GtkBox,
     recording_rows: HashMap<u32, StreamRowWidgets>,
 
+    /* Virtual devices & routing widgets (#routing) */
+    routing_add_toggle: ToggleButton,
+    routing_add_panel: GtkBox,
+    routing_empty_lbl: Label,
+    routing_list_box: GtkBox,
+    routing_sig: String,
+
     /* Hardware & profiles widgets */
     cards_box: GtkBox,
     cards_empty_lbl: Label,
@@ -472,12 +544,23 @@ struct SoundPageState {
     latency_toggle: ToggleButton,
     latency_box: GtkBox,
     latency_sig: String,
+    bt_policy_sep: Separator,
+    bt_policy_toggle_row: GtkBox,
+    bt_policy_toggle: ToggleButton,
+    bt_policy_box: GtkBox,
+    bt_hfp_switch: Switch,
+    bt_ldac_dd: DropdownButton,
+    bt_le_disable_switch: Switch,
 
     /* Preferences & engine summary widgets */
     boost_switch: Switch,
     monitors_switch: Switch,
     event_sounds_switch: Switch,
     feedback_sounds_switch: Switch,
+    latency_preset_dd: DropdownButton,
+    diag_run_btn: Button,
+    diag_box: GtkBox,
+    reset_audio_state_btn: Button,
     server_val_lbl: Label,
     format_val_lbl: Label,
 }
@@ -605,9 +688,167 @@ fn make_device_row_button(
     btn
 }
 
-fn sink_meta_line(s: &AudioSink) -> String {
+fn set_parent_card_highlight(
+    state: &Rc<RefCell<SoundPageState>>,
+    parent_match: &str,
+    active: bool,
+) {
+    if parent_match.trim().is_empty() {
+        return;
+    }
+    let st = state.borrow();
+    for (bus_id, card_name, widget) in &st.hardware_card_widgets {
+        if device_id_matches(parent_match, bus_id, card_name, "") {
+            let ctx = widget.style_context();
+            if active {
+                ctx.add_class("kanso-sound-parent-highlight");
+            } else {
+                ctx.remove_class("kanso-sound-parent-highlight");
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn make_output_device_row(
+    state: &Rc<RefCell<SoundPageState>>,
+    icon_name: &str,
+    title: &str,
+    meta: &str,
+    pill_badge: Option<&str>,
+    parent_match: Option<String>,
+    edit_split_id: Option<String>,
+    is_default: bool,
+    on_activate: impl Fn() + 'static,
+) -> GtkBox {
+    let wrap = GtkBox::new(Orientation::Horizontal, 6);
+    wrap.set_hexpand(true);
+
+    let btn = Button::new();
+    btn.set_relief(gtk::ReliefStyle::None);
+    btn.set_hexpand(true);
+    btn.set_focus_on_click(false);
+    btn.style_context().add_class("kanso-sound-device-row");
+    if is_default {
+        btn.style_context().add_class("kanso-sound-device-active");
+    }
+
+    let row = GtkBox::new(Orientation::Horizontal, 10);
+    row.set_hexpand(true);
+
+    let icon = Image::from_icon_name(Some(icon_name), IconSize::Menu);
+    icon.set_pixel_size(18);
+    icon.set_valign(Align::Center);
+
+    let text_col = GtkBox::new(Orientation::Vertical, 2);
+    text_col.set_hexpand(true);
+    text_col.set_valign(Align::Center);
+
+    let title_line = GtkBox::new(Orientation::Horizontal, 6);
+    let title_lbl = Label::new(Some(title));
+    title_lbl.set_halign(Align::Start);
+    title_lbl.set_xalign(0.0);
+    title_lbl.set_ellipsize(EllipsizeMode::End);
+    title_lbl.style_context().add_class("kanso-body-strong");
+    title_lbl.style_context().add_class("kanso-setting-title");
+    title_line.pack_start(&title_lbl, false, true, 0);
+
+    if let Some(pill) = pill_badge {
+        let p = Label::new(Some(pill));
+        p.set_valign(Align::Center);
+        p.style_context().add_class("kanso-micro-strong");
+        p.style_context().add_class("kanso-badge-neutral");
+        title_line.pack_start(&p, false, false, 0);
+    }
+    text_col.pack_start(&title_line, false, false, 0);
+
+    if !meta.trim().is_empty() {
+        let meta_lbl = Label::new(Some(meta));
+        meta_lbl.set_halign(Align::Start);
+        meta_lbl.set_xalign(0.0);
+        meta_lbl.set_ellipsize(EllipsizeMode::End);
+        meta_lbl.style_context().add_class("kanso-caption");
+        meta_lbl.style_context().add_class("kanso-muted");
+        text_col.pack_start(&meta_lbl, false, false, 0);
+    }
+
+    row.pack_start(&icon, false, false, 0);
+    row.pack_start(&text_col, true, true, 0);
+
+    if is_default {
+        let badge = Label::new(Some("Default"));
+        badge.set_valign(Align::Center);
+        badge.style_context().add_class("kanso-micro-strong");
+        badge.style_context().add_class("kanso-badge-accent");
+        row.pack_end(&badge, false, false, 0);
+    } else {
+        let radio = Image::from_icon_name(Some("radio-symbolic"), IconSize::Menu);
+        radio.set_pixel_size(14);
+        radio.set_valign(Align::Center);
+        radio.style_context().add_class("kanso-muted");
+        row.pack_end(&radio, false, false, 0);
+    }
+
+    btn.add(&row);
+    btn.connect_clicked(move |_| on_activate());
+
+    if let Some(pm) = parent_match {
+        let pm_enter = pm.clone();
+        let st_enter = Rc::downgrade(state);
+        btn.connect_enter_notify_event(move |_, _| {
+            if let Some(rc) = st_enter.upgrade() {
+                set_parent_card_highlight(&rc, &pm_enter, true);
+            }
+            glib::Propagation::Proceed
+        });
+        let st_leave = Rc::downgrade(state);
+        btn.connect_leave_notify_event(move |_, _| {
+            if let Some(rc) = st_leave.upgrade() {
+                set_parent_card_highlight(&rc, &pm, false);
+            }
+            glib::Propagation::Proceed
+        });
+    }
+
+    wrap.pack_start(&btn, true, true, 0);
+
+    if let Some(split_id) = edit_split_id {
+        let edit_btn = Button::new();
+        edit_btn.set_relief(gtk::ReliefStyle::None);
+        edit_btn.set_focus_on_click(false);
+        edit_btn.set_valign(Align::Center);
+        edit_btn.set_tooltip_text(Some("Edit stereo split pairs"));
+        edit_btn.style_context().add_class("kanso-icon-btn-sm");
+        let edit_img = Image::from_icon_name(Some("document-edit-symbolic"), IconSize::Menu);
+        edit_img.set_pixel_size(14);
+        edit_btn.set_image(Some(&edit_img));
+        let st_weak = Rc::downgrade(state);
+        edit_btn.connect_clicked(move |_| {
+            if let Some(rc) = st_weak.upgrade() {
+                open_split_builder_for_existing(&rc, &split_id);
+            }
+        });
+        wrap.pack_end(&edit_btn, false, false, 0);
+    }
+
+    wrap
+}
+
+fn sink_meta_line(s: &AudioSink, routing: &AudioRoutingConfig) -> String {
     let mut parts: Vec<String> = Vec::new();
-    if let Some(bus) = format_bus_badge(&s.bus, &s.name, s.active_port.as_deref()) {
+    if s.kanso_managed {
+        if let Some((sp, _)) = find_split_for_sink(s, routing) {
+            if !sp.device_label.trim().is_empty() {
+                parts.push(sp.device_label.clone());
+            }
+        } else if s.name.starts_with("kanso_mirror_") {
+            parts.push("Simultaneous Output".to_string());
+        } else if s.name.starts_with("kanso_vchan_") {
+            parts.push("App Mixer Channel".to_string());
+        } else {
+            parts.push("Virtual".to_string());
+        }
+    } else if let Some(bus) = format_bus_badge(&s.bus, &s.name, s.active_port.as_deref()) {
         parts.push(bus.to_string());
     }
     if let Some(port) = s.active_port_description() {
@@ -686,10 +927,581 @@ fn card_meta_line(c: &AudioCard) -> String {
 
 fn commit_undo_snapshot(state: &Rc<RefCell<SoundPageState>>) {
     let mut st = state.borrow_mut();
-    let cur = SoundUndoState::from_live(&st.prefs, &st.snapshot);
+    let cur = SoundUndoState::from_live(&st.prefs, &st.routing, &st.snapshot);
     st.history.record(cur);
     let (u, r) = (st.history.can_undo(), st.history.can_redo());
     st.footer.update_sensitivity(u, r);
+}
+
+fn sync_routing_policy_widgets(st: &SoundPageState) {
+    let vp = &st.routing.voice_processing;
+    let rnnoise_on = vp.enabled && vp.noise_suppression;
+    let aec_on = vp.enabled && vp.echo_cancel;
+    st.in_rnnoise_switch.set_active(rnnoise_on);
+    st.in_vad_row.set_visible(rnnoise_on);
+    st.in_vad_slider.set_value_quiet(vp.vad_threshold as f64);
+    st.in_aec_switch.set_active(aec_on);
+    st.in_bt_aec_warn.set_visible(
+        aec_on
+            && st
+                .snapshot
+                .default_sink()
+                .is_some_and(AudioSink::is_bluetooth),
+    );
+    st.in_agc_block_switch
+        .set_active(st.routing.policy.block_webrtc_agc);
+
+    st.bt_hfp_switch
+        .set_active(st.routing.policy.bluetooth_autoswitch_hfp);
+    st.bt_ldac_dd
+        .set_label_quiet(LdacQuality::parse(&st.routing.policy.bluetooth_ldac_quality).label());
+    st.bt_le_disable_switch
+        .set_active(st.routing.policy.bluetooth_disable_le_audio);
+
+    st.latency_preset_dd
+        .set_label_quiet(LatencyPreset::parse(&st.routing.policy.latency_preset).label());
+}
+
+fn spawn_router_status_refresh(state: &Rc<RefCell<SoundPageState>>) {
+    let (slot_id, is_live) = {
+        let st = state.borrow();
+        (st.slot_id, st.paths.is_live_home())
+    };
+    if !is_live {
+        return;
+    }
+    thread::spawn(move || {
+        let status = query_router_status();
+        dispatch_to_sound_page(slot_id, move |rc| {
+            {
+                let mut st = rc.borrow_mut();
+                st.router_status = status;
+                st.routing_sig.clear();
+            }
+            let snap = rc.borrow().snapshot.clone();
+            sync_snapshot_to_ui(rc, snap);
+        });
+    });
+}
+
+fn persist_and_apply_routing(
+    state: &Rc<RefCell<SoundPageState>>,
+    apply_policy: bool,
+    status_msg: &str,
+) {
+    let (paths, cfg, slot_id, snap) = {
+        let mut st = state.borrow_mut();
+        st.suppress_ui.set(true);
+        sync_routing_policy_widgets(&st);
+        st.out_devices_sig.clear();
+        st.routing_sig.clear();
+        st.suppress_ui.set(false);
+        (
+            st.paths.clone(),
+            st.routing.clone(),
+            st.slot_id,
+            st.snapshot.clone(),
+        )
+    };
+
+    if let Err(err) = save_audio_routing_config(&paths, &cfg) {
+        state
+            .borrow()
+            .footer
+            .set_status_warn(&format!("Failed to save audio routing config: {err}"));
+        return;
+    }
+
+    commit_undo_snapshot(state);
+    sync_snapshot_to_ui(state, snap);
+    state.borrow().footer.set_status_ok(status_msg);
+
+    if !paths.is_live_home() {
+        return;
+    }
+
+    let msg_owned = status_msg.to_string();
+    thread::spawn(move || {
+        let policy_res = if apply_policy {
+            Some(apply_router_policy())
+        } else {
+            None
+        };
+        let reload_res = reload_router();
+        let fresh_status = query_router_status();
+
+        dispatch_to_sound_page(slot_id, move |rc| {
+            {
+                let mut st = rc.borrow_mut();
+                st.router_status = fresh_status;
+                st.routing_sig.clear();
+                st.out_devices_sig.clear();
+            }
+            if let Some(client) = rc.borrow().client.clone() {
+                client.refresh();
+            }
+            let st = rc.borrow();
+            match (policy_res, reload_res) {
+                (Some(Err(_)), Err(_)) | (None, Err(_)) => {
+                    st.footer.set_status_ok(&format!(
+                        "{msg_owned} (saved; audio router daemon inactive)"
+                    ));
+                }
+                _ => {
+                    st.footer.set_status_ok(&msg_owned);
+                }
+            }
+        });
+    });
+}
+
+fn spawn_test_hardware_channels(
+    state: &Rc<RefCell<SoundPageState>>,
+    node_name: String,
+    ch0: u32,
+    ch1: u32,
+    side: &'static str,
+) {
+    let slot_id = state.borrow().slot_id;
+    let ch_num = if side == "right" { ch1 + 1 } else { ch0 + 1 };
+    let side_lbl = if side == "right" { "Right" } else { "Left" };
+    state
+        .borrow()
+        .footer
+        .set_status_ok(&format!("Playing {side_lbl} test chime (Ch {ch_num})…"));
+
+    thread::spawn(move || {
+        let res = test_hardware_channels(&node_name, &[ch0, ch1], side);
+        dispatch_to_sound_page(slot_id, move |rc| {
+            let st = rc.borrow();
+            match res {
+                Ok(msg) => st.footer.set_status_ok(&msg),
+                Err(_) => {
+                    // Graceful fallback via direct libpulse channel test when router isn't installed
+                    if let Some(client) = st.client.as_ref() {
+                        let fallback_pos = if side == "right" { 2 } else { 1 };
+                        client.test_channel(Some(&node_name), fallback_pos);
+                        st.footer.set_status_ok(&format!(
+                            "Played {side_lbl} preview chime (Ch {ch_num})"
+                        ));
+                    } else {
+                        st.footer.set_status_warn(
+                            "Channel test requires kanso-audio-router or an active audio server.",
+                        );
+                    }
+                }
+            }
+        });
+    });
+}
+
+fn open_split_builder_for_sink(state: &Rc<RefCell<SoundPageState>>, sink_index: u32) {
+    let draft_opt = {
+        let st = state.borrow();
+        st.snapshot
+            .sinks
+            .iter()
+            .find(|s| s.index == sink_index)
+            .map(|sink| {
+                let dev_match = stable_sink_device_match(sink);
+                if let Some(existing) = st.routing.output_splits.iter().find(|sp| {
+                    device_id_matches(
+                        &sp.device_match,
+                        &sink.device_bus_id,
+                        &sink.name,
+                        &sink.device_serial,
+                    )
+                }) {
+                    let max_ch = existing
+                        .pairs
+                        .iter()
+                        .flat_map(|p| p.channels.iter().copied())
+                        .max()
+                        .map(|m| (m + 1) as usize)
+                        .unwrap_or(4);
+                    SplitBuilderDraft {
+                        editing_id: Some(existing.id.clone()),
+                        device_match: existing.device_match.clone(),
+                        device_label: existing.device_label.clone(),
+                        test_node_name: sink.name.clone(),
+                        channel_count: sink.channels.len().max(max_ch).max(4),
+                        profile_mode: existing.profile_mode.clone(),
+                        pairs: existing.pairs.clone(),
+                    }
+                } else {
+                    let default_split = build_default_stereo_pairs(
+                        &dev_match,
+                        &sink.description,
+                        sink.channels.len(),
+                    );
+                    SplitBuilderDraft {
+                        editing_id: None,
+                        device_match: default_split.device_match,
+                        device_label: default_split.device_label,
+                        test_node_name: sink.name.clone(),
+                        channel_count: sink.channels.len().max(4),
+                        profile_mode: default_split.profile_mode,
+                        pairs: default_split.pairs,
+                    }
+                }
+            })
+    };
+
+    if let Some(draft) = draft_opt {
+        *state.borrow().split_draft.borrow_mut() = Some(draft);
+        refresh_split_builder_ui(state);
+        let (sc, target) = {
+            let st = state.borrow();
+            (
+                st.scrolled.clone(),
+                st.out_split_builder_box.upcast_ref::<Widget>().clone(),
+            )
+        };
+        glib::idle_add_local_once(move || {
+            let _ = scroll_to_widget(&sc, &target);
+        });
+    }
+}
+
+fn open_split_builder_for_existing(state: &Rc<RefCell<SoundPageState>>, split_id: &str) {
+    let draft_opt = {
+        let st = state.borrow();
+        st.routing
+            .output_splits
+            .iter()
+            .find(|sp| sp.id == split_id)
+            .map(|sp| {
+                let hw_sink = st.snapshot.sinks.iter().find(|s| {
+                    !s.kanso_managed
+                        && device_id_matches(
+                            &sp.device_match,
+                            &s.device_bus_id,
+                            &s.name,
+                            &s.device_serial,
+                        )
+                });
+                let max_ch = sp
+                    .pairs
+                    .iter()
+                    .flat_map(|p| p.channels.iter().copied())
+                    .max()
+                    .map(|m| (m + 1) as usize)
+                    .unwrap_or(4);
+                let test_node_name = hw_sink
+                    .map(|s| s.name.clone())
+                    .unwrap_or_else(|| sp.device_match.clone());
+                let ch_count = hw_sink
+                    .map(|s| s.channels.len())
+                    .unwrap_or(max_ch)
+                    .max(max_ch)
+                    .max(4);
+                SplitBuilderDraft {
+                    editing_id: Some(sp.id.clone()),
+                    device_match: sp.device_match.clone(),
+                    device_label: sp.device_label.clone(),
+                    test_node_name,
+                    channel_count: ch_count,
+                    profile_mode: sp.profile_mode.clone(),
+                    pairs: sp.pairs.clone(),
+                }
+            })
+    };
+
+    if let Some(draft) = draft_opt {
+        *state.borrow().split_draft.borrow_mut() = Some(draft);
+        refresh_split_builder_ui(state);
+        let (sc, target) = {
+            let st = state.borrow();
+            (
+                st.scrolled.clone(),
+                st.out_split_builder_box.upcast_ref::<Widget>().clone(),
+            )
+        };
+        glib::idle_add_local_once(move || {
+            let _ = scroll_to_widget(&sc, &target);
+        });
+    }
+}
+
+fn refresh_split_builder_ui(state: &Rc<RefCell<SoundPageState>>) {
+    let (builder_box, draft_cell) = {
+        let st = state.borrow();
+        (st.out_split_builder_box.clone(), Rc::clone(&st.split_draft))
+    };
+
+    let st_test = Rc::downgrade(state);
+    let st_apply = Rc::downgrade(state);
+    let st_remove = Rc::downgrade(state);
+    let st_cancel = Rc::downgrade(state);
+
+    render_split_builder(
+        &builder_box,
+        &draft_cell,
+        SplitBuilderCallbacks {
+            on_test_channel: Rc::new(move |node, ch0, ch1, side| {
+                if let Some(rc) = st_test.upgrade() {
+                    spawn_test_hardware_channels(&rc, node, ch0, ch1, side);
+                }
+            }),
+            on_apply: Rc::new(move |draft| {
+                if let Some(rc) = st_apply.upgrade() {
+                    let label = draft.device_label.clone();
+                    let edit_id = draft.editing_id.clone();
+                    {
+                        let mut st = rc.borrow_mut();
+                        let existing_ids: Vec<String> = st
+                            .routing
+                            .output_splits
+                            .iter()
+                            .map(|s| s.id.clone())
+                            .collect();
+                        let built = draft.into_output_split(&existing_ids);
+                        if let Some(eid) = edit_id {
+                            if let Some(slot) =
+                                st.routing.output_splits.iter_mut().find(|s| s.id == eid)
+                            {
+                                *slot = built;
+                            } else {
+                                st.routing.output_splits.push(built);
+                            }
+                        } else {
+                            st.routing.output_splits.push(built);
+                        }
+                        *st.split_draft.borrow_mut() = None;
+                    }
+                    refresh_split_builder_ui(&rc);
+                    persist_and_apply_routing(
+                        &rc,
+                        true,
+                        &format!("Applied stereo split pairs for {label}"),
+                    );
+                }
+            }),
+            on_remove: Rc::new(move |split_id| {
+                if let Some(rc) = st_remove.upgrade() {
+                    {
+                        let mut st = rc.borrow_mut();
+                        st.routing.output_splits.retain(|s| s.id != split_id);
+                        *st.split_draft.borrow_mut() = None;
+                    }
+                    refresh_split_builder_ui(&rc);
+                    persist_and_apply_routing(&rc, true, "Removed stereo output split");
+                }
+            }),
+            on_cancel: Rc::new(move || {
+                if let Some(rc) = st_cancel.upgrade() {
+                    *rc.borrow().split_draft.borrow_mut() = None;
+                    refresh_split_builder_ui(&rc);
+                }
+            }),
+        },
+    );
+}
+
+fn refresh_virtual_add_ui(state: &Rc<RefCell<SoundPageState>>) {
+    let (panel, view, snap) = {
+        let st = state.borrow();
+        let active = !matches!(st.virtual_add_view, VirtualAddView::Hidden);
+        st.suppress_ui.set(true);
+        st.routing_add_toggle.set_active(active);
+        st.suppress_ui.set(false);
+        (
+            st.routing_add_panel.clone(),
+            st.virtual_add_view.clone(),
+            st.snapshot.clone(),
+        )
+    };
+
+    let st_view = Rc::downgrade(state);
+    let st_split = Rc::downgrade(state);
+    let st_mic = Rc::downgrade(state);
+    let st_mirror = Rc::downgrade(state);
+    let st_vchan = Rc::downgrade(state);
+
+    render_virtual_add_panel(
+        &panel,
+        &view,
+        &snap,
+        VirtualAddCallbacks {
+            on_change_view: Rc::new(move |next_view| {
+                if let Some(rc) = st_view.upgrade() {
+                    // Shortcut: if choosing Split Stereo Pairs and exactly 1 multi-channel sink exists, open builder directly!
+                    if matches!(next_view, VirtualAddView::PickSplitDevice) {
+                        let single_idx = {
+                            let st = rc.borrow();
+                            let cands: Vec<u32> = st
+                                .snapshot
+                                .sinks
+                                .iter()
+                                .filter(|s| !s.kanso_managed && s.channels.len() >= 4)
+                                .map(|s| s.index)
+                                .collect();
+                            if cands.len() == 1 {
+                                Some(cands[0])
+                            } else {
+                                None
+                            }
+                        };
+                        if let Some(idx) = single_idx {
+                            rc.borrow_mut().virtual_add_view = VirtualAddView::Hidden;
+                            refresh_virtual_add_ui(&rc);
+                            open_split_builder_for_sink(&rc, idx);
+                            return;
+                        }
+                    }
+                    rc.borrow_mut().virtual_add_view = next_view;
+                    refresh_virtual_add_ui(&rc);
+                }
+            }),
+            on_open_split_for_sink: Rc::new(move |sink_idx| {
+                if let Some(rc) = st_split.upgrade() {
+                    rc.borrow_mut().virtual_add_view = VirtualAddView::Hidden;
+                    refresh_virtual_add_ui(&rc);
+                    open_split_builder_for_sink(&rc, sink_idx);
+                }
+            }),
+            on_create_mono_mic: Rc::new(move |mut split| {
+                if let Some(rc) = st_mic.upgrade() {
+                    let name = split.name.clone();
+                    {
+                        let mut st = rc.borrow_mut();
+                        let ids: Vec<String> = st
+                            .routing
+                            .input_splits
+                            .iter()
+                            .map(|i| i.id.clone())
+                            .collect();
+                        split.id = unique_id(&split.id, &ids);
+                        st.routing.input_splits.push(split);
+                        st.virtual_add_view = VirtualAddView::Hidden;
+                    }
+                    refresh_virtual_add_ui(&rc);
+                    persist_and_apply_routing(&rc, false, &format!("Created mono mic '{name}'"));
+                }
+            }),
+            on_save_mirror: Rc::new(move |editing_id, mut mirror| {
+                if let Some(rc) = st_mirror.upgrade() {
+                    let name = mirror.name.clone();
+                    {
+                        let mut st = rc.borrow_mut();
+                        if let Some(eid) = editing_id {
+                            if let Some(slot) = st.routing.mirrors.iter_mut().find(|m| m.id == eid)
+                            {
+                                mirror.id = eid;
+                                *slot = mirror;
+                            } else {
+                                st.routing.mirrors.push(mirror);
+                            }
+                        } else {
+                            let ids: Vec<String> =
+                                st.routing.mirrors.iter().map(|m| m.id.clone()).collect();
+                            mirror.id = unique_id(&mirror.id, &ids);
+                            st.routing.mirrors.push(mirror);
+                        }
+                        st.virtual_add_view = VirtualAddView::Hidden;
+                    }
+                    refresh_virtual_add_ui(&rc);
+                    persist_and_apply_routing(
+                        &rc,
+                        false,
+                        &format!("Saved simultaneous output '{name}'"),
+                    );
+                }
+            }),
+            on_save_vchan: Rc::new(move |editing_id, mut vchan| {
+                if let Some(rc) = st_vchan.upgrade() {
+                    let name = vchan.name.clone();
+                    {
+                        let mut st = rc.borrow_mut();
+                        if let Some(eid) = editing_id {
+                            if let Some(slot) =
+                                st.routing.virtual_channels.iter_mut().find(|v| v.id == eid)
+                            {
+                                vchan.id = eid;
+                                *slot = vchan;
+                            } else {
+                                st.routing.virtual_channels.push(vchan);
+                            }
+                        } else {
+                            let ids: Vec<String> = st
+                                .routing
+                                .virtual_channels
+                                .iter()
+                                .map(|v| v.id.clone())
+                                .collect();
+                            vchan.id = unique_id(&vchan.id, &ids);
+                            st.routing.virtual_channels.push(vchan);
+                        }
+                        st.virtual_add_view = VirtualAddView::Hidden;
+                    }
+                    refresh_virtual_add_ui(&rc);
+                    persist_and_apply_routing(
+                        &rc,
+                        false,
+                        &format!("Saved virtual mixer channel '{name}'"),
+                    );
+                }
+            }),
+        },
+    );
+}
+
+fn spawn_run_diagnostics(state: &Rc<RefCell<SoundPageState>>) {
+    let (slot_id, paths, snap) = {
+        let st = state.borrow();
+        st.diag_run_btn.set_sensitive(false);
+        clear_box_children(&st.diag_box);
+        let loading = Label::new(Some("Running audio diagnostics…"));
+        loading.set_halign(Align::Start);
+        loading.style_context().add_class("kanso-caption");
+        loading.style_context().add_class("kanso-muted");
+        st.diag_box.pack_start(&loading, false, false, 0);
+        st.diag_box.show_all();
+        st.diag_box.set_visible(true);
+        (st.slot_id, st.paths.clone(), st.snapshot.clone())
+    };
+
+    thread::spawn(move || {
+        let diag = run_audio_diagnostics(&paths, Some(&snap));
+        dispatch_to_sound_page(slot_id, move |rc| {
+            let st = rc.borrow();
+            st.diag_run_btn.set_sensitive(true);
+            render_diagnostics_results(&st.diag_box, &diag);
+            st.diag_box.set_visible(true);
+            st.footer.set_status_ok(&format!(
+                "Diagnostics complete ({} check(s), {} warning(s))",
+                diag.checks.len(),
+                diag.warnings.len()
+            ));
+        });
+    });
+}
+
+fn spawn_reset_audio_state(state: &Rc<RefCell<SoundPageState>>) {
+    let slot_id = {
+        let st = state.borrow();
+        st.reset_audio_state_btn.set_sensitive(false);
+        st.footer
+            .set_status_ok("Clearing WirePlumber saved state and reloading wireplumber…");
+        st.slot_id
+    };
+    thread::spawn(move || {
+        let res = reset_wireplumber_state();
+        dispatch_to_sound_page(slot_id, move |rc| {
+            {
+                let st = rc.borrow();
+                st.reset_audio_state_btn.set_sensitive(true);
+                match res {
+                    Ok(msg) => st.footer.set_status_ok(&msg),
+                    Err(err) => st.footer.set_status_warn(&err),
+                }
+            }
+            if let Some(c) = rc.borrow().client.clone() {
+                c.refresh();
+            }
+            spawn_router_status_refresh(rc);
+        });
+    });
 }
 
 fn apply_undo_target(
@@ -697,11 +1509,13 @@ fn apply_undo_target(
     target: SoundUndoState,
     status_msg: &str,
 ) {
-    let (paths, client, old_prefs) = {
+    let (paths, client, old_prefs, old_routing, slot_id) = {
         let mut st = state.borrow_mut();
         st.suppress_ui.set(true);
         let old_p = st.prefs.clone();
+        let old_r = st.routing.clone();
         st.prefs = target.prefs.clone();
+        st.routing = target.routing.clone();
         st.boost_switch.set_active(st.prefs.over_amplification);
         st.monitors_switch.set_active(st.prefs.show_monitor_sources);
         st.event_sounds_switch
@@ -709,12 +1523,41 @@ fn apply_undo_target(
         st.feedback_sounds_switch
             .set_active(st.prefs.input_feedback_sounds);
         update_slider_upper_bounds(&st);
+        sync_routing_policy_widgets(&st);
+        st.out_devices_sig.clear();
+        st.routing_sig.clear();
+        st.cards_sig.clear();
         st.suppress_ui.set(false);
-        (st.paths.clone(), st.client.clone(), old_p)
+        (
+            st.paths.clone(),
+            st.client.clone(),
+            old_p,
+            old_r,
+            st.slot_id,
+        )
     };
 
     if old_prefs != target.prefs {
         let _ = apply_sound_preferences(&paths, &target.prefs, false);
+    }
+    if old_routing != target.routing {
+        let _ = save_audio_routing_config(&paths, &target.routing);
+        if paths.is_live_home() {
+            thread::spawn(move || {
+                let _ = apply_router_policy();
+                let _ = reload_router();
+                let status = query_router_status();
+                dispatch_to_sound_page(slot_id, move |rc| {
+                    {
+                        let mut st = rc.borrow_mut();
+                        st.router_status = status;
+                        st.routing_sig.clear();
+                    }
+                    let snap = rc.borrow().snapshot.clone();
+                    sync_snapshot_to_ui(rc, snap);
+                });
+            });
+        }
     }
     if let Some(client) = client {
         if !target.default_sink.is_empty() {
@@ -739,6 +1582,8 @@ fn apply_undo_target(
         client.refresh();
     }
 
+    let snap = state.borrow().snapshot.clone();
+    sync_snapshot_to_ui(state, snap);
     let st = state.borrow();
     st.footer
         .update_sensitivity(st.history.can_undo(), st.history.can_redo());
@@ -800,7 +1645,7 @@ fn sync_snapshot_to_ui(state: &Rc<RefCell<SoundPageState>>, snap: SoundSnapshot)
     st.suppress_ui.set(true);
 
     if !st.history_initialized && st.snapshot.connected {
-        let baseline = SoundUndoState::from_live(&st.prefs, &st.snapshot);
+        let baseline = SoundUndoState::from_live(&st.prefs, &st.routing, &st.snapshot);
         st.history.reset(baseline);
         st.history_initialized = true;
         st.footer.update_sensitivity(false, false);
@@ -860,35 +1705,84 @@ fn sync_snapshot_to_ui(state: &Rc<RefCell<SoundPageState>>, snap: SoundSnapshot)
     // ── 3. Per-Application Playback & Recording Streams ─────────────────────
     sync_streams_section(state, &mut st);
 
-    // ── 4. Hardware Cards, Profiles & Port Latency ──────────────────────────
+    // ── 4. Virtual Devices & Routing ────────────────────────────────────────
+    sync_routing_section(state, &mut st);
+
+    // ── 5. Hardware Cards, Profiles, Quirks, Bluetooth & Port Latency ───────
     sync_hardware_section(state, &mut st);
+
+    sync_routing_policy_widgets(&st);
 
     st.suppress_ui.set(false);
 }
 
 fn sync_output_section(state: &Rc<RefCell<SoundPageState>>, st: &mut SoundPageState) {
-    let default_name = st.snapshot.server.default_sink_name.clone();
-    let sig: String = st
+    // Contextual multi-channel detection banner
+    let unsplit = detect_unsplit_multichannel_sinks(&st.snapshot, &st.routing);
+    if let Some(first_mc) = unsplit.first() {
+        let clean_name = clean_device_label(&first_mc.description);
+        st.out_mc_title_lbl.set_text(&format!(
+            "Multi-channel interface detected ({clean_name} · {} outputs)",
+            first_mc.channels.len()
+        ));
+        st.out_mc_target_sink.set(Some(first_mc.index));
+        st.out_mc_banner.set_visible(true);
+    } else {
+        st.out_mc_target_sink.set(None);
+        st.out_mc_banner.set_visible(false);
+    }
+
+    let collapsed_count = st
         .snapshot
         .sinks
         .iter()
-        .map(|s| {
-            format!(
-                "{}|{}|{}|{}|{}|{};",
-                s.index,
-                s.name,
-                s.description,
-                s.active_port.as_deref().unwrap_or(""),
-                s.muted,
-                s.name == default_name
-            )
+        .filter(|s| is_collapsed_split_parent(s, &st.routing))
+        .count();
+    let non_collapsed_count = st.snapshot.sinks.len().saturating_sub(collapsed_count);
+    let can_collapse = collapsed_count > 0 && non_collapsed_count > 0;
+    st.out_raw_toggle.set_visible(can_collapse);
+    if !can_collapse && st.show_raw_hardware {
+        st.show_raw_hardware = false;
+        st.out_raw_toggle.set_active(false);
+    }
+
+    let visible_sinks: Vec<AudioSink> = st
+        .snapshot
+        .sinks
+        .iter()
+        .filter(|s| {
+            !can_collapse || st.show_raw_hardware || !is_collapsed_split_parent(s, &st.routing)
         })
+        .cloned()
         .collect();
+
+    let default_name = st.snapshot.server.default_sink_name.clone();
+    let sig: String = format!(
+        "raw={}:splits={}:{}",
+        st.show_raw_hardware,
+        st.routing.output_splits.len(),
+        visible_sinks
+            .iter()
+            .map(|s| {
+                let badge = split_channel_badge(s, &st.routing).unwrap_or_default();
+                format!(
+                    "{}|{}|{}|{}|{}|{}|{};",
+                    s.index,
+                    s.name,
+                    s.description,
+                    s.active_port.as_deref().unwrap_or(""),
+                    s.muted,
+                    s.name == default_name,
+                    badge
+                )
+            })
+            .collect::<String>()
+    );
 
     if sig != st.out_devices_sig {
         st.out_devices_sig = sig;
         clear_box_children(&st.out_devices_box);
-        if st.snapshot.sinks.is_empty() {
+        if visible_sinks.is_empty() {
             let empty = Label::new(Some("No audio output devices detected."));
             empty.set_halign(Align::Start);
             empty.style_context().add_class("kanso-caption");
@@ -897,31 +1791,63 @@ fn sync_output_section(state: &Rc<RefCell<SoundPageState>>, st: &mut SoundPageSt
             empty.show();
         } else {
             let active_idx = st.snapshot.default_sink().map(|s| s.index);
-            for sink in &st.snapshot.sinks {
+            for sink in &visible_sinks {
                 let is_def = Some(sink.index) == active_idx;
                 let sink_name = sink.name.clone();
                 let desc = sink.description.clone();
                 let desc_for_cb = desc.clone();
-                let meta = sink_meta_line(sink);
-                let icon = sink_device_icon(sink);
+                let meta = sink_meta_line(sink, &st.routing);
+                let icon = if let Some((_, pair)) = find_split_for_sink(sink, &st.routing) {
+                    if pair.icon == "audio-headphones-symbolic" {
+                        "audio-headphones-symbolic"
+                    } else {
+                        "audio-speakers-symbolic"
+                    }
+                } else {
+                    sink_device_icon(sink)
+                };
+                let badge = split_channel_badge(sink, &st.routing);
+                let split_info = find_split_for_sink(sink, &st.routing);
+                let parent_match =
+                    split_info
+                        .map(|(sp, _)| sp.device_match.clone())
+                        .or_else(|| {
+                            if !sink.kanso_parent_node.is_empty() {
+                                Some(sink.kanso_parent_node.clone())
+                            } else {
+                                None
+                            }
+                        });
+                let edit_split_id = split_info.map(|(sp, _)| sp.id.clone());
+
                 let st_weak = Rc::downgrade(state);
-                let row_btn = make_device_row_button(icon, &desc, &meta, is_def, move || {
-                    if is_def {
-                        return;
-                    }
-                    if let Some(rc) = st_weak.upgrade() {
-                        commit_undo_snapshot(&rc);
-                        let client = rc.borrow().client.clone();
-                        if let Some(c) = client {
-                            c.set_default_sink(&sink_name);
+                let row_widget = make_output_device_row(
+                    state,
+                    icon,
+                    &desc,
+                    &meta,
+                    badge.as_deref(),
+                    parent_match,
+                    edit_split_id,
+                    is_def,
+                    move || {
+                        if is_def {
+                            return;
                         }
-                        rc.borrow()
-                            .footer
-                            .set_status_ok(&format!("Output switched to {desc_for_cb}"));
-                    }
-                });
-                st.out_devices_box.pack_start(&row_btn, false, false, 0);
-                row_btn.show_all();
+                        if let Some(rc) = st_weak.upgrade() {
+                            commit_undo_snapshot(&rc);
+                            let client = rc.borrow().client.clone();
+                            if let Some(c) = client {
+                                c.set_default_sink(&sink_name);
+                            }
+                            rc.borrow()
+                                .footer
+                                .set_status_ok(&format!("Output switched to {desc_for_cb}"));
+                        }
+                    },
+                );
+                st.out_devices_box.pack_start(&row_widget, false, false, 0);
+                row_widget.show_all();
             }
         }
     }
@@ -1220,8 +2146,11 @@ fn sync_input_section(state: &Rc<RefCell<SoundPageState>>, st: &mut SoundPageSta
         st.in_mic_test_btn.set_sensitive(false);
         st.in_state_badge.set_text("No Input");
         st.in_db_lbl.set_text("—");
+        sync_mono_mic_row(st, None);
         return;
     };
+
+    sync_mono_mic_row(st, Some(&active));
 
     st.in_controls_box.set_visible(true);
     st.in_mic_test_btn.set_sensitive(true);
@@ -1390,6 +2319,503 @@ fn sync_input_section(state: &Rc<RefCell<SoundPageState>>, st: &mut SoundPageSta
         st.in_channels_toggle.set_active(false);
         st.in_channels_box.set_visible(false);
     }
+}
+
+fn sync_mono_mic_row(st: &mut SoundPageState, active: Option<&AudioSource>) {
+    // Pick the active >=2ch hardware source, or parent of active managed mono mic, or any connected >=2ch USB/hardware source
+    let target: Option<(String, String)> = active
+        .and_then(|src| {
+            if !src.is_monitor && !src.kanso_managed && src.channels.len() >= 2 {
+                Some((
+                    stable_source_device_match(src),
+                    clean_device_label(&src.description),
+                ))
+            } else if src.kanso_managed {
+                st.routing
+                    .input_splits
+                    .iter()
+                    .find(|sp| input_split_node_name(&sp.id) == src.name)
+                    .map(|sp| (sp.device_match.clone(), sp.device_label.clone()))
+            } else {
+                None
+            }
+        })
+        .or_else(|| {
+            st.snapshot
+                .sources
+                .iter()
+                .find(|s| {
+                    !s.is_monitor && !s.kanso_managed && s.channels.len() >= 2 && s.bus == "usb"
+                })
+                .or_else(|| {
+                    st.snapshot
+                        .sources
+                        .iter()
+                        .find(|s| !s.is_monitor && !s.kanso_managed && s.channels.len() >= 2)
+                })
+                .map(|s| {
+                    (
+                        stable_source_device_match(s),
+                        clean_device_label(&s.description),
+                    )
+                })
+        })
+        .or_else(|| {
+            st.routing
+                .input_splits
+                .iter()
+                .find(|sp| sp.mode == "mono")
+                .map(|sp| (sp.device_match.clone(), sp.device_label.clone()))
+        });
+
+    if let Some((dev_match, dev_label)) = target {
+        let mode = get_mono_mic_mode(&st.routing, &dev_match);
+        *st.in_mono_mic_target.borrow_mut() = Some((dev_match, dev_label));
+        st.in_mono_mic_dd.set_label_quiet(mode.label());
+        st.in_mono_mic_row.set_visible(true);
+    } else {
+        *st.in_mono_mic_target.borrow_mut() = None;
+        st.in_mono_mic_row.set_visible(false);
+    }
+}
+
+fn friendly_sink_label(snap: &SoundSnapshot, node_name: &str) -> String {
+    if node_name.trim().is_empty() {
+        return "Default Output".to_string();
+    }
+    if let Some(s) = snap.sinks.iter().find(|s| s.name == node_name) {
+        return s.description.clone();
+    }
+    clean_device_label(node_name)
+}
+
+fn sync_routing_section(state: &Rc<RefCell<SoundPageState>>, st: &mut SoundPageState) {
+    let sig = format!(
+        "{:?}|{:?}|{}|{}",
+        st.routing,
+        st.router_status.routes,
+        st.router_status.daemon_running,
+        st.snapshot
+            .sinks
+            .iter()
+            .filter(|s| s.kanso_managed)
+            .map(|s| s.name.as_str())
+            .collect::<Vec<_>>()
+            .join(",")
+    );
+    if sig == st.routing_sig {
+        return;
+    }
+    st.routing_sig = sig;
+    clear_box_children(&st.routing_list_box);
+
+    let mut total_rows = 0usize;
+
+    // 1. Output Splits
+    for sp in &st.routing.output_splits {
+        total_rows += 1;
+        let expected_nodes: Vec<String> = sp
+            .pairs
+            .iter()
+            .map(|p| split_pair_node_name(&sp.id, &p.id))
+            .collect();
+        let (badge_txt, badge_cls) = resolve_route_status_badge(
+            sp.enabled,
+            &sp.id,
+            &expected_nodes,
+            &st.router_status,
+            &st.snapshot,
+        );
+        let pairs_desc: Vec<String> = sp
+            .pairs
+            .iter()
+            .map(|p| {
+                let c0 = p.channels.first().copied().unwrap_or(0) + 1;
+                let c1 = p.channels.get(1).copied().unwrap_or(1) + 1;
+                format!("Ch {c0}–{c1}")
+            })
+            .collect();
+        let sub = format!(
+            "{} stereo pair{} • {} ({})",
+            sp.pairs.len(),
+            if sp.pairs.len() == 1 { "" } else { "s" },
+            pairs_desc.join(", "),
+            if sp.profile_mode == "current" || sp.profile_mode == "keep" {
+                "Keep Profile"
+            } else {
+                "Pro Audio"
+            }
+        );
+
+        let sp_id_tog = sp.id.clone();
+        let sp_id_edit = sp.id.clone();
+        let sp_id_del = sp.id.clone();
+        let st_tog = Rc::downgrade(state);
+        let st_edit = Rc::downgrade(state);
+        let st_del = Rc::downgrade(state);
+        let suppress_tog = Rc::clone(&st.suppress_ui);
+
+        let row = build_virtual_route_row(
+            "view-dual-symbolic",
+            &format!("{} — Stereo Split", sp.device_label),
+            &sub,
+            badge_txt,
+            badge_cls,
+            sp.enabled,
+            true,
+            move |enabled| {
+                if suppress_tog.get() {
+                    return;
+                }
+                if let Some(rc) = st_tog.upgrade() {
+                    if let Some(slot) = rc
+                        .borrow_mut()
+                        .routing
+                        .output_splits
+                        .iter_mut()
+                        .find(|s| s.id == sp_id_tog)
+                    {
+                        slot.enabled = enabled;
+                    }
+                    persist_and_apply_routing(
+                        &rc,
+                        true,
+                        if enabled {
+                            "Enabled stereo output split"
+                        } else {
+                            "Disabled stereo output split"
+                        },
+                    );
+                }
+            },
+            Some(Box::new(move || {
+                if let Some(rc) = st_edit.upgrade() {
+                    open_split_builder_for_existing(&rc, &sp_id_edit);
+                }
+            })),
+            move || {
+                if let Some(rc) = st_del.upgrade() {
+                    rc.borrow_mut()
+                        .routing
+                        .output_splits
+                        .retain(|s| s.id != sp_id_del);
+                    persist_and_apply_routing(&rc, true, "Removed stereo output split");
+                }
+            },
+        );
+        st.routing_list_box.pack_start(&row, false, false, 0);
+    }
+
+    // 2. Input Splits (Mono Mic Extractors)
+    for isp in &st.routing.input_splits {
+        total_rows += 1;
+        let expected = vec![input_split_node_name(&isp.id)];
+        let (badge_txt, badge_cls) = resolve_route_status_badge(
+            isp.enabled,
+            &isp.id,
+            &expected,
+            &st.router_status,
+            &st.snapshot,
+        );
+        let ch = isp.channels.first().copied().unwrap_or(0) + 1;
+        let sub = format!("{} • Channel {ch} → Mono", isp.device_label);
+
+        let id_tog = isp.id.clone();
+        let id_del = isp.id.clone();
+        let st_tog = Rc::downgrade(state);
+        let st_del = Rc::downgrade(state);
+        let suppress_tog = Rc::clone(&st.suppress_ui);
+
+        let row = build_virtual_route_row(
+            "audio-input-microphone-symbolic",
+            &isp.name,
+            &sub,
+            badge_txt,
+            badge_cls,
+            isp.enabled,
+            false,
+            move |enabled| {
+                if suppress_tog.get() {
+                    return;
+                }
+                if let Some(rc) = st_tog.upgrade() {
+                    if let Some(slot) = rc
+                        .borrow_mut()
+                        .routing
+                        .input_splits
+                        .iter_mut()
+                        .find(|s| s.id == id_tog)
+                    {
+                        slot.enabled = enabled;
+                    }
+                    persist_and_apply_routing(
+                        &rc,
+                        false,
+                        if enabled {
+                            "Enabled mono mic extractor"
+                        } else {
+                            "Disabled mono mic extractor"
+                        },
+                    );
+                }
+            },
+            None,
+            move || {
+                if let Some(rc) = st_del.upgrade() {
+                    rc.borrow_mut()
+                        .routing
+                        .input_splits
+                        .retain(|s| s.id != id_del);
+                    persist_and_apply_routing(&rc, false, "Removed mono mic extractor");
+                }
+            },
+        );
+        st.routing_list_box.pack_start(&row, false, false, 0);
+    }
+
+    // 3. Simultaneous Output Mirrors
+    for mir in &st.routing.mirrors {
+        total_rows += 1;
+        let expected = vec![mirror_node_name(&mir.id)];
+        let (badge_txt, badge_cls) = resolve_route_status_badge(
+            mir.enabled,
+            &mir.id,
+            &expected,
+            &st.router_status,
+            &st.snapshot,
+        );
+        let target_names: Vec<String> = mir
+            .targets
+            .iter()
+            .map(|t| friendly_sink_label(&st.snapshot, t))
+            .collect();
+        let sub = format!(
+            "Mirror: {}{}",
+            target_names.join(" + "),
+            if mir.latency_compensate {
+                " • Latency synced"
+            } else {
+                ""
+            }
+        );
+
+        let id_tog = mir.id.clone();
+        let mir_edit = mir.clone();
+        let id_del = mir.id.clone();
+        let st_tog = Rc::downgrade(state);
+        let st_edit = Rc::downgrade(state);
+        let st_del = Rc::downgrade(state);
+        let suppress_tog = Rc::clone(&st.suppress_ui);
+
+        let row = build_virtual_route_row(
+            "audio-speakers-symbolic",
+            &mir.name,
+            &sub,
+            badge_txt,
+            badge_cls,
+            mir.enabled,
+            true,
+            move |enabled| {
+                if suppress_tog.get() {
+                    return;
+                }
+                if let Some(rc) = st_tog.upgrade() {
+                    if let Some(slot) = rc
+                        .borrow_mut()
+                        .routing
+                        .mirrors
+                        .iter_mut()
+                        .find(|m| m.id == id_tog)
+                    {
+                        slot.enabled = enabled;
+                    }
+                    persist_and_apply_routing(
+                        &rc,
+                        false,
+                        if enabled {
+                            "Enabled simultaneous output mirror"
+                        } else {
+                            "Disabled simultaneous output mirror"
+                        },
+                    );
+                }
+            },
+            Some(Box::new(move || {
+                if let Some(rc) = st_edit.upgrade() {
+                    rc.borrow_mut().virtual_add_view = VirtualAddView::MirrorForm {
+                        editing_id: Some(mir_edit.id.clone()),
+                        name: mir_edit.name.clone(),
+                        targets: mir_edit.targets.clone(),
+                        latency_compensate: mir_edit.latency_compensate,
+                    };
+                    refresh_virtual_add_ui(&rc);
+                }
+            })),
+            move || {
+                if let Some(rc) = st_del.upgrade() {
+                    rc.borrow_mut().routing.mirrors.retain(|m| m.id != id_del);
+                    persist_and_apply_routing(&rc, false, "Removed simultaneous output mirror");
+                }
+            },
+        );
+        st.routing_list_box.pack_start(&row, false, false, 0);
+    }
+
+    // 4. Voice Processing Virtual Microphone (when active)
+    if st.routing.voice_processing.enabled
+        && (st.routing.voice_processing.noise_suppression
+            || st.routing.voice_processing.echo_cancel)
+    {
+        total_rows += 1;
+        let expected = vec![
+            "kanso_voice_clean".to_string(),
+            "kanso_voice_aec".to_string(),
+            "kanso_voice_cleaned_mic".to_string(),
+        ];
+        let (badge_txt, badge_cls) = resolve_route_status_badge(
+            true,
+            "voice-processing",
+            &expected,
+            &st.router_status,
+            &st.snapshot,
+        );
+        let mut stages = Vec::new();
+        if st.routing.voice_processing.echo_cancel {
+            stages.push("WebRTC Echo Cancel".to_string());
+        }
+        if st.routing.voice_processing.noise_suppression {
+            stages.push(format!(
+                "RNNoise ({}% VAD)",
+                st.routing.voice_processing.vad_threshold
+            ));
+        }
+        let st_tog = Rc::downgrade(state);
+        let st_del = Rc::downgrade(state);
+        let suppress_tog = Rc::clone(&st.suppress_ui);
+        let row = build_virtual_route_row(
+            "microphone-sensitivity-high-symbolic",
+            "Voice Cleanup Virtual Mic",
+            &stages.join(" → "),
+            badge_txt,
+            badge_cls,
+            true,
+            false,
+            move |enabled| {
+                if suppress_tog.get() {
+                    return;
+                }
+                if let Some(rc) = st_tog.upgrade() {
+                    rc.borrow_mut().routing.voice_processing.enabled = enabled;
+                    persist_and_apply_routing(
+                        &rc,
+                        false,
+                        if enabled {
+                            "Enabled voice cleanup virtual mic"
+                        } else {
+                            "Disabled voice cleanup virtual mic"
+                        },
+                    );
+                }
+            },
+            None,
+            move || {
+                if let Some(rc) = st_del.upgrade() {
+                    {
+                        let mut s = rc.borrow_mut();
+                        s.routing.voice_processing.enabled = false;
+                        s.routing.voice_processing.echo_cancel = false;
+                    }
+                    persist_and_apply_routing(&rc, false, "Disabled voice cleanup virtual mic");
+                }
+            },
+        );
+        st.routing_list_box.pack_start(&row, false, false, 0);
+    }
+
+    // 5. Virtual Mixer Channels
+    for vch in &st.routing.virtual_channels {
+        total_rows += 1;
+        let expected = vec![virtual_channel_node_name(&vch.id)];
+        let (badge_txt, badge_cls) = resolve_route_status_badge(
+            vch.enabled,
+            &vch.id,
+            &expected,
+            &st.router_status,
+            &st.snapshot,
+        );
+        let target_label = if vch.target_sink.trim().is_empty() {
+            "Follow Default Output".to_string()
+        } else {
+            friendly_sink_label(&st.snapshot, &vch.target_sink)
+        };
+        let sub = format!("App Mixer Bus → {target_label}");
+
+        let id_tog = vch.id.clone();
+        let vch_edit = vch.clone();
+        let id_del = vch.id.clone();
+        let st_tog = Rc::downgrade(state);
+        let st_edit = Rc::downgrade(state);
+        let st_del = Rc::downgrade(state);
+        let suppress_tog = Rc::clone(&st.suppress_ui);
+
+        let row = build_virtual_route_row(
+            "applications-games-symbolic",
+            &vch.name,
+            &sub,
+            badge_txt,
+            badge_cls,
+            vch.enabled,
+            true,
+            move |enabled| {
+                if suppress_tog.get() {
+                    return;
+                }
+                if let Some(rc) = st_tog.upgrade() {
+                    if let Some(slot) = rc
+                        .borrow_mut()
+                        .routing
+                        .virtual_channels
+                        .iter_mut()
+                        .find(|v| v.id == id_tog)
+                    {
+                        slot.enabled = enabled;
+                    }
+                    persist_and_apply_routing(
+                        &rc,
+                        false,
+                        if enabled {
+                            "Enabled virtual mixer channel"
+                        } else {
+                            "Disabled virtual mixer channel"
+                        },
+                    );
+                }
+            },
+            Some(Box::new(move || {
+                if let Some(rc) = st_edit.upgrade() {
+                    rc.borrow_mut().virtual_add_view = VirtualAddView::VirtualChannelForm {
+                        editing_id: Some(vch_edit.id.clone()),
+                        name: vch_edit.name.clone(),
+                        role: vch_edit.role.clone(),
+                        target_sink: vch_edit.target_sink.clone(),
+                    };
+                    refresh_virtual_add_ui(&rc);
+                }
+            })),
+            move || {
+                if let Some(rc) = st_del.upgrade() {
+                    rc.borrow_mut()
+                        .routing
+                        .virtual_channels
+                        .retain(|v| v.id != id_del);
+                    persist_and_apply_routing(&rc, false, "Removed virtual mixer channel");
+                }
+            },
+        );
+        st.routing_list_box.pack_start(&row, false, false, 0);
+    }
+
+    st.routing_empty_lbl.set_visible(total_rows == 0);
 }
 
 fn build_stream_row(
@@ -1714,11 +3140,26 @@ fn update_stream_row(
 fn sync_streams_section(state: &Rc<RefCell<SoundPageState>>, st: &mut SoundPageState) {
     let max_pct = st.prefs.max_volume_percent();
 
-    // Playback streams
+    // Playback streams (omit collapsed raw split parents unless raw mode or stream uses it)
+    let has_non_collapsed = st
+        .snapshot
+        .sinks
+        .iter()
+        .any(|s| !is_collapsed_split_parent(s, &st.routing));
     let sink_targets: Vec<(u32, String)> = st
         .snapshot
         .sinks
         .iter()
+        .filter(|s| {
+            st.show_raw_hardware
+                || !has_non_collapsed
+                || !is_collapsed_split_parent(s, &st.routing)
+                || st
+                    .snapshot
+                    .playback_streams
+                    .iter()
+                    .any(|p| p.device_index == s.index)
+        })
         .map(|s| (s.index, s.description.clone()))
         .collect();
     let live_pb_ids: Vec<u32> = st
@@ -1829,13 +3270,19 @@ fn sync_hardware_section(state: &Rc<RefCell<SoundPageState>>, st: &mut SoundPage
     if cards_sig != st.cards_sig {
         st.cards_sig = cards_sig;
         clear_box_children(&st.cards_box);
+        st.hardware_card_widgets.clear();
         st.cards_empty_lbl.set_visible(st.snapshot.cards.is_empty());
 
         for (i, card) in st.snapshot.cards.iter().enumerate() {
             if i > 0 {
                 add_card_separator(&st.cards_box);
             }
-            let row = GtkBox::new(Orientation::Horizontal, 12);
+            let card_container = GtkBox::new(Orientation::Vertical, 8);
+            card_container
+                .style_context()
+                .add_class("kanso-sound-hw-row");
+
+            let row = GtkBox::new(Orientation::Horizontal, 10);
             row.set_hexpand(true);
 
             let icon = Image::from_icon_name(Some(card_device_icon(card)), IconSize::Menu);
@@ -1876,7 +3323,7 @@ fn sync_hardware_section(state: &Rc<RefCell<SoundPageState>>, st: &mut SoundPage
                 .unwrap_or_else(|| "Off".to_string());
 
             let dd = DropdownButton::new(&prof_refs, &active_label);
-            dd.set_width(180);
+            dd.set_width(176);
             dd.button.set_valign(Align::Center);
 
             let card_idx = card.index;
@@ -1906,29 +3353,250 @@ fn sync_hardware_section(state: &Rc<RefCell<SoundPageState>>, st: &mut SoundPage
 
             row.pack_start(&icon, false, false, 0);
             row.pack_start(&left, true, true, 0);
+
+            let mut quirks_box_opt: Option<GtkBox> = None;
+            if !card.is_bluetooth {
+                let match_id = stable_card_match_id(card);
+                let cur_quirk = find_device_quirk(&st.routing, &match_id)
+                    .cloned()
+                    .unwrap_or_default();
+                let is_expanded = st.expanded_quirk_cards.contains(&match_id);
+
+                let quirks_btn = ToggleButton::new();
+                quirks_btn.set_focus_on_click(false);
+                quirks_btn.set_valign(Align::Center);
+                quirks_btn.set_active(is_expanded);
+                quirks_btn.set_tooltip_text(Some("Per-device ALSA quirks & compatibility fixes"));
+                quirks_btn.style_context().add_class("kanso-icon-btn-sm");
+                let q_img =
+                    Image::from_icon_name(Some("applications-system-symbolic"), IconSize::Menu);
+                q_img.set_pixel_size(14);
+                quirks_btn.set_image(Some(&q_img));
+                row.pack_end(&quirks_btn, false, false, 0);
+
+                let qbox = GtkBox::new(Orientation::Vertical, 8);
+                qbox.style_context().add_class("kanso-preview-box");
+                qbox.set_no_show_all(true);
+
+                // 1. Fix Volume Curve (soft_mixer + ignore_db)
+                let (vc_row, vc_ctrl) = make_setting_row(
+                    "Fix Volume Curve (Software Mixer / Ignore dB)",
+                    "Bypass broken hardware dB tables on USB DACs & headsets",
+                );
+                let vc_sw = Switch::new();
+                vc_sw.set_active(cur_quirk.soft_mixer || cur_quirk.ignore_db);
+                {
+                    let mid = match_id.clone();
+                    let desc_c = card.description.clone();
+                    let sup = Rc::clone(&st.suppress_ui);
+                    let w = Rc::downgrade(state);
+                    vc_sw.connect_state_set(move |_, active| {
+                        if sup.get() {
+                            return glib::Propagation::Proceed;
+                        }
+                        if let Some(rc) = w.upgrade() {
+                            {
+                                let mut s = rc.borrow_mut();
+                                let q = upsert_device_quirk(&mut s.routing, &mid, &desc_c);
+                                q.soft_mixer = active;
+                                q.ignore_db = active;
+                            }
+                            persist_and_apply_routing(
+                                &rc,
+                                true,
+                                &format!("{desc_c}: updated volume curve quirk"),
+                            );
+                        }
+                        glib::Propagation::Proceed
+                    });
+                }
+                vc_ctrl.pack_start(&vc_sw, false, false, 0);
+                qbox.pack_start(&vc_row, false, false, 0);
+
+                // 2. USB Stability Headroom
+                let (hr_row, hr_ctrl) = make_setting_row(
+                    "USB Stability Headroom",
+                    "Extra ALSA buffer samples to prevent clicks or crackling",
+                );
+                let hr_vals = [0u32, 256, 512, 1024, 2048];
+                let hr_labels = ["Default (0)", "256", "512", "1024", "2048"];
+                let cur_hr_lbl = hr_vals
+                    .iter()
+                    .position(|v| *v == cur_quirk.headroom)
+                    .map(|i| hr_labels[i])
+                    .unwrap_or("Default (0)");
+                let hr_dd = DropdownButton::new(&hr_labels, cur_hr_lbl);
+                hr_dd.set_width(126);
+                {
+                    let mid = match_id.clone();
+                    let desc_c = card.description.clone();
+                    let sup = Rc::clone(&st.suppress_ui);
+                    let w = Rc::downgrade(state);
+                    hr_dd.connect_selected(move |idx, _| {
+                        if sup.get() {
+                            return;
+                        }
+                        let val = hr_vals.get(idx).copied().unwrap_or(0);
+                        if let Some(rc) = w.upgrade() {
+                            {
+                                let mut s = rc.borrow_mut();
+                                let q = upsert_device_quirk(&mut s.routing, &mid, &desc_c);
+                                q.headroom = val;
+                            }
+                            persist_and_apply_routing(
+                                &rc,
+                                true,
+                                &format!("{desc_c}: USB headroom set to {val}"),
+                            );
+                        }
+                    });
+                }
+                hr_ctrl.pack_start(&hr_dd.button, false, false, 0);
+                qbox.pack_start(&hr_row, false, false, 0);
+
+                // 3. Disable ALSA Batch Mode
+                let (bm_row, bm_ctrl) = make_setting_row(
+                    "Disable ALSA Batch Mode",
+                    "Advanced USB troubleshooting for timing drift or choppy playback",
+                );
+                let bm_sw = Switch::new();
+                bm_sw.set_active(cur_quirk.disable_batch);
+                {
+                    let mid = match_id.clone();
+                    let desc_c = card.description.clone();
+                    let sup = Rc::clone(&st.suppress_ui);
+                    let w = Rc::downgrade(state);
+                    bm_sw.connect_state_set(move |_, active| {
+                        if sup.get() {
+                            return glib::Propagation::Proceed;
+                        }
+                        if let Some(rc) = w.upgrade() {
+                            {
+                                let mut s = rc.borrow_mut();
+                                let q = upsert_device_quirk(&mut s.routing, &mid, &desc_c);
+                                q.disable_batch = active;
+                            }
+                            persist_and_apply_routing(
+                                &rc,
+                                true,
+                                &format!("{desc_c}: updated ALSA batch mode quirk"),
+                            );
+                        }
+                        glib::Propagation::Proceed
+                    });
+                }
+                bm_ctrl.pack_start(&bm_sw, false, false, 0);
+                qbox.pack_start(&bm_row, false, false, 0);
+
+                // 4. Hide Unused Device
+                let (hd_row, hd_ctrl) = make_setting_row(
+                    "Hide Unused Device",
+                    "Keep this hardware device out of Output / Input selection lists",
+                );
+                let hd_sw = Switch::new();
+                hd_sw.set_active(cur_quirk.hidden);
+                {
+                    let mid = match_id.clone();
+                    let desc_c = card.description.clone();
+                    let sup = Rc::clone(&st.suppress_ui);
+                    let w = Rc::downgrade(state);
+                    hd_sw.connect_state_set(move |_, active| {
+                        if sup.get() {
+                            return glib::Propagation::Proceed;
+                        }
+                        if let Some(rc) = w.upgrade() {
+                            {
+                                let mut s = rc.borrow_mut();
+                                let q = upsert_device_quirk(&mut s.routing, &mid, &desc_c);
+                                q.hidden = active;
+                            }
+                            let msg = if active {
+                                format!("Hidden device {desc_c}")
+                            } else {
+                                format!("Unhidden device {desc_c}")
+                            };
+                            persist_and_apply_routing(&rc, true, &msg);
+                        }
+                        glib::Propagation::Proceed
+                    });
+                }
+                hd_ctrl.pack_start(&hd_sw, false, false, 0);
+                qbox.pack_start(&hd_row, false, false, 0);
+
+                qbox.foreach(|w| w.show_all());
+                qbox.set_visible(is_expanded);
+
+                {
+                    let qb = qbox.clone();
+                    let mid = match_id;
+                    let w = Rc::downgrade(state);
+                    quirks_btn.connect_toggled(move |btn| {
+                        let open = btn.is_active();
+                        qb.set_visible(open);
+                        if let Some(rc) = w.upgrade() {
+                            let mut s = rc.borrow_mut();
+                            if open {
+                                s.expanded_quirk_cards.insert(mid.clone());
+                            } else {
+                                s.expanded_quirk_cards.remove(&mid);
+                            }
+                        }
+                    });
+                }
+                quirks_box_opt = Some(qbox);
+            }
+
             row.pack_end(&dd.button, false, false, 0);
-            st.cards_box.pack_start(&row, false, false, 0);
-            row.show_all();
+            card_container.pack_start(&row, false, false, 0);
+            if let Some(qb) = quirks_box_opt {
+                card_container.pack_start(&qb, false, false, 0);
+            }
+            st.cards_box.pack_start(&card_container, false, false, 0);
+            card_container.show_all();
+            st.hardware_card_widgets.push((
+                card.device_bus_id.clone(),
+                card.name.clone(),
+                card_container,
+            ));
         }
     }
 
-    // Expandable Port Latency Offsets for active card ports
+    // Bluetooth Audio Policy subsection visibility (auto-expanded when any BT card is present)
+    let has_bt_card = st.snapshot.cards.iter().any(|c| c.is_bluetooth);
+    st.bt_policy_sep.set_visible(true);
+    if has_bt_card {
+        st.bt_policy_toggle_row.set_visible(false);
+        st.bt_policy_box.set_visible(true);
+    } else {
+        st.bt_policy_toggle_row.set_visible(true);
+        st.bt_policy_box
+            .set_visible(st.bt_policy_toggle.is_active());
+    }
+
+    // Expandable Port Latency Offsets for BOTH Output and Input active card ports
     let mut latency_entries: Vec<(u32, String, String, String, i64)> = Vec::new();
     for card in &st.snapshot.cards {
         if card.active_profile.as_deref() == Some("off") {
             continue;
         }
         for port in &card.ports {
-            if port.direction == PortDirection::Output {
-                let title = format!("{} — {}", card.description, port.description);
-                latency_entries.push((
-                    card.index,
-                    card.description.clone(),
-                    port.name.clone(),
-                    title,
-                    port.latency_offset_usec,
-                ));
-            }
+            let dir_tag = match port.direction {
+                PortDirection::Output => "Output",
+                PortDirection::Input => "Input",
+            };
+            let port_desc = if port.description.trim().is_empty() {
+                port.name.as_str()
+            } else {
+                port.description.as_str()
+            };
+            let title = format!("{} — {} ({dir_tag})", card.description, port_desc);
+            latency_entries.push((
+                card.index,
+                card.description.clone(),
+                port.name.clone(),
+                title,
+                port.latency_offset_usec,
+            ));
         }
     }
 
@@ -2067,6 +3735,7 @@ pub fn build_sound_page(paths: KansoPaths) -> BuiltPage {
     );
 
     let initial_prefs = load_sound_preferences(&paths);
+    let initial_routing = load_audio_routing_config(&paths);
     let max_vol = initial_prefs.max_volume_percent() as f64;
     let init_tick = if initial_prefs.over_amplification {
         Some(STANDARD_MAX_VOLUME_PERCENT as f64)
@@ -2120,6 +3789,27 @@ pub fn build_sound_page(paths: KansoPaths) -> BuiltPage {
     out_heading.style_context().add_class("kanso-subheading");
     out_heading.style_context().add_class("kanso-card-title");
 
+    let out_raw_toggle = ToggleButton::new();
+    out_raw_toggle.set_focus_on_click(false);
+    out_raw_toggle.set_valign(Align::Center);
+    out_raw_toggle.set_tooltip_text(Some(
+        "Show raw hardware parent sinks alongside stereo splits",
+    ));
+    out_raw_toggle
+        .style_context()
+        .add_class("kanso-btn-secondary");
+    let out_raw_box = GtkBox::new(Orientation::Horizontal, 5);
+    let out_raw_icon = Image::from_icon_name(Some("view-reveal-symbolic"), IconSize::Menu);
+    out_raw_icon.set_pixel_size(14);
+    let out_raw_lbl = Label::new(Some("Show raw hardware"));
+    out_raw_lbl.style_context().add_class("kanso-caption");
+    out_raw_box.pack_start(&out_raw_icon, false, false, 0);
+    out_raw_box.pack_start(&out_raw_lbl, false, false, 0);
+    out_raw_toggle.add(&out_raw_box);
+    out_raw_toggle.set_no_show_all(true);
+    out_raw_toggle.foreach(|w| w.show_all());
+    out_raw_toggle.set_visible(false);
+
     let out_db_lbl = Label::new(Some("—"));
     out_db_lbl.set_valign(Align::Center);
     out_db_lbl.style_context().add_class("kanso-micro");
@@ -2137,10 +3827,66 @@ pub fn build_sound_page(paths: KansoPaths) -> BuiltPage {
     out_header.pack_start(&out_heading, true, true, 0);
     out_header.pack_end(&out_state_badge, false, false, 0);
     out_header.pack_end(&out_db_lbl, false, false, 0);
+    out_header.pack_end(&out_raw_toggle, false, false, 0);
     output_card.pack_start(&out_header, false, false, 0);
 
     let out_meter = LevelMeterWidget::new(9, false);
     output_card.pack_start(&out_meter.area, false, false, 0);
+
+    // Contextual Multichannel Interface Detection Banner
+    let out_mc_banner = GtkBox::new(Orientation::Horizontal, 10);
+    out_mc_banner.style_context().add_class("kanso-info-banner");
+    out_mc_banner
+        .style_context()
+        .add_class("kanso-info-banner-accent");
+    out_mc_banner.set_no_show_all(true);
+    out_mc_banner.set_visible(false);
+
+    let out_mc_icon = Image::from_icon_name(Some("audio-speakers-symbolic"), IconSize::Menu);
+    out_mc_icon.set_pixel_size(18);
+    out_mc_icon.set_valign(Align::Center);
+
+    let out_mc_text = GtkBox::new(Orientation::Vertical, 2);
+    out_mc_text.set_hexpand(true);
+    let out_mc_title_lbl = Label::new(Some("Multi-channel interface detected"));
+    out_mc_title_lbl.set_halign(Align::Start);
+    out_mc_title_lbl.set_xalign(0.0);
+    out_mc_title_lbl.set_line_wrap(true);
+    out_mc_title_lbl
+        .style_context()
+        .add_class("kanso-body-strong");
+    let out_mc_sub_lbl = Label::new(Some(
+        "Split into independent stereo outputs (e.g., Monitors & Headphones) so you can switch between them natively.",
+    ));
+    out_mc_sub_lbl.set_halign(Align::Start);
+    out_mc_sub_lbl.set_xalign(0.0);
+    out_mc_sub_lbl.set_line_wrap(true);
+    out_mc_sub_lbl.style_context().add_class("kanso-caption");
+    out_mc_sub_lbl.style_context().add_class("kanso-muted");
+    out_mc_text.pack_start(&out_mc_title_lbl, false, false, 0);
+    out_mc_text.pack_start(&out_mc_sub_lbl, false, false, 0);
+
+    let out_mc_action_btn = Button::with_label("Split into Stereo Pairs…");
+    out_mc_action_btn.set_valign(Align::Center);
+    out_mc_action_btn.set_focus_on_click(false);
+    out_mc_action_btn
+        .style_context()
+        .add_class("kanso-btn-primary");
+
+    out_mc_banner.pack_start(&out_mc_icon, false, false, 0);
+    out_mc_banner.pack_start(&out_mc_text, true, true, 0);
+    out_mc_banner.pack_end(&out_mc_action_btn, false, false, 0);
+    out_mc_banner.foreach(|w| w.show_all());
+    output_card.pack_start(&out_mc_banner, false, false, 0);
+
+    // Inline Stereo Pair Split Builder drawer
+    let out_split_builder_box = GtkBox::new(Orientation::Vertical, 10);
+    out_split_builder_box
+        .style_context()
+        .add_class("kanso-sound-builder-box");
+    out_split_builder_box.set_no_show_all(true);
+    out_split_builder_box.set_visible(false);
+    output_card.pack_start(&out_split_builder_box, false, false, 0);
 
     let out_devices_box = GtkBox::new(Orientation::Vertical, 6);
     output_card.pack_start(&out_devices_box, false, false, 0);
@@ -2434,6 +4180,107 @@ pub fn build_sound_page(paths: KansoPaths) -> BuiltPage {
     in_controls_box.pack_start(&in_channels_box, false, false, 0);
 
     input_card.pack_start(&in_controls_box, false, false, 0);
+
+    // 1-Click Mono XLR Mic Extraction Row
+    let (in_mono_mic_row, in_mono_mic_ctrl) = make_setting_row(
+        "Mono Mic Extraction",
+        "Fix single XLR microphones that only record in the left ear (no -6 dB downmix loss)",
+    );
+    let mono_opts: Vec<&str> = MonoMicMode::ALL.iter().map(|m| m.label()).collect();
+    let in_mono_mic_dd = DropdownButton::new(&mono_opts, MonoMicMode::Off.label());
+    in_mono_mic_dd.set_width(196);
+    in_mono_mic_ctrl.pack_start(&in_mono_mic_dd.button, false, false, 0);
+    in_mono_mic_row.set_no_show_all(true);
+    in_mono_mic_row.foreach(|w| w.show_all());
+    in_mono_mic_row.set_visible(false);
+    input_card.pack_start(&in_mono_mic_row, false, false, 0);
+
+    // Voice Cleanup & Mic Protection Section
+    add_card_separator(&input_card);
+    let voice_hdr = Label::new(Some("VOICE CLEANUP & MIC PROTECTION"));
+    voice_hdr.set_halign(Align::Start);
+    voice_hdr.set_xalign(0.0);
+    voice_hdr.style_context().add_class("kanso-overline");
+    voice_hdr.style_context().add_class("kanso-muted");
+    input_card.pack_start(&voice_hdr, false, false, 0);
+
+    let rnnoise_present = rnnoise_ladspa_available();
+    let rnnoise_sub = if rnnoise_present {
+        "Real-time neural filter for keyboard clicks, fans, and room noise"
+    } else {
+        "Requires noise-suppression-for-voice package (/usr/lib/ladspa/librnnoise_ladspa.so)"
+    };
+    let (in_rnnoise_row, in_rnnoise_ctrl) =
+        make_setting_row("Microphone Noise Suppression (RNNoise)", rnnoise_sub);
+    let in_rnnoise_switch = Switch::new();
+    let init_rnnoise_on = initial_routing.voice_processing.enabled
+        && initial_routing.voice_processing.noise_suppression;
+    in_rnnoise_switch.set_active(init_rnnoise_on);
+    in_rnnoise_ctrl.pack_start(&in_rnnoise_switch, false, false, 0);
+    input_card.pack_start(&in_rnnoise_row, false, false, 0);
+
+    let in_vad_row = GtkBox::new(Orientation::Vertical, 4);
+    in_vad_row.set_no_show_all(true);
+    let in_vad_slider = EditableSlider::add_row(
+        &in_vad_row,
+        "Voice Activity Threshold",
+        "Higher values gate more background noise between spoken words",
+        0.0,
+        95.0,
+        5.0,
+        initial_routing.voice_processing.vad_threshold as f64,
+        1.0,
+        0,
+        Some("%"),
+    )
+    .with_default(50.0);
+    in_vad_row.foreach(|w| w.show_all());
+    in_vad_row.set_visible(init_rnnoise_on);
+    input_card.pack_start(&in_vad_row, false, false, 0);
+
+    let (in_aec_row, in_aec_ctrl) = make_setting_row(
+        "Speaker Echo Cancellation (WebRTC AEC)",
+        "Cancel desktop speaker spill before noise suppression",
+    );
+    let in_aec_switch = Switch::new();
+    let init_aec_on =
+        initial_routing.voice_processing.enabled && initial_routing.voice_processing.echo_cancel;
+    in_aec_switch.set_active(init_aec_on);
+    in_aec_ctrl.pack_start(&in_aec_switch, false, false, 0);
+    input_card.pack_start(&in_aec_row, false, false, 0);
+
+    let in_bt_aec_warn = GtkBox::new(Orientation::Horizontal, 8);
+    in_bt_aec_warn
+        .style_context()
+        .add_class("kanso-info-banner");
+    in_bt_aec_warn
+        .style_context()
+        .add_class("kanso-info-banner-warn");
+    in_bt_aec_warn.set_no_show_all(true);
+    let bt_warn_icon = Image::from_icon_name(Some("dialog-warning-symbolic"), IconSize::Menu);
+    bt_warn_icon.set_pixel_size(15);
+    let bt_warn_lbl = Label::new(Some(
+        "Active output is Bluetooth A2DP — wireless latency can reduce speaker echo cancellation accuracy.",
+    ));
+    bt_warn_lbl.set_halign(Align::Start);
+    bt_warn_lbl.set_xalign(0.0);
+    bt_warn_lbl.set_line_wrap(true);
+    bt_warn_lbl.style_context().add_class("kanso-caption");
+    in_bt_aec_warn.pack_start(&bt_warn_icon, false, false, 0);
+    in_bt_aec_warn.pack_start(&bt_warn_lbl, true, true, 0);
+    in_bt_aec_warn.foreach(|w| w.show_all());
+    in_bt_aec_warn.set_visible(false);
+    input_card.pack_start(&in_bt_aec_warn, false, false, 0);
+
+    let (in_agc_row, in_agc_ctrl) = make_setting_row(
+        "Block App Mic Auto-Gain (WebRTC AGC)",
+        "Prevent Chrome, Discord, and Electron apps from hijacking your microphone volume",
+    );
+    let in_agc_block_switch = Switch::new();
+    in_agc_block_switch.set_active(initial_routing.policy.block_webrtc_agc);
+    in_agc_ctrl.pack_start(&in_agc_block_switch, false, false, 0);
+    input_card.pack_start(&in_agc_row, false, false, 0);
+
     body.pack_start(&input_card, false, false, 0);
 
     // ── Card 3: Volume Mixer — Applications (`#apps`) ───────────────────────
@@ -2471,10 +4318,102 @@ pub fn build_sound_page(paths: KansoPaths) -> BuiltPage {
 
     body.pack_start(&apps_card, false, false, 0);
 
-    // ── Card 4: Hardware & Profiles (`#hardware`) ───────────────────────────
+    // ── Card 4: Virtual Devices & Routing (`#routing`) ──────────────────────
+    let routing_card = GtkBox::new(Orientation::Vertical, 12);
+    routing_card.style_context().add_class("kanso-card");
+
+    let routing_hdr = GtkBox::new(Orientation::Horizontal, 8);
+    let routing_title_col = GtkBox::new(Orientation::Vertical, 2);
+    routing_title_col.set_hexpand(true);
+    let routing_heading = Label::new(Some("Virtual Devices & Routing"));
+    routing_heading.set_halign(Align::Start);
+    routing_heading.set_xalign(0.0);
+    routing_heading
+        .style_context()
+        .add_class("kanso-subheading");
+    routing_heading
+        .style_context()
+        .add_class("kanso-card-title");
+    let routing_sub = Label::new(Some(
+        "Split multi-channel interfaces, extract mono XLR mics, mirror simultaneous outputs, and create app mixer channels.",
+    ));
+    routing_sub.set_halign(Align::Start);
+    routing_sub.set_xalign(0.0);
+    routing_sub.set_line_wrap(true);
+    routing_sub.style_context().add_class("kanso-caption");
+    routing_sub.style_context().add_class("kanso-muted");
+    routing_title_col.pack_start(&routing_heading, false, false, 0);
+    routing_title_col.pack_start(&routing_sub, false, false, 0);
+
+    let routing_add_toggle = ToggleButton::new();
+    routing_add_toggle.set_focus_on_click(false);
+    routing_add_toggle.set_valign(Align::Center);
+    routing_add_toggle
+        .style_context()
+        .add_class("kanso-btn-secondary");
+    let add_btn_box = GtkBox::new(Orientation::Horizontal, 6);
+    let add_btn_icon = Image::from_icon_name(Some("list-add-symbolic"), IconSize::Menu);
+    add_btn_icon.set_pixel_size(14);
+    let add_btn_lbl = Label::new(Some("Add Virtual Device…"));
+    add_btn_box.pack_start(&add_btn_icon, false, false, 0);
+    add_btn_box.pack_start(&add_btn_lbl, false, false, 0);
+    routing_add_toggle.add(&add_btn_box);
+
+    routing_hdr.pack_start(&routing_title_col, true, true, 0);
+    routing_hdr.pack_end(&routing_add_toggle, false, false, 0);
+    routing_card.pack_start(&routing_hdr, false, false, 0);
+
+    let routing_add_panel = GtkBox::new(Orientation::Vertical, 8);
+    routing_add_panel
+        .style_context()
+        .add_class("kanso-sound-builder-box");
+    routing_add_panel.set_no_show_all(true);
+    routing_add_panel.set_visible(false);
+    routing_card.pack_start(&routing_add_panel, false, false, 0);
+
+    let routing_empty_lbl = Label::new(Some(
+        "No virtual audio devices configured. Click Add Virtual Device… to split outputs, extract mono mics, mirror devices, or add mixer channels.",
+    ));
+    routing_empty_lbl.set_halign(Align::Start);
+    routing_empty_lbl.set_xalign(0.0);
+    routing_empty_lbl.set_line_wrap(true);
+    routing_empty_lbl.style_context().add_class("kanso-caption");
+    routing_empty_lbl.style_context().add_class("kanso-muted");
+    routing_card.pack_start(&routing_empty_lbl, false, false, 0);
+
+    let routing_list_box = GtkBox::new(Orientation::Vertical, 8);
+    routing_card.pack_start(&routing_list_box, false, false, 0);
+
+    if let Some(patchbay_bin) = detect_patchbay_tool() {
+        let pb_footer = GtkBox::new(Orientation::Horizontal, 8);
+        let pb_btn = Button::new();
+        pb_btn.set_focus_on_click(false);
+        pb_btn.style_context().add_class("kanso-btn-secondary");
+        let pb_box = GtkBox::new(Orientation::Horizontal, 6);
+        let pb_icon = Image::from_icon_name(Some("applications-system-symbolic"), IconSize::Menu);
+        pb_icon.set_pixel_size(14);
+        let pb_lbl = Label::new(Some("Open Patchbay"));
+        pb_box.pack_start(&pb_icon, false, false, 0);
+        pb_box.pack_start(&pb_lbl, false, false, 0);
+        pb_btn.add(&pb_box);
+        pb_btn.set_tooltip_text(Some(&format!("Launch {patchbay_bin} audio graph patchbay")));
+        pb_btn.connect_clicked(move |_| {
+            let _ = Command::new(patchbay_bin)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn();
+        });
+        pb_footer.pack_end(&pb_btn, false, false, 0);
+        routing_card.pack_start(&pb_footer, false, false, 0);
+    }
+
+    body.pack_start(&routing_card, false, false, 0);
+
+    // ── Card 5: Hardware & Profiles (`#hardware`) ───────────────────────────
     let hardware_card = make_card(
         "Audio Hardware & Profiles",
-        Some("Select audio card profiles (Stereo, Surround, HDMI, Bluetooth A2DP/HFP, Pro Audio, or Off) and tune port sync latency."),
+        Some("Select audio card profiles (Stereo, Surround, HDMI, Bluetooth A2DP/HFP, Pro Audio, or Off), per-device quirks, Bluetooth codec policy, and port sync latency."),
     );
 
     let cards_empty_lbl = Label::new(Some("No audio hardware cards reported by PipeWire."));
@@ -2488,7 +4427,7 @@ pub fn build_sound_page(paths: KansoPaths) -> BuiltPage {
 
     let (latency_toggle_row, latency_toggle_ctrl) = make_setting_row(
         "Port Latency Offset",
-        "Fine-tune audio/video lip-sync delay for Bluetooth headsets or HDMI displays",
+        "Fine-tune output and input lip-sync delay (-500 ms to +500 ms)",
     );
     let latency_toggle = ToggleButton::with_label("Configure");
     latency_toggle.set_focus_on_click(false);
@@ -2506,6 +4445,69 @@ pub fn build_sound_page(paths: KansoPaths) -> BuiltPage {
     latency_box.set_no_show_all(true);
     latency_box.set_visible(false);
     hardware_card.pack_start(&latency_box, false, false, 0);
+
+    // Bluetooth Audio Policy subsection inside #hardware
+    let bt_policy_sep = Separator::new(Orientation::Horizontal);
+    bt_policy_sep.style_context().add_class("kanso-card-sep");
+    hardware_card.pack_start(&bt_policy_sep, false, false, 0);
+
+    let (bt_policy_toggle_row, bt_policy_toggle_ctrl) = make_setting_row(
+        "Bluetooth Audio Policy",
+        "Configure call profile switching, LDAC quality, and LE Audio compatibility",
+    );
+    let bt_policy_toggle = ToggleButton::with_label("Configure");
+    bt_policy_toggle.set_focus_on_click(false);
+    bt_policy_toggle
+        .style_context()
+        .add_class("kanso-btn-secondary");
+    bt_policy_toggle_ctrl.pack_start(&bt_policy_toggle, false, false, 0);
+    bt_policy_toggle_row.set_no_show_all(true);
+    bt_policy_toggle_row.foreach(|w| w.show_all());
+    hardware_card.pack_start(&bt_policy_toggle_row, false, false, 0);
+
+    let bt_policy_box = GtkBox::new(Orientation::Vertical, 10);
+    bt_policy_box.set_no_show_all(true);
+
+    let bt_hdr = Label::new(Some("BLUETOOTH AUDIO"));
+    bt_hdr.set_halign(Align::Start);
+    bt_hdr.style_context().add_class("kanso-overline");
+    bt_hdr.style_context().add_class("kanso-muted");
+    bt_policy_box.pack_start(&bt_hdr, false, false, 0);
+
+    let (bt_hfp_row, bt_hfp_ctrl) = make_setting_row(
+        "Auto-switch Bluetooth to Call Mode (HFP)",
+        "Switch headphones to Hands-Free profile when an app opens the microphone",
+    );
+    let bt_hfp_switch = Switch::new();
+    bt_hfp_switch.set_active(initial_routing.policy.bluetooth_autoswitch_hfp);
+    bt_hfp_ctrl.pack_start(&bt_hfp_switch, false, false, 0);
+    bt_policy_box.pack_start(&bt_hfp_row, false, false, 0);
+
+    let (bt_ldac_row, bt_ldac_ctrl) = make_setting_row(
+        "LDAC Quality",
+        "Bitrate target for Bluetooth headphones supporting Sony LDAC",
+    );
+    let ldac_opts: Vec<&str> = LdacQuality::ALL.iter().map(|q| q.label()).collect();
+    let bt_ldac_dd = DropdownButton::new(
+        &ldac_opts,
+        LdacQuality::parse(&initial_routing.policy.bluetooth_ldac_quality).label(),
+    );
+    bt_ldac_dd.set_width(196);
+    bt_ldac_ctrl.pack_start(&bt_ldac_dd.button, false, false, 0);
+    bt_policy_box.pack_start(&bt_ldac_row, false, false, 0);
+
+    let (bt_le_row, bt_le_ctrl) = make_setting_row(
+        "Disable LE Audio (BAP/LC3)",
+        "Compatibility workaround for dual-mode headsets with A2DP codec issues",
+    );
+    let bt_le_disable_switch = Switch::new();
+    bt_le_disable_switch.set_active(initial_routing.policy.bluetooth_disable_le_audio);
+    bt_le_ctrl.pack_start(&bt_le_disable_switch, false, false, 0);
+    bt_policy_box.pack_start(&bt_le_row, false, false, 0);
+
+    bt_policy_box.foreach(|w| w.show_all());
+    bt_policy_box.set_visible(false);
+    hardware_card.pack_start(&bt_policy_box, false, false, 0);
 
     body.pack_start(&hardware_card, false, false, 0);
 
@@ -2572,6 +4574,47 @@ pub fn build_sound_page(paths: KansoPaths) -> BuiltPage {
 
     add_card_separator(&advanced_card);
 
+    // Latency & Buffer Profile (Quantum)
+    let (lat_preset_row, lat_preset_ctrl) = make_setting_row(
+        "Latency & Buffer Profile",
+        "Adjust PipeWire scheduling quantum live without restarting audio",
+    );
+    let preset_opts: Vec<&str> = LatencyPreset::ALL.iter().map(|p| p.label()).collect();
+    let latency_preset_dd = DropdownButton::new(
+        &preset_opts,
+        LatencyPreset::parse(&initial_routing.policy.latency_preset).label(),
+    );
+    latency_preset_dd.set_width(188);
+    lat_preset_ctrl.pack_start(&latency_preset_dd.button, false, false, 0);
+    advanced_card.pack_start(&lat_preset_row, false, false, 0);
+
+    // Audio Diagnostics expandable panel
+    let (diag_row, diag_ctrl) = make_setting_row(
+        "Audio Diagnostics",
+        "Inspect PipeWire, WirePlumber, audio router, realtime scheduling, and plugins",
+    );
+    let diag_run_btn = Button::new();
+    diag_run_btn.set_focus_on_click(false);
+    diag_run_btn
+        .style_context()
+        .add_class("kanso-btn-secondary");
+    let diag_btn_box = GtkBox::new(Orientation::Horizontal, 6);
+    let diag_icon = Image::from_icon_name(Some("view-refresh-symbolic"), IconSize::Menu);
+    diag_icon.set_pixel_size(14);
+    diag_btn_box.pack_start(&diag_icon, false, false, 0);
+    diag_btn_box.pack_start(&Label::new(Some("Run Diagnostics")), false, false, 0);
+    diag_run_btn.add(&diag_btn_box);
+    diag_ctrl.pack_start(&diag_run_btn, false, false, 0);
+    advanced_card.pack_start(&diag_row, false, false, 0);
+
+    let diag_box = GtkBox::new(Orientation::Vertical, 6);
+    diag_box.style_context().add_class("kanso-preview-box");
+    diag_box.set_no_show_all(true);
+    diag_box.set_visible(false);
+    advanced_card.pack_start(&diag_box, false, false, 0);
+
+    add_card_separator(&advanced_card);
+
     // Engine info + quick links
     let info_box = GtkBox::new(Orientation::Vertical, 6);
     info_box.style_context().add_class("kanso-preview-box");
@@ -2621,6 +4664,26 @@ pub fn build_sound_page(paths: KansoPaths) -> BuiltPage {
     taskbar_btn.style_context().add_class("kanso-btn-secondary");
     taskbar_btn.connect_clicked(|_| navigate_to_page("taskbar#modules"));
 
+    let reset_audio_state_btn = Button::new();
+    reset_audio_state_btn.set_focus_on_click(false);
+    reset_audio_state_btn.set_tooltip_text(Some(
+        "Clear stuck WirePlumber saved audio state and reload wireplumber.service",
+    ));
+    reset_audio_state_btn
+        .style_context()
+        .add_class("kanso-btn-secondary");
+    let reset_wp_box = GtkBox::new(Orientation::Horizontal, 6);
+    let reset_wp_icon = Image::from_icon_name(Some("system-reboot-symbolic"), IconSize::Menu);
+    reset_wp_icon.set_pixel_size(14);
+    reset_wp_box.pack_start(&reset_wp_icon, false, false, 0);
+    reset_wp_box.pack_start(
+        &Label::new(Some("Reset Saved Audio State")),
+        false,
+        false,
+        0,
+    );
+    reset_audio_state_btn.add(&reset_wp_box);
+
     let reset_prefs_btn = Button::with_label("Reset Defaults");
     reset_prefs_btn.set_focus_on_click(false);
     reset_prefs_btn
@@ -2632,10 +4695,16 @@ pub fn build_sound_page(paths: KansoPaths) -> BuiltPage {
     actions_row.pack_end(&reset_prefs_btn, false, false, 0);
     advanced_card.pack_start(&actions_row, false, false, 0);
 
+    let recovery_row = GtkBox::new(Orientation::Horizontal, 8);
+    recovery_row.pack_start(&reset_audio_state_btn, false, false, 0);
+    advanced_card.pack_start(&recovery_row, false, false, 0);
+
     body.pack_start(&advanced_card, false, false, 0);
 
     // ── Shared State Initialization ─────────────────────────────────────────
-    let initial_undo = SoundUndoState::from_live(&initial_prefs, &SoundSnapshot::default());
+    let slot_id = NEXT_SOUND_SLOT_ID.fetch_add(1, Ordering::Relaxed);
+    let initial_undo =
+        SoundUndoState::from_live(&initial_prefs, &initial_routing, &SoundSnapshot::default());
     let suppress_ui = Rc::new(Cell::new(false));
     let out_dragging = Rc::new(Cell::new(false));
     let out_last_write: Rc<Cell<Option<Instant>>> = Rc::new(Cell::new(None));
@@ -2647,10 +4716,17 @@ pub fn build_sound_page(paths: KansoPaths) -> BuiltPage {
     let in_bal_last_write: Rc<Cell<Option<Instant>>> = Rc::new(Cell::new(None));
     let out_port_names = Rc::new(RefCell::new(Vec::new()));
     let in_port_names = Rc::new(RefCell::new(Vec::new()));
+    let out_mc_target_sink: Rc<Cell<Option<u32>>> = Rc::new(Cell::new(None));
+    let in_mono_mic_target: Rc<RefCell<Option<(String, String)>>> = Rc::new(RefCell::new(None));
+    let split_draft: Rc<RefCell<Option<SplitBuilderDraft>>> = Rc::new(RefCell::new(None));
 
     let state = Rc::new(RefCell::new(SoundPageState {
+        slot_id,
+        scrolled: scrolled.clone(),
         paths: paths.clone(),
         prefs: initial_prefs,
+        routing: initial_routing,
+        router_status: RouterStatus::default(),
         snapshot: SoundSnapshot::default(),
         client: None,
         footer: footer.clone(),
@@ -2658,6 +4734,11 @@ pub fn build_sound_page(paths: KansoPaths) -> BuiltPage {
         history_initialized: false,
         suppress_ui: Rc::clone(&suppress_ui),
         visible: false,
+        show_raw_hardware: false,
+        split_draft: Rc::clone(&split_draft),
+        virtual_add_view: VirtualAddView::Hidden,
+        expanded_quirk_cards: HashSet::new(),
+        hardware_card_widgets: Vec::new(),
         out_dragging: Rc::clone(&out_dragging),
         out_last_write: Rc::clone(&out_last_write),
         out_bal_dragging: Rc::clone(&out_bal_dragging),
@@ -2670,9 +4751,14 @@ pub fn build_sound_page(paths: KansoPaths) -> BuiltPage {
         sweep_queue: Vec::new(),
         meter_timer: None,
         disconnected_box: disconnected_box.clone(),
+        out_raw_toggle: out_raw_toggle.clone(),
         out_state_badge,
         out_db_lbl,
         out_meter,
+        out_mc_banner,
+        out_mc_title_lbl,
+        out_mc_target_sink: Rc::clone(&out_mc_target_sink),
+        out_split_builder_box,
         out_devices_box,
         out_devices_sig: String::new(),
         out_controls_box,
@@ -2723,12 +4809,26 @@ pub fn build_sound_page(paths: KansoPaths) -> BuiltPage {
         in_channels_box: in_channels_box.clone(),
         in_channels_sig: String::new(),
         in_channel_sliders: Vec::new(),
+        in_mono_mic_row,
+        in_mono_mic_dd: in_mono_mic_dd.clone(),
+        in_mono_mic_target: Rc::clone(&in_mono_mic_target),
+        in_rnnoise_switch: in_rnnoise_switch.clone(),
+        in_vad_row: in_vad_row.clone(),
+        in_vad_slider: in_vad_slider.clone(),
+        in_aec_switch: in_aec_switch.clone(),
+        in_bt_aec_warn,
+        in_agc_block_switch: in_agc_block_switch.clone(),
         playback_empty_lbl,
         playback_list_box,
         playback_rows: HashMap::new(),
         recording_section_box,
         recording_list_box,
         recording_rows: HashMap::new(),
+        routing_add_toggle: routing_add_toggle.clone(),
+        routing_add_panel,
+        routing_empty_lbl,
+        routing_list_box,
+        routing_sig: String::new(),
         cards_box,
         cards_empty_lbl,
         cards_sig: String::new(),
@@ -2736,10 +4836,21 @@ pub fn build_sound_page(paths: KansoPaths) -> BuiltPage {
         latency_toggle: latency_toggle.clone(),
         latency_box: latency_box.clone(),
         latency_sig: String::new(),
+        bt_policy_sep,
+        bt_policy_toggle_row,
+        bt_policy_toggle: bt_policy_toggle.clone(),
+        bt_policy_box: bt_policy_box.clone(),
+        bt_hfp_switch: bt_hfp_switch.clone(),
+        bt_ldac_dd: bt_ldac_dd.clone(),
+        bt_le_disable_switch: bt_le_disable_switch.clone(),
         boost_switch: boost_switch.clone(),
         monitors_switch: monitors_switch.clone(),
         event_sounds_switch: event_sounds_switch.clone(),
         feedback_sounds_switch: feedback_sounds_switch.clone(),
+        latency_preset_dd: latency_preset_dd.clone(),
+        diag_run_btn: diag_run_btn.clone(),
+        diag_box: diag_box.clone(),
+        reset_audio_state_btn: reset_audio_state_btn.clone(),
         server_val_lbl,
         format_val_lbl,
     }));
@@ -2749,14 +4860,6 @@ pub fn build_sound_page(paths: KansoPaths) -> BuiltPage {
     let dispatch_scheduled = Arc::new(AtomicBool::new(false));
     let alive = Arc::new(AtomicBool::new(true));
 
-    // Thread-local weak pointer to the GTK page state so the background PulseAudio thread
-    // can schedule zero-polling main-thread snapshot delivery cleanly without `Send` widgets.
-    thread_local! {
-        static SOUND_PAGE_SLOTS: RefCell<HashMap<u64, std::rc::Weak<RefCell<SoundPageState>>>> =
-            RefCell::new(HashMap::new());
-    }
-    static NEXT_SLOT_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-    let slot_id = NEXT_SLOT_ID.fetch_add(1, Ordering::Relaxed);
     SOUND_PAGE_SLOTS.with(|m| {
         m.borrow_mut().insert(slot_id, Rc::downgrade(&state));
     });
@@ -2822,6 +4925,8 @@ pub fn build_sound_page(paths: KansoPaths) -> BuiltPage {
                     },
                 ));
             }
+            drop(st);
+            spawn_router_status_refresh(&st_ref);
         });
     }
     {
@@ -2856,13 +4961,285 @@ pub fn build_sound_page(paths: KansoPaths) -> BuiltPage {
         });
     }
 
-    // ── Wire Reconnect Button ───────────────────────────────────────────────
+    // ── Wire Reconnect, Output Split, Voice Cleanup, Routing, Bluetooth & Diagnostics ──
     {
         let st_ref = Rc::clone(&state);
         reconnect_btn.connect_clicked(move |_| {
             if let Some(c) = st_ref.borrow().client.clone() {
                 c.refresh();
             }
+            spawn_router_status_refresh(&st_ref);
+        });
+    }
+    {
+        let st_ref = Rc::clone(&state);
+        let icon = out_raw_icon.clone();
+        let lbl = out_raw_lbl.clone();
+        out_raw_toggle.connect_toggled(move |btn| {
+            let show_raw = btn.is_active();
+            icon.set_from_icon_name(
+                Some(if show_raw {
+                    "view-conceal-symbolic"
+                } else {
+                    "view-reveal-symbolic"
+                }),
+                IconSize::Menu,
+            );
+            lbl.set_text(if show_raw {
+                "Hide raw hardware"
+            } else {
+                "Show raw hardware"
+            });
+            let snap = {
+                let mut s = st_ref.borrow_mut();
+                s.show_raw_hardware = show_raw;
+                s.out_devices_sig.clear();
+                s.snapshot.clone()
+            };
+            sync_snapshot_to_ui(&st_ref, snap);
+        });
+    }
+    {
+        let st_ref = Rc::clone(&state);
+        let mc_target = Rc::clone(&out_mc_target_sink);
+        out_mc_action_btn.connect_clicked(move |_| {
+            if let Some(sink_idx) = mc_target.get() {
+                open_split_builder_for_sink(&st_ref, sink_idx);
+            }
+        });
+    }
+    {
+        let st_ref = Rc::clone(&state);
+        let suppress = Rc::clone(&suppress_ui);
+        let mono_tgt = Rc::clone(&in_mono_mic_target);
+        in_mono_mic_dd.connect_selected(move |idx, _| {
+            if suppress.get() {
+                return;
+            }
+            let Some((dev_match, dev_label)) = mono_tgt.borrow().clone() else {
+                return;
+            };
+            let mode = MonoMicMode::ALL
+                .get(idx)
+                .copied()
+                .unwrap_or(MonoMicMode::Off);
+            {
+                let mut s = st_ref.borrow_mut();
+                set_mono_mic_mode(&mut s.routing, &dev_match, &dev_label, mode);
+            }
+            persist_and_apply_routing(
+                &st_ref,
+                false,
+                &format!("Mono Mic Extraction: {}", mode.label()),
+            );
+        });
+    }
+    {
+        let st_ref = Rc::clone(&state);
+        let suppress = Rc::clone(&suppress_ui);
+        in_rnnoise_switch.connect_state_set(move |_, active| {
+            if suppress.get() {
+                return glib::Propagation::Proceed;
+            }
+            {
+                let mut s = st_ref.borrow_mut();
+                s.routing.voice_processing.noise_suppression = active;
+                s.routing.voice_processing.enabled =
+                    active || s.routing.voice_processing.echo_cancel;
+            }
+            persist_and_apply_routing(
+                &st_ref,
+                false,
+                if active {
+                    "Microphone Noise Suppression (RNNoise) enabled"
+                } else {
+                    "Microphone Noise Suppression disabled"
+                },
+            );
+            glib::Propagation::Proceed
+        });
+    }
+    {
+        let st_ref = Rc::clone(&state);
+        let suppress = Rc::clone(&suppress_ui);
+        in_vad_slider.connect_committed(move |val| {
+            if suppress.get() {
+                return;
+            }
+            let pct = val.round().clamp(0.0, 95.0) as u32;
+            {
+                let mut s = st_ref.borrow_mut();
+                s.routing.voice_processing.vad_threshold = pct;
+            }
+            persist_and_apply_routing(
+                &st_ref,
+                false,
+                &format!("Voice activity threshold set to {pct}%"),
+            );
+        });
+    }
+    {
+        let st_ref = Rc::clone(&state);
+        let suppress = Rc::clone(&suppress_ui);
+        in_aec_switch.connect_state_set(move |_, active| {
+            if suppress.get() {
+                return glib::Propagation::Proceed;
+            }
+            {
+                let mut s = st_ref.borrow_mut();
+                s.routing.voice_processing.echo_cancel = active;
+                s.routing.voice_processing.enabled =
+                    active || s.routing.voice_processing.noise_suppression;
+            }
+            persist_and_apply_routing(
+                &st_ref,
+                false,
+                if active {
+                    "Speaker Echo Cancellation (WebRTC AEC) enabled"
+                } else {
+                    "Speaker Echo Cancellation disabled"
+                },
+            );
+            glib::Propagation::Proceed
+        });
+    }
+    {
+        let st_ref = Rc::clone(&state);
+        let suppress = Rc::clone(&suppress_ui);
+        in_agc_block_switch.connect_state_set(move |_, active| {
+            if suppress.get() {
+                return glib::Propagation::Proceed;
+            }
+            st_ref.borrow_mut().routing.policy.block_webrtc_agc = active;
+            persist_and_apply_routing(
+                &st_ref,
+                true,
+                if active {
+                    "Blocking app microphone auto-gain (WebRTC AGC)"
+                } else {
+                    "Allowed apps to adjust microphone gain automatically"
+                },
+            );
+            glib::Propagation::Proceed
+        });
+    }
+    {
+        let st_ref = Rc::clone(&state);
+        let suppress = Rc::clone(&suppress_ui);
+        routing_add_toggle.connect_toggled(move |btn| {
+            if suppress.get() {
+                return;
+            }
+            let next = if btn.is_active() {
+                VirtualAddView::Templates
+            } else {
+                VirtualAddView::Hidden
+            };
+            st_ref.borrow_mut().virtual_add_view = next;
+            refresh_virtual_add_ui(&st_ref);
+        });
+    }
+    {
+        let bt_box = bt_policy_box.clone();
+        bt_policy_toggle.connect_toggled(move |btn| {
+            let active = btn.is_active();
+            bt_box.set_visible(active);
+            btn.set_label(if active { "Hide" } else { "Configure" });
+        });
+    }
+    {
+        let st_ref = Rc::clone(&state);
+        let suppress = Rc::clone(&suppress_ui);
+        bt_hfp_switch.connect_state_set(move |_, active| {
+            if suppress.get() {
+                return glib::Propagation::Proceed;
+            }
+            st_ref.borrow_mut().routing.policy.bluetooth_autoswitch_hfp = active;
+            persist_and_apply_routing(
+                &st_ref,
+                true,
+                if active {
+                    "Bluetooth auto-switch to Call Mode (HFP) enabled"
+                } else {
+                    "Bluetooth auto-switch to Call Mode (HFP) disabled"
+                },
+            );
+            glib::Propagation::Proceed
+        });
+    }
+    {
+        let st_ref = Rc::clone(&state);
+        let suppress = Rc::clone(&suppress_ui);
+        bt_ldac_dd.connect_selected(move |idx, _| {
+            if suppress.get() {
+                return;
+            }
+            let quality = LdacQuality::ALL
+                .get(idx)
+                .copied()
+                .unwrap_or(LdacQuality::Auto);
+            st_ref.borrow_mut().routing.policy.bluetooth_ldac_quality =
+                quality.as_str().to_string();
+            persist_and_apply_routing(
+                &st_ref,
+                true,
+                &format!("Bluetooth LDAC quality set to {}", quality.label()),
+            );
+        });
+    }
+    {
+        let st_ref = Rc::clone(&state);
+        let suppress = Rc::clone(&suppress_ui);
+        bt_le_disable_switch.connect_state_set(move |_, active| {
+            if suppress.get() {
+                return glib::Propagation::Proceed;
+            }
+            st_ref
+                .borrow_mut()
+                .routing
+                .policy
+                .bluetooth_disable_le_audio = active;
+            persist_and_apply_routing(
+                &st_ref,
+                true,
+                if active {
+                    "Bluetooth LE Audio (BAP/LC3) disabled for compatibility"
+                } else {
+                    "Bluetooth LE Audio (BAP/LC3) re-enabled"
+                },
+            );
+            glib::Propagation::Proceed
+        });
+    }
+    {
+        let st_ref = Rc::clone(&state);
+        let suppress = Rc::clone(&suppress_ui);
+        latency_preset_dd.connect_selected(move |idx, _| {
+            if suppress.get() {
+                return;
+            }
+            let preset = LatencyPreset::ALL
+                .get(idx)
+                .copied()
+                .unwrap_or(LatencyPreset::Dynamic);
+            st_ref.borrow_mut().routing.policy.latency_preset = preset.as_str().to_string();
+            persist_and_apply_routing(
+                &st_ref,
+                true,
+                &format!("Latency & Buffer Profile set to {}", preset.label()),
+            );
+        });
+    }
+    {
+        let st_ref = Rc::clone(&state);
+        diag_run_btn.connect_clicked(move |_| {
+            spawn_run_diagnostics(&st_ref);
+        });
+    }
+    {
+        let st_ref = Rc::clone(&state);
+        reset_audio_state_btn.connect_clicked(move |_| {
+            spawn_reset_audio_state(&st_ref);
         });
     }
 
@@ -3588,7 +5965,7 @@ pub fn build_sound_page(paths: KansoPaths) -> BuiltPage {
         let st_ref = Rc::clone(&state);
         Rc::new(move || {
             let mut s = st_ref.borrow_mut();
-            let base = SoundUndoState::from_live(&s.prefs, &s.snapshot);
+            let base = SoundUndoState::from_live(&s.prefs, &s.routing, &s.snapshot);
             s.history.reset(base);
             s.footer.update_sensitivity(false, false);
         })
@@ -3611,11 +5988,15 @@ pub fn build_sound_page(paths: KansoPaths) -> BuiltPage {
         let st_ref = Rc::clone(&state);
         let suppress = Rc::clone(&suppress_ui);
         Rc::new(move || {
-            let fresh_prefs = load_sound_preferences(&st_ref.borrow().paths);
+            let (fresh_prefs, fresh_routing) = {
+                let p = &st_ref.borrow().paths;
+                (load_sound_preferences(p), load_audio_routing_config(p))
+            };
             {
                 let mut s = st_ref.borrow_mut();
                 suppress.set(true);
                 s.prefs = fresh_prefs;
+                s.routing = fresh_routing;
                 s.boost_switch.set_active(s.prefs.over_amplification);
                 s.monitors_switch.set_active(s.prefs.show_monitor_sources);
                 s.event_sounds_switch
@@ -3623,11 +6004,16 @@ pub fn build_sound_page(paths: KansoPaths) -> BuiltPage {
                 s.feedback_sounds_switch
                     .set_active(s.prefs.input_feedback_sounds);
                 update_slider_upper_bounds(&s);
+                sync_routing_policy_widgets(&s);
+                s.out_devices_sig.clear();
+                s.routing_sig.clear();
+                s.cards_sig.clear();
                 suppress.set(false);
             }
             if let Some(c) = st_ref.borrow().client.clone() {
                 c.refresh();
             }
+            spawn_router_status_refresh(&st_ref);
         })
     };
 
@@ -3656,6 +6042,7 @@ pub fn build_sound_page(paths: KansoPaths) -> BuiltPage {
     .with_anchor("output", &output_card)
     .with_anchor("input", &input_card)
     .with_anchor("apps", &apps_card)
+    .with_anchor("routing", &routing_card)
     .with_anchor("hardware", &hardware_card)
     .with_anchor("advanced", &advanced_card)
 }

@@ -15,11 +15,17 @@
    * Autostarted hidden by Wayfire (`kanso-volume daemon`, which `exec`s `kanso-volume-daemon`) listening on `$XDG_RUNTIME_DIR/kanso-volume.sock` via event-driven GLib FD watch (zero polling).
    * Clicking the taskbar Sound widget runs the zero-GTK `kanso-volume toggle` binary (auto-spawning the daemon detached if not running).
 3. **Native Live `libpulse` (`pipewire-pulse`) Integration:**
-   * Integrates `pa_glib_mainloop` directly into GTK's main loop, subscribing to `SINK`, `SINK_INPUT`, and `SERVER` events so taskbar wheel scroll, media keys, and per-app streams stay synchronized in real time with zero polling.
-   * Preserves multi-channel sink/stream layouts (mono, stereo, surround) and suppresses incoming echo jitter during active slider drags.
+   * Integrates `pa_glib_mainloop` directly into GTK's main loop, subscribing to `SINK`, `SOURCE`, `SINK_INPUT`, and `SERVER` events so taskbar wheel scroll, media keys, output switching, default microphone mute, and per-app streams stay synchronized in real time with zero polling.
+   * Enumerates all playback sinks (`pa_context_get_sink_info_list`) including Kanso audio-routing metadata (`kanso.managed`, `kanso.parent_node`, `kanso.parent_channels`) and the default non-monitor input source (`pa_context_get_source_info_list`).
+   * Preserves multi-channel sink/stream layouts and Left/Right channel balance by reading peak volume (`pa_cvolume_max`) and scaling writes via `pa_cvolume_scale` (falling back to `pa_cvolume_set` only when starting from `0%`), and suppresses incoming echo jitter during active slider drags.
+   * Honors `[sound] over_amplification` from `~/.config/kanso/sound.ini` (`100%` standard ceiling, `150%` boosted ceiling with a subtle `100%` scale mark) and `policy.hide_split_parent_nodes` (default `true`) from `~/.config/kanso/audio-routing.json`, reloaded live on show, reload, and file watch events.
 4. **Layout & Interaction Rules:**
    * **Per-App Volumes (Top, Scrollable):** Scrollable list of active audio playback applications with app icon, name/media subtitle, mute toggle, horizontal slider (`0%–100%`), and percentage readout. Scrolling over any slider scrolls the per-app list and never moves a slider.
-   * **Master Volume (Bottom, Fixed):** Pinned below a hairline divider at the bottom of the popup with the active output device label, quick-launch button for Kanso Settings Sound (`kanso-settings --page sound` for full device/profile/input/routing control), mute toggle, horizontal slider (`0%–100%`, scroll disabled), and percentage readout.
+   * **Quick Output Switcher, Mic Mute & Master Volume (Bottom, Fixed):** Pinned below a hairline divider at the bottom of the popup:
+     * Compact **Output Switcher** header row showing the active output device symbolic icon, friendly name (ellipsized), and a `pan-down-symbolic` / `pan-up-symbolic` chevron when multiple visible outputs exist. Clicking smoothly reveals an inline list of playback outputs (automatically hiding raw split parent sinks when `policy.hide_split_parent_nodes` is active and the parent is not the default sink, displaying a muted channel pill such as `Ch 1-2` on Kanso split sinks, and highlighting the active output with `object-select-symbolic`).
+     * Compact **Mic Quick-Mute** toggle button beside the Settings gear button (`microphone-sensitivity-high-symbolic` / `microphone-sensitivity-muted-symbolic`, tinted when muted, hidden when no physical input microphone is available).
+     * Quick-launch button for Kanso Settings Sound (`kanso-settings --page sound` for full device/profile/input/routing control).
+     * Master mute toggle, horizontal slider (`0%–100%` or `0%–150%` with a `100%` mark when over-amplification is enabled; scroll disabled), and percentage readout.
 5. **Unified Kanso Acrylic Design System:**
    * Inherits `@kanso_*` tokens from `~/.config/kanso/tokens.css` and dynamic `rem` typography from `~/.config/kanso/typography.css` with live reload via `kanso-volume reload` and `kanso-theme-toggle`.
 
@@ -33,19 +39,21 @@
 | `kanso-volume toggle [--output <name>]` | Toggle volume popup visibility (auto-starts daemon if not running). |
 | `kanso-volume show [--output <name>]` | Show volume popup (auto-starts daemon if not running). |
 | `kanso-volume hide` | Hide volume popup if visible. |
-| `kanso-volume reload` | Reload Acrylic CSS tokens, typography, and taskbar anchor geometry in the running daemon. |
-| `kanso-volume status [--json]` | Report daemon reachability, visibility, master volume/mute, and active app count. |
+| `kanso-volume reload` | Reload Acrylic CSS tokens, typography, sound/routing preferences, and taskbar anchor geometry in the running daemon. |
+| `kanso-volume set-output <name_or_index>` | Switch the default playback output sink by PulseAudio name, numeric index, or description via IPC. |
+| `kanso-volume mic-mute [on\|off\|toggle]` | Mute, unmute, or toggle (default) the default input microphone via IPC. |
+| `kanso-volume status [--json]` | Report daemon reachability, visibility, master volume/mute, outputs, default mic state, and active app count. |
 | `kanso-volume quit` | Gracefully stop the running daemon. |
-| `kanso-volume check [--json]` | **Headless verification mode** (zero `WAYLAND_DISPLAY`/`DISPLAY` required): validates paths, theme mode, and taskbar anchor geometry. |
-| `kanso-volume list [--json]` | Inspect active audio state (from running daemon if available, or headless summary). |
-| `kanso-volume --dry-run` | Headless summary of resolved paths and anchor geometry without opening a window. |
+| `kanso-volume check [--json]` | **Headless verification mode** (zero `WAYLAND_DISPLAY`/`DISPLAY` required): validates paths, theme mode, sound/routing preferences, and taskbar anchor geometry. |
+| `kanso-volume list [--json]` | Inspect active audio state (`master`, `outputs`, `default_mic`, `apps`) from running daemon if available, or headless summary. |
+| `kanso-volume --dry-run` | Headless summary of resolved paths, preferences, and anchor geometry without opening a window. |
 
 ---
 
 ## 3. Non-Goals
 
 * Never depend on GNOME (`gnome-shell`, `libadwaita`, `gnome-desktop`) or KDE (`kf5-*`, `kf6-*`, `plasma-*`, `kio`) libraries.
-* Do not bloat the quick popover with hardware card profiles, microphone configuration, or stream-to-sink routing; keep full native Sound Settings (`kanso-settings --page sound`) one click away.
+* Do not bloat the quick popover with hardware card profiles, mic gain sliders, or per-app stream-to-sink routing matrices; keep full native Sound Settings (`kanso-settings --page sound`) one click away.
 * Never steal global keybindings outside `wayfire.ini`.
 
 ---

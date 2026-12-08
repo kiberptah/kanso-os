@@ -1,8 +1,11 @@
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
-/// Hard ceiling for master and per-app volumes (matches Wayfire media key `-l 1.0` cap).
+/// Standard ceiling for master and per-app volumes when over-amplification is disabled.
 pub const MAX_VOLUME_PERCENT: u32 = 100;
+
+/// Boosted ceiling for master volume when `[sound] over_amplification = true` in `sound.ini`.
+pub const BOOST_MAX_VOLUME_PERCENT: u32 = 150;
 
 /// Step size for taskbar scroll wheel volume adjustment.
 pub const SCROLL_STEP_PERCENT: i32 = 5;
@@ -29,6 +32,31 @@ impl Default for MasterState {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OutputDevice {
+    pub index: u32,
+    pub name: String,
+    pub description: String,
+    pub icon_name: String,
+    pub is_default: bool,
+    pub channels: u8,
+    #[serde(default)]
+    pub kanso_managed: bool,
+    #[serde(default)]
+    pub kanso_parent_node: String,
+    #[serde(default)]
+    pub kanso_parent_channels: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct DefaultMicState {
+    pub index: Option<u32>,
+    pub name: String,
+    pub description: String,
+    pub muted: bool,
+    pub available: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AppStream {
     pub index: u32,
     pub name: String,
@@ -48,7 +76,20 @@ pub struct AppStream {
 pub struct AudioSnapshot {
     pub connected: bool,
     pub master: MasterState,
+    #[serde(default)]
+    pub outputs: Vec<OutputDevice>,
+    #[serde(default)]
+    pub default_mic: DefaultMicState,
     pub apps: Vec<AppStream>,
+}
+
+/// Returns the effective maximum master volume percentage (`100` standard, `150` boosted).
+pub fn max_volume_for(over_amplification: bool) -> u32 {
+    if over_amplification {
+        BOOST_MAX_VOLUME_PERCENT
+    } else {
+        MAX_VOLUME_PERCENT
+    }
 }
 
 /// Clamps an arbitrary signed percentage into `[0, MAX_VOLUME_PERCENT]`.
@@ -56,9 +97,19 @@ pub fn clamp_volume_percent(raw: i32) -> u32 {
     raw.clamp(0, MAX_VOLUME_PERCENT as i32) as u32
 }
 
+/// Clamps an arbitrary signed percentage into `[0, 100]` or `[0, 150]` based on over-amplification.
+pub fn clamp_volume_percent_with_boost(raw: i32, over_amplification: bool) -> u32 {
+    raw.clamp(0, max_volume_for(over_amplification) as i32) as u32
+}
+
 /// Applies a signed step (`+5`, `-5`, etc.) to a current volume percentage with clamping.
 pub fn step_volume_percent(current: u32, delta: i32) -> u32 {
     clamp_volume_percent(current as i32 + delta)
+}
+
+/// Applies a signed step honoring over-amplification cap (`100%` or `150%`).
+pub fn step_volume_percent_with_boost(current: u32, delta: i32, over_amplification: bool) -> u32 {
+    clamp_volume_percent_with_boost(current as i32 + delta, over_amplification)
 }
 
 /// Maps a volume percentage and mute flag to Kanso's Fluent symbolic speaker icons.
@@ -72,6 +123,124 @@ pub fn volume_icon_name(volume_percent: u32, muted: bool) -> &'static str {
     } else {
         "audio-volume-high-symbolic"
     }
+}
+
+/// Maps default microphone mute state to Kanso's verified Fluent symbolic icons.
+pub fn mic_icon_name(muted: bool) -> &'static str {
+    if muted {
+        "microphone-sensitivity-muted-symbolic"
+    } else {
+        "microphone-sensitivity-high-symbolic"
+    }
+}
+
+/// Maps an output sink's metadata to a verified Fluent symbolic icon from `fluent-manifest.tsv`.
+pub fn resolve_output_icon_name(
+    form_factor: Option<&str>,
+    icon_name: Option<&str>,
+    name: &str,
+    description: &str,
+) -> &'static str {
+    let combined = format!(
+        "{} {} {} {}",
+        form_factor.unwrap_or(""),
+        icon_name.unwrap_or(""),
+        name,
+        description
+    )
+    .to_ascii_lowercase();
+
+    if combined.contains("bluetooth") || combined.contains("bluez") {
+        if combined.contains("headphone") || combined.contains("headset") {
+            return "audio-headphones-symbolic";
+        }
+        return "bluetooth-active-symbolic";
+    }
+    if combined.contains("headphone")
+        || combined.contains("headset")
+        || combined.contains("earbud")
+        || combined.contains("earphone")
+    {
+        return "audio-headphones-symbolic";
+    }
+    if combined.contains("hdmi") || combined.contains("displayport") || combined.contains("display")
+    {
+        return "video-display-symbolic";
+    }
+    "audio-speakers-symbolic"
+}
+
+/// Formats `kanso.parent_channels` metadata into a concise muted pill (e.g. `"1-2"` -> `"Ch 1-2"`).
+pub fn format_kanso_channels_badge(channels: &str) -> Option<String> {
+    let trimmed = channels.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if trimmed.chars().next().is_some_and(|c| c.is_ascii_digit()) {
+        Some(format!("Ch {trimmed}"))
+    } else {
+        Some(trimmed.to_string())
+    }
+}
+
+/// Deterministic ordering for output devices so switcher rows never jump when changing default.
+pub fn sort_output_devices(outputs: &mut [OutputDevice]) {
+    outputs.sort_by(|a, b| {
+        a.description
+            .to_ascii_lowercase()
+            .cmp(&b.description.to_ascii_lowercase())
+            .then_with(|| a.index.cmp(&b.index))
+    });
+}
+
+/// Filters raw parent sinks that have Kanso-managed split child sinks, unless that parent is
+/// currently the active default sink (or `hide_split_parent_nodes` is `false`).
+pub fn visible_output_devices(
+    outputs: &[OutputDevice],
+    hide_split_parent_nodes: bool,
+) -> Vec<OutputDevice> {
+    if !hide_split_parent_nodes {
+        return outputs.to_vec();
+    }
+
+    let managed_parents: HashSet<&str> = outputs
+        .iter()
+        .filter(|s| s.kanso_managed && !s.kanso_parent_node.trim().is_empty())
+        .map(|s| s.kanso_parent_node.as_str())
+        .collect();
+
+    if managed_parents.is_empty() {
+        return outputs.to_vec();
+    }
+
+    outputs
+        .iter()
+        .filter(|s| s.is_default || !managed_parents.contains(s.name.as_str()))
+        .cloned()
+        .collect()
+}
+
+/// Resolves a CLI target (`<name_or_index>`) against available outputs by exact name, numeric index,
+/// or case-insensitive description.
+pub fn resolve_output_target<'a>(
+    outputs: &'a [OutputDevice],
+    selector: &str,
+) -> Option<&'a OutputDevice> {
+    let trimmed = selector.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Some(found) = outputs.iter().find(|o| o.name == trimmed) {
+        return Some(found);
+    }
+    if let Ok(idx) = trimmed.parse::<u32>() {
+        if let Some(found) = outputs.iter().find(|o| o.index == idx) {
+            return Some(found);
+        }
+    }
+    outputs
+        .iter()
+        .find(|o| o.description.eq_ignore_ascii_case(trimmed))
 }
 
 /// Resolves a readable display name for a PulseAudio/PipeWire sink input.
@@ -171,6 +340,8 @@ pub trait AudioBackend {
             self.set_app_mute(index, !app.muted);
         }
     }
+    fn set_default_sink(&mut self, sink_name: &str);
+    fn set_mic_mute(&mut self, muted: bool);
 }
 
 /// Deterministic in-memory audio backend for headless testing.
@@ -178,7 +349,10 @@ pub trait AudioBackend {
 pub struct MockAudioBackend {
     connected: bool,
     master: MasterState,
+    outputs: Vec<OutputDevice>,
+    default_mic: DefaultMicState,
     apps: BTreeMap<u32, AppStream>,
+    over_amplification: bool,
 }
 
 impl MockAudioBackend {
@@ -190,11 +364,50 @@ impl MockAudioBackend {
         }
         let mut master = master;
         master.volume_percent = master.volume_percent.min(MAX_VOLUME_PERCENT);
+        let outputs = if let Some(idx) = master.sink_index {
+            vec![OutputDevice {
+                index: idx,
+                name: master.sink_name.clone(),
+                description: master.description.clone(),
+                icon_name: resolve_output_icon_name(
+                    None,
+                    None,
+                    &master.sink_name,
+                    &master.description,
+                )
+                .to_string(),
+                is_default: true,
+                channels: 2,
+                kanso_managed: false,
+                kanso_parent_node: String::new(),
+                kanso_parent_channels: String::new(),
+            }]
+        } else {
+            Vec::new()
+        };
         Self {
             connected: true,
             master,
+            outputs,
+            default_mic: DefaultMicState::default(),
             apps: map,
+            over_amplification: false,
         }
+    }
+
+    pub fn with_outputs(mut self, mut outputs: Vec<OutputDevice>) -> Self {
+        sort_output_devices(&mut outputs);
+        self.outputs = outputs;
+        self
+    }
+
+    pub fn with_default_mic(mut self, mic: DefaultMicState) -> Self {
+        self.default_mic = mic;
+        self
+    }
+
+    pub fn set_over_amplification(&mut self, enabled: bool) {
+        self.over_amplification = enabled;
     }
 }
 
@@ -205,12 +418,14 @@ impl AudioBackend for MockAudioBackend {
         AudioSnapshot {
             connected: self.connected,
             master: self.master.clone(),
+            outputs: self.outputs.clone(),
+            default_mic: self.default_mic.clone(),
             apps,
         }
     }
 
     fn set_master_volume(&mut self, percent: u32) {
-        self.master.volume_percent = percent.min(MAX_VOLUME_PERCENT);
+        self.master.volume_percent = percent.min(max_volume_for(self.over_amplification));
     }
 
     fn set_master_mute(&mut self, muted: bool) {
@@ -228,6 +443,24 @@ impl AudioBackend for MockAudioBackend {
             app.muted = muted;
         }
     }
+
+    fn set_default_sink(&mut self, sink_name: &str) {
+        for dev in &mut self.outputs {
+            let matched = dev.name == sink_name;
+            dev.is_default = matched;
+            if matched {
+                self.master.sink_index = Some(dev.index);
+                self.master.sink_name = dev.name.clone();
+                self.master.description = dev.description.clone();
+            }
+        }
+    }
+
+    fn set_mic_mute(&mut self, muted: bool) {
+        if self.default_mic.available {
+            self.default_mic.muted = muted;
+        }
+    }
 }
 
 #[cfg(test)]
@@ -235,17 +468,26 @@ mod tests {
     use super::*;
 
     #[test]
-    fn clamps_and_steps_volumes_within_zero_to_hundred() {
+    fn clamps_and_steps_volumes_with_and_without_over_amplification() {
         assert_eq!(clamp_volume_percent(-10), 0);
         assert_eq!(clamp_volume_percent(42), 42);
         assert_eq!(clamp_volume_percent(150), 100);
         assert_eq!(step_volume_percent(97, SCROLL_STEP_PERCENT), 100);
         assert_eq!(step_volume_percent(3, -SCROLL_STEP_PERCENT), 0);
         assert_eq!(step_volume_percent(40, SCROLL_STEP_PERCENT), 45);
+
+        assert_eq!(max_volume_for(false), 100);
+        assert_eq!(max_volume_for(true), 150);
+        assert_eq!(clamp_volume_percent_with_boost(135, false), 100);
+        assert_eq!(clamp_volume_percent_with_boost(135, true), 135);
+        assert_eq!(clamp_volume_percent_with_boost(200, true), 150);
+        assert_eq!(step_volume_percent_with_boost(100, 5, false), 100);
+        assert_eq!(step_volume_percent_with_boost(100, 5, true), 105);
+        assert_eq!(step_volume_percent_with_boost(148, 5, true), 150);
     }
 
     #[test]
-    fn picks_expected_fluent_speaker_icons() {
+    fn picks_expected_fluent_speaker_and_device_icons() {
         assert_eq!(volume_icon_name(80, true), "audio-volume-muted-symbolic");
         assert_eq!(volume_icon_name(0, false), "audio-volume-muted-symbolic");
         assert_eq!(volume_icon_name(1, false), "audio-volume-low-symbolic");
@@ -254,6 +496,128 @@ mod tests {
         assert_eq!(volume_icon_name(66, false), "audio-volume-medium-symbolic");
         assert_eq!(volume_icon_name(67, false), "audio-volume-high-symbolic");
         assert_eq!(volume_icon_name(100, false), "audio-volume-high-symbolic");
+        assert_eq!(volume_icon_name(150, false), "audio-volume-high-symbolic");
+
+        assert_eq!(mic_icon_name(false), "microphone-sensitivity-high-symbolic");
+        assert_eq!(mic_icon_name(true), "microphone-sensitivity-muted-symbolic");
+
+        assert_eq!(
+            resolve_output_icon_name(None, None, "alsa_output.studio", "Studio Monitors"),
+            "audio-speakers-symbolic"
+        );
+        assert_eq!(
+            resolve_output_icon_name(Some("headphone"), None, "alsa_output.hp", "Front Out"),
+            "audio-headphones-symbolic"
+        );
+        assert_eq!(
+            resolve_output_icon_name(None, Some("bluetooth"), "bluez_output.1", "Sony Speaker"),
+            "bluetooth-active-symbolic"
+        );
+        assert_eq!(
+            resolve_output_icon_name(None, None, "alsa_output.hdmi", "HDMI Display Audio"),
+            "video-display-symbolic"
+        );
+    }
+
+    #[test]
+    fn collapses_split_parent_nodes_unless_default_or_policy_disabled() {
+        let outputs = vec![
+            OutputDevice {
+                index: 1,
+                name: "alsa_output.usb-Studio26c.pro-output-0".into(),
+                description: "Studio 26c Pro".into(),
+                icon_name: "audio-speakers-symbolic".into(),
+                is_default: false,
+                channels: 4,
+                kanso_managed: false,
+                kanso_parent_node: String::new(),
+                kanso_parent_channels: String::new(),
+            },
+            OutputDevice {
+                index: 2,
+                name: "kanso_split.studio26c.monitors".into(),
+                description: "Monitors".into(),
+                icon_name: "audio-speakers-symbolic".into(),
+                is_default: true,
+                channels: 2,
+                kanso_managed: true,
+                kanso_parent_node: "alsa_output.usb-Studio26c.pro-output-0".into(),
+                kanso_parent_channels: "1-2".into(),
+            },
+            OutputDevice {
+                index: 3,
+                name: "kanso_split.studio26c.headphones".into(),
+                description: "Headphones".into(),
+                icon_name: "audio-headphones-symbolic".into(),
+                is_default: false,
+                channels: 2,
+                kanso_managed: true,
+                kanso_parent_node: "alsa_output.usb-Studio26c.pro-output-0".into(),
+                kanso_parent_channels: "3-4".into(),
+            },
+        ];
+
+        // Policy enabled -> raw parent hidden when not default
+        let hidden = visible_output_devices(&outputs, true);
+        let names: Vec<&str> = hidden.iter().map(|o| o.description.as_str()).collect();
+        assert_eq!(names, vec!["Monitors", "Headphones"]);
+
+        // Policy disabled -> raw parent remains visible
+        let all = visible_output_devices(&outputs, false);
+        assert_eq!(all.len(), 3);
+
+        // If raw parent IS currently default -> keep it visible so user sees active state
+        let mut parent_default = outputs.clone();
+        parent_default[0].is_default = true;
+        parent_default[1].is_default = false;
+        let visible_with_default = visible_output_devices(&parent_default, true);
+        assert_eq!(visible_with_default.len(), 3);
+
+        assert_eq!(format_kanso_channels_badge("1-2"), Some("Ch 1-2".into()));
+        assert_eq!(format_kanso_channels_badge("Ch 3-4"), Some("Ch 3-4".into()));
+        assert_eq!(format_kanso_channels_badge("  "), None);
+    }
+
+    #[test]
+    fn resolves_output_targets_by_name_index_or_description() {
+        let outputs = vec![
+            OutputDevice {
+                index: 42,
+                name: "kanso_split.monitors".into(),
+                description: "Monitors".into(),
+                icon_name: "audio-speakers-symbolic".into(),
+                is_default: true,
+                channels: 2,
+                kanso_managed: true,
+                kanso_parent_node: "raw".into(),
+                kanso_parent_channels: "1-2".into(),
+            },
+            OutputDevice {
+                index: 43,
+                name: "kanso_split.headphones".into(),
+                description: "Headphones".into(),
+                icon_name: "audio-headphones-symbolic".into(),
+                is_default: false,
+                channels: 2,
+                kanso_managed: true,
+                kanso_parent_node: "raw".into(),
+                kanso_parent_channels: "3-4".into(),
+            },
+        ];
+
+        assert_eq!(
+            resolve_output_target(&outputs, "kanso_split.headphones").map(|o| o.index),
+            Some(43)
+        );
+        assert_eq!(
+            resolve_output_target(&outputs, "42").map(|o| o.name.as_str()),
+            Some("kanso_split.monitors")
+        );
+        assert_eq!(
+            resolve_output_target(&outputs, "headphones").map(|o| o.index),
+            Some(43)
+        );
+        assert_eq!(resolve_output_target(&outputs, "missing"), None);
     }
 
     #[test]
@@ -310,7 +674,14 @@ mod tests {
                     corked: false,
                 },
             ],
-        );
+        )
+        .with_default_mic(DefaultMicState {
+            index: Some(5),
+            name: "alsa_input.mic".into(),
+            description: "Mic".into(),
+            muted: false,
+            available: true,
+        });
 
         let snap = backend.snapshot();
         assert_eq!(snap.apps[0].name, "Firefox");
@@ -320,12 +691,18 @@ mod tests {
         backend.toggle_master_mute();
         backend.set_app_volume(10, 50);
         backend.toggle_app_mute(20);
+        backend.set_mic_mute(true);
 
         let updated = backend.snapshot();
         assert_eq!(updated.master.volume_percent, 100);
         assert!(updated.master.muted);
+        assert!(updated.default_mic.muted);
         assert_eq!(updated.apps[0].volume_percent, 50);
         assert!(!updated.apps[0].muted);
         assert!(updated.apps[1].muted);
+
+        backend.set_over_amplification(true);
+        backend.set_master_volume(135);
+        assert_eq!(backend.snapshot().master.volume_percent, 135);
     }
 }

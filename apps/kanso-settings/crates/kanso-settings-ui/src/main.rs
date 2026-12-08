@@ -9,6 +9,10 @@ use kanso_settings_core::acrylic::{
     apply_acrylic_config, load_acrylic_config, run_opacity_watcher, switch_theme_mode,
     AccentPreset, AcrylicPreset, RgbaColor, ThemeMode,
 };
+use kanso_settings_core::audio_routing::{
+    load_audio_routing_config, query_router_status, reload_router, reset_wireplumber_state,
+    run_audio_diagnostics,
+};
 use kanso_settings_core::displays::{
     count_kanshi_profiles, format_refresh_mhz, format_scale_percent, load_display_preferences,
     query_live_displays, run_auto_scale_if_needed,
@@ -29,10 +33,11 @@ use kanso_settings_core::language::{
 use kanso_settings_core::paths::KansoPaths;
 use kanso_settings_core::sound::{
     apply_sound_preferences, format_balance, format_db, load_sound_preferences, query_live_sound,
-    resolve_sink_by_query, resolve_source_by_query, sync_set_card_profile, sync_set_default_sink,
-    sync_set_default_source, sync_set_sink_balance, sync_set_sink_mute, sync_set_sink_volume,
-    sync_set_source_mute, sync_set_source_volume, BOOST_MAX_VOLUME_PERCENT,
-    DEFAULT_SYNC_TIMEOUT_MS,
+    resolve_sink_by_query, resolve_source_by_query, sync_move_sink_input,
+    sync_set_card_port_latency, sync_set_card_profile, sync_set_default_sink,
+    sync_set_default_source, sync_set_sink_balance, sync_set_sink_mute, sync_set_sink_port,
+    sync_set_sink_volume, sync_set_source_mute, sync_set_source_port, sync_set_source_volume,
+    BOOST_MAX_VOLUME_PERCENT, DEFAULT_SYNC_TIMEOUT_MS,
 };
 use kanso_settings_core::taskbar::{
     apply_taskbar_config_with_restart, load_taskbar_config, TaskbarEdge, TaskbarLayer,
@@ -75,6 +80,10 @@ struct Cli {
     /// Run as a standalone foreground window that exits when closed instead of using the daemon
     #[arg(long)]
     no_daemon: bool,
+
+    /// Run non-interactive headless configuration and environment self-checks without launching GTK
+    #[arg(long)]
+    check: bool,
 
     #[command(subcommand)]
     command: Option<Commands>,
@@ -529,6 +538,38 @@ enum Commands {
         /// Enable or disable system alert sounds (true or false)
         #[arg(long)]
         event_sounds: Option<bool>,
+
+        /// Run structured audio stack diagnostics (PipeWire, WirePlumber, router, rtkit, RNNoise, quantum)
+        #[arg(long)]
+        diagnose: bool,
+
+        /// Query live kanso-audio-router daemon and virtual route status
+        #[arg(long)]
+        routing_status: bool,
+
+        /// Trigger live kanso-audio-router configuration reconciliation without restarting PipeWire
+        #[arg(long)]
+        reload_routing: bool,
+
+        /// Clear stuck WirePlumber saved state and reload wireplumber.service
+        #[arg(long)]
+        reset_audio_state: bool,
+
+        /// Switch an output sink's physical port using `<sink_idx>:<port_name>`
+        #[arg(long)]
+        sink_port: Option<String>,
+
+        /// Switch an input source's physical port using `<source_idx>:<port_name>`
+        #[arg(long)]
+        source_port: Option<String>,
+
+        /// Move an active playback stream to another output using `<stream_idx>:<sink_idx>`
+        #[arg(long)]
+        move_stream: Option<String>,
+
+        /// Set card port latency offset in microseconds using `<card_idx>:<port_name>:<usec>`
+        #[arg(long, allow_hyphen_values = true)]
+        latency: Option<String>,
     },
 
     /// Event-driven Wayfire IPC daemon keeping the focused window at 100% and dimming unfocused windows
@@ -794,6 +835,14 @@ fn main() -> ExitCode {
                 over_amplification,
                 show_monitors,
                 event_sounds,
+                diagnose,
+                routing_status,
+                reload_routing,
+                reset_audio_state,
+                sink_port,
+                source_port,
+                move_stream,
+                latency,
             } => run_sound_cli(
                 &paths,
                 dry_run,
@@ -810,6 +859,14 @@ fn main() -> ExitCode {
                 over_amplification,
                 show_monitors,
                 event_sounds,
+                diagnose,
+                routing_status,
+                reload_routing,
+                reset_audio_state,
+                sink_port,
+                source_port,
+                move_stream,
+                latency,
             ),
             Commands::WatchOpacity => match run_opacity_watcher(&paths) {
                 Ok(()) => ExitCode::SUCCESS,
@@ -819,6 +876,10 @@ fn main() -> ExitCode {
                 }
             },
         };
+    }
+
+    if cli.check {
+        return run_headless_check(&paths);
     }
 
     if cli.no_daemon {
@@ -2107,6 +2168,25 @@ fn run_workspaces_cli(
     }
 }
 
+fn run_headless_check(paths: &KansoPaths) -> ExitCode {
+    let acrylic = load_acrylic_config(paths);
+    let fonts = load_font_config(paths);
+    let prefs = load_sound_preferences(paths);
+    let routing = load_audio_routing_config(paths);
+    println!(
+        "[PASS] kanso-settings --check (mode={}, ui_font='{} {:.0}', over_amplification={}, routing_schema=v{}, splits={}, mirrors={}, vchans={})",
+        acrylic.mode.as_str(),
+        fonts.ui_family,
+        fonts.ui_size,
+        prefs.over_amplification,
+        routing.version,
+        routing.output_splits.len(),
+        routing.mirrors.len(),
+        routing.virtual_channels.len()
+    );
+    ExitCode::SUCCESS
+}
+
 #[allow(clippy::too_many_arguments)]
 fn run_sound_cli(
     paths: &KansoPaths,
@@ -2124,8 +2204,17 @@ fn run_sound_cli(
     over_amplification: Option<bool>,
     show_monitors: Option<bool>,
     event_sounds: Option<bool>,
+    diagnose: bool,
+    routing_status: bool,
+    reload_routing: bool,
+    reset_audio_state: bool,
+    sink_port: Option<String>,
+    source_port: Option<String>,
+    move_stream: Option<String>,
+    latency: Option<String>,
 ) -> ExitCode {
     let mut prefs = load_sound_preferences(paths);
+    let routing_cfg = load_audio_routing_config(paths);
     let mut pref_mutated = false;
 
     if let Some(v) = over_amplification {
@@ -2148,9 +2237,93 @@ fn run_sound_cli(
         || balance.is_some()
         || mic_volume.is_some()
         || mic_mute.is_some()
-        || card_profile.is_some();
+        || card_profile.is_some()
+        || sink_port.is_some()
+        || source_port.is_some()
+        || move_stream.is_some()
+        || latency.is_some();
 
     let live_result = query_live_sound(DEFAULT_SYNC_TIMEOUT_MS);
+
+    if diagnose {
+        let diag = run_audio_diagnostics(paths, live_result.as_ref().ok());
+        if json {
+            match serde_json::to_string_pretty(&diag) {
+                Ok(s) => println!("{s}"),
+                Err(e) => {
+                    eprintln!("failed to serialize audio diagnostics: {e}");
+                    return ExitCode::FAILURE;
+                }
+            }
+        } else {
+            println!("Diagnostics Source: {}", diag.source);
+            for chk in &diag.checks {
+                println!(
+                    "  [{:<5}] {:<20} {}",
+                    chk.status.to_ascii_uppercase(),
+                    chk.name,
+                    chk.detail
+                );
+            }
+            for warn in &diag.warnings {
+                println!("  [WARN]  {warn}");
+            }
+            println!("[PASS] kanso-settings sound diagnose");
+        }
+        return ExitCode::SUCCESS;
+    }
+
+    if routing_status {
+        let status = query_router_status();
+        if json {
+            let payload = serde_json::json!({
+                "config_path": paths.audio_routing_json(),
+                "config": routing_cfg,
+                "status": status,
+            });
+            match serde_json::to_string_pretty(&payload) {
+                Ok(s) => println!("{s}"),
+                Err(e) => {
+                    eprintln!("failed to serialize routing status: {e}");
+                    return ExitCode::FAILURE;
+                }
+            }
+        } else {
+            println!(
+                "Router Daemon:     {}",
+                if status.daemon_running {
+                    "Running"
+                } else {
+                    "Not running"
+                }
+            );
+            println!(
+                "Config File:       {}",
+                paths.audio_routing_json().display()
+            );
+            if let Some(err) = status.error.as_deref() {
+                println!("Note:              {err}");
+            }
+            println!("Routes ({}):", status.routes.len());
+            for r in &status.routes {
+                println!(
+                    "  - [{}] {} ({}) -> {} [{}]{}",
+                    r.kind,
+                    r.name,
+                    r.node_name,
+                    r.target_node,
+                    r.state,
+                    if r.detail.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" ({})", r.detail)
+                    }
+                );
+            }
+            println!("[PASS] kanso-settings sound routing-status");
+        }
+        return ExitCode::SUCCESS;
+    }
 
     if list {
         match live_result {
@@ -2158,6 +2331,7 @@ fn run_sound_cli(
                 if json {
                     let payload = serde_json::json!({
                         "preferences": prefs,
+                        "routing_config": routing_cfg,
                         "snapshot": snap,
                     });
                     match serde_json::to_string_pretty(&payload) {
@@ -2253,8 +2427,8 @@ fn run_sound_cli(
         }
     }
 
-    if !pref_mutated && !live_mutated && !dry_run {
-        eprintln!("kanso-settings sound: pass --list, --dry-run, or mutation flags (--output, --input, --volume, --mute, --balance, --mic-volume, --mic-mute, --card-profile, --over-amplification), or run `kanso-settings --page sound` for GUI.");
+    if !pref_mutated && !live_mutated && !reload_routing && !reset_audio_state && !dry_run {
+        eprintln!("kanso-settings sound: pass --list, --diagnose, --routing-status, --reload-routing, --reset-audio-state, --dry-run, or mutation flags (--output, --input, --volume, --mute, --balance, --mic-volume, --mic-mute, --card-profile, --sink-port, --source-port, --move-stream, --latency, --over-amplification), or run `kanso-settings --page sound` for GUI.");
         return ExitCode::from(2);
     }
 
@@ -2419,6 +2593,105 @@ fn run_sound_cli(
                 }
             }
         }
+        if let Some(spec) = sink_port.as_deref() {
+            let Some((sid_str, pname)) = spec.split_once(':') else {
+                eprintln!("--sink-port expects '<sink_idx>:<port_name>'");
+                return ExitCode::from(2);
+            };
+            let Ok(sid) = sid_str.trim().parse::<u32>() else {
+                eprintln!("invalid sink index '{sid_str}'");
+                return ExitCode::from(2);
+            };
+            let port = pname.trim();
+            if port.is_empty() {
+                eprintln!("--sink-port port name cannot be empty");
+                return ExitCode::from(2);
+            }
+            actions.push(format!("Set output #{sid} port -> {port}"));
+            if !dry_run {
+                if let Err(e) = sync_set_sink_port(sid, port) {
+                    eprintln!("{e}");
+                    return ExitCode::FAILURE;
+                }
+            }
+        }
+        if let Some(spec) = source_port.as_deref() {
+            let Some((sid_str, pname)) = spec.split_once(':') else {
+                eprintln!("--source-port expects '<source_idx>:<port_name>'");
+                return ExitCode::from(2);
+            };
+            let Ok(sid) = sid_str.trim().parse::<u32>() else {
+                eprintln!("invalid source index '{sid_str}'");
+                return ExitCode::from(2);
+            };
+            let port = pname.trim();
+            if port.is_empty() {
+                eprintln!("--source-port port name cannot be empty");
+                return ExitCode::from(2);
+            }
+            actions.push(format!("Set input #{sid} port -> {port}"));
+            if !dry_run {
+                if let Err(e) = sync_set_source_port(sid, port) {
+                    eprintln!("{e}");
+                    return ExitCode::FAILURE;
+                }
+            }
+        }
+        if let Some(spec) = move_stream.as_deref() {
+            let Some((st_str, sk_str)) = spec.split_once(':') else {
+                eprintln!("--move-stream expects '<stream_idx>:<sink_idx>'");
+                return ExitCode::from(2);
+            };
+            let Ok(stream_idx) = st_str.trim().parse::<u32>() else {
+                eprintln!("invalid stream index '{st_str}'");
+                return ExitCode::from(2);
+            };
+            let Ok(sink_idx) = sk_str.trim().parse::<u32>() else {
+                eprintln!("invalid sink index '{sk_str}'");
+                return ExitCode::from(2);
+            };
+            actions.push(format!(
+                "Move playback stream #{stream_idx} -> output #{sink_idx}"
+            ));
+            if !dry_run {
+                if let Err(e) = sync_move_sink_input(stream_idx, sink_idx) {
+                    eprintln!("{e}");
+                    return ExitCode::FAILURE;
+                }
+            }
+        }
+        if let Some(spec) = latency.as_deref() {
+            let Some((cid_str, rest)) = spec.split_once(':') else {
+                eprintln!("--latency expects '<card_idx>:<port_name>:<usec>'");
+                return ExitCode::from(2);
+            };
+            let Some((pname, usec_str)) = rest.rsplit_once(':') else {
+                eprintln!("--latency expects '<card_idx>:<port_name>:<usec>'");
+                return ExitCode::from(2);
+            };
+            let Ok(cid) = cid_str.trim().parse::<u32>() else {
+                eprintln!("invalid card index '{cid_str}'");
+                return ExitCode::from(2);
+            };
+            let Ok(usec) = usec_str.trim().parse::<i64>() else {
+                eprintln!("invalid latency offset microseconds '{usec_str}'");
+                return ExitCode::from(2);
+            };
+            let port = pname.trim();
+            if port.is_empty() {
+                eprintln!("--latency port name cannot be empty");
+                return ExitCode::from(2);
+            }
+            actions.push(format!(
+                "Set card #{cid} port '{port}' latency offset -> {usec} usec"
+            ));
+            if !dry_run {
+                if let Err(e) = sync_set_card_port_latency(cid, port, usec) {
+                    eprintln!("{e}");
+                    return ExitCode::FAILURE;
+                }
+            }
+        }
     } else if dry_run {
         match live_result {
             Ok(snap) => actions.push(format!(
@@ -2432,7 +2705,33 @@ fn run_sound_cli(
         }
     }
 
-    if pref_mutated {
+    if reload_routing {
+        actions.push("Reload kanso-audio-router configuration".to_string());
+        if !dry_run {
+            match reload_router() {
+                Ok(msg) => actions.push(msg),
+                Err(err) => {
+                    eprintln!("warning: {err}");
+                    return ExitCode::FAILURE;
+                }
+            }
+        }
+    }
+
+    if reset_audio_state {
+        actions.push("Clear ~/.local/state/wireplumber and reload wireplumber.service".to_string());
+        if !dry_run {
+            match reset_wireplumber_state() {
+                Ok(msg) => actions.push(msg),
+                Err(err) => {
+                    eprintln!("error resetting WirePlumber state: {err}");
+                    return ExitCode::FAILURE;
+                }
+            }
+        }
+    }
+
+    if pref_mutated || reload_routing || reset_audio_state {
         notify_daemon_reload_if_live(paths, dry_run);
     }
 

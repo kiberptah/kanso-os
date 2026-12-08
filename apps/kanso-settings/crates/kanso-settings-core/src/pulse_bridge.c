@@ -131,14 +131,64 @@ static const char *proplist_get_nonempty(const pa_proplist *p, const char *key) 
     return (v && v[0] != '\0') ? v : NULL;
 }
 
+static const char *proplist_get_first(const pa_proplist *p, const char *k1, const char *k2) {
+    const char *v = proplist_get_nonempty(p, k1);
+    return v ? v : proplist_get_nonempty(p, k2);
+}
+
+static int is_truthy_str(const char *v) {
+    if (!v) {
+        return 0;
+    }
+    return strcmp(v, "1") == 0 || strcmp(v, "true") == 0 || strcmp(v, "yes") == 0;
+}
+
+static int has_prefix(const char *s, const char *prefix) {
+    if (!s || !prefix) {
+        return 0;
+    }
+    size_t plen = strlen(prefix);
+    return strncmp(s, prefix, plen) == 0;
+}
+
+static int detect_kanso_managed(const pa_proplist *p, const char *node_name) {
+    if (p) {
+        if (is_truthy_str(proplist_get_nonempty(p, "kanso.managed"))) {
+            return 1;
+        }
+        if (proplist_get_first(p, "kanso.route_id", "kanso.route-id") != NULL) {
+            return 1;
+        }
+    }
+    if (node_name && (has_prefix(node_name, "kanso_split_") ||
+                      has_prefix(node_name, "kanso_mic_") ||
+                      has_prefix(node_name, "kanso_mirror_") ||
+                      has_prefix(node_name, "kanso_vchan_") ||
+                      has_prefix(node_name, "kanso_voice_"))) {
+        return 1;
+    }
+    return 0;
+}
+
 static int is_internal_monitor_stream(const pa_proplist *p, const char *stream_name) {
     if (p) {
         const char *internal = pa_proplist_gets(p, "kanso.internal");
-        if (internal && strcmp(internal, "1") == 0) {
+        if (is_truthy_str(internal)) {
+            return 1;
+        }
+        const char *media_class = pa_proplist_gets(p, "media.class");
+        if (media_class && (strcmp(media_class, "Stream/Output/Audio/Internal") == 0 ||
+                            strcmp(media_class, "Stream/Input/Audio/Internal") == 0)) {
+            return 1;
+        }
+        const char *node_name = pa_proplist_gets(p, "node.name");
+        if (node_name && (has_prefix(node_name, "kanso_internal_") ||
+                          has_prefix(node_name, "kanso_router_internal"))) {
             return 1;
         }
         const char *app_id = pa_proplist_gets(p, PA_PROP_APPLICATION_ID);
         if (app_id && (strcmp(app_id, "org.kansoos.Settings") == 0 ||
+                       strcmp(app_id, "org.kansoos.AudioRouter") == 0 ||
                        strcmp(app_id, "org.pulseaudio.pavucontrol") == 0)) {
             return 1;
         }
@@ -198,6 +248,13 @@ typedef struct {
     char *form_factor;
     char *icon_name;
     char *sample_spec;
+    int32_t kanso_managed;
+    char *kanso_route_id;
+    char *kanso_parent_node;
+    char *kanso_parent_channels;
+    char *device_bus_id;
+    char *device_serial;
+    char *profile_name;
     pa_cvolume raw_volume;
     pa_channel_map channel_map;
     uint32_t volume_percent;
@@ -223,6 +280,13 @@ typedef struct {
     char *icon_name;
     char *sample_spec;
     int32_t is_monitor;
+    int32_t kanso_managed;
+    char *kanso_route_id;
+    char *kanso_parent_node;
+    char *kanso_parent_channels;
+    char *device_bus_id;
+    char *device_serial;
+    char *profile_name;
     pa_cvolume raw_volume;
     pa_channel_map channel_map;
     uint32_t volume_percent;
@@ -254,6 +318,11 @@ typedef struct {
     char *bus;
     char *icon_name;
     char *active_profile;
+    char *device_bus_id;
+    char *device_serial;
+    char *alsa_components;
+    int32_t is_bluetooth;
+    int32_t has_pro_audio;
     StoredProfile *profiles;
     uint32_t profile_count;
     StoredPort *ports;
@@ -345,6 +414,12 @@ static void stored_snapshot_clear(StoredSnapshot *s) {
         free(s->sinks[i].form_factor);
         free(s->sinks[i].icon_name);
         free(s->sinks[i].sample_spec);
+        free(s->sinks[i].kanso_route_id);
+        free(s->sinks[i].kanso_parent_node);
+        free(s->sinks[i].kanso_parent_channels);
+        free(s->sinks[i].device_bus_id);
+        free(s->sinks[i].device_serial);
+        free(s->sinks[i].profile_name);
         stored_channels_free(s->sinks[i].channels, s->sinks[i].channel_count);
         stored_ports_free(s->sinks[i].ports, s->sinks[i].port_count);
     }
@@ -358,6 +433,12 @@ static void stored_snapshot_clear(StoredSnapshot *s) {
         free(s->sources[i].form_factor);
         free(s->sources[i].icon_name);
         free(s->sources[i].sample_spec);
+        free(s->sources[i].kanso_route_id);
+        free(s->sources[i].kanso_parent_node);
+        free(s->sources[i].kanso_parent_channels);
+        free(s->sources[i].device_bus_id);
+        free(s->sources[i].device_serial);
+        free(s->sources[i].profile_name);
         stored_channels_free(s->sources[i].channels, s->sources[i].channel_count);
         stored_ports_free(s->sources[i].ports, s->sources[i].port_count);
     }
@@ -370,6 +451,9 @@ static void stored_snapshot_clear(StoredSnapshot *s) {
         free(s->cards[i].bus);
         free(s->cards[i].icon_name);
         free(s->cards[i].active_profile);
+        free(s->cards[i].device_bus_id);
+        free(s->cards[i].device_serial);
+        free(s->cards[i].alsa_components);
         for (uint32_t j = 0; j < s->cards[i].profile_count; j++) {
             free(s->cards[i].profiles[j].name);
             free(s->cards[i].profiles[j].description);
@@ -451,6 +535,13 @@ static void emit_stored_snapshot(
             ffi_sinks[i].form_factor = src->form_factor;
             ffi_sinks[i].icon_name = src->icon_name;
             ffi_sinks[i].sample_spec = src->sample_spec;
+            ffi_sinks[i].kanso_managed = src->kanso_managed;
+            ffi_sinks[i].kanso_route_id = src->kanso_route_id;
+            ffi_sinks[i].kanso_parent_node = src->kanso_parent_node;
+            ffi_sinks[i].kanso_parent_channels = src->kanso_parent_channels;
+            ffi_sinks[i].device_bus_id = src->device_bus_id;
+            ffi_sinks[i].device_serial = src->device_serial;
+            ffi_sinks[i].profile_name = src->profile_name;
             ffi_sinks[i].volume_percent = src->volume_percent;
             ffi_sinks[i].volume_db = src->volume_db;
             ffi_sinks[i].balance = src->balance;
@@ -504,6 +595,13 @@ static void emit_stored_snapshot(
             ffi_sources[i].icon_name = src->icon_name;
             ffi_sources[i].sample_spec = src->sample_spec;
             ffi_sources[i].is_monitor = src->is_monitor;
+            ffi_sources[i].kanso_managed = src->kanso_managed;
+            ffi_sources[i].kanso_route_id = src->kanso_route_id;
+            ffi_sources[i].kanso_parent_node = src->kanso_parent_node;
+            ffi_sources[i].kanso_parent_channels = src->kanso_parent_channels;
+            ffi_sources[i].device_bus_id = src->device_bus_id;
+            ffi_sources[i].device_serial = src->device_serial;
+            ffi_sources[i].profile_name = src->profile_name;
             ffi_sources[i].volume_percent = src->volume_percent;
             ffi_sources[i].volume_db = src->volume_db;
             ffi_sources[i].balance = src->balance;
@@ -558,6 +656,11 @@ static void emit_stored_snapshot(
             ffi_cards[i].bus = c->bus;
             ffi_cards[i].icon_name = c->icon_name;
             ffi_cards[i].active_profile = c->active_profile;
+            ffi_cards[i].device_bus_id = c->device_bus_id;
+            ffi_cards[i].device_serial = c->device_serial;
+            ffi_cards[i].alsa_components = c->alsa_components;
+            ffi_cards[i].is_bluetooth = c->is_bluetooth;
+            ffi_cards[i].has_pro_audio = c->has_pro_audio;
             ffi_cards[i].profiles = card_prof_bufs[i];
             ffi_cards[i].profile_count = c->profile_count;
             ffi_cards[i].ports = card_port_bufs[i];
@@ -771,6 +874,13 @@ static void on_sink_info(pa_context *c, const pa_sink_info *i, int eol, void *us
     char ss[64];
     format_sample_spec(&i->sample_spec, ss, sizeof(ss));
     dst->sample_spec = xstrdup(ss);
+    dst->kanso_managed = detect_kanso_managed(i->proplist, i->name);
+    dst->kanso_route_id = xstrdup(proplist_get_first(i->proplist, "kanso.route_id", "kanso.route-id"));
+    dst->kanso_parent_node = xstrdup(proplist_get_first(i->proplist, "kanso.parent_node", "kanso.parent-node"));
+    dst->kanso_parent_channels = xstrdup(proplist_get_first(i->proplist, "kanso.parent_channels", "kanso.parent-channels"));
+    dst->device_bus_id = xstrdup(proplist_get_first(i->proplist, "device.bus-id", "device.name"));
+    dst->device_serial = xstrdup(proplist_get_nonempty(i->proplist, "device.serial"));
+    dst->profile_name = xstrdup(proplist_get_nonempty(i->proplist, "device.profile.name"));
     dst->raw_volume = i->volume;
     dst->channel_map = i->channel_map;
     dst->volume_percent = pa_cvolume_to_percent(&i->volume);
@@ -833,6 +943,13 @@ static void on_source_info(pa_context *c, const pa_source_info *i, int eol, void
     format_sample_spec(&i->sample_spec, ss, sizeof(ss));
     dst->sample_spec = xstrdup(ss);
     dst->is_monitor = (i->monitor_of_sink != PA_INVALID_INDEX) ? 1 : 0;
+    dst->kanso_managed = detect_kanso_managed(i->proplist, i->name);
+    dst->kanso_route_id = xstrdup(proplist_get_first(i->proplist, "kanso.route_id", "kanso.route-id"));
+    dst->kanso_parent_node = xstrdup(proplist_get_first(i->proplist, "kanso.parent_node", "kanso.parent-node"));
+    dst->kanso_parent_channels = xstrdup(proplist_get_first(i->proplist, "kanso.parent_channels", "kanso.parent-channels"));
+    dst->device_bus_id = xstrdup(proplist_get_first(i->proplist, "device.bus-id", "device.name"));
+    dst->device_serial = xstrdup(proplist_get_nonempty(i->proplist, "device.serial"));
+    dst->profile_name = xstrdup(proplist_get_nonempty(i->proplist, "device.profile.name"));
     dst->raw_volume = i->volume;
     dst->channel_map = i->channel_map;
     dst->volume_percent = pa_cvolume_to_percent(&i->volume);
@@ -892,6 +1009,14 @@ static void on_card_info(pa_context *c, const pa_card_info *i, int eol, void *us
     dst->bus = xstrdup(proplist_get_nonempty(i->proplist, PA_PROP_DEVICE_BUS));
     dst->icon_name = xstrdup(proplist_get_nonempty(i->proplist, PA_PROP_DEVICE_ICON_NAME));
     dst->active_profile = xstrdup(i->active_profile2 ? i->active_profile2->name : "");
+    dst->device_bus_id = xstrdup(proplist_get_first(i->proplist, "device.bus-id", "device.name"));
+    dst->device_serial = xstrdup(proplist_get_nonempty(i->proplist, "device.serial"));
+    dst->alsa_components = xstrdup(proplist_get_nonempty(i->proplist, "alsa.components"));
+    dst->is_bluetooth = ((dst->bus && strcmp(dst->bus, "bluetooth") == 0) ||
+                         has_prefix(i->name, "bluez_card."))
+                            ? 1
+                            : 0;
+    dst->has_pro_audio = 0;
 
     if (i->n_profiles > 0 && i->profiles2) {
         dst->profiles = (StoredProfile *)calloc(i->n_profiles, sizeof(StoredProfile));
@@ -904,6 +1029,9 @@ static void on_card_info(pa_context *c, const pa_card_info *i, int eol, void *us
                 dst->profiles[j].n_sources = i->profiles2[j]->n_sources;
                 dst->profiles[j].priority = i->profiles2[j]->priority;
                 dst->profiles[j].available = i->profiles2[j]->available ? 1 : 0;
+                if (i->profiles2[j]->name && strcmp(i->profiles2[j]->name, "pro-audio") == 0) {
+                    dst->has_pro_audio = 1;
+                }
             }
         }
     }
@@ -3014,6 +3142,137 @@ int32_t kanso_sound_sync_set_card_profile(
     }
     pa_operation *op = pa_context_set_card_profile_by_index(
         ctx, card_index, profile_name, on_sync_op_success, &st);
+    if (!op) {
+        close_sync_context(ml, ctx, &st);
+        return 0;
+    }
+    pa_operation_unref(op);
+    int ok = run_sync_loop_until(ml, &st.done, &st.failed, deadline) && st.ok;
+    close_sync_context(ml, ctx, &st);
+    return ok ? 1 : 0;
+}
+
+int32_t kanso_sound_sync_set_sink_port(
+    uint32_t index,
+    const char *port_name,
+    uint32_t timeout_ms) {
+    if (!port_name || port_name[0] == '\0') {
+        return 0;
+    }
+    uint64_t deadline = monotonic_ms() + (timeout_ms ? timeout_ms : 2000u);
+    pa_mainloop *ml = NULL;
+    pa_context *ctx = NULL;
+    SyncState st;
+    if (!open_sync_context(&ml, &ctx, &st, deadline)) {
+        return 0;
+    }
+    pa_operation *op =
+        pa_context_set_sink_port_by_index(ctx, index, port_name, on_sync_op_success, &st);
+    if (!op) {
+        close_sync_context(ml, ctx, &st);
+        return 0;
+    }
+    pa_operation_unref(op);
+    int ok = run_sync_loop_until(ml, &st.done, &st.failed, deadline) && st.ok;
+    close_sync_context(ml, ctx, &st);
+    return ok ? 1 : 0;
+}
+
+int32_t kanso_sound_sync_set_source_port(
+    uint32_t index,
+    const char *port_name,
+    uint32_t timeout_ms) {
+    if (!port_name || port_name[0] == '\0') {
+        return 0;
+    }
+    uint64_t deadline = monotonic_ms() + (timeout_ms ? timeout_ms : 2000u);
+    pa_mainloop *ml = NULL;
+    pa_context *ctx = NULL;
+    SyncState st;
+    if (!open_sync_context(&ml, &ctx, &st, deadline)) {
+        return 0;
+    }
+    pa_operation *op =
+        pa_context_set_source_port_by_index(ctx, index, port_name, on_sync_op_success, &st);
+    if (!op) {
+        close_sync_context(ml, ctx, &st);
+        return 0;
+    }
+    pa_operation_unref(op);
+    int ok = run_sync_loop_until(ml, &st.done, &st.failed, deadline) && st.ok;
+    close_sync_context(ml, ctx, &st);
+    return ok ? 1 : 0;
+}
+
+int32_t kanso_sound_sync_move_sink_input(
+    uint32_t index,
+    uint32_t sink_index,
+    uint32_t timeout_ms) {
+    uint64_t deadline = monotonic_ms() + (timeout_ms ? timeout_ms : 2000u);
+    pa_mainloop *ml = NULL;
+    pa_context *ctx = NULL;
+    SyncState st;
+    if (!open_sync_context(&ml, &ctx, &st, deadline)) {
+        return 0;
+    }
+    pa_operation *op =
+        pa_context_move_sink_input_by_index(ctx, index, sink_index, on_sync_op_success, &st);
+    if (!op) {
+        close_sync_context(ml, ctx, &st);
+        return 0;
+    }
+    pa_operation_unref(op);
+    int ok = run_sync_loop_until(ml, &st.done, &st.failed, deadline) && st.ok;
+    close_sync_context(ml, ctx, &st);
+    return ok ? 1 : 0;
+}
+
+typedef struct {
+    int done;
+    char *card_name;
+} SyncCardLookup;
+
+static void on_sync_get_card(pa_context *c, const pa_card_info *i, int eol, void *userdata) {
+    SyncCardLookup *lk = (SyncCardLookup *)userdata;
+    if (eol != 0) {
+        lk->done = 1;
+        return;
+    }
+    if (i && i->name && !lk->card_name) {
+        lk->card_name = xstrdup(i->name);
+    }
+}
+
+int32_t kanso_sound_sync_set_card_port_latency(
+    uint32_t card_index,
+    const char *port_name,
+    int64_t offset_usec,
+    uint32_t timeout_ms) {
+    if (!port_name || port_name[0] == '\0') {
+        return 0;
+    }
+    uint64_t deadline = monotonic_ms() + (timeout_ms ? timeout_ms : 2000u);
+    pa_mainloop *ml = NULL;
+    pa_context *ctx = NULL;
+    SyncState st;
+    if (!open_sync_context(&ml, &ctx, &st, deadline)) {
+        return 0;
+    }
+    SyncCardLookup lk;
+    memset(&lk, 0, sizeof(lk));
+    pa_operation *q = pa_context_get_card_info_by_index(ctx, card_index, on_sync_get_card, &lk);
+    if (q) {
+        pa_operation_unref(q);
+        run_sync_loop_until(ml, &lk.done, &st.failed, deadline);
+    }
+    if (!lk.card_name || lk.card_name[0] == '\0') {
+        free(lk.card_name);
+        close_sync_context(ml, ctx, &st);
+        return 0;
+    }
+    pa_operation *op = pa_context_set_port_latency_offset(
+        ctx, lk.card_name, port_name, offset_usec, on_sync_op_success, &st);
+    free(lk.card_name);
     if (!op) {
         close_sync_context(ml, ctx, &st);
         return 0;

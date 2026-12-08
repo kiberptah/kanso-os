@@ -66,6 +66,14 @@ impl KansoVolumePaths {
         self.kanso_dir().join("theme-state")
     }
 
+    pub fn sound_ini(&self) -> PathBuf {
+        self.kanso_dir().join("sound.ini")
+    }
+
+    pub fn audio_routing_json(&self) -> PathBuf {
+        self.kanso_dir().join("audio-routing.json")
+    }
+
     pub fn sfwbar_dir(&self) -> PathBuf {
         self.config_dir().join("sfwbar")
     }
@@ -94,6 +102,83 @@ pub fn read_theme_mode(paths: &KansoVolumePaths) -> ThemeMode {
     }
 }
 
+fn parse_ini_bool(raw: Option<&str>, default: bool) -> bool {
+    match raw.map(str::trim).map(str::to_ascii_lowercase).as_deref() {
+        Some("1" | "true" | "yes" | "on") => true,
+        Some("0" | "false" | "no" | "off") => false,
+        _ => default,
+    }
+}
+
+fn read_ini_key(raw: &str, target_section: &str, target_key: &str) -> Option<String> {
+    let mut section = String::new();
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with(';') {
+            continue;
+        }
+        if trimmed.starts_with('[') && trimmed.ends_with(']') {
+            section = trimmed[1..trimmed.len() - 1].trim().to_ascii_lowercase();
+            continue;
+        }
+        if section != target_section {
+            continue;
+        }
+        if let Some((k, v)) = trimmed.split_once('=') {
+            if k.trim().eq_ignore_ascii_case(target_key) {
+                return Some(v.trim().to_string());
+            }
+        }
+    }
+    None
+}
+
+/// Reads `[sound] over_amplification` from `~/.config/kanso/sound.ini` (defaults to `false`).
+pub fn read_over_amplification(paths: &KansoVolumePaths) -> bool {
+    let Ok(raw) = fs::read_to_string(paths.sound_ini()) else {
+        return false;
+    };
+    parse_ini_bool(
+        read_ini_key(&raw, "sound", "over_amplification").as_deref(),
+        false,
+    )
+}
+
+#[derive(Deserialize)]
+struct AudioRoutingPolicyFile {
+    #[serde(default)]
+    policy: AudioRoutingPolicySection,
+}
+
+#[derive(Deserialize)]
+struct AudioRoutingPolicySection {
+    #[serde(default = "default_hide_split_parent_nodes")]
+    hide_split_parent_nodes: bool,
+}
+
+impl Default for AudioRoutingPolicySection {
+    fn default() -> Self {
+        Self {
+            hide_split_parent_nodes: default_hide_split_parent_nodes(),
+        }
+    }
+}
+
+fn default_hide_split_parent_nodes() -> bool {
+    true
+}
+
+/// Reads `policy.hide_split_parent_nodes` from `~/.config/kanso/audio-routing.json` (defaults to `true`).
+pub fn read_hide_split_parent_nodes(paths: &KansoVolumePaths) -> bool {
+    let Ok(raw) = fs::read_to_string(paths.audio_routing_json()) else {
+        return true;
+    };
+    match serde_json::from_str::<AudioRoutingPolicyFile>(&raw) {
+        Ok(parsed) => parsed.policy.hide_split_parent_nodes,
+        Err(_) => true,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -105,6 +190,10 @@ mod tests {
         let paths = KansoVolumePaths::new(Some(tmp.path().to_path_buf()));
         assert_eq!(read_theme_mode(&paths), ThemeMode::Dark);
         assert!(paths.tokens_css().ends_with(".config/kanso/tokens.css"));
+        assert!(paths.sound_ini().ends_with(".config/kanso/sound.ini"));
+        assert!(paths
+            .audio_routing_json()
+            .ends_with(".config/kanso/audio-routing.json"));
         assert!(paths
             .sfwbar_config()
             .ends_with(".config/sfwbar/sfwbar.config"));
@@ -112,5 +201,56 @@ mod tests {
         fs::create_dir_all(paths.kanso_dir()).unwrap();
         fs::write(paths.theme_state(), "light\n").unwrap();
         assert_eq!(read_theme_mode(&paths), ThemeMode::Light);
+    }
+
+    #[test]
+    fn reads_over_amplification_from_sound_ini() {
+        let tmp = TempDir::new().unwrap();
+        let paths = KansoVolumePaths::new(Some(tmp.path().to_path_buf()));
+        assert!(!read_over_amplification(&paths));
+
+        fs::create_dir_all(paths.kanso_dir()).unwrap();
+        fs::write(
+            paths.sound_ini(),
+            "# comment\n[other]\nover_amplification = true\n[sound]\nover_amplification = true\n",
+        )
+        .unwrap();
+        assert!(read_over_amplification(&paths));
+
+        fs::write(paths.sound_ini(), "[sound]\nover_amplification=false\n").unwrap();
+        assert!(!read_over_amplification(&paths));
+    }
+
+    #[test]
+    fn reads_hide_split_parent_nodes_policy_with_graceful_defaults() {
+        let tmp = TempDir::new().unwrap();
+        let paths = KansoVolumePaths::new(Some(tmp.path().to_path_buf()));
+        // Missing file -> true
+        assert!(read_hide_split_parent_nodes(&paths));
+
+        fs::create_dir_all(paths.kanso_dir()).unwrap();
+        // Invalid JSON -> true
+        fs::write(paths.audio_routing_json(), "{not-json").unwrap();
+        assert!(read_hide_split_parent_nodes(&paths));
+
+        // Missing policy field -> true
+        fs::write(paths.audio_routing_json(), "{}").unwrap();
+        assert!(read_hide_split_parent_nodes(&paths));
+
+        // Explicit false -> false
+        fs::write(
+            paths.audio_routing_json(),
+            r#"{"policy":{"hide_split_parent_nodes":false}}"#,
+        )
+        .unwrap();
+        assert!(!read_hide_split_parent_nodes(&paths));
+
+        // Explicit true -> true
+        fs::write(
+            paths.audio_routing_json(),
+            r#"{"policy":{"hide_split_parent_nodes":true}}"#,
+        )
+        .unwrap();
+        assert!(read_hide_split_parent_nodes(&paths));
     }
 }

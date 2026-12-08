@@ -64,6 +64,8 @@ PROTECTED_PROCESS_NAMES = frozenset(
         "kanso-volume",
         "kanso-volume-daemon",
         "kanso-volume-",
+        "kanso-audio-router",
+        "kanso-audio-rou",
         "kanso-notifications",
         "kanso-notifications-daemon",
         "kanso-notificat",

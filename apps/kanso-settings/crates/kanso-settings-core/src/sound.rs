@@ -104,6 +104,20 @@ pub struct AudioSink {
     pub form_factor: String,
     pub icon_name: String,
     pub sample_spec: String,
+    #[serde(default)]
+    pub kanso_managed: bool,
+    #[serde(default)]
+    pub kanso_route_id: String,
+    #[serde(default)]
+    pub kanso_parent_node: String,
+    #[serde(default)]
+    pub kanso_parent_channels: String,
+    #[serde(default)]
+    pub device_bus_id: String,
+    #[serde(default)]
+    pub device_serial: String,
+    #[serde(default)]
+    pub profile_name: String,
     pub volume_percent: u32,
     pub volume_db: f64,
     pub balance: f64,
@@ -123,6 +137,10 @@ impl AudioSink {
             .map(|p| p.description.as_str())
             .filter(|d| !d.is_empty())
     }
+
+    pub fn is_bluetooth(&self) -> bool {
+        self.bus.eq_ignore_ascii_case("bluetooth") || self.name.starts_with("bluez_")
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -137,6 +155,20 @@ pub struct AudioSource {
     pub icon_name: String,
     pub sample_spec: String,
     pub is_monitor: bool,
+    #[serde(default)]
+    pub kanso_managed: bool,
+    #[serde(default)]
+    pub kanso_route_id: String,
+    #[serde(default)]
+    pub kanso_parent_node: String,
+    #[serde(default)]
+    pub kanso_parent_channels: String,
+    #[serde(default)]
+    pub device_bus_id: String,
+    #[serde(default)]
+    pub device_serial: String,
+    #[serde(default)]
+    pub profile_name: String,
     pub volume_percent: u32,
     pub volume_db: f64,
     pub balance: f64,
@@ -192,6 +224,16 @@ pub struct AudioCard {
     pub bus: String,
     pub icon_name: String,
     pub active_profile: Option<String>,
+    #[serde(default)]
+    pub device_bus_id: String,
+    #[serde(default)]
+    pub device_serial: String,
+    #[serde(default)]
+    pub alsa_components: String,
+    #[serde(default)]
+    pub is_bluetooth: bool,
+    #[serde(default)]
+    pub has_pro_audio: bool,
     pub profiles: Vec<AudioCardProfile>,
     pub ports: Vec<AudioPort>,
 }
@@ -810,6 +852,13 @@ struct KansoPaSinkInfo {
     form_factor: *const c_char,
     icon_name: *const c_char,
     sample_spec: *const c_char,
+    kanso_managed: i32,
+    kanso_route_id: *const c_char,
+    kanso_parent_node: *const c_char,
+    kanso_parent_channels: *const c_char,
+    device_bus_id: *const c_char,
+    device_serial: *const c_char,
+    profile_name: *const c_char,
     volume_percent: u32,
     volume_db: f64,
     balance: f64,
@@ -834,6 +883,13 @@ struct KansoPaSourceInfo {
     icon_name: *const c_char,
     sample_spec: *const c_char,
     is_monitor: i32,
+    kanso_managed: i32,
+    kanso_route_id: *const c_char,
+    kanso_parent_node: *const c_char,
+    kanso_parent_channels: *const c_char,
+    device_bus_id: *const c_char,
+    device_serial: *const c_char,
+    profile_name: *const c_char,
     volume_percent: u32,
     volume_db: f64,
     balance: f64,
@@ -865,6 +921,11 @@ struct KansoPaCardInfo {
     bus: *const c_char,
     icon_name: *const c_char,
     active_profile: *const c_char,
+    device_bus_id: *const c_char,
+    device_serial: *const c_char,
+    alsa_components: *const c_char,
+    is_bluetooth: i32,
+    has_pro_audio: i32,
     profiles: *const KansoPaCardProfileInfo,
     profile_count: u32,
     ports: *const KansoPaPortInfo,
@@ -1025,6 +1086,20 @@ extern "C" {
         profile_name: *const c_char,
         timeout_ms: u32,
     ) -> i32;
+    fn kanso_sound_sync_set_sink_port(index: u32, port_name: *const c_char, timeout_ms: u32)
+        -> i32;
+    fn kanso_sound_sync_set_source_port(
+        index: u32,
+        port_name: *const c_char,
+        timeout_ms: u32,
+    ) -> i32;
+    fn kanso_sound_sync_move_sink_input(index: u32, sink_index: u32, timeout_ms: u32) -> i32;
+    fn kanso_sound_sync_set_card_port_latency(
+        card_index: u32,
+        port_name: *const c_char,
+        offset_usec: i64,
+        timeout_ms: u32,
+    ) -> i32;
 }
 
 fn c_str_owned(ptr: *const c_char) -> String {
@@ -1149,75 +1224,32 @@ unsafe fn convert_streams(ptr: *const KansoPaStreamInfo, count: u32) -> Vec<Audi
     out
 }
 
+fn extract_device_bus_id_from_node_name(node_name: &str) -> String {
+    let rest = node_name
+        .strip_prefix("alsa_output.")
+        .or_else(|| node_name.strip_prefix("alsa_input."))
+        .or_else(|| node_name.strip_prefix("alsa_card."));
+    let Some(rest) = rest else {
+        return String::new();
+    };
+    if rest.starts_with("usb-") {
+        rest.split('.').next().unwrap_or("").to_string()
+    } else if rest.starts_with("pci-") {
+        // e.g. pci-0000_01_00.1.hdmi-stereo -> pci-0000_01_00.1
+        let mut parts = rest.split('.');
+        match (parts.next(), parts.next()) {
+            (Some(a), Some(b)) if b.len() <= 2 && b.chars().all(|c| c.is_ascii_hexdigit()) => {
+                format!("{a}.{b}")
+            }
+            (Some(a), _) => a.to_string(),
+            _ => String::new(),
+        }
+    } else {
+        rest.split('.').next().unwrap_or("").to_string()
+    }
+}
+
 unsafe fn convert_snapshot(raw: &KansoSoundSnapshotC) -> SoundSnapshot {
-    let mut sinks = Vec::new();
-    if !raw.sinks.is_null() && raw.sink_count > 0 {
-        let slice = std::slice::from_raw_parts(raw.sinks, raw.sink_count as usize);
-        for s in slice {
-            sinks.push(AudioSink {
-                index: s.index,
-                card_index: if s.card_index == u32::MAX {
-                    None
-                } else {
-                    Some(s.card_index)
-                },
-                name: c_str_owned(s.name),
-                description: c_str_owned(s.description),
-                active_port: c_str_opt(s.active_port),
-                monitor_source_name: c_str_opt(s.monitor_source_name),
-                bus: c_str_owned(s.bus),
-                form_factor: c_str_owned(s.form_factor),
-                icon_name: c_str_owned(s.icon_name),
-                sample_spec: c_str_owned(s.sample_spec),
-                volume_percent: s.volume_percent.min(BOOST_MAX_VOLUME_PERCENT),
-                volume_db: s.volume_db,
-                balance: s.balance.clamp(-1.0, 1.0),
-                supports_balance: s.supports_balance != 0,
-                muted: s.muted != 0,
-                state: map_state_c(s.state),
-                channels: convert_channels(s.channels, s.channel_count),
-                ports: convert_ports(s.ports, s.port_count),
-            });
-        }
-        sinks.sort_by_key(|a| a.index);
-    }
-
-    let mut sources = Vec::new();
-    if !raw.sources.is_null() && raw.source_count > 0 {
-        let slice = std::slice::from_raw_parts(raw.sources, raw.source_count as usize);
-        for s in slice {
-            sources.push(AudioSource {
-                index: s.index,
-                card_index: if s.card_index == u32::MAX {
-                    None
-                } else {
-                    Some(s.card_index)
-                },
-                name: c_str_owned(s.name),
-                description: c_str_owned(s.description),
-                active_port: c_str_opt(s.active_port),
-                bus: c_str_owned(s.bus),
-                form_factor: c_str_owned(s.form_factor),
-                icon_name: c_str_owned(s.icon_name),
-                sample_spec: c_str_owned(s.sample_spec),
-                is_monitor: s.is_monitor != 0,
-                volume_percent: s.volume_percent.min(BOOST_MAX_VOLUME_PERCENT),
-                volume_db: s.volume_db,
-                balance: s.balance.clamp(-1.0, 1.0),
-                supports_balance: s.supports_balance != 0,
-                muted: s.muted != 0,
-                state: map_state_c(s.state),
-                channels: convert_channels(s.channels, s.channel_count),
-                ports: convert_ports(s.ports, s.port_count),
-            });
-        }
-        sources.sort_by(|a, b| {
-            a.is_monitor
-                .cmp(&b.is_monitor)
-                .then_with(|| a.index.cmp(&b.index))
-        });
-    }
-
     let mut cards = Vec::new();
     if !raw.cards.is_null() && raw.card_count > 0 {
         let slice = std::slice::from_raw_parts(raw.cards, raw.card_count as usize);
@@ -1245,19 +1277,147 @@ unsafe fn convert_snapshot(raw: &KansoSoundSnapshotC) -> SoundSnapshot {
                         .then_with(|| a.name.cmp(&b.name))
                 });
             }
+            let card_name = c_str_owned(c.name);
+            let mut device_bus_id = c_str_owned(c.device_bus_id);
+            if device_bus_id.is_empty() {
+                device_bus_id = card_name.clone();
+            }
             cards.push(AudioCard {
                 index: c.index,
-                name: c_str_owned(c.name),
+                name: card_name,
                 description: c_str_owned(c.description),
                 driver: c_str_owned(c.driver),
                 bus: c_str_owned(c.bus),
                 icon_name: c_str_owned(c.icon_name),
                 active_profile: c_str_opt(c.active_profile),
+                device_bus_id,
+                device_serial: c_str_owned(c.device_serial),
+                alsa_components: c_str_owned(c.alsa_components),
+                is_bluetooth: c.is_bluetooth != 0,
+                has_pro_audio: c.has_pro_audio != 0,
                 profiles,
                 ports: convert_ports(c.ports, c.port_count),
             });
         }
         cards.sort_by_key(|a| a.index);
+    }
+
+    let mut sinks = Vec::new();
+    if !raw.sinks.is_null() && raw.sink_count > 0 {
+        let slice = std::slice::from_raw_parts(raw.sinks, raw.sink_count as usize);
+        for s in slice {
+            let card_index = if s.card_index == u32::MAX {
+                None
+            } else {
+                Some(s.card_index)
+            };
+            let name = c_str_owned(s.name);
+            let parent_card = card_index.and_then(|cid| cards.iter().find(|c| c.index == cid));
+            let mut device_bus_id = c_str_owned(s.device_bus_id);
+            if device_bus_id.is_empty() {
+                if let Some(card) = parent_card {
+                    device_bus_id = card.device_bus_id.clone();
+                }
+            }
+            if device_bus_id.is_empty() {
+                device_bus_id = extract_device_bus_id_from_node_name(&name);
+            }
+            let mut device_serial = c_str_owned(s.device_serial);
+            if device_serial.is_empty() {
+                if let Some(card) = parent_card {
+                    device_serial = card.device_serial.clone();
+                }
+            }
+            sinks.push(AudioSink {
+                index: s.index,
+                card_index,
+                name,
+                description: c_str_owned(s.description),
+                active_port: c_str_opt(s.active_port),
+                monitor_source_name: c_str_opt(s.monitor_source_name),
+                bus: c_str_owned(s.bus),
+                form_factor: c_str_owned(s.form_factor),
+                icon_name: c_str_owned(s.icon_name),
+                sample_spec: c_str_owned(s.sample_spec),
+                kanso_managed: s.kanso_managed != 0,
+                kanso_route_id: c_str_owned(s.kanso_route_id),
+                kanso_parent_node: c_str_owned(s.kanso_parent_node),
+                kanso_parent_channels: c_str_owned(s.kanso_parent_channels),
+                device_bus_id,
+                device_serial,
+                profile_name: c_str_owned(s.profile_name),
+                volume_percent: s.volume_percent.min(BOOST_MAX_VOLUME_PERCENT),
+                volume_db: s.volume_db,
+                balance: s.balance.clamp(-1.0, 1.0),
+                supports_balance: s.supports_balance != 0,
+                muted: s.muted != 0,
+                state: map_state_c(s.state),
+                channels: convert_channels(s.channels, s.channel_count),
+                ports: convert_ports(s.ports, s.port_count),
+            });
+        }
+        sinks.sort_by_key(|a| a.index);
+    }
+
+    let mut sources = Vec::new();
+    if !raw.sources.is_null() && raw.source_count > 0 {
+        let slice = std::slice::from_raw_parts(raw.sources, raw.source_count as usize);
+        for s in slice {
+            let card_index = if s.card_index == u32::MAX {
+                None
+            } else {
+                Some(s.card_index)
+            };
+            let name = c_str_owned(s.name);
+            let parent_card = card_index.and_then(|cid| cards.iter().find(|c| c.index == cid));
+            let mut device_bus_id = c_str_owned(s.device_bus_id);
+            if device_bus_id.is_empty() {
+                if let Some(card) = parent_card {
+                    device_bus_id = card.device_bus_id.clone();
+                }
+            }
+            if device_bus_id.is_empty() {
+                device_bus_id = extract_device_bus_id_from_node_name(&name);
+            }
+            let mut device_serial = c_str_owned(s.device_serial);
+            if device_serial.is_empty() {
+                if let Some(card) = parent_card {
+                    device_serial = card.device_serial.clone();
+                }
+            }
+            sources.push(AudioSource {
+                index: s.index,
+                card_index,
+                name,
+                description: c_str_owned(s.description),
+                active_port: c_str_opt(s.active_port),
+                bus: c_str_owned(s.bus),
+                form_factor: c_str_owned(s.form_factor),
+                icon_name: c_str_owned(s.icon_name),
+                sample_spec: c_str_owned(s.sample_spec),
+                is_monitor: s.is_monitor != 0,
+                kanso_managed: s.kanso_managed != 0,
+                kanso_route_id: c_str_owned(s.kanso_route_id),
+                kanso_parent_node: c_str_owned(s.kanso_parent_node),
+                kanso_parent_channels: c_str_owned(s.kanso_parent_channels),
+                device_bus_id,
+                device_serial,
+                profile_name: c_str_owned(s.profile_name),
+                volume_percent: s.volume_percent.min(BOOST_MAX_VOLUME_PERCENT),
+                volume_db: s.volume_db,
+                balance: s.balance.clamp(-1.0, 1.0),
+                supports_balance: s.supports_balance != 0,
+                muted: s.muted != 0,
+                state: map_state_c(s.state),
+                channels: convert_channels(s.channels, s.channel_count),
+                ports: convert_ports(s.ports, s.port_count),
+            });
+        }
+        sources.sort_by(|a, b| {
+            a.is_monitor
+                .cmp(&b.is_monitor)
+                .then_with(|| a.index.cmp(&b.index))
+        });
     }
 
     let playback_streams = convert_streams(raw.sink_inputs, raw.sink_input_count);
@@ -1720,6 +1880,67 @@ pub fn sync_set_card_profile(card_index: u32, profile_name: &str) -> Result<(), 
     }
 }
 
+pub fn sync_set_sink_port(index: u32, port_name: &str) -> Result<(), String> {
+    let c = CString::new(port_name).map_err(|_| "Invalid sink port name".to_string())?;
+    let ok = unsafe { kanso_sound_sync_set_sink_port(index, c.as_ptr(), DEFAULT_SYNC_TIMEOUT_MS) };
+    if ok != 0 {
+        Ok(())
+    } else {
+        Err(format!(
+            "Failed to switch output #{index} to port '{port_name}'"
+        ))
+    }
+}
+
+pub fn sync_set_source_port(index: u32, port_name: &str) -> Result<(), String> {
+    let c = CString::new(port_name).map_err(|_| "Invalid source port name".to_string())?;
+    let ok =
+        unsafe { kanso_sound_sync_set_source_port(index, c.as_ptr(), DEFAULT_SYNC_TIMEOUT_MS) };
+    if ok != 0 {
+        Ok(())
+    } else {
+        Err(format!(
+            "Failed to switch input #{index} to port '{port_name}'"
+        ))
+    }
+}
+
+pub fn sync_move_sink_input(stream_index: u32, sink_index: u32) -> Result<(), String> {
+    let ok = unsafe {
+        kanso_sound_sync_move_sink_input(stream_index, sink_index, DEFAULT_SYNC_TIMEOUT_MS)
+    };
+    if ok != 0 {
+        Ok(())
+    } else {
+        Err(format!(
+            "Failed to move stream #{stream_index} to output #{sink_index}"
+        ))
+    }
+}
+
+pub fn sync_set_card_port_latency(
+    card_index: u32,
+    port_name: &str,
+    offset_usec: i64,
+) -> Result<(), String> {
+    let c = CString::new(port_name).map_err(|_| "Invalid card port name".to_string())?;
+    let ok = unsafe {
+        kanso_sound_sync_set_card_port_latency(
+            card_index,
+            c.as_ptr(),
+            offset_usec,
+            DEFAULT_SYNC_TIMEOUT_MS,
+        )
+    };
+    if ok != 0 {
+        Ok(())
+    } else {
+        Err(format!(
+            "Failed to set card #{card_index} port '{port_name}' latency offset to {offset_usec} usec"
+        ))
+    }
+}
+
 /* ── Headless Backend Trait & Mock Backend (Unit Testing) ─────────────────── */
 
 pub trait SoundBackend {
@@ -1733,6 +1954,9 @@ pub trait SoundBackend {
     fn set_source_mute(&mut self, index: u32, muted: bool);
     fn move_sink_input(&mut self, stream_index: u32, sink_index: u32);
     fn set_card_profile(&mut self, card_index: u32, profile_name: &str);
+    fn set_sink_port(&mut self, index: u32, port_name: &str);
+    fn set_source_port(&mut self, index: u32, port_name: &str);
+    fn set_card_port_latency(&mut self, card_index: u32, port_name: &str, offset_usec: i64);
 }
 
 #[derive(Debug, Clone)]
@@ -1813,6 +2037,30 @@ impl SoundBackend for MockSoundBackend {
             }
         }
     }
+
+    fn set_sink_port(&mut self, index: u32, port_name: &str) {
+        if let Some(sink) = self.snap.sinks.iter_mut().find(|s| s.index == index) {
+            if sink.ports.iter().any(|p| p.name == port_name) {
+                sink.active_port = Some(port_name.to_string());
+            }
+        }
+    }
+
+    fn set_source_port(&mut self, index: u32, port_name: &str) {
+        if let Some(src) = self.snap.sources.iter_mut().find(|s| s.index == index) {
+            if src.ports.iter().any(|p| p.name == port_name) {
+                src.active_port = Some(port_name.to_string());
+            }
+        }
+    }
+
+    fn set_card_port_latency(&mut self, card_index: u32, port_name: &str, offset_usec: i64) {
+        if let Some(card) = self.snap.cards.iter_mut().find(|c| c.index == card_index) {
+            if let Some(port) = card.ports.iter_mut().find(|p| p.name == port_name) {
+                port.latency_offset_usec = offset_usec;
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1832,6 +2080,13 @@ mod tests {
             form_factor: String::new(),
             icon_name: String::new(),
             sample_spec: "s32le 2ch 48000Hz".to_string(),
+            kanso_managed: false,
+            kanso_route_id: String::new(),
+            kanso_parent_node: String::new(),
+            kanso_parent_channels: String::new(),
+            device_bus_id: extract_device_bus_id_from_node_name(name),
+            device_serial: String::new(),
+            profile_name: String::new(),
             volume_percent: 60,
             volume_db: -13.3,
             balance: 0.0,
@@ -2000,6 +2255,11 @@ mod tests {
                 bus: "usb".into(),
                 icon_name: String::new(),
                 active_profile: Some("analog-surround-40".into()),
+                device_bus_id: "usb-PreSonus_Studio_26c_0132BE51-00".into(),
+                device_serial: "PreSonus_Studio_26c_0132BE51".into(),
+                alsa_components: "USB194f:010a".into(),
+                is_bluetooth: false,
+                has_pro_audio: true,
                 profiles: vec![
                     AudioCardProfile {
                         name: "analog-surround-40".into(),

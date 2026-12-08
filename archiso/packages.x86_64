@@ -30,6 +30,7 @@ kanso-mirrorlist
 kanso-repo-config
 kanso-desktop-config
 kanso-appimage
+kanso-audio-router
 kanso-flatpak
 kanso-launcher
 kanso-notifications
@@ -85,6 +86,12 @@ ffmpegthumbnailer
 # === Displays, Audio, Power, Bluetooth & Networking ===
 kanshi
 power-profiles-daemon
+alsa-ucm-conf
+alsa-utils
+sof-firmware
+rtkit
+realtime-privileges
+noise-suppression-for-voice
 pipewire
 pipewire-alsa
 pipewire-pulse

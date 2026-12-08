@@ -54,6 +54,13 @@ typedef struct {
     const char *form_factor;
     const char *icon_name;
     const char *sample_spec;
+    int32_t kanso_managed;
+    const char *kanso_route_id;
+    const char *kanso_parent_node;
+    const char *kanso_parent_channels;
+    const char *device_bus_id;
+    const char *device_serial;
+    const char *profile_name;
     uint32_t volume_percent; /* 0..=150 */
     double volume_db;
     double balance; /* -1.0 ..= 1.0 */
@@ -77,6 +84,13 @@ typedef struct {
     const char *icon_name;
     const char *sample_spec;
     int32_t is_monitor;
+    int32_t kanso_managed;
+    const char *kanso_route_id;
+    const char *kanso_parent_node;
+    const char *kanso_parent_channels;
+    const char *device_bus_id;
+    const char *device_serial;
+    const char *profile_name;
     uint32_t volume_percent; /* 0..=150 */
     double volume_db;
     double balance; /* -1.0 ..= 1.0 */
@@ -106,6 +120,11 @@ typedef struct {
     const char *bus;
     const char *icon_name;
     const char *active_profile;
+    const char *device_bus_id;
+    const char *device_serial;
+    const char *alsa_components;
+    int32_t is_bluetooth;
+    int32_t has_pro_audio;
     const KansoPaCardProfileInfo *profiles;
     uint32_t profile_count;
     const KansoPaPortInfo *ports;
@@ -255,6 +274,23 @@ int32_t kanso_sound_sync_set_source_mute(uint32_t index, int32_t muted, uint32_t
 int32_t kanso_sound_sync_set_card_profile(
     uint32_t card_index,
     const char *profile_name,
+    uint32_t timeout_ms);
+int32_t kanso_sound_sync_set_sink_port(
+    uint32_t index,
+    const char *port_name,
+    uint32_t timeout_ms);
+int32_t kanso_sound_sync_set_source_port(
+    uint32_t index,
+    const char *port_name,
+    uint32_t timeout_ms);
+int32_t kanso_sound_sync_move_sink_input(
+    uint32_t index,
+    uint32_t sink_index,
+    uint32_t timeout_ms);
+int32_t kanso_sound_sync_set_card_port_latency(
+    uint32_t card_index,
+    const char *port_name,
+    int64_t offset_usec,
     uint32_t timeout_ms);
 
 #ifdef __cplusplus

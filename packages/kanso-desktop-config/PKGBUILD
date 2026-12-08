@@ -2,7 +2,7 @@
 
 pkgname=kanso-desktop-config
 pkgver=0.1.0
-pkgrel=140
+pkgrel=141
 pkgdesc='Kanso OS turnkey /etc/skel desktop configs, dual Dark/Light Acrylic themes, greetd-regreet templates, and kanso-theme-toggle'
 arch=('any')
 url='https://github.com/kiberptah/kanso-os'
@@ -63,6 +63,16 @@ package() {
     "${pkgdir}/usr/share/kanso/greetd/config.toml"
   install -Dm644 "${src}/etc/snapper/kanso-root" \
     "${pkgdir}/etc/snapper/config-templates/kanso-root"
+  install -Dm644 "${src}/etc/wireplumber/wireplumber.conf.d/50-kanso-alsa-policy.conf" \
+    "${pkgdir}/etc/wireplumber/wireplumber.conf.d/50-kanso-alsa-policy.conf"
+  install -Dm644 "${src}/etc/wireplumber/wireplumber.conf.d/50-kanso-bluetooth-policy.conf" \
+    "${pkgdir}/etc/wireplumber/wireplumber.conf.d/50-kanso-bluetooth-policy.conf"
+  install -Dm644 "${src}/etc/pipewire/pipewire-pulse.conf.d/50-kanso-block-agc.conf" \
+    "${pkgdir}/etc/pipewire/pipewire-pulse.conf.d/50-kanso-block-agc.conf"
+  install -Dm644 "${src}/etc/udev/rules.d/50-kanso-usb-audio-power.rules" \
+    "${pkgdir}/etc/udev/rules.d/50-kanso-usb-audio-power.rules"
+  install -Dm644 "${src}/etc/modprobe.d/50-kanso-audio-powersave.conf" \
+    "${pkgdir}/etc/modprobe.d/50-kanso-audio-powersave.conf"
 
   # 3. Kvantum Acrylic themes (custom rounded + 2px top-bevel menu SVGs)
   install -Dm644 "${src}/kvantum/KansoAcrylicDark/KansoAcrylicDark.kvconfig" \
@@ -126,6 +136,7 @@ package() {
     kanso-launcher.service \
     kanso-switcher.service \
     kanso-volume.service \
+    kanso-audio-router.service \
     kanso-settings.service \
     kanso-notifications.service \
     kanso-opacity-watcher.service \

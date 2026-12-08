@@ -1,9 +1,17 @@
-use crate::model::AudioSnapshot;
+use crate::model::{AudioSnapshot, DefaultMicState, OutputDevice};
 use serde::{Deserialize, Serialize};
 use std::io::{self, BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::time::Duration;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MicMuteAction {
+    On,
+    Off,
+    Toggle,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "cmd", rename_all = "snake_case")]
@@ -20,6 +28,12 @@ pub enum IpcRequest {
     Reload,
     Status,
     List,
+    SetOutput {
+        target: String,
+    },
+    MicMute {
+        action: MicMuteAction,
+    },
     Quit,
 }
 
@@ -33,6 +47,10 @@ pub struct IpcResponse {
     pub master_muted: Option<bool>,
     #[serde(default)]
     pub app_count: Option<usize>,
+    #[serde(default)]
+    pub outputs: Option<Vec<OutputDevice>>,
+    #[serde(default)]
+    pub default_mic: Option<DefaultMicState>,
     #[serde(default)]
     pub snapshot: Option<AudioSnapshot>,
     #[serde(default)]
@@ -88,6 +106,24 @@ mod tests {
                 master_volume: Some(45),
                 master_muted: Some(false),
                 app_count: Some(2),
+                outputs: Some(vec![OutputDevice {
+                    index: 1,
+                    name: "alsa_output.studio".into(),
+                    description: "Studio Monitors".into(),
+                    icon_name: "audio-speakers-symbolic".into(),
+                    is_default: true,
+                    channels: 2,
+                    kanso_managed: true,
+                    kanso_parent_node: "alsa_output.raw".into(),
+                    kanso_parent_channels: "1-2".into(),
+                }]),
+                default_mic: Some(DefaultMicState {
+                    index: Some(7),
+                    name: "alsa_input.mic".into(),
+                    description: "USB Mic".into(),
+                    muted: true,
+                    available: true,
+                }),
                 snapshot: None,
                 message: None,
             };
@@ -99,6 +135,28 @@ mod tests {
         assert!(resp.visible);
         assert_eq!(resp.master_volume, Some(45));
         assert_eq!(resp.app_count, Some(2));
+        assert_eq!(resp.outputs.as_ref().map(Vec::len), Some(1));
+        assert_eq!(resp.default_mic.as_ref().map(|m| m.muted), Some(true));
         server.join().unwrap();
+    }
+
+    #[test]
+    fn serializes_set_output_and_mic_mute_requests() {
+        let set_out = IpcRequest::SetOutput {
+            target: "alsa_output.headphones".to_string(),
+        };
+        let raw_out = serde_json::to_string(&set_out).unwrap();
+        assert!(raw_out.contains(r#""cmd":"set_output""#));
+        assert_eq!(
+            serde_json::from_str::<IpcRequest>(&raw_out).unwrap(),
+            set_out
+        );
+
+        for action in [MicMuteAction::On, MicMuteAction::Off, MicMuteAction::Toggle] {
+            let req = IpcRequest::MicMute { action };
+            let raw = serde_json::to_string(&req).unwrap();
+            assert!(raw.contains(r#""cmd":"mic_mute""#));
+            assert_eq!(serde_json::from_str::<IpcRequest>(&raw).unwrap(), req);
+        }
     }
 }

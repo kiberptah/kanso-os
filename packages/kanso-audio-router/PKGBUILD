@@ -1,0 +1,50 @@
+# Maintainer: Kanso OS <https://github.com/kiberptah/kanso-os>
+
+pkgname=kanso-audio-router
+pkgver=0.1.0
+pkgrel=1
+pkgdesc='Kanso OS Systematic PipeWire Audio Routing Daemon, Policy Manager, and Diagnostics CLI (libpipewire / Rust, zero GNOME/KDE dependencies)'
+arch=('x86_64')
+url='https://github.com/kiberptah/kanso-os'
+license=('MIT')
+depends=(
+  'glibc'
+  'libgcc'
+  'libpipewire'
+  'pipewire'
+  'wireplumber'
+)
+makedepends=(
+  'cargo'
+  'pkgconf'
+)
+source=('kanso-audio-router-src.tar.gz')
+sha256sums=('SKIP')
+
+prepare() {
+  cd "${srcdir}/kanso-audio-router"
+  export RUSTUP_TOOLCHAIN=stable
+  cargo fetch --locked --target "$(rustc -vV | sed -n 's/host: //p')"
+}
+
+build() {
+  cd "${srcdir}/kanso-audio-router"
+  export RUSTUP_TOOLCHAIN=stable
+  export CARGO_TARGET_DIR=target
+  cargo build --frozen --release --bin kanso-audio-router
+}
+
+check() {
+  cd "${srcdir}/kanso-audio-router"
+  export RUSTUP_TOOLCHAIN=stable
+  export CARGO_TARGET_DIR=target
+  cargo test --frozen --workspace
+}
+
+package() {
+  cd "${srcdir}/kanso-audio-router"
+  install -Dm755 "target/release/kanso-audio-router" \
+    "${pkgdir}/usr/bin/kanso-audio-router"
+  install -Dm644 "SPEC.md" \
+    "${pkgdir}/usr/share/doc/${pkgname}/SPEC.md"
+}

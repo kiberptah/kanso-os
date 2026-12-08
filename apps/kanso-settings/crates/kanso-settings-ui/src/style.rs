@@ -641,6 +641,11 @@ window.kanso-identify-window {
     border-color: alpha(@kanso_urgent, 0.55);
 }
 
+.kanso-info-banner.kanso-info-banner-accent {
+    background-color: alpha(@kanso_accent, 0.12);
+    border-color: alpha(@kanso_accent, 0.50);
+}
+
 .kanso-preview-box {
     background-color: @kanso_hover;
     border: 1px solid @kanso_border;
@@ -806,6 +811,73 @@ button.kanso-sound-mute-btn.kanso-sound-mute-active {
 
 .kanso-sound-meter {
     background-color: transparent;
+}
+
+.kanso-sound-route-row {
+    background-color: @kanso_hover;
+    border: 1px solid @kanso_border;
+    border-radius: 10px;
+    padding: 9px 12px;
+}
+
+.kanso-sound-hw-row {
+    border: 1px solid transparent;
+    border-radius: 10px;
+    padding: 4px 6px;
+    transition: background-color 140ms ease-out, border-color 140ms ease-out;
+}
+
+.kanso-sound-hw-row.kanso-sound-parent-highlight {
+    background-color: alpha(@kanso_accent, 0.12);
+    border-color: alpha(@kanso_accent, 0.55);
+}
+
+.kanso-sound-builder-box {
+    background-color: @kanso_hover;
+    border: 1px solid @kanso_border_hi;
+    border-radius: 10px;
+    padding: 12px 14px;
+}
+
+.kanso-sound-pair-row {
+    background-color: @kanso_bg_elevated;
+    border: 1px solid @kanso_border;
+    border-radius: 8px;
+    padding: 8px 10px;
+}
+
+button.kanso-sound-test-ch-btn {
+    background-image: none;
+    background-color: @kanso_hover;
+    color: @kanso_fg;
+    border: 1px solid @kanso_border;
+    border-radius: 6px;
+    padding: 3px 7px;
+    min-height: 24px;
+}
+
+button.kanso-sound-test-ch-btn:hover {
+    border-color: @kanso_accent;
+    background-color: @kanso_active;
+}
+
+button.kanso-sound-template-btn {
+    background-image: none;
+    background-color: @kanso_bg_elevated;
+    color: @kanso_fg;
+    border: 1px solid @kanso_border;
+    border-radius: 9px;
+    padding: 9px 11px;
+    box-shadow: none;
+}
+
+button.kanso-sound-template-btn:hover {
+    border-color: @kanso_accent;
+    background-color: @kanso_active;
+}
+
+.kanso-sound-diag-row {
+    padding: 4px 2px;
 }
 "#;
 

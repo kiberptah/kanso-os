@@ -1,7 +1,7 @@
 diff -ruN a/modules/pulsectl.c b/modules/pulsectl.c
 --- a/modules/pulsectl.c	2026-03-18 10:53:36.000000000 +0300
 +++ b/modules/pulsectl.c	2026-12-07 23:16:34.959012883 +0300
-@@ -530,6 +530,46 @@
+@@ -530,6 +530,93 @@
        "volume adjust");
  }
  
@@ -10,11 +10,45 @@ diff -ruN a/modules/pulsectl.c b/modules/pulsectl.c
 +  return (v >= 0.0) ? (gint)(v + 0.5) : (gint)(v - 0.5);
 +}
 +
++static gint pulse_max_volume_percent ( void )
++{
++  const gchar *xdg = g_getenv("XDG_CONFIG_HOME");
++  const gchar *home = g_get_home_dir();
++  gchar *path = NULL;
++  GKeyFile *kf;
++  gchar *raw;
++  gint max_pct = 100;
++
++  if(xdg && *xdg)
++    path = g_build_filename(xdg, "kanso", "sound.ini", NULL);
++  else if(home && *home)
++    path = g_build_filename(home, ".config", "kanso", "sound.ini", NULL);
++  else
++    return max_pct;
++
++  kf = g_key_file_new();
++  if(g_key_file_load_from_file(kf, path, G_KEY_FILE_NONE, NULL))
++  {
++    raw = g_key_file_get_string(kf, "sound", "over_amplification", NULL);
++    if(raw)
++    {
++      g_strstrip(raw);
++      if(!g_ascii_strcasecmp(raw, "true") || !g_strcmp0(raw, "1") ||
++          !g_ascii_strcasecmp(raw, "yes") || !g_ascii_strcasecmp(raw, "on"))
++        max_pct = 150;
++      g_free(raw);
++    }
++  }
++  g_key_file_unref(kf);
++  g_free(path);
++  return max_pct;
++}
++
 +static void pulse_volume_adjust_clamped ( pulse_interface_t *iface,
 +    pulse_info *info, gint cidx, gchar *vstr )
 +{
-+  gint cur_pct, delta_pct, target_pct;
-+  pa_volume_t target;
++  gint cur_pct, delta_pct, target_pct, max_pct;
++  pa_volume_t cur_vol, target, max_vol;
 +
 +  if(!vstr || !info)
 +    return;
@@ -22,22 +56,35 @@ diff -ruN a/modules/pulsectl.c b/modules/pulsectl.c
 +  while(*vstr == ' ')
 +    vstr++;
 +
++  if(!cidx)
++    cur_vol = info->cvol.channels > 0 ? pa_cvolume_max(&info->cvol) : 0;
++  else
++    cur_vol = pulse_volume_get(info, cidx);
++
 +  cur_pct = pulse_round_double(
-+      100.0 * (gdouble)pulse_volume_get(info, cidx) / (gdouble)PA_VOLUME_NORM);
++      100.0 * (gdouble)cur_vol / (gdouble)PA_VOLUME_NORM);
 +  delta_pct = pulse_round_double(g_ascii_strtod(vstr, NULL));
 +  if(*vstr == '+' || *vstr == '-')
 +    target_pct = cur_pct + delta_pct;
 +  else
 +    target_pct = delta_pct;
 +
-+  target_pct = CLAMP(target_pct, 0, 100);
++  max_pct = pulse_max_volume_percent();
++  target_pct = CLAMP(target_pct, 0, max_pct);
++  max_vol = (pa_volume_t)pulse_round_double(
++      (gdouble)max_pct * (gdouble)PA_VOLUME_NORM / 100.0);
 +  target = (pa_volume_t)CLAMP(
 +      pulse_round_double((gdouble)target_pct * (gdouble)PA_VOLUME_NORM / 100.0),
-+      0, (gint)PA_VOLUME_NORM);
++      0, (gint)max_vol);
 +
 +  if(!cidx)
-+    pa_cvolume_set(&info->cvol,
-+        info->cvol.channels > 0 ? info->cvol.channels : 2, target);
++  {
++    if(info->cvol.channels > 0 && pa_cvolume_max(&info->cvol) > 0)
++      pa_cvolume_scale(&info->cvol, target);
++    else
++      pa_cvolume_set(&info->cvol,
++          info->cvol.channels > 0 ? info->cvol.channels : 2, target);
++  }
 +  else if(cidx > 0 && cidx <= info->cvol.channels)
 +    info->cvol.values[cidx - 1] = target;
 +
@@ -48,7 +95,7 @@ diff -ruN a/modules/pulsectl.c b/modules/pulsectl.c
  static void pulse_mute_adjust ( pulse_interface_t *iface, pulse_info *info,
      gchar *cmd )
  {
-@@ -629,7 +669,9 @@
+@@ -629,7 +716,9 @@
            &cidx)) )
      return value_na;
  

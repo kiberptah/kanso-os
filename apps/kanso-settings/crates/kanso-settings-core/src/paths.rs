@@ -73,6 +73,15 @@ impl KansoPaths {
         self.kanso_dir().join("sound.ini")
     }
 
+    pub fn audio_routing_json(&self) -> PathBuf {
+        if self.is_live_home() {
+            if let Some(dir) = env::var_os("XDG_CONFIG_HOME").filter(|v| !v.is_empty()) {
+                return PathBuf::from(dir).join("kanso").join("audio-routing.json");
+            }
+        }
+        self.kanso_dir().join("audio-routing.json")
+    }
+
     pub fn input_ini(&self) -> PathBuf {
         self.kanso_dir().join("input.ini")
     }

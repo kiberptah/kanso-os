@@ -253,7 +253,7 @@ scrolledwindow.kanso-volume-scroll scrollbar slider:hover {
 
 .kanso-volume-pct {
     color: @kanso_fg_muted;
-    min-width: 36px;
+    min-width: 40px;
 }
 
 separator.kanso-volume-divider {
@@ -271,7 +271,99 @@ separator.kanso-volume-divider {
     color: @kanso_fg;
 }
 
+button.kanso-volume-output-btn {
+    background-color: transparent;
+    background-image: none;
+    border: 1px solid transparent;
+    border-radius: 8px;
+    box-shadow: none;
+    outline-style: none;
+    color: @kanso_fg;
+    padding: 3px 6px;
+    margin: 0px;
+    min-height: 26px;
+}
+
+button.kanso-volume-output-btn.expandable:hover {
+    background-color: @kanso_hover;
+    border-color: @kanso_border;
+}
+
+button.kanso-volume-output-btn.expandable:active,
+button.kanso-volume-output-btn.expanded {
+    background-color: alpha(@kanso_fg, 0.08);
+    border-color: @kanso_border;
+}
+
+.kanso-volume-output-icon,
+.kanso-volume-chevron {
+    color: @kanso_fg_muted;
+}
+
+scrolledwindow.kanso-volume-output-scroll {
+    background-color: transparent;
+    border: none;
+}
+
+scrolledwindow.kanso-volume-output-scroll viewport {
+    background-color: transparent;
+}
+
+.kanso-volume-output-list {
+    background-color: alpha(@kanso_fg, 0.04);
+    border: 1px solid alpha(@kanso_border, 0.75);
+    border-radius: 10px;
+    padding: 4px;
+    margin: 2px 0px 4px 0px;
+}
+
+button.kanso-volume-output-row {
+    background-color: transparent;
+    background-image: none;
+    border: 1px solid transparent;
+    border-radius: 7px;
+    box-shadow: none;
+    outline-style: none;
+    color: @kanso_fg;
+    padding: 5px 8px;
+    margin: 0px;
+    min-height: 26px;
+}
+
+button.kanso-volume-output-row:hover {
+    background-color: @kanso_hover;
+    border-color: alpha(@kanso_border, 0.70);
+}
+
+button.kanso-volume-output-row.active {
+    background-color: alpha(@kanso_accent, 0.16);
+    border-color: alpha(@kanso_accent, 0.38);
+}
+
+button.kanso-volume-output-row.active:hover {
+    background-color: alpha(@kanso_accent, 0.22);
+    border-color: alpha(@kanso_accent, 0.50);
+}
+
+.kanso-volume-output-row-icon {
+    color: @kanso_fg_muted;
+}
+
+button.kanso-volume-output-row.active .kanso-volume-output-row-icon,
+.kanso-volume-check {
+    color: @kanso_accent;
+}
+
+.kanso-volume-split-pill {
+    color: @kanso_fg_muted;
+    background-color: alpha(@kanso_fg, 0.08);
+    border: 1px solid alpha(@kanso_border, 0.80);
+    border-radius: 999px;
+    padding: 1px 6px;
+}
+
 button.kanso-volume-mute-btn,
+button.kanso-volume-mic-btn,
 button.kanso-volume-mixer-btn {
     background-color: transparent;
     background-image: none;
@@ -287,41 +379,61 @@ button.kanso-volume-mixer-btn {
 }
 
 button.kanso-volume-mute-btn:hover,
+button.kanso-volume-mic-btn:hover,
 button.kanso-volume-mixer-btn:hover {
     background-color: @kanso_hover;
     border-color: @kanso_border;
 }
 
 button.kanso-volume-mute-btn:active,
+button.kanso-volume-mic-btn:active,
 button.kanso-volume-mixer-btn:active {
     background-color: @kanso_active;
     border-color: @kanso_accent;
 }
 
-button.kanso-volume-mute-btn.muted {
+button.kanso-volume-mute-btn.muted,
+button.kanso-volume-mic-btn.muted {
     color: @kanso_urgent;
     background-color: alpha(@kanso_urgent, 0.14);
     border-color: alpha(@kanso_urgent, 0.35);
 }
 
-button.kanso-volume-mute-btn.muted:hover {
+button.kanso-volume-mute-btn.muted:hover,
+button.kanso-volume-mic-btn.muted:hover {
     background-color: alpha(@kanso_urgent, 0.22);
     border-color: alpha(@kanso_urgent, 0.50);
 }
 
+button.kanso-volume-mic-btn,
 button.kanso-volume-mixer-btn {
     color: @kanso_fg_muted;
     min-width: 26px;
     min-height: 26px;
 }
 
+button.kanso-volume-mic-btn:hover,
 button.kanso-volume-mixer-btn:hover {
     color: @kanso_fg;
+}
+
+button.kanso-volume-mic-btn.muted {
+    color: @kanso_urgent;
 }
 
 scale.kanso-volume-slider {
     padding: 6px 0px;
     margin: 0px;
+}
+
+scale.kanso-volume-slider.over-amp {
+    padding: 4px 0px 2px 0px;
+}
+
+scale.kanso-volume-slider marks indicator {
+    color: alpha(@kanso_fg_muted, 0.65);
+    min-height: 5px;
+    min-width: 1px;
 }
 
 scale.kanso-volume-slider contents trough {

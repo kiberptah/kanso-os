@@ -1,0 +1,18 @@
+[package]
+name = "kanso-audio-router"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Kanso OS PipeWire audio routing daemon, WirePlumber policy manager, channel tester, and diagnostics CLI"
+
+[[bin]]
+name = "kanso-audio-router"
+path = "src/main.rs"
+
+[dependencies]
+clap = { version = "4", features = ["derive"] }
+kanso-audio-router-core = { path = "../kanso-audio-router-core" }
+libc = "0.2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

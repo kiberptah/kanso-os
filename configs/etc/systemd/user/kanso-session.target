@@ -11,6 +11,7 @@ Wants=kanso-sfwbar.service
 Wants=kanso-launcher.service
 Wants=kanso-switcher.service
 Wants=kanso-volume.service
+Wants=kanso-audio-router.service
 Wants=kanso-settings.service
 Wants=kanso-notifications.service
 Wants=kanso-kanshi.service

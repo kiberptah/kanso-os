@@ -1,0 +1,3 @@
+# Kanso OS: Prevent USB autosuspend pops/dropouts on USB Audio Class interfaces/DACs
+ACTION=="add", SUBSYSTEM=="usb", ATTR{bInterfaceClass}=="01", TEST=="../power/control", ATTR{../power/control}="on"
+ACTION=="add", SUBSYSTEM=="usb", ATTR{bDeviceClass}=="01", TEST=="power/control", ATTR{power/control}="on"

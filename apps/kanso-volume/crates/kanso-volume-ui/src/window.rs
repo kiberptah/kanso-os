@@ -9,11 +9,18 @@ use gtk::pango::EllipsizeMode;
 use gtk::prelude::*;
 use gtk::{
     Adjustment, Align, Box as GtkBox, Button, CssProvider, IconSize, IconTheme, Image, Label,
-    Orientation, PolicyType, Scale, ScrolledWindow, Separator, Window, WindowType,
+    Orientation, PolicyType, PositionType, Revealer, RevealerTransitionType, Scale, ScrolledWindow,
+    Separator, Window, WindowType,
 };
-use kanso_volume_core::ipc::{IpcRequest, IpcResponse};
-use kanso_volume_core::model::{volume_icon_name, AppStream, AudioSnapshot};
-use kanso_volume_core::paths::KansoVolumePaths;
+use kanso_volume_core::ipc::{IpcRequest, IpcResponse, MicMuteAction};
+use kanso_volume_core::model::{
+    format_kanso_channels_badge, max_volume_for, mic_icon_name, resolve_output_icon_name,
+    resolve_output_target, visible_output_devices, volume_icon_name, AppStream, AudioSnapshot,
+    OutputDevice,
+};
+use kanso_volume_core::paths::{
+    read_hide_split_parent_nodes, read_over_amplification, KansoVolumePaths,
+};
 use kanso_volume_core::taskbar::{
     load_taskbar_hints, load_widget_anchor_hint, resolve_aligned_anchor_geometry,
     resolve_anchor_geometry, AnchorGeometry, SurfaceRect, WidgetAnchorHint,
@@ -31,6 +38,7 @@ use std::time::{Duration, Instant};
 
 const POPUP_WIDTH_PX: i32 = 356;
 const APPS_MAX_HEIGHT_PX: i32 = 260;
+const OUTPUTS_MAX_HEIGHT_PX: i32 = 168;
 const ECHO_GUARD_DURATION: Duration = Duration::from_millis(160);
 
 struct AppRowWidgets {
@@ -58,7 +66,16 @@ struct DaemonState {
     window: Window,
     apps_box: GtkBox,
     empty_box: GtkBox,
+    output_btn: Button,
+    output_device_icon: Image,
     master_device_label: Label,
+    output_chevron: Image,
+    output_revealer: Revealer,
+    output_list_box: GtkBox,
+    output_expanded: bool,
+    visible_outputs: Vec<OutputDevice>,
+    mic_mute_btn: Button,
+    mic_mute_icon: Image,
     master_mute_btn: Button,
     master_mute_icon: Image,
     master_scale: Scale,
@@ -67,6 +84,9 @@ struct DaemonState {
     master_last_write: Rc<Cell<Option<Instant>>>,
     master_programmatic: Rc<Cell<bool>>,
     master_muted_cell: Rc<Cell<bool>>,
+    master_max_vol_cell: Rc<Cell<u32>>,
+    over_amplification: bool,
+    hide_split_parent_nodes: bool,
     app_rows: HashMap<u32, AppRowWidgets>,
     app_order: Vec<u32>,
     snapshot: AudioSnapshot,
@@ -82,10 +102,62 @@ impl DaemonState {
     fn apply_snapshot(&mut self, snap: AudioSnapshot) {
         self.snapshot = snap.clone();
         self.sync_master_ui(&snap);
+        self.sync_outputs_ui(&snap);
+        self.sync_mic_ui(&snap);
         self.sync_apps_ui(&snap);
         if self.visible {
             self.update_backdrop_input_region(false);
         }
+    }
+
+    fn apply_over_amplification(&mut self, enabled: bool) {
+        let max_vol = max_volume_for(enabled);
+        let changed =
+            self.over_amplification != enabled || self.master_max_vol_cell.get() != max_vol;
+        self.over_amplification = enabled;
+        self.master_max_vol_cell.set(max_vol);
+
+        if changed {
+            self.master_programmatic.set(true);
+            self.master_scale.adjustment().set_upper(f64::from(max_vol));
+            self.master_scale.clear_marks();
+            if enabled {
+                self.master_scale
+                    .add_mark(100.0, PositionType::Bottom, None);
+            }
+            set_css_class(&self.master_scale, "over-amp", enabled);
+            let clamped = self.snapshot.master.volume_percent.min(max_vol);
+            self.master_scale.set_value(f64::from(clamped));
+            self.master_programmatic.set(false);
+            self.master_pct_label.set_text(&format!("{clamped}%"));
+        }
+    }
+
+    fn sync_preferences(&mut self) {
+        let over_amp = read_over_amplification(&self.paths);
+        let hide_parents = read_hide_split_parent_nodes(&self.paths);
+        self.apply_over_amplification(over_amp);
+        if self.hide_split_parent_nodes != hide_parents {
+            self.hide_split_parent_nodes = hide_parents;
+            let snap = self.snapshot.clone();
+            self.sync_outputs_ui(&snap);
+        }
+    }
+
+    fn set_output_expanded(&mut self, expanded: bool) {
+        let can_expand = self.visible_outputs.len() > 1;
+        let next = expanded && can_expand;
+        self.output_expanded = next;
+        self.output_revealer.set_reveal_child(next);
+        self.output_chevron.set_from_icon_name(
+            Some(if next {
+                "pan-up-symbolic"
+            } else {
+                "pan-down-symbolic"
+            }),
+            IconSize::Menu,
+        );
+        set_css_class(&self.output_btn, "expanded", next);
     }
 
     fn sync_master_ui(&self, snap: &AudioSnapshot) {
@@ -98,7 +170,18 @@ impl DaemonState {
             master.description.as_str()
         };
         self.master_device_label.set_text(desc);
-        self.master_device_label.set_tooltip_text(Some(desc));
+        self.output_btn.set_tooltip_text(Some(desc));
+
+        let active_icon = snap
+            .outputs
+            .iter()
+            .find(|o| o.is_default)
+            .map(|o| o.icon_name.as_str())
+            .unwrap_or_else(|| {
+                resolve_output_icon_name(None, None, &master.sink_name, &master.description)
+            });
+        self.output_device_icon
+            .set_from_icon_name(Some(active_icon), IconSize::Menu);
 
         self.master_muted_cell.set(master.muted);
         let icon = volume_icon_name(master.volume_percent, master.muted);
@@ -113,13 +196,135 @@ impl DaemonState {
                 .get()
                 .is_some_and(|t| t.elapsed() < ECHO_GUARD_DURATION);
         if !guard_active {
+            let max_vol = self.master_max_vol_cell.get();
+            let displayed = master.volume_percent.min(max_vol);
             self.master_programmatic.set(true);
-            self.master_scale
-                .set_value(f64::from(master.volume_percent.min(100)));
+            self.master_scale.set_value(f64::from(displayed));
             self.master_programmatic.set(false);
             self.master_pct_label
-                .set_text(&format!("{}%", master.volume_percent.min(100)));
+                .set_text(&format!("{}%", master.volume_percent));
         }
+    }
+
+    fn sync_outputs_ui(&mut self, snap: &AudioSnapshot) {
+        let visible = visible_output_devices(&snap.outputs, self.hide_split_parent_nodes);
+        let expandable = visible.len() > 1;
+        set_css_class(&self.output_btn, "expandable", expandable);
+        if expandable {
+            self.output_chevron.show();
+        } else {
+            self.output_chevron.hide();
+            if self.output_expanded {
+                self.output_expanded = false;
+                self.output_revealer.set_reveal_child(false);
+                self.output_chevron
+                    .set_from_icon_name(Some("pan-down-symbolic"), IconSize::Menu);
+                set_css_class(&self.output_btn, "expanded", false);
+            }
+        }
+
+        if self.visible_outputs == visible {
+            return;
+        }
+        self.visible_outputs = visible.clone();
+
+        for child in self.output_list_box.children() {
+            self.output_list_box.remove(&child);
+        }
+
+        let pulse = self.pulse.clone();
+        let revealer = self.output_revealer.clone();
+        let chevron = self.output_chevron.clone();
+        let output_btn = self.output_btn.clone();
+        for dev in &visible {
+            let row_btn = Button::new();
+            row_btn.set_relief(gtk::ReliefStyle::None);
+            row_btn.set_focus_on_click(false);
+            row_btn.set_tooltip_text(Some(&dev.description));
+            row_btn.style_context().add_class("kanso-volume-output-row");
+            if dev.is_default {
+                row_btn.style_context().add_class("active");
+            }
+
+            let row_box = GtkBox::new(Orientation::Horizontal, 8);
+            let dev_icon = Image::from_icon_name(Some(&dev.icon_name), IconSize::Menu);
+            dev_icon.set_pixel_size(15);
+            dev_icon.set_valign(Align::Center);
+            dev_icon
+                .style_context()
+                .add_class("kanso-volume-output-row-icon");
+
+            let name_label = Label::new(Some(&dev.description));
+            name_label.set_halign(Align::Start);
+            name_label.set_xalign(0.0);
+            name_label.set_hexpand(true);
+            name_label.set_ellipsize(EllipsizeMode::End);
+            name_label.style_context().add_class("kanso-caption");
+
+            row_box.pack_start(&dev_icon, false, false, 0);
+            row_box.pack_start(&name_label, true, true, 0);
+
+            if dev.kanso_managed {
+                if let Some(badge) = format_kanso_channels_badge(&dev.kanso_parent_channels) {
+                    let pill = Label::new(Some(&badge));
+                    pill.set_valign(Align::Center);
+                    pill.style_context().add_class("kanso-micro");
+                    pill.style_context().add_class("kanso-volume-split-pill");
+                    row_box.pack_start(&pill, false, false, 0);
+                }
+            }
+
+            if dev.is_default {
+                let check = Image::from_icon_name(Some("object-select-symbolic"), IconSize::Menu);
+                check.set_pixel_size(14);
+                check.set_valign(Align::Center);
+                check.style_context().add_class("kanso-volume-check");
+                row_box.pack_end(&check, false, false, 0);
+            }
+
+            row_btn.add(&row_box);
+
+            let sink_name = dev.name.clone();
+            let pa = pulse.clone();
+            let rev = revealer.clone();
+            let chev = chevron.clone();
+            let out_btn = output_btn.clone();
+            row_btn.connect_clicked(move |_| {
+                if let Some(ref client) = pa {
+                    client.set_default_sink(&sink_name);
+                }
+                rev.set_reveal_child(false);
+                chev.set_from_icon_name(Some("pan-down-symbolic"), IconSize::Menu);
+                set_css_class(&out_btn, "expanded", false);
+            });
+
+            self.output_list_box.pack_start(&row_btn, false, false, 0);
+        }
+        self.output_list_box.show_all();
+    }
+
+    fn sync_mic_ui(&self, snap: &AudioSnapshot) {
+        let mic = &snap.default_mic;
+        if !snap.connected || !mic.available {
+            self.mic_mute_btn.hide();
+            return;
+        }
+        self.mic_mute_btn.show();
+        self.mic_mute_icon
+            .set_from_icon_name(Some(mic_icon_name(mic.muted)), IconSize::Menu);
+        set_css_class(&self.mic_mute_btn, "muted", mic.muted);
+        let state_text = if mic.muted {
+            "muted — click to unmute"
+        } else {
+            "active — click to mute"
+        };
+        let label = if mic.description.trim().is_empty() {
+            "Microphone"
+        } else {
+            mic.description.as_str()
+        };
+        self.mic_mute_btn
+            .set_tooltip_text(Some(&format!("{label} ({state_text})")));
     }
 
     fn sync_apps_ui(&mut self, snap: &AudioSnapshot) {
@@ -219,6 +424,7 @@ impl DaemonState {
 
     fn reload_theme_and_anchor(&mut self) {
         self.widget_hint = load_widget_anchor_hint(&self.paths);
+        self.sync_preferences();
         self.apply_aligned_anchor(true);
         if self.visible {
             self.update_backdrop_input_region(true);
@@ -258,6 +464,8 @@ impl DaemonState {
 
     fn show(&mut self, output: Option<&str>) {
         self.widget_hint = load_widget_anchor_hint(&self.paths);
+        self.sync_preferences();
+        self.set_output_expanded(false);
         self.apply_aligned_anchor(false);
 
         if let Some(pulse) = &self.pulse {
@@ -285,6 +493,12 @@ impl DaemonState {
         } else {
             self.empty_box.hide();
         }
+        if self.visible_outputs.len() <= 1 {
+            self.output_chevron.hide();
+        }
+        if !self.snapshot.connected || !self.snapshot.default_mic.available {
+            self.mic_mute_btn.hide();
+        }
         self.apply_aligned_anchor(false);
         self.window.present();
         self.visible = true;
@@ -295,6 +509,7 @@ impl DaemonState {
         if !self.visible {
             return;
         }
+        self.set_output_expanded(false);
         if layer_shell::is_supported() {
             layer_shell::set_keyboard_mode(&self.window, KeyboardMode::None);
         }
@@ -319,6 +534,8 @@ impl DaemonState {
             master_volume: Some(self.snapshot.master.volume_percent),
             master_muted: Some(self.snapshot.master.muted),
             app_count: Some(self.snapshot.apps.len()),
+            outputs: Some(self.snapshot.outputs.clone()),
+            default_mic: Some(self.snapshot.default_mic.clone()),
             snapshot: if include_snapshot {
                 Some(self.snapshot.clone())
             } else {
@@ -326,6 +543,65 @@ impl DaemonState {
             },
             message: None,
         }
+    }
+
+    fn error_response(&self, message: impl Into<String>) -> IpcResponse {
+        IpcResponse {
+            ok: false,
+            visible: self.visible,
+            master_volume: Some(self.snapshot.master.volume_percent),
+            master_muted: Some(self.snapshot.master.muted),
+            app_count: Some(self.snapshot.apps.len()),
+            outputs: Some(self.snapshot.outputs.clone()),
+            default_mic: Some(self.snapshot.default_mic.clone()),
+            snapshot: None,
+            message: Some(message.into()),
+        }
+    }
+
+    fn handle_set_output(&mut self, target: &str) -> IpcResponse {
+        if !self.snapshot.connected {
+            return self.error_response("audio server not ready");
+        }
+        let Some(dev) = resolve_output_target(&self.snapshot.outputs, target).cloned() else {
+            return self.error_response(format!("output device '{target}' not found"));
+        };
+        if let Some(ref pulse) = self.pulse {
+            pulse.set_default_sink(&dev.name);
+        }
+        self.set_output_expanded(false);
+        let mut resp = self.status_response(false);
+        resp.message = Some(format!("switched output to {}", dev.description));
+        resp
+    }
+
+    fn handle_mic_mute(&mut self, action: MicMuteAction) -> IpcResponse {
+        if !self.snapshot.connected {
+            return self.error_response("audio server not ready");
+        }
+        let Some(mic_index) = self.snapshot.default_mic.index else {
+            return self.error_response("no input microphone available");
+        };
+        if !self.snapshot.default_mic.available {
+            return self.error_response("no input microphone available");
+        }
+        let next_muted = match action {
+            MicMuteAction::On => true,
+            MicMuteAction::Off => false,
+            MicMuteAction::Toggle => !self.snapshot.default_mic.muted,
+        };
+        if let Some(ref pulse) = self.pulse {
+            pulse.set_source_mute(mic_index, next_muted);
+        }
+        self.snapshot.default_mic.muted = next_muted;
+        self.sync_mic_ui(&self.snapshot);
+        let mut resp = self.status_response(false);
+        resp.message = Some(if next_muted {
+            "microphone muted".to_string()
+        } else {
+            "microphone unmuted".to_string()
+        });
+        resp
     }
 }
 
@@ -619,6 +895,8 @@ fn attach_config_monitors(state: &Rc<RefCell<DaemonState>>) -> Vec<FileMonitor> 
                         | "tokens-light.css"
                         | "typography.css"
                         | "theme-state"
+                        | "sound.ini"
+                        | "audio-routing.json"
                         | "sfwbar.config"
                         | "gtk.css"
                         | "settings.ini"
@@ -658,6 +936,9 @@ pub fn run_daemon(paths: KansoVolumePaths, show_on_start: bool) -> Result<(), St
     let anchor = resolve_anchor_geometry(&hints);
     let provider = create_provider(&paths, &anchor);
     let layer_supported = layer_shell::is_supported();
+    let initial_over_amp = read_over_amplification(&paths);
+    let initial_hide_parents = read_hide_split_parent_nodes(&paths);
+    let initial_max_vol = max_volume_for(initial_over_amp);
 
     // Transparent full-desktop click-outside backdrop (exclusive_zone=0 keeps taskbar clickable)
     let backdrop = Window::new(WindowType::Toplevel);
@@ -767,13 +1048,31 @@ pub fn run_daemon(paths: KansoVolumePaths, show_on_start: bool) -> Result<(), St
     divider.style_context().add_class("kanso-volume-divider");
     frame.pack_start(&divider, false, false, 0);
 
-    // 3. Bottom Section: Master Volume (pinned at bottom)
+    // 3. Bottom Section: Output Switcher + Mic Quick-Mute + Master Volume (pinned at bottom)
     let master_section = GtkBox::new(Orientation::Vertical, 6);
     master_section
         .style_context()
         .add_class("kanso-volume-master-section");
 
-    let master_header = GtkBox::new(Orientation::Horizontal, 8);
+    let master_header = GtkBox::new(Orientation::Horizontal, 4);
+
+    // Compact Output Switcher row button (active output icon + ellipsized name + chevron)
+    let output_btn = Button::new();
+    output_btn.set_relief(gtk::ReliefStyle::None);
+    output_btn.set_focus_on_click(false);
+    output_btn.set_hexpand(true);
+    output_btn
+        .style_context()
+        .add_class("kanso-volume-output-btn");
+
+    let output_btn_inner = GtkBox::new(Orientation::Horizontal, 6);
+    let output_device_icon = Image::from_icon_name(Some("audio-speakers-symbolic"), IconSize::Menu);
+    output_device_icon.set_pixel_size(15);
+    output_device_icon.set_valign(Align::Center);
+    output_device_icon
+        .style_context()
+        .add_class("kanso-volume-output-icon");
+
     let master_device_label = Label::new(Some("Output Device"));
     master_device_label.set_halign(Align::Start);
     master_device_label.set_xalign(0.0);
@@ -786,6 +1085,31 @@ pub fn run_daemon(paths: KansoVolumePaths, show_on_start: bool) -> Result<(), St
         .style_context()
         .add_class("kanso-volume-device-label");
 
+    let output_chevron = Image::from_icon_name(Some("pan-down-symbolic"), IconSize::Menu);
+    output_chevron.set_pixel_size(14);
+    output_chevron.set_valign(Align::Center);
+    output_chevron
+        .style_context()
+        .add_class("kanso-volume-chevron");
+
+    output_btn_inner.pack_start(&output_device_icon, false, false, 0);
+    output_btn_inner.pack_start(&master_device_label, true, true, 0);
+    output_btn_inner.pack_end(&output_chevron, false, false, 0);
+    output_btn.add(&output_btn_inner);
+
+    // Compact Mic Quick-Mute button beside Settings gear
+    let mic_mute_btn = Button::new();
+    mic_mute_btn.set_relief(gtk::ReliefStyle::None);
+    mic_mute_btn.set_focus_on_click(false);
+    mic_mute_btn.set_tooltip_text(Some("Mute / Unmute Microphone"));
+    mic_mute_btn
+        .style_context()
+        .add_class("kanso-volume-mic-btn");
+    let mic_mute_icon =
+        Image::from_icon_name(Some("microphone-sensitivity-high-symbolic"), IconSize::Menu);
+    mic_mute_icon.set_pixel_size(15);
+    mic_mute_btn.set_image(Some(&mic_mute_icon));
+
     let mixer_btn = Button::new();
     mixer_btn.set_relief(gtk::ReliefStyle::None);
     mixer_btn.set_focus_on_click(false);
@@ -797,8 +1121,31 @@ pub fn run_daemon(paths: KansoVolumePaths, show_on_start: bool) -> Result<(), St
     mixer_icon.set_pixel_size(15);
     mixer_btn.set_image(Some(&mixer_icon));
 
-    master_header.pack_start(&master_device_label, true, true, 0);
+    master_header.pack_start(&output_btn, true, true, 0);
     master_header.pack_end(&mixer_btn, false, false, 0);
+    master_header.pack_end(&mic_mute_btn, false, false, 0);
+
+    // Inline collapsible output device list right above the Master Volume slider
+    let output_revealer = Revealer::new();
+    output_revealer.set_transition_type(RevealerTransitionType::SlideDown);
+    output_revealer.set_transition_duration(140);
+    output_revealer.set_reveal_child(false);
+
+    let output_scroll = ScrolledWindow::new(gtk::Adjustment::NONE, gtk::Adjustment::NONE);
+    output_scroll.set_policy(PolicyType::Never, PolicyType::Automatic);
+    output_scroll.set_propagate_natural_height(true);
+    output_scroll.set_max_content_height(OUTPUTS_MAX_HEIGHT_PX);
+    output_scroll.set_overlay_scrolling(true);
+    output_scroll
+        .style_context()
+        .add_class("kanso-volume-output-scroll");
+
+    let output_list_box = GtkBox::new(Orientation::Vertical, 3);
+    output_list_box
+        .style_context()
+        .add_class("kanso-volume-output-list");
+    output_scroll.add(&output_list_box);
+    output_revealer.add(&output_scroll);
 
     let master_controls = GtkBox::new(Orientation::Horizontal, 8);
     let master_mute_btn = Button::new();
@@ -813,7 +1160,7 @@ pub fn run_daemon(paths: KansoVolumePaths, show_on_start: bool) -> Result<(), St
     master_mute_icon.set_pixel_size(18);
     master_mute_btn.set_image(Some(&master_mute_icon));
 
-    let master_adj = Adjustment::new(0.0, 0.0, 100.0, 1.0, 5.0, 0.0);
+    let master_adj = Adjustment::new(0.0, 0.0, f64::from(initial_max_vol), 1.0, 5.0, 0.0);
     let master_scale = Scale::new(Orientation::Horizontal, Some(&master_adj));
     master_scale.set_draw_value(false);
     master_scale.set_hexpand(true);
@@ -822,6 +1169,10 @@ pub fn run_daemon(paths: KansoVolumePaths, show_on_start: bool) -> Result<(), St
     master_scale
         .style_context()
         .add_class("kanso-volume-slider");
+    if initial_over_amp {
+        master_scale.add_mark(100.0, PositionType::Bottom, None);
+        master_scale.style_context().add_class("over-amp");
+    }
 
     // Disable mouse wheel on Master slider as well for consistent popup behavior.
     master_scale.connect_scroll_event(|w, _| {
@@ -846,6 +1197,7 @@ pub fn run_daemon(paths: KansoVolumePaths, show_on_start: bool) -> Result<(), St
     master_controls.pack_end(&master_pct_label, false, false, 0);
 
     master_section.pack_start(&master_header, false, false, 0);
+    master_section.pack_start(&output_revealer, false, false, 0);
     master_section.pack_start(&master_controls, false, false, 0);
     frame.pack_end(&master_section, false, false, 0);
 
@@ -855,6 +1207,7 @@ pub fn run_daemon(paths: KansoVolumePaths, show_on_start: bool) -> Result<(), St
     let master_last_write = Rc::new(Cell::new(None));
     let master_programmatic = Rc::new(Cell::new(false));
     let master_muted_cell = Rc::new(Cell::new(false));
+    let master_max_vol_cell = Rc::new(Cell::new(initial_max_vol));
 
     let state = Rc::new(RefCell::new(DaemonState {
         paths: paths.clone(),
@@ -866,7 +1219,16 @@ pub fn run_daemon(paths: KansoVolumePaths, show_on_start: bool) -> Result<(), St
         window: window.clone(),
         apps_box,
         empty_box,
+        output_btn: output_btn.clone(),
+        output_device_icon,
         master_device_label,
+        output_chevron,
+        output_revealer: output_revealer.clone(),
+        output_list_box,
+        output_expanded: false,
+        visible_outputs: Vec::new(),
+        mic_mute_btn: mic_mute_btn.clone(),
+        mic_mute_icon,
         master_mute_btn: master_mute_btn.clone(),
         master_mute_icon: master_mute_icon.clone(),
         master_scale: master_scale.clone(),
@@ -875,6 +1237,9 @@ pub fn run_daemon(paths: KansoVolumePaths, show_on_start: bool) -> Result<(), St
         master_last_write: master_last_write.clone(),
         master_programmatic: master_programmatic.clone(),
         master_muted_cell: master_muted_cell.clone(),
+        master_max_vol_cell: master_max_vol_cell.clone(),
+        over_amplification: initial_over_amp,
+        hide_split_parent_nodes: initial_hide_parents,
         app_rows: HashMap::new(),
         app_order: Vec::new(),
         snapshot: AudioSnapshot::default(),
@@ -901,6 +1266,37 @@ pub fn run_daemon(paths: KansoVolumePaths, show_on_start: bool) -> Result<(), St
     let monitors = attach_config_monitors(&state);
     state.borrow_mut()._monitors = monitors;
 
+    // Keep state.output_expanded synchronized when a child device row collapses the revealer
+    {
+        let state_ref = state.clone();
+        output_revealer.connect_reveal_child_notify(move |rev| {
+            if let Ok(mut st) = state_ref.try_borrow_mut() {
+                st.output_expanded = rev.reveals_child();
+            }
+        });
+    }
+
+    // Output switcher header click toggles inline list
+    {
+        let state_ref = state.clone();
+        output_btn.connect_clicked(move |_| {
+            let mut st = state_ref.borrow_mut();
+            if st.visible_outputs.len() > 1 {
+                let next = !st.output_expanded;
+                st.set_output_expanded(next);
+            }
+        });
+    }
+
+    // Mic quick-mute button click
+    {
+        let state_ref = state.clone();
+        mic_mute_btn.connect_clicked(move |_| {
+            let mut st = state_ref.borrow_mut();
+            let _ = st.handle_mic_mute(MicMuteAction::Toggle);
+        });
+    }
+
     // Master slider & mute wiring
     {
         let dragging = master_dragging.clone();
@@ -924,9 +1320,11 @@ pub fn run_daemon(paths: KansoVolumePaths, show_on_start: bool) -> Result<(), St
         let pct_label = master_pct_label.clone();
         let mute_icon = master_mute_icon.clone();
         let muted_cell = master_muted_cell.clone();
+        let max_vol_cell = master_max_vol_cell.clone();
         let pa = pulse.clone();
         master_scale.connect_value_changed(move |s| {
-            let pct = s.value().round().clamp(0.0, 100.0) as u32;
+            let max_v = f64::from(max_vol_cell.get());
+            let pct = s.value().round().clamp(0.0, max_v) as u32;
             pct_label.set_text(&format!("{pct}%"));
             if programmatic.get() {
                 return;
@@ -1047,6 +1445,12 @@ pub fn run_daemon(paths: KansoVolumePaths, show_on_start: bool) -> Result<(), St
                             }
                             Ok(IpcRequest::Status) => state_ref.borrow().status_response(false),
                             Ok(IpcRequest::List) => state_ref.borrow().status_response(true),
+                            Ok(IpcRequest::SetOutput { target }) => {
+                                state_ref.borrow_mut().handle_set_output(&target)
+                            }
+                            Ok(IpcRequest::MicMute { action }) => {
+                                state_ref.borrow_mut().handle_mic_mute(action)
+                            }
                             Ok(IpcRequest::Quit) => {
                                 quit_after = true;
                                 state_ref.borrow_mut().hide();
@@ -1056,6 +1460,8 @@ pub fn run_daemon(paths: KansoVolumePaths, show_on_start: bool) -> Result<(), St
                                     master_volume: None,
                                     master_muted: None,
                                     app_count: None,
+                                    outputs: None,
+                                    default_mic: None,
                                     snapshot: None,
                                     message: Some("quitting".to_string()),
                                 }
@@ -1066,6 +1472,8 @@ pub fn run_daemon(paths: KansoVolumePaths, show_on_start: bool) -> Result<(), St
                                 master_volume: None,
                                 master_muted: None,
                                 app_count: None,
+                                outputs: None,
+                                default_mic: None,
                                 snapshot: None,
                                 message: Some(format!("invalid IPC request: {err}")),
                             },
