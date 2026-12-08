@@ -357,7 +357,7 @@ class AcrylicContextMenuTests(unittest.TestCase):
                 REPO_ROOT / f"apps/{app}/crates/{app}-ui/src/extrude.rs"
             ).read_text(encoding="utf-8")
             self.assertIn("pub fn content_alpha_for_progress(progress: f64) -> f64", extrude_rs)
-            self.assertIn("draw_surface_with_faded_content", extrude_rs)
+            self.assertIn("cr.push_group()", extrude_rs)
             self.assertIn("paint_with_alpha", extrude_rs)
 
         patch = (REPO_ROOT / "packages/sfwbar/extruded-surfaces.patch").read_text(
@@ -366,8 +366,13 @@ class AcrylicContextMenuTests(unittest.TestCase):
         for symbol in (
             "kanso_extrude_content_alpha",
             "kanso_extrude_anim_attach_surface",
+            "extrude_anim_draw_cb",
+            "gtk_container_propagate_draw(GTK_CONTAINER(win), child, cr)",
             "extrude_anim_surface_draw_cb",
             "extrude_anim_sync_menu_opacity",
+            "bar_ensure_wl_pointer",
+            "bar_wl_pointer_on_bar",
+            "origin_from_final",
             "bar_dock_menu_set_anchor",
             "bar_dock_menu_close_animated",
             "bar_menu_event_hits_anchor",

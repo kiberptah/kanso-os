@@ -1,0 +1,2 @@
+- Fix `sfwbar` Cairo extrusion/retraction animation on docked menus and popups by explicitly invoking `gtk_container_propagate_draw()` and returning `TRUE` inside `extrude_anim_draw_cb` so GTK3's C `"draw"` signal marshaller does not restore the Cairo clip/translate before child widgets paint.
+- Fix Wayland taskbar anchor click-release toggle for SNI tray menus (Wi-Fi / `nm-applet`, Bluetooth / `blueman`) and other docked `sfwbar` menus by tracking authoritative `wl_pointer` surface/coordinates on `Bar` and preserving `final_rect` popup origin across `size-allocate`.

@@ -27,7 +27,7 @@ index 6faa982..eada6e5 100644
      'src/gui/flowgrid.c',
      'src/gui/flowitem.c',
 diff --git a/src/gui/bar.c b/src/gui/bar.c
-index 6659bef..07ac8c1 100644
+index 6659bef..82a7843 100644
 --- a/src/gui/bar.c
 +++ b/src/gui/bar.c
 @@ -21,6 +21,7 @@
@@ -67,8 +67,14 @@ index 6659bef..07ac8c1 100644
  static GFileMonitor *bar_notif_state_monitor;
  static gint bar_notif_unread_count;
  static gboolean bar_notif_dnd;
-@@ -89,6 +96,29 @@ static GtkCssProvider *bar_outline_css_provider;
+@@ -87,8 +94,36 @@ static gchar *bar_notif_tooltip;
+ static GtkCssProvider *bar_live_resize_provider;
+ static GtkCssProvider *bar_outline_css_provider;
  static gboolean bar_rmb_press_armed;
++static struct wl_pointer *bar_wl_pointer;
++static struct wl_surface *bar_wl_ptr_surface;
++static gdouble bar_wl_ptr_x;
++static gdouble bar_wl_ptr_y;
  extern GtkApplication *application;
  
 +typedef struct {
@@ -84,6 +90,7 @@ index 6659bef..07ac8c1 100644
 +  gint origin_x;
 +  gint origin_y;
 +  gboolean popped_up_seen;
++  gboolean origin_from_final;
 +} BarDockedMenuRef;
 +
 +static gboolean bar_is_empty_target ( GtkWidget *bar, GtkWidget *target );
@@ -97,14 +104,15 @@ index 6659bef..07ac8c1 100644
  void bar_set_rmb_press_armed ( gboolean armed )
  {
    bar_rmb_press_armed = armed;
-@@ -114,54 +144,300 @@ static gboolean bar_widget_in_menu_hierarchy ( GtkWidget *w,
+@@ -114,54 +149,539 @@ static gboolean bar_widget_in_menu_hierarchy ( GtkWidget *w,
    return FALSE;
  }
  
 -static gboolean bar_menu_rmb_outside_press_cb ( GtkWidget *menu,
 -    GdkEventButton *ev, gpointer data )
 +static gboolean bar_menu_has_mapped_submenu ( GtkWidget *menu )
-+{
+ {
+-  GtkWidget *ev_widget;
 +  GList *children, *iter;
 +  gboolean has_sub = FALSE;
 +
@@ -127,21 +135,269 @@ index 6659bef..07ac8c1 100644
 +  g_list_free(children);
 +  return has_sub;
 +}
+ 
++static void bar_wl_ptr_enter ( void *data, struct wl_pointer *ptr,
++    uint32_t serial, struct wl_surface *surface,
++    wl_fixed_t sx, wl_fixed_t sy )
++{
+   (void)data;
+-  if(!ev || ev->type != GDK_BUTTON_PRESS || ev->button != 3)
++  (void)ptr;
++  (void)serial;
++  bar_wl_ptr_surface = surface;
++  bar_wl_ptr_x = wl_fixed_to_double(sx);
++  bar_wl_ptr_y = wl_fixed_to_double(sy);
++}
++
++static void bar_wl_ptr_leave ( void *data, struct wl_pointer *ptr,
++    uint32_t serial, struct wl_surface *surface )
++{
++  (void)data;
++  (void)ptr;
++  (void)serial;
++  if(bar_wl_ptr_surface == surface)
++    bar_wl_ptr_surface = NULL;
++}
++
++static void bar_wl_ptr_motion ( void *data, struct wl_pointer *ptr,
++    uint32_t time, wl_fixed_t sx, wl_fixed_t sy )
++{
++  (void)data;
++  (void)ptr;
++  (void)time;
++  bar_wl_ptr_x = wl_fixed_to_double(sx);
++  bar_wl_ptr_y = wl_fixed_to_double(sy);
++}
++
++static void bar_wl_ptr_button ( void *data, struct wl_pointer *ptr,
++    uint32_t serial, uint32_t time, uint32_t button, uint32_t state )
++{
++  (void)data;
++  (void)ptr;
++  (void)serial;
++  (void)time;
++  (void)button;
++  (void)state;
++}
++
++static void bar_wl_ptr_axis ( void *data, struct wl_pointer *ptr,
++    uint32_t time, uint32_t axis, wl_fixed_t value )
++{
++  (void)data;
++  (void)ptr;
++  (void)time;
++  (void)axis;
++  (void)value;
++}
++
++static void bar_wl_ptr_frame ( void *data, struct wl_pointer *ptr )
++{
++  (void)data;
++  (void)ptr;
++}
++
++static void bar_wl_ptr_axis_source ( void *data, struct wl_pointer *ptr,
++    uint32_t source )
++{
++  (void)data;
++  (void)ptr;
++  (void)source;
++}
++
++static void bar_wl_ptr_axis_stop ( void *data, struct wl_pointer *ptr,
++    uint32_t time, uint32_t axis )
++{
++  (void)data;
++  (void)ptr;
++  (void)time;
++  (void)axis;
++}
++
++static void bar_wl_ptr_axis_discrete ( void *data, struct wl_pointer *ptr,
++    uint32_t axis, int32_t discrete )
++{
++  (void)data;
++  (void)ptr;
++  (void)axis;
++  (void)discrete;
++}
++
++#ifdef WL_POINTER_AXIS_VALUE120_SINCE_VERSION
++static void bar_wl_ptr_axis_value120 ( void *data, struct wl_pointer *ptr,
++    uint32_t axis, int32_t value120 )
++{
++  (void)data;
++  (void)ptr;
++  (void)axis;
++  (void)value120;
++}
++#endif
++
++#ifdef WL_POINTER_AXIS_RELATIVE_DIRECTION_SINCE_VERSION
++static void bar_wl_ptr_axis_relative_direction ( void *data,
++    struct wl_pointer *ptr, uint32_t axis, uint32_t direction )
++{
++  (void)data;
++  (void)ptr;
++  (void)axis;
++  (void)direction;
++}
++#endif
++
++#ifdef WL_POINTER_WARP_SINCE_VERSION
++static void bar_wl_ptr_warp ( void *data, struct wl_pointer *ptr,
++    wl_fixed_t sx, wl_fixed_t sy )
++{
++  (void)data;
++  (void)ptr;
++  bar_wl_ptr_x = wl_fixed_to_double(sx);
++  bar_wl_ptr_y = wl_fixed_to_double(sy);
++}
++#endif
++
++static const struct wl_pointer_listener bar_wl_ptr_listener = {
++  .enter = bar_wl_ptr_enter,
++  .leave = bar_wl_ptr_leave,
++  .motion = bar_wl_ptr_motion,
++  .button = bar_wl_ptr_button,
++  .axis = bar_wl_ptr_axis,
++  .frame = bar_wl_ptr_frame,
++  .axis_source = bar_wl_ptr_axis_source,
++  .axis_stop = bar_wl_ptr_axis_stop,
++  .axis_discrete = bar_wl_ptr_axis_discrete,
++#ifdef WL_POINTER_AXIS_VALUE120_SINCE_VERSION
++  .axis_value120 = bar_wl_ptr_axis_value120,
++#endif
++#ifdef WL_POINTER_AXIS_RELATIVE_DIRECTION_SINCE_VERSION
++  .axis_relative_direction = bar_wl_ptr_axis_relative_direction,
++#endif
++#ifdef WL_POINTER_WARP_SINCE_VERSION
++  .warp = bar_wl_ptr_warp,
++#endif
++};
++
++static void bar_ensure_wl_pointer ( void )
++{
++  GdkDisplay *disp;
++  GdkSeat *seat;
++  struct wl_seat *wseat;
++
++  if(bar_wl_pointer)
++    return;
++
++  disp = gdk_display_get_default();
++  if(!disp || !GDK_IS_WAYLAND_DISPLAY(disp))
++    return;
++
++  seat = gdk_display_get_default_seat(disp);
++  if(!seat || !(gdk_seat_get_capabilities(seat) & GDK_SEAT_CAPABILITY_POINTER))
++    return;
++
++  wseat = gdk_wayland_seat_get_wl_seat(seat);
++  if(!wseat || wl_proxy_get_version((struct wl_proxy *)wseat) < 5)
++    return;
++
++  bar_wl_pointer = wl_seat_get_pointer(wseat);
++  if(bar_wl_pointer)
++    wl_pointer_add_listener(bar_wl_pointer, &bar_wl_ptr_listener, NULL);
++}
++
++static gboolean bar_wl_pointer_on_bar ( GtkWidget *bar,
++    gdouble *out_x, gdouble *out_y )
++{
++  GdkWindow *bar_gdk;
++  struct wl_surface *bar_surf;
++
++  if(!bar || !IS_BAR(bar) || !bar_wl_ptr_surface)
++    return FALSE;
++
++  bar_gdk = gtk_widget_get_window(bar);
++  if(!bar_gdk || !GDK_IS_WAYLAND_WINDOW(bar_gdk))
++    return FALSE;
++
++  bar_surf = gdk_wayland_window_get_wl_surface(bar_gdk);
++  if(!bar_surf || bar_wl_ptr_surface != bar_surf)
++    return FALSE;
++
++  if(out_x)
++    *out_x = bar_wl_ptr_x;
++  if(out_y)
++    *out_y = bar_wl_ptr_y;
++  return TRUE;
++}
++
++static gboolean bar_map_gdk_coords_to_bar ( GdkWindow *win,
++    gdouble x, gdouble y, GdkWindow *bar_gdk, GdkWindow *top_gdk,
++    BarDockedMenuRef *ref, gdouble *out_x, gdouble *out_y )
++{
++  GdkWindow *cur;
++  gdouble bx, by;
++
++  if(!win || !bar_gdk || !out_x || !out_y)
++    return FALSE;
++
++  cur = win;
++  bx = x;
++  by = y;
++  while(cur && cur != bar_gdk)
++  {
++    gint ox = 0, oy = 0;
++    gdk_window_get_position(cur, &ox, &oy);
++    bx += (gdouble)ox;
++    by += (gdouble)oy;
++    cur = gdk_window_get_parent(cur);
++  }
++  if(cur == bar_gdk)
++  {
++    *out_x = bx;
++    *out_y = by;
++    return TRUE;
++  }
++
++  if(top_gdk && ref && ref->popped_up_seen)
++  {
++    cur = win;
++    bx = x;
++    by = y;
++    while(cur && cur != top_gdk)
++    {
++      gint ox = 0, oy = 0;
++      gdk_window_get_position(cur, &ox, &oy);
++      bx += (gdouble)ox;
++      by += (gdouble)oy;
++      cur = gdk_window_get_parent(cur);
++    }
++    if(cur == top_gdk)
++    {
++      *out_x = bx + (gdouble)ref->origin_x;
++      *out_y = by + (gdouble)ref->origin_y;
++      return TRUE;
++    }
++  }
++
++  return FALSE;
++}
 +
 +static gboolean bar_menu_event_is_inside ( GtkWidget *menu,
 +    GdkEventButton *ev )
- {
-   GtkWidget *ev_widget;
- 
--  (void)data;
--  if(!ev || ev->type != GDK_BUTTON_PRESS || ev->button != 3)
++{
++  BarDockedMenuRef *ref;
++  GtkWidget *ev_widget;
++
 +  if(!menu || !ev)
++    return FALSE;
++
++  /* When the Wayland compositor itself reports pointer focus on the parent
++   * taskbar surface, the click is definitively outside the menu even if
++   * gdk_seat_grab redirected ev->window onto the menu's grab window. */
++  ref = g_object_get_data(G_OBJECT(menu), "kanso-bar-dock-ref");
++  if(ref && ref->bar && bar_wl_pointer_on_bar(ref->bar, NULL, NULL))
 +    return FALSE;
 +
 +  ev_widget = gtk_get_event_widget((GdkEvent *)ev);
 +  if(!ev_widget || !bar_widget_in_menu_hierarchy(ev_widget, menu))
-+    return FALSE;
-+
+     return FALSE;
+ 
 +  /* On Wayland, gdk_seat_grab delivers outside-menu clicks on the menu's
 +   * own GdkWindow with out-of-bounds (ev->x, ev->y). Only treat the click
 +   * as inside the menu if its coordinates fall within ev->window's bounds. */
@@ -160,16 +416,34 @@ index 6659bef..07ac8c1 100644
 +{
 +  GtkWidget *ev_widget, *anchor_hit, *parent;
 +  GdkWindow *bar_gdk, *top_gdk;
++  gint ax = 0, ay = 0, aw = 0, ah = 0;
++  gboolean has_anchor_rect;
++  gdouble bx = 0.0, by = 0.0;
 +
 +  if(!ref || !ref->bar || !IS_BAR(ref->bar) || !ref->anchor ||
 +      !GTK_IS_WIDGET(ref->anchor) || !ev)
-     return FALSE;
- 
++    return FALSE;
++
 +  anchor_hit = ref->anchor;
 +  parent = gtk_widget_get_parent(anchor_hit);
 +  if(parent && IS_BASE_WIDGET(parent))
 +    anchor_hit = parent;
 +
++  has_anchor_rect = gtk_widget_translate_coordinates(anchor_hit, ref->bar,
++      0, 0, &ax, &ay);
++  if(has_anchor_rect)
++  {
++    aw = gtk_widget_get_allocated_width(anchor_hit);
++    ah = gtk_widget_get_allocated_height(anchor_hit);
++    has_anchor_rect = (aw > 0 && ah > 0);
++  }
++
++  /* 1. Authoritative Wayland pointer position on the taskbar surface. */
++  if(has_anchor_rect && bar_wl_pointer_on_bar(ref->bar, &bx, &by))
++    return (bx >= (gdouble)ax && by >= (gdouble)ay &&
++        bx < (gdouble)(ax + aw) && by < (gdouble)(ay + ah));
++
++  /* 2. Direct GTK widget match (non-Wayland or child event windows). */
    ev_widget = gtk_get_event_widget((GdkEvent *)ev);
 -  if(ev_widget && bar_widget_in_menu_hierarchy(ev_widget, menu))
 +  if(ev_widget &&
@@ -193,58 +467,30 @@ index 6659bef..07ac8c1 100644
 +      return TRUE;
 +  }
 +
++  /* 3. Coordinate fallback via ev->window or device pointer window. */
 +  bar_gdk = gtk_widget_get_window(ref->bar);
 +  top_gdk = ref->toplevel ? gtk_widget_get_window(ref->toplevel) : NULL;
-+  if(bar_gdk && ev->window)
++  if(has_anchor_rect && bar_gdk)
 +  {
-+    gdouble bx = ev->x, by = ev->y;
 +    gboolean mapped = FALSE;
-+    GdkWindow *cur = ev->window;
 +
-+    while(cur && cur != bar_gdk)
++    if(ev->window)
++      mapped = bar_map_gdk_coords_to_bar(ev->window, ev->x, ev->y,
++          bar_gdk, top_gdk, ref, &bx, &by);
++
++    if(!mapped && ev->device)
 +    {
-+      gint ox = 0, oy = 0;
-+      gdk_window_get_position(cur, &ox, &oy);
-+      bx += (gdouble)ox;
-+      by += (gdouble)oy;
-+      cur = gdk_window_get_parent(cur);
-+    }
-+    if(cur == bar_gdk)
-+      mapped = TRUE;
-+    else if(top_gdk && ref->popped_up_seen)
-+    {
-+      cur = ev->window;
-+      bx = ev->x;
-+      by = ev->y;
-+      while(cur && cur != top_gdk)
-+      {
-+        gint ox = 0, oy = 0;
-+        gdk_window_get_position(cur, &ox, &oy);
-+        bx += (gdouble)ox;
-+        by += (gdouble)oy;
-+        cur = gdk_window_get_parent(cur);
-+      }
-+      if(cur == top_gdk)
-+      {
-+        bx += (gdouble)ref->origin_x;
-+        by += (gdouble)ref->origin_y;
-+        mapped = TRUE;
-+      }
++      gdouble px = 0.0, py = 0.0;
++      GdkWindow *ptr_win = gdk_device_get_window_at_position_double(
++          ev->device, &px, &py);
++      if(ptr_win)
++        mapped = bar_map_gdk_coords_to_bar(ptr_win, px, py,
++            bar_gdk, top_gdk, ref, &bx, &by);
 +    }
 +
 +    if(mapped)
-+    {
-+      gint ax = 0, ay = 0, aw, ah;
-+      if(gtk_widget_translate_coordinates(anchor_hit, ref->bar, 0, 0, &ax, &ay))
-+      {
-+        aw = gtk_widget_get_allocated_width(anchor_hit);
-+        ah = gtk_widget_get_allocated_height(anchor_hit);
-+        if(aw > 0 && ah > 0 &&
-+            bx >= (gdouble)ax && by >= (gdouble)ay &&
-+            bx < (gdouble)(ax + aw) && by < (gdouble)(ay + ah))
-+          return TRUE;
-+      }
-+    }
++      return (bx >= (gdouble)ax && by >= (gdouble)ay &&
++          bx < (gdouble)(ax + aw) && by < (gdouble)(ay + ah));
 +  }
 +  return FALSE;
 +}
@@ -418,7 +664,7 @@ index 6659bef..07ac8c1 100644
    return TRUE;
  }
  
-@@ -169,7 +445,10 @@ static void bar_menu_rmb_dismiss_clear_cb ( GtkWidget *menu, gpointer data )
+@@ -169,7 +689,10 @@ static void bar_menu_rmb_dismiss_clear_cb ( GtkWidget *menu, gpointer data )
  {
    (void)data;
    if(menu)
@@ -429,7 +675,7 @@ index 6659bef..07ac8c1 100644
  }
  
  void bar_menu_bind_rmb_release_dismiss ( GtkWidget *menu )
-@@ -178,6 +457,7 @@ void bar_menu_bind_rmb_release_dismiss ( GtkWidget *menu )
+@@ -178,6 +701,7 @@ void bar_menu_bind_rmb_release_dismiss ( GtkWidget *menu )
      return;
  
    g_object_set_data(G_OBJECT(menu), "kanso-rmb-dismiss-pending", NULL);
@@ -437,7 +683,7 @@ index 6659bef..07ac8c1 100644
    if(g_object_get_data(G_OBJECT(menu), "kanso-rmb-release-bound"))
      return;
  
-@@ -187,6 +467,8 @@ void bar_menu_bind_rmb_release_dismiss ( GtkWidget *menu )
+@@ -187,6 +711,8 @@ void bar_menu_bind_rmb_release_dismiss ( GtkWidget *menu )
        G_CALLBACK(bar_menu_rmb_outside_press_cb), NULL);
    g_signal_connect(G_OBJECT(menu), "button-release-event",
        G_CALLBACK(bar_menu_rmb_outside_release_cb), NULL);
@@ -446,7 +692,7 @@ index 6659bef..07ac8c1 100644
    g_signal_connect(G_OBJECT(menu), "deactivate",
        G_CALLBACK(bar_menu_rmb_dismiss_clear_cb), NULL);
    g_signal_connect(G_OBJECT(menu), "hide",
-@@ -279,20 +561,6 @@ void bar_clear_outline_gap ( GtkWidget *self, GtkWidget *owner )
+@@ -279,20 +805,6 @@ void bar_clear_outline_gap ( GtkWidget *self, GtkWidget *owner )
    gtk_widget_queue_draw(self);
  }
  
@@ -467,7 +713,18 @@ index 6659bef..07ac8c1 100644
  static void bar_dock_menu_apply_gap ( BarDockedMenuRef *ref,
      gint x, gint y, gint w, gint h, gboolean includes_margin )
  {
-@@ -400,6 +668,10 @@ static void bar_dock_menu_popped_up_cb ( GtkMenu *menu,
+@@ -392,14 +904,21 @@ static void bar_dock_menu_popped_up_cb ( GtkMenu *menu,
+     w = final_rect->width;
+     h = final_rect->height;
+     includes_margin = TRUE;
++    ref->origin_from_final = TRUE;
+   }
+   else if(!bar_dock_menu_resolve_origin(ref, &x, &y, &w, &h, &includes_margin))
+     return;
++  else
++    ref->origin_from_final = FALSE;
+ 
+   ref->origin_x = x;
    ref->origin_y = y;
    ref->popped_up_seen = TRUE;
    bar_dock_menu_apply_gap(ref, x, y, w, h, includes_margin);
@@ -478,10 +735,45 @@ index 6659bef..07ac8c1 100644
  }
  
  static gboolean bar_dock_menu_toplevel_cfg_cb ( GtkWidget *toplevel,
-@@ -451,10 +723,69 @@ static void bar_dock_menu_clear_gap_cb ( GtkWidget *menu, gpointer data )
+@@ -417,9 +936,13 @@ static gboolean bar_dock_menu_toplevel_cfg_cb ( GtkWidget *toplevel,
+ 
+   if(bar_dock_menu_resolve_origin(ref, &x, &y, &w, &h, &includes_margin))
+   {
+-    ref->origin_x = x;
+-    ref->origin_y = y;
+-    bar_dock_menu_apply_gap(ref, x, y, w, h, includes_margin);
++    if(!ref->origin_from_final || x != 0 || y != 0)
++    {
++      ref->origin_x = x;
++      ref->origin_y = y;
++    }
++    bar_dock_menu_apply_gap(ref, ref->origin_x, ref->origin_y, w, h,
++        includes_margin);
+   }
+   return FALSE;
+ }
+@@ -436,7 +959,15 @@ static void bar_dock_menu_alloc_cb ( GtkWidget *menu, GtkAllocation *alloc,
+     return;
+ 
+   if(ref->toplevel && (top_win = gtk_widget_get_window(ref->toplevel)))
+-    gdk_window_get_position(top_win, &ref->origin_x, &ref->origin_y);
++  {
++    gint px = 0, py = 0;
++    gdk_window_get_position(top_win, &px, &py);
++    if(!ref->origin_from_final || px != 0 || py != 0)
++    {
++      ref->origin_x = px;
++      ref->origin_y = py;
++    }
++  }
+ 
+   bar_dock_menu_apply_gap(ref, ref->origin_x, ref->origin_y,
+       alloc->width, alloc->height, FALSE);
+@@ -451,10 +982,70 @@ static void bar_dock_menu_clear_gap_cb ( GtkWidget *menu, gpointer data )
      return;
  
    ref->popped_up_seen = FALSE;
++  ref->origin_from_final = FALSE;
 +  if(ref->toplevel)
 +    kanso_extrude_anim_cancel(ref->toplevel);
    if(ref->bar && IS_BAR(ref->bar))
@@ -548,7 +840,7 @@ index 6659bef..07ac8c1 100644
  static void bar_dock_menu_ref_free ( gpointer data )
  {
    BarDockedMenuRef *ref = data;
-@@ -462,6 +793,13 @@ static void bar_dock_menu_ref_free ( gpointer data )
+@@ -462,6 +1053,13 @@ static void bar_dock_menu_ref_free ( gpointer data )
    if(!ref)
      return;
  
@@ -562,7 +854,7 @@ index 6659bef..07ac8c1 100644
    if(ref->bar)
    {
      if(IS_BAR(ref->bar))
-@@ -471,6 +809,7 @@ static void bar_dock_menu_ref_free ( gpointer data )
+@@ -471,6 +1069,7 @@ static void bar_dock_menu_ref_free ( gpointer data )
  
    if(ref->toplevel)
    {
@@ -570,7 +862,7 @@ index 6659bef..07ac8c1 100644
      if(ref->toplevel_cfg_hid &&
          g_signal_handler_is_connected(ref->toplevel, ref->toplevel_cfg_hid))
        g_signal_handler_disconnect(ref->toplevel, ref->toplevel_cfg_hid);
-@@ -501,42 +840,14 @@ static void bar_dock_menu_ref_free ( gpointer data )
+@@ -501,42 +1100,14 @@ static void bar_dock_menu_ref_free ( gpointer data )
  static void bar_dock_menu_set_edge_classes ( GtkWidget *menu, gint edge,
      gboolean docked )
  {
@@ -616,7 +908,15 @@ index 6659bef..07ac8c1 100644
  }
  
  void bar_dock_menu_clear ( GtkWidget *menu )
-@@ -575,6 +886,9 @@ void bar_dock_menu_bind ( GtkWidget *self, GtkWidget *menu )
+@@ -562,6 +1133,7 @@ void bar_dock_menu_bind ( GtkWidget *self, GtkWidget *menu )
+     return;
+   }
+ 
++  bar_ensure_wl_pointer();
+   g_object_set_data(G_OBJECT(menu), "kanso-bar-dock-ref", NULL);
+ 
+   edge = bar_get_edge(self);
+@@ -575,6 +1147,9 @@ void bar_dock_menu_bind ( GtkWidget *self, GtkWidget *menu )
    g_object_add_weak_pointer(G_OBJECT(menu), (gpointer *)&ref->menu);
    if(ref->toplevel)
    {
@@ -626,7 +926,7 @@ index 6659bef..07ac8c1 100644
      g_object_add_weak_pointer(G_OBJECT(ref->toplevel),
          (gpointer *)&ref->toplevel);
      ref->toplevel_cfg_hid = g_signal_connect_after(G_OBJECT(ref->toplevel),
-@@ -1063,13 +1377,22 @@ static void bar_notif_reload_state ( void )
+@@ -1063,13 +1638,22 @@ static void bar_notif_reload_state ( void )
    bar_notif_sync_all_bars();
  }
  
@@ -650,7 +950,7 @@ index 6659bef..07ac8c1 100644
  
    (void)mon;
    (void)ev;
-@@ -1080,24 +1403,23 @@ static void bar_notif_state_dir_changed_cb ( GFileMonitor *mon, GFile *file,
+@@ -1080,24 +1664,23 @@ static void bar_notif_state_dir_changed_cb ( GFileMonitor *mon, GFile *file,
      base = g_file_get_basename(file);
      if(base && g_strcmp0(base, "kanso-notifications-state.json") == 0)
        match_notif = TRUE;
@@ -680,7 +980,7 @@ index 6659bef..07ac8c1 100644
  }
  
  static void bar_notif_ensure_monitor ( void )
-@@ -1122,7 +1444,7 @@ static void bar_notif_ensure_monitor ( void )
+@@ -1122,7 +1705,7 @@ static void bar_notif_ensure_monitor ( void )
          G_CALLBACK(bar_notif_state_dir_changed_cb), NULL);
  
    bar_notif_reload_state();
@@ -689,7 +989,7 @@ index 6659bef..07ac8c1 100644
  }
  
  static gboolean bar_is_audio_btn ( GtkWidget *w )
-@@ -1218,9 +1540,8 @@ static void bar_apply_effective_layer ( GtkWidget *self )
+@@ -1218,9 +1801,8 @@ static void bar_apply_effective_layer ( GtkWidget *self )
  
    g_return_if_fail(IS_BAR(self));
    priv = bar_get_instance_private(BAR(self));
@@ -701,7 +1001,7 @@ index 6659bef..07ac8c1 100644
        priv->layer < GTK_LAYER_SHELL_LAYER_TOP)
      target = GTK_LAYER_SHELL_LAYER_TOP;
    else
-@@ -1245,6 +1566,8 @@ void bar_set_launcher_overlay ( gboolean active )
+@@ -1245,6 +1827,8 @@ void bar_set_launcher_overlay ( gboolean active )
    if(bar_launcher_overlay_active == active)
      return;
    bar_launcher_overlay_active = active;
@@ -710,7 +1010,7 @@ index 6659bef..07ac8c1 100644
  
    if(!bar_list)
      return;
-@@ -1280,6 +1603,8 @@ void bar_set_notifications_active ( gboolean active )
+@@ -1280,6 +1864,8 @@ void bar_set_notifications_active ( gboolean active )
    if(bar_notifications_active == active)
      return;
    bar_notifications_active = active;
@@ -719,7 +1019,7 @@ index 6659bef..07ac8c1 100644
  
    if(!bar_list)
      return;
-@@ -1337,6 +1662,48 @@ void bar_set_audio_open ( gboolean active )
+@@ -1337,6 +1923,48 @@ void bar_set_audio_open ( gboolean active )
    }
  }
  
@@ -768,7 +1068,7 @@ index 6659bef..07ac8c1 100644
  static void bar_apply_volume_outline_gap_for_bar ( GtkWidget *self )
  {
    GdkDisplay *disp;
-@@ -1344,6 +1711,7 @@ static void bar_apply_volume_outline_gap_for_bar ( GtkWidget *self )
+@@ -1344,6 +1972,7 @@ static void bar_apply_volume_outline_gap_for_bar ( GtkWidget *self )
    GdkWindow *bar_gdk;
    GdkRectangle mon_geo = { 0, 0, 1920, 1080 };
    const gchar *bar_out;
@@ -776,7 +1076,7 @@ index 6659bef..07ac8c1 100644
    gint bar_w, bar_h, bar_x = 0, bar_y = 0, edge;
    gint bar_m_top = 0, bar_m_bot = 0, bar_m_left = 0, bar_m_right = 0;
    gboolean a_left = FALSE, a_right = FALSE, a_top = FALSE, a_bot = FALSE;
-@@ -1354,36 +1722,21 @@ static void bar_apply_volume_outline_gap_for_bar ( GtkWidget *self )
+@@ -1354,36 +1983,21 @@ static void bar_apply_volume_outline_gap_for_bar ( GtkWidget *self )
    if(!self || !IS_BAR(self))
      return;
  
@@ -818,7 +1118,7 @@ index 6659bef..07ac8c1 100644
      return;
    }
  
-@@ -1391,7 +1744,7 @@ static void bar_apply_volume_outline_gap_for_bar ( GtkWidget *self )
+@@ -1391,7 +2005,7 @@ static void bar_apply_volume_outline_gap_for_bar ( GtkWidget *self )
        bar_volume_popup_rect.width <= 0 ||
        bar_volume_popup_rect.height <= 0)
    {
@@ -827,7 +1127,7 @@ index 6659bef..07ac8c1 100644
      return;
    }
  
-@@ -1400,7 +1753,7 @@ static void bar_apply_volume_outline_gap_for_bar ( GtkWidget *self )
+@@ -1400,7 +2014,7 @@ static void bar_apply_volume_outline_gap_for_bar ( GtkWidget *self )
        bar_out && *bar_out &&
        g_strcmp0(bar_out, bar_volume_popup_output) != 0)
    {
@@ -836,7 +1136,7 @@ index 6659bef..07ac8c1 100644
      return;
    }
  
-@@ -1494,9 +1847,9 @@ static void bar_apply_volume_outline_gap_for_bar ( GtkWidget *self )
+@@ -1494,9 +2108,9 @@ static void bar_apply_volume_outline_gap_for_bar ( GtkWidget *self )
    }
  
    if(flush && end > 2 && start < axis_len - 2 && end - start > 2)
@@ -848,7 +1148,7 @@ index 6659bef..07ac8c1 100644
  }
  
  static void bar_sync_volume_outline_gaps ( void )
-@@ -1552,20 +1905,36 @@ void bar_set_volume_popup_geometry ( const gchar *output_name,
+@@ -1552,20 +2166,36 @@ void bar_set_volume_popup_geometry ( const gchar *output_name,
    bar_sync_volume_outline_gaps();
  }
  
@@ -888,7 +1188,7 @@ index 6659bef..07ac8c1 100644
    if(g_file_get_contents(path, &contents, NULL, NULL) && contents)
    {
      root = json_tokener_parse(contents);
-@@ -1573,8 +1942,10 @@ static void bar_volume_reload_state ( void )
+@@ -1573,8 +2203,10 @@ static void bar_volume_reload_state ( void )
      {
        if(json_object_object_get_ex(root, "visible", &obj) && obj)
          visible = json_object_get_boolean(obj);
@@ -901,7 +1201,7 @@ index 6659bef..07ac8c1 100644
        if(json_object_object_get_ex(root, "output", &obj) && obj &&
            json_object_is_type(obj, json_type_string))
          out_str = json_object_get_string(obj);
-@@ -1597,23 +1968,38 @@ static void bar_volume_reload_state ( void )
+@@ -1597,23 +2229,38 @@ static void bar_volume_reload_state ( void )
          else
            edge = GTK_POS_BOTTOM;
        }
@@ -953,7 +1253,7 @@ index 6659bef..07ac8c1 100644
    }
  
    if(root)
-@@ -1622,11 +2008,29 @@ static void bar_volume_reload_state ( void )
+@@ -1622,11 +2269,29 @@ static void bar_volume_reload_state ( void )
    g_free(path);
  }
  
@@ -967,10 +1267,10 @@ index 6659bef..07ac8c1 100644
 +  const gchar *name;
 +
 +  if(!runtime_dir || !*runtime_dir)
-+    return;
+     return;
 +  dir = g_dir_open(runtime_dir, 0, NULL);
 +  if(!dir)
-     return;
++    return;
 +  while( (name = g_dir_read_name(dir)) )
 +  {
 +    if(bar_is_extruded_state_filename(name))
@@ -986,7 +1286,7 @@ index 6659bef..07ac8c1 100644
  
    bar_volume_popup_geom_valid = FALSE;
    g_clear_pointer(&bar_volume_popup_output, g_free);
-@@ -1634,11 +2038,10 @@ void bar_clear_volume_popup_geometry ( void )
+@@ -1634,11 +2299,10 @@ void bar_clear_volume_popup_geometry ( void )
    bar_volume_popup_rect.y = 0;
    bar_volume_popup_rect.width = 0;
    bar_volume_popup_rect.height = 0;
@@ -1002,7 +1302,15 @@ index 6659bef..07ac8c1 100644
  }
  
  void bar_set_volume_overlay ( gboolean active )
-@@ -3383,7 +3786,7 @@ static void bar_map ( GtkWidget *self )
+@@ -3184,6 +3848,7 @@ static void bar_realize ( GtkWidget *self )
+   GdkWindow *parent_win;
+ 
+   GTK_WIDGET_CLASS(bar_parent_class)->realize(self);
++  bar_ensure_wl_pointer();
+   priv = bar_get_instance_private(BAR(self));
+ 
+   parent_win = gtk_widget_get_window(self);
+@@ -3383,7 +4048,7 @@ static void bar_map ( GtkWidget *self )
    bar_bump_geometry_gen(self);
    bar_notif_ensure_monitor();
    bar_sync_widget_active_states(self);
@@ -1330,10 +1638,10 @@ index 210a5ea..a096058 100644
  GtkCssProvider *css_widget_apply ( GtkWidget *widget, gchar *css )
 diff --git a/src/gui/extrude.c b/src/gui/extrude.c
 new file mode 100644
-index 0000000..939746e
+index 0000000..745f630
 --- /dev/null
 +++ b/src/gui/extrude.c
-@@ -0,0 +1,583 @@
+@@ -0,0 +1,568 @@
 +/* This entire file is licensed under GNU General Public License v3.0
 + *
 + * Kanso OS — Shared Extruded Surface class helper and VSync Cairo
@@ -1365,13 +1673,11 @@ index 0000000..939746e
 +  gint64 duration_us;
 +  guint tick_id;
 +  guint watchdog_id;
-+  gulong draw_before_hid;
-+  gulong draw_after_hid;
++  gulong draw_hid;
 +  gulong unmap_hid;
 +  gulong surface_draw_hid;
 +  gulong surface_add_hid;
 +  gboolean surface_is_menu;
-+  gboolean cairo_saved;
 +  KansoExtrudeDoneCb done_cb;
 +  gpointer done_data;
 +} KansoExtrudeAnim;
@@ -1648,17 +1954,17 @@ index 0000000..939746e
 +  return G_SOURCE_CONTINUE;
 +}
 +
-+static gboolean extrude_anim_draw_before_cb ( GtkWidget *win, cairo_t *cr,
++static gboolean extrude_anim_draw_cb ( GtkWidget *win, cairo_t *cr,
 +    gpointer data )
 +{
 +  KansoExtrudeAnim *anim = data;
++  GtkWidget *child;
 +  gint w, h;
 +  gdouble vis;
 +
 +  if(!anim)
 +    return FALSE;
 +
-+  anim->cairo_saved = FALSE;
 +  if(anim->phase == EXTRUDE_PHASE_IDLE_OPEN && anim->progress >= 0.999)
 +    return FALSE;
 +
@@ -1668,67 +1974,59 @@ index 0000000..939746e
 +  cairo_paint(cr);
 +  cairo_restore(cr);
 +
-+  cairo_save(cr);
-+  anim->cairo_saved = TRUE;
-+
 +  if(anim->progress <= 0.001)
-+  {
-+    cairo_rectangle(cr, 0.0, 0.0, 0.0, 0.0);
-+    cairo_clip(cr);
-+    return FALSE;
-+  }
++    return TRUE;
 +
-+  if(anim->progress >= 0.999)
++  if(!GTK_IS_BIN(win))
 +    return FALSE;
 +
-+  w = gtk_widget_get_allocated_width(win);
-+  h = gtk_widget_get_allocated_height(win);
-+  if(w <= 0 || h <= 0)
-+    return FALSE;
++  child = gtk_bin_get_child(GTK_BIN(win));
++  if(!child || !gtk_widget_is_drawable(child))
++    return TRUE;
 +
-+  switch(anim->seam)
++  /* GTK3's "draw" signal marshaller wraps every C handler in
++   * cairo_save()/cairo_restore(), so clip+translate MUST wrap an explicit
++   * gtk_container_propagate_draw() inside this handler and return TRUE. */
++  cairo_save(cr);
++  if(anim->progress < 0.999)
 +  {
-+    case KANSO_EXTRUDE_SEAM_TOP:
-+      vis = MAX(1.0, floor((gdouble)h * anim->progress + 0.5));
-+      cairo_rectangle(cr, 0.0, 0.0, (gdouble)w, vis);
-+      cairo_clip(cr);
-+      cairo_translate(cr, 0.0, -((gdouble)h - vis));
-+      break;
-+    case KANSO_EXTRUDE_SEAM_LEFT:
-+      vis = MAX(1.0, floor((gdouble)w * anim->progress + 0.5));
-+      cairo_rectangle(cr, 0.0, 0.0, vis, (gdouble)h);
-+      cairo_clip(cr);
-+      cairo_translate(cr, -((gdouble)w - vis), 0.0);
-+      break;
-+    case KANSO_EXTRUDE_SEAM_RIGHT:
-+      vis = MAX(1.0, floor((gdouble)w * anim->progress + 0.5));
-+      cairo_rectangle(cr, (gdouble)w - vis, 0.0, vis, (gdouble)h);
-+      cairo_clip(cr);
-+      cairo_translate(cr, (gdouble)w - vis, 0.0);
-+      break;
-+    default: /* KANSO_EXTRUDE_SEAM_BOTTOM */
-+      vis = MAX(1.0, floor((gdouble)h * anim->progress + 0.5));
-+      cairo_rectangle(cr, 0.0, (gdouble)h - vis, (gdouble)w, vis);
-+      cairo_clip(cr);
-+      cairo_translate(cr, 0.0, (gdouble)h - vis);
-+      break;
++    w = gtk_widget_get_allocated_width(win);
++    h = gtk_widget_get_allocated_height(win);
++    if(w > 0 && h > 0)
++    {
++      switch(anim->seam)
++      {
++        case KANSO_EXTRUDE_SEAM_TOP:
++          vis = MAX(1.0, floor((gdouble)h * anim->progress + 0.5));
++          cairo_rectangle(cr, 0.0, 0.0, (gdouble)w, vis);
++          cairo_clip(cr);
++          cairo_translate(cr, 0.0, -((gdouble)h - vis));
++          break;
++        case KANSO_EXTRUDE_SEAM_LEFT:
++          vis = MAX(1.0, floor((gdouble)w * anim->progress + 0.5));
++          cairo_rectangle(cr, 0.0, 0.0, vis, (gdouble)h);
++          cairo_clip(cr);
++          cairo_translate(cr, -((gdouble)w - vis), 0.0);
++          break;
++        case KANSO_EXTRUDE_SEAM_RIGHT:
++          vis = MAX(1.0, floor((gdouble)w * anim->progress + 0.5));
++          cairo_rectangle(cr, (gdouble)w - vis, 0.0, vis, (gdouble)h);
++          cairo_clip(cr);
++          cairo_translate(cr, (gdouble)w - vis, 0.0);
++          break;
++        default: /* KANSO_EXTRUDE_SEAM_BOTTOM */
++          vis = MAX(1.0, floor((gdouble)h * anim->progress + 0.5));
++          cairo_rectangle(cr, 0.0, (gdouble)h - vis, (gdouble)w, vis);
++          cairo_clip(cr);
++          cairo_translate(cr, 0.0, (gdouble)h - vis);
++          break;
++      }
++    }
 +  }
++  gtk_container_propagate_draw(GTK_CONTAINER(win), child, cr);
++  cairo_restore(cr);
 +
-+  return FALSE;
-+}
-+
-+static gboolean extrude_anim_draw_after_cb ( GtkWidget *win, cairo_t *cr,
-+    gpointer data )
-+{
-+  KansoExtrudeAnim *anim = data;
-+
-+  (void)win;
-+  if(anim && anim->cairo_saved)
-+  {
-+    cairo_restore(cr);
-+    anim->cairo_saved = FALSE;
-+  }
-+  return FALSE;
++  return TRUE;
 +}
 +
 +static void extrude_anim_unmap_cb ( GtkWidget *win, gpointer data )
@@ -1757,12 +2055,9 @@ index 0000000..939746e
 +  extrude_anim_detach_surface(anim);
 +  if(anim->win)
 +  {
-+    if(anim->draw_before_hid &&
-+        g_signal_handler_is_connected(anim->win, anim->draw_before_hid))
-+      g_signal_handler_disconnect(anim->win, anim->draw_before_hid);
-+    if(anim->draw_after_hid &&
-+        g_signal_handler_is_connected(anim->win, anim->draw_after_hid))
-+      g_signal_handler_disconnect(anim->win, anim->draw_after_hid);
++    if(anim->draw_hid &&
++        g_signal_handler_is_connected(anim->win, anim->draw_hid))
++      g_signal_handler_disconnect(anim->win, anim->draw_hid);
 +    if(anim->unmap_hid &&
 +        g_signal_handler_is_connected(anim->win, anim->unmap_hid))
 +      g_signal_handler_disconnect(anim->win, anim->unmap_hid);
@@ -1787,10 +2082,8 @@ index 0000000..939746e
 +  anim->phase = EXTRUDE_PHASE_IDLE_OPEN;
 +  anim->seam = KANSO_EXTRUDE_SEAM_BOTTOM;
 +  anim->progress = 1.0;
-+  anim->draw_before_hid = g_signal_connect(win, "draw",
-+      G_CALLBACK(extrude_anim_draw_before_cb), anim);
-+  anim->draw_after_hid = g_signal_connect_after(win, "draw",
-+      G_CALLBACK(extrude_anim_draw_after_cb), anim);
++  anim->draw_hid = g_signal_connect(win, "draw",
++      G_CALLBACK(extrude_anim_draw_cb), anim);
 +  anim->unmap_hid = g_signal_connect(win, "unmap",
 +      G_CALLBACK(extrude_anim_unmap_cb), anim);
 +  g_object_set_data_full(G_OBJECT(win), KANSO_EXTRUDE_ANIM_KEY, anim,
