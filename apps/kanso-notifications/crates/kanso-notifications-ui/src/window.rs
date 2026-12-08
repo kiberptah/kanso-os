@@ -2479,6 +2479,7 @@ fn sync_toast_window(state_rc: &Rc<RefCell<DaemonState>>) {
 
     let mut new_cards = HashMap::new();
     let newest_id = visible_ids.first().copied();
+    let can_animate_newest = state_rc.borrow().toast_window.is_mapped() && records.len() > 1;
     let transition = if newest_at_bottom {
         RevealerTransitionType::SlideUp
     } else {
@@ -2494,7 +2495,10 @@ fn sync_toast_window(state_rc: &Rc<RefCell<DaemonState>>) {
         revealer.add(&card);
 
         let already_shown = state_rc.borrow().toast_cards.contains_key(&id);
-        if !already_shown && Some(id) == newest_id {
+        // Only start collapsed when the layer-shell toast window is already mapped with
+        // at least one other revealed card; starting collapsed on a hidden 0->1 surface
+        // commits a 0-height buffer that never receives wl_surface.frame ticks on Wayland.
+        if can_animate_newest && !already_shown && Some(id) == newest_id {
             revealer.set_reveal_child(false);
             let rev_clone = revealer.clone();
             glib::idle_add_local_once(move || {

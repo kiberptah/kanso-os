@@ -1,0 +1,1 @@
+- **fix(kanso-notifications):** Reveal the first toast card immediately when mapping a hidden layer-shell toast window so Wayland never deadlocks on a 0-height collapsed `GtkRevealer` surface.
