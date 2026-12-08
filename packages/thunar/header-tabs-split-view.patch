@@ -1,0 +1,2845 @@
+--- orig/thunar/thunar-window.c	2026-12-08 02:46:20.447339620 +0300
++++ mod/thunar/thunar-window.c	2026-12-08 03:01:14.952431485 +0300
+@@ -202,6 +202,58 @@
+                                     gint          position,
+                                     GtkWidget    *view);
+ static void
++thunar_window_load_pixdecor_chrome (ThunarWindow *window);
++static void
++thunar_window_header_bar_create (ThunarWindow *window);
++static void
++thunar_window_header_update_window_state (ThunarWindow *window);
++static gint
++thunar_window_get_tab_index (ThunarWindow *window,
++                             GtkWidget    *view);
++static void
++thunar_window_ensure_view_in_notebook (ThunarWindow *window,
++                                       GtkWidget    *view,
++                                       GtkWidget    *target_nb);
++static void
++thunar_window_swap_split_views (ThunarWindow *window);
++static void
++thunar_window_activate_tab_view (ThunarWindow *window,
++                                 GtkWidget    *target_view);
++static void
++thunar_window_disable_split_view_keep_tabs (ThunarWindow *window,
++                                            GtkWidget    *keep_active_view);
++static void
++thunar_window_close_tab_view (ThunarWindow *window,
++                              GtkWidget    *view);
++static void
++thunar_window_handle_tab_removed (ThunarWindow *window,
++                                  GtkWidget    *page);
++static void
++thunar_window_detach_tab_view (ThunarWindow *window,
++                               GtkWidget    *view);
++static GtkWidget *
++thunar_window_header_tab_create (ThunarWindow *window,
++                                 GtkWidget    *view);
++static void
++thunar_window_header_tabs_insert_widget (ThunarWindow *window,
++                                         GtkWidget    *view,
++                                         gint          position);
++static void
++thunar_window_header_tabs_remove_widget_for_view (ThunarWindow *window,
++                                                  GtkWidget    *view);
++static void
++thunar_window_header_tabs_sync_state (ThunarWindow *window);
++static void
++thunar_window_header_tabs_queue_scroll_to_active (ThunarWindow *window);
++static void
++thunar_window_header_tab_popup_menu (ThunarWindow *window,
++                                     GtkWidget    *view);
++static void
++thunar_window_notebook_add_new_tab_at (ThunarWindow        *window,
++                                       ThunarFile          *directory,
++                                       ThunarNewTabBehavior behavior,
++                                       gboolean             append_end);
++static void
+ thunar_window_notebook_select_current_page (ThunarWindow *window);
+ static GtkWidget *
+ thunar_window_paned_notebooks_add (ThunarWindow *window);
+@@ -585,6 +637,39 @@
+   GtkWidget *notebook_left;
+   GtkWidget *notebook_right;
+ 
++  /* Kanso OS header-integrated tab bar and unified split-view model */
++  GPtrArray *tab_views;
++  GtkWidget *left_view;
++  GtkWidget *right_view;
++  gboolean   reparenting_tab;
++
++  GtkWidget *header_bar;
++  GtkWidget *header_left_spacer;
++  GtkWidget *header_tabs_outer;
++  GtkWidget *header_tabs_scroll;
++  GtkWidget *header_tabs_event_box;
++  GtkWidget *header_tabs_box;
++  GtkWidget *header_new_tab_btn;
++  GtkWidget *header_drag_spacer;
++  GtkWidget *header_min_btn;
++  GtkWidget *header_max_btn;
++  GtkWidget *header_max_icon;
++  GtkWidget *header_close_btn;
++
++  GtkWidget *drag_tab_view;
++  gdouble    drag_start_x;
++  gboolean   drag_tab_moved;
++  GtkWidget *context_menu_tab_view;
++  guint      header_tabs_scroll_idle_id;
++  gboolean   is_window_maximized;
++  gboolean   is_window_fullscreen;
++
++  gint       chrome_title_height;
++  gint       chrome_button_width;
++  gint       chrome_corner_radius;
++  gdouble    chrome_outline_width;
++  gdouble    chrome_top_bevel_width;
++
+   GtkWidget *view;
+   GtkWidget *statusbar;
+ 
+@@ -924,6 +1009,21 @@
+                                        GtkWidget    *widget,
+                                        ThunarWindow *window)
+ {
++  window->reparenting_tab = TRUE;
++  if (window->header_tabs_scroll_idle_id != 0)
++    {
++      g_source_remove (window->header_tabs_scroll_idle_id);
++      window->header_tabs_scroll_idle_id = 0;
++    }
++  window->drag_tab_view = NULL;
++  window->context_menu_tab_view = NULL;
++  window->left_view = NULL;
++  window->right_view = NULL;
++  window->header_tabs_box = NULL;
++  window->header_bar = NULL;
++  if (window->tab_views != NULL)
++    g_ptr_array_set_size (window->tab_views, 0);
++
+   if (window->notebook_left)
+     {
+       gtk_widget_destroy (window->notebook_left);
+@@ -934,6 +1034,7 @@
+       gtk_widget_destroy (window->notebook_right);
+       window->notebook_right = NULL;
+     }
++  window->notebook_selected = NULL;
+ }
+ 
+ 
+@@ -1027,6 +1128,16 @@
+ 
+   /* restore the maximized state of the window */
+   window->is_maximized = last_window_maximized;
++  window->is_window_maximized = last_window_maximized;
++  window->is_window_fullscreen = FALSE;
++  window->tab_views = g_ptr_array_new ();
++  window->left_view = NULL;
++  window->right_view = NULL;
++  window->reparenting_tab = FALSE;
++  window->drag_tab_view = NULL;
++  window->context_menu_tab_view = NULL;
++  window->header_tabs_scroll_idle_id = 0;
++  thunar_window_load_pixdecor_chrome (window);
+   window->has_image_preview_mode_override = FALSE;
+   window->image_preview_mode_override = misc_image_preview_mode;
+   misc_image_preview_mode = thunar_window_get_image_preview_mode (window);
+@@ -1206,22 +1317,11 @@
+   window->location_toolbar = NULL;
+   thunar_window_location_toolbar_create (window);
+ 
+-  /* Create client-side decoration if needed and add menubar and toolbar */
+-  if (misc_use_csd)
+-    {
+-      GtkWidget *header_bar = gtk_header_bar_new ();
+-      gtk_header_bar_set_show_close_button (GTK_HEADER_BAR (header_bar), TRUE);
+-      gtk_window_set_titlebar (GTK_WINDOW (window), header_bar);
+-
+-      thunar_window_csd_update (window);
+-
+-      gtk_widget_show (header_bar);
+-    }
+-  else
+-    {
+-      gtk_grid_attach (GTK_GRID (window->grid), window->menubar, 0, 0, 1, 1);
+-      gtk_grid_attach (GTK_GRID (window->grid), window->location_toolbar, 0, 1, 1, 1);
+-    }
++  /* Create Kanso OS header-integrated tabbed CSD titlebar and attach menubar/toolbar below it */
++  (void) misc_use_csd;
++  thunar_window_header_bar_create (window);
++  gtk_grid_attach (GTK_GRID (window->grid), window->menubar, 0, 0, 1, 1);
++  gtk_grid_attach (GTK_GRID (window->grid), window->location_toolbar, 0, 1, 1, 1);
+ 
+   /* setup setting the location bar visibility on-demand */
+   g_signal_connect_swapped (G_OBJECT (window->preferences), "notify::last-location-bar", G_CALLBACK (thunar_window_update_location_bar_visible), window);
+@@ -1514,7 +1614,7 @@
+                                                 | THUNAR_MENU_SECTION_PROPERTIES);
+   xfce_gtk_menu_append_separator (GTK_MENU_SHELL (menu));
+   item = xfce_gtk_menu_item_new_from_action_entry (get_action_entry (THUNAR_WINDOW_ACTION_DETACH_TAB), G_OBJECT (window), GTK_MENU_SHELL (menu));
+-  gtk_widget_set_sensitive (item, gtk_notebook_get_n_pages (GTK_NOTEBOOK (window->notebook_selected)) > 1);
++  gtk_widget_set_sensitive (item, window->tab_views != NULL && window->tab_views->len > 1);
+   xfce_gtk_menu_item_new_from_action_entry (get_action_entry (THUNAR_WINDOW_ACTION_CLOSE_ALL_WINDOWS), G_OBJECT (window), GTK_MENU_SHELL (menu));
+   xfce_gtk_menu_item_new_from_action_entry (get_action_entry (THUNAR_WINDOW_ACTION_CLOSE_TAB), G_OBJECT (window), GTK_MENU_SHELL (menu));
+   xfce_gtk_menu_item_new_from_action_entry (get_action_entry (THUNAR_WINDOW_ACTION_CLOSE_WINDOW), G_OBJECT (window), GTK_MENU_SHELL (menu));
+@@ -1817,6 +1917,12 @@
+   if (G_UNLIKELY (window->save_geometry_timer_id != 0))
+     g_source_remove (window->save_geometry_timer_id);
+ 
++  if (window->header_tabs_scroll_idle_id != 0)
++    {
++      g_source_remove (window->header_tabs_scroll_idle_id);
++      window->header_tabs_scroll_idle_id = 0;
++    }
++
+   /* disconnect from the current-directory */
+   thunar_window_set_current_directory (window, NULL);
+ 
+@@ -1885,6 +1991,12 @@
+ 
+   g_object_unref (window->job_operation_history);
+ 
++  if (window->tab_views != NULL)
++    {
++      g_ptr_array_free (window->tab_views, TRUE);
++      window->tab_views = NULL;
++    }
++
+   (*G_OBJECT_CLASS (thunar_window_parent_class)->finalize) (object);
+ }
+ 
+@@ -1913,62 +2025,60 @@
+       g_source_remove (window->reset_view_type_idle_id);
+     }
+ 
+-  if (window->notebook_left)
+-    n_tabsl = gtk_notebook_get_n_pages (GTK_NOTEBOOK (window->notebook_left));
+-  if (window->notebook_right)
+-    n_tabsr = gtk_notebook_get_n_pages (GTK_NOTEBOOK (window->notebook_right));
+-  n_tabs = n_tabsl + n_tabsr;
++  n_tabs = (window->tab_views != NULL) ? (gint) window->tab_views->len : 0;
+ 
+   /* save open tabs */
+   g_object_get (G_OBJECT (window->preferences), "last-restore-tabs", &restore_tabs, NULL);
+   if (restore_tabs)
+     {
+-      tab_uris_left = g_new0 (gchar *, n_tabsl + 1);
+-      for (int i = 0; i < n_tabsl; i++)
+-        {
+-          ThunarNavigator *view = THUNAR_NAVIGATOR (gtk_notebook_get_nth_page (GTK_NOTEBOOK (window->notebook_left), i));
+-          gchar           *uri = g_file_get_uri (thunar_file_get_file (thunar_navigator_get_current_directory (view)));
+-          tab_uris_left[i] = g_strdup (uri);
+-          g_free (uri);
+-        }
++      gboolean split_active = thunar_window_split_view_is_active (window) && window->right_view != NULL;
++      gint     left_cap = split_active ? MAX (0, n_tabs - 1) : n_tabs;
++      gint     right_cap = split_active ? 1 : 0;
+ 
+-      tab_uris_right = g_new0 (gchar *, n_tabsr + 1);
+-      for (int i = 0; i < n_tabsr; i++)
++      tab_uris_left = g_new0 (gchar *, left_cap + 1);
++      tab_uris_right = g_new0 (gchar *, right_cap + 1);
++
++      for (gint i = 0; i < n_tabs; i++)
+         {
+-          ThunarNavigator *view = THUNAR_NAVIGATOR (gtk_notebook_get_nth_page (GTK_NOTEBOOK (window->notebook_right), i));
+-          gchar           *uri = g_file_get_uri (thunar_file_get_file (thunar_navigator_get_current_directory (view)));
+-          tab_uris_right[i] = g_strdup (uri);
+-          g_free (uri);
++          GtkWidget       *tab_widget = g_ptr_array_index (window->tab_views, i);
++          ThunarNavigator *view = THUNAR_NAVIGATOR (tab_widget);
++          ThunarFile      *dir = thunar_navigator_get_current_directory (view);
++          gchar           *uri;
++
++          if (dir == NULL)
++            continue;
++
++          uri = g_file_get_uri (thunar_file_get_file (dir));
++          if (split_active && tab_widget == window->right_view)
++            {
++              tab_uris_right[n_tabsr++] = uri;
++            }
++          else
++            {
++              if (tab_widget == window->left_view)
++                current_page_left = n_tabsl;
++              tab_uris_left[n_tabsl++] = uri;
++            }
+         }
+ 
+-      if (window->notebook_left)
+-        current_page_left = gtk_notebook_get_current_page (GTK_NOTEBOOK (window->notebook_left));
+-      if (window->notebook_right)
+-        current_page_right = gtk_notebook_get_current_page (GTK_NOTEBOOK (window->notebook_right));
++      if (split_active)
++        current_page_right = current_page_left + 1;
+ 
+       g_object_set (G_OBJECT (window->preferences), "last-tabs-left", tab_uris_left, NULL);
+       g_object_set (G_OBJECT (window->preferences), "last-tabs-right", tab_uris_right, NULL);
+ 
+-      if (current_page_left > -1)
++      if (n_tabsl > 0)
+         g_object_set (G_OBJECT (window->preferences), "last-focused-tab-left", current_page_left, NULL);
+-      if (current_page_right > -1)
++      if (n_tabsr > 0)
+         g_object_set (G_OBJECT (window->preferences), "last-focused-tab-right", current_page_right, NULL);
+ 
+       g_strfreev (tab_uris_left);
+       g_strfreev (tab_uris_right);
+     }
+ 
+-  /* if we don't have muliple tabs in one of the notebooks then just exit */
+-  if (thunar_window_split_view_is_active (window))
+-    {
+-      if (n_tabs < 3)
+-        return FALSE;
+-    }
+-  else
+-    {
+-      if (n_tabs < 2)
+-        return FALSE;
+-    }
++  /* if we don't have multiple tabs then just exit */
++  if (n_tabs < 2)
++    return FALSE;
+ 
+   /* check if the user has disabled confirmation of closing multiple tabs, and just exit if so */
+   g_object_get (G_OBJECT (window->preferences),
+@@ -1988,9 +2098,9 @@
+   if (response == GTK_RESPONSE_YES)
+     return FALSE;
+ 
+-  /* close active tab in active notebook */
+-  if (response == GTK_RESPONSE_CLOSE)
+-    gtk_notebook_remove_page (GTK_NOTEBOOK (window->notebook_selected), gtk_notebook_get_current_page (GTK_NOTEBOOK (window->notebook_selected)));
++  /* close active tab */
++  if (response == GTK_RESPONSE_CLOSE && window->view != NULL)
++    thunar_window_close_tab_view (window, window->view);
+ 
+   return TRUE;
+ }
+@@ -2062,7 +2172,7 @@
+ 
+   header_bar = gtk_window_get_titlebar (GTK_WINDOW (window));
+ 
+-  if (header_bar == NULL)
++  if (header_bar == NULL || window->header_tabs_box != NULL)
+     return FALSE;
+ 
+   g_object_ref (window->menubar);
+@@ -2267,17 +2377,32 @@
+ static gboolean
+ thunar_window_action_switch_next_tab (ThunarWindow *window)
+ {
+-  gint current_page;
+-  gint new_page;
+-  gint pages;
++  gint       current_idx;
++  gint       pages;
++  GtkWidget *other_view = NULL;
+ 
+   _thunar_return_val_if_fail (THUNAR_IS_WINDOW (window), FALSE);
+ 
+-  current_page = gtk_notebook_get_current_page (GTK_NOTEBOOK (window->notebook_selected));
+-  pages = gtk_notebook_get_n_pages (GTK_NOTEBOOK (window->notebook_selected));
+-  new_page = (current_page + 1) % pages;
++  if (window->tab_views == NULL || window->tab_views->len < 2)
++    return TRUE;
++
++  pages = (gint) window->tab_views->len;
++  current_idx = thunar_window_get_tab_index (window, window->view);
++  if (current_idx < 0)
++    current_idx = 0;
+ 
+-  thunar_window_notebook_set_current_tab (window, new_page);
++  if (thunar_window_split_view_is_active (window))
++    other_view = (window->notebook_selected == window->notebook_left) ? window->right_view : window->left_view;
++
++  for (gint step = 1; step <= pages; step++)
++    {
++      gint       cand_idx = (current_idx + step) % pages;
++      GtkWidget *cand = g_ptr_array_index (window->tab_views, cand_idx);
++      if (pages > 2 && cand == other_view)
++        continue;
++      thunar_window_activate_tab_view (window, cand);
++      break;
++    }
+ 
+   return TRUE;
+ }
+@@ -2287,17 +2412,32 @@
+ static gboolean
+ thunar_window_action_switch_previous_tab (ThunarWindow *window)
+ {
+-  gint current_page;
+-  gint new_page;
+-  gint pages;
++  gint       current_idx;
++  gint       pages;
++  GtkWidget *other_view = NULL;
+ 
+   _thunar_return_val_if_fail (THUNAR_IS_WINDOW (window), FALSE);
+ 
+-  current_page = gtk_notebook_get_current_page (GTK_NOTEBOOK (window->notebook_selected));
+-  pages = gtk_notebook_get_n_pages (GTK_NOTEBOOK (window->notebook_selected));
+-  new_page = (current_page - 1) % pages;
++  if (window->tab_views == NULL || window->tab_views->len < 2)
++    return TRUE;
++
++  pages = (gint) window->tab_views->len;
++  current_idx = thunar_window_get_tab_index (window, window->view);
++  if (current_idx < 0)
++    current_idx = 0;
++
++  if (thunar_window_split_view_is_active (window))
++    other_view = (window->notebook_selected == window->notebook_left) ? window->right_view : window->left_view;
+ 
+-  thunar_window_notebook_set_current_tab (window, new_page);
++  for (gint step = 1; step <= pages; step++)
++    {
++      gint       cand_idx = (current_idx - step + pages) % pages;
++      GtkWidget *cand = g_ptr_array_index (window->tab_views, cand_idx);
++      if (pages > 2 && cand == other_view)
++        continue;
++      thunar_window_activate_tab_view (window, cand);
++      break;
++    }
+ 
+   return TRUE;
+ }
+@@ -2391,6 +2531,17 @@
+ {
+   ThunarWindow *window = THUNAR_WINDOW (widget);
+   gboolean      is_maximized;
++  gboolean      pure_maximized;
++  gboolean      pure_fullscreen;
++
++  pure_maximized = (event->new_window_state & GDK_WINDOW_STATE_MAXIMIZED) != 0;
++  pure_fullscreen = (event->new_window_state & GDK_WINDOW_STATE_FULLSCREEN) != 0;
++  if (pure_maximized != window->is_window_maximized || pure_fullscreen != window->is_window_fullscreen)
++    {
++      window->is_window_maximized = pure_maximized;
++      window->is_window_fullscreen = pure_fullscreen;
++      thunar_window_header_update_window_state (window);
++    }
+ 
+   is_maximized = (event->new_window_state & (GDK_WINDOW_STATE_MAXIMIZED | GDK_WINDOW_STATE_FULLSCREEN)) != 0;
+   if (is_maximized != window->is_maximized)
+@@ -2585,7 +2736,13 @@
+     }
+ 
+   /* switch to the new view */
+-  thunar_window_notebook_set_current_tab (window, gtk_notebook_page_num (GTK_NOTEBOOK (window->notebook_selected), window->view));
++  if (window->notebook_selected != NULL)
++    {
++      gint nb_page = gtk_notebook_page_num (GTK_NOTEBOOK (window->notebook_selected), window->view);
++      if (nb_page >= 0)
++        gtk_notebook_set_current_page (GTK_NOTEBOOK (window->notebook_selected), nb_page);
++    }
++  thunar_window_header_tabs_sync_state (window);
+ 
+   /* take focus on the new view */
+   gtk_widget_grab_focus (window->view);
+@@ -2603,12 +2760,15 @@
+   _thunar_return_if_fail (GTK_IS_NOTEBOOK (notebook));
+   _thunar_return_if_fail (THUNAR_IS_VIEW (page));
+ 
++  if (window->reparenting_tab)
++    return;
++
+   /* leave if nothing changed or tab from other split-view is selected as
+    * thunar_window_notebook_select_current_page() is going to take care of that */
+   if ((window->view == page) || (window->notebook_selected != notebook))
+     return;
+ 
+-  /* switch ti the new view (will as well focus the new page) */
++  /* switch to the new view (will as well focus the new page) */
+   thunar_window_switch_current_view (window, page);
+ }
+ 
+@@ -2617,26 +2777,15 @@
+ static void
+ thunar_window_notebook_show_tabs (ThunarWindow *window)
+ {
+-  gboolean always_show_tabs;
+-
+   _thunar_return_if_fail (THUNAR_IS_WINDOW (window));
+   _thunar_return_if_fail (window->notebook_left || window->notebook_right);
+ 
+-  g_object_get (G_OBJECT (window->preferences), "misc-always-show-tabs", &always_show_tabs, NULL);
+-
+-  /* check both notebooks, maybe not the selected one get clicked */
+   if (window->notebook_left)
+-    {
+-      gtk_notebook_set_show_tabs (GTK_NOTEBOOK (window->notebook_left),
+-                                  gtk_notebook_get_n_pages (GTK_NOTEBOOK (window->notebook_left)) > 1
+-                                  || always_show_tabs);
+-    }
++    gtk_notebook_set_show_tabs (GTK_NOTEBOOK (window->notebook_left), FALSE);
+   if (window->notebook_right)
+-    {
+-      gtk_notebook_set_show_tabs (GTK_NOTEBOOK (window->notebook_right),
+-                                  gtk_notebook_get_n_pages (GTK_NOTEBOOK (window->notebook_right)) > 1
+-                                  || always_show_tabs);
+-    }
++    gtk_notebook_set_show_tabs (GTK_NOTEBOOK (window->notebook_right), FALSE);
++
++  thunar_window_header_tabs_sync_state (window);
+ }
+ 
+ 
+@@ -2673,7 +2822,9 @@
+   _thunar_return_if_fail (THUNAR_IS_WINDOW (window));
+   _thunar_return_if_fail (GTK_IS_NOTEBOOK (notebook));
+   _thunar_return_if_fail (THUNAR_IS_VIEW (page));
+-  _thunar_return_if_fail (window->notebook_selected == notebook);
++
++  if (window->reparenting_tab)
++    return;
+ 
+   /* connect signals */
+   g_signal_connect (G_OBJECT (page), "notify::loading", G_CALLBACK (thunar_window_notify_loading), window);
+@@ -2697,11 +2848,12 @@
+                                      guint         page_num,
+                                      ThunarWindow *window)
+ {
+-  gint n_pages;
+   _thunar_return_if_fail (THUNAR_IS_WINDOW (window));
+   _thunar_return_if_fail (GTK_IS_NOTEBOOK (notebook));
+   _thunar_return_if_fail (THUNAR_IS_VIEW (page));
+-  _thunar_return_if_fail (window->notebook_left == notebook || window->notebook_right == notebook);
++
++  if (window->reparenting_tab)
++    return;
+ 
+   /* drop connected signals */
+   g_signal_handlers_disconnect_by_data (page, window);
+@@ -2710,34 +2862,8 @@
+   if (gtk_widget_in_destruction (GTK_WIDGET (window)))
+     return;
+ 
+-  n_pages = gtk_notebook_get_n_pages (GTK_NOTEBOOK (notebook));
+-  if (n_pages == 0)
+-    {
+-      if (thunar_window_split_view_is_active (window))
+-        {
+-          /* select the other notebook if the current gets closed */
+-          if (notebook == window->notebook_selected)
+-            thunar_window_paned_notebooks_switch (window);
+-
+-          thunar_window_action_toggle_split_view (window);
+-        }
+-      else
+-        {
+-          /* destroy the window */
+-          gtk_widget_destroy (GTK_WIDGET (window));
+-        }
+-    }
+-  else
+-    {
+-      /* page from the other notebook was removed */
+-      if (notebook != window->notebook_selected)
+-        thunar_window_paned_notebooks_switch (window);
+-      else /* this page removed -> select next page */
+-        thunar_window_notebook_select_current_page (window);
+-
+-      /* update tab visibility */
+-      thunar_window_notebook_show_tabs (window);
+-    }
++  if (thunar_window_get_tab_index (window, page) >= 0)
++    thunar_window_handle_tab_removed (window, page);
+ }
+ 
+ 
+@@ -2758,6 +2884,9 @@
+   if (window->notebook_selected != notebook)
+     thunar_window_paned_notebooks_switch (window);
+ 
++  if (!gtk_notebook_get_show_tabs (GTK_NOTEBOOK (notebook)))
++    return FALSE;
++
+   /* do not forward double-click events to the parent widget "paned_notebooks"
+    * to avoid resetting the split view separator when the clicks occurred on a tab */
+   if (event->button == 1 && event->type == GDK_2BUTTON_PRESS)
+@@ -2850,11 +2979,10 @@
+ 
+   _thunar_return_val_if_fail (THUNAR_IS_WINDOW (window), NULL);
+   _thunar_return_val_if_fail (GTK_IS_NOTEBOOK (notebook), NULL);
+-  _thunar_return_val_if_fail (window->notebook_selected == notebook, NULL);
+   _thunar_return_val_if_fail (THUNAR_IS_VIEW (page), NULL);
+ 
+   /* do nothing if this window has only 1 tab */
+-  if (gtk_notebook_get_n_pages (GTK_NOTEBOOK (notebook)) < 2)
++  if (window->tab_views == NULL || window->tab_views->len < 2)
+     return NULL;
+ 
+   /* create new window */
+@@ -2964,73 +3092,1618 @@
+ 
+ 
+ static void
+-thunar_window_notebook_insert_page (ThunarWindow *window,
+-                                    gint          position,
+-                                    GtkWidget    *view)
++thunar_window_load_pixdecor_chrome (ThunarWindow *window)
+ {
++  gchar       *contents = NULL;
++  gchar       *user_path;
++  gchar      **lines;
++  gboolean     in_pixdecor = FALSE;
++
++  window->chrome_title_height = 38;
++  window->chrome_button_width = 46;
++  window->chrome_corner_radius = 20;
++  window->chrome_outline_width = 1.0;
++  window->chrome_top_bevel_width = 2.0;
++
++  user_path = g_build_filename (g_get_user_config_dir (), "wayfire.ini", NULL);
++  if (!g_file_get_contents (user_path, &contents, NULL, NULL))
++    g_file_get_contents ("/etc/skel/.config/wayfire.ini", &contents, NULL, NULL);
++  g_free (user_path);
++
++  if (contents == NULL)
++    return;
++
++  lines = g_strsplit (contents, "\n", -1);
++  for (gsize i = 0; lines[i] != NULL; i++)
++    {
++      gchar *line = g_strstrip (lines[i]);
++      gchar *eq;
++
++      if (line[0] == '\0' || line[0] == '#')
++        continue;
++      if (line[0] == '[')
++        {
++          in_pixdecor = (g_strcmp0 (line, "[pixdecor]") == 0);
++          continue;
++        }
++      if (!in_pixdecor)
++        continue;
++
++      eq = strchr (line, '=');
++      if (eq == NULL)
++        continue;
++      *eq = '\0';
++      gchar *key = g_strstrip (line);
++      gchar *val = g_strstrip (eq + 1);
++
++      if (g_strcmp0 (key, "title_height") == 0)
++        {
++          gint n = (gint) g_ascii_strtoll (val, NULL, 10);
++          if (n > 0)
++            window->chrome_title_height = CLAMP (n, 28, 64);
++        }
++      else if (g_strcmp0 (key, "button_width") == 0)
++        {
++          gint n = (gint) g_ascii_strtoll (val, NULL, 10);
++          if (n > 0)
++            window->chrome_button_width = CLAMP (n, 24, 96);
++        }
++      else if (g_strcmp0 (key, "rounded_corner_radius") == 0)
++        {
++          gint n = (gint) g_ascii_strtoll (val, NULL, 10);
++          window->chrome_corner_radius = CLAMP (n, 0, 40);
++        }
++      else if (g_strcmp0 (key, "outline_width") == 0)
++        {
++          gdouble f = g_ascii_strtod (val, NULL);
++          window->chrome_outline_width = CLAMP (f, 0.0, 8.0);
++        }
++      else if (g_strcmp0 (key, "top_bevel_width") == 0)
++        {
++          gdouble f = g_ascii_strtod (val, NULL);
++          window->chrome_top_bevel_width = CLAMP (f, 0.0, 8.0);
++        }
++    }
++
++  g_strfreev (lines);
++  g_free (contents);
++}
++
++
++
++static void
++thunar_window_attach_drag_guard (GtkWidget *widget)
++{
++  GtkGesture *gesture = gtk_gesture_drag_new (widget);
++  gtk_gesture_single_set_button (GTK_GESTURE_SINGLE (gesture), 1);
++  g_object_set_data_full (G_OBJECT (widget), "kanso-drag-guard", gesture, g_object_unref);
++}
++
++
++
++static void
++thunar_window_trace_top_rounded_rect (cairo_t *cr,
++                                      gdouble  x,
++                                      gdouble  y,
++                                      gdouble  w,
++                                      gdouble  h,
++                                      gdouble  r)
++{
++  r = CLAMP (r, 0.0, MIN (w * 0.5, h * 0.5));
++  cairo_new_sub_path (cr);
++  cairo_move_to (cr, x, y + h);
++  cairo_line_to (cr, x, y + r);
++  if (r > 0.0)
++    cairo_arc (cr, x + r, y + r, r, G_PI, 1.5 * G_PI);
++  cairo_line_to (cr, x + w - r, y);
++  if (r > 0.0)
++    cairo_arc (cr, x + w - r, y + r, r, -0.5 * G_PI, 0.0);
++  cairo_line_to (cr, x + w, y + h);
++  cairo_close_path (cr);
++}
++
++
++
++static gboolean
++thunar_window_header_bar_draw (GtkWidget    *widget,
++                               cairo_t      *cr,
++                               ThunarWindow *window)
++{
++  GtkStyleContext *ctx;
++  GdkRGBA          bg;
++  GdkRGBA          bevel;
++  gdouble          w;
++  gdouble          h;
++  gdouble          outer_r;
++  gboolean         active;
++
++  w = (gdouble) gtk_widget_get_allocated_width (widget);
++  h = (gdouble) gtk_widget_get_allocated_height (widget);
++  if (w <= 2.0 || h <= 2.0)
++    return FALSE;
++
++  ctx = gtk_widget_get_style_context (widget);
++  if (!gtk_style_context_lookup_color (ctx, "kanso_bg", &bg))
++    {
++      bg.red = 22.0 / 255.0;
++      bg.green = 22.0 / 255.0;
++      bg.blue = 22.0 / 255.0;
++      bg.alpha = 0.50;
++    }
++
++  outer_r = window->is_window_fullscreen ? 0.0 : MIN ((gdouble) window->chrome_corner_radius, w * 0.5);
++
++  /* 1. Paint exact live @kanso_bg across the top-rounded header area */
++  cairo_save (cr);
++  thunar_window_trace_top_rounded_rect (cr, 0.0, 0.0, w, h, outer_r);
++  cairo_set_source_rgba (cr, bg.red, bg.green, bg.blue, bg.alpha);
++  cairo_fill (cr);
++  cairo_restore (cr);
++
++  /* 2. Paint curved specular top light bevel strictly inside the 1px outer outline */
++  if (window->is_window_fullscreen || window->chrome_top_bevel_width <= 0.001)
++    return FALSE;
++
++  active = gtk_window_is_active (GTK_WINDOW (window));
++  if (!gtk_style_context_lookup_color (ctx, active ? "kanso_top_bevel" : "kanso_top_bevel_inactive", &bevel))
++    {
++      bevel.red = 1.0;
++      bevel.green = 1.0;
++      bevel.blue = 1.0;
++      bevel.alpha = active ? 0.36 : 0.16;
++    }
++  if (bevel.alpha <= 0.001)
++    return FALSE;
++
++  {
++    gdouble inset = MAX (0.0, window->chrome_outline_width);
++    gdouble inner_w = w - 2.0 * inset;
++    gdouble bevel_w = window->chrome_top_bevel_width;
++    gdouble inner_r;
++    gdouble ext_h;
++
++    if (inner_w <= 2.0)
++      return FALSE;
++
++    inner_r = (outer_r > 0.0) ? MAX (0.0, outer_r + 0.5 - inset) : 0.0;
++    inner_r = MIN (inner_r, inner_w * 0.5);
++    ext_h = h + inner_r + bevel_w + 32.0;
++
++    cairo_save (cr);
++    thunar_window_trace_top_rounded_rect (cr, inset, inset, inner_w, ext_h, inner_r);
++    cairo_clip (cr);
++
++    thunar_window_trace_top_rounded_rect (cr, inset, inset, inner_w, ext_h, inner_r);
++    thunar_window_trace_top_rounded_rect (cr, inset, inset + bevel_w, inner_w, ext_h, inner_r);
++    cairo_set_fill_rule (cr, CAIRO_FILL_RULE_EVEN_ODD);
++    cairo_set_source_rgba (cr, bevel.red, bevel.green, bevel.blue, bevel.alpha);
++    cairo_fill (cr);
++    cairo_restore (cr);
++  }
++
++  return FALSE;
++}
++
++
++
++static void
++thunar_window_header_update_window_state (ThunarWindow *window)
++{
++  if (window->header_max_icon != NULL)
++    {
++      gtk_image_set_from_icon_name (GTK_IMAGE (window->header_max_icon),
++                                    window->is_window_maximized ? "window-restore-symbolic" : "window-maximize-symbolic",
++                                    GTK_ICON_SIZE_MENU);
++      gtk_image_set_pixel_size (GTK_IMAGE (window->header_max_icon), 18);
++    }
++  if (window->header_max_btn != NULL)
++    gtk_widget_set_tooltip_text (window->header_max_btn,
++                                 window->is_window_maximized ? _("Restore") : _("Maximize"));
++  if (window->header_bar != NULL)
++    gtk_widget_queue_draw (window->header_bar);
++}
++
++
++
++static void
++thunar_window_header_min_clicked (GtkWidget    *button,
++                                  ThunarWindow *window)
++{
++  gtk_window_iconify (GTK_WINDOW (window));
++}
++
++
++
++static void
++thunar_window_header_max_clicked (GtkWidget    *button,
++                                  ThunarWindow *window)
++{
++  if (window->is_window_maximized)
++    gtk_window_unmaximize (GTK_WINDOW (window));
++  else
++    gtk_window_maximize (GTK_WINDOW (window));
++}
++
++
++
++static void
++thunar_window_header_close_clicked (GtkWidget    *button,
++                                    ThunarWindow *window)
++{
++  gtk_window_close (GTK_WINDOW (window));
++}
++
++
++
++static void
++thunar_window_header_new_tab_clicked (GtkWidget    *button,
++                                      ThunarWindow *window)
++{
++  ThunarFile *dir = thunar_window_get_current_directory (window);
++  if (dir != NULL)
++    thunar_window_notebook_add_new_tab_at (window, dir, THUNAR_NEW_TAB_BEHAVIOR_SWITCH, TRUE);
++}
++
++
++
++static void
++thunar_window_header_is_active_notify (GObject      *object,
++                                       GParamSpec   *pspec,
++                                       ThunarWindow *window)
++{
++  if (window->header_bar != NULL)
++    gtk_widget_queue_draw (window->header_bar);
++}
++
++
++
++static gboolean
++thunar_window_header_tabs_scroll_event (GtkWidget      *widget,
++                                        GdkEventScroll *event,
++                                        ThunarWindow   *window)
++{
++  GtkAdjustment *hadj;
++  gdouble        delta = 0.0;
++  gdouble        step = 48.0;
++  gdouble        value, upper, page_size;
++
++  hadj = gtk_scrolled_window_get_hadjustment (GTK_SCROLLED_WINDOW (widget));
++  if (hadj == NULL)
++    return FALSE;
++
++  upper = gtk_adjustment_get_upper (hadj);
++  page_size = gtk_adjustment_get_page_size (hadj);
++  if (upper <= page_size)
++    return FALSE;
++
++  if (event->direction == GDK_SCROLL_UP || event->direction == GDK_SCROLL_LEFT)
++    delta = -step;
++  else if (event->direction == GDK_SCROLL_DOWN || event->direction == GDK_SCROLL_RIGHT)
++    delta = step;
++  else if (event->direction == GDK_SCROLL_SMOOTH)
++    {
++      gdouble dx = 0.0, dy = 0.0;
++      if (gdk_event_get_scroll_deltas ((GdkEvent *) event, &dx, &dy))
++        delta = (ABS (dx) > ABS (dy) ? dx : dy) * step;
++    }
++
++  if (delta == 0.0)
++    return FALSE;
++
++  value = CLAMP (gtk_adjustment_get_value (hadj) + delta,
++                 gtk_adjustment_get_lower (hadj),
++                 MAX (gtk_adjustment_get_lower (hadj), upper - page_size));
++  gtk_adjustment_set_value (hadj, value);
++  return TRUE;
++}
++
++
++
++static GtkWidget *
++thunar_window_header_tab_widget_for_view (ThunarWindow *window,
++                                          GtkWidget    *view)
++{
++  GList     *children;
++  GList     *lp;
++  GtkWidget *found = NULL;
++
++  if (window->header_tabs_box == NULL || view == NULL)
++    return NULL;
++
++  children = gtk_container_get_children (GTK_CONTAINER (window->header_tabs_box));
++  for (lp = children; lp != NULL; lp = lp->next)
++    {
++      GtkWidget *child = GTK_WIDGET (lp->data);
++      if (g_object_get_data (G_OBJECT (child), "thunar-view") == view)
++        {
++          found = child;
++          break;
++        }
++    }
++  g_list_free (children);
++  return found;
++}
++
++
++
++static gboolean
++thunar_window_header_tabs_scroll_to_active_idle (gpointer user_data)
++{
++  ThunarWindow  *window = THUNAR_WINDOW (user_data);
++  GtkWidget     *active_view;
++  GtkWidget     *tab_eb;
++  GtkAdjustment *hadj;
++  gint           tx = 0, ty = 0;
++  gint           tw;
++  gdouble        val, page_size, upper, new_val;
++
++  window->header_tabs_scroll_idle_id = 0;
++
++  if (window->header_tabs_scroll == NULL || window->header_tabs_box == NULL)
++    return G_SOURCE_REMOVE;
++
++  active_view = window->view;
++  if (active_view == NULL)
++    active_view = (window->notebook_selected == window->notebook_right && window->right_view != NULL)
++                  ? window->right_view
++                  : window->left_view;
++
++  tab_eb = thunar_window_header_tab_widget_for_view (window, active_view);
++  if (tab_eb == NULL || !gtk_widget_get_realized (tab_eb))
++    return G_SOURCE_REMOVE;
++
++  hadj = gtk_scrolled_window_get_hadjustment (GTK_SCROLLED_WINDOW (window->header_tabs_scroll));
++  if (hadj == NULL)
++    return G_SOURCE_REMOVE;
++
++  if (!gtk_widget_translate_coordinates (tab_eb, window->header_tabs_box, 0, 0, &tx, &ty))
++    return G_SOURCE_REMOVE;
++
++  tw = gtk_widget_get_allocated_width (tab_eb);
++  val = gtk_adjustment_get_value (hadj);
++  page_size = gtk_adjustment_get_page_size (hadj);
++  upper = gtk_adjustment_get_upper (hadj);
++
++  if (upper <= page_size)
++    return G_SOURCE_REMOVE;
++
++  new_val = val;
++  if (tx < val)
++    new_val = (gdouble) tx;
++  else if (tx + tw > val + page_size)
++    new_val = (gdouble) (tx + tw) - page_size;
++
++  new_val = CLAMP (new_val, 0.0, MAX (0.0, upper - page_size));
++  if (ABS (new_val - val) > 0.5)
++    gtk_adjustment_set_value (hadj, new_val);
++
++  return G_SOURCE_REMOVE;
++}
++
++
++
++static void
++thunar_window_header_tabs_queue_scroll_to_active (ThunarWindow *window)
++{
++  if (window->header_tabs_scroll_idle_id == 0 && window->header_tabs_scroll != NULL)
++    window->header_tabs_scroll_idle_id = g_idle_add (thunar_window_header_tabs_scroll_to_active_idle, window);
++}
++
++
++
++static void
++thunar_window_header_tabs_drag_begin (GtkGestureDrag *gesture,
++                                      gdouble         start_x,
++                                      gdouble         start_y,
++                                      ThunarWindow   *window)
++{
++  GList *children;
++  GList *lp;
++
++  window->drag_tab_view = NULL;
++  window->drag_tab_moved = FALSE;
++  window->drag_start_x = start_x;
++
++  if (window->header_tabs_box == NULL || window->tab_views == NULL || window->tab_views->len < 2)
++    return;
++
++  children = gtk_container_get_children (GTK_CONTAINER (window->header_tabs_box));
++  for (lp = children; lp != NULL; lp = lp->next)
++    {
++      GtkWidget *child = GTK_WIDGET (lp->data);
++      gint       cx = 0, cy = 0;
++      gint       cw = gtk_widget_get_allocated_width (child);
++      gint       ch = gtk_widget_get_allocated_height (child);
++
++      if (!gtk_widget_translate_coordinates (child, window->header_tabs_event_box, 0, 0, &cx, &cy))
++        continue;
++
++      if (start_x >= cx && start_x < cx + cw && start_y >= cy && start_y < cy + ch)
++        {
++          GtkWidget *close_btn = g_object_get_data (G_OBJECT (child), "thunar-tab-close-btn");
++          if (close_btn != NULL && gtk_widget_get_visible (close_btn))
++            {
++              gint bx = 0, by = 0;
++              gint bw = gtk_widget_get_allocated_width (close_btn);
++              gint bh = gtk_widget_get_allocated_height (close_btn);
++              if (gtk_widget_translate_coordinates (close_btn, window->header_tabs_event_box, 0, 0, &bx, &by)
++                  && start_x >= bx && start_x < bx + bw && start_y >= by && start_y < by + bh)
++                break;
++            }
++          window->drag_tab_view = g_object_get_data (G_OBJECT (child), "thunar-view");
++          break;
++        }
++    }
++  g_list_free (children);
++}
++
++
++
++static void
++thunar_window_header_tabs_drag_update (GtkGestureDrag *gesture,
++                                       gdouble         offset_x,
++                                       gdouble         offset_y,
++                                       ThunarWindow   *window)
++{
++  GtkWidget *drag_eb;
++  GList     *children;
++  GList     *lp;
++  gdouble    cur_x;
++  gint       cur_idx;
++  gint       target_idx;
++
++  if (window->drag_tab_view == NULL || window->header_tabs_box == NULL)
++    return;
++
++  if (!window->drag_tab_moved)
++    {
++      if (ABS (offset_x) < 8.0)
++        return;
++      window->drag_tab_moved = TRUE;
++      gtk_gesture_set_state (GTK_GESTURE (gesture), GTK_EVENT_SEQUENCE_CLAIMED);
++    }
++
++  drag_eb = thunar_window_header_tab_widget_for_view (window, window->drag_tab_view);
++  cur_idx = thunar_window_get_tab_index (window, window->drag_tab_view);
++  if (drag_eb == NULL || cur_idx < 0)
++    return;
++
++  cur_x = window->drag_start_x + offset_x;
++  target_idx = 0;
++
++  children = gtk_container_get_children (GTK_CONTAINER (window->header_tabs_box));
++  for (lp = children; lp != NULL; lp = lp->next)
++    {
++      GtkWidget *child = GTK_WIDGET (lp->data);
++      gint       cx = 0, cy = 0;
++      gint       cw;
++
++      if (child == drag_eb)
++        continue;
++
++      cw = gtk_widget_get_allocated_width (child);
++      if (gtk_widget_translate_coordinates (child, window->header_tabs_event_box, 0, 0, &cx, &cy))
++        {
++          if (cur_x > cx + cw * 0.5)
++            target_idx++;
++        }
++    }
++  g_list_free (children);
++
++  target_idx = CLAMP (target_idx, 0, (gint) window->tab_views->len - 1);
++  if (target_idx != cur_idx)
++    {
++      g_ptr_array_remove_index (window->tab_views, (guint) cur_idx);
++      g_ptr_array_insert (window->tab_views, target_idx, window->drag_tab_view);
++      gtk_box_reorder_child (GTK_BOX (window->header_tabs_box), drag_eb, target_idx);
++    }
++}
++
++
++
++static void
++thunar_window_header_tabs_drag_end (GtkGestureDrag *gesture,
++                                    gdouble         offset_x,
++                                    gdouble         offset_y,
++                                    ThunarWindow   *window)
++{
++  window->drag_tab_view = NULL;
++  window->drag_tab_moved = FALSE;
++}
++
++
++
++static gboolean
++thunar_window_header_tab_enter_notify (GtkWidget        *widget,
++                                       GdkEventCrossing *event,
++                                       gpointer          user_data)
++{
++  GtkWidget *inner = g_object_get_data (G_OBJECT (widget), "thunar-tab-inner");
++  if (inner != NULL)
++    gtk_style_context_add_class (gtk_widget_get_style_context (inner), "hovered");
++  return FALSE;
++}
++
++
++
++static gboolean
++thunar_window_header_tab_leave_notify (GtkWidget        *widget,
++                                       GdkEventCrossing *event,
++                                       gpointer          user_data)
++{
++  GtkWidget *inner = g_object_get_data (G_OBJECT (widget), "thunar-tab-inner");
++  if (inner != NULL && event->detail != GDK_NOTIFY_INFERIOR)
++    gtk_style_context_remove_class (gtk_widget_get_style_context (inner), "hovered");
++  return FALSE;
++}
++
++
++
++static gboolean
++thunar_window_header_tab_button_press (GtkWidget      *widget,
++                                       GdkEventButton *event,
++                                       ThunarWindow   *window)
++{
++  GtkWidget *view = g_object_get_data (G_OBJECT (widget), "thunar-view");
++
++  if (view == NULL)
++    return FALSE;
++
++  if (event->button == 1)
++    {
++      if (event->type == GDK_BUTTON_PRESS)
++        thunar_window_activate_tab_view (window, view);
++      return TRUE;
++    }
++
++  if (event->button == 2 && event->type == GDK_BUTTON_PRESS)
++    {
++      gboolean close_tab = TRUE;
++      g_object_get (window->preferences, "misc-tab-close-middle-click", &close_tab, NULL);
++      if (close_tab)
++        thunar_window_close_tab_view (window, view);
++      return TRUE;
++    }
++
++  if (event->button == 3 && event->type == GDK_BUTTON_PRESS)
++    {
++      thunar_window_header_tab_popup_menu (window, view);
++      return TRUE;
++    }
++
++  return FALSE;
++}
++
++
++
++static void
++thunar_window_header_tab_close_clicked (GtkWidget    *button,
++                                        ThunarWindow *window)
++{
++  GtkWidget *view = g_object_get_data (G_OBJECT (button), "thunar-view");
++  if (view != NULL)
++    thunar_window_close_tab_view (window, view);
++}
++
++
++
++static void
++thunar_window_header_tab_menu_detach_cb (GtkWidget    *item,
++                                         ThunarWindow *window)
++{
++  GtkWidget *target = window->context_menu_tab_view ? window->context_menu_tab_view : window->view;
++  window->context_menu_tab_view = NULL;
++  if (target != NULL)
++    thunar_window_detach_tab_view (window, target);
++}
++
++
++
++static void
++thunar_window_header_tab_menu_close_cb (GtkWidget    *item,
++                                        ThunarWindow *window)
++{
++  GtkWidget *target = window->context_menu_tab_view ? window->context_menu_tab_view : window->view;
++  window->context_menu_tab_view = NULL;
++  if (target != NULL)
++    thunar_window_close_tab_view (window, target);
++}
++
++
++
++static void
++thunar_window_header_tab_popup_menu (ThunarWindow *window,
++                                     GtkWidget    *view)
++{
++  GtkWidget *menu;
++  GtkWidget *item;
++
++  window->context_menu_tab_view = view;
++
++  menu = gtk_menu_new ();
++  gtk_menu_set_accel_group (GTK_MENU (menu), window->accel_group);
++  xfce_gtk_menu_item_new_from_action_entry (get_action_entry (THUNAR_WINDOW_ACTION_NEW_TAB), G_OBJECT (window), GTK_MENU_SHELL (menu));
++  xfce_gtk_menu_append_separator (GTK_MENU_SHELL (menu));
++
++  item = gtk_menu_item_new_with_mnemonic (_("_Detach Tab"));
++  gtk_widget_set_sensitive (item, window->tab_views != NULL && window->tab_views->len > 1);
++  g_signal_connect (G_OBJECT (item), "activate", G_CALLBACK (thunar_window_header_tab_menu_detach_cb), window);
++  gtk_menu_shell_append (GTK_MENU_SHELL (menu), item);
++
++  xfce_gtk_menu_item_new_from_action_entry (get_action_entry (THUNAR_WINDOW_ACTION_SWITCH_PREV_TAB), G_OBJECT (window), GTK_MENU_SHELL (menu));
++  xfce_gtk_menu_item_new_from_action_entry (get_action_entry (THUNAR_WINDOW_ACTION_SWITCH_NEXT_TAB), G_OBJECT (window), GTK_MENU_SHELL (menu));
++  xfce_gtk_menu_append_separator (GTK_MENU_SHELL (menu));
++
++  item = gtk_menu_item_new_with_mnemonic (_("Close Ta_b"));
++  g_signal_connect (G_OBJECT (item), "activate", G_CALLBACK (thunar_window_header_tab_menu_close_cb), window);
++  gtk_menu_shell_append (GTK_MENU_SHELL (menu), item);
++
++  gtk_widget_show_all (menu);
++  thunar_gtk_menu_run (GTK_MENU (menu));
++}
++
++
++
++static GtkWidget *
++thunar_window_header_tab_create (ThunarWindow *window,
++                                 GtkWidget    *view)
++{
++  GtkWidget *tab_eb;
++  GtkWidget *inner_box;
+   GtkWidget *label;
+-  GtkWidget *label_box;
+-  GtkWidget *button;
+   GtkWidget *spinner;
++  GtkWidget *button;
+   GtkWidget *icon;
+ 
+-  _thunar_return_if_fail (THUNAR_IS_WINDOW (window));
+-
+-  label_box = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 0);
++  tab_eb = gtk_event_box_new ();
++  gtk_event_box_set_visible_window (GTK_EVENT_BOX (tab_eb), FALSE);
++  gtk_event_box_set_above_child (GTK_EVENT_BOX (tab_eb), FALSE);
++  gtk_widget_add_events (tab_eb, GDK_BUTTON_PRESS_MASK | GDK_ENTER_NOTIFY_MASK | GDK_LEAVE_NOTIFY_MASK);
++  gtk_widget_set_valign (tab_eb, GTK_ALIGN_FILL);
++
++  inner_box = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 4);
++  gtk_widget_set_valign (inner_box, GTK_ALIGN_FILL);
++  gtk_style_context_add_class (gtk_widget_get_style_context (inner_box), "kanso-tab");
++  gtk_container_add (GTK_CONTAINER (tab_eb), inner_box);
++  gtk_widget_show (inner_box);
+ 
+   label = gtk_label_new (NULL);
+-
+   g_object_set_data (G_OBJECT (label), "window", window);
+   g_object_set_data (G_OBJECT (label), "view", view);
+   g_object_set_data (G_OBJECT (label), "binding", NULL);
+   thunar_window_notebook_update_title (label);
+ 
+   g_signal_connect_object (window->preferences, "notify::misc-full-path-in-tab-title", G_CALLBACK (thunar_window_notebook_update_title), label, G_CONNECT_SWAPPED);
+-
+   g_object_bind_property (G_OBJECT (view), "full-parsed-path", G_OBJECT (label), "tooltip-text", G_BINDING_SYNC_CREATE);
+   gtk_widget_set_has_tooltip (label, TRUE);
+   gtk_label_set_xalign (GTK_LABEL (label), 0.0f);
+-  gtk_widget_set_margin_start (GTK_WIDGET (label), 3);
+-  gtk_widget_set_margin_end (GTK_WIDGET (label), 3);
+-  gtk_widget_set_margin_top (GTK_WIDGET (label), 3);
+-  gtk_widget_set_margin_bottom (GTK_WIDGET (label), 3);
+   gtk_label_set_single_line_mode (GTK_LABEL (label), TRUE);
+-  gtk_box_pack_start (GTK_BOX (label_box), label, TRUE, TRUE, 0);
++  gtk_label_set_width_chars (GTK_LABEL (label), 12);
++  gtk_label_set_max_width_chars (GTK_LABEL (label), 18);
++  gtk_style_context_add_class (gtk_widget_get_style_context (label), "kanso-tab-label");
++  gtk_box_pack_start (GTK_BOX (inner_box), label, TRUE, TRUE, 0);
+   gtk_widget_show (label);
+ 
+   spinner = gtk_spinner_new ();
+-  gtk_box_pack_start (GTK_BOX (label_box), spinner, FALSE, FALSE, 0);
++  gtk_box_pack_start (GTK_BOX (inner_box), spinner, FALSE, FALSE, 0);
+   gtk_widget_show (spinner);
+-
+-  g_object_bind_property (G_OBJECT (spinner), "active",
+-                          G_OBJECT (spinner), "visible",
+-                          G_BINDING_SYNC_CREATE);
+-  g_object_bind_property (G_OBJECT (view), "searching",
+-                          G_OBJECT (spinner), "active",
+-                          G_BINDING_SYNC_CREATE);
++  g_object_bind_property (G_OBJECT (spinner), "active", G_OBJECT (spinner), "visible", G_BINDING_SYNC_CREATE);
++  g_object_bind_property (G_OBJECT (view), "searching", G_OBJECT (spinner), "active", G_BINDING_SYNC_CREATE);
+ 
+   button = gtk_button_new ();
+-  gtk_box_pack_start (GTK_BOX (label_box), button, FALSE, FALSE, 0);
++  gtk_box_pack_start (GTK_BOX (inner_box), button, FALSE, FALSE, 0);
++  gtk_widget_set_valign (button, GTK_ALIGN_CENTER);
++  gtk_widget_set_can_focus (button, FALSE);
+   gtk_widget_set_can_default (button, FALSE);
+   gtk_widget_set_focus_on_click (button, FALSE);
+   gtk_button_set_relief (GTK_BUTTON (button), GTK_RELIEF_NONE);
+   gtk_widget_set_tooltip_text (button, _("Close tab"));
+-  g_signal_connect_swapped (G_OBJECT (button), "clicked", G_CALLBACK (gtk_widget_destroy), view);
++  gtk_style_context_add_class (gtk_widget_get_style_context (button), "kanso-tab-close");
++  g_object_set_data (G_OBJECT (button), "thunar-view", view);
++  g_signal_connect (G_OBJECT (button), "clicked", G_CALLBACK (thunar_window_header_tab_close_clicked), window);
++  thunar_window_attach_drag_guard (button);
+   gtk_widget_show (button);
+ 
+   icon = gtk_image_new_from_icon_name ("window-close-symbolic", GTK_ICON_SIZE_MENU);
++  gtk_image_set_pixel_size (GTK_IMAGE (icon), 12);
+   gtk_container_add (GTK_CONTAINER (button), icon);
+   gtk_widget_show (icon);
+ 
+-  /* insert the new page */
+-  gtk_notebook_insert_page (GTK_NOTEBOOK (window->notebook_selected), view, label_box, position);
++  g_object_set_data (G_OBJECT (tab_eb), "thunar-view", view);
++  g_object_set_data (G_OBJECT (tab_eb), "thunar-tab-inner", inner_box);
++  g_object_set_data (G_OBJECT (tab_eb), "thunar-tab-close-btn", button);
++
++  g_signal_connect (G_OBJECT (tab_eb), "enter-notify-event", G_CALLBACK (thunar_window_header_tab_enter_notify), NULL);
++  g_signal_connect (G_OBJECT (tab_eb), "leave-notify-event", G_CALLBACK (thunar_window_header_tab_leave_notify), NULL);
++  g_signal_connect (G_OBJECT (tab_eb), "button-press-event", G_CALLBACK (thunar_window_header_tab_button_press), window);
+ 
+-  /* set tab child properties */
+-  gtk_container_child_set (GTK_CONTAINER (window->notebook_selected), view, "tab-expand", TRUE, NULL);
+-  gtk_notebook_set_tab_reorderable (GTK_NOTEBOOK (window->notebook_selected), view, TRUE);
+-  gtk_notebook_set_tab_detachable (GTK_NOTEBOOK (window->notebook_selected), view, TRUE);
++  gtk_widget_show (tab_eb);
++  return tab_eb;
++}
+ 
++
++
++static void
++thunar_window_header_tabs_insert_widget (ThunarWindow *window,
++                                         GtkWidget    *view,
++                                         gint          position)
++{
++  GtkWidget *tab_eb;
++
++  if (window->header_tabs_box == NULL || view == NULL)
++    return;
++
++  tab_eb = thunar_window_header_tab_create (window, view);
++  gtk_box_pack_start (GTK_BOX (window->header_tabs_box), tab_eb, FALSE, FALSE, 0);
++  if (position >= 0)
++    gtk_box_reorder_child (GTK_BOX (window->header_tabs_box), tab_eb, position);
++}
++
++
++
++static void
++thunar_window_header_tabs_remove_widget_for_view (ThunarWindow *window,
++                                                  GtkWidget    *view)
++{
++  GtkWidget *tab_eb = thunar_window_header_tab_widget_for_view (window, view);
++  if (tab_eb != NULL)
++    gtk_widget_destroy (tab_eb);
++}
++
++
++
++static void
++thunar_window_header_tabs_sync_state (ThunarWindow *window)
++{
++  gboolean   split_active;
++  GtkWidget *active_view;
++  GtkWidget *other_view;
++  GList     *children;
++  GList     *lp;
++
++  if (window->header_tabs_box == NULL || gtk_widget_in_destruction (GTK_WIDGET (window)))
++    return;
++
++  split_active = thunar_window_split_view_is_active (window);
++  if (split_active)
++    gtk_style_context_add_class (gtk_widget_get_style_context (GTK_WIDGET (window)), "split-view-active");
++  else
++    gtk_style_context_remove_class (gtk_widget_get_style_context (GTK_WIDGET (window)), "split-view-active");
++
++  active_view = (split_active && window->notebook_selected == window->notebook_right)
++                ? window->right_view
++                : window->left_view;
++  if (active_view == NULL)
++    active_view = window->view;
++
++  other_view = NULL;
++  if (split_active)
++    other_view = (active_view == window->left_view) ? window->right_view : window->left_view;
++
++  children = gtk_container_get_children (GTK_CONTAINER (window->header_tabs_box));
++  for (lp = children; lp != NULL; lp = lp->next)
++    {
++      GtkWidget       *tab_eb = GTK_WIDGET (lp->data);
++      GtkWidget       *tab_view = g_object_get_data (G_OBJECT (tab_eb), "thunar-view");
++      GtkWidget       *inner = g_object_get_data (G_OBJECT (tab_eb), "thunar-tab-inner");
++      GtkStyleContext *ctx;
++
++      if (inner == NULL)
++        continue;
++      ctx = gtk_widget_get_style_context (inner);
++
++      if (tab_view == active_view)
++        gtk_style_context_add_class (ctx, "active");
++      else
++        gtk_style_context_remove_class (ctx, "active");
++
++      if (split_active && tab_view == other_view)
++        gtk_style_context_add_class (ctx, "split-other");
++      else
++        gtk_style_context_remove_class (ctx, "split-other");
++
++      if (split_active && tab_view == window->left_view)
++        gtk_style_context_add_class (ctx, "split-left");
++      else
++        gtk_style_context_remove_class (ctx, "split-left");
++
++      if (split_active && tab_view == window->right_view)
++        gtk_style_context_add_class (ctx, "split-right");
++      else
++        gtk_style_context_remove_class (ctx, "split-right");
++    }
++  g_list_free (children);
++}
++
++
++
++static void
++thunar_window_header_bar_create (ThunarWindow *window)
++{
++  GtkWidget  *btn_guard;
++  GtkWidget  *btn_box;
++  GtkWidget  *min_icon;
++  GtkWidget  *close_icon;
++  GtkWidget  *new_tab_icon;
++  GtkGesture *reorder_gesture;
++  GdkScreen  *screen;
++  gint        header_h;
++  gint        top_inset;
++  gint        side_inset;
++  gint        btn_h;
++  gint        btn_w;
++  gint        corner_extra;
++  gint        close_w;
++  gint        left_pad;
++
++  header_h = window->chrome_title_height;
++  top_inset = MAX (0, (gint) (window->chrome_outline_width + window->chrome_top_bevel_width + 0.5));
++  side_inset = MAX (0, (gint) (window->chrome_outline_width + 0.5));
++  btn_h = MAX (24, header_h - top_inset);
++  btn_w = window->chrome_button_width;
++  corner_extra = (window->chrome_corner_radius > 0)
++                 ? CLAMP ((gint) ((gdouble) window->chrome_corner_radius * 0.30 + 0.5), 0, 12)
++                 : 0;
++  close_w = MAX (btn_w, btn_w + corner_extra - side_inset);
++  left_pad = CLAMP ((gint) ((gdouble) window->chrome_corner_radius * 0.70 + 0.5), 8, 18);
++
++  window->header_bar = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 0);
++  gtk_widget_set_size_request (window->header_bar, -1, header_h);
++  gtk_style_context_add_class (gtk_widget_get_style_context (window->header_bar), "kanso-thunar-titlebar");
++  g_signal_connect (G_OBJECT (window->header_bar), "draw", G_CALLBACK (thunar_window_header_bar_draw), window);
++  g_signal_connect (G_OBJECT (window), "notify::is-active", G_CALLBACK (thunar_window_header_is_active_notify), window);
++
++  /* Left corner clearance spacer (draggable) */
++  window->header_left_spacer = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 0);
++  gtk_widget_set_size_request (window->header_left_spacer, left_pad, -1);
++  gtk_widget_show (window->header_left_spacer);
++  gtk_box_pack_start (GTK_BOX (window->header_bar), window->header_left_spacer, FALSE, FALSE, 0);
++
++  /* Left-aligned tab strip + '+' button (inset from top edge below specular bevel) */
++  window->header_tabs_outer = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 4);
++  gtk_widget_set_valign (window->header_tabs_outer, GTK_ALIGN_FILL);
++  gtk_style_context_add_class (gtk_widget_get_style_context (window->header_tabs_outer), "kanso-tab-bar-outer");
++
++  window->header_tabs_scroll = gtk_scrolled_window_new (NULL, NULL);
++  gtk_scrolled_window_set_policy (GTK_SCROLLED_WINDOW (window->header_tabs_scroll),
++                                  GTK_POLICY_EXTERNAL, GTK_POLICY_NEVER);
++  gtk_scrolled_window_set_shadow_type (GTK_SCROLLED_WINDOW (window->header_tabs_scroll), GTK_SHADOW_NONE);
++  gtk_scrolled_window_set_propagate_natural_width (GTK_SCROLLED_WINDOW (window->header_tabs_scroll), TRUE);
++  gtk_scrolled_window_set_propagate_natural_height (GTK_SCROLLED_WINDOW (window->header_tabs_scroll), TRUE);
++  gtk_scrolled_window_set_min_content_width (GTK_SCROLLED_WINDOW (window->header_tabs_scroll), 60);
++  gtk_scrolled_window_set_overlay_scrolling (GTK_SCROLLED_WINDOW (window->header_tabs_scroll), TRUE);
++  gtk_style_context_add_class (gtk_widget_get_style_context (window->header_tabs_scroll), "kanso-tab-scroll");
++  gtk_widget_add_events (window->header_tabs_scroll, GDK_SCROLL_MASK | GDK_SMOOTH_SCROLL_MASK);
++  g_signal_connect (G_OBJECT (window->header_tabs_scroll), "scroll-event", G_CALLBACK (thunar_window_header_tabs_scroll_event), window);
++
++  window->header_tabs_event_box = gtk_event_box_new ();
++  gtk_event_box_set_visible_window (GTK_EVENT_BOX (window->header_tabs_event_box), FALSE);
++  gtk_event_box_set_above_child (GTK_EVENT_BOX (window->header_tabs_event_box), FALSE);
++  gtk_widget_set_valign (window->header_tabs_event_box, GTK_ALIGN_FILL);
++
++  window->header_tabs_box = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 2);
++  gtk_widget_set_valign (window->header_tabs_box, GTK_ALIGN_FILL);
++  gtk_style_context_add_class (gtk_widget_get_style_context (window->header_tabs_box), "kanso-tab-strip");
++  gtk_container_add (GTK_CONTAINER (window->header_tabs_event_box), window->header_tabs_box);
++  gtk_container_add (GTK_CONTAINER (window->header_tabs_scroll), window->header_tabs_event_box);
++
++  reorder_gesture = gtk_gesture_drag_new (window->header_tabs_event_box);
++  gtk_gesture_single_set_button (GTK_GESTURE_SINGLE (reorder_gesture), 1);
++  g_signal_connect (G_OBJECT (reorder_gesture), "drag-begin", G_CALLBACK (thunar_window_header_tabs_drag_begin), window);
++  g_signal_connect (G_OBJECT (reorder_gesture), "drag-update", G_CALLBACK (thunar_window_header_tabs_drag_update), window);
++  g_signal_connect (G_OBJECT (reorder_gesture), "drag-end", G_CALLBACK (thunar_window_header_tabs_drag_end), window);
++  g_object_set_data_full (G_OBJECT (window->header_tabs_event_box), "kanso-reorder-gesture", reorder_gesture, g_object_unref);
++
++  gtk_box_pack_start (GTK_BOX (window->header_tabs_outer), window->header_tabs_scroll, TRUE, TRUE, 0);
++
++  window->header_new_tab_btn = gtk_button_new ();
++  gtk_button_set_relief (GTK_BUTTON (window->header_new_tab_btn), GTK_RELIEF_NONE);
++  gtk_widget_set_can_focus (window->header_new_tab_btn, FALSE);
++  gtk_widget_set_focus_on_click (window->header_new_tab_btn, FALSE);
++  gtk_widget_set_valign (window->header_new_tab_btn, GTK_ALIGN_CENTER);
++  gtk_widget_set_tooltip_text (window->header_new_tab_btn, _("New Tab"));
++  gtk_style_context_add_class (gtk_widget_get_style_context (window->header_new_tab_btn), "kanso-new-tab-btn");
++  new_tab_icon = gtk_image_new_from_icon_name ("list-add-symbolic", GTK_ICON_SIZE_MENU);
++  gtk_image_set_pixel_size (GTK_IMAGE (new_tab_icon), 14);
++  gtk_container_add (GTK_CONTAINER (window->header_new_tab_btn), new_tab_icon);
++  g_signal_connect (G_OBJECT (window->header_new_tab_btn), "clicked", G_CALLBACK (thunar_window_header_new_tab_clicked), window);
++  thunar_window_attach_drag_guard (window->header_new_tab_btn);
++  gtk_box_pack_start (GTK_BOX (window->header_tabs_outer), window->header_new_tab_btn, FALSE, FALSE, 0);
++
++  gtk_widget_show_all (window->header_tabs_outer);
++  gtk_box_pack_start (GTK_BOX (window->header_bar), window->header_tabs_outer, FALSE, TRUE, 0);
++
++  /* Expanding draggable free space between tabs and window buttons */
++  window->header_drag_spacer = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 0);
++  gtk_widget_set_size_request (window->header_drag_spacer, 48, -1);
++  gtk_widget_set_hexpand (window->header_drag_spacer, TRUE);
++  gtk_widget_set_valign (window->header_drag_spacer, GTK_ALIGN_FILL);
++  gtk_style_context_add_class (gtk_widget_get_style_context (window->header_drag_spacer), "kanso-header-drag-spacer");
++  gtk_widget_show (window->header_drag_spacer);
++  gtk_box_pack_start (GTK_BOX (window->header_bar), window->header_drag_spacer, TRUE, TRUE, 0);
++
++  /* Flush right-side Minimize / Maximize / Close window controls matching pixdecor */
++  btn_box = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 0);
++  gtk_widget_set_valign (btn_box, GTK_ALIGN_FILL);
++  gtk_style_context_add_class (gtk_widget_get_style_context (btn_box), "kanso-win-btn-box");
++
++  window->header_min_btn = gtk_button_new ();
++  gtk_button_set_relief (GTK_BUTTON (window->header_min_btn), GTK_RELIEF_NONE);
++  gtk_widget_set_can_focus (window->header_min_btn, FALSE);
++  gtk_widget_set_focus_on_click (window->header_min_btn, FALSE);
++  gtk_widget_set_size_request (window->header_min_btn, btn_w, btn_h);
++  gtk_widget_set_margin_top (window->header_min_btn, top_inset);
++  gtk_widget_set_tooltip_text (window->header_min_btn, _("Minimize"));
++  gtk_style_context_add_class (gtk_widget_get_style_context (window->header_min_btn), "kanso-win-btn");
++  gtk_style_context_add_class (gtk_widget_get_style_context (window->header_min_btn), "kanso-win-min");
++  min_icon = gtk_image_new_from_icon_name ("window-minimize-symbolic", GTK_ICON_SIZE_MENU);
++  gtk_image_set_pixel_size (GTK_IMAGE (min_icon), 18);
++  gtk_container_add (GTK_CONTAINER (window->header_min_btn), min_icon);
++  g_signal_connect (G_OBJECT (window->header_min_btn), "clicked", G_CALLBACK (thunar_window_header_min_clicked), window);
++  thunar_window_attach_drag_guard (window->header_min_btn);
++
++  window->header_max_btn = gtk_button_new ();
++  gtk_button_set_relief (GTK_BUTTON (window->header_max_btn), GTK_RELIEF_NONE);
++  gtk_widget_set_can_focus (window->header_max_btn, FALSE);
++  gtk_widget_set_focus_on_click (window->header_max_btn, FALSE);
++  gtk_widget_set_size_request (window->header_max_btn, btn_w, btn_h);
++  gtk_widget_set_margin_top (window->header_max_btn, top_inset);
++  gtk_style_context_add_class (gtk_widget_get_style_context (window->header_max_btn), "kanso-win-btn");
++  gtk_style_context_add_class (gtk_widget_get_style_context (window->header_max_btn), "kanso-win-max");
++  window->header_max_icon = gtk_image_new ();
++  gtk_container_add (GTK_CONTAINER (window->header_max_btn), window->header_max_icon);
++  g_signal_connect (G_OBJECT (window->header_max_btn), "clicked", G_CALLBACK (thunar_window_header_max_clicked), window);
++  thunar_window_attach_drag_guard (window->header_max_btn);
++
++  window->header_close_btn = gtk_button_new ();
++  gtk_button_set_relief (GTK_BUTTON (window->header_close_btn), GTK_RELIEF_NONE);
++  gtk_widget_set_can_focus (window->header_close_btn, FALSE);
++  gtk_widget_set_focus_on_click (window->header_close_btn, FALSE);
++  gtk_widget_set_size_request (window->header_close_btn, close_w, btn_h);
++  gtk_widget_set_margin_top (window->header_close_btn, top_inset);
++  gtk_widget_set_margin_end (window->header_close_btn, side_inset);
++  gtk_widget_set_tooltip_text (window->header_close_btn, _("Close"));
++  gtk_style_context_add_class (gtk_widget_get_style_context (window->header_close_btn), "kanso-win-btn");
++  gtk_style_context_add_class (gtk_widget_get_style_context (window->header_close_btn), "kanso-win-close");
++  close_icon = gtk_image_new_from_icon_name ("window-close-symbolic", GTK_ICON_SIZE_MENU);
++  gtk_image_set_pixel_size (GTK_IMAGE (close_icon), 18);
++  gtk_container_add (GTK_CONTAINER (window->header_close_btn), close_icon);
++  g_signal_connect (G_OBJECT (window->header_close_btn), "clicked", G_CALLBACK (thunar_window_header_close_clicked), window);
++  thunar_window_attach_drag_guard (window->header_close_btn);
++
++  gtk_box_pack_start (GTK_BOX (btn_box), window->header_min_btn, FALSE, FALSE, 0);
++  gtk_box_pack_start (GTK_BOX (btn_box), window->header_max_btn, FALSE, FALSE, 0);
++  gtk_box_pack_start (GTK_BOX (btn_box), window->header_close_btn, FALSE, FALSE, 0);
++
++  btn_guard = gtk_event_box_new ();
++  gtk_event_box_set_visible_window (GTK_EVENT_BOX (btn_guard), FALSE);
++  gtk_event_box_set_above_child (GTK_EVENT_BOX (btn_guard), FALSE);
++  gtk_widget_set_valign (btn_guard, GTK_ALIGN_FILL);
++  gtk_container_add (GTK_CONTAINER (btn_guard), btn_box);
++  thunar_window_attach_drag_guard (btn_guard);
++
++  gtk_widget_show_all (btn_guard);
++  gtk_box_pack_end (GTK_BOX (window->header_bar), btn_guard, FALSE, FALSE, 0);
++  gtk_widget_show (window->header_bar);
++
++  thunar_window_header_update_window_state (window);
++  gtk_window_set_titlebar (GTK_WINDOW (window), window->header_bar);
++
++  screen = gtk_widget_get_screen (GTK_WIDGET (window));
++  if (screen != NULL)
++    {
++      GdkVisual *visual = gdk_screen_get_rgba_visual (screen);
++      if (visual != NULL)
++        gtk_widget_set_visual (GTK_WIDGET (window), visual);
++    }
++}
++
++
++
++static gint
++thunar_window_get_tab_index (ThunarWindow *window,
++                             GtkWidget    *view)
++{
++  if (window->tab_views == NULL || view == NULL)
++    return -1;
++
++  for (guint i = 0; i < window->tab_views->len; i++)
++    {
++      if (g_ptr_array_index (window->tab_views, i) == view)
++        return (gint) i;
++    }
++  return -1;
++}
++
++
++
++static void
++thunar_window_ensure_view_in_notebook (ThunarWindow *window,
++                                       GtkWidget    *view,
++                                       GtkWidget    *target_nb)
++{
++  GtkWidget *parent;
++
++  if (view == NULL || target_nb == NULL)
++    return;
++
++  parent = gtk_widget_get_parent (view);
++  if (parent == target_nb)
++    return;
++
++  window->reparenting_tab = TRUE;
++  g_object_ref (view);
++  if (parent != NULL)
++    gtk_container_remove (GTK_CONTAINER (parent), view);
++  gtk_notebook_append_page (GTK_NOTEBOOK (target_nb), view, NULL);
++  gtk_widget_show (view);
++  g_object_unref (view);
++  window->reparenting_tab = FALSE;
++}
++
++
++
++static void
++thunar_window_swap_split_views (ThunarWindow *window)
++{
++  GtkWidget *old_left;
++  GtkWidget *old_right;
++  GtkWidget *active_view;
++  gint       lp, rp;
++
++  if (!thunar_window_split_view_is_active (window))
++    return;
++  if (window->left_view == NULL || window->right_view == NULL || window->left_view == window->right_view)
++    return;
++
++  old_left = window->left_view;
++  old_right = window->right_view;
++
++  window->reparenting_tab = TRUE;
++  g_object_ref (old_left);
++  g_object_ref (old_right);
++
++  if (gtk_widget_get_parent (old_left) != NULL)
++    gtk_container_remove (GTK_CONTAINER (gtk_widget_get_parent (old_left)), old_left);
++  if (gtk_widget_get_parent (old_right) != NULL)
++    gtk_container_remove (GTK_CONTAINER (gtk_widget_get_parent (old_right)), old_right);
++
++  gtk_notebook_append_page (GTK_NOTEBOOK (window->notebook_left), old_right, NULL);
++  gtk_notebook_append_page (GTK_NOTEBOOK (window->notebook_right), old_left, NULL);
++  gtk_widget_show (old_right);
++  gtk_widget_show (old_left);
++
++  g_object_unref (old_left);
++  g_object_unref (old_right);
++
++  window->left_view = old_right;
++  window->right_view = old_left;
++
++  lp = gtk_notebook_page_num (GTK_NOTEBOOK (window->notebook_left), window->left_view);
++  rp = gtk_notebook_page_num (GTK_NOTEBOOK (window->notebook_right), window->right_view);
++  if (lp >= 0)
++    gtk_notebook_set_current_page (GTK_NOTEBOOK (window->notebook_left), lp);
++  if (rp >= 0)
++    gtk_notebook_set_current_page (GTK_NOTEBOOK (window->notebook_right), rp);
++
++  window->reparenting_tab = FALSE;
++
++  active_view = (window->notebook_selected == window->notebook_left) ? window->left_view : window->right_view;
++  if (active_view != NULL)
++    thunar_window_switch_current_view (window, active_view);
++  thunar_window_header_tabs_sync_state (window);
++}
++
++
++
++static void
++thunar_window_activate_tab_view (ThunarWindow *window,
++                                 GtkWidget    *target_view)
++{
++  gint nb_page;
++
++  if (target_view == NULL || !THUNAR_IS_VIEW (target_view) || thunar_window_get_tab_index (window, target_view) < 0)
++    return;
++
++  if (!thunar_window_split_view_is_active (window))
++    {
++      thunar_window_ensure_view_in_notebook (window, target_view, window->notebook_left);
++      window->left_view = target_view;
++      nb_page = gtk_notebook_page_num (GTK_NOTEBOOK (window->notebook_left), target_view);
++      if (nb_page >= 0)
++        gtk_notebook_set_current_page (GTK_NOTEBOOK (window->notebook_left), nb_page);
++      thunar_window_switch_current_view (window, target_view);
++      thunar_window_header_tabs_sync_state (window);
++      thunar_window_header_tabs_queue_scroll_to_active (window);
++      return;
++    }
++
++  {
++    gboolean   selected_is_left = (window->notebook_selected == window->notebook_left);
++    GtkWidget *current_in_selected = selected_is_left ? window->left_view : window->right_view;
++    GtkWidget *current_in_other = selected_is_left ? window->right_view : window->left_view;
++
++    if (target_view == current_in_selected)
++      {
++        if (window->view != target_view)
++          thunar_window_switch_current_view (window, target_view);
++        else
++          gtk_widget_grab_focus (target_view);
++        thunar_window_header_tabs_sync_state (window);
++        thunar_window_header_tabs_queue_scroll_to_active (window);
++        return;
++      }
++
++    if (target_view == current_in_other)
++      {
++        /* Clicked tab is opened in the other split column: swap the two columns */
++        thunar_window_swap_split_views (window);
++        thunar_window_header_tabs_queue_scroll_to_active (window);
++        return;
++      }
++
++    /* Background tab: show it in the currently selected column */
++    thunar_window_ensure_view_in_notebook (window, target_view, window->notebook_selected);
++    if (selected_is_left)
++      window->left_view = target_view;
++    else
++      window->right_view = target_view;
++
++    nb_page = gtk_notebook_page_num (GTK_NOTEBOOK (window->notebook_selected), target_view);
++    if (nb_page >= 0)
++      gtk_notebook_set_current_page (GTK_NOTEBOOK (window->notebook_selected), nb_page);
++    thunar_window_switch_current_view (window, target_view);
++    thunar_window_header_tabs_sync_state (window);
++    thunar_window_header_tabs_queue_scroll_to_active (window);
++  }
++}
++
++
++
++static void
++thunar_window_sync_split_toolbar_button (ThunarWindow *window)
++{
++  if (window->location_toolbar_item_split_view == NULL)
++    return;
++
++  if (thunar_window_split_view_is_active (window) != gtk_toggle_tool_button_get_active (GTK_TOGGLE_TOOL_BUTTON (window->location_toolbar_item_split_view)))
++    {
++      g_signal_handlers_block_by_func (window->location_toolbar_item_split_view, get_action_entry (THUNAR_WINDOW_ACTION_VIEW_SPLIT)->callback, window);
++      gtk_toggle_tool_button_set_active (GTK_TOGGLE_TOOL_BUTTON (window->location_toolbar_item_split_view), thunar_window_split_view_is_active (window));
++      g_signal_handlers_unblock_by_func (window->location_toolbar_item_split_view, get_action_entry (THUNAR_WINDOW_ACTION_VIEW_SPLIT)->callback, window);
++    }
++}
++
++
++
++static void
++thunar_window_disable_split_view_keep_tabs (ThunarWindow *window,
++                                            GtkWidget    *keep_active_view)
++{
++  gint nb_page;
++
++  if (!thunar_window_split_view_is_active (window))
++    return;
++
++  /* Consolidate all remaining views into notebook_left before destroying notebook_right */
++  if (window->tab_views != NULL)
++    {
++      for (guint i = 0; i < window->tab_views->len; i++)
++        {
++          GtkWidget *v = g_ptr_array_index (window->tab_views, i);
++          if (v != NULL && gtk_widget_get_parent (v) == window->notebook_right)
++            thunar_window_ensure_view_in_notebook (window, v, window->notebook_left);
++        }
++    }
++
++  g_signal_handlers_disconnect_by_func (window->paned_notebooks, thunar_window_save_paned_notebooks, window);
++  g_signal_handlers_disconnect_by_func (window->paned_notebooks, thunar_window_paned_notebooks_button_press_event, NULL);
++
++  window->reparenting_tab = TRUE;
++  gtk_widget_destroy (window->notebook_right);
++  window->notebook_right = NULL;
++  window->reparenting_tab = FALSE;
++
++  window->notebook_selected = window->notebook_left;
++  window->right_view = NULL;
++
++  if (keep_active_view == NULL && window->tab_views != NULL && window->tab_views->len > 0)
++    keep_active_view = g_ptr_array_index (window->tab_views, 0);
++  window->left_view = keep_active_view;
++
++  if (window->notebook_left != NULL)
++    {
++      gtk_style_context_remove_class (gtk_widget_get_style_context (window->notebook_left), "split-view-inactive-pane");
++      gtk_notebook_set_show_border (GTK_NOTEBOOK (window->notebook_left), FALSE);
++      if (keep_active_view != NULL)
++        {
++          nb_page = gtk_notebook_page_num (GTK_NOTEBOOK (window->notebook_left), keep_active_view);
++          if (nb_page >= 0)
++            gtk_notebook_set_current_page (GTK_NOTEBOOK (window->notebook_left), nb_page);
++        }
++    }
++
++  thunar_window_sync_split_toolbar_button (window);
++
++  if (keep_active_view != NULL)
++    thunar_window_switch_current_view (window, keep_active_view);
++
++  thunar_window_header_tabs_sync_state (window);
++  thunar_window_header_tabs_queue_scroll_to_active (window);
++}
++
++
++
++static GtkWidget *
++thunar_window_pick_next_split_replacement (ThunarWindow *window,
++                                           gint          closed_idx,
++                                           GtkWidget    *other_view)
++{
++  guint rem_len;
++
++  if (window->tab_views == NULL || window->tab_views->len == 0)
++    return NULL;
++
++  rem_len = window->tab_views->len;
++
++  /* Prefer the next tab at or to the right of the closed position, skipping other_view */
++  for (guint j = (guint) MAX (0, closed_idx); j < rem_len; j++)
++    {
++      GtkWidget *cand = g_ptr_array_index (window->tab_views, j);
++      if (cand != other_view)
++        return cand;
++    }
++
++  /* Otherwise step left from the closed position, skipping other_view */
++  for (gint j = MIN (closed_idx, (gint) rem_len) - 1; j >= 0; j--)
++    {
++      GtkWidget *cand = g_ptr_array_index (window->tab_views, j);
++      if (cand != other_view)
++        return cand;
++    }
++
++  return NULL;
++}
++
++
++
++static void
++thunar_window_handle_tab_removed (ThunarWindow *window,
++                                  GtkWidget    *page)
++{
++  gint idx;
++
++  idx = thunar_window_get_tab_index (window, page);
++  if (idx < 0)
++    return;
++
++  if (window->drag_tab_view == page)
++    {
++      window->drag_tab_view = NULL;
++      window->drag_tab_moved = FALSE;
++    }
++  if (window->context_menu_tab_view == page)
++    window->context_menu_tab_view = NULL;
++
++  g_ptr_array_remove_index (window->tab_views, (guint) idx);
++  thunar_window_header_tabs_remove_widget_for_view (window, page);
++
++  if (window->tab_views->len == 0)
++    {
++      window->left_view = NULL;
++      window->right_view = NULL;
++      gtk_widget_destroy (GTK_WIDGET (window));
++      return;
++    }
++
++  if (thunar_window_split_view_is_active (window))
++    {
++      if (window->tab_views->len < 2)
++        {
++          GtkWidget *remaining = g_ptr_array_index (window->tab_views, 0);
++          thunar_window_disable_split_view_keep_tabs (window, remaining);
++          return;
++        }
++
++      if (page == window->left_view || page == window->right_view)
++        {
++          gboolean   closed_left = (page == window->left_view);
++          GtkWidget *other_view = closed_left ? window->right_view : window->left_view;
++          GtkWidget *target_nb = closed_left ? window->notebook_left : window->notebook_right;
++          GtkWidget *replacement = thunar_window_pick_next_split_replacement (window, idx, other_view);
++          gint       nb_page;
++
++          if (replacement != NULL)
++            {
++              thunar_window_ensure_view_in_notebook (window, replacement, target_nb);
++              if (closed_left)
++                window->left_view = replacement;
++              else
++                window->right_view = replacement;
++
++              nb_page = gtk_notebook_page_num (GTK_NOTEBOOK (target_nb), replacement);
++              if (nb_page >= 0)
++                gtk_notebook_set_current_page (GTK_NOTEBOOK (target_nb), nb_page);
++
++              if (window->view == page || window->notebook_selected == target_nb)
++                thunar_window_switch_current_view (window, replacement);
++            }
++        }
++    }
++  else
++    {
++      if (page == window->left_view)
++        {
++          guint      next_idx = MIN ((guint) idx, window->tab_views->len - 1);
++          GtkWidget *replacement = g_ptr_array_index (window->tab_views, next_idx);
++          gint       nb_page;
++
++          window->left_view = replacement;
++          nb_page = gtk_notebook_page_num (GTK_NOTEBOOK (window->notebook_left), replacement);
++          if (nb_page >= 0)
++            gtk_notebook_set_current_page (GTK_NOTEBOOK (window->notebook_left), nb_page);
++          thunar_window_switch_current_view (window, replacement);
++        }
++    }
++
++  thunar_window_header_tabs_sync_state (window);
++  thunar_window_header_tabs_queue_scroll_to_active (window);
++}
++
++
++
++static void
++thunar_window_close_tab_view (ThunarWindow *window,
++                              GtkWidget    *view)
++{
++  gint idx;
++
++  if (window->tab_views == NULL || view == NULL)
++    return;
++
++  idx = thunar_window_get_tab_index (window, view);
++  if (idx < 0)
++    return;
++
++  if (window->tab_views->len <= 1)
++    {
++      if (!thunar_window_delete (GTK_WIDGET (window), NULL, NULL))
++        gtk_widget_destroy (GTK_WIDGET (window));
++      return;
++    }
++
++  if (window->drag_tab_view == view)
++    {
++      window->drag_tab_view = NULL;
++      window->drag_tab_moved = FALSE;
++    }
++  if (window->context_menu_tab_view == view)
++    window->context_menu_tab_view = NULL;
++
++  g_ptr_array_remove_index (window->tab_views, (guint) idx);
++  thunar_window_header_tabs_remove_widget_for_view (window, view);
++
++  if (thunar_window_split_view_is_active (window))
++    {
++      if (window->tab_views->len < 2)
++        {
++          GtkWidget *remaining = g_ptr_array_index (window->tab_views, 0);
++
++          /* Switch window->view off the doomed view before destroying it */
++          thunar_window_ensure_view_in_notebook (window, remaining, window->notebook_left);
++          window->notebook_selected = window->notebook_left;
++          window->left_view = remaining;
++          thunar_window_switch_current_view (window, remaining);
++
++          window->reparenting_tab = TRUE;
++          g_signal_handlers_disconnect_by_data (view, window);
++          gtk_widget_destroy (view);
++          window->reparenting_tab = FALSE;
++
++          thunar_window_disable_split_view_keep_tabs (window, remaining);
++          return;
++        }
++
++      if (view == window->left_view || view == window->right_view)
++        {
++          gboolean   closed_left = (view == window->left_view);
++          GtkWidget *other_view = closed_left ? window->right_view : window->left_view;
++          GtkWidget *target_nb = closed_left ? window->notebook_left : window->notebook_right;
++          GtkWidget *replacement = thunar_window_pick_next_split_replacement (window, idx, other_view);
++          gint       nb_page;
++
++          if (replacement != NULL)
++            {
++              thunar_window_ensure_view_in_notebook (window, replacement, target_nb);
++              if (closed_left)
++                window->left_view = replacement;
++              else
++                window->right_view = replacement;
++
++              nb_page = gtk_notebook_page_num (GTK_NOTEBOOK (target_nb), replacement);
++              if (nb_page >= 0)
++                gtk_notebook_set_current_page (GTK_NOTEBOOK (target_nb), nb_page);
++
++              if (window->view == view)
++                thunar_window_switch_current_view (window, replacement);
++            }
++        }
++    }
++  else if (view == window->left_view)
++    {
++      guint      next_idx = MIN ((guint) idx, window->tab_views->len - 1);
++      GtkWidget *replacement = g_ptr_array_index (window->tab_views, next_idx);
++      gint       nb_page;
++
++      window->left_view = replacement;
++      nb_page = gtk_notebook_page_num (GTK_NOTEBOOK (window->notebook_left), replacement);
++      if (nb_page >= 0)
++        gtk_notebook_set_current_page (GTK_NOTEBOOK (window->notebook_left), nb_page);
++      thunar_window_switch_current_view (window, replacement);
++    }
++
++  window->reparenting_tab = TRUE;
++  g_signal_handlers_disconnect_by_data (view, window);
++  gtk_widget_destroy (view);
++  window->reparenting_tab = FALSE;
++
++  thunar_window_header_tabs_sync_state (window);
++  thunar_window_header_tabs_queue_scroll_to_active (window);
++}
++
++
++
++static void
++thunar_window_detach_tab_view (ThunarWindow *window,
++                               GtkWidget    *view)
++{
++  GtkWidget    *new_notebook;
++  ThunarWindow *new_window;
++  GtkWidget    *parent;
++  gint          idx;
++
++  if (window->tab_views == NULL || window->tab_views->len < 2 || view == NULL)
++    return;
++
++  idx = thunar_window_get_tab_index (window, view);
++  if (idx < 0)
++    return;
++
++  new_notebook = thunar_window_notebook_create_window (window->notebook_selected, view, -1, -1, window);
++  if (new_notebook == NULL)
++    return;
++
++  new_window = THUNAR_WINDOW (gtk_widget_get_toplevel (new_notebook));
++  g_object_ref (view);
++
++  /* Remove view from this window's unified tab list and transition active/split state */
++  if (window->drag_tab_view == view)
++    {
++      window->drag_tab_view = NULL;
++      window->drag_tab_moved = FALSE;
++    }
++  if (window->context_menu_tab_view == view)
++    window->context_menu_tab_view = NULL;
++
++  g_ptr_array_remove_index (window->tab_views, (guint) idx);
++  thunar_window_header_tabs_remove_widget_for_view (window, view);
++
++  if (thunar_window_split_view_is_active (window))
++    {
++      if (window->tab_views->len < 2)
++        {
++          GtkWidget *remaining = g_ptr_array_index (window->tab_views, 0);
++          thunar_window_ensure_view_in_notebook (window, remaining, window->notebook_left);
++          window->notebook_selected = window->notebook_left;
++          window->left_view = remaining;
++          thunar_window_switch_current_view (window, remaining);
++
++          window->reparenting_tab = TRUE;
++          g_signal_handlers_disconnect_by_data (view, window);
++          parent = gtk_widget_get_parent (view);
++          if (parent != NULL)
++            gtk_container_remove (GTK_CONTAINER (parent), view);
++          window->reparenting_tab = FALSE;
++
++          thunar_window_disable_split_view_keep_tabs (window, remaining);
++        }
++      else
++        {
++          if (view == window->left_view || view == window->right_view)
++            {
++              gboolean   closed_left = (view == window->left_view);
++              GtkWidget *other_view = closed_left ? window->right_view : window->left_view;
++              GtkWidget *target_nb = closed_left ? window->notebook_left : window->notebook_right;
++              GtkWidget *replacement = thunar_window_pick_next_split_replacement (window, idx, other_view);
++              gint       nb_page;
++
++              if (replacement != NULL)
++                {
++                  thunar_window_ensure_view_in_notebook (window, replacement, target_nb);
++                  if (closed_left)
++                    window->left_view = replacement;
++                  else
++                    window->right_view = replacement;
++                  nb_page = gtk_notebook_page_num (GTK_NOTEBOOK (target_nb), replacement);
++                  if (nb_page >= 0)
++                    gtk_notebook_set_current_page (GTK_NOTEBOOK (target_nb), nb_page);
++                  if (window->view == view)
++                    thunar_window_switch_current_view (window, replacement);
++                }
++            }
++
++          window->reparenting_tab = TRUE;
++          g_signal_handlers_disconnect_by_data (view, window);
++          parent = gtk_widget_get_parent (view);
++          if (parent != NULL)
++            gtk_container_remove (GTK_CONTAINER (parent), view);
++          window->reparenting_tab = FALSE;
++
++          thunar_window_header_tabs_sync_state (window);
++        }
++    }
++  else
++    {
++      if (view == window->left_view)
++        {
++          guint      next_idx = MIN ((guint) idx, window->tab_views->len - 1);
++          GtkWidget *replacement = g_ptr_array_index (window->tab_views, next_idx);
++          gint       nb_page;
++
++          window->left_view = replacement;
++          nb_page = gtk_notebook_page_num (GTK_NOTEBOOK (window->notebook_left), replacement);
++          if (nb_page >= 0)
++            gtk_notebook_set_current_page (GTK_NOTEBOOK (window->notebook_left), nb_page);
++          thunar_window_switch_current_view (window, replacement);
++        }
++
++      window->reparenting_tab = TRUE;
++      g_signal_handlers_disconnect_by_data (view, window);
++      parent = gtk_widget_get_parent (view);
++      if (parent != NULL)
++        gtk_container_remove (GTK_CONTAINER (parent), view);
++      window->reparenting_tab = FALSE;
++
++      thunar_window_header_tabs_sync_state (window);
++    }
++
++  /* Insert the detached view into the new window */
++  thunar_window_notebook_insert_page (new_window, 0, view);
++  thunar_window_activate_tab_view (new_window, view);
++  g_object_unref (view);
++}
++
++
++
++static void
++thunar_window_notebook_insert_page (ThunarWindow *window,
++                                    gint          position,
++                                    GtkWidget    *view)
++{
++  gint insert_pos;
++
++  _thunar_return_if_fail (THUNAR_IS_WINDOW (window));
++  _thunar_return_if_fail (window->notebook_selected != NULL);
++
++  if (position < 0 || position > (gint) window->tab_views->len)
++    insert_pos = (gint) window->tab_views->len;
++  else
++    insert_pos = position;
++
++  g_ptr_array_insert (window->tab_views, insert_pos, view);
++  thunar_window_header_tabs_insert_widget (window, view, insert_pos);
++
++  if (window->left_view == NULL && window->notebook_selected == window->notebook_left)
++    window->left_view = view;
++  else if (window->right_view == NULL && window->notebook_selected == window->notebook_right)
++    window->right_view = view;
++
++  /* Append to the hidden pane notebook (visual order is managed by tab_views/header_tabs_box) */
++  gtk_notebook_append_page (GTK_NOTEBOOK (window->notebook_selected), view, NULL);
++  gtk_notebook_set_show_tabs (GTK_NOTEBOOK (window->notebook_selected), FALSE);
+   gtk_widget_show (view);
++
++  thunar_window_header_tabs_sync_state (window);
+ }
+ 
+ 
+@@ -3038,14 +4711,31 @@
+ static void
+ thunar_window_notebook_select_current_page (ThunarWindow *window)
+ {
+-  gint       current_page_n;
+-  GtkWidget *current_page;
++  GtkWidget *target_view;
++  gint       nb_page;
+ 
+   _thunar_return_if_fail (window->notebook_selected != NULL);
+ 
+-  current_page_n = gtk_notebook_get_current_page (GTK_NOTEBOOK (window->notebook_selected));
+-  current_page = gtk_notebook_get_nth_page (GTK_NOTEBOOK (window->notebook_selected), current_page_n);
+-  thunar_window_notebook_switch_page (window->notebook_selected, current_page, current_page_n, window);
++  target_view = (window->notebook_selected == window->notebook_right)
++                ? window->right_view
++                : window->left_view;
++
++  if (target_view == NULL)
++    {
++      gint current_page_n = gtk_notebook_get_current_page (GTK_NOTEBOOK (window->notebook_selected));
++      target_view = gtk_notebook_get_nth_page (GTK_NOTEBOOK (window->notebook_selected), current_page_n);
++    }
++
++  if (target_view == NULL)
++    return;
++
++  nb_page = gtk_notebook_page_num (GTK_NOTEBOOK (window->notebook_selected), target_view);
++  if (nb_page >= 0)
++    gtk_notebook_set_current_page (GTK_NOTEBOOK (window->notebook_selected), nb_page);
++
++  thunar_window_switch_current_view (window, target_view);
++  thunar_window_header_tabs_sync_state (window);
++  thunar_window_header_tabs_queue_scroll_to_active (window);
+ }
+ 
+ 
+@@ -3067,10 +4757,10 @@
+   g_signal_connect (G_OBJECT (notebook), "popup-menu", G_CALLBACK (thunar_window_notebook_popup_menu), window);
+   g_signal_connect (G_OBJECT (notebook), "create-window", G_CALLBACK (thunar_window_notebook_create_window), window);
+ 
++  gtk_notebook_set_show_tabs (GTK_NOTEBOOK (notebook), FALSE);
+   gtk_notebook_set_show_border (GTK_NOTEBOOK (notebook), FALSE);
+   gtk_notebook_set_scrollable (GTK_NOTEBOOK (notebook), TRUE);
+   gtk_container_set_border_width (GTK_CONTAINER (notebook), 0);
+-  gtk_notebook_set_group_name (GTK_NOTEBOOK (notebook), "thunar-tabs");
+   gtk_widget_show (notebook);
+   if (window->notebook_left == NULL)
+     {
+@@ -3182,14 +4872,15 @@
+ 
+ 
+ 
+-void
+-thunar_window_notebook_add_new_tab (ThunarWindow        *window,
+-                                    ThunarFile          *directory,
+-                                    ThunarNewTabBehavior behavior)
++static void
++thunar_window_notebook_add_new_tab_at (ThunarWindow        *window,
++                                       ThunarFile          *directory,
++                                       ThunarNewTabBehavior behavior,
++                                       gboolean             append_end)
+ {
+   ThunarHistory *history = NULL;
+   GtkWidget     *view;
+-  gint           page_num;
++  gint           insert_pos;
+   GType          view_type;
+   gboolean       switch_to_new_tab;
+ 
+@@ -3204,29 +4895,56 @@
+   /* find the correct view type */
+   view_type = thunar_window_view_type_for_directory (window, directory);
+ 
+-  /* insert the new view */
+-  page_num = gtk_notebook_get_current_page (GTK_NOTEBOOK (window->notebook_selected));
++  if (append_end)
++    insert_pos = (gint) window->tab_views->len;
++  else
++    {
++      gint active_idx = thunar_window_get_tab_index (window, window->view);
++      insert_pos = (active_idx >= 0) ? (active_idx + 1) : (gint) window->tab_views->len;
++    }
++
+   view = thunar_window_create_view (window, directory, view_type);
+ 
+-  /* history is updated only on 'change-directory' signal. */
+-  /* For inserting a new tab, we need to update it manually */
++  /* history is updated only on 'change-directory' signal.
++   * For inserting a new tab, we need to update it manually */
+   history = thunar_standard_view_get_history (THUNAR_STANDARD_VIEW (view));
+   if (G_LIKELY (history))
+     thunar_history_add (history, directory);
+ 
+-  thunar_window_notebook_insert_page (window, page_num + 1, view);
++  thunar_window_notebook_insert_page (window, insert_pos, view);
+ 
+   /* switch to the new view */
+   g_object_get (G_OBJECT (window->preferences), "misc-switch-to-new-tab", &switch_to_new_tab, NULL);
+   if ((behavior == THUNAR_NEW_TAB_BEHAVIOR_FOLLOW_PREFERENCE && switch_to_new_tab == TRUE)
+       || behavior == THUNAR_NEW_TAB_BEHAVIOR_SWITCH)
+     {
+-      page_num = gtk_notebook_page_num (GTK_NOTEBOOK (window->notebook_selected), view);
+-      thunar_window_notebook_set_current_tab (window, page_num);
++      thunar_window_activate_tab_view (window, view);
++      gtk_widget_grab_focus (view);
+     }
++  else
++    {
++      /* keep the active view displayed in the selected notebook */
++      GtkWidget *keep = (window->notebook_selected == window->notebook_right)
++                        ? window->right_view
++                        : window->left_view;
++      if (keep != NULL)
++        {
++          gint nb_page = gtk_notebook_page_num (GTK_NOTEBOOK (window->notebook_selected), keep);
++          if (nb_page >= 0)
++            gtk_notebook_set_current_page (GTK_NOTEBOOK (window->notebook_selected), nb_page);
++        }
++      thunar_window_header_tabs_sync_state (window);
++    }
++}
+ 
+-  /* take focus on the new view */
+-  gtk_widget_grab_focus (view);
++
++
++void
++thunar_window_notebook_add_new_tab (ThunarWindow        *window,
++                                    ThunarFile          *directory,
++                                    ThunarNewTabBehavior behavior)
++{
++  thunar_window_notebook_add_new_tab_at (window, directory, behavior, FALSE);
+ }
+ 
+ 
+@@ -3257,15 +4975,18 @@
+ /**
+  * thunar_window_notebook_remove_tab:
+  * @window      : a #ThunarWindow instance.
+- * @tab         : the page index as a #gint.
++ * @tab         : the unified tab index as a #gint.
+  *
+- * Removes @tab page from the currently selected notebook.
++ * Removes @tab from @window.
+  **/
+ void
+ thunar_window_notebook_remove_tab (ThunarWindow *window,
+                                    gint          tab)
+ {
+-  gtk_notebook_remove_page (GTK_NOTEBOOK (window->notebook_selected), tab);
++  if (window->tab_views == NULL || tab < 0 || (guint) tab >= window->tab_views->len)
++    return;
++
++  thunar_window_close_tab_view (window, g_ptr_array_index (window->tab_views, (guint) tab));
+ }
+ 
+ 
+@@ -3273,15 +4994,18 @@
+ /**
+  * thunar_window_notebook_set_current_tab:
+  * @window      : a #ThunarWindow instance.
+- * @tab         : the page index as a #gint.
++ * @tab         : the unified tab index as a #gint.
+  *
+- * Switches to the @tab page in the currently selected notebook.
++ * Activates @tab in the currently selected column (swapping columns if open in the other column).
+  **/
+ void
+ thunar_window_notebook_set_current_tab (ThunarWindow *window,
+                                         gint          tab)
+ {
+-  gtk_notebook_set_current_page (GTK_NOTEBOOK (window->notebook_selected), tab);
++  if (window->tab_views == NULL || tab < 0 || (guint) tab >= window->tab_views->len)
++    return;
++
++  thunar_window_activate_tab_view (window, g_ptr_array_index (window->tab_views, (guint) tab));
+ }
+ 
+ 
+@@ -3293,36 +5017,27 @@
+ {
+   GtkWidget  *view;
+   ThunarFile *directory;
+-  gint        n;
+-  gint        n_pages;
+-  gint        active_page;
+ 
+   _thunar_return_if_fail (THUNAR_IS_WINDOW (window));
+   _thunar_return_if_fail (THUNAR_IS_FILE (old_directory));
+   _thunar_return_if_fail (THUNAR_IS_FILE (new_directory));
+ 
+-  n_pages = gtk_notebook_get_n_pages (GTK_NOTEBOOK (window->notebook_selected));
+-  if (G_UNLIKELY (n_pages == 0))
++  if (G_UNLIKELY (window->tab_views == NULL || window->tab_views->len == 0))
+     return;
+ 
+-  active_page = gtk_notebook_get_current_page (GTK_NOTEBOOK (window->notebook_selected));
+-
+-  for (n = 0; n < n_pages; n++)
++  for (guint n = 0; n < window->tab_views->len; n++)
+     {
+-      /* get the view */
+-      view = gtk_notebook_get_nth_page (GTK_NOTEBOOK (window->notebook_selected), n);
++      view = g_ptr_array_index (window->tab_views, n);
+       if (!THUNAR_IS_NAVIGATOR (view))
+         continue;
+ 
+-      /* get the directory of the view */
+       directory = thunar_navigator_get_current_directory (THUNAR_NAVIGATOR (view));
+       if (!THUNAR_IS_FILE (directory))
+         continue;
+ 
+-      /* if it matches the old directory, change to the new one */
+       if (directory == old_directory)
+         {
+-          if (n == active_page)
++          if (view == window->view)
+             thunar_navigator_change_directory (THUNAR_NAVIGATOR (view), new_directory);
+           else
+             thunar_navigator_set_current_directory (THUNAR_NAVIGATOR (view), new_directory);
+@@ -3791,8 +5506,8 @@
+ thunar_window_action_open_new_tab (ThunarWindow *window,
+                                    GtkWidget    *menu_item)
+ {
+-  /* open new tab with current directory as default */
+-  thunar_window_notebook_add_new_tab (window, thunar_window_get_current_directory (window), THUNAR_NEW_TAB_BEHAVIOR_SWITCH);
++  /* open new tab with current directory at the end of the header tab strip */
++  thunar_window_notebook_add_new_tab_at (window, thunar_window_get_current_directory (window), THUNAR_NEW_TAB_BEHAVIOR_SWITCH, TRUE);
+ 
+   /* required in case of shortcut activation, in order to signal that the accel key got handled */
+   return TRUE;
+@@ -3850,40 +5565,10 @@
+ thunar_window_action_detach_tab (ThunarWindow *window,
+                                  GtkWidget    *menu_item)
+ {
+-  GtkWidget *notebook;
+-  GtkWidget *label;
+-  GtkWidget *view = window->view;
+-
+-  _thunar_return_val_if_fail (THUNAR_IS_VIEW (view), FALSE);
+   _thunar_return_val_if_fail (THUNAR_IS_WINDOW (window), FALSE);
+ 
+-  /* create a new window */
+-  notebook = thunar_window_notebook_create_window (window->notebook_selected, view, -1, -1, window);
+-  if (notebook == NULL)
+-    return TRUE;
+-
+-  /* get the current label */
+-  label = gtk_notebook_get_tab_label (GTK_NOTEBOOK (window->notebook_selected), view);
+-  _thunar_return_val_if_fail (GTK_IS_WIDGET (label), FALSE);
+-
+-  /* ref object so they don't destroy when removed from the container */
+-  g_object_ref (label);
+-  g_object_ref (view);
+-
+-  /* remove view from the current notebook */
+-  gtk_container_remove (GTK_CONTAINER (window->notebook_selected), view);
+-
+-  /* insert in the new notebook */
+-  gtk_notebook_insert_page (GTK_NOTEBOOK (notebook), view, label, 0);
+-
+-  /* set tab child properties */
+-  gtk_container_child_set (GTK_CONTAINER (notebook), view, "tab-expand", TRUE, NULL);
+-  gtk_notebook_set_tab_reorderable (GTK_NOTEBOOK (notebook), view, TRUE);
+-  gtk_notebook_set_tab_detachable (GTK_NOTEBOOK (notebook), view, TRUE);
+-
+-  /* release */
+-  g_object_unref (label);
+-  g_object_unref (view);
++  if (window->view != NULL)
++    thunar_window_detach_tab_view (window, window->view);
+ 
+   /* required in case of shortcut activation, in order to signal that the accel key got handled */
+   return TRUE;
+@@ -3916,24 +5601,8 @@
+ thunar_window_action_close_tab (ThunarWindow *window,
+                                 GtkWidget    *menu_item)
+ {
+-  gboolean response;
+-
+-  if (thunar_window_split_view_is_active (window))
+-    {
+-      if (window->view != NULL)
+-        gtk_widget_destroy (window->view);
+-    }
+-  else
+-    {
+-      if (gtk_notebook_get_n_pages (GTK_NOTEBOOK (window->notebook_selected)) == 1)
+-        {
+-          response = thunar_window_delete (GTK_WIDGET (window), NULL, NULL);
+-          if (response == FALSE)
+-            gtk_widget_destroy (GTK_WIDGET (window));
+-        }
+-      else if (window->view != NULL)
+-        gtk_widget_destroy (window->view);
+-    }
++  if (window->view != NULL)
++    thunar_window_close_tab_view (window, window->view);
+ 
+   /* required in case of shortcut activation, in order to signal that the accel key got handled */
+   return TRUE;
+@@ -4033,51 +5702,47 @@
+ static gboolean
+ thunar_window_action_toggle_split_view (ThunarWindow *window)
+ {
+-  ThunarFile *directory;
+-  gint        page_num, last_splitview_separator_position;
+-  GType       view_type;
+-  GtkWidget  *view;
++  ThunarFile    *directory;
++  ThunarHistory *history;
++  gint           last_splitview_separator_position;
++  gint           prev_idx;
++  GType          view_type;
++  GtkWidget     *view;
++  GtkWidget     *prev_left;
+ 
+   _thunar_return_val_if_fail (THUNAR_IS_WINDOW (window), FALSE);
+   _thunar_return_val_if_fail (window->view_type != G_TYPE_NONE, FALSE);
+ 
+   if (thunar_window_split_view_is_active (window))
+     {
+-      GtkWidget *notebook_to_close = window->notebook_selected == window->notebook_left ? window->notebook_right : window->notebook_left;
+-      gint       tabs_to_close = gtk_notebook_get_n_pages (GTK_NOTEBOOK (notebook_to_close));
+-
+-      if (tabs_to_close > 1)
+-        {
+-          gboolean confirm_close_multiple_tabs;
+-          g_object_get (G_OBJECT (window->preferences),
+-                        "misc-confirm-close-multiple-tabs", &confirm_close_multiple_tabs,
+-                        NULL);
+-          if (confirm_close_multiple_tabs && thunar_dialog_confirm_close_split_pane_tabs (GTK_WINDOW (window)) == GTK_RESPONSE_CANCEL)
+-            return TRUE;
+-        }
+-
+-      gtk_widget_destroy (notebook_to_close);
+-      if (window->notebook_selected == window->notebook_left)
+-        window->notebook_right = NULL;
+-      else if (window->notebook_selected == window->notebook_right)
+-        window->notebook_left = NULL;
+-      gtk_notebook_set_show_border (GTK_NOTEBOOK (window->notebook_selected), FALSE);
+-
+-      g_signal_handlers_disconnect_by_func (window->paned_notebooks, thunar_window_save_paned_notebooks, window);
+-      g_signal_handlers_disconnect_by_func (window->paned_notebooks, thunar_window_paned_notebooks_button_press_event, NULL);
++      GtkWidget *active = (window->notebook_selected == window->notebook_right)
++                          ? window->right_view
++                          : window->left_view;
++      thunar_window_disable_split_view_keep_tabs (window, active);
+     }
+   else
+     {
++      prev_left = window->left_view ? window->left_view : window->view;
++      prev_idx = thunar_window_get_tab_index (window, prev_left);
++      if (prev_idx < 0)
++        prev_idx = (gint) window->tab_views->len - 1;
++
+       window->notebook_selected = thunar_window_paned_notebooks_add (window);
+       directory = thunar_window_get_current_directory (window);
+ 
+       /* find the correct view type */
+       view_type = thunar_window_view_type_for_directory (window, directory);
+ 
+-      /* insert the new view */
+-      page_num = gtk_notebook_get_current_page (GTK_NOTEBOOK (window->notebook_selected));
++      /* create and open a new tab representing the second split-view column */
+       view = thunar_window_create_view (window, directory, view_type);
+-      thunar_window_notebook_insert_page (window, page_num + 1, view);
++      history = thunar_standard_view_get_history (THUNAR_STANDARD_VIEW (view));
++      if (G_LIKELY (history))
++        thunar_history_add (history, directory);
++
++      window->right_view = view;
++      thunar_window_notebook_insert_page (window, prev_idx + 1, view);
++      gtk_notebook_set_current_page (GTK_NOTEBOOK (window->notebook_right),
++                                     gtk_notebook_page_num (GTK_NOTEBOOK (window->notebook_right), view));
+ 
+       /* restore the last separator position */
+       g_object_get (G_OBJECT (window->preferences), "last-splitview-separator-position", &last_splitview_separator_position, NULL);
+@@ -4088,7 +5753,7 @@
+         }
+       gtk_paned_set_position (GTK_PANED (window->paned_notebooks), last_splitview_separator_position);
+ 
+-      /* keep focus on the first notebook */
++      /* keep focus on the first (left) column */
+       thunar_window_paned_notebooks_switch (window);
+ 
+       g_signal_connect_swapped (window->paned_notebooks, "accept-position", G_CALLBACK (thunar_window_save_paned_notebooks), window);
+@@ -4096,12 +5761,8 @@
+       g_signal_connect (window->paned_notebooks, "button-press-event", G_CALLBACK (thunar_window_paned_notebooks_button_press_event), NULL);
+     }
+ 
+-  if (thunar_window_split_view_is_active (window) != gtk_toggle_tool_button_get_active (GTK_TOGGLE_TOOL_BUTTON (window->location_toolbar_item_split_view)))
+-    {
+-      g_signal_handlers_block_by_func (window->location_toolbar_item_split_view, get_action_entry (THUNAR_WINDOW_ACTION_VIEW_SPLIT)->callback, window);
+-      gtk_toggle_tool_button_set_active (GTK_TOGGLE_TOOL_BUTTON (window->location_toolbar_item_split_view), thunar_window_split_view_is_active (window));
+-      g_signal_handlers_unblock_by_func (window->location_toolbar_item_split_view, get_action_entry (THUNAR_WINDOW_ACTION_VIEW_SPLIT)->callback, window);
+-    }
++  thunar_window_sync_split_toolbar_button (window);
++  thunar_window_header_tabs_sync_state (window);
+ 
+   /* required in case of shortcut activation, in order to signal that the accel key got handled */
+   return TRUE;
+@@ -4468,7 +6129,6 @@
+   ThunarFile *file = NULL;
+   ThunarFile *current_directory = NULL;
+   GtkWidget  *new_view;
+-  gint        page_num;
+ 
+   _thunar_return_if_fail (view_type != G_TYPE_NONE);
+ 
+@@ -4500,14 +6160,47 @@
+   _thunar_assert (current_directory != NULL);
+ 
+   /* find where to insert the new view */
++  GtkWidget *owner_nb = window->notebook_selected;
++  gint       tab_idx = -1;
+   if (view_to_replace != NULL)
+-    page_num = gtk_notebook_page_num (GTK_NOTEBOOK (window->notebook_selected), view_to_replace);
+-  else
+-    page_num = -1;
++    {
++      GtkWidget *parent = gtk_widget_get_parent (view_to_replace);
++      if (parent != NULL && GTK_IS_NOTEBOOK (parent))
++        owner_nb = parent;
++      tab_idx = thunar_window_get_tab_index (window, view_to_replace);
++    }
+ 
+   /* create and insert the new view */
+   new_view = thunar_window_create_view (window, current_directory, view_type);
+-  thunar_window_notebook_insert_page (window, page_num + 1, new_view);
++  if (tab_idx >= 0)
++    {
++      g_ptr_array_index (window->tab_views, (guint) tab_idx) = new_view;
++      thunar_window_header_tabs_remove_widget_for_view (window, view_to_replace);
++      thunar_window_header_tabs_insert_widget (window, new_view, tab_idx);
++
++      if (window->left_view == view_to_replace)
++        window->left_view = new_view;
++      if (window->right_view == view_to_replace)
++        window->right_view = new_view;
++
++      gtk_notebook_append_page (GTK_NOTEBOOK (owner_nb), new_view, NULL);
++      gtk_notebook_set_show_tabs (GTK_NOTEBOOK (owner_nb), FALSE);
++      gtk_widget_show (new_view);
++      if (window->left_view == new_view || window->right_view == new_view)
++        {
++          gint new_nb_page = gtk_notebook_page_num (GTK_NOTEBOOK (owner_nb), new_view);
++          if (new_nb_page >= 0)
++            {
++              window->reparenting_tab = TRUE;
++              gtk_notebook_set_current_page (GTK_NOTEBOOK (owner_nb), new_nb_page);
++              window->reparenting_tab = FALSE;
++            }
++        }
++    }
++  else
++    {
++      thunar_window_notebook_insert_page (window, -1, new_view);
++    }
+ 
+   /* use same selection than in the previous view */
+   if (view_to_replace != NULL && new_view != NULL)
+@@ -4522,9 +6215,16 @@
+   if (G_UNLIKELY (file != NULL))
+     thunar_view_scroll_to_file (THUNAR_VIEW (new_view), file, FALSE, TRUE, 0.0f, 0.0f);
+ 
+-  /* Remove the old page */
++  /* Remove the old page without triggering tab-close transitions */
+   if (view_to_replace != NULL)
+-    gtk_notebook_remove_page (GTK_NOTEBOOK (window->notebook_selected), page_num); /* unref the old view */
++    {
++      window->reparenting_tab = TRUE;
++      g_signal_handlers_disconnect_by_data (view_to_replace, window);
++      gtk_widget_destroy (view_to_replace);
++      window->reparenting_tab = FALSE;
++    }
++
++  thunar_window_header_tabs_sync_state (window);
+ 
+   /* release the file references */
+   if (G_UNLIKELY (file != NULL))
+@@ -5076,18 +6776,18 @@
+ 
+   focused_widget = gtk_window_get_focus (window);
+ 
+-  /* After 'tab' was preassed, we might need to update the selected notebook */
+-  if (thunar_window_split_view_is_active (thunar_window))
++  /* After 'tab' was pressed, we might need to update the selected notebook */
++  if (thunar_window_split_view_is_active (thunar_window) && focused_widget != NULL)
+     {
+       if (thunar_window->notebook_left != NULL && gtk_widget_is_ancestor (focused_widget, thunar_window->notebook_left))
+         {
+-          thunar_window->notebook_selected = thunar_window->notebook_left;
+-          thunar_window_notebook_select_current_page (thunar_window);
++          if (thunar_window->notebook_selected != thunar_window->notebook_left)
++            thunar_window_paned_notebooks_switch (thunar_window);
+         }
+-      if (thunar_window->notebook_right != NULL && gtk_widget_is_ancestor (focused_widget, thunar_window->notebook_right))
++      else if (thunar_window->notebook_right != NULL && gtk_widget_is_ancestor (focused_widget, thunar_window->notebook_right))
+         {
+-          thunar_window->notebook_selected = thunar_window->notebook_right;
+-          thunar_window_notebook_select_current_page (thunar_window);
++          if (thunar_window->notebook_selected != thunar_window->notebook_right)
++            thunar_window_paned_notebooks_switch (thunar_window);
+         }
+     }
+ 
+@@ -5153,7 +6853,11 @@
+   _thunar_return_val_if_fail (THUNAR_IS_WINDOW (window), FALSE);
+ 
+   window->show_hidden = !window->show_hidden;
+-  gtk_container_foreach (GTK_CONTAINER (window->notebook_selected), (GtkCallback) (void (*) (void)) thunar_view_set_show_hidden, GINT_TO_POINTER (window->show_hidden));
++  if (window->tab_views != NULL)
++    {
++      for (guint i = 0; i < window->tab_views->len; i++)
++        thunar_view_set_show_hidden (THUNAR_VIEW (g_ptr_array_index (window->tab_views, i)), window->show_hidden);
++    }
+ 
+   if (G_LIKELY (window->sidepane != NULL))
+     thunar_side_pane_set_show_hidden (THUNAR_SIDE_PANE (window->sidepane), window->show_hidden);
+@@ -5741,8 +7445,14 @@
+   /* save the setting */
+   window->directory_specific_settings = directory_specific_settings;
+ 
+-  /* get all of the window's tabs */
+-  tabs = gtk_container_get_children (GTK_CONTAINER (window->notebook_selected));
++  /* get a snapshot of all of the window's tabs */
++  tabs = NULL;
++  if (window->tab_views != NULL)
++    {
++      for (guint i = 0; i < window->tab_views->len; i++)
++        tabs = g_list_prepend (tabs, g_ptr_array_index (window->tab_views, i));
++      tabs = g_list_reverse (tabs);
++    }
+ 
+   /* replace each tab with a tab of the correct view type */
+   for (lp = tabs; lp != NULL; lp = lp->next)
+@@ -5824,7 +7534,7 @@
+   g_object_ref (G_OBJECT (current_directory));
+   window->current_directory = current_directory;
+ 
+-  num_pages = gtk_notebook_get_n_pages (GTK_NOTEBOOK (window->notebook_selected));
++  num_pages = (window->tab_views != NULL) ? (gint) window->tab_views->len : 0;
+ 
+   /* if the window is new, get the default-view type and set it as the last-view type (if it is a valid type)
+    * so that it will be used as the initial view type for directories with no saved directory specific view type */
+@@ -5902,14 +7612,14 @@
+ 
+   _thunar_return_val_if_fail (THUNAR_IS_WINDOW (window), NULL);
+ 
+-  n_pages = gtk_notebook_get_n_pages (GTK_NOTEBOOK (window->notebook_selected));
++  n_pages = (window->tab_views != NULL) ? (gint) window->tab_views->len : 0;
+   if (G_UNLIKELY (n_pages == 0))
+     return NULL;
+ 
+   for (n = 0; n < n_pages; n++)
+     {
+       /* get the view */
+-      view = gtk_notebook_get_nth_page (GTK_NOTEBOOK (window->notebook_selected), n);
++      view = g_ptr_array_index (window->tab_views, (guint) n);
+       if (THUNAR_IS_NAVIGATOR (view) == FALSE)
+         continue;
+ 
+@@ -5923,7 +7633,7 @@
+ 
+   /* selected tab */
+   if (active_page != NULL)
+-    *active_page = gtk_notebook_get_current_page (GTK_NOTEBOOK (window->notebook_selected));
++    *active_page = MAX (0, thunar_window_get_tab_index (window, window->view));
+ 
+   return uris;
+ }
+@@ -5952,10 +7662,10 @@
+       if (G_UNLIKELY (directory == NULL))
+         continue;
+ 
+-      /* open the directory in a new notebook */
++      /* open the directory in a new tab */
+       if (thunar_file_is_directory (directory))
+         {
+-          if (gtk_notebook_get_n_pages (GTK_NOTEBOOK (window->notebook_selected)) == 0)
++          if (window->tab_views->len == 0)
+             thunar_window_set_current_directory (window, directory);
+           else
+             thunar_window_notebook_open_new_tab (window, directory);
+@@ -5968,7 +7678,7 @@
+   thunar_window_notebook_set_current_tab (window, active_page);
+ 
+   /* we succeeded if new pages have been opened */
+-  return gtk_notebook_get_n_pages (GTK_NOTEBOOK (window->notebook_selected)) > 0;
++  return window->tab_views->len > 0;
+ }
+ 
+ 
+@@ -6214,10 +7924,11 @@
+       /* switch to the new tab, go to the home directory, return to the old tab */
+       if (open_in_tab)
+         {
+-          page_num = gtk_notebook_get_current_page (GTK_NOTEBOOK (window->notebook_selected));
++          page_num = thunar_window_get_tab_index (window, window->view);
+           thunar_window_notebook_add_new_tab (window, window->current_directory, THUNAR_NEW_TAB_BEHAVIOR_SWITCH);
+           thunar_window_action_open_home (window);
+-          thunar_window_notebook_set_current_tab (window, page_num);
++          if (page_num >= 0)
++            thunar_window_notebook_set_current_tab (window, page_num);
+         }
+       else
+         {
+@@ -7094,7 +8805,7 @@
+ {
+   gtk_widget_destroy (window->location_toolbar);
+   thunar_window_location_toolbar_create (window);
+-  if (gtk_window_get_titlebar (GTK_WINDOW (window)) == NULL)
++  if (gtk_window_get_titlebar (GTK_WINDOW (window)) == NULL || window->header_tabs_box != NULL)
+     gtk_grid_attach (GTK_GRID (window->grid), window->location_toolbar, 0, 1, 1, 1);
+   thunar_window_csd_update (window);
+ }

@@ -222,6 +222,217 @@ scrolledwindow > viewport {
     padding-bottom: 0;
 }
 
+/* Kanso OS Thunar CSD header-integrated tab bar and flush pixdecor-matched window controls */
+window.thunar.csd decoration {
+    margin: 24px;
+    border: none;
+    border-radius: 20px;
+    box-shadow: none;
+    background-color: transparent;
+}
+
+window.thunar.csd.maximized decoration,
+window.thunar.csd.tiled decoration,
+window.thunar.csd.fullscreen decoration {
+    margin: 0;
+    border-radius: 0;
+}
+
+window.thunar.csd > .titlebar.kanso-thunar-titlebar,
+window.thunar.csd:backdrop > .titlebar.kanso-thunar-titlebar,
+window.thunar.csd:not(.fullscreen) > .titlebar.kanso-thunar-titlebar,
+window.thunar.csd:not(.fullscreen):backdrop > .titlebar.kanso-thunar-titlebar {
+    min-height: 38px;
+    padding: 0;
+    margin: 0;
+    border: none;
+    border-radius: 20px 20px 0 0;
+    background-color: transparent;
+    background-image: none;
+    box-shadow: none;
+}
+
+window.thunar.csd.fullscreen > .titlebar.kanso-thunar-titlebar,
+window.thunar.csd.fullscreen:backdrop > .titlebar.kanso-thunar-titlebar {
+    border-radius: 0;
+}
+
+.kanso-thunar-titlebar .kanso-tab-bar-outer {
+    margin-top: 6px;
+    padding: 0;
+}
+
+.kanso-thunar-titlebar scrolledwindow.kanso-tab-scroll,
+.kanso-thunar-titlebar scrolledwindow.kanso-tab-scroll > viewport,
+.kanso-thunar-titlebar scrolledwindow.kanso-tab-scroll undershoot.left,
+.kanso-thunar-titlebar scrolledwindow.kanso-tab-scroll undershoot.right {
+    background-color: transparent;
+    background-image: none;
+    border: none;
+    box-shadow: none;
+    padding: 0;
+    margin: 0;
+}
+
+.kanso-thunar-titlebar .kanso-tab-strip {
+    padding: 0;
+    margin: 0;
+}
+
+.kanso-thunar-titlebar .kanso-tab {
+    min-height: 31px;
+    min-width: 112px;
+    padding: 0 6px 0 11px;
+    margin: 0;
+    border: 1px solid transparent;
+    border-bottom: none;
+    border-radius: 8px 8px 0 0;
+    background-color: transparent;
+    background-image: none;
+    box-shadow: none;
+    color: @kanso_fg_muted;
+    transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease;
+}
+
+.kanso-thunar-titlebar .kanso-tab.hovered:not(.active):not(.split-other) {
+    background-color: @kanso_hover;
+    color: @kanso_fg;
+}
+
+.kanso-thunar-titlebar .kanso-tab.active {
+    background-color: alpha(@kanso_border_hi, 0.58);
+    border-color: @kanso_border;
+    color: @kanso_fg;
+    font-weight: 500;
+}
+
+.kanso-thunar-titlebar .kanso-tab.active:backdrop {
+    background-color: alpha(@kanso_border_hi, 0.42);
+    color: alpha(@kanso_fg, 0.80);
+}
+
+window.thunar.split-view-active .kanso-thunar-titlebar .kanso-tab.active {
+    box-shadow: inset 0 -2px 0 @kanso_accent;
+}
+
+window.thunar.split-view-active .kanso-thunar-titlebar .kanso-tab.split-other {
+    background-color: alpha(@kanso_border_hi, 0.30);
+    border-color: alpha(@kanso_border, 0.70);
+    color: alpha(@kanso_fg, 0.85);
+    box-shadow: inset 0 -2px 0 alpha(@kanso_accent, 0.42);
+}
+
+window.thunar.split-view-active .kanso-thunar-titlebar .kanso-tab.split-other.hovered {
+    background-color: alpha(@kanso_border_hi, 0.45);
+    color: @kanso_fg;
+}
+
+.kanso-thunar-titlebar .kanso-tab .kanso-tab-close {
+    min-width: 20px;
+    min-height: 20px;
+    padding: 0;
+    margin: 0;
+    border: none;
+    border-radius: 5px;
+    background-color: transparent;
+    background-image: none;
+    box-shadow: none;
+    color: alpha(@kanso_fg_muted, 0.72);
+    transition: background-color 120ms ease, color 120ms ease;
+}
+
+.kanso-thunar-titlebar .kanso-tab.active .kanso-tab-close,
+.kanso-thunar-titlebar .kanso-tab.hovered .kanso-tab-close,
+.kanso-thunar-titlebar .kanso-tab.split-other .kanso-tab-close {
+    color: alpha(@kanso_fg, 0.78);
+}
+
+.kanso-thunar-titlebar .kanso-tab .kanso-tab-close:hover {
+    background-color: alpha(@kanso_fg, 0.14);
+    color: @kanso_fg;
+}
+
+.kanso-thunar-titlebar .kanso-tab .kanso-tab-close:active {
+    background-color: alpha(@kanso_fg, 0.22);
+    color: @kanso_fg;
+}
+
+.kanso-thunar-titlebar button.kanso-new-tab-btn {
+    min-width: 26px;
+    min-height: 26px;
+    padding: 0;
+    margin: 0 2px 2px 0;
+    border: none;
+    border-radius: 6px;
+    background-color: transparent;
+    background-image: none;
+    box-shadow: none;
+    color: @kanso_fg_muted;
+    transition: background-color 140ms ease, color 140ms ease;
+}
+
+.kanso-thunar-titlebar button.kanso-new-tab-btn:hover {
+    background-color: @kanso_hover;
+    color: @kanso_fg;
+}
+
+.kanso-thunar-titlebar button.kanso-new-tab-btn:active {
+    background-color: alpha(@kanso_fg, 0.16);
+    color: @kanso_fg;
+}
+
+.kanso-thunar-titlebar box.kanso-win-btn-box {
+    padding: 0;
+    margin: 0;
+}
+
+.kanso-thunar-titlebar button.kanso-win-btn {
+    padding: 0;
+    border: none;
+    border-radius: 0;
+    background-color: transparent;
+    background-image: none;
+    box-shadow: none;
+    color: alpha(@kanso_fg, 0.90);
+    transition: background-color 150ms ease, color 150ms ease;
+}
+
+.kanso-thunar-titlebar button.kanso-win-btn:backdrop {
+    color: alpha(@kanso_fg, 0.60);
+}
+
+.kanso-thunar-titlebar button.kanso-win-btn.kanso-win-min:hover,
+.kanso-thunar-titlebar button.kanso-win-btn.kanso-win-max:hover {
+    background-color: alpha(@kanso_fg, 0.14);
+    color: @kanso_fg;
+}
+
+.kanso-thunar-titlebar button.kanso-win-btn.kanso-win-min:active,
+.kanso-thunar-titlebar button.kanso-win-btn.kanso-win-max:active {
+    background-color: alpha(@kanso_fg, 0.22);
+    color: @kanso_fg;
+}
+
+.kanso-thunar-titlebar button.kanso-win-btn.kanso-win-close {
+    padding-right: 6px;
+    border-radius: 0 19px 0 0;
+}
+
+window.thunar.csd.fullscreen .kanso-thunar-titlebar button.kanso-win-btn.kanso-win-close {
+    padding-right: 0;
+    border-radius: 0;
+}
+
+.kanso-thunar-titlebar button.kanso-win-btn.kanso-win-close:hover {
+    background-color: rgba(225, 29, 72, 0.94);
+    color: #ffffff;
+}
+
+.kanso-thunar-titlebar button.kanso-win-btn.kanso-win-close:active {
+    background-color: rgba(190, 18, 60, 0.96);
+    color: #ffffff;
+}
+
 .thunar .split-view-inactive-pane .view {
     background-color: alpha(@kanso_bg, 0.35);
 }

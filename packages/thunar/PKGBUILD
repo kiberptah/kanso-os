@@ -24,13 +24,15 @@
 #     View, Compact View) directly under "Arrange Items" and omit Details-view
 #     "Configure Columns..." / "Expandable Folders" from the empty-space
 #     folder context menu (keeping them in the View menubar menu).
-#   - tabs-above-toolbar.patch: render Thunar's tab bar above the location
-#     toolbar in single-pane mode, syncing tab switching, reordering, closing,
-#     middle-click, and context menus with the active notebook.
+#   - header-tabs-split-view.patch: integrate a Kanso-styled 38px CSD headerbar
+#     with left-aligned always-visible tabs, top/left rounded-corner clearance,
+#     draggable empty header space, flush pixdecor-matched window controls, and
+#     unified split-view tab integration (column focus sync, click-to-swap,
+#     close-advances-to-next, auto-disable split view on 1 remaining tab).
 
 pkgname=thunar
 pkgver=4.20.10
-pkgrel=1.13
+pkgrel=1.14
 pkgdesc='Modern, fast and easy-to-use file manager for Xfce (with Kanso OS row-spacing, highlight, and auto-switch image preview patches)'
 arch=('x86_64')
 url='https://docs.xfce.org/xfce/thunar/start'
@@ -65,7 +67,7 @@ source=(
   'terminal-action-menu.patch'
   'toolbar-editor-drag-reorder.patch'
   'context-menu-view-switcher.patch'
-  'tabs-above-toolbar.patch'
+  'header-tabs-split-view.patch'
 )
 sha256sums=(
   'a5a32b51028dc821155e44cdec025fe70398bae193c619ae6ba8b1babf6f49f1'
@@ -74,7 +76,7 @@ sha256sums=(
   '644bcaf2a6970e01c6b3f5e76b3179b3af572599c768a5f19fcbe98e01f850a9'
   '5333a2adab798e4d33ec19609e3f48ca0a2b74cf436bff159807b1ac67adad20'
   '6a3977cf002a86ada8378e64902642b0b7dc99d7bfce2b5a646609f4e01fe7f6'
-  'bbc5626540d927717b132cce2516cfd56a334cc52b8186fd1c539d75a1850db8'
+  '3fe62387e7f56644fe4ac1f6ae04b89b924a4b017bc9e3471aa37584cca2b730'
 )
 
 prepare() {
@@ -84,7 +86,7 @@ prepare() {
   patch -Np1 -i "${srcdir}/terminal-action-menu.patch"
   patch -Np1 -i "${srcdir}/toolbar-editor-drag-reorder.patch"
   patch -Np1 -i "${srcdir}/context-menu-view-switcher.patch"
-  patch -Np1 -i "${srcdir}/tabs-above-toolbar.patch"
+  patch -Np1 -i "${srcdir}/header-tabs-split-view.patch"
 }
 
 build() {
