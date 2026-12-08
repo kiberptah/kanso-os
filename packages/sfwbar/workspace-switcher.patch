@@ -1770,7 +1770,7 @@ diff -ruN sfwbar-orig/src/gui/barworkspaces.h sfwbar-1.0_beta17/src/gui/barworks
 +#endif
 diff -ruN sfwbar-orig/src/ipc/wayfire-workspaces.c sfwbar-1.0_beta17/src/ipc/wayfire-workspaces.c
 --- sfwbar-orig/src/ipc/wayfire-workspaces.c	2026-12-08 07:46:31.058848665 +0300
-+++ sfwbar-1.0_beta17/src/ipc/wayfire-workspaces.c	2026-12-08 07:46:31.109376294 +0300
++++ sfwbar-1.0_beta17/src/ipc/wayfire-workspaces.c	2026-12-08 08:36:50.525448913 +0300
 @@ -15,9 +15,12 @@
  #include <math.h>
  #include <string.h>
@@ -1851,7 +1851,7 @@ diff -ruN sfwbar-orig/src/ipc/wayfire-workspaces.c sfwbar-1.0_beta17/src/ipc/way
      return;
    }
  
-@@ -1692,6 +1720,474 @@
+@@ -1692,6 +1720,540 @@
    .check_monitor = wf_ws_api_check_monitor,
  };
  
@@ -2231,6 +2231,65 @@ diff -ruN sfwbar-orig/src/ipc/wayfire-workspaces.c sfwbar-1.0_beta17/src/ipc/way
 +  return ok;
 +}
 +
++static gboolean wf_ws_scroll_wrap_enabled ( void )
++{
++  static gboolean cached_wrap = FALSE;
++  static gboolean cache_valid = FALSE;
++  static time_t cached_mtime = 0;
++  static off_t cached_size = 0;
++  const gchar *cfg_dir;
++  gchar *path, *contents = NULL;
++  struct stat st;
++
++  cfg_dir = g_get_user_config_dir();
++  if(!cfg_dir || !*cfg_dir)
++    return FALSE;
++  path = g_build_filename(cfg_dir, "sfwbar", "sfwbar.config", NULL);
++  if(stat(path, &st) != 0)
++  {
++    g_free(path);
++    cache_valid = TRUE;
++    cached_wrap = FALSE;
++    cached_mtime = 0;
++    cached_size = 0;
++    return FALSE;
++  }
++
++  if(cache_valid && st.st_mtime == cached_mtime && st.st_size == cached_size)
++  {
++    g_free(path);
++    return cached_wrap;
++  }
++
++  cached_wrap = FALSE;
++  if(g_file_get_contents(path, &contents, NULL, NULL) && contents)
++  {
++    gchar **lines = g_strsplit(contents, "\n", -1);
++    gint i;
++    for(i = 0; lines && lines[i]; i++)
++    {
++      gchar *line = g_strstrip(lines[i]);
++      if(g_str_has_prefix(line, "# kanso_workspace_scroll_wrap ="))
++      {
++        const gchar *val = line + strlen("# kanso_workspace_scroll_wrap =");
++        while(*val == ' ' || *val == '\t')
++          val++;
++        cached_wrap = (g_ascii_strcasecmp(val, "true") == 0 ||
++            g_strcmp0(val, "1") == 0);
++        break;
++      }
++    }
++    g_strfreev(lines);
++    g_free(contents);
++  }
++
++  cached_mtime = st.st_mtime;
++  cached_size = st.st_size;
++  cache_valid = TRUE;
++  g_free(path);
++  return cached_wrap;
++}
++
 +gboolean wayfire_workspaces_step ( const gchar *output_name, gint delta )
 +{
 +  wf_ws_wset_t *wset;
@@ -2249,7 +2308,14 @@ diff -ruN sfwbar-orig/src/ipc/wayfire-workspaces.c sfwbar-1.0_beta17/src/ipc/way
 +
 +  cur = CLAMP(wset->y, 0, wset->h - 1) * wset->w +
 +      CLAMP(wset->x, 0, wset->w - 1);
-+  next = ((cur + delta) % total + total) % total;
++  if(wf_ws_scroll_wrap_enabled())
++    next = ((cur + delta) % total + total) % total;
++  else
++  {
++    next = CLAMP(cur + delta, 0, total - 1);
++    if(next == cur)
++      return TRUE;
++  }
 +  nx = next % wset->w;
 +  ny = next / wset->w;
 +
@@ -2326,7 +2392,7 @@ diff -ruN sfwbar-orig/src/ipc/wayfire-workspaces.c sfwbar-1.0_beta17/src/ipc/way
  void wayfire_workspaces_init ( void )
  {
    static const gchar *watch_events[] = {
-@@ -1816,5 +2312,8 @@
+@@ -1816,5 +2378,8 @@
        G_IO_IN | G_IO_HUP | G_IO_ERR, wf_ws_event_cb, NULL);
  
    wintree_listener_register(&wf_ws_window_listener, NULL);

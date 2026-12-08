@@ -1,0 +1,1 @@
+- Stop workspace switcher scrolling at the first and last workspaces by default instead of wrapping around, and add an optional "Wrap Workspace Scroll" toggle in Kanso Settings -> Taskbar (`# kanso_workspace_scroll_wrap`).

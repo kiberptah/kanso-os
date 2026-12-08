@@ -29,6 +29,8 @@ class WorkspaceSwitcherTests(unittest.TestCase):
             "wayfire_workspaces_get_snapshot",
             "wayfire_workspaces_switch_to",
             "wayfire_workspaces_step",
+            "wf_ws_scroll_wrap_enabled",
+            "# kanso_workspace_scroll_wrap =",
             "wayfire_workspaces_toggle_expo",
             "wayfire_workspaces_refresh_now",
             "wayfire_workspaces_get_name",
@@ -55,6 +57,7 @@ class WorkspaceSwitcherTests(unittest.TestCase):
         self.assertLess(ws_idx, taskbar_idx)
 
         for selector in (
+            "# kanso_workspace_scroll_wrap = false",
             "button#workspace_btn image {\n  min-width: 19px;\n  min-height: 37px;",
             "button#workspace_btn {",
             "  padding: 4px 2px;\n  margin: 1px 2px;",
@@ -76,9 +79,12 @@ class WorkspaceSwitcherTests(unittest.TestCase):
         ).read_text(encoding="utf-8")
 
         self.assertIn("pub show_workspace_switcher: bool,", core)
+        self.assertIn("pub workspace_scroll_wrap: bool,", core)
         self.assertIn(r'widget \"workspaces.widget\"', core)
         self.assertIn('"Workspace Switcher"', ui)
+        self.assertIn('"Wrap Workspace Scroll"', ui)
         self.assertIn("show_workspace_switcher", ui)
+        self.assertIn("workspace_scroll_wrap", ui)
 
 
 if __name__ == "__main__":

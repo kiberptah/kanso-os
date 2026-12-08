@@ -287,6 +287,7 @@ pub struct TaskbarConfig {
     // Modules & quick actions
     pub show_start_button: bool,
     pub show_workspace_switcher: bool,
+    pub workspace_scroll_wrap: bool,
     pub show_tray: bool,
     pub show_audio_button: bool,
     pub show_keyboard_layout: bool,
@@ -330,6 +331,7 @@ impl Default for TaskbarConfig {
 
             show_start_button: true,
             show_workspace_switcher: true,
+            workspace_scroll_wrap: false,
             show_tray: true,
             show_audio_button: true,
             show_keyboard_layout: true,
@@ -493,9 +495,16 @@ pub fn parse_sfwbar_config(raw: &str, fallback_font: &str) -> TaskbarConfig {
     let mut explicit_clock_fit_independent: Option<bool> = None;
     let mut explicit_clock_two_line: Option<bool> = None;
     let mut explicit_clock_time_first: Option<bool> = None;
+    let mut explicit_workspace_scroll_wrap: Option<bool> = None;
 
     for line in body.lines() {
         let t = line.trim();
+        if let Some(rest) = t.strip_prefix("# kanso_workspace_scroll_wrap =") {
+            if let Some(b) = parse_bool(rest) {
+                explicit_workspace_scroll_wrap = Some(b);
+            }
+            continue;
+        }
         if let Some(rest) = t.strip_prefix("# kanso_preview_width =") {
             if let Ok(px) = rest.trim().parse::<i32>() {
                 explicit_preview_width = Some(px.clamp(120, 480));
@@ -773,6 +782,9 @@ pub fn parse_sfwbar_config(raw: &str, fallback_font: &str) -> TaskbarConfig {
     if let Some(time_first) = explicit_clock_time_first {
         cfg.clock_time_first = time_first;
     }
+    if let Some(wrap) = explicit_workspace_scroll_wrap {
+        cfg.workspace_scroll_wrap = wrap;
+    }
 
     cfg
 }
@@ -884,6 +896,10 @@ pub fn render_sfwbar_config(cfg: &TaskbarConfig) -> String {
     );
     out.push_str(&format!("# kanso_preview_width = {preview_w}\n"));
     out.push_str(&format!("# kanso_app_spacing = {app_spacing}\n"));
+    out.push_str(&format!(
+        "# kanso_workspace_scroll_wrap = {}\n",
+        cfg.workspace_scroll_wrap
+    ));
     out.push_str(&format!(
         "# kanso_clock_date_format = {}\n",
         cfg.clock_date_format.as_str()
@@ -1722,6 +1738,7 @@ mod tests {
             filter_workspace: true,
             show_start_button: true,
             show_workspace_switcher: true,
+            workspace_scroll_wrap: false,
             show_tray: true,
             show_audio_button: false,
             show_keyboard_layout: false,
@@ -2506,11 +2523,15 @@ mod tests {
 
         let hidden = TaskbarConfig {
             show_workspace_switcher: false,
+            workspace_scroll_wrap: true,
             ..TaskbarConfig::default()
         };
         let rendered_hidden = render_sfwbar_config(&hidden);
         assert!(!rendered_hidden.contains("widget \"workspaces.widget\""));
+        assert!(rendered_hidden.contains("# kanso_workspace_scroll_wrap = true"));
         let parsed_hidden = parse_sfwbar_config(&rendered_hidden, "Google Sans");
         assert!(!parsed_hidden.show_workspace_switcher);
+        assert!(parsed_hidden.workspace_scroll_wrap);
+        assert!(!TaskbarConfig::default().workspace_scroll_wrap);
     }
 }
