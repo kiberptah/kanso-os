@@ -216,8 +216,8 @@ diff -ruN sfwbar-orig/src/gui/bar.c sfwbar-1.0_beta17/src/gui/bar.c
    if(!g_strcmp0(name, "showdesktop") || !g_strcmp0(id, "showdesktop"))
 diff -ruN sfwbar-orig/src/gui/barworkspaces.c sfwbar-1.0_beta17/src/gui/barworkspaces.c
 --- sfwbar-orig/src/gui/barworkspaces.c	1970-01-01 03:00:00.000000000 +0300
-+++ sfwbar-1.0_beta17/src/gui/barworkspaces.c	2026-12-08 08:02:46.634464579 +0300
-@@ -0,0 +1,1499 @@
++++ sfwbar-1.0_beta17/src/gui/barworkspaces.c	2026-12-08 08:14:21.338703458 +0300
+@@ -0,0 +1,1519 @@
 +/* This entire file is licensed under GNU General Public License v3.0
 + *
 + * Kanso OS — Taskbar Workspace Switcher Widget & Docked Schematic Menu for sfwbar.
@@ -568,7 +568,7 @@ diff -ruN sfwbar-orig/src/gui/barworkspaces.c sfwbar-1.0_beta17/src/gui/barworks
 +  GdkRGBA fg;
 +  wf_ws_snapshot_t snap;
 +  gint alloc_w, alloc_h, cols, active_num;
-+  gdouble min_dim, font_px, active_alpha;
++  gdouble min_dim, bw, bh, fx, fy, radius, stroke_w, font_px, active_alpha;
 +  gboolean highlighted;
 +  gchar num_buf[16];
 +  PangoLayout *layout;
@@ -597,12 +597,32 @@ diff -ruN sfwbar-orig/src/gui/barworkspaces.c sfwbar-1.0_beta17/src/gui/barworks
 +
 +  g_snprintf(num_buf, sizeof(num_buf), "%d", active_num);
 +  min_dim = (gdouble)MIN(alloc_w, alloc_h);
++  bh = floor(CLAMP(min_dim * 0.92, 13.0, MAX(13.0, min_dim - 1.0)) + 0.5);
++  bw = bh;
++  if(active_num >= 10 && (gdouble)alloc_w >= bh + 5.0)
++    bw = floor(MIN((gdouble)alloc_w - 2.0, bh * 1.24) + 0.5);
++  fx = floor(((gdouble)alloc_w - bw) * 0.5 + 0.5);
++  fy = floor(((gdouble)alloc_h - bh) * 0.5 + 0.5);
++  stroke_w = (bh >= 18.0) ? 1.5 : 1.25;
++  radius = CLAMP(bh * 0.24, 3.0, 5.0);
 +  font_px = (active_num >= 10)
-+      ? CLAMP(min_dim * 0.62, 9.5, 17.0)
-+      : CLAMP(min_dim * 0.74, 11.0, 20.0);
++      ? CLAMP(bh * 0.52, 8.5, 13.5)
++      : CLAMP(bh * 0.60, 9.5, 15.5);
 +
 +  cairo_save(cr);
 +  cairo_set_antialias(cr, CAIRO_ANTIALIAS_BEST);
++
++  /* Crisp rounded square frame around the active workspace number. */
++  bar_ws_rounded_rect(cr, fx + stroke_w * 0.5, fy + stroke_w * 0.5,
++      MAX(1.0, bw - stroke_w), MAX(1.0, bh - stroke_w),
++      MAX(1.5, radius - stroke_w * 0.5));
++  cairo_set_source_rgba(cr, fg.red, fg.green, fg.blue,
++      highlighted ? 0.16 : 0.10);
++  cairo_fill_preserve(cr);
++  cairo_set_source_rgba(cr, fg.red, fg.green, fg.blue,
++      active_alpha * (highlighted ? 0.92 : 0.78));
++  cairo_set_line_width(cr, stroke_w);
++  cairo_stroke(cr);
 +
 +  layout = pango_cairo_create_layout(cr);
 +  gtk_style_context_get(ctx, state, GTK_STYLE_PROPERTY_FONT, &desc, NULL);
@@ -617,8 +637,8 @@ diff -ruN sfwbar-orig/src/gui/barworkspaces.c sfwbar-1.0_beta17/src/gui/barworks
 +
 +  cairo_set_source_rgba(cr, fg.red, fg.green, fg.blue, active_alpha);
 +  cairo_move_to(cr,
-+      floor(((gdouble)alloc_w - (gdouble)ink.width) * 0.5 + 0.5) - (gdouble)ink.x,
-+      floor(((gdouble)alloc_h - (gdouble)ink.height) * 0.5 + 0.5) - (gdouble)ink.y);
++      fx + floor((bw - (gdouble)ink.width) * 0.5 + 0.5) - (gdouble)ink.x,
++      fy + floor((bh - (gdouble)ink.height) * 0.5 + 0.5) - (gdouble)ink.y);
 +  pango_cairo_show_layout(cr, layout);
 +
 +  g_object_unref(layout);

@@ -1,0 +1,1 @@
+- Draw a crisp rounded square frame around the active workspace number on the compact taskbar workspace switcher button.
