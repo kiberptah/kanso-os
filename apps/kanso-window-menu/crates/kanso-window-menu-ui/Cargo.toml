@@ -1,0 +1,18 @@
+[package]
+name = "kanso-window-menu-ui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Kanso OS Acrylic Window Header Context Menu Daemon (GTK3 / gtk-layer-shell / Wayfire IPC / Rust)"
+
+[[bin]]
+name = "kanso-window-menu-daemon"
+path = "src/main.rs"
+
+[dependencies]
+clap = { version = "4", features = ["derive"] }
+gtk = "0.18"
+kanso-window-menu-core = { path = "../kanso-window-menu-core" }
+libc = "0.2"
+serde_json = "1"

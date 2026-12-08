@@ -1,0 +1,18 @@
+[Unit]
+Description=Kanso OS Window Header Context Menu Daemon
+PartOf=graphical-session.target
+After=graphical-session.target
+ConditionUser=!@system
+ConditionEnvironment=WAYLAND_DISPLAY
+ConditionEnvironment=WAYFIRE_SOCKET
+ConditionFileIsExecutable=/usr/bin/kanso-window-menu
+StartLimitIntervalSec=60
+StartLimitBurst=5
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/kanso-window-menu daemon
+Restart=on-failure
+RestartSec=1
+KillMode=process
+Slice=session.slice

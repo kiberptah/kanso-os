@@ -1,0 +1,55 @@
+# `kanso-window-menu` — Acrylic Window Header Context Menu for Kanso OS
+
+* **Status:** `MVP`
+* **Tech Stack:** Rust + GTK3 + `gtk-layer-shell` + Wayfire IPC — zero GNOME, libadwaita, Qt, or KDE runtime dependencies.
+* **Architecture:** Pure headless library (`kanso-window-menu-core`) + zero-GTK fast CLI client (`kanso-window-menu`) + resident hidden GTK3 / `wlr-layer-shell` daemon (`kanso-window-menu-daemon`).
+
+---
+
+## 1. Design Principles & Behavior
+
+1. **Universal Window Header Right-Click Menu (SSD + CSD):**
+   * Listens event-driven (zero polling) to Wayfire IPC `view-show-window-menu` events emitted by both:
+     * **Server-side decorations (`pixdecor`)** when right-clicking any window's titlebar/header (active or inactive, excluding resize borders and shadows).
+     * **Client-side decorations (`xdg_toplevel.show_window_menu`)** for native Wayland CSD apps (GTK3/GTK4 HeaderBar apps, Electron/Chromium CSD, Qt CSD).
+2. **Focused Action Set:**
+   * **Maximize** / **Restore** (dynamically reflects the target window's maximized state; disabled for non-resizable or fullscreen windows).
+   * **Comfort Size** — resizes and centers the window to Kanso's comfort geometry (`3/4` of workarea height with a `4:3` aspect width capped at `3/4` of workarea width — the exact same sizing maximized windows fall back to on snap-off when their previous size is too large; exits fullscreen/maximized/tiled states cleanly via `wm-actions/set-comfort-size`).
+   * **Minimize** — minimizes the target window via `wm-actions/set-minimized`.
+   * *(Separator)*
+   * **Close** — closes the target window via `window-rules/close-view` with subtle danger hover styling.
+3. **Acrylic Layer-Shell Overlay & Click-Outside Dismissal:**
+   * Renders as a `wlr-layer-shell` overlay (`namespace = "kanso-window-menu"`, `layer = Overlay`, `exclusive_zone = -1`) positioned at the exact right-click point and automatically flipped/clamped inside monitor bounds.
+   * Uses a transparent click-outside backdrop (`namespace = "kanso-window-menu-backdrop"`) with an exact cutout around the menu frame, dismissing on outside button press (never on button release, so CSD right-click press events keep the menu open).
+   * Supports full keyboard navigation (`Up`, `Down`, `Home`, `End`, `Enter`/`Space`, `Escape`) and auto-dismisses if the target window unmaps.
+4. **Unified Kanso Acrylic Design System:**
+   * Inherits `@kanso_*` tokens from `~/.config/kanso/tokens.css` and dynamic `rem` typography from `~/.config/kanso/typography.css` with live reload via file watchers, `kanso-window-menu reload`, and `kanso-theme-toggle`.
+
+---
+
+## 2. CLI & IPC Interface
+
+| Command | Behavior |
+|---|---|
+| `kanso-window-menu daemon` | Run the resident hidden GTK3/`gtk-layer-shell` daemon listening to Wayfire IPC and `$XDG_RUNTIME_DIR/kanso-window-menu.sock`. |
+| `kanso-window-menu hide` | Dismiss the menu if currently visible. |
+| `kanso-window-menu reload` | Reload Acrylic CSS tokens and typography in the running daemon. |
+| `kanso-window-menu status [--json]` | Report daemon reachability, visibility, Wayfire IPC subscription state, and target view ID. |
+| `kanso-window-menu quit` | Gracefully stop the running daemon. |
+| `kanso-window-menu check [--json]` | **Headless verification mode** (zero `WAYLAND_DISPLAY`/`DISPLAY` required): validates paths, theme mode, menu model, placement clamping, and Wayfire IPC discovery. |
+| `kanso-window-menu --dry-run` | Headless summary of resolved paths, default menu items, and sample comfort size / placement calculations. |
+
+---
+
+## 3. Non-Goals
+
+* Never depend on GNOME (`gnome-shell`, `libadwaita`, `gnome-desktop`) or KDE (`kf5-*`, `kf6-*`, `plasma-*`, `kio`) libraries.
+* Never steal global keybindings outside `wayfire.ini`.
+
+---
+
+## 4. Automated Acceptance Contract
+
+* `cargo fmt --check`, `cargo clippy -- -D warnings`, `cargo test` across `apps/kanso-window-menu`.
+* Headless CLI checks (`kanso-window-menu check`, `kanso-window-menu --dry-run`) succeed with `WAYLAND_DISPLAY` and `DISPLAY` unset.
+* Built Arch package passes `scripts/check-pkg-deps.sh` with zero GNOME/KDE dependency bleed.

@@ -1,0 +1,56 @@
+# Maintainer: Kanso OS <https://github.com/kiberptah/kanso-os>
+
+pkgname=kanso-window-menu
+pkgver=0.1.0
+pkgrel=1
+pkgdesc='Kanso OS Acrylic Window Header Context Menu (GTK3 / gtk-layer-shell / Wayfire IPC / Rust, zero GNOME/KDE dependencies)'
+arch=('x86_64')
+url='https://github.com/kiberptah/kanso-os'
+license=('MIT')
+depends=(
+  'cairo'
+  'gdk-pixbuf2'
+  'glib2'
+  'glibc'
+  'gtk-layer-shell'
+  'gtk3'
+  'kanso-desktop-config'
+  'libgcc'
+  'pango'
+)
+makedepends=(
+  'cargo'
+  'pkgconf'
+)
+source=('kanso-window-menu-src.tar.gz')
+sha256sums=('SKIP')
+
+prepare() {
+  cd "${srcdir}/kanso-window-menu"
+  export RUSTUP_TOOLCHAIN=stable
+  cargo fetch --locked --target "$(rustc -vV | sed -n 's/host: //p')"
+}
+
+build() {
+  cd "${srcdir}/kanso-window-menu"
+  export RUSTUP_TOOLCHAIN=stable
+  export CARGO_TARGET_DIR=target
+  cargo build --frozen --release --bin kanso-window-menu --bin kanso-window-menu-daemon
+}
+
+check() {
+  cd "${srcdir}/kanso-window-menu"
+  export RUSTUP_TOOLCHAIN=stable
+  export CARGO_TARGET_DIR=target
+  cargo test --frozen --workspace
+}
+
+package() {
+  cd "${srcdir}/kanso-window-menu"
+  install -Dm755 "target/release/kanso-window-menu" \
+    "${pkgdir}/usr/bin/kanso-window-menu"
+  install -Dm755 "target/release/kanso-window-menu-daemon" \
+    "${pkgdir}/usr/bin/kanso-window-menu-daemon"
+  install -Dm644 "SPEC.md" \
+    "${pkgdir}/usr/share/doc/${pkgname}/SPEC.md"
+}

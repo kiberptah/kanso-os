@@ -21,6 +21,7 @@ EXPECTED_SESSION_SERVICES = (
     "kanso-sfwbar.service",
     "kanso-launcher.service",
     "kanso-switcher.service",
+    "kanso-window-menu.service",
     "kanso-volume.service",
     "kanso-settings.service",
     "kanso-notifications.service",

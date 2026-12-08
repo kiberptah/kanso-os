@@ -1073,6 +1073,7 @@ pub fn apply_acrylic_config(
         actions.push("[DRY-RUN] exec kanso-launcher reload".to_string());
         actions.push("[DRY-RUN] exec kanso-switcher reload".to_string());
         actions.push("[DRY-RUN] exec kanso-volume reload".to_string());
+        actions.push("[DRY-RUN] exec kanso-window-menu reload".to_string());
         actions.push(format!(
             "[DRY-RUN] ipc wayfire wf/alpha/set-view-alpha (unfocused={win_alpha:.2}, focused=1.00, translucent_app_alpha={translucent_alpha:.2})"
         ));
@@ -1081,6 +1082,7 @@ pub fn apply_acrylic_config(
         let _ = Command::new("kanso-launcher").arg("reload").status();
         let _ = Command::new("kanso-switcher").arg("reload").status();
         let _ = Command::new("kanso-volume").arg("reload").status();
+        let _ = Command::new("kanso-window-menu").arg("reload").status();
         let _ = apply_live_window_opacity_ipc(cfg);
         if win_alpha < 0.995 {
             ensure_opacity_watcher_running();

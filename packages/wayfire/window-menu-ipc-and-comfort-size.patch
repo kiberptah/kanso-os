@@ -1,0 +1,283 @@
+diff --git a/plugins/common/wayfire/plugins/common/move-drag-interface.hpp b/plugins/common/wayfire/plugins/common/move-drag-interface.hpp
+index b6daf703..99d3b44f 100644
+--- a/plugins/common/wayfire/plugins/common/move-drag-interface.hpp
++++ b/plugins/common/wayfire/plugins/common/move-drag-interface.hpp
+@@ -244,6 +244,43 @@ inline wf::pointf_t compute_effective_relative_grab(
+     return rel;
+ }
+ 
++/**
++ * Compute Kanso's "comfort size" geometry for a window on a given workarea:
++ * 3/4 of workarea height with a 4:3 width (capped at 3/4 of workarea width),
++ * honoring optional minimum window dimensions (clamped to workarea) and
++ * centered inside the workarea.
++ *
++ * This is the exact same target sizing used when a maximized window is
++ * snapped off and its previous windowed geometry exceeds 3/4 of the workarea.
++ */
++inline wf::geometry_t compute_comfort_geometry(
++    wf::geometry_t workarea,
++    wf::dimensions_t min_size = {0, 0})
++{
++    const double max_w = std::max(1.0, workarea.width);
++    const double max_h = std::max(1.0, workarea.height);
++    const double three_quarter_w = std::max(1.0, std::round(max_w * 0.75));
++    const double three_quarter_h = std::max(1.0, std::round(max_h * 0.75));
++
++    double target_h = three_quarter_h;
++    double target_w = std::min(three_quarter_w,
++        std::max(1.0, std::round(target_h * 4.0 / 3.0)));
++
++    if (min_size.width > 0)
++    {
++        target_w = std::min(max_w, std::max(target_w, static_cast<double>(min_size.width)));
++    }
++
++    if (min_size.height > 0)
++    {
++        target_h = std::min(max_h, std::max(target_h, static_cast<double>(min_size.height)));
++    }
++
++    const double x = workarea.x + std::round((max_w - target_w) / 2.0);
++    const double y = workarea.y + std::round((max_h - target_h) / 2.0);
++    return {x, y, target_w, target_h};
++}
++
+ /**
+  * Compute snap-off target geometry adjustments when moving a tiled or maximized view:
+  * - Tiled (non-maximized): if the previous windowed size is not smaller than the
+@@ -282,10 +319,10 @@ inline snap_off_geometry_result_t compute_snap_off_geometry(
+ 
+         if (needs_override)
+         {
++            const auto comfort = compute_comfort_geometry({workarea.x, workarea.y, max_w, max_h});
+             wf::geometry_t target = current_geometry;
+-            target.height = three_quarter_h;
+-            target.width  = std::min(three_quarter_w,
+-                std::max(1.0, std::round(target.height * 4.0 / 3.0)));
++            target.height = comfort.height;
++            target.width  = comfort.width;
+             return {target, false};
+         }
+ 
+diff --git a/plugins/ipc-rules/ipc-events.hpp b/plugins/ipc-rules/ipc-events.hpp
+index 7ad265af..fa3ffcb1 100644
+--- a/plugins/ipc-rules/ipc-events.hpp
++++ b/plugins/ipc-rules/ipc-events.hpp
+@@ -1,6 +1,7 @@
+ #pragma once
+ 
+ #include "ipc-rules-common.hpp"
++#include <cmath>
+ #include <set>
+ #include "wayfire/output-layout.hpp"
+ #include "wayfire/plugins/ipc/ipc-method-repository.hpp"
+@@ -139,6 +140,7 @@ class ipc_rules_events_methods_t : public wf::per_output_tracker_mixin_t<>
+         {"view-focused", get_generic_core_registration_cb(&on_kbfocus_changed)},
+         {"view-title-changed", get_generic_core_registration_cb(&on_title_changed)},
+         {"view-app-id-changed", get_generic_core_registration_cb(&on_app_id_changed)},
++        {"view-show-window-menu", get_generic_core_registration_cb(&on_show_window_menu)},
+         {"plugin-activation-state-changed", get_generic_core_registration_cb(&on_plugin_activation_changed)},
+         {"output-gain-focus", get_generic_core_registration_cb(&on_output_gain_focus)},
+         {"keyboard-modifier-state-changed", get_generic_core_registration_cb(&on_keyboard_modifiers)},
+@@ -265,6 +267,45 @@ class ipc_rules_events_methods_t : public wf::per_output_tracker_mixin_t<>
+         send_view_to_subscribes(ev->view, "view-unmapped");
+     };
+ 
++    wf::signal::connection_t<wf::view_show_window_menu_signal> on_show_window_menu =
++        [=] (wf::view_show_window_menu_signal *ev)
++    {
++        if (!ev || !ev->view || !ev->view->is_mapped())
++        {
++            return;
++        }
++
++        auto output = ev->view->get_output();
++        if (!output)
++        {
++            return;
++        }
++
++        wf::pointf_t output_pos = ev->view->get_surface_root_node()->to_global(
++            {(double)ev->relative_position.x, (double)ev->relative_position.y});
++        auto node = ev->view->get_surface_root_node()->parent();
++        while (node && (node != ev->view->get_transformed_node().get()))
++        {
++            output_pos = node->to_global(output_pos);
++            node = node->parent();
++        }
++
++        auto toplevel = wf::toplevel_cast(ev->view);
++        const bool can_resize = toplevel &&
++            ((toplevel->get_allowed_actions() & wf::VIEW_ALLOW_RESIZE) != 0);
++
++        wf::json_t data;
++        data["event"]  = "view-show-window-menu";
++        data["view"]   = ipc_rules::view_to_json(ev->view);
++        data["output"] = ipc_rules::output_to_json(output);
++        data["relative-position"]["x"] = ev->relative_position.x;
++        data["relative-position"]["y"] = ev->relative_position.y;
++        data["position"]["x"] = static_cast<int>(std::round(output_pos.x));
++        data["position"]["y"] = static_cast<int>(std::round(output_pos.y));
++        data["can-resize"] = can_resize;
++        send_event_to_subscribes(data, data["event"]);
++    };
++
+     wf::signal::connection_t<wf::view_set_output_signal> on_view_set_output =
+         [=] (wf::view_set_output_signal *ev)
+     {
+diff --git a/plugins/wm-actions/wm-actions.cpp b/plugins/wm-actions/wm-actions.cpp
+index 4af6faed..875435ae 100644
+--- a/plugins/wm-actions/wm-actions.cpp
++++ b/plugins/wm-actions/wm-actions.cpp
+@@ -16,6 +16,8 @@
+ #include "wayfire/toplevel-view.hpp"
+ #include <wayfire/view-helpers.hpp>
+ #include "wayfire/window-manager.hpp"
++#include <wayfire/workarea.hpp>
++#include <wayfire/plugins/common/move-drag-interface.hpp>
+ #include <unordered_map>
+ #include "wayfire/seat.hpp"
+ #include "wm-actions-signals.hpp"
+@@ -451,6 +453,8 @@ class wayfire_wm_actions_t : public wf::plugin_interface_t,
+     {
+         init_output_tracking();
+         ipc_repo->register_method("wm-actions/set-minimized", ipc_minimize);
++        ipc_repo->register_method("wm-actions/set-maximized", ipc_maximize);
++        ipc_repo->register_method("wm-actions/set-comfort-size", ipc_set_comfort_size);
+         ipc_repo->register_method("wm-actions/set-always-on-top", ipc_set_always_on_top);
+         ipc_repo->register_method("wm-actions/set-fullscreen", ipc_set_fullscreen);
+         ipc_repo->register_method("wm-actions/set-sticky", ipc_set_sticky);
+@@ -463,6 +467,8 @@ class wayfire_wm_actions_t : public wf::plugin_interface_t,
+     {
+         fini_output_tracking();
+         ipc_repo->unregister_method("wm-actions/set-minimized");
++        ipc_repo->unregister_method("wm-actions/set-maximized");
++        ipc_repo->unregister_method("wm-actions/set-comfort-size");
+         ipc_repo->unregister_method("wm-actions/set-always-on-top");
+         ipc_repo->unregister_method("wm-actions/set-fullscreen");
+         ipc_repo->unregister_method("wm-actions/set-sticky");
+@@ -509,6 +515,52 @@ class wayfire_wm_actions_t : public wf::plugin_interface_t,
+         });
+     };
+ 
++    wf::ipc::method_callback ipc_set_comfort_size = [=] (const wf::json_t& js)
++    {
++        auto view_id = wf::ipc::json_get_view_id(js);
++        wayfire_toplevel_view view = toplevel_cast(wf::ipc::find_view_by_id(view_id));
++        if (!view)
++        {
++            return wf::ipc::json_error("toplevel view id not found!");
++        }
++
++        if (!(view->get_allowed_actions() & wf::VIEW_ALLOW_RESIZE))
++        {
++            return wf::ipc::json_error("view cannot be resized");
++        }
++
++        auto output = view->get_output();
++        if (!output)
++        {
++            return wf::ipc::json_error("view has no output");
++        }
++
++        if (view->pending_fullscreen())
++        {
++            wf::get_core().default_wm->fullscreen_request(view, output, false);
++        }
++
++        if (view->minimized)
++        {
++            wf::get_core().default_wm->minimize_request(view, false);
++        }
++
++        const auto workarea = output->workarea->get_workarea();
++        const auto min_size = view->toplevel()->get_min_size();
++        const auto comfort  = wf::move_drag::compute_comfort_geometry(workarea, min_size);
++
++        std::optional<wf::point_t> ws;
++        if (auto wset = view->get_wset())
++        {
++            ws = wset->get_view_main_workspace(view);
++        }
++
++        wf::get_core().default_wm->update_last_windowed_geometry(view, comfort);
++        wf::get_core().default_wm->tile_request(view, 0, ws);
++        wf::get_core().default_wm->update_last_windowed_geometry(view, comfort);
++        return wf::ipc::json_ok();
++    };
++
+     wf::ipc::method_callback ipc_set_always_on_top = [=] (const wf::json_t& js)
+     {
+         return execute_for_view(js, [=] (wayfire_toplevel_view view, bool state)
+diff --git a/test/plugins/move/snap-off-test.cpp b/test/plugins/move/snap-off-test.cpp
+index 20dc0769..0f26bc0b 100644
+--- a/test/plugins/move/snap-off-test.cpp
++++ b/test/plugins/move/snap-off-test.cpp
+@@ -4,6 +4,7 @@
+ #include <wlr/util/edges.h>
+ #include <wayfire/plugins/common/move-drag-interface.hpp>
+ 
++using wf::move_drag::compute_comfort_geometry;
+ using wf::move_drag::compute_effective_relative_grab;
+ using wf::move_drag::compute_snap_off_geometry;
+ 
+@@ -269,3 +270,58 @@ TEST_CASE("Effective relative grab keeps WM top pinned at drop position using un
+         CHECK(drop_y == doctest::Approx(72.0));
+     }
+ }
++
++TEST_CASE("Comfort size geometry computes centered 4:3 at 3/4 workarea height")
++{
++    SUBCASE("Standard 16:9 workarea with bottom taskbar")
++    {
++        const wf::geometry_t wa{0, 0, 1920, 1027};
++        const auto comfort = compute_comfort_geometry(wa);
++        CHECK(comfort.height == doctest::Approx(770.0));
++        CHECK(comfort.width == doctest::Approx(1027.0));
++        CHECK(comfort.x == doctest::Approx(447.0));
++        CHECK(comfort.y == doctest::Approx(129.0));
++
++        // Matches maximized snap-off fallback dimensions exactly
++        const auto snap = compute_snap_off_geometry(wf::TILED_EDGES_ALL, wa, wa, std::nullopt);
++        REQUIRE(snap.override_geometry.has_value());
++        CHECK(snap.override_geometry->width == doctest::Approx(comfort.width));
++        CHECK(snap.override_geometry->height == doctest::Approx(comfort.height));
++    }
++
++    SUBCASE("Workarea with left taskbar preserves offset when centering")
++    {
++        const wf::geometry_t wa{53, 0, 1867, 1080};
++        const auto comfort = compute_comfort_geometry(wa);
++        CHECK(comfort.height == doctest::Approx(810.0));
++        CHECK(comfort.width == doctest::Approx(1080.0));
++        CHECK(comfort.x == doctest::Approx(53.0 + std::round((1867.0 - 1080.0) / 2.0)));
++        CHECK(comfort.y == doctest::Approx(135.0));
++    }
++
++    SUBCASE("Portrait workarea caps width at 3/4 workarea width")
++    {
++        const wf::geometry_t wa{0, 0, 1080, 1867};
++        const auto comfort = compute_comfort_geometry(wa);
++        CHECK(comfort.height == doctest::Approx(1400.0));
++        CHECK(comfort.width == doctest::Approx(810.0));
++        CHECK(comfort.x == doctest::Approx(135.0));
++        CHECK(comfort.y == doctest::Approx(234.0));
++    }
++
++    SUBCASE("Minimum window dimensions are respected and clamped to workarea")
++    {
++        const wf::geometry_t wa{0, 0, 1920, 1027};
++        const auto comfort = compute_comfort_geometry(wa, {1200, 900});
++        CHECK(comfort.width == doctest::Approx(1200.0));
++        CHECK(comfort.height == doctest::Approx(900.0));
++        CHECK(comfort.x == doctest::Approx(360.0));
++        CHECK(comfort.y == doctest::Approx(64.0));
++
++        const auto clamped = compute_comfort_geometry(wa, {2400, 1500});
++        CHECK(clamped.width == doctest::Approx(1920.0));
++        CHECK(clamped.height == doctest::Approx(1027.0));
++        CHECK(clamped.x == doctest::Approx(0.0));
++        CHECK(clamped.y == doctest::Approx(0.0));
++    }
++}

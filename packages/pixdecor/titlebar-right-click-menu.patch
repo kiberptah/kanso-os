@@ -1,0 +1,137 @@
+diff --git a/src/deco-layout.cpp b/src/deco-layout.cpp
+index d6e96c1..7225ad3 100644
+--- a/src/deco-layout.cpp
++++ b/src/deco-layout.cpp
+@@ -322,8 +322,9 @@ void pixdecor_layout_t::resize(int width, int height)
+     double radius = (rounded_corners && !maximized) ? int(shadow_radius) : 0;
+ 
+     this->layout_areas.clear();
+-    this->is_grabbed       = false;
+-    this->grab_allows_move = false;
++    this->is_grabbed          = false;
++    this->grab_allows_move    = false;
++    this->right_click_grabbed = false;
+ 
+     if (this->theme.get_title_height() > 0)
+     {
+@@ -557,20 +558,31 @@ pixdecor_layout_t::action_response_t pixdecor_layout_t::handle_press_event(uint3
+ {
+     if (button == BTN_RIGHT)
+     {
+-        if (!pressed)
++        auto area = find_area_at(current_input);
++        const auto is_header = [] (nonstd::observer_ptr<decoration_area_t> a) -> bool
+         {
+-            wayfire_view active_view = wf::get_core().seat->get_active_view();
+-            if (active_view)
++            if (!a)
+             {
+-                wf::view_show_window_menu_signal data;
+-                data.view = active_view;
+-                if (active_view->get_output())
+-                {
+-                    active_view->get_output()->emit(&data);
+-                }
+-
+-                wf::get_core().emit(&data);
++                return false;
+             }
++
++            const auto type = a->get_type();
++            return (type == DECORATION_AREA_TITLE) ||
++                   (type == DECORATION_AREA_MOVE) ||
++                   (type == DECORATION_AREA_BUTTON);
++        };
++
++        if (pressed)
++        {
++            right_click_grabbed = is_header(area);
++            return {DECORATION_ACTION_NONE, 0};
++        }
++
++        const bool trigger_menu = right_click_grabbed && is_header(area);
++        right_click_grabbed = false;
++        if (trigger_menu)
++        {
++            return {DECORATION_ACTION_SHOW_WINDOW_MENU, 0};
+         }
+ 
+         return {DECORATION_ACTION_NONE, 0};
+@@ -1011,6 +1023,7 @@ void pixdecor_layout_t::set_maximize(bool state)
+ 
+ void pixdecor_layout_t::handle_focus_lost()
+ {
++    this->right_click_grabbed = false;
+     if (is_grabbed)
+     {
+         this->is_grabbed       = false;
+diff --git a/src/deco-layout.hpp b/src/deco-layout.hpp
+index 1c7088c..b988512 100644
+--- a/src/deco-layout.hpp
++++ b/src/deco-layout.hpp
+@@ -109,6 +109,8 @@ enum decoration_layout_action_t
+     /* Axis actions */
+     DECORATION_ACTION_SHADE           = 6,
+     DECORATION_ACTION_UNSHADE         = 7,
++    /* Context menu action */
++    DECORATION_ACTION_SHOW_WINDOW_MENU = 8,
+ };
+ 
+ class pixdecor_theme_t;
+@@ -220,6 +222,11 @@ class pixdecor_layout_t
+ 
+     void set_maximize(bool state);
+ 
++    wf::point_t get_current_input() const
++    {
++        return current_input;
++    }
++
+   private:
+     const int titlebar_size;
+     const int border_size;
+@@ -236,6 +243,8 @@ class pixdecor_layout_t
+     bool is_grabbed = false;
+     /* Whether the active grab started in a draggable (move) decoration area */
+     bool grab_allows_move = false;
++    /* Whether a right-click press began inside the window header */
++    bool right_click_grabbed = false;
+     /* Position where the grab has started */
+     wf::point_t grab_origin;
+     /* Last position of the input */
+diff --git a/src/deco-subsurface.cpp b/src/deco-subsurface.cpp
+index ad7918c..f1e3514 100644
+--- a/src/deco-subsurface.cpp
++++ b/src/deco-subsurface.cpp
+@@ -489,6 +489,7 @@ class simple_decoration_node_t : public wf::scene::node_t, public wf::pointer_in
+ 
+         point -= wf::pointf_t{get_offset()};
+         layout.handle_motion(point.x, point.y);
++        current_cursor_position = point;
+     }
+ 
+     void handle_pointer_leave() override
+@@ -637,6 +638,23 @@ class simple_decoration_node_t : public wf::scene::node_t, public wf::pointer_in
+                 return wf::get_core().default_wm->minimize_request(view, true);
+                 break;
+ 
++              case DECORATION_ACTION_SHOW_WINDOW_MENU:
++                if (auto output = view->get_output())
++                {
++                    wf::view_show_window_menu_signal data;
++                    data.view = view;
++                    const auto input = layout.get_current_input();
++                    const auto off   = get_offset();
++                    data.relative_position = {
++                        input.x + off.x,
++                        input.y + off.y,
++                    };
++                    output->emit(&data);
++                    wf::get_core().emit(&data);
++                }
++
++                break;
++
+               default:
+                 break;
+             }

@@ -67,6 +67,7 @@ class TestLintGuards(unittest.TestCase):
             "kanso-prompter",
             "kanso-switcher",
             "kanso-volume",
+            "kanso-window-menu",
             "swaync",
             "greetd-regreet",
             "pavucontrol",

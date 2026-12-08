@@ -1,0 +1,16 @@
+[package]
+name = "kanso-window-menu-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Fast zero-GTK CLI client and headless checker for Kanso OS Window Header Menu"
+
+[[bin]]
+name = "kanso-window-menu"
+path = "src/main.rs"
+
+[dependencies]
+clap = { version = "4", features = ["derive"] }
+kanso-window-menu-core = { path = "../kanso-window-menu-core" }
+serde_json = "1"

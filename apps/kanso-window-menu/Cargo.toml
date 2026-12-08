@@ -1,0 +1,13 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/kanso-window-menu-core",
+    "crates/kanso-window-menu-cli",
+    "crates/kanso-window-menu-ui",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+repository = "https://github.com/kiberptah/kanso-os"

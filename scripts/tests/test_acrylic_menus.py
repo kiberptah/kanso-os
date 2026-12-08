@@ -21,6 +21,7 @@ class AcrylicContextMenuTests(unittest.TestCase):
         self.assertIn('!(app_id is "kanso-launcher-backdrop")', blur_line)
         self.assertIn('!(app_id is "kanso-switcher-backdrop")', blur_line)
         self.assertIn('!(app_id is "kanso-volume-backdrop")', blur_line)
+        self.assertIn('!(app_id is "kanso-window-menu-backdrop")', blur_line)
         self.assertIn('!(app_id is "kanso-notifications-backdrop")', blur_line)
         self.assertIn('!(app_id is "selection")', blur_line)
 
@@ -73,8 +74,11 @@ class AcrylicContextMenuTests(unittest.TestCase):
         volume = (
             REPO_ROOT / "apps/kanso-volume/crates/kanso-volume-ui/src/style.rs"
         ).read_text(encoding="utf-8")
+        window_menu = (
+            REPO_ROOT / "apps/kanso-window-menu/crates/kanso-window-menu-ui/src/style.rs"
+        ).read_text(encoding="utf-8")
 
-        for css in (gtk3, gtk4, sfwbar, notifications, switcher, volume):
+        for css in (gtk3, gtk4, sfwbar, notifications, switcher, volume, window_menu):
             self.assertIn("border: 1px solid @kanso_outline;", css)
             self.assertIn("box-shadow: inset 0 2px 0 @kanso_top_bevel;", css)
 

@@ -1,0 +1,4 @@
+### Window Header Context Menu & Comfort Size
+- Added right-click window header context menu (`kanso-window-menu` GTK3/`gtk-layer-shell`/Rust daemon supervised by `kanso-window-menu.service` in `kanso-session.target`) with Acrylic styling, click-outside dismissal, keyboard navigation, and dynamic **Maximize / Restore**, **Comfort Size**, **Minimize**, and **Close** actions.
+- Patched Wayfire (`window-menu-ipc-and-comfort-size.patch`) to expose the `view-show-window-menu` IPC event (serving both SSD and CSD `xdg_toplevel.show_window_menu` clients), register `wm-actions/set-maximized`, and add `wm-actions/set-comfort-size` sharing the canonical 3/4-height 4:3 centered comfort geometry with snap-off resizing.
+- Patched `pixdecor` (`titlebar-right-click-menu.patch`) so right-clicking any window's SSD header (active or inactive, excluding resize borders and shadows) emits `view_show_window_menu_signal` for the owning view with exact click coordinates.
