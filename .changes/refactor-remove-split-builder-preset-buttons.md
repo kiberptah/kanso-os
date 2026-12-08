@@ -1,0 +1,1 @@
+Remove the 3 quick-fill preset buttons from the `kanso-settings` Stereo Pair Split Builder to keep the dialog clean, relying on hardware-accurate neutral `Main Out (1-2)` / `Line Out (3-4)` defaults plus inline rename and icon toggle controls.

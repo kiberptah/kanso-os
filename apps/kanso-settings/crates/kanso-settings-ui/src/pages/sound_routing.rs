@@ -133,7 +133,7 @@ pub fn render_split_builder(
     container.pack_start(&hdr, false, false, 0);
 
     let hint = Label::new(Some(
-        "Assign hardware output channels to independent stereo devices. Use Test L / R to identify each jack live, then pick a role preset or rename freely.",
+        "Assign hardware output channels to independent stereo devices. Use Test L / R to identify each jack live.",
     ));
     hint.set_halign(Align::Start);
     hint.set_xalign(0.0);
@@ -142,88 +142,9 @@ pub fn render_split_builder(
     hint.style_context().add_class("kanso-muted");
     container.pack_start(&hint, false, false, 0);
 
-    // Quick 1-click role presets for standard 2-pair (4-output) interfaces
-    let pair_total = draft_snapshot.pairs.len();
-    if pair_total == 2 {
-        let preset_flow = FlowBox::new();
-        preset_flow.set_selection_mode(SelectionMode::None);
-        preset_flow.set_homogeneous(false);
-        preset_flow.set_row_spacing(6);
-        preset_flow.set_column_spacing(6);
-        preset_flow.set_halign(Align::Start);
-
-        let presets: [(&str, &str, &str, &str, &str); 3] = [
-            (
-                "Main (1-2) & Line (3-4)",
-                "Main Out (1-2)",
-                "audio-speakers-symbolic",
-                "Line Out (3-4)",
-                "audio-speakers-symbolic",
-            ),
-            (
-                "Monitors (1-2) & Headphones (3-4)",
-                "Monitors (1-2)",
-                "audio-speakers-symbolic",
-                "Headphones (3-4)",
-                "audio-headphones-symbolic",
-            ),
-            (
-                "Headphones (1-2) & Monitors (3-4)",
-                "Headphones (1-2)",
-                "audio-headphones-symbolic",
-                "Monitors (3-4)",
-                "audio-speakers-symbolic",
-            ),
-        ];
-
-        for (btn_label, p0_suffix, p0_icon, p1_suffix, p1_icon) in presets {
-            let pbtn = Button::with_label(btn_label);
-            pbtn.set_focus_on_click(false);
-            pbtn.style_context().add_class("kanso-sound-test-ch-btn");
-            let dcell = Rc::clone(draft_cell);
-            let cont = container.clone();
-            let on_test = Rc::clone(&callbacks.on_test_channel);
-            let on_apply = Rc::clone(&callbacks.on_apply);
-            let on_remove = Rc::clone(&callbacks.on_remove);
-            let on_cancel = Rc::clone(&callbacks.on_cancel);
-            pbtn.connect_clicked(move |_| {
-                let updated = {
-                    let mut guard = dcell.borrow_mut();
-                    if let Some(d) = guard.as_mut() {
-                        if d.pairs.len() == 2 {
-                            let dev = d.device_label.clone();
-                            d.pairs[0].name = format!("{dev} {p0_suffix}");
-                            d.pairs[0].icon = p0_icon.to_string();
-                            d.pairs[1].name = format!("{dev} {p1_suffix}");
-                            d.pairs[1].icon = p1_icon.to_string();
-                            true
-                        } else {
-                            false
-                        }
-                    } else {
-                        false
-                    }
-                };
-                if updated {
-                    render_split_builder(
-                        &cont,
-                        &dcell,
-                        SplitBuilderCallbacks {
-                            on_test_channel: Rc::clone(&on_test),
-                            on_apply: Rc::clone(&on_apply),
-                            on_remove: Rc::clone(&on_remove),
-                            on_cancel: Rc::clone(&on_cancel),
-                        },
-                    );
-                }
-            });
-            preset_flow.add(&pbtn);
-        }
-        container.pack_start(&preset_flow, false, false, 0);
-    }
-
     // Pair rows
     let pairs_box = GtkBox::new(Orientation::Vertical, 8);
+    let pair_total = draft_snapshot.pairs.len();
     for (idx, pair) in draft_snapshot.pairs.iter().enumerate() {
         let pair_card = GtkBox::new(Orientation::Vertical, 6);
         pair_card.style_context().add_class("kanso-sound-pair-row");
