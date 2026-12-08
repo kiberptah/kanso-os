@@ -1,0 +1,1 @@
+- Center the workspace number inside its rounded square frame using exact Cairo vector path extents to eliminate pixel rounding drift and subpixel color fringing.
