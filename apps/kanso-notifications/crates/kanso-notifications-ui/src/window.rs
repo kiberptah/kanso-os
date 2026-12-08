@@ -3259,7 +3259,7 @@ pub fn run_daemon(paths: KansoNotificationPaths, show_on_start: bool) -> Result<
     let center_footer_archive_row = GtkBox::new(Orientation::Horizontal, 8);
     center_footer_archive_row.set_hexpand(true);
     center_footer_archive_row.set_halign(Align::Fill);
-    let footer_note = Label::new(Some("Cleared on log out"));
+    let footer_note = Label::new(Some("Archive gets cleared on log out"));
     footer_note.set_halign(Align::Fill);
     footer_note.set_xalign(0.0);
     footer_note.set_hexpand(true);
