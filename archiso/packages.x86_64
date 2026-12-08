@@ -91,7 +91,6 @@ pipewire-pulse
 pipewire-jack
 wireplumber
 lib32-pipewire
-pavucontrol
 bluez
 bluez-utils
 blueman

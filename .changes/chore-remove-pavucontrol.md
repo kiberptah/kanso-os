@@ -1,0 +1,1 @@
+- chore(audio,docs): remove `pavucontrol` from the default package list (`archiso/packages.x86_64`) and document Kanso OS's native `libpulse` audio controllers (`kanso-volume` taskbar popover + `kanso-settings --page sound`) in `AGENTS.md` and `docs/custom_arch_wayland_system_plan.md`.
