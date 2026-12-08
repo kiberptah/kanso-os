@@ -855,6 +855,7 @@ pub(crate) fn build_frame_css(geo: &AnchorGeometry) -> String {
     let inner_r_tr = (r_tr - b_t.max(b_r)).max(0);
     let inner_r_br = (r_br - b_b.max(b_r)).max(0);
     let inner_r_bl = (r_bl - b_b.max(b_l)).max(0);
+    let pinned_scroll_bottom_pad = (inner_r_br - 4).max(0);
 
     format!(
         r#"
@@ -883,6 +884,10 @@ pub(crate) fn build_frame_css(geo: &AnchorGeometry) -> String {
 }}
 .kanso-pinned-pane {{
     border-radius: 0px 0px {inner_r_br}px 0px;
+}}
+.kanso-pinned-pane .kanso-scroll scrollbar.vertical,
+.kanso-pinned-pane .kanso-scroll scrollbar.vertical:hover {{
+    margin-bottom: {pinned_scroll_bottom_pad}px;
 }}
 "#
     )
@@ -1058,6 +1063,17 @@ mod tests {
                 .and_then(|s| s.split('}').next())
                 .expect(".kanso-pinned-pane rule must exist");
             assert!(pinned_block.contains(expected_pinned_radius));
+
+            let scroll_block = css
+                .split(".kanso-pinned-pane .kanso-scroll scrollbar.vertical,")
+                .nth(1)
+                .and_then(|s| s.split('}').next())
+                .expect("pinned vertical scrollbar margin rule must exist");
+            let expected_scroll_margin = match edge {
+                TaskbarEdge::Top | TaskbarEdge::Left => "margin-bottom: 5px;",
+                TaskbarEdge::Bottom | TaskbarEdge::Right => "margin-bottom: 0px;",
+            };
+            assert!(scroll_block.contains(expected_scroll_margin));
         }
     }
 

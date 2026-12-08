@@ -234,6 +234,7 @@ impl LauncherDaemon {
         frame.style_context().add_class("kanso-launcher-frame");
         frame.set_size_request(config.width_px, config.height_px);
         let extrude_anim = ExtrudeAnimator::attach(&window, &frame);
+        extrude_anim.set_anchor_geometry(&anchor);
 
         // Top search bar (always focused on open so the user can type immediately)
         let search_bar = GtkBox::new(Orientation::Horizontal, 0);
@@ -3348,6 +3349,7 @@ impl LauncherDaemon {
                 self.config = new_config;
                 self.anchor = new_anchor;
                 self.pinned_metrics = new_metrics;
+                self.extrude_anim.set_anchor_geometry(&self.anchor);
                 apply_extruded_classes(
                     self.frame.upcast_ref(),
                     self.bevel_overlay.upcast_ref(),

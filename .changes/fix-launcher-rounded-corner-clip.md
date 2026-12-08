@@ -1,0 +1,1 @@
+- `kanso-launcher`: Clip launcher child content strictly to the inner rounded corner path in Cairo and inset the pinned pane's vertical scrollbar above the bottom-right corner curve so scrollbars and scrolled content never bleed through rounded corners.
