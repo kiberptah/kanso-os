@@ -50,6 +50,8 @@ const PERSIST_DEBOUNCE_MS: u64 = 250;
 const CENTER_TOOLTIP_DELAY_MS: u64 = 600;
 const UNDO_BAR_TIMEOUT_MS: u64 = 4000;
 const CENTER_TICK_INTERVAL_SECS: u32 = 30;
+const GROUP_CHILD_INDENT_PX: i32 = 14;
+const GROUP_REVEAL_DURATION_MS: u32 = 200;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum CenterViewMode {
@@ -57,11 +59,32 @@ enum CenterViewMode {
     Archive,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum CenterNavItem {
     Single(u32),
-    CollapsedGroup { group_key: String },
+    GroupHeader { group_key: String },
+    GroupToggle { group_key: String },
     Archived(u32),
+}
+
+enum FeedEntry {
+    Single {
+        item: CenterNavItem,
+        card: GtkBox,
+    },
+    Group {
+        group_key: String,
+        more_count: usize,
+        header_card: GtkBox,
+        header_chevron: Image,
+        first_id: u32,
+        first_card: GtkBox,
+        rest_revealer: Revealer,
+        rest_items: Vec<(u32, GtkBox)>,
+        toggle_card: GtkBox,
+        toggle_icon: Image,
+        toggle_label: Label,
+    },
 }
 
 struct ToastTimerEntry {
@@ -127,6 +150,7 @@ struct DaemonState {
     // Center selection, expand, new-at-open, & live timestamp state
     expanded_bodies: HashSet<u32>,
     session_new_ids: HashSet<u32>,
+    feed_entries: Vec<FeedEntry>,
     nav_items: Vec<CenterNavItem>,
     nav_cards: Vec<GtkBox>,
     live_time_labels: Vec<(u64, Label)>,
@@ -246,6 +270,40 @@ fn attach_pointer_cursor<W: WidgetExt>(widget: &W) {
     widget.connect_unmap(|w| {
         set_widget_cursor(w, None);
     });
+}
+
+/// Tracks pointer crossing on a wrapping `EventBox` and toggles the `.hovered` CSS class
+/// on `target` (needed in GTK3 because `GtkBox` containers do not set `:hover`/`PRELIGHT`).
+fn attach_hover_class(event_box: &EventBox, target: &GtkBox) {
+    event_box.add_events(EventMask::ENTER_NOTIFY_MASK | EventMask::LEAVE_NOTIFY_MASK);
+    {
+        let target_enter = target.clone();
+        event_box.connect_enter_notify_event(move |_, _| {
+            target_enter.style_context().add_class("hovered");
+            glib::Propagation::Proceed
+        });
+    }
+    {
+        let target_leave = target.clone();
+        event_box.connect_leave_notify_event(move |_, ev| {
+            if ev.detail() != NotifyType::Inferior {
+                target_leave.style_context().remove_class("hovered");
+            }
+            glib::Propagation::Proceed
+        });
+    }
+    {
+        let target_clear = target.clone();
+        event_box.connect_hide(move |_| {
+            target_clear.style_context().remove_class("hovered");
+        });
+    }
+    {
+        let target_clear = target.clone();
+        event_box.connect_unmap(move |_| {
+            target_clear.style_context().remove_class("hovered");
+        });
+    }
 }
 
 /// Attaches a strictly in-window `GtkOverlay` hover tooltip pill to a Notification Center
@@ -743,6 +801,76 @@ impl DaemonState {
     fn stop_center_tick_timer(&mut self) {
         if let Some(src) = self.center_tick_timer.take() {
             src.remove();
+        }
+    }
+
+    fn sync_nav_from_feed_entries(&mut self) {
+        let prev_item = self
+            .selected_nav
+            .and_then(|idx| self.nav_items.get(idx).cloned());
+        for card in &self.nav_cards {
+            set_css_class(card, "selected", false);
+        }
+
+        let mut items = Vec::new();
+        let mut cards = Vec::new();
+        for entry in &self.feed_entries {
+            match entry {
+                FeedEntry::Single { item, card } => {
+                    items.push(item.clone());
+                    cards.push(card.clone());
+                }
+                FeedEntry::Group {
+                    group_key,
+                    header_card,
+                    first_id,
+                    first_card,
+                    rest_items,
+                    toggle_card,
+                    ..
+                } => {
+                    items.push(CenterNavItem::GroupHeader {
+                        group_key: group_key.clone(),
+                    });
+                    cards.push(header_card.clone());
+                    items.push(CenterNavItem::Single(*first_id));
+                    cards.push(first_card.clone());
+                    if self.store.is_group_expanded(group_key) {
+                        for (id, card) in rest_items {
+                            items.push(CenterNavItem::Single(*id));
+                            cards.push(card.clone());
+                        }
+                    }
+                    items.push(CenterNavItem::GroupToggle {
+                        group_key: group_key.clone(),
+                    });
+                    cards.push(toggle_card.clone());
+                }
+            }
+        }
+
+        self.nav_items = items;
+        self.nav_cards = cards;
+
+        if self.nav_items.is_empty() {
+            self.selected_nav = None;
+            return;
+        }
+
+        if let Some(prev) = prev_item {
+            if let Some(pos) = self.nav_items.iter().position(|it| it == &prev) {
+                self.selected_nav = Some(pos);
+            } else if let Some(idx) = self.selected_nav {
+                self.selected_nav = Some(idx.min(self.nav_items.len() - 1));
+            }
+        } else if let Some(idx) = self.selected_nav {
+            self.selected_nav = Some(idx.min(self.nav_items.len() - 1));
+        }
+
+        if let Some(idx) = self.selected_nav {
+            if let Some(card) = self.nav_cards.get(idx) {
+                set_css_class(card, "selected", true);
+            }
         }
     }
 
@@ -1640,7 +1768,7 @@ fn build_notification_card(
     state_rc: &Rc<RefCell<DaemonState>>,
     rec: &NotificationRecord,
     surface: CardSurface,
-    collapsed_more_count: Option<(String, usize)>,
+    in_group: bool,
     selected: bool,
 ) -> (GtkBox, GtkBox, Option<(u64, Label)>) {
     let id = rec.id;
@@ -1648,14 +1776,15 @@ fn build_notification_card(
     let is_archive = surface == CardSurface::ArchiveCenter;
     let has_default_action = !is_archive && !rec.restored_from_disk && rec.has_default_action;
     let is_restored_active = surface == CardSurface::ActiveCenter && rec.restored_from_disk;
-    let is_clickable = has_default_action || is_restored_active || collapsed_more_count.is_some();
+    let is_clickable = has_default_action || is_restored_active;
     let is_new_this_open =
         surface == CardSurface::ActiveCenter && state_rc.borrow().session_new_ids.contains(&id);
 
     let card_width = if is_toast {
         state_rc.borrow().config.toast_width_px
     } else {
-        state_rc.borrow().config.center_width_px - 24
+        let indent = if in_group { GROUP_CHILD_INDENT_PX } else { 0 };
+        state_rc.borrow().config.center_width_px - 24 - indent
     };
 
     let outer = GtkBox::new(Orientation::Vertical, 0);
@@ -1765,7 +1894,6 @@ fn build_notification_card(
     close_btn.set_image(Some(&close_icon));
     let close_tip: &'static str = match surface {
         CardSurface::Toast => "Hide banner to Notifications",
-        CardSurface::ActiveCenter if collapsed_more_count.is_some() => "Archive app group",
         CardSurface::ActiveCenter => "Move to Archive",
         CardSurface::ArchiveCenter => "Delete permanently",
     };
@@ -1776,16 +1904,9 @@ fn build_notification_card(
     }
     {
         let rc = state_rc.clone();
-        let group_to_archive = collapsed_more_count.as_ref().map(|(k, _)| k.clone());
         close_btn.connect_clicked(move |_| match surface {
             CardSurface::Toast => dismiss_toast_card(&rc, id),
-            CardSurface::ActiveCenter => {
-                if let Some(ref gk) = group_to_archive {
-                    archive_group_cards(&rc, gk);
-                } else {
-                    archive_notification_card(&rc, id);
-                }
-            }
+            CardSurface::ActiveCenter => archive_notification_card(&rc, id),
             CardSurface::ArchiveCenter => delete_archived_card(&rc, id),
         });
     }
@@ -1918,7 +2039,8 @@ fn build_notification_card(
             let preview_w = if is_toast {
                 (card_width - 28).max(160)
             } else {
-                (state_rc.borrow().config.center_width_px - 56).max(160)
+                let indent = if in_group { GROUP_CHILD_INDENT_PX } else { 0 };
+                (state_rc.borrow().config.center_width_px - 56 - indent).max(160)
             };
             let preview = build_rounded_pixbuf_widget(pb, preview_w, 156, 8.0, false);
             card.pack_start(&preview, false, false, 2);
@@ -2060,40 +2182,6 @@ fn build_notification_card(
         card.pack_start(&actions_row, false, false, 2);
     }
 
-    // 7. Collapsed App Group Expand Row (Active Center only)
-    if let Some((ref group_key, more_count)) = collapsed_more_count {
-        let expand_btn = Button::new();
-        expand_btn.set_relief(ReliefStyle::None);
-        expand_btn.set_focus_on_click(false);
-        expand_btn.set_halign(Align::Start);
-        attach_pointer_cursor(&expand_btn);
-        expand_btn
-            .style_context()
-            .add_class("kanso-notif-expand-btn");
-        expand_btn
-            .style_context()
-            .add_class("kanso-notif-group-expand-row");
-        let expand_inner = GtkBox::new(Orientation::Horizontal, 4);
-        let down_icon = Image::from_icon_name(Some("pan-down-symbolic"), IconSize::Menu);
-        down_icon.set_pixel_size(13);
-        let lbl = Label::new(Some(&format!(
-            "{more_count} more from {}",
-            rec.display_app_name
-        )));
-        lbl.set_ellipsize(EllipsizeMode::End);
-        lbl.style_context().add_class("kanso-micro-strong");
-        expand_inner.pack_start(&down_icon, false, false, 0);
-        expand_inner.pack_start(&lbl, false, false, 0);
-        expand_btn.add(&expand_inner);
-        let rc = state_rc.clone();
-        let gk = group_key.clone();
-        expand_btn.connect_clicked(move |_| {
-            rc.borrow_mut().store.toggle_group_expanded(&gk);
-            rebuild_center_feed(&rc);
-        });
-        card.pack_start(&expand_btn, false, false, 0);
-    }
-
     event_box.add(&card);
     if is_clickable {
         attach_pointer_cursor(&event_box);
@@ -2101,18 +2189,12 @@ fn build_notification_card(
 
     // Unified pointer interactions across all contexts:
     // - Right-click (3) AND Middle-click (2) perform the exact same action (Archive)
-    //   on both Floating Toasts and Active Center cards/groups, and are safe no-ops in Archive view.
+    //   on both Floating Toasts and Active Center cards, and are safe no-ops in Archive view.
     {
         let rc = state_rc.clone();
-        let group_expand_key = collapsed_more_count.as_ref().map(|(k, _)| k.clone());
         event_box.connect_button_press_event(move |_, ev| {
             match ev.button() {
                 1 => {
-                    if let Some(ref gk) = group_expand_key {
-                        rc.borrow_mut().store.toggle_group_expanded(gk);
-                        rebuild_center_feed(&rc);
-                        return glib::Propagation::Stop;
-                    }
                     if has_default_action {
                         invoke_notification_action(&rc, id, DEFAULT_ACTION_KEY, is_toast);
                         return glib::Propagation::Stop;
@@ -2127,16 +2209,8 @@ fn build_notification_card(
                     }
                 }
                 2 | 3 => match surface {
-                    CardSurface::Toast => {
+                    CardSurface::Toast | CardSurface::ActiveCenter => {
                         archive_notification_card(&rc, id);
-                        return glib::Propagation::Stop;
-                    }
-                    CardSurface::ActiveCenter => {
-                        if let Some(ref gk) = group_expand_key {
-                            archive_group_cards(&rc, gk);
-                        } else {
-                            archive_notification_card(&rc, id);
-                        }
                         return glib::Propagation::Stop;
                     }
                     CardSurface::ArchiveCenter => {
@@ -2150,85 +2224,129 @@ fn build_notification_card(
         });
     }
 
-    let peek = if collapsed_more_count.is_some() {
-        let p = GtkBox::new(Orientation::Horizontal, 0);
-        p.style_context().add_class("kanso-notif-group-peek");
-        Some(p)
-    } else {
-        None
-    };
+    attach_hover_class(&event_box, &card);
 
-    // GTK3 GtkBox widgets do not automatically receive :hover / PRELIGHT state,
-    // so track pointer crossing on the wrapping EventBox and toggle `.hovered`
-    // across both floating toasts and Notification Center cards.
-    {
-        let card_enter = card.clone();
-        let peek_enter = peek.clone();
-        let rc = state_rc.clone();
-        event_box.connect_enter_notify_event(move |_, ev| {
-            card_enter.style_context().add_class("hovered");
-            if let Some(ref p) = peek_enter {
-                p.style_context().add_class("hovered");
-            }
-            if is_toast && ev.detail() != NotifyType::Inferior {
-                pause_toast_timer(&rc, id, Some(true), None);
-            }
-            glib::Propagation::Proceed
-        });
-    }
-    {
-        let card_leave = card.clone();
-        let peek_leave = peek.clone();
-        let rc = state_rc.clone();
-        event_box.connect_leave_notify_event(move |_, ev| {
-            if ev.detail() != NotifyType::Inferior {
-                card_leave.style_context().remove_class("hovered");
-                if let Some(ref p) = peek_leave {
-                    p.style_context().remove_class("hovered");
+    if is_toast {
+        {
+            let rc = state_rc.clone();
+            event_box.connect_enter_notify_event(move |_, ev| {
+                if ev.detail() != NotifyType::Inferior {
+                    pause_toast_timer(&rc, id, Some(true), None);
                 }
-                if is_toast {
+                glib::Propagation::Proceed
+            });
+        }
+        {
+            let rc = state_rc.clone();
+            event_box.connect_leave_notify_event(move |_, ev| {
+                if ev.detail() != NotifyType::Inferior {
                     resume_toast_timer_if_idle(&rc, id, Some(false), None);
                 }
-            }
-            glib::Propagation::Proceed
-        });
-    }
-    {
-        let card_clear = card.clone();
-        let peek_clear = peek.clone();
-        event_box.connect_hide(move |_| {
-            card_clear.style_context().remove_class("hovered");
-            if let Some(ref p) = peek_clear {
-                p.style_context().remove_class("hovered");
-            }
-        });
-    }
-    {
-        let card_clear = card.clone();
-        let peek_clear = peek.clone();
-        event_box.connect_unmap(move |_| {
-            card_clear.style_context().remove_class("hovered");
-            if let Some(ref p) = peek_clear {
-                p.style_context().remove_class("hovered");
-            }
-        });
+                glib::Propagation::Proceed
+            });
+        }
     }
 
     outer.pack_start(&event_box, false, false, 0);
 
-    if let Some(ref p) = peek {
-        outer.pack_start(p, false, false, 0);
-    }
-
     (outer, card, time_tracker)
 }
 
+/// Expands or collapses a grouped app section in place with a smooth `SlideDown`
+/// revealer animation, keeping the header bubble, bottom `+X more` / `Show less`
+/// bubble, keyboard navigation index, and adaptive layer-shell window height in sync.
+fn toggle_group_in_place(state_rc: &Rc<RefCell<DaemonState>>, group_key: &str) {
+    let (expanded, revealer_opt, center_win, center_width) = {
+        let mut s = state_rc.borrow_mut();
+        s.hide_center_tooltip();
+        let expanded = s.store.toggle_group_expanded(group_key);
+        let mut rev = None;
+        for entry in &s.feed_entries {
+            if let FeedEntry::Group {
+                group_key: gk,
+                more_count,
+                header_chevron,
+                rest_revealer,
+                toggle_icon,
+                toggle_label,
+                ..
+            } = entry
+            {
+                if gk == group_key {
+                    let icon_name = if expanded {
+                        "pan-up-symbolic"
+                    } else {
+                        "pan-down-symbolic"
+                    };
+                    header_chevron.set_from_icon_name(Some(icon_name), IconSize::Menu);
+                    toggle_icon.set_from_icon_name(Some(icon_name), IconSize::Menu);
+                    if expanded {
+                        toggle_label.set_text("Show less");
+                    } else {
+                        toggle_label.set_text(&format!("+{more_count} more"));
+                    }
+                    rev = Some(rest_revealer.clone());
+                    break;
+                }
+            }
+        }
+        s.sync_nav_from_feed_entries();
+        (
+            expanded,
+            rev,
+            s.center_window.clone(),
+            s.config.center_width_px,
+        )
+    };
+
+    if let Some(revealer) = revealer_opt {
+        revealer.set_reveal_child(expanded);
+        let weak = Rc::downgrade(state_rc);
+        let win_tick = center_win.clone();
+        let started_ms = now_epoch_ms();
+        let min_settle_ms = u64::from(GROUP_REVEAL_DURATION_MS) + 20;
+        let max_settle_ms = u64::from(GROUP_REVEAL_DURATION_MS) + 180;
+        revealer.add_tick_callback(move |rev, _| {
+            let Some(rc) = weak.upgrade() else {
+                return glib::ControlFlow::Break;
+            };
+            if !expanded {
+                win_tick.resize(center_width, 1);
+            }
+            if let Ok(mut s) = rc.try_borrow_mut() {
+                if s.store.is_center_visible() {
+                    s.apply_anchors(false);
+                    s.update_backdrop_input_region(false);
+                }
+            }
+            let elapsed = now_epoch_ms().saturating_sub(started_ms);
+            let settled =
+                rev.reveals_child() == rev.is_child_revealed() && elapsed >= min_settle_ms;
+            if settled || elapsed >= max_settle_ms {
+                if !expanded {
+                    win_tick.resize(center_width, 1);
+                }
+                if let Ok(mut s) = rc.try_borrow_mut() {
+                    if s.store.is_center_visible() {
+                        s.apply_anchors(false);
+                        s.update_backdrop_input_region(false);
+                    }
+                }
+                return glib::ControlFlow::Break;
+            }
+            glib::ControlFlow::Continue
+        });
+    } else {
+        rebuild_center_feed(state_rc);
+    }
+}
+
 fn rebuild_center_feed(state_rc: &Rc<RefCell<DaemonState>>) {
-    let (view_mode, selected_nav, center_width) = {
+    let (view_mode, center_width) = {
         let mut s = state_rc.borrow_mut();
         s.hide_center_tooltip();
         reset_window_cursor(&s.center_window);
-        (s.view_mode, s.selected_nav, s.config.center_width_px)
+        (s.view_mode, s.config.center_width_px)
     };
 
     let feed = state_rc.borrow().center_feed.clone();
@@ -2236,8 +2354,7 @@ fn rebuild_center_feed(state_rc: &Rc<RefCell<DaemonState>>) {
         feed.remove(&child);
     }
 
-    let mut nav_items = Vec::new();
-    let mut nav_cards = Vec::new();
+    let mut feed_entries = Vec::new();
     let mut live_time_labels = Vec::new();
 
     match view_mode {
@@ -2260,81 +2377,83 @@ fn rebuild_center_feed(state_rc: &Rc<RefCell<DaemonState>>) {
                 if group.ids.len() == 1 {
                     let id = group.ids[0];
                     if let Some(rec) = records_snapshot.get(&id) {
-                        let nav_idx = nav_items.len();
-                        nav_items.push(CenterNavItem::Single(id));
                         let (outer, inner_card, time_tr) = build_notification_card(
                             state_rc,
                             rec,
                             CardSurface::ActiveCenter,
-                            None,
-                            selected_nav == Some(nav_idx),
+                            false,
+                            false,
                         );
-                        nav_cards.push(inner_card);
-                        if let Some(t) = time_tr {
-                            live_time_labels.push(t);
-                        }
-                        feed.pack_start(&outer, false, false, 0);
-                    }
-                } else if !group.expanded {
-                    let latest_id = group.ids[0];
-                    let more_count = group.ids.len() - 1;
-                    if let Some(rec) = records_snapshot.get(&latest_id) {
-                        let nav_idx = nav_items.len();
-                        nav_items.push(CenterNavItem::CollapsedGroup {
-                            group_key: group.group_key.clone(),
+                        feed_entries.push(FeedEntry::Single {
+                            item: CenterNavItem::Single(id),
+                            card: inner_card,
                         });
-                        let (outer, inner_card, time_tr) = build_notification_card(
-                            state_rc,
-                            rec,
-                            CardSurface::ActiveCenter,
-                            Some((group.group_key.clone(), more_count)),
-                            selected_nav == Some(nav_idx),
-                        );
-                        nav_cards.push(inner_card);
                         if let Some(t) = time_tr {
                             live_time_labels.push(t);
                         }
                         feed.pack_start(&outer, false, false, 0);
                     }
                 } else {
-                    let group_box = GtkBox::new(Orientation::Vertical, 6);
+                    let Some(&first_id) = group.ids.first() else {
+                        continue;
+                    };
+                    let Some(first_rec) = records_snapshot.get(&first_id) else {
+                        continue;
+                    };
+                    let more_count = group.ids.len().saturating_sub(1);
+                    let group_box = GtkBox::new(Orientation::Vertical, 0);
+                    group_box.set_hexpand(true);
+                    group_box.set_halign(Align::Fill);
 
-                    let gh = GtkBox::new(Orientation::Horizontal, 6);
-                    gh.style_context().add_class("kanso-notif-group-header");
+                    // 1. Separate Group Header Bubble (app icon + name + count + chevron + close)
+                    let header_event = EventBox::new();
+                    header_event.set_above_child(false);
+                    header_event.add_events(
+                        EventMask::BUTTON_PRESS_MASK
+                            | EventMask::ENTER_NOTIFY_MASK
+                            | EventMask::LEAVE_NOTIFY_MASK,
+                    );
+                    attach_pointer_cursor(&header_event);
+
+                    let header_card = GtkBox::new(Orientation::Horizontal, 8);
+                    header_card.set_hexpand(true);
+                    header_card.set_halign(Align::Fill);
+                    header_card
+                        .style_context()
+                        .add_class("kanso-notif-group-header-bubble");
+
                     let icon_name = resolve_gtk_icon_name(&group.app_icon);
                     let icon = Image::from_icon_name(Some(&icon_name), IconSize::Menu);
-                    icon.set_pixel_size(14);
-                    let title = Label::new(Some(&format!(
-                        "{} · {}",
-                        group.display_app_name,
-                        group.ids.len()
-                    )));
-                    title.set_halign(Align::Start);
-                    title.set_hexpand(true);
-                    title.style_context().add_class("kanso-micro-strong");
-                    title.style_context().add_class("kanso-notif-app-name");
+                    icon.set_pixel_size(16);
+                    icon.set_valign(Align::Center);
 
-                    let collapse_btn = Button::new();
-                    collapse_btn.set_relief(ReliefStyle::None);
-                    collapse_btn.set_focus_on_click(false);
-                    attach_pointer_cursor(&collapse_btn);
-                    collapse_btn
+                    let title = Label::new(Some(&group.display_app_name));
+                    title.set_halign(Align::Fill);
+                    title.set_xalign(0.0);
+                    title.set_hexpand(true);
+                    title.set_max_width_chars(1);
+                    title.set_ellipsize(EllipsizeMode::End);
+                    title.style_context().add_class("kanso-caption-strong");
+                    title.style_context().add_class("kanso-notif-group-title");
+
+                    let count_pill = Label::new(Some(&group.ids.len().to_string()));
+                    count_pill.set_valign(Align::Center);
+                    count_pill.style_context().add_class("kanso-overline");
+                    count_pill
                         .style_context()
-                        .add_class("kanso-notif-mini-btn");
-                    attach_center_tooltip(state_rc, &collapse_btn, |_| {
-                        Some("Collapse group".to_string())
-                    });
-                    let up_icon = Image::from_icon_name(Some("pan-up-symbolic"), IconSize::Menu);
-                    up_icon.set_pixel_size(13);
-                    collapse_btn.set_image(Some(&up_icon));
-                    {
-                        let rc = state_rc.clone();
-                        let gk = group.group_key.clone();
-                        collapse_btn.connect_clicked(move |_| {
-                            rc.borrow_mut().store.toggle_group_expanded(&gk);
-                            rebuild_center_feed(&rc);
-                        });
-                    }
+                        .add_class("kanso-notif-group-count-pill");
+
+                    let chevron_name = if group.expanded {
+                        "pan-up-symbolic"
+                    } else {
+                        "pan-down-symbolic"
+                    };
+                    let header_chevron = Image::from_icon_name(Some(chevron_name), IconSize::Menu);
+                    header_chevron.set_pixel_size(14);
+                    header_chevron.set_valign(Align::Center);
+                    header_chevron
+                        .style_context()
+                        .add_class("kanso-notif-group-chevron");
 
                     let clear_grp_btn = Button::new();
                     clear_grp_btn.set_relief(ReliefStyle::None);
@@ -2342,7 +2461,7 @@ fn rebuild_center_feed(state_rc: &Rc<RefCell<DaemonState>>) {
                     attach_pointer_cursor(&clear_grp_btn);
                     clear_grp_btn
                         .style_context()
-                        .add_class("kanso-notif-mini-btn");
+                        .add_class("kanso-notif-close-btn");
                     attach_center_tooltip(state_rc, &clear_grp_btn, |_| {
                         Some("Archive app group".to_string())
                     });
@@ -2358,30 +2477,160 @@ fn rebuild_center_feed(state_rc: &Rc<RefCell<DaemonState>>) {
                         });
                     }
 
-                    gh.pack_start(&icon, false, false, 0);
-                    gh.pack_start(&title, true, true, 0);
-                    gh.pack_end(&clear_grp_btn, false, false, 0);
-                    gh.pack_end(&collapse_btn, false, false, 0);
-                    group_box.pack_start(&gh, false, false, 0);
+                    header_card.pack_start(&icon, false, false, 0);
+                    header_card.pack_start(&title, true, true, 0);
+                    header_card.pack_end(&clear_grp_btn, false, false, 0);
+                    header_card.pack_end(&header_chevron, false, false, 2);
+                    header_card.pack_end(&count_pill, false, false, 0);
+                    header_event.add(&header_card);
+                    attach_hover_class(&header_event, &header_card);
+                    {
+                        let gk = group.group_key.clone();
+                        attach_center_tooltip(state_rc, &header_event, move |s| {
+                            if s.store.is_group_expanded(&gk) {
+                                Some("Show less".to_string())
+                            } else {
+                                Some(format!("Show +{more_count} more"))
+                            }
+                        });
+                    }
+                    {
+                        let rc = state_rc.clone();
+                        let gk = group.group_key.clone();
+                        header_event.connect_button_press_event(move |_, ev| match ev.button() {
+                            1 => {
+                                toggle_group_in_place(&rc, &gk);
+                                glib::Propagation::Stop
+                            }
+                            2 | 3 => {
+                                archive_group_cards(&rc, &gk);
+                                glib::Propagation::Stop
+                            }
+                            _ => glib::Propagation::Proceed,
+                        });
+                    }
+                    group_box.pack_start(&header_event, false, false, 0);
 
-                    for id in group.ids {
+                    // 2. Newest Notification Card (indented with left margin)
+                    let (first_outer, first_card, first_time_tr) = build_notification_card(
+                        state_rc,
+                        first_rec,
+                        CardSurface::ActiveCenter,
+                        true,
+                        false,
+                    );
+                    first_outer.set_margin_start(GROUP_CHILD_INDENT_PX);
+                    first_outer.set_margin_top(6);
+                    if let Some(t) = first_time_tr {
+                        live_time_labels.push(t);
+                    }
+                    group_box.pack_start(&first_outer, false, false, 0);
+
+                    // 3. Remaining Notifications inside Animated SlideDown Revealer (same left margin & spacing)
+                    let rest_box = GtkBox::new(Orientation::Vertical, 6);
+                    rest_box.set_hexpand(true);
+                    rest_box.set_halign(Align::Fill);
+                    rest_box.set_margin_start(GROUP_CHILD_INDENT_PX);
+                    rest_box.set_margin_top(6);
+
+                    let mut rest_items = Vec::new();
+                    for &id in group.ids.iter().skip(1) {
                         if let Some(rec) = records_snapshot.get(&id) {
-                            let nav_idx = nav_items.len();
-                            nav_items.push(CenterNavItem::Single(id));
                             let (outer, inner_card, time_tr) = build_notification_card(
                                 state_rc,
                                 rec,
                                 CardSurface::ActiveCenter,
-                                None,
-                                selected_nav == Some(nav_idx),
+                                true,
+                                false,
                             );
-                            nav_cards.push(inner_card);
                             if let Some(t) = time_tr {
                                 live_time_labels.push(t);
                             }
-                            group_box.pack_start(&outer, false, false, 0);
+                            rest_box.pack_start(&outer, false, false, 0);
+                            rest_items.push((id, inner_card));
                         }
                     }
+
+                    let rest_revealer = Revealer::new();
+                    rest_revealer.set_transition_type(RevealerTransitionType::SlideDown);
+                    rest_revealer.set_transition_duration(GROUP_REVEAL_DURATION_MS);
+                    rest_revealer.set_reveal_child(group.expanded);
+                    rest_revealer.add(&rest_box);
+                    group_box.pack_start(&rest_revealer, false, false, 0);
+
+                    // 4. Separate "+X more" / "Show less" Toggle Bubble (same left margin)
+                    let toggle_event = EventBox::new();
+                    toggle_event.set_above_child(false);
+                    toggle_event.add_events(
+                        EventMask::BUTTON_PRESS_MASK
+                            | EventMask::ENTER_NOTIFY_MASK
+                            | EventMask::LEAVE_NOTIFY_MASK,
+                    );
+                    toggle_event.set_margin_start(GROUP_CHILD_INDENT_PX);
+                    toggle_event.set_margin_top(6);
+                    attach_pointer_cursor(&toggle_event);
+
+                    let toggle_card = GtkBox::new(Orientation::Horizontal, 0);
+                    toggle_card.set_hexpand(true);
+                    toggle_card.set_halign(Align::Fill);
+                    toggle_card
+                        .style_context()
+                        .add_class("kanso-notif-group-toggle-bubble");
+
+                    let toggle_inner = GtkBox::new(Orientation::Horizontal, 5);
+                    toggle_inner.set_halign(Align::Center);
+                    toggle_inner.set_hexpand(true);
+
+                    let toggle_icon = Image::from_icon_name(Some(chevron_name), IconSize::Menu);
+                    toggle_icon.set_pixel_size(13);
+                    toggle_icon.set_valign(Align::Center);
+                    toggle_icon
+                        .style_context()
+                        .add_class("kanso-notif-group-toggle-icon");
+
+                    let toggle_text = if group.expanded {
+                        "Show less".to_string()
+                    } else {
+                        format!("+{more_count} more")
+                    };
+                    let toggle_label = Label::new(Some(&toggle_text));
+                    toggle_label.set_valign(Align::Center);
+                    toggle_label.style_context().add_class("kanso-micro-strong");
+                    toggle_label
+                        .style_context()
+                        .add_class("kanso-notif-group-toggle-label");
+
+                    toggle_inner.pack_start(&toggle_icon, false, false, 0);
+                    toggle_inner.pack_start(&toggle_label, false, false, 0);
+                    toggle_card.pack_start(&toggle_inner, true, true, 0);
+                    toggle_event.add(&toggle_card);
+                    attach_hover_class(&toggle_event, &toggle_card);
+                    {
+                        let rc = state_rc.clone();
+                        let gk = group.group_key.clone();
+                        toggle_event.connect_button_press_event(move |_, ev| {
+                            if ev.button() == 1 {
+                                toggle_group_in_place(&rc, &gk);
+                                return glib::Propagation::Stop;
+                            }
+                            glib::Propagation::Proceed
+                        });
+                    }
+                    group_box.pack_start(&toggle_event, false, false, 0);
+
+                    feed_entries.push(FeedEntry::Group {
+                        group_key: group.group_key,
+                        more_count,
+                        header_card,
+                        header_chevron,
+                        first_id,
+                        first_card,
+                        rest_revealer,
+                        rest_items,
+                        toggle_card,
+                        toggle_icon,
+                        toggle_label,
+                    });
                     feed.pack_start(&group_box, false, false, 0);
                 }
             }
@@ -2396,16 +2645,17 @@ fn rebuild_center_feed(state_rc: &Rc<RefCell<DaemonState>>) {
                 .collect();
 
             for rec in &archived {
-                let nav_idx = nav_items.len();
-                nav_items.push(CenterNavItem::Archived(rec.id));
                 let (outer, inner_card, time_tr) = build_notification_card(
                     state_rc,
                     rec,
                     CardSurface::ArchiveCenter,
-                    None,
-                    selected_nav == Some(nav_idx),
+                    false,
+                    false,
                 );
-                nav_cards.push(inner_card);
+                feed_entries.push(FeedEntry::Single {
+                    item: CenterNavItem::Archived(rec.id),
+                    card: inner_card,
+                });
                 if let Some(t) = time_tr {
                     live_time_labels.push(t);
                 }
@@ -2418,20 +2668,9 @@ fn rebuild_center_feed(state_rc: &Rc<RefCell<DaemonState>>) {
 
     let (is_visible, center_win) = {
         let mut s = state_rc.borrow_mut();
-        s.nav_items = nav_items;
-        s.nav_cards = nav_cards;
+        s.feed_entries = feed_entries;
         s.live_time_labels = live_time_labels;
-        if let Some(idx) = s.selected_nav {
-            if s.nav_items.is_empty() {
-                s.selected_nav = None;
-            } else if idx >= s.nav_items.len() {
-                let last = s.nav_items.len() - 1;
-                s.selected_nav = Some(last);
-                if let Some(card) = s.nav_cards.get(last) {
-                    set_css_class(card, "selected", true);
-                }
-            }
-        }
+        s.sync_nav_from_feed_entries();
         s.sync_center_header_and_banners();
         (s.store.is_center_visible(), s.center_window.clone())
     };
@@ -2529,7 +2768,7 @@ fn sync_toast_window(state_rc: &Rc<RefCell<DaemonState>>) {
 
     for rec in &records {
         let id = rec.id;
-        let (card, _, _) = build_notification_card(state_rc, rec, CardSurface::Toast, None, false);
+        let (card, _, _) = build_notification_card(state_rc, rec, CardSurface::Toast, false, false);
         let revealer = Revealer::new();
         revealer.set_transition_type(transition);
         revealer.set_transition_duration(180);
@@ -3462,6 +3701,7 @@ pub fn run_daemon(paths: KansoNotificationPaths, show_on_start: bool) -> Result<
         center_empty_sub,
         expanded_bodies: HashSet::new(),
         session_new_ids: HashSet::new(),
+        feed_entries: Vec::new(),
         nav_items: Vec::new(),
         nav_cards: Vec::new(),
         live_time_labels: Vec::new(),
@@ -3728,9 +3968,9 @@ pub fn run_daemon(paths: KansoNotificationPaths, show_on_start: bool) -> Result<
                                 activate_restored_notification_app(&rc, id);
                             }
                         }
-                        CenterNavItem::CollapsedGroup { group_key } => {
-                            rc.borrow_mut().store.toggle_group_expanded(&group_key);
-                            rebuild_center_feed(&rc);
+                        CenterNavItem::GroupHeader { group_key }
+                        | CenterNavItem::GroupToggle { group_key } => {
+                            toggle_group_in_place(&rc, &group_key);
                         }
                         CenterNavItem::Archived(id) => {
                             restore_archived_card(&rc, id);
@@ -3747,9 +3987,10 @@ pub fn run_daemon(paths: KansoNotificationPaths, show_on_start: bool) -> Result<
                 if let Some(item) = item {
                     match item {
                         CenterNavItem::Single(id) => archive_notification_card(&rc, id),
-                        CenterNavItem::CollapsedGroup { group_key } => {
+                        CenterNavItem::GroupHeader { group_key } => {
                             archive_group_cards(&rc, &group_key);
                         }
+                        CenterNavItem::GroupToggle { .. } => {}
                         CenterNavItem::Archived(id) => delete_archived_card(&rc, id),
                     }
                     return glib::Propagation::Stop;

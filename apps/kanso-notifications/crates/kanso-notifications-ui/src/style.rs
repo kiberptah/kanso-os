@@ -474,29 +474,78 @@ scrolledwindow.kanso-notif-scroll scrollbar slider:hover {
     color: alpha(@kanso_fg_muted, 0.80);
 }
 
-.kanso-notif-group-peek {
-    background-color: alpha(@kanso_bg_elevated, 0.60);
-    border-left: 1px solid alpha(@kanso_border, 0.75);
-    border-right: 1px solid alpha(@kanso_border, 0.75);
-    border-bottom: 1px solid alpha(@kanso_border, 0.75);
-    border-radius: 0px 0px 10px 10px;
-    min-height: 5px;
-    margin: 0px 10px;
+.kanso-notif-group-header-bubble {
+    background-color: alpha(@kanso_fg, 0.06);
+    border: 1px solid alpha(@kanso_border, 0.85);
+    border-radius: 10px;
+    padding: 7px 10px 7px 12px;
+    color: @kanso_fg;
     transition: background-color 120ms ease, border-color 120ms ease;
 }
 
-.kanso-notif-group-peek.hovered {
+.kanso-notif-group-header-bubble:hover,
+.kanso-notif-group-header-bubble.hovered {
+    background-color: alpha(@kanso_fg, 0.125);
+    border-color: alpha(@kanso_fg, 0.26);
+}
+
+.kanso-notif-group-header-bubble.selected {
+    border-color: alpha(@kanso_accent, 0.65);
+    background-color: alpha(@kanso_accent, 0.11);
+}
+
+.kanso-notif-group-header-bubble.selected:hover,
+.kanso-notif-group-header-bubble.selected.hovered {
+    border-color: alpha(@kanso_accent, 0.85);
+    background-color: alpha(@kanso_accent, 0.18);
+}
+
+.kanso-notif-group-title {
+    color: @kanso_fg;
+}
+
+.kanso-notif-group-count-pill {
     background-color: alpha(@kanso_fg, 0.09);
-    border-color: alpha(@kanso_fg, 0.22);
+    color: @kanso_fg_muted;
+    border: 1px solid alpha(@kanso_border, 0.75);
+    border-radius: 999px;
+    padding: 1px 6px;
+    min-width: 14px;
 }
 
-.kanso-notif-group-header {
-    padding: 2px 4px 4px 4px;
+.kanso-notif-group-chevron {
+    color: @kanso_fg_muted;
 }
 
-.kanso-notif-group-expand-row {
+.kanso-notif-group-toggle-bubble {
+    background-color: alpha(@kanso_fg, 0.045);
+    border: 1px solid alpha(@kanso_border, 0.78);
+    border-radius: 10px;
+    padding: 6px 12px;
     color: @kanso_accent;
-    padding-top: 2px;
+    transition: background-color 120ms ease, border-color 120ms ease;
+}
+
+.kanso-notif-group-toggle-bubble:hover,
+.kanso-notif-group-toggle-bubble.hovered {
+    background-color: alpha(@kanso_fg, 0.11);
+    border-color: alpha(@kanso_fg, 0.24);
+}
+
+.kanso-notif-group-toggle-bubble.selected {
+    border-color: alpha(@kanso_accent, 0.65);
+    background-color: alpha(@kanso_accent, 0.11);
+}
+
+.kanso-notif-group-toggle-bubble.selected:hover,
+.kanso-notif-group-toggle-bubble.selected.hovered {
+    border-color: alpha(@kanso_accent, 0.85);
+    background-color: alpha(@kanso_accent, 0.18);
+}
+
+.kanso-notif-group-toggle-icon,
+.kanso-notif-group-toggle-label {
+    color: @kanso_accent;
 }
 
 /* ---------------- Floating Toast Cards ---------------- */
@@ -889,7 +938,10 @@ mod tests {
             ".kanso-notif-card.archived.hovered",
             ".kanso-notif-card.critical.hovered",
             ".kanso-notif-card.selected.hovered",
-            ".kanso-notif-group-peek.hovered",
+            ".kanso-notif-group-header-bubble.hovered",
+            ".kanso-notif-group-header-bubble.selected.hovered",
+            ".kanso-notif-group-toggle-bubble.hovered",
+            ".kanso-notif-group-toggle-bubble.selected.hovered",
             ".kanso-notif-toast-card.hovered",
             ".kanso-notif-toast-card.low.hovered",
             ".kanso-notif-toast-card.critical.hovered",
