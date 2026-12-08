@@ -1,0 +1,1 @@
+Add dedicated `KansoAcrylicDark.svg` and `KansoAcrylicLight.svg` Kvantum menu themes with `10px` rounded corners, `@kanso_outline` border, `2px` inset top specular light bevel, zero Kvantum shadow margins (`menu_shadow_depth=0`), and dynamic user-local `.kvconfig` opacity sync from `kanso-settings`.
