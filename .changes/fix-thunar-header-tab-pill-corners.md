@@ -1,0 +1,1 @@
+- **fix(thunar):** Restore rounded bottom corners (`border-radius: 8px`) and full 4-sided outline on header tabs, and align the tab strip start right after the window's top-left corner radius ends (`20px`, `thunar` `4.20.10-1.15`, `kanso-desktop-config` `0.1.0-125`).

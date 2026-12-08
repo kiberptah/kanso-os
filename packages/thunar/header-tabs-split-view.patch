@@ -1463,7 +1463,7 @@
 +                 ? CLAMP ((gint) ((gdouble) window->chrome_corner_radius * 0.30 + 0.5), 0, 12)
 +                 : 0;
 +  close_w = MAX (btn_w, btn_w + corner_extra - side_inset);
-+  left_pad = CLAMP ((gint) ((gdouble) window->chrome_corner_radius * 0.70 + 0.5), 8, 18);
++  left_pad = (window->chrome_corner_radius > 0) ? CLAMP (window->chrome_corner_radius, 8, 40) : 8;
 +
 +  window->header_bar = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 0);
 +  gtk_widget_set_size_request (window->header_bar, -1, header_h);

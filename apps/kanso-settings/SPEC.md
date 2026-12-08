@@ -34,7 +34,7 @@
    * One-click launchers to existing lightweight standalone tools: `pavucontrol`, `nm-connection-editor`, `blueman-manager`, `wcm`, `btrfs-assistant`, `nwg-look`, `qt6ct`, `kvantummanager`.
 
 ## Planned Expansion (v1.2+ / Stage 7)
-* Native sidebar pages for **Power & Idle** (`power-profiles-daemon` + `swayidle`), **Users & Default Apps**, and **About Kanso OS**.
+* Native sidebar pages for **Power & Idle** (`power-profiles-daemon` + `swayidle`), **Users & Default Apps**, **Clipboard / System Behavior** (exposing Wayfire's `core/clipboard_persist`, `core/clipboard_persist_max_size_mb`, and `core/clipboard_persist_notify_on_loss` options once an appropriate page exists), and **About Kanso OS**.
 
 ## Non-Goals
 * Never embed GNOME Control Center, KDE System Settings, PackageKit, Discover, or GNOME Software backends.

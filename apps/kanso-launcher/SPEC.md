@@ -78,7 +78,7 @@ Configuration lives at `~/.config/kanso/launcher.json` (`schema_version = 1`, op
 ### Planned Roadmap
 
 1. **Clipboard History Management (`provider::clipboard` / `mode = "clipboard"`):**
-   * Integrated Wayland clipboard persistence + history provider (text and image thumbnails, pinned clips, one-click paste/copy, clear history) accessible via a sidebar tab/view or `kanso-launcher show --mode clipboard` (`Super + V`), replacing the dropped `cliphist` + `rofi -dmenu` pipe.
+   * Read-only `wlr-data-control` clipboard history provider (text and image thumbnails, pinned clips, one-click paste/copy, clear history, consecutive-hash deduplication) paired with Wayfire's compositor-level persistence buffer, accessible via a sidebar tab/view or `kanso-launcher show --mode clipboard` (`Super + V`), replacing the dropped `cliphist` + `rofi -dmenu` pipe.
 2. **PC Power & Session Controls (`footer::power` / `provider::session`):**
    * Dedicated footer bar (Windows-style) with Lock (`kanso-lock`), Sign Out (Wayfire exit), Suspend, Restart, and Shut Down (`loginctl` / `systemctl`) with optional confirmation prompts.
 3. **Instant Search (`search::engine`):**

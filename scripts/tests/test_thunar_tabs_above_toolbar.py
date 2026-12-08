@@ -145,6 +145,7 @@ class TestThunarHeaderTabsSplitView(unittest.TestCase):
             "gtk_window_set_titlebar (GTK_WINDOW (window), window->header_bar);",
             "kanso-header-drag-spacer",
             "kanso-thunar-titlebar",
+            "left_pad = (window->chrome_corner_radius > 0) ? CLAMP (window->chrome_corner_radius, 8, 40) : 8;",
         ):
             self.assertIn(symbol, patch_text)
 
@@ -155,9 +156,10 @@ class TestThunarHeaderTabsSplitView(unittest.TestCase):
             "window.thunar.csd.maximized decoration,",
             "window.thunar.csd > .titlebar.kanso-thunar-titlebar,",
             ".kanso-thunar-titlebar .kanso-tab-bar-outer {",
-            "margin-top: 6px;",
+            "margin: 6px 0 3px 0;",
             ".kanso-thunar-titlebar .kanso-tab {",
-            "border-radius: 8px 8px 0 0;",
+            "border: 1px solid transparent;",
+            "border-radius: 8px;",
             "window.thunar.split-view-active .kanso-thunar-titlebar .kanso-tab.active {",
             "window.thunar.split-view-active .kanso-thunar-titlebar .kanso-tab.split-other {",
             ".kanso-thunar-titlebar button.kanso-new-tab-btn {",

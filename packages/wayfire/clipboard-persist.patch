@@ -1,0 +1,2847 @@
+diff --git a/metadata/core.xml b/metadata/core.xml
+index 6bb03af7..e6bea1fc 100644
+--- a/metadata/core.xml
++++ b/metadata/core.xml
+@@ -98,5 +98,22 @@
+ 			<_long>Calls the shutdown routines for wayfire.</_long>
+ 			<default>&lt;ctrl&gt; &lt;alt&gt; KEY_BACKSPACE</default>
+ 		</option>
++		<option name="clipboard_persist" type="bool">
++			<_short>Persist clipboard after app exit</_short>
++			<_long>Cache canonical clipboard formats asynchronously and keep them available after the owning application closes.</_long>
++			<default>true</default>
++		</option>
++		<option name="clipboard_persist_max_size_mb" type="int">
++			<_short>Clipboard persistence buffer limit (MB)</_short>
++			<_long>Maximum total memory in megabytes cached per clipboard selection for app-exit persistence.</_long>
++			<default>64</default>
++			<min>1</min>
++			<max>512</max>
++		</option>
++		<option name="clipboard_persist_notify_on_loss" type="bool">
++			<_short>Notify on oversized or lost clipboard content</_short>
++			<_long>Send a desktop notification when copied content exceeds the buffer limit or is lost because the owning app closed or crashed.</_long>
++			<default>true</default>
++		</option>
+ 	</plugin>
+ </wayfire>
+diff --git a/src/core/seat/clipboard-persist.cpp b/src/core/seat/clipboard-persist.cpp
+new file mode 100644
+index 00000000..e737403a
+--- /dev/null
++++ b/src/core/seat/clipboard-persist.cpp
+@@ -0,0 +1,1678 @@
++#include "clipboard-persist.hpp"
++#include "portal-dnd.hpp"
++
++#include <atomic>
++#include <cerrno>
++#include <chrono>
++#include <condition_variable>
++#include <cstring>
++#include <deque>
++#include <fcntl.h>
++#include <memory>
++#include <mutex>
++#include <optional>
++#include <poll.h>
++#include <signal.h>
++#include <string>
++#include <sys/eventfd.h>
++#include <thread>
++#include <type_traits>
++#include <unistd.h>
++#include <unordered_set>
++#include <utility>
++#include <vector>
++
++#ifdef HAVE_LIBSYSTEMD
++#include <systemd/sd-bus.h>
++#endif
++
++#include <wayfire/config/option-wrapper.hpp>
++#include <wayfire/nonstd/wlroots-full.hpp>
++#include <wayfire/util.hpp>
++#include <wayfire/util/log.hpp>
++#include <wayfire/view.hpp>
++
++namespace wf
++{
++namespace clipboard_persist
++{
++namespace
++{
++constexpr int MIME_READ_TIMEOUT_MS              = 3000;
++constexpr int SECRET_HINT_TIMEOUT_MS            = 500;
++constexpr int OWNER_EXIT_GRACE_MS               = 250;
++constexpr int PASTE_WRITE_TIMEOUT_MS            = 5000;
++constexpr std::size_t MAX_SECRET_HINT_BYTES     = 256;
++constexpr std::size_t MAX_COMM_BYTES            = 128;
++constexpr int NOTIFICATION_EXPIRE_TIMEOUT_MS    = 5000;
++constexpr uint64_t NOTIF_DBUS_TIMEOUT_USEC      = 3ULL * 1000ULL * 1000ULL;
++
++std::string read_client_comm(struct wl_client *client)
++{
++    if (!client)
++    {
++        return {};
++    }
++
++    pid_t pid = 0;
++    uid_t uid = 0;
++    gid_t gid = 0;
++    wl_client_get_credentials(client, &pid, &uid, &gid);
++    if ((pid <= 0) || (uid != geteuid()))
++    {
++        return {};
++    }
++
++    const std::string path = "/proc/" + std::to_string(pid) + "/comm";
++    const int fd = open(path.c_str(), O_RDONLY | O_CLOEXEC | O_NONBLOCK);
++    if (fd < 0)
++    {
++        return {};
++    }
++
++    char buf[MAX_COMM_BYTES] = {};
++    const ssize_t n = read(fd, buf, sizeof(buf) - 1);
++    close(fd);
++    if (n <= 0)
++    {
++        return {};
++    }
++
++    return std::string(buf, static_cast<std::size_t>(n));
++}
++
++struct notif_channel_t
++{
++    std::mutex mutex;
++    uint32_t last_id = 0;
++};
++
++void send_desktop_notification_sync(
++    const notification_spec_t& notif,
++    const std::shared_ptr<notif_channel_t>& channel)
++{
++#ifndef HAVE_LIBSYSTEMD
++    (void)notif;
++    (void)channel;
++#else
++    if (!notif.show)
++    {
++        return;
++    }
++
++    std::lock_guard<std::mutex> lock(channel->mutex);
++
++    sd_bus *bus = nullptr;
++    if ((sd_bus_open_user(&bus) < 0) || !bus)
++    {
++        LOGD("clipboard-persist: unable to open user D-Bus for notification");
++        return;
++    }
++
++    sd_bus_message *call  = nullptr;
++    sd_bus_message *reply = nullptr;
++    sd_bus_error error    = SD_BUS_ERROR_NULL;
++
++    int r = sd_bus_message_new_method_call(
++        bus, &call,
++        "org.freedesktop.Notifications",
++        "/org/freedesktop/Notifications",
++        "org.freedesktop.Notifications",
++        "Notify");
++
++    const char *app_name = "Kanso Clipboard";
++    const uint32_t replaces_id = channel->last_id;
++    const char *app_icon = "edit-paste-symbolic";
++
++    if (r >= 0)
++    {
++        r = sd_bus_message_append(
++            call, "susss",
++            app_name,
++            replaces_id,
++            app_icon,
++            notif.summary.c_str(),
++            notif.body.c_str());
++    }
++
++    // Empty actions array (`as`).
++    if (r >= 0)
++    {
++        r = sd_bus_message_open_container(call, 'a', "s");
++        if (r >= 0)
++        {
++            r = sd_bus_message_close_container(call);
++        }
++    }
++
++    // Hints dict (`a{sv}`): urgency = 1 (normal), transient = false, category = transfer.error.
++    if (r >= 0)
++    {
++        r = sd_bus_message_open_container(call, 'a', "{sv}");
++
++        if (r >= 0)
++        {
++            r = sd_bus_message_open_container(call, 'e', "sv");
++            if (r >= 0)
++            {
++                r = sd_bus_message_append_basic(call, 's', "urgency");
++            }
++
++            if (r >= 0)
++            {
++                r = sd_bus_message_open_container(call, 'v', "y");
++            }
++
++            const uint8_t urgency = 1;
++            if (r >= 0)
++            {
++                r = sd_bus_message_append_basic(call, 'y', &urgency);
++            }
++
++            if (r >= 0)
++            {
++                r = sd_bus_message_close_container(call);
++            }
++
++            if (r >= 0)
++            {
++                r = sd_bus_message_close_container(call);
++            }
++        }
++
++        if (r >= 0)
++        {
++            r = sd_bus_message_open_container(call, 'e', "sv");
++            if (r >= 0)
++            {
++                r = sd_bus_message_append_basic(call, 's', "transient");
++            }
++
++            if (r >= 0)
++            {
++                r = sd_bus_message_open_container(call, 'v', "b");
++            }
++
++            const int transient_val = notif.transient ? 1 : 0;
++            if (r >= 0)
++            {
++                r = sd_bus_message_append_basic(call, 'b', &transient_val);
++            }
++
++            if (r >= 0)
++            {
++                r = sd_bus_message_close_container(call);
++            }
++
++            if (r >= 0)
++            {
++                r = sd_bus_message_close_container(call);
++            }
++        }
++
++        if (r >= 0)
++        {
++            r = sd_bus_message_open_container(call, 'e', "sv");
++            if (r >= 0)
++            {
++                r = sd_bus_message_append_basic(call, 's', "category");
++            }
++
++            if (r >= 0)
++            {
++                r = sd_bus_message_open_container(call, 'v', "s");
++            }
++
++            if (r >= 0)
++            {
++                r = sd_bus_message_append_basic(call, 's', "transfer.error");
++            }
++
++            if (r >= 0)
++            {
++                r = sd_bus_message_close_container(call);
++            }
++
++            if (r >= 0)
++            {
++                r = sd_bus_message_close_container(call);
++            }
++        }
++
++        if (r >= 0)
++        {
++            r = sd_bus_message_close_container(call);
++        }
++    }
++
++    if (r >= 0)
++    {
++        const int32_t expire_timeout = NOTIFICATION_EXPIRE_TIMEOUT_MS;
++        r = sd_bus_message_append_basic(call, 'i', &expire_timeout);
++    }
++
++    if (r >= 0)
++    {
++        r = sd_bus_call(bus, call, NOTIF_DBUS_TIMEOUT_USEC, &error, &reply);
++    }
++
++    if ((r >= 0) && reply)
++    {
++        uint32_t returned_id = 0;
++        if ((sd_bus_message_read_basic(reply, 'u', &returned_id) >= 0) && (returned_id != 0))
++        {
++            channel->last_id = returned_id;
++        }
++    } else if (error.message)
++    {
++        LOGD("clipboard-persist: Notifications.Notify failed: ", error.message);
++    }
++
++    sd_bus_error_free(&error);
++    sd_bus_message_unref(call);
++    sd_bus_message_unref(reply);
++    sd_bus_unref(bus);
++#endif
++}
++
++void spawn_notification(
++    notification_spec_t notif,
++    std::shared_ptr<notif_channel_t> channel)
++{
++    if (!notif.show || !channel)
++    {
++        return;
++    }
++
++    try
++    {
++        std::thread([n = std::move(notif), ch = std::move(channel)] ()
++        {
++            send_desktop_notification_sync(n, ch);
++        }).detach();
++    } catch (...)
++    {}
++}
++
++struct cached_mime_entry_t
++{
++    std::string mime_type;
++    std::shared_ptr<const std::vector<uint8_t>> data;
++};
++
++struct async_paste_writer_t;
++
++struct paste_writer_registry_t
++{
++    struct wl_event_loop *ev_loop = nullptr;
++    std::unordered_set<async_paste_writer_t*> active_writers;
++
++    void shutdown();
++};
++
++struct async_paste_writer_t
++{
++    std::weak_ptr<paste_writer_registry_t> registry;
++    int fd = -1;
++    std::shared_ptr<const std::vector<uint8_t>> data;
++    std::size_t offset = 0;
++    struct wl_event_source *fd_source      = nullptr;
++    struct wl_event_source *timeout_source = nullptr;
++
++    void cleanup_and_delete(bool unregister)
++    {
++        if (fd_source)
++        {
++            wl_event_source_remove(fd_source);
++            fd_source = nullptr;
++        }
++
++        if (timeout_source)
++        {
++            wl_event_source_remove(timeout_source);
++            timeout_source = nullptr;
++        }
++
++        if (fd >= 0)
++        {
++            close(fd);
++            fd = -1;
++        }
++
++        if (unregister)
++        {
++            if (auto reg = registry.lock())
++            {
++                reg->active_writers.erase(this);
++            }
++        }
++
++        delete this;
++    }
++
++    static int on_writable(int, uint32_t mask, void *userdata)
++    {
++        auto *self = static_cast<async_paste_writer_t*>(userdata);
++        if (mask & (WL_EVENT_HANGUP | WL_EVENT_ERROR))
++        {
++            self->cleanup_and_delete(true);
++            return 0;
++        }
++
++        while (self->offset < self->data->size())
++        {
++            const ssize_t n = write(
++                self->fd,
++                self->data->data() + self->offset,
++                self->data->size() - self->offset);
++            if (n > 0)
++            {
++                self->offset += static_cast<std::size_t>(n);
++            } else if ((n < 0) && (errno == EINTR))
++            {
++                continue;
++            } else if ((n < 0) && ((errno == EAGAIN) || (errno == EWOULDBLOCK)))
++            {
++                return 0;
++            } else
++            {
++                self->cleanup_and_delete(true);
++                return 0;
++            }
++        }
++
++        self->cleanup_and_delete(true);
++        return 0;
++    }
++
++    static int on_timeout(void *userdata)
++    {
++        auto *self = static_cast<async_paste_writer_t*>(userdata);
++        self->cleanup_and_delete(true);
++        return 0;
++    }
++};
++
++void paste_writer_registry_t::shutdown()
++{
++    ev_loop = nullptr;
++    std::vector<async_paste_writer_t*> writers(
++        active_writers.begin(), active_writers.end());
++    active_writers.clear();
++    for (auto *writer : writers)
++    {
++        writer->cleanup_and_delete(false);
++    }
++}
++
++struct buffered_data_source_state_t
++{
++    std::vector<cached_mime_entry_t> entries;
++    std::weak_ptr<paste_writer_registry_t> paste_registry;
++};
++
++struct buffered_data_source_t
++{
++    struct wlr_data_source base;
++    struct wlr_data_source_impl impl;
++    buffered_data_source_state_t *state;
++};
++
++static_assert(std::is_standard_layout_v<buffered_data_source_t>,
++    "buffered_data_source_t must remain standard-layout for wlr_data_source cast");
++
++void buffered_send(struct wlr_data_source *wlr_source, const char *mime_type, int32_t dst_fd);
++
++bool is_buffered_source(const struct wlr_data_source *source)
++{
++    return source && source->impl && (source->impl->send == buffered_send);
++}
++
++buffered_data_source_t *buffered_from_wlr_source(struct wlr_data_source *wlr_source)
++{
++    return reinterpret_cast<buffered_data_source_t*>(wlr_source);
++}
++
++void buffered_send(struct wlr_data_source *wlr_source, const char *mime_type, int32_t dst_fd)
++{
++    auto *buffered = buffered_from_wlr_source(wlr_source);
++    auto *state    = buffered->state;
++
++    if (!mime_type || !state)
++    {
++        close(dst_fd);
++        return;
++    }
++
++    std::shared_ptr<const std::vector<uint8_t>> payload;
++    for (const auto& entry : state->entries)
++    {
++        if (entry.mime_type == mime_type)
++        {
++            payload = entry.data;
++            break;
++        }
++    }
++
++    if (!payload || payload->empty())
++    {
++        close(dst_fd);
++        return;
++    }
++
++    const int flags = fcntl(dst_fd, F_GETFL, 0);
++    if (flags >= 0)
++    {
++        fcntl(dst_fd, F_SETFL, flags | O_NONBLOCK);
++    }
++
++    // Fast path: attempt non-blocking write immediately; small text/URI pastes
++    // typically complete in a single write without allocating an event source.
++    std::size_t offset = 0;
++    while (offset < payload->size())
++    {
++        const ssize_t n = write(dst_fd, payload->data() + offset, payload->size() - offset);
++        if (n > 0)
++        {
++            offset += static_cast<std::size_t>(n);
++        } else if ((n < 0) && (errno == EINTR))
++        {
++            continue;
++        } else if ((n < 0) && ((errno == EAGAIN) || (errno == EWOULDBLOCK)))
++        {
++            break;
++        } else
++        {
++            close(dst_fd);
++            return;
++        }
++    }
++
++    if (offset >= payload->size())
++    {
++        close(dst_fd);
++        return;
++    }
++
++    auto reg = state->paste_registry.lock();
++    if (!reg || !reg->ev_loop)
++    {
++        close(dst_fd);
++        return;
++    }
++
++    auto *writer = new async_paste_writer_t{};
++    writer->registry = state->paste_registry;
++    writer->fd       = dst_fd;
++    writer->data     = std::move(payload);
++    writer->offset   = offset;
++
++    writer->fd_source = wl_event_loop_add_fd(
++        reg->ev_loop, dst_fd, WL_EVENT_WRITABLE,
++        &async_paste_writer_t::on_writable, writer);
++    writer->timeout_source = wl_event_loop_add_timer(
++        reg->ev_loop, &async_paste_writer_t::on_timeout, writer);
++
++    if (!writer->fd_source || !writer->timeout_source)
++    {
++        writer->cleanup_and_delete(false);
++        return;
++    }
++
++    wl_event_source_timer_update(writer->timeout_source, PASTE_WRITE_TIMEOUT_MS);
++    reg->active_writers.insert(writer);
++}
++
++void buffered_destroy(struct wlr_data_source *wlr_source)
++{
++    auto *buffered = buffered_from_wlr_source(wlr_source);
++    delete buffered->state;
++    delete buffered;
++}
++
++buffered_data_source_t *create_buffered_source(
++    std::vector<cached_mime_entry_t> entries,
++    std::weak_ptr<paste_writer_registry_t> paste_registry)
++{
++    auto *buffered = new buffered_data_source_t{};
++    auto *state    = new buffered_data_source_state_t{};
++    state->entries        = std::move(entries);
++    state->paste_registry = std::move(paste_registry);
++    buffered->state       = state;
++
++    buffered->impl.send    = buffered_send;
++    buffered->impl.destroy = buffered_destroy;
++    wlr_data_source_init(&buffered->base, &buffered->impl);
++
++    for (const auto& entry : state->entries)
++    {
++        char *dup = strdup(entry.mime_type.c_str());
++        if (!dup)
++        {
++            continue;
++        }
++
++        char **slot = static_cast<char**>(wl_array_add(&buffered->base.mime_types, sizeof(char*)));
++        if (!slot)
++        {
++            free(dup);
++            continue;
++        }
++
++        *slot = dup;
++    }
++
++    return buffered;
++}
++
++std::vector<std::string> extract_offered_mimes(const struct wlr_data_source *source)
++{
++    std::vector<std::string> out;
++    if (!source || !source->mime_types.data)
++    {
++        return out;
++    }
++
++    auto *arr = const_cast<struct wl_array*>(&source->mime_types);
++    for (char **p = static_cast<char**>(arr->data);
++         reinterpret_cast<char*>(p) < static_cast<char*>(arr->data) + arr->size;
++         ++p)
++    {
++        if (*p && ((*p)[0] != '\0'))
++        {
++            out.emplace_back(*p);
++        }
++    }
++
++    return out;
++}
++
++struct capture_job_t
++{
++    uint64_t generation      = 0;
++    int read_fd              = -1;
++    std::size_t max_bytes    = 0;
++    int timeout_ms           = MIME_READ_TIMEOUT_MS;
++    bool is_secret_hint      = false;
++    std::string mime_type;
++};
++
++struct capture_result_t
++{
++    uint64_t generation       = 0;
++    bool is_secret_hint       = false;
++    std::string mime_type;
++    mime_read_status_t status = mime_read_status_t::READ_FAILED;
++    std::vector<uint8_t> bytes;
++};
++
++struct capture_session_t
++{
++    uint64_t generation = 0;
++    std::size_t max_size_mb    = DEFAULT_MAX_SIZE_MB;
++    std::size_t max_total_bytes = DEFAULT_MAX_SIZE_MB * 1024ULL * 1024ULL;
++    std::size_t total_bytes    = 0;
++
++    mime_plan_t plan;
++    std::size_t next_mime_idx = 0;
++    bool secret_hint_checked  = false;
++    bool worker_busy          = false;
++    bool owner_alive          = true;
++    bool proactive_notified   = false;
++    bool exit_finalized       = false;
++
++    std::string owner_app_name;
++    std::string owner_flatpak_app_id;
++    std::shared_ptr<notif_channel_t> notif_channel = std::make_shared<notif_channel_t>();
++
++    std::vector<cached_mime_entry_t> cached_entries;
++
++    bool is_secret          = false;
++    bool any_exceeded_limit = false;
++    bool exceeded_was_image = false;
++    bool any_timed_out      = false;
++    bool any_read_failed    = false;
++    bool any_truncated      = false;
++    bool interrupted_by_exit = false;
++
++    capture_outcome_t build_outcome() const
++    {
++        capture_outcome_t out;
++        out.is_secret           = is_secret;
++        out.has_non_meta_mimes  = plan.has_non_meta_mimes;
++        out.had_cacheable_mimes = !plan.fetch_mimes.empty();
++        out.still_in_progress   = interrupted_by_exit || worker_busy ||
++            (!is_secret && (next_mime_idx < plan.fetch_mimes.size()));
++        out.cached_entry_count  = cached_entries.size();
++        for (const auto& entry : cached_entries)
++        {
++            if (is_text_or_uri_mime(entry.mime_type))
++            {
++                out.cached_has_text_or_uri = true;
++            }
++
++            if (is_image_mime(entry.mime_type))
++            {
++                out.cached_has_image = true;
++            }
++        }
++
++        out.any_exceeded_limit = any_exceeded_limit;
++        out.exceeded_was_image = exceeded_was_image;
++        out.any_timed_out      = any_timed_out;
++        out.any_read_failed    = any_read_failed;
++        out.any_truncated      = any_truncated;
++        out.max_size_mb        = max_size_mb;
++        out.owner_app_name     = owner_app_name;
++        return out;
++    }
++};
++} // namespace
++
++struct clipboard_persist_manager_t::impl
++{
++    struct wlr_seat *seat         = nullptr;
++    struct wl_event_loop *ev_loop = nullptr;
++    bool seat_destroying          = false;
++
++    wf::option_wrapper_t<bool> enabled_opt{"core/clipboard_persist"};
++    wf::option_wrapper_t<int> max_size_mb_opt{"core/clipboard_persist_max_size_mb"};
++    wf::option_wrapper_t<bool> notify_on_loss_opt{"core/clipboard_persist_notify_on_loss"};
++
++    wf::wl_listener_wrapper on_set_selection;
++    wf::wl_listener_wrapper on_seat_destroy;
++    wf::wl_listener_wrapper on_tracked_source_destroy;
++
++    // Correlation metadata captured right before wlr_seat_set_selection().
++    struct wlr_data_source *pending_request_source = nullptr;
++    std::string pending_owner_app_name;
++    std::string pending_owner_flatpak_app_id;
++
++    // Currently tracked live selection source (may be a portal-dnd wrapper).
++    struct wlr_data_source *tracked_source = nullptr;
++    bool saw_unexpected_exit_set_selection = false;
++    std::shared_ptr<capture_session_t> current_session;
++    uint64_t next_generation = 1;
++
++    // Pending event-loop callbacks (always owned on Wayfire's main thread).
++    struct wl_event_source *start_idle_source   = nullptr;
++    struct wl_event_source *exit_idle_source    = nullptr;
++    struct wl_event_source *grace_timer_source  = nullptr;
++    struct wl_event_source *done_fd_source      = nullptr;
++
++    std::shared_ptr<paste_writer_registry_t> paste_registry;
++
++    // Single reusable background capture worker state.
++    int cancel_eventfd = -1;
++    int done_eventfd   = -1;
++    std::atomic<uint64_t> active_generation{0};
++    std::mutex worker_mutex;
++    std::condition_variable worker_cv;
++    bool worker_stop = false;
++    std::optional<capture_job_t> pending_job;
++    std::deque<capture_result_t> completed_results;
++    std::thread worker_thread;
++
++    explicit impl(struct wlr_seat *s) :
++        seat(s),
++        ev_loop(s && s->display ? wl_display_get_event_loop(s->display) : nullptr),
++        paste_registry(std::make_shared<paste_writer_registry_t>())
++    {
++        paste_registry->ev_loop = ev_loop;
++
++        if (!seat || !ev_loop)
++        {
++            return;
++        }
++
++        cancel_eventfd = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
++        done_eventfd   = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
++        if ((cancel_eventfd < 0) || (done_eventfd < 0))
++        {
++            LOGE("clipboard-persist: failed to create eventfds");
++            if (cancel_eventfd >= 0)
++            {
++                close(cancel_eventfd);
++                cancel_eventfd = -1;
++            }
++
++            if (done_eventfd >= 0)
++            {
++                close(done_eventfd);
++                done_eventfd = -1;
++            }
++
++            return;
++        }
++
++        done_fd_source = wl_event_loop_add_fd(
++            ev_loop, done_eventfd, WL_EVENT_READABLE,
++            &impl::on_done_eventfd_cb, this);
++        if (!done_fd_source)
++        {
++            LOGE("clipboard-persist: failed to watch done_eventfd");
++            close(cancel_eventfd);
++            close(done_eventfd);
++            cancel_eventfd = -1;
++            done_eventfd   = -1;
++            return;
++        }
++
++        worker_thread = std::thread(&impl::worker_loop, this);
++
++        on_set_selection.set_callback([this] (void*)
++        {
++            handle_set_selection();
++        });
++        on_set_selection.connect(&seat->events.set_selection);
++
++        on_seat_destroy.set_callback([this] (void*)
++        {
++            shutdown();
++        });
++        on_seat_destroy.connect(&seat->events.destroy);
++    }
++
++    ~impl()
++    {
++        shutdown();
++    }
++
++    void cancel_pending_loop_sources()
++    {
++        if (start_idle_source)
++        {
++            wl_event_source_remove(start_idle_source);
++            start_idle_source = nullptr;
++        }
++
++        if (exit_idle_source)
++        {
++            wl_event_source_remove(exit_idle_source);
++            exit_idle_source = nullptr;
++        }
++
++        if (grace_timer_source)
++        {
++            wl_event_source_remove(grace_timer_source);
++            grace_timer_source = nullptr;
++        }
++    }
++
++    void cancel_active_capture()
++    {
++        cancel_pending_loop_sources();
++        on_tracked_source_destroy.disconnect();
++        tracked_source = nullptr;
++        saw_unexpected_exit_set_selection = false;
++        current_session.reset();
++
++        const uint64_t next_gen = ++next_generation;
++        {
++            std::lock_guard<std::mutex> lock(worker_mutex);
++            active_generation.store(next_gen, std::memory_order_release);
++            if (pending_job && (pending_job->read_fd >= 0))
++            {
++                close(pending_job->read_fd);
++            }
++
++            pending_job.reset();
++            completed_results.clear();
++            if (cancel_eventfd >= 0)
++            {
++                const uint64_t one = 1;
++                (void)write(cancel_eventfd, &one, sizeof(one));
++            }
++        }
++        worker_cv.notify_one();
++    }
++
++    void shutdown()
++    {
++        if (seat_destroying)
++        {
++            return;
++        }
++
++        seat_destroying = true;
++        on_set_selection.disconnect();
++        on_seat_destroy.disconnect();
++        on_tracked_source_destroy.disconnect();
++        cancel_pending_loop_sources();
++
++        if (done_fd_source)
++        {
++            wl_event_source_remove(done_fd_source);
++            done_fd_source = nullptr;
++        }
++
++        if (paste_registry)
++        {
++            paste_registry->shutdown();
++        }
++
++        tracked_source = nullptr;
++        current_session.reset();
++
++        {
++            std::lock_guard<std::mutex> lock(worker_mutex);
++            worker_stop = true;
++            active_generation.store(++next_generation, std::memory_order_release);
++            if (pending_job && (pending_job->read_fd >= 0))
++            {
++                close(pending_job->read_fd);
++            }
++
++            pending_job.reset();
++            completed_results.clear();
++            if (cancel_eventfd >= 0)
++            {
++                const uint64_t one = 1;
++                (void)write(cancel_eventfd, &one, sizeof(one));
++            }
++        }
++        worker_cv.notify_all();
++
++        if (worker_thread.joinable())
++        {
++            worker_thread.join();
++        }
++
++        if (cancel_eventfd >= 0)
++        {
++            close(cancel_eventfd);
++            cancel_eventfd = -1;
++        }
++
++        if (done_eventfd >= 0)
++        {
++            close(done_eventfd);
++            done_eventfd = -1;
++        }
++
++        seat    = nullptr;
++        ev_loop = nullptr;
++    }
++
++    void worker_loop()
++    {
++        sigset_t sigpipe_set;
++        sigemptyset(&sigpipe_set);
++        sigaddset(&sigpipe_set, SIGPIPE);
++        pthread_sigmask(SIG_BLOCK, &sigpipe_set, nullptr);
++
++        while (true)
++        {
++            capture_job_t job;
++            {
++                std::unique_lock<std::mutex> lock(worker_mutex);
++                worker_cv.wait(lock, [this] ()
++                {
++                    return worker_stop || pending_job.has_value();
++                });
++
++                if (worker_stop)
++                {
++                    if (pending_job && (pending_job->read_fd >= 0))
++                    {
++                        close(pending_job->read_fd);
++                    }
++
++                    pending_job.reset();
++                    break;
++                }
++
++                job = std::move(*pending_job);
++                pending_job.reset();
++
++                if (job.generation != active_generation.load(std::memory_order_acquire))
++                {
++                    if (job.read_fd >= 0)
++                    {
++                        close(job.read_fd);
++                    }
++
++                    continue;
++                }
++
++                // Clear stale cancel wakeups from earlier generations while holding
++                // worker_mutex so any cancel for *this* job is guaranteed to remain
++                // readable in poll().
++                uint64_t dummy = 0;
++                while (read(cancel_eventfd, &dummy, sizeof(dummy)) > 0)
++                {}
++            }
++
++            capture_result_t result = run_read_job(job);
++
++            if (job.read_fd >= 0)
++            {
++                close(job.read_fd);
++            }
++
++            if (result.generation != active_generation.load(std::memory_order_acquire))
++            {
++                continue;
++            }
++
++            {
++                std::lock_guard<std::mutex> lock(worker_mutex);
++                if (worker_stop ||
++                    (result.generation != active_generation.load(std::memory_order_acquire)))
++                {
++                    continue;
++                }
++
++                completed_results.push_back(std::move(result));
++                if (done_eventfd >= 0)
++                {
++                    const uint64_t one = 1;
++                    (void)write(done_eventfd, &one, sizeof(one));
++                }
++            }
++        }
++    }
++
++    capture_result_t run_read_job(const capture_job_t& job)
++    {
++        capture_result_t result;
++        result.generation     = job.generation;
++        result.is_secret_hint = job.is_secret_hint;
++        result.mime_type      = job.mime_type;
++
++        if (job.read_fd < 0)
++        {
++            result.status = mime_read_status_t::READ_FAILED;
++            return result;
++        }
++
++        if (job.max_bytes == 0)
++        {
++            result.status = mime_read_status_t::EXCEEDED_LIMIT;
++            return result;
++        }
++
++        const auto deadline = std::chrono::steady_clock::now() +
++            std::chrono::milliseconds(job.timeout_ms);
++
++        uint8_t buf[16384];
++        while (true)
++        {
++            if (job.generation != active_generation.load(std::memory_order_acquire))
++            {
++                result.status = mime_read_status_t::READ_FAILED;
++                result.bytes.clear();
++                return result;
++            }
++
++            const auto now = std::chrono::steady_clock::now();
++            if (now >= deadline)
++            {
++                result.status = mime_read_status_t::TIMED_OUT;
++                result.bytes.clear();
++                return result;
++            }
++
++            const int remaining = static_cast<int>(
++                std::chrono::duration_cast<std::chrono::milliseconds>(deadline - now).count());
++
++            struct pollfd pfds[2] = {};
++            pfds[0].fd     = job.read_fd;
++            pfds[0].events = POLLIN;
++            pfds[1].fd     = cancel_eventfd;
++            pfds[1].events = POLLIN;
++
++            const int pr = poll(pfds, 2, std::max(1, remaining));
++            if (pr < 0)
++            {
++                if (errno == EINTR)
++                {
++                    continue;
++                }
++
++                result.status = mime_read_status_t::READ_FAILED;
++                result.bytes.clear();
++                return result;
++            }
++
++            if (pr == 0)
++            {
++                result.status = mime_read_status_t::TIMED_OUT;
++                result.bytes.clear();
++                return result;
++            }
++
++            if (pfds[1].revents & POLLIN)
++            {
++                if (job.generation != active_generation.load(std::memory_order_acquire))
++                {
++                    result.status = mime_read_status_t::READ_FAILED;
++                    result.bytes.clear();
++                    return result;
++                }
++            }
++
++            if (pfds[0].revents & (POLLIN | POLLHUP | POLLERR))
++            {
++                while (true)
++                {
++                    const ssize_t n = read(job.read_fd, buf, sizeof(buf));
++                    if (n > 0)
++                    {
++                        const std::size_t chunk = static_cast<std::size_t>(n);
++                        if (result.bytes.size() + chunk > job.max_bytes)
++                        {
++                            result.status = mime_read_status_t::EXCEEDED_LIMIT;
++                            result.bytes.clear();
++                            return result;
++                        }
++
++                        result.bytes.insert(result.bytes.end(), buf, buf + chunk);
++                    } else if (n == 0)
++                    {
++                        result.status = result.bytes.empty() ?
++                            mime_read_status_t::EMPTY : mime_read_status_t::OK;
++                        return result;
++                    } else if (errno == EINTR)
++                    {
++                        continue;
++                    } else if ((errno == EAGAIN) || (errno == EWOULDBLOCK))
++                    {
++                        break;
++                    } else
++                    {
++                        result.status = mime_read_status_t::READ_FAILED;
++                        result.bytes.clear();
++                        return result;
++                    }
++                }
++            }
++        }
++    }
++
++    void handle_set_selection()
++    {
++        if (seat_destroying || !seat)
++        {
++            return;
++        }
++
++        struct wlr_data_source *new_source = seat->selection_source;
++
++        std::string owner_app_name;
++        std::string owner_flatpak_app_id;
++        if (new_source && (new_source == pending_request_source))
++        {
++            owner_app_name       = std::move(pending_owner_app_name);
++            owner_flatpak_app_id = std::move(pending_owner_flatpak_app_id);
++        }
++
++        pending_request_source = nullptr;
++        pending_owner_app_name.clear();
++        pending_owner_flatpak_app_id.clear();
++
++        if (!new_source)
++        {
++            // When wlroots' seat_handle_selection_source_destroy fires during an
++            // unexpected client disconnect/crash, it emits seat->events.set_selection
++            // BEFORE our FIFO tracked_source destroy listener runs (so
++            // tracked_source is still non-null). By contrast, an explicit
++            // wlr_seat_set_selection(seat, NULL, serial) destroys the old source
++            // FIRST (clearing tracked_source) before emitting set_selection.
++            if (tracked_source != nullptr)
++            {
++                saw_unexpected_exit_set_selection = true;
++                return;
++            }
++
++            // If we are already awaiting owner-exit grace/finalization, keep it.
++            if (current_session && !current_session->owner_alive)
++            {
++                return;
++            }
++
++            cancel_active_capture();
++            return;
++        }
++
++        // Loop guard: never re-capture our own buffered fallback source, even
++        // when wrapped by portal-dnd.
++        struct wlr_data_source *raw_source = wf::portal_dnd::unwrap_selection_source(new_source);
++        if (!raw_source || is_buffered_source(raw_source))
++        {
++            return;
++        }
++
++        // A brand-new external selection supersedes any prior capture or pending
++        // exit restore.
++        cancel_active_capture();
++
++        if (!enabled_opt)
++        {
++            return;
++        }
++
++        auto session = std::make_shared<capture_session_t>();
++        session->generation           = ++next_generation;
++        session->max_size_mb          = clamp_max_size_mb(max_size_mb_opt);
++        session->max_total_bytes      = session->max_size_mb * 1024ULL * 1024ULL;
++        session->owner_app_name       = std::move(owner_app_name);
++        session->owner_flatpak_app_id = std::move(owner_flatpak_app_id);
++        session->plan                 = build_mime_plan(extract_offered_mimes(raw_source));
++        session->is_secret            = session->plan.is_explicit_secret;
++
++        {
++            std::lock_guard<std::mutex> lock(worker_mutex);
++            active_generation.store(session->generation, std::memory_order_release);
++        }
++
++        current_session = session;
++        tracked_source  = new_source;
++
++        // Attached after wlroots' own seat->selection_source_destroy listener,
++        // so Wayland's FIFO signal dispatch invokes wlroots first on unexpected
++        // client disconnect (setting `saw_unexpected_exit_set_selection = true`
++        // inside handle_set_selection), whereas wlr_seat_set_selection() unlinks
++        // wlroots' listener and invokes us BEFORE emitting set_selection.
++        saw_unexpected_exit_set_selection = false;
++        on_tracked_source_destroy.set_callback([this] (void*)
++        {
++            handle_tracked_source_destroy();
++        });
++        on_tracked_source_destroy.connect(&new_source->events.destroy);
++
++        if (!session->is_secret &&
++            (session->plan.check_secret_hint || !session->plan.fetch_mimes.empty()))
++        {
++            start_idle_source = wl_event_loop_add_idle(
++                ev_loop, &impl::on_start_capture_idle_cb, this);
++        }
++    }
++
++    void handle_tracked_source_destroy()
++    {
++        on_tracked_source_destroy.disconnect();
++        tracked_source = nullptr;
++
++        const bool unexpected_exit = saw_unexpected_exit_set_selection;
++        saw_unexpected_exit_set_selection = false;
++
++        if (seat_destroying || !seat || !current_session)
++        {
++            return;
++        }
++
++        // If set_selection(NULL) did not fire before this destroy callback,
++        // wlr_seat_set_selection() destroyed the old source for an explicit
++        // clear or replacement by a newer copy — do NOT restore or notify.
++        if (!unexpected_exit)
++        {
++            return;
++        }
++
++        // Unexpected owner close/crash while holding the clipboard.
++        auto session = current_session;
++        session->owner_alive = false;
++
++        if (start_idle_source)
++        {
++            wl_event_source_remove(start_idle_source);
++            start_idle_source = nullptr;
++            if (!session->is_secret && !session->plan.fetch_mimes.empty())
++            {
++                session->interrupted_by_exit = true;
++            }
++        }
++
++        if (session->worker_busy)
++        {
++            // Give the worker a short grace window to finish draining bytes
++            // already in flight in the pipe (e.g., Satty exiting right after copy).
++            grace_timer_source = wl_event_loop_add_timer(
++                ev_loop, &impl::on_grace_timeout_cb, this);
++            if (grace_timer_source)
++            {
++                wl_event_source_timer_update(grace_timer_source, OWNER_EXIT_GRACE_MS);
++                return;
++            }
++        }
++
++        // Wait one idle turn so wlroots finishes clearing seat->selection_source
++        // before we install our fallback source.
++        schedule_exit_finalization();
++    }
++
++    void schedule_exit_finalization()
++    {
++        if (seat_destroying || !ev_loop || exit_idle_source)
++        {
++            return;
++        }
++
++        exit_idle_source = wl_event_loop_add_idle(
++            ev_loop, &impl::on_exit_finalize_idle_cb, this);
++    }
++
++    static void on_start_capture_idle_cb(void *userdata)
++    {
++        auto *self = static_cast<impl*>(userdata);
++        self->start_idle_source = nullptr;
++        self->kick_next_capture();
++    }
++
++    static void on_exit_finalize_idle_cb(void *userdata)
++    {
++        auto *self = static_cast<impl*>(userdata);
++        self->exit_idle_source = nullptr;
++        self->finalize_owner_exit();
++    }
++
++    static int on_grace_timeout_cb(void *userdata)
++    {
++        auto *self = static_cast<impl*>(userdata);
++        if (self->grace_timer_source)
++        {
++            wl_event_source_remove(self->grace_timer_source);
++            self->grace_timer_source = nullptr;
++        }
++
++        if (self->current_session && !self->current_session->owner_alive)
++        {
++            self->current_session->interrupted_by_exit = true;
++            self->current_session->worker_busy = false;
++            self->finalize_owner_exit();
++        }
++
++        return 0;
++    }
++
++    static int on_done_eventfd_cb(int fd, uint32_t, void *userdata)
++    {
++        auto *self = static_cast<impl*>(userdata);
++        uint64_t val = 0;
++        while (read(fd, &val, sizeof(val)) > 0)
++        {}
++
++        self->process_completed_results();
++        return 0;
++    }
++
++    void kick_next_capture()
++    {
++        if (seat_destroying || !current_session || !tracked_source ||
++            !current_session->owner_alive || current_session->is_secret ||
++            current_session->worker_busy)
++        {
++            return;
++        }
++
++        auto session = current_session;
++        struct wlr_data_source *raw_source = wf::portal_dnd::unwrap_selection_source(tracked_source);
++        if (!raw_source)
++        {
++            return;
++        }
++
++        bool is_secret_hint = false;
++        std::string mime;
++        std::size_t max_bytes = 0;
++        int timeout_ms = MIME_READ_TIMEOUT_MS;
++
++        if (session->plan.check_secret_hint && !session->secret_hint_checked)
++        {
++            is_secret_hint = true;
++            mime           = "x-kde-passwordManagerHint";
++            max_bytes      = MAX_SECRET_HINT_BYTES;
++            timeout_ms     = SECRET_HINT_TIMEOUT_MS;
++        } else if (session->next_mime_idx < session->plan.fetch_mimes.size())
++        {
++            mime = session->plan.fetch_mimes[session->next_mime_idx];
++            max_bytes = (session->max_total_bytes > session->total_bytes) ?
++                (session->max_total_bytes - session->total_bytes) : 0;
++            if (max_bytes == 0)
++            {
++                // Budget already exhausted by previous MIMEs.
++                session->any_exceeded_limit = true;
++                if (is_image_mime(mime))
++                {
++                    session->exceeded_was_image = true;
++                }
++
++                ++session->next_mime_idx;
++                kick_next_capture();
++                return;
++            }
++        } else
++        {
++            maybe_send_proactive_oversized_notification(session);
++            return;
++        }
++
++        // Create pipe with blocking write end for Wayland client compatibility,
++        // and non-blocking read end for the background worker.
++        int pfd[2] = {-1, -1};
++        if (pipe2(pfd, O_CLOEXEC) != 0)
++        {
++            if (is_secret_hint)
++            {
++                session->secret_hint_checked = true;
++                session->is_secret           = true;
++            } else
++            {
++                session->any_read_failed = true;
++                ++session->next_mime_idx;
++                kick_next_capture();
++            }
++
++            return;
++        }
++
++        const int rflags = fcntl(pfd[0], F_GETFL, 0);
++        if (rflags >= 0)
++        {
++            fcntl(pfd[0], F_SETFL, rflags | O_NONBLOCK);
++        }
++
++        // wlr_data_source_send() takes ownership of and closes pfd[1].
++        wlr_data_source_send(raw_source, mime.c_str(), pfd[1]);
++
++        capture_job_t job;
++        job.generation     = session->generation;
++        job.read_fd        = pfd[0];
++        job.max_bytes      = max_bytes;
++        job.timeout_ms     = timeout_ms;
++        job.is_secret_hint = is_secret_hint;
++        job.mime_type      = std::move(mime);
++
++        session->worker_busy = true;
++        {
++            std::lock_guard<std::mutex> lock(worker_mutex);
++            if (pending_job && (pending_job->read_fd >= 0))
++            {
++                close(pending_job->read_fd);
++            }
++
++            pending_job = std::move(job);
++        }
++        worker_cv.notify_one();
++    }
++
++    void process_completed_results()
++    {
++        std::deque<capture_result_t> results;
++        {
++            std::lock_guard<std::mutex> lock(worker_mutex);
++            results.swap(completed_results);
++        }
++
++        for (auto& res : results)
++        {
++            if (seat_destroying || !current_session ||
++                (res.generation != current_session->generation))
++            {
++                continue;
++            }
++
++            auto session = current_session;
++            session->worker_busy = false;
++
++            if (res.is_secret_hint)
++            {
++                session->secret_hint_checked = true;
++                if (res.status == mime_read_status_t::OK)
++                {
++                    const std::string_view val(
++                        reinterpret_cast<const char*>(res.bytes.data()),
++                        res.bytes.size());
++                    session->is_secret = is_password_hint_secret_value(val);
++                } else
++                {
++                    // Fail-closed: treat unreadable/timed-out password hint as secret.
++                    session->is_secret = true;
++                }
++
++                if (session->is_secret)
++                {
++                    if (!session->owner_alive)
++                    {
++                        if (grace_timer_source)
++                        {
++                            wl_event_source_remove(grace_timer_source);
++                            grace_timer_source = nullptr;
++                        }
++
++                        finalize_owner_exit();
++                    }
++
++                    continue;
++                }
++            } else
++            {
++                mime_read_status_t status = res.status;
++                if ((status == mime_read_status_t::OK) &&
++                    (res.mime_type == "image/png") &&
++                    !is_valid_png_payload(res.bytes))
++                {
++                    status = mime_read_status_t::TRUNCATED;
++                }
++
++                switch (status)
++                {
++                  case mime_read_status_t::OK:
++                  {
++                      auto shared_buf = std::make_shared<std::vector<uint8_t>>(
++                          std::move(res.bytes));
++                      session->total_bytes += shared_buf->size();
++                      session->cached_entries.push_back({res.mime_type, shared_buf});
++
++                      if (res.mime_type == session->plan.primary_text_mime)
++                      {
++                          for (const auto& alias : session->plan.text_aliases)
++                          {
++                              session->cached_entries.push_back({alias, shared_buf});
++                          }
++                      }
++
++                      break;
++                  }
++
++                  case mime_read_status_t::EMPTY:
++                    break;
++
++                  case mime_read_status_t::EXCEEDED_LIMIT:
++                    session->any_exceeded_limit = true;
++                    if (is_image_mime(res.mime_type))
++                    {
++                        session->exceeded_was_image = true;
++                    }
++
++                    break;
++
++                  case mime_read_status_t::TIMED_OUT:
++                    session->any_timed_out = true;
++                    break;
++
++                  case mime_read_status_t::TRUNCATED:
++                    session->any_truncated = true;
++                    break;
++
++                  case mime_read_status_t::READ_FAILED:
++                    session->any_read_failed = true;
++                    break;
++                }
++
++                ++session->next_mime_idx;
++            }
++
++            if (!session->owner_alive)
++            {
++                if (grace_timer_source)
++                {
++                    wl_event_source_remove(grace_timer_source);
++                    grace_timer_source = nullptr;
++                }
++
++                if (session->next_mime_idx < session->plan.fetch_mimes.size())
++                {
++                    session->interrupted_by_exit = true;
++                }
++
++                finalize_owner_exit();
++            } else if (session->next_mime_idx < session->plan.fetch_mimes.size())
++            {
++                kick_next_capture();
++            } else
++            {
++                maybe_send_proactive_oversized_notification(session);
++            }
++        }
++    }
++
++    void maybe_send_proactive_oversized_notification(
++        const std::shared_ptr<capture_session_t>& session)
++    {
++        if (!session || session->proactive_notified || !notify_on_loss_opt)
++        {
++            return;
++        }
++
++        const auto notif = decide_oversized_copy_notification(session->build_outcome());
++        if (notif.show)
++        {
++            session->proactive_notified = true;
++            spawn_notification(notif, session->notif_channel);
++        }
++    }
++
++    void finalize_owner_exit()
++    {
++        if (seat_destroying || !seat || !current_session)
++        {
++            return;
++        }
++
++        auto session = current_session;
++        if (session->exit_finalized)
++        {
++            return;
++        }
++
++        session->exit_finalized = true;
++
++        // If another app already placed a new selection on the seat during the
++        // idle/grace window, do not overwrite it or emit a stale notification.
++        if (seat->selection_source != nullptr)
++        {
++            current_session.reset();
++            return;
++        }
++
++        // Stop any still-running worker read for this expired session.
++        {
++            std::lock_guard<std::mutex> lock(worker_mutex);
++            if (active_generation.load(std::memory_order_acquire) == session->generation)
++            {
++                active_generation.store(++next_generation, std::memory_order_release);
++                if (cancel_eventfd >= 0)
++                {
++                    const uint64_t one = 1;
++                    (void)write(cancel_eventfd, &one, sizeof(one));
++                }
++            }
++        }
++
++        const exit_decision_t decision = decide_on_owner_exit(session->build_outcome());
++
++        if (decision.install_buffer && !session->cached_entries.empty())
++        {
++            auto *buffered = create_buffered_source(
++                std::move(session->cached_entries),
++                paste_registry);
++            // Pass through portal-dnd so file URIs pasted into Flatpak apps
++            // continue working seamlessly after the source app closes.
++            struct wlr_data_source *installed = wf::portal_dnd::wrap_selection_source(
++                seat, &buffered->base, session->owner_flatpak_app_id);
++            const uint32_t serial = wl_display_next_serial(seat->display);
++            wlr_seat_set_selection(seat, installed, serial);
++        }
++
++        if (decision.notification.show && notify_on_loss_opt)
++        {
++            spawn_notification(decision.notification, session->notif_channel);
++        }
++
++        if (current_session == session)
++        {
++            current_session.reset();
++        }
++    }
++};
++
++clipboard_persist_manager_t::clipboard_persist_manager_t(struct wlr_seat *seat) :
++    pimpl(std::make_unique<impl>(seat))
++{}
++
++clipboard_persist_manager_t::~clipboard_persist_manager_t() = default;
++
++void clipboard_persist_manager_t::note_client_selection_request(
++    struct wlr_data_source *source,
++    struct wlr_seat *seat,
++    wf::view_interface_t *active_view,
++    std::string flatpak_app_id)
++{
++    if (!pimpl || pimpl->seat_destroying)
++    {
++        return;
++    }
++
++    if (seat && (source == seat->selection_source))
++    {
++        return;
++    }
++
++    pimpl->pending_request_source = source;
++    pimpl->pending_owner_app_name.clear();
++    pimpl->pending_owner_flatpak_app_id = std::move(flatpak_app_id);
++
++    if (!source)
++    {
++        return;
++    }
++
++    struct wl_client *focused_client =
++        (seat && seat->keyboard_state.focused_client) ?
++        seat->keyboard_state.focused_client->client : nullptr;
++
++    std::string app_id;
++    if (active_view)
++    {
++        bool matches_client = true;
++        if (focused_client)
++        {
++            if (auto *surf = active_view->get_wlr_surface(); surf && surf->resource)
++            {
++                matches_client = (wl_resource_get_client(surf->resource) == focused_client);
++            }
++        }
++
++        if (matches_client)
++        {
++            app_id = active_view->get_app_id();
++        }
++    }
++
++    if (app_id.empty() && !pimpl->pending_owner_flatpak_app_id.empty())
++    {
++        app_id = pimpl->pending_owner_flatpak_app_id;
++    }
++
++    std::string comm;
++    if (app_id.empty() && focused_client)
++    {
++        comm = read_client_comm(focused_client);
++    }
++
++    pimpl->pending_owner_app_name = format_owner_app_name(app_id, comm);
++}
++} // namespace clipboard_persist
++} // namespace wf
+diff --git a/src/core/seat/clipboard-persist.hpp b/src/core/seat/clipboard-persist.hpp
+new file mode 100644
+index 00000000..ebd0c6f0
+--- /dev/null
++++ b/src/core/seat/clipboard-persist.hpp
+@@ -0,0 +1,616 @@
++#ifndef WF_SEAT_CLIPBOARD_PERSIST_HPP
++#define WF_SEAT_CLIPBOARD_PERSIST_HPP
++
++#include <algorithm>
++#include <cctype>
++#include <cstddef>
++#include <cstdint>
++#include <memory>
++#include <string>
++#include <string_view>
++#include <utility>
++#include <vector>
++
++struct wlr_data_source;
++struct wlr_seat;
++
++namespace wf
++{
++class view_interface_t;
++
++namespace clipboard_persist
++{
++inline constexpr std::size_t DEFAULT_MAX_SIZE_MB = 64;
++inline constexpr std::size_t MIN_MAX_SIZE_MB     = 1;
++inline constexpr std::size_t MAX_MAX_SIZE_MB     = 512;
++
++inline std::string ascii_lower(std::string_view input)
++{
++    std::string out;
++    out.reserve(input.size());
++    for (unsigned char ch : input)
++    {
++        out.push_back(static_cast<char>(std::tolower(ch)));
++    }
++
++    return out;
++}
++
++inline std::string_view trim_ascii_and_nul(std::string_view input)
++{
++    while (!input.empty() &&
++           ((input.front() == '\0') ||
++            std::isspace(static_cast<unsigned char>(input.front()))))
++    {
++        input.remove_prefix(1);
++    }
++
++    while (!input.empty() &&
++           ((input.back() == '\0') ||
++            std::isspace(static_cast<unsigned char>(input.back()))))
++    {
++        input.remove_suffix(1);
++    }
++
++    return input;
++}
++
++inline std::size_t clamp_max_size_mb(int configured_mb)
++{
++    if (configured_mb < static_cast<int>(MIN_MAX_SIZE_MB))
++    {
++        return MIN_MAX_SIZE_MB;
++    }
++
++    if (configured_mb > static_cast<int>(MAX_MAX_SIZE_MB))
++    {
++        return MAX_MAX_SIZE_MB;
++    }
++
++    return static_cast<std::size_t>(configured_mb);
++}
++
++inline bool is_password_hint_mime(std::string_view mime)
++{
++    return mime == "x-kde-passwordManagerHint";
++}
++
++inline bool is_always_secret_mime(std::string_view mime)
++{
++    const std::string lower = ascii_lower(mime);
++    return (lower == "application/x-password-manager") ||
++           (lower == "x-kde-passwordmanagerhint-secret");
++}
++
++/**
++ * Evaluate the payload of `x-kde-passwordManagerHint`.
++ * Fail-closed: unless the client explicitly reports `"non-secret"`, `"public"`,
++ * `"false"`, or `"0"`, treat the clipboard entry as secret.
++ */
++inline bool is_password_hint_secret_value(std::string_view raw_value)
++{
++    const std::string lower = ascii_lower(trim_ascii_and_nul(raw_value));
++    if ((lower == "non-secret") || (lower == "public") ||
++        (lower == "false") || (lower == "0"))
++    {
++        return false;
++    }
++
++    return true;
++}
++
++/**
++ * Return true for X11 ICCCM meta-atoms, KDE clipboard hints, and session-bound
++ * portal transfer keys that must neither be cached nor treated as lost user
++ * content.
++ */
++inline bool is_meta_or_ephemeral_mime(std::string_view mime)
++{
++    return (mime == "TARGETS") ||
++           (mime == "MULTIPLE") ||
++           (mime == "TIMESTAMP") ||
++           (mime == "SAVE_TARGETS") ||
++           (mime == "DELETE") ||
++           (mime == "INSERT_SELECTION") ||
++           (mime == "INSERT_PROPERTY") ||
++           (mime == "application/vnd.portal.filetransfer") ||
++           (mime == "x-kde-passwordManagerHint") ||
++           (mime == "application/x-kde-onlyReplaceEmpty");
++}
++
++inline bool is_file_uri_mime(std::string_view mime)
++{
++    return (mime == "text/uri-list") ||
++           (mime == "x-special/gnome-copied-files");
++}
++
++inline bool is_image_mime(std::string_view mime)
++{
++    return mime.rfind("image/", 0) == 0;
++}
++
++inline bool is_text_or_uri_mime(std::string_view mime)
++{
++    return is_file_uri_mime(mime) ||
++           (mime == "text/plain;charset=utf-8") ||
++           (mime == "UTF8_STRING") ||
++           (mime == "text/plain") ||
++           (mime == "STRING") ||
++           (mime == "text/html");
++}
++
++/**
++ * Plan describing which canonical MIME types to read asynchronously from a
++ * selection source, plus text MIME aliases to re-advertise without duplicate
++ * reads.
++ */
++struct mime_plan_t
++{
++    bool check_secret_hint  = false;
++    bool is_explicit_secret = false;
++    bool has_non_meta_mimes = false;
++
++    std::vector<std::string> fetch_mimes;
++    std::string primary_text_mime;
++    std::vector<std::string> text_aliases;
++    std::string primary_image_mime;
++};
++
++inline mime_plan_t build_mime_plan(const std::vector<std::string>& offered_mimes)
++{
++    mime_plan_t plan;
++
++    auto has_mime = [&offered_mimes] (std::string_view target) -> bool
++    {
++        return std::any_of(offered_mimes.begin(), offered_mimes.end(),
++            [target] (const std::string& m)
++        {
++            return m == target;
++        });
++    };
++
++    for (const auto& mime : offered_mimes)
++    {
++        if (mime.empty())
++        {
++            continue;
++        }
++
++        if (is_password_hint_mime(mime))
++        {
++            plan.check_secret_hint = true;
++            continue;
++        }
++
++        if (is_always_secret_mime(mime))
++        {
++            plan.is_explicit_secret = true;
++            continue;
++        }
++
++        if (is_meta_or_ephemeral_mime(mime))
++        {
++            continue;
++        }
++
++        plan.has_non_meta_mimes = true;
++    }
++
++    if (plan.is_explicit_secret)
++    {
++        return plan;
++    }
++
++    // 1. File URIs first (tiny payloads; required for Flatpak portal-dnd bridge).
++    if (has_mime("text/uri-list"))
++    {
++        plan.fetch_mimes.emplace_back("text/uri-list");
++    }
++
++    if (has_mime("x-special/gnome-copied-files"))
++    {
++        plan.fetch_mimes.emplace_back("x-special/gnome-copied-files");
++    }
++
++    // 2. Plain text (read once, alias compatible UTF-8/plain types).
++    if (has_mime("text/plain;charset=utf-8"))
++    {
++        plan.primary_text_mime = "text/plain;charset=utf-8";
++        plan.fetch_mimes.push_back(plan.primary_text_mime);
++        if (has_mime("UTF8_STRING"))
++        {
++            plan.text_aliases.emplace_back("UTF8_STRING");
++        }
++
++        if (has_mime("text/plain"))
++        {
++            plan.text_aliases.emplace_back("text/plain");
++        }
++    } else if (has_mime("UTF8_STRING"))
++    {
++        plan.primary_text_mime = "UTF8_STRING";
++        plan.fetch_mimes.push_back(plan.primary_text_mime);
++        if (has_mime("text/plain"))
++        {
++            plan.text_aliases.emplace_back("text/plain");
++        }
++    } else if (has_mime("text/plain"))
++    {
++        plan.primary_text_mime = "text/plain";
++        plan.fetch_mimes.push_back(plan.primary_text_mime);
++    } else if (has_mime("STRING"))
++    {
++        plan.primary_text_mime = "STRING";
++        plan.fetch_mimes.push_back(plan.primary_text_mime);
++    }
++
++    // 3. Rich text (HTML), still before images so partial-save keeps text if an
++    //    accompanying image exceeds the memory cap.
++    if (has_mime("text/html"))
++    {
++        plan.fetch_mimes.emplace_back("text/html");
++    }
++
++    // 4. At most ONE primary image format (preferring compressed/lossless PNG
++    //    over uncompressed BMP/TIFF to avoid multi-format synthesis stutter).
++    static constexpr const char *IMAGE_PRIORITY[] = {
++        "image/png",
++        "image/webp",
++        "image/jpeg",
++        "image/gif",
++        "image/svg+xml",
++        "image/bmp",
++    };
++
++    for (const char *img_mime : IMAGE_PRIORITY)
++    {
++        if (has_mime(img_mime))
++        {
++            plan.primary_image_mime = img_mime;
++            plan.fetch_mimes.emplace_back(img_mime);
++            break;
++        }
++    }
++
++    return plan;
++}
++
++/**
++ * Validate that a PNG payload starts with the 8-byte PNG signature and ends
++ * with an intact `IEND` chunk (detects mid-write truncation on app crash).
++ */
++inline bool is_valid_png_payload(const std::vector<uint8_t>& data)
++{
++    static constexpr uint8_t PNG_SIG[8] = {
++        0x89, 'P', 'N', 'G', '\r', '\n', 0x1A, '\n'
++    };
++    static constexpr uint8_t PNG_IEND[12] = {
++        0x00, 0x00, 0x00, 0x00, 'I', 'E', 'N', 'D', 0xAE, 0x42, 0x60, 0x82
++    };
++
++    if (data.size() < sizeof(PNG_SIG) + sizeof(PNG_IEND))
++    {
++        return false;
++    }
++
++    if (!std::equal(std::begin(PNG_SIG), std::end(PNG_SIG), data.begin()))
++    {
++        return false;
++    }
++
++    const std::size_t search_window = std::min<std::size_t>(data.size() - sizeof(PNG_SIG), 64);
++    const auto tail_begin = data.end() - static_cast<std::ptrdiff_t>(search_window);
++    return std::search(tail_begin, data.end(),
++        std::begin(PNG_IEND), std::end(PNG_IEND)) != data.end();
++}
++
++/**
++ * Convert a Wayland `app_id` (e.g. `com.gabm.satty`, `org.gimp.GIMP`,
++ * `org.telegram.desktop`, `thunar`) or `/proc/<pid>/comm` fallback into a clean
++ * human-readable application name for user notifications.
++ */
++inline std::string format_owner_app_name(
++    std::string_view app_id,
++    std::string_view fallback_comm = {})
++{
++    std::string_view raw = trim_ascii_and_nul(app_id);
++    if (raw.empty())
++    {
++        raw = trim_ascii_and_nul(fallback_comm);
++    }
++
++    if (raw.empty())
++    {
++        return {};
++    }
++
++    // Strip `.desktop` suffix if present.
++    constexpr std::string_view desktop_suffix = ".desktop";
++    if ((raw.size() > desktop_suffix.size()) &&
++        (raw.substr(raw.size() - desktop_suffix.size()) == desktop_suffix))
++    {
++        raw.remove_suffix(desktop_suffix.size());
++    }
++
++    // Extract the meaningful segment from reverse-DNS IDs (e.g. com.gabm.satty).
++    if (raw.find('.') != std::string_view::npos)
++    {
++        std::vector<std::string_view> parts;
++        std::size_t start = 0;
++        while (start <= raw.size())
++        {
++            const std::size_t dot = raw.find('.', start);
++            const std::string_view seg = (dot == std::string_view::npos) ?
++                raw.substr(start) : raw.substr(start, dot - start);
++            if (!seg.empty())
++            {
++                parts.push_back(seg);
++            }
++
++            if (dot == std::string_view::npos)
++            {
++                break;
++            }
++
++            start = dot + 1;
++        }
++
++        if (!parts.empty())
++        {
++            raw = parts.back();
++            const std::string last_lower = ascii_lower(raw);
++            if ((parts.size() >= 3) &&
++                ((last_lower == "desktop") || (last_lower == "app") ||
++                 (last_lower == "client") || (last_lower == "gui")))
++            {
++                raw = parts[parts.size() - 2];
++            }
++        }
++    }
++
++    if (raw.empty())
++    {
++        return {};
++    }
++
++    bool has_upper = false;
++    for (unsigned char ch : raw)
++    {
++        if (std::isupper(ch))
++        {
++            has_upper = true;
++            break;
++        }
++    }
++
++    std::string formatted;
++    formatted.reserve(raw.size());
++    bool cap_next = !has_upper;
++    for (unsigned char ch : raw)
++    {
++        if ((ch == '-') || (ch == '_'))
++        {
++            formatted.push_back(' ');
++            cap_next = !has_upper;
++            continue;
++        }
++
++        if (cap_next && std::isalpha(ch))
++        {
++            formatted.push_back(static_cast<char>(std::toupper(ch)));
++            cap_next = false;
++        } else
++        {
++            formatted.push_back(static_cast<char>(ch));
++            cap_next = false;
++        }
++    }
++
++    return std::string(trim_ascii_and_nul(formatted));
++}
++
++enum class mime_read_status_t
++{
++    OK,
++    EMPTY,
++    EXCEEDED_LIMIT,
++    TIMED_OUT,
++    READ_FAILED,
++    TRUNCATED,
++};
++
++struct capture_outcome_t
++{
++    bool is_secret          = false;
++    bool has_non_meta_mimes = false;
++    bool had_cacheable_mimes = false;
++    bool still_in_progress  = false;
++
++    std::size_t cached_entry_count = 0;
++    bool cached_has_text_or_uri    = false;
++    bool cached_has_image          = false;
++
++    bool any_exceeded_limit = false;
++    bool exceeded_was_image = false;
++    bool any_timed_out      = false;
++    bool any_read_failed    = false;
++    bool any_truncated      = false;
++
++    std::size_t max_size_mb = DEFAULT_MAX_SIZE_MB;
++    std::string owner_app_name;
++};
++
++struct notification_spec_t
++{
++    bool show = false;
++    std::string summary;
++    std::string body;
++    bool transient = false;
++};
++
++struct exit_decision_t
++{
++    bool install_buffer = false;
++    notification_spec_t notification;
++};
++
++/**
++ * Decide whether to emit a proactive warning while the source application is
++ * STILL OPEN because copied content exceeded the clipboard buffer cap.
++ */
++inline notification_spec_t decide_oversized_copy_notification(
++    const capture_outcome_t& outcome)
++{
++    notification_spec_t notif;
++    if (outcome.is_secret || !outcome.any_exceeded_limit)
++    {
++        return notif;
++    }
++
++    notif.show      = true;
++    notif.transient = false;
++    notif.summary   = "Large clipboard item";
++
++    const std::string what  = outcome.exceeded_was_image ? "Copied image" : "Copied content";
++    const std::string limit = std::to_string(outcome.max_size_mb) + " MB";
++    const std::string partial_note = outcome.cached_has_text_or_uri ?
++        " (text will still be kept)" : "";
++
++    if (!outcome.owner_app_name.empty())
++    {
++        notif.body = what + " in " + outcome.owner_app_name + " exceeds the " + limit +
++            " clipboard buffer limit. Paste it before closing " +
++            outcome.owner_app_name + partial_note + ".";
++    } else
++    {
++        notif.body = what + " exceeds the " + limit +
++            " clipboard buffer limit. Paste it before closing the source app" +
++            partial_note + ".";
++    }
++
++    return notif;
++}
++
++/**
++ * Decide whether to install a buffered fallback selection and/or emit a
++ * lost-content notification when the owning app closes or crashes.
++ */
++inline exit_decision_t decide_on_owner_exit(const capture_outcome_t& outcome)
++{
++    exit_decision_t decision;
++
++    if (outcome.is_secret || !outcome.has_non_meta_mimes)
++    {
++        return decision;
++    }
++
++    const std::string app_subject = outcome.owner_app_name.empty() ?
++        "The previous app" : outcome.owner_app_name;
++    const std::string limit = std::to_string(outcome.max_size_mb) + " MB";
++
++    if (!outcome.had_cacheable_mimes)
++    {
++        decision.notification.show      = true;
++        decision.notification.transient = false;
++        decision.notification.summary   = "Clipboard content cleared";
++        decision.notification.body      = app_subject +
++            " closed and its app-specific clipboard format could not be kept.";
++        return decision;
++    }
++
++    const bool any_loss = outcome.any_exceeded_limit || outcome.any_truncated ||
++        outcome.any_timed_out || outcome.any_read_failed || outcome.still_in_progress;
++
++    if (outcome.cached_entry_count > 0)
++    {
++        decision.install_buffer = true;
++        if (!any_loss)
++        {
++            return decision;
++        }
++
++        decision.notification.show      = true;
++        decision.notification.transient = false;
++        decision.notification.summary   = "Clipboard partially saved";
++        if (outcome.any_exceeded_limit)
++        {
++            const std::string what = outcome.exceeded_was_image ?
++                "copied image" : "copied content";
++            decision.notification.body = app_subject + " closed: " + what +
++                " exceeded the " + limit + " buffer limit (text was kept).";
++        } else
++        {
++            decision.notification.body = app_subject +
++                " closed before all clipboard formats could be saved (some content was kept).";
++        }
++
++        return decision;
++    }
++
++    // Nothing could be cached.
++    if (outcome.any_exceeded_limit)
++    {
++        const std::string what = outcome.exceeded_was_image ?
++            "Copied image" : "Copied content";
++        decision.notification.show      = true;
++        decision.notification.transient = false;
++        decision.notification.summary   = "Clipboard content cleared";
++        if (!outcome.owner_app_name.empty())
++        {
++            decision.notification.body = what + " from " + outcome.owner_app_name +
++                " exceeded the " + limit + " buffer limit and was cleared when " +
++                outcome.owner_app_name + " closed.";
++        } else
++        {
++            decision.notification.body = what + " exceeded the " + limit +
++                " buffer limit and was cleared when the source app closed.";
++        }
++
++        return decision;
++    }
++
++    if (outcome.any_truncated || outcome.any_timed_out ||
++        outcome.any_read_failed || outcome.still_in_progress)
++    {
++        decision.notification.show      = true;
++        decision.notification.transient = false;
++        decision.notification.summary   = "Clipboard content lost";
++        decision.notification.body      = app_subject +
++            " closed before its clipboard data could be saved.";
++        return decision;
++    }
++
++    // Clean 0-byte selection (e.g., empty copy): clear silently.
++    return decision;
++}
++
++/**
++ * Seat-scoped compositor clipboard persistence manager.
++ */
++class clipboard_persist_manager_t
++{
++  public:
++    explicit clipboard_persist_manager_t(struct wlr_seat *seat);
++    ~clipboard_persist_manager_t();
++
++    clipboard_persist_manager_t(const clipboard_persist_manager_t&) = delete;
++    clipboard_persist_manager_t& operator =(const clipboard_persist_manager_t&) = delete;
++
++    /**
++     * Record client attribution metadata from `request_set_selection` right
++     * before `wlr_seat_set_selection()` is invoked.
++     */
++    void note_client_selection_request(
++        struct wlr_data_source *source,
++        struct wlr_seat *seat,
++        wf::view_interface_t *active_view,
++        std::string flatpak_app_id);
++
++  private:
++    struct impl;
++    std::unique_ptr<impl> pimpl;
++};
++} // namespace clipboard_persist
++} // namespace wf
++
++#endif /* end of include guard: WF_SEAT_CLIPBOARD_PERSIST_HPP */
+diff --git a/src/core/seat/portal-dnd.cpp b/src/core/seat/portal-dnd.cpp
+index 497b273e..0d071ac1 100644
+--- a/src/core/seat/portal-dnd.cpp
++++ b/src/core/seat/portal-dnd.cpp
+@@ -91,7 +91,7 @@ std::string get_local_hostname()
+     return {};
+ }
+ 
+-std::string resolve_flatpak_app_id(struct wl_client *client)
++std::string resolve_flatpak_app_id_impl(struct wl_client *client)
+ {
+     if (!client)
+     {
+@@ -1477,9 +1477,26 @@ void wrap_drag_source(struct wlr_seat *seat, struct wlr_drag *drag)
+     drag->source = &proxy->base;
+ }
+ 
++std::string resolve_flatpak_app_id(struct wl_client *client)
++{
++    return resolve_flatpak_app_id_impl(client);
++}
++
++struct wlr_data_source *unwrap_selection_source(struct wlr_data_source *source)
++{
++    if (is_portal_proxy_source(source))
++    {
++        auto *proxy = proxy_from_wlr_source(source);
++        return proxy->state->orig_source;
++    }
++
++    return source;
++}
++
+ struct wlr_data_source *wrap_selection_source(
+     struct wlr_seat *seat,
+-    struct wlr_data_source *source)
++    struct wlr_data_source *source,
++    std::string source_app_id)
+ {
+     if (!source || is_portal_proxy_source(source))
+     {
+@@ -1501,6 +1518,7 @@ struct wlr_data_source *wrap_selection_source(
+     }
+ 
+     auto *proxy = create_proxy_source(seat, source, false);
++    proxy->state->source_app_id = std::move(source_app_id);
+     return &proxy->base;
+ }
+ } // namespace portal_dnd
+diff --git a/src/core/seat/portal-dnd.hpp b/src/core/seat/portal-dnd.hpp
+index fd0abc2c..8140db12 100644
+--- a/src/core/seat/portal-dnd.hpp
++++ b/src/core/seat/portal-dnd.hpp
+@@ -14,6 +14,7 @@
+ #include <utility>
+ #include <vector>
+ 
++struct wl_client;
+ struct wlr_data_source;
+ struct wlr_drag;
+ struct wlr_seat;
+@@ -827,13 +828,30 @@ void delete_docs_via_document_portal(
+  */
+ void wrap_drag_source(struct wlr_seat *seat, struct wlr_drag *drag);
+ 
++/**
++ * Resolve the Flatpak application ID for a connected Wayland client, or return
++ * an empty string for native (unsandboxed) clients.
++ */
++std::string resolve_flatpak_app_id(struct wl_client *client);
++
++/**
++ * Return the underlying original `wlr_data_source` if `source` is a document-
++ * portal proxy created by `wrap_selection_source()`, or `source` itself
++ * otherwise.
++ */
++struct wlr_data_source *unwrap_selection_source(struct wlr_data_source *source);
++
+ /**
+  * Wrap a clipboard selection `wlr_data_source` in a transparent document-portal
+  * bridge if it offers file URI MIME types.
++ *
++ * When `source_app_id` is non-empty (originating Flatpak client), intra-app
++ * pastes back into the same Flatpak skip unnecessary portal re-export.
+  */
+ struct wlr_data_source *wrap_selection_source(
+     struct wlr_seat *seat,
+-    struct wlr_data_source *source);
++    struct wlr_data_source *source,
++    std::string source_app_id = {});
+ }
+ }
+ 
+diff --git a/src/core/seat/seat-impl.hpp b/src/core/seat/seat-impl.hpp
+index 534c2ce9..c10217d8 100644
+--- a/src/core/seat/seat-impl.hpp
++++ b/src/core/seat/seat-impl.hpp
+@@ -52,6 +52,10 @@ struct touchscreen_device_t : public input_device_impl_t
+ class pointer_t;
+ class touch_interface_t;
+ class drag_icon_t;
++namespace clipboard_persist
++{
++class clipboard_persist_manager_t;
++}
+ 
+ /**
+  * A seat is a collection of input devices which work together, and have a
+@@ -91,6 +95,8 @@ struct seat_t::impl
+ 
+     // Current drag icon
+     std::unique_ptr<wf::drag_icon_t> drag_icon;
++    // Compositor-level clipboard persistence buffer
++    std::unique_ptr<wf::clipboard_persist::clipboard_persist_manager_t> clipboard_persist;
+     // The active drag, or NULL if no drag is in progress. Note we can have a
+     // drag without a drag icon, and active_drag->source may be NULL.
+     wlr_drag *active_drag = nullptr;
+diff --git a/src/core/seat/seat.cpp b/src/core/seat/seat.cpp
+index 285f8a78..2e679921 100644
+--- a/src/core/seat/seat.cpp
++++ b/src/core/seat/seat.cpp
+@@ -22,6 +22,7 @@
+ #include "../../view/wlr-surface-pointer-interaction.hpp"
+ 
+ 
++#include "clipboard-persist.hpp"
+ #include "drag-cursor.hpp"
+ #include "drag-icon.hpp"
+ #include "portal-dnd.hpp"
+@@ -341,11 +342,28 @@ wf::seat_t::seat_t(wl_display *display, std::string name) : seat(wlr_seat_create
+     });
+     priv->start_drag.connect(&seat->events.start_drag);
+ 
++    priv->clipboard_persist =
++        std::make_unique<wf::clipboard_persist::clipboard_persist_manager_t>(seat);
++
+     priv->request_set_selection.set_callback([&] (void *data)
+     {
+         auto ev = static_cast<wlr_seat_request_set_selection_event*>(data);
+         auto *current_seat = wf::get_core().get_current_seat();
+-        auto *source = wf::portal_dnd::wrap_selection_source(current_seat, ev->source);
++        std::string flatpak_app_id;
++        if (current_seat && current_seat->keyboard_state.focused_client)
++        {
++            flatpak_app_id = wf::portal_dnd::resolve_flatpak_app_id(
++                current_seat->keyboard_state.focused_client->client);
++        }
++
++        auto *source = wf::portal_dnd::wrap_selection_source(
++            current_seat, ev->source, flatpak_app_id);
++        if (priv->clipboard_persist)
++        {
++            priv->clipboard_persist->note_client_selection_request(
++                source, current_seat, get_active_view().get(), std::move(flatpak_app_id));
++        }
++
+         wlr_seat_set_selection(current_seat, source, ev->serial);
+     });
+     priv->request_set_selection.connect(&seat->events.request_set_selection);
+diff --git a/src/meson.build b/src/meson.build
+index 93d1859d..6b698b34 100644
+--- a/src/meson.build
++++ b/src/meson.build
+@@ -30,6 +30,7 @@ wayfire_sources = ['geometry.cpp',
+                    'core/seat/hotspot-manager.cpp',
+                    'core/seat/drag-icon.cpp',
+                    'core/seat/portal-dnd.cpp',
++                   'core/seat/clipboard-persist.cpp',
+                    'core/seat/keyboard.cpp',
+                    'core/seat/pointer.cpp',
+                    'core/seat/cursor.cpp',
+diff --git a/test/misc/clipboard-persist-test.cpp b/test/misc/clipboard-persist-test.cpp
+new file mode 100644
+index 00000000..dd4070f1
+--- /dev/null
++++ b/test/misc/clipboard-persist-test.cpp
+@@ -0,0 +1,321 @@
++#define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
++#include <doctest/doctest.h>
++
++#include <cstdint>
++#include <string>
++#include <vector>
++
++#include "core/seat/clipboard-persist.hpp"
++
++using namespace wf::clipboard_persist;
++
++TEST_CASE("MIME plan selects canonical formats and avoids multi-image stutter")
++{
++    // GIMP / LibreOffice style multi-format offer: must select ONLY image/png
++    // (skipping uncompressed BMP/TIFF/app-private blobs) and read text once
++    // with UTF-8 aliases.
++    const std::vector<std::string> offered = {
++        "TIMESTAMP",
++        "TARGETS",
++        "MULTIPLE",
++        "SAVE_TARGETS",
++        "image/bmp",
++        "image/tiff",
++        "image/jpeg",
++        "image/png",
++        "text/plain",
++        "UTF8_STRING",
++        "text/plain;charset=utf-8",
++        "text/html",
++        "application/x-gimp-image",
++    };
++
++    const auto plan = build_mime_plan(offered);
++    CHECK_FALSE(plan.check_secret_hint);
++    CHECK_FALSE(plan.is_explicit_secret);
++    CHECK(plan.has_non_meta_mimes);
++
++    // Text and HTML must precede image so partial save retains text if image exceeds cap.
++    REQUIRE(plan.fetch_mimes.size() == 3);
++    CHECK(plan.fetch_mimes[0] == "text/plain;charset=utf-8");
++    CHECK(plan.fetch_mimes[1] == "text/html");
++    CHECK(plan.fetch_mimes[2] == "image/png");
++
++    CHECK(plan.primary_text_mime == "text/plain;charset=utf-8");
++    REQUIRE(plan.text_aliases.size() == 2);
++    CHECK(plan.text_aliases[0] == "UTF8_STRING");
++    CHECK(plan.text_aliases[1] == "text/plain");
++    CHECK(plan.primary_image_mime == "image/png");
++}
++
++TEST_CASE("MIME plan handles file URIs and excludes session-bound portal tokens")
++{
++    const std::vector<std::string> offered = {
++        "application/vnd.portal.filetransfer",
++        "x-special/gnome-copied-files",
++        "text/uri-list",
++        "text/plain;charset=utf-8",
++    };
++
++    const auto plan = build_mime_plan(offered);
++    CHECK(plan.has_non_meta_mimes);
++    REQUIRE(plan.fetch_mimes.size() == 3);
++    CHECK(plan.fetch_mimes[0] == "text/uri-list");
++    CHECK(plan.fetch_mimes[1] == "x-special/gnome-copied-files");
++    CHECK(plan.fetch_mimes[2] == "text/plain;charset=utf-8");
++}
++
++TEST_CASE("MIME plan falls back to image/bmp only when no compressed image exists")
++{
++    const auto plan_webp = build_mime_plan({"image/bmp", "image/webp"});
++    REQUIRE(plan_webp.fetch_mimes.size() == 1);
++    CHECK(plan_webp.fetch_mimes[0] == "image/webp");
++
++    const auto plan_bmp = build_mime_plan({"image/bmp"});
++    REQUIRE(plan_bmp.fetch_mimes.size() == 1);
++    CHECK(plan_bmp.fetch_mimes[0] == "image/bmp");
++}
++
++TEST_CASE("MIME plan distinguishes meta-only vs app-private-only offers")
++{
++    const auto meta_only = build_mime_plan({
++        "TARGETS", "TIMESTAMP", "MULTIPLE", "SAVE_TARGETS",
++        "application/vnd.portal.filetransfer",
++    });
++    CHECK_FALSE(meta_only.has_non_meta_mimes);
++    CHECK(meta_only.fetch_mimes.empty());
++
++    const auto private_only = build_mime_plan({
++        "TARGETS", "application/x-blender-objects",
++    });
++    CHECK(private_only.has_non_meta_mimes);
++    CHECK(private_only.fetch_mimes.empty());
++}
++
++TEST_CASE("Secret clipboard detection and fail-closed hint parsing")
++{
++    const auto hint_plan = build_mime_plan({
++        "text/plain;charset=utf-8",
++        "x-kde-passwordManagerHint",
++    });
++    CHECK(hint_plan.check_secret_hint);
++    CHECK_FALSE(hint_plan.is_explicit_secret);
++
++    const auto explicit_secret = build_mime_plan({
++        "text/plain;charset=utf-8",
++        "application/x-password-manager",
++    });
++    CHECK(explicit_secret.is_explicit_secret);
++    CHECK(explicit_secret.fetch_mimes.empty());
++
++    // Fail-closed secret value classification
++    CHECK(is_password_hint_secret_value("secret"));
++    CHECK(is_password_hint_secret_value("SECRET\n"));
++    CHECK(is_password_hint_secret_value(std::string_view("secret\0", 7)));
++    CHECK(is_password_hint_secret_value("true"));
++    CHECK(is_password_hint_secret_value("1"));
++    CHECK(is_password_hint_secret_value(""));
++    CHECK(is_password_hint_secret_value("unknown-value"));
++
++    CHECK_FALSE(is_password_hint_secret_value("non-secret"));
++    CHECK_FALSE(is_password_hint_secret_value("public"));
++    CHECK_FALSE(is_password_hint_secret_value("FALSE\r\n"));
++    CHECK_FALSE(is_password_hint_secret_value("0"));
++}
++
++TEST_CASE("PNG payload integrity check catches mid-write crash truncation")
++{
++    std::vector<uint8_t> valid_png = {
++        0x89, 'P', 'N', 'G', '\r', '\n', 0x1A, '\n',
++        0x00, 0x00, 0x00, 0x0D, 'I', 'H', 'D', 'R',
++        0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
++        0x08, 0x02, 0x00, 0x00, 0x00, 0x90, 0x77, 0x53, 0xDE,
++        0x00, 0x00, 0x00, 0x00, 'I', 'E', 'N', 'D', 0xAE, 0x42, 0x60, 0x82,
++    };
++    CHECK(is_valid_png_payload(valid_png));
++
++    // Truncated before IEND completes (simulates source crash mid-write).
++    std::vector<uint8_t> truncated(valid_png.begin(), valid_png.end() - 4);
++    CHECK_FALSE(is_valid_png_payload(truncated));
++
++    // Bad header
++    std::vector<uint8_t> bad_sig = valid_png;
++    bad_sig[0] = 0x00;
++    CHECK_FALSE(is_valid_png_payload(bad_sig));
++
++    // Too small
++    CHECK_FALSE(is_valid_png_payload({0x89, 'P', 'N', 'G'}));
++}
++
++TEST_CASE("Owner application name formatting")
++{
++    CHECK(format_owner_app_name("com.gabm.satty") == "Satty");
++    CHECK(format_owner_app_name("org.gimp.GIMP") == "GIMP");
++    CHECK(format_owner_app_name("com.discordapp.Discord") == "Discord");
++    CHECK(format_owner_app_name("org.telegram.desktop") == "Telegram");
++    CHECK(format_owner_app_name("thunar.desktop") == "Thunar");
++    CHECK(format_owner_app_name("libreoffice-writer") == "Libreoffice Writer");
++    CHECK(format_owner_app_name("", "satty\n") == "Satty");
++    CHECK(format_owner_app_name("", "") == "");
++}
++
++TEST_CASE("Proactive oversized-copy notification while app is still open")
++{
++    capture_outcome_t o;
++    o.has_non_meta_mimes  = true;
++    o.had_cacheable_mimes = true;
++    o.any_exceeded_limit  = true;
++    o.exceeded_was_image  = true;
++    o.max_size_mb         = 64;
++    o.owner_app_name      = "GIMP";
++
++    const auto notif = decide_oversized_copy_notification(o);
++    CHECK(notif.show);
++    CHECK_FALSE(notif.transient);
++    CHECK(notif.summary == "Large clipboard item");
++    CHECK(notif.body.find("GIMP") != std::string::npos);
++    CHECK(notif.body.find("64 MB") != std::string::npos);
++    CHECK(notif.body.find("before closing GIMP") != std::string::npos);
++
++    // Partial save adds "(text will still be kept)" hint.
++    o.cached_entry_count     = 1;
++    o.cached_has_text_or_uri = true;
++    const auto partial_notif = decide_oversized_copy_notification(o);
++    CHECK(partial_notif.show);
++    CHECK_FALSE(partial_notif.transient);
++    CHECK(partial_notif.body.find("text will still be kept") != std::string::npos);
++
++    // Unknown app falls back cleanly.
++    o.owner_app_name.clear();
++    const auto anon_notif = decide_oversized_copy_notification(o);
++    CHECK(anon_notif.show);
++    CHECK(anon_notif.body.find("source app") != std::string::npos);
++
++    // Secrets never notify.
++    o.is_secret = true;
++    CHECK_FALSE(decide_oversized_copy_notification(o).show);
++}
++
++TEST_CASE("Owner exit decision matrix covers seamless save, partial save, loss, and silence")
++{
++    SUBCASE("Complete capture installs buffer silently")
++    {
++        capture_outcome_t o;
++        o.has_non_meta_mimes  = true;
++        o.had_cacheable_mimes = true;
++        o.cached_entry_count  = 1;
++        o.cached_has_image    = true;
++        o.owner_app_name      = "Satty";
++
++        const auto d = decide_on_owner_exit(o);
++        CHECK(d.install_buffer);
++        CHECK_FALSE(d.notification.show);
++    }
++
++    SUBCASE("Secret selection never restores and never notifies")
++    {
++        capture_outcome_t o;
++        o.is_secret           = true;
++        o.has_non_meta_mimes  = true;
++        o.had_cacheable_mimes = true;
++        o.any_exceeded_limit  = true;
++        o.owner_app_name      = "KeePassXC";
++
++        const auto d = decide_on_owner_exit(o);
++        CHECK_FALSE(d.install_buffer);
++        CHECK_FALSE(d.notification.show);
++    }
++
++    SUBCASE("Empty or meta-only selection stays silent")
++    {
++        capture_outcome_t meta;
++        meta.has_non_meta_mimes = false;
++        CHECK_FALSE(decide_on_owner_exit(meta).install_buffer);
++        CHECK_FALSE(decide_on_owner_exit(meta).notification.show);
++
++        capture_outcome_t empty_eof;
++        empty_eof.has_non_meta_mimes  = true;
++        empty_eof.had_cacheable_mimes = true;
++        empty_eof.cached_entry_count  = 0;
++        CHECK_FALSE(decide_on_owner_exit(empty_eof).install_buffer);
++        CHECK_FALSE(decide_on_owner_exit(empty_eof).notification.show);
++    }
++
++    SUBCASE("Oversized image with cached text installs partial buffer and notifies")
++    {
++        capture_outcome_t o;
++        o.has_non_meta_mimes     = true;
++        o.had_cacheable_mimes    = true;
++        o.cached_entry_count     = 1;
++        o.cached_has_text_or_uri = true;
++        o.any_exceeded_limit     = true;
++        o.exceeded_was_image     = true;
++        o.max_size_mb            = 64;
++        o.owner_app_name         = "Firefox";
++
++        const auto d = decide_on_owner_exit(o);
++        CHECK(d.install_buffer);
++        CHECK(d.notification.show);
++        CHECK_FALSE(d.notification.transient);
++        CHECK(d.notification.summary == "Clipboard partially saved");
++        CHECK(d.notification.body.find("Firefox") != std::string::npos);
++        CHECK(d.notification.body.find("64 MB") != std::string::npos);
++    }
++
++    SUBCASE("Oversized payload with nothing cached notifies cleared")
++    {
++        capture_outcome_t o;
++        o.has_non_meta_mimes  = true;
++        o.had_cacheable_mimes = true;
++        o.any_exceeded_limit  = true;
++        o.exceeded_was_image  = true;
++        o.max_size_mb         = 64;
++        o.owner_app_name      = "GIMP";
++
++        const auto d = decide_on_owner_exit(o);
++        CHECK_FALSE(d.install_buffer);
++        CHECK(d.notification.show);
++        CHECK_FALSE(d.notification.transient);
++        CHECK(d.notification.summary == "Clipboard content cleared");
++        CHECK(d.notification.body.find("GIMP") != std::string::npos);
++    }
++
++    SUBCASE("Crash truncation or timeout notifies lost")
++    {
++        capture_outcome_t o;
++        o.has_non_meta_mimes  = true;
++        o.had_cacheable_mimes = true;
++        o.any_truncated       = true;
++        o.owner_app_name      = "Satty";
++
++        const auto d = decide_on_owner_exit(o);
++        CHECK_FALSE(d.install_buffer);
++        CHECK(d.notification.show);
++        CHECK_FALSE(d.notification.transient);
++        CHECK(d.notification.summary == "Clipboard content lost");
++        CHECK(d.notification.body.find("Satty") != std::string::npos);
++    }
++
++    SUBCASE("App-private format only notifies cleared")
++    {
++        capture_outcome_t o;
++        o.has_non_meta_mimes  = true;
++        o.had_cacheable_mimes = false;
++        o.owner_app_name      = "Blender";
++
++        const auto d = decide_on_owner_exit(o);
++        CHECK_FALSE(d.install_buffer);
++        CHECK(d.notification.show);
++        CHECK_FALSE(d.notification.transient);
++        CHECK(d.notification.summary == "Clipboard content cleared");
++        CHECK(d.notification.body.find("Blender") != std::string::npos);
++    }
++}
++
++TEST_CASE("Max size MB option clamping")
++{
++    CHECK(clamp_max_size_mb(-5) == MIN_MAX_SIZE_MB);
++    CHECK(clamp_max_size_mb(0) == MIN_MAX_SIZE_MB);
++    CHECK(clamp_max_size_mb(64) == 64);
++    CHECK(clamp_max_size_mb(1024) == MAX_MAX_SIZE_MB);
++}
+diff --git a/test/misc/meson.build b/test/misc/meson.build
+index 86f86c10..6bfe13c4 100644
+--- a/test/misc/meson.build
++++ b/test/misc/meson.build
+@@ -66,3 +66,11 @@ xdg_activation_policy = executable(
+     include_directories: [tests_include_dirs, include_directories('../../plugins/protocols')],
+     install: false)
+ test('XDG activation policy test', xdg_activation_policy)
++
++clipboard_persist = executable(
++    'clipboard-persist-test',
++    'clipboard-persist-test.cpp',
++    dependencies: [doctest],
++    include_directories: tests_include_dirs,
++    install: false)
++test('Clipboard persistence test', clipboard_persist)
