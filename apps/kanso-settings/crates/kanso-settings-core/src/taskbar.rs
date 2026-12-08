@@ -1038,7 +1038,7 @@ pub fn render_sfwbar_config(cfg: &TaskbarConfig) -> String {
     }
 
     if cfg.show_audio_button {
-        out.push_str("\n  # Audio volume control (scroll ±5%, middle-click mute, left-click popup, right-click Sound Settings)\n");
+        out.push_str("\n  # Audio volume control (scroll ±5%, middle-click mute, left-click popup, right-click context menu)\n");
         out.push_str("  button {\n");
         out.push_str("    style = \"tray_btn\"\n");
         out.push_str("    class = \"audio_btn\"\n");
@@ -1046,7 +1046,6 @@ pub fn render_sfwbar_config(cfg: &TaskbarConfig) -> String {
         out.push_str("    trigger = \"volume\"\n");
         out.push_str("    action[LeftClick] = Exec(\"kanso-volume toggle\")\n");
         out.push_str("    action[MiddleClick] = VolumeCtl(\"sink-mute toggle\")\n");
-        out.push_str("    action[RightClick] = Exec(\"kanso-settings --page sound\")\n");
         out.push_str("    action[ScrollUp] = VolumeCtl(\"sink-volume-clamped +5\")\n");
         out.push_str("    action[ScrollDown] = VolumeCtl(\"sink-volume-clamped -5\")\n");
         out.push_str("  }\n");
@@ -2097,7 +2096,10 @@ mod tests {
                 "audio button should not define a hover tooltip: {audio_block}"
             );
             assert!(rendered.contains("action[LeftClick] = Exec(\"kanso-volume toggle\")"));
-            assert!(rendered.contains("action[RightClick] = Exec(\"kanso-settings --page sound\")"));
+            assert!(
+                !audio_block.contains("action[RightClick]"),
+                "audio button right-click should be handled by sfwbar's docked context menu: {audio_block}"
+            );
             assert!(rendered.contains("action[MiddleClick] = VolumeCtl(\"sink-mute toggle\")"));
             assert!(rendered.contains("action[ScrollUp] = VolumeCtl(\"sink-volume-clamped +5\")"));
             assert!(rendered.contains("action[ScrollDown] = VolumeCtl(\"sink-volume-clamped -5\")"));

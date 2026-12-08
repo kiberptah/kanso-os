@@ -116,12 +116,15 @@
 #     flush-docked kanso-volume popups from Wayfire IPC geometry events and
 #     keep TOP/OVERLAY bars stacked below kanso-volume so shared pre-panel
 #     Acrylic blur stays continuous across the junction
+#   - audio-context-menu.patch: right-clicking the taskbar audio widget opens
+#     a flush-docked protruding context menu with a monochrome symbolic
+#     "Sound Settings" entry launching kanso-settings --page sound
 # Note: Rework/drop window-previews.patch (and taskbar-dnd.patch) if upstream sfwbar
 # implements native live hover previews / Wayland live drag-reordering.
 
 pkgname=sfwbar
 pkgver=1.0_beta17
-pkgrel=1.82
+pkgrel=1.83
 pkgdesc='S* Floating Window taskBar with Kanso OS live drag-reorder, hover window previews, and pinned apps'
 arch=('x86_64')
 url='https://github.com/LBCrion/sfwbar'
@@ -186,6 +189,7 @@ source=(
   'taskbar-menu-single-window.patch'
   'notifications-widget.patch'
   'docked-volume-popup.patch'
+  'audio-context-menu.patch'
 )
 sha256sums=(
   'a4915bc7dd0873c45d0d6b01b070e39a91fd16cfadf730d6a9e48db68a8cd09e'
@@ -222,6 +226,7 @@ sha256sums=(
   '6d8be69a65bc6f65d18dce2d0780216a2d4d845151cbb91dca942348553569a6'
   'a4d3bacb360bf5a1ade2befd31710a5e1a714a48cdc74a1605694125c5599684'
   '35f5340e7d8e66675c8dc24c97a2dc256c86ccfc6a931ac12c0a50736f17b839'
+  'fb55699ca7f3862da6ebc83aee8e45195518d3024c50eac5d9932fcdf84edc26'
 )
 
 prepare() {
@@ -260,6 +265,7 @@ prepare() {
   patch -Np1 -i "${srcdir}/taskbar-menu-single-window.patch"
   patch -Np1 -i "${srcdir}/notifications-widget.patch"
   patch -Np1 -i "${srcdir}/docked-volume-popup.patch"
+  patch -Np1 -i "${srcdir}/audio-context-menu.patch"
 }
 
 build() {

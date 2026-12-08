@@ -362,6 +362,33 @@ class AcrylicContextMenuTests(unittest.TestCase):
         self.assertIn('!(app_id is "kanso-volume")', fade_line)
         self.assertIn('!(app_id is "sfwbar-volume-osd")', fade_line)
 
+    def test_audio_widget_right_click_opens_protruding_context_menu(self) -> None:
+        pkgbuild = (REPO_ROOT / "packages/sfwbar/PKGBUILD").read_text(encoding="utf-8")
+        self.assertIn("'audio-context-menu.patch'", pkgbuild)
+        self.assertIn('patch -Np1 -i "${srcdir}/audio-context-menu.patch"', pkgbuild)
+
+        patch = (REPO_ROOT / "packages/sfwbar/audio-context-menu.patch").read_text(
+            encoding="utf-8"
+        )
+        for symbol in (
+            "bar_is_audio_target",
+            "barmenu_popup_audio",
+            "BARMENU_MODE_AUDIO",
+            "barmenu_find_audio_widget",
+            "barmenu_audio_settings_cb",
+            '"kanso-settings", "--page", "sound"',
+            'barmenu_make_item("preferences-system-symbolic",\n+        NULL, TRUE, "Sound Settings")',
+            "if(ev->button == 3 && bar_is_audio_widget(self))",
+        ):
+            self.assertIn(symbol, patch)
+
+        sfwbar = (REPO_ROOT / "configs/skel/.config/sfwbar/sfwbar.config").read_text(
+            encoding="utf-8"
+        )
+        audio_block = sfwbar.split('class = "audio_btn"', 1)[1].split("\n  }", 1)[0]
+        self.assertNotIn("action[RightClick]", audio_block)
+        self.assertIn('action[LeftClick] = Exec("kanso-volume toggle")', audio_block)
+
 
 if __name__ == "__main__":
     unittest.main()

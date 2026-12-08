@@ -1,0 +1,1 @@
+- feat(sfwbar,desktop,settings): replace direct right-click Sound Settings launch on the taskbar audio widget with a flush-docked protruding taskbar context menu (`barmenu_popup_audio`) anchored to the audio button with a single monochrome symbolic (`preferences-system-symbolic`) **Sound Settings** entry launching `kanso-settings --page sound`.

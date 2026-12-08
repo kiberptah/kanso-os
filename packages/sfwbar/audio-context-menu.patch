@@ -1,0 +1,165 @@
+--- a/src/gui/bar.c
++++ b/src/gui/bar.c
+@@ -2027,6 +2027,29 @@
+   return bar_is_named_target(bar, target, "language");
+ }
+ 
++static gboolean bar_is_audio_target ( GtkWidget *bar, GtkWidget *target )
++{
++  GtkWidget *w = target;
++
++  if(!bar || !target)
++    return FALSE;
++
++  while(w && w != bar)
++  {
++    if(bar_is_audio_widget(w))
++      return TRUE;
++    if(IS_BASE_WIDGET(w))
++    {
++      GtkWidget *child = base_widget_get_child(w);
++      if(child && bar_is_audio_widget(child))
++        return TRUE;
++    }
++    w = gtk_widget_get_parent(w);
++  }
++
++  return FALSE;
++}
++
+ static void bar_update_resize_handle ( GtkWidget *self )
+ {
+   BarPrivate *priv;
+@@ -2961,6 +2984,17 @@
+           (gint)llround(by));
+       return TRUE;
+     }
++  }
++
++  if(ev->button == 3 &&
++      bar_is_audio_target(self, gtk_get_event_widget((GdkEvent *)ev)))
++  {
++    if(bar_event_to_bar_coords(self, (GdkEvent *)ev, &bx, &by))
++    {
++      barmenu_popup_audio(self, (GdkEvent *)ev, (gint)llround(bx),
++          (gint)llround(by));
++      return TRUE;
++    }
+   }
+ 
+   if(ev->button == 3 &&
+--- a/src/gui/barmenu.h
++++ b/src/gui/barmenu.h
+@@ -11,6 +11,7 @@
+ void barmenu_popup ( GtkWidget *bar, GdkEvent *event, gint x, gint y );
+ void barmenu_popup_clock ( GtkWidget *bar, GdkEvent *event, gint x, gint y );
+ void barmenu_popup_language ( GtkWidget *bar, GdkEvent *event, gint x, gint y );
++void barmenu_popup_audio ( GtkWidget *bar, GdkEvent *event, gint x, gint y );
+ void barmenu_set_edge ( gint edge );
+ void barmenu_persist_locked ( gboolean locked );
+ void barmenu_persist_thickness ( gint thickness_px );
+--- a/src/gui/barmenu.c
++++ b/src/gui/barmenu.c
+@@ -603,6 +603,14 @@
+   barmenu_spawn_detached(argv);
+ }
+ 
++static void barmenu_audio_settings_cb ( GtkMenuItem *item, gpointer data )
++{
++  gchar *argv[] = { "kanso-settings", "--page", "sound", NULL };
++  (void)item;
++  (void)data;
++  barmenu_spawn_detached(argv);
++}
++
+ static void barmenu_edge_cb ( GtkMenuItem *item, gpointer data )
+ {
+   gint edge = GPOINTER_TO_INT(data);
+@@ -713,6 +721,31 @@
+   return ctx.found;
+ }
+ 
++static void barmenu_find_audio_cb ( GtkWidget *widget, gpointer data )
++{
++  GtkWidget **found = data;
++
++  if(*found || !widget)
++    return;
++  if(GTK_IS_BUTTON(widget) && bar_is_audio_widget(widget))
++  {
++    *found = widget;
++    return;
++  }
++  if(GTK_IS_CONTAINER(widget))
++    gtk_container_forall(GTK_CONTAINER(widget), barmenu_find_audio_cb, data);
++}
++
++static GtkWidget *barmenu_find_audio_widget ( GtkWidget *bar )
++{
++  GtkWidget *found = NULL;
++
++  if(!bar)
++    return NULL;
++  barmenu_find_audio_cb(bar, &found);
++  return found;
++}
++
+ static void barmenu_popdown_cb ( GtkWidget *widget, GtkWidget *menu )
+ {
+   (void)widget;
+@@ -832,7 +865,8 @@
+ typedef enum {
+   BARMENU_MODE_BAR = 0,
+   BARMENU_MODE_CLOCK,
+-  BARMENU_MODE_LANGUAGE
++  BARMENU_MODE_LANGUAGE,
++  BARMENU_MODE_AUDIO
+ } BarmenuMode;
+ 
+ static void barmenu_popup_internal ( GtkWidget *bar, GdkEvent *event,
+@@ -921,6 +955,15 @@
+         G_CALLBACK(barmenu_language_settings_cb), NULL);
+     gtk_menu_shell_append(GTK_MENU_SHELL(menu), item);
+   }
++  else if(mode == BARMENU_MODE_AUDIO)
++  {
++    /* Standalone audio context menu: Sound Settings (monochrome symbolic icon) */
++    item = barmenu_make_item("preferences-system-symbolic",
++        NULL, TRUE, "Sound Settings");
++    g_signal_connect(G_OBJECT(item), "activate",
++        G_CALLBACK(barmenu_audio_settings_cb), NULL);
++    gtk_menu_shell_append(GTK_MENU_SHELL(menu), item);
++  }
+   else
+   {
+     /* 1. System Monitor */
+@@ -979,6 +1022,8 @@
+     anchor_widget = barmenu_find_named_widget(bar, "clock");
+   else if(mode == BARMENU_MODE_LANGUAGE)
+     anchor_widget = barmenu_find_named_widget(bar, "language");
++  else if(mode == BARMENU_MODE_AUDIO)
++    anchor_widget = barmenu_find_audio_widget(bar);
+ 
+   bar_w = MAX(1, gdk_window_get_width(bar_win));
+   bar_dock_menu_compute_rect(bar, anchor_widget, x, y,
+@@ -1026,3 +1071,8 @@
+ {
+   barmenu_popup_internal(bar, event, x, y, BARMENU_MODE_LANGUAGE);
+ }
++
++void barmenu_popup_audio ( GtkWidget *bar, GdkEvent *event, gint x, gint y )
++{
++  barmenu_popup_internal(bar, event, x, y, BARMENU_MODE_AUDIO);
++}
+--- a/src/gui/basewidget.c
++++ b/src/gui/basewidget.c
+@@ -600,6 +600,9 @@
+   if( (target = base_widget_hover_target(self)) )
+     gtk_widget_unset_state_flags(target, GTK_STATE_FLAG_ACTIVE);
+ 
++  if(ev->button == 3 && bar_is_audio_widget(self))
++    return FALSE;
++
+   if(base_widget_action_exec(self, ev->button, (GdkEvent *)ev))
+   {
+     if(ev->button == 3)
