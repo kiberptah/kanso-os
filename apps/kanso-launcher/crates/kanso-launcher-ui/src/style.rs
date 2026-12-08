@@ -887,6 +887,7 @@ pub(crate) fn build_frame_css(geo: &AnchorGeometry) -> String {
 }}
 .kanso-pinned-pane .kanso-scroll scrollbar.vertical,
 .kanso-pinned-pane .kanso-scroll scrollbar.vertical:hover {{
+    margin-right: 1px;
     margin-bottom: {pinned_scroll_bottom_pad}px;
 }}
 "#
@@ -1073,6 +1074,7 @@ mod tests {
                 TaskbarEdge::Top | TaskbarEdge::Left => "margin-bottom: 5px;",
                 TaskbarEdge::Bottom | TaskbarEdge::Right => "margin-bottom: 0px;",
             };
+            assert!(scroll_block.contains("margin-right: 1px;"));
             assert!(scroll_block.contains(expected_scroll_margin));
         }
     }
