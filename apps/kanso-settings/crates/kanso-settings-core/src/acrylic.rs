@@ -352,13 +352,13 @@ impl AccentPreset {
 
     pub const fn dark_color(self) -> RgbaColor {
         match self {
-            Self::Cobalt => RgbaColor::from_rgb_u8(0x60, 0xA5, 0xFA),
-            Self::Ice => RgbaColor::from_rgb_u8(0x22, 0xD3, 0xEE),
-            Self::Sage => RgbaColor::from_rgb_u8(0x2D, 0xD4, 0xBF),
-            Self::Iris => RgbaColor::from_rgb_u8(0xA7, 0x8B, 0xFA),
-            Self::Rose => RgbaColor::from_rgb_u8(0xFB, 0x71, 0x85),
-            Self::Amber => RgbaColor::from_rgb_u8(0xFB, 0xBF, 0x24),
-            Self::Copper => RgbaColor::from_rgb_u8(0xFB, 0x92, 0x3C),
+            Self::Cobalt => RgbaColor::from_rgb_u8(0x23, 0x6C, 0xC4),
+            Self::Ice => RgbaColor::from_rgb_u8(0x65, 0xCC, 0xC4),
+            Self::Sage => RgbaColor::from_rgb_u8(0x94, 0xEA, 0x99),
+            Self::Iris => RgbaColor::from_rgb_u8(0xE7, 0x9A, 0xD4),
+            Self::Rose => RgbaColor::from_rgb_u8(0xED, 0x1F, 0x4D),
+            Self::Amber => RgbaColor::from_rgb_u8(0xF3, 0xD7, 0x91),
+            Self::Copper => RgbaColor::from_rgb_u8(0xBE, 0x86, 0x60),
             Self::Graphite => RgbaColor::from_rgb_u8(0xE4, 0xE4, 0xE7),
         }
     }
@@ -385,13 +385,13 @@ impl AccentPreset {
 
     pub const fn dark_hex(self) -> &'static str {
         match self {
-            Self::Cobalt => "#60A5FA",
-            Self::Ice => "#22D3EE",
-            Self::Sage => "#2DD4BF",
-            Self::Iris => "#A78BFA",
-            Self::Rose => "#FB7185",
-            Self::Amber => "#FBBF24",
-            Self::Copper => "#FB923C",
+            Self::Cobalt => "#236CC4",
+            Self::Ice => "#65CCC4",
+            Self::Sage => "#94EA99",
+            Self::Iris => "#E79AD4",
+            Self::Rose => "#ED1F4D",
+            Self::Amber => "#F3D791",
+            Self::Copper => "#BE8660",
             Self::Graphite => "#E4E4E7",
         }
     }
@@ -2636,17 +2636,41 @@ mod tests {
     #[test]
     fn adaptive_accent_presets_match_table_and_contrast() {
         let expected = [
-            (AccentPreset::Cobalt, "Cobalt", "#2563EB", "#60A5FA"),
-            (AccentPreset::Ice, "Ice", "#0891B2", "#22D3EE"),
-            (AccentPreset::Sage, "Sage", "#0D9488", "#2DD4BF"),
-            (AccentPreset::Iris, "Iris", "#6D28D9", "#A78BFA"),
-            (AccentPreset::Rose, "Rose", "#E11D48", "#FB7185"),
-            (AccentPreset::Amber, "Amber", "#D97706", "#FBBF24"),
-            (AccentPreset::Copper, "Copper", "#C2410C", "#FB923C"),
-            (AccentPreset::Graphite, "Graphite", "#3F3F46", "#E4E4E7"),
+            (
+                AccentPreset::Cobalt,
+                "Cobalt",
+                "#2563EB",
+                "#236CC4",
+                "#ffffff",
+            ),
+            (AccentPreset::Ice, "Ice", "#0891B2", "#65CCC4", "#141414"),
+            (AccentPreset::Sage, "Sage", "#0D9488", "#94EA99", "#141414"),
+            (AccentPreset::Iris, "Iris", "#6D28D9", "#E79AD4", "#141414"),
+            (AccentPreset::Rose, "Rose", "#E11D48", "#ED1F4D", "#ffffff"),
+            (
+                AccentPreset::Amber,
+                "Amber",
+                "#D97706",
+                "#F3D791",
+                "#141414",
+            ),
+            (
+                AccentPreset::Copper,
+                "Copper",
+                "#C2410C",
+                "#BE8660",
+                "#ffffff",
+            ),
+            (
+                AccentPreset::Graphite,
+                "Graphite",
+                "#3F3F46",
+                "#E4E4E7",
+                "#141414",
+            ),
         ];
         assert_eq!(AccentPreset::ALL.len(), expected.len());
-        for (preset, name, light_hex, dark_hex) in expected {
+        for (preset, name, light_hex, dark_hex, dark_fg) in expected {
             assert_eq!(preset.name(), name);
             assert_eq!(preset.light_hex(), light_hex);
             assert_eq!(preset.dark_hex(), dark_hex);
@@ -2658,19 +2682,19 @@ mod tests {
                 Some(preset)
             );
             assert_eq!(preset.light_color().contrasting_fg_hex(), "#ffffff");
-            assert_eq!(preset.dark_color().contrasting_fg_hex(), "#141414");
+            assert_eq!(preset.dark_color().contrasting_fg_hex(), dark_fg);
         }
 
         // Default is Iris adaptive pair
         let dark_def = AcrylicConfig::kanso_default(ThemeMode::Dark);
-        assert_eq!(dark_def.active_accent().to_hex_upper(), "#A78BFA");
+        assert_eq!(dark_def.active_accent().to_hex_upper(), "#E79AD4");
         assert_eq!(dark_def.accent_light.to_hex_upper(), "#6D28D9");
         assert_eq!(dark_def.active_accent_preset(), Some(AccentPreset::Iris));
         assert!(!dark_def.accent_same_for_both);
 
         let light_def = AcrylicConfig::kanso_default(ThemeMode::Light);
         assert_eq!(light_def.active_accent().to_hex_upper(), "#6D28D9");
-        assert_eq!(light_def.accent_dark.to_hex_upper(), "#A78BFA");
+        assert_eq!(light_def.accent_dark.to_hex_upper(), "#E79AD4");
         assert_eq!(light_def.active_accent_preset(), Some(AccentPreset::Iris));
     }
 
@@ -2705,7 +2729,7 @@ mod tests {
         apply_acrylic_config(&paths, &cfg, false).unwrap();
 
         let reloaded_dark = load_acrylic_config(&paths);
-        assert_eq!(reloaded_dark.active_accent().to_hex_upper(), "#2DD4BF");
+        assert_eq!(reloaded_dark.active_accent().to_hex_upper(), "#94EA99");
         assert_eq!(reloaded_dark.accent_light.to_hex_upper(), "#0D9488");
         assert_eq!(
             reloaded_dark.active_accent_preset(),
@@ -2729,13 +2753,13 @@ mod tests {
 
         let check_light = load_acrylic_config(&paths);
         assert_eq!(check_light.active_accent().to_hex_upper(), "#FF4499");
-        assert_eq!(check_light.accent_dark.to_hex_upper(), "#2DD4BF");
+        assert_eq!(check_light.accent_dark.to_hex_upper(), "#94EA99");
         assert_eq!(check_light.active_accent_preset(), None);
 
-        // Dark mode still holds its own accent (#2DD4BF)
+        // Dark mode still holds its own accent (#94EA99)
         fs::write(paths.theme_state(), "dark\n").unwrap();
         let check_dark = load_acrylic_config(&paths);
-        assert_eq!(check_dark.active_accent().to_hex_upper(), "#2DD4BF");
+        assert_eq!(check_dark.active_accent().to_hex_upper(), "#94EA99");
         assert_eq!(check_dark.accent_light.to_hex_upper(), "#FF4499");
 
         // 3. Turning same_for_both=true syncs both themes to current active color & persists toggle

@@ -50,7 +50,7 @@ MODES: dict[str, dict[str, str]] = {
         "scale_bg": "0.086 0.086 0.086 0.900",
         "scale_text": "0.950 0.950 0.950 0.920",
         "scale_border": "1.000 1.000 1.000 0.160",
-        "scale_highlight_fallback": "0.655 0.545 0.980 0.850",
+        "scale_highlight_fallback": "0.906 0.604 0.831 0.850",
         "scale_close_hover": "0.882 0.114 0.282 0.940",
         "scale_backdrop": "0.000 0.000 0.000 0.280",
         "hypr_label_color": "rgba(242, 242, 242, 0.95)",
