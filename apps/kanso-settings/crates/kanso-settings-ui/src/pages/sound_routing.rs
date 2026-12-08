@@ -2,8 +2,8 @@ use crate::pages::{bind_setting_label_highlight, make_setting_row, DropdownButto
 use gtk::pango::EllipsizeMode;
 use gtk::prelude::*;
 use gtk::{
-    Align, Box as GtkBox, Button, CheckButton, Entry, FlowBox, IconSize, Image, Label, Orientation,
-    SelectionMode, Switch,
+    Align, Box as GtkBox, Button, CheckButton, Entry, EventBox, FlowBox, IconSize, Image, Label,
+    Orientation, SelectionMode, Switch,
 };
 use kanso_settings_core::audio_routing::{
     clean_device_label, sanitize_id, stable_source_device_match, AudioDiagnostics, InputSplit,
@@ -435,7 +435,20 @@ pub fn render_split_builder(
         });
     }
 
+    let prof_help = EventBox::new();
+    prof_help.set_visible_window(false);
+    prof_help.set_valign(Align::Center);
+    prof_help.set_size_request(22, 22);
+    prof_help.set_tooltip_text(Some(
+        "Pro Audio (Recommended): Uses raw hardware channels with lower latency and exposes every physical output cleanly.\n\nKeep Current Profile: Splits your existing surround profile without switching modes. Only needed if your interface has hardware volume controls that disappear in Pro Audio.",
+    ));
+    let prof_help_icon = Image::from_icon_name(Some("dialog-question-symbolic"), IconSize::Menu);
+    prof_help_icon.set_pixel_size(16);
+    prof_help_icon.style_context().add_class("kanso-muted");
+    prof_help.add(&prof_help_icon);
+
     opts_row.pack_start(&add_pair_btn, false, false, 0);
+    opts_row.pack_end(&prof_help, false, false, 0);
     opts_row.pack_end(&prof_dd.button, false, false, 0);
     opts_row.pack_end(&prof_lbl, false, false, 0);
     container.pack_start(&opts_row, false, false, 0);
