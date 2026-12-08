@@ -1,0 +1,20 @@
+[Unit]
+Description=Kanso OS Wayfire graphical session
+Documentation=man:systemd.special(7)
+BindsTo=graphical-session.target
+Wants=graphical-session-pre.target
+After=graphical-session.target
+ConditionUser=!@system
+Wants=kanso-polkit.service
+Wants=kanso-wallpaper.service
+Wants=kanso-sfwbar.service
+Wants=kanso-launcher.service
+Wants=kanso-switcher.service
+Wants=kanso-volume.service
+Wants=kanso-settings.service
+Wants=kanso-notifications.service
+Wants=kanso-kanshi.service
+Wants=kanso-nm-applet.service
+Wants=kanso-blueman.service
+Wants=kanso-opacity-watcher.service
+Wants=kanso-swayidle.service

@@ -60,10 +60,49 @@ if [[ -t 1 ]]; then
     printf '\033[?25l\033[2J\033[H' || true
 fi
 
-# Route Wayfire and autostarted session stdout/stderr to journald instead of the VT
-# so wlroots/Wayfire/regreet logs never flash on tty1 during login or logout.
-if command -v systemd-cat >/dev/null 2>&1; then
-    exec systemd-cat -t kanso-session -- /usr/bin/wayfire "$@"
+# Detect greetd greeter invocations (system user or /etc/greetd/* config) so greeter
+# sessions exec Wayfire directly without touching a user's systemd graphical session.
+_is_greeter=0
+if [[ "$(id -u)" -lt 1000 ]]; then
+    _is_greeter=1
+else
+    for _arg in "$@"; do
+        if [[ "${_arg}" == /etc/greetd/* ]]; then
+            _is_greeter=1
+            break
+        fi
+    done
 fi
 
-exec /usr/bin/wayfire "$@" >/dev/null 2>&1
+# Route Wayfire and autostarted session stdout/stderr to journald instead of the VT
+# so wlroots/Wayfire/regreet logs never flash on tty1 during login or logout.
+if [[ "${_is_greeter}" -eq 1 ]]; then
+    if command -v systemd-cat >/dev/null 2>&1; then
+        exec systemd-cat -t kanso-session -- /usr/bin/wayfire "$@"
+    fi
+    exec /usr/bin/wayfire "$@" >/dev/null 2>&1
+fi
+
+# Interactive user session: keep kanso-session as a lightweight supervisor wrapper so
+# when Wayfire exits (logout, poweroff, or compositor crash), systemd --user stops
+# kanso-session.target / graphical-session.target cleanly instead of respawning daemons.
+_cleanup_session() {
+    if command -v systemctl >/dev/null 2>&1; then
+        systemctl --user stop kanso-session.target graphical-session.target >/dev/null 2>&1 || true
+        systemctl --user unset-environment WAYLAND_DISPLAY DISPLAY WAYFIRE_SOCKET XDG_CURRENT_DESKTOP XDG_SESSION_TYPE >/dev/null 2>&1 || true
+    fi
+}
+trap _cleanup_session EXIT
+
+if command -v systemctl >/dev/null 2>&1; then
+    systemctl --user reset-failed >/dev/null 2>&1 || true
+fi
+
+_rc=0
+if command -v systemd-cat >/dev/null 2>&1; then
+    systemd-cat -t kanso-session -- /usr/bin/wayfire "$@" || _rc=$?
+else
+    /usr/bin/wayfire "$@" >/dev/null 2>&1 || _rc=$?
+fi
+
+exit "${_rc}"

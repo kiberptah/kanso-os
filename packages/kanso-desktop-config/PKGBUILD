@@ -2,7 +2,7 @@
 
 pkgname=kanso-desktop-config
 pkgver=0.1.0
-pkgrel=132
+pkgrel=133
 pkgdesc='Kanso OS turnkey /etc/skel desktop configs, dual Dark/Light Acrylic themes, greetd-regreet templates, and kanso-theme-toggle'
 arch=('any')
 url='https://github.com/kiberptah/kanso-os'
@@ -107,6 +107,8 @@ package() {
     "${pkgdir}/usr/lib/kanso/kanso-locale-helper"
   install -Dm755 "${src}/lib/kanso-sync-desktop-activation.py" \
     "${pkgdir}/usr/lib/kanso/kanso-sync-desktop-activation.py"
+  install -Dm755 "${src}/lib/kanso-apply-wallpaper" \
+    "${pkgdir}/usr/lib/kanso/kanso-apply-wallpaper"
   install -Dm644 "${src}/etc/systemd/system/greetd.service.d/kanso.conf" \
     "${pkgdir}/usr/lib/systemd/system/greetd.service.d/kanso.conf"
   install -Dm644 "${src}/etc/systemd/user/oo7-portal.service" \
@@ -117,6 +119,25 @@ package() {
     "${pkgdir}/usr/lib/systemd/user/kanso-desktop-activation-sync.path"
   install -Dm644 "${src}/etc/systemd/user/kanso-desktop-activation-sync.service" \
     "${pkgdir}/usr/lib/systemd/user/kanso-desktop-activation-sync.service"
+  install -Dm644 "${src}/etc/systemd/user/kanso-session.target" \
+    "${pkgdir}/usr/lib/systemd/user/kanso-session.target"
+  for _unit in \
+    kanso-sfwbar.service \
+    kanso-launcher.service \
+    kanso-switcher.service \
+    kanso-volume.service \
+    kanso-settings.service \
+    kanso-notifications.service \
+    kanso-opacity-watcher.service \
+    kanso-wallpaper.service \
+    kanso-polkit.service \
+    kanso-kanshi.service \
+    kanso-nm-applet.service \
+    kanso-blueman.service \
+    kanso-swayidle.service; do
+    install -Dm644 "${src}/etc/systemd/user/${_unit}" \
+      "${pkgdir}/usr/lib/systemd/user/${_unit}"
+  done
   install -Dm755 "${src}/etc/systemd/user-environment-generators/90-kanso-activation" \
     "${pkgdir}/usr/lib/systemd/user-environment-generators/90-kanso-activation"
   install -Dm644 "${src}/etc/systemd/user-preset/50-kanso.preset" \

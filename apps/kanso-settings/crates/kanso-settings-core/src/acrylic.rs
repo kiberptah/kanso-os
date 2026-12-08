@@ -850,13 +850,15 @@ pub fn apply_acrylic_config(
     let cleaned_wf = remove_key(&existing_wf, "window-rules", "rule_kanso_window_opacity");
     let mut updates: BTreeMap<String, BTreeMap<String, String>> = BTreeMap::new();
 
-    updates.insert(
-        "autostart".to_string(),
-        BTreeMap::from([(
-            "opacity_watcher".to_string(),
-            "kanso-settings watch-opacity".to_string(),
-        )]),
-    );
+    if !existing_wf.contains("kanso-session.target") {
+        updates.insert(
+            "autostart".to_string(),
+            BTreeMap::from([(
+                "opacity_watcher".to_string(),
+                "kanso-settings watch-opacity".to_string(),
+            )]),
+        );
+    }
 
     updates.insert(
         "blur".to_string(),
@@ -1643,7 +1645,53 @@ fn ensure_opacity_watcher_running() {
     if is_opacity_watcher_running() {
         return;
     }
+    let unit_exists = Command::new("systemctl")
+        .args(["--user", "cat", "kanso-opacity-watcher.service"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false);
+    if unit_exists {
+        let started = Command::new("systemctl")
+            .args([
+                "--user",
+                "start",
+                "--no-block",
+                "kanso-opacity-watcher.service",
+            ])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
+        if started {
+            return;
+        }
+    }
+
     let bin = env::current_exe().unwrap_or_else(|_| PathBuf::from("kanso-settings"));
+    let systemd_ok = Command::new("systemd-run")
+        .args([
+            "--user",
+            "--collect",
+            "--no-block",
+            "--property=KillMode=process",
+        ])
+        .arg(&bin)
+        .arg("watch-opacity")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false);
+    if systemd_ok {
+        return;
+    }
+
     let _ = Command::new(bin)
         .arg("watch-opacity")
         .stdin(Stdio::null())
@@ -3136,5 +3184,31 @@ mod tests {
             "geometry": { "x": 461.0, "y": 0.0, "width": 944.0, "height": 1080.0 }
         });
         assert!(!view_matches_geometry(&wrong_output, target, 2));
+    }
+
+    #[test]
+    fn apply_acrylic_skips_legacy_opacity_watcher_autostart_when_systemd_target_is_present() {
+        let dir = std::env::temp_dir().join(format!(
+            "kanso-settings-acrylic-systemd-test-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        let paths = KansoPaths::new(&dir, &dir);
+        fs::create_dir_all(paths.config_dir()).unwrap();
+        fs::write(
+            paths.wayfire_ini(),
+            "[autostart]\nautostart_wf_shell = false\nportal = sh -c 'systemctl --user start --no-block kanso-session.target'\n\n[blur]\nmethod = kawase\n",
+        )
+        .unwrap();
+
+        let cfg = AcrylicConfig::kanso_default(ThemeMode::Dark);
+        let _ = apply_acrylic_config(&paths, &cfg, false).unwrap();
+        let written = fs::read_to_string(paths.wayfire_ini()).unwrap();
+        assert!(
+            !written.contains("opacity_watcher"),
+            "systemd-supervised wayfire.ini should not get duplicate opacity_watcher entry: {written}"
+        );
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

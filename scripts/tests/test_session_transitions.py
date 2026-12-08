@@ -164,12 +164,18 @@ class TestSilentTtyAndTransitionConfigs(unittest.TestCase):
     def test_wayfire_ini_uses_black_base_and_curtain_exclusions(self) -> None:
         text = WAYFIRE_INI.read_text(encoding="utf-8")
         self.assertIn("background_color = 0.0 0.0 0.0 1.0", text)
-        self.assertIn("awww query", text)
+        self.assertIn("kanso-session.target", text)
         self.assertNotIn("sleep 0.4", text)
         self.assertIn('!(app_id is "kanso-session-fade")', text)
         self.assertIn('app_id is "kanso-session-fade"', text)
         self.assertIn("startup_duration = 450ms circle", text)
         self.assertIn("fade_out_duration = 240ms circle", text)
+
+        wallpaper_helper = (
+            REPO_ROOT / "configs" / "lib" / "kanso-apply-wallpaper"
+        ).read_text(encoding="utf-8")
+        self.assertIn("awww query", wallpaper_helper)
+        self.assertNotIn("sleep 0.4", wallpaper_helper)
 
     def test_theme_toggle_keeps_core_background_pure_black(self) -> None:
         text = THEME_CLI.read_text(encoding="utf-8")

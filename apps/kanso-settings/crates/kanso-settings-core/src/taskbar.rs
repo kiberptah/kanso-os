@@ -1590,13 +1590,31 @@ pub fn apply_taskbar_config_with_restart(
     Ok(actions)
 }
 
-/// Cleanly restarts the running `sfwbar` instance with `WAYFIRE_SOCKET` unset
-/// (matching the Kanso `wayfire.ini` `[autostart]` panel command).
-///
-/// Waits for the old `sfwbar` instance to exit before starting a fresh detached
-/// instance via `systemd-run --user` (falling back to `setsid -f`) so rapid
-/// reloads never race or leave `<defunct>` zombie children behind.
-pub fn restart_sfwbar() -> io::Result<()> {
+const SFWBAR_SYSTEMD_UNIT: &str = "kanso-sfwbar.service";
+
+fn systemd_user_unit_exists(unit: &str) -> bool {
+    Command::new("systemctl")
+        .args(["--user", "cat", unit])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false)
+}
+
+fn systemd_user_unit_active(unit: &str) -> bool {
+    Command::new("systemctl")
+        .args(["--user", "is-active", "--quiet", unit])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false)
+}
+
+fn stop_stray_sfwbar_processes() {
     let _ = Command::new("pkill").args(["-x", "sfwbar"]).status();
 
     // Wait for existing sfwbar processes to exit cleanly (up to 1s)
@@ -1617,8 +1635,37 @@ pub fn restart_sfwbar() -> io::Result<()> {
         }
         thread::sleep(Duration::from_millis(25));
     }
+}
 
-    // Prefer detached systemd user transient unit with KillMode=process so sfwbar
+/// Cleanly restarts the running `sfwbar` instance with `WAYFIRE_SOCKET` unset.
+///
+/// Prefers the supervised `kanso-sfwbar.service` systemd user unit (which sets
+/// `UnsetEnvironment=WAYFIRE_SOCKET`, `KillMode=process`, and `Restart=on-failure`)
+/// and falls back to a detached `systemd-run --user` transient unit (or `setsid -f`)
+/// so rapid reloads never race, leave `<defunct>` zombies, or trap `sfwbar` inside
+/// a caller's transient scope.
+pub fn restart_sfwbar() -> io::Result<()> {
+    if systemd_user_unit_exists(SFWBAR_SYSTEMD_UNIT) {
+        if !systemd_user_unit_active(SFWBAR_SYSTEMD_UNIT) {
+            // Clean up any legacy non-unit sfwbar process before handing control to systemd.
+            stop_stray_sfwbar_processes();
+        }
+        let unit_ok = Command::new("systemctl")
+            .args(["--user", "restart", "--no-block", SFWBAR_SYSTEMD_UNIT])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
+        if unit_ok {
+            return Ok(());
+        }
+    }
+
+    stop_stray_sfwbar_processes();
+
+    // Fallback: detached systemd user transient unit with KillMode=process so sfwbar
     // is reparented cleanly with zero zombies, survives closing kanso-settings,
     // and never kills apps launched from the taskbar (e.g. Thunar, kanso-launcher apps)
     // when sfwbar is restarted.

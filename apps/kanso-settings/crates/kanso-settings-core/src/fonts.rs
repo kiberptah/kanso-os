@@ -963,6 +963,7 @@ pub fn apply_font_config(
             );
         } else if paths.is_live_home() {
             if restart_shell_daemon_if_running(
+                "kanso-launcher.service",
                 r"^(/usr/bin/)?kanso-launcher-daemon($| )",
                 &["kanso-launcher", "quit"],
                 &["/usr/bin/kanso-launcher", "daemon"],
@@ -970,6 +971,7 @@ pub fn apply_font_config(
                 actions.push("[RESTARTED] kanso-launcher-daemon".to_string());
             }
             if restart_shell_daemon_if_running(
+                "kanso-switcher.service",
                 r"^(/usr/bin/)?kanso-switcher-daemon($| )",
                 &["kanso-switcher", "quit"],
                 &["/usr/bin/kanso-switcher", "daemon"],
@@ -977,6 +979,7 @@ pub fn apply_font_config(
                 actions.push("[RESTARTED] kanso-switcher-daemon".to_string());
             }
             if restart_shell_daemon_if_running(
+                "kanso-notifications.service",
                 r"^(/usr/bin/)?kanso-notifications-daemon($| )",
                 &["kanso-notifications", "quit"],
                 &["/usr/bin/kanso-notifications", "daemon"],
@@ -984,6 +987,7 @@ pub fn apply_font_config(
                 actions.push("[RESTARTED] kanso-notifications-daemon".to_string());
             }
             if restart_shell_daemon_if_running(
+                "kanso-volume.service",
                 r"^(/usr/bin/)?kanso-volume-daemon($| )",
                 &["kanso-volume", "quit"],
                 &["/usr/bin/kanso-volume", "daemon"],
@@ -1025,15 +1029,36 @@ pub fn apply_font_config(
     Ok(actions)
 }
 
-/// Restarts a running Kanso shell daemon via `systemd-run --user --collect --no-block --property=KillMode=process`
+/// Restarts a running Kanso shell daemon via its managed `systemd --user` service
+/// (falling back to `systemd-run --user --collect --no-block --property=KillMode=process`)
 /// so it immediately inherits the updated `systemctl --user` environment (including `FREETYPE_PROPERTIES`).
-/// Uses `pgrep -f` because Linux truncates `/proc/<pid>/comm` at 15 characters (so `pgrep -x` cannot
-/// match `kanso-launcher-daemon` or `kanso-switcher-daemon`).
+/// Uses `pgrep -f` in the fallback path because Linux truncates `/proc/<pid>/comm` at 15 characters
+/// (so `pgrep -x` cannot match `kanso-launcher-daemon` or `kanso-switcher-daemon`).
 fn restart_shell_daemon_if_running(
+    systemd_unit: &str,
     cmdline_pattern: &str,
     stop_argv: &[&str],
     start_argv: &[&str],
 ) -> bool {
+    let unit_active = Command::new("systemctl")
+        .args(["--user", "is-active", "--quiet", systemd_unit])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false);
+    if unit_active {
+        return Command::new("systemctl")
+            .args(["--user", "restart", "--no-block", systemd_unit])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
+    }
+
     let is_running = || {
         Command::new("pgrep")
             .args(["-f", cmdline_pattern])

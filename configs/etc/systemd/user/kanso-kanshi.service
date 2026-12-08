@@ -1,0 +1,18 @@
+[Unit]
+Description=Kanso OS Dynamic Display Output Profiles (kanshi)
+PartOf=graphical-session.target
+After=graphical-session.target
+ConditionUser=!@system
+ConditionEnvironment=WAYLAND_DISPLAY
+ConditionFileIsExecutable=/usr/bin/kanshi
+StartLimitIntervalSec=60
+StartLimitBurst=5
+
+[Service]
+Type=simple
+ExecStartPre=-/usr/bin/kanso-settings displays --auto-scale
+ExecStart=/usr/bin/kanshi
+Restart=on-failure
+RestartSec=1
+KillMode=process
+Slice=session.slice

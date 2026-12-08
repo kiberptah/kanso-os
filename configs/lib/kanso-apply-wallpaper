@@ -1,0 +1,46 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Kanso OS — Apply active wallpaper once awww-daemon is ready.
+# Invoked by kanso-wallpaper.service (ExecStartPost) on login and after any awww-daemon crash recovery.
+
+cfg_dir="${XDG_CONFIG_HOME:-${HOME}/.config}"
+wallpaper=""
+
+hyprlock_conf="${cfg_dir}/hypr/hyprlock.conf"
+if [[ -f "${hyprlock_conf}" ]]; then
+    candidate="$(sed -nE 's/^[[:space:]]*path[[:space:]]*=[[:space:]]*(.+)[[:space:]]*$/\1/p' "${hyprlock_conf}" | head -n 1 || true)"
+    candidate="${candidate#\"}"
+    candidate="${candidate%\"}"
+    candidate="${candidate#\'}"
+    candidate="${candidate%\'}"
+    if [[ "${candidate}" == "~/"* ]]; then
+        candidate="${HOME}/${candidate#\~/}"
+    fi
+    if [[ -n "${candidate}" && -f "${candidate}" ]]; then
+        wallpaper="${candidate}"
+    fi
+fi
+
+if [[ -z "${wallpaper}" ]]; then
+    mode="dark"
+    if [[ -f "${cfg_dir}/kanso/theme-state" ]]; then
+        raw_mode="$(tr -d '[:space:]' < "${cfg_dir}/kanso/theme-state" 2>/dev/null || true)"
+        if [[ "${raw_mode}" == "light" || "${raw_mode}" == "dark" ]]; then
+            mode="${raw_mode}"
+        fi
+    fi
+    wallpaper="/usr/share/backgrounds/kanso/kanso-${mode}.png"
+fi
+
+if [[ ! -f "${wallpaper}" ]]; then
+    exit 0
+fi
+
+i=0
+while ! awww query >/dev/null 2>&1 && [[ "${i}" -lt 80 ]]; do
+    sleep 0.02
+    i=$((i + 1))
+done
+
+exec awww img "${wallpaper}" --transition-type fade --transition-duration 0.45
