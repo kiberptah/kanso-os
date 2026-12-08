@@ -1,0 +1,1 @@
+- **refactor(thunar):** Restore upstream Thunar tab positioning and independent per-column split-view notebooks (removing `header-tabs-split-view.patch`, `thunar` `4.20.10-1.16`) while preserving the Kanso rounded pill tab size and styling on `.thunar notebook > header > tabs > tab` (`kanso-desktop-config` `0.1.0-131`).

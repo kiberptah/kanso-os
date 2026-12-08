@@ -308,11 +308,10 @@ class TestKansoThemeToggle(unittest.TestCase):
         self.assertIn(".thunar .shortcuts-pane treeview.view:hover:not(:drop(active))", gtk3_css)
         self.assertIn("border-bottom: 1px solid transparent;", gtk3_css)
         self.assertIn("background-clip: padding-box;", gtk3_css)
-        # Thunar notebook tabs match Places/Devices/Network sidebar row height (26px tab / 27px bar)
-        # and have square bottom corners so they sit flush above the toolbar
-        self.assertIn(".thunar notebook > header > tabs > tab {", gtk3_css)
-        self.assertIn("min-height: 26px;", gtk3_css)
-        self.assertIn("border-radius: 6px 6px 0 0;", gtk3_css)
+        # Native Thunar per-pane notebook tabs keep the Kanso rounded pill size & style
+        self.assertIn(".thunar notebook > header > tabs > tab,", gtk3_css)
+        self.assertIn("min-height: 27px;", gtk3_css)
+        self.assertIn("border-radius: 8px;", gtk3_css)
         self.assertIn(".thunar notebook > header > tabs > tab button.flat {", gtk3_css)
 
         # Patched Thunar keeps per-folder highlight colors enabled while obeying the 1px CSS gap and translucent selection
