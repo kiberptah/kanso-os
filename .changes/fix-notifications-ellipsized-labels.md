@@ -1,0 +1,1 @@
+Fix ellipsized `"..."` labels in `kanso-notifications` (`footer_note` `"Cleared on log out"`, `undo_label`, `inhibit_label`, and action button labels) by using `Align::Fill` alongside `set_max_width_chars(1)`.

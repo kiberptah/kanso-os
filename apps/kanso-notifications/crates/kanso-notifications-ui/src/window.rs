@@ -2047,7 +2047,8 @@ fn build_notification_card(
             act_lbl.set_ellipsize(EllipsizeMode::End);
             act_lbl.set_max_width_chars(1);
             act_lbl.set_hexpand(true);
-            act_lbl.set_halign(Align::Center);
+            act_lbl.set_halign(Align::Fill);
+            act_lbl.set_xalign(0.5);
             btn.add(&act_lbl);
             let rc = state_rc.clone();
             let key = act.key.clone();
@@ -3110,7 +3111,7 @@ pub fn run_daemon(paths: KansoNotificationPaths, show_on_start: bool) -> Result<
         Image::from_icon_name(Some("notifications-disabled-symbolic"), IconSize::Menu);
     inhibit_icon.set_pixel_size(14);
     let inhibit_label = Label::new(Some("Popups paused"));
-    inhibit_label.set_halign(Align::Start);
+    inhibit_label.set_halign(Align::Fill);
     inhibit_label.set_xalign(0.0);
     inhibit_label.set_hexpand(true);
     inhibit_label.set_max_width_chars(1);
@@ -3139,7 +3140,7 @@ pub fn run_daemon(paths: KansoNotificationPaths, show_on_start: bool) -> Result<
     undo_bar.set_no_show_all(true);
     undo_bar.style_context().add_class("kanso-notif-undo-bar");
     let undo_label = Label::new(Some("Moved to Archive"));
-    undo_label.set_halign(Align::Start);
+    undo_label.set_halign(Align::Fill);
     undo_label.set_xalign(0.0);
     undo_label.set_hexpand(true);
     undo_label.set_max_width_chars(1);
@@ -3259,7 +3260,7 @@ pub fn run_daemon(paths: KansoNotificationPaths, show_on_start: bool) -> Result<
     center_footer_archive_row.set_hexpand(true);
     center_footer_archive_row.set_halign(Align::Fill);
     let footer_note = Label::new(Some("Cleared on log out"));
-    footer_note.set_halign(Align::Start);
+    footer_note.set_halign(Align::Fill);
     footer_note.set_xalign(0.0);
     footer_note.set_hexpand(true);
     footer_note.set_max_width_chars(1);
