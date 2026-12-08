@@ -352,7 +352,7 @@ impl AccentPreset {
 
     pub const fn dark_color(self) -> RgbaColor {
         match self {
-            Self::Cobalt => RgbaColor::from_rgb_u8(0x23, 0x6C, 0xC4),
+            Self::Cobalt => RgbaColor::from_rgb_u8(0x44, 0x99, 0xFF),
             Self::Ice => RgbaColor::from_rgb_u8(0x65, 0xCC, 0xC4),
             Self::Sage => RgbaColor::from_rgb_u8(0x94, 0xEA, 0x99),
             Self::Iris => RgbaColor::from_rgb_u8(0xE7, 0x9A, 0xD4),
@@ -385,7 +385,7 @@ impl AccentPreset {
 
     pub const fn dark_hex(self) -> &'static str {
         match self {
-            Self::Cobalt => "#236CC4",
+            Self::Cobalt => "#4499FF",
             Self::Ice => "#65CCC4",
             Self::Sage => "#94EA99",
             Self::Iris => "#E79AD4",
@@ -2640,8 +2640,8 @@ mod tests {
                 AccentPreset::Cobalt,
                 "Cobalt",
                 "#2563EB",
-                "#236CC4",
-                "#ffffff",
+                "#4499FF",
+                "#141414",
             ),
             (AccentPreset::Ice, "Ice", "#0891B2", "#65CCC4", "#141414"),
             (AccentPreset::Sage, "Sage", "#0D9488", "#94EA99", "#141414"),
