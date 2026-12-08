@@ -1,3 +1,4 @@
+use crate::glint::{self, GlintOptions};
 use crate::pages::sound_routing::{
     build_virtual_route_row, render_diagnostics_results, render_split_builder,
     render_virtual_add_panel, resolve_route_status_badge, SplitBuilderCallbacks, SplitBuilderDraft,
@@ -11,25 +12,26 @@ use crate::pages::{
 use crate::window::navigate_to_page;
 use gtk::cairo;
 use gtk::gdk::RGBA;
-use gtk::glib::{self, SourceId};
+use gtk::glib::{self, ControlFlow, SourceId};
 use gtk::pango::EllipsizeMode;
 use gtk::prelude::*;
 use gtk::{
-    Align, Box as GtkBox, Button, DrawingArea, FlowBox, IconSize, Image, Label, Orientation, Scale,
-    ScrolledWindow, SelectionMode, Separator, StateFlags, Switch, ToggleButton, Widget,
+    Align, Box as GtkBox, Button, DrawingArea, EventBox, FlowBox, IconSize, Image, Label,
+    Orientation, Overlay, Scale, ScrolledWindow, SelectionMode, Separator, StateFlags, Switch,
+    TickCallbackId, ToggleButton, Widget,
 };
 use kanso_settings_core::audio_routing::{
     apply_router_policy, build_default_stereo_pairs, clean_device_label, detect_patchbay_tool,
     detect_unsplit_multichannel_sinks, device_id_matches, enqueue_pending_split_volume_sync,
-    find_device_quirk, find_split_for_sink, get_mono_mic_mode, input_split_node_name,
-    is_collapsed_split_parent, load_audio_routing_config, mark_sink_user_adjusted,
-    mirror_node_name, query_router_status, reconcile_pending_split_volumes, reload_router,
-    reset_wireplumber_state, rnnoise_ladspa_available, run_audio_diagnostics,
-    save_audio_routing_config, set_mono_mic_mode, split_channel_badge, split_pair_node_name,
-    stable_card_match_id, stable_sink_device_match, stable_source_device_match,
-    test_hardware_channels, unique_id, upsert_device_quirk, virtual_channel_node_name,
-    AudioRoutingConfig, LatencyPreset, LdacQuality, MonoMicMode, PendingSplitVolumeSync,
-    RouterStatus, SplitVolumeAction,
+    evaluate_split_transition, find_device_quirk, find_split_for_sink, get_mono_mic_mode,
+    input_split_node_name, is_collapsed_split_parent, load_audio_routing_config,
+    mark_sink_user_adjusted, mirror_node_name, query_router_status,
+    reconcile_pending_split_volumes, reload_router, reset_wireplumber_state,
+    rnnoise_ladspa_available, run_audio_diagnostics, save_audio_routing_config, set_mono_mic_mode,
+    split_channel_badge, split_pair_node_name, stable_card_match_id, stable_sink_device_match,
+    stable_source_device_match, test_hardware_channels, unique_id, upsert_device_quirk,
+    virtual_channel_node_name, AudioRoutingConfig, LatencyPreset, LdacQuality, MonoMicMode,
+    PendingSplitVolumeSync, RouterStatus, SplitTransition, SplitTransitionStep, SplitVolumeAction,
 };
 use kanso_settings_core::history::UndoStack;
 use kanso_settings_core::paths::KansoPaths;
@@ -279,6 +281,97 @@ impl LevelMeterWidget {
     }
 }
 
+/// Vsync-locked anti-aliased Cairo rotating loading ring drawn over frozen device lists.
+/// Disconnects its frame-clock tick callback immediately when stopped so idle CPU is zero.
+struct RotatingSpinner {
+    area: DrawingArea,
+    started_at: Rc<Cell<Option<Instant>>>,
+    tick_id: RefCell<Option<TickCallbackId>>,
+}
+
+impl RotatingSpinner {
+    fn new(size_px: i32) -> Self {
+        let area = DrawingArea::new();
+        area.set_size_request(size_px, size_px);
+        area.set_halign(Align::Center);
+        area.set_valign(Align::Center);
+
+        let started_at: Rc<Cell<Option<Instant>>> = Rc::new(Cell::new(None));
+        {
+            let started = Rc::clone(&started_at);
+            area.connect_draw(move |da, cr| {
+                let w = da.allocated_width() as f64;
+                let h = da.allocated_height() as f64;
+                if w < 8.0 || h < 8.0 {
+                    return glib::Propagation::Proceed;
+                }
+
+                let cx = w * 0.5;
+                let cy = h * 0.5;
+                let line_w = 2.8;
+                let radius = (w.min(h) * 0.5 - line_w).max(5.0);
+
+                let ctx = da.style_context();
+                let accent = lookup_rgba(&ctx, "kanso_accent", RGBA::new(0.42, 0.54, 0.96, 1.0));
+                let border = lookup_rgba(&ctx, "kanso_border", RGBA::new(0.55, 0.58, 0.65, 0.5));
+
+                let elapsed = started
+                    .get()
+                    .map(|t0| t0.elapsed().as_secs_f64())
+                    .unwrap_or(0.0);
+                // Smooth 1.25 rev/sec rotation with subtle breathing arc sweep (120deg..240deg).
+                let start_angle = elapsed * 2.0 * PI * 1.25 - PI * 0.5;
+                let sweep = PI * (1.0 + 0.34 * (elapsed * 3.2).sin());
+
+                let _ = cr.save();
+                cr.set_line_width(line_w);
+
+                // Subtle circular track ring
+                cr.set_source_rgba(border.red(), border.green(), border.blue(), 0.45);
+                cr.arc(cx, cy, radius, 0.0, 2.0 * PI);
+                let _ = cr.stroke();
+
+                // Active rounded-cap rotating accent arc
+                cr.set_line_cap(cairo::LineCap::Round);
+                cr.set_source_rgba(accent.red(), accent.green(), accent.blue(), 0.96);
+                cr.arc(cx, cy, radius, start_angle, start_angle + sweep);
+                let _ = cr.stroke();
+
+                let _ = cr.restore();
+                glib::Propagation::Proceed
+            });
+        }
+
+        Self {
+            area,
+            started_at,
+            tick_id: RefCell::new(None),
+        }
+    }
+
+    fn start(&self) {
+        self.started_at.set(Some(Instant::now()));
+        let anim_on = gtk::Settings::default()
+            .map(|s| s.is_gtk_enable_animations())
+            .unwrap_or(true);
+        if anim_on && self.tick_id.borrow().is_none() {
+            let tick = self.area.add_tick_callback(|w, _clock| {
+                w.queue_draw();
+                ControlFlow::Continue
+            });
+            *self.tick_id.borrow_mut() = Some(tick);
+        }
+        self.area.queue_draw();
+    }
+
+    fn stop(&self) {
+        if let Some(tick) = self.tick_id.borrow_mut().take() {
+            tick.remove();
+        }
+        self.started_at.set(None);
+    }
+}
+
 fn lookup_rgba(ctx: &gtk::StyleContext, name: &str, fallback: RGBA) -> RGBA {
     ctx.lookup_color(name).unwrap_or(fallback)
 }
@@ -431,6 +524,10 @@ struct SoundPageState {
     show_raw_hardware: bool,
     split_draft: Rc<RefCell<Option<SplitBuilderDraft>>>,
     pending_split_volumes: Vec<PendingSplitVolumeSync>,
+    split_transition: Option<SplitTransition>,
+    split_transition_timer: Option<SourceId>,
+    split_transition_completion_msg: Option<String>,
+    pending_glint_sinks: HashSet<String>,
     virtual_add_view: VirtualAddView,
     expanded_quirk_cards: HashSet<String>,
     hardware_card_widgets: Vec<(String, String, GtkBox)>,
@@ -463,6 +560,8 @@ struct SoundPageState {
     out_mc_target_sink: Rc<Cell<Option<u32>>>,
     out_split_builder_box: GtkBox,
     out_devices_box: GtkBox,
+    out_loading_overlay: EventBox,
+    out_loading_spinner: RotatingSpinner,
     out_devices_sig: String,
     out_controls_box: GtkBox,
     out_mute_btn: Button,
@@ -723,7 +822,7 @@ fn make_output_device_row(
     edit_split_id: Option<String>,
     is_default: bool,
     on_activate: impl Fn() + 'static,
-) -> GtkBox {
+) -> (GtkBox, Button) {
     let wrap = GtkBox::new(Orientation::Horizontal, 6);
     wrap.set_hexpand(true);
 
@@ -834,7 +933,7 @@ fn make_output_device_row(
         wrap.pack_end(&edit_btn, false, false, 0);
     }
 
-    wrap
+    (wrap, btn)
 }
 
 fn sink_meta_line(s: &AudioSink, routing: &AudioRoutingConfig) -> String {
@@ -987,27 +1086,151 @@ fn spawn_router_status_refresh(state: &Rc<RefCell<SoundPageState>>) {
     });
 }
 
+fn start_split_transition(
+    state: &Rc<RefCell<SoundPageState>>,
+    transition: SplitTransition,
+    completion_msg: &str,
+) {
+    let status_lbl = transition.status_label.clone();
+    {
+        let mut st = state.borrow_mut();
+        if !st.paths.is_live_home() {
+            return;
+        }
+        if let Some(old_timer) = st.split_transition_timer.take() {
+            old_timer.remove();
+        }
+        // Lock the devices list to its exact current height so WirePlumber teardown/re-enumeration
+        // never shifts the page layout while the rotating loading overlay is displayed.
+        let locked_h = st.out_devices_box.allocated_height();
+        if locked_h > 0 {
+            st.out_devices_box.set_size_request(-1, locked_h);
+        }
+        st.out_devices_box
+            .style_context()
+            .add_class("kanso-sound-devices-loading");
+        st.out_loading_overlay.set_visible(true);
+        st.out_loading_spinner.start();
+        st.footer.set_status_ok(&status_lbl);
+        st.split_transition = Some(transition);
+        st.split_transition_completion_msg = Some(completion_msg.to_string());
+    }
+
+    let weak = Rc::downgrade(state);
+    let tick_count = Cell::new(0u32);
+    let timer_id = glib::timeout_add_local(Duration::from_millis(80), move || {
+        let Some(rc) = weak.upgrade() else {
+            return ControlFlow::Break;
+        };
+        let n = tick_count.get().wrapping_add(1);
+        tick_count.set(n);
+
+        let (step, refresh_client) = {
+            let mut st = rc.borrow_mut();
+            let st_mut = &mut *st;
+            let step = evaluate_split_transition(
+                &mut st_mut.split_transition,
+                &st_mut.snapshot,
+                &st_mut.pending_split_volumes,
+                Instant::now(),
+            );
+            let client = if matches!(step, SplitTransitionStep::Pending) && n.is_multiple_of(5) {
+                st_mut.client.clone()
+            } else {
+                None
+            };
+            (step, client)
+        };
+
+        if let Some(c) = refresh_client {
+            c.refresh();
+        }
+
+        match step {
+            SplitTransitionStep::Idle => {
+                rc.borrow_mut().split_transition_timer = None;
+                ControlFlow::Break
+            }
+            SplitTransitionStep::Pending => ControlFlow::Continue,
+            SplitTransitionStep::Completed { highlight_nodes } => {
+                rc.borrow_mut().split_transition_timer = None;
+                complete_split_transition(&rc, highlight_nodes, true);
+                ControlFlow::Break
+            }
+        }
+    });
+    state.borrow_mut().split_transition_timer = Some(timer_id);
+}
+
+fn teardown_split_transition_overlay(st: &mut SoundPageState, highlight_nodes: Vec<String>) {
+    if let Some(timer) = st.split_transition_timer.take() {
+        timer.remove();
+    }
+    st.split_transition = None;
+    st.out_loading_spinner.stop();
+    st.out_loading_overlay.set_visible(false);
+    st.out_devices_box
+        .style_context()
+        .remove_class("kanso-sound-devices-loading");
+    st.out_devices_box.set_size_request(-1, -1);
+    st.pending_glint_sinks = highlight_nodes.into_iter().collect();
+    st.out_devices_sig.clear();
+    st.in_devices_sig.clear();
+    st.routing_sig.clear();
+    st.cards_sig.clear();
+    st.out_channels_sig.clear();
+    st.out_test_sig.clear();
+}
+
+fn complete_split_transition(
+    state: &Rc<RefCell<SoundPageState>>,
+    highlight_nodes: Vec<String>,
+    refresh_ui: bool,
+) {
+    let (snap, completion_msg) = {
+        let mut st = state.borrow_mut();
+        teardown_split_transition_overlay(&mut st, highlight_nodes);
+        (
+            st.snapshot.clone(),
+            st.split_transition_completion_msg.take(),
+        )
+    };
+    if refresh_ui {
+        sync_snapshot_to_ui(state, snap);
+    }
+    if let Some(msg) = completion_msg {
+        state.borrow().footer.set_status_ok(&msg);
+    }
+}
+
 fn persist_and_apply_routing(
     state: &Rc<RefCell<SoundPageState>>,
     apply_policy: bool,
     status_msg: &str,
 ) {
-    let (paths, cfg, slot_id, snap) = {
+    let (paths, cfg, slot_id, snap, in_transition) = {
         let mut st = state.borrow_mut();
+        let in_tr = st.split_transition.is_some();
         st.suppress_ui.set(true);
         sync_routing_policy_widgets(&st);
-        st.out_devices_sig.clear();
-        st.routing_sig.clear();
+        if !in_tr {
+            st.out_devices_sig.clear();
+            st.routing_sig.clear();
+        }
         st.suppress_ui.set(false);
         (
             st.paths.clone(),
             st.routing.clone(),
             st.slot_id,
             st.snapshot.clone(),
+            in_tr,
         )
     };
 
     if let Err(err) = save_audio_routing_config(&paths, &cfg) {
+        if in_transition {
+            complete_split_transition(state, Vec::new(), false);
+        }
         state
             .borrow()
             .footer
@@ -1016,8 +1239,10 @@ fn persist_and_apply_routing(
     }
 
     commit_undo_snapshot(state);
-    sync_snapshot_to_ui(state, snap);
-    state.borrow().footer.set_status_ok(status_msg);
+    if !in_transition {
+        sync_snapshot_to_ui(state, snap);
+        state.borrow().footer.set_status_ok(status_msg);
+    }
 
     if !paths.is_live_home() {
         return;
@@ -1034,24 +1259,46 @@ fn persist_and_apply_routing(
         let fresh_status = query_router_status();
 
         dispatch_to_sound_page(slot_id, move |rc| {
-            {
+            let wp_changed = policy_res
+                .as_ref()
+                .is_some_and(|r| r.as_ref().is_ok_and(|m| m.contains("wp_changed=true")))
+                || reload_res
+                    .as_ref()
+                    .is_ok_and(|m| m.contains("wp_changed=true"));
+            let reload_ok = reload_res.is_ok();
+
+            let aborted_transition = {
                 let mut st = rc.borrow_mut();
                 st.router_status = fresh_status;
-                st.routing_sig.clear();
-                st.out_devices_sig.clear();
+                if let Some(tr) = st.split_transition.as_mut() {
+                    tr.notify_policy_result(wp_changed, reload_ok, Instant::now());
+                    !reload_ok
+                } else {
+                    st.routing_sig.clear();
+                    st.out_devices_sig.clear();
+                    false
+                }
+            };
+
+            if aborted_transition {
+                complete_split_transition(rc, Vec::new(), true);
             }
+
             if let Some(client) = rc.borrow().client.clone() {
                 client.refresh();
             }
+
             let st = rc.borrow();
-            match (policy_res, reload_res) {
-                (Some(Err(_)), Err(_)) | (None, Err(_)) => {
-                    st.footer.set_status_ok(&format!(
-                        "{msg_owned} (saved; audio router daemon inactive)"
-                    ));
-                }
-                _ => {
-                    st.footer.set_status_ok(&msg_owned);
+            if st.split_transition.is_none() {
+                match (policy_res, reload_res) {
+                    (Some(Err(_)), Err(_)) | (None, Err(_)) => {
+                        st.footer.set_status_ok(&format!(
+                            "{msg_owned} (saved; audio router daemon inactive)"
+                        ));
+                    }
+                    _ => {
+                        st.footer.set_status_ok(&msg_owned);
+                    }
                 }
             }
         });
@@ -1251,7 +1498,8 @@ fn refresh_split_builder_ui(state: &Rc<RefCell<SoundPageState>>) {
                     let label = draft.device_label.clone();
                     let edit_id = draft.editing_id.clone();
                     let test_node = draft.test_node_name.clone();
-                    {
+                    let now = Instant::now();
+                    let transition = {
                         let mut st = rc.borrow_mut();
                         let existing_ids: Vec<String> = st
                             .routing
@@ -1264,13 +1512,19 @@ fn refresh_split_builder_ui(state: &Rc<RefCell<SoundPageState>>) {
                             .and_then(|eid| st.routing.output_splits.iter().find(|s| s.id == eid))
                             .cloned();
                         let built = draft.into_output_split(&existing_ids);
+                        let tr = SplitTransition::for_applying(
+                            &st.snapshot,
+                            &built,
+                            previous_split.as_ref(),
+                            now,
+                        );
                         if let Some(sync) = PendingSplitVolumeSync::for_split_applied(
                             &st.snapshot,
                             &built,
                             previous_split.as_ref(),
                             Some(test_node.as_str()),
                             st.routing.policy.hide_split_parent_nodes,
-                            Instant::now(),
+                            now,
                         ) {
                             enqueue_pending_split_volume_sync(&mut st.pending_split_volumes, sync);
                         }
@@ -1286,37 +1540,48 @@ fn refresh_split_builder_ui(state: &Rc<RefCell<SoundPageState>>) {
                             st.routing.output_splits.push(built);
                         }
                         *st.split_draft.borrow_mut() = None;
-                    }
+                        tr
+                    };
+                    let status_msg = format!("Applied stereo split pairs for {label}");
                     refresh_split_builder_ui(&rc);
-                    persist_and_apply_routing(
-                        &rc,
-                        true,
-                        &format!("Applied stereo split pairs for {label}"),
-                    );
+                    if let Some(tr) = transition {
+                        start_split_transition(&rc, tr, &status_msg);
+                    }
+                    persist_and_apply_routing(&rc, true, &status_msg);
                 }
             }),
             on_remove: Rc::new(move |split_id| {
                 if let Some(rc) = st_remove.upgrade() {
-                    {
+                    let now = Instant::now();
+                    let transition = {
                         let mut st = rc.borrow_mut();
-                        if let Some(removed) =
-                            st.routing.output_splits.iter().find(|s| s.id == split_id)
-                        {
+                        let removed_split = st
+                            .routing
+                            .output_splits
+                            .iter()
+                            .find(|s| s.id == split_id)
+                            .cloned();
+                        let tr = removed_split.as_ref().and_then(|removed| {
                             if let Some(sync) = PendingSplitVolumeSync::for_split_removed(
                                 &st.snapshot,
                                 removed,
-                                Instant::now(),
+                                now,
                             ) {
                                 enqueue_pending_split_volume_sync(
                                     &mut st.pending_split_volumes,
                                     sync,
                                 );
                             }
-                        }
+                            SplitTransition::for_removing(&st.snapshot, removed, now)
+                        });
                         st.routing.output_splits.retain(|s| s.id != split_id);
                         *st.split_draft.borrow_mut() = None;
-                    }
+                        tr
+                    };
                     refresh_split_builder_ui(&rc);
+                    if let Some(tr) = transition {
+                        start_split_transition(&rc, tr, "Removed stereo output split");
+                    }
                     persist_and_apply_routing(&rc, true, "Removed stereo output split");
                 }
             }),
@@ -1549,6 +1814,10 @@ fn apply_undo_target(
         st.prefs = target.prefs.clone();
         st.routing = target.routing.clone();
         st.pending_split_volumes.clear();
+        if st.split_transition.is_some() {
+            teardown_split_transition_overlay(&mut st, Vec::new());
+            st.split_transition_completion_msg = None;
+        }
         st.boost_switch.set_active(st.prefs.over_amplification);
         st.monitors_switch.set_active(st.prefs.show_monitor_sources);
         st.event_sounds_switch
@@ -1734,6 +2003,28 @@ fn sync_snapshot_to_ui(state: &Rc<RefCell<SoundPageState>>, snap: SoundSnapshot)
         }
     }
 
+    // Hold the visible devices list frozen behind the rotating loading overlay while a
+    // split-apply or split-remove transition is waiting for WirePlumber & router to settle.
+    let mut transition_completion_msg: Option<String> = None;
+    if st.split_transition.is_some() {
+        let st_mut = &mut *st;
+        match evaluate_split_transition(
+            &mut st_mut.split_transition,
+            &st_mut.snapshot,
+            &st_mut.pending_split_volumes,
+            Instant::now(),
+        ) {
+            SplitTransitionStep::Pending => {
+                return;
+            }
+            SplitTransitionStep::Completed { highlight_nodes } => {
+                teardown_split_transition_overlay(st_mut, highlight_nodes);
+                transition_completion_msg = st_mut.split_transition_completion_msg.take();
+            }
+            SplitTransitionStep::Idle => {}
+        }
+    }
+
     st.suppress_ui.set(true);
 
     if !st.history_initialized && st.snapshot.connected {
@@ -1804,6 +2095,10 @@ fn sync_snapshot_to_ui(state: &Rc<RefCell<SoundPageState>>, snap: SoundSnapshot)
     sync_hardware_section(state, &mut st);
 
     sync_routing_policy_widgets(&st);
+
+    if let Some(msg) = transition_completion_msg {
+        st.footer.set_status_ok(&msg);
+    }
 
     st.suppress_ui.set(false);
 }
@@ -1883,6 +2178,7 @@ fn sync_output_section(state: &Rc<RefCell<SoundPageState>>, st: &mut SoundPageSt
             empty.show();
         } else {
             let active_idx = st.snapshot.default_sink().map(|s| s.index);
+            let mut glint_stagger: u64 = 0;
             for sink in &visible_sinks {
                 let is_def = Some(sink.index) == active_idx;
                 let sink_name = sink.name.clone();
@@ -1913,7 +2209,7 @@ fn sync_output_section(state: &Rc<RefCell<SoundPageState>>, st: &mut SoundPageSt
                 let edit_split_id = split_info.map(|(sp, _)| sp.id.clone());
 
                 let st_weak = Rc::downgrade(state);
-                let row_widget = make_output_device_row(
+                let (row_widget, row_btn) = make_output_device_row(
                     state,
                     icon,
                     &desc,
@@ -1940,7 +2236,19 @@ fn sync_output_section(state: &Rc<RefCell<SoundPageState>>, st: &mut SoundPageSt
                 );
                 st.out_devices_box.pack_start(&row_widget, false, false, 0);
                 row_widget.show_all();
+                if st.pending_glint_sinks.contains(&sink.name) {
+                    glint::trigger_with_options(
+                        &row_btn,
+                        GlintOptions::default()
+                            .with_delay_ms(70 + glint_stagger * 90)
+                            .with_duration_ms(740)
+                            .with_corner_radius(10.0)
+                            .with_intensity(1.3),
+                    );
+                    glint_stagger += 1;
+                }
             }
+            st.pending_glint_sinks.clear();
         }
     }
 
@@ -2560,7 +2868,8 @@ fn sync_routing_section(state: &Rc<RefCell<SoundPageState>>, st: &mut SoundPageS
                     return;
                 }
                 if let Some(rc) = st_tog.upgrade() {
-                    {
+                    let now = Instant::now();
+                    let transition = {
                         let mut st = rc.borrow_mut();
                         let prev_split = st
                             .routing
@@ -2586,36 +2895,47 @@ fn sync_routing_section(state: &Rc<RefCell<SoundPageState>>, st: &mut SoundPageS
                                     Some(&prev),
                                     None,
                                     st.routing.policy.hide_split_parent_nodes,
-                                    Instant::now(),
+                                    now,
                                 ) {
                                     enqueue_pending_split_volume_sync(
                                         &mut st.pending_split_volumes,
                                         sync,
                                     );
                                 }
+                                SplitTransition::for_applying(
+                                    &st.snapshot,
+                                    &next_sp,
+                                    Some(&prev),
+                                    now,
+                                )
                             } else if !enabled && prev.enabled {
                                 if let Some(sync) = PendingSplitVolumeSync::for_split_removed(
                                     &st.snapshot,
                                     &prev,
-                                    Instant::now(),
+                                    now,
                                 ) {
                                     enqueue_pending_split_volume_sync(
                                         &mut st.pending_split_volumes,
                                         sync,
                                     );
                                 }
+                                SplitTransition::for_removing(&st.snapshot, &prev, now)
+                            } else {
+                                None
                             }
-                        }
-                    }
-                    persist_and_apply_routing(
-                        &rc,
-                        true,
-                        if enabled {
-                            "Enabled stereo output split"
                         } else {
-                            "Disabled stereo output split"
-                        },
-                    );
+                            None
+                        }
+                    };
+                    let msg = if enabled {
+                        "Enabled stereo output split"
+                    } else {
+                        "Disabled stereo output split"
+                    };
+                    if let Some(tr) = transition {
+                        start_split_transition(&rc, tr, msg);
+                    }
+                    persist_and_apply_routing(&rc, true, msg);
                 }
             },
             Some(Box::new(move || {
@@ -2625,23 +2945,33 @@ fn sync_routing_section(state: &Rc<RefCell<SoundPageState>>, st: &mut SoundPageS
             })),
             move || {
                 if let Some(rc) = st_del.upgrade() {
-                    {
+                    let now = Instant::now();
+                    let transition = {
                         let mut st = rc.borrow_mut();
-                        if let Some(removed) =
-                            st.routing.output_splits.iter().find(|s| s.id == sp_id_del)
-                        {
+                        let removed_split = st
+                            .routing
+                            .output_splits
+                            .iter()
+                            .find(|s| s.id == sp_id_del)
+                            .cloned();
+                        let tr = removed_split.as_ref().and_then(|removed| {
                             if let Some(sync) = PendingSplitVolumeSync::for_split_removed(
                                 &st.snapshot,
                                 removed,
-                                Instant::now(),
+                                now,
                             ) {
                                 enqueue_pending_split_volume_sync(
                                     &mut st.pending_split_volumes,
                                     sync,
                                 );
                             }
-                        }
+                            SplitTransition::for_removing(&st.snapshot, removed, now)
+                        });
                         st.routing.output_splits.retain(|s| s.id != sp_id_del);
+                        tr
+                    };
+                    if let Some(tr) = transition {
+                        start_split_transition(&rc, tr, "Removed stereo output split");
                     }
                     persist_and_apply_routing(&rc, true, "Removed stereo output split");
                 }
@@ -4032,8 +4362,37 @@ pub fn build_sound_page(paths: KansoPaths) -> BuiltPage {
     out_split_builder_box.set_visible(false);
     output_card.pack_start(&out_split_builder_box, false, false, 0);
 
+    let out_devices_overlay = Overlay::new();
     let out_devices_box = GtkBox::new(Orientation::Vertical, 6);
-    output_card.pack_start(&out_devices_box, false, false, 0);
+    out_devices_overlay.add(&out_devices_box);
+
+    let out_loading_overlay = EventBox::new();
+    out_loading_overlay.set_visible_window(false);
+    out_loading_overlay.set_above_child(true);
+    out_loading_overlay.set_no_show_all(true);
+    out_loading_overlay.set_visible(false);
+    out_loading_overlay.set_hexpand(true);
+    out_loading_overlay.set_vexpand(true);
+    out_loading_overlay.set_halign(Align::Fill);
+    out_loading_overlay.set_valign(Align::Fill);
+    out_loading_overlay.connect_button_press_event(|_, _| glib::Propagation::Stop);
+    out_loading_overlay.connect_button_release_event(|_, _| glib::Propagation::Stop);
+
+    let out_loading_scrim = GtkBox::new(Orientation::Vertical, 0);
+    out_loading_scrim.set_hexpand(true);
+    out_loading_scrim.set_vexpand(true);
+    out_loading_scrim.set_halign(Align::Fill);
+    out_loading_scrim.set_valign(Align::Fill);
+    out_loading_scrim
+        .style_context()
+        .add_class("kanso-sound-loading-overlay");
+
+    let out_loading_spinner = RotatingSpinner::new(34);
+    out_loading_scrim.pack_start(&out_loading_spinner.area, true, false, 0);
+    out_loading_scrim.show_all();
+    out_loading_overlay.add(&out_loading_scrim);
+    out_devices_overlay.add_overlay(&out_loading_overlay);
+    output_card.pack_start(&out_devices_overlay, false, false, 0);
 
     let out_controls_box = GtkBox::new(Orientation::Vertical, 12);
     add_card_separator(&out_controls_box);
@@ -4881,6 +5240,10 @@ pub fn build_sound_page(paths: KansoPaths) -> BuiltPage {
         show_raw_hardware: false,
         split_draft: Rc::clone(&split_draft),
         pending_split_volumes: Vec::new(),
+        split_transition: None,
+        split_transition_timer: None,
+        split_transition_completion_msg: None,
+        pending_glint_sinks: HashSet::new(),
         virtual_add_view: VirtualAddView::Hidden,
         expanded_quirk_cards: HashSet::new(),
         hardware_card_widgets: Vec::new(),
@@ -4905,6 +5268,8 @@ pub fn build_sound_page(paths: KansoPaths) -> BuiltPage {
         out_mc_target_sink: Rc::clone(&out_mc_target_sink),
         out_split_builder_box,
         out_devices_box,
+        out_loading_overlay,
+        out_loading_spinner,
         out_devices_sig: String::new(),
         out_controls_box,
         out_mute_btn: out_mute_btn.clone(),

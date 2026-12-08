@@ -2009,6 +2009,470 @@ pub fn reconcile_pending_split_volumes(
     actions
 }
 
+/* ── Smooth Split / Remove-Split UI Transition State Machine ─────────────── */
+
+const SPLIT_TRANSITION_MIN_DURATION: Duration = Duration::from_millis(220);
+const SPLIT_TRANSITION_SETTLE_DEBOUNCE: Duration = Duration::from_millis(160);
+const SPLIT_TRANSITION_WP_FALLBACK: Duration = Duration::from_millis(2200);
+const SPLIT_TRANSITION_PRO_FALLBACK: Duration = Duration::from_millis(2000);
+const SPLIT_TRANSITION_OTHER_SINKS_FALLBACK: Duration = Duration::from_millis(1600);
+const SPLIT_TRANSITION_VOLUME_FALLBACK: Duration = Duration::from_millis(1200);
+const SPLIT_TRANSITION_HARD_TIMEOUT: Duration = Duration::from_secs(7);
+
+fn is_dummy_sink(sink: &AudioSink) -> bool {
+    sink.name == "auto_null" || sink.name.starts_with("auto_null.")
+}
+
+fn has_only_dummy_or_no_sinks(snapshot: &SoundSnapshot) -> bool {
+    snapshot.sinks.is_empty() || snapshot.sinks.iter().all(is_dummy_sink)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SplitTransitionKind {
+    Applying {
+        parent_device_match: String,
+        expected_split_nodes: Vec<String>,
+        expected_descriptions: HashMap<String, String>,
+        highlight_nodes: Vec<String>,
+        expect_pro_audio: bool,
+    },
+    Removing {
+        parent_device_match: String,
+        removed_split_nodes: Vec<String>,
+        removed_was_pro_audio: bool,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SplitTransitionStep {
+    Idle,
+    Pending,
+    Completed { highlight_nodes: Vec<String> },
+}
+
+/// Tracks a live split-apply or split-remove transition while WirePlumber restarts
+/// and `kanso-audio-router` creates/tears down virtual nodes, so the UI can hold a
+/// stable height with a loading spinner and reveal the settled device list in one swap.
+#[derive(Debug, Clone)]
+pub struct SplitTransition {
+    pub kind: SplitTransitionKind,
+    pub status_label: String,
+    baseline_other_sinks: HashMap<String, u32>,
+    baseline_parent_index: Option<u32>,
+    wp_restarting: Option<bool>,
+    policy_completed_at: Option<Instant>,
+    saw_wp_cycle: bool,
+    aborted: bool,
+    target_fallback_since: Option<Instant>,
+    other_sinks_wait_since: Option<Instant>,
+    volume_wait_since: Option<Instant>,
+    ready_since: Option<Instant>,
+    min_until: Instant,
+    expires_at: Instant,
+}
+
+impl SplitTransition {
+    pub fn for_applying(
+        snapshot: &SoundSnapshot,
+        new_split: &OutputSplit,
+        previous_split: Option<&OutputSplit>,
+        now: Instant,
+    ) -> Option<Self> {
+        if !new_split.enabled || new_split.pairs.is_empty() {
+            return None;
+        }
+
+        let expected_split_nodes: Vec<String> = new_split
+            .pairs
+            .iter()
+            .map(|p| split_pair_node_name(&new_split.id, &p.id))
+            .collect();
+        let mut expected_descriptions = HashMap::new();
+        for pair in &new_split.pairs {
+            if !pair.name.trim().is_empty() {
+                expected_descriptions.insert(
+                    split_pair_node_name(&new_split.id, &pair.id),
+                    pair.name.clone(),
+                );
+            }
+        }
+
+        let highlight_nodes = match previous_split {
+            Some(prev) if prev.enabled && prev.profile_mode == new_split.profile_mode => {
+                let changed: Vec<String> = new_split
+                    .pairs
+                    .iter()
+                    .filter(|p| {
+                        prev.pairs
+                            .iter()
+                            .find(|op| op.id == p.id)
+                            .is_none_or(|op| op.name != p.name || op.channels != p.channels)
+                    })
+                    .map(|p| split_pair_node_name(&new_split.id, &p.id))
+                    .collect();
+                if changed.is_empty() {
+                    expected_split_nodes.clone()
+                } else {
+                    changed
+                }
+            }
+            _ => expected_split_nodes.clone(),
+        };
+
+        let (baseline_other_sinks, baseline_parent_index) =
+            capture_baseline_hardware_sinks(snapshot, &new_split.device_match);
+        let expect_pro_audio =
+            new_split.profile_mode != "current" && new_split.profile_mode != "keep";
+        let label = if new_split.device_label.trim().is_empty() {
+            "Applying stereo split…".to_string()
+        } else {
+            format!("Applying stereo split for {}…", new_split.device_label)
+        };
+
+        Some(Self {
+            kind: SplitTransitionKind::Applying {
+                parent_device_match: new_split.device_match.clone(),
+                expected_split_nodes,
+                expected_descriptions,
+                highlight_nodes,
+                expect_pro_audio,
+            },
+            status_label: label,
+            baseline_other_sinks,
+            baseline_parent_index,
+            wp_restarting: None,
+            policy_completed_at: None,
+            saw_wp_cycle: false,
+            aborted: false,
+            target_fallback_since: None,
+            other_sinks_wait_since: None,
+            volume_wait_since: None,
+            ready_since: None,
+            min_until: now + SPLIT_TRANSITION_MIN_DURATION,
+            expires_at: now + SPLIT_TRANSITION_HARD_TIMEOUT,
+        })
+    }
+
+    pub fn for_removing(
+        snapshot: &SoundSnapshot,
+        removed_split: &OutputSplit,
+        now: Instant,
+    ) -> Option<Self> {
+        if removed_split.pairs.is_empty() {
+            return None;
+        }
+
+        let removed_split_nodes: Vec<String> = removed_split
+            .pairs
+            .iter()
+            .map(|p| split_pair_node_name(&removed_split.id, &p.id))
+            .collect();
+        let (baseline_other_sinks, baseline_parent_index) =
+            capture_baseline_hardware_sinks(snapshot, &removed_split.device_match);
+        let removed_was_pro_audio =
+            removed_split.profile_mode != "current" && removed_split.profile_mode != "keep";
+        let label = if removed_split.device_label.trim().is_empty() {
+            "Removing stereo split…".to_string()
+        } else {
+            format!("Removing stereo split for {}…", removed_split.device_label)
+        };
+
+        Some(Self {
+            kind: SplitTransitionKind::Removing {
+                parent_device_match: removed_split.device_match.clone(),
+                removed_split_nodes,
+                removed_was_pro_audio,
+            },
+            status_label: label,
+            baseline_other_sinks,
+            baseline_parent_index,
+            wp_restarting: None,
+            policy_completed_at: None,
+            saw_wp_cycle: false,
+            aborted: false,
+            target_fallback_since: None,
+            other_sinks_wait_since: None,
+            volume_wait_since: None,
+            ready_since: None,
+            min_until: now + SPLIT_TRANSITION_MIN_DURATION,
+            expires_at: now + SPLIT_TRANSITION_HARD_TIMEOUT,
+        })
+    }
+
+    /// Records the outcome of `kanso-audio-router apply-policy` and `reload`.
+    ///
+    /// Pass `wp_changed = true` when WirePlumber's drop-in changed and `wireplumber.service`
+    /// is restarting; pass `reload_ok = false` if the router daemon is inactive so the
+    /// transition aborts cleanly instead of waiting until timeout.
+    pub fn notify_policy_result(&mut self, wp_changed: bool, reload_ok: bool, now: Instant) {
+        if !reload_ok {
+            self.aborted = true;
+            return;
+        }
+        self.wp_restarting = Some(wp_changed);
+        self.policy_completed_at = Some(now);
+    }
+
+    pub fn parent_device_match(&self) -> &str {
+        match &self.kind {
+            SplitTransitionKind::Applying {
+                parent_device_match,
+                ..
+            }
+            | SplitTransitionKind::Removing {
+                parent_device_match,
+                ..
+            } => parent_device_match,
+        }
+    }
+}
+
+fn capture_baseline_hardware_sinks(
+    snapshot: &SoundSnapshot,
+    parent_device_match: &str,
+) -> (HashMap<String, u32>, Option<u32>) {
+    let mut others = HashMap::new();
+    let mut parent_idx = None;
+    for sink in &snapshot.sinks {
+        if sink.kanso_managed || is_dummy_sink(sink) {
+            continue;
+        }
+        if device_id_matches(
+            parent_device_match,
+            &sink.device_bus_id,
+            &sink.name,
+            &sink.device_serial,
+        ) {
+            if parent_idx.is_none() {
+                parent_idx = Some(sink.index);
+            }
+        } else {
+            others.insert(sink.name.clone(), sink.index);
+        }
+    }
+    (others, parent_idx)
+}
+
+/// Evaluates whether an active [`SplitTransition`] is ready to reveal the settled
+/// output devices list and trigger the glare highlight on the changed device row(s).
+pub fn evaluate_split_transition(
+    slot: &mut Option<SplitTransition>,
+    snapshot: &SoundSnapshot,
+    pending_volumes: &[PendingSplitVolumeSync],
+    now: Instant,
+) -> SplitTransitionStep {
+    let Some(tr) = slot.as_mut() else {
+        return SplitTransitionStep::Idle;
+    };
+
+    if tr.aborted {
+        *slot = None;
+        return SplitTransitionStep::Completed {
+            highlight_nodes: Vec::new(),
+        };
+    }
+
+    if now >= tr.expires_at {
+        let highlight_nodes = collect_transition_highlights(tr, snapshot);
+        *slot = None;
+        return SplitTransitionStep::Completed { highlight_nodes };
+    }
+
+    // Track whether WirePlumber teardown/recreate has occurred yet.
+    if snapshot.connected && !tr.saw_wp_cycle {
+        let parent_match = tr.parent_device_match().to_string();
+        let dummy_or_empty = has_only_dummy_or_no_sinks(snapshot);
+        let other_cycled = tr.baseline_other_sinks.iter().any(|(name, old_idx)| {
+            snapshot
+                .sinks
+                .iter()
+                .find(|s| s.name == *name)
+                .is_none_or(|s| s.index != *old_idx)
+        });
+        let parent_cycled = tr.baseline_parent_index.is_some_and(|old_idx| {
+            snapshot
+                .sinks
+                .iter()
+                .find(|s| {
+                    !s.kanso_managed
+                        && !is_dummy_sink(s)
+                        && device_id_matches(
+                            &parent_match,
+                            &s.device_bus_id,
+                            &s.name,
+                            &s.device_serial,
+                        )
+                })
+                .is_none_or(|s| s.index != old_idx)
+        });
+        if dummy_or_empty || other_cycled || parent_cycled {
+            tr.saw_wp_cycle = true;
+        }
+    }
+
+    if !snapshot.connected || has_only_dummy_or_no_sinks(snapshot) {
+        tr.ready_since = None;
+        return SplitTransitionStep::Pending;
+    }
+
+    // Wait for `apply-policy` + `reload` to finish reporting whether WirePlumber restarted.
+    let wp_ready = match tr.wp_restarting {
+        None => false,
+        Some(false) => true,
+        Some(true) => {
+            tr.saw_wp_cycle
+                || tr
+                    .policy_completed_at
+                    .is_some_and(|t| now.duration_since(t) >= SPLIT_TRANSITION_WP_FALLBACK)
+        }
+    };
+    if !wp_ready {
+        tr.ready_since = None;
+        return SplitTransitionStep::Pending;
+    }
+
+    // Check primary target nodes (new split sinks for Applying, restored hardware parent for Removing).
+    let target_ready = match &tr.kind {
+        SplitTransitionKind::Applying {
+            expected_split_nodes,
+            expected_descriptions,
+            expect_pro_audio,
+            ..
+        } => {
+            let mut all_present_and_named = true;
+            let mut all_on_pro = true;
+            for node_name in expected_split_nodes {
+                if let Some(sink) = snapshot.sinks.iter().find(|s| s.name == *node_name) {
+                    if let Some(exp_desc) = expected_descriptions.get(node_name) {
+                        if sink.description != *exp_desc {
+                            all_present_and_named = false;
+                        }
+                    }
+                    if *expect_pro_audio && !is_pro_audio_node_name(&sink.kanso_parent_node) {
+                        all_on_pro = false;
+                    }
+                } else {
+                    all_present_and_named = false;
+                    all_on_pro = false;
+                }
+            }
+            if !all_present_and_named {
+                tr.target_fallback_since = None;
+                false
+            } else if all_on_pro {
+                true
+            } else {
+                let since = *tr.target_fallback_since.get_or_insert(now);
+                now.duration_since(since) >= SPLIT_TRANSITION_PRO_FALLBACK
+            }
+        }
+        SplitTransitionKind::Removing {
+            parent_device_match,
+            removed_split_nodes,
+            removed_was_pro_audio,
+        } => {
+            let any_removed_still_live = snapshot
+                .sinks
+                .iter()
+                .any(|s| removed_split_nodes.iter().any(|n| n == &s.name));
+            let parent_sink = snapshot.sinks.iter().find(|s| {
+                !s.kanso_managed
+                    && !is_dummy_sink(s)
+                    && device_id_matches(
+                        parent_device_match,
+                        &s.device_bus_id,
+                        &s.name,
+                        &s.device_serial,
+                    )
+            });
+            if any_removed_still_live {
+                tr.target_fallback_since = None;
+                false
+            } else if let Some(parent) = parent_sink {
+                if !*removed_was_pro_audio || !is_pro_audio_node_name(&parent.name) {
+                    true
+                } else {
+                    let since = *tr.target_fallback_since.get_or_insert(now);
+                    now.duration_since(since) >= SPLIT_TRANSITION_PRO_FALLBACK
+                }
+            } else {
+                tr.target_fallback_since = None;
+                false
+            }
+        }
+    };
+    if !target_ready {
+        tr.ready_since = None;
+        return SplitTransitionStep::Pending;
+    }
+
+    // Ensure all other non-parent hardware sinks have also returned from WirePlumber restart.
+    let all_others_present = tr
+        .baseline_other_sinks
+        .keys()
+        .all(|name| snapshot.sinks.iter().any(|s| s.name == *name));
+    if !all_others_present {
+        let since = *tr.other_sinks_wait_since.get_or_insert(now);
+        if now.duration_since(since) < SPLIT_TRANSITION_OTHER_SINKS_FALLBACK {
+            tr.ready_since = None;
+            return SplitTransitionStep::Pending;
+        }
+    }
+
+    // Wait for inherited volume sync to finish confirming before revealing the rows.
+    let parent_match = tr.parent_device_match();
+    let volume_pending = pending_volumes
+        .iter()
+        .any(|p| p.parent_device_match() == parent_match);
+    if volume_pending {
+        let since = *tr.volume_wait_since.get_or_insert(now);
+        if now.duration_since(since) < SPLIT_TRANSITION_VOLUME_FALLBACK {
+            tr.ready_since = None;
+            return SplitTransitionStep::Pending;
+        }
+    }
+
+    // Brief settle debounce + minimum visual duration so the reveal is crisp and atomic.
+    let ready_at = *tr.ready_since.get_or_insert(now);
+    if now < tr.min_until || now.duration_since(ready_at) < SPLIT_TRANSITION_SETTLE_DEBOUNCE {
+        return SplitTransitionStep::Pending;
+    }
+
+    let highlight_nodes = collect_transition_highlights(tr, snapshot);
+    *slot = None;
+    SplitTransitionStep::Completed { highlight_nodes }
+}
+
+fn collect_transition_highlights(tr: &SplitTransition, snapshot: &SoundSnapshot) -> Vec<String> {
+    match &tr.kind {
+        SplitTransitionKind::Applying {
+            highlight_nodes, ..
+        } => highlight_nodes
+            .iter()
+            .filter(|name| snapshot.sinks.iter().any(|s| s.name == **name))
+            .cloned()
+            .collect(),
+        SplitTransitionKind::Removing {
+            parent_device_match,
+            ..
+        } => snapshot
+            .sinks
+            .iter()
+            .filter(|s| {
+                !s.kanso_managed
+                    && !is_dummy_sink(s)
+                    && device_id_matches(
+                        parent_device_match,
+                        &s.device_bus_id,
+                        &s.name,
+                        &s.device_serial,
+                    )
+            })
+            .map(|s| s.name.clone())
+            .collect(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2605,5 +3069,212 @@ mod tests {
         );
         assert!(a2.is_empty());
         assert!(pending.is_empty());
+    }
+
+    #[test]
+    fn split_transition_hides_dummy_output_and_completes_with_glare_targets() {
+        let now = Instant::now();
+        let bus = "usb-PreSonus_Studio_26c_0132BE51-00";
+
+        let studio = mk_sink(
+            10,
+            "alsa_output.usb-PreSonus_Studio_26c_0132BE51-00.analog-surround-40",
+            "Studio 26c Analog Surround 4.0",
+            bus,
+            4,
+            false,
+        );
+        let speakers = mk_sink(
+            11,
+            "alsa_output.usb-Generic_USB_Audio-00.HiFi__Speaker__sink",
+            "USB Audio Speakers",
+            "usb-Generic_USB_Audio-00",
+            2,
+            false,
+        );
+        let snap_before = mk_snap(&studio.name, vec![studio.clone(), speakers.clone()]);
+        let split = build_default_stereo_pairs(bus, "Studio 26c", 4);
+        let main_node = split_pair_node_name(&split.id, &split.pairs[0].id);
+        let line_node = split_pair_node_name(&split.id, &split.pairs[1].id);
+
+        let mut slot = SplitTransition::for_applying(&snap_before, &split, None, now);
+        assert!(slot.is_some());
+
+        // Policy says WirePlumber is restarting.
+        slot.as_mut()
+            .unwrap()
+            .notify_policy_result(true, true, now + Duration::from_millis(20));
+
+        // Phase 1: WirePlumber tears down all devices and only Dummy Output (auto_null) remains.
+        let dummy = mk_sink(99, "auto_null", "Dummy Output", "", 2, false);
+        let snap_dummy = mk_snap("auto_null", vec![dummy]);
+        assert_eq!(
+            evaluate_split_transition(
+                &mut slot,
+                &snap_dummy,
+                &[],
+                now + Duration::from_millis(300)
+            ),
+            SplitTransitionStep::Pending
+        );
+
+        // Phase 2: Pro Audio parent + both split sinks appear, but other USB sink hasn't returned yet.
+        let mut pro_parent = mk_sink(
+            29,
+            "alsa_output.usb-PreSonus_Studio_26c_0132BE51-00.pro-output-0",
+            "Studio 26c Pro",
+            bus,
+            4,
+            false,
+        );
+        pro_parent.volume_percent = 100;
+        let mut pro_main = mk_sink(30, &main_node, &split.pairs[0].name, "", 2, true);
+        pro_main.kanso_parent_node = pro_parent.name.clone();
+        let mut pro_line = mk_sink(31, &line_node, &split.pairs[1].name, "", 2, true);
+        pro_line.kanso_parent_node = pro_parent.name.clone();
+
+        let snap_partial = mk_snap(
+            &main_node,
+            vec![pro_parent.clone(), pro_main.clone(), pro_line.clone()],
+        );
+        assert_eq!(
+            evaluate_split_transition(
+                &mut slot,
+                &snap_partial,
+                &[],
+                now + Duration::from_millis(900)
+            ),
+            SplitTransitionStep::Pending
+        );
+
+        // Phase 3: Other USB sink returns with a new index (32); first ready evaluation arms settle debounce.
+        let speakers_new = mk_sink(
+            32,
+            "alsa_output.usb-Generic_USB_Audio-00.HiFi__Speaker__sink",
+            "USB Audio Speakers",
+            "usb-Generic_USB_Audio-00",
+            2,
+            false,
+        );
+        let snap_ready = mk_snap(
+            &main_node,
+            vec![pro_parent, pro_main, pro_line, speakers_new],
+        );
+        assert_eq!(
+            evaluate_split_transition(
+                &mut slot,
+                &snap_ready,
+                &[],
+                now + Duration::from_millis(1000)
+            ),
+            SplitTransitionStep::Pending
+        );
+
+        // Phase 4: After 160ms settle debounce, transition completes with both new split rows highlighted!
+        assert_eq!(
+            evaluate_split_transition(
+                &mut slot,
+                &snap_ready,
+                &[],
+                now + Duration::from_millis(1200)
+            ),
+            SplitTransitionStep::Completed {
+                highlight_nodes: vec![main_node, line_node],
+            }
+        );
+        assert!(slot.is_none());
+    }
+
+    #[test]
+    fn removing_split_transition_waits_for_restored_hardware_sink_and_highlights_it() {
+        let now = Instant::now();
+        let bus = "usb-PreSonus_Studio_26c_0132BE51-00";
+        let split = build_default_stereo_pairs(bus, "Studio 26c", 4);
+        let main_node = split_pair_node_name(&split.id, &split.pairs[0].id);
+        let line_node = split_pair_node_name(&split.id, &split.pairs[1].id);
+
+        let pro_parent = mk_sink(
+            29,
+            "alsa_output.usb-PreSonus_Studio_26c_0132BE51-00.pro-output-0",
+            "Studio 26c Pro",
+            bus,
+            4,
+            false,
+        );
+        let s_main = mk_sink(30, &main_node, &split.pairs[0].name, "", 2, true);
+        let s_line = mk_sink(31, &line_node, &split.pairs[1].name, "", 2, true);
+        let speakers = mk_sink(
+            32,
+            "alsa_output.usb-Generic_USB_Audio-00.HiFi__Speaker__sink",
+            "USB Audio Speakers",
+            "usb-Generic_USB_Audio-00",
+            2,
+            false,
+        );
+
+        let snap_split = mk_snap(
+            &main_node,
+            vec![pro_parent.clone(), s_main, s_line, speakers.clone()],
+        );
+        let mut slot = SplitTransition::for_removing(&snap_split, &split, now);
+        slot.as_mut()
+            .unwrap()
+            .notify_policy_result(true, true, now + Duration::from_millis(20));
+
+        // Even if split nodes unload before WirePlumber restarts, pro-output-0 stays pending!
+        let pro_parent_name = pro_parent.name.clone();
+        let snap_pre_wp = mk_snap(&pro_parent_name, vec![pro_parent, speakers]);
+        assert_eq!(
+            evaluate_split_transition(
+                &mut slot,
+                &snap_pre_wp,
+                &[],
+                now + Duration::from_millis(60)
+            ),
+            SplitTransitionStep::Pending
+        );
+
+        // WirePlumber restarts -> standard analog-surround-40 and speakers return with fresh indices.
+        let restored = mk_sink(
+            40,
+            "alsa_output.usb-PreSonus_Studio_26c_0132BE51-00.analog-surround-40",
+            "Studio 26c Analog Surround 4.0",
+            bus,
+            4,
+            false,
+        );
+        let speakers_new = mk_sink(
+            41,
+            "alsa_output.usb-Generic_USB_Audio-00.HiFi__Speaker__sink",
+            "USB Audio Speakers",
+            "usb-Generic_USB_Audio-00",
+            2,
+            false,
+        );
+        let snap_restored = mk_snap(&restored.name, vec![restored.clone(), speakers_new]);
+
+        // First evaluation marks ready_since
+        assert_eq!(
+            evaluate_split_transition(
+                &mut slot,
+                &snap_restored,
+                &[],
+                now + Duration::from_millis(900)
+            ),
+            SplitTransitionStep::Pending
+        );
+        // After settle debounce -> completes and highlights the restored hardware sink!
+        assert_eq!(
+            evaluate_split_transition(
+                &mut slot,
+                &snap_restored,
+                &[],
+                now + Duration::from_millis(1100)
+            ),
+            SplitTransitionStep::Completed {
+                highlight_nodes: vec![restored.name],
+            }
+        );
+        assert!(slot.is_none());
     }
 }

@@ -779,6 +779,15 @@ button.kanso-sound-device-row.kanso-sound-device-active:hover {
     border-color: @kanso_accent;
 }
 
+.kanso-sound-devices-loading {
+    opacity: 0.34;
+}
+
+.kanso-sound-loading-overlay {
+    background-color: alpha(@kanso_bg_elevated, 0.32);
+    border-radius: 10px;
+}
+
 .kanso-sound-app-row {
     background-color: @kanso_hover;
     border: 1px solid @kanso_border;

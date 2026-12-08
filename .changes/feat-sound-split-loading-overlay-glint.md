@@ -1,0 +1,1 @@
+- feat(settings): show a rotating loading overlay with locked list height over Sound output devices during Split Stereo Pairs apply/remove transitions (hiding transient WirePlumber teardown and Dummy Output), then atomically reveal the settled devices with a diagonal glare highlight (`glint`).
