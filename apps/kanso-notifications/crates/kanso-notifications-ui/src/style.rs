@@ -409,26 +409,22 @@ scrolledwindow.kanso-notif-scroll scrollbar slider:hover {
     border-radius: 10px;
     padding: 10px 12px;
     color: @kanso_fg;
-    transition: background-color 120ms ease, border-color 120ms ease;
+    transition: background-color 120ms ease, border-color 120ms ease, opacity 120ms ease;
 }
 
-.kanso-notif-card:hover {
-    background-color: alpha(@kanso_fg, 0.09);
-    border-color: @kanso_border_hi;
-}
-
-.kanso-notif-card.selected {
-    border-color: alpha(@kanso_accent, 0.65);
-    background-color: alpha(@kanso_accent, 0.11);
+.kanso-notif-card:hover,
+.kanso-notif-card.hovered {
+    background-color: alpha(@kanso_fg, 0.11);
+    border-color: alpha(@kanso_fg, 0.24);
 }
 
 .kanso-notif-card.low {
     opacity: 0.88;
 }
 
-.kanso-notif-card.critical {
-    border-color: alpha(@kanso_urgent, 0.60);
-    box-shadow: inset 3px 0 0 @kanso_urgent;
+.kanso-notif-card.low:hover,
+.kanso-notif-card.low.hovered {
+    opacity: 0.98;
 }
 
 .kanso-notif-card.archived {
@@ -437,10 +433,34 @@ scrolledwindow.kanso-notif-scroll scrollbar slider:hover {
     opacity: 0.90;
 }
 
-.kanso-notif-card.archived:hover {
-    background-color: alpha(@kanso_fg, 0.08);
-    border-color: @kanso_border_hi;
+.kanso-notif-card.archived:hover,
+.kanso-notif-card.archived.hovered {
+    background-color: alpha(@kanso_fg, 0.10);
+    border-color: alpha(@kanso_fg, 0.22);
     opacity: 0.98;
+}
+
+.kanso-notif-card.critical {
+    border-color: alpha(@kanso_urgent, 0.60);
+    box-shadow: inset 3px 0 0 @kanso_urgent;
+}
+
+.kanso-notif-card.critical:hover,
+.kanso-notif-card.critical.hovered {
+    background-color: alpha(@kanso_fg, 0.11);
+    border-color: alpha(@kanso_urgent, 0.88);
+    box-shadow: inset 3px 0 0 @kanso_urgent;
+}
+
+.kanso-notif-card.selected {
+    border-color: alpha(@kanso_accent, 0.65);
+    background-color: alpha(@kanso_accent, 0.11);
+}
+
+.kanso-notif-card.selected:hover,
+.kanso-notif-card.selected.hovered {
+    border-color: alpha(@kanso_accent, 0.85);
+    background-color: alpha(@kanso_accent, 0.18);
 }
 
 .kanso-notif-unread-dot {
@@ -462,6 +482,12 @@ scrolledwindow.kanso-notif-scroll scrollbar slider:hover {
     border-radius: 0px 0px 10px 10px;
     min-height: 5px;
     margin: 0px 10px;
+    transition: background-color 120ms ease, border-color 120ms ease;
+}
+
+.kanso-notif-group-peek.hovered {
+    background-color: alpha(@kanso_fg, 0.09);
+    border-color: alpha(@kanso_fg, 0.22);
 }
 
 .kanso-notif-group-header {
@@ -481,21 +507,28 @@ scrolledwindow.kanso-notif-scroll scrollbar slider:hover {
 
 .kanso-notif-toast-card {
     background-color: @kanso_bg_popover;
+    background-image: linear-gradient(to bottom, alpha(@kanso_fg, 0.0), alpha(@kanso_fg, 0.0));
     border: 1px solid @kanso_outline;
     border-radius: 12px;
     box-shadow: inset 0 2px 0 @kanso_top_bevel;
     padding: 11px 13px;
     color: @kanso_fg;
-    transition: border-color 120ms ease;
+    transition: background-image 120ms ease, border-color 120ms ease, opacity 120ms ease;
 }
 
-.kanso-notif-toast-card:hover {
-    border-color: @kanso_border_hi;
-    box-shadow: inset 0 2px 0 @kanso_top_bevel, inset 0 0 0 999px @kanso_hover;
+.kanso-notif-toast-card:hover,
+.kanso-notif-toast-card.hovered {
+    background-image: linear-gradient(to bottom, alpha(@kanso_fg, 0.11), alpha(@kanso_fg, 0.11));
+    border-color: alpha(@kanso_fg, 0.30);
 }
 
 .kanso-notif-toast-card.low {
     opacity: 0.92;
+}
+
+.kanso-notif-toast-card.low:hover,
+.kanso-notif-toast-card.low.hovered {
+    opacity: 1.0;
 }
 
 .kanso-notif-toast-card.critical {
@@ -503,9 +536,9 @@ scrolledwindow.kanso-notif-scroll scrollbar slider:hover {
     box-shadow: inset 0 2px 0 @kanso_top_bevel, inset 3px 0 0 @kanso_urgent;
 }
 
-.kanso-notif-toast-card.critical:hover {
+.kanso-notif-toast-card.critical:hover,
+.kanso-notif-toast-card.critical.hovered {
     border-color: @kanso_urgent;
-    box-shadow: inset 0 2px 0 @kanso_top_bevel, inset 3px 0 0 @kanso_urgent, inset 0 0 0 999px @kanso_hover;
 }
 
 button.kanso-notif-overflow-btn {
@@ -845,6 +878,26 @@ mod tests {
             assert!(css.contains(expected_bevel), "{edge:?}: {css}");
             assert!(css.contains(expected_radii), "{edge:?}: {css}");
             assert!(!css.contains("-1px"), "{edge:?} negative radius: {css}");
+        }
+    }
+
+    #[test]
+    fn static_css_defines_hovered_styles_for_list_and_toast_cards() {
+        for selector in [
+            ".kanso-notif-card.hovered",
+            ".kanso-notif-card.low.hovered",
+            ".kanso-notif-card.archived.hovered",
+            ".kanso-notif-card.critical.hovered",
+            ".kanso-notif-card.selected.hovered",
+            ".kanso-notif-group-peek.hovered",
+            ".kanso-notif-toast-card.hovered",
+            ".kanso-notif-toast-card.low.hovered",
+            ".kanso-notif-toast-card.critical.hovered",
+        ] {
+            assert!(
+                STATIC_NOTIFICATIONS_CSS.contains(selector),
+                "missing hover selector: {selector}"
+            );
         }
     }
 }

@@ -2150,33 +2150,74 @@ fn build_notification_card(
         });
     }
 
-    if is_toast {
-        {
-            let rc = state_rc.clone();
-            event_box.connect_enter_notify_event(move |_, ev| {
-                if ev.detail() != NotifyType::Inferior {
-                    pause_toast_timer(&rc, id, Some(true), None);
+    let peek = if collapsed_more_count.is_some() {
+        let p = GtkBox::new(Orientation::Horizontal, 0);
+        p.style_context().add_class("kanso-notif-group-peek");
+        Some(p)
+    } else {
+        None
+    };
+
+    // GTK3 GtkBox widgets do not automatically receive :hover / PRELIGHT state,
+    // so track pointer crossing on the wrapping EventBox and toggle `.hovered`
+    // across both floating toasts and Notification Center cards.
+    {
+        let card_enter = card.clone();
+        let peek_enter = peek.clone();
+        let rc = state_rc.clone();
+        event_box.connect_enter_notify_event(move |_, ev| {
+            card_enter.style_context().add_class("hovered");
+            if let Some(ref p) = peek_enter {
+                p.style_context().add_class("hovered");
+            }
+            if is_toast && ev.detail() != NotifyType::Inferior {
+                pause_toast_timer(&rc, id, Some(true), None);
+            }
+            glib::Propagation::Proceed
+        });
+    }
+    {
+        let card_leave = card.clone();
+        let peek_leave = peek.clone();
+        let rc = state_rc.clone();
+        event_box.connect_leave_notify_event(move |_, ev| {
+            if ev.detail() != NotifyType::Inferior {
+                card_leave.style_context().remove_class("hovered");
+                if let Some(ref p) = peek_leave {
+                    p.style_context().remove_class("hovered");
                 }
-                glib::Propagation::Proceed
-            });
-        }
-        {
-            let rc = state_rc.clone();
-            event_box.connect_leave_notify_event(move |_, ev| {
-                if ev.detail() != NotifyType::Inferior {
+                if is_toast {
                     resume_toast_timer_if_idle(&rc, id, Some(false), None);
                 }
-                glib::Propagation::Proceed
-            });
-        }
+            }
+            glib::Propagation::Proceed
+        });
+    }
+    {
+        let card_clear = card.clone();
+        let peek_clear = peek.clone();
+        event_box.connect_hide(move |_| {
+            card_clear.style_context().remove_class("hovered");
+            if let Some(ref p) = peek_clear {
+                p.style_context().remove_class("hovered");
+            }
+        });
+    }
+    {
+        let card_clear = card.clone();
+        let peek_clear = peek.clone();
+        event_box.connect_unmap(move |_| {
+            card_clear.style_context().remove_class("hovered");
+            if let Some(ref p) = peek_clear {
+                p.style_context().remove_class("hovered");
+            }
+        });
     }
 
     outer.pack_start(&event_box, false, false, 0);
 
-    if collapsed_more_count.is_some() {
-        let peek = GtkBox::new(Orientation::Horizontal, 0);
-        peek.style_context().add_class("kanso-notif-group-peek");
-        outer.pack_start(&peek, false, false, 0);
+    if let Some(ref p) = peek {
+        outer.pack_start(p, false, false, 0);
     }
 
     (outer, card, time_tracker)
