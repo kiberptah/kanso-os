@@ -413,11 +413,7 @@ scrolledwindow.kanso-notif-scroll scrollbar slider:hover {
 }
 
 .kanso-notif-card:hover {
-    border-color: @kanso_border;
-}
-
-.kanso-notif-card.clickable:hover {
-    background-color: alpha(@kanso_fg, 0.085);
+    background-color: alpha(@kanso_fg, 0.09);
     border-color: @kanso_border_hi;
 }
 
@@ -442,9 +438,9 @@ scrolledwindow.kanso-notif-scroll scrollbar slider:hover {
 }
 
 .kanso-notif-card.archived:hover {
-    background-color: alpha(@kanso_fg, 0.055);
-    border-color: @kanso_border;
-    opacity: 0.96;
+    background-color: alpha(@kanso_fg, 0.08);
+    border-color: @kanso_border_hi;
+    opacity: 0.98;
 }
 
 .kanso-notif-unread-dot {
@@ -495,6 +491,7 @@ scrolledwindow.kanso-notif-scroll scrollbar slider:hover {
 
 .kanso-notif-toast-card:hover {
     border-color: @kanso_border_hi;
+    box-shadow: inset 0 2px 0 @kanso_top_bevel, inset 0 0 0 999px @kanso_hover;
 }
 
 .kanso-notif-toast-card.low {
@@ -504,6 +501,11 @@ scrolledwindow.kanso-notif-scroll scrollbar slider:hover {
 .kanso-notif-toast-card.critical {
     border-color: alpha(@kanso_urgent, 0.75);
     box-shadow: inset 0 2px 0 @kanso_top_bevel, inset 3px 0 0 @kanso_urgent;
+}
+
+.kanso-notif-toast-card.critical:hover {
+    border-color: @kanso_urgent;
+    box-shadow: inset 0 2px 0 @kanso_top_bevel, inset 3px 0 0 @kanso_urgent, inset 0 0 0 999px @kanso_hover;
 }
 
 button.kanso-notif-overflow-btn {

@@ -869,7 +869,35 @@ impl NotificationStore {
         out
     }
 
-    /// Triggered after an action button / default click / inline reply is invoked.
+    /// Triggered when the user left-clicks a notification card (`default` action):
+    /// Emits activation/action without archiving non-transient notifications — keeps them
+    /// in Active Center (marked read, hiding any floating toast). Transient notifications
+    /// still move into Session Archive since they never live in Active Center.
+    pub fn complete_default_action(
+        &mut self,
+        id: u32,
+        from_toast: bool,
+        now_epoch_ms: u64,
+    ) -> RemovalOutcome {
+        let in_center = match self.records.get_mut(&id) {
+            Some(rec) => {
+                if from_toast {
+                    self.toast_queue.retain(|&x| x != id);
+                    rec.toast_visible = false;
+                }
+                rec.unread = false;
+                rec.in_center
+            }
+            None => return RemovalOutcome::default(),
+        };
+        if in_center {
+            RemovalOutcome::default()
+        } else {
+            self.archive_notification(id, CloseReason::Dismissed, now_epoch_ms, false)
+        }
+    }
+
+    /// Triggered after an explicit action button / inline reply is invoked.
     /// Keeps notification alive in Active Center if `resident == true`;
     /// otherwise moves it into Session Archive.
     pub fn complete_action(
@@ -1479,6 +1507,34 @@ mod tests {
         assert_eq!(first.id, second.id);
         assert!(second.replaced_existing);
         assert_eq!(store.get(first.id).unwrap().hints.value, Some(60));
+    }
+
+    #[test]
+    fn default_left_click_keeps_non_transient_in_active_center_not_archive() {
+        let mut store = NotificationStore::new(NotificationsConfig::default());
+        let mut inc = sample_incoming("Telegram", "New message", Urgency::Normal);
+        inc.actions.push(NotificationAction {
+            key: DEFAULT_ACTION_KEY.to_string(),
+            label: "Open".to_string(),
+        });
+        let pushed = store.notify(inc, 1_000);
+        assert!(pushed.show_toast);
+
+        // Left-clicking toast opens the app, dismisses toast, marks read, and keeps in Active Center
+        let out_toast = store.complete_default_action(pushed.id, true, 2_000);
+        assert!(out_toast.closed_dbus.is_empty());
+        assert_eq!(out_toast.archived_count, 0);
+        assert_eq!(store.archive_len(), 0);
+        let rec = store.get(pushed.id).expect("must remain in Active Center");
+        assert!(!rec.toast_visible);
+        assert!(!rec.unread);
+        assert!(rec.in_center);
+
+        // Left-clicking in Active Center also never moves to Archive
+        let out_center = store.complete_default_action(pushed.id, false, 3_000);
+        assert!(out_center.closed_dbus.is_empty());
+        assert_eq!(store.archive_len(), 0);
+        assert!(store.get(pushed.id).is_some());
     }
 
     #[test]

@@ -135,6 +135,8 @@ struct DaemonState {
 
     // Toast stack state
     toast_stack_box: GtkBox,
+    toast_tooltip_lbl: Label,
+    toast_tooltip_timer: Option<glib::SourceId>,
     toast_timers: HashMap<u32, ToastTimerEntry>,
     toast_cards: HashMap<u32, GtkBox>,
     toast_reply_focused_count: usize,
@@ -294,10 +296,17 @@ where
                     else {
                         return;
                     };
+                    s.center_tooltip_lbl.set_margin_start(0);
+                    s.center_tooltip_lbl.set_margin_top(0);
                     s.center_tooltip_lbl.set_text(&text);
+                    s.center_tooltip_lbl.show();
                     let (_, nat) = s.center_tooltip_lbl.preferred_size();
-                    let tip_w = nat.width.max(24);
-                    let tip_h = nat.height.max(20);
+                    let (lw, lh) = s
+                        .center_tooltip_lbl
+                        .layout()
+                        .map_or((0, 0), |l| l.pixel_size());
+                    let tip_w = nat.width.max(lw + 22).max(24);
+                    let tip_h = nat.height.max(lh + 10).max(20);
                     let bw = anchor_clone.allocated_width().max(1);
                     let bh = anchor_clone.allocated_height().max(1);
                     let fw = s
@@ -315,7 +324,6 @@ where
                     };
                     s.center_tooltip_lbl.set_margin_start(margin_x);
                     s.center_tooltip_lbl.set_margin_top(margin_y);
-                    s.center_tooltip_lbl.show();
                 },
             );
             rc.borrow_mut().tooltip_timer = Some(src);
@@ -355,6 +363,108 @@ where
         widget.connect_unmap(move |_| {
             if let Ok(mut s) = rc.try_borrow_mut() {
                 s.hide_center_tooltip();
+            }
+        });
+    }
+}
+
+/// Attaches a strictly in-window `GtkOverlay` hover tooltip pill to a Floating Toast button
+/// (placed cleanly inward/left of `✕`) so no native `xdg_popup` can ever slip beneath `sfwbar`.
+fn attach_toast_tooltip<W>(state_rc: &Rc<RefCell<DaemonState>>, widget: &W, text: &'static str)
+where
+    W: WidgetExt + Clone + 'static,
+{
+    widget.add_events(
+        EventMask::ENTER_NOTIFY_MASK | EventMask::LEAVE_NOTIFY_MASK | EventMask::BUTTON_PRESS_MASK,
+    );
+    {
+        let rc = state_rc.clone();
+        let anchor = widget.clone();
+        widget.connect_enter_notify_event(move |w, _| {
+            if !w.is_sensitive() {
+                return glib::Propagation::Proceed;
+            }
+            rc.borrow_mut().hide_toast_tooltip();
+            let weak_rc = Rc::downgrade(&rc);
+            let anchor_clone = anchor.clone();
+            let src = glib::timeout_add_local_once(
+                Duration::from_millis(CENTER_TOOLTIP_DELAY_MS),
+                move || {
+                    let Some(rc2) = weak_rc.upgrade() else {
+                        return;
+                    };
+                    let mut s = rc2.borrow_mut();
+                    s.toast_tooltip_timer = None;
+                    if !anchor_clone.is_mapped() || !anchor_clone.is_sensitive() {
+                        return;
+                    }
+                    let Some((bx, by)) =
+                        anchor_clone.translate_coordinates(&s.toast_stack_box, 0, 0)
+                    else {
+                        return;
+                    };
+                    s.toast_tooltip_lbl.set_margin_start(0);
+                    s.toast_tooltip_lbl.set_margin_top(0);
+                    s.toast_tooltip_lbl.set_text(text);
+                    s.toast_tooltip_lbl.show();
+                    let (_, nat) = s.toast_tooltip_lbl.preferred_size();
+                    let (lw, lh) = s
+                        .toast_tooltip_lbl
+                        .layout()
+                        .map_or((0, 0), |l| l.pixel_size());
+                    let tip_w = nat.width.max(lw + 22).max(24);
+                    let tip_h = nat.height.max(lh + 10).max(20);
+                    let bh = anchor_clone.allocated_height().max(1);
+                    let fw = s
+                        .toast_stack_box
+                        .allocated_width()
+                        .max(s.config.toast_width_px);
+                    let fh = s.toast_stack_box.allocated_height().max(1);
+
+                    // Prefer placing neatly to the left of the close button so it stays inside the toast.
+                    let margin_x = (bx - tip_w - 6).clamp(8, (fw - tip_w - 8).max(8));
+                    let margin_y = (by + (bh - tip_h) / 2).clamp(6, (fh - tip_h - 6).max(6));
+                    s.toast_tooltip_lbl.set_margin_start(margin_x);
+                    s.toast_tooltip_lbl.set_margin_top(margin_y);
+                },
+            );
+            rc.borrow_mut().toast_tooltip_timer = Some(src);
+            glib::Propagation::Proceed
+        });
+    }
+    {
+        let rc = state_rc.clone();
+        widget.connect_leave_notify_event(move |_, ev| {
+            if ev.detail() != NotifyType::Inferior {
+                if let Ok(mut s) = rc.try_borrow_mut() {
+                    s.hide_toast_tooltip();
+                }
+            }
+            glib::Propagation::Proceed
+        });
+    }
+    {
+        let rc = state_rc.clone();
+        widget.connect_button_press_event(move |_, _| {
+            if let Ok(mut s) = rc.try_borrow_mut() {
+                s.hide_toast_tooltip();
+            }
+            glib::Propagation::Proceed
+        });
+    }
+    {
+        let rc = state_rc.clone();
+        widget.connect_hide(move |_| {
+            if let Ok(mut s) = rc.try_borrow_mut() {
+                s.hide_toast_tooltip();
+            }
+        });
+    }
+    {
+        let rc = state_rc.clone();
+        widget.connect_unmap(move |_| {
+            if let Ok(mut s) = rc.try_borrow_mut() {
+                s.hide_toast_tooltip();
             }
         });
     }
@@ -614,6 +724,13 @@ impl DaemonState {
             src.remove();
         }
         self.center_tooltip_lbl.hide();
+    }
+
+    fn hide_toast_tooltip(&mut self) {
+        if let Some(src) = self.toast_tooltip_timer.take() {
+            src.remove();
+        }
+        self.toast_tooltip_lbl.hide();
     }
 
     fn hide_undo_bar(&mut self) {
@@ -971,6 +1088,7 @@ impl DaemonState {
         let removal = {
             let mut s = state_rc.borrow_mut();
             s.clear_all_toast_timers();
+            s.hide_toast_tooltip();
             s.toast_cards.clear();
             for child in s.toast_stack_box.children() {
                 s.toast_stack_box.remove(&child);
@@ -1317,7 +1435,12 @@ fn invoke_notification_action(
         let bus = s.bus.clone();
         s.cancel_toast_timer(id);
         s.toast_timers.remove(&id);
-        let outcome = s.store.complete_action(id, from_toast, now_epoch_ms());
+        let outcome = if action_key == DEFAULT_ACTION_KEY {
+            s.store
+                .complete_default_action(id, from_toast, now_epoch_ms())
+        } else {
+            s.store.complete_action(id, from_toast, now_epoch_ms())
+        };
         let hide_center_after = !from_toast && s.store.is_center_visible();
         (token, bus, outcome, hide_center_after)
     };
@@ -1647,7 +1770,7 @@ fn build_notification_card(
         CardSurface::ArchiveCenter => "Delete permanently",
     };
     if is_toast {
-        close_btn.set_tooltip_text(Some(close_tip));
+        attach_toast_tooltip(state_rc, &close_btn, close_tip);
     } else {
         attach_center_tooltip(state_rc, &close_btn, move |_| Some(close_tip.to_string()));
     }
@@ -2294,6 +2417,7 @@ fn sync_toast_window(state_rc: &Rc<RefCell<DaemonState>>) {
     if visible_ids.is_empty() {
         let toast_win = {
             let mut s = state_rc.borrow_mut();
+            s.hide_toast_tooltip();
             s.toast_cards.clear();
             for child in s.toast_stack_box.children() {
                 s.toast_stack_box.remove(&child);
@@ -2320,6 +2444,7 @@ fn sync_toast_window(state_rc: &Rc<RefCell<DaemonState>>) {
         list
     };
 
+    state_rc.borrow_mut().hide_toast_tooltip();
     let stack_box = state_rc.borrow().toast_stack_box.clone();
     for child in stack_box.children() {
         stack_box.remove(&child);
@@ -3107,7 +3232,7 @@ pub fn run_daemon(paths: KansoNotificationPaths, show_on_start: bool) -> Result<
 
     let center_archive_btn = Button::new();
     center_archive_btn.set_focus_on_click(false);
-    center_archive_btn.set_halign(Align::Center);
+    center_archive_btn.set_halign(Align::End);
     attach_pointer_cursor(&center_archive_btn);
     center_archive_btn
         .style_context()
@@ -3162,7 +3287,7 @@ pub fn run_daemon(paths: KansoNotificationPaths, show_on_start: bool) -> Result<
     center_footer_archive_row.pack_start(&footer_note, true, true, 0);
     center_footer_archive_row.pack_end(&center_footer_back_btn, false, false, 0);
 
-    center_footer.pack_start(&center_archive_btn, true, false, 0);
+    center_footer.pack_end(&center_archive_btn, false, false, 0);
     center_footer.pack_start(&center_footer_archive_row, true, true, 0);
 
     center_frame.pack_start(&header_bar, false, false, 0);
@@ -3225,7 +3350,24 @@ pub fn run_daemon(paths: KansoNotificationPaths, show_on_start: bool) -> Result<
     toast_stack_box
         .style_context()
         .add_class("kanso-notif-toast-stack");
-    toast_window.add(&toast_stack_box);
+
+    let toast_overlay = Overlay::new();
+    toast_overlay.add(&toast_stack_box);
+
+    let toast_tooltip_lbl = Label::new(None);
+    toast_tooltip_lbl.set_halign(Align::Start);
+    toast_tooltip_lbl.set_valign(Align::Start);
+    toast_tooltip_lbl.set_no_show_all(true);
+    toast_tooltip_lbl
+        .style_context()
+        .add_class("kanso-micro-medium");
+    toast_tooltip_lbl
+        .style_context()
+        .add_class("kanso-notif-tooltip");
+    toast_overlay.add_overlay(&toast_tooltip_lbl);
+    toast_overlay.set_overlay_pass_through(&toast_tooltip_lbl, true);
+
+    toast_window.add(&toast_overlay);
 
     let state = Rc::new(RefCell::new(DaemonState {
         paths: paths.clone(),
@@ -3280,6 +3422,8 @@ pub fn run_daemon(paths: KansoNotificationPaths, show_on_start: bool) -> Result<
         selected_nav: None,
         center_tick_timer: None,
         toast_stack_box: toast_stack_box.clone(),
+        toast_tooltip_lbl,
+        toast_tooltip_timer: None,
         toast_timers: HashMap::new(),
         toast_cards: HashMap::new(),
         toast_reply_focused_count: 0,
