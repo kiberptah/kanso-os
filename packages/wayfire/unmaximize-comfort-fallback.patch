@@ -1,0 +1,218 @@
+diff --git a/plugins/single_plugins/move.cpp b/plugins/single_plugins/move.cpp
+index cd7e2512..ce1d10ad 100644
+--- a/plugins/single_plugins/move.cpp
++++ b/plugins/single_plugins/move.cpp
+@@ -133,15 +133,15 @@ class wayfire_move : public wf::per_output_plugin_instance_t,
+     {
+         const bool was_super_activate = current_drag_is_super_activate;
+         const bool was_pending_dbl    = pending_super_double_click;
++        const wf::point_t drag_start_ws = current_drag_start_ws;
+         current_drag_is_super_activate = false;
+         pending_super_double_click     = false;
+-        current_drag_start_ws          = output->wset()->get_current_workspace();
+ 
+         if ((ev->focused_output == output) && can_handle_drag(ev->main_view))
+         {
+             const wf::point_t current_ws = output->wset()->get_current_workspace();
+             const bool same_ws_and_output = (ev->initial_output == output) &&
+-                (current_drag_start_ws == current_ws);
++                (drag_start_ws == current_ws);
+             const wf::pointf_t end_pos = get_global_input_coords();
+             const double drag_dist = std::hypot(
+                 end_pos.x - current_drag_start_pos.x,
+diff --git a/src/api/wayfire/window-manager.hpp b/src/api/wayfire/window-manager.hpp
+index 0a0f6df1..0acfd95c 100644
+--- a/src/api/wayfire/window-manager.hpp
++++ b/src/api/wayfire/window-manager.hpp
+@@ -1,9 +1,74 @@
+ #pragma once
+ 
++#include <algorithm>
++#include <cmath>
++#include <optional>
+ #include "wayfire/core.hpp"
+ #include "wayfire/geometry.hpp"
+ namespace wf
+ {
++/**
++ * Compute fallback centered 4:3 comfort geometry when unmaximizing/untiling a
++ * non-grabbed window whose remembered windowed geometry is missing or exceeds
++ * 3/4 of the workarea in either dimension (respecting optional minimum window
++ * dimensions clamped to the workarea).
++ *
++ * Returns std::nullopt when the window is not currently tiled or when its
++ * remembered windowed geometry is already compact enough to restore directly.
++ */
++inline std::optional<wf::geometry_t> compute_unmaximize_fallback_geometry(
++    uint32_t prev_tiled_edges,
++    wf::geometry_t workarea,
++    std::optional<wf::geometry_t> old_windowed_geometry,
++    wf::dimensions_t min_size = {0, 0})
++{
++    if ((prev_tiled_edges == 0) || (workarea.width <= 0.0) || (workarea.height <= 0.0))
++    {
++        return std::nullopt;
++    }
++
++    const double max_w = std::max(1.0, workarea.width);
++    const double max_h = std::max(1.0, workarea.height);
++    const double three_quarter_w = std::max(1.0, std::round(max_w * 0.75));
++    const double three_quarter_h = std::max(1.0, std::round(max_h * 0.75));
++
++    const double min_w = (min_size.width > 0) ?
++        std::min(max_w, static_cast<double>(min_size.width)) : 0.0;
++    const double min_h = (min_size.height > 0) ?
++        std::min(max_h, static_cast<double>(min_size.height)) : 0.0;
++    const double limit_w = std::max(three_quarter_w, min_w);
++    const double limit_h = std::max(three_quarter_h, min_h);
++
++    const bool has_valid_old = old_windowed_geometry.has_value() &&
++        (old_windowed_geometry->width > 0.0) &&
++        (old_windowed_geometry->height > 0.0);
++
++    const bool needs_override = !has_valid_old ||
++        (std::round(old_windowed_geometry->width) > limit_w) ||
++        (std::round(old_windowed_geometry->height) > limit_h);
++    if (!needs_override)
++    {
++        return std::nullopt;
++    }
++
++    double target_h = three_quarter_h;
++    double target_w = std::min(three_quarter_w,
++        std::max(1.0, std::round(target_h * 4.0 / 3.0)));
++    if (min_w > 0.0)
++    {
++        target_w = std::max(target_w, min_w);
++    }
++
++    if (min_h > 0.0)
++    {
++        target_h = std::max(target_h, min_h);
++    }
++
++    const double x = workarea.x + std::round((max_w - target_w) / 2.0);
++    const double y = workarea.y + std::round((max_h - target_h) / 2.0);
++    return wf::geometry_t{x, y, target_w, target_h};
++}
++
+ /**
+  * An interface which describes basic window management operations on toplevels.
+  */
+diff --git a/src/core/window-manager.cpp b/src/core/window-manager.cpp
+index 2d5cf6fc..44c95900 100644
+--- a/src/core/window-manager.cpp
++++ b/src/core/window-manager.cpp
+@@ -219,6 +219,22 @@ void window_manager_t::tile_request(wayfire_toplevel_view view,
+     const wf::point_t workspace = ws.value_or(view->get_output()->wset()->get_current_workspace());
+     auto wa_geometry = view->get_output()->workarea->get_workarea();
+ 
++    const uint32_t prev_tiled_edges = view->pending_tiled_edges();
++    auto windowed = view->get_data_safe<windowed_geometry_data_t>();
++    if (view->is_mapped() && !windowed->is_grabbed && (tiled_edges == 0) &&
++        (prev_tiled_edges != 0) && ((view->get_allowed_actions() & wf::VIEW_ALLOW_RESIZE) != 0))
++    {
++        const auto fallback = wf::compute_unmaximize_fallback_geometry(
++            prev_tiled_edges,
++            wa_geometry,
++            get_last_windowed_geometry(view),
++            view->toplevel()->get_min_size());
++        if (fallback.has_value())
++        {
++            update_last_windowed_geometry(view, *fallback);
++        }
++    }
++
+     view_tile_request_signal data;
+     data.view  = view;
+     data.edges = tiled_edges;
+diff --git a/test/plugins/move/snap-off-test.cpp b/test/plugins/move/snap-off-test.cpp
+index 0f26bc0b..1604a43d 100644
+--- a/test/plugins/move/snap-off-test.cpp
++++ b/test/plugins/move/snap-off-test.cpp
+@@ -2,8 +2,10 @@
+ #include <doctest/doctest.h>
+ 
+ #include <wlr/util/edges.h>
++#include <wayfire/window-manager.hpp>
+ #include <wayfire/plugins/common/move-drag-interface.hpp>
+ 
++using wf::compute_unmaximize_fallback_geometry;
+ using wf::move_drag::compute_comfort_geometry;
+ using wf::move_drag::compute_effective_relative_grab;
+ using wf::move_drag::compute_snap_off_geometry;
+@@ -325,3 +327,74 @@ TEST_CASE("Comfort size geometry computes centered 4:3 at 3/4 workarea height")
+         CHECK(clamped.y == doctest::Approx(0.0));
+     }
+ }
++
++TEST_CASE("Unmaximize fallback shrinks oversized or missing windowed targets to centered comfort size")
++{
++    const wf::geometry_t side_wa{0, 0, 1866, 1080};
++
++    SUBCASE("Floating windows are ignored")
++    {
++        CHECK_FALSE(compute_unmaximize_fallback_geometry(
++            0, side_wa, wf::geometry_t{0, 0, 1873, 1076}).has_value());
++    }
++
++    SUBCASE("Oversized Thunar (1873x1076) and Antigravity (1823x1075) shrink to centered 1080x810")
++    {
++        auto thunar = compute_unmaximize_fallback_geometry(
++            wf::TILED_EDGES_ALL, side_wa, wf::geometry_t{0, 0, 1873, 1076}, {113, 146});
++        REQUIRE(thunar.has_value());
++        CHECK(thunar->width == doctest::Approx(1080.0));
++        CHECK(thunar->height == doctest::Approx(810.0));
++        CHECK(thunar->x == doctest::Approx(393.0));
++        CHECK(thunar->y == doctest::Approx(135.0));
++
++        auto antigravity = compute_unmaximize_fallback_geometry(
++            wf::TILED_EDGES_ALL, side_wa, wf::geometry_t{20, 10, 1823, 1075}, {532, 442});
++        REQUIRE(antigravity.has_value());
++        CHECK(antigravity->width == doctest::Approx(1080.0));
++        CHECK(antigravity->height == doctest::Approx(810.0));
++        CHECK(antigravity->x == doctest::Approx(393.0));
++        CHECK(antigravity->y == doctest::Approx(135.0));
++    }
++
++    SUBCASE("Missing remembered windowed geometry (launched maximized) falls back to centered comfort size")
++    {
++        auto missing = compute_unmaximize_fallback_geometry(
++            wf::TILED_EDGES_ALL, side_wa, std::nullopt, {532, 442});
++        REQUIRE(missing.has_value());
++        CHECK(missing->width == doctest::Approx(1080.0));
++        CHECK(missing->height == doctest::Approx(810.0));
++        CHECK(missing->x == doctest::Approx(393.0));
++        CHECK(missing->y == doctest::Approx(135.0));
++    }
++
++    SUBCASE("Compact remembered windowed geometry (<= 3/4 workarea) is preserved verbatim")
++    {
++        CHECK_FALSE(compute_unmaximize_fallback_geometry(
++            wf::TILED_EDGES_ALL, side_wa, wf::geometry_t{393, 135, 1080, 810}).has_value());
++        CHECK_FALSE(compute_unmaximize_fallback_geometry(
++            wf::TILED_EDGES_ALL, side_wa, wf::geometry_t{100, 100, 1400, 810}).has_value());
++        CHECK_FALSE(compute_unmaximize_fallback_geometry(
++            EDGES_LEFT, side_wa, wf::geometry_t{200, 120, 900, 600}).has_value());
++    }
++
++    SUBCASE("Untiling a half-tiled window with an oversized remembered size also shrinks to comfort size")
++    {
++        auto res = compute_unmaximize_fallback_geometry(
++            EDGES_LEFT, side_wa, wf::geometry_t{0, 0, 1873, 1076});
++        REQUIRE(res.has_value());
++        CHECK(res->width == doctest::Approx(1080.0));
++        CHECK(res->height == doctest::Approx(810.0));
++    }
++
++    SUBCASE("Minimum size larger than 3/4 is respected and remains idempotent")
++    {
++        auto first = compute_unmaximize_fallback_geometry(
++            wf::TILED_EDGES_ALL, side_wa, std::nullopt, {1500, 900});
++        REQUIRE(first.has_value());
++        CHECK(first->width == doctest::Approx(1500.0));
++        CHECK(first->height == doctest::Approx(900.0));
++        CHECK_FALSE(compute_unmaximize_fallback_geometry(
++            wf::TILED_EDGES_ALL, side_wa, *first, {1500, 900}).has_value());
++    }
++}
