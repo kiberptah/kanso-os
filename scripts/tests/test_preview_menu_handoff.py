@@ -56,6 +56,20 @@ class PreviewMenuHandoffTests(unittest.TestCase):
         self.assertIn("button == BTN_RIGHT", patch)
         self.assertIn("!right_button_pressed", patch)
 
+    def test_second_right_click_closes_open_context_menu(self) -> None:
+        pkgbuild = (REPO_ROOT / "packages/sfwbar/PKGBUILD").read_text(encoding="utf-8")
+        self.assertIn("'right-click-menu-toggle.patch'", pkgbuild)
+        self.assertIn(
+            'patch -Np1 -i "${srcdir}/right-click-menu-toggle.patch"', pkgbuild
+        )
+        patch = (
+            REPO_ROOT / "packages/sfwbar/right-click-menu-toggle.patch"
+        ).read_text(encoding="utf-8")
+        self.assertIn("bar_set_rmb_press_armed(TRUE);", patch)
+        self.assertIn("if(!bar_is_rmb_press_armed())", patch)
+        self.assertIn("bar_set_rmb_press_armed(FALSE);", patch)
+        self.assertIn("preview_rmb_press_armed", patch)
+
 
 if __name__ == "__main__":
     unittest.main()

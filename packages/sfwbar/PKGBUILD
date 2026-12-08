@@ -98,12 +98,16 @@
 #     wayfire.ini config reload watcher, and a flush-docked Acrylic schematic
 #     workspace switcher menu (sharing sfwbar's live Cairo outline gap and
 #     Wayfire pre-panel blur) allowing click-to-switch across all workspaces
+#   - right-click-menu-toggle.patch: require a matching taskbar/preview
+#     button-3 press before firing button-3 release actions so a second
+#     right-click while any context menu is open cleanly closes it instead of
+#     reopening on button release
 # Note: Rework/drop window-previews.patch (and taskbar-dnd.patch) if upstream sfwbar
 # implements native live hover previews / Wayland live drag-reordering.
 
 pkgname=sfwbar
 pkgver=1.0_beta17
-pkgrel=1.67
+pkgrel=1.68
 pkgdesc='S* Floating Window taskBar with Kanso OS live drag-reorder, hover window previews, and pinned apps'
 arch=('x86_64')
 url='https://github.com/LBCrion/sfwbar'
@@ -164,6 +168,7 @@ source=(
   'preview-menu-handoff.patch'
   'transparent-popup-shells.patch'
   'workspace-switcher.patch'
+  'right-click-menu-toggle.patch'
 )
 sha256sums=(
   'a4915bc7dd0873c45d0d6b01b070e39a91fd16cfadf730d6a9e48db68a8cd09e'
@@ -196,6 +201,7 @@ sha256sums=(
   'a26e6ba87229b4482c68ebd255fd8bf8bd39432bff0c52bebf9916462125828d'
   '1b6b635ac16b6443a28135dd0ffe2a5f95b90ff248c0ec827fd31ae2b1b5bd2d'
   '8995ea797a160588c6ef9c61f4101675bd088db9177e9966c2cde12b54241041'
+  '4f0e3d9f2afd78f23d427ab5cdcdda8ec4639060fbc3c400c7a1d661404a708e'
 )
 
 prepare() {
@@ -230,6 +236,7 @@ prepare() {
   patch -Np1 -i "${srcdir}/preview-menu-handoff.patch"
   patch -Np1 -i "${srcdir}/transparent-popup-shells.patch"
   patch -Np1 -i "${srcdir}/workspace-switcher.patch"
+  patch -Np1 -i "${srcdir}/right-click-menu-toggle.patch"
 }
 
 build() {

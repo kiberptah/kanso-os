@@ -1,0 +1,203 @@
+diff --git a/src/gui/bar.c b/src/gui/bar.c
+--- a/src/gui/bar.c	2026-12-08 07:44:14.711653072 +0300
++++ b/src/gui/bar.c	2026-12-08 07:45:53.853842237 +0300
+@@ -67,8 +67,19 @@
+ static gboolean bar_volume_overlay_active;
+ static GtkCssProvider *bar_live_resize_provider;
+ static GtkCssProvider *bar_outline_css_provider;
++static gboolean bar_rmb_press_armed;
+ extern GtkApplication *application;
+ 
++void bar_set_rmb_press_armed ( gboolean armed )
++{
++  bar_rmb_press_armed = armed;
++}
++
++gboolean bar_is_rmb_press_armed ( void )
++{
++  return bar_rmb_press_armed;
++}
++
+ static void bar_ensure_outline_css ( GtkWidget *self )
+ {
+   GtkStyleContext *ctx;
+@@ -2129,7 +2140,13 @@
+     return FALSE;
+ 
+   if(ev->button == 3)
++  {
+     winpreview_right_button_press();
++    if(priv->resize_active || priv->drag_active)
++      bar_set_rmb_press_armed(FALSE);
++    else
++      bar_set_rmb_press_armed(TRUE);
++  }
+ 
+   bartooltip_hide();
+ 
+@@ -2311,7 +2328,12 @@
+   priv = bar_get_instance_private(BAR(self));
+ 
+   if(ev->button == 3)
++  {
+     winpreview_right_button_release();
++    if(!bar_is_rmb_press_armed())
++      return TRUE;
++    bar_set_rmb_press_armed(FALSE);
++  }
+ 
+   if(ev->button == 1 && priv->resize_active)
+   {
+diff --git a/src/gui/bar.h b/src/gui/bar.h
+--- a/src/gui/bar.h	2026-12-08 07:44:14.706397152 +0300
++++ b/src/gui/bar.h	2026-12-08 07:45:53.842842141 +0300
+@@ -149,5 +149,7 @@
+ void bar_dock_menu_compute_rect ( GtkWidget *self, GtkWidget *anchor_widget,
+     gint fallback_x, gint fallback_y, GdkRectangle *rect,
+     GdkGravity *wanchor, GdkGravity *manchor, GdkAnchorHints *hints );
++void bar_set_rmb_press_armed ( gboolean armed );
++gboolean bar_is_rmb_press_armed ( void );
+ 
+ #endif
+diff --git a/src/gui/barmenu.c b/src/gui/barmenu.c
+--- a/src/gui/barmenu.c	2026-12-08 07:44:14.708068604 +0300
++++ b/src/gui/barmenu.c	2026-12-08 07:45:53.899842641 +0300
+@@ -853,6 +853,7 @@
+   if(!bar_win)
+     return;
+ 
++  bar_set_rmb_press_armed(FALSE);
+   winpreview_prepare_menu_handoff();
+ 
+   edge = bar_get_edge(bar);
+diff --git a/src/gui/basewidget.c b/src/gui/basewidget.c
+--- a/src/gui/basewidget.c	2026-12-08 07:44:14.708166525 +0300
++++ b/src/gui/basewidget.c	2026-12-08 07:45:53.870842386 +0300
+@@ -555,7 +555,10 @@
+   priv = base_widget_get_instance_private(BASE_WIDGET(self));
+ 
+   if(ev->type == GDK_BUTTON_PRESS && ev->button == 3)
++  {
++    bar_set_rmb_press_armed(TRUE);
+     winpreview_right_button_press();
++  }
+ 
+   if(ev->type == GDK_BUTTON_PRESS &&
+       (ev->button >= 1 && ev->button <= 3))
+@@ -584,12 +587,26 @@
+     return FALSE;
+ 
+   if(ev->button == 3)
++  {
+     winpreview_right_button_release();
++    if(!bar_is_rmb_press_armed())
++    {
++      if( (target = base_widget_hover_target(self)) )
++        gtk_widget_unset_state_flags(target, GTK_STATE_FLAG_ACTIVE);
++      return TRUE;
++    }
++  }
+ 
+   if( (target = base_widget_hover_target(self)) )
+     gtk_widget_unset_state_flags(target, GTK_STATE_FLAG_ACTIVE);
+ 
+-  return base_widget_action_exec(self, ev->button, (GdkEvent *)ev);
++  if(base_widget_action_exec(self, ev->button, (GdkEvent *)ev))
++  {
++    if(ev->button == 3)
++      bar_set_rmb_press_armed(FALSE);
++    return TRUE;
++  }
++  return FALSE;
+ }
+ 
+ static gboolean base_widget_scroll_event ( GtkWidget *self,
+diff --git a/src/gui/menu.c b/src/gui/menu.c
+--- a/src/gui/menu.c	2026-12-08 07:44:14.708252576 +0300
++++ b/src/gui/menu.c	2026-12-08 07:45:53.885842518 +0300
+@@ -175,6 +175,8 @@
+   if(!menu || !widget)
+     return;
+ 
++  bar_set_rmb_press_armed(FALSE);
++
+   on_preview = winpreview_matches_event(event);
+   if(!on_preview)
+     winpreview_prepare_menu_handoff();
+diff --git a/src/gui/winpreview.c b/src/gui/winpreview.c
+--- a/src/gui/winpreview.c	2026-12-08 07:44:14.710256061 +0300
++++ b/src/gui/winpreview.c	2026-12-08 07:45:53.920842824 +0300
+@@ -115,6 +115,7 @@
+ static gboolean handoff_popped_up;
+ static gboolean handoff_drawn;
+ static gboolean right_button_pressed;
++static gboolean preview_rmb_press_armed;
+ static guint handoff_timer;
+ static GtkWidget *handoff_menu;
+ static GtkWidget *handoff_toplevel;
+@@ -501,6 +502,7 @@
+ void winpreview_menu_opened ( GtkWidget *menu )
+ {
+   (void)menu;
++  preview_rmb_press_armed = FALSE;
+   winpreview_cancel_peek_timer();
+   winpreview_cancel_hide();
+   winpreview_set_keyboard_interactivity(TRUE);
+@@ -856,6 +858,7 @@
+ 
+ void winpreview_hide_now ( void )
+ {
++  preview_rmb_press_armed = FALSE;
+   winpreview_handoff_cancel();
+   winpreview_peek_revert();
+   session_orig_focus_uid = NULL;
+@@ -1472,7 +1475,11 @@
+   if(handoff_pending)
+     return FALSE;
+   if(ev && (ev->button == 1 || ev->button == 2 || ev->button == 3))
++  {
++    if(ev->button == 3)
++      preview_rmb_press_armed = TRUE;
+     return TRUE;
++  }
+   return FALSE;
+ }
+ 
+@@ -1484,6 +1491,12 @@
+   if(handoff_pending || !ev ||
+       (ev->button != 1 && ev->button != 2 && ev->button != 3))
+     return FALSE;
++  if(ev->button == 3)
++  {
++    if(!preview_rmb_press_armed)
++      return TRUE;
++    preview_rmb_press_armed = FALSE;
++  }
+   if(scroll_pointer_locked && hovered_card &&
+       g_list_find(active_cards, hovered_card))
+     card = hovered_card;
+@@ -2066,7 +2079,11 @@
+   if(handoff_pending)
+     return FALSE;
+   if(ev && (ev->button == 1 || ev->button == 2 || ev->button == 3))
++  {
++    if(ev->button == 3)
++      preview_rmb_press_armed = TRUE;
+     return TRUE;
++  }
+   return FALSE;
+ }
+ 
+@@ -2077,6 +2094,12 @@
+ 
+   if(handoff_pending || !ev)
+     return FALSE;
++  if(ev->button == 3)
++  {
++    if(!preview_rmb_press_armed)
++      return TRUE;
++    preview_rmb_press_armed = FALSE;
++  }
+   if(scroll_pointer_locked && hovered_card &&
+       g_list_find(active_cards, hovered_card))
+     card = hovered_card;

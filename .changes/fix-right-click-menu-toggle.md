@@ -1,0 +1,1 @@
+- **fix(sfwbar):** Require a matching button-3 press on the taskbar/widget (or preview card) before executing button-3 release actions so a second right-click while any context menu is open cleanly closes it instead of immediately reopening it on button release (`sfwbar` `1.0_beta17-1.68`).
