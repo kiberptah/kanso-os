@@ -28,10 +28,11 @@ use kanso_settings_core::audio_routing::{
     mark_sink_user_adjusted, mirror_node_name, query_router_status,
     reconcile_pending_split_volumes, reload_router, reset_wireplumber_state,
     rnnoise_ladspa_available, run_audio_diagnostics, save_audio_routing_config, set_mono_mic_mode,
-    split_channel_badge, split_pair_node_name, stable_card_match_id, stable_sink_device_match,
-    stable_source_device_match, test_hardware_channels, unique_id, upsert_device_quirk,
-    virtual_channel_node_name, AudioRoutingConfig, LatencyPreset, LdacQuality, MonoMicMode,
-    PendingSplitVolumeSync, RouterStatus, SplitTransition, SplitTransitionStep, SplitVolumeAction,
+    sort_output_sinks_for_display, split_channel_badge, split_pair_node_name, stable_card_match_id,
+    stable_sink_device_match, stable_source_device_match, test_hardware_channels, unique_id,
+    upsert_device_quirk, virtual_channel_node_name, AudioRoutingConfig, LatencyPreset, LdacQuality,
+    MonoMicMode, PendingSplitVolumeSync, RouterStatus, SplitTransition, SplitTransitionStep,
+    SplitVolumeAction,
 };
 use kanso_settings_core::history::UndoStack;
 use kanso_settings_core::paths::KansoPaths;
@@ -2133,7 +2134,7 @@ fn sync_output_section(state: &Rc<RefCell<SoundPageState>>, st: &mut SoundPageSt
         st.out_raw_toggle.set_active(false);
     }
 
-    let visible_sinks: Vec<AudioSink> = st
+    let mut visible_sinks: Vec<AudioSink> = st
         .snapshot
         .sinks
         .iter()
@@ -2142,6 +2143,7 @@ fn sync_output_section(state: &Rc<RefCell<SoundPageState>>, st: &mut SoundPageSt
         })
         .cloned()
         .collect();
+    sort_output_sinks_for_display(&mut visible_sinks, &st.routing);
 
     let default_name = st.snapshot.server.default_sink_name.clone();
     let sig: String = format!(

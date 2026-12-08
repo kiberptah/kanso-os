@@ -1,0 +1,1 @@
+- fix(settings,volume): preserve configured Split Stereo Pairs ordering (`Main Out (1-2)` before `Line Out (3-4)`) in Sound Settings and `kanso-volume` output lists regardless of PipeWire node index assignment.

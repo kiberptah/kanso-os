@@ -2253,6 +2253,45 @@ fn capture_baseline_hardware_sinks(
     (others, parent_idx)
 }
 
+/// Sorts visible output sinks so Kanso split pairs from the same hardware interface
+/// stay grouped together in their exact configured Split Builder order (`pairs[0]`,
+/// `pairs[1]`, ...) regardless of asynchronous PipeWire node ID assignment.
+pub fn sort_output_sinks_for_display(sinks: &mut [AudioSink], routing: &AudioRoutingConfig) {
+    let mut split_positions: HashMap<String, (usize, usize)> = HashMap::new();
+    for (split_idx, split) in routing.output_splits.iter().enumerate() {
+        for (pair_idx, pair) in split.pairs.iter().enumerate() {
+            split_positions.insert(
+                split_pair_node_name(&split.id, &pair.id),
+                (split_idx, pair_idx),
+            );
+        }
+    }
+    if split_positions.is_empty() {
+        return;
+    }
+
+    // Anchor each split group at the lowest live PipeWire index among its visible pairs
+    // so non-split devices stay in their natural order while split pairs stay adjacent.
+    let mut group_anchor: HashMap<usize, u32> = HashMap::new();
+    for sink in sinks.iter() {
+        if let Some(&(split_idx, _)) = split_positions.get(&sink.name) {
+            group_anchor
+                .entry(split_idx)
+                .and_modify(|min_idx| *min_idx = (*min_idx).min(sink.index))
+                .or_insert(sink.index);
+        }
+    }
+
+    sinks.sort_by_key(|sink| {
+        if let Some(&(split_idx, pair_idx)) = split_positions.get(&sink.name) {
+            let anchor = group_anchor.get(&split_idx).copied().unwrap_or(sink.index);
+            (anchor, 0u8, split_idx, pair_idx, sink.index)
+        } else {
+            (sink.index, 1u8, usize::MAX, usize::MAX, sink.index)
+        }
+    });
+}
+
 /// Evaluates whether an active [`SplitTransition`] is ready to reveal the settled
 /// output devices list and trigger the glare highlight on the changed device row(s).
 pub fn evaluate_split_transition(
@@ -3276,5 +3315,40 @@ mod tests {
             }
         );
         assert!(slot.is_none());
+    }
+
+    #[test]
+    fn sort_output_sinks_preserves_split_builder_pair_order() {
+        let bus = "usb-PreSonus_Studio_26c_0132BE51-00";
+        let split = build_default_stereo_pairs(bus, "Studio 26c", 4);
+        let main_node = split_pair_node_name(&split.id, &split.pairs[0].id);
+        let line_node = split_pair_node_name(&split.id, &split.pairs[1].id);
+
+        let mut cfg = AudioRoutingConfig::default();
+        cfg.output_splits.push(split);
+
+        let spdif = mk_sink(
+            8051,
+            "alsa_output.usb-Generic_USB_Audio-00.HiFi__SPDIF__sink",
+            "USB Audio S/PDIF Output",
+            "usb-Generic_USB_Audio-00",
+            2,
+            false,
+        );
+        // Simulate PipeWire assigning a lower index (8112) to Line Out (3-4) than Main Out (1-2) (8114).
+        let line = mk_sink(8112, &line_node, "Studio 26c Line Out (3-4)", "", 2, true);
+        let main = mk_sink(8114, &main_node, "Studio 26c Main Out (1-2)", "", 2, true);
+
+        let mut visible = vec![spdif, line, main];
+        sort_output_sinks_for_display(&mut visible, &cfg);
+        let names: Vec<&str> = visible.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(
+            names,
+            vec![
+                "alsa_output.usb-Generic_USB_Audio-00.HiFi__SPDIF__sink",
+                main_node.as_str(),
+                line_node.as_str(),
+            ]
+        );
     }
 }

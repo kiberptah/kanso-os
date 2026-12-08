@@ -183,12 +183,69 @@ pub fn format_kanso_channels_badge(channels: &str) -> Option<String> {
     }
 }
 
-/// Deterministic ordering for output devices so switcher rows never jump when changing default.
+fn parse_first_channel_number(raw: &str) -> u32 {
+    raw.split(|c: char| !c.is_ascii_digit())
+        .find(|tok| !tok.is_empty())
+        .and_then(|tok| tok.parse::<u32>().ok())
+        .unwrap_or(u32::MAX)
+}
+
+/// Deterministic ordering for output devices so switcher rows never jump when changing default,
+/// keeping split pairs from the same hardware interface grouped in channel order (1-2, 3-4, ...).
 pub fn sort_output_devices(outputs: &mut [OutputDevice]) {
+    let mut parent_group_label: std::collections::HashMap<String, String> =
+        std::collections::HashMap::new();
+    for out in outputs.iter() {
+        if out.kanso_managed && !out.kanso_parent_node.trim().is_empty() {
+            let desc_lc = out.description.to_ascii_lowercase();
+            parent_group_label
+                .entry(out.kanso_parent_node.clone())
+                .and_modify(|cur| {
+                    if desc_lc < *cur {
+                        *cur = desc_lc.clone();
+                    }
+                })
+                .or_insert(desc_lc);
+        }
+    }
+
     outputs.sort_by(|a, b| {
-        a.description
-            .to_ascii_lowercase()
-            .cmp(&b.description.to_ascii_lowercase())
+        let a_group = if a.kanso_managed && !a.kanso_parent_node.trim().is_empty() {
+            parent_group_label
+                .get(&a.kanso_parent_node)
+                .cloned()
+                .unwrap_or_else(|| a.description.to_ascii_lowercase())
+        } else {
+            a.description.to_ascii_lowercase()
+        };
+        let b_group = if b.kanso_managed && !b.kanso_parent_node.trim().is_empty() {
+            parent_group_label
+                .get(&b.kanso_parent_node)
+                .cloned()
+                .unwrap_or_else(|| b.description.to_ascii_lowercase())
+        } else {
+            b.description.to_ascii_lowercase()
+        };
+
+        let a_ch = if a.kanso_managed && !a.kanso_parent_channels.trim().is_empty() {
+            parse_first_channel_number(&a.kanso_parent_channels)
+        } else {
+            0
+        };
+        let b_ch = if b.kanso_managed && !b.kanso_parent_channels.trim().is_empty() {
+            parse_first_channel_number(&b.kanso_parent_channels)
+        } else {
+            0
+        };
+
+        a_group
+            .cmp(&b_group)
+            .then_with(|| a_ch.cmp(&b_ch))
+            .then_with(|| {
+                a.description
+                    .to_ascii_lowercase()
+                    .cmp(&b.description.to_ascii_lowercase())
+            })
             .then_with(|| a.index.cmp(&b.index))
     });
 }
