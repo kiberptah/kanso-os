@@ -1,0 +1,1 @@
+- feat(settings): inherit the original output device's volume, mute, and balance on newly created Split Stereo Pairs sinks (and normalize hidden parent sinks to 100% unity in Keep Current Profile mode, restoring volume when removing a split).

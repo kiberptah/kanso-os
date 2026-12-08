@@ -2,6 +2,7 @@ use crate::fs_util::write_atomic;
 use crate::paths::KansoPaths;
 use crate::sound::{AudioCard, AudioSink, AudioSource, SoundSnapshot};
 use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, HashSet};
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -1489,11 +1490,542 @@ fn build_fallback_diagnostics(
     }
 }
 
+/* ── Post-Split / Post-Unsplit Volume Inheritance ────────────────────────── */
+
+const SPLIT_VOLUME_SYNC_TTL: Duration = Duration::from_secs(12);
+const SPLIT_VOLUME_RETRY_COOLDOWN: Duration = Duration::from_millis(120);
+const SPLIT_VOLUME_MAX_ATTEMPTS_PER_INDEX: u8 = 4;
+
+/// Volume, mute, and balance snapshot captured from an original output device
+/// immediately before applying or removing an output split.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct InheritedSinkVolume {
+    pub volume_percent: u32,
+    pub muted: bool,
+    pub balance: f64,
+}
+
+impl InheritedSinkVolume {
+    pub fn from_sink(sink: &AudioSink) -> Self {
+        Self {
+            volume_percent: sink.volume_percent,
+            muted: sink.muted,
+            balance: if sink.supports_balance {
+                sink.balance.clamp(-1.0, 1.0)
+            } else {
+                0.0
+            },
+        }
+    }
+
+    pub fn matches_sink(&self, sink: &AudioSink) -> bool {
+        let vol_ok = (sink.volume_percent as i32 - self.volume_percent as i32).abs() <= 1;
+        let mute_ok = sink.muted == self.muted;
+        let bal_ok = !sink.supports_balance || (sink.balance - self.balance).abs() <= 0.03;
+        vol_ok && mute_ok && bal_ok
+    }
+}
+
+/// Live audio server actions emitted by [`reconcile_pending_split_volumes`].
+#[derive(Debug, Clone, PartialEq)]
+pub enum SplitVolumeAction {
+    /// Apply the inherited volume, mute, and balance to a newly appeared sink.
+    ApplySinkVolume {
+        sink_index: u32,
+        sink_name: String,
+        volume_percent: u32,
+        muted: bool,
+        balance: f64,
+    },
+    /// Switch the default output sink away from a soon-to-be-normalized hidden parent.
+    SetDefaultSink { sink_name: String },
+    /// Normalize a hidden split parent hardware sink to 100% unity (unmuted, centered)
+    /// so it does not double-attenuate or cap the virtual split outputs.
+    NormalizeParentUnity { sink_index: u32, sink_name: String },
+}
+
+#[derive(Debug, Clone)]
+enum PendingSplitVolumeKind {
+    SplitCreated {
+        /// Newly added split pair `node.name`s that should inherit the original volume.
+        target_node_names: Vec<String>,
+        /// Parent hardware `device_match` pattern.
+        parent_device_match: String,
+        /// True when the split switches the card to `pro-audio` (`*.pro-output-*`).
+        expect_pro_audio: bool,
+        /// True when the parent hardware sink is hidden and should sit at 100% unity
+        /// once the split sinks are confirmed at the inherited volume.
+        normalize_parent_unity: bool,
+        /// True when the parent hardware sink was the default output before splitting.
+        was_parent_default: bool,
+        default_switched: bool,
+        normalized_parent_indices: HashSet<u32>,
+    },
+    SplitRemoved {
+        /// Split pair `node.name`s that must vanish before restoring parent volume.
+        removed_pair_nodes: Vec<String>,
+        /// Parent hardware `device_match` pattern.
+        parent_device_match: String,
+        /// True when the removed split forced `pro-audio`, so the card may transition
+        /// from `pro-output-*` back to a standard profile after WirePlumber restarts.
+        removed_was_pro_audio: bool,
+    },
+}
+
+/// Tracks asynchronous volume inheritance while WirePlumber and `kanso-audio-router`
+/// create or tear down split sinks across profile transitions.
+#[derive(Debug, Clone)]
+pub struct PendingSplitVolumeSync {
+    kind: PendingSplitVolumeKind,
+    inherited: InheritedSinkVolume,
+    attempts: HashMap<u32, (Instant, u8)>,
+    confirmed_indices: HashSet<u32>,
+    user_adjusted_nodes: HashSet<String>,
+    user_adjusted_indices: HashSet<u32>,
+    expires_at: Instant,
+}
+
+impl PendingSplitVolumeSync {
+    /// Captures the original device volume before applying/enabling an output split.
+    ///
+    /// - For a brand-new split (`previous_split == None`), every pair in `new_split`
+    ///   inherits the parent hardware sink's volume/mute/balance.
+    /// - When editing an existing enabled split (`previous_split == Some(prev)`),
+    ///   existing pairs keep their current user-adjusted volumes; only newly added
+    ///   pairs inherit volume (from an active sibling split sink or parent hardware sink).
+    pub fn for_split_applied(
+        snapshot: &SoundSnapshot,
+        new_split: &OutputSplit,
+        previous_split: Option<&OutputSplit>,
+        preferred_sink_name: Option<&str>,
+        hide_split_parent_nodes: bool,
+        now: Instant,
+    ) -> Option<Self> {
+        if !new_split.enabled || new_split.pairs.is_empty() {
+            return None;
+        }
+
+        let prev_nodes: HashSet<String> = match previous_split {
+            Some(prev) if prev.enabled => prev
+                .pairs
+                .iter()
+                .map(|p| split_pair_node_name(&prev.id, &p.id))
+                .collect(),
+            _ => HashSet::new(),
+        };
+
+        let target_node_names: Vec<String> = new_split
+            .pairs
+            .iter()
+            .map(|p| split_pair_node_name(&new_split.id, &p.id))
+            .filter(|node_name| !prev_nodes.contains(node_name))
+            .collect();
+
+        if target_node_names.is_empty() {
+            return None;
+        }
+
+        let parent_sink =
+            find_matching_parent_sink(snapshot, &new_split.device_match, preferred_sink_name);
+
+        let source_sink = if prev_nodes.is_empty() {
+            parent_sink
+        } else {
+            find_representative_split_sink(snapshot, &prev_nodes).or(parent_sink)
+        }?;
+
+        let was_parent_default = parent_sink
+            .map(|s| {
+                !snapshot.server.default_sink_name.is_empty()
+                    && snapshot.server.default_sink_name == s.name
+            })
+            .unwrap_or(false);
+
+        let expect_pro_audio =
+            new_split.profile_mode != "current" && new_split.profile_mode != "keep";
+
+        Some(Self {
+            kind: PendingSplitVolumeKind::SplitCreated {
+                target_node_names,
+                parent_device_match: new_split.device_match.clone(),
+                expect_pro_audio,
+                normalize_parent_unity: new_split.hide_parent && hide_split_parent_nodes,
+                was_parent_default,
+                default_switched: false,
+                normalized_parent_indices: HashSet::new(),
+            },
+            inherited: InheritedSinkVolume::from_sink(source_sink),
+            attempts: HashMap::new(),
+            confirmed_indices: HashSet::new(),
+            user_adjusted_nodes: HashSet::new(),
+            user_adjusted_indices: HashSet::new(),
+            expires_at: now + SPLIT_VOLUME_SYNC_TTL,
+        })
+    }
+
+    /// Captures the active split pair's volume before disabling or removing a split
+    /// so the restored unsplit hardware sink keeps the same loudness.
+    pub fn for_split_removed(
+        snapshot: &SoundSnapshot,
+        removed_split: &OutputSplit,
+        now: Instant,
+    ) -> Option<Self> {
+        if removed_split.pairs.is_empty() {
+            return None;
+        }
+
+        let removed_pair_nodes: Vec<String> = removed_split
+            .pairs
+            .iter()
+            .map(|p| split_pair_node_name(&removed_split.id, &p.id))
+            .collect();
+        let node_set: HashSet<String> = removed_pair_nodes.iter().cloned().collect();
+        let source_sink = find_representative_split_sink(snapshot, &node_set)?;
+
+        let removed_was_pro_audio =
+            removed_split.profile_mode != "current" && removed_split.profile_mode != "keep";
+
+        Some(Self {
+            kind: PendingSplitVolumeKind::SplitRemoved {
+                removed_pair_nodes,
+                parent_device_match: removed_split.device_match.clone(),
+                removed_was_pro_audio,
+            },
+            inherited: InheritedSinkVolume::from_sink(source_sink),
+            attempts: HashMap::new(),
+            confirmed_indices: HashSet::new(),
+            user_adjusted_nodes: HashSet::new(),
+            user_adjusted_indices: HashSet::new(),
+            expires_at: now + SPLIT_VOLUME_SYNC_TTL,
+        })
+    }
+
+    pub fn parent_device_match(&self) -> &str {
+        match &self.kind {
+            PendingSplitVolumeKind::SplitCreated {
+                parent_device_match,
+                ..
+            }
+            | PendingSplitVolumeKind::SplitRemoved {
+                parent_device_match,
+                ..
+            } => parent_device_match,
+        }
+    }
+}
+
+fn find_matching_parent_sink<'a>(
+    snapshot: &'a SoundSnapshot,
+    device_match: &str,
+    preferred_sink_name: Option<&str>,
+) -> Option<&'a AudioSink> {
+    if let Some(pref) = preferred_sink_name {
+        if let Some(exact) = snapshot
+            .sinks
+            .iter()
+            .find(|s| !s.kanso_managed && s.name == pref)
+        {
+            return Some(exact);
+        }
+    }
+    snapshot.sinks.iter().find(|s| {
+        !s.kanso_managed
+            && device_id_matches(device_match, &s.device_bus_id, &s.name, &s.device_serial)
+    })
+}
+
+fn find_representative_split_sink<'a>(
+    snapshot: &'a SoundSnapshot,
+    split_nodes: &HashSet<String>,
+) -> Option<&'a AudioSink> {
+    snapshot
+        .sinks
+        .iter()
+        .find(|s| split_nodes.contains(&s.name) && s.name == snapshot.server.default_sink_name)
+        .or_else(|| {
+            snapshot
+                .sinks
+                .iter()
+                .find(|s| split_nodes.contains(&s.name))
+        })
+}
+
+fn is_pro_audio_node_name(name: &str) -> bool {
+    name.contains(".pro-output-")
+}
+
+/// Inserts or replaces a pending split volume sync for the same hardware device.
+pub fn enqueue_pending_split_volume_sync(
+    pending: &mut Vec<PendingSplitVolumeSync>,
+    sync: PendingSplitVolumeSync,
+) {
+    let dev = sync.parent_device_match().to_string();
+    pending.retain(|item| item.parent_device_match() != dev);
+    pending.push(sync);
+}
+
+/// Records that the user manually adjusted a sink's volume/mute/balance so any
+/// in-flight post-split sync will never overwrite their manual change.
+pub fn mark_sink_user_adjusted(
+    pending: &mut [PendingSplitVolumeSync],
+    sink_index: u32,
+    sink_name: &str,
+) {
+    for item in pending.iter_mut() {
+        item.user_adjusted_indices.insert(sink_index);
+        if !sink_name.is_empty() {
+            item.user_adjusted_nodes.insert(sink_name.to_string());
+        }
+    }
+}
+
+/// Advances all pending post-split / post-unsplit volume inheritance operations
+/// against a fresh live [`SoundSnapshot`], returning the PulseAudio actions to run.
+pub fn reconcile_pending_split_volumes(
+    pending: &mut Vec<PendingSplitVolumeSync>,
+    snapshot: &SoundSnapshot,
+    now: Instant,
+) -> Vec<SplitVolumeAction> {
+    if !snapshot.connected || pending.is_empty() {
+        return Vec::new();
+    }
+
+    let mut actions = Vec::new();
+    pending.retain_mut(|item| {
+        if now >= item.expires_at {
+            return false;
+        }
+
+        let inherited = item.inherited;
+        match &mut item.kind {
+            PendingSplitVolumeKind::SplitCreated {
+                target_node_names,
+                parent_device_match,
+                expect_pro_audio,
+                normalize_parent_unity,
+                was_parent_default,
+                default_switched,
+                normalized_parent_indices,
+            } => {
+                let mut live_targets: Vec<&AudioSink> = Vec::new();
+                for node_name in target_node_names.iter() {
+                    if let Some(sink) = snapshot.sinks.iter().find(|s| s.name == *node_name) {
+                        live_targets.push(sink);
+                    }
+                }
+
+                if live_targets.is_empty() {
+                    return true;
+                }
+
+                let mut all_live_confirmed = true;
+                let mut all_targets_on_expected_parent =
+                    live_targets.len() == target_node_names.len();
+
+                for sink in &live_targets {
+                    if *expect_pro_audio && !is_pro_audio_node_name(&sink.kanso_parent_node) {
+                        all_targets_on_expected_parent = false;
+                    }
+                    if item.user_adjusted_indices.contains(&sink.index)
+                        || item.user_adjusted_nodes.contains(&sink.name)
+                    {
+                        item.confirmed_indices.insert(sink.index);
+                        continue;
+                    }
+                    if item.confirmed_indices.contains(&sink.index) {
+                        continue;
+                    }
+                    if inherited.matches_sink(sink) {
+                        item.confirmed_indices.insert(sink.index);
+                        continue;
+                    }
+
+                    all_live_confirmed = false;
+                    let should_send = match item.attempts.get(&sink.index) {
+                        None => true,
+                        Some((last_sent, count)) => {
+                            *count < SPLIT_VOLUME_MAX_ATTEMPTS_PER_INDEX
+                                && now.duration_since(*last_sent) >= SPLIT_VOLUME_RETRY_COOLDOWN
+                        }
+                    };
+                    if should_send {
+                        let next_count = item
+                            .attempts
+                            .get(&sink.index)
+                            .map(|(_, c)| c.saturating_add(1))
+                            .unwrap_or(1);
+                        item.attempts.insert(sink.index, (now, next_count));
+                        actions.push(SplitVolumeAction::ApplySinkVolume {
+                            sink_index: sink.index,
+                            sink_name: sink.name.clone(),
+                            volume_percent: inherited.volume_percent,
+                            muted: inherited.muted,
+                            balance: inherited.balance,
+                        });
+                    }
+                }
+
+                let parent_sink = snapshot.sinks.iter().find(|s| {
+                    !s.kanso_managed
+                        && device_id_matches(
+                            parent_device_match,
+                            &s.device_bus_id,
+                            &s.name,
+                            &s.device_serial,
+                        )
+                });
+
+                let parent_is_default = parent_sink.is_some_and(|p| {
+                    !snapshot.server.default_sink_name.is_empty()
+                        && snapshot.server.default_sink_name == p.name
+                });
+
+                // If the hidden parent is still the default sink (or was default before splitting),
+                // switch default to the first split sink before ever raising parent to 100% unity.
+                if (*was_parent_default || (*normalize_parent_unity && parent_is_default))
+                    && !*default_switched
+                {
+                    if let Some(first_target) = live_targets.first() {
+                        if snapshot.server.default_sink_name != first_target.name {
+                            *default_switched = true;
+                            actions.push(SplitVolumeAction::SetDefaultSink {
+                                sink_name: first_target.name.clone(),
+                            });
+                        } else {
+                            *default_switched = true;
+                        }
+                    }
+                }
+
+                // Safely normalize hidden parent sink to 100% unity ONLY once:
+                // 1) All target split sinks exist and are confirmed at the inherited volume,
+                // 2) The parent is NOT the active default sink,
+                // 3) For Pro Audio splits, we only touch the `pro-output-*` parent (never
+                //    overwriting the saved volume of the legacy surround profile before switch).
+                let mut parent_unity_done = true;
+                if *normalize_parent_unity {
+                    if let Some(parent) = parent_sink {
+                        let parent_matches_mode =
+                            !*expect_pro_audio || is_pro_audio_node_name(&parent.name);
+                        let parent_already_unity = (parent.volume_percent as i32 - 100).abs() <= 1
+                            && !parent.muted
+                            && (!parent.supports_balance || parent.balance.abs() <= 0.03);
+                        if parent_matches_mode
+                            && !parent_already_unity
+                            && !normalized_parent_indices.contains(&parent.index)
+                            && !item.user_adjusted_indices.contains(&parent.index)
+                        {
+                            parent_unity_done = false;
+                            if all_live_confirmed
+                                && live_targets.len() == target_node_names.len()
+                                && !parent_is_default
+                            {
+                                normalized_parent_indices.insert(parent.index);
+                                actions.push(SplitVolumeAction::NormalizeParentUnity {
+                                    sink_index: parent.index,
+                                    sink_name: parent.name.clone(),
+                                });
+                            }
+                        }
+                    }
+                }
+
+                // Done when all targets are live, confirmed on the expected parent, and parent unity is satisfied.
+                let finished = all_live_confirmed
+                    && all_targets_on_expected_parent
+                    && live_targets.len() == target_node_names.len()
+                    && parent_unity_done
+                    && (!*was_parent_default || *default_switched);
+                !finished
+            }
+            PendingSplitVolumeKind::SplitRemoved {
+                removed_pair_nodes,
+                parent_device_match,
+                removed_was_pro_audio,
+            } => {
+                // Wait until all virtual sinks from the removed split are gone.
+                let any_split_still_live = snapshot
+                    .sinks
+                    .iter()
+                    .any(|s| removed_pair_nodes.iter().any(|n| n == &s.name));
+                if any_split_still_live {
+                    return true;
+                }
+
+                let Some(parent) = snapshot.sinks.iter().find(|s| {
+                    !s.kanso_managed
+                        && device_id_matches(
+                            parent_device_match,
+                            &s.device_bus_id,
+                            &s.name,
+                            &s.device_serial,
+                        )
+                }) else {
+                    return true;
+                };
+
+                if item.user_adjusted_indices.contains(&parent.index)
+                    || item.user_adjusted_nodes.contains(&parent.name)
+                {
+                    return false;
+                }
+
+                if inherited.matches_sink(parent) {
+                    item.confirmed_indices.insert(parent.index);
+                    // If removing a Pro Audio split and the sink is still `pro-output-*`,
+                    // stay armed briefly in case WirePlumber switches back to the standard profile.
+                    return *removed_was_pro_audio && is_pro_audio_node_name(&parent.name);
+                }
+
+                if !item.confirmed_indices.contains(&parent.index) {
+                    let should_send = match item.attempts.get(&parent.index) {
+                        None => true,
+                        Some((last_sent, count)) => {
+                            *count < SPLIT_VOLUME_MAX_ATTEMPTS_PER_INDEX
+                                && now.duration_since(*last_sent) >= SPLIT_VOLUME_RETRY_COOLDOWN
+                        }
+                    };
+                    if should_send {
+                        let next_count = item
+                            .attempts
+                            .get(&parent.index)
+                            .map(|(_, c)| c.saturating_add(1))
+                            .unwrap_or(1);
+                        item.attempts.insert(parent.index, (now, next_count));
+                        actions.push(SplitVolumeAction::ApplySinkVolume {
+                            sink_index: parent.index,
+                            sink_name: parent.name.clone(),
+                            volume_percent: inherited.volume_percent,
+                            muted: inherited.muted,
+                            balance: inherited.balance,
+                        });
+                    }
+                }
+                true
+            }
+        }
+    });
+
+    actions
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::sound::{AudioChannel, DeviceState};
+    use crate::sound::{AudioChannel, AudioServerInfo, DeviceState};
     use tempfile::TempDir;
+
+    fn mk_snap(default_sink: &str, sinks: Vec<AudioSink>) -> SoundSnapshot {
+        SoundSnapshot {
+            connected: true,
+            server: AudioServerInfo {
+                default_sink_name: default_sink.to_string(),
+                ..AudioServerInfo::default()
+            },
+            sinks,
+            ..SoundSnapshot::default()
+        }
+    }
 
     fn mk_sink(
         index: u32,
@@ -1800,5 +2332,278 @@ mod tests {
         let reloaded = load_audio_routing_config(&paths);
         assert_eq!(reloaded.device_quirks.len(), 1);
         assert_eq!(reloaded.device_quirks[0].headroom, 512);
+    }
+
+    #[test]
+    fn split_inherits_original_volume_across_pro_audio_profile_switch() {
+        let now = Instant::now();
+        let bus = "usb-PreSonus_Studio_26c_0132BE51-00";
+
+        // Original hardware sink at 35% volume, unmuted, active default
+        let mut orig = mk_sink(
+            10,
+            "alsa_output.usb-PreSonus_Studio_26c_0132BE51-00.analog-surround-40",
+            "Studio 26c Analog Surround 4.0",
+            bus,
+            4,
+            false,
+        );
+        orig.volume_percent = 35;
+        orig.muted = false;
+
+        let snap_before = mk_snap(&orig.name, vec![orig.clone()]);
+
+        let split = build_default_stereo_pairs(bus, "Studio 26c", 4);
+        let sync = PendingSplitVolumeSync::for_split_applied(
+            &snap_before,
+            &split,
+            None,
+            Some(&orig.name),
+            true,
+            now,
+        )
+        .expect("should create pending split volume sync");
+
+        let mut pending = Vec::new();
+        enqueue_pending_split_volume_sync(&mut pending, sync);
+
+        let main_node = split_pair_node_name(&split.id, &split.pairs[0].id);
+        let line_node = split_pair_node_name(&split.id, &split.pairs[1].id);
+
+        // Phase 1: Temporary split sinks appear on analog-surround-40 before WirePlumber switches to Pro Audio
+        let mut tmp_main = mk_sink(20, &main_node, "Studio 26c Main Out (1-2)", "", 2, true);
+        tmp_main.kanso_parent_node = orig.name.clone();
+        let mut tmp_line = mk_sink(21, &line_node, "Studio 26c Line Out (3-4)", "", 2, true);
+        tmp_line.kanso_parent_node = orig.name.clone();
+
+        let snap_tmp = mk_snap(
+            &orig.name,
+            vec![orig.clone(), tmp_main.clone(), tmp_line.clone()],
+        );
+        let actions1 = reconcile_pending_split_volumes(&mut pending, &snap_tmp, now);
+        assert!(actions1.contains(&SplitVolumeAction::ApplySinkVolume {
+            sink_index: 20,
+            sink_name: main_node.clone(),
+            volume_percent: 35,
+            muted: false,
+            balance: 0.0,
+        }));
+        assert!(actions1.contains(&SplitVolumeAction::ApplySinkVolume {
+            sink_index: 21,
+            sink_name: line_node.clone(),
+            volume_percent: 35,
+            muted: false,
+            balance: 0.0,
+        }));
+        // Must NOT normalize analog-surround-40 while waiting for pro-audio switch!
+        assert!(!actions1
+            .iter()
+            .any(|a| matches!(a, SplitVolumeAction::NormalizeParentUnity { .. })));
+        assert_eq!(pending.len(), 1);
+
+        // Phase 2: WirePlumber switches to Pro Audio -> pro-output-0 appears at 100%,
+        // and kanso-audio-router recreates the split sinks with new indices 30 & 31 at 100%!
+        let mut pro_parent = mk_sink(
+            29,
+            "alsa_output.usb-PreSonus_Studio_26c_0132BE51-00.pro-output-0",
+            "Studio 26c Pro",
+            bus,
+            4,
+            false,
+        );
+        pro_parent.volume_percent = 100;
+        let mut pro_main = mk_sink(30, &main_node, "Studio 26c Main Out (1-2)", "", 2, true);
+        pro_main.kanso_parent_node = pro_parent.name.clone();
+        let mut pro_line = mk_sink(31, &line_node, "Studio 26c Line Out (3-4)", "", 2, true);
+        pro_line.kanso_parent_node = pro_parent.name.clone();
+
+        let snap_pro = mk_snap(
+            &main_node,
+            vec![pro_parent.clone(), pro_main.clone(), pro_line.clone()],
+        );
+        let actions2 = reconcile_pending_split_volumes(
+            &mut pending,
+            &snap_pro,
+            now + Duration::from_millis(600),
+        );
+        assert_eq!(actions2.len(), 2);
+        assert!(actions2.contains(&SplitVolumeAction::ApplySinkVolume {
+            sink_index: 30,
+            sink_name: main_node.clone(),
+            volume_percent: 35,
+            muted: false,
+            balance: 0.0,
+        }));
+        assert!(actions2.contains(&SplitVolumeAction::ApplySinkVolume {
+            sink_index: 31,
+            sink_name: line_node.clone(),
+            volume_percent: 35,
+            muted: false,
+            balance: 0.0,
+        }));
+        assert_eq!(pending.len(), 1);
+
+        // Phase 3: Confirmation snapshot arrives with both Pro Audio split sinks at 35% -> done!
+        pro_main.volume_percent = 35;
+        pro_line.volume_percent = 35;
+        let snap_done = mk_snap(&main_node, vec![pro_parent, pro_main, pro_line]);
+        let actions3 = reconcile_pending_split_volumes(
+            &mut pending,
+            &snap_done,
+            now + Duration::from_millis(700),
+        );
+        assert!(actions3.is_empty());
+        assert!(pending.is_empty());
+    }
+
+    #[test]
+    fn keep_current_profile_normalizes_hidden_parent_only_after_splits_confirm() {
+        let now = Instant::now();
+        let bus = "usb-PreSonus_Studio_26c_0132BE51-00";
+
+        let mut orig = mk_sink(
+            10,
+            "alsa_output.usb-PreSonus_Studio_26c_0132BE51-00.analog-surround-40",
+            "Studio 26c Analog Surround 4.0",
+            bus,
+            4,
+            false,
+        );
+        orig.volume_percent = 35;
+        orig.muted = true;
+
+        let snap_before = mk_snap(&orig.name, vec![orig.clone()]);
+
+        let mut split = build_default_stereo_pairs(bus, "Studio 26c", 4);
+        split.profile_mode = "current".to_string();
+
+        let sync = PendingSplitVolumeSync::for_split_applied(
+            &snap_before,
+            &split,
+            None,
+            Some(&orig.name),
+            true,
+            now,
+        )
+        .unwrap();
+        let mut pending = vec![sync];
+
+        let main_node = split_pair_node_name(&split.id, &split.pairs[0].id);
+        let line_node = split_pair_node_name(&split.id, &split.pairs[1].id);
+        let mut s_main = mk_sink(20, &main_node, "Main Out (1-2)", "", 2, true);
+        s_main.kanso_parent_node = orig.name.clone();
+        let mut s_line = mk_sink(21, &line_node, "Line Out (3-4)", "", 2, true);
+        s_line.kanso_parent_node = orig.name.clone();
+
+        // Snapshot 1: split sinks appear at 100% while parent is still default -> set splits to 35%+muted and switch default, do NOT raise parent yet.
+        let snap1 = mk_snap(
+            &orig.name,
+            vec![orig.clone(), s_main.clone(), s_line.clone()],
+        );
+        let a1 = reconcile_pending_split_volumes(&mut pending, &snap1, now);
+        assert!(a1.contains(&SplitVolumeAction::ApplySinkVolume {
+            sink_index: 20,
+            sink_name: main_node.clone(),
+            volume_percent: 35,
+            muted: true,
+            balance: 0.0,
+        }));
+        assert!(a1.contains(&SplitVolumeAction::SetDefaultSink {
+            sink_name: main_node.clone(),
+        }));
+        assert!(!a1
+            .iter()
+            .any(|a| matches!(a, SplitVolumeAction::NormalizeParentUnity { .. })));
+
+        // Snapshot 2: split sinks confirmed at 35%+muted and default moved away -> NOW normalize hidden parent to 100% unity!
+        s_main.volume_percent = 35;
+        s_main.muted = true;
+        s_line.volume_percent = 35;
+        s_line.muted = true;
+        let snap2 = mk_snap(
+            &main_node,
+            vec![orig.clone(), s_main.clone(), s_line.clone()],
+        );
+        let a2 =
+            reconcile_pending_split_volumes(&mut pending, &snap2, now + Duration::from_millis(200));
+        assert_eq!(
+            a2,
+            vec![SplitVolumeAction::NormalizeParentUnity {
+                sink_index: 10,
+                sink_name: orig.name.clone(),
+            }]
+        );
+
+        // Snapshot 3: parent confirmed at 100% unmuted -> complete!
+        orig.volume_percent = 100;
+        orig.muted = false;
+        let snap3 = mk_snap(&main_node, vec![orig, s_main, s_line]);
+        let a3 =
+            reconcile_pending_split_volumes(&mut pending, &snap3, now + Duration::from_millis(300));
+        assert!(a3.is_empty());
+        assert!(pending.is_empty());
+    }
+
+    #[test]
+    fn removing_split_restores_parent_volume_and_user_adjust_cancels_sync() {
+        let now = Instant::now();
+        let bus = "usb-PreSonus_Studio_26c_0132BE51-00";
+        let mut split = build_default_stereo_pairs(bus, "Studio 26c", 4);
+        split.profile_mode = "current".to_string();
+
+        let main_node = split_pair_node_name(&split.id, &split.pairs[0].id);
+        let mut parent = mk_sink(
+            10,
+            "alsa_output.usb-PreSonus_Studio_26c_0132BE51-00.analog-surround-40",
+            "Studio 26c Analog Surround 4.0",
+            bus,
+            4,
+            false,
+        );
+        parent.volume_percent = 100;
+
+        let mut s_main = mk_sink(20, &main_node, "Main Out (1-2)", "", 2, true);
+        s_main.volume_percent = 28;
+
+        let snap_before_remove = mk_snap(&main_node, vec![parent.clone(), s_main.clone()]);
+        let sync = PendingSplitVolumeSync::for_split_removed(&snap_before_remove, &split, now)
+            .expect("should build remove sync");
+        let mut pending = vec![sync];
+
+        // While split sink still exists, do not touch parent yet.
+        let a0 = reconcile_pending_split_volumes(&mut pending, &snap_before_remove, now);
+        assert!(a0.is_empty());
+        assert_eq!(pending.len(), 1);
+
+        // Once split sinks disappear, restore parent from 100% back to 28%.
+        let snap_after_remove = mk_snap(&parent.name, vec![parent.clone()]);
+        let a1 = reconcile_pending_split_volumes(
+            &mut pending,
+            &snap_after_remove,
+            now + Duration::from_millis(150),
+        );
+        assert_eq!(
+            a1,
+            vec![SplitVolumeAction::ApplySinkVolume {
+                sink_index: 10,
+                sink_name: parent.name.clone(),
+                volume_percent: 28,
+                muted: false,
+                balance: 0.0,
+            }]
+        );
+
+        // If user manually drags slider on parent, sync cancels and never overwrites it.
+        mark_sink_user_adjusted(&mut pending, 10, &parent.name);
+        parent.volume_percent = 60;
+        let parent_name = parent.name.clone();
+        let snap_user = mk_snap(&parent_name, vec![parent]);
+        let a2 = reconcile_pending_split_volumes(
+            &mut pending,
+            &snap_user,
+            now + Duration::from_millis(350),
+        );
+        assert!(a2.is_empty());
+        assert!(pending.is_empty());
     }
 }
