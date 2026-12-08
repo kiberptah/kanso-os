@@ -1,7 +1,7 @@
 diff --git a/src/gui/bar.c b/src/gui/bar.c
 --- a/src/gui/bar.c	2026-12-08 07:44:14.711653072 +0300
-+++ b/src/gui/bar.c	2026-12-08 08:03:38.083557299 +0300
-@@ -67,8 +67,99 @@
++++ b/src/gui/bar.c	2026-12-08 08:07:28.780034294 +0300
+@@ -67,8 +67,113 @@
  static gboolean bar_volume_overlay_active;
  static GtkCssProvider *bar_live_resize_provider;
  static GtkCssProvider *bar_outline_css_provider;
@@ -44,7 +44,21 @@ diff --git a/src/gui/bar.c b/src/gui/bar.c
 +
 +  ev_widget = gtk_get_event_widget((GdkEvent *)ev);
 +  if(ev_widget && bar_widget_in_menu_hierarchy(ev_widget, menu))
-+    return FALSE;
++  {
++    /* On Wayland, gdk_seat_grab delivers outside-menu clicks on the menu's
++     * own GdkWindow with out-of-bounds (ev->x, ev->y). Only treat the click
++     * as inside the menu if its coordinates fall within ev->window's bounds. */
++    if(ev->window)
++    {
++      gint w = gdk_window_get_width(ev->window);
++      gint h = gdk_window_get_height(ev->window);
++      if(ev->x >= 0.0 && ev->y >= 0.0 &&
++          ev->x < (gdouble)w && ev->y < (gdouble)h)
++        return FALSE;
++    }
++    else
++      return FALSE;
++  }
 +
 +  /* Defer closing the open context menu on an outside right-click until
 +   * button-3 release so the second right-click closes on release, not press. */
@@ -101,7 +115,7 @@ diff --git a/src/gui/bar.c b/src/gui/bar.c
  static void bar_ensure_outline_css ( GtkWidget *self )
  {
    GtkStyleContext *ctx;
-@@ -2129,7 +2220,13 @@
+@@ -2129,7 +2234,13 @@
      return FALSE;
  
    if(ev->button == 3)
@@ -115,7 +129,7 @@ diff --git a/src/gui/bar.c b/src/gui/bar.c
  
    bartooltip_hide();
  
-@@ -2311,7 +2408,12 @@
+@@ -2311,7 +2422,12 @@
    priv = bar_get_instance_private(BAR(self));
  
    if(ev->button == 3)

@@ -72,6 +72,7 @@ class PreviewMenuHandoffTests(unittest.TestCase):
         self.assertIn("bar_menu_bind_rmb_release_dismiss", patch)
         self.assertIn("bar_menu_rmb_outside_press_cb", patch)
         self.assertIn("bar_menu_rmb_outside_release_cb", patch)
+        self.assertIn("gdk_window_get_width(ev->window)", patch)
 
     def test_single_main_window_focuses_and_multi_window_shows_new_window(self) -> None:
         pkgbuild = (REPO_ROOT / "packages/sfwbar/PKGBUILD").read_text(encoding="utf-8")

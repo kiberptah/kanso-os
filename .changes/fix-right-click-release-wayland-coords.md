@@ -1,0 +1,1 @@
+- **fix(sfwbar):** Check `ev->window` bounds in `bar_menu_rmb_outside_press_cb()` so Wayland `gdk_seat_grab`-redirected outside right-clicks (which arrive on `menu`'s `GdkWindow` with out-of-bounds coordinates) properly defer closing the open context menu until button-3 release (`sfwbar` `1.0_beta17-1.74`).
