@@ -368,7 +368,8 @@ scrolledwindow > viewport {
     color: @kanso_fg;
 }
 
-.thunar button.kanso-pane-tab-arrow {
+.thunar button.kanso-pane-tab-arrow,
+.thunar button.kanso-pane-tab-add {
     min-width: 24px;
     min-height: 24px;
     padding: 0;
@@ -390,12 +391,18 @@ scrolledwindow > viewport {
     margin-left: 4px;
 }
 
-.thunar button.kanso-pane-tab-arrow:hover:not(:disabled) {
+.thunar button.kanso-pane-tab-add {
+    margin-left: 4px;
+}
+
+.thunar button.kanso-pane-tab-arrow:hover:not(:disabled),
+.thunar button.kanso-pane-tab-add:hover:not(:disabled) {
     background-color: @kanso_hover;
     color: @kanso_fg;
 }
 
-.thunar button.kanso-pane-tab-arrow:active:not(:disabled) {
+.thunar button.kanso-pane-tab-arrow:active:not(:disabled),
+.thunar button.kanso-pane-tab-add:active:not(:disabled) {
     background-color: alpha(@kanso_fg, 0.16);
     color: @kanso_fg;
 }

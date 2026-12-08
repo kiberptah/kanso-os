@@ -1,0 +1,1 @@
+- **feat(thunar):** Add a `+` New Tab button directly to the right of the rightmost opened tab whenever Thunar's pane tab bar is visible (staying pinned beside the right overflow scroll arrow when tabs overflow), with matching GTK3 hover/active styling (`thunar` `4.20.10-1.24`, `kanso-desktop-config` `0.1.0-151`).
