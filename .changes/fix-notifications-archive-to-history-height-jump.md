@@ -1,0 +1,1 @@
+fix(notifications): disable `GtkScrolledWindow` natural-height propagation and keep `center_scroll` synced to the exact width-constrained `center_feed` height so transitioning from Archive back to History resizes smoothly all the way with zero jump at the end of the animation.

@@ -1000,9 +1000,6 @@ impl DaemonState {
         if let Some(id) = self.height_anim_id.take() {
             id.remove();
         }
-        self.center_scroll.set_min_content_height(-1);
-        self.center_scroll
-            .set_max_content_height(self.center_scroll_max_h);
         self.center_empty_host.set_size_request(-1, -1);
     }
 
@@ -1010,6 +1007,22 @@ impl DaemonState {
         let center_w = self.config.center_width_px.max(260);
         let horiz_border = self.anchor.border_widths[1] + self.anchor.border_widths[3];
         (center_w - horiz_border).max(260)
+    }
+
+    fn desired_scroll_height(&self) -> i32 {
+        let body_w = self.center_body_width();
+        let feed_h = self.center_feed.preferred_height_for_width(body_w).1;
+        feed_h.clamp(1, self.center_scroll_max_h)
+    }
+
+    fn sync_center_scroll_height(&self) {
+        if self.center_scroll.is_visible() {
+            lock_scroll_height(&self.center_scroll, self.desired_scroll_height());
+        } else {
+            self.center_scroll.set_min_content_height(-1);
+            self.center_scroll
+                .set_max_content_height(self.center_scroll_max_h);
+        }
     }
 
     fn update_center_max_height(&mut self) {
@@ -1022,23 +1035,19 @@ impl DaemonState {
             - HEADER_OVERHEAD_PX)
             .clamp(220, 920);
         self.center_scroll_max_h = max_h;
-        if self.height_anim_id.is_none() {
-            self.center_scroll.set_max_content_height(max_h);
-        }
         let scroll_w = (self.config.center_width_px - 2).max(260);
         self.center_scroll.set_min_content_width(scroll_w);
         self.center_scroll.set_max_content_width(scroll_w);
+        if self.height_anim_id.is_none() {
+            self.sync_center_scroll_height();
+        }
     }
 
     fn current_center_size(&self) -> (i32, i32) {
-        let (_, nat) = self.center_window.preferred_size();
+        let fixed_w = self.config.center_width_px.max(260);
+        let nat_h = self.center_window.preferred_height_for_width(fixed_w).1;
         let alloc_h = self.center_window.allocated_height();
-        let fixed_w = self.config.center_width_px;
-        let h = if alloc_h > 1 {
-            alloc_h
-        } else {
-            nat.height.max(140)
-        };
+        let h = if alloc_h > 1 { alloc_h } else { nat_h.max(140) };
         (fixed_w, h.max(1))
     }
 
@@ -1329,6 +1338,7 @@ impl DaemonState {
         let (backdrop_win, center_win, center_w) = {
             let mut s = state_rc.borrow_mut();
             s.sync_center_header_and_banners();
+            s.sync_center_scroll_height();
             s.apply_anchors(false);
             s.last_backdrop_input_shape = None;
             (
@@ -1344,6 +1354,7 @@ impl DaemonState {
         {
             let mut s = state_rc.borrow_mut();
             s.sync_center_header_and_banners();
+            s.sync_center_scroll_height();
             s.apply_anchors(false);
             s.update_backdrop_input_region(true);
             s.publish_state();
@@ -1491,6 +1502,7 @@ fn animate_center_height(
         s.stop_center_height_anim();
         if !s.store.is_center_visible() || !s.center_window.is_mapped() || from_win_h <= 1 {
             if s.store.is_center_visible() {
+                s.sync_center_scroll_height();
                 s.apply_anchors(false);
                 s.update_backdrop_input_region(false);
             }
@@ -1501,7 +1513,7 @@ fn animate_center_height(
         let body_w = s.center_body_width();
         let scroll_mode = s.center_scroll.is_visible();
         let max_scroll_h = s.center_scroll_max_h;
-        let (target_win_h, non_body_h, min_body_h) = if scroll_mode {
+        let (target_win_h, non_body_h, target_body_h, min_body_h) = if scroll_mode {
             let feed_h = feed_height_override
                 .unwrap_or_else(|| s.center_feed.preferred_height_for_width(body_w).1);
             let target_body_h = feed_h.clamp(1, max_scroll_h);
@@ -1512,7 +1524,7 @@ fn animate_center_height(
                 .1
                 .max(target_body_h);
             let non_body = (win_h - target_body_h).max(0);
-            (win_h, non_body, 1)
+            (win_h, non_body, target_body_h, 1)
         } else {
             let empty_h = s
                 .center_empty_host
@@ -1525,13 +1537,17 @@ fn animate_center_height(
                 .1
                 .max(empty_h);
             let non_body = (win_h - empty_h).max(0);
-            (win_h, non_body, empty_h)
+            (win_h, non_body, empty_h, empty_h)
         };
 
         if (target_win_h - from_win_h).abs() <= 1 || duration_ms == 0 {
-            s.center_scroll.set_min_content_height(-1);
-            s.center_scroll.set_max_content_height(max_scroll_h);
-            s.center_empty_host.set_size_request(-1, -1);
+            if scroll_mode {
+                lock_scroll_height(&s.center_scroll, target_body_h);
+            } else {
+                s.center_scroll.set_min_content_height(-1);
+                s.center_scroll.set_max_content_height(max_scroll_h);
+                s.center_empty_host.set_size_request(-1, -1);
+            }
             s.apply_anchors(false);
             s.update_backdrop_input_region(false);
             return;
@@ -1557,6 +1573,7 @@ fn animate_center_height(
             max_scroll_h,
             target_win_h,
             non_body_h,
+            target_body_h,
             min_body_h,
             init_body_h,
         )
@@ -1570,6 +1587,7 @@ fn animate_center_height(
         max_scroll_h,
         target_win_h,
         non_body_h,
+        target_body_h,
         min_body_h,
         init_body_h,
     ) = setup;
@@ -1612,9 +1630,16 @@ fn animate_center_height(
             if let Some(rc) = weak.upgrade() {
                 if let Ok(mut s) = rc.try_borrow_mut() {
                     s.height_anim_id = None;
-                    s.center_scroll.set_min_content_height(-1);
-                    s.center_scroll
-                        .set_max_content_height(s.center_scroll_max_h);
+                    if scroll_mode && s.center_scroll.is_visible() {
+                        // Keep ScrolledWindow locked to the exact width-constrained feed height;
+                        // GTK3's propagate_natural_height ignores width on GtkViewport and would
+                        // snap the window taller by wrapping max_width_chars(1) labels vertically.
+                        lock_scroll_height(&s.center_scroll, target_body_h);
+                    } else {
+                        s.center_scroll.set_min_content_height(-1);
+                        s.center_scroll
+                            .set_max_content_height(s.center_scroll_max_h);
+                    }
                     s.center_empty_host.set_size_request(-1, -1);
                     if s.store.is_center_visible() {
                         s.apply_anchors(false);
@@ -2786,6 +2811,18 @@ fn rebuild_center_feed(state_rc: &Rc<RefCell<DaemonState>>) {
                     rest_revealer.set_transition_duration(GROUP_REVEAL_DURATION_MS);
                     rest_revealer.set_reveal_child(group.expanded);
                     rest_revealer.add(&rest_box);
+                    {
+                        let weak = Rc::downgrade(state_rc);
+                        rest_revealer.connect_child_revealed_notify(move |_| {
+                            if let Some(rc) = weak.upgrade() {
+                                if let Ok(s) = rc.try_borrow() {
+                                    if s.height_anim_id.is_none() && s.store.is_center_visible() {
+                                        s.sync_center_scroll_height();
+                                    }
+                                }
+                            }
+                        });
+                    }
                     group_box.pack_start(&rest_revealer, false, false, 0);
 
                     // 4. Separate "+X more" / "Show less" Toggle Bubble (same left margin)
@@ -3701,7 +3738,7 @@ pub fn run_daemon(paths: KansoNotificationPaths, show_on_start: bool) -> Result<
     center_scroll.set_propagate_natural_width(false);
     center_scroll.set_min_content_width(scroll_inner_width);
     center_scroll.set_max_content_width(scroll_inner_width);
-    center_scroll.set_propagate_natural_height(true);
+    center_scroll.set_propagate_natural_height(false);
     center_scroll.set_max_content_height(640);
     center_scroll.set_overlay_scrolling(true);
     center_scroll.set_hexpand(true);
