@@ -858,6 +858,20 @@ pub(crate) fn build_frame_css(geo: &AnchorGeometry) -> String {
 
     format!(
         r#"
+.kanso-launcher-frame.kanso-extruded,
+.kanso-launcher-frame.kanso-extruded.seam-bottom,
+.kanso-launcher-frame.kanso-extruded.seam-top,
+.kanso-launcher-frame.kanso-extruded.seam-left,
+.kanso-launcher-frame.kanso-extruded.seam-right,
+.kanso-launcher-frame.kanso-extruded.floating,
+.kanso-extruded-bevel,
+.kanso-extruded-bevel.seam-bottom,
+.kanso-extruded-bevel.seam-top,
+.kanso-extruded-bevel.seam-left,
+.kanso-extruded-bevel.seam-right,
+.kanso-extruded-bevel.floating {{
+    border-radius: {r_tl}px {r_tr}px {r_br}px {r_bl}px;
+}}
 .kanso-search-bar {{
     border-radius: {inner_r_tl}px {inner_r_tr}px 0px 0px;
 }}
