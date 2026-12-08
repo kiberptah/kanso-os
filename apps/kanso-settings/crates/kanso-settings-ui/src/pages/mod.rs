@@ -6,6 +6,7 @@ pub mod input;
 pub mod language;
 pub mod sound;
 pub mod sound_routing;
+pub mod storage;
 pub mod taskbar;
 pub mod time;
 pub mod time_section;

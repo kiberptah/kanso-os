@@ -6,6 +6,7 @@ Wants=graphical-session-pre.target
 After=graphical-session.target
 ConditionUser=!@system
 Wants=kanso-polkit.service
+Wants=kanso-automount.service
 Wants=kanso-wallpaper.service
 Wants=kanso-sfwbar.service
 Wants=kanso-launcher.service

@@ -16,6 +16,9 @@ cryptsetup
 efibootmgr
 dosfstools
 e2fsprogs
+exfatprogs
+ntfs-3g
+ntfsprogs
 sudo
 which
 pciutils

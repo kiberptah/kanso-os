@@ -39,6 +39,10 @@ use kanso_settings_core::sound::{
     sync_set_sink_volume, sync_set_source_mute, sync_set_source_port, sync_set_source_volume,
     BOOST_MAX_VOLUME_PERCENT, DEFAULT_SYNC_TIMEOUT_MS,
 };
+use kanso_settings_core::storage::{
+    apply_storage_config, discover_drives, format_bytes_human, load_pinned_entries,
+    load_storage_config, query_automount_service_active,
+};
 use kanso_settings_core::taskbar::{
     apply_taskbar_config_with_restart, load_taskbar_config, TaskbarEdge, TaskbarLayer,
     TASKBAR_MAX_THICKNESS_PX, TASKBAR_MIN_THICKNESS_PX,
@@ -572,6 +576,33 @@ enum Commands {
         latency: Option<String>,
     },
 
+    /// Headless external drive automount, Quick Removal, and pinned-drive inspection / mutations
+    Storage {
+        /// Plan mutations without modifying storage.ini or reloading kanso-automount.service
+        #[arg(long)]
+        dry_run: bool,
+
+        /// List discovered external, secondary internal, and pinned drives
+        #[arg(long)]
+        list: bool,
+
+        /// Show current automount, Quick Removal, service, and pin summary
+        #[arg(long)]
+        status: bool,
+
+        /// Emit machine-readable JSON output for --list or --status
+        #[arg(long)]
+        json: bool,
+
+        /// Enable or disable automatic mounting of external drives on login and hotplug (true or false)
+        #[arg(long)]
+        auto_mount: Option<bool>,
+
+        /// Enable or disable Windows-like Quick Removal write policy (true or false)
+        #[arg(long)]
+        quick_removal: Option<bool>,
+    },
+
     /// Event-driven Wayfire IPC daemon keeping the focused window at 100% and dimming unfocused windows
     WatchOpacity,
 }
@@ -867,6 +898,22 @@ fn main() -> ExitCode {
                 source_port,
                 move_stream,
                 latency,
+            ),
+            Commands::Storage {
+                dry_run,
+                list,
+                status,
+                json,
+                auto_mount,
+                quick_removal,
+            } => run_storage_cli(
+                &paths,
+                dry_run,
+                list,
+                status,
+                json,
+                auto_mount,
+                quick_removal,
             ),
             Commands::WatchOpacity => match run_opacity_watcher(&paths) {
                 Ok(()) => ExitCode::SUCCESS,
@@ -2173,8 +2220,9 @@ fn run_headless_check(paths: &KansoPaths) -> ExitCode {
     let fonts = load_font_config(paths);
     let prefs = load_sound_preferences(paths);
     let routing = load_audio_routing_config(paths);
+    let storage = load_storage_config(paths);
     println!(
-        "[PASS] kanso-settings --check (mode={}, ui_font='{} {:.0}', over_amplification={}, routing_schema=v{}, splits={}, mirrors={}, vchans={})",
+        "[PASS] kanso-settings --check (mode={}, ui_font='{} {:.0}', over_amplification={}, routing_schema=v{}, splits={}, mirrors={}, vchans={}, auto_mount={}, quick_removal={})",
         acrylic.mode.as_str(),
         fonts.ui_family,
         fonts.ui_size,
@@ -2182,7 +2230,9 @@ fn run_headless_check(paths: &KansoPaths) -> ExitCode {
         routing.version,
         routing.output_splits.len(),
         routing.mirrors.len(),
-        routing.virtual_channels.len()
+        routing.virtual_channels.len(),
+        storage.auto_mount,
+        storage.quick_removal
     );
     ExitCode::SUCCESS
 }
@@ -2746,4 +2796,124 @@ fn run_sound_cli(
         prefs.event_sounds_enabled
     );
     ExitCode::SUCCESS
+}
+
+fn run_storage_cli(
+    paths: &KansoPaths,
+    dry_run: bool,
+    list: bool,
+    status: bool,
+    json: bool,
+    auto_mount: Option<bool>,
+    quick_removal: Option<bool>,
+) -> ExitCode {
+    let mut cfg = load_storage_config(paths);
+    let mutated = auto_mount.is_some() || quick_removal.is_some();
+    if let Some(v) = auto_mount {
+        cfg.auto_mount = v;
+    }
+    if let Some(v) = quick_removal {
+        cfg.quick_removal = v;
+    }
+
+    if list || status {
+        let drives = match discover_drives(paths) {
+            Ok(d) => d,
+            Err(err) => {
+                eprintln!("kanso-settings storage: {err}");
+                return ExitCode::FAILURE;
+            }
+        };
+        let pins = load_pinned_entries(paths);
+        let service_active = query_automount_service_active();
+        if json {
+            let payload = serde_json::json!({
+                "config": cfg,
+                "automount_service_active": service_active,
+                "pins": pins,
+                "drives": drives,
+            });
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&payload).unwrap_or_default()
+            );
+            return ExitCode::SUCCESS;
+        }
+        println!(
+            "auto_mount={} quick_removal={} service_active={} pins={} drives={}",
+            cfg.auto_mount,
+            cfg.quick_removal,
+            service_active,
+            pins.len(),
+            drives.len()
+        );
+        if list {
+            for d in &drives {
+                let kind = if d.is_external {
+                    "external"
+                } else {
+                    "internal"
+                };
+                let state = if !d.is_connected {
+                    "unplugged"
+                } else if d.is_mounted() {
+                    "mounted"
+                } else if d.is_encrypted {
+                    "encrypted"
+                } else {
+                    "unmounted"
+                };
+                let mp = d
+                    .mountpoint
+                    .as_deref()
+                    .or(d.pinned_mountpoint.as_deref())
+                    .unwrap_or("-");
+                let size = if d.size_bytes > 0 {
+                    format_bytes_human(d.size_bytes)
+                } else {
+                    "-".to_string()
+                };
+                let pin_tag = if d.is_pinned() { " [pinned]" } else { "" };
+                println!(
+                    "  [{kind}] {} ({}, {}, {}) state={state}{pin_tag} path={mp}",
+                    d.display_name(),
+                    d.fstype,
+                    size,
+                    if d.device.is_empty() {
+                        &d.uuid
+                    } else {
+                        &d.device
+                    }
+                );
+            }
+        }
+        return ExitCode::SUCCESS;
+    }
+
+    if !mutated && !dry_run {
+        eprintln!(
+            "kanso-settings storage: pass --list, --status, --dry-run, --auto-mount <bool>, or --quick-removal <bool> (or run `kanso-settings --page storage` for GUI)."
+        );
+        return ExitCode::from(2);
+    }
+
+    match apply_storage_config(paths, &cfg, dry_run) {
+        Ok(report) => {
+            notify_daemon_reload_if_live(paths, dry_run);
+            for line in report.actions {
+                println!("{line}");
+            }
+            println!(
+                "[PASS] kanso-settings storage {} (auto_mount={}, quick_removal={})",
+                if dry_run { "dry-run" } else { "applied" },
+                cfg.auto_mount,
+                cfg.quick_removal
+            );
+            ExitCode::SUCCESS
+        }
+        Err(err) => {
+            eprintln!("error applying storage settings: {err}");
+            ExitCode::FAILURE
+        }
+    }
 }

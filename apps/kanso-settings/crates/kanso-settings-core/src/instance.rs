@@ -180,6 +180,9 @@ pub fn parse_page_target(raw: &str) -> (String, Option<String>) {
                 | "vswitch" | "vswipe" => "workspaces".to_string(),
                 "sound" | "audio" | "volume" | "mixer" | "pavucontrol" | "speakers"
                 | "microphone" => "sound".to_string(),
+                "storage" | "drives" | "disks" | "external-drives" | "automount" => {
+                    "storage".to_string()
+                }
                 other => other.to_string(),
             };
         let anchor = anchor_part.trim();
@@ -208,6 +211,9 @@ pub fn parse_page_target(raw: &str) -> (String, Option<String>) {
         "output" | "speakers" => ("sound".to_string(), Some("output".to_string())),
         "microphone" | "mic" => ("sound".to_string(), Some("input".to_string())),
         "mixer" | "volume-mixer" | "app-volume" => ("sound".to_string(), Some("apps".to_string())),
+        "storage" | "drives" | "disks" | "external-drives" | "automount" => {
+            ("storage".to_string(), None)
+        }
         _ => (trimmed, None),
     }
 }

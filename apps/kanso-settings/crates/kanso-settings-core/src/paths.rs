@@ -73,6 +73,10 @@ impl KansoPaths {
         self.kanso_dir().join("sound.ini")
     }
 
+    pub fn storage_ini(&self) -> PathBuf {
+        self.kanso_dir().join("storage.ini")
+    }
+
     pub fn audio_routing_json(&self) -> PathBuf {
         if self.is_live_home() {
             if let Some(dir) = env::var_os("XDG_CONFIG_HOME").filter(|v| !v.is_empty()) {
@@ -184,6 +188,10 @@ impl KansoPaths {
 
     pub fn system_locale_gen(&self) -> PathBuf {
         self.sys_root.join("etc").join("locale.gen")
+    }
+
+    pub fn system_fstab(&self) -> PathBuf {
+        self.sys_root.join("etc").join("fstab")
     }
 
     pub fn i18n_supported(&self) -> PathBuf {

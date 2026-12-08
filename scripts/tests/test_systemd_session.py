@@ -17,6 +17,7 @@ AGENTS_MD = REPO_ROOT / "AGENTS.md"
 
 EXPECTED_SESSION_SERVICES = (
     "kanso-polkit.service",
+    "kanso-automount.service",
     "kanso-wallpaper.service",
     "kanso-sfwbar.service",
     "kanso-launcher.service",

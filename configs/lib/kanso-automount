@@ -1,0 +1,453 @@
+#!/usr/bin/env python3
+"""Kanso OS — External Drive Automounter (UDisks2 D-Bus session daemon).
+
+Mounts eligible removable/external partitions on login (parallel bounded sweep
+before signaling systemd readiness via sd_notify) and on unlocked hotplug events.
+Never mounts internal/system drives, locked LUKS containers, or drives plugged in
+while the session is locked.
+"""
+
+from __future__ import annotations
+
+import argparse
+import concurrent.futures
+import configparser
+import logging
+import os
+import signal
+import socket
+import sys
+from pathlib import Path
+from typing import Any
+
+import gi
+
+gi.require_version("Gio", "2.0")
+gi.require_version("GLib", "2.0")
+from gi.repository import Gio, GLib  # noqa: E402
+
+UDISKS2_BUS = "org.freedesktop.UDisks2"
+UDISKS2_ROOT = "/org/freedesktop/UDisks2"
+OBJ_MANAGER_IFACE = "org.freedesktop.DBus.ObjectManager"
+BLOCK_IFACE = "org.freedesktop.UDisks2.Block"
+FS_IFACE = "org.freedesktop.UDisks2.Filesystem"
+DRIVE_IFACE = "org.freedesktop.UDisks2.Drive"
+
+EXTERNAL_BUSES = frozenset({"usb", "ieee1394", "sdio", "thumb", "thunderbolt"})
+SKIP_FS_TYPES = frozenset({"", "swap", "crypto_LUKS", "LVM2_member", "linux_raid_member"})
+MOUNT_TIMEOUT_MSEC = 3000
+
+LOG = logging.getLogger("kanso-automount")
+
+
+def config_path() -> Path:
+    xdg = os.environ.get("XDG_CONFIG_HOME", "").strip()
+    if xdg:
+        return Path(xdg) / "kanso" / "storage.ini"
+    return Path.home() / ".config" / "kanso" / "storage.ini"
+
+
+def load_storage_config(path: Path | None = None) -> tuple[bool, bool]:
+    """Return (auto_mount, quick_removal) with Kanso defaults (True, True)."""
+    cfg_file = path or config_path()
+    auto_mount = True
+    quick_removal = True
+    if not cfg_file.is_file():
+        return auto_mount, quick_removal
+    parser = configparser.ConfigParser()
+    try:
+        parser.read(cfg_file, encoding="utf-8")
+    except (configparser.Error, OSError) as exc:
+        LOG.warning("Failed to parse %s: %s (using defaults)", cfg_file, exc)
+        return auto_mount, quick_removal
+    if parser.has_section("storage"):
+        try:
+            auto_mount = parser.getboolean("storage", "auto_mount", fallback=True)
+        except ValueError:
+            auto_mount = True
+        try:
+            quick_removal = parser.getboolean("storage", "quick_removal", fallback=True)
+        except ValueError:
+            quick_removal = True
+    return auto_mount, quick_removal
+
+
+def decode_cstr(raw: Any) -> str:
+    if isinstance(raw, (bytes, bytearray)):
+        return bytes(raw).split(b"\x00", 1)[0].decode("utf-8", errors="replace")
+    if isinstance(raw, list):
+        data = bytes(int(b) & 0xFF for b in raw)
+        return data.split(b"\x00", 1)[0].decode("utf-8", errors="replace")
+    if isinstance(raw, str):
+        return raw.rstrip("\x00")
+    return ""
+
+
+def parse_fstab_config(block_props: dict[str, Any]) -> tuple[bool, bool]:
+    """Return (has_fstab_entry, has_noauto) from UDisks2 Block.Configuration."""
+    config = block_props.get("Configuration") or []
+    has_fstab = False
+    has_noauto = False
+    for entry in config:
+        if not isinstance(entry, (list, tuple)) or len(entry) < 2:
+            continue
+        kind, details = entry[0], entry[1]
+        if kind != "fstab" or not isinstance(details, dict):
+            continue
+        has_fstab = True
+        opts = decode_cstr(details.get("opts", b""))
+        tokens = {tok.strip() for tok in opts.split(",") if tok.strip()}
+        if "noauto" in tokens:
+            has_noauto = True
+    return has_fstab, has_noauto
+
+
+def quick_removal_options(fs_type: str, quick_removal: bool) -> str:
+    """Return balanced Windows-like Quick Removal mount options for UDisks2."""
+    if not quick_removal:
+        return ""
+    fs = fs_type.lower().strip()
+    if fs == "vfat":
+        return "flush"
+    if fs in ("ext4", "ext3", "btrfs"):
+        return "dirsync,commit=1"
+    if fs in ("exfat", "ntfs", "ntfs3", "ext2", "xfs", "f2fs"):
+        return "dirsync"
+    return ""
+
+
+def is_hyprlock_running() -> bool:
+    uid = os.getuid()
+    proc = Path("/proc")
+    try:
+        for entry in proc.iterdir():
+            if not entry.name.isdigit():
+                continue
+            try:
+                if entry.stat().st_uid != uid:
+                    continue
+                comm = (entry / "comm").read_text(encoding="utf-8", errors="ignore").strip()
+                if comm == "hyprlock":
+                    return True
+            except OSError:
+                continue
+    except OSError:
+        return False
+    return False
+
+
+def is_session_locked(system_bus: Gio.DBusConnection) -> bool:
+    if is_hyprlock_running():
+        return True
+    try:
+        res = system_bus.call_sync(
+            "org.freedesktop.login1",
+            "/org/freedesktop/login1",
+            "org.freedesktop.login1.Manager",
+            "GetSessionByPID",
+            GLib.Variant("(u)", (os.getpid(),)),
+            GLib.VariantType("(o)"),
+            Gio.DBusCallFlags.NONE,
+            1000,
+            None,
+        )
+        session_path = res.unpack()[0]
+        prop = system_bus.call_sync(
+            "org.freedesktop.login1",
+            session_path,
+            "org.freedesktop.DBus.Properties",
+            "Get",
+            GLib.Variant("(ss)", ("org.freedesktop.login1.Session", "LockedHint")),
+            GLib.VariantType("(v)"),
+            Gio.DBusCallFlags.NONE,
+            1000,
+            None,
+        )
+        return bool(prop.unpack()[0])
+    except GLib.Error:
+        return False
+
+
+def sd_notify(message: str) -> None:
+    addr = os.environ.get("NOTIFY_SOCKET", "").strip()
+    if not addr:
+        return
+    if addr.startswith("@"):
+        addr = "\0" + addr[1:]
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as sock:
+            sock.sendto(message.encode("utf-8"), addr)
+    except OSError as exc:
+        LOG.debug("sd_notify failed: %s", exc)
+
+
+def get_managed_objects(system_bus: Gio.DBusConnection) -> dict[str, dict[str, dict[str, Any]]]:
+    res = system_bus.call_sync(
+        UDISKS2_BUS,
+        UDISKS2_ROOT,
+        OBJ_MANAGER_IFACE,
+        "GetManagedObjects",
+        None,
+        GLib.VariantType("(a{oa{sa{sv}}})"),
+        Gio.DBusCallFlags.NONE,
+        3000,
+        None,
+    )
+    return res.unpack()[0]
+
+
+def collect_mount_candidates(
+    objects: dict[str, dict[str, dict[str, Any]]],
+    quick_removal: bool,
+) -> list[tuple[str, str, str, bool]]:
+    """Return list of (obj_path, device_path, mount_opts, has_fstab) eligible to mount."""
+    drives: dict[str, dict[str, Any]] = {}
+    for obj_path, ifaces in objects.items():
+        if DRIVE_IFACE in ifaces:
+            drives[obj_path] = ifaces[DRIVE_IFACE]
+
+    candidates: list[tuple[str, str, str, bool]] = []
+    for obj_path, ifaces in sorted(objects.items()):
+        fs = ifaces.get(FS_IFACE)
+        block = ifaces.get(BLOCK_IFACE)
+        if fs is None or block is None:
+            continue
+
+        mount_points = [decode_cstr(mp) for mp in (fs.get("MountPoints") or [])]
+        if any(mount_points):
+            continue
+
+        if block.get("HintIgnore", False) or block.get("HintSystem", False):
+            continue
+
+        if str(block.get("IdUsage", "")) != "filesystem":
+            continue
+
+        fs_type = str(block.get("IdType", ""))
+        if fs_type in SKIP_FS_TYPES:
+            continue
+
+        drive_path = str(block.get("Drive", "/"))
+        drive = drives.get(drive_path)
+        if not drive:
+            continue
+
+        bus = str(drive.get("ConnectionBus", "")).lower()
+        removable = bool(drive.get("Removable", False)) or bool(
+            drive.get("MediaRemovable", False)
+        )
+        if not removable and bus not in EXTERNAL_BUSES:
+            continue
+
+        has_fstab, has_noauto = parse_fstab_config(block)
+        if has_noauto:
+            continue
+
+        dev_path = decode_cstr(block.get("Device", b"")) or obj_path
+        opts = "" if has_fstab else quick_removal_options(fs_type, quick_removal)
+        candidates.append((obj_path, dev_path, opts, has_fstab))
+
+    return candidates
+
+
+def mount_one(
+    system_bus: Gio.DBusConnection,
+    obj_path: str,
+    dev_path: str,
+    opts: str,
+    has_fstab: bool,
+) -> tuple[bool, str]:
+    def _invoke(opt_str: str) -> str:
+        variant_opts: dict[str, GLib.Variant] = {
+            "auth.no_user_interaction": GLib.Variant("b", True),
+        }
+        if opt_str and not has_fstab:
+            variant_opts["options"] = GLib.Variant("s", opt_str)
+        res = system_bus.call_sync(
+            UDISKS2_BUS,
+            obj_path,
+            FS_IFACE,
+            "Mount",
+            GLib.Variant("(a{sv})", (variant_opts,)),
+            GLib.VariantType("(s)"),
+            Gio.DBusCallFlags.NONE,
+            MOUNT_TIMEOUT_MSEC,
+            None,
+        )
+        return str(res.unpack()[0])
+
+    try:
+        mountpoint = _invoke(opts)
+        LOG.info("Mounted %s -> %s (opts=%s)", dev_path, mountpoint, opts or "default")
+        return True, mountpoint
+    except GLib.Error as first_err:
+        if opts and not has_fstab:
+            LOG.warning(
+                "Mount %s with opts=%s failed (%s); retrying with UDisks2 defaults",
+                dev_path,
+                opts,
+                first_err.message,
+            )
+            try:
+                mountpoint = _invoke("")
+                LOG.info("Mounted %s -> %s (fallback defaults)", dev_path, mountpoint)
+                return True, mountpoint
+            except GLib.Error as second_err:
+                LOG.warning("Failed to mount %s: %s", dev_path, second_err.message)
+                return False, second_err.message
+        LOG.warning("Failed to mount %s: %s", dev_path, first_err.message)
+        return False, first_err.message
+
+
+def sweep_once(
+    system_bus: Gio.DBusConnection,
+    *,
+    is_hotplug: bool,
+    dry_run: bool = False,
+) -> int:
+    auto_mount, quick_removal = load_storage_config()
+    if not auto_mount:
+        LOG.debug("auto_mount is disabled; skipping sweep")
+        return 0
+    if is_hotplug and is_session_locked(system_bus):
+        LOG.info("Session is locked; skipping hotplug automount")
+        return 0
+
+    try:
+        objects = get_managed_objects(system_bus)
+    except GLib.Error as exc:
+        LOG.warning("UDisks2 GetManagedObjects failed: %s", exc.message)
+        return 0
+
+    candidates = collect_mount_candidates(objects, quick_removal)
+    if not candidates:
+        return 0
+
+    if dry_run:
+        for obj_path, dev_path, opts, has_fstab in candidates:
+            mode = "fstab-pinned" if has_fstab else (opts or "default")
+            print(f"would-mount {dev_path} ({obj_path}) options={mode}")
+        return len(candidates)
+
+    mounted = 0
+    max_workers = min(4, len(candidates))
+    with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as pool:
+        futures = [
+            pool.submit(mount_one, system_bus, obj_path, dev_path, opts, has_fstab)
+            for obj_path, dev_path, opts, has_fstab in candidates
+        ]
+        for fut in concurrent.futures.as_completed(futures):
+            try:
+                ok, _ = fut.result()
+                if ok:
+                    mounted += 1
+            except Exception as exc:  # pragma: no cover - defensive
+                LOG.warning("Unexpected mount worker error: %s", exc)
+    return mounted
+
+
+def run_daemon() -> int:
+    system_bus = Gio.bus_get_sync(Gio.BusType.SYSTEM, None)
+
+    # Initial login sweep runs before READY=1 so services ordered After=kanso-automount.service
+    # see already-attached external drives immediately without race conditions.
+    sweep_once(system_bus, is_hotplug=False, dry_run=False)
+    sd_notify("READY=1\nSTATUS=Watching for external drives")
+
+    loop = GLib.MainLoop()
+    pending_timer: list[int] = [0]
+
+    def _run_debounced_hotplug() -> bool:
+        pending_timer[0] = 0
+        sweep_once(system_bus, is_hotplug=True, dry_run=False)
+        return False
+
+    def _schedule_sweep(delay_ms: int = 200) -> None:
+        if pending_timer[0]:
+            GLib.source_remove(pending_timer[0])
+        pending_timer[0] = GLib.timeout_add(delay_ms, _run_debounced_hotplug)
+
+    def _on_interfaces_added(
+        _conn: Gio.DBusConnection,
+        _sender: str,
+        _obj_path: str,
+        _iface: str,
+        _signal: str,
+        params: GLib.Variant,
+    ) -> None:
+        try:
+            _added_path, added_ifaces = params.unpack()
+        except Exception:
+            return
+        if FS_IFACE in added_ifaces or BLOCK_IFACE in added_ifaces:
+            _schedule_sweep(200)
+
+    sub_id = system_bus.signal_subscribe(
+        UDISKS2_BUS,
+        OBJ_MANAGER_IFACE,
+        "InterfacesAdded",
+        UDISKS2_ROOT,
+        None,
+        Gio.DBusSignalFlags.NONE,
+        _on_interfaces_added,
+    )
+
+    def _on_sighup() -> bool:
+        LOG.info("Received SIGHUP; reloading storage config and sweeping drives")
+        sweep_once(system_bus, is_hotplug=True, dry_run=False)
+        return True
+
+    def _on_stop() -> bool:
+        sd_notify("STOPPING=1")
+        loop.quit()
+        return False
+
+    GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGHUP, _on_sighup)
+    GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGTERM, _on_stop)
+    GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGINT, _on_stop)
+
+    try:
+        loop.run()
+    finally:
+        system_bus.signal_unsubscribe(sub_id)
+        if pending_timer[0]:
+            GLib.source_remove(pending_timer[0])
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Kanso OS External Drive Automounter")
+    parser.add_argument("--check", action="store_true", help="Verify config and UDisks2 reachability")
+    parser.add_argument("--once", action="store_true", help="Run a single mount sweep and exit")
+    parser.add_argument("--dry-run", action="store_true", help="Print eligible drives without mounting")
+    parser.add_argument("--verbose", "-v", action="store_true", help="Enable debug logging")
+    args = parser.parse_args(argv)
+
+    logging.basicConfig(
+        level=logging.DEBUG if args.verbose else logging.INFO,
+        format="kanso-automount: %(levelname)s: %(message)s",
+    )
+
+    auto_mount, quick_removal = load_storage_config()
+    if args.check:
+        print(f"config={config_path()} auto_mount={auto_mount} quick_removal={quick_removal}")
+        try:
+            system_bus = Gio.bus_get_sync(Gio.BusType.SYSTEM, None)
+            objects = get_managed_objects(system_bus)
+            candidates = collect_mount_candidates(objects, quick_removal)
+            print(f"udisks2=ok objects={len(objects)} candidates={len(candidates)}")
+        except GLib.Error as exc:
+            print(f"udisks2=unavailable ({exc.message})", file=sys.stderr)
+            return 1
+        return 0
+
+    if args.once or args.dry_run:
+        system_bus = Gio.bus_get_sync(Gio.BusType.SYSTEM, None)
+        sweep_once(system_bus, is_hotplug=False, dry_run=args.dry_run)
+        return 0
+
+    return run_daemon()
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -2,7 +2,7 @@
 
 pkgname=kanso-desktop-config
 pkgver=0.1.0
-pkgrel=161
+pkgrel=162
 pkgdesc='Kanso OS turnkey /etc/skel desktop configs, dual Dark/Light Acrylic themes, greetd-regreet templates, and kanso-theme-toggle'
 arch=('any')
 url='https://github.com/kiberptah/kanso-os'
@@ -33,6 +33,7 @@ backup=(
   'etc/greetd/kanso-wayfire-greeter.ini'
   'etc/greetd/kanso-regreet.toml'
   'etc/greetd/kanso-regreet.css'
+  'etc/udisks2/mount_options.conf'
 )
 install='kanso-desktop-config.install'
 source=('configs.tar.gz')
@@ -72,6 +73,10 @@ package() {
     "${pkgdir}/etc/pipewire/pipewire-pulse.conf.d/50-kanso-block-agc.conf"
   install -Dm644 "${src}/etc/udev/rules.d/50-kanso-usb-audio-power.rules" \
     "${pkgdir}/etc/udev/rules.d/50-kanso-usb-audio-power.rules"
+  install -Dm644 "${src}/etc/udev/rules.d/50-kanso-usb-storage-cache.rules" \
+    "${pkgdir}/etc/udev/rules.d/50-kanso-usb-storage-cache.rules"
+  install -Dm644 "${src}/etc/udisks2/mount_options.conf" \
+    "${pkgdir}/etc/udisks2/mount_options.conf"
   install -Dm644 "${src}/etc/modprobe.d/50-kanso-audio-powersave.conf" \
     "${pkgdir}/etc/modprobe.d/50-kanso-audio-powersave.conf"
 
@@ -116,6 +121,10 @@ package() {
     "${pkgdir}/usr/lib/kanso/sync-oo7-pam.py"
   install -Dm755 "${src}/lib/kanso-locale-helper" \
     "${pkgdir}/usr/lib/kanso/kanso-locale-helper"
+  install -Dm755 "${src}/lib/kanso-storage-helper" \
+    "${pkgdir}/usr/lib/kanso/kanso-storage-helper"
+  install -Dm755 "${src}/lib/kanso-automount" \
+    "${pkgdir}/usr/lib/kanso/kanso-automount"
   install -Dm755 "${src}/lib/kanso-sync-desktop-activation.py" \
     "${pkgdir}/usr/lib/kanso/kanso-sync-desktop-activation.py"
   install -Dm755 "${src}/lib/kanso-apply-wallpaper" \
@@ -144,6 +153,7 @@ package() {
     kanso-opacity-watcher.service \
     kanso-wallpaper.service \
     kanso-polkit.service \
+    kanso-automount.service \
     kanso-kanshi.service \
     kanso-nm-applet.service \
     kanso-blueman.service \
