@@ -1,0 +1,1 @@
+Expose Thunar's hidden confirmation and "do not ask/display again" preferences (`misc-confirm-close-multiple-tabs`, `misc-confirm-move-to-trash`, and `misc-show-about-templates`) in Edit → Preferences → Behavior (`packages/thunar/preferences-confirmations.patch`).

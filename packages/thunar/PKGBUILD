@@ -39,10 +39,15 @@
 #     metadata (Dimensions with faded aspect/MP hint + Size for images;
 #     Resolution/Duration/Codec/Artist/Album/Format/Pages/Lines/Items/Target
 #     for other formats via async non-blocking probes).
+#   - preferences-confirmations.patch: expose hidden confirmation and "do not
+#     ask/display again" settings in Edit -> Preferences -> Behavior
+#     (misc-confirm-close-multiple-tabs under Tabs and Windows;
+#     misc-confirm-move-to-trash and misc-show-about-templates under
+#     Confirmations and Prompts).
 
 pkgname=thunar
 pkgver=4.20.10
-pkgrel=1.20
+pkgrel=1.21
 pkgdesc='Modern, fast and easy-to-use file manager for Xfce (with Kanso OS row-spacing, highlight, and auto-switch image preview patches)'
 arch=('x86_64')
 url='https://docs.xfce.org/xfce/thunar/start'
@@ -80,6 +85,7 @@ source=(
   'compact-notebook-tabs.patch'
   'smooth-pane-tabs.patch'
   'standalone-preview-details.patch'
+  'preferences-confirmations.patch'
 )
 sha256sums=(
   'a5a32b51028dc821155e44cdec025fe70398bae193c619ae6ba8b1babf6f49f1'
@@ -91,6 +97,7 @@ sha256sums=(
   '8979fb6ce2eaf9829b83d3eab320ddf0fa1961cd39860231ac199b8f8a25009b'
   '629c9da11aa1e07610720b14ba882bf4f883093f3b5f74cec024c9201ea3f915'
   '6a5c2ff0f1c5a4921fdc17ae6cb1c854fa80dc0babada6ed79385efba0a5e495'
+  '7f292e52ac0f2734099e799b87c7c6020aa21955bd0ff494603839e29e4a3e15'
 )
 
 prepare() {
@@ -103,6 +110,7 @@ prepare() {
   patch -Np1 -i "${srcdir}/compact-notebook-tabs.patch"
   patch -Np1 -i "${srcdir}/smooth-pane-tabs.patch"
   patch -Np1 -i "${srcdir}/standalone-preview-details.patch"
+  patch -Np1 -i "${srcdir}/preferences-confirmations.patch"
 }
 
 build() {
