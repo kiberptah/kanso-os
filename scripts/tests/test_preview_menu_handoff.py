@@ -69,6 +69,9 @@ class PreviewMenuHandoffTests(unittest.TestCase):
         self.assertIn("if(!bar_is_rmb_press_armed())", patch)
         self.assertIn("bar_set_rmb_press_armed(FALSE);", patch)
         self.assertIn("preview_rmb_press_armed", patch)
+        self.assertIn("bar_menu_bind_rmb_release_dismiss", patch)
+        self.assertIn("bar_menu_rmb_outside_press_cb", patch)
+        self.assertIn("bar_menu_rmb_outside_release_cb", patch)
 
     def test_single_main_window_focuses_and_multi_window_shows_new_window(self) -> None:
         pkgbuild = (REPO_ROOT / "packages/sfwbar/PKGBUILD").read_text(encoding="utf-8")

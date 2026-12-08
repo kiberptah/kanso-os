@@ -1,0 +1,1 @@
+- **fix(sfwbar):** Defer closing an open taskbar context menu on a second right-click from button-3 press to button-3 release by intercepting outside right-click presses on the grabbed `GtkMenu` and popping it down on the matching button-3 release (`sfwbar` `1.0_beta17-1.72`).

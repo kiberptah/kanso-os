@@ -1,7 +1,7 @@
 diff --git a/src/gui/bar.c b/src/gui/bar.c
 --- a/src/gui/bar.c	2026-12-08 07:44:14.711653072 +0300
-+++ b/src/gui/bar.c	2026-12-08 07:45:53.853842237 +0300
-@@ -67,8 +67,19 @@
++++ b/src/gui/bar.c	2026-12-08 08:03:38.083557299 +0300
+@@ -67,8 +67,99 @@
  static gboolean bar_volume_overlay_active;
  static GtkCssProvider *bar_live_resize_provider;
  static GtkCssProvider *bar_outline_css_provider;
@@ -18,10 +18,90 @@ diff --git a/src/gui/bar.c b/src/gui/bar.c
 +  return bar_rmb_press_armed;
 +}
 +
++static gboolean bar_widget_in_menu_hierarchy ( GtkWidget *w,
++    GtkWidget *root_menu )
++{
++  while(w)
++  {
++    if(w == root_menu)
++      return TRUE;
++    if(GTK_IS_MENU(w))
++      w = gtk_menu_get_attach_widget(GTK_MENU(w));
++    else
++      w = gtk_widget_get_parent(w);
++  }
++  return FALSE;
++}
++
++static gboolean bar_menu_rmb_outside_press_cb ( GtkWidget *menu,
++    GdkEventButton *ev, gpointer data )
++{
++  GtkWidget *ev_widget;
++
++  (void)data;
++  if(!ev || ev->type != GDK_BUTTON_PRESS || ev->button != 3)
++    return FALSE;
++
++  ev_widget = gtk_get_event_widget((GdkEvent *)ev);
++  if(ev_widget && bar_widget_in_menu_hierarchy(ev_widget, menu))
++    return FALSE;
++
++  /* Defer closing the open context menu on an outside right-click until
++   * button-3 release so the second right-click closes on release, not press. */
++  g_object_set_data(G_OBJECT(menu), "kanso-rmb-dismiss-pending",
++      GINT_TO_POINTER(1));
++  return TRUE;
++}
++
++static gboolean bar_menu_rmb_outside_release_cb ( GtkWidget *menu,
++    GdkEventButton *ev, gpointer data )
++{
++  (void)data;
++  if(!ev || ev->type != GDK_BUTTON_RELEASE || ev->button != 3)
++    return FALSE;
++
++  if(!g_object_get_data(G_OBJECT(menu), "kanso-rmb-dismiss-pending"))
++    return FALSE;
++
++  g_object_set_data(G_OBJECT(menu), "kanso-rmb-dismiss-pending", NULL);
++  bar_set_rmb_press_armed(FALSE);
++  winpreview_right_button_release();
++  gtk_menu_popdown(GTK_MENU(menu));
++  return TRUE;
++}
++
++static void bar_menu_rmb_dismiss_clear_cb ( GtkWidget *menu, gpointer data )
++{
++  (void)data;
++  if(menu)
++    g_object_set_data(G_OBJECT(menu), "kanso-rmb-dismiss-pending", NULL);
++}
++
++void bar_menu_bind_rmb_release_dismiss ( GtkWidget *menu )
++{
++  if(!menu || !GTK_IS_MENU(menu))
++    return;
++
++  g_object_set_data(G_OBJECT(menu), "kanso-rmb-dismiss-pending", NULL);
++  if(g_object_get_data(G_OBJECT(menu), "kanso-rmb-release-bound"))
++    return;
++
++  g_object_set_data(G_OBJECT(menu), "kanso-rmb-release-bound",
++      GINT_TO_POINTER(1));
++  g_signal_connect(G_OBJECT(menu), "button-press-event",
++      G_CALLBACK(bar_menu_rmb_outside_press_cb), NULL);
++  g_signal_connect(G_OBJECT(menu), "button-release-event",
++      G_CALLBACK(bar_menu_rmb_outside_release_cb), NULL);
++  g_signal_connect(G_OBJECT(menu), "deactivate",
++      G_CALLBACK(bar_menu_rmb_dismiss_clear_cb), NULL);
++  g_signal_connect(G_OBJECT(menu), "hide",
++      G_CALLBACK(bar_menu_rmb_dismiss_clear_cb), NULL);
++}
++
  static void bar_ensure_outline_css ( GtkWidget *self )
  {
    GtkStyleContext *ctx;
-@@ -2129,7 +2140,13 @@
+@@ -2129,7 +2220,13 @@
      return FALSE;
  
    if(ev->button == 3)
@@ -35,7 +115,7 @@ diff --git a/src/gui/bar.c b/src/gui/bar.c
  
    bartooltip_hide();
  
-@@ -2311,7 +2328,12 @@
+@@ -2311,7 +2408,12 @@
    priv = bar_get_instance_private(BAR(self));
  
    if(ev->button == 3)
@@ -50,18 +130,19 @@ diff --git a/src/gui/bar.c b/src/gui/bar.c
    {
 diff --git a/src/gui/bar.h b/src/gui/bar.h
 --- a/src/gui/bar.h	2026-12-08 07:44:14.706397152 +0300
-+++ b/src/gui/bar.h	2026-12-08 07:45:53.842842141 +0300
-@@ -149,5 +149,7 @@
++++ b/src/gui/bar.h	2026-12-08 08:03:38.064558194 +0300
+@@ -149,5 +149,8 @@
  void bar_dock_menu_compute_rect ( GtkWidget *self, GtkWidget *anchor_widget,
      gint fallback_x, gint fallback_y, GdkRectangle *rect,
      GdkGravity *wanchor, GdkGravity *manchor, GdkAnchorHints *hints );
 +void bar_set_rmb_press_armed ( gboolean armed );
 +gboolean bar_is_rmb_press_armed ( void );
++void bar_menu_bind_rmb_release_dismiss ( GtkWidget *menu );
  
  #endif
 diff --git a/src/gui/barmenu.c b/src/gui/barmenu.c
 --- a/src/gui/barmenu.c	2026-12-08 07:44:14.708068604 +0300
-+++ b/src/gui/barmenu.c	2026-12-08 07:45:53.899842641 +0300
++++ b/src/gui/barmenu.c	2026-12-08 08:03:38.123555416 +0300
 @@ -853,6 +853,7 @@
    if(!bar_win)
      return;
@@ -70,9 +151,17 @@ diff --git a/src/gui/barmenu.c b/src/gui/barmenu.c
    winpreview_prepare_menu_handoff();
  
    edge = bar_get_edge(bar);
+@@ -969,6 +970,7 @@
+   }
+ 
+   bar_dock_menu_bind(bar, menu);
++  bar_menu_bind_rmb_release_dismiss(menu);
+   gtk_widget_show_all(menu);
+   css_widget_cascade(menu, NULL);
+   gtk_widget_queue_resize(menu);
 diff --git a/src/gui/basewidget.c b/src/gui/basewidget.c
 --- a/src/gui/basewidget.c	2026-12-08 07:44:14.708166525 +0300
-+++ b/src/gui/basewidget.c	2026-12-08 07:45:53.870842386 +0300
++++ b/src/gui/basewidget.c	2026-12-08 08:03:19.024809125 +0300
 @@ -555,7 +555,10 @@
    priv = base_widget_get_instance_private(BASE_WIDGET(self));
  
@@ -114,19 +203,20 @@ diff --git a/src/gui/basewidget.c b/src/gui/basewidget.c
  static gboolean base_widget_scroll_event ( GtkWidget *self,
 diff --git a/src/gui/menu.c b/src/gui/menu.c
 --- a/src/gui/menu.c	2026-12-08 07:44:14.708252576 +0300
-+++ b/src/gui/menu.c	2026-12-08 07:45:53.885842518 +0300
-@@ -175,6 +175,8 @@
++++ b/src/gui/menu.c	2026-12-08 08:03:38.106556217 +0300
+@@ -175,6 +175,9 @@
    if(!menu || !widget)
      return;
  
 +  bar_set_rmb_press_armed(FALSE);
++  bar_menu_bind_rmb_release_dismiss(menu);
 +
    on_preview = winpreview_matches_event(event);
    if(!on_preview)
      winpreview_prepare_menu_handoff();
 diff --git a/src/gui/winpreview.c b/src/gui/winpreview.c
 --- a/src/gui/winpreview.c	2026-12-08 07:44:14.710256061 +0300
-+++ b/src/gui/winpreview.c	2026-12-08 07:45:53.920842824 +0300
++++ b/src/gui/winpreview.c	2026-12-08 08:03:19.025359568 +0300
 @@ -115,6 +115,7 @@
  static gboolean handoff_popped_up;
  static gboolean handoff_drawn;

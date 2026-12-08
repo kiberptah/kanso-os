@@ -98,19 +98,25 @@
 #     wayfire.ini config reload watcher, and a flush-docked Acrylic schematic
 #     workspace switcher menu (sharing sfwbar's live Cairo outline gap and
 #     Wayfire pre-panel blur) allowing click-to-switch across all workspaces
-#   - right-click-menu-toggle.patch: require a matching taskbar/preview
-#     button-3 press before firing button-3 release actions so a second
-#     right-click while any context menu is open cleanly closes it instead of
-#     reopening on button release
+#   - right-click-menu-toggle.patch: defer closing an open taskbar context menu
+#     on a second right-click from button-3 press to button-3 release, and
+#     require a matching taskbar/preview button-3 press before firing button-3
+#     release actions so the second right-click cleanly closes on release
 #   - taskbar-menu-single-window.patch: focus existing window on the app action
 #     row when the app's .desktop entry sets SingleMainWindow=true, and label
 #     the row "New Window" for running launchable apps without SingleMainWindow
+#   - notifications-widget.patch: track kanso-notifications / backdrop overlay
+#     state (active pill highlight, overlay bar elevation, bar-click dismissal,
+#     painted pill anchor export to kanso-notifications-anchor.json), watch
+#     kanso-notifications-state.json via GFileMonitor for live DND icon swap
+#     (notifications-disabled-symbolic), live tooltip updates, and minimal
+#     @kanso_accent unread dot drawn over the bell button
 # Note: Rework/drop window-previews.patch (and taskbar-dnd.patch) if upstream sfwbar
 # implements native live hover previews / Wayland live drag-reordering.
 
 pkgname=sfwbar
 pkgver=1.0_beta17
-pkgrel=1.70
+pkgrel=1.73
 pkgdesc='S* Floating Window taskBar with Kanso OS live drag-reorder, hover window previews, and pinned apps'
 arch=('x86_64')
 url='https://github.com/LBCrion/sfwbar'
@@ -173,6 +179,7 @@ source=(
   'workspace-switcher.patch'
   'right-click-menu-toggle.patch'
   'taskbar-menu-single-window.patch'
+  'notifications-widget.patch'
 )
 sha256sums=(
   'a4915bc7dd0873c45d0d6b01b070e39a91fd16cfadf730d6a9e48db68a8cd09e'
@@ -204,9 +211,10 @@ sha256sums=(
   '4e1b070333d024cb30de0549c95d3c1a74edb2fff5dde0f9b33613b059b409b3'
   'a26e6ba87229b4482c68ebd255fd8bf8bd39432bff0c52bebf9916462125828d'
   '1b6b635ac16b6443a28135dd0ffe2a5f95b90ff248c0ec827fd31ae2b1b5bd2d'
-  '5bc6ad95f19bf16fccf86a38f07f9ddc6fc88c948e0c64a12f8eb1876be83727'
-  '4f0e3d9f2afd78f23d427ab5cdcdda8ec4639060fbc3c400c7a1d661404a708e'
+  '76b2b619ae9b39f6f873add2f37077031e31482459e2c8c1af340fe78129ec91'
+  '167a626c960d3cfe898c0fa0032565467b5040b0247e1de1e3f3648e14b21594'
   '6d8be69a65bc6f65d18dce2d0780216a2d4d845151cbb91dca942348553569a6'
+  '4445505f69a91d20a309f232cea33c9d87560a437dccac686c7369c0e1df9a34'
 )
 
 prepare() {
@@ -243,6 +251,7 @@ prepare() {
   patch -Np1 -i "${srcdir}/workspace-switcher.patch"
   patch -Np1 -i "${srcdir}/right-click-menu-toggle.patch"
   patch -Np1 -i "${srcdir}/taskbar-menu-single-window.patch"
+  patch -Np1 -i "${srcdir}/notifications-widget.patch"
 }
 
 build() {
