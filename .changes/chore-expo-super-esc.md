@@ -1,0 +1,1 @@
+- **kanso-desktop-config (`0.1.0-142`), kanso-settings (`0.1.0-127`):** Move the default Wayfire Workspace Overview (`[expo] toggle`) shortcut from `Super+Tab` (`<super> KEY_TAB`) to `Super+Esc` (`<super> KEY_ESC`) in `configs/skel/.config/wayfire.ini`, `kanso-settings` fallback/UI labels, and docs.

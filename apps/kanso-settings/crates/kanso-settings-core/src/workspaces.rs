@@ -872,7 +872,7 @@ pub fn load_workspace_shortcuts(
 
     let b_1 = get_key(&wf_text, "vswitch", "binding_1");
     let expo_toggle =
-        get_key(&wf_text, "expo", "toggle").unwrap_or_else(|| "<super> KEY_TAB".to_string());
+        get_key(&wf_text, "expo", "toggle").unwrap_or_else(|| "<super> KEY_ESC".to_string());
 
     let mode = cfg.layout_mode();
     let dir_cap = match mode {
@@ -1266,7 +1266,7 @@ vheight = 2
 workspace_switch_after = 400
 
 [expo]
-toggle = <super> KEY_TAB
+toggle = <super> KEY_ESC
 duration = 250ms circle
 
 [vswitch]
@@ -1350,7 +1350,7 @@ duration = 250ms
         assert_eq!(shortcuts.len(), 4);
         assert_eq!(shortcuts[0].keycaps, vec!["Ctrl", "Super", "Arrows"]);
         assert_eq!(shortcuts[2].keycaps, vec!["Super", "1–6"]);
-        assert_eq!(shortcuts[3].keycaps, vec!["Super", "Tab"]);
+        assert_eq!(shortcuts[3].keycaps, vec!["Super", "Esc"]);
     }
 
     #[test]

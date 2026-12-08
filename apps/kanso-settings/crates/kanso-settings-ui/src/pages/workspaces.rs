@@ -298,7 +298,7 @@ pub fn build_workspaces_page(paths: KansoPaths) -> BuiltPage {
 
     let expo_btn = Button::new();
     expo_btn.style_context().add_class("kanso-btn-secondary");
-    expo_btn.set_tooltip_text(Some("Preview Workspace Overview (Super + Tab)"));
+    expo_btn.set_tooltip_text(Some("Preview Workspace Overview (Super + Esc)"));
     let expo_btn_box = GtkBox::new(Orientation::Horizontal, 6);
     let expo_icon = Image::from_icon_name(Some("view-grid-symbolic"), IconSize::Menu);
     expo_icon.set_pixel_size(14);
@@ -467,7 +467,7 @@ pub fn build_workspaces_page(paths: KansoPaths) -> BuiltPage {
     // ── Card 3: Workspace Overview (Expo) ───────────────────────────────────
     let overview_card = make_card(
         "Workspace Overview (Expo)",
-        Some("Tune the zoom-out overview showing all workspaces at once (Super + Tab)."),
+        Some("Tune the zoom-out overview showing all workspaces at once (Super + Esc)."),
     );
 
     let expo_duration = EditableSlider::add_row(

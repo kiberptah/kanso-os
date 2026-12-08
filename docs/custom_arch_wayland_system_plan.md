@@ -319,7 +319,7 @@ Both **Dark** (default) and **Light** modes are first-class, maintained together
 | `Super + Up` | Maximize / Restore Window | `wm-actions` (`toggle_maximize`) |
 | `Super + Down` | Unmaximize / Minimize Window | `wm-actions` (`minimize`) |
 | `Super + Left` / `Super + Right` | Snap Window Left / Right Half | `grid` (`slot_l` / `slot_r`) |
-| `Super + Tab` | Workspace & Window Overview | `expo` / `scale` |
+| `Super + Esc` | Workspace & Window Overview | `expo` / `scale` |
 | `Ctrl + Print` | Region Screenshot & Annotate | `[command]` → `grim -g "$(slurp)" - \| satty --filename -` |
 | `Print` | Full-Screen Screenshot to Clipboard | `[command]` → `grim - \| wl-copy` |
 | `Ctrl + Shift + Esc` | Open System Monitor | `[command]` → `foot -e btop` |

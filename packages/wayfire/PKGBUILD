@@ -3,7 +3,7 @@
 
 pkgname=wayfire
 pkgver=0.11.0
-pkgrel=1.42
+pkgrel=1.43
 pkgdesc='3D Wayland compositor with Kanso OS Acrylic Kawase blur shader and ext-toplevel capture support'
 arch=('x86_64')
 url='https://wayfire.org/'
@@ -65,6 +65,7 @@ source=(
   'xdg-activation-layer-shell.patch'
   'clipboard-persist.patch'
   'primary-selection.patch'
+  'window-menu-ipc-and-comfort-size.patch'
 )
 b2sums=(
   'e647a8c659fdcad29dfdc3fdbf0041607030c79ba176e6eea6fcdca533feb56411ec7d86b12cc1372849c594e416b9a162d0466a553013827e3cfffa06db2e33'
@@ -91,6 +92,7 @@ b2sums=(
   '410a0e6e880ef5d60d03e30a1bbed703ded9f2e73f3d1ddf6b754119e1502b10a39054c01eb963705ede3b1a01ecdb1ff90facfd031cf0332f20d0fe95e1f14b'
   'b29e9372210d9810d4d2f3e15a06d618711e8c288be065d5c3214267bb930a7beeb1da09522669d2cc05f4e38db5335ad80ffda4a2692080937d3b19c1a0a8d7'
   '0cd4a81a99c9b8e135c4e23f688bc8f60ae3c918f9aca2cfaadc78c529dabbf87720cf7069cd75811767fb12f50b63a6817aa559492bc7aa9a57ab402b263fcb'
+  '3bc0772a58194dcd8973df31e34dcd4af6cb989c58d5c754be051298e283f3fd12b2b960f743ee12760b42ab1cbaa86a56dece374e94950df11e261704f88663'
 )
 
 prepare() {
@@ -138,7 +140,7 @@ prepare() {
   # Transparent xdg-document-portal bridge for file drag-and-drop and clipboard paste into Flatpak apps
   patch -Np1 -i "${srcdir}/portal-dnd.patch"
 
-  # Allow workspace switching (edge hold, vswitch shortcuts, and Expo Super+Tab handoff) while dragging windows
+  # Allow workspace switching (edge hold, vswitch shortcuts, and Expo Super+Esc handoff) while dragging windows
   patch -Np1 -i "${srcdir}/move-workspace-switch-and-expo.patch"
 
   # Preserve tiling/maximize state when switching workspaces while holding a grabbed window before snap-off
@@ -161,6 +163,9 @@ prepare() {
 
   # Live-toggleable [input] primary_selection gate (disables zwp_primary_selection_v1 & XWayland PRIMARY live without restarting Wayfire)
   patch -Np1 -i "${srcdir}/primary-selection.patch"
+
+  # Expose view-show-window-menu IPC event, wm-actions/set-maximized, and wm-actions/set-comfort-size
+  patch -Np1 -i "${srcdir}/window-menu-ipc-and-comfort-size.patch"
 }
 
 build() {

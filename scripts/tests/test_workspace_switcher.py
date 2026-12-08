@@ -86,6 +86,13 @@ class WorkspaceSwitcherTests(unittest.TestCase):
         self.assertIn("show_workspace_switcher", ui)
         self.assertIn("workspace_scroll_wrap", ui)
 
+    def test_default_wayfire_ini_binds_expo_to_super_esc(self) -> None:
+        import configparser
+
+        wf = configparser.ConfigParser(interpolation=None, strict=False)
+        wf.read(REPO_ROOT / "configs/skel/.config/wayfire.ini", encoding="utf-8")
+        self.assertEqual(wf["expo"]["toggle"].strip(), "<super> KEY_ESC")
+
 
 if __name__ == "__main__":
     unittest.main()
