@@ -202,9 +202,9 @@ diff -ruN a/src/gui/bar.c b/src/gui/bar.c
 +
 +  if(dnd && unread > 0)
 +    new_tip = g_strdup_printf(
-+        "Notifications — Do Not Disturb, %d silenced (Super+N)", unread);
++        "Notifications — Muted, %d silenced (Super+N)", unread);
 +  else if(dnd)
-+    new_tip = g_strdup("Notifications — Do Not Disturb (Super+N)");
++    new_tip = g_strdup("Notifications — Muted (Super+N)");
 +  else if(inhibited && unread > 0)
 +    new_tip = g_strdup_printf(
 +        "Notifications — Paused (%s), %d silenced (Super+N)",

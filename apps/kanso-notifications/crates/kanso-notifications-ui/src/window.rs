@@ -48,6 +48,8 @@ const HEADER_OVERHEAD_PX: i32 = 144;
 const BODY_EXPAND_CHAR_THRESHOLD: usize = 170;
 const PERSIST_DEBOUNCE_MS: u64 = 250;
 const CENTER_TOOLTIP_DELAY_MS: u64 = 380;
+const UNDO_BAR_TIMEOUT_MS: u64 = 4000;
+const CENTER_TICK_INTERVAL_SECS: u32 = 30;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum CenterViewMode {
@@ -103,6 +105,7 @@ struct DaemonState {
     center_archive_count_lbl: Label,
     center_footer_sep: Separator,
     center_footer: GtkBox,
+    center_footer_archive_row: GtkBox,
     center_dnd_btn: Button,
     center_dnd_icon: Image,
     center_dnd_lbl: Label,
@@ -111,19 +114,24 @@ struct DaemonState {
     inhibit_banner: GtkBox,
     inhibit_label: Label,
     inhibit_resume_btn: Button,
-    archive_banner: GtkBox,
+    undo_bar: GtkBox,
+    undo_label: Label,
+    undo_bar_timer: Option<glib::SourceId>,
     center_scroll: ScrolledWindow,
     center_feed: GtkBox,
     center_empty_box: GtkBox,
     center_empty_icon: Image,
     center_empty_title: Label,
     center_empty_sub: Label,
-    center_empty_dnd_btn: Button,
 
-    // Center selection & expand state
+    // Center selection, expand, new-at-open, & live timestamp state
     expanded_bodies: HashSet<u32>,
+    session_new_ids: HashSet<u32>,
     nav_items: Vec<CenterNavItem>,
+    nav_cards: Vec<GtkBox>,
+    live_time_labels: Vec<(u64, Label)>,
     selected_nav: Option<usize>,
+    center_tick_timer: Option<glib::SourceId>,
 
     // Toast stack state
     toast_stack_box: GtkBox,
@@ -608,6 +616,47 @@ impl DaemonState {
         self.center_tooltip_lbl.hide();
     }
 
+    fn hide_undo_bar(&mut self) {
+        if let Some(src) = self.undo_bar_timer.take() {
+            src.remove();
+        }
+        self.undo_bar.hide();
+    }
+
+    fn stop_center_tick_timer(&mut self) {
+        if let Some(src) = self.center_tick_timer.take() {
+            src.remove();
+        }
+    }
+
+    fn update_selected_nav_in_place(&mut self, next: Option<usize>) {
+        if let Some(old_idx) = self.selected_nav {
+            if let Some(card) = self.nav_cards.get(old_idx) {
+                set_css_class(card, "selected", false);
+            }
+        }
+        self.selected_nav = next;
+        if let Some(new_idx) = next {
+            if let Some(card) = self.nav_cards.get(new_idx) {
+                set_css_class(card, "selected", true);
+                if let Some((_, y)) = card.translate_coordinates(&self.center_feed, 0, 0) {
+                    let card_h = card.allocated_height().max(1);
+                    let vadj = self.center_scroll.vadjustment();
+                    let page = vadj.page_size();
+                    let cur = vadj.value();
+                    let top = f64::from(y);
+                    let bottom = f64::from(y + card_h);
+                    if top < cur {
+                        vadj.set_value((top - 8.0).max(vadj.lower()));
+                    } else if bottom > cur + page {
+                        let target = bottom - page + 8.0;
+                        vadj.set_value(target.min((vadj.upper() - page).max(vadj.lower())));
+                    }
+                }
+            }
+        }
+    }
+
     fn cancel_toast_timer(&mut self, id: u32) {
         if let Some(entry) = self.toast_timers.get_mut(&id) {
             if let Some(src) = entry.source_id.take() {
@@ -813,11 +862,11 @@ impl DaemonState {
                 self.center_clear_btn.show();
                 self.center_clear_btn.set_sensitive(snap.total_count > 0);
                 self.center_delete_all_btn.hide();
-                self.archive_banner.hide();
 
                 if archive_enabled {
                     self.center_footer_sep.show();
                     self.center_footer.show();
+                    self.center_footer_archive_row.hide();
                     self.center_archive_btn.show_all();
                     if snap.archive_count > 0 {
                         self.center_archive_count_lbl
@@ -856,7 +905,6 @@ impl DaemonState {
                         self.center_empty_title.set_text("Notifications muted");
                         self.center_empty_sub
                             .set_text("Non-critical popups are silenced and collected here.");
-                        self.center_empty_dnd_btn.show();
                     } else {
                         self.center_empty_icon.set_from_icon_name(
                             Some("preferences-system-notifications-symbolic"),
@@ -865,7 +913,6 @@ impl DaemonState {
                         self.center_empty_title.set_text("You're all caught up");
                         self.center_empty_sub
                             .set_text("No notifications right now.");
-                        self.center_empty_dnd_btn.hide();
                     }
                     self.center_empty_box.show();
                     self.center_scroll.hide();
@@ -891,9 +938,10 @@ impl DaemonState {
                 self.center_delete_all_btn
                     .set_sensitive(snap.archive_count > 0);
                 self.inhibit_banner.hide();
-                self.archive_banner.show_all();
-                self.center_footer_sep.hide();
-                self.center_footer.hide();
+                self.center_footer_sep.show();
+                self.center_footer.show();
+                self.center_archive_btn.hide();
+                self.center_footer_archive_row.show_all();
 
                 if snap.archive_count == 0 {
                     self.center_empty_icon.set_from_icon_name(
@@ -903,7 +951,6 @@ impl DaemonState {
                     self.center_empty_title.set_text("Session archive is empty");
                     self.center_empty_sub
                         .set_text("Dismissed notifications appear here until you log out.");
-                    self.center_empty_dnd_btn.hide();
                     self.center_empty_box.show();
                     self.center_scroll.hide();
                 } else {
@@ -933,6 +980,8 @@ impl DaemonState {
 
             // Always reset to Active view on open so users never get stuck in Archive.
             s.view_mode = CenterViewMode::Active;
+            s.hide_undo_bar();
+            s.session_new_ids = s.store.unread_active_ids();
             let removal = s.store.set_center_visible(true, now_epoch_ms());
             s.selected_nav = None;
             s.widget_hint = load_widget_anchor_hint(&s.paths);
@@ -980,21 +1029,25 @@ impl DaemonState {
             s.update_backdrop_input_region(true);
             s.publish_state();
         }
+        start_center_tick_timer(state_rc);
     }
 
     fn hide_center(&mut self) {
         if !self.store.is_center_visible() {
             return;
         }
+        self.stop_center_tick_timer();
         if layer_shell::is_supported() {
             layer_shell::set_keyboard_mode(&self.center_window, KeyboardMode::None);
         }
         self.hide_center_tooltip();
+        self.hide_undo_bar();
         reset_window_cursor(&self.center_window);
         self.center_window.hide();
         self.backdrop.hide();
         let _ = self.store.set_center_visible(false, now_epoch_ms());
         self.view_mode = CenterViewMode::Active;
+        self.session_new_ids.clear();
         self.selected_nav = None;
         self.last_backdrop_input_shape = None;
         self.publish_state();
@@ -1039,6 +1092,80 @@ fn schedule_persist_history(state_rc: &Rc<RefCell<DaemonState>>) {
             if let Some(rc) = weak.upgrade() {
                 rc.borrow_mut().flush_persist_history();
             }
+        },
+    ));
+}
+
+fn show_undo_bar(state_rc: &Rc<RefCell<DaemonState>>, archived_count: usize) {
+    if archived_count == 0 {
+        return;
+    }
+    let mut s = state_rc.borrow_mut();
+    if !s.store.is_center_visible() || !s.config.archive_enabled || !s.store.can_undo() {
+        return;
+    }
+    if let Some(old) = s.undo_bar_timer.take() {
+        old.remove();
+    }
+    let msg = if archived_count == 1 {
+        "Moved to Archive".to_string()
+    } else {
+        format!("Archived {archived_count} notifications")
+    };
+    s.undo_label.set_text(&msg);
+    s.undo_bar.show_all();
+    let weak = Rc::downgrade(state_rc);
+    s.undo_bar_timer = Some(glib::timeout_add_local_once(
+        Duration::from_millis(UNDO_BAR_TIMEOUT_MS),
+        move || {
+            if let Some(rc) = weak.upgrade() {
+                let mut st = rc.borrow_mut();
+                st.undo_bar_timer = None;
+                st.undo_bar.hide();
+                let (vis, win, w) = (
+                    st.store.is_center_visible(),
+                    st.center_window.clone(),
+                    st.config.center_width_px,
+                );
+                drop(st);
+                if vis {
+                    win.resize(w, 1);
+                }
+            }
+        },
+    ));
+}
+
+fn start_center_tick_timer(state_rc: &Rc<RefCell<DaemonState>>) {
+    let mut s = state_rc.borrow_mut();
+    s.stop_center_tick_timer();
+    let weak = Rc::downgrade(state_rc);
+    s.center_tick_timer = Some(glib::timeout_add_seconds_local(
+        CENTER_TICK_INTERVAL_SECS,
+        move || {
+            let Some(rc) = weak.upgrade() else {
+                return glib::ControlFlow::Break;
+            };
+            let (is_visible, expired_outcome) = {
+                let mut st = rc.borrow_mut();
+                if !st.store.is_center_visible() {
+                    st.center_tick_timer = None;
+                    return glib::ControlFlow::Break;
+                }
+                let now = now_epoch_ms();
+                for (epoch_ms, lbl) in &st.live_time_labels {
+                    lbl.set_text(&format_relative_time(*epoch_ms, now));
+                }
+                let outcome = st.store.prune_expired(now);
+                (true, outcome)
+            };
+            if is_visible && !expired_outcome.permanently_removed.is_empty() {
+                rc.borrow().handle_removal_outcome(&expired_outcome);
+                schedule_persist_history(&rc);
+                rebuild_center_feed(&rc);
+                rc.borrow_mut().publish_state();
+            }
+            glib::ControlFlow::Continue
         },
     ));
 }
@@ -1312,6 +1439,7 @@ fn archive_notification_card(state_rc: &Rc<RefCell<DaemonState>>, id: u32) {
     schedule_persist_history(state_rc);
     sync_toast_window(state_rc);
     if state_rc.borrow().store.is_center_visible() {
+        show_undo_bar(state_rc, outcome.archived_count);
         rebuild_center_feed(state_rc);
     }
     state_rc.borrow_mut().publish_state();
@@ -1328,6 +1456,7 @@ fn archive_group_cards(state_rc: &Rc<RefCell<DaemonState>>, group_key: &str) {
     schedule_persist_history(state_rc);
     sync_toast_window(state_rc);
     if state_rc.borrow().store.is_center_visible() {
+        show_undo_bar(state_rc, outcome.archived_count);
         rebuild_center_feed(state_rc);
     }
     state_rc.borrow_mut().publish_state();
@@ -1368,6 +1497,7 @@ fn undo_last_archive_action(state_rc: &Rc<RefCell<DaemonState>>) {
     {
         let mut s = state_rc.borrow_mut();
         s.view_mode = CenterViewMode::Active;
+        s.hide_undo_bar();
     }
     schedule_persist_history(state_rc);
     if state_rc.borrow().store.is_center_visible() {
@@ -1389,12 +1519,15 @@ fn build_notification_card(
     surface: CardSurface,
     collapsed_more_count: Option<(String, usize)>,
     selected: bool,
-) -> GtkBox {
+) -> (GtkBox, GtkBox, Option<(u64, Label)>) {
     let id = rec.id;
     let is_toast = surface == CardSurface::Toast;
     let is_archive = surface == CardSurface::ArchiveCenter;
     let has_default_action = !is_archive && !rec.restored_from_disk && rec.has_default_action;
     let is_restored_active = surface == CardSurface::ActiveCenter && rec.restored_from_disk;
+    let is_clickable = has_default_action || is_restored_active || collapsed_more_count.is_some();
+    let is_new_this_open =
+        surface == CardSurface::ActiveCenter && state_rc.borrow().session_new_ids.contains(&id);
 
     let card_width = if is_toast {
         state_rc.borrow().config.toast_width_px
@@ -1434,6 +1567,9 @@ fn build_notification_card(
     if selected {
         card.style_context().add_class("selected");
     }
+    if is_clickable {
+        card.style_context().add_class("clickable");
+    }
 
     // 1. Compact Header Strip: [app icon] [app name] [urgent tag] --- [relative time] [↩?] [X]
     let header = GtkBox::new(Orientation::Horizontal, 6);
@@ -1470,6 +1606,21 @@ fn build_notification_card(
     spacer.set_hexpand(true);
     header.pack_start(&spacer, true, true, 0);
 
+    if is_new_this_open {
+        let dot = GtkBox::new(Orientation::Horizontal, 0);
+        dot.set_size_request(6, 6);
+        dot.set_valign(Align::Center);
+        dot.style_context().add_class("kanso-notif-unread-dot");
+        header.pack_start(&dot, false, false, 2);
+    } else if is_restored_active {
+        let earlier = Label::new(Some("Earlier ·"));
+        earlier.style_context().add_class("kanso-micro");
+        earlier
+            .style_context()
+            .add_class("kanso-notif-restored-tag");
+        header.pack_start(&earlier, false, false, 1);
+    }
+
     let time_str = if is_toast {
         "now".to_string()
     } else {
@@ -1479,6 +1630,7 @@ fn build_notification_card(
     time_label.style_context().add_class("kanso-micro");
     time_label.style_context().add_class("kanso-notif-time");
     header.pack_start(&time_label, false, false, 2);
+    let time_tracker = (!is_toast).then_some((rec.updated_epoch_ms, time_label));
 
     let close_btn = Button::new();
     close_btn.set_relief(ReliefStyle::None);
@@ -1763,11 +1915,17 @@ fn build_notification_card(
         let actions_row = GtkBox::new(Orientation::Horizontal, 6);
         actions_row.set_homogeneous(visible_actions.len() <= 3);
         for act in visible_actions.into_iter().take(4) {
-            let btn = Button::with_label(&act.label);
+            let btn = Button::new();
             btn.set_focus_on_click(false);
             attach_pointer_cursor(&btn);
             btn.style_context().add_class("kanso-caption-strong");
             btn.style_context().add_class("kanso-notif-action-btn");
+            let act_lbl = Label::new(Some(&act.label));
+            act_lbl.set_ellipsize(EllipsizeMode::End);
+            act_lbl.set_max_width_chars(1);
+            act_lbl.set_hexpand(true);
+            act_lbl.set_halign(Align::Center);
+            btn.add(&act_lbl);
             let rc = state_rc.clone();
             let key = act.key.clone();
             btn.connect_clicked(move |_| {
@@ -1791,12 +1949,18 @@ fn build_notification_card(
         expand_btn
             .style_context()
             .add_class("kanso-notif-group-expand-row");
+        let expand_inner = GtkBox::new(Orientation::Horizontal, 4);
+        let down_icon = Image::from_icon_name(Some("pan-down-symbolic"), IconSize::Menu);
+        down_icon.set_pixel_size(13);
         let lbl = Label::new(Some(&format!(
-            "▾ {more_count} more from {}",
+            "{more_count} more from {}",
             rec.display_app_name
         )));
+        lbl.set_ellipsize(EllipsizeMode::End);
         lbl.style_context().add_class("kanso-micro-strong");
-        expand_btn.add(&lbl);
+        expand_inner.pack_start(&down_icon, false, false, 0);
+        expand_inner.pack_start(&lbl, false, false, 0);
+        expand_btn.add(&expand_inner);
         let rc = state_rc.clone();
         let gk = group_key.clone();
         expand_btn.connect_clicked(move |_| {
@@ -1807,6 +1971,9 @@ fn build_notification_card(
     }
 
     event_box.add(&card);
+    if is_clickable {
+        attach_pointer_cursor(&event_box);
+    }
 
     // Unified pointer interactions across all contexts:
     // - Right-click (3) AND Middle-click (2) perform the exact same action (Archive)
@@ -1888,7 +2055,7 @@ fn build_notification_card(
         outer.pack_start(&peek, false, false, 0);
     }
 
-    outer
+    (outer, card, time_tracker)
 }
 
 fn rebuild_center_feed(state_rc: &Rc<RefCell<DaemonState>>) {
@@ -1905,6 +2072,8 @@ fn rebuild_center_feed(state_rc: &Rc<RefCell<DaemonState>>) {
     }
 
     let mut nav_items = Vec::new();
+    let mut nav_cards = Vec::new();
+    let mut live_time_labels = Vec::new();
 
     match view_mode {
         CenterViewMode::Active => {
@@ -1928,14 +2097,18 @@ fn rebuild_center_feed(state_rc: &Rc<RefCell<DaemonState>>) {
                     if let Some(rec) = records_snapshot.get(&id) {
                         let nav_idx = nav_items.len();
                         nav_items.push(CenterNavItem::Single(id));
-                        let card = build_notification_card(
+                        let (outer, inner_card, time_tr) = build_notification_card(
                             state_rc,
                             rec,
                             CardSurface::ActiveCenter,
                             None,
                             selected_nav == Some(nav_idx),
                         );
-                        feed.pack_start(&card, false, false, 0);
+                        nav_cards.push(inner_card);
+                        if let Some(t) = time_tr {
+                            live_time_labels.push(t);
+                        }
+                        feed.pack_start(&outer, false, false, 0);
                     }
                 } else if !group.expanded {
                     let latest_id = group.ids[0];
@@ -1945,14 +2118,18 @@ fn rebuild_center_feed(state_rc: &Rc<RefCell<DaemonState>>) {
                         nav_items.push(CenterNavItem::CollapsedGroup {
                             group_key: group.group_key.clone(),
                         });
-                        let card = build_notification_card(
+                        let (outer, inner_card, time_tr) = build_notification_card(
                             state_rc,
                             rec,
                             CardSurface::ActiveCenter,
                             Some((group.group_key.clone(), more_count)),
                             selected_nav == Some(nav_idx),
                         );
-                        feed.pack_start(&card, false, false, 0);
+                        nav_cards.push(inner_card);
+                        if let Some(t) = time_tr {
+                            live_time_labels.push(t);
+                        }
+                        feed.pack_start(&outer, false, false, 0);
                     }
                 } else {
                     let group_box = GtkBox::new(Orientation::Vertical, 6);
@@ -2026,14 +2203,18 @@ fn rebuild_center_feed(state_rc: &Rc<RefCell<DaemonState>>) {
                         if let Some(rec) = records_snapshot.get(&id) {
                             let nav_idx = nav_items.len();
                             nav_items.push(CenterNavItem::Single(id));
-                            let card = build_notification_card(
+                            let (outer, inner_card, time_tr) = build_notification_card(
                                 state_rc,
                                 rec,
                                 CardSurface::ActiveCenter,
                                 None,
                                 selected_nav == Some(nav_idx),
                             );
-                            group_box.pack_start(&card, false, false, 0);
+                            nav_cards.push(inner_card);
+                            if let Some(t) = time_tr {
+                                live_time_labels.push(t);
+                            }
+                            group_box.pack_start(&outer, false, false, 0);
                         }
                     }
                     feed.pack_start(&group_box, false, false, 0);
@@ -2052,14 +2233,18 @@ fn rebuild_center_feed(state_rc: &Rc<RefCell<DaemonState>>) {
             for rec in &archived {
                 let nav_idx = nav_items.len();
                 nav_items.push(CenterNavItem::Archived(rec.id));
-                let card = build_notification_card(
+                let (outer, inner_card, time_tr) = build_notification_card(
                     state_rc,
                     rec,
                     CardSurface::ArchiveCenter,
                     None,
                     selected_nav == Some(nav_idx),
                 );
-                feed.pack_start(&card, false, false, 0);
+                nav_cards.push(inner_card);
+                if let Some(t) = time_tr {
+                    live_time_labels.push(t);
+                }
+                feed.pack_start(&outer, false, false, 0);
             }
         }
     }
@@ -2069,11 +2254,17 @@ fn rebuild_center_feed(state_rc: &Rc<RefCell<DaemonState>>) {
     let (is_visible, center_win) = {
         let mut s = state_rc.borrow_mut();
         s.nav_items = nav_items;
+        s.nav_cards = nav_cards;
+        s.live_time_labels = live_time_labels;
         if let Some(idx) = s.selected_nav {
             if s.nav_items.is_empty() {
                 s.selected_nav = None;
             } else if idx >= s.nav_items.len() {
-                s.selected_nav = Some(s.nav_items.len() - 1);
+                let last = s.nav_items.len() - 1;
+                s.selected_nav = Some(last);
+                if let Some(card) = s.nav_cards.get(last) {
+                    set_css_class(card, "selected", true);
+                }
             }
         }
         s.sync_center_header_and_banners();
@@ -2170,7 +2361,7 @@ fn sync_toast_window(state_rc: &Rc<RefCell<DaemonState>>) {
 
     for rec in &records {
         let id = rec.id;
-        let card = build_notification_card(state_rc, rec, CardSurface::Toast, None, false);
+        let (card, _, _) = build_notification_card(state_rc, rec, CardSurface::Toast, None, false);
         let revealer = Revealer::new();
         revealer.set_transition_type(transition);
         revealer.set_transition_duration(180);
@@ -2278,6 +2469,12 @@ fn handle_incoming_notification(
         schedule_toast_expiry(state_rc, outcome.id, outcome.timeout_ms);
         sync_toast_window(state_rc);
     } else if state_rc.borrow().store.is_center_visible() {
+        {
+            let mut s = state_rc.borrow_mut();
+            if s.store.get(outcome.id).is_some_and(|r| r.in_center) {
+                s.session_new_ids.insert(outcome.id);
+            }
+        }
         rebuild_center_feed(state_rc);
     }
 
@@ -2812,21 +3009,27 @@ pub fn run_daemon(paths: KansoNotificationPaths, show_on_start: bool) -> Result<
     inhibit_banner.pack_start(&inhibit_label, true, true, 0);
     inhibit_banner.pack_end(&inhibit_resume_btn, false, false, 0);
 
-    // Subtle Session Archive micro-banner (shown only in Archive view)
-    let archive_banner = GtkBox::new(Orientation::Horizontal, 6);
-    archive_banner
+    // Inline Auto-Dismissing Undo Bar (discoverable Ctrl+Z after archiving cards / Clear All)
+    let undo_bar = GtkBox::new(Orientation::Horizontal, 8);
+    undo_bar.set_no_show_all(true);
+    undo_bar.style_context().add_class("kanso-notif-undo-bar");
+    let undo_label = Label::new(Some("Moved to Archive"));
+    undo_label.set_halign(Align::Start);
+    undo_label.set_xalign(0.0);
+    undo_label.set_hexpand(true);
+    undo_label.set_max_width_chars(1);
+    undo_label.set_ellipsize(EllipsizeMode::End);
+    undo_label.style_context().add_class("kanso-micro-medium");
+    undo_label
         .style_context()
-        .add_class("kanso-notif-archive-banner");
-    let archive_banner_lbl = Label::new(Some("Dismissed this session · cleared on log out"));
-    archive_banner_lbl.set_halign(Align::Start);
-    archive_banner_lbl.set_xalign(0.0);
-    archive_banner_lbl.set_max_width_chars(1);
-    archive_banner_lbl.set_ellipsize(EllipsizeMode::End);
-    archive_banner_lbl.style_context().add_class("kanso-micro");
-    archive_banner_lbl
-        .style_context()
-        .add_class("kanso-notif-archive-banner-label");
-    archive_banner.pack_start(&archive_banner_lbl, true, true, 0);
+        .add_class("kanso-notif-undo-label");
+    let undo_btn = Button::with_label("Undo");
+    undo_btn.set_focus_on_click(false);
+    attach_pointer_cursor(&undo_btn);
+    undo_btn.style_context().add_class("kanso-micro-strong");
+    undo_btn.style_context().add_class("kanso-notif-undo-btn");
+    undo_bar.pack_start(&undo_label, true, true, 0);
+    undo_bar.pack_end(&undo_btn, false, false, 0);
 
     // Scrollable Feed (Adaptive height only; width strictly locked to center_width_px)
     let scroll_inner_width = (config.center_width_px - 2).max(260);
@@ -2885,23 +3088,11 @@ pub fn run_daemon(paths: KansoNotificationPaths, show_on_start: bool) -> Result<
     center_empty_sub
         .style_context()
         .add_class("kanso-notif-empty-sub");
-    let center_empty_dnd_btn = Button::with_label("Unmute notifications");
-    center_empty_dnd_btn.set_focus_on_click(false);
-    center_empty_dnd_btn.set_halign(Align::Center);
-    attach_pointer_cursor(&center_empty_dnd_btn);
-    center_empty_dnd_btn
-        .style_context()
-        .add_class("kanso-caption-strong");
-    center_empty_dnd_btn
-        .style_context()
-        .add_class("kanso-notif-dnd-btn");
-
     center_empty_box.pack_start(&center_empty_icon, false, false, 0);
     center_empty_box.pack_start(&center_empty_title, false, false, 2);
     center_empty_box.pack_start(&center_empty_sub, false, false, 0);
-    center_empty_box.pack_start(&center_empty_dnd_btn, false, false, 6);
 
-    // Persistent Bottom-Center "Archived" Footer (keeps empty & populated layouts identical)
+    // Persistent Bottom Footer (identical 3-zone structure across Active & Archive views)
     let center_footer_sep = Separator::new(Orientation::Horizontal);
     center_footer_sep
         .style_context()
@@ -2938,14 +3129,48 @@ pub fn run_daemon(paths: KansoNotificationPaths, show_on_start: bool) -> Result<
     archive_inner.pack_start(&archive_lbl, false, false, 0);
     archive_inner.pack_start(&center_archive_count_lbl, false, false, 0);
     center_archive_btn.add(&archive_inner);
+
+    let center_footer_archive_row = GtkBox::new(Orientation::Horizontal, 8);
+    center_footer_archive_row.set_hexpand(true);
+    center_footer_archive_row.set_halign(Align::Fill);
+    let footer_note = Label::new(Some("Cleared on log out"));
+    footer_note.set_halign(Align::Start);
+    footer_note.set_xalign(0.0);
+    footer_note.set_hexpand(true);
+    footer_note.set_max_width_chars(1);
+    footer_note.set_ellipsize(EllipsizeMode::End);
+    footer_note.style_context().add_class("kanso-micro");
+    footer_note
+        .style_context()
+        .add_class("kanso-notif-footer-note");
+    let center_footer_back_btn = Button::new();
+    center_footer_back_btn.set_focus_on_click(false);
+    attach_pointer_cursor(&center_footer_back_btn);
+    center_footer_back_btn
+        .style_context()
+        .add_class("kanso-notif-archive-btn");
+    let back_footer_inner = GtkBox::new(Orientation::Horizontal, 5);
+    let back_footer_icon = Image::from_icon_name(Some("go-previous-symbolic"), IconSize::Menu);
+    back_footer_icon.set_pixel_size(13);
+    let back_footer_lbl = Label::new(Some("Notifications"));
+    back_footer_lbl
+        .style_context()
+        .add_class("kanso-micro-strong");
+    back_footer_inner.pack_start(&back_footer_icon, false, false, 0);
+    back_footer_inner.pack_start(&back_footer_lbl, false, false, 0);
+    center_footer_back_btn.add(&back_footer_inner);
+    center_footer_archive_row.pack_start(&footer_note, true, true, 0);
+    center_footer_archive_row.pack_end(&center_footer_back_btn, false, false, 0);
+
     center_footer.pack_start(&center_archive_btn, true, false, 0);
+    center_footer.pack_start(&center_footer_archive_row, true, true, 0);
 
     center_frame.pack_start(&header_bar, false, false, 0);
     center_frame.pack_start(&header_sep, false, false, 0);
     center_frame.pack_start(&inhibit_banner, false, false, 0);
-    center_frame.pack_start(&archive_banner, false, false, 0);
     center_frame.pack_start(&center_scroll, true, true, 0);
     center_frame.pack_start(&center_empty_box, true, true, 0);
+    center_frame.pack_start(&undo_bar, false, false, 0);
     center_frame.pack_start(&center_footer_sep, false, false, 0);
     center_frame.pack_start(&center_footer, false, false, 0);
 
@@ -3029,6 +3254,7 @@ pub fn run_daemon(paths: KansoNotificationPaths, show_on_start: bool) -> Result<
         center_archive_count_lbl,
         center_footer_sep,
         center_footer,
+        center_footer_archive_row,
         center_dnd_btn: center_dnd_btn.clone(),
         center_dnd_icon,
         center_dnd_lbl,
@@ -3037,17 +3263,22 @@ pub fn run_daemon(paths: KansoNotificationPaths, show_on_start: bool) -> Result<
         inhibit_banner,
         inhibit_label,
         inhibit_resume_btn: inhibit_resume_btn.clone(),
-        archive_banner,
+        undo_bar,
+        undo_label,
+        undo_bar_timer: None,
         center_scroll,
         center_feed,
         center_empty_box,
         center_empty_icon,
         center_empty_title,
         center_empty_sub,
-        center_empty_dnd_btn: center_empty_dnd_btn.clone(),
         expanded_bodies: HashSet::new(),
+        session_new_ids: HashSet::new(),
         nav_items: Vec::new(),
+        nav_cards: Vec::new(),
+        live_time_labels: Vec::new(),
         selected_nav: None,
+        center_tick_timer: None,
         toast_stack_box: toast_stack_box.clone(),
         toast_timers: HashMap::new(),
         toast_cards: HashMap::new(),
@@ -3062,6 +3293,9 @@ pub fn run_daemon(paths: KansoNotificationPaths, show_on_start: bool) -> Result<
 
     // Wire Center header, footer, and navigation buttons + strictly in-window hover tooltips
     attach_center_tooltip(&state, &center_back_btn, |_| {
+        Some("Back to Notifications (Esc)".to_string())
+    });
+    attach_center_tooltip(&state, &center_footer_back_btn, |_| {
         Some("Back to Notifications (Esc)".to_string())
     });
     attach_center_tooltip(&state, &center_dnd_btn, |s| {
@@ -3092,6 +3326,7 @@ pub fn run_daemon(paths: KansoNotificationPaths, show_on_start: bool) -> Result<
                 let mut s = rc.borrow_mut();
                 s.view_mode = CenterViewMode::Archive;
                 s.selected_nav = None;
+                s.hide_undo_bar();
             }
             rebuild_center_feed(&rc);
         });
@@ -3109,18 +3344,26 @@ pub fn run_daemon(paths: KansoNotificationPaths, show_on_start: bool) -> Result<
     }
     {
         let rc = state.clone();
-        center_dnd_btn.connect_clicked(move |_| {
-            let mut s = rc.borrow_mut();
-            s.store.toggle_dnd();
-            s.sync_center_header_and_banners();
-            s.publish_state();
+        center_footer_back_btn.connect_clicked(move |_| {
+            {
+                let mut s = rc.borrow_mut();
+                s.view_mode = CenterViewMode::Active;
+                s.selected_nav = None;
+            }
+            rebuild_center_feed(&rc);
         });
     }
     {
         let rc = state.clone();
-        center_empty_dnd_btn.connect_clicked(move |_| {
+        undo_btn.connect_clicked(move |_| {
+            undo_last_archive_action(&rc);
+        });
+    }
+    {
+        let rc = state.clone();
+        center_dnd_btn.connect_clicked(move |_| {
             let mut s = rc.borrow_mut();
-            s.store.set_dnd(false);
+            s.store.toggle_dnd();
             s.sync_center_header_and_banners();
             s.publish_state();
         });
@@ -3136,6 +3379,7 @@ pub fn run_daemon(paths: KansoNotificationPaths, show_on_start: bool) -> Result<
             };
             rc.borrow().handle_removal_outcome(&outcome);
             schedule_persist_history(&rc);
+            show_undo_bar(&rc, outcome.archived_count);
             rebuild_center_feed(&rc);
             rc.borrow_mut().publish_state();
         });
@@ -3237,7 +3481,10 @@ pub fn run_daemon(paths: KansoNotificationPaths, show_on_start: bool) -> Result<
                     {
                         let mut s = rc.borrow_mut();
                         s.view_mode = match s.view_mode {
-                            CenterViewMode::Active => CenterViewMode::Archive,
+                            CenterViewMode::Active => {
+                                s.hide_undo_bar();
+                                CenterViewMode::Archive
+                            }
                             CenterViewMode::Archive => CenterViewMode::Active,
                         };
                         s.selected_nav = None;
@@ -3247,32 +3494,27 @@ pub fn run_daemon(paths: KansoNotificationPaths, show_on_start: bool) -> Result<
                 }
             }
             if key == keys::Down || key == keys::j {
-                {
-                    let mut s = rc.borrow_mut();
-                    let len = s.nav_items.len();
-                    if len > 0 {
-                        s.selected_nav = Some(match s.selected_nav {
-                            None => 0,
-                            Some(i) => (i + 1) % len,
-                        });
-                    }
+                let mut s = rc.borrow_mut();
+                let len = s.nav_items.len();
+                if len > 0 {
+                    let next = match s.selected_nav {
+                        None => 0,
+                        Some(i) => (i + 1) % len,
+                    };
+                    s.update_selected_nav_in_place(Some(next));
                 }
-                rebuild_center_feed(&rc);
                 return glib::Propagation::Stop;
             }
             if key == keys::Up || key == keys::k {
-                {
-                    let mut s = rc.borrow_mut();
-                    let len = s.nav_items.len();
-                    if len > 0 {
-                        s.selected_nav = Some(match s.selected_nav {
-                            None => len - 1,
-                            Some(0) => len - 1,
-                            Some(i) => i - 1,
-                        });
-                    }
+                let mut s = rc.borrow_mut();
+                let len = s.nav_items.len();
+                if len > 0 {
+                    let next = match s.selected_nav {
+                        None | Some(0) => len - 1,
+                        Some(i) => i - 1,
+                    };
+                    s.update_selected_nav_in_place(Some(next));
                 }
-                rebuild_center_feed(&rc);
                 return glib::Propagation::Stop;
             }
             if key == keys::Return || key == keys::KP_Enter {
@@ -3348,6 +3590,7 @@ pub fn run_daemon(paths: KansoNotificationPaths, show_on_start: bool) -> Result<
                     };
                     rc.borrow().handle_removal_outcome(&outcome);
                     schedule_persist_history(&rc);
+                    show_undo_bar(&rc, outcome.archived_count);
                 }
                 rebuild_center_feed(&rc);
                 rc.borrow_mut().publish_state();

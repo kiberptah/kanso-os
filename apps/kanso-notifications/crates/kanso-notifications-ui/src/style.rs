@@ -22,6 +22,7 @@ const FALLBACK_TOKENS: &str = r#"
 @define-color kanso_fg           #f2f2f2;
 @define-color kanso_fg_muted     #a6a6a6;
 @define-color kanso_urgent       #f87171;
+@define-color popover_bg_color   #282828;
 "#;
 
 const FALLBACK_TYPOGRAPHY: &str = r#"
@@ -181,7 +182,7 @@ window.kanso-notif-toast-window {
 }
 
 .kanso-notif-center-frame {
-    background-color: @kanso_bg;
+    background-color: @kanso_bg_popover;
     color: @kanso_fg;
     border: 1px solid @kanso_outline;
     box-shadow: inset 0 2px 0 @kanso_top_bevel;
@@ -207,12 +208,8 @@ window.kanso-notif-toast-window {
     min-width: 16px;
 }
 
-button.kanso-notif-dnd-btn,
-button.kanso-notif-clear-btn,
-button.kanso-notif-archive-btn,
-button.kanso-notif-back-btn,
-button.kanso-notif-delete-all-btn,
-button.kanso-notif-resume-btn {
+/* Persistent state toggle pill (Mute / Muted) */
+button.kanso-notif-dnd-btn {
     background-color: alpha(@kanso_fg, 0.05);
     background-image: none;
     border: 1px solid @kanso_border;
@@ -222,62 +219,108 @@ button.kanso-notif-resume-btn {
     color: @kanso_fg;
     padding: 4px 9px;
     min-height: 26px;
-    transition: background-color 120ms ease, border-color 120ms ease;
-}
-
-button.kanso-notif-dnd-btn {
     min-width: 72px;
+    transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
 }
 
-button.kanso-notif-back-btn {
-    padding: 4px 7px;
-    min-width: 26px;
-}
-
-button.kanso-notif-dnd-btn:hover,
-button.kanso-notif-clear-btn:hover,
-button.kanso-notif-archive-btn:hover,
-button.kanso-notif-back-btn:hover,
-button.kanso-notif-resume-btn:hover {
+button.kanso-notif-dnd-btn:hover {
     background-color: @kanso_hover;
     border-color: @kanso_border_hi;
 }
 
-button.kanso-notif-delete-all-btn:hover {
-    background-color: alpha(@kanso_urgent, 0.16);
-    border-color: alpha(@kanso_urgent, 0.55);
-    color: @kanso_urgent;
-}
-
-button.kanso-notif-dnd-btn.active,
-button.kanso-notif-archive-btn.active {
+button.kanso-notif-dnd-btn.active {
     background-color: @kanso_active;
     border-color: alpha(@kanso_accent, 0.55);
     color: @kanso_accent;
 }
 
-button.kanso-notif-clear-btn:disabled,
-button.kanso-notif-delete-all-btn:disabled {
-    opacity: 0.40;
+/* Quiet ghost actions (Clear All, Delete All, Back, Archived footer) */
+button.kanso-notif-clear-btn,
+button.kanso-notif-archive-btn,
+button.kanso-notif-back-btn,
+button.kanso-notif-delete-all-btn {
+    background-color: transparent;
+    background-image: none;
+    border: 1px solid transparent;
+    border-radius: 8px;
+    box-shadow: none;
+    outline-style: none;
+    color: @kanso_fg_muted;
+    padding: 4px 9px;
+    min-height: 26px;
+    transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
 }
 
-.kanso-notif-archive-banner {
-    background-color: alpha(@kanso_fg, 0.04);
-    border-bottom: 1px solid @kanso_border;
+button.kanso-notif-back-btn {
+    padding: 4px 7px;
+    min-width: 26px;
+    color: @kanso_fg;
+}
+
+button.kanso-notif-clear-btn:hover,
+button.kanso-notif-archive-btn:hover,
+button.kanso-notif-back-btn:hover {
+    background-color: @kanso_hover;
+    border-color: @kanso_border;
+    color: @kanso_fg;
+}
+
+button.kanso-notif-delete-all-btn:hover {
+    background-color: alpha(@kanso_urgent, 0.14);
+    border-color: alpha(@kanso_urgent, 0.48);
+    color: @kanso_urgent;
+}
+
+button.kanso-notif-clear-btn:disabled,
+button.kanso-notif-delete-all-btn:disabled {
+    opacity: 0.36;
+}
+
+/* Accent-tinted banner action pills (Resume, Undo) */
+button.kanso-notif-resume-btn,
+button.kanso-notif-undo-btn {
+    background-color: @kanso_active;
+    background-image: none;
+    border: 1px solid alpha(@kanso_accent, 0.45);
+    border-radius: 7px;
+    box-shadow: none;
+    outline-style: none;
+    color: @kanso_accent;
+    padding: 2px 9px;
+    min-height: 22px;
+    transition: background-color 120ms ease, border-color 120ms ease;
+}
+
+button.kanso-notif-resume-btn:hover,
+button.kanso-notif-undo-btn:hover {
+    background-color: alpha(@kanso_accent, 0.32);
+    border-color: alpha(@kanso_accent, 0.70);
+}
+
+.kanso-notif-undo-bar {
+    background-color: alpha(@kanso_accent, 0.10);
+    border-top: 1px solid alpha(@kanso_accent, 0.22);
     padding: 6px 14px;
 }
 
-.kanso-notif-archive-banner-label {
-    color: @kanso_fg_muted;
+.kanso-notif-undo-label {
+    color: @kanso_fg;
 }
 
 .kanso-notif-footer {
-    padding: 8px 14px 10px 14px;
+    background-color: alpha(@kanso_bg_elevated, 0.45);
+    padding: 7px 14px 8px 14px;
+    min-height: 28px;
+}
+
+.kanso-notif-footer-note {
+    color: @kanso_fg_muted;
 }
 
 button.kanso-notif-archive-btn {
     padding: 4px 12px;
     min-height: 28px;
+    color: @kanso_fg;
 }
 
 .kanso-notif-archive-pill {
@@ -361,16 +404,20 @@ scrolledwindow.kanso-notif-scroll scrollbar slider:hover {
 /* ---------------- Center Notification Cards & Groups ---------------- */
 
 .kanso-notif-card {
-    background-color: @kanso_bg_elevated;
-    border: 1px solid @kanso_border;
-    border-radius: 11px;
+    background-color: alpha(@kanso_fg, 0.045);
+    border: 1px solid alpha(@kanso_border, 0.78);
+    border-radius: 10px;
     padding: 10px 12px;
     color: @kanso_fg;
     transition: background-color 120ms ease, border-color 120ms ease;
 }
 
 .kanso-notif-card:hover {
-    background-color: alpha(@kanso_fg, 0.08);
+    border-color: @kanso_border;
+}
+
+.kanso-notif-card.clickable:hover {
+    background-color: alpha(@kanso_fg, 0.085);
     border-color: @kanso_border_hi;
 }
 
@@ -389,29 +436,26 @@ scrolledwindow.kanso-notif-scroll scrollbar slider:hover {
 }
 
 .kanso-notif-card.archived {
-    background-color: alpha(@kanso_bg_elevated, 0.72);
-    border-color: alpha(@kanso_border, 0.78);
-    opacity: 0.88;
+    background-color: alpha(@kanso_fg, 0.03);
+    border-color: alpha(@kanso_border, 0.55);
+    opacity: 0.90;
 }
 
 .kanso-notif-card.archived:hover {
-    background-color: alpha(@kanso_fg, 0.07);
+    background-color: alpha(@kanso_fg, 0.055);
     border-color: @kanso_border;
     opacity: 0.96;
 }
 
-button.kanso-notif-empty-link {
-    background-color: transparent;
-    background-image: none;
-    border: none;
-    box-shadow: none;
-    outline-style: none;
-    color: @kanso_accent;
-    padding: 4px 8px;
+.kanso-notif-unread-dot {
+    background-color: @kanso_accent;
+    border-radius: 999px;
+    min-width: 6px;
+    min-height: 6px;
 }
 
-button.kanso-notif-empty-link:hover {
-    text-decoration: underline;
+.kanso-notif-restored-tag {
+    color: alpha(@kanso_fg_muted, 0.80);
 }
 
 .kanso-notif-group-peek {
@@ -617,7 +661,7 @@ button.kanso-notif-reply-send:hover {
 }
 
 .kanso-notif-tooltip {
-    background-color: @kanso_bg_popover;
+    background-color: alpha(@popover_bg_color, 0.94);
     border: 1px solid @kanso_outline;
     border-radius: 8px;
     box-shadow: inset 0 1px 0 @kanso_top_bevel, 0 4px 12px rgba(0, 0, 0, 0.35);
@@ -638,6 +682,8 @@ pub fn build_frame_css(anchor: &AnchorGeometry) -> String {
     let [tl, tr, br, bl] = anchor.corner_radii;
     let [bt, brw, bb, blw] = anchor.border_widths;
     let (bx, by) = anchor.bevel_side.inset_offset_px();
+    let footer_bl = (bl - 1).max(0);
+    let footer_br = (br - 1).max(0);
 
     format!(
         r#"
@@ -647,6 +693,10 @@ pub fn build_frame_css(anchor: &AnchorGeometry) -> String {
     border-color: @kanso_outline;
     border-width: {bt}px {brw}px {bb}px {blw}px;
     box-shadow: inset {bx}px {by}px 0 @kanso_top_bevel;
+}}
+
+.kanso-notif-footer {{
+    border-radius: 0px 0px {footer_br}px {footer_bl}px;
 }}
 "#
     )
@@ -766,22 +816,22 @@ mod tests {
             (
                 TaskbarEdge::Bottom,
                 "box-shadow: inset 0px 2px 0 @kanso_top_bevel;",
-                "border-radius: 14px 14px 0px 0px;",
+                "border-radius: 12px 12px 0px 0px;",
             ),
             (
                 TaskbarEdge::Top,
                 "box-shadow: inset 0px -2px 0 @kanso_top_bevel;",
-                "border-radius: 0px 0px 14px 14px;",
+                "border-radius: 0px 0px 12px 12px;",
             ),
             (
                 TaskbarEdge::Right,
                 "box-shadow: inset 2px 0px 0 @kanso_top_bevel;",
-                "border-radius: 14px 0px 0px 14px;",
+                "border-radius: 12px 0px 0px 12px;",
             ),
             (
                 TaskbarEdge::Left,
                 "box-shadow: inset -2px 0px 0 @kanso_top_bevel;",
-                "border-radius: 0px 14px 14px 0px;",
+                "border-radius: 0px 12px 12px 0px;",
             ),
         ] {
             let geo = resolve_anchor_geometry(&TaskbarHints {
@@ -792,6 +842,7 @@ mod tests {
             let css = build_frame_css(&geo);
             assert!(css.contains(expected_bevel), "{edge:?}: {css}");
             assert!(css.contains(expected_radii), "{edge:?}: {css}");
+            assert!(!css.contains("-1px"), "{edge:?} negative radius: {css}");
         }
     }
 }

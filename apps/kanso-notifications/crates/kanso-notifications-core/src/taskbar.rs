@@ -286,7 +286,7 @@ pub fn load_widget_anchor_hint(paths: &KansoNotificationPaths) -> Option<WidgetA
 pub fn resolve_anchor_geometry(hints: &TaskbarHints) -> AnchorGeometry {
     let floating = hints.margin_px > 0;
     let gap = if floating { 6 } else { 0 };
-    let r = 14;
+    let r = 12;
 
     match hints.edge {
         TaskbarEdge::Bottom => AnchorGeometry {
@@ -373,29 +373,35 @@ pub fn resolve_aligned_anchor_geometry(
     match w.edge {
         TaskbarEdge::Bottom | TaskbarEdge::Top => {
             let center_x = w.widget_x + w.widget_width / 2;
-            let desired_left = if center_x >= w.bar_width / 2 {
-                (w.widget_x + w.widget_width) - pop_w
+            let max_offset = (w.bar_width - pop_w).max(0);
+            if center_x >= w.bar_width / 2 {
+                let desired_right = w.bar_width - (w.widget_x + w.widget_width);
+                geo.anchor_left = false;
+                geo.anchor_right = true;
+                geo.margin_left = 0;
+                geo.margin_right = desired_right.clamp(0, max_offset);
             } else {
-                w.widget_x
-            };
-            let max_left = (w.bar_width - pop_w).max(0);
-            geo.anchor_left = true;
-            geo.anchor_right = false;
-            geo.margin_left = desired_left.clamp(0, max_left);
-            geo.margin_right = 0;
+                geo.anchor_left = true;
+                geo.anchor_right = false;
+                geo.margin_left = w.widget_x.clamp(0, max_offset);
+                geo.margin_right = 0;
+            }
         }
         TaskbarEdge::Right | TaskbarEdge::Left => {
             let center_y = w.widget_y + w.widget_height / 2;
-            let desired_top = if center_y >= w.bar_height / 2 {
-                (w.widget_y + w.widget_height) - pop_h
+            let max_offset = (w.bar_height - pop_h).max(0);
+            if center_y >= w.bar_height / 2 {
+                let desired_bottom = w.bar_height - (w.widget_y + w.widget_height);
+                geo.anchor_top = false;
+                geo.anchor_bottom = true;
+                geo.margin_top = 0;
+                geo.margin_bottom = desired_bottom.clamp(0, max_offset);
             } else {
-                w.widget_y
-            };
-            let max_top = (w.bar_height - pop_h).max(0);
-            geo.anchor_top = true;
-            geo.anchor_bottom = false;
-            geo.margin_top = desired_top.clamp(0, max_top);
-            geo.margin_bottom = 0;
+                geo.anchor_top = true;
+                geo.anchor_bottom = false;
+                geo.margin_top = w.widget_y.clamp(0, max_offset);
+                geo.margin_bottom = 0;
+            }
         }
     }
 
@@ -536,11 +542,36 @@ window { min-height: 48px; }
             widget_height: 45,
         };
         let geo = resolve_aligned_anchor_geometry(&hints, Some(&widget), 388, 300);
-        assert!(geo.anchor_left);
-        assert!(!geo.anchor_right);
-        assert_eq!(geo.margin_left, 1840 + 36 - 388);
+        assert!(!geo.anchor_left);
+        assert!(geo.anchor_right);
+        assert_eq!(geo.margin_right, 1920 - (1840 + 36));
         let cutout = geo.backdrop_cutout_rect(1920, 1027, 388, 300).unwrap();
         assert_eq!(cutout.x, 1840 + 36 - 388);
         assert_eq!(cutout.y, 1027 - 300);
+
+        // Vertical right-edge bar bottom-half alignment anchors to bottom so height growth
+        // expands smoothly upward without a 1-frame margin jump.
+        let right_hints = TaskbarHints {
+            edge: TaskbarEdge::Right,
+            ..TaskbarHints::default()
+        };
+        let right_widget = WidgetAnchorHint {
+            edge: TaskbarEdge::Right,
+            output: Some("HDMI-A-2".to_string()),
+            margin_px: 0,
+            bar_width: 54,
+            bar_height: 1080,
+            widget_x: 4,
+            widget_y: 1018,
+            widget_width: 46,
+            widget_height: 47,
+        };
+        let rgeo = resolve_aligned_anchor_geometry(&right_hints, Some(&right_widget), 388, 300);
+        assert!(rgeo.anchor_bottom);
+        assert!(!rgeo.anchor_top);
+        assert_eq!(rgeo.margin_bottom, 1080 - (1018 + 47));
+        let rcut = rgeo.backdrop_cutout_rect(1866, 1080, 388, 300).unwrap();
+        assert_eq!(rcut.x, 1866 - 388);
+        assert_eq!(rcut.y, 1018 + 47 - 300);
     }
 }

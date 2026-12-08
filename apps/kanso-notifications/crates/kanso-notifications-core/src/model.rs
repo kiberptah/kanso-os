@@ -225,6 +225,7 @@ pub struct NotifyOutcome {
 pub struct RemovalOutcome {
     pub closed_dbus: Vec<(u32, CloseReason)>,
     pub permanently_removed: Vec<u32>,
+    pub archived_count: usize,
 }
 
 #[derive(Debug, Clone)]
@@ -502,6 +503,14 @@ impl NotificationStore {
         let mut set: HashSet<u32> = self.records.keys().copied().collect();
         set.extend(self.archive_records.keys().copied());
         set
+    }
+
+    pub fn unread_active_ids(&self) -> HashSet<u32> {
+        self.records
+            .values()
+            .filter(|r| r.in_center && r.unread)
+            .map(|r| r.id)
+            .collect()
     }
 
     pub fn all_records_newest_first(&self) -> Vec<&NotificationRecord> {
@@ -830,6 +839,7 @@ impl NotificationStore {
         if self.config.archive_enabled {
             let evicted = self.push_into_archive(rec, now_epoch_ms);
             out.permanently_removed.extend(evicted);
+            out.archived_count = usize::from(self.archive_records.contains_key(&id));
             if record_undo {
                 self.push_undo_batch(vec![id]);
             }
@@ -909,6 +919,7 @@ impl NotificationStore {
                 archived_batch.push(id);
             }
         }
+        out.archived_count = archived_batch.len();
         if !archived_batch.is_empty() {
             self.push_undo_batch(archived_batch);
         }
@@ -939,6 +950,7 @@ impl NotificationStore {
                 }
             }
         }
+        out.archived_count = archived_batch.len();
         if !archived_batch.is_empty() {
             self.push_undo_batch(archived_batch);
         }
