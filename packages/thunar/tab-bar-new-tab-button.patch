@@ -1,6 +1,18 @@
 --- a/thunar/thunar-window.c
 +++ b/thunar/thunar-window.c
-@@ -3269,6 +3269,7 @@
+@@ -208,6 +208,11 @@
+                                     gint          position,
+                                     GtkWidget    *view);
+ static void
++thunar_window_notebook_add_new_tab_at (ThunarWindow        *window,
++                                       ThunarFile          *directory,
++                                       ThunarNewTabBehavior behavior,
++                                       gint                 position);
++static void
+ kanso_pane_tab_bar_sync (GtkWidget *notebook,
+                          gboolean   animate_scroll);
+ static void
+@@ -3269,6 +3274,7 @@
    GtkWidget     *bar_box;
    GtkWidget     *prev_btn;
    GtkWidget     *next_btn;
@@ -8,7 +20,7 @@
    GtkWidget     *scroll;
    GtkWidget     *event_box;
    GtkWidget     *strip;
-@@ -3390,6 +3391,7 @@
+@@ -3390,6 +3396,7 @@
    bar->bar_box = NULL;
    bar->prev_btn = NULL;
    bar->next_btn = NULL;
@@ -16,7 +28,7 @@
    bar->scroll = NULL;
    bar->event_box = NULL;
    bar->strip = NULL;
-@@ -3558,6 +3560,7 @@
+@@ -3558,6 +3565,7 @@
    GtkAdjustment *hadj;
    gint           bar_w;
    gint           strip_nat_w = 0;
@@ -24,7 +36,7 @@
    gboolean       overflow;
    gint           cur_page;
    gint           n_pages;
-@@ -3574,8 +3577,10 @@
+@@ -3574,8 +3582,10 @@
    bar->updating_arrows = TRUE;
  
    gtk_widget_get_preferred_width (bar->strip, NULL, &strip_nat_w);
@@ -36,7 +48,7 @@
  
    if (gtk_widget_get_visible (bar->prev_btn) != overflow)
      gtk_widget_set_visible (bar->prev_btn, overflow);
-@@ -3819,6 +3824,34 @@
+@@ -3819,6 +3829,34 @@
  
  
  
@@ -63,7 +75,7 @@
 +    }
 +
 +  if (directory != NULL)
-+    thunar_window_notebook_add_new_tab (bar->window, directory, THUNAR_NEW_TAB_BEHAVIOR_SWITCH);
++    thunar_window_notebook_add_new_tab_at (bar->window, directory, THUNAR_NEW_TAB_BEHAVIOR_SWITCH, -1);
 +}
 +
 +
@@ -71,7 +83,7 @@
  static gboolean
  kanso_pane_tab_bar_scroll_event (GtkWidget       *widget,
                                   GdkEventScroll  *event,
-@@ -4652,6 +4685,7 @@
+@@ -4652,6 +4690,7 @@
    KansoPaneTabBar *bar;
    GtkWidget       *prev_icon;
    GtkWidget       *next_icon;
@@ -79,7 +91,7 @@
    GtkGesture      *reorder_gesture;
  
    bar = g_new0 (KansoPaneTabBar, 1);
-@@ -4691,12 +4725,13 @@
+@@ -4691,12 +4730,13 @@
    bar->scroll = gtk_scrolled_window_new (NULL, NULL);
    gtk_scrolled_window_set_policy (GTK_SCROLLED_WINDOW (bar->scroll), GTK_POLICY_EXTERNAL, GTK_POLICY_NEVER);
    gtk_scrolled_window_set_shadow_type (GTK_SCROLLED_WINDOW (bar->scroll), GTK_SHADOW_NONE);
@@ -94,7 +106,7 @@
    gtk_style_context_add_class (gtk_widget_get_style_context (bar->scroll), "kanso-pane-tab-scroll");
    gtk_widget_add_events (bar->scroll,
                           GDK_BUTTON_PRESS_MASK | GDK_BUTTON_RELEASE_MASK
-@@ -4736,7 +4771,7 @@
+@@ -4736,7 +4776,7 @@
    g_signal_connect (G_OBJECT (reorder_gesture), "cancel", G_CALLBACK (kanso_pane_tab_bar_drag_cancel), bar);
    g_object_set_data_full (G_OBJECT (bar->scroll), "kanso-reorder-gesture", reorder_gesture, g_object_unref);
  
@@ -103,7 +115,7 @@
  
    bar->next_btn = gtk_button_new ();
    gtk_button_set_relief (GTK_BUTTON (bar->next_btn), GTK_RELIEF_NONE);
-@@ -4752,7 +4787,24 @@
+@@ -4752,7 +4792,24 @@
    gtk_widget_show (next_icon);
    g_signal_connect (G_OBJECT (bar->next_btn), "clicked", G_CALLBACK (kanso_pane_tab_bar_next_clicked), bar);
    g_signal_connect (G_OBJECT (bar->next_btn), "scroll-event", G_CALLBACK (kanso_pane_tab_bar_scroll_event), bar);
@@ -129,3 +141,96 @@
  
    gtk_box_pack_start (GTK_BOX (bar->pane_box), bar->bar_box, FALSE, FALSE, 0);
    gtk_box_pack_start (GTK_BOX (bar->pane_box), notebook, TRUE, TRUE, 0);
+@@ -4904,10 +4961,11 @@
+ 
+ 
+ 
+-void
+-thunar_window_notebook_add_new_tab (ThunarWindow        *window,
+-                                    ThunarFile          *directory,
+-                                    ThunarNewTabBehavior behavior)
++static void
++thunar_window_notebook_add_new_tab_at (ThunarWindow        *window,
++                                       ThunarFile          *directory,
++                                       ThunarNewTabBehavior behavior,
++                                       gint                 position)
+ {
+   ThunarHistory *history = NULL;
+   GtkWidget     *view;
+@@ -4927,7 +4985,6 @@
+   view_type = thunar_window_view_type_for_directory (window, directory);
+ 
+   /* insert the new view */
+-  page_num = gtk_notebook_get_current_page (GTK_NOTEBOOK (window->notebook_selected));
+   view = thunar_window_create_view (window, directory, view_type);
+ 
+   /* history is updated only on 'change-directory' signal. */
+@@ -4936,7 +4993,7 @@
+   if (G_LIKELY (history))
+     thunar_history_add (history, directory);
+ 
+-  thunar_window_notebook_insert_page (window, page_num + 1, view);
++  thunar_window_notebook_insert_page (window, position, view);
+ 
+   /* switch to the new view */
+   g_object_get (G_OBJECT (window->preferences), "misc-switch-to-new-tab", &switch_to_new_tab, NULL);
+@@ -4954,6 +5011,17 @@
+ 
+ 
+ void
++thunar_window_notebook_add_new_tab (ThunarWindow        *window,
++                                    ThunarFile          *directory,
++                                    ThunarNewTabBehavior behavior)
++{
++  gint page_num = gtk_notebook_get_current_page (GTK_NOTEBOOK (window->notebook_selected));
++  thunar_window_notebook_add_new_tab_at (window, directory, behavior, page_num + 1);
++}
++
++
++
++void
+ thunar_window_notebook_open_new_tab (ThunarWindow *window,
+                                      ThunarFile   *directory)
+ {
+@@ -5514,6 +5582,8 @@
+                                    GtkWidget    *menu_item)
+ {
+   ThunarFile *directory = thunar_window_get_current_directory (window);
++  gboolean    has_insert_pos = FALSE;
++  gint        insert_pos = -1;
+ 
+   if (GTK_IS_MENU_ITEM (menu_item))
+     {
+@@ -5526,17 +5596,25 @@
+         thunar_window_paned_notebooks_switch (window);
+ 
+       if (THUNAR_IS_NAVIGATOR (target_page)
+-          && GTK_IS_NOTEBOOK (target_notebook)
+-          && gtk_notebook_page_num (GTK_NOTEBOOK (target_notebook), target_page) >= 0)
++          && GTK_IS_NOTEBOOK (target_notebook))
+         {
+-          ThunarFile *tab_dir = thunar_navigator_get_current_directory (THUNAR_NAVIGATOR (target_page));
+-          if (tab_dir != NULL)
+-            directory = tab_dir;
++          gint tab_idx = gtk_notebook_page_num (GTK_NOTEBOOK (target_notebook), target_page);
++          if (tab_idx >= 0)
++            {
++              ThunarFile *tab_dir = thunar_navigator_get_current_directory (THUNAR_NAVIGATOR (target_page));
++              if (tab_dir != NULL)
++                directory = tab_dir;
++              insert_pos = tab_idx + 1;
++              has_insert_pos = TRUE;
++            }
+         }
+     }
+ 
+-  /* open new tab with target or current directory as default */
+-  thunar_window_notebook_add_new_tab (window, directory, THUNAR_NEW_TAB_BEHAVIOR_SWITCH);
++  /* open new tab next to the clicked tab (if from a tab context menu) or current tab */
++  if (has_insert_pos)
++    thunar_window_notebook_add_new_tab_at (window, directory, THUNAR_NEW_TAB_BEHAVIOR_SWITCH, insert_pos);
++  else
++    thunar_window_notebook_add_new_tab (window, directory, THUNAR_NEW_TAB_BEHAVIOR_SWITCH);
+ 
+   /* required in case of shortcut activation, in order to signal that the accel key got handled */
+   return TRUE;

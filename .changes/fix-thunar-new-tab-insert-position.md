@@ -1,0 +1,1 @@
+- **fix(thunar):** Make the tab-bar `+` New Tab button always append the new tab at the end of the pane's tab strip, while keeping the tab context menu's "New Tab" action inserting directly next to the right-clicked tab (`thunar` `4.20.10-1.25`).
