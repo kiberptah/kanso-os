@@ -3,7 +3,7 @@
 
 pkgname=wayfire
 pkgver=0.11.0
-pkgrel=1.43
+pkgrel=1.44
 pkgdesc='3D Wayland compositor with Kanso OS Acrylic Kawase blur shader and ext-toplevel capture support'
 arch=('x86_64')
 url='https://wayfire.org/'
@@ -66,6 +66,7 @@ source=(
   'clipboard-persist.patch'
   'primary-selection.patch'
   'window-menu-ipc-and-comfort-size.patch'
+  'scale-mosaic.patch'
 )
 b2sums=(
   'e647a8c659fdcad29dfdc3fdbf0041607030c79ba176e6eea6fcdca533feb56411ec7d86b12cc1372849c594e416b9a162d0466a553013827e3cfffa06db2e33'
@@ -93,6 +94,7 @@ b2sums=(
   'b29e9372210d9810d4d2f3e15a06d618711e8c288be065d5c3214267bb930a7beeb1da09522669d2cc05f4e38db5335ad80ffda4a2692080937d3b19c1a0a8d7'
   '0cd4a81a99c9b8e135c4e23f688bc8f60ae3c918f9aca2cfaadc78c529dabbf87720cf7069cd75811767fb12f50b63a6817aa559492bc7aa9a57ab402b263fcb'
   '3bc0772a58194dcd8973df31e34dcd4af6cb989c58d5c754be051298e283f3fd12b2b960f743ee12760b42ab1cbaa86a56dece374e94950df11e261704f88663'
+  '9d28f704306ff4f9d66b50a128a57ff3638a49318d117de190279cf49ebbd5123ba82c143c196ce690e2fa2348d670e65fb8e2831810335663fc57ac90fdde18'
 )
 
 prepare() {
@@ -166,6 +168,9 @@ prepare() {
 
   # Expose view-show-window-menu IPC event, wm-actions/set-maximized, and wm-actions/set-comfort-size
   patch -Np1 -i "${srcdir}/window-menu-ipc-and-comfort-size.patch"
+
+  # macOS Mission Control-style proportional mosaic layout, hover accent highlight, capsule title pill with close button, and backdrop scrim in scale
+  patch -Np1 -i "${srcdir}/scale-mosaic.patch"
 }
 
 build() {

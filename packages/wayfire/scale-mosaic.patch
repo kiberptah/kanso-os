@@ -1,0 +1,2725 @@
+diff --git a/metadata/scale.xml b/metadata/scale.xml
+index d4d26f06..048e02ec 100644
+--- a/metadata/scale.xml
++++ b/metadata/scale.xml
+@@ -42,6 +42,29 @@
+ 				<_long>Whether to close scale when a new view is mapped.</_long>
+ 				<default>false</default>
+ 			</option>
++			<option name="layout_mode" type="string">
++				<_short>Layout Mode</_short>
++				<_long>Arrangement algorithm for scaled windows (proportional mosaic or uniform grid).</_long>
++				<default>mosaic</default>
++				<desc>
++					<value>mosaic</value>
++					<_name>Mosaic (Proportional)</_name>
++				</desc>
++				<desc>
++					<value>grid</value>
++					<_name>Grid (Uniform)</_name>
++				</desc>
++			</option>
++			<option name="click_empty_close" type="bool">
++				<_short>Dismiss on empty click</_short>
++				<_long>Whether clicking empty background space dismisses scale.</_long>
++				<default>true</default>
++			</option>
++			<option name="show_close_button" type="bool">
++				<_short>Show close button on pill</_short>
++				<_long>Whether to display an interactive close button inside the title pill.</_long>
++				<default>true</default>
++			</option>
+ 		</group>
+ 		<group>
+ 			<_short>Appearance</_short>
+@@ -90,15 +113,20 @@
+ 					<_name>For all views</_name>
+ 				</desc>
+ 			</option>
++			<option name="title_font" type="string">
++				<_short>Font for title pill</_short>
++				<_long>Pango font family and weight used for the view title pill.</_long>
++				<default>Google Sans Medium</default>
++			</option>
+ 			<option name="title_font_size" type="int">
+ 				<_short>Font size for title</_short>
+ 				<_long>Size of font used to display an overlay of each view's title.</_long>
+-				<default>16</default>
++				<default>13</default>
+ 			</option>
+ 			<option name="title_position" type="string">
+ 				<_short>Position for title</_short>
+ 				<_long>Position for overlays of views' titles when shown.</_long>
+-				<default>center</default>
++				<default>bottom</default>
+ 				<desc>
+ 					<value>top</value>
+ 					<_name>Top</_name>
+@@ -114,13 +142,33 @@
+ 			</option>
+ 			<option name="bg_color" type="color">
+ 				<_short>Background color</_short>
+-				<_long>Background color for title overlay text.</_long>
+-				<default>0.1 0.1 0.1 0.9</default>
++				<_long>Background color for title overlay pill.</_long>
++				<default>0.086 0.086 0.086 0.880</default>
+ 			</option>
+ 			<option name="text_color" type="color">
+ 				<_short>Text color</_short>
+-				<_long>Text color for title overlay.</_long>
+-				<default>0.8 0.8 0.8 1.0</default>
++				<_long>Text color for title overlay pill.</_long>
++				<default>0.950 0.950 0.950 0.960</default>
++			</option>
++			<option name="border_color" type="color">
++				<_short>Pill border color</_short>
++				<_long>Outline border color for title overlay pill.</_long>
++				<default>1.000 1.000 1.000 0.180</default>
++			</option>
++			<option name="highlight_color" type="color">
++				<_short>Hover highlight color</_short>
++				<_long>Accent ring color drawn around the hovered or selected window.</_long>
++				<default>0.655 0.545 0.980 0.850</default>
++			</option>
++			<option name="close_hover_color" type="color">
++				<_short>Close button hover color</_short>
++				<_long>Fill color of the close button when hovered.</_long>
++				<default>0.937 0.267 0.267 0.920</default>
++			</option>
++			<option name="backdrop_color" type="color">
++				<_short>Backdrop scrim color</_short>
++				<_long>Translucent backdrop scrim rendered behind scaled windows.</_long>
++				<default>0.000 0.000 0.000 0.280</default>
+ 			</option>
+ 		</group>
+ 	</plugin>
+diff --git a/plugins/scale/scale-title-overlay.cpp b/plugins/scale/scale-title-overlay.cpp
+index ace59de9..25177d91 100644
+--- a/plugins/scale/scale-title-overlay.cpp
++++ b/plugins/scale/scale-title-overlay.cpp
+@@ -10,6 +10,8 @@
+ #include "wayfire/view-helpers.hpp"
+ #include "wayfire/view-transform.hpp"
+ 
++#include <algorithm>
++#include <cmath>
+ #include <memory>
+ #include <wayfire/opengl.hpp>
+ #include <wayfire/util/log.hpp>
+@@ -17,51 +19,52 @@
+ #include <wayfire/scene.hpp>
+ #include <wayfire/scene-render.hpp>
+ 
+-/**
+- * Class storing an overlay with a view's title, only stored for parent views.
+- */
+-struct view_title_texture_t : public wf::custom_data_t
++namespace
+ {
+-    wayfire_toplevel_view view;
+-    wf::cairo_text_t overlay;
+-    wf::cairo_text_t::params par;
+-    bool overflow = false;
+-    wayfire_toplevel_view dialog; /* the texture should be rendered on top of this dialog */
++constexpr int PILL_SHADOW_X   = 8;
++constexpr int PILL_SHADOW_TOP = 4;
++constexpr int PILL_SHADOW_BOT = 10;
++constexpr int RING_PAD        = 6;
++constexpr int CLOSE_HIT_PAD   = 3;
+ 
+-    /**
+-     * Render the overlay text in our texture, cropping it to the size by
+-     * the given box.
+-     */
+-    void update_overlay_texture(wf::dimensions_t dim)
+-    {
+-        par.max_size = dim;
+-        update_overlay_texture();
+-    }
++bool colors_equal(const wf::color_t& a, const wf::color_t& b)
++{
++    return std::fabs(a.r - b.r) < 1e-4 &&
++           std::fabs(a.g - b.g) < 1e-4 &&
++           std::fabs(a.b - b.b) < 1e-4 &&
++           std::fabs(a.a - b.a) < 1e-4;
++}
+ 
+-    void update_overlay_texture()
+-    {
+-        auto res = overlay.render_text(view->get_title(), par);
+-        overflow = res.width > overlay.get_size().width;
+-    }
++void cairo_rounded_rect(cairo_t *cr, double x, double y, double w, double h, double r)
++{
++    r = std::clamp(r, 0.0, std::min(w, h) * 0.5);
++    cairo_new_sub_path(cr);
++    cairo_arc(cr, x + w - r, y + r, r, -M_PI * 0.5, 0.0);
++    cairo_arc(cr, x + w - r, y + h - r, r, 0.0, M_PI * 0.5);
++    cairo_arc(cr, x + r, y + h - r, r, M_PI * 0.5, M_PI);
++    cairo_arc(cr, x + r, y + r, r, M_PI, M_PI * 1.5);
++    cairo_close_path(cr);
++}
+ 
+-    wf::signal::connection_t<wf::view_title_changed_signal> view_changed_title =
+-        [=] (wf::view_title_changed_signal *ev)
++wf::geometry_t union_geometry(const wf::geometry_t& a, const wf::geometry_t& b)
++{
++    if (a.width <= 0 || a.height <= 0)
+     {
+-        update_overlay_texture();
+-    };
++        return b;
++    }
+ 
+-    view_title_texture_t(wayfire_toplevel_view v, int font_size, const wf::color_t& bg_color,
+-        const wf::color_t& text_color, float output_scale) : view(v)
++    if (b.width <= 0 || b.height <= 0)
+     {
+-        par.font_size    = font_size;
+-        par.bg_color     = bg_color;
+-        par.text_color   = text_color;
+-        par.exact_size   = true;
+-        par.output_scale = output_scale;
+-
+-        view->connect(&view_changed_title);
++        return a;
+     }
+-};
++
++    double x1 = std::min(a.x, b.x);
++    double y1 = std::min(a.y, b.y);
++    double x2 = std::max(a.x + a.width, b.x + b.width);
++    double y2 = std::max(a.y + a.height, b.y + b.height);
++    return {x1, y1, x2 - x1, y2 - y1};
++}
++}
+ 
+ namespace wf
+ {
+@@ -77,37 +80,55 @@ class title_overlay_node_t : public node_t
+         BOTTOM,
+     };
+ 
+-    /* save the transformed view, since we need it in the destructor */
+     wayfire_toplevel_view view;
+-    /* the position on the screen we currently render to */
+-    wf::geometry_t geometry{0, 0, 0, 0};
+     scale_show_title_t& parent;
+-    unsigned int text_height; /* set in the constructor, should not change */
+-    position pos = position::CENTER;
+-    /* Whether we are currently rendering the overlay by this transformer.
+-     * Set in the pre-render hook and used in the render function. */
+-    bool overlay_shown = false;
+-    wf::wl_idle_call idle_update_title;
++    position pos = position::BOTTOM;
++
++    /* Current cached draw geometries in output-local coordinates */
++    wf::geometry_t ring_geometry{0, 0, 0, 0};
++    wf::geometry_t pill_draw_geometry{0, 0, 0, 0};
++    wf::geometry_t pill_box{0, 0, 0, 0};
++    wf::geometry_t close_box{0, 0, 0, 0};
++    wf::geometry_t total_geometry{0, 0, 0, 0};
++
++    bool show_ring = false;
++    bool show_pill = false;
++
++    wf::owned_texture_t ring_texture;
++    wf::owned_texture_t pill_texture;
++
++    /* Cache keys for avoiding redundant Cairo rasterization */
++    int cached_ring_w = 0;
++    int cached_ring_h = 0;
++    float cached_ring_scale = 0.0f;
++    double cached_ring_radius = 0.0;
++    wf::color_t cached_ring_color{0, 0, 0, 0};
++
++    std::string cached_title;
++    std::string cached_font;
++    int cached_font_size = 0;
++    int cached_max_pill_w = 0;
++    float cached_pill_scale = 0.0f;
++    bool cached_has_close = false;
++    bool cached_close_hovered = false;
++    wf::color_t cached_bg_color{0, 0, 0, 0};
++    wf::color_t cached_text_color{0, 0, 0, 0};
++    wf::color_t cached_border_color{0, 0, 0, 0};
++    wf::color_t cached_close_hover_color{0, 0, 0, 0};
++    int cached_pill_w = 0;
++    int cached_pill_h = 0;
++    int cached_btn_d  = 0;
++    int cached_btn_right_pad = 0;
+ 
+-  private:
+-    /**
+-     * Gets the overlay texture stored with the given view.
+-     */
+-    view_title_texture_t& get_overlay_texture(wayfire_toplevel_view view)
++    wf::wl_idle_call idle_update_title;
++    wf::signal::connection_t<wf::view_title_changed_signal> on_title_changed =
++        [this] (wf::view_title_changed_signal*)
+     {
+-        auto data = view->get_data<view_title_texture_t>();
+-        if (!data)
+-        {
+-            auto new_data = new view_title_texture_t(view, parent.title_font_size,
+-                parent.bg_color, parent.text_color, parent.output->handle->scale);
+-            view->store_data<view_title_texture_t>(std::unique_ptr<view_title_texture_t>(
+-                new_data));
+-            return *new_data;
+-        }
+-
+-        return *data.get();
+-    }
++        cached_title.clear();
++        update_overlay();
++    };
+ 
++  private:
+     wf::geometry_t get_scaled_bbox(wayfire_toplevel_view v)
+     {
+         auto tr = v->get_transformed_node()->
+@@ -122,141 +143,483 @@ class title_overlay_node_t : public node_t
+         return v->get_bounding_box();
+     }
+ 
+-    wf::dimensions_t find_maximal_title_size()
++    bool is_topmost_target()
+     {
+-        wf::dimensions_t max_size = {0, 0};
+-        auto parent = find_topmost_parent(view);
+-
+-        for (auto v : parent->enumerate_views())
++        auto top = find_topmost_parent(view);
++        while (!top->children.empty())
+         {
+-            if (!v->get_transformed_node()->is_enabled())
+-            {
+-                continue;
+-            }
++            top = top->children[0];
++        }
++
++        return view == top;
++    }
++
++    bool is_hovered_view() const
++    {
++        auto top = find_topmost_parent(view);
++        return parent.last_title_overlay == top;
++    }
+ 
+-            auto bbox = get_scaled_bbox(v);
+-            max_size.width  = std::max(max_size.width, (int)std::ceil(bbox.width));
+-            max_size.height = std::max(max_size.height, (int)std::ceil(bbox.height));
++    void ensure_ring_texture(int bbox_w, int bbox_h, double view_scale,
++        float output_scale, const wf::color_t& hc)
++    {
++        double radius = std::round(std::clamp(20.0 * view_scale, 8.0, 20.0) * 2.0) * 0.5;
++        if (ring_texture.get_texture() &&
++            cached_ring_w == bbox_w &&
++            cached_ring_h == bbox_h &&
++            std::fabs(cached_ring_scale - output_scale) < 1e-3f &&
++            std::fabs(cached_ring_radius - radius) < 1e-3 &&
++            colors_equal(cached_ring_color, hc))
++        {
++            return;
+         }
+ 
+-        return max_size;
++        cached_ring_w      = bbox_w;
++        cached_ring_h      = bbox_h;
++        cached_ring_scale  = output_scale;
++        cached_ring_radius = radius;
++        cached_ring_color  = hc;
++
++        const int logical_w = bbox_w + 2 * RING_PAD;
++        const int logical_h = bbox_h + 2 * RING_PAD;
++        const int surf_w = std::max(1, (int)std::ceil(logical_w * output_scale));
++        const int surf_h = std::max(1, (int)std::ceil(logical_h * output_scale));
++
++        cairo_surface_t *surface = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, surf_w, surf_h);
++        cairo_t *cr = cairo_create(surface);
++        cairo_scale(cr, output_scale, output_scale);
++        cairo_set_operator(cr, CAIRO_OPERATOR_CLEAR);
++        cairo_paint(cr);
++        cairo_set_operator(cr, CAIRO_OPERATOR_OVER);
++
++        // Soft outer accent halo
++        cairo_rounded_rect(cr, RING_PAD - 2.0, RING_PAD - 2.0,
++            bbox_w + 4.0, bbox_h + 4.0, radius + 2.0);
++        cairo_set_source_rgba(cr, hc.r, hc.g, hc.b, hc.a * 0.24);
++        cairo_set_line_width(cr, 5.0);
++        cairo_stroke(cr);
++
++        // Crisp accent focus ring hugging the window frame
++        cairo_rounded_rect(cr, RING_PAD - 1.25, RING_PAD - 1.25,
++            bbox_w + 2.5, bbox_h + 2.5, radius + 1.25);
++        cairo_set_source_rgba(cr, hc.r, hc.g, hc.b, hc.a);
++        cairo_set_line_width(cr, 2.5);
++        cairo_stroke(cr);
++
++        cairo_surface_flush(surface);
++        ring_texture = wf::owned_texture_t{surface};
++
++        cairo_destroy(cr);
++        cairo_surface_destroy(surface);
+     }
+ 
+-    /**
+-     * Check if this view should display an overlay.
+-     */
+-    bool should_have_overlay()
++    void ensure_pill_texture(int bbox_w, float output_scale, bool close_hov)
+     {
+-        if (this->parent.show_view_title_overlay ==
+-            scale_show_title_t::title_overlay_t::NEVER)
++        auto top = find_topmost_parent(view);
++        std::string title = top->get_title();
++        if (title.empty())
+         {
+-            return false;
++            title = top->get_app_id();
+         }
+ 
+-        auto parent = find_topmost_parent(view);
++        if (title.empty())
++        {
++            title = "Window";
++        }
+ 
+-        if ((this->parent.show_view_title_overlay ==
+-             scale_show_title_t::title_overlay_t::MOUSE) &&
+-            (this->parent.last_title_overlay != parent))
++        const std::string font_name = parent.title_font;
++        const int font_size = std::clamp((int)parent.title_font_size, 9, 32);
++        const bool has_close = parent.show_close_button;
++        const wf::color_t bg = parent.bg_color;
++        const wf::color_t tc = parent.text_color;
++        const wf::color_t bc = parent.border_color;
++        const wf::color_t ch = parent.close_hover_color;
++
++        int max_pill_w = std::clamp(bbox_w - 20, 96, 420);
++        if (bbox_w < 116)
+         {
+-            return false;
++            max_pill_w = std::max(72, bbox_w - 8);
+         }
+ 
+-        while (!parent->children.empty())
++        if (pill_texture.get_texture() &&
++            cached_title == title &&
++            cached_font == font_name &&
++            cached_font_size == font_size &&
++            cached_max_pill_w == max_pill_w &&
++            std::fabs(cached_pill_scale - output_scale) < 1e-3f &&
++            cached_has_close == has_close &&
++            cached_close_hovered == close_hov &&
++            colors_equal(cached_bg_color, bg) &&
++            colors_equal(cached_text_color, tc) &&
++            colors_equal(cached_border_color, bc) &&
++            colors_equal(cached_close_hover_color, ch))
+         {
+-            parent = parent->children[0];
++            return;
+         }
+ 
+-        return view == parent;
++        cached_title             = title;
++        cached_font              = font_name;
++        cached_font_size         = font_size;
++        cached_max_pill_w        = max_pill_w;
++        cached_pill_scale        = output_scale;
++        cached_has_close         = has_close;
++        cached_close_hovered     = close_hov;
++        cached_bg_color          = bg;
++        cached_text_color        = tc;
++        cached_border_color      = bc;
++        cached_close_hover_color = ch;
++
++        const double pill_h    = std::max(30.0, (double)font_size + 19.0);
++        const double btn_d     = std::max(18.0, pill_h - 10.0);
++        const double right_pad = has_close ? (pill_h - btn_d) * 0.5 : 14.0;
++        const double left_pad  = 14.0;
++        const double gap       = has_close ? 10.0 : 0.0;
++        const double max_text_w = std::max(24.0,
++            max_pill_w - left_pad - gap - (has_close ? btn_d : 0.0) - right_pad);
++
++        // Measure text with Pango on a tiny scratch surface
++        cairo_surface_t *measure_surf = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 1, 1);
++        cairo_t *measure_cr = cairo_create(measure_surf);
++        PangoLayout *layout = pango_cairo_create_layout(measure_cr);
++        PangoFontDescription *font_desc = pango_font_description_from_string(
++            font_name.empty() ? "sans-serif Medium" : font_name.c_str());
++        pango_font_description_set_absolute_size(font_desc, font_size * PANGO_SCALE);
++        pango_layout_set_font_description(layout, font_desc);
++        pango_layout_set_text(layout, title.c_str(), -1);
++        pango_layout_set_single_paragraph_mode(layout, TRUE);
++        pango_layout_set_ellipsize(layout, PANGO_ELLIPSIZE_END);
++        pango_layout_set_width(layout, (int)std::floor(max_text_w * PANGO_SCALE));
++
++        PangoRectangle ink_rect, logical_rect;
++        pango_layout_get_pixel_extents(layout, &ink_rect, &logical_rect);
++
++        const double text_w = std::min((double)logical_rect.width, max_text_w);
++        const double min_pill_w = has_close ? 72.0 : 48.0;
++        const double pill_w = std::clamp(
++            std::ceil(left_pad + text_w + gap + (has_close ? btn_d : 0.0) + right_pad),
++            min_pill_w, (double)max_pill_w);
++
++        g_object_unref(layout);
++        cairo_destroy(measure_cr);
++        cairo_surface_destroy(measure_surf);
++
++        cached_pill_w        = (int)std::round(pill_w);
++        cached_pill_h        = (int)std::round(pill_h);
++        cached_btn_d         = (int)std::round(btn_d);
++        cached_btn_right_pad = (int)std::round(right_pad);
++
++        const int logical_surf_w = cached_pill_w + 2 * PILL_SHADOW_X;
++        const int logical_surf_h = cached_pill_h + PILL_SHADOW_TOP + PILL_SHADOW_BOT;
++        const int surf_w = std::max(1, (int)std::ceil(logical_surf_w * output_scale));
++        const int surf_h = std::max(1, (int)std::ceil(logical_surf_h * output_scale));
++
++        cairo_surface_t *surface = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, surf_w, surf_h);
++        cairo_t *cr = cairo_create(surface);
++        cairo_scale(cr, output_scale, output_scale);
++        cairo_set_operator(cr, CAIRO_OPERATOR_CLEAR);
++        cairo_paint(cr);
++        cairo_set_operator(cr, CAIRO_OPERATOR_OVER);
++
++        const double px = PILL_SHADOW_X;
++        const double py = PILL_SHADOW_TOP;
++        const double pr = pill_h * 0.5;
++
++        // Soft multi-pass capsule drop shadow
++        cairo_rounded_rect(cr, px - 2.0, py + 3.0, pill_w + 4.0, pill_h + 2.0, pr + 2.0);
++        cairo_set_source_rgba(cr, 0.0, 0.0, 0.0, 0.08);
++        cairo_fill(cr);
++
++        cairo_rounded_rect(cr, px - 1.0, py + 2.0, pill_w + 2.0, pill_h + 1.0, pr + 1.0);
++        cairo_set_source_rgba(cr, 0.0, 0.0, 0.0, 0.14);
++        cairo_fill(cr);
++
++        cairo_rounded_rect(cr, px, py + 1.0, pill_w, pill_h, pr);
++        cairo_set_source_rgba(cr, 0.0, 0.0, 0.0, 0.22);
++        cairo_fill(cr);
++
++        // Pill body
++        cairo_rounded_rect(cr, px, py, pill_w, pill_h, pr);
++        cairo_set_source_rgba(cr, bg.r, bg.g, bg.b, bg.a);
++        cairo_fill(cr);
++
++        // Crisp 1px pill outline
++        cairo_rounded_rect(cr, px + 0.5, py + 0.5, pill_w - 1.0, pill_h - 1.0, pr - 0.5);
++        cairo_set_source_rgba(cr, bc.r, bc.g, bc.b, bc.a);
++        cairo_set_line_width(cr, 1.0);
++        cairo_stroke(cr);
++
++        // Title text
++        PangoLayout *draw_layout = pango_cairo_create_layout(cr);
++        pango_layout_set_font_description(draw_layout, font_desc);
++        pango_layout_set_text(draw_layout, title.c_str(), -1);
++        pango_layout_set_single_paragraph_mode(draw_layout, TRUE);
++        pango_layout_set_ellipsize(draw_layout, PANGO_ELLIPSIZE_END);
++        pango_layout_set_width(draw_layout, (int)std::floor(max_text_w * PANGO_SCALE));
++
++        cairo_save(cr);
++        cairo_rectangle(cr, px + left_pad - 1.0, py, max_text_w + 2.0, pill_h);
++        cairo_clip(cr);
++
++        const double text_x = px + left_pad;
++        const double text_y = py + (pill_h - logical_rect.height) * 0.5 - logical_rect.y;
++        cairo_move_to(cr, text_x, text_y);
++        cairo_set_source_rgba(cr, tc.r, tc.g, tc.b, tc.a);
++        pango_cairo_show_layout(cr, draw_layout);
++        cairo_restore(cr);
++
++        g_object_unref(draw_layout);
++        pango_font_description_free(font_desc);
++
++        // Concentric circular close button on the right end of the pill
++        if (has_close)
++        {
++            const double cx = px + pill_w - right_pad - btn_d * 0.5;
++            const double cy = py + pill_h * 0.5;
++            const double br = btn_d * 0.5;
++
++            cairo_new_sub_path(cr);
++            cairo_arc(cr, cx, cy, br, 0.0, 2.0 * M_PI);
++            if (close_hov)
++            {
++                cairo_set_source_rgba(cr, ch.r, ch.g, ch.b, ch.a);
++            } else
++            {
++                const double lum = 0.299 * bg.r + 0.587 * bg.g + 0.114 * bg.b;
++                if (lum < 0.5)
++                {
++                    cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.12);
++                } else
++                {
++                    cairo_set_source_rgba(cr, 0.0, 0.0, 0.0, 0.08);
++                }
++            }
++
++            cairo_fill(cr);
++
++            const double arm = btn_d * 0.18;
++            cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
++            cairo_set_line_width(cr, close_hov ? 1.7 : 1.5);
++            if (close_hov)
++            {
++                cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.98);
++            } else
++            {
++                cairo_set_source_rgba(cr, tc.r, tc.g, tc.b, tc.a * 0.85);
++            }
++
++            cairo_move_to(cr, cx - arm, cy - arm);
++            cairo_line_to(cr, cx + arm, cy + arm);
++            cairo_move_to(cr, cx + arm, cy - arm);
++            cairo_line_to(cr, cx - arm, cy + arm);
++            cairo_stroke(cr);
++        }
++
++        cairo_surface_flush(surface);
++        pill_texture = wf::owned_texture_t{surface};
++
++        cairo_destroy(cr);
++        cairo_surface_destroy(surface);
+     }
+ 
+-    void update_title()
++  public:
++    void update_overlay()
+     {
+-        if (!should_have_overlay())
++        auto old_bbox = total_geometry;
++        auto top = find_topmost_parent(view);
++
++        if (!parent.overview_active || parent.animations_running || !is_topmost_target())
+         {
+-            if (overlay_shown)
++            show_ring = false;
++            show_pill = false;
++            ring_geometry      = {0, 0, 0, 0};
++            pill_draw_geometry = {0, 0, 0, 0};
++            pill_box           = {0, 0, 0, 0};
++            close_box          = {0, 0, 0, 0};
++            total_geometry     = {0, 0, 0, 0};
++
++            if (parent.active_box_view == top)
+             {
+-                this->do_push_damage(get_bounding_box());
++                parent.active_box_view  = nullptr;
++                parent.active_pill_box  = {0, 0, 0, 0};
++                parent.active_close_box = {0, 0, 0, 0};
++            }
++
++            if (old_bbox.width > 0 && old_bbox.height > 0)
++            {
++                this->do_push_damage(old_bbox);
+             }
+ 
+-            overlay_shown = false;
+             return;
+         }
+ 
+-        auto old_bbox = get_bounding_box();
++        const bool hovered = is_hovered_view();
++        const wf::color_t hc = parent.highlight_color;
++
++        show_ring = hovered && (hc.a > 0.001);
++        switch (parent.show_view_title_overlay)
++        {
++          case scale_show_title_t::title_overlay_t::ALL:
++            show_pill = true;
++            break;
+ 
+-        overlay_shown = true;
+-        auto box = find_maximal_title_size();
+-        auto output_scale = parent.output->handle->scale;
++          case scale_show_title_t::title_overlay_t::MOUSE:
++            show_pill = hovered;
++            break;
+ 
+-        /**
+-         * regenerate the overlay texture in the following cases:
+-         * 1. Output's scale changed
+-         * 2. The overlay does not fit anymore
+-         * 3. The overlay previously did not fit, but there is more space now
+-         * TODO: check if this wastes too high CPU power when views are being
+-         * animated and maybe redraw less frequently
+-         */
+-        auto& tex = get_overlay_texture(find_topmost_parent(view));
+-        if ((tex.overlay.get_texture() == nullptr) ||
+-            (output_scale != tex.par.output_scale) ||
+-            (tex.overlay.get_size().width > box.width * output_scale) ||
+-            (tex.overflow &&
+-             (tex.overlay.get_size().width < std::floor(box.width * output_scale))))
++          case scale_show_title_t::title_overlay_t::NEVER:
++            show_pill = false;
++            break;
++        }
++
++        if (!show_ring && !show_pill)
++        {
++            ring_geometry      = {0, 0, 0, 0};
++            pill_draw_geometry = {0, 0, 0, 0};
++            pill_box           = {0, 0, 0, 0};
++            close_box          = {0, 0, 0, 0};
++            total_geometry     = {0, 0, 0, 0};
++
++            if (parent.active_box_view == top)
++            {
++                parent.active_box_view  = nullptr;
++                parent.active_pill_box  = {0, 0, 0, 0};
++                parent.active_close_box = {0, 0, 0, 0};
++            }
++
++            if (old_bbox.width > 0 && old_bbox.height > 0)
++            {
++                this->do_push_damage(old_bbox);
++            }
++
++            return;
++        }
++
++        auto bbox = get_scaled_bbox(top);
++        if (bbox.width <= 0 || bbox.height <= 0)
+         {
+-            tex.par.output_scale = output_scale;
+-            tex.update_overlay_texture({box.width, box.height});
++            show_ring = false;
++            show_pill = false;
++            total_geometry = {0, 0, 0, 0};
++            if (old_bbox.width > 0 && old_bbox.height > 0)
++            {
++                this->do_push_damage(old_bbox);
++            }
++
++            return;
+         }
+ 
+-        geometry.width  = tex.overlay.get_size().width / output_scale;
+-        geometry.height = tex.overlay.get_size().height / output_scale;
++        const float output_scale = parent.output->handle->scale;
++        auto tr = top->get_transformed_node()->
++            get_transformer<wf::scene::view_2d_transformer_t>("scale");
++        const double view_scale = tr ? std::clamp((double)tr->scale_x, 0.1, 1.0) : 1.0;
+ 
+-        auto bbox = get_scaled_bbox(view);
+-        geometry.x = bbox.x + bbox.width / 2 - geometry.width / 2;
+-        switch (pos)
++        if (show_ring)
+         {
+-          case position::TOP:
+-            geometry.y = bbox.y;
+-            break;
++            ensure_ring_texture((int)std::round(bbox.width), (int)std::round(bbox.height),
++                view_scale, output_scale, hc);
++            ring_geometry = {
++                bbox.x - (double)RING_PAD,
++                bbox.y - (double)RING_PAD,
++                bbox.width + 2.0 * (double)RING_PAD,
++                bbox.height + 2.0 * (double)RING_PAD,
++            };
++        } else
++        {
++            ring_geometry = {0, 0, 0, 0};
++        }
+ 
+-          case position::CENTER:
+-            geometry.y = bbox.y + bbox.height / 2 - geometry.height / 2;
+-            break;
++        if (show_pill)
++        {
++            const bool close_hov = hovered && parent.close_button_hovered;
++            ensure_pill_texture((int)std::round(bbox.width), output_scale, close_hov);
+ 
+-          case position::BOTTOM:
+-            geometry.y = bbox.y + bbox.height - geometry.height / 2;
+-            break;
++            pill_box.width  = (double)cached_pill_w;
++            pill_box.height = (double)cached_pill_h;
++            pill_box.x      = std::round(bbox.x + (bbox.width - pill_box.width) * 0.5);
++
++            const double inset = std::min(12.0, std::max(4.0, (bbox.height - pill_box.height) * 0.25));
++            switch (pos)
++            {
++              case position::TOP:
++                pill_box.y = std::round(bbox.y + inset);
++                break;
++
++              case position::CENTER:
++                pill_box.y = std::round(bbox.y + (bbox.height - pill_box.height) * 0.5);
++                break;
++
++              case position::BOTTOM:
++                pill_box.y = std::round(bbox.y + bbox.height - pill_box.height - inset);
++                break;
++            }
++
++            pill_draw_geometry = {
++                pill_box.x - (double)PILL_SHADOW_X,
++                pill_box.y - (double)PILL_SHADOW_TOP,
++                pill_box.width + 2.0 * (double)PILL_SHADOW_X,
++                pill_box.height + (double)(PILL_SHADOW_TOP + PILL_SHADOW_BOT),
++            };
++
++            if (cached_has_close)
++            {
++                close_box = {
++                    pill_box.x + pill_box.width - (double)cached_btn_right_pad - (double)cached_btn_d,
++                    pill_box.y + std::round((pill_box.height - (double)cached_btn_d) * 0.5),
++                    (double)cached_btn_d,
++                    (double)cached_btn_d,
++                };
++            } else
++            {
++                close_box = {0, 0, 0, 0};
++            }
++
++            if (hovered)
++            {
++                parent.active_box_view  = top;
++                parent.active_pill_box  = pill_box;
++                parent.active_close_box = close_box;
++            }
++        } else
++        {
++            pill_draw_geometry = {0, 0, 0, 0};
++            pill_box           = {0, 0, 0, 0};
++            close_box          = {0, 0, 0, 0};
++            if (parent.active_box_view == top)
++            {
++                parent.active_box_view  = nullptr;
++                parent.active_pill_box  = {0, 0, 0, 0};
++                parent.active_close_box = {0, 0, 0, 0};
++            }
+         }
+ 
+-        this->do_push_damage(old_bbox);
+-        this->do_push_damage(get_bounding_box());
++        total_geometry = union_geometry(ring_geometry, pill_draw_geometry);
++
++        if (old_bbox.width > 0 && old_bbox.height > 0)
++        {
++            this->do_push_damage(old_bbox);
++        }
++
++        if (total_geometry.width > 0 && total_geometry.height > 0)
++        {
++            this->do_push_damage(total_geometry);
++        }
+     }
+ 
+-  public:
+     title_overlay_node_t(
+         wayfire_toplevel_view view_, position pos_, scale_show_title_t& parent_) :
+         node_t(false), view(view_), parent(parent_), pos(pos_)
+     {
+-        auto parent = find_topmost_parent(view);
+-        auto& title = get_overlay_texture(parent);
+-
+-        if (title.overlay.get_texture() != nullptr)
+-        {
+-            text_height = (unsigned int)std::ceil(
+-                title.overlay.get_size().height / title.par.output_scale);
+-        } else
+-        {
+-            text_height =
+-                wf::cairo_text_t::measure_height(title.par.font_size, true);
+-        }
++        auto top = find_topmost_parent(view);
++        top->connect(&on_title_changed);
++        parent.register_node(this);
+ 
+-        idle_update_title.set_callback([=] () { update_title(); });
++        idle_update_title.set_callback([this] () { update_overlay(); });
+         idle_update_title.run_once();
+     }
+ 
+     ~title_overlay_node_t()
+     {
+-        view->erase_data<view_title_texture_t>();
++        parent.unregister_node(this);
+     }
+ 
+     void gen_render_instances(
+@@ -277,7 +640,7 @@ class title_overlay_node_t : public node_t
+ 
+     wf::geometry_t get_bounding_box() override
+     {
+-        return geometry;
++        return total_geometry;
+     }
+ };
+ 
+@@ -304,35 +667,41 @@ class title_overlay_render_instance_t : public render_instance_t
+     void schedule_instructions(std::vector<render_instruction_t>& instructions,
+         const wf::render_target_t& target, wf::regionf_t& damage) override
+     {
+-        if (!self->overlay_shown || !self->view->has_data<view_title_texture_t>())
++        if (!self->show_ring && !self->show_pill)
++        {
++            return;
++        }
++
++        auto bbox = self->get_bounding_box();
++        if (bbox.width <= 0 || bbox.height <= 0)
+         {
+             return;
+         }
+ 
+-        // We want to render ourselves only, the node does not have children
+         instructions.push_back(render_instruction_t{
+                     .instance = this,
+                     .target   = target,
+-                    .damage   = damage & self->get_bounding_box(),
++                    .damage   = damage & bbox,
+                 });
+     }
+ 
+     void render(const wf::scene::render_instruction_t& data) override
+     {
+-        auto& title = *self->view->get_data<view_title_texture_t>();
+-        auto tr     = self->view->get_transformed_node()
++        auto tr = self->view->get_transformed_node()
+             ->get_transformer<wf::scene::view_2d_transformer_t>("scale");
++        const float alpha = tr ? (float)tr->alpha : 1.0f;
+ 
+-        if (!title.overlay.get_texture())
++        if (self->show_ring && self->ring_texture.get_texture())
+         {
+-            /* this should not happen */
+-            return;
++            data.pass->add_texture(self->ring_texture.get_texture(), data.target,
++                self->ring_geometry, data.damage, 1.0f);
+         }
+ 
+-        data.pass->add_texture(title.overlay.get_texture(), data.target, self->geometry, data.damage,
+-            tr->alpha);
+-
+-        self->idle_update_title.run_once();
++        if (self->show_pill && self->pill_texture.get_texture())
++        {
++            data.pass->add_texture(self->pill_texture.get_texture(), data.target,
++                self->pill_draw_geometry, data.damage, std::max(alpha, 0.92f));
++        }
+     }
+ };
+ 
+@@ -349,43 +718,62 @@ void title_overlay_node_t::gen_render_instances(
+ scale_show_title_t::scale_show_title_t() :
+     view_filter{[this] (auto)
+     {
++        overview_active = true;
+         update_title_overlay_opt();
+     }},
+ 
+     scale_end{[this] (auto)
+     {
++        overview_active        = false;
++        animations_running     = false;
+         show_view_title_overlay = title_overlay_t::NEVER;
+-        last_title_overlay = nullptr;
++        auto prev = last_title_overlay;
++        last_title_overlay     = nullptr;
++        close_button_hovered   = false;
++        active_box_view        = nullptr;
++        active_pill_box        = {0, 0, 0, 0};
++        active_close_box       = {0, 0, 0, 0};
++        pointer_controls_hover = true;
++        has_last_pointer_pos   = false;
+ 
+         post_absolute_motion.disconnect();
+         post_motion.disconnect();
++
++        if (prev)
++        {
++            update_node_for_view(prev);
++        }
++
++        update_all_nodes();
+     }
+ },
+ 
+ add_title_overlay{[this] (scale_transformer_added_signal *signal)
+     {
+-        const std::string& opt = show_view_title_overlay_opt;
+-        if (opt == "never")
+-        {
+-            /* TODO: support changing this option while scale is running! */
+-            return;
+-        }
+-
+         using namespace wf::scene;
+ 
+         const std::string& pos_opt = title_position;
+-        title_overlay_node_t::position pos = title_overlay_node_t::position::CENTER;
++        title_overlay_node_t::position pos = title_overlay_node_t::position::BOTTOM;
+         if (pos_opt == "top")
+         {
+             pos = title_overlay_node_t::position::TOP;
+-        } else if (pos_opt == "bottom")
++        } else if (pos_opt == "center")
+         {
+-            pos = title_overlay_node_t::position::BOTTOM;
++            pos = title_overlay_node_t::position::CENTER;
++        }
++
++        auto tr = signal->view->get_transformed_node()->get_transformer("scale");
++        if (!tr || !tr->parent())
++        {
++            return;
+         }
+ 
+-        auto tr     = signal->view->get_transformed_node()->get_transformer("scale");
+         auto parent = std::dynamic_pointer_cast<wf::scene::floating_inner_node_t>(
+             tr->parent()->shared_from_this());
++        if (!parent)
++        {
++            return;
++        }
+ 
+         auto node = std::make_shared<title_overlay_node_t>(signal->view, pos, *this);
+         wf::scene::add_front(parent, node);
+@@ -414,15 +802,15 @@ rem_title_overlay{[] (scale_transformer_removed_signal *signal)
+     }
+ },
+ 
+-post_motion{[=] (auto)
++post_motion{[this] (auto)
+     {
+-        update_title_overlay_mouse();
++        update_title_overlay_mouse(false);
+     }
+ },
+ 
+-post_absolute_motion{[=] (auto)
++post_absolute_motion{[this] (auto)
+     {
+-        update_title_overlay_mouse();
++        update_title_overlay_mouse(false);
+     }
+ }
+ 
+@@ -441,6 +829,195 @@ void scale_show_title_t::fini()
+ {
+     post_motion.disconnect();
+     post_absolute_motion.disconnect();
++    overlay_nodes.clear();
++}
++
++void scale_show_title_t::register_node(wf::scene::title_overlay_node_t *node)
++{
++    overlay_nodes.push_back(node);
++}
++
++void scale_show_title_t::unregister_node(wf::scene::title_overlay_node_t *node)
++{
++    overlay_nodes.erase(
++        std::remove(overlay_nodes.begin(), overlay_nodes.end(), node),
++        overlay_nodes.end());
++}
++
++void scale_show_title_t::update_node_for_view(wayfire_toplevel_view view)
++{
++    if (!view)
++    {
++        return;
++    }
++
++    auto top = wf::find_topmost_parent(view);
++    for (auto *node : overlay_nodes)
++    {
++        if (node && wf::find_topmost_parent(node->view) == top)
++        {
++            node->update_overlay();
++        }
++    }
++}
++
++void scale_show_title_t::update_all_nodes()
++{
++    for (auto *node : overlay_nodes)
++    {
++        if (node)
++        {
++            node->update_overlay();
++        }
++    }
++}
++
++void scale_show_title_t::set_animating(bool animating)
++{
++    if (animations_running == animating)
++    {
++        return;
++    }
++
++    animations_running = animating;
++    if (!overview_active)
++    {
++        return;
++    }
++
++    if (animating)
++    {
++        update_all_nodes();
++    } else
++    {
++        if (pointer_controls_hover)
++        {
++            update_title_overlay_mouse(true);
++        }
++
++        update_all_nodes();
++    }
++}
++
++void scale_show_title_t::set_keyboard_highlight(wayfire_toplevel_view view)
++{
++    if (!overview_active)
++    {
++        return;
++    }
++
++    auto target = view ? wf::find_topmost_parent(view) : nullptr;
++    pointer_controls_hover = false;
++    last_pointer_pos       = wf::get_core().get_cursor_position();
++    has_last_pointer_pos   = true;
++
++    auto prev = last_title_overlay;
++    last_title_overlay   = target;
++    close_button_hovered = false;
++
++    if (prev != target)
++    {
++        if (prev)
++        {
++            update_node_for_view(prev);
++        }
++
++        if (target)
++        {
++            update_node_for_view(target);
++        }
++    } else if (target)
++    {
++        update_node_for_view(target);
++    }
++}
++
++void scale_show_title_t::notify_view_removed(wayfire_toplevel_view view)
++{
++    if (!view)
++    {
++        return;
++    }
++
++    auto top = wf::find_topmost_parent(view);
++    if (last_title_overlay == top)
++    {
++        last_title_overlay   = nullptr;
++        close_button_hovered = false;
++    }
++
++    if (active_box_view == top)
++    {
++        active_box_view  = nullptr;
++        active_pill_box  = {0, 0, 0, 0};
++        active_close_box = {0, 0, 0, 0};
++    }
++}
++
++void scale_show_title_t::refresh_mouse_hover()
++{
++    if (overview_active && pointer_controls_hover)
++    {
++        update_title_overlay_mouse(true);
++    }
++}
++
++bool scale_show_title_t::point_in_box(wf::pointf_t local_pos,
++    const wf::geometry_t& box, int pad) const
++{
++    if (box.width <= 0 || box.height <= 0)
++    {
++        return false;
++    }
++
++    return local_pos.x >= (box.x - pad) &&
++           local_pos.x <= (box.x + box.width + pad) &&
++           local_pos.y >= (box.y - pad) &&
++           local_pos.y <= (box.y + box.height + pad);
++}
++
++wayfire_toplevel_view scale_show_title_t::get_close_button_view_at(wf::pointf_t global_pos) const
++{
++    if (!overview_active || animations_running || !show_close_button || !active_box_view)
++    {
++        return nullptr;
++    }
++
++    if (active_box_view != last_title_overlay)
++    {
++        return nullptr;
++    }
++
++    auto offset = wf::origin(output->get_layout_geometry());
++    wf::pointf_t local{global_pos.x - offset.x, global_pos.y - offset.y};
++    if (point_in_box(local, active_close_box, CLOSE_HIT_PAD))
++    {
++        return active_box_view;
++    }
++
++    return nullptr;
++}
++
++wayfire_toplevel_view scale_show_title_t::get_pill_view_at(wf::pointf_t global_pos) const
++{
++    if (!overview_active || animations_running || !active_box_view)
++    {
++        return nullptr;
++    }
++
++    if (active_box_view != last_title_overlay)
++    {
++        return nullptr;
++    }
++
++    auto offset = wf::origin(output->get_layout_geometry());
++    wf::pointf_t local{global_pos.x - offset.x, global_pos.y - offset.y};
++    if (point_in_box(local, active_pill_box, 0))
++    {
++        return active_box_view;
++    }
++
++    return nullptr;
+ }
+ 
+ void scale_show_title_t::update_title_overlay_opt()
+@@ -457,41 +1034,93 @@ void scale_show_title_t::update_title_overlay_opt()
+         show_view_title_overlay = title_overlay_t::NEVER;
+     }
+ 
+-    if (show_view_title_overlay == title_overlay_t::MOUSE)
+-    {
+-        update_title_overlay_mouse();
++    post_absolute_motion.disconnect();
++    post_motion.disconnect();
++    wf::get_core().connect(&post_absolute_motion);
++    wf::get_core().connect(&post_motion);
+ 
+-        post_absolute_motion.disconnect();
+-        post_motion.disconnect();
+-        wf::get_core().connect(&post_absolute_motion);
+-        wf::get_core().connect(&post_motion);
++    if (!animations_running && pointer_controls_hover)
++    {
++        update_title_overlay_mouse(true);
+     }
+ }
+ 
+-void scale_show_title_t::update_title_overlay_mouse()
++void scale_show_title_t::update_title_overlay_mouse(bool force)
+ {
+-    wayfire_toplevel_view v = scale_find_view_at(wf::get_core().get_cursor_position(), output);
+-    if (v)
++    if (!overview_active || animations_running)
++    {
++        return;
++    }
++
++    auto global_pos = wf::get_core().get_cursor_position();
++    if (!force && !pointer_controls_hover)
+     {
+-        v = wf::find_topmost_parent(v);
++        if (has_last_pointer_pos)
++        {
++            double dx = global_pos.x - last_pointer_pos.x;
++            double dy = global_pos.y - last_pointer_pos.y;
++            if ((dx * dx + dy * dy) < 4.0)
++            {
++                return;
++            }
++        }
+ 
+-        if (v->role != wf::VIEW_ROLE_TOPLEVEL)
++        pointer_controls_hover = true;
++    }
++
++    last_pointer_pos     = global_pos;
++    has_last_pointer_pos = true;
++
++    auto offset = wf::origin(output->get_layout_geometry());
++    wf::pointf_t local{global_pos.x - offset.x, global_pos.y - offset.y};
++
++    wayfire_toplevel_view v = nullptr;
++    if (active_box_view && active_box_view == last_title_overlay &&
++        point_in_box(local, active_pill_box, 0))
++    {
++        v = active_box_view;
++    } else
++    {
++        v = scale_find_view_at(global_pos, output);
++        if (v)
+         {
+-            v = nullptr;
++            v = wf::find_topmost_parent(v);
++            if (v->role != wf::VIEW_ROLE_TOPLEVEL)
++            {
++                v = nullptr;
++            }
+         }
+     }
+ 
+-    if (v != last_title_overlay)
++    bool over_close = false;
++    if (v && v == active_box_view && show_close_button)
++    {
++        over_close = point_in_box(local, active_close_box, CLOSE_HIT_PAD);
++    }
++
++    if (v != last_title_overlay || over_close != close_button_hovered)
+     {
+-        if (last_title_overlay)
++        auto prev = last_title_overlay;
++        last_title_overlay   = v;
++        close_button_hovered = over_close;
++
++        if (prev && prev != v)
+         {
+-            last_title_overlay->damage();
++            update_node_for_view(prev);
+         }
+ 
+-        last_title_overlay = v;
+         if (v)
+         {
+-            v->damage();
++            update_node_for_view(v);
++
++            // Re-check close button immediately once newly hovered pill's box is computed
++            bool recheck_close = show_close_button && (v == active_box_view) &&
++                point_in_box(local, active_close_box, CLOSE_HIT_PAD);
++            if (recheck_close != close_button_hovered)
++            {
++                close_button_hovered = recheck_close;
++                update_node_for_view(v);
++            }
+         }
+     }
+ }
+diff --git a/plugins/scale/scale-title-overlay.hpp b/plugins/scale/scale-title-overlay.hpp
+index 712424c7..267bf0b4 100644
+--- a/plugins/scale/scale-title-overlay.hpp
++++ b/plugins/scale/scale-title-overlay.hpp
+@@ -3,6 +3,7 @@
+ #include "wayfire/signal-definitions.hpp"
+ #include "wayfire/signal-provider.hpp"
+ #include <string>
++#include <vector>
+ 
+ #include <wayfire/plugin.hpp>
+ #include <wayfire/output.hpp>
+@@ -20,14 +21,19 @@ class title_overlay_node_t;
+ class scale_show_title_t
+ {
+   protected:
+-    /* Overlays for showing the title of each view */
++    /* Overlays for showing the title pill, close button, and hover highlight */
+     wf::option_wrapper_t<wf::color_t> bg_color{"scale/bg_color"};
+     wf::option_wrapper_t<wf::color_t> text_color{"scale/text_color"};
++    wf::option_wrapper_t<wf::color_t> border_color{"scale/border_color"};
++    wf::option_wrapper_t<wf::color_t> highlight_color{"scale/highlight_color"};
++    wf::option_wrapper_t<wf::color_t> close_hover_color{"scale/close_hover_color"};
+     wf::option_wrapper_t<std::string> show_view_title_overlay_opt{
+         "scale/title_overlay"};
++    wf::option_wrapper_t<std::string> title_font{"scale/title_font"};
+     wf::option_wrapper_t<int> title_font_size{"scale/title_font_size"};
+     wf::option_wrapper_t<std::string> title_position{"scale/title_position"};
+-    wf::output_t *output;
++    wf::option_wrapper_t<bool> show_close_button{"scale/show_close_button"};
++    wf::output_t *output = nullptr;
+ 
+   public:
+     scale_show_title_t();
+@@ -36,6 +42,30 @@ class scale_show_title_t
+ 
+     void fini();
+ 
++    /* Called by wayfire_scale when keyboard navigation selects a view */
++    void set_keyboard_highlight(wayfire_toplevel_view view);
++
++    /* Called by wayfire_scale to suppress/enable overlays during layout transitions */
++    void set_animating(bool animating);
++
++    /* Called by wayfire_scale when a view is removed/unmapped */
++    void notify_view_removed(wayfire_toplevel_view view);
++
++    /* Re-evaluate pointer hover against current layout */
++    void refresh_mouse_hover();
++
++    /* Hit-test the active hover pill's close button in global layout coordinates */
++    wayfire_toplevel_view get_close_button_view_at(wf::pointf_t global_pos) const;
++
++    /* Hit-test the active hover pill (anywhere on pill) in global layout coordinates */
++    wayfire_toplevel_view get_pill_view_at(wf::pointf_t global_pos) const;
++
++    /* Currently hovered or keyboard-highlighted topmost view */
++    wayfire_toplevel_view get_hovered_view() const
++    {
++        return last_title_overlay;
++    }
++
+   protected:
+     /* signals */
+     wf::signal::connection_t<scale_filter_signal> view_filter;
+@@ -55,10 +85,31 @@ class scale_show_title_t
+ 
+     friend class wf::scene::title_overlay_node_t;
+ 
+-    title_overlay_t show_view_title_overlay;
+-    /* only used if title overlay is set to follow the mouse */
+-    wayfire_view last_title_overlay = nullptr;
++    title_overlay_t show_view_title_overlay = title_overlay_t::NEVER;
++    bool overview_active = false;
++    bool animations_running = false;
++    bool pointer_controls_hover = true;
++    bool has_last_pointer_pos = false;
++    wf::pointf_t last_pointer_pos{0.0, 0.0};
++
++    /* Currently hovered or keyboard-focused topmost view */
++    wayfire_toplevel_view last_title_overlay = nullptr;
++    bool close_button_hovered = false;
++
++    /* Active hit-test rectangles in output-local coordinates */
++    wayfire_toplevel_view active_box_view = nullptr;
++    wf::geometry_t active_pill_box{0, 0, 0, 0};
++    wf::geometry_t active_close_box{0, 0, 0, 0};
++
++    /* Live overlay nodes */
++    std::vector<wf::scene::title_overlay_node_t*> overlay_nodes;
++
++    void register_node(wf::scene::title_overlay_node_t *node);
++    void unregister_node(wf::scene::title_overlay_node_t *node);
++    void update_node_for_view(wayfire_toplevel_view view);
++    void update_all_nodes();
+ 
+     void update_title_overlay_opt();
+-    void update_title_overlay_mouse();
++    void update_title_overlay_mouse(bool force = false);
++    bool point_in_box(wf::pointf_t local_pos, const wf::geometry_t& box, int pad = 0) const;
+ };
+diff --git a/plugins/scale/scale.cpp b/plugins/scale/scale.cpp
+index c9e2d16b..80c7911d 100644
+--- a/plugins/scale/scale.cpp
++++ b/plugins/scale/scale.cpp
+@@ -1,9 +1,12 @@
+ /**
+  * Original code by: Scott Moreau, Daniel Kondor
+  */
++#include <algorithm>
++#include <array>
++#include <cmath>
++#include <limits>
+ #include <map>
+ #include <memory>
+-#include <array>
+ #include <wayfire/workarea.hpp>
+ #include <wayfire/seat.hpp>
+ #include <wayfire/per-output-plugin.hpp>
+@@ -33,6 +36,8 @@
+ #include "wayfire/plugin.hpp"
+ #include "wayfire/plugins/common/util.hpp"
+ #include "wayfire/scene-input.hpp"
++#include "wayfire/scene-operations.hpp"
++#include "wayfire/scene-render.hpp"
+ #include "wayfire/scene.hpp"
+ #include "wayfire/signal-provider.hpp"
+ #include "wayfire/toplevel-view.hpp"
+@@ -41,6 +46,88 @@
+ static constexpr const char *SCALE_TRANSFORMER = "scale";
+ using namespace wf::animation;
+ 
++class scale_backdrop_node_t : public wf::scene::node_t
++{
++  public:
++    wf::output_t *output;
++    wf::color_t color{0.0, 0.0, 0.0, 0.0};
++
++    explicit scale_backdrop_node_t(wf::output_t *out) :
++        node_t(false), output(out)
++    {}
++
++    void set_color(const wf::color_t& c)
++    {
++        color = c;
++        wf::scene::node_damage_signal ev;
++        ev.region = get_bounding_box();
++        this->emit(&ev);
++    }
++
++    std::string stringify() const override
++    {
++        return "scale-backdrop";
++    }
++
++    wf::geometry_t get_bounding_box() override
++    {
++        return output->get_relative_geometry();
++    }
++
++    void gen_render_instances(
++        std::vector<wf::scene::render_instance_uptr>& instances,
++        wf::scene::damage_callback push_damage, wf::output_t*) override;
++};
++
++class scale_backdrop_render_instance_t : public wf::scene::render_instance_t
++{
++    wf::signal::connection_t<wf::scene::node_damage_signal> on_damaged =
++        [this] (wf::scene::node_damage_signal *ev)
++    {
++        push_to_parent(ev->region);
++    };
++
++    std::shared_ptr<scale_backdrop_node_t> self;
++    wf::scene::damage_callback push_to_parent;
++
++  public:
++    scale_backdrop_render_instance_t(scale_backdrop_node_t *node,
++        wf::scene::damage_callback push_dmg)
++    {
++        self = std::dynamic_pointer_cast<scale_backdrop_node_t>(node->shared_from_this());
++        push_to_parent = push_dmg;
++        node->connect(&on_damaged);
++    }
++
++    void schedule_instructions(std::vector<wf::scene::render_instruction_t>& instructions,
++        const wf::render_target_t& target, wf::regionf_t& damage) override
++    {
++        if (self->color.a <= 1e-4)
++        {
++            return;
++        }
++
++        auto bbox = self->get_bounding_box();
++        instructions.push_back(wf::scene::render_instruction_t{
++                    .instance = this,
++                    .target   = target,
++                    .damage   = damage & bbox,
++                });
++    }
++
++    void render(const wf::scene::render_instruction_t& data) override
++    {
++        data.pass->add_rect(self->color, data.target, self->get_bounding_box(), data.damage);
++    }
++};
++
++void scale_backdrop_node_t::gen_render_instances(
++    std::vector<wf::scene::render_instance_uptr>& instances,
++    wf::scene::damage_callback push_damage, wf::output_t*)
++{
++    instances.push_back(std::make_unique<scale_backdrop_render_instance_t>(this, push_damage));
++}
++
+ class scale_animation_t : public duration_t
+ {
+   public:
+@@ -60,6 +147,7 @@ struct wf_scale_animation_attribs
+ struct view_scale_data
+ {
+     int row, col;
++    double slot_cx = 0.0;
+     std::shared_ptr<wf::scene::view_2d_transformer_t> transformer;
+     wf::animation::simple_animation_t fade_animation;
+     wf_scale_animation_attribs animation;
+@@ -108,6 +196,13 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
+     wayfire_toplevel_view current_focus_view;
+     // View over which the last input press happened
+     wayfire_toplevel_view last_selected_view;
++    // View whose pill close button was pressed
++    wayfire_toplevel_view pending_close_view;
++    bool pending_empty_click = false;
++    bool user_selected_view  = false;
++    std::shared_ptr<scale_backdrop_node_t> backdrop_node;
++    wf::animation::simple_animation_t backdrop_anim{
++        wf::option_wrapper_t<wf::animation_description_t>{"scale/duration"}};
+     std::map<wayfire_toplevel_view, view_scale_data> scale_data;
+     wf::option_wrapper_t<int> spacing{"scale/spacing"};
+     wf::option_wrapper_t<int> outer_margin{"scale/outer_margin"};
+@@ -117,6 +212,9 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
+     wf::option_wrapper_t<bool> allow_scale_zoom{"scale/allow_zoom"};
+     wf::option_wrapper_t<bool> include_minimized{"scale/include_minimized"};
+     wf::option_wrapper_t<bool> close_on_new_view{"scale/close_on_new_view"};
++    wf::option_wrapper_t<std::string> layout_mode{"scale/layout_mode"};
++    wf::option_wrapper_t<bool> click_empty_close{"scale/click_empty_close"};
++    wf::option_wrapper_t<wf::color_t> backdrop_color{"scale/backdrop_color"};
+ 
+     /* maximum scale -- 1.0 means we will not "zoom in" on a view */
+     const double max_scale_factor = 1.0;
+@@ -148,6 +246,7 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
+         grab     = std::make_unique<wf::input_grab_t>(SCALE_TRANSFORMER, output, this, this, this);
+ 
+         allow_scale_zoom.set_callback(allow_scale_zoom_option_changed);
++        layout_mode.set_callback(allow_scale_zoom_option_changed);
+ 
+         setup_workspace_switching();
+ 
+@@ -254,7 +353,7 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
+                 pop_transformer(toplevel);
+             }
+ 
+-            if (e.second.was_minimized)
++            if (e.second.was_minimized && e.first->minimized)
+             {
+                 wf::scene::set_node_enabled(e.first->get_root_node(), false);
+             }
+@@ -281,7 +380,7 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
+         if (active && (all_same_as_current_workspace_views() ||
+                        (want_all_workspaces == this->all_workspaces)))
+         {
+-            deactivate();
++            cancel_deactivate();
+             return true;
+         }
+ 
+@@ -423,6 +522,11 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
+         {
+             last_selected_view = nullptr;
+         }
++
++        if (view == pending_close_view)
++        {
++            pending_close_view = nullptr;
++        }
+     }
+ 
+     /* Remove transformer from view and remove view from the scale_data map */
+@@ -433,11 +537,13 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
+             return;
+         }
+ 
+-        if (scale_data.at(view).was_minimized)
++        if (scale_data.at(view).was_minimized && view->minimized)
+         {
+             wf::scene::set_node_enabled(view->get_root_node(), false);
+         }
+ 
++        show_title.notify_view_removed(view);
++
+         for (auto v : view->enumerate_views(false))
+         {
+             check_focus_view(v);
+@@ -456,23 +562,81 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
+ 
+         if (state == WLR_BUTTON_PRESSED)
+         {
+-            auto view = scale_find_view_at(input_position, output);
++            pending_close_view  = nullptr;
++            pending_empty_click = false;
++
++            if (button == BTN_LEFT)
++            {
++                if (auto close_view = show_title.get_close_button_view_at(input_position))
++                {
++                    if (should_scale_view(close_view))
++                    {
++                        pending_close_view = wf::find_topmost_parent(close_view);
++                        last_selected_view = nullptr;
++                        return;
++                    }
++                }
++            }
++
++            auto view = show_title.get_pill_view_at(input_position);
++            if (!view)
++            {
++                view = scale_find_view_at(input_position, output);
++            }
++
+             if (view && should_scale_view(view))
+             {
+                 // Mark the view as the target of the next input release operation
+-                last_selected_view = view;
++                last_selected_view = wf::find_topmost_parent(view);
++                drag_helper->set_pending_drag(input_position);
+             } else
+             {
+                 last_selected_view = nullptr;
++                if (button == BTN_LEFT)
++                {
++                    pending_empty_click = true;
++                }
++            }
++
++            return;
++        }
++
++        if (button == BTN_LEFT && pending_close_view)
++        {
++            auto target = pending_close_view;
++            pending_close_view = nullptr;
++            auto release_close = show_title.get_close_button_view_at(input_position);
++            if (release_close && wf::find_topmost_parent(release_close) == target)
++            {
++                target->close();
+             }
+ 
+-            drag_helper->set_pending_drag(input_position);
+             return;
+         }
+ 
+         drag_helper->handle_input_released();
+-        auto view = scale_find_view_at(input_position, output);
+-        if (!view || (last_selected_view != view))
++
++        if (button == BTN_LEFT && pending_empty_click)
++        {
++            pending_empty_click = false;
++            if (click_empty_close &&
++                !show_title.get_pill_view_at(input_position) &&
++                !scale_find_view_at(input_position, output))
++            {
++                cancel_deactivate();
++            }
++
++            return;
++        }
++
++        auto view = show_title.get_pill_view_at(input_position);
++        if (!view)
++        {
++            view = scale_find_view_at(input_position, output);
++        }
++
++        auto top = view ? wf::find_topmost_parent(view) : nullptr;
++        if (!top || (last_selected_view != top))
+         {
+             last_selected_view = nullptr;
+             // Operation was cancelled, for ex. dragged outside of the view
+@@ -485,9 +649,10 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
+         {
+           case BTN_LEFT:
+             // Focus the view under the mouse
+-            current_focus_view = view;
+-            fade_out_all_except(view);
+-            fade_in(wf::find_topmost_parent(view));
++            user_selected_view = true;
++            current_focus_view = top;
++            fade_out_all_except(top);
++            fade_in(top);
+ 
+             // End scale
+             initial_focus_view.reset();
+@@ -495,10 +660,10 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
+             break;
+ 
+           case BTN_MIDDLE:
+-            // Check kill the view
++            // Close the view while keeping scale open
+             if (middle_click_close)
+             {
+-                view->close();
++                top->close();
+             }
+ 
+             break;
+@@ -568,47 +733,128 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
+         return get_views().front();
+     }
+ 
+-    /* Process key event */
++    /* Given target row and desired horizontal center, return the view in that
++     * row whose scaled slot center is closest to target_cx */
++    wayfire_toplevel_view find_nearest_view_in_row(int row, double target_cx)
++    {
++        wayfire_toplevel_view best = nullptr;
++        double best_dist = std::numeric_limits<double>::max();
+ 
++        for (auto& kv : scale_data)
++        {
++            if ((kv.first->parent == nullptr) &&
++                (kv.second.visibility == view_scale_data::view_visibility_t::VISIBLE) &&
++                (kv.second.row == row))
++            {
++                double dist = std::fabs(kv.second.slot_cx - target_cx);
++                if (dist < best_dist)
++                {
++                    best_dist = dist;
++                    best      = kv.first;
++                }
++            }
++        }
++
++        if (best)
++        {
++            return best;
++        }
++
++        return find_view_in_grid(row, 0);
++    }
++
++    /* Process key event */
+ 
+     void handle_keyboard_key(wf::seat_t*, wlr_keyboard_key_event ev) override
+     {
+-        auto view = toplevel_cast(wf::get_active_view_for_output(output));
+-        if (!view)
++        if (ev.state != WLR_KEY_PRESSED)
+         {
+-            view = current_focus_view;
+-            if (view)
+-            {
+-                fade_out_all_except(view);
+-                fade_in(view);
++            return;
++        }
+ 
+-                wf::get_core().default_wm->focus_raise_view(view);
+-                return;
+-            }
+-        } else if (!scale_data.count(view))
++        const uint32_t mods = wf::get_core().seat->get_keyboard_modifiers();
++        const bool shift_only = (mods == WLR_MODIFIER_SHIFT);
++        if (mods != 0 && !(ev.keycode == KEY_TAB && shift_only))
+         {
+             return;
+         }
+ 
+-        int cur_row  = view ? scale_data[view].row : 0;
+-        int cur_col  = view ? scale_data[view].col : 0;
+-        int next_row = cur_row;
+-        int next_col = cur_col;
++        if (ev.keycode == KEY_ESC)
++        {
++            cancel_deactivate();
++            return;
++        }
+ 
+-        if ((ev.state != WLR_KEY_PRESSED) ||
+-            wf::get_core().seat->get_keyboard_modifiers())
++        if (ev.keycode == KEY_ENTER)
+         {
++            auto target = show_title.get_hovered_view();
++            if (!target || !scale_data.count(target))
++            {
++                target = current_focus_view;
++            }
++
++            if (target && scale_data.count(target))
++            {
++                user_selected_view = true;
++                current_focus_view = wf::find_topmost_parent(target);
++                initial_focus_view.reset();
++                deactivate();
++            } else
++            {
++                cancel_deactivate();
++            }
++
+             return;
+         }
+ 
++        wayfire_toplevel_view view = show_title.get_hovered_view();
++        if (!view || !scale_data.count(view))
++        {
++            view = current_focus_view;
++        }
++
++        if (!view || !scale_data.count(view))
++        {
++            auto active_v = toplevel_cast(wf::get_active_view_for_output(output));
++            if (active_v && scale_data.count(active_v))
++            {
++                view = wf::find_topmost_parent(active_v);
++            }
++        }
++
++        if (!view || !scale_data.count(view))
++        {
++            auto views = get_views();
++            if (views.empty())
++            {
++                return;
++            }
++
++            view = find_view_in_grid(0, 0);
++            if (!view || !scale_data.count(view))
++            {
++                return;
++            }
++        }
++
++        int cur_row  = scale_data[view].row;
++        int cur_col  = scale_data[view].col;
++        int next_row = cur_row;
++        int next_col = cur_col;
++        bool vertical_move = false;
++        bool linear_step   = false;
++        int linear_delta   = 0;
++
+         switch (ev.keycode)
+         {
+           case KEY_UP:
+             next_row--;
++            vertical_move = true;
+             break;
+ 
+           case KEY_DOWN:
+             next_row++;
++            vertical_move = true;
+             break;
+ 
+           case KEY_LEFT:
+@@ -619,72 +865,96 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
+             next_col++;
+             break;
+ 
+-          case KEY_ENTER:
+-            deactivate();
+-            select_view(current_focus_view);
+-            wf::get_core().default_wm->focus_raise_view(view);
+-
+-            return;
+-
+-          case KEY_ESC:
+-            deactivate();
+-            output->wset()->request_workspace(initial_workspace);
+-
+-            if (auto focus = initial_focus_view.lock())
+-            {
+-                wf::get_core().default_wm->focus_raise_view(focus);
+-            }
+-
+-            initial_focus_view.reset();
+-            return;
++          case KEY_TAB:
++            linear_step  = true;
++            linear_delta = shift_only ? -1 : 1;
++            break;
+ 
+           default:
+             return;
+         }
+ 
+-        if (!view)
+-        {
+-            return;
+-        }
+-
++        wayfire_toplevel_view next_view = view;
+         if (!current_row_sizes.empty())
+         {
+-            next_row = (next_row + current_row_sizes.size()) %
+-                current_row_sizes.size();
++            const int num_rows = (int)current_row_sizes.size();
++            if (linear_step)
++            {
++                int flat_idx = 0;
++                int total    = 0;
++                for (int r = 0; r < num_rows; r++)
++                {
++                    if (r < cur_row)
++                    {
++                        flat_idx += current_row_sizes[r];
++                    }
++
++                    total += current_row_sizes[r];
++                }
++
++                flat_idx += cur_col;
++                if (total > 0)
++                {
++                    int target_idx = (flat_idx + linear_delta + total) % total;
++                    int acc = 0;
++                    for (int r = 0; r < num_rows; r++)
++                    {
++                        if (target_idx < acc + current_row_sizes[r])
++                        {
++                            next_row = r;
++                            next_col = target_idx - acc;
++                            break;
++                        }
++
++                        acc += current_row_sizes[r];
++                    }
+ 
+-            if (cur_row != next_row)
++                    next_view = find_view_in_grid(next_row, next_col);
++                }
++            } else if (vertical_move)
+             {
+-                /* when moving to and from the last row, the number of columns
+-                 * may be different, so this bit figures out which view we
+-                 * should switch focus to */
+-                float p = 1.0 * cur_col / current_row_sizes[cur_row];
+-                next_col = p * current_row_sizes[next_row];
++                next_row = (next_row + num_rows) % num_rows;
++                if (cur_row != next_row)
++                {
++                    next_view = find_nearest_view_in_row(next_row, scale_data[view].slot_cx);
++                }
+             } else
+             {
+                 next_col = (next_col + current_row_sizes[cur_row]) %
+                     current_row_sizes[cur_row];
++                next_view = find_view_in_grid(next_row, next_col);
+             }
+-        } else
+-        {
+-            next_row = cur_row;
+-            next_col = cur_col;
+         }
+ 
+-        view = find_view_in_grid(next_row, next_col);
+-        if (view && (current_focus_view != view))
++        if (next_view)
+         {
+-            fade_out_all_except(view);
+-            fade_in(view);
+-            current_focus_view = view;
++            fade_out_all_except(next_view);
++            fade_in(next_view);
++            current_focus_view = next_view;
++            show_title.set_keyboard_highlight(next_view);
+ 
+-            // Update activated state
+-            wf::get_core().seat->focus_view(view);
++            // Avoid prematurely unminimizing minimized views during keyboard browse
++            if (!next_view->minimized)
++            {
++                wf::get_core().seat->focus_view(next_view);
++            }
+         }
+     }
+ 
+     /* Assign the transformer values to the view transformers */
+     void transform_views()
+     {
++        if (backdrop_node)
++        {
++            wf::color_t bc = backdrop_color;
++            const double target_a = (double)backdrop_anim;
++            if (backdrop_anim.running() || std::fabs(backdrop_node->color.a - target_a) > 1e-4)
++            {
++                bc.a = target_a;
++                backdrop_node->set_color(bc);
++            }
++        }
++
+         for (auto& e : scale_data)
+         {
+             auto view = e.first;
+@@ -909,148 +1179,478 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
+             });
+ 
+             current_focus_view = views.empty() ? nullptr : views.front();
+-            wf::get_core().default_wm->focus_raise_view(current_focus_view);
++            if (current_focus_view && !current_focus_view->minimized)
++            {
++                wf::get_core().default_wm->focus_raise_view(current_focus_view);
++            }
+         }
+     }
+ 
+-    /* Compute target scale layout geometry for all the view transformers
+-     * and start animating. Initial code borrowed from the compiz scale
+-     * plugin algorithm */
+-    void layout_slots(std::vector<wayfire_toplevel_view> views)
++    struct mosaic_slot_t
+     {
+-        wf::dassert(active || hook_set, "Scale is not active");
+-        if (!views.size())
+-        {
+-            if (!all_workspaces && active)
+-            {
+-                deactivate();
+-            }
++        wayfire_toplevel_view view;
++        double slot_cx = 0.0;
++        double slot_cy = 0.0;
++        double slot_w  = 0.0;
++        double slot_h  = 0.0;
++        double view_scale = 1.0;
++        int row = 0;
++        int col = 0;
++    };
+ 
+-            return;
++    /* Compute a macOS Mission Control-style proportional row-packed mosaic layout.
++     * Preserves aspect ratios and relative window sizes while maximizing readable
++     * scale, balancing row fill widths, and keeping windows near their natural order. */
++    std::vector<mosaic_slot_t> compute_mosaic_slots(
++        std::vector<wayfire_toplevel_view>& views,
++        const wf::geometry_t& workarea)
++    {
++        std::vector<mosaic_slot_t> slots;
++        const size_t n = views.size();
++        if (n == 0)
++        {
++            return slots;
+         }
+ 
+-        filter_views(views);
+-
+-        auto workarea = output->workarea->get_workarea();
+-        workarea.x     += outer_margin;
+-        workarea.y     += outer_margin;
+-        workarea.width -= outer_margin * 2;
+-        workarea.height -= outer_margin * 2;
++        const double gap = std::max(0.0, (double)(int)spacing);
++        const double pad = (outer_margin > 0) ? (double)(int)outer_margin : gap;
++        const double area_x = workarea.x + pad;
++        const double area_y = workarea.y + pad;
++        const double avail_w = std::max(1.0, (double)workarea.width - 2.0 * pad);
++        const double avail_h = std::max(1.0, (double)workarea.height - 2.0 * pad);
+ 
+-        auto sorted_rows = view_sort(views);
+-        size_t cnt_rows  = sorted_rows.size();
++        // Deterministic spatial ordering by vertical center, then horizontal center
++        std::sort(views.begin(), views.end(), [] (const auto& a, const auto& b)
++        {
++            return a.get() < b.get();
++        });
++        std::stable_sort(views.begin(), views.end(), [] (const auto& a, const auto& b)
++        {
++            auto ga = a->get_geometry();
++            auto gb = b->get_geometry();
++            double cya = ga.y + ga.height * 0.5;
++            double cyb = gb.y + gb.height * 0.5;
++            if (std::fabs(cya - cyb) > 1.0)
++            {
++                return cya < cyb;
++            }
+ 
+-        const double scaled_height = std::max((double)
+-            (workarea.height - (cnt_rows + 1) * spacing) / cnt_rows, 1.0);
+-        current_row_sizes.clear();
++            double cxa = ga.x + ga.width * 0.5;
++            double cxb = gb.x + gb.width * 0.5;
++            return cxa < cxb;
++        });
+ 
+-        for (size_t i = 0; i < cnt_rows; i++)
++        std::vector<double> w(n), h(n);
++        for (size_t i = 0; i < n; i++)
+         {
+-            size_t cnt_cols = sorted_rows[i].size();
+-            current_row_sizes.push_back(cnt_cols);
+-            const double scaled_width = std::max((double)
+-                (workarea.width - (cnt_cols + 1) * spacing) / cnt_cols, 1.0);
++            auto g = views[i]->get_geometry();
++            w[i] = std::max(1.0, (double)g.width);
++            h[i] = std::max(1.0, (double)g.height);
++        }
+ 
+-            for (size_t j = 0; j < cnt_cols; j++)
++        auto pack_at_scale = [&] (double s,
++            std::vector<std::pair<size_t, size_t>>& out_rows,
++            bool optimize_balance) -> bool
++        {
++            for (size_t i = 0; i < n; i++)
+             {
+-                double x = workarea.x + spacing + (spacing + scaled_width) * j;
+-                double y = workarea.y + spacing + (spacing + scaled_height) * i;
++                if (s * w[i] > avail_w + 1e-6 || s * h[i] > avail_h + 1e-6)
++                {
++                    return false;
++                }
++            }
+ 
+-                auto view = sorted_rows[i][j];
++            const double INF = std::numeric_limits<double>::infinity();
++            std::vector<double> dp_h(n + 1, INF);
++            std::vector<size_t> prev(n + 1, 0);
++            dp_h[0] = 0.0;
+ 
+-                // Calculate current transformation of the view, in order to
+-                // ensure that new views in the view tree start directly at the
+-                // correct position
+-                double main_view_dx    = 0;
+-                double main_view_dy    = 0;
+-                double main_view_scale = 1.0;
+-                if (scale_data.count(view))
++            for (size_t i = 1; i <= n; i++)
++            {
++                double row_w = 0.0;
++                double row_h = 0.0;
++                for (size_t j = i; j >= 1; j--)
+                 {
+-                    main_view_dx    = scale_data[view].transformer->translation_x;
+-                    main_view_dy    = scale_data[view].transformer->translation_y;
+-                    main_view_scale = scale_data[view].transformer->scale_x;
++                    size_t idx = j - 1;
++                    row_w += (j < i ? gap : 0.0) + s * w[idx];
++                    if (row_w > avail_w + 1e-6)
++                    {
++                        break;
++                    }
++
++                    row_h = std::max(row_h, s * h[idx]);
++                    double cand = dp_h[j - 1] + (j > 1 ? gap : 0.0) + row_h;
++                    if (cand < dp_h[i])
++                    {
++                        dp_h[i] = cand;
++                        prev[i] = j - 1;
++                    }
+                 }
++            }
++
++            if (dp_h[n] > avail_h + 1e-6)
++            {
++                return false;
++            }
+ 
+-                // Calculate target alpha for this view and its children
+-                double target_alpha = 1.0;
+-                if (view != current_focus_view)
++            auto reconstruct = [&] (const std::vector<size_t>& p)
++            {
++                out_rows.clear();
++                size_t cur = n;
++                while (cur > 0)
+                 {
+-                    target_alpha = (view->minimized) ? minimized_alpha : inactive_alpha;
++                    size_t start = p[cur];
++                    out_rows.emplace_back(start, cur);
++                    cur = start;
+                 }
+ 
+-                // Helper function to calculate the desired scale for a view
+-                const auto& calculate_scale = [=] (wf::dimensionsf_t vg)
++                std::reverse(out_rows.begin(), out_rows.end());
++            };
++
++            if (!optimize_balance || n > 64)
++            {
++                reconstruct(prev);
++                return true;
++            }
++
++            // Compute suffix minimum heights so every candidate row partition stays
++            // strictly within avail_h while balancing row fill ratios (e.g. 3+2 over 4+1).
++            std::vector<double> suffix_h(n + 1, INF);
++            suffix_h[n] = 0.0;
++            for (size_t i = n; i-- > 0;)
++            {
++                double row_w = 0.0;
++                double row_h = 0.0;
++                for (size_t j = i; j < n; j++)
+                 {
+-                    double w = std::max(1.0, scaled_width);
+-                    double h = std::max(1.0, scaled_height);
++                    row_w += (j > i ? gap : 0.0) + s * w[j];
++                    if (row_w > avail_w + 1e-6)
++                    {
++                        break;
++                    }
+ 
+-                    const double scale = std::min(w / vg.width, h / vg.height);
+-                    if (!allow_scale_zoom)
++                    row_h = std::max(row_h, s * h[j]);
++                    double cand = row_h + (j + 1 < n ? gap + suffix_h[j + 1] : 0.0);
++                    if (cand < suffix_h[i])
+                     {
+-                        return std::min(scale, max_scale_factor);
++                        suffix_h[i] = cand;
+                     }
++                }
++            }
+ 
+-                    return scale;
+-                };
++            std::vector<double> bal_cost(n + 1, INF);
++            std::vector<double> bal_h(n + 1, INF);
++            std::vector<size_t> bal_prev(n + 1, 0);
++            bal_cost[0] = 0.0;
++            bal_h[0]    = 0.0;
+ 
+-                add_transformer(view);
+-                auto geom = view->get_geometry();
+-                double view_scale = calculate_scale(wf::fdimensions(geom));
+-                for (auto& child : view->enumerate_views(true))
++            for (size_t i = 1; i <= n; i++)
++            {
++                double row_w = 0.0;
++                double row_h = 0.0;
++                for (size_t j = i; j >= 1; j--)
+                 {
+-                    // Ensure a transformer for the view, and make sure that
+-                    // new views in the view tree start off with the correct
+-                    // attributes set.
+-                    auto new_child   = add_transformer(child);
+-                    auto& child_data = scale_data[child];
+-                    if (new_child)
++                    size_t idx = j - 1;
++                    row_w += (j < i ? gap : 0.0) + s * w[idx];
++                    if (row_w > avail_w + 1e-6)
+                     {
+-                        child_data.transformer->translation_x = main_view_dx;
+-                        child_data.transformer->translation_y = main_view_dy;
+-                        child_data.transformer->scale_x = main_view_scale;
+-                        child_data.transformer->scale_y = main_view_scale;
++                        break;
+                     }
+ 
+-                    if (child_data.visibility ==
+-                        view_scale_data::view_visibility_t::HIDDEN)
++                    row_h = std::max(row_h, s * h[idx]);
++                    if (!std::isfinite(bal_h[j - 1]))
+                     {
+-                        wf::scene::set_node_enabled(
+-                            child->get_transformed_node(), true);
++                        continue;
+                     }
+ 
+-                    child_data.visibility =
+-                        view_scale_data::view_visibility_t::VISIBLE;
+-
+-                    child_data.row = i;
+-                    child_data.col = j;
+-
+-                    if (!active)
++                    double new_h = bal_h[j - 1] + (j > 1 ? gap : 0.0) + row_h;
++                    double min_total = new_h + (i < n ? gap + suffix_h[i] : 0.0);
++                    if (min_total > avail_h + 1e-6)
+                     {
+-                        // On exit, we just animate towards normal state
+-                        setup_view_transform(child_data, 1, 1, 0, 0, 1);
+                         continue;
+                     }
+ 
+-                    auto vg = child->get_geometry();
+-                    wf::pointf_t center = {vg.x + vg.width / 2.0, vg.y + vg.height / 2.0};
++                    double slack = std::max(0.0, 1.0 - row_w / avail_w);
++                    // Slight preference for fuller upper rows (classic pyramid feel)
++                    double row_pen = slack * slack + 0.015;
++                    double cand_cost = bal_cost[j - 1] + row_pen;
++                    if (cand_cost + 1e-9 < bal_cost[i] ||
++                        (std::fabs(cand_cost - bal_cost[i]) <= 1e-9 && new_h < bal_h[i]))
++                    {
++                        bal_cost[i] = cand_cost;
++                        bal_h[i]    = new_h;
++                        bal_prev[i] = j - 1;
++                    }
++                }
++            }
++
++            if (std::isfinite(bal_cost[n]))
++            {
++                reconstruct(bal_prev);
++            } else
++            {
++                reconstruct(prev);
++            }
++
++            return true;
++        };
++
++        double hi = allow_scale_zoom ? 4.0 : max_scale_factor;
++        for (size_t i = 0; i < n; i++)
++        {
++            hi = std::min(hi, std::min(avail_w / w[i], avail_h / h[i]));
++        }
++
++        double lo = 0.0;
++        std::vector<std::pair<size_t, size_t>> tmp_rows;
++        for (int iter = 0; iter < 26; iter++)
++        {
++            double mid = (lo + hi) * 0.5;
++            if (pack_at_scale(mid, tmp_rows, false))
++            {
++                lo = mid;
++            } else
++            {
++                hi = mid;
++            }
++        }
++
++        const double s_opt = std::max(1e-4, lo * 0.9999);
++        std::vector<std::pair<size_t, size_t>> row_ranges;
++        if (!pack_at_scale(s_opt, row_ranges, true))
++        {
++            pack_at_scale(s_opt * 0.99, row_ranges, false);
++        }
++
++        std::vector<std::vector<wayfire_toplevel_view>> rows;
++        std::vector<double> row_widths;
++        std::vector<double> row_heights;
++        double total_h = 0.0;
++
++        for (const auto& range : row_ranges)
++        {
++            std::vector<wayfire_toplevel_view> row_views(
++                views.begin() + range.first, views.begin() + range.second);
++            std::stable_sort(row_views.begin(), row_views.end(), view_compare_x);
++
++            double rw = 0.0;
++            double rh = 0.0;
++            for (size_t k = 0; k < row_views.size(); k++)
++            {
++                auto g = row_views[k]->get_geometry();
++                double sw = s_opt * std::max(1.0, (double)g.width);
++                double sh = s_opt * std::max(1.0, (double)g.height);
++                rw += (k > 0 ? gap : 0.0) + sw;
++                rh  = std::max(rh, sh);
++            }
++
++            total_h += (!rows.empty() ? gap : 0.0) + rh;
++            rows.push_back(std::move(row_views));
++            row_widths.push_back(rw);
++            row_heights.push_back(rh);
++        }
++
++        current_row_sizes.clear();
++        double cur_y = area_y + (avail_h - total_h) * 0.5;
++
++        for (size_t r = 0; r < rows.size(); r++)
++        {
++            current_row_sizes.push_back((int)rows[r].size());
++            double cur_x = area_x + (avail_w - row_widths[r]) * 0.5;
++
++            for (size_t c = 0; c < rows[r].size(); c++)
++            {
++                auto v = rows[r][c];
++                auto g = v->get_geometry();
++                double sw = s_opt * std::max(1.0, (double)g.width);
++                double sh = s_opt * std::max(1.0, (double)g.height);
++                double vy = cur_y + (row_heights[r] - sh) * 0.5;
++
++                mosaic_slot_t slot;
++                slot.view       = v;
++                slot.slot_cx    = cur_x + sw * 0.5;
++                slot.slot_cy    = vy + sh * 0.5;
++                slot.slot_w     = sw;
++                slot.slot_h     = sh;
++                slot.view_scale = s_opt;
++                slot.row        = (int)r;
++                slot.col        = (int)c;
++                slots.push_back(slot);
++
++                cur_x += sw + gap;
++            }
++
++            cur_y += row_heights[r] + gap;
++        }
++
++        return slots;
++    }
++
++    /* Compute target scale layout geometry for all the view transformers
++     * and start animating. Supports macOS-style proportional mosaic and
++     * classic uniform grid modes. */
++    void layout_slots(std::vector<wayfire_toplevel_view> views)
++    {
++        wf::dassert(active || hook_set, "Scale is not active");
++        if (!views.size())
++        {
++            if (!all_workspaces && active)
++            {
++                deactivate();
++            }
++
++            return;
++        }
++
++        filter_views(views);
++        if (views.empty())
++        {
++            return;
++        }
++
++        auto workarea = output->workarea->get_workarea();
++        const std::string mode = layout_mode;
++
++        std::vector<mosaic_slot_t> planned_slots;
++        if (mode == "grid")
++        {
++            workarea.x     += outer_margin;
++            workarea.y     += outer_margin;
++            workarea.width -= outer_margin * 2;
++            workarea.height -= outer_margin * 2;
+ 
+-                    // Take padding into account
+-                    double scale = calculate_scale(wf::fdimensions(vg));
+-                    // Ensure child is not scaled more than parent
+-                    if (!allow_scale_zoom &&
+-                        (child != view) &&
+-                        (max_scale_child > 0.0))
++            auto sorted_rows = view_sort(views);
++            size_t cnt_rows  = sorted_rows.size();
++            const double scaled_height = std::max((double)
++                (workarea.height - (cnt_rows + 1) * spacing) / cnt_rows, 1.0);
++            current_row_sizes.clear();
++
++            for (size_t i = 0; i < cnt_rows; i++)
++            {
++                size_t cnt_cols = sorted_rows[i].size();
++                current_row_sizes.push_back((int)cnt_cols);
++                const double scaled_width = std::max((double)
++                    (workarea.width - (cnt_cols + 1) * spacing) / cnt_cols, 1.0);
++
++                for (size_t j = 0; j < cnt_cols; j++)
++                {
++                    auto v = sorted_rows[i][j];
++                    auto geom = v->get_geometry();
++                    double scale = std::min(
++                        std::max(1.0, scaled_width) / std::max(1.0, (double)geom.width),
++                        std::max(1.0, scaled_height) / std::max(1.0, (double)geom.height));
++                    if (!allow_scale_zoom)
+                     {
+-                        scale = std::min(max_scale_child * view_scale, scale);
++                        scale = std::min(scale, max_scale_factor);
+                     }
+ 
+-                    // Target geometry is centered around the center slot
+-                    const double dx = x - center.x + scaled_width / 2.0;
+-                    const double dy = y - center.y + scaled_height / 2.0;
+-                    setup_view_transform(child_data, scale, scale,
+-                        dx, dy, target_alpha);
++                    double x = workarea.x + spacing + (spacing + scaled_width) * j;
++                    double y = workarea.y + spacing + (spacing + scaled_height) * i;
++
++                    mosaic_slot_t slot;
++                    slot.view       = v;
++                    slot.slot_cx    = x + scaled_width * 0.5;
++                    slot.slot_cy    = y + scaled_height * 0.5;
++                    slot.slot_w     = scaled_width;
++                    slot.slot_h     = scaled_height;
++                    slot.view_scale = scale;
++                    slot.row        = (int)i;
++                    slot.col        = (int)j;
++                    planned_slots.push_back(slot);
+                 }
+             }
++        } else
++        {
++            planned_slots = compute_mosaic_slots(views, workarea);
++        }
++
++        for (const auto& slot : planned_slots)
++        {
++            auto view = slot.view;
++
++            // Calculate current transformation of the view, in order to
++            // ensure that new views in the view tree start directly at the
++            // correct position
++            double main_view_dx    = 0;
++            double main_view_dy    = 0;
++            double main_view_scale = 1.0;
++            if (scale_data.count(view))
++            {
++                main_view_dx    = scale_data[view].transformer->translation_x;
++                main_view_dy    = scale_data[view].transformer->translation_y;
++                main_view_scale = scale_data[view].transformer->scale_x;
++            }
++
++            // Calculate target alpha for this view and its children
++            double target_alpha = 1.0;
++            if (view != current_focus_view)
++            {
++                target_alpha = (view->minimized) ? minimized_alpha : inactive_alpha;
++            }
++
++            add_transformer(view);
++            for (auto& child : view->enumerate_views(true))
++            {
++                auto new_child   = add_transformer(child);
++                auto& child_data = scale_data[child];
++                if (new_child)
++                {
++                    child_data.transformer->translation_x = main_view_dx;
++                    child_data.transformer->translation_y = main_view_dy;
++                    child_data.transformer->scale_x = main_view_scale;
++                    child_data.transformer->scale_y = main_view_scale;
++                }
++
++                if (child_data.visibility ==
++                    view_scale_data::view_visibility_t::HIDDEN)
++                {
++                    wf::scene::set_node_enabled(
++                        child->get_transformed_node(), true);
++                }
++
++                child_data.visibility =
++                    view_scale_data::view_visibility_t::VISIBLE;
++
++                child_data.row     = slot.row;
++                child_data.col     = slot.col;
++                child_data.slot_cx = slot.slot_cx;
++
++                if (!active)
++                {
++                    setup_view_transform(child_data, 1, 1, 0, 0, 1);
++                    continue;
++                }
++
++                auto vg = child->get_geometry();
++                wf::pointf_t center = {vg.x + vg.width / 2.0, vg.y + vg.height / 2.0};
++
++                double scale = slot.view_scale;
++                if (child != view)
++                {
++                    double cw = std::max(1.0, slot.slot_w);
++                    double ch = std::max(1.0, slot.slot_h);
++                    scale = std::min(cw / std::max(1.0, (double)vg.width),
++                        ch / std::max(1.0, (double)vg.height));
++                    if (!allow_scale_zoom)
++                    {
++                        scale = std::min(scale, max_scale_factor);
++                        if (max_scale_child > 0.0)
++                        {
++                            scale = std::min(max_scale_child * slot.view_scale, scale);
++                        }
++                    }
++                }
++
++                const double dx = slot.slot_cx - center.x;
++                const double dy = slot.slot_cy - center.y;
++                setup_view_transform(child_data, scale, scale,
++                    dx, dy, target_alpha);
++            }
++        }
++
++        if (active)
++        {
++            show_title.set_animating(true);
+         }
+ 
+         set_hook();
+@@ -1232,6 +1832,11 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
+     /* Returns true if any scale animation is running */
+     bool animation_running()
+     {
++        if (backdrop_anim.running())
++        {
++            return true;
++        }
++
+         for (auto& e : scale_data)
+         {
+             if (e.second.fade_animation.running() ||
+@@ -1258,6 +1863,9 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
+         if (running)
+         {
+             output->render->schedule_redraw();
++        } else if (active)
++        {
++            show_title.set_animating(false);
+         }
+ 
+         if (active || running)
+@@ -1350,16 +1958,33 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
+ 
+         // Make sure no leftover events from the activation binding
+         // trigger an action in scale
+-        last_selected_view = nullptr;
++        last_selected_view  = nullptr;
++        pending_close_view  = nullptr;
++        pending_empty_click = false;
++        user_selected_view  = false;
+ 
+         grab->grab_input(wf::scene::layer::WORKSPACE);
+-        if (current_focus_view != wf::get_core().seat->get_active_view())
++        if (current_focus_view && !current_focus_view->minimized &&
++            current_focus_view != wf::get_core().seat->get_active_view())
+         {
+             wf::get_core().default_wm->focus_raise_view(current_focus_view);
+         }
+ 
+         active = true;
+ 
++        // Attach subtle backdrop scrim above wallpaper / behind workspace windows
++        if (!backdrop_node)
++        {
++            backdrop_node = std::make_shared<scale_backdrop_node_t>(output);
++            wf::scene::add_front(output->node_for_layer(wf::scene::layer::BACKGROUND),
++                backdrop_node);
++        }
++
++        wf::color_t bc = backdrop_color;
++        backdrop_anim = wf::animation::simple_animation_t(
++            wf::option_wrapper_t<wf::animation_description_t>{"scale/duration"});
++        backdrop_anim.animate(backdrop_node->color.a, bc.a);
++
+         layout_slots(get_views());
+ 
+         output->connect(&on_view_mapped);
+@@ -1373,10 +1998,35 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
+         return true;
+     }
+ 
++    /* Cancel scale without altering focus or unminimizing minimized views */
++    void cancel_deactivate()
++    {
++        user_selected_view = false;
++        output->wset()->request_workspace(initial_workspace);
++
++        wayfire_toplevel_view restored = nullptr;
++        if (auto focus = initial_focus_view.lock())
++        {
++            if (auto top = toplevel_cast(focus))
++            {
++                if (top->is_mapped() && !top->minimized)
++                {
++                    restored = top;
++                }
++            }
++        }
++
++        current_focus_view = restored;
++        initial_focus_view.reset();
++        deactivate();
++    }
++
+     /* Deactivate and start unscale animation */
+     void deactivate()
+     {
+         active = false;
++        pending_close_view  = nullptr;
++        pending_empty_click = false;
+ 
+         set_hook();
+         on_view_mapped.disconnect();
+@@ -1388,9 +2038,16 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
+         grab->ungrab_input();
+         output->deactivate_plugin(&grab_interface);
+ 
++        if (backdrop_node)
++        {
++            backdrop_anim = wf::animation::simple_animation_t(
++                wf::option_wrapper_t<wf::animation_description_t>{"scale/duration"});
++            backdrop_anim.animate(backdrop_node->color.a, 0.0);
++        }
++
+         for (auto& e : scale_data)
+         {
+-            if (e.first->minimized && (e.first != current_focus_view))
++            if (e.first->minimized && (!user_selected_view || e.first != current_focus_view))
+             {
+                 e.second.visibility =
+                     view_scale_data::view_visibility_t::HIDING;
+@@ -1436,10 +2093,19 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
+         }
+ 
+         active = false;
++        pending_close_view  = nullptr;
++        pending_empty_click = false;
++        user_selected_view  = false;
+ 
+         unset_hook();
+         remove_transformers();
+         scale_data.clear();
++
++        if (backdrop_node)
++        {
++            wf::scene::remove_child(backdrop_node);
++            backdrop_node.reset();
++        }
+         grab->ungrab_input();
+         on_view_mapped.disconnect();
+         view_minimized.disconnect();

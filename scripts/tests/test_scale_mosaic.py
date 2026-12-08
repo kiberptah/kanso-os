@@ -1,0 +1,110 @@
+"""Regression tests for Kanso OS macOS-style Wayfire scale mosaic overview."""
+
+from __future__ import annotations
+
+import hashlib
+import importlib.machinery
+import importlib.util
+import tempfile
+import unittest
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+
+
+def _load_theme_toggle():
+    path = REPO_ROOT / "configs" / "bin" / "kanso-theme-toggle"
+    loader = importlib.machinery.SourceFileLoader("kanso_theme_toggle_scale_test", str(path))
+    spec = importlib.util.spec_from_loader(loader.name, loader)
+    assert spec is not None
+    mod = importlib.util.module_from_spec(spec)
+    loader.exec_module(mod)
+    return mod
+
+
+class TestScaleMosaicConfigAndPatch(unittest.TestCase):
+    def test_wayfire_ini_binds_super_tab_mosaic_with_minimized_and_hover_pill(self) -> None:
+        wf_text = (REPO_ROOT / "configs" / "skel" / ".config" / "wayfire.ini").read_text(
+            encoding="utf-8"
+        )
+        section = ""
+        scale_keys: dict[str, str] = {}
+        for line in wf_text.splitlines():
+            stripped = line.strip()
+            if stripped.startswith("[") and stripped.endswith("]"):
+                section = stripped[1:-1]
+                continue
+            if section == "scale" and stripped and not stripped.startswith("#") and "=" in line:
+                k, v = line.split("=", 1)
+                scale_keys[k.strip()] = v.strip()
+
+        self.assertEqual(scale_keys.get("toggle"), "<super> KEY_TAB")
+        self.assertEqual(scale_keys.get("layout_mode"), "mosaic")
+        self.assertEqual(scale_keys.get("include_minimized"), "true")
+        self.assertEqual(scale_keys.get("allow_zoom"), "false")
+        self.assertEqual(scale_keys.get("click_empty_close"), "true")
+        self.assertEqual(scale_keys.get("show_close_button"), "true")
+        self.assertEqual(scale_keys.get("title_overlay"), "mouse")
+        self.assertEqual(scale_keys.get("title_position"), "bottom")
+        self.assertEqual(scale_keys.get("inactive_alpha"), "1.0")
+        self.assertIn("highlight_color", scale_keys)
+        self.assertIn("close_hover_color", scale_keys)
+        self.assertIn("backdrop_color", scale_keys)
+
+    def test_wayfire_pkgbuild_wires_scale_mosaic_patch_with_valid_b2sum(self) -> None:
+        patch_path = REPO_ROOT / "packages" / "wayfire" / "scale-mosaic.patch"
+        pkgbuild_text = (REPO_ROOT / "packages" / "wayfire" / "PKGBUILD").read_text(
+            encoding="utf-8"
+        )
+        self.assertTrue(patch_path.is_file(), "packages/wayfire/scale-mosaic.patch is missing")
+        digest = hashlib.blake2b(patch_path.read_bytes()).hexdigest()
+        self.assertIn("'scale-mosaic.patch'", pkgbuild_text)
+        self.assertIn(f"'{digest}'", pkgbuild_text)
+        self.assertIn('patch -Np1 -i "${srcdir}/scale-mosaic.patch"', pkgbuild_text)
+
+        patch_text = patch_path.read_text(encoding="utf-8")
+        self.assertIn("compute_mosaic_slots", patch_text)
+        self.assertIn("get_close_button_view_at", patch_text)
+        self.assertIn("scale_backdrop_node_t", patch_text)
+
+    def test_theme_toggle_syncs_scale_colors_and_custom_accent(self) -> None:
+        mod = _load_theme_toggle()
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            cfg = home / ".config"
+            (cfg / "kanso").mkdir(parents=True)
+            (cfg / "kanso" / "tokens-dark.css").write_text(
+                "@define-color kanso_bg rgba(22, 22, 22, 0.50);\n"
+                "@define-color kanso_accent #3b82f6;\n",
+                encoding="utf-8",
+            )
+            (cfg / "kanso" / "tokens-light.css").write_text(
+                "@define-color kanso_bg rgba(246, 246, 246, 0.50);\n"
+                "@define-color kanso_accent #1d4ed8;\n",
+                encoding="utf-8",
+            )
+            wf_ini = cfg / "wayfire.ini"
+            wf_ini.write_text(
+                (REPO_ROOT / "configs" / "skel" / ".config" / "wayfire.ini").read_text(
+                    encoding="utf-8"
+                ),
+                encoding="utf-8",
+            )
+
+            mod.apply_mode(home, "light", dry_run=False)
+            light_wf = wf_ini.read_text(encoding="utf-8")
+            self.assertIn("bg_color = 0.965 0.965 0.965 0.920", light_wf)
+            self.assertIn("text_color = 0.094 0.094 0.094 0.960", light_wf)
+            # #1d4ed8 -> 0.114 0.306 0.847 0.850
+            self.assertIn("highlight_color = 0.114 0.306 0.847 0.850", light_wf)
+
+            mod.apply_mode(home, "dark", dry_run=False)
+            dark_wf = wf_ini.read_text(encoding="utf-8")
+            self.assertIn("bg_color = 0.086 0.086 0.086 0.880", dark_wf)
+            self.assertIn("text_color = 0.950 0.950 0.950 0.960", dark_wf)
+            # #3b82f6 -> 0.231 0.510 0.965 0.850
+            self.assertIn("highlight_color = 0.231 0.510 0.965 0.850", dark_wf)
+
+
+if __name__ == "__main__":
+    unittest.main()

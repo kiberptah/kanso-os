@@ -47,6 +47,12 @@ MODES: dict[str, dict[str, str]] = {
         "pix_inactive_top_bevel": "1.000 1.000 1.000 0.160",
         "pix_shadow": "0.000 0.000 0.000 0.480",
         "pix_inactive_shadow": "0.000 0.000 0.000 0.280",
+        "scale_bg": "0.086 0.086 0.086 0.880",
+        "scale_text": "0.950 0.950 0.950 0.960",
+        "scale_border": "1.000 1.000 1.000 0.180",
+        "scale_highlight_fallback": "0.655 0.545 0.980 0.850",
+        "scale_close_hover": "0.937 0.267 0.267 0.920",
+        "scale_backdrop": "0.000 0.000 0.000 0.280",
         "hypr_label_color": "rgba(242, 242, 242, 0.95)",
         "hypr_inner_color": "rgba(22, 22, 22, 0.72)",
         "hypr_outer_color": "rgba(255, 255, 255, 0.16)",
@@ -77,6 +83,12 @@ MODES: dict[str, dict[str, str]] = {
         "pix_inactive_top_bevel": "1.000 1.000 1.000 0.420",
         "pix_shadow": "0.000 0.000 0.000 0.340",
         "pix_inactive_shadow": "0.000 0.000 0.000 0.200",
+        "scale_bg": "0.965 0.965 0.965 0.920",
+        "scale_text": "0.094 0.094 0.094 0.960",
+        "scale_border": "0.000 0.000 0.000 0.140",
+        "scale_highlight_fallback": "0.427 0.157 0.851 0.850",
+        "scale_close_hover": "0.863 0.149 0.149 0.920",
+        "scale_backdrop": "0.000 0.000 0.000 0.140",
         "hypr_label_color": "rgba(24, 24, 24, 0.95)",
         "hypr_inner_color": "rgba(246, 246, 246, 0.78)",
         "hypr_outer_color": "rgba(0, 0, 0, 0.16)",
@@ -134,6 +146,23 @@ def read_kanso_bg_alpha(tokens_path: Path, default: float = 0.50) -> float:
                 except ValueError:
                     pass
     return default
+
+
+def read_kanso_accent_wayfire(tokens_path: Path, alpha: float, fallback: str) -> str:
+    """Read @define-color kanso_accent #rrggbb from tokens-*.css and format as Wayfire RGBA."""
+    if tokens_path.is_file():
+        for line in tokens_path.read_text(encoding="utf-8").splitlines():
+            m = re.match(
+                r"^\s*@define-color\s+kanso_accent\s+#([0-9a-fA-F]{6})\s*;",
+                line,
+            )
+            if m:
+                hx = m.group(1)
+                r = int(hx[0:2], 16) / 255.0
+                g = int(hx[2:4], 16) / 255.0
+                b = int(hx[4:6], 16) / 255.0
+                return f"{r:.3f} {g:.3f} {b:.3f} {alpha:.3f}"
+    return fallback
 
 
 def premultiplied_pixdecor_color(rgb_u8: int, alpha: float) -> str:
@@ -228,11 +257,13 @@ def apply_mode(home: Path, target_mode: str, dry_run: bool) -> list[str]:
         htext = re.sub(r"(?m)^(\s*font_color\s*=\s*).*$", rf'\g<1>{m["hypr_font_color"]}', htext)
         write_or_plan(hyprlock, htext, dry_run, actions)
 
-    # 5. Wayfire (Acrylic blur tint/curve + pixdecor titlebar chrome)
+    # 5. Wayfire (Acrylic blur tint/curve + pixdecor titlebar chrome + scale overview palette)
     wf_ini = cfg / "wayfire.ini"
     if wf_ini.is_file():
-        bg_alpha = read_kanso_bg_alpha(cfg / "kanso" / m["tokens_import"])
+        tokens_file = cfg / "kanso" / m["tokens_import"]
+        bg_alpha = read_kanso_bg_alpha(tokens_file)
         pix_body = premultiplied_pixdecor_color(int(m["pix_body_rgb"]), bg_alpha)
+        scale_highlight = read_kanso_accent_wayfire(tokens_file, 0.85, m["scale_highlight_fallback"])
         wf_updates = {
             "core": {"background_color": "0.0 0.0 0.0 1.0"},
             "expo": {"background": m["wf_bg"]},
@@ -242,6 +273,14 @@ def apply_mode(home: Path, target_mode: str, dry_run: bool) -> list[str]:
                 "noise_strength": m["wf_noise"],
                 "vibrancy": m["wf_vibrancy"],
                 "contrast": m["wf_contrast"],
+            },
+            "scale": {
+                "bg_color": m["scale_bg"],
+                "text_color": m["scale_text"],
+                "border_color": m["scale_border"],
+                "highlight_color": scale_highlight,
+                "close_hover_color": m["scale_close_hover"],
+                "backdrop_color": m["scale_backdrop"],
             },
             "pixdecor": {
                 "fg_color": pix_body,
