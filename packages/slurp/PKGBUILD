@@ -1,0 +1,50 @@
+# Maintainer: Kanso OS <https://github.com/kiberptah/kanso-os>
+# Based on Arch Linux official slurp PKGBUILD (1.5.0-2) with Kanso OS patches:
+#   - right-click-cancel.patch: cancel selection immediately on right-click
+#     (BTN_RIGHT) and restrict pointer region selection strictly to left-click
+#     (BTN_LEFT).
+
+pkgname=slurp
+pkgver=1.5.0
+pkgrel=2.1
+pkgdesc='Select a region in a Wayland compositor (with Kanso OS right-click-to-cancel patch)'
+arch=('x86_64')
+url='https://github.com/emersion/slurp'
+license=('MIT')
+depends=(
+  'cairo'
+  'libxkbcommon'
+  'wayland'
+)
+makedepends=(
+  'meson'
+  'wayland-protocols'
+)
+source=(
+  "https://github.com/emersion/slurp/releases/download/v${pkgver}/${pkgname}-${pkgver}.tar.gz"
+  'right-click-cancel.patch'
+)
+sha256sums=(
+  'eeb282b2adc8db5614b852596340b69da6f3954cf6cfbdc4392da509c934208a'
+  'ca33b65cb630f2faee6052854134c90d1889d3d163419d41fdfdf3ab251f6859'
+)
+
+prepare() {
+  cd "${pkgname}-${pkgver}"
+  patch -Np1 -i "${srcdir}/right-click-cancel.patch"
+}
+
+build() {
+  local _man_pages=disabled
+  if command -v scdoc >/dev/null 2>&1; then
+    _man_pages=enabled
+  fi
+  arch-meson "${pkgname}-${pkgver}" build -Dman-pages="${_man_pages}"
+  meson compile -C build
+}
+
+package() {
+  meson install -C build --destdir "${pkgdir}"
+  install -Dm644 "${pkgname}-${pkgver}/LICENSE" \
+    "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
+}

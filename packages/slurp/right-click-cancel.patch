@@ -1,0 +1,23 @@
+--- a/main.c
++++ b/main.c
+@@ -242,6 +242,20 @@
+ 		uint32_t serial, uint32_t time, uint32_t button,
+ 		uint32_t button_state) {
+ 	struct slurp_seat *seat = data;
++	struct slurp_state *state = seat->state;
++
++	if (button == BTN_RIGHT && button_state == WL_POINTER_BUTTON_STATE_PRESSED) {
++		seat->pointer_selection.has_selection = false;
++		seat->touch_selection.has_selection = false;
++		state->edit_anchor = false;
++		state->running = false;
++		return;
++	}
++
++	if (button != BTN_LEFT) {
++		return;
++	}
++
+ 	if (seat->touch_selection.has_selection) {
+ 		return;
+ 	}

@@ -25,6 +25,7 @@
 * `wayfire-plugins-extra/` — Official `wayfire-plugins-extra` (`0.11.2`) built against patched `wayfire 0.11.0`.
 * `pixdecor/` — Pinned upstream `soreau/pixdecor` (`0.11.0.d74909d`) + Kanso symbolic icon, rounded corner, bevel, and asymmetric shadow patches.
 * `sfwbar/` — Pinned upstream `LBCrion/sfwbar` (`1.0_beta17`) + Kanso live DnD reorder, hover window previews, taskbar pinning, context menus, and Wayfire workspace patches.
+* `slurp/` — Arch official `slurp` (`1.5.0`) PKGBUILD + Kanso `right-click-cancel.patch` (right-click immediately cancels region selection and only left-click starts/completes selection).
 * `xdg-desktop-portal/` — Arch official `xdg-desktop-portal` (`1.22.1`) PKGBUILD + Kanso `open-uri-activation-token.patch` (forwards `OpenURI` Wayland `activation_token` even when target `.desktop` entries omit `StartupNotify=true`; see `docs/wayland-window-activation.md`).
 * `thunar/` — Arch official `thunar` (`4.20.10`) PKGBUILD + Kanso row-spacing/highlight, auto-switch image preview, terminal menu, live toolbar drag-reorder, context-menu view switcher, compact tabs, smooth-scrolling per-pane tab bar, and standalone right-pane preview details patches.
 

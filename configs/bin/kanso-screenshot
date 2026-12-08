@@ -1,0 +1,142 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Kanso OS screenshot helper:
+# - region: select area via slurp (right-click or Esc cancels), copy PNG to
+#   clipboard, and show a clickable notification that opens Satty on click.
+# - full: capture full screen, copy PNG to clipboard, and show a clickable
+#   notification that opens Satty on click.
+
+SLURP_BIN="${KANSO_SLURP_BIN:-slurp}"
+GRIM_BIN="${KANSO_GRIM_BIN:-grim}"
+WL_COPY_BIN="${KANSO_WL_COPY_BIN:-wl-copy}"
+NOTIFY_SEND_BIN="${KANSO_NOTIFY_SEND_BIN:-notify-send}"
+SATTY_BIN="${KANSO_SATTY_BIN:-satty}"
+TOKEN_FILE=""
+
+cleanup_token() {
+  if [[ -n "${TOKEN_FILE:-}" ]]; then
+    rm -f "$TOKEN_FILE"
+  fi
+}
+
+usage() {
+  cat <<'EOF'
+Usage: kanso-screenshot <region|full|--check|--help>
+
+Modes:
+  region   Select an area with slurp, copy to clipboard, and notify (click to open Satty)
+  full     Capture the full screen, copy to clipboard, and notify (click to open Satty)
+  --check  Verify required screenshot tools are available
+  --help   Show this help message
+EOF
+}
+
+check_deps() {
+  local missing=0
+  local bin
+  for bin in "$SLURP_BIN" "$GRIM_BIN" "$WL_COPY_BIN" "$NOTIFY_SEND_BIN" "$SATTY_BIN"; do
+    if ! command -v "$bin" >/dev/null 2>&1; then
+      printf 'kanso-screenshot: missing required executable: %s\n' "$bin" >&2
+      missing=1
+    fi
+  done
+  return "$missing"
+}
+
+main() {
+  local mode="${1:-}"
+  case "$mode" in
+    -h|--help)
+      usage
+      exit 0
+      ;;
+    --check)
+      check_deps
+      exit $?
+      ;;
+    region|full)
+      ;;
+    *)
+      usage >&2
+      exit 2
+      ;;
+  esac
+
+  local shot_dir="${XDG_RUNTIME_DIR:-/tmp}/kanso-screenshots"
+  mkdir -p "$shot_dir"
+  chmod 700 "$shot_dir" 2>/dev/null || true
+
+  # Prune old temporary captures (>60 minutes) while keeping recent ones
+  # available for Notification Center previews and click-to-annotate.
+  find "$shot_dir" -maxdepth 1 -type f -name 'screenshot-*.png' -mmin +60 -delete 2>/dev/null || true
+
+  local shot_file
+  shot_file="${shot_dir}/screenshot-$(date +%Y%m%d-%H%M%S)-$$.png"
+
+  local body
+  if [[ "$mode" == "region" ]]; then
+    exec 9>"${shot_dir}/region.lock"
+    if ! flock -n 9; then
+      exit 0
+    fi
+
+    local region=""
+    if ! region="$("$SLURP_BIN" 2>/dev/null)"; then
+      exec 9>&-
+      exit 0
+    fi
+    if [[ -z "$region" ]]; then
+      exec 9>&-
+      exit 0
+    fi
+
+    if ! "$GRIM_BIN" -g "$region" "$shot_file"; then
+      exec 9>&-
+      rm -f "$shot_file"
+      exit 1
+    fi
+    exec 9>&-
+    body="Area capture copied to clipboard. Click to annotate in Satty."
+  else
+    if ! "$GRIM_BIN" "$shot_file"; then
+      rm -f "$shot_file"
+      exit 1
+    fi
+    body="Full-screen capture copied to clipboard. Click to annotate in Satty."
+  fi
+
+  "$WL_COPY_BIN" -t image/png < "$shot_file"
+
+  TOKEN_FILE="$(mktemp "${shot_dir}/token.XXXXXX")"
+  trap cleanup_token EXIT
+
+  local action=""
+  action="$(
+    "$NOTIFY_SEND_BIN" \
+      -a "Kanso Screenshot" \
+      -i accessories-screenshot \
+      -h "string:image-path:${shot_file}" \
+      -t 5000 \
+      --activation-token-fd=3 \
+      -A "default=Annotate" \
+      "Screenshot copied" \
+      "$body" \
+      3>"$TOKEN_FILE" || true
+  )"
+
+  if [[ "$action" == "default" ]]; then
+    local token=""
+    token="$(cat "$TOKEN_FILE" 2>/dev/null || true)"
+    rm -f "$TOKEN_FILE"
+    TOKEN_FILE=""
+    trap - EXIT
+    if [[ -n "$token" ]]; then
+      XDG_ACTIVATION_TOKEN="$token" exec "$SATTY_BIN" --filename "$shot_file"
+    else
+      exec "$SATTY_BIN" --filename "$shot_file"
+    fi
+  fi
+}
+
+main "$@"

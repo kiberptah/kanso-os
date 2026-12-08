@@ -1,0 +1,1 @@
+- **feat(screenshot):** Copy region and full-screen screenshots to clipboard and show a clickable notification that opens Satty on click instead of auto-launching Satty, and patch `slurp` so right-click always cancels selection while restricting area selection strictly to left-click.
