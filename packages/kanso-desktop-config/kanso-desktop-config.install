@@ -8,8 +8,8 @@ post_install() {
     systemctl --global enable kanso-desktop-activation-sync.path >/dev/null 2>&1 || true
   fi
   if command -v gtk-update-icon-cache >/dev/null 2>&1; then
-    gtk-update-icon-cache -q -t -f /usr/share/icons/Kanso-Papirus-Dark >/dev/null 2>&1 || true
-    gtk-update-icon-cache -q -t -f /usr/share/icons/Kanso-Papirus-Light >/dev/null 2>&1 || true
+    gtk-update-icon-cache -q -t -f /usr/share/icons/Kanso-Dark >/dev/null 2>&1 || true
+    gtk-update-icon-cache -q -t -f /usr/share/icons/Kanso-Light >/dev/null 2>&1 || true
   fi
 }
 

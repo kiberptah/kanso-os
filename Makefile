@@ -29,7 +29,7 @@ check-configs: ## Validate INI, YAML, TOML, JSON, CSS/rasi configs under configs
 check-typography: ## Verify Kanso typography.css single source of truth across GTK, Wayfire, and apps
 	$(PYTHON) scripts/lint.py --only typography
 
-check-icons: ## Audit systemic Papirus monochrome icon overlay and 100% *-symbolic coverage
+check-icons: ## Audit single-source-of-truth Kanso icon wrapper (theme.toml) and 100% *-symbolic coverage
 	$(PYTHON) scripts/lint.py --only icons
 
 check-scripts: ## Check LF line endings, shellcheck, and Python syntax across scripts/

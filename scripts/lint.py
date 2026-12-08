@@ -5,7 +5,7 @@ Checks:
   1. snapshot : Validates snapshot.env schema and pinned ALA date (YYYY/MM/DD).
   2. deps     : Enforces zero GNOME/KDE dependency bleed across target packages & zero AUR pipeline references.
   3. configs  : Validates INI, YAML, TOML, JSON, and CSS/rasi syntax under configs/ & calamares/.
-  4. icons    : Audits systemic Papirus monochrome icon overlay & 100% *-symbolic coverage across apps/configs.
+  4. icons    : Audits single-source-of-truth Kanso icon wrapper (configs/icons/theme.toml) & 100% *-symbolic coverage.
   5. scripts  : Verifies LF line endings, Bash strict headers, shellcheck, and Python syntax.
   6. changes  : Validates .changes/ changelog fragment naming and non-empty content.
 """
@@ -397,11 +397,11 @@ def check_configs(res: LintResult, strict: bool) -> None:
 
 
 def check_icons(res: LintResult, _strict: bool) -> None:
-    """Enforce systemic Papirus monochrome icon overlay integrity & 100% *-symbolic coverage."""
+    """Enforce single-source-of-truth icon wrapper (configs/icons/theme.toml) & 100% *-symbolic coverage."""
     icons_dir = REPO_ROOT / "configs" / "icons"
-    aliases_path = icons_dir / "papirus-aliases.tsv"
-    if not aliases_path.is_file():
-        res.error("configs/icons/papirus-aliases.tsv is missing")
+    theme_toml = icons_dir / "theme.toml"
+    if not theme_toml.is_file():
+        res.error("configs/icons/theme.toml is missing")
         return
 
     had_error = False
@@ -410,35 +410,146 @@ def check_icons(res: LintResult, _strict: bool) -> None:
             res.error(f"configs/icons/{obsolete}: obsolete Fluent icon overlay asset must be removed")
             had_error = True
 
+    try:
+        manifest = tomllib.loads(theme_toml.read_text(encoding="utf-8"))
+    except tomllib.TOMLDecodeError as exc:
+        res.error(f"configs/icons/theme.toml: invalid TOML: {exc}")
+        return
+
+    meta = manifest.get("meta")
+    modes = manifest.get("modes")
+    if not isinstance(meta, dict) or not isinstance(modes, dict):
+        res.error("configs/icons/theme.toml: expected [meta] and [modes.{dark,light}] tables")
+        return
+
+    pkg_name = str(meta.get("package", "")).strip()
+    symbolic_src = str(meta.get("symbolic_source_dir", "")).strip()
+    aliases_file = str(meta.get("aliases_file", "")).strip()
+    dark_cfg = modes.get("dark") if isinstance(modes.get("dark"), dict) else {}
+    light_cfg = modes.get("light") if isinstance(modes.get("light"), dict) else {}
+    dark_name = str(dark_cfg.get("name", "")).strip()
+    light_name = str(light_cfg.get("name", "")).strip()
+
+    if not pkg_name:
+        res.error("configs/icons/theme.toml: [meta].package must be set")
+        had_error = True
+    if not symbolic_src or "/" in symbolic_src or ".." in symbolic_src:
+        res.error(f"configs/icons/theme.toml: invalid [meta].symbolic_source_dir '{symbolic_src}'")
+        had_error = True
+    if not dark_name or not light_name:
+        res.error("configs/icons/theme.toml: [modes.dark].name and [modes.light].name must be set")
+        return
+    for mode_key, mode_cfg in (("dark", dark_cfg), ("light", light_cfg)):
+        inherits = mode_cfg.get("inherits")
+        if not isinstance(inherits, list) or not inherits or not all(isinstance(x, str) and x.strip() for x in inherits):
+            res.error(f"configs/icons/theme.toml: [modes.{mode_key}].inherits must be a non-empty list")
+            had_error = True
+
+    # 1. Verify kanso-desktop-config PKGBUILD depends on the backing icon package
+    desktop_pkgbuild = REPO_ROOT / "packages" / "kanso-desktop-config" / "PKGBUILD"
+    if pkg_name and desktop_pkgbuild.is_file():
+        pkg_text = desktop_pkgbuild.read_text(encoding="utf-8")
+        if f"'{pkg_name}'" not in pkg_text and f'"{pkg_name}"' not in pkg_text:
+            res.error(
+                f"packages/kanso-desktop-config/PKGBUILD: missing dependency '{pkg_name}' "
+                "required by configs/icons/theme.toml"
+            )
+            had_error = True
+
+    # 2. Enforce single-source-of-truth wrapper theme names across every desktop config & app fallback
+    expected_snippets: tuple[tuple[Path, str], ...] = (
+        (REPO_ROOT / "configs" / "skel" / ".config" / "gtk-3.0" / "settings.ini", f"gtk-icon-theme-name={dark_name}"),
+        (REPO_ROOT / "configs" / "skel" / ".config" / "gtk-4.0" / "settings.ini", f"gtk-icon-theme-name={dark_name}"),
+        (REPO_ROOT / "configs" / "skel" / ".config" / "qt5ct" / "qt5ct.conf", f"icon_theme={dark_name}"),
+        (REPO_ROOT / "configs" / "skel" / ".config" / "qt6ct" / "qt6ct.conf", f"icon_theme={dark_name}"),
+        (REPO_ROOT / "configs" / "etc" / "greetd" / "kanso-regreet.toml", f'icon_theme_name = "{dark_name}"'),
+        (REPO_ROOT / "configs" / "glib-2.0" / "schemas" / "50-kanso.gschema.override", f"icon-theme='{dark_name}'"),
+        (REPO_ROOT / "configs" / "bin" / "kanso-theme-toggle", f'"icon_theme": "{dark_name}"'),
+        (REPO_ROOT / "configs" / "bin" / "kanso-theme-toggle", f'"icon_theme": "{light_name}"'),
+        (REPO_ROOT / "packages" / "kanso-desktop-config" / "kanso-desktop-config.install", f"/usr/share/icons/{dark_name}"),
+        (REPO_ROOT / "packages" / "kanso-desktop-config" / "kanso-desktop-config.install", f"/usr/share/icons/{light_name}"),
+        (REPO_ROOT / "apps" / "kanso-volume" / "crates" / "kanso-volume-ui" / "src" / "style.rs", f'"{dark_name}"'),
+        (REPO_ROOT / "apps" / "kanso-volume" / "crates" / "kanso-volume-ui" / "src" / "style.rs", f'"{light_name}"'),
+        (
+            REPO_ROOT / "apps" / "kanso-notifications" / "crates" / "kanso-notifications-ui" / "src" / "style.rs",
+            f'"{dark_name}"',
+        ),
+        (
+            REPO_ROOT / "apps" / "kanso-notifications" / "crates" / "kanso-notifications-ui" / "src" / "style.rs",
+            f'"{light_name}"',
+        ),
+        (
+            REPO_ROOT / "apps" / "kanso-window-menu" / "crates" / "kanso-window-menu-ui" / "src" / "style.rs",
+            f'"{dark_name}"',
+        ),
+        (
+            REPO_ROOT / "apps" / "kanso-window-menu" / "crates" / "kanso-window-menu-ui" / "src" / "style.rs",
+            f'"{light_name}"',
+        ),
+    )
+    for target_path, needle in expected_snippets:
+        rel = target_path.relative_to(REPO_ROOT).as_posix()
+        if not target_path.is_file():
+            res.error(f"{rel}: missing file referenced by icon theme SSOT audit")
+            had_error = True
+        elif needle not in target_path.read_text(encoding="utf-8"):
+            res.error(f"{rel}: expected icon theme reference '{needle}' (from configs/icons/theme.toml)")
+            had_error = True
+
+    # Guard against stale provider-prefixed wrapper names leaking back into apps/ or configs/
+    stale_re = re.compile(r"\bKanso-(?:Fluent|Papirus)-(?:Dark|Light)\b")
+    for base in (REPO_ROOT / "apps", REPO_ROOT / "configs", REPO_ROOT / "packages" / "kanso-desktop-config"):
+        for path in iter_repo_files(base):
+            try:
+                text = path.read_text(encoding="utf-8")
+            except UnicodeDecodeError:
+                continue
+            m = stale_re.search(text)
+            if m:
+                rel = path.relative_to(REPO_ROOT).as_posix()
+                res.error(
+                    f"{rel}: stale icon theme name '{m.group(0)}' detected; "
+                    f"use stable wrapper names '{dark_name}' / '{light_name}' from configs/icons/theme.toml"
+                )
+                had_error = True
+
+    # 3. Validate symbolic alias map
     alias_names: set[str] = set()
     seen_pairs: set[tuple[str, str]] = set()
     alias_targets: list[tuple[int, str, str, str]] = []
+    if aliases_file:
+        aliases_path = icons_dir / aliases_file
+        if not aliases_path.is_file():
+            res.error(f"configs/icons/{aliases_file}: missing aliases_file referenced by configs/icons/theme.toml")
+            had_error = True
+        else:
+            for lineno, raw in enumerate(aliases_path.read_text(encoding="utf-8").splitlines(), start=1):
+                line = raw.strip()
+                if not line or line.startswith("#"):
+                    continue
+                parts = line.split("\t")
+                if len(parts) != 3:
+                    res.error(f"configs/icons/{aliases_file}:{lineno}: expected 3 tab-separated columns")
+                    had_error = True
+                    continue
+                cat, icon_name, target_rel = parts
+                if not cat.startswith("symbolic/"):
+                    res.error(
+                        f"configs/icons/{aliases_file}:{lineno}: category must be under symbolic/ (got '{cat}')"
+                    )
+                    had_error = True
+                if not target_rel.endswith(".svg") or target_rel.startswith("/") or ".." in Path(target_rel).parts:
+                    res.error(f"configs/icons/{aliases_file}:{lineno}: invalid symbolic target '{target_rel}'")
+                    had_error = True
+                pair = (cat, icon_name)
+                if pair in seen_pairs:
+                    res.error(f"configs/icons/{aliases_file}:{lineno}: duplicate entry ({cat}, {icon_name})")
+                    had_error = True
+                seen_pairs.add(pair)
+                alias_names.add(icon_name)
+                alias_targets.append((lineno, cat, icon_name, target_rel))
 
-    for lineno, raw in enumerate(aliases_path.read_text(encoding="utf-8").splitlines(), start=1):
-        line = raw.strip()
-        if not line or line.startswith("#"):
-            continue
-        parts = line.split("\t")
-        if len(parts) != 3:
-            res.error(f"configs/icons/papirus-aliases.tsv:{lineno}: expected 3 tab-separated columns")
-            had_error = True
-            continue
-        cat, icon_name, papirus_rel = parts
-        if not cat.startswith("symbolic/"):
-            res.error(f"configs/icons/papirus-aliases.tsv:{lineno}: category must be under symbolic/ (got '{cat}')")
-            had_error = True
-        if not papirus_rel.endswith(".svg") or papirus_rel.startswith("/") or ".." in Path(papirus_rel).parts:
-            res.error(f"configs/icons/papirus-aliases.tsv:{lineno}: invalid Papirus target '{papirus_rel}'")
-            had_error = True
-        pair = (cat, icon_name)
-        if pair in seen_pairs:
-            res.error(f"configs/icons/papirus-aliases.tsv:{lineno}: duplicate entry ({cat}, {icon_name})")
-            had_error = True
-        seen_pairs.add(pair)
-        alias_names.add(icon_name)
-        alias_targets.append((lineno, cat, icon_name, papirus_rel))
-
-    # Scan apps/, configs/ (excluding configs/icons/), and packages/sfwbar/ for all quoted *-symbolic names
+    # 4. Scan apps/, configs/ (excluding configs/icons/), and packages/sfwbar/ for all quoted *-symbolic names
     sym_re = re.compile(r"""["']([a-z0-9][a-z0-9._-]*-symbolic)["']""")
     used_symbolic: dict[str, set[str]] = {}
     scan_roots = (REPO_ROOT / "apps", REPO_ROOT / "configs", REPO_ROOT / "packages" / "sfwbar")
@@ -454,45 +565,45 @@ def check_icons(res: LintResult, _strict: bool) -> None:
             for m in sym_re.finditer(text):
                 used_symbolic.setdefault(m.group(1), set()).add(rel)
 
-    papirus_root = Path("/usr/share/icons/Papirus")
-    if papirus_root.is_dir():
-        for lineno, _cat, _icon_name, papirus_rel in alias_targets:
-            target_path = papirus_root / papirus_rel
+    backing_root = Path("/usr/share/icons") / symbolic_src if symbolic_src else None
+    if backing_root is not None and backing_root.is_dir():
+        for lineno, _cat, _icon_name, target_rel in alias_targets:
+            target_path = backing_root / target_rel
             if not target_path.is_file():
                 res.error(
-                    f"configs/icons/papirus-aliases.tsv:{lineno}: target '{papirus_rel}' "
-                    f"not found under {papirus_root}"
+                    f"configs/icons/{aliases_file}:{lineno}: target '{target_rel}' not found under {backing_root}"
                 )
                 had_error = True
 
-        papirus_symbolic: set[str] = set()
-        for root, dirs, files in os.walk(papirus_root, followlinks=True):
+        backing_symbolic: set[str] = set()
+        for root, dirs, files in os.walk(backing_root, followlinks=True):
             dirs[:] = [d for d in dirs if "@2x" not in d and "up-to" not in d]
             if "symbolic" not in Path(root).parts:
                 continue
             for fname in files:
                 if fname.endswith(".svg"):
-                    papirus_symbolic.add(fname[:-4])
+                    backing_symbolic.add(fname[:-4])
 
-        covered = papirus_symbolic | alias_names
+        covered = backing_symbolic | alias_names
         missing_symbolic = sorted(name for name in used_symbolic if name not in covered)
         for name in missing_symbolic:
             refs = ", ".join(sorted(used_symbolic[name])[:3])
             res.error(
                 f"unmapped symbolic icon '{name}' (used in {refs}): "
-                "not in papirus-icon-theme; add an alias in configs/icons/papirus-aliases.tsv"
+                f"not in {pkg_name}; add an alias in configs/icons/{aliases_file or 'papirus-aliases.tsv'}"
             )
             had_error = True
 
         if not had_error:
             res.ok(
-                f"systemic Papirus icon audit passed ({len(alias_targets)} alias(es), "
-                f"{len(used_symbolic)}/{len(used_symbolic)} repo *-symbolic icons covered by Papirus)"
+                f"systemic icon wrapper audit passed ({dark_name}/{light_name} -> {pkg_name}, "
+                f"{len(alias_targets)} alias(es), {len(used_symbolic)}/{len(used_symbolic)} repo *-symbolic icons covered)"
             )
     elif not had_error:
         res.ok(
-            f"systemic Papirus icon alias manifest passed ({len(alias_targets)} alias(es); "
-            f"{len(used_symbolic)} repo *-symbolic icons; /usr/share/icons/Papirus not installed on host)"
+            f"systemic icon wrapper SSOT passed ({dark_name}/{light_name} -> {pkg_name}, "
+            f"{len(alias_targets)} alias(es); {len(used_symbolic)} repo *-symbolic icons; "
+            f"{backing_root} not installed on host)"
         )
 
 

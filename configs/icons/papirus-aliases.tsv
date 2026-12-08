@@ -1,7 +1,7 @@
 # Kanso OS — Papirus Monochrome Symbolic Alias Map
 #
 # Columns (tab-separated):
-#   1. category           : Target symbolic directory under Kanso-Papirus-{Dark,Light}
+#   1. category           : Target symbolic directory under Kanso-{Dark,Light}
 #   2. icon_name          : Freedesktop icon name (without .svg) requested by Kanso OS
 #   3. papirus_rel_target : Relative path under /usr/share/icons/Papirus/ to symlink
 #

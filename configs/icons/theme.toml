@@ -1,0 +1,26 @@
+# Kanso OS — Single Source of Truth for System Icon Themes
+#
+# All desktop configs (GTK3, GTK4, Qt5, Qt6, GSettings, greetd-regreet),
+# kanso-theme-toggle, and Kanso apps reference the stable wrapper theme names
+# (`Kanso-Dark` / `Kanso-Light`) declared here.
+#
+# To swap the backing icon pack system-wide in the future, edit ONLY this file
+# (plus the base package dependency in packages/kanso-desktop-config/PKGBUILD
+# and any symbolic alias map in `aliases_file`), then rebuild kanso-desktop-config.
+
+[meta]
+package = "papirus-icon-theme"
+symbolic_source_dir = "Papirus"
+aliases_file = "papirus-aliases.tsv"
+example = "view-app-grid-symbolic"
+follows_color_scheme = true
+
+[modes.dark]
+name = "Kanso-Dark"
+inherits = ["Papirus-Dark", "hicolor"]
+comment = "Kanso OS Dark icon theme wrapper (inherits Papirus-Dark monochrome & app icons + Kanso overrides)"
+
+[modes.light]
+name = "Kanso-Light"
+inherits = ["Papirus-Light", "hicolor"]
+comment = "Kanso OS Light icon theme wrapper (inherits Papirus-Light monochrome & app icons + Kanso overrides)"

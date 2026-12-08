@@ -307,8 +307,8 @@ pub fn sync_gtk_settings(paths: &KansoWindowMenuPaths) {
     };
     let mode = read_theme_mode(paths);
     let (theme_name, default_icon_theme, prefer_dark) = match mode {
-        ThemeMode::Dark => ("adw-gtk3-dark", "Kanso-Papirus-Dark", true),
-        ThemeMode::Light => ("adw-gtk3", "Kanso-Papirus-Light", false),
+        ThemeMode::Dark => ("adw-gtk3-dark", "Kanso-Dark", true),
+        ThemeMode::Light => ("adw-gtk3", "Kanso-Light", false),
     };
     let mut icon_theme = default_icon_theme.to_string();
     let mut font_name: Option<String> = None;
