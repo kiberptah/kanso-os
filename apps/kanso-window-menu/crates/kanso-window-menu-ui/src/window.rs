@@ -140,7 +140,7 @@ impl DaemonState {
         self.set_selected_idx(None);
     }
 
-    fn show_for_target(&mut self, target: WindowMenuTarget) {
+    fn prepare_show(&mut self, target: WindowMenuTarget) -> (Window, Window, i32, i32) {
         self.sync_rows_for_target(&target);
 
         let monitor = resolve_target_monitor(target.output_name.as_deref(), target.output_geometry);
@@ -181,10 +181,7 @@ impl DaemonState {
         self.target = Some(target);
         self.visible = true;
 
-        self.backdrop.show_all();
-        self.window.show_all();
-        self.window.present();
-        self.update_backdrop_cutout(out_w, out_h);
+        (self.backdrop.clone(), self.window.clone(), out_w, out_h)
     }
 
     fn update_backdrop_cutout(&self, out_w: i32, out_h: i32) {
@@ -203,9 +200,9 @@ impl DaemonState {
         gdk_win.input_shape_combine_region(&full, 0, 0);
     }
 
-    fn hide_menu(&mut self) {
+    fn prepare_hide(&mut self) -> Option<(Window, Window)> {
         if !self.visible {
-            return;
+            return None;
         }
         self.visible = false;
         self.target = None;
@@ -214,28 +211,7 @@ impl DaemonState {
         if layer_shell::is_supported() {
             layer_shell::set_keyboard_mode(&self.window, KeyboardMode::None);
         }
-        self.window.hide();
-        self.backdrop.hide();
-    }
-
-    fn trigger_action(&mut self, action: WindowMenuAction) {
-        let Some(target) = self.target.clone() else {
-            self.hide_menu();
-            return;
-        };
-        self.hide_menu();
-
-        let sock = self
-            .wayfire_socket
-            .clone()
-            .or_else(|| self.paths.discover_wayfire_socket());
-        if let Some(sock_path) = sock {
-            if let Err(err) = execute_window_action(&sock_path, &target, action) {
-                eprintln!("kanso-window-menu-daemon: action {action:?} failed: {err}");
-            }
-        } else {
-            eprintln!("kanso-window-menu-daemon: Wayfire IPC socket not found");
-        }
+        Some((self.window.clone(), self.backdrop.clone()))
     }
 
     fn reload_styles(&mut self) {
@@ -260,6 +236,55 @@ impl DaemonState {
         }
         self.wayfire_stream = None;
         self.wayfire_decoder.clear();
+    }
+}
+
+fn show_for_target(state: &Rc<RefCell<DaemonState>>, target: WindowMenuTarget) {
+    let (backdrop, window, out_w, out_h) = {
+        let mut s = state.borrow_mut();
+        s.prepare_show(target)
+    };
+    backdrop.show_all();
+    window.show_all();
+    window.present();
+    if let Ok(s) = state.try_borrow() {
+        if s.visible {
+            s.update_backdrop_cutout(out_w, out_h);
+        }
+    }
+}
+
+fn hide_menu(state: &Rc<RefCell<DaemonState>>) {
+    let windows = {
+        let mut s = state.borrow_mut();
+        s.prepare_hide()
+    };
+    if let Some((window, backdrop)) = windows {
+        window.hide();
+        backdrop.hide();
+    }
+}
+
+fn trigger_action(state: &Rc<RefCell<DaemonState>>, action: WindowMenuAction) {
+    let (target, sock) = {
+        let s = state.borrow();
+        let sock = s
+            .wayfire_socket
+            .clone()
+            .or_else(|| s.paths.discover_wayfire_socket());
+        (s.target.clone(), sock)
+    };
+    hide_menu(state);
+
+    let Some(target) = target else {
+        return;
+    };
+    if let Some(sock_path) = sock {
+        if let Err(err) = execute_window_action(&sock_path, &target, action) {
+            eprintln!("kanso-window-menu-daemon: action {action:?} failed: {err}");
+        }
+    } else {
+        eprintln!("kanso-window-menu-daemon: Wayfire IPC socket not found");
     }
 }
 
@@ -405,6 +430,8 @@ fn connect_wayfire_watcher(state: &Rc<RefCell<DaemonState>>) {
             };
 
             let mut reconnect_delay: Option<u64> = None;
+            let mut pending_show: Option<WindowMenuTarget> = None;
+            let mut pending_hide_view: Option<u64> = None;
             {
                 let mut s = state_rc.borrow_mut();
                 if cond.intersects(IOCondition::HUP | IOCondition::ERR) {
@@ -468,13 +495,17 @@ fn connect_wayfire_watcher(state: &Rc<RefCell<DaemonState>>) {
                                 reconnect_delay = Some(RECONNECT_UNSUPPORTED_SECS);
                             }
                             WayfireEvent::ShowWindowMenu(target) => {
-                                s.show_for_target(target);
+                                pending_show = Some(target);
+                                pending_hide_view = None;
                             }
                             WayfireEvent::ViewUnmapped { view_id } => {
+                                if pending_show.as_ref().is_some_and(|t| t.view_id == view_id) {
+                                    pending_show = None;
+                                }
                                 if s.visible
                                     && s.target.as_ref().is_some_and(|t| t.view_id == view_id)
                                 {
-                                    s.hide_menu();
+                                    pending_hide_view = Some(view_id);
                                 }
                             }
                             WayfireEvent::Other => {}
@@ -490,6 +521,12 @@ fn connect_wayfire_watcher(state: &Rc<RefCell<DaemonState>>) {
                         }
                     }
                 }
+            }
+
+            if let Some(target) = pending_show {
+                show_for_target(&state_rc, target);
+            } else if pending_hide_view.is_some() {
+                hide_menu(&state_rc);
             }
 
             if let Some(delay) = reconnect_delay {
@@ -572,7 +609,7 @@ fn handle_control_client(stream: UnixStream, state: &Rc<RefCell<DaemonState>>) -
 
     let (resp, should_quit) = match serde_json::from_str::<DaemonRequest>(&line) {
         Ok(DaemonRequest::Hide) => {
-            state.borrow_mut().hide_menu();
+            hide_menu(state);
             (DaemonResponse::ok(None), false)
         }
         Ok(DaemonRequest::Reload) => {
@@ -584,11 +621,11 @@ fn handle_control_client(stream: UnixStream, state: &Rc<RefCell<DaemonState>>) -
             (DaemonResponse::with_status(status), false)
         }
         Ok(DaemonRequest::Quit) => {
-            state.borrow_mut().hide_menu();
+            hide_menu(state);
             (DaemonResponse::ok(Some("stopping".into())), true)
         }
         Ok(DaemonRequest::Show { target }) => {
-            state.borrow_mut().show_for_target(target);
+            show_for_target(state, target);
             (DaemonResponse::ok(None), false)
         }
         Err(e) => (DaemonResponse::err(format!("invalid request: {e}")), false),
@@ -745,6 +782,7 @@ pub fn run_daemon(paths: KansoWindowMenuPaths) -> Result<(), String> {
     let frame = GtkBox::new(Orientation::Vertical, 0);
     frame.style_context().add_class("kanso-wmenu-frame");
     let rows = build_menu_rows(&frame);
+    frame.show_all();
     window.add(&frame);
 
     let state = Rc::new(RefCell::new(DaemonState {
@@ -775,19 +813,21 @@ pub fn run_daemon(paths: KansoWindowMenuPaths) -> Result<(), String> {
         {
             let state_rc = state.clone();
             btn.connect_clicked(move |_| {
-                let action = {
-                    let s = state_rc.borrow();
-                    s.rows.get(idx).map(|r| r.action)
-                };
+                let action = state_rc
+                    .try_borrow()
+                    .ok()
+                    .and_then(|s| s.rows.get(idx).map(|r| r.action));
                 if let Some(act) = action {
-                    state_rc.borrow_mut().trigger_action(act);
+                    trigger_action(&state_rc, act);
                 }
             });
         }
         {
             let state_rc = state.clone();
             btn.connect_enter_notify_event(move |w, _| {
-                state_rc.borrow_mut().set_selected_idx(None);
+                if let Ok(mut s) = state_rc.try_borrow_mut() {
+                    s.set_selected_idx(None);
+                }
                 set_hand_cursor(w, true);
                 glib::Propagation::Proceed
             });
@@ -802,7 +842,7 @@ pub fn run_daemon(paths: KansoWindowMenuPaths) -> Result<(), String> {
     {
         let state_rc = state.clone();
         backdrop.connect_button_press_event(move |_, _| {
-            state_rc.borrow_mut().hide_menu();
+            hide_menu(&state_rc);
             glib::Propagation::Stop
         });
     }
@@ -811,9 +851,36 @@ pub fn run_daemon(paths: KansoWindowMenuPaths) -> Result<(), String> {
     {
         let state_rc = state.clone();
         backdrop.connect_size_allocate(move |_, alloc| {
-            let s = state_rc.borrow();
-            if s.visible {
-                s.update_backdrop_cutout(alloc.width(), alloc.height());
+            if let Ok(s) = state_rc.try_borrow() {
+                if s.visible {
+                    s.update_backdrop_cutout(alloc.width(), alloc.height());
+                }
+            }
+        });
+    }
+
+    // Keep backdrop cutout synced with the menu window's real allocated dimensions
+    {
+        let state_rc = state.clone();
+        window.connect_size_allocate(move |_, alloc| {
+            if let Ok(mut s) = state_rc.try_borrow_mut() {
+                if !s.visible {
+                    return;
+                }
+                let w = alloc.width().max(1);
+                let h = alloc.height().max(1);
+                let changed = s
+                    .last_menu_rect
+                    .is_some_and(|r| r.width != w || r.height != h);
+                if changed {
+                    if let Some(ref mut r) = s.last_menu_rect {
+                        r.width = w;
+                        r.height = h;
+                    }
+                    let bw = s.backdrop.allocated_width().max(1);
+                    let bh = s.backdrop.allocated_height().max(1);
+                    s.update_backdrop_cutout(bw, bh);
+                }
             }
         });
     }
@@ -824,40 +891,47 @@ pub fn run_daemon(paths: KansoWindowMenuPaths) -> Result<(), String> {
         window.connect_key_press_event(move |_, ev| {
             let key = ev.keyval();
             if key == gtk::gdk::keys::constants::Escape {
-                state_rc.borrow_mut().hide_menu();
+                hide_menu(&state_rc);
                 return glib::Propagation::Stop;
             }
             if key == gtk::gdk::keys::constants::Down || key == gtk::gdk::keys::constants::Tab {
-                state_rc.borrow_mut().move_selection(true);
+                if let Ok(mut s) = state_rc.try_borrow_mut() {
+                    s.move_selection(true);
+                }
                 return glib::Propagation::Stop;
             }
             if key == gtk::gdk::keys::constants::Up
                 || key == gtk::gdk::keys::constants::ISO_Left_Tab
             {
-                state_rc.borrow_mut().move_selection(false);
+                if let Ok(mut s) = state_rc.try_borrow_mut() {
+                    s.move_selection(false);
+                }
                 return glib::Propagation::Stop;
             }
             if key == gtk::gdk::keys::constants::Home {
-                state_rc.borrow_mut().select_edge(true);
+                if let Ok(mut s) = state_rc.try_borrow_mut() {
+                    s.select_edge(true);
+                }
                 return glib::Propagation::Stop;
             }
             if key == gtk::gdk::keys::constants::End {
-                state_rc.borrow_mut().select_edge(false);
+                if let Ok(mut s) = state_rc.try_borrow_mut() {
+                    s.select_edge(false);
+                }
                 return glib::Propagation::Stop;
             }
             if key == gtk::gdk::keys::constants::Return
                 || key == gtk::gdk::keys::constants::KP_Enter
                 || key == gtk::gdk::keys::constants::space
             {
-                let action = {
-                    let s = state_rc.borrow();
+                let action = state_rc.try_borrow().ok().and_then(|s| {
                     s.selected_idx
                         .and_then(|i| s.rows.get(i))
                         .filter(|r| r.sensitive)
                         .map(|r| r.action)
-                };
+                });
                 if let Some(act) = action {
-                    state_rc.borrow_mut().trigger_action(act);
+                    trigger_action(&state_rc, act);
                 }
                 return glib::Propagation::Stop;
             }

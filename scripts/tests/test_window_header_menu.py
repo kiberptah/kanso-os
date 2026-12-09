@@ -74,6 +74,15 @@ class WindowHeaderMenuTests(unittest.TestCase):
         archiso_pkgs = (REPO_ROOT / "archiso/packages.x86_64").read_text(encoding="utf-8")
         self.assertIn("\nkanso-window-menu\n", archiso_pkgs)
 
+    def test_daemon_avoids_reentrant_refcell_borrow_during_gtk_show(self) -> None:
+        win_rs = (
+            REPO_ROOT / "apps/kanso-window-menu/crates/kanso-window-menu-ui/src/window.rs"
+        ).read_text(encoding="utf-8")
+        self.assertIn("fn prepare_show(", win_rs)
+        self.assertIn("fn prepare_hide(", win_rs)
+        self.assertIn("state_rc.try_borrow()", win_rs)
+        self.assertIn("frame.show_all();", win_rs)
+
 
 if __name__ == "__main__":
     unittest.main()

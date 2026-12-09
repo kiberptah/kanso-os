@@ -1,0 +1,3 @@
+### Window Header Context Menu Crash Fix
+- Fixed a re-entrant `RefCell` borrow panic (`RefCell already mutably borrowed`) in `kanso-window-menu-daemon` when `backdrop.show_all()` synchronously emitted GTK `size-allocate` while `DaemonState` was mutably borrowed during `view-show-window-menu` handling.
+- Dropped `RefCell` borrows prior to GTK `show_all()`/`present()`/`hide()` calls, guarded GTK signal handlers with `try_borrow()`/`try_borrow_mut()`, and initialized menu children before first show with live `size-allocate` cutout syncing so first-open placement and click-outside dismissal are exact.
