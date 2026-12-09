@@ -1857,7 +1857,7 @@ index 712424c7..2e140876 100644
 +    bool point_in_box(wf::pointf_t local_pos, const wf::geometry_t& box, int pad = 0) const;
  };
 diff --git a/plugins/scale/scale.cpp b/plugins/scale/scale.cpp
-index c9e2d16b..79f553c0 100644
+index c9e2d16b..b7a9cabe 100644
 --- a/plugins/scale/scale.cpp
 +++ b/plugins/scale/scale.cpp
 @@ -1,9 +1,12 @@
@@ -2227,7 +2227,7 @@ index c9e2d16b..79f553c0 100644
 +    {
 +        wayfire_toplevel_view best = nullptr;
 +        double best_dist = std::numeric_limits<double>::max();
- 
++
 +        for (auto& kv : scale_data)
 +        {
 +            if ((kv.first->parent == nullptr) &&
@@ -2242,7 +2242,7 @@ index c9e2d16b..79f553c0 100644
 +                }
 +            }
 +        }
-+
+ 
 +        if (best)
 +        {
 +            return best;
@@ -2502,7 +2502,7 @@ index c9e2d16b..79f553c0 100644
          for (auto& e : scale_data)
          {
              auto view = e.first;
-@@ -909,150 +1202,480 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
+@@ -909,150 +1202,482 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
              });
  
              current_focus_view = views.empty() ? nullptr : views.front();
@@ -2579,9 +2579,11 @@ index c9e2d16b..79f553c0 100644
 +            auto gb = b->get_geometry();
 +            double cya = ga.y + ga.height * 0.5;
 +            double cyb = gb.y + gb.height * 0.5;
-+            if (std::fabs(cya - cyb) > 1.0)
++            const long long rya = std::llround(cya);
++            const long long ryb = std::llround(cyb);
++            if (rya != ryb)
 +            {
-+                return cya < cyb;
++                return rya < ryb;
 +            }
  
 -        const double scaled_height = std::max((double)
@@ -3081,7 +3083,7 @@ index c9e2d16b..79f553c0 100644
          set_hook();
          transform_views();
      }
-@@ -1130,11 +1753,16 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
+@@ -1130,11 +1755,16 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
  
      void handle_view_unmapped(wayfire_toplevel_view view)
      {
@@ -3099,7 +3101,7 @@ index c9e2d16b..79f553c0 100644
          {
              layout_slots(get_views());
          }
-@@ -1232,6 +1860,11 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
+@@ -1232,6 +1862,11 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
      /* Returns true if any scale animation is running */
      bool animation_running()
      {
@@ -3111,7 +3113,7 @@ index c9e2d16b..79f553c0 100644
          for (auto& e : scale_data)
          {
              if (e.second.fade_animation.running() ||
-@@ -1258,6 +1891,9 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
+@@ -1258,6 +1893,9 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
          if (running)
          {
              output->render->schedule_redraw();
@@ -3121,7 +3123,7 @@ index c9e2d16b..79f553c0 100644
          }
  
          if (active || running)
-@@ -1350,16 +1986,33 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
+@@ -1350,16 +1988,33 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
  
          // Make sure no leftover events from the activation binding
          // trigger an action in scale
@@ -3157,7 +3159,7 @@ index c9e2d16b..79f553c0 100644
          layout_slots(get_views());
  
          output->connect(&on_view_mapped);
-@@ -1373,10 +2026,35 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
+@@ -1373,10 +2028,35 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
          return true;
      }
  
@@ -3193,7 +3195,7 @@ index c9e2d16b..79f553c0 100644
  
          set_hook();
          on_view_mapped.disconnect();
-@@ -1388,9 +2066,16 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
+@@ -1388,9 +2068,16 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
          grab->ungrab_input();
          output->deactivate_plugin(&grab_interface);
  
@@ -3211,7 +3213,7 @@ index c9e2d16b..79f553c0 100644
              {
                  e.second.visibility =
                      view_scale_data::view_visibility_t::HIDING;
-@@ -1436,10 +2121,19 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
+@@ -1436,10 +2123,19 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
          }
  
          active = false;

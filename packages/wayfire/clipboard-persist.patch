@@ -1,8 +1,8 @@
 diff --git a/metadata/core.xml b/metadata/core.xml
-index 6bb03af7..e6bea1fc 100644
+index 6bb03af7..fbc63be3 100644
 --- a/metadata/core.xml
 +++ b/metadata/core.xml
-@@ -98,5 +98,22 @@
+@@ -98,5 +98,29 @@
  			<_long>Calls the shutdown routines for wayfire.</_long>
  			<default>&lt;ctrl&gt; &lt;alt&gt; KEY_BACKSPACE</default>
  		</option>
@@ -23,14 +23,21 @@ index 6bb03af7..e6bea1fc 100644
 +			<_long>Send a desktop notification when copied content exceeds the buffer limit or is lost because the owning app closed or crashed.</_long>
 +			<default>true</default>
 +		</option>
++		<option name="clipboard_persist_ttl_sec" type="int">
++			<_short>Clipboard persistence buffer TTL (seconds)</_short>
++			<_long>Maximum time in seconds to retain cached clipboard buffers before automatically scrubbing and clearing them (0 disables automatic expiry).</_long>
++			<default>900</default>
++			<min>0</min>
++			<max>86400</max>
++		</option>
  	</plugin>
  </wayfire>
 diff --git a/src/core/seat/clipboard-persist.cpp b/src/core/seat/clipboard-persist.cpp
 new file mode 100644
-index 00000000..e737403a
+index 00000000..c6e86c2b
 --- /dev/null
 +++ b/src/core/seat/clipboard-persist.cpp
-@@ -0,0 +1,1678 @@
+@@ -0,0 +1,1879 @@
 +#include "clipboard-persist.hpp"
 +#include "portal-dnd.hpp"
 +
@@ -327,10 +334,45 @@ index 00000000..e737403a
 +    {}
 +}
 +
++struct scrubbed_bytes_t
++{
++    std::vector<uint8_t> bytes;
++
++    scrubbed_bytes_t() = default;
++    explicit scrubbed_bytes_t(std::vector<uint8_t>&& b) : bytes(std::move(b))
++    {
++        bytes.shrink_to_fit();
++    }
++
++    ~scrubbed_bytes_t()
++    {
++        scrub_byte_vector(bytes);
++    }
++
++    scrubbed_bytes_t(const scrubbed_bytes_t&) = delete;
++    scrubbed_bytes_t& operator =(const scrubbed_bytes_t&) = delete;
++    scrubbed_bytes_t(scrubbed_bytes_t&&) = delete;
++    scrubbed_bytes_t& operator =(scrubbed_bytes_t&&) = delete;
++};
++
++struct stack_scrubber_t
++{
++    void *ptr      = nullptr;
++    std::size_t sz = 0;
++
++    ~stack_scrubber_t()
++    {
++        if (ptr && (sz > 0))
++        {
++            explicit_bzero(ptr, sz);
++        }
++    }
++};
++
 +struct cached_mime_entry_t
 +{
 +    std::string mime_type;
-+    std::shared_ptr<const std::vector<uint8_t>> data;
++    std::shared_ptr<const scrubbed_bytes_t> data;
 +};
 +
 +struct async_paste_writer_t;
@@ -347,7 +389,7 @@ index 00000000..e737403a
 +{
 +    std::weak_ptr<paste_writer_registry_t> registry;
 +    int fd = -1;
-+    std::shared_ptr<const std::vector<uint8_t>> data;
++    std::shared_ptr<const scrubbed_bytes_t> data;
 +    std::size_t offset = 0;
 +    struct wl_event_source *fd_source      = nullptr;
 +    struct wl_event_source *timeout_source = nullptr;
@@ -392,12 +434,12 @@ index 00000000..e737403a
 +            return 0;
 +        }
 +
-+        while (self->offset < self->data->size())
++        while (self->offset < self->data->bytes.size())
 +        {
 +            const ssize_t n = write(
 +                self->fd,
-+                self->data->data() + self->offset,
-+                self->data->size() - self->offset);
++                self->data->bytes.data() + self->offset,
++                self->data->bytes.size() - self->offset);
 +            if (n > 0)
 +            {
 +                self->offset += static_cast<std::size_t>(n);
@@ -477,7 +519,7 @@ index 00000000..e737403a
 +        return;
 +    }
 +
-+    std::shared_ptr<const std::vector<uint8_t>> payload;
++    std::shared_ptr<const scrubbed_bytes_t> payload;
 +    for (const auto& entry : state->entries)
 +    {
 +        if (entry.mime_type == mime_type)
@@ -487,7 +529,7 @@ index 00000000..e737403a
 +        }
 +    }
 +
-+    if (!payload || payload->empty())
++    if (!payload || payload->bytes.empty())
 +    {
 +        close(dst_fd);
 +        return;
@@ -502,9 +544,12 @@ index 00000000..e737403a
 +    // Fast path: attempt non-blocking write immediately; small text/URI pastes
 +    // typically complete in a single write without allocating an event source.
 +    std::size_t offset = 0;
-+    while (offset < payload->size())
++    while (offset < payload->bytes.size())
 +    {
-+        const ssize_t n = write(dst_fd, payload->data() + offset, payload->size() - offset);
++        const ssize_t n = write(
++            dst_fd,
++            payload->bytes.data() + offset,
++            payload->bytes.size() - offset);
 +        if (n > 0)
 +        {
 +            offset += static_cast<std::size_t>(n);
@@ -521,7 +566,7 @@ index 00000000..e737403a
 +        }
 +    }
 +
-+    if (offset >= payload->size())
++    if (offset >= payload->bytes.size())
 +    {
 +        close(dst_fd);
 +        return;
@@ -530,6 +575,14 @@ index 00000000..e737403a
 +    auto reg = state->paste_registry.lock();
 +    if (!reg || !reg->ev_loop)
 +    {
++        close(dst_fd);
++        return;
++    }
++
++    if (!can_accept_async_paste_writer(reg->active_writers.size()))
++    {
++        LOGD("clipboard-persist: active async paste writer cap (",
++            MAX_ACTIVE_PASTE_WRITERS, ") reached; closing excess paste fd");
 +        close(dst_fd);
 +        return;
 +    }
@@ -637,6 +690,17 @@ index 00000000..e737403a
 +    std::string mime_type;
 +    mime_read_status_t status = mime_read_status_t::READ_FAILED;
 +    std::vector<uint8_t> bytes;
++
++    capture_result_t() = default;
++    capture_result_t(capture_result_t&&) noexcept = default;
++    capture_result_t& operator =(capture_result_t&&) noexcept = default;
++    capture_result_t(const capture_result_t&) = delete;
++    capture_result_t& operator =(const capture_result_t&) = delete;
++
++    ~capture_result_t()
++    {
++        scrub_byte_vector(bytes);
++    }
 +};
 +
 +struct capture_session_t
@@ -711,19 +775,22 @@ index 00000000..e737403a
 +    wf::option_wrapper_t<bool> enabled_opt{"core/clipboard_persist"};
 +    wf::option_wrapper_t<int> max_size_mb_opt{"core/clipboard_persist_max_size_mb"};
 +    wf::option_wrapper_t<bool> notify_on_loss_opt{"core/clipboard_persist_notify_on_loss"};
++    wf::option_wrapper_t<int> ttl_sec_opt{"core/clipboard_persist_ttl_sec"};
 +
 +    wf::wl_listener_wrapper on_set_selection;
 +    wf::wl_listener_wrapper on_seat_destroy;
 +    wf::wl_listener_wrapper on_tracked_source_destroy;
++    wf::wl_listener_wrapper on_installed_buffered_destroy;
 +
 +    // Correlation metadata captured right before wlr_seat_set_selection().
 +    struct wlr_data_source *pending_request_source = nullptr;
 +    std::string pending_owner_app_name;
 +    std::string pending_owner_flatpak_app_id;
 +
-+    // Currently tracked live selection source (may be a portal-dnd wrapper).
-+    struct wlr_data_source *tracked_source = nullptr;
-+    bool saw_unexpected_exit_set_selection = false;
++    // Currently tracked live selection source and any installed fallback buffer.
++    struct wlr_data_source *tracked_source            = nullptr;
++    struct wlr_data_source *installed_buffered_source = nullptr;
++    bool saw_unexpected_exit_set_selection            = false;
 +    std::shared_ptr<capture_session_t> current_session;
 +    uint64_t next_generation = 1;
 +
@@ -731,6 +798,7 @@ index 00000000..e737403a
 +    struct wl_event_source *start_idle_source   = nullptr;
 +    struct wl_event_source *exit_idle_source    = nullptr;
 +    struct wl_event_source *grace_timer_source  = nullptr;
++    struct wl_event_source *ttl_timer_source    = nullptr;
 +    struct wl_event_source *done_fd_source      = nullptr;
 +
 +    std::shared_ptr<paste_writer_registry_t> paste_registry;
@@ -804,11 +872,102 @@ index 00000000..e737403a
 +            shutdown();
 +        });
 +        on_seat_destroy.connect(&seat->events.destroy);
++
++        enabled_opt.set_callback([this] ()
++        {
++            if (!enabled_opt)
++            {
++                cancel_active_capture();
++                disarm_ttl_timer();
++                clear_installed_buffered_source();
++            }
++        });
++
++        ttl_sec_opt.set_callback([this] ()
++        {
++            if (seat_destroying)
++            {
++                return;
++            }
++
++            if (ttl_sec_to_timeout_ms(ttl_sec_opt) <= 0)
++            {
++                disarm_ttl_timer();
++            } else if ((current_session && !current_session->cached_entries.empty()) ||
++                       (installed_buffered_source != nullptr))
++            {
++                arm_ttl_timer();
++            }
++        });
 +    }
 +
 +    ~impl()
 +    {
 +        shutdown();
++    }
++
++    void disarm_ttl_timer()
++    {
++        if (ttl_timer_source)
++        {
++            wl_event_source_remove(ttl_timer_source);
++            ttl_timer_source = nullptr;
++        }
++    }
++
++    void arm_ttl_timer()
++    {
++        disarm_ttl_timer();
++        if (seat_destroying || !ev_loop)
++        {
++            return;
++        }
++
++        const int timeout_ms = ttl_sec_to_timeout_ms(ttl_sec_opt);
++        if (timeout_ms <= 0)
++        {
++            return;
++        }
++
++        ttl_timer_source = wl_event_loop_add_timer(
++            ev_loop, &impl::on_ttl_timeout_cb, this);
++        if (ttl_timer_source)
++        {
++            wl_event_source_timer_update(ttl_timer_source, timeout_ms);
++        }
++    }
++
++    static int on_ttl_timeout_cb(void *userdata)
++    {
++        auto *self = static_cast<impl*>(userdata);
++        self->disarm_ttl_timer();
++        self->handle_ttl_expired();
++        return 0;
++    }
++
++    void clear_installed_buffered_source()
++    {
++        if (seat_destroying || !seat || !installed_buffered_source)
++        {
++            return;
++        }
++
++        if (seat->selection_source == installed_buffered_source)
++        {
++            const uint32_t serial = wl_display_next_serial(seat->display);
++            wlr_seat_set_selection(seat, nullptr, serial);
++        }
++    }
++
++    void handle_ttl_expired()
++    {
++        if (seat_destroying)
++        {
++            return;
++        }
++
++        cancel_active_capture();
++        clear_installed_buffered_source();
 +    }
 +
 +    void cancel_pending_loop_sources()
@@ -871,7 +1030,10 @@ index 00000000..e737403a
 +        on_set_selection.disconnect();
 +        on_seat_destroy.disconnect();
 +        on_tracked_source_destroy.disconnect();
++        on_installed_buffered_destroy.disconnect();
++        installed_buffered_source = nullptr;
 +        cancel_pending_loop_sources();
++        disarm_ttl_timer();
 +
 +        if (done_fd_source)
 +        {
@@ -1029,12 +1191,13 @@ index 00000000..e737403a
 +            std::chrono::milliseconds(job.timeout_ms);
 +
 +        uint8_t buf[16384];
++        stack_scrubber_t buf_scrubber{buf, sizeof(buf)};
 +        while (true)
 +        {
 +            if (job.generation != active_generation.load(std::memory_order_acquire))
 +            {
 +                result.status = mime_read_status_t::READ_FAILED;
-+                result.bytes.clear();
++                scrub_byte_vector(result.bytes);
 +                return result;
 +            }
 +
@@ -1042,7 +1205,7 @@ index 00000000..e737403a
 +            if (now >= deadline)
 +            {
 +                result.status = mime_read_status_t::TIMED_OUT;
-+                result.bytes.clear();
++                scrub_byte_vector(result.bytes);
 +                return result;
 +            }
 +
@@ -1064,14 +1227,14 @@ index 00000000..e737403a
 +                }
 +
 +                result.status = mime_read_status_t::READ_FAILED;
-+                result.bytes.clear();
++                scrub_byte_vector(result.bytes);
 +                return result;
 +            }
 +
 +            if (pr == 0)
 +            {
 +                result.status = mime_read_status_t::TIMED_OUT;
-+                result.bytes.clear();
++                scrub_byte_vector(result.bytes);
 +                return result;
 +            }
 +
@@ -1080,7 +1243,7 @@ index 00000000..e737403a
 +                if (job.generation != active_generation.load(std::memory_order_acquire))
 +                {
 +                    result.status = mime_read_status_t::READ_FAILED;
-+                    result.bytes.clear();
++                    scrub_byte_vector(result.bytes);
 +                    return result;
 +                }
 +            }
@@ -1096,15 +1259,22 @@ index 00000000..e737403a
 +                        if (result.bytes.size() + chunk > job.max_bytes)
 +                        {
 +                            result.status = mime_read_status_t::EXCEEDED_LIMIT;
-+                            result.bytes.clear();
++                            scrub_byte_vector(result.bytes);
 +                            return result;
 +                        }
 +
 +                        result.bytes.insert(result.bytes.end(), buf, buf + chunk);
 +                    } else if (n == 0)
 +                    {
-+                        result.status = result.bytes.empty() ?
-+                            mime_read_status_t::EMPTY : mime_read_status_t::OK;
++                        if (result.bytes.empty())
++                        {
++                            result.status = mime_read_status_t::EMPTY;
++                        } else
++                        {
++                            result.bytes.shrink_to_fit();
++                            result.status = mime_read_status_t::OK;
++                        }
++
 +                        return result;
 +                    } else if (errno == EINTR)
 +                    {
@@ -1115,7 +1285,7 @@ index 00000000..e737403a
 +                    } else
 +                    {
 +                        result.status = mime_read_status_t::READ_FAILED;
-+                        result.bytes.clear();
++                        scrub_byte_vector(result.bytes);
 +                        return result;
 +                    }
 +                }
@@ -1165,11 +1335,11 @@ index 00000000..e737403a
 +            }
 +
 +            cancel_active_capture();
++            disarm_ttl_timer();
 +            return;
 +        }
 +
-+        // Loop guard: never re-capture our own buffered fallback source, even
-+        // when wrapped by portal-dnd.
++        // Loop guard: never re-capture our own buffered fallback source.
 +        struct wlr_data_source *raw_source = wf::portal_dnd::unwrap_selection_source(new_source);
 +        if (!raw_source || is_buffered_source(raw_source))
 +        {
@@ -1179,6 +1349,7 @@ index 00000000..e737403a
 +        // A brand-new external selection supersedes any prior capture or pending
 +        // exit restore.
 +        cancel_active_capture();
++        disarm_ttl_timer();
 +
 +        if (!enabled_opt)
 +        {
@@ -1217,6 +1388,7 @@ index 00000000..e737403a
 +        if (!session->is_secret &&
 +            (session->plan.check_secret_hint || !session->plan.fetch_mimes.empty()))
 +        {
++            arm_ttl_timer();
 +            start_idle_source = wl_event_loop_add_idle(
 +                ev_loop, &impl::on_start_capture_idle_cb, this);
 +        }
@@ -1354,7 +1526,8 @@ index 00000000..e737403a
 +        if (session->plan.check_secret_hint && !session->secret_hint_checked)
 +        {
 +            is_secret_hint = true;
-+            mime           = "x-kde-passwordManagerHint";
++            mime           = session->plan.secret_hint_mime.empty() ?
++                "x-kde-passwordManagerHint" : session->plan.secret_hint_mime;
 +            max_bytes      = MAX_SECRET_HINT_BYTES;
 +            timeout_ms     = SECRET_HINT_TIMEOUT_MS;
 +        } else if (session->next_mime_idx < session->plan.fetch_mimes.size())
@@ -1464,8 +1637,13 @@ index 00000000..e737403a
 +                    session->is_secret = true;
 +                }
 +
++                scrub_byte_vector(res.bytes);
++
 +                if (session->is_secret)
 +                {
++                    session->cached_entries.clear();
++                    session->total_bytes = 0;
++                    disarm_ttl_timer();
 +                    if (!session->owner_alive)
 +                    {
 +                        if (grace_timer_source)
@@ -1493,9 +1671,10 @@ index 00000000..e737403a
 +                {
 +                  case mime_read_status_t::OK:
 +                  {
-+                      auto shared_buf = std::make_shared<std::vector<uint8_t>>(
++                      res.bytes.shrink_to_fit();
++                      auto shared_buf = std::make_shared<const scrubbed_bytes_t>(
 +                          std::move(res.bytes));
-+                      session->total_bytes += shared_buf->size();
++                      session->total_bytes += shared_buf->bytes.size();
 +                      session->cached_entries.push_back({res.mime_type, shared_buf});
 +
 +                      if (res.mime_type == session->plan.primary_text_mime)
@@ -1614,6 +1793,21 @@ index 00000000..e737403a
 +            }
 +        }
 +
++        // Re-check enabled_opt in case clipboard persistence was disabled while
++        // the source application was still open.
++        if (!enabled_opt)
++        {
++            session->cached_entries.clear();
++            session->total_bytes = 0;
++            disarm_ttl_timer();
++            if (current_session == session)
++            {
++                current_session.reset();
++            }
++
++            return;
++        }
++
 +        const exit_decision_t decision = decide_on_owner_exit(session->build_outcome());
 +
 +        if (decision.install_buffer && !session->cached_entries.empty())
@@ -1621,12 +1815,26 @@ index 00000000..e737403a
 +            auto *buffered = create_buffered_source(
 +                std::move(session->cached_entries),
 +                paste_registry);
-+            // Pass through portal-dnd so file URIs pasted into Flatpak apps
-+            // continue working seamlessly after the source app closes.
-+            struct wlr_data_source *installed = wf::portal_dnd::wrap_selection_source(
-+                seat, &buffered->base, session->owner_flatpak_app_id);
++            // Install buffered fallback directly without wrapping in portal-dnd.
++            on_installed_buffered_destroy.disconnect();
++            installed_buffered_source = &buffered->base;
++            on_installed_buffered_destroy.set_callback([this] (void*)
++            {
++                on_installed_buffered_destroy.disconnect();
++                installed_buffered_source = nullptr;
++                if (!current_session)
++                {
++                    disarm_ttl_timer();
++                }
++            });
++            on_installed_buffered_destroy.connect(&buffered->base.events.destroy);
++
++            arm_ttl_timer();
 +            const uint32_t serial = wl_display_next_serial(seat->display);
-+            wlr_seat_set_selection(seat, installed, serial);
++            wlr_seat_set_selection(seat, &buffered->base, serial);
++        } else
++        {
++            disarm_ttl_timer();
 +        }
 +
 +        if (decision.notification.show && notify_on_loss_opt)
@@ -1711,10 +1919,10 @@ index 00000000..e737403a
 +} // namespace wf
 diff --git a/src/core/seat/clipboard-persist.hpp b/src/core/seat/clipboard-persist.hpp
 new file mode 100644
-index 00000000..ebd0c6f0
+index 00000000..d13ba6c9
 --- /dev/null
 +++ b/src/core/seat/clipboard-persist.hpp
-@@ -0,0 +1,616 @@
+@@ -0,0 +1,671 @@
 +#ifndef WF_SEAT_CLIPBOARD_PERSIST_HPP
 +#define WF_SEAT_CLIPBOARD_PERSIST_HPP
 +
@@ -1722,8 +1930,10 @@ index 00000000..ebd0c6f0
 +#include <cctype>
 +#include <cstddef>
 +#include <cstdint>
++#include <cstring>
 +#include <memory>
 +#include <string>
++#include <string.h>
 +#include <string_view>
 +#include <utility>
 +#include <vector>
@@ -1737,9 +1947,55 @@ index 00000000..ebd0c6f0
 +
 +namespace clipboard_persist
 +{
-+inline constexpr std::size_t DEFAULT_MAX_SIZE_MB = 64;
-+inline constexpr std::size_t MIN_MAX_SIZE_MB     = 1;
-+inline constexpr std::size_t MAX_MAX_SIZE_MB     = 512;
++inline constexpr std::size_t DEFAULT_MAX_SIZE_MB      = 64;
++inline constexpr std::size_t MIN_MAX_SIZE_MB          = 1;
++inline constexpr std::size_t MAX_MAX_SIZE_MB          = 512;
++inline constexpr std::size_t MAX_ACTIVE_PASTE_WRITERS = 32;
++inline constexpr int DEFAULT_TTL_SEC                  = 900;
++inline constexpr int MIN_TTL_SEC                      = 0;
++inline constexpr int MAX_TTL_SEC                      = 86400;
++
++inline void scrub_byte_vector(std::vector<uint8_t>& buf)
++{
++    if (!buf.empty())
++    {
++        explicit_bzero(buf.data(), buf.size());
++    }
++
++    buf.clear();
++    buf.shrink_to_fit();
++}
++
++inline bool can_accept_async_paste_writer(std::size_t active_count)
++{
++    return active_count < MAX_ACTIVE_PASTE_WRITERS;
++}
++
++inline int clamp_ttl_sec(int configured_sec)
++{
++    if (configured_sec <= MIN_TTL_SEC)
++    {
++        return 0;
++    }
++
++    if (configured_sec > MAX_TTL_SEC)
++    {
++        return MAX_TTL_SEC;
++    }
++
++    return configured_sec;
++}
++
++inline int ttl_sec_to_timeout_ms(int configured_sec)
++{
++    const int clamped = clamp_ttl_sec(configured_sec);
++    if (clamped <= 0)
++    {
++        return 0;
++    }
++
++    return clamped * 1000;
++}
 +
 +inline std::string ascii_lower(std::string_view input)
 +{
@@ -1789,13 +2045,14 @@ index 00000000..ebd0c6f0
 +
 +inline bool is_password_hint_mime(std::string_view mime)
 +{
-+    return mime == "x-kde-passwordManagerHint";
++    return ascii_lower(mime) == "x-kde-passwordmanagerhint";
 +}
 +
 +inline bool is_always_secret_mime(std::string_view mime)
 +{
 +    const std::string lower = ascii_lower(mime);
-+    return (lower == "application/x-password-manager") ||
++    return (lower == "application/x-password") ||
++           (lower == "application/x-password-manager") ||
 +           (lower == "x-kde-passwordmanagerhint-secret");
 +}
 +
@@ -1831,7 +2088,7 @@ index 00000000..ebd0c6f0
 +           (mime == "INSERT_SELECTION") ||
 +           (mime == "INSERT_PROPERTY") ||
 +           (mime == "application/vnd.portal.filetransfer") ||
-+           (mime == "x-kde-passwordManagerHint") ||
++           is_password_hint_mime(mime) ||
 +           (mime == "application/x-kde-onlyReplaceEmpty");
 +}
 +
@@ -1867,6 +2124,7 @@ index 00000000..ebd0c6f0
 +    bool is_explicit_secret = false;
 +    bool has_non_meta_mimes = false;
 +
++    std::string secret_hint_mime;
 +    std::vector<std::string> fetch_mimes;
 +    std::string primary_text_mime;
 +    std::vector<std::string> text_aliases;
@@ -1896,6 +2154,11 @@ index 00000000..ebd0c6f0
 +        if (is_password_hint_mime(mime))
 +        {
 +            plan.check_secret_hint = true;
++            if (plan.secret_hint_mime.empty())
++            {
++                plan.secret_hint_mime = mime;
++            }
++
 +            continue;
 +        }
 +
@@ -2332,10 +2595,10 @@ index 00000000..ebd0c6f0
 +
 +#endif /* end of include guard: WF_SEAT_CLIPBOARD_PERSIST_HPP */
 diff --git a/src/core/seat/portal-dnd.cpp b/src/core/seat/portal-dnd.cpp
-index 497b273e..0d071ac1 100644
+index 623124d7..78b92964 100644
 --- a/src/core/seat/portal-dnd.cpp
 +++ b/src/core/seat/portal-dnd.cpp
-@@ -91,7 +91,7 @@ std::string get_local_hostname()
+@@ -92,7 +92,7 @@ std::string get_local_hostname()
      return {};
  }
  
@@ -2344,7 +2607,34 @@ index 497b273e..0d071ac1 100644
  {
      if (!client)
      {
-@@ -1477,9 +1477,26 @@ void wrap_drag_source(struct wlr_seat *seat, struct wlr_drag *drag)
+@@ -1373,7 +1373,7 @@ void wrap_drag_source(struct wlr_seat *seat, struct wlr_drag *drag)
+     }
+ 
+     // Never bridge drags originating from a sandboxed Flatpak client.
+-    const std::string source_app_id = resolve_flatpak_app_id(drag->seat_client->client);
++    const std::string source_app_id = resolve_flatpak_app_id_impl(drag->seat_client->client);
+     if (!source_app_id.empty())
+     {
+         return;
+@@ -1396,7 +1396,7 @@ void wrap_drag_source(struct wlr_seat *seat, struct wlr_drag *drag)
+         std::string new_app_id;
+         if (d && d->focus_client)
+         {
+-            new_app_id = resolve_flatpak_app_id(d->focus_client->client);
++            new_app_id = resolve_flatpak_app_id_impl(d->focus_client->client);
+         }
+ 
+         st->focus_app_id = std::move(new_app_id);
+@@ -1412,7 +1412,7 @@ void wrap_drag_source(struct wlr_seat *seat, struct wlr_drag *drag)
+         std::string drop_app;
+         if (ev && ev->drag && ev->drag->focus_client)
+         {
+-            drop_app = resolve_flatpak_app_id(ev->drag->focus_client->client);
++            drop_app = resolve_flatpak_app_id_impl(ev->drag->focus_client->client);
+         } else
+         {
+             drop_app = st->focus_app_id;
+@@ -1435,11 +1435,29 @@ void wrap_drag_source(struct wlr_seat *seat, struct wlr_drag *drag)
      drag->source = &proxy->base;
  }
  
@@ -2370,21 +2660,16 @@ index 497b273e..0d071ac1 100644
 +    struct wlr_data_source *source,
 +    std::string source_app_id)
  {
-     if (!source || is_portal_proxy_source(source))
-     {
-@@ -1501,6 +1518,7 @@ struct wlr_data_source *wrap_selection_source(
-     }
- 
-     auto *proxy = create_proxy_source(seat, source, false);
-+    proxy->state->source_app_id = std::move(source_app_id);
-     return &proxy->base;
+     (void)seat;
++    (void)source_app_id;
+     return source;
  }
  } // namespace portal_dnd
 diff --git a/src/core/seat/portal-dnd.hpp b/src/core/seat/portal-dnd.hpp
-index fd0abc2c..8140db12 100644
+index 61f2e17f..aca98857 100644
 --- a/src/core/seat/portal-dnd.hpp
 +++ b/src/core/seat/portal-dnd.hpp
-@@ -14,6 +14,7 @@
+@@ -13,6 +13,7 @@
  #include <utility>
  #include <vector>
  
@@ -2392,7 +2677,7 @@ index fd0abc2c..8140db12 100644
  struct wlr_data_source;
  struct wlr_drag;
  struct wlr_seat;
-@@ -827,13 +828,30 @@ void delete_docs_via_document_portal(
+@@ -814,6 +815,18 @@ void delete_docs_via_document_portal(
   */
  void wrap_drag_source(struct wlr_seat *seat, struct wlr_drag *drag);
  
@@ -2404,17 +2689,14 @@ index fd0abc2c..8140db12 100644
 +
 +/**
 + * Return the underlying original `wlr_data_source` if `source` is a document-
-+ * portal proxy created by `wrap_selection_source()`, or `source` itself
-+ * otherwise.
++ * portal proxy, or `source` itself otherwise.
 + */
 +struct wlr_data_source *unwrap_selection_source(struct wlr_data_source *source);
 +
  /**
-  * Wrap a clipboard selection `wlr_data_source` in a transparent document-portal
-  * bridge if it offers file URI MIME types.
-+ *
-+ * When `source_app_id` is non-empty (originating Flatpak client), intra-app
-+ * pastes back into the same Flatpak skip unnecessary portal re-export.
+  * Clipboard selections are intentionally NOT wrapped by portal-dnd (returns
+  * `source` unchanged to prevent silent native->Flatpak file theft and
+@@ -821,7 +834,8 @@ void wrap_drag_source(struct wlr_seat *seat, struct wlr_drag *drag);
   */
  struct wlr_data_source *wrap_selection_source(
      struct wlr_seat *seat,
@@ -2449,7 +2731,7 @@ index 534c2ce9..c10217d8 100644
      // drag without a drag icon, and active_drag->source may be NULL.
      wlr_drag *active_drag = nullptr;
 diff --git a/src/core/seat/seat.cpp b/src/core/seat/seat.cpp
-index 285f8a78..2e679921 100644
+index c1b26428..642c1292 100644
 --- a/src/core/seat/seat.cpp
 +++ b/src/core/seat/seat.cpp
 @@ -22,6 +22,7 @@
@@ -2460,7 +2742,7 @@ index 285f8a78..2e679921 100644
  #include "drag-cursor.hpp"
  #include "drag-icon.hpp"
  #include "portal-dnd.hpp"
-@@ -341,11 +342,28 @@ wf::seat_t::seat_t(wl_display *display, std::string name) : seat(wlr_seat_create
+@@ -341,10 +342,27 @@ wf::seat_t::seat_t(wl_display *display, std::string name) : seat(wlr_seat_create
      });
      priv->start_drag.connect(&seat->events.start_drag);
  
@@ -2470,8 +2752,8 @@ index 285f8a78..2e679921 100644
      priv->request_set_selection.set_callback([&] (void *data)
      {
          auto ev = static_cast<wlr_seat_request_set_selection_event*>(data);
-         auto *current_seat = wf::get_core().get_current_seat();
--        auto *source = wf::portal_dnd::wrap_selection_source(current_seat, ev->source);
+-        wlr_seat_set_selection(wf::get_core().get_current_seat(), ev->source, ev->serial);
++        auto *current_seat = wf::get_core().get_current_seat();
 +        std::string flatpak_app_id;
 +        if (current_seat && current_seat->keyboard_state.focused_client)
 +        {
@@ -2479,17 +2761,16 @@ index 285f8a78..2e679921 100644
 +                current_seat->keyboard_state.focused_client->client);
 +        }
 +
-+        auto *source = wf::portal_dnd::wrap_selection_source(
-+            current_seat, ev->source, flatpak_app_id);
 +        if (priv->clipboard_persist)
 +        {
 +            priv->clipboard_persist->note_client_selection_request(
-+                source, current_seat, get_active_view().get(), std::move(flatpak_app_id));
++                ev->source, current_seat, get_active_view().get(), std::move(flatpak_app_id));
 +        }
 +
-         wlr_seat_set_selection(current_seat, source, ev->serial);
++        wlr_seat_set_selection(current_seat, ev->source, ev->serial);
      });
      priv->request_set_selection.connect(&seat->events.request_set_selection);
+ 
 diff --git a/src/meson.build b/src/meson.build
 index 93d1859d..6b698b34 100644
 --- a/src/meson.build
@@ -2504,10 +2785,10 @@ index 93d1859d..6b698b34 100644
                     'core/seat/cursor.cpp',
 diff --git a/test/misc/clipboard-persist-test.cpp b/test/misc/clipboard-persist-test.cpp
 new file mode 100644
-index 00000000..dd4070f1
+index 00000000..b2be0dc8
 --- /dev/null
 +++ b/test/misc/clipboard-persist-test.cpp
-@@ -0,0 +1,321 @@
+@@ -0,0 +1,376 @@
 +#define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 +#include <doctest/doctest.h>
 +
@@ -2609,7 +2890,16 @@ index 00000000..dd4070f1
 +        "x-kde-passwordManagerHint",
 +    });
 +    CHECK(hint_plan.check_secret_hint);
++    CHECK(hint_plan.secret_hint_mime == "x-kde-passwordManagerHint");
 +    CHECK_FALSE(hint_plan.is_explicit_secret);
++
++    const auto hint_ci_plan = build_mime_plan({
++        "text/plain;charset=utf-8",
++        "X-KDE-PasswordManagerHint",
++    });
++    CHECK(hint_ci_plan.check_secret_hint);
++    CHECK(hint_ci_plan.secret_hint_mime == "X-KDE-PasswordManagerHint");
++    CHECK_FALSE(hint_ci_plan.is_explicit_secret);
 +
 +    const auto explicit_secret = build_mime_plan({
 +        "text/plain;charset=utf-8",
@@ -2617,6 +2907,22 @@ index 00000000..dd4070f1
 +    });
 +    CHECK(explicit_secret.is_explicit_secret);
 +    CHECK(explicit_secret.fetch_mimes.empty());
++
++    const auto x_password_lower = build_mime_plan({
++        "text/plain;charset=utf-8",
++        "application/x-password",
++    });
++    CHECK(x_password_lower.is_explicit_secret);
++    CHECK(x_password_lower.fetch_mimes.empty());
++
++    const auto x_password_mixed = build_mime_plan({
++        "text/plain;charset=utf-8",
++        "Application/X-Password",
++    });
++    CHECK(x_password_mixed.is_explicit_secret);
++    CHECK(x_password_mixed.fetch_mimes.empty());
++    CHECK(is_always_secret_mime("APPLICATION/X-PASSWORD"));
++    CHECK(is_always_secret_mime("Application/X-Password-Manager"));
 +
 +    // Fail-closed secret value classification
 +    CHECK(is_password_hint_secret_value("secret"));
@@ -2828,6 +3134,36 @@ index 00000000..dd4070f1
 +    CHECK(clamp_max_size_mb(0) == MIN_MAX_SIZE_MB);
 +    CHECK(clamp_max_size_mb(64) == 64);
 +    CHECK(clamp_max_size_mb(1024) == MAX_MAX_SIZE_MB);
++}
++
++TEST_CASE("Async paste writer cap enforces upper bound of 32 active writers")
++{
++    CHECK(MAX_ACTIVE_PASTE_WRITERS == 32);
++    CHECK(can_accept_async_paste_writer(0));
++    CHECK(can_accept_async_paste_writer(31));
++    CHECK_FALSE(can_accept_async_paste_writer(32));
++    CHECK_FALSE(can_accept_async_paste_writer(64));
++}
++
++TEST_CASE("Clipboard persistence TTL option defaults, clamping, and disable semantics")
++{
++    CHECK(DEFAULT_TTL_SEC == 900);
++    CHECK(clamp_ttl_sec(-60) == 0);
++    CHECK(clamp_ttl_sec(0) == 0);
++    CHECK(clamp_ttl_sec(900) == 900);
++    CHECK(clamp_ttl_sec(100000) == MAX_TTL_SEC);
++
++    CHECK(ttl_sec_to_timeout_ms(-1) == 0);
++    CHECK(ttl_sec_to_timeout_ms(0) == 0);
++    CHECK(ttl_sec_to_timeout_ms(900) == 900000);
++}
++
++TEST_CASE("Buffer scrubber zeroes and releases buffered byte vectors")
++{
++    std::vector<uint8_t> secret = {'s', 'e', 'c', 'r', 'e', 't', '1', '2', '3'};
++    scrub_byte_vector(secret);
++    CHECK(secret.empty());
++    CHECK(secret.capacity() == 0);
 +}
 diff --git a/test/misc/meson.build b/test/misc/meson.build
 index 86f86c10..6bfe13c4 100644

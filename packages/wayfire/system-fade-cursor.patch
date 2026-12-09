@@ -1,5 +1,5 @@
 diff --git a/metadata/animate.xml b/metadata/animate.xml
-index 08817aa..3655bc5 100644
+index 08817aa7..3655bc5a 100644
 --- a/metadata/animate.xml
 +++ b/metadata/animate.xml
 @@ -96,6 +96,16 @@
@@ -20,7 +20,7 @@ index 08817aa..3655bc5 100644
  		<option name="fade_enabled_for" type="string">
  			<_short>Fade animation enabled for specified window types</_short>
 diff --git a/plugins/animate/animate.cpp b/plugins/animate/animate.cpp
-index d058206..7bfd3d6 100644
+index d058206a..484831cd 100644
 --- a/plugins/animate/animate.cpp
 +++ b/plugins/animate/animate.cpp
 @@ -20,8 +20,37 @@
@@ -61,7 +61,7 @@ index d058206..7bfd3d6 100644
  /* Represents an animation running for a specific view
   * animation_t is which animation to use (i.e fire, zoom, etc). */
  class animation_hook : public wf::custom_data_t
-@@ -196,19 +225,54 @@ class wayfire_animation : public wf::plugin_interface_t, private wf::per_output_
+@@ -196,19 +225,110 @@ class wayfire_animation : public wf::plugin_interface_t, private wf::per_output_
      wf::option_wrapper_t<wf::animation_description_t> spin_duration{"animate/spin_duration"};
  
      wf::option_wrapper_t<wf::animation_description_t> startup_duration{"animate/startup_duration"};
@@ -82,6 +82,7 @@ index d058206..7bfd3d6 100644
       */
      std::map<wf::output_t*, wf::wl_timer<false>> inhibit_timers;
 +    std::map<wf::output_t*, std::unique_ptr<wf_system_fade>> system_fades;
++    wf::wl_timer<false> fade_out_watchdog;
 +
 +    void start_system_fade_out(wf::animation_description_t dur)
 +    {
@@ -100,6 +101,36 @@ index d058206..7bfd3d6 100644
 +        }
 +    }
 +
++    void cancel_system_fade_out(int duration_ms)
++    {
++        fade_out_watchdog.disconnect();
++        const int clamped_ms = std::clamp(duration_ms, 0, 2000);
++
++        for (auto *wo : wf::get_core().output_layout->get_outputs())
++        {
++            if (inhibit_timers.count(wo) && inhibit_timers[wo].is_connected())
++            {
++                inhibit_timers[wo].disconnect();
++                wo->render->add_inhibit(false);
++            }
++
++            const float start_alpha = wo->render->get_system_fade_alpha();
++            system_fades.erase(wo);
++
++            if ((clamped_ms <= 0) || (start_alpha <= 0.0f))
++            {
++                wo->render->set_system_fade_alpha(0.0f);
++                continue;
++            }
++
++            auto dur = fade_out_duration.value();
++            dur.length_ms = clamped_ms;
++            system_fades[wo] = std::make_unique<wf_system_fade>(
++                wo, dur, start_alpha, 0.0f, false,
++                [this, wo] () { system_fades.erase(wo); });
++        }
++    }
++
 +    wf::ipc::method_callback ipc_fade_out = [this] (wf::json_t data) -> wf::json_t
 +    {
 +        auto dur = fade_out_duration.value();
@@ -108,23 +139,49 @@ index d058206..7bfd3d6 100644
 +            dur.length_ms = static_cast<int>(std::clamp<int64_t>(*ms, 0, 2000));
 +        }
 +
++        int timeout_ms = 8000;
++        if (auto to = wf::ipc::json_get_optional_int64(data, "timeout_ms"))
++        {
++            timeout_ms = static_cast<int>(std::clamp<int64_t>(*to, 1000, 30000));
++        }
++
 +        start_system_fade_out(dur);
++        fade_out_watchdog.disconnect();
++        fade_out_watchdog.set_timeout(timeout_ms, [this] ()
++        {
++            LOGW("animate/fade-out watchdog expired; cancelling black hold");
++            cancel_system_fade_out(180);
++        });
++
 +        auto resp = wf::ipc::json_ok();
 +        resp["duration_ms"] = dur.length_ms;
 +        return resp;
 +    };
++
++    wf::ipc::method_callback ipc_fade_cancel = [this] (wf::json_t data) -> wf::json_t
++    {
++        int duration_ms = 180;
++        if (auto ms = wf::ipc::json_get_optional_int64(data, "duration_ms"))
++        {
++            duration_ms = static_cast<int>(std::clamp<int64_t>(*ms, 0, 2000));
++        }
++
++        cancel_system_fade_out(duration_ms);
++        return wf::ipc::json_ok();
++    };
  
      template<class animation_t>
      void register_effect(std::string name, wf::option_sptr_t<wf::animation_description_t> option)
-@@ -227,6 +291,7 @@ class wayfire_animation : public wf::plugin_interface_t, private wf::per_output_
+@@ -227,6 +347,8 @@ class wayfire_animation : public wf::plugin_interface_t, private wf::per_output_
          register_effect<fade_animation>("fade", default_duration);
          register_effect<zoom_animation>("zoom", default_duration);
          register_effect<wf::zap::zap_animation>("zap", zap_duration);
 +        ipc_repo->register_method("animate/fade-out", ipc_fade_out);
++        ipc_repo->register_method("animate/fade-cancel", ipc_fade_cancel);
  
          if (wf::get_core().is_gles2())
          {
-@@ -258,11 +323,14 @@ class wayfire_animation : public wf::plugin_interface_t, private wf::per_output_
+@@ -258,11 +380,21 @@ class wayfire_animation : public wf::plugin_interface_t, private wf::per_output_
      void handle_output_removed(wf::output_t *output) override
      {
          cleanup_views_on_output(output);
@@ -135,11 +192,18 @@ index d058206..7bfd3d6 100644
      void fini() override
      {
 +        ipc_repo->unregister_method("animate/fade-out");
++        ipc_repo->unregister_method("animate/fade-cancel");
++        fade_out_watchdog.disconnect();
++        for (auto *wo : wf::get_core().output_layout->get_outputs())
++        {
++            wo->render->set_system_fade_alpha(0.0f);
++        }
++
 +        system_fades.clear();
          cleanup_views_on_output(nullptr);
  
          effects_registry->unregister_effect("fade");
-@@ -303,6 +371,11 @@ class wayfire_animation : public wf::plugin_interface_t, private wf::per_output_
+@@ -303,6 +435,11 @@ class wayfire_animation : public wf::plugin_interface_t, private wf::per_output_
                      view->get_data<animation_hook>(minimize_name)->stop_hook(false);
                  }
              }
@@ -151,7 +215,7 @@ index d058206..7bfd3d6 100644
          }
      }
  
-@@ -425,9 +498,20 @@ class wayfire_animation : public wf::plugin_interface_t, private wf::per_output_
+@@ -425,9 +562,20 @@ class wayfire_animation : public wf::plugin_interface_t, private wf::per_output_
      /* TODO: enhance - add more animations */
      wf::signal::connection_t<wf::view_mapped_signal> on_view_mapped = [=] (wf::view_mapped_signal *ev)
      {
@@ -175,7 +239,7 @@ index d058206..7bfd3d6 100644
          {
              auto output = ev->view->get_output();
              if (output && inhibit_timers.count(output))
-@@ -448,6 +532,20 @@ class wayfire_animation : public wf::plugin_interface_t, private wf::per_output_
+@@ -448,6 +596,20 @@ class wayfire_animation : public wf::plugin_interface_t, private wf::per_output_
      wf::signal::connection_t<wf::view_pre_unmap_signal> on_view_pre_unmap =
          [=] (wf::view_pre_unmap_signal *ev)
      {
@@ -196,7 +260,7 @@ index d058206..7bfd3d6 100644
          auto animation = get_animation_for_view("close", close_animation, ev->view);
          set_animation(ev->view, animation.animation_name,
              wf::animate::ANIMATION_TYPE_UNMAP, animation.duration);
-@@ -467,7 +565,14 @@ class wayfire_animation : public wf::plugin_interface_t, private wf::per_output_
+@@ -467,7 +629,14 @@ class wayfire_animation : public wf::plugin_interface_t, private wf::per_output_
      wf::signal::connection_t<wf::output_start_rendering_signal> on_render_start =
          [=] (wf::output_start_rendering_signal *ev)
      {
@@ -213,7 +277,7 @@ index d058206..7bfd3d6 100644
  };
  
 diff --git a/plugins/animate/meson.build b/plugins/animate/meson.build
-index 4488f4b..c2eeb03 100644
+index 4488f4b4..c2eeb035 100644
 --- a/plugins/animate/meson.build
 +++ b/plugins/animate/meson.build
 @@ -1,4 +1,4 @@
@@ -232,7 +296,7 @@ index 4488f4b..c2eeb03 100644
                           install: true,
                           install_dir: join_paths(get_option('libdir'), 'wayfire'))
 diff --git a/plugins/animate/system_fade.hpp b/plugins/animate/system_fade.hpp
-index ec87030..09bf748 100644
+index ec870304..09bf748d 100644
 --- a/plugins/animate/system_fade.hpp
 +++ b/plugins/animate/system_fade.hpp
 @@ -1,55 +1,106 @@
@@ -369,7 +433,7 @@ index ec87030..09bf748 100644
  };
  
 diff --git a/src/api/wayfire/render-manager.hpp b/src/api/wayfire/render-manager.hpp
-index 8d66ef2..3a6a806 100644
+index 8d66ef2a..3a6a806f 100644
 --- a/src/api/wayfire/render-manager.hpp
 +++ b/src/api/wayfire/render-manager.hpp
 @@ -96,6 +96,15 @@ class render_manager
@@ -389,7 +453,7 @@ index 8d66ef2..3a6a806 100644
       * Add a new effect hook.
       * @param hook The hook callback
 diff --git a/src/output/render-manager.cpp b/src/output/render-manager.cpp
-index d32de2a..4d81e78 100644
+index d32de2a4..4d81e780 100644
 --- a/src/output/render-manager.cpp
 +++ b/src/output/render-manager.cpp
 @@ -1091,6 +1091,12 @@ class wf::render_manager::impl

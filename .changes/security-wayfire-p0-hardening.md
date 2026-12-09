@@ -1,0 +1,3 @@
+- Hardened `portal-dnd` and `clipboard-persist` in `wayfire` so document-portal exports occur strictly on explicit committed native-to-Flatpak drops, block sensitive system/credential paths and their ancestor directories, scrub clipboard secrets (`explicit_bzero`, TTL expiry, `application/x-password`), cap active paste writers, and eliminate the wrapped `drag->source` use-after-free with `dnd-cursor`.
+- Added `animate/fade-cancel` IPC, an 8-second compositor safety watchdog, and `fini()` alpha reset in `system-fade-cursor.patch` so interrupted power/session actions cannot lock the display black.
+- Fixed `scale-mosaic.patch` strict weak ordering UB (`std::stable_sort`) and `gles2-downscale-filter.patch` `source_box` UV cropping + `GL_TEXTURE_MIN_FILTER` handling.

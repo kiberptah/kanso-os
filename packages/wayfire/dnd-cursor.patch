@@ -149,13 +149,19 @@ index 00000000..6bb6960c
 +
 +#endif /* end of include guard: WF_SEAT_DRAG_CURSOR_HPP */
 diff --git a/src/core/seat/keyboard.cpp b/src/core/seat/keyboard.cpp
-index 2f870deb..2d94d0d0 100644
+index 2f870deb..5e1b949b 100644
 --- a/src/core/seat/keyboard.cpp
 +++ b/src/core/seat/keyboard.cpp
-@@ -149,6 +149,7 @@ void wf::keyboard_t::setup_listeners()
+@@ -148,7 +148,12 @@ void wf::keyboard_t::setup_listeners()
+                 action = WL_DATA_DEVICE_MANAGER_DND_ACTION_MOVE;
              }
  
-             seat_priv->active_drag->source->compositor_action = action;
+-            seat_priv->active_drag->source->compositor_action = action;
++            if (seat_priv->active_drag->source)
++            {
++                seat_priv->active_drag->source->compositor_action = action;
++            }
++
 +            seat_priv->update_drag_cursor();
          }
  
