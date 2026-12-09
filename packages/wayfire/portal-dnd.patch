@@ -18,7 +18,7 @@ new file mode 100644
 index 00000000..ae2f0dec
 --- /dev/null
 +++ b/src/core/seat/portal-dnd.cpp
-@@ -0,0 +1,1846 @@
+@@ -0,0 +1,1968 @@
 +#include "portal-dnd.hpp"
 +
 +#include <atomic>
@@ -67,6 +67,116 @@ index 00000000..ae2f0dec
 +constexpr uint32_t DOC_PORTAL_FLAG_EXPORT_DIRECTORY = 8u;
 +
 +std::atomic<int> g_active_relays{0};
++
++struct receive_logger_state_t
++{
++    struct wl_display *display = nullptr;
++    struct wl_protocol_logger *logger = nullptr;
++    struct wl_listener display_destroy{};
++    bool destroy_connected = false;
++    data_offer_receive_tracker_t tracker;
++};
++
++receive_logger_state_t g_receive_logger;
++
++bool read_fd_identity(int fd, uint64_t& dev, uint64_t& ino)
++{
++    if (fd < 0)
++    {
++        return false;
++    }
++
++    struct stat st{};
++    if (fstat(fd, &st) != 0)
++    {
++        return false;
++    }
++
++    dev = static_cast<uint64_t>(st.st_dev);
++    ino = static_cast<uint64_t>(st.st_ino);
++    return true;
++}
++
++void on_protocol_logger(
++    void *user_data,
++    enum wl_protocol_logger_type direction,
++    const struct wl_protocol_logger_message *msg)
++{
++    if ((direction != WL_PROTOCOL_LOGGER_REQUEST) || !user_data || !msg)
++    {
++        return;
++    }
++
++    auto *rl = static_cast<receive_logger_state_t*>(user_data);
++    const char *cls = msg->resource ? wl_resource_get_class(msg->resource) : nullptr;
++    const char *name = (msg->message && msg->message->name) ? msg->message->name : nullptr;
++    if (!cls || !name)
++    {
++        rl->tracker.clear();
++        return;
++    }
++
++    if ((std::strcmp(cls, "wl_data_offer") == 0) &&
++        (std::strcmp(name, "receive") == 0) &&
++        (msg->arguments_count >= 2) &&
++        msg->arguments)
++    {
++        const int req_fd = msg->arguments[1].h;
++        uint64_t dev = 0;
++        uint64_t ino = 0;
++        const bool id_ok = read_fd_identity(req_fd, dev, ino);
++        rl->tracker.record_request(
++            cls, name, wl_resource_get_client(msg->resource), req_fd, id_ok, dev, ino);
++        return;
++    }
++
++    rl->tracker.clear();
++}
++
++void teardown_receive_logger()
++{
++    g_receive_logger.tracker.clear();
++    if (g_receive_logger.destroy_connected)
++    {
++        wl_list_remove(&g_receive_logger.display_destroy.link);
++        wl_list_init(&g_receive_logger.display_destroy.link);
++        g_receive_logger.destroy_connected = false;
++    }
++
++    if (g_receive_logger.logger)
++    {
++        wl_protocol_logger_destroy(g_receive_logger.logger);
++        g_receive_logger.logger = nullptr;
++    }
++
++    g_receive_logger.display = nullptr;
++}
++
++void on_display_destroy(struct wl_listener*, void*)
++{
++    teardown_receive_logger();
++}
++
++void ensure_receive_logger(struct wl_display *display)
++{
++    if (!display || (g_receive_logger.display == display))
++    {
++        return;
++    }
++
++    teardown_receive_logger();
++    g_receive_logger.logger = wl_display_add_protocol_logger(
++        display, on_protocol_logger, &g_receive_logger);
++    if (!g_receive_logger.logger)
++    {
++        return;
++    }
++
++    g_receive_logger.display = display;
++    g_receive_logger.display_destroy.notify = on_display_destroy;
++    wl_display_add_destroy_listener(display, &g_receive_logger.display_destroy);
++    g_receive_logger.destroy_connected = true;
++}
 +
 +std::string read_small_file(const std::string& path, std::size_t max_bytes)
 +{
@@ -1020,6 +1130,12 @@ index 00000000..ae2f0dec
 +
 +void proxy_send(struct wlr_data_source *wlr_source, const char *mime_type, int32_t dst_fd)
 +{
++    uint64_t dst_dev = 0;
++    uint64_t dst_ino = 0;
++    const bool dst_id_ok = read_fd_identity(dst_fd, dst_dev, dst_ino);
++    struct wl_client *receive_client =
++        g_receive_logger.tracker.consume_matching(dst_fd, dst_id_ok, dst_dev, dst_ino);
++
 +    auto *proxy = proxy_from_wlr_source(wlr_source);
 +    auto *state = proxy->state;
 +    if (!state->orig_source)
@@ -1046,12 +1162,13 @@ index 00000000..ae2f0dec
 +            target_app_id = state->focus_app_id;
 +            hover_session = state->hover_session;
 +        }
-+    } else if (state->seat && state->seat->keyboard_state.focused_client)
++    } else if (receive_client)
 +    {
-+        // wlr_data_source_impl::send does not identify the receiving client;
-+        // clipboard pastes are delivered to the keyboard-focused client.
-+        target_app_id = resolve_flatpak_app_id_impl(
-+            state->seat->keyboard_state.focused_client->client);
++        // Identify the exact receiving client from the synchronous
++        // wl_data_offer.receive protocol-logger slot (never keyboard focus).
++        // wlr-data-control / ext-data-control / XWayland transfers do not
++        // populate the slot and bypass portal rewriting cleanly.
++        target_app_id = resolve_flatpak_app_id_impl(receive_client);
 +    }
 +
 +    const auto mode = decide_portal_export_mode(
@@ -1245,6 +1362,11 @@ index 00000000..ae2f0dec
 +
 +    if (seat)
 +    {
++        if (seat->display)
++        {
++            ensure_receive_logger(seat->display);
++        }
++
 +        state->seat_destroy.set_callback([proxy] (void*)
 +        {
 +            proxy->state->seat = nullptr;
@@ -1870,7 +1992,7 @@ new file mode 100644
 index 00000000..04576a14
 --- /dev/null
 +++ b/src/core/seat/portal-dnd.hpp
-@@ -0,0 +1,1226 @@
+@@ -0,0 +1,1293 @@
 +#ifndef WF_SEAT_PORTAL_DND_HPP
 +#define WF_SEAT_PORTAL_DND_HPP
 +
@@ -2108,6 +2230,72 @@ index 00000000..04576a14
 +    {
 +        std::lock_guard<std::mutex> lock(mutex);
 +        return !active && !committed;
++    }
++};
++
++/**
++ * Transient single-slot tracker mapping an active `wl_data_offer.receive`
++ * request to its receiving `wl_client` and open fd identity `(fd, dev, ino)`.
++ *
++ * `libwayland-server` invokes protocol loggers synchronously right before
++ * wlroots dispatches `data_offer_receive` -> `wlr_data_source_send`. Matching
++ * and consuming `(fd, dev, ino)` identifies the exact receiving client while
++ * letting `wlr-data-control` / `ext-data-control` / XWayland / internal reads
++ * pass through unrewritten and preventing stale-fd reuse false positives.
++ */
++struct data_offer_receive_tracker_t
++{
++    struct wl_client *client = nullptr;
++    int fd = -1;
++    uint64_t dev = 0;
++    uint64_t ino = 0;
++    bool has_identity = false;
++
++    void clear()
++    {
++        client = nullptr;
++        fd = -1;
++        dev = 0;
++        ino = 0;
++        has_identity = false;
++    }
++
++    void record_request(
++        std::string_view iface_name,
++        std::string_view req_name,
++        struct wl_client *req_client,
++        int req_fd,
++        bool identity_ok,
++        uint64_t req_dev,
++        uint64_t req_ino)
++    {
++        clear();
++        if ((iface_name == "wl_data_offer") && (req_name == "receive") &&
++            req_client && (req_fd >= 0) && identity_ok)
++        {
++            client = req_client;
++            fd = req_fd;
++            dev = req_dev;
++            ino = req_ino;
++            has_identity = true;
++        }
++    }
++
++    struct wl_client *consume_matching(
++        int dst_fd,
++        bool identity_ok,
++        uint64_t dst_dev,
++        uint64_t dst_ino)
++    {
++        struct wl_client *matched = nullptr;
++        if (has_identity && identity_ok &&
++            (dst_fd == fd) && (dst_dev == dev) && (dst_ino == ino))
++        {
++            matched = client;
++        }
++
++        clear();
++        return matched;
 +    }
 +};
 +
@@ -3073,8 +3261,9 @@ index 00000000..04576a14
 +/**
 + * Wrap a client clipboard selection `wlr_data_source` in a transparent
 + * document-portal bridge if it offers file URI MIME types, so copied files can
-+ * be pasted into Flatpak apps (exported to the Flatpak app holding keyboard
-+ * focus when the paste is received).
++ * be pasted into Flatpak apps (exported to the exact Flatpak client issuing
++ * `wl_data_offer.receive` via a `wl_protocol_logger` slot, so `wlr-data-control`
++ * / `ext-data-control` / XWayland readers bypass rewriting cleanly).
 + *
 + * The owning client is identified from its `wl_data_source` resource (never
 + * from keyboard focus). Sources whose owner cannot be identified (XWayland or
@@ -3178,7 +3367,7 @@ new file mode 100644
 index 00000000..68cd1f4c
 --- /dev/null
 +++ b/test/misc/portal-dnd-test.cpp
-@@ -0,0 +1,519 @@
+@@ -0,0 +1,557 @@
 +#define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 +#include <doctest/doctest.h>
 +
@@ -3697,4 +3886,42 @@ index 00000000..68cd1f4c
 +        "copy\n"
 +        "file:///run/user/1001/doc/d1/archive%20%232.tar.gz\n"
 +        "file:///run/user/1001/doc/d2/readme.md");
++}
++
++TEST_CASE("Data offer receive tracker attributes wl_data_offer.receive and excludes data-control")
++{
++    data_offer_receive_tracker_t tracker;
++    auto *client_a = reinterpret_cast<struct wl_client*>(0x1001);
++    auto *client_b = reinterpret_cast<struct wl_client*>(0x1002);
++
++    // Matching wl_data_offer.receive returns exact requesting client and consumes the slot
++    tracker.record_request("wl_data_offer", "receive", client_a, 42, true, 7, 9001);
++    CHECK(tracker.consume_matching(42, true, 7, 9001) == client_a);
++    CHECK(tracker.consume_matching(42, true, 7, 9001) == nullptr);
++
++    // wlr-data-control / ext-data-control requests clear any prior slot and never match
++    tracker.record_request("wl_data_offer", "receive", client_a, 42, true, 7, 9001);
++    tracker.record_request("zwlr_data_control_offer_v1", "receive", client_b, 42, true, 7, 9001);
++    CHECK(tracker.consume_matching(42, true, 7, 9001) == nullptr);
++
++    tracker.record_request("wl_data_offer", "receive", client_a, 42, true, 7, 9001);
++    tracker.record_request("ext_data_control_offer_v1", "receive", client_b, 42, true, 7, 9001);
++    CHECK(tracker.consume_matching(42, true, 7, 9001) == nullptr);
++
++    // Any unrelated request clears a pending receive slot
++    tracker.record_request("wl_data_offer", "receive", client_a, 42, true, 7, 9001);
++    tracker.record_request("wl_surface", "commit", client_a, -1, false, 0, 0);
++    CHECK(tracker.consume_matching(42, true, 7, 9001) == nullptr);
++
++    // Reused numeric fd with different pipe inode/device (e.g. XWayland pipe2) must not match
++    tracker.record_request("wl_data_offer", "receive", client_a, 42, true, 7, 9001);
++    CHECK(tracker.consume_matching(42, true, 7, 9002) == nullptr);
++    CHECK(tracker.consume_matching(42, true, 7, 9001) == nullptr);
++
++    tracker.record_request("wl_data_offer", "receive", client_a, 42, true, 7, 9001);
++    CHECK(tracker.consume_matching(43, true, 7, 9001) == nullptr);
++
++    // Missing fstat identity fails closed
++    tracker.record_request("wl_data_offer", "receive", client_a, 42, false, 0, 0);
++    CHECK(tracker.consume_matching(42, false, 0, 0) == nullptr);
 +}

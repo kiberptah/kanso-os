@@ -127,6 +127,17 @@ if [[ "${MODE}" == "idle" ]]; then
 fi
 
 now_ms() {
+    local up=""
+    if [[ -r /proc/uptime ]] && read -r up _ </proc/uptime; then
+        local sec="${up%%.*}"
+        local frac="0"
+        if [[ "${up}" == *.* ]]; then
+            frac="${up#*.}"
+        fi
+        frac="${frac}000"
+        printf '%s\n' "$((10#${sec} * 1000 + 10#${frac:0:3}))"
+        return
+    fi
     local now="${EPOCHREALTIME:-}"
     if [[ -n "${now}" ]]; then
         now="${now/[.,]/}"
@@ -154,13 +165,21 @@ launch_sleep_hyprlock_and_wait() {
     mkdir -p -m 700 -- "${log_dir}"
     # Truncate per run; hyprlock appends (O_APPEND) so the file stays a single run's log.
     : >"${log_file}"
+    local hyprlock_pid=""
     if command -v setsid >/dev/null 2>&1; then
-        setsid -f /usr/bin/hyprlock </dev/null >>"${log_file}" 2>&1 || true
+        # Without -f, setsid in a non-interactive background job calls setsid() and
+        # execs hyprlock in-place, preserving $! so immediate crashes are detected fast.
+        setsid /usr/bin/hyprlock </dev/null >>"${log_file}" 2>&1 &
+        hyprlock_pid=$!
     else
         nohup /usr/bin/hyprlock </dev/null >>"${log_file}" 2>&1 &
+        hyprlock_pid=$!
     fi
+    disown "${hyprlock_pid}" 2>/dev/null || true
 
     local deadline=$(($(now_ms) + SLEEP_LOCK_TIMEOUT_MS))
+    local max_iters=$((SLEEP_LOCK_TIMEOUT_MS / 50 + 20))
+    local iters=0
     local seen_process=0
     while :; do
         if grep -Fq -- "${HYPRLOCK_LOCKED_MARKER}" "${log_file}" 2>/dev/null; then
@@ -169,17 +188,24 @@ launch_sleep_hyprlock_and_wait() {
         if grep -Fq -- "${HYPRLOCK_EXIT_MARKER}" "${log_file}" 2>/dev/null; then
             return 0
         fi
-        if pgrep -u "$(id -u)" -x hyprlock >/dev/null 2>&1; then
+        local alive=0
+        if [[ -n "${hyprlock_pid}" ]] && kill -0 "${hyprlock_pid}" 2>/dev/null; then
+            alive=1
+        elif pgrep -u "$(id -u)" -x hyprlock >/dev/null 2>&1; then
+            alive=1
+        fi
+        if ((alive)); then
             seen_process=1
-        elif ((seen_process)); then
+        elif ((seen_process || iters >= 2)); then
             printf 'kanso-lock: hyprlock exited before confirming the session lock (log: %s)\n' "${log_file}" >&2
             return 0
         fi
-        if (($(now_ms) >= deadline)); then
+        if (($(now_ms) >= deadline || iters >= max_iters)); then
             printf 'kanso-lock: hyprlock did not confirm the session lock within %sms; continuing (log: %s)\n' \
                 "${SLEEP_LOCK_TIMEOUT_MS}" "${log_file}" >&2
             return 0
         fi
+        iters=$((iters + 1))
         sleep 0.05
     done
 }

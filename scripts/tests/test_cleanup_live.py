@@ -47,7 +47,10 @@ _STUB_PACMAN = textwrap.dedent(
         if orphans:
             print("\\n".join(orphans))
         sys.exit(0 if orphans else 1)
-    if flags and flags[0] == "-Rns":
+    if flags and flags[0] in ("-Rns", "-Rs"):
+        if "--print" in flags and ("n" in flags[0] or "--nosave" in flags):
+            print("error: invalid option: '--nosave' and '--print' may not be used together", file=sys.stderr)
+            sys.exit(1)
         for t in targets:
             if t not in installed:
                 print(f"error: target not found: {t}", file=sys.stderr)
@@ -163,7 +166,7 @@ class TestCleanupLive(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, msg=proc.stderr)
         self.assertEqual(self._installed(), ["base"])
         calls = self._call_lines()
-        dry = calls.index("pacman -Rns --print --noconfirm calamares kpmcore")
+        dry = calls.index("pacman -Rs --print --noconfirm calamares kpmcore")
         real = calls.index("pacman -Rns --noconfirm calamares kpmcore")
         self.assertLess(dry, real)
         self.assertIn("pacman -Rns --noconfirm gptfdisk", calls)
@@ -196,11 +199,12 @@ class TestCleanupLive(unittest.TestCase):
         proc = self._run()
         self.assertNotEqual(proc.returncode, 0)
         # Precise dry-run diagnostic, and no real (non --print) removal attempt of the blocked set.
-        self.assertIn("dry run 'pacman -Rns --print calamares kpmcore' failed", proc.stderr)
+        self.assertIn("dry run 'pacman -Rs --print calamares kpmcore' failed", proc.stderr)
         self.assertIn("required by kanso-bad", proc.stderr)
         self.assertNotIn("pacman -Rns --noconfirm calamares kpmcore", self._call_lines())
         self.assertIn("still installed on the target: calamares kpmcore", proc.stderr)
         self.assertIn("pacman -Qi calamares kpmcore", proc.stderr)
+        self.assertIn("pacman -Rs --print calamares kpmcore", proc.stderr)
         self.assertIn("calamares", self._installed())
         # Best-effort work still ran before the invariant check failed.
         self.assertNotIn("syslinux", self._installed())

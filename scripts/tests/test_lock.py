@@ -202,6 +202,15 @@ class TestKansoLockSleepTiming(unittest.TestCase):
         self.assertLess(end - start, 2.5)
         self.assertIn("exited before confirming", proc.stderr)
 
+    def test_sleep_returns_fast_when_hyprlock_crashes_immediately(self) -> None:
+        # Immediate crash (<50ms, before pgrep could observe it) must not burn the 3s timeout.
+        self.stub.write_text("#!/bin/bash\nexit 1\n", encoding="utf-8")
+        self.stub.chmod(0o755)
+        proc, start, end = self._run("--sleep")
+        self.assertEqual(proc.returncode, 0, msg=proc.stderr)
+        self.assertLess(end - start, 1.0, msg="immediate hyprlock crash should fail open without burning 3s timeout")
+        self.assertIn("exited before confirming", proc.stderr)
+
     def test_idle_detaches_without_waiting_for_lock(self) -> None:
         proc, start, end = self._run("--idle", STUB_LOCK_DELAY="2.0")
         self.assertEqual(proc.returncode, 0, msg=proc.stderr)
