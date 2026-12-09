@@ -2851,7 +2851,7 @@ index a14fa0e..40c80cc 100644
  gboolean winpreview_gl_view_has_presented ( winpreview_gl_view_t *view );
  
 diff --git a/src/gui/winpreview.c b/src/gui/winpreview.c
-index 2feb1ef..eb0a625 100644
+index 2feb1ef..bdd729e 100644
 --- a/src/gui/winpreview.c
 +++ b/src/gui/winpreview.c
 @@ -15,6 +15,7 @@
@@ -2888,18 +2888,19 @@ index 2feb1ef..eb0a625 100644
    winpreview_gl_view_t *gl_view;
    ext_capture_session_t *capture;
  } preview_card_t;
-@@ -66,6 +73,10 @@ static GList *active_cards;
+@@ -66,6 +73,11 @@ static GList *active_cards;
  static preview_card_t *hovered_card;
  static guint show_timer;
  static guint hide_timer;
 +static guint reveal_timer;
++static guint reveal_idle_id;
 +static gboolean reveal_pending;
 +static gboolean reveal_was_open;
 +static GdkSeat *reveal_seat;
  static gboolean pointer_in_popup;
  static gboolean listener_registered;
  static gboolean use_layer_shell;
-@@ -130,6 +141,9 @@ static gulong handoff_top_hide_hid;
+@@ -130,6 +142,9 @@ static gulong handoff_top_hide_hid;
  static gulong handoff_after_paint_hid;
  
  static gboolean winpreview_menu_is_open ( void );
@@ -2909,7 +2910,7 @@ index 2feb1ef..eb0a625 100644
  
  static void set_weak_widget ( GtkWidget **slot, GtkWidget *widget )
  {
-@@ -435,6 +449,11 @@ static void preview_card_free ( preview_card_t *card )
+@@ -435,6 +450,11 @@ static void preview_card_free ( preview_card_t *card )
      cairo_surface_destroy(card->surface);
      card->surface = NULL;
    }
@@ -2921,7 +2922,7 @@ index 2feb1ef..eb0a625 100644
    g_free(card);
  }
  
-@@ -517,47 +536,199 @@ void winpreview_menu_action_commit ( void )
+@@ -517,47 +537,221 @@ void winpreview_menu_action_commit ( void )
  static void winpreview_set_docked_classes ( GtkWidget *win, gint dir,
      gboolean docked )
  {
@@ -3054,6 +3055,11 @@ index 2feb1ef..eb0a625 100644
 +    g_source_remove(reveal_timer);
 +    reveal_timer = 0;
 +  }
++  if(reveal_idle_id)
++  {
++    g_source_remove(reveal_idle_id);
++    reveal_idle_id = 0;
++  }
 +  reveal_pending = FALSE;
 +  reveal_was_open = FALSE;
 +  reveal_seat = NULL;
@@ -3099,9 +3105,16 @@ index 2feb1ef..eb0a625 100644
 -      css_set_class(win, (gchar *)edge_classes[i],
 -          docked && g_strcmp0(edge_classes[i], target) == 0);
 +    if(!was_open)
++    {
++      winpreview_detach_all_gl();
 +      kanso_extrude_anim_open(preview_win,
 +          kanso_extrude_seam_from_pos(preview_dir),
 +          winpreview_extrude_open_done_cb, NULL);
++    }
++    /* css_widget_cascade() calls gtk_widget_show() on widgets whose custom
++     * visible property is TRUE, so it MUST run after kanso_extrude_anim_open()
++     * (never during pre-capture setup in winpreview_present()). */
++    css_widget_cascade(preview_win, NULL);
 +    gtk_widget_show(preview_win);
 +    winpreview_update_bar_gap(gtk_widget_get_allocated_width(preview_win),
 +        gtk_widget_get_allocated_height(preview_win));
@@ -3117,10 +3130,20 @@ index 2feb1ef..eb0a625 100644
    }
  }
  
++static gboolean winpreview_reveal_idle_cb ( gpointer data )
++{
++  (void)data;
++  reveal_idle_id = 0;
++  if(reveal_pending)
++    winpreview_reveal_now();
++  return G_SOURCE_REMOVE;
++}
++
 +static void winpreview_check_reveal_ready ( void )
 +{
-+  if(reveal_pending && winpreview_all_captures_ready())
-+    winpreview_reveal_now();
++  if(reveal_pending && !reveal_idle_id && winpreview_all_captures_ready())
++    reveal_idle_id = g_idle_add_full(G_PRIORITY_HIGH_IDLE,
++        winpreview_reveal_idle_cb, NULL, NULL);
 +}
 +
 +static gboolean winpreview_reveal_timeout_cb ( gpointer data )
@@ -3152,7 +3175,7 @@ index 2feb1ef..eb0a625 100644
  static void winpreview_clear_bar_gap ( void )
  {
    if(current_bar && IS_BAR(current_bar) && preview_win)
-@@ -864,6 +1035,7 @@ void winpreview_hide_now ( void )
+@@ -864,6 +1058,7 @@ void winpreview_hide_now ( void )
    session_orig_focus_uid = NULL;
    winpreview_clear_pending();
    winpreview_cancel_hide();
@@ -3160,7 +3183,7 @@ index 2feb1ef..eb0a625 100644
    winpreview_clear_bar_gap();
    set_weak_widget(&hovered_anchor, NULL);
    set_weak_widget(&current_anchor, NULL);
-@@ -873,6 +1045,7 @@ void winpreview_hide_now ( void )
+@@ -873,6 +1068,7 @@ void winpreview_hide_now ( void )
    winpreview_clear_cards();
    if(preview_win)
    {
@@ -3168,7 +3191,7 @@ index 2feb1ef..eb0a625 100644
      winpreview_set_keyboard_interactivity(FALSE);
      window_collapse_popups(preview_win);
      gtk_widget_hide(preview_win);
-@@ -897,7 +1070,19 @@ static gboolean winpreview_hide_timer_cb ( gpointer data )
+@@ -897,7 +1093,19 @@ static gboolean winpreview_hide_timer_cb ( gpointer data )
    hide_timer = 0;
    if(!hovered_anchor && !pointer_in_popup && !winpreview_menu_is_open() &&
        !handoff_pending)
@@ -3189,7 +3212,7 @@ index 2feb1ef..eb0a625 100644
    return G_SOURCE_REMOVE;
  }
  
-@@ -1443,6 +1628,10 @@ static gboolean preview_win_enter_cb ( GtkWidget *w, GdkEventCrossing *ev,
+@@ -1443,6 +1651,10 @@ static gboolean preview_win_enter_cb ( GtkWidget *w, GdkEventCrossing *ev,
      return FALSE;
    pointer_in_popup = TRUE;
    winpreview_cancel_hide();
@@ -3200,7 +3223,7 @@ index 2feb1ef..eb0a625 100644
    if(winpreview_menu_is_open())
      return FALSE;
    if(active_cards && !active_cards->next)
-@@ -1563,9 +1752,19 @@ static void winpreview_wintree_invalidate_cb ( window_t *win, void *data )
+@@ -1563,9 +1775,19 @@ static void winpreview_wintree_invalidate_cb ( window_t *win, void *data )
          const ext_capture_dmabuf_t *dmabuf;
          winpreview_gl_view_set_opacity(card->gl_view,
              (win->state & WS_MINIMIZED) ? 0.85 : 1.0);
@@ -3222,7 +3245,7 @@ index 2feb1ef..eb0a625 100644
        }
      }
    }
-@@ -1605,6 +1804,8 @@ static void winpreview_wintree_destroy_cb ( window_t *win, void *data )
+@@ -1605,6 +1827,8 @@ static void winpreview_wintree_destroy_cb ( window_t *win, void *data )
        preview_card_free(card);
        if(!active_cards)
          winpreview_hide_now();
@@ -3231,7 +3254,7 @@ index 2feb1ef..eb0a625 100644
        else if(!active_cards->next && preview_scroll_shift != 0)
        {
          winpreview_reset_scroll_state();
-@@ -1633,6 +1834,7 @@ static void preview_win_unmap_cb ( GtkWidget *w, gpointer data )
+@@ -1633,6 +1857,7 @@ static void preview_win_unmap_cb ( GtkWidget *w, gpointer data )
      if(card)
      {
        card->thumb_drawn = FALSE;
@@ -3239,7 +3262,7 @@ index 2feb1ef..eb0a625 100644
        if(card->gl_view)
          winpreview_gl_view_detach(card->gl_view);
      }
-@@ -1716,6 +1918,7 @@ static void winpreview_ensure_window ( void )
+@@ -1716,6 +1941,7 @@ static void winpreview_ensure_window ( void )
        GDK_SCROLL_MASK | GDK_SMOOTH_SCROLL_MASK);
    g_signal_connect(preview_win, "draw",
        G_CALLBACK(preview_win_draw_cb), NULL);
@@ -3247,8 +3270,12 @@ index 2feb1ef..eb0a625 100644
    g_signal_connect(preview_win, "enter-notify-event",
        G_CALLBACK(preview_win_enter_cb), NULL);
    g_signal_connect(preview_win, "leave-notify-event",
-@@ -1781,6 +1984,8 @@ static gboolean preview_card_sync_gl ( preview_card_t *card, gboolean in_draw )
+@@ -1779,8 +2005,12 @@ static gboolean preview_card_sync_gl ( preview_card_t *card, gboolean in_draw )
+   if(!card || !card->gl_view || card->gl_failed ||
+       !card->thumb_area || !preview_win)
      return FALSE;
++  if(reveal_pending)
++    return FALSE;
    if(!gtk_widget_get_visible(preview_win) || !gtk_widget_get_mapped(preview_win))
      return FALSE;
 +  if(kanso_extrude_anim_is_active(preview_win))
@@ -3256,7 +3283,7 @@ index 2feb1ef..eb0a625 100644
    if(!in_draw && !card->thumb_drawn)
      return FALSE;
  
-@@ -1855,7 +2060,37 @@ static gboolean preview_thumb_draw_cb ( GtkWidget *area, cairo_t *cr,
+@@ -1855,7 +2085,37 @@ static gboolean preview_thumb_draw_cb ( GtkWidget *area, cairo_t *cr,
            preview_card_present_gl(card, dmabuf, TRUE, TRUE);
        }
        if(card->gl_view && winpreview_gl_view_has_presented(card->gl_view))
@@ -3294,7 +3321,7 @@ index 2feb1ef..eb0a625 100644
      }
    }
  
-@@ -1937,7 +2172,9 @@ static void preview_card_frame_cb ( cairo_surface_t *thumb, gpointer data )
+@@ -1937,7 +2197,9 @@ static void preview_card_frame_cb ( cairo_surface_t *thumb, gpointer data )
      cairo_surface_destroy(card->surface);
    card->surface = cairo_surface_reference(thumb);
  
@@ -3305,7 +3332,7 @@ index 2feb1ef..eb0a625 100644
      gtk_widget_queue_draw(card->thumb_area);
  }
  
-@@ -1951,12 +2188,28 @@ static gboolean preview_card_dmabuf_cb ( const ext_capture_dmabuf_t *dmabuf,
+@@ -1951,12 +2213,28 @@ static gboolean preview_card_dmabuf_cb ( const ext_capture_dmabuf_t *dmabuf,
    if(!card->gl_view || card->gl_failed)
      return FALSE;
  
@@ -3338,7 +3365,7 @@ index 2feb1ef..eb0a625 100644
        gtk_widget_queue_draw(card->thumb_area);
      return TRUE;
    }
-@@ -2014,6 +2267,10 @@ static gboolean preview_card_enter_cb ( GtkWidget *w, GdkEventCrossing *ev,
+@@ -2014,6 +2292,10 @@ static gboolean preview_card_enter_cb ( GtkWidget *w, GdkEventCrossing *ev,
      return FALSE;
    pointer_in_popup = TRUE;
    winpreview_cancel_hide();
@@ -3349,7 +3376,7 @@ index 2feb1ef..eb0a625 100644
    if(winpreview_menu_is_open())
      return FALSE;
    if(!card || !g_list_find(active_cards, card))
-@@ -2050,6 +2307,10 @@ static gboolean preview_card_motion_cb ( GtkWidget *w, GdkEventMotion *ev,
+@@ -2050,6 +2332,10 @@ static gboolean preview_card_motion_cb ( GtkWidget *w, GdkEventMotion *ev,
      return FALSE;
    pointer_in_popup = TRUE;
    winpreview_cancel_hide();
@@ -3360,7 +3387,7 @@ index 2feb1ef..eb0a625 100644
    scroll_anchor_card_pos = winpreview_card_axis_pos(card) + preview_scroll_shift;
    scroll_anchor_valid = TRUE;
    if(hovered_card != card)
-@@ -2252,10 +2513,16 @@ static void winpreview_start_captures ( void )
+@@ -2252,10 +2538,16 @@ static void winpreview_start_captures ( void )
    GList *iter;
    gint scale_factor;
  
@@ -3379,7 +3406,7 @@ index 2feb1ef..eb0a625 100644
    for(iter = active_cards; iter; iter = g_list_next(iter))
    {
      preview_card_t *card = iter->data;
-@@ -2436,6 +2703,12 @@ static void winpreview_present ( GtkWidget *anchor, GtkWidget *shell,
+@@ -2436,6 +2728,12 @@ static void winpreview_present ( GtkWidget *anchor, GtkWidget *shell,
    winpreview_ensure_window();
    winpreview_cancel_hide();
  
@@ -3392,7 +3419,7 @@ index 2feb1ef..eb0a625 100644
    /* Clear cards (and detach subsurfaces) before hiding parent surface */
    winpreview_peek_revert();
    pointer_in_popup = FALSE;
-@@ -2443,6 +2716,7 @@ static void winpreview_present ( GtkWidget *anchor, GtkWidget *shell,
+@@ -2443,6 +2741,7 @@ static void winpreview_present ( GtkWidget *anchor, GtkWidget *shell,
    winpreview_clear_cards();
    if(gtk_widget_get_visible(preview_win))
    {
@@ -3400,10 +3427,15 @@ index 2feb1ef..eb0a625 100644
      window_collapse_popups(preview_win);
      gtk_widget_hide(preview_win);
    }
-@@ -2478,26 +2752,32 @@ static void winpreview_present ( GtkWidget *anchor, GtkWidget *shell,
+@@ -2476,28 +2775,36 @@ static void winpreview_present ( GtkWidget *anchor, GtkWidget *shell,
+ 
+   if(use_layer_shell)
    {
++    /* Defer css_widget_cascade(preview_win, NULL) until winpreview_reveal_now()
++     * because sfwbar's custom CSS cascade calls gtk_widget_show() on the
++     * toplevel window; winpreview_position_layer() already cascades preview_box. */
      winpreview_position_layer(anchor);
-     css_widget_cascade(preview_win, NULL);
+-    css_widget_cascade(preview_win, NULL);
 -    gtk_widget_show(preview_win);
 -    winpreview_update_bar_gap(gtk_widget_get_allocated_width(preview_win),
 -        gtk_widget_get_allocated_height(preview_win));
@@ -3440,7 +3472,7 @@ index 2feb1ef..eb0a625 100644
        current_anchor == anchor && active_cards != NULL);
  }
  
-@@ -2575,11 +2855,16 @@ void winpreview_hover_enter ( GtkWidget *anchor, GtkWidget *shell,
+@@ -2575,11 +2882,16 @@ void winpreview_hover_enter ( GtkWidget *anchor, GtkWidget *shell,
    set_weak_widget(&hovered_anchor, anchor);
    winpreview_cancel_hide();
  
@@ -3458,7 +3490,7 @@ index 2feb1ef..eb0a625 100644
      return;
    }
    if(show_timer != 0 && pending_anchor == anchor)
-@@ -2619,8 +2904,13 @@ void winpreview_hover_leave ( GtkWidget *anchor )
+@@ -2619,8 +2931,13 @@ void winpreview_hover_leave ( GtkWidget *anchor )
      set_weak_widget(&hovered_anchor, NULL);
  
    if(!hovered_anchor && !pointer_in_popup && !winpreview_menu_is_open() &&

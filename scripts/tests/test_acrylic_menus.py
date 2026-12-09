@@ -388,9 +388,19 @@ class AcrylicContextMenuTests(unittest.TestCase):
             "WINPREVIEW_REVEAL_TIMEOUT_MS",
             "winpreview_all_captures_ready",
             "winpreview_reveal_now",
+            "winpreview_reveal_idle_cb",
             "winpreview_check_reveal_ready",
+            "if(reveal_pending)\n+    return FALSE;",
+            "winpreview_detach_all_gl();\n+      kanso_extrude_anim_open(preview_win,",
         ):
             self.assertIn(symbol, patch)
+
+        # css_widget_cascade(preview_win, NULL) calls gtk_widget_show() on the
+        # toplevel window; it must be removed from pre-capture setup in
+        # winpreview_present() and run only after kanso_extrude_anim_open() in
+        # winpreview_reveal_now() so wl_subsurfaces never mount before extrusion.
+        self.assertIn("-    css_widget_cascade(preview_win, NULL);", patch)
+        self.assertIn("+    css_widget_cascade(preview_win, NULL);\n+    gtk_widget_show(preview_win);", patch)
 
 
 if __name__ == "__main__":
