@@ -8,7 +8,7 @@ use crate::markup::sanitize_notification_body;
 use crate::model::{
     NotificationHints, NotificationImage, NotificationRecord, NotificationStore, Urgency,
 };
-use crate::paths::KansoNotificationPaths;
+use crate::paths::{KansoNotificationPaths, PREVIEW_FILE_SUFFIX};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::fs;
@@ -212,13 +212,23 @@ pub fn load_persisted_history(paths: &KansoNotificationPaths) -> Vec<Notificatio
         .collect()
 }
 
+/// Removes the cached 44px thumbnail and bounded preview image for each id.
 pub fn remove_thumbnails_for_ids(paths: &KansoNotificationPaths, ids: &[u32]) {
     for &id in ids {
-        let p = paths.thumb_path(id);
-        if p.exists() {
-            let _ = fs::remove_file(p);
+        for p in [paths.thumb_path(id), paths.preview_path(id)] {
+            if p.exists() {
+                let _ = fs::remove_file(p);
+            }
         }
     }
+}
+
+/// Parses the notification id from a cache file stem (`<id>` or `<id>-preview`).
+fn cache_stem_id(stem: &str) -> Option<u32> {
+    stem.strip_suffix(PREVIEW_FILE_SUFFIX)
+        .unwrap_or(stem)
+        .parse::<u32>()
+        .ok()
 }
 
 pub fn prune_orphaned_thumbnails(paths: &KansoNotificationPaths, live_ids: &HashSet<u32>) {
@@ -234,7 +244,7 @@ pub fn prune_orphaned_thumbnails(paths: &KansoNotificationPaths, live_ids: &Hash
         let keep = path
             .file_stem()
             .and_then(|s| s.to_str())
-            .and_then(|s| s.parse::<u32>().ok())
+            .and_then(cache_stem_id)
             .is_some_and(|id| live_ids.contains(&id));
         if !keep {
             let _ = fs::remove_file(&path);
@@ -368,6 +378,33 @@ mod tests {
         prune_orphaned_thumbnails(&paths, &store2.all_live_ids());
         assert!(!paths.thumb_path(1).exists());
         assert!(!paths.thumb_path(999).exists());
+    }
+
+    #[test]
+    fn preview_images_follow_thumbnail_cleanup() {
+        let tmp = TempDir::new().unwrap();
+        let paths = KansoNotificationPaths::new(Some(tmp.path().to_path_buf()));
+        fs::create_dir_all(paths.thumbs_dir()).unwrap();
+        for id in [1u32, 2, 3] {
+            fs::write(paths.thumb_path(id), b"thumb").unwrap();
+            fs::write(paths.preview_path(id), b"preview").unwrap();
+        }
+
+        remove_thumbnails_for_ids(&paths, &[1]);
+        assert!(!paths.thumb_path(1).exists());
+        assert!(!paths.preview_path(1).exists());
+
+        let live: HashSet<u32> = [2u32].into_iter().collect();
+        prune_orphaned_thumbnails(&paths, &live);
+        assert!(paths.thumb_path(2).exists());
+        assert!(paths.preview_path(2).exists());
+        assert!(!paths.thumb_path(3).exists());
+        assert!(!paths.preview_path(3).exists());
+
+        assert_eq!(cache_stem_id("42"), Some(42));
+        assert_eq!(cache_stem_id("42-preview"), Some(42));
+        assert_eq!(cache_stem_id("42-other"), None);
+        assert_eq!(cache_stem_id("-preview"), None);
     }
 
     #[test]

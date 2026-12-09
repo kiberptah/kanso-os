@@ -3,6 +3,9 @@ use std::env;
 use std::fs;
 use std::path::PathBuf;
 
+/// File-stem suffix for bounded raw `image-data` previews (`<id>-preview.png`).
+pub const PREVIEW_FILE_SUFFIX: &str = "-preview";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum ThemeMode {
@@ -78,6 +81,12 @@ impl KansoNotificationPaths {
 
     pub fn thumb_path(&self, id: u32) -> PathBuf {
         self.thumbs_dir().join(format!("{id}.png"))
+    }
+
+    /// Bounded (<= 512px, aspect-preserving) preview PNG cached for raw `image-data`.
+    pub fn preview_path(&self, id: u32) -> PathBuf {
+        self.thumbs_dir()
+            .join(format!("{id}{PREVIEW_FILE_SUFFIX}.png"))
     }
 
     pub fn tokens_css(&self) -> PathBuf {
@@ -167,6 +176,9 @@ mod tests {
         assert!(paths
             .thumb_path(42)
             .ends_with(".local/state/kanso/notification-thumbs/42.png"));
+        assert!(paths
+            .preview_path(42)
+            .ends_with(".local/state/kanso/notification-thumbs/42-preview.png"));
         assert!(paths.tokens_css().ends_with(".config/kanso/tokens.css"));
         assert!(paths
             .sfwbar_config()

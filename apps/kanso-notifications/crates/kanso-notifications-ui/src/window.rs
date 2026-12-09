@@ -646,12 +646,25 @@ fn decode_raw_pixbuf(raw: &RawImageData) -> Option<Pixbuf> {
     ))
 }
 
+fn ensure_thumbs_dir(paths: &KansoNotificationPaths) -> Option<()> {
+    let dir = paths.thumbs_dir();
+    fs::create_dir_all(&dir).ok()?;
+    let _ = fs::set_permissions(&dir, fs::Permissions::from_mode(0o700));
+    Some(())
+}
+
+fn save_private_png(pb: &Pixbuf, dest: &std::path::Path) -> Option<String> {
+    pb.savev(dest, "png", &[]).ok()?;
+    let _ = fs::set_permissions(dest, fs::Permissions::from_mode(0o600));
+    Some(dest.to_string_lossy().into_owned())
+}
+
+/// Caches a tiny 44x44 center-cropped PNG avatar thumbnail (used by persisted history).
 fn cache_raw_avatar_thumbnail(
     paths: &KansoNotificationPaths,
     id: u32,
-    raw: &RawImageData,
+    pb: &Pixbuf,
 ) -> Option<String> {
-    let pb = decode_raw_pixbuf(raw)?;
     let src_w = pb.width().max(1) as f64;
     let src_h = pb.height().max(1) as f64;
     let target = 44;
@@ -663,13 +676,40 @@ fn cache_raw_avatar_thumbnail(
     let oy = ((sh - target) / 2).max(0);
     let cropped = scaled.new_subpixbuf(ox, oy, target.min(sw), target.min(sh));
 
-    let dir = paths.thumbs_dir();
-    fs::create_dir_all(&dir).ok()?;
-    let _ = fs::set_permissions(&dir, fs::Permissions::from_mode(0o700));
-    let dest = paths.thumb_path(id);
-    cropped.savev(&dest, "png", &[]).ok()?;
-    let _ = fs::set_permissions(&dest, fs::Permissions::from_mode(0o600));
-    Some(dest.to_string_lossy().into_owned())
+    ensure_thumbs_dir(paths)?;
+    save_private_png(&cropped, &paths.thumb_path(id))
+}
+
+/// Computes the size that fits `w`x`h` within `max`x`max`, preserving aspect ratio and
+/// never upscaling. Degenerate inputs are clamped to at least 1px.
+fn bounded_preview_size(w: i32, h: i32, max: i32) -> (i32, i32) {
+    let w = w.max(1);
+    let h = h.max(1);
+    let max = max.max(1);
+    if w <= max && h <= max {
+        return (w, h);
+    }
+    let scale = (f64::from(max) / f64::from(w)).min(f64::from(max) / f64::from(h));
+    let bw = (f64::from(w) * scale).round().clamp(1.0, f64::from(max)) as i32;
+    let bh = (f64::from(h) * scale).round().clamp(1.0, f64::from(max)) as i32;
+    (bw, bh)
+}
+
+/// Caches a bounded (<= 512px, aspect-preserving, no upscaling) PNG preview so wide
+/// image previews and HiDPI avatars keep their detail without retaining raw buffers in RAM.
+fn cache_raw_bounded_preview(
+    paths: &KansoNotificationPaths,
+    id: u32,
+    pb: &Pixbuf,
+) -> Option<String> {
+    let (bw, bh) = bounded_preview_size(pb.width(), pb.height(), MAX_NOTIFICATION_PIXBUF_DIM);
+    let scaled = if (bw, bh) == (pb.width(), pb.height()) {
+        pb.clone()
+    } else {
+        pb.scale_simple(bw, bh, InterpType::Bilinear)?
+    };
+    ensure_thumbs_dir(paths)?;
+    save_private_png(&scaled, &paths.preview_path(id))
 }
 
 fn load_notification_pixbuf(rec: &NotificationRecord) -> Option<Pixbuf> {
@@ -812,14 +852,30 @@ fn sanitize_desktop_id(raw: &str) -> Option<&str> {
     Some(clean)
 }
 
-fn spawn_open_uri_with_token(uri: &str, token: Option<&str>) {
+/// Builds the `xdg-open` argv (excluding the program name) for a notification link.
+///
+/// `xdg-open` (xdg-utils) rejects `--` as an "unexpected option", so no separator is
+/// passed; instead, anything that could be parsed as an option (leading `-`) is refused.
+fn xdg_open_args(uri: &str) -> Option<Vec<&str>> {
     let trimmed = uri.trim();
-    if trimmed.is_empty() {
-        return;
+    if trimmed.is_empty() || trimmed.starts_with('-') || trimmed.contains('\0') {
+        return None;
     }
+    Some(vec![trimmed])
+}
+
+/// Builds the `gtk-launch` argv (excluding the program name). GOption strips `--`.
+fn gtk_launch_args(desktop_id: &str) -> Option<Vec<&str>> {
+    let clean = sanitize_desktop_id(desktop_id)?;
+    Some(vec!["--", clean])
+}
+
+fn spawn_open_uri_with_token(uri: &str, token: Option<&str>) {
+    let Some(args) = xdg_open_args(uri) else {
+        return;
+    };
     let mut cmd = Command::new("xdg-open");
-    cmd.arg("--")
-        .arg(trimmed)
+    cmd.args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
@@ -835,12 +891,11 @@ fn spawn_open_uri_with_token(uri: &str, token: Option<&str>) {
 }
 
 fn spawn_desktop_app_with_token(desktop_id: &str, token: Option<&str>) {
-    let Some(clean) = sanitize_desktop_id(desktop_id) else {
+    let Some(args) = gtk_launch_args(desktop_id) else {
         return;
     };
     let mut cmd = Command::new("gtk-launch");
-    cmd.arg("--")
-        .arg(clean)
+    cmd.args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
@@ -3294,14 +3349,21 @@ fn handle_incoming_notification(
         )
     };
 
-    // Cache tiny 44x44 PNG avatar thumbnail on disk and replace `NotificationImage::Raw`
+    // Cache a bounded (<= 512px) PNG preview plus a tiny 44x44 avatar thumbnail (for
+    // persisted history) on disk and replace `NotificationImage::Raw` with the preview path
     // before storing in `NotificationStore` so multi-MB raw buffers are not retained in RAM.
     let mut cached_thumb_path: Option<String> = None;
     if persist_thumbs && !incoming.hints.transient {
-        if let Some(NotificationImage::Raw(ref raw)) = incoming.hints.image {
-            if let Some(thumb_path) = cache_raw_avatar_thumbnail(&paths_clone, target_id, raw) {
-                cached_thumb_path = Some(thumb_path.clone());
-                incoming.hints.image = Some(NotificationImage::FilePath(thumb_path));
+        let decoded = match incoming.hints.image {
+            Some(NotificationImage::Raw(ref raw)) => decode_raw_pixbuf(raw),
+            _ => None,
+        };
+        if let Some(pb) = decoded {
+            cached_thumb_path = cache_raw_avatar_thumbnail(&paths_clone, target_id, &pb);
+            let display_path = cache_raw_bounded_preview(&paths_clone, target_id, &pb)
+                .or_else(|| cached_thumb_path.clone());
+            if let Some(path) = display_path {
+                incoming.hints.image = Some(NotificationImage::FilePath(path));
             }
         }
     }
@@ -4530,9 +4592,17 @@ pub fn run_daemon(paths: KansoNotificationPaths, show_on_start: bool) -> Result<
     let bus = {
         let rc_notify = state.clone();
         let rc_close = state.clone();
+        let rc_live = Rc::downgrade(&state);
         Rc::new(NotificationBus::start(
             move |incoming| handle_incoming_notification(&rc_notify, incoming),
             move |id| handle_close_notification_call(&rc_close, id),
+            move |id| {
+                // Fall back to keeping the sender if the state is busy (re-entrant call).
+                rc_live.upgrade().is_some_and(|rc| match rc.try_borrow() {
+                    Ok(s) => s.store.get(id).is_some(),
+                    Err(_) => true,
+                })
+            },
         ))
     };
     state.borrow_mut().bus = Some(bus);
@@ -4612,4 +4682,64 @@ pub fn run_daemon(paths: KansoNotificationPaths, show_on_start: bool) -> Result<
     state.borrow_mut().flush_persist_history();
     let _ = fs::remove_file(sock_cleanup);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn xdg_open_args_never_pass_double_dash() {
+        for uri in [
+            "https://example.com/path?q=1",
+            "  http://example.com  ",
+            "mailto:user@example.com",
+        ] {
+            let args = xdg_open_args(uri).expect("safe uri must be accepted");
+            assert_eq!(args, vec![uri.trim()]);
+            assert!(!args.contains(&"--"), "xdg-open rejects `--`: {args:?}");
+        }
+    }
+
+    #[test]
+    fn xdg_open_args_refuse_option_like_or_empty_uris() {
+        assert_eq!(xdg_open_args(""), None);
+        assert_eq!(xdg_open_args("   "), None);
+        assert_eq!(xdg_open_args("--"), None);
+        assert_eq!(xdg_open_args("-x"), None);
+        assert_eq!(xdg_open_args("  --help"), None);
+        assert_eq!(xdg_open_args("https://a\0b"), None);
+    }
+
+    #[test]
+    fn gtk_launch_args_keep_double_dash_separator() {
+        assert_eq!(
+            gtk_launch_args("org.example.App.desktop"),
+            Some(vec!["--", "org.example.App"])
+        );
+        assert_eq!(gtk_launch_args("-evil"), None);
+        assert_eq!(gtk_launch_args("../x"), None);
+    }
+
+    #[test]
+    fn bounded_preview_size_preserves_aspect_without_upscaling() {
+        assert_eq!(bounded_preview_size(1600, 400, 512), (512, 128));
+        assert_eq!(bounded_preview_size(400, 1600, 512), (128, 512));
+        assert_eq!(bounded_preview_size(2048, 2048, 512), (512, 512));
+        assert_eq!(bounded_preview_size(1920, 1080, 512), (512, 288));
+        // Small images (including 44px avatars and exactly-512 images) stay unchanged.
+        assert_eq!(bounded_preview_size(44, 44, 512), (44, 44));
+        assert_eq!(bounded_preview_size(300, 120, 512), (300, 120));
+        assert_eq!(bounded_preview_size(512, 512, 512), (512, 512));
+        // Extreme aspect ratios never collapse to zero.
+        assert_eq!(bounded_preview_size(100_000, 10, 512), (512, 1));
+        assert_eq!(bounded_preview_size(0, 0, 512), (1, 1));
+    }
+
+    #[test]
+    fn bounded_wide_preview_still_qualifies_as_wide() {
+        let (w, h) = bounded_preview_size(1600, 400, MAX_NOTIFICATION_PIXBUF_DIM);
+        let pb = Pixbuf::new(Colorspace::Rgb, true, 8, w, h).expect("pixbuf alloc");
+        assert!(is_wide_preview_pixbuf(&pb));
+    }
 }

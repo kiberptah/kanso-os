@@ -53,7 +53,8 @@ pub struct NotificationsConfig {
     pub retention_hours: u32,
     /// Persist undismissed Active Center notifications across relogin/reboot.
     pub persist_history: bool,
-    /// Cache small 44x44 PNG thumbnails for raw `image-data` contact avatars across relogin.
+    /// Cache raw `image-data` on disk as a bounded (<=512px) preview plus a small 44x44 PNG
+    /// thumbnail (used for persisted history across relogin) instead of keeping raw buffers in RAM.
     pub persist_thumbnails: bool,
     /// Enable in-memory Session Archive (cleared automatically on logout).
     pub archive_enabled: bool,

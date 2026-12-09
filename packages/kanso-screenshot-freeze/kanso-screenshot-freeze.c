@@ -765,26 +765,40 @@ static const struct zxdg_output_v1_listener xdg_output_listener = {
     .description = xdg_output_handle_description,
 };
 
+/*
+ * Validates compositor-advertised wl_shm buffer geometry. Returns true and stores the
+ * (non-zero, <= INT32_MAX) pool size in *out_size only if bpp/width/height are non-zero,
+ * width * bpp does not overflow, stride >= width * bpp, and stride * height fits in the
+ * int32_t size accepted by wl_shm_create_pool.
+ */
+static bool shm_geometry_ok(uint32_t bpp, uint32_t w, uint32_t h, uint32_t stride, size_t *out_size) {
+    if (bpp == 0 || w == 0 || h == 0) {
+        return false;
+    }
+    if (w > UINT32_MAX / bpp || stride < w * bpp) {
+        return false;
+    }
+    if (w > (uint32_t)INT32_MAX || h > (uint32_t)INT32_MAX || stride > (uint32_t)INT32_MAX) {
+        return false;
+    }
+    if ((size_t)stride > (size_t)INT32_MAX / (size_t)h) {
+        return false;
+    }
+    if (out_size) {
+        *out_size = (size_t)stride * (size_t)h;
+    }
+    return true;
+}
+
 static void screencopy_issue_copy(struct output_state *out) {
     if (out->copy_sent || !out->has_shm_info || !out->frame || !out->app->shm) {
         return;
     }
     out->copy_sent = true;
 
-    uint32_t bpp = format_bytes_per_pixel(out->shm_format);
-    if (bpp == 0 || out->buf_w == 0 || out->buf_h == 0 ||
-        out->buf_w > UINT32_MAX / bpp ||
-        out->buf_stride < out->buf_w * bpp ||
-        out->buf_w > (uint32_t)INT32_MAX ||
-        out->buf_h > (uint32_t)INT32_MAX ||
-        out->buf_stride > (uint32_t)INT32_MAX ||
-        (size_t)out->buf_stride > (size_t)INT32_MAX / (size_t)out->buf_h) {
-        out->capture_failed = true;
-        return;
-    }
-
-    size_t size = (size_t)out->buf_stride * (size_t)out->buf_h;
-    if (size == 0 || size > (size_t)INT32_MAX) {
+    size_t size = 0;
+    if (!shm_geometry_ok(format_bytes_per_pixel(out->shm_format),
+                         out->buf_w, out->buf_h, out->buf_stride, &size)) {
         out->capture_failed = true;
         return;
     }
@@ -1471,10 +1485,7 @@ static int run_frozen_capture(const char *slurp_bin, const char *output_path) {
     }
 
     /* Unfreeze the screen IMMEDIATELY before waiting on slurp or encoding the cropped PNG. */
-    destroy_overlay_surfaces(&app);
-    if (app.display) {
-        wl_display_flush(app.display);
-    }
+    destroy_overlay_surfaces(&app); /* flushes + roundtrips the display itself */
 
     int wstatus = 0;
     if (aborted) {
@@ -1652,6 +1663,42 @@ static int run_selftest(void) {
     }
     fclose(fp);
     unlink(tmp_path);
+
+    /* SHM buffer geometry validation (compositor-advertised screencopy buffers) */
+    size_t shm_size = 0;
+    if (!shm_geometry_ok(4, 1920, 1080, 7680, &shm_size) || shm_size != (size_t)7680 * 1080) {
+        fprintf(stderr, "selftest: shm_geometry_ok rejected valid geometry\n");
+        return 1;
+    }
+    if (!shm_geometry_ok(3, 5, 3, 16, &shm_size) || shm_size != 48) {
+        fprintf(stderr, "selftest: shm_geometry_ok rejected padded 24-bit geometry\n");
+        return 1;
+    }
+    if (!shm_geometry_ok(4, 1, 1, (uint32_t)INT32_MAX, &shm_size) || shm_size != (size_t)INT32_MAX) {
+        fprintf(stderr, "selftest: shm_geometry_ok rejected INT32_MAX boundary\n");
+        return 1;
+    }
+    if (shm_geometry_ok(0, 1920, 1080, 7680, &shm_size) ||
+        shm_geometry_ok(4, 0, 1080, 7680, &shm_size) ||
+        shm_geometry_ok(4, 1920, 0, 7680, &shm_size)) {
+        fprintf(stderr, "selftest: shm_geometry_ok accepted zero bpp/width/height\n");
+        return 1;
+    }
+    if (shm_geometry_ok(4, 100, 10, 399, &shm_size) || shm_geometry_ok(4, 1920, 1080, 0, &shm_size)) {
+        fprintf(stderr, "selftest: shm_geometry_ok accepted stride < width * bpp\n");
+        return 1;
+    }
+    if (shm_geometry_ok(4, 0x40000000u, 1, UINT32_MAX, &shm_size) ||
+        shm_geometry_ok(4, UINT32_MAX, 1, UINT32_MAX, &shm_size)) {
+        fprintf(stderr, "selftest: shm_geometry_ok accepted width * bpp overflow\n");
+        return 1;
+    }
+    if (shm_geometry_ok(4, 16384, 32768, 65536, &shm_size) ||
+        shm_geometry_ok(4, 1, 2, (uint32_t)INT32_MAX, &shm_size) ||
+        shm_geometry_ok(4, 1, 1, (uint32_t)INT32_MAX + 1u, &shm_size)) {
+        fprintf(stderr, "selftest: shm_geometry_ok accepted stride * height > INT32_MAX\n");
+        return 1;
+    }
 
     printf("[OK] %s: selftest passed\n", APP_NAMESPACE);
     return EXIT_OK;

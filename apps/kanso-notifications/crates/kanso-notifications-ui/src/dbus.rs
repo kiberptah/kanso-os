@@ -78,6 +78,7 @@ pub const SERVER_CAPABILITIES: &[&str] = &[
 struct BusHandlers {
     on_notify: Rc<dyn Fn(IncomingNotification) -> u32>,
     on_close: Rc<dyn Fn(u32)>,
+    is_live: Rc<dyn Fn(u32) -> bool>,
 }
 
 thread_local! {
@@ -92,15 +93,21 @@ pub struct NotificationBus {
 }
 
 impl NotificationBus {
-    pub fn start<FNotify, FClose>(on_notify: FNotify, on_close: FClose) -> Self
+    pub fn start<FNotify, FClose, FLive>(
+        on_notify: FNotify,
+        on_close: FClose,
+        is_live: FLive,
+    ) -> Self
     where
         FNotify: Fn(IncomingNotification) -> u32 + 'static,
         FClose: Fn(u32) + 'static,
+        FLive: Fn(u32) -> bool + 'static,
     {
         BUS_HANDLERS.with(|slot| {
             *slot.borrow_mut() = Some(BusHandlers {
                 on_notify: Rc::new(on_notify),
                 on_close: Rc::new(on_close),
+                is_live: Rc::new(is_live),
             });
         });
 
@@ -168,13 +175,15 @@ impl NotificationBus {
                                 0
                             };
                             if id > 0 {
+                                // A notification may already have been closed inside
+                                // `on_notify` (e.g. transient during Do Not Disturb), in which
+                                // case `NotificationClosed` already ran; don't leak its sender.
+                                let live = BUS_HANDLERS.with(|slot| {
+                                    let cb = slot.borrow().as_ref().map(|h| h.is_live.clone());
+                                    cb.is_none_or(|f| f(id))
+                                });
                                 if let Ok(mut map) = senders_for_notify.lock() {
-                                    let s = sender.trim();
-                                    if !s.is_empty() {
-                                        map.insert(id, s.to_string());
-                                    } else {
-                                        map.remove(&id);
-                                    }
+                                    record_notify_sender(&mut map, id, sender, live);
                                 }
                             }
                             invocation.return_value(Some(&(id,).to_variant()));
@@ -302,6 +311,19 @@ impl NotificationBus {
             "NotificationReplied",
             Some(&(id, text).to_variant()),
         );
+    }
+}
+
+/// Records (or forgets) the D-Bus unique name that owns notification `id`.
+///
+/// Only ids that are still live are recorded, so a notification closed during `Notify`
+/// (whose `NotificationClosed` already removed the entry) cannot leave a stale sender.
+fn record_notify_sender(map: &mut HashMap<u32, String>, id: u32, sender: &str, live: bool) {
+    let s = sender.trim();
+    if live && !s.is_empty() {
+        map.insert(id, s.to_string());
+    } else {
+        map.remove(&id);
     }
 }
 
@@ -548,4 +570,28 @@ fn parse_notify_params(params: &Variant) -> Option<IncomingNotification> {
         hints,
         expire_timeout_ms,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn records_sender_only_for_live_notifications() {
+        let mut map = HashMap::new();
+        record_notify_sender(&mut map, 7, " :1.42 ", true);
+        assert_eq!(map.get(&7).map(String::as_str), Some(":1.42"));
+
+        // Closed inside `Notify` (transient during DND): no stale entry is left behind.
+        record_notify_sender(&mut map, 8, ":1.43", false);
+        assert!(!map.contains_key(&8));
+
+        // A replacement that is no longer live drops the previous owner.
+        record_notify_sender(&mut map, 7, ":1.42", false);
+        assert!(!map.contains_key(&7));
+
+        // Empty senders never get recorded.
+        record_notify_sender(&mut map, 9, "  ", true);
+        assert!(map.is_empty());
+    }
 }

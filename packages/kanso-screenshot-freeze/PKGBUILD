@@ -2,7 +2,7 @@
 
 pkgname=kanso-screenshot-freeze
 pkgver=0.1.0
-pkgrel=2
+pkgrel=3
 pkgdesc='Native zero-copy Wayland screen-freeze & region-crop helper for Kanso OS screenshots'
 arch=('x86_64')
 url='https://github.com/kiberptah/kanso-os'
@@ -18,7 +18,7 @@ makedepends=(
   'wlr-protocols'
 )
 source=('kanso-screenshot-freeze.c')
-sha256sums=('88231096634c42a6347d3a376921e545a9df7103013ab0678a1d64ff5cf92721')
+sha256sums=('52d12ac6369ec6b367e1d8bdcd68d0d92ee6b3bdd4547883bf23cc0814c896b8')
 
 build() {
   local wl_proto_dir wlr_proto_dir
