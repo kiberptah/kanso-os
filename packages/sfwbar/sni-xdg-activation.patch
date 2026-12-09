@@ -1,0 +1,810 @@
+diff --git a/meson.build b/meson.build
+index eada6e5..c218c82 100644
+--- a/meson.build
++++ b/meson.build
+@@ -44,6 +44,7 @@ wayland_protos = [
+   [wayland_protodir, 'staging/ext-foreign-toplevel-list/ext-foreign-toplevel-list-v1'],
+   [wayland_protodir, 'staging/ext-image-capture-source/ext-image-capture-source-v1'],
+   [wayland_protodir, 'staging/ext-image-copy-capture/ext-image-copy-capture-v1'],
++  [wayland_protodir, 'staging/xdg-activation/xdg-activation-v1'],
+   ['protocols/wlr-foreign-toplevel-management-unstable-v1'],
+   ['protocols/xdg-output-unstable-v1'],
+   ['protocols/wlr-layer-shell-unstable-v1'],
+@@ -80,6 +81,7 @@ libsrc = [
+     'src/snimenu.c',
+     'src/trigger.c',
+     'src/wayland.c',
++    'src/xdgactivation.c',
+     'src/window.c',
+     'src/wintree.c',
+     'src/workspace.c',
+diff --git a/src/gui/trayitem.c b/src/gui/trayitem.c
+index b57cd26..13e13c3 100644
+--- a/src/gui/trayitem.c
++++ b/src/gui/trayitem.c
+@@ -215,10 +215,8 @@ static gboolean tray_item_action_exec ( GtkWidget *self, gint slot,
+     {
+       g_debug("sni: calling %s on %s at ( %d, %d )", method, priv->sni->dest,
+           x,y);
+-      g_dbus_connection_call(sni_get_connection(), priv->sni->dest,
+-          priv->sni->path, priv->sni->iface, method,
+-          g_variant_new("(ii)", 0, 0), NULL, G_DBUS_CALL_FLAGS_NONE, -1,
+-          NULL, NULL, NULL);
++      sni_item_call_with_activation(priv->sni, self, priv->sni->path,
++          priv->sni->iface, method, g_variant_new("(ii)", 0, 0));
+     }
+     return TRUE;
+   }
+diff --git a/src/sfwbar.c b/src/sfwbar.c
+index 6a46ccd..e1cda28 100644
+--- a/src/sfwbar.c
++++ b/src/sfwbar.c
+@@ -9,6 +9,7 @@
+ #include "appinfo.h"
+ #include "meson.h"
+ #include "wayland.h"
++#include "xdgactivation.h"
+ #include "config/config.h"
+ #include "ipc/ext-capture.h"
+ #include "ipc/sway.h"
+@@ -136,6 +137,7 @@ static void activate (GtkApplication* app, gpointer data )
+   expr_lib_init();
+   action_lib_init();
+   wayland_init();
++  xdg_activation_init();
+   css_init(cssname);
+   monitor_init(monitor);
+   sway_ipc_init();
+diff --git a/src/sni.h b/src/sni.h
+index 5a4c796..10a1d35 100644
+--- a/src/sni.h
++++ b/src/sni.h
+@@ -54,6 +54,7 @@ typedef struct sni_item {
+   gchar *menu_path;
+   gchar *tooltip;
+   gboolean menu;
++  gboolean no_activation_token;
+   gint ref;
+   guint signal;
+   guint32 order;
+@@ -81,6 +82,9 @@ void sni_item_free ( sni_item_t *sni );
+ GList *sni_item_get_list ( void );
+ gchar *sni_item_tooltip ( sni_item_t *item );
+ gchar *sni_item_icon ( sni_item_t *item );
++void sni_item_call_with_activation ( sni_item_t *sni, GtkWidget *source,
++    const gchar *obj_path, const gchar *iface, const gchar *method,
++    GVariant *params );
+ void sni_menu_init ( sni_item_t *sni );
+ 
+ #endif
+diff --git a/src/sniitem.c b/src/sniitem.c
+index dc9ba36..4841db8 100644
+--- a/src/sniitem.c
++++ b/src/sniitem.c
+@@ -6,6 +6,7 @@
+ #include <gio/gio.h>
+ #include "gui/scaleimage.h"
+ #include "sni.h"
++#include "xdgactivation.h"
+ 
+ struct sni_prop_wrapper {
+   guint prop;
+@@ -361,3 +362,137 @@ GList *sni_item_get_list ( void )
+ {
+   return sni_items;
+ }
++
++typedef struct {
++  sni_item_t *sni;
++  GCancellable *cancel;
++  gchar *dest;
++  gchar *sni_path;
++  gchar *sni_iface;
++  gchar *call_path;
++  gchar *call_iface;
++  gchar *call_method;
++  GVariant *call_params;
++} SniActivationCall;
++
++static void sni_activation_call_free ( SniActivationCall *call )
++{
++  if(!call)
++    return;
++  g_clear_object(&call->cancel);
++  g_free(call->dest);
++  g_free(call->sni_path);
++  g_free(call->sni_iface);
++  g_free(call->call_path);
++  g_free(call->call_iface);
++  g_free(call->call_method);
++  g_clear_pointer(&call->call_params, g_variant_unref);
++  g_free(call);
++}
++
++static void sni_activation_call_dispatch ( SniActivationCall *call )
++{
++  g_dbus_connection_call(sni_get_connection(), call->dest,
++      call->call_path, call->call_iface, call->call_method,
++      call->call_params, NULL, G_DBUS_CALL_FLAGS_NONE, -1,
++      NULL, NULL, NULL);
++}
++
++static void sni_activation_provide_cb ( GObject *src, GAsyncResult *res,
++    gpointer data )
++{
++  SniActivationCall *call = data;
++  GError *err = NULL;
++  GVariant *ret;
++
++  ret = g_dbus_connection_call_finish(G_DBUS_CONNECTION(src), res, &err);
++  if(ret)
++    g_variant_unref(ret);
++
++  if(call->cancel && g_cancellable_is_cancelled(call->cancel))
++  {
++    g_clear_error(&err);
++    sni_activation_call_free(call);
++    return;
++  }
++
++  if(err)
++  {
++    gchar *remote = g_dbus_error_get_remote_error(err);
++    if(g_error_matches(err, G_DBUS_ERROR, G_DBUS_ERROR_UNKNOWN_METHOD) ||
++        !g_strcmp0(remote, "org.freedesktop.DBus.Error.UnknownMethod"))
++    {
++      g_debug("sni %s: ProvideXdgActivationToken unsupported, disabling",
++          call->dest);
++      call->sni->no_activation_token = TRUE;
++    }
++    else
++      g_debug("sni %s: ProvideXdgActivationToken failed: %s",
++          call->dest, err->message);
++    g_free(remote);
++    g_error_free(err);
++  }
++
++  sni_activation_call_dispatch(call);
++  sni_activation_call_free(call);
++}
++
++static void sni_activation_token_cb ( const gchar *token, gpointer data )
++{
++  SniActivationCall *call = data;
++
++  if(call->cancel && g_cancellable_is_cancelled(call->cancel))
++  {
++    sni_activation_call_free(call);
++    return;
++  }
++
++  if(!token || !*token)
++  {
++    sni_activation_call_dispatch(call);
++    sni_activation_call_free(call);
++    return;
++  }
++
++  g_debug("sni %s: providing xdg-activation token before %s.%s",
++      call->dest, call->call_iface, call->call_method);
++  g_dbus_connection_call(sni_get_connection(), call->dest,
++      call->sni_path, call->sni_iface, "ProvideXdgActivationToken",
++      g_variant_new("(s)", token), NULL, G_DBUS_CALL_FLAGS_NONE, 500,
++      call->cancel, sni_activation_provide_cb, call);
++}
++
++void sni_item_call_with_activation ( sni_item_t *sni, GtkWidget *source,
++    const gchar *obj_path, const gchar *iface, const gchar *method,
++    GVariant *params )
++{
++  SniActivationCall *call;
++
++  if(!sni || !obj_path || !iface || !method)
++  {
++    if(params)
++      g_variant_unref(g_variant_ref_sink(params));
++    return;
++  }
++
++  if(sni->no_activation_token)
++  {
++    g_dbus_connection_call(sni_get_connection(), sni->dest,
++        obj_path, iface, method, params, NULL, G_DBUS_CALL_FLAGS_NONE, -1,
++        NULL, NULL, NULL);
++    return;
++  }
++
++  call = g_new0(SniActivationCall, 1);
++  call->sni = sni;
++  call->cancel = sni->cancel ? g_object_ref(sni->cancel) : NULL;
++  call->dest = g_strdup(sni->dest);
++  call->sni_path = g_strdup(sni->path);
++  call->sni_iface = g_strdup(sni->iface);
++  call->call_path = g_strdup(obj_path);
++  call->call_iface = g_strdup(iface);
++  call->call_method = g_strdup(method);
++  call->call_params = params ? g_variant_ref_sink(params) : NULL;
++
++  xdg_activation_request_token(source, sni_activation_token_cb, call);
++}
+diff --git a/src/snimenu.c b/src/snimenu.c
+index a626a6f..8d39801 100644
+--- a/src/snimenu.c
++++ b/src/snimenu.c
+@@ -181,11 +181,10 @@ static void sni_menu_item_activate_cb ( GtkWidget *item, gpointer data )
+   g_debug("sni menu call: %d (%s) %s",id,
+       gtk_menu_item_get_label(GTK_MENU_ITEM(item)),sni->dest);
+ 
+-  g_dbus_connection_call(sni_get_connection(), sni->dest, sni->menu_path,
++  sni_item_call_with_activation(sni, item, sni->menu_path,
+       "com.canonical.dbusmenu", "Event",
+       g_variant_new("(isvu)", id, "clicked", g_variant_new_int32(0),
+-        gtk_get_current_event_time()),
+-      NULL, G_DBUS_CALL_FLAGS_NONE, -1, NULL, NULL, NULL);
++        gtk_get_current_event_time()));
+ }
+ 
+ static GtkWidget *sni_menu_item_new ( guint32 id, GVariant *dict,
+diff --git a/src/xdgactivation.c b/src/xdgactivation.c
+new file mode 100644
+index 0000000..ff52182
+--- /dev/null
++++ b/src/xdgactivation.c
+@@ -0,0 +1,539 @@
++/* This entire file is licensed under GNU General Public License v3.0
++ *
++ * Copyright 2026- Kanso OS / sfwbar contributors
++ */
++
++#include <gdk/gdkwayland.h>
++#include <unistd.h>
++#include "wayland.h"
++#include "xdgactivation.h"
++#include "xdg-activation-v1.h"
++#include "gui/bar.h"
++
++#define XDG_ACTIVATION_TIMEOUT_MS 250
++
++typedef struct {
++  struct xdg_activation_token_v1 *wl_token;
++  xdg_activation_token_cb callback;
++  gpointer data;
++  guint timeout_id;
++} XdgActivationReq;
++
++static struct xdg_activation_v1 *act_manager;
++static GdkSeat *act_gdk_seat;
++static struct wl_seat *act_wl_seat;
++static struct wl_pointer *act_wl_pointer;
++static struct wl_keyboard *act_wl_keyboard;
++static struct wl_touch *act_wl_touch;
++static struct wl_surface *act_kbd_surface;
++static guint32 act_last_serial;
++static gboolean act_has_serial;
++static gboolean act_inited;
++
++static void act_ptr_enter ( void *data, struct wl_pointer *ptr,
++    uint32_t serial, struct wl_surface *surface,
++    wl_fixed_t sx, wl_fixed_t sy )
++{
++  (void)data; (void)ptr; (void)serial; (void)surface; (void)sx; (void)sy;
++}
++
++static void act_ptr_leave ( void *data, struct wl_pointer *ptr,
++    uint32_t serial, struct wl_surface *surface )
++{
++  (void)data; (void)ptr; (void)serial; (void)surface;
++}
++
++static void act_ptr_motion ( void *data, struct wl_pointer *ptr,
++    uint32_t time, wl_fixed_t sx, wl_fixed_t sy )
++{
++  (void)data; (void)ptr; (void)time; (void)sx; (void)sy;
++}
++
++static void act_ptr_button ( void *data, struct wl_pointer *ptr,
++    uint32_t serial, uint32_t time, uint32_t button, uint32_t state )
++{
++  (void)data; (void)ptr; (void)time; (void)button; (void)state;
++  act_last_serial = serial;
++  act_has_serial = TRUE;
++}
++
++static void act_ptr_axis ( void *data, struct wl_pointer *ptr,
++    uint32_t time, uint32_t axis, wl_fixed_t value )
++{
++  (void)data; (void)ptr; (void)time; (void)axis; (void)value;
++}
++
++static void act_ptr_frame ( void *data, struct wl_pointer *ptr )
++{
++  (void)data; (void)ptr;
++}
++
++static void act_ptr_axis_source ( void *data, struct wl_pointer *ptr,
++    uint32_t source )
++{
++  (void)data; (void)ptr; (void)source;
++}
++
++static void act_ptr_axis_stop ( void *data, struct wl_pointer *ptr,
++    uint32_t time, uint32_t axis )
++{
++  (void)data; (void)ptr; (void)time; (void)axis;
++}
++
++static void act_ptr_axis_discrete ( void *data, struct wl_pointer *ptr,
++    uint32_t axis, int32_t discrete )
++{
++  (void)data; (void)ptr; (void)axis; (void)discrete;
++}
++
++#ifdef WL_POINTER_AXIS_VALUE120_SINCE_VERSION
++static void act_ptr_axis_value120 ( void *data, struct wl_pointer *ptr,
++    uint32_t axis, int32_t value120 )
++{
++  (void)data; (void)ptr; (void)axis; (void)value120;
++}
++#endif
++
++#ifdef WL_POINTER_AXIS_RELATIVE_DIRECTION_SINCE_VERSION
++static void act_ptr_axis_relative_direction ( void *data,
++    struct wl_pointer *ptr, uint32_t axis, uint32_t direction )
++{
++  (void)data; (void)ptr; (void)axis; (void)direction;
++}
++#endif
++
++#ifdef WL_POINTER_WARP_SINCE_VERSION
++static void act_ptr_warp ( void *data, struct wl_pointer *ptr,
++    wl_fixed_t sx, wl_fixed_t sy )
++{
++  (void)data; (void)ptr; (void)sx; (void)sy;
++}
++#endif
++
++static const struct wl_pointer_listener act_ptr_listener = {
++  .enter = act_ptr_enter,
++  .leave = act_ptr_leave,
++  .motion = act_ptr_motion,
++  .button = act_ptr_button,
++  .axis = act_ptr_axis,
++  .frame = act_ptr_frame,
++  .axis_source = act_ptr_axis_source,
++  .axis_stop = act_ptr_axis_stop,
++  .axis_discrete = act_ptr_axis_discrete,
++#ifdef WL_POINTER_AXIS_VALUE120_SINCE_VERSION
++  .axis_value120 = act_ptr_axis_value120,
++#endif
++#ifdef WL_POINTER_AXIS_RELATIVE_DIRECTION_SINCE_VERSION
++  .axis_relative_direction = act_ptr_axis_relative_direction,
++#endif
++#ifdef WL_POINTER_WARP_SINCE_VERSION
++  .warp = act_ptr_warp,
++#endif
++};
++
++static void act_kbd_keymap ( void *data, struct wl_keyboard *kbd,
++    uint32_t format, int32_t fd, uint32_t size )
++{
++  (void)data; (void)kbd; (void)format; (void)size;
++  if(fd >= 0)
++    close(fd);
++}
++
++static void act_kbd_enter ( void *data, struct wl_keyboard *kbd,
++    uint32_t serial, struct wl_surface *surface, struct wl_array *keys )
++{
++  (void)data; (void)kbd; (void)serial; (void)keys;
++  act_kbd_surface = surface;
++}
++
++static void act_kbd_leave ( void *data, struct wl_keyboard *kbd,
++    uint32_t serial, struct wl_surface *surface )
++{
++  (void)data; (void)kbd; (void)serial;
++  if(act_kbd_surface == surface)
++    act_kbd_surface = NULL;
++}
++
++static void act_kbd_key ( void *data, struct wl_keyboard *kbd,
++    uint32_t serial, uint32_t time, uint32_t key, uint32_t state )
++{
++  (void)data; (void)kbd; (void)time; (void)key; (void)state;
++  act_last_serial = serial;
++  act_has_serial = TRUE;
++}
++
++static void act_kbd_modifiers ( void *data, struct wl_keyboard *kbd,
++    uint32_t serial, uint32_t mods_depressed, uint32_t mods_latched,
++    uint32_t mods_locked, uint32_t group )
++{
++  (void)data; (void)kbd; (void)serial;
++  (void)mods_depressed; (void)mods_latched; (void)mods_locked; (void)group;
++}
++
++static void act_kbd_repeat_info ( void *data, struct wl_keyboard *kbd,
++    int32_t rate, int32_t delay )
++{
++  (void)data; (void)kbd; (void)rate; (void)delay;
++}
++
++static const struct wl_keyboard_listener act_kbd_listener = {
++  .keymap = act_kbd_keymap,
++  .enter = act_kbd_enter,
++  .leave = act_kbd_leave,
++  .key = act_kbd_key,
++  .modifiers = act_kbd_modifiers,
++  .repeat_info = act_kbd_repeat_info,
++};
++
++static void act_touch_down ( void *data, struct wl_touch *touch,
++    uint32_t serial, uint32_t time, struct wl_surface *surface,
++    int32_t id, wl_fixed_t x, wl_fixed_t y )
++{
++  (void)data; (void)touch; (void)time; (void)surface;
++  (void)id; (void)x; (void)y;
++  act_last_serial = serial;
++  act_has_serial = TRUE;
++}
++
++static void act_touch_up ( void *data, struct wl_touch *touch,
++    uint32_t serial, uint32_t time, int32_t id )
++{
++  (void)data; (void)touch; (void)serial; (void)time; (void)id;
++}
++
++static void act_touch_motion ( void *data, struct wl_touch *touch,
++    uint32_t time, int32_t id, wl_fixed_t x, wl_fixed_t y )
++{
++  (void)data; (void)touch; (void)time; (void)id; (void)x; (void)y;
++}
++
++static void act_touch_frame ( void *data, struct wl_touch *touch )
++{
++  (void)data; (void)touch;
++}
++
++static void act_touch_cancel ( void *data, struct wl_touch *touch )
++{
++  (void)data; (void)touch;
++}
++
++#ifdef WL_TOUCH_SHAPE_SINCE_VERSION
++static void act_touch_shape ( void *data, struct wl_touch *touch,
++    int32_t id, wl_fixed_t major, wl_fixed_t minor )
++{
++  (void)data; (void)touch; (void)id; (void)major; (void)minor;
++}
++#endif
++
++#ifdef WL_TOUCH_ORIENTATION_SINCE_VERSION
++static void act_touch_orientation ( void *data, struct wl_touch *touch,
++    int32_t id, wl_fixed_t orientation )
++{
++  (void)data; (void)touch; (void)id; (void)orientation;
++}
++#endif
++
++static const struct wl_touch_listener act_touch_listener = {
++  .down = act_touch_down,
++  .up = act_touch_up,
++  .motion = act_touch_motion,
++  .frame = act_touch_frame,
++  .cancel = act_touch_cancel,
++#ifdef WL_TOUCH_SHAPE_SINCE_VERSION
++  .shape = act_touch_shape,
++#endif
++#ifdef WL_TOUCH_ORIENTATION_SINCE_VERSION
++  .orientation = act_touch_orientation,
++#endif
++};
++
++static void xdg_activation_release_seat_devices ( void )
++{
++  if(act_wl_pointer)
++  {
++#ifdef WL_POINTER_RELEASE_SINCE_VERSION
++    if(wl_proxy_get_version((struct wl_proxy *)act_wl_pointer) >=
++        WL_POINTER_RELEASE_SINCE_VERSION)
++      wl_pointer_release(act_wl_pointer);
++    else
++#endif
++      wl_pointer_destroy(act_wl_pointer);
++    act_wl_pointer = NULL;
++  }
++
++  if(act_wl_keyboard)
++  {
++#ifdef WL_KEYBOARD_RELEASE_SINCE_VERSION
++    if(wl_proxy_get_version((struct wl_proxy *)act_wl_keyboard) >=
++        WL_KEYBOARD_RELEASE_SINCE_VERSION)
++      wl_keyboard_release(act_wl_keyboard);
++    else
++#endif
++      wl_keyboard_destroy(act_wl_keyboard);
++    act_wl_keyboard = NULL;
++  }
++
++  if(act_wl_touch)
++  {
++#ifdef WL_TOUCH_RELEASE_SINCE_VERSION
++    if(wl_proxy_get_version((struct wl_proxy *)act_wl_touch) >=
++        WL_TOUCH_RELEASE_SINCE_VERSION)
++      wl_touch_release(act_wl_touch);
++    else
++#endif
++      wl_touch_destroy(act_wl_touch);
++    act_wl_touch = NULL;
++  }
++
++  act_kbd_surface = NULL;
++  act_has_serial = FALSE;
++}
++
++static void xdg_activation_ensure_seat ( void );
++
++static void xdg_activation_seat_changed_cb ( GdkSeat *seat, GdkDevice *dev,
++    gpointer data )
++{
++  (void)seat; (void)dev; (void)data;
++  xdg_activation_ensure_seat();
++}
++
++static void xdg_activation_ensure_seat ( void )
++{
++  GdkDisplay *disp;
++  GdkSeat *seat;
++  GdkSeatCapabilities caps;
++  struct wl_seat *wseat;
++
++  disp = gdk_display_get_default();
++  if(!disp || !GDK_IS_WAYLAND_DISPLAY(disp))
++    return;
++
++  seat = gdk_display_get_default_seat(disp);
++  if(!seat)
++    return;
++
++  if(act_gdk_seat != seat)
++  {
++    if(act_gdk_seat)
++    {
++      g_signal_handlers_disconnect_by_func(act_gdk_seat,
++          G_CALLBACK(xdg_activation_seat_changed_cb), NULL);
++      g_object_remove_weak_pointer(G_OBJECT(act_gdk_seat),
++          (gpointer *)&act_gdk_seat);
++    }
++    act_gdk_seat = seat;
++    g_object_add_weak_pointer(G_OBJECT(seat), (gpointer *)&act_gdk_seat);
++    g_signal_connect(seat, "device-added",
++        G_CALLBACK(xdg_activation_seat_changed_cb), NULL);
++    g_signal_connect(seat, "device-removed",
++        G_CALLBACK(xdg_activation_seat_changed_cb), NULL);
++  }
++
++  wseat = gdk_wayland_seat_get_wl_seat(seat);
++  if(!wseat)
++    return;
++
++  if(wseat != act_wl_seat)
++  {
++    xdg_activation_release_seat_devices();
++    act_wl_seat = wseat;
++  }
++
++  caps = gdk_seat_get_capabilities(seat);
++
++  if(!act_wl_pointer && (caps & GDK_SEAT_CAPABILITY_POINTER))
++  {
++    act_wl_pointer = wl_seat_get_pointer(wseat);
++    if(act_wl_pointer)
++      wl_pointer_add_listener(act_wl_pointer, &act_ptr_listener, NULL);
++  }
++
++  if(!act_wl_keyboard && (caps & GDK_SEAT_CAPABILITY_KEYBOARD))
++  {
++    act_wl_keyboard = wl_seat_get_keyboard(wseat);
++    if(act_wl_keyboard)
++      wl_keyboard_add_listener(act_wl_keyboard, &act_kbd_listener, NULL);
++  }
++  else if(act_wl_keyboard && !(caps & GDK_SEAT_CAPABILITY_KEYBOARD))
++  {
++    act_kbd_surface = NULL;
++  }
++
++  if(!act_wl_touch && (caps & GDK_SEAT_CAPABILITY_TOUCH))
++  {
++    act_wl_touch = wl_seat_get_touch(wseat);
++    if(act_wl_touch)
++      wl_touch_add_listener(act_wl_touch, &act_touch_listener, NULL);
++  }
++}
++
++void xdg_activation_init ( void )
++{
++  if(!act_inited)
++  {
++    act_inited = TRUE;
++    act_manager = wayland_iface_register(xdg_activation_v1_interface.name,
++        1, 1, &xdg_activation_v1_interface);
++  }
++  xdg_activation_ensure_seat();
++}
++
++static struct wl_surface *xdg_activation_widget_surface ( GtkWidget *widget )
++{
++  GtkWidget *top;
++  GdkWindow *gwin;
++
++  if(!widget || !GTK_IS_WIDGET(widget))
++    return NULL;
++
++  top = gtk_widget_get_toplevel(widget);
++  if(!top || !GTK_IS_WIDGET(top) || !gtk_widget_get_mapped(top))
++    return NULL;
++
++  gwin = gtk_widget_get_window(top);
++  if(!gwin || !GDK_IS_WAYLAND_WINDOW(gwin))
++    return NULL;
++
++  return gdk_wayland_window_get_wl_surface(gwin);
++}
++
++static struct wl_surface *xdg_activation_fallback_bar_surface (
++    GtkWidget *source )
++{
++  GtkWidget *top;
++  GList *list, *iter;
++  struct wl_surface *surf = NULL;
++
++  if(source && GTK_IS_WIDGET(source))
++  {
++    top = gtk_widget_get_toplevel(source);
++    if(top && IS_BAR(top) && (surf = xdg_activation_widget_surface(top)))
++      return surf;
++  }
++
++  list = gtk_window_list_toplevels();
++  for(iter = list; iter; iter = g_list_next(iter))
++  {
++    if(IS_BAR(iter->data) &&
++        (surf = xdg_activation_widget_surface(GTK_WIDGET(iter->data))))
++      break;
++  }
++  g_list_free(list);
++  return surf;
++}
++
++static void xdg_activation_req_finish ( XdgActivationReq *req,
++    const gchar *token )
++{
++  xdg_activation_token_cb cb;
++  gpointer user_data;
++
++  if(!req)
++    return;
++
++  if(req->timeout_id)
++  {
++    g_source_remove(req->timeout_id);
++    req->timeout_id = 0;
++  }
++
++  if(req->wl_token)
++  {
++    xdg_activation_token_v1_destroy(req->wl_token);
++    req->wl_token = NULL;
++  }
++
++  cb = req->callback;
++  user_data = req->data;
++  g_free(req);
++
++  if(cb)
++    cb((token && *token) ? token : NULL, user_data);
++}
++
++static void xdg_activation_token_done_cb ( void *data,
++    struct xdg_activation_token_v1 *wl_token, const char *token )
++{
++  XdgActivationReq *req = data;
++
++  (void)wl_token;
++  xdg_activation_req_finish(req, token);
++}
++
++static const struct xdg_activation_token_v1_listener act_token_listener = {
++  .done = xdg_activation_token_done_cb,
++};
++
++static gboolean xdg_activation_timeout_cb ( gpointer data )
++{
++  XdgActivationReq *req = data;
++
++  req->timeout_id = 0;
++  g_debug("xdg-activation: timed out waiting for token");
++  xdg_activation_req_finish(req, NULL);
++  return G_SOURCE_REMOVE;
++}
++
++void xdg_activation_request_token ( GtkWidget *source,
++    xdg_activation_token_cb callback, gpointer data )
++{
++  GdkDisplay *disp;
++  struct wl_display *wdisp;
++  struct wl_surface *src_surface;
++  XdgActivationReq *req;
++
++  if(!callback)
++    return;
++
++  xdg_activation_init();
++
++  disp = gdk_display_get_default();
++  if(!act_manager || !disp || !GDK_IS_WAYLAND_DISPLAY(disp) ||
++      !(wdisp = gdk_wayland_display_get_wl_display(disp)))
++  {
++    callback(NULL, data);
++    return;
++  }
++
++  req = g_new0(XdgActivationReq, 1);
++  req->callback = callback;
++  req->data = data;
++  req->wl_token = xdg_activation_v1_get_activation_token(act_manager);
++  if(!req->wl_token)
++  {
++    g_free(req);
++    callback(NULL, data);
++    return;
++  }
++
++  xdg_activation_token_v1_add_listener(req->wl_token, &act_token_listener,
++      req);
++
++  src_surface = xdg_activation_widget_surface(source);
++  if(act_has_serial && act_wl_seat)
++  {
++    xdg_activation_token_v1_set_serial(req->wl_token,
++        act_last_serial, act_wl_seat);
++    /* Only attach a surface with set_serial when it holds keyboard focus;
++     * wlroots rejects seat-backed tokens whose surface does not match
++     * seat->keyboard_state.focused_surface (e.g. keyboard-none panels). */
++    if(src_surface && src_surface == act_kbd_surface)
++      xdg_activation_token_v1_set_surface(req->wl_token, src_surface);
++  }
++  else
++  {
++    struct wl_surface *bar_surface =
++        xdg_activation_fallback_bar_surface(source);
++    if(bar_surface)
++      xdg_activation_token_v1_set_surface(req->wl_token, bar_surface);
++    else if(src_surface)
++      xdg_activation_token_v1_set_surface(req->wl_token, src_surface);
++  }
++
++  xdg_activation_token_v1_commit(req->wl_token);
++  wl_display_flush(wdisp);
++
++  req->timeout_id = g_timeout_add(XDG_ACTIVATION_TIMEOUT_MS,
++      xdg_activation_timeout_cb, req);
++}
+diff --git a/src/xdgactivation.h b/src/xdgactivation.h
+new file mode 100644
+index 0000000..92d8b21
+--- /dev/null
++++ b/src/xdgactivation.h
+@@ -0,0 +1,12 @@
++#ifndef __XDGACTIVATION_H__
++#define __XDGACTIVATION_H__
++
++#include <gtk/gtk.h>
++
++typedef void (*xdg_activation_token_cb)(const gchar *token, gpointer data);
++
++void xdg_activation_init ( void );
++void xdg_activation_request_token ( GtkWidget *source,
++    xdg_activation_token_cb callback, gpointer data );
++
++#endif

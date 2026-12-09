@@ -254,6 +254,24 @@ class TestWaylandWindowActivation(unittest.TestCase):
         self.assertIn("enable kanso-desktop-activation-sync.path", install_sh)
         self.assertIn("enable kanso-desktop-activation-sync.path", preset)
 
+    def test_sfwbar_sni_xdg_activation_patch_wired(self) -> None:
+        pkgbuild = (REPO_ROOT / "packages/sfwbar/PKGBUILD").read_text(encoding="utf-8")
+        patch = (REPO_ROOT / "packages/sfwbar/sni-xdg-activation.patch").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn("'sni-xdg-activation.patch'", pkgbuild)
+        self.assertIn('patch -Np1 -i "${srcdir}/sni-xdg-activation.patch"', pkgbuild)
+        self.assertIn("staging/xdg-activation/xdg-activation-v1", patch)
+        self.assertIn("xdg_activation_init", patch)
+        self.assertIn("xdg_activation_token_v1_set_serial", patch)
+        self.assertIn("ProvideXdgActivationToken", patch)
+        self.assertIn("sni_item_call_with_activation", patch)
+        self.assertIn("G_DBUS_ERROR_UNKNOWN_METHOD", patch)
+        self.assertIn("no_activation_token", patch)
+        # Must cover both DBusMenu item clicks and direct SNI tray clicks
+        self.assertIn("diff --git a/src/snimenu.c b/src/snimenu.c", patch)
+        self.assertIn("diff --git a/src/gui/trayitem.c b/src/gui/trayitem.c", patch)
+
 
 if __name__ == "__main__":
     unittest.main()

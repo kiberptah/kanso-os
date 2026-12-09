@@ -63,7 +63,22 @@ Kanso patches Wayfire (`packages/wayfire/xdg-activation-layer-shell.patch`) to a
 
 ---
 
-## 3. Quick Verification Commands
+## 3. `sfwbar` System Tray (SNI / DBusMenu) Missing `ProvideXdgActivationToken`
+
+### Root Cause
+Upstream `sfwbar` (`1.0_beta17`) has no `xdg-activation-v1` client support in its StatusNotifierItem tray host. Clicking a tray context menu item (`src/snimenu.c`, `com.canonical.dbusmenu.Event("clicked")`, e.g. **"Open Telegram"**) or clicking a tray icon (`src/gui/trayitem.c`, `org.kde.StatusNotifierItem.Activate`) dispatches the D-Bus call without ever calling `org.kde.StatusNotifierItem.ProvideXdgActivationToken(token)`. Background or minimized Wayland clients (such as Qt6/Telegram) then fall back to self-activation without a valid token, which wlroots/Wayfire rejects.
+
+### Kanso OS Solution
+`packages/sfwbar/sni-xdg-activation.patch` adds a Wayland `xdg-activation-v1` helper (`src/xdgactivation.c`) that tracks the default `wl_seat`'s pointer/keyboard/touch input serials and keyboard focus surface:
+
+* Before dispatching `com.canonical.dbusmenu.Event("clicked")` (`src/snimenu.c`) or `Activate` / `SecondaryActivate` / `ContextMenu` (`src/gui/trayitem.c`), `sfwbar` mints a fresh `xdg_activation_token_v1` (using `set_serial` with the real seat/input serial, attaching `set_surface` only when that surface holds keyboard focus so wlroots accepts keyboard-none panel clicks, with a mapped layer-shell fallback when no serial is available).
+* `sfwbar` sends `ProvideXdgActivationToken(token)` first and invokes the menu/tray D-Bus method in its async completion callback (caching `UnknownMethod` per SNI item so legacy tray clients that do not implement `ProvideXdgActivationToken` skip it on subsequent clicks).
+
+**Upstream drop criterion:** Drop `packages/sfwbar/sni-xdg-activation.patch` if upstream `sfwbar` implements native `xdg-activation-v1` + `ProvideXdgActivationToken` support for SNI and DBusMenu activations.
+
+---
+
+## 4. Quick Verification Commands
 
 ```bash
 # 1. Verify OpenURI forwards activation-token + desktop-startup-id to DBusActivatable apps (e.g. Telegram tg://)

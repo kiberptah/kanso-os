@@ -126,12 +126,17 @@
 #     animations, generalize $XDG_RUNTIME_DIR/kanso-extruded-*.json external
 #     border cutouts, and keep TOP/OVERLAY bars aligned with extruded surfaces
 #     for continuous pre-panel Acrylic blur
+#   - sni-xdg-activation.patch: mint Wayland xdg-activation-v1 tokens (with
+#     real seat/input serial tracking and mapped layer-shell fallback) and call
+#     org.kde.StatusNotifierItem.ProvideXdgActivationToken before dispatching
+#     DBusMenu Event("clicked") and SNI Activate/SecondaryActivate/ContextMenu
+#     calls so tray actions can raise/unminimize/focus Wayland windows
 # Note: Rework/drop window-previews.patch (and taskbar-dnd.patch) if upstream sfwbar
 # implements native live hover previews / Wayland live drag-reordering.
 
 pkgname=sfwbar
 pkgver=1.0_beta17
-pkgrel=1.89
+pkgrel=1.90
 pkgdesc='S* Floating Window taskBar with Kanso OS live drag-reorder, hover window previews, and pinned apps'
 arch=('x86_64')
 url='https://github.com/LBCrion/sfwbar'
@@ -198,6 +203,7 @@ source=(
   'docked-volume-popup.patch'
   'audio-context-menu.patch'
   'extruded-surfaces.patch'
+  'sni-xdg-activation.patch'
 )
 sha256sums=(
   'a4915bc7dd0873c45d0d6b01b070e39a91fd16cfadf730d6a9e48db68a8cd09e'
@@ -236,6 +242,7 @@ sha256sums=(
   '0801f2bfc826996082b9284083455195a6da597b49739b4335360c53cc2654c0'
   'fb55699ca7f3862da6ebc83aee8e45195518d3024c50eac5d9932fcdf84edc26'
   '16feaa825b3a75280fb3daa31fc537a6ab6b974d0f1c845c385e1230ca97854d'
+  '4b1438a0f5abe96d9d92c386a81220b5f946e781beb656dfd0220359673ba9b5'
 )
 
 prepare() {
@@ -276,6 +283,7 @@ prepare() {
   patch -Np1 -i "${srcdir}/docked-volume-popup.patch"
   patch -Np1 -i "${srcdir}/audio-context-menu.patch"
   patch -Np1 -i "${srcdir}/extruded-surfaces.patch"
+  patch -Np1 -i "${srcdir}/sni-xdg-activation.patch"
 }
 
 build() {
