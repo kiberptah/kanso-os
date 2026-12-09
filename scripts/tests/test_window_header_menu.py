@@ -100,6 +100,18 @@ class WindowHeaderMenuTests(unittest.TestCase):
         self.assertIn("FALLBACK_EXTRUDED", style_rs)
         self.assertIn("resolve_extruded_css", style_rs)
 
+    def test_wayfire_acrylic_patch_shares_pre_window_blur_with_extruded_window_menu(self) -> None:
+        patch = (REPO_ROOT / "packages/wayfire/acrylic-kawase.patch").read_text(encoding="utf-8")
+        for symbol in (
+            "is_window_header_menu_layer_namespace",
+            "get_window_menu_host_view",
+            "get_kanso_header_global_box",
+            "kanso-window-menu",
+            "on_show_window_menu",
+            "flush_below_header",
+        ):
+            self.assertIn(symbol, patch)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -437,10 +437,10 @@ index 2d81bb02..8db68f71 100644
      wf::gles::for_each_scissor_rect(target_fb, damage, [&]
      {
 diff --git a/plugins/blur/blur.cpp b/plugins/blur/blur.cpp
-index 4c27a419..5825bb3f 100644
+index 4c27a419..0680aa95 100644
 --- a/plugins/blur/blur.cpp
 +++ b/plugins/blur/blur.cpp
-@@ -1,8 +1,19 @@
+@@ -1,11 +1,23 @@
  #include <wayfire/per-output-plugin.hpp>
 +#include <algorithm>
 +#include <cmath>
@@ -460,7 +460,11 @@ index 4c27a419..5825bb3f 100644
  #include <wayfire/view.hpp>
  #include <wayfire/matcher.hpp>
  #include <wayfire/output.hpp>
-@@ -43,6 +54,36 @@ namespace wf
++#include <wayfire/unstable/wlr-surface-node.hpp>
+ #include <wayfire/view-transform.hpp>
+ #include <wayfire/workspace-stream.hpp>
+ #include <wayfire/workspace-set.hpp>
+@@ -43,6 +55,42 @@ namespace wf
  {
  namespace scene
  {
@@ -470,6 +474,12 @@ index 4c27a419..5825bb3f 100644
 +{
 +    static std::vector<blur_node_t*> nodes;
 +    return nodes;
++}
++
++static std::weak_ptr<wf::view_interface_t>& get_window_menu_host_view()
++{
++    static std::weak_ptr<wf::view_interface_t> host;
++    return host;
 +}
 +
 +struct active_render_pass_state_t
@@ -497,7 +507,7 @@ index 4c27a419..5825bb3f 100644
  class blur_node_t : public transformer_base_node_t
  {
    public:
-@@ -50,6 +91,43 @@ class blur_node_t : public transformer_base_node_t
+@@ -50,6 +98,43 @@ class blur_node_t : public transformer_base_node_t
      blur_node_t(blur_algorithm_provider provider) : transformer_base_node_t(false)
      {
          this->provider = provider;
@@ -541,7 +551,7 @@ index 4c27a419..5825bb3f 100644
      }
  
      std::string stringify() const override
-@@ -90,39 +168,590 @@ class blur_node_t : public transformer_base_node_t
+@@ -90,39 +175,724 @@ class blur_node_t : public transformer_base_node_t
      }
  };
  
@@ -581,10 +591,12 @@ index 4c27a419..5825bb3f 100644
 +    opaque_region_node_t *opaque_node = nullptr;
 +
 +    while (cur && cur->get_children().size() == 1)
-+    {
+     {
+-        if (self->get_children().size() == 1)
 +        wf::scene::node_t *child = cur->get_children().front().get();
 +        if (auto *op = dynamic_cast<opaque_region_node_t*>(child))
-+        {
+         {
+-            if (auto opaque = dynamic_cast<opaque_region_node_t*>(self->get_children().front().get()))
 +            opaque_node = op;
 +            break;
 +        }
@@ -604,11 +616,12 @@ index 4c27a419..5825bb3f 100644
 +                std::abs(v2d->get_translation_x()) < 1e-4f &&
 +                std::abs(v2d->get_translation_y()) < 1e-4f &&
 +                std::abs(v2d->get_angle()) < 1e-4f)
-+            {
+             {
+-                return (damage ^ opaque->get_opaque_region()).empty();
 +                info.has_identity_2d = true;
 +                cur = child;
 +                continue;
-+            }
+             }
 +
 +            return info;
 +        }
@@ -728,8 +741,7 @@ index 4c27a419..5825bb3f 100644
 +    // Pixels outside frame are clipped to blur_weight=0; pixels inside surface_opaque
 +    // have wp.a=1 so blur contributes 0. Only the difference actually needs Acrylic blur.
 +    if (frame.width > 0.0 && frame.height > 0.0)
-     {
--        if (self->get_children().size() == 1)
++    {
 +        info.needs_blur = wf::regionf_t{frame};
 +        info.needs_blur ^= info.surface_opaque;
 +
@@ -749,12 +761,10 @@ index 4c27a419..5825bb3f 100644
 +        }
 +
 +        if (!info.surface_opaque.empty())
-         {
--            if (auto opaque = dynamic_cast<opaque_region_node_t*>(self->get_children().front().get()))
++        {
 +            info.strict_opaque = info.surface_opaque & frame;
 +            if (has_pixdecor_rc)
-             {
--                return (damage ^ opaque->get_opaque_region()).empty();
++            {
 +                const double edge_inset = (outline_width > 0.0f)
 +                    ? (std::ceil(static_cast<double>(outline_width)) + 1.0) : 0.0;
 +                if (edge_inset > 0.0)
@@ -783,13 +793,13 @@ index 4c27a419..5825bb3f 100644
 +                    info.strict_opaque ^= wf::geometry_t{
 +                        frame.x + frame.width - c, frame.y + frame.height - c, c, c};
 +                }
-             }
-         }
++            }
++        }
 +    }
 +
 +    return info;
 +}
- 
++
 +static bool map_blur_node_to_root(wf::scene::node_t *node, wf::pointf_t& offset, bool& non_translational)
 +{
 +    if (!node || !node->is_enabled())
@@ -868,7 +878,7 @@ index 4c27a419..5825bb3f 100644
 +        if (gw > 0.0 && gh > 0.0)
 +        {
 +            frame = {surf_bbox.x + gx, surf_bbox.y + gy, gw, gh};
-+        }
+         }
 +    }
 +
 +    return frame;
@@ -878,10 +888,9 @@ index 4c27a419..5825bb3f 100644
 +{
 +    if (!node)
 +    {
-         return false;
-     }
- 
--    wf::regionf_t calculate_translucent_damage(const wf::render_target_t& target, wf::regionf_t damage)
++        return false;
++    }
++
 +    auto view = wf::node_to_view(node);
 +    if (!view || view->role != wf::VIEW_ROLE_DESKTOP_ENVIRONMENT)
 +    {
@@ -907,7 +916,7 @@ index 4c27a419..5825bb3f 100644
 +    {
 +        return false;
 +    }
-+
+ 
 +    constexpr double eps = 1.5;
 +    const double ax1 = a.x, ay1 = a.y, ax2 = a.x + a.width, ay2 = a.y + a.height;
 +    const double bx1 = b.x, by1 = b.y, bx2 = b.x + b.width, by2 = b.y + b.height;
@@ -929,6 +938,79 @@ index 4c27a419..5825bb3f 100644
 +        std::strcmp(ns, "kanso-launcher") == 0 ||
 +        std::strcmp(ns, "kanso-notifications") == 0 ||
 +        std::strncmp(ns, "kanso-extruded-", 15) == 0);
++}
++
++static bool is_window_header_menu_layer_namespace(const char *ns)
++{
++    return ns && std::strcmp(ns, "kanso-window-menu") == 0;
++}
++
++static bool get_kanso_header_global_box(blur_node_t *toplevel_node,
++    const wf::pointf_t& node_off, wf::geometry_t& out_header)
++{
++    if (!toplevel_node)
++    {
+         return false;
+     }
+ 
+-    wf::regionf_t calculate_translucent_damage(const wf::render_target_t& target, wf::regionf_t damage)
++    auto view = wf::node_to_view(toplevel_node);
++    auto toplevel = wf::toplevel_cast(view);
++    if (!toplevel || !view->is_mapped() || toplevel->toplevel()->current().fullscreen)
+     {
+-        if (self->get_children().size() == 1)
++        return false;
++    }
++
++    auto sroot = view->get_surface_root_node();
++    if (!sroot)
++    {
++        return false;
++    }
++
++    wf::geometry_t base{0, 0, 0, 0};
++    bool found_wlr = false;
++    for (auto& ch : sroot->get_children())
++    {
++        if (auto wlr_surf = dynamic_cast<wf::scene::wlr_surface_node_t*>(ch.get()))
+         {
+-            if (auto opaque = dynamic_cast<opaque_region_node_t*>(self->get_children().front().get()))
++            base = wlr_surf->get_bounding_box();
++            wf::pointf_t origin = sroot->to_global({0, 0});
++            base.x = origin.x;
++            base.y = origin.y;
++            found_wlr = true;
++            break;
++        }
++    }
++
++    if (!found_wlr || base.width <= 0.0 || base.height <= 0.0)
++    {
++        return false;
++    }
++
++    wf::pointf_t base_origin{base.x, base.y};
++    auto node = sroot->parent();
++    while (node && (node != view->get_transformed_node().get()))
++    {
++        base_origin = node->to_global(base_origin);
++        node = node->parent();
++    }
++
++    const auto geom = toplevel->get_pending_geometry();
++    const double dy = base_origin.y - geom.y;
++    if (dy < 16.0)
++    {
++        return false;
++    }
++
++    out_header = {
++        node_off.x + base_origin.x,
++        node_off.y + geom.y,
++        base.width,
++        dy,
++    };
++    return true;
 +}
 +
 +static blur_node_t *find_docked_panel_for_popup(blur_node_t *popup_node,
@@ -955,7 +1037,9 @@ index 4c27a419..5825bb3f 100644
 +    auto *lsurf = popup ? nullptr : wlr_layer_surface_v1_try_from_wlr_surface(surf);
 +    const bool is_docked_panel_layer =
 +        lsurf && is_docked_panel_layer_namespace(lsurf->namespace_t);
-+    if ((!popup || !popup->parent) && !is_docked_panel_layer)
++    const bool is_window_header_menu_layer =
++        lsurf && is_window_header_menu_layer_namespace(lsurf->namespace_t);
++    if ((!popup || !popup->parent) && !is_docked_panel_layer && !is_window_header_menu_layer)
 +    {
 +        return nullptr;
 +    }
@@ -966,7 +1050,8 @@ index 4c27a419..5825bb3f 100644
 +        return nullptr;
 +    }
 +
-+    if (is_docked_panel_layer && (int)*popup_layer <= (int)wf::scene::layer::WORKSPACE)
++    if ((is_docked_panel_layer || is_window_header_menu_layer) &&
++        (int)*popup_layer <= (int)wf::scene::layer::WORKSPACE)
 +    {
 +        return nullptr;
 +    }
@@ -986,12 +1071,71 @@ index 4c27a419..5825bb3f 100644
 +        pop_local.height,
 +    };
 +
++    if (is_window_header_menu_layer)
++    {
++        auto host_view = get_window_menu_host_view().lock();
++        if (!host_view || !host_view->is_mapped() || host_view->get_output() != view->get_output())
++        {
++            return nullptr;
++        }
++
++        for (auto *cand : get_active_blur_nodes())
++        {
++            if (cand == popup_node)
++            {
++                continue;
++            }
++
++            auto cview = wf::node_to_view(cand);
++            if (!cview || cview.get() != host_view.get())
++            {
++                continue;
++            }
++
++            wf::pointf_t host_off{0.0, 0.0};
++            bool host_non_translational = false;
++            if (!map_blur_node_to_root(cand, host_off, host_non_translational) || host_non_translational)
++            {
++                return nullptr;
++            }
++
++            wf::geometry_t header_global{0, 0, 0, 0};
++            if (!get_kanso_header_global_box(cand, host_off, header_global))
++            {
++                return nullptr;
++            }
++
++            constexpr double eps = 1.5;
++            const double header_bottom = header_global.y + header_global.height;
++            const bool flush_below_header =
++                std::abs(pop_global.y - header_bottom) <= eps &&
++                pop_global.x >= header_global.x - eps &&
++                (pop_global.x + pop_global.width) <= (header_global.x + header_global.width + eps);
++            if (!flush_below_header)
++            {
++                return nullptr;
++            }
++
++            if (out_popup_global)
++            {
++                *out_popup_global = pop_global;
++            }
++
++            if (out_panel_global)
++            {
++                *out_panel_global = header_global;
++            }
++
++            return cand;
++        }
++
++        return nullptr;
++    }
++
 +    for (auto *cand : get_active_blur_nodes())
-     {
--        if (self->get_children().size() == 1)
++    {
 +        if (cand == popup_node)
-         {
--            if (auto opaque = dynamic_cast<opaque_region_node_t*>(self->get_children().front().get()))
++        {
 +            continue;
 +        }
 +
@@ -1010,6 +1154,13 @@ index 4c27a419..5825bb3f 100644
 +        if (popup)
 +        {
 +            if (cview->get_wlr_surface() != popup->parent)
++            {
++                continue;
++            }
++
++            // Only share pre-panel blur when panel and popup reside in the exact same
++            // scene layer (TOP/OVERLAY) so no WORKSPACE window can ever sit between them.
++            if (*cand_layer != *popup_layer)
              {
 -                const int padding =
 -                    calculate_damage_padding(target, self->provider()->calculate_blur_radius());
@@ -1017,15 +1168,6 @@ index 4c27a419..5825bb3f 100644
 -                opaque_region.expand_edges(-padding);
 +                continue;
 +            }
- 
--                wf::regionf_t translucent_region = damage ^ opaque_region;
--                return translucent_region;
-+            // Only share pre-panel blur when panel and popup reside in the exact same
-+            // scene layer (TOP/OVERLAY) so no WORKSPACE window can ever sit between them.
-+            if (*cand_layer != *popup_layer)
-+            {
-+                continue;
-             }
 +        } else
 +        {
 +            // Flush-docked taskbar layer surface (sfwbar-preview, sfwbar-volume-osd,
@@ -1037,11 +1179,13 @@ index 4c27a419..5825bb3f 100644
 +            {
 +                continue;
 +            }
-+
+ 
+-                wf::regionf_t translucent_region = damage ^ opaque_region;
+-                return translucent_region;
 +            if (cview->get_output() != view->get_output())
 +            {
 +                continue;
-+            }
+             }
 +
 +            if ((int)*cand_layer <= (int)wf::scene::layer::WORKSPACE)
 +            {
@@ -1149,7 +1293,7 @@ index 4c27a419..5825bb3f 100644
          }
  
          return damage;
-@@ -133,6 +762,7 @@ class blur_render_instance_t : public transformer_render_instance_t<blur_node_t>
+@@ -133,6 +903,7 @@ class blur_render_instance_t : public transformer_render_instance_t<blur_node_t>
      {
          const int padding = calculate_damage_padding(target, self->provider()->calculate_blur_radius());
          auto bbox = self->get_bounding_box();
@@ -1157,17 +1301,41 @@ index 4c27a419..5825bb3f 100644
  
          // In order to render a part of the blurred background, we need to sample
          // from area which is larger than the damaged area. However, the edges
-@@ -144,18 +774,27 @@ class blur_render_instance_t : public transformer_render_instance_t<blur_node_t>
+@@ -144,18 +915,51 @@ class blur_render_instance_t : public transformer_render_instance_t<blur_node_t>
          // were never damaged.
          auto padded_region = damage & bbox;
  
 -        if (is_fully_opaque(padded_region & target.geometry) && target.is_integer_scale())
++        wf::pointf_t pan_off{0.0, 0.0};
++        bool pan_non_translational = false;
++        const bool is_mapped_panel =
++            map_blur_node_to_root(self.get(), pan_off, pan_non_translational) && !pan_non_translational;
++        std::vector<wf::geometry_t> docked_popups_local;
++        if (is_mapped_panel)
++        {
++            docked_popups_local = collect_docked_popups_for_panel_local(self.get(), pan_off);
++        }
++
++        bool has_repainting_popup = false;
++        wf::regionf_t docked_popup_damage;
++        for (const auto& pop_local : docked_popups_local)
++        {
++            wf::regionf_t pop_on_target = wf::regionf_t{pop_local} & target.geometry;
++            if (!(damage & pop_on_target).empty())
++            {
++                docked_popup_damage |= pop_on_target;
++                has_repainting_popup = true;
++            }
++        }
++
 +        // If the damaged region inside this view has zero overlap with any area that
-+        // needs Acrylic blur, bypass blur completely and render children directly.
++        // needs Acrylic blur (and no docked extruded popup needs our pre-surface blur),
++        // bypass blur completely and render children directly.
 +        // On non-integer scales, only bypass when the whole view never needs blur
 +        // (needs_blur.empty()) so frames never alternate between blurred and unblurred
 +        // subsurface rounding.
-+        if (is_fully_opaque(padded_region & target.geometry, opaque_info) &&
++        if (!has_repainting_popup &&
++            is_fully_opaque(padded_region & target.geometry, opaque_info) &&
 +            (target.is_integer_scale() || opaque_info.needs_blur.empty()))
          {
 -            // If there are no regions to blur, we can directly render them.
@@ -1191,7 +1359,7 @@ index 4c27a419..5825bb3f 100644
              return;
          }
  
-@@ -170,18 +809,73 @@ class blur_render_instance_t : public transformer_render_instance_t<blur_node_t>
+@@ -170,18 +974,53 @@ class blur_render_instance_t : public transformer_render_instance_t<blur_node_t>
          // Actual region which will be repainted by this render instance.
          wf::regionf_t we_repaint = padded_region;
  
@@ -1200,38 +1368,18 @@ index 4c27a419..5825bb3f 100644
 +
 +        wf::regionf_t save_and_damage_region = padded_region;
 +
-+        // For edge panels (and any panel with a flush-docked child xdg_popup), expand
-+        // the blur sample box by the full Kawase blur radius across the pre-panel
-+        // framebuffer (and union any repainting flush-docked child popup). This gives
-+        // edge panels true frosted-glass continuity across thickness changes and lets
-+        // flush-docked taskbar menus share the exact same pre-panel blur texture.
-+        wf::pointf_t pan_off{0.0, 0.0};
-+        bool pan_non_translational = false;
-+        const bool is_mapped_panel =
-+            map_blur_node_to_root(self.get(), pan_off, pan_non_translational) && !pan_non_translational;
-+        std::vector<wf::geometry_t> docked_popups_local;
-+        if (is_mapped_panel)
-+        {
-+            docked_popups_local = collect_docked_popups_for_panel_local(self.get(), pan_off);
-+        }
-+
++        // For edge panels and any host surface (panel or Kanso-header toplevel) with a
++        // flush-docked extruded popup, expand the blur sample box by the full Kawase blur
++        // radius across the pre-host framebuffer and union any repainting docked popup.
++        // This gives true frosted-glass continuity across seams and lets extruded menus
++        // share the exact same pre-host blur texture without double-tinting.
 +        const bool use_panel_sample_box = is_mapped_panel &&
 +            (is_edge_panel_blur_node(self.get()) || !docked_popups_local.empty());
 +        if (use_panel_sample_box)
 +        {
 +            self->shared_blur_pass_id = 0;
 +
-+            wf::regionf_t sample_region = we_repaint;
-+            bool has_repainting_popup = false;
-+            for (const auto& pop_local : docked_popups_local)
-+            {
-+                wf::regionf_t pop_on_target = wf::regionf_t{pop_local} & target.geometry;
-+                if (!(damage & pop_on_target).empty())
-+                {
-+                    sample_region |= pop_on_target;
-+                    has_repainting_popup = true;
-+                }
-+            }
++            wf::regionf_t sample_region = we_repaint | docked_popup_damage;
 +
 +            sample_region.expand_edges(padding);
 +            sample_region &= target.geometry;
@@ -1268,9 +1416,12 @@ index 4c27a419..5825bb3f 100644
              GLuint target_fb = wf::gles::ensure_render_buffer_fb_id(target);
  
              wf::gles::bind_render_buffer(saved_pixels->pixels.get_renderbuffer());
-@@ -217,14 +911,228 @@ class blur_render_instance_t : public transformer_render_instance_t<blur_node_t>
+@@ -215,16 +1054,244 @@ class blur_render_instance_t : public transformer_render_instance_t<blur_node_t>
+             auto contents = get_texture(data.target.scale, &render_size);
+ 
              auto tex = wf::gles_texture_t{contents};
-             if (!data.damage.empty())
+-            if (!data.damage.empty())
++            if (!data.damage.empty() || this->panel_share_blur)
              {
 -                auto translucent_damage = calculate_translucent_damage(data.target, data.damage);
 -                self->provider()->prepare_blur(data.target, translucent_damage);
@@ -1281,7 +1432,7 @@ index 4c27a419..5825bb3f 100644
                  render_geometry = data.target.aligned_geometry_from_geometry_box(render_geometry);
 -                self->provider()->render(tex, render_geometry, data.damage, data.target, data.target);
 +
-+                if (translucent_damage.empty())
++                if (translucent_damage.empty() && !this->panel_share_blur)
 +                {
 +                    // Every damaged pixel is well inside the opaque surface region — draw
 +                    // directly without preparing or sampling a blurred background texture.
@@ -1482,7 +1633,21 @@ index 4c27a419..5825bb3f 100644
 +                        }
 +                    }
 +
-+                    if (shared_panel)
++                    if (translucent_damage.empty())
++                    {
++                        if (!data.damage.empty())
++                        {
++                            wf::gles::bind_render_buffer(data.target);
++                            OpenGL::render_transformed_texture(tex, render_geometry,
++                                wf::gles::render_target_aligned_orthographic_projection(data.target),
++                                glm::vec4(1.0f), OpenGL::RENDER_FLAG_CACHED);
++                            wf::gles::for_each_scissor_rect(data.target, data.damage, [] ()
++                            {
++                                OpenGL::draw_cached();
++                            });
++                            OpenGL::clear_cached();
++                        }
++                    } else if (shared_panel)
 +                    {
 +                        self->provider()->render_with_prepared_blur(tex, render_geometry, data.damage,
 +                            data.target, data.target, shared_panel->shared_blur_fb,
@@ -1500,7 +1665,7 @@ index 4c27a419..5825bb3f 100644
              GL_CALL(glDisable(GL_SCISSOR_TEST));
  
              GLuint saved_fb = wf::gles::ensure_render_buffer_fb_id(saved_pixels->pixels.get_renderbuffer());
-@@ -253,6 +1161,31 @@ class blur_render_instance_t : public transformer_render_instance_t<blur_node_t>
+@@ -253,6 +1320,31 @@ class blur_render_instance_t : public transformer_render_instance_t<blur_node_t>
          });
      }
  
@@ -1532,7 +1697,7 @@ index 4c27a419..5825bb3f 100644
      direct_scanout try_scanout(wf::output_t *output) override
      {
          // Enable direct scanout if it is possible
-@@ -275,22 +1208,148 @@ void blur_node_t::gen_render_instances(std::vector<render_instance_uptr>& instan
+@@ -275,22 +1367,148 @@ void blur_node_t::gen_render_instances(std::vector<render_instance_uptr>& instan
  
  class wayfire_blur : public wf::plugin_interface_t
  {
@@ -1689,20 +1854,41 @@ index 4c27a419..5825bb3f 100644
      };
  
    public:
-@@ -353,6 +1412,7 @@ class wayfire_blur : public wf::plugin_interface_t
+@@ -304,6 +1522,18 @@ class wayfire_blur : public wf::plugin_interface_t
+         }
+     };
+ 
++    wf::signal::connection_t<wf::view_show_window_menu_signal> on_show_window_menu =
++        [=] (wf::view_show_window_menu_signal *ev)
++    {
++        if (ev && ev->view && ev->view->role == wf::VIEW_ROLE_TOPLEVEL)
++        {
++            wf::scene::get_window_menu_host_view() = ev->view->weak_from_this();
++        } else
++        {
++            wf::scene::get_window_menu_host_view().reset();
++        }
++    };
++
+     wf::view_matcher_t blur_by_default{"blur/blur_by_default"};
+     wf::option_wrapper_t<std::string> method_opt{"blur/method"};
+     wf::option_wrapper_t<wf::buttonbinding_t> toggle_button{"blur/toggle"};
+@@ -353,6 +1583,8 @@ class wayfire_blur : public wf::plugin_interface_t
          }
  
          wf::get_core().connect(&on_render_pass_begin);
 +        wf::get_core().connect(&on_render_pass_end);
++        wf::get_core().connect(&on_show_window_menu);
          blur_method_changed = [=] ()
          {
              blur_algorithm = create_blur_from_name(method_opt);
-@@ -398,6 +1458,8 @@ class wayfire_blur : public wf::plugin_interface_t
+@@ -398,6 +1630,9 @@ class wayfire_blur : public wf::plugin_interface_t
  
      void fini() override
      {
 +        auto& pass_state = wf::scene::get_active_render_pass_state();
 +        pass_state.stack.clear();
++        wf::scene::get_window_menu_host_view().reset();
          remove_transformers();
          wf::get_core().bindings->rem_binding(&button_toggle);
  
