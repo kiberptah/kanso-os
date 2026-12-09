@@ -15,10 +15,10 @@ index 26547b84..99a0e810 100644
  wlroots_base_version = '0.20'
 diff --git a/src/core/seat/portal-dnd.cpp b/src/core/seat/portal-dnd.cpp
 new file mode 100644
-index 00000000..623124d7
+index 00000000..ae2f0dec
 --- /dev/null
 +++ b/src/core/seat/portal-dnd.cpp
-@@ -0,0 +1,1447 @@
+@@ -0,0 +1,1846 @@
 +#include "portal-dnd.hpp"
 +
 +#include <atomic>
@@ -113,7 +113,7 @@ index 00000000..623124d7
 +    return {};
 +}
 +
-+std::string resolve_flatpak_app_id(struct wl_client *client)
++std::string resolve_flatpak_app_id_impl(struct wl_client *client)
 +{
 +    if (!client)
 +    {
@@ -263,34 +263,24 @@ index 00000000..623124d7
 +    add_home(std::getenv("HOME"));
 +    if (homes.empty())
 +    {
-+        if (struct passwd *pw = getpwuid(geteuid()); pw && pw->pw_dir)
++        long pw_size = sysconf(_SC_GETPW_R_SIZE_MAX);
++        std::size_t buf_len = (pw_size > 0) ? static_cast<std::size_t>(pw_size) : 16384u;
++        struct passwd pwd{};
++        struct passwd *pw_res = nullptr;
++        std::vector<char> pw_buf(buf_len);
++        int rc = 0;
++        while ((rc = getpwuid_r(geteuid(), &pwd, pw_buf.data(), pw_buf.size(), &pw_res)) == ERANGE &&
++               (pw_buf.size() < 1024u * 1024u))
 +        {
-+            add_home(pw->pw_dir);
++            pw_buf.resize(pw_buf.size() * 2);
++        }
++        if ((rc == 0) && pw_res && pw_res->pw_dir)
++        {
++            add_home(pw_res->pw_dir);
 +        }
 +    }
 +
 +    return homes;
-+}
-+
-+bool is_denied_canonical_export_path(
-+    const std::string& canonical,
-+    const std::vector<std::string>& home_dirs,
-+    bool is_dir)
-+{
-+    if (home_dirs.empty())
-+    {
-+        return is_sensitive_portal_export_path(canonical, {}, is_dir);
-+    }
-+
-+    for (const auto& home : home_dirs)
-+    {
-+        if (is_sensitive_portal_export_path(canonical, home, is_dir))
-+        {
-+            return true;
-+        }
-+    }
-+
-+    return false;
 +}
 +
 +#ifdef HAVE_LIBSYSTEMD
@@ -426,11 +416,89 @@ index 00000000..623124d7
 +    return host_paths;
 +}
 +
++/**
++ * Query `Documents.Info` for `doc_id` and return its per-app permission table.
++ * Returns std::nullopt if the document does not exist or the call fails.
++ */
++std::optional<std::unordered_map<std::string, std::vector<std::string>>>
++query_document_app_permissions(sd_bus *bus, const std::string& doc_id)
++{
++    sd_bus_error error    = SD_BUS_ERROR_NULL;
++    sd_bus_message *reply = nullptr;
++
++    int r = sd_bus_call_method(
++        bus,
++        "org.freedesktop.portal.Documents",
++        "/org/freedesktop/portal/documents",
++        "org.freedesktop.portal.Documents",
++        "Info",
++        &error,
++        &reply,
++        "s",
++        doc_id.c_str());
++
++    std::optional<std::unordered_map<std::string, std::vector<std::string>>> result;
++    if ((r >= 0) && reply)
++    {
++        const void *ptr = nullptr;
++        std::size_t len = 0;
++        if ((sd_bus_message_read_array(reply, 'y', &ptr, &len) >= 0) &&
++            (sd_bus_message_enter_container(reply, 'a', "{sas}") >= 0))
++        {
++            std::unordered_map<std::string, std::vector<std::string>> table;
++            bool ok = true;
++            while (ok && (sd_bus_message_enter_container(reply, 'e', "sas") > 0))
++            {
++                const char *app = nullptr;
++                std::vector<std::string> perms;
++                if ((sd_bus_message_read_basic(reply, 's', &app) >= 0) &&
++                    (sd_bus_message_enter_container(reply, 'a', "s") >= 0))
++                {
++                    const char *perm = nullptr;
++                    while (sd_bus_message_read_basic(reply, 's', &perm) > 0)
++                    {
++                        if (perm)
++                        {
++                            perms.emplace_back(perm);
++                        }
++                    }
++
++                    sd_bus_message_exit_container(reply);
++                } else
++                {
++                    ok = false;
++                }
++
++                if (ok && app)
++                {
++                    table[app] = std::move(perms);
++                }
++
++                sd_bus_message_exit_container(reply);
++            }
++
++            sd_bus_message_exit_container(reply);
++            if (ok)
++            {
++                result = std::move(table);
++            }
++        }
++    } else if (error.message)
++    {
++        LOGD("portal-dnd: Documents.Info failed for ", doc_id, ": ", error.message);
++    }
++
++    sd_bus_error_free(&error);
++    sd_bus_message_unref(reply);
++    return result;
++}
++
 +struct export_entry_t
 +{
 +    std::size_t orig_index = 0;
 +    int fd = -1;
 +    std::string resolved_basename;
++    bool write_allowed = false;
 +};
 +
 +void export_batch_add_full(
@@ -576,7 +644,7 @@ index 00000000..623124d7
 +                        const auto& entry = entries[offset + i];
 +                        result.rewritten_paths[entry.orig_index] =
 +                            mountpoint + "/" + doc_ids[i] + "/" + entry.resolved_basename;
-+                        result.created_doc_ids.push_back(doc_ids[i]);
++                        result.created_docs.push_back({doc_ids[i], entry.write_allowed});
 +                    }
 +                }
 +            }
@@ -592,6 +660,40 @@ index 00000000..623124d7
 +    }
 +}
 +#endif
++
++void spawn_delete_docs(std::vector<std::string> doc_ids)
++{
++    if (doc_ids.empty())
++    {
++        return;
++    }
++
++    try
++    {
++        std::thread([ids = std::move(doc_ids)] ()
++        {
++            delete_docs_via_document_portal(ids);
++        }).detach();
++    } catch (...)
++    {}
++}
++
++void spawn_grant_write(std::string app_id, std::vector<std::string> doc_ids)
++{
++    if (app_id.empty() || doc_ids.empty())
++    {
++        return;
++    }
++
++    try
++    {
++        std::thread([app = std::move(app_id), ids = std::move(doc_ids)] ()
++        {
++            grant_write_permissions_via_document_portal(app, ids);
++        }).detach();
++    } catch (...)
++    {}
++}
 +
 +bool write_all_with_timeout(int fd, const char *data, std::size_t len, int timeout_ms)
 +{
@@ -654,7 +756,10 @@ index 00000000..623124d7
 +    int src_read_fd,
 +    int dst_write_fd,
 +    std::string mime_type,
-+    std::string target_app_id)
++    std::string target_app_id,
++    std::string source_app_id,
++    portal_export_mode_t mode,
++    std::shared_ptr<hover_grant_session_t> hover_session)
 +{
 +    struct active_guard_t
 +    {
@@ -773,17 +878,49 @@ index 00000000..623124d7
 +
 +    if (!overflowed && !payload.empty())
 +    {
++        const bool provisional_ro = (mode == portal_export_mode_t::HOVER_PROVISIONAL_RO);
++        if (provisional_ro && hover_session && hover_session->is_aborted())
++        {
++            // Hover already left this Flatpak window before the source finished
++            // sending the URI list; do not export anything to the portal.
++            write_all_with_timeout(dst_write_fd, payload.data(), payload.size(),
++                PIPE_IO_TIMEOUT_MS);
++            close(dst_write_fd);
++            return;
++        }
++
 +        const std::string hostname = get_local_hostname();
++        bool revoked_in_flight     = false;
++
 +        const std::string rewritten = rewrite_uri_payload(
 +            mime_type,
 +            payload,
 +            hostname,
 +            [&] (const std::vector<std::string>& local_paths) -> std::vector<std::string>
 +        {
-+            return export_paths_via_document_portal(target_app_id, local_paths);
++            auto exported = export_paths_via_document_portal_ex(
++                target_app_id, source_app_id, local_paths, mode);
++
++            if (provisional_ro && hover_session && !exported.created_docs.empty())
++            {
++                const auto action = hover_session->record_exported_docs(exported.created_docs);
++                if (action == hover_record_action_t::REVOKE_NOW)
++                {
++                    delete_docs_via_document_portal(all_doc_ids(exported.created_docs));
++                    revoked_in_flight = true;
++                    return std::vector<std::string>(local_paths.size());
++                } else if (action == hover_record_action_t::UPGRADE_NOW)
++                {
++                    grant_write_permissions_via_document_portal(
++                        target_app_id, upgradable_doc_ids(exported.created_docs));
++                }
++            }
++
++            return std::move(exported.rewritten_paths);
 +        });
 +
-+        write_all_with_timeout(dst_write_fd, rewritten.data(), rewritten.size(),
++        const std::string& to_send = revoked_in_flight ? payload : rewritten;
++        write_all_with_timeout(dst_write_fd, to_send.data(), to_send.size(),
 +            PIPE_IO_TIMEOUT_MS);
 +    }
 +
@@ -801,6 +938,7 @@ index 00000000..623124d7
 +    std::string source_app_id;
 +    std::string focus_app_id;
 +    std::string drop_app_id;
++    std::shared_ptr<hover_grant_session_t> hover_session;
 +
 +    wf::wl_listener_wrapper orig_destroy;
 +    wf::wl_listener_wrapper seat_destroy;
@@ -829,6 +967,18 @@ index 00000000..623124d7
 +portal_data_source_t *proxy_from_wlr_source(struct wlr_data_source *wlr_source)
 +{
 +    return reinterpret_cast<portal_data_source_t*>(wlr_source);
++}
++
++void revoke_active_hover_session(portal_data_source_state_t *state)
++{
++    if (!state->hover_session)
++    {
++        return;
++    }
++
++    auto to_delete = state->hover_session->cancel_on_leave();
++    state->hover_session.reset();
++    spawn_delete_docs(std::move(to_delete));
 +}
 +
 +void proxy_accept(struct wlr_data_source *wlr_source, uint32_t serial, const char *mime_type)
@@ -885,14 +1035,30 @@ index 00000000..623124d7
 +    }
 +
 +    std::string target_app_id;
-+    if (state->is_drag && state->dropped)
++    std::shared_ptr<hover_grant_session_t> hover_session;
++    if (state->is_drag)
 +    {
-+        target_app_id = state->drop_app_id;
++        if (state->dropped)
++        {
++            target_app_id = state->drop_app_id;
++        } else
++        {
++            target_app_id = state->focus_app_id;
++            hover_session = state->hover_session;
++        }
++    } else if (state->seat && state->seat->keyboard_state.focused_client)
++    {
++        // wlr_data_source_impl::send does not identify the receiving client;
++        // clipboard pastes are delivered to the keyboard-focused client.
++        target_app_id = resolve_flatpak_app_id_impl(
++            state->seat->keyboard_state.focused_client->client);
 +    }
 +
 +    const auto mode = decide_portal_export_mode(
 +        state->is_drag, state->dropped, state->source_app_id, target_app_id);
-+    if (mode != portal_export_mode_t::COMMITTED_RW)
++    if ((mode == portal_export_mode_t::NONE) ||
++        ((mode == portal_export_mode_t::HOVER_PROVISIONAL_RO) &&
++         (!hover_session || (hover_session->app_id != target_app_id))))
 +    {
 +        wlr_data_source_send(state->orig_source, mime_type, dst_fd);
 +        return;
@@ -920,6 +1086,7 @@ index 00000000..623124d7
 +        fcntl(pfd[0], F_SETFL, rflags | O_NONBLOCK);
 +    }
 +
++    std::string source_app_id = state->source_app_id;
 +    wlr_data_source_send(state->orig_source, mime_type, pfd[1]);
 +
 +    try
@@ -929,7 +1096,10 @@ index 00000000..623124d7
 +            pfd[0],
 +            dst_fd,
 +            std::string(mime_type),
-+            std::move(target_app_id)).detach();
++            std::move(target_app_id),
++            std::move(source_app_id),
++            mode,
++            std::move(hover_session)).detach();
 +    } catch (...)
 +    {
 +        g_active_relays.fetch_sub(1, std::memory_order_relaxed);
@@ -942,6 +1112,14 @@ index 00000000..623124d7
 +{
 +    auto *proxy = proxy_from_wlr_source(wlr_source);
 +    auto *state = proxy->state;
++
++    if (!state->dropped)
++    {
++        revoke_active_hover_session(state);
++    } else
++    {
++        state->hover_session.reset();
++    }
 +
 +    struct wlr_data_source *orig = state->orig_source;
 +    state->orig_source = nullptr;
@@ -1077,31 +1255,90 @@ index 00000000..623124d7
 +
 +    return proxy;
 +}
++
++/**
++ * Find the Wayland client owning `source` through its `wl_data_source`
++ * resource (whose user data is the `wlr_data_source` itself). Returns nullptr
++ * for sources without such a resource (XWayland, data-control, compositor).
++ */
++struct wl_client *find_data_source_owner_client(
++    struct wlr_seat *seat,
++    struct wlr_data_source *source)
++{
++    if (!seat || !source)
++    {
++        return nullptr;
++    }
++
++    struct lookup_t
++    {
++        void *target = nullptr;
++        struct wl_client *owner = nullptr;
++    } lookup;
++    lookup.target = source;
++
++    struct wlr_seat_client *seat_client;
++    wl_list_for_each(seat_client, &seat->clients, link)
++    {
++        if (!seat_client->client)
++        {
++            continue;
++        }
++
++        wl_client_for_each_resource(seat_client->client,
++            [] (struct wl_resource *resource, void *data) -> enum wl_iterator_result
++        {
++            auto *l = static_cast<lookup_t*>(data);
++            const char *cls = wl_resource_get_class(resource);
++            if (cls && (std::strcmp(cls, "wl_data_source") == 0) &&
++                (wl_resource_get_user_data(resource) == l->target))
++            {
++                l->owner = wl_resource_get_client(resource);
++                return WL_ITERATOR_STOP;
++            }
++
++            return WL_ITERATOR_CONTINUE;
++        }, &lookup);
++
++        if (lookup.owner)
++        {
++            break;
++        }
++    }
++
++    return lookup.owner;
++}
 +} // namespace
 +
 +portal_export_result_t export_paths_via_document_portal_ex(
 +    const std::string& target_app_id,
++    const std::string& source_app_id,
 +    const std::vector<std::string>& input_paths,
-+    bool provisional_ro)
++    portal_export_mode_t mode)
 +{
 +    portal_export_result_t result;
 +    result.rewritten_paths.resize(input_paths.size());
 +
 +#ifndef HAVE_LIBSYSTEMD
 +    (void)target_app_id;
-+    (void)provisional_ro;
++    (void)source_app_id;
++    (void)mode;
 +    return result;
 +#else
-+    if (target_app_id.empty() || input_paths.empty())
++    if (target_app_id.empty() || input_paths.empty() || (mode == portal_export_mode_t::NONE))
 +    {
 +        return result;
 +    }
++
++    const bool provisional_ro   = (mode == portal_export_mode_t::HOVER_PROVISIONAL_RO);
++    const bool source_sandboxed = !source_app_id.empty();
 +
 +    sd_bus *bus = nullptr;
 +    if ((sd_bus_open_user(&bus) < 0) || !bus)
 +    {
 +        return result;
 +    }
++    sd_bus_set_method_call_timeout(bus, PORTAL_DBUS_TIMEOUT_USEC);
 +
 +    std::string mountpoint = query_document_portal_mountpoint(bus);
 +    if (mountpoint.empty())
@@ -1112,16 +1349,36 @@ index 00000000..623124d7
 +        }
 +    }
 +
-+    std::vector<std::string> resolved_inputs = input_paths;
-+    if (!mountpoint.empty())
++    struct export_candidate_t
 +    {
-+        std::vector<std::pair<std::size_t, document_portal_ref_t>> portal_refs;
-+        std::vector<std::string> lookup_ids;
-+        std::unordered_map<std::string, bool> seen_ids;
++        std::size_t orig_index = 0;
++        std::string host_path;
++        // Host path of the document-portal entry the candidate was resolved
++        // from; the canonical candidate must stay inside it.
++        std::string doc_base_path;
++        document_source_access_t access;
++    };
 +
-+        for (std::size_t i = 0; i < input_paths.size(); ++i)
++    std::vector<export_candidate_t> candidates;
++    std::vector<std::pair<std::size_t, document_portal_ref_t>> portal_refs;
++    std::vector<std::string> lookup_ids;
++    std::unordered_map<std::string, bool> seen_ids;
++
++    const document_source_access_t native_access{true, true};
++    for (std::size_t i = 0; i < input_paths.size(); ++i)
++    {
++        switch (classify_portal_export_path(input_paths[i], mountpoint, source_sandboxed))
 +        {
-+            if (auto ref = extract_document_portal_ref(input_paths[i], mountpoint))
++          case portal_path_action_t::PASSTHROUGH:
++            break;
++
++          case portal_path_action_t::EXPORT_HOST_PATH:
++            candidates.push_back({i, input_paths[i], {}, native_access});
++            break;
++
++          case portal_path_action_t::RESOLVE_DOCUMENT:
++            if (auto ref = extract_document_portal_ref(input_paths[i], mountpoint);
++                ref && is_safe_document_tail(ref->tail))
 +            {
 +                if (seen_ids.emplace(ref->doc_id, true).second)
 +                {
@@ -1130,32 +1387,60 @@ index 00000000..623124d7
 +
 +                portal_refs.emplace_back(i, std::move(*ref));
 +            }
-+        }
 +
-+        if (!lookup_ids.empty())
++            break;
++        }
++    }
++
++    if (!lookup_ids.empty())
++    {
++        const auto host_map = query_document_host_paths(bus, lookup_ids);
++        std::unordered_map<std::string, document_source_access_t> access_cache;
++        for (const auto& [idx, ref] : portal_refs)
 +        {
-+            const auto host_map = query_document_host_paths(bus, lookup_ids);
-+            for (const auto& [idx, ref] : portal_refs)
++            auto it = host_map.find(ref.doc_id);
++            if (it == host_map.end())
 +            {
-+                if (auto it = host_map.find(ref.doc_id); it != host_map.end())
++                continue;
++            }
++
++            document_source_access_t access = native_access;
++            if (source_sandboxed)
++            {
++                auto cached = access_cache.find(ref.doc_id);
++                if (cached == access_cache.end())
 +                {
-+                    if (std::string host = resolve_document_portal_host_path(it->second, ref);
-+                        !host.empty())
++                    document_source_access_t evaluated;
++                    if (auto perms = query_document_app_permissions(bus, ref.doc_id))
 +                    {
-+                        resolved_inputs[idx] = std::move(host);
++                        evaluated = evaluate_document_source_access(*perms, source_app_id);
 +                    }
++
++                    cached = access_cache.emplace(ref.doc_id, evaluated).first;
 +                }
++
++                access = cached->second;
++            }
++
++            if (!access.readable)
++            {
++                continue;
++            }
++
++            if (std::string host = resolve_document_portal_host_path(it->second, ref);
++                !host.empty())
++            {
++                candidates.push_back({idx, std::move(host), it->second, access});
 +            }
 +        }
 +    }
 +
 +    const std::vector<std::string> home_dirs = resolve_user_home_dirs();
-+    std::vector<export_entry_t> regular_entries;
-+    std::vector<export_entry_t> dir_entries;
++    std::vector<export_entry_t> groups[2][2][2]; // [is_dir][write_now][from_portal_doc]
 +
-+    for (std::size_t i = 0; i < resolved_inputs.size(); ++i)
++    for (const auto& candidate : candidates)
 +    {
-+        const std::string& path = resolved_inputs[i];
++        const std::string& path = candidate.host_path;
 +        if (path.empty() || (path == "/"))
 +        {
 +            continue;
@@ -1183,7 +1468,24 @@ index 00000000..623124d7
 +        }
 +
 +        std::string canonical = readlink_fd_path(fd);
-+        if (canonical.empty() || is_denied_canonical_export_path(canonical, home_dirs, is_dir))
++        std::optional<std::string> canonical_base;
++        if (!candidate.doc_base_path.empty())
++        {
++            // Never follow symlinks (or anything else) out of the document the
++            // source referenced.
++            canonical_base.emplace();
++            if (const int base_fd = open(candidate.doc_base_path.c_str(),
++                O_PATH | O_NONBLOCK | O_CLOEXEC); base_fd >= 0)
++            {
++                *canonical_base = readlink_fd_path(base_fd);
++                close(base_fd);
++            }
++        }
++
++        if (canonical.empty() ||
++            !is_portal_export_target_allowed(mode, canonical, home_dirs, is_dir,
++                canonical_base ? std::optional<std::string_view>(*canonical_base) :
++                std::nullopt))
 +        {
 +            close(fd);
 +            continue;
@@ -1196,65 +1498,57 @@ index 00000000..623124d7
 +            continue;
 +        }
 +
-+        export_entry_t entry{i, fd, std::move(base)};
-+        if (is_dir)
++        const bool write_now       = portal_export_grants_write(mode, candidate.access);
++        const bool from_portal_doc = !candidate.doc_base_path.empty();
++        groups[is_dir ? 1 : 0][write_now ? 1 : 0][from_portal_doc ? 1 : 0].push_back(
++            export_entry_t{candidate.orig_index, fd, std::move(base), candidate.access.writable});
++    }
++
++    for (int dir = 0; dir < 2; ++dir)
++    {
++        for (int write_now = 0; write_now < 2; ++write_now)
 +        {
-+            dir_entries.push_back(std::move(entry));
-+        } else
-+        {
-+            regular_entries.push_back(std::move(entry));
++            for (int from_portal_doc = 0; from_portal_doc < 2; ++from_portal_doc)
++            {
++                auto& entries = groups[dir][write_now][from_portal_doc];
++                if (entries.empty())
++                {
++                    continue;
++                }
++
++                // Entries resolved from another app's document-portal path must always
++                // mint a target-visible document ID (omitting AS_NEEDED_BY_APP), so
++                // an app with host access doesn't keep the source's inaccessible doc URI.
++                uint32_t flags = provisional_ro ? 0u : DOC_PORTAL_FLAG_REUSE_EXISTING;
++                if (!from_portal_doc)
++                {
++                    flags |= DOC_PORTAL_FLAG_AS_NEEDED_BY_APP;
++                }
++                if (dir)
++                {
++                    flags |= DOC_PORTAL_FLAG_EXPORT_DIRECTORY;
++                }
++
++                export_batch_add_full(
++                    bus,
++                    target_app_id,
++                    flags,
++                    !write_now,
++                    entries,
++                    mountpoint,
++                    result);
++
++                for (const auto& entry : entries)
++                {
++                    close(entry.fd);
++                }
++            }
 +        }
-+    }
-+
-+    const uint32_t base_flags = provisional_ro ?
-+        DOC_PORTAL_FLAG_AS_NEEDED_BY_APP :
-+        (DOC_PORTAL_FLAG_REUSE_EXISTING | DOC_PORTAL_FLAG_AS_NEEDED_BY_APP);
-+
-+    if (!regular_entries.empty())
-+    {
-+        export_batch_add_full(
-+            bus,
-+            target_app_id,
-+            base_flags,
-+            provisional_ro,
-+            regular_entries,
-+            mountpoint,
-+            result);
-+    }
-+
-+    if (!dir_entries.empty())
-+    {
-+        export_batch_add_full(
-+            bus,
-+            target_app_id,
-+            base_flags | DOC_PORTAL_FLAG_EXPORT_DIRECTORY,
-+            provisional_ro,
-+            dir_entries,
-+            mountpoint,
-+            result);
-+    }
-+
-+    for (const auto& entry : regular_entries)
-+    {
-+        close(entry.fd);
-+    }
-+
-+    for (const auto& entry : dir_entries)
-+    {
-+        close(entry.fd);
 +    }
 +
 +    sd_bus_unref(bus);
 +    return result;
 +#endif
-+}
-+
-+std::vector<std::string> export_paths_via_document_portal(
-+    const std::string& target_app_id,
-+    const std::vector<std::string>& input_paths)
-+{
-+    return export_paths_via_document_portal_ex(target_app_id, input_paths, false)
-+        .rewritten_paths;
 +}
 +
 +void grant_write_permissions_via_document_portal(
@@ -1275,6 +1569,7 @@ index 00000000..623124d7
 +    {
 +        return;
 +    }
++    sd_bus_set_method_call_timeout(bus, PORTAL_DBUS_TIMEOUT_USEC);
 +
 +    for (const auto& doc_id : doc_ids)
 +    {
@@ -1353,6 +1648,7 @@ index 00000000..623124d7
 +    {
 +        return;
 +    }
++    sd_bus_set_method_call_timeout(bus, PORTAL_DBUS_TIMEOUT_USEC);
 +
 +    for (const auto& doc_id : doc_ids)
 +    {
@@ -1394,12 +1690,9 @@ index 00000000..623124d7
 +        return;
 +    }
 +
-+    // Never bridge drags originating from a sandboxed Flatpak client.
-+    const std::string source_app_id = resolve_flatpak_app_id(drag->seat_client->client);
-+    if (!source_app_id.empty())
-+    {
-+        return;
-+    }
++    // Sandboxed sources are bridged too, but classify_portal_export_path()
++    // limits them to re-exporting document-portal entries they can access.
++    const std::string source_app_id = resolve_flatpak_app_id_impl(drag->seat_client->client);
 +
 +    auto *proxy = create_proxy_source(seat, drag->source, true);
 +    auto *state = proxy->state;
@@ -1418,10 +1711,25 @@ index 00000000..623124d7
 +        std::string new_app_id;
 +        if (d && d->focus_client)
 +        {
-+            new_app_id = resolve_flatpak_app_id(d->focus_client->client);
++            new_app_id = resolve_flatpak_app_id_impl(d->focus_client->client);
 +        }
 +
-+        st->focus_app_id = std::move(new_app_id);
++        // Moving across subsurfaces / drop overlays of the same Flatpak app
++        // must keep the active hover session intact.
++        if (st->hover_session && (st->hover_session->app_id == new_app_id))
++        {
++            st->focus_app_id = std::move(new_app_id);
++            return;
++        }
++
++        revoke_active_hover_session(st);
++        st->focus_app_id = new_app_id;
++
++        if (decide_portal_export_mode(true, false, st->source_app_id, new_app_id) ==
++            portal_export_mode_t::HOVER_PROVISIONAL_RO)
++        {
++            st->hover_session = std::make_shared<hover_grant_session_t>(new_app_id);
++        }
 +    });
 +    state->drag_focus.connect(&drag->events.focus);
 +
@@ -1434,10 +1742,25 @@ index 00000000..623124d7
 +        std::string drop_app;
 +        if (ev && ev->drag && ev->drag->focus_client)
 +        {
-+            drop_app = resolve_flatpak_app_id(ev->drag->focus_client->client);
++            drop_app = resolve_flatpak_app_id_impl(ev->drag->focus_client->client);
 +        } else
 +        {
 +            drop_app = st->focus_app_id;
++        }
++
++        if (st->hover_session)
++        {
++            if (st->hover_session->app_id == drop_app)
++            {
++                auto to_upgrade = st->hover_session->commit_on_drop();
++                spawn_grant_write(drop_app, std::move(to_upgrade));
++            } else
++            {
++                auto to_delete = st->hover_session->cancel_on_leave();
++                spawn_delete_docs(std::move(to_delete));
++            }
++
++            st->hover_session.reset();
 +        }
 +
 +        st->drop_app_id = std::move(drop_app);
@@ -1447,6 +1770,14 @@ index 00000000..623124d7
 +    state->drag_destroy.set_callback([proxy] (void*)
 +    {
 +        auto *st = proxy->state;
++        if (!st->dropped)
++        {
++            revoke_active_hover_session(st);
++        } else
++        {
++            st->hover_session.reset();
++        }
++
 +        st->drag = nullptr;
 +        st->drag_focus.disconnect();
 +        st->drag_drop.disconnect();
@@ -1457,21 +1788,89 @@ index 00000000..623124d7
 +    drag->source = &proxy->base;
 +}
 +
++std::string resolve_flatpak_app_id(struct wl_client *client)
++{
++    return resolve_flatpak_app_id_impl(client);
++}
++
++struct wlr_data_source *unwrap_selection_source(struct wlr_data_source *source)
++{
++    if (is_portal_proxy_source(source))
++    {
++        auto *proxy = proxy_from_wlr_source(source);
++        return proxy->state->orig_source;
++    }
++
++    return source;
++}
++
++std::optional<std::string> selection_bridge_source_app_id(const struct wlr_data_source *source)
++{
++    if (!is_portal_proxy_source(source))
++    {
++        return std::nullopt;
++    }
++
++    auto *proxy = proxy_from_wlr_source(const_cast<struct wlr_data_source*>(source));
++    return proxy->state->source_app_id;
++}
++
++struct wlr_data_source *wrap_selection_source_as(
++    struct wlr_seat *seat,
++    struct wlr_data_source *source,
++    std::string source_app_id)
++{
++    if (!source || is_portal_proxy_source(source) || !source_offers_portal_uri_mime(source))
++    {
++        return source;
++    }
++
++    auto *proxy = create_proxy_source(seat, source, false);
++    proxy->state->source_app_id = std::move(source_app_id);
++    return &proxy->base;
++}
++
 +struct wlr_data_source *wrap_selection_source(
 +    struct wlr_seat *seat,
 +    struct wlr_data_source *source)
 +{
-+    (void)seat;
-+    return source;
++    if (!source || is_portal_proxy_source(source))
++    {
++        return source;
++    }
++
++    if (seat && seat->selection_source && is_portal_proxy_source(seat->selection_source))
++    {
++        auto *existing = proxy_from_wlr_source(seat->selection_source);
++        if (existing->state->orig_source == source)
++        {
++            return seat->selection_source;
++        }
++    }
++
++    if (!source_offers_portal_uri_mime(source))
++    {
++        return source;
++    }
++
++    struct wl_client *owner = find_data_source_owner_client(seat, source);
++    if (!owner)
++    {
++        // XWayland / data-control selections cannot be attributed to a
++        // Wayland client; never bridge them (no forged host-path exports).
++        return source;
++    }
++
++    return wrap_selection_source_as(seat, source, resolve_flatpak_app_id_impl(owner));
 +}
 +} // namespace portal_dnd
 +} // namespace wf
 diff --git a/src/core/seat/portal-dnd.hpp b/src/core/seat/portal-dnd.hpp
 new file mode 100644
-index 00000000..61f2e17f
+index 00000000..04576a14
 --- /dev/null
 +++ b/src/core/seat/portal-dnd.hpp
-@@ -0,0 +1,832 @@
+@@ -0,0 +1,1226 @@
 +#ifndef WF_SEAT_PORTAL_DND_HPP
 +#define WF_SEAT_PORTAL_DND_HPP
 +
@@ -1480,6 +1879,7 @@ index 00000000..61f2e17f
 +#include <cstddef>
 +#include <cstdint>
 +#include <functional>
++#include <mutex>
 +#include <optional>
 +#include <string>
 +#include <string_view>
@@ -1487,6 +1887,7 @@ index 00000000..61f2e17f
 +#include <utility>
 +#include <vector>
 +
++struct wl_client;
 +struct wlr_data_source;
 +struct wlr_drag;
 +struct wlr_seat;
@@ -1508,13 +1909,59 @@ index 00000000..61f2e17f
 +
 +/**
 + * Policy decision for a file-URI data transfer to a target Wayland client.
++ *
++ * The mode only decides *whether* and *how* a transfer is exported. Which
++ * individual paths may be exported is decided per path by
++ * `classify_portal_export_path()` (sandboxed sources may only re-export
++ * document-portal paths they can already access) and by the canonical
++ * sensitive-path denylist (`is_sensitive_portal_export_path()`), which applies
++ * in every mode.
 + */
 +enum class portal_export_mode_t
 +{
-+    /** Do not rewrite (clipboard, pre-drop hover, sandboxed source, or native target). */
++    /** Do not rewrite (native target or intra-app transfer). */
 +    NONE,
-+    /** Committed explicit drop from an unsandboxed native source onto a Flatpak target. */
++    /**
++     * Drag hover before explicit drop: export unique, non-reused read-only
++     * document-portal entries so toolkits that eagerly fetch and cache
++     * `text/uri-list` on drag-enter (Qt6 / Telegram, Chromium / Electron /
++     * Discord) receive valid sandbox paths, while allowing instant revocation
++     * via `Documents.Delete` if the user leaves or cancels without dropping.
++     */
++    HOVER_PROVISIONAL_RO,
++    /**
++     * Committed drop or clipboard paste: export reusable entries, read+write
++     * where the source is allowed to grant write access (always for native
++     * sources, only for documents the sandboxed source itself may write).
++     */
 +    COMMITTED_RW,
++};
++
++/**
++ * Per-path decision for a `file://` path offered by a data source.
++ */
++enum class portal_path_action_t
++{
++    /** Leave the URI untouched (never exported). */
++    PASSTHROUGH,
++    /** Host path offered by an unsandboxed source: export after denylist checks. */
++    EXPORT_HOST_PATH,
++    /**
++     * Path inside the document-portal FUSE mount: resolve it to the host path
++     * through the document portal, verify the source may read it, apply the
++     * denylist to the resolved host path, then re-export it for the target.
++     */
++    RESOLVE_DOCUMENT,
++};
++
++/**
++ * A document-portal entry created by an export call.
++ */
++struct portal_created_doc_t
++{
++    std::string doc_id;
++    /** Whether this entry may later be upgraded to read+write (e.g. on drop). */
++    bool write_allowed = false;
 +};
 +
 +/**
@@ -1523,7 +1970,145 @@ index 00000000..61f2e17f
 +struct portal_export_result_t
 +{
 +    std::vector<std::string> rewritten_paths;
-+    std::vector<std::string> created_doc_ids;
++    std::vector<portal_created_doc_t> created_docs;
++};
++
++/**
++ * Access a data source has to a document-portal entry it offers.
++ */
++struct document_source_access_t
++{
++    bool readable = false;
++    bool writable = false;
++};
++
++/**
++ * Action returned when a worker thread records newly created provisional hover
++ * document IDs into a `hover_grant_session_t`.
++ */
++enum class hover_record_action_t
++{
++    KEEP_PENDING,
++    UPGRADE_NOW,
++    REVOKE_NOW,
++};
++
++/**
++ * Return the IDs of `docs` that may be upgraded to read+write.
++ */
++inline std::vector<std::string> upgradable_doc_ids(const std::vector<portal_created_doc_t>& docs)
++{
++    std::vector<std::string> out;
++    for (const auto& doc : docs)
++    {
++        if (doc.write_allowed && !doc.doc_id.empty())
++        {
++            out.push_back(doc.doc_id);
++        }
++    }
++
++    return out;
++}
++
++/**
++ * Return all non-empty IDs of `docs`.
++ */
++inline std::vector<std::string> all_doc_ids(const std::vector<portal_created_doc_t>& docs)
++{
++    std::vector<std::string> out;
++    for (const auto& doc : docs)
++    {
++        if (!doc.doc_id.empty())
++        {
++            out.push_back(doc.doc_id);
++        }
++    }
++
++    return out;
++}
++
++/**
++ * Thread-safe lifecycle tracker for provisional read-only document-portal
++ * grants minted while dragging over a Flatpak window prior to drop.
++ *
++ * Leaving the target (or cancelling the drag) revokes every provisional entry;
++ * dropping on the target commits them and upgrades the write-eligible ones to
++ * read+write.
++ */
++struct hover_grant_session_t
++{
++    std::string app_id;
++    std::mutex mutex;
++    bool active    = true;
++    bool committed = false;
++    std::vector<portal_created_doc_t> pending_docs;
++
++    explicit hover_grant_session_t(std::string target_app_id) :
++        app_id(std::move(target_app_id))
++    {}
++
++    hover_record_action_t record_exported_docs(const std::vector<portal_created_doc_t>& docs)
++    {
++        std::lock_guard<std::mutex> lock(mutex);
++        if (committed)
++        {
++            return hover_record_action_t::UPGRADE_NOW;
++        }
++
++        if (!active)
++        {
++            return hover_record_action_t::REVOKE_NOW;
++        }
++
++        for (const auto& doc : docs)
++        {
++            if (!doc.doc_id.empty())
++            {
++                pending_docs.push_back(doc);
++            }
++        }
++
++        return hover_record_action_t::KEEP_PENDING;
++    }
++
++    /**
++     * Commit provisional hover grants on explicit user drop. Returns the
++     * pending doc IDs that may be upgraded to read+write.
++     */
++    std::vector<std::string> commit_on_drop()
++    {
++        std::lock_guard<std::mutex> lock(mutex);
++        committed = true;
++        active    = false;
++        std::vector<portal_created_doc_t> docs;
++        docs.swap(pending_docs);
++        return upgradable_doc_ids(docs);
++    }
++
++    /**
++     * End hover without dropping (pointer left this Flatpak app or drag was
++     * cancelled). Returns all pending doc IDs to delete from the document
++     * portal; returns empty if already committed on drop.
++     */
++    std::vector<std::string> cancel_on_leave()
++    {
++        std::lock_guard<std::mutex> lock(mutex);
++        active = false;
++        if (committed)
++        {
++            return {};
++        }
++
++        std::vector<portal_created_doc_t> docs;
++        docs.swap(pending_docs);
++        return all_doc_ids(docs);
++    }
++
++    bool is_aborted()
++    {
++        std::lock_guard<std::mutex> lock(mutex);
++        return !active && !committed;
++    }
 +};
 +
 +/**
@@ -2117,10 +2702,17 @@ index 00000000..61f2e17f
 + * Decide how (or whether) to export file URIs through xdg-document-portal for
 + * a receiving client.
 + *
-+ * Only committed explicit drops from an unsandboxed native source onto a
-+ * sandboxed Flatpak target are exported (`COMMITTED_RW`). Clipboard selections,
-+ * pre-drop drag hovers, native targets, and sandboxed sources always return
-+ * `NONE`.
++ * - Native (unsandboxed) targets and transfers back into the same Flatpak app
++ *   are never rewritten (`NONE`).
++ * - A drag hovering over a Flatpak target before drop gets provisional,
++ *   revocable read-only grants (`HOVER_PROVISIONAL_RO`).
++ * - A committed drop or a clipboard paste into a Flatpak target gets committed
++ *   grants (`COMMITTED_RW`).
++ *
++ * `source_app_id` is empty for native sources. Sandboxed sources are not
++ * refused here; instead `classify_portal_export_path()` restricts them to
++ * document-portal paths, so they can never make the compositor export host
++ * paths they cannot already access.
 + */
 +inline portal_export_mode_t decide_portal_export_mode(
 +    bool is_drag,
@@ -2128,12 +2720,175 @@ index 00000000..61f2e17f
 +    std::string_view source_app_id,
 +    std::string_view target_app_id)
 +{
-+    if (is_drag && drag_dropped && source_app_id.empty() && !target_app_id.empty())
++    if (target_app_id.empty())
 +    {
-+        return portal_export_mode_t::COMMITTED_RW;
++        return portal_export_mode_t::NONE;
 +    }
 +
-+    return portal_export_mode_t::NONE;
++    if (!source_app_id.empty() && (source_app_id == target_app_id))
++    {
++        return portal_export_mode_t::NONE;
++    }
++
++    if (is_drag && !drag_dropped)
++    {
++        return portal_export_mode_t::HOVER_PROVISIONAL_RO;
++    }
++
++    return portal_export_mode_t::COMMITTED_RW;
++}
++
++/**
++ * Decide what to do with one decoded `file://` path offered by a data source.
++ *
++ * Paths inside the document-portal mount (`doc_mountpoint`) are always
++ * resolved through the portal (`RESOLVE_DOCUMENT`). Any other path is exported
++ * only for unsandboxed sources (`EXPORT_HOST_PATH`); for sandboxed sources it is
++ * passed through unmodified, so a Flatpak cannot forge a host path and make the
++ * compositor export a file the Flatpak itself has no access to.
++ */
++inline portal_path_action_t classify_portal_export_path(
++    std::string_view path,
++    std::string_view doc_mountpoint,
++    bool source_sandboxed)
++{
++    if (path.empty() || (path.front() != '/'))
++    {
++        return portal_path_action_t::PASSTHROUGH;
++    }
++
++    if (!doc_mountpoint.empty() && extract_document_portal_ref(path, doc_mountpoint).has_value())
++    {
++        return portal_path_action_t::RESOLVE_DOCUMENT;
++    }
++
++    return source_sandboxed ? portal_path_action_t::PASSTHROUGH :
++           portal_path_action_t::EXPORT_HOST_PATH;
++}
++
++/**
++ * Return true if the tail below a document-portal entry contains no empty,
++ * `.` or `..` components (prevents walking out of an exported directory).
++ */
++inline bool is_safe_document_tail(std::string_view tail)
++{
++    while (!tail.empty())
++    {
++        const std::size_t sep = tail.find('/');
++        const std::string_view comp = tail.substr(0, sep);
++        if (comp.empty() || (comp == ".") || (comp == ".."))
++        {
++            return false;
++        }
++
++        if (sep == std::string_view::npos)
++        {
++            break;
++        }
++
++        tail.remove_prefix(sep + 1);
++        if (tail.empty())
++        {
++            return false;
++        }
++    }
++
++    return true;
++}
++
++/**
++ * Evaluate which access a data source has to a document-portal entry, given
++ * the per-app permission table returned by `Documents.Info`.
++ *
++ * Unsandboxed sources may export anything they reference (subject to the
++ * denylist). A sandboxed source may only re-export documents it can read, and
++ * may only grant write access for documents it can write itself.
++ */
++inline document_source_access_t evaluate_document_source_access(
++    const std::unordered_map<std::string, std::vector<std::string>>& app_permissions,
++    std::string_view source_app_id)
++{
++    document_source_access_t access;
++    if (source_app_id.empty())
++    {
++        access.readable = true;
++        access.writable = true;
++        return access;
++    }
++
++    auto it = app_permissions.find(std::string(source_app_id));
++    if (it == app_permissions.end())
++    {
++        return access;
++    }
++
++    const auto& perms = it->second;
++    access.readable = std::find(perms.begin(), perms.end(), "read") != perms.end();
++    access.writable = access.readable &&
++        (std::find(perms.begin(), perms.end(), "write") != perms.end());
++    return access;
++}
++
++/**
++ * Final gate for one resolved, canonical host path before it is handed to
++ * `Documents.AddFull`, applied identically in every export mode and for every
++ * source kind:
++ *  - nothing is exported in `NONE` mode;
++ *  - the canonical path must pass the sensitive-path denylist for every known
++ *    home directory (`is_sensitive_portal_export_path()`);
++ *  - a path resolved from a document-portal entry must stay inside the
++ *    canonical host path of that entry (`canonical_doc_base`), so symlinks or
++ *    `..` cannot walk out of the document the source referenced.
++ */
++inline bool is_portal_export_target_allowed(
++    portal_export_mode_t mode,
++    std::string_view canonical_path,
++    const std::vector<std::string>& home_dirs,
++    bool is_dir,
++    std::optional<std::string_view> canonical_doc_base = std::nullopt)
++{
++    if (mode == portal_export_mode_t::NONE)
++    {
++        return false;
++    }
++
++    if (home_dirs.empty())
++    {
++        if (is_sensitive_portal_export_path(canonical_path, {}, is_dir))
++        {
++            return false;
++        }
++    }
++
++    for (const auto& home : home_dirs)
++    {
++        if (is_sensitive_portal_export_path(canonical_path, home, is_dir))
++        {
++            return false;
++        }
++    }
++
++    if (canonical_doc_base.has_value())
++    {
++        const std::string base = normalize_canonical_path(*canonical_doc_base);
++        if (base.empty() || (base.front() != '/') ||
++            !is_path_equal_or_inside(normalize_canonical_path(canonical_path), base))
++        {
++            return false;
++        }
++    }
++
++    return true;
++}
++
++/**
++ * Whether a path exported in `mode` is created with write permission now.
++ * Provisional hover grants are always read-only (they may be upgraded on drop
++ * when `access.writable`).
++ */
++inline bool portal_export_grants_write(portal_export_mode_t mode, const document_source_access_t& access)
++{
++    return (mode == portal_export_mode_t::COMMITTED_RW) && access.writable;
 +}
 +
 +/**
@@ -2266,18 +3021,22 @@ index 00000000..61f2e17f
 + * Export host paths (or incoming document-portal paths) to `target_app_id` via
 + * `org.freedesktop.portal.Documents.AddFull`.
 + *
-+ * When `provisional_ro` is true (drag hover prior to drop), entries are created
-+ * without `reuse_existing` and with `["read"]` permission so they can be cleanly
-+ * deleted if the user leaves or cancels without affecting any prior drop.
++ * `source_app_id` is the Flatpak app ID of the data source (empty for native
++ * sources). Each path is classified by `classify_portal_export_path()`;
++ * document-portal paths are resolved with `Documents.GetHostPaths` (and, for
++ * sandboxed sources, checked against `Documents.Info` permissions); the
++ * canonical host path of every exported entry must pass the sensitive-path
++ * denylist. Paths that are not exported keep an empty `rewritten_paths` slot.
++ *
++ * In `HOVER_PROVISIONAL_RO` mode entries are created without `reuse_existing`
++ * and with `["read"]` permission so they can be cleanly deleted if the user
++ * leaves or cancels without affecting any prior drop. `NONE` exports nothing.
 + */
 +portal_export_result_t export_paths_via_document_portal_ex(
 +    const std::string& target_app_id,
++    const std::string& source_app_id,
 +    const std::vector<std::string>& input_paths,
-+    bool provisional_ro);
-+
-+std::vector<std::string> export_paths_via_document_portal(
-+    const std::string& target_app_id,
-+    const std::vector<std::string>& input_paths);
++    portal_export_mode_t mode);
 +
 +void grant_write_permissions_via_document_portal(
 +    const std::string& target_app_id,
@@ -2293,19 +3052,53 @@ index 00000000..61f2e17f
 +void wrap_drag_source(struct wlr_seat *seat, struct wlr_drag *drag);
 +
 +/**
-+ * Clipboard selections are intentionally NOT wrapped by portal-dnd (returns
-+ * `source` unchanged to prevent silent native->Flatpak file theft and
-+ * XWayland/data-control attribution bypasses).
++ * Resolve the Flatpak application ID for a connected Wayland client, or return
++ * an empty string for native (unsandboxed) clients.
++ */
++std::string resolve_flatpak_app_id(struct wl_client *client);
++
++/**
++ * Return the underlying original `wlr_data_source` if `source` is a document-
++ * portal proxy, or `source` itself otherwise.
++ */
++struct wlr_data_source *unwrap_selection_source(struct wlr_data_source *source);
++
++/**
++ * If `source` is a document-portal selection proxy, return the Flatpak app ID
++ * it was attributed to (empty string for native sources); otherwise return
++ * std::nullopt.
++ */
++std::optional<std::string> selection_bridge_source_app_id(const struct wlr_data_source *source);
++
++/**
++ * Wrap a client clipboard selection `wlr_data_source` in a transparent
++ * document-portal bridge if it offers file URI MIME types, so copied files can
++ * be pasted into Flatpak apps (exported to the Flatpak app holding keyboard
++ * focus when the paste is received).
++ *
++ * The owning client is identified from its `wl_data_source` resource (never
++ * from keyboard focus). Sources whose owner cannot be identified (XWayland or
++ * data-control selections) are returned unwrapped and are never exported.
 + */
 +struct wlr_data_source *wrap_selection_source(
 +    struct wlr_seat *seat,
 +    struct wlr_data_source *source);
++
++/**
++ * Wrap a compositor-owned selection source (e.g. the clipboard persistence
++ * buffer) with an already-known source attribution (`source_app_id`, empty for
++ * native sources).
++ */
++struct wlr_data_source *wrap_selection_source_as(
++    struct wlr_seat *seat,
++    struct wlr_data_source *source,
++    std::string source_app_id);
 +}
 +}
 +
 +#endif /* end of include guard: WF_SEAT_PORTAL_DND_HPP */
 diff --git a/src/core/seat/seat.cpp b/src/core/seat/seat.cpp
-index 65fd1b46..c1b26428 100644
+index 65fd1b46..285f8a78 100644
 --- a/src/core/seat/seat.cpp
 +++ b/src/core/seat/seat.cpp
 @@ -24,6 +24,7 @@
@@ -2316,7 +3109,18 @@ index 65fd1b46..c1b26428 100644
  #include "wayfire/util.hpp"
  #include "wayfire/view.hpp"
  
-@@ -496,6 +497,7 @@ void wf::seat_t::impl::validate_drag_request(wlr_seat_request_start_drag_event *
+@@ -343,7 +344,9 @@ wf::seat_t::seat_t(wl_display *display, std::string name) : seat(wlr_seat_create
+     priv->request_set_selection.set_callback([&] (void *data)
+     {
+         auto ev = static_cast<wlr_seat_request_set_selection_event*>(data);
+-        wlr_seat_set_selection(wf::get_core().get_current_seat(), ev->source, ev->serial);
++        auto *current_seat = wf::get_core().get_current_seat();
++        auto *source = wf::portal_dnd::wrap_selection_source(current_seat, ev->source);
++        wlr_seat_set_selection(current_seat, source, ev->serial);
+     });
+     priv->request_set_selection.connect(&seat->events.request_set_selection);
+ 
+@@ -496,6 +499,7 @@ void wf::seat_t::impl::validate_drag_request(wlr_seat_request_start_drag_event *
  
      if (wlr_seat_validate_pointer_grab_serial(seat, ev->origin, ev->serial))
      {
@@ -2324,7 +3128,7 @@ index 65fd1b46..c1b26428 100644
          wlr_seat_start_pointer_drag(seat, ev->drag, ev->serial);
          return;
      }
-@@ -503,6 +505,7 @@ void wf::seat_t::impl::validate_drag_request(wlr_seat_request_start_drag_event *
+@@ -503,6 +507,7 @@ void wf::seat_t::impl::validate_drag_request(wlr_seat_request_start_drag_event *
      struct wlr_touch_point *point;
      if (wlr_seat_validate_touch_grab_serial(seat, ev->origin, ev->serial, &point))
      {
@@ -2371,14 +3175,16 @@ index 2884e440..96329683 100644
 +test('Portal DnD test', portal_dnd)
 diff --git a/test/misc/portal-dnd-test.cpp b/test/misc/portal-dnd-test.cpp
 new file mode 100644
-index 00000000..d3b139a8
+index 00000000..68cd1f4c
 --- /dev/null
 +++ b/test/misc/portal-dnd-test.cpp
-@@ -0,0 +1,309 @@
+@@ -0,0 +1,519 @@
 +#define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 +#include <doctest/doctest.h>
 +
 +#include <string>
++#include <string_view>
++#include <unordered_map>
 +#include <vector>
 +
 +#include "core/seat/portal-dnd.hpp"
@@ -2507,43 +3313,251 @@ index 00000000..d3b139a8
 +    CHECK_FALSE(extract_document_portal_ref("/run/user/1001/doc2/abc123/a.txt", mp).has_value());
 +}
 +
-+TEST_CASE("Export policy allows COMMITTED_RW only for native->Flatpak committed drops")
++TEST_CASE("Export policy: hover provisional RO, committed drop/paste, and passthrough")
 +{
 +    // Native target: never rewrite
 +    CHECK(decide_portal_export_mode(true, true, "", "") == portal_export_mode_t::NONE);
 +    CHECK(decide_portal_export_mode(true, false, "", "") == portal_export_mode_t::NONE);
 +    CHECK(decide_portal_export_mode(false, false, "", "") == portal_export_mode_t::NONE);
-+    CHECK(decide_portal_export_mode(false, true, "", "") == portal_export_mode_t::NONE);
++    CHECK(decide_portal_export_mode(true, false, "org.telegram.desktop", "") ==
++        portal_export_mode_t::NONE);
 +
-+    // Pre-drop drag hover: ALWAYS NONE (no provisional hover disclosure)
++    // Native -> Flatpak drag hover before drop: provisional read-only export
 +    CHECK(decide_portal_export_mode(true, false, "", "org.telegram.desktop") ==
-+        portal_export_mode_t::NONE);
-+    CHECK(decide_portal_export_mode(true, false, "com.google.Chrome", "com.discordapp.Discord") ==
-+        portal_export_mode_t::NONE);
++        portal_export_mode_t::HOVER_PROVISIONAL_RO);
 +
-+    // Committed drop from unsandboxed native source onto Flatpak target: COMMITTED_RW
++    // Native -> Flatpak committed drop
 +    CHECK(decide_portal_export_mode(true, true, "", "org.telegram.desktop") ==
 +        portal_export_mode_t::COMMITTED_RW);
 +
-+    // Sandboxed Flatpak source: ALWAYS NONE (blocks sandbox-to-sandbox and intra-app escalation)
++    // Clipboard paste of native copied files into a Flatpak: committed export
++    CHECK(decide_portal_export_mode(false, false, "", "org.telegram.desktop") ==
++        portal_export_mode_t::COMMITTED_RW);
++
++    // Flatpak -> other Flatpak: hover, drop and paste are bridged (paths are then
++    // restricted to document-portal entries by classify_portal_export_path)
++    CHECK(decide_portal_export_mode(true, false, "com.google.Chrome", "com.discordapp.Discord") ==
++        portal_export_mode_t::HOVER_PROVISIONAL_RO);
 +    CHECK(decide_portal_export_mode(true, true, "com.google.Chrome", "org.telegram.desktop") ==
++        portal_export_mode_t::COMMITTED_RW);
++    CHECK(decide_portal_export_mode(false, false, "com.google.Chrome", "org.telegram.desktop") ==
++        portal_export_mode_t::COMMITTED_RW);
++
++    // Within the same Flatpak app: skip rewrite on hover, drop and paste
++    CHECK(decide_portal_export_mode(true, false, "org.telegram.desktop", "org.telegram.desktop") ==
 +        portal_export_mode_t::NONE);
-+    CHECK(decide_portal_export_mode(
-+        true, false, "org.telegram.desktop", "org.telegram.desktop") ==
++    CHECK(decide_portal_export_mode(true, true, "org.telegram.desktop", "org.telegram.desktop") ==
 +        portal_export_mode_t::NONE);
-+    CHECK(decide_portal_export_mode(
-+        true, true, "org.telegram.desktop", "org.telegram.desktop") ==
++    CHECK(decide_portal_export_mode(false, false, "org.telegram.desktop", "org.telegram.desktop") ==
 +        portal_export_mode_t::NONE);
 +
-+    // Clipboard selections: ALWAYS NONE (even native -> Flatpak)
-+    CHECK(decide_portal_export_mode(false, false, "", "org.telegram.desktop") ==
-+        portal_export_mode_t::NONE);
-+    CHECK(decide_portal_export_mode(false, true, "", "org.telegram.desktop") ==
-+        portal_export_mode_t::NONE);
-+    CHECK(decide_portal_export_mode(false, false, "com.google.Chrome", "org.telegram.desktop") ==
-+        portal_export_mode_t::NONE);
-+    CHECK(decide_portal_export_mode(false, true, "com.google.Chrome", "org.telegram.desktop") ==
-+        portal_export_mode_t::NONE);
++    // Write permission: hover grants are always read-only, committed grants are
++    // read+write only where the source may grant write access
++    const document_source_access_t rw{true, true};
++    const document_source_access_t ro{true, false};
++    CHECK_FALSE(portal_export_grants_write(portal_export_mode_t::HOVER_PROVISIONAL_RO, rw));
++    CHECK(portal_export_grants_write(portal_export_mode_t::COMMITTED_RW, rw));
++    CHECK_FALSE(portal_export_grants_write(portal_export_mode_t::COMMITTED_RW, ro));
++    CHECK_FALSE(portal_export_grants_write(portal_export_mode_t::NONE, rw));
++}
++
++TEST_CASE("Per-path classification: native exports host paths, sandboxed only re-exports portal docs")
++{
++    const std::string mp = "/run/user/1000/doc";
++
++    // Native source: host paths are exported, portal paths are resolved first
++    CHECK(classify_portal_export_path("/home/test/Downloads/a.png", mp, false) ==
++        portal_path_action_t::EXPORT_HOST_PATH);
++    CHECK(classify_portal_export_path("/run/user/1000/doc/abc123/a.png", mp, false) ==
++        portal_path_action_t::RESOLVE_DOCUMENT);
++
++    // Sandboxed source: document-portal paths are resolved and re-exported
++    CHECK(classify_portal_export_path("/run/user/1000/doc/abc123/a.png", mp, true) ==
++        portal_path_action_t::RESOLVE_DOCUMENT);
++    CHECK(classify_portal_export_path(
++        "/run/user/1000/doc/by-app/com.google.Chrome/abc123/a.png", mp, true) ==
++        portal_path_action_t::RESOLVE_DOCUMENT);
++
++    // Sandboxed source: any other path passes through unexported (no forged host paths)
++    CHECK(classify_portal_export_path("/home/test/.ssh/id_ed25519", mp, true) ==
++        portal_path_action_t::PASSTHROUGH);
++    CHECK(classify_portal_export_path("/home/test/Documents/secret.pdf", mp, true) ==
++        portal_path_action_t::PASSTHROUGH);
++    CHECK(classify_portal_export_path("/run/user/1000/doc/abc123", mp, true) ==
++        portal_path_action_t::PASSTHROUGH);
++    CHECK(classify_portal_export_path("/run/user/1000/doc2/abc123/a.png", mp, true) ==
++        portal_path_action_t::PASSTHROUGH);
++
++    // Without a known portal mountpoint nothing from a sandboxed source is exported
++    CHECK(classify_portal_export_path("/run/user/1000/doc/abc123/a.png", "", true) ==
++        portal_path_action_t::PASSTHROUGH);
++    CHECK(classify_portal_export_path("/home/test/a.png", "", false) ==
++        portal_path_action_t::EXPORT_HOST_PATH);
++
++    // Malformed paths are never exported
++    CHECK(classify_portal_export_path("", mp, false) == portal_path_action_t::PASSTHROUGH);
++    CHECK(classify_portal_export_path("relative/a.png", mp, false) ==
++        portal_path_action_t::PASSTHROUGH);
++
++    // Tails below an exported directory may not walk out of it
++    CHECK(is_safe_document_tail(""));
++    CHECK(is_safe_document_tail("sub/notes.md"));
++    CHECK(is_safe_document_tail("..hidden/x"));
++    CHECK_FALSE(is_safe_document_tail(".."));
++    CHECK_FALSE(is_safe_document_tail("../Documents/secret.pdf"));
++    CHECK_FALSE(is_safe_document_tail("sub/../../x"));
++    CHECK_FALSE(is_safe_document_tail("sub/./x"));
++    CHECK_FALSE(is_safe_document_tail("sub//x"));
++}
++
++TEST_CASE("Sandboxed sources may only re-export portal documents they can access")
++{
++    const std::unordered_map<std::string, std::vector<std::string>> perms = {
++        {"com.google.Chrome", {"read", "write"}},
++        {"org.mozilla.firefox", {"read"}},
++        {"org.example.WriteOnly", {"write"}},
++    };
++
++    // Native sources are trusted (the denylist still applies)
++    auto native = evaluate_document_source_access(perms, "");
++    CHECK(native.readable);
++    CHECK(native.writable);
++
++    auto chrome = evaluate_document_source_access(perms, "com.google.Chrome");
++    CHECK(chrome.readable);
++    CHECK(chrome.writable);
++
++    // Read-only access never escalates to write for the target
++    auto firefox = evaluate_document_source_access(perms, "org.mozilla.firefox");
++    CHECK(firefox.readable);
++    CHECK_FALSE(firefox.writable);
++    CHECK_FALSE(portal_export_grants_write(portal_export_mode_t::COMMITTED_RW, firefox));
++
++    // Documents the source has no read access to are refused
++    auto write_only = evaluate_document_source_access(perms, "org.example.WriteOnly");
++    CHECK_FALSE(write_only.readable);
++    CHECK_FALSE(write_only.writable);
++
++    auto stranger = evaluate_document_source_access(perms, "org.telegram.desktop");
++    CHECK_FALSE(stranger.readable);
++    CHECK_FALSE(stranger.writable);
++    CHECK_FALSE(evaluate_document_source_access({}, "org.telegram.desktop").readable);
++}
++
++TEST_CASE("Export gate enforces the denylist and document containment in every mode")
++{
++    const std::vector<std::string> homes = {"/home/test"};
++    const portal_export_mode_t exporting_modes[] = {
++        portal_export_mode_t::HOVER_PROVISIONAL_RO,
++        portal_export_mode_t::COMMITTED_RW,
++    };
++
++    for (const auto mode : exporting_modes)
++    {
++        // Regular files are allowed
++        CHECK(is_portal_export_target_allowed(mode, "/home/test/Downloads/a.png", homes, false));
++        CHECK(is_portal_export_target_allowed(mode, "/home/test/Downloads", homes, true));
++
++        // Denylisted paths are refused (native host paths and resolved portal docs alike)
++        CHECK_FALSE(is_portal_export_target_allowed(mode, "/home/test/.ssh/id_ed25519", homes, false));
++        CHECK_FALSE(is_portal_export_target_allowed(mode, "/home/test/.config/wayfire.ini", homes,
++            false));
++        CHECK_FALSE(is_portal_export_target_allowed(mode, "/home/test", homes, true));
++        CHECK_FALSE(is_portal_export_target_allowed(mode, "/home/test/.local", homes, true));
++        CHECK_FALSE(is_portal_export_target_allowed(mode, "/etc/shadow", homes, false));
++        CHECK_FALSE(is_portal_export_target_allowed(mode, "/run/user/1000/doc/abc/a.png", homes,
++            false));
++        CHECK_FALSE(is_portal_export_target_allowed(mode, "/etc/passwd", {}, false));
++        CHECK_FALSE(is_portal_export_target_allowed(mode, "/home/test/.ssh/id_ed25519",
++            homes, false, std::string_view("/home/test/.ssh")));
++
++        // Resolved portal documents must stay inside the referenced document
++        CHECK(is_portal_export_target_allowed(mode, "/home/test/Shared/sub/a.txt", homes, false,
++            std::string_view("/home/test/Shared")));
++        CHECK(is_portal_export_target_allowed(mode, "/home/test/Pictures/photo.png", homes, false,
++            std::string_view("/home/test/Pictures/photo.png")));
++        CHECK_FALSE(is_portal_export_target_allowed(mode, "/home/test/Documents/secret.pdf", homes,
++            false, std::string_view("/home/test/Shared")));
++        CHECK_FALSE(is_portal_export_target_allowed(mode, "/home/test/SharedX/a.txt", homes, false,
++            std::string_view("/home/test/Shared")));
++        CHECK_FALSE(is_portal_export_target_allowed(mode, "/home/test/Shared/a.txt", homes, false,
++            std::string_view("")));
++    }
++
++    // Nothing is exported in NONE mode
++    CHECK_FALSE(is_portal_export_target_allowed(portal_export_mode_t::NONE,
++        "/home/test/Downloads/a.png", homes, false));
++}
++
++TEST_CASE("Hover grant session: drop commits, leave/cancel revokes, in-flight races")
++{
++    SUBCASE("Native -> Flatpak hover export followed by drop commits and upgrades doc IDs")
++    {
++        hover_grant_session_t session("org.telegram.desktop");
++        CHECK_FALSE(session.is_aborted());
++        CHECK(session.record_exported_docs({{"docA", true}, {"", true}, {"docB", true}}) ==
++            hover_record_action_t::KEEP_PENDING);
++
++        auto upgraded = session.commit_on_drop();
++        REQUIRE(upgraded.size() == 2);
++        CHECK(upgraded[0] == "docA");
++        CHECK(upgraded[1] == "docB");
++
++        // Subsequent drag_set_focus(NULL) during drag_destroy must NOT revoke committed drop
++        CHECK(session.cancel_on_leave().empty());
++        CHECK_FALSE(session.is_aborted());
++    }
++
++    SUBCASE("Drop only upgrades documents the source may grant write access to")
++    {
++        hover_grant_session_t session("org.telegram.desktop");
++        CHECK(session.record_exported_docs({{"docRW", true}, {"docRO", false}}) ==
++            hover_record_action_t::KEEP_PENDING);
++        auto upgraded = session.commit_on_drop();
++        REQUIRE(upgraded.size() == 1);
++        CHECK(upgraded[0] == "docRW");
++    }
++
++    SUBCASE("Hover export followed by leaving the target revokes all doc IDs")
++    {
++        hover_grant_session_t session("com.discordapp.Discord");
++        CHECK(session.record_exported_docs({{"docX", true}, {"docY", false}}) ==
++            hover_record_action_t::KEEP_PENDING);
++
++        auto revoked = session.cancel_on_leave();
++        REQUIRE(revoked.size() == 2);
++        CHECK(revoked[0] == "docX");
++        CHECK(revoked[1] == "docY");
++        CHECK(session.is_aborted());
++
++        // Second cancel (e.g. drag destroyed after leave) is idempotent
++        CHECK(session.cancel_on_leave().empty());
++    }
++
++    SUBCASE("Fast leave/cancel before AddFull completes instructs worker to revoke immediately")
++    {
++        hover_grant_session_t session("org.telegram.desktop");
++        CHECK(session.cancel_on_leave().empty());
++        CHECK(session.is_aborted());
++        CHECK(session.record_exported_docs({{"lateDoc", true}}) ==
++            hover_record_action_t::REVOKE_NOW);
++    }
++
++    SUBCASE("Fast drop before AddFull completes instructs worker to upgrade immediately")
++    {
++        hover_grant_session_t session("org.telegram.desktop");
++        CHECK(session.commit_on_drop().empty());
++        CHECK_FALSE(session.is_aborted());
++        CHECK(session.record_exported_docs({{"lateDoc", true}}) ==
++            hover_record_action_t::UPGRADE_NOW);
++    }
++
++    SUBCASE("Doc ID helpers")
++    {
++        const std::vector<portal_created_doc_t> docs = {{"a", true}, {"b", false}, {"", true}};
++        CHECK(all_doc_ids(docs) == std::vector<std::string>{"a", "b"});
++        CHECK(upgradable_doc_ids(docs) == std::vector<std::string>{"a"});
++    }
 +}
 +
 +TEST_CASE("Sensitive path denylist blocks credentials, config, home root, and system trees")

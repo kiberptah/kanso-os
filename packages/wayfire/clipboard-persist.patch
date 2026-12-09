@@ -1,8 +1,8 @@
 diff --git a/metadata/core.xml b/metadata/core.xml
-index 6bb03af7..fbc63be3 100644
+index 6bb03af7..e6bea1fc 100644
 --- a/metadata/core.xml
 +++ b/metadata/core.xml
-@@ -98,5 +98,29 @@
+@@ -98,5 +98,22 @@
  			<_long>Calls the shutdown routines for wayfire.</_long>
  			<default>&lt;ctrl&gt; &lt;alt&gt; KEY_BACKSPACE</default>
  		</option>
@@ -23,21 +23,14 @@ index 6bb03af7..fbc63be3 100644
 +			<_long>Send a desktop notification when copied content exceeds the buffer limit or is lost because the owning app closed or crashed.</_long>
 +			<default>true</default>
 +		</option>
-+		<option name="clipboard_persist_ttl_sec" type="int">
-+			<_short>Clipboard persistence buffer TTL (seconds)</_short>
-+			<_long>Maximum time in seconds to retain cached clipboard buffers before automatically scrubbing and clearing them (0 disables automatic expiry).</_long>
-+			<default>900</default>
-+			<min>0</min>
-+			<max>86400</max>
-+		</option>
  	</plugin>
  </wayfire>
 diff --git a/src/core/seat/clipboard-persist.cpp b/src/core/seat/clipboard-persist.cpp
 new file mode 100644
-index 00000000..c6e86c2b
+index 00000000..54d55e7b
 --- /dev/null
 +++ b/src/core/seat/clipboard-persist.cpp
-@@ -0,0 +1,1879 @@
+@@ -0,0 +1,1798 @@
 +#include "clipboard-persist.hpp"
 +#include "portal-dnd.hpp"
 +
@@ -339,10 +332,10 @@ index 00000000..c6e86c2b
 +    std::vector<uint8_t> bytes;
 +
 +    scrubbed_bytes_t() = default;
++    // Takes ownership of the buffer without reallocating it (no shrink_to_fit),
++    // so no unscrubbed copy of the clipboard data is left behind on the heap.
 +    explicit scrubbed_bytes_t(std::vector<uint8_t>&& b) : bytes(std::move(b))
-+    {
-+        bytes.shrink_to_fit();
-+    }
++    {}
 +
 +    ~scrubbed_bytes_t()
 +    {
@@ -719,7 +712,10 @@ index 00000000..c6e86c2b
 +    bool exit_finalized       = false;
 +
 +    std::string owner_app_name;
-+    std::string owner_flatpak_app_id;
++    // Source attribution of the portal-dnd selection bridge wrapping the owner's
++    // selection (std::nullopt if it was not bridged). Re-applied to the
++    // persisted buffer so Flatpak file-paste keeps working after the owner exits.
++    std::optional<std::string> portal_bridge_source_app_id;
 +    std::shared_ptr<notif_channel_t> notif_channel = std::make_shared<notif_channel_t>();
 +
 +    std::vector<cached_mime_entry_t> cached_entries;
@@ -775,7 +771,6 @@ index 00000000..c6e86c2b
 +    wf::option_wrapper_t<bool> enabled_opt{"core/clipboard_persist"};
 +    wf::option_wrapper_t<int> max_size_mb_opt{"core/clipboard_persist_max_size_mb"};
 +    wf::option_wrapper_t<bool> notify_on_loss_opt{"core/clipboard_persist_notify_on_loss"};
-+    wf::option_wrapper_t<int> ttl_sec_opt{"core/clipboard_persist_ttl_sec"};
 +
 +    wf::wl_listener_wrapper on_set_selection;
 +    wf::wl_listener_wrapper on_seat_destroy;
@@ -785,9 +780,9 @@ index 00000000..c6e86c2b
 +    // Correlation metadata captured right before wlr_seat_set_selection().
 +    struct wlr_data_source *pending_request_source = nullptr;
 +    std::string pending_owner_app_name;
-+    std::string pending_owner_flatpak_app_id;
 +
-+    // Currently tracked live selection source and any installed fallback buffer.
++    // Currently tracked live selection source and the installed fallback buffer
++    // (possibly wrapped by the portal-dnd selection bridge).
 +    struct wlr_data_source *tracked_source            = nullptr;
 +    struct wlr_data_source *installed_buffered_source = nullptr;
 +    bool saw_unexpected_exit_set_selection            = false;
@@ -798,7 +793,6 @@ index 00000000..c6e86c2b
 +    struct wl_event_source *start_idle_source   = nullptr;
 +    struct wl_event_source *exit_idle_source    = nullptr;
 +    struct wl_event_source *grace_timer_source  = nullptr;
-+    struct wl_event_source *ttl_timer_source    = nullptr;
 +    struct wl_event_source *done_fd_source      = nullptr;
 +
 +    std::shared_ptr<paste_writer_registry_t> paste_registry;
@@ -878,25 +872,7 @@ index 00000000..c6e86c2b
 +            if (!enabled_opt)
 +            {
 +                cancel_active_capture();
-+                disarm_ttl_timer();
 +                clear_installed_buffered_source();
-+            }
-+        });
-+
-+        ttl_sec_opt.set_callback([this] ()
-+        {
-+            if (seat_destroying)
-+            {
-+                return;
-+            }
-+
-+            if (ttl_sec_to_timeout_ms(ttl_sec_opt) <= 0)
-+            {
-+                disarm_ttl_timer();
-+            } else if ((current_session && !current_session->cached_entries.empty()) ||
-+                       (installed_buffered_source != nullptr))
-+            {
-+                arm_ttl_timer();
 +            }
 +        });
 +    }
@@ -904,45 +880,6 @@ index 00000000..c6e86c2b
 +    ~impl()
 +    {
 +        shutdown();
-+    }
-+
-+    void disarm_ttl_timer()
-+    {
-+        if (ttl_timer_source)
-+        {
-+            wl_event_source_remove(ttl_timer_source);
-+            ttl_timer_source = nullptr;
-+        }
-+    }
-+
-+    void arm_ttl_timer()
-+    {
-+        disarm_ttl_timer();
-+        if (seat_destroying || !ev_loop)
-+        {
-+            return;
-+        }
-+
-+        const int timeout_ms = ttl_sec_to_timeout_ms(ttl_sec_opt);
-+        if (timeout_ms <= 0)
-+        {
-+            return;
-+        }
-+
-+        ttl_timer_source = wl_event_loop_add_timer(
-+            ev_loop, &impl::on_ttl_timeout_cb, this);
-+        if (ttl_timer_source)
-+        {
-+            wl_event_source_timer_update(ttl_timer_source, timeout_ms);
-+        }
-+    }
-+
-+    static int on_ttl_timeout_cb(void *userdata)
-+    {
-+        auto *self = static_cast<impl*>(userdata);
-+        self->disarm_ttl_timer();
-+        self->handle_ttl_expired();
-+        return 0;
 +    }
 +
 +    void clear_installed_buffered_source()
@@ -957,17 +894,6 @@ index 00000000..c6e86c2b
 +            const uint32_t serial = wl_display_next_serial(seat->display);
 +            wlr_seat_set_selection(seat, nullptr, serial);
 +        }
-+    }
-+
-+    void handle_ttl_expired()
-+    {
-+        if (seat_destroying)
-+        {
-+            return;
-+        }
-+
-+        cancel_active_capture();
-+        clear_installed_buffered_source();
 +    }
 +
 +    void cancel_pending_loop_sources()
@@ -1033,7 +959,6 @@ index 00000000..c6e86c2b
 +        on_installed_buffered_destroy.disconnect();
 +        installed_buffered_source = nullptr;
 +        cancel_pending_loop_sources();
-+        disarm_ttl_timer();
 +
 +        if (done_fd_source)
 +        {
@@ -1263,17 +1188,11 @@ index 00000000..c6e86c2b
 +                            return result;
 +                        }
 +
-+                        result.bytes.insert(result.bytes.end(), buf, buf + chunk);
++                        append_bytes_scrubbed(result.bytes, buf, chunk);
 +                    } else if (n == 0)
 +                    {
-+                        if (result.bytes.empty())
-+                        {
-+                            result.status = mime_read_status_t::EMPTY;
-+                        } else
-+                        {
-+                            result.bytes.shrink_to_fit();
-+                            result.status = mime_read_status_t::OK;
-+                        }
++                        result.status = result.bytes.empty() ?
++                            mime_read_status_t::EMPTY : mime_read_status_t::OK;
 +
 +                        return result;
 +                    } else if (errno == EINTR)
@@ -1303,16 +1222,13 @@ index 00000000..c6e86c2b
 +        struct wlr_data_source *new_source = seat->selection_source;
 +
 +        std::string owner_app_name;
-+        std::string owner_flatpak_app_id;
 +        if (new_source && (new_source == pending_request_source))
 +        {
-+            owner_app_name       = std::move(pending_owner_app_name);
-+            owner_flatpak_app_id = std::move(pending_owner_flatpak_app_id);
++            owner_app_name = std::move(pending_owner_app_name);
 +        }
 +
 +        pending_request_source = nullptr;
 +        pending_owner_app_name.clear();
-+        pending_owner_flatpak_app_id.clear();
 +
 +        if (!new_source)
 +        {
@@ -1335,7 +1251,6 @@ index 00000000..c6e86c2b
 +            }
 +
 +            cancel_active_capture();
-+            disarm_ttl_timer();
 +            return;
 +        }
 +
@@ -1349,7 +1264,6 @@ index 00000000..c6e86c2b
 +        // A brand-new external selection supersedes any prior capture or pending
 +        // exit restore.
 +        cancel_active_capture();
-+        disarm_ttl_timer();
 +
 +        if (!enabled_opt)
 +        {
@@ -1361,7 +1275,8 @@ index 00000000..c6e86c2b
 +        session->max_size_mb          = clamp_max_size_mb(max_size_mb_opt);
 +        session->max_total_bytes      = session->max_size_mb * 1024ULL * 1024ULL;
 +        session->owner_app_name       = std::move(owner_app_name);
-+        session->owner_flatpak_app_id = std::move(owner_flatpak_app_id);
++        session->portal_bridge_source_app_id =
++            wf::portal_dnd::selection_bridge_source_app_id(new_source);
 +        session->plan                 = build_mime_plan(extract_offered_mimes(raw_source));
 +        session->is_secret            = session->plan.is_explicit_secret;
 +
@@ -1388,7 +1303,6 @@ index 00000000..c6e86c2b
 +        if (!session->is_secret &&
 +            (session->plan.check_secret_hint || !session->plan.fetch_mimes.empty()))
 +        {
-+            arm_ttl_timer();
 +            start_idle_source = wl_event_loop_add_idle(
 +                ev_loop, &impl::on_start_capture_idle_cb, this);
 +        }
@@ -1643,7 +1557,6 @@ index 00000000..c6e86c2b
 +                {
 +                    session->cached_entries.clear();
 +                    session->total_bytes = 0;
-+                    disarm_ttl_timer();
 +                    if (!session->owner_alive)
 +                    {
 +                        if (grace_timer_source)
@@ -1671,7 +1584,6 @@ index 00000000..c6e86c2b
 +                {
 +                  case mime_read_status_t::OK:
 +                  {
-+                      res.bytes.shrink_to_fit();
 +                      auto shared_buf = std::make_shared<const scrubbed_bytes_t>(
 +                          std::move(res.bytes));
 +                      session->total_bytes += shared_buf->bytes.size();
@@ -1799,7 +1711,6 @@ index 00000000..c6e86c2b
 +        {
 +            session->cached_entries.clear();
 +            session->total_bytes = 0;
-+            disarm_ttl_timer();
 +            if (current_session == session)
 +            {
 +                current_session.reset();
@@ -1815,26 +1726,28 @@ index 00000000..c6e86c2b
 +            auto *buffered = create_buffered_source(
 +                std::move(session->cached_entries),
 +                paste_registry);
-+            // Install buffered fallback directly without wrapping in portal-dnd.
++            // Re-apply the owner's portal-dnd selection bridge (same source
++            // attribution) so copied files can still be pasted into Flatpak
++            // apps after the file manager exits. Unbridged owners (XWayland,
++            // data-control) stay unbridged.
++            struct wlr_data_source *installed = &buffered->base;
++            if (session->portal_bridge_source_app_id.has_value())
++            {
++                installed = wf::portal_dnd::wrap_selection_source_as(
++                    seat, installed, *session->portal_bridge_source_app_id);
++            }
++
 +            on_installed_buffered_destroy.disconnect();
-+            installed_buffered_source = &buffered->base;
++            installed_buffered_source = installed;
 +            on_installed_buffered_destroy.set_callback([this] (void*)
 +            {
 +                on_installed_buffered_destroy.disconnect();
 +                installed_buffered_source = nullptr;
-+                if (!current_session)
-+                {
-+                    disarm_ttl_timer();
-+                }
 +            });
-+            on_installed_buffered_destroy.connect(&buffered->base.events.destroy);
++            on_installed_buffered_destroy.connect(&installed->events.destroy);
 +
-+            arm_ttl_timer();
 +            const uint32_t serial = wl_display_next_serial(seat->display);
-+            wlr_seat_set_selection(seat, &buffered->base, serial);
-+        } else
-+        {
-+            disarm_ttl_timer();
++            wlr_seat_set_selection(seat, installed, serial);
 +        }
 +
 +        if (decision.notification.show && notify_on_loss_opt)
@@ -1873,7 +1786,6 @@ index 00000000..c6e86c2b
 +
 +    pimpl->pending_request_source = source;
 +    pimpl->pending_owner_app_name.clear();
-+    pimpl->pending_owner_flatpak_app_id = std::move(flatpak_app_id);
 +
 +    if (!source)
 +    {
@@ -1902,9 +1814,9 @@ index 00000000..c6e86c2b
 +        }
 +    }
 +
-+    if (app_id.empty() && !pimpl->pending_owner_flatpak_app_id.empty())
++    if (app_id.empty() && !flatpak_app_id.empty())
 +    {
-+        app_id = pimpl->pending_owner_flatpak_app_id;
++        app_id = std::move(flatpak_app_id);
 +    }
 +
 +    std::string comm;
@@ -1919,10 +1831,10 @@ index 00000000..c6e86c2b
 +} // namespace wf
 diff --git a/src/core/seat/clipboard-persist.hpp b/src/core/seat/clipboard-persist.hpp
 new file mode 100644
-index 00000000..d13ba6c9
+index 00000000..81500f7a
 --- /dev/null
 +++ b/src/core/seat/clipboard-persist.hpp
-@@ -0,0 +1,671 @@
+@@ -0,0 +1,680 @@
 +#ifndef WF_SEAT_CLIPBOARD_PERSIST_HPP
 +#define WF_SEAT_CLIPBOARD_PERSIST_HPP
 +
@@ -1931,6 +1843,7 @@ index 00000000..d13ba6c9
 +#include <cstddef>
 +#include <cstdint>
 +#include <cstring>
++#include <limits>
 +#include <memory>
 +#include <string>
 +#include <string.h>
@@ -1951,9 +1864,6 @@ index 00000000..d13ba6c9
 +inline constexpr std::size_t MIN_MAX_SIZE_MB          = 1;
 +inline constexpr std::size_t MAX_MAX_SIZE_MB          = 512;
 +inline constexpr std::size_t MAX_ACTIVE_PASTE_WRITERS = 32;
-+inline constexpr int DEFAULT_TTL_SEC                  = 900;
-+inline constexpr int MIN_TTL_SEC                      = 0;
-+inline constexpr int MAX_TTL_SEC                      = 86400;
 +
 +inline void scrub_byte_vector(std::vector<uint8_t>& buf)
 +{
@@ -1966,35 +1876,43 @@ index 00000000..d13ba6c9
 +    buf.shrink_to_fit();
 +}
 +
++/**
++ * Append `len` bytes to `buf` without leaving unscrubbed copies of earlier
++ * contents on the heap: when the vector must grow, the contents are copied into
++ * a larger buffer and the old buffer is zeroed before it is released (plain
++ * `insert()` would free the old allocation without scrubbing it).
++ */
++inline void append_bytes_scrubbed(std::vector<uint8_t>& buf, const uint8_t *data, std::size_t len)
++{
++    if (!data || (len == 0))
++    {
++        return;
++    }
++
++    if (len > buf.capacity() - buf.size())
++    {
++        const std::size_t max_sz = std::numeric_limits<std::size_t>::max();
++        const std::size_t needed = (len > max_sz - buf.size()) ? max_sz : (buf.size() + len);
++        const std::size_t doubled = (buf.capacity() > max_sz / 2) ? max_sz : (buf.capacity() * 2);
++        std::size_t new_capacity = std::max<std::size_t>(doubled, 16384);
++        if (new_capacity < needed)
++        {
++            new_capacity = needed;
++        }
++
++        std::vector<uint8_t> grown;
++        grown.reserve(new_capacity);
++        grown.insert(grown.end(), buf.begin(), buf.end());
++        scrub_byte_vector(buf);
++        buf.swap(grown);
++    }
++
++    buf.insert(buf.end(), data, data + len);
++}
++
 +inline bool can_accept_async_paste_writer(std::size_t active_count)
 +{
 +    return active_count < MAX_ACTIVE_PASTE_WRITERS;
-+}
-+
-+inline int clamp_ttl_sec(int configured_sec)
-+{
-+    if (configured_sec <= MIN_TTL_SEC)
-+    {
-+        return 0;
-+    }
-+
-+    if (configured_sec > MAX_TTL_SEC)
-+    {
-+        return MAX_TTL_SEC;
-+    }
-+
-+    return configured_sec;
-+}
-+
-+inline int ttl_sec_to_timeout_ms(int configured_sec)
-+{
-+    const int clamped = clamp_ttl_sec(configured_sec);
-+    if (clamped <= 0)
-+    {
-+        return 0;
-+    }
-+
-+    return clamped * 1000;
 +}
 +
 +inline std::string ascii_lower(std::string_view input)
@@ -2578,7 +2496,10 @@ index 00000000..d13ba6c9
 +
 +    /**
 +     * Record client attribution metadata from `request_set_selection` right
-+     * before `wlr_seat_set_selection()` is invoked.
++     * before `wlr_seat_set_selection()` is invoked. `source` is the selection
++     * source as installed on the seat (possibly a portal-dnd bridge proxy);
++     * `flatpak_app_id` (of the keyboard-focused client) only names the owner in
++     * loss notifications and never affects document-portal exports.
 +     */
 +    void note_client_selection_request(
 +        struct wlr_data_source *source,
@@ -2594,118 +2515,6 @@ index 00000000..d13ba6c9
 +} // namespace wf
 +
 +#endif /* end of include guard: WF_SEAT_CLIPBOARD_PERSIST_HPP */
-diff --git a/src/core/seat/portal-dnd.cpp b/src/core/seat/portal-dnd.cpp
-index 623124d7..78b92964 100644
---- a/src/core/seat/portal-dnd.cpp
-+++ b/src/core/seat/portal-dnd.cpp
-@@ -92,7 +92,7 @@ std::string get_local_hostname()
-     return {};
- }
- 
--std::string resolve_flatpak_app_id(struct wl_client *client)
-+std::string resolve_flatpak_app_id_impl(struct wl_client *client)
- {
-     if (!client)
-     {
-@@ -1373,7 +1373,7 @@ void wrap_drag_source(struct wlr_seat *seat, struct wlr_drag *drag)
-     }
- 
-     // Never bridge drags originating from a sandboxed Flatpak client.
--    const std::string source_app_id = resolve_flatpak_app_id(drag->seat_client->client);
-+    const std::string source_app_id = resolve_flatpak_app_id_impl(drag->seat_client->client);
-     if (!source_app_id.empty())
-     {
-         return;
-@@ -1396,7 +1396,7 @@ void wrap_drag_source(struct wlr_seat *seat, struct wlr_drag *drag)
-         std::string new_app_id;
-         if (d && d->focus_client)
-         {
--            new_app_id = resolve_flatpak_app_id(d->focus_client->client);
-+            new_app_id = resolve_flatpak_app_id_impl(d->focus_client->client);
-         }
- 
-         st->focus_app_id = std::move(new_app_id);
-@@ -1412,7 +1412,7 @@ void wrap_drag_source(struct wlr_seat *seat, struct wlr_drag *drag)
-         std::string drop_app;
-         if (ev && ev->drag && ev->drag->focus_client)
-         {
--            drop_app = resolve_flatpak_app_id(ev->drag->focus_client->client);
-+            drop_app = resolve_flatpak_app_id_impl(ev->drag->focus_client->client);
-         } else
-         {
-             drop_app = st->focus_app_id;
-@@ -1435,11 +1435,29 @@ void wrap_drag_source(struct wlr_seat *seat, struct wlr_drag *drag)
-     drag->source = &proxy->base;
- }
- 
-+std::string resolve_flatpak_app_id(struct wl_client *client)
-+{
-+    return resolve_flatpak_app_id_impl(client);
-+}
-+
-+struct wlr_data_source *unwrap_selection_source(struct wlr_data_source *source)
-+{
-+    if (is_portal_proxy_source(source))
-+    {
-+        auto *proxy = proxy_from_wlr_source(source);
-+        return proxy->state->orig_source;
-+    }
-+
-+    return source;
-+}
-+
- struct wlr_data_source *wrap_selection_source(
-     struct wlr_seat *seat,
--    struct wlr_data_source *source)
-+    struct wlr_data_source *source,
-+    std::string source_app_id)
- {
-     (void)seat;
-+    (void)source_app_id;
-     return source;
- }
- } // namespace portal_dnd
-diff --git a/src/core/seat/portal-dnd.hpp b/src/core/seat/portal-dnd.hpp
-index 61f2e17f..aca98857 100644
---- a/src/core/seat/portal-dnd.hpp
-+++ b/src/core/seat/portal-dnd.hpp
-@@ -13,6 +13,7 @@
- #include <utility>
- #include <vector>
- 
-+struct wl_client;
- struct wlr_data_source;
- struct wlr_drag;
- struct wlr_seat;
-@@ -814,6 +815,18 @@ void delete_docs_via_document_portal(
-  */
- void wrap_drag_source(struct wlr_seat *seat, struct wlr_drag *drag);
- 
-+/**
-+ * Resolve the Flatpak application ID for a connected Wayland client, or return
-+ * an empty string for native (unsandboxed) clients.
-+ */
-+std::string resolve_flatpak_app_id(struct wl_client *client);
-+
-+/**
-+ * Return the underlying original `wlr_data_source` if `source` is a document-
-+ * portal proxy, or `source` itself otherwise.
-+ */
-+struct wlr_data_source *unwrap_selection_source(struct wlr_data_source *source);
-+
- /**
-  * Clipboard selections are intentionally NOT wrapped by portal-dnd (returns
-  * `source` unchanged to prevent silent native->Flatpak file theft and
-@@ -821,7 +834,8 @@ void wrap_drag_source(struct wlr_seat *seat, struct wlr_drag *drag);
-  */
- struct wlr_data_source *wrap_selection_source(
-     struct wlr_seat *seat,
--    struct wlr_data_source *source);
-+    struct wlr_data_source *source,
-+    std::string source_app_id = {});
- }
- }
- 
 diff --git a/src/core/seat/seat-impl.hpp b/src/core/seat/seat-impl.hpp
 index 534c2ce9..c10217d8 100644
 --- a/src/core/seat/seat-impl.hpp
@@ -2731,7 +2540,7 @@ index 534c2ce9..c10217d8 100644
      // drag without a drag icon, and active_drag->source may be NULL.
      wlr_drag *active_drag = nullptr;
 diff --git a/src/core/seat/seat.cpp b/src/core/seat/seat.cpp
-index c1b26428..642c1292 100644
+index 285f8a78..67fa1723 100644
 --- a/src/core/seat/seat.cpp
 +++ b/src/core/seat/seat.cpp
 @@ -22,6 +22,7 @@
@@ -2742,7 +2551,7 @@ index c1b26428..642c1292 100644
  #include "drag-cursor.hpp"
  #include "drag-icon.hpp"
  #include "portal-dnd.hpp"
-@@ -341,10 +342,27 @@ wf::seat_t::seat_t(wl_display *display, std::string name) : seat(wlr_seat_create
+@@ -341,11 +342,27 @@ wf::seat_t::seat_t(wl_display *display, std::string name) : seat(wlr_seat_create
      });
      priv->start_drag.connect(&seat->events.start_drag);
  
@@ -2752,8 +2561,8 @@ index c1b26428..642c1292 100644
      priv->request_set_selection.set_callback([&] (void *data)
      {
          auto ev = static_cast<wlr_seat_request_set_selection_event*>(data);
--        wlr_seat_set_selection(wf::get_core().get_current_seat(), ev->source, ev->serial);
-+        auto *current_seat = wf::get_core().get_current_seat();
+         auto *current_seat = wf::get_core().get_current_seat();
+         auto *source = wf::portal_dnd::wrap_selection_source(current_seat, ev->source);
 +        std::string flatpak_app_id;
 +        if (current_seat && current_seat->keyboard_state.focused_client)
 +        {
@@ -2764,13 +2573,12 @@ index c1b26428..642c1292 100644
 +        if (priv->clipboard_persist)
 +        {
 +            priv->clipboard_persist->note_client_selection_request(
-+                ev->source, current_seat, get_active_view().get(), std::move(flatpak_app_id));
++                source, current_seat, get_active_view().get(), std::move(flatpak_app_id));
 +        }
 +
-+        wlr_seat_set_selection(current_seat, ev->source, ev->serial);
+         wlr_seat_set_selection(current_seat, source, ev->serial);
      });
      priv->request_set_selection.connect(&seat->events.request_set_selection);
- 
 diff --git a/src/meson.build b/src/meson.build
 index 93d1859d..6b698b34 100644
 --- a/src/meson.build
@@ -2785,10 +2593,10 @@ index 93d1859d..6b698b34 100644
                     'core/seat/cursor.cpp',
 diff --git a/test/misc/clipboard-persist-test.cpp b/test/misc/clipboard-persist-test.cpp
 new file mode 100644
-index 00000000..b2be0dc8
+index 00000000..f15907a8
 --- /dev/null
 +++ b/test/misc/clipboard-persist-test.cpp
-@@ -0,0 +1,376 @@
+@@ -0,0 +1,399 @@
 +#define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 +#include <doctest/doctest.h>
 +
@@ -3145,25 +2953,48 @@ index 00000000..b2be0dc8
 +    CHECK_FALSE(can_accept_async_paste_writer(64));
 +}
 +
-+TEST_CASE("Clipboard persistence TTL option defaults, clamping, and disable semantics")
-+{
-+    CHECK(DEFAULT_TTL_SEC == 900);
-+    CHECK(clamp_ttl_sec(-60) == 0);
-+    CHECK(clamp_ttl_sec(0) == 0);
-+    CHECK(clamp_ttl_sec(900) == 900);
-+    CHECK(clamp_ttl_sec(100000) == MAX_TTL_SEC);
-+
-+    CHECK(ttl_sec_to_timeout_ms(-1) == 0);
-+    CHECK(ttl_sec_to_timeout_ms(0) == 0);
-+    CHECK(ttl_sec_to_timeout_ms(900) == 900000);
-+}
-+
 +TEST_CASE("Buffer scrubber zeroes and releases buffered byte vectors")
 +{
 +    std::vector<uint8_t> secret = {'s', 'e', 'c', 'r', 'e', 't', '1', '2', '3'};
 +    scrub_byte_vector(secret);
 +    CHECK(secret.empty());
 +    CHECK(secret.capacity() == 0);
++}
++
++TEST_CASE("Scrubbed append grows capture buffers without losing or reordering data")
++{
++    std::vector<uint8_t> buf;
++    append_bytes_scrubbed(buf, nullptr, 0);
++    CHECK(buf.empty());
++
++    std::vector<uint8_t> expected;
++    std::vector<uint8_t> chunk(5000);
++    for (int round = 0; round < 10; ++round)
++    {
++        for (std::size_t i = 0; i < chunk.size(); ++i)
++        {
++            chunk[i] = static_cast<uint8_t>((round * 31 + i) & 0xff);
++        }
++
++        append_bytes_scrubbed(buf, chunk.data(), chunk.size());
++        expected.insert(expected.end(), chunk.begin(), chunk.end());
++        CHECK(buf.capacity() >= buf.size());
++    }
++
++    CHECK(buf == expected);
++
++    // Appending within existing capacity must not reallocate
++    std::vector<uint8_t> roomy;
++    roomy.reserve(64);
++    const uint8_t *before = roomy.data();
++    const uint8_t abc[] = {'a', 'b', 'c'};
++    append_bytes_scrubbed(roomy, abc, sizeof(abc));
++    CHECK(roomy.data() == before);
++    CHECK(roomy.size() == 3);
++
++    scrub_byte_vector(buf);
++    CHECK(buf.empty());
++    CHECK(buf.capacity() == 0);
 +}
 diff --git a/test/misc/meson.build b/test/misc/meson.build
 index 86f86c10..6bfe13c4 100644
