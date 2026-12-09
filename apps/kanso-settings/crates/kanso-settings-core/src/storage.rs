@@ -51,6 +51,7 @@ pub struct PinnedDriveEntry {
     pub name: String,
     pub fstype: String,
     pub options: String,
+    pub is_external: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -287,7 +288,14 @@ pub fn parse_pinned_fstab_entries(fstab_text: &str) -> Vec<PinnedDriveEntry> {
         if !inside || trimmed.is_empty() || trimmed.starts_with('#') {
             continue;
         }
-        let parts: Vec<&str> = trimmed.split_whitespace().collect();
+        let (entry_part, comment_part) = match trimmed.split_once('#') {
+            Some((entry, comment)) => (entry.trim(), comment),
+            None => (trimmed, ""),
+        };
+        let is_external = !comment_part
+            .split_whitespace()
+            .any(|tok| tok == "kanso-bus=internal");
+        let parts: Vec<&str> = entry_part.split_whitespace().collect();
         if parts.len() < 4 {
             continue;
         }
@@ -306,6 +314,7 @@ pub fn parse_pinned_fstab_entries(fstab_text: &str) -> Vec<PinnedDriveEntry> {
             name,
             fstype: parts[2].to_string(),
             options: parts[3].to_string(),
+            is_external,
         });
     }
     entries
@@ -579,8 +588,12 @@ pub fn parse_lsblk_json(
                 model: String::new(),
                 fstype: pin.fstype.clone(),
                 size_bytes: 0,
-                transport: "usb".to_string(),
-                is_external: true,
+                transport: if pin.is_external {
+                    "usb".to_string()
+                } else {
+                    String::new()
+                },
+                is_external: pin.is_external,
                 is_encrypted: false,
                 is_connected: false,
                 mountpoint: None,
@@ -649,7 +662,7 @@ pub fn mount_drive(drive: &StorageDrive, quick_removal: bool) -> Result<String, 
         );
     }
 
-    let opts = if drive.is_pinned() {
+    let opts = if drive.is_pinned() || !drive.is_external {
         None
     } else {
         quick_removal_mount_options(&drive.fstype, quick_removal)
@@ -790,16 +803,17 @@ fn run_pkexec_storage_helper(args: &[String]) -> Result<String, String> {
     }
 }
 
-pub fn run_pkexec_pin_drive(
+pub fn build_pin_helper_args(
     uuid: &str,
     name: &str,
     fstype: &str,
+    uid: u32,
+    gid: u32,
+    is_external: bool,
     quick_removal: bool,
-) -> Result<String, String> {
-    validate_pin_name(name)?;
-    let uid = unsafe { libc::getuid() };
-    let gid = unsafe { libc::getgid() };
-    let args = vec![
+) -> Vec<String> {
+    let effective_qr = is_external && quick_removal;
+    vec![
         "pin".to_string(),
         "--uuid".to_string(),
         uuid.trim().to_string(),
@@ -811,9 +825,24 @@ pub fn run_pkexec_pin_drive(
         uid.to_string(),
         "--gid".to_string(),
         gid.to_string(),
+        "--external".to_string(),
+        if is_external { "1" } else { "0" }.to_string(),
         "--quick-removal".to_string(),
-        if quick_removal { "1" } else { "0" }.to_string(),
-    ];
+        if effective_qr { "1" } else { "0" }.to_string(),
+    ]
+}
+
+pub fn run_pkexec_pin_drive(
+    uuid: &str,
+    name: &str,
+    fstype: &str,
+    is_external: bool,
+    quick_removal: bool,
+) -> Result<String, String> {
+    validate_pin_name(name)?;
+    let uid = unsafe { libc::getuid() };
+    let gid = unsafe { libc::getgid() };
+    let args = build_pin_helper_args(uuid, name, fstype, uid, gid, is_external, quick_removal);
     run_pkexec_storage_helper(&args)
 }
 
@@ -904,9 +933,11 @@ pub fn remount_connected_drives(paths: &KansoPaths, quick_removal: bool) -> Remo
 
     for drive in &drives {
         if drive.is_pinned() {
-            has_any_pinned = true;
-            if drive.is_connected && drive.is_mounted() {
-                has_mounted_pinned = true;
+            if drive.is_external {
+                has_any_pinned = true;
+                if drive.is_connected && drive.is_mounted() {
+                    has_mounted_pinned = true;
+                }
             }
             continue;
         }
@@ -1013,15 +1044,32 @@ mod tests {
             "UUID=root-1 / btrfs rw 0 0\n\n{PIN_BEGIN_MARKER}\n\
              UUID=1111-2222 /mnt/Games ext4 nofail,x-systemd.device-timeout=3s,x-gvfs-show,users,exec,nosuid,nodev,dirsync,commit=1 0 0\n\
              UUID=3333-4444 /mnt/Backup ntfs3 nofail,x-gvfs-show,users,exec,nosuid,nodev,uid=1000,gid=1000,dirsync 0 0\n\
+             UUID=5555-6666 /mnt/InternalData ext4 nofail,x-systemd.device-timeout=3s,x-gvfs-show,users,exec,nosuid,nodev 0 0 # kanso-bus=internal\n\
              {PIN_END_MARKER}\n"
         );
         let pins = parse_pinned_fstab_entries(&fstab);
-        assert_eq!(pins.len(), 2);
+        assert_eq!(pins.len(), 3);
         assert_eq!(pins[0].uuid, "1111-2222");
         assert_eq!(pins[0].mountpoint, "/mnt/Games");
         assert_eq!(pins[0].name, "Games");
+        assert!(pins[0].is_external);
         assert_eq!(pins[1].uuid, "3333-4444");
         assert_eq!(pins[1].fstype, "ntfs3");
+        assert!(pins[1].is_external);
+        assert_eq!(pins[2].uuid, "5555-6666");
+        assert_eq!(pins[2].mountpoint, "/mnt/InternalData");
+        assert!(!pins[2].is_external);
+    }
+
+    #[test]
+    fn build_pin_helper_args_scopes_quick_removal_to_external_drives() {
+        let ext_args = build_pin_helper_args("U1", "Games", "ext4", 1000, 1000, true, true);
+        assert!(ext_args.windows(2).any(|w| w == ["--external", "1"]));
+        assert!(ext_args.windows(2).any(|w| w == ["--quick-removal", "1"]));
+
+        let int_args = build_pin_helper_args("U2", "NVMeData", "ext4", 1000, 1000, false, true);
+        assert!(int_args.windows(2).any(|w| w == ["--external", "0"]));
+        assert!(int_args.windows(2).any(|w| w == ["--quick-removal", "0"]));
     }
 
     #[test]
@@ -1074,6 +1122,7 @@ mod tests {
             name: "Backup".to_string(),
             fstype: "ext4".to_string(),
             options: "nofail".to_string(),
+            is_external: true,
         }];
 
         let drives = parse_lsblk_json(json, &pins).unwrap();

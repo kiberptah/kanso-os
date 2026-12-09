@@ -9,9 +9,12 @@ use crate::format::{
     detect_image_format, deterministic_app_id, slugify, strip_filename_version, ImageFormat,
 };
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
+use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io::{Read, Seek, SeekFrom};
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -547,12 +550,22 @@ fn extract_squashfs_icon_member(path: &Path, offset: u64, member: &str) -> Optio
     })
 }
 
+fn safe_cli_path(path: &Path) -> Cow<'_, Path> {
+    if path.is_relative() && path.as_os_str().as_bytes().starts_with(b"-") {
+        let mut prefixed = OsString::from("./");
+        prefixed.push(path.as_os_str());
+        return Cow::Owned(PathBuf::from(prefixed));
+    }
+    Cow::Borrowed(path)
+}
+
 fn list_squashfs(
     path: &Path,
     offset: u64,
     max_depth: Option<u32>,
     subpaths: &[&str],
 ) -> Result<Vec<ArchiveEntry>, String> {
+    let cli_path = safe_cli_path(path);
     let mut cmd = Command::new("unsquashfs");
     cmd.arg("-o")
         .arg(offset.to_string())
@@ -562,7 +575,7 @@ fn list_squashfs(
     if let Some(depth) = max_depth {
         cmd.arg("-max-depth").arg(depth.to_string());
     }
-    cmd.arg(path);
+    cmd.arg(cli_path.as_ref());
     for sub in subpaths {
         cmd.arg(sub);
     }
@@ -672,6 +685,7 @@ fn cat_squashfs_member(
         return Err(format!("refusing unsafe archive member path '{member}'"));
     }
 
+    let cli_path = safe_cli_path(path);
     let mut child = Command::new("unsquashfs")
         .arg("-o")
         .arg(offset.to_string())
@@ -679,11 +693,11 @@ fn cat_squashfs_member(
         .arg("-n")
         .arg("-no-wildcards")
         .arg("-cat")
-        .arg(path)
+        .arg(cli_path.as_ref())
         .arg(member)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
+        .stderr(Stdio::null())
         .spawn()
         .map_err(|e| format!("failed to spawn unsquashfs -cat: {e}"))?;
 
@@ -694,28 +708,32 @@ fn cat_squashfs_member(
             .read_to_end(&mut buf)
             .map_err(|e| format!("failed reading unsquashfs output: {e}"))?;
     }
+    if buf.len() > max_bytes {
+        let _ = child.kill();
+    }
     let status = child
         .wait()
         .map_err(|e| format!("failed waiting on unsquashfs: {e}"))?;
 
+    if buf.len() > max_bytes {
+        return Err(format!(
+            "archive member '{member}' exceeds safety limit ({max_bytes} bytes)"
+        ));
+    }
     if !status.success() {
         return Err(format!("unsquashfs -cat failed for '{member}'"));
     }
     if buf.is_empty() {
         return Err(format!("archive member '{member}' is empty"));
     }
-    if buf.len() > max_bytes {
-        return Err(format!(
-            "archive member '{member}' exceeds safety limit ({max_bytes} bytes)"
-        ));
-    }
     Ok(buf)
 }
 
 fn extract_type1_assets(path: &Path) -> Result<ExtractedAssets, String> {
+    let cli_path = safe_cli_path(path);
     let output = Command::new("bsdtar")
         .arg("-tf")
-        .arg(path)
+        .arg(cli_path.as_ref())
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -792,9 +810,13 @@ fn extract_type1_assets(path: &Path) -> Result<ExtractedAssets, String> {
 }
 
 fn cat_bsdtar_member(path: &Path, member: &str, max_bytes: usize) -> Result<Vec<u8>, String> {
+    if member.is_empty() || member.starts_with('-') || member.contains("..") {
+        return Err(format!("refusing unsafe archive member path '{member}'"));
+    }
+    let cli_path = safe_cli_path(path);
     let mut child = Command::new("bsdtar")
         .arg("-xOf")
-        .arg(path)
+        .arg(cli_path.as_ref())
         .arg(member)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -808,6 +830,9 @@ fn cat_bsdtar_member(path: &Path, member: &str, max_bytes: usize) -> Result<Vec<
             .take((max_bytes + 1) as u64)
             .read_to_end(&mut buf)
             .map_err(|e| format!("failed reading bsdtar output: {e}"))?;
+    }
+    if buf.len() > max_bytes {
+        let _ = child.kill();
     }
     let status = child
         .wait()

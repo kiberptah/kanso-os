@@ -72,8 +72,21 @@ pub fn has_flatpak_bundle_magic(path: &Path) -> bool {
     f.read_exact(&mut buf).is_ok() && &buf == FLATPAK_BUNDLE_MAGIC
 }
 
-/// Safely inspects a `.flatpak` single-file bundle using `libflatpak`.
-pub fn inspect_bundle(path: &Path) -> Result<BundleInspection, String> {
+const MAX_APPSTREAM_XML_BYTES: usize = 4 * 1024 * 1024;
+
+struct BundleRefGuard(*mut c_void);
+
+impl Drop for BundleRefGuard {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            unsafe {
+                g_object_unref(self.0);
+            }
+        }
+    }
+}
+
+fn open_flatpak_bundle_ref(path: &Path) -> Result<BundleRefGuard, String> {
     if !path.is_file() {
         return Err(format!("Flatpak bundle not found: {}", path.display()));
     }
@@ -108,26 +121,33 @@ pub fn inspect_bundle(path: &Path) -> Result<BundleInspection, String> {
             return Err(format!("Cannot inspect Flatpak bundle: {msg}"));
         }
 
-        let app_id = borrowed_cstr(flatpak_ref_get_name(bundle)).unwrap_or_default();
-        let arch = borrowed_cstr(flatpak_ref_get_arch(bundle)).unwrap_or_default();
-        let branch =
-            borrowed_cstr(flatpak_ref_get_branch(bundle)).unwrap_or_else(|| "stable".to_string());
-        let is_runtime = flatpak_ref_get_kind(bundle) == 1;
-        let origin = owned_cstr(flatpak_bundle_ref_get_origin(bundle));
-        let installed_size_bytes = flatpak_bundle_ref_get_installed_size(bundle);
-        let runtime_repo_url = owned_cstr(flatpak_bundle_ref_get_runtime_repo_url(bundle));
+        Ok(BundleRefGuard(bundle))
+    }
+}
 
-        let metadata_ini = read_gbytes(flatpak_bundle_ref_get_metadata(bundle))
+/// Safely inspects a `.flatpak` single-file bundle using `libflatpak`.
+pub fn inspect_bundle(path: &Path) -> Result<BundleInspection, String> {
+    let bundle = open_flatpak_bundle_ref(path)?;
+
+    unsafe {
+        let app_id = borrowed_cstr(flatpak_ref_get_name(bundle.0)).unwrap_or_default();
+        let arch = borrowed_cstr(flatpak_ref_get_arch(bundle.0)).unwrap_or_default();
+        let branch =
+            borrowed_cstr(flatpak_ref_get_branch(bundle.0)).unwrap_or_else(|| "stable".to_string());
+        let is_runtime = flatpak_ref_get_kind(bundle.0) == 1;
+        let origin = owned_cstr(flatpak_bundle_ref_get_origin(bundle.0));
+        let installed_size_bytes = flatpak_bundle_ref_get_installed_size(bundle.0);
+        let runtime_repo_url = owned_cstr(flatpak_bundle_ref_get_runtime_repo_url(bundle.0));
+
+        let metadata_ini = read_gbytes(flatpak_bundle_ref_get_metadata(bundle.0))
             .and_then(|b| String::from_utf8(b).ok());
 
-        let appstream = read_gbytes(flatpak_bundle_ref_get_appstream(bundle))
+        let appstream = read_gbytes(flatpak_bundle_ref_get_appstream(bundle.0))
             .and_then(|raw| decompress_maybe_gzip(&raw))
             .map(|xml| parse_appstream_xml(&xml))
             .unwrap_or_default();
 
-        let icon = extract_bundle_icon(bundle);
-
-        g_object_unref(bundle);
+        let icon = extract_bundle_icon(bundle.0);
 
         if app_id.is_empty() {
             return Err(
@@ -152,7 +172,8 @@ pub fn inspect_bundle(path: &Path) -> Result<BundleInspection, String> {
 
 /// Fast path for `tumbler` thumbnailing: extracts only the embedded PNG icon from a `.flatpak` bundle.
 pub fn extract_bundle_icon_only(path: &Path) -> Result<Option<LoadedIcon>, String> {
-    Ok(inspect_bundle(path)?.icon)
+    let bundle = open_flatpak_bundle_ref(path)?;
+    Ok(unsafe { extract_bundle_icon(bundle.0) })
 }
 
 unsafe fn borrowed_cstr(ptr: *const c_char) -> Option<String> {
@@ -220,13 +241,29 @@ pub fn decompress_maybe_gzip(raw: &[u8]) -> Option<String> {
             .stderr(Stdio::null())
             .spawn()
             .ok()?;
-        if let Some(mut stdin) = child.stdin.take() {
-            let _ = stdin.write_all(raw);
+        let mut stdin = child.stdin.take()?;
+        let stdout = child.stdout.take()?;
+
+        let mut buf = Vec::new();
+        let read_res = std::thread::scope(|s| {
+            s.spawn(move || {
+                let _ = stdin.write_all(raw);
+            });
+            let res = stdout
+                .take((MAX_APPSTREAM_XML_BYTES + 1) as u64)
+                .read_to_end(&mut buf);
+            if res.is_err() || buf.len() > MAX_APPSTREAM_XML_BYTES {
+                let _ = child.kill();
+            }
+            res
+        });
+
+        let status = child.wait().ok()?;
+        if read_res.is_err() || buf.len() > MAX_APPSTREAM_XML_BYTES || !status.success() {
+            return None;
         }
-        let output = child.wait_with_output().ok()?;
-        if output.status.success() {
-            return String::from_utf8(output.stdout).ok();
-        }
+        String::from_utf8(buf).ok()
+    } else if raw.len() > MAX_APPSTREAM_XML_BYTES {
         None
     } else {
         String::from_utf8(raw.to_vec()).ok()
@@ -460,5 +497,66 @@ mod tests {
         assert_eq!(inspected.appstream.name.as_deref(), Some("Test Bundle App"));
         assert_eq!(inspected.appstream.version.as_deref(), Some("1.2.3"));
         assert!(inspected.icon.is_some());
+
+        let icon_only = extract_bundle_icon_only(&bundle_path).expect("icon-only fast path");
+        assert!(icon_only.is_some());
+    }
+
+    #[test]
+    fn decompress_maybe_gzip_handles_over_64k_compressed_and_rejects_oversized() {
+        // Generate incompressible pseudo-random ASCII > 64 KiB compressed (yet < 4 MiB uncompressed)
+        // so both stdin and stdout pipes exceed the 64 KiB kernel pipe buffer simultaneously.
+        let mut payload = String::with_capacity(140_000);
+        let mut state: u64 = 0x9E37_79B9_7F4A_7C15;
+        for _ in 0..140_000 {
+            state = state.wrapping_mul(6364136223846793005).wrapping_add(1);
+            let ch = (b'a' + ((state >> 32) % 26) as u8) as char;
+            payload.push(ch);
+        }
+
+        let gz_large = Command::new("gzip")
+            .arg("-c")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .and_then(|mut c| {
+                let mut sin = c.stdin.take().unwrap();
+                let body = payload.as_bytes();
+                std::thread::scope(|s| {
+                    s.spawn(move || {
+                        let _ = sin.write_all(body);
+                    });
+                    c.wait_with_output()
+                })
+            })
+            .unwrap();
+        assert!(gz_large.status.success());
+        assert!(
+            gz_large.stdout.len() > 65_536,
+            "compressed fixture must exceed 64 KiB pipe buffer (got {})",
+            gz_large.stdout.len()
+        );
+        let decoded = decompress_maybe_gzip(&gz_large.stdout).expect("must decompress >64 KiB");
+        assert_eq!(decoded, payload);
+
+        // Oversized uncompressed output (4 MiB + 1 KiB) must be rejected without OOM.
+        let bomb_raw = vec![b'A'; MAX_APPSTREAM_XML_BYTES + 1024];
+        let gz_bomb = Command::new("gzip")
+            .arg("-c")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .and_then(|mut c| {
+                let mut sin = c.stdin.take().unwrap();
+                std::thread::scope(|s| {
+                    s.spawn(move || {
+                        let _ = sin.write_all(&bomb_raw);
+                    });
+                    c.wait_with_output()
+                })
+            })
+            .unwrap();
+        assert!(gz_bomb.status.success());
+        assert!(decompress_maybe_gzip(&gz_bomb.stdout).is_none());
     }
 }

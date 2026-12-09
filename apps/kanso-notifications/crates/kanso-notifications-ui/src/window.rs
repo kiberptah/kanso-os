@@ -570,9 +570,12 @@ fn resolve_gtk_icon_name(preferred: &str) -> String {
     "preferences-system-notifications-symbolic".to_string()
 }
 
-fn build_app_icon_image(preferred: &str, pixel_size: i32) -> Image {
-    let trimmed = preferred.trim();
-    let file_path = if let Some(rest) = trimmed.strip_prefix("file://") {
+const MAX_NOTIFICATION_IMAGE_BYTES: u64 = 10 * 1024 * 1024;
+const MAX_NOTIFICATION_PIXBUF_DIM: i32 = 512;
+
+fn resolve_local_file_path(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if let Some(rest) = trimmed.strip_prefix("file://") {
         Some(
             glib::filename_from_uri(trimmed)
                 .ok()
@@ -583,10 +586,37 @@ fn build_app_icon_image(preferred: &str, pixel_size: i32) -> Image {
         Some(trimmed.to_string())
     } else {
         None
-    };
+    }
+}
 
-    if let Some(path) = file_path {
-        if let Ok(pb) = Pixbuf::from_file_at_scale(&path, pixel_size, pixel_size, true) {
+fn load_bounded_pixbuf_from_file(
+    path: &str,
+    max_w: i32,
+    max_h: i32,
+    allow_upscale: bool,
+) -> Option<Pixbuf> {
+    let meta = fs::metadata(path).ok()?;
+    if !meta.is_file() || meta.len() > MAX_NOTIFICATION_IMAGE_BYTES {
+        return None;
+    }
+    let (req_w, req_h) = match Pixbuf::file_info(path) {
+        Some((_, w, h)) if w > 0 && h > 0 => {
+            if allow_upscale {
+                (max_w, max_h)
+            } else {
+                (w.min(max_w), h.min(max_h))
+            }
+        }
+        Some(_) => return None,
+        None => (max_w, max_h),
+    };
+    Pixbuf::from_file_at_scale(path, req_w, req_h, true).ok()
+}
+
+fn build_app_icon_image(preferred: &str, pixel_size: i32) -> Image {
+    let trimmed = preferred.trim();
+    if let Some(path) = resolve_local_file_path(trimmed) {
+        if let Some(pb) = load_bounded_pixbuf_from_file(&path, pixel_size, pixel_size, true) {
             let img = Image::from_pixbuf(Some(&pb));
             img.set_valign(Align::Center);
             return img;
@@ -601,6 +631,9 @@ fn build_app_icon_image(preferred: &str, pixel_size: i32) -> Image {
 }
 
 fn decode_raw_pixbuf(raw: &RawImageData) -> Option<Pixbuf> {
+    if !raw.is_valid() {
+        return None;
+    }
     let bytes = glib::Bytes::from(&raw.data);
     Some(Pixbuf::from_bytes(
         &bytes,
@@ -648,7 +681,12 @@ fn load_notification_pixbuf(rec: &NotificationRecord) -> Option<Pixbuf> {
                 }
             }
             NotificationImage::FilePath(path) => {
-                if let Ok(pb) = Pixbuf::from_file(path) {
+                if let Some(pb) = load_bounded_pixbuf_from_file(
+                    path,
+                    MAX_NOTIFICATION_PIXBUF_DIM,
+                    MAX_NOTIFICATION_PIXBUF_DIM,
+                    false,
+                ) {
                     return Some(pb);
                 }
             }
@@ -664,12 +702,22 @@ fn load_notification_pixbuf(rec: &NotificationRecord) -> Option<Pixbuf> {
         }
     }
     if let Some(ref thumb) = rec.thumbnail_path {
-        if let Ok(pb) = Pixbuf::from_file(thumb) {
+        if let Some(pb) = load_bounded_pixbuf_from_file(
+            thumb,
+            MAX_NOTIFICATION_PIXBUF_DIM,
+            MAX_NOTIFICATION_PIXBUF_DIM,
+            false,
+        ) {
             return Some(pb);
         }
     }
-    if rec.app_icon.starts_with('/') {
-        if let Ok(pb) = Pixbuf::from_file(&rec.app_icon) {
+    if let Some(path) = resolve_local_file_path(&rec.app_icon) {
+        if let Some(pb) = load_bounded_pixbuf_from_file(
+            &path,
+            MAX_NOTIFICATION_PIXBUF_DIM,
+            MAX_NOTIFICATION_PIXBUF_DIM,
+            false,
+        ) {
             return Some(pb);
         }
     }
@@ -744,9 +792,34 @@ fn build_rounded_pixbuf_widget(
     area
 }
 
+fn reap_child_async(mut child: std::process::Child) {
+    std::thread::spawn(move || {
+        let _ = child.wait();
+    });
+}
+
+fn sanitize_desktop_id(raw: &str) -> Option<&str> {
+    let clean = raw.trim().strip_suffix(".desktop").unwrap_or(raw.trim());
+    if clean.is_empty()
+        || clean.starts_with('-')
+        || clean.contains('/')
+        || clean.contains('\\')
+        || clean.contains("..")
+        || clean.contains('\0')
+    {
+        return None;
+    }
+    Some(clean)
+}
+
 fn spawn_open_uri_with_token(uri: &str, token: Option<&str>) {
+    let trimmed = uri.trim();
+    if trimmed.is_empty() {
+        return;
+    }
     let mut cmd = Command::new("xdg-open");
-    cmd.arg(uri)
+    cmd.arg("--")
+        .arg(trimmed)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
@@ -756,19 +829,18 @@ fn spawn_open_uri_with_token(uri: &str, token: Option<&str>) {
             cmd.env("DESKTOP_STARTUP_ID", tok);
         }
     }
-    let _ = cmd.spawn();
+    if let Ok(child) = cmd.spawn() {
+        reap_child_async(child);
+    }
 }
 
 fn spawn_desktop_app_with_token(desktop_id: &str, token: Option<&str>) {
-    let clean = desktop_id
-        .trim()
-        .strip_suffix(".desktop")
-        .unwrap_or(desktop_id.trim());
-    if clean.is_empty() {
+    let Some(clean) = sanitize_desktop_id(desktop_id) else {
         return;
-    }
+    };
     let mut cmd = Command::new("gtk-launch");
-    cmd.arg(clean)
+    cmd.arg("--")
+        .arg(clean)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
@@ -778,7 +850,9 @@ fn spawn_desktop_app_with_token(desktop_id: &str, token: Option<&str>) {
             cmd.env("DESKTOP_STARTUP_ID", tok);
         }
     }
-    let _ = cmd.spawn();
+    if let Ok(child) = cmd.spawn() {
+        reap_child_async(child);
+    }
 }
 
 impl DaemonState {
@@ -1980,6 +2054,9 @@ fn activate_restored_notification_app(state_rc: &Rc<RefCell<DaemonState>>, id: u
         let Some(desktop_id) = de else {
             return;
         };
+        if sanitize_desktop_id(&desktop_id).is_none() {
+            return;
+        }
         let token = mint_activation_token(&s.center_window, Some(&desktop_id));
         (desktop_id, token)
     };
@@ -3189,17 +3266,16 @@ fn handle_incoming_notification(
     state_rc: &Rc<RefCell<DaemonState>>,
     mut incoming: IncomingNotification,
 ) -> u32 {
-    let raw_for_thumb = if !incoming.hints.transient {
-        match incoming.hints.image {
-            Some(NotificationImage::Raw(ref raw)) => Some(raw.clone()),
-            _ => None,
-        }
-    } else {
-        None
-    };
-
-    let (outcome, paths_clone, persist_thumbs) = {
+    let now_ms = now_epoch_ms();
+    let (target_id, paths_clone, persist_thumbs) = {
         let mut s = state_rc.borrow_mut();
+        let expired = s.store.prune_expired(now_ms);
+        if !expired.closed_dbus.is_empty() {
+            s.emit_closed_list(&expired.closed_dbus);
+        }
+        if !expired.permanently_removed.is_empty() {
+            remove_thumbnails_for_ids(&s.paths, &expired.permanently_removed);
+        }
         if let Some(meta) = s
             .desktop_index
             .lookup(incoming.hints.desktop_entry.as_deref(), &incoming.app_name)
@@ -3211,21 +3287,33 @@ fn handle_incoming_notification(
                 incoming.resolved_app_icon = meta.icon.clone();
             }
         }
-        let outcome = s.store.notify(incoming, now_epoch_ms());
-        (outcome, s.paths.clone(), s.config.persist_thumbnails)
+        (
+            s.store.peek_target_id(&incoming),
+            s.paths.clone(),
+            s.config.persist_thumbnails,
+        )
     };
 
-    // Cache tiny 44x44 PNG avatar thumbnail on disk for persisted raw `image-data` notifications
-    if persist_thumbs {
-        if let Some(ref raw) = raw_for_thumb {
-            if let Some(thumb_path) = cache_raw_avatar_thumbnail(&paths_clone, outcome.id, raw) {
-                state_rc
-                    .borrow_mut()
-                    .store
-                    .set_thumbnail_path(outcome.id, thumb_path);
+    // Cache tiny 44x44 PNG avatar thumbnail on disk and replace `NotificationImage::Raw`
+    // before storing in `NotificationStore` so multi-MB raw buffers are not retained in RAM.
+    let mut cached_thumb_path: Option<String> = None;
+    if persist_thumbs && !incoming.hints.transient {
+        if let Some(NotificationImage::Raw(ref raw)) = incoming.hints.image {
+            if let Some(thumb_path) = cache_raw_avatar_thumbnail(&paths_clone, target_id, raw) {
+                cached_thumb_path = Some(thumb_path.clone());
+                incoming.hints.image = Some(NotificationImage::FilePath(thumb_path));
             }
         }
     }
+
+    let outcome = {
+        let mut s = state_rc.borrow_mut();
+        let outcome = s.store.notify(incoming, now_ms);
+        if let Some(thumb_path) = cached_thumb_path {
+            s.store.set_thumbnail_path(outcome.id, thumb_path);
+        }
+        outcome
+    };
 
     if !outcome.closed_ids.is_empty() {
         state_rc.borrow().emit_closed_list(&outcome.closed_ids);

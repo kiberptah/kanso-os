@@ -31,6 +31,7 @@ struct DaemonState {
     cfg_path: PathBuf,
     listener: Option<UnixListener>,
     loaded: HashMap<String, LoadedEntry>,
+    loaded_order: Vec<String>,
     load_errors: HashMap<String, String>,
     routes: Vec<RouteStatus>,
 }
@@ -42,8 +43,39 @@ impl DaemonState {
             cfg_path,
             listener: Some(listener),
             loaded: HashMap::new(),
+            loaded_order: Vec::new(),
             load_errors: HashMap::new(),
             routes: Vec::new(),
+        }
+    }
+
+    fn record_loaded(&mut self, key: String, entry: LoadedEntry) {
+        self.loaded.insert(key.clone(), entry);
+        self.loaded_order.retain(|k| k != &key);
+        self.loaded_order.push(key);
+    }
+
+    fn remove_loaded(&mut self, key: &str) {
+        self.loaded.remove(key);
+        self.loaded_order.retain(|k| k != key);
+    }
+
+    fn unload_stale_with<F>(&mut self, desired_keys: &HashSet<&str>, mut unload_fn: F)
+    where
+        F: FnMut(&str),
+    {
+        // Unload modules no longer present in the plan in reverse insertion order for voice chain safety
+        let stale_keys: Vec<String> = self
+            .loaded_order
+            .iter()
+            .rev()
+            .filter(|k| !desired_keys.contains(k.as_str()))
+            .cloned()
+            .collect();
+        for key in stale_keys {
+            unload_fn(&key);
+            self.remove_loaded(&key);
+            self.load_errors.remove(&key);
         }
     }
 
@@ -62,18 +94,10 @@ impl DaemonState {
 
         let desired_keys: HashSet<&str> = plan.modules.iter().map(|m| m.key.as_str()).collect();
 
-        // 1. Unload modules no longer present in the plan (reverse order for voice chain safety)
-        let stale_keys: Vec<String> = self
-            .loaded
-            .keys()
-            .filter(|k| !desired_keys.contains(k.as_str()))
-            .cloned()
-            .collect();
-        for key in stale_keys {
-            daemon_unload_module(daemon, &key);
-            self.loaded.remove(&key);
-            self.load_errors.remove(&key);
-        }
+        // 1. Unload modules no longer present in the plan (reverse insertion order for voice chain safety)
+        self.unload_stale_with(&desired_keys, |key| {
+            daemon_unload_module(daemon, key);
+        });
 
         // 2. Load new or modified modules in deterministic plan order (AEC before RNNoise!)
         let mut active_routes: Vec<RouteStatus> = Vec::new();
@@ -94,7 +118,7 @@ impl DaemonState {
                     &planned.pw_args_spa_json,
                 ) {
                     Ok(()) => {
-                        self.loaded.insert(
+                        self.record_loaded(
                             planned.key.clone(),
                             LoadedEntry {
                                 pw_module_name: planned.pw_module_name.clone(),
@@ -108,7 +132,7 @@ impl DaemonState {
                             "kanso-audio-router: failed to load {} ({}): {}",
                             planned.key, planned.pw_module_name, err
                         );
-                        self.loaded.remove(&planned.key);
+                        self.remove_loaded(&planned.key);
                         self.load_errors.insert(planned.key.clone(), err);
                     }
                 }
@@ -345,4 +369,65 @@ pub fn run_daemon() -> Result<(), String> {
         });
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn mk_entry(name: &str) -> LoadedEntry {
+        LoadedEntry {
+            pw_module_name: name.to_string(),
+            pw_args_spa_json: "{}".to_string(),
+        }
+    }
+
+    #[test]
+    fn unload_stale_runs_in_reverse_insertion_order() {
+        let mut state = DaemonState {
+            config: AudioRoutingConfig::default(),
+            cfg_path: PathBuf::from("/tmp/audio-routing.json"),
+            listener: None,
+            loaded: HashMap::new(),
+            loaded_order: Vec::new(),
+            load_errors: HashMap::new(),
+            routes: Vec::new(),
+        };
+
+        state.record_loaded(
+            "split:out1".to_string(),
+            mk_entry("libpipewire-module-loopback"),
+        );
+        state.record_loaded(
+            "voice:aec".to_string(),
+            mk_entry("libpipewire-module-echo-cancel"),
+        );
+        state.record_loaded(
+            "voice:rnnoise".to_string(),
+            mk_entry("libpipewire-module-filter-chain"),
+        );
+        state.record_loaded(
+            "mirror:m1".to_string(),
+            mk_entry("libpipewire-module-combine-stream"),
+        );
+
+        // Re-inserting an existing key moves it to the end without duplicating it
+        state.record_loaded(
+            "voice:aec".to_string(),
+            mk_entry("libpipewire-module-echo-cancel"),
+        );
+        assert_eq!(
+            state.loaded_order,
+            vec!["split:out1", "voice:rnnoise", "mirror:m1", "voice:aec"]
+        );
+
+        let desired: HashSet<&str> = ["split:out1"].into_iter().collect();
+        let mut unloaded = Vec::new();
+        state.unload_stale_with(&desired, |key| unloaded.push(key.to_string()));
+
+        assert_eq!(unloaded, vec!["voice:aec", "mirror:m1", "voice:rnnoise"]);
+        assert_eq!(state.loaded_order, vec!["split:out1"]);
+        assert_eq!(state.loaded.len(), 1);
+        assert!(state.loaded.contains_key("split:out1"));
+    }
 }

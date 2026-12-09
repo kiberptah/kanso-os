@@ -879,8 +879,29 @@ impl PickerUi {
                 let Some(u) = ui_weak.upgrade() else {
                     return Propagation::Proceed;
                 };
-                let prop = u.borrow_mut().handle_key_press(ev);
-                prop
+                // Drop `borrow_mut()` before mutating `search_entry` text because `set_text`
+                // synchronously triggers `connect_changed`, which calls `u.borrow_mut()`.
+                let (action, search_entry) = {
+                    let mut this = u.borrow_mut();
+                    (this.handle_key_press(ev), this.search_entry.clone())
+                };
+                match action {
+                    KeyPressAction::Done(prop) => prop,
+                    KeyPressAction::ClearSearch => {
+                        search_entry.set_text("");
+                        Propagation::Stop
+                    }
+                    KeyPressAction::FocusSearch => {
+                        search_entry.grab_focus();
+                        Propagation::Stop
+                    }
+                    KeyPressAction::SetSearchAndFocus(text) => {
+                        search_entry.set_text(&text);
+                        search_entry.grab_focus();
+                        search_entry.set_position(-1);
+                        Propagation::Stop
+                    }
+                }
             });
         }
 
@@ -1417,7 +1438,7 @@ impl PickerUi {
         self.close_picker();
     }
 
-    fn handle_key_press(&mut self, ev: &gtk::gdk::EventKey) -> Propagation {
+    fn handle_key_press(&mut self, ev: &gtk::gdk::EventKey) -> KeyPressAction {
         let keyval = ev.keyval();
         let mods = ev.state();
         let ctrl = mods.contains(ModifierType::CONTROL_MASK);
@@ -1425,16 +1446,15 @@ impl PickerUi {
 
         if keyval == keys::Escape {
             if self.state.active_tab == SourceTab::Windows && !self.state.search_query.is_empty() {
-                self.search_entry.set_text("");
-                return Propagation::Stop;
+                return KeyPressAction::ClearSearch;
             }
             self.close_picker();
-            return Propagation::Stop;
+            return KeyPressAction::Done(Propagation::Stop);
         }
 
         if keyval == keys::Return || keyval == keys::KP_Enter {
             self.confirm_and_close();
-            return Propagation::Stop;
+            return KeyPressAction::Done(Propagation::Stop);
         }
 
         if ctrl
@@ -1443,8 +1463,7 @@ impl PickerUi {
         {
             self.search_revealed = true;
             self.sync_search_visibility();
-            self.search_entry.grab_focus();
-            return Propagation::Stop;
+            return KeyPressAction::FocusSearch;
         }
 
         if (keyval == keys::Tab || keyval == keys::ISO_Left_Tab)
@@ -1455,7 +1474,7 @@ impl PickerUi {
                 SourceTab::Windows => SourceTab::Screens,
             };
             self.switch_tab(next);
-            return Propagation::Stop;
+            return KeyPressAction::Done(Propagation::Stop);
         }
 
         let nav = match keyval {
@@ -1472,7 +1491,7 @@ impl PickerUi {
             if let Some(next_id) = self.state.move_selection(dir, cols) {
                 self.select_source(next_id);
             }
-            return Propagation::Stop;
+            return KeyPressAction::Done(Propagation::Stop);
         }
 
         if !search_focused
@@ -1487,16 +1506,20 @@ impl PickerUi {
                     self.sync_search_visibility();
                     let mut current = self.search_entry.text().to_string();
                     current.push(ch);
-                    self.search_entry.set_text(&current);
-                    self.search_entry.grab_focus();
-                    self.search_entry.set_position(-1);
-                    return Propagation::Stop;
+                    return KeyPressAction::SetSearchAndFocus(current);
                 }
             }
         }
 
-        Propagation::Proceed
+        KeyPressAction::Done(Propagation::Proceed)
     }
+}
+
+enum KeyPressAction {
+    Done(Propagation),
+    ClearSearch,
+    FocusSearch,
+    SetSearchAndFocus(String),
 }
 
 struct BuiltCard {

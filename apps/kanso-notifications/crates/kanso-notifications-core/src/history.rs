@@ -12,8 +12,8 @@ use crate::paths::KansoNotificationPaths;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::fs;
-use std::io;
-use std::os::unix::fs::PermissionsExt;
+use std::io::{self, Write};
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::Path;
 
 const HISTORY_SCHEMA_VERSION: u32 = 1;
@@ -124,9 +124,26 @@ pub fn save_persisted_history(
         .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
 
     let tmp_path = history_path.with_extension("json.tmp");
-    fs::write(&tmp_path, format!("{json}\n"))?;
+    let _ = fs::remove_file(&tmp_path);
+    let mut tmp_file = fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(&tmp_path)?;
+    if let Err(err) = tmp_file
+        .write_all(json.as_bytes())
+        .and_then(|()| tmp_file.write_all(b"\n"))
+    {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(err);
+    }
+    drop(tmp_file);
     let _ = fs::set_permissions(&tmp_path, fs::Permissions::from_mode(0o600));
-    fs::rename(&tmp_path, &history_path)?;
+    if let Err(err) = fs::rename(&tmp_path, &history_path) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(err);
+    }
     Ok(())
 }
 
@@ -351,5 +368,30 @@ mod tests {
         prune_orphaned_thumbnails(&paths, &store2.all_live_ids());
         assert!(!paths.thumb_path(1).exists());
         assert!(!paths.thumb_path(999).exists());
+    }
+
+    #[test]
+    fn saves_history_file_with_0600_permissions() {
+        let tmp = TempDir::new().unwrap();
+        let paths = KansoNotificationPaths::new(Some(tmp.path().to_path_buf()));
+        let mut store = NotificationStore::new(NotificationsConfig::default());
+        store.notify(
+            IncomingNotification {
+                app_name: "App".into(),
+                resolved_app_name: None,
+                resolved_app_icon: None,
+                replaces_id: 0,
+                app_icon: String::new(),
+                summary: "Secret".into(),
+                body: "Sensitive body".into(),
+                actions: vec![],
+                hints: NotificationHints::default(),
+                expire_timeout_ms: -1,
+            },
+            1_000,
+        );
+        save_persisted_history(&paths, &store, 1_000).unwrap();
+        let meta = fs::metadata(paths.history_file_path()).unwrap();
+        assert_eq!(meta.permissions().mode() & 0o777, 0o600);
     }
 }

@@ -375,7 +375,8 @@ pub fn parse_remotes_tsv(raw: &str, scope: InstallScope) -> Vec<ConfiguredRemote
     remotes
 }
 
-/// Finds a configured enabled remote matching the given URL (preferred) or suggested remote name.
+/// Finds a configured enabled remote matching the given URL, or (only when `repo_url` is `None`)
+/// matching the suggested remote name.
 pub fn find_matching_remote(
     remotes: &[ConfiguredRemote],
     repo_url: Option<&str>,
@@ -383,12 +384,10 @@ pub fn find_matching_remote(
 ) -> Option<ConfiguredRemote> {
     if let Some(url) = repo_url {
         let norm = normalize_repo_url(url);
-        if let Some(found) = remotes
+        return remotes
             .iter()
             .find(|r| !r.disabled && normalize_repo_url(&r.url) == norm)
-        {
-            return Some(found.clone());
-        }
+            .cloned();
     }
     if let Some(name) = suggested_name {
         if let Some(found) = remotes
@@ -841,7 +840,11 @@ pub fn strip_ansi_escapes(raw: &str) -> String {
                     }
                 }
                 _ => {
-                    i += 1;
+                    if let Some(ch) = raw[i..].chars().next() {
+                        i += ch.len_utf8();
+                    } else {
+                        i += 1;
+                    }
                 }
             }
         } else {
@@ -1129,5 +1132,41 @@ Installed Size: 599.1 MB
         );
         assert_eq!(merge_flatpak_extra_languages("de;ru", &["de"]), None);
         assert_eq!(merge_flatpak_extra_languages("de", &["de"]), None);
+    }
+
+    #[test]
+    fn find_matching_remote_never_falls_back_to_suggested_name_when_url_is_given() {
+        let remotes = vec![ConfiguredRemote {
+            name: "flathub".to_string(),
+            title: "Flathub".to_string(),
+            url: "https://dl.flathub.org/repo/".to_string(),
+            scope: InstallScope::System,
+            disabled: false,
+        }];
+
+        // Spoofed Url= with SuggestRemoteName=flathub must NOT match the trusted flathub remote.
+        assert!(find_matching_remote(
+            &remotes,
+            Some("https://evil.example.org/repo/"),
+            Some("flathub"),
+        )
+        .is_none());
+
+        // Matching normalized URL resolves even if SuggestRemoteName differs.
+        let matched = find_matching_remote(
+            &remotes,
+            Some("https://dl.flathub.org/repo"),
+            Some("other-name"),
+        );
+        assert_eq!(matched.as_ref().map(|r| r.name.as_str()), Some("flathub"));
+
+        // Suggested name fallback only applies when repo_url is None.
+        let by_name = find_matching_remote(&remotes, None, Some("flathub"));
+        assert_eq!(by_name.as_ref().map(|r| r.name.as_str()), Some("flathub"));
+    }
+
+    #[test]
+    fn strip_ansi_escapes_handles_multibyte_char_after_esc() {
+        assert_eq!(strip_ansi_escapes("\x1b█progress"), "progress");
     }
 }

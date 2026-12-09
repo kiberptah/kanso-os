@@ -6,10 +6,11 @@ use gtk::gio::{
 };
 use gtk::glib::{self, ToVariant, Variant};
 use kanso_notifications_core::model::{
-    CloseReason, IncomingNotification, NotificationAction, NotificationHints, NotificationImage,
-    RawImageData, Urgency,
+    validate_raw_image_metadata, CloseReason, IncomingNotification, NotificationAction,
+    NotificationHints, NotificationImage, RawImageData, Urgency,
 };
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
@@ -85,6 +86,7 @@ thread_local! {
 
 pub struct NotificationBus {
     conn: Arc<Mutex<Option<DBusConnection>>>,
+    senders: Arc<Mutex<HashMap<u32, String>>>,
     _owner_id: OwnerId,
     _reg_id: Arc<Mutex<Option<RegistrationId>>>,
 }
@@ -103,9 +105,11 @@ impl NotificationBus {
         });
 
         let conn_slot: Arc<Mutex<Option<DBusConnection>>> = Arc::new(Mutex::new(None));
+        let senders_slot: Arc<Mutex<HashMap<u32, String>>> = Arc::new(Mutex::new(HashMap::new()));
         let reg_slot: Arc<Mutex<Option<RegistrationId>>> = Arc::new(Mutex::new(None));
 
         let conn_for_acquired = conn_slot.clone();
+        let senders_for_acquired = senders_slot.clone();
         let reg_for_acquired = reg_slot.clone();
 
         let owner_id = gio::bus_own_name(
@@ -134,10 +138,11 @@ impl NotificationBus {
                     return;
                 };
 
+                let senders_for_notify = senders_for_acquired.clone();
                 let reg = connection.register_object(
                     OBJECT_PATH,
                     &iface_info,
-                    move |_conn, _sender, _path, _iface, method, params, invocation| match method {
+                    move |_conn, sender, _path, _iface, method, params, invocation| match method {
                         "GetCapabilities" => {
                             let caps: Vec<&str> = SERVER_CAPABILITIES.to_vec();
                             invocation.return_value(Some(&(caps,).to_variant()));
@@ -162,6 +167,16 @@ impl NotificationBus {
                             } else {
                                 0
                             };
+                            if id > 0 {
+                                if let Ok(mut map) = senders_for_notify.lock() {
+                                    let s = sender.trim();
+                                    if !s.is_empty() {
+                                        map.insert(id, s.to_string());
+                                    } else {
+                                        map.remove(&id);
+                                    }
+                                }
+                            }
                             invocation.return_value(Some(&(id,).to_variant()));
                         }
                         "CloseNotification" => {
@@ -205,31 +220,40 @@ impl NotificationBus {
 
         Self {
             conn: conn_slot,
+            senders: senders_slot,
             _owner_id: owner_id,
             _reg_id: reg_slot,
         }
     }
 
+    fn sender_for(&self, id: u32) -> Option<String> {
+        self.senders.lock().ok()?.get(&id).cloned()
+    }
+
     pub fn emit_closed(&self, id: u32, reason: CloseReason) {
-        let Ok(guard) = self.conn.lock() else {
-            return;
-        };
-        let Some(ref conn) = *guard else {
-            return;
-        };
-        let _ = conn.emit_signal(
-            None,
-            OBJECT_PATH,
-            INTERFACE_NAME,
-            "NotificationClosed",
-            Some(&(id, reason.as_u32()).to_variant()),
-        );
+        if let Ok(guard) = self.conn.lock() {
+            if let Some(ref conn) = *guard {
+                let _ = conn.emit_signal(
+                    None,
+                    OBJECT_PATH,
+                    INTERFACE_NAME,
+                    "NotificationClosed",
+                    Some(&(id, reason.as_u32()).to_variant()),
+                );
+            }
+        }
+        if let Ok(mut map) = self.senders.lock() {
+            map.remove(&id);
+        }
     }
 
     pub fn emit_activation_token(&self, id: u32, token: &str) {
         if token.is_empty() {
             return;
         }
+        let Some(sender) = self.sender_for(id) else {
+            return;
+        };
         let Ok(guard) = self.conn.lock() else {
             return;
         };
@@ -237,7 +261,7 @@ impl NotificationBus {
             return;
         };
         let _ = conn.emit_signal(
-            None,
+            Some(sender.as_str()),
             OBJECT_PATH,
             INTERFACE_NAME,
             "ActivationToken",
@@ -262,6 +286,9 @@ impl NotificationBus {
     }
 
     pub fn emit_replied(&self, id: u32, text: &str) {
+        let Some(sender) = self.sender_for(id) else {
+            return;
+        };
         let Ok(guard) = self.conn.lock() else {
             return;
         };
@@ -269,7 +296,7 @@ impl NotificationBus {
             return;
         };
         let _ = conn.emit_signal(
-            None,
+            Some(sender.as_str()),
             OBJECT_PATH,
             INTERFACE_NAME,
             "NotificationReplied",
@@ -332,22 +359,20 @@ fn parse_raw_image(v: &Variant) -> Option<RawImageData> {
     let has_alpha = v.child_value(3).get::<bool>()?;
     let bits_per_sample = v.child_value(4).get::<i32>()?;
     let channels = v.child_value(5).get::<i32>()?;
-    if width <= 0
-        || height <= 0
-        || rowstride <= 0
-        || bits_per_sample != 8
-        || !(channels == 3 || channels == 4)
-        || width > 4096
-        || height > 4096
-    {
-        return None;
-    }
+
     let bytes_var = v.child_value(6);
-    let data = bytes_var.data_as_bytes().as_ref().to_vec();
-    let min_len = (height - 1) as usize * rowstride as usize + (width as usize * channels as usize);
-    if data.len() < min_len {
-        return None;
-    }
+    let raw_bytes = bytes_var.data_as_bytes();
+    let slice = raw_bytes.as_ref();
+    let min_len = validate_raw_image_metadata(
+        width,
+        height,
+        rowstride,
+        has_alpha,
+        bits_per_sample,
+        channels,
+        slice.len(),
+    )?;
+    let data = slice[..min_len].to_vec();
     Some(RawImageData {
         width,
         height,

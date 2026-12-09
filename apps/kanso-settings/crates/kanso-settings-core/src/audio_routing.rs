@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::env;
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::thread;
@@ -964,34 +965,62 @@ fn run_command_with_timeout(
         .spawn()
         .map_err(|e| format!("{program}: {e}"))?;
 
+    let mut stdout_pipe = child
+        .stdout
+        .take()
+        .ok_or_else(|| format!("{program}: missing stdout pipe"))?;
+    let mut stderr_pipe = child
+        .stderr
+        .take()
+        .ok_or_else(|| format!("{program}: missing stderr pipe"))?;
+
+    let stdout_thread = thread::spawn(move || -> std::io::Result<Vec<u8>> {
+        let mut buf = Vec::new();
+        stdout_pipe.read_to_end(&mut buf)?;
+        Ok(buf)
+    });
+    let stderr_thread = thread::spawn(move || -> std::io::Result<Vec<u8>> {
+        let mut buf = Vec::new();
+        stderr_pipe.read_to_end(&mut buf)?;
+        Ok(buf)
+    });
+
     let deadline = Instant::now() + Duration::from_millis(timeout_ms);
-    loop {
+    let wait_res = loop {
         match child.try_wait() {
-            Ok(Some(_)) => {
-                let out = child
-                    .wait_with_output()
-                    .map_err(|e| format!("{program} output: {e}"))?;
-                return Ok(CmdResult {
-                    success: out.status.success(),
-                    stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
-                    stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
-                });
-            }
+            Ok(Some(status)) => break Ok(status),
             Ok(None) => {
                 if Instant::now() >= deadline {
                     let _ = child.kill();
                     let _ = child.wait();
-                    return Err(format!("{program} timed out after {timeout_ms} ms"));
+                    break Err(format!("{program} timed out after {timeout_ms} ms"));
                 }
                 thread::sleep(Duration::from_millis(15));
             }
             Err(e) => {
                 let _ = child.kill();
                 let _ = child.wait();
-                return Err(format!("{program} wait failed: {e}"));
+                break Err(format!("{program} wait failed: {e}"));
             }
         }
-    }
+    };
+
+    let stdout_res = stdout_thread.join();
+    let stderr_res = stderr_thread.join();
+
+    let status = wait_res?;
+    let stdout_bytes = stdout_res
+        .map_err(|_| format!("{program} stdout reader thread panicked"))?
+        .map_err(|e| format!("{program} stdout: {e}"))?;
+    let stderr_bytes = stderr_res
+        .map_err(|_| format!("{program} stderr reader thread panicked"))?
+        .map_err(|e| format!("{program} stderr: {e}"))?;
+
+    Ok(CmdResult {
+        success: status.success(),
+        stdout: String::from_utf8_lossy(&stdout_bytes).into_owned(),
+        stderr: String::from_utf8_lossy(&stderr_bytes).into_owned(),
+    })
 }
 
 pub fn query_router_status() -> RouterStatus {
@@ -3604,5 +3633,24 @@ mod tests {
         );
         assert!(actions2.is_empty());
         assert!(pending.is_empty());
+    }
+
+    #[test]
+    fn run_command_with_timeout_drains_large_stdout_without_pipe_deadlock() {
+        let res = run_command_with_timeout(
+            "sh",
+            &[
+                "-c",
+                "head -c 204800 /dev/zero | tr '\\0' 'A'; head -c 131072 /dev/zero | tr '\\0' 'B' >&2",
+            ],
+            2000,
+        )
+        .expect("large stdout/stderr command must not deadlock or time out");
+
+        assert!(res.success);
+        assert_eq!(res.stdout.len(), 204_800);
+        assert!(res.stdout.bytes().all(|b| b == b'A'));
+        assert_eq!(res.stderr.len(), 131_072);
+        assert!(res.stderr.bytes().all(|b| b == b'B'));
     }
 }

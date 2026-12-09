@@ -101,8 +101,8 @@ fn drive_icon_name(drive: &StorageDrive) -> &'static str {
 fn policy_sync_targets(drives: &[StorageDrive]) -> (bool, bool) {
     let has_mounted = drives
         .iter()
-        .any(|d| d.is_connected && d.is_mounted() && (d.is_external || d.is_pinned()));
-    let has_pinned = drives.iter().any(|d| d.is_pinned());
+        .any(|d| d.is_external && d.is_connected && d.is_mounted());
+    let has_pinned = drives.iter().any(|d| d.is_external && d.is_pinned());
     (has_mounted, has_pinned)
 }
 
@@ -361,7 +361,7 @@ fn build_drive_row(refs: &Rc<StorageUiRefs>, drive: &StorageDrive) -> GtkBox {
         let drive_c = drive.clone();
         mount_btn.connect_clicked(move |btn| {
             btn.set_sensitive(false);
-            let qr = refs_c.state.borrow().quick_removal;
+            let qr = drive_c.is_external && refs_c.state.borrow().quick_removal;
             let name = drive_c.display_name();
             refs_c.footer.set_status_ok(&format!("Mounting {name}..."));
             let refs_done = refs_c.clone();
@@ -562,13 +562,14 @@ fn build_pin_drawer(refs: &Rc<StorageUiRefs>, drive: &StorageDrive) -> GtkBox {
         let drawer_c = drawer.clone();
         let uuid = drive.uuid.clone();
         let fstype = drive.fstype.clone();
+        let is_external = drive.is_external;
         confirm_btn.connect_clicked(move |btn| {
             let chosen = entry_c.text().trim().to_string();
             if validate_pin_name(&chosen).is_err() {
                 return;
             }
             btn.set_sensitive(false);
-            let qr = refs_c.state.borrow().quick_removal;
+            let qr = is_external && refs_c.state.borrow().quick_removal;
             refs_c
                 .footer
                 .set_status_ok(&format!("Authenticating to pin drive to /mnt/{chosen}..."));
@@ -578,7 +579,7 @@ fn build_pin_drawer(refs: &Rc<StorageUiRefs>, drive: &StorageDrive) -> GtkBox {
             let fs_c = fstype.clone();
             let chosen_c = chosen.clone();
             spawn_async(
-                move || run_pkexec_pin_drive(&uuid_c, &chosen_c, &fs_c, qr),
+                move || run_pkexec_pin_drive(&uuid_c, &chosen_c, &fs_c, is_external, qr),
                 move |res| {
                     schedule_refocus_own_window();
                     match res {
@@ -681,8 +682,8 @@ pub fn build_storage_page(paths: KansoPaths) -> BuiltPage {
     behavior_card.pack_start(&am_row, false, false, 0);
 
     let (qr_row, qr_ctrl) = make_setting_row(
-        "Quick Removal (Windows-like)",
-        "Flushes directory and journal metadata promptly (flush / dirsync / commit=1) on external mounts for safer unplugging. Turn off for Better Performance (full async write caching — always eject first).",
+        "Quick Removal (External Drives)",
+        "Applies to external drives only: uses flush on FAT32 and 1s commits (dirsync, commit=1) on ext4/Btrfs. exFAT and NTFS drives should still be safely ejected after writes (especially NTFS, where kernel ntfs3 refuses dirty volumes after surprise unplug). Turn off for Better Performance (full async write caching — always eject first).",
     );
     let quick_removal_sw = Switch::new();
     quick_removal_sw.set_active(initial_cfg.quick_removal);

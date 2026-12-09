@@ -8,26 +8,31 @@ use std::io::Write;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
+#[cfg(any(test, debug_assertions))]
 pub const TEST_BLANK_PASSWORD_ENV: &str = "KANSO_PROMPTER_TEST_BLANK_PASSWORD";
 
 /// Resolve the effective username for the current process.
 pub fn current_username() -> Option<String> {
+    if let Ok(out) = Command::new("id")
+        .arg("-un")
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+    {
+        if out.status.success() {
+            let name = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            if !name.is_empty() {
+                return Some(name);
+            }
+        }
+    }
     if let Ok(user) = std::env::var("USER") {
         let trimmed = user.trim();
         if !trimmed.is_empty() {
             return Some(trimmed.to_string());
         }
     }
-    let out = Command::new("id").arg("-un").output().ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    let name = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    if name.is_empty() {
-        None
-    } else {
-        Some(name)
-    }
+    None
 }
 
 /// Parse `passwd -S <user>` output and return true if the status column is `NP`.
@@ -37,6 +42,7 @@ pub fn parse_passwd_status_is_np(stdout: &str) -> bool {
 
 /// Detect whether the current Linux account has an empty/blank login password.
 pub fn has_blank_password() -> bool {
+    #[cfg(any(test, debug_assertions))]
     if let Ok(override_val) = std::env::var(TEST_BLANK_PASSWORD_ENV) {
         return override_val.trim() == "1";
     }

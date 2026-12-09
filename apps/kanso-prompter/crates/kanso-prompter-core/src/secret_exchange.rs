@@ -125,6 +125,13 @@ impl DhKeyPair {
         }
 
         let peer_pub = BigUint::from_bytes_be(peer_public_key);
+        let one = BigUint::from(1u8);
+        let p_minus_1 = &*DH_PRIME - &one;
+        if peer_pub <= one || peer_pub >= p_minus_1 {
+            return Err(SecretExchangeError::InvalidFormat(
+                "peer public key out of range (must satisfy 1 < peer_pub < p - 1)".into(),
+            ));
+        }
         let priv_uint = BigUint::from_bytes_be(&self.private_key);
         let shared = peer_pub.modpow(&priv_uint, &DH_PRIME);
 
@@ -351,5 +358,31 @@ iv=8e3N+gx553PgQlfTKRK3JA==";
     #[test]
     fn self_test_passes() {
         run_self_test().expect("self-test should pass");
+    }
+
+    #[test]
+    fn rejects_invalid_or_trivial_peer_dh_public_keys() {
+        let kp = DhKeyPair::generate().unwrap();
+        let one = BigUint::from(1u8);
+        let p_minus_1 = &*DH_PRIME - &one;
+        let p_plus_1 = &*DH_PRIME + &one;
+
+        for bad in [
+            vec![],
+            vec![0u8],
+            vec![1u8],
+            p_minus_1.to_bytes_be(),
+            DH_PRIME.to_bytes_be(),
+            p_plus_1.to_bytes_be(),
+        ] {
+            assert!(
+                matches!(
+                    kp.derive_aes_key(&bad),
+                    Err(SecretExchangeError::InvalidFormat(_))
+                ),
+                "expected InvalidFormat for peer_pub len={}",
+                bad.len()
+            );
+        }
     }
 }

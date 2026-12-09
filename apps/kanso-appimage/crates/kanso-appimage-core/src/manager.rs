@@ -384,7 +384,7 @@ pub fn ensure_executable(path: &Path) -> Result<(), String> {
     let mut perms = meta.permissions();
     let mode = perms.mode();
     if mode & 0o100 == 0 {
-        perms.set_mode(mode | 0o755);
+        perms.set_mode(mode | 0o100);
         fs::set_permissions(path, perms)
             .map_err(|e| format!("failed to set executable bit on '{}': {e}", path.display()))?;
     }
@@ -525,13 +525,14 @@ fn copy_atomic(src: &Path, dest: &Path) -> Result<(), String> {
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_else(|| "app.AppImage".to_string());
     let tmp = parent.join(format!(".{file_name}.tmp.{}", std::process::id()));
-    fs::copy(src, &tmp).map_err(|e| {
-        format!(
+    if let Err(e) = fs::copy(src, &tmp) {
+        let _ = fs::remove_file(&tmp);
+        return Err(format!(
             "failed to copy '{}' to '{}': {e}",
             src.display(),
             tmp.display()
-        )
-    })?;
+        ));
+    }
     if let Err(e) = fs::rename(&tmp, dest) {
         let _ = fs::remove_file(&tmp);
         return Err(format!(
@@ -552,8 +553,13 @@ fn write_file_atomic(dest: &Path, data: &[u8]) -> Result<(), String> {
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_else(|| "file".to_string());
     let tmp = parent.join(format!(".{file_name}.tmp.{}", std::process::id()));
-    fs::write(&tmp, data)
-        .map_err(|e| format!("failed to write temporary file '{}': {e}", tmp.display()))?;
+    if let Err(e) = fs::write(&tmp, data) {
+        let _ = fs::remove_file(&tmp);
+        return Err(format!(
+            "failed to write temporary file '{}': {e}",
+            tmp.display()
+        ));
+    }
     if let Err(e) = fs::rename(&tmp, dest) {
         let _ = fs::remove_file(&tmp);
         return Err(format!(

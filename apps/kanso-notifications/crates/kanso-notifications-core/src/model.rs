@@ -46,6 +46,9 @@ pub struct NotificationAction {
     pub label: String,
 }
 
+pub const MAX_RAW_IMAGE_DIMENSION: i32 = 4096;
+pub const MAX_RAW_IMAGE_ROWSTRIDE_PADDING: usize = 4096;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RawImageData {
     pub width: i32,
@@ -55,6 +58,58 @@ pub struct RawImageData {
     pub bits_per_sample: i32,
     pub channels: i32,
     pub data: Vec<u8>,
+}
+
+/// Validates freedesktop `image-data` metadata and buffer length, returning the
+/// required minimum byte slice length (`(height - 1) * rowstride + width * channels`).
+pub fn validate_raw_image_metadata(
+    width: i32,
+    height: i32,
+    rowstride: i32,
+    has_alpha: bool,
+    bits_per_sample: i32,
+    channels: i32,
+    data_len: usize,
+) -> Option<usize> {
+    if !(1..=MAX_RAW_IMAGE_DIMENSION).contains(&width)
+        || !(1..=MAX_RAW_IMAGE_DIMENSION).contains(&height)
+        || bits_per_sample != 8
+        || !(channels == 3 || channels == 4)
+        || has_alpha != (channels == 4)
+    {
+        return None;
+    }
+    let w = width as usize;
+    let h = height as usize;
+    let c = channels as usize;
+    let min_rowstride = w.checked_mul(c)?;
+    let rowstride_u = usize::try_from(rowstride).ok()?;
+    if rowstride_u < min_rowstride || rowstride_u > min_rowstride + MAX_RAW_IMAGE_ROWSTRIDE_PADDING
+    {
+        return None;
+    }
+    let min_len = (h - 1)
+        .checked_mul(rowstride_u)?
+        .checked_add(min_rowstride)?;
+    if data_len < min_len {
+        return None;
+    }
+    Some(min_len)
+}
+
+impl RawImageData {
+    pub fn is_valid(&self) -> bool {
+        validate_raw_image_metadata(
+            self.width,
+            self.height,
+            self.rowstride,
+            self.has_alpha,
+            self.bits_per_sample,
+            self.channels,
+            self.data.len(),
+        )
+        .is_some()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -517,11 +572,38 @@ impl NotificationStore {
 
     pub fn set_thumbnail_path(&mut self, id: u32, path: String) {
         if let Some(rec) = self.records.get_mut(&id) {
+            if matches!(rec.hints.image, Some(NotificationImage::Raw(_))) {
+                rec.hints.image = Some(NotificationImage::FilePath(path.clone()));
+            }
             rec.thumbnail_path = Some(path.clone());
         }
         if let Some(rec) = self.archive_records.get_mut(&id) {
+            if matches!(rec.hints.image, Some(NotificationImage::Raw(_))) {
+                rec.hints.image = Some(NotificationImage::FilePath(path.clone()));
+            }
             rec.thumbnail_path = Some(path);
         }
+    }
+
+    pub fn peek_target_id(&self, incoming: &IncomingNotification) -> u32 {
+        if incoming.replaces_id != 0 && self.records.contains_key(&incoming.replaces_id) {
+            return incoming.replaces_id;
+        }
+        if let Some(ref sync_tag) = incoming.hints.synchronous {
+            if !sync_tag.is_empty() {
+                if let Some((&existing_id, _)) = self
+                    .records
+                    .iter()
+                    .find(|(_, r)| r.hints.synchronous.as_deref() == Some(sync_tag.as_str()))
+                {
+                    return existing_id;
+                }
+            }
+        }
+        if incoming.replaces_id != 0 {
+            return incoming.replaces_id;
+        }
+        self.next_id
     }
 
     pub fn all_live_ids(&self) -> HashSet<u32> {
@@ -1630,5 +1712,52 @@ mod tests {
         assert_eq!(format_relative_time(0, 7_200_000), "2h ago");
         assert_eq!(format_relative_time(0, 90_000_000), "Yesterday");
         assert_eq!(format_relative_time(0, 260_000_000), "3d ago");
+    }
+
+    #[test]
+    fn raw_image_metadata_validation_enforces_bounds_alpha_and_stride() {
+        // Valid RGBA 10x10
+        assert_eq!(
+            validate_raw_image_metadata(10, 10, 40, true, 8, 4, 400),
+            Some(400)
+        );
+        // Valid RGB 10x10 with small rowstride padding
+        assert_eq!(
+            validate_raw_image_metadata(10, 10, 32, false, 8, 3, 9 * 32 + 30),
+            Some(9 * 32 + 30)
+        );
+        // has_alpha mismatch with channels
+        assert_eq!(
+            validate_raw_image_metadata(10, 10, 40, false, 8, 4, 400),
+            None
+        );
+        assert_eq!(
+            validate_raw_image_metadata(10, 10, 30, true, 8, 3, 300),
+            None
+        );
+        // Dimension bounds
+        assert_eq!(
+            validate_raw_image_metadata(0, 10, 40, true, 8, 4, 400),
+            None
+        );
+        assert_eq!(
+            validate_raw_image_metadata(4097, 1, 4097 * 4, true, 8, 4, 4097 * 4),
+            None
+        );
+        // Excessive rowstride padding (> width * channels + 4096)
+        assert_eq!(
+            validate_raw_image_metadata(10, 2, 40 + 4097, true, 8, 4, 10_000),
+            None
+        );
+        // Short rowstride (< width * channels)
+        assert_eq!(
+            validate_raw_image_metadata(10, 2, 39, true, 8, 4, 400),
+            None
+        );
+        // Short buffer
+        assert_eq!(
+            validate_raw_image_metadata(10, 10, 40, true, 8, 4, 399),
+            None
+        );
     }
 }

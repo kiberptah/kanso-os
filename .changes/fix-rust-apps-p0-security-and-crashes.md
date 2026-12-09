@@ -1,0 +1,3 @@
+- Fixed `kanso-share-picker` `RefCell` `BorrowMutError` crashes on Escape/type-to-search and `kanso-launcher` atomic `launcher.json` writes.
+- Hardened `kanso-flatpak` (URL-strict remote matching, bounded threaded gzip extraction avoiding 64 KiB deadlocks/bombs, UTF-8 safe ANSI stripping), `kanso-appimage` (`0o100` exec bits, `--`/stderr safety, atomic temp cleanup), and `kanso-prompter` (DH pubkey bounds, `#[cfg]` test-gate, `id -un`).
+- Hardened `kanso-notifications` (block `file://` links, `--`/child reaping, regular-file size-capped icon loading, validated `image-data` + raw buffer drop, `0600` history, unicast D-Bus signals) and fixed `kanso-audio-router` PipeWire stream teardown + reverse module unload + `kanso-settings` concurrent pipe draining.

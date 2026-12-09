@@ -1090,6 +1090,9 @@ static float chime_sample(uint64_t frame, uint64_t dur_frames, double freq_hz, d
 
 static void on_chime_process(void *data) {
     ChimeCtx *c = (ChimeCtx *)data;
+    if (!c || !c->stream || atomic_load(&c->finished)) {
+        return;
+    }
     struct pw_buffer *b = pw_stream_dequeue_buffer(c->stream);
     if (!b) {
         return;
@@ -1163,14 +1166,20 @@ static void on_chime_state_changed(
     enum pw_stream_state state,
     const char *error
 ) {
+    (void)old;
     ChimeCtx *c = (ChimeCtx *)data;
+    if (!c) {
+        return;
+    }
     if (state == PW_STREAM_STATE_ERROR) {
         c->error_code = -EIO;
         snprintf(c->error_msg, sizeof(c->error_msg), "PipeWire stream error: %s",
                  error ? error : "unknown");
         bool expected = false;
         if (atomic_compare_exchange_strong(&c->finished, &expected, true)) {
-            pw_loop_signal_event(pw_main_loop_get_loop(c->loop), c->done_event);
+            if (c->loop && c->done_event) {
+                pw_loop_signal_event(pw_main_loop_get_loop(c->loop), c->done_event);
+            }
         }
     }
 }
@@ -1189,9 +1198,13 @@ static void on_chime_done_event(void *data, uint64_t count) {
 }
 
 static void on_chime_timeout(void *data, uint64_t expirations) {
+    (void)expirations;
     ChimeCtx *c = (ChimeCtx *)data;
-    if (c && c->loop) {
-        pw_main_loop_quit(c->loop);
+    if (c) {
+        atomic_store(&c->finished, true);
+        if (c->loop) {
+            pw_main_loop_quit(c->loop);
+        }
     }
 }
 
@@ -1373,8 +1386,17 @@ int kanso_pw_test_channels(
         }
     }
 
-    spa_hook_remove(&stream_listener);
-    pw_stream_destroy(chime.stream);
+    atomic_store(&chime.finished, true);
+    if (chime.stream) {
+        if (pw_stream_get_state(chime.stream, NULL) != PW_STREAM_STATE_UNCONNECTED) {
+            pw_stream_disconnect(chime.stream);
+        }
+        spa_hook_remove(&stream_listener);
+        pw_stream_destroy(chime.stream);
+        chime.stream = NULL;
+    } else {
+        spa_hook_remove(&stream_listener);
+    }
     pw_loop_destroy_source(pwloop, timeout_timer);
     pw_loop_destroy_source(pwloop, chime.done_event);
     pw_core_disconnect(core);

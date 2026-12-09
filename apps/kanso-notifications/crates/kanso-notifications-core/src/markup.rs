@@ -104,14 +104,7 @@ fn decode_xml_entities(input: &str) -> String {
 
 fn is_safe_href(href: &str) -> bool {
     let lower = href.trim().to_ascii_lowercase();
-    lower.starts_with("http://")
-        || lower.starts_with("https://")
-        || lower.starts_with("mailto:")
-        || lower.starts_with("file://")
-        || lower.starts_with("tg://")
-        || lower.starts_with("discord://")
-        || lower.starts_with("element://")
-        || lower.starts_with("matrix:")
+    lower.starts_with("http://") || lower.starts_with("https://") || lower.starts_with("mailto:")
 }
 
 fn extract_href(attrs: &str) -> Option<String> {
@@ -337,5 +330,18 @@ mod tests {
         );
         assert_eq!(m, "alert(1)Click\nNext line");
         assert_eq!(p, "alert(1)Click\nNext line");
+    }
+
+    #[test]
+    fn allows_only_http_https_and_mailto_hrefs() {
+        let (m, _) = sanitize_notification_body(
+            r#"<a href="https://kanso.os">Web</a> <a href="http://example.com">Http</a> <a href="mailto:hi@example.com">Mail</a> <a href="file:///etc/passwd">File</a> <a href="tg://resolve?domain=x">Tg</a>"#,
+        );
+        assert!(m.contains(r#"<a href="https://kanso.os">Web</a>"#));
+        assert!(m.contains(r#"<a href="http://example.com">Http</a>"#));
+        assert!(m.contains(r#"<a href="mailto:hi@example.com">Mail</a>"#));
+        assert!(!m.contains("file://"));
+        assert!(!m.contains("tg://"));
+        assert!(m.contains("File Tg"));
     }
 }

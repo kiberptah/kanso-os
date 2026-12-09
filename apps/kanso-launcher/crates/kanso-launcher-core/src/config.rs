@@ -278,6 +278,8 @@ pub fn load_launcher_config(paths: &KansoLauncherPaths) -> LauncherConfig {
 }
 
 pub fn save_launcher_config(paths: &KansoLauncherPaths, cfg: &LauncherConfig) -> io::Result<()> {
+    static TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
     let path = paths.launcher_config();
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
@@ -285,7 +287,22 @@ pub fn save_launcher_config(paths: &KansoLauncherPaths, cfg: &LauncherConfig) ->
     let clean = cfg.clone().sanitized();
     let payload = serde_json::to_string_pretty(&clean)
         .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))?;
-    fs::write(path, format!("{payload}\n"))
+
+    let file_name = path
+        .file_name()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "launcher.json".to_string());
+    let seq = TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp_path = path.with_file_name(format!(".{file_name}.tmp.{}.{seq}", std::process::id()));
+    if let Err(err) = fs::write(&tmp_path, format!("{payload}\n")) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(err);
+    }
+    if let Err(err) = fs::rename(&tmp_path, &path) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(err);
+    }
+    Ok(())
 }
 
 #[cfg(test)]
