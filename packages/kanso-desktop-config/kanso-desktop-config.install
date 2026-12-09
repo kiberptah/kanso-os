@@ -2,6 +2,9 @@ post_install() {
   if [ -x /usr/lib/kanso/sync-oo7-pam.py ]; then
     /usr/lib/kanso/sync-oo7-pam.py || true
   fi
+  if [ -x /usr/lib/kanso/kanso-locale-helper ]; then
+    /usr/lib/kanso/kanso-locale-helper ensure-presets >/dev/null 2>&1 || true
+  fi
   if command -v systemctl >/dev/null 2>&1; then
     systemctl --global enable oo7-daemon.service >/dev/null 2>&1 || true
     systemctl --global enable kanso-appimage-prune.path >/dev/null 2>&1 || true

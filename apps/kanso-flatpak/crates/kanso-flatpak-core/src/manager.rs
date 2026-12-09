@@ -401,6 +401,72 @@ pub fn find_matching_remote(
     None
 }
 
+/// Default extra Flatpak runtime language codes ensured alongside built-in `en`
+/// so all 4 Kanso OS Regional Format presets (`en_US`, `en_GB`, `en_SE`, `de_DE`) work out of the box.
+pub const PRESET_FLATPAK_EXTRA_LANGUAGES: &[&str] = &["de"];
+
+/// Merges required extra language codes into a raw `flatpak config --get extra-languages` value.
+/// Returns `Some(merged)` only when one or more required codes are missing.
+pub fn merge_flatpak_extra_languages(current: &str, required: &[&str]) -> Option<String> {
+    let raw = current.trim();
+    let mut existing: Vec<String> = Vec::new();
+    if !raw.is_empty() && raw != "*unset*" {
+        for tok in raw.split(';') {
+            let t = tok.trim();
+            if !t.is_empty() && !existing.iter().any(|e| e == t) {
+                existing.push(t.to_string());
+            }
+        }
+    }
+    let mut updated = existing.clone();
+    for req in required {
+        let r = req.trim();
+        if !r.is_empty() && !updated.iter().any(|e| e == r) {
+            updated.push(r.to_string());
+        }
+    }
+    if updated == existing {
+        None
+    } else {
+        Some(updated.join(";"))
+    }
+}
+
+/// Ensures `extra-languages` in the given Flatpak scope includes `PRESET_FLATPAK_EXTRA_LANGUAGES`
+/// without overwriting any additional languages the user may have configured.
+pub fn ensure_flatpak_preset_languages_for_scope(scope: InstallScope) -> Result<(), String> {
+    let get_out = Command::new("flatpak")
+        .args(["config", scope.cli_flag(), "--get", "extra-languages"])
+        .env("LC_ALL", "C.UTF-8")
+        .output()
+        .map_err(|e| format!("Failed to query flatpak extra-languages: {e}"))?;
+    if !get_out.status.success() {
+        let stderr = String::from_utf8_lossy(&get_out.stderr).trim().to_string();
+        return Err(stderr);
+    }
+    let current = String::from_utf8_lossy(&get_out.stdout);
+    let Some(merged) = merge_flatpak_extra_languages(&current, PRESET_FLATPAK_EXTRA_LANGUAGES)
+    else {
+        return Ok(());
+    };
+    let set_out = Command::new("flatpak")
+        .args([
+            "config",
+            scope.cli_flag(),
+            "--set",
+            "extra-languages",
+            &merged,
+        ])
+        .env("LC_ALL", "C.UTF-8")
+        .output()
+        .map_err(|e| format!("Failed to configure flatpak extra-languages: {e}"))?;
+    if set_out.status.success() {
+        Ok(())
+    } else {
+        Err(String::from_utf8_lossy(&set_out.stderr).trim().to_string())
+    }
+}
+
 /// Ensures the `flathub` remote exists in `--user` scope by importing Arch's local seed file if present.
 pub fn ensure_flathub_remote_for_scope(scope: InstallScope) -> Result<(), String> {
     let remotes = list_remotes();
@@ -1045,5 +1111,23 @@ Installed Size: 599.1 MB
         assert!(res.is_ok(), "pty command should succeed: {res:?}");
         assert!(seen_fractions.contains(&25));
         assert!(seen_fractions.contains(&100));
+    }
+
+    #[test]
+    fn merges_flatpak_extra_languages_without_clobbering_existing() {
+        assert_eq!(
+            merge_flatpak_extra_languages("*unset*\n", &["de"]).as_deref(),
+            Some("de")
+        );
+        assert_eq!(
+            merge_flatpak_extra_languages("", &["de"]).as_deref(),
+            Some("de")
+        );
+        assert_eq!(
+            merge_flatpak_extra_languages("ru;ja", &["de"]).as_deref(),
+            Some("ru;ja;de")
+        );
+        assert_eq!(merge_flatpak_extra_languages("de;ru", &["de"]), None);
+        assert_eq!(merge_flatpak_extra_languages("de", &["de"]), None);
     }
 }

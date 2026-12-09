@@ -28,7 +28,7 @@ use kanso_settings_core::language::{
     apply_language_config, cycle_wayfire_keyboard_layout, discover_generated_locales,
     is_valid_locale_token, load_language_config, normalize_locale_key,
     query_wayfire_keyboard_state, KeyboardLayoutEntry, LayoutSwitchShortcut, MeasurementOverride,
-    PaperOverride, MAX_XKB_LAYOUTS,
+    PaperOverride, RegionFormatPreset, MAX_XKB_LAYOUTS,
 };
 use kanso_settings_core::paths::KansoPaths;
 use kanso_settings_core::sound::{
@@ -322,7 +322,7 @@ enum Commands {
         #[arg(long)]
         display: Option<String>,
 
-        /// Set regional formats locale (e.g. en_GB.UTF-8, de_DE.UTF-8, or "auto" to match display language)
+        /// Set regional formats preset (us, uk, iso, eu, or "auto" to match display language)
         #[arg(long)]
         formats: Option<String>,
 
@@ -1643,13 +1643,13 @@ fn run_language_cli(
         let lower = fmt_raw.trim().to_ascii_lowercase();
         if lower == "auto" || lower == "same" || lower == "default" {
             cfg.formats_locale = None;
+        } else if let Some(preset) = RegionFormatPreset::parse(&fmt_raw) {
+            cfg.formats_locale = Some(preset.locale().to_string());
         } else {
-            let norm = normalize_locale_key(&fmt_raw);
-            if !is_valid_locale_token(&norm) {
-                eprintln!("error: invalid --formats locale '{fmt_raw}'");
-                return ExitCode::from(2);
-            }
-            cfg.formats_locale = Some(norm);
+            eprintln!(
+                "error: invalid --formats preset '{fmt_raw}' (expected auto, us [en_US.UTF-8], uk [en_GB.UTF-8], iso [en_SE.UTF-8], or eu [de_DE.UTF-8])"
+            );
+            return ExitCode::from(2);
         }
         mutated = true;
     }
@@ -1737,9 +1737,14 @@ fn run_language_cli(
             if cfg.preferred_languages.len() > 1 {
                 println!("Fallback Chain:   {}", cfg.language_fallback_chain());
             }
+            let eff_fmt = cfg.effective_formats_locale();
+            let preset_note = RegionFormatPreset::from_locale(eff_fmt)
+                .map(|p| format!(" — {}", p.label()))
+                .unwrap_or_default();
             println!(
-                "Regional Formats: {}{}",
-                cfg.effective_formats_locale(),
+                "Regional Formats: {}{}{}",
+                eff_fmt,
+                preset_note,
                 if cfg.formats_locale.is_none() {
                     " (matches display)"
                 } else {

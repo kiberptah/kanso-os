@@ -9,7 +9,7 @@ use std::fs;
 use std::io::{self, Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::time::Duration;
 
 /// Maximum simultaneous XKB layouts supported reliably by `xkeyboard-config` evdev rules.
@@ -24,6 +24,14 @@ pub const WAYFIRE_SWITCH_COMMAND_KEY: &str = "command_switch_layout";
 pub const WAYFIRE_SWITCH_COMMAND_VALUE: &str = "kanso-settings language --next-layout";
 
 pub const LOCALE_HELPER_PATH: &str = "/usr/lib/kanso/kanso-locale-helper";
+
+/// Host glibc UTF-8 locales guaranteed to be pre-generated out of the box for the 4 Regional Format presets.
+pub const DEFAULT_REGION_FORMAT_LOCALES: &[&str] =
+    &["en_US.UTF-8", "en_GB.UTF-8", "en_SE.UTF-8", "de_DE.UTF-8"];
+
+/// Extra Flatpak runtime language codes configured out of the box alongside default `en`
+/// so all 4 Regional Format presets work inside Flatpak sandboxes immediately.
+pub const DEFAULT_FLATPAK_EXTRA_LANGUAGES: &[&str] = &["de"];
 
 /// Curated XKB layout-switching shortcut option (`[input] xkb_options = grp:...`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -215,6 +223,126 @@ pub fn release_binding_to_xkb_opt(binding: &str) -> Option<&'static str> {
         "<alt> <shift>" => Some("grp:alt_shift_toggle"),
         "<ctrl> <alt>" => Some("grp:ctrl_alt_toggle"),
         _ => None,
+    }
+}
+
+/// Curated Regional Formats presets guaranteed to work consistently across
+/// host glibc, Qt/CLDR apps (e.g. Telegram), GTK/browsers, and Flatpak sandboxes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum RegionFormatPreset {
+    #[default]
+    Us,
+    InternationalUk,
+    Iso8601,
+    EuropeanDotted,
+}
+
+impl RegionFormatPreset {
+    pub const ALL: &'static [Self] = &[
+        Self::Us,
+        Self::InternationalUk,
+        Self::Iso8601,
+        Self::EuropeanDotted,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Us => "us",
+            Self::InternationalUk => "uk",
+            Self::Iso8601 => "iso",
+            Self::EuropeanDotted => "eu",
+        }
+    }
+
+    pub fn locale(self) -> &'static str {
+        match self {
+            Self::Us => "en_US.UTF-8",
+            Self::InternationalUk => "en_GB.UTF-8",
+            Self::Iso8601 => "en_SE.UTF-8",
+            Self::EuropeanDotted => "de_DE.UTF-8",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Us => "United States (MM/DD/YYYY, 12h)",
+            Self::InternationalUk => "International / UK (DD/MM/YYYY, 24h)",
+            Self::Iso8601 => "ISO 8601 (YYYY-MM-DD, 24h)",
+            Self::EuropeanDotted => "European (DD.MM.YYYY, 24h)",
+        }
+    }
+
+    /// Parses either a short preset alias (`us`, `uk`, `iso`, `eu`) or a backing locale code.
+    pub fn parse(raw: &str) -> Option<Self> {
+        let trimmed = raw.trim();
+        if let Some(preset) = Self::from_locale(trimmed) {
+            return Some(preset);
+        }
+        match trimmed.to_ascii_lowercase().as_str() {
+            "us" | "usa" | "united-states" | "mm/dd/yyyy" | "en-us" => Some(Self::Us),
+            "uk" | "gb" | "international" | "international-uk" | "dd/mm/yyyy" | "en-gb" => {
+                Some(Self::InternationalUk)
+            }
+            "iso" | "iso8601" | "iso-8601" | "yyyy-mm-dd" | "en-se" | "en-dk" => {
+                Some(Self::Iso8601)
+            }
+            "eu" | "europe" | "european" | "european-dotted" | "dotted" | "dd.mm.yyyy"
+            | "de-de" => Some(Self::EuropeanDotted),
+            _ => None,
+        }
+    }
+
+    /// Matches a POSIX locale string to its curated preset (also accepting legacy `en_DK.UTF-8` as ISO 8601).
+    pub fn from_locale(code: &str) -> Option<Self> {
+        let norm = normalize_locale_key(code);
+        match norm.as_str() {
+            "en_US.UTF-8" => Some(Self::Us),
+            "en_GB.UTF-8" => Some(Self::InternationalUk),
+            "en_SE.UTF-8" | "en_DK.UTF-8" => Some(Self::Iso8601),
+            "de_DE.UTF-8" => Some(Self::EuropeanDotted),
+            _ => None,
+        }
+    }
+
+    /// Maps an arbitrary display/regional locale to the closest curated preset when unlocking independent formats.
+    pub fn for_locale_fallback(code: &str) -> Self {
+        if let Some(exact) = Self::from_locale(code) {
+            return exact;
+        }
+        let norm = normalize_locale_key(code);
+        let base = strip_locale_codeset(&norm);
+        let lang = base.split('_').next().unwrap_or("").to_ascii_lowercase();
+        if base.eq_ignore_ascii_case("en_CA")
+            || matches!(lang.as_str(), "sv" | "lt" | "hu" | "ja" | "ko" | "zh")
+        {
+            return Self::Iso8601;
+        }
+        if matches!(
+            lang.as_str(),
+            "de" | "ru"
+                | "uk"
+                | "be"
+                | "bg"
+                | "cs"
+                | "et"
+                | "fi"
+                | "hr"
+                | "is"
+                | "lv"
+                | "nb"
+                | "nn"
+                | "no"
+                | "pl"
+                | "ro"
+                | "sk"
+                | "sl"
+                | "sr"
+                | "tr"
+        ) {
+            return Self::EuropeanDotted;
+        }
+        Self::InternationalUk
     }
 }
 
@@ -2605,7 +2733,8 @@ pub fn apply_language_config(
     let ini_body = render_language_ini(cfg);
     actions.push(write_or_plan(&paths.language_ini(), &ini_body, dry_run)?);
 
-    // 4. Propagate locale env to systemd user manager & D-Bus activation for newly launched apps
+    // 4. Propagate locale env to systemd user manager, D-Bus activation, and shell launchers
+    //    so newly launched apps (including pinned taskbar / Flatpak apps) inherit updated LC_* immediately.
     let env_pairs = cfg.locale_env_pairs();
     let set_args: Vec<String> = env_pairs.iter().map(|(k, v)| format!("{k}={v}")).collect();
     if dry_run {
@@ -2613,6 +2742,7 @@ pub fn apply_language_config(
             "[DRY-RUN] exec systemctl --user set-environment {}",
             set_args.join(" ")
         ));
+        actions.push("[DRY-RUN] restart kanso-sfwbar, kanso-launcher".to_string());
     } else if paths.is_live_home() && env_changed {
         let mut sys_cmd = Command::new("systemctl");
         sys_cmd.args(["--user", "set-environment"]);
@@ -2631,6 +2761,30 @@ pub fn apply_language_config(
             dbus_cmd.arg(arg);
         }
         let _ = dbus_cmd.status();
+
+        if crate::taskbar::restart_sfwbar().is_ok() {
+            actions.push("[RESTARTED] kanso-sfwbar.service".to_string());
+        }
+        let launcher_active = Command::new("systemctl")
+            .args(["--user", "is-active", "--quiet", "kanso-launcher.service"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
+        if launcher_active
+            && Command::new("systemctl")
+                .args(["--user", "restart", "--no-block", "kanso-launcher.service"])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+                .map(|s| s.success())
+                .unwrap_or(false)
+        {
+            actions.push("[RESTARTED] kanso-launcher.service".to_string());
+        }
     }
 
     Ok(actions)
@@ -3218,5 +3372,61 @@ LC_PAPER\ncopy \"i18n\"\nEND LC_PAPER\n",
         let s_ru_ua = score_locale_search_match("russian", &ru_ua).unwrap();
         assert!(s_ru_ru < s_ru_ua);
         assert!(score_locale_search_match("russian", &be_by).is_none());
+    }
+
+    #[test]
+    fn region_format_presets_cover_all_four_styles_and_fallbacks() {
+        assert_eq!(RegionFormatPreset::ALL.len(), 4);
+        assert_eq!(RegionFormatPreset::Us.locale(), "en_US.UTF-8");
+        assert_eq!(RegionFormatPreset::InternationalUk.locale(), "en_GB.UTF-8");
+        assert_eq!(RegionFormatPreset::Iso8601.locale(), "en_SE.UTF-8");
+        assert_eq!(RegionFormatPreset::EuropeanDotted.locale(), "de_DE.UTF-8");
+
+        assert_eq!(
+            RegionFormatPreset::parse("us"),
+            Some(RegionFormatPreset::Us)
+        );
+        assert_eq!(
+            RegionFormatPreset::parse("en_GB.UTF-8"),
+            Some(RegionFormatPreset::InternationalUk)
+        );
+        assert_eq!(
+            RegionFormatPreset::parse("iso"),
+            Some(RegionFormatPreset::Iso8601)
+        );
+        assert_eq!(
+            RegionFormatPreset::from_locale("en_DK.UTF-8"),
+            Some(RegionFormatPreset::Iso8601)
+        );
+        assert_eq!(
+            RegionFormatPreset::parse("eu"),
+            Some(RegionFormatPreset::EuropeanDotted)
+        );
+        assert_eq!(RegionFormatPreset::parse("bogus"), None);
+
+        assert_eq!(
+            RegionFormatPreset::for_locale_fallback("ru_RU.UTF-8"),
+            RegionFormatPreset::EuropeanDotted
+        );
+        assert_eq!(
+            RegionFormatPreset::for_locale_fallback("sv_SE.UTF-8"),
+            RegionFormatPreset::Iso8601
+        );
+        assert_eq!(
+            RegionFormatPreset::for_locale_fallback("en_AU.UTF-8"),
+            RegionFormatPreset::InternationalUk
+        );
+        assert_eq!(
+            RegionFormatPreset::for_locale_fallback("en_US.UTF-8"),
+            RegionFormatPreset::Us
+        );
+
+        for preset in RegionFormatPreset::ALL {
+            assert!(
+                DEFAULT_REGION_FORMAT_LOCALES.contains(&preset.locale()),
+                "preset {} must be included in DEFAULT_REGION_FORMAT_LOCALES",
+                preset.locale()
+            );
+        }
     }
 }

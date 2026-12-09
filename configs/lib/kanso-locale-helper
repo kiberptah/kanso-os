@@ -2,14 +2,19 @@
 set -euo pipefail
 
 # Kanso OS — Privileged System Locale & Keyboard Layout Helper
-# Invoked via polkit (`pkexec`) by `kanso-settings` for:
+# Invoked via polkit (`pkexec`) by `kanso-settings` and system install hooks for:
 #   1. `generate <LOCALE>...`   : Enables validated UTF-8 locale(s) in /etc/locale.gen and runs locale-gen.
 #   2. `apply-system ...`       : Generates missing locales, updates /etc/locale.conf + VC/X11 keymap
 #                                 via localectl, and syncs greetd's Wayfire greeter [input] keymap.
+#   3. `ensure-presets`         : Pre-generates the 4 curated Regional Format preset locales and ensures
+#                                 system Flatpak `extra-languages` includes their non-English runtimes.
 
 SUPPORTED_FILE="/usr/share/i18n/SUPPORTED"
 LOCALE_GEN_FILE="/etc/locale.gen"
 GREETER_INI="/etc/greetd/kanso-wayfire-greeter.ini"
+FLATHUB_SEED="/usr/share/flatpak/remotes.d/flathub.flatpakrepo"
+PRESET_LOCALES=("en_US.UTF-8" "en_GB.UTF-8" "en_SE.UTF-8" "de_DE.UTF-8")
+PRESET_FLATPAK_EXTRA_LANGS=("de")
 
 die() {
     echo "kanso-locale-helper: $*" >&2
@@ -64,6 +69,31 @@ PY
     return 0
 }
 
+is_locale_compiled() {
+    local loc="$1"
+    if [[ "${loc}" == "C.UTF-8" ]]; then
+        return 0
+    fi
+    local norm_lower="${loc/.UTF-8/.utf8}"
+    local compiled=""
+    if command -v locale >/dev/null 2>&1; then
+        compiled="$(locale -a 2>/dev/null || true)"
+    fi
+    if [[ -n "${compiled}" ]]; then
+        if printf '%s\n' "${compiled}" | grep -Fxqi "${loc}" || printf '%s\n' "${compiled}" | grep -Fxqi "${norm_lower}"; then
+            return 0
+        fi
+        return 1
+    fi
+    if command -v localectl >/dev/null 2>&1; then
+        compiled="$(localectl list-locales 2>/dev/null || true)"
+        if [[ -n "${compiled}" ]] && printf '%s\n' "${compiled}" | grep -Fxq "${loc}"; then
+            return 0
+        fi
+    fi
+    return 1
+}
+
 cmd_generate() {
     [[ $# -ge 1 ]] || die "usage: kanso-locale-helper generate <LOCALE>..."
     local changed=0
@@ -76,23 +106,62 @@ cmd_generate() {
     done
 
     # Always run locale-gen if newly enabled or if any requested locale is not yet compiled.
-    if [[ "${changed}" -eq 1 ]] || ! localectl list-locales >/dev/null 2>&1; then
-        locale-gen
-    else
-        local compiled
-        compiled="$(localectl list-locales 2>/dev/null || true)"
-        local need_gen=0
+    local need_gen="${changed}"
+    if [[ "${need_gen}" -eq 0 ]]; then
         for loc in "$@"; do
-            if [[ "${loc}" != "C.UTF-8" ]] && ! printf '%s\n' "${compiled}" | grep -Fxq "${loc}"; then
+            if ! is_locale_compiled "${loc}"; then
                 need_gen=1
                 break
             fi
         done
-        if [[ "${need_gen}" -eq 1 ]]; then
-            locale-gen
-        fi
+    fi
+    if [[ "${need_gen}" -eq 1 ]]; then
+        locale-gen
     fi
     echo "Generated locales: $*"
+}
+
+ensure_flatpak_extra_languages() {
+    command -v flatpak >/dev/null 2>&1 || return 0
+
+    if [[ ! -f /var/lib/flatpak/repo/config ]] && [[ -f "${FLATHUB_SEED}" ]]; then
+        flatpak remote-add --system --if-not-exists flathub "${FLATHUB_SEED}" >/dev/null 2>&1 || true
+    fi
+    [[ -f /var/lib/flatpak/repo/config ]] || return 0
+
+    local current
+    current="$(flatpak config --system --get extra-languages 2>/dev/null || true)"
+    local merged
+    merged="$(python3 - "${current}" "${PRESET_FLATPAK_EXTRA_LANGS[@]}" <<'PY'
+import sys
+
+raw = sys.argv[1].strip()
+required = [s.strip() for s in sys.argv[2:] if s.strip()]
+existing = []
+if raw and raw != "*unset*":
+    for tok in raw.split(";"):
+        t = tok.strip()
+        if t and t not in existing:
+            existing.append(t)
+
+updated = list(existing)
+for req in required:
+    if req not in updated:
+        updated.append(req)
+
+if updated != existing:
+    print(";".join(updated))
+PY
+)"
+    if [[ -n "${merged}" ]]; then
+        flatpak config --system --set extra-languages "${merged}" >/dev/null 2>&1 || true
+    fi
+}
+
+cmd_ensure_presets() {
+    cmd_generate "${PRESET_LOCALES[@]}"
+    ensure_flatpak_extra_languages
+    echo "Ensured regional format presets (${PRESET_LOCALES[*]}) and Flatpak extra-languages (${PRESET_FLATPAK_EXTRA_LANGS[*]})."
 }
 
 sync_greeter_xkb() {
@@ -211,7 +280,7 @@ cmd_apply_system() {
 }
 
 main() {
-    [[ $# -ge 1 ]] || die "usage: kanso-locale-helper <generate|apply-system> [args...]"
+    [[ $# -ge 1 ]] || die "usage: kanso-locale-helper <generate|apply-system|ensure-presets> [args...]"
     local sub="$1"
     shift
     case "${sub}" in
@@ -220,6 +289,9 @@ main() {
             ;;
         apply-system)
             cmd_apply_system "$@"
+            ;;
+        ensure-presets)
+            cmd_ensure_presets "$@"
             ;;
         *)
             die "unknown subcommand: ${sub}"

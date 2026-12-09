@@ -22,8 +22,8 @@ use kanso_settings_core::language::{
     load_language_config, query_wayfire_keyboard_state, run_pkexec_apply_system_wide,
     run_pkexec_generate_locales, score_locale_search_match, score_xkb_search_match,
     set_wayfire_keyboard_layout, FormatPreview, KeyboardLayoutEntry, LanguageConfig,
-    LayoutSwitchShortcut, LocaleInfo, MeasurementOverride, PaperOverride, XkbCatalog,
-    MAX_XKB_LAYOUTS, XKB_SWITCH_PRESETS,
+    LayoutSwitchShortcut, LocaleInfo, MeasurementOverride, PaperOverride, RegionFormatPreset,
+    XkbCatalog, MAX_XKB_LAYOUTS, XKB_SWITCH_PRESETS,
 };
 use kanso_settings_core::paths::KansoPaths;
 use std::cell::{Cell, RefCell};
@@ -68,7 +68,6 @@ fn row_item_index(row: &ListBoxRow) -> Option<usize> {
 #[derive(Clone)]
 struct LocalePickerButton {
     button: ToggleButton,
-    label: Label,
     list_box: ListBox,
     locales: Rc<RefCell<Vec<LocaleInfo>>>,
     rows_dirty: Rc<Cell<bool>>,
@@ -312,7 +311,6 @@ impl LocalePickerButton {
 
         Self {
             button,
-            label,
             list_box,
             locales,
             rows_dirty,
@@ -330,13 +328,24 @@ impl LocalePickerButton {
         }
     }
 
-    fn set_label(&self, text: &str) {
-        self.label.set_text(text);
-    }
-
     fn connect_picked<F: Fn(String) + 'static>(&self, cb: F) {
         *self.on_pick.borrow_mut() = Some(Rc::new(cb));
     }
+}
+
+fn region_format_dropdown_label(cfg: &LanguageConfig, loc_cat: &[LocaleInfo]) -> String {
+    let eff = cfg.effective_formats_locale();
+    if let Some(preset) = RegionFormatPreset::from_locale(eff) {
+        return preset.label().to_string();
+    }
+    if cfg.formats_locale.is_none() {
+        return loc_cat
+            .iter()
+            .find(|l| l.code == eff)
+            .map(|l| l.display_name.clone())
+            .unwrap_or_else(|| eff.to_string());
+    }
+    format!("Custom ({eff})")
 }
 
 fn rebuild_locale_picker_rows(list_box: &ListBox, items: &[LocaleInfo]) {
@@ -1382,21 +1391,18 @@ pub fn build_language_page(paths: KansoPaths) -> BuiltPage {
     same_ctrl.pack_start(&formats_same_sw, false, false, 0);
     formats_card.pack_start(&same_row, false, false, 0);
 
+    let region_labels: Vec<&str> = RegionFormatPreset::ALL.iter().map(|p| p.label()).collect();
+    let initial_region_label = region_format_dropdown_label(&initial, &initial_locales);
     let (region_row, region_ctrl) = make_setting_row(
         "Region Format",
-        "Locale used for dates, times, numbers, and currency.",
+        "Date, time, number, and currency format preset (supported across native & Flatpak apps).",
     );
-    let region_picker = LocalePickerButton::new(
-        &initial_locales,
-        initial.effective_formats_locale(),
-        "Search country or regional format (e.g. United Kingdom, Germany, en_GB)...",
-        260,
-        false,
-    );
-    region_picker
+    let region_dd = DropdownButton::new(&region_labels, &initial_region_label);
+    region_dd.set_width(290);
+    region_dd
         .button
         .set_sensitive(initial.formats_locale.is_some());
-    region_ctrl.pack_start(&region_picker.button, false, false, 0);
+    region_ctrl.pack_start(&region_dd.button, false, false, 0);
     formats_card.pack_start(&region_row, false, false, 0);
 
     let meas_labels: Vec<&str> = MeasurementOverride::ALL.iter().map(|m| m.label()).collect();
@@ -1498,7 +1504,7 @@ pub fn build_language_page(paths: KansoPaths) -> BuiltPage {
         let switch_on_release_sw = switch_on_release_sw.clone();
         let release_mode_hint_lbl = release_mode_hint_lbl.clone();
         let formats_same_sw = formats_same_sw.clone();
-        let region_picker = region_picker.clone();
+        let region_dd = region_dd.clone();
         let meas_dd = meas_dd.clone();
         let paper_dd = paper_dd.clone();
         let preview_widgets = preview_widgets.clone();
@@ -1896,23 +1902,19 @@ pub fn build_language_page(paths: KansoPaths) -> BuiltPage {
             // 4. Sync Regional Formats controls & live preview
             let same_as_display = cfg.formats_locale.is_none();
             formats_same_sw.set_active(same_as_display);
-            if same_as_display && region_picker.button.is_active() {
-                region_picker.button.set_active(false);
+            if same_as_display && region_dd.button.is_active() {
+                region_dd.button.set_active(false);
             }
-            region_picker.button.set_sensitive(!same_as_display);
-            region_picker.button.set_tooltip_text(if same_as_display {
+            region_dd.button.set_sensitive(!same_as_display);
+            region_dd.button.set_tooltip_text(if same_as_display {
                 Some("Turn off \"Match Display Language\" to choose an independent region format.")
             } else {
                 None
             });
 
             let eff_fmt = cfg.effective_formats_locale();
-            let region_label = loc_cat
-                .iter()
-                .find(|l| l.code == eff_fmt)
-                .map(|l| l.display_name.clone())
-                .unwrap_or_else(|| eff_fmt.to_string());
-            region_picker.set_label(&region_label);
+            let region_label = region_format_dropdown_label(&cfg, &loc_cat);
+            region_dd.set_label_quiet(&region_label);
 
             meas_dd.set_label_quiet(cfg.measurement_override.label());
             paper_dd.set_label_quiet(cfg.paper_override.label());
@@ -1974,7 +1976,6 @@ pub fn build_language_page(paths: KansoPaths) -> BuiltPage {
         let generated_locales = generated_locales.clone();
         let xkb_catalog = xkb_catalog.clone();
         let add_lang_picker = add_lang_picker.clone();
-        let region_picker = region_picker.clone();
         let add_layout_picker = add_layout_picker.clone();
         let sync_ui = sync_ui.clone();
         Rc::new(move || {
@@ -1991,14 +1992,12 @@ pub fn build_language_page(paths: KansoPaths) -> BuiltPage {
             let generated_locales = generated_locales.clone();
             let xkb_catalog = xkb_catalog.clone();
             let add_lang_picker = add_lang_picker.clone();
-            let region_picker = region_picker.clone();
             let add_layout_picker = add_layout_picker.clone();
             let sync_ui = sync_ui.clone();
             glib::timeout_add_local(Duration::from_millis(20), move || match rx.try_recv() {
                 Ok((gen, locs, xkb)) => {
                     *generated_locales.borrow_mut() = gen;
                     add_lang_picker.set_locales(&locs);
-                    region_picker.set_locales(&locs);
                     *locales_catalog.borrow_mut() = locs;
                     add_layout_picker.set_catalog(xkb.clone());
                     *xkb_catalog.borrow_mut() = xkb;
@@ -2334,14 +2333,15 @@ pub fn build_language_page(paths: KansoPaths) -> BuiltPage {
                 if active {
                     next.formats_locale = None;
                 } else {
-                    next.formats_locale = Some(next.primary_language().to_string());
+                    let fallback = RegionFormatPreset::for_locale_fallback(next.primary_language());
+                    next.formats_locale = Some(fallback.locale().to_string());
                 }
                 commit_change(
                     next,
                     if active {
                         "Regional formats now match your Display Language."
                     } else {
-                        "Independent regional format unlocked — pick any region below."
+                        "Independent regional format unlocked — pick a format preset below."
                     },
                     true,
                     true,
@@ -2352,16 +2352,22 @@ pub fn build_language_page(paths: KansoPaths) -> BuiltPage {
     }
     {
         let state = state.clone();
+        let suppress = suppress.clone();
         let commit_change = commit_change.clone();
-        region_picker.connect_picked(move |code| {
-            let mut next = state.borrow().clone();
-            next.formats_locale = Some(code.clone());
-            commit_change(
-                next,
-                &format!("Regional formats set to {code}."),
-                true,
-                true,
-            );
+        region_dd.connect_selected(move |idx, _| {
+            if suppress.get() {
+                return;
+            }
+            if let Some(&preset) = RegionFormatPreset::ALL.get(idx) {
+                let mut next = state.borrow().clone();
+                next.formats_locale = Some(preset.locale().to_string());
+                commit_change(
+                    next,
+                    &format!("Regional formats set to {}.", preset.label()),
+                    true,
+                    true,
+                );
+            }
         });
     }
     {

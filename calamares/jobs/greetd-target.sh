@@ -44,6 +44,11 @@ if [[ -x /usr/lib/kanso/sync-oo7-pam.py ]]; then
 fi
 systemctl --global enable oo7-daemon.service >/dev/null 2>&1 || true
 
+# Pre-generate the 4 curated Regional Format locales and configure Flatpak extra-languages out of the box
+if [[ -x /usr/lib/kanso/kanso-locale-helper ]]; then
+    /usr/lib/kanso/kanso-locale-helper ensure-presets || true
+fi
+
 # Initialize a fresh machine-unique offline Arch PGP keyring so pacman works immediately on first boot
 if [[ ! -f /etc/pacman.d/gnupg/pubring.gpg ]]; then
     echo "[kanso-calamares] Initializing offline Arch Linux pacman keyring..."

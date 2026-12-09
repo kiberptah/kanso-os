@@ -13,9 +13,10 @@ use crate::format::{
 };
 use crate::ini::{parse_descriptor, DescriptorFile, FlatpakRefDescriptor, FlatpakRepoDescriptor};
 use crate::manager::{
-    default_install_scope, ensure_flathub_remote_for_scope, find_installed_app,
-    find_matching_remote, list_remotes, query_remote_info, run_flatpak_with_pty, CancelHandle,
-    InstallScope, InstalledApp, ProgressUpdate,
+    default_install_scope, ensure_flathub_remote_for_scope,
+    ensure_flatpak_preset_languages_for_scope, find_installed_app, find_matching_remote,
+    list_remotes, query_remote_info, run_flatpak_with_pty, CancelHandle, InstallScope,
+    InstalledApp, ProgressUpdate,
 };
 use crate::paths::KansoFlatpakPaths;
 use crate::permissions::{analyze_permissions_ini, SandboxSummary};
@@ -1073,6 +1074,9 @@ where
         if app.remote_name == "flathub" || app.remote_url.as_deref().is_some_and(is_flathub_url) {
             let _ = ensure_flathub_remote_for_scope(scope);
         }
+        // Ensure Kanso's curated regional format runtime languages (e.g. `de` alongside default `en`)
+        // are enabled in this Flatpak scope before fetching runtime `.Locale` extensions.
+        let _ = ensure_flatpak_preset_languages_for_scope(scope);
     }
 
     let args = build_install_args(target, scope, reinstall);
