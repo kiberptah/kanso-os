@@ -1,0 +1,1 @@
+- Documented deferred live end-to-end suspend/resume verification for `kanso-lock --sleep` in `docs/custom_arch_wayland_system_plan.md`, to be executed once the native `kanso-settings` Users / Accounts & Password Management UI is implemented.
