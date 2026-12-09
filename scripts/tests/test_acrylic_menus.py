@@ -385,6 +385,10 @@ class AcrylicContextMenuTests(unittest.TestCase):
             "winpreview_gl_render_locked",
             "preview_card_update_gl_snapshot",
             "winpreview_snapshot_all_gl",
+            "WINPREVIEW_REVEAL_TIMEOUT_MS",
+            "winpreview_all_captures_ready",
+            "winpreview_reveal_now",
+            "winpreview_check_reveal_ready",
         ):
             self.assertIn(symbol, patch)
 
