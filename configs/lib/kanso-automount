@@ -109,7 +109,12 @@ def parse_fstab_config(block_props: dict[str, Any]) -> tuple[bool, bool]:
 
 
 def quick_removal_options(fs_type: str, quick_removal: bool) -> str:
-    """Return balanced Windows-like Quick Removal mount options for UDisks2."""
+    """Return Quick Removal mount options for external UDisks2 mounts.
+
+    Uses `flush` on FAT32 (vfat) and 1s journal commits (`dirsync,commit=1`) on
+    ext4/ext3/Btrfs; exFAT and NTFS use `dirsync` for metadata but still require
+    safe ejection after writes (especially NTFS via kernel `ntfs3`).
+    """
     if not quick_removal:
         return ""
     fs = fs_type.lower().strip()

@@ -42,7 +42,7 @@ EOF
     shift
 done
 
-CURRENT_USER="${USER:-$(id -un)}"
+CURRENT_USER="$(id -un)"
 
 has_blank_password() {
     # Deterministic override for automated headless testing only
@@ -89,12 +89,38 @@ if ((DRY_RUN == 0)) && pgrep -u "$(id -u)" -x hyprlock >/dev/null 2>&1; then
     exit 0
 fi
 
+launch_detached_hyprlock() {
+    local -a args=("$@")
+    if command -v setsid >/dev/null 2>&1; then
+        setsid -f /usr/bin/hyprlock "${args[@]}" </dev/null >/dev/null 2>&1 || true
+    else
+        nohup /usr/bin/hyprlock "${args[@]}" </dev/null >/dev/null 2>&1 &
+    fi
+    local _attempt
+    for _attempt in 1 2 3 4 5 6 7 8; do
+        if pgrep -u "$(id -u)" -x hyprlock >/dev/null 2>&1; then
+            break
+        fi
+        sleep 0.05
+    done
+}
+
 if [[ "${MODE}" == "idle" ]]; then
     if ((DRY_RUN)); then
-        printf '[DRY-RUN] exec hyprlock --grace 2 (mode=%s, user=%s)\n' "${MODE}" "${CURRENT_USER}"
+        printf '[DRY-RUN] launch detached hyprlock --grace 2 (mode=%s, user=%s)\n' "${MODE}" "${CURRENT_USER}"
         exit 0
     fi
-    exec /usr/bin/hyprlock --grace 2
+    launch_detached_hyprlock --grace 2
+    exit 0
+fi
+
+if [[ "${MODE}" == "sleep" ]]; then
+    if ((DRY_RUN)); then
+        printf '[DRY-RUN] launch detached hyprlock (mode=%s, user=%s)\n' "${MODE}" "${CURRENT_USER}"
+        exit 0
+    fi
+    launch_detached_hyprlock
+    exit 0
 fi
 
 if ((DRY_RUN)); then

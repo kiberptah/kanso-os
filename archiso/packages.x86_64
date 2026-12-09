@@ -19,6 +19,7 @@ e2fsprogs
 exfatprogs
 ntfs-3g
 ntfsprogs
+parted
 sudo
 which
 pciutils
@@ -172,7 +173,6 @@ mkinitcpio-archiso
 arch-install-scripts
 calamares
 kpmcore
-parted
 gptfdisk
 xorg-xhost
 # kanso:live-only-end

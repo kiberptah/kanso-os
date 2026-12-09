@@ -9,9 +9,11 @@ set -euo pipefail
 _load_env_file() {
     local env_file="$1"
     [[ -f "${env_file}" ]] || return 0
-    while IFS='=' read -r key val; do
+    while IFS='=' read -r key val || [[ -n "${key:-}" ]]; do
         [[ -z "${key}" || "${key}" == \#* ]] && continue
         key="${key//[[:space:]]/}"
+        [[ "${key}" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || continue
+        val="${val:-}"
         val="${val#\"}"
         val="${val%\"}"
         val="${val#\'}"
@@ -25,43 +27,8 @@ _load_env_file "${XDG_CONFIG_HOME:-${HOME}/.config}/environment.d/60-kanso-fonts
 _load_env_file "${XDG_CONFIG_HOME:-${HOME}/.config}/environment.d/65-kanso-locale.conf"
 unset -f _load_env_file
 
-# Ensure Kanso's StartupNotify=true desktop-activation overlay sits ahead of Flatpak
-# exports in XDG_DATA_DIRS (and below ~/.local/share) for Wayfire and native GIO apps.
-if [[ -n "${HOME:-}" ]]; then
-    _kanso_act_dir="${XDG_STATE_HOME:-${HOME}/.local/state}/kanso/desktop-activation"
-    if [[ -z "${XDG_DATA_DIRS:-}" ]]; then
-        XDG_DATA_DIRS="${XDG_DATA_HOME:-${HOME}/.local/share}/flatpak/exports/share:/var/lib/flatpak/exports/share:/usr/local/share:/usr/share"
-    fi
-    case ":${XDG_DATA_DIRS}:" in
-        *":${_kanso_act_dir}:"*) ;;
-        *) XDG_DATA_DIRS="${_kanso_act_dir}:${XDG_DATA_DIRS}" ;;
-    esac
-    export XDG_DATA_DIRS
-    unset _kanso_act_dir
-fi
-if [[ -x /usr/lib/kanso/kanso-sync-desktop-activation.py ]]; then
-    /usr/lib/kanso/kanso-sync-desktop-activation.py --quiet || true
-fi
-
-VIRT="$(systemd-detect-virt --vm 2>/dev/null || true)"
-if [[ -n "${VIRT}" && "${VIRT}" != "none" ]]; then
-    if [[ "${VIRT}" == "oracle" ]] || [[ ! -e /dev/dri/renderD128 ]]; then
-        export WLR_RENDERER_ALLOW_SOFTWARE=1
-        export LIBGL_ALWAYS_SOFTWARE=1
-        export GALLIUM_DRIVER=llvmpipe
-        export WLR_RENDERER=gles2
-        export WLR_NO_HARDWARE_CURSORS=1
-    fi
-fi
-
-# Wipe the active VT and hide the cursor before Wayfire takes DRM master so any brief
-# kernel fbcon handoff on login/logout stays pure black with zero terminal text.
-if [[ -t 1 ]]; then
-    printf '\033[?25l\033[2J\033[H' || true
-fi
-
 # Detect greetd greeter invocations (system user or /etc/greetd/* config) so greeter
-# sessions exec Wayfire directly without touching a user's systemd graphical session.
+# sessions skip user desktop-activation sync and exec Wayfire directly.
 _is_greeter=0
 if [[ "$(id -u)" -lt 1000 ]]; then
     _is_greeter=1
@@ -74,6 +41,53 @@ else
     done
 fi
 
+# Ensure Kanso's StartupNotify=true desktop-activation overlay sits ahead of Flatpak
+# exports in XDG_DATA_DIRS (and below ~/.local/share) for Wayfire and native GIO apps.
+if [[ "${_is_greeter}" -eq 0 ]]; then
+    if [[ -n "${HOME:-}" ]]; then
+        _kanso_act_dir="${XDG_STATE_HOME:-${HOME}/.local/state}/kanso/desktop-activation"
+        if [[ -z "${XDG_DATA_DIRS:-}" ]]; then
+            XDG_DATA_DIRS="${XDG_DATA_HOME:-${HOME}/.local/share}/flatpak/exports/share:/var/lib/flatpak/exports/share:/usr/local/share:/usr/share"
+        fi
+        case ":${XDG_DATA_DIRS}:" in
+            *":${_kanso_act_dir}:"*) ;;
+            *) XDG_DATA_DIRS="${_kanso_act_dir}:${XDG_DATA_DIRS}" ;;
+        esac
+        export XDG_DATA_DIRS
+        unset _kanso_act_dir
+    fi
+    if [[ -x /usr/lib/kanso/kanso-sync-desktop-activation.py ]]; then
+        /usr/lib/kanso/kanso-sync-desktop-activation.py --quiet || true
+    fi
+fi
+
+_use_sw_render=0
+if grep -Fqw 'kanso.software_render=1' /proc/cmdline 2>/dev/null || ! compgen -G '/dev/dri/card*' >/dev/null; then
+    _use_sw_render=1
+else
+    VIRT="$(systemd-detect-virt --vm 2>/dev/null || true)"
+    if [[ -n "${VIRT}" && "${VIRT}" != "none" ]]; then
+        if [[ "${VIRT}" == "oracle" ]] || [[ ! -e /dev/dri/renderD128 ]]; then
+            _use_sw_render=1
+        fi
+    fi
+fi
+
+if [[ "${_use_sw_render}" -eq 1 ]]; then
+    export WLR_RENDERER_ALLOW_SOFTWARE=1
+    export LIBGL_ALWAYS_SOFTWARE=1
+    export GALLIUM_DRIVER=llvmpipe
+    export WLR_RENDERER=gles2
+    export WLR_NO_HARDWARE_CURSORS=1
+fi
+unset _use_sw_render
+
+# Wipe the active VT and hide the cursor before Wayfire takes DRM master so any brief
+# kernel fbcon handoff on login/logout stays pure black with zero terminal text.
+if [[ -t 1 ]]; then
+    printf '\033[?25l\033[2J\033[H' || true
+fi
+
 # Route Wayfire and autostarted session stdout/stderr to journald instead of the VT
 # so wlroots/Wayfire/regreet logs never flash on tty1 during login or logout.
 if [[ "${_is_greeter}" -eq 1 ]]; then
@@ -84,15 +98,34 @@ if [[ "${_is_greeter}" -eq 1 ]]; then
 fi
 
 # Interactive user session: keep kanso-session as a lightweight supervisor wrapper so
-# when Wayfire exits (logout, poweroff, or compositor crash), systemd --user stops
-# kanso-session.target / graphical-session.target cleanly instead of respawning daemons.
+# when Wayfire exits (logout, poweroff, or compositor crash) or receives SIGTERM/SIGINT/SIGHUP,
+# systemd --user stops kanso-session.target / graphical-session.target cleanly.
+_wf_pid=""
+_cleanup_done=0
 _cleanup_session() {
+    if [[ "${_cleanup_done}" -eq 1 ]]; then
+        return 0
+    fi
+    _cleanup_done=1
     if command -v systemctl >/dev/null 2>&1; then
         systemctl --user stop kanso-session.target graphical-session.target >/dev/null 2>&1 || true
         systemctl --user unset-environment WAYLAND_DISPLAY DISPLAY WAYFIRE_SOCKET XDG_CURRENT_DESKTOP XDG_SESSION_TYPE >/dev/null 2>&1 || true
     fi
 }
+_forward_signal() {
+    local sig="$1"
+    local code="$2"
+    if [[ -n "${_wf_pid}" ]] && kill -0 "${_wf_pid}" 2>/dev/null; then
+        kill "-${sig}" "${_wf_pid}" 2>/dev/null || true
+        wait "${_wf_pid}" 2>/dev/null || true
+    fi
+    _cleanup_session
+    exit "${code}"
+}
 trap _cleanup_session EXIT
+trap '_forward_signal TERM 143' TERM
+trap '_forward_signal HUP 129' HUP
+trap '_forward_signal INT 130' INT
 
 if command -v systemctl >/dev/null 2>&1; then
     systemctl --user reset-failed >/dev/null 2>&1 || true
@@ -100,9 +133,11 @@ fi
 
 _rc=0
 if command -v systemd-cat >/dev/null 2>&1; then
-    systemd-cat -t kanso-session -- /usr/bin/wayfire "$@" || _rc=$?
+    systemd-cat -t kanso-session -- /usr/bin/wayfire "$@" &
 else
-    /usr/bin/wayfire "$@" >/dev/null 2>&1 || _rc=$?
+    /usr/bin/wayfire "$@" >/dev/null 2>&1 &
 fi
+_wf_pid=$!
+wait "${_wf_pid}" || _rc=$?
 
 exit "${_rc}"

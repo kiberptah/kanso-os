@@ -172,7 +172,7 @@ notebook > header {
 .thunar .shortcuts-pane:backdrop,
 .thunar .shortcuts-pane .view,
 .thunar .shortcuts-pane .view:backdrop,
-scrolledwindow > viewport {
+.thunar scrolledwindow > viewport {
     background-color: transparent;
 }
 
@@ -598,6 +598,11 @@ checkbutton check:checked,
 radiobutton radio:checked {
     background-color: @kanso_accent;
     border-color: @kanso_accent;
+}
+
+checkbutton check:checked,
+radiobutton radio:checked {
+    color: @kanso_accent_fg;
 }
 
 button.suggested-action {

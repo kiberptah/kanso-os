@@ -15,6 +15,7 @@ import tempfile
 import threading
 import unittest
 from pathlib import Path
+from unittest import mock
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 FADE_CLI = REPO_ROOT / "configs" / "bin" / "kanso-session-fade"
@@ -131,12 +132,119 @@ class TestSessionFadeCli(unittest.TestCase):
                 [{"method": "animate/fade-out", "data": {"duration_ms": 240}}],
             )
 
+    def test_wayfire_ipc_fade_cancel_on_nonzero_command_exit(self) -> None:
+        mod = load_fade_module()
+        for cmd_rc, expected_methods in (
+            (1, ["animate/fade-out", "animate/fade-cancel"]),
+            (0, ["animate/fade-out"]),
+        ):
+            received: list[dict[str, object]] = []
+            with tempfile.TemporaryDirectory() as tmp:
+                sock_path = Path(tmp) / "wayfire-test.socket"
+                srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                srv.bind(str(sock_path))
+                srv.listen(4)
+                stop_evt = threading.Event()
+                srv.settimeout(0.1)
+
+                def serve_loop() -> None:
+                    while not stop_evt.is_set():
+                        try:
+                            conn, _ = srv.accept()
+                        except socket.timeout:
+                            continue
+                        except OSError:
+                            break
+                        with conn:
+                            hdr = conn.recv(4)
+                            if len(hdr) < 4:
+                                continue
+                            (n,) = struct.unpack("<I", hdr)
+                            req = json.loads(conn.recv(n).decode("utf-8"))
+                            received.append(req)
+                            reply = json.dumps({"result": "ok", "duration_ms": 10}).encode("utf-8")
+                            conn.sendall(struct.pack("<I", len(reply)) + reply)
+
+                t = threading.Thread(target=serve_loop, daemon=True)
+                t.start()
+                try:
+                    with mock.patch.dict(
+                        os.environ,
+                        {"WAYLAND_DISPLAY": "wayland-test", "WAYFIRE_SOCKET": str(sock_path)},
+                        clear=False,
+                    ):
+                        rc = mod.run_wayland_fade(
+                            direction="out",
+                            duration_ms=10,
+                            hold_ms=0,
+                            command=[sys.executable, "-c", f"raise SystemExit({cmd_rc})"],
+                        )
+                finally:
+                    stop_evt.set()
+                    t.join(timeout=2.0)
+                    srv.close()
+
+                self.assertEqual(rc, cmd_rc)
+                self.assertEqual([r["method"] for r in received], expected_methods)
+                if cmd_rc != 0:
+                    self.assertEqual(received[1]["data"], {"duration_ms": 180})
+
+    def test_single_instance_lock_unwritable_and_unset_runtime_dir_proceeds(self) -> None:
+        mod = load_fade_module()
+        with tempfile.TemporaryDirectory() as tmp:
+            # 1. Unwritable XDG_RUNTIME_DIR -> proceeds without lock instead of dropping transition
+            blocked_path = Path(tmp) / "not-a-dir"
+            blocked_path.write_text("file", encoding="utf-8")
+            env = {k: v for k, v in os.environ.items() if k not in ("WAYLAND_DISPLAY", "DISPLAY")}
+            env["XDG_RUNTIME_DIR"] = str(blocked_path)
+            res = subprocess.run(
+                [sys.executable, str(FADE_CLI), "--", sys.executable, "-c", "print('unwritable-ok')"],
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(res.returncode, 0, res.stderr)
+            self.assertEqual(res.stdout.strip(), "unwritable-ok")
+            self.assertIn("warning:", res.stderr)
+
+            # 2. Unset XDG_RUNTIME_DIR -> proceeds without /tmp fallback
+            env_unset = {k: v for k, v in env.items() if k != "XDG_RUNTIME_DIR"}
+            with mock.patch.dict(os.environ, env_unset, clear=True):
+                proceed, fh = mod.acquire_single_instance_lock()
+                self.assertTrue(proceed)
+                self.assertIsNone(fh)
+
+            # 3. Held lock returns (False, None) without truncating existing lock content
+            rt_dir = Path(tmp) / "runtime"
+            rt_dir.mkdir()
+            with mock.patch.dict(os.environ, {"XDG_RUNTIME_DIR": str(rt_dir)}, clear=False):
+                proceed1, fh1 = mod.acquire_single_instance_lock()
+                self.assertTrue(proceed1)
+                self.assertIsNotNone(fh1)
+                assert fh1 is not None
+                try:
+                    proceed2, fh2 = mod.acquire_single_instance_lock()
+                    self.assertFalse(proceed2)
+                    self.assertIsNone(fh2)
+                    lock_contents = (rt_dir / "kanso-session-fade.lock").read_text(encoding="utf-8").strip()
+                    self.assertTrue(lock_contents.isdigit())
+                finally:
+                    fh1.close()
+
 
 class TestSilentTtyAndTransitionConfigs(unittest.TestCase):
     def test_kanso_session_wipes_tty_and_routes_logs_to_journald(self) -> None:
         text = SESSION_CLI.read_text(encoding="utf-8")
         self.assertIn(r"\033[?25l\033[2J\033[H", text)
         self.assertIn("systemd-cat -t kanso-session -- /usr/bin/wayfire", text)
+        self.assertIn("kanso.software_render=1", text)
+        self.assertIn("compgen -G '/dev/dri/card*'", text)
+        self.assertLess(
+            text.index("_is_greeter=0"),
+            text.index("kanso-sync-desktop-activation.py"),
+        )
+        self.assertIn("^[A-Za-z_][A-Za-z0-9_]*$", text)
 
     def test_greetd_dropin_silences_and_clears_tty1(self) -> None:
         text = GREETD_DROPIN.read_text(encoding="utf-8")

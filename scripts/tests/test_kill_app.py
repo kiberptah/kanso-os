@@ -38,17 +38,14 @@ MOD = _load_kill_app_module()
 
 
 class TestAltF4ConfigWiring(unittest.TestCase):
-    def test_wayfire_ini_rebinds_alt_f4_without_touching_super_q_or_ctrl_q(self) -> None:
+    def test_wayfire_ini_binds_super_shift_q_kill_app_and_alt_f4_close_top_view(self) -> None:
         text = WAYFIRE_INI.read_text(encoding="utf-8")
         parser = configparser.ConfigParser(interpolation=None, strict=False)
         parser.read_string(text)
 
-        # Super+Q retains Wayfire's normal close_top_view behavior; Alt+F4 is moved to [command]
-        self.assertEqual(parser["core"]["close_top_view"].strip(), "<super> KEY_Q")
-        self.assertNotIn("KEY_F4", parser["core"]["close_top_view"])
-
-        # Alt+F4 invokes kanso-kill-app via [command]
-        self.assertEqual(parser["command"]["binding_kill_app"].strip(), "<alt> KEY_F4")
+        # Super+Q and Alt+F4 use Wayfire's normal close_top_view; Super+Shift+Q invokes kanso-kill-app
+        self.assertEqual(parser["core"]["close_top_view"].strip(), "<super> KEY_Q | <alt> KEY_F4")
+        self.assertEqual(parser["command"]["binding_kill_app"].strip(), "<super> <shift> KEY_Q")
         self.assertEqual(parser["command"]["command_kill_app"].strip(), "kanso-kill-app")
 
         # Ctrl+Q must not be hijacked by Wayfire (stays app-handled)
@@ -90,11 +87,12 @@ class TestKillAppLogic(unittest.TestCase):
         )
 
     def test_protected_processes_vs_regular_apps(self) -> None:
+        self.assertNotIn("swaync", MOD.PROTECTED_PROCESS_NAMES)
         protected_cases = [
             MOD.ProcInfo(10, 1, 10, "wayfire", "/usr/bin/wayfire", ("wayfire",), None),
             MOD.ProcInfo(11, 10, 10, "Xwayland", "/usr/bin/Xwayland", ("Xwayland", ":0"), None),
             MOD.ProcInfo(12, 1, 10, "sfwbar", "/usr/bin/sfwbar", ("sfwbar",), None),
-            MOD.ProcInfo(13, 1, 10, "swaync", "/usr/bin/swaync", ("swaync",), None),
+            MOD.ProcInfo(13, 1, 10, "kanso-notificat", "/usr/bin/kanso-notifications-daemon", ("kanso-notifications-daemon",), None),
             MOD.ProcInfo(14, 1, 10, "kanso-launcher-", "/usr/bin/kanso-launcher-daemon", ("/usr/bin/kanso-launcher-daemon",), None),
             MOD.ProcInfo(15, 1, 10, "kanso-switcher-", "/usr/bin/kanso-switcher-daemon", ("/usr/bin/kanso-switcher-daemon",), None),
             MOD.ProcInfo(16, 1, 10, "kanso-prompter", "/usr/bin/kanso-prompter", ("kanso-prompter",), None),
@@ -191,6 +189,40 @@ class TestKillAppLogic(unittest.TestCase):
         self.assertIsNone(
             MOD.extract_flatpak_id_from_cgroup("/user.slice/user-1001.slice/session-7.scope")
         )
+
+    def test_pid_reuse_protection_skips_mismatched_starttime_before_sigkill(self) -> None:
+        sess_scope = "/user.slice/user-1001.slice/session-7.scope"
+        # Simulate PID 300 exiting during grace period and being reused (new starttime=9999 vs 1111),
+        # while PID 301 is still the original hung child (starttime=2222).
+        fresh_procs = {
+            10: MOD.ProcInfo(10, 1, 10, "wayfire", "/usr/bin/wayfire", ("wayfire",), sess_scope, starttime=100),
+            50: MOD.ProcInfo(50, 10, 10, "kanso-kill-app", "/usr/bin/python3", ("python3", "kanso-kill-app"), sess_scope, starttime=200),
+            300: MOD.ProcInfo(300, 1, 300, "unrelated-new", "/usr/bin/foot", ("foot",), sess_scope, starttime=9999),
+            301: MOD.ProcInfo(301, 1, 301, "hung-child", "/usr/bin/hung", ("hung",), sess_scope, starttime=2222),
+        }
+        expected_starttimes = {300: 1111, 301: 2222, 302: 3333}
+        kill_list = MOD.resolve_sigkill_targets(
+            [300, 301, 302],
+            expected_starttimes,
+            fresh_procs,
+            self_pid=50,
+            fresh_ancestors={50, 10},
+        )
+        self.assertEqual(kill_list, [301])
+
+        # Verify is_pid_alive / wait_for_pids_exit treat mismatched starttime as exited
+        with tempfile.TemporaryDirectory() as tmp:
+            proc_root = Path(tmp)
+            pdir = proc_root / "300"
+            pdir.mkdir()
+            stat_fields = ["S", "1", "300"] + ["0"] * 16 + ["9999"] + ["0"] * 10
+            (pdir / "stat").write_text(f"300 (unrelated-new) {' '.join(stat_fields)}\n", encoding="utf-8")
+            self.assertTrue(MOD.is_pid_alive(300, proc_root=proc_root, expected_starttime=9999))
+            self.assertFalse(MOD.is_pid_alive(300, proc_root=proc_root, expected_starttime=1111))
+            self.assertEqual(
+                MOD.wait_for_pids_exit([300], 0.05, proc_root=proc_root, expected_starttimes={300: 1111}),
+                [],
+            )
 
 
 class TestKillAppSubprocessIntegration(unittest.TestCase):

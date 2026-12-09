@@ -1,5 +1,6 @@
 [Unit]
 Description=Sync StartupNotify=true desktop overlays for Wayland window activation
+StartLimitIntervalSec=0
 
 [Service]
 Type=oneshot

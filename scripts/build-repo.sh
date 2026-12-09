@@ -245,6 +245,16 @@ build_one_pkgdir() {
             ) || true
         )"
         if [[ -n "${existing_ver}" ]] && compgen -G "${LOCAL_REPO_DIR}/${pkgname}-${existing_ver}-*.pkg.tar.*" >/dev/null; then
+            if [[ "${scope}" == "live-only" ]]; then
+                local existing_pkg
+                for existing_pkg in "${LOCAL_REPO_DIR}/${pkgname}-${existing_ver}-"*.pkg.tar.*; do
+                    [[ -f "${existing_pkg}" ]] || continue
+                    [[ "${existing_pkg}" == *.sig || "${existing_pkg}" == *-debug-*.pkg.tar.* ]] && continue
+                    bsdtar -xOqf "${existing_pkg}" .PKGINFO | awk -F' = ' '$1 == "pkgname" { print $2; exit }' >> "${LIVE_MANIFEST}"
+                done
+                printf '%s\n' "${pkgname}" >> "${LIVE_MANIFEST}"
+                sort -u -o "${LIVE_MANIFEST}" "${LIVE_MANIFEST}"
+            fi
             echo "[SKIP] ${pkgname} (${existing_ver}) already present in ${LOCAL_REPO_DIR} (use --force to rebuild)."
             return 0
         fi
@@ -289,7 +299,7 @@ build_one_pkgdir() {
     (
         cd "${stage_dir}"
         if [[ "${NOCHECK}" -eq 1 ]]; then
-            makechrootpkg -c -r "${CHROOT_DIR}" -D "${LOCAL_REPO_DIR}" -- --syncdeps --noconfirm --log --holdver --skipinteg --nocheck
+            makechrootpkg -c -r "${CHROOT_DIR}" -D "${LOCAL_REPO_DIR}" -- --syncdeps --noconfirm --log --holdver --nocheck
         else
             makechrootpkg -c -r "${CHROOT_DIR}" -D "${LOCAL_REPO_DIR}"
         fi

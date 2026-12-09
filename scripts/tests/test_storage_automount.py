@@ -409,6 +409,215 @@ class TestStorageAutomount(unittest.TestCase):
             self.assertNotIn("commit=1", fstab_after)
             self.assertNotIn(",flush", fstab_after)
 
+    def test_storage_helper_scopes_quick_removal_to_external_pins_only(self) -> None:
+        if os.geteuid() == 0:
+            self.skipTest("Helper sandbox test requires non-root execution")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            h = _HelperHarness(Path(tmp))
+            h.write_state(
+                mounts={},
+                blkid={"INT-1": "/dev/nvme1n1p1", "EXT-1": "/dev/sdc1"},
+            )
+
+            # Pin an internal NVMe partition even if --quick-removal 1 is passed:
+            # helper must tag `# kanso-bus=internal` and omit dirsync/commit=1.
+            res_int = h.run(
+                "pin",
+                "--uuid", "INT-1",
+                "--name", "InternalData",
+                "--fstype", "ext4",
+                "--uid", "1000",
+                "--gid", "1000",
+                "--external", "0",
+                "--quick-removal", "1",
+            )
+            self.assertEqual(res_int.returncode, 0, msg=res_int.stderr)
+
+            # Pin an external USB partition with Quick Removal enabled.
+            res_ext = h.run(
+                "pin",
+                "--uuid", "EXT-1",
+                "--name", "ExternalGames",
+                "--fstype", "ext4",
+                "--uid", "1000",
+                "--gid", "1000",
+                "--external", "1",
+                "--quick-removal", "1",
+            )
+            self.assertEqual(res_ext.returncode, 0, msg=res_ext.stderr)
+
+            fstab_lines = h.fstab.read_text(encoding="utf-8").splitlines()
+            int_line = next(ln for ln in fstab_lines if "UUID=INT-1 " in ln)
+            ext_line = next(ln for ln in fstab_lines if "UUID=EXT-1 " in ln)
+            self.assertIn("# kanso-bus=internal", int_line)
+            self.assertNotIn("dirsync", int_line)
+            self.assertNotIn("commit=1", int_line)
+            self.assertNotIn("flush", int_line)
+            self.assertNotIn("# kanso-bus=internal", ext_line)
+            self.assertIn("dirsync,commit=1", ext_line)
+
+            # sync-policy (both ON and OFF) must leave the internal pin untouched and unremounted.
+            h.log_file.unlink(missing_ok=True)
+            res_sync_on = h.run("sync-policy", "--quick-removal", "1", "--remount")
+            self.assertEqual(res_sync_on.returncode, 0, msg=res_sync_on.stderr)
+            int_dir = h.mnt_root / "InternalData"
+            ext_dir = h.mnt_root / "ExternalGames"
+            self.assertNotIn(f"remounted:{int_dir}", res_sync_on.stdout)
+            self.assertIn(f"remounted:{ext_dir}", res_sync_on.stdout)
+            fstab_after = h.fstab.read_text(encoding="utf-8").splitlines()
+            int_line_after = next(ln for ln in fstab_after if "UUID=INT-1 " in ln)
+            self.assertEqual(int_line_after, int_line)
+            self.assertNotIn("dirsync", int_line_after)
+            self.assertNotIn("commit=1", int_line_after)
+
+    def test_storage_helper_sync_policy_clears_commit_interval_on_remount_off(self) -> None:
+        if os.geteuid() == 0:
+            self.skipTest("Helper sandbox test requires non-root execution")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            h = _HelperHarness(Path(tmp))
+            ext4_dir = h.mnt_root / "UsbExt4"
+            ext3_dir = h.mnt_root / "UsbExt3"
+            btrfs_dir = h.mnt_root / "UsbBtrfs"
+            vfat_dir = h.mnt_root / "UsbFat"
+            int_dir = h.mnt_root / "InternalExt4"
+            for d in (ext4_dir, ext3_dir, btrfs_dir, vfat_dir, int_dir):
+                d.mkdir()
+
+            h.fstab.write_text(
+                "UUID=root-0 / btrfs defaults 0 0\n\n"
+                "# >>> kanso-storage-pins (managed by kanso-storage-helper; do not edit inside this block)\n"
+                f"UUID=U1 {ext4_dir} ext4 nofail,x-systemd.device-timeout=3s,x-gvfs-show,users,exec,nosuid,nodev,dirsync,commit=1 0 0\n"
+                f"UUID=U2 {ext3_dir} ext3 nofail,x-systemd.device-timeout=3s,x-gvfs-show,users,exec,nosuid,nodev,dirsync,commit=1 0 0\n"
+                f"UUID=U3 {btrfs_dir} btrfs nofail,x-systemd.device-timeout=3s,x-gvfs-show,users,exec,nosuid,nodev,dirsync,commit=1 0 0\n"
+                f"UUID=U4 {vfat_dir} vfat nofail,x-systemd.device-timeout=3s,x-gvfs-show,users,exec,nosuid,nodev,uid=1000,gid=1000,utf8=1,shortname=mixed,flush 0 0\n"
+                f"UUID=U5 {int_dir} ext4 nofail,x-systemd.device-timeout=3s,x-gvfs-show,users,exec,nosuid,nodev 0 0 # kanso-bus=internal\n"
+                "# <<< kanso-storage-pins\n",
+                encoding="utf-8",
+            )
+            h.write_state(
+                mounts={
+                    str(ext4_dir): "/dev/sdc1",
+                    str(ext3_dir): "/dev/sdd1",
+                    str(btrfs_dir): "/dev/sde1",
+                    str(vfat_dir): "/dev/sdf1",
+                    str(int_dir): "/dev/nvme1n1p1",
+                },
+                blkid={
+                    "U1": "/dev/sdc1",
+                    "U2": "/dev/sdd1",
+                    "U3": "/dev/sde1",
+                    "U4": "/dev/sdf1",
+                    "U5": "/dev/nvme1n1p1",
+                },
+            )
+
+            res = h.run("sync-policy", "--quick-removal", "0", "--remount")
+            self.assertEqual(res.returncode, 0, msg=res.stderr)
+            calls = h.read_calls()
+            self.assertIn(f"mount -o remount,commit=5 {ext4_dir}", calls)
+            self.assertIn(f"mount -o remount,commit=5 {ext3_dir}", calls)
+            self.assertIn(f"mount -o remount,commit=30 {btrfs_dir}", calls)
+            self.assertIn(f"mount -o remount {vfat_dir}", calls)
+            self.assertFalse(any(str(int_dir) in c for c in calls))
+
+            fstab_after = h.fstab.read_text(encoding="utf-8")
+            self.assertNotIn("commit=", fstab_after)
+            self.assertNotIn("dirsync", fstab_after)
+            self.assertNotIn(",flush", fstab_after)
+            self.assertIn("# kanso-bus=internal", fstab_after)
+
+    def test_storage_helper_pin_rejects_symlink_and_nonempty_before_unmount(self) -> None:
+        if os.geteuid() == 0:
+            self.skipTest("Helper sandbox test requires non-root execution")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            h = _HelperHarness(Path(tmp))
+            real_dir = h.root / "elsewhere"
+            real_dir.mkdir()
+            sym_target = h.mnt_root / "SymlinkTarget"
+            sym_target.symlink_to(real_dir)
+            nonempty_target = h.mnt_root / "NonEmptyTarget"
+            nonempty_target.mkdir()
+            (nonempty_target / "existing.txt").write_text("keep", encoding="utf-8")
+
+            orig_fstab = h.fstab.read_text(encoding="utf-8")
+            h.write_state(
+                mounts={"/run/media/test/Photos": "/dev/sdc1"},
+                blkid={"SYM-1": "/dev/sdc1"},
+            )
+
+            # Symlink target must fail BEFORE unmounting /run/media/test/Photos.
+            res_sym = h.run(
+                "pin",
+                "--uuid", "SYM-1",
+                "--name", "SymlinkTarget",
+                "--fstype", "ext4",
+                "--uid", "1000",
+                "--gid", "1000",
+                "--quick-removal", "1",
+            )
+            self.assertNotEqual(res_sym.returncode, 0)
+            self.assertIn("symlink", res_sym.stderr.lower())
+            self.assertIn("/run/media/test/Photos", h.read_state()["mounts"])
+            self.assertEqual(h.fstab.read_text(encoding="utf-8"), orig_fstab)
+            self.assertFalse(any(c.startswith("umount ") for c in h.read_calls()))
+
+            # Non-empty directory target must also fail BEFORE unmounting cur_mnt.
+            res_ne = h.run(
+                "pin",
+                "--uuid", "SYM-1",
+                "--name", "NonEmptyTarget",
+                "--fstype", "ext4",
+                "--uid", "1000",
+                "--gid", "1000",
+                "--quick-removal", "1",
+            )
+            self.assertNotEqual(res_ne.returncode, 0)
+            self.assertIn("not empty", res_ne.stderr.lower())
+            self.assertIn("/run/media/test/Photos", h.read_state()["mounts"])
+            self.assertEqual(h.fstab.read_text(encoding="utf-8"), orig_fstab)
+            self.assertFalse(any(c.startswith("umount ") for c in h.read_calls()))
+
+    def test_storage_helper_pin_rolls_back_fstab_and_target_on_mount_failure(self) -> None:
+        if os.geteuid() == 0:
+            self.skipTest("Helper sandbox test requires non-root execution")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            h = _HelperHarness(Path(tmp))
+            orig_fstab = (
+                "UUID=root-0 / btrfs defaults 0 0\n\n"
+                "# >>> kanso-storage-pins (managed by kanso-storage-helper; do not edit inside this block)\n"
+                f"UUID=KEEP-1 {h.mnt_root / 'Existing'} ext4 nofail,users 0 0\n"
+                "# <<< kanso-storage-pins\n"
+            )
+            h.fstab.write_text(orig_fstab, encoding="utf-8")
+            broken_dir = h.mnt_root / "BrokenDrive"
+            h.write_state(
+                mounts={},
+                blkid={"FAIL-1": "/dev/sde1"},
+                fail_mount=[str(broken_dir)],
+            )
+
+            res = h.run(
+                "pin",
+                "--uuid", "FAIL-1",
+                "--name", "BrokenDrive",
+                "--fstype", "ntfs",
+                "--uid", "1000",
+                "--gid", "1000",
+                "--quick-removal", "1",
+            )
+            self.assertNotEqual(res.returncode, 0)
+            self.assertIn("failed to mount", res.stderr.lower())
+            self.assertEqual(h.fstab.read_text(encoding="utf-8"), orig_fstab)
+            self.assertFalse(broken_dir.exists())
+            calls = h.read_calls()
+            self.assertGreaterEqual(calls.count("systemctl daemon-reload"), 2)
+            self.assertIn(f"chattr -i {broken_dir}", calls)
+            self.assertEqual(list(h.root.glob(".fstab.kanso.bak.*")), [])
+
     def test_automount_candidate_filtering_hotplug_scoping_and_quick_removal_options(self) -> None:
         mod = _load_automount_module()
         self.assertGreaterEqual(mod.MOUNT_TIMEOUT_MSEC, 10000)

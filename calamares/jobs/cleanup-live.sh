@@ -13,7 +13,6 @@ LIVE_ONLY_PKGS=(
     mkinitcpio-archiso
     arch-install-scripts
     gptfdisk
-    squashfs-tools
     xorg-xhost
     syslinux
 )
@@ -26,7 +25,7 @@ for pkg in "${LIVE_ONLY_PKGS[@]}"; do
 done
 
 if [[ ${#TO_REMOVE[@]} -gt 0 ]]; then
-    pacman -Rns --noconfirm "${TO_REMOVE[@]}" || true
+    pacman -Rns --noconfirm "${TO_REMOVE[@]}"
 fi
 
 # Sweep any orphaned KDE/Qt installer dependencies left behind by calamares/kpmcore

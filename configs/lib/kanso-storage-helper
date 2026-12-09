@@ -1,18 +1,21 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Kanso OS — Privileged External Storage Pin & Cache Policy Helper
+# Kanso OS — Privileged Storage Pin & External Cache Policy Helper
 # Invoked via polkit (`pkexec`) by `kanso-settings` for:
-#   1. `pin --uuid <UUID> --name <NAME> --fstype <FS> --uid <UID> --gid <GID> --quick-removal <0|1>`
-#      Pins an external partition to /mnt/<NAME> inside a fenced /etc/fstab block,
-#      protects the empty mountpoint with `chattr +i`, reloads systemd, and mounts it.
+#   1. `pin --uuid <UUID> --name <NAME> --fstype <FS> --uid <UID> --gid <GID> [--external <0|1>] --quick-removal <0|1>`
+#      Pins a partition to /mnt/<NAME> inside a fenced /etc/fstab block
+#      (tagging internal drives with `# kanso-bus=internal` and omitting Quick Removal
+#      options for internal drives), protects the empty mountpoint with `chattr +i`,
+#      reloads systemd, and mounts it (rolling back `/etc/fstab` on mount failure).
 #   2. `unpin --uuid <UUID>`
 #      Unmounts (if mounted), removes the fenced /etc/fstab entry, reloads systemd,
 #      removes `chattr -i`, and deletes the empty /mnt/<NAME> mountpoint.
 #   3. `sync-policy --quick-removal <0|1> [--remount]`
-#      Refreshes Quick Removal mount flags on all Kanso-pinned /etc/fstab entries,
-#      reloads systemd, and optionally remounts currently-mounted pinned drives
-#      (emitting remounted:<mnt> / busy:<mnt> / failed:<mnt> status lines).
+#      Refreshes Quick Removal mount flags on external Kanso-pinned /etc/fstab entries
+#      (skipping `# kanso-bus=internal` entries), reloads systemd, and optionally remounts
+#      currently-mounted pinned external drives (emitting remounted:<mnt> / busy:<mnt> /
+#      failed:<mnt> status lines).
 
 FSTAB_FILE="/etc/fstab"
 MNT_ROOT="/mnt"
@@ -59,6 +62,22 @@ validate_bool01() {
     local label="$1"
     local val="$2"
     [[ "${val}" == "0" || "${val}" == "1" ]] || die "invalid ${label}: ${val} (expected 0 or 1)"
+}
+
+verify_pkexec_caller_ids() {
+    local req_uid="$1"
+    local req_gid="$2"
+    if [[ "$(id -u)" -eq 0 && -n "${PKEXEC_UID:-}" ]]; then
+        [[ "${PKEXEC_UID}" =~ ^[0-9]+$ ]] || die "invalid PKEXEC_UID: ${PKEXEC_UID}"
+        if [[ "${req_uid}" != "${PKEXEC_UID}" ]]; then
+            die "requested uid (${req_uid}) does not match invoking user PKEXEC_UID (${PKEXEC_UID})"
+        fi
+        local expected_gid=""
+        expected_gid="$(getent passwd "${PKEXEC_UID}" 2>/dev/null | awk -F: 'NR==1 {print $4}')"
+        if [[ -z "${expected_gid}" || "${req_gid}" != "${expected_gid}" ]]; then
+            die "requested gid (${req_gid}) does not match primary gid (${expected_gid:-unknown}) for PKEXEC_UID (${PKEXEC_UID})"
+        fi
+    fi
 }
 
 normalize_fstab_fstype() {
@@ -111,9 +130,13 @@ build_fstab_options() {
     echo "${opts}"
 }
 
-ensure_safe_mountpoint() {
+validate_target_mountpoint_available() {
     local target="$1"
     local expected_dev="${2:-}"
+
+    if [[ -L "${target}" ]]; then
+        die "mountpoint ${target} is a symlink; refusing to use it"
+    fi
 
     if findmnt -n -o SOURCE --mountpoint "${target}" >/dev/null 2>&1; then
         local current_src
@@ -133,7 +156,20 @@ ensure_safe_mountpoint() {
         if [[ -n "$(find "${target}" -mindepth 1 -maxdepth 1 -print -quit 2>/dev/null || true)" ]]; then
             die "mountpoint ${target} already exists and is not empty"
         fi
-    else
+    fi
+}
+
+ensure_safe_mountpoint() {
+    local target="$1"
+    local expected_dev="${2:-}"
+
+    validate_target_mountpoint_available "${target}" "${expected_dev}"
+
+    if findmnt -n -o SOURCE --mountpoint "${target}" >/dev/null 2>&1; then
+        return 0
+    fi
+
+    if [[ ! -d "${target}" ]]; then
         mkdir -p "${target}"
     fi
 
@@ -163,13 +199,14 @@ rewrite_fstab_pin() {
     local mountpoint="${3:-}"
     local fstype="${4:-}"
     local options="${5:-}"
+    local external="${6:-1}"
 
-    python3 - "${FSTAB_FILE}" "${PIN_BEGIN}" "${PIN_END}" "${action}" "${uuid}" "${mountpoint}" "${fstype}" "${options}" <<'PY'
+    python3 - "${FSTAB_FILE}" "${PIN_BEGIN}" "${PIN_END}" "${action}" "${uuid}" "${mountpoint}" "${fstype}" "${options}" "${external}" <<'PY'
 import os
 import sys
 import tempfile
 
-fstab_path, begin_mark, end_mark, action, uuid, mountpoint, fstype, options = sys.argv[1:9]
+fstab_path, begin_mark, end_mark, action, uuid, mountpoint, fstype, options, external = sys.argv[1:10]
 
 try:
     with open(fstab_path, "r", encoding="utf-8") as f:
@@ -207,19 +244,24 @@ for ln in block:
     s = ln.strip()
     if not s or s.startswith("#"):
         continue
-    parts = s.split()
+    entry_part = s.split("#", 1)[0].strip()
+    parts = entry_part.split()
     if len(parts) < 4:
         continue
     spec, mnt = parts[0], parts[1]
     if spec == f"UUID={uuid}":
         removed_mountpoint = mnt
         continue
-    if action == "upsert" and mnt == mountpoint:
+    if action in ("upsert", "check-conflict") and mnt == mountpoint:
         raise SystemExit(f"kanso-storage-helper: mountpoint {mountpoint} is already pinned to another drive ({spec})")
     kept.append(ln)
 
+if action == "check-conflict":
+    raise SystemExit(0)
+
 if action == "upsert":
-    kept.append(f"UUID={uuid} {mountpoint} {fstype} {options} 0 0")
+    suffix = " # kanso-bus=internal" if external == "0" else ""
+    kept.append(f"UUID={uuid} {mountpoint} {fstype} {options} 0 0{suffix}")
 elif action == "lookup":
     print(removed_mountpoint)
     raise SystemExit(0)
@@ -261,7 +303,7 @@ PY
 }
 
 cmd_pin() {
-    local uuid="" name="" fstype="" uid="" gid="" qr="1"
+    local uuid="" name="" fstype="" uid="" gid="" qr="1" external="1"
     while [[ $# -gt 0 ]]; do
         case "$1" in
             --uuid) uuid="${2:-}"; shift 2 ;;
@@ -270,6 +312,7 @@ cmd_pin() {
             --uid) uid="${2:-}"; shift 2 ;;
             --gid) gid="${2:-}"; shift 2 ;;
             --quick-removal) qr="${2:-}"; shift 2 ;;
+            --external) external="${2:-}"; shift 2 ;;
             *) die "unknown option for pin: $1" ;;
         esac
     done
@@ -280,19 +323,35 @@ cmd_pin() {
     validate_uint "uid" "${uid}"
     validate_uint "gid" "${gid}"
     validate_bool01 "quick-removal" "${qr}"
+    validate_bool01 "external" "${external}"
+    verify_pkexec_caller_ids "${uid}" "${gid}"
+
+    local effective_qr="${qr}"
+    if [[ "${external}" == "0" ]]; then
+        effective_qr="0"
+    fi
 
     local target="${MNT_ROOT}/${name}"
     local fstab_fs
     fstab_fs="$(normalize_fstab_fstype "${fstype}")"
     local opts
-    opts="$(build_fstab_options "${fstab_fs}" "${uid}" "${gid}" "${qr}")"
+    opts="$(build_fstab_options "${fstab_fs}" "${uid}" "${gid}" "${effective_qr}")"
 
     local dev=""
     dev="$(blkid -U "${uuid}" 2>/dev/null || true)"
 
+    # Validate target mountpoint availability and fstab conflicts BEFORE unmounting cur_mnt.
+    validate_target_mountpoint_available "${target}" "${dev}"
+    rewrite_fstab_pin check-conflict "${uuid}" "${target}"
+
     # Look up if this UUID was already pinned elsewhere.
     local old_mnt=""
     old_mnt="$(rewrite_fstab_pin lookup "${uuid}")"
+
+    local target_existed=0
+    if [[ -d "${target}" ]]; then
+        target_existed=1
+    fi
 
     # If the device is currently mounted at another location, unmount it cleanly first.
     if [[ -n "${dev}" ]]; then
@@ -306,22 +365,64 @@ cmd_pin() {
     fi
 
     ensure_safe_mountpoint "${target}" "${dev}"
-    rewrite_fstab_pin upsert "${uuid}" "${target}" "${fstab_fs}" "${opts}"
 
-    if command -v systemctl >/dev/null 2>&1; then
-        systemctl daemon-reload
+    # Snapshot /etc/fstab before modifying so any subsequent mount failure can roll back cleanly.
+    local fstab_existed=0
+    local fstab_backup=""
+    if [[ -f "${FSTAB_FILE}" ]]; then
+        fstab_existed=1
+        fstab_backup="$(mktemp "$(dirname "${FSTAB_FILE}")/.fstab.kanso.bak.XXXXXX")"
+        cp -p "${FSTAB_FILE}" "${fstab_backup}"
     fi
 
-    if [[ -n "${old_mnt}" && "${old_mnt}" != "${target}" ]]; then
-        cleanup_mountpoint "${old_mnt}"
+    rollback_pin() {
+        local reason="$1"
+        if [[ "${fstab_existed}" -eq 1 && -n "${fstab_backup}" && -f "${fstab_backup}" ]]; then
+            chmod 0644 "${fstab_backup}" 2>/dev/null || true
+            mv -f "${fstab_backup}" "${FSTAB_FILE}"
+        elif [[ "${fstab_existed}" -eq 0 ]]; then
+            rm -f "${FSTAB_FILE}"
+        fi
+        if command -v systemctl >/dev/null 2>&1; then
+            systemctl daemon-reload 2>/dev/null || true
+        fi
+        if [[ "${target_existed}" -eq 0 ]]; then
+            cleanup_mountpoint "${target}"
+        elif [[ -d "${target}" ]] && ! findmnt -n --mountpoint "${target}" >/dev/null 2>&1; then
+            if command -v chattr >/dev/null 2>&1; then
+                chattr -i "${target}" 2>/dev/null || true
+            fi
+        fi
+        die "${reason}"
+    }
+
+    if ! rewrite_fstab_pin upsert "${uuid}" "${target}" "${fstab_fs}" "${opts}" "${external}"; then
+        rollback_pin "failed to update ${FSTAB_FILE} for UUID=${uuid}"
+    fi
+
+    if command -v systemctl >/dev/null 2>&1; then
+        if ! systemctl daemon-reload; then
+            rollback_pin "failed to reload systemd units after updating ${FSTAB_FILE}"
+        fi
     fi
 
     if [[ -n "${dev}" ]]; then
         if findmnt -n --mountpoint "${target}" >/dev/null 2>&1; then
             mount -o remount "${target}" || true
         else
-            mount "${target}"
+            local mount_err=""
+            if ! mount_err="$(mount "${target}" 2>&1)"; then
+                rollback_pin "failed to mount ${target}: ${mount_err:-mount exited non-zero}"
+            fi
         fi
+    fi
+
+    if [[ -n "${fstab_backup}" ]]; then
+        rm -f "${fstab_backup}"
+    fi
+
+    if [[ -n "${old_mnt}" && "${old_mnt}" != "${target}" ]]; then
+        cleanup_mountpoint "${old_mnt}"
     fi
 
     echo "Pinned UUID=${uuid} to ${target}"
@@ -369,7 +470,8 @@ cmd_sync_policy() {
 
     validate_bool01 "quick-removal" "${qr}"
 
-    # Refresh Quick Removal flags inside existing Kanso-pinned fstab entries.
+    # Refresh Quick Removal flags inside existing external Kanso-pinned fstab entries
+    # (skipping internal pins tagged with `# kanso-bus=internal`).
     local pinned_mounts=""
     pinned_mounts="$(python3 - "${FSTAB_FILE}" "${PIN_BEGIN}" "${PIN_END}" "${qr}" <<'PY'
 import os
@@ -401,7 +503,11 @@ for ln in lines:
         out.append(ln)
         continue
     if inside and s and not s.startswith("#"):
-        parts = s.split()
+        entry_part, hash_sep, comment_part = ln.partition("#")
+        if hash_sep and any(tok == "kanso-bus=internal" for tok in comment_part.split()):
+            out.append(ln)
+            continue
+        parts = entry_part.strip().split()
         if len(parts) >= 4:
             spec, mnt, fs, opt_str = parts[0], parts[1], parts[2], parts[3]
             rest = parts[4:] if len(parts) > 4 else ["0", "0"]
@@ -414,11 +520,12 @@ for ln in lines:
                     opts.extend(["dirsync", "commit=1"])
                 elif fs in ("exfat", "ntfs", "ntfs3", "ext2", "xfs", "f2fs"):
                     opts.append("dirsync")
-            new_ln = f"{spec} {mnt} {fs} {','.join(opts)} {' '.join(rest)}"
+            comment_suffix = f" #{comment_part}" if hash_sep else ""
+            new_ln = f"{spec} {mnt} {fs} {','.join(opts)} {' '.join(rest)}{comment_suffix}"
             if new_ln != ln:
                 changed = True
             out.append(new_ln)
-            mounts.append(mnt)
+            mounts.append((mnt, fs))
             continue
     out.append(ln)
 
@@ -437,8 +544,8 @@ if changed:
             pass
         raise
 
-for m in mounts:
-    print(m)
+for m, fs in mounts:
+    print(f"{m}\t{fs}")
 PY
 )"
 
@@ -447,11 +554,21 @@ PY
     fi
 
     if [[ "${remount}" -eq 1 && -n "${pinned_mounts}" ]]; then
-        local mnt
-        while IFS= read -r mnt; do
+        local mnt fs remount_opts
+        while IFS=$'\t' read -r mnt fs; do
             [[ -n "${mnt}" ]] || continue
             if findmnt -n --mountpoint "${mnt}" >/dev/null 2>&1; then
-                if mount -o remount "${mnt}" 2>/dev/null; then
+                if [[ "${fs}" == "auto" ]]; then
+                    fs="$(findmnt -n -o FSTYPE --mountpoint "${mnt}" 2>/dev/null | head -n 1 || echo "auto")"
+                fi
+                remount_opts="remount"
+                if [[ "${qr}" == "0" ]]; then
+                    case "${fs}" in
+                        ext4|ext3) remount_opts="remount,commit=5" ;;
+                        btrfs) remount_opts="remount,commit=30" ;;
+                    esac
+                fi
+                if mount -o "${remount_opts}" "${mnt}" 2>/dev/null; then
                     echo "remounted:${mnt}"
                 elif umount "${mnt}" 2>/dev/null; then
                     if mount "${mnt}" 2>/dev/null; then

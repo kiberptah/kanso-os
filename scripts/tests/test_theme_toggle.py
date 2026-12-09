@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import configparser
+import os
 import shutil
 import subprocess
 import sys
@@ -503,6 +504,74 @@ class TestKansoThemeToggle(unittest.TestCase):
         self.assertIn("keep_maximized_outline", csd_outline_patch)
         self.assertIn("csd_needs_rc", csd_outline_patch)
         self.assertIn("on_view_activated", csd_outline_patch)
+
+    def test_preserves_custom_wallpaper_and_blur_tuning_and_gates_live_cmds_by_home(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            home = self._make_fake_home(tmp)
+            cfg = home / ".config"
+
+            # Set a custom user wallpaper in hyprlock.conf
+            hypr_conf = cfg / "hypr" / "hyprlock.conf"
+            custom_wall = "/home/custom/Pictures/my-wallpaper.png"
+            hypr_conf.write_text(
+                hypr_conf.read_text(encoding="utf-8").replace(
+                    "/usr/share/backgrounds/kanso/kanso-dark.png",
+                    custom_wall,
+                ),
+                encoding="utf-8",
+            )
+
+            # Customize Acrylic blur tuning in wayfire.ini
+            wf_ini = cfg / "wayfire.ini"
+            wf_text = wf_ini.read_text(encoding="utf-8")
+            wf_text = wf_text.replace("noise_strength = 0.015", "noise_strength = 0.042")
+            wf_text = wf_text.replace("vibrancy = 0.25", "vibrancy = 0.65")
+            wf_text = wf_text.replace("contrast = 1.00", "contrast = 1.18")
+            wf_ini.write_text(wf_text, encoding="utf-8")
+
+            # Place spy executables on PATH to prove --home <tmp> never runs live commands
+            spy_dir = Path(tmp) / "spy-bin"
+            spy_dir.mkdir()
+            spy_log = Path(tmp) / "spy.log"
+            for tool in ("gsettings", "awww", "kanso-notifications", "kanso-launcher", "kanso-settings"):
+                spy = spy_dir / tool
+                spy.write_text(f"#!/usr/bin/env bash\necho {tool} \"$@\" >> {str(spy_log)!r}\n", encoding="utf-8")
+                spy.chmod(0o755)
+
+            env = dict(os.environ)
+            env["PATH"] = f"{spy_dir}:{env.get('PATH', '')}"
+
+            # Dry-run with custom wallpaper must NOT plan `awww img`
+            dry_proc = subprocess.run(
+                [sys.executable, str(THEME_CLI), "--dry-run", "--mode", "light", "--home", str(home)],
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(dry_proc.returncode, 0, dry_proc.stderr)
+            self.assertIn("[DRY-RUN] exec gsettings", dry_proc.stdout)
+            self.assertNotIn("exec awww img", dry_proc.stdout)
+
+            # Real run against --home <tmp> must preserve custom wallpaper & blur values and skip live cmds
+            proc = subprocess.run(
+                [sys.executable, str(THEME_CLI), "--mode", "light", "--home", str(home)],
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertFalse(spy_log.exists(), "Live desktop commands must not run for non-live --home")
+            self.assertIn(f"path = {custom_wall}", hypr_conf.read_text(encoding="utf-8"))
+
+            wf_parser = configparser.ConfigParser(interpolation=None, strict=False)
+            wf_parser.read_string(wf_ini.read_text(encoding="utf-8"))
+            self.assertEqual(wf_parser["blur"]["noise_strength"], "0.042")
+            self.assertEqual(wf_parser["blur"]["vibrancy"], "0.65")
+            self.assertEqual(wf_parser["blur"]["contrast"], "1.18")
+            self.assertEqual(wf_parser["blur"]["tint_color"], "0.957 0.965 0.980 1.0")
+            self.assertEqual(wf_parser["blur"]["tint_alpha"], "0.00")
 
 
 if __name__ == "__main__":
