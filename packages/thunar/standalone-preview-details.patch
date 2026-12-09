@@ -281,7 +281,7 @@
  
    /* required in case of shortcut activation, in order to signal that the accel key got handled */
    return TRUE;
-@@ -7887,34 +8031,1977 @@
+@@ -7887,34 +8031,2022 @@
  
  
  
@@ -301,7 +301,7 @@
 +typedef struct
 +{
 +  ThunarWindow        *window;
-+  ThunarFile          *file;
++  gchar               *uri;
 +  gchar               *path;
 +  gchar               *mime;
 +  KansoPreviewCategory cat;
@@ -314,7 +314,7 @@
 +
 +typedef struct
 +{
-+  ThunarFile          *file;
++  gchar               *uri;
 +  KansoPreviewCategory cat;
 +  guint64              seq;
 +  gboolean             file_size_binary;
@@ -363,7 +363,7 @@
 +  if (job == NULL)
 +    return;
 +
-+  g_clear_object (&job->file);
++  g_free (job->uri);
 +  g_free (job->path);
 +  g_free (job->mime);
 +  g_free (job);
@@ -377,7 +377,7 @@
 +  if (res == NULL)
 +    return;
 +
-+  g_clear_object (&res->file);
++  g_free (res->uri);
 +  g_clear_object (&res->fallback_pixbuf);
 +  g_free (res->vid_codec);
 +  g_free (res->aud_codec);
@@ -809,7 +809,8 @@
 +    return;
 +
 +  if (g_subprocess_communicate_utf8 (proc, NULL, cancellable, &stdout_buf, NULL, NULL)
-+      && stdout_buf != NULL)
++      && stdout_buf != NULL
++      && !g_cancellable_is_cancelled (cancellable))
 +    {
 +      lines = g_strsplit (stdout_buf, "\n", -1);
 +      for (i = 0; lines[i] != NULL; i++)
@@ -896,6 +897,9 @@
 +      g_strfreev (lines);
 +    }
 +
++  if (g_cancellable_is_cancelled (cancellable))
++    g_subprocess_force_exit (proc);
++
 +  for (i = 0; i < G_N_ELEMENTS (streams); i++)
 +    {
 +      if (streams[i].is_video && !streams[i].attached_pic && res->vid_codec == NULL && res->vid_w == 0)
@@ -944,7 +948,8 @@
 +    return;
 +
 +  if (g_subprocess_communicate_utf8 (proc, NULL, cancellable, &stdout_buf, NULL, NULL)
-+      && stdout_buf != NULL)
++      && stdout_buf != NULL
++      && !g_cancellable_is_cancelled (cancellable))
 +    {
 +      lines = g_strsplit (stdout_buf, "\n", -1);
 +      for (i = 0; lines[i] != NULL; i++)
@@ -959,6 +964,9 @@
 +        }
 +      g_strfreev (lines);
 +    }
++
++  if (g_cancellable_is_cancelled (cancellable))
++    g_subprocess_force_exit (proc);
 +
 +  g_free (stdout_buf);
 +  g_object_unref (proc);
@@ -1259,7 +1267,7 @@
 +    }
 +
 +  res = g_new0 (KansoPreviewProbeResult, 1);
-+  res->file = g_object_ref (job->file);
++  res->uri = g_strdup (job->uri);
 +  res->cat = job->cat;
 +  res->seq = job->seq;
 +  res->file_size_binary = job->file_size_binary;
@@ -1308,6 +1316,13 @@
 +
 +    default:
 +      break;
++    }
++
++  if (g_cancellable_is_cancelled (cancellable))
++    {
++      kanso_preview_probe_result_free (res);
++      g_task_return_pointer (task, NULL, NULL);
++      return;
 +    }
 +
 +  g_task_return_pointer (task, res, kanso_preview_probe_result_free);
@@ -1899,13 +1914,42 @@
 +{
 +  ThunarWindow            *window = THUNAR_WINDOW (source_object);
 +  KansoPreviewProbeResult *res;
++  ThunarFile              *file = NULL;
 +
 +  res = g_task_propagate_pointer (G_TASK (result), NULL);
 +  if (res == NULL)
 +    return;
 +
 +  if (gtk_widget_in_destruction (GTK_WIDGET (window))
-+      || res->seq != window->right_pane_probe_seq)
++      || res->seq != window->right_pane_probe_seq
++      || window->right_pane_probe_uri == NULL
++      || g_strcmp0 (res->uri, window->right_pane_probe_uri) != 0)
++    {
++      kanso_preview_probe_result_free (res);
++      return;
++    }
++
++  if (window->view != NULL)
++    {
++      GList *selected_files = thunar_view_get_selected_files (THUNAR_VIEW (window->view));
++      if (selected_files != NULL && selected_files->next == NULL)
++        {
++          ThunarFile *cand = THUNAR_FILE (selected_files->data);
++          gchar      *cand_uri = thunar_file_dup_uri (cand);
++          if (g_strcmp0 (cand_uri, window->right_pane_probe_uri) == 0)
++            file = g_object_ref (cand);
++          g_free (cand_uri);
++        }
++    }
++
++  if (file == NULL && res->uri != NULL)
++    {
++      GFile *gfile = g_file_new_for_uri (res->uri);
++      file = thunar_file_cache_lookup (gfile);
++      g_object_unref (gfile);
++    }
++
++  if (file == NULL)
 +    {
 +      kanso_preview_probe_result_free (res);
 +      return;
@@ -1943,7 +1987,7 @@
 +      else
 +        {
 +          kanso_standalone_preview_clear_text (window);
-+          kanso_standalone_preview_render_file_icon (window, res->file);
++          kanso_standalone_preview_render_file_icon (window, file);
 +        }
 +    }
 +  else if (res->cat == KANSO_PREVIEW_CAT_IMAGE && res->fallback_pixbuf != NULL)
@@ -1954,7 +1998,8 @@
 +        kanso_standalone_preview_render_pixbuf (window, window->right_pane_fallback_pixbuf, TRUE);
 +    }
 +
-+  kanso_standalone_preview_apply_single_meta (window, res->file, res->cat, res, 0, 0, res->file_size_binary);
++  kanso_standalone_preview_apply_single_meta (window, file, res->cat, res, 0, 0, res->file_size_binary);
++  g_object_unref (file);
 +  kanso_preview_probe_result_free (res);
 +}
 +
@@ -1991,7 +2036,7 @@
 +  {
 +    KansoPreviewProbeJob *task_job = g_new0 (KansoPreviewProbeJob, 1);
 +    task_job->window = window;
-+    task_job->file = g_object_ref (job->file);
++    task_job->uri = g_strdup (job->uri);
 +    task_job->path = g_strdup (job->path);
 +    task_job->mime = g_strdup (job->mime);
 +    task_job->cat = job->cat;
@@ -2244,7 +2289,7 @@
 +          {
 +            KansoPreviewProbeJob *job = g_new0 (KansoPreviewProbeJob, 1);
 +            job->window = window;
-+            job->file = g_object_ref (file);
++            job->uri = g_strdup (uri);
 +            job->path = local_path;
 +            job->mime = g_strdup (mime);
 +            job->cat = cat;
@@ -2275,7 +2320,7 @@
  }
  
  
-@@ -7922,6 +10009,10 @@
+@@ -7922,6 +10054,10 @@
  static void
  thunar_window_preview_file_destroyed (ThunarWindow *window)
  {

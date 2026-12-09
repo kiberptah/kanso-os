@@ -1526,7 +1526,7 @@ diff -ruN a/src/gui/taskbarmenu.h b/src/gui/taskbarmenu.h
 diff -ruN a/src/gui/taskbarpin.c b/src/gui/taskbarpin.c
 --- a/src/gui/taskbarpin.c	1969-12-31 19:00:00.000000000 -0500
 +++ b/src/gui/taskbarpin.c	2026-12-02 16:58:19.974317158 -0500
-@@ -0,0 +1,338 @@
+@@ -0,0 +1,371 @@
 +/* This entire file is licensed under GNU General Public License v3.0
 + *
 + * Kanso OS — Persistent taskbar pinned apps store for sfwbar.
@@ -1625,6 +1625,32 @@ diff -ruN a/src/gui/taskbarpin.c b/src/gui/taskbarpin.c
 +  return NULL;
 +}
 +
++static gchar *taskbar_pin_sanitize_field ( const gchar *s )
++{
++  GString *out;
++  const gchar *p;
++  gchar *res;
++
++  if(!s || !*s)
++    return NULL;
++
++  out = g_string_sized_new(strlen(s));
++  for(p = s; *p; p++)
++  {
++    if(*p == '\t' || *p == '\r' || *p == '\n')
++      g_string_append_c(out, ' ');
++    else
++      g_string_append_c(out, *p);
++  }
++  res = g_strstrip(g_string_free(out, FALSE));
++  if(!*res || *res == '#')
++  {
++    g_free(res);
++    return NULL;
++  }
++  return res;
++}
++
 +static void taskbar_pin_save ( void )
 +{
 +  gchar *path, *dir;
@@ -1642,12 +1668,19 @@ diff -ruN a/src/gui/taskbarpin.c b/src/gui/taskbarpin.c
 +  for(iter = pinned_apps; iter; iter = g_list_next(iter))
 +  {
 +    taskbar_pin_t *pin = iter->data;
++    gchar *clean_appid, *clean_desktop;
 +    if(!pin || !pin->appid || !*pin->appid)
 +      continue;
-+    if(pin->desktop_id && *pin->desktop_id)
-+      g_string_append_printf(buf, "%s\t%s\n", pin->appid, pin->desktop_id);
++    clean_appid = taskbar_pin_sanitize_field(pin->appid);
++    if(!clean_appid)
++      continue;
++    clean_desktop = taskbar_pin_sanitize_field(pin->desktop_id);
++    if(clean_desktop)
++      g_string_append_printf(buf, "%s\t%s\n", clean_appid, clean_desktop);
 +    else
-+      g_string_append_printf(buf, "%s\n", pin->appid);
++      g_string_append_printf(buf, "%s\n", clean_appid);
++    g_free(clean_appid);
++    g_free(clean_desktop);
 +  }
 +
 +  if(!g_file_set_contents(path, buf->str, buf->len, &err))

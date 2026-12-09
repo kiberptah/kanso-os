@@ -30,7 +30,7 @@ diff -ruN a/src/gui/bar.c b/src/gui/bar.c
  static GtkCssProvider *bar_live_resize_provider;
  static GtkCssProvider *bar_outline_css_provider;
  static gboolean bar_rmb_press_armed;
-@@ -757,13 +765,253 @@
+@@ -757,13 +765,255 @@
    parent = gtk_widget_get_parent(w);
    if(parent && IS_BASE_WIDGET(parent))
    {
@@ -166,7 +166,7 @@ diff -ruN a/src/gui/bar.c b/src/gui/bar.c
 +  struct json_object *root, *val;
 +  gint unread = 0;
 +  gboolean dnd = FALSE, inhibited = FALSE;
-+  const gchar *reason = NULL;
++  gchar *reason = NULL;
 +  gchar *new_tip;
 +
 +  runtime_dir = g_get_user_runtime_dir();
@@ -191,7 +191,7 @@ diff -ruN a/src/gui/bar.c b/src/gui/bar.c
 +      {
 +        struct json_object *first = json_object_array_get_idx(val, 0);
 +        if(first)
-+          reason = json_object_get_string(first);
++          reason = g_strdup(json_object_get_string(first));
 +      }
 +    }
 +    if(root)
@@ -218,6 +218,8 @@ diff -ruN a/src/gui/bar.c b/src/gui/bar.c
 +        "Notifications — %d unread (Super+N)", unread);
 +  else
 +    new_tip = g_strdup("Notifications (Super+N)");
++
++  g_free(reason);
 +
 +  bar_notif_unread_count = unread;
 +  bar_notif_dnd = dnd;
@@ -285,7 +287,7 @@ diff -ruN a/src/gui/bar.c b/src/gui/bar.c
  static gboolean bar_is_audio_btn ( GtkWidget *w )
  {
    GtkWidget *parent;
-@@ -819,8 +1067,15 @@
+@@ -819,8 +1069,15 @@
      css_set_active_source(w, CSS_ACTIVE_SRC_LAUNCHER,
          bar_launcher_overlay_active);
    else if(bar_is_notifications_btn(w))
@@ -301,7 +303,7 @@ diff -ruN a/src/gui/bar.c b/src/gui/bar.c
    else if(bar_is_audio_btn(w))
    {
      gboolean any_audio_open = bar_audio_open || bar_volume_overlay_active;
-@@ -850,7 +1105,8 @@
+@@ -850,7 +1107,8 @@
  
    g_return_if_fail(IS_BAR(self));
    priv = bar_get_instance_private(BAR(self));
@@ -311,7 +313,7 @@ diff -ruN a/src/gui/bar.c b/src/gui/bar.c
        GTK_LAYER_SHELL_LAYER_OVERLAY : priv->layer;
  
  #if GTK_LAYER_VER_MINOR > 5 || GTK_LAYER_VER_MAJOR > 0
-@@ -919,11 +1175,15 @@
+@@ -919,11 +1177,15 @@
        BarPrivate *priv = bar_get_instance_private(BAR(val));
        GList *child;
  
@@ -327,7 +329,7 @@ diff -ruN a/src/gui/bar.c b/src/gui/bar.c
        }
      }
    }
-@@ -2649,6 +2909,7 @@
+@@ -2649,6 +2911,7 @@
    bartooltip_attach_bar(self);
    bar_workspaces_attach_bar(self);
    bar_bump_geometry_gen(self);
@@ -335,7 +337,7 @@ diff -ruN a/src/gui/bar.c b/src/gui/bar.c
    bar_sync_widget_active_states(self);
  }
  
-@@ -2684,7 +2945,8 @@
+@@ -2684,7 +2947,8 @@
    return bar_find_target_widget(bar, target, pred) != NULL;
  }
  
@@ -358,7 +360,7 @@ diff -ruN a/src/gui/bar.c b/src/gui/bar.c
    if(!btn)
      return;
  
-@@ -2739,7 +3001,7 @@
+@@ -2739,7 +3003,7 @@
  
    output = bar_get_output(self);
    out_escaped = output ? g_strescape(output, NULL) : NULL;
@@ -367,7 +369,7 @@ diff -ruN a/src/gui/bar.c b/src/gui/bar.c
    json = g_strdup_printf(
        "{\"edge\":\"%s\",\"output\":%s%s%s,\"margin_px\":%d,"
        "\"bar_width\":%d,\"bar_height\":%d,"
-@@ -2756,6 +3018,18 @@
+@@ -2756,6 +3020,18 @@
    g_free(path);
  }
  
@@ -386,7 +388,7 @@ diff -ruN a/src/gui/bar.c b/src/gui/bar.c
  static void bar_spawn_dismiss_cmd ( const gchar *const *argv )
  {
    g_spawn_async(NULL, (gchar **)argv, NULL,
-@@ -2788,11 +3062,16 @@
+@@ -2788,11 +3064,16 @@
     * left-clicking the popup's own trigger widget (which toggles it). */
    popup_popdown_all_except((button == 1) ? target : NULL);
  

@@ -771,8 +771,20 @@ static void screencopy_issue_copy(struct output_state *out) {
     }
     out->copy_sent = true;
 
+    uint32_t bpp = format_bytes_per_pixel(out->shm_format);
+    if (bpp == 0 || out->buf_w == 0 || out->buf_h == 0 ||
+        out->buf_w > UINT32_MAX / bpp ||
+        out->buf_stride < out->buf_w * bpp ||
+        out->buf_w > (uint32_t)INT32_MAX ||
+        out->buf_h > (uint32_t)INT32_MAX ||
+        out->buf_stride > (uint32_t)INT32_MAX ||
+        (size_t)out->buf_stride > (size_t)INT32_MAX / (size_t)out->buf_h) {
+        out->capture_failed = true;
+        return;
+    }
+
     size_t size = (size_t)out->buf_stride * (size_t)out->buf_h;
-    if (size == 0) {
+    if (size == 0 || size > (size_t)INT32_MAX) {
         out->capture_failed = true;
         return;
     }
@@ -798,6 +810,15 @@ static void screencopy_issue_copy(struct output_state *out) {
     out->shm_size = size;
     out->shm_data = mapped;
     out->shm_pool = wl_shm_create_pool(out->app->shm, fd, (int32_t)size);
+    if (!out->shm_pool) {
+        munmap(mapped, size);
+        close(fd);
+        out->shm_data = NULL;
+        out->shm_size = 0;
+        out->shm_fd = -1;
+        out->capture_failed = true;
+        return;
+    }
     out->wl_buffer = wl_shm_pool_create_buffer(
         out->shm_pool,
         0,
@@ -806,6 +827,17 @@ static void screencopy_issue_copy(struct output_state *out) {
         (int32_t)out->buf_stride,
         out->shm_format
     );
+    if (!out->wl_buffer) {
+        wl_shm_pool_destroy(out->shm_pool);
+        out->shm_pool = NULL;
+        munmap(mapped, size);
+        close(fd);
+        out->shm_data = NULL;
+        out->shm_size = 0;
+        out->shm_fd = -1;
+        out->capture_failed = true;
+        return;
+    }
 
     zwlr_screencopy_frame_v1_copy(out->frame, out->wl_buffer);
 }
@@ -878,6 +910,10 @@ static void screencopy_handle_ready(
             return;
         }
         out->display_format = WL_SHM_FORMAT_XRGB8888;
+        if (!out->shm_pool) {
+            out->capture_failed = true;
+            return;
+        }
         out->display_buffer = wl_shm_pool_create_buffer(
             out->shm_pool,
             0,
@@ -886,6 +922,10 @@ static void screencopy_handle_ready(
             (int32_t)out->buf_stride,
             WL_SHM_FORMAT_XRGB8888
         );
+        if (!out->display_buffer) {
+            out->capture_failed = true;
+            return;
+        }
     }
 
     out->capture_ready = true;
@@ -1270,6 +1310,9 @@ static int run_frozen_capture(const char *slurp_bin, const char *output_path) {
             continue;
         }
         out->surface = wl_compositor_create_surface(app.compositor);
+        if (!out->surface) {
+            goto fail_fallback;
+        }
         out->layer_surface = zwlr_layer_shell_v1_get_layer_surface(
             app.layer_shell,
             out->surface,
@@ -1277,6 +1320,9 @@ static int run_frozen_capture(const char *slurp_bin, const char *output_path) {
             ZWLR_LAYER_SHELL_V1_LAYER_OVERLAY,
             APP_NAMESPACE
         );
+        if (!out->layer_surface) {
+            goto fail_fallback;
+        }
         zwlr_layer_surface_v1_set_anchor(
             out->layer_surface,
             ZWLR_LAYER_SURFACE_V1_ANCHOR_TOP |
@@ -1423,12 +1469,45 @@ static int run_frozen_capture(const char *slurp_bin, const char *output_path) {
     if (aborted) {
         kill(slurp_pid, SIGTERM);
     }
-    int wstatus = 0;
-    while (waitpid(slurp_pid, &wstatus, 0) < 0 && errno == EINTR) {
+
+    /* Unfreeze the screen IMMEDIATELY before waiting on slurp or encoding the cropped PNG. */
+    destroy_overlay_surfaces(&app);
+    if (app.display) {
+        wl_display_flush(app.display);
     }
 
-    /* Unfreeze the screen IMMEDIATELY before encoding the cropped PNG. */
-    destroy_overlay_surfaces(&app);
+    int wstatus = 0;
+    if (aborted) {
+        int64_t kill_deadline = monotonic_ms() + 300;
+        bool reaped = false;
+        for (;;) {
+            pid_t wp = waitpid(slurp_pid, &wstatus, WNOHANG);
+            if (wp == slurp_pid) {
+                reaped = true;
+                break;
+            }
+            if (wp < 0) {
+                if (errno == EINTR) {
+                    continue;
+                }
+                reaped = true;
+                break;
+            }
+            if (monotonic_ms() >= kill_deadline) {
+                break;
+            }
+            struct timespec ts = { .tv_sec = 0, .tv_nsec = 10 * 1000 * 1000L };
+            nanosleep(&ts, NULL);
+        }
+        if (!reaped) {
+            kill(slurp_pid, SIGKILL);
+            while (waitpid(slurp_pid, &wstatus, 0) < 0 && errno == EINTR) {
+            }
+        }
+    } else {
+        while (waitpid(slurp_pid, &wstatus, 0) < 0 && errno == EINTR) {
+        }
+    }
 
     int rc = EXIT_OK;
     if (aborted) {

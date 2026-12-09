@@ -1262,10 +1262,6 @@ diff -ruN a/src/gui/winpreview.c b/src/gui/winpreview.c
 +
 +  winpreview_cancel_peek_timer();
 +  hovered_card = NULL;
-+  for(iter = active_cards; iter; iter = g_list_next(iter))
-+    preview_card_free(iter->data);
-+  g_clear_pointer(&active_cards, g_list_free);
-+
 +  if(preview_box)
 +  {
 +    GList *children = gtk_container_get_children(GTK_CONTAINER(preview_box));
@@ -1273,6 +1269,10 @@ diff -ruN a/src/gui/winpreview.c b/src/gui/winpreview.c
 +      gtk_widget_destroy(GTK_WIDGET(iter->data));
 +    g_list_free(children);
 +  }
++
++  for(iter = active_cards; iter; iter = g_list_next(iter))
++    preview_card_free(iter->data);
++  g_clear_pointer(&active_cards, g_list_free);
 +}
 +
 +static void winpreview_set_keyboard_interactivity ( gboolean on_demand )

@@ -1146,7 +1146,7 @@ diff -ruN a/src/gui/trayitem.h b/src/gui/trayitem.h
 diff -ruN a/src/gui/trayorder.c b/src/gui/trayorder.c
 --- a/src/gui/trayorder.c	1970-01-01 03:00:00.000000000 +0300
 +++ b/src/gui/trayorder.c	2026-12-07 19:59:35.035886161 +0300
-@@ -0,0 +1,210 @@
+@@ -0,0 +1,239 @@
 +/* This entire file is licensed under GNU General Public License v3.0
 + *
 + * Kanso OS — Persistent tray icon order store for sfwbar.
@@ -1174,6 +1174,32 @@ diff -ruN a/src/gui/trayorder.c b/src/gui/trayorder.c
 +  return FALSE;
 +}
 +
++static gchar *tray_order_sanitize_key ( const gchar *s )
++{
++  GString *out;
++  const gchar *p;
++  gchar *res;
++
++  if(!s || !*s)
++    return NULL;
++
++  out = g_string_sized_new(strlen(s));
++  for(p = s; *p; p++)
++  {
++    if(*p == '\t' || *p == '\r' || *p == '\n')
++      g_string_append_c(out, ' ');
++    else
++      g_string_append_c(out, *p);
++  }
++  res = g_strstrip(g_string_free(out, FALSE));
++  if(!*res || *res == '#')
++  {
++    g_free(res);
++    return NULL;
++  }
++  return res;
++}
++
 +static void tray_order_save ( void )
 +{
 +  gchar *path, *dir;
@@ -1190,9 +1216,12 @@ diff -ruN a/src/gui/trayorder.c b/src/gui/trayorder.c
 +      "# Kanso OS sfwbar tray icon order (one key per line)\n");
 +  for(iter = saved_order; iter; iter = g_list_next(iter))
 +  {
-+    const gchar *key = iter->data;
-+    if(key && *key)
-+      g_string_append_printf(buf, "%s\n", key);
++    gchar *clean_key = tray_order_sanitize_key(iter->data);
++    if(clean_key)
++    {
++      g_string_append_printf(buf, "%s\n", clean_key);
++      g_free(clean_key);
++    }
 +  }
 +
 +  if(!g_file_set_contents(path, buf->str, buf->len, &err))

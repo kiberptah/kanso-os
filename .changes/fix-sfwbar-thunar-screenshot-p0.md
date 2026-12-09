@@ -1,0 +1,3 @@
+- Fixed `sfwbar` `bar_notif_reload_state` use-after-free, `flowgrid.c` mid-drag sibling deletion UAF, `winpreview_clear_cards()` teardown order, and `pinned.conf` / `tray-order.conf` delimiter sanitization.
+- Fixed `thunar` `standalone-preview-details.patch` to force-exit cancelled `ffprobe`/`pdfinfo` subprocesses and keep `ThunarFile` references strictly on the GTK main thread.
+- Fixed `kanso-screenshot-freeze` to unfreeze overlay surfaces before waiting on `slurp`, escalate stuck aborts to `SIGKILL`, and enforce SHM overflow/NULL guards.
