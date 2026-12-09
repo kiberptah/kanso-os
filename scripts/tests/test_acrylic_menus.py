@@ -380,6 +380,11 @@ class AcrylicContextMenuTests(unittest.TestCase):
             "kanso_extrude_anim_attach_surface(preview_win, preview_box)",
             "kanso_extrude_anim_attach_surface(popup, surface)",
             "kanso_extrude_anim_attach_surface(ref->toplevel, menu)",
+            "winpreview_gl_view_snapshot_cairo",
+            "gl_ensure_snap_fbo_locked",
+            "winpreview_gl_render_locked",
+            "preview_card_update_gl_snapshot",
+            "winpreview_snapshot_all_gl",
         ):
             self.assertIn(symbol, patch)
 

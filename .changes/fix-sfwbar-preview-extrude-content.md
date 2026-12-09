@@ -1,0 +1,1 @@
+- Render DMA-BUF taskbar window preview thumbnails into a premultiplied Cairo snapshot via an offscreen GLES2 FBO while `sfwbar`'s extrusion/retraction animation is active (and right before detaching GL subsurfaces on close), so live window content slides and fades in and out seamlessly instead of appearing blank until fully extruded.

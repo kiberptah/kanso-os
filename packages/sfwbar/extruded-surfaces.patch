@@ -2557,8 +2557,301 @@ index 2b87343..fa0fb47 100644
    gtk_widget_set_name(win, name);
    gtk_widget_set_name(grid, name);
    gtk_window_set_accept_focus(GTK_WINDOW(win), TRUE);
+diff --git a/src/gui/winpreview-gl.c b/src/gui/winpreview-gl.c
+index 919746b..19f9965 100644
+--- a/src/gui/winpreview-gl.c
++++ b/src/gui/winpreview-gl.c
+@@ -87,6 +87,11 @@ static EGLSurface gl_dummy_egl_surf = EGL_NO_SURFACE;
+ static gl_program_t gl_prog_2d;
+ static gl_program_t gl_prog_ext;
+ 
++static GLuint gl_snap_fbo;
++static GLuint gl_snap_tex;
++static gint gl_snap_w;
++static gint gl_snap_h;
++
+ static PFNEGLGETPLATFORMDISPLAYEXTPROC fn_get_platform_display;
+ static PFNEGLCREATEIMAGEKHRPROC fn_create_image;
+ static PFNEGLDESTROYIMAGEKHRPROC fn_destroy_image;
+@@ -660,7 +665,7 @@ gboolean winpreview_gl_view_sync ( winpreview_gl_view_t *view,
+   phys_w = MAX(1, width * scale);
+   phys_h = MAX(1, height * scale);
+ 
+-  if(view->parent_wl_surface != parent_surf)
++  if(view->parent_wl_surface && view->parent_wl_surface != parent_surf)
+     winpreview_gl_view_detach(view);
+ 
+   if(!view->wl_surface)
+@@ -919,8 +924,56 @@ static gl_img_cache_t *winpreview_gl_get_or_import_locked (
+   return slot_entry;
+ }
+ 
+-gboolean winpreview_gl_view_present ( winpreview_gl_view_t *view,
+-    const ext_capture_dmabuf_t *dmabuf )
++static gboolean gl_ensure_snap_fbo_locked ( gint phys_w, gint phys_h )
++{
++  GLenum status;
++
++  if(phys_w <= 0 || phys_h <= 0)
++    return FALSE;
++
++  if(!gl_snap_fbo)
++    glGenFramebuffers(1, &gl_snap_fbo);
++  if(!gl_snap_tex)
++    glGenTextures(1, &gl_snap_tex);
++  if(!gl_snap_fbo || !gl_snap_tex)
++    return FALSE;
++
++  if(gl_snap_w != phys_w || gl_snap_h != phys_h)
++  {
++    glBindTexture(GL_TEXTURE_2D, gl_snap_tex);
++    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
++    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
++    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
++    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
++    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, phys_w, phys_h, 0,
++        GL_RGBA, GL_UNSIGNED_BYTE, NULL);
++    glBindTexture(GL_TEXTURE_2D, 0);
++
++    glBindFramebuffer(GL_FRAMEBUFFER, gl_snap_fbo);
++    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
++        GL_TEXTURE_2D, gl_snap_tex, 0);
++    status = glCheckFramebufferStatus(GL_FRAMEBUFFER);
++    if(status != GL_FRAMEBUFFER_COMPLETE)
++    {
++      g_debug("winpreview-gl: snapshot FBO incomplete (0x%x)", status);
++      glBindFramebuffer(GL_FRAMEBUFFER, 0);
++      gl_snap_w = 0;
++      gl_snap_h = 0;
++      return FALSE;
++    }
++    gl_snap_w = phys_w;
++    gl_snap_h = phys_h;
++  }
++  else
++  {
++    glBindFramebuffer(GL_FRAMEBUFFER, gl_snap_fbo);
++  }
++
++  return TRUE;
++}
++
++static gboolean winpreview_gl_render_locked ( winpreview_gl_view_t *view,
++    const ext_capture_dmabuf_t *dmabuf, gint phys_w, gint phys_h, gint scale )
+ {
+   static const GLfloat quad_verts[] = {
+     -1.0f, -1.0f,
+@@ -930,38 +983,16 @@ gboolean winpreview_gl_view_present ( winpreview_gl_view_t *view,
+   };
+   gl_img_cache_t *entry;
+   gl_program_t *prog;
+-  gint phys_w, phys_h;
+   gdouble fit_scale, dw, dh, ox, oy;
+   gboolean force_opaque;
+ 
+-  if(!view || !dmabuf || !gl_available || view->egl_surface == EGL_NO_SURFACE ||
+-      view->width <= 0 || view->height <= 0 ||
+-      dmabuf->width == 0 || dmabuf->height == 0)
+-    return FALSE;
+-
+-  if(!eglMakeCurrent(gl_egl_display, view->egl_surface, view->egl_surface,
+-      gl_egl_ctx))
+-  {
+-    g_debug("winpreview-gl: eglMakeCurrent failed (0x%x)", eglGetError());
+-    return FALSE;
+-  }
+-
+   entry = winpreview_gl_get_or_import_locked(view, dmabuf);
+   if(!entry)
+-  {
+-    gl_release_context();
+     return FALSE;
+-  }
+ 
+   prog = (entry->target == GL_TEXTURE_EXTERNAL_OES) ? &gl_prog_ext : &gl_prog_2d;
+   if(!prog->prog)
+-  {
+-    gl_release_context();
+     return FALSE;
+-  }
+-
+-  phys_w = MAX(1, view->width * view->scale);
+-  phys_h = MAX(1, view->height * view->scale);
+ 
+   fit_scale = MIN((gdouble)phys_w / (gdouble)dmabuf->width,
+       (gdouble)phys_h / (gdouble)dmabuf->height);
+@@ -988,7 +1019,7 @@ gboolean winpreview_gl_view_present ( winpreview_gl_view_t *view,
+   glUniform4f(prog->u_dst_rect, (GLfloat)ox, (GLfloat)oy,
+       (GLfloat)dw, (GLfloat)dh);
+   glUniform2f(prog->u_src_size, (GLfloat)dmabuf->width, (GLfloat)dmabuf->height);
+-  glUniform1f(prog->u_scale, (GLfloat)view->scale);
++  glUniform1f(prog->u_scale, (GLfloat)scale);
+   glUniform1f(prog->u_opacity, (GLfloat)view->opacity);
+   glUniform1f(prog->u_force_opaque, force_opaque ? 1.0f : 0.0f);
+ 
+@@ -1000,6 +1031,35 @@ gboolean winpreview_gl_view_present ( winpreview_gl_view_t *view,
+ 
+   glBindTexture(entry->target, 0);
+   glUseProgram(0);
++  return TRUE;
++}
++
++gboolean winpreview_gl_view_present ( winpreview_gl_view_t *view,
++    const ext_capture_dmabuf_t *dmabuf )
++{
++  gint phys_w, phys_h;
++
++  if(!view || !dmabuf || !gl_available || view->egl_surface == EGL_NO_SURFACE ||
++      view->width <= 0 || view->height <= 0 ||
++      dmabuf->width == 0 || dmabuf->height == 0)
++    return FALSE;
++
++  if(!eglMakeCurrent(gl_egl_display, view->egl_surface, view->egl_surface,
++      gl_egl_ctx))
++  {
++    g_debug("winpreview-gl: eglMakeCurrent failed (0x%x)", eglGetError());
++    return FALSE;
++  }
++
++  glBindFramebuffer(GL_FRAMEBUFFER, 0);
++  phys_w = MAX(1, view->width * view->scale);
++  phys_h = MAX(1, view->height * view->scale);
++
++  if(!winpreview_gl_render_locked(view, dmabuf, phys_w, phys_h, view->scale))
++  {
++    gl_release_context();
++    return FALSE;
++  }
+ 
+   if(!eglSwapBuffers(gl_egl_display, view->egl_surface))
+   {
+@@ -1013,6 +1073,82 @@ gboolean winpreview_gl_view_present ( winpreview_gl_view_t *view,
+   return TRUE;
+ }
+ 
++cairo_surface_t *winpreview_gl_view_snapshot_cairo (
++    winpreview_gl_view_t *view, const ext_capture_dmabuf_t *dmabuf,
++    gint width, gint height, gint scale )
++{
++  gint phys_w, phys_h, y, x, dst_stride;
++  guchar *rgba, *dst_data;
++  cairo_surface_t *surf;
++
++  if(!view || !dmabuf || !gl_available || width <= 0 || height <= 0 ||
++      dmabuf->width == 0 || dmabuf->height == 0)
++    return NULL;
++
++  scale = MAX(1, scale);
++  phys_w = MAX(1, width * scale);
++  phys_h = MAX(1, height * scale);
++
++  if(!gl_make_context_current_any(view))
++    return NULL;
++
++  if(!gl_ensure_snap_fbo_locked(phys_w, phys_h))
++  {
++    gl_release_context();
++    return NULL;
++  }
++
++  if(!winpreview_gl_render_locked(view, dmabuf, phys_w, phys_h, scale))
++  {
++    glBindFramebuffer(GL_FRAMEBUFFER, 0);
++    gl_release_context();
++    return NULL;
++  }
++
++  rgba = g_try_malloc((gsize)phys_w * (gsize)phys_h * 4u);
++  if(!rgba)
++  {
++    glBindFramebuffer(GL_FRAMEBUFFER, 0);
++    gl_release_context();
++    return NULL;
++  }
++
++  glPixelStorei(GL_PACK_ALIGNMENT, 4);
++  glReadPixels(0, 0, phys_w, phys_h, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
++  glBindFramebuffer(GL_FRAMEBUFFER, 0);
++  gl_release_context();
++
++  surf = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, phys_w, phys_h);
++  if(cairo_surface_status(surf) != CAIRO_STATUS_SUCCESS)
++  {
++    cairo_surface_destroy(surf);
++    g_free(rgba);
++    return NULL;
++  }
++
++  cairo_surface_flush(surf);
++  dst_data = cairo_image_surface_get_data(surf);
++  dst_stride = cairo_image_surface_get_stride(surf);
++  for(y = 0; y < phys_h; y++)
++  {
++    const guchar *src_row = rgba + (gsize)(phys_h - 1 - y) * (gsize)phys_w * 4u;
++    guint32 *dst_row = (guint32 *)(dst_data + (gsize)y * (gsize)dst_stride);
++    for(x = 0; x < phys_w; x++)
++    {
++      guchar r = src_row[x * 4 + 0];
++      guchar g = src_row[x * 4 + 1];
++      guchar b = src_row[x * 4 + 2];
++      guchar a = src_row[x * 4 + 3];
++      dst_row[x] = ((guint32)a << 24) | ((guint32)r << 16) |
++          ((guint32)g << 8) | (guint32)b;
++    }
++  }
++  cairo_surface_mark_dirty(surf);
++  cairo_surface_set_device_scale(surf, (gdouble)scale, (gdouble)scale);
++  g_free(rgba);
++  return surf;
++}
++
+ #else /* !HAVE_DMABUF_PREVIEW */
+ 
+ gboolean winpreview_gl_is_available ( void )
+@@ -1059,6 +1195,14 @@ gboolean winpreview_gl_view_present ( winpreview_gl_view_t *view,
+   return FALSE;
+ }
+ 
++cairo_surface_t *winpreview_gl_view_snapshot_cairo (
++    winpreview_gl_view_t *view, const ext_capture_dmabuf_t *dmabuf,
++    gint width, gint height, gint scale )
++{
++  (void)view; (void)dmabuf; (void)width; (void)height; (void)scale;
++  return NULL;
++}
++
+ gboolean winpreview_gl_view_has_presented ( winpreview_gl_view_t *view )
+ {
+   (void)view;
+diff --git a/src/gui/winpreview-gl.h b/src/gui/winpreview-gl.h
+index a14fa0e..40c80cc 100644
+--- a/src/gui/winpreview-gl.h
++++ b/src/gui/winpreview-gl.h
+@@ -10,6 +10,7 @@
+ #ifndef __WINPREVIEW_GL_H__
+ #define __WINPREVIEW_GL_H__
+ 
++#include <cairo.h>
+ #include <gtk/gtk.h>
+ #include "ipc/ext-capture.h"
+ 
+@@ -42,6 +43,14 @@ void winpreview_gl_view_set_opacity ( winpreview_gl_view_t *view,
+ gboolean winpreview_gl_view_present ( winpreview_gl_view_t *view,
+     const ext_capture_dmabuf_t *dmabuf );
+ 
++/* Render a captured DMA-BUF through the same GLES2 thumbnail shader into an
++ * offscreen FBO and return a premultiplied Cairo ARGB32 surface scaled to
++ * width x height (device scale = scale). Used while the preview window is
++ * extruding/retracting so Cairo clip, slide, and alpha fade apply uniformly. */
++cairo_surface_t *winpreview_gl_view_snapshot_cairo (
++    winpreview_gl_view_t *view, const ext_capture_dmabuf_t *dmabuf,
++    gint width, gint height, gint scale );
++
+ /* TRUE once at least one GPU frame has been swapped to this subsurface. */
+ gboolean winpreview_gl_view_has_presented ( winpreview_gl_view_t *view );
+ 
 diff --git a/src/gui/winpreview.c b/src/gui/winpreview.c
-index 2feb1ef..6891a3a 100644
+index 2feb1ef..c238742 100644
 --- a/src/gui/winpreview.c
 +++ b/src/gui/winpreview.c
 @@ -15,6 +15,7 @@
@@ -2569,7 +2862,30 @@ index 2feb1ef..6891a3a 100644
  #include "gui/flowgrid.h"
  #include "gui/popup.h"
  #include "gui/scaleimage.h"
-@@ -517,47 +518,39 @@ void winpreview_menu_action_commit ( void )
+@@ -48,6 +49,10 @@ typedef struct _preview_card {
+   GtkWidget *title_lbl;
+   GtkWidget *thumb_area;
+   cairo_surface_t *surface;
++  cairo_surface_t *gl_snapshot;
++  gint gl_snap_w;
++  gint gl_snap_h;
++  gint gl_snap_scale;
+   winpreview_gl_view_t *gl_view;
+   ext_capture_session_t *capture;
+ } preview_card_t;
+@@ -435,6 +440,11 @@ static void preview_card_free ( preview_card_t *card )
+     cairo_surface_destroy(card->surface);
+     card->surface = NULL;
+   }
++  if(card->gl_snapshot)
++  {
++    cairo_surface_destroy(card->gl_snapshot);
++    card->gl_snapshot = NULL;
++  }
+   g_free(card);
+ }
+ 
+@@ -517,47 +527,120 @@ void winpreview_menu_action_commit ( void )
  static void winpreview_set_docked_classes ( GtkWidget *win, gint dir,
      gboolean docked )
  {
@@ -2583,7 +2899,12 @@ index 2feb1ef..6891a3a 100644
 +}
  
 -  if(docked)
--  {
++static void preview_card_clear_gl_snapshot ( preview_card_t *card )
++{
++  if(!card)
++    return;
++  if(card->gl_snapshot)
+   {
 -    switch(dir)
 -    {
 -      case GTK_POS_TOP:
@@ -2599,19 +2920,71 @@ index 2feb1ef..6891a3a 100644
 -        target = "edge-bottom";
 -        break;
 -    }
--  }
-+static void winpreview_detach_all_gl ( void )
++    cairo_surface_destroy(card->gl_snapshot);
++    card->gl_snapshot = NULL;
+   }
++  card->gl_snap_w = 0;
++  card->gl_snap_h = 0;
++  card->gl_snap_scale = 0;
++}
++
++static void preview_card_resolve_snap_dims ( preview_card_t *card,
++    gint *out_w, gint *out_h, gint *out_scale )
 +{
-+  GList *iter;
++  gint tw = 0, th = 0, scale = 1;
  
 -  if(win && GTK_IS_WIDGET(win))
--  {
++  if(card && card->thumb_area)
++  {
++    tw = gtk_widget_get_allocated_width(card->thumb_area);
++    th = gtk_widget_get_allocated_height(card->thumb_area);
++  }
++  if(tw < 16 || th < 16)
+   {
 -    css_set_class(win, "bar-docked", docked);
 -    for(i = 0; i < G_N_ELEMENTS(edge_classes); i++)
 -      css_set_class(win, (gchar *)edge_classes[i],
 -          docked && g_strcmp0(edge_classes[i], target) == 0);
--  }
++    tw = (card && card->thumb_w >= 16) ? card->thumb_w : WINPREVIEW_DEFAULT_W;
++    th = (card && card->thumb_h >= 16) ? card->thumb_h : WINPREVIEW_DEFAULT_H;
+   }
 -  if(preview_box && GTK_IS_WIDGET(preview_box))
++  if(preview_win)
++    scale = MAX(1, gtk_widget_get_scale_factor(preview_win));
++
++  *out_w = tw;
++  *out_h = th;
++  *out_scale = scale;
++}
++
++static gboolean preview_card_update_gl_snapshot ( preview_card_t *card,
++    const ext_capture_dmabuf_t *dmabuf, gint width, gint height, gint scale )
++{
++  cairo_surface_t *snap;
++
++  if(!card || !card->gl_view || card->gl_failed || !dmabuf ||
++      width < 16 || height < 16)
++    return FALSE;
++
++  scale = MAX(1, scale);
++  snap = winpreview_gl_view_snapshot_cairo(card->gl_view, dmabuf,
++      width, height, scale);
++  if(!snap)
++    return FALSE;
++
++  if(card->gl_snapshot)
++    cairo_surface_destroy(card->gl_snapshot);
++  card->gl_snapshot = snap;
++  card->gl_snap_w = width;
++  card->gl_snap_h = height;
++  card->gl_snap_scale = scale;
++  return TRUE;
++}
++
++static void winpreview_snapshot_all_gl ( void )
++{
++  GList *iter;
++
 +  for(iter = active_cards; iter; iter = g_list_next(iter))
    {
 -    css_set_class(preview_box, "bar-docked", docked);
@@ -2619,11 +2992,31 @@ index 2feb1ef..6891a3a 100644
 -      css_set_class(preview_box, (gchar *)edge_classes[i],
 -          docked && g_strcmp0(edge_classes[i], target) == 0);
 +    preview_card_t *card = iter->data;
-+    if(card && card->gl_view)
-+      winpreview_gl_view_detach(card->gl_view);
++    const ext_capture_dmabuf_t *dmabuf;
++    gint tw, th, scale;
++
++    if(!card || !card->gl_view || card->gl_failed || !card->capture)
++      continue;
++    dmabuf = ext_capture_get_latest_dmabuf(card->capture);
++    if(!dmabuf)
++      continue;
++    preview_card_resolve_snap_dims(card, &tw, &th, &scale);
++    preview_card_update_gl_snapshot(card, dmabuf, tw, th, scale);
    }
  }
  
++static void winpreview_detach_all_gl ( void )
++{
++  GList *iter;
++
++  for(iter = active_cards; iter; iter = g_list_next(iter))
++  {
++    preview_card_t *card = iter->data;
++    if(card && card->gl_view)
++      winpreview_gl_view_detach(card->gl_view);
++  }
++}
++
 +static void winpreview_extrude_open_done_cb ( GtkWidget *win, gboolean opened,
 +    gpointer data )
 +{
@@ -2644,7 +3037,7 @@ index 2feb1ef..6891a3a 100644
  static void winpreview_clear_bar_gap ( void )
  {
    if(current_bar && IS_BAR(current_bar) && preview_win)
-@@ -873,6 +866,7 @@ void winpreview_hide_now ( void )
+@@ -873,6 +956,7 @@ void winpreview_hide_now ( void )
    winpreview_clear_cards();
    if(preview_win)
    {
@@ -2652,7 +3045,7 @@ index 2feb1ef..6891a3a 100644
      winpreview_set_keyboard_interactivity(FALSE);
      window_collapse_popups(preview_win);
      gtk_widget_hide(preview_win);
-@@ -897,7 +891,18 @@ static gboolean winpreview_hide_timer_cb ( gpointer data )
+@@ -897,7 +981,19 @@ static gboolean winpreview_hide_timer_cb ( gpointer data )
    hide_timer = 0;
    if(!hovered_anchor && !pointer_in_popup && !winpreview_menu_is_open() &&
        !handoff_pending)
@@ -2661,6 +3054,7 @@ index 2feb1ef..6891a3a 100644
 +    if(preview_win && use_layer_shell && gtk_widget_get_visible(preview_win))
 +    {
 +      winpreview_peek_revert();
++      winpreview_snapshot_all_gl();
 +      winpreview_detach_all_gl();
 +      kanso_extrude_anim_close(preview_win,
 +          kanso_extrude_seam_from_pos(preview_dir),
@@ -2672,7 +3066,7 @@ index 2feb1ef..6891a3a 100644
    return G_SOURCE_REMOVE;
  }
  
-@@ -1443,6 +1448,10 @@ static gboolean preview_win_enter_cb ( GtkWidget *w, GdkEventCrossing *ev,
+@@ -1443,6 +1539,10 @@ static gboolean preview_win_enter_cb ( GtkWidget *w, GdkEventCrossing *ev,
      return FALSE;
    pointer_in_popup = TRUE;
    winpreview_cancel_hide();
@@ -2683,7 +3077,37 @@ index 2feb1ef..6891a3a 100644
    if(winpreview_menu_is_open())
      return FALSE;
    if(active_cards && !active_cards->next)
-@@ -1716,6 +1725,7 @@ static void winpreview_ensure_window ( void )
+@@ -1563,9 +1663,19 @@ static void winpreview_wintree_invalidate_cb ( window_t *win, void *data )
+         const ext_capture_dmabuf_t *dmabuf;
+         winpreview_gl_view_set_opacity(card->gl_view,
+             (win->state & WS_MINIMIZED) ? 0.85 : 1.0);
+-        if(winpreview_gl_view_has_presented(card->gl_view) && card->capture &&
++        if(card->capture &&
+             (dmabuf = ext_capture_get_latest_dmabuf(card->capture)))
+-          winpreview_gl_view_present(card->gl_view, dmabuf);
++        {
++          if(winpreview_gl_view_has_presented(card->gl_view))
++            winpreview_gl_view_present(card->gl_view, dmabuf);
++          else if(preview_win && kanso_extrude_anim_is_active(preview_win))
++          {
++            gint tw, th, scale;
++            preview_card_resolve_snap_dims(card, &tw, &th, &scale);
++            if(preview_card_update_gl_snapshot(card, dmabuf, tw, th, scale))
++              gtk_widget_queue_draw(preview_win);
++          }
++        }
+       }
+     }
+   }
+@@ -1633,6 +1743,7 @@ static void preview_win_unmap_cb ( GtkWidget *w, gpointer data )
+     if(card)
+     {
+       card->thumb_drawn = FALSE;
++      preview_card_clear_gl_snapshot(card);
+       if(card->gl_view)
+         winpreview_gl_view_detach(card->gl_view);
+     }
+@@ -1716,6 +1827,7 @@ static void winpreview_ensure_window ( void )
        GDK_SCROLL_MASK | GDK_SMOOTH_SCROLL_MASK);
    g_signal_connect(preview_win, "draw",
        G_CALLBACK(preview_win_draw_cb), NULL);
@@ -2691,7 +3115,7 @@ index 2feb1ef..6891a3a 100644
    g_signal_connect(preview_win, "enter-notify-event",
        G_CALLBACK(preview_win_enter_cb), NULL);
    g_signal_connect(preview_win, "leave-notify-event",
-@@ -1781,6 +1791,8 @@ static gboolean preview_card_sync_gl ( preview_card_t *card, gboolean in_draw )
+@@ -1781,6 +1893,8 @@ static gboolean preview_card_sync_gl ( preview_card_t *card, gboolean in_draw )
      return FALSE;
    if(!gtk_widget_get_visible(preview_win) || !gtk_widget_get_mapped(preview_win))
      return FALSE;
@@ -2700,7 +3124,67 @@ index 2feb1ef..6891a3a 100644
    if(!in_draw && !card->thumb_drawn)
      return FALSE;
  
-@@ -2014,6 +2026,10 @@ static gboolean preview_card_enter_cb ( GtkWidget *w, GdkEventCrossing *ev,
+@@ -1855,7 +1969,35 @@ static gboolean preview_thumb_draw_cb ( GtkWidget *area, cairo_t *cr,
+           preview_card_present_gl(card, dmabuf, TRUE, TRUE);
+       }
+       if(card->gl_view && winpreview_gl_view_has_presented(card->gl_view))
++      {
++        preview_card_clear_gl_snapshot(card);
+         return TRUE;
++      }
++    }
++    else if(preview_win && kanso_extrude_anim_is_active(preview_win))
++    {
++      gint scale = MAX(1, gtk_widget_get_scale_factor(preview_win));
++      if((!card->gl_snapshot || card->gl_snap_w != aw ||
++          card->gl_snap_h != ah || card->gl_snap_scale != scale) &&
++          card->capture)
++      {
++        const ext_capture_dmabuf_t *dmabuf =
++            ext_capture_get_latest_dmabuf(card->capture);
++        if(dmabuf)
++          preview_card_update_gl_snapshot(card, dmabuf, aw, ah, scale);
++      }
++      if(card->gl_snapshot)
++      {
++        cairo_save(cr);
++        if(card->gl_snap_w > 0 && card->gl_snap_h > 0 &&
++            (card->gl_snap_w != aw || card->gl_snap_h != ah))
++          cairo_scale(cr, (gdouble)aw / (gdouble)card->gl_snap_w,
++              (gdouble)ah / (gdouble)card->gl_snap_h);
++        cairo_set_source_surface(cr, card->gl_snapshot, 0, 0);
++        cairo_paint(cr);
++        cairo_restore(cr);
++        return TRUE;
++      }
+     }
+   }
+ 
+@@ -1951,12 +2093,19 @@ static gboolean preview_card_dmabuf_cb ( const ext_capture_dmabuf_t *dmabuf,
+   if(!card->gl_view || card->gl_failed)
+     return FALSE;
+ 
+-  /* If preview_win has not painted its first configured frame yet, keep
+-   * DMA-BUF active and queue a draw so preview_thumb_draw_cb presents the
+-   * cached frame once layout is complete. */
++  /* If preview_win has not painted its first configured frame yet (or is
++   * currently playing its extrusion/retraction animation), keep DMA-BUF active,
++   * refresh the Cairo snapshot when animating, and queue a redraw. */
+   if(!preview_card_sync_gl(card, FALSE))
+   {
+-    if(card->thumb_area)
++    if(preview_win && kanso_extrude_anim_is_active(preview_win))
++    {
++      gint tw, th, scale;
++      preview_card_resolve_snap_dims(card, &tw, &th, &scale);
++      preview_card_update_gl_snapshot(card, dmabuf, tw, th, scale);
++      gtk_widget_queue_draw(preview_win);
++    }
++    else if(card->thumb_area)
+       gtk_widget_queue_draw(card->thumb_area);
+     return TRUE;
+   }
+@@ -2014,6 +2163,10 @@ static gboolean preview_card_enter_cb ( GtkWidget *w, GdkEventCrossing *ev,
      return FALSE;
    pointer_in_popup = TRUE;
    winpreview_cancel_hide();
@@ -2711,7 +3195,7 @@ index 2feb1ef..6891a3a 100644
    if(winpreview_menu_is_open())
      return FALSE;
    if(!card || !g_list_find(active_cards, card))
-@@ -2050,6 +2066,10 @@ static gboolean preview_card_motion_cb ( GtkWidget *w, GdkEventMotion *ev,
+@@ -2050,6 +2203,10 @@ static gboolean preview_card_motion_cb ( GtkWidget *w, GdkEventMotion *ev,
      return FALSE;
    pointer_in_popup = TRUE;
    winpreview_cancel_hide();
@@ -2722,7 +3206,7 @@ index 2feb1ef..6891a3a 100644
    scroll_anchor_card_pos = winpreview_card_axis_pos(card) + preview_scroll_shift;
    scroll_anchor_valid = TRUE;
    if(hovered_card != card)
-@@ -2436,6 +2456,9 @@ static void winpreview_present ( GtkWidget *anchor, GtkWidget *shell,
+@@ -2436,6 +2593,9 @@ static void winpreview_present ( GtkWidget *anchor, GtkWidget *shell,
    winpreview_ensure_window();
    winpreview_cancel_hide();
  
@@ -2732,7 +3216,7 @@ index 2feb1ef..6891a3a 100644
    /* Clear cards (and detach subsurfaces) before hiding parent surface */
    winpreview_peek_revert();
    pointer_in_popup = FALSE;
-@@ -2443,6 +2466,7 @@ static void winpreview_present ( GtkWidget *anchor, GtkWidget *shell,
+@@ -2443,6 +2603,7 @@ static void winpreview_present ( GtkWidget *anchor, GtkWidget *shell,
    winpreview_clear_cards();
    if(gtk_widget_get_visible(preview_win))
    {
@@ -2740,7 +3224,7 @@ index 2feb1ef..6891a3a 100644
      window_collapse_popups(preview_win);
      gtk_widget_hide(preview_win);
    }
-@@ -2478,6 +2502,10 @@ static void winpreview_present ( GtkWidget *anchor, GtkWidget *shell,
+@@ -2478,6 +2639,10 @@ static void winpreview_present ( GtkWidget *anchor, GtkWidget *shell,
    {
      winpreview_position_layer(anchor);
      css_widget_cascade(preview_win, NULL);
@@ -2751,7 +3235,7 @@ index 2feb1ef..6891a3a 100644
      gtk_widget_show(preview_win);
      winpreview_update_bar_gap(gtk_widget_get_allocated_width(preview_win),
          gtk_widget_get_allocated_height(preview_win));
-@@ -2580,6 +2608,10 @@ void winpreview_hover_enter ( GtkWidget *anchor, GtkWidget *shell,
+@@ -2580,6 +2745,10 @@ void winpreview_hover_enter ( GtkWidget *anchor, GtkWidget *shell,
    if(is_visible && current_anchor == anchor)
    {
      winpreview_clear_pending();
