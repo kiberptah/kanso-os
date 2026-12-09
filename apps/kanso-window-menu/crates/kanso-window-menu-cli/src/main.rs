@@ -1,8 +1,8 @@
 use clap::{Parser, Subcommand};
 use kanso_window_menu_core::ipc::{send_daemon_request, DaemonRequest};
 use kanso_window_menu_core::model::{
-    build_menu_items, compute_comfort_geometry, compute_menu_placement, Rect, WindowMenuTarget,
-    TILED_EDGES_ALL,
+    build_menu_items, compute_comfort_geometry, compute_menu_placement, HeaderSpan, Rect,
+    WindowMenuTarget, TILED_EDGES_ALL,
 };
 use kanso_window_menu_core::paths::{read_theme_mode, KansoWindowMenuPaths};
 use std::env;
@@ -67,6 +67,9 @@ enum Commands {
         y: i32,
         #[arg(long)]
         maximized: bool,
+        /// Optional Kanso header bottom edge (extrudes downward from this Y coordinate)
+        #[arg(long)]
+        header_bottom: Option<i32>,
         #[arg(long)]
         output: Option<String>,
     },
@@ -110,6 +113,11 @@ fn run_check(paths: &KansoWindowMenuPaths, as_json: bool) -> ExitCode {
         workarea: sample_workarea,
         anchor_x: 320,
         anchor_y: 20,
+        kanso_header: Some(HeaderSpan {
+            left: 0,
+            right: 1920,
+            bottom: 38,
+        }),
     };
     let items = build_menu_items(&sample_target);
     let placement = compute_menu_placement(1910, 16, 190, 160, 1920, 1080);
@@ -256,8 +264,14 @@ fn main() -> ExitCode {
             x,
             y,
             maximized,
+            header_bottom,
             output,
         }) => {
+            let kanso_header = header_bottom.map(|bottom| HeaderSpan {
+                left: 0,
+                right: 1920,
+                bottom,
+            });
             let target = WindowMenuTarget {
                 view_id,
                 title: String::new(),
@@ -271,6 +285,7 @@ fn main() -> ExitCode {
                 workarea: Rect::new(0, 0, 1920, 1027),
                 anchor_x: x,
                 anchor_y: y,
+                kanso_header,
             };
             match send_daemon_request(&paths.socket_path(), &DaemonRequest::Show { target }) {
                 Ok(resp) if resp.ok => ExitCode::SUCCESS,

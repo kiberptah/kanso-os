@@ -169,6 +169,193 @@ windowtitle > .title {
 }
 "#;
 
+const FALLBACK_EXTRUDED: &str = r#"/* Kanso OS — Shared Extruded Surface Design Primitive
+ * System-wide styling for surfaces that grow seamlessly out of a parent surface
+ * (taskbar menus, hover previews, volume OSD, volume flyout, notification center,
+ * launcher, calendar, and future app headerbar/sidebar/toolbar extrusions).
+ *
+ * Imported by gtk-3.0/gtk.css, gtk-4.0/gtk.css, sfwbar, and native Kanso apps.
+ *
+ * Canonical classes:
+ *   .kanso-extruded-shell    Transparent outer window/popup chrome host
+ *   .kanso-extruded          Extruded surface frame (matches parent fill & border)
+ *   .kanso-extruded-bevel    Pass-through bevel overlay for multi-pane surfaces
+ *   .seam-bottom             Seam on bottom edge (extrudes upward)
+ *   .seam-top                Seam on top edge (extrudes downward)
+ *   .seam-left               Seam on left edge (extrudes rightward)
+ *   .seam-right              Seam on right edge (extrudes leftward)
+ *   .flush-left              Adjacent left edge flush with screen corner
+ *   .flush-right             Adjacent right edge flush with screen corner
+ *   .flush-top               Adjacent top edge flush with screen corner
+ *   .flush-bottom            Adjacent bottom edge flush with screen corner
+ *   .compact                 Compact extruded chip/pill variant (8px radius)
+ *   .floating                Detached fallback when parent floats (all corners 12px)
+ *   .host-window             Parent surface fill override for window/headerbar hosts
+ *   .host-elevated           Parent surface fill override for sidebar/rail hosts
+ */
+
+window.kanso-extruded-shell,
+window.kanso-extruded-shell decoration {
+    background-color: transparent;
+    background-image: none;
+    border: none;
+    border-radius: 0px;
+    box-shadow: none;
+    margin: 0px;
+    padding: 0px;
+    min-width: 0px;
+    min-height: 0px;
+}
+
+.kanso-extruded {
+    background-color: @kanso_bg_bar;
+    color: @kanso_fg;
+    border-style: solid;
+    border-color: @kanso_border;
+    border-width: 1px;
+    border-radius: 10px;
+    margin: 0px;
+    box-shadow: none;
+}
+
+.kanso-extruded.host-window {
+    background-color: @kanso_bg;
+}
+
+.kanso-extruded.host-elevated {
+    background-color: @kanso_bg_elevated;
+}
+
+.kanso-extruded-bevel {
+    background-color: transparent;
+    background-image: none;
+    border-style: solid;
+    border-color: transparent;
+    border-width: 1px;
+    border-radius: 10px;
+    margin: 0px;
+    box-shadow: none;
+}
+
+/* Seam-side border removal, squared seam corners, and opposite-edge 2px inset bevel */
+
+.kanso-extruded.seam-bottom {
+    border-bottom-width: 0px;
+    border-radius: 10px 10px 0px 0px;
+    box-shadow: inset 0px 2px 0 @kanso_top_bevel;
+}
+
+.kanso-extruded.seam-top {
+    border-top-width: 0px;
+    border-radius: 0px 0px 10px 10px;
+    box-shadow: inset 0px -2px 0 @kanso_top_bevel;
+}
+
+.kanso-extruded.seam-left {
+    border-left-width: 0px;
+    border-radius: 0px 10px 10px 0px;
+    box-shadow: inset -2px 0px 0 @kanso_top_bevel;
+}
+
+.kanso-extruded.seam-right {
+    border-right-width: 0px;
+    border-radius: 10px 0px 0px 10px;
+    box-shadow: inset 2px 0px 0 @kanso_top_bevel;
+}
+
+/* Compact extruded variant (8px outer corners, e.g. compact OSD chips) */
+
+.kanso-extruded.compact.seam-bottom {
+    border-radius: 8px 8px 0px 0px;
+}
+
+.kanso-extruded.compact.seam-top {
+    border-radius: 0px 0px 8px 8px;
+}
+
+.kanso-extruded.compact.seam-left {
+    border-radius: 0px 8px 8px 0px;
+}
+
+.kanso-extruded.compact.seam-right {
+    border-radius: 8px 0px 0px 8px;
+}
+
+/* Pass-through bevel overlay variants (for multi-pane surfaces with child fills) */
+
+.kanso-extruded.bevel-overlay-host {
+    box-shadow: none;
+}
+
+.kanso-extruded-bevel.seam-bottom {
+    border-bottom-width: 0px;
+    border-radius: 10px 10px 0px 0px;
+    box-shadow: inset 0px 2px 0 @kanso_top_bevel;
+}
+
+.kanso-extruded-bevel.seam-top {
+    border-top-width: 0px;
+    border-radius: 0px 0px 10px 10px;
+    box-shadow: inset 0px -2px 0 @kanso_top_bevel;
+}
+
+.kanso-extruded-bevel.seam-left {
+    border-left-width: 0px;
+    border-radius: 0px 10px 10px 0px;
+    box-shadow: inset -2px 0px 0 @kanso_top_bevel;
+}
+
+.kanso-extruded-bevel.seam-right {
+    border-right-width: 0px;
+    border-radius: 10px 0px 0px 10px;
+    box-shadow: inset 2px 0px 0 @kanso_top_bevel;
+}
+
+/* Adjacent screen-edge flush modifiers (corner-anchored extruded surfaces) */
+
+.kanso-extruded.flush-left,
+.kanso-extruded-bevel.flush-left {
+    border-left-width: 0px;
+    border-top-left-radius: 0px;
+    border-bottom-left-radius: 0px;
+}
+
+.kanso-extruded.flush-right,
+.kanso-extruded-bevel.flush-right {
+    border-right-width: 0px;
+    border-top-right-radius: 0px;
+    border-bottom-right-radius: 0px;
+}
+
+.kanso-extruded.flush-top,
+.kanso-extruded-bevel.flush-top {
+    border-top-width: 0px;
+    border-top-left-radius: 0px;
+    border-top-right-radius: 0px;
+}
+
+.kanso-extruded.flush-bottom,
+.kanso-extruded-bevel.flush-bottom {
+    border-bottom-width: 0px;
+    border-bottom-left-radius: 0px;
+    border-bottom-right-radius: 0px;
+}
+
+/* Detached floating fallback (when parent host is floating with outer margin) */
+
+.kanso-extruded.floating {
+    background-color: @kanso_bg_popover;
+    border-color: @kanso_outline;
+    border-width: 1px;
+    border-radius: 12px;
+}
+
+.kanso-extruded-bevel.floating {
+    border-width: 1px;
+    border-radius: 12px;
+}
+"#;
+
 const STATIC_WINDOW_MENU_CSS: &str = r#"
 window.kanso-wmenu-window,
 window.kanso-wmenu-backdrop {
@@ -179,13 +366,17 @@ window.kanso-wmenu-backdrop {
 }
 
 .kanso-wmenu-frame {
+    padding: 6px;
+    min-width: 176px;
+}
+
+.kanso-wmenu-frame:not(.kanso-extruded),
+.kanso-wmenu-frame.floating {
     background-color: @kanso_bg_popover;
     color: @kanso_fg;
     border: 1px solid @kanso_outline;
     border-radius: 10px;
-    padding: 6px;
     box-shadow: inset 0 2px 0 @kanso_top_bevel;
-    min-width: 176px;
 }
 
 button.kanso-wmenu-item {
@@ -301,6 +492,10 @@ fn resolve_typography_css(paths: &KansoWindowMenuPaths) -> String {
     fs::read_to_string(paths.typography_css()).unwrap_or_else(|_| FALLBACK_TYPOGRAPHY.to_string())
 }
 
+fn resolve_extruded_css(paths: &KansoWindowMenuPaths) -> String {
+    fs::read_to_string(paths.extruded_css()).unwrap_or_else(|_| FALLBACK_EXTRUDED.to_string())
+}
+
 pub fn sync_gtk_settings(paths: &KansoWindowMenuPaths) {
     let Some(settings) = Settings::default() else {
         return;
@@ -342,6 +537,8 @@ pub fn build_full_css(paths: &KansoWindowMenuPaths) -> String {
     let mut css = resolve_tokens_css(paths);
     css.push('\n');
     css.push_str(&resolve_typography_css(paths));
+    css.push('\n');
+    css.push_str(&resolve_extruded_css(paths));
     css.push('\n');
     css.push_str(STATIC_WINDOW_MENU_CSS);
     css

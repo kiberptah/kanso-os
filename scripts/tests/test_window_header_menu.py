@@ -83,6 +83,23 @@ class WindowHeaderMenuTests(unittest.TestCase):
         self.assertIn("state_rc.try_borrow()", win_rs)
         self.assertIn("frame.show_all();", win_rs)
 
+    def test_kanso_header_windows_use_canonical_extruded_surface_primitive(self) -> None:
+        win_rs = (
+            REPO_ROOT / "apps/kanso-window-menu/crates/kanso-window-menu-ui/src/window.rs"
+        ).read_text(encoding="utf-8")
+        style_rs = (
+            REPO_ROOT / "apps/kanso-window-menu/crates/kanso-window-menu-ui/src/style.rs"
+        ).read_text(encoding="utf-8")
+        self.assertIn("kanso-extruded-shell", win_rs)
+        self.assertIn("kanso-extruded", win_rs)
+        self.assertIn("host-window", win_rs)
+        self.assertIn("seam-top", win_rs)
+        self.assertIn("flush-left", win_rs)
+        self.assertIn("flush-right", win_rs)
+        self.assertIn("compute_resolved_menu_placement", win_rs)
+        self.assertIn("FALLBACK_EXTRUDED", style_rs)
+        self.assertIn("resolve_extruded_css", style_rs)
+
 
 if __name__ == "__main__":
     unittest.main()

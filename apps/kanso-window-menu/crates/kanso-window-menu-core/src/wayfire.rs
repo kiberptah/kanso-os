@@ -1,4 +1,4 @@
-use crate::model::{Rect, WindowMenuAction, WindowMenuTarget};
+use crate::model::{detect_kanso_header, Rect, WindowMenuAction, WindowMenuTarget};
 use serde_json::{json, Value};
 use std::io::{Read, Write};
 use std::os::unix::net::UnixStream;
@@ -167,6 +167,12 @@ pub fn parse_wayfire_message(msg: &Value) -> WayfireEvent {
                 .map(|v| v.round() as i32)
                 .unwrap_or(0);
 
+            let kanso_header = view
+                .get("geometry")
+                .and_then(parse_rect)
+                .zip(view.get("base-geometry").and_then(parse_rect))
+                .and_then(|(geom, base)| detect_kanso_header(geom, base, fullscreen, anchor_y));
+
             WayfireEvent::ShowWindowMenu(WindowMenuTarget {
                 view_id,
                 title,
@@ -180,6 +186,7 @@ pub fn parse_wayfire_message(msg: &Value) -> WayfireEvent {
                 workarea,
                 anchor_x,
                 anchor_y,
+                kanso_header,
             })
         }
         "view-unmapped" => {
@@ -329,6 +336,8 @@ mod tests {
                 "tiled-edges": TILED_EDGES_ALL,
                 "fullscreen": false,
                 "minimized": false,
+                "geometry": {"x": 0, "y": 0, "width": 1920, "height": 1027},
+                "base-geometry": {"x": 0, "y": 38, "width": 1920, "height": 989},
                 "output-name": "HDMI-A-1"
             },
             "output": {
@@ -348,6 +357,14 @@ mod tests {
         assert_eq!(target.output_name.as_deref(), Some("HDMI-A-1"));
         assert_eq!(target.anchor_x, 640);
         assert_eq!(target.anchor_y, 24);
+        assert_eq!(
+            target.kanso_header,
+            Some(crate::model::HeaderSpan {
+                left: 0,
+                right: 1920,
+                bottom: 38
+            })
+        );
 
         let unmax = action_requests(&target, WindowMenuAction::ToggleMaximize);
         assert_eq!(unmax[0]["method"], "wm-actions/set-maximized");

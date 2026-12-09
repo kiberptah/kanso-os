@@ -11,8 +11,8 @@ use gtk::{
 };
 use kanso_window_menu_core::ipc::{DaemonRequest, DaemonResponse, DaemonStatus};
 use kanso_window_menu_core::model::{
-    build_menu_items, compute_menu_placement, MenuItemSpec, Rect, WindowMenuAction,
-    WindowMenuTarget,
+    build_menu_items, compute_resolved_menu_placement, MenuItemSpec, MenuSurfaceMode, Rect,
+    ResolvedMenuPlacement, WindowMenuAction, WindowMenuTarget,
 };
 use kanso_window_menu_core::paths::KansoWindowMenuPaths;
 use kanso_window_menu_core::wayfire::{
@@ -49,11 +49,13 @@ struct DaemonState {
     provider: CssProvider,
     backdrop: Window,
     window: Window,
+    frame: GtkBox,
     rows: Vec<MenuRow>,
     visible: bool,
     target: Option<WindowMenuTarget>,
     selected_idx: Option<usize>,
     last_menu_rect: Option<Rect>,
+    last_output_size: (i32, i32),
     wayfire_socket: Option<PathBuf>,
     wayfire_stream: Option<UnixStream>,
     wayfire_watch_source: Option<glib::SourceId>,
@@ -140,6 +142,32 @@ impl DaemonState {
         self.set_selected_idx(None);
     }
 
+    fn apply_surface_placement(
+        &mut self,
+        placement: ResolvedMenuPlacement,
+        menu_w: i32,
+        menu_h: i32,
+    ) {
+        let extruded = placement.mode == MenuSurfaceMode::ExtrudedFromHeader;
+        set_css_class(&self.frame, "kanso-extruded", true);
+        set_css_class(&self.frame, "host-window", extruded);
+        set_css_class(&self.frame, "seam-top", extruded);
+        set_css_class(&self.frame, "flush-left", extruded && placement.flush_left);
+        set_css_class(
+            &self.frame,
+            "flush-right",
+            extruded && placement.flush_right,
+        );
+        set_css_class(&self.frame, "floating", !extruded);
+
+        if layer_shell::is_supported() {
+            layer_shell::set_margin(&self.window, Edge::Left, placement.x);
+            layer_shell::set_margin(&self.window, Edge::Top, placement.y);
+        }
+
+        self.last_menu_rect = Some(Rect::new(placement.x, placement.y, menu_w, menu_h));
+    }
+
     fn prepare_show(&mut self, target: WindowMenuTarget) -> (Window, Window, i32, i32) {
         self.sync_rows_for_target(&target);
 
@@ -155,29 +183,30 @@ impl DaemonState {
                 target.output_geometry.height.max(1),
             ));
 
-        // Measure natural size before placing so edge-flipping is exact on first frame.
+        // Apply surface mode classes before measuring preferred_size so border/padding are exact.
+        let initial_extruded = target.kanso_header.is_some();
+        set_css_class(&self.frame, "kanso-extruded", true);
+        set_css_class(&self.frame, "host-window", initial_extruded);
+        set_css_class(&self.frame, "seam-top", initial_extruded);
+        set_css_class(&self.frame, "flush-left", false);
+        set_css_class(&self.frame, "flush-right", false);
+        set_css_class(&self.frame, "floating", !initial_extruded);
+
+        // Measure natural size before placing so seam clamping & edge-flipping are exact on frame 1.
         let (_, nat) = self.window.preferred_size();
         let menu_w = nat.width.max(188);
         let menu_h = nat.height.max(120);
-        let placement = compute_menu_placement(
-            target.anchor_x,
-            target.anchor_y,
-            menu_w,
-            menu_h,
-            out_w,
-            out_h,
-        );
+        let placement = compute_resolved_menu_placement(&target, menu_w, menu_h, out_w, out_h);
 
         let layer_supported = layer_shell::is_supported();
         if layer_supported {
             layer_shell::set_monitor(&self.backdrop, monitor.as_ref());
             layer_shell::set_monitor(&self.window, monitor.as_ref());
-            layer_shell::set_margin(&self.window, Edge::Left, placement.x);
-            layer_shell::set_margin(&self.window, Edge::Top, placement.y);
             layer_shell::set_keyboard_mode(&self.window, KeyboardMode::Exclusive);
         }
 
-        self.last_menu_rect = Some(Rect::new(placement.x, placement.y, menu_w, menu_h));
+        self.apply_surface_placement(placement, menu_w, menu_h);
+        self.last_output_size = (out_w, out_h);
         self.target = Some(target);
         self.visible = true;
 
@@ -565,6 +594,7 @@ fn attach_config_monitors(state: &Rc<RefCell<DaemonState>>) -> Vec<FileMonitor> 
                         | "tokens-dark.css"
                         | "tokens-light.css"
                         | "typography.css"
+                        | "extruded.css"
                         | "theme-state"
                         | "settings.ini"
                 );
@@ -653,6 +683,7 @@ fn build_menu_rows(frame: &GtkBox) -> Vec<MenuRow> {
         workarea: Rect::new(0, 0, 1920, 1027),
         anchor_x: 0,
         anchor_y: 0,
+        kanso_header: None,
     };
     let specs: Vec<MenuItemSpec> = build_menu_items(&default_target);
     let mut rows = Vec::with_capacity(specs.len());
@@ -756,6 +787,7 @@ pub fn run_daemon(paths: KansoWindowMenuPaths) -> Result<(), String> {
     window.set_skip_pager_hint(true);
     window.set_app_paintable(true);
     window.style_context().add_class("kanso-wmenu-window");
+    window.style_context().add_class("kanso-extruded-shell");
     apply_rgba_visual(&window);
     window.add_events(EventMask::KEY_PRESS_MASK);
     window.connect_draw(|_, cr| {
@@ -781,6 +813,8 @@ pub fn run_daemon(paths: KansoWindowMenuPaths) -> Result<(), String> {
 
     let frame = GtkBox::new(Orientation::Vertical, 0);
     frame.style_context().add_class("kanso-wmenu-frame");
+    frame.style_context().add_class("kanso-extruded");
+    frame.style_context().add_class("floating");
     let rows = build_menu_rows(&frame);
     frame.show_all();
     window.add(&frame);
@@ -790,11 +824,13 @@ pub fn run_daemon(paths: KansoWindowMenuPaths) -> Result<(), String> {
         provider,
         backdrop: backdrop.clone(),
         window: window.clone(),
+        frame,
         rows,
         visible: false,
         target: None,
         selected_idx: None,
         last_menu_rect: None,
+        last_output_size: (1920, 1080),
         wayfire_socket: None,
         wayfire_stream: None,
         wayfire_watch_source: None,
@@ -859,7 +895,7 @@ pub fn run_daemon(paths: KansoWindowMenuPaths) -> Result<(), String> {
         });
     }
 
-    // Keep backdrop cutout synced with the menu window's real allocated dimensions
+    // Keep placement & backdrop cutout synced with the menu window's real allocated dimensions
     {
         let state_rc = state.clone();
         window.connect_size_allocate(move |_, alloc| {
@@ -873,7 +909,12 @@ pub fn run_daemon(paths: KansoWindowMenuPaths) -> Result<(), String> {
                     .last_menu_rect
                     .is_some_and(|r| r.width != w || r.height != h);
                 if changed {
-                    if let Some(ref mut r) = s.last_menu_rect {
+                    if let Some(target) = s.target.clone() {
+                        let (out_w, out_h) = s.last_output_size;
+                        let placement =
+                            compute_resolved_menu_placement(&target, w, h, out_w, out_h);
+                        s.apply_surface_placement(placement, w, h);
+                    } else if let Some(ref mut r) = s.last_menu_rect {
                         r.width = w;
                         r.height = h;
                     }

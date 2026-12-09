@@ -1151,6 +1151,10 @@ def check_extruded(res: LintResult, strict: bool) -> None:
             REPO_ROOT / "apps/kanso-notifications/crates/kanso-notifications-ui/src/style.rs",
             "FALLBACK_EXTRUDED",
         ),
+        (
+            REPO_ROOT / "apps/kanso-window-menu/crates/kanso-window-menu-ui/src/style.rs",
+            "FALLBACK_EXTRUDED",
+        ),
     )
     for src_path, const_name in fallback_sources:
         rel = src_path.relative_to(REPO_ROOT).as_posix()
