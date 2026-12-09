@@ -2,7 +2,7 @@
 
 pkgname=kanso-desktop-config
 pkgver=0.1.0
-pkgrel=165
+pkgrel=166
 pkgdesc='Kanso OS turnkey /etc/skel desktop configs, dual Dark/Light Acrylic themes, greetd-regreet templates, and kanso-theme-toggle'
 arch=('any')
 url='https://github.com/kiberptah/kanso-os'
@@ -125,6 +125,8 @@ package() {
     "${pkgdir}/usr/lib/kanso/kanso-automount"
   install -Dm755 "${src}/lib/kanso-sync-desktop-activation.py" \
     "${pkgdir}/usr/lib/kanso/kanso-sync-desktop-activation.py"
+  install -Dm755 "${src}/lib/kanso-migrate-user-config.py" \
+    "${pkgdir}/usr/lib/kanso/kanso-migrate-user-config.py"
   install -Dm755 "${src}/lib/kanso-apply-wallpaper" \
     "${pkgdir}/usr/lib/kanso/kanso-apply-wallpaper"
   install -Dm644 "${src}/etc/systemd/system/greetd.service.d/kanso.conf" \

@@ -315,5 +315,198 @@ class TestSilentTtyAndTransitionConfigs(unittest.TestCase):
         self.assertIn("system_fade_out_for", fade_patch)
 
 
+_SESSION_STUB_WAYFIRE = """#!/usr/bin/env bash
+printf '%s\\n' "$*" > "${STUB_DIR}/wayfire.args"
+trap 'echo TERM >> "${STUB_DIR}/wayfire.signals"; exit 143' TERM
+trap 'echo HUP >> "${STUB_DIR}/wayfire.signals"; exit 129' HUP
+if [[ -n "${STUB_WAYFIRE_EXIT:-}" ]]; then
+    exit "${STUB_WAYFIRE_EXIT}"
+fi
+echo "$$" > "${STUB_DIR}/wayfire.pid.tmp"
+mv "${STUB_DIR}/wayfire.pid.tmp" "${STUB_DIR}/wayfire.pid"
+while :; do sleep 0.05; done
+"""
+
+_SESSION_STUB_SYSTEMD_CAT = """#!/usr/bin/env bash
+printf 'systemd-cat %s\\n' "$*" >> "${STUB_DIR}/calls.log"
+while (($# > 0)) && [[ "$1" != "--" ]]; do shift; done
+shift
+exec "$@"
+"""
+
+_SESSION_STUB_LOGGER = """#!/usr/bin/env bash
+printf '%s %s\\n' "$(basename "$0")" "$*" >> "${STUB_DIR}/calls.log"
+exit 0
+"""
+
+
+def _reset_session_signals() -> None:
+    # Test runners/agents may start us with SIGHUP ignored (nohup-like); bash cannot trap
+    # signals that were ignored on entry, so restore the defaults a real login has.
+    import signal
+
+    for sig in (signal.SIGHUP, signal.SIGTERM):
+        signal.signal(sig, signal.SIG_DFL)
+
+
+class TestKansoSessionSupervisorBehavior(unittest.TestCase):
+    """Runs a temp copy of kanso-session with stubbed wayfire/systemctl/systemd-cat."""
+
+    def setUp(self) -> None:
+        import shutil
+
+        if shutil.which("bash") is None:
+            self.skipTest("bash required")
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.tmp = Path(self._tmp.name)
+        self.stub_dir = self.tmp / "stub"
+        self.stub_bin = self.tmp / "bin"
+        self.lib_dir = self.tmp / "lib"
+        for d in (self.stub_dir, self.stub_bin, self.lib_dir, self.tmp / "home", self.tmp / "run"):
+            d.mkdir(mode=0o700)
+        (self.stub_dir / "calls.log").write_text("", encoding="utf-8")
+
+        def write_exec(path: Path, content: str) -> None:
+            path.write_text(content, encoding="utf-8")
+            path.chmod(0o755)
+
+        write_exec(self.stub_bin / "wayfire", _SESSION_STUB_WAYFIRE)
+        write_exec(self.stub_bin / "systemd-cat", _SESSION_STUB_SYSTEMD_CAT)
+        write_exec(self.stub_bin / "systemctl", _SESSION_STUB_LOGGER)
+        write_exec(self.stub_bin / "id", '#!/usr/bin/env bash\necho "${STUB_UID:-1000}"\n')
+        write_exec(self.stub_bin / "systemd-detect-virt", "#!/usr/bin/env bash\necho none\nexit 1\n")
+        write_exec(self.lib_dir / "kanso-sync-desktop-activation.py", _SESSION_STUB_LOGGER)
+        write_exec(self.lib_dir / "kanso-migrate-user-config.py", _SESSION_STUB_LOGGER)
+
+        text = SESSION_CLI.read_text(encoding="utf-8")
+        replacements = {
+            "/etc/environment.d/50-kanso.conf": str(self.tmp / "missing-50-kanso.conf"),
+            "/usr/lib/kanso/kanso-sync-desktop-activation.py": str(self.lib_dir / "kanso-sync-desktop-activation.py"),
+            "/usr/lib/kanso/kanso-migrate-user-config.py": str(self.lib_dir / "kanso-migrate-user-config.py"),
+            "/usr/bin/wayfire": str(self.stub_bin / "wayfire"),
+        }
+        for old, new in replacements.items():
+            self.assertIn(old, text)
+            text = text.replace(old, new)
+        self.script = self.tmp / "kanso-session"
+        self.script.write_text(text, encoding="utf-8")
+        self.addCleanup(self._kill_wayfire_stub)
+
+    def _env(self, **extra: str) -> dict[str, str]:
+        env = {
+            "PATH": f"{self.stub_bin}:/usr/bin:/bin",
+            "HOME": str(self.tmp / "home"),
+            "XDG_RUNTIME_DIR": str(self.tmp / "run"),
+            "STUB_DIR": str(self.stub_dir),
+            "LC_ALL": "C",
+        }
+        env.update(extra)
+        return env
+
+    def _kill_wayfire_stub(self) -> None:
+        pid_file = self.stub_dir / "wayfire.pid"
+        if pid_file.exists():
+            try:
+                os.kill(int(pid_file.read_text(encoding="utf-8").strip()), 9)
+            except (ProcessLookupError, ValueError):
+                pass
+
+    def _calls(self) -> list[str]:
+        return (self.stub_dir / "calls.log").read_text(encoding="utf-8").splitlines()
+
+    def _start_and_wait_ready(self) -> subprocess.Popen[str]:
+        import time
+
+        proc = subprocess.Popen(
+            ["bash", str(self.script)],
+            env=self._env(),
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+            text=True,
+            start_new_session=True,
+            preexec_fn=_reset_session_signals,
+        )
+        deadline = time.monotonic() + 3.0
+        while not (self.stub_dir / "wayfire.pid").exists():
+            if proc.poll() is not None or time.monotonic() > deadline:
+                proc.kill()
+                self.fail(f"stub wayfire never started (rc={proc.poll()}): {proc.communicate()[1]}")
+            time.sleep(0.02)
+        return proc
+
+    def _assert_cleanup_ran_once(self) -> None:
+        calls = self._calls()
+        self.assertEqual(calls.count("systemctl --user stop kanso-session.target graphical-session.target"), 1, calls)
+        self.assertEqual(
+            sum(1 for c in calls if c.startswith("systemctl --user unset-environment WAYLAND_DISPLAY")), 1, calls
+        )
+        self.assertIn("systemctl --user reset-failed", calls)
+
+    def _assert_wayfire_dead(self) -> None:
+        pid = int((self.stub_dir / "wayfire.pid").read_text(encoding="utf-8").strip())
+        with self.assertRaises(ProcessLookupError):
+            os.kill(pid, 0)
+
+    def _signal_roundtrip(self, sig: int, expected_rc: int, expected_name: str) -> None:
+        proc = self._start_and_wait_ready()
+        proc.send_signal(sig)
+        try:
+            _, stderr = proc.communicate(timeout=4)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            self.fail("kanso-session did not exit after signal")
+        self.assertEqual(proc.returncode, expected_rc, msg=stderr)
+        signals = (self.stub_dir / "wayfire.signals").read_text(encoding="utf-8").split()
+        self.assertEqual(signals, [expected_name])
+        self._assert_cleanup_ran_once()
+        self._assert_wayfire_dead()
+
+    def test_sigterm_is_forwarded_to_wayfire_and_cleanup_runs_once(self) -> None:
+        self._signal_roundtrip(15, 143, "TERM")
+        calls = self._calls()
+        self.assertIn("systemd-cat -t kanso-session -- " + str(self.stub_bin / "wayfire"), calls)
+        self.assertEqual(calls.count("kanso-migrate-user-config.py --quiet"), 1, calls)
+        self.assertEqual(calls.count("kanso-sync-desktop-activation.py --quiet"), 1, calls)
+        self.assertLess(calls.index("kanso-migrate-user-config.py --quiet"), calls.index("systemctl --user reset-failed"))
+
+    def test_sighup_is_forwarded_to_wayfire_and_cleanup_runs_once(self) -> None:
+        self._signal_roundtrip(1, 129, "HUP")
+
+    def test_wayfire_exit_code_is_propagated_with_single_cleanup(self) -> None:
+        proc = subprocess.run(
+            ["bash", str(self.script)],
+            env=self._env(STUB_WAYFIRE_EXIT="3"),
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 3, msg=proc.stderr)
+        self._assert_cleanup_ran_once()
+
+    def test_greeter_session_execs_wayfire_without_user_hooks(self) -> None:
+        proc = subprocess.run(
+            ["bash", str(self.script), "-c", "/etc/greetd/kanso-wayfire-greeter.ini"],
+            env=self._env(STUB_WAYFIRE_EXIT="0"),
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 0, msg=proc.stderr)
+        calls = self._calls()
+        self.assertFalse(any(c.startswith("kanso-migrate-user-config.py") for c in calls), calls)
+        self.assertFalse(any(c.startswith("kanso-sync-desktop-activation.py") for c in calls), calls)
+        self.assertFalse(any(c.startswith("systemctl") for c in calls), calls)
+        self.assertEqual(
+            (self.stub_dir / "wayfire.args").read_text(encoding="utf-8").strip(),
+            "-c /etc/greetd/kanso-wayfire-greeter.ini",
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

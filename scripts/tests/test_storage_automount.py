@@ -811,5 +811,93 @@ class TestStorageAutomount(unittest.TestCase):
         self.assertTrue(mod.should_retry_without_options(FakeErr("Mount option `commit=1' is not allowed")))
 
 
+_PKEXEC_HARNESS = r"""
+set -euo pipefail
+helper="$1"; shift
+eval "$(sed -n -e '/^die() {/,/^}/p' -e '/^verify_pkexec_caller_ids() {/,/^}/p' "${helper}")"
+declare -F die >/dev/null && declare -F verify_pkexec_caller_ids >/dev/null || { echo "extraction failed" >&2; exit 97; }
+id() {
+    if [[ "${1:-}" == "-u" ]]; then echo "${STUB_EUID}"; else command id "$@"; fi
+}
+getent() {
+    [[ "$1" == "passwd" ]] || return 2
+    case "$2" in
+        1000) echo "alice:x:1000:1000::/home/alice:/bin/bash" ;;
+        1001) echo "bob:x:1001:2001::/home/bob:/bin/bash" ;;
+        *) return 2 ;;
+    esac
+}
+verify_pkexec_caller_ids "$1" "$2"
+echo "ACCEPTED"
+"""
+
+
+class TestStorageHelperPkexecCallerIds(unittest.TestCase):
+    """Behavioral tests for kanso-storage-helper verify_pkexec_caller_ids (PKEXEC_UID binding)."""
+
+    def _verify(self, req_uid: str, req_gid: str, *, euid: str = "0", pkexec_uid: str | None = None):
+        env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "STUB_EUID": euid, "LC_ALL": "C"}
+        if pkexec_uid is not None:
+            env["PKEXEC_UID"] = pkexec_uid
+        proc = subprocess.run(
+            ["bash", "-c", _PKEXEC_HARNESS, "harness", str(STORAGE_HELPER), req_uid, req_gid],
+            capture_output=True,
+            text=True,
+            env=env,
+            check=False,
+            timeout=10,
+        )
+        self.assertNotEqual(proc.returncode, 97, msg="failed to extract helper functions")
+        return proc
+
+    def assertAccepted(self, proc) -> None:
+        self.assertEqual(proc.returncode, 0, msg=proc.stderr)
+        self.assertEqual(proc.stdout.strip(), "ACCEPTED")
+
+    def assertRejected(self, proc, needle: str) -> None:
+        self.assertEqual(proc.returncode, 1, msg=proc.stdout)
+        self.assertNotIn("ACCEPTED", proc.stdout)
+        self.assertIn(needle, proc.stderr)
+
+    def test_matching_uid_and_primary_gid_accepted(self) -> None:
+        self.assertAccepted(self._verify("1000", "1000", pkexec_uid="1000"))
+        self.assertAccepted(self._verify("1001", "2001", pkexec_uid="1001"))
+
+    def test_mismatched_uid_rejected(self) -> None:
+        self.assertRejected(
+            self._verify("0", "0", pkexec_uid="1000"),
+            "requested uid (0) does not match invoking user PKEXEC_UID (1000)",
+        )
+        self.assertRejected(self._verify("1001", "2001", pkexec_uid="1000"), "does not match invoking user")
+
+    def test_mismatched_or_unknown_gid_rejected(self) -> None:
+        self.assertRejected(
+            self._verify("1000", "0", pkexec_uid="1000"),
+            "requested gid (0) does not match primary gid (1000) for PKEXEC_UID (1000)",
+        )
+        self.assertRejected(self._verify("4242", "4242", pkexec_uid="4242"), "primary gid (unknown)")
+
+    def test_non_numeric_pkexec_uid_rejected(self) -> None:
+        self.assertRejected(self._verify("1000", "1000", pkexec_uid="1000 ; id"), "invalid PKEXEC_UID")
+
+    def test_missing_pkexec_uid_skips_binding_for_direct_root_invocation(self) -> None:
+        # Direct root use (not via pkexec) has no invoking user to bind to; the check is skipped.
+        self.assertAccepted(self._verify("1000", "1000"))
+        self.assertAccepted(self._verify("1000", "1000", pkexec_uid=""))
+
+    def test_non_root_callers_are_not_bound(self) -> None:
+        # Unprivileged (test-mode) runs cannot escalate, so PKEXEC_UID is only enforced as root.
+        self.assertAccepted(self._verify("1001", "2001", euid="1000", pkexec_uid="1000"))
+
+    def test_pin_verifies_caller_before_any_mutation(self) -> None:
+        text = STORAGE_HELPER.read_text(encoding="utf-8")
+        body = text[text.index("cmd_pin() {") :]
+        body = body[: body.index("\n}\n")]
+        verify = body.index('verify_pkexec_caller_ids "${uid}" "${gid}"')
+        for mutation in ("umount", "chattr", "mkdir", "update_fstab", "mount "):
+            if mutation in body:
+                self.assertLess(verify, body.index(mutation), msg=f"{mutation} runs before caller verification")
+
+
 if __name__ == "__main__":
     unittest.main()

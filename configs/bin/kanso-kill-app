@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Kanso OS — Force-stop the currently focused application via Wayfire IPC.
 
-Bound to Alt+F4 in wayfire.ini [command] while leaving Super+Q (Wayfire
-close_top_view) and Ctrl+Q (app-handled quit) untouched.
+Bound to Super+Shift+Q in wayfire.ini [command] while leaving Super+Q / Alt+F4
+(Wayfire close_top_view, a normal window close) and Ctrl+Q (app-handled quit)
+untouched.
 
 Behavior:
   1. Queries Wayfire IPC (`window-rules/get-focused-view`) for the active view.
@@ -44,11 +45,11 @@ WAYFIRE_IPC_TIMEOUT_S = 1.0
 MAX_IPC_PAYLOAD_BYTES = 8 * 1024 * 1024
 MAX_PARENT_VIEW_HOPS = 5
 
-# Desktop shell views that must never be terminated by Alt+F4.
+# Desktop shell views that must never be terminated by force-kill (Super+Shift+Q).
 IGNORED_VIEW_ROLES = frozenset({"desktop-environment"})
 IGNORED_VIEW_TYPES = frozenset({"panel", "background", "desktop-widget", "overlay"})
 
-# Critical desktop/session processes that must never be killed by Alt+F4.
+# Critical desktop/session processes that must never be killed by force-kill (Super+Shift+Q).
 # Note: Linux /proc/<pid>/comm is truncated to 15 bytes, so we match both
 # /proc/<pid>/comm and the basename of /proc/<pid>/exe (and argv[0]).
 PROTECTED_PROCESS_NAMES = frozenset(
@@ -324,7 +325,7 @@ def is_protected_process(proc: ProcInfo) -> bool:
     if any(name in PROTECTED_PROCESS_NAMES for name in candidates):
         return True
 
-    # Protect the background opacity watcher while still letting Alt+F4 stop
+    # Protect the background opacity watcher while still letting Super+Shift+Q stop
     # the interactive kanso-settings window/daemon (which auto-respawns on demand).
     if "kanso-settings" in candidates and "watch-opacity" in proc.cmdline[1:]:
         return True

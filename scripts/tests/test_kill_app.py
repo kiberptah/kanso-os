@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Unit and headless integration tests for kanso-kill-app and Alt+F4 keybinding."""
+"""Unit and headless integration tests for kanso-kill-app (Super+Shift+Q) and Alt+F4 close keybinding."""
 
 from __future__ import annotations
 

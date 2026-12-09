@@ -59,6 +59,11 @@ if [[ "${_is_greeter}" -eq 0 ]]; then
     if [[ -x /usr/lib/kanso/kanso-sync-desktop-activation.py ]]; then
         /usr/lib/kanso/kanso-sync-desktop-activation.py --quiet || true
     fi
+    # One-time, value-guarded user config migrations (e.g. Alt+F4 -> close window,
+    # force-kill -> Super+Shift+Q) applied before Wayfire reads ~/.config/wayfire.ini.
+    if [[ -x /usr/lib/kanso/kanso-migrate-user-config.py ]]; then
+        /usr/lib/kanso/kanso-migrate-user-config.py --quiet || true
+    fi
 fi
 
 _use_sw_render=0

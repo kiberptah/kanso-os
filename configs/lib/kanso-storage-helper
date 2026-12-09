@@ -73,7 +73,9 @@ verify_pkexec_caller_ids() {
             die "requested uid (${req_uid}) does not match invoking user PKEXEC_UID (${PKEXEC_UID})"
         fi
         local expected_gid=""
-        expected_gid="$(getent passwd "${PKEXEC_UID}" 2>/dev/null | awk -F: 'NR==1 {print $4}')"
+        # `getent` exits 2 for unknown uids; under `set -o pipefail` that would abort
+        # silently, so tolerate it here and reject below with an actionable message.
+        expected_gid="$({ getent passwd "${PKEXEC_UID}" 2>/dev/null || true; } | awk -F: 'NR==1 {print $4}')"
         if [[ -z "${expected_gid}" || "${req_gid}" != "${expected_gid}" ]]; then
             die "requested gid (${req_gid}) does not match primary gid (${expected_gid:-unknown}) for PKEXEC_UID (${PKEXEC_UID})"
         fi

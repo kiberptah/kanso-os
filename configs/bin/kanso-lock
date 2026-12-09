@@ -7,6 +7,18 @@ set -euo pipefail
 #     manual Super+L shows a notification instead of permanently locking out).
 #   - Accounts with a password launch hyprlock (preventing duplicate instances
 #     and passing --grace 2 on idle timeouts).
+#   - --sleep (swayidle `-w before-sleep`) detaches hyprlock but only returns once
+#     hyprlock reports the ext-session-lock as locked (bounded wait, see below), so
+#     swayidle keeps holding logind's sleep delay until the screen is really locked.
+
+# Upper bound (ms) for --sleep to wait for hyprlock's lock confirmation. Must stay
+# below logind's default InhibitDelayMaxSec=5s, otherwise logind suspends anyway.
+SLEEP_LOCK_TIMEOUT_MS=3000
+# hyprlock (0.9.x) logs this line at its default log level once the compositor
+# confirms the session lock (ext_session_lock_v1.locked). hyprlock does not set
+# logind's LockedHint, so its own log is the only reliable "locked" signal.
+HYPRLOCK_LOCKED_MARKER="onLockLocked called"
+HYPRLOCK_EXIT_MARKER="Unlocked, exiting!"
 
 MODE="manual"
 DRY_RUN=0
@@ -114,12 +126,71 @@ if [[ "${MODE}" == "idle" ]]; then
     exit 0
 fi
 
+now_ms() {
+    local now="${EPOCHREALTIME:-}"
+    if [[ -n "${now}" ]]; then
+        now="${now/[.,]/}"
+        printf '%s\n' "$((10#${now} / 1000))"
+    else
+        printf '%s\n' "$(($(date +%s%N) / 1000000))"
+    fi
+}
+
+# Launch hyprlock detached (it must outlive this script) with its log captured in a
+# per-run file, then block until hyprlock confirms the lock, hyprlock exits, or the
+# bound elapses. Timing is fail-open: on timeout we warn and return 0 so suspend is
+# not vetoed, while hyprlock keeps running and completes the lock on its own.
+launch_sleep_hyprlock_and_wait() {
+    local runtime_dir="${XDG_RUNTIME_DIR:-}"
+    if [[ -z "${runtime_dir}" || ! -d "${runtime_dir}" || ! -w "${runtime_dir}" ]]; then
+        printf 'kanso-lock: XDG_RUNTIME_DIR unavailable; cannot confirm lock, waiting 1s\n' >&2
+        launch_detached_hyprlock
+        sleep 1
+        return 0
+    fi
+
+    local log_dir="${runtime_dir}/kanso-lock"
+    local log_file="${log_dir}/hyprlock-sleep.log"
+    mkdir -p -m 700 -- "${log_dir}"
+    # Truncate per run; hyprlock appends (O_APPEND) so the file stays a single run's log.
+    : >"${log_file}"
+    if command -v setsid >/dev/null 2>&1; then
+        setsid -f /usr/bin/hyprlock </dev/null >>"${log_file}" 2>&1 || true
+    else
+        nohup /usr/bin/hyprlock </dev/null >>"${log_file}" 2>&1 &
+    fi
+
+    local deadline=$(($(now_ms) + SLEEP_LOCK_TIMEOUT_MS))
+    local seen_process=0
+    while :; do
+        if grep -Fq -- "${HYPRLOCK_LOCKED_MARKER}" "${log_file}" 2>/dev/null; then
+            return 0
+        fi
+        if grep -Fq -- "${HYPRLOCK_EXIT_MARKER}" "${log_file}" 2>/dev/null; then
+            return 0
+        fi
+        if pgrep -u "$(id -u)" -x hyprlock >/dev/null 2>&1; then
+            seen_process=1
+        elif ((seen_process)); then
+            printf 'kanso-lock: hyprlock exited before confirming the session lock (log: %s)\n' "${log_file}" >&2
+            return 0
+        fi
+        if (($(now_ms) >= deadline)); then
+            printf 'kanso-lock: hyprlock did not confirm the session lock within %sms; continuing (log: %s)\n' \
+                "${SLEEP_LOCK_TIMEOUT_MS}" "${log_file}" >&2
+            return 0
+        fi
+        sleep 0.05
+    done
+}
+
 if [[ "${MODE}" == "sleep" ]]; then
     if ((DRY_RUN)); then
-        printf '[DRY-RUN] launch detached hyprlock (mode=%s, user=%s)\n' "${MODE}" "${CURRENT_USER}"
+        printf '[DRY-RUN] launch detached hyprlock and wait up to %sms for lock confirmation (mode=%s, user=%s)\n' \
+            "${SLEEP_LOCK_TIMEOUT_MS}" "${MODE}" "${CURRENT_USER}"
         exit 0
     fi
-    launch_detached_hyprlock
+    launch_sleep_hyprlock_and_wait
     exit 0
 fi
 
