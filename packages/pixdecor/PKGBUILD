@@ -3,7 +3,7 @@
 pkgname=pixdecor
 _commit='d74909d3056565a8f2cbfbc33c6951960d486e63'
 pkgver=0.11.0.d74909d
-pkgrel=19
+pkgrel=20
 pkgdesc='Wayfire window decoration plugin for customizable titlebars, shadows, rounded corners, and symbolic SVG icons'
 arch=('x86_64')
 url='https://github.com/soreau/pixdecor'
@@ -15,6 +15,7 @@ depends=(
   'librsvg'
   'pango'
   'wayfire>=0.11.0'
+  'wayfire-abi=0.11.0.1'
 )
 makedepends=(
   'cmake'

@@ -107,6 +107,7 @@ fi
 # systemd --user stops kanso-session.target / graphical-session.target cleanly.
 _wf_pid=""
 _cleanup_done=0
+# shellcheck disable=SC2329 # invoked via EXIT/signal traps below
 _cleanup_session() {
     if [[ "${_cleanup_done}" -eq 1 ]]; then
         return 0
@@ -117,6 +118,7 @@ _cleanup_session() {
         systemctl --user unset-environment WAYLAND_DISPLAY DISPLAY WAYFIRE_SOCKET XDG_CURRENT_DESKTOP XDG_SESSION_TYPE >/dev/null 2>&1 || true
     fi
 }
+# shellcheck disable=SC2329 # invoked via TERM/HUP/INT traps below
 _forward_signal() {
     local sig="$1"
     local code="$2"

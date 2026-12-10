@@ -3,7 +3,7 @@
 
 pkgname=wayfire
 pkgver=0.11.0
-pkgrel=1.57
+pkgrel=1.58
 pkgdesc='3D Wayland compositor with Kanso OS Acrylic Kawase blur shader and ext-toplevel capture support'
 arch=('x86_64')
 url='https://wayfire.org/'
@@ -28,9 +28,12 @@ depends=(
   'systemd-libs'
   'wayland'
   "wf-config>=${pkgver%.*}.0"
+  'wf-config<0.12.0'
   'wlroots0.20'
   'yyjson'
 )
+# Bump the trailing ABI integer whenever any installed public header under src/api/ changes.
+provides=('wayfire-abi=0.11.0.1')
 makedepends=(
   'doctest'
   'git'

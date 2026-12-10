@@ -47,6 +47,9 @@ class TestKansoThemeToggle(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             home = self._make_fake_home(tmp)
             cfg = home / ".config"
+            before_parser = configparser.ConfigParser(interpolation=None, strict=False)
+            before_parser.read_string((cfg / "wayfire.ini").read_text(encoding="utf-8"))
+            before_fade_enabled_for = before_parser["animate"]["fade_enabled_for"]
 
             # Toggle dark -> light
             proc = subprocess.run(
@@ -81,10 +84,7 @@ class TestKansoThemeToggle(unittest.TestCase):
             self.assertEqual(parser["animate"]["open_animation"], "zoom")
             self.assertEqual(parser["animate"]["close_animation"], "zoom")
             self.assertEqual(parser["animate"]["minimize_animation"], "zoom")
-            self.assertEqual(
-                parser["animate"]["fade_enabled_for"],
-                'type equals "overlay" & !(app_id is "sfwbar-preview") & !(app_id is "sfwbar-volume-osd") & !(app_id is "kanso-launcher") & !(app_id is "kanso-launcher-backdrop") & !(app_id is "kanso-switcher") & !(app_id is "kanso-switcher-backdrop") & !(app_id is "kanso-share-picker-backdrop") & !(app_id is "kanso-volume") & !(app_id is "kanso-volume-backdrop") & !(app_id is "kanso-extruded-calendar") & !(app_id is "kanso-calendar-backdrop") & !(app_id is "kanso-window-menu-backdrop") & !(app_id is "kanso-notifications") & !(app_id is "kanso-notifications-backdrop") & !(app_id is "kanso-notifications-toasts") & !(app_id is "kanso-session-fade") & !(app_id is "kanso-screenshot-freeze")',
-            )
+            self.assertEqual(parser["animate"]["fade_enabled_for"], before_fade_enabled_for)
             self.assertEqual(parser["command"]["binding_launcher"], "<super>")
             self.assertEqual(parser["command"]["command_launcher"], "kanso-launcher toggle")
             self.assertEqual(parser["command"]["binding_switcher_next"], "<alt> KEY_TAB")

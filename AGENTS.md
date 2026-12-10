@@ -19,7 +19,7 @@ Do **not** alter any of the following locked decisions on your own:
    * `[kanso]` MUST remain prioritized **above `[extra]`** in `pacman.conf`.
    * Never enable `reflector.timer` under the staged-snapshot model.
    * Never introduce partial Pacman upgrades (`pacman -Sy <pkg>`).
-6. **Default v1 Stack:** `wayfire` (Acrylic Kawase patch), `pixdecor` (Windows right-side `min/max/close`), `sfwbar`, `kanso-launcher` (GTK3/`gtk-layer-shell`/Rust), `swaync`, `greetd-regreet` (minimal `wayfire` greeter session), `kanso-volume` (GTK3/`gtk-layer-shell`/`libpulse`/Rust quick taskbar volume controller), `firefox`, `thunar`, `foot`, `wdisplays` + `kanshi`, `power-profiles-daemon`, `kanso-settings` (GTK3/Rust, including native `libpulse` Sound controller replacing `pavucontrol`).
+6. **Default v1 Stack:** `wayfire` (Acrylic Kawase patch), `pixdecor` (Windows right-side `min/max/close`), `sfwbar`, `kanso-launcher` (GTK3/`gtk-layer-shell`/Rust), `kanso-notifications` (GTK3/`gtk-layer-shell`/Rust), `greetd-regreet` (minimal `wayfire` greeter session), `kanso-volume` (GTK3/`gtk-layer-shell`/`libpulse`/Rust quick taskbar volume controller), `firefox`, `thunar`, `foot`, `wdisplays` + `kanshi`, `power-profiles-daemon`, `kanso-settings` (GTK3/Rust, including native `libpulse` Sound controller replacing `pavucontrol`).
 7. **Dual-Mode Theming & Fonts:** Both **Dark (default)** and **Light** modes are first-class via `kanso-theme-toggle`. Default UI font `Google Sans` (`ttf-google-sans`), default monospace `JetBrains Mono Nerd Font` (`ttf-jetbrains-mono-nerd`). Shared visual styling variables live in `~/.config/kanso/tokens.css`.
 8. **Single Source of Truth for Keybindings:** Define **all** default Kanso OS keybindings strictly in `wayfire.ini` (so 100% are inspectable and rebindable in GUI via `wcm`). Do not add separate hotkey daemons.
 9. **Calamares v1 MVP Boundary:** Standard built-in UI pages only (`welcome`, `locale`, `keyboard`, `partition`, `users`) plus backend jobs (`greetd`, `lspci` GPU detection, `snapper`, live-only cleanup). Defer all custom QML chooser pages (`packagechooserq`) to v2+.
@@ -35,10 +35,10 @@ Do **not** alter any of the following locked decisions on your own:
 * **Zero AUR build/packaging gate:** Any `packages/aur-packages.txt` manifest or any `aur.archlinux.org` reference under `packages/`, `scripts/`, `archiso/`, or `calamares/`.
 * **Zero GNOME/KDE target bleed:** Any **target** package (`packages/` except `# kanso:live-only`, or target entries in `archiso/packages.x86_64`) depending on:
 
-* `plasma-*`, `kwin*`, `kio*`, `kinit`, `kded*`, `kf5-*`, `kf6-*`, `discover`, `konsole`, `dolphin`, `systemsettings`, `sddm`, `kpmcore`, `calamares`
+* `plasma-*`, `kwin*`, `kio*`, `kinit`, `kded*`, `kf5-*`, `kf6-*`, real Arch KDE Frameworks 6 members (`kcoreaddons`, `kconfig`, `kwidgetsaddons`, `ki18n`, `kiconthemes`, `kguiaddons`, `karchive`, `kwindowsystem`, `kxmlgui`, `kwallet`, `solid`, etc.), `discover`, `konsole`, `dolphin`, `systemsettings`, `sddm`, `kpmcore`, `calamares`
 * `gnome-shell`, `gnome-session`, `gnome-control-center`, `gnome-software`, `gnome-desktop*`, `gdm`, `mutter`, `nautilus`, `file-roller`, `libadwaita`, `packagekit*`
 
-*(Exceptions: `adw-gtk-theme` is a pure CSS theme with zero `libadwaita` runtime dep; `calamares` and `kpmcore` are allowed ONLY inside explicitly marked `live-only` blocks and must be stripped during install.)*
+*(Exceptions: `adw-gtk-theme` is a pure CSS theme with zero `libadwaita` runtime dep; `kwindowsystem` is allowed **only** as a transitive dependency of `kvantum` — never as a direct target package dependency; `calamares` and `kpmcore` are allowed ONLY inside explicitly marked `live-only` blocks and must be stripped during install.)*
 
 ---
 

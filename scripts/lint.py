@@ -4,10 +4,11 @@
 Checks:
   1. snapshot : Validates snapshot.env schema and pinned ALA date (YYYY/MM/DD).
   2. deps     : Enforces zero GNOME/KDE dependency bleed across target packages & zero AUR pipeline references.
-  3. configs  : Validates INI, YAML, TOML, JSON, and CSS/rasi syntax under configs/ & calamares/.
-  4. icons    : Audits single-source-of-truth Kanso icon wrapper (configs/icons/theme.toml) & 100% *-symbolic coverage.
-  5. scripts  : Verifies LF line endings, Bash strict headers, shellcheck, and Python syntax.
-  6. changes  : Validates .changes/ changelog fragment naming and non-empty content.
+  3. packages : Validates PKGBUILD syntax/checksums, Wayfire ABI pins, and cross-manifest consistency.
+  4. configs  : Validates INI, YAML, TOML, JSON, systemd units/presets, and CSS/rasi syntax under configs/ & calamares/.
+  5. icons    : Audits single-source-of-truth Kanso icon wrapper (configs/icons/theme.toml) & 100% *-symbolic coverage.
+  6. scripts  : Verifies LF line endings, Bash strict headers, shellcheck, and in-memory Python syntax (no __pycache__).
+  7. changes  : Validates .changes/ changelog fragment naming and non-empty content.
 """
 
 from __future__ import annotations
@@ -17,7 +18,6 @@ import configparser
 import datetime as dt
 import json
 import os
-import py_compile
 import re
 import shutil
 import subprocess
@@ -29,6 +29,83 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
 # Canonical forbidden target dependency patterns (must stay synced with AGENTS.md & check-pkg-deps.sh)
+KF6_MEMBER_NAMES: tuple[str, ...] = (
+    "attica",
+    "baloo",
+    "bluez-qt",
+    "breeze-icons",
+    "frameworkintegration",
+    "kapidox",
+    "karchive",
+    "kauth",
+    "kbookmarks",
+    "kcalendarcore",
+    "kcmutils",
+    "kcodecs",
+    "kcolorscheme",
+    "kcompletion",
+    "kconfig",
+    "kconfigwidgets",
+    "kcontacts",
+    "kcoreaddons",
+    "kcrash",
+    "kdav",
+    "kdbusaddons",
+    "kdeclarative",
+    "kded",
+    "kdesu",
+    "kdnssd",
+    "kdoctools",
+    "kfilemetadata",
+    "kglobalaccel",
+    "kguiaddons",
+    "kholidays",
+    "ki18n",
+    "kiconthemes",
+    "kidletime",
+    "kimageformats",
+    "kio",
+    "kirigami",
+    "kitemmodels",
+    "kitemviews",
+    "kjobwidgets",
+    "kmime",
+    "knewstuff",
+    "knotifications",
+    "knotifyconfig",
+    "kpackage",
+    "kparts",
+    "kpeople",
+    "kplotting",
+    "kpty",
+    "kquickcharts",
+    "krunner",
+    "kservice",
+    "kstatusnotifieritem",
+    "ksvg",
+    "ktexteditor",
+    "ktexttemplate",
+    "ktextwidgets",
+    "kunitconversion",
+    "kwallet",
+    "kwayland",
+    "kwidgetsaddons",
+    "kwindowsystem",
+    "kxmlgui",
+    "modemmanager-qt",
+    "networkmanager-qt",
+    "oxygen-icons",
+    "oxygen-icons-svg",
+    "prison",
+    "purpose",
+    "qqc2-desktop-style",
+    "solid",
+    "sonnet",
+    "syndication",
+    "syntax-highlighting",
+    "threadweaver",
+)
+
 FORBIDDEN_PATTERNS: tuple[re.Pattern[str], ...] = tuple(
     re.compile(p)
     for p in (
@@ -39,7 +116,7 @@ FORBIDDEN_PATTERNS: tuple[re.Pattern[str], ...] = tuple(
         r"^kded($|[0-9-])",
         r"^kf5($|-)",
         r"^kf6($|-)",
-        r"^kcoreaddons($|-)",
+        *(rf"^{re.escape(name)}($|-)" for name in KF6_MEMBER_NAMES),
         r"^discover$",
         r"^konsole$",
         r"^dolphin$",
@@ -61,7 +138,30 @@ FORBIDDEN_PATTERNS: tuple[re.Pattern[str], ...] = tuple(
     )
 )
 
-LIVE_ONLY_ALLOWED = {"calamares", "kpmcore", "kcoreaddons"}
+LIVE_ONLY_ALLOWED = {
+    "calamares",
+    "kpmcore",
+    "kcoreaddons",
+    "kconfig",
+    "ki18n",
+    "kwidgetsaddons",
+    "kauth",
+    "kcodecs",
+    "kcolorscheme",
+    "kconfigwidgets",
+    "kcrash",
+    "kdbusaddons",
+    "kguiaddons",
+    "kiconthemes",
+    "kitemviews",
+    "kjobwidgets",
+    "kpackage",
+    "kparts",
+    "kservice",
+    "kwindowsystem",
+    "kxmlgui",
+    "solid",
+}
 
 LF_REQUIRED_SUFFIXES = {
     ".sh",
@@ -78,6 +178,10 @@ LF_REQUIRED_SUFFIXES = {
     ".xml",
     ".install",
     ".override",
+    ".service",
+    ".path",
+    ".target",
+    ".preset",
 }
 LF_REQUIRED_NAMES = {"Makefile", "PKGBUILD", ".gitattributes", ".gitignore"}
 
@@ -188,16 +292,187 @@ def contains_aur_url(text: str) -> bool:
     return bool(re.search(r"aur\.archlinux\.org", text, flags=re.IGNORECASE))
 
 
+def parse_pkgbuild_array(text: str, array_name: str) -> list[str] | None:
+    """Parse a top-level Bash array assignment `name=(...)` from a PKGBUILD."""
+    matches = list(re.finditer(rf"(?m)^\s*{re.escape(array_name)}\s*=\s*\(([^)]*)\)", text, flags=re.DOTALL))
+    if not matches:
+        return None
+    items: list[str] = []
+    for match in matches:
+        body = re.sub(r"#[^\n]*", "", match.group(1))
+        for token in re.findall(r"""'([^']*)'|"([^"]*)"|([^\s'"]+)""", body):
+            val = next((x for x in token if x != ""), "")
+            items.append(val)
+    return items
+
+
 def parse_pkgbuild_depends(pkgbuild_path: Path) -> tuple[bool, list[str]]:
     text = pkgbuild_path.read_text(encoding="utf-8")
     is_live_only = "# kanso:live-only" in text
-    deps: list[str] = []
-    for match in re.finditer(r"(?m)^\s*depends\s*=\s*\(([^)]*)\)", text, flags=re.DOTALL):
-        body = re.sub(r"#[^\n]*", "", match.group(1))
-        for token in re.findall(r"""'([^']+)'|"([^"]+)"|([^\s'"]+)""", body):
-            val = next(x for x in token if x)
-            deps.append(val)
+    deps = parse_pkgbuild_array(text, "depends") or []
     return is_live_only, deps
+
+
+def parse_pkgbuild_pkgnames(text: str, fallback: str) -> list[str]:
+    arr = parse_pkgbuild_array(text, "pkgname")
+    if arr:
+        return arr
+    m = re.search(r"""(?m)^\s*pkgname\s*=\s*['"]?([^\s'"#]+)['"]?""", text)
+    return [m.group(1)] if m else [fallback]
+
+
+def parse_packages_x86_64(iso_pkgs: Path) -> tuple[set[str], set[str]]:
+    """Return (target_pkgs, live_only_pkgs) from archiso/packages.x86_64."""
+    target_pkgs: set[str] = set()
+    live_only_pkgs: set[str] = set()
+    in_live_block = False
+    for raw in iso_pkgs.read_text(encoding="utf-8").splitlines():
+        stripped = raw.strip()
+        if stripped == "# kanso:live-only-begin":
+            in_live_block = True
+            continue
+        if stripped == "# kanso:live-only-end":
+            in_live_block = False
+            continue
+        if not stripped or stripped.startswith("#"):
+            continue
+        inline_live = "# live-only" in stripped
+        pkg = stripped.split("#", 1)[0].strip()
+        if not pkg:
+            continue
+        if in_live_block or inline_live:
+            live_only_pkgs.add(pkg)
+        else:
+            target_pkgs.add(pkg)
+    return target_pkgs, live_only_pkgs
+
+
+def check_packages(res: LintResult, _strict: bool) -> None:
+    """Validate PKGBUILD syntax/checksums, Wayfire ABI pinning, and cross-manifest consistency."""
+    had_error = False
+    pkg_dir = REPO_ROOT / "packages"
+    pkgbuilds = sorted(pkg_dir.glob("*/PKGBUILD"))
+    pkg_dirs = {pb.parent.name for pb in pkgbuilds}
+
+    # 1. Per-PKGBUILD bash syntax & source/checksum array parity
+    checksum_keys = ("b2sums", "sha512sums", "sha256sums", "sha1sums", "md5sums")
+    for pb in pkgbuilds:
+        rel = pb.relative_to(REPO_ROOT).as_posix()
+        proc = subprocess.run(["bash", "-n", str(pb)], capture_output=True, text=True, check=False)
+        if proc.returncode != 0:
+            res.error(f"{rel}: bash syntax error:\n{proc.stderr.strip()}")
+            had_error = True
+            continue
+
+        text = pb.read_text(encoding="utf-8")
+        sources = parse_pkgbuild_array(text, "source") or []
+        found_sums: list[tuple[str, list[str]]] = []
+        for ckey in checksum_keys:
+            vals = parse_pkgbuild_array(text, ckey)
+            if vals is not None:
+                found_sums.append((ckey, vals))
+        if sources and not found_sums:
+            res.error(f"{rel}: defines source=() ({len(sources)} entry/entries) without any checksum array")
+            had_error = True
+        for ckey, vals in found_sums:
+            if len(vals) != len(sources):
+                res.error(f"{rel}: {ckey}=() has {len(vals)} entries but source=() has {len(sources)}")
+                had_error = True
+
+    # 2. Wayfire ABI pinning lockstep (wayfire -> pixdecor & wayfire-plugins-extra)
+    wf_pb = pkg_dir / "wayfire" / "PKGBUILD"
+    if wf_pb.is_file():
+        wf_text = wf_pb.read_text(encoding="utf-8")
+        wf_provides = parse_pkgbuild_array(wf_text, "provides") or []
+        wf_deps = parse_pkgbuild_array(wf_text, "depends") or []
+        abi_entries = [p for p in wf_provides if p.startswith("wayfire-abi=")]
+        if len(abi_entries) != 1:
+            res.error(
+                "packages/wayfire/PKGBUILD: must export exactly one provides=('wayfire-abi=<ver>') entry"
+            )
+            had_error = True
+        else:
+            abi_pin = abi_entries[0]
+            abi_ver = abi_pin.split("=", 1)[1]
+            if not re.fullmatch(r"[0-9]+(?:\.[0-9]+)*", abi_ver):
+                res.error(
+                    f"packages/wayfire/PKGBUILD: '{abi_pin}' must use a hyphen-free numeric version (e.g. 0.11.0.1)"
+                )
+                had_error = True
+            for plugin_pkg in ("pixdecor", "wayfire-plugins-extra"):
+                plugin_pb = pkg_dir / plugin_pkg / "PKGBUILD"
+                if not plugin_pb.is_file():
+                    continue
+                _, plugin_deps = parse_pkgbuild_depends(plugin_pb)
+                if abi_pin not in plugin_deps:
+                    res.error(
+                        f"packages/{plugin_pkg}/PKGBUILD: depends=() must pin exact '{abi_pin}' matching wayfire"
+                    )
+                    had_error = True
+        if not any(d.startswith("wf-config<") for d in wf_deps):
+            res.error(
+                "packages/wayfire/PKGBUILD: depends=() must declare an upper bound on wf-config (e.g. 'wf-config<0.12.0')"
+            )
+            had_error = True
+
+    # 3. Cross-manifest validation: packages/ <-> archiso/packages.x86_64 <-> build-repo.sh <-> cleanup-live.sh
+    iso_pkgs_path = REPO_ROOT / "archiso" / "packages.x86_64"
+    if iso_pkgs_path.is_file():
+        target_iso_pkgs, live_iso_pkgs = parse_packages_x86_64(iso_pkgs_path)
+        for pb in pkgbuilds:
+            dir_name = pb.parent.name
+            text = pb.read_text(encoding="utf-8")
+            if "# kanso:optional" in text:
+                continue
+            is_live_only = "# kanso:live-only" in text
+            names = set(parse_pkgbuild_pkgnames(text, dir_name))
+            if is_live_only:
+                if not (names & live_iso_pkgs):
+                    res.error(
+                        f"packages/{dir_name}/PKGBUILD: live-only package missing from "
+                        "archiso/packages.x86_64 live-only block"
+                    )
+                    had_error = True
+            else:
+                if not (names & target_iso_pkgs):
+                    res.error(
+                        f"packages/{dir_name}/PKGBUILD: target package missing from "
+                        "archiso/packages.x86_64 (add it or mark '# kanso:optional')"
+                    )
+                    had_error = True
+
+        cleanup_script = REPO_ROOT / "calamares" / "jobs" / "cleanup-live.sh"
+        if cleanup_script.is_file():
+            cleanup_text = cleanup_script.read_text(encoding="utf-8")
+            cleanup_pkgs = set(parse_pkgbuild_array(cleanup_text, "MANDATORY_PKGS") or []) | set(
+                parse_pkgbuild_array(cleanup_text, "OPTIONAL_LIVE_ONLY_PKGS") or []
+            )
+            for live_pkg in sorted(live_iso_pkgs):
+                if live_pkg not in cleanup_pkgs:
+                    res.error(
+                        f"archiso/packages.x86_64: live-only package '{live_pkg}' is not listed in "
+                        "calamares/jobs/cleanup-live.sh (MANDATORY_PKGS / OPTIONAL_LIVE_ONLY_PKGS)"
+                    )
+                    had_error = True
+
+    build_repo_script = REPO_ROOT / "scripts" / "build-repo.sh"
+    if build_repo_script.is_file():
+        br_text = build_repo_script.read_text(encoding="utf-8")
+        m_ordered = re.search(r"(?m)^\s*local\s+ordered_local=\(([^)]*)\)", br_text, flags=re.DOTALL)
+        if m_ordered:
+            body = re.sub(r"#[^\n]*", "", m_ordered.group(1))
+            ordered_pkgs = [tok for tok in body.split() if tok]
+            for pkg in ordered_pkgs:
+                if pkg not in pkg_dirs:
+                    res.error(
+                        f"scripts/build-repo.sh: ordered_local lists '{pkg}' which has no packages/{pkg}/PKGBUILD"
+                    )
+                    had_error = True
+
+    if not had_error:
+        res.ok(
+            f"package & manifest guards passed ({len(pkgbuilds)} PKGBUILDs, Wayfire ABI lockstep, cross-manifest sync)"
+        )
 
 
 def check_deps(res: LintResult, _strict: bool) -> None:
@@ -326,6 +601,44 @@ def check_configs(res: LintResult, strict: bool) -> None:
                 except tomllib.TOMLDecodeError as exc:
                     res.error(f"{rel}: invalid TOML: {exc}")
                     had_error = True
+            elif suffix in (".service", ".path", ".target") or (
+                suffix == ".conf" and "systemd" in path.parts and path.parent.name.endswith(".d")
+            ):
+                checked += 1
+                parser = configparser.ConfigParser(interpolation=None, strict=False)
+                try:
+                    parser.read_string(text)
+                except configparser.Error as exc:
+                    res.error(f"{rel}: invalid systemd unit INI: {exc}")
+                    had_error = True
+                    continue
+                if suffix == ".service":
+                    if not parser.has_section("Unit") or not parser.has_section("Service"):
+                        res.error(f"{rel}: systemd .service must define [Unit] and [Service] sections")
+                        had_error = True
+                    elif not parser.has_option("Service", "ExecStart"):
+                        res.error(f"{rel}: systemd .service must define ExecStart= in [Service]")
+                        had_error = True
+                elif suffix == ".path":
+                    if not parser.has_section("Unit") or not parser.has_section("Path"):
+                        res.error(f"{rel}: systemd .path must define [Unit] and [Path] sections")
+                        had_error = True
+                elif suffix == ".target":
+                    if not parser.has_section("Unit"):
+                        res.error(f"{rel}: systemd .target must define a [Unit] section")
+                        had_error = True
+                elif not parser.sections():
+                    res.error(f"{rel}: systemd drop-in must define at least one section")
+                    had_error = True
+            elif suffix == ".preset":
+                checked += 1
+                for lineno, raw_line in enumerate(text.splitlines(), start=1):
+                    sline = raw_line.strip()
+                    if not sline or sline.startswith("#"):
+                        continue
+                    if not re.match(r"^(enable|disable)\s+\S+", sline):
+                        res.error(f"{rel}:{lineno}: invalid systemd preset directive: {sline}")
+                        had_error = True
             elif (
                 suffix in (".ini", ".kvconfig", ".override")
                 or path.name in ("qt5ct.conf", "qt6ct.conf", "portals.conf")
@@ -624,39 +937,43 @@ def check_scripts(res: LintResult, strict: bool) -> None:
             res.error(f"{rel}: CRLF line endings detected (must use LF for Arch Build VM compatibility)")
         had_error = True
 
-    # 2. Python syntax compile check (all .py files + executable Python CLIs under configs/bin)
-    py_files = [p for p in iter_repo_files(REPO_ROOT) if p.suffix == ".py"]
-    for extra_py in (
-        REPO_ROOT / "configs" / "bin" / "kanso-theme-toggle",
-        REPO_ROOT / "configs" / "bin" / "kanso-kill-app",
-        REPO_ROOT / "configs" / "bin" / "kanso-session-fade",
-    ):
-        if extra_py.is_file():
-            py_files.append(extra_py)
-            if b"\r\n" in extra_py.read_bytes():
-                res.error(f"{extra_py.relative_to(REPO_ROOT).as_posix()}: CRLF line endings detected (must use LF)")
+    # 2. Discover extensionless scripts by shebang across configs/ & archiso/
+    extensionless_py: list[Path] = []
+    extensionless_sh: list[Path] = []
+    script_dirs = (
+        REPO_ROOT / "configs" / "bin",
+        REPO_ROOT / "configs" / "lib",
+        REPO_ROOT / "configs" / "etc" / "systemd" / "user-environment-generators",
+        REPO_ROOT / "archiso" / "airootfs" / "usr" / "local" / "bin",
+    )
+    for sdir in script_dirs:
+        if not sdir.is_dir():
+            continue
+        for entry in sorted(sdir.iterdir()):
+            if not entry.is_file() or entry.suffix:
+                continue
+            raw = entry.read_bytes()
+            if b"\r\n" in raw:
+                res.error(f"{entry.relative_to(REPO_ROOT).as_posix()}: CRLF line endings detected (must use LF)")
                 had_error = True
+            first_line = raw.split(b"\n", 1)[0].decode("utf-8", "replace").strip()
+            if "python" in first_line and first_line.startswith("#!"):
+                extensionless_py.append(entry)
+            elif "bash" in first_line and first_line.startswith("#!"):
+                extensionless_sh.append(entry)
+
+    # 3. Python in-memory syntax compile check (no __pycache__ pollution)
+    py_files = [p for p in iter_repo_files(REPO_ROOT) if p.suffix == ".py"] + extensionless_py
     for py_path in py_files:
         try:
-            py_compile.compile(str(py_path), doraise=True)
-        except py_compile.PyCompileError as exc:
+            source_text = py_path.read_text(encoding="utf-8")
+            compile(source_text, str(py_path), "exec")
+        except (SyntaxError, UnicodeDecodeError) as exc:
             res.error(f"{py_path.relative_to(REPO_ROOT).as_posix()}: Python syntax error: {exc}")
             had_error = True
 
-    # 3. Bash strict header & shellcheck
-    sh_files = [p for p in iter_repo_files(REPO_ROOT) if p.suffix == ".sh"]
-    for extra_sh in (
-        REPO_ROOT / "configs" / "bin" / "kanso-lock",
-        REPO_ROOT / "configs" / "bin" / "kanso-screenshot",
-        REPO_ROOT / "configs" / "bin" / "kanso-session",
-        REPO_ROOT / "archiso" / "airootfs" / "usr" / "local" / "bin" / "kanso-live-session",
-        REPO_ROOT / "archiso" / "airootfs" / "usr" / "local" / "bin" / "kanso-calamares-launch",
-    ):
-        if extra_sh.is_file():
-            sh_files.append(extra_sh)
-            if b"\r\n" in extra_sh.read_bytes():
-                res.error(f"{extra_sh.relative_to(REPO_ROOT).as_posix()}: CRLF line endings detected (must use LF)")
-                had_error = True
+    # 4. Bash strict header & shellcheck
+    sh_files = [p for p in iter_repo_files(REPO_ROOT) if p.suffix == ".sh"] + extensionless_sh
 
     for sh_path in sh_files:
         rel = sh_path.relative_to(REPO_ROOT).as_posix()
@@ -1199,6 +1516,7 @@ def check_extruded(res: LintResult, strict: bool) -> None:
 CHECKS = {
     "snapshot": check_snapshot,
     "deps": check_deps,
+    "packages": check_packages,
     "configs": check_configs,
     "tokens": check_tokens,
     "typography": check_typography,

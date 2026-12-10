@@ -4,6 +4,8 @@
 from __future__ import annotations
 
 import importlib.util
+import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -32,6 +34,14 @@ class TestLintGuards(unittest.TestCase):
             "plasma-desktop",
             "plasma-workspace",
             "kf6-kcoreaddons",
+            "kcoreaddons",
+            "kconfig",
+            "kwidgetsaddons",
+            "ki18n",
+            "kiconthemes",
+            "kwindowsystem",
+            "solid",
+            "kwallet",
             "kio",
             "kwin",
             "kpmcore",
@@ -126,6 +136,78 @@ class TestLintGuards(unittest.TestCase):
             )
             # Second run must be a no-op
             self.assertFalse(mod.sync_pacman_conf(conf))
+
+    def test_check_pkg_deps_direct_and_live_only_guards(self) -> None:
+        if shutil.which("bsdtar") is None:
+            self.skipTest("bsdtar not available")
+
+        check_script = REPO_ROOT / "scripts" / "check-pkg-deps.sh"
+
+        def make_pkg(tmp: Path, name: str, depends: list[str]) -> Path:
+            pkg_dir = tmp / f"{name}-stage"
+            pkg_dir.mkdir(parents=True, exist_ok=True)
+            lines = [f"pkgname = {name}", "pkgver = 1.0-1", *[f"depend = {d}" for d in depends]]
+            (pkg_dir / ".PKGINFO").write_text("\n".join(lines) + "\n", encoding="utf-8")
+            archive = tmp / f"{name}-1.0-1-x86_64.pkg.tar"
+            subprocess.run(
+                ["bsdtar", "-cf", str(archive), "-C", str(pkg_dir), ".PKGINFO"],
+                check=True,
+                capture_output=True,
+            )
+            return archive
+
+        with tempfile.TemporaryDirectory() as tmp_str:
+            tmp = Path(tmp_str)
+
+            # 1. Clean target package passes
+            clean_pkg = make_pkg(tmp, "kanso-clean", ["gtk3", "wayland"])
+            proc = subprocess.run(["bash", str(check_script), str(clean_pkg)], capture_output=True, text=True)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+
+            # 2. Direct KF6 member (including kwindowsystem) fails for target package
+            for bad_dep in ("kwindowsystem", "kconfig", "libadwaita>=1.5"):
+                bad_pkg = make_pkg(tmp, f"kanso-bad-{bad_dep.split('>')[0]}", ["gtk3", bad_dep])
+                proc = subprocess.run(["bash", str(check_script), str(bad_pkg)], capture_output=True, text=True)
+                self.assertNotEqual(proc.returncode, 0, f"Expected failure for direct dep {bad_dep}")
+
+            # 3. Live-only package allows calamares/kpmcore/KF6 libs, still rejects GNOME/Plasma
+            live_ok = make_pkg(tmp, "calamares", ["kpmcore", "kcoreaddons", "kconfig", "ki18n"])
+            proc = subprocess.run(
+                ["bash", str(check_script), "--allow-live-only", str(live_ok)],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+
+            live_bad = make_pkg(tmp, "calamares-bad", ["kpmcore", "libadwaita"])
+            proc = subprocess.run(
+                ["bash", str(check_script), "--allow-live-only", str(live_bad)],
+                capture_output=True,
+                text=True,
+            )
+            self.assertNotEqual(proc.returncode, 0, "Expected --allow-live-only to still reject libadwaita")
+
+            # 4. Transitive check against system pacman DB when available on Arch
+            dbpath = Path("/var/lib/pacman")
+            if dbpath.is_dir() and shutil.which("pactree") is not None:
+                kv_pkg = make_pkg(tmp, "kanso-kvantum-user", ["kvantum"])
+                proc = subprocess.run(
+                    ["bash", str(check_script), "--dbpath", str(dbpath), str(kv_pkg)],
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertEqual(proc.returncode, 0, f"kvantum -> kwindowsystem should be allowlisted: {proc.stderr}")
+
+                # Non-forbidden direct dep ('loupe') pulling forbidden transitive 'libadwaita' must fail
+                if (dbpath / "sync" / "extra.db").is_file():
+                    trans_bad = make_pkg(tmp, "kanso-trans-bad", ["loupe"])
+                    proc = subprocess.run(
+                        ["bash", str(check_script), "--dbpath", str(dbpath), str(trans_bad)],
+                        capture_output=True,
+                        text=True,
+                    )
+                    self.assertNotEqual(proc.returncode, 0)
+                    self.assertIn("libadwaita", proc.stderr)
 
 
 if __name__ == "__main__":

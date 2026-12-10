@@ -14,7 +14,7 @@ if [[ -f "${hyprlock_conf}" ]]; then
     candidate="${candidate%\"}"
     candidate="${candidate#\'}"
     candidate="${candidate%\'}"
-    if [[ "${candidate}" == "~/"* ]]; then
+    if [[ "${candidate}" == \~/* ]]; then
         candidate="${HOME}/${candidate#\~/}"
     fi
     if [[ -n "${candidate}" && -f "${candidate}" ]]; then

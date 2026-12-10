@@ -162,7 +162,8 @@ launch_sleep_hyprlock_and_wait() {
 
     local log_dir="${runtime_dir}/kanso-lock"
     local log_file="${log_dir}/hyprlock-sleep.log"
-    mkdir -p -m 700 -- "${log_dir}"
+    mkdir -p -- "${log_dir}"
+    chmod 700 -- "${log_dir}"
     # Truncate per run; hyprlock appends (O_APPEND) so the file stays a single run's log.
     : >"${log_file}"
     local hyprlock_pid=""

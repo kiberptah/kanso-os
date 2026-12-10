@@ -315,15 +315,22 @@ build_one_pkgdir() {
         exit 1
     fi
 
-    # Audit every built package with post-build dependency-bleed guard
+    # Audit every built package with post-build dependency-bleed guard (direct + transitive via ALA chroot DB)
     if [[ "${scope}" == "live-only" ]]; then
-        bash "${REPO_ROOT}/scripts/check-pkg-deps.sh" --allow-live-only "${built_pkgs[@]}"
+        bash "${REPO_ROOT}/scripts/check-pkg-deps.sh" \
+            --allow-live-only \
+            --dbpath "${CHROOT_DIR}/root/var/lib/pacman" \
+            --config "${PACMAN_CONF_BUILD}" \
+            "${built_pkgs[@]}"
         for bp in "${built_pkgs[@]}"; do
             bsdtar -xOqf "${bp}" .PKGINFO | awk -F' = ' '$1 == "pkgname" { print $2; exit }' >> "${LIVE_MANIFEST}"
         done
         sort -u -o "${LIVE_MANIFEST}" "${LIVE_MANIFEST}"
     else
-        bash "${REPO_ROOT}/scripts/check-pkg-deps.sh" "${built_pkgs[@]}"
+        bash "${REPO_ROOT}/scripts/check-pkg-deps.sh" \
+            --dbpath "${CHROOT_DIR}/root/var/lib/pacman" \
+            --config "${PACMAN_CONF_BUILD}" \
+            "${built_pkgs[@]}"
     fi
 
     # Remove older versions of the same pkgname in LOCAL_REPO_DIR before copying new ones
@@ -367,8 +374,6 @@ main() {
         kanso-appimage
         kanso-flatpak
         kanso-share-picker
-        fluent-icon-theme
-        kora-icon-theme
         phinger-cursors
         ttf-google-sans
         ttf-google-sans-flex
