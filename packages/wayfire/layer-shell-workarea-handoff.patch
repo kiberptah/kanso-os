@@ -1,0 +1,445 @@
+diff --git a/src/view/layer-shell/layer-shell.cpp b/src/view/layer-shell/layer-shell.cpp
+index 85ef3707..80a95400 100644
+--- a/src/view/layer-shell/layer-shell.cpp
++++ b/src/view/layer-shell/layer-shell.cpp
+@@ -1,12 +1,14 @@
+ #include <algorithm>
+ #include <cstring>
+ #include <cstdlib>
++#include <map>
+ 
+ #include <wayfire/seat.hpp>
+ #include <wayfire/workarea.hpp>
+ #include <wayfire/signal-definitions.hpp>
+ #include <wayfire/nonstd/tracking-allocator.hpp>
+ #include "view/layer-shell/layer-shell-node.hpp"
++#include "view/layer-shell/workarea-handoff.hpp"
+ #include "wayfire/geometry.hpp"
+ #include "wayfire/scene-operations.hpp"
+ #include "wayfire/util.hpp"
+@@ -145,9 +147,20 @@ wf::output_workarea_manager_t::anchored_edge anchor_to_edge(uint32_t edges)
+     abort();
+ }
+ 
++struct wf_layer_shell_manager;
++static wf_layer_shell_manager *layer_shell_manager_instance = nullptr;
++
+ struct wf_layer_shell_manager
+ {
+   private:
++    struct held_workarea_t
++    {
++        wf::output_workarea_manager_t::anchored_area area;
++        wf::wl_timer<false> timer;
++    };
++
++    std::map<wf::output_t*, std::unique_ptr<held_workarea_t>> held_workareas;
++
+     wf::signal::connection_t<wf::output_layout_configuration_changed_signal> on_output_layout_changed =
+         [=] (wf::output_layout_configuration_changed_signal *ev)
+     {
+@@ -158,12 +171,110 @@ struct wf_layer_shell_manager
+         }
+     };
+ 
++    wf::signal::connection_t<wf::output_pre_remove_signal> on_output_pre_remove =
++        [=] (wf::output_pre_remove_signal *ev)
++    {
++        release_held_workarea(ev->output, false);
++    };
++
+     wf_layer_shell_manager()
+     {
++        layer_shell_manager_instance = this;
+         wf::get_core().output_layout->connect(&on_output_layout_changed);
++        wf::get_core().output_layout->connect(&on_output_pre_remove);
+     }
+ 
+   public:
++    void hold_workarea(wf::output_t *output,
++        wf::output_workarea_manager_t::anchored_edge edge, int reserved_size)
++    {
++        if (!output || (reserved_size <= 0))
++        {
++            return;
++        }
++
++        release_held_workarea(output, false);
++
++        auto held = std::make_unique<held_workarea_t>();
++        held->area.edge = edge;
++        held->area.reserved_size = reserved_size;
++        held->area.reflowed = nullptr;
++        output->workarea->add_reserved_area(&held->area);
++
++        held->timer.set_timeout(wf::layer_shell_handoff::DEFAULT_HANDOFF_TIMEOUT_MS,
++            [this, output] ()
++        {
++            release_held_workarea(output, true);
++        });
++
++        held_workareas[output] = std::move(held);
++    }
++
++    void shorten_held_workarea_timer(wf::output_t *output, uint32_t timeout_ms)
++    {
++        auto it = held_workareas.find(output);
++        if (it == held_workareas.end())
++        {
++            return;
++        }
++
++        it->second->timer.disconnect();
++        it->second->timer.set_timeout(timeout_ms, [this, output] ()
++        {
++            release_held_workarea(output, true);
++        });
++    }
++
++    void release_held_workarea(wf::output_t *output, bool reflow)
++    {
++        auto it = held_workareas.find(output);
++        if (it == held_workareas.end())
++        {
++            return;
++        }
++
++        auto held = std::move(it->second);
++        held_workareas.erase(it);
++        held->timer.disconnect();
++
++        if (output && output->workarea)
++        {
++            output->workarea->remove_reserved_area(&held->area);
++            if (reflow)
++            {
++                arrange_layers(output);
++            }
++        }
++    }
++
++    void clear_all_held_workareas()
++    {
++        for (auto& [output, held] : held_workareas)
++        {
++            held->timer.disconnect();
++            if (output && output->workarea)
++            {
++                output->workarea->remove_reserved_area(&held->area);
++            }
++        }
++
++        held_workareas.clear();
++    }
++
++    wf::geometry_t workarea_without_held(wf::output_t *output, wf::geometry_t usable_workarea) const
++    {
++        auto it = held_workareas.find(output);
++        if (it == held_workareas.end())
++        {
++            return usable_workarea;
++        }
++
++        const auto edge = static_cast<wf::layer_shell_handoff::edge_t>(it->second->area.edge);
++        const auto restored = wf::layer_shell_handoff::workarea_excluding_held(
++            {usable_workarea.x, usable_workarea.y, usable_workarea.width, usable_workarea.height},
++            edge, it->second->area.reserved_size);
++        return {restored.x, restored.y, restored.width, restored.height};
++    }
+     static wf_layer_shell_manager& get_instance()
+     {
+         /* Delay instantiation until first call, at which point core should
+@@ -179,8 +290,23 @@ struct wf_layer_shell_manager
+ 
+     void handle_map(wayfire_layer_shell_view *view)
+     {
++        auto output = view->get_output();
+         layers[view->lsurface->current.layer].push_back(view);
+-        arrange_layers(view->get_output());
++        if (output && view->lsurface &&
++            wf::layer_shell_handoff::is_handoff_namespace(view->lsurface->namespace_t))
++        {
++            if ((view->lsurface->pending.exclusive_zone > 0) ||
++                (view->lsurface->current.exclusive_zone > 0))
++            {
++                release_held_workarea(output, false);
++            } else
++            {
++                shorten_held_workarea_timer(output,
++                    wf::layer_shell_handoff::MAPPED_ZERO_ZONE_GRACE_MS);
++            }
++        }
++
++        arrange_layers(output);
+     }
+ 
+     void remove_view_from_layer(wayfire_layer_shell_view *view, uint32_t layer)
+@@ -205,9 +331,21 @@ struct wf_layer_shell_manager
+ 
+     void handle_unmap(wayfire_layer_shell_view *view)
+     {
++        auto output = view->get_output();
++        if (output && view->anchored_area && (view->anchored_area->reserved_size > 0) &&
++            view->lsurface &&
++            wf::layer_shell_handoff::is_handoff_namespace(view->lsurface->namespace_t))
++        {
++            hold_workarea(output, view->anchored_area->edge,
++                view->anchored_area->reserved_size);
++        }
++
+         view->remove_anchored(false);
+         remove_view_from_layer(view, view->lsurface->current.layer);
+-        arrange_layers(view->get_output());
++        if (output)
++        {
++            arrange_layers(output);
++        }
+     }
+ 
+     layer_t filter_views(wf::output_t *output, int layer)
+@@ -345,6 +483,11 @@ struct wf_layer_shell_manager
+         {
+             if (v->lsurface->pending.exclusive_zone > 0)
+             {
++                if (wf::layer_shell_handoff::is_handoff_namespace(v->lsurface->namespace_t))
++                {
++                    release_held_workarea(output, false);
++                }
++
+                 set_exclusive_zone(v);
+             } else
+             {
+@@ -365,20 +508,41 @@ struct wf_layer_shell_manager
+              * mean that it doesn't have one */
+             if (v->lsurface->pending.exclusive_zone < 1)
+             {
+-                pin_view(v, usable_workarea);
++                auto target_workarea = usable_workarea;
++                if (wf::layer_shell_handoff::is_handoff_namespace(v->lsurface->namespace_t))
++                {
++                    target_workarea = workarea_without_held(output, target_workarea);
++                }
++
++                pin_view(v, target_workarea);
+             }
+         }
+     }
+ 
+     void arrange_unmapped_view(wayfire_layer_shell_view *view)
+     {
++        auto output = view->get_output();
++        const bool is_handoff = view->lsurface &&
++            wf::layer_shell_handoff::is_handoff_namespace(view->lsurface->namespace_t);
++
+         if (view->lsurface->pending.exclusive_zone < 1)
+         {
+-            return pin_view(view, view->get_output()->workarea->get_workarea());
++            auto usable = output->workarea->get_workarea();
++            if (is_handoff)
++            {
++                usable = workarea_without_held(output, usable);
++            }
++
++            return pin_view(view, usable);
++        }
++
++        if (is_handoff)
++        {
++            release_held_workarea(output, false);
+         }
+ 
+         set_exclusive_zone(view);
+-        view->get_output()->workarea->reflow_reserved_areas();
++        output->workarea->reflow_reserved_areas();
+     }
+ 
+     void arrange_layers(wf::output_t *output)
+@@ -716,5 +880,10 @@ void wf::init_layer_shell()
+ 
+ void wf::fini_layer_shell()
+ {
++    if (layer_shell_manager_instance)
++    {
++        layer_shell_manager_instance->clear_all_held_workareas();
++    }
++
+     on_layer_shell_surface_created.disconnect();
+ }
+diff --git a/src/view/layer-shell/workarea-handoff.hpp b/src/view/layer-shell/workarea-handoff.hpp
+new file mode 100644
+index 00000000..24e64503
+--- /dev/null
++++ b/src/view/layer-shell/workarea-handoff.hpp
+@@ -0,0 +1,90 @@
++#pragma once
++
++#include <cstdint>
++#include <cstring>
++
++namespace wf::layer_shell_handoff
++{
++/**
++ * Duration (ms) to preserve an unmapped panel's exclusive workarea while
++ * waiting for its replacement process (e.g. sfwbar restarting after an edge
++ * drag or taskbar setting change) to map.
++ */
++constexpr uint32_t DEFAULT_HANDOFF_TIMEOUT_MS = 800;
++
++/**
++ * Shorter grace window (ms) once a replacement surface maps with
++ * exclusive_zone <= 0, giving gtk-layer-shell's auto-exclusive-zone a moment
++ * to commit its real exclusive_zone before releasing the held workarea (e.g.
++ * when switching into auto-hide mode).
++ */
++constexpr uint32_t MAPPED_ZERO_ZONE_GRACE_MS = 150;
++
++enum class edge_t
++{
++    top    = 0,
++    bottom = 1,
++    left   = 2,
++    right  = 3,
++};
++
++struct rect_t
++{
++    double x = 0.0;
++    double y = 0.0;
++    double width  = 0.0;
++    double height = 0.0;
++
++    bool operator ==(const rect_t& other) const
++    {
++        return (x == other.x) && (y == other.y) &&
++               (width == other.width) && (height == other.height);
++    }
++};
++
++/**
++ * Returns true if the layer-shell namespace participates in seamless workarea
++ * handoff across restarts.
++ */
++inline bool is_handoff_namespace(const char *ns)
++{
++    return ns && (std::strcmp(ns, "sfwbar") == 0);
++}
++
++/**
++ * Given the current workarea (which includes a held placeholder of `edge` and
++ * `reserved_size`), restores the workarea without that held placeholder so an
++ * incoming replacement surface can be configured to the full available output
++ * span on its new edge (e.g. full output height when moving from bottom to left).
++ */
++inline rect_t workarea_excluding_held(rect_t current_workarea, edge_t edge, int reserved_size)
++{
++    if (reserved_size <= 0)
++    {
++        return current_workarea;
++    }
++
++    switch (edge)
++    {
++      case edge_t::top:
++        current_workarea.y -= reserved_size;
++        current_workarea.height += reserved_size;
++        break;
++
++      case edge_t::bottom:
++        current_workarea.height += reserved_size;
++        break;
++
++      case edge_t::left:
++        current_workarea.x -= reserved_size;
++        current_workarea.width += reserved_size;
++        break;
++
++      case edge_t::right:
++        current_workarea.width += reserved_size;
++        break;
++    }
++
++    return current_workarea;
++}
++} // namespace wf::layer_shell_handoff
+diff --git a/test/misc/workarea-handoff-test.cpp b/test/misc/workarea-handoff-test.cpp
+new file mode 100644
+index 00000000..4a23637a
+--- /dev/null
++++ b/test/misc/workarea-handoff-test.cpp
+@@ -0,0 +1,61 @@
++#define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
++#include <doctest/doctest.h>
++
++#include "view/layer-shell/workarea-handoff.hpp"
++
++using namespace wf::layer_shell_handoff;
++
++TEST_CASE("Layer-shell workarea handoff namespace matching")
++{
++    CHECK(is_handoff_namespace("sfwbar"));
++    CHECK_FALSE(is_handoff_namespace(nullptr));
++    CHECK_FALSE(is_handoff_namespace(""));
++    CHECK_FALSE(is_handoff_namespace("sfwbar-preview"));
++    CHECK_FALSE(is_handoff_namespace("sfwbar-volume-osd"));
++    CHECK_FALSE(is_handoff_namespace("kanso-launcher"));
++    CHECK_FALSE(is_handoff_namespace("kanso-notifications"));
++}
++
++TEST_CASE("workarea_excluding_held restores full output span for every edge")
++{
++    const rect_t full{0, 0, 1920, 1080};
++
++    SUBCASE("Bottom taskbar held -> moving to left gets full 1080px height")
++    {
++        const rect_t held_bottom{0, 0, 1920, 1040};
++        CHECK(workarea_excluding_held(held_bottom, edge_t::bottom, 40) == full);
++    }
++
++    SUBCASE("Top taskbar held -> moving to bottom restores y=0 and full height")
++    {
++        const rect_t held_top{0, 40, 1920, 1040};
++        CHECK(workarea_excluding_held(held_top, edge_t::top, 40) == full);
++    }
++
++    SUBCASE("Left taskbar held -> moving to bottom restores x=0 and full width")
++    {
++        const rect_t held_left{44, 0, 1876, 1080};
++        CHECK(workarea_excluding_held(held_left, edge_t::left, 44) == full);
++    }
++
++    SUBCASE("Right taskbar held -> moving to top restores full width")
++    {
++        const rect_t held_right{0, 0, 1876, 1080};
++        CHECK(workarea_excluding_held(held_right, edge_t::right, 44) == full);
++    }
++
++    SUBCASE("Non-positive reserved size is a no-op")
++    {
++        const rect_t wa{0, 0, 1920, 1040};
++        CHECK(workarea_excluding_held(wa, edge_t::bottom, 0) == wa);
++        CHECK(workarea_excluding_held(wa, edge_t::bottom, -1) == wa);
++    }
++
++    SUBCASE("Preserves other non-held panels' reservations")
++    {
++        // E.g. top panel (32px) + held bottom sfwbar (40px) => workarea {0, 32, 1920, 1008}
++        const rect_t wa{0, 32, 1920, 1008};
++        const rect_t expected{0, 32, 1920, 1048};
++        CHECK(workarea_excluding_held(wa, edge_t::bottom, 40) == expected);
++    }
++}
+diff --git a/test/misc/meson.build b/test/misc/meson.build
+--- a/test/misc/meson.build
++++ b/test/misc/meson.build
+@@ -82,3 +82,11 @@ primary_selection_policy = executable(
+     include_directories: tests_include_dirs,
+     install: false)
+ test('Primary selection policy test', primary_selection_policy)
++
++workarea_handoff = executable(
++    'workarea-handoff-test',
++    'workarea-handoff-test.cpp',
++    dependencies: [doctest],
++    include_directories: tests_include_dirs,
++    install: false)
++test('Layer-shell workarea handoff test', workarea_handoff)

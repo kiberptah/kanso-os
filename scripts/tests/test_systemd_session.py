@@ -91,6 +91,17 @@ class TestSystemdSessionSupervision(unittest.TestCase):
         self.assertIn("restart_user_unit_resetting_limit", helper)
         self.assertIn("restart_user_unit_resetting_limit(SFWBAR_SYSTEMD_UNIT)", taskbar)
 
+    def test_wayfire_workarea_handoff_patch_wired(self) -> None:
+        pkg = (REPO_ROOT / "packages" / "wayfire" / "PKGBUILD").read_text(encoding="utf-8")
+        patch_path = REPO_ROOT / "packages" / "wayfire" / "layer-shell-workarea-handoff.patch"
+        self.assertTrue(patch_path.is_file(), f"missing {patch_path}")
+        self.assertIn("'layer-shell-workarea-handoff.patch'", pkg)
+        self.assertIn('patch -Np1 -i "${srcdir}/layer-shell-workarea-handoff.patch"', pkg)
+        patch = patch_path.read_text(encoding="utf-8")
+        self.assertIn("workarea_excluding_held", patch)
+        self.assertIn("hold_workarea", patch)
+        self.assertIn("on_output_pre_remove", patch)
+
     def test_wallpaper_service_wires_helper_for_boot_and_crash_recovery(self) -> None:
         unit_text = (UNIT_DIR / "kanso-wallpaper.service").read_text(encoding="utf-8")
         self.assertIn("ExecStart=/usr/bin/awww-daemon", unit_text)

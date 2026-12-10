@@ -3,7 +3,7 @@
 
 pkgname=wayfire
 pkgver=0.11.0
-pkgrel=1.56
+pkgrel=1.57
 pkgdesc='3D Wayland compositor with Kanso OS Acrylic Kawase blur shader and ext-toplevel capture support'
 arch=('x86_64')
 url='https://wayfire.org/'
@@ -69,6 +69,7 @@ source=(
   'scale-mosaic.patch'
   'unmaximize-comfort-fallback.patch'
   'gles2-downscale-filter.patch'
+  'layer-shell-workarea-handoff.patch'
 )
 b2sums=(
   'e647a8c659fdcad29dfdc3fdbf0041607030c79ba176e6eea6fcdca533feb56411ec7d86b12cc1372849c594e416b9a162d0466a553013827e3cfffa06db2e33'
@@ -99,6 +100,7 @@ b2sums=(
   '7e720a2d23d52ed61b78ba845cdcb994caba082175b71b65094cc5bf6c6616554ffb006485d2278a835be7cc3ceca3353ec9f476684fe49ec6e3258d8740dbb4'
   'c6ca2639ba81de998a5fc2acd0a13ac7c4eb095bbce3676dd2ca1783c88df8f36be0c06b8b659bbf21cc219777b44afebca9d919358e340142d05975864bfbd2'
   'f0f6ca1750148652948209b2088411f209d21c55d15da149499ea563e64184a7736fb96db9a74493af70274b334a207e8e581db28c987a132c3ea5d7732adc06'
+  '2bc6d6a406664fb9a60c8e91a6090dc396add8812e0171a8b43396832182ba8454a3ed30596f102ef57fac1d4e4109219aec258e71009f331461d2838332ed9c'
 )
 
 prepare() {
@@ -181,6 +183,9 @@ prepare() {
 
   # Adaptive multi-tap GLES2 footprint downscale shader (3x3 tent / 4x4 box-tent) for crisp zoomed-out text in scale and expo
   patch -Np1 -i "${srcdir}/gles2-downscale-filter.patch"
+
+  # Seamless per-output sfwbar workarea handoff across restarts so moving the taskbar resizes windows once directly to the new edge
+  patch -Np1 -i "${srcdir}/layer-shell-workarea-handoff.patch"
 }
 
 build() {
