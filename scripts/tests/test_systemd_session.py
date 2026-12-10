@@ -65,6 +65,31 @@ class TestSystemdSessionSupervision(unittest.TestCase):
         text = (UNIT_DIR / "kanso-sfwbar.service").read_text(encoding="utf-8")
         self.assertIn("UnsetEnvironment=WAYFIRE_SOCKET", text)
         self.assertIn("ExecStart=/usr/bin/sfwbar", text)
+        self.assertIn("StartLimitIntervalSec=15", text)
+        self.assertIn("StartLimitBurst=5", text)
+
+    def test_settings_resets_start_limit_before_restarting_sfwbar(self) -> None:
+        helper = (
+            REPO_ROOT
+            / "apps"
+            / "kanso-settings"
+            / "crates"
+            / "kanso-settings-core"
+            / "src"
+            / "systemd_user.rs"
+        ).read_text(encoding="utf-8")
+        taskbar = (
+            REPO_ROOT
+            / "apps"
+            / "kanso-settings"
+            / "crates"
+            / "kanso-settings-core"
+            / "src"
+            / "taskbar.rs"
+        ).read_text(encoding="utf-8")
+        self.assertIn("reset-failed", helper)
+        self.assertIn("restart_user_unit_resetting_limit", helper)
+        self.assertIn("restart_user_unit_resetting_limit(SFWBAR_SYSTEMD_UNIT)", taskbar)
 
     def test_wallpaper_service_wires_helper_for_boot_and_crash_recovery(self) -> None:
         unit_text = (UNIT_DIR / "kanso-wallpaper.service").read_text(encoding="utf-8")

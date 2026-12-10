@@ -11,6 +11,7 @@ pub mod language;
 pub mod paths;
 pub mod sound;
 pub mod storage;
+pub(crate) mod systemd_user;
 pub mod taskbar;
 pub mod time;
 pub mod tools;

@@ -178,9 +178,7 @@ pub fn apply_storage_config(
                 }
                 _ => {
                     // Best-effort start if installed and not yet running.
-                    let _ = Command::new("systemctl")
-                        .args(["--user", "start", "--no-block", AUTOMOUNT_SERVICE])
-                        .status();
+                    let _ = crate::systemd_user::start_user_unit_resetting_limit(AUTOMOUNT_SERVICE);
                     actions.push(format!("[SIGNALED] {AUTOMOUNT_SERVICE}"));
                 }
             }

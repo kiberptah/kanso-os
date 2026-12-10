@@ -1552,28 +1552,6 @@ pub fn apply_taskbar_config_with_restart(
 
 const SFWBAR_SYSTEMD_UNIT: &str = "kanso-sfwbar.service";
 
-fn systemd_user_unit_exists(unit: &str) -> bool {
-    Command::new("systemctl")
-        .args(["--user", "cat", unit])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .map(|s| s.success())
-        .unwrap_or(false)
-}
-
-fn systemd_user_unit_active(unit: &str) -> bool {
-    Command::new("systemctl")
-        .args(["--user", "is-active", "--quiet", unit])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .map(|s| s.success())
-        .unwrap_or(false)
-}
-
 fn stop_stray_sfwbar_processes() {
     let _ = Command::new("pkill").args(["-x", "sfwbar"]).status();
 
@@ -1605,20 +1583,12 @@ fn stop_stray_sfwbar_processes() {
 /// so rapid reloads never race, leave `<defunct>` zombies, or trap `sfwbar` inside
 /// a caller's transient scope.
 pub fn restart_sfwbar() -> io::Result<()> {
-    if systemd_user_unit_exists(SFWBAR_SYSTEMD_UNIT) {
-        if !systemd_user_unit_active(SFWBAR_SYSTEMD_UNIT) {
+    if crate::systemd_user::user_unit_exists(SFWBAR_SYSTEMD_UNIT) {
+        if !crate::systemd_user::user_unit_active(SFWBAR_SYSTEMD_UNIT) {
             // Clean up any legacy non-unit sfwbar process before handing control to systemd.
             stop_stray_sfwbar_processes();
         }
-        let unit_ok = Command::new("systemctl")
-            .args(["--user", "restart", "--no-block", SFWBAR_SYSTEMD_UNIT])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .map(|s| s.success())
-            .unwrap_or(false);
-        if unit_ok {
+        if crate::systemd_user::restart_user_unit_resetting_limit(SFWBAR_SYSTEMD_UNIT) {
             return Ok(());
         }
     }

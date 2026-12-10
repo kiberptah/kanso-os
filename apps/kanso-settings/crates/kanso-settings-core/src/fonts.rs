@@ -1060,23 +1060,8 @@ fn restart_shell_daemon_if_running(
     stop_argv: &[&str],
     start_argv: &[&str],
 ) -> bool {
-    let unit_active = Command::new("systemctl")
-        .args(["--user", "is-active", "--quiet", systemd_unit])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .map(|s| s.success())
-        .unwrap_or(false);
-    if unit_active {
-        return Command::new("systemctl")
-            .args(["--user", "restart", "--no-block", systemd_unit])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .map(|s| s.success())
-            .unwrap_or(false);
+    if crate::systemd_user::user_unit_active(systemd_unit) {
+        return crate::systemd_user::restart_user_unit_resetting_limit(systemd_unit);
     }
 
     let is_running = || {

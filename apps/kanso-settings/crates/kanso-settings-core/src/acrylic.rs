@@ -1679,31 +1679,10 @@ fn ensure_opacity_watcher_running() {
     if is_opacity_watcher_running() {
         return;
     }
-    let unit_exists = Command::new("systemctl")
-        .args(["--user", "cat", "kanso-opacity-watcher.service"])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .map(|s| s.success())
-        .unwrap_or(false);
-    if unit_exists {
-        let started = Command::new("systemctl")
-            .args([
-                "--user",
-                "start",
-                "--no-block",
-                "kanso-opacity-watcher.service",
-            ])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .map(|s| s.success())
-            .unwrap_or(false);
-        if started {
-            return;
-        }
+    if crate::systemd_user::user_unit_exists("kanso-opacity-watcher.service")
+        && crate::systemd_user::start_user_unit_resetting_limit("kanso-opacity-watcher.service")
+    {
+        return;
     }
 
     let bin = env::current_exe().unwrap_or_else(|_| PathBuf::from("kanso-settings"));

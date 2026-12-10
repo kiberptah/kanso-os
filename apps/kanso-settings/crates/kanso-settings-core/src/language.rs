@@ -9,7 +9,7 @@ use std::fs;
 use std::io::{self, Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Command;
 use std::time::Duration;
 
 /// Maximum simultaneous XKB layouts supported reliably by `xkeyboard-config` evdev rules.
@@ -2765,23 +2765,8 @@ pub fn apply_language_config(
         if crate::taskbar::restart_sfwbar().is_ok() {
             actions.push("[RESTARTED] kanso-sfwbar.service".to_string());
         }
-        let launcher_active = Command::new("systemctl")
-            .args(["--user", "is-active", "--quiet", "kanso-launcher.service"])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .map(|s| s.success())
-            .unwrap_or(false);
-        if launcher_active
-            && Command::new("systemctl")
-                .args(["--user", "restart", "--no-block", "kanso-launcher.service"])
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status()
-                .map(|s| s.success())
-                .unwrap_or(false)
+        if crate::systemd_user::user_unit_active("kanso-launcher.service")
+            && crate::systemd_user::restart_user_unit_resetting_limit("kanso-launcher.service")
         {
             actions.push("[RESTARTED] kanso-launcher.service".to_string());
         }

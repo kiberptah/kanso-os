@@ -5,7 +5,7 @@ After=graphical-session.target
 ConditionUser=!@system
 ConditionEnvironment=WAYLAND_DISPLAY
 ConditionFileIsExecutable=/usr/bin/sfwbar
-StartLimitIntervalSec=60
+StartLimitIntervalSec=15
 StartLimitBurst=5
 
 [Service]
