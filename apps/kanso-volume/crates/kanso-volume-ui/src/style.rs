@@ -22,6 +22,7 @@ const FALLBACK_TOKENS: &str = r#"
 @define-color kanso_fg           #f2f2f2;
 @define-color kanso_fg_muted     #a6a6a6;
 @define-color kanso_urgent       #f87171;
+@define-color window_bg_color    #1c1c1c;
 "#;
 
 const FALLBACK_TYPOGRAPHY: &str = r#"
@@ -480,6 +481,12 @@ button.kanso-volume-output-btn.expanded {
     color: @kanso_fg_muted;
 }
 
+.kanso-volume-output-drawer {
+    background-color: alpha(@window_bg_color, 0.94);
+    border-color: @kanso_outline;
+    padding: 6px 6px 4px 6px;
+}
+
 scrolledwindow.kanso-volume-output-scroll {
     background-color: transparent;
     border: none;
@@ -489,12 +496,30 @@ scrolledwindow.kanso-volume-output-scroll viewport {
     background-color: transparent;
 }
 
+scrolledwindow.kanso-volume-output-scroll scrollbar {
+    background-color: transparent;
+    border: none;
+    min-width: 6px;
+}
+
+scrolledwindow.kanso-volume-output-scroll scrollbar slider {
+    background-color: alpha(@kanso_fg_muted, 0.35);
+    border-radius: 999px;
+    min-width: 4px;
+    min-height: 20px;
+    margin: 2px 1px;
+}
+
+scrolledwindow.kanso-volume-output-scroll scrollbar slider:hover {
+    background-color: alpha(@kanso_fg_muted, 0.58);
+}
+
 .kanso-volume-output-list {
-    background-color: alpha(@kanso_fg, 0.04);
-    border: 1px solid alpha(@kanso_border, 0.75);
-    border-radius: 10px;
-    padding: 4px;
-    margin: 2px 0px 4px 0px;
+    background-color: transparent;
+    border: none;
+    border-radius: 0px;
+    padding: 0px;
+    margin: 0px;
 }
 
 button.kanso-volume-output-row {

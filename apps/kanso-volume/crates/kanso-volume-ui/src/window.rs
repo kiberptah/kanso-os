@@ -1,4 +1,6 @@
-use crate::extrude::{apply_extruded_classes, ExtrudeAnimator, ExtrudeSeam};
+use crate::extrude::{
+    apply_extruded_classes, ExtrudeAnimator, ExtrudeSeam, SurfaceExtrudeAnimator,
+};
 use crate::layer_shell::{self, Edge, KeyboardMode};
 use crate::pulse::PulseClient;
 use crate::style::{create_provider, reload_provider};
@@ -9,9 +11,9 @@ use gtk::glib;
 use gtk::pango::EllipsizeMode;
 use gtk::prelude::*;
 use gtk::{
-    Adjustment, Align, Box as GtkBox, Button, CssProvider, IconSize, IconTheme, Image, Label,
-    Orientation, PolicyType, PositionType, Revealer, RevealerTransitionType, Scale, ScrolledWindow,
-    Separator, Window, WindowType,
+    Adjustment, Align, Box as GtkBox, Button, CssProvider, EventBox, IconSize, IconTheme, Image,
+    Label, Orientation, Overlay, PolicyType, PositionType, Scale, ScrolledWindow, Separator,
+    Window, WindowType,
 };
 use kanso_volume_core::ipc::{IpcRequest, IpcResponse, MicMuteAction};
 use kanso_volume_core::model::{
@@ -86,7 +88,9 @@ struct DaemonState {
     output_device_icon: Image,
     master_device_label: Label,
     output_chevron: Image,
-    output_revealer: Revealer,
+    output_scrim: EventBox,
+    output_drawer: EventBox,
+    output_extrude_anim: Rc<SurfaceExtrudeAnimator>,
     output_list_box: GtkBox,
     output_expanded: bool,
     visible_outputs: Vec<OutputDevice>,
@@ -160,20 +164,56 @@ impl DaemonState {
         }
     }
 
+    fn collapse_output_immediately(&mut self) {
+        self.output_expanded = false;
+        self.output_extrude_anim.cancel_closed();
+        self.output_drawer.hide();
+        self.output_scrim.hide();
+        self.output_chevron
+            .set_from_icon_name(Some("pan-up-symbolic"), IconSize::Menu);
+        set_css_class(&self.output_btn, "expanded", false);
+    }
+
     fn set_output_expanded(&mut self, expanded: bool) {
         let can_expand = self.visible_outputs.len() > 1;
         let next = expanded && can_expand;
+        let changed = self.output_expanded != next;
         self.output_expanded = next;
-        self.output_revealer.set_reveal_child(next);
         self.output_chevron.set_from_icon_name(
             Some(if next {
-                "pan-up-symbolic"
-            } else {
                 "pan-down-symbolic"
+            } else {
+                "pan-up-symbolic"
             }),
             IconSize::Menu,
         );
         set_css_class(&self.output_btn, "expanded", next);
+
+        if next {
+            self.output_scrim.show();
+            self.output_drawer.show();
+            if changed || self.output_extrude_anim.progress() < 0.999 {
+                self.output_extrude_anim.open(ExtrudeSeam::Bottom);
+            }
+        } else if self.output_drawer.is_visible() && self.window.is_mapped() && self.visible {
+            let weak = self.self_weak.clone();
+            self.output_extrude_anim
+                .close(ExtrudeSeam::Bottom, move |opened| {
+                    if !opened {
+                        if let Some(rc) = weak.upgrade() {
+                            let st = rc.borrow();
+                            if !st.output_expanded {
+                                st.output_drawer.hide();
+                                st.output_scrim.hide();
+                            }
+                        }
+                    }
+                });
+        } else {
+            self.output_extrude_anim.cancel_closed();
+            self.output_drawer.hide();
+            self.output_scrim.hide();
+        }
     }
 
     fn sync_master_ui(&self, snap: &AudioSnapshot) {
@@ -231,11 +271,7 @@ impl DaemonState {
         } else {
             self.output_chevron.hide();
             if self.output_expanded {
-                self.output_expanded = false;
-                self.output_revealer.set_reveal_child(false);
-                self.output_chevron
-                    .set_from_icon_name(Some("pan-down-symbolic"), IconSize::Menu);
-                set_css_class(&self.output_btn, "expanded", false);
+                self.set_output_expanded(false);
             }
         }
 
@@ -249,9 +285,7 @@ impl DaemonState {
         }
 
         let pulse = self.pulse.clone();
-        let revealer = self.output_revealer.clone();
-        let chevron = self.output_chevron.clone();
-        let output_btn = self.output_btn.clone();
+        let state_weak = self.self_weak.clone();
         for dev in &visible {
             let row_btn = Button::new();
             row_btn.set_relief(gtk::ReliefStyle::None);
@@ -302,16 +336,14 @@ impl DaemonState {
 
             let sink_name = dev.name.clone();
             let pa = pulse.clone();
-            let rev = revealer.clone();
-            let chev = chevron.clone();
-            let out_btn = output_btn.clone();
+            let weak = state_weak.clone();
             row_btn.connect_clicked(move |_| {
                 if let Some(ref client) = pa {
                     client.set_default_sink(&sink_name);
                 }
-                rev.set_reveal_child(false);
-                chev.set_from_icon_name(Some("pan-down-symbolic"), IconSize::Menu);
-                set_css_class(&out_btn, "expanded", false);
+                if let Some(rc) = weak.upgrade() {
+                    rc.borrow_mut().set_output_expanded(false);
+                }
             });
 
             self.output_list_box.pack_start(&row_btn, false, false, 0);
@@ -609,7 +641,7 @@ impl DaemonState {
         self.taskbar_hints = load_taskbar_hints(&self.paths);
         self.widget_hint = load_widget_anchor_hint(&self.paths);
         self.sync_preferences();
-        self.set_output_expanded(false);
+        self.collapse_output_immediately();
 
         if let Some(pulse) = &self.pulse {
             pulse.refresh();
@@ -664,6 +696,7 @@ impl DaemonState {
 
     fn finish_hide(&mut self) {
         self.extrude_anim.cancel();
+        self.collapse_output_immediately();
         self.publish_popup_state(false, None);
         self.window.hide();
         self.backdrop.hide();
@@ -673,7 +706,7 @@ impl DaemonState {
 
     fn hide_immediately(&mut self) {
         self.stop_apps_height_anim();
-        self.set_output_expanded(false);
+        self.collapse_output_immediately();
         if layer_shell::is_supported() {
             layer_shell::set_keyboard_mode(&self.window, KeyboardMode::None);
         }
@@ -685,7 +718,6 @@ impl DaemonState {
             return;
         }
         self.stop_apps_height_anim();
-        self.set_output_expanded(false);
         if layer_shell::is_supported() {
             layer_shell::set_keyboard_mode(&self.window, KeyboardMode::None);
         }
@@ -1196,7 +1228,11 @@ pub fn run_daemon(paths: KansoVolumePaths, show_on_start: bool) -> Result<(), St
         !anchor.is_extruded(),
     );
 
-    // 1. Top Section: Per-App Volumes (scrollable; scroll never moves sliders)
+    // 1. Top Section: Per-App Volumes inside an Overlay so the audio output switcher
+    //    extrudes upwards from the static bottom section without altering popup layout.
+    let apps_overlay = Overlay::new();
+    let apps_section = GtkBox::new(Orientation::Vertical, 0);
+
     let apps_header = Label::new(Some("APPLICATIONS"));
     apps_header.set_halign(Align::Start);
     apps_header.set_xalign(0.0);
@@ -1204,7 +1240,7 @@ pub fn run_daemon(paths: KansoVolumePaths, show_on_start: bool) -> Result<(), St
     apps_header
         .style_context()
         .add_class("kanso-volume-section-header");
-    frame.pack_start(&apps_header, false, false, 0);
+    apps_section.pack_start(&apps_header, false, false, 0);
 
     let scroll = ScrolledWindow::new(gtk::Adjustment::NONE, gtk::Adjustment::NONE);
     scroll.set_policy(PolicyType::Never, PolicyType::Automatic);
@@ -1234,12 +1270,83 @@ pub fn run_daemon(paths: KansoVolumePaths, show_on_start: bool) -> Result<(), St
     scroll_inner.pack_start(&empty_box, false, false, 0);
     scroll_inner.pack_start(&apps_box, false, false, 0);
     scroll.add(&scroll_inner);
-    frame.pack_start(&scroll, true, true, 0);
+    apps_section.pack_start(&scroll, true, true, 0);
 
-    // 2. Divider
+    // 2. Divider (inside apps_section so the upward-extruding output drawer sits flush over
+    //    the seam between the static bottom section and the playback list)
     let divider = Separator::new(Orientation::Horizontal);
     divider.style_context().add_class("kanso-volume-divider");
-    frame.pack_start(&divider, false, false, 0);
+    apps_section.pack_start(&divider, false, false, 0);
+
+    apps_overlay.add(&apps_section);
+
+    // Click-outside dim scrim over the playback list while the output drawer is open
+    let output_scrim = EventBox::new();
+    output_scrim.set_visible_window(false);
+    output_scrim.set_above_child(true);
+    output_scrim.set_halign(Align::Fill);
+    output_scrim.set_valign(Align::Fill);
+    output_scrim.add_events(EventMask::BUTTON_PRESS_MASK | EventMask::SCROLL_MASK);
+    apps_overlay.add_overlay(&output_scrim);
+
+    // Extruded audio device selection surface emerging upwards from the static bottom section
+    let output_drawer = EventBox::new();
+    output_drawer.set_visible_window(false);
+    output_drawer.set_above_child(false);
+    output_drawer.set_halign(Align::Fill);
+    output_drawer.set_valign(Align::End);
+    output_drawer.set_margin_top(6);
+    output_drawer.set_margin_start(8);
+    output_drawer.set_margin_end(8);
+    output_drawer.set_margin_bottom(0);
+    output_drawer.add_events(EventMask::BUTTON_PRESS_MASK | EventMask::SCROLL_MASK);
+    output_drawer.connect_button_press_event(|_, _| glib::Propagation::Stop);
+    output_drawer.connect_scroll_event(|_, _| glib::Propagation::Stop);
+
+    let output_surface = GtkBox::new(Orientation::Vertical, 0);
+    output_surface.style_context().add_class("kanso-extruded");
+    output_surface.style_context().add_class("seam-bottom");
+    output_surface
+        .style_context()
+        .add_class("kanso-volume-output-drawer");
+
+    let output_scroll = ScrolledWindow::new(gtk::Adjustment::NONE, gtk::Adjustment::NONE);
+    output_scroll.set_policy(PolicyType::Never, PolicyType::Automatic);
+    output_scroll.set_propagate_natural_height(true);
+    output_scroll.set_max_content_height(OUTPUTS_MAX_HEIGHT_PX);
+    output_scroll.set_overlay_scrolling(true);
+    output_scroll
+        .style_context()
+        .add_class("kanso-volume-output-scroll");
+
+    let output_list_box = GtkBox::new(Orientation::Vertical, 3);
+    output_list_box
+        .style_context()
+        .add_class("kanso-volume-output-list");
+    output_scroll.add(&output_list_box);
+    output_surface.pack_start(&output_scroll, true, true, 0);
+    output_drawer.add(&output_surface);
+    apps_overlay.add_overlay(&output_drawer);
+
+    let output_extrude_anim =
+        SurfaceExtrudeAnimator::attach(&output_drawer, &output_surface, &apps_overlay);
+
+    {
+        let anim_ref = output_extrude_anim.clone();
+        output_scrim.connect_draw(move |w, cr| {
+            let progress = anim_ref.progress();
+            if progress > 0.001 {
+                let width = f64::from(w.allocated_width());
+                let height = f64::from(w.allocated_height());
+                cr.set_source_rgba(0.0, 0.0, 0.0, 0.18 * progress);
+                cr.rectangle(0.0, 0.0, width, height);
+                let _ = cr.fill();
+            }
+            glib::Propagation::Stop
+        });
+    }
+
+    frame.pack_start(&apps_overlay, true, true, 0);
 
     // 3. Bottom Section: Output Switcher + Mic Quick-Mute + Master Volume (pinned at bottom)
     let master_section = GtkBox::new(Orientation::Vertical, 6);
@@ -1278,7 +1385,7 @@ pub fn run_daemon(paths: KansoVolumePaths, show_on_start: bool) -> Result<(), St
         .style_context()
         .add_class("kanso-volume-device-label");
 
-    let output_chevron = Image::from_icon_name(Some("pan-down-symbolic"), IconSize::Menu);
+    let output_chevron = Image::from_icon_name(Some("pan-up-symbolic"), IconSize::Menu);
     output_chevron.set_pixel_size(14);
     output_chevron.set_valign(Align::Center);
     output_chevron
@@ -1317,28 +1424,6 @@ pub fn run_daemon(paths: KansoVolumePaths, show_on_start: bool) -> Result<(), St
     master_header.pack_start(&output_btn, true, true, 0);
     master_header.pack_end(&mixer_btn, false, false, 0);
     master_header.pack_end(&mic_mute_btn, false, false, 0);
-
-    // Inline collapsible output device list right above the Master Volume slider
-    let output_revealer = Revealer::new();
-    output_revealer.set_transition_type(RevealerTransitionType::SlideDown);
-    output_revealer.set_transition_duration(RESIZE_ANIM_DURATION_MS);
-    output_revealer.set_reveal_child(false);
-
-    let output_scroll = ScrolledWindow::new(gtk::Adjustment::NONE, gtk::Adjustment::NONE);
-    output_scroll.set_policy(PolicyType::Never, PolicyType::Automatic);
-    output_scroll.set_propagate_natural_height(true);
-    output_scroll.set_max_content_height(OUTPUTS_MAX_HEIGHT_PX);
-    output_scroll.set_overlay_scrolling(true);
-    output_scroll
-        .style_context()
-        .add_class("kanso-volume-output-scroll");
-
-    let output_list_box = GtkBox::new(Orientation::Vertical, 3);
-    output_list_box
-        .style_context()
-        .add_class("kanso-volume-output-list");
-    output_scroll.add(&output_list_box);
-    output_revealer.add(&output_scroll);
 
     let master_controls = GtkBox::new(Orientation::Horizontal, 8);
     let master_mute_btn = Button::new();
@@ -1390,7 +1475,6 @@ pub fn run_daemon(paths: KansoVolumePaths, show_on_start: bool) -> Result<(), St
     master_controls.pack_end(&master_pct_label, false, false, 0);
 
     master_section.pack_start(&master_header, false, false, 0);
-    master_section.pack_start(&output_revealer, false, false, 0);
     master_section.pack_start(&master_controls, false, false, 0);
     frame.pack_end(&master_section, false, false, 0);
 
@@ -1400,9 +1484,13 @@ pub fn run_daemon(paths: KansoVolumePaths, show_on_start: bool) -> Result<(), St
     empty_box.set_no_show_all(true);
     output_chevron.set_no_show_all(true);
     mic_mute_btn.set_no_show_all(true);
+    output_scrim.set_no_show_all(true);
+    output_drawer.set_no_show_all(true);
     apps_box.hide();
     output_chevron.hide();
     mic_mute_btn.hide();
+    output_scrim.hide();
+    output_drawer.hide();
 
     let master_dragging = Rc::new(Cell::new(false));
     let master_last_write = Rc::new(Cell::new(None));
@@ -1432,7 +1520,9 @@ pub fn run_daemon(paths: KansoVolumePaths, show_on_start: bool) -> Result<(), St
         output_device_icon,
         master_device_label,
         output_chevron,
-        output_revealer: output_revealer.clone(),
+        output_scrim: output_scrim.clone(),
+        output_drawer: output_drawer.clone(),
+        output_extrude_anim,
         output_list_box,
         output_expanded: false,
         visible_outputs: Vec::new(),
@@ -1477,17 +1567,17 @@ pub fn run_daemon(paths: KansoVolumePaths, show_on_start: bool) -> Result<(), St
     let monitors = attach_config_monitors(&state);
     state.borrow_mut()._monitors = monitors;
 
-    // Keep state.output_expanded synchronized when a child device row collapses the revealer
+    // Clicking the dimmed scrim behind the extruded output drawer collapses it
     {
         let state_ref = state.clone();
-        output_revealer.connect_reveal_child_notify(move |rev| {
-            if let Ok(mut st) = state_ref.try_borrow_mut() {
-                st.output_expanded = rev.reveals_child();
-            }
+        output_scrim.connect_button_press_event(move |_, _| {
+            state_ref.borrow_mut().set_output_expanded(false);
+            glib::Propagation::Stop
         });
     }
+    output_scrim.connect_scroll_event(|_, _| glib::Propagation::Stop);
 
-    // Output switcher header click toggles inline list
+    // Output switcher header click toggles upward-extruding output drawer
     {
         let state_ref = state.clone();
         output_btn.connect_clicked(move |_| {
@@ -1604,7 +1694,12 @@ pub fn run_daemon(paths: KansoVolumePaths, show_on_start: bool) -> Result<(), St
         let state_ref = state.clone();
         window.connect_key_press_event(move |_, ev| {
             if ev.keyval() == gtk::gdk::keys::constants::Escape {
-                state_ref.borrow_mut().hide();
+                let mut st = state_ref.borrow_mut();
+                if st.output_expanded {
+                    st.set_output_expanded(false);
+                } else {
+                    st.hide();
+                }
                 return glib::Propagation::Stop;
             }
             glib::Propagation::Proceed

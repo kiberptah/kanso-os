@@ -1,0 +1,1 @@
+Changed the `kanso-volume` sound widget's audio device selection menu from an inline expanding revealer into an upward-extruding `.kanso-extruded.seam-bottom` overlay surface emerging from the static bottom section over the playback sources list without altering the popup layout or height.
