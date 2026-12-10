@@ -56,6 +56,7 @@ const GROUP_CHILD_INDENT_PX: i32 = 14;
 const GROUP_REVEAL_DURATION_MS: u32 = 267;
 const CENTER_RESIZE_DURATION_MS: u32 = 240;
 const UNDO_RESIZE_DURATION_MS: u32 = 213;
+const TOAST_EXPIRY_RING_SIZE_PX: i32 = 12;
 
 fn ease_out_cubic(t: f64) -> f64 {
     let inv = 1.0 - t.clamp(0.0, 1.0);
@@ -101,6 +102,7 @@ struct ToastTimerEntry {
     source_id: Option<glib::SourceId>,
     hovered: bool,
     typing: bool,
+    total_ms: u32,
     remaining_ms: u32,
     started_at: Instant,
 }
@@ -323,6 +325,121 @@ fn compute_paused_remaining_ms(remaining_ms: u32, elapsed_ms: u64) -> u32 {
     let elapsed = elapsed_ms.min(u64::from(u32::MAX)) as u32;
     // Never drain a timed toast to 0, which is reserved for sticky (timeout_ms == 0) toasts.
     remaining_ms.saturating_sub(elapsed).max(1)
+}
+
+fn compute_toast_expiry_fraction(
+    total_ms: u32,
+    remaining_ms: u32,
+    elapsed_ms: u64,
+    paused: bool,
+) -> Option<f64> {
+    if total_ms == 0 || remaining_ms == 0 {
+        return None;
+    }
+    let effective_remaining = if paused {
+        f64::from(remaining_ms)
+    } else {
+        (f64::from(remaining_ms) - elapsed_ms as f64).max(0.0)
+    };
+    Some((effective_remaining / f64::from(total_ms)).clamp(0.0, 1.0))
+}
+
+fn build_toast_expiry_indicator(state_rc: &Rc<RefCell<DaemonState>>, id: u32) -> DrawingArea {
+    let area = DrawingArea::new();
+    area.set_size_request(TOAST_EXPIRY_RING_SIZE_PX, TOAST_EXPIRY_RING_SIZE_PX);
+    area.set_halign(Align::Center);
+    area.set_valign(Align::Center);
+    area.style_context().add_class("kanso-notif-expiry-ring");
+
+    {
+        let weak_rc = Rc::downgrade(state_rc);
+        area.connect_draw(move |widget, cr| {
+            let (fraction, paused) = weak_rc
+                .upgrade()
+                .and_then(|rc| {
+                    rc.try_borrow().ok().and_then(|s| {
+                        s.toast_timers.get(&id).map(|entry| {
+                            let paused = entry.hovered || entry.typing;
+                            let elapsed = entry.started_at.elapsed().as_millis() as u64;
+                            let frac = compute_toast_expiry_fraction(
+                                entry.total_ms,
+                                entry.remaining_ms,
+                                elapsed,
+                                paused,
+                            )
+                            .unwrap_or(0.0);
+                            (frac, paused)
+                        })
+                    })
+                })
+                .unwrap_or((0.0, false));
+
+            let alloc = widget.allocation();
+            let w = f64::from(alloc.width().max(1));
+            let h = f64::from(alloc.height().max(1));
+            let cx = w * 0.5;
+            let cy = h * 0.5;
+            let stroke = 1.6;
+            let radius = (w.min(h) * 0.5 - stroke * 0.5 - 0.5).max(1.0);
+            let ctx = widget.style_context();
+
+            let track_rgba = ctx
+                .lookup_color("kanso_fg")
+                .unwrap_or_else(|| ctx.color(StateFlags::NORMAL));
+            cr.set_line_width(stroke);
+            cr.set_line_cap(gtk::cairo::LineCap::Round);
+            cr.set_source_rgba(
+                track_rgba.red(),
+                track_rgba.green(),
+                track_rgba.blue(),
+                0.18,
+            );
+            cr.arc(cx, cy, radius, 0.0, std::f64::consts::TAU);
+            let _ = cr.stroke();
+
+            if fraction > 0.001 {
+                let fg = ctx.color(StateFlags::NORMAL);
+                let alpha = if paused {
+                    fg.alpha() * 0.55
+                } else {
+                    fg.alpha()
+                };
+                cr.set_source_rgba(fg.red(), fg.green(), fg.blue(), alpha);
+                let end_angle = -std::f64::consts::FRAC_PI_2 + std::f64::consts::TAU;
+                let start_angle = end_angle - std::f64::consts::TAU * fraction;
+                cr.new_sub_path();
+                cr.arc(cx, cy, radius, start_angle, end_angle);
+                let _ = cr.stroke();
+            }
+
+            glib::Propagation::Proceed
+        });
+    }
+
+    let last_drawn_paused = Cell::new(false);
+    let weak_rc = Rc::downgrade(state_rc);
+    area.add_tick_callback(move |widget, _| {
+        let Some(rc) = weak_rc.upgrade() else {
+            return glib::ControlFlow::Break;
+        };
+        let state = match rc.try_borrow() {
+            Ok(s) => match s.toast_timers.get(&id) {
+                Some(entry) if entry.total_ms > 0 => Some(entry.hovered || entry.typing),
+                _ => None,
+            },
+            Err(_) => return glib::ControlFlow::Continue,
+        };
+        let Some(paused) = state else {
+            return glib::ControlFlow::Break;
+        };
+        if !paused || !last_drawn_paused.get() {
+            last_drawn_paused.set(paused);
+            widget.queue_draw();
+        }
+        glib::ControlFlow::Continue
+    });
+
+    area
 }
 
 /// Returns the toast IDs currently marked `hovered == true` that are no longer
@@ -2020,6 +2137,15 @@ fn start_center_tick_timer(state_rc: &Rc<RefCell<DaemonState>>) {
 }
 
 fn schedule_toast_expiry(state_rc: &Rc<RefCell<DaemonState>>, id: u32, timeout_ms: u32) {
+    schedule_toast_expiry_with_total(state_rc, id, timeout_ms, timeout_ms);
+}
+
+fn schedule_toast_expiry_with_total(
+    state_rc: &Rc<RefCell<DaemonState>>,
+    id: u32,
+    timeout_ms: u32,
+    total_ms: u32,
+) {
     if timeout_ms == 0 {
         state_rc.borrow_mut().toast_timers.insert(
             id,
@@ -2027,6 +2153,7 @@ fn schedule_toast_expiry(state_rc: &Rc<RefCell<DaemonState>>, id: u32, timeout_m
                 source_id: None,
                 hovered: false,
                 typing: false,
+                total_ms: 0,
                 remaining_ms: 0,
                 started_at: Instant::now(),
             },
@@ -2070,6 +2197,7 @@ fn schedule_toast_expiry(state_rc: &Rc<RefCell<DaemonState>>, id: u32, timeout_m
             source_id: Some(src_id),
             hovered: false,
             typing: false,
+            total_ms: total_ms.max(timeout_ms),
             remaining_ms: timeout_ms,
             started_at: Instant::now(),
         },
@@ -2262,10 +2390,11 @@ fn resume_toast_timer_if_idle(
         if entry.source_id.is_some() {
             return;
         }
-        Some(entry.remaining_ms.max(grace))
+        let next_ms = entry.remaining_ms.max(grace);
+        Some((next_ms, entry.total_ms.max(next_ms)))
     };
-    if let Some(ms) = reschedule_ms {
-        schedule_toast_expiry(state_rc, id, ms);
+    if let Some((ms, total_ms)) = reschedule_ms {
+        schedule_toast_expiry_with_total(state_rc, id, ms, total_ms);
     }
 }
 
@@ -2604,6 +2733,17 @@ fn build_notification_card(
             .style_context()
             .add_class("kanso-notif-restored-tag");
         header.pack_start(&earlier, false, false, 1);
+    }
+
+    if is_toast
+        && state_rc
+            .borrow()
+            .toast_timers
+            .get(&id)
+            .is_some_and(|e| e.total_ms > 0)
+    {
+        let expiry_ring = build_toast_expiry_indicator(state_rc, id);
+        header.pack_start(&expiry_ring, false, false, 0);
     }
 
     let time_str = if is_toast {
@@ -5128,6 +5268,37 @@ mod tests {
         assert_eq!(compute_paused_remaining_ms(5000, 1200), 3800);
         assert_eq!(compute_paused_remaining_ms(5000, 5000), 1);
         assert_eq!(compute_paused_remaining_ms(5000, 99_999), 1);
+    }
+
+    #[test]
+    fn toast_expiry_fraction_tracks_countdown_and_pause() {
+        // Sticky toasts (total_ms == 0 or remaining_ms == 0) have no expiry ring.
+        assert_eq!(compute_toast_expiry_fraction(0, 0, 0, false), None);
+        assert_eq!(compute_toast_expiry_fraction(6000, 0, 0, false), None);
+
+        // Fresh 6s toast drains linearly and clamps cleanly to [0.0, 1.0].
+        assert_eq!(
+            compute_toast_expiry_fraction(6000, 6000, 0, false),
+            Some(1.0)
+        );
+        assert_eq!(
+            compute_toast_expiry_fraction(6000, 6000, 1500, false),
+            Some(0.75)
+        );
+        assert_eq!(
+            compute_toast_expiry_fraction(6000, 6000, 6000, false),
+            Some(0.0)
+        );
+        assert_eq!(
+            compute_toast_expiry_fraction(6000, 6000, 9000, false),
+            Some(0.0)
+        );
+
+        // Paused toast freezes at remaining_ms / total_ms regardless of elapsed time.
+        assert_eq!(
+            compute_toast_expiry_fraction(6000, 3000, 2500, true),
+            Some(0.5)
+        );
     }
 
     #[test]

@@ -1,0 +1,1 @@
+- Add a circular countdown indicator before the time label on timed floating toast notifications in `kanso-notifications`, smoothly draining clockwise and pausing on hover or inline reply.

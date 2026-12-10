@@ -796,6 +796,14 @@ button.kanso-notif-overflow-btn:hover {
     color: @kanso_fg_muted;
 }
 
+.kanso-notif-expiry-ring {
+    color: @kanso_accent;
+}
+
+.kanso-notif-toast-card.critical .kanso-notif-expiry-ring {
+    color: @kanso_urgent;
+}
+
 .kanso-notif-summary {
     color: @kanso_fg;
 }
@@ -1119,6 +1127,8 @@ mod tests {
             ".kanso-notif-toast-card.hovered",
             ".kanso-notif-toast-card.low.hovered",
             ".kanso-notif-toast-card.critical.hovered",
+            ".kanso-notif-expiry-ring",
+            ".kanso-notif-toast-card.critical .kanso-notif-expiry-ring",
         ] {
             assert!(
                 STATIC_NOTIFICATIONS_CSS.contains(selector),
