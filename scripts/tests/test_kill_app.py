@@ -94,6 +94,7 @@ class TestKillAppLogic(unittest.TestCase):
             MOD.ProcInfo(12, 1, 10, "sfwbar", "/usr/bin/sfwbar", ("sfwbar",), None),
             MOD.ProcInfo(13, 1, 10, "kanso-notificat", "/usr/bin/kanso-notifications-daemon", ("kanso-notifications-daemon",), None),
             MOD.ProcInfo(14, 1, 10, "kanso-launcher-", "/usr/bin/kanso-launcher-daemon", ("/usr/bin/kanso-launcher-daemon",), None),
+            MOD.ProcInfo(24, 1, 10, "kanso-calendar-", "/usr/bin/kanso-calendar-daemon", ("/usr/bin/kanso-calendar-daemon",), None),
             MOD.ProcInfo(15, 1, 10, "kanso-switcher-", "/usr/bin/kanso-switcher-daemon", ("/usr/bin/kanso-switcher-daemon",), None),
             MOD.ProcInfo(16, 1, 10, "kanso-prompter", "/usr/bin/kanso-prompter", ("kanso-prompter",), None),
             MOD.ProcInfo(17, 1, 10, "xdg-desktop-por", "/usr/lib/xdg-desktop-portal-gtk", ("/usr/lib/xdg-desktop-portal-gtk",), None),

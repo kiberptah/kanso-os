@@ -66,6 +66,14 @@ impl KansoCalendarPaths {
         self.config_dir.join("kanso")
     }
 
+    pub fn sfwbar_config_dir(&self) -> PathBuf {
+        self.config_dir.join("sfwbar")
+    }
+
+    pub fn gtk3_config_dir(&self) -> PathBuf {
+        self.config_dir.join("gtk-3.0")
+    }
+
     pub fn kanso_state_dir(&self) -> PathBuf {
         self.state_dir.join("kanso")
     }
@@ -112,6 +120,18 @@ impl KansoCalendarPaths {
 
     pub fn socket_path(&self) -> PathBuf {
         self.runtime_dir.join("kanso-calendar.sock")
+    }
+
+    pub fn launcher_socket_path(&self) -> PathBuf {
+        self.runtime_dir.join("kanso-launcher.sock")
+    }
+
+    pub fn volume_socket_path(&self) -> PathBuf {
+        self.runtime_dir.join("kanso-volume.sock")
+    }
+
+    pub fn notifications_socket_path(&self) -> PathBuf {
+        self.runtime_dir.join("kanso-notifications.sock")
     }
 
     pub fn anchor_hint_path(&self) -> PathBuf {

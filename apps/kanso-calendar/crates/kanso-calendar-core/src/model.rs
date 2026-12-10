@@ -3,9 +3,9 @@ use crate::paths::KansoCalendarPaths;
 use crate::smart_time::format_time_range;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-use std::fs;
-use std::io;
-use std::os::unix::fs::PermissionsExt;
+use std::fs::{self, OpenOptions};
+use std::io::{self, Write};
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::Path;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -197,6 +197,7 @@ impl CalendarConfig {
                     let parsed: Vec<TimerPreset> = val
                         .split(',')
                         .filter_map(TimerPreset::parse_ini_token)
+                        .filter(|p| p.total_seconds() > 0)
                         .collect();
                     if !parsed.is_empty() {
                         cfg.timer_presets = parsed;
@@ -250,6 +251,15 @@ impl CalendarConfig {
 
     pub fn save(&self, paths: &KansoCalendarPaths) -> io::Result<()> {
         write_file_atomic(&paths.calendar_ini_path(), self.to_ini().as_bytes(), 0o644)
+    }
+
+    /// Removes any zero-duration timer presets (e.g. an untouched newly added `00:00:00` row),
+    /// falling back to the default presets if none remain.
+    pub fn prune_empty_timer_presets(&mut self) {
+        self.timer_presets.retain(|p| p.total_seconds() > 0);
+        if self.timer_presets.is_empty() {
+            self.timer_presets = default_timer_presets();
+        }
     }
 }
 
@@ -329,7 +339,26 @@ impl PlansStore {
         let Ok(raw) = fs::read_to_string(paths.plans_store_path()) else {
             return Self::default();
         };
-        serde_json::from_str(&raw).unwrap_or_default()
+        let mut store: Self = serde_json::from_str(&raw).unwrap_or_default();
+        store.ensure_valid_next_id();
+        store
+    }
+
+    pub fn ensure_valid_next_id(&mut self) {
+        let max_id = self
+            .days
+            .values()
+            .flat_map(|day| {
+                day.events
+                    .iter()
+                    .map(|e| e.id)
+                    .chain(day.todos.iter().map(|t| t.id))
+            })
+            .max()
+            .unwrap_or(0);
+        if self.next_id <= max_id {
+            self.next_id = max_id.saturating_add(1);
+        }
     }
 
     pub fn save(&self, paths: &KansoCalendarPaths) -> io::Result<()> {
@@ -425,8 +454,20 @@ pub fn write_file_atomic(path: &Path, bytes: &[u8], mode: u32) -> io::Result<()>
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
-    let tmp = path.with_extension("tmp");
-    fs::write(&tmp, bytes)?;
+    let file_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("calendar");
+    let tmp = path.with_file_name(format!(".{file_name}.tmp.{}", std::process::id()));
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(mode)
+        .open(&tmp)?;
+    file.write_all(bytes)?;
+    file.flush()?;
+    drop(file);
     let _ = fs::set_permissions(&tmp, fs::Permissions::from_mode(mode));
     fs::rename(&tmp, path)?;
     Ok(())
@@ -489,5 +530,31 @@ mod tests {
         store.save(&paths).unwrap();
         let reloaded = PlansStore::load(&paths);
         assert_eq!(reloaded, store);
+    }
+
+    #[test]
+    fn plans_load_repairs_stale_next_id_and_prunes_zero_presets() {
+        let tmp = TempDir::new().unwrap();
+        let paths = KansoCalendarPaths::from_roots(
+            tmp.path().join("cfg"),
+            tmp.path().join("state"),
+            tmp.path().join("run"),
+        );
+        fs::create_dir_all(paths.kanso_state_dir()).unwrap();
+        fs::write(
+            paths.plans_store_path(),
+            r#"{"days":{"2026-12-10":{"events":[{"id":42,"hour":9,"minute":0,"title":"Sync"}],"todos":[]}}}"#,
+        )
+        .unwrap();
+        let mut loaded = PlansStore::load(&paths);
+        assert_eq!(loaded.next_id, 43);
+        let new_id = loaded.add_todo(CivilDate::new(2026, 12, 10).unwrap(), "Check".into());
+        assert_eq!(new_id, 43);
+
+        let mut cfg = CalendarConfig::parse_ini("[timer]\npresets = 00:00:00, 00:10:00\n");
+        assert_eq!(cfg.timer_presets, vec![TimerPreset::new(0, 10, 0)]);
+        cfg.timer_presets = vec![TimerPreset::zero()];
+        cfg.prune_empty_timer_presets();
+        assert_eq!(cfg.timer_presets, default_timer_presets());
     }
 }

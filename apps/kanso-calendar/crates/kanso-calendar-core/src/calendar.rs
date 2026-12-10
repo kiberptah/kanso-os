@@ -302,6 +302,19 @@ pub fn build_month_grid(year: i32, month: u8, week_starts_on_sunday: bool) -> [C
     cells
 }
 
+/// Returns the ISO-8601 week number for a 7-cell calendar grid row.
+///
+/// Uses the Thursday cell of the row (`col 3` in Monday-first grids, `col 4` in
+/// Sunday-first grids) so Sunday-first weeks are not off-by-one from the Mon–Sat
+/// ISO week that makes up 6 of the 7 cells in the row.
+pub fn row_iso_week(row_cells: &[CalendarCell], week_starts_on_sunday: bool) -> u8 {
+    let thu_idx = if week_starts_on_sunday { 4 } else { 3 };
+    row_cells
+        .get(thu_idx)
+        .or_else(|| row_cells.first())
+        .map_or(1, |c| c.date.iso_week())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -343,11 +356,16 @@ mod tests {
         assert_eq!(grid[31].date, CivilDate::new(2026, 12, 31).unwrap());
         assert_eq!(grid[32].date, CivilDate::new(2027, 1, 1).unwrap());
         assert!(!grid[32].in_current_month);
+        assert_eq!(row_iso_week(&grid[0..7], false), 49);
+        assert_eq!(row_iso_week(&grid[7..14], false), 50);
 
-        // Sunday-first has 2 leading days (Nov 29, Nov 30).
+        // Sunday-first has 2 leading days (Nov 29, Nov 30), and row 0 still represents ISO W49
+        // (Mon Nov 30..Sat Dec 5) rather than Sun Nov 29's W48.
         let sun_grid = build_month_grid(2026, 12, true);
         assert_eq!(sun_grid[0].date, CivilDate::new(2026, 11, 29).unwrap());
         assert_eq!(sun_grid[2].date, CivilDate::new(2026, 12, 1).unwrap());
+        assert_eq!(row_iso_week(&sun_grid[0..7], true), 49);
+        assert_eq!(row_iso_week(&sun_grid[7..14], true), 50);
     }
 
     #[test]

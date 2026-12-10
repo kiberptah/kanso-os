@@ -1,7 +1,16 @@
 diff -ruN a/config/clock.widget b/config/clock.widget
 --- a/config/clock.widget	2026-03-18 10:53:36.000000000 +0300
-+++ b/config/clock.widget	2026-12-10 20:07:23.521903433 +0300
-@@ -13,11 +13,7 @@
++++ b/config/clock.widget	2026-12-10 20:40:00.000000000 +0300
+@@ -2,8 +2,6 @@
+ 
+ Private {
+ 
+-  include("cal.widget")
+-
+   Var week_starts_on_sunday = 0;
+   Var time_format = "%H:%M"
+   Var tooltip_format = "%k:%M\n%x"
+@@ -13,11 +11,7 @@
      value = Time(time_format)
      style ="clock"
      tooltip = Time(tooltip_format)

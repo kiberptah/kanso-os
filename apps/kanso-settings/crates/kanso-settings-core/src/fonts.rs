@@ -969,7 +969,7 @@ pub fn apply_font_config(
     if ft_env_changed {
         if dry_run {
             actions.push(
-                "[DRY-RUN] restart kanso-launcher, kanso-switcher, kanso-notifications, kanso-volume, kanso-window-menu"
+                "[DRY-RUN] restart kanso-launcher, kanso-switcher, kanso-notifications, kanso-volume, kanso-calendar, kanso-window-menu"
                     .to_string(),
             );
         } else if paths.is_live_home() {
@@ -1006,6 +1006,14 @@ pub fn apply_font_config(
                 actions.push("[RESTARTED] kanso-volume-daemon".to_string());
             }
             if restart_shell_daemon_if_running(
+                "kanso-calendar.service",
+                r"^(/usr/bin/)?kanso-calendar-daemon($| )",
+                &["kanso-calendar", "quit"],
+                &["/usr/bin/kanso-calendar", "daemon"],
+            ) {
+                actions.push("[RESTARTED] kanso-calendar-daemon".to_string());
+            }
+            if restart_shell_daemon_if_running(
                 "kanso-window-menu.service",
                 r"^(/usr/bin/)?kanso-window-menu-daemon($| )",
                 &["kanso-window-menu", "quit"],
@@ -1020,6 +1028,7 @@ pub fn apply_font_config(
             ("kanso-launcher", &["reload"]),
             ("kanso-switcher", &["reload"]),
             ("kanso-volume", &["reload"]),
+            ("kanso-calendar", &["reload"]),
             ("kanso-window-menu", &["reload"]),
         ];
         for (bin, args) in reload_cmds {

@@ -1536,10 +1536,12 @@ pub fn apply_taskbar_config_with_restart(
     if dry_run {
         actions.push("[DRY-RUN] restart sfwbar (env -u WAYFIRE_SOCKET sfwbar)".to_string());
         actions.push("[DRY-RUN] exec kanso-launcher reload".to_string());
+        actions.push("[DRY-RUN] exec kanso-calendar reload".to_string());
     } else if paths.is_live_home() && changed {
         restart_sfwbar()?;
         actions.push("[RESTARTED] sfwbar".to_string());
         let _ = Command::new("kanso-launcher").arg("reload").status();
+        let _ = Command::new("kanso-calendar").arg("reload").status();
     }
 
     Ok(actions)

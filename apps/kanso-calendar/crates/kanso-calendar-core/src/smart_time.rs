@@ -18,7 +18,7 @@ fn is_left_boundary(bytes: &[u8], idx: usize) -> bool {
         return true;
     }
     let prev = bytes[idx - 1];
-    prev.is_ascii_whitespace() || matches!(prev, b'(' | b'[' | b'{' | b',' | b';')
+    prev.is_ascii_whitespace() || matches!(prev, b'(' | b'[' | b'{' | b',' | b';' | b'@')
 }
 
 fn is_right_boundary(bytes: &[u8], idx: usize) -> bool {
@@ -27,7 +27,10 @@ fn is_right_boundary(bytes: &[u8], idx: usize) -> bool {
     }
     let next = bytes[idx];
     next.is_ascii_whitespace()
-        || matches!(next, b'.' | b',' | b';' | b'!' | b'?' | b')' | b']' | b'}')
+        || matches!(
+            next,
+            b'.' | b',' | b';' | b'!' | b'?' | b')' | b']' | b'}' | b'-'
+        )
 }
 
 /// Scans `text` for the first valid 24-hour time token (`h:mm` or `hh:mm`, `0:00`..`23:59`)
@@ -85,13 +88,52 @@ pub fn find_time_in_text(text: &str) -> Option<CaughtTime> {
     None
 }
 
-/// Removes the caught time token from `raw` and normalizes whitespace to produce
-/// a clean scheduled event title.
+/// Removes the caught time token from `raw` and normalizes whitespace & surrounding
+/// empty wrappers/punctuation to produce a clean scheduled event title.
 pub fn strip_time_from_title(raw: &str, caught: &CaughtTime) -> String {
-    let before = raw.get(..caught.byte_start).unwrap_or("");
-    let after = raw.get(caught.byte_end..).unwrap_or("");
-    let combined = format!("{before} {after}");
-    let cleaned = combined.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut before = raw.get(..caught.byte_start).unwrap_or("");
+    let mut after = raw.get(caught.byte_end..).unwrap_or("");
+
+    // Strip matching empty brackets that solely wrapped the time token, e.g. `(17:00) Sync`.
+    let before_trim = before.trim_end();
+    let after_trim = after.trim_start();
+    for (open, close) in [('(', ')'), ('[', ']'), ('{', '}')] {
+        if let (Some(b_rest), Some(a_rest)) = (
+            before_trim.strip_suffix(open),
+            after_trim.strip_prefix(close),
+        ) {
+            before = b_rest;
+            after = a_rest;
+            break;
+        }
+    }
+
+    // Strip a standalone leading `@` immediately preceding the time token (`Sync @17:00`).
+    if let Some(b_rest) = before.strip_suffix('@') {
+        if b_rest.is_empty() || b_rest.ends_with(char::is_whitespace) {
+            before = b_rest;
+        }
+    }
+
+    let b = before.split_whitespace().collect::<Vec<_>>().join(" ");
+    let a = after.split_whitespace().collect::<Vec<_>>().join(" ");
+
+    let cleaned = match (b.is_empty(), a.is_empty()) {
+        (true, true) => String::new(),
+        (true, false) => a
+            .trim_start_matches([',', ';', ':', '-'])
+            .trim()
+            .to_string(),
+        (false, true) => b.trim_end_matches([',', ';']).trim().to_string(),
+        (false, false) => {
+            if a.starts_with(['.', ',', ';', '!', '?']) {
+                format!("{b}{a}")
+            } else {
+                format!("{b} {a}")
+            }
+        }
+    };
+
     if cleaned.is_empty() {
         "Scheduled item".to_string()
     } else {
@@ -144,9 +186,24 @@ mod tests {
 
         let c = find_time_in_text("Evening run 23:59.").unwrap();
         assert_eq!((c.hour, c.minute, c.token.as_str()), (23, 59, "23:59"));
+        assert_eq!(
+            strip_time_from_title("Evening run 23:59.", &c),
+            "Evening run."
+        );
 
         let d = find_time_in_text("0:05 Midnight check").unwrap();
         assert_eq!((d.hour, d.minute, d.token.as_str()), (0, 5, "0:05"));
+
+        let e = find_time_in_text("(17:00) Standup").unwrap();
+        assert_eq!((e.hour, e.minute, e.token.as_str()), (17, 0, "17:00"));
+        assert_eq!(strip_time_from_title("(17:00) Standup", &e), "Standup");
+
+        let f = find_time_in_text("Dentist @14:15").unwrap();
+        assert_eq!((f.hour, f.minute, f.token.as_str()), (14, 15, "14:15"));
+        assert_eq!(strip_time_from_title("Dentist @14:15", &f), "Dentist");
+
+        let g = find_time_in_text("17:00, Sync").unwrap();
+        assert_eq!(strip_time_from_title("17:00, Sync", &g), "Sync");
     }
 
     #[test]

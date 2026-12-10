@@ -22,6 +22,8 @@ const FALLBACK_TOKENS: &str = r#"
 @define-color kanso_fg           #f2f2f2;
 @define-color kanso_fg_muted     #a6a6a6;
 @define-color kanso_urgent       #f87171;
+@define-color window_bg_color    #1c1c1c;
+@define-color popover_bg_color   #282828;
 "#;
 
 const FALLBACK_TYPOGRAPHY: &str = r#"
@@ -381,7 +383,7 @@ button.kanso-cal-rail-btn:hover {
 
 button.kanso-cal-rail-btn.active {
     background-color: @kanso_active;
-    border-color: @kanso_border_hi;
+    border-color: @kanso_outline;
     color: @kanso_accent;
     box-shadow: inset -2.5px 0px 0 @kanso_accent;
 }
@@ -447,7 +449,7 @@ button.kanso-cal-icon-btn:hover {
 
 button.kanso-cal-icon-btn.active {
     background-color: @kanso_active;
-    border-color: @kanso_border_hi;
+    border-color: @kanso_outline;
     color: @kanso_accent;
 }
 
@@ -464,7 +466,7 @@ button.kanso-cal-ghost-pill {
 
 button.kanso-cal-ghost-pill:hover {
     background-color: @kanso_hover;
-    border-color: @kanso_border_hi;
+    border-color: @kanso_outline;
 }
 
 button.kanso-cal-accent-pill {
@@ -562,7 +564,7 @@ button.kanso-cal-zoom-cell {
 
 button.kanso-cal-zoom-cell:hover {
     background-color: @kanso_hover;
-    border-color: @kanso_border_hi;
+    border-color: @kanso_outline;
 }
 
 button.kanso-cal-zoom-cell.current {
@@ -626,8 +628,11 @@ scrolledwindow.kanso-cal-scroll scrollbar slider {
 }
 
 .kanso-cal-event-row:hover,
+.kanso-cal-event-row.hovered,
 .kanso-cal-todo-row:hover,
-.kanso-cal-zone-row:hover {
+.kanso-cal-todo-row.hovered,
+.kanso-cal-zone-row:hover,
+.kanso-cal-zone-row.hovered {
     background-color: @kanso_hover;
     border-color: @kanso_border;
 }
@@ -657,6 +662,22 @@ button.kanso-cal-todo-check.done {
 
 label.kanso-cal-todo-done {
     color: @kanso_fg_muted;
+}
+
+button.kanso-cal-todo-text {
+    background-color: transparent;
+    background-image: none;
+    border: none;
+    padding: 0px;
+    margin: 0px;
+    min-height: 0px;
+    min-width: 0px;
+    color: @kanso_fg;
+    box-shadow: none;
+}
+
+button.kanso-cal-todo-text:hover {
+    background-color: transparent;
 }
 
 button.kanso-cal-row-del {
@@ -697,7 +718,7 @@ button.kanso-cal-time-pill {
 
 button.kanso-cal-time-pill:hover {
     background-color: @kanso_hover;
-    border-color: @kanso_border_hi;
+    border-color: @kanso_outline;
     color: @kanso_fg;
 }
 
@@ -725,8 +746,8 @@ entry.kanso-cal-entry:focus {
 
 /* Inline Time & Duration Popover Card */
 .kanso-cal-time-pop {
-    background-color: alpha(@kanso_bg_bar, 0.96);
-    border: 1px solid @kanso_border_hi;
+    background-color: alpha(@popover_bg_color, 0.94);
+    border: 1px solid @kanso_outline;
     border-radius: 9px;
     padding: 9px 10px;
     margin-bottom: 6px;
@@ -774,10 +795,14 @@ button.kanso-cal-chip.active {
 
 /* Timer H/M/S in-field boxes */
 .kanso-cal-hms-box {
-    background-color: alpha(@kanso_bg_bar, 0.85);
+    background-color: alpha(@kanso_fg, 0.055);
     border: 1px solid @kanso_border;
     border-radius: 6px;
     padding: 2px 6px;
+}
+
+.kanso-cal-hms-box.focused {
+    border-color: @kanso_accent;
 }
 
 entry.kanso-cal-hms-entry {
@@ -801,7 +826,7 @@ entry.kanso-cal-hms-entry {
 button.kanso-cal-add-dashed {
     background-color: transparent;
     background-image: none;
-    border: 1px dashed @kanso_border_hi;
+    border: 1px dashed @kanso_outline;
     border-radius: 7px;
     padding: 6px 8px;
     min-height: 28px;
@@ -818,7 +843,7 @@ button.kanso-cal-add-dashed:hover {
 /* Zones inline search card */
 .kanso-cal-search-card {
     background-color: alpha(@kanso_fg, 0.055);
-    border: 1px solid @kanso_border_hi;
+    border: 1px solid @kanso_outline;
     border-radius: 8px;
     padding: 7px;
 }

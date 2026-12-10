@@ -21,6 +21,7 @@ class AcrylicContextMenuTests(unittest.TestCase):
         self.assertIn('!(app_id is "kanso-launcher-backdrop")', blur_line)
         self.assertIn('!(app_id is "kanso-switcher-backdrop")', blur_line)
         self.assertIn('!(app_id is "kanso-volume-backdrop")', blur_line)
+        self.assertIn('!(app_id is "kanso-calendar-backdrop")', blur_line)
         self.assertIn('!(app_id is "kanso-window-menu-backdrop")', blur_line)
         self.assertIn('!(app_id is "kanso-notifications-backdrop")', blur_line)
         self.assertIn('!(app_id is "selection")', blur_line)
@@ -320,6 +321,7 @@ class AcrylicContextMenuTests(unittest.TestCase):
             "",
         )
         self.assertIn('!(app_id is "kanso-volume")', fade_line)
+        self.assertIn('!(app_id is "kanso-extruded-calendar")', fade_line)
         self.assertIn('!(app_id is "sfwbar-volume-osd")', fade_line)
         self.assertIn('!(app_id is "kanso-launcher")', fade_line)
         self.assertIn('!(app_id is "kanso-notifications")', fade_line)
@@ -352,7 +354,7 @@ class AcrylicContextMenuTests(unittest.TestCase):
         self.assertIn('action[LeftClick] = Exec("kanso-volume toggle")', audio_block)
 
     def test_extruded_surfaces_fade_content_and_close_on_icon_release(self) -> None:
-        for app in ("kanso-volume", "kanso-launcher", "kanso-notifications"):
+        for app in ("kanso-volume", "kanso-launcher", "kanso-notifications", "kanso-calendar"):
             extrude_rs = (
                 REPO_ROOT / f"apps/{app}/crates/{app}-ui/src/extrude.rs"
             ).read_text(encoding="utf-8")
@@ -458,6 +460,33 @@ class AcrylicContextMenuTests(unittest.TestCase):
             "if(winpreview_is_single_focused_window_list(windows))",
         ):
             self.assertIn(symbol, skip_patch)
+
+    def test_calendar_widget_lifecycle_bevel_scroll_and_sfwbar_wiring(self) -> None:
+        win_rs = (
+            REPO_ROOT / "apps/kanso-calendar/crates/kanso-calendar-ui/src/window.rs"
+        ).read_text(encoding="utf-8")
+        # Close animation callback receives `opened == false` on retraction; must finish_hide when !opened.
+        self.assertIn("self.extrude_anim.close(seam, move |opened| {", win_rs)
+        self.assertIn("if !opened {", win_rs)
+        self.assertIn("st.finish_hide();", win_rs)
+        # Bevel overlay must be a GtkBox (not DrawingArea) so CSS .kanso-extruded-bevel renders.
+        self.assertIn("bevel_overlay: GtkBox,", win_rs)
+        # Backdrop cutout must queue_draw after input_shape_combine_region so Wayland commits it.
+        self.assertIn(
+            "if self.backdrop.is_mapped() {\n            self.backdrop.queue_draw();\n        }",
+            win_rs,
+        )
+        # Calendar pane wrapped in EventBox for wheel scrolling and rows wrapped for GTK3 hover.
+        self.assertIn("cal_event_box.connect_scroll_event", win_rs)
+        self.assertIn("fn wrap_hover_row", win_rs)
+        # Sibling overlay mutual exclusion on open.
+        self.assertIn("send_sibling_hide(&self.paths.notifications_socket_path());", win_rs)
+        self.assertIn("send_sibling_hide(&self.paths.volume_socket_path());", win_rs)
+        self.assertIn("send_sibling_hide(&self.paths.launcher_socket_path());", win_rs)
+
+        cal_patch = (REPO_ROOT / "packages/sfwbar/calendar-widget.patch").read_text(encoding="utf-8")
+        self.assertIn('-  include("cal.widget")', cal_patch)
+        self.assertIn('+    action = Exec("kanso-calendar toggle")', cal_patch)
 
 
 if __name__ == "__main__":

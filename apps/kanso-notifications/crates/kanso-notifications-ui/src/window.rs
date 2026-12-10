@@ -1474,6 +1474,7 @@ impl DaemonState {
             let s = state_rc.borrow();
             send_sibling_hide(&s.paths.launcher_socket_path());
             send_sibling_hide(&s.paths.volume_socket_path());
+            send_sibling_hide(&s.paths.calendar_socket_path());
         }
 
         let removal = {

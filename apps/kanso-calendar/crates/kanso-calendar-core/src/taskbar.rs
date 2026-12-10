@@ -67,6 +67,7 @@ pub struct TaskbarHints {
     pub edge: TaskbarEdge,
     pub layer: SurfaceLayer,
     pub margin_px: i32,
+    pub size_pct: i32,
     pub thickness_px: i32,
     pub week_starts_on_sunday: bool,
 }
@@ -77,6 +78,7 @@ impl Default for TaskbarHints {
             edge: TaskbarEdge::Bottom,
             layer: SurfaceLayer::Top,
             margin_px: 0,
+            size_pct: 100,
             thickness_px: 53,
             week_starts_on_sunday: false,
         }
@@ -244,12 +246,12 @@ pub fn parse_sfwbar_hints(content: &str) -> TaskbarHints {
     let mut brace_depth: i32 = 0;
 
     for raw_line in content.lines() {
+        if raw_line.trim_start().starts_with("#CSS") {
+            break;
+        }
         let line = raw_line.split('#').next().unwrap_or("").trim();
         if line.is_empty() {
             continue;
-        }
-        if raw_line.trim_start().starts_with("#CSS") {
-            break;
         }
 
         if let Some(rest) = line.strip_prefix("Set ThicknessHint") {
@@ -291,8 +293,15 @@ pub fn parse_sfwbar_hints(content: &str) -> TaskbarHints {
                         };
                     }
                     "margin" => {
-                        if let Ok(px) = val.parse::<i32>() {
+                        let digits: String = val.chars().filter(|c| c.is_ascii_digit()).collect();
+                        if let Ok(px) = digits.parse::<i32>() {
                             hints.margin_px = px.clamp(0, 64);
+                        }
+                    }
+                    "size" if val.ends_with('%') => {
+                        let digits: String = val.chars().filter(|c| c.is_ascii_digit()).collect();
+                        if let Ok(pct) = digits.parse::<i32>() {
+                            hints.size_pct = pct.clamp(10, 100);
                         }
                     }
                     _ => {}
@@ -336,6 +345,11 @@ pub fn resolve_aligned_anchor_geometry(
     let Some(w) = widget else {
         return resolve_anchor_geometry(hints);
     };
+    // Discard stale runtime anchor hints if the taskbar moved to another screen edge
+    // before the clock was clicked again.
+    if w.edge != hints.edge {
+        return resolve_anchor_geometry(hints);
+    }
     let effective_hints = TaskbarHints {
         edge: w.edge,
         margin_px: w.margin_px.max(hints.margin_px),
@@ -384,7 +398,7 @@ pub fn resolve_aligned_anchor_geometry(
 }
 
 pub fn resolve_anchor_geometry(hints: &TaskbarHints) -> AnchorGeometry {
-    let floating = hints.margin_px > 0;
+    let floating = hints.margin_px > 0 || hints.size_pct < 100;
     let bar_gap = if floating { 6 } else { 0 };
     let tray_inset = 8;
 
@@ -531,5 +545,47 @@ bar {
         assert_eq!(geo.margin_right, 80);
         let span = geo.bar_gap_span(340, 360, Some(&widget), 1920).unwrap();
         assert_eq!(span, (1500, 1840));
+    }
+
+    #[test]
+    fn stops_parsing_at_css_and_detects_partial_width_floating_bar() {
+        let cfg = r#"
+bar {
+  edge = "top"
+  size = "80%"
+  margin = "0px"
+}
+#CSS
+bar {
+  edge = "left"
+}
+"#;
+        let hints = parse_sfwbar_hints(cfg);
+        assert_eq!(hints.edge, TaskbarEdge::Top);
+        assert_eq!(hints.size_pct, 80);
+        let geo = resolve_anchor_geometry(&hints);
+        assert!(!geo.is_extruded());
+    }
+
+    #[test]
+    fn ignores_stale_widget_hint_when_taskbar_edge_changed() {
+        let hints = TaskbarHints {
+            edge: TaskbarEdge::Top,
+            ..TaskbarHints::default()
+        };
+        let stale_widget = WidgetAnchorHint {
+            edge: TaskbarEdge::Bottom,
+            output: Some("DP-1".into()),
+            margin_px: 0,
+            bar_width: 1920,
+            bar_height: 50,
+            widget_x: 1700,
+            widget_y: 2,
+            widget_width: 140,
+            widget_height: 46,
+        };
+        let geo = resolve_aligned_anchor_geometry(&hints, Some(&stale_widget), 340, 360);
+        assert_eq!(geo.edge, TaskbarEdge::Top);
+        assert!(geo.anchor_top && !geo.anchor_bottom);
     }
 }
