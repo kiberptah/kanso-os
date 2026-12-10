@@ -1,13 +1,24 @@
 use crate::daemon::send_ipc_request;
 use crate::pw_ffi::query_live_nodes;
 use kanso_audio_router_core::config::{config_path, load_config, RNNOISE_LADSPA_PATH};
+use kanso_audio_router_core::diagnostics::{
+    evaluate_graph_timing, evaluate_pipewire_realtime, is_audio_processing_thread,
+    parse_proc_task_stat, parse_pw_top_snapshot, AudioThreadScheduling, GraphTimingInfo,
+};
 use kanso_audio_router_core::ipc::IpcRequest;
 use kanso_audio_router_core::model::{
     find_unsplit_multichannel_devices, mark_split_parents, DiagnosticCheck, DiagnosticReport,
     HardwareNode, RouteStatus,
 };
+use std::fs;
+use std::io::Read;
+use std::os::unix::fs::MetadataExt;
 use std::path::Path;
-use std::process::Command;
+use std::process::{Command, Stdio};
+use std::thread;
+use std::time::{Duration, Instant};
+
+const PW_TOP_TIMEOUT_MS: u64 = 2000;
 
 fn run_cmd_stdout(bin: &str, args: &[&str]) -> Option<String> {
     let out = Command::new(bin).args(args).output().ok()?;
@@ -15,6 +26,127 @@ fn run_cmd_stdout(bin: &str, args: &[&str]) -> Option<String> {
         return None;
     }
     Some(String::from_utf8_lossy(&out.stdout).trim().to_string())
+}
+
+fn run_cmd_stdout_timeout(
+    bin: &str,
+    args: &[&str],
+    envs: &[(&str, &str)],
+    timeout_ms: u64,
+) -> Option<String> {
+    let mut cmd = Command::new(bin);
+    cmd.args(args).stdout(Stdio::piped()).stderr(Stdio::null());
+    for (k, v) in envs {
+        cmd.env(k, v);
+    }
+    let mut child = cmd.spawn().ok()?;
+    let mut stdout = child.stdout.take()?;
+    let reader = thread::spawn(move || {
+        let mut buf = String::new();
+        let _ = stdout.read_to_string(&mut buf);
+        buf
+    });
+
+    let deadline = Instant::now() + Duration::from_millis(timeout_ms);
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break Some(status),
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    break None;
+                }
+                thread::sleep(Duration::from_millis(20));
+            }
+            Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break None;
+            }
+        }
+    };
+
+    let output = reader.join().ok()?;
+    if status.is_some_and(|s| s.success()) {
+        Some(output)
+    } else {
+        None
+    }
+}
+
+/// Inspects the actual Linux scheduling policy/priority of the current user's PipeWire
+/// (`pipewire` and `pipewire-pulse`) audio processing (`data-loop.*`) threads via `/proc`.
+fn inspect_pipewire_audio_threads() -> (Vec<AudioThreadScheduling>, bool) {
+    let Some(my_uid) = fs::metadata("/proc/self").ok().map(|m| m.uid()) else {
+        return (Vec::new(), false);
+    };
+    let Ok(entries) = fs::read_dir("/proc") else {
+        return (Vec::new(), false);
+    };
+
+    let mut inspected_pipewire = false;
+    let mut threads = Vec::new();
+
+    for entry in entries.flatten() {
+        let Ok(pid) = entry.file_name().to_string_lossy().parse::<u32>() else {
+            continue;
+        };
+        let path = entry.path();
+        let Ok(meta) = fs::metadata(&path) else {
+            continue;
+        };
+        if meta.uid() != my_uid {
+            continue;
+        }
+        let Ok(comm_raw) = fs::read_to_string(path.join("comm")) else {
+            continue;
+        };
+        let proc_name = comm_raw.trim();
+        if proc_name != "pipewire" && proc_name != "pipewire-pulse" {
+            continue;
+        }
+        if proc_name == "pipewire" {
+            inspected_pipewire = true;
+        }
+        let Ok(task_entries) = fs::read_dir(path.join("task")) else {
+            continue;
+        };
+        for task in task_entries.flatten() {
+            let Ok(tid) = task.file_name().to_string_lossy().parse::<u32>() else {
+                continue;
+            };
+            let Ok(stat) = fs::read_to_string(task.path().join("stat")) else {
+                continue;
+            };
+            if let Some(parsed) = parse_proc_task_stat(proc_name, pid, tid, &stat) {
+                if is_audio_processing_thread(&parsed.thread_name) {
+                    threads.push(parsed);
+                }
+            }
+        }
+    }
+
+    threads.sort_by(|a, b| {
+        let a_ord = if a.process == "pipewire" { 0u8 } else { 1u8 };
+        let b_ord = if b.process == "pipewire" { 0u8 } else { 1u8 };
+        a_ord
+            .cmp(&b_ord)
+            .then_with(|| a.pid.cmp(&b.pid))
+            .then_with(|| a.tid.cmp(&b.tid))
+    });
+
+    (threads, inspected_pipewire)
+}
+
+fn detect_active_graph_timing() -> Option<Vec<GraphTimingInfo>> {
+    let raw = run_cmd_stdout_timeout(
+        "pw-top",
+        &["-b", "-n", "2"],
+        &[("LC_ALL", "C")],
+        PW_TOP_TIMEOUT_MS,
+    )?;
+    parse_pw_top_snapshot(&raw)
 }
 
 fn detect_pipewire_version() -> String {
@@ -142,8 +274,10 @@ pub fn run_diagnostics() -> DiagnosticReport {
     let wireplumber_version = detect_wireplumber_version();
     let (rtkit_available, rtkit_detail) = detect_rtkit();
     let realtime_group_member = detect_realtime_group();
+    let (pipewire_audio_threads, inspected_pipewire) = inspect_pipewire_audio_threads();
     let rnnoise_ladspa_available = Path::new(RNNOISE_LADSPA_PATH).is_file();
     let clock_force_quantum = detect_clock_force_quantum();
+    let parsed_graph_timing = detect_active_graph_timing();
     let muted_alsa_controls = detect_muted_alsa_controls();
 
     let mut checks = Vec::new();
@@ -201,6 +335,21 @@ pub fn run_diagnostics() -> DiagnosticReport {
                 .to_string(),
         );
     }
+
+    let (rt_outcome, rt_check, rt_rec) = evaluate_pipewire_realtime(
+        &pipewire_audio_threads,
+        inspected_pipewire,
+        rtkit_available,
+        realtime_group_member,
+    );
+    let pipewire_realtime_status = rt_outcome.as_str().to_string();
+    checks.push(rt_check);
+    if let Some(rec) = rt_rec {
+        recommendations.push(rec);
+    }
+
+    checks.push(evaluate_graph_timing(parsed_graph_timing.as_deref()));
+    let active_graphs = parsed_graph_timing.unwrap_or_default();
 
     checks.push(DiagnosticCheck {
         name: "rnnoise_ladspa".to_string(),
@@ -266,8 +415,11 @@ pub fn run_diagnostics() -> DiagnosticReport {
         wireplumber_version,
         rtkit_available,
         realtime_group_member,
+        pipewire_realtime_status,
+        pipewire_audio_threads,
         rnnoise_ladspa_available,
         clock_force_quantum,
+        active_graphs,
         bluetooth_autoswitch_hfp: cfg.policy.bluetooth_autoswitch_hfp,
         muted_alsa_controls,
         unsplit_multichannel_devices: unsplit,

@@ -2,7 +2,7 @@
 
 pkgname=kanso-audio-router
 pkgver=0.1.0
-pkgrel=2
+pkgrel=3
 pkgdesc='Kanso OS Systematic PipeWire Audio Routing Daemon, Policy Manager, and Diagnostics CLI (libpipewire / Rust, zero GNOME/KDE dependencies)'
 arch=('x86_64')
 url='https://github.com/kiberptah/kanso-os'

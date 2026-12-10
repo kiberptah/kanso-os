@@ -71,7 +71,7 @@ Unix socket: `$XDG_RUNTIME_DIR/kanso-audio-router.sock` (line-delimited JSON req
 | `kanso-audio-router reload` | Re-read `audio-routing.json`, apply changed policy files, and reconcile live PipeWire modules in-process. |
 | `kanso-audio-router apply-policy` | Write WirePlumber and PipeWire-Pulse user policy drop-ins (restarting WirePlumber only on change) and set `clock.force-quantum`. |
 | `kanso-audio-router test-channels --node <name> --channels <csv> [--side left\|right\|both]` | Play a bounded 48 kHz sine/harmonic test chime directly to the specified 0-based channels with `stream.dont-remix = true`. |
-| `kanso-audio-router diagnose [--json]` | Inspect PipeWire/WirePlumber versions, rtkit, realtime group, RNNoise LADSPA plugin, ALSA mixer mutes, quantum, unsplit multichannel devices, and managed routes. |
+| `kanso-audio-router diagnose [--json]` | Inspect PipeWire/WirePlumber versions, rtkit, realtime group, actual realtime scheduling of PipeWire audio processing threads (`ok` / `warn` / `unknown`), active PipeWire graph cycle and stream latency requests (informational context), RNNoise LADSPA plugin, ALSA mixer mutes, quantum, unsplit multichannel devices, and managed routes. |
 | `kanso-audio-router reset-wp-state` | Remove `~/.local/state/wireplumber` and restart `wireplumber.service`. |
 | `kanso-audio-router check [--json]` / `--dry-run` | Headless config validation and planned module/policy dump (zero PipeWire or display required). |
 | `kanso-audio-router quit` | Gracefully stop the running daemon and unload managed modules. |

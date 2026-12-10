@@ -1,4 +1,5 @@
 pub mod config;
+pub mod diagnostics;
 pub mod ipc;
 pub mod model;
 pub mod planner;
@@ -7,6 +8,7 @@ pub mod policy;
 #[cfg(test)]
 mod tests {
     use super::config::*;
+    use super::diagnostics::*;
     use super::ipc::*;
     use super::model::*;
     use super::planner::*;
@@ -484,5 +486,165 @@ mod tests {
         assert!(issues
             .iter()
             .any(|i| i.field == "output_splits[0].pairs[0].channels"));
+    }
+
+    fn fake_proc_stat(tid: u32, comm: &str, nice: i32, rt_prio: u32, policy: u32) -> String {
+        // Fields #3..#41 (39 fields after `(<comm>) `):
+        // index 16 = nice, index 37 = rt_priority, index 38 = policy.
+        let mut fields = vec!["0".to_string(); 39];
+        fields[0] = "S".to_string();
+        fields[16] = nice.to_string();
+        fields[37] = rt_prio.to_string();
+        fields[38] = policy.to_string();
+        format!("{tid} ({comm}) {}", fields.join(" "))
+    }
+
+    #[test]
+    fn parse_proc_task_stat_extracts_sched_policy_and_handles_parens() {
+        let non_rt = fake_proc_stat(1547, "data-loop.0", 0, 0, 0);
+        let parsed = parse_proc_task_stat("pipewire", 1537, 1547, &non_rt).unwrap();
+        assert_eq!(parsed.thread_name, "data-loop.0");
+        assert_eq!(parsed.policy, "SCHED_OTHER");
+        assert_eq!(parsed.rt_priority, 0);
+        assert_eq!(parsed.nice, 0);
+        assert!(!parsed.is_realtime);
+
+        let rr = fake_proc_stat(77459, "data-loop.0", 0, 20, 2);
+        let parsed_rr = parse_proc_task_stat("pipewire-pulse", 77447, 77459, &rr).unwrap();
+        assert_eq!(parsed_rr.policy, "SCHED_RR");
+        assert_eq!(parsed_rr.rt_priority, 20);
+        assert!(parsed_rr.is_realtime);
+
+        let fifo = fake_proc_stat(9001, "data-loop (1)", -11, 50, 1);
+        let parsed_fifo = parse_proc_task_stat("pipewire", 9000, 9001, &fifo).unwrap();
+        assert_eq!(parsed_fifo.thread_name, "data-loop (1)");
+        assert_eq!(parsed_fifo.policy, "SCHED_FIFO");
+        assert_eq!(parsed_fifo.nice, -11);
+        assert!(parsed_fifo.is_realtime);
+
+        let dl = fake_proc_stat(9002, "data-loop.2", 0, 0, 6);
+        let parsed_dl = parse_proc_task_stat("pipewire", 9000, 9002, &dl).unwrap();
+        assert_eq!(parsed_dl.policy, "SCHED_DEADLINE");
+        assert!(parsed_dl.is_realtime);
+
+        assert!(parse_proc_task_stat("pipewire", 1, 1, "1 (broken) S 0").is_none());
+    }
+
+    #[test]
+    fn evaluate_pipewire_realtime_distinguishes_ok_warn_and_unknown() {
+        let pw_non_rt = parse_proc_task_stat(
+            "pipewire",
+            1537,
+            1547,
+            &fake_proc_stat(1547, "data-loop.0", 0, 0, 0),
+        )
+        .unwrap();
+        let pw_rt = parse_proc_task_stat(
+            "pipewire",
+            1537,
+            1547,
+            &fake_proc_stat(1547, "data-loop.0", 0, 20, 2),
+        )
+        .unwrap();
+        let pulse_rt = parse_proc_task_stat(
+            "pipewire-pulse",
+            77447,
+            77459,
+            &fake_proc_stat(77459, "data-loop.0", 0, 20, 2),
+        )
+        .unwrap();
+        let main_thread = parse_proc_task_stat(
+            "pipewire",
+            1537,
+            1537,
+            &fake_proc_stat(1537, "pipewire", -11, 0, 0),
+        )
+        .unwrap();
+
+        // All audio data-loop threads realtime (non-audio main thread ignored) => ok
+        let (outcome_ok, chk_ok, rec_ok) = evaluate_pipewire_realtime(
+            &[main_thread.clone(), pw_rt, pulse_rt.clone()],
+            true,
+            true,
+            false,
+        );
+        assert_eq!(outcome_ok, RealtimeCheckOutcome::Ok);
+        assert_eq!(chk_ok.status, "ok");
+        assert!(chk_ok.detail.contains("SCHED_RR prio 20"));
+        assert!(rec_ok.is_none());
+
+        // Main pipewire data-loop lacks RT even though rtkit is available => warn + restart recommendation
+        let (outcome_warn, chk_warn, rec_warn) =
+            evaluate_pipewire_realtime(&[main_thread, pw_non_rt, pulse_rt], true, true, false);
+        assert_eq!(outcome_warn, RealtimeCheckOutcome::Warn);
+        assert_eq!(chk_warn.status, "warn");
+        assert!(chk_warn.detail.contains("SCHED_OTHER"));
+        assert!(rec_warn.as_deref().unwrap().contains("restart pipewire"));
+
+        // Uninspectable (headless / pipewire not running) => unknown, no false warning
+        let (outcome_unk, chk_unk, rec_unk) = evaluate_pipewire_realtime(&[], false, true, false);
+        assert_eq!(outcome_unk, RealtimeCheckOutcome::Unknown);
+        assert_eq!(chk_unk.status, "unknown");
+        assert!(rec_unk.is_none());
+    }
+
+    #[test]
+    fn parse_and_evaluate_pw_top_graph_timing_as_context_only() {
+        let sample = "\
+S   ID  QUANT   RATE    WAIT    BUSY   W/Q   B/Q  ERR FORMAT           NAME 
+C  183      0      0    ---     ---   ---   ---     0                  alsa_input.usb-Acme-00.pro-input-0
+C  303      0      0    ---     ---   ---   ---     0                  WEBRTC VoiceEngine
+S   ID  QUANT   RATE    WAIT    BUSY   W/Q   B/Q  ERR FORMAT           NAME 
+I   29      0      0   0.0us   0.0us  ???   ???     0                  Dummy-Driver
+R  183   2048  48000  34.9us   0.6us  0.00  0.00    3    S32LE 2 48000 alsa_input.usb-Acme-00.pro-input-0
+R   75      0      0   4.3us   5.8us  0.00  0.00    0    S32LE 4 48000  + alsa_output.usb-Acme-00.pro-output-0
+R  110      0      0   4.9us   3.5us  0.00  0.00    0         F32P 2 0  + kanso_split_acme_out_main
+R  303    360  48000  14.9us   9.1us  0.00  0.00    0    S16LE 2 48000  + WEBRTC VoiceEngine
+R  290   1440  48000  25.7us   5.7us  0.00  0.00    0    S16LE 2 48000  + WEBRTC VoiceEngine
+I  132   2048  48000   2.7us   3.9us  0.00  0.00    0    S16LE 2 48000 alsa_output.usb-Generic-00.HiFi__SPDIF__sink
+";
+
+        let graphs = parse_pw_top_snapshot(sample).unwrap();
+        assert_eq!(graphs.len(), 1);
+        let g = &graphs[0];
+        assert_eq!(g.driver_id, 183);
+        assert_eq!(g.driver_name, "alsa_input.usb-Acme-00.pro-input-0");
+        assert_eq!(g.quantum, 2048);
+        assert_eq!(g.rate, 48000);
+        assert_eq!(g.cycle_us, Some(42667));
+        assert_eq!(g.errors, 3);
+        assert_eq!(g.streams.len(), 4);
+        assert_eq!(g.streams[2].name, "WEBRTC VoiceEngine");
+        assert_eq!(g.streams[2].requested_quantum, 360);
+        assert_eq!(g.streams[2].requested_us, Some(7500));
+
+        // Context check MUST be "info" (never "warn") even though 2048 > 360
+        let chk = evaluate_graph_timing(Some(&graphs));
+        assert_eq!(chk.name, "graph_timing");
+        assert_eq!(chk.status, "info");
+        assert!(chk
+            .detail
+            .contains("2048/48000 (42.7 ms, cumulative err=3)"));
+        assert!(chk
+            .detail
+            .contains("WEBRTC VoiceEngine req 360/48000 (7.5 ms)"));
+        assert!(chk
+            .detail
+            .contains("WEBRTC VoiceEngine req 1440/48000 (30.0 ms)"));
+
+        // Idle snapshot => info (no active running audio graph)
+        let idle = "\
+S   ID  QUANT   RATE    WAIT    BUSY   W/Q   B/Q  ERR FORMAT           NAME 
+I   29      0      0   0.0us   0.0us  ???   ???     0                  Dummy-Driver
+";
+        let idle_graphs = parse_pw_top_snapshot(idle).unwrap();
+        assert!(idle_graphs.is_empty());
+        let idle_chk = evaluate_graph_timing(Some(&idle_graphs));
+        assert_eq!(idle_chk.status, "info");
+
+        // Unparseable / unavailable => unknown
+        assert!(parse_pw_top_snapshot("error: cannot connect").is_none());
+        let unk_chk = evaluate_graph_timing(None);
+        assert_eq!(unk_chk.status, "unknown");
     }
 }

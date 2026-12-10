@@ -429,6 +429,7 @@ fn main() -> ExitCode {
                 println!("wireplumber: {}", report.wireplumber_version);
                 println!("rtkit_available: {}", report.rtkit_available);
                 println!("realtime_group: {}", report.realtime_group_member);
+                println!("pipewire_realtime: {}", report.pipewire_realtime_status);
                 println!("rnnoise_ladspa: {}", report.rnnoise_ladspa_available);
                 println!("clock.force-quantum: {}", report.clock_force_quantum);
                 println!(

@@ -1,4 +1,5 @@
 use crate::config::{AudioRoutingConfig, ProfileMode};
+use crate::diagnostics::{AudioThreadScheduling, GraphTimingInfo};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -66,8 +67,14 @@ pub struct DiagnosticReport {
     pub wireplumber_version: String,
     pub rtkit_available: bool,
     pub realtime_group_member: bool,
+    #[serde(default)]
+    pub pipewire_realtime_status: String,
+    #[serde(default)]
+    pub pipewire_audio_threads: Vec<AudioThreadScheduling>,
     pub rnnoise_ladspa_available: bool,
     pub clock_force_quantum: String,
+    #[serde(default)]
+    pub active_graphs: Vec<GraphTimingInfo>,
     pub bluetooth_autoswitch_hfp: bool,
     pub muted_alsa_controls: Vec<String>,
     pub unsplit_multichannel_devices: Vec<UnsplitMultichannelDevice>,
