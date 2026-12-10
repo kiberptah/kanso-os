@@ -187,9 +187,9 @@ impl DaemonState {
             }),
             IconSize::Menu,
         );
-        set_css_class(&self.output_btn, "expanded", next);
 
         if next {
+            set_css_class(&self.output_btn, "expanded", true);
             self.output_scrim.show();
             self.output_drawer.show();
             if changed || self.output_extrude_anim.progress() < 0.999 {
@@ -205,6 +205,7 @@ impl DaemonState {
                             if !st.output_expanded {
                                 st.output_drawer.hide();
                                 st.output_scrim.hide();
+                                set_css_class(&st.output_btn, "expanded", false);
                             }
                         }
                     }
@@ -213,6 +214,7 @@ impl DaemonState {
             self.output_extrude_anim.cancel_closed();
             self.output_drawer.hide();
             self.output_scrim.hide();
+            set_css_class(&self.output_btn, "expanded", false);
         }
     }
 
@@ -1228,11 +1230,13 @@ pub fn run_daemon(paths: KansoVolumePaths, show_on_start: bool) -> Result<(), St
         !anchor.is_extruded(),
     );
 
-    // 1. Top Section: Per-App Volumes inside an Overlay so the audio output switcher
-    //    extrudes upwards from the static bottom section without altering popup layout.
-    let apps_overlay = Overlay::new();
-    let apps_section = GtkBox::new(Orientation::Vertical, 0);
+    // Root overlay hosts the full popup content (apps list + divider + static bottom section)
+    // so the audio output drawer can extrude directly upwards from the output selector button
+    // with exact matching X/width and zero layout shift.
+    let root_overlay = Overlay::new();
+    let content_box = GtkBox::new(Orientation::Vertical, 0);
 
+    // 1. Top Section: Per-App Volumes (scrollable; scroll never moves sliders)
     let apps_header = Label::new(Some("APPLICATIONS"));
     apps_header.set_halign(Align::Start);
     apps_header.set_xalign(0.0);
@@ -1240,7 +1244,7 @@ pub fn run_daemon(paths: KansoVolumePaths, show_on_start: bool) -> Result<(), St
     apps_header
         .style_context()
         .add_class("kanso-volume-section-header");
-    apps_section.pack_start(&apps_header, false, false, 0);
+    content_box.pack_start(&apps_header, false, false, 0);
 
     let scroll = ScrolledWindow::new(gtk::Adjustment::NONE, gtk::Adjustment::NONE);
     scroll.set_policy(PolicyType::Never, PolicyType::Automatic);
@@ -1270,83 +1274,12 @@ pub fn run_daemon(paths: KansoVolumePaths, show_on_start: bool) -> Result<(), St
     scroll_inner.pack_start(&empty_box, false, false, 0);
     scroll_inner.pack_start(&apps_box, false, false, 0);
     scroll.add(&scroll_inner);
-    apps_section.pack_start(&scroll, true, true, 0);
+    content_box.pack_start(&scroll, true, true, 0);
 
-    // 2. Divider (inside apps_section so the upward-extruding output drawer sits flush over
-    //    the seam between the static bottom section and the playback list)
+    // 2. Divider
     let divider = Separator::new(Orientation::Horizontal);
     divider.style_context().add_class("kanso-volume-divider");
-    apps_section.pack_start(&divider, false, false, 0);
-
-    apps_overlay.add(&apps_section);
-
-    // Click-outside dim scrim over the playback list while the output drawer is open
-    let output_scrim = EventBox::new();
-    output_scrim.set_visible_window(false);
-    output_scrim.set_above_child(true);
-    output_scrim.set_halign(Align::Fill);
-    output_scrim.set_valign(Align::Fill);
-    output_scrim.add_events(EventMask::BUTTON_PRESS_MASK | EventMask::SCROLL_MASK);
-    apps_overlay.add_overlay(&output_scrim);
-
-    // Extruded audio device selection surface emerging upwards from the static bottom section
-    let output_drawer = EventBox::new();
-    output_drawer.set_visible_window(false);
-    output_drawer.set_above_child(false);
-    output_drawer.set_halign(Align::Fill);
-    output_drawer.set_valign(Align::End);
-    output_drawer.set_margin_top(6);
-    output_drawer.set_margin_start(8);
-    output_drawer.set_margin_end(8);
-    output_drawer.set_margin_bottom(0);
-    output_drawer.add_events(EventMask::BUTTON_PRESS_MASK | EventMask::SCROLL_MASK);
-    output_drawer.connect_button_press_event(|_, _| glib::Propagation::Stop);
-    output_drawer.connect_scroll_event(|_, _| glib::Propagation::Stop);
-
-    let output_surface = GtkBox::new(Orientation::Vertical, 0);
-    output_surface.style_context().add_class("kanso-extruded");
-    output_surface.style_context().add_class("seam-bottom");
-    output_surface
-        .style_context()
-        .add_class("kanso-volume-output-drawer");
-
-    let output_scroll = ScrolledWindow::new(gtk::Adjustment::NONE, gtk::Adjustment::NONE);
-    output_scroll.set_policy(PolicyType::Never, PolicyType::Automatic);
-    output_scroll.set_propagate_natural_height(true);
-    output_scroll.set_max_content_height(OUTPUTS_MAX_HEIGHT_PX);
-    output_scroll.set_overlay_scrolling(true);
-    output_scroll
-        .style_context()
-        .add_class("kanso-volume-output-scroll");
-
-    let output_list_box = GtkBox::new(Orientation::Vertical, 3);
-    output_list_box
-        .style_context()
-        .add_class("kanso-volume-output-list");
-    output_scroll.add(&output_list_box);
-    output_surface.pack_start(&output_scroll, true, true, 0);
-    output_drawer.add(&output_surface);
-    apps_overlay.add_overlay(&output_drawer);
-
-    let output_extrude_anim =
-        SurfaceExtrudeAnimator::attach(&output_drawer, &output_surface, &apps_overlay);
-
-    {
-        let anim_ref = output_extrude_anim.clone();
-        output_scrim.connect_draw(move |w, cr| {
-            let progress = anim_ref.progress();
-            if progress > 0.001 {
-                let width = f64::from(w.allocated_width());
-                let height = f64::from(w.allocated_height());
-                cr.set_source_rgba(0.0, 0.0, 0.0, 0.18 * progress);
-                cr.rectangle(0.0, 0.0, width, height);
-                let _ = cr.fill();
-            }
-            glib::Propagation::Stop
-        });
-    }
-
-    frame.pack_start(&apps_overlay, true, true, 0);
+    content_box.pack_start(&divider, false, false, 0);
 
     // 3. Bottom Section: Output Switcher + Mic Quick-Mute + Master Volume (pinned at bottom)
     let master_section = GtkBox::new(Orientation::Vertical, 6);
@@ -1476,7 +1409,75 @@ pub fn run_daemon(paths: KansoVolumePaths, show_on_start: bool) -> Result<(), St
 
     master_section.pack_start(&master_header, false, false, 0);
     master_section.pack_start(&master_controls, false, false, 0);
-    frame.pack_end(&master_section, false, false, 0);
+    content_box.pack_end(&master_section, false, false, 0);
+
+    root_overlay.add(&content_box);
+
+    // Transparent click-outside catcher while the output drawer is open
+    let output_scrim = EventBox::new();
+    output_scrim.set_visible_window(false);
+    output_scrim.set_above_child(true);
+    output_scrim.set_halign(Align::Fill);
+    output_scrim.set_valign(Align::Fill);
+    output_scrim.add_events(EventMask::BUTTON_PRESS_MASK | EventMask::SCROLL_MASK);
+    root_overlay.add_overlay(&output_scrim);
+
+    // Opaque extruded audio device menu emerging seamlessly upwards from output_btn
+    let output_drawer = EventBox::new();
+    output_drawer.set_visible_window(false);
+    output_drawer.set_above_child(false);
+    output_drawer.add_events(EventMask::BUTTON_PRESS_MASK | EventMask::SCROLL_MASK);
+    output_drawer.connect_button_press_event(|_, _| glib::Propagation::Stop);
+    output_drawer.connect_scroll_event(|_, _| glib::Propagation::Stop);
+
+    let output_surface = GtkBox::new(Orientation::Vertical, 0);
+    output_surface.style_context().add_class("kanso-extruded");
+    output_surface.style_context().add_class("seam-bottom");
+    output_surface
+        .style_context()
+        .add_class("kanso-volume-output-drawer");
+
+    let output_scroll = ScrolledWindow::new(gtk::Adjustment::NONE, gtk::Adjustment::NONE);
+    output_scroll.set_policy(PolicyType::Never, PolicyType::Automatic);
+    output_scroll.set_propagate_natural_height(true);
+    output_scroll.set_max_content_height(OUTPUTS_MAX_HEIGHT_PX);
+    output_scroll.set_overlay_scrolling(true);
+    output_scroll
+        .style_context()
+        .add_class("kanso-volume-output-scroll");
+
+    let output_list_box = GtkBox::new(Orientation::Vertical, 3);
+    output_list_box
+        .style_context()
+        .add_class("kanso-volume-output-list");
+    output_scroll.add(&output_list_box);
+    output_surface.pack_start(&output_scroll, true, true, 0);
+    output_drawer.add(&output_surface);
+    root_overlay.add_overlay(&output_drawer);
+
+    // Position output_drawer flush on top of output_btn with exact matching X and width
+    {
+        let drawer_ref = output_drawer.clone();
+        let selector_ref = output_btn.clone();
+        root_overlay.connect_get_child_position(move |overlay, widget| {
+            if widget != drawer_ref.upcast_ref::<gtk::Widget>() {
+                return None;
+            }
+            let (btn_x, btn_y) = selector_ref.translate_coordinates(overlay, 0, 0)?;
+            let btn_w = selector_ref.allocated_width().max(1);
+            let top_pad = 6;
+            let max_h = (btn_y - top_pad).max(1);
+            let (_, nat_h) = widget.preferred_height_for_width(btn_w);
+            let h = nat_h.clamp(1, max_h);
+            let y = (btn_y - h).max(top_pad);
+            Some(gtk::Rectangle::new(btn_x, y, btn_w, h))
+        });
+    }
+
+    let output_extrude_anim =
+        SurfaceExtrudeAnimator::attach(&output_drawer, &output_surface, &root_overlay);
+
+    frame.pack_start(&root_overlay, true, true, 0);
 
     window.add(&frame);
     frame.show_all();

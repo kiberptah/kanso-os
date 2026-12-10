@@ -470,10 +470,19 @@ button.kanso-volume-output-btn.expandable:hover {
     border-color: @kanso_border;
 }
 
-button.kanso-volume-output-btn.expandable:active,
-button.kanso-volume-output-btn.expanded {
+button.kanso-volume-output-btn.expandable:active {
     background-color: alpha(@kanso_fg, 0.08);
     border-color: @kanso_border;
+}
+
+button.kanso-volume-output-btn.expanded,
+button.kanso-volume-output-btn.expanded:hover,
+button.kanso-volume-output-btn.expanded:active {
+    background-color: @window_bg_color;
+    border-color: @kanso_outline;
+    border-width: 0px 1px 1px 1px;
+    border-radius: 0px 0px 8px 8px;
+    padding: 4px 6px 3px 6px;
 }
 
 .kanso-volume-output-icon,
@@ -482,9 +491,12 @@ button.kanso-volume-output-btn.expanded {
 }
 
 .kanso-volume-output-drawer {
-    background-color: alpha(@window_bg_color, 0.94);
+    background-color: @window_bg_color;
     border-color: @kanso_outline;
-    padding: 6px 6px 4px 6px;
+    border-radius: 8px 8px 0px 0px;
+    border-bottom-width: 0px;
+    box-shadow: inset 0px 2px 0 @kanso_top_bevel;
+    padding: 4px;
 }
 
 scrolledwindow.kanso-volume-output-scroll {

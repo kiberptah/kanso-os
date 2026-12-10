@@ -1,0 +1,1 @@
+Refined the `kanso-volume` output device selection drawer to extrude seamlessly directly upwards from the output selector button, matching its exact X position and width with a continuous opaque surface (`@window_bg_color`) and shared `@kanso_outline` border.
