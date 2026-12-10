@@ -1,0 +1,1 @@
+- Place the circular toast expiration indicator after the `"now"` time label in `kanso-notifications`.

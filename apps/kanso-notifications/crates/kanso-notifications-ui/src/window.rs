@@ -2735,17 +2735,6 @@ fn build_notification_card(
         header.pack_start(&earlier, false, false, 1);
     }
 
-    if is_toast
-        && state_rc
-            .borrow()
-            .toast_timers
-            .get(&id)
-            .is_some_and(|e| e.total_ms > 0)
-    {
-        let expiry_ring = build_toast_expiry_indicator(state_rc, id);
-        header.pack_start(&expiry_ring, false, false, 0);
-    }
-
     let time_str = if is_toast {
         "now".to_string()
     } else {
@@ -2756,6 +2745,17 @@ fn build_notification_card(
     time_label.style_context().add_class("kanso-notif-time");
     header.pack_start(&time_label, false, false, 2);
     let time_tracker = (!is_toast).then_some((rec.updated_epoch_ms, time_label));
+
+    if is_toast
+        && state_rc
+            .borrow()
+            .toast_timers
+            .get(&id)
+            .is_some_and(|e| e.total_ms > 0)
+    {
+        let expiry_ring = build_toast_expiry_indicator(state_rc, id);
+        header.pack_start(&expiry_ring, false, false, 0);
+    }
 
     let close_btn = Button::new();
     close_btn.set_relief(ReliefStyle::None);
