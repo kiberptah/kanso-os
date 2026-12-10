@@ -1,0 +1,1 @@
+- **kanso-launcher:** Dismiss and disarm pinned-tile and button tooltips (and pinned hover highlights) across launcher hide/show transitions, set exact per-tile `tip_area` bounds, and avoid spurious `set_tooltip_text` re-queries on open so reopening the launcher never displays a stale on-hover tooltip for the previously launched app.

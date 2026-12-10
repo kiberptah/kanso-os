@@ -37,8 +37,8 @@ use kanso_launcher_core::pinned::{
     resolve_app_list_drop_action, resolve_external_grid_drop, resolve_grid_drop,
     resolve_installed_pins, resolve_right_click_action, seed_default_pins_if_needed,
     snap_all_to_grid, sync_free_from_grid, unpin_app, AppListDropAction, CrossPaneDropZone,
-    DragGestureState, GridDropPlan, PaneRect, PinnedBoardMetrics, RightClickAction,
-    DRAG_EDGE_SCROLL_ZONE_PX,
+    DragGestureState, GridDropPlan, PaneRect, PinnedBoardMetrics, PinnedHoverTooltipState,
+    RightClickAction, DRAG_EDGE_SCROLL_ZONE_PX,
 };
 use kanso_launcher_core::popup::{
     resolve_popup_placement, PopupMenuAnchor, PopupPlacementPreference, POPUP_EDGE_INSET_PX,
@@ -122,6 +122,7 @@ struct LauncherDaemon {
     pinned_metrics: PinnedBoardMetrics,
     pinned_canvas_height: i32,
     pinned_tiles: Vec<PinnedTileWidget>,
+    pinned_hover: PinnedHoverTooltipState,
     pinned_drag: Option<PinnedDragState>,
     app_list_drag: Option<AppListDragState>,
     suppress_app_row_activation: bool,
@@ -374,7 +375,7 @@ impl LauncherDaemon {
         let pinned_event_box = EventBox::new();
         pinned_event_box.set_visible_window(false);
         pinned_event_box.set_above_child(false);
-        pinned_event_box.set_has_tooltip(true);
+        pinned_event_box.set_has_tooltip(false);
         pinned_event_box.add_events(
             EventMask::BUTTON_PRESS_MASK
                 | EventMask::BUTTON_RELEASE_MASK
@@ -471,6 +472,7 @@ impl LauncherDaemon {
             pinned_metrics,
             pinned_canvas_height: initial_canvas_h,
             pinned_tiles: Vec::new(),
+            pinned_hover: PinnedHoverTooltipState::new(),
             pinned_drag: None,
             app_list_drag: None,
             suppress_app_row_activation: false,
@@ -1074,24 +1076,35 @@ impl LauncherDaemon {
             });
         }
 
-        // Pinned canvas tooltips (suppressed during drag for clean visual feedback).
+        // Pinned canvas tooltips (only allowed for live hovered tile while visible and not dragging).
         {
             let daemon_ref = Rc::clone(daemon);
             d.pinned_event_box
-                .connect_query_tooltip(move |_, x, y, _keyboard, tooltip| {
+                .connect_query_tooltip(move |_, x, y, keyboard, tooltip| {
                     let Ok(state) = daemon_ref.try_borrow() else {
                         return false;
                     };
-                    if state.pinned_drag.as_ref().is_some_and(|d| d.dragging)
-                        || state.app_list_drag.as_ref().is_some_and(|d| d.dragging)
-                    {
+                    let dragging = state.pinned_drag.as_ref().is_some_and(|d| d.dragging)
+                        || state.app_list_drag.as_ref().is_some_and(|d| d.dragging);
+                    let Some(tile) = state.hit_test_pinned_tile(f64::from(x), f64::from(y)) else {
+                        return false;
+                    };
+                    if !state.pinned_hover.should_show_tooltip(
+                        state.visible && !state.popup_menu_open.get(),
+                        dragging,
+                        keyboard,
+                        Some(&tile.desktop_id),
+                    ) {
                         return false;
                     }
-                    if let Some(tile) = state.hit_test_pinned_tile(f64::from(x), f64::from(y)) {
-                        tooltip.set_text(Some(&tile.tooltip_text()));
-                        return true;
-                    }
-                    false
+                    tooltip.set_tip_area(&Rectangle::new(
+                        tile.x,
+                        tile.y,
+                        tile.side_px,
+                        tile.side_px,
+                    ));
+                    tooltip.set_text(Some(&tile.tooltip_text()));
+                    true
                 });
         }
 
@@ -1103,6 +1116,7 @@ impl LauncherDaemon {
                     let (x, y) = ev.position();
                     if ev.button() == 1 {
                         if let Ok(mut state) = daemon_ref.try_borrow_mut() {
+                            state.dismiss_pinned_tooltip();
                             let (win_x, win_y) = event_coords_in_window_f64(
                                 ev.window().as_ref(),
                                 (x, y),
@@ -1130,6 +1144,7 @@ impl LauncherDaemon {
                             let Ok(mut state) = daemon_ref.try_borrow_mut() else {
                                 return glib::Propagation::Stop;
                             };
+                            state.dismiss_pinned_tooltip();
                             if state.cancel_drag_for_right_click(button1_held) {
                                 return glib::Propagation::Stop;
                             }
@@ -1228,17 +1243,30 @@ impl LauncherDaemon {
                 });
         }
 
-        // Clear tile hover highlight when cursor leaves the pinned canvas.
+        // Clear tile hover highlight and disarm tooltips when cursor leaves the pinned canvas.
         {
             let daemon_ref = Rc::clone(daemon);
             d.pinned_event_box.connect_leave_notify_event(move |_, _| {
-                if let Ok(state) = daemon_ref.try_borrow() {
+                if let Ok(mut state) = daemon_ref.try_borrow_mut() {
                     if state.pinned_drag.is_none() {
                         state.clear_pinned_hover();
+                        state.dismiss_pinned_tooltip();
                     }
                 }
                 glib::Propagation::Proceed
             });
+        }
+
+        // Guard static button tooltips so GTK3/Wayland never replays a stale button
+        // tooltip from a previous open until fresh pointer motion lands on that button.
+        for btn in [
+            &d.settings_btn,
+            &d.power_btn,
+            &d.btn_group_az,
+            &d.btn_group_cat,
+            &d.btn_grid_toggle,
+        ] {
+            Self::wire_button_tooltip_guards(daemon, btn);
         }
 
         // Scroll wheel / touchpad scroll while dragging a pinned tile scrolls the board
@@ -1290,6 +1318,9 @@ impl LauncherDaemon {
         {
             let daemon_ref = Rc::clone(daemon);
             d.power_btn.connect_clicked(move |_| {
+                if let Ok(mut state) = daemon_ref.try_borrow_mut() {
+                    state.dismiss_all_tooltips();
+                }
                 if let Ok(state) = daemon_ref.try_borrow() {
                     if state.context_menu.is_visible() {
                         state.context_menu.popdown();
@@ -1507,6 +1538,9 @@ impl LauncherDaemon {
         win_y: i32,
         items: Vec<MenuItem>,
     ) {
+        if let Ok(mut state) = daemon.try_borrow_mut() {
+            state.dismiss_all_tooltips();
+        }
         let Ok(state) = daemon.try_borrow() else {
             return;
         };
@@ -2080,6 +2114,69 @@ impl LauncherDaemon {
         self.set_active_grouping(mode);
     }
 
+    fn wire_button_tooltip_guards(daemon: &Rc<RefCell<Self>>, btn: &Button) {
+        btn.add_events(
+            EventMask::POINTER_MOTION_MASK
+                | EventMask::LEAVE_NOTIFY_MASK
+                | EventMask::BUTTON_PRESS_MASK,
+        );
+        btn.set_has_tooltip(false);
+
+        let daemon_ref = Rc::clone(daemon);
+        btn.connect_motion_notify_event(move |b, _| {
+            if let Ok(state) = daemon_ref.try_borrow() {
+                if state.visible
+                    && !state.popup_menu_open.get()
+                    && !b.has_tooltip()
+                    && b.tooltip_text().is_some()
+                {
+                    b.set_has_tooltip(true);
+                }
+            }
+            glib::Propagation::Proceed
+        });
+        btn.connect_leave_notify_event(|b, _| {
+            if b.has_tooltip() {
+                b.set_has_tooltip(false);
+            }
+            glib::Propagation::Proceed
+        });
+        btn.connect_button_press_event(|b, _| {
+            if b.has_tooltip() {
+                b.set_has_tooltip(false);
+            }
+            glib::Propagation::Proceed
+        });
+    }
+
+    fn dismiss_pinned_tooltip(&mut self) {
+        self.pinned_hover.reset();
+        if self.pinned_event_box.has_tooltip() {
+            self.pinned_event_box.set_has_tooltip(false);
+        }
+        self.window.trigger_tooltip_query();
+    }
+
+    fn dismiss_all_tooltips(&mut self) {
+        self.pinned_hover.reset();
+        self.clear_pinned_hover();
+        if self.pinned_event_box.has_tooltip() {
+            self.pinned_event_box.set_has_tooltip(false);
+        }
+        for btn in [
+            &self.settings_btn,
+            &self.power_btn,
+            &self.btn_group_az,
+            &self.btn_group_cat,
+            &self.btn_grid_toggle,
+        ] {
+            if btn.has_tooltip() {
+                btn.set_has_tooltip(false);
+            }
+        }
+        self.window.trigger_tooltip_query();
+    }
+
     fn sync_grouping_buttons(&self) {
         let is_az = self.active_grouping == AppGroupingMode::Alphabetical;
         let default_az = self.config.default_grouping == AppGroupingMode::Alphabetical;
@@ -2087,26 +2184,35 @@ impl LauncherDaemon {
         set_css_class(&self.btn_group_az, "active", is_az);
         set_css_class(&self.btn_group_cat, "active", !is_az);
 
-        self.btn_group_az.set_tooltip_text(Some(if default_az {
-            "A–Z (Default) — right-click for options"
-        } else {
-            "A–Z — right-click to set as default"
-        }));
-        self.btn_group_cat.set_tooltip_text(Some(if !default_az {
-            "Categories (Default) — right-click for options"
-        } else {
-            "Categories — right-click to set as default"
-        }));
+        update_button_tooltip_text(
+            &self.btn_group_az,
+            if default_az {
+                "A–Z (Default) — right-click for options"
+            } else {
+                "A–Z — right-click to set as default"
+            },
+        );
+        update_button_tooltip_text(
+            &self.btn_group_cat,
+            if !default_az {
+                "Categories (Default) — right-click for options"
+            } else {
+                "Categories — right-click to set as default"
+            },
+        );
     }
 
     fn sync_grid_toggle_button(&self) {
         let enabled = self.config.pinned_grid_enabled;
         set_css_class(&self.btn_grid_toggle, "active", enabled);
-        self.btn_grid_toggle.set_tooltip_text(Some(if enabled {
-            "Grid snap on — click to disable for free placement"
-        } else {
-            "Grid snap off (free placement) — click to enable grid"
-        }));
+        update_button_tooltip_text(
+            &self.btn_grid_toggle,
+            if enabled {
+                "Grid snap on — click to disable for free placement"
+            } else {
+                "Grid snap off (free placement) — click to enable grid"
+            },
+        );
     }
 
     fn visible_pinned_entries(&self) -> Vec<PinnedAppEntry> {
@@ -2191,6 +2297,7 @@ impl LauncherDaemon {
             self.clear_app_list_drag_origin(drag.row_index);
         }
         self.clear_drag_zone_classes();
+        self.dismiss_pinned_tooltip();
         self.pinned_dirty = false;
         self.pinned_tiles.clear();
         self.pinned_metrics = compute_pinned_metrics(&self.config);
@@ -2723,6 +2830,7 @@ impl LauncherDaemon {
             }
             drag.dragging = true;
             self.clear_pinned_hover();
+            self.dismiss_pinned_tooltip();
             self.set_pinned_tile_drag_origin(&drag.desktop_id, true);
             let ghost = self.spawn_drag_ghost(
                 &drag.item,
@@ -2807,8 +2915,14 @@ impl LauncherDaemon {
 
     fn handle_pinned_pointer_motion(&mut self, px: f64, py: f64, win_x: f64, win_y: f64) -> bool {
         let Some(mut drag) = self.pinned_drag.take() else {
+            if !self.visible || self.popup_menu_open.get() {
+                self.clear_pinned_hover();
+                self.dismiss_pinned_tooltip();
+                return false;
+            }
             if self.app_list_drag.as_ref().is_some_and(|d| d.dragging) {
                 self.clear_pinned_hover();
+                self.dismiss_pinned_tooltip();
                 return false;
             }
             // Hover feedback when not dragging.
@@ -2820,6 +2934,12 @@ impl LauncherDaemon {
                     .as_deref()
                     .is_some_and(|id| tile.desktop_id.eq_ignore_ascii_case(id));
                 set_css_class(&tile.widget, "hovered", hovered);
+            }
+            let enable_tooltip =
+                self.pinned_hover
+                    .on_pointer_motion(self.visible, false, hit_id.as_deref());
+            if self.pinned_event_box.has_tooltip() != enable_tooltip {
+                self.pinned_event_box.set_has_tooltip(enable_tooltip);
             }
             return false;
         };
@@ -3064,6 +3184,7 @@ impl LauncherDaemon {
             }
             drag.dragging = true;
             self.clear_pinned_hover();
+            self.dismiss_pinned_tooltip();
             if let Some(row) = self.app_list.row_at_index(drag.row_index) {
                 row.style_context().add_class("drag-origin");
             }
@@ -3495,6 +3616,7 @@ impl LauncherDaemon {
     }
 
     fn finish_hide(&mut self) {
+        self.dismiss_all_tooltips();
         self.extrude_anim.cancel();
         self.publish_extruded_state(false);
         self.window.hide();
@@ -3508,6 +3630,7 @@ impl LauncherDaemon {
         self.suppress_cancelled_app_list_release = false;
         self.suppress_app_row_activation = false;
         self.close_popup_menus();
+        self.dismiss_all_tooltips();
         self.visible = false;
         self.last_focus_auto_hide = None;
         self.cancel_post_hide_reset();
@@ -3589,6 +3712,7 @@ impl LauncherDaemon {
             self.scroll_to_category_header(cat_key);
         }
 
+        self.dismiss_all_tooltips();
         self.visible = true;
         self.last_focus_auto_hide = None;
 
@@ -3605,6 +3729,11 @@ impl LauncherDaemon {
             let delay = Duration::from_millis(EXTRUDE_OPEN_MS + 15);
             glib::timeout_add_local_once(delay, move || {
                 if let Some(daemon_ref) = daemon_weak.upgrade() {
+                    if let Ok(mut state) = daemon_ref.try_borrow_mut() {
+                        if state.visible && state.window.is_visible() {
+                            state.dismiss_all_tooltips();
+                        }
+                    }
                     if let Ok(state) = daemon_ref.try_borrow() {
                         if state.visible && state.window.is_visible() {
                             state.popup_power_menu();
@@ -3633,6 +3762,7 @@ impl LauncherDaemon {
         self.suppress_cancelled_app_list_release = false;
         self.suppress_app_row_activation = false;
         self.close_popup_menus();
+        self.dismiss_all_tooltips();
         self.visible = false;
         if from_focus_out {
             self.last_focus_auto_hide = Some(Instant::now());
@@ -4169,6 +4299,19 @@ fn set_css_class<W: WidgetExt>(widget: &W, class: &str, enabled: bool) {
         ctx.add_class(class);
     } else {
         ctx.remove_class(class);
+    }
+}
+
+/// Updates a button's stored tooltip text only when it actually changed, preserving its
+/// armed (`has-tooltip`) state so routine sync calls on `show()` never trigger a spurious
+/// display-wide `gtk_tooltip_trigger_tooltip_query` against stale pointer coordinates.
+fn update_button_tooltip_text(btn: &Button, text: &str) {
+    if btn.tooltip_text().as_deref() != Some(text) {
+        let was_armed = btn.has_tooltip();
+        btn.set_tooltip_text(Some(text));
+        if !was_armed {
+            btn.set_has_tooltip(false);
+        }
     }
 }
 

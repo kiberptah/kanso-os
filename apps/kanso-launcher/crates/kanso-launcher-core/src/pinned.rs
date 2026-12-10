@@ -1012,6 +1012,68 @@ pub fn apply_drag_scroll_delta(
     (desired_scroll.clamp(0.0, max_scroll), new_canvas_height)
 }
 
+/// Tracks live pointer hover state for the pinned board so GTK3/Wayland cannot
+/// display a stale tooltip for a previously launched app across hide/show cycles,
+/// close animations, or drags.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PinnedHoverTooltipState {
+    hovered_desktop_id: Option<String>,
+}
+
+impl PinnedHoverTooltipState {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Returns the desktop ID currently hovered by a live pointer motion event, if any.
+    pub fn hovered_desktop_id(&self) -> Option<&str> {
+        self.hovered_desktop_id.as_deref()
+    }
+
+    /// Updates hover state on live pointer motion. Returns whether tooltips should be
+    /// enabled on the pinned canvas widget (`true` only while visible, not dragging,
+    /// and pointing at a tile).
+    pub fn on_pointer_motion(
+        &mut self,
+        launcher_visible: bool,
+        dragging: bool,
+        hit_desktop_id: Option<&str>,
+    ) -> bool {
+        if !launcher_visible || dragging {
+            self.hovered_desktop_id = None;
+            return false;
+        }
+        self.hovered_desktop_id = hit_desktop_id.map(str::to_owned);
+        self.hovered_desktop_id.is_some()
+    }
+
+    /// Clears hover and disarms tooltips (called on pointer leave, button press,
+    /// drag start, launcher hide/show, or pinned board rebuild).
+    pub fn reset(&mut self) {
+        self.hovered_desktop_id = None;
+    }
+
+    /// Determines whether a `query-tooltip` callback may display a tooltip for
+    /// `hit_desktop_id`. Rejects keyboard queries, hidden/closing windows, active
+    /// drags, stale pre-hide coordinates, and tile mismatches.
+    pub fn should_show_tooltip(
+        &self,
+        launcher_visible: bool,
+        dragging: bool,
+        keyboard_tooltip: bool,
+        hit_desktop_id: Option<&str>,
+    ) -> bool {
+        if !launcher_visible || dragging || keyboard_tooltip {
+            return false;
+        }
+        let (Some(hovered), Some(hit)) = (self.hovered_desktop_id.as_deref(), hit_desktop_id)
+        else {
+            return false;
+        };
+        hovered.eq_ignore_ascii_case(hit)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1484,5 +1546,55 @@ mod tests {
             AppListDropAction::CancelNoUnpin
         );
         assert!(is_pinned(&cfg.pinned_items, "firefox.desktop"));
+    }
+
+    #[test]
+    fn pinned_hover_tooltip_blocks_stale_app_after_launch_hide_and_reopen() {
+        let mut hover = PinnedHoverTooltipState::new();
+
+        // Initially disarmed before any live pointer motion.
+        assert_eq!(hover.hovered_desktop_id(), None);
+        assert!(!hover.should_show_tooltip(true, false, false, Some("firefox.desktop")));
+
+        // Hovering a tile while visible arms its tooltip.
+        assert!(hover.on_pointer_motion(true, false, Some("firefox.desktop")));
+        assert_eq!(hover.hovered_desktop_id(), Some("firefox.desktop"));
+        assert!(hover.should_show_tooltip(true, false, false, Some("firefox.desktop")));
+        assert!(hover.should_show_tooltip(true, false, false, Some("Firefox.desktop")));
+
+        // Stale coordinates for a different tile never pass.
+        assert!(!hover.should_show_tooltip(true, false, false, Some("foot.desktop")));
+        assert!(!hover.should_show_tooltip(true, false, false, None));
+
+        // Clicking and hiding resets hover state; motion during close animation cannot re-arm.
+        hover.reset();
+        assert_eq!(hover.hovered_desktop_id(), None);
+        assert!(!hover.on_pointer_motion(false, false, Some("firefox.desktop")));
+        assert!(!hover.should_show_tooltip(false, false, false, Some("firefox.desktop")));
+
+        // Reopening the launcher keeps tooltips disarmed until fresh pointer motion arrives.
+        assert!(!hover.should_show_tooltip(true, false, false, Some("firefox.desktop")));
+
+        // Fresh pointer motion onto a tile re-arms tooltips cleanly.
+        assert!(hover.on_pointer_motion(true, false, Some("foot.desktop")));
+        assert!(hover.should_show_tooltip(true, false, false, Some("foot.desktop")));
+        assert!(!hover.should_show_tooltip(true, false, false, Some("firefox.desktop")));
+    }
+
+    #[test]
+    fn pinned_hover_tooltip_disarms_on_empty_space_drag_or_keyboard_query() {
+        let mut hover = PinnedHoverTooltipState::new();
+        assert!(hover.on_pointer_motion(true, false, Some("thunar.desktop")));
+
+        // Keyboard queries and active drags are always rejected.
+        assert!(!hover.should_show_tooltip(true, false, true, Some("thunar.desktop")));
+        assert!(!hover.should_show_tooltip(true, true, false, Some("thunar.desktop")));
+        assert!(!hover.on_pointer_motion(true, true, Some("thunar.desktop")));
+        assert_eq!(hover.hovered_desktop_id(), None);
+
+        // Moving onto empty canvas space disarms tooltips immediately.
+        assert!(hover.on_pointer_motion(true, false, Some("thunar.desktop")));
+        assert!(!hover.on_pointer_motion(true, false, None));
+        assert!(!hover.should_show_tooltip(true, false, false, Some("thunar.desktop")));
     }
 }
