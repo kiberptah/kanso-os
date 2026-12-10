@@ -1,0 +1,1 @@
+- chore(sfwbar): tune taskbar window preview hover delays (`WINPREVIEW_SHOW_DELAY_MS=1000`, `WINPREVIEW_SWITCH_DELAY_MS=500`, `WINPREVIEW_PEEK_DELAY_MS=300`)

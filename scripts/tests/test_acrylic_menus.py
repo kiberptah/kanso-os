@@ -437,6 +437,13 @@ class AcrylicContextMenuTests(unittest.TestCase):
         self.assertNotIn("box#taskbar_preview_card.hover", sfwbar)
         self.assertNotIn("box#taskbar_preview_card.focused", sfwbar)
 
+        winprev_patch = (
+            REPO_ROOT / "packages/sfwbar/window-previews.patch"
+        ).read_text(encoding="utf-8")
+        self.assertIn("+#define WINPREVIEW_SHOW_DELAY_MS 1000", winprev_patch)
+        self.assertIn("+#define WINPREVIEW_SWITCH_DELAY_MS 500", winprev_patch)
+        self.assertIn("+#define WINPREVIEW_PEEK_DELAY_MS 300", winprev_patch)
+
 
 if __name__ == "__main__":
     unittest.main()
