@@ -1,0 +1,104 @@
+--- a/src/gui/barvolumeosd.h
++++ b/src/gui/barvolumeosd.h
+@@ -4,6 +4,7 @@
+ #include <gtk/gtk.h>
+ 
+ void bar_volume_osd_show ( GtkWidget *anchor );
++void bar_volume_osd_set_hover ( GtkWidget *anchor, gboolean hovered );
+ void bar_volume_osd_hide ( void );
+ void bar_volume_osd_hide_for_bar ( GtkWidget *bar );
+ GtkWidget *bar_volume_osd_get_window ( void );
+--- a/src/gui/barvolumeosd.c
++++ b/src/gui/barvolumeosd.c
+@@ -27,6 +27,7 @@
+ static GtkWidget *current_bar;
+ static guint hide_timer;
+ static gboolean trigger_attached;
++static gboolean hover_active;
+ 
+ static gulong anchor_unmap_hid;
+ static gulong anchor_hide_hid;
+@@ -137,6 +138,7 @@
+ 
+ void bar_volume_osd_hide ( void )
+ {
++  hover_active = FALSE;
+   bar_volume_osd_cancel_timer();
+   if(osd_win)
+     kanso_extrude_anim_cancel(osd_win);
+@@ -739,7 +741,8 @@
+   g_object_add_weak_pointer(G_OBJECT(current_bar), (gpointer *)&current_bar);
+ }
+ 
+-void bar_volume_osd_show ( GtkWidget *anchor )
++static void bar_volume_osd_show_internal ( GtkWidget *anchor,
++    gboolean auto_hide )
+ {
+   GtkWidget *bar_win;
+   gint pct = 0;
+@@ -790,6 +793,43 @@
+   }
+ 
+   bar_volume_osd_cancel_timer();
+-  hide_timer = g_timeout_add(BARVOLUMEOSD_HIDE_DELAY_MS,
+-      bar_volume_osd_hide_timer_cb, NULL);
++  if(auto_hide)
++    hide_timer = g_timeout_add(BARVOLUMEOSD_HIDE_DELAY_MS,
++        bar_volume_osd_hide_timer_cb, NULL);
++}
++
++void bar_volume_osd_show ( GtkWidget *anchor )
++{
++  bar_volume_osd_show_internal(anchor, !hover_active);
++}
++
++void bar_volume_osd_set_hover ( GtkWidget *anchor, gboolean hovered )
++{
++  if(!anchor || !GTK_IS_WIDGET(anchor))
++    return;
++
++  if(hovered)
++  {
++    if(hover_active && current_anchor == anchor && osd_win &&
++        gtk_widget_get_visible(osd_win) &&
++        !kanso_extrude_anim_is_closing(osd_win))
++      return;
++    hover_active = TRUE;
++    bar_volume_osd_show_internal(anchor, FALSE);
++    return;
++  }
++
++  if(!hover_active)
++    return;
++  hover_active = FALSE;
++
++  if(current_anchor != anchor)
++    return;
++
++  bar_volume_osd_cancel_timer();
++  if(osd_win && gtk_widget_get_visible(osd_win) && last_edge >= 0)
++    kanso_extrude_anim_close(osd_win, kanso_extrude_seam_from_pos(last_edge),
++        bar_volume_osd_close_done_cb, NULL);
++  else
++    bar_volume_osd_hide();
+ }
+--- a/src/gui/basewidget.c
++++ b/src/gui/basewidget.c
+@@ -89,9 +89,17 @@
+     return;
+ 
+   if(priv->hover_self || priv->hover_child)
++  {
+     gtk_widget_set_state_flags(target, GTK_STATE_FLAG_PRELIGHT, FALSE);
++    if(bar_is_audio_widget(self))
++      bar_volume_osd_set_hover(self, TRUE);
++  }
+   else
++  {
+     gtk_widget_unset_state_flags(target, GTK_STATE_FLAG_PRELIGHT);
++    if(bar_is_audio_widget(self))
++      bar_volume_osd_set_hover(self, FALSE);
++  }
+ }
+ 
+ static void base_widget_hover_reset ( GtkWidget *self )
