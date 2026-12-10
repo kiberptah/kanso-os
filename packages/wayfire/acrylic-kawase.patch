@@ -1,8 +1,8 @@
 diff --git a/metadata/blur.xml b/metadata/blur.xml
-index 3df35188..21cb4743 100644
+index 3df35188..d8869451 100644
 --- a/metadata/blur.xml
 +++ b/metadata/blur.xml
-@@ -125,6 +125,40 @@
+@@ -125,6 +125,47 @@
  			<min>0</min>
  			<max>10</max>
  		</option>
@@ -13,6 +13,13 @@ index 3df35188..21cb4743 100644
 +			<default>0.022</default>
 +			<min>0.0</min>
 +			<max>0.2</max>
++		</option>
++		<option name="noise_luma_boost" type="double">
++			<_short>Acrylic bright-surface noise boost</_short>
++			<_long>Additional grain amplitude multiplier on bright surfaces (0.0 disables luminance adaptation; 1.0 doubles grain on bright Light surfaces while keeping Dark surfaces anchored at 1.0x).</_long>
++			<default>0.8</default>
++			<min>0.0</min>
++			<max>3.0</max>
 +		</option>
 +		<option name="vibrancy" type="double">
 +			<_short>Acrylic vibrancy</_short>
@@ -44,10 +51,10 @@ index 3df35188..21cb4743 100644
  		<option name="bokeh_offset" type="double">
  			<_short>Bokeh offset</_short>
 diff --git a/plugins/blur/blur-base.cpp b/plugins/blur/blur-base.cpp
-index 2d81bb02..8db68f71 100644
+index 2d81bb02..2dc091f2 100644
 --- a/plugins/blur/blur-base.cpp
 +++ b/plugins/blur/blur-base.cpp
-@@ -8,6 +8,43 @@
+@@ -8,6 +8,44 @@
  #include <wayfire/output.hpp>
  #include <wayfire/workspace-set.hpp>
  #include <wayfire/util/log.hpp>
@@ -74,6 +81,7 @@ index 2d81bb02..8db68f71 100644
 +struct acrylic_options_t
 +{
 +    wf::option_wrapper_t<double> noise_strength{"blur/noise_strength"};
++    wf::option_wrapper_t<double> noise_luma_boost{"blur/noise_luma_boost"};
 +    wf::option_wrapper_t<double> vibrancy{"blur/vibrancy"};
 +    wf::option_wrapper_t<double> contrast{"blur/contrast"};
 +    wf::option_wrapper_t<wf::color_t> tint_color{"blur/tint_color"};
@@ -91,7 +99,7 @@ index 2d81bb02..8db68f71 100644
  
  static const char *blur_blend_vertex_shader =
      R"(
-@@ -17,6 +54,7 @@ attribute highp vec2 position;
+@@ -17,6 +55,7 @@ attribute highp vec2 position;
  attribute highp vec2 uv_in;
  
  varying highp vec2 uvpos[2];
@@ -99,7 +107,7 @@ index 2d81bb02..8db68f71 100644
  
  uniform mat4 mvp;
  uniform mat4 background_uv_matrix;
-@@ -26,6 +64,7 @@ void main() {
+@@ -26,6 +65,7 @@ void main() {
      gl_Position = mvp * vec4(position, 0.0, 1.0);
      uvpos[0] = uv_in;
      uvpos[1] = vec4(background_uv_matrix * vec4(uv_in - 0.5, 0.0, 1.0)).xy + 0.5;
@@ -107,11 +115,12 @@ index 2d81bb02..8db68f71 100644
  })";
  
  static const char *blur_blend_fragment_shader =
-@@ -39,8 +78,19 @@ uniform float sat;
+@@ -39,8 +79,20 @@ uniform float sat;
  uniform float alpha_threshold;
  uniform float alpha_exponent;
  uniform sampler2D bg_texture;
 +uniform float noise_strength;
++uniform float noise_luma_boost;
 +uniform float vibrancy;
 +uniform float contrast;
 +uniform vec3 tint_color;
@@ -127,7 +136,7 @@ index 2d81bb02..8db68f71 100644
  
  vec3 saturation(vec3 rgb, float adjustment)
  {
-@@ -50,13 +100,58 @@ vec3 saturation(vec3 rgb, float adjustment)
+@@ -50,14 +102,70 @@ vec3 saturation(vec3 rgb, float adjustment)
      return mix(intensity, rgb, adjustment);
  }
  
@@ -145,6 +154,7 @@ index 2d81bb02..8db68f71 100644
      vec4 wp = get_pixel(uvpos[0]);
      float blur_alpha = clamp(wp.a / alpha_threshold, 0.0, 1.0);
 -    vec4 c = pow(blur_alpha, alpha_exponent) * bp;
+-    gl_FragColor = wp + (1.0 - wp.a) * c;
 +    float blur_weight = pow(blur_alpha, alpha_exponent);
 +
 +    if (blur_clip_rect.z > 0.0 && blur_clip_rect.w > 0.0)
@@ -172,27 +182,40 @@ index 2d81bb02..8db68f71 100644
 +        col = clamp((col - 0.5) * contrast + 0.5, 0.0, 1.0);
 +        col = mix(col, tint_color, clamp(tint_alpha, 0.0, 1.0));
 +
-+        // 3. Full-resolution window-space noise grain (moves with window; damage- and degrade-invariant)
-+        if (noise_strength > 0.0001)
-+        {
-+            vec2 noise_px = floor((local_pos - noise_origin) * noise_scale) + vec2(17.0, 31.0);
-+            float grain = (acrylic_hash(noise_px) - 0.5) * 2.0 * noise_strength;
-+            col = clamp(col + vec3(grain), 0.0, 1.0);
-+        }
-+
 +        bp.rgb = col * bp.a;
 +    }
 +
 +    vec4 c = blur_weight * bp;
-     gl_FragColor = wp + (1.0 - wp.a) * c;
++    vec4 out_col = wp + (1.0 - wp.a) * c;
++
++    // 3. Full-resolution window-space noise grain applied post-composite on translucent glass only,
++    // anchored at 1.0x for Dark surfaces and smoothly boosted for bright Light surfaces.
++    float glass_mask = blur_weight * (1.0 - wp.a) * bp.a;
++    if (noise_strength > 0.0001 && glass_mask > 0.0001 && out_col.a > 0.0001)
++    {
++        vec3 final_col = clamp(out_col.rgb / out_col.a, 0.0, 1.0);
++        float luma = dot(final_col, vec3(0.2126, 0.7152, 0.0722));
++        float luma_t = clamp((luma - 0.12) / (0.90 - 0.12), 0.0, 1.0);
++        float amp = noise_strength * glass_mask * (1.0 + max(noise_luma_boost, 0.0) * luma_t);
++
++        vec2 noise_px = floor((local_pos - noise_origin) * noise_scale) + vec2(17.0, 31.0);
++        float grain = (acrylic_hash(noise_px) - 0.5) * 2.0 * amp;
++
++        final_col = clamp(final_col + vec3(grain), 0.0, 1.0);
++        out_col.rgb = final_col * out_col.a;
++    }
++
++    gl_FragColor = out_col;
  })";
  
-@@ -82,6 +177,14 @@ wf_blur_base::wf_blur_base(std::string name)
+ wf_blur_base::wf_blur_base(std::string name)
+@@ -82,6 +190,15 @@ wf_blur_base::wf_blur_base(std::string name)
      this->degrade_opt.set_callback(options_changed);
      this->iterations_opt.set_callback(options_changed);
  
 +    auto acrylic = std::make_unique<acrylic_options_t>();
 +    acrylic->noise_strength.set_callback(options_changed);
++    acrylic->noise_luma_boost.set_callback(options_changed);
 +    acrylic->vibrancy.set_callback(options_changed);
 +    acrylic->contrast.set_callback(options_changed);
 +    acrylic->tint_color.set_callback(options_changed);
@@ -202,7 +225,7 @@ index 2d81bb02..8db68f71 100644
      wf::gles::run_in_context_if_gles([&]
      {
          blend_program.compile(blur_blend_vertex_shader, blur_blend_fragment_shader);
-@@ -90,6 +193,7 @@ wf_blur_base::wf_blur_base(std::string name)
+@@ -90,6 +207,7 @@ wf_blur_base::wf_blur_base(std::string name)
  
  wf_blur_base::~wf_blur_base()
  {
@@ -210,7 +233,7 @@ index 2d81bb02..8db68f71 100644
      wf::gles::run_in_context_if_gles([&]
      {
          program[0].free_resources();
-@@ -103,6 +207,36 @@ int wf_blur_base::calculate_blur_radius()
+@@ -103,6 +221,36 @@ int wf_blur_base::calculate_blur_radius()
      return offset_opt * degrade_opt * std::max(1, (int)iterations_opt);
  }
  
@@ -247,7 +270,7 @@ index 2d81bb02..8db68f71 100644
  void wf_blur_base::render_iteration(wf::region_t blur_region,
      wf::auxilliary_buffer_t& in, wf::auxilliary_buffer_t& out,
      int width, int height)
-@@ -119,6 +253,10 @@ void wf_blur_base::render_iteration(wf::region_t blur_region,
+@@ -119,6 +267,10 @@ void wf_blur_base::render_iteration(wf::region_t blur_region,
      wf::gles::bind_render_buffer(out.get_renderbuffer());
      GL_CALL(glActiveTexture(GL_TEXTURE0));
      GL_CALL(glBindTexture(GL_TEXTURE_2D, tex_id));
@@ -258,7 +281,7 @@ index 2d81bb02..8db68f71 100644
      for (auto& b : blur_region)
      {
          wf::gles::scissor_render_buffer(out.get_renderbuffer(), wlr_box_from_pixman_box(b));
-@@ -136,23 +274,23 @@ static int round_up(int x, int mod)
+@@ -136,23 +288,23 @@ static int round_up(int x, int mod)
   * Calculate the smallest box which contains @box and whose x, y, width, height
   * are divisible by @degrade, and clamp that box to @bounds.
   */
@@ -297,7 +320,7 @@ index 2d81bb02..8db68f71 100644
  
      return wf::clamp(out_box, bounds);
  }
-@@ -166,13 +304,16 @@ wlr_box wf_blur_base::copy_region(wf::auxilliary_buffer_t& result,
+@@ -166,13 +318,16 @@ wlr_box wf_blur_base::copy_region(wf::auxilliary_buffer_t& result,
      auto source_box =
          source.framebuffer_box_from_geometry_box(source.geometry);
  
@@ -319,7 +342,7 @@ index 2d81bb02..8db68f71 100644
      GLuint src_fb = wf::gles::ensure_render_buffer_fb_id(source);
      GLuint dst_fb = wf::gles::ensure_render_buffer_fb_id(result.get_renderbuffer());
      GL_CALL(glBindFramebuffer(GL_READ_FRAMEBUFFER, src_fb));
-@@ -182,7 +323,7 @@ wlr_box wf_blur_base::copy_region(wf::auxilliary_buffer_t& result,
+@@ -182,7 +337,7 @@ wlr_box wf_blur_base::copy_region(wf::auxilliary_buffer_t& result,
          subbox.x, subbox.y,
          subbox.x + subbox.width, subbox.y + subbox.height,
          0, 0, degraded_width, degraded_height,
@@ -328,7 +351,7 @@ index 2d81bb02..8db68f71 100644
  
      return subbox;
  }
-@@ -217,6 +358,46 @@ void wf_blur_base::prepare_blur(const wf::render_target_t& target_fb, const wf::
+@@ -217,6 +372,46 @@ void wf_blur_base::prepare_blur(const wf::render_target_t& target_fb, const wf::
      prepared_geometry = wf::from_integer_box(damage_box);
  }
  
@@ -375,7 +398,7 @@ index 2d81bb02..8db68f71 100644
  static wf::pointf_t get_center(wf::geometry_t g)
  {
      return {g.x + g.width / 2.0, g.y + g.height / 2.0};
-@@ -283,12 +464,60 @@ void wf_blur_base::render(wf::gles_texture_t src_tex, wf::geometry_t src_box, co
+@@ -283,12 +478,62 @@ void wf_blur_base::render(wf::gles_texture_t src_tex, wf::geometry_t src_box, co
      blend_program.uniform1f("alpha_threshold", alpha_threshold_opt);
      blend_program.uniform1f("alpha_exponent", alpha_exponent_opt);
  
@@ -383,6 +406,8 @@ index 2d81bb02..8db68f71 100644
 +    wf::color_t tint = acrylic.tint_color;
 +    blend_program.uniform1f("noise_strength",
 +        static_cast<float>(static_cast<double>(acrylic.noise_strength)));
++    blend_program.uniform1f("noise_luma_boost",
++        static_cast<float>(static_cast<double>(acrylic.noise_luma_boost)));
 +    blend_program.uniform1f("vibrancy",
 +        static_cast<float>(static_cast<double>(acrylic.vibrancy)));
 +    blend_program.uniform1f("contrast",
