@@ -359,37 +359,75 @@ pub fn resolve_aligned_anchor_geometry(
     let pop_w = popup_width_px.max(1);
     let pop_h = popup_height_px.max(1);
 
+    let extruded = geo.is_extruded();
+
     match w.edge {
         TaskbarEdge::Bottom | TaskbarEdge::Top => {
             let center_x = w.widget_x + w.widget_width / 2;
             let max_span = (w.bar_width - pop_w).max(0);
             if center_x >= w.bar_width / 2 {
-                let desired_right = w.bar_width - (w.widget_x + w.widget_width);
                 geo.anchor_left = false;
                 geo.anchor_right = true;
                 geo.margin_left = 0;
-                geo.margin_right = desired_right.clamp(0, max_span);
+                // Offset flush to the right screen edge (and square the right corner)
+                // whenever the extruded surface would still cover the taskbar widget.
+                if extruded && w.bar_width - pop_w <= w.widget_x {
+                    geo.margin_right = 0;
+                    geo.border_widths[1] = 0;
+                    geo.corner_radii[1] = 0;
+                    geo.corner_radii[2] = 0;
+                } else {
+                    let desired_right = w.bar_width - (w.widget_x + w.widget_width);
+                    geo.margin_right = desired_right.clamp(0, max_span);
+                }
             } else {
                 geo.anchor_left = true;
                 geo.anchor_right = false;
-                geo.margin_left = w.widget_x.clamp(0, max_span);
                 geo.margin_right = 0;
+                // Offset flush to the left screen edge (and square the left corner)
+                // whenever the extruded surface would still cover the taskbar widget.
+                if extruded && w.widget_x + w.widget_width <= pop_w {
+                    geo.margin_left = 0;
+                    geo.border_widths[3] = 0;
+                    geo.corner_radii[0] = 0;
+                    geo.corner_radii[3] = 0;
+                } else {
+                    geo.margin_left = w.widget_x.clamp(0, max_span);
+                }
             }
         }
         TaskbarEdge::Right | TaskbarEdge::Left => {
             let center_y = w.widget_y + w.widget_height / 2;
             let max_span = (w.bar_height - pop_h).max(0);
             if center_y >= w.bar_height / 2 {
-                let desired_bottom = w.bar_height - (w.widget_y + w.widget_height);
                 geo.anchor_top = false;
                 geo.anchor_bottom = true;
                 geo.margin_top = 0;
-                geo.margin_bottom = desired_bottom.clamp(0, max_span);
+                // Offset flush to the bottom screen edge (and square the bottom corner)
+                // whenever the extruded surface would still sit beside the taskbar widget.
+                if extruded && w.bar_height - pop_h <= w.widget_y {
+                    geo.margin_bottom = 0;
+                    geo.border_widths[2] = 0;
+                    geo.corner_radii[2] = 0;
+                    geo.corner_radii[3] = 0;
+                } else {
+                    let desired_bottom = w.bar_height - (w.widget_y + w.widget_height);
+                    geo.margin_bottom = desired_bottom.clamp(0, max_span);
+                }
             } else {
                 geo.anchor_top = true;
                 geo.anchor_bottom = false;
-                geo.margin_top = w.widget_y.clamp(0, max_span);
                 geo.margin_bottom = 0;
+                // Offset flush to the top screen edge (and square the top corner)
+                // whenever the extruded surface would still sit beside the taskbar widget.
+                if extruded && w.widget_y + w.widget_height <= pop_h {
+                    geo.margin_top = 0;
+                    geo.border_widths[0] = 0;
+                    geo.corner_radii[0] = 0;
+                    geo.corner_radii[1] = 0;
+                } else {
+                    geo.margin_top = w.widget_y.clamp(0, max_span);
+                }
             }
         }
     }
@@ -526,7 +564,7 @@ bar {
     }
 
     #[test]
-    fn aligns_to_clock_pill_and_keeps_rail_pinned_on_right() {
+    fn snaps_flush_to_screen_edge_when_surface_still_covers_clock_widget() {
         let hints = TaskbarHints::default();
         let widget = WidgetAnchorHint {
             edge: TaskbarEdge::Bottom,
@@ -539,12 +577,65 @@ bar {
             widget_width: 140,
             widget_height: 45,
         };
+        // 1920 - 340 = 1580 <= 1700 -> snapping flush to the right screen edge still
+        // covers the entire clock widget [1700, 1840], so attach flush & square top-right.
         let geo = resolve_aligned_anchor_geometry(&hints, Some(&widget), 340, 360);
         assert!(geo.anchor_right && !geo.anchor_left);
         assert!(!geo.rail_on_left());
-        assert_eq!(geo.margin_right, 80);
+        assert_eq!(geo.margin_right, 0);
+        assert_eq!(geo.border_widths, [1, 0, 0, 1]);
+        assert_eq!(geo.corner_radii, [10, 0, 0, 0]);
         let span = geo.bar_gap_span(340, 360, Some(&widget), 1920).unwrap();
-        assert_eq!(span, (1500, 1840));
+        assert_eq!(span, (1580, 1920));
+
+        // Left-side clock near left screen edge snaps flush-left & squares top-left.
+        let left_widget = WidgetAnchorHint {
+            widget_x: 40,
+            widget_width: 140,
+            ..widget.clone()
+        };
+        let geo_l = resolve_aligned_anchor_geometry(&hints, Some(&left_widget), 340, 360);
+        assert!(geo_l.anchor_left && !geo_l.anchor_right);
+        assert_eq!(geo_l.margin_left, 0);
+        assert_eq!(geo_l.border_widths, [1, 1, 0, 0]);
+        assert_eq!(geo_l.corner_radii, [0, 10, 0, 0]);
+    }
+
+    #[test]
+    fn stays_widget_aligned_when_screen_edge_snap_would_miss_widget_or_bar_floats() {
+        let hints = TaskbarHints::default();
+        let mid_widget = WidgetAnchorHint {
+            edge: TaskbarEdge::Bottom,
+            output: Some("DP-1".into()),
+            margin_px: 0,
+            bar_width: 1920,
+            bar_height: 53,
+            widget_x: 1000,
+            widget_y: 4,
+            widget_width: 140,
+            widget_height: 45,
+        };
+        // 1920 - 340 = 1580 > 1000 -> would not cover the widget; keep widget-aligned & both corners rounded.
+        let geo = resolve_aligned_anchor_geometry(&hints, Some(&mid_widget), 340, 360);
+        assert_eq!(geo.margin_right, 780);
+        assert_eq!(geo.border_widths, [1, 1, 0, 1]);
+        assert_eq!(geo.corner_radii, [10, 10, 0, 0]);
+
+        // Floating taskbar never snaps flush or strips corners.
+        let float_hints = TaskbarHints {
+            margin_px: 8,
+            ..TaskbarHints::default()
+        };
+        let edge_widget = WidgetAnchorHint {
+            widget_x: 1700,
+            widget_width: 140,
+            ..mid_widget
+        };
+        let geo_f = resolve_aligned_anchor_geometry(&float_hints, Some(&edge_widget), 340, 360);
+        assert!(!geo_f.is_extruded());
+        assert_eq!(geo_f.margin_right, 80);
+        assert_eq!(geo_f.border_widths, [1, 1, 1, 1]);
+        assert_eq!(geo_f.corner_radii, [12, 12, 12, 12]);
     }
 
     #[test]

@@ -1,0 +1,1 @@
+- Offset `kanso-calendar`'s extruded surface flush against the adjacent screen edge (removing the screen-edge border and outer rounded corner via `.flush-*`) whenever the surface still sits above the taskbar clock widget.
