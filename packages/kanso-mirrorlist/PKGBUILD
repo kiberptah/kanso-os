@@ -3,7 +3,7 @@
 pkgname=kanso-mirrorlist
 _snapshot_date='2026/11/27'
 pkgver=2026.11.27
-pkgrel=1
+pkgrel=2
 pkgdesc='Kanso OS staged Arch Linux snapshot mirrorlist (managed package; zero-reinstall stage migration)'
 arch=('any')
 url='https://github.com/kiberptah/kanso-os'

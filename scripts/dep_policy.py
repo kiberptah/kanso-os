@@ -172,7 +172,7 @@ ALLOWED_TRANSITIVE_EDGES: frozenset[tuple[str, str]] = frozenset(
     }
 )
 
-_DEP_RE = re.compile(r"^([^<>=:\s]+)(?:(>=|<=|=|>|<)([^:\s]+))?")
+_DEP_RE = re.compile(r"^([^<>=:\s]+)(?:(>=|<=|=|>|<)([^\s]+))?")
 
 
 def strip_dep_name(dep: str) -> str:

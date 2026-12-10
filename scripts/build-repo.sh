@@ -271,7 +271,7 @@ build_one_pkgdir() {
 
     # Stage monorepo configs/ or apps/ archive cleanly inside the isolated chroot build dir
     if [[ "${pkgname}" == "kanso-desktop-config" ]]; then
-        tar -C "${REPO_ROOT}" -czf "${stage_dir}/configs.tar.gz" configs
+        tar -C "${REPO_ROOT}" --exclude='__pycache__' -czf "${stage_dir}/configs.tar.gz" configs
     elif [[ "${pkgname}" == "kanso-settings" ]]; then
         tar -C "${REPO_ROOT}/apps" --exclude='target' -czf "${stage_dir}/kanso-settings-src.tar.gz" kanso-settings
     elif [[ "${pkgname}" == "kanso-launcher" ]]; then
@@ -383,6 +383,7 @@ main() {
         ttf-outfit
         xfce-polkit
         paru
+        kanso-desktop-config
     )
     local seen_local=" "
     local pkg

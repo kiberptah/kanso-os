@@ -184,7 +184,8 @@ class TestLintGuards(unittest.TestCase):
             conf.write_text("[options]\nArchitecture = x86_64\n[fixture]\nServer = file:///nonexistent\n", encoding="utf-8")
             pkgs = (
                 ("glibc", "2.40-1", [], []),
-                ("gtk3", "3.24.43-1", ["glibc>=2.27"], []),
+                ("libpipewire", "1:1.6.12-1", ["glibc"], []),
+                ("gtk3", "3.24.43-1", ["glibc>=2.27", "libpipewire=1:1.6.12-1"], []),
                 ("wayland", "1.23.1-1", ["glibc"], []),
                 ("kwindowsystem", "6.10.0-1", ["glibc"], ["window-capability=1"]),
                 ("kvantum", "1.1.3-1", ["window-capability>=1", "glibc"], []),
