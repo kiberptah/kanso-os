@@ -8,7 +8,7 @@ use gtk::gdk::{Cursor, Display, EventMask, Monitor, NotifyType, RGBA};
 use gtk::gio::{Cancellable, File, FileMonitor, FileMonitorFlags};
 use gtk::glib;
 use gtk::pango::{
-    AttrColor, AttrInt, AttrList, EllipsizeMode, FontDescription, Weight, SCALE as PANGO_SCALE,
+    AttrColor, AttrFontFeatures, AttrInt, AttrList, EllipsizeMode, Weight, SCALE as PANGO_SCALE,
 };
 use gtk::prelude::*;
 use gtk::{
@@ -17,7 +17,9 @@ use gtk::{
     ScrolledWindow, SelectionMode, Stack, StackTransitionType, StateFlags, Widget, Window,
     WindowType,
 };
-use kanso_calendar_core::calendar::{CalendarLocaleNames, CivilDate, LocalDateTime};
+use kanso_calendar_core::calendar::{
+    refresh_local_timezone, CalendarLocaleNames, CivilDate, LocalDateTime,
+};
 use kanso_calendar_core::calendar_view::{format_relative_day, year_block_start, CalendarZoom};
 use kanso_calendar_core::ipc::{send_sibling_hide, IpcRequest, IpcResponse};
 use kanso_calendar_core::model::{
@@ -25,10 +27,10 @@ use kanso_calendar_core::model::{
 };
 use kanso_calendar_core::paths::KansoCalendarPaths;
 use kanso_calendar_core::smart_time::{
-    find_time_in_text, format_duration_short, format_hm, strip_time_from_title,
+    find_time_in_text, format_duration_short, format_hm_mode, strip_time_from_title,
 };
 use kanso_calendar_core::taskbar::{
-    load_taskbar_hints, load_widget_anchor_hint, resolve_aligned_anchor_geometry,
+    load_taskbar_hints, load_widget_anchor_hint, resolve_aligned_anchor_geometry_with_snap_ref,
     resolve_anchor_geometry, AnchorGeometry, ExtrudedSurfaceState, SurfaceRect, TaskbarEdge,
     TaskbarHints, WidgetAnchorHint,
 };
@@ -55,7 +57,11 @@ const MENU_PANE_WIDTH_PX: i32 = 312;
 const RAIL_WIDTH_PX: i32 = 46;
 const COLLAPSED_WIDTH_PX: i32 = CAL_PANE_WIDTH_PX + RAIL_WIDTH_PX;
 const MENU_SLIDE_MS: u32 = 240;
-const TIMER_TICK_MS: u64 = 200;
+const TIMER_TICK_MS: u64 = 100;
+
+thread_local! {
+    static HAND_HOVER_DEPTH: Cell<usize> = const { Cell::new(0) };
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ComposerMode {
@@ -84,6 +90,7 @@ fn rgba_to_pango_u16(c: f64) -> u16 {
 }
 
 fn reset_window_cursor(window: &Window) {
+    HAND_HOVER_DEPTH.with(|c| c.set(0));
     if let Some(gdk_win) = window.window() {
         gdk_win.set_cursor(None);
     }
@@ -96,32 +103,62 @@ fn set_widget_cursor<W: WidgetExt>(widget: &W, name: Option<&str>) {
     }
 }
 
-/// Shows a hand (`pointer`) cursor strictly while hovering sensitive interactive controls,
-/// resetting cleanly on leave, hide, unmap, or destroy so it never overrides the whole window.
+/// Shows a hand (`pointer`) cursor while hovering sensitive interactive controls,
+/// using a ref-counted hover depth so moving directly across adjacent windowless GTK3
+/// buttons never flickers back to the default arrow.
 fn set_hand_cursor(widget: &impl IsA<Widget>) {
     let w = widget.upcast_ref::<Widget>();
     w.add_events(EventMask::ENTER_NOTIFY_MASK | EventMask::LEAVE_NOTIFY_MASK);
-    w.connect_enter_notify_event(|w, _| {
-        set_widget_cursor(w, w.is_sensitive().then_some("pointer"));
-        glib::Propagation::Proceed
-    });
-    w.connect_leave_notify_event(|w, ev| {
-        if ev.detail() != NotifyType::Inferior {
-            set_widget_cursor(w, None);
+    let active = Rc::new(Cell::new(false));
+    let enter_flag = Rc::clone(&active);
+    w.connect_enter_notify_event(move |w, _| {
+        if w.is_sensitive() && !enter_flag.replace(true) {
+            HAND_HOVER_DEPTH.with(|c| {
+                let next = c.get().saturating_add(1);
+                c.set(next);
+                if next == 1 {
+                    set_widget_cursor(w, Some("pointer"));
+                }
+            });
         }
         glib::Propagation::Proceed
     });
-    w.connect_state_flags_changed(|w, _| {
-        let flags = w.state_flags();
-        if flags.contains(StateFlags::PRELIGHT) {
-            set_widget_cursor(w, w.is_sensitive().then_some("pointer"));
+    let leave_flag = Rc::clone(&active);
+    w.connect_leave_notify_event(move |w, ev| {
+        if ev.detail() != NotifyType::Inferior && leave_flag.replace(false) {
+            HAND_HOVER_DEPTH.with(|c| {
+                let next = c.get().saturating_sub(1);
+                c.set(next);
+                if next == 0 {
+                    set_widget_cursor(w, None);
+                }
+            });
+        }
+        glib::Propagation::Proceed
+    });
+    let hide_flag = Rc::clone(&active);
+    w.connect_hide(move |w| {
+        if hide_flag.replace(false) {
+            HAND_HOVER_DEPTH.with(|c| {
+                let next = c.get().saturating_sub(1);
+                c.set(next);
+                if next == 0 {
+                    set_widget_cursor(w, None);
+                }
+            });
         }
     });
-    w.connect_hide(|w| {
-        set_widget_cursor(w, None);
-    });
-    w.connect_unmap(|w| {
-        set_widget_cursor(w, None);
+    let unmap_flag = Rc::clone(&active);
+    w.connect_unmap(move |w| {
+        if unmap_flag.replace(false) {
+            HAND_HOVER_DEPTH.with(|c| {
+                let next = c.get().saturating_sub(1);
+                c.set(next);
+                if next == 0 {
+                    set_widget_cursor(w, None);
+                }
+            });
+        }
     });
 }
 
@@ -252,6 +289,7 @@ struct DaemonState {
     selected_date: CivilDate,
     clock_hm_label: Label,
     clock_sec_label: Label,
+    clock_meridiem_label: Label,
     date_sub_label: Label,
     month_pill_btn: Button,
     month_pill_label: Label,
@@ -275,6 +313,7 @@ struct DaemonState {
     time_popover_box: GtkBox,
     composer_mode: ComposerMode,
     composer_mode_manual: bool,
+    composer_time_overridden: bool,
     composer_hour: u8,
     composer_minute: u8,
     composer_duration_min: u16,
@@ -302,6 +341,7 @@ struct DaemonState {
 
     // Zones panel widgets & state
     zones_count_label: Label,
+    zones_scroll: ScrolledWindow,
     zones_list_box: GtkBox,
     zone_search_open: bool,
     zone_search_query: String,
@@ -312,11 +352,17 @@ struct DaemonState {
     last_output: Option<String>,
     last_published_state: Option<ExtrudedSurfaceState>,
     last_backdrop_input_shape: Option<(i32, i32, SurfaceRect)>,
+    last_self_config_write: Option<Instant>,
     reload_timer: Option<glib::SourceId>,
     _monitors: Vec<FileMonitor>,
 }
 
 impl DaemonState {
+    fn save_config(&mut self) {
+        self.last_self_config_write = Some(Instant::now());
+        let _ = self.config.save(&self.paths);
+    }
+
     fn current_popup_size(&self) -> (i32, i32) {
         let (_, nat) = self.window.preferred_size();
         if self.visible && self.window.is_mapped() {
@@ -451,10 +497,12 @@ impl DaemonState {
 
     fn apply_anchor_for_size(&mut self, popup_w: i32, popup_h: i32, force_classes: bool) {
         let geo = if self.widget_hint.is_some() {
-            resolve_aligned_anchor_geometry(
+            resolve_aligned_anchor_geometry_with_snap_ref(
                 &self.taskbar_hints,
                 self.widget_hint.as_ref(),
                 popup_w,
+                popup_h,
+                COLLAPSED_WIDTH_PX,
                 popup_h,
             )
         } else {
@@ -537,7 +585,7 @@ impl DaemonState {
         if self.timer_editing {
             self.timer_editing = false;
             self.config.prune_empty_timer_presets();
-            let _ = self.config.save(&self.paths);
+            self.save_config();
         }
         self.time_popover_open = false;
         self.time_popover_revealer.set_transition_duration(0);
@@ -546,6 +594,8 @@ impl DaemonState {
 
         self.zone_search_open = false;
         self.zone_search_query.clear();
+        self.composer_time_overridden = false;
+        self.window.set_focus(None::<&Widget>);
 
         self.view_year = self.today.year;
         self.view_month = self.today.month;
@@ -577,10 +627,14 @@ impl DaemonState {
 
         let was_visible = self.visible;
         let was_closing = self.extrude_anim.is_closing();
+        refresh_local_timezone();
         let now = LocalDateTime::now();
         self.sync_date_rollover(now.date);
 
         if let Some(p) = panel {
+            if !was_visible || was_closing {
+                self.reset_transient_submenus_instant();
+            }
             self.set_active_panel(Some(p));
         } else if !was_visible || was_closing {
             // Reopening via clock click / `toggle` / `show` always lands on the
@@ -639,7 +693,7 @@ impl DaemonState {
         if self.timer_editing {
             self.timer_editing = false;
             self.config.prune_empty_timer_presets();
-            let _ = self.config.save(&self.paths);
+            self.save_config();
             self.rebuild_timer_presets_ui();
         }
         if layer_shell::is_supported() {
@@ -677,12 +731,14 @@ impl DaemonState {
     }
 
     fn reload_all(&mut self) {
+        refresh_local_timezone();
         self.config = CalendarConfig::load(&self.paths);
         self.plans = PlansStore::load(&self.paths);
         self.locale_names = CalendarLocaleNames::from_env();
         self.refresh_anchor(None);
         reload_provider(&self.provider, &self.paths, &self.anchor);
         self.refresh_clock_labels();
+        self.sync_time_pill_label();
         self.calendar_canvas.sync_config(
             self.taskbar_hints.week_starts_on_sunday,
             self.config.show_week_numbers,
@@ -705,11 +761,16 @@ impl DaemonState {
         if self.timer_editing && next != Some(RailPanel::Timer) {
             self.timer_editing = false;
             self.config.prune_empty_timer_presets();
-            let _ = self.config.save(&self.paths);
+            self.save_config();
         }
         if next != Some(RailPanel::Zones) && self.zone_search_open {
             self.zone_search_open = false;
             self.zone_search_query.clear();
+        }
+        if next != Some(RailPanel::Plans) {
+            self.time_popover_open = false;
+            self.time_popover_revealer.set_reveal_child(false);
+            self.window.set_focus(None::<&Widget>);
         }
         self.active_panel = next;
         if let Some(panel) = next {
@@ -725,20 +786,9 @@ impl DaemonState {
                 RailPanel::Zones => self.rebuild_zones_list(),
             }
         } else {
-            self.time_popover_open = false;
-            self.time_popover_revealer.set_reveal_child(false);
             self.menu_revealer.set_reveal_child(false);
         }
         self.sync_rail_buttons();
-        if self.visible {
-            let target_w = if next.is_some() {
-                COLLAPSED_WIDTH_PX + MENU_PANE_WIDTH_PX
-            } else {
-                COLLAPSED_WIDTH_PX
-            };
-            let (_, cur_h) = self.current_popup_size();
-            self.apply_anchor_for_size(target_w, cur_h, false);
-        }
     }
 
     fn sync_rail_buttons(&self) {
@@ -763,12 +813,22 @@ impl DaemonState {
 
     fn refresh_clock_labels(&mut self) {
         let now = LocalDateTime::now();
-        self.clock_hm_label.set_text(&now.format_hm());
+        let (hm, meridiem) = now.format_hm_mode(self.taskbar_hints.clock_24h);
+        self.clock_hm_label.set_text(&hm);
         self.clock_sec_label.set_text(&now.format_sec());
-        if self.config.show_seconds {
+        if self
+            .config
+            .effective_show_seconds(self.taskbar_hints.clock_show_seconds)
+        {
             self.clock_sec_label.show();
         } else {
             self.clock_sec_label.hide();
+        }
+        if let Some(mer) = meridiem {
+            self.clock_meridiem_label.set_text(mer);
+            self.clock_meridiem_label.show();
+        } else {
+            self.clock_meridiem_label.hide();
         }
         self.date_sub_label
             .set_text(&self.locale_names.format_long_subtitle(now.date));
@@ -797,8 +857,12 @@ impl DaemonState {
         let zoom = self.calendar_canvas.zoom();
         let (view_y, view_m) = (self.view_year, self.view_month);
 
-        self.month_pill_label
-            .set_text(self.locale_names.month_name(view_m));
+        let month_text = if zoom == CalendarZoom::Years {
+            self.locale_names.month_short(view_m)
+        } else {
+            self.locale_names.month_name(view_m)
+        };
+        self.month_pill_label.set_text(month_text);
         let year_text = match zoom {
             CalendarZoom::Years => {
                 let start = year_block_start(view_y);
@@ -827,6 +891,8 @@ impl DaemonState {
 
         self.footer_week_label
             .set_text(&format!("W{}", self.selected_date.iso_week()));
+        self.footer_week_label
+            .set_visible(self.config.show_week_numbers);
         self.footer_rel_label
             .set_text(&format_relative_day(self.selected_date, self.today));
 
@@ -929,9 +995,11 @@ impl DaemonState {
                 let title_lbl = Label::new(Some(&ev.title));
                 title_lbl.set_halign(Align::Start);
                 title_lbl.set_ellipsize(EllipsizeMode::End);
+                title_lbl.set_tooltip_text(Some(&ev.title));
                 title_lbl.style_context().add_class("kanso-caption-strong");
 
-                let time_lbl = Label::new(Some(&ev.formatted_time()));
+                let time_lbl =
+                    Label::new(Some(&ev.formatted_time_mode(self.taskbar_hints.clock_24h)));
                 time_lbl.set_halign(Align::Start);
                 time_lbl.style_context().add_class("kanso-micro");
                 time_lbl.style_context().add_class("kanso-cal-muted");
@@ -1025,6 +1093,7 @@ impl DaemonState {
                 txt.set_xalign(0.0);
                 txt.set_hexpand(true);
                 txt.set_ellipsize(EllipsizeMode::End);
+                txt.set_tooltip_text(Some(&td.text));
                 txt.style_context().add_class("kanso-caption");
                 if td.done {
                     txt.style_context().add_class("kanso-cal-todo-done");
@@ -1094,7 +1163,11 @@ impl DaemonState {
                 set_css_class(&self.time_pill_btn, "has-time", false);
             }
             ComposerMode::Scheduled => {
-                let hm = format_hm(self.composer_hour, self.composer_minute);
+                let hm = format_hm_mode(
+                    self.composer_hour,
+                    self.composer_minute,
+                    self.taskbar_hints.clock_24h,
+                );
                 let label = if self.composer_duration_min > 0 {
                     format!(
                         "{hm} · {}",
@@ -1121,6 +1194,7 @@ impl DaemonState {
         mode_row.set_homogeneous(true);
         let todo_btn = Button::with_label("To-do");
         todo_btn.set_relief(gtk::ReliefStyle::None);
+        todo_btn.set_can_focus(false);
         todo_btn.style_context().add_class("kanso-cal-seg-btn");
         todo_btn.style_context().add_class("kanso-micro-strong");
         set_css_class(
@@ -1145,6 +1219,7 @@ impl DaemonState {
 
         let sched_btn = Button::with_label("Scheduled");
         sched_btn.set_relief(gtk::ReliefStyle::None);
+        sched_btn.set_can_focus(false);
         sched_btn.style_context().add_class("kanso-cal-seg-btn");
         sched_btn.style_context().add_class("kanso-micro-strong");
         set_css_class(
@@ -1189,13 +1264,14 @@ impl DaemonState {
                 let guard = Rc::new(Cell::new(false));
                 let guard_chg = Rc::clone(&guard);
                 h_entry.connect_changed(move |ent| {
-                    if let Some(v) = sanitize_two_digit_entry(ent, 23, &guard_chg) {
-                        if let Some(rc) = w.upgrade() {
-                            if let Ok(mut st) = rc.try_borrow_mut() {
-                                st.composer_hour = v;
-                                st.composer_mode_manual = true;
-                                st.sync_time_pill_label();
-                            }
+                    let v = sanitize_two_digit_entry(ent, 23, &guard_chg).unwrap_or(0);
+                    if let Some(rc) = w.upgrade() {
+                        if let Ok(mut st) = rc.try_borrow_mut() {
+                            st.composer_hour = v;
+                            st.composer_mode_manual = true;
+                            st.composer_time_overridden = true;
+                            st.reapply_entry_time_highlight();
+                            st.sync_time_pill_label();
                         }
                     }
                 });
@@ -1238,13 +1314,14 @@ impl DaemonState {
                 let guard = Rc::new(Cell::new(false));
                 let guard_chg = Rc::clone(&guard);
                 m_entry.connect_changed(move |ent| {
-                    if let Some(v) = sanitize_two_digit_entry(ent, 59, &guard_chg) {
-                        if let Some(rc) = w.upgrade() {
-                            if let Ok(mut st) = rc.try_borrow_mut() {
-                                st.composer_minute = v;
-                                st.composer_mode_manual = true;
-                                st.sync_time_pill_label();
-                            }
+                    let v = sanitize_two_digit_entry(ent, 59, &guard_chg).unwrap_or(0);
+                    if let Some(rc) = w.upgrade() {
+                        if let Ok(mut st) = rc.try_borrow_mut() {
+                            st.composer_minute = v;
+                            st.composer_mode_manual = true;
+                            st.composer_time_overridden = true;
+                            st.reapply_entry_time_highlight();
+                            st.sync_time_pill_label();
                         }
                     }
                 });
@@ -1297,6 +1374,7 @@ impl DaemonState {
                 };
                 let chip = Button::with_label(&text);
                 chip.set_relief(gtk::ReliefStyle::None);
+                chip.set_can_focus(false);
                 chip.style_context().add_class("kanso-cal-chip");
                 chip.style_context().add_class("kanso-micro-strong");
                 set_css_class(&chip, "active", self.composer_duration_min == dur);
@@ -1326,7 +1404,7 @@ impl DaemonState {
 
     fn reapply_entry_time_highlight(&self) {
         let attrs = AttrList::new();
-        if self.composer_mode == ComposerMode::Scheduled {
+        if self.composer_mode == ComposerMode::Scheduled && !self.composer_time_overridden {
             let text = self.plans_entry.text().to_string();
             if let Some(hit) = find_time_in_text(&text) {
                 let accent = lookup_accent_rgba(&self.plans_entry);
@@ -1359,6 +1437,7 @@ impl DaemonState {
                 self.last_caught_token = Some(hit.token);
                 self.composer_mode = ComposerMode::Scheduled;
                 self.composer_mode_manual = false;
+                self.composer_time_overridden = false;
                 self.composer_hour = hit.hour;
                 self.composer_minute = hit.minute;
                 self.sync_time_pill_label();
@@ -1423,6 +1502,7 @@ impl DaemonState {
 
         self.composer_mode = ComposerMode::Todo;
         self.composer_mode_manual = false;
+        self.composer_time_overridden = false;
         self.composer_duration_min = 0;
         self.last_caught_token = None;
         self.time_popover_open = false;
@@ -1486,7 +1566,7 @@ impl DaemonState {
         self.timer_remaining_secs = new_rem;
 
         if self.visible {
-            self.timer_pulse_phase = (self.timer_pulse_phase + 0.36) % (2.0 * PI);
+            self.timer_pulse_phase = (self.timer_pulse_phase + 0.18) % (2.0 * PI);
             self.rail_timer_btn.queue_draw();
         }
 
@@ -1504,9 +1584,10 @@ impl DaemonState {
             return glib::ControlFlow::Break;
         }
 
-        if changed && self.visible && self.active_panel == Some(RailPanel::Timer) {
+        if self.visible && self.active_panel == Some(RailPanel::Timer) {
             self.timer_ring_area.queue_draw();
         }
+        let _ = changed;
         glib::ControlFlow::Continue
     }
 
@@ -1611,7 +1692,7 @@ impl DaemonState {
                                         'm' => p.minutes = parsed,
                                         _ => p.seconds = parsed,
                                     }
-                                    let _ = st.config.save(&st.paths);
+                                    st.save_config();
                                 }
                             }
                         }
@@ -1657,31 +1738,36 @@ impl DaemonState {
 
             row.pack_start(&fields, true, true, 0);
 
-            if can_delete {
-                let del = Button::new();
-                del.set_relief(gtk::ReliefStyle::None);
-                del.set_can_focus(false);
-                del.style_context().add_class("kanso-cal-row-del");
-                let img = Image::from_icon_name(Some("window-close-symbolic"), IconSize::Menu);
-                img.set_pixel_size(12);
-                del.set_image(Some(&img));
-                set_hand_cursor(&del);
-                let w_d = weak.clone();
-                del.connect_clicked(move |_| {
-                    if let Some(rc) = w_d.upgrade() {
-                        let mut st = rc.borrow_mut();
-                        if st.config.timer_presets.len() > 1 && idx < st.config.timer_presets.len()
-                        {
-                            st.config.timer_presets.remove(idx);
-                            let _ = st.config.save(&st.paths);
-                            st.rebuild_timer_presets_ui();
-                        }
+            let del = Button::new();
+            del.set_relief(gtk::ReliefStyle::None);
+            del.set_can_focus(false);
+            del.set_sensitive(can_delete);
+            del.set_tooltip_text(Some(if can_delete {
+                "Remove preset"
+            } else {
+                "At least one preset is required"
+            }));
+            del.style_context().add_class("kanso-cal-row-del");
+            del.style_context().add_class("preset-del");
+            let img = Image::from_icon_name(Some("window-close-symbolic"), IconSize::Menu);
+            img.set_pixel_size(12);
+            del.set_image(Some(&img));
+            set_hand_cursor(&del);
+            let w_d = weak.clone();
+            del.connect_clicked(move |_| {
+                if let Some(rc) = w_d.upgrade() {
+                    let mut st = rc.borrow_mut();
+                    if st.config.timer_presets.len() > 1 && idx < st.config.timer_presets.len() {
+                        st.config.timer_presets.remove(idx);
+                        st.save_config();
+                        st.rebuild_timer_presets_ui();
                     }
-                });
-                row.pack_end(&del, false, false, 0);
-            }
+                }
+            });
+            row.pack_end(&del, false, false, 0);
 
-            self.timer_edit_list.pack_start(&row, false, false, 0);
+            let row_wrap = wrap_hover_row(&row);
+            self.timer_edit_list.pack_start(&row_wrap, false, false, 0);
         }
         self.timer_edit_list.show_all();
     }
@@ -1693,6 +1779,7 @@ impl DaemonState {
 
         let weak = self.self_weak.clone();
         let now = LocalDateTime::now();
+        let use_24h = self.taskbar_hints.clock_24h;
         self.last_zones_minute = Some((now.date, now.hour, now.minute));
 
         // Pinned Local row
@@ -1707,11 +1794,21 @@ impl DaemonState {
         l_off.style_context().add_class("kanso-cal-muted");
         l_left.pack_start(&l_city, false, false, 0);
         l_left.pack_start(&l_off, false, false, 0);
-        let l_time = Label::new(Some(&now.format_hm()));
+        let (l_hm, l_mer) = now.format_hm_mode(use_24h);
+        let l_time_str = match l_mer {
+            Some(m) => format!("{l_hm} {m}"),
+            None => l_hm,
+        };
+        let l_time = Label::new(Some(&l_time_str));
         l_time.style_context().add_class("kanso-caption-heading");
         l_time.style_context().add_class("kanso-monospace");
+        // Invisible 20px spacer matching the remove button column on user cities so all
+        // clock times align vertically in a single crisp column.
+        let l_spacer = GtkBox::new(Orientation::Horizontal, 0);
+        l_spacer.set_size_request(20, 20);
         local_row.pack_start(&l_left, true, true, 0);
-        local_row.pack_end(&l_time, false, false, 0);
+        local_row.pack_end(&l_spacer, false, false, 0);
+        local_row.pack_end(&l_time, false, false, 2);
         let local_wrap = wrap_hover_row(&local_row);
         self.zones_list_box.pack_start(&local_wrap, false, false, 0);
 
@@ -1724,10 +1821,12 @@ impl DaemonState {
             rendered_cities += 1;
             let row = GtkBox::new(Orientation::Horizontal, 6);
             row.style_context().add_class("kanso-cal-zone-row");
+            row.set_tooltip_text(Some(&zc.iana));
 
             let left = GtkBox::new(Orientation::Horizontal, 5);
             left.set_hexpand(true);
             let city_lbl = Label::new(Some(&zc.city));
+            city_lbl.set_halign(Align::Start);
             city_lbl.set_ellipsize(EllipsizeMode::End);
             city_lbl.style_context().add_class("kanso-caption-strong");
             let abbr_lbl = Label::new(Some(&zc.abbrev));
@@ -1737,10 +1836,11 @@ impl DaemonState {
             left.pack_start(&abbr_lbl, false, false, 0);
 
             let shift = zc.format_day_shift();
+            let base_hm = zc.format_hm_mode(use_24h);
             let time_text = if shift.is_empty() {
-                zc.format_hm()
+                base_hm
             } else {
-                format!("{} {shift}", zc.format_hm())
+                format!("{base_hm} {shift}")
             };
             let time_lbl = Label::new(Some(&time_text));
             time_lbl.style_context().add_class("kanso-caption-heading");
@@ -1749,6 +1849,7 @@ impl DaemonState {
             let del = Button::new();
             del.set_relief(gtk::ReliefStyle::None);
             del.set_can_focus(false);
+            del.set_tooltip_text(Some("Remove timezone"));
             del.style_context().add_class("kanso-cal-row-del");
             let img = Image::from_icon_name(Some("window-close-symbolic"), IconSize::Menu);
             img.set_pixel_size(12);
@@ -1760,7 +1861,7 @@ impl DaemonState {
                 if let Some(rc) = w_d.upgrade() {
                     let mut st = rc.borrow_mut();
                     st.config.zones.retain(|z| z != &z_id);
-                    let _ = st.config.save(&st.paths);
+                    st.save_config();
                     st.rebuild_zones_list();
                 }
             });
@@ -1800,7 +1901,9 @@ impl DaemonState {
             let close_btn = Button::new();
             close_btn.set_relief(gtk::ReliefStyle::None);
             close_btn.set_can_focus(false);
+            close_btn.set_tooltip_text(Some("Close search"));
             close_btn.style_context().add_class("kanso-cal-row-del");
+            close_btn.style_context().add_class("always-visible");
             let close_img = Image::from_icon_name(Some("window-close-symbolic"), IconSize::Menu);
             close_img.set_pixel_size(12);
             close_btn.set_image(Some(&close_img));
@@ -1827,6 +1930,7 @@ impl DaemonState {
                 &self.zone_catalog,
                 &self.zone_search_query,
                 &self.config.zones,
+                use_24h,
                 &weak,
             );
             search_card.pack_start(&results_box, false, false, 0);
@@ -1843,6 +1947,7 @@ impl DaemonState {
                                 &st.zone_catalog,
                                 &st.zone_search_query,
                                 &st.config.zones,
+                                st.taskbar_hints.clock_24h,
                                 &w,
                             );
                         }
@@ -1865,7 +1970,7 @@ impl DaemonState {
                         if let Some(iana) = top_iana {
                             if !st.config.zones.contains(&iana) {
                                 st.config.zones.push(iana);
-                                let _ = st.config.save(&st.paths);
+                                st.save_config();
                             }
                             st.zone_search_open = false;
                             st.zone_search_query.clear();
@@ -1879,7 +1984,10 @@ impl DaemonState {
                 .pack_start(&search_card, false, false, 2);
             self.zones_list_box.show_all();
             let ent_focus = entry.clone();
+            let z_scroll = self.zones_scroll.clone();
             glib::idle_add_local_once(move || {
+                let vadj = z_scroll.vadjustment();
+                vadj.set_value((vadj.upper() - vadj.page_size()).max(0.0));
                 if ent_focus.is_mapped() {
                     ent_focus.grab_focus();
                 }
@@ -1927,6 +2035,12 @@ impl DaemonState {
     }
 
     fn status_response(&self) -> IpcResponse {
+        let valid_zones = self
+            .config
+            .zones
+            .iter()
+            .filter(|z| resolve_zone_now(z).is_some())
+            .count();
         IpcResponse {
             ok: true,
             visible: self.visible,
@@ -1934,7 +2048,7 @@ impl DaemonState {
             timer_running: self.timer_running,
             timer_remaining_secs: self.timer_remaining_secs,
             active_plans: self.plans.total_active_count(),
-            zone_count: 1 + self.config.zones.len(),
+            zone_count: 1 + valid_zones,
             message: None,
         }
     }
@@ -1945,6 +2059,7 @@ fn populate_zone_results(
     catalog: &[ZoneCatalogEntry],
     query: &str,
     excluded: &[String],
+    use_24h: bool,
     weak: &Weak<RefCell<DaemonState>>,
 ) {
     for child in results_box.children() {
@@ -1962,10 +2077,12 @@ fn populate_zone_results(
             let btn = Button::new();
             btn.set_relief(gtk::ReliefStyle::None);
             btn.set_can_focus(false);
+            btn.set_tooltip_text(Some(&entry.iana));
             btn.style_context().add_class("kanso-cal-zone-result");
             set_hand_cursor(&btn);
 
             let row = GtkBox::new(Orientation::Horizontal, 6);
+            row.set_hexpand(true);
             let city_lbl = Label::new(Some(&entry.city));
             city_lbl.set_halign(Align::Start);
             city_lbl.set_ellipsize(EllipsizeMode::End);
@@ -1973,6 +2090,8 @@ fn populate_zone_results(
             row.pack_start(&city_lbl, false, false, 0);
             if !entry.region.is_empty() && entry.region != entry.city {
                 let reg_lbl = Label::new(Some(&entry.region));
+                reg_lbl.set_halign(Align::Start);
+                reg_lbl.set_ellipsize(EllipsizeMode::End);
                 reg_lbl.style_context().add_class("kanso-overline");
                 reg_lbl.style_context().add_class("kanso-cal-muted");
                 row.pack_start(&reg_lbl, false, false, 0);
@@ -1980,10 +2099,11 @@ fn populate_zone_results(
 
             if let Some(zc) = resolve_zone_now(&entry.iana) {
                 let shift = zc.format_day_shift();
+                let base_hm = zc.format_hm_mode(use_24h);
                 let t = if shift.is_empty() {
-                    zc.format_hm()
+                    base_hm
                 } else {
-                    format!("{} {shift}", zc.format_hm())
+                    format!("{base_hm} {shift}")
                 };
                 let t_lbl = Label::new(Some(&t));
                 t_lbl.style_context().add_class("kanso-micro-strong");
@@ -2000,7 +2120,7 @@ fn populate_zone_results(
                     let mut st = rc.borrow_mut();
                     if !st.config.zones.contains(&iana) {
                         st.config.zones.push(iana.clone());
-                        let _ = st.config.save(&st.paths);
+                        st.save_config();
                     }
                     st.zone_search_open = false;
                     st.zone_search_query.clear();
@@ -2037,6 +2157,7 @@ fn enable_rgba_visual(win: &Window) {
 
 fn build_backdrop() -> Window {
     let win = Window::new(WindowType::Toplevel);
+    win.set_title(BACKDROP_NAMESPACE);
     win.set_decorated(false);
     win.set_skip_taskbar_hint(true);
     win.set_skip_pager_hint(true);
@@ -2068,14 +2189,16 @@ fn build_backdrop() -> Window {
     win
 }
 
-fn draw_rail_dot(btn: &Button, cr: &Context, show: bool, alpha: f64) {
+fn draw_rail_dot(btn: &Button, cr: &Context, show: bool, alpha: f64, rail_on_left: bool) {
     if !show {
         return;
     }
     let w = f64::from(btn.allocated_width());
+    // Place the status dot on the edge opposite the active accent bar so they never crowd.
+    let cx = if rail_on_left { w - 7.5 } else { 7.5 };
     let accent = lookup_accent_rgba(btn);
     let _ = cr.save();
-    cr.arc(w - 7.0, 7.0, 2.7, 0.0, 2.0 * PI);
+    cr.arc(cx, 7.5, 2.6, 0.0, 2.0 * PI);
     cr.set_source_rgba(
         accent.red(),
         accent.green(),
@@ -2095,9 +2218,11 @@ pub fn run_daemon(paths: KansoCalendarPaths, show_on_start: bool) -> ExitCode {
     let taskbar_hints = load_taskbar_hints(&paths);
     let widget_hint = load_widget_anchor_hint(&paths);
     let anchor = if widget_hint.is_some() {
-        resolve_aligned_anchor_geometry(
+        resolve_aligned_anchor_geometry_with_snap_ref(
             &taskbar_hints,
             widget_hint.as_ref(),
+            COLLAPSED_WIDTH_PX,
+            370,
             COLLAPSED_WIDTH_PX,
             370,
         )
@@ -2167,14 +2292,25 @@ pub fn run_daemon(paths: KansoCalendarPaths, show_on_start: bool) -> ExitCode {
     let head_row = GtkBox::new(Orientation::Horizontal, 8);
     let clock_box = GtkBox::new(Orientation::Horizontal, 1);
     let clock_hm_label = Label::new(Some("00:00"));
+    clock_hm_label.style_context().add_class("kanso-title-1");
     clock_hm_label.style_context().add_class("kanso-cal-clock");
     let clock_sec_label = Label::new(Some(":00"));
     clock_sec_label.set_valign(Align::End);
+    clock_sec_label.style_context().add_class("kanso-caption");
     clock_sec_label
         .style_context()
         .add_class("kanso-cal-clock-sec");
+    let clock_meridiem_label = Label::new(Some("AM"));
+    clock_meridiem_label.set_valign(Align::End);
+    clock_meridiem_label
+        .style_context()
+        .add_class("kanso-overline");
+    clock_meridiem_label
+        .style_context()
+        .add_class("kanso-cal-clock-meridiem");
     clock_box.pack_start(&clock_hm_label, false, false, 0);
     clock_box.pack_start(&clock_sec_label, false, false, 0);
+    clock_box.pack_start(&clock_meridiem_label, false, false, 0);
 
     let date_sub_btn = Button::new();
     date_sub_btn.set_relief(gtk::ReliefStyle::None);
@@ -2185,6 +2321,8 @@ pub fn run_daemon(paths: KansoCalendarPaths, show_on_start: bool) -> ExitCode {
         .style_context()
         .add_class("kanso-cal-date-sub-btn");
     let date_sub_label = Label::new(Some(""));
+    date_sub_label.set_ellipsize(EllipsizeMode::End);
+    date_sub_label.set_max_width_chars(20);
     date_sub_label
         .style_context()
         .add_class("kanso-micro-medium");
@@ -2214,6 +2352,7 @@ pub fn run_daemon(paths: KansoCalendarPaths, show_on_start: bool) -> ExitCode {
         .add_class("kanso-cal-nav-pill");
     month_pill_btn.style_context().add_class("month-pill");
     let month_pill_label = Label::new(Some(""));
+    month_pill_label.set_ellipsize(EllipsizeMode::End);
     month_pill_label
         .style_context()
         .add_class("kanso-body-strong");
@@ -2397,15 +2536,16 @@ pub fn run_daemon(paths: KansoCalendarPaths, show_on_start: bool) -> ExitCode {
     plans_entry.style_context().add_class("kanso-cal-entry");
     plans_entry.style_context().add_class("kanso-micro");
 
-    let plans_add_btn = Button::with_label("+");
+    let plans_add_btn = Button::new();
     plans_add_btn.set_relief(gtk::ReliefStyle::None);
     plans_add_btn.set_can_focus(false);
+    plans_add_btn.set_tooltip_text(Some("Add plan"));
     plans_add_btn
         .style_context()
-        .add_class("kanso-cal-ghost-pill");
-    plans_add_btn
-        .style_context()
-        .add_class("kanso-caption-strong");
+        .add_class("kanso-cal-composer-add");
+    let plans_add_img = Image::from_icon_name(Some("list-add-symbolic"), IconSize::Menu);
+    plans_add_img.set_pixel_size(14);
+    plans_add_btn.set_image(Some(&plans_add_img));
     set_hand_cursor(&plans_add_btn);
 
     composer_row.pack_start(&time_pill_btn, false, false, 0);
@@ -2464,13 +2604,21 @@ pub fn run_daemon(paths: KansoCalendarPaths, show_on_start: bool) -> ExitCode {
     timer_ring_area.set_halign(Align::Center);
     timer_ring_page.pack_start(&timer_ring_area, false, false, 0);
 
+    let timer_presets_scroll = ScrolledWindow::new(gtk::Adjustment::NONE, gtk::Adjustment::NONE);
+    timer_presets_scroll.set_policy(PolicyType::Never, PolicyType::Automatic);
+    timer_presets_scroll.set_propagate_natural_height(true);
+    timer_presets_scroll.set_max_content_height(74);
+    timer_presets_scroll
+        .style_context()
+        .add_class("kanso-cal-scroll");
     let timer_presets_flow = FlowBox::new();
     timer_presets_flow.set_selection_mode(SelectionMode::None);
     timer_presets_flow.set_halign(Align::Center);
     timer_presets_flow.set_column_spacing(5);
     timer_presets_flow.set_row_spacing(5);
     timer_presets_flow.set_max_children_per_line(4);
-    timer_ring_page.pack_start(&timer_presets_flow, false, false, 0);
+    timer_presets_scroll.add(&timer_presets_flow);
+    timer_ring_page.pack_start(&timer_presets_scroll, false, false, 0);
 
     let timer_actions = GtkBox::new(Orientation::Horizontal, 8);
     timer_actions.set_halign(Align::Center);
@@ -2535,6 +2683,7 @@ pub fn run_daemon(paths: KansoCalendarPaths, show_on_start: bool) -> ExitCode {
     timer_edit_foot.set_margin_top(4);
     let timer_defaults_btn = Button::with_label("Defaults");
     timer_defaults_btn.set_relief(gtk::ReliefStyle::None);
+    timer_defaults_btn.set_can_focus(false);
     timer_defaults_btn
         .style_context()
         .add_class("kanso-cal-ghost-pill");
@@ -2545,6 +2694,7 @@ pub fn run_daemon(paths: KansoCalendarPaths, show_on_start: bool) -> ExitCode {
 
     let timer_done_btn = Button::with_label("Done");
     timer_done_btn.set_relief(gtk::ReliefStyle::None);
+    timer_done_btn.set_can_focus(false);
     timer_done_btn
         .style_context()
         .add_class("kanso-cal-accent-pill");
@@ -2624,6 +2774,8 @@ pub fn run_daemon(paths: KansoCalendarPaths, show_on_start: bool) -> ExitCode {
     // `window.show()` never flashes or un-hides them on subsequent opens.
     overlay.show_all();
     clock_sec_label.set_no_show_all(true);
+    clock_meridiem_label.set_no_show_all(true);
+    footer_week_label.set_no_show_all(true);
     timer_header_status.set_no_show_all(true);
 
     let initial_timer_secs = config
@@ -2665,6 +2817,7 @@ pub fn run_daemon(paths: KansoCalendarPaths, show_on_start: bool) -> ExitCode {
         selected_date: now.date,
         clock_hm_label,
         clock_sec_label,
+        clock_meridiem_label,
         date_sub_label,
         month_pill_btn: month_pill_btn.clone(),
         month_pill_label,
@@ -2686,6 +2839,7 @@ pub fn run_daemon(paths: KansoCalendarPaths, show_on_start: bool) -> ExitCode {
         time_popover_box,
         composer_mode: ComposerMode::Todo,
         composer_mode_manual: false,
+        composer_time_overridden: false,
         composer_hour: 17,
         composer_minute: 0,
         composer_duration_min: 0,
@@ -2709,6 +2863,7 @@ pub fn run_daemon(paths: KansoCalendarPaths, show_on_start: bool) -> ExitCode {
         timer_tick_source: None,
         timer_pulse_phase: 0.0,
         zones_count_label,
+        zones_scroll,
         zones_list_box,
         zone_search_open: false,
         zone_search_query: String::new(),
@@ -2717,6 +2872,7 @@ pub fn run_daemon(paths: KansoCalendarPaths, show_on_start: bool) -> ExitCode {
         last_output: None,
         last_published_state: None,
         last_backdrop_input_shape: None,
+        last_self_config_write: None,
         reload_timer: None,
         _monitors: Vec::new(),
     }));
@@ -2778,14 +2934,21 @@ pub fn run_daemon(paths: KansoCalendarPaths, show_on_start: bool) -> ExitCode {
                 if s.time_popover_open {
                     s.time_popover_open = false;
                     s.time_popover_revealer.set_reveal_child(false);
+                    if s.active_panel == Some(RailPanel::Plans) {
+                        s.plans_entry.grab_focus();
+                    } else {
+                        s.window.set_focus(None::<&Widget>);
+                    }
                 } else if s.zone_search_open {
                     s.zone_search_open = false;
                     s.zone_search_query.clear();
+                    s.window.set_focus(None::<&Widget>);
                     s.rebuild_zones_list();
                 } else if s.timer_editing {
                     s.timer_editing = false;
+                    s.window.set_focus(None::<&Widget>);
                     s.config.prune_empty_timer_presets();
-                    let _ = s.config.save(&s.paths);
+                    s.save_config();
                     s.rebuild_timer_presets_ui();
                 } else if s.calendar_canvas.zoom() != CalendarZoom::Days {
                     s.calendar_canvas.set_zoom(CalendarZoom::Days, true);
@@ -2796,34 +2959,51 @@ pub fn run_daemon(paths: KansoCalendarPaths, show_on_start: bool) -> ExitCode {
                 return glib::Propagation::Stop;
             }
 
-            // Do not hijack typing keys while an Entry widget has keyboard focus.
+            // Do not hijack typing keys while a visible, mapped Entry widget has keyboard focus.
             let focus_is_entry = win
                 .focused_widget()
-                .is_some_and(|w| w.downcast_ref::<Entry>().is_some());
+                .is_some_and(|w| w.is_mapped() && w.downcast_ref::<Entry>().is_some());
             if focus_is_entry {
                 return glib::Propagation::Proceed;
             }
 
             let mut s = st.borrow_mut();
+            let zoom = s.calendar_canvas.zoom();
             match key {
-                keys::Left if s.calendar_canvas.zoom() == CalendarZoom::Days => {
-                    let next = s.selected_date.add_days(-1);
-                    s.select_date_and_follow(next, false);
+                keys::Left => {
+                    if zoom == CalendarZoom::Days {
+                        let next = s.selected_date.add_days(-1);
+                        s.select_date_and_follow(next, false);
+                    } else {
+                        s.calendar_canvas.step_picker_selection(-1);
+                    }
                     glib::Propagation::Stop
                 }
-                keys::Right if s.calendar_canvas.zoom() == CalendarZoom::Days => {
-                    let next = s.selected_date.add_days(1);
-                    s.select_date_and_follow(next, false);
+                keys::Right => {
+                    if zoom == CalendarZoom::Days {
+                        let next = s.selected_date.add_days(1);
+                        s.select_date_and_follow(next, false);
+                    } else {
+                        s.calendar_canvas.step_picker_selection(1);
+                    }
                     glib::Propagation::Stop
                 }
-                keys::Up if s.calendar_canvas.zoom() == CalendarZoom::Days => {
-                    let next = s.selected_date.add_days(-7);
-                    s.select_date_and_follow(next, false);
+                keys::Up => {
+                    if zoom == CalendarZoom::Days {
+                        let next = s.selected_date.add_days(-7);
+                        s.select_date_and_follow(next, false);
+                    } else {
+                        s.calendar_canvas.step_picker_selection(-4);
+                    }
                     glib::Propagation::Stop
                 }
-                keys::Down if s.calendar_canvas.zoom() == CalendarZoom::Days => {
-                    let next = s.selected_date.add_days(7);
-                    s.select_date_and_follow(next, false);
+                keys::Down => {
+                    if zoom == CalendarZoom::Days {
+                        let next = s.selected_date.add_days(7);
+                        s.select_date_and_follow(next, false);
+                    } else {
+                        s.calendar_canvas.step_picker_selection(4);
+                    }
                     glib::Propagation::Stop
                 }
                 keys::Page_Up => {
@@ -2846,8 +3026,12 @@ pub fn run_daemon(paths: KansoCalendarPaths, show_on_start: bool) -> ExitCode {
                     s.jump_to_today();
                     glib::Propagation::Stop
                 }
-                keys::Return | keys::KP_Enter if s.calendar_canvas.zoom() == CalendarZoom::Days => {
-                    s.open_plans_for_selected_date();
+                keys::Return | keys::KP_Enter => {
+                    if zoom == CalendarZoom::Days {
+                        s.open_plans_for_selected_date();
+                    } else {
+                        s.calendar_canvas.confirm_picker_selection();
+                    }
                     glib::Propagation::Stop
                 }
                 _ => glib::Propagation::Proceed,
@@ -2997,7 +3181,7 @@ pub fn run_daemon(paths: KansoCalendarPaths, show_on_start: bool) -> ExitCode {
                 if let Ok(s) = st.try_borrow() {
                     let show_dot = s.active_panel != Some(RailPanel::Plans)
                         && s.plans.active_count_for(s.today) > 0;
-                    draw_rail_dot(&btn, &cr, show_dot, 0.95);
+                    draw_rail_dot(&btn, &cr, show_dot, 0.95, s.anchor.rail_on_left());
                 }
             }
             Some(false.to_value())
@@ -3012,7 +3196,7 @@ pub fn run_daemon(paths: KansoCalendarPaths, show_on_start: bool) -> ExitCode {
             ) {
                 if let Ok(s) = st.try_borrow() {
                     let pulse = 0.65 + 0.35 * s.timer_pulse_phase.sin();
-                    draw_rail_dot(&btn, &cr, s.timer_running, pulse);
+                    draw_rail_dot(&btn, &cr, s.timer_running, pulse, s.anchor.rail_on_left());
                 }
             }
             Some(false.to_value())
@@ -3047,6 +3231,8 @@ pub fn run_daemon(paths: KansoCalendarPaths, show_on_start: bool) -> ExitCode {
             s.time_popover_open = !s.time_popover_open;
             if s.time_popover_open {
                 s.rebuild_time_popover();
+            } else if s.active_panel == Some(RailPanel::Plans) {
+                s.plans_entry.grab_focus();
             }
             s.time_popover_revealer
                 .set_reveal_child(s.time_popover_open);
@@ -3083,9 +3269,18 @@ pub fn run_daemon(paths: KansoCalendarPaths, show_on_start: bool) -> ExitCode {
             cr.arc(cx, cy, radius, 0.0, 2.0 * PI);
             let _ = cr.stroke();
 
-            // Progress arc
+            // Smooth sub-second progress arc while running
             let frac = if s.timer_total_secs > 0 {
-                f64::from(s.timer_remaining_secs) / f64::from(s.timer_total_secs)
+                if s.timer_running {
+                    let rem_secs = s
+                        .timer_deadline
+                        .map_or(f64::from(s.timer_remaining_secs), |dl| {
+                            dl.saturating_duration_since(Instant::now()).as_secs_f64()
+                        });
+                    rem_secs / f64::from(s.timer_total_secs)
+                } else {
+                    f64::from(s.timer_remaining_secs) / f64::from(s.timer_total_secs)
+                }
             } else {
                 0.0
             };
@@ -3102,13 +3297,27 @@ pub fn run_daemon(paths: KansoCalendarPaths, show_on_start: bool) -> ExitCode {
                 let _ = cr.stroke();
             }
 
-            // Centered monospace digits rendered via Pango (inherits Kanso fontconfig & theme fg)
+            // Centered monospace digits rendered via Pango (inherits user fontconfig & dynamic rem scale)
             let digits = format_countdown(s.timer_remaining_secs);
             let layout = area.create_pango_layout(Some(&digits));
-            let mut desc = FontDescription::from_string("JetBrains Mono Nerd Font, monospace");
-            let px_size = if digits.len() > 5 { 19.0 } else { 24.0 };
-            desc.set_absolute_size(px_size * f64::from(PANGO_SCALE));
+            let mut desc = ctx.font(StateFlags::NORMAL);
+            desc.set_family("monospace");
+            let base_sz = if desc.size() > 0 {
+                f64::from(desc.size())
+            } else {
+                13.0 * f64::from(PANGO_SCALE)
+            };
+            let scale = if digits.len() > 5 { 1.42 } else { 1.82 };
+            let scaled_sz = (base_sz * scale).round() as i32;
+            if desc.is_size_absolute() {
+                desc.set_absolute_size(f64::from(scaled_sz));
+            } else {
+                desc.set_size(scaled_sz);
+            }
             layout.set_font_description(Some(&desc));
+            let attrs = AttrList::new();
+            attrs.insert(AttrFontFeatures::new("tnum"));
+            layout.set_attributes(Some(&attrs));
             let (tw, th) = layout.pixel_size();
             gtk::render_layout(
                 &ctx,
@@ -3154,7 +3363,7 @@ pub fn run_daemon(paths: KansoCalendarPaths, show_on_start: bool) -> ExitCode {
             s.timer_editing = !s.timer_editing;
             if !s.timer_editing {
                 s.config.prune_empty_timer_presets();
-                let _ = s.config.save(&s.paths);
+                s.save_config();
             }
             s.rebuild_timer_presets_ui();
         });
@@ -3165,7 +3374,7 @@ pub fn run_daemon(paths: KansoCalendarPaths, show_on_start: bool) -> ExitCode {
             let mut s = st.borrow_mut();
             s.timer_editing = false;
             s.config.prune_empty_timer_presets();
-            let _ = s.config.save(&s.paths);
+            s.save_config();
             s.rebuild_timer_presets_ui();
         });
     }
@@ -3181,11 +3390,13 @@ pub fn run_daemon(paths: KansoCalendarPaths, show_on_start: bool) -> ExitCode {
             glib::idle_add_local_once(move || {
                 let vadj = scroll.vadjustment();
                 vadj.set_value((vadj.upper() - vadj.page_size()).max(0.0));
-                // Focus the minutes field of the newly appended preset row.
+                // Focus the minutes field of the newly appended preset row (wrapped in EventBox).
                 if let Some(last_row) = list
                     .children()
                     .into_iter()
                     .last()
+                    .and_then(|w| w.downcast::<EventBox>().ok())
+                    .and_then(|ev| ev.child())
                     .and_then(|w| w.downcast::<GtkBox>().ok())
                 {
                     if let Some(fields) = last_row
@@ -3220,7 +3431,7 @@ pub fn run_daemon(paths: KansoCalendarPaths, show_on_start: bool) -> ExitCode {
         timer_defaults_btn.connect_clicked(move |_| {
             let mut s = st.borrow_mut();
             s.config.timer_presets = default_timer_presets();
-            let _ = s.config.save(&s.paths);
+            s.save_config();
             s.rebuild_timer_presets_ui();
         });
     }
@@ -3299,16 +3510,31 @@ fn attach_file_monitors(state: &Rc<RefCell<DaemonState>>) {
                             | "theme-state"
                             | "typography.css"
                             | "extruded.css"
+                            | "calendar.ini"
                             | "sfwbar.config"
                             | "settings.ini"
                             | "gtk.css"
                     )
+                };
+                let is_cal_ini = |f: &File| -> bool {
+                    f.basename()
+                        .and_then(|b| b.to_str().map(|s| s == "calendar.ini"))
+                        .unwrap_or(false)
                 };
                 if !is_interesting(file) && !other_file.is_some_and(is_interesting) {
                     return;
                 }
                 if let Some(st) = st_weak.upgrade() {
                     if let Ok(mut s) = st.try_borrow_mut() {
+                        // Ignore our own writes to calendar.ini so typing in Timer Presets or
+                        // adding/removing Zones never rebuilds the focused UI underneath the user.
+                        if (is_cal_ini(file) || other_file.is_some_and(is_cal_ini))
+                            && (s.timer_editing
+                                || s.last_self_config_write
+                                    .is_some_and(|t| t.elapsed() < Duration::from_millis(600)))
+                        {
+                            return;
+                        }
                         if let Some(old) = s.reload_timer.take() {
                             old.remove();
                         }
@@ -3328,6 +3554,84 @@ fn attach_file_monitors(state: &Rc<RefCell<DaemonState>>) {
             monitors.push(mon);
         }
     }
+
+    // Watch /etc/localtime so live timezone changes via `timedatectl set-timezone` update immediately.
+    let localtime_file = File::for_path("/etc/localtime");
+    if let Ok(mon) = localtime_file.monitor_file(FileMonitorFlags::WATCH_MOVES, Cancellable::NONE) {
+        let st_weak = Rc::downgrade(state);
+        mon.connect_changed(move |_, _, _, _| {
+            if let Some(st) = st_weak.upgrade() {
+                if let Ok(mut s) = st.try_borrow_mut() {
+                    if let Some(old) = s.reload_timer.take() {
+                        old.remove();
+                    }
+                    let st2 = Rc::downgrade(&st);
+                    let id = glib::timeout_add_local_once(Duration::from_millis(120), move || {
+                        if let Some(rc) = st2.upgrade() {
+                            let mut inner = rc.borrow_mut();
+                            inner.reload_timer = None;
+                            inner.reload_all();
+                        }
+                    });
+                    s.reload_timer = Some(id);
+                }
+            }
+        });
+        monitors.push(mon);
+    }
+
+    // Watch $XDG_RUNTIME_DIR for sibling Kanso extruded popups opening (e.g. launcher or volume)
+    // so kanso-calendar automatically dismisses itself for clean mutual exclusion.
+    let runtime_dir = state.borrow().paths.runtime_dir.clone();
+    if runtime_dir.exists() {
+        let rt_file = File::for_path(&runtime_dir);
+        if let Ok(mon) = rt_file.monitor_directory(FileMonitorFlags::WATCH_MOVES, Cancellable::NONE)
+        {
+            let st_weak = Rc::downgrade(state);
+            mon.connect_changed(move |_, file, other_file, _| {
+                let is_sibling_state = |f: &File| -> bool {
+                    let Some(name) = f.basename().and_then(|b| b.to_str().map(str::to_owned))
+                    else {
+                        return false;
+                    };
+                    matches!(
+                        name.as_str(),
+                        "kanso-extruded-launcher.json"
+                            | "kanso-extruded-volume.json"
+                            | "kanso-extruded-notifications.json"
+                    )
+                };
+                let target_file = if is_sibling_state(file) {
+                    Some(file)
+                } else {
+                    other_file.filter(|f| is_sibling_state(f))
+                };
+                let Some(f) = target_file else {
+                    return;
+                };
+                let Some(path) = f.path() else {
+                    return;
+                };
+                let Ok(raw) = fs::read_to_string(&path) else {
+                    return;
+                };
+                let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) else {
+                    return;
+                };
+                if val.get("visible").and_then(|v| v.as_bool()) == Some(true) {
+                    if let Some(st) = st_weak.upgrade() {
+                        if let Ok(mut s) = st.try_borrow_mut() {
+                            if s.visible && !s.extrude_anim.is_closing() {
+                                s.hide();
+                            }
+                        }
+                    }
+                }
+            });
+            monitors.push(mon);
+        }
+    }
+
     state.borrow_mut()._monitors = monitors;
 }
 

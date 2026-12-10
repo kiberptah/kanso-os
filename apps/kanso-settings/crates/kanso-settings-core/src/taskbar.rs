@@ -1072,7 +1072,6 @@ pub fn render_sfwbar_config(cfg: &TaskbarConfig) -> String {
             "    week_starts_on_sunday = {}\n",
             cfg.week_starts_on_sunday
         ));
-        out.push_str("    reset_on_popup = false\n");
         out.push_str("  }\n");
     }
 

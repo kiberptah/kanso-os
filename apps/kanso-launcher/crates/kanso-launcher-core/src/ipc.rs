@@ -64,6 +64,17 @@ pub fn send_request(socket_path: &Path, request: &IpcRequest) -> io::Result<IpcR
     serde_json::from_str(line.trim()).map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))
 }
 
+/// Best-effort fire-and-forget hide command to sibling Kanso shell popups (mutual exclusion).
+pub fn send_sibling_hide(socket_path: &Path) {
+    let Ok(mut stream) = UnixStream::connect(socket_path) else {
+        return;
+    };
+    let _ = stream.set_write_timeout(Some(Duration::from_millis(150)));
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(150)));
+    let _ = writeln!(stream, r#"{{"cmd":"hide"}}"#);
+    let _ = stream.flush();
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

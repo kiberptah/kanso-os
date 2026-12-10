@@ -27,7 +27,7 @@ use kanso_launcher_core::config::{
     PinnedTileSize,
 };
 use kanso_launcher_core::desktop::fingerprint_app_dirs;
-use kanso_launcher_core::ipc::{IpcRequest, IpcResponse};
+use kanso_launcher_core::ipc::{send_sibling_hide, IpcRequest, IpcResponse};
 use kanso_launcher_core::model::LauncherItem;
 use kanso_launcher_core::paths::KansoLauncherPaths;
 use kanso_launcher_core::pinned::{
@@ -3677,6 +3677,11 @@ impl LauncherDaemon {
     }
 
     fn show(&mut self, output: Option<&str>, requested_category: Option<&str>, mode: Option<&str>) {
+        // Mutual exclusion: dismiss sibling Kanso taskbar/shell popups if open.
+        send_sibling_hide(&self.paths.volume_socket_path());
+        send_sibling_hide(&self.paths.notifications_socket_path());
+        send_sibling_hide(&self.paths.calendar_socket_path());
+
         self.cancel_post_hide_reset();
         self.flush_pending_refreshes();
 

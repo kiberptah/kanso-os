@@ -70,6 +70,8 @@ pub struct TaskbarHints {
     pub size_pct: i32,
     pub thickness_px: i32,
     pub week_starts_on_sunday: bool,
+    pub clock_24h: bool,
+    pub clock_show_seconds: bool,
 }
 
 impl Default for TaskbarHints {
@@ -81,6 +83,8 @@ impl Default for TaskbarHints {
             size_pct: 100,
             thickness_px: 53,
             week_starts_on_sunday: false,
+            clock_24h: true,
+            clock_show_seconds: false,
         }
     }
 }
@@ -308,6 +312,13 @@ pub fn parse_sfwbar_hints(content: &str) -> TaskbarHints {
                 }
             } else if key == "week_starts_on_sunday" {
                 hints.week_starts_on_sunday = val.eq_ignore_ascii_case("true") || val == "1";
+            } else if key == "time_format" {
+                hints.clock_24h = !(val.contains("%I")
+                    || val.contains("%l")
+                    || val.contains("%r")
+                    || val.contains("%p"));
+                hints.clock_show_seconds =
+                    val.contains("%S") || val.contains("%T") || val.contains("%r");
             }
         }
 
@@ -342,6 +353,28 @@ pub fn resolve_aligned_anchor_geometry(
     popup_width_px: i32,
     popup_height_px: i32,
 ) -> AnchorGeometry {
+    resolve_aligned_anchor_geometry_with_snap_ref(
+        hints,
+        widget,
+        popup_width_px,
+        popup_height_px,
+        popup_width_px,
+        popup_height_px,
+    )
+}
+
+/// Resolves anchor geometry using a stable reference size (`snap_ref_width_px`,
+/// `snap_ref_height_px`, typically the resting collapsed popup footprint) for the
+/// flush-to-screen-edge decision so expanding or collapsing a side panel never
+/// flips `.flush-*` and jumps the window horizontally mid-animation.
+pub fn resolve_aligned_anchor_geometry_with_snap_ref(
+    hints: &TaskbarHints,
+    widget: Option<&WidgetAnchorHint>,
+    popup_width_px: i32,
+    popup_height_px: i32,
+    snap_ref_width_px: i32,
+    snap_ref_height_px: i32,
+) -> AnchorGeometry {
     let Some(w) = widget else {
         return resolve_anchor_geometry(hints);
     };
@@ -358,6 +391,8 @@ pub fn resolve_aligned_anchor_geometry(
     let mut geo = resolve_anchor_geometry(&effective_hints);
     let pop_w = popup_width_px.max(1);
     let pop_h = popup_height_px.max(1);
+    let ref_w = snap_ref_width_px.max(1);
+    let ref_h = snap_ref_height_px.max(1);
 
     let extruded = geo.is_extruded();
 
@@ -370,8 +405,8 @@ pub fn resolve_aligned_anchor_geometry(
                 geo.anchor_right = true;
                 geo.margin_left = 0;
                 // Offset flush to the right screen edge (and square the right corner)
-                // whenever the extruded surface would still cover the taskbar widget.
-                if extruded && w.bar_width - pop_w <= w.widget_x {
+                // whenever the resting extruded surface would still cover the taskbar widget.
+                if extruded && w.bar_width - ref_w <= w.widget_x {
                     geo.margin_right = 0;
                     geo.border_widths[1] = 0;
                     geo.corner_radii[1] = 0;
@@ -385,8 +420,8 @@ pub fn resolve_aligned_anchor_geometry(
                 geo.anchor_right = false;
                 geo.margin_right = 0;
                 // Offset flush to the left screen edge (and square the left corner)
-                // whenever the extruded surface would still cover the taskbar widget.
-                if extruded && w.widget_x + w.widget_width <= pop_w {
+                // whenever the resting extruded surface would still cover the taskbar widget.
+                if extruded && w.widget_x + w.widget_width <= ref_w {
                     geo.margin_left = 0;
                     geo.border_widths[3] = 0;
                     geo.corner_radii[0] = 0;
@@ -404,8 +439,8 @@ pub fn resolve_aligned_anchor_geometry(
                 geo.anchor_bottom = true;
                 geo.margin_top = 0;
                 // Offset flush to the bottom screen edge (and square the bottom corner)
-                // whenever the extruded surface would still sit beside the taskbar widget.
-                if extruded && w.bar_height - pop_h <= w.widget_y {
+                // whenever the resting extruded surface would still sit beside the taskbar widget.
+                if extruded && w.bar_height - ref_h <= w.widget_y {
                     geo.margin_bottom = 0;
                     geo.border_widths[2] = 0;
                     geo.corner_radii[2] = 0;
@@ -419,8 +454,8 @@ pub fn resolve_aligned_anchor_geometry(
                 geo.anchor_bottom = false;
                 geo.margin_bottom = 0;
                 // Offset flush to the top screen edge (and square the top corner)
-                // whenever the extruded surface would still sit beside the taskbar widget.
-                if extruded && w.widget_y + w.widget_height <= pop_h {
+                // whenever the resting extruded surface would still sit beside the taskbar widget.
+                if extruded && w.widget_y + w.widget_height <= ref_h {
                     geo.margin_top = 0;
                     geo.border_widths[0] = 0;
                     geo.corner_radii[0] = 0;
@@ -552,6 +587,7 @@ bar {
   edge = "top"
   layer = "overlay"
   widget "clock.widget" {
+    time_format = "%a, %b %-d  %I:%M:%S %p"
     week_starts_on_sunday = true
   }
 }
@@ -561,6 +597,44 @@ bar {
         assert_eq!(hints.layer, SurfaceLayer::Overlay);
         assert_eq!(hints.thickness_px, 48);
         assert!(hints.week_starts_on_sunday);
+        assert!(!hints.clock_24h);
+        assert!(hints.clock_show_seconds);
+    }
+
+    #[test]
+    fn snap_ref_width_prevents_horizontal_jump_when_panel_expands() {
+        let hints = TaskbarHints::default();
+        let mid_right_widget = WidgetAnchorHint {
+            edge: TaskbarEdge::Bottom,
+            output: Some("DP-1".into()),
+            margin_px: 0,
+            bar_width: 1920,
+            bar_height: 53,
+            widget_x: 1350,
+            widget_y: 4,
+            widget_width: 140,
+            widget_height: 45,
+        };
+        let collapsed = resolve_aligned_anchor_geometry_with_snap_ref(
+            &hints,
+            Some(&mid_right_widget),
+            350,
+            360,
+            350,
+            360,
+        );
+        let expanded = resolve_aligned_anchor_geometry_with_snap_ref(
+            &hints,
+            Some(&mid_right_widget),
+            662,
+            360,
+            350,
+            360,
+        );
+        assert_eq!(collapsed.margin_right, 430);
+        assert_eq!(expanded.margin_right, 430);
+        assert_eq!(collapsed.border_widths, [1, 1, 0, 1]);
+        assert_eq!(expanded.border_widths, [1, 1, 0, 1]);
     }
 
     #[test]

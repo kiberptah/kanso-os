@@ -340,9 +340,13 @@ impl CalendarCanvas {
         // Click & double-click handling
         {
             let canvas_click = canvas.clone();
-            area.connect_button_press_event(move |_, ev| {
+            area.connect_button_press_event(move |da, ev| {
                 if ev.button() != 1 {
                     return glib::Propagation::Proceed;
+                }
+                // Release focus from any side-panel Entry so calendar keyboard shortcuts work immediately.
+                if let Some(win) = da.toplevel().and_then(|t| t.downcast::<gtk::Window>().ok()) {
+                    win.set_focus(None::<&gtk::Widget>);
                 }
                 let is_double = ev.event_type() == EventType::DoubleButtonPress;
                 let (x, y) = ev.position();
@@ -448,6 +452,15 @@ impl CalendarCanvas {
 
     /// Smoothly transitions to `target_zoom` (Days, Months, or Years) with scale + crossfade.
     pub fn set_zoom(&self, target_zoom: CalendarZoom, animate: bool) {
+        self.set_zoom_with_origin(target_zoom, animate, None);
+    }
+
+    fn set_zoom_with_origin(
+        &self,
+        target_zoom: CalendarZoom,
+        animate: bool,
+        origin_ym: Option<(i32, u8)>,
+    ) {
         let should_tick = {
             let mut st = self.inner.borrow_mut();
             if st.zoom == target_zoom {
@@ -458,8 +471,7 @@ impl CalendarCanvas {
             st.mouse_scroll_accum = 0.0;
 
             let from_zoom = st.zoom;
-            let from_year = st.view_year;
-            let from_month = st.view_month;
+            let (from_year, from_month) = origin_ym.unwrap_or((st.view_year, st.view_month));
             let from_scroll_row = st.scroll_row;
 
             if target_zoom == CalendarZoom::Days {
@@ -498,6 +510,78 @@ impl CalendarCanvas {
         self.emit_header_if_changed(false);
     }
 
+    /// Moves keyboard selection inside the 4x3 Months or Years picker by `delta` tiles
+    /// (`-1`/`+1` horizontally, `-4`/`+4` vertically).
+    pub fn step_picker_selection(&self, delta: i32) {
+        if delta == 0 {
+            return;
+        }
+        let should_tick = {
+            let mut st = self.inner.borrow_mut();
+            match st.zoom {
+                CalendarZoom::Days => return,
+                CalendarZoom::Months => {
+                    let from_year = st.view_year;
+                    let (ny, nm) = step_month(st.view_year, st.view_month, delta);
+                    let ny = ny.clamp(1900, 2999);
+                    st.view_year = ny;
+                    st.view_month = nm;
+                    if ny != from_year && CanvasInner::animations_enabled() && st.area.is_mapped() {
+                        st.pager_anim = Some(PagerAnim {
+                            from_year,
+                            direction: if ny > from_year { 1.0 } else { -1.0 },
+                            started_at: Instant::now(),
+                            duration: Duration::from_millis(PAGER_DURATION_MS),
+                        });
+                        true
+                    } else {
+                        false
+                    }
+                }
+                CalendarZoom::Years => {
+                    let from_year = st.view_year;
+                    let from_block = year_block_start(from_year);
+                    let ny = (from_year + delta).clamp(1900, 2999);
+                    if ny == from_year {
+                        return;
+                    }
+                    st.view_year = ny;
+                    let next_block = year_block_start(ny);
+                    if next_block != from_block
+                        && CanvasInner::animations_enabled()
+                        && st.area.is_mapped()
+                    {
+                        st.pager_anim = Some(PagerAnim {
+                            from_year,
+                            direction: if next_block > from_block { 1.0 } else { -1.0 },
+                            started_at: Instant::now(),
+                            duration: Duration::from_millis(PAGER_DURATION_MS),
+                        });
+                        true
+                    } else {
+                        false
+                    }
+                }
+            }
+        };
+        if should_tick {
+            self.ensure_tick();
+        }
+        self.inner.borrow().area.queue_draw();
+        self.emit_header_if_changed(false);
+    }
+
+    /// Confirms the currently highlighted Month or Year tile via Enter and glides back to Days.
+    pub fn confirm_picker_selection(&self) {
+        let (zoom, y, m) = {
+            let st = self.inner.borrow();
+            (st.zoom, st.view_year, st.view_month)
+        };
+        if zoom != CalendarZoom::Days {
+            self.glide_to_month(y, m, true);
+        }
+    }
+
     /// Steps forward or backward by `delta` units according to active zoom:
     /// - Days: `delta` months (smooth vertical week-strip glide, chaining rapid steps!)
     /// - Months: `delta` years (smooth vertical page slide)
@@ -528,12 +612,14 @@ impl CalendarCanvas {
     pub fn glide_to_month(&self, year: i32, month: u8, animate: bool) {
         let need_zoom_to_days = self.inner.borrow().zoom != CalendarZoom::Days;
         if need_zoom_to_days {
-            {
+            let origin = {
                 let mut st = self.inner.borrow_mut();
+                let prev = (st.view_year, st.view_month);
                 st.view_year = year;
                 st.view_month = month;
-            }
-            self.set_zoom(CalendarZoom::Days, animate);
+                prev
+            };
+            self.set_zoom_with_origin(CalendarZoom::Days, animate, Some(origin));
             return;
         }
 
@@ -616,9 +702,10 @@ impl CalendarCanvas {
                     return false;
                 }
 
-                // In Days mode, touchpad (or tiny continuous smooth deltas) drives the week strip
-                // smoothly 1:1 at native framerate and magnetically snaps on release.
-                if zoom == CalendarZoom::Days && (is_touchpad || dy.abs() < 0.35) {
+                // In Days mode, genuine touchpads drive the week strip smoothly 1:1 at native
+                // framerate and magnetically snap on release. High-res mouse wheels fall through
+                // to the detent accumulator below so single wheel notches never rubber-band back.
+                if zoom == CalendarZoom::Days && is_touchpad {
                     self.apply_touchpad_delta(dy);
                     return true;
                 }
@@ -1225,6 +1312,7 @@ fn draw_days_view(
     }
 
     let selected_week = week_index_of(st.selected_date, st.week_starts_on_sunday);
+    let selected_iso_week = st.selected_date.iso_week();
     let first_week = scroll_row.floor() as i64 - 1;
     let last_week = (scroll_row + CalendarCanvasMetrics::VISIBLE_ROWS as f64).ceil() as i64 + 1;
 
@@ -1237,7 +1325,9 @@ fn draw_days_view(
         // ISO week number on the left rail
         if metrics.show_week_numbers {
             let iso_wk = row_iso_week_for_index(w, st.week_starts_on_sunday);
-            let is_sel_wk = w == selected_week;
+            // Match the exact ISO week shown in the footer (even when week_starts_on_sunday
+            // places Sunday in a different visual row from Mon-Sat of its ISO week).
+            let is_sel_wk = iso_wk == selected_iso_week && (w - selected_week).abs() <= 1;
             let (wk_color, wk_alpha, wk_weight) = if is_sel_wk {
                 (palette.fg, 0.72, Weight::Semibold)
             } else {
@@ -1315,17 +1405,23 @@ fn draw_days_view(
                     cr.set_line_width(1.3);
                     set_rgba(cr, palette.accent_fg, 0.42);
                     let _ = cr.stroke();
-                } else if is_hovered {
+                }
+                if is_hovered {
                     rounded_rect(cr, pill.x, pill.y, pill.w, pill.h, 8.0);
-                    set_rgba(cr, RGBA::new(1.0, 1.0, 1.0, 1.0), 0.10);
+                    set_rgba(cr, RGBA::new(1.0, 1.0, 1.0, 1.0), 0.12);
                     let _ = cr.fill();
                 }
             } else if is_selected {
                 rounded_rect(cr, pill.x, pill.y, pill.w, pill.h, 8.0);
+                let base_a = palette.active_bg.alpha().max(0.20) * (0.68 + 0.32 * prom);
                 set_rgba(
                     cr,
                     palette.active_bg,
-                    palette.active_bg.alpha().max(0.20) * (0.68 + 0.32 * prom),
+                    if is_hovered {
+                        (base_a + 0.08).min(0.42)
+                    } else {
+                        base_a
+                    },
                 );
                 let _ = cr.fill();
 
@@ -1338,7 +1434,7 @@ fn draw_days_view(
                     7.5,
                 );
                 cr.set_line_width(1.35);
-                set_rgba(cr, palette.accent, 0.90);
+                set_rgba(cr, palette.accent, if is_hovered { 1.0 } else { 0.90 });
                 let _ = cr.stroke();
             } else if is_hovered {
                 rounded_rect(cr, pill.x, pill.y, pill.w, pill.h, 8.0);
@@ -1373,15 +1469,21 @@ fn draw_days_view(
                     palette.fg_muted
                 };
                 let tag_alpha = (if is_moving { 0.84 } else { 0.64 }) * tag_fade;
+                let tag_y = if plan_dots > 0 {
+                    pill.y + 0.5
+                } else {
+                    pill.y + 1.5
+                };
+                let tag_h = if plan_dots > 0 { 9.5 } else { 10.5 };
                 draw_centered_text(
                     area,
                     cr,
                     tag,
                     CanvasRect {
                         x: pill.x,
-                        y: pill.y + 1.5,
+                        y: tag_y,
                         w: pill.w,
-                        h: 10.5,
+                        h: tag_h,
                     },
                     base_font,
                     0.56,
@@ -1412,7 +1514,13 @@ fn draw_days_view(
             };
 
             let dot_shift = if plan_dots > 0 { -2.2 } else { 0.0 };
-            let num_y_shift = dot_shift * (1.0 - tag_fade) + 4.2 * tag_fade;
+            let tag_target_shift = if plan_dots > 0 { 1.4 } else { 4.2 };
+            let num_y_shift = dot_shift * (1.0 - tag_fade) + tag_target_shift * tag_fade;
+            let num_scale = if plan_dots > 0 && tag_fade > 0.02 {
+                0.90 - 0.08 * tag_fade
+            } else {
+                0.90
+            };
             draw_centered_text(
                 area,
                 cr,
@@ -1424,7 +1532,7 @@ fn draw_days_view(
                     h: pill.h,
                 },
                 base_font,
-                0.90,
+                num_scale,
                 weight,
                 text_color,
                 text_alpha,
@@ -1433,11 +1541,15 @@ fn draw_days_view(
 
             // Up to 3 active plan dots nestled cleanly at the bottom of the cell
             if plan_dots > 0 {
-                let dot_r = 1.6;
+                let dot_r = if tag_fade > 0.02 { 1.35 } else { 1.6 };
                 let spacing = 5.0;
                 let total_w = (plan_dots.saturating_sub(1) as f64) * spacing;
                 let start_x = pill.x + (pill.w - total_w) * 0.5;
-                let dot_y = pill.y + pill.h - 4.6;
+                let dot_y = if tag_fade > 0.02 {
+                    pill.y + pill.h - 3.6
+                } else {
+                    pill.y + pill.h - 4.6
+                };
                 let (dot_col, dot_a) = if is_today {
                     (palette.accent_fg, 0.85)
                 } else {
@@ -1642,9 +1754,23 @@ fn draw_picker_grid(
                 set_rgba(cr, palette.accent_fg, 0.40);
                 let _ = cr.stroke();
             }
+            if is_hovered {
+                rounded_rect(cr, rect.x, rect.y, rect.w, rect.h, 9.0);
+                set_rgba(cr, RGBA::new(1.0, 1.0, 1.0, 1.0), 0.12);
+                let _ = cr.fill();
+            }
         } else if is_viewed {
             rounded_rect(cr, rect.x, rect.y, rect.w, rect.h, 9.0);
-            set_rgba(cr, palette.active_bg, palette.active_bg.alpha().max(0.22));
+            let base_a = palette.active_bg.alpha().max(0.22);
+            set_rgba(
+                cr,
+                palette.active_bg,
+                if is_hovered {
+                    (base_a + 0.08).min(0.42)
+                } else {
+                    base_a
+                },
+            );
             let _ = cr.fill();
             rounded_rect(
                 cr,
@@ -1655,7 +1781,7 @@ fn draw_picker_grid(
                 8.5,
             );
             cr.set_line_width(1.35);
-            set_rgba(cr, palette.accent, 0.90);
+            set_rgba(cr, palette.accent, if is_hovered { 1.0 } else { 0.90 });
             let _ = cr.stroke();
         } else if is_hovered {
             rounded_rect(cr, rect.x, rect.y, rect.w, rect.h, 9.0);

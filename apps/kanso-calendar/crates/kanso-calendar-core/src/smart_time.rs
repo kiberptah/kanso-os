@@ -108,10 +108,19 @@ pub fn strip_time_from_title(raw: &str, caught: &CaughtTime) -> String {
         }
     }
 
-    // Strip a standalone leading `@` immediately preceding the time token (`Sync @17:00`).
+    // Strip a standalone leading `@` or preposition `at` immediately preceding the time token
+    // (e.g. `Sync @17:00` -> `Sync`, `Call Alex at 9:30 tomorrow` -> `Call Alex tomorrow`).
     if let Some(b_rest) = before.strip_suffix('@') {
         if b_rest.is_empty() || b_rest.ends_with(char::is_whitespace) {
             before = b_rest;
+        }
+    } else {
+        let trimmed_b = before.trim_end();
+        if trimmed_b.len() >= 2 && trimmed_b[trimmed_b.len() - 2..].eq_ignore_ascii_case("at") {
+            let prefix = &trimmed_b[..trimmed_b.len() - 2];
+            if prefix.is_empty() || prefix.ends_with(char::is_whitespace) {
+                before = prefix;
+            }
         }
     }
 
@@ -145,6 +154,21 @@ pub fn format_hm(hour: u8, minute: u8) -> String {
     format!("{:02}:{:02}", hour.min(23), minute.min(59))
 }
 
+pub fn format_hm_mode(hour: u8, minute: u8, use_24h: bool) -> String {
+    let h = hour.min(23);
+    let m = minute.min(59);
+    if use_24h {
+        format!("{h:02}:{m:02}")
+    } else {
+        let h12 = match h % 12 {
+            0 => 12,
+            v => v,
+        };
+        let mer = if h >= 12 { "PM" } else { "AM" };
+        format!("{h12}:{m:02} {mer}")
+    }
+}
+
 pub fn format_duration_short(duration_minutes: u16) -> String {
     if duration_minutes == 0 {
         String::new()
@@ -158,12 +182,21 @@ pub fn format_duration_short(duration_minutes: u16) -> String {
 }
 
 pub fn format_time_range(hour: u8, minute: u8, duration_minutes: u16) -> String {
-    let start = format_hm(hour, minute);
+    format_time_range_mode(hour, minute, duration_minutes, true)
+}
+
+pub fn format_time_range_mode(
+    hour: u8,
+    minute: u8,
+    duration_minutes: u16,
+    use_24h: bool,
+) -> String {
+    let start = format_hm_mode(hour, minute, use_24h);
     if duration_minutes == 0 {
         return start;
     }
     let end_total = (u32::from(hour) * 60 + u32::from(minute) + u32::from(duration_minutes)) % 1440;
-    let end = format_hm((end_total / 60) as u8, (end_total % 60) as u8);
+    let end = format_hm_mode((end_total / 60) as u8, (end_total % 60) as u8, use_24h);
     format!("{start} – {end}")
 }
 
@@ -181,8 +214,10 @@ mod tests {
         assert_eq!((b.hour, b.minute, b.token.as_str()), (9, 30, "9:30"));
         assert_eq!(
             strip_time_from_title("Call Alex at 9:30 tomorrow", &b),
-            "Call Alex at tomorrow"
+            "Call Alex tomorrow"
         );
+        let b2 = find_time_in_text("Team chat 17:00").unwrap();
+        assert_eq!(strip_time_from_title("Team chat 17:00", &b2), "Team chat");
 
         let c = find_time_in_text("Evening run 23:59.").unwrap();
         assert_eq!((c.hour, c.minute, c.token.as_str()), (23, 59, "23:59"));
@@ -222,6 +257,11 @@ mod tests {
         assert_eq!(format_time_range(10, 0, 0), "10:00");
         assert_eq!(format_time_range(10, 0, 30), "10:00 – 10:30");
         assert_eq!(format_time_range(23, 30, 60), "23:30 – 00:30");
+        assert_eq!(
+            format_time_range_mode(17, 0, 30, false),
+            "5:00 PM – 5:30 PM"
+        );
+        assert_eq!(format_hm_mode(0, 5, false), "12:05 AM");
         assert_eq!(format_duration_short(15), "15m");
         assert_eq!(format_duration_short(60), "1h");
         assert_eq!(format_duration_short(120), "2h");

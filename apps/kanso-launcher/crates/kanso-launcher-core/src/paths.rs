@@ -101,6 +101,18 @@ impl KansoLauncherPaths {
         self.runtime_dir.join("kanso-launcher.sock")
     }
 
+    pub fn volume_socket_path(&self) -> PathBuf {
+        self.runtime_dir.join("kanso-volume.sock")
+    }
+
+    pub fn notifications_socket_path(&self) -> PathBuf {
+        self.runtime_dir.join("kanso-notifications.sock")
+    }
+
+    pub fn calendar_socket_path(&self) -> PathBuf {
+        self.runtime_dir.join("kanso-calendar.sock")
+    }
+
     pub fn extruded_state_file_path(&self) -> PathBuf {
         self.runtime_dir.join("kanso-extruded-launcher.json")
     }

@@ -1436,6 +1436,7 @@ pub fn set_system_timezone(tz: &str, dry_run: bool) -> io::Result<String> {
         tzset();
     }
     let _ = crate::taskbar::restart_sfwbar();
+    let _ = Command::new("kanso-calendar").arg("reload").status();
     Ok(format!("Time zone set to {valid}."))
 }
 
@@ -1475,6 +1476,7 @@ pub fn set_system_manual_time(dt: ManualDateTime, dry_run: bool) -> io::Result<S
     }
     run_timedatectl(&["set-time", &formatted])?;
     let _ = crate::taskbar::restart_sfwbar();
+    let _ = Command::new("kanso-calendar").arg("reload").status();
     Ok(format!("System date & time set to {formatted}."))
 }
 

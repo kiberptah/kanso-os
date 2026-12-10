@@ -28,6 +28,19 @@ impl ZoneClock {
         format!("{:02}:{:02}", self.hour, self.minute)
     }
 
+    pub fn format_hm_mode(&self, use_24h: bool) -> String {
+        if use_24h {
+            self.format_hm()
+        } else {
+            let h12 = match self.hour % 12 {
+                0 => 12,
+                h => h,
+            };
+            let mer = if self.hour >= 12 { "PM" } else { "AM" };
+            format!("{h12}:{:02} {mer}", self.minute)
+        }
+    }
+
     pub fn format_day_shift(&self) -> String {
         if self.day_delta > 0 {
             format!("+{}d", self.day_delta)

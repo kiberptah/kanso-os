@@ -156,6 +156,18 @@ pub struct LocalDateTime {
     pub utc_offset_secs: i32,
 }
 
+/// Refreshes glibc's cached local timezone from `/etc/localtime` so live timezone
+/// changes via `timedatectl set-timezone` take effect immediately without restarting.
+pub fn refresh_local_timezone() {
+    extern "C" {
+        fn tzset();
+    }
+    // SAFETY: `tzset()` is standard POSIX libc and `TZ` is not mutated concurrently.
+    unsafe {
+        tzset();
+    }
+}
+
 impl LocalDateTime {
     pub fn now() -> Self {
         let unix = SystemTime::now()
@@ -195,6 +207,19 @@ impl LocalDateTime {
 
     pub fn format_hm(self) -> String {
         format!("{:02}:{:02}", self.hour, self.minute)
+    }
+
+    pub fn format_hm_mode(self, use_24h: bool) -> (String, Option<&'static str>) {
+        if use_24h {
+            (self.format_hm(), None)
+        } else {
+            let h12 = match self.hour % 12 {
+                0 => 12,
+                h => h,
+            };
+            let meridiem = if self.hour >= 12 { "PM" } else { "AM" };
+            (format!("{h12}:{:02}", self.minute), Some(meridiem))
+        }
     }
 
     pub fn format_sec(self) -> String {

@@ -1,6 +1,6 @@
 use crate::calendar::CivilDate;
 use crate::paths::KansoCalendarPaths;
-use crate::smart_time::format_time_range;
+use crate::smart_time::{format_time_range, format_time_range_mode};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
@@ -148,7 +148,9 @@ pub struct CalendarConfig {
     /// Ordered list of IANA zone identifiers (Local is always shown pinned first).
     pub zones: Vec<String>,
     pub show_week_numbers: bool,
-    pub show_seconds: bool,
+    /// Optional explicit override for seconds display; `None` inherits `sfwbar.config`
+    /// (`kanso-settings` Time & Date "Show Seconds" toggle).
+    pub show_seconds: Option<bool>,
 }
 
 impl Default for CalendarConfig {
@@ -157,7 +159,7 @@ impl Default for CalendarConfig {
             timer_presets: default_timer_presets(),
             zones: default_zones(),
             show_week_numbers: true,
-            show_seconds: true,
+            show_seconds: None,
         }
     }
 }
@@ -190,7 +192,7 @@ impl CalendarConfig {
                 }
                 ("calendar" | "", "show_seconds") => {
                     if let Some(b) = parse_bool(val) {
-                        cfg.show_seconds = b;
+                        cfg.show_seconds = Some(b);
                     }
                 }
                 ("timer" | "", "presets" | "timer_presets") => {
@@ -219,6 +221,10 @@ impl CalendarConfig {
         cfg
     }
 
+    pub fn effective_show_seconds(&self, taskbar_show_seconds: bool) -> bool {
+        self.show_seconds.unwrap_or(taskbar_show_seconds)
+    }
+
     pub fn to_ini(&self) -> String {
         let presets = self
             .timer_presets
@@ -227,18 +233,22 @@ impl CalendarConfig {
             .collect::<Vec<_>>()
             .join(", ");
         let zones = self.zones.join(", ");
+        let sec_line = match self.show_seconds {
+            Some(b) => format!("show_seconds = {b}\n"),
+            None => String::new(),
+        };
         format!(
             "# Kanso OS Calendar configuration\n\
              [calendar]\n\
              show_week_numbers = {}\n\
-             show_seconds = {}\n\
+             {}\
              \n\
              [timer]\n\
              presets = {}\n\
              \n\
              [zones]\n\
              zones = {}\n",
-            self.show_week_numbers, self.show_seconds, presets, zones
+            self.show_week_numbers, sec_line, presets, zones
         )
     }
 
@@ -284,6 +294,10 @@ pub struct ScheduledItem {
 impl ScheduledItem {
     pub fn formatted_time(&self) -> String {
         format_time_range(self.hour, self.minute, self.duration_minutes)
+    }
+
+    pub fn formatted_time_mode(&self, use_24h: bool) -> String {
+        format_time_range_mode(self.hour, self.minute, self.duration_minutes, use_24h)
     }
 }
 
@@ -514,7 +528,10 @@ mod tests {
         let mut cfg = CalendarConfig::default();
         cfg.timer_presets.push(TimerPreset::new(1, 0, 0));
         cfg.zones.push("Asia/Tokyo".to_string());
-        cfg.show_seconds = false;
+        cfg.show_seconds = Some(false);
+        assert!(!cfg.effective_show_seconds(true));
+        assert!(CalendarConfig::default().effective_show_seconds(true));
+        assert!(!CalendarConfig::default().effective_show_seconds(false));
 
         let raw = cfg.to_ini();
         let parsed = CalendarConfig::parse_ini(&raw);

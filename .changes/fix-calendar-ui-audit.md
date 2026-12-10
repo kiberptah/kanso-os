@@ -1,0 +1,7 @@
+Fix `kanso-calendar` Time & Date widget UI bugs, layout glitches, and cross-widget inconsistencies:
+
+- Sync 12h/24h clock format, show-seconds preference, and live `/etc/localtime` timezone reloads (`tzset` + `kanso-settings` trigger) with `kanso-calendar`, and watch external `calendar.ini` edits safely.
+- Complete popup mutual exclusion across `kanso-launcher` and sibling extruded state monitors so opening any sibling taskbar flyout dismisses `kanso-calendar`.
+- Prevent header overflow in Years zoom / localized dates, mid-animation anchor jumps during side-panel slides, vertical window stretching from many timer presets, and high-res mouse wheel rubber-banding.
+- Fix keyboard focus trapping on hidden/blurred entries, add arrow/Enter navigation to Months & Years pickers, fix adjacent-month day `1` + plan-dot collisions, and align Sunday-first ISO week highlighting & `show_week_numbers` footer visibility.
+- Polish Plans (hover-reveal delete, ellipsized tooltips, manual time override highlight clearing, preposition stripping, aligned `list-add-symbolic` composer button), Timer (dynamic font scaling, smooth sub-second progress ring, preset editor hover/delete consistency), Zones (auto-scroll to search card, aligned `Local` time column, tooltips), ref-counted hand cursor, and Kanso Acrylic CSS parity (tooltips, scrollbars, button outlines, light-mode popover, uniform panel alpha, rail dot placement).

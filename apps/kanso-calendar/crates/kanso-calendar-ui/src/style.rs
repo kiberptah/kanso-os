@@ -342,7 +342,7 @@ window.kanso-calendar-backdrop {
 
 .kanso-cal-menu-pane {
     padding: 13px 14px 12px 14px;
-    background-color: @kanso_bg_elevated;
+    background-color: alpha(@kanso_fg, 0.025);
     border-left: 1px solid @kanso_border;
 }
 
@@ -373,6 +373,7 @@ button.kanso-cal-rail-btn {
     padding: 0px;
     color: @kanso_fg_muted;
     box-shadow: none;
+    outline-style: none;
 }
 
 button.kanso-cal-rail-btn:hover {
@@ -385,27 +386,37 @@ button.kanso-cal-rail-btn.active {
     background-color: @kanso_active;
     border-color: @kanso_outline;
     color: @kanso_accent;
-    box-shadow: inset -2.5px 0px 0 @kanso_accent;
+    box-shadow: inset -2px 0px 0 @kanso_accent;
+}
+
+button.kanso-cal-rail-btn.active:hover {
+    background-color: alpha(@kanso_accent, 0.30);
+    border-color: alpha(@kanso_accent, 0.55);
+    color: @kanso_accent;
 }
 
 .kanso-cal-rail.rail-left button.kanso-cal-rail-btn.active {
-    box-shadow: inset 2.5px 0px 0 @kanso_accent;
+    box-shadow: inset 2px 0px 0 @kanso_accent;
 }
 
-/* Header clock & date */
+/* Header clock & date (sizes inherited from typography.css .kanso-title-1 / .kanso-caption / .kanso-overline) */
 .kanso-cal-clock {
-    font-size: 1.92rem;
     font-weight: 300;
     color: @kanso_fg;
     font-feature-settings: "tnum";
 }
 
 .kanso-cal-clock-sec {
-    font-size: 0.95rem;
     font-weight: 400;
     color: @kanso_fg_muted;
     font-feature-settings: "tnum";
-    margin-bottom: 3px;
+    margin-bottom: 4px;
+}
+
+.kanso-cal-clock-meridiem {
+    color: @kanso_fg_muted;
+    margin-left: 3px;
+    margin-bottom: 4px;
 }
 
 button.kanso-cal-date-sub-btn {
@@ -417,6 +428,7 @@ button.kanso-cal-date-sub-btn {
     margin-right: -7px;
     color: @kanso_fg_muted;
     box-shadow: none;
+    outline-style: none;
 }
 
 button.kanso-cal-date-sub-btn:hover {
@@ -441,6 +453,7 @@ button.kanso-cal-nav-pill {
     min-height: 24px;
     color: @kanso_fg;
     box-shadow: none;
+    outline-style: none;
 }
 
 button.kanso-cal-nav-pill.month-pill {
@@ -464,6 +477,12 @@ button.kanso-cal-nav-pill.active {
     color: @kanso_accent;
 }
 
+button.kanso-cal-nav-pill.active:hover {
+    background-color: alpha(@kanso_accent, 0.30);
+    border-color: @kanso_accent;
+    color: @kanso_accent;
+}
+
 button.kanso-cal-today-pill {
     background-color: alpha(@kanso_accent, 0.14);
     background-image: none;
@@ -473,6 +492,7 @@ button.kanso-cal-today-pill {
     min-height: 22px;
     color: @kanso_accent;
     box-shadow: none;
+    outline-style: none;
 }
 
 button.kanso-cal-today-pill:hover {
@@ -490,6 +510,7 @@ button.kanso-cal-icon-btn {
     padding: 0px;
     color: @kanso_fg_muted;
     box-shadow: none;
+    outline-style: none;
 }
 
 button.kanso-cal-icon-btn:hover {
@@ -504,6 +525,12 @@ button.kanso-cal-icon-btn.active {
     color: @kanso_accent;
 }
 
+button.kanso-cal-icon-btn.active:hover {
+    background-color: alpha(@kanso_accent, 0.30);
+    border-color: alpha(@kanso_accent, 0.55);
+    color: @kanso_accent;
+}
+
 button.kanso-cal-ghost-pill {
     background-color: alpha(@kanso_fg, 0.06);
     background-image: none;
@@ -513,9 +540,28 @@ button.kanso-cal-ghost-pill {
     min-height: 24px;
     color: @kanso_fg;
     box-shadow: none;
+    outline-style: none;
 }
 
 button.kanso-cal-ghost-pill:hover {
+    background-color: @kanso_hover;
+    border-color: @kanso_outline;
+}
+
+button.kanso-cal-composer-add {
+    background-color: alpha(@kanso_fg, 0.06);
+    background-image: none;
+    border: 1px solid @kanso_border;
+    border-radius: 6px;
+    min-width: 28px;
+    min-height: 28px;
+    padding: 0px;
+    color: @kanso_fg;
+    box-shadow: none;
+    outline-style: none;
+}
+
+button.kanso-cal-composer-add:hover {
     background-color: @kanso_hover;
     border-color: @kanso_outline;
 }
@@ -529,6 +575,7 @@ button.kanso-cal-accent-pill {
     min-height: 26px;
     color: @kanso_accent_fg;
     box-shadow: none;
+    outline-style: none;
 }
 
 button.kanso-cal-accent-pill:hover {
@@ -565,6 +612,7 @@ button.kanso-cal-footer-action {
     min-height: 22px;
     color: @kanso_fg_muted;
     box-shadow: none;
+    outline-style: none;
 }
 
 button.kanso-cal-footer-action:hover {
@@ -617,10 +665,15 @@ scrolledwindow.kanso-cal-scroll scrollbar slider {
     background-color: alpha(@kanso_fg_muted, 0.35);
     border-radius: 999px;
     min-width: 4px;
-    min-height: 20px;
+    min-height: 24px;
+    margin: 2px 1px;
 }
 
-/* Plans rows */
+scrolledwindow.kanso-cal-scroll scrollbar slider:hover {
+    background-color: alpha(@kanso_fg_muted, 0.58);
+}
+
+/* Plans, Zones & Timer Preset rows */
 .kanso-cal-event-row,
 .kanso-cal-todo-row,
 .kanso-cal-zone-row,
@@ -636,7 +689,9 @@ scrolledwindow.kanso-cal-scroll scrollbar slider {
 .kanso-cal-todo-row:hover,
 .kanso-cal-todo-row.hovered,
 .kanso-cal-zone-row:hover,
-.kanso-cal-zone-row.hovered {
+.kanso-cal-zone-row.hovered,
+.kanso-cal-preset-row:hover,
+.kanso-cal-preset-row.hovered {
     background-color: @kanso_hover;
     border-color: @kanso_border;
 }
@@ -657,6 +712,7 @@ button.kanso-cal-todo-check {
     padding: 0px;
     color: @kanso_accent_fg;
     box-shadow: none;
+    outline-style: none;
 }
 
 button.kanso-cal-todo-check.done {
@@ -678,6 +734,7 @@ button.kanso-cal-todo-text {
     min-width: 0px;
     color: @kanso_fg;
     box-shadow: none;
+    outline-style: none;
 }
 
 button.kanso-cal-todo-text:hover {
@@ -692,11 +749,31 @@ button.kanso-cal-row-del {
     min-width: 20px;
     min-height: 20px;
     padding: 0px;
-    color: alpha(@kanso_fg_muted, 0.65);
+    color: alpha(@kanso_fg_muted, 0.72);
     box-shadow: none;
+    outline-style: none;
+    opacity: 0.0;
+    transition: opacity 110ms ease, background-color 110ms ease, color 110ms ease;
 }
 
-button.kanso-cal-row-del:hover {
+.kanso-cal-event-row.hovered button.kanso-cal-row-del,
+.kanso-cal-todo-row.hovered button.kanso-cal-row-del,
+.kanso-cal-zone-row.hovered button.kanso-cal-row-del,
+.kanso-cal-preset-row.hovered button.kanso-cal-row-del:not(:disabled),
+button.kanso-cal-row-del:hover:not(:disabled),
+button.kanso-cal-row-del.always-visible {
+    opacity: 1.0;
+}
+
+button.kanso-cal-row-del.preset-del {
+    opacity: 0.65;
+}
+
+button.kanso-cal-row-del.preset-del:disabled {
+    opacity: 0.22;
+}
+
+button.kanso-cal-row-del:hover:not(:disabled) {
     background-color: @kanso_hover;
     color: @kanso_fg;
 }
@@ -717,6 +794,7 @@ button.kanso-cal-time-pill {
     min-height: 28px;
     color: @kanso_fg_muted;
     box-shadow: none;
+    outline-style: none;
     font-feature-settings: "tnum";
 }
 
@@ -728,6 +806,12 @@ button.kanso-cal-time-pill:hover {
 
 button.kanso-cal-time-pill.has-time {
     background-color: @kanso_active;
+    border-color: @kanso_accent;
+    color: @kanso_accent;
+}
+
+button.kanso-cal-time-pill.has-time:hover {
+    background-color: alpha(@kanso_accent, 0.30);
     border-color: @kanso_accent;
     color: @kanso_accent;
 }
@@ -750,12 +834,12 @@ entry.kanso-cal-entry:focus {
 
 /* Inline Time & Duration Popover Card */
 .kanso-cal-time-pop {
-    background-color: alpha(@popover_bg_color, 0.94);
+    background-color: @kanso_bg_popover;
     border: 1px solid @kanso_outline;
     border-radius: 9px;
     padding: 9px 10px;
     margin-bottom: 6px;
-    box-shadow: inset 0px 1.5px 0 @kanso_top_bevel;
+    box-shadow: inset 0px 2px 0 @kanso_top_bevel;
 }
 
 button.kanso-cal-seg-btn {
@@ -767,10 +851,23 @@ button.kanso-cal-seg-btn {
     min-height: 24px;
     color: @kanso_fg_muted;
     box-shadow: none;
+    outline-style: none;
+}
+
+button.kanso-cal-seg-btn:hover {
+    background-color: @kanso_hover;
+    border-color: @kanso_outline;
+    color: @kanso_fg;
 }
 
 button.kanso-cal-seg-btn.active {
     background-color: @kanso_active;
+    border-color: @kanso_accent;
+    color: @kanso_accent;
+}
+
+button.kanso-cal-seg-btn.active:hover {
+    background-color: alpha(@kanso_accent, 0.30);
     border-color: @kanso_accent;
     color: @kanso_accent;
 }
@@ -784,17 +881,25 @@ button.kanso-cal-chip {
     min-height: 24px;
     color: @kanso_fg_muted;
     box-shadow: none;
+    outline-style: none;
 }
 
 button.kanso-cal-chip:hover {
     background-color: @kanso_hover;
+    border-color: @kanso_outline;
     color: @kanso_fg;
 }
 
 button.kanso-cal-chip.active {
     background-color: @kanso_active;
     border-color: @kanso_accent;
-    color: @kanso_fg;
+    color: @kanso_accent;
+}
+
+button.kanso-cal-chip.active:hover {
+    background-color: alpha(@kanso_accent, 0.30);
+    border-color: @kanso_accent;
+    color: @kanso_accent;
 }
 
 /* Timer H/M/S in-field boxes */
@@ -836,6 +941,7 @@ button.kanso-cal-add-dashed {
     min-height: 28px;
     color: @kanso_fg_muted;
     box-shadow: none;
+    outline-style: none;
 }
 
 button.kanso-cal-add-dashed:hover {
@@ -860,6 +966,7 @@ button.kanso-cal-zone-result {
     padding: 4px 6px;
     color: @kanso_fg;
     box-shadow: none;
+    outline-style: none;
 }
 
 button.kanso-cal-zone-result:hover {
@@ -873,6 +980,14 @@ button.kanso-cal-zone-result:hover {
 
 .kanso-cal-tnum {
     font-feature-settings: "tnum";
+}
+
+tooltip {
+    background-color: @kanso_bg_popover;
+    border: 1px solid @kanso_outline;
+    border-radius: 8px;
+    box-shadow: inset 0 2px 0 @kanso_top_bevel;
+    color: @kanso_fg;
 }
 "#;
 
@@ -899,6 +1014,11 @@ fn load_typography_css(paths: &KansoCalendarPaths) -> String {
     fs::read_to_string(paths.typography_css_path())
         .ok()
         .filter(|raw| !raw.trim().is_empty())
+        .or_else(|| {
+            fs::read_to_string("/etc/skel/.config/kanso/typography.css")
+                .ok()
+                .filter(|raw| !raw.trim().is_empty())
+        })
         .unwrap_or_else(|| FALLBACK_TYPOGRAPHY.to_string())
 }
 
@@ -906,6 +1026,11 @@ fn load_extruded_css(paths: &KansoCalendarPaths) -> String {
     fs::read_to_string(paths.extruded_css_path())
         .ok()
         .filter(|raw| !raw.trim().is_empty())
+        .or_else(|| {
+            fs::read_to_string("/etc/skel/.config/kanso/extruded.css")
+                .ok()
+                .filter(|raw| !raw.trim().is_empty())
+        })
         .unwrap_or_else(|| FALLBACK_EXTRUDED.to_string())
 }
 

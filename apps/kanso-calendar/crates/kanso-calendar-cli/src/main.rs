@@ -327,6 +327,8 @@ fn run_check(paths: &KansoCalendarPaths, json: bool) -> ExitCode {
         "extruded": anchor.is_extruded(),
         "rail_on_left": anchor.rail_on_left(),
         "week_starts_on_sunday": hints.week_starts_on_sunday,
+        "clock_24h": hints.clock_24h,
+        "show_seconds": cfg.effective_show_seconds(hints.clock_show_seconds),
         "timer_presets": cfg.timer_presets.iter().map(|p| p.format_chip()).collect::<Vec<_>>(),
         "zones_configured": cfg.zones,
         "zones_resolved": resolved_zones,
