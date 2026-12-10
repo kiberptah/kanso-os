@@ -444,6 +444,21 @@ class AcrylicContextMenuTests(unittest.TestCase):
         self.assertIn("+#define WINPREVIEW_SWITCH_DELAY_MS 300", winprev_patch)
         self.assertIn("+#define WINPREVIEW_PEEK_DELAY_MS 300", winprev_patch)
 
+        skip_patch = (
+            REPO_ROOT / "packages/sfwbar/preview-skip-focused.patch"
+        ).read_text(encoding="utf-8")
+        self.assertIn("'preview-skip-focused.patch'", pkgbuild)
+        self.assertIn('patch -Np1 -i "${srcdir}/preview-skip-focused.patch"', pkgbuild)
+        for symbol in (
+            "winpreview_is_focused_unminimized_uid",
+            "winpreview_is_single_focused_uid_list",
+            "winpreview_is_single_focused_window_list",
+            "!peek_active && active_cards && !active_cards->next",
+            "!winpreview_is_single_focused_uid_list(uids)",
+            "if(winpreview_is_single_focused_window_list(windows))",
+        ):
+            self.assertIn(symbol, skip_patch)
+
 
 if __name__ == "__main__":
     unittest.main()

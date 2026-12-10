@@ -1,0 +1,1 @@
+- feat(sfwbar): skip opening taskbar hover previews for already-focused single-window apps while preserving multi-window previews and hover-to-peek focus transitions

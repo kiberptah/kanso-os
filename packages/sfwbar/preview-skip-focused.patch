@@ -1,0 +1,103 @@
+--- a/src/gui/winpreview.c
++++ b/src/gui/winpreview.c
+@@ -674,6 +674,37 @@
+   return TRUE;
+ }
+ 
++static gboolean winpreview_is_focused_unminimized_uid ( gpointer uid )
++{
++  window_t *win;
++
++  if(!uid)
++    return FALSE;
++  win = wintree_from_id(uid);
++  if(!win || (win->state & WS_MINIMIZED))
++    return FALSE;
++  return wintree_is_focused(win->uid);
++}
++
++static gboolean winpreview_is_single_focused_uid_list ( GList *uids )
++{
++  if(!uids || uids->next)
++    return FALSE;
++  return winpreview_is_focused_unminimized_uid(uids->data);
++}
++
++static gboolean winpreview_is_single_focused_window_list ( GList *windows )
++{
++  window_t *win;
++
++  if(!windows || windows->next)
++    return FALSE;
++  win = windows->data;
++  if(!win || (win->state & WS_MINIMIZED))
++    return FALSE;
++  return wintree_is_focused(win->uid);
++}
++
+ static void winpreview_reveal_now ( void )
+ {
+   gboolean was_open = reveal_was_open;
+@@ -685,7 +716,10 @@
+       !gtk_widget_get_visible(current_anchor) ||
+       (!hovered_anchor && !pointer_in_popup) ||
+       gtk_grab_get_current() || winpreview_menu_is_open() ||
+-      handoff_pending || right_button_pressed)
++      handoff_pending || right_button_pressed ||
++      (!peek_active && active_cards && !active_cards->next &&
++       winpreview_is_focused_unminimized_uid(
++           ((preview_card_t *)active_cards->data)->win_uid)))
+   {
+     winpreview_hide_now();
+     return;
+@@ -3206,7 +3240,8 @@
+ 
+   if(anchor && hovered_anchor == anchor && !gtk_grab_get_current() &&
+       !winpreview_menu_is_open() && !handoff_pending &&
+-      !right_button_pressed && !winpreview_is_shown_for(anchor))
++      !right_button_pressed && !winpreview_is_shown_for(anchor) &&
++      !winpreview_is_single_focused_uid_list(uids))
+     winpreview_present(anchor, shell, uids, seat);
+   g_list_free(uids);
+   return G_SOURCE_REMOVE;
+@@ -3263,14 +3298,13 @@
+     return;
+   }
+ 
+-  set_weak_widget(&hovered_anchor, anchor);
+-  winpreview_cancel_hide();
+-
+   is_visible = (preview_win != NULL &&
+       (gtk_widget_get_visible(preview_win) || reveal_pending) &&
+       active_cards != NULL);
+   if(is_visible && current_anchor == anchor)
+   {
++    set_weak_widget(&hovered_anchor, anchor);
++    winpreview_cancel_hide();
+     winpreview_clear_pending();
+     if(!reveal_pending && kanso_extrude_anim_is_closing(preview_win))
+       kanso_extrude_anim_open(preview_win,
+@@ -3278,6 +3312,23 @@
+           winpreview_extrude_open_done_cb, NULL);
+     return;
+   }
++
++  if(winpreview_is_single_focused_window_list(windows))
++  {
++    winpreview_clear_pending();
++    if(is_visible && !pointer_in_popup && !winpreview_menu_is_open() &&
++        !handoff_pending)
++    {
++      if(reveal_pending)
++        winpreview_hide_now();
++      else if(gtk_widget_get_visible(preview_win))
++        winpreview_schedule_hide(WINPREVIEW_HIDE_DELAY_MS);
++    }
++    return;
++  }
++
++  set_weak_widget(&hovered_anchor, anchor);
++  winpreview_cancel_hide();
+   if(show_timer != 0 && pending_anchor == anchor)
+     return;
+ 
