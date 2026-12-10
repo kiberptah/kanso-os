@@ -438,10 +438,10 @@ pub const DEFAULT_ACCENT_LIGHT: RgbaColor = AccentPreset::Iris.light_color();
 pub const DEFAULT_ACCENT_COLOR: RgbaColor = DEFAULT_ACCENT_DARK;
 pub const FIXED_OUTLINE_WIDTH: f64 = 1.0;
 pub const DEFAULT_TOP_BEVEL_WIDTH: f64 = 2.0;
-pub const DEFAULT_OUTLINE_DARK: RgbaColor = RgbaColor::new(1.000, 1.000, 1.000, 0.160);
+pub const DEFAULT_OUTLINE_DARK: RgbaColor = RgbaColor::new(0.000, 0.000, 0.000, 0.160);
 pub const DEFAULT_OUTLINE_LIGHT: RgbaColor = RgbaColor::new(0.000, 0.000, 0.000, 0.180);
-pub const DEFAULT_BEVEL_DARK: RgbaColor = RgbaColor::new(1.000, 1.000, 1.000, 0.360);
-pub const DEFAULT_BEVEL_LIGHT: RgbaColor = RgbaColor::new(1.000, 1.000, 1.000, 0.780);
+pub const DEFAULT_BEVEL_DARK: RgbaColor = RgbaColor::new(1.000, 1.000, 1.000, 0.150);
+pub const DEFAULT_BEVEL_LIGHT: RgbaColor = RgbaColor::new(1.000, 1.000, 1.000, 0.150);
 
 /// Derives the unfocused window outline color by dimming the active outline opacity proportionally.
 pub fn inactive_outline_for_mode(mode: ThemeMode, active: RgbaColor) -> RgbaColor {
@@ -519,17 +519,17 @@ impl AcrylicConfig {
                 kawase_offset: 2.00,
                 kawase_iterations: 3,
                 kawase_degrade: 3,
-                noise_strength: 0.015,
+                noise_strength: 0.020,
                 vibrancy: 0.25,
                 contrast: 1.00,
                 tint_color: RgbaColor::new(0.000, 0.000, 0.000, 1.0),
-                tint_alpha: 0.60,
+                tint_alpha: 0.00,
                 window_opacity: 1.00,
                 surface_opacity: 0.50,
                 inner_surface_opacity: 0.35,
                 corner_radius: 20,
                 shadow_radius: 12,
-                outline_enabled: true,
+                outline_enabled: false,
                 outline_dark: DEFAULT_OUTLINE_DARK,
                 outline_light: DEFAULT_OUTLINE_LIGHT,
                 outline_same_for_both: false,
@@ -554,7 +554,7 @@ impl AcrylicConfig {
                 kawase_offset: 2.00,
                 kawase_iterations: 3,
                 kawase_degrade: 3,
-                noise_strength: 0.015,
+                noise_strength: 0.020,
                 vibrancy: 0.25,
                 contrast: 1.00,
                 tint_color: RgbaColor::new(0.957, 0.965, 0.980, 1.0),
@@ -564,7 +564,7 @@ impl AcrylicConfig {
                 inner_surface_opacity: 0.35,
                 corner_radius: 20,
                 shadow_radius: 12,
-                outline_enabled: true,
+                outline_enabled: false,
                 outline_dark: DEFAULT_OUTLINE_DARK,
                 outline_light: DEFAULT_OUTLINE_LIGHT,
                 outline_same_for_both: false,
@@ -2293,13 +2293,26 @@ pub fn render_default_tokens_css(mode: ThemeMode) -> String {
     let bg_alpha = cfg.surface_opacity.clamp(0.00, 1.00);
     let inner_alpha = cfg.inner_surface_opacity.clamp(0.00, 1.00);
     let (bar_alpha, popover_alpha) = derived_token_alphas(bg_alpha);
-    render_tokens_css(
+    let outline = if cfg.outline_enabled {
+        cfg.active_outline()
+    } else {
+        cfg.active_outline().with_alpha(0.0)
+    };
+    let bevel = if cfg.bevel_enabled {
+        cfg.active_bevel()
+    } else {
+        cfg.active_bevel().with_alpha(0.0)
+    };
+    render_tokens_css_with_chrome(
         mode,
         bg_alpha,
         inner_alpha,
         bar_alpha,
         popover_alpha,
         cfg.active_accent(),
+        outline,
+        bevel,
+        inactive_bevel_for_mode(mode, bevel),
     )
 }
 
@@ -2628,7 +2641,7 @@ mod tests {
         assert!((cfg.kawase_offset - 2.00).abs() < 1e-6);
         assert_eq!(cfg.kawase_iterations, 3);
         assert_eq!(cfg.kawase_degrade, 3);
-        assert!((cfg.noise_strength - 0.015).abs() < 1e-6);
+        assert!((cfg.noise_strength - 0.020).abs() < 1e-6);
         assert!((cfg.surface_opacity - 0.50).abs() < 1e-6);
         assert!((cfg.inner_surface_opacity - 0.35).abs() < 1e-6);
         assert!(
@@ -2747,7 +2760,7 @@ mod tests {
         );
         assert_eq!(
             get_key(&wf, "pixdecor", "outline_width").as_deref(),
-            Some("1.0")
+            Some("0.0")
         );
 
         let reloaded = load_acrylic_config(&paths);
@@ -2799,14 +2812,14 @@ mod tests {
         apply_acrylic_config(&paths, &cfg, false).unwrap();
 
         let wf_perf = fs::read_to_string(paths.wayfire_ini()).unwrap();
-        // Fixed 1.0px outline keeps overlay_engine enabled even when corners/shadow are 0.
+        // Top bevel keeps overlay_engine enabled even when corners/shadow/outline are 0.
         assert_eq!(
             get_key(&wf_perf, "pixdecor", "overlay_engine").as_deref(),
             Some("rounded_corners")
         );
         assert_eq!(
             get_key(&wf_perf, "pixdecor", "outline_width").as_deref(),
-            Some("1.0")
+            Some("0.0")
         );
         let fg = RgbaColor::from_wayfire_str(&get_key(&wf_perf, "pixdecor", "fg_color").unwrap())
             .unwrap();
@@ -3207,23 +3220,23 @@ mod tests {
         );
         assert_eq!(
             get_key(&wf_dark, "pixdecor", "outline_width").as_deref(),
-            Some("1.0")
+            Some("0.0")
         );
         assert_eq!(
             get_key(&wf_dark, "pixdecor", "outline_color").as_deref(),
-            Some("1.000 1.000 1.000 0.160")
+            Some("0.000 0.000 0.000 0.160")
         );
         assert_eq!(
             get_key(&wf_dark, "pixdecor", "inactive_outline_color").as_deref(),
-            Some("1.000 1.000 1.000 0.090")
+            Some("0.000 0.000 0.000 0.090")
         );
         assert_eq!(
             get_key(&wf_dark, "pixdecor", "top_bevel_color").as_deref(),
-            Some("1.000 1.000 1.000 0.360")
+            Some("1.000 1.000 1.000 0.150")
         );
         assert_eq!(
             get_key(&wf_dark, "pixdecor", "inactive_top_bevel_color").as_deref(),
-            Some("1.000 1.000 1.000 0.160")
+            Some("1.000 1.000 1.000 0.067")
         );
         assert_eq!(
             get_key(&wf_dark, "pixdecor", "shadow_color").as_deref(),
@@ -3239,11 +3252,11 @@ mod tests {
         );
         let dark_tokens = fs::read_to_string(paths.tokens_dark_css()).unwrap();
         assert!(dark_tokens.contains("@define-color kanso_bg_popover   rgba(28, 28, 28, 0.50);"));
-        assert!(dark_tokens.contains("@define-color kanso_outline      rgba(255, 255, 255, 0.16);"));
+        assert!(dark_tokens.contains("@define-color kanso_outline      rgba(0, 0, 0, 0.00);"));
         assert!(dark_tokens
-            .contains("@define-color kanso_top_bevel          rgba(255, 255, 255, 0.36);"));
+            .contains("@define-color kanso_top_bevel          rgba(255, 255, 255, 0.15);"));
         assert!(dark_tokens
-            .contains("@define-color kanso_top_bevel_inactive rgba(255, 255, 255, 0.16);"));
+            .contains("@define-color kanso_top_bevel_inactive rgba(255, 255, 255, 0.07);"));
 
         let light_cfg = AcrylicConfig::kanso_default(ThemeMode::Light);
         apply_acrylic_config(&paths, &light_cfg, false).unwrap();
@@ -3251,7 +3264,7 @@ mod tests {
         assert!(
             light_tokens.contains("@define-color kanso_bg_popover   rgba(250, 250, 250, 0.50);")
         );
-        assert!(light_tokens.contains("@define-color kanso_outline      rgba(0, 0, 0, 0.18);"));
+        assert!(light_tokens.contains("@define-color kanso_outline      rgba(0, 0, 0, 0.00);"));
         let wf_light = fs::read_to_string(paths.wayfire_ini()).unwrap();
         assert_eq!(
             get_key(&wf_light, "pixdecor", "outline_color").as_deref(),
@@ -3263,11 +3276,11 @@ mod tests {
         );
         assert_eq!(
             get_key(&wf_light, "pixdecor", "top_bevel_color").as_deref(),
-            Some("1.000 1.000 1.000 0.780")
+            Some("1.000 1.000 1.000 0.150")
         );
         assert_eq!(
             get_key(&wf_light, "pixdecor", "inactive_top_bevel_color").as_deref(),
-            Some("1.000 1.000 1.000 0.420")
+            Some("1.000 1.000 1.000 0.081")
         );
         assert_eq!(
             get_key(&wf_light, "pixdecor", "shadow_color").as_deref(),
@@ -3283,9 +3296,9 @@ mod tests {
         );
         let light_tokens = fs::read_to_string(paths.tokens_light_css()).unwrap();
         assert!(light_tokens
-            .contains("@define-color kanso_top_bevel          rgba(255, 255, 255, 0.78);"));
+            .contains("@define-color kanso_top_bevel          rgba(255, 255, 255, 0.15);"));
         assert!(light_tokens
-            .contains("@define-color kanso_top_bevel_inactive rgba(255, 255, 255, 0.42);"));
+            .contains("@define-color kanso_top_bevel_inactive rgba(255, 255, 255, 0.08);"));
     }
 
     #[test]
@@ -3328,8 +3341,8 @@ mod tests {
         assert_eq!(dark.kawase_iterations, 3);
         assert_eq!(dark.kawase_degrade, 3);
         assert_eq!(dark.tint_color.to_wayfire_str(), "0.000 0.000 0.000 1.000");
-        assert!((dark.tint_alpha - 0.60).abs() < 1e-6);
-        assert!((dark.noise_strength - 0.015).abs() < 1e-6);
+        assert!((dark.tint_alpha - 0.00).abs() < 1e-6);
+        assert!((dark.noise_strength - 0.020).abs() < 1e-6);
         assert_eq!(dark.active_accent_preset(), Some(AccentPreset::Iris));
         assert_eq!(dark.detect_preset(), Some(AcrylicPreset::Standard));
 
@@ -3339,7 +3352,7 @@ mod tests {
         assert_eq!(light.kawase_degrade, 3);
         assert_eq!(light.tint_color.to_wayfire_str(), "0.957 0.965 0.980 1.000");
         assert!((light.tint_alpha - 0.00).abs() < 1e-6);
-        assert!((light.noise_strength - 0.015).abs() < 1e-6);
+        assert!((light.noise_strength - 0.020).abs() < 1e-6);
         assert_eq!(light.active_accent_preset(), Some(AccentPreset::Iris));
         assert_eq!(light.detect_preset(), Some(AcrylicPreset::Standard));
     }
@@ -3638,10 +3651,11 @@ mod tests {
         )
         .unwrap();
 
-        // 1. Customize Dark outline & bevel color + opacity
+        // 1. Customize Dark outline & bevel color + opacity (outline starts disabled by default)
         let mut cfg = load_acrylic_config(&paths);
-        assert!(cfg.outline_enabled);
+        assert!(!cfg.outline_enabled);
         assert!(cfg.bevel_enabled);
+        cfg.outline_enabled = true;
         cfg.set_active_outline_color(RgbaColor::from_hex_str("#3366ff").unwrap());
         cfg.set_active_outline_opacity(0.40);
         cfg.set_active_bevel_color(RgbaColor::from_hex_str("#ffcc88").unwrap());
@@ -3687,7 +3701,7 @@ mod tests {
         let light_css = fs::read_to_string(paths.tokens_light_css()).unwrap();
         assert!(light_css.contains("@define-color kanso_outline      rgba(0, 0, 0, 0.18);"));
         assert!(
-            light_css.contains("@define-color kanso_top_bevel          rgba(255, 255, 255, 0.78);")
+            light_css.contains("@define-color kanso_top_bevel          rgba(255, 255, 255, 0.15);")
         );
 
         // 2. Toggle outline & bevel OFF -> widths become 0.0 and CSS alphas 0.00 while saved color/opacity persist
@@ -3752,6 +3766,6 @@ mod tests {
         assert!(synced_light.bevel_same_for_both);
         assert_eq!(synced_light.bevel_light.to_hex(), "#ffcc88");
         // Opacity remains per-mode so Light keeps its own default opacity unless explicitly changed
-        assert!((synced_light.bevel_light.a - 0.78).abs() < 1e-3);
+        assert!((synced_light.bevel_light.a - 0.15).abs() < 1e-3);
     }
 }

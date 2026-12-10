@@ -62,11 +62,11 @@ class AcrylicContextMenuTests(unittest.TestCase):
         self.assertIn("@define-color kanso_bg           rgba(22, 22, 22, 0.50);", dark)
         self.assertIn("@define-color kanso_bg_bar       rgba(22, 22, 22, 0.50);", dark)
         self.assertIn("@define-color kanso_bg_popover   rgba(28, 28, 28, 0.50);", dark)
-        self.assertIn("@define-color kanso_outline      rgba(255, 255, 255, 0.16);", dark)
+        self.assertIn("@define-color kanso_outline      rgba(0, 0, 0, 0.00);", dark)
         self.assertIn("@define-color kanso_bg           rgba(246, 246, 246, 0.50);", light)
         self.assertIn("@define-color kanso_bg_bar       rgba(246, 246, 246, 0.50);", light)
         self.assertIn("@define-color kanso_bg_popover   rgba(250, 250, 250, 0.50);", light)
-        self.assertIn("@define-color kanso_outline      rgba(0, 0, 0, 0.18);", light)
+        self.assertIn("@define-color kanso_outline      rgba(0, 0, 0, 0.00);", light)
 
     def test_gtk_sfwbar_and_shell_overlays_have_acrylic_outline_and_top_bevel(self) -> None:
         gtk3 = (REPO_ROOT / "configs/skel/.config/gtk-3.0/gtk.css").read_text(encoding="utf-8")

@@ -74,7 +74,7 @@ class TestKansoThemeToggle(unittest.TestCase):
             parser.read_string(wf_text)
             self.assertEqual(parser["blur"]["tint_color"], "0.957 0.965 0.980 1.0")
             self.assertEqual(parser["blur"]["tint_alpha"], "0.00")
-            self.assertEqual(parser["blur"]["noise_strength"], "0.015")
+            self.assertEqual(parser["blur"]["noise_strength"], "0.020")
             self.assertEqual(parser["pixdecor"]["button_layout"], ":minimize,maximize,close")
             self.assertEqual(parser["pixdecor"]["fg_color"], "0.482 0.482 0.482 0.500")
             self.assertEqual(parser["pixdecor"]["bg_color"], "0.482 0.482 0.482 0.500")
@@ -116,8 +116,8 @@ class TestKansoThemeToggle(unittest.TestCase):
             wf_dark_parser = configparser.ConfigParser(interpolation=None, strict=False)
             wf_dark_parser.read_string((cfg / "wayfire.ini").read_text(encoding="utf-8"))
             self.assertEqual(wf_dark_parser["blur"]["tint_color"], "0.000 0.000 0.000 1.000")
-            self.assertEqual(wf_dark_parser["blur"]["tint_alpha"], "0.60")
-            self.assertEqual(wf_dark_parser["blur"]["noise_strength"], "0.015")
+            self.assertEqual(wf_dark_parser["blur"]["tint_alpha"], "0.00")
+            self.assertEqual(wf_dark_parser["blur"]["noise_strength"], "0.020")
             self.assertEqual(wf_dark_parser["pixdecor"]["fg_color"], "0.043 0.043 0.043 0.500")
             self.assertEqual(wf_dark_parser["pixdecor"]["bg_color"], "0.043 0.043 0.043 0.500")
             self.assertEqual(wf_dark_parser["pixdecor"]["fg_text_color"], "0.950 0.950 0.950 0.600")
@@ -219,8 +219,8 @@ class TestKansoThemeToggle(unittest.TestCase):
         wf_parser = configparser.ConfigParser(interpolation=None, strict=False)
         wf_parser.read_string((SKEL_DIR / ".config" / "wayfire.ini").read_text(encoding="utf-8"))
         self.assertEqual(wf_parser["pixdecor"]["top_bevel_width"], "2.0")
-        self.assertEqual(wf_parser["pixdecor"]["top_bevel_color"], "1.000 1.000 1.000 0.360")
-        self.assertEqual(wf_parser["pixdecor"]["inactive_top_bevel_color"], "1.000 1.000 1.000 0.160")
+        self.assertEqual(wf_parser["pixdecor"]["top_bevel_color"], "1.000 1.000 1.000 0.150")
+        self.assertEqual(wf_parser["pixdecor"]["inactive_top_bevel_color"], "1.000 1.000 1.000 0.067")
 
         pix_pkgbuild = (REPO_ROOT / "packages" / "pixdecor" / "PKGBUILD").read_text(encoding="utf-8")
         bevel_patch = (REPO_ROOT / "packages" / "pixdecor" / "top-light-bevel.patch").read_text(encoding="utf-8")
@@ -232,10 +232,10 @@ class TestKansoThemeToggle(unittest.TestCase):
 
         tokens_dark = (SKEL_DIR / ".config" / "kanso" / "tokens-dark.css").read_text(encoding="utf-8")
         tokens_light = (SKEL_DIR / ".config" / "kanso" / "tokens-light.css").read_text(encoding="utf-8")
-        self.assertIn("@define-color kanso_top_bevel          rgba(255, 255, 255, 0.36);", tokens_dark)
-        self.assertIn("@define-color kanso_top_bevel_inactive rgba(255, 255, 255, 0.16);", tokens_dark)
-        self.assertIn("@define-color kanso_top_bevel          rgba(255, 255, 255, 0.78);", tokens_light)
-        self.assertIn("@define-color kanso_top_bevel_inactive rgba(255, 255, 255, 0.42);", tokens_light)
+        self.assertIn("@define-color kanso_top_bevel          rgba(255, 255, 255, 0.15);", tokens_dark)
+        self.assertIn("@define-color kanso_top_bevel_inactive rgba(255, 255, 255, 0.07);", tokens_dark)
+        self.assertIn("@define-color kanso_top_bevel          rgba(255, 255, 255, 0.15);", tokens_light)
+        self.assertIn("@define-color kanso_top_bevel_inactive rgba(255, 255, 255, 0.08);", tokens_light)
 
         for gtk_css_rel in (".config/gtk-3.0/gtk.css", ".config/gtk-4.0/gtk.css"):
             css = (SKEL_DIR / gtk_css_rel).read_text(encoding="utf-8")
@@ -255,8 +255,8 @@ class TestKansoThemeToggle(unittest.TestCase):
             self.assertEqual(proc_light.returncode, 0, proc_light.stderr)
             p_light = configparser.ConfigParser(interpolation=None, strict=False)
             p_light.read_string((cfg / "wayfire.ini").read_text(encoding="utf-8"))
-            self.assertEqual(p_light["pixdecor"]["top_bevel_color"], "1.000 1.000 1.000 0.780")
-            self.assertEqual(p_light["pixdecor"]["inactive_top_bevel_color"], "1.000 1.000 1.000 0.420")
+            self.assertEqual(p_light["pixdecor"]["top_bevel_color"], "1.000 1.000 1.000 0.150")
+            self.assertEqual(p_light["pixdecor"]["inactive_top_bevel_color"], "1.000 1.000 1.000 0.081")
 
             proc_dark = subprocess.run(
                 [sys.executable, str(THEME_CLI), "--mode", "dark", "--home", str(home)],
@@ -267,8 +267,8 @@ class TestKansoThemeToggle(unittest.TestCase):
             self.assertEqual(proc_dark.returncode, 0, proc_dark.stderr)
             p_dark = configparser.ConfigParser(interpolation=None, strict=False)
             p_dark.read_string((cfg / "wayfire.ini").read_text(encoding="utf-8"))
-            self.assertEqual(p_dark["pixdecor"]["top_bevel_color"], "1.000 1.000 1.000 0.360")
-            self.assertEqual(p_dark["pixdecor"]["inactive_top_bevel_color"], "1.000 1.000 1.000 0.160")
+            self.assertEqual(p_dark["pixdecor"]["top_bevel_color"], "1.000 1.000 1.000 0.150")
+            self.assertEqual(p_dark["pixdecor"]["inactive_top_bevel_color"], "1.000 1.000 1.000 0.067")
 
     def test_gtk3_thunar_translucent_and_accent_highlight_rules(self) -> None:
         gtk3_css = (SKEL_DIR / ".config" / "gtk-3.0" / "gtk.css").read_text(encoding="utf-8")
@@ -524,7 +524,7 @@ class TestKansoThemeToggle(unittest.TestCase):
             # Customize Acrylic blur tuning in wayfire.ini
             wf_ini = cfg / "wayfire.ini"
             wf_text = wf_ini.read_text(encoding="utf-8")
-            wf_text = wf_text.replace("noise_strength = 0.015", "noise_strength = 0.042")
+            wf_text = wf_text.replace("noise_strength = 0.020", "noise_strength = 0.042")
             wf_text = wf_text.replace("vibrancy = 0.25", "vibrancy = 0.65")
             wf_text = wf_text.replace("contrast = 1.00", "contrast = 1.18")
             wf_ini.write_text(wf_text, encoding="utf-8")

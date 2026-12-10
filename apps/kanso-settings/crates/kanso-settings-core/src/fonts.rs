@@ -89,11 +89,11 @@ const SUBVARIANT_SUFFIXES: &[&str] = &[
 /// Curated font rendering / hinting presets exposed in `kanso-settings` → Fonts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum FontRenderingPreset {
-    /// Kanso / Linux default: slight vertical auto-hinting with default LCD filter.
-    #[default]
+    /// Linux slight vertical auto-hinting with default LCD filter.
     Smooth,
-    /// Windows DirectWrite-inspired density: slight vertical hinting + light LCD filter
-    /// paired with tuned FreeType stem darkening for consistent 9–11 pt visual weight.
+    /// Kanso OS default — Windows DirectWrite-inspired density: slight vertical hinting + light LCD
+    /// filter paired with tuned FreeType stem darkening for consistent 9–11 pt visual weight.
+    #[default]
     WindowsDense,
     /// Native FreeType TrueType v40 ClearType-style full bytecode hinting + light LCD filter.
     CrispV40,
@@ -124,8 +124,8 @@ impl FontRenderingPreset {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Smooth => "Smooth (Default)",
-            Self::WindowsDense => "Balanced Dense (Windows)",
+            Self::Smooth => "Smooth (Linux)",
+            Self::WindowsDense => "Balanced Dense (Windows, Default)",
             Self::CrispV40 => "Crisp (ClearType v40)",
             Self::Soft => "Soft (macOS / HiDPI)",
             Self::ClassicV35 => "Classic Sharp (GDI v35)",
@@ -285,9 +285,9 @@ impl SubpixelMode {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum StemWeight {
     /// Upstream FreeType default (stem darkening disabled on autofitter).
-    #[default]
     Default,
-    /// Dialed-back DirectWrite-like curve (`500,320,1000,220,1500,120,2000,0`) tuned for sRGB/dark UI.
+    /// Kanso OS default — dialed-back DirectWrite-like curve (`500,320,1000,220,1500,120,2000,0`) tuned for sRGB/dark UI.
+    #[default]
     Balanced,
     /// Upstream FreeType standard stem-darkening curve (`500,400,1000,275,1667,275,2333,0`).
     Strong,
@@ -306,8 +306,8 @@ impl StemWeight {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Default => "Off (Default)",
-            Self::Balanced => "Balanced (DirectWrite)",
+            Self::Default => "Off",
+            Self::Balanced => "Balanced (DirectWrite, Default)",
             Self::Strong => "Standard Dense (Dark Mode)",
         }
     }
@@ -636,9 +636,18 @@ pub fn load_font_config(paths: &KansoPaths) -> FontConfig {
         // Fallback inference for pre-existing installs without ~/.config/kanso/fonts.ini
         if let Some(hintstyle) = get_key(gtk, "Settings", "gtk-xft-hintstyle") {
             match hintstyle.trim().to_ascii_lowercase().as_str() {
-                "hintnone" => cfg.rendering_preset = FontRenderingPreset::Soft,
-                "hintfull" => cfg.rendering_preset = FontRenderingPreset::CrispV40,
-                _ => cfg.rendering_preset = FontRenderingPreset::Smooth,
+                "hintnone" => {
+                    cfg.rendering_preset = FontRenderingPreset::Soft;
+                    cfg.stem_weight = FontRenderingPreset::Soft.default_stem_weight();
+                }
+                "hintfull" => {
+                    cfg.rendering_preset = FontRenderingPreset::CrispV40;
+                    cfg.stem_weight = FontRenderingPreset::CrispV40.default_stem_weight();
+                }
+                _ => {
+                    cfg.rendering_preset = FontRenderingPreset::WindowsDense;
+                    cfg.stem_weight = FontRenderingPreset::WindowsDense.default_stem_weight();
+                }
             }
         }
         if let Some(rgba) = get_key(gtk, "Settings", "gtk-xft-rgba") {
@@ -1650,8 +1659,33 @@ mod tests {
 
     #[test]
     fn rendering_presets_generate_expected_freetype_and_fontconfig_rules() {
-        // 1. Default Smooth
-        let smooth = FontConfig::default();
+        // 1. Default WindowsDense + Balanced stem darkening
+        let def = FontConfig::default();
+        assert_eq!(def.rendering_preset, FontRenderingPreset::WindowsDense);
+        assert_eq!(def.stem_weight, StemWeight::Balanced);
+        let def_props = def.freetype_properties();
+        assert!(def_props.starts_with("truetype:interpreter-version=40 "));
+        assert!(def_props.contains("autofitter:no-stem-darkening=0"));
+        assert!(
+            def_props.contains("autofitter:darkening-parameters=500,320,1000,220,1500,120,2000,0")
+        );
+        let fc_def = render_fontconfig_xml_full(
+            &def.ui_family,
+            &def.mono_family,
+            &[],
+            def.rendering_preset,
+            def.subpixel_mode,
+        );
+        assert!(fc_def.contains("<const>hintslight</const>"));
+        assert!(fc_def.contains("<const>lcdlight</const>"));
+        assert!(fc_def.contains("<const>rgb</const>"));
+
+        // 1b. Smooth (Linux) with stem darkening off
+        let smooth = FontConfig {
+            rendering_preset: FontRenderingPreset::Smooth,
+            stem_weight: StemWeight::Default,
+            ..FontConfig::default()
+        };
         assert_eq!(
             smooth.freetype_properties(),
             "truetype:interpreter-version=40"

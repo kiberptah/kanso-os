@@ -9,9 +9,9 @@
 @define-color kanso_bg_bar       rgba(246, 246, 246, 0.50);
 @define-color kanso_border       rgba(0, 0, 0, 0.11);
 @define-color kanso_border_hi    rgba(255, 255, 255, 0.65);
-@define-color kanso_outline      rgba(0, 0, 0, 0.18);
-@define-color kanso_top_bevel          rgba(255, 255, 255, 0.78);
-@define-color kanso_top_bevel_inactive rgba(255, 255, 255, 0.42);
+@define-color kanso_outline      rgba(0, 0, 0, 0.00);
+@define-color kanso_top_bevel          rgba(255, 255, 255, 0.15);
+@define-color kanso_top_bevel_inactive rgba(255, 255, 255, 0.08);
 @define-color kanso_hover        rgba(0, 0, 0, 0.06);
 @define-color kanso_active       rgba(109, 40, 217, 0.16);
 @define-color kanso_accent       #6d28d9;
