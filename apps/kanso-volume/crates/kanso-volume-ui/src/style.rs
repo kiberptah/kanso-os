@@ -571,14 +571,6 @@ button.kanso-volume-output-row.active .kanso-volume-output-row-icon,
     color: @kanso_accent;
 }
 
-.kanso-volume-split-pill {
-    color: @kanso_fg_muted;
-    background-color: alpha(@kanso_fg, 0.08);
-    border: 1px solid alpha(@kanso_border, 0.80);
-    border-radius: 999px;
-    padding: 1px 6px;
-}
-
 button.kanso-volume-mute-btn,
 button.kanso-volume-mic-btn,
 button.kanso-volume-mixer-btn {

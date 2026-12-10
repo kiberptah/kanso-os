@@ -17,9 +17,8 @@ use gtk::{
 };
 use kanso_volume_core::ipc::{IpcRequest, IpcResponse, MicMuteAction};
 use kanso_volume_core::model::{
-    format_kanso_channels_badge, max_volume_for, mic_icon_name, resolve_output_icon_name,
-    resolve_output_target, visible_output_devices, volume_icon_name, AppStream, AudioSnapshot,
-    OutputDevice,
+    max_volume_for, mic_icon_name, resolve_output_icon_name, resolve_output_target,
+    visible_output_devices, volume_icon_name, AppStream, AudioSnapshot, OutputDevice,
 };
 use kanso_volume_core::paths::{
     read_hide_split_parent_nodes, read_over_amplification, KansoVolumePaths,
@@ -315,16 +314,6 @@ impl DaemonState {
 
             row_box.pack_start(&dev_icon, false, false, 0);
             row_box.pack_start(&name_label, true, true, 0);
-
-            if dev.kanso_managed {
-                if let Some(badge) = format_kanso_channels_badge(&dev.kanso_parent_channels) {
-                    let pill = Label::new(Some(&badge));
-                    pill.set_valign(Align::Center);
-                    pill.style_context().add_class("kanso-micro");
-                    pill.style_context().add_class("kanso-volume-split-pill");
-                    row_box.pack_start(&pill, false, false, 0);
-                }
-            }
 
             if dev.is_default {
                 let check = Image::from_icon_name(Some("object-select-symbolic"), IconSize::Menu);
