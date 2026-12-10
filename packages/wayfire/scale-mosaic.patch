@@ -31,7 +31,7 @@ index d4d26f06..cb8fa56a 100644
 +			</option>
 +			<option name="show_workspace_selector" type="bool">
 +				<_short>Show workspace schematic selector</_short>
-+				<_long>Display a top-centered interactive workspace schematic dock in overview when multiple workspaces exist.</_long>
++				<_long>Display a bottom-centered interactive workspace schematic dock in overview when multiple workspaces exist.</_long>
 +				<default>true</default>
 +			</option>
 +			<option name="drag_selector_switch_delay" type="int">
@@ -2327,8 +2327,8 @@ index 00000000..a22c193d
 +};
 +
 +/**
-+ * Compute the top-centered Kanso GUI workspace schematic selector geometry and
-+ * the trimmed mosaic workarea beneath it so scaled windows never collide with
++ * Compute the bottom-centered Kanso GUI workspace schematic selector geometry and
++ * the trimmed mosaic workarea above it so scaled windows never collide with
 + * the workspace selector.
 + */
 +inline selector_layout_t compute_workspace_selector_layout(
@@ -2409,19 +2409,19 @@ index 00000000..a22c193d
 +
 +    const double dock_w = std::round(grid_w + 2.0 * pad_x);
 +    const double dock_h = std::round(grid_h + 2.0 * pad_y);
-+    const double top_margin = 14.0;
++    const double bottom_margin = 14.0;
 +    const double dock_x = std::round(workarea.x + (workarea.width - dock_w) * 0.5);
-+    const double dock_y = std::round(workarea.y + top_margin);
++    const double dock_y = std::round(workarea.y + workarea.height - bottom_margin - dock_h);
 +
 +    out.visible   = true;
 +    out.dock_rect = {dock_x, dock_y, dock_w, dock_h};
 +
-+    const double reserved_top = top_margin + dock_h + 8.0;
++    const double reserved_bottom = bottom_margin + dock_h + 8.0;
 +    out.mosaic_workarea = {
 +        workarea.x,
-+        workarea.y + reserved_top,
++        workarea.y,
 +        workarea.width,
-+        std::max(1.0, workarea.height - reserved_top),
++        std::max(1.0, workarea.height - reserved_bottom),
 +    };
 +
 +    out.cells.reserve(static_cast<size_t>(cols * rows));
@@ -2483,8 +2483,8 @@ index 00000000..a22c193d
 +
 +/**
 + * Compute adjacent workspace step when dragging a window to an output edge.
-+ * Excludes the top-center selector dock so dragging onto the workspace
-+ * selector never triggers a competing top-edge switch.
++ * Excludes the bottom-center selector dock so dragging onto the workspace
++ * selector never triggers a competing bottom-edge switch.
 + */
 +inline wf::point_t compute_edge_switch_delta(
 +    wf::pointf_t local_pos,
@@ -3754,7 +3754,7 @@ index c9e2d16b..e51bfb52 100644
  {
      /* helper class for optionally showing title overlays */
      scale_show_title_t show_title;
-+    /* interactive top-centered GUI workspace schematic selector */
++    /* interactive bottom-centered GUI workspace schematic selector */
 +    scale_workspace_selector_t workspace_selector;
      std::vector<int> current_row_sizes;
 +    std::map<std::pair<int, int>, std::vector<int>> workspace_row_sizes;
@@ -5138,7 +5138,7 @@ index c9e2d16b..e51bfb52 100644
              views.begin(), views.end(), wf::find_topmost_parent(view)) != views.end();
      }
  
-+    /* Effective workarea for mosaic/grid layout after reserving space for the top selector */
++    /* Effective workarea for mosaic/grid layout after reserving space for the bottom selector */
 +    wf::geometry_t get_effective_workarea()
 +    {
 +        auto sel_layout = workspace_selector.compute_layout();
@@ -6626,7 +6626,7 @@ index c9e2d16b..e51bfb52 100644
 +            wf::option_wrapper_t<wf::animation_description_t>{"scale/duration"});
 +        backdrop_anim.animate(backdrop_node->color.a, bc.a);
 +
-+        // Show top-centered GUI workspace schematic selector
++        // Show bottom-centered GUI workspace schematic selector
 +        workspace_selector.show(nullptr);
 +        selector_anim = wf::animation::simple_animation_t(
 +            wf::option_wrapper_t<wf::animation_description_t>{"scale/duration"});
@@ -6878,7 +6878,7 @@ new file mode 100644
 index 00000000..64ff669b
 --- /dev/null
 +++ b/test/plugins/scale/scale-workspace-test.cpp
-@@ -0,0 +1,180 @@
+@@ -0,0 +1,184 @@
 +#define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 +#include <doctest/doctest.h>
 +
@@ -6985,7 +6985,7 @@ index 00000000..64ff669b
 +    CHECK(!tracker.on_super_release(KEY_RIGHTMETA));
 +}
 +
-+TEST_CASE("Workspace schematic selector layout reserves top space and hit-tests cells")
++TEST_CASE("Workspace schematic selector layout reserves bottom space and hit-tests cells")
 +{
 +    const wf::geometry_t workarea{0.0, 0.0, 1920.0, 1032.0};
 +    const wf::dimensionsf_t out_size{1920.0, 1080.0};
@@ -6996,12 +6996,14 @@ index 00000000..64ff669b
 +    CHECK(single.mosaic_workarea.y == doctest::Approx(0.0));
 +    CHECK(single.mosaic_workarea.height == doctest::Approx(1032.0));
 +
-+    // 2x2 grid produces centered top dock with 4 non-overlapping cells above mosaic workarea
++    // 2x2 grid produces centered bottom dock with 4 non-overlapping cells below mosaic workarea
 +    auto layout = compute_workspace_selector_layout(workarea, out_size, {2, 2}, true);
 +    REQUIRE(layout.visible);
 +    REQUIRE(layout.cells.size() == 4);
 +    CHECK(layout.dock_rect.x + layout.dock_rect.width * 0.5 == doctest::Approx(960.0).epsilon(1.0));
-+    CHECK(layout.mosaic_workarea.y >= layout.dock_rect.y + layout.dock_rect.height);
++    CHECK(layout.mosaic_workarea.y == doctest::Approx(workarea.y));
++    CHECK(layout.mosaic_workarea.y + layout.mosaic_workarea.height <= layout.dock_rect.y);
++    CHECK(layout.dock_rect.y + layout.dock_rect.height <= workarea.y + workarea.height);
 +    CHECK(layout.dock_rect.height <= 160.0);
 +
 +    for (const auto& cell : layout.cells)
@@ -7019,17 +7021,19 @@ index 00000000..64ff669b
 +{
 +    const wf::geometry_t og{0.0, 0.0, 1920.0, 1080.0};
 +    const wf::dimensions_t grid{2, 2};
-+    auto sel = compute_workspace_selector_layout({0.0, 0.0, 1920.0, 1032.0}, {1920, 1080}, grid, true);
++    auto sel = compute_workspace_selector_layout({0.0, 0.0, 1920.0, 1080.0}, {1920, 1080}, grid, true);
 +
-+    // From (0,0), right and bottom edges are valid; left and top have no neighbors
++    // From (0,0), right and bottom edges outside selector are valid; left and top have no neighbors;
++    // bottom-center inside selector dock is excluded
 +    CHECK(compute_edge_switch_delta({1915.0, 500.0}, og, sel, {0, 0}, grid, 16.0) == wf::point_t{1, 0});
-+    CHECK(compute_edge_switch_delta({500.0, 1075.0}, og, sel, {0, 0}, grid, 16.0) == wf::point_t{0, 1});
++    CHECK(compute_edge_switch_delta({100.0, 1075.0}, og, sel, {0, 0}, grid, 16.0) == wf::point_t{0, 1});
++    CHECK(compute_edge_switch_delta({960.0, 1070.0}, og, sel, {0, 0}, grid, 16.0) == wf::point_t{0, 0});
 +    CHECK(compute_edge_switch_delta({5.0, 500.0}, og, sel, {0, 0}, grid, 16.0) == wf::point_t{0, 0});
 +    CHECK(compute_edge_switch_delta({500.0, 5.0}, og, sel, {0, 0}, grid, 16.0) == wf::point_t{0, 0});
 +
-+    // From (1,1), top edge outside selector switches up; inside selector dock is excluded
++    // From (1,1), top and left edges switch up and left
 +    CHECK(compute_edge_switch_delta({100.0, 5.0}, og, sel, {1, 1}, grid, 16.0) == wf::point_t{0, -1});
-+    CHECK(compute_edge_switch_delta({960.0, 10.0}, og, sel, {1, 1}, grid, 16.0) == wf::point_t{0, 0});
++    CHECK(compute_edge_switch_delta({960.0, 10.0}, og, sel, {1, 1}, grid, 16.0) == wf::point_t{0, -1});
 +    CHECK(compute_edge_switch_delta({5.0, 500.0}, og, sel, {1, 1}, grid, 16.0) == wf::point_t{-1, 0});
 +}
 +
