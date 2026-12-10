@@ -3,7 +3,7 @@ use crate::dbus::NotificationBus;
 use crate::extrude::{apply_extruded_classes, ExtrudeAnimator, ExtrudeSeam};
 use crate::layer_shell::{self, Edge, KeyboardMode};
 use crate::style::{create_provider, reload_provider};
-use crate::wayfire::start_wayfire_monitor;
+use crate::wayfire::{query_layer_surface_cursor_pos, start_wayfire_monitor};
 use gtk::cairo::{Context, Operator, RectangleInt, Region};
 use gtk::gdk::{Cursor, Display, EventMask, Monitor, NotifyType};
 use gtk::gdk_pixbuf::{Colorspace, InterpType, Pixbuf};
@@ -177,9 +177,10 @@ struct DaemonState {
     toast_tooltip_lbl: Label,
     toast_tooltip_timer: Option<glib::SourceId>,
     toast_hover_guard_timer: Option<glib::SourceId>,
+    in_toast_hover_guard: bool,
     toast_timers: HashMap<u32, ToastTimerEntry>,
     toast_cards: HashMap<u32, GtkBox>,
-    toast_reply_focused_count: usize,
+    toast_reply_focused_ids: HashSet<u32>,
 
     // IPC watch subscribers, persistence debounce, & file monitors
     watchers: Vec<UnixStream>,
@@ -466,17 +467,19 @@ fn stale_hovered_toast_ids(
         .collect()
 }
 
-/// Queries GDK's Wayland/X11 pointer focus for `toast_window`.
-///
-/// On GTK3 Wayland (`gdk_wayland_device_window_at_position`), this reads the seat's
-/// authoritative `wl_pointer` focus in O(1) without any roundtrip: once `wl_pointer.leave`
-/// arrives for `toast_window`, it returns `None` immediately even if client-side window
-/// crossing synthesis missed delivering `leave-notify-event` to an inner `GtkEventBox`.
-fn toast_window_pointer_pos(toast_window: &Window) -> Option<(f64, f64)> {
-    if !toast_window.is_mapped() {
+/// Clears both our explicit `.hovered` CSS class and GTK3's internal `PRELIGHT` (`:hover`)
+/// state flag so a notification card can never stay visually stuck highlighted.
+fn clear_card_hover_visuals(card: &GtkBox) {
+    card.style_context().remove_class("hovered");
+    card.unset_state_flags(StateFlags::PRELIGHT);
+}
+
+/// Queries GDK's Wayland/X11 pointer focus for a toplevel window without compositor IPC.
+fn window_gdk_pointer_pos(window: &Window) -> Option<(f64, f64)> {
+    if !window.is_mapped() {
         return None;
     }
-    let top_gdk = toast_window.window()?;
+    let top_gdk = window.window()?;
     let display = top_gdk.display();
     let seat = display.default_seat()?;
     let pointer = seat.pointer()?;
@@ -486,11 +489,31 @@ fn toast_window_pointer_pos(toast_window: &Window) -> Option<(f64, f64)> {
         return None;
     }
     let (_, px, py, _) = top_gdk.device_position_double(&pointer);
-    let alloc = toast_window.allocation();
+    let alloc = window.allocation();
     if !is_pointer_inside_card_bounds(px, py, 0, 0, alloc.width(), alloc.height()) {
         return None;
     }
     Some((px, py))
+}
+
+/// Queries the authoritative pointer position inside `toast_window`.
+///
+/// Checks GDK's Wayland/X11 `wl_pointer` focus first (O(1), zero IPC when the pointer is
+/// already known to be elsewhere), and when GDK still claims pointer focus on `toast_window`,
+/// cross-checks Wayfire's real hardware cursor position against the mapped
+/// `kanso-notifications-toasts` layer-shell geometry so stale `wl_pointer` state can never
+/// leave a toast permanently stuck hovered/paused.
+fn toast_window_pointer_pos(toast_window: &Window) -> Option<(f64, f64)> {
+    let gdk_pos = window_gdk_pointer_pos(toast_window)?;
+    let alloc = toast_window.allocation();
+    match query_layer_surface_cursor_pos("kanso-notifications-toasts") {
+        Some(None) => None,
+        Some(Some((wx, wy))) => {
+            is_pointer_inside_card_bounds(wx, wy, 0, 0, alloc.width(), alloc.height())
+                .then_some((wx, wy))
+        }
+        None => Some(gdk_pos),
+    }
 }
 
 /// Tracks pointer crossing on a wrapping `EventBox` and toggles the `.hovered` CSS class
@@ -508,14 +531,20 @@ fn attach_hover_class(event_box: &EventBox, target: &GtkBox) {
         let target_leave = target.clone();
         event_box.connect_leave_notify_event(move |w, ev| {
             let (px, py) = ev.position();
-            if should_treat_leave_as_exit(
-                ev.detail(),
-                px,
-                py,
-                w.allocated_width(),
-                w.allocated_height(),
-            ) {
-                target_leave.style_context().remove_class("hovered");
+            let left_toplevel = w
+                .toplevel()
+                .and_then(|t| t.downcast::<Window>().ok())
+                .is_some_and(|win| window_gdk_pointer_pos(&win).is_none());
+            if left_toplevel
+                || should_treat_leave_as_exit(
+                    ev.detail(),
+                    px,
+                    py,
+                    w.allocated_width(),
+                    w.allocated_height(),
+                )
+            {
+                clear_card_hover_visuals(&target_leave);
             }
             glib::Propagation::Proceed
         });
@@ -523,13 +552,13 @@ fn attach_hover_class(event_box: &EventBox, target: &GtkBox) {
     {
         let target_clear = target.clone();
         event_box.connect_hide(move |_| {
-            target_clear.style_context().remove_class("hovered");
+            clear_card_hover_visuals(&target_clear);
         });
     }
     {
         let target_clear = target.clone();
         event_box.connect_unmap(move |_| {
-            target_clear.style_context().remove_class("hovered");
+            clear_card_hover_visuals(&target_clear);
         });
     }
 }
@@ -1340,7 +1369,24 @@ impl DaemonState {
         }
     }
 
+    fn has_any_toast_hover(&self) -> bool {
+        self.toast_timers.values().any(|e| e.hovered)
+            || self
+                .toast_cards
+                .values()
+                .any(|c| c.style_context().has_class("hovered"))
+    }
+
+    fn clear_center_cards_hover(&self) {
+        for card in &self.nav_cards {
+            clear_card_hover_visuals(card);
+        }
+    }
+
     fn stop_toast_hover_guard(&mut self) {
+        if self.in_toast_hover_guard {
+            return;
+        }
         if let Some(src) = self.toast_hover_guard_timer.take() {
             src.remove();
         }
@@ -1361,7 +1407,8 @@ impl DaemonState {
                 src.remove();
             }
         }
-        self.toast_reply_focused_count = 0;
+        self.toast_reply_focused_ids.clear();
+        self.update_toast_keyboard_mode();
     }
 
     fn prune_stale_ui_state(&mut self) {
@@ -1378,7 +1425,10 @@ impl DaemonState {
         });
         let live_ids = store.all_live_ids();
         self.expanded_bodies.retain(|id| live_ids.contains(id));
-        if !self.toast_timers.values().any(|e| e.hovered) {
+        self.toast_reply_focused_ids
+            .retain(|id| self.toast_timers.contains_key(id));
+        self.update_toast_keyboard_mode();
+        if !self.has_any_toast_hover() {
             self.stop_toast_hover_guard();
         }
     }
@@ -1387,7 +1437,7 @@ impl DaemonState {
         if !layer_shell::is_supported() {
             return;
         }
-        let mode = if self.toast_reply_focused_count > 0 {
+        let mode = if !self.toast_reply_focused_ids.is_empty() {
             KeyboardMode::OnDemand
         } else {
             KeyboardMode::None
@@ -2202,7 +2252,7 @@ fn schedule_toast_expiry(state_rc: &Rc<RefCell<DaemonState>>, id: u32, timeout_m
 fn ensure_toast_hover_guard(state_rc: &Rc<RefCell<DaemonState>>) {
     let needs_timer = {
         let s = state_rc.borrow();
-        s.toast_hover_guard_timer.is_none() && s.toast_timers.values().any(|e| e.hovered)
+        s.toast_hover_guard_timer.is_none() && s.has_any_toast_hover()
     };
     if !needs_timer {
         return;
@@ -2214,9 +2264,15 @@ fn ensure_toast_hover_guard(state_rc: &Rc<RefCell<DaemonState>>) {
             let Some(rc) = weak.upgrade() else {
                 return glib::ControlFlow::Break;
             };
+            {
+                if let Ok(mut s) = rc.try_borrow_mut() {
+                    s.in_toast_hover_guard = true;
+                }
+            }
             reconcile_toast_hover(&rc);
             let mut s = rc.borrow_mut();
-            if s.toast_timers.values().any(|e| e.hovered) {
+            s.in_toast_hover_guard = false;
+            if s.has_any_toast_hover() {
                 glib::ControlFlow::Continue
             } else {
                 s.toast_hover_guard_timer = None;
@@ -2227,16 +2283,36 @@ fn ensure_toast_hover_guard(state_rc: &Rc<RefCell<DaemonState>>) {
     state_rc.borrow_mut().toast_hover_guard_timer = Some(src);
 }
 
-/// Clears hover state (visual `.hovered` class, tooltip, and paused hover timers) across
-/// every floating toast card and resumes any timed toasts that are otherwise idle.
+/// Clears inline-reply focus/typing state across all floating toast cards and restores
+/// `KeyboardMode::None` on `toast_window`.
+fn clear_all_toast_typing(state_rc: &Rc<RefCell<DaemonState>>) {
+    let typing_ids: Vec<u32> = {
+        let Ok(mut s) = state_rc.try_borrow_mut() else {
+            return;
+        };
+        s.toast_reply_focused_ids.clear();
+        s.update_toast_keyboard_mode();
+        s.toast_timers
+            .iter()
+            .filter_map(|(&id, e)| e.typing.then_some(id))
+            .collect()
+    };
+    for id in typing_ids {
+        resume_toast_timer_if_idle(state_rc, id, None, Some(false));
+    }
+}
+
+/// Clears hover state (visual `.hovered` class, GTK `PRELIGHT`, tooltip, and paused hover
+/// timers) across every floating toast card and resumes any timed toasts that are idle.
 fn clear_all_toast_hover(state_rc: &Rc<RefCell<DaemonState>>) {
     let hovered_ids: Vec<u32> = {
         let Ok(mut s) = state_rc.try_borrow_mut() else {
             return;
         };
         s.hide_toast_tooltip();
+        reset_window_cursor(&s.toast_window);
         for card in s.toast_cards.values() {
-            card.style_context().remove_class("hovered");
+            clear_card_hover_visuals(card);
         }
         s.toast_timers
             .iter()
@@ -2247,37 +2323,22 @@ fn clear_all_toast_hover(state_rc: &Rc<RefCell<DaemonState>>) {
         resume_toast_timer_if_idle(state_rc, id, Some(false), None);
     }
     if let Ok(mut s) = state_rc.try_borrow_mut() {
-        if !s.toast_timers.values().any(|e| e.hovered) {
+        if !s.has_any_toast_hover() {
             s.stop_toast_hover_guard();
         }
     }
 }
 
-/// Reconciles toast hover state against GDK's authoritative Wayland/X11 pointer focus so
-/// a missed `leave-notify-event` on an inner `GtkEventBox` (e.g. crossing child `GdkWindow`s
-/// like a screenshot `GtkDrawingArea` preview or `GtkButton`) can never leave a timed toast
-/// permanently paused on screen.
+/// Reconciles toast hover state against GDK + Wayfire's authoritative cursor focus so a
+/// missed `leave-notify-event` or stale `wl_pointer` state (e.g. crossing child `GdkWindow`s
+/// like a screenshot `GtkDrawingArea` preview, expiry ring, or `GtkButton`) can never leave a
+/// toast permanently highlighted or paused on screen.
 fn reconcile_toast_hover(state_rc: &Rc<RefCell<DaemonState>>) {
     let (stale_ids, pointer_present) = {
         let Ok(mut s) = state_rc.try_borrow_mut() else {
             return;
         };
         let pointer_pos = toast_window_pointer_pos(&s.toast_window);
-        if pointer_pos.is_none() {
-            s.hide_toast_tooltip();
-            for card in s.toast_cards.values() {
-                card.style_context().remove_class("hovered");
-            }
-        }
-        let hovered_ids: Vec<u32> = s
-            .toast_timers
-            .iter()
-            .filter_map(|(&id, e)| e.hovered.then_some(id))
-            .collect();
-        if hovered_ids.is_empty() {
-            s.stop_toast_hover_guard();
-            return;
-        }
         let mut rects: HashMap<u32, (i32, i32, i32, i32)> = HashMap::new();
         if pointer_pos.is_some() {
             for (&id, card) in &s.toast_cards {
@@ -2293,11 +2354,39 @@ fn reconcile_toast_hover(state_rc: &Rc<RefCell<DaemonState>>) {
                     rects.insert(id, (cx, cy, w, h));
                 }
             }
+        } else {
+            s.hide_toast_tooltip();
+            reset_window_cursor(&s.toast_window);
+        }
+
+        // Always sync visual `.hovered` + `PRELIGHT` on every card, even if `entry.hovered`
+        // was already false.
+        for (&id, card) in &s.toast_cards {
+            let under_pointer = pointer_pos.is_some_and(|(px, py)| {
+                rects.get(&id).is_some_and(|&(cx, cy, cw, ch)| {
+                    is_pointer_inside_card_bounds(px, py, cx, cy, cw, ch)
+                })
+            });
+            if !under_pointer {
+                clear_card_hover_visuals(card);
+            }
+        }
+
+        let hovered_ids: Vec<u32> = s
+            .toast_timers
+            .iter()
+            .filter_map(|(&id, e)| e.hovered.then_some(id))
+            .collect();
+        if hovered_ids.is_empty() {
+            if !s.has_any_toast_hover() {
+                s.stop_toast_hover_guard();
+            }
+            return;
         }
         let stale = stale_hovered_toast_ids(&hovered_ids, pointer_pos, &rects);
         for &id in &stale {
             if let Some(card) = s.toast_cards.get(&id) {
-                card.style_context().remove_class("hovered");
+                clear_card_hover_visuals(card);
             }
         }
         (stale, pointer_pos.is_some())
@@ -2309,7 +2398,7 @@ fn reconcile_toast_hover(state_rc: &Rc<RefCell<DaemonState>>) {
 
     if !pointer_present {
         if let Ok(mut s) = state_rc.try_borrow_mut() {
-            if !s.toast_timers.values().any(|e| e.hovered) {
+            if !s.has_any_toast_hover() {
                 s.stop_toast_hover_guard();
             }
         }
@@ -2368,8 +2457,7 @@ fn resume_toast_timer_if_idle(
         if let Some(t) = typing {
             entry.typing = t;
         }
-        let still_hovered = s.toast_timers.values().any(|e| e.hovered);
-        if !still_hovered {
+        if !s.has_any_toast_hover() {
             s.stop_toast_hover_guard();
         }
         let Some(entry) = s.toast_timers.get(&id) else {
@@ -2487,8 +2575,7 @@ fn submit_inline_reply(
 
     let (bus, outcome) = {
         let mut s = state_rc.borrow_mut();
-        if from_toast && s.toast_reply_focused_count > 0 {
-            s.toast_reply_focused_count = 0;
+        if from_toast && s.toast_reply_focused_ids.remove(&id) {
             s.update_toast_keyboard_mode();
         }
         s.cancel_toast_timer(id);
@@ -2519,6 +2606,9 @@ fn dismiss_toast_card(state_rc: &Rc<RefCell<DaemonState>>, id: u32) {
         let mut s = state_rc.borrow_mut();
         s.cancel_toast_timer(id);
         s.toast_timers.remove(&id);
+        if s.toast_reply_focused_ids.remove(&id) {
+            s.update_toast_keyboard_mode();
+        }
         s.store
             .dismiss_toast_to_center(id, CloseReason::Dismissed, now_epoch_ms())
     };
@@ -2538,6 +2628,9 @@ fn archive_notification_card(state_rc: &Rc<RefCell<DaemonState>>, id: u32) {
         s.cancel_toast_timer(id);
         s.toast_timers.remove(&id);
         s.expanded_bodies.remove(&id);
+        if s.toast_reply_focused_ids.remove(&id) {
+            s.update_toast_keyboard_mode();
+        }
         s.store
             .archive_notification(id, CloseReason::Dismissed, now_epoch_ms(), true)
     };
@@ -2750,6 +2843,9 @@ fn build_notification_card(
     let close_btn = Button::new();
     close_btn.set_relief(ReliefStyle::None);
     close_btn.set_focus_on_click(false);
+    if is_toast {
+        close_btn.set_can_focus(false);
+    }
     attach_pointer_cursor(&close_btn);
     close_btn.style_context().add_class("kanso-notif-close-btn");
     let close_icon = Image::from_icon_name(Some("window-close-symbolic"), IconSize::Menu);
@@ -2839,6 +2935,9 @@ fn build_notification_card(
         body_lbl.set_line_wrap_mode(WrapMode::WordChar);
         body_lbl.set_max_width_chars(if is_toast { 40 } else { 1 });
         body_lbl.set_track_visited_links(false);
+        if is_toast {
+            body_lbl.set_can_focus(false);
+        }
         if !is_expanded {
             body_lbl.set_lines(if is_toast { 4 } else { 3 });
             body_lbl.set_ellipsize(EllipsizeMode::End);
@@ -2930,6 +3029,9 @@ fn build_notification_card(
 
             let send_btn = Button::with_label("Send");
             send_btn.set_focus_on_click(false);
+            if is_toast {
+                send_btn.set_can_focus(false);
+            }
             attach_pointer_cursor(&send_btn);
             send_btn.style_context().add_class("kanso-caption-strong");
             send_btn.style_context().add_class("kanso-notif-reply-send");
@@ -2940,9 +3042,9 @@ fn build_notification_card(
                     entry.connect_focus_in_event(move |_, _| {
                         {
                             let mut s = rc.borrow_mut();
-                            s.toast_reply_focused_count =
-                                s.toast_reply_focused_count.saturating_add(1);
-                            s.update_toast_keyboard_mode();
+                            if s.toast_reply_focused_ids.insert(id) {
+                                s.update_toast_keyboard_mode();
+                            }
                         }
                         pause_toast_timer(&rc, id, None, Some(true));
                         glib::Propagation::Proceed
@@ -2953,8 +3055,7 @@ fn build_notification_card(
                     entry.connect_button_press_event(move |e, _| {
                         {
                             let mut s = rc.borrow_mut();
-                            if s.toast_reply_focused_count == 0 {
-                                s.toast_reply_focused_count = 1;
+                            if s.toast_reply_focused_ids.insert(id) {
                                 s.update_toast_keyboard_mode();
                             }
                         }
@@ -2968,12 +3069,23 @@ fn build_notification_card(
                     entry.connect_focus_out_event(move |_, _| {
                         {
                             let mut s = rc.borrow_mut();
-                            s.toast_reply_focused_count =
-                                s.toast_reply_focused_count.saturating_sub(1);
-                            s.update_toast_keyboard_mode();
+                            if s.toast_reply_focused_ids.remove(&id) {
+                                s.update_toast_keyboard_mode();
+                            }
                         }
                         resume_toast_timer_if_idle(&rc, id, None, Some(false));
                         glib::Propagation::Proceed
+                    });
+                }
+                {
+                    let rc = state_rc.clone();
+                    entry.connect_unmap(move |_| {
+                        if let Ok(mut s) = rc.try_borrow_mut() {
+                            if s.toast_reply_focused_ids.remove(&id) {
+                                s.update_toast_keyboard_mode();
+                            }
+                        }
+                        resume_toast_timer_if_idle(&rc, id, None, Some(false));
                     });
                 }
             }
@@ -2986,8 +3098,9 @@ fn build_notification_card(
                         if is_toast {
                             {
                                 let mut s = rc.borrow_mut();
-                                s.toast_reply_focused_count = 0;
+                                s.toast_reply_focused_ids.remove(&id);
                                 s.update_toast_keyboard_mode();
+                                s.toast_window.set_focus(gtk::Widget::NONE);
                             }
                             resume_toast_timer_if_idle(&rc, id, None, Some(false));
                         } else {
@@ -3028,6 +3141,9 @@ fn build_notification_card(
         for act in visible_actions.into_iter().take(4) {
             let btn = Button::new();
             btn.set_focus_on_click(false);
+            if is_toast {
+                btn.set_can_focus(false);
+            }
             attach_pointer_cursor(&btn);
             btn.style_context().add_class("kanso-caption-strong");
             btn.style_context().add_class("kanso-notif-action-btn");
@@ -3095,10 +3211,8 @@ fn build_notification_card(
     if is_toast {
         {
             let rc = state_rc.clone();
-            event_box.connect_enter_notify_event(move |_, ev| {
-                if ev.detail() != NotifyType::Inferior {
-                    pause_toast_timer(&rc, id, Some(true), None);
-                }
+            event_box.connect_enter_notify_event(move |_, _| {
+                pause_toast_timer(&rc, id, Some(true), None);
                 glib::Propagation::Proceed
             });
         }
@@ -3119,7 +3233,7 @@ fn build_notification_card(
                         w.allocated_height(),
                     )
                 {
-                    card_leave.style_context().remove_class("hovered");
+                    clear_card_hover_visuals(&card_leave);
                     resume_toast_timer_if_idle(&rc, id, Some(false), None);
                 }
                 glib::Propagation::Proceed
@@ -3590,7 +3704,7 @@ fn sync_toast_window(state_rc: &Rc<RefCell<DaemonState>>) {
             for child in s.toast_stack_box.children() {
                 s.toast_stack_box.remove(&child);
             }
-            s.toast_reply_focused_count = 0;
+            s.toast_reply_focused_ids.clear();
             s.update_toast_keyboard_mode();
             reset_window_cursor(&s.toast_window);
             s.toast_window.clone()
@@ -3612,9 +3726,10 @@ fn sync_toast_window(state_rc: &Rc<RefCell<DaemonState>>) {
         list
     };
 
-    // Clear hover state before tearing down existing toast widgets so rebuilding the
-    // stack never leaves a destroyed EventBox's `hovered = true` stranded on a timer.
+    // Clear hover & inline-reply focus state before tearing down existing toast widgets so
+    // rebuilding the stack never leaves a destroyed EventBox/Entry stranded on a timer.
     clear_all_toast_hover(state_rc);
+    clear_all_toast_typing(state_rc);
     let stack_box = state_rc.borrow().toast_stack_box.clone();
     for child in stack_box.children() {
         stack_box.remove(&child);
@@ -3623,6 +3738,7 @@ fn sync_toast_window(state_rc: &Rc<RefCell<DaemonState>>) {
     let overflow_btn = if overflow_count > 0 {
         let btn = Button::with_label(&format!("+{overflow_count} more in Notifications"));
         btn.set_focus_on_click(false);
+        btn.set_can_focus(false);
         attach_pointer_cursor(&btn);
         btn.set_halign(if state_rc.borrow().toast_anchor.anchor_right {
             Align::End
@@ -3808,6 +3924,9 @@ fn handle_close_notification_call(state_rc: &Rc<RefCell<DaemonState>>, id: u32) 
         s.cancel_toast_timer(id);
         s.toast_timers.remove(&id);
         s.expanded_bodies.remove(&id);
+        if s.toast_reply_focused_ids.remove(&id) {
+            s.update_toast_keyboard_mode();
+        }
         s.store.close_by_app_call(id)
     };
     state_rc.borrow().handle_removal_outcome(&outcome);
@@ -4243,6 +4362,7 @@ pub fn run_daemon(paths: KansoNotificationPaths, show_on_start: bool) -> Result<
     center_window.set_skip_pager_hint(true);
     center_window.set_app_paintable(true);
     center_window.set_size_request(config.center_width_px, -1);
+    center_window.add_events(EventMask::LEAVE_NOTIFY_MASK);
     center_window
         .style_context()
         .add_class("kanso-notif-center-window");
@@ -4586,7 +4706,9 @@ pub fn run_daemon(paths: KansoNotificationPaths, show_on_start: bool) -> Result<
     toast_window.set_skip_pager_hint(true);
     toast_window.set_app_paintable(true);
     toast_window.set_size_request(config.toast_width_px, -1);
-    toast_window.add_events(EventMask::ENTER_NOTIFY_MASK | EventMask::LEAVE_NOTIFY_MASK);
+    toast_window.add_events(
+        EventMask::ENTER_NOTIFY_MASK | EventMask::LEAVE_NOTIFY_MASK | EventMask::FOCUS_CHANGE_MASK,
+    );
     toast_window
         .style_context()
         .add_class("kanso-notif-toast-window");
@@ -4688,9 +4810,10 @@ pub fn run_daemon(paths: KansoNotificationPaths, show_on_start: bool) -> Result<
         toast_tooltip_lbl,
         toast_tooltip_timer: None,
         toast_hover_guard_timer: None,
+        in_toast_hover_guard: false,
         toast_timers: HashMap::new(),
         toast_cards: HashMap::new(),
-        toast_reply_focused_count: 0,
+        toast_reply_focused_ids: HashSet::new(),
         watchers: Vec::new(),
         last_published_state: None,
         last_extruded_state: None,
@@ -4880,12 +5003,57 @@ pub fn run_daemon(paths: KansoNotificationPaths, show_on_start: bool) -> Result<
         let rc = state.clone();
         toast_window.connect_hide(move |_| {
             clear_all_toast_hover(&rc);
+            clear_all_toast_typing(&rc);
         });
     }
     {
         let rc = state.clone();
         toast_window.connect_unmap(move |_| {
             clear_all_toast_hover(&rc);
+            clear_all_toast_typing(&rc);
+        });
+    }
+    {
+        let rc = state.clone();
+        toast_window.connect_focus_out_event(move |_, _| {
+            clear_all_toast_typing(&rc);
+            glib::Propagation::Proceed
+        });
+    }
+    {
+        let rc = state.clone();
+        center_window.connect_leave_notify_event(move |win, ev| {
+            let (px, py) = ev.position();
+            if window_gdk_pointer_pos(win).is_none()
+                || should_treat_leave_as_exit(
+                    ev.detail(),
+                    px,
+                    py,
+                    win.allocated_width(),
+                    win.allocated_height(),
+                )
+            {
+                if let Ok(s) = rc.try_borrow() {
+                    s.clear_center_cards_hover();
+                }
+            }
+            glib::Propagation::Proceed
+        });
+    }
+    {
+        let rc = state.clone();
+        center_window.connect_hide(move |_| {
+            if let Ok(s) = rc.try_borrow() {
+                s.clear_center_cards_hover();
+            }
+        });
+    }
+    {
+        let rc = state.clone();
+        center_window.connect_unmap(move |_| {
+            if let Ok(s) = rc.try_borrow() {
+                s.clear_center_cards_hover();
+            }
         });
     }
 
