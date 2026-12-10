@@ -1337,13 +1337,7 @@ pub fn render_sfwbar_config(cfg: &TaskbarConfig) -> String {
         "box#taskbar_preview_box:not(.kanso-extruded) {\n  background-color: @kanso_bg_popover;\n  border: 1px solid @kanso_outline;\n  border-radius: 12px;\n  box-shadow: inset 0 2px 0 @kanso_top_bevel;\n}\n\n",
     );
     out.push_str(
-        "box#taskbar_preview_card {\n  background-color: transparent;\n  border: 1px solid transparent;\n  border-radius: 9px;\n  padding: 0px;\n}\n\n",
-    );
-    out.push_str(
-        "box#taskbar_preview_card.hover {\n  background-color: @kanso_hover;\n  border-color: @kanso_border;\n}\n\n",
-    );
-    out.push_str(
-        "box#taskbar_preview_card.focused {\n  background-color: @kanso_active;\n  border-color: @kanso_accent;\n}\n\n",
+        "box#taskbar_preview_card {\n  background-color: transparent;\n  border: none;\n  border-radius: 0px;\n  padding: 0px;\n}\n\n",
     );
     out.push_str("box#taskbar_preview_card.minimized {\n  opacity: 0.85;\n}\n\n");
     out.push_str("box#taskbar_preview_header {\n  padding: 0px 0px 0px 8px;\n}\n\n");
@@ -2412,10 +2406,15 @@ mod tests {
         assert!(!rendered.contains(".bar-docked"));
         assert!(!rendered.contains("box#volume_osd.edge-bottom"));
 
-        // Window preview shells remain transparent
+        // Window preview shells remain transparent and cards delegate hover/focused highlight to the extruded surface
         assert!(rendered.contains(
             "window#taskbar_preview,\nwindow#taskbar_popup {\n  background-color: transparent;\n  background-image: none;\n  border: none;\n  border-radius: 0px;\n  box-shadow: none;\n  margin: 0px;\n  padding: 0px;\n  min-width: 0px;\n  min-height: 0px;\n}"
         ));
+        assert!(rendered.contains(
+            "box#taskbar_preview_card {\n  background-color: transparent;\n  border: none;\n  border-radius: 0px;\n  padding: 0px;\n}"
+        ));
+        assert!(!rendered.contains("box#taskbar_preview_card.hover"));
+        assert!(!rendered.contains("box#taskbar_preview_card.focused"));
     }
 
     #[test]

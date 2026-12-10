@@ -1,0 +1,611 @@
+--- a/src/gui/extrude.c
++++ b/src/gui/extrude.c
+@@ -34,6 +34,8 @@
+   gulong surface_draw_hid;
+   gulong surface_add_hid;
+   gboolean surface_is_menu;
++  KansoExtrudeSurfaceOverlayCb surface_overlay_cb;
++  gpointer surface_overlay_data;
+   KansoExtrudeDoneCb done_cb;
+   gpointer done_data;
+ } KansoExtrudeAnim;
+@@ -147,16 +149,25 @@
+   GtkStateFlags state;
+   GtkBorder margin = { 0, 0, 0, 0 };
+   gdouble alpha;
++  gboolean has_overlay;
+   gint w, h;
+ 
+   if(!anim)
+     return FALSE;
+-  if(anim->phase == EXTRUDE_PHASE_IDLE_OPEN && anim->progress >= 0.999)
+-    return FALSE;
+ 
+-  alpha = kanso_extrude_content_alpha(anim->progress);
+-  if(alpha >= 0.999)
+-    return FALSE;
++  has_overlay = (anim->surface_overlay_cb != NULL);
++  if(anim->phase == EXTRUDE_PHASE_IDLE_OPEN && anim->progress >= 0.999)
++  {
++    if(!has_overlay)
++      return FALSE;
++    alpha = 1.0;
++  }
++  else
++  {
++    alpha = kanso_extrude_content_alpha(anim->progress);
++    if(alpha >= 0.999 && !has_overlay)
++      return FALSE;
++  }
+ 
+   ctx = gtk_widget_get_style_context(surface);
+   state = gtk_style_context_get_state(ctx);
+@@ -167,6 +178,14 @@
+   {
+     gtk_render_background(ctx, cr, margin.left, margin.top, w, h);
+     gtk_render_frame(ctx, cr, margin.left, margin.top, w, h);
++    if(has_overlay && alpha > 0.001)
++    {
++      cairo_save(cr);
++      anim->surface_overlay_cb(surface, cr,
++          (gdouble)margin.left, (gdouble)margin.top,
++          (gdouble)w, (gdouble)h, alpha, anim->surface_overlay_data);
++      cairo_restore(cr);
++    }
+   }
+ 
+   if(alpha > 0.001 && GTK_IS_CONTAINER(surface))
+@@ -174,7 +193,8 @@
+     GList *children = gtk_container_get_children(GTK_CONTAINER(surface));
+     GList *iter;
+ 
+-    cairo_push_group(cr);
++    if(alpha < 0.999)
++      cairo_push_group(cr);
+     for(iter = children; iter; iter = g_list_next(iter))
+     {
+       GtkWidget *child = GTK_WIDGET(iter->data);
+@@ -182,8 +202,11 @@
+         gtk_container_propagate_draw(GTK_CONTAINER(surface), child, cr);
+     }
+     g_list_free(children);
+-    cairo_pop_group_to_source(cr);
+-    cairo_paint_with_alpha(cr, alpha);
++    if(alpha < 0.999)
++    {
++      cairo_pop_group_to_source(cr);
++      cairo_paint_with_alpha(cr, alpha);
++    }
+   }
+ 
+   return TRUE;
+@@ -210,6 +233,8 @@
+   anim->surface_draw_hid = 0;
+   anim->surface_add_hid = 0;
+   anim->surface_is_menu = FALSE;
++  anim->surface_overlay_cb = NULL;
++  anim->surface_overlay_data = NULL;
+ }
+ 
+ static void extrude_anim_stop_timers ( KansoExtrudeAnim *anim )
+@@ -480,6 +505,19 @@
+   }
+ }
+ 
++void kanso_extrude_anim_set_surface_overlay ( GtkWidget *win,
++    KansoExtrudeSurfaceOverlayCb cb, gpointer user_data )
++{
++  KansoExtrudeAnim *anim = extrude_anim_get(win, TRUE);
++
++  if(!anim)
++    return;
++  anim->surface_overlay_cb = cb;
++  anim->surface_overlay_data = user_data;
++  if(anim->surface && gtk_widget_get_visible(anim->surface))
++    gtk_widget_queue_draw(anim->surface);
++}
++
+ static void extrude_anim_start ( GtkWidget *win, KansoExtrudeSeam seam,
+     gboolean opening, KansoExtrudeDoneCb on_done, gpointer user_data )
+ {
+--- a/src/gui/extrude.h
++++ b/src/gui/extrude.h
+@@ -15,6 +15,9 @@
+ 
+ typedef void (*KansoExtrudeDoneCb)(GtkWidget *win, gboolean opened,
+     gpointer user_data);
++typedef void (*KansoExtrudeSurfaceOverlayCb)(GtkWidget *surface, cairo_t *cr,
++    gdouble x, gdouble y, gdouble w, gdouble h, gdouble content_alpha,
++    gpointer user_data);
+ 
+ KansoExtrudeSeam kanso_extrude_seam_from_pos ( gint pos );
+ const gchar *kanso_extrude_seam_class ( KansoExtrudeSeam seam );
+@@ -24,6 +27,8 @@
+ 
+ void kanso_extrude_anim_attach ( GtkWidget *win );
+ void kanso_extrude_anim_attach_surface ( GtkWidget *win, GtkWidget *surface );
++void kanso_extrude_anim_set_surface_overlay ( GtkWidget *win,
++    KansoExtrudeSurfaceOverlayCb cb, gpointer user_data );
+ gdouble kanso_extrude_content_alpha ( gdouble progress );
+ void kanso_extrude_anim_open ( GtkWidget *win, KansoExtrudeSeam seam,
+     KansoExtrudeDoneCb on_done, gpointer user_data );
+--- a/src/gui/winpreview.c
++++ b/src/gui/winpreview.c
+@@ -228,6 +228,8 @@
+       css_set_class(card->card_box, "focused",
+           focused_uid != NULL && card->win_uid == focused_uid);
+   }
++  if(preview_box)
++    gtk_widget_queue_draw(preview_box);
+ }
+ 
+ static void winpreview_cancel_peek_timer ( void )
+@@ -397,6 +399,8 @@
+     if(card && card->card_box)
+       css_set_class(card->card_box, "hover", card == target);
+   }
++  if(preview_box)
++    gtk_widget_queue_draw(preview_box);
+   if(!target)
+     winpreview_cancel_peek_timer();
+   else if(immediate_peek)
+@@ -1791,6 +1795,8 @@
+       }
+     }
+   }
++  if(preview_box)
++    gtk_widget_queue_draw(preview_box);
+ }
+ 
+ static void winpreview_wintree_destroy_cb ( window_t *win, void *data )
+@@ -1834,6 +1840,8 @@
+         winpreview_reset_scroll_state();
+         winpreview_apply_scroll_margin();
+       }
++      if(preview_box)
++        gtk_widget_queue_draw(preview_box);
+       return;
+     }
+   }
+@@ -1886,6 +1894,383 @@
+   return FALSE;
+ }
+ 
++static void cairo_rounded_rect_corners ( cairo_t *cr, gdouble x, gdouble y,
++    gdouble w, gdouble h, gdouble r_tl, gdouble r_tr, gdouble r_br,
++    gdouble r_bl )
++{
++  gdouble max_r = MIN(w, h) / 2.0;
++
++  if(w <= 0.0 || h <= 0.0)
++    return;
++
++  r_tl = CLAMP(r_tl, 0.0, max_r);
++  r_tr = CLAMP(r_tr, 0.0, max_r);
++  r_br = CLAMP(r_br, 0.0, max_r);
++  r_bl = CLAMP(r_bl, 0.0, max_r);
++
++  cairo_new_sub_path(cr);
++  if(r_tr > 0.0)
++    cairo_arc(cr, x + w - r_tr, y + r_tr, r_tr, -G_PI_2, 0.0);
++  else
++    cairo_move_to(cr, x + w, y);
++
++  if(r_br > 0.0)
++    cairo_arc(cr, x + w - r_br, y + h - r_br, r_br, 0.0, G_PI_2);
++  else
++    cairo_line_to(cr, x + w, y + h);
++
++  if(r_bl > 0.0)
++    cairo_arc(cr, x + r_bl, y + h - r_bl, r_bl, G_PI_2, G_PI);
++  else
++    cairo_line_to(cr, x, y + h);
++
++  if(r_tl > 0.0)
++    cairo_arc(cr, x + r_tl, y + r_tl, r_tl, G_PI, 1.5 * G_PI);
++  else
++    cairo_line_to(cr, x, y);
++
++  cairo_close_path(cr);
++}
++
++static gboolean winpreview_card_axis_span ( GtkWidget *surface,
++    preview_card_t *card, gboolean horizontal, gdouble *out_a0,
++    gdouble *out_a1 )
++{
++  gint cx = 0, cy = 0, cw, ch;
++
++  if(!surface || !card || !card->event_box || !out_a0 || !out_a1)
++    return FALSE;
++  cw = gtk_widget_get_allocated_width(card->event_box);
++  ch = gtk_widget_get_allocated_height(card->event_box);
++  if(cw <= 0 || ch <= 0)
++    return FALSE;
++  if(!gtk_widget_translate_coordinates(card->event_box, surface,
++      0, 0, &cx, &cy))
++    return FALSE;
++
++  if(horizontal)
++  {
++    *out_a0 = (gdouble)cx;
++    *out_a1 = (gdouble)(cx + cw);
++  }
++  else
++  {
++    *out_a0 = (gdouble)cy;
++    *out_a1 = (gdouble)(cy + ch);
++  }
++  return TRUE;
++}
++
++static void winpreview_paint_card_surface_highlight ( cairo_t *cr,
++    GtkWidget *surface, GList *node, gdouble px, gdouble py, gdouble pw,
++    gdouble ph, gboolean horizontal, const GdkRGBA *col,
++    gdouble content_alpha )
++{
++  gboolean has_prev, has_next;
++  gdouble a, a0 = 0.0, a1 = 0.0;
++  gdouble surf_start, surf_end, card_span, fade_in, fade_bleed;
++  gdouble p0, s0, s1, p1, len;
++  cairo_pattern_t *pat;
++
++  if(!node || !node->data || !col)
++    return;
++  a = CLAMP(col->alpha * content_alpha, 0.0, 1.0);
++  if(a <= 0.001)
++    return;
++
++  has_prev = (node->prev != NULL);
++  has_next = (node->next != NULL);
++
++  if(!has_prev && !has_next)
++  {
++    cairo_set_source_rgba(cr, col->red, col->green, col->blue, a);
++    cairo_paint(cr);
++    return;
++  }
++
++  if(!winpreview_card_axis_span(surface, node->data, horizontal, &a0, &a1))
++    return;
++
++  surf_start = horizontal ? px : py;
++  surf_end = horizontal ? (px + pw) : (py + ph);
++  card_span = a1 - a0;
++  if(card_span <= 1.0)
++    return;
++
++  fade_in = MIN(26.0, card_span * 0.22);
++  fade_bleed = 4.0;
++
++  if(has_prev)
++  {
++    gdouble prev_a0 = 0.0, prev_a1 = a0 - 6.0;
++    winpreview_card_axis_span(surface, node->prev->data, horizontal,
++        &prev_a0, &prev_a1);
++    p0 = CLAMP(prev_a1 - fade_bleed, surf_start, a0);
++    s0 = CLAMP(a0 + fade_in, p0, (a0 + a1) * 0.5);
++  }
++  else
++  {
++    p0 = surf_start;
++    s0 = surf_start;
++  }
++
++  if(has_next)
++  {
++    gdouble next_a0 = a1 + 6.0, next_a1 = 0.0;
++    winpreview_card_axis_span(surface, node->next->data, horizontal,
++        &next_a0, &next_a1);
++    p1 = CLAMP(next_a0 + fade_bleed, a1, surf_end);
++    s1 = CLAMP(a1 - fade_in, (a0 + a1) * 0.5, p1);
++  }
++  else
++  {
++    p1 = surf_end;
++    s1 = surf_end;
++  }
++
++  len = p1 - p0;
++  if(len <= 1.0)
++    return;
++
++  pat = horizontal ?
++      cairo_pattern_create_linear(p0, 0.0, p1, 0.0) :
++      cairo_pattern_create_linear(0.0, p0, 0.0, p1);
++
++  if(has_prev && s0 > p0 + 0.5)
++  {
++    gint k;
++    for(k = 0; k <= 4; k++)
++    {
++      gdouble u = (gdouble)k * 0.25;
++      gdouble pos = p0 + (s0 - p0) * u;
++      gdouble w_a = 0.5 - 0.5 * cos(G_PI * u);
++      cairo_pattern_add_color_stop_rgba(pat, (pos - p0) / len,
++          col->red, col->green, col->blue, a * w_a);
++    }
++  }
++  else
++  {
++    cairo_pattern_add_color_stop_rgba(pat, 0.0,
++        col->red, col->green, col->blue, a);
++  }
++
++  if(has_next && p1 > s1 + 0.5)
++  {
++    gint k;
++    for(k = 0; k <= 4; k++)
++    {
++      gdouble u = (gdouble)k * 0.25;
++      gdouble pos = s1 + (p1 - s1) * u;
++      gdouble w_a = 0.5 + 0.5 * cos(G_PI * u);
++      cairo_pattern_add_color_stop_rgba(pat, (pos - p0) / len,
++          col->red, col->green, col->blue, a * w_a);
++    }
++  }
++  else
++  {
++    cairo_pattern_add_color_stop_rgba(pat, 1.0,
++        col->red, col->green, col->blue, a);
++  }
++
++  cairo_set_source(cr, pat);
++  if(horizontal)
++    cairo_rectangle(cr, p0, py, len, ph);
++  else
++    cairo_rectangle(cr, px, p0, pw, len);
++  cairo_fill(cr);
++  cairo_pattern_destroy(pat);
++}
++
++static void preview_box_draw_surface_highlights_cb ( GtkWidget *surface,
++    cairo_t *cr, gdouble x, gdouble y, gdouble w, gdouble h,
++    gdouble content_alpha, gpointer data )
++{
++  GtkStyleContext *ctx;
++  GtkStateFlags state;
++  GtkBorder border = { 0, 0, 0, 0 };
++  GdkRGBA hover_col = { 1.0, 1.0, 1.0, 0.09 };
++  GdkRGBA active_col = { 0.906, 0.604, 0.831, 0.24 };
++  GList *iter;
++  gboolean any_highlight = FALSE;
++  gboolean is_extruded, is_floating, is_compact;
++  gboolean seam_top, seam_left, seam_right;
++  gboolean horizontal;
++  gdouble outer_r, r_tl, r_tr, r_br, r_bl;
++  gdouble ir_tl, ir_tr, ir_br, ir_bl;
++  gdouble px, py, pw, ph, bevel_dx = 0.0, bevel_dy = 2.0;
++
++  (void)data;
++  if(!surface || !active_cards || w <= 2.0 || h <= 2.0 ||
++      content_alpha <= 0.001)
++    return;
++
++  for(iter = active_cards; iter; iter = g_list_next(iter))
++  {
++    preview_card_t *card = iter->data;
++    if(!card)
++      continue;
++    if(card == hovered_card ||
++        (card->card_box && gtk_style_context_has_class(
++            gtk_widget_get_style_context(card->card_box), "focused")))
++    {
++      any_highlight = TRUE;
++      break;
++    }
++  }
++  if(!any_highlight)
++    return;
++
++  ctx = gtk_widget_get_style_context(surface);
++  state = gtk_style_context_get_state(ctx);
++  gtk_style_context_get_border(ctx, state, &border);
++
++  px = x + (gdouble)border.left;
++  py = y + (gdouble)border.top;
++  pw = w - (gdouble)border.left - (gdouble)border.right;
++  ph = h - (gdouble)border.top - (gdouble)border.bottom;
++  if(pw <= 2.0 || ph <= 2.0)
++    return;
++
++  is_extruded = gtk_style_context_has_class(ctx, "kanso-extruded");
++  is_floating = !is_extruded || gtk_style_context_has_class(ctx, "floating");
++  is_compact = is_extruded && !is_floating &&
++      gtk_style_context_has_class(ctx, "compact");
++  seam_top = is_extruded && !is_floating &&
++      gtk_style_context_has_class(ctx, "seam-top");
++  seam_left = is_extruded && !is_floating &&
++      gtk_style_context_has_class(ctx, "seam-left");
++  seam_right = is_extruded && !is_floating &&
++      gtk_style_context_has_class(ctx, "seam-right");
++
++  outer_r = is_floating ? 12.0 : (is_compact ? 8.0 : 10.0);
++  if(is_floating)
++  {
++    r_tl = outer_r;
++    r_tr = outer_r;
++    r_br = outer_r;
++    r_bl = outer_r;
++    bevel_dx = 0.0;
++    bevel_dy = 2.0;
++  }
++  else if(seam_top)
++  {
++    r_tl = 0.0;
++    r_tr = 0.0;
++    r_br = outer_r;
++    r_bl = outer_r;
++    bevel_dx = 0.0;
++    bevel_dy = -2.0;
++  }
++  else if(seam_left)
++  {
++    r_tl = 0.0;
++    r_tr = outer_r;
++    r_br = outer_r;
++    r_bl = 0.0;
++    bevel_dx = -2.0;
++    bevel_dy = 0.0;
++  }
++  else if(seam_right)
++  {
++    r_tl = outer_r;
++    r_tr = 0.0;
++    r_br = 0.0;
++    r_bl = outer_r;
++    bevel_dx = 2.0;
++    bevel_dy = 0.0;
++  }
++  else
++  {
++    r_tl = outer_r;
++    r_tr = outer_r;
++    r_br = 0.0;
++    r_bl = 0.0;
++    bevel_dx = 0.0;
++    bevel_dy = 2.0;
++  }
++
++  if(gtk_style_context_has_class(ctx, "flush-left"))
++  {
++    r_tl = 0.0;
++    r_bl = 0.0;
++  }
++  if(gtk_style_context_has_class(ctx, "flush-right"))
++  {
++    r_tr = 0.0;
++    r_br = 0.0;
++  }
++  if(gtk_style_context_has_class(ctx, "flush-top"))
++  {
++    r_tl = 0.0;
++    r_tr = 0.0;
++  }
++  if(gtk_style_context_has_class(ctx, "flush-bottom"))
++  {
++    r_bl = 0.0;
++    r_br = 0.0;
++  }
++
++  ir_tl = MAX(0.0, r_tl - (gdouble)MAX(border.top, border.left));
++  ir_tr = MAX(0.0, r_tr - (gdouble)MAX(border.top, border.right));
++  ir_br = MAX(0.0, r_br - (gdouble)MAX(border.bottom, border.right));
++  ir_bl = MAX(0.0, r_bl - (gdouble)MAX(border.bottom, border.left));
++
++  /* Clip strictly to padding_box ∩ shifted(padding_box, bevel_offset) so the
++   * extruded surface highlight never overlaps the 1px outline or 2px bevel. */
++  cairo_rounded_rect_corners(cr, px, py, pw, ph, ir_tl, ir_tr, ir_br, ir_bl);
++  cairo_clip(cr);
++  cairo_rounded_rect_corners(cr, px + bevel_dx, py + bevel_dy, pw, ph,
++      ir_tl, ir_tr, ir_br, ir_bl);
++  cairo_clip(cr);
++
++  gtk_style_context_lookup_color(ctx, "kanso_hover", &hover_col);
++  gtk_style_context_lookup_color(ctx, "kanso_active", &active_col);
++
++  horizontal = (gtk_orientable_get_orientation(GTK_ORIENTABLE(surface)) ==
++      GTK_ORIENTATION_HORIZONTAL);
++
++  for(iter = active_cards; iter; iter = g_list_next(iter))
++  {
++    preview_card_t *card = iter->data;
++    gboolean is_focused;
++    gboolean is_hover;
++
++    if(!card)
++      continue;
++    is_focused = (card->card_box && gtk_style_context_has_class(
++        gtk_widget_get_style_context(card->card_box), "focused"));
++    is_hover = (card == hovered_card);
++
++    if(is_focused)
++      winpreview_paint_card_surface_highlight(cr, surface, iter,
++          px, py, pw, ph, horizontal, &active_col, content_alpha);
++    if(is_hover)
++      winpreview_paint_card_surface_highlight(cr, surface, iter,
++          px, py, pw, ph, horizontal, &hover_col, content_alpha);
++  }
++}
++
++static GtkCssProvider *winpreview_card_reset_provider ( void )
++{
++  static GtkCssProvider *provider;
++  if(!provider)
++  {
++    provider = gtk_css_provider_new();
++    gtk_css_provider_load_from_data(provider,
++        "box#taskbar_preview_card,"
++        "box#taskbar_preview_card.hover,"
++        "box#taskbar_preview_card.focused {"
++        "  background-color: transparent;"
++        "  background-image: none;"
++        "  border: none;"
++        "  border-radius: 0px;"
++        "  box-shadow: none;"
++        "}",
++        -1, NULL);
++  }
++  return provider;
++}
++
+ static void winpreview_ensure_window ( void )
+ {
+   GdkScreen *screen;
+@@ -1942,6 +2327,8 @@
+   g_signal_connect(preview_win, "draw",
+       G_CALLBACK(preview_win_draw_cb), NULL);
+   kanso_extrude_anim_attach_surface(preview_win, preview_box);
++  kanso_extrude_anim_set_surface_overlay(preview_win,
++      preview_box_draw_surface_highlights_cb, NULL);
+   g_signal_connect(preview_win, "enter-notify-event",
+       G_CALLBACK(preview_win_enter_cb), NULL);
+   g_signal_connect(preview_win, "leave-notify-event",
+@@ -2147,12 +2534,6 @@
+   }
+   cairo_restore(cr);
+ 
+-  /* Subtle hairline frame around thumbnail */
+-  cairo_rounded_rect(cr, 0.5, 0.5, aw - 1.0, ah - 1.0, 6.0);
+-  cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.10);
+-  cairo_set_line_width(cr, 1.0);
+-  cairo_stroke(cr);
+-
+   return TRUE;
+ }
+ 
+@@ -2429,6 +2810,9 @@
+ 
+   card->card_box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 6);
+   gtk_widget_set_name(card->card_box, "taskbar_preview_card");
++  gtk_style_context_add_provider(gtk_widget_get_style_context(card->card_box),
++      GTK_STYLE_PROVIDER(winpreview_card_reset_provider()),
++      GTK_STYLE_PROVIDER_PRIORITY_USER + 1);
+   if(wintree_is_focused(win->uid))
+     css_set_class(card->card_box, "focused", TRUE);
+   if(win->state & WS_MINIMIZED)
+--- a/src/gui/winpreview-gl.c
++++ b/src/gui/winpreview-gl.c
+@@ -152,11 +152,7 @@
+   "  vec2 q = abs(p - half_sz) - (half_sz - vec2(r));\n"
+   "  float d = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;\n"
+   "  float outer_mask = 1.0 - smoothstep(-0.5, 0.5, d);\n"
+-  "  float inner_mask = 1.0 - smoothstep(-0.5, 0.5, d + u_scale);\n"
+-  "  float border = clamp(outer_mask - inner_mask, 0.0, 1.0);\n"
+   "  col *= outer_mask;\n"
+-  "  vec4 bcol = vec4(0.10 * border);\n"
+-  "  col = bcol + col * (1.0 - bcol.a);\n"
+   "  col *= u_opacity;\n"
+   "  gl_FragColor = col;\n"
+   "}\n";
+@@ -209,11 +205,7 @@
+   "  vec2 q = abs(p - half_sz) - (half_sz - vec2(r));\n"
+   "  float d = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;\n"
+   "  float outer_mask = 1.0 - smoothstep(-0.5, 0.5, d);\n"
+-  "  float inner_mask = 1.0 - smoothstep(-0.5, 0.5, d + u_scale);\n"
+-  "  float border = clamp(outer_mask - inner_mask, 0.0, 1.0);\n"
+   "  col *= outer_mask;\n"
+-  "  vec4 bcol = vec4(0.10 * border);\n"
+-  "  col = bcol + col * (1.0 - bcol.a);\n"
+   "  col *= u_opacity;\n"
+   "  gl_FragColor = col;\n"
+   "}\n";

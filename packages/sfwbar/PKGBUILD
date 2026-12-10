@@ -139,12 +139,17 @@
 #   - volume-hover-osd.patch: show the same compact extruded volume OSD surface
 #     (barvolumeosd) when hovering over the taskbar audio widget, staying open
 #     while hovered and smoothly retracting on pointer leave
+#   - preview-surface-highlight.patch: paint window preview hover/focused
+#     highlights directly onto the extruded preview surface (strictly clipped
+#     inside the 1px outline and 2px inset bevel, with smooth cosine edge
+#     fade-out between sibling windows in multi-window previews) and remove the
+#     separate hairline outline around window content thumbnails
 # Note: Rework/drop window-previews.patch (and taskbar-dnd.patch) if upstream sfwbar
 # implements native live hover previews / Wayland live drag-reordering.
 
 pkgname=sfwbar
 pkgver=1.0_beta17
-pkgrel=1.94
+pkgrel=1.95
 pkgdesc='S* Floating Window taskBar with Kanso OS live drag-reorder, hover window previews, and pinned apps'
 arch=('x86_64')
 url='https://github.com/LBCrion/sfwbar'
@@ -214,6 +219,7 @@ source=(
   'sni-xdg-activation.patch'
   'calendar-widget.patch'
   'volume-hover-osd.patch'
+  'preview-surface-highlight.patch'
 )
 sha256sums=(
   'a4915bc7dd0873c45d0d6b01b070e39a91fd16cfadf730d6a9e48db68a8cd09e'
@@ -255,6 +261,7 @@ sha256sums=(
   '4b1438a0f5abe96d9d92c386a81220b5f946e781beb656dfd0220359673ba9b5'
   '1944a6dd1fcb4d665edecf9ec4659380300a3cba9d391286407c73e047628de6'
   'eb0eebd124f38536844e85fbcc6fd3aa8749e8c5f110fadc5d7d85e5b9e67d13'
+  'f3262968b6a101e3c449046498c5da53dad04dc961ac16d7525184766f9ed131'
 )
 
 prepare() {
@@ -298,6 +305,7 @@ prepare() {
   patch -Np1 -i "${srcdir}/sni-xdg-activation.patch"
   patch -Np1 -i "${srcdir}/calendar-widget.patch"
   patch -Np1 -i "${srcdir}/volume-hover-osd.patch"
+  patch -Np1 -i "${srcdir}/preview-surface-highlight.patch"
 }
 
 build() {

@@ -1,0 +1,1 @@
+- feat(sfwbar): paint taskbar window preview hover/focused highlights directly onto the extruded surface (clipped strictly inside the outline and 2px bevel, with gradual cosine edge fade-out between sibling windows in multi-window previews) and remove the separate hairline outline around window content thumbnails

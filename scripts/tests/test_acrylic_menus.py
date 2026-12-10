@@ -402,6 +402,41 @@ class AcrylicContextMenuTests(unittest.TestCase):
         self.assertIn("-    css_widget_cascade(preview_win, NULL);", patch)
         self.assertIn("+    css_widget_cascade(preview_win, NULL);\n+    gtk_widget_show(preview_win);", patch)
 
+    def test_sfwbar_window_preview_surface_highlight_and_borderless_thumbnail(self) -> None:
+        pkgbuild = (REPO_ROOT / "packages/sfwbar/PKGBUILD").read_text(encoding="utf-8")
+        self.assertIn("'preview-surface-highlight.patch'", pkgbuild)
+        self.assertIn('patch -Np1 -i "${srcdir}/preview-surface-highlight.patch"', pkgbuild)
+
+        patch = (
+            REPO_ROOT / "packages/sfwbar/preview-surface-highlight.patch"
+        ).read_text(encoding="utf-8")
+        for symbol in (
+            "KansoExtrudeSurfaceOverlayCb",
+            "kanso_extrude_anim_set_surface_overlay",
+            "preview_box_draw_surface_highlights_cb",
+            "winpreview_paint_card_surface_highlight",
+            "cairo_rounded_rect_corners",
+            "cairo_pattern_create_linear",
+            "winpreview_card_reset_provider",
+            "kanso_extrude_anim_set_surface_overlay(preview_win,",
+            "padding_box",
+            "bevel_dx",
+            "bevel_dy",
+            '-  /* Subtle hairline frame around thumbnail */',
+            '-  "  float border = clamp(outer_mask - inner_mask, 0.0, 1.0);\\n"',
+        ):
+            self.assertIn(symbol, patch)
+
+        sfwbar = (REPO_ROOT / "configs/skel/.config/sfwbar/sfwbar.config").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn(
+            "box#taskbar_preview_card {\n  background-color: transparent;\n  border: none;\n  border-radius: 0px;\n  padding: 0px;\n}",
+            sfwbar,
+        )
+        self.assertNotIn("box#taskbar_preview_card.hover", sfwbar)
+        self.assertNotIn("box#taskbar_preview_card.focused", sfwbar)
+
 
 if __name__ == "__main__":
     unittest.main()
