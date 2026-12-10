@@ -437,6 +437,29 @@ pub const DEFAULT_ACCENT_DARK: RgbaColor = AccentPreset::Iris.dark_color();
 pub const DEFAULT_ACCENT_LIGHT: RgbaColor = AccentPreset::Iris.light_color();
 pub const DEFAULT_ACCENT_COLOR: RgbaColor = DEFAULT_ACCENT_DARK;
 pub const FIXED_OUTLINE_WIDTH: f64 = 1.0;
+pub const DEFAULT_TOP_BEVEL_WIDTH: f64 = 2.0;
+pub const DEFAULT_OUTLINE_DARK: RgbaColor = RgbaColor::new(1.000, 1.000, 1.000, 0.160);
+pub const DEFAULT_OUTLINE_LIGHT: RgbaColor = RgbaColor::new(0.000, 0.000, 0.000, 0.180);
+pub const DEFAULT_BEVEL_DARK: RgbaColor = RgbaColor::new(1.000, 1.000, 1.000, 0.360);
+pub const DEFAULT_BEVEL_LIGHT: RgbaColor = RgbaColor::new(1.000, 1.000, 1.000, 0.780);
+
+/// Derives the unfocused window outline color by dimming the active outline opacity proportionally.
+pub fn inactive_outline_for_mode(mode: ThemeMode, active: RgbaColor) -> RgbaColor {
+    let ratio = match mode {
+        ThemeMode::Dark => 0.090 / 0.160,
+        ThemeMode::Light => 0.100 / 0.180,
+    };
+    active.with_alpha((active.a.clamp(0.0, 1.0) * ratio).clamp(0.0, 1.0))
+}
+
+/// Derives the unfocused window top bevel color by dimming the active bevel opacity proportionally.
+pub fn inactive_bevel_for_mode(mode: ThemeMode, active: RgbaColor) -> RgbaColor {
+    let ratio = match mode {
+        ThemeMode::Dark => 0.160 / 0.360,
+        ThemeMode::Light => 0.420 / 0.780,
+    };
+    active.with_alpha((active.a.clamp(0.0, 1.0) * ratio).clamp(0.0, 1.0))
+}
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AcrylicConfig {
@@ -464,6 +487,22 @@ pub struct AcrylicConfig {
     pub inner_surface_opacity: f64,
     pub corner_radius: i32,
     pub shadow_radius: i32,
+    /// Whether the 1px rounded window outline is enabled (`pixdecor/outline_width = 1.0` vs `0.0`).
+    pub outline_enabled: bool,
+    /// Window outline RGB + active opacity for Dark mode.
+    pub outline_dark: RgbaColor,
+    /// Window outline RGB + active opacity for Light mode.
+    pub outline_light: RgbaColor,
+    /// When true, custom outline color edits apply identically to both Light and Dark themes.
+    pub outline_same_for_both: bool,
+    /// Whether the 2px inset top light bevel is enabled (`pixdecor/top_bevel_width = 2.0` vs `0.0`).
+    pub bevel_enabled: bool,
+    /// Window top bevel RGB + active opacity for Dark mode.
+    pub bevel_dark: RgbaColor,
+    /// Window top bevel RGB + active opacity for Light mode.
+    pub bevel_light: RgbaColor,
+    /// When true, custom bevel color edits apply identically to both Light and Dark themes.
+    pub bevel_same_for_both: bool,
     pub opaque_apps: Vec<String>,
     pub translucent_apps: Vec<String>,
     pub translucent_app_alpha: f64,
@@ -490,6 +529,14 @@ impl AcrylicConfig {
                 inner_surface_opacity: 0.35,
                 corner_radius: 20,
                 shadow_radius: 12,
+                outline_enabled: true,
+                outline_dark: DEFAULT_OUTLINE_DARK,
+                outline_light: DEFAULT_OUTLINE_LIGHT,
+                outline_same_for_both: false,
+                bevel_enabled: true,
+                bevel_dark: DEFAULT_BEVEL_DARK,
+                bevel_light: DEFAULT_BEVEL_LIGHT,
+                bevel_same_for_both: false,
                 opaque_apps: vec!["mpv".into(), "imv".into(), "firefox".into()],
                 translucent_apps: vec![
                     "code".into(),
@@ -517,6 +564,14 @@ impl AcrylicConfig {
                 inner_surface_opacity: 0.35,
                 corner_radius: 20,
                 shadow_radius: 12,
+                outline_enabled: true,
+                outline_dark: DEFAULT_OUTLINE_DARK,
+                outline_light: DEFAULT_OUTLINE_LIGHT,
+                outline_same_for_both: false,
+                bevel_enabled: true,
+                bevel_dark: DEFAULT_BEVEL_DARK,
+                bevel_light: DEFAULT_BEVEL_LIGHT,
+                bevel_same_for_both: false,
                 opaque_apps: vec!["mpv".into(), "imv".into(), "firefox".into()],
                 translucent_apps: vec![
                     "code".into(),
@@ -526,6 +581,86 @@ impl AcrylicConfig {
                 ],
                 translucent_app_alpha: 0.90,
             },
+        }
+    }
+
+    pub fn active_outline(&self) -> RgbaColor {
+        match self.mode {
+            ThemeMode::Dark => self.outline_dark,
+            ThemeMode::Light => self.outline_light,
+        }
+    }
+
+    pub fn set_active_outline_color(&mut self, color: RgbaColor) {
+        if self.outline_same_for_both {
+            self.outline_dark = color.with_alpha(self.outline_dark.a.clamp(0.0, 1.0));
+            self.outline_light = color.with_alpha(self.outline_light.a.clamp(0.0, 1.0));
+        } else {
+            match self.mode {
+                ThemeMode::Dark => {
+                    self.outline_dark = color.with_alpha(self.outline_dark.a.clamp(0.0, 1.0));
+                }
+                ThemeMode::Light => {
+                    self.outline_light = color.with_alpha(self.outline_light.a.clamp(0.0, 1.0));
+                }
+            }
+        }
+    }
+
+    pub fn set_active_outline_opacity(&mut self, alpha: f64) {
+        let a = alpha.clamp(0.0, 1.0);
+        match self.mode {
+            ThemeMode::Dark => self.outline_dark.a = a,
+            ThemeMode::Light => self.outline_light.a = a,
+        }
+    }
+
+    pub fn set_outline_same_for_both(&mut self, same: bool) {
+        self.outline_same_for_both = same;
+        if same {
+            let cur = self.active_outline();
+            self.outline_dark = cur.with_alpha(self.outline_dark.a.clamp(0.0, 1.0));
+            self.outline_light = cur.with_alpha(self.outline_light.a.clamp(0.0, 1.0));
+        }
+    }
+
+    pub fn active_bevel(&self) -> RgbaColor {
+        match self.mode {
+            ThemeMode::Dark => self.bevel_dark,
+            ThemeMode::Light => self.bevel_light,
+        }
+    }
+
+    pub fn set_active_bevel_color(&mut self, color: RgbaColor) {
+        if self.bevel_same_for_both {
+            self.bevel_dark = color.with_alpha(self.bevel_dark.a.clamp(0.0, 1.0));
+            self.bevel_light = color.with_alpha(self.bevel_light.a.clamp(0.0, 1.0));
+        } else {
+            match self.mode {
+                ThemeMode::Dark => {
+                    self.bevel_dark = color.with_alpha(self.bevel_dark.a.clamp(0.0, 1.0));
+                }
+                ThemeMode::Light => {
+                    self.bevel_light = color.with_alpha(self.bevel_light.a.clamp(0.0, 1.0));
+                }
+            }
+        }
+    }
+
+    pub fn set_active_bevel_opacity(&mut self, alpha: f64) {
+        let a = alpha.clamp(0.0, 1.0);
+        match self.mode {
+            ThemeMode::Dark => self.bevel_dark.a = a,
+            ThemeMode::Light => self.bevel_light.a = a,
+        }
+    }
+
+    pub fn set_bevel_same_for_both(&mut self, same: bool) {
+        self.bevel_same_for_both = same;
+        if same {
+            let cur = self.active_bevel();
+            self.bevel_dark = cur.with_alpha(self.bevel_dark.a.clamp(0.0, 1.0));
+            self.bevel_light = cur.with_alpha(self.bevel_light.a.clamp(0.0, 1.0));
         }
     }
 
@@ -649,10 +784,6 @@ struct PixdecorNeutralPalette {
     fg_text: RgbaColor,
     bg_text: RgbaColor,
     button: RgbaColor,
-    outline: RgbaColor,
-    inactive_outline: RgbaColor,
-    top_bevel: RgbaColor,
-    inactive_top_bevel: RgbaColor,
     shadow: RgbaColor,
     inactive_shadow: RgbaColor,
 }
@@ -666,10 +797,6 @@ fn neutral_pixdecor_palette(mode: ThemeMode) -> PixdecorNeutralPalette {
             fg_text: RgbaColor::new(0.950, 0.950, 0.950, 0.600),
             bg_text: RgbaColor::new(0.640, 0.640, 0.640, 0.600),
             button: RgbaColor::new(0.950, 0.950, 0.950, 0.90),
-            outline: RgbaColor::new(1.000, 1.000, 1.000, 0.160),
-            inactive_outline: RgbaColor::new(1.000, 1.000, 1.000, 0.090),
-            top_bevel: RgbaColor::new(1.000, 1.000, 1.000, 0.360),
-            inactive_top_bevel: RgbaColor::new(1.000, 1.000, 1.000, 0.160),
             shadow: RgbaColor::new(0.000, 0.000, 0.000, 0.480),
             inactive_shadow: RgbaColor::new(0.000, 0.000, 0.000, 0.280),
         },
@@ -680,10 +807,6 @@ fn neutral_pixdecor_palette(mode: ThemeMode) -> PixdecorNeutralPalette {
             fg_text: RgbaColor::new(0.094, 0.094, 0.094, 0.600),
             bg_text: RgbaColor::new(0.380, 0.380, 0.380, 0.600),
             button: RgbaColor::new(0.094, 0.094, 0.094, 0.87),
-            outline: RgbaColor::new(0.000, 0.000, 0.000, 0.180),
-            inactive_outline: RgbaColor::new(0.000, 0.000, 0.000, 0.100),
-            top_bevel: RgbaColor::new(1.000, 1.000, 1.000, 0.780),
-            inactive_top_bevel: RgbaColor::new(1.000, 1.000, 1.000, 0.420),
             shadow: RgbaColor::new(0.000, 0.000, 0.000, 0.340),
             inactive_shadow: RgbaColor::new(0.000, 0.000, 0.000, 0.200),
         },
@@ -716,10 +839,87 @@ pub fn read_current_wallpaper(paths: &KansoPaths) -> PathBuf {
     paths.default_wallpaper(mode == ThemeMode::Dark)
 }
 
+fn parse_ini_bool(raw: &str) -> Option<bool> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "true" | "1" | "yes" | "on" => Some(true),
+        "false" | "0" | "no" | "off" => Some(false),
+        _ => None,
+    }
+}
+
 /// Loads current Acrylic & `pixdecor` values from `wayfire.ini`, `appearance.ini`, and `tokens-*.css`.
 pub fn load_acrylic_config(paths: &KansoPaths) -> AcrylicConfig {
     let mode = read_theme_mode(paths);
     let mut cfg = AcrylicConfig::kanso_default(mode);
+
+    if let Ok(app_ini) = fs::read_to_string(paths.appearance_ini()) {
+        if let Some(v) =
+            get_key(&app_ini, "opacity", "unfocused_window_opacity").and_then(|s| s.parse().ok())
+        {
+            cfg.window_opacity = f64::clamp(v, 0.40, 1.00);
+        }
+        if let Some(b) =
+            get_key(&app_ini, "accent", "same_for_both").and_then(|v| parse_ini_bool(&v))
+        {
+            cfg.accent_same_for_both = b;
+        }
+        if let Some(b) = get_key(&app_ini, "outline", "enabled").and_then(|v| parse_ini_bool(&v)) {
+            cfg.outline_enabled = b;
+        }
+        if let Some(c) =
+            get_key(&app_ini, "outline", "dark_color").and_then(|s| RgbaColor::from_wayfire_str(&s))
+        {
+            cfg.outline_dark = c.with_alpha(cfg.outline_dark.a);
+        }
+        if let Some(a) =
+            get_key(&app_ini, "outline", "dark_opacity").and_then(|s| s.parse::<f64>().ok())
+        {
+            cfg.outline_dark.a = a.clamp(0.0, 1.0);
+        }
+        if let Some(c) = get_key(&app_ini, "outline", "light_color")
+            .and_then(|s| RgbaColor::from_wayfire_str(&s))
+        {
+            cfg.outline_light = c.with_alpha(cfg.outline_light.a);
+        }
+        if let Some(a) =
+            get_key(&app_ini, "outline", "light_opacity").and_then(|s| s.parse::<f64>().ok())
+        {
+            cfg.outline_light.a = a.clamp(0.0, 1.0);
+        }
+        if let Some(b) =
+            get_key(&app_ini, "outline", "same_for_both").and_then(|v| parse_ini_bool(&v))
+        {
+            cfg.outline_same_for_both = b;
+        }
+        if let Some(b) = get_key(&app_ini, "bevel", "enabled").and_then(|v| parse_ini_bool(&v)) {
+            cfg.bevel_enabled = b;
+        }
+        if let Some(c) =
+            get_key(&app_ini, "bevel", "dark_color").and_then(|s| RgbaColor::from_wayfire_str(&s))
+        {
+            cfg.bevel_dark = c.with_alpha(cfg.bevel_dark.a);
+        }
+        if let Some(a) =
+            get_key(&app_ini, "bevel", "dark_opacity").and_then(|s| s.parse::<f64>().ok())
+        {
+            cfg.bevel_dark.a = a.clamp(0.0, 1.0);
+        }
+        if let Some(c) =
+            get_key(&app_ini, "bevel", "light_color").and_then(|s| RgbaColor::from_wayfire_str(&s))
+        {
+            cfg.bevel_light = c.with_alpha(cfg.bevel_light.a);
+        }
+        if let Some(a) =
+            get_key(&app_ini, "bevel", "light_opacity").and_then(|s| s.parse::<f64>().ok())
+        {
+            cfg.bevel_light.a = a.clamp(0.0, 1.0);
+        }
+        if let Some(b) =
+            get_key(&app_ini, "bevel", "same_for_both").and_then(|v| parse_ini_bool(&v))
+        {
+            cfg.bevel_same_for_both = b;
+        }
+    }
 
     if let Ok(wf_text) = fs::read_to_string(paths.wayfire_ini()) {
         if let Some(v) = get_key(&wf_text, "blur", "kawase_offset").and_then(|s| s.parse().ok()) {
@@ -758,6 +958,32 @@ pub fn load_acrylic_config(paths: &KansoPaths) -> AcrylicConfig {
         {
             cfg.shadow_radius = v;
         }
+        if let Some(v) =
+            get_key(&wf_text, "pixdecor", "outline_width").and_then(|s| s.parse::<f64>().ok())
+        {
+            cfg.outline_enabled = v > 0.001;
+        }
+        if let Some(c) = get_key(&wf_text, "pixdecor", "outline_color")
+            .and_then(|s| RgbaColor::from_wayfire_str(&s))
+        {
+            match mode {
+                ThemeMode::Dark => cfg.outline_dark = c,
+                ThemeMode::Light => cfg.outline_light = c,
+            }
+        }
+        if let Some(v) =
+            get_key(&wf_text, "pixdecor", "top_bevel_width").and_then(|s| s.parse::<f64>().ok())
+        {
+            cfg.bevel_enabled = v > 0.001;
+        }
+        if let Some(c) = get_key(&wf_text, "pixdecor", "top_bevel_color")
+            .and_then(|s| RgbaColor::from_wayfire_str(&s))
+        {
+            match mode {
+                ThemeMode::Dark => cfg.bevel_dark = c,
+                ThemeMode::Light => cfg.bevel_light = c,
+            }
+        }
         if let Some(rule) = get_key(&wf_text, "window-rules", "rule_kanso_window_opacity") {
             if let Some(alpha) = parse_rule_alpha(&rule) {
                 cfg.window_opacity = alpha.clamp(0.40, 1.00);
@@ -785,13 +1011,6 @@ pub fn load_acrylic_config(paths: &KansoPaths) -> AcrylicConfig {
             get_key(&app_ini, "opacity", "unfocused_window_opacity").and_then(|s| s.parse().ok())
         {
             cfg.window_opacity = f64::clamp(v, 0.40, 1.00);
-        }
-        if let Some(v) = get_key(&app_ini, "accent", "same_for_both") {
-            match v.trim().to_ascii_lowercase().as_str() {
-                "true" | "1" | "yes" => cfg.accent_same_for_both = true,
-                "false" | "0" | "no" => cfg.accent_same_for_both = false,
-                _ => {}
-            }
         }
     }
 
@@ -840,7 +1059,16 @@ pub fn apply_acrylic_config(
     let win_alpha = cfg.window_opacity.clamp(0.40, 1.00);
     let translucent_alpha = cfg.translucent_app_alpha.clamp(0.40, 1.00);
     let corner_radius = cfg.corner_radius.clamp(0, 20);
-    let outline_width = FIXED_OUTLINE_WIDTH;
+    let outline_width = if cfg.outline_enabled {
+        FIXED_OUTLINE_WIDTH
+    } else {
+        0.0
+    };
+    let top_bevel_width = if cfg.bevel_enabled {
+        DEFAULT_TOP_BEVEL_WIDTH
+    } else {
+        0.0
+    };
     let shadow_radius = cfg.shadow_radius.clamp(0, 40);
 
     // 1. Update ~/.config/wayfire.ini ([blur], [pixdecor], [window-rules], [autostart])
@@ -896,15 +1124,20 @@ pub fn apply_acrylic_config(
         ]),
     );
 
-    // pixdecor ONLY renders rounded corners, outlines, and drop shadows when overlay_engine is enabled.
-    let overlay_engine = if corner_radius > 0 || shadow_radius > 0 || outline_width > 0.0 {
-        "rounded_corners"
-    } else {
-        "none"
-    };
+    // pixdecor ONLY renders rounded corners, outlines, top bevels, and drop shadows when overlay_engine is enabled.
+    let overlay_engine =
+        if corner_radius > 0 || shadow_radius > 0 || outline_width > 0.0 || top_bevel_width > 0.0 {
+            "rounded_corners"
+        } else {
+            "none"
+        };
 
     let pal = neutral_pixdecor_palette(cfg.mode);
     let pix_alpha = if bg_alpha >= 0.995 { 1.00 } else { bg_alpha };
+    let active_outline = cfg.active_outline();
+    let inactive_outline = inactive_outline_for_mode(cfg.mode, active_outline);
+    let active_bevel = cfg.active_bevel();
+    let inactive_bevel = inactive_bevel_for_mode(cfg.mode, active_bevel);
 
     updates.insert(
         "pixdecor".to_string(),
@@ -916,6 +1149,10 @@ pub fn apply_acrylic_config(
             ),
             ("border_size".to_string(), "0".to_string()),
             ("outline_width".to_string(), format!("{:.1}", outline_width)),
+            (
+                "top_bevel_width".to_string(),
+                format!("{:.1}", top_bevel_width),
+            ),
             ("shadow_radius".to_string(), shadow_radius.to_string()),
             ("shadow_color".to_string(), pal.shadow.to_wayfire_str()),
             (
@@ -934,18 +1171,15 @@ pub fn apply_acrylic_config(
             ("fg_text_color".to_string(), pal.fg_text.to_wayfire_str()),
             ("bg_text_color".to_string(), pal.bg_text.to_wayfire_str()),
             ("button_color".to_string(), pal.button.to_wayfire_str()),
-            ("outline_color".to_string(), pal.outline.to_wayfire_str()),
+            ("outline_color".to_string(), active_outline.to_wayfire_str()),
             (
                 "inactive_outline_color".to_string(),
-                pal.inactive_outline.to_wayfire_str(),
+                inactive_outline.to_wayfire_str(),
             ),
-            (
-                "top_bevel_color".to_string(),
-                pal.top_bevel.to_wayfire_str(),
-            ),
+            ("top_bevel_color".to_string(), active_bevel.to_wayfire_str()),
             (
                 "inactive_top_bevel_color".to_string(),
-                pal.inactive_top_bevel.to_wayfire_str(),
+                inactive_bevel.to_wayfire_str(),
             ),
         ]),
     );
@@ -998,9 +1232,10 @@ pub fn apply_acrylic_config(
     let updated_wf = update_sections(&cleaned_wf, &updates, true);
     actions.push(write_or_plan(&wf_path, &updated_wf, dry_run)?);
 
-    // 2. Persist unfocused window opacity and accent sync state in ~/.config/kanso/appearance.ini
+    // 2. Persist unfocused window opacity, accent sync, and outline/bevel state in ~/.config/kanso/appearance.ini
     let app_ini_path = paths.appearance_ini();
     let existing_app_ini = fs::read_to_string(&app_ini_path).unwrap_or_default();
+    let bool_str = |b: bool| if b { "true" } else { "false" }.to_string();
     let app_updates = BTreeMap::from([
         (
             "opacity".to_string(),
@@ -1013,32 +1248,98 @@ pub fn apply_acrylic_config(
             "accent".to_string(),
             BTreeMap::from([(
                 "same_for_both".to_string(),
-                if cfg.accent_same_for_both {
-                    "true".to_string()
-                } else {
-                    "false".to_string()
-                },
+                bool_str(cfg.accent_same_for_both),
             )]),
+        ),
+        (
+            "outline".to_string(),
+            BTreeMap::from([
+                ("enabled".to_string(), bool_str(cfg.outline_enabled)),
+                ("dark_color".to_string(), cfg.outline_dark.to_hex()),
+                (
+                    "dark_opacity".to_string(),
+                    format!("{:.2}", cfg.outline_dark.a.clamp(0.0, 1.0)),
+                ),
+                ("light_color".to_string(), cfg.outline_light.to_hex()),
+                (
+                    "light_opacity".to_string(),
+                    format!("{:.2}", cfg.outline_light.a.clamp(0.0, 1.0)),
+                ),
+                (
+                    "same_for_both".to_string(),
+                    bool_str(cfg.outline_same_for_both),
+                ),
+            ]),
+        ),
+        (
+            "bevel".to_string(),
+            BTreeMap::from([
+                ("enabled".to_string(), bool_str(cfg.bevel_enabled)),
+                ("dark_color".to_string(), cfg.bevel_dark.to_hex()),
+                (
+                    "dark_opacity".to_string(),
+                    format!("{:.2}", cfg.bevel_dark.a.clamp(0.0, 1.0)),
+                ),
+                ("light_color".to_string(), cfg.bevel_light.to_hex()),
+                (
+                    "light_opacity".to_string(),
+                    format!("{:.2}", cfg.bevel_light.a.clamp(0.0, 1.0)),
+                ),
+                (
+                    "same_for_both".to_string(),
+                    bool_str(cfg.bevel_same_for_both),
+                ),
+            ]),
         ),
     ]);
     let next_app_ini = update_sections(&existing_app_ini, &app_updates, true);
     actions.push(write_or_plan(&app_ini_path, &next_app_ini, dry_run)?);
 
-    // 3. Render pure neutral grayscale tokens + per-theme Accent Color into tokens-dark.css & tokens-light.css
+    // 3. Render pure neutral grayscale tokens + per-theme Accent/Outline/Bevel into tokens-dark.css & tokens-light.css
     let (bar_alpha, popover_alpha) = derived_token_alphas(bg_alpha);
 
-    for (mode, token_path, accent) in [
-        (ThemeMode::Dark, paths.tokens_dark_css(), cfg.accent_dark),
-        (ThemeMode::Light, paths.tokens_light_css(), cfg.accent_light),
+    for (mode, token_path, accent, outline, bevel) in [
+        (
+            ThemeMode::Dark,
+            paths.tokens_dark_css(),
+            cfg.accent_dark,
+            cfg.outline_dark,
+            cfg.bevel_dark,
+        ),
+        (
+            ThemeMode::Light,
+            paths.tokens_light_css(),
+            cfg.accent_light,
+            cfg.outline_light,
+            cfg.bevel_light,
+        ),
     ] {
         if token_path.is_file() {
-            let next = render_tokens_css(
+            let eff_outline = if cfg.outline_enabled {
+                outline
+            } else {
+                outline.with_alpha(0.0)
+            };
+            let eff_bevel = if cfg.bevel_enabled {
+                bevel
+            } else {
+                bevel.with_alpha(0.0)
+            };
+            let eff_bevel_inactive = if cfg.bevel_enabled {
+                inactive_bevel_for_mode(mode, bevel)
+            } else {
+                bevel.with_alpha(0.0)
+            };
+            let next = render_tokens_css_with_chrome(
                 mode,
                 bg_alpha,
                 inner_alpha,
                 bar_alpha,
                 popover_alpha,
                 accent,
+                eff_outline,
+                eff_bevel,
+                eff_bevel_inactive,
             );
             actions.push(write_or_plan(&token_path, &next, dry_run)?);
         }
@@ -2010,6 +2311,35 @@ pub fn render_tokens_css(
     popover_alpha: f64,
     accent: RgbaColor,
 ) -> String {
+    let (outline, bevel) = match mode {
+        ThemeMode::Dark => (DEFAULT_OUTLINE_DARK, DEFAULT_BEVEL_DARK),
+        ThemeMode::Light => (DEFAULT_OUTLINE_LIGHT, DEFAULT_BEVEL_LIGHT),
+    };
+    render_tokens_css_with_chrome(
+        mode,
+        bg_alpha,
+        inner_alpha,
+        bar_alpha,
+        popover_alpha,
+        accent,
+        outline,
+        bevel,
+        inactive_bevel_for_mode(mode, bevel),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn render_tokens_css_with_chrome(
+    mode: ThemeMode,
+    bg_alpha: f64,
+    inner_alpha: f64,
+    bar_alpha: f64,
+    popover_alpha: f64,
+    accent: RgbaColor,
+    outline: RgbaColor,
+    top_bevel: RgbaColor,
+    top_bevel_inactive: RgbaColor,
+) -> String {
     let (ar, ag, ab) = accent.to_rgb_u8();
     let accent_hex = accent.to_hex();
     let accent_fg = accent.contrasting_fg_hex();
@@ -2017,6 +2347,12 @@ pub fn render_tokens_css(
     let in_a = inner_alpha.clamp(0.0, 1.0);
     let bar_a = bar_alpha.clamp(0.0, 1.0);
     let pop_a = popover_alpha.clamp(0.0, 1.0);
+    let (or, og, ob) = outline.to_rgb_u8();
+    let oa = outline.a.clamp(0.0, 1.0);
+    let (br, bg, bb) = top_bevel.to_rgb_u8();
+    let ba = top_bevel.a.clamp(0.0, 1.0);
+    let (bir, big, bib) = top_bevel_inactive.to_rgb_u8();
+    let bia = top_bevel_inactive.a.clamp(0.0, 1.0);
 
     match mode {
         ThemeMode::Dark => format!(
@@ -2031,9 +2367,9 @@ pub fn render_tokens_css(
 @define-color kanso_bg_bar       rgba(22, 22, 22, {bar_a:.2});\n\
 @define-color kanso_border       rgba(255, 255, 255, 0.11);\n\
 @define-color kanso_border_hi    rgba(255, 255, 255, 0.18);\n\
-@define-color kanso_outline      rgba(255, 255, 255, 0.16);\n\
-@define-color kanso_top_bevel          rgba(255, 255, 255, 0.36);\n\
-@define-color kanso_top_bevel_inactive rgba(255, 255, 255, 0.16);\n\
+@define-color kanso_outline      rgba({or}, {og}, {ob}, {oa:.2});\n\
+@define-color kanso_top_bevel          rgba({br}, {bg}, {bb}, {ba:.2});\n\
+@define-color kanso_top_bevel_inactive rgba({bir}, {big}, {bib}, {bia:.2});\n\
 @define-color kanso_hover        rgba(255, 255, 255, 0.09);\n\
 @define-color kanso_active       rgba({ar}, {ag}, {ab}, 0.24);\n\
 @define-color kanso_accent       {accent_hex};\n\
@@ -2086,9 +2422,9 @@ pub fn render_tokens_css(
 @define-color kanso_bg_bar       rgba(246, 246, 246, {bar_a:.2});\n\
 @define-color kanso_border       rgba(0, 0, 0, 0.11);\n\
 @define-color kanso_border_hi    rgba(255, 255, 255, 0.65);\n\
-@define-color kanso_outline      rgba(0, 0, 0, 0.18);\n\
-@define-color kanso_top_bevel          rgba(255, 255, 255, 0.78);\n\
-@define-color kanso_top_bevel_inactive rgba(255, 255, 255, 0.42);\n\
+@define-color kanso_outline      rgba({or}, {og}, {ob}, {oa:.2});\n\
+@define-color kanso_top_bevel          rgba({br}, {bg}, {bb}, {ba:.2});\n\
+@define-color kanso_top_bevel_inactive rgba({bir}, {big}, {bib}, {bia:.2});\n\
 @define-color kanso_hover        rgba(0, 0, 0, 0.06);\n\
 @define-color kanso_active       rgba({ar}, {ag}, {ab}, 0.16);\n\
 @define-color kanso_accent       {accent_hex};\n\
@@ -3282,5 +3618,140 @@ mod tests {
         );
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn outline_and_bevel_tweaks_roundtrip_across_wayfire_tokens_and_themes() {
+        let tmp = TempDir::new().unwrap();
+        let paths = KansoPaths::new(tmp.path(), tmp.path());
+        fs::create_dir_all(paths.kanso_dir()).unwrap();
+        fs::write(paths.theme_state(), "dark\n").unwrap();
+        fs::write(paths.wayfire_ini(), "[blur]\nmethod = kawase\n").unwrap();
+        fs::write(
+            paths.tokens_dark_css(),
+            render_default_tokens_css(ThemeMode::Dark),
+        )
+        .unwrap();
+        fs::write(
+            paths.tokens_light_css(),
+            render_default_tokens_css(ThemeMode::Light),
+        )
+        .unwrap();
+
+        // 1. Customize Dark outline & bevel color + opacity
+        let mut cfg = load_acrylic_config(&paths);
+        assert!(cfg.outline_enabled);
+        assert!(cfg.bevel_enabled);
+        cfg.set_active_outline_color(RgbaColor::from_hex_str("#3366ff").unwrap());
+        cfg.set_active_outline_opacity(0.40);
+        cfg.set_active_bevel_color(RgbaColor::from_hex_str("#ffcc88").unwrap());
+        cfg.set_active_bevel_opacity(0.60);
+        apply_acrylic_config(&paths, &cfg, false).unwrap();
+
+        let wf = fs::read_to_string(paths.wayfire_ini()).unwrap();
+        assert_eq!(
+            get_key(&wf, "pixdecor", "outline_width").as_deref(),
+            Some("1.0")
+        );
+        assert_eq!(
+            get_key(&wf, "pixdecor", "outline_color").as_deref(),
+            Some("0.200 0.400 1.000 0.400")
+        );
+        assert_eq!(
+            get_key(&wf, "pixdecor", "inactive_outline_color").as_deref(),
+            Some("0.200 0.400 1.000 0.225")
+        );
+        assert_eq!(
+            get_key(&wf, "pixdecor", "top_bevel_width").as_deref(),
+            Some("2.0")
+        );
+        assert_eq!(
+            get_key(&wf, "pixdecor", "top_bevel_color").as_deref(),
+            Some("1.000 0.800 0.533 0.600")
+        );
+        assert_eq!(
+            get_key(&wf, "pixdecor", "inactive_top_bevel_color").as_deref(),
+            Some("1.000 0.800 0.533 0.267")
+        );
+
+        let dark_css = fs::read_to_string(paths.tokens_dark_css()).unwrap();
+        assert!(dark_css.contains("@define-color kanso_outline      rgba(51, 102, 255, 0.40);"));
+        assert!(
+            dark_css.contains("@define-color kanso_top_bevel          rgba(255, 204, 136, 0.60);")
+        );
+        assert!(
+            dark_css.contains("@define-color kanso_top_bevel_inactive rgba(255, 204, 136, 0.27);")
+        );
+
+        // Light mode retained its own defaults while Dark was edited
+        let light_css = fs::read_to_string(paths.tokens_light_css()).unwrap();
+        assert!(light_css.contains("@define-color kanso_outline      rgba(0, 0, 0, 0.18);"));
+        assert!(
+            light_css.contains("@define-color kanso_top_bevel          rgba(255, 255, 255, 0.78);")
+        );
+
+        // 2. Toggle outline & bevel OFF -> widths become 0.0 and CSS alphas 0.00 while saved color/opacity persist
+        let mut off_cfg = load_acrylic_config(&paths);
+        assert_eq!(off_cfg.active_outline().to_hex(), "#3366ff");
+        assert!((off_cfg.active_outline().a - 0.40).abs() < 1e-3);
+        assert_eq!(off_cfg.active_bevel().to_hex(), "#ffcc88");
+        assert!((off_cfg.active_bevel().a - 0.60).abs() < 1e-3);
+
+        off_cfg.outline_enabled = false;
+        off_cfg.bevel_enabled = false;
+        off_cfg.corner_radius = 0;
+        off_cfg.shadow_radius = 0;
+        apply_acrylic_config(&paths, &off_cfg, false).unwrap();
+
+        let wf_off = fs::read_to_string(paths.wayfire_ini()).unwrap();
+        assert_eq!(
+            get_key(&wf_off, "pixdecor", "outline_width").as_deref(),
+            Some("0.0")
+        );
+        assert_eq!(
+            get_key(&wf_off, "pixdecor", "top_bevel_width").as_deref(),
+            Some("0.0")
+        );
+        assert_eq!(
+            get_key(&wf_off, "pixdecor", "overlay_engine").as_deref(),
+            Some("none")
+        );
+
+        let dark_css_off = fs::read_to_string(paths.tokens_dark_css()).unwrap();
+        assert!(dark_css_off.contains("@define-color kanso_outline      rgba(51, 102, 255, 0.00);"));
+        assert!(dark_css_off
+            .contains("@define-color kanso_top_bevel          rgba(255, 204, 136, 0.00);"));
+        assert!(dark_css_off
+            .contains("@define-color kanso_top_bevel_inactive rgba(255, 204, 136, 0.00);"));
+
+        // Reloading while off preserves saved color and opacity so turning back on restores them
+        let reloaded_off = load_acrylic_config(&paths);
+        assert!(!reloaded_off.outline_enabled);
+        assert!(!reloaded_off.bevel_enabled);
+        assert_eq!(reloaded_off.active_outline().to_hex(), "#3366ff");
+        assert!((reloaded_off.active_outline().a - 0.40).abs() < 1e-3);
+        assert_eq!(reloaded_off.active_bevel().to_hex(), "#ffcc88");
+        assert!((reloaded_off.active_bevel().a - 0.60).abs() < 1e-3);
+
+        // 3. Enabling ONLY bevel keeps overlay_engine = rounded_corners even with 0 corners/shadow/outline
+        let mut bevel_only = reloaded_off;
+        bevel_only.bevel_enabled = true;
+        bevel_only.set_bevel_same_for_both(true);
+        apply_acrylic_config(&paths, &bevel_only, false).unwrap();
+
+        let wf_bevel = fs::read_to_string(paths.wayfire_ini()).unwrap();
+        assert_eq!(
+            get_key(&wf_bevel, "pixdecor", "overlay_engine").as_deref(),
+            Some("rounded_corners")
+        );
+        assert_eq!(
+            get_key(&wf_bevel, "pixdecor", "top_bevel_width").as_deref(),
+            Some("2.0")
+        );
+        let synced_light = load_acrylic_config(&paths);
+        assert!(synced_light.bevel_same_for_both);
+        assert_eq!(synced_light.bevel_light.to_hex(), "#ffcc88");
+        // Opacity remains per-mode so Light keeps its own default opacity unless explicitly changed
+        assert!((synced_light.bevel_light.a - 0.78).abs() < 1e-3);
     }
 }

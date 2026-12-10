@@ -156,6 +156,35 @@ impl ColorPickerButton {
         same_for_both: bool,
         custom_active: bool,
     ) -> Self {
+        Self::build(
+            initial,
+            mode,
+            same_for_both,
+            custom_active,
+            false,
+            "Custom accent color (RGB, HSV, Hex)",
+        )
+    }
+
+    /// Creates a standalone solid circular swatch picker (always renders the selected color circle
+    /// rather than an accent rainbow wheel) with the same RGB/HSV/Hex + Light/Dark scope popover.
+    pub fn new_swatch(
+        initial: RgbaColor,
+        mode: ThemeMode,
+        same_for_both: bool,
+        tooltip: &str,
+    ) -> Self {
+        Self::build(initial, mode, same_for_both, true, true, tooltip)
+    }
+
+    fn build(
+        initial: RgbaColor,
+        mode: ThemeMode,
+        same_for_both: bool,
+        custom_active: bool,
+        solid_swatch: bool,
+        tooltip: &str,
+    ) -> Self {
         let state = Rc::new(RefCell::new(PickerState::from_rgba(initial)));
         let theme_mode = Rc::new(Cell::new(mode));
         let same_for_both_cell = Rc::new(Cell::new(same_for_both));
@@ -171,7 +200,7 @@ impl ColorPickerButton {
         button.set_halign(Align::Center);
         button.set_size_request(ACCENT_CIRCLE_SIZE, ACCENT_CIRCLE_SIZE);
         button.style_context().add_class("kanso-accent-circle-btn");
-        button.set_tooltip_text(Some("Custom accent color (RGB, HSV, Hex)"));
+        button.set_tooltip_text(Some(tooltip));
         disable_scroll_wheel(&button);
 
         let trigger_swatch = DrawingArea::new();
@@ -191,15 +220,27 @@ impl ColorPickerButton {
                         || flags.contains(StateFlags::CHECKED)
                         || flags.contains(StateFlags::ACTIVE)
                 });
-                draw_custom_accent_circle(
-                    cr,
-                    a.width() as f64,
-                    a.height() as f64,
-                    state.borrow().rgba(),
-                    theme_mode.get(),
-                    custom_active_cell.get(),
-                    hovered,
-                );
+                if solid_swatch {
+                    draw_accent_circle(
+                        cr,
+                        a.width() as f64,
+                        a.height() as f64,
+                        state.borrow().rgba(),
+                        theme_mode.get(),
+                        false,
+                        hovered,
+                    );
+                } else {
+                    draw_custom_accent_circle(
+                        cr,
+                        a.width() as f64,
+                        a.height() as f64,
+                        state.borrow().rgba(),
+                        theme_mode.get(),
+                        custom_active_cell.get(),
+                        hovered,
+                    );
+                }
                 glib::Propagation::Proceed
             });
         }

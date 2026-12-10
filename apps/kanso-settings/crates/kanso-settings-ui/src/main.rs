@@ -152,6 +152,38 @@ enum Commands {
         #[arg(long)]
         accent_both: Option<bool>,
 
+        /// Enable or disable the 1px rounded window outline (true or false)
+        #[arg(long)]
+        outline: Option<bool>,
+
+        /// Override window outline color (#rrggbb or Wayfire float RGB)
+        #[arg(long)]
+        outline_color: Option<String>,
+
+        /// Override window outline opacity (0.00 to 1.00)
+        #[arg(long)]
+        outline_opacity: Option<f64>,
+
+        /// Apply custom window outline color identically to both Light and Dark themes (true or false)
+        #[arg(long)]
+        outline_both: Option<bool>,
+
+        /// Enable or disable the 2px inset window top bevel (true or false)
+        #[arg(long)]
+        bevel: Option<bool>,
+
+        /// Override window top bevel color (#rrggbb or Wayfire float RGB)
+        #[arg(long)]
+        bevel_color: Option<String>,
+
+        /// Override window top bevel opacity (0.00 to 1.00)
+        #[arg(long)]
+        bevel_opacity: Option<f64>,
+
+        /// Apply custom window top bevel color identically to both Light and Dark themes (true or false)
+        #[arg(long)]
+        bevel_both: Option<bool>,
+
         /// Switch Dark/Light mode (dark, light)
         #[arg(long)]
         mode: Option<String>,
@@ -662,6 +694,14 @@ fn main() -> ExitCode {
                 inner_opacity,
                 accent_color,
                 accent_both,
+                outline,
+                outline_color,
+                outline_opacity,
+                outline_both,
+                bevel,
+                bevel_color,
+                bevel_opacity,
+                bevel_both,
                 mode,
                 ui_font,
                 ui_size,
@@ -669,18 +709,28 @@ fn main() -> ExitCode {
                 mono_size,
             } => run_appearance_cli(
                 &paths,
-                dry_run,
-                preset,
-                window_opacity,
-                surface_opacity,
-                inner_opacity,
-                accent_color,
-                accent_both,
-                mode,
-                ui_font,
-                ui_size,
-                mono_font,
-                mono_size,
+                AppearanceCliArgs {
+                    dry_run,
+                    preset,
+                    window_opacity,
+                    surface_opacity,
+                    inner_opacity,
+                    accent_color,
+                    accent_both,
+                    outline,
+                    outline_color,
+                    outline_opacity,
+                    outline_both,
+                    bevel,
+                    bevel_color,
+                    bevel_opacity,
+                    bevel_both,
+                    mode,
+                    ui_font,
+                    ui_size,
+                    mono_font,
+                    mono_size,
+                },
             ),
             Commands::Fonts {
                 dry_run,
@@ -1048,9 +1098,7 @@ fn run_status_cli(paths: &KansoPaths, json: bool) -> ExitCode {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn run_appearance_cli(
-    paths: &KansoPaths,
+struct AppearanceCliArgs {
     dry_run: bool,
     preset: Option<String>,
     window_opacity: Option<f64>,
@@ -1058,12 +1106,44 @@ fn run_appearance_cli(
     inner_opacity: Option<f64>,
     accent_color: Option<String>,
     accent_both: Option<bool>,
+    outline: Option<bool>,
+    outline_color: Option<String>,
+    outline_opacity: Option<f64>,
+    outline_both: Option<bool>,
+    bevel: Option<bool>,
+    bevel_color: Option<String>,
+    bevel_opacity: Option<f64>,
+    bevel_both: Option<bool>,
     mode: Option<String>,
     ui_font: Option<String>,
     ui_size: Option<f64>,
     mono_font: Option<String>,
     mono_size: Option<f64>,
-) -> ExitCode {
+}
+
+fn run_appearance_cli(paths: &KansoPaths, args: AppearanceCliArgs) -> ExitCode {
+    let AppearanceCliArgs {
+        dry_run,
+        preset,
+        window_opacity,
+        surface_opacity,
+        inner_opacity,
+        accent_color,
+        accent_both,
+        outline,
+        outline_color,
+        outline_opacity,
+        outline_both,
+        bevel,
+        bevel_color,
+        bevel_opacity,
+        bevel_both,
+        mode,
+        ui_font,
+        ui_size,
+        mono_font,
+        mono_size,
+    } = args;
     let mut actions = Vec::new();
 
     if let Some(mode_str) = mode {
@@ -1116,6 +1196,48 @@ fn run_appearance_cli(
             return ExitCode::from(2);
         }
     }
+    if let Some(enabled) = outline {
+        acrylic.outline_enabled = enabled;
+    }
+    if let Some(both) = outline_both {
+        acrylic.set_outline_same_for_both(both);
+    }
+    if let Some(col_str) = outline_color {
+        if let Some(c) =
+            RgbaColor::from_hex_str(&col_str).or_else(|| RgbaColor::from_wayfire_str(&col_str))
+        {
+            acrylic.set_active_outline_color(c);
+        } else {
+            eprintln!(
+                "error: invalid --outline-color '{col_str}' (expected #rrggbb or Wayfire float RGB)"
+            );
+            return ExitCode::from(2);
+        }
+    }
+    if let Some(op) = outline_opacity {
+        acrylic.set_active_outline_opacity(op);
+    }
+    if let Some(enabled) = bevel {
+        acrylic.bevel_enabled = enabled;
+    }
+    if let Some(both) = bevel_both {
+        acrylic.set_bevel_same_for_both(both);
+    }
+    if let Some(col_str) = bevel_color {
+        if let Some(c) =
+            RgbaColor::from_hex_str(&col_str).or_else(|| RgbaColor::from_wayfire_str(&col_str))
+        {
+            acrylic.set_active_bevel_color(c);
+        } else {
+            eprintln!(
+                "error: invalid --bevel-color '{col_str}' (expected #rrggbb or Wayfire float RGB)"
+            );
+            return ExitCode::from(2);
+        }
+    }
+    if let Some(op) = bevel_opacity {
+        acrylic.set_active_bevel_opacity(op);
+    }
 
     match apply_acrylic_config(paths, &acrylic, dry_run) {
         Ok(lines) => actions.extend(lines),
@@ -1159,13 +1281,19 @@ fn run_appearance_cli(
         println!("{line}");
     }
     println!(
-        "[PASS] kanso-settings appearance {} (mode={}, accent={}, accent_dark={}, accent_light={}, accent_both={}, window_opacity={:.2}, surface_opacity={:.2}, inner_opacity={:.2}, blur_offset={:.2}, noise={:.3}, ui_font='{} {:.0}')",
+        "[PASS] kanso-settings appearance {} (mode={}, accent={}, accent_dark={}, accent_light={}, accent_both={}, outline={}@{}/{:.2}, bevel={}@{}/{:.2}, window_opacity={:.2}, surface_opacity={:.2}, inner_opacity={:.2}, blur_offset={:.2}, noise={:.3}, ui_font='{} {:.0}')",
         if dry_run { "dry-run" } else { "applied" },
         acrylic.mode.as_str(),
         acrylic.active_accent().to_hex(),
         acrylic.accent_dark.to_hex(),
         acrylic.accent_light.to_hex(),
         acrylic.accent_same_for_both,
+        acrylic.outline_enabled,
+        acrylic.active_outline().to_hex(),
+        acrylic.active_outline().a,
+        acrylic.bevel_enabled,
+        acrylic.active_bevel().to_hex(),
+        acrylic.active_bevel().a,
         acrylic.window_opacity,
         acrylic.surface_opacity,
         acrylic.inner_surface_opacity,

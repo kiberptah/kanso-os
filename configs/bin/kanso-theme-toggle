@@ -14,6 +14,7 @@ Switches mode cohesively across:
 from __future__ import annotations
 
 import argparse
+import configparser
 import os
 import re
 import shutil
@@ -184,6 +185,111 @@ def read_kanso_accent_wayfire(tokens_path: Path, alpha: float, fallback: str) ->
     return fallback
 
 
+def parse_rgb_color(raw: str) -> tuple[float, float, float] | None:
+    s = raw.strip()
+    if s.startswith("#"):
+        hx = s[1:]
+        if len(hx) == 3 and all(c in "0123456789abcdefABCDEF" for c in hx):
+            return (
+                (int(hx[0], 16) * 17) / 255.0,
+                (int(hx[1], 16) * 17) / 255.0,
+                (int(hx[2], 16) * 17) / 255.0,
+            )
+        if len(hx) in (6, 8) and all(c in "0123456789abcdefABCDEF" for c in hx):
+            return (
+                int(hx[0:2], 16) / 255.0,
+                int(hx[2:4], 16) / 255.0,
+                int(hx[4:6], 16) / 255.0,
+            )
+        return None
+    parts = s.split()
+    if len(parts) >= 3:
+        try:
+            return (
+                max(0.0, min(1.0, float(parts[0]))),
+                max(0.0, min(1.0, float(parts[1]))),
+                max(0.0, min(1.0, float(parts[2]))),
+            )
+        except ValueError:
+            return None
+    return None
+
+
+def parse_ini_bool(raw: str) -> bool | None:
+    val = raw.strip().lower()
+    if val in ("true", "1", "yes", "on"):
+        return True
+    if val in ("false", "0", "no", "off"):
+        return False
+    return None
+
+
+def read_appearance_chrome_overrides(
+    appearance_ini: Path, target_mode: str, m: dict[str, str]
+) -> dict[str, str]:
+    """Read persisted per-theme window outline and top bevel overrides from appearance.ini."""
+    out: dict[str, str] = {
+        "outline_color": m["pix_outline"],
+        "inactive_outline_color": m["pix_inactive_outline"],
+        "top_bevel_color": m["pix_top_bevel"],
+        "inactive_top_bevel_color": m["pix_inactive_top_bevel"],
+    }
+    if not appearance_ini.is_file():
+        return out
+
+    parser = configparser.ConfigParser(interpolation=None, strict=False)
+    try:
+        parser.read_string(appearance_ini.read_text(encoding="utf-8"))
+    except (OSError, configparser.Error):
+        return out
+
+    is_dark = target_mode == "dark"
+    color_key = "dark_color" if is_dark else "light_color"
+    opacity_key = "dark_opacity" if is_dark else "light_opacity"
+
+    def resolve_pair(
+        section: str,
+        default_active: str,
+        inactive_ratio: float,
+    ) -> tuple[str, str] | None:
+        if not parser.has_section(section):
+            return None
+        sec = parser[section]
+        if color_key not in sec and opacity_key not in sec:
+            return None
+        def_parts = [float(p) for p in default_active.split()]
+        rgb = parse_rgb_color(sec.get(color_key, "")) or (def_parts[0], def_parts[1], def_parts[2])
+        alpha = def_parts[3]
+        if opacity_key in sec:
+            try:
+                alpha = max(0.0, min(1.0, float(sec[opacity_key].strip())))
+            except ValueError:
+                pass
+        inactive_alpha = max(0.0, min(1.0, alpha * inactive_ratio))
+        return (
+            f"{rgb[0]:.3f} {rgb[1]:.3f} {rgb[2]:.3f} {alpha:.3f}",
+            f"{rgb[0]:.3f} {rgb[1]:.3f} {rgb[2]:.3f} {inactive_alpha:.3f}",
+        )
+
+    outline_pair = resolve_pair("outline", m["pix_outline"], (0.090 / 0.160) if is_dark else (0.100 / 0.180))
+    if outline_pair is not None:
+        out["outline_color"], out["inactive_outline_color"] = outline_pair
+    if parser.has_section("outline") and "enabled" in parser["outline"]:
+        enabled = parse_ini_bool(parser["outline"]["enabled"])
+        if enabled is not None:
+            out["outline_width"] = "1.0" if enabled else "0.0"
+
+    bevel_pair = resolve_pair("bevel", m["pix_top_bevel"], (0.160 / 0.360) if is_dark else (0.420 / 0.780))
+    if bevel_pair is not None:
+        out["top_bevel_color"], out["inactive_top_bevel_color"] = bevel_pair
+    if parser.has_section("bevel") and "enabled" in parser["bevel"]:
+        enabled = parse_ini_bool(parser["bevel"]["enabled"])
+        if enabled is not None:
+            out["top_bevel_width"] = "2.0" if enabled else "0.0"
+
+    return out
+
+
 def premultiplied_pixdecor_color(rgb_u8: int, alpha: float) -> str:
     """Format Wayfire wf::color_t premultiplied RGBA so pixdecor matches @kanso_bg seamlessly."""
     a = 1.0 if alpha >= 0.995 else max(0.0, min(1.0, alpha))
@@ -323,6 +429,17 @@ def apply_mode(home: Path, target_mode: str, dry_run: bool) -> list[str]:
         bg_alpha = read_kanso_bg_alpha(tokens_file)
         pix_body = premultiplied_pixdecor_color(int(m["pix_body_rgb"]), bg_alpha)
         scale_highlight = read_kanso_accent_wayfire(tokens_file, 0.85, m["scale_highlight_fallback"])
+        chrome_overrides = read_appearance_chrome_overrides(cfg / "kanso" / "appearance.ini", target_mode, m)
+        pixdecor_updates = {
+            "fg_color": pix_body,
+            "bg_color": pix_body,
+            "fg_text_color": m["pix_fg_text"],
+            "bg_text_color": m["pix_bg_text"],
+            "button_color": m["pix_btn"],
+            "shadow_color": m["pix_shadow"],
+            "inactive_shadow_color": m["pix_inactive_shadow"],
+            **chrome_overrides,
+        }
         wf_updates = {
             "core": {"background_color": "0.0 0.0 0.0 1.0"},
             "expo": {"background": m["wf_bg"]},
@@ -335,19 +452,7 @@ def apply_mode(home: Path, target_mode: str, dry_run: bool) -> list[str]:
                 "close_hover_color": m["scale_close_hover"],
                 "backdrop_color": m["scale_backdrop"],
             },
-            "pixdecor": {
-                "fg_color": pix_body,
-                "bg_color": pix_body,
-                "fg_text_color": m["pix_fg_text"],
-                "bg_text_color": m["pix_bg_text"],
-                "button_color": m["pix_btn"],
-                "outline_color": m["pix_outline"],
-                "inactive_outline_color": m["pix_inactive_outline"],
-                "top_bevel_color": m["pix_top_bevel"],
-                "inactive_top_bevel_color": m["pix_inactive_top_bevel"],
-                "shadow_color": m["pix_shadow"],
-                "inactive_shadow_color": m["pix_inactive_shadow"],
-            },
+            "pixdecor": pixdecor_updates,
         }
         updated = update_ini_keys(wf_text, wf_updates, spaced=True)
         write_or_plan(wf_ini, updated, dry_run, actions)

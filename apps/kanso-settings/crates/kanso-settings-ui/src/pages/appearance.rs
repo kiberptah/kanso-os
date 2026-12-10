@@ -1,7 +1,8 @@
 use crate::pages::color_picker::{draw_accent_circle, ColorPickerButton, ACCENT_CIRCLE_SIZE};
 use crate::pages::{
-    add_card_separator, make_card, make_page_scaffold_with_undo, make_setting_row,
-    schedule_refocus_own_window, BuiltPage, DropdownButton, EditableSlider, PageUndoHandle,
+    add_card_separator, disable_scroll_wheel, make_card, make_page_scaffold_with_undo,
+    make_setting_row, schedule_refocus_own_window, BuiltPage, DropdownButton, EditableSlider,
+    PageUndoHandle,
 };
 use crate::style;
 use gtk::gdk::RGBA;
@@ -9,7 +10,7 @@ use gtk::glib::{self, SourceId};
 use gtk::prelude::*;
 use gtk::{
     Align, Box as GtkBox, Button, ColorButton, CssProvider, DrawingArea, Entry, Orientation,
-    ReliefStyle, Separator, StateFlags,
+    ReliefStyle, Separator, StateFlags, Switch,
 };
 use kanso_settings_core::acrylic::{
     apply_acrylic_config, load_acrylic_config, parse_app_list_csv, switch_theme_mode, AccentPreset,
@@ -38,6 +39,14 @@ struct AppearanceHandles {
     inner_surface_opacity: EditableSlider,
     corner_radius: EditableSlider,
     shadow_radius: EditableSlider,
+    outline_switch: Switch,
+    outline_color_row: GtkBox,
+    outline_color: ColorPickerButton,
+    outline_opacity: EditableSlider,
+    bevel_switch: Switch,
+    bevel_color_row: GtkBox,
+    bevel_color: ColorPickerButton,
+    bevel_opacity: EditableSlider,
     translucent_alpha: EditableSlider,
     opaque_entry: Entry,
     translucent_entry: Entry,
@@ -442,6 +451,95 @@ pub fn build_appearance_page(paths: KansoPaths, css_provider: Rc<CssProvider>) -
         Some("px"),
     )
     .with_default(defaults.shadow_radius as f64);
+
+    add_card_separator(&chrome_card);
+
+    let (outline_toggle_row, outline_toggle_ctrl) = make_setting_row(
+        "Window Outline",
+        "Crisp 1px rounded border drawn around floating and maximized windows.",
+    );
+    let outline_switch = Switch::new();
+    outline_switch.set_active(initial.outline_enabled);
+    outline_switch.set_valign(Align::Center);
+    disable_scroll_wheel(&outline_switch);
+    outline_toggle_ctrl.pack_start(&outline_switch, false, false, 0);
+    chrome_card.pack_start(&outline_toggle_row, false, false, 0);
+
+    let (outline_color_row, outline_color_ctrl) = make_setting_row(
+        "Outline Color",
+        "Border tint applied to focused and unfocused windows.",
+    );
+    outline_color_ctrl.set_spacing(6);
+    let outline_color_btn = ColorPickerButton::new_swatch(
+        initial.active_outline(),
+        initial.mode,
+        initial.outline_same_for_both,
+        "Window outline color (RGB, HSV, Hex)",
+    );
+    outline_color_ctrl.pack_start(&outline_color_btn.button, false, false, 0);
+    outline_color_ctrl.pack_start(&outline_color_btn.shade_label, false, false, 2);
+    outline_color_row.set_sensitive(initial.outline_enabled);
+    chrome_card.pack_start(&outline_color_row, false, false, 0);
+
+    let outline_opacity = EditableSlider::add_row(
+        &chrome_card,
+        "Outline Opacity",
+        "Border visibility on focused windows (unfocused windows dim proportionally).",
+        0.00,
+        1.00,
+        0.01,
+        initial.active_outline().a,
+        100.0,
+        0,
+        Some("%"),
+    )
+    .with_default(defaults.active_outline().a);
+    set_slider_sensitive(&outline_opacity, initial.outline_enabled);
+
+    add_card_separator(&chrome_card);
+
+    let (bevel_toggle_row, bevel_toggle_ctrl) = make_setting_row(
+        "Window Top Bevel",
+        "2px inset specular light highlight along window headers.",
+    );
+    let bevel_switch = Switch::new();
+    bevel_switch.set_active(initial.bevel_enabled);
+    bevel_switch.set_valign(Align::Center);
+    disable_scroll_wheel(&bevel_switch);
+    bevel_toggle_ctrl.pack_start(&bevel_switch, false, false, 0);
+    chrome_card.pack_start(&bevel_toggle_row, false, false, 0);
+
+    let (bevel_color_row, bevel_color_ctrl) = make_setting_row(
+        "Bevel Color",
+        "Specular top-edge highlight color for focused and unfocused headers.",
+    );
+    bevel_color_ctrl.set_spacing(6);
+    let bevel_color_btn = ColorPickerButton::new_swatch(
+        initial.active_bevel(),
+        initial.mode,
+        initial.bevel_same_for_both,
+        "Window top bevel color (RGB, HSV, Hex)",
+    );
+    bevel_color_ctrl.pack_start(&bevel_color_btn.button, false, false, 0);
+    bevel_color_ctrl.pack_start(&bevel_color_btn.shade_label, false, false, 2);
+    bevel_color_row.set_sensitive(initial.bevel_enabled);
+    chrome_card.pack_start(&bevel_color_row, false, false, 0);
+
+    let bevel_opacity = EditableSlider::add_row(
+        &chrome_card,
+        "Bevel Opacity",
+        "Strength of the top light bevel (unfocused windows dim proportionally).",
+        0.00,
+        1.00,
+        0.01,
+        initial.active_bevel().a,
+        100.0,
+        0,
+        Some("%"),
+    )
+    .with_default(defaults.active_bevel().a);
+    set_slider_sensitive(&bevel_opacity, initial.bevel_enabled);
+
     body.pack_start(&chrome_card, false, false, 0);
 
     // ── Card 4: App-specific Overrides ──────────────────────────────────────
@@ -517,6 +615,14 @@ pub fn build_appearance_page(paths: KansoPaths, css_provider: Rc<CssProvider>) -
         inner_surface_opacity,
         corner_radius,
         shadow_radius,
+        outline_switch,
+        outline_color_row,
+        outline_color: outline_color_btn,
+        outline_opacity,
+        bevel_switch,
+        bevel_color_row,
+        bevel_color: bevel_color_btn,
+        bevel_opacity,
         translucent_alpha,
         opaque_entry,
         translucent_entry,
@@ -776,6 +882,136 @@ pub fn build_appearance_page(paths: KansoPaths, css_provider: Rc<CssProvider>) -
         false,
         |cfg, v| cfg.shadow_radius = v.round() as i32,
     );
+    wire_slider(
+        &handles.outline_opacity,
+        &state,
+        &suppress,
+        &schedule_live_apply,
+        &schedule_history_commit,
+        &update_preset_label,
+        true,
+        |cfg, v| cfg.set_active_outline_opacity(v),
+    );
+    wire_slider(
+        &handles.bevel_opacity,
+        &state,
+        &suppress,
+        &schedule_live_apply,
+        &schedule_history_commit,
+        &update_preset_label,
+        true,
+        |cfg, v| cfg.set_active_bevel_opacity(v),
+    );
+
+    // Wire Window Outline toggle & color picker
+    {
+        let state = state.clone();
+        let sw = handles.outline_switch.clone();
+        let handles = handles.clone();
+        let suppress = suppress.clone();
+        let schedule = schedule_live_apply.clone();
+        let record = record_history_now.clone();
+        sw.connect_state_set(move |_, active| {
+            if !suppress.get() {
+                state.borrow_mut().outline_enabled = active;
+                handles.outline_color_row.set_sensitive(active);
+                set_slider_sensitive(&handles.outline_opacity, active);
+                schedule(true);
+                record();
+            }
+            glib::Propagation::Proceed
+        });
+    }
+    {
+        let state = state.clone();
+        let outline_picker = handles.outline_color.clone();
+        let suppress = suppress.clone();
+        let schedule = schedule_live_apply.clone();
+        let schedule_hist = schedule_history_commit.clone();
+        let record = record_history_now.clone();
+        outline_picker.connect_changed(move |col, commit| {
+            if suppress.get() {
+                return;
+            }
+            state.borrow_mut().set_active_outline_color(col);
+            schedule(true);
+            if commit {
+                record();
+            } else {
+                schedule_hist();
+            }
+        });
+    }
+    {
+        let state = state.clone();
+        let outline_picker = handles.outline_color.clone();
+        let suppress = suppress.clone();
+        let schedule = schedule_live_apply.clone();
+        let record = record_history_now.clone();
+        outline_picker.connect_same_for_both_changed(move |same| {
+            if suppress.get() {
+                return;
+            }
+            state.borrow_mut().set_outline_same_for_both(same);
+            schedule(true);
+            record();
+        });
+    }
+
+    // Wire Window Top Bevel toggle & color picker
+    {
+        let state = state.clone();
+        let sw = handles.bevel_switch.clone();
+        let handles = handles.clone();
+        let suppress = suppress.clone();
+        let schedule = schedule_live_apply.clone();
+        let record = record_history_now.clone();
+        sw.connect_state_set(move |_, active| {
+            if !suppress.get() {
+                state.borrow_mut().bevel_enabled = active;
+                handles.bevel_color_row.set_sensitive(active);
+                set_slider_sensitive(&handles.bevel_opacity, active);
+                schedule(true);
+                record();
+            }
+            glib::Propagation::Proceed
+        });
+    }
+    {
+        let state = state.clone();
+        let bevel_picker = handles.bevel_color.clone();
+        let suppress = suppress.clone();
+        let schedule = schedule_live_apply.clone();
+        let schedule_hist = schedule_history_commit.clone();
+        let record = record_history_now.clone();
+        bevel_picker.connect_changed(move |col, commit| {
+            if suppress.get() {
+                return;
+            }
+            state.borrow_mut().set_active_bevel_color(col);
+            schedule(true);
+            if commit {
+                record();
+            } else {
+                schedule_hist();
+            }
+        });
+    }
+    {
+        let state = state.clone();
+        let bevel_picker = handles.bevel_color.clone();
+        let suppress = suppress.clone();
+        let schedule = schedule_live_apply.clone();
+        let record = record_history_now.clone();
+        bevel_picker.connect_same_for_both_changed(move |same| {
+            if suppress.get() {
+                return;
+            }
+            state.borrow_mut().set_bevel_same_for_both(same);
+            schedule(true);
+            record();
+        });
+    }
     wire_slider(
         &handles.translucent_alpha,
         &state,
@@ -1059,6 +1295,8 @@ pub fn build_appearance_page(paths: KansoPaths, css_provider: Rc<CssProvider>) -
     .with_anchor("theme", &theme_card)
     .with_anchor("acrylic", &acrylic_card)
     .with_anchor("borders", &chrome_card)
+    .with_anchor("outline", &outline_toggle_row)
+    .with_anchor("bevel", &bevel_toggle_row)
     .with_anchor("rules", &rules_card)
 }
 
@@ -1128,6 +1366,27 @@ fn sync_widgets_from_state(h: &AppearanceHandles, cfg: &AcrylicConfig, suppress:
     h.tint_alpha.set_value_quiet(cfg.tint_alpha);
     h.corner_radius.set_value_quiet(cfg.corner_radius as f64);
     h.shadow_radius.set_value_quiet(cfg.shadow_radius as f64);
+    let mode_defaults = AcrylicConfig::kanso_default(cfg.mode);
+    h.outline_switch.set_active(cfg.outline_enabled);
+    h.outline_color_row.set_sensitive(cfg.outline_enabled);
+    h.outline_color.set_state_quiet(
+        cfg.active_outline(),
+        cfg.mode,
+        cfg.outline_same_for_both,
+        true,
+    );
+    h.outline_opacity
+        .set_default_value(Some(mode_defaults.active_outline().a));
+    h.outline_opacity.set_value_quiet(cfg.active_outline().a);
+    set_slider_sensitive(&h.outline_opacity, cfg.outline_enabled);
+    h.bevel_switch.set_active(cfg.bevel_enabled);
+    h.bevel_color_row.set_sensitive(cfg.bevel_enabled);
+    h.bevel_color
+        .set_state_quiet(cfg.active_bevel(), cfg.mode, cfg.bevel_same_for_both, true);
+    h.bevel_opacity
+        .set_default_value(Some(mode_defaults.active_bevel().a));
+    h.bevel_opacity.set_value_quiet(cfg.active_bevel().a);
+    set_slider_sensitive(&h.bevel_opacity, cfg.bevel_enabled);
     h.translucent_alpha
         .set_value_quiet(cfg.translucent_app_alpha);
     h.opaque_entry.set_text(&cfg.opaque_apps.join(", "));
@@ -1135,6 +1394,12 @@ fn sync_widgets_from_state(h: &AppearanceHandles, cfg: &AcrylicConfig, suppress:
         .set_text(&cfg.translucent_apps.join(", "));
     style_mode_buttons(&h.dark_btn, &h.light_btn, cfg.mode);
     suppress.set(false);
+}
+
+fn set_slider_sensitive(slider: &EditableSlider, sensitive: bool) {
+    slider.scale.set_sensitive(sensitive);
+    slider.value_field.root.set_sensitive(sensitive);
+    slider.entry.set_sensitive(sensitive);
 }
 
 fn style_mode_buttons(dark_btn: &Button, light_btn: &Button, mode: ThemeMode) {

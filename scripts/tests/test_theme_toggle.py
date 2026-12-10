@@ -600,6 +600,59 @@ class TestKansoThemeToggle(unittest.TestCase):
         ):
             self.assertIn(f'!(app_id is "{app_id}")', fade_expr)
 
+    def test_preserves_custom_outline_and_bevel_from_appearance_ini(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            home = self._make_fake_home(tmp)
+            cfg = home / ".config"
+            (cfg / "kanso" / "appearance.ini").write_text(
+                "[outline]\n"
+                "enabled = false\n"
+                "dark_color = #3366ff\n"
+                "dark_opacity = 0.40\n"
+                "light_color = #112233\n"
+                "light_opacity = 0.25\n"
+                "\n"
+                "[bevel]\n"
+                "enabled = true\n"
+                "dark_color = #ffcc88\n"
+                "dark_opacity = 0.60\n"
+                "light_color = #ddeeff\n"
+                "light_opacity = 0.80\n",
+                encoding="utf-8",
+            )
+
+            proc_light = subprocess.run(
+                [sys.executable, str(THEME_CLI), "--mode", "light", "--home", str(home)],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(proc_light.returncode, 0, proc_light.stderr)
+            p_light = configparser.ConfigParser(interpolation=None, strict=False)
+            p_light.read_string((cfg / "wayfire.ini").read_text(encoding="utf-8"))
+            self.assertEqual(p_light["pixdecor"]["outline_width"], "0.0")
+            self.assertEqual(p_light["pixdecor"]["outline_color"], "0.067 0.133 0.200 0.250")
+            self.assertEqual(p_light["pixdecor"]["inactive_outline_color"], "0.067 0.133 0.200 0.139")
+            self.assertEqual(p_light["pixdecor"]["top_bevel_width"], "2.0")
+            self.assertEqual(p_light["pixdecor"]["top_bevel_color"], "0.867 0.933 1.000 0.800")
+            self.assertEqual(p_light["pixdecor"]["inactive_top_bevel_color"], "0.867 0.933 1.000 0.431")
+
+            proc_dark = subprocess.run(
+                [sys.executable, str(THEME_CLI), "--mode", "dark", "--home", str(home)],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(proc_dark.returncode, 0, proc_dark.stderr)
+            p_dark = configparser.ConfigParser(interpolation=None, strict=False)
+            p_dark.read_string((cfg / "wayfire.ini").read_text(encoding="utf-8"))
+            self.assertEqual(p_dark["pixdecor"]["outline_width"], "0.0")
+            self.assertEqual(p_dark["pixdecor"]["outline_color"], "0.200 0.400 1.000 0.400")
+            self.assertEqual(p_dark["pixdecor"]["inactive_outline_color"], "0.200 0.400 1.000 0.225")
+            self.assertEqual(p_dark["pixdecor"]["top_bevel_width"], "2.0")
+            self.assertEqual(p_dark["pixdecor"]["top_bevel_color"], "1.000 0.800 0.533 0.600")
+            self.assertEqual(p_dark["pixdecor"]["inactive_top_bevel_color"], "1.000 0.800 0.533 0.267")
+
 
 if __name__ == "__main__":
     unittest.main()
