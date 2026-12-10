@@ -1,0 +1,1 @@
+Disabled GTK3 overlay scrolling on both `kanso-volume` scrolled lists (per-app playback list and output device switcher) and added dedicated non-overlay scrollbar trough/slider styling with clean spacing so scrollbars never overlap list rows or borders.

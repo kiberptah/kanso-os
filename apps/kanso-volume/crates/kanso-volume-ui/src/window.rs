@@ -1239,7 +1239,7 @@ pub fn run_daemon(paths: KansoVolumePaths, show_on_start: bool) -> Result<(), St
     scroll.set_policy(PolicyType::Never, PolicyType::Automatic);
     scroll.set_propagate_natural_height(true);
     scroll.set_max_content_height(APPS_MAX_HEIGHT_PX);
-    scroll.set_overlay_scrolling(true);
+    scroll.set_overlay_scrolling(false);
     scroll.style_context().add_class("kanso-volume-scroll");
 
     let scroll_inner = GtkBox::new(Orientation::Vertical, 0);
@@ -1430,7 +1430,7 @@ pub fn run_daemon(paths: KansoVolumePaths, show_on_start: bool) -> Result<(), St
     output_scroll.set_policy(PolicyType::Never, PolicyType::Automatic);
     output_scroll.set_propagate_natural_height(true);
     output_scroll.set_max_content_height(OUTPUTS_MAX_HEIGHT_PX);
-    output_scroll.set_overlay_scrolling(true);
+    output_scroll.set_overlay_scrolling(false);
     output_scroll
         .style_context()
         .add_class("kanso-volume-output-scroll");

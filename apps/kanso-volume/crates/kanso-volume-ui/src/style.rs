@@ -382,22 +382,52 @@ scrolledwindow.kanso-volume-scroll viewport {
     background-color: transparent;
 }
 
-scrolledwindow.kanso-volume-scroll scrollbar {
+scrolledwindow.kanso-volume-scroll scrollbar,
+scrolledwindow.kanso-volume-scroll scrollbar:hover,
+scrolledwindow.kanso-volume-scroll scrollbar trough,
+scrolledwindow.kanso-volume-scroll scrollbar trough:hover {
     background-color: transparent;
+    background-image: none;
     border: none;
-    min-width: 6px;
+    box-shadow: none;
+    margin: 0px;
+    padding: 0px;
+    min-width: 8px;
+    opacity: 1;
+    transition: none;
 }
 
-scrolledwindow.kanso-volume-scroll scrollbar slider {
+scrolledwindow.kanso-volume-scroll scrollbar,
+scrolledwindow.kanso-volume-scroll scrollbar:hover {
+    margin: 4px 4px 4px 0px;
+}
+
+scrolledwindow.kanso-volume-scroll scrollbar slider,
+scrolledwindow.kanso-volume-scroll scrollbar slider:hover,
+scrolledwindow.kanso-volume-scroll scrollbar slider:active,
+scrolledwindow.kanso-volume-scroll scrollbar slider:hover:active {
     background-color: alpha(@kanso_fg_muted, 0.35);
+    background-clip: border-box;
+    border: none;
     border-radius: 999px;
     min-width: 4px;
     min-height: 24px;
-    margin: 2px 1px;
+    margin: 2px;
+    opacity: 1;
+    transition: none;
 }
 
 scrolledwindow.kanso-volume-scroll scrollbar slider:hover {
     background-color: alpha(@kanso_fg_muted, 0.58);
+}
+
+scrolledwindow.kanso-volume-scroll scrollbar slider:active,
+scrolledwindow.kanso-volume-scroll scrollbar slider:hover:active {
+    background-color: alpha(@kanso_fg, 0.72);
+}
+
+scrolledwindow.kanso-volume-scroll scrollbar slider:disabled {
+    background-color: transparent;
 }
 
 .kanso-volume-apps-list {
@@ -508,22 +538,52 @@ scrolledwindow.kanso-volume-output-scroll viewport {
     background-color: transparent;
 }
 
-scrolledwindow.kanso-volume-output-scroll scrollbar {
+scrolledwindow.kanso-volume-output-scroll scrollbar,
+scrolledwindow.kanso-volume-output-scroll scrollbar:hover,
+scrolledwindow.kanso-volume-output-scroll scrollbar trough,
+scrolledwindow.kanso-volume-output-scroll scrollbar trough:hover {
     background-color: transparent;
+    background-image: none;
     border: none;
-    min-width: 6px;
+    box-shadow: none;
+    margin: 0px;
+    padding: 0px;
+    min-width: 8px;
+    opacity: 1;
+    transition: none;
 }
 
-scrolledwindow.kanso-volume-output-scroll scrollbar slider {
+scrolledwindow.kanso-volume-output-scroll scrollbar,
+scrolledwindow.kanso-volume-output-scroll scrollbar:hover {
+    margin: 2px 0px 2px 3px;
+}
+
+scrolledwindow.kanso-volume-output-scroll scrollbar slider,
+scrolledwindow.kanso-volume-output-scroll scrollbar slider:hover,
+scrolledwindow.kanso-volume-output-scroll scrollbar slider:active,
+scrolledwindow.kanso-volume-output-scroll scrollbar slider:hover:active {
     background-color: alpha(@kanso_fg_muted, 0.35);
+    background-clip: border-box;
+    border: none;
     border-radius: 999px;
     min-width: 4px;
     min-height: 20px;
-    margin: 2px 1px;
+    margin: 2px;
+    opacity: 1;
+    transition: none;
 }
 
 scrolledwindow.kanso-volume-output-scroll scrollbar slider:hover {
     background-color: alpha(@kanso_fg_muted, 0.58);
+}
+
+scrolledwindow.kanso-volume-output-scroll scrollbar slider:active,
+scrolledwindow.kanso-volume-output-scroll scrollbar slider:hover:active {
+    background-color: alpha(@kanso_fg, 0.72);
+}
+
+scrolledwindow.kanso-volume-output-scroll scrollbar slider:disabled {
+    background-color: transparent;
 }
 
 .kanso-volume-output-list {
