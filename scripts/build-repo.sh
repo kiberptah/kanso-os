@@ -288,6 +288,8 @@ build_one_pkgdir() {
         tar -C "${REPO_ROOT}/apps" --exclude='target' -czf "${stage_dir}/kanso-share-picker-src.tar.gz" kanso-share-picker
     elif [[ "${pkgname}" == "kanso-volume" ]]; then
         tar -C "${REPO_ROOT}/apps" --exclude='target' -czf "${stage_dir}/kanso-volume-src.tar.gz" kanso-volume
+    elif [[ "${pkgname}" == "kanso-calendar" ]]; then
+        tar -C "${REPO_ROOT}/apps" --exclude='target' -czf "${stage_dir}/kanso-calendar-src.tar.gz" kanso-calendar
     elif [[ "${pkgname}" == "kanso-window-menu" ]]; then
         tar -C "${REPO_ROOT}/apps" --exclude='target' -czf "${stage_dir}/kanso-window-menu-src.tar.gz" kanso-window-menu
     elif [[ "${pkgname}" == "kanso-audio-router" ]]; then

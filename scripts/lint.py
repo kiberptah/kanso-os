@@ -470,6 +470,8 @@ def check_icons(res: LintResult, _strict: bool) -> None:
         (REPO_ROOT / "packages" / "kanso-desktop-config" / "kanso-desktop-config.install", f"/usr/share/icons/{light_name}"),
         (REPO_ROOT / "apps" / "kanso-volume" / "crates" / "kanso-volume-ui" / "src" / "style.rs", f'"{dark_name}"'),
         (REPO_ROOT / "apps" / "kanso-volume" / "crates" / "kanso-volume-ui" / "src" / "style.rs", f'"{light_name}"'),
+        (REPO_ROOT / "apps" / "kanso-calendar" / "crates" / "kanso-calendar-ui" / "src" / "style.rs", f'"{dark_name}"'),
+        (REPO_ROOT / "apps" / "kanso-calendar" / "crates" / "kanso-calendar-ui" / "src" / "style.rs", f'"{light_name}"'),
         (
             REPO_ROOT / "apps" / "kanso-notifications" / "crates" / "kanso-notifications-ui" / "src" / "style.rs",
             f'"{dark_name}"',
@@ -964,6 +966,10 @@ def check_typography(res: LintResult, _strict: bool) -> None:
             "FALLBACK_TYPOGRAPHY",
         ),
         (
+            REPO_ROOT / "apps/kanso-calendar/crates/kanso-calendar-ui/src/style.rs",
+            "FALLBACK_TYPOGRAPHY",
+        ),
+        (
             REPO_ROOT / "apps/kanso-notifications/crates/kanso-notifications-ui/src/style.rs",
             "FALLBACK_TYPOGRAPHY",
         ),
@@ -1145,6 +1151,10 @@ def check_extruded(res: LintResult, strict: bool) -> None:
         ),
         (
             REPO_ROOT / "apps/kanso-volume/crates/kanso-volume-ui/src/style.rs",
+            "FALLBACK_EXTRUDED",
+        ),
+        (
+            REPO_ROOT / "apps/kanso-calendar/crates/kanso-calendar-ui/src/style.rs",
             "FALLBACK_EXTRUDED",
         ),
         (

@@ -131,12 +131,17 @@
 #     org.kde.StatusNotifierItem.ProvideXdgActivationToken before dispatching
 #     DBusMenu Event("clicked") and SNI Activate/SecondaryActivate/ContextMenu
 #     calls so tray actions can raise/unminimize/focus Wayland windows
+#   - calendar-widget.patch: wire clock.widget left-click to kanso-calendar
+#     toggle, export live painted clock pill anchor to kanso-calendar-anchor.json,
+#     track kanso-extruded-calendar / backdrop state via Wayfire IPC for active
+#     clock pill highlight, tooltip suppression, overlay bar elevation, bar-click
+#     dismissal, and kanso-extruded-calendar.json cutout cleanup
 # Note: Rework/drop window-previews.patch (and taskbar-dnd.patch) if upstream sfwbar
 # implements native live hover previews / Wayland live drag-reordering.
 
 pkgname=sfwbar
 pkgver=1.0_beta17
-pkgrel=1.92
+pkgrel=1.93
 pkgdesc='S* Floating Window taskBar with Kanso OS live drag-reorder, hover window previews, and pinned apps'
 arch=('x86_64')
 url='https://github.com/LBCrion/sfwbar'
@@ -204,6 +209,7 @@ source=(
   'audio-context-menu.patch'
   'extruded-surfaces.patch'
   'sni-xdg-activation.patch'
+  'calendar-widget.patch'
 )
 sha256sums=(
   'a4915bc7dd0873c45d0d6b01b070e39a91fd16cfadf730d6a9e48db68a8cd09e'
@@ -243,6 +249,7 @@ sha256sums=(
   'fb55699ca7f3862da6ebc83aee8e45195518d3024c50eac5d9932fcdf84edc26'
   '7dd3a5ddd7a707277d03b70be3f0b2fd96b22b1b6d4073894b1083e9de058edd'
   '4b1438a0f5abe96d9d92c386a81220b5f946e781beb656dfd0220359673ba9b5'
+  '1944a6dd1fcb4d665edecf9ec4659380300a3cba9d391286407c73e047628de6'
 )
 
 prepare() {
@@ -284,6 +291,7 @@ prepare() {
   patch -Np1 -i "${srcdir}/audio-context-menu.patch"
   patch -Np1 -i "${srcdir}/extruded-surfaces.patch"
   patch -Np1 -i "${srcdir}/sni-xdg-activation.patch"
+  patch -Np1 -i "${srcdir}/calendar-widget.patch"
 }
 
 build() {

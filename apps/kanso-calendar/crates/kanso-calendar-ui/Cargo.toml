@@ -1,0 +1,18 @@
+[package]
+name = "kanso-calendar-ui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Kanso OS Taskbar-Attached Acrylic Calendar, Plans, Timer & Zones Daemon (GTK3 / gtk-layer-shell / Rust)"
+
+[[bin]]
+name = "kanso-calendar-daemon"
+path = "src/main.rs"
+
+[dependencies]
+clap = { version = "4", features = ["derive"] }
+gtk = "0.18"
+kanso-calendar-core = { path = "../kanso-calendar-core" }
+libc = "0.2"
+serde_json = "1"

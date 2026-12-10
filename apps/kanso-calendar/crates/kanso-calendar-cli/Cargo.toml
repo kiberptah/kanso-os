@@ -1,0 +1,16 @@
+[package]
+name = "kanso-calendar-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Fast zero-GTK CLI client and headless checker for Kanso OS Calendar"
+
+[[bin]]
+name = "kanso-calendar"
+path = "src/main.rs"
+
+[dependencies]
+clap = { version = "4", features = ["derive"] }
+kanso-calendar-core = { path = "../kanso-calendar-core" }
+serde_json = "1"

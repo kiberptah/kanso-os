@@ -2,7 +2,7 @@
 
 pkgname=kanso-desktop-config
 pkgver=0.1.0
-pkgrel=169
+pkgrel=170
 pkgdesc='Kanso OS turnkey /etc/skel desktop configs, dual Dark/Light Acrylic themes, greetd-regreet templates, and kanso-theme-toggle'
 arch=('any')
 url='https://github.com/kiberptah/kanso-os'
@@ -147,6 +147,7 @@ package() {
     kanso-switcher.service \
     kanso-window-menu.service \
     kanso-volume.service \
+    kanso-calendar.service \
     kanso-audio-router.service \
     kanso-settings.service \
     kanso-notifications.service \

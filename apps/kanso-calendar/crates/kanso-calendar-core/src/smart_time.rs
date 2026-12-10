@@ -1,0 +1,172 @@
+/// Result of catching a valid 24-hour time token (`h:mm` or `hh:mm`) in user text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CaughtTime {
+    /// Exact matched slice (e.g. `"9:30"` or `"17:45"`).
+    pub token: String,
+    /// Hour in `0..=23`.
+    pub hour: u8,
+    /// Minute in `0..=59`.
+    pub minute: u8,
+    /// Byte offset start within the input string (for Pango attribute spans).
+    pub byte_start: usize,
+    /// Byte offset end (exclusive) within the input string.
+    pub byte_end: usize,
+}
+
+fn is_left_boundary(bytes: &[u8], idx: usize) -> bool {
+    if idx == 0 {
+        return true;
+    }
+    let prev = bytes[idx - 1];
+    prev.is_ascii_whitespace() || matches!(prev, b'(' | b'[' | b'{' | b',' | b';')
+}
+
+fn is_right_boundary(bytes: &[u8], idx: usize) -> bool {
+    if idx >= bytes.len() {
+        return true;
+    }
+    let next = bytes[idx];
+    next.is_ascii_whitespace()
+        || matches!(next, b'.' | b',' | b';' | b'!' | b'?' | b')' | b']' | b'}')
+}
+
+/// Scans `text` for the first valid 24-hour time token (`h:mm` or `hh:mm`, `0:00`..`23:59`)
+/// bounded by whitespace or punctuation. Works at any position in the string.
+pub fn find_time_in_text(text: &str) -> Option<CaughtTime> {
+    let bytes = text.as_bytes();
+    let len = bytes.len();
+    let mut i = 0;
+
+    while i < len {
+        if bytes[i] == b':' && i >= 1 && i + 2 < len {
+            let m1 = bytes[i + 1];
+            let m2 = bytes[i + 2];
+            if m1.is_ascii_digit() && m2.is_ascii_digit() {
+                let minute = (m1 - b'0') * 10 + (m2 - b'0');
+                let end = i + 3;
+                // Must have a valid right boundary (reject e.g. `12:34:56` or `12:345` or `12:30pm`? Wait: check boundary).
+                if minute <= 59 && is_right_boundary(bytes, end) {
+                    // Check 2-digit hour first, then 1-digit hour.
+                    let two_digit = if i >= 2
+                        && bytes[i - 2].is_ascii_digit()
+                        && bytes[i - 1].is_ascii_digit()
+                        && is_left_boundary(bytes, i - 2)
+                    {
+                        let h = (bytes[i - 2] - b'0') * 10 + (bytes[i - 1] - b'0');
+                        (h <= 23).then_some((i - 2, h))
+                    } else {
+                        None
+                    };
+
+                    let one_digit = if two_digit.is_none()
+                        && bytes[i - 1].is_ascii_digit()
+                        && is_left_boundary(bytes, i - 1)
+                    {
+                        Some((i - 1, bytes[i - 1] - b'0'))
+                    } else {
+                        None
+                    };
+
+                    if let Some((start, hour)) = two_digit.or(one_digit) {
+                        return Some(CaughtTime {
+                            token: text[start..end].to_string(),
+                            hour,
+                            minute,
+                            byte_start: start,
+                            byte_end: end,
+                        });
+                    }
+                }
+            }
+        }
+        i += 1;
+    }
+
+    None
+}
+
+/// Removes the caught time token from `raw` and normalizes whitespace to produce
+/// a clean scheduled event title.
+pub fn strip_time_from_title(raw: &str, caught: &CaughtTime) -> String {
+    let before = raw.get(..caught.byte_start).unwrap_or("");
+    let after = raw.get(caught.byte_end..).unwrap_or("");
+    let combined = format!("{before} {after}");
+    let cleaned = combined.split_whitespace().collect::<Vec<_>>().join(" ");
+    if cleaned.is_empty() {
+        "Scheduled item".to_string()
+    } else {
+        cleaned
+    }
+}
+
+pub fn format_hm(hour: u8, minute: u8) -> String {
+    format!("{:02}:{:02}", hour.min(23), minute.min(59))
+}
+
+pub fn format_duration_short(duration_minutes: u16) -> String {
+    if duration_minutes == 0 {
+        String::new()
+    } else if duration_minutes.is_multiple_of(60) {
+        format!("{}h", duration_minutes / 60)
+    } else if duration_minutes > 60 {
+        format!("{}h {}m", duration_minutes / 60, duration_minutes % 60)
+    } else {
+        format!("{duration_minutes}m")
+    }
+}
+
+pub fn format_time_range(hour: u8, minute: u8, duration_minutes: u16) -> String {
+    let start = format_hm(hour, minute);
+    if duration_minutes == 0 {
+        return start;
+    }
+    let end_total = (u32::from(hour) * 60 + u32::from(minute) + u32::from(duration_minutes)) % 1440;
+    let end = format_hm((end_total / 60) as u8, (end_total % 60) as u8);
+    format!("{start} – {end}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn catches_24h_time_at_start_middle_and_end() {
+        let a = find_time_in_text("17:00 Team sync").unwrap();
+        assert_eq!((a.hour, a.minute, a.byte_start, a.byte_end), (17, 0, 0, 5));
+        assert_eq!(strip_time_from_title("17:00 Team sync", &a), "Team sync");
+
+        let b = find_time_in_text("Call Alex at 9:30 tomorrow").unwrap();
+        assert_eq!((b.hour, b.minute, b.token.as_str()), (9, 30, "9:30"));
+        assert_eq!(
+            strip_time_from_title("Call Alex at 9:30 tomorrow", &b),
+            "Call Alex at tomorrow"
+        );
+
+        let c = find_time_in_text("Evening run 23:59.").unwrap();
+        assert_eq!((c.hour, c.minute, c.token.as_str()), (23, 59, "23:59"));
+
+        let d = find_time_in_text("0:05 Midnight check").unwrap();
+        assert_eq!((d.hour, d.minute, d.token.as_str()), (0, 5, "0:05"));
+    }
+
+    #[test]
+    fn rejects_out_of_range_and_non_time_tokens() {
+        assert!(find_time_in_text("24:00 nope").is_none());
+        assert!(find_time_in_text("12:60 nope").is_none());
+        assert!(find_time_in_text("99:10 nope").is_none());
+        assert!(find_time_in_text("http://12:30/test").is_none());
+        assert!(find_time_in_text("ratio 16:9 screen").is_none());
+        assert!(find_time_in_text("12:34:56 timestamp").is_none());
+        assert!(find_time_in_text("Buy coffee").is_none());
+    }
+
+    #[test]
+    fn formats_ranges_and_durations() {
+        assert_eq!(format_time_range(10, 0, 0), "10:00");
+        assert_eq!(format_time_range(10, 0, 30), "10:00 – 10:30");
+        assert_eq!(format_time_range(23, 30, 60), "23:30 – 00:30");
+        assert_eq!(format_duration_short(15), "15m");
+        assert_eq!(format_duration_short(60), "1h");
+        assert_eq!(format_duration_short(120), "2h");
+    }
+}

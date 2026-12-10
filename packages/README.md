@@ -19,6 +19,7 @@
 * `kanso-share-picker/` — Packages `apps/kanso-share-picker/` (native Acrylic GTK3/Rust screen & window share picker for `xdg-desktop-portal-wlr` with live previews and multi-monitor layout map).
 * `kanso-switcher/` — Packages `apps/kanso-switcher/` (horizontal rounded-preview GTK3/`gtk-layer-shell`/Rust Alt+Tab window switcher).
 * `kanso-volume/` — Packages `apps/kanso-volume/` (taskbar-attached Acrylic GTK3/`gtk-layer-shell`/`libpulse`/Rust volume controller with per-app and master sliders).
+* `kanso-calendar/` — Packages `apps/kanso-calendar/` (taskbar-attached Acrylic GTK3/`gtk-layer-shell`/Rust calendar, Plans with smart 24h time catch & glare, Timer with H/M/S presets, and offline `tzdata` World Zones).
 * `kanso-window-menu/` — Packages `apps/kanso-window-menu/` (Acrylic GTK3/`gtk-layer-shell`/Wayfire IPC/Rust window header right-click context menu with Maximize/Restore, Comfort Size, Minimize, and Close).
 
 ### Patched Compositor, Shell, Portal & File Manager

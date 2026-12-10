@@ -1,0 +1,57 @@
+# Maintainer: Kanso OS <https://github.com/kiberptah/kanso-os>
+
+pkgname=kanso-calendar
+pkgver=0.1.0
+pkgrel=1
+pkgdesc='Kanso OS Taskbar-Attached Acrylic Calendar, Plans, Timer & Zones Widget (GTK3 / gtk-layer-shell / Rust, zero GNOME/KDE dependencies)'
+arch=('x86_64')
+url='https://github.com/kiberptah/kanso-os'
+license=('MIT')
+depends=(
+  'cairo'
+  'gdk-pixbuf2'
+  'glib2'
+  'glibc'
+  'gtk-layer-shell'
+  'gtk3'
+  'kanso-desktop-config'
+  'libgcc'
+  'pango'
+  'tzdata'
+)
+makedepends=(
+  'cargo'
+  'pkgconf'
+)
+source=('kanso-calendar-src.tar.gz')
+sha256sums=('SKIP')
+
+prepare() {
+  cd "${srcdir}/kanso-calendar"
+  export RUSTUP_TOOLCHAIN=stable
+  cargo fetch --locked --target "$(rustc -vV | sed -n 's/host: //p')"
+}
+
+build() {
+  cd "${srcdir}/kanso-calendar"
+  export RUSTUP_TOOLCHAIN=stable
+  export CARGO_TARGET_DIR=target
+  cargo build --frozen --release --bin kanso-calendar --bin kanso-calendar-daemon
+}
+
+check() {
+  cd "${srcdir}/kanso-calendar"
+  export RUSTUP_TOOLCHAIN=stable
+  export CARGO_TARGET_DIR=target
+  cargo test --frozen --workspace
+}
+
+package() {
+  cd "${srcdir}/kanso-calendar"
+  install -Dm755 "target/release/kanso-calendar" \
+    "${pkgdir}/usr/bin/kanso-calendar"
+  install -Dm755 "target/release/kanso-calendar-daemon" \
+    "${pkgdir}/usr/bin/kanso-calendar-daemon"
+  install -Dm644 "SPEC.md" \
+    "${pkgdir}/usr/share/doc/${pkgname}/SPEC.md"
+}

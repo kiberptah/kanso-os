@@ -35,6 +35,7 @@ kanso-repo-config
 kanso-desktop-config
 kanso-appimage
 kanso-audio-router
+kanso-calendar
 kanso-flatpak
 kanso-launcher
 kanso-notifications

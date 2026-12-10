@@ -1,0 +1,274 @@
+diff -ruN a/config/clock.widget b/config/clock.widget
+--- a/config/clock.widget	2026-03-18 10:53:36.000000000 +0300
++++ b/config/clock.widget	2026-12-10 20:07:23.521903433 +0300
+@@ -13,11 +13,7 @@
+     value = Time(time_format)
+     style ="clock"
+     tooltip = Time(tooltip_format)
+-    action = {
+-      If reset_on_popup
+-        EmitTrigger("calendar-reset")
+-      PopUp("Xcal")
+-    }
++    action = Exec("kanso-calendar toggle")
+   }
+ }
+ 
+diff -ruN a/src/gui/bar.c b/src/gui/bar.c
+--- a/src/gui/bar.c	2026-12-10 20:06:13.404673844 +0300
++++ b/src/gui/bar.c	2026-12-10 20:07:23.579903710 +0300
+@@ -67,6 +67,7 @@
+ static gint bar_count;
+ static gboolean bar_launcher_overlay_active;
+ static gboolean bar_notifications_active;
++static gboolean bar_calendar_active;
+ static gboolean bar_audio_open;
+ static gboolean bar_volume_overlay_active;
+ static gboolean bar_volume_popup_geom_valid;
+@@ -123,6 +124,8 @@
+     gboolean (*pred)(GtkWidget *) );
+ static void bar_write_volume_anchor ( GtkWidget *self, GtkWidget *target );
+ static void bar_write_notifications_anchor ( GtkWidget *self, GtkWidget *target );
++static void bar_write_calendar_anchor ( GtkWidget *self, GtkWidget *target );
++static gboolean bar_is_clock_btn ( GtkWidget *w );
+ 
+ void bar_set_rmb_press_armed ( gboolean armed )
+ {
+@@ -552,6 +555,8 @@
+         else if(bar_target_matches(ref->bar, ev_widget,
+               bar_is_notifications_btn))
+           bar_write_notifications_anchor(ref->bar, ev_widget);
++        else if(bar_target_matches(ref->bar, ev_widget, bar_is_clock_btn))
++          bar_write_calendar_anchor(ref->bar, ev_widget);
+         gtk_menu_popdown(GTK_MENU(menu));
+         return FALSE;
+       }
+@@ -601,6 +606,8 @@
+         bar_write_volume_anchor(ref->bar, ev_widget);
+       else if(bar_target_matches(ref->bar, ev_widget, bar_is_notifications_btn))
+         bar_write_notifications_anchor(ref->bar, ev_widget);
++      else if(bar_target_matches(ref->bar, ev_widget, bar_is_clock_btn))
++        bar_write_calendar_anchor(ref->bar, ev_widget);
+     }
+   }
+ 
+@@ -1756,6 +1763,21 @@
+   return bar_volume_overlay_active;
+ }
+ 
++static gboolean bar_is_clock_btn ( GtkWidget *w )
++{
++  if(!w)
++    return FALSE;
++  if(g_strcmp0(gtk_widget_get_name(w), "clock") == 0)
++    return TRUE;
++  if(IS_BASE_WIDGET(w))
++  {
++    GtkWidget *child = base_widget_get_child(w);
++    if(child && g_strcmp0(gtk_widget_get_name(child), "clock") == 0)
++      return TRUE;
++  }
++  return FALSE;
++}
++
+ static void bar_sync_widget_active_cb ( GtkWidget *w, gpointer data )
+ {
+   (void)data;
+@@ -1784,6 +1806,15 @@
+     if(any_audio_open)
+       bartooltip_hide_for_widget(w);
+   }
++  else if(g_strcmp0(gtk_widget_get_name(w), "clock") == 0)
++  {
++    css_set_active_source(w, CSS_ACTIVE_SRC_CALENDAR,
++        bar_calendar_active);
++    g_object_set_data(G_OBJECT(w), "kanso-window-open",
++        GINT_TO_POINTER(bar_calendar_active ? 1 : 0));
++    if(bar_calendar_active)
++      bartooltip_hide_for_widget(w);
++  }
+ 
+   if(GTK_IS_CONTAINER(w))
+     gtk_container_forall(GTK_CONTAINER(w), bar_sync_widget_active_cb, NULL);
+@@ -1804,7 +1835,7 @@
+   g_return_if_fail(IS_BAR(self));
+   priv = bar_get_instance_private(BAR(self));
+   if((bar_launcher_overlay_active || bar_notifications_active ||
+-        bar_volume_overlay_active) &&
++        bar_volume_overlay_active || bar_calendar_active) &&
+       priv->layer < GTK_LAYER_SHELL_LAYER_TOP)
+     target = GTK_LAYER_SHELL_LAYER_TOP;
+   else
+@@ -1894,6 +1925,43 @@
+   }
+ }
+ 
++void bar_set_calendar_active ( gboolean active )
++{
++  GHashTableIter iter;
++  gpointer key, val;
++
++  active = !!active;
++  if(bar_calendar_active == active)
++    return;
++  bar_calendar_active = active;
++  if(!active)
++    bar_ext_extruded_clear_id("kanso-extruded-calendar.json");
++
++  if(!bar_list)
++    return;
++
++  g_hash_table_iter_init(&iter, bar_list);
++  while(g_hash_table_iter_next(&iter, &key, &val))
++  {
++    if(IS_BAR(val))
++    {
++      BarPrivate *priv = bar_get_instance_private(BAR(val));
++      GList *child;
++
++      bar_apply_effective_layer(GTK_WIDGET(val));
++      bar_sync_widget_active_states(GTK_WIDGET(val));
++      for(child = priv->mirror_children; child; child = g_list_next(child))
++      {
++        if(IS_BAR(child->data))
++        {
++          bar_apply_effective_layer(GTK_WIDGET(child->data));
++          bar_sync_widget_active_states(GTK_WIDGET(child->data));
++        }
++      }
++    }
++  }
++}
++
+ void bar_set_audio_open ( gboolean active )
+ {
+   GHashTableIter iter;
+@@ -4171,6 +4239,12 @@
+       "kanso-notifications-anchor.json");
+ }
+ 
++static void bar_write_calendar_anchor ( GtkWidget *self, GtkWidget *target )
++{
++  bar_write_widget_anchor_file(self, target, bar_is_clock_btn,
++      "kanso-calendar-anchor.json");
++}
++
+ static void bar_spawn_dismiss_cmd ( const gchar *const *argv )
+ {
+   g_spawn_async(NULL, (gchar **)argv, NULL,
+@@ -4203,6 +4277,18 @@
+    * left-clicking the popup's own trigger widget (which toggles it). */
+   popup_popdown_all_except((button == 1) ? target : NULL);
+ 
++  /* Export live clock widget geometry before kanso-calendar toggle runs on release. */
++  if(button == 1 && bar_target_matches(self, target, bar_is_clock_btn))
++    bar_write_calendar_anchor(self, target);
++
++  /* Dismiss kanso-calendar unless left-clicking the taskbar clock widget. */
++  if(bar_calendar_active &&
++      !(button == 1 && bar_target_matches(self, target, bar_is_clock_btn)))
++  {
++    static const gchar *const argv[] = { "kanso-calendar", "hide", NULL };
++    bar_spawn_dismiss_cmd(argv);
++  }
++
+   /* Export live notifications widget geometry before toggle runs on release. */
+   if(button == 1 && bar_target_matches(self, target, bar_is_notifications_btn))
+     bar_write_notifications_anchor(self, target);
+diff -ruN a/src/gui/bar.h b/src/gui/bar.h
+--- a/src/gui/bar.h	2026-12-10 20:06:13.405015115 +0300
++++ b/src/gui/bar.h	2026-12-10 20:07:23.556903600 +0300
+@@ -109,6 +109,7 @@
+ void bar_set_layer ( GtkWidget *, const gchar * );
+ void bar_set_launcher_overlay ( gboolean active );
+ void bar_set_notifications_active ( gboolean active );
++void bar_set_calendar_active ( gboolean active );
+ void bar_set_audio_open ( gboolean active );
+ void bar_set_volume_overlay ( gboolean active );
+ void bar_set_volume_popup_geometry ( const gchar *output_name,
+diff -ruN a/src/gui/css.h b/src/gui/css.h
+--- a/src/gui/css.h	2026-12-10 20:06:13.389881590 +0300
++++ b/src/gui/css.h	2026-12-10 20:07:23.541903529 +0300
+@@ -12,6 +12,7 @@
+ #define CSS_ACTIVE_SRC_LAUNCHER      (1u << 2)
+ #define CSS_ACTIVE_SRC_NOTIFICATIONS (1u << 3)
+ #define CSS_ACTIVE_SRC_VOLUME        (1u << 4)
++#define CSS_ACTIVE_SRC_CALENDAR      (1u << 5)
+ 
+ void css_add_class ( GtkWidget *widget, gchar *css_class );
+ void css_remove_class ( GtkWidget *widget, gchar *css_class );
+diff -ruN a/src/ipc/wayfire-workspaces.c b/src/ipc/wayfire-workspaces.c
+--- a/src/ipc/wayfire-workspaces.c	2026-12-10 20:06:13.402240912 +0300
++++ b/src/ipc/wayfire-workspaces.c	2026-12-10 20:07:23.601903814 +0300
+@@ -1253,6 +1253,7 @@
+ 
+ static GHashTable *wf_launcher_views = NULL;
+ static GHashTable *wf_notifications_views = NULL;
++static GHashTable *wf_calendar_views = NULL;
+ static GHashTable *wf_audio_views = NULL;
+ static GHashTable *wf_volume_views = NULL;
+ static gint wf_volume_popup_id = -1;
+@@ -1270,6 +1271,13 @@
+       !g_strcmp0(app_id, "swaync-control-center"));
+ }
+ 
++static gboolean wf_ws_is_calendar_app_id ( const gchar *app_id )
++{
++  return app_id && (!g_strcmp0(app_id, "kanso-extruded-calendar") ||
++      !g_strcmp0(app_id, "kanso-calendar") ||
++      !g_strcmp0(app_id, "kanso-calendar-backdrop"));
++}
++
+ static gboolean wf_ws_is_audio_app_id ( const gchar *app_id )
+ {
+   return app_id && (!g_ascii_strcasecmp(app_id, "org.pulseaudio.pavucontrol") ||
+@@ -1296,6 +1304,13 @@
+   bar_set_notifications_active(active);
+ }
+ 
++static void wf_ws_sync_calendar_active ( void )
++{
++  gboolean active = wf_calendar_views &&
++      g_hash_table_size(wf_calendar_views) > 0;
++  bar_set_calendar_active(active);
++}
++
+ static void wf_ws_sync_audio_open ( void )
+ {
+   gboolean active = wf_audio_views &&
+@@ -1360,6 +1375,9 @@
+     if(wf_notifications_views &&
+         g_hash_table_remove(wf_notifications_views, GINT_TO_POINTER(id)))
+       wf_ws_sync_notifications_active();
++    if(wf_calendar_views &&
++        g_hash_table_remove(wf_calendar_views, GINT_TO_POINTER(id)))
++      wf_ws_sync_calendar_active();
+     if(wf_audio_views &&
+         g_hash_table_remove(wf_audio_views, GINT_TO_POINTER(id)))
+       wf_ws_sync_audio_open();
+@@ -1389,6 +1407,13 @@
+     if(g_hash_table_add(wf_notifications_views, GINT_TO_POINTER(id)))
+       wf_ws_sync_notifications_active();
+   }
++  else if(wf_ws_is_calendar_app_id(app_id))
++  {
++    if(!wf_calendar_views)
++      wf_calendar_views = g_hash_table_new(g_direct_hash, g_direct_equal);
++    if(g_hash_table_add(wf_calendar_views, GINT_TO_POINTER(id)))
++      wf_ws_sync_calendar_active();
++  }
+   else if(wf_ws_is_audio_app_id(app_id))
+   {
+     if(!wf_audio_views)
+@@ -1572,6 +1597,11 @@
+     g_hash_table_remove_all(wf_notifications_views);
+     wf_ws_sync_notifications_active();
+   }
++  if(wf_calendar_views)
++  {
++    g_hash_table_remove_all(wf_calendar_views);
++    wf_ws_sync_calendar_active();
++  }
+   if(wf_audio_views)
+   {
+     g_hash_table_remove_all(wf_audio_views);

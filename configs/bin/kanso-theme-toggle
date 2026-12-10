@@ -362,6 +362,7 @@ def apply_mode(home: Path, target_mode: str, dry_run: bool) -> list[str]:
         ["kanso-launcher", "reload"],
         ["kanso-switcher", "reload"],
         ["kanso-volume", "reload"],
+        ["kanso-calendar", "reload"],
         ["kanso-window-menu", "reload"],
         *([] if os.environ.get("KANSO_SETTINGS_INTERNAL") == "1" else [["kanso-settings", "reload"]]),
         *(
