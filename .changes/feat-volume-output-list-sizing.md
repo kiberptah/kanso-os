@@ -1,0 +1,1 @@
+Increased the `kanso-volume` output device list maximum height by 3x (`168px` to `504px`, still bounded by available popup height above the selector) and added `10px` (~1/4 entry height) top and bottom padding to `.kanso-volume-output-drawer`.

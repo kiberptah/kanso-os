@@ -526,7 +526,7 @@ button.kanso-volume-output-btn.expanded:active {
     border-radius: 8px 8px 0px 0px;
     border-bottom-width: 0px;
     box-shadow: inset 0px 2px 0 @kanso_top_bevel;
-    padding: 4px;
+    padding: 10px 4px;
 }
 
 scrolledwindow.kanso-volume-output-scroll {

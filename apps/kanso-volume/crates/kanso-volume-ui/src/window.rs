@@ -41,7 +41,7 @@ use std::time::{Duration, Instant};
 
 const POPUP_WIDTH_PX: i32 = 356;
 const APPS_MAX_HEIGHT_PX: i32 = 260;
-const OUTPUTS_MAX_HEIGHT_PX: i32 = 168;
+const OUTPUTS_MAX_HEIGHT_PX: i32 = 504;
 const RESIZE_ANIM_DURATION_MS: u32 = 180;
 const ECHO_GUARD_DURATION: Duration = Duration::from_millis(160);
 
