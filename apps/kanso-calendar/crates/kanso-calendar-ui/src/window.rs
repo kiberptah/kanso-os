@@ -959,9 +959,10 @@ impl DaemonState {
                     if let Ok(v) = ent.text().trim().parse::<u8>() {
                         if v <= 23 {
                             if let Some(rc) = w.upgrade() {
-                                let mut st = rc.borrow_mut();
-                                st.composer_hour = v;
-                                st.sync_time_pill_label();
+                                if let Ok(mut st) = rc.try_borrow_mut() {
+                                    st.composer_hour = v;
+                                    st.sync_time_pill_label();
+                                }
                             }
                         }
                     }
@@ -985,9 +986,10 @@ impl DaemonState {
                     if let Ok(v) = ent.text().trim().parse::<u8>() {
                         if v <= 59 {
                             if let Some(rc) = w.upgrade() {
-                                let mut st = rc.borrow_mut();
-                                st.composer_minute = v;
-                                st.sync_time_pill_label();
+                                if let Ok(mut st) = rc.try_borrow_mut() {
+                                    st.composer_minute = v;
+                                    st.sync_time_pill_label();
+                                }
                             }
                         }
                     }
@@ -1223,14 +1225,15 @@ impl DaemonState {
                     let digits: String = e.text().chars().filter(|c| c.is_ascii_digit()).collect();
                     let parsed = digits.parse::<u8>().unwrap_or(0).min(max_v);
                     if let Some(rc) = w_e.upgrade() {
-                        let mut st = rc.borrow_mut();
-                        if let Some(p) = st.config.timer_presets.get_mut(idx) {
-                            match unit {
-                                'h' => p.hours = parsed,
-                                'm' => p.minutes = parsed,
-                                _ => p.seconds = parsed,
+                        if let Ok(mut st) = rc.try_borrow_mut() {
+                            if let Some(p) = st.config.timer_presets.get_mut(idx) {
+                                match unit {
+                                    'h' => p.hours = parsed,
+                                    'm' => p.minutes = parsed,
+                                    _ => p.seconds = parsed,
+                                }
+                                let _ = st.config.save(&st.paths);
                             }
-                            let _ = st.config.save(&st.paths);
                         }
                     }
                 });
@@ -1415,15 +1418,16 @@ impl DaemonState {
                 let res_ref = results_box.clone();
                 entry.connect_changed(move |ent| {
                     if let Some(rc) = w.upgrade() {
-                        let mut st = rc.borrow_mut();
-                        st.zone_search_query = ent.text().to_string();
-                        populate_zone_results(
-                            &res_ref,
-                            &st.zone_catalog,
-                            &st.zone_search_query,
-                            &st.config.zones,
-                            &w,
-                        );
+                        if let Ok(mut st) = rc.try_borrow_mut() {
+                            st.zone_search_query = ent.text().to_string();
+                            populate_zone_results(
+                                &res_ref,
+                                &st.zone_catalog,
+                                &st.zone_search_query,
+                                &st.config.zones,
+                                &w,
+                            );
+                        }
                     }
                 });
             }
@@ -2246,11 +2250,22 @@ pub fn run_daemon(paths: KansoCalendarPaths, show_on_start: bool) -> ExitCode {
     {
         let st = Rc::clone(&state);
         window.connect_size_allocate(move |_, alloc| {
-            let mut s = st.borrow_mut();
-            if s.visible {
-                let sz = (alloc.width(), alloc.height());
-                s.publish_extruded_state(true, Some(sz));
-                s.update_backdrop_input_region(false);
+            let sz = (alloc.width(), alloc.height());
+            if let Ok(mut s) = st.try_borrow_mut() {
+                if s.visible {
+                    s.publish_extruded_state(true, Some(sz));
+                    s.update_backdrop_input_region(false);
+                }
+            } else {
+                let st_idle = Rc::clone(&st);
+                glib::idle_add_local_once(move || {
+                    if let Ok(mut s) = st_idle.try_borrow_mut() {
+                        if s.visible {
+                            s.publish_extruded_state(true, Some(sz));
+                            s.update_backdrop_input_region(false);
+                        }
+                    }
+                });
             }
         });
     }
@@ -2258,7 +2273,16 @@ pub fn run_daemon(paths: KansoCalendarPaths, show_on_start: bool) -> ExitCode {
     {
         let st = Rc::clone(&state);
         backdrop.connect_size_allocate(move |_, _| {
-            st.borrow_mut().update_backdrop_input_region(false);
+            if let Ok(mut s) = st.try_borrow_mut() {
+                s.update_backdrop_input_region(false);
+            } else {
+                let st_idle = Rc::clone(&st);
+                glib::idle_add_local_once(move || {
+                    if let Ok(mut s) = st_idle.try_borrow_mut() {
+                        s.update_backdrop_input_region(false);
+                    }
+                });
+            }
         });
     }
 
@@ -2376,18 +2400,20 @@ pub fn run_daemon(paths: KansoCalendarPaths, show_on_start: bool) -> ExitCode {
     {
         let st = Rc::clone(&state);
         rail_plans_btn.connect_draw(move |btn, cr| {
-            let s = st.borrow();
-            let show_dot =
-                s.active_panel != Some(RailPanel::Plans) && s.plans.active_count_for(s.today) > 0;
-            draw_rail_dot(btn, cr, show_dot);
+            if let Ok(s) = st.try_borrow() {
+                let show_dot = s.active_panel != Some(RailPanel::Plans)
+                    && s.plans.active_count_for(s.today) > 0;
+                draw_rail_dot(btn, cr, show_dot);
+            }
             glib::Propagation::Proceed
         });
     }
     {
         let st = Rc::clone(&state);
         rail_timer_btn.connect_draw(move |btn, cr| {
-            let s = st.borrow();
-            draw_rail_dot(btn, cr, s.timer_running);
+            if let Ok(s) = st.try_borrow() {
+                draw_rail_dot(btn, cr, s.timer_running);
+            }
             glib::Propagation::Proceed
         });
     }
@@ -2396,7 +2422,9 @@ pub fn run_daemon(paths: KansoCalendarPaths, show_on_start: bool) -> ExitCode {
     {
         let st = Rc::clone(&state);
         plans_entry.connect_changed(move |_| {
-            st.borrow_mut().on_plans_entry_changed();
+            if let Ok(mut s) = st.try_borrow_mut() {
+                s.on_plans_entry_changed();
+            }
         });
     }
     {
@@ -2428,7 +2456,9 @@ pub fn run_daemon(paths: KansoCalendarPaths, show_on_start: bool) -> ExitCode {
     {
         let st = Rc::clone(&state);
         timer_ring_area.connect_draw(move |area, cr| {
-            let s = st.borrow();
+            let Ok(s) = st.try_borrow() else {
+                return glib::Propagation::Proceed;
+            };
             let w = f64::from(area.allocated_width());
             let h = f64::from(area.allocated_height());
             let cx = w / 2.0;

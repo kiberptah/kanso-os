@@ -1,0 +1,1 @@
+- Fix GTK `size_allocate` / `changed` / `draw` `RefCell` re-entrancy panic in `kanso-calendar-daemon` when showing the calendar flyout by using `try_borrow` / `try_borrow_mut` with idle deferral.
