@@ -32,7 +32,8 @@ depends=(
   'wlroots0.20'
   'yyjson'
 )
-# Bump the trailing ABI integer whenever any installed public header under src/api/ changes.
+# Bump the trailing ABI integer and refresh this hash whenever any patch modifies src/api/.
+# kanso-wayfire-api-sha256=1e1a9883bef2a4ea49815bf3cf628ce73879449e53bcc488f8c45b9c456c034f
 provides=('wayfire-abi=0.11.0.1')
 makedepends=(
   'doctest'

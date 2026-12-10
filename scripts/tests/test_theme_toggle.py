@@ -573,6 +573,33 @@ class TestKansoThemeToggle(unittest.TestCase):
             self.assertEqual(wf_parser["blur"]["tint_color"], "0.957 0.965 0.980 1.0")
             self.assertEqual(wf_parser["blur"]["tint_alpha"], "0.00")
 
+    def test_shipped_wayfire_ini_excludes_required_overlays_from_fade(self) -> None:
+        wf_parser = configparser.ConfigParser(interpolation=None, strict=False)
+        wf_parser.read_string((SKEL_DIR / ".config" / "wayfire.ini").read_text(encoding="utf-8"))
+        fade_expr = wf_parser["animate"]["fade_enabled_for"]
+        self.assertIn('type equals "overlay"', fade_expr)
+        for app_id in (
+            "sfwbar-preview",
+            "sfwbar-volume-osd",
+            "kanso-extruded-tooltip",
+            "kanso-launcher",
+            "kanso-launcher-backdrop",
+            "kanso-switcher",
+            "kanso-switcher-backdrop",
+            "kanso-share-picker-backdrop",
+            "kanso-volume",
+            "kanso-volume-backdrop",
+            "kanso-extruded-calendar",
+            "kanso-calendar-backdrop",
+            "kanso-window-menu-backdrop",
+            "kanso-notifications",
+            "kanso-notifications-backdrop",
+            "kanso-notifications-toasts",
+            "kanso-session-fade",
+            "kanso-screenshot-freeze",
+        ):
+            self.assertIn(f'!(app_id is "{app_id}")', fade_expr)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -16,6 +16,7 @@ from __future__ import annotations
 import argparse
 import configparser
 import datetime as dt
+import hashlib
 import json
 import os
 import re
@@ -26,142 +27,18 @@ import tomllib
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
-REPO_ROOT = Path(__file__).resolve().parent.parent
+SCRIPTS_DIR = Path(__file__).resolve().parent
+REPO_ROOT = SCRIPTS_DIR.parent
+if str(SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS_DIR))
 
-# Canonical forbidden target dependency patterns (must stay synced with AGENTS.md & check-pkg-deps.sh)
-KF6_MEMBER_NAMES: tuple[str, ...] = (
-    "attica",
-    "baloo",
-    "bluez-qt",
-    "breeze-icons",
-    "frameworkintegration",
-    "kapidox",
-    "karchive",
-    "kauth",
-    "kbookmarks",
-    "kcalendarcore",
-    "kcmutils",
-    "kcodecs",
-    "kcolorscheme",
-    "kcompletion",
-    "kconfig",
-    "kconfigwidgets",
-    "kcontacts",
-    "kcoreaddons",
-    "kcrash",
-    "kdav",
-    "kdbusaddons",
-    "kdeclarative",
-    "kded",
-    "kdesu",
-    "kdnssd",
-    "kdoctools",
-    "kfilemetadata",
-    "kglobalaccel",
-    "kguiaddons",
-    "kholidays",
-    "ki18n",
-    "kiconthemes",
-    "kidletime",
-    "kimageformats",
-    "kio",
-    "kirigami",
-    "kitemmodels",
-    "kitemviews",
-    "kjobwidgets",
-    "kmime",
-    "knewstuff",
-    "knotifications",
-    "knotifyconfig",
-    "kpackage",
-    "kparts",
-    "kpeople",
-    "kplotting",
-    "kpty",
-    "kquickcharts",
-    "krunner",
-    "kservice",
-    "kstatusnotifieritem",
-    "ksvg",
-    "ktexteditor",
-    "ktexttemplate",
-    "ktextwidgets",
-    "kunitconversion",
-    "kwallet",
-    "kwayland",
-    "kwidgetsaddons",
-    "kwindowsystem",
-    "kxmlgui",
-    "modemmanager-qt",
-    "networkmanager-qt",
-    "oxygen-icons",
-    "oxygen-icons-svg",
-    "prison",
-    "purpose",
-    "qqc2-desktop-style",
-    "solid",
-    "sonnet",
-    "syndication",
-    "syntax-highlighting",
-    "threadweaver",
+from dep_policy import (  # noqa: E402
+    FORBIDDEN_PATTERNS,
+    KF6_MEMBER_NAMES,
+    LIVE_ONLY_ALLOWED,
+    is_forbidden_pkg,
+    is_live_only_allowed,
 )
-
-FORBIDDEN_PATTERNS: tuple[re.Pattern[str], ...] = tuple(
-    re.compile(p)
-    for p in (
-        r"^plasma($|-)",
-        r"^kwin($|-)",
-        r"^kio($|-)",
-        r"^kinit$",
-        r"^kded($|[0-9-])",
-        r"^kf5($|-)",
-        r"^kf6($|-)",
-        *(rf"^{re.escape(name)}($|-)" for name in KF6_MEMBER_NAMES),
-        r"^discover$",
-        r"^konsole$",
-        r"^dolphin$",
-        r"^systemsettings$",
-        r"^sddm($|-)",
-        r"^kpmcore$",
-        r"^calamares($|-)",
-        r"^gnome-shell($|-)",
-        r"^gnome-session($|-)",
-        r"^gnome-control-center$",
-        r"^gnome-software($|-)",
-        r"^gnome-desktop($|-)",
-        r"^gdm($|-)",
-        r"^mutter($|-)",
-        r"^nautilus$",
-        r"^file-roller$",
-        r"^libadwaita($|-)",
-        r"^packagekit($|-)",
-    )
-)
-
-LIVE_ONLY_ALLOWED = {
-    "calamares",
-    "kpmcore",
-    "kcoreaddons",
-    "kconfig",
-    "ki18n",
-    "kwidgetsaddons",
-    "kauth",
-    "kcodecs",
-    "kcolorscheme",
-    "kconfigwidgets",
-    "kcrash",
-    "kdbusaddons",
-    "kguiaddons",
-    "kiconthemes",
-    "kitemviews",
-    "kjobwidgets",
-    "kpackage",
-    "kparts",
-    "kservice",
-    "kwindowsystem",
-    "kxmlgui",
-    "solid",
-}
 
 LF_REQUIRED_SUFFIXES = {
     ".sh",
@@ -205,13 +82,6 @@ class LintResult:
     def ok(self, msg: str) -> None:
         self.passes.append(msg)
         print(f"[PASS] {msg}")
-
-
-def is_forbidden_pkg(pkg: str) -> bool:
-    name = re.split(r"[<>=:]", pkg.strip(), maxsplit=1)[0]
-    if not name:
-        return False
-    return any(pat.match(name) for pat in FORBIDDEN_PATTERNS)
 
 
 def iter_repo_files(base: Path) -> list[Path]:
@@ -347,6 +217,28 @@ def parse_packages_x86_64(iso_pkgs: Path) -> tuple[set[str], set[str]]:
     return target_pkgs, live_only_pkgs
 
 
+def compute_wayfire_api_fingerprint(wayfire_dir: Path, sources: list[str]) -> str:
+    """Return a deterministic SHA-256 over all diff hunks touching src/api/ across Wayfire patches."""
+    hasher = hashlib.sha256()
+    for src in sources:
+        if not src.endswith(".patch"):
+            continue
+        patch_path = wayfire_dir / src
+        if not patch_path.is_file():
+            continue
+        text = patch_path.read_text(encoding="utf-8").replace("\r\n", "\n")
+        if "\ndiff --git " in "\n" + text:
+            chunks = re.split(r"(?m)(?=^diff --git )", text)
+        else:
+            chunks = re.split(r"(?m)(?=^--- )", text)
+        api_chunks = [c for c in chunks if re.search(r"(?m)^\+\+\+ (?:b/)?src/api/", c)]
+        if api_chunks:
+            hasher.update(f"=== {src} ===\n".encode("utf-8"))
+            for chunk in api_chunks:
+                hasher.update(chunk.encode("utf-8"))
+    return hasher.hexdigest()
+
+
 def check_packages(res: LintResult, _strict: bool) -> None:
     """Validate PKGBUILD syntax/checksums, Wayfire ABI pinning, and cross-manifest consistency."""
     had_error = False
@@ -354,8 +246,15 @@ def check_packages(res: LintResult, _strict: bool) -> None:
     pkgbuilds = sorted(pkg_dir.glob("*/PKGBUILD"))
     pkg_dirs = {pb.parent.name for pb in pkgbuilds}
 
-    # 1. Per-PKGBUILD bash syntax & source/checksum array parity
-    checksum_keys = ("b2sums", "sha512sums", "sha256sums", "sha1sums", "md5sums")
+    # 1. Per-PKGBUILD bash syntax, source/checksum parity, and local source hash verification
+    checksum_algos = (
+        ("b2sums", "blake2b"),
+        ("sha512sums", "sha512"),
+        ("sha256sums", "sha256"),
+        ("sha1sums", "sha1"),
+        ("md5sums", "md5"),
+    )
+    local_hashes_verified = 0
     for pb in pkgbuilds:
         rel = pb.relative_to(REPO_ROOT).as_posix()
         proc = subprocess.run(["bash", "-n", str(pb)], capture_output=True, text=True, check=False)
@@ -366,25 +265,41 @@ def check_packages(res: LintResult, _strict: bool) -> None:
 
         text = pb.read_text(encoding="utf-8")
         sources = parse_pkgbuild_array(text, "source") or []
-        found_sums: list[tuple[str, list[str]]] = []
-        for ckey in checksum_keys:
+        found_sums: list[tuple[str, str, list[str]]] = []
+        for ckey, algo in checksum_algos:
             vals = parse_pkgbuild_array(text, ckey)
             if vals is not None:
-                found_sums.append((ckey, vals))
+                found_sums.append((ckey, algo, vals))
         if sources and not found_sums:
             res.error(f"{rel}: defines source=() ({len(sources)} entry/entries) without any checksum array")
             had_error = True
-        for ckey, vals in found_sums:
+        for ckey, algo, vals in found_sums:
             if len(vals) != len(sources):
                 res.error(f"{rel}: {ckey}=() has {len(vals)} entries but source=() has {len(sources)}")
                 had_error = True
+                continue
+            for src_entry, expected in zip(sources, vals):
+                if expected == "SKIP" or any(tok in src_entry for tok in ("://", "::", "$")):
+                    continue
+                local_file = pb.parent / src_entry
+                if not local_file.is_file():
+                    continue
+                actual = hashlib.new(algo, local_file.read_bytes()).hexdigest()
+                local_hashes_verified += 1
+                if actual != expected:
+                    res.error(
+                        f"{rel}: {ckey} mismatch for local source '{src_entry}' "
+                        f"(expected {expected[:16]}..., got {actual[:16]}...)"
+                    )
+                    had_error = True
 
-    # 2. Wayfire ABI pinning lockstep (wayfire -> pixdecor & wayfire-plugins-extra)
+    # 2. Wayfire ABI pinning lockstep & src/api/ header fingerprint
     wf_pb = pkg_dir / "wayfire" / "PKGBUILD"
     if wf_pb.is_file():
         wf_text = wf_pb.read_text(encoding="utf-8")
         wf_provides = parse_pkgbuild_array(wf_text, "provides") or []
         wf_deps = parse_pkgbuild_array(wf_text, "depends") or []
+        wf_sources = parse_pkgbuild_array(wf_text, "source") or []
         abi_entries = [p for p in wf_provides if p.startswith("wayfire-abi=")]
         if len(abi_entries) != 1:
             res.error(
@@ -412,6 +327,23 @@ def check_packages(res: LintResult, _strict: bool) -> None:
         if not any(d.startswith("wf-config<") for d in wf_deps):
             res.error(
                 "packages/wayfire/PKGBUILD: depends=() must declare an upper bound on wf-config (e.g. 'wf-config<0.12.0')"
+            )
+            had_error = True
+
+        actual_api_hash = compute_wayfire_api_fingerprint(wf_pb.parent, wf_sources)
+        m_api_hash = re.search(r"(?m)^#\s*kanso-wayfire-api-sha256=([0-9a-f]{64})\s*$", wf_text)
+        if not m_api_hash:
+            res.error(
+                "packages/wayfire/PKGBUILD: missing '# kanso-wayfire-api-sha256=<64-hex>' fingerprint comment "
+                f"(current src/api/ hash: {actual_api_hash})"
+            )
+            had_error = True
+        elif m_api_hash.group(1) != actual_api_hash:
+            res.error(
+                "packages/wayfire/PKGBUILD: Wayfire src/api/ patch fingerprint changed "
+                f"(recorded {m_api_hash.group(1)[:16]}..., actual {actual_api_hash[:16]}...); "
+                "bump provides=('wayfire-abi=...') across wayfire, pixdecor, and wayfire-plugins-extra "
+                f"and update '# kanso-wayfire-api-sha256={actual_api_hash}'"
             )
             had_error = True
 
@@ -471,7 +403,8 @@ def check_packages(res: LintResult, _strict: bool) -> None:
 
     if not had_error:
         res.ok(
-            f"package & manifest guards passed ({len(pkgbuilds)} PKGBUILDs, Wayfire ABI lockstep, cross-manifest sync)"
+            f"package & manifest guards passed ({len(pkgbuilds)} PKGBUILDs, "
+            f"{local_hashes_verified} local hashes verified, Wayfire ABI + API fingerprint, cross-manifest sync)"
         )
 
 

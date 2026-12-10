@@ -1,0 +1,6 @@
+- **fix(ci,lint,packaging):** Harden dependency audit, snapshot-pin Rust CI, verify local source hashes, and add Wayfire API fingerprint:
+  - Unify GNOME/KDE dependency policy into `scripts/dep_policy.py` (shared by `scripts/lint.py` and `scripts/check-pkg-deps.sh`) with native `sync/*.db` + `libalpm` `vercmp` transitive auditing: fails closed on missing direct/transitive deps and unsatisfied version constraints, audits full closures beneath allowlisted live-only deps, and enforces `kvantum -> kwindowsystem` on resolved providers.
+  - Replace host-dependent `loupe` test in `scripts/tests/test_lint.py` with self-contained fixture Pacman DB tests covering all direct, transitive, virtual-provider, live-only, and batch-ABI cases.
+  - Verify SHA/BLAKE2 checksums of all checked-in local PKGBUILD sources and enforce a `# kanso-wayfire-api-sha256=...` fingerprint over `src/api/` diff hunks in `packages/wayfire/PKGBUILD`.
+  - Pin `.github/workflows/tier1-lint.yml` `rust-check` container to `snapshot.env` via ALA mirror + `pacman -Syyuu` and add `libarchive-tools` to `tier1-lint`.
+  - Add dedicated default `fade_enabled_for` exclusion test in `scripts/tests/test_theme_toggle.py`, and bump/rebuild/reinstall `kanso-desktop-config` (`0.1.0-173`) to clear `pacman -Qkk` file mismatches.

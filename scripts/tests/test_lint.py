@@ -4,9 +4,11 @@
 from __future__ import annotations
 
 import importlib.util
+import io
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 import unittest
 from pathlib import Path
@@ -16,6 +18,7 @@ REPO_ROOT = SCRIPTS_DIR.parent
 if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
+import dep_policy  # noqa: E402
 import lint  # noqa: E402
 
 
@@ -137,77 +140,154 @@ class TestLintGuards(unittest.TestCase):
             # Second run must be a no-op
             self.assertFalse(mod.sync_pacman_conf(conf))
 
-    def test_check_pkg_deps_direct_and_live_only_guards(self) -> None:
+    def test_lint_and_dep_policy_share_single_source_of_truth(self) -> None:
+        self.assertIs(lint.FORBIDDEN_PATTERNS, dep_policy.FORBIDDEN_PATTERNS)
+        self.assertIs(lint.LIVE_ONLY_ALLOWED, dep_policy.LIVE_ONLY_ALLOWED)
+        self.assertIs(lint.is_forbidden_pkg, dep_policy.is_forbidden_pkg)
+
+    def test_check_pkg_deps_direct_and_fixture_db_transitive_guards(self) -> None:
         if shutil.which("bsdtar") is None:
             self.skipTest("bsdtar not available")
 
         check_script = REPO_ROOT / "scripts" / "check-pkg-deps.sh"
 
-        def make_pkg(tmp: Path, name: str, depends: list[str]) -> Path:
-            pkg_dir = tmp / f"{name}-stage"
-            pkg_dir.mkdir(parents=True, exist_ok=True)
-            lines = [f"pkgname = {name}", "pkgver = 1.0-1", *[f"depend = {d}" for d in depends]]
-            (pkg_dir / ".PKGINFO").write_text("\n".join(lines) + "\n", encoding="utf-8")
-            archive = tmp / f"{name}-1.0-1-x86_64.pkg.tar"
-            subprocess.run(
-                ["bsdtar", "-cf", str(archive), "-C", str(pkg_dir), ".PKGINFO"],
-                check=True,
-                capture_output=True,
-            )
+        def add_tar_text(tf: tarfile.TarFile, name: str, text: str) -> None:
+            raw = text.encode("utf-8")
+            info = tarfile.TarInfo(name)
+            info.size = len(raw)
+            tf.addfile(info, io.BytesIO(raw))
+
+        def make_pkg(
+            tmp: Path,
+            name: str,
+            depends: list[str],
+            *,
+            pkgver: str = "1.0-1",
+            provides: list[str] | None = None,
+        ) -> Path:
+            lines = [
+                f"pkgname = {name}",
+                f"pkgver = {pkgver}",
+                *[f"depend = {d}" for d in depends],
+                *[f"provides = {p}" for p in (provides or [])],
+            ]
+            archive = tmp / f"{name}-{pkgver}-x86_64.pkg.tar"
+            with tarfile.open(archive, "w") as tf:
+                add_tar_text(tf, ".PKGINFO", "\n".join(lines) + "\n")
             return archive
+
+        def make_fixture_db(tmp: Path) -> tuple[Path, Path]:
+            dbpath = tmp / "pacman-db"
+            sync_dir = dbpath / "sync"
+            sync_dir.mkdir(parents=True)
+            conf = tmp / "pacman.conf"
+            conf.write_text("[options]\nArchitecture = x86_64\n[fixture]\nServer = file:///nonexistent\n", encoding="utf-8")
+            pkgs = (
+                ("glibc", "2.40-1", [], []),
+                ("gtk3", "3.24.43-1", ["glibc>=2.27"], []),
+                ("wayland", "1.23.1-1", ["glibc"], []),
+                ("kwindowsystem", "6.10.0-1", ["glibc"], ["window-capability=1"]),
+                ("kvantum", "1.1.3-1", ["window-capability>=1", "glibc"], []),
+                ("other-window-user", "1.0-1", ["window-capability>=1"], []),
+                ("other-direct-kwin", "1.0-1", ["kwindowsystem"], []),
+                ("clean-with-missing-child", "1.0-1", ["does-not-exist"], []),
+                ("libadwaita", "1:1.6.0-1", ["glibc"], []),
+                ("loupe-like", "1.0-1", ["libadwaita"], []),
+                ("kcoreaddons", "6.10.0-1", ["glibc"], []),
+                ("kconfig", "6.10.0-1", ["glibc"], []),
+                ("ki18n", "6.10.0-1", ["glibc"], []),
+                ("kpmcore", "24.12.0-1", ["kcoreaddons", "ki18n"], []),
+                ("calamares", "3.4.3-1", ["kpmcore", "libadwaita"], []),
+            )
+            with tarfile.open(sync_dir / "fixture.db", "w:gz") as tf:
+                for name, ver, deps, provs in pkgs:
+                    desc = f"%FILENAME%\n{name}-{ver}-x86_64.pkg.tar.zst\n\n%NAME%\n{name}\n\n%VERSION%\n{ver}\n\n"
+                    if deps:
+                        desc += "%DEPENDS%\n" + "\n".join(deps) + "\n\n"
+                    if provs:
+                        desc += "%PROVIDES%\n" + "\n".join(provs) + "\n\n"
+                    add_tar_text(tf, f"{name}-{ver}/desc", desc)
+            return dbpath, conf
 
         with tempfile.TemporaryDirectory() as tmp_str:
             tmp = Path(tmp_str)
+            dbpath, conf = make_fixture_db(tmp)
+            db_args = ["--dbpath", str(dbpath), "--config", str(conf)]
 
-            # 1. Clean target package passes
+            # 1. Clean target package passes direct & transitive audit
             clean_pkg = make_pkg(tmp, "kanso-clean", ["gtk3", "wayland"])
-            proc = subprocess.run(["bash", str(check_script), str(clean_pkg)], capture_output=True, text=True)
+            proc = subprocess.run(["bash", str(check_script), *db_args, str(clean_pkg)], capture_output=True, text=True)
             self.assertEqual(proc.returncode, 0, proc.stderr)
 
-            # 2. Direct KF6 member (including kwindowsystem) fails for target package
+            # 2. Direct KF6 member (including kwindowsystem) and libadwaita fail for target package
             for bad_dep in ("kwindowsystem", "kconfig", "libadwaita>=1.5"):
                 bad_pkg = make_pkg(tmp, f"kanso-bad-{bad_dep.split('>')[0]}", ["gtk3", bad_dep])
-                proc = subprocess.run(["bash", str(check_script), str(bad_pkg)], capture_output=True, text=True)
+                proc = subprocess.run(["bash", str(check_script), *db_args, str(bad_pkg)], capture_output=True, text=True)
                 self.assertNotEqual(proc.returncode, 0, f"Expected failure for direct dep {bad_dep}")
 
-            # 3. Live-only package allows calamares/kpmcore/KF6 libs, still rejects GNOME/Plasma
+            # 3. Missing direct dep, missing transitive dep, and unsatisfied version ALL fail closed
+            for label, deps in (
+                ("missing-direct", ["no-such-package"]),
+                ("missing-transitive", ["clean-with-missing-child"]),
+                ("unsatisfied-version", ["glibc>=999"]),
+            ):
+                pkg = make_pkg(tmp, f"kanso-{label}", deps)
+                proc = subprocess.run(["bash", str(check_script), *db_args, str(pkg)], capture_output=True, text=True)
+                self.assertNotEqual(proc.returncode, 0, f"Expected fail-closed for {label}")
+                self.assertIn("unresolved", proc.stderr)
+
+            # 4. kvantum -> kwindowsystem is allowlisted, while any other parent pulling kwindowsystem fails
+            kv_pkg = make_pkg(tmp, "kanso-kvantum-user", ["kvantum"])
+            proc = subprocess.run(["bash", str(check_script), *db_args, str(kv_pkg)], capture_output=True, text=True)
+            self.assertEqual(proc.returncode, 0, f"kvantum -> kwindowsystem should pass: {proc.stderr}")
+
+            for label, dep in (("non-kvantum-direct", "other-direct-kwin"), ("non-kvantum-virtual", "other-window-user")):
+                pkg = make_pkg(tmp, f"kanso-{label}", [dep])
+                proc = subprocess.run(["bash", str(check_script), *db_args, str(pkg)], capture_output=True, text=True)
+                self.assertNotEqual(proc.returncode, 0, f"Expected failure for {label}")
+                self.assertIn("kwindowsystem", proc.stderr)
+
+            # 5. Clean-named direct dep pulling forbidden libadwaita transitively fails
+            trans_bad = make_pkg(tmp, "kanso-trans-bad", ["loupe-like"])
+            proc = subprocess.run(["bash", str(check_script), *db_args, str(trans_bad)], capture_output=True, text=True)
+            self.assertNotEqual(proc.returncode, 0)
+            self.assertIn("libadwaita", proc.stderr)
+
+            # 6. Live-only package allows calamares/kpmcore/KF6 closure, STILL fails if closure pulls libadwaita
             live_ok = make_pkg(tmp, "calamares", ["kpmcore", "kcoreaddons", "kconfig", "ki18n"])
             proc = subprocess.run(
-                ["bash", str(check_script), "--allow-live-only", str(live_ok)],
+                ["bash", str(check_script), "--allow-live-only", *db_args, str(live_ok)],
                 capture_output=True,
                 text=True,
             )
             self.assertEqual(proc.returncode, 0, proc.stderr)
 
-            live_bad = make_pkg(tmp, "calamares-bad", ["kpmcore", "libadwaita"])
+            live_tainted = make_pkg(tmp, "kanso-live-wrapper", ["calamares"])
             proc = subprocess.run(
-                ["bash", str(check_script), "--allow-live-only", str(live_bad)],
+                ["bash", str(check_script), "--allow-live-only", *db_args, str(live_tainted)],
                 capture_output=True,
                 text=True,
             )
-            self.assertNotEqual(proc.returncode, 0, "Expected --allow-live-only to still reject libadwaita")
+            self.assertNotEqual(proc.returncode, 0, "Forbidden transitive dep under live-only pkg must fail")
+            self.assertIn("libadwaita", proc.stderr)
 
-            # 4. Transitive check against system pacman DB when available on Arch
-            dbpath = Path("/var/lib/pacman")
-            if dbpath.is_dir() and shutil.which("pactree") is not None:
-                kv_pkg = make_pkg(tmp, "kanso-kvantum-user", ["kvantum"])
-                proc = subprocess.run(
-                    ["bash", str(check_script), "--dbpath", str(dbpath), str(kv_pkg)],
-                    capture_output=True,
-                    text=True,
-                )
-                self.assertEqual(proc.returncode, 0, f"kvantum -> kwindowsystem should be allowlisted: {proc.stderr}")
+            # 7. Batch sibling provides (e.g. wayfire + pixdecor pinned to wayfire-abi=0.11.0.1) resolve cleanly
+            wf_pkg = make_pkg(tmp, "wayfire", ["wayland"], pkgver="0.11.0-1.58", provides=["wayfire-abi=0.11.0.1"])
+            pix_pkg = make_pkg(tmp, "pixdecor", ["wayfire>=0.11.0", "wayfire-abi=0.11.0.1"], pkgver="0.11.0-20")
+            proc = subprocess.run(
+                ["bash", str(check_script), *db_args, str(wf_pkg), str(pix_pkg)],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
 
-                # Non-forbidden direct dep ('loupe') pulling forbidden transitive 'libadwaita' must fail
-                if (dbpath / "sync" / "extra.db").is_file():
-                    trans_bad = make_pkg(tmp, "kanso-trans-bad", ["loupe"])
-                    proc = subprocess.run(
-                        ["bash", str(check_script), "--dbpath", str(dbpath), str(trans_bad)],
-                        capture_output=True,
-                        text=True,
-                    )
-                    self.assertNotEqual(proc.returncode, 0)
-                    self.assertIn("libadwaita", proc.stderr)
+            pix_mismatch = make_pkg(tmp, "pixdecor-old", ["wayfire-abi=0.11.0.2"], pkgver="0.11.0-19")
+            proc = subprocess.run(
+                ["bash", str(check_script), *db_args, str(wf_pkg), str(pix_mismatch)],
+                capture_output=True,
+                text=True,
+            )
+            self.assertNotEqual(proc.returncode, 0, "Mismatched wayfire-abi pin must fail closed")
 
 
 if __name__ == "__main__":

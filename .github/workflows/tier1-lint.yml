@@ -16,15 +16,15 @@ jobs:
       - name: Install lint dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends shellcheck python3-yaml
+          sudo apt-get install -y --no-install-recommends shellcheck python3-yaml libarchive-tools
 
       - name: Run strict Tier 1 checks & unit tests
         run: |
-          python3 scripts/lint.py --strict
-          python3 -m unittest discover -s scripts/tests -v
+          PYTHONDONTWRITEBYTECODE=1 python3 scripts/lint.py --strict
+          PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s scripts/tests -v
 
   rust-check:
-    name: Rust Apps (fmt, clippy, test)
+    name: Rust Apps (fmt, clippy, test — snapshot.env pinned)
     runs-on: ubuntu-latest
     container:
       image: archlinux:base-devel
@@ -34,9 +34,13 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Install Arch Rust & native UI/Wayland build dependencies
+      - name: Pin Arch container to snapshot.env & install build dependencies
         run: |
-          pacman -Syu --noconfirm --needed \
+          set -euo pipefail
+          source ./snapshot.env
+          printf 'Server = %s/%s/$repo/os/$arch\n' "${ALA_BASE_URL}" "${SNAPSHOT_DATE}" > /etc/pacman.d/mirrorlist
+          # Allow downgrades (-Syyuu) so container base packages match SNAPSHOT_DATE exactly.
+          pacman -Syyuu --noconfirm --needed \
             rust pkgconf git \
             gtk3 gtk-layer-shell \
             libpulse libpipewire flatpak \
@@ -50,8 +54,9 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             .ci-cargo-target
-          key: arch-rust-${{ runner.os }}-${{ hashFiles('apps/**/Cargo.lock') }}
+          key: arch-rust-${{ runner.os }}-${{ hashFiles('snapshot.env') }}-${{ hashFiles('apps/**/Cargo.lock') }}
           restore-keys: |
+            arch-rust-${{ runner.os }}-${{ hashFiles('snapshot.env') }}-
             arch-rust-${{ runner.os }}-
 
       - name: Run cargo fmt, clippy, and tests across all apps/*
