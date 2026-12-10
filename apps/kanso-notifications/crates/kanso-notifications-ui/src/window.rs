@@ -3527,6 +3527,36 @@ fn handle_ipc_connection(state_rc: &Rc<RefCell<DaemonState>>, mut stream: UnixSt
             state_rc.borrow_mut().publish_state();
             state_rc.borrow().status_response(false, false)
         }
+        IpcRequest::DismissToasts { app } => {
+            let (dismissed_ids, outcome) = {
+                let mut s = state_rc.borrow_mut();
+                let (ids, outcome) = s.store.dismiss_toasts_to_center(
+                    app.as_deref(),
+                    CloseReason::Dismissed,
+                    now_epoch_ms(),
+                );
+                for &id in &ids {
+                    s.cancel_toast_timer(id);
+                    s.toast_timers.remove(&id);
+                }
+                (ids, outcome)
+            };
+            let dismissed_count = dismissed_ids.len();
+            if dismissed_count > 0 {
+                state_rc.borrow().handle_removal_outcome(&outcome);
+                sync_toast_window(state_rc);
+                if let Some(display) = Display::default() {
+                    display.flush();
+                }
+                if state_rc.borrow().store.is_center_visible() {
+                    rebuild_center_feed(state_rc);
+                }
+                state_rc.borrow_mut().publish_state();
+            }
+            let mut resp = state_rc.borrow().status_response(false, false);
+            resp.message = Some(dismissed_count.to_string());
+            resp
+        }
         IpcRequest::ArchiveList => state_rc.borrow().status_response(true, true),
         IpcRequest::ArchiveClear => {
             let removed = state_rc.borrow_mut().store.clear_archive();

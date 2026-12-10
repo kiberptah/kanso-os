@@ -933,6 +933,60 @@ impl NotificationStore {
         RemovalOutcome::default()
     }
 
+    /// Dismisses currently visible/queued floating toast banners into Active Center
+    /// (keeping non-transient notifications in history, moving transient ones to Session
+    /// Archive). When `app` is `Some`, only toasts matching that app (`group_key`,
+    /// `display_app_name`, or `app_name`, case-insensitive) are dismissed; all other
+    /// notifications and toasts remain untouched.
+    pub fn dismiss_toasts_to_center(
+        &mut self,
+        app: Option<&str>,
+        reason: CloseReason,
+        now_epoch_ms: u64,
+    ) -> (Vec<u32>, RemovalOutcome) {
+        let needle = match app {
+            Some(raw) => {
+                let trimmed = raw.trim().to_ascii_lowercase();
+                if trimmed.is_empty() {
+                    return (Vec::new(), RemovalOutcome::default());
+                }
+                Some(trimmed)
+            }
+            None => None,
+        };
+
+        let ids: Vec<u32> = self
+            .toast_queue
+            .iter()
+            .copied()
+            .filter(|id| {
+                let Some(rec) = self.records.get(id) else {
+                    return false;
+                };
+                if !rec.toast_visible {
+                    return false;
+                }
+                match needle.as_deref() {
+                    None => true,
+                    Some(n) => {
+                        rec.group_key == n
+                            || rec.display_app_name.eq_ignore_ascii_case(n)
+                            || rec.app_name.eq_ignore_ascii_case(n)
+                    }
+                }
+            })
+            .collect();
+
+        let mut out = RemovalOutcome::default();
+        for &id in &ids {
+            let res = self.dismiss_toast_to_center(id, reason, now_epoch_ms);
+            out.closed_dbus.extend(res.closed_dbus);
+            out.permanently_removed.extend(res.permanently_removed);
+            out.archived_count += res.archived_count;
+        }
+        (ids, out)
+    }
+
     /// Moves an active notification (floating toast or Active Center) into the in-memory
     /// Session Archive (or permanently deletes if `archive_enabled == false`).
     /// Used for: Right-click / Middle-click on floating toasts, `✕` / Right-click / Middle-click
@@ -1759,5 +1813,56 @@ mod tests {
             validate_raw_image_metadata(10, 10, 40, true, 8, 4, 399),
             None
         );
+    }
+
+    #[test]
+    fn dismiss_toasts_by_app_hides_only_matching_toast_and_keeps_history() {
+        let mut store = NotificationStore::new(NotificationsConfig::default());
+        let shot1 = store.notify(
+            sample_incoming("Kanso Screenshot", "Screenshot copied", Urgency::Normal),
+            1_000,
+        );
+        let chat = store.notify(
+            sample_incoming("Telegram", "New message", Urgency::Normal),
+            2_000,
+        );
+        assert_eq!(store.visible_toast_ids(), vec![chat.id, shot1.id]);
+
+        // Dismiss only Kanso Screenshot toasts (case-insensitive)
+        let (dismissed, outcome) =
+            store.dismiss_toasts_to_center(Some("kanso screenshot"), CloseReason::Dismissed, 3_000);
+        assert_eq!(dismissed, vec![shot1.id]);
+        assert!(outcome.closed_dbus.is_empty());
+        assert_eq!(outcome.archived_count, 0);
+
+        // Only Telegram toast remains visible; Screenshot toast is hidden
+        assert_eq!(store.visible_toast_ids(), vec![chat.id]);
+        assert!(!store.get(shot1.id).unwrap().toast_visible);
+        assert!(store.get(chat.id).unwrap().toast_visible);
+
+        // Screenshot notification still remains in Active Center history (not archived)
+        assert!(store.get(shot1.id).unwrap().in_center);
+        assert_eq!(store.state_snapshot().total_count, 2);
+        assert_eq!(store.state_snapshot().archive_count, 0);
+
+        // Empty/whitespace app filter is a safe no-op
+        let (noop, _) = store.dismiss_toasts_to_center(Some("   "), CloseReason::Dismissed, 3_500);
+        assert!(noop.is_empty());
+        assert_eq!(store.visible_toast_ids(), vec![chat.id]);
+
+        // Subsequent screenshot pops cleanly while first stays in history
+        let shot2 = store.notify(
+            sample_incoming("Kanso Screenshot", "Screenshot copied", Urgency::Normal),
+            4_000,
+        );
+        assert_eq!(store.visible_toast_ids(), vec![shot2.id, chat.id]);
+        assert_eq!(store.state_snapshot().total_count, 3);
+
+        // None filter dismisses all remaining visible toasts while keeping them in history
+        let (all_dismissed, _) =
+            store.dismiss_toasts_to_center(None, CloseReason::Dismissed, 5_000);
+        assert_eq!(all_dismissed, vec![shot2.id, chat.id]);
+        assert!(store.visible_toast_ids().is_empty());
+        assert_eq!(store.state_snapshot().total_count, 3);
     }
 }

@@ -13,6 +13,7 @@ SLURP_BIN="${KANSO_SLURP_BIN:-slurp}"
 GRIM_BIN="${KANSO_GRIM_BIN:-grim}"
 WL_COPY_BIN="${KANSO_WL_COPY_BIN:-wl-copy}"
 NOTIFY_SEND_BIN="${KANSO_NOTIFY_SEND_BIN:-notify-send}"
+NOTIFICATIONS_BIN="${KANSO_NOTIFICATIONS_BIN:-kanso-notifications}"
 SATTY_BIN="${KANSO_SATTY_BIN:-satty}"
 FREEZE_BIN="${KANSO_FREEZE_BIN:-kanso-screenshot-freeze}"
 NO_FREEZE="${KANSO_SCREENSHOT_NO_FREEZE:-0}"
@@ -21,6 +22,18 @@ TOKEN_FILE=""
 cleanup_token() {
   if [[ -n "${TOKEN_FILE:-}" ]]; then
     rm -f "$TOKEN_FILE"
+  fi
+}
+
+dismiss_previous_screenshot_toast() {
+  if ! command -v "$NOTIFICATIONS_BIN" >/dev/null 2>&1; then
+    return 0
+  fi
+  local out=""
+  out="$("$NOTIFICATIONS_BIN" dismiss-toasts --app "Kanso Screenshot" --json 2>/dev/null || true)"
+  if [[ "$out" == *'"dismissed":'* && "$out" != *'"dismissed":0'* && "$out" != *'"dismissed": 0'* ]]; then
+    # Give the compositor a brief frame to unmap the previous toast before capture.
+    sleep 0.05
   fi
 }
 
@@ -94,6 +107,8 @@ main() {
       exit 0
     fi
 
+    dismiss_previous_screenshot_toast
+
     local captured=0
     if [[ "$NO_FREEZE" != "1" && -n "${WAYLAND_DISPLAY:-}" ]] && command -v "$FREEZE_BIN" >/dev/null 2>&1; then
       local freeze_rc=0
@@ -129,6 +144,7 @@ main() {
     exec 9>&-
     body="Area capture copied to clipboard. Click to annotate in Satty."
   else
+    dismiss_previous_screenshot_toast
     if ! "$GRIM_BIN" "$shot_file"; then
       rm -f "$shot_file"
       exit 1

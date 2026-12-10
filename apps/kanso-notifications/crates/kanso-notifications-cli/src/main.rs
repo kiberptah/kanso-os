@@ -112,6 +112,13 @@ enum Commands {
         #[arg(long)]
         permanent: bool,
     },
+    /// Dismiss visible floating toast banner(s) to Active Center without removing from history
+    DismissToasts {
+        #[arg(long)]
+        app: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
     /// Inspect, restore, or permanently empty the in-memory Session Archive
     Archive {
         #[command(subcommand)]
@@ -519,6 +526,41 @@ fn main() -> ExitCode {
                 Err(err) => {
                     eprintln!("error: {err}");
                     ExitCode::FAILURE
+                }
+            }
+        }
+        Commands::DismissToasts { app, json: as_json } => {
+            match send_with_autostart(&paths, IpcRequest::DismissToasts { app }, false) {
+                Ok(resp) => {
+                    let dismissed = resp
+                        .message
+                        .as_deref()
+                        .and_then(|s| s.parse::<usize>().ok())
+                        .unwrap_or(0);
+                    if as_json {
+                        println!(
+                            "{}",
+                            json!({
+                                "ok": resp.ok,
+                                "dismissed": dismissed,
+                                "visible_toast_count": resp.state.visible_toast_count,
+                            })
+                        );
+                    }
+                    ExitCode::SUCCESS
+                }
+                Err(_) => {
+                    if as_json {
+                        println!(
+                            "{}",
+                            json!({
+                                "ok": false,
+                                "dismissed": 0,
+                                "visible_toast_count": 0,
+                            })
+                        );
+                    }
+                    ExitCode::SUCCESS
                 }
             }
         }

@@ -1,0 +1,2 @@
+- Added `kanso-notifications dismiss-toasts [--app <name>] [--json]` IPC/CLI command to dismiss floating toast banners for a specific app (or all apps) into Active Center without removing non-transient notifications from history or affecting other apps' toasts.
+- Updated `kanso-screenshot` to dismiss any active previous `"Kanso Screenshot"` toast before capturing (`region` and `full` modes) so back-to-back screenshots neither capture the previous toast nor stack duplicate screenshot toasts while preserving all previous screenshots in Notification Center history.

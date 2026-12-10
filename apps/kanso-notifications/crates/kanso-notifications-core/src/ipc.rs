@@ -35,6 +35,10 @@ pub enum IpcRequest {
         #[serde(default)]
         permanent: bool,
     },
+    DismissToasts {
+        #[serde(default)]
+        app: Option<String>,
+    },
     ArchiveList,
     ArchiveClear,
     ArchiveRestore {

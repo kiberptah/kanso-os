@@ -54,6 +54,7 @@
 | `kanso-notifications hide` | Hide Notification Center if visible. |
 | `kanso-notifications dnd [on\|off\|toggle\|status]` | Control or query Do Not Disturb mode. |
 | `kanso-notifications clear [--app <name>] [--permanent]` | Move all active notifications (or a single app's group) to Session Archive, or permanently delete when `--permanent` is passed. |
+| `kanso-notifications dismiss-toasts [--app <name>] [--json]` | Dismiss visible floating toast banner(s) (all or for a single app) into Active Center without removing non-transient notifications from history. |
 | `kanso-notifications archive [list\|restore <id>\|clear] [--json]` | Inspect, restore to Active Center, or permanently wipe the in-memory Session Archive. |
 | `kanso-notifications undo` | Undo the most recent archive action (single card or Clear Group / Clear All batch). |
 | `kanso-notifications inhibit --id <id> [--reason <text>]` | Acquire a reference-counted popup inhibitor (e.g. `screen-share`). |
