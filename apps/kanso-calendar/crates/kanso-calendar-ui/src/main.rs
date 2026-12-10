@@ -1,3 +1,4 @@
+mod calendar_canvas;
 mod extrude;
 mod glint;
 mod layer_shell;

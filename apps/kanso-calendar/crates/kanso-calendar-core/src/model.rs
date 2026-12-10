@@ -375,6 +375,22 @@ impl PlansStore {
         self.day(date).map_or(0, DayPlans::active_count)
     }
 
+    pub fn has_active_in_month(&self, year: i32, month: u8) -> bool {
+        let start = format!("{year:04}-{month:02}-00");
+        let end = format!("{year:04}-{month:02}-99");
+        self.days
+            .range(start..=end)
+            .any(|(_, day)| day.active_count() > 0)
+    }
+
+    pub fn has_active_in_year(&self, year: i32) -> bool {
+        let start = format!("{year:04}-00-00");
+        let end = format!("{year:04}-99-99");
+        self.days
+            .range(start..=end)
+            .any(|(_, day)| day.active_count() > 0)
+    }
+
     pub fn total_active_count(&self) -> usize {
         self.days.values().map(DayPlans::active_count).sum()
     }

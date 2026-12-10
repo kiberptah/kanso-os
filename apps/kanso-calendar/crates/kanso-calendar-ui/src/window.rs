@@ -1,9 +1,10 @@
+use crate::calendar_canvas::CalendarCanvas;
 use crate::extrude::{apply_extruded_classes, ExtrudeAnimator, ExtrudeSeam};
 use crate::glint::{self, GlintOptions};
 use crate::layer_shell::{self, Edge, KeyboardMode};
 use crate::style::{create_provider, reload_provider};
 use gtk::cairo::{Context, LineCap, Operator, RectangleInt, Region};
-use gtk::gdk::{Cursor, Display, EventMask, Monitor, NotifyType, ScrollDirection, RGBA};
+use gtk::gdk::{Cursor, Display, EventMask, Monitor, NotifyType, RGBA};
 use gtk::gio::{Cancellable, File, FileMonitor, FileMonitorFlags};
 use gtk::glib;
 use gtk::pango::{
@@ -11,14 +12,13 @@ use gtk::pango::{
 };
 use gtk::prelude::*;
 use gtk::{
-    Align, Box as GtkBox, Button, CssProvider, DrawingArea, Entry, EventBox, FlowBox, Grid,
-    IconSize, Image, Label, Orientation, Overlay, PolicyType, Revealer, RevealerTransitionType,
+    Align, Box as GtkBox, Button, CssProvider, DrawingArea, Entry, EventBox, FlowBox, IconSize,
+    Image, Label, Orientation, Overlay, PolicyType, Revealer, RevealerTransitionType,
     ScrolledWindow, SelectionMode, Stack, StackTransitionType, StateFlags, Widget, Window,
     WindowType,
 };
-use kanso_calendar_core::calendar::{
-    build_month_grid, row_iso_week, step_month, CalendarLocaleNames, CivilDate, LocalDateTime,
-};
+use kanso_calendar_core::calendar::{CalendarLocaleNames, CivilDate, LocalDateTime};
+use kanso_calendar_core::calendar_view::{format_relative_day, year_block_start, CalendarZoom};
 use kanso_calendar_core::ipc::{send_sibling_hide, IpcRequest, IpcResponse};
 use kanso_calendar_core::model::{
     default_timer_presets, format_countdown, CalendarConfig, PlansStore, RailPanel, TimerPreset,
@@ -50,20 +50,12 @@ use std::time::{Duration, Instant};
 const CALENDAR_NAMESPACE: &str = "kanso-extruded-calendar";
 const BACKDROP_NAMESPACE: &str = "kanso-calendar-backdrop";
 
-const CAL_PANE_WIDTH_PX: i32 = 296;
-const CAL_GRID_MIN_HEIGHT_PX: i32 = 236;
+const CAL_PANE_WIDTH_PX: i32 = 304;
 const MENU_PANE_WIDTH_PX: i32 = 312;
 const RAIL_WIDTH_PX: i32 = 46;
 const COLLAPSED_WIDTH_PX: i32 = CAL_PANE_WIDTH_PX + RAIL_WIDTH_PX;
 const MENU_SLIDE_MS: u32 = 240;
 const TIMER_TICK_MS: u64 = 200;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum CalendarZoom {
-    Days,
-    Months,
-    Years,
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ComposerMode {
@@ -258,16 +250,21 @@ struct DaemonState {
     view_year: i32,
     view_month: u8,
     selected_date: CivilDate,
-    zoom: CalendarZoom,
-    cal_scroll_accum: f64,
     clock_hm_label: Label,
     clock_sec_label: Label,
     date_sub_label: Label,
-    month_nav_label: Label,
-    today_btn: Button,
-    grid_container: GtkBox,
+    month_pill_btn: Button,
+    month_pill_label: Label,
+    year_pill_btn: Button,
+    year_pill_label: Label,
+    today_revealer: Revealer,
+    prev_btn: Button,
+    next_btn: Button,
+    calendar_canvas: CalendarCanvas,
     footer_week_label: Label,
-    footer_status_label: Label,
+    footer_rel_label: Label,
+    footer_plans_btn: Button,
+    footer_plans_label: Label,
 
     // Plans panel widgets & state
     plans_date_label: Label,
@@ -519,6 +516,15 @@ impl DaemonState {
         if self.view_year == old_today.year && self.view_month == old_today.month {
             self.view_year = now_date.year;
             self.view_month = now_date.month;
+            self.calendar_canvas.reset_instant(
+                now_date.year,
+                now_date.month,
+                self.today,
+                self.selected_date,
+            );
+        } else {
+            self.calendar_canvas
+                .sync_dates(self.today, self.selected_date);
         }
         true
     }
@@ -526,7 +532,7 @@ impl DaemonState {
     /// Immediately collapses all transient submenus/sub-views (Plans/Timer/Zones
     /// rail drawer, Plans time popover, Timer preset editor, Zones search, and
     /// Months/Years calendar zoom) without animating, so reopening the widget
-    /// always starts cleanly in the compact Calendar view.
+    /// always starts cleanly in the compact Calendar view focused on today.
     fn reset_transient_submenus_instant(&mut self) {
         if self.timer_editing {
             self.timer_editing = false;
@@ -540,7 +546,16 @@ impl DaemonState {
 
         self.zone_search_open = false;
         self.zone_search_query.clear();
-        self.zoom = CalendarZoom::Days;
+
+        self.view_year = self.today.year;
+        self.view_month = self.today.month;
+        self.selected_date = self.today;
+        self.calendar_canvas.reset_instant(
+            self.today.year,
+            self.today.month,
+            self.today,
+            self.today,
+        );
 
         let had_panel = self.active_panel.is_some();
         self.active_panel = None;
@@ -550,6 +565,7 @@ impl DaemonState {
         if had_panel {
             self.window.resize(COLLAPSED_WIDTH_PX, 1);
         }
+        self.refresh_calendar_header_and_footer();
         self.sync_rail_buttons();
     }
 
@@ -573,7 +589,7 @@ impl DaemonState {
         }
 
         self.refresh_clock_labels();
-        self.rebuild_calendar_grid();
+        self.sync_calendar_ui();
         self.rebuild_plans_list();
         self.rebuild_timer_presets_ui();
         self.rebuild_zones_list();
@@ -667,7 +683,12 @@ impl DaemonState {
         self.refresh_anchor(None);
         reload_provider(&self.provider, &self.paths, &self.anchor);
         self.refresh_clock_labels();
-        self.rebuild_calendar_grid();
+        self.calendar_canvas.sync_config(
+            self.taskbar_hints.week_starts_on_sunday,
+            self.config.show_week_numbers,
+            self.locale_names.clone(),
+        );
+        self.sync_calendar_ui();
         self.rebuild_plans_list();
         self.reapply_entry_time_highlight();
         self.rebuild_timer_presets_ui();
@@ -753,227 +774,118 @@ impl DaemonState {
             .set_text(&self.locale_names.format_long_subtitle(now.date));
 
         if self.sync_date_rollover(now.date) {
-            self.rebuild_calendar_grid();
+            self.sync_calendar_ui();
             self.rebuild_plans_list();
             self.sync_rail_buttons();
         }
     }
 
-    fn rebuild_calendar_grid(&self) {
-        for child in self.grid_container.children() {
-            self.grid_container.remove(&child);
-        }
+    fn sync_calendar_ui(&self) {
+        self.calendar_canvas
+            .sync_dates(self.today, self.selected_date);
+        self.calendar_canvas.sync_plans(&self.plans);
+        self.refresh_calendar_header_and_footer();
+    }
 
-        let nav_title = match self.zoom {
-            CalendarZoom::Days => format!(
-                "{} {}",
-                self.locale_names.month_name(self.view_month),
-                self.view_year
-            ),
-            CalendarZoom::Months => format!("{}", self.view_year),
+    fn on_canvas_header_changed(&mut self, year: i32, month: u8, _zoom: CalendarZoom) {
+        self.view_year = year;
+        self.view_month = month;
+        self.refresh_calendar_header_and_footer();
+    }
+
+    fn refresh_calendar_header_and_footer(&self) {
+        let zoom = self.calendar_canvas.zoom();
+        let (view_y, view_m) = (self.view_year, self.view_month);
+
+        self.month_pill_label
+            .set_text(self.locale_names.month_name(view_m));
+        let year_text = match zoom {
             CalendarZoom::Years => {
-                let start = self.view_year.div_euclid(12) * 12;
+                let start = year_block_start(view_y);
                 format!("{start}–{}", start + 11)
             }
+            CalendarZoom::Days | CalendarZoom::Months => view_y.to_string(),
         };
-        self.month_nav_label.set_text(&nav_title);
+        self.year_pill_label.set_text(&year_text);
 
-        let show_today_btn = self.view_year != self.today.year
-            || self.view_month != self.today.month
-            || self.zoom != CalendarZoom::Days;
-        if show_today_btn {
-            self.today_btn.show();
-        } else {
-            self.today_btn.hide();
-        }
+        set_css_class(&self.month_pill_btn, "active", zoom == CalendarZoom::Months);
+        set_css_class(&self.year_pill_btn, "active", zoom == CalendarZoom::Years);
 
-        let grid = Grid::new();
-        grid.set_column_spacing(2);
-        grid.set_row_spacing(2);
-        grid.set_hexpand(true);
+        let (prev_tip, next_tip) = match zoom {
+            CalendarZoom::Days => ("Previous month (Page Up)", "Next month (Page Down)"),
+            CalendarZoom::Months => ("Previous year", "Next year"),
+            CalendarZoom::Years => ("Previous 12 years", "Next 12 years"),
+        };
+        self.prev_btn.set_tooltip_text(Some(prev_tip));
+        self.next_btn.set_tooltip_text(Some(next_tip));
 
-        let weak = self.self_weak.clone();
-        match self.zoom {
-            CalendarZoom::Days => {
-                let show_wk = self.config.show_week_numbers;
-                let col_off: i32 = if show_wk { 1 } else { 0 };
-                if show_wk {
-                    let wk_hd = Label::new(Some("W"));
-                    wk_hd.style_context().add_class("kanso-overline");
-                    wk_hd.style_context().add_class("kanso-cal-wk");
-                    grid.attach(&wk_hd, 0, 0, 1, 1);
-                }
-                let wd_names = self
-                    .locale_names
-                    .weekday_headers(self.taskbar_hints.week_starts_on_sunday);
-                for (i, wd) in wd_names.iter().enumerate() {
-                    let lbl = Label::new(Some(wd));
-                    lbl.style_context().add_class("kanso-micro-strong");
-                    lbl.style_context().add_class("kanso-cal-wd");
-                    lbl.set_hexpand(true);
-                    grid.attach(&lbl, col_off + i as i32, 0, 1, 1);
-                }
-
-                let cells = build_month_grid(
-                    self.view_year,
-                    self.view_month,
-                    self.taskbar_hints.week_starts_on_sunday,
-                );
-                for (idx, cell) in cells.iter().enumerate() {
-                    let row = (idx / 7) as i32 + 1;
-                    let col = (idx % 7) as i32;
-
-                    if show_wk && col == 0 {
-                        let wk = row_iso_week(
-                            &cells[idx..idx + 7],
-                            self.taskbar_hints.week_starts_on_sunday,
-                        );
-                        let wk_lbl = Label::new(Some(&wk.to_string()));
-                        wk_lbl.style_context().add_class("kanso-overline");
-                        wk_lbl.style_context().add_class("kanso-cal-wk");
-                        grid.attach(&wk_lbl, 0, row, 1, 1);
-                    }
-
-                    let btn = Button::new();
-                    btn.set_relief(gtk::ReliefStyle::None);
-                    btn.set_can_focus(false);
-                    btn.set_hexpand(true);
-                    btn.add_events(EventMask::SCROLL_MASK | EventMask::SMOOTH_SCROLL_MASK);
-                    let sc = btn.style_context();
-                    sc.add_class("kanso-cal-day");
-                    sc.add_class("kanso-caption");
-                    if !cell.in_current_month {
-                        sc.add_class("muted");
-                    } else if cell.date.is_weekend() && cell.date != self.today {
-                        sc.add_class("weekend");
-                    }
-                    if cell.date == self.today {
-                        sc.add_class("today");
-                    }
-                    if cell.date == self.selected_date {
-                        sc.add_class("selected");
-                    }
-                    set_hand_cursor(&btn);
-
-                    let vbox = GtkBox::new(Orientation::Vertical, 2);
-                    vbox.set_halign(Align::Center);
-                    vbox.set_valign(Align::Center);
-                    let num_lbl = Label::new(Some(&cell.date.day.to_string()));
-                    vbox.pack_start(&num_lbl, false, false, 0);
-
-                    let dots_box = GtkBox::new(Orientation::Horizontal, 2);
-                    dots_box.set_halign(Align::Center);
-                    dots_box.set_size_request(-1, 3);
-                    let active_cnt = self.plans.active_count_for(cell.date);
-                    for _ in 0..active_cnt.min(3) {
-                        let dot = GtkBox::new(Orientation::Horizontal, 0);
-                        dot.style_context().add_class("kanso-cal-dot");
-                        dots_box.pack_start(&dot, false, false, 0);
-                    }
-                    vbox.pack_start(&dots_box, false, false, 0);
-                    btn.add(&vbox);
-
-                    let picked_date = cell.date;
-                    let w_day = weak.clone();
-                    btn.connect_clicked(move |_| {
-                        if let Some(rc) = w_day.upgrade() {
-                            let mut st = rc.borrow_mut();
-                            st.selected_date = picked_date;
-                            st.view_year = picked_date.year;
-                            st.view_month = picked_date.month;
-                            st.rebuild_calendar_grid();
-                            st.rebuild_plans_list();
-                        }
-                    });
-
-                    grid.attach(&btn, col_off + col, row, 1, 1);
-                }
-            }
-            CalendarZoom::Months => {
-                grid.set_column_spacing(6);
-                grid.set_row_spacing(6);
-                grid.set_row_homogeneous(true);
-                grid.set_vexpand(true);
-                for (idx, short) in self.locale_names.months_short.iter().enumerate() {
-                    let m = (idx + 1) as u8;
-                    let btn = Button::with_label(short);
-                    btn.set_relief(gtk::ReliefStyle::None);
-                    btn.set_can_focus(false);
-                    btn.set_hexpand(true);
-                    btn.set_vexpand(true);
-                    btn.add_events(EventMask::SCROLL_MASK | EventMask::SMOOTH_SCROLL_MASK);
-                    let sc = btn.style_context();
-                    sc.add_class("kanso-cal-zoom-cell");
-                    sc.add_class("kanso-caption-strong");
-                    if self.view_year == self.today.year && m == self.today.month {
-                        sc.add_class("current");
-                    }
-                    set_hand_cursor(&btn);
-                    let w_m = weak.clone();
-                    btn.connect_clicked(move |_| {
-                        if let Some(rc) = w_m.upgrade() {
-                            let mut st = rc.borrow_mut();
-                            st.view_month = m;
-                            st.zoom = CalendarZoom::Days;
-                            st.rebuild_calendar_grid();
-                        }
-                    });
-                    grid.attach(&btn, (idx % 4) as i32, (idx / 4) as i32, 1, 1);
-                }
-            }
-            CalendarZoom::Years => {
-                grid.set_column_spacing(6);
-                grid.set_row_spacing(6);
-                grid.set_row_homogeneous(true);
-                grid.set_vexpand(true);
-                let start = self.view_year.div_euclid(12) * 12;
-                for idx in 0..12 {
-                    let yr = start + idx;
-                    let btn = Button::with_label(&yr.to_string());
-                    btn.set_relief(gtk::ReliefStyle::None);
-                    btn.set_can_focus(false);
-                    btn.set_hexpand(true);
-                    btn.set_vexpand(true);
-                    btn.add_events(EventMask::SCROLL_MASK | EventMask::SMOOTH_SCROLL_MASK);
-                    let sc = btn.style_context();
-                    sc.add_class("kanso-cal-zoom-cell");
-                    sc.add_class("kanso-caption-strong");
-                    if yr == self.today.year {
-                        sc.add_class("current");
-                    }
-                    set_hand_cursor(&btn);
-                    let w_y = weak.clone();
-                    btn.connect_clicked(move |_| {
-                        if let Some(rc) = w_y.upgrade() {
-                            let mut st = rc.borrow_mut();
-                            st.view_year = yr;
-                            st.zoom = CalendarZoom::Months;
-                            st.rebuild_calendar_grid();
-                        }
-                    });
-                    grid.attach(&btn, idx % 4, idx / 4, 1, 1);
-                }
-            }
-        }
-
-        self.grid_container.pack_start(&grid, true, true, 0);
-        self.grid_container.show_all();
+        let show_today = view_y != self.today.year
+            || view_m != self.today.month
+            || self.selected_date != self.today
+            || zoom != CalendarZoom::Days;
+        self.today_revealer.set_reveal_child(show_today);
 
         self.footer_week_label
-            .set_text(&format!("ISO W{}", self.selected_date.iso_week()));
+            .set_text(&format!("W{}", self.selected_date.iso_week()));
+        self.footer_rel_label
+            .set_text(&format_relative_day(self.selected_date, self.today));
+
         let active_cnt = self.plans.active_count_for(self.selected_date);
-        let status = if active_cnt > 0 {
-            format!(
-                "{} · {active_cnt} active",
-                self.locale_names.format_short(self.selected_date)
-            )
+        let plans_text = if active_cnt == 1 {
+            "1 plan ›".to_string()
+        } else if active_cnt > 1 {
+            format!("{active_cnt} plans ›")
         } else {
-            format!(
-                "{} · Clear",
-                self.locale_names.format_short(self.selected_date)
-            )
+            "+ Add plan".to_string()
         };
-        self.footer_status_label.set_text(&status);
+        self.footer_plans_label.set_text(&plans_text);
+        set_css_class(&self.footer_plans_btn, "has-plans", active_cnt > 0);
+    }
+
+    fn jump_to_today(&mut self) {
+        let now = LocalDateTime::now();
+        self.today = now.date;
+        self.selected_date = now.date;
+        self.view_year = now.date.year;
+        self.view_month = now.date.month;
+        self.calendar_canvas
+            .sync_dates(self.today, self.selected_date);
+        self.calendar_canvas
+            .glide_to_month(now.date.year, now.date.month, true);
+        self.refresh_calendar_header_and_footer();
+        self.rebuild_plans_list();
+    }
+
+    fn select_date_and_follow(&mut self, date: CivilDate, open_plans: bool) {
+        let month_changed = date.year != self.view_year || date.month != self.view_month;
+        self.selected_date = date;
+        self.calendar_canvas
+            .sync_dates(self.today, self.selected_date);
+        if month_changed {
+            self.view_year = date.year;
+            self.view_month = date.month;
+            self.calendar_canvas
+                .glide_to_month(date.year, date.month, true);
+        }
+        self.refresh_calendar_header_and_footer();
+        self.rebuild_plans_list();
+        if open_plans {
+            self.open_plans_for_selected_date();
+        }
+    }
+
+    fn open_plans_for_selected_date(&mut self) {
+        if self.active_panel != Some(RailPanel::Plans) {
+            self.set_active_panel(Some(RailPanel::Plans));
+        } else {
+            self.rebuild_plans_list();
+        }
+        if self.plans.active_count_for(self.selected_date) == 0 {
+            let entry = self.plans_entry.clone();
+            glib::idle_add_local_once(move || {
+                entry.grab_focus();
+            });
+        }
     }
 
     fn rebuild_plans_list(&self) {
@@ -1046,7 +958,7 @@ impl DaemonState {
                         if st.plans.remove_event(sel_date, ev_id) {
                             let _ = st.plans.save(&st.paths);
                             st.rebuild_plans_list();
-                            st.rebuild_calendar_grid();
+                            st.sync_calendar_ui();
                             st.sync_rail_buttons();
                         }
                     }
@@ -1101,7 +1013,7 @@ impl DaemonState {
                         if st.plans.toggle_todo(sel_date, tid).is_some() {
                             let _ = st.plans.save(&st.paths);
                             st.rebuild_plans_list();
-                            st.rebuild_calendar_grid();
+                            st.sync_calendar_ui();
                             st.sync_rail_buttons();
                         }
                     }
@@ -1136,7 +1048,7 @@ impl DaemonState {
                             if st.plans.toggle_todo(sel_date, tid).is_some() {
                                 let _ = st.plans.save(&st.paths);
                                 st.rebuild_plans_list();
-                                st.rebuild_calendar_grid();
+                                st.sync_calendar_ui();
                                 st.sync_rail_buttons();
                             }
                         }
@@ -1160,7 +1072,7 @@ impl DaemonState {
                         if st.plans.remove_todo(sel_date, tid) {
                             let _ = st.plans.save(&st.paths);
                             st.rebuild_plans_list();
-                            st.rebuild_calendar_grid();
+                            st.sync_calendar_ui();
                             st.sync_rail_buttons();
                         }
                     }
@@ -1517,7 +1429,7 @@ impl DaemonState {
         self.time_popover_revealer.set_reveal_child(false);
         self.sync_time_pill_label();
         self.rebuild_plans_list();
-        self.rebuild_calendar_grid();
+        self.sync_calendar_ui();
         self.sync_rail_buttons();
     }
 
@@ -2240,7 +2152,10 @@ pub fn run_daemon(paths: KansoCalendarPaths, show_on_start: bool) -> ExitCode {
     let extrude_anim = ExtrudeAnimator::attach(&window, &frame);
     extrude_anim.set_anchor_geometry(&anchor);
 
-    // ---- 1. Calendar Pane (wrapped in EventBox so wheel stepping works across the pane) ----
+    // ---- 1. Calendar Pane (wrapped in EventBox so wheel/touchpad scrolling works anywhere) ----
+    let now = LocalDateTime::now();
+    let locale_names = CalendarLocaleNames::from_env();
+
     let cal_event_box = EventBox::new();
     cal_event_box.set_visible_window(false);
     cal_event_box.add_events(EventMask::SCROLL_MASK | EventMask::SMOOTH_SCROLL_MASK);
@@ -2250,7 +2165,6 @@ pub fn run_daemon(paths: KansoCalendarPaths, show_on_start: bool) -> ExitCode {
     cal_event_box.add(&cal_pane);
 
     let head_row = GtkBox::new(Orientation::Horizontal, 8);
-    head_row.set_margin_bottom(10);
     let clock_box = GtkBox::new(Orientation::Horizontal, 1);
     let clock_hm_label = Label::new(Some("00:00"));
     clock_hm_label.style_context().add_class("kanso-cal-clock");
@@ -2262,52 +2176,83 @@ pub fn run_daemon(paths: KansoCalendarPaths, show_on_start: bool) -> ExitCode {
     clock_box.pack_start(&clock_hm_label, false, false, 0);
     clock_box.pack_start(&clock_sec_label, false, false, 0);
 
+    let date_sub_btn = Button::new();
+    date_sub_btn.set_relief(gtk::ReliefStyle::None);
+    date_sub_btn.set_can_focus(false);
+    date_sub_btn.set_valign(Align::Center);
+    date_sub_btn.set_tooltip_text(Some("Jump to today"));
+    date_sub_btn
+        .style_context()
+        .add_class("kanso-cal-date-sub-btn");
     let date_sub_label = Label::new(Some(""));
-    date_sub_label.set_valign(Align::Baseline);
     date_sub_label
         .style_context()
         .add_class("kanso-micro-medium");
-    date_sub_label
-        .style_context()
-        .add_class("kanso-cal-date-sub");
+    date_sub_btn.add(&date_sub_label);
+    set_hand_cursor(&date_sub_btn);
 
     head_row.pack_start(&clock_box, false, false, 0);
-    head_row.pack_end(&date_sub_label, false, false, 0);
+    head_row.pack_end(&date_sub_btn, false, false, 0);
     cal_pane.pack_start(&head_row, false, false, 0);
 
-    // Month nav row
-    let nav_row = GtkBox::new(Orientation::Horizontal, 4);
-    nav_row.set_margin_bottom(7);
-    let month_nav_btn = Button::new();
-    month_nav_btn.set_relief(gtk::ReliefStyle::None);
-    month_nav_btn.set_can_focus(false);
-    month_nav_btn
+    let head_divider = GtkBox::new(Orientation::Horizontal, 0);
+    head_divider
         .style_context()
-        .add_class("kanso-cal-month-btn");
-    let month_nav_inner = GtkBox::new(Orientation::Horizontal, 4);
-    let month_nav_label = Label::new(Some(""));
-    month_nav_label
+        .add_class("kanso-cal-head-divider");
+    cal_pane.pack_start(&head_divider, false, false, 0);
+
+    // Direct Month & Year navigation bar + animated Today pill + vertical ▲ / ▼ chevrons
+    let nav_row = GtkBox::new(Orientation::Horizontal, 2);
+    nav_row.set_margin_bottom(6);
+
+    let month_pill_btn = Button::new();
+    month_pill_btn.set_relief(gtk::ReliefStyle::None);
+    month_pill_btn.set_can_focus(false);
+    month_pill_btn.set_tooltip_text(Some("Choose month"));
+    month_pill_btn
+        .style_context()
+        .add_class("kanso-cal-nav-pill");
+    month_pill_btn.style_context().add_class("month-pill");
+    let month_pill_label = Label::new(Some(""));
+    month_pill_label
         .style_context()
         .add_class("kanso-body-strong");
-    let month_chev = Image::from_icon_name(Some("pan-down-symbolic"), IconSize::Menu);
-    month_chev.set_pixel_size(12);
-    month_nav_inner.pack_start(&month_nav_label, false, false, 0);
-    month_nav_inner.pack_start(&month_chev, false, false, 0);
-    month_nav_btn.add(&month_nav_inner);
-    set_hand_cursor(&month_nav_btn);
+    month_pill_btn.add(&month_pill_label);
+    set_hand_cursor(&month_pill_btn);
 
+    let year_pill_btn = Button::new();
+    year_pill_btn.set_relief(gtk::ReliefStyle::None);
+    year_pill_btn.set_can_focus(false);
+    year_pill_btn.set_tooltip_text(Some("Choose year"));
+    year_pill_btn
+        .style_context()
+        .add_class("kanso-cal-nav-pill");
+    year_pill_btn.style_context().add_class("year-pill");
+    let year_pill_label = Label::new(Some(""));
+    year_pill_label
+        .style_context()
+        .add_class("kanso-body-strong");
+    year_pill_btn.add(&year_pill_label);
+    set_hand_cursor(&year_pill_btn);
+
+    let today_revealer = Revealer::new();
+    today_revealer.set_transition_type(RevealerTransitionType::Crossfade);
+    today_revealer.set_transition_duration(140);
+    today_revealer.set_reveal_child(false);
     let today_btn = Button::with_label("Today");
     today_btn.set_relief(gtk::ReliefStyle::None);
     today_btn.set_can_focus(false);
-    today_btn.style_context().add_class("kanso-cal-ghost-pill");
+    today_btn.set_tooltip_text(Some("Jump to today (Home / T)"));
+    today_btn.style_context().add_class("kanso-cal-today-pill");
     today_btn.style_context().add_class("kanso-micro-strong");
     set_hand_cursor(&today_btn);
+    today_revealer.add(&today_btn);
 
     let prev_btn = Button::new();
     prev_btn.set_relief(gtk::ReliefStyle::None);
     prev_btn.set_can_focus(false);
     prev_btn.style_context().add_class("kanso-cal-icon-btn");
-    let prev_img = Image::from_icon_name(Some("pan-start-symbolic"), IconSize::Menu);
+    let prev_img = Image::from_icon_name(Some("pan-up-symbolic"), IconSize::Menu);
     prev_img.set_pixel_size(14);
     prev_btn.set_image(Some(&prev_img));
     set_hand_cursor(&prev_btn);
@@ -2316,30 +2261,60 @@ pub fn run_daemon(paths: KansoCalendarPaths, show_on_start: bool) -> ExitCode {
     next_btn.set_relief(gtk::ReliefStyle::None);
     next_btn.set_can_focus(false);
     next_btn.style_context().add_class("kanso-cal-icon-btn");
-    let next_img = Image::from_icon_name(Some("pan-end-symbolic"), IconSize::Menu);
+    let next_img = Image::from_icon_name(Some("pan-down-symbolic"), IconSize::Menu);
     next_img.set_pixel_size(14);
     next_btn.set_image(Some(&next_img));
     set_hand_cursor(&next_btn);
 
-    nav_row.pack_start(&month_nav_btn, false, false, 0);
+    nav_row.pack_start(&month_pill_btn, false, false, 0);
+    nav_row.pack_start(&year_pill_btn, false, false, 0);
     nav_row.pack_end(&next_btn, false, false, 0);
     nav_row.pack_end(&prev_btn, false, false, 0);
-    nav_row.pack_end(&today_btn, false, false, 4);
+    nav_row.pack_end(&today_revealer, false, false, 4);
     cal_pane.pack_start(&nav_row, false, false, 0);
 
-    let grid_container = GtkBox::new(Orientation::Vertical, 0);
-    grid_container.set_size_request(-1, CAL_GRID_MIN_HEIGHT_PX);
-    grid_container.set_vexpand(true);
-    cal_pane.pack_start(&grid_container, true, true, 0);
+    // VSync-locked continuous Cairo calendar canvas (Days / Months / Years)
+    let calendar_canvas = CalendarCanvas::new(
+        now.date,
+        taskbar_hints.week_starts_on_sunday,
+        config.show_week_numbers,
+        locale_names.clone(),
+    );
+    cal_pane.pack_start(&calendar_canvas.widget(), true, true, 0);
 
+    // Interactive context footer: ISO week badge + relative day distance + clickable Plans action
     let cal_footer = GtkBox::new(Orientation::Horizontal, 6);
     cal_footer.style_context().add_class("kanso-cal-footer");
-    let footer_week_label = Label::new(Some("ISO W1"));
-    footer_week_label.style_context().add_class("kanso-micro");
-    let footer_status_label = Label::new(Some(""));
-    footer_status_label.style_context().add_class("kanso-micro");
+    let footer_week_label = Label::new(Some("W1"));
+    footer_week_label
+        .style_context()
+        .add_class("kanso-overline");
+    footer_week_label
+        .style_context()
+        .add_class("kanso-cal-footer-week");
+    let footer_rel_label = Label::new(Some("Today"));
+    footer_rel_label.style_context().add_class("kanso-micro");
+    footer_rel_label
+        .style_context()
+        .add_class("kanso-cal-footer-rel");
+
+    let footer_plans_btn = Button::new();
+    footer_plans_btn.set_relief(gtk::ReliefStyle::None);
+    footer_plans_btn.set_can_focus(false);
+    footer_plans_btn.set_tooltip_text(Some("Open plans for selected day"));
+    footer_plans_btn
+        .style_context()
+        .add_class("kanso-cal-footer-action");
+    let footer_plans_label = Label::new(Some("+ Add plan"));
+    footer_plans_label
+        .style_context()
+        .add_class("kanso-micro-strong");
+    footer_plans_btn.add(&footer_plans_label);
+    set_hand_cursor(&footer_plans_btn);
+
     cal_footer.pack_start(&footer_week_label, false, false, 0);
-    cal_footer.pack_end(&footer_status_label, false, false, 0);
+    cal_footer.pack_start(&footer_rel_label, false, false, 0);
+    cal_footer.pack_end(&footer_plans_btn, false, false, 0);
     cal_pane.pack_end(&cal_footer, false, false, 0);
 
     // ---- 2. Slide-Over Menu Slot (Revealer) ----
@@ -2649,10 +2624,8 @@ pub fn run_daemon(paths: KansoCalendarPaths, show_on_start: bool) -> ExitCode {
     // `window.show()` never flashes or un-hides them on subsequent opens.
     overlay.show_all();
     clock_sec_label.set_no_show_all(true);
-    today_btn.set_no_show_all(true);
     timer_header_status.set_no_show_all(true);
 
-    let now = LocalDateTime::now();
     let initial_timer_secs = config
         .timer_presets
         .iter()
@@ -2668,7 +2641,7 @@ pub fn run_daemon(paths: KansoCalendarPaths, show_on_start: bool) -> ExitCode {
         config,
         plans,
         zone_catalog,
-        locale_names: CalendarLocaleNames::from_env(),
+        locale_names,
         provider,
         backdrop: backdrop.clone(),
         window: window.clone(),
@@ -2690,16 +2663,21 @@ pub fn run_daemon(paths: KansoCalendarPaths, show_on_start: bool) -> ExitCode {
         view_year: now.date.year,
         view_month: now.date.month,
         selected_date: now.date,
-        zoom: CalendarZoom::Days,
-        cal_scroll_accum: 0.0,
         clock_hm_label,
         clock_sec_label,
         date_sub_label,
-        month_nav_label,
-        today_btn: today_btn.clone(),
-        grid_container,
+        month_pill_btn: month_pill_btn.clone(),
+        month_pill_label,
+        year_pill_btn: year_pill_btn.clone(),
+        year_pill_label,
+        today_revealer,
+        prev_btn: prev_btn.clone(),
+        next_btn: next_btn.clone(),
+        calendar_canvas: calendar_canvas.clone(),
         footer_week_label,
-        footer_status_label,
+        footer_rel_label,
+        footer_plans_btn: footer_plans_btn.clone(),
+        footer_plans_label,
         plans_date_label,
         plans_list_box,
         plans_entry: plans_entry.clone(),
@@ -2744,12 +2722,34 @@ pub fn run_daemon(paths: KansoCalendarPaths, show_on_start: bool) -> ExitCode {
     }));
     state.borrow_mut().self_weak = Rc::downgrade(&state);
 
+    // Wire CalendarCanvas callbacks to DaemonState
+    {
+        let st_hdr = Rc::downgrade(&state);
+        let st_sel = Rc::downgrade(&state);
+        calendar_canvas.set_callbacks(
+            move |year, month, zoom| {
+                if let Some(rc) = st_hdr.upgrade() {
+                    if let Ok(mut s) = rc.try_borrow_mut() {
+                        s.on_canvas_header_changed(year, month, zoom);
+                    }
+                }
+            },
+            move |date, open_plans| {
+                if let Some(rc) = st_sel.upgrade() {
+                    if let Ok(mut s) = rc.try_borrow_mut() {
+                        s.select_date_and_follow(date, open_plans);
+                    }
+                }
+            },
+        );
+    }
+
     // Initial render of internal views
     {
         let mut st = state.borrow_mut();
         st.apply_rail_orientation();
         st.refresh_clock_labels();
-        st.rebuild_calendar_grid();
+        st.sync_calendar_ui();
         st.rebuild_plans_list();
         st.sync_time_pill_label();
         st.rebuild_time_popover();
@@ -2767,11 +2767,13 @@ pub fn run_daemon(paths: KansoCalendarPaths, show_on_start: bool) -> ExitCode {
         });
     }
 
-    // Escape key dismisses active sub-editor first, then hides the flyout
+    // Keyboard navigation & layered Escape dismissal
     {
         let st = Rc::clone(&state);
-        window.connect_key_press_event(move |_, ev| {
-            if ev.keyval() == gtk::gdk::keys::constants::Escape {
+        window.connect_key_press_event(move |win, ev| {
+            use gtk::gdk::keys::constants as keys;
+            let key = ev.keyval();
+            if key == keys::Escape {
                 let mut s = st.borrow_mut();
                 if s.time_popover_open {
                     s.time_popover_open = false;
@@ -2785,12 +2787,71 @@ pub fn run_daemon(paths: KansoCalendarPaths, show_on_start: bool) -> ExitCode {
                     s.config.prune_empty_timer_presets();
                     let _ = s.config.save(&s.paths);
                     s.rebuild_timer_presets_ui();
+                } else if s.calendar_canvas.zoom() != CalendarZoom::Days {
+                    s.calendar_canvas.set_zoom(CalendarZoom::Days, true);
+                    s.refresh_calendar_header_and_footer();
                 } else {
                     s.hide();
                 }
                 return glib::Propagation::Stop;
             }
-            glib::Propagation::Proceed
+
+            // Do not hijack typing keys while an Entry widget has keyboard focus.
+            let focus_is_entry = win
+                .focused_widget()
+                .is_some_and(|w| w.downcast_ref::<Entry>().is_some());
+            if focus_is_entry {
+                return glib::Propagation::Proceed;
+            }
+
+            let mut s = st.borrow_mut();
+            match key {
+                keys::Left if s.calendar_canvas.zoom() == CalendarZoom::Days => {
+                    let next = s.selected_date.add_days(-1);
+                    s.select_date_and_follow(next, false);
+                    glib::Propagation::Stop
+                }
+                keys::Right if s.calendar_canvas.zoom() == CalendarZoom::Days => {
+                    let next = s.selected_date.add_days(1);
+                    s.select_date_and_follow(next, false);
+                    glib::Propagation::Stop
+                }
+                keys::Up if s.calendar_canvas.zoom() == CalendarZoom::Days => {
+                    let next = s.selected_date.add_days(-7);
+                    s.select_date_and_follow(next, false);
+                    glib::Propagation::Stop
+                }
+                keys::Down if s.calendar_canvas.zoom() == CalendarZoom::Days => {
+                    let next = s.selected_date.add_days(7);
+                    s.select_date_and_follow(next, false);
+                    glib::Propagation::Stop
+                }
+                keys::Page_Up => {
+                    s.calendar_canvas.step_page(-1);
+                    let (y, m) = s.calendar_canvas.view_ym();
+                    s.view_year = y;
+                    s.view_month = m;
+                    s.refresh_calendar_header_and_footer();
+                    glib::Propagation::Stop
+                }
+                keys::Page_Down => {
+                    s.calendar_canvas.step_page(1);
+                    let (y, m) = s.calendar_canvas.view_ym();
+                    s.view_year = y;
+                    s.view_month = m;
+                    s.refresh_calendar_header_and_footer();
+                    glib::Propagation::Stop
+                }
+                keys::Home | keys::t | keys::T => {
+                    s.jump_to_today();
+                    glib::Propagation::Stop
+                }
+                keys::Return | keys::KP_Enter if s.calendar_canvas.zoom() == CalendarZoom::Days => {
+                    s.open_plans_for_selected_date();
+                    glib::Propagation::Stop
+                }
+                _ => glib::Propagation::Proceed,
+            }
         });
     }
 
@@ -2836,118 +2897,74 @@ pub fn run_daemon(paths: KansoCalendarPaths, show_on_start: bool) -> ExitCode {
         });
     }
 
-    // Mouse-wheel & smooth trackpad stepping across Days / Months / Years
+    // Mouse-wheel & continuous trackpad scrolling across Days / Months / Years
     {
         let st = Rc::clone(&state);
         cal_event_box.connect_scroll_event(move |_, ev| {
-            let mut s = st.borrow_mut();
-            let delta = match ev.direction() {
-                ScrollDirection::Up => {
-                    s.cal_scroll_accum = 0.0;
-                    -1
-                }
-                ScrollDirection::Down => {
-                    s.cal_scroll_accum = 0.0;
-                    1
-                }
-                ScrollDirection::Smooth => {
-                    let (_, dy) = ev.scroll_deltas().unwrap_or((0.0, 0.0));
-                    if dy.abs() < 1e-4 {
-                        0
-                    } else {
-                        if (dy > 0.0 && s.cal_scroll_accum < 0.0)
-                            || (dy < 0.0 && s.cal_scroll_accum > 0.0)
-                        {
-                            s.cal_scroll_accum = 0.0;
-                        }
-                        s.cal_scroll_accum += dy;
-                        if s.cal_scroll_accum <= -1.0 {
-                            s.cal_scroll_accum = 0.0;
-                            -1
-                        } else if s.cal_scroll_accum >= 1.0 {
-                            s.cal_scroll_accum = 0.0;
-                            1
-                        } else {
-                            0
-                        }
-                    }
-                }
-                _ => 0,
-            };
-            if delta != 0 {
-                match s.zoom {
-                    CalendarZoom::Days => {
-                        let (ny, nm) = step_month(s.view_year, s.view_month, delta);
-                        s.view_year = ny;
-                        s.view_month = nm;
-                    }
-                    CalendarZoom::Months => s.view_year += delta,
-                    CalendarZoom::Years => s.view_year += delta * 12,
-                }
-                s.rebuild_calendar_grid();
-                return glib::Propagation::Stop;
+            let canvas = st.borrow().calendar_canvas.clone();
+            if canvas.handle_scroll_event(ev) {
+                glib::Propagation::Stop
+            } else {
+                glib::Propagation::Proceed
             }
-            glib::Propagation::Proceed
         });
     }
 
-    // Calendar navigation buttons
+    // Direct Month & Year picker buttons, Today jump, vertical ▲/▼ chevrons & footer Plans action
     {
         let st = Rc::clone(&state);
-        month_nav_btn.connect_clicked(move |_| {
-            let mut s = st.borrow_mut();
-            s.zoom = match s.zoom {
-                CalendarZoom::Days => CalendarZoom::Months,
-                CalendarZoom::Months => CalendarZoom::Years,
-                CalendarZoom::Years => CalendarZoom::Days,
+        month_pill_btn.connect_clicked(move |_| {
+            let canvas = st.borrow().calendar_canvas.clone();
+            let target = if canvas.zoom() == CalendarZoom::Months {
+                CalendarZoom::Days
+            } else {
+                CalendarZoom::Months
             };
-            s.rebuild_calendar_grid();
+            canvas.set_zoom(target, true);
+        });
+    }
+    {
+        let st = Rc::clone(&state);
+        year_pill_btn.connect_clicked(move |_| {
+            let canvas = st.borrow().calendar_canvas.clone();
+            let target = if canvas.zoom() == CalendarZoom::Years {
+                CalendarZoom::Days
+            } else {
+                CalendarZoom::Years
+            };
+            canvas.set_zoom(target, true);
         });
     }
     {
         let st = Rc::clone(&state);
         today_btn.connect_clicked(move |_| {
-            let mut s = st.borrow_mut();
-            let now = LocalDateTime::now();
-            s.today = now.date;
-            s.view_year = now.date.year;
-            s.view_month = now.date.month;
-            s.selected_date = now.date;
-            s.zoom = CalendarZoom::Days;
-            s.rebuild_calendar_grid();
-            s.rebuild_plans_list();
+            st.borrow_mut().jump_to_today();
+        });
+    }
+    {
+        let st = Rc::clone(&state);
+        date_sub_btn.connect_clicked(move |_| {
+            st.borrow_mut().jump_to_today();
         });
     }
     {
         let st = Rc::clone(&state);
         prev_btn.connect_clicked(move |_| {
-            let mut s = st.borrow_mut();
-            match s.zoom {
-                CalendarZoom::Days => {
-                    let (ny, nm) = step_month(s.view_year, s.view_month, -1);
-                    s.view_year = ny;
-                    s.view_month = nm;
-                }
-                CalendarZoom::Months => s.view_year -= 1,
-                CalendarZoom::Years => s.view_year -= 12,
-            }
-            s.rebuild_calendar_grid();
+            let canvas = st.borrow().calendar_canvas.clone();
+            canvas.step_page(-1);
         });
     }
     {
         let st = Rc::clone(&state);
         next_btn.connect_clicked(move |_| {
-            let mut s = st.borrow_mut();
-            match s.zoom {
-                CalendarZoom::Days => {
-                    let (ny, nm) = step_month(s.view_year, s.view_month, 1);
-                    s.view_year = ny;
-                    s.view_month = nm;
-                }
-                CalendarZoom::Months => s.view_year += 1,
-                CalendarZoom::Years => s.view_year += 12,
-            }
-            s.rebuild_calendar_grid();
+            let canvas = st.borrow().calendar_canvas.clone();
+            canvas.step_page(1);
+        });
+    }
+    {
+        let st = Rc::clone(&state);
+        footer_plans_btn.connect_clicked(move |_| {
+            st.borrow_mut().open_plans_for_selected_date();
         });
     }
 

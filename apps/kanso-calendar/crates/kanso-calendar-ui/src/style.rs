@@ -394,7 +394,7 @@ button.kanso-cal-rail-btn.active {
 
 /* Header clock & date */
 .kanso-cal-clock {
-    font-size: 1.85rem;
+    font-size: 1.92rem;
     font-weight: 300;
     color: @kanso_fg;
     font-feature-settings: "tnum";
@@ -408,25 +408,76 @@ button.kanso-cal-rail-btn.active {
     margin-bottom: 3px;
 }
 
-.kanso-cal-date-sub {
-    color: @kanso_fg_muted;
-}
-
-/* Month navigation */
-button.kanso-cal-month-btn {
+button.kanso-cal-date-sub-btn {
     background-color: transparent;
     background-image: none;
     border: 1px solid transparent;
     border-radius: 7px;
     padding: 3px 7px;
-    margin-left: -7px;
+    margin-right: -7px;
+    color: @kanso_fg_muted;
+    box-shadow: none;
+}
+
+button.kanso-cal-date-sub-btn:hover {
+    background-color: @kanso_hover;
+    border-color: @kanso_border;
+    color: @kanso_fg;
+}
+
+.kanso-cal-head-divider {
+    min-height: 1px;
+    background-color: @kanso_border;
+    margin: 9px 0px 8px 0px;
+}
+
+/* Direct Month & Year navigation pills */
+button.kanso-cal-nav-pill {
+    background-color: transparent;
+    background-image: none;
+    border: 1px solid transparent;
+    border-radius: 7px;
+    padding: 3px 7px;
+    min-height: 24px;
     color: @kanso_fg;
     box-shadow: none;
 }
 
-button.kanso-cal-month-btn:hover {
+button.kanso-cal-nav-pill.month-pill {
+    margin-left: -7px;
+}
+
+button.kanso-cal-nav-pill.year-pill {
+    color: @kanso_fg_muted;
+    font-feature-settings: "tnum";
+}
+
+button.kanso-cal-nav-pill:hover {
     background-color: @kanso_hover;
     border-color: @kanso_border;
+    color: @kanso_fg;
+}
+
+button.kanso-cal-nav-pill.active {
+    background-color: @kanso_active;
+    border-color: @kanso_accent;
+    color: @kanso_accent;
+}
+
+button.kanso-cal-today-pill {
+    background-color: alpha(@kanso_accent, 0.14);
+    background-image: none;
+    border: 1px solid alpha(@kanso_accent, 0.34);
+    border-radius: 999px;
+    padding: 2px 9px;
+    min-height: 22px;
+    color: @kanso_accent;
+    box-shadow: none;
+}
+
+button.kanso-cal-today-pill:hover {
+    background-color: @kanso_active;
+    border-color: @kanso_accent;
 }
 
 button.kanso-cal-icon-btn {
@@ -484,99 +535,52 @@ button.kanso-cal-accent-pill:hover {
     opacity: 0.92;
 }
 
-/* Calendar grid */
-.kanso-cal-wd {
+/* Calendar interactive footer */
+.kanso-cal-footer {
     color: @kanso_fg_muted;
-    padding: 2px 0px;
+    border-top: 1px solid @kanso_border;
+    padding-top: 8px;
+    margin-top: 6px;
 }
 
-.kanso-cal-wk {
-    color: alpha(@kanso_fg_muted, 0.55);
-    min-width: 22px;
+.kanso-cal-footer-week {
+    background-color: alpha(@kanso_fg, 0.06);
+    border-radius: 5px;
+    padding: 2px 6px;
+    color: @kanso_fg_muted;
     font-feature-settings: "tnum";
 }
 
-button.kanso-cal-day {
+.kanso-cal-footer-rel {
+    color: @kanso_fg_muted;
+}
+
+button.kanso-cal-footer-action {
     background-color: transparent;
     background-image: none;
     border: 1px solid transparent;
-    border-radius: 7px;
-    min-width: 32px;
-    min-height: 31px;
-    padding: 2px 0px 1px 0px;
-    color: @kanso_fg;
+    border-radius: 6px;
+    padding: 2px 7px;
+    margin-right: -7px;
+    min-height: 22px;
+    color: @kanso_fg_muted;
     box-shadow: none;
-    font-feature-settings: "tnum";
 }
 
-button.kanso-cal-day:hover {
+button.kanso-cal-footer-action:hover {
     background-color: @kanso_hover;
     border-color: @kanso_border;
+    color: @kanso_fg;
 }
 
-button.kanso-cal-day.muted {
-    color: alpha(@kanso_fg_muted, 0.48);
+button.kanso-cal-footer-action.has-plans {
+    color: @kanso_accent;
 }
 
-button.kanso-cal-day.weekend {
-    color: @kanso_fg_muted;
-}
-
-button.kanso-cal-day.selected {
+button.kanso-cal-footer-action.has-plans:hover {
     background-color: @kanso_active;
-    border-color: @kanso_accent;
-    color: @kanso_fg;
-    font-weight: 700;
-}
-
-button.kanso-cal-day.today {
-    background-color: @kanso_accent;
-    border-color: transparent;
-    color: @kanso_accent_fg;
-    font-weight: 700;
-}
-
-button.kanso-cal-day.today.selected {
-    box-shadow: inset 0px 0px 0px 1.5px alpha(@kanso_accent_fg, 0.35);
-}
-
-.kanso-cal-dot {
-    min-width: 3px;
-    min-height: 3px;
-    border-radius: 99px;
-    background-color: @kanso_accent;
-}
-
-button.kanso-cal-day.today .kanso-cal-dot {
-    background-color: @kanso_accent_fg;
-    opacity: 0.78;
-}
-
-button.kanso-cal-zoom-cell {
-    background-color: alpha(@kanso_fg, 0.05);
-    background-image: none;
-    border: 1px solid @kanso_border;
-    border-radius: 8px;
-    min-height: 38px;
-    color: @kanso_fg;
-    box-shadow: none;
-}
-
-button.kanso-cal-zoom-cell:hover {
-    background-color: @kanso_hover;
-    border-color: @kanso_outline;
-}
-
-button.kanso-cal-zoom-cell.current {
-    background-color: @kanso_accent;
-    border-color: transparent;
-    color: @kanso_accent_fg;
-    font-weight: 700;
-}
-
-.kanso-cal-footer {
-    color: @kanso_fg_muted;
-    padding-top: 8px;
+    border-color: alpha(@kanso_accent, 0.45);
+    color: @kanso_accent;
 }
 
 /* Menu headers & scrollable content */

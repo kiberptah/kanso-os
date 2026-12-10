@@ -477,6 +477,16 @@ class AcrylicContextMenuTests(unittest.TestCase):
         # Transient submenus/popovers/zoom reset cleanly on hide/reopen.
         self.assertIn("fn reset_transient_submenus_instant(&mut self)", win_rs)
         self.assertIn("self.reset_transient_submenus_instant();", win_rs)
+        # Continuous VSync Cairo calendar canvas with direct Month/Year pickers & interactive footer.
+        self.assertIn("calendar_canvas: CalendarCanvas,", win_rs)
+        self.assertIn("month_pill_btn.connect_clicked", win_rs)
+        self.assertIn("year_pill_btn.connect_clicked", win_rs)
+        self.assertIn("footer_plans_btn.connect_clicked", win_rs)
+        canvas_rs = (
+            REPO_ROOT / "apps/kanso-calendar/crates/kanso-calendar-ui/src/calendar_canvas.rs"
+        ).read_text(encoding="utf-8")
+        self.assertIn("pub fn handle_scroll_event(", canvas_rs)
+        self.assertIn("scroll_month_bracket(", canvas_rs)
 
         cal_patch = (REPO_ROOT / "packages/sfwbar/calendar-widget.patch").read_text(encoding="utf-8")
         self.assertIn('-  include("cal.widget")', cal_patch)

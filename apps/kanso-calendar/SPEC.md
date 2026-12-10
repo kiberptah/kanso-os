@@ -17,11 +17,12 @@
    * Resting state displays the minimalist Calendar pane alongside an integrated right-edge vertical icon column (`background: transparent` inside the unified acrylic surface) hosting **Plans**, **Timer**, and **Zones** (mirrored to the left edge on left-docked vertical taskbars).
    * Clicking any rail icon keeps the icon rail **stationary** while the Calendar smoothly slides aside (`GtkRevealer`, `SLIDE_LEFT` / `SLIDE_RIGHT`) and the selected panel slides into its vacated slot beside the rail. Clicking the active icon again collapses back to the resting single-pane Calendar.
    * Extensible module architecture: future modules append a rail icon without enlarging the resting calendar footprint.
-3. **Calendar Pane:**
-   * Live tabular clock (`HH:MM:SS`) and full date subtitle.
-   * Clickable Month/Year navigation title with in-place zoom (**Days → Months → Years**), conditional **Today** snap pill (only shown when browsing off the current month/view), and `‹` / `›` stepping (plus mouse-wheel month stepping).
-   * 7-column Monday-first (or Sunday-first per `sfwbar.config` `week_starts_on_sunday`) grid with ISO week numbers, solid `@kanso_accent` Today pill, selected-day outline, and up to 3 `@kanso_accent` indicator dots on dates with active plans/todos.
-   * Footer showing `ISO W<n>` and selected-day active plan count.
+3. **Calendar Pane (Continuous VSync Cairo Canvas):**
+   * Live tabular clock (`HH:MM:SS`) paired with a clickable full-date subtitle (`Jump to today`) and a hairline header divider.
+   * Direct split **Month** and **Year** header pills (`[ December ]` `[ 2026 ]`) for 1-click access to the 4×3 Months or 4×3 Years pickers (with smooth scale+crossfade transitions and active plan indicators), animated **Today** quick-jump pill (`GtkRevealer`), and vertical `▲` / `▼` chevrons aligned with vertical scroll direction.
+   * VSync-locked Cairo + Pango continuous week-strip canvas (`CalendarCanvas`) with sticky weekday headers, ISO week-number rail, 1-notch-per-month eased vertical glide on mouse wheel (chaining rapid ticks smoothly), 1:1 native-framerate touchpad scrolling with directional magnetic month snap on release, smooth month-prominence crossfading, micro month tags on the `1`st of adjacent months, soft top/bottom edge feathering while moving, subtle cursor spotlight, solid `@kanso_accent` Today pill, selected-day outline, and up to 3 `@kanso_accent` plan indicator dots.
+   * Full keyboard navigation (`Left`/`Right`/`Up`/`Down`, `PageUp`/`PageDown`, `Home`/`T` for Today, `Enter` to open Plans, layered `Escape`) and double-click on any date to jump straight into Plans.
+   * Interactive footer showing the selected ISO week badge (`W50`), relative day distance (`Today`, `Tomorrow`, `In 5 days`, `3 days ago`), and a clickable Plans quick-action chip (`2 plans ›` / `+ Add plan`).
 4. **Plans Panel (Schedule + To-Do + Smart Time Catch):**
    * Displays the selected date's **Schedule** items (accent bar + title + time/range, with hover delete) and checkable **To-Do** items (clickable completion toggle + hover delete), persisted atomically (`0600` temp-file + rename) to `~/.local/state/kanso/calendar-plans.json`.
    * Bottom composer arranged left-to-right: **`[ Time Selector ] [ "17:00 event or task..." ] [ + ]`**.
