@@ -1,0 +1,1 @@
+- Fixed a `kanso-notifications` toast hover-pause edge case where a timed toast (such as the 5-second screenshot notification) could drain `remaining_ms` to `0` and be treated as a sticky (`timeout_ms == 0`) toast instead of auto-dismissing on pointer leave.

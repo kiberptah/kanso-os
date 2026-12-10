@@ -1996,7 +1996,8 @@ fn pause_toast_timer(
         if let Some(src) = entry.source_id.take() {
             src.remove();
             let elapsed = now_epoch_ms().saturating_sub(entry.started_at_ms) as u32;
-            entry.remaining_ms = entry.remaining_ms.saturating_sub(elapsed);
+            // Never drain a timed toast to 0, which is reserved for sticky (timeout_ms == 0) toasts.
+            entry.remaining_ms = entry.remaining_ms.saturating_sub(elapsed).max(1);
         }
     }
 }
