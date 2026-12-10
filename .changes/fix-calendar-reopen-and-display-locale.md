@@ -1,0 +1,1 @@
+- Collapse open `kanso-calendar` side submenus (`Plans`/`Timer`/`Zones`), inline popovers, search, and zoom views on hide/reopen, and format both `sfwbar`'s taskbar clock and `kanso-calendar` month/weekday names using Display Language (`LC_ALL`/`LC_MESSAGES`/`LANG`) instead of Regional Formats (`LC_TIME`).

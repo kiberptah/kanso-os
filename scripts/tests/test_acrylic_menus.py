@@ -484,9 +484,16 @@ class AcrylicContextMenuTests(unittest.TestCase):
         self.assertIn("send_sibling_hide(&self.paths.volume_socket_path());", win_rs)
         self.assertIn("send_sibling_hide(&self.paths.launcher_socket_path());", win_rs)
 
+        # Transient submenus/popovers/zoom reset cleanly on hide/reopen.
+        self.assertIn("fn reset_transient_submenus_instant(&mut self)", win_rs)
+        self.assertIn("self.reset_transient_submenus_instant();", win_rs)
+
         cal_patch = (REPO_ROOT / "packages/sfwbar/calendar-widget.patch").read_text(encoding="utf-8")
         self.assertIn('-  include("cal.widget")', cal_patch)
         self.assertIn('+    action = Exec("kanso-calendar toggle")', cal_patch)
+        # Taskbar clock formats weekday/month names in the Display Language, not LC_TIME Regional Formats.
+        self.assertIn("+      time_loc = newlocale(LC_TIME_MASK, disp_loc, (locale_t)0);", cal_patch)
+        self.assertIn("+      prev_loc = uselocale(time_loc);", cal_patch)
 
 
 if __name__ == "__main__":

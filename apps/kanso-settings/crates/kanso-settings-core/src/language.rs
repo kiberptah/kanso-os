@@ -2742,7 +2742,7 @@ pub fn apply_language_config(
             "[DRY-RUN] exec systemctl --user set-environment {}",
             set_args.join(" ")
         ));
-        actions.push("[DRY-RUN] restart kanso-sfwbar, kanso-launcher".to_string());
+        actions.push("[DRY-RUN] restart kanso-sfwbar, kanso-launcher, kanso-calendar".to_string());
     } else if paths.is_live_home() && env_changed {
         let mut sys_cmd = Command::new("systemctl");
         sys_cmd.args(["--user", "set-environment"]);
@@ -2769,6 +2769,11 @@ pub fn apply_language_config(
             && crate::systemd_user::restart_user_unit_resetting_limit("kanso-launcher.service")
         {
             actions.push("[RESTARTED] kanso-launcher.service".to_string());
+        }
+        if crate::systemd_user::user_unit_active("kanso-calendar.service")
+            && crate::systemd_user::restart_user_unit_resetting_limit("kanso-calendar.service")
+        {
+            actions.push("[RESTARTED] kanso-calendar.service".to_string());
         }
     }
 

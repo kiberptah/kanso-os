@@ -1,5 +1,7 @@
 use serde::{Deserialize, Serialize};
+use std::ffi::{CStr, CString};
 use std::fmt;
+use std::ptr;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const MONTH_NAMES: [&str; 12] = [
@@ -315,9 +317,247 @@ pub fn row_iso_week(row_cells: &[CalendarCell], week_starts_on_sunday: bool) -> 
         .map_or(1, |c| c.date.iso_week())
 }
 
+/// Resolves the user's Display Language locale (`LC_ALL` -> `LC_MESSAGES` -> `LANG`),
+/// intentionally ignoring `LC_TIME` so Regional Formats (e.g. `de_DE.UTF-8` for 24h /
+/// DD.MM.YYYY / Monday-first) never override the UI's display language.
+pub fn display_locale_name() -> Option<String> {
+    for var in ["LC_ALL", "LC_MESSAGES", "LANG"] {
+        if let Ok(val) = std::env::var(var) {
+            let trimmed = val.trim();
+            if !trimmed.is_empty() {
+                return Some(trimmed.to_string());
+            }
+        }
+    }
+    None
+}
+
+/// Localized month and weekday display names resolved from the user's Display Language.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CalendarLocaleNames {
+    pub months: [String; 12],
+    pub months_short: [String; 12],
+    pub weekdays_mon: [String; 7],
+    pub weekdays_short_mon: [String; 7],
+}
+
+impl Default for CalendarLocaleNames {
+    fn default() -> Self {
+        Self::english()
+    }
+}
+
+impl CalendarLocaleNames {
+    pub fn english() -> Self {
+        Self {
+            months: MONTH_NAMES.map(str::to_string),
+            months_short: MONTH_SHORT_NAMES.map(str::to_string),
+            weekdays_mon: WEEKDAY_NAMES_MON.map(str::to_string),
+            weekdays_short_mon: WEEKDAY_SHORT_MON.map(str::to_string),
+        }
+    }
+
+    pub fn from_env() -> Self {
+        Self::for_locale(display_locale_name().as_deref())
+    }
+
+    /// Loads month and weekday names for `locale` using POSIX `nl_langinfo_l`,
+    /// falling back cleanly to English if `locale` is English/C/POSIX or unavailable.
+    pub fn for_locale(locale: Option<&str>) -> Self {
+        let Some(raw) = locale.map(str::trim).filter(|s| !s.is_empty()) else {
+            return Self::english();
+        };
+        let lower = raw.to_ascii_lowercase();
+        if lower == "c"
+            || lower == "posix"
+            || lower.starts_with("c.")
+            || lower == "en"
+            || lower.starts_with("en_")
+            || lower.starts_with("en-")
+        {
+            return Self::english();
+        }
+        let Ok(c_loc) = CString::new(raw) else {
+            return Self::english();
+        };
+
+        // SAFETY: `c_loc` is a valid NUL-terminated C string; `newlocale` returns
+        // a valid locale handle or NULL, and we always free non-null handles.
+        let loc = unsafe { libc::newlocale(libc::LC_TIME_MASK, c_loc.as_ptr(), ptr::null_mut()) };
+        if loc.is_null() {
+            return Self::english();
+        }
+
+        let query = |item: libc::nl_item, fallback: &str| -> String {
+            // SAFETY: `loc` is a valid non-null `locale_t` returned by `newlocale`.
+            let ptr = unsafe { libc::nl_langinfo_l(item, loc) };
+            if ptr.is_null() {
+                return fallback.to_string();
+            }
+            // SAFETY: `nl_langinfo_l` returns a NUL-terminated string valid for `loc`'s lifetime.
+            let raw_s = unsafe { CStr::from_ptr(ptr) }.to_string_lossy();
+            let cleaned = raw_s.trim().trim_end_matches('.');
+            if cleaned.is_empty() {
+                fallback.to_string()
+            } else {
+                title_case_first(cleaned)
+            }
+        };
+
+        const MON_ITEMS: [libc::nl_item; 12] = [
+            libc::MON_1,
+            libc::MON_2,
+            libc::MON_3,
+            libc::MON_4,
+            libc::MON_5,
+            libc::MON_6,
+            libc::MON_7,
+            libc::MON_8,
+            libc::MON_9,
+            libc::MON_10,
+            libc::MON_11,
+            libc::MON_12,
+        ];
+        const ABMON_ITEMS: [libc::nl_item; 12] = [
+            libc::ABMON_1,
+            libc::ABMON_2,
+            libc::ABMON_3,
+            libc::ABMON_4,
+            libc::ABMON_5,
+            libc::ABMON_6,
+            libc::ABMON_7,
+            libc::ABMON_8,
+            libc::ABMON_9,
+            libc::ABMON_10,
+            libc::ABMON_11,
+            libc::ABMON_12,
+        ];
+        // POSIX DAY_1 is Sunday, DAY_2 is Monday .. DAY_7 is Saturday.
+        const DAY_ITEMS_MON: [libc::nl_item; 7] = [
+            libc::DAY_2,
+            libc::DAY_3,
+            libc::DAY_4,
+            libc::DAY_5,
+            libc::DAY_6,
+            libc::DAY_7,
+            libc::DAY_1,
+        ];
+        const ABDAY_ITEMS_MON: [libc::nl_item; 7] = [
+            libc::ABDAY_2,
+            libc::ABDAY_3,
+            libc::ABDAY_4,
+            libc::ABDAY_5,
+            libc::ABDAY_6,
+            libc::ABDAY_7,
+            libc::ABDAY_1,
+        ];
+
+        let months = std::array::from_fn(|i| query(MON_ITEMS[i], MONTH_NAMES[i]));
+        let months_short = std::array::from_fn(|i| query(ABMON_ITEMS[i], MONTH_SHORT_NAMES[i]));
+        let weekdays_mon = std::array::from_fn(|i| query(DAY_ITEMS_MON[i], WEEKDAY_NAMES_MON[i]));
+        let weekdays_short_mon = std::array::from_fn(|i| {
+            let s = query(ABDAY_ITEMS_MON[i], WEEKDAY_SHORT_MON[i]);
+            s.chars().take(3).collect()
+        });
+
+        // SAFETY: `loc` is non-null and no longer referenced after this point.
+        unsafe { libc::freelocale(loc) };
+
+        Self {
+            months,
+            months_short,
+            weekdays_mon,
+            weekdays_short_mon,
+        }
+    }
+
+    pub fn month_name(&self, month_1_to_12: u8) -> &str {
+        &self.months[(month_1_to_12.saturating_sub(1) as usize).min(11)]
+    }
+
+    pub fn month_short(&self, month_1_to_12: u8) -> &str {
+        &self.months_short[(month_1_to_12.saturating_sub(1) as usize).min(11)]
+    }
+
+    pub fn weekday_name_mon0(&self, mon0: u8) -> &str {
+        &self.weekdays_mon[(mon0 as usize).min(6)]
+    }
+
+    pub fn weekday_headers(&self, week_starts_on_sunday: bool) -> [&str; 7] {
+        if week_starts_on_sunday {
+            [
+                &self.weekdays_short_mon[6],
+                &self.weekdays_short_mon[0],
+                &self.weekdays_short_mon[1],
+                &self.weekdays_short_mon[2],
+                &self.weekdays_short_mon[3],
+                &self.weekdays_short_mon[4],
+                &self.weekdays_short_mon[5],
+            ]
+        } else {
+            [
+                &self.weekdays_short_mon[0],
+                &self.weekdays_short_mon[1],
+                &self.weekdays_short_mon[2],
+                &self.weekdays_short_mon[3],
+                &self.weekdays_short_mon[4],
+                &self.weekdays_short_mon[5],
+                &self.weekdays_short_mon[6],
+            ]
+        }
+    }
+
+    pub fn format_long_subtitle(&self, date: CivilDate) -> String {
+        format!(
+            "{}, {} {}",
+            self.weekday_name_mon0(date.weekday_mon0()),
+            self.month_short(date.month),
+            date.day
+        )
+    }
+
+    pub fn format_short(&self, date: CivilDate) -> String {
+        format!("{} {}", self.month_short(date.month), date.day)
+    }
+}
+
+fn title_case_first(s: &str) -> String {
+    let mut chars = s.chars();
+    let Some(first) = chars.next() else {
+        return String::new();
+    };
+    let mut out = String::with_capacity(s.len());
+    for c in first.to_uppercase() {
+        out.push(c);
+    }
+    out.push_str(chars.as_str());
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn locale_names_default_english_and_honor_explicit_display_locale() {
+        let en = CalendarLocaleNames::for_locale(Some("en_US.UTF-8"));
+        assert_eq!(en.month_name(12), "December");
+        assert_eq!(
+            en.weekday_headers(false),
+            ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"]
+        );
+        assert_eq!(en.weekday_headers(true)[0], "Su");
+
+        let fallback = CalendarLocaleNames::for_locale(Some("xx_INVALID.UTF-8"));
+        assert_eq!(fallback, en);
+
+        // If de_DE.UTF-8 is compiled on this host, verify localized names resolve cleanly.
+        let de = CalendarLocaleNames::for_locale(Some("de_DE.UTF-8"));
+        if de.month_name(12) != "December" {
+            assert_eq!(de.month_name(12), "Dezember");
+            assert_eq!(de.weekday_name_mon0(3), "Donnerstag");
+        }
+    }
 
     #[test]
     fn civil_roundtrip_and_leap_years() {

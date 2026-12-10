@@ -281,3 +281,45 @@ diff -ruN a/src/ipc/wayfire-workspaces.c b/src/ipc/wayfire-workspaces.c
    if(wf_audio_views)
    {
      g_hash_table_remove_all(wf_audio_views);
+diff -ruN a/src/exprlib.c b/src/exprlib.c
+--- a/src/exprlib.c	2026-12-02 20:08:27.004536061 -0500
++++ b/src/exprlib.c	2026-12-10 21:05:00.000000000 +0300
+@@ -258,8 +258,36 @@
+     g_time_zone_unref(tz);
+   }
+ 
+-  str = g_date_time_format (time, (np>0)? value_get_string(p[0]) :
+-      "%a %b %d %H:%M:%S %Y" );
++  {
++    /* Format weekday/month names using the user's Display Language
++     * (LC_ALL -> LC_MESSAGES -> LANG) rather than Regional Formats (LC_TIME),
++     * so selecting e.g. English UI + European regional formats never renders
++     * German/Russian weekday or month names on an English taskbar clock. */
++    const gchar *disp_loc = g_getenv("LC_ALL");
++    locale_t time_loc = (locale_t)0;
++    locale_t prev_loc = (locale_t)0;
++
++    if(!disp_loc || !*disp_loc)
++      disp_loc = g_getenv("LC_MESSAGES");
++    if(!disp_loc || !*disp_loc)
++      disp_loc = g_getenv("LANG");
++    if(!disp_loc || !*disp_loc)
++      disp_loc = setlocale(LC_MESSAGES, NULL);
++
++    if(disp_loc && *disp_loc)
++      time_loc = newlocale(LC_TIME_MASK, disp_loc, (locale_t)0);
++    if(time_loc != (locale_t)0)
++      prev_loc = uselocale(time_loc);
++
++    str = g_date_time_format (time, (np>0)? value_get_string(p[0]) :
++        "%a %b %d %H:%M:%S %Y" );
++
++    if(time_loc != (locale_t)0)
++    {
++      uselocale(prev_loc);
++      freelocale(time_loc);
++    }
++  }
+   g_date_time_unref(time);
+ 
+   return value_new_string(str);

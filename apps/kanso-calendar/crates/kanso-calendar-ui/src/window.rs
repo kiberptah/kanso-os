@@ -17,8 +17,7 @@ use gtk::{
     WindowType,
 };
 use kanso_calendar_core::calendar::{
-    build_month_grid, row_iso_week, step_month, CivilDate, LocalDateTime, MONTH_NAMES,
-    MONTH_SHORT_NAMES, WEEKDAY_SHORT_MON, WEEKDAY_SHORT_SUN,
+    build_month_grid, row_iso_week, step_month, CalendarLocaleNames, CivilDate, LocalDateTime,
 };
 use kanso_calendar_core::ipc::{send_sibling_hide, IpcRequest, IpcResponse};
 use kanso_calendar_core::model::{
@@ -230,6 +229,7 @@ struct DaemonState {
     config: CalendarConfig,
     plans: PlansStore,
     zone_catalog: Vec<ZoneCatalogEntry>,
+    locale_names: CalendarLocaleNames,
 
     provider: CssProvider,
     backdrop: Window,
@@ -523,6 +523,36 @@ impl DaemonState {
         true
     }
 
+    /// Immediately collapses all transient submenus/sub-views (Plans/Timer/Zones
+    /// rail drawer, Plans time popover, Timer preset editor, Zones search, and
+    /// Months/Years calendar zoom) without animating, so reopening the widget
+    /// always starts cleanly in the compact Calendar view.
+    fn reset_transient_submenus_instant(&mut self) {
+        if self.timer_editing {
+            self.timer_editing = false;
+            self.config.prune_empty_timer_presets();
+            let _ = self.config.save(&self.paths);
+        }
+        self.time_popover_open = false;
+        self.time_popover_revealer.set_transition_duration(0);
+        self.time_popover_revealer.set_reveal_child(false);
+        self.time_popover_revealer.set_transition_duration(140);
+
+        self.zone_search_open = false;
+        self.zone_search_query.clear();
+        self.zoom = CalendarZoom::Days;
+
+        let had_panel = self.active_panel.is_some();
+        self.active_panel = None;
+        self.menu_revealer.set_transition_duration(0);
+        self.menu_revealer.set_reveal_child(false);
+        self.menu_revealer.set_transition_duration(MENU_SLIDE_MS);
+        if had_panel {
+            self.window.resize(COLLAPSED_WIDTH_PX, 1);
+        }
+        self.sync_rail_buttons();
+    }
+
     fn show(&mut self, output: Option<String>, panel: Option<RailPanel>) {
         // Mutual exclusion: dismiss sibling Kanso taskbar/shell popups if open.
         send_sibling_hide(&self.paths.launcher_socket_path());
@@ -536,6 +566,10 @@ impl DaemonState {
 
         if let Some(p) = panel {
             self.set_active_panel(Some(p));
+        } else if !was_visible || was_closing {
+            // Reopening via clock click / `toggle` / `show` always lands on the
+            // collapsed Calendar view without leaving previous submenus open.
+            self.reset_transient_submenus_instant();
         }
 
         self.refresh_clock_labels();
@@ -574,6 +608,9 @@ impl DaemonState {
         reset_window_cursor(&self.window);
         self.visible = false;
         self.last_backdrop_input_shape = None;
+        // Collapse any open side panel / popover / zoom while hidden so the next
+        // open starts cleanly in the resting Calendar state without mid-retract jank.
+        self.reset_transient_submenus_instant();
     }
 
     fn hide(&mut self) {
@@ -626,6 +663,7 @@ impl DaemonState {
     fn reload_all(&mut self) {
         self.config = CalendarConfig::load(&self.paths);
         self.plans = PlansStore::load(&self.paths);
+        self.locale_names = CalendarLocaleNames::from_env();
         self.refresh_anchor(None);
         reload_provider(&self.provider, &self.paths, &self.anchor);
         self.refresh_clock_labels();
@@ -712,7 +750,7 @@ impl DaemonState {
             self.clock_sec_label.hide();
         }
         self.date_sub_label
-            .set_text(&now.date.format_long_subtitle());
+            .set_text(&self.locale_names.format_long_subtitle(now.date));
 
         if self.sync_date_rollover(now.date) {
             self.rebuild_calendar_grid();
@@ -729,7 +767,7 @@ impl DaemonState {
         let nav_title = match self.zoom {
             CalendarZoom::Days => format!(
                 "{} {}",
-                MONTH_NAMES[(self.view_month.saturating_sub(1) as usize).min(11)],
+                self.locale_names.month_name(self.view_month),
                 self.view_year
             ),
             CalendarZoom::Months => format!("{}", self.view_year),
@@ -765,11 +803,9 @@ impl DaemonState {
                     wk_hd.style_context().add_class("kanso-cal-wk");
                     grid.attach(&wk_hd, 0, 0, 1, 1);
                 }
-                let wd_names = if self.taskbar_hints.week_starts_on_sunday {
-                    WEEKDAY_SHORT_SUN
-                } else {
-                    WEEKDAY_SHORT_MON
-                };
+                let wd_names = self
+                    .locale_names
+                    .weekday_headers(self.taskbar_hints.week_starts_on_sunday);
                 for (i, wd) in wd_names.iter().enumerate() {
                     let lbl = Label::new(Some(wd));
                     lbl.style_context().add_class("kanso-micro-strong");
@@ -858,7 +894,7 @@ impl DaemonState {
                 grid.set_row_spacing(6);
                 grid.set_row_homogeneous(true);
                 grid.set_vexpand(true);
-                for (idx, short) in MONTH_SHORT_NAMES.iter().enumerate() {
+                for (idx, short) in self.locale_names.months_short.iter().enumerate() {
                     let m = (idx + 1) as u8;
                     let btn = Button::with_label(short);
                     btn.set_relief(gtk::ReliefStyle::None);
@@ -929,17 +965,20 @@ impl DaemonState {
         let status = if active_cnt > 0 {
             format!(
                 "{} · {active_cnt} active",
-                self.selected_date.format_short()
+                self.locale_names.format_short(self.selected_date)
             )
         } else {
-            format!("{} · Clear", self.selected_date.format_short())
+            format!(
+                "{} · Clear",
+                self.locale_names.format_short(self.selected_date)
+            )
         };
         self.footer_status_label.set_text(&status);
     }
 
     fn rebuild_plans_list(&self) {
         self.plans_date_label
-            .set_text(&self.selected_date.format_short());
+            .set_text(&self.locale_names.format_short(self.selected_date));
 
         for child in self.plans_list_box.children() {
             self.plans_list_box.remove(&child);
@@ -2629,6 +2668,7 @@ pub fn run_daemon(paths: KansoCalendarPaths, show_on_start: bool) -> ExitCode {
         config,
         plans,
         zone_catalog,
+        locale_names: CalendarLocaleNames::from_env(),
         provider,
         backdrop: backdrop.clone(),
         window: window.clone(),
