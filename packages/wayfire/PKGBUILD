@@ -3,7 +3,7 @@
 
 pkgname=wayfire
 pkgver=0.11.0
-pkgrel=1.58
+pkgrel=1.59
 pkgdesc='3D Wayland compositor with Kanso OS Acrylic Kawase blur shader and ext-toplevel capture support'
 arch=('x86_64')
 url='https://wayfire.org/'
@@ -100,7 +100,7 @@ b2sums=(
   '400b71cc085084098e9f8fdfbbe2dc472234b8c17d5c879182c4faca822fa256b1ea943b1a8db7e4276c40e60f9a667b5119d0897ddb2a84b7b1189bb4700beb'
   '7df00f46ff0e0d57da4739d2113f270d2f259b869820b4fb4be985667324c2f1d6a7e9eb9a829738edc4a90addda4f87214978214a9f984a03b0a5917e193638'
   '3bc0772a58194dcd8973df31e34dcd4af6cb989c58d5c754be051298e283f3fd12b2b960f743ee12760b42ab1cbaa86a56dece374e94950df11e261704f88663'
-  '7e720a2d23d52ed61b78ba845cdcb994caba082175b71b65094cc5bf6c6616554ffb006485d2278a835be7cc3ceca3353ec9f476684fe49ec6e3258d8740dbb4'
+  'd220c1422da3e566da7d0c15e40fe2daa096878825b3c37a7d93e00b458aaa0c26c1453750328f66970d564adf58e0503512f357e65d4dd9d20fc4625dfe6bd7'
   'c6ca2639ba81de998a5fc2acd0a13ac7c4eb095bbce3676dd2ca1783c88df8f36be0c06b8b659bbf21cc219777b44afebca9d919358e340142d05975864bfbd2'
   'f0f6ca1750148652948209b2088411f209d21c55d15da149499ea563e64184a7736fb96db9a74493af70274b334a207e8e581db28c987a132c3ea5d7732adc06'
   '2bc6d6a406664fb9a60c8e91a6090dc396add8812e0171a8b43396832182ba8454a3ed30596f102ef57fac1d4e4109219aec258e71009f331461d2838332ed9c'
@@ -178,7 +178,7 @@ prepare() {
   # Expose view-show-window-menu IPC event, wm-actions/set-maximized, and wm-actions/set-comfort-size
   patch -Np1 -i "${srcdir}/window-menu-ipc-and-comfort-size.patch"
 
-  # macOS Mission Control-style proportional mosaic layout, system-accent hover highlight, Kanso window-header overlay with flush close button, and backdrop scrim in scale
+  # macOS Mission Control-style proportional mosaic layout, Kanso window-header overlay, pre-laid-out workspace switching, interactive workspace schematic selector, and cross-workspace drag-and-drop in scale
   patch -Np1 -i "${srcdir}/scale-mosaic.patch"
 
   # Shrink oversized or missing restored window targets to centered 4:3 comfort size on any non-drag unmaximize/untile and preserve drag_start_ws in move
