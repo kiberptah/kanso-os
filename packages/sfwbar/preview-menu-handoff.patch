@@ -210,7 +210,7 @@ diff --git a/src/gui/winpreview.c b/src/gui/winpreview.c
 @@ -33,6 +34,7 @@
  #define WINPREVIEW_SWITCH_DELAY_MS 300
  #define WINPREVIEW_HIDE_DELAY_MS 200
- #define WINPREVIEW_PEEK_DELAY_MS 300
+ #define WINPREVIEW_PEEK_DELAY_MS 500
 +#define WINPREVIEW_HANDOFF_TIMEOUT_MS 200
  
  typedef struct _preview_card {

@@ -1,0 +1,1 @@
+- **sfwbar:** Increased window preview hover-to-focus (peek) delay (`WINPREVIEW_PEEK_DELAY_MS`) from 300 ms to 500 ms to match the 500 ms taskbar hover delay.
