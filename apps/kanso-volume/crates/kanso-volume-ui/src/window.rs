@@ -1,6 +1,4 @@
-use crate::extrude::{
-    apply_extruded_classes, ExtrudeAnimator, ExtrudeSeam, SurfaceExtrudeAnimator,
-};
+use crate::extrude::{apply_extruded_classes, ExtrudeAnimator, ExtrudeSeam};
 use crate::layer_shell::{self, Edge, KeyboardMode};
 use crate::pulse::PulseClient;
 use crate::style::{create_provider, reload_provider};
@@ -88,8 +86,9 @@ struct DaemonState {
     master_device_label: Label,
     output_chevron: Image,
     output_scrim: EventBox,
-    output_drawer: EventBox,
-    output_extrude_anim: Rc<SurfaceExtrudeAnimator>,
+    output_window: Window,
+    output_surface: GtkBox,
+    output_extrude_anim: Rc<ExtrudeAnimator>,
     output_list_box: GtkBox,
     output_expanded: bool,
     visible_outputs: Vec<OutputDevice>,
@@ -163,10 +162,70 @@ impl DaemonState {
         }
     }
 
+    fn reposition_output_window(&mut self) -> Option<(i32, i32)> {
+        let (btn_x, btn_y) = self.output_btn.translate_coordinates(&self.window, 0, 0)?;
+        let btn_w = self.output_btn.allocated_width().max(1);
+        let win_w = self.window.allocated_width().max(POPUP_WIDTH_PX);
+        let win_h = self.window.allocated_height().max(1);
+
+        self.output_surface.set_size_request(btn_w, -1);
+        let (_, nat_h) = self.output_surface.preferred_height_for_width(btn_w);
+
+        let backdrop_h = self.backdrop.allocated_height();
+        let (drawer_h, anchor_top, anchor_bottom, margin_top, margin_bottom) =
+            if self.anchor.anchor_bottom {
+                let bottom_offset = (self.anchor.margin_bottom + (win_h - btn_y)).max(0);
+                let screen_avail = if backdrop_h > 0 {
+                    (backdrop_h - bottom_offset - 8).max(60)
+                } else {
+                    OUTPUTS_MAX_HEIGHT_PX + 24
+                };
+                let h = nat_h.clamp(1, screen_avail);
+                (h, false, true, 0, bottom_offset)
+            } else {
+                let top_offset = (self.anchor.margin_top + btn_y).max(0);
+                let screen_avail = (top_offset - 8).max(60);
+                let h = nat_h.clamp(1, screen_avail);
+                let m_top = (top_offset - h).max(0);
+                (h, true, false, m_top, 0)
+            };
+
+        self.output_window.set_size_request(btn_w, drawer_h);
+        self.output_window.resize(btn_w, drawer_h);
+
+        if layer_shell::is_supported() {
+            layer_shell::set_layer(
+                &self.output_window,
+                layer_shell::surface_layer_to_layer(self.anchor.layer),
+            );
+            layer_shell::set_anchor(&self.output_window, Edge::Top, anchor_top);
+            layer_shell::set_anchor(&self.output_window, Edge::Bottom, anchor_bottom);
+            layer_shell::set_margin(&self.output_window, Edge::Top, margin_top);
+            layer_shell::set_margin(&self.output_window, Edge::Bottom, margin_bottom);
+
+            if self.anchor.anchor_left {
+                let m_left = (self.anchor.margin_left + btn_x).max(0);
+                layer_shell::set_anchor(&self.output_window, Edge::Left, true);
+                layer_shell::set_anchor(&self.output_window, Edge::Right, false);
+                layer_shell::set_margin(&self.output_window, Edge::Left, m_left);
+                layer_shell::set_margin(&self.output_window, Edge::Right, 0);
+            } else {
+                let right_inset = (win_w - (btn_x + btn_w)).max(0);
+                let m_right = (self.anchor.margin_right + right_inset).max(0);
+                layer_shell::set_anchor(&self.output_window, Edge::Left, false);
+                layer_shell::set_anchor(&self.output_window, Edge::Right, true);
+                layer_shell::set_margin(&self.output_window, Edge::Left, 0);
+                layer_shell::set_margin(&self.output_window, Edge::Right, m_right);
+            }
+        }
+
+        Some((btn_w, drawer_h))
+    }
+
     fn collapse_output_immediately(&mut self) {
         self.output_expanded = false;
-        self.output_extrude_anim.cancel_closed();
-        self.output_drawer.hide();
+        self.output_extrude_anim.cancel();
+        self.output_window.hide();
         self.output_scrim.hide();
         self.output_chevron
             .set_from_icon_name(Some("pan-up-symbolic"), IconSize::Menu);
@@ -176,7 +235,8 @@ impl DaemonState {
     fn set_output_expanded(&mut self, expanded: bool) {
         let can_expand = self.visible_outputs.len() > 1;
         let next = expanded && can_expand;
-        let changed = self.output_expanded != next;
+        let was_closing = self.output_extrude_anim.is_closing();
+        let was_visible = self.output_window.is_visible();
         self.output_expanded = next;
         self.output_chevron.set_from_icon_name(
             Some(if next {
@@ -190,11 +250,13 @@ impl DaemonState {
         if next {
             set_css_class(&self.output_btn, "expanded", true);
             self.output_scrim.show();
-            self.output_drawer.show();
-            if changed || self.output_extrude_anim.progress() < 0.999 {
+            self.reposition_output_window();
+            if !was_visible || was_closing {
                 self.output_extrude_anim.open(ExtrudeSeam::Bottom);
             }
-        } else if self.output_drawer.is_visible() && self.window.is_mapped() && self.visible {
+            self.output_window.show();
+        } else if self.output_window.is_visible() && self.output_window.is_mapped() && self.visible
+        {
             let weak = self.self_weak.clone();
             self.output_extrude_anim
                 .close(ExtrudeSeam::Bottom, move |opened| {
@@ -202,7 +264,7 @@ impl DaemonState {
                         if let Some(rc) = weak.upgrade() {
                             let st = rc.borrow();
                             if !st.output_expanded {
-                                st.output_drawer.hide();
+                                st.output_window.hide();
                                 st.output_scrim.hide();
                                 set_css_class(&st.output_btn, "expanded", false);
                             }
@@ -210,8 +272,8 @@ impl DaemonState {
                     }
                 });
         } else {
-            self.output_extrude_anim.cancel_closed();
-            self.output_drawer.hide();
+            self.output_extrude_anim.cancel();
+            self.output_window.hide();
             self.output_scrim.hide();
             set_css_class(&self.output_btn, "expanded", false);
         }
@@ -340,6 +402,9 @@ impl DaemonState {
             self.output_list_box.pack_start(&row_btn, false, false, 0);
         }
         self.output_list_box.show_all();
+        if self.output_expanded && self.output_window.is_visible() {
+            self.reposition_output_window();
+        }
     }
 
     fn sync_mic_ui(&self, snap: &AudioSnapshot) {
@@ -571,6 +636,10 @@ impl DaemonState {
                     &self.backdrop,
                     layer_shell::surface_layer_to_layer(self.anchor.layer),
                 );
+                layer_shell::set_layer(
+                    &self.output_window,
+                    layer_shell::surface_layer_to_layer(self.anchor.layer),
+                );
                 layer_shell::apply_anchor_geometry(&self.window, &self.anchor);
             }
             self.last_backdrop_input_shape = None;
@@ -582,6 +651,9 @@ impl DaemonState {
             self.last_backdrop_input_shape = None;
         }
         self.last_popup_size = (w, h);
+        if self.output_expanded && self.output_window.is_visible() {
+            self.reposition_output_window();
+        }
     }
 
     fn reload_theme_and_anchor(&mut self) {
@@ -646,6 +718,7 @@ impl DaemonState {
                 let monitor = effective_output.as_deref().and_then(find_monitor_by_name);
                 layer_shell::set_monitor(&self.backdrop, monitor.as_ref());
                 layer_shell::set_monitor(&self.window, monitor.as_ref());
+                layer_shell::set_monitor(&self.output_window, monitor.as_ref());
                 self.last_output = effective_output;
             }
             layer_shell::set_keyboard_mode(&self.window, KeyboardMode::OnDemand);
@@ -709,6 +782,7 @@ impl DaemonState {
             return;
         }
         self.stop_apps_height_anim();
+        self.collapse_output_immediately();
         if layer_shell::is_supported() {
             layer_shell::set_keyboard_mode(&self.window, KeyboardMode::None);
         }
@@ -1411,13 +1485,35 @@ pub fn run_daemon(paths: KansoVolumePaths, show_on_start: bool) -> Result<(), St
     output_scrim.add_events(EventMask::BUTTON_PRESS_MASK | EventMask::SCROLL_MASK);
     root_overlay.add_overlay(&output_scrim);
 
-    // Opaque extruded audio device menu emerging seamlessly upwards from output_btn
-    let output_drawer = EventBox::new();
-    output_drawer.set_visible_window(false);
-    output_drawer.set_above_child(false);
-    output_drawer.add_events(EventMask::BUTTON_PRESS_MASK | EventMask::SCROLL_MASK);
-    output_drawer.connect_button_press_event(|_, _| glib::Propagation::Stop);
-    output_drawer.connect_scroll_event(|_, _| glib::Propagation::Stop);
+    // Separate layer-shell surface for the opaque extruded audio output menu so it can
+    // extrude upwards directly from output_btn up to OUTPUTS_MAX_HEIGHT_PX even when the
+    // playback sources section is short, without altering the main popup's layout or height.
+    let output_window = Window::new(WindowType::Toplevel);
+    output_window.set_title("Kanso Volume Outputs");
+    output_window.set_decorated(false);
+    output_window.set_resizable(false);
+    output_window.set_skip_taskbar_hint(true);
+    output_window.set_skip_pager_hint(true);
+    output_window.set_accept_focus(false);
+    output_window.set_app_paintable(true);
+    output_window
+        .style_context()
+        .add_class("kanso-volume-output-window");
+    output_window
+        .style_context()
+        .add_class("kanso-extruded-shell");
+    apply_rgba_visual(&output_window);
+
+    if layer_supported {
+        layer_shell::init_for_window(&output_window);
+        layer_shell::set_namespace(&output_window, "kanso-volume");
+        layer_shell::set_layer(
+            &output_window,
+            layer_shell::surface_layer_to_layer(anchor.layer),
+        );
+        layer_shell::set_exclusive_zone(&output_window, 0);
+        layer_shell::set_keyboard_mode(&output_window, KeyboardMode::None);
+    }
 
     let output_surface = GtkBox::new(Orientation::Vertical, 0);
     output_surface.style_context().add_class("kanso-extruded");
@@ -1441,30 +1537,10 @@ pub fn run_daemon(paths: KansoVolumePaths, show_on_start: bool) -> Result<(), St
         .add_class("kanso-volume-output-list");
     output_scroll.add(&output_list_box);
     output_surface.pack_start(&output_scroll, true, true, 0);
-    output_drawer.add(&output_surface);
-    root_overlay.add_overlay(&output_drawer);
+    output_window.add(&output_surface);
+    output_surface.show_all();
 
-    // Position output_drawer flush on top of output_btn with exact matching X and width
-    {
-        let drawer_ref = output_drawer.clone();
-        let selector_ref = output_btn.clone();
-        root_overlay.connect_get_child_position(move |overlay, widget| {
-            if widget != drawer_ref.upcast_ref::<gtk::Widget>() {
-                return None;
-            }
-            let (btn_x, btn_y) = selector_ref.translate_coordinates(overlay, 0, 0)?;
-            let btn_w = selector_ref.allocated_width().max(1);
-            let top_pad = 6;
-            let max_h = (btn_y - top_pad).max(1);
-            let (_, nat_h) = widget.preferred_height_for_width(btn_w);
-            let h = nat_h.clamp(1, max_h);
-            let y = (btn_y - h).max(top_pad);
-            Some(gtk::Rectangle::new(btn_x, y, btn_w, h))
-        });
-    }
-
-    let output_extrude_anim =
-        SurfaceExtrudeAnimator::attach(&output_drawer, &output_surface, &root_overlay);
+    let output_extrude_anim = ExtrudeAnimator::attach(&output_window, &output_surface);
 
     frame.pack_start(&root_overlay, true, true, 0);
 
@@ -1475,12 +1551,10 @@ pub fn run_daemon(paths: KansoVolumePaths, show_on_start: bool) -> Result<(), St
     output_chevron.set_no_show_all(true);
     mic_mute_btn.set_no_show_all(true);
     output_scrim.set_no_show_all(true);
-    output_drawer.set_no_show_all(true);
     apps_box.hide();
     output_chevron.hide();
     mic_mute_btn.hide();
     output_scrim.hide();
-    output_drawer.hide();
 
     let master_dragging = Rc::new(Cell::new(false));
     let master_last_write = Rc::new(Cell::new(None));
@@ -1511,7 +1585,8 @@ pub fn run_daemon(paths: KansoVolumePaths, show_on_start: bool) -> Result<(), St
         master_device_label,
         output_chevron,
         output_scrim: output_scrim.clone(),
-        output_drawer: output_drawer.clone(),
+        output_window: output_window.clone(),
+        output_surface,
         output_extrude_anim,
         output_list_box,
         output_expanded: false,
@@ -1690,6 +1765,16 @@ pub fn run_daemon(paths: KansoVolumePaths, show_on_start: bool) -> Result<(), St
                 } else {
                     st.hide();
                 }
+                return glib::Propagation::Stop;
+            }
+            glib::Propagation::Proceed
+        });
+    }
+    {
+        let state_ref = state.clone();
+        output_window.connect_key_press_event(move |_, ev| {
+            if ev.keyval() == gtk::gdk::keys::constants::Escape {
+                state_ref.borrow_mut().set_output_expanded(false);
                 return glib::Propagation::Stop;
             }
             glib::Propagation::Proceed

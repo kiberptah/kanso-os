@@ -360,6 +360,7 @@ window.kanso-extruded-shell decoration {
 
 const STATIC_VOLUME_CSS: &str = r#"
 window.kanso-volume-window,
+window.kanso-volume-output-window,
 window.kanso-volume-backdrop {
     background-color: transparent;
     background-image: none;

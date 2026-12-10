@@ -1,0 +1,1 @@
+Moved the `kanso-volume` output device selection drawer into its own `wlr-layer-shell` surface positioned flush on top of the output selector button so it can extrude upwards up to `504px` (even past the top of a short popup when few or no apps are playing) without altering the popup layout or height.
