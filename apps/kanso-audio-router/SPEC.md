@@ -83,3 +83,9 @@ Unix socket: `$XDG_RUNTIME_DIR/kanso-audio-router.sock` (line-delimited JSON req
 * `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, and `cargo test --workspace` pass with zero warnings.
 * `kanso-audio-router check`, `kanso-audio-router --dry-run`, and `kanso-audio-router diagnose --json` succeed headlessly with `WAYLAND_DISPLAY` and `DISPLAY` unset.
 * Built Arch package passes `scripts/check-pkg-deps.sh` with zero GNOME/KDE dependency bleed.
+
+---
+
+## 6. Long-Term Reliability & Open Validation
+
+* See [`docs/audio-reliability-and-validation.md`](../../docs/audio-reliability-and-validation.md) for the recorded WebRTC `Playout underflow` / realtime-scheduling investigation and the validation criteria required before altering any PipeWire or ALSA scheduling defaults.

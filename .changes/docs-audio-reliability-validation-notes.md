@@ -1,0 +1,1 @@
+- Documented long-term audio reliability findings and open validation criteria (realtime `pipewire` under load, controlled Pro Audio ALSA timing tests, and `rtkit` upgrade dependency parity) in `docs/audio-reliability-and-validation.md` and linked it from `apps/kanso-audio-router/SPEC.md`.
