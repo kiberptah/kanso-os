@@ -2783,6 +2783,8 @@ fn build_notification_card(
         app_label.set_max_width_chars(1);
         app_label.set_hexpand(true);
         app_label.set_halign(Align::Fill);
+    } else {
+        app_label.set_max_width_chars(24);
     }
     app_label.style_context().add_class("kanso-micro-strong");
     app_label.style_context().add_class("kanso-notif-app-name");

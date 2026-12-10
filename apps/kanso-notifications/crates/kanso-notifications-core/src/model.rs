@@ -895,12 +895,13 @@ impl NotificationStore {
         if urgency == Urgency::Critical {
             return self.config.timeout_critical_ms;
         }
-        if requested_ms == 0 {
-            return 0;
-        }
         if requested_ms > 0 {
             return (requested_ms as u32).clamp(1500, 60_000);
         }
+        // Under the freedesktop `persistence` capability, desktop apps (Telegram, Chrome,
+        // Electron, Firefox) commonly pass `expire_timeout = 0` to keep the notification in
+        // the Notification Center rather than closing it. Auto-hide the floating toast banner
+        // into Active Center using the default urgency timeout instead of sticking forever.
         match urgency {
             Urgency::Low => self.config.timeout_low_ms,
             Urgency::Normal => self.config.timeout_normal_ms,
@@ -1864,5 +1865,30 @@ mod tests {
         assert_eq!(all_dismissed, vec![shot2.id, chat.id]);
         assert!(store.visible_toast_ids().is_empty());
         assert_eq!(store.state_snapshot().total_count, 3);
+    }
+
+    #[test]
+    fn non_critical_zero_expire_timeout_uses_default_banner_timeout() {
+        let mut store = NotificationStore::new(NotificationsConfig::default());
+
+        let mut telegram = sample_incoming("Telegram", "New message", Urgency::Normal);
+        telegram.expire_timeout_ms = 0;
+        let out_normal = store.notify(telegram, 1_000);
+        assert_eq!(out_normal.timeout_ms, 6000);
+
+        let mut low = sample_incoming("Sync", "Background done", Urgency::Low);
+        low.expire_timeout_ms = 0;
+        let out_low = store.notify(low, 2_000);
+        assert_eq!(out_low.timeout_ms, 4000);
+
+        let mut explicit = sample_incoming("Kanso Screenshot", "Copied", Urgency::Normal);
+        explicit.expire_timeout_ms = 3000;
+        let out_explicit = store.notify(explicit, 3_000);
+        assert_eq!(out_explicit.timeout_ms, 3000);
+
+        let mut crit = sample_incoming("Power", "Battery 5%", Urgency::Critical);
+        crit.expire_timeout_ms = 0;
+        let out_crit = store.notify(crit, 4_000);
+        assert_eq!(out_crit.timeout_ms, 0);
     }
 }

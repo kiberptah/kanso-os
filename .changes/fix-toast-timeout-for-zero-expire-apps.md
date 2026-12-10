@@ -1,0 +1,1 @@
+- Use the default normal/low banner timeout when non-critical apps (such as Telegram, Chrome, Electron, or Firefox under `persistence`) send `expire_timeout = 0`, so their floating toasts display the circular countdown indicator and auto-hide into Active Center instead of staying sticky; also cap toast app-name width so long names cannot crowd out the expiry ring.
