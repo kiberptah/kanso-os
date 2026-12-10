@@ -1377,8 +1377,9 @@ pub fn render_sfwbar_config(cfg: &TaskbarConfig) -> String {
     out.push_str(
         "window#bar_tooltip {\n  background-color: transparent;\n  background-image: none;\n  border: none;\n  box-shadow: none;\n  min-width: 0px;\n  min-height: 0px;\n}\n\n",
     );
+    out.push_str("box#bar_tooltip {\n  padding: 5px 10px;\n}\n\n");
     out.push_str(
-        "box#bar_tooltip {\n  background-color: @kanso_bg_popover;\n  border: 1px solid @kanso_outline;\n  border-radius: 8px;\n  box-shadow: inset 0 2px 0 @kanso_top_bevel;\n  padding: 5px 9px;\n}\n\n",
+        "box#bar_tooltip:not(.kanso-extruded) {\n  background-color: @kanso_bg_popover;\n  border: 1px solid @kanso_outline;\n  border-radius: 8px;\n  box-shadow: inset 0 2px 0 @kanso_top_bevel;\n}\n\n",
     );
     out.push_str("label#bar_tooltip {\n  font-size: 0.9rem;\n  color: @kanso_fg;\n}\n\n");
     out.push_str(
@@ -1675,7 +1676,8 @@ mod tests {
         assert!(rendered_def.contains("menu#taskbar_menu menuitem arrow {"));
         assert!(rendered_def.contains("box#bar_drop_preview {"));
         assert!(rendered_def.contains("window#bar_tooltip {"));
-        assert!(rendered_def.contains("box#bar_tooltip {"));
+        assert!(rendered_def.contains("box#bar_tooltip {\n  padding: 5px 10px;\n}"));
+        assert!(rendered_def.contains("box#bar_tooltip:not(.kanso-extruded) {"));
         assert!(rendered_def.contains("label#bar_tooltip {"));
         assert!(rendered_def.contains("-GtkWidget-align: 0.0;"));
         assert!(rendered_def.contains("grid#ebox {\n  margin-top: 1px;\n}"));

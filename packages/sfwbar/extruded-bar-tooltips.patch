@@ -1,0 +1,755 @@
+--- a/src/gui/extrude.h
++++ b/src/gui/extrude.h
+@@ -3,8 +3,9 @@
+ 
+ #include <gtk/gtk.h>
+ 
+-#define KANSO_EXTRUDE_OPEN_MS  170
+-#define KANSO_EXTRUDE_CLOSE_MS 130
++#define KANSO_EXTRUDE_OPEN_MS    170
++#define KANSO_EXTRUDE_CLOSE_MS   130
++#define KANSO_BAR_HOVER_DELAY_MS 500
+ 
+ typedef enum {
+   KANSO_EXTRUDE_SEAM_BOTTOM = 0,
+--- a/src/gui/bartooltip.h
++++ b/src/gui/bartooltip.h
+@@ -8,5 +8,6 @@
+ void bartooltip_hide_for_bar ( GtkWidget *bar );
+ void bartooltip_hide_for_widget ( GtkWidget *widget );
+ void bartooltip_check_motion ( GtkWidget *bar, GdkEvent *ev );
++GtkWidget *bartooltip_get_window ( void );
+ 
+ #endif
+--- a/src/gui/bartooltip.c
++++ b/src/gui/bartooltip.c
+@@ -13,11 +13,10 @@
+ #include "gui/bartooltip.h"
+ #include "gui/basewidget.h"
+ #include "gui/css.h"
++#include "gui/extrude.h"
+ #include "gui/flowgrid.h"
+ 
+-#define BARTOOLTIP_GAP_PX 6
+-#define BARTOOLTIP_EDGE_PAD_PX 6
+-#define BARTOOLTIP_SHOW_DELAY_MS 600
++#define BARTOOLTIP_SHOW_DELAY_MS KANSO_BAR_HOVER_DELAY_MS
+ 
+ static GtkWidget *tip_win;
+ static GtkWidget *tip_box;
+@@ -37,6 +36,16 @@
+ static gulong anchor_destroy_hid;
+ static gulong child_press_hid;
+ 
++static gint last_tip_w;
++static gint last_tip_h;
++static gint last_edge = -1;
++static gint last_depth_margin = -1;
++static gint last_pos_margin = -1;
++static GdkMonitor *last_mon;
++
++static void bartooltip_position_layer ( GtkWidget *anchor, GtkWidget *bar_win,
++    gboolean use_allocated );
++
+ static void bartooltip_apply_input_passthrough ( GtkWidget *win )
+ {
+   GdkWindow *gdk_win;
+@@ -68,9 +77,14 @@
+ static void bartooltip_win_alloc_cb ( GtkWidget *win, GtkAllocation *alloc,
+     gpointer data )
+ {
+-  (void)alloc;
+   (void)data;
+   bartooltip_apply_input_passthrough(win);
++  if(!alloc || !current_anchor || !current_bar ||
++      !gtk_widget_get_visible(win) || kanso_extrude_anim_is_closing(win))
++    return;
++  if(alloc->width > 1 && alloc->height > 1 &&
++      (alloc->width != last_tip_w || alloc->height != last_tip_h))
++    bartooltip_position_layer(current_anchor, current_bar, TRUE);
+ }
+ 
+ static void bartooltip_cancel_timer ( void )
+@@ -125,6 +139,8 @@
+ 
+   if(current_bar)
+   {
++    if(IS_BAR(current_bar) && tip_win)
++      bar_clear_outline_gap(current_bar, tip_win);
+     g_object_remove_weak_pointer(G_OBJECT(current_bar),
+         (gpointer *)&current_bar);
+     current_bar = NULL;
+@@ -134,12 +150,49 @@
+ void bartooltip_hide ( void )
+ {
+   bartooltip_cancel_timer();
++  if(tip_win)
++    kanso_extrude_anim_cancel(tip_win);
+   bartooltip_clear_anchor_signals();
+   g_clear_pointer(&current_markup, g_free);
++  last_tip_w = 0;
++  last_tip_h = 0;
++  last_edge = -1;
++  last_depth_margin = -1;
++  last_pos_margin = -1;
++  last_mon = NULL;
+   if(tip_win && gtk_widget_get_visible(tip_win))
+     gtk_widget_hide(tip_win);
+ }
+ 
++static void bartooltip_close_done_cb ( GtkWidget *win, gboolean opened,
++    gpointer data )
++{
++  (void)win;
++  (void)data;
++  if(!opened)
++    bartooltip_hide();
++}
++
++static void bartooltip_close ( void )
++{
++  bartooltip_cancel_timer();
++  if(tip_win && gtk_widget_get_visible(tip_win) && last_edge >= 0)
++  {
++    if(!kanso_extrude_anim_is_closing(tip_win))
++      kanso_extrude_anim_close(tip_win, kanso_extrude_seam_from_pos(last_edge),
++          bartooltip_close_done_cb, NULL);
++  }
++  else
++  {
++    bartooltip_hide();
++  }
++}
++
++GtkWidget *bartooltip_get_window ( void )
++{
++  return tip_win;
++}
++
+ void bartooltip_hide_for_bar ( GtkWidget *bar )
+ {
+   if(bar && current_bar == bar)
+@@ -196,7 +249,7 @@
+     return FALSE;
+   if(ev && ev->detail == GDK_NOTIFY_INFERIOR)
+     return FALSE;
+-  bartooltip_hide();
++  bartooltip_close();
+   return FALSE;
+ }
+ 
+@@ -252,7 +305,7 @@
+ 
+   gtk_layer_init_for_window(GTK_WINDOW(tip_win));
+   gtk_layer_set_layer(GTK_WINDOW(tip_win), GTK_LAYER_SHELL_LAYER_OVERLAY);
+-  gtk_layer_set_namespace(GTK_WINDOW(tip_win), "sfwbar-tooltip");
++  gtk_layer_set_namespace(GTK_WINDOW(tip_win), "kanso-extruded-tooltip");
+   gtk_layer_set_exclusive_zone(GTK_WINDOW(tip_win), -1);
+ #if GTK_LAYER_VER_MINOR > 5
+   gtk_layer_set_keyboard_mode(GTK_WINDOW(tip_win),
+@@ -277,6 +330,7 @@
+ 
+   g_signal_connect(tip_win, "draw",
+       G_CALLBACK(bartooltip_win_draw_cb), NULL);
++  kanso_extrude_anim_attach_surface(tip_win, tip_box);
+   g_signal_connect(tip_win, "realize",
+       G_CALLBACK(bartooltip_win_realize_cb), NULL);
+   g_signal_connect(tip_win, "map",
+@@ -295,16 +349,22 @@
+     gtk_label_set_text(GTK_LABEL(tip_label), markup ? markup : "");
+ }
+ 
+-static void bartooltip_position_layer ( GtkWidget *anchor, GtkWidget *bar_win )
++static void bartooltip_position_layer ( GtkWidget *anchor, GtkWidget *bar_win,
++    gboolean use_allocated )
+ {
+   GdkDisplay *disp;
+   GdkMonitor *mon = NULL;
+   GdkRectangle mon_geo = {0, 0, 1920, 1080};
+-  gint bar_w, bar_h, bar_x = 0, bar_y = 0;
++  GtkWidget *visual_anchor;
++  GtkStyleContext *bar_ctx;
++  gint bar_w, bar_h, bar_x = 0, bar_y = 0, bar_radius = 0;
+   gint bar_m_top = 0, bar_m_bot = 0, bar_m_left = 0, bar_m_right = 0;
+   gint ax = 0, ay = 0, aw, ah, tip_w = 1, tip_h = 1, dir;
+-  gint pos_margin;
++  gint depth_margin, pos_margin, min_p, max_p, pad;
++  gint gap_start = 0, gap_end = 0;
+   gboolean a_left = FALSE, a_right = FALSE, a_top = FALSE, a_bot = FALSE;
++  gboolean flush_l = FALSE, flush_r = FALSE, flush_t = FALSE, flush_b = FALSE;
++  gboolean geom_changed;
+ 
+   if(!anchor || !bar_win || !tip_win || !GTK_IS_WINDOW(bar_win))
+     return;
+@@ -331,8 +391,6 @@
+   if(mon)
+     gdk_monitor_get_geometry(mon, &mon_geo);
+ 
+-  gtk_layer_set_monitor(GTK_WINDOW(tip_win), mon);
+-
+   bar_w = gtk_widget_get_allocated_width(bar_win);
+   bar_h = gtk_widget_get_allocated_height(bar_win);
+ 
+@@ -354,73 +412,183 @@
+   else
+     bar_y = (mon_geo.height - bar_h) / 2;
+ 
+-  gtk_widget_translate_coordinates(anchor, bar_win, 0, 0, &ax, &ay);
+-  aw = MAX(1, gtk_widget_get_allocated_width(anchor));
+-  ah = MAX(1, gtk_widget_get_allocated_height(anchor));
++  visual_anchor = anchor;
++  if(IS_BASE_WIDGET(anchor))
++  {
++    GtkWidget *child = base_widget_get_child(anchor);
++    if(child && GTK_IS_WIDGET(child))
++      visual_anchor = child;
++  }
++
++  gtk_widget_translate_coordinates(visual_anchor, bar_win, 0, 0, &ax, &ay);
++  aw = MAX(1, gtk_widget_get_allocated_width(visual_anchor));
++  ah = MAX(1, gtk_widget_get_allocated_height(visual_anchor));
++  {
++    GtkStyleContext *actx = gtk_widget_get_style_context(visual_anchor);
++    GtkBorder amargin = { 0, 0, 0, 0 };
++    gtk_style_context_get_margin(actx, gtk_style_context_get_state(actx),
++        &amargin);
++    ax += amargin.left;
++    ay += amargin.top;
++    aw = MAX(1, aw - amargin.left - amargin.right);
++    ah = MAX(1, ah - amargin.top - amargin.bottom);
++  }
++
++  dir = bar_get_edge(bar_win);
++  kanso_extrude_apply_classes(tip_box, tip_win,
++      kanso_extrude_seam_from_pos(dir), TRUE, TRUE, FALSE);
++  css_set_class(tip_box, "flush-left", FALSE);
++  css_set_class(tip_box, "flush-right", FALSE);
++  css_set_class(tip_box, "flush-top", FALSE);
++  css_set_class(tip_box, "flush-bottom", FALSE);
++  css_widget_cascade(tip_box, NULL);
+ 
+   gtk_widget_get_preferred_width(tip_box, NULL, &tip_w);
+-  tip_w = MAX(1, tip_w);
++  tip_w = CLAMP(tip_w, 1, MAX(1, mon_geo.width));
+   gtk_widget_get_preferred_height_for_width(tip_box, tip_w, NULL, &tip_h);
+-  tip_h = MAX(1, tip_h);
++  tip_h = CLAMP(tip_h, 1, MAX(1, mon_geo.height));
+ 
+-  dir = bar_get_edge(bar_win);
++  if(use_allocated && gtk_widget_get_visible(tip_win))
++  {
++    gint alloc_w = gtk_widget_get_allocated_width(tip_win);
++    gint alloc_h = gtk_widget_get_allocated_height(tip_win);
++    if(alloc_w > tip_w)
++      tip_w = MIN(alloc_w, MAX(1, mon_geo.width));
++    if(alloc_h > tip_h)
++      tip_h = MIN(alloc_h, MAX(1, mon_geo.height));
++  }
+ 
+-  gtk_layer_set_anchor(GTK_WINDOW(tip_win), GTK_LAYER_SHELL_EDGE_TOP, FALSE);
+-  gtk_layer_set_anchor(GTK_WINDOW(tip_win), GTK_LAYER_SHELL_EDGE_BOTTOM, FALSE);
+-  gtk_layer_set_anchor(GTK_WINDOW(tip_win), GTK_LAYER_SHELL_EDGE_LEFT, FALSE);
+-  gtk_layer_set_anchor(GTK_WINDOW(tip_win), GTK_LAYER_SHELL_EDGE_RIGHT, FALSE);
+-  gtk_layer_set_margin(GTK_WINDOW(tip_win), GTK_LAYER_SHELL_EDGE_TOP, 0);
+-  gtk_layer_set_margin(GTK_WINDOW(tip_win), GTK_LAYER_SHELL_EDGE_BOTTOM, 0);
+-  gtk_layer_set_margin(GTK_WINDOW(tip_win), GTK_LAYER_SHELL_EDGE_LEFT, 0);
+-  gtk_layer_set_margin(GTK_WINDOW(tip_win), GTK_LAYER_SHELL_EDGE_RIGHT, 0);
++  bar_ctx = gtk_widget_get_style_context(bar_win);
++  gtk_style_context_get(bar_ctx, gtk_style_context_get_state(bar_ctx),
++      GTK_STYLE_PROPERTY_BORDER_RADIUS, &bar_radius, NULL);
+ 
+   switch(dir)
+   {
+     case GTK_POS_TOP:
+-      pos_margin = CLAMP(bar_x + ax + (aw - tip_w) / 2,
+-          BARTOOLTIP_EDGE_PAD_PX,
+-          MAX(BARTOOLTIP_EDGE_PAD_PX, mon_geo.width - tip_w - BARTOOLTIP_EDGE_PAD_PX));
+-      gtk_layer_set_anchor(GTK_WINDOW(tip_win), GTK_LAYER_SHELL_EDGE_LEFT, TRUE);
+-      gtk_layer_set_anchor(GTK_WINDOW(tip_win), GTK_LAYER_SHELL_EDGE_TOP, TRUE);
+-      gtk_layer_set_margin(GTK_WINDOW(tip_win), GTK_LAYER_SHELL_EDGE_TOP,
+-          bar_m_top + bar_h + BARTOOLTIP_GAP_PX);
+-      gtk_layer_set_margin(GTK_WINDOW(tip_win), GTK_LAYER_SHELL_EDGE_LEFT,
+-          pos_margin);
++      pad = (bar_w >= tip_w + 2 * bar_radius) ? MAX(0, bar_radius) : 0;
++      min_p = MAX(0, bar_x + pad);
++      max_p = MIN(MAX(0, mon_geo.width - tip_w),
++          MAX(min_p, bar_x + bar_w - pad - tip_w));
++      pos_margin = CLAMP(bar_x + ax + (aw - tip_w) / 2, min_p,
++          MAX(min_p, max_p));
++      depth_margin = bar_m_top + bar_h;
++      gap_start = pos_margin - bar_x;
++      gap_end = gap_start + tip_w;
++      flush_l = (bar_radius == 0 && bar_x <= 0 && pos_margin <= 0);
++      flush_r = (bar_radius == 0 && bar_x + bar_w >= mon_geo.width &&
++          pos_margin + tip_w >= mon_geo.width);
+       break;
+     case GTK_POS_LEFT:
+-      pos_margin = CLAMP(bar_y + ay + (ah - tip_h) / 2,
+-          BARTOOLTIP_EDGE_PAD_PX,
+-          MAX(BARTOOLTIP_EDGE_PAD_PX, mon_geo.height - tip_h - BARTOOLTIP_EDGE_PAD_PX));
+-      gtk_layer_set_anchor(GTK_WINDOW(tip_win), GTK_LAYER_SHELL_EDGE_LEFT, TRUE);
+-      gtk_layer_set_anchor(GTK_WINDOW(tip_win), GTK_LAYER_SHELL_EDGE_TOP, TRUE);
+-      gtk_layer_set_margin(GTK_WINDOW(tip_win), GTK_LAYER_SHELL_EDGE_LEFT,
+-          bar_m_left + bar_w + BARTOOLTIP_GAP_PX);
+-      gtk_layer_set_margin(GTK_WINDOW(tip_win), GTK_LAYER_SHELL_EDGE_TOP,
+-          pos_margin);
++      pad = (bar_h >= tip_h + 2 * bar_radius) ? MAX(0, bar_radius) : 0;
++      min_p = MAX(0, bar_y + pad);
++      max_p = MIN(MAX(0, mon_geo.height - tip_h),
++          MAX(min_p, bar_y + bar_h - pad - tip_h));
++      pos_margin = CLAMP(bar_y + ay + (ah - tip_h) / 2, min_p,
++          MAX(min_p, max_p));
++      depth_margin = bar_m_left + bar_w;
++      gap_start = pos_margin - bar_y;
++      gap_end = gap_start + tip_h;
++      flush_t = (bar_radius == 0 && bar_y <= 0 && pos_margin <= 0);
++      flush_b = (bar_radius == 0 && bar_y + bar_h >= mon_geo.height &&
++          pos_margin + tip_h >= mon_geo.height);
+       break;
+     case GTK_POS_RIGHT:
+-      pos_margin = CLAMP(bar_y + ay + (ah - tip_h) / 2,
+-          BARTOOLTIP_EDGE_PAD_PX,
+-          MAX(BARTOOLTIP_EDGE_PAD_PX, mon_geo.height - tip_h - BARTOOLTIP_EDGE_PAD_PX));
+-      gtk_layer_set_anchor(GTK_WINDOW(tip_win), GTK_LAYER_SHELL_EDGE_RIGHT, TRUE);
+-      gtk_layer_set_anchor(GTK_WINDOW(tip_win), GTK_LAYER_SHELL_EDGE_TOP, TRUE);
+-      gtk_layer_set_margin(GTK_WINDOW(tip_win), GTK_LAYER_SHELL_EDGE_RIGHT,
+-          bar_m_right + bar_w + BARTOOLTIP_GAP_PX);
+-      gtk_layer_set_margin(GTK_WINDOW(tip_win), GTK_LAYER_SHELL_EDGE_TOP,
+-          pos_margin);
++      pad = (bar_h >= tip_h + 2 * bar_radius) ? MAX(0, bar_radius) : 0;
++      min_p = MAX(0, bar_y + pad);
++      max_p = MIN(MAX(0, mon_geo.height - tip_h),
++          MAX(min_p, bar_y + bar_h - pad - tip_h));
++      pos_margin = CLAMP(bar_y + ay + (ah - tip_h) / 2, min_p,
++          MAX(min_p, max_p));
++      depth_margin = bar_m_right + bar_w;
++      gap_start = pos_margin - bar_y;
++      gap_end = gap_start + tip_h;
++      flush_t = (bar_radius == 0 && bar_y <= 0 && pos_margin <= 0);
++      flush_b = (bar_radius == 0 && bar_y + bar_h >= mon_geo.height &&
++          pos_margin + tip_h >= mon_geo.height);
+       break;
+     default: /* GTK_POS_BOTTOM */
+-      pos_margin = CLAMP(bar_x + ax + (aw - tip_w) / 2,
+-          BARTOOLTIP_EDGE_PAD_PX,
+-          MAX(BARTOOLTIP_EDGE_PAD_PX, mon_geo.width - tip_w - BARTOOLTIP_EDGE_PAD_PX));
+-      gtk_layer_set_anchor(GTK_WINDOW(tip_win), GTK_LAYER_SHELL_EDGE_LEFT, TRUE);
+-      gtk_layer_set_anchor(GTK_WINDOW(tip_win), GTK_LAYER_SHELL_EDGE_BOTTOM, TRUE);
+-      gtk_layer_set_margin(GTK_WINDOW(tip_win), GTK_LAYER_SHELL_EDGE_BOTTOM,
+-          bar_m_bot + bar_h + BARTOOLTIP_GAP_PX);
+-      gtk_layer_set_margin(GTK_WINDOW(tip_win), GTK_LAYER_SHELL_EDGE_LEFT,
+-          pos_margin);
++      pad = (bar_w >= tip_w + 2 * bar_radius) ? MAX(0, bar_radius) : 0;
++      min_p = MAX(0, bar_x + pad);
++      max_p = MIN(MAX(0, mon_geo.width - tip_w),
++          MAX(min_p, bar_x + bar_w - pad - tip_w));
++      pos_margin = CLAMP(bar_x + ax + (aw - tip_w) / 2, min_p,
++          MAX(min_p, max_p));
++      depth_margin = bar_m_bot + bar_h;
++      gap_start = pos_margin - bar_x;
++      gap_end = gap_start + tip_w;
++      flush_l = (bar_radius == 0 && bar_x <= 0 && pos_margin <= 0);
++      flush_r = (bar_radius == 0 && bar_x + bar_w >= mon_geo.width &&
++          pos_margin + tip_w >= mon_geo.width);
+       break;
+   }
++
++  css_set_class(tip_box, "flush-left", flush_l);
++  css_set_class(tip_box, "flush-right", flush_r);
++  css_set_class(tip_box, "flush-top", flush_t);
++  css_set_class(tip_box, "flush-bottom", flush_b);
++
++  geom_changed = (!use_allocated || last_edge != dir ||
++      last_depth_margin != depth_margin || last_pos_margin != pos_margin ||
++      last_tip_w != tip_w || last_tip_h != tip_h || last_mon != mon);
++
++  if(geom_changed)
++  {
++    gtk_window_resize(GTK_WINDOW(tip_win), tip_w, tip_h);
++    gtk_layer_set_monitor(GTK_WINDOW(tip_win), mon);
++    gtk_layer_set_anchor(GTK_WINDOW(tip_win), GTK_LAYER_SHELL_EDGE_TOP, FALSE);
++    gtk_layer_set_anchor(GTK_WINDOW(tip_win), GTK_LAYER_SHELL_EDGE_BOTTOM, FALSE);
++    gtk_layer_set_anchor(GTK_WINDOW(tip_win), GTK_LAYER_SHELL_EDGE_LEFT, FALSE);
++    gtk_layer_set_anchor(GTK_WINDOW(tip_win), GTK_LAYER_SHELL_EDGE_RIGHT, FALSE);
++    gtk_layer_set_margin(GTK_WINDOW(tip_win), GTK_LAYER_SHELL_EDGE_TOP, 0);
++    gtk_layer_set_margin(GTK_WINDOW(tip_win), GTK_LAYER_SHELL_EDGE_BOTTOM, 0);
++    gtk_layer_set_margin(GTK_WINDOW(tip_win), GTK_LAYER_SHELL_EDGE_LEFT, 0);
++    gtk_layer_set_margin(GTK_WINDOW(tip_win), GTK_LAYER_SHELL_EDGE_RIGHT, 0);
++
++    switch(dir)
++    {
++      case GTK_POS_TOP:
++        gtk_layer_set_anchor(GTK_WINDOW(tip_win), GTK_LAYER_SHELL_EDGE_LEFT, TRUE);
++        gtk_layer_set_anchor(GTK_WINDOW(tip_win), GTK_LAYER_SHELL_EDGE_TOP, TRUE);
++        gtk_layer_set_margin(GTK_WINDOW(tip_win), GTK_LAYER_SHELL_EDGE_TOP,
++            depth_margin);
++        gtk_layer_set_margin(GTK_WINDOW(tip_win), GTK_LAYER_SHELL_EDGE_LEFT,
++            pos_margin);
++        break;
++      case GTK_POS_LEFT:
++        gtk_layer_set_anchor(GTK_WINDOW(tip_win), GTK_LAYER_SHELL_EDGE_LEFT, TRUE);
++        gtk_layer_set_anchor(GTK_WINDOW(tip_win), GTK_LAYER_SHELL_EDGE_TOP, TRUE);
++        gtk_layer_set_margin(GTK_WINDOW(tip_win), GTK_LAYER_SHELL_EDGE_LEFT,
++            depth_margin);
++        gtk_layer_set_margin(GTK_WINDOW(tip_win), GTK_LAYER_SHELL_EDGE_TOP,
++            pos_margin);
++        break;
++      case GTK_POS_RIGHT:
++        gtk_layer_set_anchor(GTK_WINDOW(tip_win), GTK_LAYER_SHELL_EDGE_RIGHT, TRUE);
++        gtk_layer_set_anchor(GTK_WINDOW(tip_win), GTK_LAYER_SHELL_EDGE_TOP, TRUE);
++        gtk_layer_set_margin(GTK_WINDOW(tip_win), GTK_LAYER_SHELL_EDGE_RIGHT,
++            depth_margin);
++        gtk_layer_set_margin(GTK_WINDOW(tip_win), GTK_LAYER_SHELL_EDGE_TOP,
++            pos_margin);
++        break;
++      default: /* GTK_POS_BOTTOM */
++        gtk_layer_set_anchor(GTK_WINDOW(tip_win), GTK_LAYER_SHELL_EDGE_LEFT, TRUE);
++        gtk_layer_set_anchor(GTK_WINDOW(tip_win), GTK_LAYER_SHELL_EDGE_BOTTOM, TRUE);
++        gtk_layer_set_margin(GTK_WINDOW(tip_win), GTK_LAYER_SHELL_EDGE_BOTTOM,
++            depth_margin);
++        gtk_layer_set_margin(GTK_WINDOW(tip_win), GTK_LAYER_SHELL_EDGE_LEFT,
++            pos_margin);
++        break;
++    }
++
++    last_tip_w = tip_w;
++    last_tip_h = tip_h;
++    last_edge = dir;
++    last_depth_margin = depth_margin;
++    last_pos_margin = pos_margin;
++    last_mon = mon;
++  }
++
++  bar_set_outline_gap(bar_win, tip_win, gap_start, gap_end);
+ }
+ 
+ static void bartooltip_attach_anchor ( GtkWidget *source, GtkWidget *anchor,
+@@ -469,30 +637,54 @@
+ 
+ static void bartooltip_show_current ( const gchar *markup )
+ {
++  gboolean same_target;
++
+   if(!current_anchor || !current_bar || !markup || !*markup)
+   {
+     bartooltip_hide();
+     return;
+   }
+ 
++  if(bar_has_foreign_outline_gap(current_bar, tip_win))
++  {
++    bartooltip_hide();
++    return;
++  }
++
+   bartooltip_ensure_window();
+ 
+-  if(gtk_widget_get_visible(tip_win) &&
++  same_target = (gtk_widget_get_visible(tip_win) &&
++      last_edge == bar_get_edge(current_bar));
++
++  if(same_target && !kanso_extrude_anim_is_closing(tip_win) &&
+       g_strcmp0(current_markup, markup) == 0)
+     return;
+ 
+-  if(gtk_widget_get_visible(tip_win))
+-    gtk_widget_hide(tip_win);
+-
+   g_free(current_markup);
+   current_markup = g_strdup(markup);
+-
+   bartooltip_set_markup(markup);
+-  css_widget_cascade(tip_box, NULL);
+-  gtk_window_resize(GTK_WINDOW(tip_win), 1, 1);
+-  bartooltip_position_layer(current_anchor, current_bar);
+-  gtk_widget_show(tip_win);
+-  bartooltip_apply_input_passthrough(tip_win);
++
++  if(!same_target)
++  {
++    if(gtk_widget_get_visible(tip_win))
++    {
++      kanso_extrude_anim_cancel(tip_win);
++      gtk_widget_hide(tip_win);
++    }
++    gtk_window_resize(GTK_WINDOW(tip_win), 1, 1);
++    bartooltip_position_layer(current_anchor, current_bar, FALSE);
++    kanso_extrude_anim_open(tip_win,
++        kanso_extrude_seam_from_pos(bar_get_edge(current_bar)), NULL, NULL);
++    gtk_widget_show(tip_win);
++    bartooltip_apply_input_passthrough(tip_win);
++  }
++  else
++  {
++    if(kanso_extrude_anim_is_closing(tip_win))
++      kanso_extrude_anim_open(tip_win,
++          kanso_extrude_seam_from_pos(bar_get_edge(current_bar)), NULL, NULL);
++    bartooltip_position_layer(current_anchor, current_bar, FALSE);
++  }
+ }
+ 
+ void bartooltip_check_motion ( GtkWidget *bar, GdkEvent *ev )
+@@ -503,6 +695,8 @@
+ 
+   if(!current_anchor || current_bar != bar || !ev)
+     return;
++  if(tip_win && kanso_extrude_anim_is_closing(tip_win))
++    return;
+   if(!show_timer && (!tip_win || !gtk_widget_get_visible(tip_win)))
+     return;
+ 
+@@ -524,7 +718,7 @@
+ 
+   if(!gtk_widget_translate_coordinates(current_anchor, bar, 0, 0, &ax, &ay))
+   {
+-    bartooltip_hide();
++    bartooltip_close();
+     return;
+   }
+ 
+@@ -532,7 +726,7 @@
+   ah = gtk_widget_get_allocated_height(current_anchor);
+   if(x < (gdouble)ax || x >= (gdouble)(ax + aw) ||
+       y < (gdouble)ay || y >= (gdouble)(ay + ah))
+-    bartooltip_hide();
++    bartooltip_close();
+ }
+ 
+ static GtkWidget *bartooltip_resolve_anchor ( GtkWidget *widget )
+@@ -602,6 +796,7 @@
+       !gtk_widget_is_sensitive(current_source) ||
+       !gtk_layer_is_layer_window(GTK_WINDOW(current_bar)) ||
+       gtk_grab_get_current() || bar_is_busy(current_bar) ||
++      bar_has_foreign_outline_gap(current_bar, tip_win) ||
+       bartooltip_ancestor_dragging(current_anchor) ||
+       bartooltip_widget_has_open_window(current_source) ||
+       bartooltip_widget_has_open_window(current_anchor))
+@@ -633,6 +828,7 @@
+   }
+ 
+   if(gtk_grab_get_current() || bar_is_busy(bar_win) ||
++      bar_has_foreign_outline_gap(bar_win, tip_win) ||
+       bartooltip_ancestor_dragging(source))
+   {
+     bartooltip_hide();
+@@ -650,7 +846,8 @@
+ 
+   if(current_anchor == anchor && current_source == source &&
+       current_bar == bar_win &&
+-      (show_timer != 0 || (tip_win && gtk_widget_get_visible(tip_win))))
++      (show_timer != 0 || (tip_win && gtk_widget_get_visible(tip_win) &&
++        !kanso_extrude_anim_is_closing(tip_win))))
+     return;
+ 
+   bartooltip_hide();
+@@ -674,7 +871,7 @@
+   if(!source)
+   {
+     if(current_bar == bar_win)
+-      bartooltip_hide();
++      bartooltip_close();
+     return;
+   }
+ 
+@@ -727,6 +924,7 @@
+   g_signal_stop_emission_by_name(widget, "query-tooltip");
+ 
+   if(gtk_grab_get_current() || bar_is_busy(bar_win) ||
++      bar_has_foreign_outline_gap(bar_win, tip_win) ||
+       bartooltip_ancestor_dragging(widget))
+   {
+     bartooltip_hide();
+--- a/src/gui/barvolumeosd.c
++++ b/src/gui/barvolumeosd.c
+@@ -17,7 +17,8 @@
+ #include "gui/css.h"
+ #include "gui/extrude.h"
+ 
+-#define BARVOLUMEOSD_HIDE_DELAY_MS 1200
++#define BARVOLUMEOSD_HIDE_DELAY_MS  1200
++#define BARVOLUMEOSD_HOVER_DELAY_MS KANSO_BAR_HOVER_DELAY_MS
+ 
+ static GtkWidget *osd_win;
+ static GtkWidget *osd_box;
+@@ -26,6 +27,8 @@
+ static GtkWidget *current_anchor;
+ static GtkWidget *current_bar;
+ static guint hide_timer;
++static guint hover_show_timer;
++static GtkWidget *hover_pending_anchor;
+ static gboolean trigger_attached;
+ static gboolean hover_active;
+ 
+@@ -136,9 +139,25 @@
+   }
+ }
+ 
++static void bar_volume_osd_cancel_hover_timer ( void )
++{
++  if(hover_show_timer)
++  {
++    g_source_remove(hover_show_timer);
++    hover_show_timer = 0;
++  }
++  if(hover_pending_anchor)
++  {
++    g_object_remove_weak_pointer(G_OBJECT(hover_pending_anchor),
++        (gpointer *)&hover_pending_anchor);
++    hover_pending_anchor = NULL;
++  }
++}
++
+ void bar_volume_osd_hide ( void )
+ {
+   hover_active = FALSE;
++  bar_volume_osd_cancel_hover_timer();
+   bar_volume_osd_cancel_timer();
+   if(osd_win)
+     kanso_extrude_anim_cancel(osd_win);
+@@ -742,7 +761,7 @@
+ }
+ 
+ static void bar_volume_osd_show_internal ( GtkWidget *anchor,
+-    gboolean auto_hide )
++    gboolean auto_hide, gboolean from_hover )
+ {
+   GtkWidget *bar_win;
+   gint pct = 0;
+@@ -760,6 +779,10 @@
+     return;
+   }
+ 
++  if(from_hover &&
++      (gtk_grab_get_current() || bar_has_foreign_outline_gap(bar_win, osd_win)))
++    return;
++
+   if(!bar_volume_osd_query(&pct, &muted))
+     return;
+ 
+@@ -798,9 +821,32 @@
+         bar_volume_osd_hide_timer_cb, NULL);
+ }
+ 
++static gboolean bar_volume_osd_hover_timer_cb ( gpointer data )
++{
++  GtkWidget *anchor;
++
++  (void)data;
++  hover_show_timer = 0;
++  anchor = hover_pending_anchor;
++  if(hover_pending_anchor)
++  {
++    g_object_remove_weak_pointer(G_OBJECT(hover_pending_anchor),
++        (gpointer *)&hover_pending_anchor);
++    hover_pending_anchor = NULL;
++  }
++
++  if(!hover_active || !anchor || !GTK_IS_WIDGET(anchor) ||
++      !gtk_widget_get_mapped(anchor) || !gtk_widget_get_visible(anchor))
++    return G_SOURCE_REMOVE;
++
++  bar_volume_osd_show_internal(anchor, FALSE, TRUE);
++  return G_SOURCE_REMOVE;
++}
++
+ void bar_volume_osd_show ( GtkWidget *anchor )
+ {
+-  bar_volume_osd_show_internal(anchor, !hover_active);
++  bar_volume_osd_cancel_hover_timer();
++  bar_volume_osd_show_internal(anchor, !hover_active, FALSE);
+ }
+ 
+ void bar_volume_osd_set_hover ( GtkWidget *anchor, gboolean hovered )
+@@ -810,15 +856,28 @@
+ 
+   if(hovered)
+   {
+-    if(hover_active && current_anchor == anchor && osd_win &&
++    if(current_anchor == anchor && osd_win &&
+         gtk_widget_get_visible(osd_win) &&
+         !kanso_extrude_anim_is_closing(osd_win))
++    {
++      hover_active = TRUE;
++      bar_volume_osd_cancel_hover_timer();
++      bar_volume_osd_cancel_timer();
++      return;
++    }
++    if(hover_active && hover_show_timer && hover_pending_anchor == anchor)
+       return;
++    bar_volume_osd_cancel_hover_timer();
+     hover_active = TRUE;
+-    bar_volume_osd_show_internal(anchor, FALSE);
++    hover_pending_anchor = anchor;
++    g_object_add_weak_pointer(G_OBJECT(hover_pending_anchor),
++        (gpointer *)&hover_pending_anchor);
++    hover_show_timer = g_timeout_add(BARVOLUMEOSD_HOVER_DELAY_MS,
++        bar_volume_osd_hover_timer_cb, NULL);
+     return;
+   }
+ 
++  bar_volume_osd_cancel_hover_timer();
+   if(!hover_active)
+     return;
+   hover_active = FALSE;
+--- a/src/gui/winpreview.c
++++ b/src/gui/winpreview.c
+@@ -31,7 +31,7 @@
+ #define WINPREVIEW_MAX_W 640
+ #define WINPREVIEW_MIN_H 60
+ #define WINPREVIEW_MAX_H 420
+-#define WINPREVIEW_SHOW_DELAY_MS 500
++#define WINPREVIEW_SHOW_DELAY_MS KANSO_BAR_HOVER_DELAY_MS
+ #define WINPREVIEW_SWITCH_DELAY_MS 300
+ #define WINPREVIEW_HIDE_DELAY_MS 200
+ #define WINPREVIEW_PEEK_DELAY_MS 300
+--- a/src/gui/bar.h
++++ b/src/gui/bar.h
+@@ -148,6 +148,7 @@
+ void bar_set_outline_gap ( GtkWidget *self, GtkWidget *owner,
+     gint start, gint end );
+ void bar_clear_outline_gap ( GtkWidget *self, GtkWidget *owner );
++gboolean bar_has_foreign_outline_gap ( GtkWidget *self, GtkWidget *owner );
+ void bar_dock_menu_bind ( GtkWidget *self, GtkWidget *menu );
+ void bar_dock_menu_set_anchor ( GtkWidget *menu, GtkWidget *anchor );
+ void bar_dock_menu_close_animated ( GtkWidget *menu );
+--- a/src/gui/bar.c
++++ b/src/gui/bar.c
+@@ -783,6 +783,8 @@
+ 
+   if(owner && owner != bar_volume_osd_get_window())
+     bar_volume_osd_hide_for_bar(self);
++  if(owner && owner != bartooltip_get_window())
++    bartooltip_hide_for_bar(self);
+ 
+   priv->outline_gap_active = TRUE;
+   priv->outline_gap_owner = owner;
+@@ -812,6 +814,17 @@
+   gtk_widget_queue_draw(self);
+ }
+ 
++gboolean bar_has_foreign_outline_gap ( GtkWidget *self, GtkWidget *owner )
++{
++  BarPrivate *priv;
++
++  if(!self || !IS_BAR(self))
++    return FALSE;
++  priv = bar_get_instance_private(BAR(self));
++  return priv->outline_gap_active && priv->outline_gap_owner &&
++      priv->outline_gap_owner != owner;
++}
++
+ static void bar_dock_menu_apply_gap ( BarDockedMenuRef *ref,
+     gint x, gint y, gint w, gint h, gboolean includes_margin )
+ {
+--- a/src/gui/css.c
++++ b/src/gui/css.c
+@@ -352,7 +352,8 @@
+     "window#bar_drop_preview { background-color: transparent; border: none; }"\
+     "box#bar_drop_preview { background-color: rgba(120, 170, 255, 0.24); border: 2px solid rgba(120, 170, 255, 0.9); border-radius: 8px; }"\
+     "window#bar_tooltip { background-color: transparent; border: none; box-shadow: none; }"\
+-    "box#bar_tooltip { background-color: rgba(32, 32, 32, 0.94); border: 1px solid rgba(255, 255, 255, 0.14); border-radius: 8px; padding: 5px 9px; }"\
++    "box#bar_tooltip { padding: 5px 10px; }"\
++    "box#bar_tooltip:not(.kanso-extruded) { background-color: rgba(32, 32, 32, 0.94); border: 1px solid rgba(255, 255, 255, 0.14); border-radius: 8px; }"\
+     "label#bar_tooltip { color: #f2f2f2; font-size: 12px; }"\
+     "window#volume_osd { background-color: transparent; border: none; box-shadow: none; }"\
+     "box#volume_osd { padding: 0px; }"\

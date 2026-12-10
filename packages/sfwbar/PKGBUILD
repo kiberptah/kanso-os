@@ -147,12 +147,19 @@
 #   - preview-skip-focused.patch: skip opening hover window previews for an
 #     already-focused single-window app (while preserving multi-window previews
 #     and active hover-to-peek focus transitions)
+#   - extruded-bar-tooltips.patch: unify taskbar/widget hover tooltips
+#     (bartooltip) onto Kanso OS's shared extruded surface primitive
+#     (.kanso-extruded.compact.seam-*, kanso-extruded-tooltip namespace for
+#     continuous pre-panel Acrylic blur, live taskbar outline gap, and VSync
+#     Cairo extrude/retract animation) and standardize default hover delay
+#     (KANSO_BAR_HOVER_DELAY_MS = 500ms) across tooltips, volume hover OSD,
+#     and window previews
 # Note: Rework/drop window-previews.patch (and taskbar-dnd.patch) if upstream sfwbar
 # implements native live hover previews / Wayland live drag-reordering.
 
 pkgname=sfwbar
 pkgver=1.0_beta17
-pkgrel=1.98
+pkgrel=1.100
 pkgdesc='S* Floating Window taskBar with Kanso OS live drag-reorder, hover window previews, and pinned apps'
 arch=('x86_64')
 url='https://github.com/LBCrion/sfwbar'
@@ -224,6 +231,7 @@ source=(
   'volume-hover-osd.patch'
   'preview-surface-highlight.patch'
   'preview-skip-focused.patch'
+  'extruded-bar-tooltips.patch'
 )
 sha256sums=(
   'a4915bc7dd0873c45d0d6b01b070e39a91fd16cfadf730d6a9e48db68a8cd09e'
@@ -267,6 +275,7 @@ sha256sums=(
   'eb0eebd124f38536844e85fbcc6fd3aa8749e8c5f110fadc5d7d85e5b9e67d13'
   'f3262968b6a101e3c449046498c5da53dad04dc961ac16d7525184766f9ed131'
   'c4577d6050d172755506d25539d9098e83d59ed1ce9e54681e49b2325ca80d5f'
+  '58706bb197ec6d4ff59c3b3aefd586c4b1722bf4be132f476f5dd35ffab743c0'
 )
 
 prepare() {
@@ -312,6 +321,7 @@ prepare() {
   patch -Np1 -i "${srcdir}/volume-hover-osd.patch"
   patch -Np1 -i "${srcdir}/preview-surface-highlight.patch"
   patch -Np1 -i "${srcdir}/preview-skip-focused.patch"
+  patch -Np1 -i "${srcdir}/extruded-bar-tooltips.patch"
 }
 
 build() {
