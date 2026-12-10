@@ -163,7 +163,7 @@ main() {
       -a "Kanso Screenshot" \
       -n accessories-screenshot \
       -h "string:image-path:${shot_file}" \
-      -t 5000 \
+      -t 3000 \
       --activation-token-fd=3 \
       -A "default=Annotate" \
       "Screenshot copied" \

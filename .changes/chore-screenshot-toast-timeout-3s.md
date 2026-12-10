@@ -1,0 +1,1 @@
+- Shortened the `kanso-screenshot` toast notification auto-dismiss timeout from 5 seconds (`-t 5000`) to 3 seconds (`-t 3000`).
