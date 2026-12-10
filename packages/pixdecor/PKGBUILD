@@ -3,7 +3,7 @@
 pkgname=pixdecor
 _commit='d74909d3056565a8f2cbfbc33c6951960d486e63'
 pkgver=0.11.0.d74909d
-pkgrel=20
+pkgrel=21
 pkgdesc='Wayfire window decoration plugin for customizable titlebars, shadows, rounded corners, and symbolic SVG icons'
 arch=('x86_64')
 url='https://github.com/soreau/pixdecor'
@@ -45,6 +45,7 @@ source=(
   'titlebar-hold-move-handoff.patch'
   'titlebar-modifier-move-prepare.patch'
   'titlebar-right-click-menu.patch'
+  'resize-handle-outer-grab.patch'
 )
 sha256sums=(
   'SKIP'
@@ -64,6 +65,7 @@ sha256sums=(
   '171609008d58b7237db34367040927917374cab2991131dfdff9fb1ff4f8e1f3'
   'b9dcc56d566c07f568106dbbbb8ad052699a1895effb9b367c4c473d7a22e397'
   '978b21cf53af67ec1dbfe174fc83718f6d9b8fe062093c18a9d284b91fc3e3b0'
+  'e8f4a08330ae7c0999a780bce64335bdddf9f769cd768bbb5bb54a498234c59f'
 )
 
 prepare() {
@@ -84,6 +86,7 @@ prepare() {
   patch -Np1 -i "${srcdir}/titlebar-hold-move-handoff.patch"
   patch -Np1 -i "${srcdir}/titlebar-modifier-move-prepare.patch"
   patch -Np1 -i "${srcdir}/titlebar-right-click-menu.patch"
+  patch -Np1 -i "${srcdir}/resize-handle-outer-grab.patch"
 }
 
 build() {

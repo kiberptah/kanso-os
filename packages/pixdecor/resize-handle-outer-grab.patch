@@ -1,0 +1,150 @@
+diff --git a/src/deco-layout.cpp b/src/deco-layout.cpp
+index 7225ad3..3f10f0d 100644
+--- a/src/deco-layout.cpp
++++ b/src/deco-layout.cpp
+@@ -739,6 +739,7 @@ rounded_frame_metrics_t compute_rounded_frame_metrics(
+     wf::option_wrapper_t<std::string> overlay_engine{"pixdecor/overlay_engine"};
+     wf::option_wrapper_t<int> rounded_corner_radius{"pixdecor/rounded_corner_radius"};
+     wf::option_wrapper_t<int> shadow_radius{"pixdecor/shadow_radius"};
++    wf::option_wrapper_t<bool> maximized_borders{"pixdecor/maximized_borders"};
+     wf::option_wrapper_t<bool> maximized_shadows{"pixdecor/maximized_shadows"};
+     wf::option_wrapper_t<bool> maximized_rounded_corners{"pixdecor/maximized_rounded_corners"};
+ 
+@@ -768,9 +769,12 @@ rounded_frame_metrics_t compute_rounded_frame_metrics(
+ 
+     const int border_sz  = std::max(0, theme.get_border_size());
+     const int min_handle = theme.get_min_resize_handle_size();
+-    const double desired_outer = static_cast<double>(min_handle - std::min(border_sz, min_handle));
++    const bool allow_resize = !maximized || bool(maximized_borders);
++    const double desired_outer = allow_resize
++        ? static_cast<double>(min_handle - std::min(border_sz, min_handle))
++        : 0.0;
+     m.border_size = static_cast<double>(border_sz);
+-    m.outer_grab  = std::min(pad, desired_outer);
++    m.outer_grab  = desired_outer;
+     m.valid = true;
+     return m;
+ }
+diff --git a/src/deco-subsurface.cpp b/src/deco-subsurface.cpp
+index f1e3514..e70394d 100644
+--- a/src/deco-subsurface.cpp
++++ b/src/deco-subsurface.cpp
+@@ -185,7 +185,9 @@ class simple_decoration_node_t : public wf::scene::node_t, public wf::pointer_in
+             auto isec = wf::get_core().scene()->find_node_at(wf::get_core().get_cursor_position());
+             if (isec && (isec->node.get() == this))
+             {
+-                layout.handle_motion(isec->local_coords.x, isec->local_coords.y);
++                layout.handle_motion(
++                    static_cast<int>(std::floor(isec->local_coords.x)),
++                    static_cast<int>(std::floor(isec->local_coords.y)));
+                 current_cursor_position = isec->local_coords;
+             }
+         });
+@@ -351,46 +353,47 @@ class simple_decoration_node_t : public wf::scene::node_t, public wf::pointer_in
+ 
+     std::optional<wf::scene::input_node_t> find_node_at(const wf::pointf_t& at) override
+     {
+-        bool maximized = false;
+-        if (auto view = _view.lock())
++        auto view = _view.lock();
++        if (!view || view->toplevel()->current().fullscreen)
+         {
+-            maximized = view->pending_tiled_edges();
++            return {};
+         }
+ 
+-        double border = theme.get_border_size();
++        const bool maximized = view->pending_tiled_edges();
++        const int border = std::max(0, theme.get_border_size());
+         const int min_resize_handle = theme.get_min_resize_handle_size();
+-        double r =
++        const double pad =
+             (std::string(overlay_engine) == "rounded_corners" &&
+-                (!maximized || (maximized && maximized_shadows))) ? int(shadow_radius) * 2 : 0;
+-        r = std::max(0.0, r - (min_resize_handle - std::min((int)border, min_resize_handle)));
++                (!maximized || maximized_shadows)) ? std::max(0, int(shadow_radius)) * 2 : 0;
++        const double desired_outer = (!maximized || maximized_borders)
++            ? static_cast<double>(min_resize_handle - std::min(border, min_resize_handle))
++            : 0.0;
++        const double r = pad - desired_outer;
+         wf::pointf_t local = at - wf::pointf_t{get_offset()};
+-        if (auto view = _view.lock())
+-        {
+-            wf::geometry_t g = view->get_geometry();
+-            g.x = g.y = 0;
+-            g   = wf::expand_geometry_by_margins(g, wf::decoration_margins_t{-r, -r, -r, -r});
+-            wf::regionf_t deco_region{g};
++        wf::geometry_t g = view->get_geometry();
++        g.x = g.y = 0;
++        g   = wf::expand_geometry_by_margins(g, wf::decoration_margins_t{-r, -r, -r, -r});
++        wf::regionf_t deco_region{g};
+ 
+-            if (deco_region.contains_pointf(local))
++        if (deco_region.contains_pointf(local))
++        {
++            if (!maximized || maximized_borders)
+             {
+-                if (!maximized || maximized_borders)
++                const auto m = compute_rounded_frame_metrics(size.width, size.height, theme);
++                if (m.valid && m.corner_r > 0.0)
+                 {
+-                    const auto m = compute_rounded_frame_metrics(size.width, size.height, theme);
+-                    if (m.valid && m.corner_r > 0.0)
++                    const double sdf = eval_rounded_box_sdf(m, local.x, local.y);
++                    if (sdf > m.outer_grab)
+                     {
+-                        const double sdf = eval_rounded_box_sdf(m, local.x, local.y);
+-                        if (sdf > m.outer_grab)
+-                        {
+-                            return {};
+-                        }
++                        return {};
+                     }
+                 }
+-
+-                return wf::scene::input_node_t{
+-                    .node = this,
+-                    .local_coords = local,
+-                };
+             }
++
++            return wf::scene::input_node_t{
++                .node = this,
++                .local_coords = local,
++            };
+         }
+ 
+         return {};
+@@ -488,7 +491,9 @@ class simple_decoration_node_t : public wf::scene::node_t, public wf::pointer_in
+         }
+ 
+         point -= wf::pointf_t{get_offset()};
+-        layout.handle_motion(point.x, point.y);
++        layout.handle_motion(
++            static_cast<int>(std::floor(point.x)),
++            static_cast<int>(std::floor(point.y)));
+         current_cursor_position = point;
+     }
+ 
+@@ -507,7 +512,9 @@ class simple_decoration_node_t : public wf::scene::node_t, public wf::pointer_in
+         }
+ 
+         to -= wf::pointf_t{get_offset()};
+-        handle_action(layout.handle_motion(to.x, to.y));
++        handle_action(layout.handle_motion(
++            static_cast<int>(std::floor(to.x)),
++            static_cast<int>(std::floor(to.y))));
+         current_cursor_position = to;
+     }
+ 
+@@ -676,7 +683,9 @@ class simple_decoration_node_t : public wf::scene::node_t, public wf::pointer_in
+     void handle_touch_motion(uint32_t time_ms, int finger_id, wf::pointf_t position) override
+     {
+         position -= wf::pointf_t{get_offset()};
+-        layout.handle_motion(position.x, position.y);
++        layout.handle_motion(
++            static_cast<int>(std::floor(position.x)),
++            static_cast<int>(std::floor(position.y)));
+         current_cursor_position = position;
+     }
+ 

@@ -13,6 +13,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 WAYFIRE_INI = REPO_ROOT / "configs" / "skel" / ".config" / "wayfire.ini"
 PIXDECOR_PKGBUILD = REPO_ROOT / "packages" / "pixdecor" / "PKGBUILD"
 RESIZE_PATCH = REPO_ROOT / "packages" / "pixdecor" / "resize-handle-size.patch"
+OUTER_GRAB_PATCH = REPO_ROOT / "packages" / "pixdecor" / "resize-handle-outer-grab.patch"
 
 
 def eval_rounded_box_sdf(
@@ -122,6 +123,82 @@ class TestPixdecorResizeHandleSize(unittest.TestCase):
             eval_rounded_box_sdf(w, h, shadow_radius, corner_radius, w - 15.5, h - 15.5),
             -inner_grab,
         )
+
+    def test_outer_grab_patch_pkgbuild_and_checksum(self) -> None:
+        pkgbuild = PIXDECOR_PKGBUILD.read_text(encoding="utf-8")
+        patch_bytes = OUTER_GRAB_PATCH.read_bytes()
+        digest = hashlib.sha256(patch_bytes).hexdigest()
+
+        self.assertIn("'resize-handle-outer-grab.patch'", pkgbuild)
+        self.assertIn('patch -Np1 -i "${srcdir}/resize-handle-outer-grab.patch"', pkgbuild)
+        self.assertIn(f"'{digest}'", pkgbuild)
+
+        patch_text = OUTER_GRAB_PATCH.read_text(encoding="utf-8")
+        self.assertIn("m.outer_grab  = desired_outer;", patch_text)
+        self.assertIn("const double r = pad - desired_outer;", patch_text)
+        self.assertIn("std::floor(", patch_text)
+
+    def test_zero_shadow_radius_preserves_outer_resize_grab_halo_and_rounded_corners(self) -> None:
+        w, h = 1000, 600
+        shadow_radius = 0
+        corner_radius = 20
+        border_size = 0
+        min_resize_handle = 8
+        outer_grab = float(min_resize_handle - min(border_size, min_resize_handle))
+
+        # Straight outer edges (0.5px and 7.5px outside each edge) must be inside the grab halo.
+        for px, py in (
+            (-0.5, h * 0.5),
+            (-7.5, h * 0.5),
+            (w + 0.5, h * 0.5),
+            (w + 7.5, h * 0.5),
+            (w * 0.5, -0.5),
+            (w * 0.5, -7.5),
+            (w * 0.5, h + 0.5),
+            (w * 0.5, h + 7.5),
+        ):
+            sdf = eval_rounded_box_sdf(w, h, shadow_radius, corner_radius, px, py)
+            self.assertGreater(sdf, 0.0)
+            self.assertLessEqual(sdf, outer_grab)
+
+        # Points just beyond the 8px outer grab halo must be rejected.
+        for px, py in (
+            (-8.5, h * 0.5),
+            (w + 8.5, h * 0.5),
+            (w * 0.5, -8.5),
+            (w * 0.5, h + 8.5),
+        ):
+            self.assertGreater(
+                eval_rounded_box_sdf(w, h, shadow_radius, corner_radius, px, py),
+                outer_grab,
+            )
+
+        # Clipped-out rounded corner arcs (e.g. (3.5, 3.5) inside the bounding box but outside the
+        # 20.5px arc) must stay grabbable, while the far empty corner (-1.5, -1.5) is rejected.
+        for px, py in (
+            (3.5, 3.5),
+            (w - 3.5, 3.5),
+            (3.5, h - 3.5),
+            (w - 3.5, h - 3.5),
+        ):
+            sdf = eval_rounded_box_sdf(w, h, shadow_radius, corner_radius, px, py)
+            self.assertGreater(sdf, 0.0)
+            self.assertLessEqual(sdf, outer_grab)
+
+        for px, py in (
+            (-1.5, -1.5),
+            (w + 1.5, -1.5),
+            (-1.5, h + 1.5),
+            (w + 1.5, h + 1.5),
+        ):
+            self.assertGreater(
+                eval_rounded_box_sdf(w, h, shadow_radius, corner_radius, px, py),
+                outer_grab,
+            )
+
+        # Subpixel negative offsets (-0.3) must floor to -1 so they land inside the [-16, 0) resize strip.
+        self.assertEqual(math.floor(-0.3), -1)
+        self.assertEqual(math.floor(-7.9), -8)
 
 
 if __name__ == "__main__":
