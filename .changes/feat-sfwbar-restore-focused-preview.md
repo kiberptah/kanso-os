@@ -1,0 +1,1 @@
+- feat(sfwbar): restore taskbar hover window previews for currently focused single-window apps (matching Windows taskbar behavior)
