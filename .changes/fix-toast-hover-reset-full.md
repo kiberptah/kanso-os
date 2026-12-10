@@ -1,0 +1,1 @@
+- Reset paused floating toast expiration timers to their full duration upon hover leave / inline-reply blur instead of clamping to the 2s grace floor.

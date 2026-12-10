@@ -26,7 +26,7 @@
 4. **Floating Toast Overlay (`Layer::Overlay`):**
    * Anchored by default to the **bottom-right** corner (automatically clearing `sfwbar`'s exclusive zone on all 4 taskbar edges; configurable in `~/.config/kanso/notifications.json`), with newest toasts nearest the taskbar pushing older toasts gently upward via smooth reveal animations.
    * Stack cap (default `3`) with clickable `"+N more in Notifications"` overflow chip when more arrive.
-   * **Hover-to-Pause:** Hovering over any toast pauses its auto-dismiss countdown and resumes with a `2s` grace period on leave.
+   * **Hover-to-Pause:** Hovering over any toast pauses its auto-dismiss countdown and resets it to the full duration on leave.
    * **Unified Pointer & Dismissal Semantics:**
      * Auto-timeout or clicking `✕` on a floating toast → keeps non-transient notifications in **Active Center** (never archiving them); moves `transient` notifications into **Session Archive** first.
      * Left-click card body → invoke default action (minting a real `xdg-activation-v1` token for click-to-focus) and keep non-transient notifications in **Active Center** (never sending them to Archive; hides floating toast if clicked from toast); for restored persisted cards in Active Center, launches/focuses the owning `.desktop` app.

@@ -327,6 +327,10 @@ fn compute_paused_remaining_ms(remaining_ms: u32, elapsed_ms: u64) -> u32 {
     remaining_ms.saturating_sub(elapsed).max(1)
 }
 
+fn compute_resumed_toast_timeout_ms(total_ms: u32, remaining_ms: u32) -> Option<u32> {
+    (total_ms > 0 && remaining_ms > 0).then_some(total_ms)
+}
+
 fn compute_toast_expiry_fraction(
     total_ms: u32,
     remaining_ms: u32,
@@ -2137,15 +2141,6 @@ fn start_center_tick_timer(state_rc: &Rc<RefCell<DaemonState>>) {
 }
 
 fn schedule_toast_expiry(state_rc: &Rc<RefCell<DaemonState>>, id: u32, timeout_ms: u32) {
-    schedule_toast_expiry_with_total(state_rc, id, timeout_ms, timeout_ms);
-}
-
-fn schedule_toast_expiry_with_total(
-    state_rc: &Rc<RefCell<DaemonState>>,
-    id: u32,
-    timeout_ms: u32,
-    total_ms: u32,
-) {
     if timeout_ms == 0 {
         state_rc.borrow_mut().toast_timers.insert(
             id,
@@ -2197,7 +2192,7 @@ fn schedule_toast_expiry_with_total(
             source_id: Some(src_id),
             hovered: false,
             typing: false,
-            total_ms: total_ms.max(timeout_ms),
+            total_ms: timeout_ms,
             remaining_ms: timeout_ms,
             started_at: Instant::now(),
         },
@@ -2364,7 +2359,6 @@ fn resume_toast_timer_if_idle(
         let Ok(mut s) = state_rc.try_borrow_mut() else {
             return;
         };
-        let grace = s.config.hover_resume_grace_ms;
         let Some(entry) = s.toast_timers.get_mut(&id) else {
             return;
         };
@@ -2384,17 +2378,13 @@ fn resume_toast_timer_if_idle(
         if entry.hovered || entry.typing {
             return;
         }
-        if entry.remaining_ms == 0 {
-            return;
-        }
         if entry.source_id.is_some() {
             return;
         }
-        let next_ms = entry.remaining_ms.max(grace);
-        Some((next_ms, entry.total_ms.max(next_ms)))
+        compute_resumed_toast_timeout_ms(entry.total_ms, entry.remaining_ms)
     };
-    if let Some((ms, total_ms)) = reschedule_ms {
-        schedule_toast_expiry_with_total(state_rc, id, ms, total_ms);
+    if let Some(ms) = reschedule_ms {
+        schedule_toast_expiry(state_rc, id, ms);
     }
 }
 
@@ -5299,6 +5289,15 @@ mod tests {
             compute_toast_expiry_fraction(6000, 3000, 2500, true),
             Some(0.5)
         );
+    }
+
+    #[test]
+    fn resumed_toast_timer_resets_to_full_duration() {
+        assert_eq!(compute_resumed_toast_timeout_ms(0, 0), None);
+        assert_eq!(compute_resumed_toast_timeout_ms(6000, 0), None);
+        assert_eq!(compute_resumed_toast_timeout_ms(6000, 1), Some(6000));
+        assert_eq!(compute_resumed_toast_timeout_ms(6000, 4200), Some(6000));
+        assert_eq!(compute_resumed_toast_timeout_ms(4000, 500), Some(4000));
     }
 
     #[test]
