@@ -19,7 +19,7 @@ new file mode 100644
 index 00000000..e0553160
 --- /dev/null
 +++ b/src/core/seat/primary-selection-policy.hpp
-@@ -0,0 +1,42 @@
+@@ -0,0 +1,53 @@
 +#pragma once
 +
 +namespace wf
@@ -60,6 +60,17 @@ index 00000000..e0553160
 +{
 +    return !primary_selection_enabled && has_active_source;
 +}
++
++inline bool should_cancel_rejected_source() noexcept
++{
++    // Never send zwp_primary_selection_source_v1.cancelled to a client whose
++    // primary-selection request is ignored while primary selection is disabled:
++    // GTK3 treats PRIMARY cancellation as another app taking ownership and
++    // immediately clears the widget's text selection (breaking Ctrl+A, etc.).
++    // Leaving the unattached source owned by its wl_resource keeps the seat's
++    // primary selection empty without leaking memory.
++    return false;
++}
 +}
 +}
 diff --git a/src/core/seat/seat-impl.hpp b/src/core/seat/seat-impl.hpp
@@ -99,7 +110,7 @@ index 2e679921..d7e504f5 100644
  #include "wayfire/util.hpp"
  #include "wayfire/view.hpp"
  
-@@ -371,10 +372,67 @@ wf::seat_t::seat_t(wl_display *display, std::string name) : seat(wlr_seat_create
+@@ -371,10 +372,68 @@ wf::seat_t::seat_t(wl_display *display, std::string name) : seat(wlr_seat_create
      priv->request_set_primary_selection.set_callback([&] (void *data)
      {
          auto ev = static_cast<wlr_seat_request_set_primary_selection_event*>(data);
@@ -111,7 +122,8 @@ index 2e679921..d7e504f5 100644
 +            enabled, current_seat && (current_seat->primary_selection_source != nullptr));
 +        if (action != wf::primary_selection_policy::request_action_t::ALLOW_SET)
 +        {
-+            if (ev->source && (!current_seat || (ev->source != current_seat->primary_selection_source)))
++            if (wf::primary_selection_policy::should_cancel_rejected_source() &&
++                ev->source && (!current_seat || (ev->source != current_seat->primary_selection_source)))
 +            {
 +                wlr_primary_selection_source_destroy(ev->source);
 +            }
@@ -189,7 +201,7 @@ new file mode 100644
 index 00000000..5e34240e
 --- /dev/null
 +++ b/test/misc/primary-selection-policy-test.cpp
-@@ -0,0 +1,30 @@
+@@ -0,0 +1,35 @@
 +#define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 +#include <doctest/doctest.h>
 +
@@ -219,4 +231,9 @@ index 00000000..5e34240e
 +    CHECK_FALSE(should_clear_active_source(true, true));
 +    CHECK_FALSE(should_clear_active_source(false, false));
 +    CHECK(should_clear_active_source(false, true));
++}
++
++TEST_CASE("should_cancel_rejected_source stays false so GTK3 keeps text selection")
++{
++    CHECK_FALSE(should_cancel_rejected_source());
 +}
