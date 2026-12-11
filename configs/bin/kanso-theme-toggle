@@ -234,21 +234,34 @@ def nearest_gnome_accent_color(hex_rgb: str) -> str:
 
 
 def read_current_gtk_theme(cfg: Path, is_live_home: bool) -> str:
-    """Read the currently active GTK theme name (live gsettings first, then gtk-3.0/settings.ini)."""
-    if is_live_home and shutil.which("gsettings"):
+    """Read the currently active GTK theme name (live Gio.Settings / gsettings first, then settings.ini)."""
+    if is_live_home:
         try:
-            proc = subprocess.run(
-                ["gsettings", "get", "org.gnome.desktop.interface", "gtk-theme"],
-                capture_output=True,
-                text=True,
-                check=False,
-            )
-            if proc.returncode == 0:
-                val = proc.stdout.strip().strip("'\"")
-                if val:
-                    return val
-        except OSError:
+            import gi
+
+            gi.require_version("Gio", "2.0")
+            from gi.repository import Gio
+
+            settings = Gio.Settings.new("org.gnome.desktop.interface")
+            val = settings.get_string("gtk-theme").strip()
+            if val:
+                return val
+        except Exception:
             pass
+        if shutil.which("gsettings"):
+            try:
+                proc = subprocess.run(
+                    ["gsettings", "get", "org.gnome.desktop.interface", "gtk-theme"],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                if proc.returncode == 0:
+                    val = proc.stdout.strip().strip("'\"")
+                    if val:
+                        return val
+            except OSError:
+                pass
     ini = cfg / "gtk-3.0" / "settings.ini"
     if ini.is_file():
         for line in ini.read_text(encoding="utf-8").splitlines():
@@ -256,6 +269,27 @@ def read_current_gtk_theme(cfg: Path, is_live_home: bool) -> str:
             if stripped.startswith("gtk-theme-name") and "=" in stripped:
                 return stripped.split("=", 1)[1].strip()
     return ""
+
+
+def apply_gsettings_interface_batch(values: dict[str, str]) -> bool:
+    """Commit org.gnome.desktop.interface keys in one atomic Gio.Settings delay()/apply() transaction."""
+    try:
+        import gi
+
+        gi.require_version("Gio", "2.0")
+        from gi.repository import Gio
+
+        settings = Gio.Settings.new("org.gnome.desktop.interface")
+        settings.delay()
+        for key, val in values.items():
+            if not settings.set_string(key, val):
+                settings.revert()
+                return False
+        settings.apply()
+        Gio.Settings.sync()
+        return True
+    except Exception:
+        return False
 
 
 def next_kanso_gtk_theme(current_theme: str, target_mode: str) -> str:
@@ -585,14 +619,14 @@ def apply_mode(home: Path, target_mode: str, dry_run: bool) -> list[str]:
         updated = update_ini_keys(wf_text, wf_updates, spaced=True)
         write_or_plan(wf_ini, updated, dry_run, actions)
 
-    # 6. Live session notifications (portal gsettings, Kanso shell reloads, awww wallpaper)
-    # Apply color-scheme & accent-color before gtk-theme so GTK3/GTK4/Firefox handle the
-    # gtk-theme change with the new color-scheme already active.
-    live_cmds: list[list[str]] = [
-        ["gsettings", "set", "org.gnome.desktop.interface", "color-scheme", m["portal_scheme"]],
-        ["gsettings", "set", "org.gnome.desktop.interface", "accent-color", gnome_accent],
-        ["gsettings", "set", "org.gnome.desktop.interface", "icon-theme", m["icon_theme"]],
-        ["gsettings", "set", "org.gnome.desktop.interface", "gtk-theme", target_gtk_theme],
+    # 6. Live session notifications (atomic portal/GTK gsettings commit + parallel shell reloads)
+    gsettings_batch: dict[str, str] = {
+        "color-scheme": m["portal_scheme"],
+        "accent-color": gnome_accent,
+        "icon-theme": m["icon_theme"],
+        "gtk-theme": target_gtk_theme,
+    }
+    reload_cmds: list[list[str]] = [
         ["kanso-notifications", "reload"],
         ["kanso-launcher", "reload"],
         ["kanso-switcher", "reload"],
@@ -606,11 +640,36 @@ def apply_mode(home: Path, target_mode: str, dry_run: bool) -> list[str]:
             else []
         ),
     ]
-    for cmd in live_cmds:
-        if dry_run:
+
+    if dry_run:
+        for key, val in gsettings_batch.items():
+            actions.append(f"[DRY-RUN] exec gsettings set org.gnome.desktop.interface {key} {val}")
+        for cmd in reload_cmds:
             actions.append(f"[DRY-RUN] exec {' '.join(cmd)}")
-        elif is_live_home and shutil.which(cmd[0]):
-            subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+    elif is_live_home:
+        if not apply_gsettings_interface_batch(gsettings_batch) and shutil.which("gsettings"):
+            for key, val in gsettings_batch.items():
+                subprocess.run(
+                    ["gsettings", "set", "org.gnome.desktop.interface", key, val],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    check=False,
+                )
+        # Dispatch one-shot IPC reloaders & wallpaper transition concurrently without blocking
+        # the caller (e.g. kanso-settings UI) on sequential daemon roundtrips or fade duration.
+        for cmd in reload_cmds:
+            if shutil.which(cmd[0]):
+                try:
+                    subprocess.Popen(
+                        cmd,
+                        stdin=subprocess.DEVNULL,
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                        close_fds=True,
+                        start_new_session=True,
+                    )
+                except OSError:
+                    pass
 
     return actions
 

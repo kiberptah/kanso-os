@@ -1,9 +1,10 @@
 use gtk::gdk::Screen;
 use gtk::prelude::*;
-use gtk::{CssProvider, StyleContext, STYLE_PROVIDER_PRIORITY_USER};
+use gtk::{CssProvider, Settings, StyleContext, STYLE_PROVIDER_PRIORITY_APPLICATION};
 use kanso_settings_core::acrylic::{read_theme_mode, render_default_tokens_css, ThemeMode};
 use kanso_settings_core::paths::KansoPaths;
 use kanso_settings_core::typography::load_typography_css;
+use std::cell::RefCell;
 use std::fs;
 
 const APP_CSS_BODY: &str = r#"
@@ -912,18 +913,31 @@ button.kanso-sound-template-btn:hover {
 }
 "#;
 
-pub fn create_provider(paths: &KansoPaths) -> CssProvider {
-    let provider = CssProvider::new();
-    reload_provider(&provider, paths);
-    if let Some(screen) = Screen::default() {
-        // Priority must exceed STYLE_PROVIDER_PRIORITY_USER (800) so live reloads
-        // override startup @define-color tokens loaded from ~/.config/gtk-3.0/gtk.css.
-        StyleContext::add_provider_for_screen(&screen, &provider, STYLE_PROVIDER_PRIORITY_USER + 1);
-    }
-    provider
+thread_local! {
+    static LAST_LOADED_CSS: RefCell<String> = const { RefCell::new(String::new()) };
 }
 
-pub fn reload_provider(provider: &CssProvider, paths: &KansoPaths) {
+/// Returns `true` when `theme_name` is one of Kanso's live-reloading GTK theme wrappers
+/// (`Kanso-{a,b}{,-dark}`), which already supply `@kanso_*` tokens directly through GTK's theme
+/// cascade so `kanso-settings` does not need to shadow them with a higher-priority copy.
+pub fn is_live_kanso_gtk_theme(theme_name: &str) -> bool {
+    matches!(
+        theme_name.trim(),
+        "Kanso-a" | "Kanso-a-dark" | "Kanso-b" | "Kanso-b-dark"
+    )
+}
+
+fn active_theme_supplies_kanso_tokens() -> bool {
+    Settings::default()
+        .and_then(|s| s.gtk_theme_name())
+        .is_some_and(|name| is_live_kanso_gtk_theme(name.as_str()))
+}
+
+pub fn build_stylesheet(paths: &KansoPaths, inherit_theme_tokens: bool) -> String {
+    let typography_defs = load_typography_css(paths);
+    if inherit_theme_tokens {
+        return format!("{typography_defs}\n{APP_CSS_BODY}");
+    }
     let mode = read_theme_mode(paths);
     let active_tokens_file = match mode {
         ThemeMode::Dark => paths.tokens_dark_css(),
@@ -932,15 +946,51 @@ pub fn reload_provider(provider: &CssProvider, paths: &KansoPaths) {
     let token_defs = fs::read_to_string(&active_tokens_file)
         .or_else(|_| fs::read_to_string(paths.tokens_css()))
         .unwrap_or_else(|_| render_default_tokens_css(mode));
-    let typography_defs = load_typography_css(paths);
 
-    let css = format!("{token_defs}\n{typography_defs}\n{APP_CSS_BODY}");
-    let _ = provider.load_from_data(css.as_bytes());
+    format!("{token_defs}\n{typography_defs}\n{APP_CSS_BODY}")
+}
+
+pub fn create_provider(paths: &KansoPaths) -> CssProvider {
+    let provider = CssProvider::new();
+    reload_provider(&provider, paths);
+    if let Some(screen) = Screen::default() {
+        StyleContext::add_provider_for_screen(
+            &screen,
+            &provider,
+            STYLE_PROVIDER_PRIORITY_APPLICATION,
+        );
+    }
+    if let Some(settings) = Settings::default() {
+        let provider_ref = provider.clone();
+        let paths_clone = paths.clone();
+        settings.connect_notify_local(Some("gtk-theme-name"), move |_, _| {
+            reload_provider(&provider_ref, &paths_clone);
+        });
+    }
+    provider
+}
+
+pub fn reload_provider(provider: &CssProvider, paths: &KansoPaths) {
+    let inherit = active_theme_supplies_kanso_tokens();
+    let css = build_stylesheet(paths, inherit);
+    let changed = LAST_LOADED_CSS.with(|slot| {
+        let mut prev = slot.borrow_mut();
+        if *prev == css {
+            false
+        } else {
+            *prev = css.clone();
+            true
+        }
+    });
+    if changed {
+        let _ = provider.load_from_data(css.as_bytes());
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::APP_CSS_BODY;
+    use super::{build_stylesheet, is_live_kanso_gtk_theme, APP_CSS_BODY};
+    use kanso_settings_core::paths::KansoPaths;
 
     #[test]
     fn dropdown_buttons_define_disabled_style() {
@@ -948,5 +998,32 @@ mod tests {
             APP_CSS_BODY.contains("button.kanso-font-btn:disabled"),
             "dropdown buttons must style :disabled state so insensitive dropdowns appear greyed out"
         );
+    }
+
+    #[test]
+    fn inherits_tokens_from_live_kanso_gtk_themes_and_falls_back_otherwise() {
+        assert!(is_live_kanso_gtk_theme("Kanso-a"));
+        assert!(is_live_kanso_gtk_theme("Kanso-a-dark"));
+        assert!(is_live_kanso_gtk_theme("Kanso-b"));
+        assert!(is_live_kanso_gtk_theme("Kanso-b-dark"));
+        assert!(!is_live_kanso_gtk_theme("adw-gtk3-dark"));
+        assert!(!is_live_kanso_gtk_theme("Adwaita"));
+
+        let missing = std::env::temp_dir().join("kanso-settings-style-unit-test-nonexistent");
+        let paths = KansoPaths::new(&missing, missing.join("sys"));
+
+        let inherited = build_stylesheet(&paths, true);
+        assert!(
+            !inherited.contains("@define-color kanso_bg"),
+            "live Kanso GTK themes must not have their @define-color tokens shadowed"
+        );
+        assert!(inherited.contains("window.kanso-settings-window"));
+
+        let fallback = build_stylesheet(&paths, false);
+        assert!(
+            fallback.contains("@define-color kanso_bg"),
+            "non-Kanso themes must still receive fallback @define-color tokens"
+        );
+        assert!(fallback.contains("window.kanso-settings-window"));
     }
 }

@@ -1434,12 +1434,14 @@ pub fn apply_acrylic_config(
             "[DRY-RUN] ipc wayfire wf/alpha/set-view-alpha (unfocused={win_alpha:.2}, focused=1.00, translucent_app_alpha={translucent_alpha:.2})"
         ));
     } else if paths.is_live_home() {
-        let _ = Command::new("kanso-notifications").arg("reload").status();
-        let _ = Command::new("kanso-launcher").arg("reload").status();
-        let _ = Command::new("kanso-switcher").arg("reload").status();
-        let _ = Command::new("kanso-volume").arg("reload").status();
-        let _ = Command::new("kanso-calendar").arg("reload").status();
-        let _ = Command::new("kanso-window-menu").arg("reload").status();
+        dispatch_shell_reloads_parallel(&[
+            "kanso-notifications",
+            "kanso-launcher",
+            "kanso-switcher",
+            "kanso-volume",
+            "kanso-calendar",
+            "kanso-window-menu",
+        ]);
         let _ = apply_live_window_opacity_ipc(cfg);
         if win_alpha < 0.995 {
             ensure_opacity_watcher_running();
@@ -2196,6 +2198,59 @@ CursorTheme=phinger-cursors-dark\n"
     Ok(actions)
 }
 
+/// Formats an atomic `dconf load /org/gnome/desktop/interface/` patch updating
+/// `accent-color` and `gtk-theme` in a single transaction without disturbing other keys.
+pub fn format_dconf_interface_patch(gnome_accent: &str, gtk_theme: &str) -> String {
+    format!("[/]\naccent-color='{gnome_accent}'\ngtk-theme='{gtk_theme}'\n")
+}
+
+fn apply_dconf_interface_batch(gnome_accent: &str, gtk_theme: &str) -> bool {
+    let patch = format_dconf_interface_patch(gnome_accent, gtk_theme);
+    let Ok(mut child) = Command::new("dconf")
+        .args(["load", "/org/gnome/desktop/interface/"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+    else {
+        return false;
+    };
+    if let Some(mut stdin) = child.stdin.take() {
+        if stdin.write_all(patch.as_bytes()).is_err() {
+            let _ = child.wait();
+            return false;
+        }
+    }
+    child.wait().map(|s| s.success()).unwrap_or(false)
+}
+
+fn dispatch_shell_reloads_parallel(bins: &[&'static str]) {
+    let mut children = Vec::with_capacity(bins.len());
+    for &bin in bins {
+        if let Ok(child) = Command::new(bin)
+            .arg("reload")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+        {
+            children.push(child);
+        }
+    }
+    if children.is_empty() {
+        return;
+    }
+    // Reap the short-lived one-shot IPC reloaders off the UI thread so the caller never blocks
+    // and no zombie processes accumulate in long-running daemons like kanso-settings.
+    let _ = std::thread::Builder::new()
+        .name("kanso-reload-reaper".into())
+        .spawn(move || {
+            for mut child in children {
+                let _ = child.wait();
+            }
+        });
+}
+
 /// Flips the active `Kanso-{a,b}{,-dark}` GTK theme slot and syncs GNOME `accent-color` so running
 /// GTK3/GTK4/Firefox apps reload tokens/overlay CSS immediately without restarting.
 pub fn reload_live_gtk_theme(
@@ -2234,7 +2289,7 @@ pub fn reload_live_gtk_theme(
         actions.push(format!(
             "[DRY-RUN] exec gsettings set org.gnome.desktop.interface gtk-theme {next_theme}"
         ));
-    } else if paths.is_live_home() {
+    } else if paths.is_live_home() && !apply_dconf_interface_batch(gnome_accent, next_theme) {
         let _ = Command::new("gsettings")
             .args([
                 "set",
@@ -4078,6 +4133,15 @@ mod tests {
         assert_eq!(
             get_key(&gtk3_blur_only, "Settings", "gtk-theme-name").as_deref(),
             Some("Kanso-a-dark")
+        );
+    }
+
+    #[test]
+    fn formats_atomic_dconf_interface_patch() {
+        let patch = format_dconf_interface_patch("blue", "Kanso-b-dark");
+        assert_eq!(
+            patch,
+            "[/]\naccent-color='blue'\ngtk-theme='Kanso-b-dark'\n"
         );
     }
 }

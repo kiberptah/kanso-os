@@ -724,6 +724,43 @@ assert rgb("accent_bg_color") == (0x6D, 0x28, 0xD9), rgb("accent_bg_color")
             )
             self.assertEqual(proc.returncode, 0, msg=f"stdout={proc.stdout}\nstderr={proc.stderr}")
 
+    def test_apply_gsettings_interface_batch_commits_atomically(self) -> None:
+        env = dict(os.environ)
+        env["GSETTINGS_BACKEND"] = "memory"
+        code = f"""
+import importlib.machinery, importlib.util, sys
+try:
+    import gi
+    gi.require_version("Gio", "2.0")
+    from gi.repository import Gio
+except Exception:
+    sys.exit(0)
+
+loader = importlib.machinery.SourceFileLoader("kanso_theme_toggle", {str(THEME_CLI)!r})
+spec = importlib.util.spec_from_loader(loader.name, loader)
+mod = importlib.util.module_from_spec(spec)
+loader.exec_module(mod)
+
+payload = {{
+    "color-scheme": "prefer-light",
+    "accent-color": "purple",
+    "icon-theme": "Kanso-Light",
+    "gtk-theme": "Kanso-b",
+}}
+assert mod.apply_gsettings_interface_batch(payload) is True
+s = Gio.Settings.new("org.gnome.desktop.interface")
+for k, v in payload.items():
+    assert s.get_string(k) == v, (k, s.get_string(k), v)
+"""
+        proc = subprocess.run(
+            [sys.executable, "-c", code],
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 0, msg=f"stdout={proc.stdout}\nstderr={proc.stderr}")
+
 
 if __name__ == "__main__":
     unittest.main()
