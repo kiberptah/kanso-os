@@ -43,6 +43,12 @@ struct AppearanceHandles {
     outline_color_row: GtkBox,
     outline_color: ColorPickerButton,
     outline_opacity: EditableSlider,
+    shell_outline_toggle_row: GtkBox,
+    shell_outline_switch: Switch,
+    shell_outline_follow_switch: Switch,
+    shell_outline_color_row: GtkBox,
+    shell_outline_color: ColorPickerButton,
+    shell_outline_opacity: EditableSlider,
     bevel_switch: Switch,
     bevel_color_row: GtkBox,
     bevel_color: ColorPickerButton,
@@ -456,7 +462,7 @@ pub fn build_appearance_page(paths: KansoPaths, css_provider: Rc<CssProvider>) -
 
     let (outline_toggle_row, outline_toggle_ctrl) = make_setting_row(
         "Window Outline",
-        "Optional 1px rounded outline around floating and maximized windows (shell borders stay visible independently).",
+        "Optional 1px rounded outline around floating and maximized windows.",
     );
     let outline_switch = Switch::new();
     outline_switch.set_active(initial.outline_enabled);
@@ -495,6 +501,67 @@ pub fn build_appearance_page(paths: KansoPaths, css_provider: Rc<CssProvider>) -
     )
     .with_default(defaults.active_outline().a);
     set_slider_sensitive(&outline_opacity, initial.outline_enabled);
+
+    add_card_separator(&chrome_card);
+
+    let shell_indep_active = !initial.shell_outline_follow_window && initial.shell_outline_enabled;
+    let (shell_outline_toggle_row, shell_outline_toggle_ctrl) = make_setting_row(
+        "Shell Outline",
+        "1px outline around taskbar, launcher, extruded widgets, and menus.",
+    );
+    let shell_outline_switch = Switch::new();
+    shell_outline_switch.set_active(initial.effective_shell_outline_enabled());
+    shell_outline_switch.set_valign(Align::Center);
+    disable_scroll_wheel(&shell_outline_switch);
+    shell_outline_toggle_ctrl.pack_start(&shell_outline_switch, false, false, 0);
+    shell_outline_toggle_row.set_sensitive(!initial.shell_outline_follow_window);
+    chrome_card.pack_start(&shell_outline_toggle_row, false, false, 0);
+
+    let (shell_outline_follow_row, shell_outline_follow_ctrl) = make_setting_row(
+        "Follow Window Outline",
+        "Mirror Window Outline's toggle, color, and opacity on shell surfaces.",
+    );
+    let shell_outline_follow_switch = Switch::new();
+    shell_outline_follow_switch.set_active(initial.shell_outline_follow_window);
+    shell_outline_follow_switch.set_valign(Align::Center);
+    disable_scroll_wheel(&shell_outline_follow_switch);
+    shell_outline_follow_ctrl.pack_start(&shell_outline_follow_switch, false, false, 0);
+    chrome_card.pack_start(&shell_outline_follow_row, false, false, 0);
+
+    let (shell_outline_color_row, shell_outline_color_ctrl) = make_setting_row(
+        "Shell Outline Color",
+        "Border tint applied to taskbar, launcher, extruded widgets, and menus.",
+    );
+    shell_outline_color_ctrl.set_spacing(6);
+    let shell_outline_color_btn = ColorPickerButton::new_swatch(
+        initial.effective_shell_outline_display(),
+        initial.mode,
+        if initial.shell_outline_follow_window {
+            initial.outline_same_for_both
+        } else {
+            initial.shell_outline_same_for_both
+        },
+        "Shell outline color (RGB, HSV, Hex)",
+    );
+    shell_outline_color_ctrl.pack_start(&shell_outline_color_btn.button, false, false, 0);
+    shell_outline_color_ctrl.pack_start(&shell_outline_color_btn.shade_label, false, false, 2);
+    shell_outline_color_row.set_sensitive(shell_indep_active);
+    chrome_card.pack_start(&shell_outline_color_row, false, false, 0);
+
+    let shell_outline_opacity = EditableSlider::add_row(
+        &chrome_card,
+        "Shell Outline Opacity",
+        "Visibility of the 1px shell outline.",
+        0.00,
+        1.00,
+        0.01,
+        initial.effective_shell_outline_display().a,
+        100.0,
+        0,
+        Some("%"),
+    )
+    .with_default(defaults.active_shell_outline().a);
+    set_slider_sensitive(&shell_outline_opacity, shell_indep_active);
 
     add_card_separator(&chrome_card);
 
@@ -619,6 +686,12 @@ pub fn build_appearance_page(paths: KansoPaths, css_provider: Rc<CssProvider>) -
         outline_color_row,
         outline_color: outline_color_btn,
         outline_opacity,
+        shell_outline_toggle_row: shell_outline_toggle_row.clone(),
+        shell_outline_switch,
+        shell_outline_follow_switch,
+        shell_outline_color_row,
+        shell_outline_color: shell_outline_color_btn,
+        shell_outline_opacity,
         bevel_switch,
         bevel_color_row,
         bevel_color: bevel_color_btn,
@@ -882,15 +955,43 @@ pub fn build_appearance_page(paths: KansoPaths, css_provider: Rc<CssProvider>) -
         false,
         |cfg, v| cfg.shadow_radius = v.round() as i32,
     );
+    {
+        let state = state.clone();
+        let handles_cb = handles.clone();
+        let suppress = suppress.clone();
+        let schedule = schedule_live_apply.clone();
+        let schedule_hist = schedule_history_commit.clone();
+        let update_preset = update_preset_label.clone();
+        handles.outline_opacity.connect_changed(move |v| {
+            if suppress.get() {
+                return;
+            }
+            let mirror = {
+                let mut cfg = state.borrow_mut();
+                cfg.set_active_outline_opacity(v);
+                if cfg.shell_outline_follow_window {
+                    Some(cfg.clone())
+                } else {
+                    None
+                }
+            };
+            if let Some(cfg) = mirror {
+                sync_shell_outline_widgets(&handles_cb, &cfg, &suppress);
+            }
+            update_preset();
+            schedule(true);
+            schedule_hist();
+        });
+    }
     wire_slider(
-        &handles.outline_opacity,
+        &handles.shell_outline_opacity,
         &state,
         &suppress,
         &schedule_live_apply,
         &schedule_history_commit,
         &update_preset_label,
         true,
-        |cfg, v| cfg.set_active_outline_opacity(v),
+        |cfg, v| cfg.set_active_shell_outline_opacity(v),
     );
     wire_slider(
         &handles.bevel_opacity,
@@ -913,9 +1014,20 @@ pub fn build_appearance_page(paths: KansoPaths, css_provider: Rc<CssProvider>) -
         let record = record_history_now.clone();
         sw.connect_state_set(move |_, active| {
             if !suppress.get() {
-                state.borrow_mut().outline_enabled = active;
+                let mirror = {
+                    let mut cfg = state.borrow_mut();
+                    cfg.outline_enabled = active;
+                    if cfg.shell_outline_follow_window {
+                        Some(cfg.clone())
+                    } else {
+                        None
+                    }
+                };
                 handles.outline_color_row.set_sensitive(active);
                 set_slider_sensitive(&handles.outline_opacity, active);
+                if let Some(cfg) = mirror {
+                    sync_shell_outline_widgets(&handles, &cfg, &suppress);
+                }
                 schedule(true);
                 record();
             }
@@ -925,6 +1037,7 @@ pub fn build_appearance_page(paths: KansoPaths, css_provider: Rc<CssProvider>) -
     {
         let state = state.clone();
         let outline_picker = handles.outline_color.clone();
+        let handles = handles.clone();
         let suppress = suppress.clone();
         let schedule = schedule_live_apply.clone();
         let schedule_hist = schedule_history_commit.clone();
@@ -933,7 +1046,18 @@ pub fn build_appearance_page(paths: KansoPaths, css_provider: Rc<CssProvider>) -
             if suppress.get() {
                 return;
             }
-            state.borrow_mut().set_active_outline_color(col);
+            let mirror = {
+                let mut cfg = state.borrow_mut();
+                cfg.set_active_outline_color(col);
+                if cfg.shell_outline_follow_window {
+                    Some(cfg.clone())
+                } else {
+                    None
+                }
+            };
+            if let Some(cfg) = mirror {
+                sync_shell_outline_widgets(&handles, &cfg, &suppress);
+            }
             schedule(true);
             if commit {
                 record();
@@ -945,6 +1069,7 @@ pub fn build_appearance_page(paths: KansoPaths, css_provider: Rc<CssProvider>) -
     {
         let state = state.clone();
         let outline_picker = handles.outline_color.clone();
+        let handles = handles.clone();
         let suppress = suppress.clone();
         let schedule = schedule_live_apply.clone();
         let record = record_history_now.clone();
@@ -952,7 +1077,97 @@ pub fn build_appearance_page(paths: KansoPaths, css_provider: Rc<CssProvider>) -
             if suppress.get() {
                 return;
             }
-            state.borrow_mut().set_outline_same_for_both(same);
+            let mirror = {
+                let mut cfg = state.borrow_mut();
+                cfg.set_outline_same_for_both(same);
+                if cfg.shell_outline_follow_window {
+                    Some(cfg.clone())
+                } else {
+                    None
+                }
+            };
+            if let Some(cfg) = mirror {
+                sync_shell_outline_widgets(&handles, &cfg, &suppress);
+            }
+            schedule(true);
+            record();
+        });
+    }
+
+    // Wire Shell Outline toggle, follow-window toggle, & color picker
+    {
+        let state = state.clone();
+        let sw = handles.shell_outline_switch.clone();
+        let handles = handles.clone();
+        let suppress = suppress.clone();
+        let schedule = schedule_live_apply.clone();
+        let record = record_history_now.clone();
+        sw.connect_state_set(move |_, active| {
+            if !suppress.get() {
+                let next = {
+                    let mut cfg = state.borrow_mut();
+                    cfg.shell_outline_enabled = active;
+                    cfg.clone()
+                };
+                sync_shell_outline_widgets(&handles, &next, &suppress);
+                schedule(true);
+                record();
+            }
+            glib::Propagation::Proceed
+        });
+    }
+    {
+        let state = state.clone();
+        let sw = handles.shell_outline_follow_switch.clone();
+        let handles = handles.clone();
+        let suppress = suppress.clone();
+        let schedule = schedule_live_apply.clone();
+        let record = record_history_now.clone();
+        sw.connect_state_set(move |_, follow| {
+            if !suppress.get() {
+                let next = {
+                    let mut cfg = state.borrow_mut();
+                    cfg.shell_outline_follow_window = follow;
+                    cfg.clone()
+                };
+                sync_shell_outline_widgets(&handles, &next, &suppress);
+                schedule(true);
+                record();
+            }
+            glib::Propagation::Proceed
+        });
+    }
+    {
+        let state = state.clone();
+        let picker = handles.shell_outline_color.clone();
+        let suppress = suppress.clone();
+        let schedule = schedule_live_apply.clone();
+        let schedule_hist = schedule_history_commit.clone();
+        let record = record_history_now.clone();
+        picker.connect_changed(move |col, commit| {
+            if suppress.get() {
+                return;
+            }
+            state.borrow_mut().set_active_shell_outline_color(col);
+            schedule(true);
+            if commit {
+                record();
+            } else {
+                schedule_hist();
+            }
+        });
+    }
+    {
+        let state = state.clone();
+        let picker = handles.shell_outline_color.clone();
+        let suppress = suppress.clone();
+        let schedule = schedule_live_apply.clone();
+        let record = record_history_now.clone();
+        picker.connect_same_for_both_changed(move |same| {
+            if suppress.get() {
+                return;
+            }
+            state.borrow_mut().set_shell_outline_same_for_both(same);
             schedule(true);
             record();
         });
@@ -1301,6 +1516,7 @@ pub fn build_appearance_page(paths: KansoPaths, css_provider: Rc<CssProvider>) -
     .with_anchor("acrylic", &acrylic_card)
     .with_anchor("borders", &chrome_card)
     .with_anchor("outline", &outline_toggle_row)
+    .with_anchor("shell-outline", &shell_outline_toggle_row)
     .with_anchor("bevel", &bevel_toggle_row)
     .with_anchor("rules", &rules_card)
 }
@@ -1384,6 +1600,7 @@ fn sync_widgets_from_state(h: &AppearanceHandles, cfg: &AcrylicConfig, suppress:
         .set_default_value(Some(mode_defaults.active_outline().a));
     h.outline_opacity.set_value_quiet(cfg.active_outline().a);
     set_slider_sensitive(&h.outline_opacity, cfg.outline_enabled);
+    sync_shell_outline_widgets_inner(h, cfg, &mode_defaults);
     h.bevel_switch.set_active(cfg.bevel_enabled);
     h.bevel_color_row.set_sensitive(cfg.bevel_enabled);
     h.bevel_color
@@ -1399,6 +1616,44 @@ fn sync_widgets_from_state(h: &AppearanceHandles, cfg: &AcrylicConfig, suppress:
         .set_text(&cfg.translucent_apps.join(", "));
     style_mode_buttons(&h.dark_btn, &h.light_btn, cfg.mode);
     suppress.set(false);
+}
+
+fn sync_shell_outline_widgets(
+    h: &AppearanceHandles,
+    cfg: &AcrylicConfig,
+    suppress: &Rc<Cell<bool>>,
+) {
+    let prev = suppress.get();
+    suppress.set(true);
+    let mode_defaults = AcrylicConfig::kanso_default(cfg.mode);
+    sync_shell_outline_widgets_inner(h, cfg, &mode_defaults);
+    suppress.set(prev);
+}
+
+fn sync_shell_outline_widgets_inner(
+    h: &AppearanceHandles,
+    cfg: &AcrylicConfig,
+    mode_defaults: &AcrylicConfig,
+) {
+    let follow = cfg.shell_outline_follow_window;
+    let indep_active = !follow && cfg.shell_outline_enabled;
+    let display = cfg.effective_shell_outline_display();
+    let same = if follow {
+        cfg.outline_same_for_both
+    } else {
+        cfg.shell_outline_same_for_both
+    };
+    h.shell_outline_follow_switch.set_active(follow);
+    h.shell_outline_toggle_row.set_sensitive(!follow);
+    h.shell_outline_switch
+        .set_active(cfg.effective_shell_outline_enabled());
+    h.shell_outline_color_row.set_sensitive(indep_active);
+    h.shell_outline_color
+        .set_state_quiet(display, cfg.mode, same, true);
+    h.shell_outline_opacity
+        .set_default_value(Some(mode_defaults.active_shell_outline().a));
+    h.shell_outline_opacity.set_value_quiet(display.a);
+    set_slider_sensitive(&h.shell_outline_opacity, indep_active);
 }
 
 fn set_slider_sensitive(slider: &EditableSlider, sensitive: bool) {

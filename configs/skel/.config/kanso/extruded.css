@@ -40,7 +40,7 @@ window.kanso-extruded-shell decoration {
     background-color: @kanso_bg_bar;
     color: @kanso_fg;
     border-style: solid;
-    border-color: @kanso_border;
+    border-color: @kanso_shell_outline;
     border-width: 1px;
     border-radius: 10px;
     margin: 0px;
@@ -174,7 +174,7 @@ window.kanso-extruded-shell decoration {
 
 .kanso-extruded.floating {
     background-color: @kanso_bg_popover;
-    border-color: @kanso_border;
+    border-color: @kanso_shell_outline;
     border-width: 1px;
     border-radius: 10px;
 }

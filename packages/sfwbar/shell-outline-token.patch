@@ -1,0 +1,22 @@
+--- a/src/gui/bar.c
++++ b/src/gui/bar.c
+@@ -754,7 +754,8 @@
+   }
+ 
+   ctx = gtk_widget_get_style_context(self);
+-  has_token = gtk_style_context_lookup_color(ctx, "kanso_border", &col);
++  has_token = gtk_style_context_lookup_color(ctx, "kanso_shell_outline", &col) ||
++      gtk_style_context_lookup_color(ctx, "kanso_border", &col);
+   if(has_token && !gtk_style_context_has_class(ctx, "kanso-outline-managed"))
+     gtk_style_context_add_class(ctx, "kanso-outline-managed");
+   else if(!has_token && gtk_style_context_has_class(ctx, "kanso-outline-managed"))
+@@ -1288,7 +1289,8 @@
+       gtk_style_context_has_class(ctx, "sensor"))
+     return ret;
+ 
+-  if(!gtk_style_context_lookup_color(ctx, "kanso_border", &col) ||
++  if((!gtk_style_context_lookup_color(ctx, "kanso_shell_outline", &col) &&
++      !gtk_style_context_lookup_color(ctx, "kanso_border", &col)) ||
+       col.alpha <= 0.0)
+     return ret;
+ 

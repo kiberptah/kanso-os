@@ -378,14 +378,14 @@ button.kanso-font-btn:disabled image {
 
 popover.kanso-font-popover {
     background-color: @kanso_bg_popover;
-    border: 1px solid @kanso_border;
+    border: 1px solid @kanso_shell_outline;
     border-radius: 10px;
     box-shadow: inset 0 2px 0 @kanso_top_bevel;
 }
 
 menu.kanso-dropdown-menu {
     background-color: @kanso_bg_popover;
-    border: 1px solid @kanso_border;
+    border: 1px solid @kanso_shell_outline;
     border-radius: 10px;
     padding: 6px;
     box-shadow: inset 0 2px 0 @kanso_top_bevel;
@@ -425,7 +425,7 @@ menuitem.kanso-dropdown-item.kanso-dropdown-item-selected:focus {
 
 .kanso-dropdown-surface {
     background-color: @kanso_bg_popover;
-    border: 1px solid @kanso_border;
+    border: 1px solid @kanso_shell_outline;
     border-radius: 10px;
     padding: 8px;
     box-shadow: inset 0 2px 0 @kanso_top_bevel;

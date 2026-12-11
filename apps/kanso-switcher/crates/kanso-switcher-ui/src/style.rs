@@ -12,6 +12,7 @@ const FALLBACK_TOKENS: &str = r#"
 @define-color kanso_border       rgba(255, 255, 255, 0.11);
 @define-color kanso_border_hi    rgba(255, 255, 255, 0.18);
 @define-color kanso_outline      rgba(0, 0, 0, 0.00);
+@define-color kanso_shell_outline rgba(255, 255, 255, 0.11);
 @define-color kanso_top_bevel          rgba(255, 255, 255, 0.15);
 @define-color kanso_top_bevel_inactive rgba(255, 255, 255, 0.07);
 @define-color kanso_hover        rgba(255, 255, 255, 0.09);
@@ -181,7 +182,7 @@ window.kanso-switcher-backdrop {
 .kanso-switcher-frame {
     background-color: @kanso_bg_popover;
     color: @kanso_fg;
-    border: 1px solid @kanso_border;
+    border: 1px solid @kanso_shell_outline;
     border-radius: 20px;
     box-shadow: inset 0 2px 0 @kanso_top_bevel;
     padding: 16px 18px 14px 18px;
@@ -317,7 +318,7 @@ window.kanso-vswitcher-backdrop {
 .kanso-vswitcher-frame {
     background-color: @kanso_bg_popover;
     color: @kanso_fg;
-    border: 1px solid @kanso_border;
+    border: 1px solid @kanso_shell_outline;
     border-radius: 20px;
     box-shadow: inset 0 2px 0 @kanso_top_bevel;
     padding: 12px 12px;

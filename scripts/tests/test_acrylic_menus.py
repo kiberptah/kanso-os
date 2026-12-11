@@ -86,10 +86,10 @@ class AcrylicContextMenuTests(unittest.TestCase):
         ).read_text(encoding="utf-8")
 
         for css in (gtk3, gtk4, sfwbar, notifications, switcher, window_menu):
-            self.assertIn("border: 1px solid @kanso_border;", css)
+            self.assertIn("border: 1px solid @kanso_shell_outline;", css)
             self.assertIn("box-shadow: inset 0 2px 0 @kanso_top_bevel;", css)
         # kanso-volume inherits extruded/floating chrome from extruded.css
-        self.assertIn("border-color: @kanso_border;", volume)
+        self.assertIn("border-color: @kanso_shell_outline;", volume)
         self.assertIn("box-shadow: inset 0px 2px 0 @kanso_top_bevel;", volume)
 
         # Native shell providers load at USER + 1 so active Kanso tokens always win cleanly
@@ -104,10 +104,10 @@ class AcrylicContextMenuTests(unittest.TestCase):
         self.assertIn("background-color: @kanso_bg_bar;", win_block)
         self.assertNotIn("kanso_top_bevel", win_block)
 
-        # Taskbar calendar popup uses Acrylic glass + structural border + top bevel when floating
+        # Taskbar calendar popup uses Acrylic glass + shell outline + top bevel when floating
         cal_block = sfwbar.split("grid#cal_popup_grid:not(.kanso-extruded) {", 1)[1].split("}", 1)[0]
         self.assertIn("background-color: @kanso_bg_popover;", cal_block)
-        self.assertIn("border: 1px solid @kanso_border;", cal_block)
+        self.assertIn("border: 1px solid @kanso_shell_outline;", cal_block)
         self.assertIn("box-shadow: inset 0 2px 0 @kanso_top_bevel;", cal_block)
 
         # Native notification center and floating toast cards have Acrylic outline + top bevel
@@ -135,6 +135,13 @@ class AcrylicContextMenuTests(unittest.TestCase):
         self.assertIn('patch -Np1 -i "${srcdir}/live-appearance-tokens.patch"', pkgbuild)
         self.assertIn("'live-shell-geometry.patch'", pkgbuild)
         self.assertIn('patch -Np1 -i "${srcdir}/live-shell-geometry.patch"', pkgbuild)
+        self.assertIn("'shell-outline-token.patch'", pkgbuild)
+        self.assertIn('patch -Np1 -i "${srcdir}/shell-outline-token.patch"', pkgbuild)
+
+        shell_outline_patch = (
+            REPO_ROOT / "packages/sfwbar/shell-outline-token.patch"
+        ).read_text(encoding="utf-8")
+        self.assertIn('"kanso_shell_outline"', shell_outline_patch)
 
         live_geo_patch = (
             REPO_ROOT / "packages/sfwbar/live-shell-geometry.patch"
@@ -182,7 +189,7 @@ class AcrylicContextMenuTests(unittest.TestCase):
         self.assertIn("window.kanso-extruded-shell,", extruded_css)
         self.assertIn(".kanso-extruded {", extruded_css)
         self.assertIn("background-color: @kanso_bg_bar;", extruded_css)
-        self.assertIn("border-color: @kanso_border;", extruded_css)
+        self.assertIn("border-color: @kanso_shell_outline;", extruded_css)
         for seam, border_prop, radius, bevel in (
             ("seam-bottom", "border-bottom-width: 0px;", "10px 10px 0px 0px", "inset 0px 2px 0 @kanso_top_bevel"),
             ("seam-top", "border-top-width: 0px;", "0px 0px 10px 10px", "inset 0px -2px 0 @kanso_top_bevel"),
@@ -205,11 +212,11 @@ class AcrylicContextMenuTests(unittest.TestCase):
         self.assertNotIn(".bar-docked", sfwbar)
         self.assertNotIn("edge-bottom", sfwbar)
 
-        # Floating submenus, preview menus, and system-wide GTK3 context menus keep structural borders
+        # Floating submenus, preview menus, and system-wide GTK3 context menus use @kanso_shell_outline
         self.assertIn(
             "menu#taskbar_menu:not(.kanso-extruded) {\n"
             "  background-color: @kanso_bg_popover;\n"
-            "  border: 1px solid @kanso_border;\n"
+            "  border: 1px solid @kanso_shell_outline;\n"
             "  border-radius: 10px;\n"
             "  box-shadow: inset 0 2px 0 @kanso_top_bevel;",
             sfwbar,
@@ -222,7 +229,7 @@ class AcrylicContextMenuTests(unittest.TestCase):
         self.assertIn(
             "popover.background,\nmenu,\n.context-menu {\n"
             "    background-color: @kanso_bg_popover;\n"
-            "    border: 1px solid @kanso_border;",
+            "    border: 1px solid @kanso_shell_outline;",
             gtk3,
         )
 
@@ -237,9 +244,9 @@ class AcrylicContextMenuTests(unittest.TestCase):
         self.assertIn("popup_at_rect", win_rs)
         self.assertIn("popup_menu_open", win_rs)
         self.assertIn("menu.kanso-context-menu", style_rs)
-        self.assertIn("border-color: @kanso_border;", style_rs)
+        self.assertIn("border-color: @kanso_shell_outline;", style_rs)
         self.assertIn("background-color: @kanso_bg_popover;", style_rs)
-        self.assertIn("border: 1px solid @kanso_border;", style_rs)
+        self.assertIn("border: 1px solid @kanso_shell_outline;", style_rs)
         self.assertIn("box-shadow: inset 0 2px 0 @kanso_top_bevel;", style_rs)
 
     def test_kanso_launcher_dynamic_bevel_side_syncs_with_taskbar_edge(self) -> None:
@@ -336,10 +343,10 @@ class AcrylicContextMenuTests(unittest.TestCase):
         ).read_text(encoding="utf-8")
         self.assertIn("box#volume_osd {\n  padding: 0px;\n}", sfwbar)
         for seam, radius in (
-            ("seam-bottom", "8px 8px 0px 0px"),
-            ("seam-top", "0px 0px 8px 8px"),
-            ("seam-left", "0px 8px 8px 0px"),
-            ("seam-right", "8px 0px 0px 8px"),
+            ("seam-bottom", "10px 10px 0px 0px"),
+            ("seam-top", "0px 0px 10px 10px"),
+            ("seam-left", "0px 10px 10px 0px"),
+            ("seam-right", "10px 0px 0px 10px"),
         ):
             self.assertIn(
                 f".kanso-extruded.compact.{seam} {{\n    border-radius: {radius};\n}}",

@@ -73,7 +73,7 @@ class TestSharePickerIntegration(unittest.TestCase):
             REPO_ROOT / "apps" / "kanso-share-picker" / "crates" / "kanso-share-picker-ui" / "src" / "style.rs"
         ).read_text(encoding="utf-8")
         self.assertIn("background-color: @kanso_bg_popover;", style_rs)
-        self.assertIn("border: 1px solid @kanso_border;", style_rs)
+        self.assertIn("border: 1px solid @kanso_shell_outline;", style_rs)
         self.assertIn("box-shadow: inset 0 2px 0 @kanso_top_bevel;", style_rs)
 
 

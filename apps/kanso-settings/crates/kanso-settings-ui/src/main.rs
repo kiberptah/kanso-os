@@ -184,6 +184,26 @@ enum Commands {
         #[arg(long)]
         outline_both: Option<bool>,
 
+        /// Enable or disable the 1px shell outline around taskbar, launcher, extruded widgets, and menus (true or false)
+        #[arg(long)]
+        shell_outline: Option<bool>,
+
+        /// Make Shell Outline follow Window Outline's toggle, color, and opacity (true or false)
+        #[arg(long)]
+        shell_outline_follow_window: Option<bool>,
+
+        /// Override shell outline color (#rrggbb or Wayfire float RGB)
+        #[arg(long)]
+        shell_outline_color: Option<String>,
+
+        /// Override shell outline opacity (0.00 to 1.00)
+        #[arg(long)]
+        shell_outline_opacity: Option<f64>,
+
+        /// Apply custom shell outline color identically to both Light and Dark themes (true or false)
+        #[arg(long)]
+        shell_outline_both: Option<bool>,
+
         /// Enable or disable the 2px inset window top bevel (true or false)
         #[arg(long)]
         bevel: Option<bool>,
@@ -731,6 +751,11 @@ fn main() -> ExitCode {
                 outline_color,
                 outline_opacity,
                 outline_both,
+                shell_outline,
+                shell_outline_follow_window,
+                shell_outline_color,
+                shell_outline_opacity,
+                shell_outline_both,
                 bevel,
                 bevel_color,
                 bevel_opacity,
@@ -755,6 +780,11 @@ fn main() -> ExitCode {
                     outline_color,
                     outline_opacity,
                     outline_both,
+                    shell_outline,
+                    shell_outline_follow_window,
+                    shell_outline_color,
+                    shell_outline_opacity,
+                    shell_outline_both,
                     bevel,
                     bevel_color,
                     bevel_opacity,
@@ -1149,6 +1179,11 @@ struct AppearanceCliArgs {
     outline_color: Option<String>,
     outline_opacity: Option<f64>,
     outline_both: Option<bool>,
+    shell_outline: Option<bool>,
+    shell_outline_follow_window: Option<bool>,
+    shell_outline_color: Option<String>,
+    shell_outline_opacity: Option<f64>,
+    shell_outline_both: Option<bool>,
     bevel: Option<bool>,
     bevel_color: Option<String>,
     bevel_opacity: Option<f64>,
@@ -1220,6 +1255,11 @@ fn run_appearance_cli(paths: &KansoPaths, args: AppearanceCliArgs) -> ExitCode {
         outline_color,
         outline_opacity,
         outline_both,
+        shell_outline,
+        shell_outline_follow_window,
+        shell_outline_color,
+        shell_outline_opacity,
+        shell_outline_both,
         bevel,
         bevel_color,
         bevel_opacity,
@@ -1303,6 +1343,30 @@ fn run_appearance_cli(paths: &KansoPaths, args: AppearanceCliArgs) -> ExitCode {
     }
     if let Some(op) = outline_opacity {
         acrylic.set_active_outline_opacity(op);
+    }
+    if let Some(enabled) = shell_outline {
+        acrylic.shell_outline_enabled = enabled;
+    }
+    if let Some(follow) = shell_outline_follow_window {
+        acrylic.shell_outline_follow_window = follow;
+    }
+    if let Some(both) = shell_outline_both {
+        acrylic.set_shell_outline_same_for_both(both);
+    }
+    if let Some(col_str) = shell_outline_color {
+        if let Some(c) =
+            RgbaColor::from_hex_str(&col_str).or_else(|| RgbaColor::from_wayfire_str(&col_str))
+        {
+            acrylic.set_active_shell_outline_color(c);
+        } else {
+            eprintln!(
+                "error: invalid --shell-outline-color '{col_str}' (expected #rrggbb or Wayfire float RGB)"
+            );
+            return ExitCode::from(2);
+        }
+    }
+    if let Some(op) = shell_outline_opacity {
+        acrylic.set_active_shell_outline_opacity(op);
     }
     if let Some(enabled) = bevel {
         acrylic.bevel_enabled = enabled;

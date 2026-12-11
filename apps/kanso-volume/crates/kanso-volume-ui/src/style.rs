@@ -13,6 +13,7 @@ const FALLBACK_TOKENS: &str = r#"
 @define-color kanso_border       rgba(255, 255, 255, 0.11);
 @define-color kanso_border_hi    rgba(255, 255, 255, 0.18);
 @define-color kanso_outline      rgba(0, 0, 0, 0.00);
+@define-color kanso_shell_outline rgba(255, 255, 255, 0.11);
 @define-color kanso_top_bevel          rgba(255, 255, 255, 0.15);
 @define-color kanso_top_bevel_inactive rgba(255, 255, 255, 0.07);
 @define-color kanso_hover        rgba(255, 255, 255, 0.09);
@@ -213,7 +214,7 @@ window.kanso-extruded-shell decoration {
     background-color: @kanso_bg_bar;
     color: @kanso_fg;
     border-style: solid;
-    border-color: @kanso_border;
+    border-color: @kanso_shell_outline;
     border-width: 1px;
     border-radius: 10px;
     margin: 0px;
@@ -347,7 +348,7 @@ window.kanso-extruded-shell decoration {
 
 .kanso-extruded.floating {
     background-color: @kanso_bg_popover;
-    border-color: @kanso_border;
+    border-color: @kanso_shell_outline;
     border-width: 1px;
     border-radius: 10px;
 }
@@ -752,7 +753,7 @@ scale.kanso-volume-slider:hover contents trough slider {
 
 tooltip {
     background-color: @kanso_bg_popover;
-    border: 1px solid @kanso_border;
+    border: 1px solid @kanso_shell_outline;
     border-radius: 8px;
     box-shadow: inset 0 2px 0 @kanso_top_bevel;
     color: @kanso_fg;

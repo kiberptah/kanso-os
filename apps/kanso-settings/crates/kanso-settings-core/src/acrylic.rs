@@ -440,10 +440,24 @@ pub const FIXED_OUTLINE_WIDTH: f64 = 1.0;
 pub const DEFAULT_TOP_BEVEL_WIDTH: f64 = 2.0;
 pub const DEFAULT_OUTLINE_DARK: RgbaColor = RgbaColor::new(0.000, 0.000, 0.000, 0.160);
 pub const DEFAULT_OUTLINE_LIGHT: RgbaColor = RgbaColor::new(0.000, 0.000, 0.000, 0.180);
+pub const DEFAULT_SHELL_OUTLINE_DARK: RgbaColor = RgbaColor::new(1.000, 1.000, 1.000, 0.110);
+pub const DEFAULT_SHELL_OUTLINE_LIGHT: RgbaColor = RgbaColor::new(0.000, 0.000, 0.000, 0.110);
 pub const DEFAULT_BEVEL_DARK: RgbaColor = RgbaColor::new(1.000, 1.000, 1.000, 0.150);
 pub const DEFAULT_BEVEL_LIGHT: RgbaColor = RgbaColor::new(1.000, 1.000, 1.000, 0.150);
 pub const DEFAULT_TINT_DARK: RgbaColor = RgbaColor::new(0.000, 0.000, 0.000, 0.000);
 pub const DEFAULT_TINT_LIGHT: RgbaColor = RgbaColor::new(0.957, 0.965, 0.980, 0.000);
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_shell_outline_dark() -> RgbaColor {
+    DEFAULT_SHELL_OUTLINE_DARK
+}
+
+fn default_shell_outline_light() -> RgbaColor {
+    DEFAULT_SHELL_OUTLINE_LIGHT
+}
 
 fn default_tint_dark() -> RgbaColor {
     DEFAULT_TINT_DARK
@@ -511,6 +525,21 @@ pub struct AcrylicConfig {
     pub outline_light: RgbaColor,
     /// When true, custom outline color edits apply identically to both Light and Dark themes.
     pub outline_same_for_both: bool,
+    /// Whether the 1px outer outline on the taskbar, launcher, widgets, and popups is enabled.
+    #[serde(default = "default_true")]
+    pub shell_outline_enabled: bool,
+    /// When true, Shell Outline mirrors Window Outline's toggle, color, and opacity.
+    #[serde(default)]
+    pub shell_outline_follow_window: bool,
+    /// Shell outline RGB + opacity for Dark mode (`@kanso_shell_outline`).
+    #[serde(default = "default_shell_outline_dark")]
+    pub shell_outline_dark: RgbaColor,
+    /// Shell outline RGB + opacity for Light mode (`@kanso_shell_outline`).
+    #[serde(default = "default_shell_outline_light")]
+    pub shell_outline_light: RgbaColor,
+    /// When true, custom shell outline color edits apply identically to both Light and Dark themes.
+    #[serde(default)]
+    pub shell_outline_same_for_both: bool,
     /// Whether the 2px inset top light bevel is enabled (`pixdecor/top_bevel_width = 2.0` vs `0.0`).
     pub bevel_enabled: bool,
     /// Window top bevel RGB + active opacity for Dark mode.
@@ -551,6 +580,11 @@ impl AcrylicConfig {
                 outline_dark: DEFAULT_OUTLINE_DARK,
                 outline_light: DEFAULT_OUTLINE_LIGHT,
                 outline_same_for_both: false,
+                shell_outline_enabled: true,
+                shell_outline_follow_window: false,
+                shell_outline_dark: DEFAULT_SHELL_OUTLINE_DARK,
+                shell_outline_light: DEFAULT_SHELL_OUTLINE_LIGHT,
+                shell_outline_same_for_both: false,
                 bevel_enabled: true,
                 bevel_dark: DEFAULT_BEVEL_DARK,
                 bevel_light: DEFAULT_BEVEL_LIGHT,
@@ -588,6 +622,11 @@ impl AcrylicConfig {
                 outline_dark: DEFAULT_OUTLINE_DARK,
                 outline_light: DEFAULT_OUTLINE_LIGHT,
                 outline_same_for_both: false,
+                shell_outline_enabled: true,
+                shell_outline_follow_window: false,
+                shell_outline_dark: DEFAULT_SHELL_OUTLINE_DARK,
+                shell_outline_light: DEFAULT_SHELL_OUTLINE_LIGHT,
+                shell_outline_same_for_both: false,
                 bevel_enabled: true,
                 bevel_dark: DEFAULT_BEVEL_DARK,
                 bevel_light: DEFAULT_BEVEL_LIGHT,
@@ -641,6 +680,88 @@ impl AcrylicConfig {
             let cur = self.active_outline();
             self.outline_dark = cur.with_alpha(self.outline_dark.a.clamp(0.0, 1.0));
             self.outline_light = cur.with_alpha(self.outline_light.a.clamp(0.0, 1.0));
+        }
+    }
+
+    pub fn active_shell_outline(&self) -> RgbaColor {
+        match self.mode {
+            ThemeMode::Dark => self.shell_outline_dark,
+            ThemeMode::Light => self.shell_outline_light,
+        }
+    }
+
+    pub fn effective_shell_outline_enabled(&self) -> bool {
+        if self.shell_outline_follow_window {
+            self.outline_enabled
+        } else {
+            self.shell_outline_enabled
+        }
+    }
+
+    pub fn effective_shell_outline_display(&self) -> RgbaColor {
+        if self.shell_outline_follow_window {
+            self.active_outline()
+        } else {
+            self.active_shell_outline()
+        }
+    }
+
+    pub fn effective_shell_outline_for_mode(&self, mode: ThemeMode) -> RgbaColor {
+        if self.shell_outline_follow_window {
+            let base = match mode {
+                ThemeMode::Dark => self.outline_dark,
+                ThemeMode::Light => self.outline_light,
+            };
+            if self.outline_enabled {
+                base
+            } else {
+                base.with_alpha(0.0)
+            }
+        } else {
+            let base = match mode {
+                ThemeMode::Dark => self.shell_outline_dark,
+                ThemeMode::Light => self.shell_outline_light,
+            };
+            if self.shell_outline_enabled {
+                base
+            } else {
+                base.with_alpha(0.0)
+            }
+        }
+    }
+
+    pub fn set_active_shell_outline_color(&mut self, color: RgbaColor) {
+        if self.shell_outline_same_for_both {
+            self.shell_outline_dark = color.with_alpha(self.shell_outline_dark.a.clamp(0.0, 1.0));
+            self.shell_outline_light = color.with_alpha(self.shell_outline_light.a.clamp(0.0, 1.0));
+        } else {
+            match self.mode {
+                ThemeMode::Dark => {
+                    self.shell_outline_dark =
+                        color.with_alpha(self.shell_outline_dark.a.clamp(0.0, 1.0));
+                }
+                ThemeMode::Light => {
+                    self.shell_outline_light =
+                        color.with_alpha(self.shell_outline_light.a.clamp(0.0, 1.0));
+                }
+            }
+        }
+    }
+
+    pub fn set_active_shell_outline_opacity(&mut self, alpha: f64) {
+        let a = alpha.clamp(0.0, 1.0);
+        match self.mode {
+            ThemeMode::Dark => self.shell_outline_dark.a = a,
+            ThemeMode::Light => self.shell_outline_light.a = a,
+        }
+    }
+
+    pub fn set_shell_outline_same_for_both(&mut self, same: bool) {
+        self.shell_outline_same_for_both = same;
+        if same {
+            let cur = self.active_shell_outline();
+            self.shell_outline_dark = cur.with_alpha(self.shell_outline_dark.a.clamp(0.0, 1.0));
+            self.shell_outline_light = cur.with_alpha(self.shell_outline_light.a.clamp(0.0, 1.0));
         }
     }
 
@@ -1217,6 +1338,41 @@ pub fn load_acrylic_config(paths: &KansoPaths) -> AcrylicConfig {
         {
             cfg.outline_same_for_both = b;
         }
+        if let Some(b) =
+            get_key(&app_ini, "shell_outline", "follow_window").and_then(|v| parse_ini_bool(&v))
+        {
+            cfg.shell_outline_follow_window = b;
+        }
+        if let Some(b) =
+            get_key(&app_ini, "shell_outline", "enabled").and_then(|v| parse_ini_bool(&v))
+        {
+            cfg.shell_outline_enabled = b;
+        }
+        if let Some(c) = get_key(&app_ini, "shell_outline", "dark_color")
+            .and_then(|s| RgbaColor::from_wayfire_str(&s))
+        {
+            cfg.shell_outline_dark = c.with_alpha(cfg.shell_outline_dark.a);
+        }
+        if let Some(a) =
+            get_key(&app_ini, "shell_outline", "dark_opacity").and_then(|s| s.parse::<f64>().ok())
+        {
+            cfg.shell_outline_dark.a = a.clamp(0.0, 1.0);
+        }
+        if let Some(c) = get_key(&app_ini, "shell_outline", "light_color")
+            .and_then(|s| RgbaColor::from_wayfire_str(&s))
+        {
+            cfg.shell_outline_light = c.with_alpha(cfg.shell_outline_light.a);
+        }
+        if let Some(a) =
+            get_key(&app_ini, "shell_outline", "light_opacity").and_then(|s| s.parse::<f64>().ok())
+        {
+            cfg.shell_outline_light.a = a.clamp(0.0, 1.0);
+        }
+        if let Some(b) =
+            get_key(&app_ini, "shell_outline", "same_for_both").and_then(|v| parse_ini_bool(&v))
+        {
+            cfg.shell_outline_same_for_both = b;
+        }
         if let Some(b) = get_key(&app_ini, "bevel", "enabled").and_then(|v| parse_ini_bool(&v)) {
             cfg.bevel_enabled = b;
         }
@@ -1604,6 +1760,30 @@ fn apply_appearance_pipeline(
             ]),
         ),
         (
+            "shell_outline".to_string(),
+            BTreeMap::from([
+                (
+                    "follow_window".to_string(),
+                    bool_str(cfg.shell_outline_follow_window),
+                ),
+                ("enabled".to_string(), bool_str(cfg.shell_outline_enabled)),
+                ("dark_color".to_string(), cfg.shell_outline_dark.to_hex()),
+                (
+                    "dark_opacity".to_string(),
+                    format!("{:.2}", cfg.shell_outline_dark.a.clamp(0.0, 1.0)),
+                ),
+                ("light_color".to_string(), cfg.shell_outline_light.to_hex()),
+                (
+                    "light_opacity".to_string(),
+                    format!("{:.2}", cfg.shell_outline_light.a.clamp(0.0, 1.0)),
+                ),
+                (
+                    "same_for_both".to_string(),
+                    bool_str(cfg.shell_outline_same_for_both),
+                ),
+            ]),
+        ),
+        (
             "bevel".to_string(),
             BTreeMap::from([
                 ("enabled".to_string(), bool_str(cfg.bevel_enabled)),
@@ -1654,6 +1834,7 @@ fn apply_appearance_pipeline(
             } else {
                 outline.with_alpha(0.0)
             };
+            let eff_shell_outline = cfg.effective_shell_outline_for_mode(mode);
             let eff_bevel = if cfg.bevel_enabled {
                 bevel
             } else {
@@ -1664,7 +1845,7 @@ fn apply_appearance_pipeline(
             } else {
                 bevel.with_alpha(0.0)
             };
-            let next = render_tokens_css_with_chrome(
+            let next = render_tokens_css_with_all_chrome(
                 mode,
                 bg_alpha,
                 inner_alpha,
@@ -1672,6 +1853,7 @@ fn apply_appearance_pipeline(
                 popover_alpha,
                 accent,
                 eff_outline,
+                eff_shell_outline,
                 eff_bevel,
                 eff_bevel_inactive,
             );
@@ -3403,6 +3585,37 @@ pub fn render_tokens_css_with_chrome(
     top_bevel: RgbaColor,
     top_bevel_inactive: RgbaColor,
 ) -> String {
+    let shell_outline = match mode {
+        ThemeMode::Dark => DEFAULT_SHELL_OUTLINE_DARK,
+        ThemeMode::Light => DEFAULT_SHELL_OUTLINE_LIGHT,
+    };
+    render_tokens_css_with_all_chrome(
+        mode,
+        bg_alpha,
+        inner_alpha,
+        bar_alpha,
+        popover_alpha,
+        accent,
+        outline,
+        shell_outline,
+        top_bevel,
+        top_bevel_inactive,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn render_tokens_css_with_all_chrome(
+    mode: ThemeMode,
+    bg_alpha: f64,
+    inner_alpha: f64,
+    bar_alpha: f64,
+    popover_alpha: f64,
+    accent: RgbaColor,
+    outline: RgbaColor,
+    shell_outline: RgbaColor,
+    top_bevel: RgbaColor,
+    top_bevel_inactive: RgbaColor,
+) -> String {
     let (ar, ag, ab) = accent.to_rgb_u8();
     let accent_hex = accent.to_hex();
     let accent_fg = accent.contrasting_fg_hex();
@@ -3412,6 +3625,8 @@ pub fn render_tokens_css_with_chrome(
     let pop_a = popover_alpha.clamp(0.0, 1.0);
     let (or, og, ob) = outline.to_rgb_u8();
     let oa = outline.a.clamp(0.0, 1.0);
+    let (sr, sg, sb) = shell_outline.to_rgb_u8();
+    let sa = shell_outline.a.clamp(0.0, 1.0);
     let (br, bg, bb) = top_bevel.to_rgb_u8();
     let ba = top_bevel.a.clamp(0.0, 1.0);
     let (bir, big, bib) = top_bevel_inactive.to_rgb_u8();
@@ -3431,6 +3646,7 @@ pub fn render_tokens_css_with_chrome(
 @define-color kanso_border       rgba(255, 255, 255, 0.11);\n\
 @define-color kanso_border_hi    rgba(255, 255, 255, 0.18);\n\
 @define-color kanso_outline      rgba({or}, {og}, {ob}, {oa:.2});\n\
+@define-color kanso_shell_outline rgba({sr}, {sg}, {sb}, {sa:.2});\n\
 @define-color kanso_top_bevel          rgba({br}, {bg}, {bb}, {ba:.2});\n\
 @define-color kanso_top_bevel_inactive rgba({bir}, {big}, {bib}, {bia:.2});\n\
 @define-color kanso_hover        rgba(255, 255, 255, 0.09);\n\
@@ -3486,6 +3702,7 @@ pub fn render_tokens_css_with_chrome(
 @define-color kanso_border       rgba(0, 0, 0, 0.11);\n\
 @define-color kanso_border_hi    rgba(255, 255, 255, 0.65);\n\
 @define-color kanso_outline      rgba({or}, {og}, {ob}, {oa:.2});\n\
+@define-color kanso_shell_outline rgba({sr}, {sg}, {sb}, {sa:.2});\n\
 @define-color kanso_top_bevel          rgba({br}, {bg}, {bb}, {ba:.2});\n\
 @define-color kanso_top_bevel_inactive rgba({bir}, {big}, {bib}, {bia:.2});\n\
 @define-color kanso_hover        rgba(0, 0, 0, 0.06);\n\
@@ -5244,5 +5461,77 @@ mod tests {
         );
         let reloaded_empty = load_acrylic_config(&paths);
         assert!(reloaded_empty.opaque_apps.is_empty());
+    }
+
+    #[test]
+    fn shell_outline_independent_and_follow_window_round_trip() {
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = KansoPaths::new(tmp.path(), tmp.path().join("sys"));
+        fs::create_dir_all(paths.kanso_dir()).unwrap();
+        fs::write(paths.theme_state(), "dark\n").unwrap();
+        fs::write(paths.tokens_dark_css(), "").unwrap();
+        fs::write(paths.tokens_light_css(), "").unwrap();
+
+        // 1. Default values emit mode-appropriate @kanso_shell_outline even when window outline is off.
+        let mut cfg = AcrylicConfig::kanso_default(ThemeMode::Dark);
+        assert!(cfg.shell_outline_enabled);
+        assert!(!cfg.shell_outline_follow_window);
+        assert!(!cfg.outline_enabled);
+        apply_acrylic_config(&paths, &cfg, false).unwrap();
+
+        let dark_css = fs::read_to_string(paths.tokens_dark_css()).unwrap();
+        let light_css = fs::read_to_string(paths.tokens_light_css()).unwrap();
+        assert!(dark_css.contains("@define-color kanso_shell_outline rgba(255, 255, 255, 0.11);"));
+        assert!(light_css.contains("@define-color kanso_shell_outline rgba(0, 0, 0, 0.11);"));
+        assert!(dark_css.contains("@define-color kanso_outline      rgba(0, 0, 0, 0.00);"));
+
+        // 2. Custom independent Shell Outline persists across reload and disabling sets alpha to 0.00.
+        cfg.set_active_shell_outline_color(RgbaColor::from_rgb_u8(0x22, 0x88, 0xEE));
+        cfg.set_active_shell_outline_opacity(0.45);
+        apply_acrylic_config(&paths, &cfg, false).unwrap();
+        let reloaded = load_acrylic_config(&paths);
+        assert!(reloaded.shell_outline_enabled);
+        assert!(!reloaded.shell_outline_follow_window);
+        assert_eq!(reloaded.shell_outline_dark.to_rgb_u8(), (0x22, 0x88, 0xEE));
+        assert!((reloaded.shell_outline_dark.a - 0.45).abs() < 0.005);
+        let dark_custom = fs::read_to_string(paths.tokens_dark_css()).unwrap();
+        assert!(dark_custom.contains("@define-color kanso_shell_outline rgba(34, 136, 238, 0.45);"));
+
+        cfg.shell_outline_enabled = false;
+        apply_acrylic_config(&paths, &cfg, false).unwrap();
+        let dark_off = fs::read_to_string(paths.tokens_dark_css()).unwrap();
+        assert!(dark_off.contains("@define-color kanso_shell_outline rgba(34, 136, 238, 0.00);"));
+
+        // 3. Follow Window Outline mirrors Window Outline's enabled state, color, and opacity.
+        cfg.shell_outline_enabled = true;
+        cfg.shell_outline_follow_window = true;
+        cfg.outline_enabled = true;
+        cfg.set_active_outline_color(RgbaColor::from_rgb_u8(0xAA, 0x55, 0xCC));
+        cfg.set_active_outline_opacity(0.60);
+        apply_acrylic_config(&paths, &cfg, false).unwrap();
+        let dark_follow_on = fs::read_to_string(paths.tokens_dark_css()).unwrap();
+        assert!(
+            dark_follow_on.contains("@define-color kanso_shell_outline rgba(170, 85, 204, 0.60);")
+        );
+
+        // Turning Window Outline OFF while following turns Shell Outline transparent too.
+        cfg.outline_enabled = false;
+        apply_acrylic_config(&paths, &cfg, false).unwrap();
+        let dark_follow_off = fs::read_to_string(paths.tokens_dark_css()).unwrap();
+        assert!(
+            dark_follow_off.contains("@define-color kanso_shell_outline rgba(170, 85, 204, 0.00);")
+        );
+
+        // Turning Follow OFF restores the saved independent Shell Outline without losing it.
+        let mut restored = load_acrylic_config(&paths);
+        assert!(restored.shell_outline_follow_window);
+        assert!(restored.shell_outline_enabled);
+        assert_eq!(restored.shell_outline_dark.to_rgb_u8(), (0x22, 0x88, 0xEE));
+        restored.shell_outline_follow_window = false;
+        apply_acrylic_config(&paths, &restored, false).unwrap();
+        let dark_restored = fs::read_to_string(paths.tokens_dark_css()).unwrap();
+        assert!(
+            dark_restored.contains("@define-color kanso_shell_outline rgba(34, 136, 238, 0.45);")
+        );
     }
 }

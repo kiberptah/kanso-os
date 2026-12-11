@@ -5,7 +5,7 @@
 //!   never appears in the `sfwbar` taskbar or `Alt+Tab` switcher and closes automatically on
 //!   click-outside or focus change.
 //! - Uses a close-only 36px Kanso top header (no minimize or maximize buttons) inside an Acrylic
-//!   rounded glass frame (`@kanso_bg_popover`, `@kanso_border`, `@kanso_top_bevel`).
+//!   rounded glass frame (`@kanso_bg_popover`, `@kanso_shell_outline`, `@kanso_top_bevel`).
 //! - Locks outer dialog width and body viewport height once at open via `PickerSessionLayout`
 //!   and a homogeneous crossfade `Gtk::Stack` so switching between Screens and Windows tabs or
 //!   filtering windows never resizes or shifts the picker.

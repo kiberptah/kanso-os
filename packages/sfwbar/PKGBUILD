@@ -167,12 +167,16 @@
 #     tag floating bars with .kanso-floating-bar/.kanso-floating-{h,v} so bar
 #     radii update without restarting sfwbar, and sync preview highlight and
 #     Cairo/GLES thumbnail corner masks to shell_radius
+#   - shell-outline-token.patch: paint the taskbar's Cairo outline and seam
+#     cutout from @kanso_shell_outline (falling back to @kanso_border when
+#     absent) so disabling or recoloring Shell Outline updates docked and
+#     floating taskbars live without restarting sfwbar
 # Note: Rework/drop window-previews.patch (and taskbar-dnd.patch) if upstream sfwbar
 # implements native live hover previews / Wayland live drag-reordering.
 
 pkgname=sfwbar
 pkgver=1.0_beta17
-pkgrel=1.108
+pkgrel=1.109
 pkgdesc='S* Floating Window taskBar with Kanso OS live drag-reorder, hover window previews, and pinned apps'
 arch=('x86_64')
 url='https://github.com/LBCrion/sfwbar'
@@ -247,6 +251,7 @@ source=(
   'preview-thumb-margin-box.patch'
   'live-appearance-tokens.patch'
   'live-shell-geometry.patch'
+  'shell-outline-token.patch'
 )
 sha256sums=(
   'a4915bc7dd0873c45d0d6b01b070e39a91fd16cfadf730d6a9e48db68a8cd09e'
@@ -293,6 +298,7 @@ sha256sums=(
   'd06ed1e893999b83e7cd4d8998589bd8e50446f74749af9e1bf8dc633f02269a'
   '39eb1e7f6d3727bd5be000ad9649948eed4a9f38b25ba874d29b56b4af09ff33'
   '49d481bc5da874981ec34bacf22006e3e253c29567d59696c21dd46c7e75e504'
+  'c450d0e6a1c1914f1eda77cf564a06be98849a130c1449497b477a44e8febb23'
 )
 
 prepare() {
@@ -341,6 +347,7 @@ prepare() {
   patch -Np1 -i "${srcdir}/preview-thumb-margin-box.patch"
   patch -Np1 -i "${srcdir}/live-appearance-tokens.patch"
   patch -Np1 -i "${srcdir}/live-shell-geometry.patch"
+  patch -Np1 -i "${srcdir}/shell-outline-token.patch"
 }
 
 build() {

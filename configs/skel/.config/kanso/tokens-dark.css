@@ -10,6 +10,7 @@
 @define-color kanso_border       rgba(255, 255, 255, 0.11);
 @define-color kanso_border_hi    rgba(255, 255, 255, 0.18);
 @define-color kanso_outline      rgba(0, 0, 0, 0.00);
+@define-color kanso_shell_outline rgba(255, 255, 255, 0.11);
 @define-color kanso_top_bevel          rgba(255, 255, 255, 0.15);
 @define-color kanso_top_bevel_inactive rgba(255, 255, 255, 0.07);
 @define-color kanso_hover        rgba(255, 255, 255, 0.09);
