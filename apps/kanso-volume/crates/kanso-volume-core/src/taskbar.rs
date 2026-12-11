@@ -78,6 +78,7 @@ pub struct TaskbarHints {
     pub layer: SurfaceLayer,
     pub margin_px: i32,
     pub thickness_px: i32,
+    pub shell_radius_px: i32,
 }
 
 impl Default for TaskbarHints {
@@ -87,6 +88,7 @@ impl Default for TaskbarHints {
             layer: SurfaceLayer::Top,
             margin_px: 0,
             thickness_px: 53,
+            shell_radius_px: 10,
         }
     }
 }
@@ -319,11 +321,78 @@ pub fn parse_sfwbar_hints(content: &str) -> TaskbarHints {
     hints
 }
 
+fn read_shell_radius_px(paths: &KansoVolumePaths) -> i32 {
+    if let Ok(raw) = fs::read_to_string(paths.appearance_ini()) {
+        let mut in_geometry = false;
+        let mut corner_r = None;
+        let mut shell_r = None;
+        for line in raw.lines() {
+            let trimmed = line.trim();
+            if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with(';') {
+                continue;
+            }
+            if trimmed.starts_with('[') && trimmed.ends_with(']') {
+                in_geometry = trimmed[1..trimmed.len() - 1]
+                    .trim()
+                    .eq_ignore_ascii_case("geometry");
+                continue;
+            }
+            if in_geometry {
+                if let Some((k, v)) = trimmed.split_once('=') {
+                    match k.trim() {
+                        "shell_radius" => {
+                            if let Ok(parsed) = v.trim().parse::<i32>() {
+                                shell_r = Some(parsed.clamp(0, 10));
+                            }
+                        }
+                        "corner_radius" => {
+                            if let Ok(parsed) = v.trim().parse::<i32>() {
+                                corner_r = Some(parsed.clamp(0, 20));
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+        if let Some(s) = shell_r {
+            return s;
+        }
+        if let Some(r) = corner_r {
+            return (r + 1) / 2;
+        }
+    }
+    if let Ok(raw) = fs::read_to_string(paths.wayfire_ini()) {
+        let mut in_pixdecor = false;
+        for line in raw.lines() {
+            let trimmed = line.trim();
+            if trimmed.starts_with('[') && trimmed.ends_with(']') {
+                in_pixdecor = trimmed[1..trimmed.len() - 1]
+                    .trim()
+                    .eq_ignore_ascii_case("pixdecor");
+                continue;
+            }
+            if in_pixdecor {
+                if let Some((k, v)) = trimmed.split_once('=') {
+                    if k.trim() == "rounded_corner_radius" {
+                        if let Ok(parsed) = v.trim().parse::<i32>() {
+                            return (parsed.clamp(0, 20) + 1) / 2;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    10
+}
+
 pub fn load_taskbar_hints(paths: &KansoVolumePaths) -> TaskbarHints {
-    match fs::read_to_string(paths.sfwbar_config()) {
+    let mut hints = match fs::read_to_string(paths.sfwbar_config()) {
         Ok(content) => parse_sfwbar_hints(&content),
         Err(_) => TaskbarHints::default(),
-    }
+    };
+    hints.shell_radius_px = read_shell_radius_px(paths);
+    hints
 }
 
 pub fn load_widget_anchor_hint(paths: &KansoVolumePaths) -> Option<WidgetAnchorHint> {
@@ -407,6 +476,7 @@ pub fn resolve_anchor_geometry(hints: &TaskbarHints) -> AnchorGeometry {
     let floating = hints.margin_px > 0;
     let bar_gap = if floating { 6 } else { 0 };
     let tray_inset = 8;
+    let r = hints.shell_radius_px.clamp(0, 10);
 
     let (
         anchor_left,
@@ -430,11 +500,7 @@ pub fn resolve_anchor_geometry(hints: &TaskbarHints) -> AnchorGeometry {
             tray_inset,
             0,
             bar_gap,
-            if floating {
-                [12, 12, 12, 12]
-            } else {
-                [10, 10, 0, 0]
-            },
+            if floating { [r, r, r, r] } else { [r, r, 0, 0] },
             if floating { [1, 1, 1, 1] } else { [1, 1, 0, 1] },
             BevelSide::Top,
         ),
@@ -447,11 +513,7 @@ pub fn resolve_anchor_geometry(hints: &TaskbarHints) -> AnchorGeometry {
             tray_inset,
             bar_gap,
             0,
-            if floating {
-                [12, 12, 12, 12]
-            } else {
-                [0, 0, 10, 10]
-            },
+            if floating { [r, r, r, r] } else { [0, 0, r, r] },
             if floating { [1, 1, 1, 1] } else { [0, 1, 1, 1] },
             BevelSide::Bottom,
         ),
@@ -464,11 +526,7 @@ pub fn resolve_anchor_geometry(hints: &TaskbarHints) -> AnchorGeometry {
             bar_gap,
             0,
             tray_inset,
-            if floating {
-                [12, 12, 12, 12]
-            } else {
-                [10, 0, 0, 10]
-            },
+            if floating { [r, r, r, r] } else { [r, 0, 0, r] },
             if floating { [1, 1, 1, 1] } else { [1, 0, 1, 1] },
             BevelSide::Left,
         ),
@@ -481,11 +539,7 @@ pub fn resolve_anchor_geometry(hints: &TaskbarHints) -> AnchorGeometry {
             0,
             0,
             tray_inset,
-            if floating {
-                [12, 12, 12, 12]
-            } else {
-                [0, 10, 10, 0]
-            },
+            if floating { [r, r, r, r] } else { [0, r, r, 0] },
             if floating { [1, 1, 1, 1] } else { [1, 1, 1, 0] },
             BevelSide::Right,
         ),
@@ -559,7 +613,7 @@ window { min-height: 57px; }
             ..TaskbarHints::default()
         });
         assert!(!floating.is_extruded());
-        assert_eq!(floating.corner_radii, [12, 12, 12, 12]);
+        assert_eq!(floating.corner_radii, [10, 10, 10, 10]);
     }
 
     #[test]

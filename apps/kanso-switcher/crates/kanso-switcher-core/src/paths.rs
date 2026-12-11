@@ -78,6 +78,18 @@ impl KansoSwitcherPaths {
         self.kanso_dir().join("typography.css")
     }
 
+    pub fn appearance_ini(&self) -> PathBuf {
+        self.kanso_dir().join("appearance.ini")
+    }
+
+    pub fn geometry_css(&self) -> PathBuf {
+        self.kanso_dir().join("geometry.css")
+    }
+
+    pub fn wayfire_ini(&self) -> PathBuf {
+        self.config_dir().join("wayfire.ini")
+    }
+
     pub fn theme_state(&self) -> PathBuf {
         self.kanso_dir().join("theme-state")
     }

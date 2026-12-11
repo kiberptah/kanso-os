@@ -1638,7 +1638,7 @@ fn draw_preview_surface(
 ) {
     let w = f64::from(area.allocated_width()).max(1.0);
     let h = f64::from(area.allocated_height()).max(1.0);
-    let radius = 9.0;
+    let radius = crate::style::current_preview_corner_radius();
     let (ar, ag, ab) = lookup_accent_rgba(area);
 
     let _ = cr.save();

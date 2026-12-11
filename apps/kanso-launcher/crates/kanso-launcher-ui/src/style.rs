@@ -266,22 +266,22 @@ window.kanso-extruded-shell decoration {
     box-shadow: inset 2px 0px 0 @kanso_top_bevel;
 }
 
-/* Compact extruded variant (8px outer corners, e.g. compact OSD chips) */
+/* Compact extruded variant (shares unified 10px shell radius; scaled live via geometry.css) */
 
 .kanso-extruded.compact.seam-bottom {
-    border-radius: 8px 8px 0px 0px;
+    border-radius: 10px 10px 0px 0px;
 }
 
 .kanso-extruded.compact.seam-top {
-    border-radius: 0px 0px 8px 8px;
+    border-radius: 0px 0px 10px 10px;
 }
 
 .kanso-extruded.compact.seam-left {
-    border-radius: 0px 8px 8px 0px;
+    border-radius: 0px 10px 10px 0px;
 }
 
 .kanso-extruded.compact.seam-right {
-    border-radius: 8px 0px 0px 8px;
+    border-radius: 10px 0px 0px 10px;
 }
 
 /* Pass-through bevel overlay variants (for multi-pane surfaces with child fills) */
@@ -350,12 +350,12 @@ window.kanso-extruded-shell decoration {
     background-color: @kanso_bg_popover;
     border-color: @kanso_border;
     border-width: 1px;
-    border-radius: 12px;
+    border-radius: 10px;
 }
 
 .kanso-extruded-bevel.floating {
     border-width: 1px;
-    border-radius: 12px;
+    border-radius: 10px;
 }
 "#;
 
@@ -953,11 +953,21 @@ pub fn reload_provider(
         })
         .unwrap_or_else(|| FALLBACK_EXTRUDED.to_string());
 
+    let geometry_defs = fs::read_to_string(paths.geometry_css())
+        .ok()
+        .filter(|raw| !raw.trim().is_empty())
+        .or_else(|| {
+            fs::read_to_string("/etc/skel/.config/kanso/geometry.css")
+                .ok()
+                .filter(|raw| !raw.trim().is_empty())
+        })
+        .unwrap_or_default();
+
     let has_bevel = tokens_have_visible_bevel(&token_defs);
     let frame_css = build_frame_css(geo, has_bevel);
 
     let css = format!(
-        "{token_defs}\n{typography_defs}\n{extruded_defs}\n{STATIC_LAUNCHER_CSS}\n{frame_css}"
+        "{token_defs}\n{typography_defs}\n{extruded_defs}\n{STATIC_LAUNCHER_CSS}\n{geometry_defs}\n{frame_css}"
     );
     if css != state.last_css {
         let _ = provider.load_from_data(css.as_bytes());

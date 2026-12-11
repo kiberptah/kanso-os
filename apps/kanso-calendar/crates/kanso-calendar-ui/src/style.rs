@@ -241,19 +241,19 @@ window.kanso-extruded-shell decoration {
 }
 
 .kanso-extruded.compact.seam-bottom {
-    border-radius: 8px 8px 0px 0px;
+    border-radius: 10px 10px 0px 0px;
 }
 
 .kanso-extruded.compact.seam-top {
-    border-radius: 0px 0px 8px 8px;
+    border-radius: 0px 0px 10px 10px;
 }
 
 .kanso-extruded.compact.seam-left {
-    border-radius: 0px 8px 8px 0px;
+    border-radius: 0px 10px 10px 0px;
 }
 
 .kanso-extruded.compact.seam-right {
-    border-radius: 8px 0px 0px 8px;
+    border-radius: 10px 0px 0px 10px;
 }
 
 .kanso-extruded.bevel-overlay-host {
@@ -316,12 +316,12 @@ window.kanso-extruded-shell decoration {
     background-color: @kanso_bg_popover;
     border-color: @kanso_border;
     border-width: 1px;
-    border-radius: 12px;
+    border-radius: 10px;
 }
 
 .kanso-extruded-bevel.floating {
     border-width: 1px;
-    border-radius: 12px;
+    border-radius: 10px;
 }
 "#;
 
@@ -1034,6 +1034,18 @@ fn load_extruded_css(paths: &KansoCalendarPaths) -> String {
         .unwrap_or_else(|| FALLBACK_EXTRUDED.to_string())
 }
 
+fn load_geometry_css(paths: &KansoCalendarPaths) -> String {
+    fs::read_to_string(paths.geometry_css_path())
+        .ok()
+        .filter(|raw| !raw.trim().is_empty())
+        .or_else(|| {
+            fs::read_to_string("/etc/skel/.config/kanso/geometry.css")
+                .ok()
+                .filter(|raw| !raw.trim().is_empty())
+        })
+        .unwrap_or_default()
+}
+
 pub fn sync_gtk_theme_settings(paths: &KansoCalendarPaths) {
     let Some(settings) = Settings::default() else {
         return;
@@ -1103,7 +1115,8 @@ pub fn reload_provider(
     let tokens = load_tokens_css(paths);
     let typography = load_typography_css(paths);
     let extruded = load_extruded_css(paths);
-    let combined = format!("{tokens}\n{typography}\n{extruded}\n{STATIC_CALENDAR_CSS}");
+    let geometry = load_geometry_css(paths);
+    let combined = format!("{tokens}\n{typography}\n{extruded}\n{STATIC_CALENDAR_CSS}\n{geometry}");
     if let Err(err) = provider.load_from_data(combined.as_bytes()) {
         eprintln!("[WARN] kanso-calendar CSS load error: {err}");
     }

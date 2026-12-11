@@ -1209,7 +1209,7 @@ pub fn render_sfwbar_config(cfg: &TaskbarConfig) -> String {
     out.push_str("label#hidden {\n  -GtkWidget-visible: false;\n}\n\n");
     out.push_str("grid#cal_popup_grid {\n  padding: 10px;\n}\n\n");
     out.push_str(
-        "grid#cal_popup_grid:not(.kanso-extruded) {\n  background-color: @kanso_bg_popover;\n  border: 1px solid @kanso_border;\n  border-radius: 12px;\n  box-shadow: inset 0 2px 0 @kanso_top_bevel;\n}\n\n",
+        "grid#cal_popup_grid:not(.kanso-extruded) {\n  background-color: @kanso_bg_popover;\n  border: 1px solid @kanso_border;\n  border-radius: 10px;\n  box-shadow: inset 0 2px 0 @kanso_top_bevel;\n}\n\n",
     );
     out.push_str(&format!(
         "grid#cal_popup_grid label#cal_clock {{\n  font-size: {cal_clock_rem};\n}}\n\n"
@@ -1333,7 +1333,7 @@ pub fn render_sfwbar_config(cfg: &TaskbarConfig) -> String {
     );
     out.push_str("box#taskbar_preview_box {\n  padding: 4px;\n}\n\n");
     out.push_str(
-        "box#taskbar_preview_box:not(.kanso-extruded) {\n  background-color: @kanso_bg_popover;\n  border: 1px solid @kanso_border;\n  border-radius: 12px;\n  box-shadow: inset 0 2px 0 @kanso_top_bevel;\n}\n\n",
+        "box#taskbar_preview_box:not(.kanso-extruded) {\n  background-color: @kanso_bg_popover;\n  border: 1px solid @kanso_border;\n  border-radius: 10px;\n  box-shadow: inset 0 2px 0 @kanso_top_bevel;\n}\n\n",
     );
     out.push_str(
         "box#taskbar_preview_card {\n  background-color: transparent;\n  border: none;\n  border-radius: 0px;\n  padding: 0px;\n}\n\n",
@@ -1359,7 +1359,7 @@ pub fn render_sfwbar_config(cfg: &TaskbarConfig) -> String {
         "button#taskbar_preview_close:active {\n  background-color: rgba(190, 18, 60, 0.96);\n  color: #ffffff;\n}\n\n",
     );
     out.push_str(
-        "grid#taskbar_group {\n  background-color: @kanso_bg_popover;\n  border: 1px solid @kanso_border;\n  border-radius: 12px;\n  box-shadow: inset 0 2px 0 @kanso_top_bevel;\n  padding: 4px;\n  -GtkWidget-direction: bottom;\n}\n\n",
+        "grid#taskbar_group {\n  background-color: @kanso_bg_popover;\n  border: 1px solid @kanso_border;\n  border-radius: 10px;\n  box-shadow: inset 0 2px 0 @kanso_top_bevel;\n  padding: 4px;\n  -GtkWidget-direction: bottom;\n}\n\n",
     );
     out.push_str(
         "grid#taskbar_group button#taskbar_item {\n  border-radius: 8px;\n  min-width: 190px;\n  min-height: 0px;\n  padding: 6px 10px;\n  margin: 2px;\n  -GtkWidget-halign: fill;\n  -GtkWidget-valign: center;\n  -GtkWidget-hexpand: false;\n  -GtkWidget-vexpand: false;\n}\n\n",
@@ -1371,14 +1371,14 @@ pub fn render_sfwbar_config(cfg: &TaskbarConfig) -> String {
         "grid#taskbar_group button#taskbar_item image {\n  min-width: 18px;\n  min-height: 18px;\n  margin-right: 8px;\n}\n\n",
     );
     out.push_str(
-        "tooltip {\n  background-color: @kanso_bg_popover;\n  border: 1px solid @kanso_border;\n  border-radius: 8px;\n  box-shadow: inset 0 2px 0 @kanso_top_bevel;\n  color: @kanso_fg;\n}\n\n",
+        "tooltip {\n  background-color: @kanso_bg_popover;\n  border: 1px solid @kanso_border;\n  border-radius: 10px;\n  box-shadow: inset 0 2px 0 @kanso_top_bevel;\n  color: @kanso_fg;\n}\n\n",
     );
     out.push_str(
         "window#bar_tooltip {\n  background-color: transparent;\n  background-image: none;\n  border: none;\n  box-shadow: none;\n  min-width: 0px;\n  min-height: 0px;\n}\n\n",
     );
     out.push_str("box#bar_tooltip {\n  padding: 5px 10px;\n}\n\n");
     out.push_str(
-        "box#bar_tooltip:not(.kanso-extruded) {\n  background-color: @kanso_bg_popover;\n  border: 1px solid @kanso_border;\n  border-radius: 8px;\n  box-shadow: inset 0 2px 0 @kanso_top_bevel;\n}\n\n",
+        "box#bar_tooltip:not(.kanso-extruded) {\n  background-color: @kanso_bg_popover;\n  border: 1px solid @kanso_border;\n  border-radius: 10px;\n  box-shadow: inset 0 2px 0 @kanso_top_bevel;\n}\n\n",
     );
     out.push_str("label#bar_tooltip {\n  font-size: 0.9rem;\n  color: @kanso_fg;\n}\n\n");
     out.push_str(

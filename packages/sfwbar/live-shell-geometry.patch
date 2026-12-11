@@ -1,0 +1,266 @@
+--- a/src/gui/css.h
++++ b/src/gui/css.h
+@@ -21,6 +21,8 @@
+     gboolean active );
+ gchar *css_legacy_preprocess ( gchar *css_string, gchar *fname );
+ void css_provider_add ( gchar *css );
++gint css_kanso_window_radius ( void );
++gint css_kanso_shell_radius ( void );
+ 
+ void widget_set_css ( GtkWidget *, gpointer );
+ void widget_parse_css ( GtkWidget *widget, gchar *css );
+--- a/src/gui/css.c
++++ b/src/gui/css.c
+@@ -16,6 +16,71 @@
+ static GtkCssProvider *kanso_extruded_provider;
+ static GFileMonitor *kanso_extruded_monitor;
+ static guint kanso_extruded_reload_timer;
++static gint kanso_window_radius = 20;
++static gint kanso_shell_radius = 10;
++
++gint css_kanso_window_radius ( void )
++{
++  return kanso_window_radius;
++}
++
++gint css_kanso_shell_radius ( void )
++{
++  return kanso_shell_radius;
++}
++
++static void css_reload_kanso_geometry_metrics ( const gchar *cfg_dir )
++{
++  gint win_r = 20;
++  gint shell_r = -1;
++  gboolean found = FALSE;
++  gchar *path = NULL;
++  GKeyFile *kf;
++
++  if(cfg_dir && *cfg_dir)
++  {
++    path = g_build_filename(cfg_dir, "kanso", "appearance.ini", NULL);
++    kf = g_key_file_new();
++    if(g_key_file_load_from_file(kf, path, G_KEY_FILE_NONE, NULL))
++    {
++      GError *err = NULL;
++      gint v = g_key_file_get_integer(kf, "geometry", "corner_radius", &err);
++      if(!err)
++      {
++        win_r = CLAMP(v, 0, 20);
++        found = TRUE;
++      }
++      g_clear_error(&err);
++      v = g_key_file_get_integer(kf, "geometry", "shell_radius", &err);
++      if(!err)
++        shell_r = CLAMP(v, 0, 10);
++      g_clear_error(&err);
++    }
++    g_key_file_free(kf);
++    g_free(path);
++
++    if(!found)
++    {
++      path = g_build_filename(cfg_dir, "wayfire.ini", NULL);
++      kf = g_key_file_new();
++      if(g_key_file_load_from_file(kf, path, G_KEY_FILE_NONE, NULL))
++      {
++        GError *err = NULL;
++        gint v = g_key_file_get_integer(kf, "pixdecor",
++            "rounded_corner_radius", &err);
++        if(!err)
++          win_r = CLAMP(v, 0, 20);
++        g_clear_error(&err);
++      }
++      g_key_file_free(kf);
++      g_free(path);
++    }
++  }
++
++  kanso_window_radius = CLAMP(win_r, 0, 20);
++  kanso_shell_radius = (shell_r >= 0) ? CLAMP(shell_r, 0, 10) :
++      ((kanso_window_radius + 1) / 2);
++}
+ 
+ static gchar *css_read_kanso_file ( const gchar *cfg_dir, const gchar *name )
+ {
+@@ -84,6 +149,7 @@
+   gchar *tokens = NULL;
+   gchar *typography = NULL;
+   gchar *extruded = NULL;
++  gchar *geometry = NULL;
+   GString *combined;
+   GtkCssProvider *next_provider;
+   GError *err = NULL;
+@@ -93,11 +159,13 @@
+     return;
+ 
+   cfg_dir = g_get_user_config_dir();
++  css_reload_kanso_geometry_metrics(cfg_dir);
+   tokens = css_load_active_kanso_tokens(cfg_dir);
+   typography = css_read_kanso_file(cfg_dir, "typography.css");
+   extruded = css_read_kanso_file(cfg_dir, "extruded.css");
++  geometry = css_read_kanso_file(cfg_dir, "geometry.css");
+ 
+-  if(!tokens && !typography && !extruded)
++  if(!tokens && !typography && !extruded && !geometry)
+     return;
+ 
+   combined = g_string_new(NULL);
+@@ -116,9 +184,15 @@
+     g_string_append(combined, extruded);
+     g_string_append_c(combined, '\n');
+   }
++  if(geometry)
++  {
++    g_string_append(combined, geometry);
++    g_string_append_c(combined, '\n');
++  }
+   g_free(tokens);
+   g_free(typography);
+   g_free(extruded);
++  g_free(geometry);
+ 
+   next_provider = gtk_css_provider_new();
+   if(!gtk_css_provider_load_from_data(next_provider,
+@@ -167,6 +241,8 @@
+   if(!name || !*name)
+     return FALSE;
+   return g_strcmp0(name, "extruded.css") == 0 ||
++      g_strcmp0(name, "geometry.css") == 0 ||
++      g_strcmp0(name, "appearance.ini") == 0 ||
+       g_strcmp0(name, "tokens.css") == 0 ||
+       g_strcmp0(name, "tokens-dark.css") == 0 ||
+       g_strcmp0(name, "tokens-light.css") == 0 ||
+--- a/src/gui/bar.c
++++ b/src/gui/bar.c
+@@ -4085,6 +4085,19 @@
+   full_size = !priv->current_monitor ||
+     (size == (horizontal? rect.width : rect.height));
+ 
++  {
++    GtkStyleContext *bctx = gtk_widget_get_style_context(self);
++    gboolean is_floating = (priv->margin > 0) || !full_size;
++    gboolean want_h = is_floating && horizontal;
++    gboolean want_v = is_floating && !horizontal;
++    if(gtk_style_context_has_class(bctx, "kanso-floating-bar") != is_floating)
++      css_set_class(self, "kanso-floating-bar", is_floating);
++    if(gtk_style_context_has_class(bctx, "kanso-floating-h") != want_h)
++      css_set_class(self, "kanso-floating-h", want_h);
++    if(gtk_style_context_has_class(bctx, "kanso-floating-v") != want_v)
++      css_set_class(self, "kanso-floating-v", want_v);
++  }
++
+   if(priv->dir == dir && priv->halign == halign && priv->valign == valign &&
+       priv->full_size == full_size)
+     return;
+--- a/src/gui/winpreview.c
++++ b/src/gui/winpreview.c
+@@ -2159,7 +2159,7 @@
+   GdkRGBA active_col = { 0.906, 0.604, 0.831, 0.24 };
+   GList *iter;
+   gboolean any_highlight = FALSE;
+-  gboolean is_extruded, is_floating, is_compact;
++  gboolean is_extruded, is_floating;
+   gboolean seam_top, seam_left, seam_right;
+   gboolean horizontal;
+   gdouble outer_r, r_tl, r_tr, r_br, r_bl;
+@@ -2200,8 +2200,6 @@
+ 
+   is_extruded = gtk_style_context_has_class(ctx, "kanso-extruded");
+   is_floating = !is_extruded || gtk_style_context_has_class(ctx, "floating");
+-  is_compact = is_extruded && !is_floating &&
+-      gtk_style_context_has_class(ctx, "compact");
+   seam_top = is_extruded && !is_floating &&
+       gtk_style_context_has_class(ctx, "seam-top");
+   seam_left = is_extruded && !is_floating &&
+@@ -2209,7 +2207,7 @@
+   seam_right = is_extruded && !is_floating &&
+       gtk_style_context_has_class(ctx, "seam-right");
+ 
+-  outer_r = is_floating ? 12.0 : (is_compact ? 8.0 : 10.0);
++  outer_r = (gdouble)css_kanso_shell_radius();
+   if(is_floating)
+   {
+     r_tl = outer_r;
+@@ -2605,7 +2603,11 @@
+   }
+ 
+   cairo_save(cr);
+-  cairo_rounded_rect(cr, (gdouble)tx, (gdouble)ty, (gdouble)aw, (gdouble)ah, 6.0);
++  {
++    gdouble thumb_r = CLAMP((gdouble)css_kanso_shell_radius() * 0.6, 0.0, 6.0);
++    cairo_rounded_rect(cr, (gdouble)tx, (gdouble)ty, (gdouble)aw, (gdouble)ah,
++        thumb_r);
++  }
+   cairo_clip(cr);
+ 
+   /* Subtle dark backing so semi-transparent Acrylic windows remain legible */
+--- a/src/gui/winpreview-gl.c
++++ b/src/gui/winpreview-gl.c
+@@ -15,6 +15,7 @@
+ #include <wayland-client.h>
+ 
+ #include "wayland.h"
++#include "gui/css.h"
+ #include "gui/winpreview-gl.h"
+ 
+ #ifdef HAVE_DMABUF_PREVIEW
+@@ -44,6 +45,7 @@
+   GLint u_dst_rect;
+   GLint u_src_size;
+   GLint u_scale;
++  GLint u_radius;
+   GLint u_opacity;
+   GLint u_force_opaque;
+ } gl_program_t;
+@@ -112,6 +114,7 @@
+   "uniform vec4 u_dst_rect;\n"
+   "uniform vec2 u_src_size;\n"
+   "uniform float u_scale;\n"
++  "uniform float u_radius;\n"
+   "uniform float u_opacity;\n"
+   "uniform float u_force_opaque;\n"
+   "varying vec2 v_norm;\n"
+@@ -148,7 +151,7 @@
+   "    col = tex + bg * (1.0 - tex.a);\n"
+   "  }\n"
+   "  vec2 half_sz = u_view_size * 0.5;\n"
+-  "  float r = min(6.0 * u_scale, min(half_sz.x, half_sz.y));\n"
++  "  float r = min(u_radius * u_scale, min(half_sz.x, half_sz.y));\n"
+   "  vec2 q = abs(p - half_sz) - (half_sz - vec2(r));\n"
+   "  float d = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;\n"
+   "  float outer_mask = 1.0 - smoothstep(-0.5, 0.5, d);\n"
+@@ -165,6 +168,7 @@
+   "uniform vec4 u_dst_rect;\n"
+   "uniform vec2 u_src_size;\n"
+   "uniform float u_scale;\n"
++  "uniform float u_radius;\n"
+   "uniform float u_opacity;\n"
+   "uniform float u_force_opaque;\n"
+   "varying vec2 v_norm;\n"
+@@ -201,7 +205,7 @@
+   "    col = tex + bg * (1.0 - tex.a);\n"
+   "  }\n"
+   "  vec2 half_sz = u_view_size * 0.5;\n"
+-  "  float r = min(6.0 * u_scale, min(half_sz.x, half_sz.y));\n"
++  "  float r = min(u_radius * u_scale, min(half_sz.x, half_sz.y));\n"
+   "  vec2 q = abs(p - half_sz) - (half_sz - vec2(r));\n"
+   "  float d = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;\n"
+   "  float outer_mask = 1.0 - smoothstep(-0.5, 0.5, d);\n"
+@@ -292,6 +296,7 @@
+   out->u_dst_rect = glGetUniformLocation(prog, "u_dst_rect");
+   out->u_src_size = glGetUniformLocation(prog, "u_src_size");
+   out->u_scale = glGetUniformLocation(prog, "u_scale");
++  out->u_radius = glGetUniformLocation(prog, "u_radius");
+   out->u_opacity = glGetUniformLocation(prog, "u_opacity");
+   out->u_force_opaque = glGetUniformLocation(prog, "u_force_opaque");
+   return TRUE;
+@@ -1012,6 +1017,8 @@
+       (GLfloat)dw, (GLfloat)dh);
+   glUniform2f(prog->u_src_size, (GLfloat)dmabuf->width, (GLfloat)dmabuf->height);
+   glUniform1f(prog->u_scale, (GLfloat)scale);
++  glUniform1f(prog->u_radius,
++      (GLfloat)CLAMP((gdouble)css_kanso_shell_radius() * 0.6, 0.0, 6.0));
+   glUniform1f(prog->u_opacity, (GLfloat)view->opacity);
+   glUniform1f(prog->u_force_opaque, force_opaque ? 1.0f : 0.0f);
+ 

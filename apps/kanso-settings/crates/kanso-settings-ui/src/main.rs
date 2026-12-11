@@ -200,6 +200,10 @@ enum Commands {
         #[arg(long)]
         bevel_both: Option<bool>,
 
+        /// Override rounded corner radius in pixels (0 to 20; drives windows and shell geometry)
+        #[arg(long)]
+        corner_radius: Option<i32>,
+
         /// Switch Dark/Light mode (dark, light)
         #[arg(long)]
         mode: Option<String>,
@@ -731,6 +735,7 @@ fn main() -> ExitCode {
                 bevel_color,
                 bevel_opacity,
                 bevel_both,
+                corner_radius,
                 mode,
                 ui_font,
                 ui_size,
@@ -754,6 +759,7 @@ fn main() -> ExitCode {
                     bevel_color,
                     bevel_opacity,
                     bevel_both,
+                    corner_radius,
                     mode,
                     ui_font,
                     ui_size,
@@ -1147,6 +1153,7 @@ struct AppearanceCliArgs {
     bevel_color: Option<String>,
     bevel_opacity: Option<f64>,
     bevel_both: Option<bool>,
+    corner_radius: Option<i32>,
     mode: Option<String>,
     ui_font: Option<String>,
     ui_size: Option<f64>,
@@ -1217,6 +1224,7 @@ fn run_appearance_cli(paths: &KansoPaths, args: AppearanceCliArgs) -> ExitCode {
         bevel_color,
         bevel_opacity,
         bevel_both,
+        corner_radius,
         mode,
         ui_font,
         ui_size,
@@ -1316,6 +1324,9 @@ fn run_appearance_cli(paths: &KansoPaths, args: AppearanceCliArgs) -> ExitCode {
     }
     if let Some(op) = bevel_opacity {
         acrylic.set_active_bevel_opacity(op);
+    }
+    if let Some(radius) = corner_radius {
+        acrylic.corner_radius = radius.clamp(0, 20);
     }
 
     match apply_acrylic_config(paths, &acrylic, dry_run) {

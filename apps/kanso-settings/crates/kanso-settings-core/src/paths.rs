@@ -57,6 +57,10 @@ impl KansoPaths {
         self.kanso_dir().join("appearance.ini")
     }
 
+    pub fn geometry_css(&self) -> PathBuf {
+        self.kanso_dir().join("geometry.css")
+    }
+
     pub fn displays_ini(&self) -> PathBuf {
         self.kanso_dir().join("displays.ini")
     }

@@ -265,22 +265,22 @@ window.kanso-extruded-shell decoration {
     box-shadow: inset 2px 0px 0 @kanso_top_bevel;
 }
 
-/* Compact extruded variant (8px outer corners, e.g. compact OSD chips) */
+/* Compact extruded variant (shares unified 10px shell radius; scaled live via geometry.css) */
 
 .kanso-extruded.compact.seam-bottom {
-    border-radius: 8px 8px 0px 0px;
+    border-radius: 10px 10px 0px 0px;
 }
 
 .kanso-extruded.compact.seam-top {
-    border-radius: 0px 0px 8px 8px;
+    border-radius: 0px 0px 10px 10px;
 }
 
 .kanso-extruded.compact.seam-left {
-    border-radius: 0px 8px 8px 0px;
+    border-radius: 0px 10px 10px 0px;
 }
 
 .kanso-extruded.compact.seam-right {
-    border-radius: 8px 0px 0px 8px;
+    border-radius: 10px 0px 0px 10px;
 }
 
 /* Pass-through bevel overlay variants (for multi-pane surfaces with child fills) */
@@ -349,12 +349,12 @@ window.kanso-extruded-shell decoration {
     background-color: @kanso_bg_popover;
     border-color: @kanso_border;
     border-width: 1px;
-    border-radius: 12px;
+    border-radius: 10px;
 }
 
 .kanso-extruded-bevel.floating {
     border-width: 1px;
-    border-radius: 12px;
+    border-radius: 10px;
 }
 "#;
 
@@ -738,7 +738,7 @@ scrolledwindow.kanso-notif-scroll scrollbar slider:hover {
     background-color: @kanso_bg_popover;
     background-image: linear-gradient(to bottom, alpha(@kanso_fg, 0.0), alpha(@kanso_fg, 0.0));
     border: 1px solid @kanso_border;
-    border-radius: 12px;
+    border-radius: 10px;
     box-shadow: inset 0 2px 0 @kanso_top_bevel;
     padding: 11px 13px;
     color: @kanso_fg;
@@ -1004,6 +1004,18 @@ pub fn load_typography_css(paths: &KansoNotificationPaths) -> String {
         .unwrap_or_else(|| FALLBACK_TYPOGRAPHY.to_string())
 }
 
+pub fn load_geometry_css(paths: &KansoNotificationPaths) -> String {
+    fs::read_to_string(paths.geometry_css())
+        .ok()
+        .filter(|raw| !raw.trim().is_empty())
+        .or_else(|| {
+            fs::read_to_string("/etc/skel/.config/kanso/geometry.css")
+                .ok()
+                .filter(|raw| !raw.trim().is_empty())
+        })
+        .unwrap_or_default()
+}
+
 pub fn sync_gtk_theme_settings(paths: &KansoNotificationPaths) {
     let Some(settings) = Settings::default() else {
         return;
@@ -1073,9 +1085,11 @@ pub fn reload_provider(
     let tokens = load_tokens_css(paths);
     let typography = load_typography_css(paths);
     let extruded = load_extruded_css(paths);
+    let geometry = load_geometry_css(paths);
     let frame = build_frame_css(anchor);
-    let combined =
-        format!("{tokens}\n{typography}\n{extruded}\n{STATIC_NOTIFICATIONS_CSS}\n{frame}");
+    let combined = format!(
+        "{tokens}\n{typography}\n{extruded}\n{STATIC_NOTIFICATIONS_CSS}\n{geometry}\n{frame}"
+    );
     if let Err(err) = provider.load_from_data(combined.as_bytes()) {
         eprintln!("[WARN] kanso-notifications CSS load error: {err}");
     }

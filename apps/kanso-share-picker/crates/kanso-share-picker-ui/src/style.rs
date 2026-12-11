@@ -2,7 +2,16 @@ use gtk::gdk::Screen;
 use gtk::prelude::{CssProviderExt, ObjectExt};
 use gtk::{CssProvider, Settings, StyleContext, STYLE_PROVIDER_PRIORITY_USER};
 use kanso_share_picker_core::paths::KansoSharePickerPaths;
+use std::cell::Cell;
 use std::fs;
+
+thread_local! {
+    static PREVIEW_CORNER_RADIUS: Cell<f64> = const { Cell::new(9.0) };
+}
+
+pub fn current_preview_corner_radius() -> f64 {
+    PREVIEW_CORNER_RADIUS.with(Cell::get)
+}
 
 const FALLBACK_TOKENS: &str = r#"
 @define-color kanso_bg                 rgba(22, 22, 22, 0.50);
@@ -403,6 +412,10 @@ pub fn install_css(paths: &KansoSharePickerPaths) -> CssProvider {
 pub fn reload_css(provider: &CssProvider, paths: &KansoSharePickerPaths) {
     sync_gtk_settings(paths);
 
+    let win_r = paths.read_window_radius();
+    let preview_r = (f64::from(win_r) * 0.45).clamp(0.0, 9.0);
+    PREVIEW_CORNER_RADIUS.with(|c| c.set(preview_r));
+
     let token_defs = fs::read_to_string(paths.active_tokens_css())
         .or_else(|_| fs::read_to_string(paths.tokens_css()))
         .or_else(|_| fs::read_to_string("/etc/skel/.config/kanso/tokens-dark.css"))
@@ -410,8 +423,17 @@ pub fn reload_css(provider: &CssProvider, paths: &KansoSharePickerPaths) {
     let typography_defs = fs::read_to_string(paths.typography_css())
         .or_else(|_| fs::read_to_string("/etc/skel/.config/kanso/typography.css"))
         .unwrap_or_else(|_| FALLBACK_TYPOGRAPHY.to_string());
+    let geometry_defs = fs::read_to_string(paths.geometry_css())
+        .ok()
+        .filter(|raw| !raw.trim().is_empty())
+        .or_else(|| {
+            fs::read_to_string("/etc/skel/.config/kanso/geometry.css")
+                .ok()
+                .filter(|raw| !raw.trim().is_empty())
+        })
+        .unwrap_or_default();
 
-    let css = format!("{token_defs}\n{typography_defs}\n{STATIC_PICKER_CSS}");
+    let css = format!("{token_defs}\n{typography_defs}\n{STATIC_PICKER_CSS}\n{geometry_defs}");
     let _ = provider.load_from_data(css.as_bytes());
 }
 

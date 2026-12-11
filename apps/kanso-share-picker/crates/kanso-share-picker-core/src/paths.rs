@@ -70,6 +70,67 @@ impl KansoSharePickerPaths {
         self.config_home.join("kanso/typography.css")
     }
 
+    pub fn appearance_ini(&self) -> PathBuf {
+        self.config_home.join("kanso/appearance.ini")
+    }
+
+    pub fn geometry_css(&self) -> PathBuf {
+        self.config_home.join("kanso/geometry.css")
+    }
+
+    pub fn wayfire_ini(&self) -> PathBuf {
+        self.config_home.join("wayfire.ini")
+    }
+
+    pub fn read_window_radius(&self) -> i32 {
+        if let Ok(raw) = fs::read_to_string(self.appearance_ini()) {
+            let mut in_geometry = false;
+            for line in raw.lines() {
+                let trimmed = line.trim();
+                if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with(';') {
+                    continue;
+                }
+                if trimmed.starts_with('[') && trimmed.ends_with(']') {
+                    in_geometry = trimmed[1..trimmed.len() - 1]
+                        .trim()
+                        .eq_ignore_ascii_case("geometry");
+                    continue;
+                }
+                if in_geometry {
+                    if let Some((k, v)) = trimmed.split_once('=') {
+                        if k.trim() == "corner_radius" {
+                            if let Ok(parsed) = v.trim().parse::<i32>() {
+                                return parsed.clamp(0, 20);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if let Ok(raw) = fs::read_to_string(self.wayfire_ini()) {
+            let mut in_pixdecor = false;
+            for line in raw.lines() {
+                let trimmed = line.trim();
+                if trimmed.starts_with('[') && trimmed.ends_with(']') {
+                    in_pixdecor = trimmed[1..trimmed.len() - 1]
+                        .trim()
+                        .eq_ignore_ascii_case("pixdecor");
+                    continue;
+                }
+                if in_pixdecor {
+                    if let Some((k, v)) = trimmed.split_once('=') {
+                        if k.trim() == "rounded_corner_radius" {
+                            if let Ok(parsed) = v.trim().parse::<i32>() {
+                                return parsed.clamp(0, 20);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        20
+    }
+
     pub fn gtk3_settings_ini(&self) -> PathBuf {
         self.config_home.join("gtk-3.0/settings.ini")
     }

@@ -98,6 +98,18 @@ impl KansoCalendarPaths {
         self.kanso_config_dir().join("typography.css")
     }
 
+    pub fn appearance_ini_path(&self) -> PathBuf {
+        self.kanso_config_dir().join("appearance.ini")
+    }
+
+    pub fn geometry_css_path(&self) -> PathBuf {
+        self.kanso_config_dir().join("geometry.css")
+    }
+
+    pub fn wayfire_ini_path(&self) -> PathBuf {
+        self.config_dir.join("wayfire.ini")
+    }
+
     pub fn extruded_css_path(&self) -> PathBuf {
         self.kanso_config_dir().join("extruded.css")
     }

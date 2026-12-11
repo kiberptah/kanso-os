@@ -131,14 +131,93 @@ impl SwitcherConfig {
     }
 }
 
+fn read_appearance_radii(paths: &KansoSwitcherPaths) -> Option<(i32, i32)> {
+    if let Ok(raw) = fs::read_to_string(paths.appearance_ini()) {
+        let mut in_geometry = false;
+        let mut corner_r = None;
+        let mut shell_r = None;
+        for line in raw.lines() {
+            let trimmed = line.trim();
+            if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with(';') {
+                continue;
+            }
+            if trimmed.starts_with('[') && trimmed.ends_with(']') {
+                in_geometry = trimmed[1..trimmed.len() - 1]
+                    .trim()
+                    .eq_ignore_ascii_case("geometry");
+                continue;
+            }
+            if in_geometry {
+                if let Some((k, v)) = trimmed.split_once('=') {
+                    match k.trim() {
+                        "corner_radius" => {
+                            if let Ok(parsed) = v.trim().parse::<i32>() {
+                                corner_r = Some(parsed.clamp(0, 20));
+                            }
+                        }
+                        "shell_radius" => {
+                            if let Ok(parsed) = v.trim().parse::<i32>() {
+                                shell_r = Some(parsed.clamp(0, 10));
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+        if let Some(r) = corner_r {
+            let s = shell_r.unwrap_or_else(|| (r + 1) / 2);
+            return Some((r, s));
+        }
+    }
+    if let Ok(raw) = fs::read_to_string(paths.wayfire_ini()) {
+        let mut in_pixdecor = false;
+        for line in raw.lines() {
+            let trimmed = line.trim();
+            if trimmed.starts_with('[') && trimmed.ends_with(']') {
+                in_pixdecor = trimmed[1..trimmed.len() - 1]
+                    .trim()
+                    .eq_ignore_ascii_case("pixdecor");
+                continue;
+            }
+            if in_pixdecor {
+                if let Some((k, v)) = trimmed.split_once('=') {
+                    if k.trim() == "rounded_corner_radius" {
+                        if let Ok(parsed) = v.trim().parse::<i32>() {
+                            let r = parsed.clamp(0, 20);
+                            return Some((r, (r + 1) / 2));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
 pub fn load_switcher_config(paths: &KansoSwitcherPaths) -> SwitcherConfig {
     let cfg_path = paths.switcher_config();
-    match fs::read_to_string(&cfg_path) {
-        Ok(raw) => serde_json::from_str::<SwitcherConfig>(&raw)
-            .unwrap_or_default()
-            .sanitized(),
-        Err(_) => SwitcherConfig::default().sanitized(),
+    let (mut cfg, has_explicit_preview_radius) = match fs::read_to_string(&cfg_path) {
+        Ok(raw) => {
+            let explicit = serde_json::from_str::<serde_json::Value>(&raw)
+                .ok()
+                .and_then(|v| v.as_object().cloned())
+                .is_some_and(|map| map.contains_key("preview_corner_radius_px"));
+            let parsed = serde_json::from_str::<SwitcherConfig>(&raw)
+                .unwrap_or_default()
+                .sanitized();
+            (parsed, explicit)
+        }
+        Err(_) => (SwitcherConfig::default().sanitized(), false),
+    };
+    if let Some((win_r, shell_r)) = read_appearance_radii(paths) {
+        if win_r == 0 {
+            cfg.preview_corner_radius_px = 0;
+        } else if !has_explicit_preview_radius {
+            cfg.preview_corner_radius_px = shell_r;
+        }
     }
+    cfg.sanitized()
 }
 
 /// Persist `layout_mode` into `~/.config/kanso/switcher.json`, preserving any other

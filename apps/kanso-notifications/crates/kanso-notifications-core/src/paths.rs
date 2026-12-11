@@ -101,6 +101,18 @@ impl KansoNotificationPaths {
         self.kanso_dir().join("tokens-light.css")
     }
 
+    pub fn appearance_ini(&self) -> PathBuf {
+        self.kanso_dir().join("appearance.ini")
+    }
+
+    pub fn geometry_css(&self) -> PathBuf {
+        self.kanso_dir().join("geometry.css")
+    }
+
+    pub fn wayfire_ini(&self) -> PathBuf {
+        self.config_dir().join("wayfire.ini")
+    }
+
     pub fn typography_css(&self) -> PathBuf {
         self.kanso_dir().join("typography.css")
     }

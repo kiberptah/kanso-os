@@ -186,11 +186,13 @@ def _ensure_kanso_theme_wrappers(themes_root: Path, dry_run: bool, changes: list
                     f'@import url("file:///usr/share/themes/adw-gtk3-dark/{gtk_ver}/gtk.css");\n'
                     '@import url("../../../../../.config/kanso/tokens-dark.css");\n'
                     f'@import url("../../../../../.config/kanso/{gtk_ver}.css");\n'
+                    '@import url("../../../../../.config/kanso/geometry.css");\n'
                 ).encode("utf-8")
                 light_bytes = (
                     f'@import url("file:///usr/share/themes/adw-gtk3/{gtk_ver}/gtk.css");\n'
                     '@import url("../../../../../.config/kanso/tokens-light.css");\n'
                     f'@import url("../../../../../.config/kanso/{gtk_ver}.css");\n'
+                    '@import url("../../../../../.config/kanso/geometry.css");\n'
                 ).encode("utf-8")
                 gtk_bytes = dark_bytes if variant == "dark" else light_bytes
                 for fname, payload in (("gtk.css", gtk_bytes), ("gtk-dark.css", dark_bytes)):
@@ -275,6 +277,13 @@ def run_gtk_live_theme_migration(
                 changes.append(f"{ini_path}: {c}")
             if not dry_run and new_ini != raw_ini:
                 atomic_write_bytes(ini_path, new_ini)
+
+    geom_user = config_home / "kanso" / "geometry.css"
+    geom_skel = skel_config_dir / "kanso" / "geometry.css"
+    if not geom_user.is_file() and geom_skel.is_file():
+        changes.append(f"seed {geom_user}")
+        if not dry_run:
+            atomic_write_bytes(geom_user, geom_skel.read_bytes())
 
     themes_root = home_dir / ".local" / "share" / "themes"
     _ensure_kanso_theme_wrappers(themes_root, dry_run, changes)

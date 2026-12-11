@@ -64,6 +64,10 @@ impl KansoWindowMenuPaths {
         self.kanso_dir().join("extruded.css")
     }
 
+    pub fn geometry_css(&self) -> PathBuf {
+        self.kanso_dir().join("geometry.css")
+    }
+
     pub fn theme_state_file(&self) -> PathBuf {
         self.kanso_dir().join("theme-state")
     }

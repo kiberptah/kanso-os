@@ -869,7 +869,7 @@ pub fn build_appearance_page(paths: KansoPaths, css_provider: Rc<CssProvider>) -
         &schedule_live_apply,
         &schedule_history_commit,
         &update_preset_label,
-        false,
+        true,
         |cfg, v| cfg.corner_radius = v.round() as i32,
     );
     wire_slider(

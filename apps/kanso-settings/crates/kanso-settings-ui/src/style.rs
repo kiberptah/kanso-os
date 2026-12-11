@@ -1,7 +1,9 @@
 use gtk::gdk::Screen;
 use gtk::prelude::*;
 use gtk::{CssProvider, Settings, StyleContext, STYLE_PROVIDER_PRIORITY_APPLICATION};
-use kanso_settings_core::acrylic::{read_theme_mode, render_default_tokens_css, ThemeMode};
+use kanso_settings_core::acrylic::{
+    read_theme_mode, render_default_tokens_css, render_geometry_css, ThemeMode,
+};
 use kanso_settings_core::paths::KansoPaths;
 use kanso_settings_core::typography::load_typography_css;
 use std::cell::RefCell;
@@ -936,8 +938,17 @@ fn active_theme_supplies_kanso_tokens() -> bool {
 
 pub fn build_stylesheet(paths: &KansoPaths, inherit_theme_tokens: bool) -> String {
     let typography_defs = load_typography_css(paths);
+    let geometry_defs = fs::read_to_string(paths.geometry_css())
+        .ok()
+        .filter(|raw| !raw.trim().is_empty())
+        .or_else(|| {
+            fs::read_to_string("/etc/skel/.config/kanso/geometry.css")
+                .ok()
+                .filter(|raw| !raw.trim().is_empty())
+        })
+        .unwrap_or_else(|| render_geometry_css(20));
     if inherit_theme_tokens {
-        return format!("{typography_defs}\n{APP_CSS_BODY}");
+        return format!("{typography_defs}\n{APP_CSS_BODY}\n{geometry_defs}");
     }
     let mode = read_theme_mode(paths);
     let active_tokens_file = match mode {
@@ -948,7 +959,7 @@ pub fn build_stylesheet(paths: &KansoPaths, inherit_theme_tokens: bool) -> Strin
         .or_else(|_| fs::read_to_string(paths.tokens_css()))
         .unwrap_or_else(|_| render_default_tokens_css(mode));
 
-    format!("{token_defs}\n{typography_defs}\n{APP_CSS_BODY}")
+    format!("{token_defs}\n{typography_defs}\n{APP_CSS_BODY}\n{geometry_defs}")
 }
 
 pub fn create_provider(paths: &KansoPaths) -> CssProvider {

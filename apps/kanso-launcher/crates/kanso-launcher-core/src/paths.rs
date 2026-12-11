@@ -57,6 +57,14 @@ impl KansoLauncherPaths {
         self.kanso_config_dir().join("launcher.json")
     }
 
+    pub fn appearance_ini(&self) -> PathBuf {
+        self.kanso_config_dir().join("appearance.ini")
+    }
+
+    pub fn geometry_css(&self) -> PathBuf {
+        self.kanso_config_dir().join("geometry.css")
+    }
+
     pub fn theme_state(&self) -> PathBuf {
         self.kanso_config_dir().join("theme-state")
     }

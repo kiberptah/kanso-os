@@ -257,6 +257,40 @@ pub fn parse_wayfire_corner_radius(ini_text: &str) -> Option<i32> {
     radius
 }
 
+/// Parses `[geometry] corner_radius` from `~/.config/kanso/appearance.ini`.
+pub fn parse_appearance_corner_radius(raw: &str) -> Option<i32> {
+    let mut in_geometry = false;
+    let mut radius = None;
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with(';') {
+            continue;
+        }
+        if trimmed.starts_with('[') && trimmed.ends_with(']') {
+            in_geometry = trimmed[1..trimmed.len() - 1]
+                .trim()
+                .eq_ignore_ascii_case("geometry");
+            continue;
+        }
+        if in_geometry {
+            if let Some((key, val)) = trimmed.split_once('=') {
+                if key.trim() == "corner_radius" {
+                    if let Ok(parsed) = val.trim().parse::<i32>() {
+                        radius = Some(parsed.clamp(0, 20));
+                    }
+                }
+            }
+        }
+    }
+    radius
+}
+
+/// Reads `[geometry] corner_radius` from `~/.config/kanso/appearance.ini`, if present.
+pub fn load_appearance_corner_radius(paths: &KansoLauncherPaths) -> Option<i32> {
+    let raw = fs::read_to_string(paths.appearance_ini()).ok()?;
+    parse_appearance_corner_radius(&raw)
+}
+
 /// Reads `[pixdecor] rounded_corner_radius` from the user's `wayfire.ini`, if present.
 pub fn load_wayfire_corner_radius(paths: &KansoLauncherPaths) -> Option<i32> {
     let raw = fs::read_to_string(paths.wayfire_ini()).ok()?;
@@ -271,7 +305,9 @@ pub fn load_launcher_config(paths: &KansoLauncherPaths) -> LauncherConfig {
             .sanitized(),
         Err(_) => LauncherConfig::default(),
     };
-    if let Some(radius) = load_wayfire_corner_radius(paths) {
+    if let Some(radius) =
+        load_appearance_corner_radius(paths).or_else(|| load_wayfire_corner_radius(paths))
+    {
         cfg.corner_radius_px = radius;
     }
     cfg.sanitized()

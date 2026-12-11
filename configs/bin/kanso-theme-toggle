@@ -300,6 +300,10 @@ def next_kanso_gtk_theme(current_theme: str, target_mode: str) -> str:
 
 def ensure_kanso_gtk_themes(home: Path, dry_run: bool, actions: list[str]) -> None:
     """Ensure ~/.local/share/themes/Kanso-{a,b}{,-dark} wrappers exist for live GTK3/GTK4 reloads."""
+    geom_path = home / ".config" / "kanso" / "geometry.css"
+    skel_geom = Path("/etc/skel/.config/kanso/geometry.css")
+    if not geom_path.is_file() and skel_geom.is_file():
+        write_or_plan(geom_path, skel_geom.read_text(encoding="utf-8"), dry_run, actions)
     themes_root = home / ".local" / "share" / "themes"
     for slot in ("a", "b"):
         for variant in ("dark", "light"):
@@ -326,11 +330,13 @@ def ensure_kanso_gtk_themes(home: Path, dry_run: bool, actions: list[str]) -> No
                     f'@import url("file:///usr/share/themes/adw-gtk3-dark/{gtk_ver}/gtk.css");\n'
                     '@import url("../../../../../.config/kanso/tokens-dark.css");\n'
                     f'@import url("../../../../../.config/kanso/{gtk_ver}.css");\n'
+                    '@import url("../../../../../.config/kanso/geometry.css");\n'
                 )
                 light_css = (
                     f'@import url("file:///usr/share/themes/adw-gtk3/{gtk_ver}/gtk.css");\n'
                     '@import url("../../../../../.config/kanso/tokens-light.css");\n'
                     f'@import url("../../../../../.config/kanso/{gtk_ver}.css");\n'
+                    '@import url("../../../../../.config/kanso/geometry.css");\n'
                 )
                 gtk_css = dark_css if variant == "dark" else light_css
                 for fname, content in (("gtk.css", gtk_css), ("gtk-dark.css", dark_css)):

@@ -182,7 +182,7 @@ window.kanso-switcher-backdrop {
     background-color: @kanso_bg_popover;
     color: @kanso_fg;
     border: 1px solid @kanso_border;
-    border-radius: 16px;
+    border-radius: 20px;
     box-shadow: inset 0 2px 0 @kanso_top_bevel;
     padding: 16px 18px 14px 18px;
 }
@@ -318,7 +318,7 @@ window.kanso-vswitcher-backdrop {
     background-color: @kanso_bg_popover;
     color: @kanso_fg;
     border: 1px solid @kanso_border;
-    border-radius: 16px;
+    border-radius: 20px;
     box-shadow: inset 0 2px 0 @kanso_top_bevel;
     padding: 12px 12px;
 }
@@ -470,8 +470,17 @@ pub fn reload_provider(provider: &CssProvider, paths: &KansoSwitcherPaths) {
     let typography_defs = fs::read_to_string(paths.typography_css())
         .or_else(|_| fs::read_to_string("/etc/skel/.config/kanso/typography.css"))
         .unwrap_or_else(|_| FALLBACK_TYPOGRAPHY.to_string());
+    let geometry_defs = fs::read_to_string(paths.geometry_css())
+        .ok()
+        .filter(|raw| !raw.trim().is_empty())
+        .or_else(|| {
+            fs::read_to_string("/etc/skel/.config/kanso/geometry.css")
+                .ok()
+                .filter(|raw| !raw.trim().is_empty())
+        })
+        .unwrap_or_default();
 
-    let css = format!("{token_defs}\n{typography_defs}\n{STATIC_SWITCHER_CSS}");
+    let css = format!("{token_defs}\n{typography_defs}\n{STATIC_SWITCHER_CSS}\n{geometry_defs}");
     let _ = provider.load_from_data(css.as_bytes());
 }
 

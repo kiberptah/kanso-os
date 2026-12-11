@@ -133,6 +133,20 @@ class AcrylicContextMenuTests(unittest.TestCase):
         self.assertIn('patch -Np1 -i "${srcdir}/extruded-surfaces.patch"', pkgbuild)
         self.assertIn("'live-appearance-tokens.patch'", pkgbuild)
         self.assertIn('patch -Np1 -i "${srcdir}/live-appearance-tokens.patch"', pkgbuild)
+        self.assertIn("'live-shell-geometry.patch'", pkgbuild)
+        self.assertIn('patch -Np1 -i "${srcdir}/live-shell-geometry.patch"', pkgbuild)
+
+        live_geo_patch = (
+            REPO_ROOT / "packages/sfwbar/live-shell-geometry.patch"
+        ).read_text(encoding="utf-8")
+        for sym in (
+            "css_kanso_shell_radius",
+            "css_reload_kanso_geometry_metrics",
+            "geometry.css",
+            "kanso-floating-bar",
+            "u_radius",
+        ):
+            self.assertIn(sym, live_geo_patch)
 
         live_tokens_patch = (
             REPO_ROOT / "packages/sfwbar/live-appearance-tokens.patch"
