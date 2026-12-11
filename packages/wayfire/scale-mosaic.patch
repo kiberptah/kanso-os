@@ -168,7 +168,7 @@ index 08fb2434..6ef9b1a1 100644
          dependencies: all_deps,
          link_with: [move_drag_interface],
 diff --git a/plugins/scale/scale-title-overlay.cpp b/plugins/scale/scale-title-overlay.cpp
-index ace59de9..29b0759e 100644
+index ace59de9..49163e0f 100644
 --- a/plugins/scale/scale-title-overlay.cpp
 +++ b/plugins/scale/scale-title-overlay.cpp
 @@ -10,63 +10,176 @@
@@ -282,7 +282,8 @@ index ace59de9..29b0759e 100644
 +    } else
 +    {
 +        cairo_move_to(cr, x + w, y);
-+    }
+     }
+-};
 +
 +    if (r_br > 0.0)
 +    {
@@ -290,8 +291,7 @@ index ace59de9..29b0759e 100644
 +    } else
 +    {
 +        cairo_line_to(cr, x + w, y + h);
-     }
--};
++    }
 +
 +    if (r_bl > 0.0)
 +    {
@@ -523,25 +523,25 @@ index ace59de9..29b0759e 100644
 +
 +        return view == top;
 +    }
-+
+ 
+-        for (auto v : parent->enumerate_views())
 +    bool is_hovered_view(wayfire_toplevel_view top) const
 +    {
 +        auto hovered = scale_show_title_t::lock_live_toplevel(parent.last_title_overlay);
 +        return hovered && (hovered == top);
 +    }
- 
--        for (auto v : parent->enumerate_views())
++
 +    position resolve_position() const
 +    {
 +        const std::string& pos_opt = parent.title_position;
 +        if (pos_opt == "bottom")
-+        {
+         {
+-            if (!v->get_transformed_node()->is_enabled())
 +            return position::BOTTOM;
 +        }
 +
 +        if (pos_opt == "center")
-         {
--            if (!v->get_transformed_node()->is_enabled())
++        {
 +            return position::CENTER;
 +        }
 +
@@ -567,11 +567,8 @@ index ace59de9..29b0759e 100644
 +                {
 +                    return 0.0;
 +                }
-             }
- 
--            auto bbox = get_scaled_bbox(v);
--            max_size.width  = std::max(max_size.width, (int)std::ceil(bbox.width));
--            max_size.height = std::max(max_size.height, (int)std::ceil(bbox.height));
++            }
++
 +            if (top && (top->pending_tiled_edges() == wf::TILED_EDGES_ALL))
 +            {
 +                if (auto max_rc = read_pixdecor_option<bool>("maximized_rounded_corners"))
@@ -581,8 +578,11 @@ index ace59de9..29b0759e 100644
 +                        return 0.0;
 +                    }
 +                }
-+            }
-+
+             }
+ 
+-            auto bbox = get_scaled_bbox(v);
+-            max_size.width  = std::max(max_size.width, (int)std::ceil(bbox.width));
+-            max_size.height = std::max(max_size.height, (int)std::ceil(bbox.height));
 +            if (auto rad = read_pixdecor_option<int>("rounded_corner_radius"))
 +            {
 +                base_r = (double)std::clamp(*rad, 0, 40);
@@ -965,15 +965,15 @@ index ace59de9..29b0759e 100644
      {
 -        if (!should_have_overlay())
 +        if (detached)
-         {
--            if (overlay_shown)
++        {
 +            return;
 +        }
 +
 +        auto old_bbox = total_geometry;
 +        auto view = lock_view();
 +        if (!view)
-+        {
+         {
+-            if (overlay_shown)
 +            show_ring          = false;
 +            show_pill          = false;
 +            ring_geometry      = {0, 0, 0, 0};
@@ -1103,11 +1103,14 @@ index ace59de9..29b0759e 100644
 +
 +            return;
 +        }
-+
+ 
+-        if (title.overlay.get_texture() != nullptr)
 +        auto bbox = get_scaled_bbox(top);
 +        auto out_rect = parent.output ? parent.output->get_relative_geometry() : wf::geometry_t{0, 0, 0, 0};
 +        if (bbox.width <= 0 || bbox.height <= 0 || (!hovered && !(out_rect & bbox)))
-+        {
+         {
+-            text_height = (unsigned int)std::ceil(
+-                title.overlay.get_size().height / title.par.output_scale);
 +            show_ring          = false;
 +            show_pill          = false;
 +            ring_geometry      = {0, 0, 0, 0};
@@ -1139,16 +1142,16 @@ index ace59de9..29b0759e 100644
 +                bbox.width + 2.0 * (double)RING_PAD,
 +                bbox.height + 2.0 * (double)RING_PAD,
 +            };
-+        } else
-+        {
-+            ring_geometry = {0, 0, 0, 0};
-+        }
- 
--        if (title.overlay.get_texture() != nullptr)
-+        if (show_pill)
+         } else
          {
--            text_height = (unsigned int)std::ceil(
--                title.overlay.get_size().height / title.par.output_scale);
+-            text_height =
+-                wf::cairo_text_t::measure_height(title.par.font_size, true);
++            ring_geometry = {0, 0, 0, 0};
+         }
+ 
+-        idle_update_title.set_callback([=] () { update_title(); });
++        if (show_pill)
++        {
 +            pos = resolve_position();
 +            const bool close_hov = hovered && parent.close_button_hovered;
 +            ensure_header_texture(top, (int)std::round(bbox.width), (int)std::round(bbox.height),
@@ -1212,10 +1215,8 @@ index ace59de9..29b0759e 100644
 +                parent.active_pill_box  = pill_box;
 +                parent.active_close_box = close_box;
 +            }
-         } else
-         {
--            text_height =
--                wf::cairo_text_t::measure_height(title.par.font_size, true);
++        } else
++        {
 +            pill_draw_geometry = {0, 0, 0, 0};
 +            pill_box           = {0, 0, 0, 0};
 +            close_box          = {0, 0, 0, 0};
@@ -1227,9 +1228,8 @@ index ace59de9..29b0759e 100644
 +                parent.active_pill_box  = {0, 0, 0, 0};
 +                parent.active_close_box = {0, 0, 0, 0};
 +            }
-         }
- 
--        idle_update_title.set_callback([=] () { update_title(); });
++        }
++
 +        total_geometry = union_geometry(ring_geometry, pill_draw_geometry);
 +
 +        if (old_bbox.width > 0 && old_bbox.height > 0)
@@ -1271,7 +1271,7 @@ index ace59de9..29b0759e 100644
      }
  };
  
-@@ -304,35 +1018,54 @@ class title_overlay_render_instance_t : public render_instance_t
+@@ -304,35 +1018,60 @@ class title_overlay_render_instance_t : public render_instance_t
      void schedule_instructions(std::vector<render_instruction_t>& instructions,
          const wf::render_target_t& target, wf::regionf_t& damage) override
      {
@@ -1283,6 +1283,12 @@ index ace59de9..29b0759e 100644
 +
 +        auto bbox = self->get_bounding_box();
 +        if (bbox.width <= 0 || bbox.height <= 0)
++        {
++            return;
++        }
++
++        auto our_damage = damage & bbox;
++        if (our_damage.empty())
          {
              return;
          }
@@ -1292,7 +1298,7 @@ index ace59de9..29b0759e 100644
                      .instance = this,
                      .target   = target,
 -                    .damage   = damage & self->get_bounding_box(),
-+                    .damage   = damage & bbox,
++                    .damage   = std::move(our_damage),
                  });
      }
  
@@ -1337,7 +1343,7 @@ index ace59de9..29b0759e 100644
      }
  };
  
-@@ -349,80 +1082,112 @@ void title_overlay_node_t::gen_render_instances(
+@@ -349,80 +1088,112 @@ void title_overlay_node_t::gen_render_instances(
  scale_show_title_t::scale_show_title_t() :
      view_filter{[this] (auto)
      {
@@ -1429,10 +1435,10 @@ index ace59de9..29b0759e 100644
 +        {
 +            return;
 +        }
++
++        notify_view_removed(signal->view);
  
 -        while (tr)
-+        notify_view_removed(signal->view);
-+
 +        // Detach and remove any overlay node referencing this view synchronously
 +        // so render instances holding a shared_ptr can never dereference a dying view.
 +        const auto *target_ptr = signal->view.get();
@@ -1478,7 +1484,7 @@ index ace59de9..29b0759e 100644
      }
  }
  
-@@ -437,10 +1202,333 @@ void scale_show_title_t::init(wf::output_t *output)
+@@ -437,10 +1208,333 @@ void scale_show_title_t::init(wf::output_t *output)
      output->connect(&scale_end);
  }
  
@@ -1812,7 +1818,7 @@ index ace59de9..29b0759e 100644
  }
  
  void scale_show_title_t::update_title_overlay_opt()
-@@ -457,41 +1545,121 @@ void scale_show_title_t::update_title_overlay_opt()
+@@ -457,41 +1551,121 @@ void scale_show_title_t::update_title_overlay_opt()
          show_view_title_overlay = title_overlay_t::NEVER;
      }
  
@@ -1840,16 +1846,19 @@ index ace59de9..29b0759e 100644
 -    wayfire_toplevel_view v = scale_find_view_at(wf::get_core().get_cursor_position(), output);
 -    if (v)
 +    if (!overview_active || animations_running || dragging)
-+    {
+     {
+-        v = wf::find_topmost_parent(v);
 +        return;
 +    }
-+
+ 
+-        if (v->role != wf::VIEW_ROLE_TOPLEVEL)
 +    auto global_pos = wf::get_core().get_cursor_position();
 +    const bool pointer_blocked = pointer_blocked_cb && pointer_blocked_cb(global_pos);
 +    if (!force && !pointer_controls_hover)
 +    {
 +        if (pointer_blocked)
-+        {
+         {
+-            v = nullptr;
 +            last_pointer_pos     = global_pos;
 +            has_last_pointer_pos = true;
 +            return;
@@ -1863,7 +1872,7 @@ index ace59de9..29b0759e 100644
 +            {
 +                return;
 +            }
-+        }
+         }
 +
 +        pointer_controls_hover = true;
 +    }
@@ -1877,14 +1886,12 @@ index ace59de9..29b0759e 100644
 +    auto prev     = lock_live_toplevel(last_title_overlay);
 +    auto box_view = lock_live_toplevel(active_box_view);
 +    if (!box_view)
-     {
--        v = wf::find_topmost_parent(v);
++    {
 +        active_box_view.reset();
 +        active_pill_box  = {0, 0, 0, 0};
 +        active_close_box = {0, 0, 0, 0};
 +    }
- 
--        if (v->role != wf::VIEW_ROLE_TOPLEVEL)
++
 +    wayfire_toplevel_view v = nullptr;
 +    if (pointer_blocked)
 +    {
@@ -1896,8 +1903,7 @@ index ace59de9..29b0759e 100644
 +    {
 +        v = scale_find_view_at(global_pos, output);
 +        if (v)
-         {
--            v = nullptr;
++        {
 +            v = wf::find_topmost_parent(v);
 +            if (!v || !v->is_mapped() ||
 +                v->role != wf::VIEW_ROLE_TOPLEVEL ||
@@ -1905,16 +1911,16 @@ index ace59de9..29b0759e 100644
 +            {
 +                v = nullptr;
 +            }
-         }
-     }
- 
--    if (v != last_title_overlay)
++        }
++    }
++
 +    bool over_close = false;
 +    if (v && v == box_view && show_close_button)
 +    {
 +        over_close = point_in_box(local, active_close_box, 0);
-+    }
-+
+     }
+ 
+-    if (v != last_title_overlay)
 +    if (v != prev || over_close != close_button_hovered)
      {
 -        if (last_title_overlay)

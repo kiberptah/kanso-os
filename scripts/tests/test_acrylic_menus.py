@@ -584,6 +584,25 @@ class AcrylicContextMenuTests(unittest.TestCase):
         self.assertIn("+      time_loc = newlocale(LC_TIME_MASK, disp_loc, (locale_t)0);", cal_patch)
         self.assertIn("+      prev_loc = uselocale(time_loc);", cal_patch)
 
+    def test_blur_aligned_sample_extents_and_empty_damage_guard(self) -> None:
+        patch = (REPO_ROOT / "packages/wayfire/acrylic-kawase.patch").read_text(encoding="utf-8")
+        # Regular glass views must expand save_and_damage_region to copy_region's aligned
+        # bounding box so partial/concave repaints and hover rings never bleed into blur.
+        self.assertIn(
+            "if (!has_repainting_popup && (padded_region & target.geometry).empty())",
+            patch,
+        )
+        self.assertIn("else if (!we_repaint.empty())", patch)
+        self.assertIn(
+            "wf::regionf_t sample_extents{geometry_from_pixman_box(we_repaint.get_extents())};",
+            patch,
+        )
+        self.assertIn(
+            "calculate_damage_padding(target, self->provider()->get_alignment()) + 1;",
+            patch,
+        )
+        self.assertIn("if (!saved_region.empty())", patch)
+
 
 if __name__ == "__main__":
     unittest.main()

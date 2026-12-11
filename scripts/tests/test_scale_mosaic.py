@@ -86,6 +86,9 @@ class TestScaleMosaicConfigAndPatch(unittest.TestCase):
         # release that ref unconditionally on cleanup, even if the view was unminimized in Scale.
         self.assertNotIn("e.second.was_minimized && e.first->minimized", patch_text)
         self.assertNotIn("scale_data.at(view).was_minimized && view->minimized", patch_text)
+        # Skip empty-damage render instructions on scale title/ring overlays.
+        self.assertIn("auto our_damage = damage & bbox;", patch_text)
+        self.assertIn("if (our_damage.empty())", patch_text)
 
         # Workspace schematic selector defaults to bottom_right and supports all 8 corner/edge anchors.
         self.assertIn('name="workspace_selector_position"', patch_text)
