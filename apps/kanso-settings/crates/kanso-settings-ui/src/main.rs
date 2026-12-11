@@ -6,8 +6,8 @@ mod window;
 
 use clap::{Parser, Subcommand};
 use kanso_settings_core::acrylic::{
-    apply_acrylic_config, load_acrylic_config, run_opacity_watcher, switch_theme_mode,
-    AccentPreset, AcrylicPreset, RgbaColor, ThemeMode,
+    apply_acrylic_config, load_acrylic_config, read_theme_mode, run_opacity_watcher,
+    switch_theme_mode, AccentPreset, AcrylicPreset, RgbaColor, ThemeMode,
 };
 use kanso_settings_core::audio_routing::{
     load_audio_routing_config, query_router_status, reload_router, reset_wireplumber_state,
@@ -122,6 +122,21 @@ enum Commands {
 
     /// Gracefully stop the running Settings daemon
     Quit,
+
+    /// Headless atomic Dark <-> Light theme mode switcher (canonical backend for `kanso-theme-toggle`)
+    Theme {
+        /// Switch explicitly to dark or light mode (omit to toggle)
+        #[arg(long)]
+        mode: Option<String>,
+
+        /// Print the current theme mode (`dark` or `light`) and exit
+        #[arg(long)]
+        status: bool,
+
+        /// Plan mutations without modifying any files or invoking live commands
+        #[arg(long)]
+        dry_run: bool,
+    },
 
     /// Headless appearance, Acrylic, and font configuration verification / mutations
     Appearance {
@@ -695,6 +710,11 @@ fn main() -> ExitCode {
                 );
                 ExitCode::SUCCESS
             }
+            Commands::Theme {
+                mode,
+                status,
+                dry_run,
+            } => run_theme_cli(&paths, mode, status, dry_run),
             Commands::Appearance {
                 dry_run,
                 preset,
@@ -1132,6 +1152,52 @@ struct AppearanceCliArgs {
     ui_size: Option<f64>,
     mono_font: Option<String>,
     mono_size: Option<f64>,
+}
+
+fn run_theme_cli(
+    paths: &KansoPaths,
+    mode: Option<String>,
+    status: bool,
+    dry_run: bool,
+) -> ExitCode {
+    let current = read_theme_mode(paths);
+    if status {
+        println!("{}", current.as_str());
+        return ExitCode::SUCCESS;
+    }
+
+    let target = match mode {
+        Some(raw) => match ThemeMode::parse(&raw) {
+            Some(parsed) => parsed,
+            None => {
+                eprintln!("error: invalid --mode '{raw}' (expected 'dark' or 'light')");
+                return ExitCode::from(2);
+            }
+        },
+        None => match current {
+            ThemeMode::Dark => ThemeMode::Light,
+            ThemeMode::Light => ThemeMode::Dark,
+        },
+    };
+
+    match switch_theme_mode(paths, target, dry_run) {
+        Ok(actions) => {
+            for line in actions {
+                println!("{line}");
+            }
+            println!(
+                "[PASS] Kanso theme mode: {} -> {}{}",
+                current.as_str(),
+                target.as_str(),
+                if dry_run { " (dry-run)" } else { "" }
+            );
+            ExitCode::SUCCESS
+        }
+        Err(err) => {
+            eprintln!("error switching theme mode: {err}");
+            ExitCode::FAILURE
+        }
+    }
 }
 
 fn run_appearance_cli(paths: &KansoPaths, args: AppearanceCliArgs) -> ExitCode {

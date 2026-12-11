@@ -12,9 +12,9 @@ const FALLBACK_TOKENS: &str = r#"
 @define-color kanso_bg_bar       rgba(22, 22, 22, 0.50);
 @define-color kanso_border       rgba(255, 255, 255, 0.11);
 @define-color kanso_border_hi    rgba(255, 255, 255, 0.18);
-@define-color kanso_outline      rgba(255, 255, 255, 0.16);
-@define-color kanso_top_bevel          rgba(255, 255, 255, 0.36);
-@define-color kanso_top_bevel_inactive rgba(255, 255, 255, 0.16);
+@define-color kanso_outline      rgba(0, 0, 0, 0.00);
+@define-color kanso_top_bevel          rgba(255, 255, 255, 0.15);
+@define-color kanso_top_bevel_inactive rgba(255, 255, 255, 0.07);
 @define-color kanso_hover        rgba(255, 255, 255, 0.09);
 @define-color kanso_active       rgba(231, 154, 212, 0.24);
 @define-color kanso_accent       #e79ad4;
@@ -314,7 +314,7 @@ window.kanso-extruded-shell decoration {
 
 .kanso-extruded.floating {
     background-color: @kanso_bg_popover;
-    border-color: @kanso_outline;
+    border-color: @kanso_border;
     border-width: 1px;
     border-radius: 12px;
 }
@@ -384,7 +384,7 @@ button.kanso-cal-rail-btn:hover {
 
 button.kanso-cal-rail-btn.active {
     background-color: @kanso_active;
-    border-color: @kanso_outline;
+    border-color: @kanso_border_hi;
     color: @kanso_accent;
     box-shadow: inset -2px 0px 0 @kanso_accent;
 }
@@ -521,7 +521,7 @@ button.kanso-cal-icon-btn:hover {
 
 button.kanso-cal-icon-btn.active {
     background-color: @kanso_active;
-    border-color: @kanso_outline;
+    border-color: @kanso_border_hi;
     color: @kanso_accent;
 }
 
@@ -545,7 +545,7 @@ button.kanso-cal-ghost-pill {
 
 button.kanso-cal-ghost-pill:hover {
     background-color: @kanso_hover;
-    border-color: @kanso_outline;
+    border-color: @kanso_border_hi;
 }
 
 button.kanso-cal-composer-add {
@@ -563,7 +563,7 @@ button.kanso-cal-composer-add {
 
 button.kanso-cal-composer-add:hover {
     background-color: @kanso_hover;
-    border-color: @kanso_outline;
+    border-color: @kanso_border_hi;
 }
 
 button.kanso-cal-accent-pill {
@@ -800,7 +800,7 @@ button.kanso-cal-time-pill {
 
 button.kanso-cal-time-pill:hover {
     background-color: @kanso_hover;
-    border-color: @kanso_outline;
+    border-color: @kanso_border_hi;
     color: @kanso_fg;
 }
 
@@ -835,7 +835,7 @@ entry.kanso-cal-entry:focus {
 /* Inline Time & Duration Popover Card */
 .kanso-cal-time-pop {
     background-color: @kanso_bg_popover;
-    border: 1px solid @kanso_outline;
+    border: 1px solid @kanso_border;
     border-radius: 9px;
     padding: 9px 10px;
     margin-bottom: 6px;
@@ -856,7 +856,7 @@ button.kanso-cal-seg-btn {
 
 button.kanso-cal-seg-btn:hover {
     background-color: @kanso_hover;
-    border-color: @kanso_outline;
+    border-color: @kanso_border_hi;
     color: @kanso_fg;
 }
 
@@ -886,7 +886,7 @@ button.kanso-cal-chip {
 
 button.kanso-cal-chip:hover {
     background-color: @kanso_hover;
-    border-color: @kanso_outline;
+    border-color: @kanso_border_hi;
     color: @kanso_fg;
 }
 
@@ -935,7 +935,7 @@ entry.kanso-cal-hms-entry {
 button.kanso-cal-add-dashed {
     background-color: transparent;
     background-image: none;
-    border: 1px dashed @kanso_outline;
+    border: 1px dashed @kanso_border_hi;
     border-radius: 7px;
     padding: 6px 8px;
     min-height: 28px;
@@ -953,7 +953,7 @@ button.kanso-cal-add-dashed:hover {
 /* Zones inline search card */
 .kanso-cal-search-card {
     background-color: alpha(@kanso_fg, 0.055);
-    border: 1px solid @kanso_outline;
+    border: 1px solid @kanso_border;
     border-radius: 8px;
     padding: 7px;
 }
@@ -984,7 +984,7 @@ button.kanso-cal-zone-result:hover {
 
 tooltip {
     background-color: @kanso_bg_popover;
-    border: 1px solid @kanso_outline;
+    border: 1px solid @kanso_border;
     border-radius: 8px;
     box-shadow: inset 0 2px 0 @kanso_top_bevel;
     color: @kanso_fg;
@@ -1089,7 +1089,7 @@ pub fn create_provider(paths: &KansoCalendarPaths, anchor: &AnchorGeometry) -> C
     let provider = CssProvider::new();
     reload_provider(&provider, paths, anchor);
     if let Some(screen) = Screen::default() {
-        StyleContext::add_provider_for_screen(&screen, &provider, STYLE_PROVIDER_PRIORITY_USER);
+        StyleContext::add_provider_for_screen(&screen, &provider, STYLE_PROVIDER_PRIORITY_USER + 1);
     }
     provider
 }

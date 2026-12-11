@@ -76,7 +76,7 @@ class TestKansoThemeToggle(unittest.TestCase):
             wf_text = (cfg / "wayfire.ini").read_text(encoding="utf-8")
             parser = configparser.ConfigParser(interpolation=None, strict=False)
             parser.read_string(wf_text)
-            self.assertEqual(parser["blur"]["tint_color"], "0.957 0.965 0.980 1.0")
+            self.assertEqual(parser["blur"]["tint_color"], "0.957 0.965 0.980 1.000")
             self.assertEqual(parser["blur"]["tint_alpha"], "0.00")
             self.assertEqual(parser["blur"]["noise_strength"], "0.020")
             self.assertEqual(parser["pixdecor"]["button_layout"], ":minimize,maximize,close")
@@ -579,7 +579,7 @@ class TestKansoThemeToggle(unittest.TestCase):
             self.assertEqual(wf_parser["blur"]["noise_strength"], "0.042")
             self.assertEqual(wf_parser["blur"]["vibrancy"], "0.65")
             self.assertEqual(wf_parser["blur"]["contrast"], "1.18")
-            self.assertEqual(wf_parser["blur"]["tint_color"], "0.957 0.965 0.980 1.0")
+            self.assertEqual(wf_parser["blur"]["tint_color"], "0.957 0.965 0.980 1.000")
             self.assertEqual(wf_parser["blur"]["tint_alpha"], "0.00")
 
     def test_shipped_wayfire_ini_excludes_required_overlays_from_fade(self) -> None:
@@ -760,6 +760,43 @@ for k, v in payload.items():
             check=False,
         )
         self.assertEqual(proc.returncode, 0, msg=f"stdout={proc.stdout}\nstderr={proc.stderr}")
+
+    def test_preserves_per_mode_tint_from_appearance_ini(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            home = self._make_fake_home(tmp)
+            cfg = home / ".config"
+            (cfg / "kanso" / "appearance.ini").write_text(
+                "[tint]\n"
+                "dark_color = #1a2b3c\n"
+                "dark_alpha = 0.35\n"
+                "light_color = #ddeeff\n"
+                "light_alpha = 0.22\n",
+                encoding="utf-8",
+            )
+
+            proc_light = subprocess.run(
+                [sys.executable, str(THEME_CLI), "--mode", "light", "--home", str(home)],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(proc_light.returncode, 0, proc_light.stderr)
+            p_light = configparser.ConfigParser(interpolation=None, strict=False)
+            p_light.read_string((cfg / "wayfire.ini").read_text(encoding="utf-8"))
+            self.assertEqual(p_light["blur"]["tint_color"], "0.867 0.933 1.000 1.000")
+            self.assertEqual(p_light["blur"]["tint_alpha"], "0.22")
+
+            proc_dark = subprocess.run(
+                [sys.executable, str(THEME_CLI), "--mode", "dark", "--home", str(home)],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(proc_dark.returncode, 0, proc_dark.stderr)
+            p_dark = configparser.ConfigParser(interpolation=None, strict=False)
+            p_dark.read_string((cfg / "wayfire.ini").read_text(encoding="utf-8"))
+            self.assertEqual(p_dark["blur"]["tint_color"], "0.102 0.169 0.235 1.000")
+            self.assertEqual(p_dark["blur"]["tint_alpha"], "0.35")
 
 
 if __name__ == "__main__":

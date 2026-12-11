@@ -274,6 +274,10 @@ impl KansoPaths {
         self.config_dir().join("qt6ct").join("qt6ct.conf")
     }
 
+    pub fn kvantum_conf(&self) -> PathBuf {
+        self.config_dir().join("Kvantum").join("kvantum.kvconfig")
+    }
+
     pub fn kvantum_user_theme_dir(&self, dark: bool) -> PathBuf {
         let name = if dark {
             "KansoAcrylicDark"
@@ -312,6 +316,10 @@ impl KansoPaths {
 
     pub fn foot_ini(&self) -> PathBuf {
         self.config_dir().join("foot").join("foot.ini")
+    }
+
+    pub fn foot_theme_ini(&self) -> PathBuf {
+        self.config_dir().join("foot").join("theme.ini")
     }
 
     pub fn foot_theme_dark(&self) -> PathBuf {

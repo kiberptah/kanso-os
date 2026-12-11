@@ -12,12 +12,12 @@ const FALLBACK_TOKENS: &str = r#"
 @define-color kanso_bg_bar       rgba(22, 22, 22, 0.50);
 @define-color kanso_border       rgba(255, 255, 255, 0.11);
 @define-color kanso_border_hi    rgba(255, 255, 255, 0.18);
-@define-color kanso_outline      rgba(255, 255, 255, 0.16);
-@define-color kanso_top_bevel          rgba(255, 255, 255, 0.36);
-@define-color kanso_top_bevel_inactive rgba(255, 255, 255, 0.16);
+@define-color kanso_outline      rgba(0, 0, 0, 0.00);
+@define-color kanso_top_bevel          rgba(255, 255, 255, 0.15);
+@define-color kanso_top_bevel_inactive rgba(255, 255, 255, 0.07);
 @define-color kanso_hover        rgba(255, 255, 255, 0.09);
-@define-color kanso_active       rgba(96, 165, 250, 0.24);
-@define-color kanso_accent       #60a5fa;
+@define-color kanso_active       rgba(231, 154, 212, 0.24);
+@define-color kanso_accent       #e79ad4;
 @define-color kanso_accent_fg    #141414;
 @define-color kanso_fg           #f2f2f2;
 @define-color kanso_fg_muted     #a6a6a6;
@@ -348,7 +348,7 @@ window.kanso-extruded-shell decoration {
 
 .kanso-extruded.floating {
     background-color: @kanso_bg_popover;
-    border-color: @kanso_outline;
+    border-color: @kanso_border;
     border-width: 1px;
     border-radius: 12px;
 }
@@ -537,7 +537,7 @@ button.kanso-grid-toggle-btn.active image {
 menu.kanso-power-menu,
 menu.kanso-context-menu {
     background-color: @kanso_bg_popover;
-    border: 1px solid @kanso_outline;
+    border: 1px solid @kanso_border;
     border-radius: 10px;
     padding: 6px;
     box-shadow: inset 0 2px 0 @kanso_top_bevel;
@@ -848,7 +848,33 @@ pub fn create_provider(
     (provider, state)
 }
 
-pub(crate) fn build_frame_css(geo: &AnchorGeometry) -> String {
+pub(crate) fn tokens_have_visible_bevel(tokens_css: &str) -> bool {
+    for line in tokens_css.lines() {
+        let trimmed = line.trim();
+        let Some(rest) = trimmed.strip_prefix("@define-color") else {
+            continue;
+        };
+        let rest = rest.trim_start();
+        let Some(after_name) = rest.strip_prefix("kanso_top_bevel") else {
+            continue;
+        };
+        if !after_name.starts_with(char::is_whitespace) {
+            continue;
+        }
+        let val = after_name.trim().trim_end_matches(';').trim();
+        if let Some(inner) = val.strip_prefix("rgba(").and_then(|s| s.strip_suffix(')')) {
+            if let Some(alpha_str) = inner.split(',').nth(3) {
+                if let Ok(alpha) = alpha_str.trim().parse::<f64>() {
+                    return alpha > 0.001;
+                }
+            }
+        }
+        return !val.eq_ignore_ascii_case("transparent");
+    }
+    true
+}
+
+pub(crate) fn build_frame_css(geo: &AnchorGeometry, has_bevel: bool) -> String {
     let [r_tl, r_tr, r_br, r_bl] = geo.corner_radii;
     let [b_t, b_r, b_b, b_l] = geo.border_widths;
     let inner_r_tl = (r_tl - b_t.max(b_l)).max(0);
@@ -856,7 +882,7 @@ pub(crate) fn build_frame_css(geo: &AnchorGeometry) -> String {
     let inner_r_br = (r_br - b_b.max(b_r)).max(0);
     let inner_r_bl = (r_bl - b_b.max(b_l)).max(0);
     let pinned_scroll_bottom_pad = (inner_r_br - 4).max(0);
-    let pinned_scroll_right_pad = if geo.bevel_side == BevelSide::Right {
+    let pinned_scroll_right_pad = if has_bevel && geo.bevel_side == BevelSide::Right {
         2
     } else {
         0
@@ -927,7 +953,8 @@ pub fn reload_provider(
         })
         .unwrap_or_else(|| FALLBACK_EXTRUDED.to_string());
 
-    let frame_css = build_frame_css(geo);
+    let has_bevel = tokens_have_visible_bevel(&token_defs);
+    let frame_css = build_frame_css(geo, has_bevel);
 
     let css = format!(
         "{token_defs}\n{typography_defs}\n{extruded_defs}\n{STATIC_LAUNCHER_CSS}\n{frame_css}"
@@ -1000,7 +1027,9 @@ fn sync_gtk_settings(paths: &KansoLauncherPaths, state: &mut AppliedStyleState) 
 
 #[cfg(test)]
 mod tests {
-    use super::{build_frame_css, FALLBACK_EXTRUDED, STATIC_LAUNCHER_CSS};
+    use super::{
+        build_frame_css, tokens_have_visible_bevel, FALLBACK_EXTRUDED, STATIC_LAUNCHER_CSS,
+    };
     use kanso_launcher_core::config::LauncherConfig;
     use kanso_launcher_core::taskbar::{resolve_anchor_geometry, TaskbarEdge, TaskbarHints};
 
@@ -1047,7 +1076,7 @@ mod tests {
                 ..TaskbarHints::default()
             };
             let geo = resolve_anchor_geometry(&cfg, &hints);
-            let css = build_frame_css(&geo);
+            let css = build_frame_css(&geo, true);
 
             let search_block = css
                 .split(".kanso-search-bar {")
@@ -1079,6 +1108,17 @@ mod tests {
                 TaskbarEdge::Left => "margin-right: 2px;",
                 TaskbarEdge::Bottom | TaskbarEdge::Top | TaskbarEdge::Right => "margin-right: 0px;",
             };
+            let css_no_bevel = build_frame_css(&geo, false);
+            assert!(
+                css_no_bevel.contains("margin-right: 0px;"),
+                "bevel disabled must not reserve 2px right scrollbar padding"
+            );
+            assert!(!tokens_have_visible_bevel(
+                "@define-color kanso_top_bevel rgba(255, 255, 255, 0.00);"
+            ));
+            assert!(tokens_have_visible_bevel(
+                "@define-color kanso_top_bevel rgba(255, 255, 255, 0.15);"
+            ));
             let expected_scroll_margin = match edge {
                 TaskbarEdge::Top | TaskbarEdge::Left => "margin-bottom: 5px;",
                 TaskbarEdge::Bottom | TaskbarEdge::Right => "margin-bottom: 0px;",

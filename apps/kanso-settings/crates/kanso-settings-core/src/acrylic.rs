@@ -442,6 +442,16 @@ pub const DEFAULT_OUTLINE_DARK: RgbaColor = RgbaColor::new(0.000, 0.000, 0.000, 
 pub const DEFAULT_OUTLINE_LIGHT: RgbaColor = RgbaColor::new(0.000, 0.000, 0.000, 0.180);
 pub const DEFAULT_BEVEL_DARK: RgbaColor = RgbaColor::new(1.000, 1.000, 1.000, 0.150);
 pub const DEFAULT_BEVEL_LIGHT: RgbaColor = RgbaColor::new(1.000, 1.000, 1.000, 0.150);
+pub const DEFAULT_TINT_DARK: RgbaColor = RgbaColor::new(0.000, 0.000, 0.000, 0.000);
+pub const DEFAULT_TINT_LIGHT: RgbaColor = RgbaColor::new(0.957, 0.965, 0.980, 0.000);
+
+fn default_tint_dark() -> RgbaColor {
+    DEFAULT_TINT_DARK
+}
+
+fn default_tint_light() -> RgbaColor {
+    DEFAULT_TINT_LIGHT
+}
 
 /// Derives the unfocused window outline color by dimming the active outline opacity proportionally.
 pub fn inactive_outline_for_mode(mode: ThemeMode, active: RgbaColor) -> RgbaColor {
@@ -478,6 +488,12 @@ pub struct AcrylicConfig {
     pub contrast: f64,
     pub tint_color: RgbaColor,
     pub tint_alpha: f64,
+    /// Per-theme Acrylic tint RGB + alpha for Dark mode (persisted in `appearance.ini [tint]`).
+    #[serde(default = "default_tint_dark")]
+    pub tint_dark: RgbaColor,
+    /// Per-theme Acrylic tint RGB + alpha for Light mode (persisted in `appearance.ini [tint]`).
+    #[serde(default = "default_tint_light")]
+    pub tint_light: RgbaColor,
     /// Compositor-level opacity applied live to unfocused, non-exempt windows (0.40..=1.00).
     /// The currently focused (selected) window always stays at 100%.
     pub window_opacity: f64,
@@ -524,6 +540,8 @@ impl AcrylicConfig {
                 contrast: 1.00,
                 tint_color: RgbaColor::new(0.000, 0.000, 0.000, 1.0),
                 tint_alpha: 0.00,
+                tint_dark: DEFAULT_TINT_DARK,
+                tint_light: DEFAULT_TINT_LIGHT,
                 window_opacity: 1.00,
                 surface_opacity: 0.50,
                 inner_surface_opacity: 0.35,
@@ -559,6 +577,8 @@ impl AcrylicConfig {
                 contrast: 1.00,
                 tint_color: RgbaColor::new(0.957, 0.965, 0.980, 1.0),
                 tint_alpha: 0.00,
+                tint_dark: DEFAULT_TINT_DARK,
+                tint_light: DEFAULT_TINT_LIGHT,
                 window_opacity: 1.00,
                 surface_opacity: 0.50,
                 inner_surface_opacity: 0.35,
@@ -708,6 +728,31 @@ impl AcrylicConfig {
         AccentPreset::from_color_for_mode(self.mode, self.active_accent())
     }
 
+    pub fn active_tint(&self) -> RgbaColor {
+        match self.mode {
+            ThemeMode::Dark => self.tint_dark,
+            ThemeMode::Light => self.tint_light,
+        }
+    }
+
+    pub fn sync_active_tint_to_modes(&mut self) {
+        let combined = self.tint_color.with_alpha(self.tint_alpha.clamp(0.0, 1.0));
+        match self.mode {
+            ThemeMode::Dark => self.tint_dark = combined,
+            ThemeMode::Light => self.tint_light = combined,
+        }
+    }
+
+    pub fn set_active_tint_color(&mut self, color: RgbaColor) {
+        self.tint_color = color.with_alpha(1.0);
+        self.sync_active_tint_to_modes();
+    }
+
+    pub fn set_active_tint_alpha(&mut self, alpha: f64) {
+        self.tint_alpha = alpha.clamp(0.0, 1.0);
+        self.sync_active_tint_to_modes();
+    }
+
     pub fn apply_preset(&mut self, preset: AcrylicPreset) {
         let base = Self::kanso_default(self.mode);
         self.tint_color = base.tint_color;
@@ -752,6 +797,7 @@ impl AcrylicConfig {
                 self.translucent_app_alpha = 1.00;
             }
         }
+        self.sync_active_tint_to_modes();
     }
 
     /// Detects whether current Acrylic/opacity values match one of the built-in presets.
@@ -847,11 +893,102 @@ fn parse_ini_bool(raw: &str) -> Option<bool> {
     }
 }
 
-/// Loads current Acrylic & `pixdecor` values from `wayfire.ini`, `appearance.ini`, and `tokens-*.css`.
+/// Loads current Acrylic & `pixdecor` values from `wayfire.ini` (migration/fallback seed),
+/// `appearance.ini` (canonical Kanso appearance overrides), and `tokens-*.css`.
 pub fn load_acrylic_config(paths: &KansoPaths) -> AcrylicConfig {
     let mode = read_theme_mode(paths);
     let mut cfg = AcrylicConfig::kanso_default(mode);
 
+    // 1. Seed from wayfire.ini first so pre-existing user / skel Wayfire configs migrate cleanly.
+    if let Ok(wf_text) = fs::read_to_string(paths.wayfire_ini()) {
+        if let Some(v) = get_key(&wf_text, "blur", "kawase_offset").and_then(|s| s.parse().ok()) {
+            cfg.kawase_offset = v;
+        }
+        if let Some(v) = get_key(&wf_text, "blur", "kawase_iterations").and_then(|s| s.parse().ok())
+        {
+            cfg.kawase_iterations = v;
+        }
+        if let Some(v) = get_key(&wf_text, "blur", "kawase_degrade").and_then(|s| s.parse().ok()) {
+            cfg.kawase_degrade = v;
+        }
+        if let Some(v) = get_key(&wf_text, "blur", "noise_strength").and_then(|s| s.parse().ok()) {
+            cfg.noise_strength = v;
+        }
+        if let Some(v) = get_key(&wf_text, "blur", "vibrancy").and_then(|s| s.parse().ok()) {
+            cfg.vibrancy = v;
+        }
+        if let Some(v) = get_key(&wf_text, "blur", "contrast").and_then(|s| s.parse().ok()) {
+            cfg.contrast = v;
+        }
+        if let Some(c) =
+            get_key(&wf_text, "blur", "tint_color").and_then(|s| RgbaColor::from_wayfire_str(&s))
+        {
+            cfg.tint_color = c.with_alpha(1.0);
+        }
+        if let Some(v) = get_key(&wf_text, "blur", "tint_alpha").and_then(|s| s.parse::<f64>().ok())
+        {
+            cfg.tint_alpha = v.clamp(0.0, 1.0);
+        }
+        cfg.sync_active_tint_to_modes();
+
+        if let Some(v) = get_key(&wf_text, "pixdecor", "rounded_corner_radius")
+            .and_then(|s| s.parse::<i32>().ok())
+        {
+            cfg.corner_radius = v.clamp(0, 20);
+        }
+        if let Some(v) = get_key(&wf_text, "pixdecor", "shadow_radius").and_then(|s| s.parse().ok())
+        {
+            cfg.shadow_radius = v;
+        }
+        if let Some(v) =
+            get_key(&wf_text, "pixdecor", "outline_width").and_then(|s| s.parse::<f64>().ok())
+        {
+            cfg.outline_enabled = v > 0.001;
+        }
+        if let Some(c) = get_key(&wf_text, "pixdecor", "outline_color")
+            .and_then(|s| RgbaColor::from_wayfire_str(&s))
+        {
+            match mode {
+                ThemeMode::Dark => cfg.outline_dark = c,
+                ThemeMode::Light => cfg.outline_light = c,
+            }
+        }
+        if let Some(v) =
+            get_key(&wf_text, "pixdecor", "top_bevel_width").and_then(|s| s.parse::<f64>().ok())
+        {
+            cfg.bevel_enabled = v > 0.001;
+        }
+        if let Some(c) = get_key(&wf_text, "pixdecor", "top_bevel_color")
+            .and_then(|s| RgbaColor::from_wayfire_str(&s))
+        {
+            match mode {
+                ThemeMode::Dark => cfg.bevel_dark = c,
+                ThemeMode::Light => cfg.bevel_light = c,
+            }
+        }
+        if let Some(rule) = get_key(&wf_text, "window-rules", "rule_kanso_window_opacity") {
+            if let Some(alpha) = parse_rule_alpha(&rule) {
+                cfg.window_opacity = alpha.clamp(0.40, 1.00);
+            }
+        }
+        if let Some(rule) = get_key(&wf_text, "window-rules", "rule_media_opaque") {
+            let parsed = parse_rule_app_ids(&rule);
+            if !parsed.is_empty() {
+                cfg.opaque_apps = parsed;
+            }
+        }
+        if let Some(rule) = get_key(&wf_text, "window-rules", "rule_electron_acrylic") {
+            let parsed = parse_rule_app_ids(&rule);
+            if !parsed.is_empty() {
+                cfg.translucent_apps = parsed;
+            }
+            if let Some(alpha) = parse_rule_alpha(&rule) {
+                cfg.translucent_app_alpha = alpha.clamp(0.40, 1.00);
+            }
+        }
+    }
+
+    // 2. Apply canonical persisted per-theme preferences from appearance.ini on top.
     if let Ok(app_ini) = fs::read_to_string(paths.appearance_ini()) {
         if let Some(v) =
             get_key(&app_ini, "opacity", "unfocused_window_opacity").and_then(|s| s.parse().ok())
@@ -862,6 +999,43 @@ pub fn load_acrylic_config(paths: &KansoPaths) -> AcrylicConfig {
             get_key(&app_ini, "accent", "same_for_both").and_then(|v| parse_ini_bool(&v))
         {
             cfg.accent_same_for_both = b;
+        }
+        let mut saw_active_tint = false;
+        if let Some(c) =
+            get_key(&app_ini, "tint", "dark_color").and_then(|s| RgbaColor::from_wayfire_str(&s))
+        {
+            cfg.tint_dark = c.with_alpha(cfg.tint_dark.a);
+            if mode == ThemeMode::Dark {
+                saw_active_tint = true;
+            }
+        }
+        if let Some(a) = get_key(&app_ini, "tint", "dark_alpha").and_then(|s| s.parse::<f64>().ok())
+        {
+            cfg.tint_dark.a = a.clamp(0.0, 1.0);
+            if mode == ThemeMode::Dark {
+                saw_active_tint = true;
+            }
+        }
+        if let Some(c) =
+            get_key(&app_ini, "tint", "light_color").and_then(|s| RgbaColor::from_wayfire_str(&s))
+        {
+            cfg.tint_light = c.with_alpha(cfg.tint_light.a);
+            if mode == ThemeMode::Light {
+                saw_active_tint = true;
+            }
+        }
+        if let Some(a) =
+            get_key(&app_ini, "tint", "light_alpha").and_then(|s| s.parse::<f64>().ok())
+        {
+            cfg.tint_light.a = a.clamp(0.0, 1.0);
+            if mode == ThemeMode::Light {
+                saw_active_tint = true;
+            }
+        }
+        if saw_active_tint {
+            let active_tint = cfg.active_tint();
+            cfg.tint_color = active_tint.with_alpha(1.0);
+            cfg.tint_alpha = active_tint.a.clamp(0.0, 1.0);
         }
         if let Some(b) = get_key(&app_ini, "outline", "enabled").and_then(|v| parse_ini_bool(&v)) {
             cfg.outline_enabled = b;
@@ -921,99 +1095,6 @@ pub fn load_acrylic_config(paths: &KansoPaths) -> AcrylicConfig {
         }
     }
 
-    if let Ok(wf_text) = fs::read_to_string(paths.wayfire_ini()) {
-        if let Some(v) = get_key(&wf_text, "blur", "kawase_offset").and_then(|s| s.parse().ok()) {
-            cfg.kawase_offset = v;
-        }
-        if let Some(v) = get_key(&wf_text, "blur", "kawase_iterations").and_then(|s| s.parse().ok())
-        {
-            cfg.kawase_iterations = v;
-        }
-        if let Some(v) = get_key(&wf_text, "blur", "kawase_degrade").and_then(|s| s.parse().ok()) {
-            cfg.kawase_degrade = v;
-        }
-        if let Some(v) = get_key(&wf_text, "blur", "noise_strength").and_then(|s| s.parse().ok()) {
-            cfg.noise_strength = v;
-        }
-        if let Some(v) = get_key(&wf_text, "blur", "vibrancy").and_then(|s| s.parse().ok()) {
-            cfg.vibrancy = v;
-        }
-        if let Some(v) = get_key(&wf_text, "blur", "contrast").and_then(|s| s.parse().ok()) {
-            cfg.contrast = v;
-        }
-        if let Some(c) =
-            get_key(&wf_text, "blur", "tint_color").and_then(|s| RgbaColor::from_wayfire_str(&s))
-        {
-            cfg.tint_color = c;
-        }
-        if let Some(v) = get_key(&wf_text, "blur", "tint_alpha").and_then(|s| s.parse().ok()) {
-            cfg.tint_alpha = v;
-        }
-        if let Some(v) = get_key(&wf_text, "pixdecor", "rounded_corner_radius")
-            .and_then(|s| s.parse::<i32>().ok())
-        {
-            cfg.corner_radius = v.clamp(0, 20);
-        }
-        if let Some(v) = get_key(&wf_text, "pixdecor", "shadow_radius").and_then(|s| s.parse().ok())
-        {
-            cfg.shadow_radius = v;
-        }
-        if let Some(v) =
-            get_key(&wf_text, "pixdecor", "outline_width").and_then(|s| s.parse::<f64>().ok())
-        {
-            cfg.outline_enabled = v > 0.001;
-        }
-        if let Some(c) = get_key(&wf_text, "pixdecor", "outline_color")
-            .and_then(|s| RgbaColor::from_wayfire_str(&s))
-        {
-            match mode {
-                ThemeMode::Dark => cfg.outline_dark = c,
-                ThemeMode::Light => cfg.outline_light = c,
-            }
-        }
-        if let Some(v) =
-            get_key(&wf_text, "pixdecor", "top_bevel_width").and_then(|s| s.parse::<f64>().ok())
-        {
-            cfg.bevel_enabled = v > 0.001;
-        }
-        if let Some(c) = get_key(&wf_text, "pixdecor", "top_bevel_color")
-            .and_then(|s| RgbaColor::from_wayfire_str(&s))
-        {
-            match mode {
-                ThemeMode::Dark => cfg.bevel_dark = c,
-                ThemeMode::Light => cfg.bevel_light = c,
-            }
-        }
-        if let Some(rule) = get_key(&wf_text, "window-rules", "rule_kanso_window_opacity") {
-            if let Some(alpha) = parse_rule_alpha(&rule) {
-                cfg.window_opacity = alpha.clamp(0.40, 1.00);
-            }
-        }
-        if let Some(rule) = get_key(&wf_text, "window-rules", "rule_media_opaque") {
-            let parsed = parse_rule_app_ids(&rule);
-            if !parsed.is_empty() {
-                cfg.opaque_apps = parsed;
-            }
-        }
-        if let Some(rule) = get_key(&wf_text, "window-rules", "rule_electron_acrylic") {
-            let parsed = parse_rule_app_ids(&rule);
-            if !parsed.is_empty() {
-                cfg.translucent_apps = parsed;
-            }
-            if let Some(alpha) = parse_rule_alpha(&rule) {
-                cfg.translucent_app_alpha = alpha.clamp(0.40, 1.00);
-            }
-        }
-    }
-
-    if let Ok(app_ini) = fs::read_to_string(paths.appearance_ini()) {
-        if let Some(v) =
-            get_key(&app_ini, "opacity", "unfocused_window_opacity").and_then(|s| s.parse().ok())
-        {
-            cfg.window_opacity = f64::clamp(v, 0.40, 1.00);
-        }
-    }
-
     if let Ok(dark_css) = fs::read_to_string(paths.tokens_dark_css()) {
         if let Some(accent) = read_token_color(&dark_css, "kanso_accent") {
             cfg.accent_dark = accent.with_alpha(1.0);
@@ -1046,12 +1127,23 @@ pub fn load_acrylic_config(paths: &KansoPaths) -> AcrylicConfig {
 }
 
 /// Applies `AcrylicConfig` atomically to `wayfire.ini`, `appearance.ini`, `tokens-dark.css` /
-/// `tokens-light.css`, `foot` theme files, and live unfocused Wayfire windows via IPC.
+/// `tokens-light.css`, `foot`, `Kvantum`, `hyprlock`, GTK live theme, and live shell daemons.
 pub fn apply_acrylic_config(
     paths: &KansoPaths,
     cfg: &AcrylicConfig,
     dry_run: bool,
 ) -> io::Result<Vec<String>> {
+    apply_appearance_pipeline(paths, cfg, false, dry_run)
+}
+
+fn apply_appearance_pipeline(
+    paths: &KansoPaths,
+    cfg_in: &AcrylicConfig,
+    mode_switch: bool,
+    dry_run: bool,
+) -> io::Result<Vec<String>> {
+    let mut cfg = cfg_in.clone();
+    cfg.sync_active_tint_to_modes();
     let mut actions = Vec::new();
 
     let bg_alpha = cfg.surface_opacity.clamp(0.00, 1.00);
@@ -1070,13 +1162,51 @@ pub fn apply_acrylic_config(
         0.0
     };
     let shadow_radius = cfg.shadow_radius.clamp(0, 40);
+    let icon_theme = match cfg.mode {
+        ThemeMode::Dark => "Kanso-Dark",
+        ThemeMode::Light => "Kanso-Light",
+    };
+    let portal_scheme = match cfg.mode {
+        ThemeMode::Dark => "prefer-dark",
+        ThemeMode::Light => "prefer-light",
+    };
+    let kvantum_theme = match cfg.mode {
+        ThemeMode::Dark => "KansoAcrylicDark",
+        ThemeMode::Light => "KansoAcrylicLight",
+    };
+    let tokens_import = match cfg.mode {
+        ThemeMode::Dark => "tokens-dark.css",
+        ThemeMode::Light => "tokens-light.css",
+    };
+    let foot_theme_file = match cfg.mode {
+        ThemeMode::Dark => "theme-dark.ini",
+        ThemeMode::Light => "theme-light.ini",
+    };
 
-    // 1. Update ~/.config/wayfire.ini ([blur], [pixdecor], [window-rules], [autostart])
+    // 1. Update ~/.config/wayfire.ini ([core], [expo], [blur], [pixdecor], [scale], [window-rules], [autostart])
     let wf_path = paths.wayfire_ini();
     let existing_wf = fs::read_to_string(&wf_path).unwrap_or_default();
     // Remove any legacy created-time global opacity rule so newly opened focused windows stay 100%.
     let cleaned_wf = remove_key(&existing_wf, "window-rules", "rule_kanso_window_opacity");
     let mut updates: BTreeMap<String, BTreeMap<String, String>> = BTreeMap::new();
+
+    if mode_switch {
+        updates.insert(
+            "core".to_string(),
+            BTreeMap::from([(
+                "background_color".to_string(),
+                "0.0 0.0 0.0 1.0".to_string(),
+            )]),
+        );
+        let expo_bg = match cfg.mode {
+            ThemeMode::Dark => "0.075 0.075 0.075 1.0",
+            ThemeMode::Light => "0.935 0.935 0.935 1.0",
+        };
+        updates.insert(
+            "expo".to_string(),
+            BTreeMap::from([("background".to_string(), expo_bg.to_string())]),
+        );
+    }
 
     if !existing_wf.contains("kanso-session.target") {
         updates.insert(
@@ -1116,7 +1246,10 @@ pub fn apply_acrylic_config(
                 "contrast".to_string(),
                 format!("{:.2}", cfg.contrast.clamp(0.5, 2.0)),
             ),
-            ("tint_color".to_string(), cfg.tint_color.to_wayfire_str()),
+            (
+                "tint_color".to_string(),
+                cfg.tint_color.with_alpha(1.0).to_wayfire_str(),
+            ),
             (
                 "tint_alpha".to_string(),
                 format!("{:.2}", cfg.tint_alpha.clamp(0.0, 1.0)),
@@ -1184,24 +1317,33 @@ pub fn apply_acrylic_config(
         ]),
     );
 
+    // Scale header bars sit over unblurred previews, so derive high-legibility opacity from
+    // surface_opacity (exact 0.900 Dark / 0.930 Light at default 0.50; crisper in Opaque mode)
+    // while keeping border_color as a structural hairline divider.
     let (scale_bg, scale_text, scale_border, scale_backdrop) = match cfg.mode {
-        ThemeMode::Dark => (
-            "0.086 0.086 0.086 0.900",
-            "0.950 0.950 0.950 0.920",
-            "1.000 1.000 1.000 0.160",
-            "0.000 0.000 0.000 0.280",
-        ),
-        ThemeMode::Light => (
-            "0.965 0.965 0.965 0.930",
-            "0.094 0.094 0.094 0.920",
-            "0.000 0.000 0.000 0.160",
-            "0.000 0.000 0.000 0.140",
-        ),
+        ThemeMode::Dark => {
+            let a = (0.85 + 0.10 * bg_alpha).clamp(0.85, 0.95);
+            (
+                format!("0.086 0.086 0.086 {a:.3}"),
+                "0.950 0.950 0.950 0.920",
+                "1.000 1.000 1.000 0.160",
+                "0.000 0.000 0.000 0.280",
+            )
+        }
+        ThemeMode::Light => {
+            let a = (0.89 + 0.08 * bg_alpha).clamp(0.89, 0.97);
+            (
+                format!("0.965 0.965 0.965 {a:.3}"),
+                "0.094 0.094 0.094 0.920",
+                "0.000 0.000 0.000 0.160",
+                "0.000 0.000 0.000 0.140",
+            )
+        }
     };
     updates.insert(
         "scale".to_string(),
         BTreeMap::from([
-            ("bg_color".to_string(), scale_bg.to_string()),
+            ("bg_color".to_string(), scale_bg),
             ("text_color".to_string(), scale_text.to_string()),
             ("border_color".to_string(), scale_border.to_string()),
             (
@@ -1232,7 +1374,7 @@ pub fn apply_acrylic_config(
     let updated_wf = update_sections(&cleaned_wf, &updates, true);
     actions.push(write_or_plan(&wf_path, &updated_wf, dry_run)?);
 
-    // 2. Persist unfocused window opacity, accent sync, and outline/bevel state in ~/.config/kanso/appearance.ini
+    // 2. Persist canonical per-theme appearance state in ~/.config/kanso/appearance.ini
     let app_ini_path = paths.appearance_ini();
     let existing_app_ini = fs::read_to_string(&app_ini_path).unwrap_or_default();
     let bool_str = |b: bool| if b { "true" } else { "false" }.to_string();
@@ -1250,6 +1392,21 @@ pub fn apply_acrylic_config(
                 "same_for_both".to_string(),
                 bool_str(cfg.accent_same_for_both),
             )]),
+        ),
+        (
+            "tint".to_string(),
+            BTreeMap::from([
+                ("dark_color".to_string(), cfg.tint_dark.to_hex()),
+                (
+                    "dark_alpha".to_string(),
+                    format!("{:.2}", cfg.tint_dark.a.clamp(0.0, 1.0)),
+                ),
+                ("light_color".to_string(), cfg.tint_light.to_hex()),
+                (
+                    "light_alpha".to_string(),
+                    format!("{:.2}", cfg.tint_light.a.clamp(0.0, 1.0)),
+                ),
+            ]),
         ),
         (
             "outline".to_string(),
@@ -1315,7 +1472,7 @@ pub fn apply_acrylic_config(
             cfg.bevel_light,
         ),
     ] {
-        if token_path.is_file() {
+        if token_path.is_file() || mode_switch {
             let existing = fs::read_to_string(&token_path).unwrap_or_default();
             let eff_outline = if cfg.outline_enabled {
                 outline
@@ -1350,7 +1507,36 @@ pub fn apply_acrylic_config(
         }
     }
 
-    // 4. Keep Foot terminal background alpha synced with Glass Surface Opacity (1.00 in opaque mode)
+    if mode_switch {
+        actions.push(write_or_plan(
+            &paths.tokens_css(),
+            &format!(
+                "/* Active Kanso OS Acrylic Design Tokens (mode: {}) */\n@import url(\"{tokens_import}\");\n",
+                cfg.mode.as_str()
+            ),
+            dry_run,
+        )?);
+        actions.push(write_or_plan(
+            &paths.theme_state(),
+            &format!("{}\n", cfg.mode.as_str()),
+            dry_run,
+        )?);
+    }
+
+    // 4. Keep Foot terminal palette & background alpha synced with Glass Surface Opacity
+    if mode_switch {
+        let foot_theme = paths.foot_theme_ini();
+        if foot_theme.parent().is_some_and(Path::is_dir) {
+            actions.push(write_or_plan(
+                &foot_theme,
+                &format!(
+                    "# Active Kanso OS Foot Palette (mode: {})\ninclude=~/.config/foot/{foot_theme_file}\n",
+                    cfg.mode.as_str()
+                ),
+                dry_run,
+            )?);
+        }
+    }
     let foot_alpha = if bg_alpha >= 0.995 {
         1.00
     } else if bg_alpha <= 0.005 {
@@ -1373,13 +1559,42 @@ pub fn apply_acrylic_config(
         }
     }
 
-    // 4b. Keep Qt/Kvantum user theme opacity synced with Glass Surface Opacity
+    // 4b. Keep Qt5ct, Qt6ct & Kvantum active theme, opacity, and accent colors synced
+    if mode_switch {
+        for qt_path in [paths.qt5ct_conf(), paths.qt6ct_conf()] {
+            if qt_path.is_file() {
+                let text = fs::read_to_string(&qt_path)?;
+                let qt_updates = BTreeMap::from([(
+                    "Appearance".to_string(),
+                    BTreeMap::from([
+                        ("icon_theme".to_string(), icon_theme.to_string()),
+                        ("style".to_string(), "kvantum".to_string()),
+                    ]),
+                )]);
+                let next = update_sections(&text, &qt_updates, false);
+                actions.push(write_or_plan(&qt_path, &next, dry_run)?);
+            }
+        }
+        let kv_conf = paths.kvantum_conf();
+        if kv_conf.is_file() {
+            let text = fs::read_to_string(&kv_conf)?;
+            let kv_updates = BTreeMap::from([(
+                "General".to_string(),
+                BTreeMap::from([("theme".to_string(), kvantum_theme.to_string())]),
+            )]);
+            let next = update_sections(&text, &kv_updates, false);
+            actions.push(write_or_plan(&kv_conf, &next, dry_run)?);
+        }
+    }
     let kvantum_reduce_pct = if bg_alpha >= 0.995 {
         0
     } else {
         ((1.0 - bg_alpha) * 100.0).round().clamp(0.0, 100.0) as u32
     };
-    for (dark, theme_name) in [(true, "KansoAcrylicDark"), (false, "KansoAcrylicLight")] {
+    for (dark, theme_name, accent) in [
+        (true, "KansoAcrylicDark", cfg.accent_dark),
+        (false, "KansoAcrylicLight", cfg.accent_light),
+    ] {
         let user_dir = paths.kvantum_user_theme_dir(dark);
         let sys_dir = paths.kvantum_system_theme_dir(dark);
         let user_cfg = user_dir.join(format!("{theme_name}.kvconfig"));
@@ -1392,7 +1607,7 @@ pub fn apply_acrylic_config(
             None
         };
         if let Some(existing) = source_text {
-            let next = sync_kvantum_opacity_kvconfig(&existing, kvantum_reduce_pct);
+            let next = sync_kvantum_theme_kvconfig(&existing, kvantum_reduce_pct, accent);
             actions.push(write_or_plan(&user_cfg, &next, dry_run)?);
             let user_svg = user_dir.join(format!("{theme_name}.svg"));
             let sys_svg = sys_dir.join(format!("{theme_name}.svg"));
@@ -1405,7 +1620,19 @@ pub fn apply_acrylic_config(
         }
     }
 
-    // 5. Trigger live GTK3/GTK4/Firefox theme reload when tokens changed (accent, opacity, outline, bevel)
+    // 4c. Keep Hyprlock palette, blur tuning, accent check_color, and default wallpaper synced
+    let mut swapped_default_wallpaper = mode_switch;
+    let hyprlock_path = paths.hyprlock_conf();
+    if hyprlock_path.is_file() {
+        let existing_hypr = fs::read_to_string(&hyprlock_path)?;
+        let (next_hypr, swapped) = sync_hyprlock_conf(&existing_hypr, &cfg, paths, mode_switch);
+        swapped_default_wallpaper = swapped;
+        if next_hypr != existing_hypr || mode_switch {
+            actions.push(write_or_plan(&hyprlock_path, &next_hypr, dry_run)?);
+        }
+    }
+
+    // 5. Write GTK3/GTK4 theme wrapper & settings.ini BEFORE dispatching any live notifications
     let current_gtk_theme = read_current_gtk_theme(paths);
     let gtk_theme_matches_mode = match cfg.mode {
         ThemeMode::Dark => {
@@ -1413,36 +1640,141 @@ pub fn apply_acrylic_config(
         }
         ThemeMode::Light => current_gtk_theme == "Kanso-a" || current_gtk_theme == "Kanso-b",
     };
-    if active_tokens_changed || !gtk_theme_matches_mode {
-        actions.extend(reload_live_gtk_theme(
-            paths,
-            cfg.mode,
-            cfg.active_accent(),
-            dry_run,
-        )?);
+    let should_reload_gtk = mode_switch || active_tokens_changed || !gtk_theme_matches_mode;
+    let mut live_gtk_target: Option<(&'static str, &'static str)> = None;
+    if should_reload_gtk {
+        actions.extend(ensure_kanso_gtk_themes(paths, dry_run)?);
+        let next_theme = next_kanso_gtk_theme(&current_gtk_theme, cfg.mode);
+        let gnome_accent = nearest_gnome_accent_color(cfg.active_accent());
+
+        let mut settings_map = BTreeMap::from([
+            ("gtk-theme-name".to_string(), next_theme.to_string()),
+            (
+                "gtk-application-prefer-dark-theme".to_string(),
+                "0".to_string(),
+            ),
+        ]);
+        if mode_switch {
+            settings_map.insert("gtk-icon-theme-name".to_string(), icon_theme.to_string());
+        }
+        let gtk_updates = BTreeMap::from([("Settings".to_string(), settings_map)]);
+        for ini_path in [paths.gtk3_settings_ini(), paths.gtk4_settings_ini()] {
+            if ini_path.is_file() {
+                let text = fs::read_to_string(&ini_path)?;
+                let updated = update_sections(&text, &gtk_updates, false);
+                actions.push(write_or_plan(&ini_path, &updated, dry_run)?);
+            }
+        }
+        live_gtk_target = Some((gnome_accent, next_theme));
     }
 
-    // 6. Notify live shell components & apply unfocused window opacity live via Wayfire IPC
+    // 6. All file writes are complete — now notify live GTK/portal, shell daemons, wallpaper & Wayfire IPC
+    let default_wall = paths.default_wallpaper(cfg.mode == ThemeMode::Dark);
+    let notify_settings_daemon =
+        mode_switch && env::var("KANSO_SETTINGS_INTERNAL").as_deref() != Ok("1");
+
     if dry_run {
+        if let Some((gnome_accent, next_theme)) = live_gtk_target {
+            if mode_switch {
+                actions.push(format!(
+                    "[DRY-RUN] exec gsettings set org.gnome.desktop.interface color-scheme {portal_scheme}"
+                ));
+                actions.push(format!(
+                    "[DRY-RUN] exec gsettings set org.gnome.desktop.interface icon-theme {icon_theme}"
+                ));
+            }
+            actions.push(format!(
+                "[DRY-RUN] exec gsettings set org.gnome.desktop.interface accent-color {gnome_accent}"
+            ));
+            actions.push(format!(
+                "[DRY-RUN] exec gsettings set org.gnome.desktop.interface gtk-theme {next_theme}"
+            ));
+        }
         actions.push("[DRY-RUN] exec kanso-notifications reload".to_string());
         actions.push("[DRY-RUN] exec kanso-launcher reload".to_string());
         actions.push("[DRY-RUN] exec kanso-switcher reload".to_string());
         actions.push("[DRY-RUN] exec kanso-volume reload".to_string());
         actions.push("[DRY-RUN] exec kanso-calendar reload".to_string());
         actions.push("[DRY-RUN] exec kanso-window-menu reload".to_string());
+        if notify_settings_daemon {
+            actions.push("[DRY-RUN] exec kanso-settings reload".to_string());
+        }
+        if swapped_default_wallpaper {
+            actions.push(format!(
+                "[DRY-RUN] exec awww img {} --transition-type fade --transition-duration 0.5",
+                default_wall.display()
+            ));
+        }
         actions.push(format!(
             "[DRY-RUN] ipc wayfire wf/alpha/set-view-alpha (unfocused={win_alpha:.2}, focused=1.00, translucent_app_alpha={translucent_alpha:.2})"
         ));
     } else if paths.is_live_home() {
-        dispatch_shell_reloads_parallel(&[
+        if let Some((gnome_accent, next_theme)) = live_gtk_target {
+            if mode_switch {
+                if !apply_dconf_full_interface_batch(
+                    portal_scheme,
+                    gnome_accent,
+                    icon_theme,
+                    next_theme,
+                ) {
+                    for (key, val) in [
+                        ("color-scheme", portal_scheme),
+                        ("accent-color", gnome_accent),
+                        ("icon-theme", icon_theme),
+                        ("gtk-theme", next_theme),
+                    ] {
+                        let _ = Command::new("gsettings")
+                            .args(["set", "org.gnome.desktop.interface", key, val])
+                            .status();
+                    }
+                }
+            } else if !apply_dconf_interface_batch(gnome_accent, next_theme) {
+                for (key, val) in [("accent-color", gnome_accent), ("gtk-theme", next_theme)] {
+                    let _ = Command::new("gsettings")
+                        .args(["set", "org.gnome.desktop.interface", key, val])
+                        .status();
+                }
+            }
+        }
+
+        let mut reload_bins: Vec<&'static str> = vec![
             "kanso-notifications",
             "kanso-launcher",
             "kanso-switcher",
             "kanso-volume",
             "kanso-calendar",
             "kanso-window-menu",
-        ]);
-        let _ = apply_live_window_opacity_ipc(cfg);
+        ];
+        if notify_settings_daemon {
+            reload_bins.push("kanso-settings");
+        }
+        dispatch_shell_reloads_parallel(&reload_bins);
+
+        if swapped_default_wallpaper {
+            let wp_str = default_wall.display().to_string();
+            let _ = Command::new("awww")
+                .args([
+                    "img",
+                    &wp_str,
+                    "--transition-type",
+                    "fade",
+                    "--transition-duration",
+                    "0.5",
+                ])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .map(|mut c| {
+                    let _ = std::thread::Builder::new()
+                        .name("kanso-awww-reaper".into())
+                        .spawn(move || {
+                            let _ = c.wait();
+                        });
+                });
+        }
+
+        let _ = apply_live_window_opacity_ipc(&cfg);
         if win_alpha < 0.995 {
             ensure_opacity_watcher_running();
         }
@@ -2204,8 +2536,20 @@ pub fn format_dconf_interface_patch(gnome_accent: &str, gtk_theme: &str) -> Stri
     format!("[/]\naccent-color='{gnome_accent}'\ngtk-theme='{gtk_theme}'\n")
 }
 
-fn apply_dconf_interface_batch(gnome_accent: &str, gtk_theme: &str) -> bool {
-    let patch = format_dconf_interface_patch(gnome_accent, gtk_theme);
+/// Formats an atomic `dconf load /org/gnome/desktop/interface/` patch updating
+/// `color-scheme`, `accent-color`, `icon-theme`, and `gtk-theme` in one transaction.
+pub fn format_dconf_full_interface_patch(
+    color_scheme: &str,
+    gnome_accent: &str,
+    icon_theme: &str,
+    gtk_theme: &str,
+) -> String {
+    format!(
+        "[/]\ncolor-scheme='{color_scheme}'\naccent-color='{gnome_accent}'\nicon-theme='{icon_theme}'\ngtk-theme='{gtk_theme}'\n"
+    )
+}
+
+fn apply_dconf_patch(patch: &str) -> bool {
     let Ok(mut child) = Command::new("dconf")
         .args(["load", "/org/gnome/desktop/interface/"])
         .stdin(Stdio::piped())
@@ -2222,6 +2566,24 @@ fn apply_dconf_interface_batch(gnome_accent: &str, gtk_theme: &str) -> bool {
         }
     }
     child.wait().map(|s| s.success()).unwrap_or(false)
+}
+
+fn apply_dconf_interface_batch(gnome_accent: &str, gtk_theme: &str) -> bool {
+    apply_dconf_patch(&format_dconf_interface_patch(gnome_accent, gtk_theme))
+}
+
+fn apply_dconf_full_interface_batch(
+    color_scheme: &str,
+    gnome_accent: &str,
+    icon_theme: &str,
+    gtk_theme: &str,
+) -> bool {
+    apply_dconf_patch(&format_dconf_full_interface_patch(
+        color_scheme,
+        gnome_accent,
+        icon_theme,
+        gtk_theme,
+    ))
 }
 
 fn dispatch_shell_reloads_parallel(bins: &[&'static str]) {
@@ -2311,34 +2673,20 @@ pub fn reload_live_gtk_theme(
     Ok(actions)
 }
 
-/// Switches Dark <-> Light mode atomically via `kanso-theme-toggle`.
+/// Switches Dark <-> Light mode atomically using the single Rust appearance pipeline,
+/// preserving per-mode accent, tint, outline, bevel, blur tuning, and custom wallpapers.
 pub fn switch_theme_mode(
     paths: &KansoPaths,
     mode: ThemeMode,
     dry_run: bool,
 ) -> io::Result<Vec<String>> {
-    let mut cmd = Command::new("kanso-theme-toggle");
-    cmd.env("KANSO_SETTINGS_INTERNAL", "1")
-        .arg("--mode")
-        .arg(mode.as_str())
-        .arg("--home")
-        .arg(&paths.home);
-    if dry_run {
-        cmd.arg("--dry-run");
-    }
-    let output = cmd.output()?;
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(io::Error::other(format!(
-            "kanso-theme-toggle failed: {}",
-            stderr.trim()
-        )));
-    }
-    let lines = String::from_utf8_lossy(&output.stdout)
-        .lines()
-        .map(str::to_string)
-        .collect();
-    Ok(lines)
+    let mut cfg = load_acrylic_config(paths);
+    cfg.sync_active_tint_to_modes();
+    cfg.mode = mode;
+    let target_tint = cfg.active_tint();
+    cfg.tint_color = target_tint.with_alpha(1.0);
+    cfg.tint_alpha = target_tint.a.clamp(0.0, 1.0);
+    apply_appearance_pipeline(paths, &cfg, true, dry_run)
 }
 
 /// Sets desktop wallpaper via `awww` and updates `hyprlock.conf` background path.
@@ -2466,6 +2814,163 @@ fn derived_token_alphas(bg_alpha: f64) -> (f64, f64) {
     }
 }
 
+/// Updates `[%General]` opacity keys and `[GeneralColors]` accent keys in a Kvantum `.kvconfig`
+/// while preserving `key=value` formatting.
+pub fn sync_kvantum_theme_kvconfig(text: &str, reduce_pct: u32, accent: RgbaColor) -> String {
+    let translucent = if reduce_pct > 0 { "true" } else { "false" };
+    let reduce_val = reduce_pct.min(100).to_string();
+    let accent_hex = accent.to_hex();
+    let accent_fg = accent.contrasting_fg_hex();
+
+    let mut current_section = String::new();
+    let mut seen_translucent = false;
+    let mut seen_window = false;
+    let mut seen_menu = false;
+    let mut seen_highlight = false;
+    let mut seen_highlight_text = false;
+    let mut seen_link = false;
+    let mut seen_progress_text = false;
+    let mut out = Vec::new();
+
+    let flush_general = |out: &mut Vec<String>,
+                         seen_translucent: &mut bool,
+                         seen_window: &mut bool,
+                         seen_menu: &mut bool| {
+        if !*seen_translucent {
+            out.push(format!("translucent_windows={translucent}"));
+            *seen_translucent = true;
+        }
+        if !*seen_window {
+            out.push(format!("reduce_window_opacity={reduce_val}"));
+            *seen_window = true;
+        }
+        if !*seen_menu {
+            out.push(format!("reduce_menu_opacity={reduce_val}"));
+            *seen_menu = true;
+        }
+    };
+
+    let flush_colors = |out: &mut Vec<String>,
+                        seen_highlight: &mut bool,
+                        seen_highlight_text: &mut bool,
+                        seen_link: &mut bool,
+                        seen_progress_text: &mut bool| {
+        if !*seen_highlight {
+            out.push(format!("highlight.color={accent_hex}"));
+            *seen_highlight = true;
+        }
+        if !*seen_highlight_text {
+            out.push(format!("highlight.text.color={accent_fg}"));
+            *seen_highlight_text = true;
+        }
+        if !*seen_link {
+            out.push(format!("link.color={accent_hex}"));
+            *seen_link = true;
+        }
+        if !*seen_progress_text {
+            out.push(format!("progress.indicator.text.color={accent_fg}"));
+            *seen_progress_text = true;
+        }
+    };
+
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with('[') && trimmed.ends_with(']') {
+            if current_section == "[%General]" {
+                flush_general(
+                    &mut out,
+                    &mut seen_translucent,
+                    &mut seen_window,
+                    &mut seen_menu,
+                );
+            } else if current_section == "[GeneralColors]" {
+                flush_colors(
+                    &mut out,
+                    &mut seen_highlight,
+                    &mut seen_highlight_text,
+                    &mut seen_link,
+                    &mut seen_progress_text,
+                );
+            }
+            current_section = trimmed.to_string();
+            out.push(line.to_string());
+            continue;
+        }
+        if current_section == "[%General]" {
+            if let Some((key, _)) = line.split_once('=') {
+                match key.trim() {
+                    "translucent_windows" => {
+                        out.push(format!("translucent_windows={translucent}"));
+                        seen_translucent = true;
+                        continue;
+                    }
+                    "reduce_window_opacity" => {
+                        out.push(format!("reduce_window_opacity={reduce_val}"));
+                        seen_window = true;
+                        continue;
+                    }
+                    "reduce_menu_opacity" => {
+                        out.push(format!("reduce_menu_opacity={reduce_val}"));
+                        seen_menu = true;
+                        continue;
+                    }
+                    _ => {}
+                }
+            }
+        } else if current_section == "[GeneralColors]" {
+            if let Some((key, _)) = line.split_once('=') {
+                match key.trim() {
+                    "highlight.color" => {
+                        out.push(format!("highlight.color={accent_hex}"));
+                        seen_highlight = true;
+                        continue;
+                    }
+                    "highlight.text.color" => {
+                        out.push(format!("highlight.text.color={accent_fg}"));
+                        seen_highlight_text = true;
+                        continue;
+                    }
+                    "link.color" => {
+                        out.push(format!("link.color={accent_hex}"));
+                        seen_link = true;
+                        continue;
+                    }
+                    "progress.indicator.text.color" => {
+                        out.push(format!("progress.indicator.text.color={accent_fg}"));
+                        seen_progress_text = true;
+                        continue;
+                    }
+                    _ => {}
+                }
+            }
+        }
+        out.push(line.to_string());
+    }
+
+    if current_section == "[%General]" {
+        flush_general(
+            &mut out,
+            &mut seen_translucent,
+            &mut seen_window,
+            &mut seen_menu,
+        );
+    } else if current_section == "[GeneralColors]" {
+        flush_colors(
+            &mut out,
+            &mut seen_highlight,
+            &mut seen_highlight_text,
+            &mut seen_link,
+            &mut seen_progress_text,
+        );
+    }
+
+    let mut rendered = out.join("\n");
+    if !rendered.ends_with('\n') {
+        rendered.push('\n');
+    }
+    rendered
+}
+
 /// Updates `[%General]` opacity keys in a Kvantum `.kvconfig` while preserving `key=value` formatting.
 pub fn sync_kvantum_opacity_kvconfig(text: &str, reduce_pct: u32) -> String {
     let translucent = if reduce_pct > 0 { "true" } else { "false" };
@@ -2536,6 +3041,98 @@ pub fn sync_kvantum_opacity_kvconfig(text: &str, reduce_pct: u32) -> String {
         rendered.push('\n');
     }
     rendered
+}
+
+/// Synchronizes `hyprlock.conf` palette, Acrylic blur parameters, accent `check_color`,
+/// and (on mode switches when using a built-in default wallpaper) background `path`.
+/// Returns `(updated_text, swapped_default_wallpaper)`.
+pub fn sync_hyprlock_conf(
+    text: &str,
+    cfg: &AcrylicConfig,
+    paths: &KansoPaths,
+    swap_default_wallpaper: bool,
+) -> (String, bool) {
+    let default_dark = paths.default_wallpaper(true).display().to_string();
+    let default_light = paths.default_wallpaper(false).display().to_string();
+    let target_wall = paths
+        .default_wallpaper(cfg.mode == ThemeMode::Dark)
+        .display()
+        .to_string();
+
+    let mut current_wall = String::new();
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix("path") {
+            if let Some((_, val)) = rest.split_once('=') {
+                current_wall = val.trim().trim_matches('"').trim_matches('\'').to_string();
+                break;
+            }
+        }
+    }
+    let is_default_wall = current_wall.is_empty()
+        || current_wall == default_dark
+        || current_wall == default_light
+        || current_wall == "/usr/share/backgrounds/kanso/kanso-dark.png"
+        || current_wall == "/usr/share/backgrounds/kanso/kanso-light.png";
+    let should_swap_wall = swap_default_wallpaper && is_default_wall;
+
+    let bg_alpha = cfg.surface_opacity.clamp(0.0, 1.0);
+    let (ar, ag, ab) = cfg.active_accent().to_rgb_u8();
+    let (label_color, inner_color, outer_color, font_color) = match cfg.mode {
+        ThemeMode::Dark => {
+            let ia = (0.62 + 0.20 * bg_alpha).clamp(0.62, 0.82);
+            (
+                "rgba(242, 242, 242, 0.95)".to_string(),
+                format!("rgba(22, 22, 22, {ia:.2})"),
+                "rgba(255, 255, 255, 0.16)".to_string(),
+                "rgba(242, 242, 242, 0.96)".to_string(),
+            )
+        }
+        ThemeMode::Light => {
+            let ia = (0.68 + 0.20 * bg_alpha).clamp(0.68, 0.88);
+            (
+                "rgba(24, 24, 24, 0.95)".to_string(),
+                format!("rgba(246, 246, 246, {ia:.2})"),
+                "rgba(0, 0, 0, 0.16)".to_string(),
+                "rgba(24, 24, 24, 0.96)".to_string(),
+            )
+        }
+    };
+    let check_color = format!("rgba({ar}, {ag}, {ab}, 0.90)");
+    let blur_passes = cfg.kawase_iterations.clamp(0, 6).to_string();
+    let noise_val = format!("{:.3}", cfg.noise_strength.clamp(0.0, 0.2));
+    let contrast_val = format!("{:.2}", cfg.contrast.clamp(0.5, 2.0));
+    let vibrancy_val = format!("{:.2}", cfg.vibrancy.clamp(-1.0, 2.0));
+
+    let mut out = Vec::new();
+    for line in text.lines() {
+        let trimmed = line.trim_start();
+        let indent = &line[..line.len() - trimmed.len()];
+        let replaced = if let Some((k, _)) = trimmed.split_once('=') {
+            match k.trim() {
+                "path" if should_swap_wall => Some(format!("{indent}path = {target_wall}")),
+                "blur_passes" => Some(format!("{indent}blur_passes = {blur_passes}")),
+                "noise" => Some(format!("{indent}noise = {noise_val}")),
+                "contrast" => Some(format!("{indent}contrast = {contrast_val}")),
+                "vibrancy" => Some(format!("{indent}vibrancy = {vibrancy_val}")),
+                "color" => Some(format!("{indent}color = {label_color}")),
+                "inner_color" => Some(format!("{indent}inner_color = {inner_color}")),
+                "outer_color" => Some(format!("{indent}outer_color = {outer_color}")),
+                "font_color" => Some(format!("{indent}font_color = {font_color}")),
+                "check_color" => Some(format!("{indent}check_color = {check_color}")),
+                _ => None,
+            }
+        } else {
+            None
+        };
+        out.push(replaced.unwrap_or_else(|| line.to_string()));
+    }
+
+    let mut rendered = out.join("\n");
+    if !rendered.ends_with('\n') {
+        rendered.push('\n');
+    }
+    (rendered, should_swap_wall)
 }
 
 /// Renders the default Acrylic design tokens CSS for `mode` directly from
@@ -4143,5 +4740,174 @@ mod tests {
             patch,
             "[/]\naccent-color='blue'\ngtk-theme='Kanso-b-dark'\n"
         );
+    }
+
+    #[test]
+    fn dark_light_dark_roundtrip_preserves_per_mode_tint_bevel_off_and_outline_off() {
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = KansoPaths::new(tmp.path(), tmp.path().join("sys"));
+        fs::create_dir_all(paths.kanso_dir()).unwrap();
+        fs::create_dir_all(paths.config_dir().join("gtk-3.0")).unwrap();
+        fs::create_dir_all(paths.config_dir().join("gtk-4.0")).unwrap();
+        fs::create_dir_all(paths.config_dir().join("foot")).unwrap();
+        fs::create_dir_all(paths.config_dir().join("Kvantum")).unwrap();
+        fs::create_dir_all(paths.config_dir().join("hypr")).unwrap();
+        fs::write(paths.theme_state(), "dark\n").unwrap();
+        fs::write(
+            paths.wayfire_ini(),
+            "[core]\n[expo]\n[blur]\n[pixdecor]\n[scale]\n",
+        )
+        .unwrap();
+        fs::write(
+            paths.tokens_dark_css(),
+            render_default_tokens_css(ThemeMode::Dark),
+        )
+        .unwrap();
+        fs::write(
+            paths.tokens_light_css(),
+            render_default_tokens_css(ThemeMode::Light),
+        )
+        .unwrap();
+        fs::write(
+            paths.gtk3_settings_ini(),
+            "[Settings]\ngtk-theme-name=Kanso-a-dark\ngtk-icon-theme-name=Kanso-Dark\ngtk-application-prefer-dark-theme=0\n",
+        )
+        .unwrap();
+        fs::write(
+            paths.gtk4_settings_ini(),
+            "[Settings]\ngtk-theme-name=Kanso-a-dark\ngtk-icon-theme-name=Kanso-Dark\ngtk-application-prefer-dark-theme=0\n",
+        )
+        .unwrap();
+        fs::write(paths.kvantum_conf(), "[General]\ntheme=KansoAcrylicDark\n").unwrap();
+
+        // Customize Dark mode: custom tint, bevel OFF, outline OFF, custom blur
+        let mut cfg = load_acrylic_config(&paths);
+        cfg.set_active_tint_color(RgbaColor::from_hex_str("#1a2b3c").unwrap());
+        cfg.set_active_tint_alpha(0.35);
+        cfg.bevel_enabled = false;
+        cfg.outline_enabled = false;
+        cfg.noise_strength = 0.033;
+        cfg.surface_opacity = 0.70;
+        apply_acrylic_config(&paths, &cfg, false).unwrap();
+
+        // Switch Dark -> Light
+        switch_theme_mode(&paths, ThemeMode::Light, false).unwrap();
+        let light_cfg = load_acrylic_config(&paths);
+        assert_eq!(light_cfg.mode, ThemeMode::Light);
+        assert!(!light_cfg.bevel_enabled);
+        assert!(!light_cfg.outline_enabled);
+        assert_eq!(light_cfg.tint_color.to_hex(), "#f4f6fa");
+        assert!((light_cfg.tint_alpha - 0.00).abs() < 0.01);
+        let light_wf = fs::read_to_string(paths.wayfire_ini()).unwrap();
+        assert_eq!(
+            get_key(&light_wf, "pixdecor", "top_bevel_width").as_deref(),
+            Some("0.0")
+        );
+        assert_eq!(
+            get_key(&light_wf, "pixdecor", "outline_width").as_deref(),
+            Some("0.0")
+        );
+        // Scale bg_color alpha scales gently with surface_opacity (0.70 -> 0.89 + 0.08*0.70 = 0.946)
+        assert_eq!(
+            get_key(&light_wf, "scale", "bg_color").as_deref(),
+            Some("0.965 0.965 0.965 0.946")
+        );
+        // Scale border_color remains a visible structural hairline even with Window Outline OFF
+        assert_eq!(
+            get_key(&light_wf, "scale", "border_color").as_deref(),
+            Some("0.000 0.000 0.000 0.160")
+        );
+        let light_tokens = fs::read_to_string(paths.tokens_light_css()).unwrap();
+        assert!(light_tokens
+            .contains("@define-color kanso_top_bevel          rgba(255, 255, 255, 0.00);"));
+        assert!(light_tokens.contains("@define-color kanso_outline      rgba(0, 0, 0, 0.00);"));
+
+        // Customize Light tint too, then switch Light -> Dark
+        let mut light_edit = load_acrylic_config(&paths);
+        light_edit.set_active_tint_color(RgbaColor::from_hex_str("#ddeeff").unwrap());
+        light_edit.set_active_tint_alpha(0.22);
+        apply_acrylic_config(&paths, &light_edit, false).unwrap();
+
+        switch_theme_mode(&paths, ThemeMode::Dark, false).unwrap();
+        let dark_again = load_acrylic_config(&paths);
+        assert_eq!(dark_again.mode, ThemeMode::Dark);
+        assert!(!dark_again.bevel_enabled);
+        assert!(!dark_again.outline_enabled);
+        assert_eq!(dark_again.tint_color.to_hex(), "#1a2b3c");
+        assert!((dark_again.tint_alpha - 0.35).abs() < 0.01);
+        assert_eq!(dark_again.tint_light.to_hex(), "#ddeeff");
+        assert!((dark_again.tint_light.a - 0.22).abs() < 0.01);
+        let dark_wf = fs::read_to_string(paths.wayfire_ini()).unwrap();
+        assert_eq!(
+            get_key(&dark_wf, "blur", "tint_alpha").as_deref(),
+            Some("0.35")
+        );
+        assert_eq!(
+            get_key(&dark_wf, "blur", "noise_strength").as_deref(),
+            Some("0.033")
+        );
+    }
+
+    #[test]
+    fn kvantum_theme_sync_updates_opacity_and_accent_colors() {
+        let base = concat!(
+            "[%General]\n",
+            "reduce_window_opacity=50\n",
+            "reduce_menu_opacity=50\n\n",
+            "[GeneralColors]\n",
+            "highlight.color=#e79ad4\n",
+            "highlight.text.color=#161616\n",
+            "link.color=#e79ad4\n",
+            "progress.indicator.text.color=#161616\n",
+        );
+        let cobalt = RgbaColor::from_hex_str("#1d4ed8").unwrap();
+        let updated = sync_kvantum_theme_kvconfig(base, 30, cobalt);
+        assert!(updated.contains("reduce_window_opacity=30"));
+        assert!(updated.contains("reduce_menu_opacity=30"));
+        assert!(updated.contains("highlight.color=#1d4ed8"));
+        assert!(updated.contains("link.color=#1d4ed8"));
+        // Dark cobalt needs light contrast text
+        assert!(updated.contains("highlight.text.color=#ffffff"));
+        assert!(updated.contains("progress.indicator.text.color=#ffffff"));
+    }
+
+    #[test]
+    fn hyprlock_sync_updates_blur_and_accent_while_preserving_custom_wallpaper() {
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = KansoPaths::new(tmp.path(), tmp.path().join("sys"));
+        let hypr = concat!(
+            "background {\n",
+            "    path = /home/custom/my-wall.png\n",
+            "    blur_passes = 3\n",
+            "    noise = 0.020\n",
+            "    contrast = 1.00\n",
+            "    vibrancy = 0.25\n",
+            "}\n",
+            "input-field {\n",
+            "    inner_color = rgba(22, 22, 22, 0.72)\n",
+            "    outer_color = rgba(255, 255, 255, 0.16)\n",
+            "    font_color = rgba(242, 242, 242, 0.96)\n",
+            "    check_color = rgba(231, 154, 212, 0.92)\n",
+            "}\n",
+            "label {\n",
+            "    color = rgba(242, 242, 242, 0.95)\n",
+            "}\n",
+        );
+        let mut cfg = AcrylicConfig::kanso_default(ThemeMode::Light);
+        cfg.kawase_iterations = 4;
+        cfg.noise_strength = 0.031;
+        cfg.contrast = 1.12;
+        cfg.vibrancy = 0.45;
+        cfg.apply_accent_preset(AccentPreset::Cobalt);
+
+        let (updated, swapped) = sync_hyprlock_conf(hypr, &cfg, &paths, true);
+        assert!(!swapped, "custom wallpaper must never be overwritten");
+        assert!(updated.contains("path = /home/custom/my-wall.png"));
+        assert!(updated.contains("blur_passes = 4"));
+        assert!(updated.contains("noise = 0.031"));
+        assert!(updated.contains("contrast = 1.12"));
+        assert!(updated.contains("vibrancy = 0.45"));
+        assert!(updated.contains("inner_color = rgba(246, 246, 246, 0.78)"));
+        assert!(updated.contains("check_color = rgba(37, 99, 235, 0.90)"));
     }
 }

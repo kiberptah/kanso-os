@@ -1,0 +1,317 @@
+--- a/src/gui/css.c
++++ b/src/gui/css.c
+@@ -15,45 +15,163 @@
+ static void (*css_style_updated_original)(GtkWidget *);
+ static GtkCssProvider *kanso_extruded_provider;
+ static GFileMonitor *kanso_extruded_monitor;
++static guint kanso_extruded_reload_timer;
++
++static gchar *css_read_kanso_file ( const gchar *cfg_dir, const gchar *name )
++{
++  gchar *path = NULL;
++  gchar *contents = NULL;
++
++  if(cfg_dir && *cfg_dir)
++  {
++    path = g_build_filename(cfg_dir, "kanso", name, NULL);
++    if(!g_file_get_contents(path, &contents, NULL, NULL))
++      g_clear_pointer(&contents, g_free);
++    g_free(path);
++  }
++  if(!contents)
++  {
++    path = g_build_filename("/etc/skel/.config/kanso", name, NULL);
++    if(!g_file_get_contents(path, &contents, NULL, NULL))
++      g_clear_pointer(&contents, g_free);
++    g_free(path);
++  }
++  return contents;
++}
++
++static gchar *css_load_active_kanso_tokens ( const gchar *cfg_dir )
++{
++  gchar *state = css_read_kanso_file(cfg_dir, "theme-state");
++  const gchar *target = "tokens-dark.css";
++  gchar *tokens = NULL;
++
++  if(state)
++  {
++    g_strstrip(state);
++    if(g_ascii_strcasecmp(state, "light") == 0)
++      target = "tokens-light.css";
++    g_free(state);
++  }
++
++  tokens = css_read_kanso_file(cfg_dir, target);
++  if(!tokens)
++    tokens = css_read_kanso_file(cfg_dir, "tokens.css");
++  return tokens;
++}
++
++static void css_queue_redraw_all_toplevels ( GdkScreen *screen )
++{
++  GList *tops, *iter;
++
++  gtk_style_context_reset_widgets(screen);
++  tops = gtk_window_list_toplevels();
++  for(iter = tops; iter; iter = g_list_next(iter))
++  {
++    GtkWidget *win = GTK_WIDGET(iter->data);
++    if(win && GTK_IS_WIDGET(win) && gtk_widget_get_visible(win))
++    {
++      gtk_widget_queue_resize(win);
++      gtk_widget_queue_draw(win);
++    }
++  }
++  g_list_free(tops);
++}
+ 
+ static void css_reload_extruded_stylesheet ( void )
+ {
+   GdkScreen *screen;
+   const gchar *cfg_dir;
+-  gchar *user_path = NULL;
+-  gchar *contents = NULL;
++  gchar *tokens = NULL;
++  gchar *typography = NULL;
++  gchar *extruded = NULL;
++  GString *combined;
++  GtkCssProvider *next_provider;
++  GError *err = NULL;
+ 
+   screen = gdk_screen_get_default();
+   if(!screen)
+     return;
+ 
+   cfg_dir = g_get_user_config_dir();
+-  if(cfg_dir && *cfg_dir)
++  tokens = css_load_active_kanso_tokens(cfg_dir);
++  typography = css_read_kanso_file(cfg_dir, "typography.css");
++  extruded = css_read_kanso_file(cfg_dir, "extruded.css");
++
++  if(!tokens && !typography && !extruded)
++    return;
++
++  combined = g_string_new(NULL);
++  if(tokens)
+   {
+-    user_path = g_build_filename(cfg_dir, "kanso", "extruded.css", NULL);
+-    if(!g_file_get_contents(user_path, &contents, NULL, NULL))
+-      g_clear_pointer(&contents, g_free);
+-    g_free(user_path);
++    g_string_append(combined, tokens);
++    g_string_append_c(combined, '\n');
+   }
+-  if(!contents)
++  if(typography)
+   {
+-    if(!g_file_get_contents("/etc/skel/.config/kanso/extruded.css",
+-          &contents, NULL, NULL))
+-      g_clear_pointer(&contents, g_free);
++    g_string_append(combined, typography);
++    g_string_append_c(combined, '\n');
+   }
+-  if(!contents)
++  if(extruded)
++  {
++    g_string_append(combined, extruded);
++    g_string_append_c(combined, '\n');
++  }
++  g_free(tokens);
++  g_free(typography);
++  g_free(extruded);
++
++  next_provider = gtk_css_provider_new();
++  if(!gtk_css_provider_load_from_data(next_provider,
++        combined->str, (gssize)combined->len, &err))
++  {
++    g_warning("sfwbar: failed to parse Kanso appearance CSS (%s); keeping previous stylesheet",
++        err ? err->message : "unknown error");
++    g_clear_error(&err);
++    g_object_unref(next_provider);
++    g_string_free(combined, TRUE);
+     return;
++  }
++  g_string_free(combined, TRUE);
+ 
+-  if(!kanso_extruded_provider)
++  if(kanso_extruded_provider)
+   {
+-    kanso_extruded_provider = gtk_css_provider_new();
+-    gtk_style_context_add_provider_for_screen(screen,
+-        GTK_STYLE_PROVIDER(kanso_extruded_provider),
+-        GTK_STYLE_PROVIDER_PRIORITY_USER + 1);
+-  }
+-  gtk_css_provider_load_from_data(kanso_extruded_provider,
+-      contents, -1, NULL);
+-  g_free(contents);
++    gtk_style_context_remove_provider_for_screen(screen,
++        GTK_STYLE_PROVIDER(kanso_extruded_provider));
++    g_object_unref(kanso_extruded_provider);
++  }
++  kanso_extruded_provider = next_provider;
++  gtk_style_context_add_provider_for_screen(screen,
++      GTK_STYLE_PROVIDER(kanso_extruded_provider),
++      GTK_STYLE_PROVIDER_PRIORITY_USER + 1);
++  css_queue_redraw_all_toplevels(screen);
++}
++
++static gboolean css_extruded_reload_timeout_cb ( gpointer data )
++{
++  (void)data;
++  kanso_extruded_reload_timer = 0;
++  css_reload_extruded_stylesheet();
++  return G_SOURCE_REMOVE;
++}
++
++static void css_schedule_extruded_reload ( void )
++{
++  if(kanso_extruded_reload_timer)
++    g_source_remove(kanso_extruded_reload_timer);
++  kanso_extruded_reload_timer = g_timeout_add(60,
++      css_extruded_reload_timeout_cb, NULL);
++}
++
++static gboolean css_is_kanso_appearance_file ( const gchar *name )
++{
++  if(!name || !*name)
++    return FALSE;
++  return g_strcmp0(name, "extruded.css") == 0 ||
++      g_strcmp0(name, "tokens.css") == 0 ||
++      g_strcmp0(name, "tokens-dark.css") == 0 ||
++      g_strcmp0(name, "tokens-light.css") == 0 ||
++      g_strcmp0(name, "theme-state") == 0 ||
++      g_strcmp0(name, "typography.css") == 0;
+ }
+ 
+ static void css_extruded_dir_changed_cb ( GFileMonitor *mon, GFile *file,
+@@ -61,8 +179,8 @@
+ {
+   gchar *base = file ? g_file_get_basename(file) : NULL;
+   gchar *other = other_file ? g_file_get_basename(other_file) : NULL;
+-  gboolean match = (base && g_strcmp0(base, "extruded.css") == 0) ||
+-      (other && g_strcmp0(other, "extruded.css") == 0);
++  gboolean match = css_is_kanso_appearance_file(base) ||
++      css_is_kanso_appearance_file(other);
+ 
+   (void)mon;
+   (void)ev;
+@@ -71,7 +189,16 @@
+   g_free(other);
+ 
+   if(match)
+-    css_reload_extruded_stylesheet();
++    css_schedule_extruded_reload();
++}
++
++static void css_theme_name_notify_cb ( GObject *settings, GParamSpec *pspec,
++    gpointer data )
++{
++  (void)settings;
++  (void)pspec;
++  (void)data;
++  css_schedule_extruded_reload();
+ }
+ 
+ static void css_init_extruded_stylesheet ( void )
+@@ -79,11 +206,16 @@
+   const gchar *cfg_dir;
+   gchar *kanso_dir;
+   GFile *dir;
++  GtkSettings *settings;
+ 
+   css_reload_extruded_stylesheet();
+ 
+   if(kanso_extruded_monitor)
+     return;
++  settings = gtk_settings_get_default();
++  if(settings)
++    g_signal_connect(settings, "notify::gtk-theme-name",
++        G_CALLBACK(css_theme_name_notify_cb), NULL);
+   cfg_dir = g_get_user_config_dir();
+   if(!cfg_dir || !*cfg_dir)
+     return;
+--- a/src/gui/winpreview.c
++++ b/src/gui/winpreview.c
+@@ -2282,13 +2282,27 @@
+   ir_br = MAX(0.0, r_br - (gdouble)MAX(border.bottom, border.right));
+   ir_bl = MAX(0.0, r_bl - (gdouble)MAX(border.bottom, border.left));
+ 
+-  /* Clip strictly to padding_box ∩ shifted(padding_box, bevel_offset) so the
+-   * extruded surface highlight never overlaps the 1px outline or 2px bevel. */
++  /* If Kanso Top Bevel is disabled (alpha == 0), do not reserve a 2px bevel inset. */
++  {
++    GdkRGBA bevel_col = { 0.0, 0.0, 0.0, 0.0 };
++    if(!gtk_style_context_lookup_color(ctx, "kanso_top_bevel", &bevel_col) ||
++        bevel_col.alpha <= 0.001)
++    {
++      bevel_dx = 0.0;
++      bevel_dy = 0.0;
++    }
++  }
++
++  /* Clip strictly to padding_box (and shifted padding_box when bevel is active)
++   * so the extruded surface highlight never overlaps the 1px border or 2px bevel. */
+   cairo_rounded_rect_corners(cr, px, py, pw, ph, ir_tl, ir_tr, ir_br, ir_bl);
+   cairo_clip(cr);
+-  cairo_rounded_rect_corners(cr, px + bevel_dx, py + bevel_dy, pw, ph,
+-      ir_tl, ir_tr, ir_br, ir_bl);
+-  cairo_clip(cr);
++  if(bevel_dx != 0.0 || bevel_dy != 0.0)
++  {
++    cairo_rounded_rect_corners(cr, px + bevel_dx, py + bevel_dy, pw, ph,
++        ir_tl, ir_tr, ir_br, ir_bl);
++    cairo_clip(cr);
++  }
+ 
+   gtk_style_context_lookup_color(ctx, "kanso_hover", &hover_col);
+   gtk_style_context_lookup_color(ctx, "kanso_active", &active_col);
+--- a/src/gui/barvolumeosd.c
++++ b/src/gui/barvolumeosd.c
+@@ -44,6 +44,7 @@
+ static gint last_fit_w;
+ static gint last_fit_h;
+ static gint last_fit_edge = -1;
++static gboolean last_fit_has_bevel = TRUE;
+ static GdkMonitor *last_mon;
+ 
+ static void bar_volume_osd_position_layer ( GtkWidget *anchor,
+@@ -409,20 +410,26 @@
+   PangoRectangle ink, logical;
+   gint bevel_h, bevel_v, h_pad, v_pad, avail_w, avail_h;
+   gint lo, hi, best;
++  GdkRGBA bevel_col = { 0.0, 0.0, 0.0, 0.0 };
++  gboolean has_bevel;
+ 
+   if(!osd_box || !osd_label || box_w <= 1 || box_h <= 1)
+     return;
+ 
+-  if(last_fit_w == box_w && last_fit_h == box_h && last_fit_edge == edge)
++  box_ctx = gtk_widget_get_style_context(osd_box);
++  has_bevel = gtk_style_context_lookup_color(box_ctx, "kanso_top_bevel",
++      &bevel_col) && bevel_col.alpha > 0.001;
++
++  if(last_fit_w == box_w && last_fit_h == box_h && last_fit_edge == edge &&
++      last_fit_has_bevel == has_bevel)
+     return;
+ 
+-  box_ctx = gtk_widget_get_style_context(osd_box);
+   box_state = gtk_style_context_get_state(box_ctx);
+   gtk_style_context_get_border(box_ctx, box_state, &border);
+   gtk_style_context_get_padding(box_ctx, box_state, &pad);
+ 
+-  bevel_h = (edge == GTK_POS_LEFT || edge == GTK_POS_RIGHT) ? 2 : 0;
+-  bevel_v = (edge == GTK_POS_TOP || edge == GTK_POS_BOTTOM) ? 2 : 0;
++  bevel_h = (has_bevel && (edge == GTK_POS_LEFT || edge == GTK_POS_RIGHT)) ? 2 : 0;
++  bevel_v = (has_bevel && (edge == GTK_POS_TOP || edge == GTK_POS_BOTTOM)) ? 2 : 0;
+   h_pad = (box_w <= 42) ? 2 : 4;
+   v_pad = (box_h <= 32) ? 2 : 4;
+ 
+@@ -495,6 +502,7 @@
+   last_fit_w = box_w;
+   last_fit_h = box_h;
+   last_fit_edge = edge;
++  last_fit_has_bevel = has_bevel;
+ }
+ 
+ static void bar_volume_osd_position_layer ( GtkWidget *anchor,

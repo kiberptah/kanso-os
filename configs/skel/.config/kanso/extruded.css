@@ -174,7 +174,7 @@ window.kanso-extruded-shell decoration {
 
 .kanso-extruded.floating {
     background-color: @kanso_bg_popover;
-    border-color: @kanso_outline;
+    border-color: @kanso_border;
     border-width: 1px;
     border-radius: 12px;
 }

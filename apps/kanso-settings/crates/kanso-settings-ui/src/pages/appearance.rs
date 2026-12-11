@@ -456,7 +456,7 @@ pub fn build_appearance_page(paths: KansoPaths, css_provider: Rc<CssProvider>) -
 
     let (outline_toggle_row, outline_toggle_ctrl) = make_setting_row(
         "Window Outline",
-        "Crisp 1px rounded border drawn around floating and maximized windows.",
+        "Optional 1px rounded outline around floating and maximized windows (shell borders stay visible independently).",
     );
     let outline_switch = Switch::new();
     outline_switch.set_active(initial.outline_enabled);
@@ -499,8 +499,8 @@ pub fn build_appearance_page(paths: KansoPaths, css_provider: Rc<CssProvider>) -
     add_card_separator(&chrome_card);
 
     let (bevel_toggle_row, bevel_toggle_ctrl) = make_setting_row(
-        "Window Top Bevel",
-        "2px inset specular light highlight along window headers.",
+        "Top Bevel",
+        "2px inset specular light highlight along window headers and Kanso shell surfaces.",
     );
     let bevel_switch = Switch::new();
     bevel_switch.set_active(initial.bevel_enabled);
@@ -511,7 +511,7 @@ pub fn build_appearance_page(paths: KansoPaths, css_provider: Rc<CssProvider>) -
 
     let (bevel_color_row, bevel_color_ctrl) = make_setting_row(
         "Bevel Color",
-        "Specular top-edge highlight color for focused and unfocused headers.",
+        "Specular top-edge highlight color for windows and shell surfaces.",
     );
     bevel_color_ctrl.set_spacing(6);
     let bevel_color_btn = ColorPickerButton::new_swatch(
@@ -860,7 +860,7 @@ pub fn build_appearance_page(paths: KansoPaths, css_provider: Rc<CssProvider>) -
         &schedule_history_commit,
         &update_preset_label,
         false,
-        |cfg, v| cfg.tint_alpha = v,
+        |cfg, v| cfg.set_active_tint_alpha(v),
     );
     wire_slider(
         &handles.corner_radius,
@@ -1100,7 +1100,7 @@ pub fn build_appearance_page(paths: KansoPaths, css_provider: Rc<CssProvider>) -
             for da in &handles.swatch_areas {
                 da.queue_draw();
             }
-            schedule(false);
+            schedule(true);
             record();
         });
     }
@@ -1116,7 +1116,12 @@ pub fn build_appearance_page(paths: KansoPaths, css_provider: Rc<CssProvider>) -
                 return;
             }
             let c = btn.rgba();
-            state.borrow_mut().tint_color = RgbaColor::new(c.red(), c.green(), c.blue(), 1.0);
+            state.borrow_mut().set_active_tint_color(RgbaColor::new(
+                c.red(),
+                c.green(),
+                c.blue(),
+                1.0,
+            ));
             schedule(false);
             record();
         });

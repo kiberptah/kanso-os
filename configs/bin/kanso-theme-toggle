@@ -74,7 +74,7 @@ MODES: dict[str, dict[str, str]] = {
         "foot_theme": "theme-light.ini",
         "wallpaper": "/usr/share/backgrounds/kanso/kanso-light.png",
         "wf_bg": "0.935 0.935 0.935 1.0",
-        "wf_tint_color": "0.957 0.965 0.980 1.0",
+        "wf_tint_color": "0.957 0.965 0.980 1.000",
         "wf_tint_alpha": "0.00",
         "wf_noise": "0.020",
         "wf_vibrancy": "0.25",
@@ -378,6 +378,64 @@ def parse_ini_bool(raw: str) -> bool | None:
     return None
 
 
+def accent_contrast_hex(hex_rgb: str) -> str:
+    """Choose readable dark or light foreground hex against an #rrggbb accent color."""
+    hx = hex_rgb.lstrip("#")
+    if len(hx) != 6:
+        return "#161616"
+    try:
+        r = int(hx[0:2], 16) / 255.0
+        g = int(hx[2:4], 16) / 255.0
+        b = int(hx[4:6], 16) / 255.0
+    except ValueError:
+        return "#161616"
+    lum = 0.2126 * r + 0.7152 * g + 0.0722 * b
+    return "#141414" if lum >= 0.45 else "#ffffff"
+
+
+def accent_rgba_css(hex_rgb: str, alpha: float) -> str:
+    hx = hex_rgb.lstrip("#")
+    if len(hx) != 6:
+        return f"rgba(231, 154, 212, {alpha:.2f})"
+    try:
+        r = int(hx[0:2], 16)
+        g = int(hx[2:4], 16)
+        b = int(hx[4:6], 16)
+    except ValueError:
+        return f"rgba(231, 154, 212, {alpha:.2f})"
+    return f"rgba({r}, {g}, {b}, {alpha:.2f})"
+
+
+def read_appearance_tint_override(
+    appearance_ini: Path, target_mode: str, m: dict[str, str]
+) -> tuple[str, str]:
+    """Read persisted per-mode Acrylic tint from appearance.ini, falling back to mode defaults."""
+    tint_color = m["wf_tint_color"]
+    tint_alpha = m["wf_tint_alpha"]
+    if not appearance_ini.is_file():
+        return tint_color, tint_alpha
+    parser = configparser.ConfigParser(interpolation=None, strict=False)
+    try:
+        parser.read_string(appearance_ini.read_text(encoding="utf-8"))
+    except (OSError, configparser.Error):
+        return tint_color, tint_alpha
+    if not parser.has_section("tint"):
+        return tint_color, tint_alpha
+    sec = parser["tint"]
+    color_key = "dark_color" if target_mode == "dark" else "light_color"
+    alpha_key = "dark_alpha" if target_mode == "dark" else "light_alpha"
+    rgb = parse_rgb_color(sec.get(color_key, ""))
+    if rgb is not None:
+        tint_color = f"{rgb[0]:.3f} {rgb[1]:.3f} {rgb[2]:.3f} 1.000"
+    if alpha_key in sec:
+        try:
+            a = max(0.0, min(1.0, float(sec[alpha_key].strip())))
+            tint_alpha = f"{a:.2f}"
+        except ValueError:
+            pass
+    return tint_color, tint_alpha
+
+
 def read_appearance_chrome_overrides(
     appearance_ini: Path, target_mode: str, m: dict[str, str]
 ) -> dict[str, str]:
@@ -545,6 +603,28 @@ def apply_mode(home: Path, target_mode: str, dry_run: bool) -> list[str]:
         )
         write_or_plan(kv_conf, updated, dry_run, actions)
 
+    # Sync user Kvantum theme accent colors when user overrides exist
+    for mode_key, kv_name in (("dark", "KansoAcrylicDark"), ("light", "KansoAcrylicLight")):
+        kv_user = cfg / "Kvantum" / kv_name / f"{kv_name}.kvconfig"
+        if kv_user.is_file():
+            mode_tokens = cfg / "kanso" / MODES[mode_key]["tokens_import"]
+            mode_accent_hex = read_kanso_accent_hex(mode_tokens, MODES[mode_key]["accent_fallback_hex"])
+            accent_hash = f"#{mode_accent_hex}"
+            accent_fg = accent_contrast_hex(mode_accent_hex)
+            updated_kv = update_ini_keys(
+                kv_user.read_text(encoding="utf-8"),
+                {
+                    "GeneralColors": {
+                        "highlight.color": accent_hash,
+                        "highlight.text.color": accent_fg,
+                        "link.color": accent_hash,
+                        "progress.indicator.text.color": accent_fg,
+                    }
+                },
+                spaced=False,
+            )
+            write_or_plan(kv_user, updated_kv, dry_run, actions)
+
     # 4. Foot & Hyprlock
     foot_theme = cfg / "foot" / "theme.ini"
     if foot_theme.parent.is_dir():
@@ -568,6 +648,11 @@ def apply_mode(home: Path, target_mode: str, dry_run: bool) -> list[str]:
         htext = re.sub(r"(?m)^(\s*inner_color\s*=\s*).*$", rf'\g<1>{m["hypr_inner_color"]}', htext)
         htext = re.sub(r"(?m)^(\s*outer_color\s*=\s*).*$", rf'\g<1>{m["hypr_outer_color"]}', htext)
         htext = re.sub(r"(?m)^(\s*font_color\s*=\s*).*$", rf'\g<1>{m["hypr_font_color"]}', htext)
+        htext = re.sub(
+            r"(?m)^(\s*check_color\s*=\s*).*$",
+            rf"\g<1>{accent_rgba_css(accent_hex, 0.90)}",
+            htext,
+        )
         write_or_plan(hyprlock, htext, dry_run, actions)
 
     # 5. Wayfire (Acrylic blur tint/curve + pixdecor titlebar chrome + scale overview palette)
@@ -575,9 +660,12 @@ def apply_mode(home: Path, target_mode: str, dry_run: bool) -> list[str]:
     if wf_ini.is_file():
         wf_text = wf_ini.read_text(encoding="utf-8")
         existing_blur_keys = read_ini_section_keys(wf_text, "blur")
+        tint_color, tint_alpha = read_appearance_tint_override(
+            cfg / "kanso" / "appearance.ini", target_mode, m
+        )
         blur_updates: dict[str, str] = {
-            "tint_color": m["wf_tint_color"],
-            "tint_alpha": m["wf_tint_alpha"],
+            "tint_color": tint_color,
+            "tint_alpha": tint_alpha,
         }
         for blur_key, default_val in (
             ("noise_strength", m["wf_noise"]),
@@ -591,6 +679,16 @@ def apply_mode(home: Path, target_mode: str, dry_run: bool) -> list[str]:
         bg_alpha = read_kanso_bg_alpha(tokens_file)
         pix_body = premultiplied_pixdecor_color(int(m["pix_body_rgb"]), bg_alpha)
         scale_highlight = read_kanso_accent_wayfire(tokens_file, 0.85, m["scale_highlight_fallback"])
+        scale_bg_alpha = (
+            max(0.85, min(0.95, 0.85 + 0.10 * bg_alpha))
+            if target_mode == "dark"
+            else max(0.89, min(0.97, 0.89 + 0.08 * bg_alpha))
+        )
+        scale_bg = (
+            f"0.086 0.086 0.086 {scale_bg_alpha:.3f}"
+            if target_mode == "dark"
+            else f"0.965 0.965 0.965 {scale_bg_alpha:.3f}"
+        )
         chrome_overrides = read_appearance_chrome_overrides(cfg / "kanso" / "appearance.ini", target_mode, m)
         pixdecor_updates = {
             "fg_color": pix_body,
@@ -607,7 +705,7 @@ def apply_mode(home: Path, target_mode: str, dry_run: bool) -> list[str]:
             "expo": {"background": m["wf_bg"]},
             "blur": blur_updates,
             "scale": {
-                "bg_color": m["scale_bg"],
+                "bg_color": scale_bg,
                 "text_color": m["scale_text"],
                 "border_color": m["scale_border"],
                 "highlight_color": scale_highlight,
@@ -674,6 +772,39 @@ def apply_mode(home: Path, target_mode: str, dry_run: bool) -> list[str]:
     return actions
 
 
+def try_delegate_to_kanso_settings(args: argparse.Namespace) -> int | None:
+    """Delegate theme switching to the canonical Rust `kanso-settings theme` backend when available."""
+    if os.environ.get("KANSO_THEME_TOGGLE_NO_DELEGATE") == "1":
+        return None
+    bin_path = Path(os.environ.get("KANSO_SETTINGS_BIN", "/usr/bin/kanso-settings"))
+    if not (bin_path.is_file() and os.access(bin_path, os.X_OK)):
+        return None
+
+    cmd = [str(bin_path), "--home", str(args.home), "theme"]
+    if args.status:
+        cmd.append("--status")
+    if args.mode:
+        cmd.extend(["--mode", args.mode])
+    if args.dry_run:
+        cmd.append("--dry-run")
+
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
+    except OSError:
+        return None
+
+    # If an older installed kanso-settings binary does not recognize the `theme` subcommand yet,
+    # fall back seamlessly to the in-process Python implementation.
+    if proc.returncode == 2 and "unrecognized subcommand" in proc.stderr:
+        return None
+
+    if proc.stdout:
+        sys.stdout.write(proc.stdout)
+    if proc.stderr:
+        sys.stderr.write(proc.stderr)
+    return proc.returncode
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Kanso OS atomic Dark <-> Light Acrylic theme switcher")
     parser.add_argument("--mode", choices=("dark", "light"), help="Switch explicitly to dark or light mode")
@@ -681,6 +812,10 @@ def main() -> int:
     parser.add_argument("--dry-run", action="store_true", help="Plan mutations without modifying files or running live reloads")
     parser.add_argument("--home", type=Path, default=Path.home(), help="Target home directory (useful for headless testing)")
     args = parser.parse_args()
+
+    delegated_rc = try_delegate_to_kanso_settings(args)
+    if delegated_rc is not None:
+        return delegated_rc
 
     current = read_current_mode(args.home / ".config")
     if args.status:

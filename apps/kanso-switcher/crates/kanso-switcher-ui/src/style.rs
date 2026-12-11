@@ -11,12 +11,12 @@ const FALLBACK_TOKENS: &str = r#"
 @define-color kanso_bg_bar       rgba(22, 22, 22, 0.50);
 @define-color kanso_border       rgba(255, 255, 255, 0.11);
 @define-color kanso_border_hi    rgba(255, 255, 255, 0.18);
-@define-color kanso_outline      rgba(255, 255, 255, 0.16);
-@define-color kanso_top_bevel          rgba(255, 255, 255, 0.36);
-@define-color kanso_top_bevel_inactive rgba(255, 255, 255, 0.16);
+@define-color kanso_outline      rgba(0, 0, 0, 0.00);
+@define-color kanso_top_bevel          rgba(255, 255, 255, 0.15);
+@define-color kanso_top_bevel_inactive rgba(255, 255, 255, 0.07);
 @define-color kanso_hover        rgba(255, 255, 255, 0.09);
-@define-color kanso_active       rgba(167, 139, 250, 0.24);
-@define-color kanso_accent       #a78bfa;
+@define-color kanso_active       rgba(231, 154, 212, 0.24);
+@define-color kanso_accent       #e79ad4;
 @define-color kanso_accent_fg    #141414;
 @define-color kanso_fg           #f2f2f2;
 @define-color kanso_fg_muted     #a6a6a6;
@@ -181,7 +181,7 @@ window.kanso-switcher-backdrop {
 .kanso-switcher-frame {
     background-color: @kanso_bg_popover;
     color: @kanso_fg;
-    border: 1px solid @kanso_outline;
+    border: 1px solid @kanso_border;
     border-radius: 16px;
     box-shadow: inset 0 2px 0 @kanso_top_bevel;
     padding: 16px 18px 14px 18px;
@@ -317,7 +317,7 @@ window.kanso-vswitcher-backdrop {
 .kanso-vswitcher-frame {
     background-color: @kanso_bg_popover;
     color: @kanso_fg;
-    border: 1px solid @kanso_outline;
+    border: 1px solid @kanso_border;
     border-radius: 16px;
     box-shadow: inset 0 2px 0 @kanso_top_bevel;
     padding: 12px 12px;

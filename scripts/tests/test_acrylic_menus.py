@@ -86,21 +86,28 @@ class AcrylicContextMenuTests(unittest.TestCase):
         ).read_text(encoding="utf-8")
 
         for css in (gtk3, gtk4, sfwbar, notifications, switcher, window_menu):
-            self.assertIn("border: 1px solid @kanso_outline;", css)
+            self.assertIn("border: 1px solid @kanso_border;", css)
             self.assertIn("box-shadow: inset 0 2px 0 @kanso_top_bevel;", css)
         # kanso-volume inherits extruded/floating chrome from extruded.css
-        self.assertIn("border-color: @kanso_outline;", volume)
+        self.assertIn("border-color: @kanso_border;", volume)
         self.assertIn("box-shadow: inset 0px 2px 0 @kanso_top_bevel;", volume)
+
+        # Native shell providers load at USER + 1 so active Kanso tokens always win cleanly
+        calendar = (
+            REPO_ROOT / "apps/kanso-calendar/crates/kanso-calendar-ui/src/style.rs"
+        ).read_text(encoding="utf-8")
+        for app_css in (volume, calendar, notifications, window_menu):
+            self.assertIn("STYLE_PROVIDER_PRIORITY_USER + 1", app_css)
 
         # Taskbar bar window itself keeps plain material without a top bevel
         win_block = sfwbar.split("window {", 1)[1].split("}", 1)[0]
         self.assertIn("background-color: @kanso_bg_bar;", win_block)
         self.assertNotIn("kanso_top_bevel", win_block)
 
-        # Taskbar calendar popup uses Acrylic glass + outline + top bevel when floating
+        # Taskbar calendar popup uses Acrylic glass + structural border + top bevel when floating
         cal_block = sfwbar.split("grid#cal_popup_grid:not(.kanso-extruded) {", 1)[1].split("}", 1)[0]
         self.assertIn("background-color: @kanso_bg_popover;", cal_block)
-        self.assertIn("border: 1px solid @kanso_outline;", cal_block)
+        self.assertIn("border: 1px solid @kanso_border;", cal_block)
         self.assertIn("box-shadow: inset 0 2px 0 @kanso_top_bevel;", cal_block)
 
         # Native notification center and floating toast cards have Acrylic outline + top bevel
@@ -124,6 +131,20 @@ class AcrylicContextMenuTests(unittest.TestCase):
         self.assertIn('patch -Np1 -i "${srcdir}/transparent-popup-shells.patch"', pkgbuild)
         self.assertIn("'extruded-surfaces.patch'", pkgbuild)
         self.assertIn('patch -Np1 -i "${srcdir}/extruded-surfaces.patch"', pkgbuild)
+        self.assertIn("'live-appearance-tokens.patch'", pkgbuild)
+        self.assertIn('patch -Np1 -i "${srcdir}/live-appearance-tokens.patch"', pkgbuild)
+
+        live_tokens_patch = (
+            REPO_ROOT / "packages/sfwbar/live-appearance-tokens.patch"
+        ).read_text(encoding="utf-8")
+        for sym in (
+            "css_load_active_kanso_tokens",
+            "css_is_kanso_appearance_file",
+            "css_schedule_extruded_reload",
+            "kanso_top_bevel",
+            "last_fit_has_bevel",
+        ):
+            self.assertIn(sym, live_tokens_patch)
 
         extruded_patch = (
             REPO_ROOT / "packages/sfwbar/extruded-surfaces.patch"
@@ -170,11 +191,11 @@ class AcrylicContextMenuTests(unittest.TestCase):
         self.assertNotIn(".bar-docked", sfwbar)
         self.assertNotIn("edge-bottom", sfwbar)
 
-        # Floating submenus, preview menus, and system-wide GTK3 context menus stay unchanged
+        # Floating submenus, preview menus, and system-wide GTK3 context menus keep structural borders
         self.assertIn(
             "menu#taskbar_menu:not(.kanso-extruded) {\n"
             "  background-color: @kanso_bg_popover;\n"
-            "  border: 1px solid @kanso_outline;\n"
+            "  border: 1px solid @kanso_border;\n"
             "  border-radius: 10px;\n"
             "  box-shadow: inset 0 2px 0 @kanso_top_bevel;",
             sfwbar,
@@ -187,7 +208,7 @@ class AcrylicContextMenuTests(unittest.TestCase):
         self.assertIn(
             "popover.background,\nmenu,\n.context-menu {\n"
             "    background-color: @kanso_bg_popover;\n"
-            "    border: 1px solid @kanso_outline;",
+            "    border: 1px solid @kanso_border;",
             gtk3,
         )
 
@@ -202,9 +223,9 @@ class AcrylicContextMenuTests(unittest.TestCase):
         self.assertIn("popup_at_rect", win_rs)
         self.assertIn("popup_menu_open", win_rs)
         self.assertIn("menu.kanso-context-menu", style_rs)
-        self.assertIn("border-color: @kanso_outline;", style_rs)
+        self.assertIn("border-color: @kanso_border;", style_rs)
         self.assertIn("background-color: @kanso_bg_popover;", style_rs)
-        self.assertIn("border: 1px solid @kanso_outline;", style_rs)
+        self.assertIn("border: 1px solid @kanso_border;", style_rs)
         self.assertIn("box-shadow: inset 0 2px 0 @kanso_top_bevel;", style_rs)
 
     def test_kanso_launcher_dynamic_bevel_side_syncs_with_taskbar_edge(self) -> None:
