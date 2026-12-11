@@ -1,0 +1,38 @@
+# Maintainer: Kanso OS <https://github.com/kiberptah/kanso-os>
+# kanso:optional
+pkgname=kanso-studio
+pkgver=0.1.0
+pkgrel=1
+pkgdesc='Interactive Kanso design reference and GTK3 component gallery'
+arch=('x86_64')
+url='https://github.com/kiberptah/kanso-os'
+license=('MIT')
+depends=('cairo' 'gdk-pixbuf2' 'glib2' 'glibc' 'gtk3' 'kanso-desktop-config' 'libgcc' 'pango')
+makedepends=('cargo' 'pkgconf')
+source=('kanso-studio-src.tar.gz')
+sha256sums=('5074592a83dafbc71c25c762377759785bd63f920b1c686a611f67c27f479768')
+
+prepare() {
+  cd "$srcdir/$pkgname"
+  cargo fetch --locked --target "$(rustc -vV | sed -n 's/host: //p')"
+}
+
+build() {
+  cd "$srcdir/$pkgname"
+  CARGO_TARGET_DIR=target cargo build --frozen --release --bin kanso-studio
+}
+
+check() {
+  cd "$srcdir/$pkgname"
+  export KANSO_STUDIO_TEST_THEME=/etc/skel/.config/kanso
+  CARGO_TARGET_DIR=target cargo test --frozen --workspace
+  env -u WAYLAND_DISPLAY -u DISPLAY target/release/kanso-studio --check
+}
+
+package() {
+  cd "$srcdir/$pkgname"
+  install -Dm755 target/release/kanso-studio "$pkgdir/usr/bin/kanso-studio"
+  install -Dm644 kanso-studio.desktop "$pkgdir/usr/share/applications/kanso-studio.desktop"
+  install -Dm644 kanso-studio.svg "$pkgdir/usr/share/icons/hicolor/scalable/apps/kanso-studio.svg"
+  install -Dm644 SPEC.md "$pkgdir/usr/share/doc/$pkgname/SPEC.md"
+}

@@ -1,0 +1,79 @@
+/* Kanso UI • scoped GTK3 components. Sizes include padding at the default font. */
+.ku-muted { color: @kanso_fg_muted; }
+.ku-panel {
+    background-color: @kanso_bg_elevated;
+    box-shadow: inset 0 1px @kanso_top_bevel, 0 3px 8px @kanso_bg_recessed;
+    border-radius: 14px;
+    padding: 18px;
+}
+
+button.ku-button, list.ku-choices row {
+    background-image: none;
+    background-color: transparent;
+    border: 0;
+    border-radius: 9px;
+    box-shadow: none;
+    text-shadow: none;
+    color: @kanso_fg;
+    min-height: 36px;
+    padding: 0 14px;
+    transition: background-color 120ms ease-out;
+}
+
+button.ku-button.ku-icon { min-width: 36px; padding: 0; }
+button.ku-button.ku-compact { min-height: 30px; padding: 0 10px; }
+button.ku-button.ku-secondary {
+    background-color: @kanso_hover;
+    box-shadow: inset 0 1px @kanso_top_bevel;
+}
+button.ku-button:hover, list.ku-choices row:hover { background-color: @kanso_hover; }
+button.ku-button.ku-secondary:hover { background-color: @kanso_pressed; }
+button.ku-button:active, list.ku-choices row:active {
+    background-color: @kanso_pressed;
+    box-shadow: inset 0 2px 3px @kanso_bg_recessed;
+}
+button.ku-button.ku-primary {
+    color: @kanso_accent_fg;
+    background-color: @kanso_accent;
+}
+button.ku-button.ku-primary:hover { box-shadow: inset 0 2px @kanso_top_bevel, 0 2px 6px @kanso_shadow; }
+button.ku-button.ku-primary:active { box-shadow: inset 0 3px 5px @kanso_shadow; }
+button.ku-button.ku-destructive { color: @kanso_urgent; background-color: @kanso_urgent_subtle; }
+button.ku-button.ku-destructive:hover { background-color: @kanso_urgent_hover; }
+button.ku-button:disabled {
+    color: @kanso_fg_disabled;
+    background-color: @kanso_control_bg;
+    box-shadow: none;
+}
+list.ku-choices { background-color: transparent; }
+list.ku-choices row { padding: 3px 12px; margin: 1px 0; }
+list.ku-choices row image { color: @kanso_fg_muted; }
+list.ku-choices row:selected, button.ku-button:checked {
+    background-color: @kanso_active;
+    color: @kanso_fg;
+}
+list.ku-choices row:selected image { color: @kanso_accent_text; }
+list.ku-choices row:selected:hover, button.ku-button:checked:hover {
+    background-color: @kanso_accent_hover;
+}
+button.ku-button:focus, list.ku-choices row:focus, scale.ku-scale:focus,
+entry.ku-entry:focus, switch.ku-switch:focus {
+    outline: 2px solid @kanso_focus_ring;
+    outline-offset: -2px;
+}
+button.ku-button.ku-primary:focus { outline-color: @kanso_accent_fg; }
+
+entry.ku-entry {
+    color: @kanso_fg;
+    background: @kanso_bg_recessed;
+    border: 1px solid @kanso_border;
+    border-radius: 9px;
+    box-shadow: none;
+    min-height: 36px;
+    padding: 0 12px;
+}
+scale.ku-scale trough, switch.ku-switch { background: @kanso_pressed; }
+scale.ku-scale highlight, switch.ku-switch:checked { background: @kanso_accent; }
+scale.ku-scale slider { background: @kanso_fg; }
+switch.ku-switch slider { background: @kanso_fg; }
+switch.ku-switch:checked slider { background: @kanso_accent_fg; }

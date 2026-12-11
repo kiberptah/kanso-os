@@ -1,0 +1,151 @@
+# Kanso design system · first reference
+
+**Use depth for surfaces, space for grouping and color for state.** Kanso's
+glass, bevels and attached panels give a window its shape. Inside the window,
+people should be able to find the current choice, the next action and keyboard
+focus without reading every label.
+
+These are proposed defaults for native interfaces. The reference is
+[Kanso Studio](../apps/kanso-studio/SPEC.md), an optional developer application.
+Existing apps and toolkit themes retain their current appearance.
+
+## Try it in three minutes
+
+1. Open **Kanso Studio → Sound**. Change devices, mute the slider and expand
+   Advanced audio. Everything uses sample data. Decide which details you
+   needed before opening the expander.
+2. Open **Compare**. Choose the same row on both sides. The left sample
+   combines a selected border, compact labels and explanatory text. The right
+   sample gives each choice more space. Both are live examples.
+3. Switch to **Light**, increase text to 150% and try the **Selection** page
+   using Tab and the arrow keys. Click the percentage to restore system size.
+4. In **CSS lab**, try squared rows and revisit Sound. Edit the rule or clear it.
+   The experiment affects only this process. Close Studio to discard it.
+
+![Framed and quiet device controls in Studio](design-system/studio-compare.png)
+
+## Phase 1 audit
+
+The baseline captures use Kanso Settings 0.1.0-172, Kanso desktop config
+0.1.0-188, Google Sans 10, stock profiles, 1280 × 720 at 1× and a dummy
+audio output. They were taken in an isolated headless Cage session on a black
+background. Use them for spacing, text and control comparisons. Check actual
+blur, noise, contrast over wallpaper and window edges in Wayfire.
+
+| Scene | Dark | Light | What to inspect |
+| --- | --- | --- | --- |
+| Settings · Appearance | [Baseline](design-system/appearance.png) | [Baseline](design-system/appearance-light.png) | Card outlines, repeated instructions and small value fields |
+| Settings · Sound | [Baseline](design-system/sound.png) | [Baseline](design-system/sound-light.png) | Selected border, Default badge, subtitles and button density |
+| Studio · Sound | [Proposal](design-system/studio-sound.png) | [Proposal](design-system/studio-sound-light.png) | The same hierarchy with three simulated devices and advanced options collapsed |
+
+Studio's Sound scene explores the everyday task of picking an output and
+setting a level. The production page also handles routing, profiles, channels,
+diagnostics and testing. A future migration must keep those functions reachable.
+
+| Area | Finding in the current implementation | First experiment |
+| --- | --- | --- |
+| [Settings navigation, cards and actions](../apps/kanso-settings/crates/kanso-settings-ui/src/style.rs) | The sidebar uses a selection fill. Active buttons add a border and a heavier label. A small icon button has a 24 px content minimum plus padding and border. | Use the same quiet selection treatment for comparable choices. Measure the complete clickable allocation. |
+| [Sound](../apps/kanso-settings/crates/kanso-settings-ui/src/pages/sound.rs) and [routing](../apps/kanso-settings/crates/kanso-settings-ui/src/pages/sound_routing.rs) | Device names, metadata, badges, tooltips and help text compete within a row. | Keep device and current value visible. Show distinguishing metadata for duplicate names. Move channel details into a disclosure. |
+| [Volume](../apps/kanso-volume/crates/kanso-volume-ui/src/style.rs) | The active output can combine fill, accent edge, highlighted icon and checkmark. Several controls suppress outlines. | Try one fill, a stable row height and a separate keyboard indicator. Preserve an explicit check when it conveys a distinct default. |
+| [Notifications](../apps/kanso-notifications/crates/kanso-notifications-ui/src/style.rs) | Clear, archive, back and destructive actions have their own compact styling and outline resets. | Check keyboard access and adopt common icon targets before changing the layout. |
+| [Shared type](../configs/skel/.config/kanso/typography.css) | Multiple caption and micro weights make close visual hierarchies easy to create. | Start with the five roles below. Keep existing aliases for compatibility. |
+| [GTK3](../configs/skel/.config/kanso/gtk-3.0.css), [GTK4](../configs/skel/.config/kanso/gtk-4.0.css) and [Qt](../configs/kvantum/) | Overlays share surface styles. Thunar has special selection roles. Kvantum has independent colors, geometry and SVG artwork. | Check Thunar, a standard GTK dialog and a Qt menu separately before changing global selectors. Preserve inactive and multi-selection states. |
+
+## Reference rules
+
+### Materials and layout
+
+| Surface | Use | Treatment |
+| --- | --- | --- |
+| Window | Outermost glass | One Acrylic background and top bevel. Wayfire owns blur. |
+| Elevated | Sidebar or a group that needs separation | Soft fill and a top highlight. Try open spacing first. |
+| Extruded | Flyout attached to an edge | Shared extruded surface, matching parent fill, square seam and bevel opposite the seam. |
+| Recessed | Field or well | Subdued inner fill. Give editable fields a discernible edge. |
+| Interactive | Choice or action | Reveal the target on hover. Keep the hit area stable between states. |
+
+Use logical pixels. Start with **4 / 8 / 12 / 16 / 24 / 32**. Use 4–8
+between closely related elements, 12 between an icon and label, 16–20 inside
+a group, 24 between sections and approximately 32 at the page edge. Prefer
+a single alignment line to repeated dividers. Studio uses 9 px control
+corners and a 14 px elevated panel. Shell and window radii continue to come
+from Settings. Do not edit generated geometry by hand.
+
+### Text
+
+| Purpose | Existing role | Guidance |
+| --- | --- | --- |
+| Page title | `.kanso-page-title` | One per page, 1.65 rem |
+| Section | `.kanso-heading` | One per meaningful group, 1.1 rem |
+| Body | `.kanso-body` | Names, values, controls and essential help, 1 rem |
+| Supporting | `.kanso-body.ku-muted` | Same size, less emphasis. Use only if it adds information. |
+| Caption | `.kanso-caption` | Occasional metadata, 0.9 rem |
+
+Keep action text at body size. Use the user's font and system scaling.
+Reserve micro text for exceptional compact indicators. Technical identifiers
+can use the shared monospace role. Keep errors and important consequences
+visible without depending on a tooltip.
+
+### Controls and interaction
+
+- Start at 36 px for actions and 36 × 36 for icon targets. Use 30 px compact
+  actions for dense toolbars. Rows have a 36 px minimum plus 3 px padding
+  above and below. Let the controls grow with text.
+- Give the primary action a solid accent and its paired foreground. Use a
+  neutral secondary action, a transparent quiet action or an icon with an
+  accessible name. Reserve destructive styling for consequential operations.
+- Use the shared hover and pressed fills. A selected row uses the active tint
+  with a matching icon. Selected hover strengthens the fill. Keep the label
+  stable. A default, a selection and keyboard focus may describe different rows.
+- Draw a separate 2 px focus indication for keyboard users. Test focus on
+  selected and unselected rows. Check high contrast on solid primary fills.
+  Keep disabled controls recognizable and out of keyboard navigation.
+- Use a short 120 ms fill transition. Avoid movement or resizing on hover.
+
+## Phase 2 implementation and ownership
+
+| Decision | Owner |
+| --- | --- |
+| Material palette and user settings | [Settings core](../apps/kanso-settings/crates/kanso-settings-core/src/acrylic.rs) and the [shared CSS files](../configs/skel/.config/kanso/) |
+| Native components, common sizes and states | [kanso-ui](../apps/kanso-studio/crates/kanso-ui/src/lib.rs) and [component CSS](../apps/kanso-studio/crates/kanso-ui/src/components.css) |
+| Sample data, scenes and demonstrations | [Studio pages](../apps/kanso-studio/crates/kanso-studio-ui/src/pages.rs) |
+| Toolkit equivalents | GTK overlays and Kvantum themes, reviewed against the same examples |
+
+Studio hosts the first consumer of the independent GTK3 library. The library
+has no dependency on Studio. A native consumer can depend on the crate by
+path, load `kanso_ui::CSS` after existing theme layers and use `choices`,
+`setting`, `section`, `button`, `icon_button` and `slider`. Include the crate
+and its workspace manifest in that consumer's package sources when migrating.
+Keep page layout in the application and reusable widget behavior in the
+library. Third-party apps only reflect the parts their toolkit exposes.
+
+The desktop's active palette lives behind `~/.config/kanso/tokens.css`.
+Studio reads the corresponding mode files directly so it can preview either
+mode without changing that import. It layers the selected user palette over
+the installed defaults, loads typography, extrusions and geometry, then
+applies shared components, gallery styles, an optional file and the CSS lab.
+A CSS parse error keeps the previous provider active. Dark and Light preview
+changes do not change the compositor, wallpaper or other applications.
+
+## Repeat a review
+
+Use `kanso-studio --page sound --mode dark` and repeat in Light. Other page
+IDs are listed by `--help`. To edit the shared component stylesheet directly
+from the repository, launch the following command and save edits in your editor.
+
+```sh
+kanso-studio --page compare --css apps/kanso-studio/crates/kanso-ui/src/components.css
+```
+
+The watched sheet is an override. Rebuild to check a deletion from the
+embedded stylesheet. Run the [Studio checks](../apps/kanso-studio/SPEC.md)
+and compare resting, hover, pressed, disabled, selected and focused controls.
+Repeat with a narrow window, long labels, 150% text, higher display scaling,
+and bright, dark and busy wallpapers. Check keyboard navigation and verify
+that inactive selections remain legible. Capture only the app under test.
+
+For packaging, run `scripts/stage-studio.sh /tmp/kanso-studio-src.tar.gz`.
+Update the package checksum and release when the archived sources change.
+The package is optional and has a desktop entry. It stays off the default ISO.
+
+The next adoption review is Settings Sound followed by the Volume flyout.
+Decide which states and sizes to keep in Studio before migrating either.

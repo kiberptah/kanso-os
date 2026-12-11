@@ -1,0 +1,1 @@
+Add optional Kanso Studio with a shared GTK3 component library, interactive Sound and comparison scenes, local Dark/Light previews and a live CSS lab. Document the design system and capture Settings baselines in both modes.

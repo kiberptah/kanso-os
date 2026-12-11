@@ -1,0 +1,128 @@
+//! Reusable GTK3 components. Load CSS after the shared Kanso theme layers.
+use gtk::prelude::*;
+use gtk::{Box, Button, IconSize, Image, Label, Orientation};
+
+pub const CSS: &str = include_str!("components.css");
+pub const GAP: i32 = 12;
+pub const SECTION: i32 = 24;
+
+pub fn styled<T: IsA<gtk::Widget>>(widget: T, classes: &str) -> T {
+    for class in classes.split_whitespace() {
+        widget.style_context().add_class(class);
+    }
+    widget
+}
+
+pub fn row() -> Box {
+    Box::new(Orientation::Horizontal, GAP)
+}
+
+pub fn column(gap: i32) -> Box {
+    Box::new(Orientation::Vertical, gap)
+}
+
+pub fn label(text: &str, role: &str) -> Label {
+    let l = styled(Label::new(Some(text)), role);
+    l.set_xalign(0.);
+    l
+}
+
+pub fn body(text: &str) -> Label {
+    label(text, "kanso-body")
+}
+
+pub fn supporting(text: &str) -> Label {
+    let l = label(text, "kanso-body ku-muted");
+    l.set_line_wrap(true);
+    l.set_max_width_chars(55);
+    l
+}
+
+pub fn section(title: &str) -> Box {
+    let panel = column(GAP);
+    panel.add(&label(title, "kanso-heading"));
+    panel
+}
+
+pub fn setting(title: &str, control: &impl IsA<gtk::Widget>) -> Box {
+    let line = row();
+    let name = body(title);
+    name.set_line_wrap(true);
+    line.pack_start(&name, true, true, 0);
+    control.set_valign(gtk::Align::Center);
+    if let Some(accessible) = control.accessible() {
+        accessible.set_name(title);
+    }
+    line.add(control);
+    line
+}
+
+#[derive(Clone, Copy)]
+pub enum Action {
+    Primary,
+    Secondary,
+    Quiet,
+    Destructive,
+}
+
+pub fn button(text: &str, action: Action) -> Button {
+    let class = match action {
+        Action::Primary => "ku-primary",
+        Action::Secondary => "ku-secondary",
+        Action::Quiet => "ku-quiet",
+        Action::Destructive => "ku-destructive",
+    };
+    styled(
+        styled(Button::with_label(text), "ku-button kanso-body-medium"),
+        class,
+    )
+}
+
+pub fn icon(name: &str) -> Image {
+    Image::from_icon_name(Some(name), IconSize::Button)
+}
+
+pub fn icon_button(name: &str, description: &str) -> Button {
+    let b = styled(Button::new(), "ku-button ku-quiet ku-icon");
+    b.set_always_show_image(true);
+    b.set_image(Some(&icon(name)));
+    b.set_tooltip_text(Some(description));
+    if let Some(accessible) = b.accessible() {
+        accessible.set_name(description);
+    }
+    b
+}
+
+/// Single selection with GTK's keyboard navigation and selection semantics.
+pub fn choices(items: &[(&str, &str)], initial: usize) -> gtk::ListBox {
+    choices_with_role(items, initial, "kanso-body")
+}
+
+pub fn choices_with_role(items: &[(&str, &str)], initial: usize, role: &str) -> gtk::ListBox {
+    let list = styled(gtk::ListBox::new(), "ku-choices");
+    list.set_selection_mode(gtk::SelectionMode::Browse);
+    for &(symbol, text) in items {
+        let line = row();
+        line.add(&icon(symbol));
+        line.add(&label(text, role));
+        let item = gtk::ListBoxRow::new();
+        item.add(&line);
+        list.add(&item);
+    }
+    list.select_row(list.row_at_index(initial as i32).as_ref());
+    list
+}
+
+pub fn slider(value: f64, name: &str) -> gtk::Scale {
+    let scale = styled(
+        gtk::Scale::with_range(Orientation::Horizontal, 0., 100., 1.),
+        "ku-scale",
+    );
+    scale.set_draw_value(false);
+    scale.set_value(value);
+    scale.set_hexpand(true);
+    if let Some(accessible) = scale.accessible() {
+        accessible.set_name(name);
+    }
+    scale
+}

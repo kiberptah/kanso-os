@@ -1,0 +1,9 @@
+[package]
+name = "kanso-ui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+gtk = "0.18"

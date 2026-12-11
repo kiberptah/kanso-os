@@ -1,0 +1,48 @@
+window.studio.background {
+    background: @kanso_bg;
+    color: @kanso_fg;
+}
+.studio-sidebar {
+    background: @kanso_bg_elevated;
+    padding: 26px 14px 18px;
+}
+.studio-brand { padding: 0 10px; color: @kanso_fg; }
+.studio-mark { color: @kanso_accent_text; }
+.studio-header { padding: 22px 34px 18px; }
+.studio-page { padding: 4px 34px 32px; }
+.studio viewport, .studio scrolledwindow { background: transparent; border: 0; }
+.studio-modes { background: @kanso_bg_recessed; padding: 4px; border-radius: 12px; }
+.studio-hero {
+    background-image: linear-gradient(115deg, @kanso_accent_subtle, @kanso_control_bg);
+    padding: 20px 24px;
+}
+.studio-badge { background: @kanso_active; border-radius: 32px; min-width: 52px; min-height: 52px; color: @kanso_accent_text; }
+.studio-error { color: @kanso_urgent; padding: 10px 34px; }
+.studio-swatch { min-width: 68px; min-height: 38px; border-radius: 8px; }
+.studio-accent { background: @kanso_accent; }
+.studio-active { background: @kanso_active; }
+.studio-fg { background: @kanso_fg; }
+.studio-muted { background: @kanso_fg_muted; }
+.studio-edge { background: @kanso_control_edge; }
+.studio-urgent { background: @kanso_urgent; }
+.studio-bevel { background: @kanso_top_bevel; }
+.studio-recessed { background: @kanso_bg_recessed; border-radius: 10px; }
+.studio-acrylic { background: @kanso_bg; border-radius: 10px; box-shadow: inset 0 2px @kanso_top_bevel; }
+.studio-sample { padding: 20px; }
+.studio-backdrop {
+    background-image: linear-gradient(135deg, @kanso_accent_subtle, @kanso_accent_hover, @kanso_bg_recessed);
+    padding: 24px; border-radius: 16px;
+}
+.studio-backdrop.bright { background: @kanso_close_fg; }
+.studio-backdrop.dim { background: @kanso_shadow; }
+.studio-dense list.ku-choices row { padding: 0 8px; min-height: 32px; }
+.studio-dense list.ku-choices row:selected {
+    box-shadow: inset 0 0 0 1px @kanso_accent;
+    font-weight: 700;
+}
+.studio-dense button.ku-button { min-height: 28px; min-width: 28px; border: 1px solid @kanso_border; }
+.studio-editor { background: @kanso_bg_recessed; color: @kanso_fg; border-radius: 10px; }
+.studio-editor { padding: 14px; }
+.studio-editor text { background: transparent; color: @kanso_fg; }
+button.ku-button.studio-focus-sample { box-shadow: inset 0 0 0 2px @kanso_focus_ring; }
+button.ku-button.ku-primary.studio-focus-sample { box-shadow: inset 0 0 0 2px @kanso_accent_fg; }

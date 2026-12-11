@@ -1,0 +1,427 @@
+mod pages;
+
+use clap::Parser;
+use gtk::prelude::*;
+use gtk::{gdk, gio, glib, Box, CssProvider, Settings, StyleContext};
+use kanso_studio_core::{check, Mode, Sources};
+use kanso_ui::*;
+use std::cell::{Cell, RefCell};
+use std::path::PathBuf;
+use std::rc::Rc;
+
+const STUDIO: &str = include_str!("studio.css");
+const PAGES: &[(&str, &str, &str)] = &[
+    ("sound", "audio-volume-high-symbolic", "Sound"),
+    ("compare", "view-dual-symbolic", "Compare"),
+    (
+        "foundations",
+        "preferences-desktop-theme-symbolic",
+        "Foundations",
+    ),
+    ("materials", "view-grid-symbolic", "Materials"),
+    ("type", "preferences-desktop-font-symbolic", "Typography"),
+    ("buttons", "input-mouse-symbolic", "Buttons"),
+    ("inputs", "input-keyboard-symbolic", "Inputs"),
+    ("selection", "view-list-symbolic", "Selection"),
+    (
+        "overlays",
+        "preferences-system-notifications-symbolic",
+        "Overlays",
+    ),
+    ("lab", "applications-development-symbolic", "CSS lab"),
+];
+
+#[derive(Parser)]
+#[command(
+    version,
+    about = "Explore the Kanso design system using simulated data"
+)]
+struct Args {
+    #[arg(long, default_value="sound", value_parser=clap::builder::PossibleValuesParser::new(PAGES.iter().map(|p| p.0)))]
+    page: String,
+    #[arg(long, value_parser=["dark", "light"])]
+    mode: Option<String>,
+    /// Watch an additional GTK3 stylesheet
+    #[arg(long)]
+    css: Option<PathBuf>,
+    /// Validate theme inputs without opening a display
+    #[arg(long, alias = "dry-run")]
+    check: bool,
+}
+
+struct Preview {
+    sources: Sources,
+    mode: Cell<Mode>,
+    editor: gtk::TextBuffer,
+    error: gtk::Label,
+    provider: RefCell<Option<CssProvider>>,
+    previous: RefCell<Option<Result<String, String>>>,
+}
+
+impl Preview {
+    fn new(sources: Sources, mode: Mode) -> Rc<Self> {
+        let preview = Rc::new(Preview {
+            sources,
+            mode: Cell::new(mode),
+            editor: gtk::TextBuffer::new(gtk::TextTagTable::NONE),
+            provider: RefCell::new(None),
+            previous: RefCell::new(None),
+            error: styled(supporting(""), "studio-error"),
+        });
+        preview.error.set_no_show_all(true);
+        preview
+    }
+
+    fn watch(self: &Rc<Self>) -> Result<Vec<gio::FileMonitor>, String> {
+        // File monitors survive editors that replace a file with an atomic rename.
+        let mut monitors = Vec::new();
+        let mut paths = Vec::new();
+        for dir in [&self.sources.base, &self.sources.user] {
+            for name in [
+                "tokens-dark.css",
+                "tokens-light.css",
+                "typography.css",
+                "extruded.css",
+                "geometry.css",
+            ] {
+                paths.push(dir.join(name));
+            }
+        }
+        paths.extend(self.sources.extra.iter().cloned());
+        for path in paths {
+            let monitor = gio::File::for_path(&path)
+                .monitor_file(gio::FileMonitorFlags::NONE, gio::Cancellable::NONE)
+                .map_err(|e| format!("Cannot watch {} — {e}", path.display()))?;
+            let preview = self.clone();
+            monitor.connect_changed(move |_, _, _, _| preview.refresh());
+            monitors.push(monitor);
+        }
+        let weak = Rc::downgrade(self);
+        let pending = Rc::new(Cell::new(None::<glib::SourceId>));
+        self.editor.connect_changed(move |_| {
+            if let Some(id) = pending.take() {
+                id.remove();
+            }
+            let timer = pending.clone();
+            let state = weak.clone();
+            pending.replace(Some(glib::timeout_add_local_once(
+                std::time::Duration::from_millis(220),
+                move || {
+                    timer.take();
+                    if let Some(preview) = state.upgrade() {
+                        preview.refresh();
+                    }
+                },
+            )));
+        });
+        Ok(monitors)
+    }
+
+    fn combined(&self) -> Result<String, String> {
+        let theme = self.sources.theme(self.mode.get())?;
+        let extra = self.sources.extra_css()?;
+        let (start, end) = self.editor.bounds();
+        let lab = self.editor.text(&start, &end, false).unwrap_or_default();
+        let css = format!("{}\n{STUDIO}\n{extra}\n{lab}", CSS);
+        check(&theme, &css)?;
+        Ok(format!("{theme}\n{css}"))
+    }
+
+    fn apply(&self, css: &str) -> Result<(), String> {
+        let provider = CssProvider::new();
+        provider
+            .load_from_data(css.as_bytes())
+            .map_err(|e| e.to_string())?;
+        let screen = gdk::Screen::default().unwrap();
+        let settings = Settings::default().unwrap();
+        let (theme, icons) = match self.mode.get() {
+            Mode::Dark => ("Kanso-a-dark", "Kanso-Dark"),
+            Mode::Light => ("Kanso-a", "Kanso-Light"),
+        };
+        settings.set_gtk_theme_name(Some(theme));
+        settings.set_gtk_icon_theme_name(Some(icons));
+        StyleContext::add_provider_for_screen(
+            &screen,
+            &provider,
+            gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
+        );
+        if let Some(old) = self.provider.replace(Some(provider)) {
+            StyleContext::remove_provider_for_screen(&screen, &old);
+        }
+        Ok(())
+    }
+
+    fn refresh(&self) {
+        let next = self.combined();
+        if self.previous.borrow().as_ref() == Some(&next) {
+            return;
+        }
+        match next
+            .as_deref()
+            .map_err(Clone::clone)
+            .and_then(|css| self.apply(css))
+        {
+            Ok(()) => self.error.hide(),
+            Err(message) => {
+                self.error.set_text(&format!("Preview paused — {message}"));
+                self.error.show();
+                eprintln!("kanso-studio: {message}");
+            }
+        }
+        self.previous.replace(Some(next));
+    }
+}
+
+fn modes(preview: &Rc<Preview>) -> Box {
+    let line = styled(row(), "studio-modes");
+    line.set_spacing(4);
+    line.set_homogeneous(true);
+    let dark = gtk::RadioButton::with_label("Dark");
+    let light = gtk::RadioButton::with_label_from_widget(&dark, "Light");
+    for (mode, b) in [(Mode::Dark, dark), (Mode::Light, light)] {
+        b.set_mode(false);
+        b.set_active(preview.mode.get() == mode);
+        let state = preview.clone();
+        b.connect_toggled(move |b| {
+            if b.is_active() {
+                state.mode.set(mode);
+                state.refresh();
+            }
+        });
+        line.add(&styled(b, "ku-button ku-compact"));
+    }
+    line
+}
+
+fn zoom() -> Box {
+    let line = row();
+    line.set_spacing(4);
+    let settings = Settings::default().unwrap();
+    let font = settings.gtk_font_name().unwrap();
+    let original = gtk::pango::FontDescription::from_string(&font);
+    let percent = Rc::new(Cell::new(100));
+    let value = button("100%", Action::Quiet);
+    value.set_tooltip_text(Some("Restore system text size"));
+    for (symbol, description, delta) in [
+        ("zoom-out-symbolic", "Smaller text", -10),
+        ("", "", 0),
+        ("zoom-in-symbolic", "Larger text", 10),
+    ] {
+        let b = if delta == 0 {
+            value.clone()
+        } else {
+            icon_button(symbol, description)
+        };
+        let font = original.clone();
+        let base = original.size();
+        let level = percent.clone();
+        let caption = value.downgrade();
+        b.connect_clicked(move |_| {
+            let n = if delta == 0 {
+                100
+            } else {
+                (level.get() + delta).clamp(90, 150)
+            };
+            level.set(n);
+            if let Some(caption) = caption.upgrade() {
+                caption.set_label(&format!("{n}%"));
+            }
+            let mut scaled = font.clone();
+            scaled.set_size(base * n / 100);
+            Settings::default()
+                .unwrap()
+                .set_gtk_font_name(Some(&scaled.to_string()));
+        });
+        line.add(&b);
+    }
+    line
+}
+
+fn scroll(child: &impl IsA<gtk::Widget>) -> gtk::ScrolledWindow {
+    let view = gtk::ScrolledWindow::new(gtk::Adjustment::NONE, gtk::Adjustment::NONE);
+    view.set_policy(gtk::PolicyType::Automatic, gtk::PolicyType::Automatic);
+    view.add(child);
+    view
+}
+
+fn run(page: &str, mode: Mode, sources: Sources) -> Result<(), String> {
+    gtk::init().map_err(|e| e.to_string())?;
+    let window = styled(gtk::Window::new(gtk::WindowType::Toplevel), "studio");
+    window.set_title("Kanso Studio");
+    window.set_default_size(1024, 740);
+    window.set_icon_name(Some("kanso-studio"));
+    if let Some(visual) = gdk::Screen::default().unwrap().rgba_visual() {
+        window.set_visual(Some(&visual));
+    }
+    window.connect_destroy(|_| gtk::main_quit());
+    let preview = Preview::new(sources, mode);
+    let layout = row();
+    layout.set_spacing(0);
+    let sidebar = styled(column(SECTION), "studio-sidebar");
+    sidebar.set_width_request(214);
+    let brand = styled(row(), "studio-brand");
+    brand.add(&pages::mark());
+    brand.add(&label("Kanso Studio", "kanso-subtitle"));
+    sidebar.add(&brand);
+    let items = PAGES
+        .iter()
+        .map(|&(_, icon, title)| (icon, title))
+        .collect::<Vec<_>>();
+    let index = PAGES.iter().position(|p| p.0 == page).unwrap();
+    let nav = choices(&items, index);
+    let rail = scroll(&nav);
+    rail.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
+    sidebar.pack_start(&rail, true, true, 0);
+    sidebar.add(&modes(&preview));
+    layout.add(&sidebar);
+    let content = styled(column(0), "studio-content");
+    let header = styled(row(), "studio-header");
+    let title = label(PAGES[index].2, "kanso-page-title");
+    header.pack_start(&title, true, true, 0);
+    header.add(&zoom());
+    content.add(&header);
+    content.add(&preview.error);
+    let stack = gtk::Stack::new();
+    stack.set_homogeneous(false);
+    for &(id, _, _) in PAGES {
+        let child = styled(pages::build(id, &preview.editor), "studio-page");
+        stack.add_named(&scroll(&child), id);
+    }
+    content.pack_start(&stack, true, true, 0);
+    layout.pack_start(&content, true, true, 0);
+    window.add(&layout);
+    let displayed = stack.clone();
+    nav.connect_row_selected(move |_, selected| {
+        if let Some(item) = selected {
+            let (id, _, name) = PAGES[item.index() as usize];
+            title.set_text(name);
+            displayed.set_visible_child_name(id);
+        }
+    });
+    // Give malformed external experiments a usable starting point.
+    if preview.sources.extra.is_some() {
+        let theme = preview.sources.theme(mode)?;
+        preview.apply(&format!("{theme}\n{CSS}\n{STUDIO}"))?;
+    }
+    preview.refresh();
+    window.show_all();
+    nav.select_row(nav.row_at_index(index as i32).as_ref());
+    stack.set_visible_child_name(page);
+    window.set_focus_visible(false);
+    let _monitors = preview.watch()?;
+    gtk::main();
+    Ok(())
+}
+
+fn main() -> std::process::ExitCode {
+    let args = Args::parse();
+    let sources = Sources {
+        base: "/etc/skel/.config/kanso".into(),
+        user: std::env::var_os("XDG_CONFIG_HOME")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| {
+                PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".config")
+            })
+            .join("kanso"),
+        extra: args.css,
+    };
+    let mode = match args.mode.as_deref() {
+        Some("light") => Mode::Light,
+        Some("dark") => Mode::Dark,
+        _ => sources.initial_mode(),
+    };
+    let result = if args.check {
+        Mode::ALL.into_iter().try_for_each(|m| {
+            let css = format!("{CSS}\n{STUDIO}\n{}", sources.extra_css()?);
+            check(&sources.theme(m)?, &css)?;
+            println!("{} theme inputs OK", m.name());
+            Ok::<_, String>(())
+        })
+    } else {
+        run(&args.page, mode, sources)
+    };
+    if let Err(e) = result {
+        eprintln!("kanso-studio: {e}");
+        return std::process::ExitCode::FAILURE;
+    }
+    std::process::ExitCode::SUCCESS
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cli_and_page_catalog_agree() {
+        for (page, _, _) in PAGES {
+            let args = Args::try_parse_from(["studio", "--page", page, "--dry-run"]).unwrap();
+            assert!(args.check);
+            assert_eq!(args.page, *page);
+        }
+        assert!(Args::try_parse_from(["studio", "--page", "missing"]).is_err());
+        assert!(Args::try_parse_from(["studio", "--mode", "missing"]).is_err());
+    }
+
+    #[test]
+    #[ignore = "requires a GTK display"]
+    fn gallery_interactions() {
+        gtk::init().unwrap();
+        let base = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../../configs/skel/.config/kanso");
+        let preview = Preview::new(
+            Sources {
+                user: base.join("missing-user"),
+                base,
+                extra: None,
+            },
+            Mode::Dark,
+        );
+        preview.refresh();
+        pages::verify_mute();
+        let dark = preview.provider.borrow().clone().unwrap();
+        let controls = modes(&preview);
+        let light = controls.children()[1]
+            .clone()
+            .downcast::<gtk::RadioButton>()
+            .unwrap();
+        light.set_active(true);
+        assert_eq!(preview.mode.get(), Mode::Light);
+        let good = preview.provider.borrow().clone().unwrap();
+        assert_ne!(dark, good);
+        preview.editor.set_text("button { bad-attribute: 123; }");
+        preview.refresh();
+        assert!(preview.error.is_visible());
+        assert_eq!(*preview.provider.borrow(), Some(good.clone()));
+        preview
+            .editor
+            .set_text("button.ku-button { border-radius: 0; }");
+        preview.refresh();
+        assert!(!preview.error.is_visible());
+        assert_ne!(*preview.provider.borrow(), Some(good));
+
+        let zoom = zoom();
+        let controls = zoom
+            .children()
+            .into_iter()
+            .map(|w| w.downcast::<gtk::Button>().unwrap())
+            .collect::<Vec<_>>();
+        for _ in 0..6 {
+            controls[2].emit_clicked();
+        }
+        assert_eq!(controls[1].label().as_deref(), Some("150%"));
+        let window = gtk::OffscreenWindow::new();
+        window.set_default_size(850, 600);
+        for (id, _, _) in PAGES {
+            let child = scroll(&pages::build(id, &preview.editor));
+            window.add(&child);
+            window.show_all();
+            while gtk::events_pending() {
+                gtk::main_iteration_do(false);
+            }
+            assert!(child.allocated_height() > 0);
+            window.remove(&child);
+        }
+        controls[1].emit_clicked();
+        assert_eq!(controls[1].label().as_deref(), Some("100%"));
+    }
+}

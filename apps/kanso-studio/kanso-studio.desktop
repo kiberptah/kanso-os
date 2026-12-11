@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Kanso Studio
+Comment=Explore Kanso controls and preview GTK styles
+Exec=kanso-studio
+Icon=kanso-studio
+Categories=Development;GTK;
+Keywords=Design;Theme;CSS;Components;
+Terminal=false

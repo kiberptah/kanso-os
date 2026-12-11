@@ -1,0 +1,484 @@
+use gtk::prelude::*;
+use gtk::{Box, DrawingArea, TextBuffer};
+use kanso_ui::{Action::*, *};
+
+pub fn build(id: &str, editor: &TextBuffer) -> Box {
+    match id {
+        "sound" => sound(),
+        "compare" => compare(),
+        "foundations" => foundations(),
+        "materials" => materials(),
+        "type" => typography(),
+        "buttons" => buttons(),
+        "inputs" => inputs(),
+        "selection" => selection(),
+        "overlays" => overlays(),
+        "lab" => lab(editor),
+        _ => unreachable!(),
+    }
+}
+
+pub fn mark() -> DrawingArea {
+    let area = styled(DrawingArea::new(), "studio-mark");
+    area.set_size_request(32, 32);
+    area.connect_draw(|canvas, cr| {
+        let c = canvas.style_context().color(gtk::StateFlags::NORMAL);
+        cr.translate(16., f64::from(canvas.allocated_height()) / 2.);
+        cr.set_line_join(gtk::cairo::LineJoin::Round);
+        cr.set_line_width(3.);
+        for (dy, opacity) in [(7., 0.4), (0., 0.7), (-7., 1.)] {
+            cr.set_source_rgba(c.red(), c.green(), c.blue(), opacity);
+            cr.move_to(-13., dy);
+            cr.line_to(0., dy + 6.);
+            cr.line_to(13., dy);
+            if dy < 0. {
+                cr.line_to(0., dy - 6.);
+                cr.close_path();
+                let _ = cr.fill_preserve();
+            }
+            let _ = cr.stroke();
+        }
+        gtk::glib::Propagation::Proceed
+    });
+    area
+}
+
+const DEVICES: &[(&str, &str)] = &[
+    ("audio-headphones-symbolic", "Studio headphones"),
+    ("audio-speakers-symbolic", "Desk speakers"),
+    ("video-display-symbolic", "Display audio"),
+];
+
+fn volume() -> Box {
+    let line = row();
+    let mute = icon_button("audio-volume-high-symbolic", "Mute preview");
+    let slider = slider(68., "Preview volume");
+    let value = label("68%", "kanso-body-medium");
+    value.set_width_chars(5);
+    value.set_xalign(1.);
+    line.add(&mute);
+    line.pack_start(&slider, true, true, 0);
+    line.add(&value);
+    let muted = slider.clone();
+    mute.connect_clicked(move |b| {
+        let was_muted = !muted.is_sensitive();
+        muted.set_sensitive(was_muted);
+        b.set_image(Some(&icon(if was_muted {
+            "audio-volume-high-symbolic"
+        } else {
+            "audio-volume-muted-symbolic"
+        })));
+        let name = if was_muted {
+            "Mute preview"
+        } else {
+            "Unmute preview"
+        };
+        b.set_tooltip_text(Some(name));
+        if let Some(a) = b.accessible() {
+            a.set_name(name);
+        }
+    });
+    slider.connect_value_changed(move |s| value.set_text(&format!("{:.0}%", s.value())));
+    line
+}
+
+fn toggle(on: bool) -> gtk::Switch {
+    let b = styled(gtk::Switch::new(), "ku-switch");
+    b.set_active(on);
+    b
+}
+
+fn sound() -> Box {
+    let page = column(SECTION);
+    let panel = styled(column(16), "ku-panel studio-hero");
+    let top = row();
+    let badge = styled(icon(DEVICES[0].0), "studio-badge");
+    badge.set_pixel_size(24);
+    top.add(&badge);
+    let caption = column(3);
+    caption.add(&supporting("Output volume"));
+    let name = label(DEVICES[0].1, "kanso-subtitle");
+    caption.add(&name);
+    top.pack_start(&caption, true, true, 0);
+    panel.add(&top);
+    panel.add(&volume());
+    page.add(&panel);
+    let section = section("Output device");
+    let devices = choices(DEVICES, 0);
+    devices.connect_row_selected(move |_, item| {
+        if let Some(item) = item {
+            let (symbol, text) = DEVICES[item.index() as usize];
+            badge.set_from_icon_name(Some(symbol), gtk::IconSize::Dialog);
+            name.set_text(text);
+        }
+    });
+    section.add(&devices);
+    page.add(&section);
+    let options = column(GAP);
+    options.add(&setting("Play system sounds", &toggle(true)));
+    let advanced = gtk::Expander::new(Some("Advanced audio"));
+    let extra = column(GAP);
+    extra.set_margin_top(GAP);
+    extra.add(&setting("Left / right balance", &slider(50., "Balance")));
+    extra.add(&setting("Mono audio", &toggle(false)));
+    advanced.add(&extra);
+    options.add(&advanced);
+    page.add(&options);
+    page.add(&supporting(
+        "Interactive preview only. Your audio settings stay unchanged.",
+    ));
+    page
+}
+
+fn compare() -> Box {
+    let page = column(SECTION);
+    let pair = row();
+    pair.set_homogeneous(true);
+    for (heading, dense) in [("Framed", true), ("Quiet", false)] {
+        let group = styled(section(heading), "ku-panel");
+        if dense {
+            styled(group.clone(), "studio-dense");
+            group.add(&label(
+                "Choose the default audio output device.",
+                "kanso-caption ku-muted",
+            ));
+        }
+        let list = if dense {
+            choices_with_role(DEVICES, 0, "kanso-caption-strong")
+        } else {
+            choices(DEVICES, 0)
+        };
+        group.add(&list);
+        if dense {
+            group.add(&label(
+                "Master volume for the active output device.",
+                "kanso-caption ku-muted",
+            ));
+        }
+        group.add(&volume());
+        pair.add(&group);
+    }
+    page.add(&pair);
+    page.add(&supporting("Try both lists with the mouse and the arrow keys. The quiet version uses a single fill for selection and keeps the outline for keyboard focus."));
+    page
+}
+
+fn foundations() -> Box {
+    let page = column(SECTION);
+    let colors = section("Semantic colors");
+    for (title, name, class) in [
+        ("Accent", "kanso_accent", "studio-accent"),
+        ("Selection", "kanso_active", "studio-active"),
+        ("Text", "kanso_fg", "studio-fg"),
+        ("Supporting text", "kanso_fg_muted", "studio-muted"),
+        ("Control edge", "kanso_control_edge", "studio-edge"),
+        ("Top bevel", "kanso_top_bevel", "studio-bevel"),
+        ("Destructive", "kanso_urgent", "studio-urgent"),
+    ] {
+        let line = row();
+        line.add(&styled(styled(column(0), "studio-swatch"), class));
+        line.pack_start(&body(title), true, true, 0);
+        let token = label(&format!("@{name}"), "kanso-monospace ku-muted");
+        token.set_selectable(true);
+        line.add(&token);
+        colors.add(&line);
+    }
+    page.add(&colors);
+    let spaces = section("Spacing");
+    let line = row();
+    for px in [4, 8, GAP, 16, SECTION, 32] {
+        let bar = styled(column(0), "studio-accent");
+        bar.set_size_request(px, 20);
+        line.add(&bar);
+        line.add(&body(&px.to_string()));
+    }
+    spaces.add(&line);
+    page.add(&spaces);
+    page
+}
+
+fn materials() -> Box {
+    let page = column(SECTION);
+    let samples = styled(column(20), "studio-backdrop");
+    let backdrop = gtk::ComboBoxText::new();
+    for s in ["Tinted gradient", "Bright", "Dim"] {
+        backdrop.append_text(s);
+    }
+    backdrop.set_active(Some(0));
+    let context = samples.style_context();
+    backdrop.connect_changed(move |combo| {
+        context.remove_class("bright");
+        context.remove_class("dim");
+        match combo.active() {
+            Some(1) => context.add_class("bright"),
+            Some(2) => context.add_class("dim"),
+            _ => {}
+        }
+    });
+    page.add(&setting("Backdrop", &backdrop));
+    let surface = styled(column(SECTION), "studio-acrylic studio-sample");
+    surface.add(&label("Acrylic window", "kanso-heading"));
+    let pair = row();
+    pair.set_homogeneous(true);
+    let panel = styled(column(GAP), "ku-panel");
+    panel.add(&body("Elevated panel"));
+    let well = styled(column(0), "studio-recessed studio-sample");
+    well.add(&body("Recessed well"));
+    panel.add(&well);
+    pair.add(&panel);
+    let shell = column(0);
+    let menu = styled(column(GAP), "kanso-extruded seam-bottom studio-sample");
+    menu.add(&body("Attached flyout"));
+    menu.add(&volume());
+    shell.add(&menu);
+    let bar = styled(column(0), "kanso-extruded seam-top studio-sample");
+    bar.add(&body("Parent surface"));
+    shell.add(&bar);
+    pair.add(&shell);
+    surface.add(&pair);
+    samples.add(&surface);
+    page.add(&samples);
+    page.add(&supporting("The samples use Kanso’s real surface layers. Wayfire applies blur behind the outer window."));
+    page
+}
+
+fn typography() -> Box {
+    let page = column(SECTION);
+    for (name, role, sample) in [
+        ("Page title", "kanso-page-title", "Sound settings"),
+        ("Section", "kanso-heading", "Output device"),
+        ("Body", "kanso-body", "Studio headphones"),
+        (
+            "Supporting",
+            "kanso-body ku-muted",
+            "Connect a device to see it here.",
+        ),
+        ("Caption", "kanso-caption ku-muted", "48 kHz · Stereo"),
+        ("Monospace", "kanso-monospace", "audio.output.default"),
+    ] {
+        let group = column(8);
+        let line = row();
+        line.pack_start(&body(name), true, true, 0);
+        line.add(&label(role, "kanso-monospace ku-muted"));
+        group.add(&line);
+        group.add(&label(sample, role));
+        page.add(&group);
+    }
+    page
+}
+
+fn buttons() -> Box {
+    let page = column(SECTION);
+    let family = section("Actions");
+    let actions = row();
+    let result = supporting("Choose an action to test its response.");
+    for (name, action) in [
+        ("Apply", Primary),
+        ("Cancel", Secondary),
+        ("Later", Quiet),
+        ("Remove", Destructive),
+    ] {
+        let b = button(name, action);
+        let feedback = result.clone();
+        b.connect_clicked(move |_| {
+            feedback.set_text(&format!("“{name}” activated in the preview."))
+        });
+        actions.add(&b);
+    }
+    let add = icon_button("list-add-symbolic", "Add");
+    let message = result.clone();
+    add.connect_clicked(move |_| message.set_text("“Add” activated in the preview."));
+    actions.add(&add);
+    family.add(&actions);
+    family.add(&result);
+    page.add(&family);
+    let examples = section("Interaction states");
+    examples.set_halign(gtk::Align::Start);
+    let matrix = gtk::Grid::new();
+    matrix.set_column_spacing(32);
+    matrix.set_row_spacing(10);
+    for (n, (name, flag)) in [
+        ("Resting", gtk::StateFlags::NORMAL),
+        ("Hovered", gtk::StateFlags::PRELIGHT),
+        ("Pressed", gtk::StateFlags::ACTIVE),
+        ("Focused", gtk::StateFlags::FOCUSED),
+        ("Disabled", gtk::StateFlags::INSENSITIVE),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let line = row();
+        for action in [Quiet, Secondary, Primary, Destructive] {
+            let b = button("Action", action);
+            b.set_can_focus(false);
+            if flag == gtk::StateFlags::FOCUSED {
+                // GTK only paints a native outline on the widget holding keyboard focus.
+                b.style_context().add_class("studio-focus-sample");
+            } else {
+                b.set_state_flags(flag, false);
+            }
+            line.add(&b);
+        }
+        let n = n as i32;
+        matrix.attach(&body(name), 0, n, 1, 1);
+        matrix.attach(&line, 1, n, 1, 1);
+    }
+    examples.add(&matrix);
+    page.add(&examples);
+    page
+}
+
+fn inputs() -> Box {
+    let page = column(SECTION);
+    let form = section("Device preferences");
+    let device = styled(gtk::Entry::new(), "ku-entry");
+    device.set_text("Studio headphones");
+    form.add(&setting("Name", &device));
+    let profile = gtk::ComboBoxText::new();
+    for title in ["Stereo", "Mono", "Surround"] {
+        profile.append_text(title);
+    }
+    profile.set_active(Some(0));
+    form.add(&setting("Profile", &profile));
+    let limit = toggle(true);
+    let volume = slider(75., "Volume limit");
+    limit
+        .bind_property("active", &volume, "sensitive")
+        .sync_create()
+        .build();
+    form.add(&setting("Limit volume", &limit));
+    form.add(&volume);
+    let search = section("Search");
+    let field = styled(gtk::SearchEntry::new(), "ku-entry");
+    field.set_placeholder_text(Some("Filter devices"));
+    let items = choices(DEVICES, 0);
+    let rows = items.children();
+    field.connect_search_changed(move |field| {
+        let term = field.text().to_lowercase();
+        for (row, (_, name)) in rows.iter().zip(DEVICES) {
+            row.set_visible(name.to_lowercase().contains(&term));
+        }
+    });
+    search.add(&field);
+    search.add(&items);
+    page.add(&form);
+    page.add(&search);
+    page
+}
+
+fn selection() -> Box {
+    let page = column(SECTION);
+    let single = section("Single selection");
+    single.add(&choices(DEVICES, 1));
+    single.add(&supporting("Tab into the list and move with the arrow keys. Hold Ctrl while moving to separate focus and selection."));
+    page.add(&single);
+    let multi = section("Multiple selection");
+    for name in ["Messages", "Reminders", "System events"] {
+        let check = gtk::CheckButton::with_label(name);
+        check.set_active(name != "Reminders");
+        multi.add(&check);
+    }
+    page.add(&multi);
+    let radio = section("Playback");
+    let first = gtk::RadioButton::with_label("Play immediately");
+    radio.add(&first);
+    radio.add(&gtk::RadioButton::with_label_from_widget(
+        &first,
+        "Wait for confirmation",
+    ));
+    page.add(&radio);
+    page
+}
+
+fn overlays() -> Box {
+    let page = column(SECTION);
+    let group = section("Transient controls");
+    let button = button("Open volume", Secondary);
+    button.set_halign(gtk::Align::Start);
+    button.set_tooltip_text(Some("Show the volume popover"));
+    let pop = gtk::Popover::new(Some(&button));
+    let flyout = styled(column(GAP), "studio-sample");
+    flyout.set_width_request(320);
+    flyout.add(&label("Studio headphones", "kanso-heading"));
+    flyout.add(&volume());
+    pop.add(&flyout);
+    button.connect_clicked(move |_| {
+        pop.show_all();
+        pop.popup();
+    });
+    group.add(&button);
+    group.add(&supporting(
+        "Hover for a tooltip. Open the popover and press Escape to dismiss it.",
+    ));
+    page.add(&group);
+    let panel = styled(section("Notification"), "ku-panel");
+    let line = row();
+    line.add(&icon("audio-headphones-symbolic"));
+    let text = body("Studio headphones connected");
+    line.pack_start(&text, true, true, 0);
+    let dismiss = icon_button("window-close-symbolic", "Dismiss notification");
+    line.add(&dismiss);
+    let show = kanso_ui::button("Show again", Quiet);
+    show.set_no_show_all(true);
+    let again = show.clone();
+    let sample = line.clone();
+    dismiss.connect_clicked(move |_| {
+        sample.hide();
+        again.show();
+    });
+    panel.add(&line);
+    show.connect_clicked(move |b| {
+        b.hide();
+        line.show();
+    });
+    panel.add(&show);
+    page.add(&panel);
+    page
+}
+
+fn lab(buffer: &TextBuffer) -> Box {
+    let page = column(SECTION);
+    let preview = styled(column(GAP), "ku-panel");
+    preview.add(&choices(&DEVICES[..2], 0));
+    preview.add(&volume());
+    page.add(&preview);
+    let edit = section("Live stylesheet");
+    edit.add(&supporting("Try a rule here, then visit any page. Changes stay inside Studio and disappear when you close it."));
+    let editor = styled(
+        gtk::TextView::with_buffer(buffer),
+        "studio-editor kanso-monospace",
+    );
+    editor.set_wrap_mode(gtk::WrapMode::WordChar);
+    editor.set_height_request(148);
+    editor.set_accepts_tab(false);
+    edit.add(&editor);
+    let actions = row();
+    let example = button("Try squared rows", Secondary);
+    let code = buffer.clone();
+    example.connect_clicked(move |_| code.set_text("list.ku-choices row { border-radius: 2px; }\nlist.ku-choices row:selected {\n    background: @kanso_accent_subtle;\n    box-shadow: inset 3px 0 @kanso_accent;\n}"));
+    actions.add(&example);
+    let reset = button("Clear CSS", Quiet);
+    let code = buffer.clone();
+    reset.connect_clicked(move |_| code.set_text(""));
+    actions.add(&reset);
+    edit.add(&actions);
+    page.add(&edit);
+    page
+}
+
+#[cfg(test)]
+pub fn verify_mute() {
+    let line = volume();
+    let children = line.children();
+    let mute = children[0].clone().downcast::<gtk::Button>().unwrap();
+    let level = children[1].clone().downcast::<gtk::Scale>().unwrap();
+    mute.emit_clicked();
+    assert!(!level.is_sensitive());
+    mute.emit_clicked();
+    assert!(level.is_sensitive());
+    level.set_value(42.);
+    assert_eq!(
+        children[2].clone().downcast::<gtk::Label>().unwrap().text(),
+        "42%"
+    );
+}

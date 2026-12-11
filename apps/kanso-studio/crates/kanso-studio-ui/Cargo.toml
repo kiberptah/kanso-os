@@ -1,0 +1,16 @@
+[package]
+name = "kanso-studio-ui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+gtk = "0.18"
+clap = { version = "4", features = ["derive"] }
+kanso-ui = { path = "../kanso-ui" }
+kanso-studio-core = { path = "../kanso-studio-core" }
+
+[[bin]]
+name = "kanso-studio"
+path = "src/main.rs"
