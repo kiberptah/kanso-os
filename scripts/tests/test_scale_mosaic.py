@@ -75,6 +75,10 @@ class TestScaleMosaicConfigAndPatch(unittest.TestCase):
         self.assertIn("std::weak_ptr<wf::view_interface_t> last_title_overlay", patch_text)
         self.assertIn("ov->detach();", patch_text)
         self.assertIn("view->disconnect(&view_geometry_changed);", patch_text)
+        # Scale adds +1 to root_node's enabled refcount for was_minimized views and must always
+        # release that ref unconditionally on cleanup, even if the view was unminimized in Scale.
+        self.assertNotIn("e.second.was_minimized && e.first->minimized", patch_text)
+        self.assertNotIn("scale_data.at(view).was_minimized && view->minimized", patch_text)
 
     def test_wayfire_pkgbuild_wires_gles2_downscale_filter_for_scale_and_expo(self) -> None:
         patch_path = REPO_ROOT / "packages" / "wayfire" / "gles2-downscale-filter.patch"

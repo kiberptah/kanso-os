@@ -1,0 +1,1 @@
+- fix(wayfire): unconditionally release Scale's `set_node_enabled` reference for `was_minimized` views on exit/removal so windows unminimized from Overview (`Super+Tab`) do not leak an extra enabled count and snap back on screen after Show Desktop or minimize (`wayfire` `0.11.0-1.62`)

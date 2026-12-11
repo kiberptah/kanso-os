@@ -3871,15 +3871,6 @@ index c9e2d16b..e51bfb52 100644
          set_tiled_wobbly(view, false);
      }
  
-@@ -254,7 +407,7 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
-                 pop_transformer(toplevel);
-             }
- 
--            if (e.second.was_minimized)
-+            if (e.second.was_minimized && e.first->minimized)
-             {
-                 wf::scene::set_node_enabled(e.first->get_root_node(), false);
-             }
 @@ -278,10 +431,26 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
      /* Activate scale, switch activator modes and deactivate */
      bool handle_toggle(bool want_all_workspaces)
@@ -4026,13 +4017,7 @@ index c9e2d16b..e51bfb52 100644
      }
  
      /* Remove transformer from view and remove view from the scale_data map */
-@@ -433,16 +665,23 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
-             return;
-         }
- 
--        if (scale_data.at(view).was_minimized)
-+        if (scale_data.at(view).was_minimized && view->minimized)
-         {
+@@ -438,11 +670,18 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
              wf::scene::set_node_enabled(view->get_root_node(), false);
          }
  
