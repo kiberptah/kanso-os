@@ -1,7 +1,7 @@
 /* Kanso OS — Shared Dark Acrylic Design Tokens (Default, Pure Neutral Grayscale)
- * Imported by gtk-3.0/gtk.css, gtk-4.0/gtk.css, sfwbar, and native Kanso shell components.
- * Managed atomically by kanso-theme-toggle and kanso-settings.
- */
+* Imported by gtk-3.0/gtk.css, gtk-4.0/gtk.css, sfwbar, and native Kanso shell components.
+* Managed atomically by kanso-settings.
+*/
 
 @define-color kanso_bg           rgba(22, 22, 22, 0.50);
 @define-color kanso_bg_elevated  rgba(32, 32, 32, 0.35);
@@ -20,6 +20,39 @@
 @define-color kanso_fg           #f2f2f2;
 @define-color kanso_fg_muted     #a6a6a6;
 @define-color kanso_urgent       #f87171;
+
+/* Semantic interactive, surface & contrast tokens (zero inline alpha stacking) */
+@define-color kanso_fg_disabled           #777777;
+@define-color kanso_accent_text           #e79ad4;
+@define-color kanso_bg_recessed           rgba(0, 0, 0, 0.12);
+@define-color kanso_control_bg            rgba(255, 255, 255, 0.045);
+@define-color kanso_pressed               rgba(255, 255, 255, 0.14);
+@define-color kanso_subtle_hover          rgba(255, 255, 255, 0.035);
+@define-color kanso_subtle_border         rgba(255, 255, 255, 0.050);
+@define-color kanso_control_edge          #a6a6a6;
+@define-color kanso_focus_ring            #f2f2f2;
+@define-color kanso_bar_indicator         #a6a6a6;
+@define-color kanso_tab_selected          rgba(255, 255, 255, 0.105);
+@define-color kanso_tab_selected_inactive rgba(255, 255, 255, 0.076);
+@define-color kanso_shadow                rgba(0, 0, 0, 0.30);
+@define-color kanso_accent_subtle         rgba(231, 154, 212, 0.10);
+@define-color kanso_accent_hover          rgba(231, 154, 212, 0.30);
+@define-color kanso_accent_edge           rgba(231, 154, 212, 0.55);
+@define-color kanso_urgent_subtle         rgba(248, 113, 113, 0.14);
+@define-color kanso_urgent_hover          rgba(248, 113, 113, 0.22);
+@define-color kanso_urgent_edge           rgba(248, 113, 113, 0.55);
+@define-color kanso_close_hover           #be123c;
+@define-color kanso_close_pressed         #9f1239;
+@define-color kanso_close_fg              #ffffff;
+
+/* Patched Thunar per-mode translucent selection & hover roles */
+@define-color kanso_thunar_selected_bg          rgba(231, 154, 212, 0.22);
+@define-color kanso_thunar_selected_hover_bg    rgba(231, 154, 212, 0.25);
+@define-color kanso_thunar_selected_bg_backdrop rgba(231, 154, 212, 0.14);
+@define-color kanso_thunar_hover_bg             rgba(231, 154, 212, 0.20);
+@define-color kanso_thunar_hover_bg_backdrop    rgba(231, 154, 212, 0.12);
+@define-color kanso_thunar_highlight_alpha          rgba(0, 0, 0, 0.25);
+@define-color kanso_thunar_highlight_alpha_backdrop rgba(0, 0, 0, 0.16);
 
 /* Pure neutral grayscale overrides for adw-gtk3-dark & GTK4 window surfaces */
 @define-color window_bg_color              #1c1c1c;

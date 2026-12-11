@@ -6,8 +6,8 @@ mod window;
 
 use clap::{Parser, Subcommand};
 use kanso_settings_core::acrylic::{
-    apply_acrylic_config, load_acrylic_config, read_theme_mode, run_opacity_watcher,
-    switch_theme_mode, AccentPreset, AcrylicPreset, RgbaColor, ThemeMode,
+    apply_acrylic_config_with_mode_switch, load_acrylic_config, read_theme_mode,
+    run_opacity_watcher, switch_theme_mode, AccentPreset, AcrylicPreset, RgbaColor, ThemeMode,
 };
 use kanso_settings_core::audio_routing::{
     load_audio_routing_config, query_router_status, reload_router, reset_wireplumber_state,
@@ -1272,22 +1272,18 @@ fn run_appearance_cli(paths: &KansoPaths, args: AppearanceCliArgs) -> ExitCode {
         mono_size,
     } = args;
     let mut actions = Vec::new();
+    let mut acrylic = load_acrylic_config(paths);
+    let mut mode_switch = false;
 
     if let Some(mode_str) = mode {
         let Some(target_mode) = ThemeMode::parse(&mode_str) else {
             eprintln!("error: invalid --mode '{mode_str}' (expected 'dark' or 'light')");
             return ExitCode::from(2);
         };
-        match switch_theme_mode(paths, target_mode, dry_run) {
-            Ok(lines) => actions.extend(lines),
-            Err(err) => {
-                eprintln!("error switching theme mode: {err}");
-                return ExitCode::FAILURE;
-            }
-        }
+        acrylic.mode = target_mode;
+        mode_switch = true;
     }
 
-    let mut acrylic = load_acrylic_config(paths);
     if let Some(preset_str) = preset {
         let Some(p) = AcrylicPreset::parse(&preset_str) else {
             eprintln!(
@@ -1301,10 +1297,10 @@ fn run_appearance_cli(paths: &KansoPaths, args: AppearanceCliArgs) -> ExitCode {
         acrylic.window_opacity = op.clamp(0.40, 1.00);
     }
     if let Some(op) = surface_opacity {
-        acrylic.surface_opacity = op.clamp(0.00, 1.00);
+        acrylic.active_material_mut().surface_opacity = op.clamp(0.00, 1.00);
     }
     if let Some(op) = inner_opacity {
-        acrylic.inner_surface_opacity = op.clamp(0.00, 1.00);
+        acrylic.active_material_mut().inner_surface_opacity = op.clamp(0.00, 1.00);
     }
     if let Some(both) = accent_both {
         acrylic.set_accent_same_for_both(both);
@@ -1393,7 +1389,7 @@ fn run_appearance_cli(paths: &KansoPaths, args: AppearanceCliArgs) -> ExitCode {
         acrylic.corner_radius = radius.clamp(0, 20);
     }
 
-    match apply_acrylic_config(paths, &acrylic, dry_run) {
+    match apply_acrylic_config_with_mode_switch(paths, &acrylic, mode_switch, dry_run) {
         Ok(lines) => actions.extend(lines),
         Err(err) => {
             eprintln!("error applying Acrylic config: {err}");
@@ -1434,6 +1430,7 @@ fn run_appearance_cli(paths: &KansoPaths, args: AppearanceCliArgs) -> ExitCode {
     for line in actions {
         println!("{line}");
     }
+    let active_mat = acrylic.active_material();
     println!(
         "[PASS] kanso-settings appearance {} (mode={}, accent={}, accent_dark={}, accent_light={}, accent_both={}, outline={}@{}/{:.2}, bevel={}@{}/{:.2}, window_opacity={:.2}, surface_opacity={:.2}, inner_opacity={:.2}, blur_offset={:.2}, noise={:.3}, ui_font='{} {:.0}')",
         if dry_run { "dry-run" } else { "applied" },
@@ -1449,10 +1446,10 @@ fn run_appearance_cli(paths: &KansoPaths, args: AppearanceCliArgs) -> ExitCode {
         acrylic.active_bevel().to_hex(),
         acrylic.active_bevel().a,
         acrylic.window_opacity,
-        acrylic.surface_opacity,
-        acrylic.inner_surface_opacity,
-        acrylic.kawase_offset,
-        acrylic.noise_strength,
+        active_mat.surface_opacity,
+        active_mat.inner_surface_opacity,
+        active_mat.kawase_offset,
+        active_mat.noise_strength,
         fonts.ui_family,
         fonts.ui_size
     );

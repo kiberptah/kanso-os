@@ -286,9 +286,14 @@ class TestSilentTtyAndTransitionConfigs(unittest.TestCase):
         self.assertNotIn("sleep 0.4", wallpaper_helper)
 
     def test_theme_toggle_keeps_core_background_pure_black(self) -> None:
-        text = THEME_CLI.read_text(encoding="utf-8")
-        self.assertIn('"core": {"background_color": "0.0 0.0 0.0 1.0"}', text)
-        self.assertIn('"expo": {"background": m["wf_bg"]}', text)
+        wrapper = THEME_CLI.read_text(encoding="utf-8")
+        self.assertIn("kanso-settings", wrapper)
+        acrylic_rs = (
+            REPO_ROOT / "apps" / "kanso-settings" / "crates" / "kanso-settings-core" / "src" / "acrylic.rs"
+        ).read_text(encoding="utf-8")
+        self.assertIn('"background_color".to_string(),', acrylic_rs)
+        self.assertIn('"0.0 0.0 0.0 1.0".to_string()', acrylic_rs)
+        self.assertIn('"expo".to_string(),', acrylic_rs)
 
     def test_kernel_cmdline_suppresses_boot_text_and_vt_cursor(self) -> None:
         for path in (BOOTLOADER_CONF, BOOT_ENTRIES_SH, ARCHISO_ENTRY):

@@ -19,6 +19,30 @@ SKEL_DIR = REPO_ROOT / "configs" / "skel"
 THEME_CLI = REPO_ROOT / "configs" / "bin" / "kanso-theme-toggle"
 
 
+def _resolve_settings_bin() -> str | None:
+    override = os.environ.get("KANSO_SETTINGS_BIN", "").strip()
+    if override and Path(override).is_file() and os.access(override, os.X_OK):
+        return override
+    for cand in (
+        REPO_ROOT / "apps" / "kanso-settings" / "target" / "debug" / "kanso-settings",
+        REPO_ROOT / "apps" / "kanso-settings" / "target" / "release" / "kanso-settings",
+        Path("/usr/bin/kanso-settings"),
+    ):
+        if cand.is_file() and os.access(cand, os.X_OK):
+            return str(cand)
+    return None
+
+
+def _theme_env(extra: dict[str, str] | None = None) -> dict[str, str]:
+    env = dict(os.environ)
+    bin_path = _resolve_settings_bin()
+    if bin_path:
+        env["KANSO_SETTINGS_BIN"] = bin_path
+    if extra:
+        env.update(extra)
+    return env
+
+
 class TestKansoThemeToggle(unittest.TestCase):
     def _make_fake_home(self, tmp: str) -> Path:
         home = Path(tmp) / "home"
@@ -33,6 +57,7 @@ class TestKansoThemeToggle(unittest.TestCase):
 
             proc = subprocess.run(
                 [sys.executable, str(THEME_CLI), "--dry-run", "--home", str(home)],
+                env=_theme_env(),
                 capture_output=True,
                 text=True,
                 check=False,
@@ -54,6 +79,7 @@ class TestKansoThemeToggle(unittest.TestCase):
             # Toggle dark -> light
             proc = subprocess.run(
                 [sys.executable, str(THEME_CLI), "--mode", "light", "--home", str(home)],
+                env=_theme_env(),
                 capture_output=True,
                 text=True,
                 check=False,
@@ -72,19 +98,22 @@ class TestKansoThemeToggle(unittest.TestCase):
             self.assertIn("theme-light.ini", (cfg / "foot" / "theme.ini").read_text(encoding="utf-8"))
             self.assertIn("kanso-light.png", (cfg / "hypr" / "hyprlock.conf").read_text(encoding="utf-8"))
 
-            # Verify wayfire.ini remains valid INI and preserves keybindings
+            # Verify wayfire.ini remains valid INI and preserves keybindings with Light v2 material baseline
             wf_text = (cfg / "wayfire.ini").read_text(encoding="utf-8")
             parser = configparser.ConfigParser(interpolation=None, strict=False)
             parser.read_string(wf_text)
-            self.assertEqual(parser["blur"]["tint_color"], "0.957 0.965 0.980 1.000")
-            self.assertEqual(parser["blur"]["tint_alpha"], "0.00")
+            self.assertEqual(parser["blur"]["tint_color"], "0.965 0.965 0.965 1.000")
+            self.assertEqual(parser["blur"]["tint_alpha"], "0.06")
             self.assertEqual(parser["blur"]["opaque_background_color"], "0.965 0.965 0.965 1.000")
-            self.assertEqual(parser["blur"]["noise_strength"], "0.020")
+            self.assertEqual(parser["blur"]["noise_strength"], "0.015")
+            self.assertEqual(parser["blur"]["vibrancy"], "0.12")
+            self.assertEqual(parser["blur"]["contrast"], "0.96")
             self.assertEqual(parser["pixdecor"]["button_layout"], ":minimize,maximize,close")
-            self.assertEqual(parser["pixdecor"]["fg_color"], "0.482 0.482 0.482 0.500")
-            self.assertEqual(parser["pixdecor"]["bg_color"], "0.482 0.482 0.482 0.500")
-            self.assertEqual(parser["pixdecor"]["fg_text_color"], "0.094 0.094 0.094 0.600")
-            self.assertEqual(parser["pixdecor"]["bg_text_color"], "0.380 0.380 0.380 0.600")
+            # Premultiplied rgba(246, 246, 246, 0.82) = (0.791, 0.791, 0.791, 0.820)
+            self.assertEqual(parser["pixdecor"]["fg_color"], "0.791 0.791 0.791 0.820")
+            self.assertEqual(parser["pixdecor"]["bg_color"], "0.791 0.791 0.791 0.820")
+            self.assertEqual(parser["pixdecor"]["fg_text_color"], "0.094 0.094 0.094 0.920")
+            self.assertEqual(parser["pixdecor"]["bg_text_color"], "0.282 0.282 0.282 0.800")
             self.assertEqual(parser["core"]["background_color"], "0.0 0.0 0.0 1.0")
             self.assertEqual(parser["animate"]["open_animation"], "zoom")
             self.assertEqual(parser["animate"]["close_animation"], "zoom")
@@ -109,6 +138,7 @@ class TestKansoThemeToggle(unittest.TestCase):
             # Toggle back light -> dark (implicit toggle)
             proc2 = subprocess.run(
                 [sys.executable, str(THEME_CLI), "--home", str(home)],
+                env=_theme_env(),
                 capture_output=True,
                 text=True,
                 check=False,
@@ -178,6 +208,7 @@ class TestKansoThemeToggle(unittest.TestCase):
             )
             proc = subprocess.run(
                 [sys.executable, str(THEME_CLI), "--mode", "dark", "--home", str(home)],
+                env=_theme_env(),
                 capture_output=True,
                 text=True,
                 check=False,
@@ -248,8 +279,8 @@ class TestKansoThemeToggle(unittest.TestCase):
         tokens_light = (SKEL_DIR / ".config" / "kanso" / "tokens-light.css").read_text(encoding="utf-8")
         self.assertIn("@define-color kanso_top_bevel          rgba(255, 255, 255, 0.15);", tokens_dark)
         self.assertIn("@define-color kanso_top_bevel_inactive rgba(255, 255, 255, 0.07);", tokens_dark)
-        self.assertIn("@define-color kanso_top_bevel          rgba(255, 255, 255, 0.15);", tokens_light)
-        self.assertIn("@define-color kanso_top_bevel_inactive rgba(255, 255, 255, 0.08);", tokens_light)
+        self.assertIn("@define-color kanso_top_bevel          rgba(255, 255, 255, 0.78);", tokens_light)
+        self.assertIn("@define-color kanso_top_bevel_inactive rgba(255, 255, 255, 0.42);", tokens_light)
 
         for gtk_css_rel in (".config/kanso/gtk-3.0.css", ".config/kanso/gtk-4.0.css"):
             css = (SKEL_DIR / gtk_css_rel).read_text(encoding="utf-8")
@@ -262,6 +293,7 @@ class TestKansoThemeToggle(unittest.TestCase):
 
             proc_light = subprocess.run(
                 [sys.executable, str(THEME_CLI), "--mode", "light", "--home", str(home)],
+                env=_theme_env(),
                 capture_output=True,
                 text=True,
                 check=False,
@@ -269,11 +301,12 @@ class TestKansoThemeToggle(unittest.TestCase):
             self.assertEqual(proc_light.returncode, 0, proc_light.stderr)
             p_light = configparser.ConfigParser(interpolation=None, strict=False)
             p_light.read_string((cfg / "wayfire.ini").read_text(encoding="utf-8"))
-            self.assertEqual(p_light["pixdecor"]["top_bevel_color"], "1.000 1.000 1.000 0.150")
-            self.assertEqual(p_light["pixdecor"]["inactive_top_bevel_color"], "1.000 1.000 1.000 0.081")
+            self.assertEqual(p_light["pixdecor"]["top_bevel_color"], "1.000 1.000 1.000 0.780")
+            self.assertEqual(p_light["pixdecor"]["inactive_top_bevel_color"], "1.000 1.000 1.000 0.420")
 
             proc_dark = subprocess.run(
                 [sys.executable, str(THEME_CLI), "--mode", "dark", "--home", str(home)],
+                env=_theme_env(),
                 capture_output=True,
                 text=True,
                 check=False,
@@ -552,8 +585,7 @@ class TestKansoThemeToggle(unittest.TestCase):
                 spy.write_text(f"#!/usr/bin/env bash\necho {tool} \"$@\" >> {str(spy_log)!r}\n", encoding="utf-8")
                 spy.chmod(0o755)
 
-            env = dict(os.environ)
-            env["PATH"] = f"{spy_dir}:{env.get('PATH', '')}"
+            env = _theme_env({"PATH": f"{spy_dir}:{os.environ.get('PATH', '')}"})
 
             # Dry-run with custom wallpaper must NOT plan `awww img`
             dry_proc = subprocess.run(
@@ -584,8 +616,8 @@ class TestKansoThemeToggle(unittest.TestCase):
             self.assertEqual(wf_parser["blur"]["noise_strength"], "0.042")
             self.assertEqual(wf_parser["blur"]["vibrancy"], "0.65")
             self.assertEqual(wf_parser["blur"]["contrast"], "1.18")
-            self.assertEqual(wf_parser["blur"]["tint_color"], "0.957 0.965 0.980 1.000")
-            self.assertEqual(wf_parser["blur"]["tint_alpha"], "0.00")
+            self.assertEqual(wf_parser["blur"]["tint_color"], "0.965 0.965 0.965 1.000")
+            self.assertEqual(wf_parser["blur"]["tint_alpha"], "0.06")
 
     def test_shipped_wayfire_ini_excludes_required_overlays_from_fade(self) -> None:
         wf_parser = configparser.ConfigParser(interpolation=None, strict=False)
@@ -637,6 +669,7 @@ class TestKansoThemeToggle(unittest.TestCase):
 
             proc_light = subprocess.run(
                 [sys.executable, str(THEME_CLI), "--mode", "light", "--home", str(home)],
+                env=_theme_env(),
                 capture_output=True,
                 text=True,
                 check=False,
@@ -646,13 +679,14 @@ class TestKansoThemeToggle(unittest.TestCase):
             p_light.read_string((cfg / "wayfire.ini").read_text(encoding="utf-8"))
             self.assertEqual(p_light["pixdecor"]["outline_width"], "0.0")
             self.assertEqual(p_light["pixdecor"]["outline_color"], "0.067 0.133 0.200 0.250")
-            self.assertEqual(p_light["pixdecor"]["inactive_outline_color"], "0.067 0.133 0.200 0.139")
+            self.assertEqual(p_light["pixdecor"]["inactive_outline_color"], "0.067 0.133 0.200 0.137")
             self.assertEqual(p_light["pixdecor"]["top_bevel_width"], "2.0")
             self.assertEqual(p_light["pixdecor"]["top_bevel_color"], "0.867 0.933 1.000 0.800")
             self.assertEqual(p_light["pixdecor"]["inactive_top_bevel_color"], "0.867 0.933 1.000 0.431")
 
             proc_dark = subprocess.run(
                 [sys.executable, str(THEME_CLI), "--mode", "dark", "--home", str(home)],
+                env=_theme_env(),
                 capture_output=True,
                 text=True,
                 check=False,
@@ -729,42 +763,101 @@ assert rgb("accent_bg_color") == (0x6D, 0x28, 0xD9), rgb("accent_bg_color")
             )
             self.assertEqual(proc.returncode, 0, msg=f"stdout={proc.stdout}\nstderr={proc.stderr}")
 
-    def test_apply_gsettings_interface_batch_commits_atomically(self) -> None:
-        env = dict(os.environ)
-        env["GSETTINGS_BACKEND"] = "memory"
-        code = f"""
-import importlib.machinery, importlib.util, sys
-try:
-    import gi
-    gi.require_version("Gio", "2.0")
-    from gi.repository import Gio
-except Exception:
-    sys.exit(0)
+    def test_wrapper_fails_closed_when_backend_missing(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            home = self._make_fake_home(tmp)
+            env = dict(os.environ)
+            env["KANSO_SETTINGS_BIN"] = str(Path(tmp) / "nonexistent-kanso-settings")
+            proc = subprocess.run(
+                [sys.executable, str(THEME_CLI), "--mode", "light", "--home", str(home)],
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 127)
+            self.assertIn("requires the kanso-settings backend", proc.stderr)
+            # No silent Python fallback mutation occurred
+            self.assertEqual((home / ".config" / "kanso" / "theme-state").read_text(encoding="utf-8").strip(), "dark")
 
-loader = importlib.machinery.SourceFileLoader("kanso_theme_toggle", {str(THEME_CLI)!r})
-spec = importlib.util.spec_from_loader(loader.name, loader)
-mod = importlib.util.module_from_spec(spec)
-loader.exec_module(mod)
+    def test_appearance_cli_mode_and_surface_opacity_atomic_and_isolated(self) -> None:
+        settings_bin = _resolve_settings_bin()
+        assert settings_bin is not None, "kanso-settings binary must be available for CLI test"
+        with tempfile.TemporaryDirectory() as tmp:
+            home = self._make_fake_home(tmp)
+            cfg = home / ".config"
+            before_state = (cfg / "kanso" / "theme-state").read_text(encoding="utf-8")
+            before_dark = (cfg / "kanso" / "tokens-dark.css").read_text(encoding="utf-8")
 
-payload = {{
-    "color-scheme": "prefer-light",
-    "accent-color": "purple",
-    "icon-theme": "Kanso-Light",
-    "gtk-theme": "Kanso-b",
-}}
-assert mod.apply_gsettings_interface_batch(payload) is True
-s = Gio.Settings.new("org.gnome.desktop.interface")
-for k, v in payload.items():
-    assert s.get_string(k) == v, (k, s.get_string(k), v)
-"""
-        proc = subprocess.run(
-            [sys.executable, "-c", code],
-            env=env,
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        self.assertEqual(proc.returncode, 0, msg=f"stdout={proc.stdout}\nstderr={proc.stderr}")
+            # Dry-run with --mode light --surface-opacity 0.91 must plan against Light with zero mutations
+            dry = subprocess.run(
+                [
+                    settings_bin,
+                    "--home",
+                    str(home),
+                    "appearance",
+                    "--mode",
+                    "light",
+                    "--surface-opacity",
+                    "0.91",
+                    "--dry-run",
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(dry.returncode, 0, dry.stderr)
+            self.assertIn("mode=light", dry.stdout)
+            self.assertIn("surface_opacity=0.91", dry.stdout)
+            self.assertEqual((cfg / "kanso" / "theme-state").read_text(encoding="utf-8"), before_state)
+
+            # Real apply switches to Light with 0.91 while keeping Dark at 0.50
+            apply_light = subprocess.run(
+                [
+                    settings_bin,
+                    "--home",
+                    str(home),
+                    "appearance",
+                    "--mode",
+                    "light",
+                    "--surface-opacity",
+                    "0.91",
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(apply_light.returncode, 0, apply_light.stderr)
+            self.assertEqual((cfg / "kanso" / "theme-state").read_text(encoding="utf-8").strip(), "light")
+            self.assertEqual((cfg / "kanso" / "tokens-dark.css").read_text(encoding="utf-8"), before_dark)
+            self.assertIn("rgba(246, 246, 246, 0.91)", (cfg / "kanso" / "tokens-light.css").read_text(encoding="utf-8"))
+
+            app_ini = configparser.ConfigParser(interpolation=None, strict=False)
+            app_ini.read_string((cfg / "kanso" / "appearance.ini").read_text(encoding="utf-8"))
+            self.assertEqual(app_ini["meta"]["version"], "2")
+            self.assertEqual(app_ini["material"]["dark_surface_opacity"], "0.50")
+            self.assertEqual(app_ini["material"]["light_surface_opacity"], "0.91")
+
+            # Round-trip back to Dark restores 0.50 without losing Light's 0.91
+            to_dark = subprocess.run(
+                [sys.executable, str(THEME_CLI), "--mode", "dark", "--home", str(home)],
+                env=_theme_env(),
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(to_dark.returncode, 0, to_dark.stderr)
+            to_light = subprocess.run(
+                [sys.executable, str(THEME_CLI), "--mode", "light", "--home", str(home)],
+                env=_theme_env(),
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(to_light.returncode, 0, to_light.stderr)
+            self.assertIn("rgba(246, 246, 246, 0.91)", (cfg / "kanso" / "tokens-light.css").read_text(encoding="utf-8"))
+            self.assertIn("alpha=0.91", (cfg / "foot" / "theme-light.ini").read_text(encoding="utf-8"))
+            self.assertIn("alpha=0.50", (cfg / "foot" / "theme-dark.ini").read_text(encoding="utf-8"))
 
     def test_preserves_per_mode_tint_from_appearance_ini(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -781,6 +874,7 @@ for k, v in payload.items():
 
             proc_light = subprocess.run(
                 [sys.executable, str(THEME_CLI), "--mode", "light", "--home", str(home)],
+                env=_theme_env(),
                 capture_output=True,
                 text=True,
                 check=False,
@@ -793,6 +887,7 @@ for k, v in payload.items():
 
             proc_dark = subprocess.run(
                 [sys.executable, str(THEME_CLI), "--mode", "dark", "--home", str(home)],
+                env=_theme_env(),
                 capture_output=True,
                 text=True,
                 check=False,

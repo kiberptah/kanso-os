@@ -1,794 +1,37 @@
 #!/usr/bin/env python3
-"""Kanso OS — Atomic Dark <-> Light Acrylic Theme Switcher.
+"""Kanso OS — Thin CLI Wrapper for Atomic Dark <-> Light Acrylic Theme Switching.
 
-Switches mode cohesively across:
-  1. ~/.config/kanso/tokens.css & theme-state
-  2. Live-reloading Kanso-{a,b}{,-dark} GTK3/GTK4 theme wrappers & settings.ini (Kanso-Dark <-> Kanso-Light icons)
-  3. xdg-desktop-portal-gtk color-scheme, GNOME accent-color & gtk-theme via gsettings (when not --dry-run)
-  4. qt5ct, qt6ct, and Kvantum (KansoAcrylicDark <-> KansoAcrylicLight)
-  5. foot and hyprlock palettes
-  6. wayfire.ini ([blur] Acrylic tint/curve + [pixdecor] titlebar chrome + backgrounds)
-  7. Live shell reloads (kanso-notifications/kanso-launcher/kanso-switcher/kanso-volume reload + awww wallpaper transition when not --dry-run)
+Delegates all theme status, switching, token generation, Wayfire/pixdecor/Scale,
+Foot, Kvantum, Hyprlock, and live GTK/shell reloads to the canonical Rust backend:
+  `kanso-settings --home <HOME> theme ...`
 """
 
 from __future__ import annotations
 
 import argparse
-import colorsys
-import configparser
 import os
-import re
 import shutil
-import stat
 import subprocess
 import sys
-import tempfile
 from pathlib import Path
 
-MODES: dict[str, dict[str, str]] = {
-    "dark": {
-        "tokens_import": "tokens-dark.css",
-        "gtk_theme": "Kanso-a-dark",
-        "gtk_prefer_dark": "0",
-        "icon_theme": "Kanso-Dark",
-        "portal_scheme": "prefer-dark",
-        "accent_fallback_hex": "e79ad4",
-        "kvantum_theme": "KansoAcrylicDark",
-        "foot_theme": "theme-dark.ini",
-        "wallpaper": "/usr/share/backgrounds/kanso/kanso-dark.png",
-        "wf_bg": "0.075 0.075 0.075 1.0",
-        "wf_tint_color": "0.000 0.000 0.000 1.000",
-        "wf_tint_alpha": "0.00",
-        "wf_opaque_bg": "0.086 0.086 0.086 1.000",
-        "wf_noise": "0.020",
-        "wf_vibrancy": "0.25",
-        "wf_contrast": "1.00",
-        "pix_body_rgb": "22",
-        "pix_fg_text": "0.950 0.950 0.950 0.600",
-        "pix_bg_text": "0.640 0.640 0.640 0.600",
-        "pix_btn": "0.950 0.950 0.950 0.90",
-        "pix_outline": "0.000 0.000 0.000 0.160",
-        "pix_inactive_outline": "0.000 0.000 0.000 0.090",
-        "pix_top_bevel": "1.000 1.000 1.000 0.150",
-        "pix_inactive_top_bevel": "1.000 1.000 1.000 0.067",
-        "pix_shadow": "0.000 0.000 0.000 0.480",
-        "pix_inactive_shadow": "0.000 0.000 0.000 0.280",
-        "scale_bg": "0.086 0.086 0.086 0.900",
-        "scale_text": "0.950 0.950 0.950 0.920",
-        "scale_border": "1.000 1.000 1.000 0.160",
-        "scale_highlight_fallback": "0.906 0.604 0.831 0.850",
-        "scale_close_hover": "0.882 0.114 0.282 0.940",
-        "scale_backdrop": "0.000 0.000 0.000 0.280",
-        "hypr_label_color": "rgba(242, 242, 242, 0.95)",
-        "hypr_inner_color": "rgba(22, 22, 22, 0.72)",
-        "hypr_outer_color": "rgba(255, 255, 255, 0.16)",
-        "hypr_font_color": "rgba(242, 242, 242, 0.96)",
-    },
-    "light": {
-        "tokens_import": "tokens-light.css",
-        "gtk_theme": "Kanso-a",
-        "gtk_prefer_dark": "0",
-        "icon_theme": "Kanso-Light",
-        "portal_scheme": "prefer-light",
-        "accent_fallback_hex": "6d28d9",
-        "kvantum_theme": "KansoAcrylicLight",
-        "foot_theme": "theme-light.ini",
-        "wallpaper": "/usr/share/backgrounds/kanso/kanso-light.png",
-        "wf_bg": "0.935 0.935 0.935 1.0",
-        "wf_tint_color": "0.957 0.965 0.980 1.000",
-        "wf_tint_alpha": "0.00",
-        "wf_opaque_bg": "0.965 0.965 0.965 1.000",
-        "wf_noise": "0.020",
-        "wf_vibrancy": "0.25",
-        "wf_contrast": "1.00",
-        "pix_body_rgb": "246",
-        "pix_fg_text": "0.094 0.094 0.094 0.600",
-        "pix_bg_text": "0.380 0.380 0.380 0.600",
-        "pix_btn": "0.094 0.094 0.094 0.87",
-        "pix_outline": "0.000 0.000 0.000 0.180",
-        "pix_inactive_outline": "0.000 0.000 0.000 0.100",
-        "pix_top_bevel": "1.000 1.000 1.000 0.150",
-        "pix_inactive_top_bevel": "1.000 1.000 1.000 0.081",
-        "pix_shadow": "0.000 0.000 0.000 0.340",
-        "pix_inactive_shadow": "0.000 0.000 0.000 0.200",
-        "scale_bg": "0.965 0.965 0.965 0.930",
-        "scale_text": "0.094 0.094 0.094 0.920",
-        "scale_border": "0.000 0.000 0.000 0.160",
-        "scale_highlight_fallback": "0.427 0.157 0.851 0.850",
-        "scale_close_hover": "0.882 0.114 0.282 0.940",
-        "scale_backdrop": "0.000 0.000 0.000 0.140",
-        "hypr_label_color": "rgba(24, 24, 24, 0.95)",
-        "hypr_inner_color": "rgba(246, 246, 246, 0.78)",
-        "hypr_outer_color": "rgba(0, 0, 0, 0.16)",
-        "hypr_font_color": "rgba(24, 24, 24, 0.96)",
-    },
-}
 
+def resolve_settings_bin() -> Path | None:
+    """Resolve the canonical `kanso-settings` binary (honoring KANSO_SETTINGS_BIN for tests)."""
+    override = os.environ.get("KANSO_SETTINGS_BIN", "").strip()
+    if override:
+        p = Path(override)
+        return p if (p.is_file() and os.access(p, os.X_OK)) else None
 
-DEFAULT_WALLPAPERS = frozenset({MODES["dark"]["wallpaper"], MODES["light"]["wallpaper"]})
+    default_bin = Path("/usr/bin/kanso-settings")
+    if default_bin.is_file() and os.access(default_bin, os.X_OK):
+        return default_bin
 
+    found = shutil.which("kanso-settings")
+    return Path(found) if found else None
 
-def read_ini_section_keys(text: str, section_name: str) -> set[str]:
-    """Return existing key names inside `[section_name]`."""
-    keys: set[str] = set()
-    in_section = False
-    for line in text.splitlines():
-        stripped = line.strip()
-        if stripped.startswith("[") and stripped.endswith("]"):
-            in_section = stripped[1:-1] == section_name
-            continue
-        if in_section and stripped and not stripped.startswith(("#", ";")) and "=" in line:
-            keys.add(line.split("=", 1)[0].strip())
-    return keys
 
-
-def update_ini_keys(text: str, section_updates: dict[str, dict[str, str]], spaced: bool = True) -> str:
-    """Update key=value entries inside specific [section] blocks while preserving comments and order."""
-    lines = text.splitlines()
-    out: list[str] = []
-    current_section = ""
-    seen_in_section: dict[str, set[str]] = {s: set() for s in section_updates}
-    sep = " = " if spaced else "="
-
-    def flush_missing(sec: str) -> None:
-        if sec in section_updates:
-            for k, v in section_updates[sec].items():
-                if k not in seen_in_section[sec]:
-                    out.append(f"{k}{sep}{v}")
-                    seen_in_section[sec].add(k)
-
-    for line in lines:
-        stripped = line.strip()
-        if stripped.startswith("[") and stripped.endswith("]"):
-            flush_missing(current_section)
-            current_section = stripped[1:-1]
-            out.append(line)
-            continue
-
-        if current_section in section_updates and stripped and not stripped.startswith(("#", ";")) and "=" in line:
-            key = line.split("=", 1)[0].strip()
-            if key in section_updates[current_section]:
-                out.append(f"{key}{sep}{section_updates[current_section][key]}")
-                seen_in_section[current_section].add(key)
-                continue
-
-        out.append(line)
-
-    flush_missing(current_section)
-    return "\n".join(out) + "\n"
-
-
-def read_kanso_bg_alpha(tokens_path: Path, default: float = 0.50) -> float:
-    if tokens_path.is_file():
-        for line in tokens_path.read_text(encoding="utf-8").splitlines():
-            m = re.match(
-                r"^\s*@define-color\s+kanso_bg\s+rgba\(\s*\d+\s*,\s*\d+\s*,\s*\d+\s*,\s*([0-9.]+)\s*\)\s*;",
-                line,
-            )
-            if m:
-                try:
-                    return max(0.0, min(1.0, float(m.group(1))))
-                except ValueError:
-                    pass
-    return default
-
-
-def read_kanso_accent_hex(tokens_path: Path, fallback_hex: str) -> str:
-    """Read @define-color kanso_accent #rrggbb from tokens-*.css and return 6-digit hex."""
-    if tokens_path.is_file():
-        for line in tokens_path.read_text(encoding="utf-8").splitlines():
-            m = re.match(
-                r"^\s*@define-color\s+kanso_accent\s+#([0-9a-fA-F]{6})\s*;",
-                line,
-            )
-            if m:
-                return m.group(1).lower()
-    return fallback_hex.lstrip("#").lower()
-
-
-def read_kanso_accent_wayfire(tokens_path: Path, alpha: float, fallback: str) -> str:
-    """Read @define-color kanso_accent #rrggbb from tokens-*.css and format as Wayfire RGBA."""
-    if tokens_path.is_file():
-        for line in tokens_path.read_text(encoding="utf-8").splitlines():
-            m = re.match(
-                r"^\s*@define-color\s+kanso_accent\s+#([0-9a-fA-F]{6})\s*;",
-                line,
-            )
-            if m:
-                hx = m.group(1)
-                r = int(hx[0:2], 16) / 255.0
-                g = int(hx[2:4], 16) / 255.0
-                b = int(hx[4:6], 16) / 255.0
-                return f"{r:.3f} {g:.3f} {b:.3f} {alpha:.3f}"
-    return fallback
-
-
-def nearest_gnome_accent_color(hex_rgb: str) -> str:
-    """Map an #rrggbb accent color to the nearest org.gnome.desktop.interface accent-color enum."""
-    hx = hex_rgb.lstrip("#")
-    if len(hx) != 6:
-        return "purple"
-    try:
-        r = int(hx[0:2], 16) / 255.0
-        g = int(hx[2:4], 16) / 255.0
-        b = int(hx[4:6], 16) / 255.0
-    except ValueError:
-        return "purple"
-    h_frac, s, v = colorsys.rgb_to_hsv(r, g, b)
-    if s < 0.14 or v < 0.12:
-        return "slate"
-    h = (h_frac * 360.0) % 360.0
-    if h < 15.0 or h >= 340.0:
-        return "red"
-    if h < 42.0:
-        return "orange"
-    if h < 72.0:
-        return "yellow"
-    if h < 162.0:
-        return "green"
-    if h < 200.0:
-        return "teal"
-    if h < 252.0:
-        return "blue"
-    if h < 302.0:
-        return "purple"
-    return "pink"
-
-
-def read_current_gtk_theme(cfg: Path, is_live_home: bool) -> str:
-    """Read the currently active GTK theme name (live Gio.Settings / gsettings first, then settings.ini)."""
-    if is_live_home:
-        try:
-            import gi
-
-            gi.require_version("Gio", "2.0")
-            from gi.repository import Gio
-
-            settings = Gio.Settings.new("org.gnome.desktop.interface")
-            val = settings.get_string("gtk-theme").strip()
-            if val:
-                return val
-        except Exception:
-            pass
-        if shutil.which("gsettings"):
-            try:
-                proc = subprocess.run(
-                    ["gsettings", "get", "org.gnome.desktop.interface", "gtk-theme"],
-                    capture_output=True,
-                    text=True,
-                    check=False,
-                )
-                if proc.returncode == 0:
-                    val = proc.stdout.strip().strip("'\"")
-                    if val:
-                        return val
-            except OSError:
-                pass
-    ini = cfg / "gtk-3.0" / "settings.ini"
-    if ini.is_file():
-        for line in ini.read_text(encoding="utf-8").splitlines():
-            stripped = line.strip()
-            if stripped.startswith("gtk-theme-name") and "=" in stripped:
-                return stripped.split("=", 1)[1].strip()
-    return ""
-
-
-def apply_gsettings_interface_batch(values: dict[str, str]) -> bool:
-    """Commit org.gnome.desktop.interface keys in one atomic Gio.Settings delay()/apply() transaction."""
-    try:
-        import gi
-
-        gi.require_version("Gio", "2.0")
-        from gi.repository import Gio
-
-        settings = Gio.Settings.new("org.gnome.desktop.interface")
-        settings.delay()
-        for key, val in values.items():
-            if not settings.set_string(key, val):
-                settings.revert()
-                return False
-        settings.apply()
-        Gio.Settings.sync()
-        return True
-    except Exception:
-        return False
-
-
-def next_kanso_gtk_theme(current_theme: str, target_mode: str) -> str:
-    """Alternate between Kanso-a{,-dark} and Kanso-b{,-dark} so GTK3/GTK4/Firefox always reload live."""
-    next_slot = "b" if current_theme.startswith("Kanso-a") else "a"
-    return f"Kanso-{next_slot}-dark" if target_mode == "dark" else f"Kanso-{next_slot}"
-
-
-def ensure_kanso_gtk_themes(home: Path, dry_run: bool, actions: list[str]) -> None:
-    """Ensure ~/.local/share/themes/Kanso-{a,b}{,-dark} wrappers exist for live GTK3/GTK4 reloads."""
-    geom_path = home / ".config" / "kanso" / "geometry.css"
-    skel_geom = Path("/etc/skel/.config/kanso/geometry.css")
-    if not geom_path.is_file() and skel_geom.is_file():
-        write_or_plan(geom_path, skel_geom.read_text(encoding="utf-8"), dry_run, actions)
-    themes_root = home / ".local" / "share" / "themes"
-    for slot in ("a", "b"):
-        for variant in ("dark", "light"):
-            name = f"Kanso-{slot}-dark" if variant == "dark" else f"Kanso-{slot}"
-            tdir = themes_root / name
-            index_path = tdir / "index.theme"
-            index_content = (
-                "[Desktop Entry]\n"
-                "Type=X-GNOME-Metatheme\n"
-                f"Name={name}\n"
-                f"Comment=Kanso OS Live-Reloading Acrylic GTK Theme ({variant}, slot {slot})\n"
-                "Encoding=UTF-8\n\n"
-                "[X-GNOME-Metatheme]\n"
-                f"GtkTheme={name}\n"
-                f"IconTheme={'Kanso-Dark' if variant == 'dark' else 'Kanso-Light'}\n"
-                "CursorTheme=phinger-cursors-dark\n"
-            )
-            if not index_path.is_file() or index_path.read_text(encoding="utf-8") != index_content:
-                write_or_plan(index_path, index_content, dry_run, actions)
-
-            for gtk_ver in ("gtk-3.0", "gtk-4.0"):
-                gdir = tdir / gtk_ver
-                dark_css = (
-                    f'@import url("file:///usr/share/themes/adw-gtk3-dark/{gtk_ver}/gtk.css");\n'
-                    '@import url("../../../../../.config/kanso/tokens-dark.css");\n'
-                    f'@import url("../../../../../.config/kanso/{gtk_ver}.css");\n'
-                    '@import url("../../../../../.config/kanso/geometry.css");\n'
-                )
-                light_css = (
-                    f'@import url("file:///usr/share/themes/adw-gtk3/{gtk_ver}/gtk.css");\n'
-                    '@import url("../../../../../.config/kanso/tokens-light.css");\n'
-                    f'@import url("../../../../../.config/kanso/{gtk_ver}.css");\n'
-                    '@import url("../../../../../.config/kanso/geometry.css");\n'
-                )
-                gtk_css = dark_css if variant == "dark" else light_css
-                for fname, content in (("gtk.css", gtk_css), ("gtk-dark.css", dark_css)):
-                    fpath = gdir / fname
-                    if not fpath.is_file() or fpath.read_text(encoding="utf-8") != content:
-                        write_or_plan(fpath, content, dry_run, actions)
-
-
-def parse_rgb_color(raw: str) -> tuple[float, float, float] | None:
-    s = raw.strip()
-    if s.startswith("#"):
-        hx = s[1:]
-        if len(hx) == 3 and all(c in "0123456789abcdefABCDEF" for c in hx):
-            return (
-                (int(hx[0], 16) * 17) / 255.0,
-                (int(hx[1], 16) * 17) / 255.0,
-                (int(hx[2], 16) * 17) / 255.0,
-            )
-        if len(hx) in (6, 8) and all(c in "0123456789abcdefABCDEF" for c in hx):
-            return (
-                int(hx[0:2], 16) / 255.0,
-                int(hx[2:4], 16) / 255.0,
-                int(hx[4:6], 16) / 255.0,
-            )
-        return None
-    parts = s.split()
-    if len(parts) >= 3:
-        try:
-            return (
-                max(0.0, min(1.0, float(parts[0]))),
-                max(0.0, min(1.0, float(parts[1]))),
-                max(0.0, min(1.0, float(parts[2]))),
-            )
-        except ValueError:
-            return None
-    return None
-
-
-def parse_ini_bool(raw: str) -> bool | None:
-    val = raw.strip().lower()
-    if val in ("true", "1", "yes", "on"):
-        return True
-    if val in ("false", "0", "no", "off"):
-        return False
-    return None
-
-
-def accent_contrast_hex(hex_rgb: str) -> str:
-    """Choose readable dark or light foreground hex against an #rrggbb accent color."""
-    hx = hex_rgb.lstrip("#")
-    if len(hx) != 6:
-        return "#161616"
-    try:
-        r = int(hx[0:2], 16) / 255.0
-        g = int(hx[2:4], 16) / 255.0
-        b = int(hx[4:6], 16) / 255.0
-    except ValueError:
-        return "#161616"
-    lum = 0.2126 * r + 0.7152 * g + 0.0722 * b
-    return "#141414" if lum >= 0.45 else "#ffffff"
-
-
-def accent_rgba_css(hex_rgb: str, alpha: float) -> str:
-    hx = hex_rgb.lstrip("#")
-    if len(hx) != 6:
-        return f"rgba(231, 154, 212, {alpha:.2f})"
-    try:
-        r = int(hx[0:2], 16)
-        g = int(hx[2:4], 16)
-        b = int(hx[4:6], 16)
-    except ValueError:
-        return f"rgba(231, 154, 212, {alpha:.2f})"
-    return f"rgba({r}, {g}, {b}, {alpha:.2f})"
-
-
-def read_appearance_tint_override(
-    appearance_ini: Path, target_mode: str, m: dict[str, str]
-) -> tuple[str, str]:
-    """Read persisted per-mode Acrylic tint from appearance.ini, falling back to mode defaults."""
-    tint_color = m["wf_tint_color"]
-    tint_alpha = m["wf_tint_alpha"]
-    if not appearance_ini.is_file():
-        return tint_color, tint_alpha
-    parser = configparser.ConfigParser(interpolation=None, strict=False)
-    try:
-        parser.read_string(appearance_ini.read_text(encoding="utf-8"))
-    except (OSError, configparser.Error):
-        return tint_color, tint_alpha
-    if not parser.has_section("tint"):
-        return tint_color, tint_alpha
-    sec = parser["tint"]
-    color_key = "dark_color" if target_mode == "dark" else "light_color"
-    alpha_key = "dark_alpha" if target_mode == "dark" else "light_alpha"
-    rgb = parse_rgb_color(sec.get(color_key, ""))
-    if rgb is not None:
-        tint_color = f"{rgb[0]:.3f} {rgb[1]:.3f} {rgb[2]:.3f} 1.000"
-    if alpha_key in sec:
-        try:
-            a = max(0.0, min(1.0, float(sec[alpha_key].strip())))
-            tint_alpha = f"{a:.2f}"
-        except ValueError:
-            pass
-    return tint_color, tint_alpha
-
-
-def read_appearance_chrome_overrides(
-    appearance_ini: Path, target_mode: str, m: dict[str, str]
-) -> dict[str, str]:
-    """Read persisted per-theme window outline and top bevel overrides from appearance.ini."""
-    out: dict[str, str] = {
-        "outline_color": m["pix_outline"],
-        "inactive_outline_color": m["pix_inactive_outline"],
-        "top_bevel_color": m["pix_top_bevel"],
-        "inactive_top_bevel_color": m["pix_inactive_top_bevel"],
-    }
-    if not appearance_ini.is_file():
-        return out
-
-    parser = configparser.ConfigParser(interpolation=None, strict=False)
-    try:
-        parser.read_string(appearance_ini.read_text(encoding="utf-8"))
-    except (OSError, configparser.Error):
-        return out
-
-    is_dark = target_mode == "dark"
-    color_key = "dark_color" if is_dark else "light_color"
-    opacity_key = "dark_opacity" if is_dark else "light_opacity"
-
-    def resolve_pair(
-        section: str,
-        default_active: str,
-        inactive_ratio: float,
-    ) -> tuple[str, str] | None:
-        if not parser.has_section(section):
-            return None
-        sec = parser[section]
-        if color_key not in sec and opacity_key not in sec:
-            return None
-        def_parts = [float(p) for p in default_active.split()]
-        rgb = parse_rgb_color(sec.get(color_key, "")) or (def_parts[0], def_parts[1], def_parts[2])
-        alpha = def_parts[3]
-        if opacity_key in sec:
-            try:
-                alpha = max(0.0, min(1.0, float(sec[opacity_key].strip())))
-            except ValueError:
-                pass
-        inactive_alpha = max(0.0, min(1.0, alpha * inactive_ratio))
-        return (
-            f"{rgb[0]:.3f} {rgb[1]:.3f} {rgb[2]:.3f} {alpha:.3f}",
-            f"{rgb[0]:.3f} {rgb[1]:.3f} {rgb[2]:.3f} {inactive_alpha:.3f}",
-        )
-
-    outline_pair = resolve_pair("outline", m["pix_outline"], (0.090 / 0.160) if is_dark else (0.100 / 0.180))
-    if outline_pair is not None:
-        out["outline_color"], out["inactive_outline_color"] = outline_pair
-    if parser.has_section("outline") and "enabled" in parser["outline"]:
-        enabled = parse_ini_bool(parser["outline"]["enabled"])
-        if enabled is not None:
-            out["outline_width"] = "1.0" if enabled else "0.0"
-
-    bevel_pair = resolve_pair("bevel", m["pix_top_bevel"], (0.160 / 0.360) if is_dark else (0.420 / 0.780))
-    if bevel_pair is not None:
-        out["top_bevel_color"], out["inactive_top_bevel_color"] = bevel_pair
-    if parser.has_section("bevel") and "enabled" in parser["bevel"]:
-        enabled = parse_ini_bool(parser["bevel"]["enabled"])
-        if enabled is not None:
-            out["top_bevel_width"] = "2.0" if enabled else "0.0"
-
-    return out
-
-
-def premultiplied_pixdecor_color(rgb_u8: int, alpha: float) -> str:
-    """Format Wayfire wf::color_t premultiplied RGBA so pixdecor matches @kanso_bg seamlessly."""
-    a = 1.0 if alpha >= 0.995 else max(0.0, min(1.0, alpha))
-    c = (max(0, min(255, rgb_u8)) / 255.0) * a
-    return f"{c:.3f} {c:.3f} {c:.3f} {a:.3f}"
-
-
-def read_current_mode(config_root: Path) -> str:
-    state_file = config_root / "kanso" / "theme-state"
-    if state_file.is_file():
-        val = state_file.read_text(encoding="utf-8").strip().lower()
-        if val in MODES:
-            return val
-    return "dark"
-
-
-def write_or_plan(path: Path, new_content: str, dry_run: bool, actions: list[str]) -> None:
-    if dry_run:
-        actions.append(f"[DRY-RUN] write {path}")
-        return
-
-    path.parent.mkdir(parents=True, exist_ok=True)
-    mode: int | None = None
-    try:
-        mode = stat.S_IMODE(path.stat().st_mode)
-    except OSError:
-        mode = None
-
-    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent))
-    tmp_path = Path(tmp_name)
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            fh.write(new_content)
-            fh.flush()
-            os.fsync(fh.fileno())
-        os.chmod(tmp_path, mode if mode is not None else 0o644)
-        os.replace(tmp_path, path)
-    except BaseException:
-        try:
-            tmp_path.unlink(missing_ok=True)
-        except OSError:
-            pass
-        raise
-    actions.append(f"[UPDATED] {path}")
-
-
-def apply_mode(home: Path, target_mode: str, dry_run: bool) -> list[str]:
-    cfg = home / ".config"
-    m = MODES[target_mode]
-    actions: list[str] = []
-
-    # 1. Shared Kanso Acrylic tokens & state
-    write_or_plan(
-        cfg / "kanso" / "tokens.css",
-        f'/* Active Kanso OS Acrylic Design Tokens (mode: {target_mode}) */\n@import url("{m["tokens_import"]}");\n',
-        dry_run,
-        actions,
-    )
-    write_or_plan(cfg / "kanso" / "theme-state", f"{target_mode}\n", dry_run, actions)
-
-    # 2. Live-reloading Kanso GTK3 & GTK4 theme wrappers and settings.ini
-    is_live_home = home.resolve() == Path.home().resolve()
-    ensure_kanso_gtk_themes(home, dry_run, actions)
-    current_gtk_theme = read_current_gtk_theme(cfg, is_live_home)
-    target_gtk_theme = next_kanso_gtk_theme(current_gtk_theme, target_mode)
-    tokens_file = cfg / "kanso" / m["tokens_import"]
-    accent_hex = read_kanso_accent_hex(tokens_file, m["accent_fallback_hex"])
-    gnome_accent = nearest_gnome_accent_color(accent_hex)
-
-    gtk_updates = {
-        "Settings": {
-            "gtk-theme-name": target_gtk_theme,
-            "gtk-icon-theme-name": m["icon_theme"],
-            "gtk-application-prefer-dark-theme": m["gtk_prefer_dark"],
-        }
-    }
-    for gtk_dir in ("gtk-3.0", "gtk-4.0"):
-        ini = cfg / gtk_dir / "settings.ini"
-        if ini.is_file():
-            updated = update_ini_keys(ini.read_text(encoding="utf-8"), gtk_updates, spaced=False)
-            write_or_plan(ini, updated, dry_run, actions)
-
-    # 3. Qt5ct, Qt6ct & Kvantum
-    for qt_file in (cfg / "qt5ct" / "qt5ct.conf", cfg / "qt6ct" / "qt6ct.conf"):
-        if qt_file.is_file():
-            updated = update_ini_keys(
-                qt_file.read_text(encoding="utf-8"),
-                {"Appearance": {"icon_theme": m["icon_theme"], "style": "kvantum"}},
-                spaced=False,
-            )
-            write_or_plan(qt_file, updated, dry_run, actions)
-
-    kv_conf = cfg / "Kvantum" / "kvantum.kvconfig"
-    if kv_conf.is_file():
-        updated = update_ini_keys(
-            kv_conf.read_text(encoding="utf-8"),
-            {"General": {"theme": m["kvantum_theme"]}},
-            spaced=False,
-        )
-        write_or_plan(kv_conf, updated, dry_run, actions)
-
-    # Sync user Kvantum theme accent colors when user overrides exist
-    for mode_key, kv_name in (("dark", "KansoAcrylicDark"), ("light", "KansoAcrylicLight")):
-        kv_user = cfg / "Kvantum" / kv_name / f"{kv_name}.kvconfig"
-        if kv_user.is_file():
-            mode_tokens = cfg / "kanso" / MODES[mode_key]["tokens_import"]
-            mode_accent_hex = read_kanso_accent_hex(mode_tokens, MODES[mode_key]["accent_fallback_hex"])
-            accent_hash = f"#{mode_accent_hex}"
-            accent_fg = accent_contrast_hex(mode_accent_hex)
-            updated_kv = update_ini_keys(
-                kv_user.read_text(encoding="utf-8"),
-                {
-                    "GeneralColors": {
-                        "highlight.color": accent_hash,
-                        "highlight.text.color": accent_fg,
-                        "link.color": accent_hash,
-                        "progress.indicator.text.color": accent_fg,
-                    }
-                },
-                spaced=False,
-            )
-            write_or_plan(kv_user, updated_kv, dry_run, actions)
-
-    # 4. Foot & Hyprlock
-    foot_theme = cfg / "foot" / "theme.ini"
-    if foot_theme.parent.is_dir():
-        write_or_plan(
-            foot_theme,
-            f'# Active Kanso OS Foot Palette (mode: {target_mode})\ninclude=~/.config/foot/{m["foot_theme"]}\n',
-            dry_run,
-            actions,
-        )
-
-    swap_wallpaper = True
-    hyprlock = cfg / "hypr" / "hyprlock.conf"
-    if hyprlock.is_file():
-        htext = hyprlock.read_text(encoding="utf-8")
-        m_wall = re.search(r"(?m)^\s*path\s*=\s*(.*?)\s*$", htext)
-        current_wall = m_wall.group(1).strip().strip('"').strip("'") if m_wall else ""
-        swap_wallpaper = (not current_wall) or (current_wall in DEFAULT_WALLPAPERS)
-        if swap_wallpaper:
-            htext = re.sub(r"(?m)^(\s*path\s*=\s*).*$", rf'\g<1>{m["wallpaper"]}', htext)
-        htext = re.sub(r"(?m)^(\s*color\s*=\s*).*$", rf'\g<1>{m["hypr_label_color"]}', htext)
-        htext = re.sub(r"(?m)^(\s*inner_color\s*=\s*).*$", rf'\g<1>{m["hypr_inner_color"]}', htext)
-        htext = re.sub(r"(?m)^(\s*outer_color\s*=\s*).*$", rf'\g<1>{m["hypr_outer_color"]}', htext)
-        htext = re.sub(r"(?m)^(\s*font_color\s*=\s*).*$", rf'\g<1>{m["hypr_font_color"]}', htext)
-        htext = re.sub(
-            r"(?m)^(\s*check_color\s*=\s*).*$",
-            rf"\g<1>{accent_rgba_css(accent_hex, 0.90)}",
-            htext,
-        )
-        write_or_plan(hyprlock, htext, dry_run, actions)
-
-    # 5. Wayfire (Acrylic blur tint/curve + pixdecor titlebar chrome + scale overview palette)
-    wf_ini = cfg / "wayfire.ini"
-    if wf_ini.is_file():
-        wf_text = wf_ini.read_text(encoding="utf-8")
-        existing_blur_keys = read_ini_section_keys(wf_text, "blur")
-        tint_color, tint_alpha = read_appearance_tint_override(
-            cfg / "kanso" / "appearance.ini", target_mode, m
-        )
-        blur_updates: dict[str, str] = {
-            "tint_color": tint_color,
-            "tint_alpha": tint_alpha,
-            "opaque_background_color": m["wf_opaque_bg"],
-        }
-        for blur_key, default_val in (
-            ("noise_strength", m["wf_noise"]),
-            ("vibrancy", m["wf_vibrancy"]),
-            ("contrast", m["wf_contrast"]),
-        ):
-            if blur_key not in existing_blur_keys:
-                blur_updates[blur_key] = default_val
-
-        tokens_file = cfg / "kanso" / m["tokens_import"]
-        bg_alpha = read_kanso_bg_alpha(tokens_file)
-        pix_body = premultiplied_pixdecor_color(int(m["pix_body_rgb"]), bg_alpha)
-        scale_highlight = read_kanso_accent_wayfire(tokens_file, 0.85, m["scale_highlight_fallback"])
-        scale_bg_alpha = (
-            max(0.85, min(0.95, 0.85 + 0.10 * bg_alpha))
-            if target_mode == "dark"
-            else max(0.89, min(0.97, 0.89 + 0.08 * bg_alpha))
-        )
-        scale_bg = (
-            f"0.086 0.086 0.086 {scale_bg_alpha:.3f}"
-            if target_mode == "dark"
-            else f"0.965 0.965 0.965 {scale_bg_alpha:.3f}"
-        )
-        chrome_overrides = read_appearance_chrome_overrides(cfg / "kanso" / "appearance.ini", target_mode, m)
-        pixdecor_updates = {
-            "fg_color": pix_body,
-            "bg_color": pix_body,
-            "fg_text_color": m["pix_fg_text"],
-            "bg_text_color": m["pix_bg_text"],
-            "button_color": m["pix_btn"],
-            "shadow_color": m["pix_shadow"],
-            "inactive_shadow_color": m["pix_inactive_shadow"],
-            **chrome_overrides,
-        }
-        wf_updates = {
-            "core": {"background_color": "0.0 0.0 0.0 1.0"},
-            "expo": {"background": m["wf_bg"]},
-            "blur": blur_updates,
-            "scale": {
-                "bg_color": scale_bg,
-                "text_color": m["scale_text"],
-                "border_color": m["scale_border"],
-                "highlight_color": scale_highlight,
-                "close_hover_color": m["scale_close_hover"],
-                "backdrop_color": m["scale_backdrop"],
-            },
-            "pixdecor": pixdecor_updates,
-        }
-        updated = update_ini_keys(wf_text, wf_updates, spaced=True)
-        write_or_plan(wf_ini, updated, dry_run, actions)
-
-    # 6. Live session notifications (atomic portal/GTK gsettings commit + parallel shell reloads)
-    gsettings_batch: dict[str, str] = {
-        "color-scheme": m["portal_scheme"],
-        "accent-color": gnome_accent,
-        "icon-theme": m["icon_theme"],
-        "gtk-theme": target_gtk_theme,
-    }
-    reload_cmds: list[list[str]] = [
-        ["kanso-notifications", "reload"],
-        ["kanso-launcher", "reload"],
-        ["kanso-switcher", "reload"],
-        ["kanso-volume", "reload"],
-        ["kanso-calendar", "reload"],
-        ["kanso-window-menu", "reload"],
-        *([] if os.environ.get("KANSO_SETTINGS_INTERNAL") == "1" else [["kanso-settings", "reload"]]),
-        *(
-            [["awww", "img", m["wallpaper"], "--transition-type", "fade", "--transition-duration", "0.5"]]
-            if swap_wallpaper
-            else []
-        ),
-    ]
-
-    if dry_run:
-        for key, val in gsettings_batch.items():
-            actions.append(f"[DRY-RUN] exec gsettings set org.gnome.desktop.interface {key} {val}")
-        for cmd in reload_cmds:
-            actions.append(f"[DRY-RUN] exec {' '.join(cmd)}")
-    elif is_live_home:
-        if not apply_gsettings_interface_batch(gsettings_batch) and shutil.which("gsettings"):
-            for key, val in gsettings_batch.items():
-                subprocess.run(
-                    ["gsettings", "set", "org.gnome.desktop.interface", key, val],
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                    check=False,
-                )
-        # Dispatch one-shot IPC reloaders & wallpaper transition concurrently without blocking
-        # the caller (e.g. kanso-settings UI) on sequential daemon roundtrips or fade duration.
-        for cmd in reload_cmds:
-            if shutil.which(cmd[0]):
-                try:
-                    subprocess.Popen(
-                        cmd,
-                        stdin=subprocess.DEVNULL,
-                        stdout=subprocess.DEVNULL,
-                        stderr=subprocess.DEVNULL,
-                        close_fds=True,
-                        start_new_session=True,
-                    )
-                except OSError:
-                    pass
-
-    return actions
-
-
-def try_delegate_to_kanso_settings(args: argparse.Namespace) -> int | None:
-    """Delegate theme switching to the canonical Rust `kanso-settings theme` backend when available."""
-    if os.environ.get("KANSO_THEME_TOGGLE_NO_DELEGATE") == "1":
-        return None
-    bin_path = Path(os.environ.get("KANSO_SETTINGS_BIN", "/usr/bin/kanso-settings"))
-    if not (bin_path.is_file() and os.access(bin_path, os.X_OK)):
-        return None
-
+def build_backend_command(bin_path: Path, args: argparse.Namespace) -> list[str]:
     cmd = [str(bin_path), "--home", str(args.home), "theme"]
     if args.status:
         cmd.append("--status")
@@ -796,47 +39,53 @@ def try_delegate_to_kanso_settings(args: argparse.Namespace) -> int | None:
         cmd.extend(["--mode", args.mode])
     if args.dry_run:
         cmd.append("--dry-run")
+    return cmd
 
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        description="Kanso OS atomic Dark <-> Light Acrylic theme switcher (delegates to kanso-settings)"
+    )
+    parser.add_argument(
+        "--mode",
+        choices=("dark", "light"),
+        help="Switch explicitly to dark or light mode",
+    )
+    parser.add_argument(
+        "--status",
+        action="store_true",
+        help="Print current mode and exit",
+    )
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Plan mutations without modifying files or running live reloads",
+    )
+    parser.add_argument(
+        "--home",
+        type=Path,
+        default=Path.home(),
+        help="Target home directory (useful for headless testing)",
+    )
+    args = parser.parse_args(argv)
+
+    bin_path = resolve_settings_bin()
+    if bin_path is None:
+        override = os.environ.get("KANSO_SETTINGS_BIN", "").strip()
+        target_desc = override if override else "/usr/bin/kanso-settings"
+        sys.stderr.write(
+            f"error: kanso-theme-toggle requires the kanso-settings backend ({target_desc} not found or not executable).\n"
+            "Install `kanso-settings` or set KANSO_SETTINGS_BIN to a built kanso-settings binary.\n"
+        )
+        return 127
+
+    cmd = build_backend_command(bin_path, args)
     try:
-        proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
-    except OSError:
-        return None
-
-    # If an older installed kanso-settings binary does not recognize the `theme` subcommand yet,
-    # fall back seamlessly to the in-process Python implementation.
-    if proc.returncode == 2 and "unrecognized subcommand" in proc.stderr:
-        return None
-
-    if proc.stdout:
-        sys.stdout.write(proc.stdout)
-    if proc.stderr:
-        sys.stderr.write(proc.stderr)
+        proc = subprocess.run(cmd, check=False)
+    except OSError as exc:
+        sys.stderr.write(f"error: failed to execute {bin_path}: {exc}\n")
+        return 126
     return proc.returncode
-
-
-def main() -> int:
-    parser = argparse.ArgumentParser(description="Kanso OS atomic Dark <-> Light Acrylic theme switcher")
-    parser.add_argument("--mode", choices=("dark", "light"), help="Switch explicitly to dark or light mode")
-    parser.add_argument("--status", action="store_true", help="Print current mode and exit")
-    parser.add_argument("--dry-run", action="store_true", help="Plan mutations without modifying files or running live reloads")
-    parser.add_argument("--home", type=Path, default=Path.home(), help="Target home directory (useful for headless testing)")
-    args = parser.parse_args()
-
-    delegated_rc = try_delegate_to_kanso_settings(args)
-    if delegated_rc is not None:
-        return delegated_rc
-
-    current = read_current_mode(args.home / ".config")
-    if args.status:
-        print(current)
-        return 0
-
-    target = args.mode if args.mode else ("light" if current == "dark" else "dark")
-    actions = apply_mode(args.home, target, args.dry_run)
-    for line in actions:
-        print(line)
-    print(f"[PASS] Kanso theme mode: {current} -> {target}" + (" (dry-run)" if args.dry_run else ""))
-    return 0
 
 
 if __name__ == "__main__":

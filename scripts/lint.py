@@ -710,8 +710,15 @@ def check_icons(res: LintResult, _strict: bool) -> None:
         (REPO_ROOT / "configs" / "skel" / ".config" / "qt6ct" / "qt6ct.conf", f"icon_theme={dark_name}"),
         (REPO_ROOT / "configs" / "etc" / "greetd" / "kanso-regreet.toml", f'icon_theme_name = "{dark_name}"'),
         (REPO_ROOT / "configs" / "glib-2.0" / "schemas" / "50-kanso.gschema.override", f"icon-theme='{dark_name}'"),
-        (REPO_ROOT / "configs" / "bin" / "kanso-theme-toggle", f'"icon_theme": "{dark_name}"'),
-        (REPO_ROOT / "configs" / "bin" / "kanso-theme-toggle", f'"icon_theme": "{light_name}"'),
+        (
+            REPO_ROOT / "apps" / "kanso-settings" / "crates" / "kanso-settings-core" / "src" / "acrylic.rs",
+            f'ThemeMode::Dark => "{dark_name}"',
+        ),
+        (
+            REPO_ROOT / "apps" / "kanso-settings" / "crates" / "kanso-settings-core" / "src" / "acrylic.rs",
+            f'ThemeMode::Light => "{light_name}"',
+        ),
+        (REPO_ROOT / "configs" / "bin" / "kanso-theme-toggle", "kanso-settings"),
         (REPO_ROOT / "packages" / "kanso-desktop-config" / "kanso-desktop-config.install", f"/usr/share/icons/{dark_name}"),
         (REPO_ROOT / "packages" / "kanso-desktop-config" / "kanso-desktop-config.install", f"/usr/share/icons/{light_name}"),
         (REPO_ROOT / "apps" / "kanso-volume" / "crates" / "kanso-volume-ui" / "src" / "style.rs", f'"{dark_name}"'),
@@ -968,7 +975,7 @@ def check_changes(res: LintResult, _strict: bool) -> None:
 
 
 def check_tokens(res: LintResult, _strict: bool) -> None:
-    """Verify skel tokens-{dark,light}.css match AcrylicConfig::kanso_default() in acrylic.rs."""
+    """Verify skel tokens-{dark,light}.css match DEFAULT_MATERIAL_{DARK,LIGHT} and semantic roles."""
     acrylic_rs = REPO_ROOT / "apps/kanso-settings/crates/kanso-settings-core/src/acrylic.rs"
     tokens_dark = REPO_ROOT / "configs/skel/.config/kanso/tokens-dark.css"
     tokens_light = REPO_ROOT / "configs/skel/.config/kanso/tokens-light.css"
@@ -978,16 +985,6 @@ def check_tokens(res: LintResult, _strict: bool) -> None:
         return
 
     src = acrylic_rs.read_text(encoding="utf-8")
-    m_fn = re.search(
-        r"pub fn kanso_default\(mode: ThemeMode\) -> Self \{(.*?)^\s{4}\}",
-        src,
-        re.MULTILINE | re.DOTALL,
-    )
-    if not m_fn:
-        res.error("Could not locate AcrylicConfig::kanso_default() in acrylic.rs")
-        return
-
-    fn_body = m_fn.group(1)
     had_error = False
 
     def _extract_rust_float(block: str, field: str) -> float | None:
@@ -1001,14 +998,82 @@ def check_tokens(res: LintResult, _strict: bool) -> None:
         )
         return float(m.group(1)) if m else None
 
-    arms = {
-        "dark": (re.search(r"ThemeMode::Dark\s*=>\s*Self\s*\{(.*?)\n\s{12}\}", fn_body, re.DOTALL), tokens_dark),
-        "light": (re.search(r"ThemeMode::Light\s*=>\s*Self\s*\{(.*?)\n\s{12}\}", fn_body, re.DOTALL), tokens_light),
+    def _derived_alphas(mode_name: str, a: float) -> tuple[float, float]:
+        a_q = round(max(0.0, min(1.0, a)), 2)
+        if a_q >= 0.995:
+            return (1.0, 1.0)
+        if a_q <= 0.005:
+            return (0.0, 0.0)
+        if mode_name == "dark":
+            return (a_q, a_q)
+        bar = round(a_q + 0.40 * a_q * (1.0 - a_q), 2)
+        pop = round(a_q + 0.65 * a_q * (1.0 - a_q), 2)
+        return (bar, pop)
+
+    required_tokens = (
+        "kanso_bg",
+        "kanso_bg_elevated",
+        "kanso_bg_popover",
+        "kanso_bg_bar",
+        "kanso_bg_recessed",
+        "kanso_border",
+        "kanso_border_hi",
+        "kanso_outline",
+        "kanso_shell_outline",
+        "kanso_top_bevel",
+        "kanso_top_bevel_inactive",
+        "kanso_control_bg",
+        "kanso_hover",
+        "kanso_pressed",
+        "kanso_subtle_hover",
+        "kanso_subtle_border",
+        "kanso_control_edge",
+        "kanso_focus_ring",
+        "kanso_bar_indicator",
+        "kanso_tab_selected",
+        "kanso_tab_selected_inactive",
+        "kanso_shadow",
+        "kanso_active",
+        "kanso_accent",
+        "kanso_accent_fg",
+        "kanso_accent_text",
+        "kanso_accent_subtle",
+        "kanso_accent_hover",
+        "kanso_accent_edge",
+        "kanso_fg",
+        "kanso_fg_muted",
+        "kanso_fg_disabled",
+        "kanso_urgent",
+        "kanso_urgent_subtle",
+        "kanso_urgent_hover",
+        "kanso_urgent_edge",
+        "kanso_close_hover",
+        "kanso_close_pressed",
+        "kanso_close_fg",
+    )
+
+    consts = {
+        "dark": (
+            re.search(
+                r"pub const DEFAULT_MATERIAL_DARK:\s*AcrylicMaterial\s*=\s*AcrylicMaterial\s*\{(.*?)\};",
+                src,
+                re.DOTALL,
+            ),
+            tokens_dark,
+        ),
+        "light": (
+            re.search(
+                r"pub const DEFAULT_MATERIAL_LIGHT:\s*AcrylicMaterial\s*=\s*AcrylicMaterial\s*\{(.*?)\};",
+                src,
+                re.DOTALL,
+            ),
+            tokens_light,
+        ),
     }
 
-    for mode_name, (m_arm, css_path) in arms.items():
-        if not m_arm:
-            res.error(f"Could not parse ThemeMode::{mode_name.capitalize()} arm in acrylic.rs")
+    for mode_name, (m_const, css_path) in consts.items():
+        if not m_const:
+            res.error(f"Could not parse DEFAULT_MATERIAL_{mode_name.upper()} in acrylic.rs")
             had_error = True
             continue
         if not css_path.is_file():
@@ -1016,30 +1081,42 @@ def check_tokens(res: LintResult, _strict: bool) -> None:
             had_error = True
             continue
 
-        arm_body = m_arm.group(1)
+        const_body = m_const.group(1)
         css_text = css_path.read_text(encoding="utf-8")
         rel_css = css_path.relative_to(REPO_ROOT)
 
-        for rust_field, css_token in (
-            ("surface_opacity", "kanso_bg"),
-            ("inner_surface_opacity", "kanso_bg_elevated"),
+        surface = _extract_rust_float(const_body, "surface_opacity")
+        inner = _extract_rust_float(const_body, "inner_surface_opacity")
+        if surface is None or inner is None:
+            res.error(f"Could not extract material opacity defaults for {mode_name} in acrylic.rs")
+            had_error = True
+            continue
+
+        exp_bar, exp_pop = _derived_alphas(mode_name, surface)
+        for css_token, expected in (
+            ("kanso_bg", surface),
+            ("kanso_bg_elevated", inner),
+            ("kanso_bg_bar", exp_bar),
+            ("kanso_bg_popover", exp_pop),
         ):
-            r_val = _extract_rust_float(arm_body, rust_field)
             c_val = _extract_css_alpha(css_text, css_token)
-            if r_val is None or c_val is None:
-                res.error(
-                    f"Could not extract {rust_field} ({r_val}) or {css_token} ({c_val}) for {mode_name} theme"
-                )
+            if c_val is None:
+                res.error(f"{rel_css}: missing or non-rgba @{css_token}")
                 had_error = True
-            elif abs(r_val - c_val) > 1e-4:
+            elif abs(expected - c_val) > 1e-4:
                 res.error(
                     f"{rel_css}: @{css_token} alpha ({c_val:.2f}) does not match "
-                    f"acrylic.rs {mode_name} {rust_field} ({r_val:.2f})"
+                    f"acrylic.rs {mode_name} default ({expected:.2f})"
                 )
                 had_error = True
 
+        for tok in required_tokens:
+            if not re.search(rf"^\s*@define-color\s+{re.escape(tok)}\b", css_text, re.MULTILINE):
+                res.error(f"{rel_css}: missing required semantic token @{tok}")
+                had_error = True
+
     if not had_error:
-        res.ok("Acrylic token defaults in sync (tokens-{dark,light}.css == acrylic.rs)")
+        res.ok("Acrylic token defaults and semantic roles in sync (tokens-{dark,light}.css == acrylic.rs)")
 
 
 def parse_css_rules(text: str) -> dict[str, dict[str, str]]:

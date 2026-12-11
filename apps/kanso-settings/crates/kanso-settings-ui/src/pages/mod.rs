@@ -1117,6 +1117,7 @@ type SliderCommitHook = Rc<RefCell<Option<Rc<dyn Fn()>>>>;
 /// magnetic detent, and stays synced with typed values.
 #[derive(Clone)]
 pub struct EditableSlider {
+    pub title_label: Label,
     pub scale: Scale,
     pub entry: Entry,
     #[cfg_attr(not(test), allow(dead_code))]
@@ -1146,7 +1147,7 @@ impl EditableSlider {
         decimals: usize,
         unit: Option<&str>,
     ) -> Self {
-        let (row, ctrl) = make_setting_row(title, description);
+        let (row, ctrl, title_label) = make_setting_row_with_label(title, description);
 
         let scale = Scale::with_range(Orientation::Horizontal, min, max, step);
         scale.set_draw_value(false);
@@ -1300,6 +1301,7 @@ impl EditableSlider {
         let entry = value_field.entry.clone();
 
         let slider = Self {
+            title_label,
             scale: scale.clone(),
             entry: entry.clone(),
             value_field: value_field.clone(),
@@ -1324,6 +1326,10 @@ impl EditableSlider {
     pub fn with_default(self, default: f64) -> Self {
         self.set_default_value(Some(default));
         self
+    }
+
+    pub fn set_title(&self, title: &str) {
+        self.title_label.set_text(title);
     }
 
     pub fn set_default_value(&self, default: Option<f64>) {
@@ -2280,6 +2286,11 @@ pub fn bind_setting_label_highlights(label: &Label, interactive_roots: &[&Widget
 /// or picker packed into it highlights the setting title on hover/click/focus — including for
 /// all future settings added via this helper.
 pub fn make_setting_row(title: &str, description: &str) -> (GtkBox, GtkBox) {
+    let (row, right, _) = make_setting_row_with_label(title, description);
+    (row, right)
+}
+
+pub fn make_setting_row_with_label(title: &str, description: &str) -> (GtkBox, GtkBox, Label) {
     let row = GtkBox::new(Orientation::Horizontal, 16);
     row.set_hexpand(true);
 
@@ -2341,7 +2352,7 @@ pub fn make_setting_row(title: &str, description: &str) -> (GtkBox, GtkBox) {
 
     row.pack_start(&left, true, true, 0);
     row.pack_end(&right, false, false, 0);
-    (row, right)
+    (row, right, title_lbl)
 }
 
 #[cfg(test)]

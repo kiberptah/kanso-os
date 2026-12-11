@@ -37,15 +37,18 @@ class KvantumAcrylicMenuTests(unittest.TestCase):
             self.assertIn(f'fill="#ffffff" fill-opacity="{bevel_a}"', text)
 
     def test_kvantum_kvconfigs_match_acrylic_opacity_and_10px_menu_frame(self) -> None:
-        for theme in ("KansoAcrylicDark", "KansoAcrylicLight"):
+        for theme, win_reduce, menu_reduce in (
+            ("KansoAcrylicDark", 50, 50),
+            ("KansoAcrylicLight", 18, 8),
+        ):
             cfg = (REPO_ROOT / "configs/kvantum" / theme / f"{theme}.kvconfig").read_text(
                 encoding="utf-8"
             )
             self.assertIn("translucent_windows=true", cfg)
             self.assertIn("blurring=false", cfg)
             self.assertIn("popup_blurring=false", cfg)
-            self.assertIn("reduce_window_opacity=50", cfg)
-            self.assertIn("reduce_menu_opacity=50", cfg)
+            self.assertIn(f"reduce_window_opacity={win_reduce}", cfg)
+            self.assertIn(f"reduce_menu_opacity={menu_reduce}", cfg)
             self.assertIn("menu_shadow_depth=0", cfg)
             self.assertIn("[Menu]", cfg)
             self.assertIn("frame.top=10", cfg)

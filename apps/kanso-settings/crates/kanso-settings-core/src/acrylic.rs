@@ -27,6 +27,13 @@ impl ThemeMode {
         }
     }
 
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Dark => "Dark",
+            Self::Light => "Light",
+        }
+    }
+
     pub fn parse(s: &str) -> Option<Self> {
         match s.trim().to_ascii_lowercase().as_str() {
             "dark" => Some(Self::Dark),
@@ -254,18 +261,30 @@ impl RgbaColor {
         )
     }
 
-    pub fn contrasting_fg_hex(self) -> &'static str {
-        fn linearize(c: f64) -> f64 {
-            let c = c.clamp(0.0, 1.0);
+    pub fn relative_luminance(self) -> f64 {
+        fn linearize(channel_u8: u8) -> f64 {
+            let c = channel_u8 as f64 / 255.0;
             if c <= 0.04045 {
                 c / 12.92
             } else {
                 ((c + 0.055) / 1.055).powf(2.4)
             }
         }
-        let lum =
-            0.2126 * linearize(self.r) + 0.7152 * linearize(self.g) + 0.0721 * linearize(self.b);
-        if lum > 0.30 {
+        let (r, g, b) = self.to_rgb_u8();
+        0.2126 * linearize(r) + 0.7152 * linearize(g) + 0.0721 * linearize(b)
+    }
+
+    pub fn contrast_ratio(self, other: Self) -> f64 {
+        let l1 = self.relative_luminance();
+        let l2 = other.relative_luminance();
+        let (hi, lo) = if l1 >= l2 { (l1, l2) } else { (l2, l1) };
+        (hi + 0.05) / (lo + 0.05)
+    }
+
+    pub fn contrasting_fg_hex(self) -> &'static str {
+        let dark_fg = Self::from_rgb_u8(0x14, 0x14, 0x14);
+        let light_fg = Self::from_rgb_u8(0xff, 0xff, 0xff);
+        if self.contrast_ratio(dark_fg) >= self.contrast_ratio(light_fg) {
             "#141414"
         } else {
             "#ffffff"
@@ -439,39 +458,133 @@ pub const DEFAULT_ACCENT_COLOR: RgbaColor = DEFAULT_ACCENT_DARK;
 pub const FIXED_OUTLINE_WIDTH: f64 = 1.0;
 pub const DEFAULT_TOP_BEVEL_WIDTH: f64 = 2.0;
 pub const DEFAULT_OUTLINE_DARK: RgbaColor = RgbaColor::new(0.000, 0.000, 0.000, 0.160);
-pub const DEFAULT_OUTLINE_LIGHT: RgbaColor = RgbaColor::new(0.000, 0.000, 0.000, 0.180);
+pub const DEFAULT_OUTLINE_LIGHT: RgbaColor = RgbaColor::new(0.000, 0.000, 0.000, 0.200);
 pub const DEFAULT_SHELL_OUTLINE_DARK: RgbaColor = RgbaColor::new(1.000, 1.000, 1.000, 0.110);
-pub const DEFAULT_SHELL_OUTLINE_LIGHT: RgbaColor = RgbaColor::new(0.000, 0.000, 0.000, 0.110);
+pub const DEFAULT_SHELL_OUTLINE_LIGHT: RgbaColor = RgbaColor::new(0.000, 0.000, 0.000, 0.200);
 pub const DEFAULT_BEVEL_DARK: RgbaColor = RgbaColor::new(1.000, 1.000, 1.000, 0.150);
-pub const DEFAULT_BEVEL_LIGHT: RgbaColor = RgbaColor::new(1.000, 1.000, 1.000, 0.150);
+pub const DEFAULT_BEVEL_LIGHT: RgbaColor = RgbaColor::new(1.000, 1.000, 1.000, 0.780);
 pub const DEFAULT_TINT_DARK: RgbaColor = RgbaColor::new(0.000, 0.000, 0.000, 0.000);
-pub const DEFAULT_TINT_LIGHT: RgbaColor = RgbaColor::new(0.957, 0.965, 0.980, 0.000);
+pub const DEFAULT_TINT_LIGHT: RgbaColor = RgbaColor::new(0.965, 0.965, 0.965, 0.060);
 
-fn default_true() -> bool {
-    true
+// Versioned legacy v1 defaults used exclusively for value-guarded home migration so future
+// palette adjustments never alter v1 -> v2 upgrade detection.
+const LEGACY_V1_SURFACE_OPACITY: f64 = 0.50;
+const LEGACY_V1_INNER_OPACITY: f64 = 0.35;
+const LEGACY_V1_KAWASE_OFFSET: f64 = 2.00;
+const LEGACY_V1_KAWASE_ITERATIONS: i32 = 3;
+const LEGACY_V1_KAWASE_DEGRADE: i32 = 3;
+const LEGACY_V1_NOISE_STRENGTH: f64 = 0.020;
+const LEGACY_V1_VIBRANCY: f64 = 0.25;
+const LEGACY_V1_CONTRAST: f64 = 1.00;
+const LEGACY_V1_TINT_LIGHT: RgbaColor = RgbaColor::new(0.957, 0.965, 0.980, 0.000);
+const LEGACY_V1_OUTLINE_LIGHT: RgbaColor = RgbaColor::new(0.000, 0.000, 0.000, 0.180);
+const LEGACY_V1_SHELL_OUTLINE_LIGHT: RgbaColor = RgbaColor::new(0.000, 0.000, 0.000, 0.110);
+const LEGACY_V1_BEVEL_LIGHT: RgbaColor = RgbaColor::new(1.000, 1.000, 1.000, 0.150);
+
+/// Per-mode Acrylic surface opacities and Wayfire GLES2 Kawase glass shader parameters.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct AcrylicMaterial {
+    /// Glass surface background opacity in `tokens-*.css`, `pixdecor`, `foot`, and `Kvantum` (`0.00..=1.00`).
+    pub surface_opacity: f64,
+    /// Inner window section opacity (`@kanso_bg_elevated`: cards, sidebars, headers) (`0.00..=1.00`).
+    pub inner_surface_opacity: f64,
+    pub kawase_offset: f64,
+    pub kawase_iterations: i32,
+    pub kawase_degrade: i32,
+    pub noise_strength: f64,
+    pub vibrancy: f64,
+    pub contrast: f64,
 }
 
-fn default_shell_outline_dark() -> RgbaColor {
-    DEFAULT_SHELL_OUTLINE_DARK
+pub const DEFAULT_MATERIAL_DARK: AcrylicMaterial = AcrylicMaterial {
+    surface_opacity: 0.50,
+    inner_surface_opacity: 0.35,
+    kawase_offset: 2.00,
+    kawase_iterations: 3,
+    kawase_degrade: 3,
+    noise_strength: 0.020,
+    vibrancy: 0.25,
+    contrast: 1.00,
+};
+
+pub const DEFAULT_MATERIAL_LIGHT: AcrylicMaterial = AcrylicMaterial {
+    surface_opacity: 0.82,
+    inner_surface_opacity: 0.55,
+    kawase_offset: 2.00,
+    kawase_iterations: 3,
+    kawase_degrade: 3,
+    noise_strength: 0.015,
+    vibrancy: 0.12,
+    contrast: 0.96,
+};
+
+impl AcrylicMaterial {
+    pub const fn default_for(mode: ThemeMode) -> Self {
+        match mode {
+            ThemeMode::Dark => DEFAULT_MATERIAL_DARK,
+            ThemeMode::Light => DEFAULT_MATERIAL_LIGHT,
+        }
+    }
+
+    pub fn clamped(self) -> Self {
+        Self {
+            surface_opacity: self.surface_opacity.clamp(0.00, 1.00),
+            inner_surface_opacity: self.inner_surface_opacity.clamp(0.00, 1.00),
+            kawase_offset: self.kawase_offset.clamp(0.0, 10.0),
+            kawase_iterations: self.kawase_iterations.clamp(0, 6),
+            kawase_degrade: self.kawase_degrade.clamp(1, 6),
+            noise_strength: self.noise_strength.clamp(0.0, 0.2),
+            vibrancy: self.vibrancy.clamp(-1.0, 2.0),
+            contrast: self.contrast.clamp(0.5, 2.0),
+        }
+    }
 }
 
-fn default_shell_outline_light() -> RgbaColor {
-    DEFAULT_SHELL_OUTLINE_LIGHT
-}
-
-fn default_tint_dark() -> RgbaColor {
-    DEFAULT_TINT_DARK
-}
-
-fn default_tint_light() -> RgbaColor {
-    DEFAULT_TINT_LIGHT
+/// Resolves an accent-tinted text hex color guaranteed to reach >= 4.5:1 WCAG contrast
+/// against the mode's worst-case text-bearing surfaces (opaque and composited over black).
+pub fn accent_text_hex_for_mode(mode: ThemeMode, accent: RgbaColor) -> String {
+    let (target_fg, surfaces) = match mode {
+        ThemeMode::Dark => (
+            RgbaColor::from_rgb_u8(0xf2, 0xf2, 0xf2),
+            [
+                RgbaColor::from_rgb_u8(0x28, 0x28, 0x28),
+                RgbaColor::from_rgb_u8(0x18, 0x18, 0x18),
+            ],
+        ),
+        ThemeMode::Light => (
+            RgbaColor::from_rgb_u8(0x18, 0x18, 0x18),
+            [
+                RgbaColor::from_rgb_u8(0xca, 0xca, 0xca),
+                RgbaColor::from_rgb_u8(0xf6, 0xf6, 0xf6),
+            ],
+        ),
+    };
+    let passes = |c: RgbaColor| {
+        surfaces
+            .iter()
+            .all(|&bg| c.contrast_ratio(bg) >= 4.5 - 1e-6)
+    };
+    if passes(accent) {
+        return accent.to_hex();
+    }
+    let (ar, ag, ab) = accent.to_rgb_u8();
+    let (fr, fg, fb) = target_fg.to_rgb_u8();
+    for step in 1..=32 {
+        let t = step as f64 / 32.0;
+        let mix = |a: u8, b: u8| ((a as f64) * (1.0 - t) + (b as f64) * t).round() as u8;
+        let cand = RgbaColor::from_rgb_u8(mix(ar, fr), mix(ag, fg), mix(ab, fb));
+        if passes(cand) {
+            return cand.to_hex();
+        }
+    }
+    target_fg.to_hex()
 }
 
 /// Derives the unfocused window outline color by dimming the active outline opacity proportionally.
 pub fn inactive_outline_for_mode(mode: ThemeMode, active: RgbaColor) -> RgbaColor {
     let ratio = match mode {
         ThemeMode::Dark => 0.090 / 0.160,
-        ThemeMode::Light => 0.100 / 0.180,
+        ThemeMode::Light => 0.110 / 0.200,
     };
     active.with_alpha((active.a.clamp(0.0, 1.0) * ratio).clamp(0.0, 1.0))
 }
@@ -485,7 +598,7 @@ pub fn inactive_bevel_for_mode(mode: ThemeMode, active: RgbaColor) -> RgbaColor 
     active.with_alpha((active.a.clamp(0.0, 1.0) * ratio).clamp(0.0, 1.0))
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct AcrylicConfig {
     pub mode: ThemeMode,
     /// Accent color active in Dark mode (`tokens-dark.css`).
@@ -494,27 +607,17 @@ pub struct AcrylicConfig {
     pub accent_light: RgbaColor,
     /// When true, custom color edits apply identically to both Light and Dark themes.
     pub accent_same_for_both: bool,
-    pub kawase_offset: f64,
-    pub kawase_iterations: i32,
-    pub kawase_degrade: i32,
-    pub noise_strength: f64,
-    pub vibrancy: f64,
-    pub contrast: f64,
-    pub tint_color: RgbaColor,
-    pub tint_alpha: f64,
+    /// Per-theme surface opacities and Kawase glass parameters for Dark mode.
+    pub material_dark: AcrylicMaterial,
+    /// Per-theme surface opacities and Kawase glass parameters for Light mode.
+    pub material_light: AcrylicMaterial,
     /// Per-theme Acrylic tint RGB + alpha for Dark mode (persisted in `appearance.ini [tint]`).
-    #[serde(default = "default_tint_dark")]
     pub tint_dark: RgbaColor,
     /// Per-theme Acrylic tint RGB + alpha for Light mode (persisted in `appearance.ini [tint]`).
-    #[serde(default = "default_tint_light")]
     pub tint_light: RgbaColor,
     /// Compositor-level opacity applied live to unfocused, non-exempt windows (0.40..=1.00).
     /// The currently focused (selected) window always stays at 100%.
     pub window_opacity: f64,
-    /// Glass surface background opacity in `tokens-*.css`, `pixdecor`, and `foot` (0.00..=1.00).
-    pub surface_opacity: f64,
-    /// Inner window section opacity (`@kanso_bg_elevated`: cards, sidebars, headers) (0.00..=1.00).
-    pub inner_surface_opacity: f64,
     pub corner_radius: i32,
     pub shadow_radius: i32,
     /// Whether the 1px rounded window outline is enabled (`pixdecor/outline_width = 1.0` vs `0.0`).
@@ -526,19 +629,14 @@ pub struct AcrylicConfig {
     /// When true, custom outline color edits apply identically to both Light and Dark themes.
     pub outline_same_for_both: bool,
     /// Whether the 1px outer outline on the taskbar, launcher, widgets, and popups is enabled.
-    #[serde(default = "default_true")]
     pub shell_outline_enabled: bool,
     /// When true, Shell Outline mirrors Window Outline's toggle, color, and opacity.
-    #[serde(default)]
     pub shell_outline_follow_window: bool,
     /// Shell outline RGB + opacity for Dark mode (`@kanso_shell_outline`).
-    #[serde(default = "default_shell_outline_dark")]
     pub shell_outline_dark: RgbaColor,
     /// Shell outline RGB + opacity for Light mode (`@kanso_shell_outline`).
-    #[serde(default = "default_shell_outline_light")]
     pub shell_outline_light: RgbaColor,
     /// When true, custom shell outline color edits apply identically to both Light and Dark themes.
-    #[serde(default)]
     pub shell_outline_same_for_both: bool,
     /// Whether the 2px inset top light bevel is enabled (`pixdecor/top_bevel_width = 2.0` vs `0.0`).
     pub bevel_enabled: bool,
@@ -553,94 +651,423 @@ pub struct AcrylicConfig {
     pub translucent_app_alpha: f64,
 }
 
+#[derive(Debug, Default, Deserialize)]
+struct AcrylicMaterialWire {
+    surface_opacity: Option<f64>,
+    inner_surface_opacity: Option<f64>,
+    kawase_offset: Option<f64>,
+    kawase_iterations: Option<i32>,
+    kawase_degrade: Option<i32>,
+    noise_strength: Option<f64>,
+    vibrancy: Option<f64>,
+    contrast: Option<f64>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct RgbaColorWire {
+    r: Option<f64>,
+    g: Option<f64>,
+    b: Option<f64>,
+    a: Option<f64>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct AcrylicConfigWire {
+    mode: Option<ThemeMode>,
+    accent_dark: Option<RgbaColorWire>,
+    accent_light: Option<RgbaColorWire>,
+    accent_same_for_both: Option<bool>,
+    material_dark: Option<AcrylicMaterialWire>,
+    material_light: Option<AcrylicMaterialWire>,
+    // Optional flat suffixed aliases
+    surface_opacity_dark: Option<f64>,
+    surface_opacity_light: Option<f64>,
+    inner_surface_opacity_dark: Option<f64>,
+    inner_surface_opacity_light: Option<f64>,
+    kawase_offset_dark: Option<f64>,
+    kawase_offset_light: Option<f64>,
+    kawase_iterations_dark: Option<i32>,
+    kawase_iterations_light: Option<i32>,
+    kawase_degrade_dark: Option<i32>,
+    kawase_degrade_light: Option<i32>,
+    noise_strength_dark: Option<f64>,
+    noise_strength_light: Option<f64>,
+    vibrancy_dark: Option<f64>,
+    vibrancy_light: Option<f64>,
+    contrast_dark: Option<f64>,
+    contrast_light: Option<f64>,
+    // Legacy v1 shared scalar fields
+    surface_opacity: Option<f64>,
+    inner_surface_opacity: Option<f64>,
+    kawase_offset: Option<f64>,
+    kawase_iterations: Option<i32>,
+    kawase_degrade: Option<i32>,
+    noise_strength: Option<f64>,
+    vibrancy: Option<f64>,
+    contrast: Option<f64>,
+    tint_color: Option<RgbaColorWire>,
+    tint_alpha: Option<f64>,
+    tint_dark: Option<RgbaColorWire>,
+    tint_light: Option<RgbaColorWire>,
+    window_opacity: Option<f64>,
+    corner_radius: Option<i32>,
+    shadow_radius: Option<i32>,
+    outline_enabled: Option<bool>,
+    outline_dark: Option<RgbaColorWire>,
+    outline_light: Option<RgbaColorWire>,
+    outline_same_for_both: Option<bool>,
+    shell_outline_enabled: Option<bool>,
+    shell_outline_follow_window: Option<bool>,
+    shell_outline_dark: Option<RgbaColorWire>,
+    shell_outline_light: Option<RgbaColorWire>,
+    shell_outline_same_for_both: Option<bool>,
+    bevel_enabled: Option<bool>,
+    bevel_dark: Option<RgbaColorWire>,
+    bevel_light: Option<RgbaColorWire>,
+    bevel_same_for_both: Option<bool>,
+    opaque_apps: Option<Vec<String>>,
+    translucent_apps: Option<Vec<String>>,
+    translucent_app_alpha: Option<f64>,
+}
+
+fn finite_clamped(val: Option<f64>, min: f64, max: f64) -> Option<f64> {
+    val.filter(|v| v.is_finite()).map(|v| v.clamp(min, max))
+}
+
+fn resolve_rgba_wire(
+    wire: Option<&RgbaColorWire>,
+    fallback: RgbaColor,
+    force_opaque: bool,
+) -> RgbaColor {
+    let Some(w) = wire else {
+        return if force_opaque {
+            fallback.with_alpha(1.0)
+        } else {
+            fallback
+        };
+    };
+    let r = finite_clamped(w.r, 0.0, 1.0).unwrap_or(fallback.r);
+    let g = finite_clamped(w.g, 0.0, 1.0).unwrap_or(fallback.g);
+    let b = finite_clamped(w.b, 0.0, 1.0).unwrap_or(fallback.b);
+    let a = if force_opaque {
+        1.0
+    } else {
+        finite_clamped(w.a, 0.0, 1.0).unwrap_or(fallback.a)
+    };
+    RgbaColor::new(r, g, b, a)
+}
+
+impl<'de> Deserialize<'de> for AcrylicConfig {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let w = AcrylicConfigWire::deserialize(deserializer)?;
+        let mode = w.mode.unwrap_or(ThemeMode::Dark);
+        let def = Self::kanso_default(mode);
+
+        let resolve_material = |target: ThemeMode,
+                                mat_wire: Option<&AcrylicMaterialWire>,
+                                flat_surface: Option<f64>,
+                                flat_inner: Option<f64>,
+                                flat_offset: Option<f64>,
+                                flat_iters: Option<i32>,
+                                flat_degrade: Option<i32>,
+                                flat_noise: Option<f64>,
+                                flat_vibrancy: Option<f64>,
+                                flat_contrast: Option<f64>| {
+            let base = AcrylicMaterial::default_for(target);
+            let pick_f = |nested: Option<f64>,
+                          flat: Option<f64>,
+                          legacy: Option<f64>,
+                          min: f64,
+                          max: f64,
+                          default_v: f64| {
+                finite_clamped(nested, min, max)
+                    .or_else(|| finite_clamped(flat, min, max))
+                    .or_else(|| finite_clamped(legacy, min, max))
+                    .unwrap_or(default_v)
+            };
+            let pick_i = |nested: Option<i32>,
+                          flat: Option<i32>,
+                          legacy: Option<i32>,
+                          min: i32,
+                          max: i32,
+                          default_v: i32| {
+                nested
+                    .or(flat)
+                    .or(legacy)
+                    .map(|v| v.clamp(min, max))
+                    .unwrap_or(default_v)
+            };
+            AcrylicMaterial {
+                surface_opacity: pick_f(
+                    mat_wire.and_then(|m| m.surface_opacity),
+                    flat_surface,
+                    w.surface_opacity,
+                    0.0,
+                    1.0,
+                    base.surface_opacity,
+                ),
+                inner_surface_opacity: pick_f(
+                    mat_wire.and_then(|m| m.inner_surface_opacity),
+                    flat_inner,
+                    w.inner_surface_opacity,
+                    0.0,
+                    1.0,
+                    base.inner_surface_opacity,
+                ),
+                kawase_offset: pick_f(
+                    mat_wire.and_then(|m| m.kawase_offset),
+                    flat_offset,
+                    w.kawase_offset,
+                    0.0,
+                    10.0,
+                    base.kawase_offset,
+                ),
+                kawase_iterations: pick_i(
+                    mat_wire.and_then(|m| m.kawase_iterations),
+                    flat_iters,
+                    w.kawase_iterations,
+                    0,
+                    6,
+                    base.kawase_iterations,
+                ),
+                kawase_degrade: pick_i(
+                    mat_wire.and_then(|m| m.kawase_degrade),
+                    flat_degrade,
+                    w.kawase_degrade,
+                    1,
+                    6,
+                    base.kawase_degrade,
+                ),
+                noise_strength: pick_f(
+                    mat_wire.and_then(|m| m.noise_strength),
+                    flat_noise,
+                    w.noise_strength,
+                    0.0,
+                    0.2,
+                    base.noise_strength,
+                ),
+                vibrancy: pick_f(
+                    mat_wire.and_then(|m| m.vibrancy),
+                    flat_vibrancy,
+                    w.vibrancy,
+                    -1.0,
+                    2.0,
+                    base.vibrancy,
+                ),
+                contrast: pick_f(
+                    mat_wire.and_then(|m| m.contrast),
+                    flat_contrast,
+                    w.contrast,
+                    0.5,
+                    2.0,
+                    base.contrast,
+                ),
+            }
+        };
+
+        let resolve_tint =
+            |target: ThemeMode, explicit: Option<&RgbaColorWire>, default_t: RgbaColor| {
+                let legacy_rgb = if target == mode {
+                    w.tint_color.as_ref()
+                } else {
+                    None
+                };
+                let legacy_alpha = if target == mode { w.tint_alpha } else { None };
+                let r = finite_clamped(explicit.and_then(|c| c.r), 0.0, 1.0)
+                    .or_else(|| finite_clamped(legacy_rgb.and_then(|c| c.r), 0.0, 1.0))
+                    .unwrap_or(default_t.r);
+                let g = finite_clamped(explicit.and_then(|c| c.g), 0.0, 1.0)
+                    .or_else(|| finite_clamped(legacy_rgb.and_then(|c| c.g), 0.0, 1.0))
+                    .unwrap_or(default_t.g);
+                let b = finite_clamped(explicit.and_then(|c| c.b), 0.0, 1.0)
+                    .or_else(|| finite_clamped(legacy_rgb.and_then(|c| c.b), 0.0, 1.0))
+                    .unwrap_or(default_t.b);
+                let a = finite_clamped(explicit.and_then(|c| c.a), 0.0, 1.0)
+                    .or_else(|| finite_clamped(legacy_alpha, 0.0, 1.0))
+                    .unwrap_or(default_t.a);
+                RgbaColor::new(r, g, b, a)
+            };
+
+        Ok(Self {
+            mode,
+            accent_dark: resolve_rgba_wire(w.accent_dark.as_ref(), def.accent_dark, true),
+            accent_light: resolve_rgba_wire(w.accent_light.as_ref(), def.accent_light, true),
+            accent_same_for_both: w.accent_same_for_both.unwrap_or(def.accent_same_for_both),
+            material_dark: resolve_material(
+                ThemeMode::Dark,
+                w.material_dark.as_ref(),
+                w.surface_opacity_dark,
+                w.inner_surface_opacity_dark,
+                w.kawase_offset_dark,
+                w.kawase_iterations_dark,
+                w.kawase_degrade_dark,
+                w.noise_strength_dark,
+                w.vibrancy_dark,
+                w.contrast_dark,
+            ),
+            material_light: resolve_material(
+                ThemeMode::Light,
+                w.material_light.as_ref(),
+                w.surface_opacity_light,
+                w.inner_surface_opacity_light,
+                w.kawase_offset_light,
+                w.kawase_iterations_light,
+                w.kawase_degrade_light,
+                w.noise_strength_light,
+                w.vibrancy_light,
+                w.contrast_light,
+            ),
+            tint_dark: resolve_tint(ThemeMode::Dark, w.tint_dark.as_ref(), def.tint_dark),
+            tint_light: resolve_tint(ThemeMode::Light, w.tint_light.as_ref(), def.tint_light),
+            window_opacity: finite_clamped(w.window_opacity, 0.40, 1.00)
+                .unwrap_or(def.window_opacity),
+            corner_radius: w
+                .corner_radius
+                .map(|v| v.clamp(0, 20))
+                .unwrap_or(def.corner_radius),
+            shadow_radius: w
+                .shadow_radius
+                .map(|v| v.clamp(0, 40))
+                .unwrap_or(def.shadow_radius),
+            outline_enabled: w.outline_enabled.unwrap_or(def.outline_enabled),
+            outline_dark: resolve_rgba_wire(w.outline_dark.as_ref(), def.outline_dark, false),
+            outline_light: resolve_rgba_wire(w.outline_light.as_ref(), def.outline_light, false),
+            outline_same_for_both: w.outline_same_for_both.unwrap_or(def.outline_same_for_both),
+            shell_outline_enabled: w.shell_outline_enabled.unwrap_or(def.shell_outline_enabled),
+            shell_outline_follow_window: w
+                .shell_outline_follow_window
+                .unwrap_or(def.shell_outline_follow_window),
+            shell_outline_dark: resolve_rgba_wire(
+                w.shell_outline_dark.as_ref(),
+                def.shell_outline_dark,
+                false,
+            ),
+            shell_outline_light: resolve_rgba_wire(
+                w.shell_outline_light.as_ref(),
+                def.shell_outline_light,
+                false,
+            ),
+            shell_outline_same_for_both: w
+                .shell_outline_same_for_both
+                .unwrap_or(def.shell_outline_same_for_both),
+            bevel_enabled: w.bevel_enabled.unwrap_or(def.bevel_enabled),
+            bevel_dark: resolve_rgba_wire(w.bevel_dark.as_ref(), def.bevel_dark, false),
+            bevel_light: resolve_rgba_wire(w.bevel_light.as_ref(), def.bevel_light, false),
+            bevel_same_for_both: w.bevel_same_for_both.unwrap_or(def.bevel_same_for_both),
+            opaque_apps: w.opaque_apps.unwrap_or(def.opaque_apps),
+            translucent_apps: w.translucent_apps.unwrap_or(def.translucent_apps),
+            translucent_app_alpha: finite_clamped(w.translucent_app_alpha, 0.40, 1.00)
+                .unwrap_or(def.translucent_app_alpha),
+        })
+    }
+}
+
 impl AcrylicConfig {
     pub fn kanso_default(mode: ThemeMode) -> Self {
-        match mode {
-            ThemeMode::Dark => Self {
-                mode,
-                accent_dark: DEFAULT_ACCENT_DARK,
-                accent_light: DEFAULT_ACCENT_LIGHT,
-                accent_same_for_both: false,
-                kawase_offset: 2.00,
-                kawase_iterations: 3,
-                kawase_degrade: 3,
-                noise_strength: 0.020,
-                vibrancy: 0.25,
-                contrast: 1.00,
-                tint_color: RgbaColor::new(0.000, 0.000, 0.000, 1.0),
-                tint_alpha: 0.00,
-                tint_dark: DEFAULT_TINT_DARK,
-                tint_light: DEFAULT_TINT_LIGHT,
-                window_opacity: 1.00,
-                surface_opacity: 0.50,
-                inner_surface_opacity: 0.35,
-                corner_radius: 20,
-                shadow_radius: 12,
-                outline_enabled: false,
-                outline_dark: DEFAULT_OUTLINE_DARK,
-                outline_light: DEFAULT_OUTLINE_LIGHT,
-                outline_same_for_both: false,
-                shell_outline_enabled: true,
-                shell_outline_follow_window: false,
-                shell_outline_dark: DEFAULT_SHELL_OUTLINE_DARK,
-                shell_outline_light: DEFAULT_SHELL_OUTLINE_LIGHT,
-                shell_outline_same_for_both: false,
-                bevel_enabled: true,
-                bevel_dark: DEFAULT_BEVEL_DARK,
-                bevel_light: DEFAULT_BEVEL_LIGHT,
-                bevel_same_for_both: false,
-                opaque_apps: vec!["mpv".into(), "imv".into(), "firefox".into()],
-                translucent_apps: vec![
-                    "code".into(),
-                    "code-oss".into(),
-                    "discord".into(),
-                    "obsidian".into(),
-                ],
-                translucent_app_alpha: 0.90,
-            },
-            ThemeMode::Light => Self {
-                mode,
-                accent_dark: DEFAULT_ACCENT_DARK,
-                accent_light: DEFAULT_ACCENT_LIGHT,
-                accent_same_for_both: false,
-                kawase_offset: 2.00,
-                kawase_iterations: 3,
-                kawase_degrade: 3,
-                noise_strength: 0.020,
-                vibrancy: 0.25,
-                contrast: 1.00,
-                tint_color: RgbaColor::new(0.957, 0.965, 0.980, 1.0),
-                tint_alpha: 0.00,
-                tint_dark: DEFAULT_TINT_DARK,
-                tint_light: DEFAULT_TINT_LIGHT,
-                window_opacity: 1.00,
-                surface_opacity: 0.50,
-                inner_surface_opacity: 0.35,
-                corner_radius: 20,
-                shadow_radius: 12,
-                outline_enabled: false,
-                outline_dark: DEFAULT_OUTLINE_DARK,
-                outline_light: DEFAULT_OUTLINE_LIGHT,
-                outline_same_for_both: false,
-                shell_outline_enabled: true,
-                shell_outline_follow_window: false,
-                shell_outline_dark: DEFAULT_SHELL_OUTLINE_DARK,
-                shell_outline_light: DEFAULT_SHELL_OUTLINE_LIGHT,
-                shell_outline_same_for_both: false,
-                bevel_enabled: true,
-                bevel_dark: DEFAULT_BEVEL_DARK,
-                bevel_light: DEFAULT_BEVEL_LIGHT,
-                bevel_same_for_both: false,
-                opaque_apps: vec!["mpv".into(), "imv".into(), "firefox".into()],
-                translucent_apps: vec![
-                    "code".into(),
-                    "code-oss".into(),
-                    "discord".into(),
-                    "obsidian".into(),
-                ],
-                translucent_app_alpha: 0.90,
-            },
+        Self {
+            mode,
+            accent_dark: DEFAULT_ACCENT_DARK,
+            accent_light: DEFAULT_ACCENT_LIGHT,
+            accent_same_for_both: false,
+            material_dark: DEFAULT_MATERIAL_DARK,
+            material_light: DEFAULT_MATERIAL_LIGHT,
+            tint_dark: DEFAULT_TINT_DARK,
+            tint_light: DEFAULT_TINT_LIGHT,
+            window_opacity: 1.00,
+            corner_radius: 20,
+            shadow_radius: 12,
+            outline_enabled: false,
+            outline_dark: DEFAULT_OUTLINE_DARK,
+            outline_light: DEFAULT_OUTLINE_LIGHT,
+            outline_same_for_both: false,
+            shell_outline_enabled: true,
+            shell_outline_follow_window: false,
+            shell_outline_dark: DEFAULT_SHELL_OUTLINE_DARK,
+            shell_outline_light: DEFAULT_SHELL_OUTLINE_LIGHT,
+            shell_outline_same_for_both: false,
+            bevel_enabled: true,
+            bevel_dark: DEFAULT_BEVEL_DARK,
+            bevel_light: DEFAULT_BEVEL_LIGHT,
+            bevel_same_for_both: false,
+            opaque_apps: vec!["mpv".into(), "imv".into(), "firefox".into()],
+            translucent_apps: vec![
+                "code".into(),
+                "code-oss".into(),
+                "discord".into(),
+                "obsidian".into(),
+            ],
+            translucent_app_alpha: 0.90,
         }
+    }
+
+    pub fn material(&self, mode: ThemeMode) -> &AcrylicMaterial {
+        match mode {
+            ThemeMode::Dark => &self.material_dark,
+            ThemeMode::Light => &self.material_light,
+        }
+    }
+
+    pub fn material_mut(&mut self, mode: ThemeMode) -> &mut AcrylicMaterial {
+        match mode {
+            ThemeMode::Dark => &mut self.material_dark,
+            ThemeMode::Light => &mut self.material_light,
+        }
+    }
+
+    pub fn active_material(&self) -> &AcrylicMaterial {
+        self.material(self.mode)
+    }
+
+    pub fn active_material_mut(&mut self) -> &mut AcrylicMaterial {
+        self.material_mut(self.mode)
+    }
+
+    pub fn tint_for(&self, mode: ThemeMode) -> RgbaColor {
+        match mode {
+            ThemeMode::Dark => self.tint_dark,
+            ThemeMode::Light => self.tint_light,
+        }
+    }
+
+    /// Resets only the active mode's material, tint, accent, and chrome defaults while
+    /// leaving the inactive mode's customizations intact.
+    pub fn reset_active_mode_to_default(&mut self) {
+        let def = Self::kanso_default(self.mode);
+        match self.mode {
+            ThemeMode::Dark => {
+                self.material_dark = def.material_dark;
+                self.tint_dark = def.tint_dark;
+                self.accent_dark = def.accent_dark;
+                self.outline_dark = def.outline_dark;
+                self.shell_outline_dark = def.shell_outline_dark;
+                self.bevel_dark = def.bevel_dark;
+            }
+            ThemeMode::Light => {
+                self.material_light = def.material_light;
+                self.tint_light = def.tint_light;
+                self.accent_light = def.accent_light;
+                self.outline_light = def.outline_light;
+                self.shell_outline_light = def.shell_outline_light;
+                self.bevel_light = def.bevel_light;
+            }
+        }
+        self.accent_same_for_both = false;
+        self.outline_same_for_both = false;
+        self.shell_outline_same_for_both = false;
+        self.bevel_same_for_both = false;
+        self.window_opacity = def.window_opacity;
+        self.corner_radius = def.corner_radius;
+        self.shadow_radius = def.shadow_radius;
+        self.outline_enabled = def.outline_enabled;
+        self.shell_outline_enabled = def.shell_outline_enabled;
+        self.shell_outline_follow_window = def.shell_outline_follow_window;
+        self.bevel_enabled = def.bevel_enabled;
+        self.opaque_apps = def.opaque_apps;
+        self.translucent_apps = def.translucent_apps;
+        self.translucent_app_alpha = def.translucent_app_alpha;
     }
 
     pub fn active_outline(&self) -> RgbaColor {
@@ -850,93 +1277,115 @@ impl AcrylicConfig {
     }
 
     pub fn active_tint(&self) -> RgbaColor {
-        match self.mode {
-            ThemeMode::Dark => self.tint_dark,
-            ThemeMode::Light => self.tint_light,
-        }
-    }
-
-    pub fn sync_active_tint_to_modes(&mut self) {
-        let combined = self.tint_color.with_alpha(self.tint_alpha.clamp(0.0, 1.0));
-        match self.mode {
-            ThemeMode::Dark => self.tint_dark = combined,
-            ThemeMode::Light => self.tint_light = combined,
-        }
+        self.tint_for(self.mode)
     }
 
     pub fn set_active_tint_color(&mut self, color: RgbaColor) {
-        self.tint_color = color.with_alpha(1.0);
-        self.sync_active_tint_to_modes();
+        let target = match self.mode {
+            ThemeMode::Dark => &mut self.tint_dark,
+            ThemeMode::Light => &mut self.tint_light,
+        };
+        *target = color.with_alpha(target.a.clamp(0.0, 1.0));
     }
 
     pub fn set_active_tint_alpha(&mut self, alpha: f64) {
-        self.tint_alpha = alpha.clamp(0.0, 1.0);
-        self.sync_active_tint_to_modes();
+        let a = alpha.clamp(0.0, 1.0);
+        match self.mode {
+            ThemeMode::Dark => self.tint_dark.a = a,
+            ThemeMode::Light => self.tint_light.a = a,
+        }
     }
 
     pub fn apply_preset(&mut self, preset: AcrylicPreset) {
-        let base = Self::kanso_default(self.mode);
-        self.tint_color = base.tint_color;
+        let mode = self.mode;
+        let def_mat = AcrylicMaterial::default_for(mode);
+        let def_tint = match mode {
+            ThemeMode::Dark => DEFAULT_TINT_DARK,
+            ThemeMode::Light => DEFAULT_TINT_LIGHT,
+        };
         match preset {
             AcrylicPreset::Subtle => {
-                self.kawase_offset = 1.4;
-                self.kawase_iterations = 2;
-                self.kawase_degrade = 2;
-                self.noise_strength = 0.012;
-                self.vibrancy = 0.12;
-                self.contrast = 1.00;
-                self.tint_alpha = 0.00;
+                match mode {
+                    ThemeMode::Dark => {
+                        self.material_dark = AcrylicMaterial {
+                            surface_opacity: 0.84,
+                            inner_surface_opacity: 0.35,
+                            kawase_offset: 1.40,
+                            kawase_iterations: 2,
+                            kawase_degrade: 2,
+                            noise_strength: 0.012,
+                            vibrancy: 0.12,
+                            contrast: 1.00,
+                        };
+                        self.tint_dark = def_tint.with_alpha(0.00);
+                    }
+                    ThemeMode::Light => {
+                        self.material_light = AcrylicMaterial {
+                            surface_opacity: 0.90,
+                            inner_surface_opacity: 0.55,
+                            kawase_offset: 1.40,
+                            kawase_iterations: 2,
+                            kawase_degrade: 2,
+                            noise_strength: 0.012,
+                            vibrancy: 0.06,
+                            contrast: 0.98,
+                        };
+                        self.tint_light = def_tint.with_alpha(0.04);
+                    }
+                }
                 self.window_opacity = 1.00;
-                self.surface_opacity = 0.84;
-                self.inner_surface_opacity = 0.35;
                 self.translucent_app_alpha = 0.94;
             }
             AcrylicPreset::Standard => {
-                self.kawase_offset = base.kawase_offset;
-                self.kawase_iterations = base.kawase_iterations;
-                self.kawase_degrade = base.kawase_degrade;
-                self.noise_strength = base.noise_strength;
-                self.vibrancy = base.vibrancy;
-                self.contrast = base.contrast;
-                self.tint_alpha = base.tint_alpha;
-                self.window_opacity = base.window_opacity;
-                self.surface_opacity = base.surface_opacity;
-                self.inner_surface_opacity = base.inner_surface_opacity;
-                self.translucent_app_alpha = base.translucent_app_alpha;
+                *self.material_mut(mode) = def_mat;
+                match mode {
+                    ThemeMode::Dark => self.tint_dark = def_tint,
+                    ThemeMode::Light => self.tint_light = def_tint,
+                }
+                self.window_opacity = 1.00;
+                self.translucent_app_alpha = 0.90;
             }
             AcrylicPreset::Performance => {
-                self.kawase_offset = 0.0;
-                self.kawase_iterations = 0;
-                self.kawase_degrade = 3;
-                self.noise_strength = 0.0;
-                self.vibrancy = 0.0;
-                self.contrast = 1.0;
-                self.tint_alpha = 0.0;
+                *self.material_mut(mode) = AcrylicMaterial {
+                    surface_opacity: 1.00,
+                    inner_surface_opacity: 1.00,
+                    kawase_offset: 0.0,
+                    kawase_iterations: 0,
+                    kawase_degrade: 3,
+                    noise_strength: 0.0,
+                    vibrancy: 0.0,
+                    contrast: 1.00,
+                };
+                match mode {
+                    ThemeMode::Dark => self.tint_dark = def_tint.with_alpha(0.0),
+                    ThemeMode::Light => self.tint_light = def_tint.with_alpha(0.0),
+                }
                 self.window_opacity = 1.00;
-                self.surface_opacity = 1.00;
-                self.inner_surface_opacity = 1.00;
                 self.translucent_app_alpha = 1.00;
             }
         }
-        self.sync_active_tint_to_modes();
     }
 
-    /// Detects whether current Acrylic/opacity values match one of the built-in presets.
+    /// Detects whether the active mode's Acrylic/opacity values match one of the built-in presets.
     pub fn detect_preset(&self) -> Option<AcrylicPreset> {
         let eq = |a: f64, b: f64| (a - b).abs() < 0.015;
+        let cur = self.active_material();
+        let cur_tint = self.active_tint();
         for preset in AcrylicPreset::ALL {
             let mut probe = self.clone();
             probe.apply_preset(preset);
-            if eq(self.kawase_offset, probe.kawase_offset)
-                && self.kawase_iterations == probe.kawase_iterations
-                && self.kawase_degrade == probe.kawase_degrade
-                && (self.noise_strength - probe.noise_strength).abs() < 0.0025
-                && eq(self.vibrancy, probe.vibrancy)
-                && eq(self.contrast, probe.contrast)
-                && eq(self.tint_alpha, probe.tint_alpha)
+            let target = probe.active_material();
+            let target_tint = probe.active_tint();
+            if eq(cur.kawase_offset, target.kawase_offset)
+                && cur.kawase_iterations == target.kawase_iterations
+                && cur.kawase_degrade == target.kawase_degrade
+                && (cur.noise_strength - target.noise_strength).abs() < 0.0025
+                && eq(cur.vibrancy, target.vibrancy)
+                && eq(cur.contrast, target.contrast)
+                && eq(cur_tint.a, target_tint.a)
                 && eq(self.window_opacity, probe.window_opacity)
-                && eq(self.surface_opacity, probe.surface_opacity)
-                && eq(self.inner_surface_opacity, probe.inner_surface_opacity)
+                && eq(cur.surface_opacity, target.surface_opacity)
+                && eq(cur.inner_surface_opacity, target.inner_surface_opacity)
             {
                 return Some(preset);
             }
@@ -971,11 +1420,11 @@ fn neutral_pixdecor_palette(mode: ThemeMode) -> PixdecorNeutralPalette {
             // Exact straight-alpha body color matching @kanso_bg (rgba(246, 246, 246, bg_alpha))
             fg: RgbaColor::from_rgb_u8(246, 246, 246),
             bg: RgbaColor::from_rgb_u8(246, 246, 246),
-            fg_text: RgbaColor::new(0.094, 0.094, 0.094, 0.600),
-            bg_text: RgbaColor::new(0.380, 0.380, 0.380, 0.600),
-            button: RgbaColor::new(0.094, 0.094, 0.094, 0.87),
-            shadow: RgbaColor::new(0.000, 0.000, 0.000, 0.340),
-            inactive_shadow: RgbaColor::new(0.000, 0.000, 0.000, 0.200),
+            fg_text: RgbaColor::new(0.094, 0.094, 0.094, 0.920),
+            bg_text: RgbaColor::new(0.282, 0.282, 0.282, 0.800),
+            button: RgbaColor::new(0.094, 0.094, 0.094, 0.920),
+            shadow: RgbaColor::new(0.000, 0.000, 0.000, 0.260),
+            inactive_shadow: RgbaColor::new(0.000, 0.000, 0.000, 0.150),
         },
     }
 }
@@ -1154,98 +1603,77 @@ fn parse_ini_bool(raw: &str) -> Option<bool> {
     }
 }
 
-/// Loads current Acrylic & `pixdecor` values from `wayfire.ini` (migration/fallback seed),
-/// `appearance.ini` (canonical Kanso appearance overrides), and `tokens-*.css`.
+fn parse_finite_f64(raw: &str) -> Option<f64> {
+    raw.trim().parse::<f64>().ok().filter(|v| v.is_finite())
+}
+
+fn approx_eq(a: f64, b: f64, eps: f64) -> bool {
+    (a - b).abs() <= eps
+}
+
+fn rgba_matches_rgb_and_alpha(a: RgbaColor, b: RgbaColor, alpha_eps: f64) -> bool {
+    a.to_rgb_u8() == b.to_rgb_u8() && approx_eq(a.a, b.a, alpha_eps)
+}
+
+/// Loads current Acrylic & `pixdecor` values using canonical v2 `appearance.ini` precedence,
+/// with value-guarded migration from legacy v1 `wayfire.ini`, v1 `appearance.ini`, and `tokens-*.css`.
 pub fn load_acrylic_config(paths: &KansoPaths) -> AcrylicConfig {
     let mode = read_theme_mode(paths);
     let mut cfg = AcrylicConfig::kanso_default(mode);
+    let wf_text = fs::read_to_string(paths.wayfire_ini()).ok();
+    let app_ini = fs::read_to_string(paths.appearance_ini()).ok();
+    let dark_css = fs::read_to_string(paths.tokens_dark_css()).ok();
+    let light_css = fs::read_to_string(paths.tokens_light_css()).ok();
 
-    // 1. Seed from wayfire.ini first so pre-existing user / skel Wayfire configs migrate cleanly.
-    if let Ok(wf_text) = fs::read_to_string(paths.wayfire_ini()) {
-        if let Some(v) = get_key(&wf_text, "blur", "kawase_offset").and_then(|s| s.parse().ok()) {
-            cfg.kawase_offset = v;
-        }
-        if let Some(v) = get_key(&wf_text, "blur", "kawase_iterations").and_then(|s| s.parse().ok())
-        {
-            cfg.kawase_iterations = v;
-        }
-        if let Some(v) = get_key(&wf_text, "blur", "kawase_degrade").and_then(|s| s.parse().ok()) {
-            cfg.kawase_degrade = v;
-        }
-        if let Some(v) = get_key(&wf_text, "blur", "noise_strength").and_then(|s| s.parse().ok()) {
-            cfg.noise_strength = v;
-        }
-        if let Some(v) = get_key(&wf_text, "blur", "vibrancy").and_then(|s| s.parse().ok()) {
-            cfg.vibrancy = v;
-        }
-        if let Some(v) = get_key(&wf_text, "blur", "contrast").and_then(|s| s.parse().ok()) {
-            cfg.contrast = v;
-        }
-        if let Some(c) =
-            get_key(&wf_text, "blur", "tint_color").and_then(|s| RgbaColor::from_wayfire_str(&s))
-        {
-            cfg.tint_color = c.with_alpha(1.0);
-        }
-        if let Some(v) = get_key(&wf_text, "blur", "tint_alpha").and_then(|s| s.parse::<f64>().ok())
-        {
-            cfg.tint_alpha = v.clamp(0.0, 1.0);
-        }
-        cfg.sync_active_tint_to_modes();
+    let is_v2 = app_ini.as_deref().is_some_and(|ini| {
+        get_key(ini, "meta", "version")
+            .and_then(|v| v.trim().parse::<u32>().ok())
+            .is_some_and(|v| v >= 2)
+            || get_key(ini, "material", "dark_surface_opacity").is_some()
+            || get_key(ini, "material", "light_surface_opacity").is_some()
+    });
 
-        if let Some(v) = get_key(&wf_text, "pixdecor", "rounded_corner_radius")
+    // 1. Seed non-material shared fields from wayfire.ini (and legacy v1 active fields when not v2).
+    if let Some(wf_text) = wf_text.as_deref() {
+        if let Some(v) = get_key(wf_text, "pixdecor", "rounded_corner_radius")
             .and_then(|s| s.parse::<i32>().ok())
         {
             cfg.corner_radius = v.clamp(0, 20);
         }
-        if let Some(v) = get_key(&wf_text, "pixdecor", "shadow_radius").and_then(|s| s.parse().ok())
+        if let Some(v) =
+            get_key(wf_text, "pixdecor", "shadow_radius").and_then(|s| s.parse::<i32>().ok())
         {
-            cfg.shadow_radius = v;
+            cfg.shadow_radius = v.clamp(0, 40);
         }
         if let Some(v) =
-            get_key(&wf_text, "pixdecor", "outline_width").and_then(|s| s.parse::<f64>().ok())
+            get_key(wf_text, "pixdecor", "outline_width").and_then(|s| parse_finite_f64(&s))
         {
             cfg.outline_enabled = v > 0.001;
         }
-        if let Some(c) = get_key(&wf_text, "pixdecor", "outline_color")
-            .and_then(|s| RgbaColor::from_wayfire_str(&s))
-        {
-            match mode {
-                ThemeMode::Dark => cfg.outline_dark = c,
-                ThemeMode::Light => cfg.outline_light = c,
-            }
-        }
         if let Some(v) =
-            get_key(&wf_text, "pixdecor", "top_bevel_width").and_then(|s| s.parse::<f64>().ok())
+            get_key(wf_text, "pixdecor", "top_bevel_width").and_then(|s| parse_finite_f64(&s))
         {
             cfg.bevel_enabled = v > 0.001;
         }
-        if let Some(c) = get_key(&wf_text, "pixdecor", "top_bevel_color")
-            .and_then(|s| RgbaColor::from_wayfire_str(&s))
-        {
-            match mode {
-                ThemeMode::Dark => cfg.bevel_dark = c,
-                ThemeMode::Light => cfg.bevel_light = c,
-            }
-        }
-        if let Some(rule) = get_key(&wf_text, "window-rules", "rule_kanso_window_opacity") {
+        if let Some(rule) = get_key(wf_text, "window-rules", "rule_kanso_window_opacity") {
             if let Some(alpha) = parse_rule_alpha(&rule) {
                 cfg.window_opacity = alpha.clamp(0.40, 1.00);
             }
         }
-        if let Some(expr) = get_key(&wf_text, "blur", "opaque_views") {
+        if let Some(expr) = get_key(wf_text, "blur", "opaque_views") {
             let trimmed = expr.trim();
             if trimmed.eq_ignore_ascii_case("none") || trimmed.is_empty() {
                 cfg.opaque_apps.clear();
             } else {
                 cfg.opaque_apps = parse_rule_app_ids(trimmed);
             }
-        } else if let Some(rule) = get_key(&wf_text, "window-rules", "rule_media_opaque") {
+        } else if let Some(rule) = get_key(wf_text, "window-rules", "rule_media_opaque") {
             let parsed = parse_rule_app_ids(&rule);
             if !parsed.is_empty() {
                 cfg.opaque_apps = parsed;
             }
         }
-        if let Some(rule) = get_key(&wf_text, "window-rules", "rule_electron_acrylic") {
+        if let Some(rule) = get_key(wf_text, "window-rules", "rule_electron_acrylic") {
             let parsed = parse_rule_app_ids(&rule);
             if !parsed.is_empty() {
                 cfg.translucent_apps = parsed;
@@ -1254,179 +1682,493 @@ pub fn load_acrylic_config(paths: &KansoPaths) -> AcrylicConfig {
                 cfg.translucent_app_alpha = alpha.clamp(0.40, 1.00);
             }
         }
+
+        if !is_v2 {
+            // Legacy v1 home migration from wayfire.ini [blur] and [pixdecor]:
+            // Stock v1 blur values leave each mode at its v2 default; customized v1 shared blur
+            // values migrate to both modes so existing user blur tuning is preserved.
+            if let Some(v) =
+                get_key(wf_text, "blur", "kawase_offset").and_then(|s| parse_finite_f64(&s))
+            {
+                let v = v.clamp(0.0, 10.0);
+                if !approx_eq(v, LEGACY_V1_KAWASE_OFFSET, 0.005) {
+                    cfg.material_dark.kawase_offset = v;
+                    cfg.material_light.kawase_offset = v;
+                }
+            }
+            if let Some(v) = get_key(wf_text, "blur", "kawase_iterations")
+                .and_then(|s| s.trim().parse::<i32>().ok())
+            {
+                let v = v.clamp(0, 6);
+                if v != LEGACY_V1_KAWASE_ITERATIONS {
+                    cfg.material_dark.kawase_iterations = v;
+                    cfg.material_light.kawase_iterations = v;
+                }
+            }
+            if let Some(v) = get_key(wf_text, "blur", "kawase_degrade")
+                .and_then(|s| s.trim().parse::<i32>().ok())
+            {
+                let v = v.clamp(1, 6);
+                if v != LEGACY_V1_KAWASE_DEGRADE {
+                    cfg.material_dark.kawase_degrade = v;
+                    cfg.material_light.kawase_degrade = v;
+                }
+            }
+            if let Some(v) =
+                get_key(wf_text, "blur", "noise_strength").and_then(|s| parse_finite_f64(&s))
+            {
+                let v = v.clamp(0.0, 0.2);
+                if !approx_eq(v, LEGACY_V1_NOISE_STRENGTH, 0.0005) {
+                    cfg.material_dark.noise_strength = v;
+                    cfg.material_light.noise_strength = v;
+                }
+            }
+            if let Some(v) = get_key(wf_text, "blur", "vibrancy").and_then(|s| parse_finite_f64(&s))
+            {
+                let v = v.clamp(-1.0, 2.0);
+                if !approx_eq(v, LEGACY_V1_VIBRANCY, 0.005) {
+                    cfg.material_dark.vibrancy = v;
+                    cfg.material_light.vibrancy = v;
+                }
+            }
+            if let Some(v) = get_key(wf_text, "blur", "contrast").and_then(|s| parse_finite_f64(&s))
+            {
+                let v = v.clamp(0.5, 2.0);
+                if !approx_eq(v, LEGACY_V1_CONTRAST, 0.005) {
+                    cfg.material_dark.contrast = v;
+                    cfg.material_light.contrast = v;
+                }
+            }
+            let wf_tint_rgb = get_key(wf_text, "blur", "tint_color")
+                .and_then(|s| RgbaColor::from_wayfire_str(&s));
+            let wf_tint_a =
+                get_key(wf_text, "blur", "tint_alpha").and_then(|s| parse_finite_f64(&s));
+            if wf_tint_rgb.is_some() || wf_tint_a.is_some() {
+                let default_legacy_tint = match mode {
+                    ThemeMode::Dark => DEFAULT_TINT_DARK,
+                    ThemeMode::Light => LEGACY_V1_TINT_LIGHT,
+                };
+                let candidate = wf_tint_rgb
+                    .unwrap_or(default_legacy_tint)
+                    .with_alpha(wf_tint_a.unwrap_or(default_legacy_tint.a).clamp(0.0, 1.0));
+                let is_old_light_stock = mode == ThemeMode::Light
+                    && rgba_matches_rgb_and_alpha(candidate, LEGACY_V1_TINT_LIGHT, 0.005);
+                if !is_old_light_stock {
+                    match mode {
+                        ThemeMode::Dark => cfg.tint_dark = candidate,
+                        ThemeMode::Light => cfg.tint_light = candidate,
+                    }
+                }
+            }
+            if let Some(c) = get_key(wf_text, "pixdecor", "outline_color")
+                .and_then(|s| RgbaColor::from_wayfire_str(&s))
+            {
+                let is_old_light_stock = mode == ThemeMode::Light
+                    && rgba_matches_rgb_and_alpha(c, LEGACY_V1_OUTLINE_LIGHT, 0.005);
+                if !is_old_light_stock {
+                    match mode {
+                        ThemeMode::Dark => cfg.outline_dark = c,
+                        ThemeMode::Light => cfg.outline_light = c,
+                    }
+                }
+            }
+            if let Some(c) = get_key(wf_text, "pixdecor", "top_bevel_color")
+                .and_then(|s| RgbaColor::from_wayfire_str(&s))
+            {
+                let is_old_light_stock = mode == ThemeMode::Light
+                    && rgba_matches_rgb_and_alpha(c, LEGACY_V1_BEVEL_LIGHT, 0.005);
+                if !is_old_light_stock {
+                    match mode {
+                        ThemeMode::Dark => cfg.bevel_dark = c,
+                        ThemeMode::Light => cfg.bevel_light = c,
+                    }
+                }
+            }
+        }
     }
 
-    // 2. Apply canonical persisted per-theme preferences from appearance.ini on top.
-    if let Ok(app_ini) = fs::read_to_string(paths.appearance_ini()) {
+    // 2. Seed per-mode accents (and legacy v1 per-mode surface opacities when not v2) from token files.
+    //    Canonical appearance.ini v2 values applied in step 3 ALWAYS override these seeds.
+    if let Some(css) = dark_css.as_deref() {
+        if let Some(accent) = read_token_color(css, "kanso_accent") {
+            cfg.accent_dark = accent.with_alpha(1.0);
+        }
+        if !is_v2 {
+            if let Some(alpha) = read_token_alpha(css, "kanso_bg") {
+                cfg.material_dark.surface_opacity = alpha.clamp(0.00, 1.00);
+            }
+            if let Some(inner) = read_token_alpha(css, "kanso_bg_elevated") {
+                cfg.material_dark.inner_surface_opacity = inner.clamp(0.00, 1.00);
+            }
+        }
+    }
+    if let Some(css) = light_css.as_deref() {
+        if let Some(accent) = read_token_color(css, "kanso_accent") {
+            cfg.accent_light = accent.with_alpha(1.0);
+        }
+        if !is_v2 {
+            if let Some(alpha) = read_token_alpha(css, "kanso_bg") {
+                let clamped = alpha.clamp(0.00, 1.00);
+                // Upgrade unmodified v1 Light default (0.50) to v2 Light baseline (0.82); keep custom values.
+                if !approx_eq(clamped, LEGACY_V1_SURFACE_OPACITY, 0.005) {
+                    cfg.material_light.surface_opacity = clamped;
+                }
+            }
+            if let Some(inner) = read_token_alpha(css, "kanso_bg_elevated") {
+                let clamped = inner.clamp(0.00, 1.00);
+                // Upgrade unmodified v1 Light default (0.35) to v2 Light baseline (0.55); keep custom values.
+                if !approx_eq(clamped, LEGACY_V1_INNER_OPACITY, 0.005) {
+                    cfg.material_light.inner_surface_opacity = clamped;
+                }
+            }
+        }
+    }
+
+    // 3. Apply canonical persisted preferences from appearance.ini (v2 always wins).
+    if let Some(app_ini) = app_ini.as_deref() {
         if let Some(v) =
-            get_key(&app_ini, "geometry", "corner_radius").and_then(|s| s.parse::<i32>().ok())
+            get_key(app_ini, "geometry", "corner_radius").and_then(|s| s.parse::<i32>().ok())
         {
             cfg.corner_radius = v.clamp(0, 20);
         }
-        if let Some(v) =
-            get_key(&app_ini, "opacity", "unfocused_window_opacity").and_then(|s| s.parse().ok())
+        if let Some(v) = get_key(app_ini, "opacity", "unfocused_window_opacity")
+            .and_then(|s| parse_finite_f64(&s))
         {
-            cfg.window_opacity = f64::clamp(v, 0.40, 1.00);
+            cfg.window_opacity = v.clamp(0.40, 1.00);
         }
+
+        // Canonical v2 [material] keys (independent Dark & Light material profiles).
+        if let Some(v) =
+            get_key(app_ini, "material", "dark_surface_opacity").and_then(|s| parse_finite_f64(&s))
+        {
+            cfg.material_dark.surface_opacity = v.clamp(0.00, 1.00);
+        }
+        if let Some(v) =
+            get_key(app_ini, "material", "light_surface_opacity").and_then(|s| parse_finite_f64(&s))
+        {
+            cfg.material_light.surface_opacity = v.clamp(0.00, 1.00);
+        }
+        if let Some(v) = get_key(app_ini, "material", "dark_inner_surface_opacity")
+            .and_then(|s| parse_finite_f64(&s))
+        {
+            cfg.material_dark.inner_surface_opacity = v.clamp(0.00, 1.00);
+        }
+        if let Some(v) = get_key(app_ini, "material", "light_inner_surface_opacity")
+            .and_then(|s| parse_finite_f64(&s))
+        {
+            cfg.material_light.inner_surface_opacity = v.clamp(0.00, 1.00);
+        }
+        if let Some(v) =
+            get_key(app_ini, "material", "dark_kawase_offset").and_then(|s| parse_finite_f64(&s))
+        {
+            cfg.material_dark.kawase_offset = v.clamp(0.0, 10.0);
+        }
+        if let Some(v) =
+            get_key(app_ini, "material", "light_kawase_offset").and_then(|s| parse_finite_f64(&s))
+        {
+            cfg.material_light.kawase_offset = v.clamp(0.0, 10.0);
+        }
+        if let Some(v) = get_key(app_ini, "material", "dark_kawase_iterations")
+            .and_then(|s| s.trim().parse::<i32>().ok())
+        {
+            cfg.material_dark.kawase_iterations = v.clamp(0, 6);
+        }
+        if let Some(v) = get_key(app_ini, "material", "light_kawase_iterations")
+            .and_then(|s| s.trim().parse::<i32>().ok())
+        {
+            cfg.material_light.kawase_iterations = v.clamp(0, 6);
+        }
+        if let Some(v) = get_key(app_ini, "material", "dark_kawase_degrade")
+            .and_then(|s| s.trim().parse::<i32>().ok())
+        {
+            cfg.material_dark.kawase_degrade = v.clamp(1, 6);
+        }
+        if let Some(v) = get_key(app_ini, "material", "light_kawase_degrade")
+            .and_then(|s| s.trim().parse::<i32>().ok())
+        {
+            cfg.material_light.kawase_degrade = v.clamp(1, 6);
+        }
+        if let Some(v) =
+            get_key(app_ini, "material", "dark_noise_strength").and_then(|s| parse_finite_f64(&s))
+        {
+            cfg.material_dark.noise_strength = v.clamp(0.0, 0.2);
+        }
+        if let Some(v) =
+            get_key(app_ini, "material", "light_noise_strength").and_then(|s| parse_finite_f64(&s))
+        {
+            cfg.material_light.noise_strength = v.clamp(0.0, 0.2);
+        }
+        if let Some(v) =
+            get_key(app_ini, "material", "dark_vibrancy").and_then(|s| parse_finite_f64(&s))
+        {
+            cfg.material_dark.vibrancy = v.clamp(-1.0, 2.0);
+        }
+        if let Some(v) =
+            get_key(app_ini, "material", "light_vibrancy").and_then(|s| parse_finite_f64(&s))
+        {
+            cfg.material_light.vibrancy = v.clamp(-1.0, 2.0);
+        }
+        if let Some(v) =
+            get_key(app_ini, "material", "dark_contrast").and_then(|s| parse_finite_f64(&s))
+        {
+            cfg.material_dark.contrast = v.clamp(0.5, 2.0);
+        }
+        if let Some(v) =
+            get_key(app_ini, "material", "light_contrast").and_then(|s| parse_finite_f64(&s))
+        {
+            cfg.material_light.contrast = v.clamp(0.5, 2.0);
+        }
+
         if let Some(b) =
-            get_key(&app_ini, "accent", "same_for_both").and_then(|v| parse_ini_bool(&v))
+            get_key(app_ini, "accent", "same_for_both").and_then(|v| parse_ini_bool(&v))
         {
             cfg.accent_same_for_both = b;
         }
-        let mut saw_active_tint = false;
         if let Some(c) =
-            get_key(&app_ini, "tint", "dark_color").and_then(|s| RgbaColor::from_wayfire_str(&s))
+            get_key(app_ini, "accent", "dark_color").and_then(|s| RgbaColor::from_wayfire_str(&s))
+        {
+            cfg.accent_dark = c.with_alpha(1.0);
+        }
+        if let Some(c) =
+            get_key(app_ini, "accent", "light_color").and_then(|s| RgbaColor::from_wayfire_str(&s))
+        {
+            cfg.accent_light = c.with_alpha(1.0);
+        }
+
+        if let Some(c) =
+            get_key(app_ini, "tint", "dark_color").and_then(|s| RgbaColor::from_wayfire_str(&s))
         {
             cfg.tint_dark = c.with_alpha(cfg.tint_dark.a);
-            if mode == ThemeMode::Dark {
-                saw_active_tint = true;
-            }
         }
-        if let Some(a) = get_key(&app_ini, "tint", "dark_alpha").and_then(|s| s.parse::<f64>().ok())
-        {
+        if let Some(a) = get_key(app_ini, "tint", "dark_alpha").and_then(|s| parse_finite_f64(&s)) {
             cfg.tint_dark.a = a.clamp(0.0, 1.0);
-            if mode == ThemeMode::Dark {
-                saw_active_tint = true;
+        }
+        let ini_light_tint_c =
+            get_key(app_ini, "tint", "light_color").and_then(|s| RgbaColor::from_wayfire_str(&s));
+        let ini_light_tint_a =
+            get_key(app_ini, "tint", "light_alpha").and_then(|s| parse_finite_f64(&s));
+        if ini_light_tint_c.is_some() || ini_light_tint_a.is_some() {
+            let base = if is_v2 {
+                cfg.tint_light
+            } else {
+                LEGACY_V1_TINT_LIGHT
+            };
+            let cand = ini_light_tint_c
+                .unwrap_or(base)
+                .with_alpha(ini_light_tint_a.unwrap_or(base.a).clamp(0.0, 1.0));
+            let is_old_v1_stock =
+                !is_v2 && rgba_matches_rgb_and_alpha(cand, LEGACY_V1_TINT_LIGHT, 0.005);
+            if !is_old_v1_stock {
+                cfg.tint_light = cand;
             }
         }
-        if let Some(c) =
-            get_key(&app_ini, "tint", "light_color").and_then(|s| RgbaColor::from_wayfire_str(&s))
-        {
-            cfg.tint_light = c.with_alpha(cfg.tint_light.a);
-            if mode == ThemeMode::Light {
-                saw_active_tint = true;
-            }
-        }
-        if let Some(a) =
-            get_key(&app_ini, "tint", "light_alpha").and_then(|s| s.parse::<f64>().ok())
-        {
-            cfg.tint_light.a = a.clamp(0.0, 1.0);
-            if mode == ThemeMode::Light {
-                saw_active_tint = true;
-            }
-        }
-        if saw_active_tint {
-            let active_tint = cfg.active_tint();
-            cfg.tint_color = active_tint.with_alpha(1.0);
-            cfg.tint_alpha = active_tint.a.clamp(0.0, 1.0);
-        }
-        if let Some(b) = get_key(&app_ini, "outline", "enabled").and_then(|v| parse_ini_bool(&v)) {
+
+        if let Some(b) = get_key(app_ini, "outline", "enabled").and_then(|v| parse_ini_bool(&v)) {
             cfg.outline_enabled = b;
         }
         if let Some(c) =
-            get_key(&app_ini, "outline", "dark_color").and_then(|s| RgbaColor::from_wayfire_str(&s))
+            get_key(app_ini, "outline", "dark_color").and_then(|s| RgbaColor::from_wayfire_str(&s))
         {
             cfg.outline_dark = c.with_alpha(cfg.outline_dark.a);
         }
         if let Some(a) =
-            get_key(&app_ini, "outline", "dark_opacity").and_then(|s| s.parse::<f64>().ok())
+            get_key(app_ini, "outline", "dark_opacity").and_then(|s| parse_finite_f64(&s))
         {
             cfg.outline_dark.a = a.clamp(0.0, 1.0);
         }
-        if let Some(c) = get_key(&app_ini, "outline", "light_color")
-            .and_then(|s| RgbaColor::from_wayfire_str(&s))
-        {
-            cfg.outline_light = c.with_alpha(cfg.outline_light.a);
-        }
-        if let Some(a) =
-            get_key(&app_ini, "outline", "light_opacity").and_then(|s| s.parse::<f64>().ok())
-        {
-            cfg.outline_light.a = a.clamp(0.0, 1.0);
+        let ini_light_out_c = get_key(app_ini, "outline", "light_color")
+            .and_then(|s| RgbaColor::from_wayfire_str(&s));
+        let ini_light_out_a =
+            get_key(app_ini, "outline", "light_opacity").and_then(|s| parse_finite_f64(&s));
+        if ini_light_out_c.is_some() || ini_light_out_a.is_some() {
+            let base = if is_v2 {
+                cfg.outline_light
+            } else {
+                LEGACY_V1_OUTLINE_LIGHT
+            };
+            let cand = ini_light_out_c
+                .unwrap_or(base)
+                .with_alpha(ini_light_out_a.unwrap_or(base.a).clamp(0.0, 1.0));
+            let is_old_v1_stock =
+                !is_v2 && rgba_matches_rgb_and_alpha(cand, LEGACY_V1_OUTLINE_LIGHT, 0.005);
+            if !is_old_v1_stock {
+                cfg.outline_light = cand;
+            }
         }
         if let Some(b) =
-            get_key(&app_ini, "outline", "same_for_both").and_then(|v| parse_ini_bool(&v))
+            get_key(app_ini, "outline", "same_for_both").and_then(|v| parse_ini_bool(&v))
         {
             cfg.outline_same_for_both = b;
         }
+
         if let Some(b) =
-            get_key(&app_ini, "shell_outline", "follow_window").and_then(|v| parse_ini_bool(&v))
+            get_key(app_ini, "shell_outline", "follow_window").and_then(|v| parse_ini_bool(&v))
         {
             cfg.shell_outline_follow_window = b;
         }
         if let Some(b) =
-            get_key(&app_ini, "shell_outline", "enabled").and_then(|v| parse_ini_bool(&v))
+            get_key(app_ini, "shell_outline", "enabled").and_then(|v| parse_ini_bool(&v))
         {
             cfg.shell_outline_enabled = b;
         }
-        if let Some(c) = get_key(&app_ini, "shell_outline", "dark_color")
+        if let Some(c) = get_key(app_ini, "shell_outline", "dark_color")
             .and_then(|s| RgbaColor::from_wayfire_str(&s))
         {
             cfg.shell_outline_dark = c.with_alpha(cfg.shell_outline_dark.a);
         }
         if let Some(a) =
-            get_key(&app_ini, "shell_outline", "dark_opacity").and_then(|s| s.parse::<f64>().ok())
+            get_key(app_ini, "shell_outline", "dark_opacity").and_then(|s| parse_finite_f64(&s))
         {
             cfg.shell_outline_dark.a = a.clamp(0.0, 1.0);
         }
-        if let Some(c) = get_key(&app_ini, "shell_outline", "light_color")
-            .and_then(|s| RgbaColor::from_wayfire_str(&s))
-        {
-            cfg.shell_outline_light = c.with_alpha(cfg.shell_outline_light.a);
-        }
-        if let Some(a) =
-            get_key(&app_ini, "shell_outline", "light_opacity").and_then(|s| s.parse::<f64>().ok())
-        {
-            cfg.shell_outline_light.a = a.clamp(0.0, 1.0);
+        let ini_light_shell_c = get_key(app_ini, "shell_outline", "light_color")
+            .and_then(|s| RgbaColor::from_wayfire_str(&s));
+        let ini_light_shell_a =
+            get_key(app_ini, "shell_outline", "light_opacity").and_then(|s| parse_finite_f64(&s));
+        if ini_light_shell_c.is_some() || ini_light_shell_a.is_some() {
+            let base = if is_v2 {
+                cfg.shell_outline_light
+            } else {
+                LEGACY_V1_SHELL_OUTLINE_LIGHT
+            };
+            let cand = ini_light_shell_c
+                .unwrap_or(base)
+                .with_alpha(ini_light_shell_a.unwrap_or(base.a).clamp(0.0, 1.0));
+            let is_old_v1_stock =
+                !is_v2 && rgba_matches_rgb_and_alpha(cand, LEGACY_V1_SHELL_OUTLINE_LIGHT, 0.005);
+            if !is_old_v1_stock {
+                cfg.shell_outline_light = cand;
+            }
         }
         if let Some(b) =
-            get_key(&app_ini, "shell_outline", "same_for_both").and_then(|v| parse_ini_bool(&v))
+            get_key(app_ini, "shell_outline", "same_for_both").and_then(|v| parse_ini_bool(&v))
         {
             cfg.shell_outline_same_for_both = b;
         }
-        if let Some(b) = get_key(&app_ini, "bevel", "enabled").and_then(|v| parse_ini_bool(&v)) {
+
+        if let Some(b) = get_key(app_ini, "bevel", "enabled").and_then(|v| parse_ini_bool(&v)) {
             cfg.bevel_enabled = b;
         }
         if let Some(c) =
-            get_key(&app_ini, "bevel", "dark_color").and_then(|s| RgbaColor::from_wayfire_str(&s))
+            get_key(app_ini, "bevel", "dark_color").and_then(|s| RgbaColor::from_wayfire_str(&s))
         {
             cfg.bevel_dark = c.with_alpha(cfg.bevel_dark.a);
         }
         if let Some(a) =
-            get_key(&app_ini, "bevel", "dark_opacity").and_then(|s| s.parse::<f64>().ok())
+            get_key(app_ini, "bevel", "dark_opacity").and_then(|s| parse_finite_f64(&s))
         {
             cfg.bevel_dark.a = a.clamp(0.0, 1.0);
         }
-        if let Some(c) =
-            get_key(&app_ini, "bevel", "light_color").and_then(|s| RgbaColor::from_wayfire_str(&s))
-        {
-            cfg.bevel_light = c.with_alpha(cfg.bevel_light.a);
+        let ini_light_bevel_c =
+            get_key(app_ini, "bevel", "light_color").and_then(|s| RgbaColor::from_wayfire_str(&s));
+        let ini_light_bevel_a =
+            get_key(app_ini, "bevel", "light_opacity").and_then(|s| parse_finite_f64(&s));
+        if ini_light_bevel_c.is_some() || ini_light_bevel_a.is_some() {
+            let base = if is_v2 {
+                cfg.bevel_light
+            } else {
+                LEGACY_V1_BEVEL_LIGHT
+            };
+            let cand = ini_light_bevel_c
+                .unwrap_or(base)
+                .with_alpha(ini_light_bevel_a.unwrap_or(base.a).clamp(0.0, 1.0));
+            let is_old_v1_stock =
+                !is_v2 && rgba_matches_rgb_and_alpha(cand, LEGACY_V1_BEVEL_LIGHT, 0.005);
+            if !is_old_v1_stock {
+                cfg.bevel_light = cand;
+            }
         }
-        if let Some(a) =
-            get_key(&app_ini, "bevel", "light_opacity").and_then(|s| s.parse::<f64>().ok())
-        {
-            cfg.bevel_light.a = a.clamp(0.0, 1.0);
-        }
-        if let Some(b) =
-            get_key(&app_ini, "bevel", "same_for_both").and_then(|v| parse_ini_bool(&v))
+        if let Some(b) = get_key(app_ini, "bevel", "same_for_both").and_then(|v| parse_ini_bool(&v))
         {
             cfg.bevel_same_for_both = b;
         }
-    }
 
-    if let Ok(dark_css) = fs::read_to_string(paths.tokens_dark_css()) {
-        if let Some(accent) = read_token_color(&dark_css, "kanso_accent") {
-            cfg.accent_dark = accent.with_alpha(1.0);
-        }
-        if mode == ThemeMode::Dark {
-            if let Some(alpha) = read_token_alpha(&dark_css, "kanso_bg") {
-                cfg.surface_opacity = alpha.clamp(0.00, 1.00);
-            }
-            if let Some(inner) = read_token_alpha(&dark_css, "kanso_bg_elevated") {
-                cfg.inner_surface_opacity = inner.clamp(0.00, 1.00);
-            }
-        }
-    }
-
-    if let Ok(light_css) = fs::read_to_string(paths.tokens_light_css()) {
-        if let Some(accent) = read_token_color(&light_css, "kanso_accent") {
-            cfg.accent_light = accent.with_alpha(1.0);
-        }
-        if mode == ThemeMode::Light {
-            if let Some(alpha) = read_token_alpha(&light_css, "kanso_bg") {
-                cfg.surface_opacity = alpha.clamp(0.00, 1.00);
-            }
-            if let Some(inner) = read_token_alpha(&light_css, "kanso_bg_elevated") {
-                cfg.inner_surface_opacity = inner.clamp(0.00, 1.00);
+        // 4. For v2 homes, detect out-of-band external edits (e.g. wcm) to wayfire.ini [blur]
+        //    against [projected] and import only changed valid values into the active mode.
+        if is_v2 {
+            if let (Some(wf_text), Some(proj_mode)) = (
+                wf_text.as_deref(),
+                get_key(app_ini, "projected", "mode").and_then(|m| ThemeMode::parse(&m)),
+            ) {
+                if proj_mode == mode {
+                    if let (Some(wf_v), Some(proj_v)) = (
+                        get_key(wf_text, "blur", "kawase_offset")
+                            .and_then(|s| parse_finite_f64(&s)),
+                        get_key(app_ini, "projected", "kawase_offset")
+                            .and_then(|s| parse_finite_f64(&s)),
+                    ) {
+                        if !approx_eq(wf_v, proj_v, 0.005) {
+                            cfg.active_material_mut().kawase_offset = wf_v.clamp(0.0, 10.0);
+                        }
+                    }
+                    if let (Some(wf_v), Some(proj_v)) = (
+                        get_key(wf_text, "blur", "kawase_iterations")
+                            .and_then(|s| s.trim().parse::<i32>().ok()),
+                        get_key(app_ini, "projected", "kawase_iterations")
+                            .and_then(|s| s.trim().parse::<i32>().ok()),
+                    ) {
+                        if wf_v != proj_v {
+                            cfg.active_material_mut().kawase_iterations = wf_v.clamp(0, 6);
+                        }
+                    }
+                    if let (Some(wf_v), Some(proj_v)) = (
+                        get_key(wf_text, "blur", "kawase_degrade")
+                            .and_then(|s| s.trim().parse::<i32>().ok()),
+                        get_key(app_ini, "projected", "kawase_degrade")
+                            .and_then(|s| s.trim().parse::<i32>().ok()),
+                    ) {
+                        if wf_v != proj_v {
+                            cfg.active_material_mut().kawase_degrade = wf_v.clamp(1, 6);
+                        }
+                    }
+                    if let (Some(wf_v), Some(proj_v)) = (
+                        get_key(wf_text, "blur", "noise_strength")
+                            .and_then(|s| parse_finite_f64(&s)),
+                        get_key(app_ini, "projected", "noise_strength")
+                            .and_then(|s| parse_finite_f64(&s)),
+                    ) {
+                        if !approx_eq(wf_v, proj_v, 0.0005) {
+                            cfg.active_material_mut().noise_strength = wf_v.clamp(0.0, 0.2);
+                        }
+                    }
+                    if let (Some(wf_v), Some(proj_v)) = (
+                        get_key(wf_text, "blur", "vibrancy").and_then(|s| parse_finite_f64(&s)),
+                        get_key(app_ini, "projected", "vibrancy")
+                            .and_then(|s| parse_finite_f64(&s)),
+                    ) {
+                        if !approx_eq(wf_v, proj_v, 0.005) {
+                            cfg.active_material_mut().vibrancy = wf_v.clamp(-1.0, 2.0);
+                        }
+                    }
+                    if let (Some(wf_v), Some(proj_v)) = (
+                        get_key(wf_text, "blur", "contrast").and_then(|s| parse_finite_f64(&s)),
+                        get_key(app_ini, "projected", "contrast")
+                            .and_then(|s| parse_finite_f64(&s)),
+                    ) {
+                        if !approx_eq(wf_v, proj_v, 0.005) {
+                            cfg.active_material_mut().contrast = wf_v.clamp(0.5, 2.0);
+                        }
+                    }
+                    if let (Some(wf_c), Some(proj_c)) = (
+                        get_key(wf_text, "blur", "tint_color")
+                            .and_then(|s| RgbaColor::from_wayfire_str(&s)),
+                        get_key(app_ini, "projected", "tint_color")
+                            .and_then(|s| RgbaColor::from_wayfire_str(&s)),
+                    ) {
+                        if wf_c.to_rgb_u8() != proj_c.to_rgb_u8() {
+                            cfg.set_active_tint_color(wf_c);
+                        }
+                    }
+                    if let (Some(wf_a), Some(proj_a)) = (
+                        get_key(wf_text, "blur", "tint_alpha").and_then(|s| parse_finite_f64(&s)),
+                        get_key(app_ini, "projected", "tint_alpha")
+                            .and_then(|s| parse_finite_f64(&s)),
+                    ) {
+                        if !approx_eq(wf_a, proj_a, 0.005) {
+                            cfg.set_active_tint_alpha(wf_a);
+                        }
+                    }
+                }
             }
         }
     }
@@ -1434,7 +2176,7 @@ pub fn load_acrylic_config(paths: &KansoPaths) -> AcrylicConfig {
     cfg
 }
 
-/// Applies `AcrylicConfig` atomically to `wayfire.ini`, `appearance.ini`, `tokens-dark.css` /
+/// Applies `AcrylicConfig` atomically to `appearance.ini`, `wayfire.ini`, `tokens-dark.css` /
 /// `tokens-light.css`, `foot`, `Kvantum`, `hyprlock`, GTK live theme, and live shell daemons.
 pub fn apply_acrylic_config(
     paths: &KansoPaths,
@@ -1444,6 +2186,42 @@ pub fn apply_acrylic_config(
     apply_appearance_pipeline(paths, cfg, false, dry_run)
 }
 
+/// Applies `AcrylicConfig` atomically with explicit control over whether a Dark <-> Light
+/// mode switch transition (publishing `tokens.css`, `theme-state`, icon/Kvantum/Foot theme
+/// switches, and default wallpaper swap) runs in the same atomic transaction.
+pub fn apply_acrylic_config_with_mode_switch(
+    paths: &KansoPaths,
+    cfg: &AcrylicConfig,
+    mode_switch: bool,
+    dry_run: bool,
+) -> io::Result<Vec<String>> {
+    apply_appearance_pipeline(paths, cfg, mode_switch, dry_run)
+}
+
+fn quantize_2dp(v: f64) -> f64 {
+    (v.clamp(0.0, 1.0) * 100.0).round() / 100.0
+}
+
+fn kvantum_reduction_pct(alpha: f64) -> u32 {
+    let a = quantize_2dp(alpha);
+    if a >= 0.995 {
+        0
+    } else {
+        ((1.0 - a) * 100.0).round().clamp(0.0, 90.0) as u32
+    }
+}
+
+fn foot_alpha_for(surface_opacity: f64) -> f64 {
+    let a = quantize_2dp(surface_opacity);
+    if a >= 0.995 {
+        1.00
+    } else if a <= 0.005 {
+        0.00
+    } else {
+        a.clamp(0.00, 0.99)
+    }
+}
+
 fn apply_appearance_pipeline(
     paths: &KansoPaths,
     cfg_in: &AcrylicConfig,
@@ -1451,14 +2229,17 @@ fn apply_appearance_pipeline(
     dry_run: bool,
 ) -> io::Result<Vec<String>> {
     let mut cfg = cfg_in.clone();
-    cfg.sync_active_tint_to_modes();
+    cfg.material_dark = cfg.material_dark.clamped();
+    cfg.material_light = cfg.material_light.clamped();
     let mut actions = Vec::new();
 
-    let bg_alpha = cfg.surface_opacity.clamp(0.00, 1.00);
-    let inner_alpha = cfg.inner_surface_opacity.clamp(0.00, 1.00);
+    let active_mat = *cfg.active_material();
+    let active_tint = cfg.active_tint();
+    let bg_alpha = quantize_2dp(active_mat.surface_opacity);
     let win_alpha = cfg.window_opacity.clamp(0.40, 1.00);
     let translucent_alpha = cfg.translucent_app_alpha.clamp(0.40, 1.00);
     let corner_radius = cfg.corner_radius.clamp(0, 20);
+    let shell_radius = derive_shell_radius(corner_radius);
     let outline_width = if cfg.outline_enabled {
         FIXED_OUTLINE_WIDTH
     } else {
@@ -1491,218 +2272,17 @@ fn apply_appearance_pipeline(
         ThemeMode::Light => "theme-light.ini",
     };
 
-    // 1. Update ~/.config/wayfire.ini ([core], [expo], [blur], [pixdecor], [scale], [window-rules], [autostart])
-    let wf_path = paths.wayfire_ini();
-    let existing_wf = fs::read_to_string(&wf_path).unwrap_or_default();
-    // Remove any legacy created-time global opacity rule so newly opened focused windows stay 100%.
-    let mut cleaned_wf = remove_key(&existing_wf, "window-rules", "rule_kanso_window_opacity");
-    if cfg.opaque_apps.iter().all(|a| a.trim().is_empty()) {
-        cleaned_wf = remove_key(&cleaned_wf, "window-rules", "rule_media_opaque");
-    }
-    if cfg.translucent_apps.iter().all(|a| a.trim().is_empty()) {
-        cleaned_wf = remove_key(&cleaned_wf, "window-rules", "rule_electron_acrylic");
-    }
-    let mut updates: BTreeMap<String, BTreeMap<String, String>> = BTreeMap::new();
-
-    if mode_switch {
-        updates.insert(
-            "core".to_string(),
-            BTreeMap::from([(
-                "background_color".to_string(),
-                "0.0 0.0 0.0 1.0".to_string(),
-            )]),
-        );
-        let expo_bg = match cfg.mode {
-            ThemeMode::Dark => "0.075 0.075 0.075 1.0",
-            ThemeMode::Light => "0.935 0.935 0.935 1.0",
-        };
-        updates.insert(
-            "expo".to_string(),
-            BTreeMap::from([("background".to_string(), expo_bg.to_string())]),
-        );
-    }
-
-    if !existing_wf.contains("kanso-session.target") {
-        updates.insert(
-            "autostart".to_string(),
-            BTreeMap::from([(
-                "opacity_watcher".to_string(),
-                "kanso-settings watch-opacity".to_string(),
-            )]),
-        );
-    }
-
-    updates.insert(
-        "blur".to_string(),
-        BTreeMap::from([
-            ("method".to_string(), "kawase".to_string()),
-            (
-                "kawase_offset".to_string(),
-                format!("{:.2}", cfg.kawase_offset.clamp(0.0, 10.0)),
-            ),
-            (
-                "kawase_iterations".to_string(),
-                cfg.kawase_iterations.clamp(0, 6).to_string(),
-            ),
-            (
-                "kawase_degrade".to_string(),
-                cfg.kawase_degrade.clamp(1, 6).to_string(),
-            ),
-            (
-                "noise_strength".to_string(),
-                format!("{:.3}", cfg.noise_strength.clamp(0.0, 0.2)),
-            ),
-            (
-                "vibrancy".to_string(),
-                format!("{:.2}", cfg.vibrancy.clamp(-1.0, 2.0)),
-            ),
-            (
-                "contrast".to_string(),
-                format!("{:.2}", cfg.contrast.clamp(0.5, 2.0)),
-            ),
-            (
-                "tint_color".to_string(),
-                cfg.tint_color.with_alpha(1.0).to_wayfire_str(),
-            ),
-            (
-                "tint_alpha".to_string(),
-                format!("{:.2}", cfg.tint_alpha.clamp(0.0, 1.0)),
-            ),
-            (
-                "opaque_views".to_string(),
-                build_view_matcher("contains", &cfg.opaque_apps),
-            ),
-            (
-                "opaque_background_color".to_string(),
-                opaque_background_color_for_mode(cfg.mode).to_string(),
-            ),
-        ]),
-    );
-
-    // pixdecor ONLY renders rounded corners, outlines, top bevels, and drop shadows when overlay_engine is enabled.
-    let overlay_engine =
-        if corner_radius > 0 || shadow_radius > 0 || outline_width > 0.0 || top_bevel_width > 0.0 {
-            "rounded_corners"
-        } else {
-            "none"
-        };
-
-    let pal = neutral_pixdecor_palette(cfg.mode);
-    let pix_alpha = if bg_alpha >= 0.995 { 1.00 } else { bg_alpha };
-    let active_outline = cfg.active_outline();
-    let inactive_outline = inactive_outline_for_mode(cfg.mode, active_outline);
-    let active_bevel = cfg.active_bevel();
-    let inactive_bevel = inactive_bevel_for_mode(cfg.mode, active_bevel);
-
-    updates.insert(
-        "pixdecor".to_string(),
-        BTreeMap::from([
-            ("overlay_engine".to_string(), overlay_engine.to_string()),
-            (
-                "rounded_corner_radius".to_string(),
-                corner_radius.to_string(),
-            ),
-            ("border_size".to_string(), "0".to_string()),
-            ("outline_width".to_string(), format!("{:.1}", outline_width)),
-            (
-                "top_bevel_width".to_string(),
-                format!("{:.1}", top_bevel_width),
-            ),
-            ("shadow_radius".to_string(), shadow_radius.to_string()),
-            ("shadow_color".to_string(), pal.shadow.to_wayfire_str()),
-            (
-                "inactive_shadow_color".to_string(),
-                pal.inactive_shadow.to_wayfire_str(),
-            ),
-            ("shadow_vertical_bias".to_string(), "1.0".to_string()),
-            (
-                "fg_color".to_string(),
-                pal.fg.premultiplied_with_alpha(pix_alpha).to_wayfire_str(),
-            ),
-            (
-                "bg_color".to_string(),
-                pal.bg.premultiplied_with_alpha(pix_alpha).to_wayfire_str(),
-            ),
-            ("fg_text_color".to_string(), pal.fg_text.to_wayfire_str()),
-            ("bg_text_color".to_string(), pal.bg_text.to_wayfire_str()),
-            ("button_color".to_string(), pal.button.to_wayfire_str()),
-            ("outline_color".to_string(), active_outline.to_wayfire_str()),
-            (
-                "inactive_outline_color".to_string(),
-                inactive_outline.to_wayfire_str(),
-            ),
-            ("top_bevel_color".to_string(), active_bevel.to_wayfire_str()),
-            (
-                "inactive_top_bevel_color".to_string(),
-                inactive_bevel.to_wayfire_str(),
-            ),
-        ]),
-    );
-
-    // Scale header bars sit over unblurred previews, so derive high-legibility opacity from
-    // surface_opacity (exact 0.900 Dark / 0.930 Light at default 0.50; crisper in Opaque mode)
-    // while keeping border_color as a structural hairline divider.
-    let (scale_bg, scale_text, scale_border, scale_backdrop) = match cfg.mode {
-        ThemeMode::Dark => {
-            let a = (0.85 + 0.10 * bg_alpha).clamp(0.85, 0.95);
-            (
-                format!("0.086 0.086 0.086 {a:.3}"),
-                "0.950 0.950 0.950 0.920",
-                "1.000 1.000 1.000 0.160",
-                "0.000 0.000 0.000 0.280",
-            )
-        }
-        ThemeMode::Light => {
-            let a = (0.89 + 0.08 * bg_alpha).clamp(0.89, 0.97);
-            (
-                format!("0.965 0.965 0.965 {a:.3}"),
-                "0.094 0.094 0.094 0.920",
-                "0.000 0.000 0.000 0.160",
-                "0.000 0.000 0.000 0.140",
-            )
-        }
-    };
-    updates.insert(
-        "scale".to_string(),
-        BTreeMap::from([
-            ("bg_color".to_string(), scale_bg),
-            ("text_color".to_string(), scale_text.to_string()),
-            ("border_color".to_string(), scale_border.to_string()),
-            (
-                "highlight_color".to_string(),
-                cfg.active_accent().with_alpha(0.85).to_wayfire_str(),
-            ),
-            (
-                "close_hover_color".to_string(),
-                "0.882 0.114 0.282 0.940".to_string(),
-            ),
-            ("backdrop_color".to_string(), scale_backdrop.to_string()),
-        ]),
-    );
-
-    let mut rule_map = BTreeMap::new();
-    if let Some(opaque_rule) = build_window_rule("contains", &cfg.opaque_apps, 1.0) {
-        rule_map.insert("rule_media_opaque".to_string(), opaque_rule);
-    }
-    if let Some(translucent_rule) =
-        build_window_rule("is", &cfg.translucent_apps, translucent_alpha)
-    {
-        rule_map.insert("rule_electron_acrylic".to_string(), translucent_rule);
-    }
-    if !rule_map.is_empty() {
-        updates.insert("window-rules".to_string(), rule_map);
-    }
-
-    let updated_wf = update_sections(&cleaned_wf, &updates, true);
-    actions.push(write_or_plan(&wf_path, &updated_wf, dry_run)?);
-
-    // 2. Persist canonical per-theme appearance state in ~/.config/kanso/appearance.ini
+    // 1. Persist canonical v2 dual-mode appearance state in ~/.config/kanso/appearance.ini
     let app_ini_path = paths.appearance_ini();
     let existing_app_ini = fs::read_to_string(&app_ini_path).unwrap_or_default();
     let bool_str = |b: bool| if b { "true" } else { "false" }.to_string();
-    let corner_radius = cfg.corner_radius.clamp(0, 20);
-    let shell_radius = derive_shell_radius(corner_radius);
+    let mat_d = cfg.material_dark;
+    let mat_l = cfg.material_light;
     let app_updates = BTreeMap::from([
+        (
+            "meta".to_string(),
+            BTreeMap::from([("version".to_string(), "2".to_string())]),
+        ),
         (
             "geometry".to_string(),
             BTreeMap::from([
@@ -1718,11 +2298,119 @@ fn apply_appearance_pipeline(
             )]),
         ),
         (
+            "material".to_string(),
+            BTreeMap::from([
+                (
+                    "dark_surface_opacity".to_string(),
+                    format!("{:.2}", quantize_2dp(mat_d.surface_opacity)),
+                ),
+                (
+                    "light_surface_opacity".to_string(),
+                    format!("{:.2}", quantize_2dp(mat_l.surface_opacity)),
+                ),
+                (
+                    "dark_inner_surface_opacity".to_string(),
+                    format!("{:.2}", quantize_2dp(mat_d.inner_surface_opacity)),
+                ),
+                (
+                    "light_inner_surface_opacity".to_string(),
+                    format!("{:.2}", quantize_2dp(mat_l.inner_surface_opacity)),
+                ),
+                (
+                    "dark_kawase_offset".to_string(),
+                    format!("{:.2}", mat_d.kawase_offset),
+                ),
+                (
+                    "light_kawase_offset".to_string(),
+                    format!("{:.2}", mat_l.kawase_offset),
+                ),
+                (
+                    "dark_kawase_iterations".to_string(),
+                    mat_d.kawase_iterations.to_string(),
+                ),
+                (
+                    "light_kawase_iterations".to_string(),
+                    mat_l.kawase_iterations.to_string(),
+                ),
+                (
+                    "dark_kawase_degrade".to_string(),
+                    mat_d.kawase_degrade.to_string(),
+                ),
+                (
+                    "light_kawase_degrade".to_string(),
+                    mat_l.kawase_degrade.to_string(),
+                ),
+                (
+                    "dark_noise_strength".to_string(),
+                    format!("{:.3}", mat_d.noise_strength),
+                ),
+                (
+                    "light_noise_strength".to_string(),
+                    format!("{:.3}", mat_l.noise_strength),
+                ),
+                (
+                    "dark_vibrancy".to_string(),
+                    format!("{:.2}", mat_d.vibrancy),
+                ),
+                (
+                    "light_vibrancy".to_string(),
+                    format!("{:.2}", mat_l.vibrancy),
+                ),
+                (
+                    "dark_contrast".to_string(),
+                    format!("{:.2}", mat_d.contrast),
+                ),
+                (
+                    "light_contrast".to_string(),
+                    format!("{:.2}", mat_l.contrast),
+                ),
+            ]),
+        ),
+        (
+            "projected".to_string(),
+            BTreeMap::from([
+                ("mode".to_string(), cfg.mode.as_str().to_string()),
+                (
+                    "kawase_offset".to_string(),
+                    format!("{:.2}", active_mat.kawase_offset),
+                ),
+                (
+                    "kawase_iterations".to_string(),
+                    active_mat.kawase_iterations.to_string(),
+                ),
+                (
+                    "kawase_degrade".to_string(),
+                    active_mat.kawase_degrade.to_string(),
+                ),
+                (
+                    "noise_strength".to_string(),
+                    format!("{:.3}", active_mat.noise_strength),
+                ),
+                (
+                    "vibrancy".to_string(),
+                    format!("{:.2}", active_mat.vibrancy),
+                ),
+                (
+                    "contrast".to_string(),
+                    format!("{:.2}", active_mat.contrast),
+                ),
+                ("tint_color".to_string(), active_tint.to_hex()),
+                (
+                    "tint_alpha".to_string(),
+                    format!("{:.2}", active_tint.a.clamp(0.0, 1.0)),
+                ),
+            ]),
+        ),
+        (
             "accent".to_string(),
-            BTreeMap::from([(
-                "same_for_both".to_string(),
-                bool_str(cfg.accent_same_for_both),
-            )]),
+            BTreeMap::from([
+                ("dark_color".to_string(), cfg.accent_dark.to_hex()),
+                ("light_color".to_string(), cfg.accent_light.to_hex()),
+                (
+                    "same_for_both".to_string(),
+                    bool_str(cfg.accent_same_for_both),
+                ),
+            ]),
         ),
         (
             "tint".to_string(),
@@ -1807,14 +2495,219 @@ fn apply_appearance_pipeline(
     let next_app_ini = update_sections(&existing_app_ini, &app_updates, true);
     actions.push(write_or_plan(&app_ini_path, &next_app_ini, dry_run)?);
 
-    // 3. Render pure neutral grayscale tokens + per-theme Accent/Outline/Bevel into tokens-dark.css & tokens-light.css
-    let (bar_alpha, popover_alpha) = derived_token_alphas(bg_alpha);
+    // 2. Update ~/.config/wayfire.ini ([core], [expo], [blur], [pixdecor], [scale], [window-rules], [autostart])
+    let wf_path = paths.wayfire_ini();
+    let existing_wf = fs::read_to_string(&wf_path).unwrap_or_default();
+    // Remove any legacy created-time global opacity rule so newly opened focused windows stay 100%.
+    let mut cleaned_wf = remove_key(&existing_wf, "window-rules", "rule_kanso_window_opacity");
+    if cfg.opaque_apps.iter().all(|a| a.trim().is_empty()) {
+        cleaned_wf = remove_key(&cleaned_wf, "window-rules", "rule_media_opaque");
+    }
+    if cfg.translucent_apps.iter().all(|a| a.trim().is_empty()) {
+        cleaned_wf = remove_key(&cleaned_wf, "window-rules", "rule_electron_acrylic");
+    }
+    let mut updates: BTreeMap<String, BTreeMap<String, String>> = BTreeMap::new();
+
+    if mode_switch {
+        updates.insert(
+            "core".to_string(),
+            BTreeMap::from([(
+                "background_color".to_string(),
+                "0.0 0.0 0.0 1.0".to_string(),
+            )]),
+        );
+        let expo_bg = match cfg.mode {
+            ThemeMode::Dark => "0.075 0.075 0.075 1.0",
+            ThemeMode::Light => "0.935 0.935 0.935 1.0",
+        };
+        updates.insert(
+            "expo".to_string(),
+            BTreeMap::from([("background".to_string(), expo_bg.to_string())]),
+        );
+    }
+
+    if !existing_wf.contains("kanso-session.target") {
+        updates.insert(
+            "autostart".to_string(),
+            BTreeMap::from([(
+                "opacity_watcher".to_string(),
+                "kanso-settings watch-opacity".to_string(),
+            )]),
+        );
+    }
+
+    updates.insert(
+        "blur".to_string(),
+        BTreeMap::from([
+            ("method".to_string(), "kawase".to_string()),
+            (
+                "kawase_offset".to_string(),
+                format!("{:.2}", active_mat.kawase_offset),
+            ),
+            (
+                "kawase_iterations".to_string(),
+                active_mat.kawase_iterations.to_string(),
+            ),
+            (
+                "kawase_degrade".to_string(),
+                active_mat.kawase_degrade.to_string(),
+            ),
+            (
+                "noise_strength".to_string(),
+                format!("{:.3}", active_mat.noise_strength),
+            ),
+            (
+                "vibrancy".to_string(),
+                format!("{:.2}", active_mat.vibrancy),
+            ),
+            (
+                "contrast".to_string(),
+                format!("{:.2}", active_mat.contrast),
+            ),
+            (
+                "tint_color".to_string(),
+                active_tint.with_alpha(1.0).to_wayfire_str(),
+            ),
+            (
+                "tint_alpha".to_string(),
+                format!("{:.2}", active_tint.a.clamp(0.0, 1.0)),
+            ),
+            (
+                "opaque_views".to_string(),
+                build_view_matcher("contains", &cfg.opaque_apps),
+            ),
+            (
+                "opaque_background_color".to_string(),
+                opaque_background_color_for_mode(cfg.mode).to_string(),
+            ),
+        ]),
+    );
+
+    // pixdecor ONLY renders rounded corners, outlines, top bevels, and drop shadows when overlay_engine is enabled.
+    let overlay_engine =
+        if corner_radius > 0 || shadow_radius > 0 || outline_width > 0.0 || top_bevel_width > 0.0 {
+            "rounded_corners"
+        } else {
+            "none"
+        };
+
+    let pal = neutral_pixdecor_palette(cfg.mode);
+    let pix_alpha = if bg_alpha >= 0.995 { 1.00 } else { bg_alpha };
+    let active_outline = cfg.active_outline();
+    let inactive_outline = inactive_outline_for_mode(cfg.mode, active_outline);
+    let active_bevel = cfg.active_bevel();
+    let inactive_bevel = inactive_bevel_for_mode(cfg.mode, active_bevel);
+
+    updates.insert(
+        "pixdecor".to_string(),
+        BTreeMap::from([
+            ("overlay_engine".to_string(), overlay_engine.to_string()),
+            (
+                "rounded_corner_radius".to_string(),
+                corner_radius.to_string(),
+            ),
+            ("border_size".to_string(), "0".to_string()),
+            ("outline_width".to_string(), format!("{:.1}", outline_width)),
+            (
+                "top_bevel_width".to_string(),
+                format!("{:.1}", top_bevel_width),
+            ),
+            ("shadow_radius".to_string(), shadow_radius.to_string()),
+            ("shadow_color".to_string(), pal.shadow.to_wayfire_str()),
+            (
+                "inactive_shadow_color".to_string(),
+                pal.inactive_shadow.to_wayfire_str(),
+            ),
+            ("shadow_vertical_bias".to_string(), "1.0".to_string()),
+            (
+                "fg_color".to_string(),
+                pal.fg.premultiplied_with_alpha(pix_alpha).to_wayfire_str(),
+            ),
+            (
+                "bg_color".to_string(),
+                pal.bg.premultiplied_with_alpha(pix_alpha).to_wayfire_str(),
+            ),
+            ("fg_text_color".to_string(), pal.fg_text.to_wayfire_str()),
+            ("bg_text_color".to_string(), pal.bg_text.to_wayfire_str()),
+            ("button_color".to_string(), pal.button.to_wayfire_str()),
+            ("outline_color".to_string(), active_outline.to_wayfire_str()),
+            (
+                "inactive_outline_color".to_string(),
+                inactive_outline.to_wayfire_str(),
+            ),
+            ("top_bevel_color".to_string(), active_bevel.to_wayfire_str()),
+            (
+                "inactive_top_bevel_color".to_string(),
+                inactive_bevel.to_wayfire_str(),
+            ),
+        ]),
+    );
+
+    // Scale header bars sit over unblurred previews, so derive high-legibility opacity from
+    // the active mode's surface_opacity while keeping border_color as a structural hairline.
+    let (scale_bg, scale_text, scale_border, scale_backdrop) = match cfg.mode {
+        ThemeMode::Dark => {
+            let a = (0.85 + 0.10 * bg_alpha).clamp(0.85, 0.95);
+            (
+                format!("0.086 0.086 0.086 {a:.3}"),
+                "0.950 0.950 0.950 0.920",
+                "1.000 1.000 1.000 0.160",
+                "0.000 0.000 0.000 0.280",
+            )
+        }
+        ThemeMode::Light => {
+            let a = (0.89 + 0.08 * bg_alpha).clamp(0.89, 0.97);
+            (
+                format!("0.965 0.965 0.965 {a:.3}"),
+                "0.094 0.094 0.094 0.920",
+                "0.000 0.000 0.000 0.200",
+                "0.000 0.000 0.000 0.160",
+            )
+        }
+    };
+    updates.insert(
+        "scale".to_string(),
+        BTreeMap::from([
+            ("bg_color".to_string(), scale_bg),
+            ("text_color".to_string(), scale_text.to_string()),
+            ("border_color".to_string(), scale_border.to_string()),
+            (
+                "highlight_color".to_string(),
+                cfg.active_accent().with_alpha(0.85).to_wayfire_str(),
+            ),
+            (
+                "close_hover_color".to_string(),
+                "0.882 0.114 0.282 0.940".to_string(),
+            ),
+            ("backdrop_color".to_string(), scale_backdrop.to_string()),
+        ]),
+    );
+
+    let mut rule_map = BTreeMap::new();
+    if let Some(opaque_rule) = build_window_rule("contains", &cfg.opaque_apps, 1.0) {
+        rule_map.insert("rule_media_opaque".to_string(), opaque_rule);
+    }
+    if let Some(translucent_rule) =
+        build_window_rule("is", &cfg.translucent_apps, translucent_alpha)
+    {
+        rule_map.insert("rule_electron_acrylic".to_string(), translucent_rule);
+    }
+    if !rule_map.is_empty() {
+        updates.insert("window-rules".to_string(), rule_map);
+    }
+
+    let updated_wf = update_sections(&cleaned_wf, &updates, true);
+    actions.push(write_or_plan(&wf_path, &updated_wf, dry_run)?);
+
+    // 3. Render pure neutral grayscale tokens + per-mode material/Accent/Outline/Bevel into
+    //    tokens-dark.css & tokens-light.css independently (never clobbering the inactive mode).
     let mut active_tokens_changed = false;
 
-    for (mode, token_path, accent, outline, bevel) in [
+    for (mode, token_path, mat, accent, outline, bevel) in [
         (
             ThemeMode::Dark,
             paths.tokens_dark_css(),
+            cfg.material_dark,
             cfg.accent_dark,
             cfg.outline_dark,
             cfg.bevel_dark,
@@ -1822,13 +2715,17 @@ fn apply_appearance_pipeline(
         (
             ThemeMode::Light,
             paths.tokens_light_css(),
+            cfg.material_light,
             cfg.accent_light,
             cfg.outline_light,
             cfg.bevel_light,
         ),
     ] {
+        let mode_bg_alpha = quantize_2dp(mat.surface_opacity);
+        let mode_inner_alpha = quantize_2dp(mat.inner_surface_opacity);
+        let (mode_bar_alpha, mode_popover_alpha) = derived_token_alphas(mode, mode_bg_alpha);
         if token_path.is_file() || mode_switch {
-            let existing = fs::read_to_string(&token_path).unwrap_or_default();
+            let existing = fs::read_to_string(&token_path).ok();
             let eff_outline = if cfg.outline_enabled {
                 outline
             } else {
@@ -1847,37 +2744,24 @@ fn apply_appearance_pipeline(
             };
             let next = render_tokens_css_with_all_chrome(
                 mode,
-                bg_alpha,
-                inner_alpha,
-                bar_alpha,
-                popover_alpha,
+                mode_bg_alpha,
+                mode_inner_alpha,
+                mode_bar_alpha,
+                mode_popover_alpha,
                 accent,
                 eff_outline,
                 eff_shell_outline,
                 eff_bevel,
                 eff_bevel_inactive,
             );
-            if mode == cfg.mode && existing != next {
+            let changed = existing.as_deref() != Some(next.as_str());
+            if mode == cfg.mode && changed {
                 active_tokens_changed = true;
             }
-            actions.push(write_or_plan(&token_path, &next, dry_run)?);
+            if mode == cfg.mode || changed || !token_path.is_file() {
+                actions.push(write_or_plan(&token_path, &next, dry_run)?);
+            }
         }
-    }
-
-    if mode_switch {
-        actions.push(write_or_plan(
-            &paths.tokens_css(),
-            &format!(
-                "/* Active Kanso OS Acrylic Design Tokens (mode: {}) */\n@import url(\"{tokens_import}\");\n",
-                cfg.mode.as_str()
-            ),
-            dry_run,
-        )?);
-        actions.push(write_or_plan(
-            &paths.theme_state(),
-            &format!("{}\n", cfg.mode.as_str()),
-            dry_run,
-        )?);
     }
 
     // 3b. Render generated shell/popover geometry stylesheet (~/.config/kanso/geometry.css)
@@ -1889,7 +2773,34 @@ fn apply_appearance_pipeline(
         actions.push(write_or_plan(&geometry_path, &next_geometry, dry_run)?);
     }
 
-    // 4. Keep Foot terminal palette & background alpha synced with Glass Surface Opacity
+    // 4. Keep Foot terminal palettes synced independently with each mode's Glass Surface Opacity
+    for (mode, foot_path, section, mat) in [
+        (
+            ThemeMode::Dark,
+            paths.foot_theme_dark(),
+            "colors-dark",
+            cfg.material_dark,
+        ),
+        (
+            ThemeMode::Light,
+            paths.foot_theme_light(),
+            "colors-light",
+            cfg.material_light,
+        ),
+    ] {
+        if foot_path.is_file() {
+            let text = fs::read_to_string(&foot_path)?;
+            let foot_alpha = foot_alpha_for(mat.surface_opacity);
+            let foot_updates = BTreeMap::from([(
+                section.to_string(),
+                BTreeMap::from([("alpha".to_string(), format!("{foot_alpha:.2}"))]),
+            )]);
+            let next = update_sections(&text, &foot_updates, false);
+            if mode == cfg.mode || next != text {
+                actions.push(write_or_plan(&foot_path, &next, dry_run)?);
+            }
+        }
+    }
     if mode_switch {
         let foot_theme = paths.foot_theme_ini();
         if foot_theme.parent().is_some_and(Path::is_dir) {
@@ -1903,29 +2814,60 @@ fn apply_appearance_pipeline(
             )?);
         }
     }
-    let foot_alpha = if bg_alpha >= 0.995 {
-        1.00
-    } else if bg_alpha <= 0.005 {
-        0.00
-    } else {
-        bg_alpha.clamp(0.00, 0.99)
-    };
-    for (foot_path, section) in [
-        (paths.foot_theme_dark(), "colors-dark"),
-        (paths.foot_theme_light(), "colors-light"),
+
+    // 4b. Keep Qt5ct, Qt6ct & Kvantum active theme, separate per-mode window/menu opacity, and accents synced
+    for (mode, dark, theme_name, mat, accent) in [
+        (
+            ThemeMode::Dark,
+            true,
+            "KansoAcrylicDark",
+            cfg.material_dark,
+            cfg.accent_dark,
+        ),
+        (
+            ThemeMode::Light,
+            false,
+            "KansoAcrylicLight",
+            cfg.material_light,
+            cfg.accent_light,
+        ),
     ] {
-        if foot_path.is_file() {
-            let text = fs::read_to_string(&foot_path)?;
-            let foot_updates = BTreeMap::from([(
-                section.to_string(),
-                BTreeMap::from([("alpha".to_string(), format!("{foot_alpha:.2}"))]),
-            )]);
-            let next = update_sections(&text, &foot_updates, false);
-            actions.push(write_or_plan(&foot_path, &next, dry_run)?);
+        let user_dir = paths.kvantum_user_theme_dir(dark);
+        let sys_dir = paths.kvantum_system_theme_dir(dark);
+        let user_cfg = user_dir.join(format!("{theme_name}.kvconfig"));
+        let sys_cfg = sys_dir.join(format!("{theme_name}.kvconfig"));
+        let existing_user = if user_cfg.is_file() {
+            Some(fs::read_to_string(&user_cfg)?)
+        } else {
+            None
+        };
+        let source_text = existing_user.clone().or_else(|| {
+            if sys_cfg.is_file() {
+                fs::read_to_string(&sys_cfg).ok()
+            } else {
+                None
+            }
+        });
+        if let Some(existing) = source_text {
+            let mode_bg = quantize_2dp(mat.surface_opacity);
+            let (_, mode_pop) = derived_token_alphas(mode, mode_bg);
+            let win_reduce = kvantum_reduction_pct(mode_bg);
+            let menu_reduce = kvantum_reduction_pct(mode_pop);
+            let next =
+                sync_kvantum_theme_kvconfig_split(&existing, win_reduce, menu_reduce, accent);
+            if mode == cfg.mode || existing_user.as_deref() != Some(next.as_str()) {
+                actions.push(write_or_plan(&user_cfg, &next, dry_run)?);
+            }
+            let user_svg = user_dir.join(format!("{theme_name}.svg"));
+            let sys_svg = sys_dir.join(format!("{theme_name}.svg"));
+            if !dry_run && !user_svg.exists() && sys_svg.is_file() {
+                if let Some(parent) = user_svg.parent() {
+                    fs::create_dir_all(parent)?;
+                }
+                let _ = std::os::unix::fs::symlink(&sys_svg, &user_svg);
+            }
         }
     }
-
-    // 4b. Keep Qt5ct, Qt6ct & Kvantum active theme, opacity, and accent colors synced
     if mode_switch {
         for qt_path in [paths.qt5ct_conf(), paths.qt6ct_conf()] {
             if qt_path.is_file() {
@@ -1952,39 +2894,6 @@ fn apply_appearance_pipeline(
             actions.push(write_or_plan(&kv_conf, &next, dry_run)?);
         }
     }
-    let kvantum_reduce_pct = if bg_alpha >= 0.995 {
-        0
-    } else {
-        ((1.0 - bg_alpha) * 100.0).round().clamp(0.0, 100.0) as u32
-    };
-    for (dark, theme_name, accent) in [
-        (true, "KansoAcrylicDark", cfg.accent_dark),
-        (false, "KansoAcrylicLight", cfg.accent_light),
-    ] {
-        let user_dir = paths.kvantum_user_theme_dir(dark);
-        let sys_dir = paths.kvantum_system_theme_dir(dark);
-        let user_cfg = user_dir.join(format!("{theme_name}.kvconfig"));
-        let sys_cfg = sys_dir.join(format!("{theme_name}.kvconfig"));
-        let source_text = if user_cfg.is_file() {
-            Some(fs::read_to_string(&user_cfg)?)
-        } else if sys_cfg.is_file() {
-            Some(fs::read_to_string(&sys_cfg)?)
-        } else {
-            None
-        };
-        if let Some(existing) = source_text {
-            let next = sync_kvantum_theme_kvconfig(&existing, kvantum_reduce_pct, accent);
-            actions.push(write_or_plan(&user_cfg, &next, dry_run)?);
-            let user_svg = user_dir.join(format!("{theme_name}.svg"));
-            let sys_svg = sys_dir.join(format!("{theme_name}.svg"));
-            if !dry_run && !user_svg.exists() && sys_svg.is_file() {
-                if let Some(parent) = user_svg.parent() {
-                    fs::create_dir_all(parent)?;
-                }
-                let _ = std::os::unix::fs::symlink(&sys_svg, &user_svg);
-            }
-        }
-    }
 
     // 4c. Keep Hyprlock palette, blur tuning, accent check_color, and default wallpaper synced
     let mut swapped_default_wallpaper = mode_switch;
@@ -1998,7 +2907,7 @@ fn apply_appearance_pipeline(
         }
     }
 
-    // 5. Write GTK3/GTK4 theme wrapper & settings.ini BEFORE dispatching any live notifications
+    // 5. Write GTK3/GTK4 theme wrapper & settings.ini BEFORE publishing mode pointers & notifications
     let current_gtk_theme = read_current_gtk_theme(paths);
     let gtk_theme_matches_mode = match cfg.mode {
         ThemeMode::Dark => {
@@ -2033,6 +2942,24 @@ fn apply_appearance_pipeline(
             }
         }
         live_gtk_target = Some((gnome_accent, next_theme));
+    }
+
+    // 5b. Publish active tokens.css pointer & theme-state LAST so readers never see the new mode
+    //     before target tokens-{dark,light}.css, wayfire.ini, Foot, Kvantum, and GTK files are ready.
+    if mode_switch {
+        actions.push(write_or_plan(
+            &paths.tokens_css(),
+            &format!(
+                "/* Active Kanso OS Acrylic Design Tokens (mode: {}) */\n@import url(\"{tokens_import}\");\n",
+                cfg.mode.as_str()
+            ),
+            dry_run,
+        )?);
+        actions.push(write_or_plan(
+            &paths.theme_state(),
+            &format!("{}\n", cfg.mode.as_str()),
+            dry_run,
+        )?);
     }
 
     // 6. All file writes are complete — now notify live GTK/portal, shell daemons, wallpaper & Wayfire IPC
@@ -3043,18 +3970,14 @@ pub fn reload_live_gtk_theme(
 }
 
 /// Switches Dark <-> Light mode atomically using the single Rust appearance pipeline,
-/// preserving per-mode accent, tint, outline, bevel, blur tuning, and custom wallpapers.
+/// preserving per-mode material, accent, tint, outline, bevel, and custom wallpapers.
 pub fn switch_theme_mode(
     paths: &KansoPaths,
     mode: ThemeMode,
     dry_run: bool,
 ) -> io::Result<Vec<String>> {
     let mut cfg = load_acrylic_config(paths);
-    cfg.sync_active_tint_to_modes();
     cfg.mode = mode;
-    let target_tint = cfg.active_tint();
-    cfg.tint_color = target_tint.with_alpha(1.0);
-    cfg.tint_alpha = target_tint.a.clamp(0.0, 1.0);
     apply_appearance_pipeline(paths, &cfg, true, dry_run)
 }
 
@@ -3188,20 +4111,52 @@ pub fn read_token_color(css: &str, token_name: &str) -> Option<RgbaColor> {
     None
 }
 
-fn derived_token_alphas(bg_alpha: f64) -> (f64, f64) {
-    if bg_alpha >= 0.995 {
-        (1.00, 1.00)
-    } else {
-        let clamped = bg_alpha.clamp(0.00, 0.99);
-        (clamped, clamped)
+/// Derives quantized `(bar_alpha, popover_alpha)` from a mode's `surface_opacity`.
+///
+/// Dark keeps `bar = popover = a` verbatim. Light applies a smooth, monotonic, endpoint-preserving
+/// curve (`0 -> 0`, `1 -> 1`) so light frosted taskbars (`0.88` at `0.82`) and floating popovers
+/// (`0.92` at `0.82`) retain legibility over dark windows and wallpapers without cliffs.
+pub fn derived_token_alphas(mode: ThemeMode, bg_alpha: f64) -> (f64, f64) {
+    let a = quantize_2dp(bg_alpha);
+    if a >= 0.995 {
+        return (1.00, 1.00);
+    }
+    if a <= 0.005 {
+        return (0.00, 0.00);
+    }
+    match mode {
+        ThemeMode::Dark => (a, a),
+        ThemeMode::Light => {
+            let bar = quantize_2dp(a + 0.40 * a * (1.0 - a));
+            let pop = quantize_2dp(a + 0.65 * a * (1.0 - a));
+            (bar, pop)
+        }
     }
 }
 
-/// Updates `[%General]` opacity keys and `[GeneralColors]` accent keys in a Kvantum `.kvconfig`
-/// while preserving `key=value` formatting.
+/// Updates `[%General]` opacity keys (using the same reduction for windows and menus) and
+/// `[GeneralColors]` accent keys in a Kvantum `.kvconfig`.
 pub fn sync_kvantum_theme_kvconfig(text: &str, reduce_pct: u32, accent: RgbaColor) -> String {
-    let translucent = if reduce_pct > 0 { "true" } else { "false" };
-    let reduce_val = reduce_pct.min(100).to_string();
+    sync_kvantum_theme_kvconfig_split(text, reduce_pct, reduce_pct, accent)
+}
+
+/// Updates `[%General]` opacity keys with independent window and menu opacity reductions
+/// (clamped to Kvantum's `0..=90` translucent range) and `[GeneralColors]` accent keys.
+pub fn sync_kvantum_theme_kvconfig_split(
+    text: &str,
+    window_reduce_pct: u32,
+    menu_reduce_pct: u32,
+    accent: RgbaColor,
+) -> String {
+    let win_clamped = window_reduce_pct.min(90);
+    let menu_clamped = menu_reduce_pct.min(90);
+    let translucent = if win_clamped > 0 || menu_clamped > 0 {
+        "true"
+    } else {
+        "false"
+    };
+    let win_val = win_clamped.to_string();
+    let menu_val = menu_clamped.to_string();
     let accent_hex = accent.to_hex();
     let accent_fg = accent.contrasting_fg_hex();
 
@@ -3224,11 +4179,11 @@ pub fn sync_kvantum_theme_kvconfig(text: &str, reduce_pct: u32, accent: RgbaColo
             *seen_translucent = true;
         }
         if !*seen_window {
-            out.push(format!("reduce_window_opacity={reduce_val}"));
+            out.push(format!("reduce_window_opacity={win_val}"));
             *seen_window = true;
         }
         if !*seen_menu {
-            out.push(format!("reduce_menu_opacity={reduce_val}"));
+            out.push(format!("reduce_menu_opacity={menu_val}"));
             *seen_menu = true;
         }
     };
@@ -3288,12 +4243,12 @@ pub fn sync_kvantum_theme_kvconfig(text: &str, reduce_pct: u32, accent: RgbaColo
                         continue;
                     }
                     "reduce_window_opacity" => {
-                        out.push(format!("reduce_window_opacity={reduce_val}"));
+                        out.push(format!("reduce_window_opacity={win_val}"));
                         seen_window = true;
                         continue;
                     }
                     "reduce_menu_opacity" => {
-                        out.push(format!("reduce_menu_opacity={reduce_val}"));
+                        out.push(format!("reduce_menu_opacity={menu_val}"));
                         seen_menu = true;
                         continue;
                     }
@@ -3459,9 +4414,10 @@ pub fn sync_hyprlock_conf(
         || current_wall == "/usr/share/backgrounds/kanso/kanso-light.png";
     let should_swap_wall = swap_default_wallpaper && is_default_wall;
 
-    let bg_alpha = cfg.surface_opacity.clamp(0.0, 1.0);
+    let active_mat = *cfg.active_material();
+    let bg_alpha = quantize_2dp(active_mat.surface_opacity);
     let (ar, ag, ab) = cfg.active_accent().to_rgb_u8();
-    let (label_color, inner_color, outer_color, font_color) = match cfg.mode {
+    let (label_color, inner_color, outer_color, font_color, fail_color) = match cfg.mode {
         ThemeMode::Dark => {
             let ia = (0.62 + 0.20 * bg_alpha).clamp(0.62, 0.82);
             (
@@ -3469,23 +4425,26 @@ pub fn sync_hyprlock_conf(
                 format!("rgba(22, 22, 22, {ia:.2})"),
                 "rgba(255, 255, 255, 0.16)".to_string(),
                 "rgba(242, 242, 242, 0.96)".to_string(),
+                "rgba(248, 113, 113, 0.90)".to_string(),
             )
         }
         ThemeMode::Light => {
-            let ia = (0.68 + 0.20 * bg_alpha).clamp(0.68, 0.88);
+            let (_, pop_alpha) = derived_token_alphas(ThemeMode::Light, bg_alpha);
+            let ia = (pop_alpha - 0.04).clamp(0.72, 0.94);
             (
                 "rgba(24, 24, 24, 0.95)".to_string(),
-                format!("rgba(246, 246, 246, {ia:.2})"),
-                "rgba(0, 0, 0, 0.16)".to_string(),
+                format!("rgba(250, 250, 250, {ia:.2})"),
+                "rgba(0, 0, 0, 0.20)".to_string(),
                 "rgba(24, 24, 24, 0.96)".to_string(),
+                "rgba(185, 28, 28, 0.90)".to_string(),
             )
         }
     };
     let check_color = format!("rgba({ar}, {ag}, {ab}, 0.90)");
-    let blur_passes = cfg.kawase_iterations.clamp(0, 6).to_string();
-    let noise_val = format!("{:.3}", cfg.noise_strength.clamp(0.0, 0.2));
-    let contrast_val = format!("{:.2}", cfg.contrast.clamp(0.5, 2.0));
-    let vibrancy_val = format!("{:.2}", cfg.vibrancy.clamp(-1.0, 2.0));
+    let blur_passes = active_mat.kawase_iterations.clamp(0, 6).to_string();
+    let noise_val = format!("{:.3}", active_mat.noise_strength.clamp(0.0, 0.2));
+    let contrast_val = format!("{:.2}", active_mat.contrast.clamp(0.5, 2.0));
+    let vibrancy_val = format!("{:.2}", active_mat.vibrancy.clamp(-1.0, 2.0));
 
     let mut out = Vec::new();
     for line in text.lines() {
@@ -3503,6 +4462,7 @@ pub fn sync_hyprlock_conf(
                 "outer_color" => Some(format!("{indent}outer_color = {outer_color}")),
                 "font_color" => Some(format!("{indent}font_color = {font_color}")),
                 "check_color" => Some(format!("{indent}check_color = {check_color}")),
+                "fail_color" => Some(format!("{indent}fail_color = {fail_color}")),
                 _ => None,
             }
         } else {
@@ -3522,9 +4482,10 @@ pub fn sync_hyprlock_conf(
 /// [`AcrylicConfig::kanso_default`], avoiding duplicated fallback token strings in UI crates.
 pub fn render_default_tokens_css(mode: ThemeMode) -> String {
     let cfg = AcrylicConfig::kanso_default(mode);
-    let bg_alpha = cfg.surface_opacity.clamp(0.00, 1.00);
-    let inner_alpha = cfg.inner_surface_opacity.clamp(0.00, 1.00);
-    let (bar_alpha, popover_alpha) = derived_token_alphas(bg_alpha);
+    let mat = cfg.active_material();
+    let bg_alpha = quantize_2dp(mat.surface_opacity);
+    let inner_alpha = quantize_2dp(mat.inner_surface_opacity);
+    let (bar_alpha, popover_alpha) = derived_token_alphas(mode, bg_alpha);
     let outline = if cfg.outline_enabled {
         cfg.active_outline()
     } else {
@@ -3535,7 +4496,7 @@ pub fn render_default_tokens_css(mode: ThemeMode) -> String {
     } else {
         cfg.active_bevel().with_alpha(0.0)
     };
-    render_tokens_css_with_chrome(
+    render_tokens_css_with_all_chrome(
         mode,
         bg_alpha,
         inner_alpha,
@@ -3543,6 +4504,7 @@ pub fn render_default_tokens_css(mode: ThemeMode) -> String {
         popover_alpha,
         cfg.active_accent(),
         outline,
+        cfg.effective_shell_outline_for_mode(mode),
         bevel,
         inactive_bevel_for_mode(mode, bevel),
     )
@@ -3619,10 +4581,11 @@ pub fn render_tokens_css_with_all_chrome(
     let (ar, ag, ab) = accent.to_rgb_u8();
     let accent_hex = accent.to_hex();
     let accent_fg = accent.contrasting_fg_hex();
-    let bg_a = bg_alpha.clamp(0.0, 1.0);
-    let in_a = inner_alpha.clamp(0.0, 1.0);
-    let bar_a = bar_alpha.clamp(0.0, 1.0);
-    let pop_a = popover_alpha.clamp(0.0, 1.0);
+    let accent_text = accent_text_hex_for_mode(mode, accent);
+    let bg_a = quantize_2dp(bg_alpha);
+    let in_a = quantize_2dp(inner_alpha);
+    let bar_a = quantize_2dp(bar_alpha);
+    let pop_a = quantize_2dp(popover_alpha);
     let (or, og, ob) = outline.to_rgb_u8();
     let oa = outline.a.clamp(0.0, 1.0);
     let (sr, sg, sb) = shell_outline.to_rgb_u8();
@@ -3636,7 +4599,7 @@ pub fn render_tokens_css_with_all_chrome(
         ThemeMode::Dark => format!(
             "/* Kanso OS — Shared Dark Acrylic Design Tokens (Default, Pure Neutral Grayscale)\n\
  * Imported by gtk-3.0/gtk.css, gtk-4.0/gtk.css, sfwbar, and native Kanso shell components.\n\
- * Managed atomically by kanso-theme-toggle and kanso-settings.\n\
+ * Managed atomically by kanso-settings.\n\
  */\n\
 \n\
 @define-color kanso_bg           rgba(22, 22, 22, {bg_a:.2});\n\
@@ -3656,6 +4619,39 @@ pub fn render_tokens_css_with_all_chrome(
 @define-color kanso_fg           #f2f2f2;\n\
 @define-color kanso_fg_muted     #a6a6a6;\n\
 @define-color kanso_urgent       #f87171;\n\
+\n\
+/* Semantic interactive, surface & contrast tokens (zero inline alpha stacking) */\n\
+@define-color kanso_fg_disabled           #777777;\n\
+@define-color kanso_accent_text           {accent_text};\n\
+@define-color kanso_bg_recessed           rgba(0, 0, 0, 0.12);\n\
+@define-color kanso_control_bg            rgba(255, 255, 255, 0.045);\n\
+@define-color kanso_pressed               rgba(255, 255, 255, 0.14);\n\
+@define-color kanso_subtle_hover          rgba(255, 255, 255, 0.035);\n\
+@define-color kanso_subtle_border         rgba(255, 255, 255, 0.050);\n\
+@define-color kanso_control_edge          #a6a6a6;\n\
+@define-color kanso_focus_ring            #f2f2f2;\n\
+@define-color kanso_bar_indicator         #a6a6a6;\n\
+@define-color kanso_tab_selected          rgba(255, 255, 255, 0.105);\n\
+@define-color kanso_tab_selected_inactive rgba(255, 255, 255, 0.076);\n\
+@define-color kanso_shadow                rgba(0, 0, 0, 0.30);\n\
+@define-color kanso_accent_subtle         rgba({ar}, {ag}, {ab}, 0.10);\n\
+@define-color kanso_accent_hover          rgba({ar}, {ag}, {ab}, 0.30);\n\
+@define-color kanso_accent_edge           rgba({ar}, {ag}, {ab}, 0.55);\n\
+@define-color kanso_urgent_subtle         rgba(248, 113, 113, 0.14);\n\
+@define-color kanso_urgent_hover          rgba(248, 113, 113, 0.22);\n\
+@define-color kanso_urgent_edge           rgba(248, 113, 113, 0.55);\n\
+@define-color kanso_close_hover           #be123c;\n\
+@define-color kanso_close_pressed         #9f1239;\n\
+@define-color kanso_close_fg              #ffffff;\n\
+\n\
+/* Patched Thunar per-mode translucent selection & hover roles */\n\
+@define-color kanso_thunar_selected_bg          rgba({ar}, {ag}, {ab}, 0.22);\n\
+@define-color kanso_thunar_selected_hover_bg    rgba({ar}, {ag}, {ab}, 0.25);\n\
+@define-color kanso_thunar_selected_bg_backdrop rgba({ar}, {ag}, {ab}, 0.14);\n\
+@define-color kanso_thunar_hover_bg             rgba({ar}, {ag}, {ab}, 0.20);\n\
+@define-color kanso_thunar_hover_bg_backdrop    rgba({ar}, {ag}, {ab}, 0.12);\n\
+@define-color kanso_thunar_highlight_alpha          rgba(0, 0, 0, 0.25);\n\
+@define-color kanso_thunar_highlight_alpha_backdrop rgba(0, 0, 0, 0.16);\n\
 \n\
 /* Pure neutral grayscale overrides for adw-gtk3-dark & GTK4 window surfaces */\n\
 @define-color window_bg_color              #1c1c1c;\n\
@@ -3692,26 +4688,59 @@ pub fn render_tokens_css_with_all_chrome(
         ThemeMode::Light => format!(
             "/* Kanso OS — Shared Light Acrylic Design Tokens (Pure Neutral Grayscale)\n\
  * Imported by gtk-3.0/gtk.css, gtk-4.0/gtk.css, sfwbar, and native Kanso shell components.\n\
- * Managed atomically by kanso-theme-toggle and kanso-settings.\n\
+ * Managed atomically by kanso-settings.\n\
  */\n\
 \n\
 @define-color kanso_bg           rgba(246, 246, 246, {bg_a:.2});\n\
-@define-color kanso_bg_elevated  rgba(236, 236, 236, {in_a:.2});\n\
+@define-color kanso_bg_elevated  rgba(255, 255, 255, {in_a:.2});\n\
 @define-color kanso_bg_popover   rgba(250, 250, 250, {pop_a:.2});\n\
 @define-color kanso_bg_bar       rgba(246, 246, 246, {bar_a:.2});\n\
-@define-color kanso_border       rgba(0, 0, 0, 0.11);\n\
-@define-color kanso_border_hi    rgba(255, 255, 255, 0.65);\n\
+@define-color kanso_border       rgba(0, 0, 0, 0.16);\n\
+@define-color kanso_border_hi    rgba(0, 0, 0, 0.26);\n\
 @define-color kanso_outline      rgba({or}, {og}, {ob}, {oa:.2});\n\
 @define-color kanso_shell_outline rgba({sr}, {sg}, {sb}, {sa:.2});\n\
 @define-color kanso_top_bevel          rgba({br}, {bg}, {bb}, {ba:.2});\n\
 @define-color kanso_top_bevel_inactive rgba({bir}, {big}, {bib}, {bia:.2});\n\
-@define-color kanso_hover        rgba(0, 0, 0, 0.06);\n\
-@define-color kanso_active       rgba({ar}, {ag}, {ab}, 0.16);\n\
+@define-color kanso_hover        rgba(0, 0, 0, 0.08);\n\
+@define-color kanso_active       rgba({ar}, {ag}, {ab}, 0.15);\n\
 @define-color kanso_accent       {accent_hex};\n\
 @define-color kanso_accent_fg    {accent_fg};\n\
 @define-color kanso_fg           #181818;\n\
-@define-color kanso_fg_muted     #5c5c5c;\n\
-@define-color kanso_urgent       #dc2626;\n\
+@define-color kanso_fg_muted     #484848;\n\
+@define-color kanso_urgent       #b91c1c;\n\
+\n\
+/* Semantic interactive, surface & contrast tokens (zero inline alpha stacking) */\n\
+@define-color kanso_fg_disabled           #6e6e6e;\n\
+@define-color kanso_accent_text           {accent_text};\n\
+@define-color kanso_bg_recessed           rgba(0, 0, 0, 0.04);\n\
+@define-color kanso_control_bg            rgba(0, 0, 0, 0.045);\n\
+@define-color kanso_pressed               rgba(0, 0, 0, 0.14);\n\
+@define-color kanso_subtle_hover          rgba(0, 0, 0, 0.055);\n\
+@define-color kanso_subtle_border         rgba(0, 0, 0, 0.090);\n\
+@define-color kanso_control_edge          #666666;\n\
+@define-color kanso_focus_ring            #404040;\n\
+@define-color kanso_bar_indicator         #525252;\n\
+@define-color kanso_tab_selected          rgba(255, 255, 255, 0.55);\n\
+@define-color kanso_tab_selected_inactive rgba(255, 255, 255, 0.30);\n\
+@define-color kanso_shadow                rgba(0, 0, 0, 0.18);\n\
+@define-color kanso_accent_subtle         rgba({ar}, {ag}, {ab}, 0.08);\n\
+@define-color kanso_accent_hover          rgba({ar}, {ag}, {ab}, 0.24);\n\
+@define-color kanso_accent_edge           rgba({ar}, {ag}, {ab}, 0.65);\n\
+@define-color kanso_urgent_subtle         rgba(185, 28, 28, 0.10);\n\
+@define-color kanso_urgent_hover          rgba(185, 28, 28, 0.18);\n\
+@define-color kanso_urgent_edge           rgba(185, 28, 28, 0.65);\n\
+@define-color kanso_close_hover           #be123c;\n\
+@define-color kanso_close_pressed         #9f1239;\n\
+@define-color kanso_close_fg              #ffffff;\n\
+\n\
+/* Patched Thunar per-mode translucent selection & hover roles */\n\
+@define-color kanso_thunar_selected_bg          rgba({ar}, {ag}, {ab}, 0.14);\n\
+@define-color kanso_thunar_selected_hover_bg    rgba({ar}, {ag}, {ab}, 0.18);\n\
+@define-color kanso_thunar_selected_bg_backdrop rgba({ar}, {ag}, {ab}, 0.10);\n\
+@define-color kanso_thunar_hover_bg             rgba({ar}, {ag}, {ab}, 0.08);\n\
+@define-color kanso_thunar_hover_bg_backdrop    rgba({ar}, {ag}, {ab}, 0.05);\n\
+@define-color kanso_thunar_highlight_alpha          rgba(0, 0, 0, 0.18);\n\
+@define-color kanso_thunar_highlight_alpha_backdrop rgba(0, 0, 0, 0.12);\n\
 \n\
 /* Pure neutral grayscale overrides for adw-gtk3 & GTK4 light window surfaces */\n\
 @define-color window_bg_color              #f6f6f6;\n\
@@ -3720,21 +4749,22 @@ pub fn render_tokens_css_with_all_chrome(
 @define-color view_fg_color                #181818;\n\
 @define-color headerbar_bg_color           #f6f6f6;\n\
 @define-color headerbar_fg_color           #181818;\n\
-@define-color headerbar_border_color       rgba(0, 0, 0, 0.18);\n\
-@define-color headerbar_shade_color        rgba(0, 0, 0, 0.12);\n\
-@define-color headerbar_darker_shade_color rgba(0, 0, 0, 0.12);\n\
-@define-color sidebar_bg_color             #ececec;\n\
+@define-color headerbar_border_color       rgba(0, 0, 0, 0.16);\n\
+@define-color headerbar_shade_color        rgba(0, 0, 0, 0.10);\n\
+@define-color headerbar_darker_shade_color rgba(0, 0, 0, 0.14);\n\
+@define-color sidebar_bg_color             #f2f2f2;\n\
 @define-color sidebar_fg_color             #181818;\n\
-@define-color sidebar_backdrop_color       #f2f2f2;\n\
+@define-color sidebar_backdrop_color       #f6f6f6;\n\
 @define-color sidebar_shade_color          rgba(0, 0, 0, 0.07);\n\
-@define-color sidebar_border_color         rgba(0, 0, 0, 0.07);\n\
+@define-color sidebar_border_color         rgba(0, 0, 0, 0.16);\n\
 @define-color card_bg_color                #ffffff;\n\
 @define-color card_shade_color             rgba(0, 0, 0, 0.07);\n\
 @define-color dialog_bg_color              #f6f6f6;\n\
-@define-color popover_bg_color             #ffffff;\n\
+@define-color popover_bg_color             #fafafa;\n\
 @define-color popover_shade_color          rgba(0, 0, 0, 0.07);\n\
 @define-color thumbnail_bg_color           #ffffff;\n\
 @define-color shade_color                  rgba(0, 0, 0, 0.07);\n\
+@define-color scrollbar_outline_color      rgba(0, 0, 0, 0.26);\n\
 \n\
 /* Unified Accent Color binding for sliders, switches, buttons, and selections */\n\
 @define-color accent_bg_color                   @kanso_accent;\n\
@@ -3905,16 +4935,15 @@ mod tests {
     fn focused_window_always_stays_opaque_and_defaults_have_shadow_12() {
         let mut cfg = AcrylicConfig::kanso_default(ThemeMode::Dark);
         assert_eq!(cfg.shadow_radius, 12);
-        assert!((cfg.kawase_offset - 2.00).abs() < 1e-6);
-        assert_eq!(cfg.kawase_iterations, 3);
-        assert_eq!(cfg.kawase_degrade, 3);
-        assert!((cfg.noise_strength - 0.020).abs() < 1e-6);
-        assert!((cfg.surface_opacity - 0.50).abs() < 1e-6);
-        assert!((cfg.inner_surface_opacity - 0.35).abs() < 1e-6);
-        assert!(
-            (AcrylicConfig::kanso_default(ThemeMode::Light).inner_surface_opacity - 0.35).abs()
-                < 1e-6
-        );
+        assert!((cfg.active_material().kawase_offset - 2.00).abs() < 1e-6);
+        assert_eq!(cfg.active_material().kawase_iterations, 3);
+        assert_eq!(cfg.active_material().kawase_degrade, 3);
+        assert!((cfg.active_material().noise_strength - 0.020).abs() < 1e-6);
+        assert!((cfg.active_material().surface_opacity - 0.50).abs() < 1e-6);
+        assert!((cfg.active_material().inner_surface_opacity - 0.35).abs() < 1e-6);
+        let light_def = AcrylicConfig::kanso_default(ThemeMode::Light);
+        assert!((light_def.active_material().surface_opacity - 0.82).abs() < 1e-6);
+        assert!((light_def.active_material().inner_surface_opacity - 0.55).abs() < 1e-6);
         assert_eq!(cfg.detect_preset(), Some(AcrylicPreset::Standard));
 
         cfg.window_opacity = 0.75;
@@ -3958,16 +4987,19 @@ mod tests {
 
         let mut cfg = AcrylicConfig::kanso_default(ThemeMode::Dark);
         cfg.window_opacity = 0.80;
-        cfg.inner_surface_opacity = 0.50;
+        cfg.active_material_mut().inner_surface_opacity = 0.50;
         cfg.apply_preset(AcrylicPreset::Performance);
         assert_eq!(cfg.detect_preset(), Some(AcrylicPreset::Performance));
         assert!((cfg.window_opacity - 1.0).abs() < 1e-6);
-        assert!((cfg.surface_opacity - 1.0).abs() < 1e-6);
-        assert!((cfg.inner_surface_opacity - 1.0).abs() < 1e-6);
+        assert!((cfg.active_material().surface_opacity - 1.0).abs() < 1e-6);
+        assert!((cfg.active_material().inner_surface_opacity - 1.0).abs() < 1e-6);
         assert!((cfg.translucent_app_alpha - 1.0).abs() < 1e-6);
-        assert_eq!(cfg.kawase_iterations, 0);
-        assert!((cfg.noise_strength - 0.0).abs() < 1e-6);
-        assert!((cfg.tint_alpha - 0.0).abs() < 1e-6);
+        assert_eq!(cfg.active_material().kawase_iterations, 0);
+        assert!((cfg.active_material().noise_strength - 0.0).abs() < 1e-6);
+        assert!((cfg.active_tint().a - 0.0).abs() < 1e-6);
+        // Performance in Dark mode MUST NOT disturb Light mode's blur or material!
+        assert_eq!(cfg.material_light, DEFAULT_MATERIAL_LIGHT);
+        assert_eq!(cfg.tint_light, DEFAULT_TINT_LIGHT);
     }
 
     #[test]
@@ -3997,7 +5029,7 @@ mod tests {
         cfg.corner_radius = 14;
         cfg.shadow_radius = 6;
         cfg.window_opacity = 0.82;
-        cfg.inner_surface_opacity = 0.45;
+        cfg.active_material_mut().inner_surface_opacity = 0.45;
         cfg.set_active_accent(RgbaColor::from_wayfire_str("#2ec27e").unwrap());
         cfg.opaque_apps = vec!["mpv".into(), "steam".into()];
 
@@ -4034,7 +5066,7 @@ mod tests {
         assert_eq!(reloaded.corner_radius, 14);
         assert_eq!(reloaded.shadow_radius, 6);
         assert!((reloaded.window_opacity - 0.82).abs() < 1e-4);
-        assert!((reloaded.inner_surface_opacity - 0.45).abs() < 1e-4);
+        assert!((reloaded.active_material().inner_surface_opacity - 0.45).abs() < 1e-4);
         assert_eq!(reloaded.active_accent().to_hex(), "#2ec27e");
         assert_eq!(reloaded.opaque_apps, vec!["mpv", "steam"]);
 
@@ -4047,19 +5079,19 @@ mod tests {
         assert!((fg_applied.r - fg_applied.g).abs() < 1e-4);
         assert!((fg_applied.g - fg_applied.b).abs() < 1e-4);
         assert_eq!(fg_applied, bg_applied);
-        let expected_dark_premul = (22.0 / 255.0) * cfg.surface_opacity;
+        let expected_dark_premul = (22.0 / 255.0) * cfg.active_material().surface_opacity;
         assert!((fg_applied.r - expected_dark_premul).abs() < 1e-3);
-        assert!((fg_applied.a - cfg.surface_opacity).abs() < 1e-3);
+        assert!((fg_applied.a - cfg.active_material().surface_opacity).abs() < 1e-3);
         let css_applied = fs::read_to_string(paths.tokens_dark_css()).unwrap();
         assert!(css_applied.contains("rgba(22, 22, 22,"));
         assert!(
             css_applied.contains("@define-color accent_bg_color                   @kanso_accent;")
         );
 
-        // Light mode also premultiplies rgba(246, 246, 246, surface_opacity) for pixdecor
+        // Light mode also premultiplies rgba(246, 246, 246, light_surface_opacity) for pixdecor
         let mut light_cfg = cfg.clone();
         light_cfg.mode = ThemeMode::Light;
-        light_cfg.surface_opacity = 0.50;
+        light_cfg.active_material_mut().surface_opacity = 0.82;
         apply_acrylic_config(&paths, &light_cfg, false).unwrap();
         let wf_light = fs::read_to_string(paths.wayfire_ini()).unwrap();
         let fg_light =
@@ -4069,8 +5101,8 @@ mod tests {
             RgbaColor::from_wayfire_str(&get_key(&wf_light, "pixdecor", "bg_color").unwrap())
                 .unwrap();
         assert_eq!(fg_light, bg_light);
-        assert!((fg_light.r - (246.0 / 255.0) * 0.50).abs() < 1e-3);
-        assert!((fg_light.a - 0.50).abs() < 1e-3);
+        assert!((fg_light.r - (246.0 / 255.0) * 0.82).abs() < 1e-3);
+        assert!((fg_light.a - 0.82).abs() < 1e-3);
 
         // Applying Performance removes all transparency across CSS tokens, pixdecor, foot, and unfocused window opacity
         cfg.apply_preset(AcrylicPreset::Performance);
@@ -4237,17 +5269,47 @@ mod tests {
                 AccentPreset::Cobalt,
                 "Cobalt",
                 "#2563EB",
+                "#ffffff",
                 "#4499FF",
                 "#141414",
             ),
-            (AccentPreset::Ice, "Ice", "#0891B2", "#65CCC4", "#141414"),
-            (AccentPreset::Sage, "Sage", "#0D9488", "#94EA99", "#141414"),
-            (AccentPreset::Iris, "Iris", "#6D28D9", "#E79AD4", "#141414"),
-            (AccentPreset::Rose, "Rose", "#E11D48", "#ED1F4D", "#ffffff"),
+            (
+                AccentPreset::Ice,
+                "Ice",
+                "#0891B2",
+                "#141414",
+                "#65CCC4",
+                "#141414",
+            ),
+            (
+                AccentPreset::Sage,
+                "Sage",
+                "#0D9488",
+                "#141414",
+                "#94EA99",
+                "#141414",
+            ),
+            (
+                AccentPreset::Iris,
+                "Iris",
+                "#6D28D9",
+                "#ffffff",
+                "#E79AD4",
+                "#141414",
+            ),
+            (
+                AccentPreset::Rose,
+                "Rose",
+                "#E11D48",
+                "#ffffff",
+                "#ED1F4D",
+                "#141414",
+            ),
             (
                 AccentPreset::Amber,
                 "Amber",
                 "#D97706",
+                "#141414",
                 "#F3D791",
                 "#141414",
             ),
@@ -4255,19 +5317,21 @@ mod tests {
                 AccentPreset::Copper,
                 "Copper",
                 "#C2410C",
-                "#BE8660",
                 "#ffffff",
+                "#BE8660",
+                "#141414",
             ),
             (
                 AccentPreset::Graphite,
                 "Graphite",
                 "#3F3F46",
+                "#ffffff",
                 "#E4E4E7",
                 "#141414",
             ),
         ];
         assert_eq!(AccentPreset::ALL.len(), expected.len());
-        for (preset, name, light_hex, dark_hex, dark_fg) in expected {
+        for (preset, name, light_hex, light_fg, dark_hex, dark_fg) in expected {
             assert_eq!(preset.name(), name);
             assert_eq!(preset.light_hex(), light_hex);
             assert_eq!(preset.dark_hex(), dark_hex);
@@ -4278,7 +5342,7 @@ mod tests {
                 AccentPreset::from_pair(preset.dark_color(), preset.light_color()),
                 Some(preset)
             );
-            assert_eq!(preset.light_color().contrasting_fg_hex(), "#ffffff");
+            assert_eq!(preset.light_color().contrasting_fg_hex(), light_fg);
             assert_eq!(preset.dark_color().contrasting_fg_hex(), dark_fg);
         }
 
@@ -4435,7 +5499,7 @@ mod tests {
         }
 
         let mut cfg = AcrylicConfig::kanso_default(ThemeMode::Dark);
-        cfg.surface_opacity = 0.70;
+        cfg.active_material_mut().surface_opacity = 0.70;
         apply_acrylic_config(&paths, &cfg, false).unwrap();
 
         let dark_kv = fs::read_to_string(
@@ -4453,17 +5517,37 @@ mod tests {
             .join("KansoAcrylicDark.svg")
             .exists());
 
-        cfg.apply_preset(AcrylicPreset::Performance);
-        apply_acrylic_config(&paths, &cfg, false).unwrap();
-        let opaque_kv = fs::read_to_string(
+        // Light Kvantum uses Light's own split reductions (18 window / 8 menu at default 0.82/0.92)
+        let light_kv = fs::read_to_string(
             paths
                 .kvantum_user_theme_dir(false)
                 .join("KansoAcrylicLight.kvconfig"),
         )
         .unwrap();
-        assert!(opaque_kv.contains("translucent_windows=false\n"));
-        assert!(opaque_kv.contains("reduce_window_opacity=0\n"));
-        assert!(opaque_kv.contains("reduce_menu_opacity=0\n"));
+        assert!(light_kv.contains("translucent_windows=true\n"));
+        assert!(light_kv.contains("reduce_window_opacity=18\n"));
+        assert!(light_kv.contains("reduce_menu_opacity=8\n"));
+
+        // Performance in Dark makes Dark Kvantum opaque while leaving Light Kvantum untouched
+        cfg.apply_preset(AcrylicPreset::Performance);
+        apply_acrylic_config(&paths, &cfg, false).unwrap();
+        let opaque_dark_kv = fs::read_to_string(
+            paths
+                .kvantum_user_theme_dir(true)
+                .join("KansoAcrylicDark.kvconfig"),
+        )
+        .unwrap();
+        assert!(opaque_dark_kv.contains("translucent_windows=false\n"));
+        assert!(opaque_dark_kv.contains("reduce_window_opacity=0\n"));
+        assert!(opaque_dark_kv.contains("reduce_menu_opacity=0\n"));
+        let light_kv_after = fs::read_to_string(
+            paths
+                .kvantum_user_theme_dir(false)
+                .join("KansoAcrylicLight.kvconfig"),
+        )
+        .unwrap();
+        assert!(light_kv_after.contains("reduce_window_opacity=18\n"));
+        assert!(light_kv_after.contains("reduce_menu_opacity=8\n"));
     }
 
     #[test]
@@ -4529,33 +5613,33 @@ mod tests {
         apply_acrylic_config(&paths, &light_cfg, false).unwrap();
         let light_tokens = fs::read_to_string(paths.tokens_light_css()).unwrap();
         assert!(
-            light_tokens.contains("@define-color kanso_bg_popover   rgba(250, 250, 250, 0.50);")
+            light_tokens.contains("@define-color kanso_bg_popover   rgba(250, 250, 250, 0.92);")
         );
         assert!(light_tokens.contains("@define-color kanso_outline      rgba(0, 0, 0, 0.00);"));
         let wf_light = fs::read_to_string(paths.wayfire_ini()).unwrap();
         assert_eq!(
             get_key(&wf_light, "pixdecor", "outline_color").as_deref(),
-            Some("0.000 0.000 0.000 0.180")
+            Some("0.000 0.000 0.000 0.200")
         );
         assert_eq!(
             get_key(&wf_light, "pixdecor", "inactive_outline_color").as_deref(),
-            Some("0.000 0.000 0.000 0.100")
+            Some("0.000 0.000 0.000 0.110")
         );
         assert_eq!(
             get_key(&wf_light, "pixdecor", "top_bevel_color").as_deref(),
-            Some("1.000 1.000 1.000 0.150")
+            Some("1.000 1.000 1.000 0.780")
         );
         assert_eq!(
             get_key(&wf_light, "pixdecor", "inactive_top_bevel_color").as_deref(),
-            Some("1.000 1.000 1.000 0.081")
+            Some("1.000 1.000 1.000 0.420")
         );
         assert_eq!(
             get_key(&wf_light, "pixdecor", "shadow_color").as_deref(),
-            Some("0.000 0.000 0.000 0.340")
+            Some("0.000 0.000 0.000 0.260")
         );
         assert_eq!(
             get_key(&wf_light, "pixdecor", "inactive_shadow_color").as_deref(),
-            Some("0.000 0.000 0.000 0.200")
+            Some("0.000 0.000 0.000 0.150")
         );
         assert_eq!(
             get_key(&wf_light, "pixdecor", "shadow_vertical_bias").as_deref(),
@@ -4563,34 +5647,30 @@ mod tests {
         );
         let light_tokens = fs::read_to_string(paths.tokens_light_css()).unwrap();
         assert!(light_tokens
-            .contains("@define-color kanso_top_bevel          rgba(255, 255, 255, 0.15);"));
+            .contains("@define-color kanso_top_bevel          rgba(255, 255, 255, 0.78);"));
         assert!(light_tokens
-            .contains("@define-color kanso_top_bevel_inactive rgba(255, 255, 255, 0.08);"));
+            .contains("@define-color kanso_top_bevel_inactive rgba(255, 255, 255, 0.42);"));
     }
 
     #[test]
     fn render_default_tokens_css_matches_kanso_default() {
         for mode in [ThemeMode::Dark, ThemeMode::Light] {
             let cfg = AcrylicConfig::kanso_default(mode);
+            let mat = cfg.active_material();
+            let (exp_bar, exp_pop) = derived_token_alphas(mode, mat.surface_opacity);
             let css = render_default_tokens_css(mode);
             assert!(
-                (read_token_alpha(&css, "kanso_bg").unwrap() - cfg.surface_opacity).abs() < 1e-4
+                (read_token_alpha(&css, "kanso_bg").unwrap() - mat.surface_opacity).abs() < 1e-4
             );
-            assert!(
-                (read_token_alpha(&css, "kanso_bg_bar").unwrap() - cfg.surface_opacity).abs()
-                    < 1e-4
-            );
-            assert!(
-                (read_token_alpha(&css, "kanso_bg_popover").unwrap() - cfg.surface_opacity).abs()
-                    < 1e-4
-            );
+            assert!((read_token_alpha(&css, "kanso_bg_bar").unwrap() - exp_bar).abs() < 1e-4);
+            assert!((read_token_alpha(&css, "kanso_bg_popover").unwrap() - exp_pop).abs() < 1e-4);
             let expected_bar = match mode {
                 ThemeMode::Dark => "@define-color kanso_bg_bar       rgba(22, 22, 22, 0.50);",
-                ThemeMode::Light => "@define-color kanso_bg_bar       rgba(246, 246, 246, 0.50);",
+                ThemeMode::Light => "@define-color kanso_bg_bar       rgba(246, 246, 246, 0.88);",
             };
             assert!(css.contains(expected_bar));
             assert!(
-                (read_token_alpha(&css, "kanso_bg_elevated").unwrap() - cfg.inner_surface_opacity)
+                (read_token_alpha(&css, "kanso_bg_elevated").unwrap() - mat.inner_surface_opacity)
                     .abs()
                     < 1e-4
             );
@@ -4604,22 +5684,30 @@ mod tests {
     #[test]
     fn default_acrylic_settings_match_standard_preset() {
         let dark = AcrylicConfig::kanso_default(ThemeMode::Dark);
-        assert!((dark.kawase_offset - 2.00).abs() < 1e-6);
-        assert_eq!(dark.kawase_iterations, 3);
-        assert_eq!(dark.kawase_degrade, 3);
-        assert_eq!(dark.tint_color.to_wayfire_str(), "0.000 0.000 0.000 1.000");
-        assert!((dark.tint_alpha - 0.00).abs() < 1e-6);
-        assert!((dark.noise_strength - 0.020).abs() < 1e-6);
+        assert!((dark.active_material().kawase_offset - 2.00).abs() < 1e-6);
+        assert_eq!(dark.active_material().kawase_iterations, 3);
+        assert_eq!(dark.active_material().kawase_degrade, 3);
+        assert_eq!(
+            dark.active_tint().with_alpha(1.0).to_wayfire_str(),
+            "0.000 0.000 0.000 1.000"
+        );
+        assert!((dark.active_tint().a - 0.00).abs() < 1e-6);
+        assert!((dark.active_material().noise_strength - 0.020).abs() < 1e-6);
         assert_eq!(dark.active_accent_preset(), Some(AccentPreset::Iris));
         assert_eq!(dark.detect_preset(), Some(AcrylicPreset::Standard));
 
         let light = AcrylicConfig::kanso_default(ThemeMode::Light);
-        assert!((light.kawase_offset - 2.00).abs() < 1e-6);
-        assert_eq!(light.kawase_iterations, 3);
-        assert_eq!(light.kawase_degrade, 3);
-        assert_eq!(light.tint_color.to_wayfire_str(), "0.957 0.965 0.980 1.000");
-        assert!((light.tint_alpha - 0.00).abs() < 1e-6);
-        assert!((light.noise_strength - 0.020).abs() < 1e-6);
+        assert!((light.active_material().kawase_offset - 2.00).abs() < 1e-6);
+        assert_eq!(light.active_material().kawase_iterations, 3);
+        assert_eq!(light.active_material().kawase_degrade, 3);
+        assert_eq!(
+            light.active_tint().with_alpha(1.0).to_wayfire_str(),
+            "0.965 0.965 0.965 1.000"
+        );
+        assert!((light.active_tint().a - 0.06).abs() < 1e-6);
+        assert!((light.active_material().noise_strength - 0.015).abs() < 1e-6);
+        assert!((light.active_material().vibrancy - 0.12).abs() < 1e-6);
+        assert!((light.active_material().contrast - 0.96).abs() < 1e-6);
         assert_eq!(light.active_accent_preset(), Some(AccentPreset::Iris));
         assert_eq!(light.detect_preset(), Some(AcrylicPreset::Standard));
     }
@@ -4636,11 +5724,12 @@ mod tests {
         fs::write(paths.foot_theme_dark(), "[colors-dark]\nalpha=0.50\n").unwrap();
 
         let mut cfg = AcrylicConfig::kanso_default(ThemeMode::Dark);
-        cfg.surface_opacity = 0.0;
+        cfg.active_material_mut().surface_opacity = 0.0;
         apply_acrylic_config(&paths, &cfg, false).unwrap();
 
         let reloaded = load_acrylic_config(&paths);
-        assert!((reloaded.surface_opacity - 0.0).abs() < 1e-6);
+        assert!((reloaded.active_material().surface_opacity - 0.0).abs() < 1e-6);
+        assert!((reloaded.material_light.surface_opacity - 0.82).abs() < 1e-6);
 
         let dark_tokens = fs::read_to_string(paths.tokens_dark_css()).unwrap();
         assert!((read_token_alpha(&dark_tokens, "kanso_bg").unwrap() - 0.0).abs() < 1e-4);
@@ -4966,9 +6055,9 @@ mod tests {
 
         // Light mode retained its own defaults while Dark was edited
         let light_css = fs::read_to_string(paths.tokens_light_css()).unwrap();
-        assert!(light_css.contains("@define-color kanso_outline      rgba(0, 0, 0, 0.18);"));
+        assert!(light_css.contains("@define-color kanso_outline      rgba(0, 0, 0, 0.20);"));
         assert!(
-            light_css.contains("@define-color kanso_top_bevel          rgba(255, 255, 255, 0.15);")
+            light_css.contains("@define-color kanso_top_bevel          rgba(255, 255, 255, 0.78);")
         );
 
         // 2. Toggle outline & bevel OFF -> widths become 0.0 and CSS alphas 0.00 while saved color/opacity persist
@@ -5033,7 +6122,7 @@ mod tests {
         assert!(synced_light.bevel_same_for_both);
         assert_eq!(synced_light.bevel_light.to_hex(), "#ffcc88");
         // Opacity remains per-mode so Light keeps its own default opacity unless explicitly changed
-        assert!((synced_light.bevel_light.a - 0.15).abs() < 1e-3);
+        assert!((synced_light.bevel_light.a - 0.78).abs() < 1e-3);
     }
 
     #[test]
@@ -5142,7 +6231,7 @@ mod tests {
         );
 
         // Changing a Wayfire-only blur parameter without altering tokens must not churn gtk-theme-name
-        cfg.kawase_offset = 3.5;
+        cfg.active_material_mut().kawase_offset = 3.5;
         apply_acrylic_config(&paths, &cfg, false).unwrap();
         let gtk3_blur_only = fs::read_to_string(paths.gtk3_settings_ini()).unwrap();
         assert_eq!(
@@ -5198,24 +6287,26 @@ mod tests {
         .unwrap();
         fs::write(paths.kvantum_conf(), "[General]\ntheme=KansoAcrylicDark\n").unwrap();
 
-        // Customize Dark mode: custom tint, bevel OFF, outline OFF, custom blur
+        // Customize Dark mode: custom tint, bevel OFF, outline OFF, custom blur & opacity
         let mut cfg = load_acrylic_config(&paths);
         cfg.set_active_tint_color(RgbaColor::from_hex_str("#1a2b3c").unwrap());
         cfg.set_active_tint_alpha(0.35);
         cfg.bevel_enabled = false;
         cfg.outline_enabled = false;
-        cfg.noise_strength = 0.033;
-        cfg.surface_opacity = 0.70;
+        cfg.active_material_mut().noise_strength = 0.033;
+        cfg.active_material_mut().surface_opacity = 0.70;
         apply_acrylic_config(&paths, &cfg, false).unwrap();
 
-        // Switch Dark -> Light
+        // Switch Dark -> Light (Light retains its own independent v2 defaults!)
         switch_theme_mode(&paths, ThemeMode::Light, false).unwrap();
         let light_cfg = load_acrylic_config(&paths);
         assert_eq!(light_cfg.mode, ThemeMode::Light);
         assert!(!light_cfg.bevel_enabled);
         assert!(!light_cfg.outline_enabled);
-        assert_eq!(light_cfg.tint_color.to_hex(), "#f4f6fa");
-        assert!((light_cfg.tint_alpha - 0.00).abs() < 0.01);
+        assert_eq!(light_cfg.active_tint().to_hex(), "#f6f6f6");
+        assert!((light_cfg.active_tint().a - 0.06).abs() < 0.01);
+        assert!((light_cfg.active_material().surface_opacity - 0.82).abs() < 1e-4);
+        assert!((light_cfg.active_material().noise_strength - 0.015).abs() < 1e-4);
         let light_wf = fs::read_to_string(paths.wayfire_ini()).unwrap();
         assert_eq!(
             get_key(&light_wf, "pixdecor", "top_bevel_width").as_deref(),
@@ -5225,25 +6316,26 @@ mod tests {
             get_key(&light_wf, "pixdecor", "outline_width").as_deref(),
             Some("0.0")
         );
-        // Scale bg_color alpha scales gently with surface_opacity (0.70 -> 0.89 + 0.08*0.70 = 0.946)
+        // Scale bg_color alpha scales gently with Light's own surface_opacity (0.82 -> 0.89 + 0.08*0.82 = 0.956)
         assert_eq!(
             get_key(&light_wf, "scale", "bg_color").as_deref(),
-            Some("0.965 0.965 0.965 0.946")
+            Some("0.965 0.965 0.965 0.956")
         );
         // Scale border_color remains a visible structural hairline even with Window Outline OFF
         assert_eq!(
             get_key(&light_wf, "scale", "border_color").as_deref(),
-            Some("0.000 0.000 0.000 0.160")
+            Some("0.000 0.000 0.000 0.200")
         );
         let light_tokens = fs::read_to_string(paths.tokens_light_css()).unwrap();
         assert!(light_tokens
             .contains("@define-color kanso_top_bevel          rgba(255, 255, 255, 0.00);"));
         assert!(light_tokens.contains("@define-color kanso_outline      rgba(0, 0, 0, 0.00);"));
 
-        // Customize Light tint too, then switch Light -> Dark
+        // Customize Light tint + opacity too, then switch Light -> Dark
         let mut light_edit = load_acrylic_config(&paths);
         light_edit.set_active_tint_color(RgbaColor::from_hex_str("#ddeeff").unwrap());
         light_edit.set_active_tint_alpha(0.22);
+        light_edit.active_material_mut().surface_opacity = 0.90;
         apply_acrylic_config(&paths, &light_edit, false).unwrap();
 
         switch_theme_mode(&paths, ThemeMode::Dark, false).unwrap();
@@ -5251,10 +6343,12 @@ mod tests {
         assert_eq!(dark_again.mode, ThemeMode::Dark);
         assert!(!dark_again.bevel_enabled);
         assert!(!dark_again.outline_enabled);
-        assert_eq!(dark_again.tint_color.to_hex(), "#1a2b3c");
-        assert!((dark_again.tint_alpha - 0.35).abs() < 0.01);
+        assert_eq!(dark_again.active_tint().to_hex(), "#1a2b3c");
+        assert!((dark_again.active_tint().a - 0.35).abs() < 0.01);
         assert_eq!(dark_again.tint_light.to_hex(), "#ddeeff");
         assert!((dark_again.tint_light.a - 0.22).abs() < 0.01);
+        assert!((dark_again.material_dark.surface_opacity - 0.70).abs() < 1e-4);
+        assert!((dark_again.material_light.surface_opacity - 0.90).abs() < 1e-4);
         let dark_wf = fs::read_to_string(paths.wayfire_ini()).unwrap();
         assert_eq!(
             get_key(&dark_wf, "blur", "tint_alpha").as_deref(),
@@ -5312,10 +6406,10 @@ mod tests {
             "}\n",
         );
         let mut cfg = AcrylicConfig::kanso_default(ThemeMode::Light);
-        cfg.kawase_iterations = 4;
-        cfg.noise_strength = 0.031;
-        cfg.contrast = 1.12;
-        cfg.vibrancy = 0.45;
+        cfg.active_material_mut().kawase_iterations = 4;
+        cfg.active_material_mut().noise_strength = 0.031;
+        cfg.active_material_mut().contrast = 1.12;
+        cfg.active_material_mut().vibrancy = 0.45;
         cfg.apply_accent_preset(AccentPreset::Cobalt);
 
         let (updated, swapped) = sync_hyprlock_conf(hypr, &cfg, &paths, true);
@@ -5325,7 +6419,8 @@ mod tests {
         assert!(updated.contains("noise = 0.031"));
         assert!(updated.contains("contrast = 1.12"));
         assert!(updated.contains("vibrancy = 0.45"));
-        assert!(updated.contains("inner_color = rgba(246, 246, 246, 0.78)"));
+        assert!(updated.contains("inner_color = rgba(250, 250, 250, 0.88)"));
+        assert!(updated.contains("outer_color = rgba(0, 0, 0, 0.20)"));
         assert!(updated.contains("check_color = rgba(37, 99, 235, 0.90)"));
     }
 
@@ -5482,7 +6577,7 @@ mod tests {
         let dark_css = fs::read_to_string(paths.tokens_dark_css()).unwrap();
         let light_css = fs::read_to_string(paths.tokens_light_css()).unwrap();
         assert!(dark_css.contains("@define-color kanso_shell_outline rgba(255, 255, 255, 0.11);"));
-        assert!(light_css.contains("@define-color kanso_shell_outline rgba(0, 0, 0, 0.11);"));
+        assert!(light_css.contains("@define-color kanso_shell_outline rgba(0, 0, 0, 0.20);"));
         assert!(dark_css.contains("@define-color kanso_outline      rgba(0, 0, 0, 0.00);"));
 
         // 2. Custom independent Shell Outline persists across reload and disabling sets alpha to 0.00.
@@ -5533,5 +6628,272 @@ mod tests {
         assert!(
             dark_restored.contains("@define-color kanso_shell_outline rgba(34, 136, 238, 0.45);")
         );
+    }
+
+    #[test]
+    fn serde_wire_compatibility_migrates_v1_payloads_and_rejects_non_finite() {
+        // 1. Legacy v1 payload with shared scalars & active tint mirrors
+        let v1_json = r#"{
+            "mode": "light",
+            "surface_opacity": 0.72,
+            "inner_surface_opacity": 0.44,
+            "kawase_offset": 1.6,
+            "kawase_iterations": 2,
+            "kawase_degrade": 2,
+            "noise_strength": 0.011,
+            "vibrancy": 0.18,
+            "contrast": 1.04,
+            "tint_color": {"r": 0.2, "g": 0.4, "b": 0.6, "a": 1.0},
+            "tint_alpha": 0.15
+        }"#;
+        let parsed: AcrylicConfig = serde_json::from_str(v1_json).unwrap();
+        assert_eq!(parsed.mode, ThemeMode::Light);
+        assert!((parsed.material_dark.surface_opacity - 0.72).abs() < 1e-6);
+        assert!((parsed.material_light.surface_opacity - 0.72).abs() < 1e-6);
+        assert!((parsed.material_light.inner_surface_opacity - 0.44).abs() < 1e-6);
+        assert_eq!(parsed.material_light.kawase_iterations, 2);
+        // Legacy tint_color/tint_alpha populate only the serialized active mode (Light)
+        assert!((parsed.tint_light.r - 0.2).abs() < 1e-6);
+        assert!((parsed.tint_light.a - 0.15).abs() < 1e-6);
+        assert_eq!(parsed.tint_dark, DEFAULT_TINT_DARK);
+
+        // 2. Mixed v1/v2 payload: explicit per-mode fields win over legacy scalars
+        let mixed_json = r#"{
+            "mode": "dark",
+            "surface_opacity": 0.60,
+            "material_light": {"surface_opacity": 0.91, "noise_strength": 0.008},
+            "surface_opacity_dark": 0.48
+        }"#;
+        let mixed: AcrylicConfig = serde_json::from_str(mixed_json).unwrap();
+        assert!((mixed.material_dark.surface_opacity - 0.48).abs() < 1e-6);
+        assert!((mixed.material_light.surface_opacity - 0.91).abs() < 1e-6);
+        assert!((mixed.material_light.noise_strength - 0.008).abs() < 1e-6);
+
+        // 3. Canonical v2 serialization omits legacy shared keys and round-trips distinct modes
+        let mut v2 = AcrylicConfig::kanso_default(ThemeMode::Dark);
+        v2.material_dark.surface_opacity = 0.45;
+        v2.material_light.surface_opacity = 0.88;
+        v2.material_dark.kawase_iterations = 0;
+        v2.material_light.kawase_iterations = 3;
+        let serialized = serde_json::to_string(&v2).unwrap();
+        assert!(!serialized.contains("\"tint_color\""));
+        assert!(!serialized.contains("\"tint_alpha\""));
+        let roundtrip: AcrylicConfig = serde_json::from_str(&serialized).unwrap();
+        assert_eq!(roundtrip.mode, v2.mode);
+        assert_eq!(roundtrip.material_dark, v2.material_dark);
+        assert_eq!(roundtrip.material_light, v2.material_light);
+        assert_eq!(
+            roundtrip.accent_dark.to_rgb_u8(),
+            v2.accent_dark.to_rgb_u8()
+        );
+        assert_eq!(
+            roundtrip.accent_light.to_rgb_u8(),
+            v2.accent_light.to_rgb_u8()
+        );
+        assert_eq!(roundtrip.tint_dark, v2.tint_dark);
+        assert_eq!(roundtrip.tint_light, v2.tint_light);
+        assert_eq!(roundtrip.outline_dark, v2.outline_dark);
+        assert_eq!(roundtrip.outline_light, v2.outline_light);
+        assert_eq!(roundtrip.bevel_dark, v2.bevel_dark);
+        assert_eq!(roundtrip.bevel_light, v2.bevel_light);
+    }
+
+    #[test]
+    fn legacy_v1_home_upgrades_stock_light_while_preserving_custom_values() {
+        // Case A: Stock legacy v1 home (Light 0.50/0.35, bevel 0.15, shell_outline 0.11, tint #f4f6fa@0.00)
+        let tmp = TempDir::new().unwrap();
+        let paths = KansoPaths::new(tmp.path(), tmp.path().join("sys"));
+        fs::create_dir_all(paths.kanso_dir()).unwrap();
+        fs::write(paths.theme_state(), "dark\n").unwrap();
+        fs::write(
+            paths.wayfire_ini(),
+            "[blur]\nmethod = kawase\nkawase_offset = 2.00\nkawase_iterations = 3\nkawase_degrade = 3\nnoise_strength = 0.020\nvibrancy = 0.25\ncontrast = 1.00\ntint_color = 0.000 0.000 0.000 1.000\ntint_alpha = 0.00\n",
+        )
+        .unwrap();
+        fs::write(
+            paths.tokens_dark_css(),
+            "@define-color kanso_bg rgba(22, 22, 22, 0.50);\n@define-color kanso_bg_elevated rgba(32, 32, 32, 0.35);\n@define-color kanso_accent #e79ad4;\n",
+        )
+        .unwrap();
+        fs::write(
+            paths.tokens_light_css(),
+            "@define-color kanso_bg rgba(246, 246, 246, 0.50);\n@define-color kanso_bg_elevated rgba(236, 236, 236, 0.35);\n@define-color kanso_accent #6d28d9;\n",
+        )
+        .unwrap();
+        fs::write(
+            paths.appearance_ini(),
+            "[tint]\ndark_color = #000000\ndark_alpha = 0.00\nlight_color = #f4f6fa\nlight_alpha = 0.00\n\n\
+             [outline]\nenabled = false\ndark_color = #000000\ndark_opacity = 0.16\nlight_color = #000000\nlight_opacity = 0.18\n\n\
+             [shell_outline]\nenabled = true\ndark_color = #ffffff\ndark_opacity = 0.11\nlight_color = #000000\nlight_opacity = 0.11\n\n\
+             [bevel]\nenabled = true\ndark_color = #ffffff\ndark_opacity = 0.15\nlight_color = #ffffff\nlight_opacity = 0.15\n",
+        )
+        .unwrap();
+
+        let migrated = load_acrylic_config(&paths);
+        assert!((migrated.material_dark.surface_opacity - 0.50).abs() < 1e-4);
+        assert!((migrated.material_dark.inner_surface_opacity - 0.35).abs() < 1e-4);
+        assert!((migrated.material_light.surface_opacity - 0.82).abs() < 1e-4);
+        assert!((migrated.material_light.inner_surface_opacity - 0.55).abs() < 1e-4);
+        assert!((migrated.material_light.noise_strength - 0.015).abs() < 1e-4);
+        assert!((migrated.material_light.vibrancy - 0.12).abs() < 1e-4);
+        assert!((migrated.material_light.contrast - 0.96).abs() < 1e-4);
+        assert_eq!(migrated.tint_light.to_hex(), "#f6f6f6");
+        assert!((migrated.tint_light.a - 0.06).abs() < 1e-4);
+        assert!((migrated.bevel_light.a - 0.78).abs() < 1e-4);
+        assert!((migrated.shell_outline_light.a - 0.20).abs() < 1e-4);
+        assert!((migrated.outline_light.a - 0.20).abs() < 1e-4);
+
+        // Case B: Customized legacy v1 home preserves custom Light opacities, Performance blur, and custom bevel
+        let tmp_custom = TempDir::new().unwrap();
+        let cpaths = KansoPaths::new(tmp_custom.path(), tmp_custom.path().join("sys"));
+        fs::create_dir_all(cpaths.kanso_dir()).unwrap();
+        fs::write(cpaths.theme_state(), "dark\n").unwrap();
+        fs::write(
+            cpaths.wayfire_ini(),
+            "[blur]\nmethod = kawase\nkawase_offset = 0.00\nkawase_iterations = 0\nkawase_degrade = 3\nnoise_strength = 0.000\nvibrancy = 0.00\ncontrast = 1.00\n",
+        )
+        .unwrap();
+        fs::write(
+            cpaths.tokens_dark_css(),
+            "@define-color kanso_bg rgba(22, 22, 22, 1.00);\n@define-color kanso_bg_elevated rgba(32, 32, 32, 1.00);\n",
+        )
+        .unwrap();
+        fs::write(
+            cpaths.tokens_light_css(),
+            "@define-color kanso_bg rgba(246, 246, 246, 0.73);\n@define-color kanso_bg_elevated rgba(236, 236, 236, 0.62);\n",
+        )
+        .unwrap();
+        fs::write(
+            cpaths.appearance_ini(),
+            "[bevel]\nenabled = true\nlight_color = #ddeeff\nlight_opacity = 0.65\n",
+        )
+        .unwrap();
+
+        let custom = load_acrylic_config(&cpaths);
+        assert!((custom.material_dark.surface_opacity - 1.00).abs() < 1e-4);
+        assert!((custom.material_light.surface_opacity - 0.73).abs() < 1e-4);
+        assert!((custom.material_light.inner_surface_opacity - 0.62).abs() < 1e-4);
+        assert_eq!(custom.material_dark.kawase_iterations, 0);
+        assert_eq!(custom.material_light.kawase_iterations, 0);
+        assert_eq!(custom.bevel_light.to_hex(), "#ddeeff");
+        assert!((custom.bevel_light.a - 0.65).abs() < 1e-4);
+    }
+
+    #[test]
+    fn active_mode_edits_leave_inactive_mode_files_unchanged_and_reset_preserves_other_mode() {
+        let tmp = TempDir::new().unwrap();
+        let paths = KansoPaths::new(tmp.path().join("home"), tmp.path().join("sys"));
+        fs::create_dir_all(paths.kanso_dir()).unwrap();
+        fs::create_dir_all(paths.foot_theme_dark().parent().unwrap()).unwrap();
+        fs::write(paths.theme_state(), "dark\n").unwrap();
+        fs::write(paths.wayfire_ini(), "[blur]\n[pixdecor]\n[scale]\n").unwrap();
+        fs::write(
+            paths.tokens_dark_css(),
+            render_default_tokens_css(ThemeMode::Dark),
+        )
+        .unwrap();
+        fs::write(
+            paths.tokens_light_css(),
+            render_default_tokens_css(ThemeMode::Light),
+        )
+        .unwrap();
+        fs::write(paths.foot_theme_dark(), "[colors-dark]\nalpha=0.50\n").unwrap();
+        fs::write(paths.foot_theme_light(), "[colors-light]\nalpha=0.82\n").unwrap();
+
+        // Seed v2 state with distinct Light customization
+        let mut cfg = load_acrylic_config(&paths);
+        cfg.material_light.surface_opacity = 0.91;
+        cfg.material_light.inner_surface_opacity = 0.68;
+        cfg.material_light.noise_strength = 0.009;
+        apply_acrylic_config(&paths, &cfg, false).unwrap();
+
+        let light_tokens_before = fs::read_to_string(paths.tokens_light_css()).unwrap();
+        let light_foot_before = fs::read_to_string(paths.foot_theme_light()).unwrap();
+
+        // Edit Dark material sliders and apply
+        cfg.active_material_mut().surface_opacity = 0.64;
+        cfg.active_material_mut().inner_surface_opacity = 0.42;
+        cfg.active_material_mut().noise_strength = 0.031;
+        let actions = apply_acrylic_config(&paths, &cfg, false).unwrap();
+
+        assert_eq!(
+            fs::read_to_string(paths.tokens_light_css()).unwrap(),
+            light_tokens_before
+        );
+        assert_eq!(
+            fs::read_to_string(paths.foot_theme_light()).unwrap(),
+            light_foot_before
+        );
+        assert!(
+            !actions.iter().any(|a| a.contains("tokens-light.css")),
+            "Dark edit should not rewrite unchanged tokens-light.css: {actions:?}"
+        );
+        assert!(
+            !actions.iter().any(|a| a.contains("theme-light.ini")),
+            "Dark edit should not rewrite unchanged theme-light.ini: {actions:?}"
+        );
+
+        // Resetting active mode (Dark) restores Dark defaults while preserving Light's 0.91/0.68/0.009!
+        cfg.reset_active_mode_to_default();
+        assert_eq!(cfg.material_dark, DEFAULT_MATERIAL_DARK);
+        assert!((cfg.material_light.surface_opacity - 0.91).abs() < 1e-4);
+        assert!((cfg.material_light.inner_surface_opacity - 0.68).abs() < 1e-4);
+        assert!((cfg.material_light.noise_strength - 0.009).abs() < 1e-4);
+    }
+
+    #[test]
+    fn derived_token_alphas_and_light_wcag_contrast_meet_phase_a_contract() {
+        // Exact endpoint & Light curve verification
+        assert_eq!(derived_token_alphas(ThemeMode::Dark, 0.50), (0.50, 0.50));
+        assert_eq!(derived_token_alphas(ThemeMode::Light, 0.00), (0.00, 0.00));
+        assert_eq!(derived_token_alphas(ThemeMode::Light, 0.82), (0.88, 0.92));
+        assert_eq!(derived_token_alphas(ThemeMode::Light, 1.00), (1.00, 1.00));
+
+        // Worst-case Light contrast over pure #000000 backdrop at default 0.82 window fill:
+        // composited #f6f6f6 @ 0.82 over #000 = round(246 * 0.82) = 202 (#cacaca)
+        let worst_light_bg = RgbaColor::from_rgb_u8(202, 202, 202);
+        let light_fg = RgbaColor::from_hex_str("#181818").unwrap();
+        let light_muted = RgbaColor::from_hex_str("#484848").unwrap();
+        assert!(light_fg.contrast_ratio(worst_light_bg) >= 10.0);
+        assert!(light_muted.contrast_ratio(worst_light_bg) >= 5.5);
+
+        // accent_text_hex_for_mode guarantees >= 4.5:1 even for pathological accents
+        let pale_yellow = RgbaColor::from_hex_str("#fef08a").unwrap();
+        let light_resolved =
+            RgbaColor::from_hex_str(&accent_text_hex_for_mode(ThemeMode::Light, pale_yellow))
+                .unwrap();
+        assert!(light_resolved.contrast_ratio(worst_light_bg) >= 4.5);
+
+        let dark_navy = RgbaColor::from_hex_str("#1e1b4b").unwrap();
+        let dark_resolved =
+            RgbaColor::from_hex_str(&accent_text_hex_for_mode(ThemeMode::Dark, dark_navy)).unwrap();
+        assert!(dark_resolved.contrast_ratio(RgbaColor::from_rgb_u8(0x28, 0x28, 0x28)) >= 4.5);
+
+        // Publish ordering: mode_switch writes theme-state and tokens.css AFTER tokens-light.css and wayfire.ini
+        let tmp = TempDir::new().unwrap();
+        let paths = KansoPaths::new(tmp.path(), tmp.path().join("sys"));
+        fs::create_dir_all(paths.kanso_dir()).unwrap();
+        fs::write(paths.theme_state(), "dark\n").unwrap();
+        fs::write(paths.wayfire_ini(), "[blur]\n[pixdecor]\n[scale]\n").unwrap();
+        let actions = switch_theme_mode(&paths, ThemeMode::Light, false).unwrap();
+        let idx_light_tok = actions
+            .iter()
+            .position(|a| a.contains("tokens-light.css"))
+            .unwrap();
+        let idx_wf = actions
+            .iter()
+            .position(|a| a.contains("wayfire.ini"))
+            .unwrap();
+        let idx_tokens_ptr = actions
+            .iter()
+            .position(|a| a.ends_with("/tokens.css"))
+            .unwrap();
+        let idx_state = actions
+            .iter()
+            .position(|a| a.ends_with("/theme-state"))
+            .unwrap();
+        assert!(idx_wf < idx_tokens_ptr);
+        assert!(idx_light_tok < idx_tokens_ptr);
+        assert!(idx_tokens_ptr < idx_state);
     }
 }

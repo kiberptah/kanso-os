@@ -3,23 +3,28 @@
 from __future__ import annotations
 
 import hashlib
-import importlib.machinery
-import importlib.util
+import os
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
+THEME_CLI = REPO_ROOT / "configs" / "bin" / "kanso-theme-toggle"
 
 
-def _load_theme_toggle():
-    path = REPO_ROOT / "configs" / "bin" / "kanso-theme-toggle"
-    loader = importlib.machinery.SourceFileLoader("kanso_theme_toggle_scale_test", str(path))
-    spec = importlib.util.spec_from_loader(loader.name, loader)
-    assert spec is not None
-    mod = importlib.util.module_from_spec(spec)
-    loader.exec_module(mod)
-    return mod
+def _theme_env() -> dict[str, str]:
+    env = dict(os.environ)
+    if not env.get("KANSO_SETTINGS_BIN"):
+        for cand in (
+            REPO_ROOT / "apps" / "kanso-settings" / "target" / "debug" / "kanso-settings",
+            REPO_ROOT / "apps" / "kanso-settings" / "target" / "release" / "kanso-settings",
+        ):
+            if cand.is_file() and os.access(cand, os.X_OK):
+                env["KANSO_SETTINGS_BIN"] = str(cand)
+                break
+    return env
 
 
 class TestScaleMosaicConfigAndPatch(unittest.TestCase):
@@ -154,18 +159,18 @@ class TestScaleMosaicConfigAndPatch(unittest.TestCase):
         self.assertIn("plugins/common/workspace-wall.cpp", patch_text)
 
     def test_theme_toggle_syncs_scale_colors_and_custom_accent(self) -> None:
-        mod = _load_theme_toggle()
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp)
             cfg = home / ".config"
             (cfg / "kanso").mkdir(parents=True)
+            (cfg / "kanso" / "theme-state").write_text("dark\n", encoding="utf-8")
             (cfg / "kanso" / "tokens-dark.css").write_text(
                 "@define-color kanso_bg rgba(22, 22, 22, 0.50);\n"
                 "@define-color kanso_accent #3b82f6;\n",
                 encoding="utf-8",
             )
             (cfg / "kanso" / "tokens-light.css").write_text(
-                "@define-color kanso_bg rgba(246, 246, 246, 0.50);\n"
+                "@define-color kanso_bg rgba(246, 246, 246, 0.82);\n"
                 "@define-color kanso_accent #1d4ed8;\n",
                 encoding="utf-8",
             )
@@ -177,14 +182,29 @@ class TestScaleMosaicConfigAndPatch(unittest.TestCase):
                 encoding="utf-8",
             )
 
-            mod.apply_mode(home, "light", dry_run=False)
+            proc_light = subprocess.run(
+                [sys.executable, str(THEME_CLI), "--mode", "light", "--home", str(home)],
+                env=_theme_env(),
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(proc_light.returncode, 0, proc_light.stderr)
             light_wf = wf_ini.read_text(encoding="utf-8")
-            self.assertIn("bg_color = 0.965 0.965 0.965 0.930", light_wf)
+            # Light surface_opacity 0.82 -> Scale bg alpha = 0.89 + 0.08 * 0.82 = 0.956
+            self.assertIn("bg_color = 0.965 0.965 0.965 0.956", light_wf)
             self.assertIn("text_color = 0.094 0.094 0.094 0.920", light_wf)
             # #1d4ed8 -> 0.114 0.306 0.847 0.850
             self.assertIn("highlight_color = 0.114 0.306 0.847 0.850", light_wf)
 
-            mod.apply_mode(home, "dark", dry_run=False)
+            proc_dark = subprocess.run(
+                [sys.executable, str(THEME_CLI), "--mode", "dark", "--home", str(home)],
+                env=_theme_env(),
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(proc_dark.returncode, 0, proc_dark.stderr)
             dark_wf = wf_ini.read_text(encoding="utf-8")
             self.assertIn("bg_color = 0.086 0.086 0.086 0.900", dark_wf)
             self.assertIn("text_color = 0.950 0.950 0.950 0.920", dark_wf)

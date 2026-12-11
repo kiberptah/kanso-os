@@ -1,25 +1,58 @@
 /* Kanso OS — Shared Light Acrylic Design Tokens (Pure Neutral Grayscale)
- * Imported by gtk-3.0/gtk.css, gtk-4.0/gtk.css, sfwbar, and native Kanso shell components.
- * Managed atomically by kanso-theme-toggle and kanso-settings.
- */
+* Imported by gtk-3.0/gtk.css, gtk-4.0/gtk.css, sfwbar, and native Kanso shell components.
+* Managed atomically by kanso-settings.
+*/
 
-@define-color kanso_bg           rgba(246, 246, 246, 0.50);
-@define-color kanso_bg_elevated  rgba(236, 236, 236, 0.35);
-@define-color kanso_bg_popover   rgba(250, 250, 250, 0.50);
-@define-color kanso_bg_bar       rgba(246, 246, 246, 0.50);
-@define-color kanso_border       rgba(0, 0, 0, 0.11);
-@define-color kanso_border_hi    rgba(255, 255, 255, 0.65);
+@define-color kanso_bg           rgba(246, 246, 246, 0.82);
+@define-color kanso_bg_elevated  rgba(255, 255, 255, 0.55);
+@define-color kanso_bg_popover   rgba(250, 250, 250, 0.92);
+@define-color kanso_bg_bar       rgba(246, 246, 246, 0.88);
+@define-color kanso_border       rgba(0, 0, 0, 0.16);
+@define-color kanso_border_hi    rgba(0, 0, 0, 0.26);
 @define-color kanso_outline      rgba(0, 0, 0, 0.00);
-@define-color kanso_shell_outline rgba(0, 0, 0, 0.11);
-@define-color kanso_top_bevel          rgba(255, 255, 255, 0.15);
-@define-color kanso_top_bevel_inactive rgba(255, 255, 255, 0.08);
-@define-color kanso_hover        rgba(0, 0, 0, 0.06);
-@define-color kanso_active       rgba(109, 40, 217, 0.16);
+@define-color kanso_shell_outline rgba(0, 0, 0, 0.20);
+@define-color kanso_top_bevel          rgba(255, 255, 255, 0.78);
+@define-color kanso_top_bevel_inactive rgba(255, 255, 255, 0.42);
+@define-color kanso_hover        rgba(0, 0, 0, 0.08);
+@define-color kanso_active       rgba(109, 40, 217, 0.15);
 @define-color kanso_accent       #6d28d9;
 @define-color kanso_accent_fg    #ffffff;
 @define-color kanso_fg           #181818;
-@define-color kanso_fg_muted     #5c5c5c;
-@define-color kanso_urgent       #dc2626;
+@define-color kanso_fg_muted     #484848;
+@define-color kanso_urgent       #b91c1c;
+
+/* Semantic interactive, surface & contrast tokens (zero inline alpha stacking) */
+@define-color kanso_fg_disabled           #6e6e6e;
+@define-color kanso_accent_text           #6827cd;
+@define-color kanso_bg_recessed           rgba(0, 0, 0, 0.04);
+@define-color kanso_control_bg            rgba(0, 0, 0, 0.045);
+@define-color kanso_pressed               rgba(0, 0, 0, 0.14);
+@define-color kanso_subtle_hover          rgba(0, 0, 0, 0.055);
+@define-color kanso_subtle_border         rgba(0, 0, 0, 0.090);
+@define-color kanso_control_edge          #666666;
+@define-color kanso_focus_ring            #404040;
+@define-color kanso_bar_indicator         #525252;
+@define-color kanso_tab_selected          rgba(255, 255, 255, 0.55);
+@define-color kanso_tab_selected_inactive rgba(255, 255, 255, 0.30);
+@define-color kanso_shadow                rgba(0, 0, 0, 0.18);
+@define-color kanso_accent_subtle         rgba(109, 40, 217, 0.08);
+@define-color kanso_accent_hover          rgba(109, 40, 217, 0.24);
+@define-color kanso_accent_edge           rgba(109, 40, 217, 0.65);
+@define-color kanso_urgent_subtle         rgba(185, 28, 28, 0.10);
+@define-color kanso_urgent_hover          rgba(185, 28, 28, 0.18);
+@define-color kanso_urgent_edge           rgba(185, 28, 28, 0.65);
+@define-color kanso_close_hover           #be123c;
+@define-color kanso_close_pressed         #9f1239;
+@define-color kanso_close_fg              #ffffff;
+
+/* Patched Thunar per-mode translucent selection & hover roles */
+@define-color kanso_thunar_selected_bg          rgba(109, 40, 217, 0.14);
+@define-color kanso_thunar_selected_hover_bg    rgba(109, 40, 217, 0.18);
+@define-color kanso_thunar_selected_bg_backdrop rgba(109, 40, 217, 0.10);
+@define-color kanso_thunar_hover_bg             rgba(109, 40, 217, 0.08);
+@define-color kanso_thunar_hover_bg_backdrop    rgba(109, 40, 217, 0.05);
+@define-color kanso_thunar_highlight_alpha          rgba(0, 0, 0, 0.18);
+@define-color kanso_thunar_highlight_alpha_backdrop rgba(0, 0, 0, 0.12);
 
 /* Pure neutral grayscale overrides for adw-gtk3 & GTK4 light window surfaces */
 @define-color window_bg_color              #f6f6f6;
@@ -28,21 +61,22 @@
 @define-color view_fg_color                #181818;
 @define-color headerbar_bg_color           #f6f6f6;
 @define-color headerbar_fg_color           #181818;
-@define-color headerbar_border_color       rgba(0, 0, 0, 0.18);
-@define-color headerbar_shade_color        rgba(0, 0, 0, 0.12);
-@define-color headerbar_darker_shade_color rgba(0, 0, 0, 0.12);
-@define-color sidebar_bg_color             #ececec;
+@define-color headerbar_border_color       rgba(0, 0, 0, 0.16);
+@define-color headerbar_shade_color        rgba(0, 0, 0, 0.10);
+@define-color headerbar_darker_shade_color rgba(0, 0, 0, 0.14);
+@define-color sidebar_bg_color             #f2f2f2;
 @define-color sidebar_fg_color             #181818;
-@define-color sidebar_backdrop_color       #f2f2f2;
+@define-color sidebar_backdrop_color       #f6f6f6;
 @define-color sidebar_shade_color          rgba(0, 0, 0, 0.07);
-@define-color sidebar_border_color         rgba(0, 0, 0, 0.07);
+@define-color sidebar_border_color         rgba(0, 0, 0, 0.16);
 @define-color card_bg_color                #ffffff;
 @define-color card_shade_color             rgba(0, 0, 0, 0.07);
 @define-color dialog_bg_color              #f6f6f6;
-@define-color popover_bg_color             #ffffff;
+@define-color popover_bg_color             #fafafa;
 @define-color popover_shade_color          rgba(0, 0, 0, 0.07);
 @define-color thumbnail_bg_color           #ffffff;
 @define-color shade_color                  rgba(0, 0, 0, 0.07);
+@define-color scrollbar_outline_color      rgba(0, 0, 0, 0.26);
 
 /* Unified Accent Color binding for sliders, switches, buttons, and selections */
 @define-color accent_bg_color                   @kanso_accent;

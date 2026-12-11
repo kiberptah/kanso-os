@@ -1,20 +1,21 @@
 use crate::pages::color_picker::{draw_accent_circle, ColorPickerButton, ACCENT_CIRCLE_SIZE};
 use crate::pages::{
     add_card_separator, disable_scroll_wheel, make_card, make_page_scaffold_with_undo,
-    make_setting_row, schedule_refocus_own_window, BuiltPage, DropdownButton, EditableSlider,
-    PageUndoHandle,
+    make_setting_row, make_setting_row_with_label, schedule_refocus_own_window, BuiltPage,
+    DropdownButton, EditableSlider, PageUndoHandle,
 };
 use crate::style;
 use gtk::gdk::RGBA;
 use gtk::glib::{self, SourceId};
 use gtk::prelude::*;
 use gtk::{
-    Align, Box as GtkBox, Button, ColorButton, CssProvider, DrawingArea, Entry, Orientation,
+    Align, Box as GtkBox, Button, ColorButton, CssProvider, DrawingArea, Entry, Label, Orientation,
     ReliefStyle, Separator, StateFlags, Switch,
 };
 use kanso_settings_core::acrylic::{
-    apply_acrylic_config, load_acrylic_config, parse_app_list_csv, switch_theme_mode, AccentPreset,
-    AcrylicConfig, AcrylicPreset, RgbaColor, ThemeMode,
+    apply_acrylic_config, apply_acrylic_config_with_mode_switch, load_acrylic_config,
+    parse_app_list_csv, switch_theme_mode, AccentPreset, AcrylicConfig, AcrylicPreset, RgbaColor,
+    ThemeMode,
 };
 use kanso_settings_core::history::UndoStack;
 use kanso_settings_core::paths::KansoPaths;
@@ -32,6 +33,7 @@ struct AppearanceHandles {
     noise: EditableSlider,
     vibrancy: EditableSlider,
     contrast: EditableSlider,
+    tint_title: Label,
     tint_color: ColorButton,
     tint_alpha: EditableSlider,
     window_opacity: EditableSlider,
@@ -58,6 +60,11 @@ struct AppearanceHandles {
     translucent_entry: Entry,
     dark_btn: Button,
     light_btn: Button,
+    btn_reset: Button,
+}
+
+fn mode_titled(base: &str, mode: ThemeMode) -> String {
+    format!("{base} — {}", mode.label())
 }
 
 pub fn build_appearance_page(paths: KansoPaths, css_provider: Rc<CssProvider>) -> BuiltPage {
@@ -263,7 +270,10 @@ pub fn build_appearance_page(paths: KansoPaths, css_provider: Rc<CssProvider>) -
         .map(AcrylicPreset::label)
         .unwrap_or("Custom");
 
-    let (preset_row, preset_ctrl) = make_setting_row("Acrylic Preset", "");
+    let (preset_row, preset_ctrl) = make_setting_row(
+        "Acrylic Preset",
+        "Applies to the active theme's glass material and shared unfocused/translucent opacity.",
+    );
     let preset_dropdown = DropdownButton::new(
         &[
             AcrylicPreset::Subtle.label(),
@@ -276,6 +286,10 @@ pub fn build_appearance_page(paths: KansoPaths, css_provider: Rc<CssProvider>) -
     acrylic_card.pack_start(&preset_row, false, false, 0);
 
     let defaults = AcrylicConfig::kanso_default(initial.mode);
+    let init_mat = *initial.active_material();
+    let def_mat = *defaults.active_material();
+    let init_tint = initial.active_tint();
+    let def_tint = defaults.active_tint();
     let window_opacity = EditableSlider::add_row(
         &acrylic_card,
         "Unfocused Window Opacity",
@@ -291,142 +305,138 @@ pub fn build_appearance_page(paths: KansoPaths, css_provider: Rc<CssProvider>) -
     .with_default(defaults.window_opacity);
     let surface_opacity = EditableSlider::add_row(
         &acrylic_card,
-        "Glass Surface Opacity",
+        &mode_titled("Glass Surface Opacity", initial.mode),
         "",
         0.00,
         1.00,
         0.01,
-        initial.surface_opacity,
+        init_mat.surface_opacity,
         100.0,
         0,
         Some("%"),
     )
-    .with_default(defaults.surface_opacity);
+    .with_default(def_mat.surface_opacity);
     let inner_surface_opacity = EditableSlider::add_row(
         &acrylic_card,
-        "Inner Section Opacity",
+        &mode_titled("Inner Section Opacity", initial.mode),
         "Opacity of semi-transparent inner window cards and sidebars.",
         0.00,
         1.00,
         0.01,
-        initial.inner_surface_opacity,
+        init_mat.inner_surface_opacity,
         100.0,
         0,
         Some("%"),
     )
-    .with_default(defaults.inner_surface_opacity);
+    .with_default(def_mat.inner_surface_opacity);
 
     add_card_separator(&acrylic_card);
 
     let offset = EditableSlider::add_row(
         &acrylic_card,
-        "Blur Radius Offset",
+        &mode_titled("Blur Radius Offset", initial.mode),
         "Sample spread per Kawase pass (higher = wider blur; slightly more GPU work).",
         0.0,
         6.0,
         0.1,
-        initial.kawase_offset,
+        init_mat.kawase_offset,
         1.0,
         2,
         None,
     )
-    .with_default(defaults.kawase_offset);
+    .with_default(def_mat.kawase_offset);
     let iterations = EditableSlider::add_row(
         &acrylic_card,
-        "Blur Iterations",
+        &mode_titled("Blur Iterations", initial.mode),
         "Number of Kawase passes (0 disables blur; higher = more GPU work & wider repaints).",
         0.0,
         6.0,
         1.0,
-        initial.kawase_iterations as f64,
+        init_mat.kawase_iterations as f64,
         1.0,
         0,
         None,
     )
-    .with_default(defaults.kawase_iterations as f64);
+    .with_default(def_mat.kawase_iterations as f64);
     let degrade = EditableSlider::add_row(
         &acrylic_card,
-        "Blur Degrade Factor",
+        &mode_titled("Blur Degrade Factor", initial.mode),
         "Internal blur downsampling (higher = faster GPU performance; noise stays crisp 1:1).",
         1.0,
         6.0,
         1.0,
-        initial.kawase_degrade as f64,
+        init_mat.kawase_degrade as f64,
         1.0,
         0,
         Some("x"),
     )
-    .with_default(defaults.kawase_degrade as f64);
+    .with_default(def_mat.kawase_degrade as f64);
 
     add_card_separator(&acrylic_card);
 
     let vibrancy = EditableSlider::add_row(
         &acrylic_card,
-        "Color Vibrancy",
+        &mode_titled("Color Vibrancy", initial.mode),
         "Selectively boosts muted backdrop colors without clipping saturated tones.",
         -0.5,
         1.5,
         0.05,
-        initial.vibrancy,
+        init_mat.vibrancy,
         1.0,
         2,
         None,
     )
-    .with_default(defaults.vibrancy);
+    .with_default(def_mat.vibrancy);
     let contrast = EditableSlider::add_row(
         &acrylic_card,
-        "Contrast Curve",
+        &mode_titled("Contrast Curve", initial.mode),
         "Backdrop luminosity contrast multiplier (1.00 is neutral).",
         0.7,
         1.5,
         0.02,
-        initial.contrast,
+        init_mat.contrast,
         1.0,
         2,
         None,
     )
-    .with_default(defaults.contrast);
+    .with_default(def_mat.contrast);
 
-    let (tint_row, tint_ctrl) = make_setting_row(
-        "Acrylic Tint Color",
+    let (tint_row, tint_ctrl, tint_title) = make_setting_row_with_label(
+        &mode_titled("Acrylic Tint Color", initial.mode),
         "Color overlay mixed onto the blurred backdrop.",
     );
-    let tint_color_btn = ColorButton::with_rgba(&RGBA::new(
-        initial.tint_color.r,
-        initial.tint_color.g,
-        initial.tint_color.b,
-        1.0,
-    ));
+    let tint_color_btn =
+        ColorButton::with_rgba(&RGBA::new(init_tint.r, init_tint.g, init_tint.b, 1.0));
     tint_color_btn.set_use_alpha(false);
     tint_ctrl.pack_start(&tint_color_btn, false, false, 0);
     acrylic_card.pack_start(&tint_row, false, false, 0);
 
     let tint_alpha = EditableSlider::add_row(
         &acrylic_card,
-        "Tint Opacity",
+        &mode_titled("Tint Opacity", initial.mode),
         "Blend strength of the Acrylic tint color (0% disables tint).",
         0.0,
         0.60,
         0.01,
-        initial.tint_alpha,
+        init_tint.a,
         100.0,
         0,
         Some("%"),
     )
-    .with_default(defaults.tint_alpha);
+    .with_default(def_tint.a);
     let noise = EditableSlider::add_row(
         &acrylic_card,
-        "Noise Grain Strength",
+        &mode_titled("Noise Grain Strength", initial.mode),
         "Procedural screen-space frosted glass grain (0.000 disables grain).",
         0.0,
         0.12,
         0.002,
-        initial.noise_strength,
+        init_mat.noise_strength,
         1.0,
         3,
         None,
     )
-    .with_default(defaults.noise_strength);
+    .with_default(def_mat.noise_strength);
     body.pack_start(&acrylic_card, false, false, 0);
 
     // ── Card 3: Window Borders ──────────────────────────────────────────────
@@ -660,7 +670,7 @@ pub fn build_appearance_page(paths: KansoPaths, css_provider: Rc<CssProvider>) -
 
     // ── Bottom Reset Action ─────────────────────────────────────────────────
     let bottom_actions = GtkBox::new(Orientation::Horizontal, 8);
-    let btn_reset = Button::with_label("Reset to Default");
+    let btn_reset = Button::with_label(&format!("Reset {} Defaults", initial.mode.label()));
     btn_reset.style_context().add_class("kanso-btn-secondary");
     bottom_actions.pack_end(&btn_reset, false, false, 0);
     body.pack_start(&bottom_actions, false, false, 4);
@@ -675,6 +685,7 @@ pub fn build_appearance_page(paths: KansoPaths, css_provider: Rc<CssProvider>) -
         noise,
         vibrancy,
         contrast,
+        tint_title,
         tint_color: tint_color_btn,
         tint_alpha,
         window_opacity,
@@ -701,6 +712,7 @@ pub fn build_appearance_page(paths: KansoPaths, css_provider: Rc<CssProvider>) -
         translucent_entry,
         dark_btn,
         light_btn,
+        btn_reset: btn_reset.clone(),
     });
 
     let update_preset_label: Rc<dyn Fn()> = {
@@ -727,11 +739,9 @@ pub fn build_appearance_page(paths: KansoPaths, css_provider: Rc<CssProvider>) -
         let footer = footer.clone();
         Rc::new(move |target: AcrylicConfig, msg: &str| {
             let prev_mode = state.borrow().mode;
-            if target.mode != prev_mode {
-                let _ = switch_theme_mode(&paths, target.mode, false);
-            }
+            let switched = target.mode != prev_mode;
             *state.borrow_mut() = target.clone();
-            let _ = apply_acrylic_config(&paths, &target, false);
+            let _ = apply_acrylic_config_with_mode_switch(&paths, &target, switched, false);
             style::reload_provider(&css_provider, &paths);
             sync_widgets_from_state(&handles, &target, &suppress);
             schedule_refocus_own_window();
@@ -853,7 +863,7 @@ pub fn build_appearance_page(paths: KansoPaths, css_provider: Rc<CssProvider>) -
         &schedule_history_commit,
         &update_preset_label,
         true,
-        |cfg, v| cfg.surface_opacity = v,
+        |cfg, v| cfg.active_material_mut().surface_opacity = v,
     );
     wire_slider(
         &handles.inner_surface_opacity,
@@ -863,7 +873,7 @@ pub fn build_appearance_page(paths: KansoPaths, css_provider: Rc<CssProvider>) -
         &schedule_history_commit,
         &update_preset_label,
         true,
-        |cfg, v| cfg.inner_surface_opacity = v,
+        |cfg, v| cfg.active_material_mut().inner_surface_opacity = v,
     );
     wire_slider(
         &handles.offset,
@@ -873,7 +883,7 @@ pub fn build_appearance_page(paths: KansoPaths, css_provider: Rc<CssProvider>) -
         &schedule_history_commit,
         &update_preset_label,
         false,
-        |cfg, v| cfg.kawase_offset = v,
+        |cfg, v| cfg.active_material_mut().kawase_offset = v,
     );
     wire_slider(
         &handles.iterations,
@@ -883,7 +893,7 @@ pub fn build_appearance_page(paths: KansoPaths, css_provider: Rc<CssProvider>) -
         &schedule_history_commit,
         &update_preset_label,
         false,
-        |cfg, v| cfg.kawase_iterations = v.round() as i32,
+        |cfg, v| cfg.active_material_mut().kawase_iterations = v.round() as i32,
     );
     wire_slider(
         &handles.degrade,
@@ -893,7 +903,7 @@ pub fn build_appearance_page(paths: KansoPaths, css_provider: Rc<CssProvider>) -
         &schedule_history_commit,
         &update_preset_label,
         false,
-        |cfg, v| cfg.kawase_degrade = v.round() as i32,
+        |cfg, v| cfg.active_material_mut().kawase_degrade = v.round() as i32,
     );
     wire_slider(
         &handles.noise,
@@ -903,7 +913,7 @@ pub fn build_appearance_page(paths: KansoPaths, css_provider: Rc<CssProvider>) -
         &schedule_history_commit,
         &update_preset_label,
         false,
-        |cfg, v| cfg.noise_strength = v,
+        |cfg, v| cfg.active_material_mut().noise_strength = v,
     );
     wire_slider(
         &handles.vibrancy,
@@ -913,7 +923,7 @@ pub fn build_appearance_page(paths: KansoPaths, css_provider: Rc<CssProvider>) -
         &schedule_history_commit,
         &update_preset_label,
         false,
-        |cfg, v| cfg.vibrancy = v,
+        |cfg, v| cfg.active_material_mut().vibrancy = v,
     );
     wire_slider(
         &handles.contrast,
@@ -923,7 +933,7 @@ pub fn build_appearance_page(paths: KansoPaths, css_provider: Rc<CssProvider>) -
         &schedule_history_commit,
         &update_preset_label,
         false,
-        |cfg, v| cfg.contrast = v,
+        |cfg, v| cfg.active_material_mut().contrast = v,
     );
     wire_slider(
         &handles.tint_alpha,
@@ -1457,7 +1467,7 @@ pub fn build_appearance_page(paths: KansoPaths, css_provider: Rc<CssProvider>) -
         });
     }
 
-    // Wire Reset to Kanso Defaults
+    // Wire Reset Active Mode to Kanso Defaults (preserving the other mode's customizations)
     {
         let state = state.clone();
         let suppress = suppress.clone();
@@ -1466,13 +1476,18 @@ pub fn build_appearance_page(paths: KansoPaths, css_provider: Rc<CssProvider>) -
         let record = record_history_now.clone();
         let footer = footer.clone();
         btn_reset.connect_clicked(move |_| {
-            let mode = state.borrow().mode;
-            let defaults = AcrylicConfig::kanso_default(mode);
-            *state.borrow_mut() = defaults.clone();
-            sync_widgets_from_state(&handles, &defaults, &suppress);
+            let next = {
+                let mut cfg = state.borrow_mut();
+                cfg.reset_active_mode_to_default();
+                cfg.clone()
+            };
+            sync_widgets_from_state(&handles, &next, &suppress);
             schedule(true);
             record();
-            footer.set_status_ok("Reset Acrylic & window chrome to Kanso defaults.");
+            footer.set_status_ok(&format!(
+                "Reset {} mode Acrylic & window chrome to Kanso defaults.",
+                next.mode.label()
+            ));
         });
     }
 
@@ -1566,28 +1581,63 @@ fn sync_widgets_from_state(h: &AppearanceHandles, cfg: &AcrylicConfig, suppress:
     for da in &h.swatch_areas {
         da.queue_draw();
     }
-    h.window_opacity.set_value_quiet(cfg.window_opacity);
-    h.surface_opacity.set_value_quiet(cfg.surface_opacity);
+    let mode_defaults = AcrylicConfig::kanso_default(cfg.mode);
+    let mat = *cfg.active_material();
+    let def_mat = *mode_defaults.active_material();
+    let active_tint = cfg.active_tint();
+    let def_tint = mode_defaults.active_tint();
+
+    h.surface_opacity
+        .set_title(&mode_titled("Glass Surface Opacity", cfg.mode));
     h.inner_surface_opacity
-        .set_value_quiet(cfg.inner_surface_opacity);
-    h.offset.set_value_quiet(cfg.kawase_offset);
-    h.iterations.set_value_quiet(cfg.kawase_iterations as f64);
-    h.degrade.set_value_quiet(cfg.kawase_degrade as f64);
-    h.noise.set_value_quiet(cfg.noise_strength);
-    h.vibrancy.set_value_quiet(cfg.vibrancy);
-    h.contrast.set_value_quiet(cfg.contrast);
-    h.tint_color.set_rgba(&RGBA::new(
-        cfg.tint_color.r,
-        cfg.tint_color.g,
-        cfg.tint_color.b,
-        1.0,
-    ));
+        .set_title(&mode_titled("Inner Section Opacity", cfg.mode));
+    h.offset
+        .set_title(&mode_titled("Blur Radius Offset", cfg.mode));
+    h.iterations
+        .set_title(&mode_titled("Blur Iterations", cfg.mode));
+    h.degrade
+        .set_title(&mode_titled("Blur Degrade Factor", cfg.mode));
+    h.vibrancy
+        .set_title(&mode_titled("Color Vibrancy", cfg.mode));
+    h.contrast
+        .set_title(&mode_titled("Contrast Curve", cfg.mode));
+    h.tint_title
+        .set_text(&mode_titled("Acrylic Tint Color", cfg.mode));
     h.tint_alpha
-        .set_default_value(Some(AcrylicConfig::kanso_default(cfg.mode).tint_alpha));
-    h.tint_alpha.set_value_quiet(cfg.tint_alpha);
+        .set_title(&mode_titled("Tint Opacity", cfg.mode));
+    h.noise
+        .set_title(&mode_titled("Noise Grain Strength", cfg.mode));
+    h.btn_reset
+        .set_label(&format!("Reset {} Defaults", cfg.mode.label()));
+
+    h.window_opacity.set_value_quiet(cfg.window_opacity);
+    h.surface_opacity
+        .set_default_value(Some(def_mat.surface_opacity));
+    h.surface_opacity.set_value_quiet(mat.surface_opacity);
+    h.inner_surface_opacity
+        .set_default_value(Some(def_mat.inner_surface_opacity));
+    h.inner_surface_opacity
+        .set_value_quiet(mat.inner_surface_opacity);
+    h.offset.set_default_value(Some(def_mat.kawase_offset));
+    h.offset.set_value_quiet(mat.kawase_offset);
+    h.iterations
+        .set_default_value(Some(def_mat.kawase_iterations as f64));
+    h.iterations.set_value_quiet(mat.kawase_iterations as f64);
+    h.degrade
+        .set_default_value(Some(def_mat.kawase_degrade as f64));
+    h.degrade.set_value_quiet(mat.kawase_degrade as f64);
+    h.noise.set_default_value(Some(def_mat.noise_strength));
+    h.noise.set_value_quiet(mat.noise_strength);
+    h.vibrancy.set_default_value(Some(def_mat.vibrancy));
+    h.vibrancy.set_value_quiet(mat.vibrancy);
+    h.contrast.set_default_value(Some(def_mat.contrast));
+    h.contrast.set_value_quiet(mat.contrast);
+    h.tint_color
+        .set_rgba(&RGBA::new(active_tint.r, active_tint.g, active_tint.b, 1.0));
+    h.tint_alpha.set_default_value(Some(def_tint.a));
+    h.tint_alpha.set_value_quiet(active_tint.a);
     h.corner_radius.set_value_quiet(cfg.corner_radius as f64);
     h.shadow_radius.set_value_quiet(cfg.shadow_radius as f64);
-    let mode_defaults = AcrylicConfig::kanso_default(cfg.mode);
     h.outline_switch.set_active(cfg.outline_enabled);
     h.outline_color_row.set_sensitive(cfg.outline_enabled);
     h.outline_color.set_state_quiet(
