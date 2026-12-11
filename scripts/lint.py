@@ -1145,16 +1145,17 @@ def check_typography(res: LintResult, _strict: bool) -> None:
             )
             had_error = True
 
-    # 3. Verify GTK3 & GTK4 overlays import typography.css and don't duplicate header/title rules
-    for gtk_rel in ("configs/skel/.config/gtk-3.0/gtk.css", "configs/skel/.config/gtk-4.0/gtk.css"):
+    # 3. Verify GTK3 & GTK4 live-theme overlays import typography.css and don't duplicate header/title rules,
+    #    and verify user ~/.config/gtk-{3.0,4.0}/gtk.css do NOT freeze tokens.css at PRIORITY_USER.
+    for gtk_rel in ("configs/skel/.config/kanso/gtk-3.0.css", "configs/skel/.config/kanso/gtk-4.0.css"):
         gtk_path = REPO_ROOT / gtk_rel
         if not gtk_path.is_file():
             res.error(f"Missing {gtk_rel}")
             had_error = True
             continue
         gtk_text = gtk_path.read_text(encoding="utf-8")
-        if '@import url("../kanso/typography.css");' not in gtk_text:
-            res.error(f"{gtk_rel}: must import ../kanso/typography.css")
+        if '@import url("typography.css");' not in gtk_text:
+            res.error(f"{gtk_rel}: must import typography.css")
             had_error = True
         gtk_rules = parse_css_rules(gtk_text)
         for forbidden_dup in (".title-4", "headerbar .title", ".titlebar .title", "windowtitle > .title"):
@@ -1164,10 +1165,25 @@ def check_typography(res: LintResult, _strict: bool) -> None:
                 )
                 had_error = True
 
+    for user_gtk_rel in ("configs/skel/.config/gtk-3.0/gtk.css", "configs/skel/.config/gtk-4.0/gtk.css"):
+        user_gtk_path = REPO_ROOT / user_gtk_rel
+        if user_gtk_path.is_file():
+            cleaned_user_css = re.sub(
+                r"/\*.*?\*/", "", user_gtk_path.read_text(encoding="utf-8"), flags=re.DOTALL
+            )
+            if "tokens.css" in cleaned_user_css or "@define-color" in cleaned_user_css:
+                res.error(
+                    f"{user_gtk_rel}: must not import tokens.css or define theme colors "
+                    "(GTK loads user gtk.css once at startup and never reloads it)"
+                )
+                had_error = True
+
     # 4. Reject fixed pt/px font-size declarations in typography.css, GTK overlays, and app style.rs
     fixed_size_re = re.compile(r"font-size\s*:\s*[0-9]+(?:\.[0-9]+)?\s*(?:pt|px)\b", re.IGNORECASE)
     css_scan_paths = [
         typo_path,
+        REPO_ROOT / "configs/skel/.config/kanso/gtk-3.0.css",
+        REPO_ROOT / "configs/skel/.config/kanso/gtk-4.0.css",
         REPO_ROOT / "configs/skel/.config/gtk-3.0/gtk.css",
         REPO_ROOT / "configs/skel/.config/gtk-4.0/gtk.css",
         *sorted((REPO_ROOT / "apps").glob("*/crates/*-ui/src/style.rs")),
@@ -1370,16 +1386,16 @@ def check_extruded(res: LintResult, strict: bool) -> None:
             res.error(f"extruded.css: missing required canonical selector '{sel}'")
             had_error = True
 
-    # Verify GTK3 & GTK4 overlays import extruded.css
-    for gtk_rel in ("configs/skel/.config/gtk-3.0/gtk.css", "configs/skel/.config/gtk-4.0/gtk.css"):
+    # Verify GTK3 & GTK4 live-theme overlays import extruded.css
+    for gtk_rel in ("configs/skel/.config/kanso/gtk-3.0.css", "configs/skel/.config/kanso/gtk-4.0.css"):
         gtk_path = REPO_ROOT / gtk_rel
         if not gtk_path.is_file():
             res.error(f"Missing {gtk_rel}")
             had_error = True
             continue
         gtk_text = gtk_path.read_text(encoding="utf-8")
-        if '@import url("../kanso/extruded.css");' not in gtk_text:
-            res.error(f"{gtk_rel}: must import ../kanso/extruded.css")
+        if '@import url("extruded.css");' not in gtk_text:
+            res.error(f"{gtk_rel}: must import extruded.css")
             had_error = True
 
     # Ensure sfwbar.config does not re-introduce legacy .bar-docked shell duplicates

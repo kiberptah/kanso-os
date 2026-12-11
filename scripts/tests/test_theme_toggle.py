@@ -61,7 +61,11 @@ class TestKansoThemeToggle(unittest.TestCase):
             self.assertEqual(proc.returncode, 0, proc.stderr)
             self.assertEqual((cfg / "kanso" / "theme-state").read_text(encoding="utf-8").strip(), "light")
             self.assertIn("tokens-light.css", (cfg / "kanso" / "tokens.css").read_text(encoding="utf-8"))
-            self.assertIn("gtk-theme-name=adw-gtk3\n", (cfg / "gtk-3.0" / "settings.ini").read_text(encoding="utf-8"))
+            self.assertIn("gtk-theme-name=Kanso-b\n", (cfg / "gtk-3.0" / "settings.ini").read_text(encoding="utf-8"))
+            self.assertIn(
+                "gtk-application-prefer-dark-theme=0\n",
+                (cfg / "gtk-3.0" / "settings.ini").read_text(encoding="utf-8"),
+            )
             self.assertIn("gtk-icon-theme-name=Kanso-Light", (cfg / "gtk-4.0" / "settings.ini").read_text(encoding="utf-8"))
             self.assertIn("theme=KansoAcrylicLight", (cfg / "Kvantum" / "kvantum.kvconfig").read_text(encoding="utf-8"))
             self.assertIn("icon_theme=Kanso-Light", (cfg / "qt6ct" / "qt6ct.conf").read_text(encoding="utf-8"))
@@ -111,6 +115,11 @@ class TestKansoThemeToggle(unittest.TestCase):
             self.assertEqual(proc2.returncode, 0, proc2.stderr)
             self.assertEqual((cfg / "kanso" / "theme-state").read_text(encoding="utf-8").strip(), "dark")
             self.assertIn("tokens-dark.css", (cfg / "kanso" / "tokens.css").read_text(encoding="utf-8"))
+            self.assertIn("gtk-theme-name=Kanso-a-dark\n", (cfg / "gtk-3.0" / "settings.ini").read_text(encoding="utf-8"))
+            self.assertIn(
+                "gtk-application-prefer-dark-theme=0\n",
+                (cfg / "gtk-3.0" / "settings.ini").read_text(encoding="utf-8"),
+            )
             self.assertIn("gtk-icon-theme-name=Kanso-Dark", (cfg / "gtk-3.0" / "settings.ini").read_text(encoding="utf-8"))
             self.assertIn("theme=KansoAcrylicDark", (cfg / "Kvantum" / "kvantum.kvconfig").read_text(encoding="utf-8"))
             wf_dark_parser = configparser.ConfigParser(interpolation=None, strict=False)
@@ -130,7 +139,7 @@ class TestKansoThemeToggle(unittest.TestCase):
         self.assertEqual(wf_parser["pixdecor"]["fg_color"], "0.043 0.043 0.043 0.500")
         self.assertEqual(wf_parser["pixdecor"]["bg_color"], "0.043 0.043 0.043 0.500")
 
-        for gtk_css_rel in (".config/gtk-3.0/gtk.css", ".config/gtk-4.0/gtk.css"):
+        for gtk_css_rel in (".config/kanso/gtk-3.0.css", ".config/kanso/gtk-4.0.css"):
             css = (SKEL_DIR / gtk_css_rel).read_text(encoding="utf-8")
             self.assertIn("headerbar,", css)
             self.assertIn("background-color: transparent;", css)
@@ -141,7 +150,7 @@ class TestKansoThemeToggle(unittest.TestCase):
         # GTK3 gtk_window_draw does not paint window.background behind top-level CSD .titlebar
         # (e.g. XfceTitledDialog / Thunar Preferences); painting @kanso_bg on direct CSD
         # .titlebar children keeps Wayfire Acrylic blur & tint active without double-alpha.
-        gtk3_css = (SKEL_DIR / ".config" / "gtk-3.0" / "gtk.css").read_text(encoding="utf-8")
+        gtk3_css = (SKEL_DIR / ".config" / "kanso" / "gtk-3.0.css").read_text(encoding="utf-8")
         self.assertIn(
             "window.csd:not(.popup):not(.tooltip):not(.menu) > .titlebar,",
             gtk3_css,
@@ -237,7 +246,7 @@ class TestKansoThemeToggle(unittest.TestCase):
         self.assertIn("@define-color kanso_top_bevel          rgba(255, 255, 255, 0.15);", tokens_light)
         self.assertIn("@define-color kanso_top_bevel_inactive rgba(255, 255, 255, 0.08);", tokens_light)
 
-        for gtk_css_rel in (".config/gtk-3.0/gtk.css", ".config/gtk-4.0/gtk.css"):
+        for gtk_css_rel in (".config/kanso/gtk-3.0.css", ".config/kanso/gtk-4.0.css"):
             css = (SKEL_DIR / gtk_css_rel).read_text(encoding="utf-8")
             self.assertIn("box-shadow: inset 0 2px 0 @kanso_top_bevel;", css)
             self.assertIn("box-shadow: inset 0 2px 0 @kanso_top_bevel_inactive;", css)
@@ -271,7 +280,7 @@ class TestKansoThemeToggle(unittest.TestCase):
             self.assertEqual(p_dark["pixdecor"]["inactive_top_bevel_color"], "1.000 1.000 1.000 0.067")
 
     def test_gtk3_thunar_translucent_and_accent_highlight_rules(self) -> None:
-        gtk3_css = (SKEL_DIR / ".config" / "gtk-3.0" / "gtk.css").read_text(encoding="utf-8")
+        gtk3_css = (SKEL_DIR / ".config" / "kanso" / "gtk-3.0.css").read_text(encoding="utf-8")
         # Inner Thunar views & chrome must be transparent so Acrylic glass shows through
         for selector in (
             ".thunar .standard-view .view",
@@ -652,6 +661,68 @@ class TestKansoThemeToggle(unittest.TestCase):
             self.assertEqual(p_dark["pixdecor"]["top_bevel_width"], "2.0")
             self.assertEqual(p_dark["pixdecor"]["top_bevel_color"], "1.000 0.800 0.533 0.600")
             self.assertEqual(p_dark["pixdecor"]["inactive_top_bevel_color"], "1.000 0.800 0.533 0.267")
+
+    def test_live_gtk3_theme_reloads_mode_and_accent_without_restart(self) -> None:
+        if not (Path("/usr/share/themes/adw-gtk3-dark/gtk-3.0/gtk.css").is_file() and os.environ.get("WAYLAND_DISPLAY") or os.environ.get("DISPLAY")):
+            self.skipTest("Requires adw-gtk-theme and an active graphical display")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            home = self._make_fake_home(tmp)
+            env = dict(os.environ)
+            env["HOME"] = str(home)
+            env["XDG_CONFIG_HOME"] = str(home / ".config")
+            env["XDG_DATA_HOME"] = str(home / ".local" / "share")
+            env["GSETTINGS_BACKEND"] = "memory"
+
+            code = f"""
+import pathlib, sys
+try:
+    import gi
+    gi.require_version("Gtk", "3.0")
+    from gi.repository import Gtk, Gio
+except Exception:
+    sys.exit(0)
+
+Gtk.init([])
+win = Gtk.Window()
+ctx = win.get_style_context()
+g = Gio.Settings.new("org.gnome.desktop.interface")
+g.set_string("gtk-theme", "Kanso-a-dark")
+while Gtk.events_pending():
+    Gtk.main_iteration()
+
+def rgb(name):
+    ok, col = ctx.lookup_color(name)
+    assert ok, f"missing color {{name}}"
+    return (round(col.red * 255), round(col.green * 255), round(col.blue * 255))
+
+assert rgb("window_bg_color") == (28, 28, 28), rgb("window_bg_color")
+assert rgb("accent_bg_color") == (0xE7, 0x9A, 0xD4), rgb("accent_bg_color")
+
+# Update Dark accent color -> flip Kanso-a-dark -> Kanso-b-dark (zero restart)
+dark_tok = pathlib.Path({str(home / ".config" / "kanso" / "tokens-dark.css")!r})
+dark_tok.write_text(dark_tok.read_text(encoding="utf-8").replace("#e79ad4", "#4499ff"), encoding="utf-8")
+g.set_string("gtk-theme", "Kanso-b-dark")
+while Gtk.events_pending():
+    Gtk.main_iteration()
+assert rgb("window_bg_color") == (28, 28, 28), rgb("window_bg_color")
+assert rgb("accent_bg_color") == (0x44, 0x99, 0xFF), rgb("accent_bg_color")
+
+# Switch Dark -> Light -> Kanso-a (zero restart)
+g.set_string("gtk-theme", "Kanso-a")
+while Gtk.events_pending():
+    Gtk.main_iteration()
+assert rgb("window_bg_color") == (246, 246, 246), rgb("window_bg_color")
+assert rgb("accent_bg_color") == (0x6D, 0x28, 0xD9), rgb("accent_bg_color")
+"""
+            proc = subprocess.run(
+                [sys.executable, "-c", code],
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 0, msg=f"stdout={proc.stdout}\nstderr={proc.stderr}")
 
 
 if __name__ == "__main__":

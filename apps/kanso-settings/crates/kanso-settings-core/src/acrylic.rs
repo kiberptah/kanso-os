@@ -1297,6 +1297,7 @@ pub fn apply_acrylic_config(
 
     // 3. Render pure neutral grayscale tokens + per-theme Accent/Outline/Bevel into tokens-dark.css & tokens-light.css
     let (bar_alpha, popover_alpha) = derived_token_alphas(bg_alpha);
+    let mut active_tokens_changed = false;
 
     for (mode, token_path, accent, outline, bevel) in [
         (
@@ -1315,6 +1316,7 @@ pub fn apply_acrylic_config(
         ),
     ] {
         if token_path.is_file() {
+            let existing = fs::read_to_string(&token_path).unwrap_or_default();
             let eff_outline = if cfg.outline_enabled {
                 outline
             } else {
@@ -1341,6 +1343,9 @@ pub fn apply_acrylic_config(
                 eff_bevel,
                 eff_bevel_inactive,
             );
+            if mode == cfg.mode && existing != next {
+                active_tokens_changed = true;
+            }
             actions.push(write_or_plan(&token_path, &next, dry_run)?);
         }
     }
@@ -1400,7 +1405,24 @@ pub fn apply_acrylic_config(
         }
     }
 
-    // 5. Notify live shell components & apply unfocused window opacity live via Wayfire IPC
+    // 5. Trigger live GTK3/GTK4/Firefox theme reload when tokens changed (accent, opacity, outline, bevel)
+    let current_gtk_theme = read_current_gtk_theme(paths);
+    let gtk_theme_matches_mode = match cfg.mode {
+        ThemeMode::Dark => {
+            current_gtk_theme == "Kanso-a-dark" || current_gtk_theme == "Kanso-b-dark"
+        }
+        ThemeMode::Light => current_gtk_theme == "Kanso-a" || current_gtk_theme == "Kanso-b",
+    };
+    if active_tokens_changed || !gtk_theme_matches_mode {
+        actions.extend(reload_live_gtk_theme(
+            paths,
+            cfg.mode,
+            cfg.active_accent(),
+            dry_run,
+        )?);
+    }
+
+    // 6. Notify live shell components & apply unfocused window opacity live via Wayfire IPC
     if dry_run {
         actions.push("[DRY-RUN] exec kanso-notifications reload".to_string());
         actions.push("[DRY-RUN] exec kanso-launcher reload".to_string());
@@ -2057,6 +2079,181 @@ pub fn run_opacity_watcher(paths: &KansoPaths) -> io::Result<()> {
         let _ = fs::remove_file(p);
     }
     Ok(())
+}
+
+/// Maps any RGB accent color to the closest `org.gnome.desktop.interface accent-color` enum value.
+pub fn nearest_gnome_accent_color(color: RgbaColor) -> &'static str {
+    let hsv = color.to_hsv();
+    if hsv.s < 0.14 || hsv.v < 0.12 {
+        return "slate";
+    }
+    let h = hsv.h.rem_euclid(360.0);
+    if !(15.0..340.0).contains(&h) {
+        "red"
+    } else if h < 42.0 {
+        "orange"
+    } else if h < 72.0 {
+        "yellow"
+    } else if h < 162.0 {
+        "green"
+    } else if h < 200.0 {
+        "teal"
+    } else if h < 252.0 {
+        "blue"
+    } else if h < 302.0 {
+        "purple"
+    } else {
+        "pink"
+    }
+}
+
+/// Alternates between `Kanso-a{,-dark}` and `Kanso-b{,-dark}` so running GTK3/GTK4/Firefox apps
+/// reload `tokens-*.css` and `gtk-{3.0,4.0}.css` immediately without flicker or restart.
+pub fn next_kanso_gtk_theme(current_theme: &str, mode: ThemeMode) -> &'static str {
+    let use_b = current_theme.trim().starts_with("Kanso-a");
+    match (mode, use_b) {
+        (ThemeMode::Dark, false) => "Kanso-a-dark",
+        (ThemeMode::Dark, true) => "Kanso-b-dark",
+        (ThemeMode::Light, false) => "Kanso-a",
+        (ThemeMode::Light, true) => "Kanso-b",
+    }
+}
+
+pub fn read_current_gtk_theme(paths: &KansoPaths) -> String {
+    if paths.is_live_home() {
+        if let Ok(output) = Command::new("gsettings")
+            .args(["get", "org.gnome.desktop.interface", "gtk-theme"])
+            .output()
+        {
+            if output.status.success() {
+                let raw = String::from_utf8_lossy(&output.stdout);
+                let val = raw.trim().trim_matches(|c| c == '\'' || c == '"');
+                if !val.is_empty() {
+                    return val.to_string();
+                }
+            }
+        }
+    }
+    if let Ok(ini) = fs::read_to_string(paths.gtk3_settings_ini()) {
+        if let Some(val) = get_key(&ini, "Settings", "gtk-theme-name") {
+            return val;
+        }
+    }
+    String::new()
+}
+
+/// Ensures `~/.local/share/themes/Kanso-{a,b}{,-dark}` wrappers exist for live GTK3/GTK4 reloads.
+pub fn ensure_kanso_gtk_themes(paths: &KansoPaths, dry_run: bool) -> io::Result<Vec<String>> {
+    let mut actions = Vec::new();
+    let themes_root = paths.user_themes_dir();
+    for slot in ["a", "b"] {
+        for (variant, is_dark) in [("dark", true), ("light", false)] {
+            let name = if is_dark {
+                format!("Kanso-{slot}-dark")
+            } else {
+                format!("Kanso-{slot}")
+            };
+            let icon_theme = if is_dark { "Kanso-Dark" } else { "Kanso-Light" };
+            let tdir = themes_root.join(&name);
+            let index_path = tdir.join("index.theme");
+            let index_content = format!(
+                "[Desktop Entry]\n\
+Type=X-GNOME-Metatheme\n\
+Name={name}\n\
+Comment=Kanso OS Live-Reloading Acrylic GTK Theme ({variant}, slot {slot})\n\
+Encoding=UTF-8\n\n\
+[X-GNOME-Metatheme]\n\
+GtkTheme={name}\n\
+IconTheme={icon_theme}\n\
+CursorTheme=phinger-cursors-dark\n"
+            );
+            if fs::read_to_string(&index_path).ok().as_deref() != Some(index_content.as_str()) {
+                actions.push(write_or_plan(&index_path, &index_content, dry_run)?);
+            }
+
+            for gtk_ver in ["gtk-3.0", "gtk-4.0"] {
+                let gdir = tdir.join(gtk_ver);
+                let dark_css = format!(
+                    "@import url(\"file:///usr/share/themes/adw-gtk3-dark/{gtk_ver}/gtk.css\");\n\
+@import url(\"../../../../../.config/kanso/tokens-dark.css\");\n\
+@import url(\"../../../../../.config/kanso/{gtk_ver}.css\");\n"
+                );
+                let light_css = format!(
+                    "@import url(\"file:///usr/share/themes/adw-gtk3/{gtk_ver}/gtk.css\");\n\
+@import url(\"../../../../../.config/kanso/tokens-light.css\");\n\
+@import url(\"../../../../../.config/kanso/{gtk_ver}.css\");\n"
+                );
+                let primary_css = if is_dark { &dark_css } else { &light_css };
+                for (fname, content) in [("gtk.css", primary_css), ("gtk-dark.css", &dark_css)] {
+                    let fpath = gdir.join(fname);
+                    if fs::read_to_string(&fpath).ok().as_deref() != Some(content.as_str()) {
+                        actions.push(write_or_plan(&fpath, content, dry_run)?);
+                    }
+                }
+            }
+        }
+    }
+    Ok(actions)
+}
+
+/// Flips the active `Kanso-{a,b}{,-dark}` GTK theme slot and syncs GNOME `accent-color` so running
+/// GTK3/GTK4/Firefox apps reload tokens/overlay CSS immediately without restarting.
+pub fn reload_live_gtk_theme(
+    paths: &KansoPaths,
+    mode: ThemeMode,
+    accent: RgbaColor,
+    dry_run: bool,
+) -> io::Result<Vec<String>> {
+    let mut actions = ensure_kanso_gtk_themes(paths, dry_run)?;
+    let current = read_current_gtk_theme(paths);
+    let next_theme = next_kanso_gtk_theme(&current, mode);
+    let gnome_accent = nearest_gnome_accent_color(accent);
+
+    let gtk_updates = BTreeMap::from([(
+        "Settings".to_string(),
+        BTreeMap::from([
+            ("gtk-theme-name".to_string(), next_theme.to_string()),
+            (
+                "gtk-application-prefer-dark-theme".to_string(),
+                "0".to_string(),
+            ),
+        ]),
+    )]);
+    for ini_path in [paths.gtk3_settings_ini(), paths.gtk4_settings_ini()] {
+        if ini_path.is_file() {
+            let text = fs::read_to_string(&ini_path)?;
+            let updated = update_sections(&text, &gtk_updates, false);
+            actions.push(write_or_plan(&ini_path, &updated, dry_run)?);
+        }
+    }
+
+    if dry_run {
+        actions.push(format!(
+            "[DRY-RUN] exec gsettings set org.gnome.desktop.interface accent-color {gnome_accent}"
+        ));
+        actions.push(format!(
+            "[DRY-RUN] exec gsettings set org.gnome.desktop.interface gtk-theme {next_theme}"
+        ));
+    } else if paths.is_live_home() {
+        let _ = Command::new("gsettings")
+            .args([
+                "set",
+                "org.gnome.desktop.interface",
+                "accent-color",
+                gnome_accent,
+            ])
+            .status();
+        let _ = Command::new("gsettings")
+            .args([
+                "set",
+                "org.gnome.desktop.interface",
+                "gtk-theme",
+                next_theme,
+            ])
+            .status();
+    }
+
+    Ok(actions)
 }
 
 /// Switches Dark <-> Light mode atomically via `kanso-theme-toggle`.
@@ -3767,5 +3964,120 @@ mod tests {
         assert_eq!(synced_light.bevel_light.to_hex(), "#ffcc88");
         // Opacity remains per-mode so Light keeps its own default opacity unless explicitly changed
         assert!((synced_light.bevel_light.a - 0.15).abs() < 1e-3);
+    }
+
+    #[test]
+    fn nearest_gnome_accent_maps_all_presets_cleanly() {
+        assert_eq!(
+            nearest_gnome_accent_color(AccentPreset::Cobalt.dark_color()),
+            "blue"
+        );
+        assert_eq!(
+            nearest_gnome_accent_color(AccentPreset::Ice.dark_color()),
+            "teal"
+        );
+        assert_eq!(
+            nearest_gnome_accent_color(AccentPreset::Sage.dark_color()),
+            "green"
+        );
+        assert_eq!(
+            nearest_gnome_accent_color(AccentPreset::Iris.dark_color()),
+            "pink"
+        );
+        assert_eq!(
+            nearest_gnome_accent_color(AccentPreset::Iris.light_color()),
+            "purple"
+        );
+        assert_eq!(
+            nearest_gnome_accent_color(AccentPreset::Rose.dark_color()),
+            "red"
+        );
+        assert_eq!(
+            nearest_gnome_accent_color(AccentPreset::Amber.dark_color()),
+            "yellow"
+        );
+        assert_eq!(
+            nearest_gnome_accent_color(AccentPreset::Copper.dark_color()),
+            "orange"
+        );
+        assert_eq!(
+            nearest_gnome_accent_color(AccentPreset::Graphite.dark_color()),
+            "slate"
+        );
+        assert_eq!(
+            nearest_gnome_accent_color(AccentPreset::Graphite.light_color()),
+            "slate"
+        );
+    }
+
+    #[test]
+    fn accent_change_flips_live_gtk_theme_slot_and_installs_wrappers() {
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = KansoPaths::new(tmp.path(), tmp.path().join("sys"));
+        fs::create_dir_all(paths.kanso_dir()).unwrap();
+        fs::create_dir_all(paths.config_dir().join("gtk-3.0")).unwrap();
+        fs::create_dir_all(paths.config_dir().join("gtk-4.0")).unwrap();
+        fs::write(paths.theme_state(), "dark\n").unwrap();
+        fs::write(paths.wayfire_ini(), "[blur]\n[pixdecor]\n[scale]\n").unwrap();
+        fs::write(
+            paths.tokens_dark_css(),
+            render_default_tokens_css(ThemeMode::Dark),
+        )
+        .unwrap();
+        fs::write(
+            paths.tokens_light_css(),
+            render_default_tokens_css(ThemeMode::Light),
+        )
+        .unwrap();
+        let initial_ini =
+            "[Settings]\ngtk-theme-name=Kanso-a-dark\ngtk-application-prefer-dark-theme=1\n";
+        fs::write(paths.gtk3_settings_ini(), initial_ini).unwrap();
+        fs::write(paths.gtk4_settings_ini(), initial_ini).unwrap();
+
+        // Changing accent in Dark mode must flip Kanso-a-dark -> Kanso-b-dark and clear prefer-dark=1
+        let mut cfg = load_acrylic_config(&paths);
+        cfg.apply_accent_preset(AccentPreset::Cobalt);
+        apply_acrylic_config(&paths, &cfg, false).unwrap();
+
+        let gtk3 = fs::read_to_string(paths.gtk3_settings_ini()).unwrap();
+        let gtk4 = fs::read_to_string(paths.gtk4_settings_ini()).unwrap();
+        assert_eq!(
+            get_key(&gtk3, "Settings", "gtk-theme-name").as_deref(),
+            Some("Kanso-b-dark")
+        );
+        assert_eq!(
+            get_key(&gtk3, "Settings", "gtk-application-prefer-dark-theme").as_deref(),
+            Some("0")
+        );
+        assert_eq!(
+            get_key(&gtk4, "Settings", "gtk-theme-name").as_deref(),
+            Some("Kanso-b-dark")
+        );
+        assert!(paths
+            .user_themes_dir()
+            .join("Kanso-b-dark/gtk-3.0/gtk.css")
+            .is_file());
+        assert!(paths
+            .user_themes_dir()
+            .join("Kanso-b-dark/gtk-4.0/gtk-dark.css")
+            .is_file());
+
+        // Second accent change flips Kanso-b-dark -> Kanso-a-dark
+        cfg.apply_accent_preset(AccentPreset::Rose);
+        apply_acrylic_config(&paths, &cfg, false).unwrap();
+        let gtk3_second = fs::read_to_string(paths.gtk3_settings_ini()).unwrap();
+        assert_eq!(
+            get_key(&gtk3_second, "Settings", "gtk-theme-name").as_deref(),
+            Some("Kanso-a-dark")
+        );
+
+        // Changing a Wayfire-only blur parameter without altering tokens must not churn gtk-theme-name
+        cfg.kawase_offset = 3.5;
+        apply_acrylic_config(&paths, &cfg, false).unwrap();
+        let gtk3_blur_only = fs::read_to_string(paths.gtk3_settings_ini()).unwrap();
+        assert_eq!(
+            get_key(&gtk3_blur_only, "Settings", "gtk-theme-name").as_deref(),
+            Some("Kanso-a-dark")
+        );
     }
 }

@@ -11,7 +11,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 THUNAR_DIR = REPO_ROOT / "packages" / "thunar"
 THUNAR_PKGBUILD = THUNAR_DIR / "PKGBUILD"
 DETAILS_PATCH = THUNAR_DIR / "standalone-preview-details.patch"
-GTK3_CSS = REPO_ROOT / "configs" / "skel" / ".config" / "gtk-3.0" / "gtk.css"
+GTK3_CSS = REPO_ROOT / "configs" / "skel" / ".config" / "kanso" / "gtk-3.0.css"
 
 
 class TestThunarStandalonePreviewDetails(unittest.TestCase):

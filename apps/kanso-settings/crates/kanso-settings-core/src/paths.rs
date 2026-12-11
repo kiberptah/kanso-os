@@ -262,6 +262,10 @@ impl KansoPaths {
         self.config_dir().join("gtk-4.0").join("settings.ini")
     }
 
+    pub fn user_themes_dir(&self) -> PathBuf {
+        self.home.join(".local").join("share").join("themes")
+    }
+
     pub fn qt5ct_conf(&self) -> PathBuf {
         self.config_dir().join("qt5ct").join("qt5ct.conf")
     }

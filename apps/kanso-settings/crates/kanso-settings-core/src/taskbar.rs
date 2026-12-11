@@ -1094,7 +1094,7 @@ pub fn render_sfwbar_config(cfg: &TaskbarConfig) -> String {
 
     out.push_str("}\n\n#CSS\n");
     out.push_str(
-        "/* @kanso_* color tokens are inherited cleanly from ~/.config/gtk-3.0/gtk.css */\n\n",
+        "/* @kanso_* color tokens are inherited cleanly from the active Kanso GTK3 theme */\n\n",
     );
 
     let floating = margin > 0 || size_pct < 100;

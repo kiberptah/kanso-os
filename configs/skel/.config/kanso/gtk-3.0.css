@@ -1,0 +1,611 @@
+/* Kanso OS — GTK3 Neutral Grayscale Acrylic Overlay (layered cleanly over adw-gtk-theme) */
+@import url("typography.css");
+@import url("extruded.css");
+
+window.background:not(.popup):not(.tooltip):not(.menu),
+dialog.background,
+messagedialog.background {
+    background-color: @kanso_bg;
+    color: @kanso_fg;
+}
+
+/* Keep popup, context menu, and tooltip shell windows transparent so sharp window corners
+ * never stick out behind rounded menu/popover/tooltip frames. */
+window.popup,
+window.popup.background,
+window.tooltip,
+window.tooltip.background,
+window.menu,
+window.menu.background,
+.csd.popup {
+    background-color: transparent;
+    background-image: none;
+    box-shadow: none;
+}
+
+headerbar,
+headerbar:backdrop,
+.titlebar,
+.titlebar:backdrop,
+.titlebar:not(headerbar),
+.titlebar:backdrop:not(headerbar) {
+    background-color: transparent;
+    background-image: none;
+    border-bottom: none;
+    box-shadow: none;
+}
+
+/* GTK3 gtk_window_draw does not paint window.background behind title_box on CSD windows
+ * (e.g. XfceTitledDialog / Thunar Preferences). Paint @kanso_bg on the top-level CSD
+ * .titlebar so Wayfire Acrylic blur and tint match window.background and pixdecor SSD
+ * titlebars without double-alpha compositing on nested headerbars. */
+window.csd:not(.popup):not(.tooltip):not(.menu) > .titlebar,
+window.csd:not(.popup):not(.tooltip):not(.menu):backdrop > .titlebar,
+dialog.csd:not(.popup):not(.tooltip):not(.menu) > .titlebar,
+dialog.csd:not(.popup):not(.tooltip):not(.menu):backdrop > .titlebar,
+messagedialog.csd:not(.popup):not(.tooltip):not(.menu) > .titlebar,
+messagedialog.csd:not(.popup):not(.tooltip):not(.menu):backdrop > .titlebar {
+    background-color: @kanso_bg;
+}
+
+/* Inset top light bevel on GTK3 CSD glassy headers (matches pixdecor top_bevel_width/color) */
+window.csd:not(.popup):not(.tooltip):not(.menu):not(.fullscreen) > .titlebar,
+dialog.csd:not(.popup):not(.tooltip):not(.menu):not(.fullscreen) > .titlebar,
+messagedialog.csd:not(.popup):not(.tooltip):not(.menu):not(.fullscreen) > .titlebar {
+    box-shadow: inset 0 2px 0 @kanso_top_bevel;
+}
+
+window.csd:not(.popup):not(.tooltip):not(.menu):not(.fullscreen):backdrop > .titlebar,
+dialog.csd:not(.popup):not(.tooltip):not(.menu):not(.fullscreen):backdrop > .titlebar,
+messagedialog.csd:not(.popup):not(.tooltip):not(.menu):not(.fullscreen):backdrop > .titlebar {
+    box-shadow: inset 0 2px 0 @kanso_top_bevel_inactive;
+}
+
+/* Match pixdecor Fluent symbolic titlebar buttons across GTK3 CSD windows */
+headerbar button.titlebutton:not(.appmenu),
+.titlebar button.titlebutton:not(.appmenu) {
+    min-width: 24px;
+    min-height: 22px;
+    margin: 0 2px;
+    padding: 0;
+    border-radius: 5px;
+    background-color: transparent;
+    color: alpha(@kanso_fg, 0.90);
+    transition: background-color 150ms ease, color 150ms ease;
+}
+
+headerbar button.titlebutton:not(.appmenu):last-child,
+.titlebar button.titlebutton:not(.appmenu):last-child {
+    margin-right: 10px;
+}
+
+headerbar button.titlebutton:not(.appmenu):first-child,
+.titlebar button.titlebutton:not(.appmenu):first-child {
+    margin-left: 10px;
+}
+
+headerbar button.titlebutton:not(.appmenu):hover,
+.titlebar button.titlebutton:not(.appmenu):hover {
+    background-color: alpha(currentColor, 0.14);
+    color: @kanso_fg;
+}
+
+headerbar button.titlebutton:not(.appmenu):active,
+.titlebar button.titlebutton:not(.appmenu):active {
+    background-color: alpha(currentColor, 0.22);
+    color: @kanso_fg;
+}
+
+headerbar button.titlebutton.close:hover,
+.titlebar button.titlebutton.close:hover {
+    background-color: rgba(225, 29, 72, 0.94);
+    color: #ffffff;
+}
+
+headerbar button.titlebutton.close:active,
+.titlebar button.titlebutton.close:active {
+    background-color: rgba(190, 18, 60, 0.96);
+    color: #ffffff;
+}
+
+placessidebar,
+placessidebar:backdrop,
+.sidebar,
+.sidebar:backdrop,
+.navigation-sidebar,
+.navigation-sidebar:backdrop {
+    background-color: @kanso_bg_elevated;
+}
+
+paned > separator,
+paned > separator:backdrop {
+    background-color: transparent;
+    background-image: image(@kanso_border);
+}
+
+paned > separator:selected {
+    background-image: image(@kanso_accent);
+}
+
+popover.background,
+menu,
+.context-menu {
+    background-color: @kanso_bg_popover;
+    border: 1px solid @kanso_outline;
+    border-radius: 10px;
+    box-shadow: inset 0 2px 0 @kanso_top_bevel;
+}
+
+/* Keep GTK3 tabbed dialogs/windows (Thunar Preferences, Properties, etc.) uniformly Acrylic */
+notebook > stack,
+notebook > stack:not(:only-child),
+window.background:not(.solid-csd):not(.csd) > notebook > stack:not(:only-child) {
+    background-color: transparent;
+}
+
+notebook > header {
+    background-color: @kanso_bg_elevated;
+    border-color: @kanso_border;
+}
+
+/* Keep Thunar chrome, sidebars, and file views translucent so Acrylic glass shows through */
+.thunar menubar,
+.thunar menubar:backdrop,
+.thunar toolbar,
+.thunar toolbar:backdrop,
+.thunar .location-bar,
+.thunar .location-bar:backdrop,
+.thunar .primary-toolbar,
+.thunar .primary-toolbar:backdrop,
+.thunar notebook > stack,
+.thunar scrollbar,
+.thunar scrolledwindow junction,
+.thunar .standard-view,
+.thunar .standard-view .view,
+.thunar .standard-view .view:backdrop,
+.thunar .sidebar,
+.thunar .sidebar:backdrop,
+.thunar .sidebar .view,
+.thunar .sidebar .view:backdrop,
+.thunar .shortcuts-pane,
+.thunar .shortcuts-pane:backdrop,
+.thunar .shortcuts-pane .view,
+.thunar .shortcuts-pane .view:backdrop,
+.thunar scrolledwindow > viewport {
+    background-color: transparent;
+}
+
+.thunar notebook > header {
+    background-color: transparent;
+    border-color: @kanso_border;
+}
+
+/* Kanso compact protruding tabs on native Thunar per-pane notebook headers */
+.thunar notebook > header.top {
+    padding: 3px 4px 0 4px;
+    border-bottom: 1px solid @kanso_border;
+}
+
+.thunar notebook > header.top > tabs {
+    margin: 0;
+}
+
+.thunar notebook > header > tabs > tab,
+.thunar notebook > header > tabs > tab.reorderable-page {
+    min-height: 27px;
+    min-width: 112px;
+    padding: 0 6px 0 11px;
+    margin: 0 2px;
+    border: 1px solid transparent;
+    border-bottom: none;
+    border-radius: 8px 8px 0 0;
+    background-color: transparent;
+    background-image: none;
+    box-shadow: none;
+    color: @kanso_fg_muted;
+    /* Keep tab selection strictly frame-synced with instant GtkNotebook arrow scrolling (no trailing fade/flicker) */
+    transition: none;
+}
+
+.thunar notebook > header > tabs > tab label {
+    transition: none;
+}
+
+.thunar notebook > header > tabs > tab:hover:not(:checked),
+.thunar notebook > header > tabs > tab.reorderable-page:hover:not(:checked) {
+    background-color: @kanso_hover;
+    border-color: transparent;
+    box-shadow: none;
+    color: @kanso_fg;
+}
+
+.thunar notebook > header > tabs > tab:checked,
+.thunar notebook > header > tabs > tab.reorderable-page:checked,
+.thunar notebook > header > tabs > tab:checked:hover,
+.thunar notebook > header > tabs > tab.reorderable-page:checked:hover {
+    background-color: alpha(@kanso_border_hi, 0.58);
+    border-color: @kanso_border;
+    box-shadow: none;
+    color: @kanso_fg;
+    font-weight: 500;
+}
+
+.thunar notebook > header > tabs > tab:checked:backdrop,
+.thunar notebook > header > tabs > tab.reorderable-page:checked:backdrop {
+    background-color: alpha(@kanso_border_hi, 0.42);
+    border-color: @kanso_border;
+    box-shadow: none;
+    color: alpha(@kanso_fg, 0.80);
+}
+
+.thunar notebook > header > tabs > tab button.flat {
+    min-width: 20px;
+    min-height: 20px;
+    padding: 0;
+    margin: 0;
+    border: none;
+    border-radius: 5px;
+    background-color: transparent;
+    background-image: none;
+    box-shadow: none;
+    color: alpha(@kanso_fg_muted, 0.72);
+    transition: none;
+}
+
+.thunar notebook > header > tabs > tab:checked button.flat,
+.thunar notebook > header > tabs > tab:hover button.flat {
+    color: alpha(@kanso_fg, 0.78);
+}
+
+.thunar notebook > header > tabs > tab button.flat:hover {
+    background-color: alpha(@kanso_fg, 0.14);
+    color: @kanso_fg;
+}
+
+.thunar notebook > header > tabs > tab button.flat:active {
+    background-color: alpha(@kanso_fg, 0.22);
+    color: @kanso_fg;
+}
+
+.thunar notebook > header > tabs > arrow {
+    min-height: 27px;
+    padding-top: 0;
+    padding-bottom: 0;
+}
+
+/* Kanso smooth-scrolling per-pane tab bar (zero arrow/tab overlap, protruding compact tabs) */
+.thunar .kanso-pane-tab-bar {
+    padding: 3px 4px 0 4px;
+    border-bottom: 1px solid @kanso_border;
+    background-color: transparent;
+}
+
+.thunar scrolledwindow.kanso-pane-tab-scroll,
+.thunar scrolledwindow.kanso-pane-tab-scroll > viewport,
+.thunar scrolledwindow.kanso-pane-tab-scroll undershoot.left,
+.thunar scrolledwindow.kanso-pane-tab-scroll undershoot.right {
+    background-color: transparent;
+    background-image: none;
+    border: none;
+    box-shadow: none;
+    padding: 0;
+    margin: 0;
+}
+
+.thunar .kanso-pane-tab-strip {
+    padding: 0;
+    margin: 0;
+}
+
+.thunar .kanso-pane-tab {
+    min-height: 27px;
+    min-width: 112px;
+    padding: 0 6px 0 11px;
+    margin: 0;
+    border: 1px solid transparent;
+    border-bottom: none;
+    border-radius: 8px 8px 0 0;
+    background-color: transparent;
+    background-image: none;
+    box-shadow: none;
+    color: @kanso_fg_muted;
+    transition: none;
+}
+
+.thunar .kanso-pane-tab.hovered:not(.active) {
+    background-color: @kanso_hover;
+    color: @kanso_fg;
+}
+
+.thunar .kanso-pane-tab.active {
+    background-color: alpha(@kanso_border_hi, 0.58);
+    border-color: @kanso_border;
+    color: @kanso_fg;
+    font-weight: 500;
+}
+
+.thunar .kanso-pane-tab.active:backdrop {
+    background-color: alpha(@kanso_border_hi, 0.42);
+    border-color: @kanso_border;
+    color: alpha(@kanso_fg, 0.80);
+}
+
+.thunar .kanso-pane-tab.dragging,
+.thunar .kanso-pane-tab.active.dragging {
+    background-color: @kanso_bg_elevated;
+    border-color: @kanso_border_hi;
+    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.28);
+    color: @kanso_fg;
+    font-weight: 500;
+}
+
+.thunar .kanso-pane-tab button.kanso-pane-tab-close {
+    min-width: 20px;
+    min-height: 20px;
+    padding: 0;
+    margin: 0;
+    border: none;
+    border-radius: 5px;
+    background-color: transparent;
+    background-image: none;
+    box-shadow: none;
+    color: alpha(@kanso_fg_muted, 0.72);
+    transition: none;
+}
+
+.thunar .kanso-pane-tab.active button.kanso-pane-tab-close,
+.thunar .kanso-pane-tab.hovered button.kanso-pane-tab-close {
+    color: alpha(@kanso_fg, 0.78);
+}
+
+.thunar .kanso-pane-tab button.kanso-pane-tab-close:hover {
+    background-color: alpha(@kanso_fg, 0.14);
+    color: @kanso_fg;
+}
+
+.thunar .kanso-pane-tab button.kanso-pane-tab-close:active {
+    background-color: alpha(@kanso_fg, 0.22);
+    color: @kanso_fg;
+}
+
+.thunar button.kanso-pane-tab-arrow,
+.thunar button.kanso-pane-tab-add {
+    min-width: 24px;
+    min-height: 24px;
+    padding: 0;
+    margin: 0 0 2px 0;
+    border: none;
+    border-radius: 6px;
+    background-color: transparent;
+    background-image: none;
+    box-shadow: none;
+    color: @kanso_fg_muted;
+    transition: background-color 120ms ease, color 120ms ease;
+}
+
+.thunar button.kanso-pane-tab-arrow-prev {
+    margin-right: 4px;
+}
+
+.thunar button.kanso-pane-tab-arrow-next {
+    margin-left: 4px;
+}
+
+.thunar button.kanso-pane-tab-add {
+    margin-left: 4px;
+}
+
+.thunar button.kanso-pane-tab-arrow:hover:not(:disabled),
+.thunar button.kanso-pane-tab-add:hover:not(:disabled) {
+    background-color: @kanso_hover;
+    color: @kanso_fg;
+}
+
+.thunar button.kanso-pane-tab-arrow:active:not(:disabled),
+.thunar button.kanso-pane-tab-add:active:not(:disabled) {
+    background-color: alpha(@kanso_fg, 0.16);
+    color: @kanso_fg;
+}
+
+.thunar button.kanso-pane-tab-arrow:disabled {
+    color: alpha(@kanso_fg_muted, 0.35);
+}
+
+.thunar .split-view-inactive-pane .view {
+    background-color: alpha(@kanso_bg, 0.35);
+}
+
+/* Kanso standalone right-hand file preview pane (does not affect embedded bottom-left thumbnail) */
+.thunar .kanso-preview-pane,
+.thunar .kanso-preview-pane:backdrop,
+.thunar .kanso-preview-pane > viewport {
+    background-color: transparent;
+    border: none;
+}
+
+.thunar .kanso-preview-container {
+    padding: 16px 14px;
+}
+
+.thunar .kanso-preview-image {
+    margin-bottom: 14px;
+}
+
+.thunar .kanso-preview-text-card {
+    background-color: @kanso_bg_elevated;
+    border: 1px solid @kanso_border;
+    border-radius: 8px;
+    padding: 0;
+    margin-bottom: 14px;
+}
+
+.thunar .kanso-preview-text-scroll,
+.thunar .kanso-preview-text-scroll:backdrop,
+.thunar .kanso-preview-text-snippet,
+.thunar .kanso-preview-text-snippet:backdrop,
+.thunar .kanso-preview-text-snippet text,
+.thunar .kanso-preview-text-snippet:backdrop text {
+    background-color: transparent;
+    background-image: none;
+    border: none;
+}
+
+.thunar .kanso-preview-text-snippet,
+.thunar .kanso-preview-text-snippet text {
+    color: alpha(@kanso_fg, 0.90);
+}
+
+.thunar .kanso-preview-text-snippet.kanso-preview-text-empty,
+.thunar .kanso-preview-text-snippet.kanso-preview-text-empty text {
+    color: @kanso_fg_muted;
+}
+
+.thunar .kanso-preview-empty {
+    color: @kanso_fg_muted;
+    padding: 16px 12px;
+}
+
+.thunar .kanso-preview-header {
+    margin-bottom: 0;
+}
+
+.thunar .kanso-preview-title {
+    color: @kanso_fg;
+}
+
+.thunar .kanso-preview-subtitle {
+    color: @kanso_fg_muted;
+}
+
+.thunar .kanso-preview-separator {
+    background-color: @kanso_border;
+    min-height: 1px;
+    margin-top: 10px;
+    margin-bottom: 10px;
+}
+
+.thunar .kanso-preview-meta-key {
+    color: @kanso_fg_muted;
+}
+
+.thunar .kanso-preview-meta-value {
+    color: @kanso_fg;
+}
+
+.thunar .standard-view treeview.view header button,
+.thunar .standard-view treeview.view header button:active,
+.thunar .standard-view treeview.view header button:backdrop {
+    background-color: transparent;
+    color: @kanso_fg_muted;
+    border-bottom: 1px solid @kanso_border;
+}
+
+.thunar .standard-view treeview.view header button:hover {
+    background-color: @kanso_hover;
+    color: @kanso_fg;
+}
+
+/* Translucent selection & hover tokens shared with patched Thunar views */
+@define-color kanso_thunar_selected_bg          alpha(@kanso_accent, 0.22);
+@define-color kanso_thunar_selected_hover_bg    alpha(@kanso_accent, 0.25);
+@define-color kanso_thunar_selected_bg_backdrop alpha(@kanso_accent, 0.14);
+@define-color kanso_thunar_hover_bg             alpha(@kanso_accent, 0.20);
+@define-color kanso_thunar_hover_bg_backdrop    alpha(@kanso_accent, 0.12);
+
+/* Translucent alpha multipliers for user-applied folder/file highlight backgrounds */
+@define-color kanso_thunar_highlight_alpha          rgba(0, 0, 0, 0.25);
+@define-color kanso_thunar_highlight_alpha_backdrop rgba(0, 0, 0, 0.16);
+
+/* Thunar file & sidebar rows: +1px vertical pitch with a 1px transparent gap between hover/selection highlights */
+.thunar .standard-view treeview.view,
+.thunar .sidebar treeview.view,
+.thunar .shortcuts-pane treeview.view {
+    -GtkTreeView-vertical-separator: 3;
+}
+
+.thunar .standard-view treeview.view:hover:not(:drop(active)),
+.thunar .standard-view treeview.view:selected:not(:drop(active)),
+.thunar .sidebar treeview.view:hover:not(:drop(active)),
+.thunar .sidebar treeview.view:selected:not(:drop(active)),
+.thunar .shortcuts-pane treeview.view:hover:not(:drop(active)),
+.thunar .shortcuts-pane treeview.view:selected:not(:drop(active)) {
+    border-bottom: 1px solid transparent;
+    background-clip: padding-box;
+}
+
+/* Thunar file & sidebar hover/selection highlighters follow @kanso_accent */
+.thunar .standard-view treeview.view:not(:selected):hover {
+    background-color: alpha(@kanso_accent, 0.20);
+}
+
+.thunar .standard-view treeview.view:backdrop:not(:selected):hover {
+    background-color: alpha(@kanso_accent, 0.12);
+}
+
+.thunar .sidebar treeview.view:not(:selected):hover,
+.thunar .shortcuts-pane treeview.view:not(:selected):hover {
+    background-color: alpha(@kanso_accent, 0.18);
+}
+
+.thunar .sidebar treeview.view:backdrop:not(:selected):hover,
+.thunar .shortcuts-pane treeview.view:backdrop:not(:selected):hover {
+    background-color: alpha(@kanso_accent, 0.10);
+}
+
+.thunar .standard-view .view:selected,
+.thunar .standard-view .view:selected:focus,
+.thunar .sidebar treeview.view:selected,
+.thunar .sidebar treeview.view:selected:focus,
+.thunar .shortcuts-pane treeview.view:selected,
+.thunar .shortcuts-pane treeview.view:selected:focus {
+    background-color: alpha(@kanso_accent, 0.22);
+    color: @kanso_fg;
+}
+
+.thunar .standard-view .view:selected:hover,
+.thunar .sidebar treeview.view:selected:hover,
+.thunar .shortcuts-pane treeview.view:selected:hover {
+    background-color: alpha(@kanso_accent, 0.25);
+    color: @kanso_fg;
+}
+
+/* Fill full row width on focused Details view without double-alpha compositing */
+.thunar .standard-view treeview.view:selected:not(:backdrop),
+.thunar .standard-view treeview.view:selected:focus:not(:backdrop) {
+    background-color: transparent;
+    background-image: image(alpha(@kanso_accent, 0.22));
+}
+
+.thunar .standard-view treeview.view:selected:hover:not(:backdrop) {
+    background-color: transparent;
+    background-image: image(alpha(@kanso_accent, 0.25));
+}
+
+.thunar .standard-view .view:selected:backdrop,
+.thunar .sidebar treeview.view:selected:backdrop,
+.thunar .shortcuts-pane treeview.view:selected:backdrop {
+    background-color: alpha(@kanso_accent, 0.14);
+    background-image: none;
+    color: @kanso_fg;
+}
+
+/* Ensure interactive accents always follow @kanso_accent */
+scale highlight,
+progressbar progress,
+switch:checked,
+checkbutton check:checked,
+radiobutton radio:checked {
+    background-color: @kanso_accent;
+    border-color: @kanso_accent;
+}
+
+checkbutton check:checked,
+radiobutton radio:checked {
+    color: @kanso_accent_fg;
+}
+
+button.suggested-action {
+    background-color: @kanso_accent;
+    color: @kanso_accent_fg;
+    border-color: @kanso_accent;
+}

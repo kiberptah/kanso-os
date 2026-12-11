@@ -155,6 +155,48 @@ class TestUserConfigMigration(unittest.TestCase):
         self.assertLess(greeter_gate, call)
         self.assertLess(call, session.index("/usr/bin/wayfire"))
 
+    def test_migrates_legacy_gtk_css_and_settings_to_live_kanso_themes(self) -> None:
+        cfg = self.home / ".config"
+        (cfg / "gtk-3.0").mkdir(parents=True, exist_ok=True)
+        (cfg / "gtk-4.0").mkdir(parents=True, exist_ok=True)
+        (cfg / "kanso").mkdir(parents=True, exist_ok=True)
+
+        legacy_gtk3 = (
+            '@import url("../kanso/tokens.css");\n'
+            '@import url("../kanso/typography.css");\n'
+            '@import url("../kanso/extruded.css");\n'
+            "window.background { background-color: @kanso_bg; }\n"
+        )
+        (cfg / "gtk-3.0" / "gtk.css").write_text(legacy_gtk3, encoding="utf-8")
+        (cfg / "gtk-4.0" / "gtk.css").write_text(legacy_gtk3, encoding="utf-8")
+        legacy_ini = (
+            "[Settings]\n"
+            "gtk-theme-name=adw-gtk3-dark\n"
+            "gtk-application-prefer-dark-theme=1\n"
+            "gtk-font-name=Google Sans 10\n"
+        )
+        (cfg / "gtk-3.0" / "settings.ini").write_text(legacy_ini, encoding="utf-8")
+        (cfg / "gtk-4.0" / "settings.ini").write_text(legacy_ini, encoding="utf-8")
+
+        proc = self._run()
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+
+        # User gtk.css no longer freezes tokens.css at PRIORITY_USER
+        self.assertNotIn('@import url("../kanso/tokens.css")', (cfg / "gtk-3.0" / "gtk.css").read_text(encoding="utf-8"))
+        self.assertNotIn('@import url("../kanso/tokens.css")', (cfg / "gtk-4.0" / "gtk.css").read_text(encoding="utf-8"))
+        # Overlay CSS exists in ~/.config/kanso/gtk-{3.0,4.0}.css
+        self.assertTrue((cfg / "kanso" / "gtk-3.0.css").is_file())
+        self.assertTrue((cfg / "kanso" / "gtk-4.0.css").is_file())
+        # settings.ini migrated to Kanso-a-dark with prefer-dark=0
+        gtk3_ini = (cfg / "gtk-3.0" / "settings.ini").read_text(encoding="utf-8")
+        self.assertIn("gtk-theme-name=Kanso-a-dark\n", gtk3_ini)
+        self.assertIn("gtk-application-prefer-dark-theme=0\n", gtk3_ini)
+        # All 4 theme wrappers installed
+        for tname in ("Kanso-a", "Kanso-a-dark", "Kanso-b", "Kanso-b-dark"):
+            self.assertTrue((self.home / ".local" / "share" / "themes" / tname / "gtk-3.0" / "gtk.css").is_file())
+            self.assertTrue((self.home / ".local" / "share" / "themes" / tname / "gtk-4.0" / "gtk-dark.css").is_file())
+        self.assertTrue((self.state / "kanso" / "migrations" / "gtk-live-theme-overlay.done").is_file())
+
 
 if __name__ == "__main__":
     unittest.main()

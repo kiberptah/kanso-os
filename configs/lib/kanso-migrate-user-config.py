@@ -12,6 +12,12 @@ Migrations:
     [core]    close_top_view   = <super> KEY_Q ->  <super> KEY_Q | <alt> KEY_F4
     (Alt+F4 becomes a normal window close; force-kill moves to Super+Shift+Q.
     Alt+F4 is only added to close_top_view when no other binding still uses it.)
+  gtk-live-theme-overlay (kanso-desktop-config 0.1.0-178):
+    Moves Kanso's GTK3/GTK4 Acrylic overlay from ~/.config/gtk-{3.0,4.0}/gtk.css into
+    ~/.config/kanso/gtk-{3.0,4.0}.css imported by ~/.local/share/themes/Kanso-{a,b}{,-dark},
+    switches gtk-theme-name from adw-gtk3(-dark) to Kanso-a(-dark), and sets
+    gtk-application-prefer-dark-theme=0 so running GTK apps (Thunar, Firefox, etc.)
+    update Dark/Light mode and accent color live without restarting.
 
 A completed migration is recorded under $XDG_STATE_HOME/kanso/migrations/ so a
 user who later reverts a value on purpose is never migrated again.
@@ -22,11 +28,14 @@ from __future__ import annotations
 import argparse
 import os
 import re
+import shutil
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
 
 MIGRATION_ALTF4 = "wayfire-altf4-close"
+MIGRATION_GTK_LIVE_THEME = "gtk-live-theme-overlay"
 
 OLD_KILL_APP = "<alt> KEY_F4"
 NEW_KILL_APP = "<super> <shift> KEY_Q"
@@ -116,8 +125,12 @@ def migrate_wayfire_altf4(data: bytes) -> tuple[bytes, list[str]]:
 
 def atomic_write_bytes(path: Path, data: bytes) -> None:
     """Atomically replace the symlink-resolved target of `path`, keeping its mode."""
+    path.parent.mkdir(parents=True, exist_ok=True)
     target = Path(os.path.realpath(path))
-    mode = target.stat().st_mode & 0o7777
+    try:
+        mode = target.stat().st_mode & 0o7777
+    except FileNotFoundError:
+        mode = 0o644
     fd, tmp_name = tempfile.mkstemp(prefix=f".{target.name}.", suffix=".tmp", dir=str(target.parent))
     try:
         with os.fdopen(fd, "wb") as handle:
@@ -134,6 +147,175 @@ def atomic_write_bytes(path: Path, data: bytes) -> None:
         raise
 
 
+def _gtk_stub_css(gtk_ver: str) -> bytes:
+    return (
+        f"/* Kanso OS — User {gtk_ver.upper()} overrides.\n"
+        f" * Kanso's live-reloading Acrylic overlay is imported by the active Kanso-{{a,b}}{{,-dark}}\n"
+        f" * GTK theme (~/.local/share/themes/) from ~/.config/kanso/{gtk_ver}.css so running GTK apps\n"
+        f" * (such as Thunar and Firefox) pick up Dark/Light mode and accent color changes live\n"
+        f" * without restarting. Do not @import ../kanso/tokens.css here (GTK loads user gtk.css once\n"
+        f" * at startup and never reloads it).\n"
+        f" */\n"
+    ).encode("utf-8")
+
+
+def _ensure_kanso_theme_wrappers(themes_root: Path, dry_run: bool, changes: list[str]) -> None:
+    for slot in ("a", "b"):
+        for variant in ("dark", "light"):
+            name = f"Kanso-{slot}-dark" if variant == "dark" else f"Kanso-{slot}"
+            tdir = themes_root / name
+            index_path = tdir / "index.theme"
+            index_bytes = (
+                "[Desktop Entry]\n"
+                "Type=X-GNOME-Metatheme\n"
+                f"Name={name}\n"
+                f"Comment=Kanso OS Live-Reloading Acrylic GTK Theme ({variant}, slot {slot})\n"
+                "Encoding=UTF-8\n\n"
+                "[X-GNOME-Metatheme]\n"
+                f"GtkTheme={name}\n"
+                f"IconTheme={'Kanso-Dark' if variant == 'dark' else 'Kanso-Light'}\n"
+                "CursorTheme=phinger-cursors-dark\n"
+            ).encode("utf-8")
+            if not index_path.is_file() or index_path.read_bytes() != index_bytes:
+                changes.append(f"install {index_path}")
+                if not dry_run:
+                    atomic_write_bytes(index_path, index_bytes)
+            for gtk_ver in ("gtk-3.0", "gtk-4.0"):
+                gdir = tdir / gtk_ver
+                dark_bytes = (
+                    f'@import url("file:///usr/share/themes/adw-gtk3-dark/{gtk_ver}/gtk.css");\n'
+                    '@import url("../../../../../.config/kanso/tokens-dark.css");\n'
+                    f'@import url("../../../../../.config/kanso/{gtk_ver}.css");\n'
+                ).encode("utf-8")
+                light_bytes = (
+                    f'@import url("file:///usr/share/themes/adw-gtk3/{gtk_ver}/gtk.css");\n'
+                    '@import url("../../../../../.config/kanso/tokens-light.css");\n'
+                    f'@import url("../../../../../.config/kanso/{gtk_ver}.css");\n'
+                ).encode("utf-8")
+                gtk_bytes = dark_bytes if variant == "dark" else light_bytes
+                for fname, payload in (("gtk.css", gtk_bytes), ("gtk-dark.css", dark_bytes)):
+                    fpath = gdir / fname
+                    if not fpath.is_file() or fpath.read_bytes() != payload:
+                        changes.append(f"install {fpath}")
+                        if not dry_run:
+                            atomic_write_bytes(fpath, payload)
+
+
+def _migrate_gtk_settings_ini(data: bytes) -> tuple[bytes, list[str]]:
+    ini = _IniLines(data)
+    changes: list[str] = []
+    theme = ini.find("Settings", "gtk-theme-name")
+    if theme is not None:
+        idx, match = theme
+        val = match.group("value").decode("utf-8", "replace").strip()
+        if val == "adw-gtk3-dark":
+            ini.set_value(idx, match, "Kanso-a-dark")
+            changes.append("[Settings] gtk-theme-name: adw-gtk3-dark -> Kanso-a-dark")
+        elif val == "adw-gtk3":
+            ini.set_value(idx, match, "Kanso-a")
+            changes.append("[Settings] gtk-theme-name: adw-gtk3 -> Kanso-a")
+    prefer_dark = ini.find("Settings", "gtk-application-prefer-dark-theme")
+    if prefer_dark is not None:
+        idx, match = prefer_dark
+        val = match.group("value").decode("utf-8", "replace").strip().lower()
+        if val in ("1", "true"):
+            ini.set_value(idx, match, "0")
+            changes.append("[Settings] gtk-application-prefer-dark-theme: 1 -> 0")
+    return ini.data(), changes
+
+
+def run_gtk_live_theme_migration(
+    config_home: Path,
+    home_dir: Path,
+    state_dir: Path,
+    dry_run: bool,
+    quiet: bool,
+    skel_config_dir: Path = Path("/etc/skel/.config"),
+) -> int:
+    marker = state_dir / f"{MIGRATION_GTK_LIVE_THEME}.done"
+    if marker.exists():
+        return 0
+    if not (config_home / "gtk-3.0").is_dir() and not (config_home / "kanso").is_dir():
+        return 0
+
+    changes: list[str] = []
+
+    for gtk_ver in ("gtk-3.0", "gtk-4.0"):
+        user_css = config_home / gtk_ver / "gtk.css"
+        kanso_overlay = config_home / "kanso" / f"{gtk_ver}.css"
+        skel_overlay = skel_config_dir / "kanso" / f"{gtk_ver}.css"
+
+        if user_css.is_file():
+            raw = user_css.read_text(encoding="utf-8", errors="replace")
+            if '@import url("../kanso/tokens.css");' in raw:
+                if not kanso_overlay.is_file():
+                    if skel_overlay.is_file():
+                        overlay_bytes = skel_overlay.read_bytes()
+                    else:
+                        migrated = raw.replace('@import url("../kanso/tokens.css");\n', "")
+                        migrated = migrated.replace('@import url("../kanso/typography.css");', '@import url("typography.css");')
+                        migrated = migrated.replace('@import url("../kanso/extruded.css");', '@import url("extruded.css");')
+                        overlay_bytes = migrated.encode("utf-8")
+                    changes.append(f"create {kanso_overlay}")
+                    if not dry_run:
+                        atomic_write_bytes(kanso_overlay, overlay_bytes)
+                changes.append(f"replace legacy {user_css} with live-theme stub")
+                if not dry_run:
+                    atomic_write_bytes(user_css, _gtk_stub_css(gtk_ver))
+        elif not kanso_overlay.is_file() and skel_overlay.is_file():
+            changes.append(f"seed {kanso_overlay}")
+            if not dry_run:
+                atomic_write_bytes(kanso_overlay, skel_overlay.read_bytes())
+
+        ini_path = config_home / gtk_ver / "settings.ini"
+        if ini_path.is_file():
+            raw_ini = ini_path.read_bytes()
+            new_ini, ini_changes = _migrate_gtk_settings_ini(raw_ini)
+            for c in ini_changes:
+                changes.append(f"{ini_path}: {c}")
+            if not dry_run and new_ini != raw_ini:
+                atomic_write_bytes(ini_path, new_ini)
+
+    themes_root = home_dir / ".local" / "share" / "themes"
+    _ensure_kanso_theme_wrappers(themes_root, dry_run, changes)
+
+    if not dry_run and home_dir.resolve() == Path.home().resolve() and shutil.which("gsettings"):
+        proc = subprocess.run(
+            ["gsettings", "get", "org.gnome.desktop.interface", "gtk-theme"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if proc.returncode == 0:
+            cur = proc.stdout.strip().strip("'\"")
+            if cur == "adw-gtk3-dark":
+                subprocess.run(
+                    ["gsettings", "set", "org.gnome.desktop.interface", "gtk-theme", "Kanso-a-dark"],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    check=False,
+                )
+            elif cur == "adw-gtk3":
+                subprocess.run(
+                    ["gsettings", "set", "org.gnome.desktop.interface", "gtk-theme", "Kanso-a"],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    check=False,
+                )
+
+    if dry_run:
+        for change in changes:
+            print(f"[DRY-RUN] {change}")
+        return 0
+
+    if not quiet:
+        for change in changes:
+            print(f"kanso-migrate-user-config: {change}")
+    state_dir.mkdir(parents=True, exist_ok=True)
+    marker.write_text("1\n", encoding="utf-8")
+    return 0
+
+
 def _default_wayfire_ini() -> Path:
     config_home = os.environ.get("XDG_CONFIG_HOME") or str(Path.home() / ".config")
     return Path(config_home) / "wayfire.ini"
@@ -146,26 +328,24 @@ def _default_state_dir() -> Path:
 
 def run(wayfire_ini: Path, state_dir: Path, dry_run: bool, quiet: bool) -> int:
     marker = state_dir / f"{MIGRATION_ALTF4}.done"
-    if marker.exists():
-        return 0
-    if not wayfire_ini.is_file():
-        # No user config yet (Wayfire defaults / future skel copy already carry the new
-        # bindings); leave the marker unset so a later login can still migrate.
-        return 0
-
-    data = wayfire_ini.read_bytes()
-    new_data, changes = migrate_wayfire_altf4(data)
-    if dry_run:
-        for change in changes:
-            print(f"[DRY-RUN] {wayfire_ini}: {change}")
-        return 0
-    if new_data != data:
-        atomic_write_bytes(wayfire_ini, new_data)
-        if not quiet:
+    if not marker.exists() and wayfire_ini.is_file():
+        data = wayfire_ini.read_bytes()
+        new_data, changes = migrate_wayfire_altf4(data)
+        if dry_run:
             for change in changes:
-                print(f"kanso-migrate-user-config: {wayfire_ini}: {change}")
-    state_dir.mkdir(parents=True, exist_ok=True)
-    marker.write_text("1\n", encoding="utf-8")
+                print(f"[DRY-RUN] {wayfire_ini}: {change}")
+        else:
+            if new_data != data:
+                atomic_write_bytes(wayfire_ini, new_data)
+                if not quiet:
+                    for change in changes:
+                        print(f"kanso-migrate-user-config: {wayfire_ini}: {change}")
+            state_dir.mkdir(parents=True, exist_ok=True)
+            marker.write_text("1\n", encoding="utf-8")
+
+    config_home = wayfire_ini.parent
+    home_dir = config_home.parent
+    run_gtk_live_theme_migration(config_home, home_dir, state_dir, dry_run, quiet)
     return 0
 
 

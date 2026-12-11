@@ -8,7 +8,8 @@ button-layout=':minimize,maximize,close'
 
 [org.gnome.desktop.interface]
 color-scheme='prefer-dark'
-gtk-theme='adw-gtk3-dark'
+accent-color='pink'
+gtk-theme='Kanso-a-dark'
 icon-theme='Kanso-Dark'
 cursor-theme='phinger-cursors-dark'
 cursor-size=20

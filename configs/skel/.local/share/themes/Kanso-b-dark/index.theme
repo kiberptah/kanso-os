@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=X-GNOME-Metatheme
+Name=Kanso-b-dark
+Comment=Kanso OS Live-Reloading Acrylic GTK Theme (dark, slot b)
+Encoding=UTF-8
+
+[X-GNOME-Metatheme]
+GtkTheme=Kanso-b-dark
+IconTheme=Kanso-Dark
+CursorTheme=phinger-cursors-dark

@@ -60,8 +60,8 @@ class TestKansoTypography(unittest.TestCase):
         self.assertIn("bg_text_color = 0.640 0.640 0.640 0.600", wf_text)
 
     def test_gtk3_and_gtk4_parse_typography_and_overlays_without_errors(self) -> None:
-        gtk3_css = REPO_ROOT / "configs/skel/.config/gtk-3.0/gtk.css"
-        gtk4_css = REPO_ROOT / "configs/skel/.config/gtk-4.0/gtk.css"
+        gtk3_css = REPO_ROOT / "configs/skel/.config/kanso/gtk-3.0.css"
+        gtk4_css = REPO_ROOT / "configs/skel/.config/kanso/gtk-4.0.css"
         typo_css = REPO_ROOT / "configs/skel/.config/kanso/typography.css"
 
         for gtk_ver, target in (("3.0", gtk3_css), ("3.0", typo_css), ("4.0", gtk4_css), ("4.0", typo_css)):

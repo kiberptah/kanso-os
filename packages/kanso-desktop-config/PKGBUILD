@@ -2,7 +2,7 @@
 
 pkgname=kanso-desktop-config
 pkgver=0.1.0
-pkgrel=177
+pkgrel=178
 pkgdesc='Kanso OS turnkey /etc/skel desktop configs, dual Dark/Light Acrylic themes, greetd-regreet templates, and kanso-theme-toggle'
 arch=('any')
 url='https://github.com/kiberptah/kanso-os'
@@ -95,6 +95,36 @@ package() {
   install -Dm644 "${src}/wallpapers/kanso-light.png" \
     "${pkgdir}/usr/share/backgrounds/kanso/kanso-light.png"
   python3 "${src}/icons/build-themes.py" "${src}/icons" "${pkgdir}/usr/share/icons"
+
+  # 4b. System-wide fallback Kanso-{a,b}{,-dark} GTK3/GTK4 themes (user ~/.local/share/themes overrides first)
+  for _slot in a b; do
+    for _variant in dark light; do
+      if [ "${_variant}" = "dark" ]; then
+        _tname="Kanso-${_slot}-dark"
+        _base="adw-gtk3-dark"
+        _tok="tokens-dark.css"
+      else
+        _tname="Kanso-${_slot}"
+        _base="adw-gtk3"
+        _tok="tokens-light.css"
+      fi
+      install -Dm644 "${src}/skel/.local/share/themes/${_tname}/index.theme" \
+        "${pkgdir}/usr/share/themes/${_tname}/index.theme"
+      for _gver in gtk-3.0 gtk-4.0; do
+        install -dm755 "${pkgdir}/usr/share/themes/${_tname}/${_gver}"
+        cat > "${pkgdir}/usr/share/themes/${_tname}/${_gver}/gtk.css" <<EOF
+@import url("file:///usr/share/themes/${_base}/${_gver}/gtk.css");
+@import url("file:///etc/skel/.config/kanso/${_tok}");
+@import url("file:///etc/skel/.config/kanso/${_gver}.css");
+EOF
+        cat > "${pkgdir}/usr/share/themes/${_tname}/${_gver}/gtk-dark.css" <<EOF
+@import url("file:///usr/share/themes/adw-gtk3-dark/${_gver}/gtk.css");
+@import url("file:///etc/skel/.config/kanso/tokens-dark.css");
+@import url("file:///etc/skel/.config/kanso/${_gver}.css");
+EOF
+      done
+    done
+  done
 
   # 5. Atomic Dark <-> Light switcher CLI, Wayfire session/fade/lock wrappers & login profile hook
   install -Dm755 "${src}/bin/kanso-theme-toggle" \

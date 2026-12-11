@@ -12,7 +12,7 @@ THUNAR_DIR = REPO_ROOT / "packages" / "thunar"
 THUNAR_PKGBUILD = THUNAR_DIR / "PKGBUILD"
 COMPACT_TABS_PATCH = THUNAR_DIR / "compact-notebook-tabs.patch"
 SMOOTH_TABS_PATCH = THUNAR_DIR / "smooth-pane-tabs.patch"
-GTK3_CSS = REPO_ROOT / "configs" / "skel" / ".config" / "gtk-3.0" / "gtk.css"
+GTK3_CSS = REPO_ROOT / "configs" / "skel" / ".config" / "kanso" / "gtk-3.0.css"
 
 
 class TestThunarNativeTabsStyling(unittest.TestCase):

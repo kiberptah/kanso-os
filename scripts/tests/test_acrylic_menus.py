@@ -69,8 +69,8 @@ class AcrylicContextMenuTests(unittest.TestCase):
         self.assertIn("@define-color kanso_outline      rgba(0, 0, 0, 0.00);", light)
 
     def test_gtk_sfwbar_and_shell_overlays_have_acrylic_outline_and_top_bevel(self) -> None:
-        gtk3 = (REPO_ROOT / "configs/skel/.config/gtk-3.0/gtk.css").read_text(encoding="utf-8")
-        gtk4 = (REPO_ROOT / "configs/skel/.config/gtk-4.0/gtk.css").read_text(encoding="utf-8")
+        gtk3 = (REPO_ROOT / "configs/skel/.config/kanso/gtk-3.0.css").read_text(encoding="utf-8")
+        gtk4 = (REPO_ROOT / "configs/skel/.config/kanso/gtk-4.0.css").read_text(encoding="utf-8")
         sfwbar = (REPO_ROOT / "configs/skel/.config/sfwbar/sfwbar.config").read_text(encoding="utf-8")
         notifications = (
             REPO_ROOT / "apps/kanso-notifications/crates/kanso-notifications-ui/src/style.rs"
@@ -179,10 +179,10 @@ class AcrylicContextMenuTests(unittest.TestCase):
             "  box-shadow: inset 0 2px 0 @kanso_top_bevel;",
             sfwbar,
         )
-        gtk3 = (REPO_ROOT / "configs/skel/.config/gtk-3.0/gtk.css").read_text(encoding="utf-8")
-        gtk4 = (REPO_ROOT / "configs/skel/.config/gtk-4.0/gtk.css").read_text(encoding="utf-8")
-        self.assertIn('@import url("../kanso/extruded.css");', gtk3)
-        self.assertIn('@import url("../kanso/extruded.css");', gtk4)
+        gtk3 = (REPO_ROOT / "configs/skel/.config/kanso/gtk-3.0.css").read_text(encoding="utf-8")
+        gtk4 = (REPO_ROOT / "configs/skel/.config/kanso/gtk-4.0.css").read_text(encoding="utf-8")
+        self.assertIn('@import url("extruded.css");', gtk3)
+        self.assertIn('@import url("extruded.css");', gtk4)
         self.assertNotIn("bar-docked", gtk3)
         self.assertIn(
             "popover.background,\nmenu,\n.context-menu {\n"
