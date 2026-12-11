@@ -419,7 +419,7 @@ pub fn resolve_anchor_geometry(hints: &TaskbarHints) -> AnchorGeometry {
     match hints.edge {
         TaskbarEdge::Bottom => AnchorGeometry {
             edge: TaskbarEdge::Bottom,
-            layer: hints.layer,
+            layer: SurfaceLayer::Overlay,
             anchor_left: false,
             anchor_right: true,
             anchor_top: false,
@@ -434,7 +434,7 @@ pub fn resolve_anchor_geometry(hints: &TaskbarHints) -> AnchorGeometry {
         },
         TaskbarEdge::Top => AnchorGeometry {
             edge: TaskbarEdge::Top,
-            layer: hints.layer,
+            layer: SurfaceLayer::Overlay,
             anchor_left: false,
             anchor_right: true,
             anchor_top: true,
@@ -449,7 +449,7 @@ pub fn resolve_anchor_geometry(hints: &TaskbarHints) -> AnchorGeometry {
         },
         TaskbarEdge::Right => AnchorGeometry {
             edge: TaskbarEdge::Right,
-            layer: hints.layer,
+            layer: SurfaceLayer::Overlay,
             anchor_left: false,
             anchor_right: true,
             anchor_top: false,
@@ -464,7 +464,7 @@ pub fn resolve_anchor_geometry(hints: &TaskbarHints) -> AnchorGeometry {
         },
         TaskbarEdge::Left => AnchorGeometry {
             edge: TaskbarEdge::Left,
-            layer: hints.layer,
+            layer: SurfaceLayer::Overlay,
             anchor_left: true,
             anchor_right: false,
             anchor_top: false,
@@ -646,6 +646,7 @@ window { min-height: 48px; }
             };
             let geo = resolve_anchor_geometry(&hints);
             assert_eq!(geo.edge, edge);
+            assert_eq!(geo.layer, SurfaceLayer::Overlay);
             let toast = resolve_toast_anchor_geometry(&hints, ToastCorner::BottomRight, 12);
             assert!(toast.anchor_bottom);
             assert!(toast.anchor_right);

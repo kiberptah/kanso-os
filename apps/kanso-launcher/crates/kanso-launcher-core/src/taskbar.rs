@@ -386,7 +386,7 @@ pub fn resolve_anchor_geometry(cfg: &LauncherConfig, hints: &TaskbarHints) -> An
     match edge {
         TaskbarEdge::Bottom => AnchorGeometry {
             edge,
-            layer: hints.layer,
+            layer: SurfaceLayer::Overlay,
             anchor_left: true,
             anchor_right: false,
             anchor_top: false,
@@ -401,7 +401,7 @@ pub fn resolve_anchor_geometry(cfg: &LauncherConfig, hints: &TaskbarHints) -> An
         },
         TaskbarEdge::Top => AnchorGeometry {
             edge,
-            layer: hints.layer,
+            layer: SurfaceLayer::Overlay,
             anchor_left: true,
             anchor_right: false,
             anchor_top: true,
@@ -416,7 +416,7 @@ pub fn resolve_anchor_geometry(cfg: &LauncherConfig, hints: &TaskbarHints) -> An
         },
         TaskbarEdge::Left => AnchorGeometry {
             edge,
-            layer: hints.layer,
+            layer: SurfaceLayer::Overlay,
             anchor_left: true,
             anchor_right: false,
             anchor_top: true,
@@ -431,7 +431,7 @@ pub fn resolve_anchor_geometry(cfg: &LauncherConfig, hints: &TaskbarHints) -> An
         },
         TaskbarEdge::Right => AnchorGeometry {
             edge,
-            layer: hints.layer,
+            layer: SurfaceLayer::Overlay,
             anchor_left: false,
             anchor_right: true,
             anchor_top: true,
@@ -481,6 +481,7 @@ window { min-height: 69px; }
         let cfg = LauncherConfig::default();
         let hints = TaskbarHints::default();
         let geo = resolve_anchor_geometry(&cfg, &hints);
+        assert_eq!(geo.layer, SurfaceLayer::Overlay);
         assert!(geo.anchor_bottom && geo.anchor_left);
         assert!(!geo.anchor_top && !geo.anchor_right);
         assert_eq!(geo.margin_bottom, 0);

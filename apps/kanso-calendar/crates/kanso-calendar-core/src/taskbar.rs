@@ -614,7 +614,7 @@ pub fn resolve_anchor_geometry(hints: &TaskbarHints) -> AnchorGeometry {
 
     AnchorGeometry {
         edge: hints.edge,
-        layer: hints.layer,
+        layer: SurfaceLayer::Overlay,
         anchor_left,
         anchor_right,
         anchor_top,
@@ -708,6 +708,7 @@ bar {
         // 1920 - 340 = 1580 <= 1700 -> snapping flush to the right screen edge still
         // covers the entire clock widget [1700, 1840], so attach flush & square top-right.
         let geo = resolve_aligned_anchor_geometry(&hints, Some(&widget), 340, 360);
+        assert_eq!(geo.layer, SurfaceLayer::Overlay);
         assert!(geo.anchor_right && !geo.anchor_left);
         assert!(!geo.rail_on_left());
         assert_eq!(geo.margin_right, 0);

@@ -2155,7 +2155,7 @@ fn enable_rgba_visual(win: &Window) {
     win.set_app_paintable(true);
 }
 
-fn build_backdrop() -> Window {
+fn build_backdrop(layer: layer_shell::Layer) -> Window {
     let win = Window::new(WindowType::Toplevel);
     win.set_title(BACKDROP_NAMESPACE);
     win.set_decorated(false);
@@ -2169,7 +2169,7 @@ fn build_backdrop() -> Window {
     if layer_shell::is_supported() {
         layer_shell::init_for_window(&win);
         layer_shell::set_namespace(&win, BACKDROP_NAMESPACE);
-        layer_shell::set_layer(&win, layer_shell::Layer::Top);
+        layer_shell::set_layer(&win, layer);
         layer_shell::set_exclusive_zone(&win, 0);
         layer_shell::set_keyboard_mode(&win, KeyboardMode::None);
         for edge in [Edge::Top, Edge::Bottom, Edge::Left, Edge::Right] {
@@ -2234,7 +2234,7 @@ pub fn run_daemon(paths: KansoCalendarPaths, show_on_start: bool) -> ExitCode {
     let zone_catalog = load_zone_catalog();
     let provider = create_provider(&paths, &anchor);
 
-    let backdrop = build_backdrop();
+    let backdrop = build_backdrop(layer_shell::surface_layer_to_layer(anchor.layer));
 
     let window = Window::new(WindowType::Toplevel);
     window.set_decorated(false);
