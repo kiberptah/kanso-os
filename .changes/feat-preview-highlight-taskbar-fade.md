@@ -1,0 +1,1 @@
+- **feat(sfwbar):** Add a smooth cosine fade-out gradient towards the taskbar seam on extruded window preview hover and focused highlights (supporting bottom, top, left, and right taskbar edges across both single-window and multi-window previews).

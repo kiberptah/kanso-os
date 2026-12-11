@@ -167,7 +167,7 @@
        return;
      }
    }
-@@ -1886,6 +1894,383 @@
+@@ -1886,6 +1894,423 @@
    return FALSE;
  }
  
@@ -358,6 +358,34 @@
 +  cairo_pattern_destroy(pat);
 +}
 +
++static cairo_pattern_t *winpreview_create_seam_fade_mask ( gdouble px,
++    gdouble py, gdouble pw, gdouble ph, gboolean seam_top, gboolean seam_left,
++    gboolean seam_right )
++{
++  const gdouble fade_start = 0.25;
++  cairo_pattern_t *mask;
++  gint k;
++
++  if(seam_top)
++    mask = cairo_pattern_create_linear(0.0, py + ph, 0.0, py);
++  else if(seam_left)
++    mask = cairo_pattern_create_linear(px + pw, 0.0, px, 0.0);
++  else if(seam_right)
++    mask = cairo_pattern_create_linear(px, 0.0, px + pw, 0.0);
++  else
++    mask = cairo_pattern_create_linear(0.0, py, 0.0, py + ph);
++
++  cairo_pattern_add_color_stop_rgba(mask, 0.0, 1.0, 1.0, 1.0, 1.0);
++  for(k = 0; k <= 8; k++)
++  {
++    gdouble u = (gdouble)k / 8.0;
++    gdouble stop = fade_start + (1.0 - fade_start) * u;
++    gdouble alpha = 0.5 + 0.5 * cos(G_PI * u);
++    cairo_pattern_add_color_stop_rgba(mask, stop, 1.0, 1.0, 1.0, alpha);
++  }
++  return mask;
++}
++
 +static void preview_box_draw_surface_highlights_cb ( GtkWidget *surface,
 +    cairo_t *cr, gdouble x, gdouble y, gdouble w, gdouble h,
 +    gdouble content_alpha, gpointer data )
@@ -506,6 +534,9 @@
 +  horizontal = (gtk_orientable_get_orientation(GTK_ORIENTABLE(surface)) ==
 +      GTK_ORIENTATION_HORIZONTAL);
 +
++  if(!is_floating)
++    cairo_push_group(cr);
++
 +  for(iter = active_cards; iter; iter = g_list_next(iter))
 +  {
 +    preview_card_t *card = iter->data;
@@ -524,6 +555,15 @@
 +    if(is_hover)
 +      winpreview_paint_card_surface_highlight(cr, surface, iter,
 +          px, py, pw, ph, horizontal, &hover_col, content_alpha);
++  }
++
++  if(!is_floating)
++  {
++    cairo_pattern_t *seam_fade = winpreview_create_seam_fade_mask(
++        px, py, pw, ph, seam_top, seam_left, seam_right);
++    cairo_pop_group_to_source(cr);
++    cairo_mask(cr, seam_fade);
++    cairo_pattern_destroy(seam_fade);
 +  }
 +}
 +
@@ -551,7 +591,7 @@
  static void winpreview_ensure_window ( void )
  {
    GdkScreen *screen;
-@@ -1942,6 +2327,8 @@
+@@ -1942,6 +2367,8 @@
    g_signal_connect(preview_win, "draw",
        G_CALLBACK(preview_win_draw_cb), NULL);
    kanso_extrude_anim_attach_surface(preview_win, preview_box);
@@ -560,7 +600,7 @@
    g_signal_connect(preview_win, "enter-notify-event",
        G_CALLBACK(preview_win_enter_cb), NULL);
    g_signal_connect(preview_win, "leave-notify-event",
-@@ -2147,12 +2534,6 @@
+@@ -2147,12 +2574,6 @@
    }
    cairo_restore(cr);
  
@@ -573,7 +613,7 @@
    return TRUE;
  }
  
-@@ -2429,6 +2810,9 @@
+@@ -2429,6 +2850,9 @@
  
    card->card_box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 6);
    gtk_widget_set_name(card->card_box, "taskbar_preview_card");

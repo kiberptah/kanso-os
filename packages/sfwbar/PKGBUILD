@@ -142,7 +142,8 @@
 #   - preview-surface-highlight.patch: paint window preview hover/focused
 #     highlights directly onto the extruded preview surface (strictly clipped
 #     inside the 1px outline and 2px inset bevel, with smooth cosine edge
-#     fade-out between sibling windows in multi-window previews) and remove the
+#     fade-out between sibling windows in multi-window previews and a smooth
+#     cosine fade-out gradient towards the taskbar seam) and remove the
 #     separate hairline outline around window content thumbnails
 #   - extruded-bar-tooltips.patch: unify taskbar/widget hover tooltips
 #     (bartooltip) onto Kanso OS's shared extruded surface primitive
@@ -156,7 +157,7 @@
 
 pkgname=sfwbar
 pkgver=1.0_beta17
-pkgrel=1.104
+pkgrel=1.105
 pkgdesc='S* Floating Window taskBar with Kanso OS live drag-reorder, hover window previews, and pinned apps'
 arch=('x86_64')
 url='https://github.com/LBCrion/sfwbar'
@@ -269,7 +270,7 @@ sha256sums=(
   '4b1438a0f5abe96d9d92c386a81220b5f946e781beb656dfd0220359673ba9b5'
   '6c284bcdcff01fc90de9ed960f840b28bd8c88289b3c27cfb0c68cb71f70ce0e'
   'eb0eebd124f38536844e85fbcc6fd3aa8749e8c5f110fadc5d7d85e5b9e67d13'
-  'f3262968b6a101e3c449046498c5da53dad04dc961ac16d7525184766f9ed131'
+  'd4537294460b425eb9ab636dc1ba4d92c67f996da845cb35b113e48f88fe846e'
   '23889a4c1546ed3eae85c2c90d25009e3aff28e20ae3258688aa115dd92a1a43'
 )
 
