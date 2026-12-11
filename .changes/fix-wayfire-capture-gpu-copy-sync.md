@@ -1,0 +1,1 @@
+- Fixed taskbar window previews showing an empty grey card until fully extruded on NVIDIA: the ext-toplevel capture source now waits for the GPU copy into the client DMA-BUF (`glFinish`) before sending `ready`, since neither wlroots nor the NVIDIA driver attaches a fence to the shared buffer.

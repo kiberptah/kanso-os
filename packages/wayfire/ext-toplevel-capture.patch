@@ -2,9 +2,10 @@ diff --git a/plugins/protocols/ext-toplevel.cpp b/plugins/protocols/ext-toplevel
 index 1861846..3cdc5e4 100644
 --- a/plugins/protocols/ext-toplevel.cpp
 +++ b/plugins/protocols/ext-toplevel.cpp
-@@ -1,10 +1,19 @@
+@@ -1,10 +1,20 @@
  #include "wayfire/core.hpp"
  #include "wayfire/debug.hpp"
++#include "wayfire/opengl.hpp"
 +#include "wayfire/render.hpp"
 +#include "wayfire/render-manager.hpp"
 +#include "wayfire/scene-operations.hpp"
@@ -22,7 +23,7 @@ index 1861846..3cdc5e4 100644
  #include <wayfire/plugin.hpp>
  #include <wayfire/nonstd/wlroots-full.hpp>
  #include <wayfire/toplevel-view.hpp>
-@@ -16,9 +25,579 @@
+@@ -16,9 +26,584 @@
  
  extern "C"
  {
@@ -107,6 +108,11 @@ index 1861846..3cdc5e4 100644
 +        auto *ev = reinterpret_cast<frame_event_t*>(base_event);
 +        if (wlr_ext_image_copy_capture_frame_v1_copy_buffer(frame, ev->buffer, wf::get_core().renderer))
 +        {
++            // wlroots submits the blit into the client's DMA-BUF without a fence, and the
++            // NVIDIA driver attaches no implicit dma-buf fence either, so a client sampling
++            // the buffer right after `ready` reads a half-written (transparent) image.
++            // Wait for the GPU copy to finish before signalling ready.
++            wf::gles::run_in_context_if_gles([] { GL_CALL(glFinish()); });
 +            wlr_ext_image_copy_capture_frame_v1_ready(frame, WL_OUTPUT_TRANSFORM_NORMAL, &ev->when);
 +        }
 +    }
@@ -602,7 +608,7 @@ index 1861846..3cdc5e4 100644
  class wayfire_foreign_toplevel;
  using foreign_toplevel_map_type = std::map<wayfire_toplevel_view, std::unique_ptr<wayfire_foreign_toplevel>>;
  
-@@ -63,10 +642,26 @@ class wayfire_ext_foreign_toplevel
+@@ -63,10 +648,26 @@ class wayfire_ext_foreign_toplevel
  
      virtual ~wayfire_ext_foreign_toplevel()
      {
@@ -629,7 +635,7 @@ index 1861846..3cdc5e4 100644
    protected:
      virtual void init_request_handlers()
      {
-@@ -118,6 +713,8 @@ class wayfire_ext_foreign_toplevel
+@@ -118,6 +719,8 @@ class wayfire_ext_foreign_toplevel
      {
          toplevel_send_state();
      };
@@ -638,7 +644,7 @@ index 1861846..3cdc5e4 100644
  };
  
  class wayfire_ext_foreign_toplevel_protocol_impl : public wf::plugin_interface_t
-@@ -132,11 +729,34 @@ class wayfire_ext_foreign_toplevel_protocol_impl : public wf::plugin_interface_t
+@@ -132,11 +735,34 @@ class wayfire_ext_foreign_toplevel_protocol_impl : public wf::plugin_interface_t
              return;
          }
  
@@ -673,7 +679,7 @@ index 1861846..3cdc5e4 100644
              wf::view_mapped_signal data{};
              data.view = view;
              on_view_mapped.emit(&data);
-@@ -145,10 +765,12 @@ class wayfire_ext_foreign_toplevel_protocol_impl : public wf::plugin_interface_t
+@@ -145,10 +771,12 @@ class wayfire_ext_foreign_toplevel_protocol_impl : public wf::plugin_interface_t
  
      void fini() override
      {
@@ -687,7 +693,7 @@ index 1861846..3cdc5e4 100644
      }
  
      bool is_unloadable() override
-@@ -161,6 +783,18 @@ class wayfire_ext_foreign_toplevel_protocol_impl : public wf::plugin_interface_t
+@@ -161,6 +789,18 @@ class wayfire_ext_foreign_toplevel_protocol_impl : public wf::plugin_interface_t
      {
          if (auto toplevel = wf::toplevel_cast(ev->view))
          {
@@ -706,7 +712,7 @@ index 1861846..3cdc5e4 100644
              struct wlr_ext_foreign_toplevel_handle_v1_state new_state;
              get_state(toplevel, &new_state);
  
-@@ -171,17 +805,28 @@ class wayfire_ext_foreign_toplevel_protocol_impl : public wf::plugin_interface_t
+@@ -171,17 +811,28 @@ class wayfire_ext_foreign_toplevel_protocol_impl : public wf::plugin_interface_t
                  return;
              }
  
