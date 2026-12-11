@@ -1,8 +1,8 @@
 diff --git a/metadata/scale.xml b/metadata/scale.xml
-index d4d26f06..cb8fa56a 100644
+index d4d26f06..fc4e2b2f 100644
 --- a/metadata/scale.xml
 +++ b/metadata/scale.xml
-@@ -42,6 +42,46 @@
+@@ -42,6 +42,83 @@
  				<_long>Whether to close scale when a new view is mapped.</_long>
  				<default>false</default>
  			</option>
@@ -31,8 +31,45 @@ index d4d26f06..cb8fa56a 100644
 +			</option>
 +			<option name="show_workspace_selector" type="bool">
 +				<_short>Show workspace schematic selector</_short>
-+				<_long>Display a bottom-centered interactive workspace schematic dock in overview when multiple workspaces exist.</_long>
++				<_long>Display an interactive workspace schematic dock in overview when multiple workspaces exist.</_long>
 +				<default>true</default>
++			</option>
++			<option name="workspace_selector_position" type="string">
++				<_short>Workspace selector position</_short>
++				<_long>Screen corner or edge where the workspace schematic selector dock appears in overview.</_long>
++				<default>bottom_right</default>
++				<desc>
++					<value>top_left</value>
++					<_name>Top Left</_name>
++				</desc>
++				<desc>
++					<value>top</value>
++					<_name>Top</_name>
++				</desc>
++				<desc>
++					<value>top_right</value>
++					<_name>Top Right</_name>
++				</desc>
++				<desc>
++					<value>left</value>
++					<_name>Left</_name>
++				</desc>
++				<desc>
++					<value>right</value>
++					<_name>Right</_name>
++				</desc>
++				<desc>
++					<value>bottom_left</value>
++					<_name>Bottom Left</_name>
++				</desc>
++				<desc>
++					<value>bottom</value>
++					<_name>Bottom</_name>
++				</desc>
++				<desc>
++					<value>bottom_right</value>
++					<_name>Bottom Right</_name>
++				</desc>
 +			</option>
 +			<option name="drag_selector_switch_delay" type="int">
 +				<_short>Workspace selector drag-hover switch delay</_short>
@@ -49,7 +86,7 @@ index d4d26f06..cb8fa56a 100644
  		</group>
  		<group>
  			<_short>Appearance</_short>
-@@ -90,15 +130,20 @@
+@@ -90,15 +167,20 @@
  					<_name>For all views</_name>
  				</desc>
  			</option>
@@ -72,7 +109,7 @@ index d4d26f06..cb8fa56a 100644
  				<desc>
  					<value>top</value>
  					<_name>Top</_name>
-@@ -114,13 +159,40 @@
+@@ -114,13 +196,40 @@
  			</option>
  			<option name="bg_color" type="color">
  				<_short>Background color</_short>
@@ -2049,17 +2086,20 @@ index 712424c7..2e78743a 100644
  };
 diff --git a/plugins/scale/scale-workspace-logic.hpp b/plugins/scale/scale-workspace-logic.hpp
 new file mode 100644
-index 00000000..a22c193d
+index 00000000..bf5f1b6e
 --- /dev/null
 +++ b/plugins/scale/scale-workspace-logic.hpp
-@@ -0,0 +1,546 @@
+@@ -0,0 +1,723 @@
 +#pragma once
 +
 +#include <algorithm>
++#include <cctype>
 +#include <cmath>
 +#include <cstdint>
 +#include <linux/input-event-codes.h>
 +#include <optional>
++#include <string>
++#include <string_view>
 +#include <vector>
 +#include <wayfire/geometry.hpp>
 +
@@ -2326,16 +2366,92 @@ index 00000000..a22c193d
 +    std::vector<selector_cell_t> cells;
 +};
 +
++enum class selector_position_t
++{
++    TOP_LEFT,
++    TOP,
++    TOP_RIGHT,
++    LEFT,
++    RIGHT,
++    BOTTOM_LEFT,
++    BOTTOM,
++    BOTTOM_RIGHT,
++};
++
++inline selector_position_t parse_selector_position(std::string_view raw)
++{
++    std::string norm;
++    norm.reserve(raw.size());
++    for (unsigned char ch : raw)
++    {
++        if (std::isspace(ch))
++        {
++            continue;
++        }
++
++        if (ch == '-')
++        {
++            norm.push_back('_');
++        } else
++        {
++            norm.push_back(static_cast<char>(std::tolower(ch)));
++        }
++    }
++
++    if (norm == "top_left" || norm == "topleft")
++    {
++        return selector_position_t::TOP_LEFT;
++    }
++
++    if (norm == "top" || norm == "top_center" || norm == "topcenter")
++    {
++        return selector_position_t::TOP;
++    }
++
++    if (norm == "top_right" || norm == "topright")
++    {
++        return selector_position_t::TOP_RIGHT;
++    }
++
++    if (norm == "left" || norm == "center_left" || norm == "centerleft")
++    {
++        return selector_position_t::LEFT;
++    }
++
++    if (norm == "right" || norm == "center_right" || norm == "centerright")
++    {
++        return selector_position_t::RIGHT;
++    }
++
++    if (norm == "bottom_left" || norm == "bottomleft")
++    {
++        return selector_position_t::BOTTOM_LEFT;
++    }
++
++    if (norm == "bottom" || norm == "bottom_center" || norm == "bottomcenter")
++    {
++        return selector_position_t::BOTTOM;
++    }
++
++    if (norm == "bottom_right" || norm == "bottomright")
++    {
++        return selector_position_t::BOTTOM_RIGHT;
++    }
++
++    return selector_position_t::BOTTOM_RIGHT;
++}
++
 +/**
-+ * Compute the bottom-centered Kanso GUI workspace schematic selector geometry and
-+ * the trimmed mosaic workarea above it so scaled windows never collide with
-+ * the workspace selector.
++ * Compute the Kanso GUI workspace schematic selector geometry for the requested
++ * corner or edge anchor and the trimmed mosaic workarea so scaled windows never
++ * collide with the workspace selector.
 + */
 +inline selector_layout_t compute_workspace_selector_layout(
 +    wf::geometry_t workarea,
 +    wf::dimensionsf_t output_size,
 +    wf::dimensions_t grid,
-+    bool enabled = true)
++    bool enabled = true,
++    selector_position_t position = selector_position_t::BOTTOM_RIGHT)
 +{
 +    selector_layout_t out;
 +    out.mosaic_workarea = workarea;
@@ -2375,8 +2491,14 @@ index 00000000..a22c193d
 +
 +    const double pad_x = 12.0;
 +    const double pad_y = 10.0;
-+    const double max_inner_w = std::max(48.0, std::min(580.0, workarea.width - 48.0) - 2.0 * pad_x);
-+    const double max_inner_h = std::max(28.0, std::min(156.0, workarea.height * 0.22) - 2.0 * pad_y);
++    const bool is_side = (position == selector_position_t::LEFT ||
++                          position == selector_position_t::RIGHT);
++    const double max_inner_w = is_side
++        ? std::max(48.0, std::min(340.0, workarea.width * 0.24) - 2.0 * pad_x)
++        : std::max(48.0, std::min(580.0, workarea.width - 48.0) - 2.0 * pad_x);
++    const double max_inner_h = is_side
++        ? std::max(28.0, std::min(480.0, workarea.height - 48.0) - 2.0 * pad_y)
++        : std::max(28.0, std::min(156.0, workarea.height * 0.22) - 2.0 * pad_y);
 +
 +    double ch = base_h;
 +    double cw = ch * aspect;
@@ -2409,20 +2531,112 @@ index 00000000..a22c193d
 +
 +    const double dock_w = std::round(grid_w + 2.0 * pad_x);
 +    const double dock_h = std::round(grid_h + 2.0 * pad_y);
-+    const double bottom_margin = 14.0;
-+    const double dock_x = std::round(workarea.x + (workarea.width - dock_w) * 0.5);
-+    const double dock_y = std::round(workarea.y + workarea.height - bottom_margin - dock_h);
++    const double edge_margin = 14.0;
++    const double mosaic_gap  = 8.0;
++
++    double dock_x = std::round(workarea.x + workarea.width - edge_margin - dock_w);
++    double dock_y = std::round(workarea.y + workarea.height - edge_margin - dock_h);
++
++    switch (position)
++    {
++      case selector_position_t::TOP_LEFT:
++        dock_x = std::round(workarea.x + edge_margin);
++        dock_y = std::round(workarea.y + edge_margin);
++        break;
++
++      case selector_position_t::TOP:
++        dock_x = std::round(workarea.x + (workarea.width - dock_w) * 0.5);
++        dock_y = std::round(workarea.y + edge_margin);
++        break;
++
++      case selector_position_t::TOP_RIGHT:
++        dock_x = std::round(workarea.x + workarea.width - edge_margin - dock_w);
++        dock_y = std::round(workarea.y + edge_margin);
++        break;
++
++      case selector_position_t::LEFT:
++        dock_x = std::round(workarea.x + edge_margin);
++        dock_y = std::round(workarea.y + (workarea.height - dock_h) * 0.5);
++        break;
++
++      case selector_position_t::RIGHT:
++        dock_x = std::round(workarea.x + workarea.width - edge_margin - dock_w);
++        dock_y = std::round(workarea.y + (workarea.height - dock_h) * 0.5);
++        break;
++
++      case selector_position_t::BOTTOM_LEFT:
++        dock_x = std::round(workarea.x + edge_margin);
++        dock_y = std::round(workarea.y + workarea.height - edge_margin - dock_h);
++        break;
++
++      case selector_position_t::BOTTOM:
++        dock_x = std::round(workarea.x + (workarea.width - dock_w) * 0.5);
++        dock_y = std::round(workarea.y + workarea.height - edge_margin - dock_h);
++        break;
++
++      case selector_position_t::BOTTOM_RIGHT:
++        dock_x = std::round(workarea.x + workarea.width - edge_margin - dock_w);
++        dock_y = std::round(workarea.y + workarea.height - edge_margin - dock_h);
++        break;
++    }
 +
 +    out.visible   = true;
 +    out.dock_rect = {dock_x, dock_y, dock_w, dock_h};
 +
-+    const double reserved_bottom = bottom_margin + dock_h + 8.0;
-+    out.mosaic_workarea = {
-+        workarea.x,
-+        workarea.y,
-+        workarea.width,
-+        std::max(1.0, workarea.height - reserved_bottom),
-+    };
++    switch (position)
++    {
++      case selector_position_t::TOP_LEFT:
++      case selector_position_t::TOP:
++      case selector_position_t::TOP_RIGHT:
++      {
++          const double reserved_top = edge_margin + dock_h + mosaic_gap;
++          out.mosaic_workarea = {
++              workarea.x,
++              workarea.y + reserved_top,
++              workarea.width,
++              std::max(1.0, workarea.height - reserved_top),
++          };
++          break;
++      }
++
++      case selector_position_t::LEFT:
++      {
++          const double reserved_left = edge_margin + dock_w + mosaic_gap;
++          out.mosaic_workarea = {
++              workarea.x + reserved_left,
++              workarea.y,
++              std::max(1.0, workarea.width - reserved_left),
++              workarea.height,
++          };
++          break;
++      }
++
++      case selector_position_t::RIGHT:
++      {
++          const double reserved_right = edge_margin + dock_w + mosaic_gap;
++          out.mosaic_workarea = {
++              workarea.x,
++              workarea.y,
++              std::max(1.0, workarea.width - reserved_right),
++              workarea.height,
++          };
++          break;
++      }
++
++      case selector_position_t::BOTTOM_LEFT:
++      case selector_position_t::BOTTOM:
++      case selector_position_t::BOTTOM_RIGHT:
++      {
++          const double reserved_bottom = edge_margin + dock_h + mosaic_gap;
++          out.mosaic_workarea = {
++              workarea.x,
++              workarea.y,
++              workarea.width,
++              std::max(1.0, workarea.height - reserved_bottom),
++          };
++          break;
++      }
++    }
 +
 +    out.cells.reserve(static_cast<size_t>(cols * rows));
 +    for (int r = 0; r < rows; r++)
@@ -2483,8 +2697,8 @@ index 00000000..a22c193d
 +
 +/**
 + * Compute adjacent workspace step when dragging a window to an output edge.
-+ * Excludes the bottom-center selector dock so dragging onto the workspace
-+ * selector never triggers a competing bottom-edge switch.
++ * Excludes the workspace selector dock so dragging onto the workspace
++ * selector never triggers a competing edge switch.
 + */
 +inline wf::point_t compute_edge_switch_delta(
 +    wf::pointf_t local_pos,
@@ -2601,10 +2815,10 @@ index 00000000..a22c193d
 +}
 diff --git a/plugins/scale/scale-workspace-selector.cpp b/plugins/scale/scale-workspace-selector.cpp
 new file mode 100644
-index 00000000..6ff64a76
+index 00000000..c6291b7a
 --- /dev/null
 +++ b/plugins/scale/scale-workspace-selector.cpp
-@@ -0,0 +1,903 @@
+@@ -0,0 +1,904 @@
 +#include "scale-workspace-selector.hpp"
 +
 +#include <algorithm>
@@ -2888,7 +3102,8 @@ index 00000000..6ff64a76
 +        output->workarea->get_workarea(),
 +        output->get_screen_size(),
 +        output->wset()->get_workspace_grid_size(),
-+        show_workspace_selector);
++        show_workspace_selector,
++        wf::scale_ext::parse_selector_position(static_cast<std::string>(workspace_selector_position)));
 +}
 +
 +const wf::scale_ext::selector_layout_t& scale_workspace_selector_t::current_layout() const
@@ -3510,10 +3725,10 @@ index 00000000..6ff64a76
 +}
 diff --git a/plugins/scale/scale-workspace-selector.hpp b/plugins/scale/scale-workspace-selector.hpp
 new file mode 100644
-index 00000000..f715bd89
+index 00000000..c9297871
 --- /dev/null
 +++ b/plugins/scale/scale-workspace-selector.hpp
-@@ -0,0 +1,92 @@
+@@ -0,0 +1,93 @@
 +#pragma once
 +
 +#include <memory>
@@ -3579,6 +3794,7 @@ index 00000000..f715bd89
 +    wf::output_t *output = nullptr;
 +
 +    wf::option_wrapper_t<bool> show_workspace_selector{"scale/show_workspace_selector"};
++    wf::option_wrapper_t<std::string> workspace_selector_position{"scale/workspace_selector_position"};
 +    wf::option_wrapper_t<bool> include_minimized{"scale/include_minimized"};
 +    wf::option_wrapper_t<wf::color_t> bg_color{"scale/bg_color"};
 +    wf::option_wrapper_t<wf::color_t> text_color{"scale/text_color"};
@@ -3607,7 +3823,7 @@ index 00000000..f715bd89
 +    friend class scale_workspace_selector_node_t;
 +};
 diff --git a/plugins/scale/scale.cpp b/plugins/scale/scale.cpp
-index c9e2d16b..e51bfb52 100644
+index c9e2d16b..eb436941 100644
 --- a/plugins/scale/scale.cpp
 +++ b/plugins/scale/scale.cpp
 @@ -1,9 +1,12 @@
@@ -3754,7 +3970,7 @@ index c9e2d16b..e51bfb52 100644
  {
      /* helper class for optionally showing title overlays */
      scale_show_title_t show_title;
-+    /* interactive bottom-centered GUI workspace schematic selector */
++    /* interactive GUI workspace schematic selector */
 +    scale_workspace_selector_t workspace_selector;
      std::vector<int> current_row_sizes;
 +    std::map<std::pair<int, int>, std::vector<int>> workspace_row_sizes;
@@ -5123,7 +5339,7 @@ index c9e2d16b..e51bfb52 100644
              views.begin(), views.end(), wf::find_topmost_parent(view)) != views.end();
      }
  
-+    /* Effective workarea for mosaic/grid layout after reserving space for the bottom selector */
++    /* Effective workarea for mosaic/grid layout after reserving space for the workspace selector */
 +    wf::geometry_t get_effective_workarea()
 +    {
 +        auto sel_layout = workspace_selector.compute_layout();
@@ -6611,7 +6827,7 @@ index c9e2d16b..e51bfb52 100644
 +            wf::option_wrapper_t<wf::animation_description_t>{"scale/duration"});
 +        backdrop_anim.animate(backdrop_node->color.a, bc.a);
 +
-+        // Show bottom-centered GUI workspace schematic selector
++        // Show interactive GUI workspace schematic selector
 +        workspace_selector.show(nullptr);
 +        selector_anim = wf::animation::simple_animation_t(
 +            wf::option_wrapper_t<wf::animation_description_t>{"scale/duration"});
@@ -6860,10 +7076,10 @@ index 00000000..29221c33
 +    scale_workspace_test)
 diff --git a/test/plugins/scale/scale-workspace-test.cpp b/test/plugins/scale/scale-workspace-test.cpp
 new file mode 100644
-index 00000000..64ff669b
+index 00000000..f0bb5f47
 --- /dev/null
 +++ b/test/plugins/scale/scale-workspace-test.cpp
-@@ -0,0 +1,184 @@
+@@ -0,0 +1,271 @@
 +#define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 +#include <doctest/doctest.h>
 +
@@ -6970,7 +7186,26 @@ index 00000000..64ff669b
 +    CHECK(!tracker.on_super_release(KEY_RIGHTMETA));
 +}
 +
-+TEST_CASE("Workspace schematic selector layout reserves bottom space and hit-tests cells")
++TEST_CASE("Workspace schematic selector position parsing supports all 8 anchors and aliases")
++{
++    CHECK(parse_selector_position("top_left") == selector_position_t::TOP_LEFT);
++    CHECK(parse_selector_position("top-left") == selector_position_t::TOP_LEFT);
++    CHECK(parse_selector_position("top") == selector_position_t::TOP);
++    CHECK(parse_selector_position("top_center") == selector_position_t::TOP);
++    CHECK(parse_selector_position("top_right") == selector_position_t::TOP_RIGHT);
++    CHECK(parse_selector_position("left") == selector_position_t::LEFT);
++    CHECK(parse_selector_position("center_left") == selector_position_t::LEFT);
++    CHECK(parse_selector_position("right") == selector_position_t::RIGHT);
++    CHECK(parse_selector_position("center_right") == selector_position_t::RIGHT);
++    CHECK(parse_selector_position("bottom_left") == selector_position_t::BOTTOM_LEFT);
++    CHECK(parse_selector_position("bottom") == selector_position_t::BOTTOM);
++    CHECK(parse_selector_position("bottom_center") == selector_position_t::BOTTOM);
++    CHECK(parse_selector_position("bottom_right") == selector_position_t::BOTTOM_RIGHT);
++    CHECK(parse_selector_position("BOTTOM-RIGHT") == selector_position_t::BOTTOM_RIGHT);
++    CHECK(parse_selector_position("unknown") == selector_position_t::BOTTOM_RIGHT);
++}
++
++TEST_CASE("Workspace schematic selector layout defaults to bottom-right and supports all 8 anchors")
 +{
 +    const wf::geometry_t workarea{0.0, 0.0, 1920.0, 1032.0};
 +    const wf::dimensionsf_t out_size{1920.0, 1080.0};
@@ -6981,14 +7216,14 @@ index 00000000..64ff669b
 +    CHECK(single.mosaic_workarea.y == doctest::Approx(0.0));
 +    CHECK(single.mosaic_workarea.height == doctest::Approx(1032.0));
 +
-+    // 2x2 grid produces centered bottom dock with 4 non-overlapping cells below mosaic workarea
++    // Default 2x2 grid places dock in bottom-right corner below mosaic workarea
 +    auto layout = compute_workspace_selector_layout(workarea, out_size, {2, 2}, true);
 +    REQUIRE(layout.visible);
 +    REQUIRE(layout.cells.size() == 4);
-+    CHECK(layout.dock_rect.x + layout.dock_rect.width * 0.5 == doctest::Approx(960.0).epsilon(1.0));
++    CHECK(layout.dock_rect.x + layout.dock_rect.width == doctest::Approx(workarea.x + workarea.width - 14.0));
++    CHECK(layout.dock_rect.y + layout.dock_rect.height == doctest::Approx(workarea.y + workarea.height - 14.0));
 +    CHECK(layout.mosaic_workarea.y == doctest::Approx(workarea.y));
 +    CHECK(layout.mosaic_workarea.y + layout.mosaic_workarea.height <= layout.dock_rect.y);
-+    CHECK(layout.dock_rect.y + layout.dock_rect.height <= workarea.y + workarea.height);
 +    CHECK(layout.dock_rect.height <= 160.0);
 +
 +    for (const auto& cell : layout.cells)
@@ -7000,6 +7235,67 @@ index 00000000..64ff669b
 +    }
 +
 +    CHECK(!hit_test_selector_cell(layout, {10.0, 500.0}).has_value());
++
++    // Verify all 8 positions stay inside workarea and never overlap mosaic_workarea
++    const wf::geometry_t offset_wa{48.0, 32.0, 1872.0, 1000.0};
++    auto rects_overlap = [] (wf::geometry_t a, wf::geometry_t b)
++    {
++        return (a.x < b.x + b.width) && (a.x + a.width > b.x) &&
++               (a.y < b.y + b.height) && (a.y + a.height > b.y);
++    };
++
++    const selector_position_t all_positions[] = {
++        selector_position_t::TOP_LEFT,
++        selector_position_t::TOP,
++        selector_position_t::TOP_RIGHT,
++        selector_position_t::LEFT,
++        selector_position_t::RIGHT,
++        selector_position_t::BOTTOM_LEFT,
++        selector_position_t::BOTTOM,
++        selector_position_t::BOTTOM_RIGHT,
++    };
++
++    for (auto pos : all_positions)
++    {
++        auto l = compute_workspace_selector_layout(offset_wa, out_size, {2, 2}, true, pos);
++        REQUIRE(l.visible);
++        CHECK(l.dock_rect.x >= offset_wa.x);
++        CHECK(l.dock_rect.y >= offset_wa.y);
++        CHECK(l.dock_rect.x + l.dock_rect.width <= offset_wa.x + offset_wa.width);
++        CHECK(l.dock_rect.y + l.dock_rect.height <= offset_wa.y + offset_wa.height);
++        CHECK(!rects_overlap(l.dock_rect, l.mosaic_workarea));
++    }
++
++    auto tl = compute_workspace_selector_layout(offset_wa, out_size, {2, 2}, true, selector_position_t::TOP_LEFT);
++    CHECK(tl.dock_rect.x == doctest::Approx(offset_wa.x + 14.0));
++    CHECK(tl.dock_rect.y == doctest::Approx(offset_wa.y + 14.0));
++    CHECK(tl.mosaic_workarea.y >= tl.dock_rect.y + tl.dock_rect.height);
++
++    auto tc = compute_workspace_selector_layout(offset_wa, out_size, {2, 2}, true, selector_position_t::TOP);
++    CHECK(tc.dock_rect.x + tc.dock_rect.width * 0.5 == doctest::Approx(offset_wa.x + offset_wa.width * 0.5).epsilon(1.0));
++    CHECK(tc.dock_rect.y == doctest::Approx(offset_wa.y + 14.0));
++
++    auto tr = compute_workspace_selector_layout(offset_wa, out_size, {2, 2}, true, selector_position_t::TOP_RIGHT);
++    CHECK(tr.dock_rect.x + tr.dock_rect.width == doctest::Approx(offset_wa.x + offset_wa.width - 14.0));
++    CHECK(tr.dock_rect.y == doctest::Approx(offset_wa.y + 14.0));
++
++    auto lf = compute_workspace_selector_layout(offset_wa, out_size, {2, 2}, true, selector_position_t::LEFT);
++    CHECK(lf.dock_rect.x == doctest::Approx(offset_wa.x + 14.0));
++    CHECK(lf.dock_rect.y + lf.dock_rect.height * 0.5 == doctest::Approx(offset_wa.y + offset_wa.height * 0.5).epsilon(1.0));
++    CHECK(lf.mosaic_workarea.x >= lf.dock_rect.x + lf.dock_rect.width);
++
++    auto rt = compute_workspace_selector_layout(offset_wa, out_size, {2, 2}, true, selector_position_t::RIGHT);
++    CHECK(rt.dock_rect.x + rt.dock_rect.width == doctest::Approx(offset_wa.x + offset_wa.width - 14.0));
++    CHECK(rt.dock_rect.y + rt.dock_rect.height * 0.5 == doctest::Approx(offset_wa.y + offset_wa.height * 0.5).epsilon(1.0));
++    CHECK(rt.mosaic_workarea.x + rt.mosaic_workarea.width <= rt.dock_rect.x);
++
++    auto bl = compute_workspace_selector_layout(offset_wa, out_size, {2, 2}, true, selector_position_t::BOTTOM_LEFT);
++    CHECK(bl.dock_rect.x == doctest::Approx(offset_wa.x + 14.0));
++    CHECK(bl.dock_rect.y + bl.dock_rect.height == doctest::Approx(offset_wa.y + offset_wa.height - 14.0));
++
++    auto bc = compute_workspace_selector_layout(offset_wa, out_size, {2, 2}, true, selector_position_t::BOTTOM);
++    CHECK(bc.dock_rect.x + bc.dock_rect.width * 0.5 == doctest::Approx(offset_wa.x + offset_wa.width * 0.5).epsilon(1.0));
++    CHECK(bc.dock_rect.y + bc.dock_rect.height == doctest::Approx(offset_wa.y + offset_wa.height - 14.0));
 +}
 +
 +TEST_CASE("Edge drag workspace switching detects valid neighbors and ignores selector zone")
@@ -7008,11 +7304,12 @@ index 00000000..64ff669b
 +    const wf::dimensions_t grid{2, 2};
 +    auto sel = compute_workspace_selector_layout({0.0, 0.0, 1920.0, 1080.0}, {1920, 1080}, grid, true);
 +
-+    // From (0,0), right and bottom edges outside selector are valid; left and top have no neighbors;
-+    // bottom-center inside selector dock is excluded
++    // From (0,0), right and bottom edges outside bottom-right selector are valid; left and top have no neighbors;
++    // bottom-right inside selector dock is excluded
 +    CHECK(compute_edge_switch_delta({1915.0, 500.0}, og, sel, {0, 0}, grid, 16.0) == wf::point_t{1, 0});
 +    CHECK(compute_edge_switch_delta({100.0, 1075.0}, og, sel, {0, 0}, grid, 16.0) == wf::point_t{0, 1});
-+    CHECK(compute_edge_switch_delta({960.0, 1070.0}, og, sel, {0, 0}, grid, 16.0) == wf::point_t{0, 0});
++    CHECK(compute_edge_switch_delta({960.0, 1075.0}, og, sel, {0, 0}, grid, 16.0) == wf::point_t{0, 1});
++    CHECK(compute_edge_switch_delta({1860.0, 1050.0}, og, sel, {0, 0}, grid, 16.0) == wf::point_t{0, 0});
 +    CHECK(compute_edge_switch_delta({5.0, 500.0}, og, sel, {0, 0}, grid, 16.0) == wf::point_t{0, 0});
 +    CHECK(compute_edge_switch_delta({500.0, 5.0}, og, sel, {0, 0}, grid, 16.0) == wf::point_t{0, 0});
 +
@@ -7020,6 +7317,12 @@ index 00000000..64ff669b
 +    CHECK(compute_edge_switch_delta({100.0, 5.0}, og, sel, {1, 1}, grid, 16.0) == wf::point_t{0, -1});
 +    CHECK(compute_edge_switch_delta({960.0, 10.0}, og, sel, {1, 1}, grid, 16.0) == wf::point_t{0, -1});
 +    CHECK(compute_edge_switch_delta({5.0, 500.0}, og, sel, {1, 1}, grid, 16.0) == wf::point_t{-1, 0});
++
++    // When selector is on the right edge, mid-right inside selector is excluded while top-right still switches right
++    auto sel_right = compute_workspace_selector_layout(
++        {0.0, 0.0, 1920.0, 1080.0}, {1920, 1080}, grid, true, selector_position_t::RIGHT);
++    CHECK(compute_edge_switch_delta({1910.0, 540.0}, og, sel_right, {0, 0}, grid, 16.0) == wf::point_t{0, 0});
++    CHECK(compute_edge_switch_delta({1915.0, 100.0}, og, sel_right, {0, 0}, grid, 16.0) == wf::point_t{1, 0});
 +}
 +
 +TEST_CASE("Drop-to-scale visual bbox inversion maps surface cleanly with zero jump")

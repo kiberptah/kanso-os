@@ -18,8 +18,9 @@ use kanso_settings_core::tools::{find_in_path, launch_detached};
 use kanso_settings_core::workspaces::{
     apply_workspaces_config, convert_dimensions_for_mode, load_workspace_shortcuts,
     load_workspaces_config, query_live_workspace_state, switch_live_workspace, toggle_live_expo,
-    LiveWorkspaceState, WorkspaceLayoutMode, WorkspaceOsdPosition, WorkspaceWraparound,
-    WorkspacesConfig, MAX_GRID_AXIS, MAX_GRID_UI_AXIS, MAX_NAMED_WORKSPACES, MIN_GRID_AXIS,
+    LiveWorkspaceState, ScaleWorkspaceSelectorPosition, WorkspaceLayoutMode, WorkspaceOsdPosition,
+    WorkspaceWraparound, WorkspacesConfig, MAX_GRID_AXIS, MAX_GRID_UI_AXIS, MAX_NAMED_WORKSPACES,
+    MIN_GRID_AXIS,
 };
 use std::cell::{Cell, RefCell};
 use std::f64::consts::PI;
@@ -136,6 +137,9 @@ struct WorkspacesHandles {
     switch_gap: EditableSlider,
     edge_drag: Switch,
     edge_delay: EditableSlider,
+
+    scale_selector_enabled: Switch,
+    scale_selector_position_dd: DropdownButton,
 
     expo_duration: EditableSlider,
     expo_offset: EditableSlider,
@@ -464,7 +468,41 @@ pub fn build_workspaces_page(paths: KansoPaths) -> BuiltPage {
 
     body.pack_start(&nav_card, false, false, 0);
 
-    // ── Card 3: Workspace Overview (Expo) ───────────────────────────────────
+    // ── Card 3: Window Overview (Super + Tab) ───────────────────────────────
+    let scale_card = make_card(
+        "Window Overview (Super + Tab)",
+        Some("Configure the interactive workspace selector dock shown in Window Overview."),
+    );
+
+    let scale_selector_enabled = add_switch_row(
+        &scale_card,
+        "Show Workspace Selector",
+        "Display the workspace schematic dock in Window Overview when multiple workspaces exist.",
+        initial.scale_workspace_selector,
+    );
+
+    let (scale_pos_row, scale_pos_ctrl) = make_setting_row(
+        "Workspace Selector Position",
+        "Screen corner or edge where the workspace selector dock appears.",
+    );
+    let scale_pos_labels: Vec<&str> = ScaleWorkspaceSelectorPosition::ALL
+        .iter()
+        .map(|p| p.label())
+        .collect();
+    let scale_selector_position_dd = DropdownButton::new(
+        &scale_pos_labels,
+        initial.scale_workspace_selector_position.label(),
+    );
+    scale_selector_position_dd.set_width(165);
+    scale_selector_position_dd
+        .button
+        .set_sensitive(initial.scale_workspace_selector);
+    scale_pos_ctrl.pack_start(&scale_selector_position_dd.button, false, false, 0);
+    scale_card.pack_start(&scale_pos_row, false, false, 0);
+
+    body.pack_start(&scale_card, false, false, 0);
+
+    // ── Card 4: Workspace Overview (Expo) ───────────────────────────────────
     let overview_card = make_card(
         "Workspace Overview (Expo)",
         Some("Tune the zoom-out overview showing all workspaces at once (Super + Esc)."),
@@ -769,6 +807,8 @@ pub fn build_workspaces_page(paths: KansoPaths) -> BuiltPage {
         switch_gap,
         edge_drag,
         edge_delay,
+        scale_selector_enabled,
+        scale_selector_position_dd,
         expo_duration,
         expo_offset,
         expo_brightness,
@@ -1394,6 +1434,47 @@ pub fn build_workspaces_page(paths: KansoPaths) -> BuiltPage {
         |c, v| c.edge_drag_delay_ms = (v.round() as i32).clamp(0, 1500),
     );
 
+    // ── Wire Window Overview (Super + Tab) Controls ─────────────────────────
+    {
+        let state = state.clone();
+        let handles_c = handles.clone();
+        let suppress = suppress.clone();
+        let schedule = schedule_live_apply.clone();
+        let record = record_history_now.clone();
+        handles
+            .scale_selector_enabled
+            .connect_state_set(move |_, active| {
+                if !suppress.get() {
+                    state.borrow_mut().scale_workspace_selector = active;
+                    handles_c
+                        .scale_selector_position_dd
+                        .button
+                        .set_sensitive(active);
+                    schedule();
+                    record();
+                }
+                glib::Propagation::Proceed
+            });
+    }
+    {
+        let state = state.clone();
+        let suppress = suppress.clone();
+        let schedule = schedule_live_apply.clone();
+        let record = record_history_now.clone();
+        handles
+            .scale_selector_position_dd
+            .connect_selected(move |idx, _| {
+                if suppress.get() {
+                    return;
+                }
+                if let Some(&pos) = ScaleWorkspaceSelectorPosition::ALL.get(idx) {
+                    state.borrow_mut().scale_workspace_selector_position = pos;
+                    schedule();
+                    record();
+                }
+            });
+    }
+
     // ── Wire Overview (Expo) Controls ───────────────────────────────────────
     wire_slider(
         &handles.expo_duration,
@@ -1587,6 +1668,7 @@ pub fn build_workspaces_page(paths: KansoPaths) -> BuiltPage {
     }
     .with_anchor("layout", &layout_card)
     .with_anchor("navigation", &nav_card)
+    .with_anchor("window-overview", &scale_card)
     .with_anchor("overview", &overview_card)
     .with_anchor("gestures", &gestures_card)
     .with_anchor("names", &names_card)
@@ -1686,6 +1768,14 @@ fn sync_widgets(h: &WorkspacesHandles, cfg: &WorkspacesConfig, suppress: &Rc<Cel
     h.edge_drag.set_active(cfg.edge_drag_switch);
     h.edge_delay.set_value_quiet(cfg.edge_drag_delay_ms as f64);
     set_slider_sensitive(&h.edge_delay, cfg.edge_drag_switch);
+
+    h.scale_selector_enabled
+        .set_active(cfg.scale_workspace_selector);
+    h.scale_selector_position_dd
+        .set_label_quiet(cfg.scale_workspace_selector_position.label());
+    h.scale_selector_position_dd
+        .button
+        .set_sensitive(cfg.scale_workspace_selector);
 
     h.expo_duration.set_value_quiet(cfg.expo_duration_ms as f64);
     h.expo_offset.set_value_quiet(cfg.expo_offset_px as f64);

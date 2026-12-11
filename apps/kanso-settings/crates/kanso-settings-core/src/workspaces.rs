@@ -33,6 +33,8 @@ pub const DEFAULT_EXPO_OFFSET_PX: i32 = 10;
 pub const DEFAULT_EXPO_INACTIVE_BRIGHTNESS: f64 = 0.70;
 pub const DEFAULT_EXPO_KEYBOARD_INTERACTION: bool = true;
 
+pub const DEFAULT_SCALE_WORKSPACE_SELECTOR: bool = true;
+
 pub const DEFAULT_VSWIPE_ENABLED: bool = false;
 pub const DEFAULT_VSWIPE_FINGERS: i32 = 4;
 pub const DEFAULT_VSWIPE_SMOOTH_TRANSITION: bool = false;
@@ -234,6 +236,76 @@ impl WorkspaceOsdPosition {
     }
 }
 
+/// Screen anchor position for the interactive workspace schematic selector dock in
+/// Wayfire's `[scale]` (`Super + Tab`) window overview.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ScaleWorkspaceSelectorPosition {
+    TopLeft,
+    Top,
+    TopRight,
+    Left,
+    Right,
+    BottomLeft,
+    Bottom,
+    #[default]
+    BottomRight,
+}
+
+impl ScaleWorkspaceSelectorPosition {
+    pub const ALL: [Self; 8] = [
+        Self::TopLeft,
+        Self::Top,
+        Self::TopRight,
+        Self::Left,
+        Self::Right,
+        Self::BottomLeft,
+        Self::Bottom,
+        Self::BottomRight,
+    ];
+
+    pub fn as_wayfire_str(self) -> &'static str {
+        match self {
+            Self::TopLeft => "top_left",
+            Self::Top => "top",
+            Self::TopRight => "top_right",
+            Self::Left => "left",
+            Self::Right => "right",
+            Self::BottomLeft => "bottom_left",
+            Self::Bottom => "bottom",
+            Self::BottomRight => "bottom_right",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::TopLeft => "Top Left",
+            Self::Top => "Top",
+            Self::TopRight => "Top Right",
+            Self::Left => "Left",
+            Self::Right => "Right",
+            Self::BottomLeft => "Bottom Left",
+            Self::Bottom => "Bottom",
+            Self::BottomRight => "Bottom Right",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        let norm = raw.trim().to_ascii_lowercase().replace(['-', ' '], "_");
+        match norm.as_str() {
+            "top_left" | "topleft" => Some(Self::TopLeft),
+            "top" | "top_center" | "topcenter" => Some(Self::Top),
+            "top_right" | "topright" => Some(Self::TopRight),
+            "left" | "center_left" | "centerleft" => Some(Self::Left),
+            "right" | "center_right" | "centerright" => Some(Self::Right),
+            "bottom_left" | "bottomleft" => Some(Self::BottomLeft),
+            "bottom" | "bottom_center" | "bottomcenter" => Some(Self::Bottom),
+            "bottom_right" | "bottomright" => Some(Self::BottomRight),
+            _ => None,
+        }
+    }
+}
+
 /// Complete workspace configuration managed natively via `~/.config/wayfire.ini`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct WorkspacesConfig {
@@ -249,6 +321,10 @@ pub struct WorkspacesConfig {
     // [move]
     pub edge_drag_switch: bool,
     pub edge_drag_delay_ms: i32,
+
+    // [scale]
+    pub scale_workspace_selector: bool,
+    pub scale_workspace_selector_position: ScaleWorkspaceSelectorPosition,
 
     // [expo]
     pub expo_duration_ms: i32,
@@ -280,6 +356,8 @@ impl Default for WorkspacesConfig {
             switch_gap_px: DEFAULT_SWITCH_GAP_PX,
             edge_drag_switch: DEFAULT_EDGE_DRAG_SWITCH,
             edge_drag_delay_ms: DEFAULT_EDGE_DRAG_DELAY_MS,
+            scale_workspace_selector: DEFAULT_SCALE_WORKSPACE_SELECTOR,
+            scale_workspace_selector_position: ScaleWorkspaceSelectorPosition::BottomRight,
             expo_duration_ms: DEFAULT_EXPO_DURATION_MS,
             expo_offset_px: DEFAULT_EXPO_OFFSET_PX,
             expo_inactive_brightness: DEFAULT_EXPO_INACTIVE_BRIGHTNESS,
@@ -533,6 +611,17 @@ pub fn load_workspaces_config_with_preferred_output(
         }
     }
 
+    if let Some(show) =
+        get_key(&wf_text, "scale", "show_workspace_selector").and_then(|s| parse_bool(&s))
+    {
+        cfg.scale_workspace_selector = show;
+    }
+    if let Some(pos) = get_key(&wf_text, "scale", "workspace_selector_position")
+        .and_then(|s| ScaleWorkspaceSelectorPosition::parse(&s))
+    {
+        cfg.scale_workspace_selector_position = pos;
+    }
+
     if let Some(ms) =
         get_key(&wf_text, "expo", "duration").and_then(|s| parse_animation_duration_ms(&s))
     {
@@ -697,6 +786,19 @@ pub fn apply_workspaces_config_with_outputs(
         move_switch_after.to_string(),
     )]);
 
+    let scale_map = BTreeMap::from([
+        (
+            "show_workspace_selector".to_string(),
+            cfg.scale_workspace_selector.to_string(),
+        ),
+        (
+            "workspace_selector_position".to_string(),
+            cfg.scale_workspace_selector_position
+                .as_wayfire_str()
+                .to_string(),
+        ),
+    ]);
+
     let existing_expo_dur = get_key(&existing_wf, "expo", "duration");
     let expo_map = BTreeMap::from([
         (
@@ -778,6 +880,7 @@ pub fn apply_workspaces_config_with_outputs(
         ("core".to_string(), core_map),
         ("vswitch".to_string(), vswitch_map),
         ("move".to_string(), move_map),
+        ("scale".to_string(), scale_map),
         ("expo".to_string(), expo_map),
         ("vswipe".to_string(), vswipe_map),
         ("workspace-names".to_string(), ws_names_map),
@@ -1147,6 +1250,11 @@ mod tests {
         assert_eq!(cfg.switch_gap_px, 20);
         assert!(cfg.edge_drag_switch);
         assert_eq!(cfg.edge_drag_delay_ms, 400);
+        assert!(cfg.scale_workspace_selector);
+        assert_eq!(
+            cfg.scale_workspace_selector_position,
+            ScaleWorkspaceSelectorPosition::BottomRight
+        );
         assert_eq!(cfg.expo_duration_ms, 250);
         assert_eq!(cfg.expo_offset_px, 10);
         assert!((cfg.expo_inactive_brightness - 0.70).abs() < 1e-9);
@@ -1269,6 +1377,12 @@ workspace_switch_after = 400
 toggle = <super> KEY_ESC
 duration = 250ms circle
 
+[scale]
+toggle = <super> KEY_TAB
+layout_mode = mosaic
+show_workspace_selector = true
+workspace_selector_position = bottom_right
+
 [vswitch]
 binding_left = <ctrl> <super> KEY_LEFT
 binding_right = <ctrl> <super> KEY_RIGHT
@@ -1288,6 +1402,8 @@ duration = 250ms
         updated.switch_duration_ms = 180;
         updated.switch_gap_px = 32;
         updated.edge_drag_switch = false;
+        updated.scale_workspace_selector = false;
+        updated.scale_workspace_selector_position = ScaleWorkspaceSelectorPosition::TopLeft;
         updated.expo_duration_ms = 200;
         updated.expo_offset_px = 16;
         updated.expo_inactive_brightness = 0.60;
@@ -1309,6 +1425,10 @@ duration = 250ms
         assert!(raw.contains("vwidth = 3"));
         assert!(raw.contains("vheight = 2"));
         assert!(raw.contains("workspace_switch_after = -1"));
+        assert!(raw.contains("toggle = <super> KEY_TAB"));
+        assert!(raw.contains("layout_mode = mosaic"));
+        assert!(raw.contains("show_workspace_selector = false"));
+        assert!(raw.contains("workspace_selector_position = top_left"));
         assert!(raw.contains("duration = 200ms circle"));
         assert!(raw.contains("duration = 180ms"));
         assert!(raw.contains("HDMI-A-2_workspace_1 = Main"));
@@ -1326,6 +1446,11 @@ duration = 250ms
         assert_eq!(reloaded.switch_gap_px, 32);
         assert!(!reloaded.edge_drag_switch);
         assert_eq!(reloaded.edge_drag_delay_ms, DEFAULT_EDGE_DRAG_DELAY_MS);
+        assert!(!reloaded.scale_workspace_selector);
+        assert_eq!(
+            reloaded.scale_workspace_selector_position,
+            ScaleWorkspaceSelectorPosition::TopLeft
+        );
         assert_eq!(reloaded.expo_duration_ms, 200);
         assert_eq!(reloaded.expo_offset_px, 16);
         assert!((reloaded.expo_inactive_brightness - 0.60).abs() < 1e-9);
@@ -1370,5 +1495,37 @@ duration = 250ms
         assert_eq!(actions.len(), 1);
         assert!(actions[0].contains("[DRY-RUN]"));
         assert_eq!(fs::read_to_string(paths.wayfire_ini()).unwrap(), orig);
+    }
+
+    #[test]
+    fn scale_selector_position_parses_all_eight_anchors_and_aliases() {
+        assert_eq!(ScaleWorkspaceSelectorPosition::ALL.len(), 8);
+        for pos in ScaleWorkspaceSelectorPosition::ALL {
+            assert_eq!(
+                ScaleWorkspaceSelectorPosition::parse(pos.as_wayfire_str()),
+                Some(pos)
+            );
+            assert_eq!(
+                ScaleWorkspaceSelectorPosition::parse(pos.label()),
+                Some(pos)
+            );
+        }
+        assert_eq!(
+            ScaleWorkspaceSelectorPosition::parse("top-center"),
+            Some(ScaleWorkspaceSelectorPosition::Top)
+        );
+        assert_eq!(
+            ScaleWorkspaceSelectorPosition::parse("bottom_center"),
+            Some(ScaleWorkspaceSelectorPosition::Bottom)
+        );
+        assert_eq!(
+            ScaleWorkspaceSelectorPosition::parse("center-left"),
+            Some(ScaleWorkspaceSelectorPosition::Left)
+        );
+        assert_eq!(
+            ScaleWorkspaceSelectorPosition::parse("center_right"),
+            Some(ScaleWorkspaceSelectorPosition::Right)
+        );
+        assert_eq!(ScaleWorkspaceSelectorPosition::parse("center"), None);
     }
 }

@@ -44,6 +44,8 @@ class TestScaleMosaicConfigAndPatch(unittest.TestCase):
         self.assertEqual(scale_keys.get("allow_zoom"), "false")
         self.assertEqual(scale_keys.get("click_empty_close"), "true")
         self.assertEqual(scale_keys.get("show_close_button"), "true")
+        self.assertEqual(scale_keys.get("show_workspace_selector"), "true")
+        self.assertEqual(scale_keys.get("workspace_selector_position"), "bottom_right")
         self.assertEqual(scale_keys.get("title_overlay"), "mouse")
         self.assertEqual(scale_keys.get("title_position"), "top")
         self.assertEqual(scale_keys.get("title_font"), "Google Sans Bold")
@@ -79,6 +81,58 @@ class TestScaleMosaicConfigAndPatch(unittest.TestCase):
         # release that ref unconditionally on cleanup, even if the view was unminimized in Scale.
         self.assertNotIn("e.second.was_minimized && e.first->minimized", patch_text)
         self.assertNotIn("scale_data.at(view).was_minimized && view->minimized", patch_text)
+
+        # Workspace schematic selector defaults to bottom_right and supports all 8 corner/edge anchors.
+        self.assertIn('name="workspace_selector_position"', patch_text)
+        self.assertIn("<default>bottom_right</default>", patch_text)
+        self.assertIn("parse_selector_position", patch_text)
+        for pos in (
+            "top_left",
+            "top",
+            "top_right",
+            "left",
+            "right",
+            "bottom_left",
+            "bottom",
+            "bottom_right",
+        ):
+            self.assertIn(f"<value>{pos}</value>", patch_text)
+
+    def test_kanso_settings_exposes_scale_workspace_selector_position_selector(self) -> None:
+        core_src = (
+            REPO_ROOT
+            / "apps"
+            / "kanso-settings"
+            / "crates"
+            / "kanso-settings-core"
+            / "src"
+            / "workspaces.rs"
+        ).read_text(encoding="utf-8")
+        ui_src = (
+            REPO_ROOT
+            / "apps"
+            / "kanso-settings"
+            / "crates"
+            / "kanso-settings-ui"
+            / "src"
+            / "pages"
+            / "workspaces.rs"
+        ).read_text(encoding="utf-8")
+        self.assertIn("enum ScaleWorkspaceSelectorPosition", core_src)
+        self.assertIn("workspace_selector_position", core_src)
+        for pos in (
+            "top_left",
+            "top",
+            "top_right",
+            "left",
+            "right",
+            "bottom_left",
+            "bottom",
+            "bottom_right",
+        ):
+            self.assertIn(f'"{pos}"', core_src)
+        self.assertIn("Workspace Selector Position", ui_src)
+        self.assertIn("ScaleWorkspaceSelectorPosition::ALL", ui_src)
 
     def test_wayfire_pkgbuild_wires_gles2_downscale_filter_for_scale_and_expo(self) -> None:
         patch_path = REPO_ROOT / "packages" / "wayfire" / "gles2-downscale-filter.patch"

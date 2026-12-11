@@ -55,7 +55,8 @@ use kanso_settings_core::time::{
 use kanso_settings_core::updates::run_update_check;
 use kanso_settings_core::workspaces::{
     apply_workspaces_config, load_workspaces_config, query_live_workspace_state,
-    WorkspaceOsdPosition, WorkspaceWraparound, MAX_GRID_AXIS, MIN_GRID_AXIS,
+    ScaleWorkspaceSelectorPosition, WorkspaceOsdPosition, WorkspaceWraparound, MAX_GRID_AXIS,
+    MIN_GRID_AXIS,
 };
 use std::env;
 use std::path::PathBuf;
@@ -472,6 +473,14 @@ enum Commands {
         #[arg(long)]
         edge_delay: Option<i32>,
 
+        /// Enable or disable the workspace selector dock inside Window Overview (Super + Tab)
+        #[arg(long)]
+        overview_selector: Option<bool>,
+
+        /// Override Window Overview (Super + Tab) workspace selector screen position (top_left, top, top_right, left, right, bottom_left, bottom, bottom_right)
+        #[arg(long)]
+        overview_selector_position: Option<String>,
+
         /// Override Expo overview zoom animation duration in milliseconds (0 to 1000)
         #[arg(long)]
         expo_duration: Option<i32>,
@@ -866,6 +875,8 @@ fn main() -> ExitCode {
                 switch_gap,
                 edge_drag,
                 edge_delay,
+                overview_selector,
+                overview_selector_position,
                 expo_duration,
                 expo_offset,
                 expo_brightness,
@@ -889,6 +900,8 @@ fn main() -> ExitCode {
                 switch_gap,
                 edge_drag,
                 edge_delay,
+                overview_selector,
+                overview_selector_position,
                 expo_duration,
                 expo_offset,
                 expo_brightness,
@@ -2140,6 +2153,8 @@ fn run_workspaces_cli(
     switch_gap: Option<i32>,
     edge_drag: Option<bool>,
     edge_delay: Option<i32>,
+    overview_selector: Option<bool>,
+    overview_selector_position: Option<String>,
     expo_duration: Option<i32>,
     expo_offset: Option<i32>,
     expo_brightness: Option<f64>,
@@ -2185,6 +2200,18 @@ fn run_workspaces_cli(
     }
     if let Some(ms) = edge_delay {
         cfg.edge_drag_delay_ms = ms.clamp(0, 1500);
+        mutated = true;
+    }
+    if let Some(en) = overview_selector {
+        cfg.scale_workspace_selector = en;
+        mutated = true;
+    }
+    if let Some(pos_raw) = overview_selector_position {
+        let Some(parsed) = ScaleWorkspaceSelectorPosition::parse(&pos_raw) else {
+            eprintln!("error: invalid --overview-selector-position '{pos_raw}' (expected top_left, top, top_right, left, right, bottom_left, bottom, or bottom_right)");
+            return ExitCode::from(2);
+        };
+        cfg.scale_workspace_selector_position = parsed;
         mutated = true;
     }
     if let Some(ms) = expo_duration {
@@ -2281,6 +2308,15 @@ fn run_workspaces_cli(
                 }
             );
             println!(
+                "Window Overview:   selector {} ({})",
+                if cfg.scale_workspace_selector {
+                    "on"
+                } else {
+                    "off"
+                },
+                cfg.scale_workspace_selector_position.label()
+            );
+            println!(
                 "Expo Overview:     {}ms zoom, {}px spacing, {:.0}% inactive brightness, keyboard={}",
                 cfg.expo_duration_ms,
                 cfg.expo_offset_px,
@@ -2324,7 +2360,7 @@ fn run_workspaces_cli(
                 println!("{line}");
             }
             println!(
-                "[PASS] kanso-settings workspaces {} (grid={}x{}, wraparound={}, switch={}ms, edge_drag={}, expo={}ms, vswipe={}, osd={})",
+                "[PASS] kanso-settings workspaces {} (grid={}x{}, wraparound={}, switch={}ms, edge_drag={}, overview_selector={}:{}, expo={}ms, vswipe={}, osd={})",
                 if dry_run { "dry-run" } else { "applied" },
                 cfg.vwidth,
                 cfg.vheight,
@@ -2335,6 +2371,12 @@ fn run_workspaces_cli(
                 } else {
                     "off".to_string()
                 },
+                if cfg.scale_workspace_selector {
+                    "on"
+                } else {
+                    "off"
+                },
+                cfg.scale_workspace_selector_position.as_wayfire_str(),
                 cfg.expo_duration_ms,
                 cfg.vswipe_enabled,
                 cfg.osd_enabled
