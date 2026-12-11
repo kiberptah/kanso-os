@@ -1111,7 +1111,14 @@ pub fn load_acrylic_config(paths: &KansoPaths) -> AcrylicConfig {
                 cfg.window_opacity = alpha.clamp(0.40, 1.00);
             }
         }
-        if let Some(rule) = get_key(&wf_text, "window-rules", "rule_media_opaque") {
+        if let Some(expr) = get_key(&wf_text, "blur", "opaque_views") {
+            let trimmed = expr.trim();
+            if trimmed.eq_ignore_ascii_case("none") || trimmed.is_empty() {
+                cfg.opaque_apps.clear();
+            } else {
+                cfg.opaque_apps = parse_rule_app_ids(trimmed);
+            }
+        } else if let Some(rule) = get_key(&wf_text, "window-rules", "rule_media_opaque") {
             let parsed = parse_rule_app_ids(&rule);
             if !parsed.is_empty() {
                 cfg.opaque_apps = parsed;
@@ -1332,7 +1339,13 @@ fn apply_appearance_pipeline(
     let wf_path = paths.wayfire_ini();
     let existing_wf = fs::read_to_string(&wf_path).unwrap_or_default();
     // Remove any legacy created-time global opacity rule so newly opened focused windows stay 100%.
-    let cleaned_wf = remove_key(&existing_wf, "window-rules", "rule_kanso_window_opacity");
+    let mut cleaned_wf = remove_key(&existing_wf, "window-rules", "rule_kanso_window_opacity");
+    if cfg.opaque_apps.iter().all(|a| a.trim().is_empty()) {
+        cleaned_wf = remove_key(&cleaned_wf, "window-rules", "rule_media_opaque");
+    }
+    if cfg.translucent_apps.iter().all(|a| a.trim().is_empty()) {
+        cleaned_wf = remove_key(&cleaned_wf, "window-rules", "rule_electron_acrylic");
+    }
     let mut updates: BTreeMap<String, BTreeMap<String, String>> = BTreeMap::new();
 
     if mode_switch {
@@ -1398,6 +1411,14 @@ fn apply_appearance_pipeline(
             (
                 "tint_alpha".to_string(),
                 format!("{:.2}", cfg.tint_alpha.clamp(0.0, 1.0)),
+            ),
+            (
+                "opaque_views".to_string(),
+                build_view_matcher("contains", &cfg.opaque_apps),
+            ),
+            (
+                "opaque_background_color".to_string(),
+                opaque_background_color_for_mode(cfg.mode).to_string(),
             ),
         ]),
     );
@@ -2910,20 +2931,34 @@ pub fn parse_app_list_csv(raw: &str) -> Vec<String> {
         .collect()
 }
 
-pub fn build_window_rule(op: &str, apps: &[String], alpha: f64) -> Option<String> {
+pub fn opaque_background_color_for_mode(mode: ThemeMode) -> &'static str {
+    match mode {
+        ThemeMode::Dark => "0.086 0.086 0.086 1.000",
+        ThemeMode::Light => "0.965 0.965 0.965 1.000",
+    }
+}
+
+pub fn build_view_matcher(op: &str, apps: &[String]) -> String {
     let clean: Vec<String> = apps
         .iter()
         .map(|a| a.trim().replace('"', ""))
         .filter(|a| !a.is_empty())
         .collect();
     if clean.is_empty() {
-        return None;
+        return "none".to_string();
     }
-    let expr = clean
+    clean
         .iter()
         .map(|a| format!("app_id {op} \"{a}\""))
         .collect::<Vec<_>>()
-        .join(" | ");
+        .join(" | ")
+}
+
+pub fn build_window_rule(op: &str, apps: &[String], alpha: f64) -> Option<String> {
+    let expr = build_view_matcher(op, apps);
+    if expr == "none" {
+        return None;
+    }
     Some(format!("on created if ({expr}) then set alpha {alpha:.2}"))
 }
 
@@ -5155,5 +5190,59 @@ mod tests {
             get_key(&gtk3_noop, "Settings", "gtk-theme-name").as_deref(),
             Some("Kanso-b-dark")
         );
+    }
+
+    #[test]
+    fn opaque_apps_sync_blur_opaque_views_and_backing_color_and_allow_clearing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = KansoPaths::new(tmp.path(), tmp.path().join("sys"));
+        fs::create_dir_all(paths.kanso_dir()).unwrap();
+        fs::write(
+            paths.wayfire_ini(),
+            "[blur]\nmethod = kawase\n\n[window-rules]\nrule_media_opaque = on created if (app_id contains \"mpv\" | app_id contains \"firefox\") then set alpha 1.00\n",
+        )
+        .unwrap();
+
+        // Legacy wayfire.ini without blur/opaque_views still loads from rule_media_opaque
+        let legacy = load_acrylic_config(&paths);
+        assert_eq!(legacy.opaque_apps, vec!["mpv", "firefox"]);
+
+        // Applying writes blur/opaque_views + Dark opaque_background_color
+        let mut cfg = legacy;
+        cfg.opaque_apps = vec!["mpv".into(), "imv".into(), "firefox".into()];
+        apply_acrylic_config(&paths, &cfg, false).unwrap();
+        let wf_dark = fs::read_to_string(paths.wayfire_ini()).unwrap();
+        assert_eq!(
+            get_key(&wf_dark, "blur", "opaque_views").as_deref(),
+            Some("app_id contains \"mpv\" | app_id contains \"imv\" | app_id contains \"firefox\"")
+        );
+        assert_eq!(
+            get_key(&wf_dark, "blur", "opaque_background_color").as_deref(),
+            Some("0.086 0.086 0.086 1.000")
+        );
+
+        // Switching to Light mode updates opaque_background_color to Light neutral surface
+        cfg.mode = ThemeMode::Light;
+        apply_acrylic_config(&paths, &cfg, false).unwrap();
+        let wf_light = fs::read_to_string(paths.wayfire_ini()).unwrap();
+        assert_eq!(
+            get_key(&wf_light, "blur", "opaque_background_color").as_deref(),
+            Some("0.965 0.965 0.965 1.000")
+        );
+
+        // Clearing opaque_apps sets blur/opaque_views = none, removes rule_media_opaque, and reloads empty
+        cfg.opaque_apps.clear();
+        apply_acrylic_config(&paths, &cfg, false).unwrap();
+        let wf_cleared = fs::read_to_string(paths.wayfire_ini()).unwrap();
+        assert_eq!(
+            get_key(&wf_cleared, "blur", "opaque_views").as_deref(),
+            Some("none")
+        );
+        assert_eq!(
+            get_key(&wf_cleared, "window-rules", "rule_media_opaque"),
+            None
+        );
+        let reloaded_empty = load_acrylic_config(&paths);
+        assert!(reloaded_empty.opaque_apps.is_empty());
     }
 }

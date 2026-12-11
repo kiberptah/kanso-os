@@ -18,6 +18,10 @@ Migrations:
     switches gtk-theme-name from adw-gtk3(-dark) to Kanso-a(-dark), and sets
     gtk-application-prefer-dark-theme=0 so running GTK apps (Thunar, Firefox, etc.)
     update Dark/Light mode and accent color live without restarting.
+  wayfire-blur-opaque-views (kanso-desktop-config 0.1.0-183):
+    Seeds [blur] opaque_views (derived from existing [window-rules] rule_media_opaque
+    when present) and opaque_background_color (matching theme-state) so apps in
+    Always Opaque Apps render 100% solid opaque instead of frosted Acrylic glass.
 
 A completed migration is recorded under $XDG_STATE_HOME/kanso/migrations/ so a
 user who later reverts a value on purpose is never migrated again.
@@ -36,6 +40,11 @@ from pathlib import Path
 
 MIGRATION_ALTF4 = "wayfire-altf4-close"
 MIGRATION_GTK_LIVE_THEME = "gtk-live-theme-overlay"
+MIGRATION_BLUR_OPAQUE = "wayfire-blur-opaque-views"
+
+DEFAULT_OPAQUE_VIEWS = 'app_id contains "mpv" | app_id contains "imv" | app_id contains "firefox"'
+OPAQUE_BG_DARK = "0.086 0.086 0.086 1.000"
+OPAQUE_BG_LIGHT = "0.965 0.965 0.965 1.000"
 
 OLD_KILL_APP = "<alt> KEY_F4"
 NEW_KILL_APP = "<super> <shift> KEY_Q"
@@ -90,8 +99,65 @@ class _IniLines:
         _body, eol = _split_eol(self.lines[idx])
         self.lines[idx] = match.group("prefix") + value.encode("utf-8") + match.group("trail") + eol
 
+    def insert_in_section(self, section: str, key: str, value: str) -> bool:
+        sec_start = None
+        sec_end = None
+        for idx, raw in enumerate(self.lines):
+            body, _eol = _split_eol(raw)
+            sec = _SECTION_RE.match(body)
+            if sec:
+                name = sec.group(1).decode("utf-8", "replace").strip()
+                if sec_start is not None:
+                    sec_end = idx
+                    break
+                if name == section:
+                    sec_start = idx
+        if sec_start is None:
+            return False
+        if sec_end is None:
+            sec_end = len(self.lines)
+        insert_at = sec_end
+        while insert_at > sec_start + 1 and not self.lines[insert_at - 1].strip():
+            insert_at -= 1
+        eol = b"\n"
+        if insert_at > sec_start:
+            _b, prev_eol = _split_eol(self.lines[insert_at - 1])
+            if prev_eol:
+                eol = prev_eol
+            else:
+                self.lines[insert_at - 1] += b"\n"
+        self.lines.insert(insert_at, f"{key} = {value}".encode("utf-8") + eol)
+        return True
+
     def data(self) -> bytes:
         return b"".join(self.lines)
+
+
+def _extract_quoted_app_ids(rule: str) -> list[str]:
+    return [m.group(1).strip() for m in re.finditer(r'"([^"]+)"', rule) if m.group(1).strip()]
+
+
+def migrate_wayfire_blur_opaque_views(data: bytes, theme_mode: str = "dark") -> tuple[bytes, list[str]]:
+    """Seed [blur] opaque_views and opaque_background_color when [blur] exists without them."""
+    ini = _IniLines(data)
+    changes: list[str] = []
+
+    if ini.find("blur", "opaque_views") is None:
+        opaque_expr = DEFAULT_OPAQUE_VIEWS
+        rule = ini.find("window-rules", "rule_media_opaque")
+        if rule is not None:
+            ids = _extract_quoted_app_ids(rule[1].group("value").decode("utf-8", "replace"))
+            if ids:
+                opaque_expr = " | ".join(f'app_id contains "{app_id}"' for app_id in ids)
+        if ini.insert_in_section("blur", "opaque_views", opaque_expr):
+            changes.append(f"[blur] opaque_views = {opaque_expr}")
+
+    if ini.find("blur", "opaque_background_color") is None:
+        bg_val = OPAQUE_BG_LIGHT if theme_mode.strip().lower() == "light" else OPAQUE_BG_DARK
+        if ini.insert_in_section("blur", "opaque_background_color", bg_val):
+            changes.append(f"[blur] opaque_background_color = {bg_val}")
+
+    return ini.data(), changes
 
 
 def migrate_wayfire_altf4(data: bytes) -> tuple[bytes, list[str]]:
@@ -354,6 +420,29 @@ def run(wayfire_ini: Path, state_dir: Path, dry_run: bool, quiet: bool) -> int:
 
     config_home = wayfire_ini.parent
     home_dir = config_home.parent
+
+    blur_opaque_marker = state_dir / f"{MIGRATION_BLUR_OPAQUE}.done"
+    if not blur_opaque_marker.exists() and wayfire_ini.is_file():
+        theme_state_path = config_home / "kanso" / "theme-state"
+        theme_mode = "dark"
+        if theme_state_path.is_file():
+            raw_mode = theme_state_path.read_text(encoding="utf-8", errors="replace").strip().lower()
+            if raw_mode in ("dark", "light"):
+                theme_mode = raw_mode
+        data = wayfire_ini.read_bytes()
+        new_data, changes = migrate_wayfire_blur_opaque_views(data, theme_mode=theme_mode)
+        if dry_run:
+            for change in changes:
+                print(f"[DRY-RUN] {wayfire_ini}: {change}")
+        else:
+            if new_data != data:
+                atomic_write_bytes(wayfire_ini, new_data)
+                if not quiet:
+                    for change in changes:
+                        print(f"kanso-migrate-user-config: {wayfire_ini}: {change}")
+            state_dir.mkdir(parents=True, exist_ok=True)
+            blur_opaque_marker.write_text("1\n", encoding="utf-8")
+
     run_gtk_live_theme_migration(config_home, home_dir, state_dir, dry_run, quiet)
     return 0
 

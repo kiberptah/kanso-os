@@ -1,8 +1,8 @@
 diff --git a/metadata/blur.xml b/metadata/blur.xml
-index 3df35188..d8869451 100644
+index 3df35188..03403f8f 100644
 --- a/metadata/blur.xml
 +++ b/metadata/blur.xml
-@@ -125,6 +125,47 @@
+@@ -125,6 +125,57 @@
  			<min>0</min>
  			<max>10</max>
  		</option>
@@ -47,14 +47,24 @@ index 3df35188..d8869451 100644
 +			<min>0.0</min>
 +			<max>1.0</max>
 +		</option>
++		<option name="opaque_views" type="string">
++			<_short>Opaque views (solid surface backing)</_short>
++			<_long>Views matching this expression (and their child popups) bypass Acrylic blur and composite any translucent surface pixels over opaque_background_color so they render 100% opaque while preserving rounded corners and drop shadows.</_long>
++			<default>none</default>
++		</option>
++		<option name="opaque_background_color" type="color">
++			<_short>Opaque view solid backing color</_short>
++			<_long>Solid RGB background color used to flatten translucent surface pixels on views matching opaque_views (synced with the active Dark/Light theme).</_long>
++			<default>#161616ff</default>
++		</option>
  		<!-- Bokeh -->
  		<option name="bokeh_offset" type="double">
  			<_short>Bokeh offset</_short>
 diff --git a/plugins/blur/blur-base.cpp b/plugins/blur/blur-base.cpp
-index 2d81bb02..2dc091f2 100644
+index 2d81bb02..2fa4cee5 100644
 --- a/plugins/blur/blur-base.cpp
 +++ b/plugins/blur/blur-base.cpp
-@@ -8,6 +8,44 @@
+@@ -8,6 +8,46 @@
  #include <wayfire/output.hpp>
  #include <wayfire/workspace-set.hpp>
  #include <wayfire/util/log.hpp>
@@ -86,6 +96,8 @@ index 2d81bb02..2dc091f2 100644
 +    wf::option_wrapper_t<double> contrast{"blur/contrast"};
 +    wf::option_wrapper_t<wf::color_t> tint_color{"blur/tint_color"};
 +    wf::option_wrapper_t<double> tint_alpha{"blur/tint_alpha"};
++    wf::option_wrapper_t<wf::color_t> opaque_bg_color{"blur/opaque_background_color"};
++    OpenGL::program_t solid_program;
 +    blur_clip_state_t clip;
 +};
 +
@@ -99,7 +111,7 @@ index 2d81bb02..2dc091f2 100644
  
  static const char *blur_blend_vertex_shader =
      R"(
-@@ -17,6 +55,7 @@ attribute highp vec2 position;
+@@ -17,6 +57,7 @@ attribute highp vec2 position;
  attribute highp vec2 uv_in;
  
  varying highp vec2 uvpos[2];
@@ -107,7 +119,7 @@ index 2d81bb02..2dc091f2 100644
  
  uniform mat4 mvp;
  uniform mat4 background_uv_matrix;
-@@ -26,6 +65,7 @@ void main() {
+@@ -26,6 +67,7 @@ void main() {
      gl_Position = mvp * vec4(position, 0.0, 1.0);
      uvpos[0] = uv_in;
      uvpos[1] = vec4(background_uv_matrix * vec4(uv_in - 0.5, 0.0, 1.0)).xy + 0.5;
@@ -115,7 +127,7 @@ index 2d81bb02..2dc091f2 100644
  })";
  
  static const char *blur_blend_fragment_shader =
-@@ -39,8 +79,20 @@ uniform float sat;
+@@ -39,8 +81,20 @@ uniform float sat;
  uniform float alpha_threshold;
  uniform float alpha_exponent;
  uniform sampler2D bg_texture;
@@ -136,7 +148,7 @@ index 2d81bb02..2dc091f2 100644
  
  vec3 saturation(vec3 rgb, float adjustment)
  {
-@@ -50,14 +102,70 @@ vec3 saturation(vec3 rgb, float adjustment)
+@@ -50,14 +104,131 @@ vec3 saturation(vec3 rgb, float adjustment)
      return mix(intensity, rgb, adjustment);
  }
  
@@ -206,10 +218,71 @@ index 2d81bb02..2dc091f2 100644
 +    }
 +
 +    gl_FragColor = out_col;
++})";
++
++static const char *solid_opaque_vertex_shader =
++    R"(
++#version 100
++
++attribute highp vec2 position;
++attribute highp vec2 uv_in;
++
++varying highp vec2 uvpos;
++varying highp vec2 local_pos;
++
++uniform mat4 mvp;
++
++void main() {
++    gl_Position = mvp * vec4(position, 0.0, 1.0);
++    uvpos = uv_in;
++    local_pos = position;
++})";
++
++static const char *solid_opaque_fragment_shader =
++    R"(
++#version 100
++@builtin_ext@
++precision highp float;
++
++@builtin@
++uniform vec3 opaque_bg_color;
++uniform vec4 blur_clip_rect;
++uniform float blur_clip_radius;
++uniform float blur_clip_aa;
++uniform float use_alpha_mask;
++uniform float alpha_threshold;
++uniform float backing_alpha;
++
++varying highp vec2 uvpos;
++varying highp vec2 local_pos;
++
++void main()
++{
++    vec4 wp = get_pixel(uvpos);
++    float cov = 1.0;
++
++    if (blur_clip_rect.z > 0.0 && blur_clip_rect.w > 0.0)
++    {
++        float r = clamp(blur_clip_radius, 0.0, min(blur_clip_rect.z, blur_clip_rect.w));
++        vec2 q = abs(local_pos - blur_clip_rect.xy) - (blur_clip_rect.zw - vec2(r));
++        float sdf = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;
++        float aa = max(blur_clip_aa, 0.05);
++        cov = 1.0 - smoothstep(-aa, aa, sdf);
++    }
++
++    float target_alpha = cov * clamp(backing_alpha, 0.0, 1.0);
++    float fill = max(target_alpha - wp.a, 0.0);
++    if (use_alpha_mask > 0.5)
++    {
++        float thresh = clamp(min(alpha_threshold, 0.15), 0.01, 1.0) * max(backing_alpha, 0.01);
++        fill *= clamp(wp.a / thresh, 0.0, 1.0);
++    }
++
++    gl_FragColor = wp + fill * vec4(opaque_bg_color, 1.0);
  })";
  
  wf_blur_base::wf_blur_base(std::string name)
-@@ -82,6 +190,15 @@ wf_blur_base::wf_blur_base(std::string name)
+@@ -82,20 +253,41 @@ wf_blur_base::wf_blur_base(std::string name)
      this->degrade_opt.set_callback(options_changed);
      this->iterations_opt.set_callback(options_changed);
  
@@ -220,20 +293,38 @@ index 2d81bb02..2dc091f2 100644
 +    acrylic->contrast.set_callback(options_changed);
 +    acrylic->tint_color.set_callback(options_changed);
 +    acrylic->tint_alpha.set_callback(options_changed);
++    acrylic->opaque_bg_color.set_callback(options_changed);
++    auto *acrylic_ptr = acrylic.get();
 +    get_acrylic_options_map()[this] = std::move(acrylic);
 +
      wf::gles::run_in_context_if_gles([&]
      {
          blend_program.compile(blur_blend_vertex_shader, blur_blend_fragment_shader);
-@@ -90,6 +207,7 @@ wf_blur_base::wf_blur_base(std::string name)
++        acrylic_ptr->solid_program.compile(solid_opaque_vertex_shader, solid_opaque_fragment_shader);
+     });
+ }
  
  wf_blur_base::~wf_blur_base()
  {
-+    get_acrylic_options_map().erase(this);
++    auto it = get_acrylic_options_map().find(this);
      wf::gles::run_in_context_if_gles([&]
      {
          program[0].free_resources();
-@@ -103,6 +221,36 @@ int wf_blur_base::calculate_blur_radius()
+         program[1].free_resources();
+         blend_program.free_resources();
++        if (it != get_acrylic_options_map().end() && it->second)
++        {
++            it->second->solid_program.free_resources();
++        }
+     });
++    if (it != get_acrylic_options_map().end())
++    {
++        get_acrylic_options_map().erase(it);
++    }
+ }
+ 
+ int wf_blur_base::calculate_blur_radius()
+@@ -103,6 +295,36 @@ int wf_blur_base::calculate_blur_radius()
      return offset_opt * degrade_opt * std::max(1, (int)iterations_opt);
  }
  
@@ -270,7 +361,7 @@ index 2d81bb02..2dc091f2 100644
  void wf_blur_base::render_iteration(wf::region_t blur_region,
      wf::auxilliary_buffer_t& in, wf::auxilliary_buffer_t& out,
      int width, int height)
-@@ -119,6 +267,10 @@ void wf_blur_base::render_iteration(wf::region_t blur_region,
+@@ -119,6 +341,10 @@ void wf_blur_base::render_iteration(wf::region_t blur_region,
      wf::gles::bind_render_buffer(out.get_renderbuffer());
      GL_CALL(glActiveTexture(GL_TEXTURE0));
      GL_CALL(glBindTexture(GL_TEXTURE_2D, tex_id));
@@ -281,7 +372,7 @@ index 2d81bb02..2dc091f2 100644
      for (auto& b : blur_region)
      {
          wf::gles::scissor_render_buffer(out.get_renderbuffer(), wlr_box_from_pixman_box(b));
-@@ -136,23 +288,23 @@ static int round_up(int x, int mod)
+@@ -136,23 +362,23 @@ static int round_up(int x, int mod)
   * Calculate the smallest box which contains @box and whose x, y, width, height
   * are divisible by @degrade, and clamp that box to @bounds.
   */
@@ -293,14 +384,14 @@ index 2d81bb02..2dc091f2 100644
 -    out_box.y     = degrade * int(box.y / degrade);
 -    out_box.width = round_up(box.width, degrade);
 -    out_box.height = round_up(box.height, degrade);
--
++    align = std::max(1, align);
++    box   = wf::clamp(box, bounds);
+ 
 -    if (out_box.x + out_box.width < box.x + box.width)
 -    {
 -        out_box.width += degrade;
 -    }
-+    align = std::max(1, align);
-+    box   = wf::clamp(box, bounds);
- 
+-
 -    if (out_box.y + out_box.height < box.y + box.height)
 -    {
 -        out_box.height += degrade;
@@ -320,7 +411,7 @@ index 2d81bb02..2dc091f2 100644
  
      return wf::clamp(out_box, bounds);
  }
-@@ -166,13 +318,16 @@ wlr_box wf_blur_base::copy_region(wf::auxilliary_buffer_t& result,
+@@ -166,13 +392,16 @@ wlr_box wf_blur_base::copy_region(wf::auxilliary_buffer_t& result,
      auto source_box =
          source.framebuffer_box_from_geometry_box(source.geometry);
  
@@ -342,7 +433,7 @@ index 2d81bb02..2dc091f2 100644
      GLuint src_fb = wf::gles::ensure_render_buffer_fb_id(source);
      GLuint dst_fb = wf::gles::ensure_render_buffer_fb_id(result.get_renderbuffer());
      GL_CALL(glBindFramebuffer(GL_READ_FRAMEBUFFER, src_fb));
-@@ -182,7 +337,7 @@ wlr_box wf_blur_base::copy_region(wf::auxilliary_buffer_t& result,
+@@ -182,7 +411,7 @@ wlr_box wf_blur_base::copy_region(wf::auxilliary_buffer_t& result,
          subbox.x, subbox.y,
          subbox.x + subbox.width, subbox.y + subbox.height,
          0, 0, degraded_width, degraded_height,
@@ -351,7 +442,7 @@ index 2d81bb02..2dc091f2 100644
  
      return subbox;
  }
-@@ -217,6 +372,46 @@ void wf_blur_base::prepare_blur(const wf::render_target_t& target_fb, const wf::
+@@ -217,6 +446,46 @@ void wf_blur_base::prepare_blur(const wf::render_target_t& target_fb, const wf::
      prepared_geometry = wf::from_integer_box(damage_box);
  }
  
@@ -398,7 +489,7 @@ index 2d81bb02..2dc091f2 100644
  static wf::pointf_t get_center(wf::geometry_t g)
  {
      return {g.x + g.width / 2.0, g.y + g.height / 2.0};
-@@ -283,12 +478,62 @@ void wf_blur_base::render(wf::gles_texture_t src_tex, wf::geometry_t src_box, co
+@@ -283,12 +552,62 @@ void wf_blur_base::render(wf::gles_texture_t src_tex, wf::geometry_t src_box, co
      blend_program.uniform1f("alpha_threshold", alpha_threshold_opt);
      blend_program.uniform1f("alpha_exponent", alpha_exponent_opt);
  
@@ -461,18 +552,94 @@ index 2d81bb02..2dc091f2 100644
  
      wf::gles::for_each_scissor_rect(target_fb, damage, [&]
      {
+@@ -305,6 +624,73 @@ void wf_blur_base::render(wf::gles_texture_t src_tex, wf::geometry_t src_box, co
+     blend_program.deactivate();
+ }
+ 
++void wf_blur_base::render_solid_opaque(wf::gles_texture_t src_tex, wf::geometry_t src_box,
++    const wf::regionf_t& damage, const wf::render_target_t& target_fb,
++    bool use_alpha_mask, float backing_alpha)
++{
++    auto& acrylic = *get_acrylic_options_map().at(this);
++    wf::gles::ensure_render_buffer_fb_id(target_fb);
++    acrylic.solid_program.use(src_tex.type);
++
++    static const float vertex_data_uv[] = {
++        0.0f, 0.0f,
++        1.0f, 0.0f,
++        1.0f, 1.0f,
++        0.0f, 1.0f,
++    };
++
++    const float vertex_data_pos[] = {
++        static_cast<float>(src_box.x), static_cast<float>(src_box.y + src_box.height),
++        static_cast<float>(src_box.x + src_box.width),
++        static_cast<float>(src_box.y + src_box.height),
++        static_cast<float>(src_box.x + src_box.width), static_cast<float>(src_box.y),
++        static_cast<float>(src_box.x), static_cast<float>(src_box.y),
++    };
++
++    acrylic.solid_program.attrib_pointer("position", 2, 0, vertex_data_pos);
++    acrylic.solid_program.attrib_pointer("uv_in", 2, 0, vertex_data_uv);
++
++    acrylic.solid_program.uniformMatrix4f("mvp",
++        wf::gles::render_target_aligned_orthographic_projection(target_fb));
++
++    wf::color_t bg = acrylic.opaque_bg_color;
++    acrylic.solid_program.uniform3f("opaque_bg_color",
++        static_cast<float>(bg.r), static_cast<float>(bg.g), static_cast<float>(bg.b));
++    acrylic.solid_program.uniform1f("alpha_threshold", alpha_threshold_opt);
++    acrylic.solid_program.uniform1f("use_alpha_mask", use_alpha_mask ? 1.0f : 0.0f);
++    acrylic.solid_program.uniform1f("backing_alpha", std::clamp(backing_alpha, 0.0f, 1.0f));
++
++    if (acrylic.clip.enabled)
++    {
++        acrylic.solid_program.uniform4f("blur_clip_rect", glm::vec4{
++            acrylic.clip.center_x, acrylic.clip.center_y,
++            acrylic.clip.half_w, acrylic.clip.half_h});
++        acrylic.solid_program.uniform1f("blur_clip_radius", acrylic.clip.corner_radius);
++        acrylic.solid_program.uniform1f("blur_clip_aa", acrylic.clip.aa_width);
++    } else
++    {
++        acrylic.solid_program.uniform4f("blur_clip_rect", glm::vec4{0.0f, 0.0f, -1.0f, -1.0f});
++        acrylic.solid_program.uniform1f("blur_clip_radius", 0.0f);
++        acrylic.solid_program.uniform1f("blur_clip_aa", 0.5f);
++    }
++    acrylic.clip.enabled = false;
++
++    acrylic.solid_program.set_active_texture(src_tex);
++
++    wf::gles::bind_render_buffer(target_fb);
++    GL_CALL(glEnable(GL_BLEND));
++    GL_CALL(glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA));
++
++    wf::gles::for_each_scissor_rect(target_fb, damage, [&]
++    {
++        GL_CALL(glDrawArrays(GL_TRIANGLE_FAN, 0, 4));
++    });
++
++    GL_CALL(glActiveTexture(GL_TEXTURE0));
++    GL_CALL(glBindTexture(GL_TEXTURE_2D, 0));
++    acrylic.solid_program.deactivate();
++}
++
+ std::unique_ptr<wf_blur_base> create_blur_from_name(std::string algorithm_name)
+ {
+     if (algorithm_name == "box")
 diff --git a/plugins/blur/blur.cpp b/plugins/blur/blur.cpp
-index 4c27a419..0680aa95 100644
+index 4c27a419..9f6a7957 100644
 --- a/plugins/blur/blur.cpp
 +++ b/plugins/blur/blur.cpp
-@@ -1,11 +1,23 @@
+@@ -1,11 +1,25 @@
  #include <wayfire/per-output-plugin.hpp>
 +#include <algorithm>
++#include <cctype>
 +#include <cmath>
 +#include <cstdint>
 +#include <cstring>
  #include <memory>
  #include <list>
++#include <string>
 +#include <utility>
 +#include <vector>
 +#include <wayfire/config/config-manager.hpp>
@@ -489,7 +656,7 @@ index 4c27a419..0680aa95 100644
  #include <wayfire/view-transform.hpp>
  #include <wayfire/workspace-stream.hpp>
  #include <wayfire/workspace-set.hpp>
-@@ -43,6 +55,42 @@ namespace wf
+@@ -43,86 +57,1209 @@ namespace wf
  {
  namespace scene
  {
@@ -529,13 +696,211 @@ index 4c27a419..0680aa95 100644
 +    return state;
 +}
 +
++struct opaque_views_state_t
++{
++    wf::view_matcher_t *matcher = nullptr;
++    std::vector<std::string> lower_app_id_substrings;
++};
++
++static opaque_views_state_t& get_opaque_views_state()
++{
++    static opaque_views_state_t state;
++    return state;
++}
++
++static std::string to_ascii_lower(const std::string& input)
++{
++    std::string out;
++    out.reserve(input.size());
++    for (unsigned char ch : input)
++    {
++        out.push_back(static_cast<char>(std::tolower(ch)));
++    }
++    return out;
++}
++
++// Extract lowercase app_id substrings ONLY when the matcher expression is purely a
++// '|'-separated list of `app_id contains "..."` clauses (the format written by kanso-settings).
++// This enables case-insensitive matching (e.g. "firefox" matching "Firefox" or "thunar"
++// matching "Thunar") without altering complex user-written Wayfire view_matcher expressions.
++static std::vector<std::string> parse_simple_app_id_contains_list(const std::string& expr)
++{
++    std::vector<std::string> out;
++    size_t pos = 0;
++    const size_t n = expr.size();
++
++    auto skip_ws = [&] ()
++    {
++        while (pos < n && std::isspace(static_cast<unsigned char>(expr[pos])))
++        {
++            ++pos;
++        }
++    };
++
++    skip_ws();
++    if (pos == n)
++    {
++        return {};
++    }
++
++    while (pos < n)
++    {
++        skip_ws();
++        while (pos < n && expr[pos] == '(')
++        {
++            ++pos;
++            skip_ws();
++        }
++
++        static constexpr const char *kPrefix = "app_id";
++        if (expr.compare(pos, 6, kPrefix) != 0)
++        {
++            return {};
++        }
++        pos += 6;
++        if (pos >= n || !std::isspace(static_cast<unsigned char>(expr[pos])))
++        {
++            return {};
++        }
++        skip_ws();
++
++        static constexpr const char *kOp = "contains";
++        if (expr.compare(pos, 8, kOp) != 0)
++        {
++            return {};
++        }
++        pos += 8;
++        if (pos >= n || !std::isspace(static_cast<unsigned char>(expr[pos])))
++        {
++            return {};
++        }
++        skip_ws();
++
++        if (pos >= n || expr[pos] != '"')
++        {
++            return {};
++        }
++        ++pos;
++        const size_t start = pos;
++        while (pos < n && expr[pos] != '"')
++        {
++            ++pos;
++        }
++        if (pos >= n)
++        {
++            return {};
++        }
++        std::string token = to_ascii_lower(expr.substr(start, pos - start));
++        ++pos;
++        if (!token.empty())
++        {
++            out.push_back(std::move(token));
++        }
++
++        skip_ws();
++        while (pos < n && expr[pos] == ')')
++        {
++            ++pos;
++            skip_ws();
++        }
++
++        if (pos == n)
++        {
++            break;
++        }
++        if (expr[pos] != '|')
++        {
++            return {};
++        }
++        ++pos;
++    }
++
++    return out;
++}
++
++static bool matches_opaque_views_single(wayfire_view view)
++{
++    if (!view)
++    {
++        return false;
++    }
++
++    auto& state = get_opaque_views_state();
++    if (state.matcher && state.matcher->matches(view))
++    {
++        return true;
++    }
++
++    if (!state.lower_app_id_substrings.empty())
++    {
++        const std::string app_lower = to_ascii_lower(view->get_app_id());
++        if (!app_lower.empty())
++        {
++            for (const auto& needle : state.lower_app_id_substrings)
++            {
++                if (app_lower.find(needle) != std::string::npos)
++                {
++                    return true;
++                }
++            }
++        }
++    }
++
++    return false;
++}
++
++static bool is_view_opaque_backed(wayfire_view view)
++{
++    if (!view)
++    {
++        return false;
++    }
++
++    if (matches_opaque_views_single(view))
++    {
++        return true;
++    }
++
++    // Inherit solid opaque backing from the owning toplevel for xdg_popups
++    // (context menus, dropdowns, tooltips, and nested submenus).
++    auto *surf = view->get_wlr_surface();
++    int depth = 0;
++    while (surf && depth < 16)
++    {
++        auto *popup = wlr_xdg_popup_try_from_wlr_surface(surf);
++        if (!popup || !popup->parent)
++        {
++            break;
++        }
++
++        surf = popup->parent;
++        ++depth;
++
++        if (surf->resource)
++        {
++            if (auto parent_view = wf::wl_surface_to_wayfire_view(surf->resource))
++            {
++                if (matches_opaque_views_single(parent_view))
++                {
++                    return true;
++                }
++            }
++        }
++    }
++
++    return false;
++}
++
  class blur_node_t : public transformer_base_node_t
  {
-   public:
-@@ -50,6 +98,43 @@ class blur_node_t : public transformer_base_node_t
-     blur_node_t(blur_algorithm_provider provider) : transformer_base_node_t(false)
-     {
-         this->provider = provider;
+-  public:
+-    blur_algorithm_provider provider;
+-    blur_node_t(blur_algorithm_provider provider) : transformer_base_node_t(false)
++  public:
++    blur_algorithm_provider provider;
++    blur_node_t(blur_algorithm_provider provider) : transformer_base_node_t(false)
++    {
++        this->provider = provider;
 +        get_active_blur_nodes().push_back(this);
 +    }
 +
@@ -573,17 +938,212 @@ index 4c27a419..0680aa95 100644
 +                shared_blur_fb.free();
 +            });
 +        }
-     }
- 
-     std::string stringify() const override
-@@ -90,39 +175,724 @@ class blur_node_t : public transformer_base_node_t
-     }
- };
- 
--class blur_render_instance_t : public transformer_render_instance_t<blur_node_t>
++    }
++
++    std::string stringify() const override
++    {
++        return "blur";
++    }
++
++    void gen_render_instances(std::vector<render_instance_uptr>& instances,
++        damage_callback push_damage, wf::output_t *shown_on) override;
++
++    struct saved_pixels_t
++    {
++        wf::auxilliary_buffer_t pixels;
++        wf::region_t region;
++        bool taken = false;
++    };
++
++    std::list<saved_pixels_t> saved_pixels;
++    saved_pixels_t *acquire_saved_pixel_buffer()
++    {
++        auto it = std::find_if(saved_pixels.begin(), saved_pixels.end(),
++            [] (const saved_pixels_t& buffer) { return !buffer.taken; });
++
++        if (it != saved_pixels.end())
++        {
++            it->taken = true;
++            return &(*it);
++        }
++
++        saved_pixels.emplace_back();
++        saved_pixels.back().taken = true;
++        return &saved_pixels.back();
++    }
++
++    void release_saved_pixel_buffer(saved_pixels_t *buffer)
++    {
++        buffer->taken = false;
++    }
++};
++
++static float compute_child_transformer_alpha(blur_node_t *self)
++{
++    float alpha = 1.0f;
++    wf::scene::node_t *cur = self;
++    while (cur && cur->get_children().size() == 1)
++    {
++        wf::scene::node_t *child = cur->get_children().front().get();
++        if (dynamic_cast<opaque_region_node_t*>(child))
++        {
++            break;
++        }
++        if (auto *v2d = dynamic_cast<view_2d_transformer_t*>(child))
++        {
++            alpha *= std::clamp(v2d->get_alpha(), 0.0f, 1.0f);
++        }
++        cur = child;
++    }
++    return alpha;
++}
++
++static bool configure_view_clip_region(blur_node_t *self,
++    const wf::geometry_t& render_geometry, const wf::scene::render_instruction_t& data)
++{
++    self->provider()->clear_clip_region();
++    auto view = wf::node_to_view(self);
++    if (!view)
++    {
++        return false;
++    }
++
++    if (auto toplevel = wf::toplevel_cast(view))
++    {
++        auto surf_root = view->get_surface_root_node();
++        wf::geometry_t surf_bbox = surf_root ? surf_root->get_bounding_box() : wf::geometry_t{0, 0, 0, 0};
++        wf::geometry_t geom = toplevel->get_geometry();
++        if (surf_bbox.width > 0.0 && surf_bbox.height > 0.0 &&
++            geom.width > 0.0 && geom.height > 0.0 &&
++            render_geometry.width > 0.0 && render_geometry.height > 0.0)
++        {
++            double shadow_margin = 0.0;
++            float corner_radius  = 0.0f;
++
++            if (!toplevel->toplevel()->current().fullscreen)
++            {
++                const bool has_ssd_deco = view->has_data("wf-decoration-shadow-margin");
++                const bool has_rc_transformer = view->get_transformed_node() &&
++                    (view->get_transformed_node()->get_transformer(
++                        "pixdecor_rounded_corners") != nullptr);
++
++                if (has_ssd_deco || has_rc_transformer)
++                {
++                    auto overlay_opt = wf::get_core().config->get_option<std::string>(
++                        "pixdecor/overlay_engine");
++                    auto shadow_opt = wf::get_core().config->get_option<int>(
++                        "pixdecor/shadow_radius");
++                    auto corner_opt = wf::get_core().config->get_option<int>(
++                        "pixdecor/rounded_corner_radius");
++                    auto max_shadows_opt = wf::get_core().config->get_option<bool>(
++                        "pixdecor/maximized_shadows");
++                    auto max_rc_opt = wf::get_core().config->get_option<bool>(
++                        "pixdecor/maximized_rounded_corners");
++
++                    const bool is_rounded_corners = overlay_opt &&
++                        overlay_opt->get_value() == "rounded_corners";
++                    const bool is_tiled =
++                        toplevel->toplevel()->current().tiled_edges != 0;
++                    const bool max_shadows =
++                        max_shadows_opt && max_shadows_opt->get_value();
++                    const bool max_rc =
++                        !max_rc_opt || max_rc_opt->get_value();
++                    const int srad = shadow_opt ? std::max(0, shadow_opt->get_value()) : 0;
++
++                    if (has_ssd_deco && is_rounded_corners && srad > 0 &&
++                        (!is_tiled || max_shadows))
++                    {
++                        shadow_margin = static_cast<double>(srad * 2);
++                    }
++
++                    const bool round_corners = is_rounded_corners && (!is_tiled || max_rc);
++                    if (round_corners)
++                    {
++                        const int crad = corner_opt
++                            ? std::max(0, corner_opt->get_value()) : 0;
++                        // Match pixdecor's rounded_corners shader pixel-center arc
++                        corner_radius = crad > 0 ? static_cast<float>(crad) + 0.5f : 0.0f;
++                    }
++                }
++            }
++
++            // TRANSFORMER_BLUR (1000) sits above move-drag (499), animate (1), and
++            // scale (1), so toplevel->get_geometry() stays at the pre-transform
++            // position during drags/animations. Map relative insets from
++            // untransformed surface-root space into live render_geometry space.
++            const double sx = render_geometry.width / surf_bbox.width;
++            const double sy = render_geometry.height / surf_bbox.height;
++            const double inset_x = (geom.x + shadow_margin) - surf_bbox.x;
++            const double inset_y = (geom.y + shadow_margin) - surf_bbox.y;
++            const double inner_w = geom.width - 2.0 * shadow_margin;
++            const double inner_h = geom.height - 2.0 * shadow_margin;
++
++            wf::geometry_t clip_rect = {
++                render_geometry.x + inset_x * sx,
++                render_geometry.y + inset_y * sy,
++                inner_w * sx,
++                inner_h * sy,
++            };
++
++            if (clip_rect.width > 0.0 && clip_rect.height > 0.0)
++            {
++                const float scaled_radius =
++                    corner_radius * static_cast<float>(std::min(sx, sy));
++                self->provider()->set_clip_region(
++                    clip_rect, scaled_radius, data.target.scale);
++                return true;
++            }
++        }
++        return false;
++    }
++
++    if (auto *surf = view->get_wlr_surface())
++    {
++        if (auto *popup = wlr_xdg_popup_try_from_wlr_surface(surf))
++        {
++            auto *xdg = popup->base;
++            auto surf_root = view->get_surface_root_node();
++            wf::geometry_t surf_bbox = surf_root ? surf_root->get_bounding_box() : wf::geometry_t{0, 0, 0, 0};
++            if (xdg && xdg->geometry.width > 0 && xdg->geometry.height > 0 &&
++                surf->current.width > 0 && surf->current.height > 0 &&
++                surf_bbox.width > 0.0 && surf_bbox.height > 0.0 &&
++                render_geometry.width > 0.0 && render_geometry.height > 0.0)
++            {
++                // Clip xdg_popup blur & solid backing to xdg_surface.geometry so CSD
++                // drop-shadow/padding margins outside the menu frame stay clean.
++                const double sx = render_geometry.width / surf_bbox.width;
++                const double sy = render_geometry.height / surf_bbox.height;
++                const double gx = std::clamp(static_cast<double>(xdg->geometry.x), 0.0, surf_bbox.width);
++                const double gy = std::clamp(static_cast<double>(xdg->geometry.y), 0.0, surf_bbox.height);
++                const double gw = std::min(static_cast<double>(xdg->geometry.width), surf_bbox.width - gx);
++                const double gh = std::min(static_cast<double>(xdg->geometry.height), surf_bbox.height - gy);
++                if (gw > 0.0 && gh > 0.0)
++                {
++                    const bool has_margin =
++                        gx > 0.5 || gy > 0.5 ||
++                        (gw < surf_bbox.width - 0.5) ||
++                        (gh < surf_bbox.height - 0.5);
++                    if (has_margin)
++                    {
++                        wf::geometry_t clip_rect = {
++                            render_geometry.x + gx * sx,
++                            render_geometry.y + gy * sy,
++                            gw * sx,
++                            gh * sy,
++                        };
++                        self->provider()->set_clip_region(clip_rect, 0.0f, data.target.scale);
++                        return true;
++                    }
++                }
++            }
++        }
++    }
++
++    return false;
++}
++
 +struct blur_opaque_info_t
- {
--    blur_node_t::saved_pixels_t *saved_pixels = nullptr;
++{
 +    // True when no opacity-reducing or geometric transform sits between blur_node_t
 +    // and its underlying opaque_region_node_t.
 +    bool valid = false;
@@ -592,10 +1152,7 @@ index 4c27a419..0680aa95 100644
 +    wf::regionf_t strict_opaque;
 +    wf::regionf_t needs_blur;
 +};
- 
--  public:
--    using transformer_render_instance_t::transformer_render_instance_t;
--    bool is_fully_opaque(wf::regionf_t damage)
++
 +static blur_opaque_info_t compute_blur_opaque_info(blur_node_t *self)
 +{
 +    blur_opaque_info_t info;
@@ -616,12 +1173,10 @@ index 4c27a419..0680aa95 100644
 +    opaque_region_node_t *opaque_node = nullptr;
 +
 +    while (cur && cur->get_children().size() == 1)
-     {
--        if (self->get_children().size() == 1)
++    {
 +        wf::scene::node_t *child = cur->get_children().front().get();
 +        if (auto *op = dynamic_cast<opaque_region_node_t*>(child))
-         {
--            if (auto opaque = dynamic_cast<opaque_region_node_t*>(self->get_children().front().get()))
++        {
 +            opaque_node = op;
 +            break;
 +        }
@@ -641,12 +1196,11 @@ index 4c27a419..0680aa95 100644
 +                std::abs(v2d->get_translation_x()) < 1e-4f &&
 +                std::abs(v2d->get_translation_y()) < 1e-4f &&
 +                std::abs(v2d->get_angle()) < 1e-4f)
-             {
--                return (damage ^ opaque->get_opaque_region()).empty();
++            {
 +                info.has_identity_2d = true;
 +                cur = child;
 +                continue;
-             }
++            }
 +
 +            return info;
 +        }
@@ -785,9 +1339,13 @@ index 4c27a419..0680aa95 100644
 +            }
 +        }
 +
-+        if (!info.surface_opaque.empty())
++        const bool opaque_backed_toplevel =
++            view && (wf::toplevel_cast(view) != nullptr) && is_view_opaque_backed(view);
++        if (opaque_backed_toplevel || !info.surface_opaque.empty())
 +        {
-+            info.strict_opaque = info.surface_opaque & frame;
++            info.strict_opaque = opaque_backed_toplevel
++                ? wf::regionf_t{frame}
++                : (info.surface_opaque & frame);
 +            if (has_pixdecor_rc)
 +            {
 +                const double edge_inset = (outline_width > 0.0f)
@@ -903,7 +1461,7 @@ index 4c27a419..0680aa95 100644
 +        if (gw > 0.0 && gh > 0.0)
 +        {
 +            frame = {surf_bbox.x + gx, surf_bbox.y + gy, gw, gh};
-         }
++        }
 +    }
 +
 +    return frame;
@@ -941,7 +1499,7 @@ index 4c27a419..0680aa95 100644
 +    {
 +        return false;
 +    }
- 
++
 +    constexpr double eps = 1.5;
 +    const double ax1 = a.x, ay1 = a.y, ax2 = a.x + a.width, ay2 = a.y + a.height;
 +    const double bx1 = b.x, by1 = b.y, bx2 = b.x + b.width, by2 = b.y + b.height;
@@ -975,15 +1533,13 @@ index 4c27a419..0680aa95 100644
 +{
 +    if (!toplevel_node)
 +    {
-         return false;
-     }
- 
--    wf::regionf_t calculate_translucent_damage(const wf::render_target_t& target, wf::regionf_t damage)
++        return false;
++    }
++
 +    auto view = wf::node_to_view(toplevel_node);
 +    auto toplevel = wf::toplevel_cast(view);
 +    if (!toplevel || !view->is_mapped() || toplevel->toplevel()->current().fullscreen)
-     {
--        if (self->get_children().size() == 1)
++    {
 +        return false;
 +    }
 +
@@ -998,8 +1554,7 @@ index 4c27a419..0680aa95 100644
 +    for (auto& ch : sroot->get_children())
 +    {
 +        if (auto wlr_surf = dynamic_cast<wf::scene::wlr_surface_node_t*>(ch.get()))
-         {
--            if (auto opaque = dynamic_cast<opaque_region_node_t*>(self->get_children().front().get()))
++        {
 +            base = wlr_surf->get_bounding_box();
 +            wf::pointf_t origin = sroot->to_global({0, 0});
 +            base.x = origin.x;
@@ -1042,22 +1597,28 @@ index 4c27a419..0680aa95 100644
 +    wf::geometry_t *out_popup_global = nullptr, wf::geometry_t *out_panel_global = nullptr)
 +{
 +    if (!popup_node)
-+    {
+     {
+-        this->provider = provider;
 +        return nullptr;
-+    }
-+
+     }
+ 
+-    std::string stringify() const override
 +    auto view = wf::node_to_view(popup_node);
 +    if (!view)
-+    {
+     {
+-        return "blur";
 +        return nullptr;
-+    }
-+
+     }
+ 
+-    void gen_render_instances(std::vector<render_instance_uptr>& instances,
+-        damage_callback push_damage, wf::output_t *shown_on) override;
 +    auto *surf = view->get_wlr_surface();
 +    if (!surf)
 +    {
 +        return nullptr;
 +    }
-+
+ 
+-    struct saved_pixels_t
 +    auto *popup = wlr_xdg_popup_try_from_wlr_surface(surf);
 +    auto *lsurf = popup ? nullptr : wlr_layer_surface_v1_try_from_wlr_surface(surf);
 +    const bool is_docked_panel_layer =
@@ -1065,7 +1626,10 @@ index 4c27a419..0680aa95 100644
 +    const bool is_window_header_menu_layer =
 +        lsurf && is_window_header_menu_layer_namespace(lsurf->namespace_t);
 +    if ((!popup || !popup->parent) && !is_docked_panel_layer && !is_window_header_menu_layer)
-+    {
+     {
+-        wf::auxilliary_buffer_t pixels;
+-        wf::region_t region;
+-        bool taken = false;
 +        return nullptr;
 +    }
 +
@@ -1094,18 +1658,26 @@ index 4c27a419..0680aa95 100644
 +        pop_local.y + pop_off.y,
 +        pop_local.width,
 +        pop_local.height,
-+    };
-+
+     };
+ 
+-    std::list<saved_pixels_t> saved_pixels;
+-    saved_pixels_t *acquire_saved_pixel_buffer()
 +    if (is_window_header_menu_layer)
-+    {
+     {
+-        auto it = std::find_if(saved_pixels.begin(), saved_pixels.end(),
+-            [] (const saved_pixels_t& buffer) { return !buffer.taken; });
 +        auto host_view = get_window_menu_host_view().lock();
-+        if (!host_view || !host_view->is_mapped() || host_view->get_output() != view->get_output())
++        if (!host_view || !host_view->is_mapped() || host_view->get_output() != view->get_output() ||
++            is_view_opaque_backed(host_view))
 +        {
 +            return nullptr;
 +        }
-+
+ 
+-        if (it != saved_pixels.end())
 +        for (auto *cand : get_active_blur_nodes())
-+        {
+         {
+-            it->taken = true;
+-            return &(*it);
 +            if (cand == popup_node)
 +            {
 +                continue;
@@ -1152,13 +1724,18 @@ index 4c27a419..0680aa95 100644
 +            }
 +
 +            return cand;
-+        }
-+
+         }
+ 
+-        saved_pixels.emplace_back();
+-        saved_pixels.back().taken = true;
+-        return &saved_pixels.back();
 +        return nullptr;
-+    }
-+
+     }
+ 
+-    void release_saved_pixel_buffer(saved_pixels_t *buffer)
 +    for (auto *cand : get_active_blur_nodes())
-+    {
+     {
+-        buffer->taken = false;
 +        if (cand == popup_node)
 +        {
 +            continue;
@@ -1186,11 +1763,7 @@ index 4c27a419..0680aa95 100644
 +            // Only share pre-panel blur when panel and popup reside in the exact same
 +            // scene layer (TOP/OVERLAY) so no WORKSPACE window can ever sit between them.
 +            if (*cand_layer != *popup_layer)
-             {
--                const int padding =
--                    calculate_damage_padding(target, self->provider()->calculate_blur_radius());
--                auto opaque_region = opaque->get_opaque_region();
--                opaque_region.expand_edges(-padding);
++            {
 +                continue;
 +            }
 +        } else
@@ -1204,13 +1777,11 @@ index 4c27a419..0680aa95 100644
 +            {
 +                continue;
 +            }
- 
--                wf::regionf_t translucent_region = damage ^ opaque_region;
--                return translucent_region;
++
 +            if (cview->get_output() != view->get_output())
 +            {
 +                continue;
-             }
++            }
 +
 +            if ((int)*cand_layer <= (int)wf::scene::layer::WORKSPACE)
 +            {
@@ -1249,7 +1820,8 @@ index 4c27a419..0680aa95 100644
 +        }
 +
 +        return cand;
-+    }
+     }
+-};
 +
 +    return nullptr;
 +}
@@ -1284,49 +1856,124 @@ index 4c27a419..0680aa95 100644
 +
 +    return result;
 +}
-+
-+class blur_render_instance_t : public transformer_render_instance_t<blur_node_t>
-+{
-+    blur_node_t::saved_pixels_t *saved_pixels = nullptr;
+ 
+ class blur_render_instance_t : public transformer_render_instance_t<blur_node_t>
+ {
+     blur_node_t::saved_pixels_t *saved_pixels = nullptr;
 +    wf::regionf_t blur_sample_region;
 +    bool panel_share_blur = false;
-+
-+  public:
-+    using transformer_render_instance_t::transformer_render_instance_t;
++    bool opaque_backing_pass = false;
+ 
+   public:
+     using transformer_render_instance_t::transformer_render_instance_t;
+-    bool is_fully_opaque(wf::regionf_t damage)
 +    bool is_fully_opaque(wf::regionf_t damage, const blur_opaque_info_t& opaque_info)
-+    {
+     {
+-        if (self->get_children().size() == 1)
 +        if (opaque_info.valid)
-+        {
+         {
+-            if (auto opaque = dynamic_cast<opaque_region_node_t*>(self->get_children().front().get()))
+-            {
+-                return (damage ^ opaque->get_opaque_region()).empty();
+-            }
 +            return (damage & opaque_info.needs_blur).empty();
-+        }
-+
-+        return false;
-+    }
-+
+         }
+ 
+         return false;
+     }
+ 
+-    wf::regionf_t calculate_translucent_damage(const wf::render_target_t& target, wf::regionf_t damage)
 +    wf::regionf_t calculate_translucent_damage(const wf::render_target_t& target, wf::regionf_t damage,
 +        const blur_opaque_info_t& opaque_info)
-+    {
+     {
+-        if (self->get_children().size() == 1)
 +        if (opaque_info.valid && !opaque_info.surface_opaque.empty())
-+        {
+         {
+-            if (auto opaque = dynamic_cast<opaque_region_node_t*>(self->get_children().front().get()))
+-            {
+-                const int padding =
+-                    calculate_damage_padding(target, self->provider()->calculate_blur_radius());
+-                auto opaque_region = opaque->get_opaque_region();
+-                opaque_region.expand_edges(-padding);
 +            const int padding =
 +                calculate_damage_padding(target, self->provider()->calculate_blur_radius());
 +            auto opaque_region = opaque_info.surface_opaque;
 +            opaque_region.expand_edges(-padding);
-+
+ 
+-                wf::regionf_t translucent_region = damage ^ opaque_region;
+-                return translucent_region;
+-            }
 +            wf::regionf_t translucent_region = damage ^ opaque_region;
 +            return translucent_region;
          }
  
          return damage;
-@@ -133,6 +903,7 @@ class blur_render_instance_t : public transformer_render_instance_t<blur_node_t>
+@@ -131,8 +1268,63 @@ class blur_render_instance_t : public transformer_render_instance_t<blur_node_t>
+     void schedule_instructions(std::vector<render_instruction_t>& instructions,
+         const wf::render_target_t& target, wf::regionf_t& damage) override
      {
-         const int padding = calculate_damage_padding(target, self->provider()->calculate_blur_radius());
+-        const int padding = calculate_damage_padding(target, self->provider()->calculate_blur_radius());
++        this->opaque_backing_pass = false;
          auto bbox = self->get_bounding_box();
 +        auto opaque_info = compute_blur_opaque_info(self.get());
++
++        if (is_view_opaque_backed(wf::node_to_view(self)))
++        {
++            auto our_damage = damage & bbox;
++            if (our_damage.empty())
++            {
++                return;
++            }
++
++            // Fast path: when every damaged pixel is already declared opaque by the
++            // client surface (e.g. webpage/video content inside Firefox), render
++            // children directly with zero offscreen pass.
++            if (is_fully_opaque(our_damage & target.geometry, opaque_info) &&
++                (target.is_integer_scale() || opaque_info.needs_blur.empty()))
++            {
++                for (auto& ch : this->children)
++                {
++                    ch->schedule_instructions(instructions, target, damage);
++                }
++
++                static wf::option_wrapper_t<bool> use_opaque_optimizations{
++                    "workarounds/enable_opaque_region_damage_optimizations"
++                };
++                if (use_opaque_optimizations && !opaque_info.strict_opaque.empty())
++                {
++                    damage ^= opaque_info.strict_opaque;
++                }
++
++                return;
++            }
++
++            this->saved_pixels = nullptr;
++            this->blur_sample_region.clear();
++            this->panel_share_blur = false;
++            this->opaque_backing_pass = true;
++
++            instructions.push_back(render_instruction_t{
++                .instance = this,
++                .target   = target,
++                .damage   = our_damage & target.geometry,
++            });
++
++            static wf::option_wrapper_t<bool> use_opaque_optimizations{
++                "workarounds/enable_opaque_region_damage_optimizations"
++            };
++            if (use_opaque_optimizations && !opaque_info.strict_opaque.empty())
++            {
++                damage ^= opaque_info.strict_opaque;
++            }
++
++            return;
++        }
++
++        const int padding = calculate_damage_padding(target, self->provider()->calculate_blur_radius());
  
          // In order to render a part of the blurred background, we need to sample
          // from area which is larger than the damaged area. However, the edges
-@@ -144,18 +915,51 @@ class blur_render_instance_t : public transformer_render_instance_t<blur_node_t>
+@@ -144,18 +1336,51 @@ class blur_render_instance_t : public transformer_render_instance_t<blur_node_t>
          // were never damaged.
          auto padded_region = damage & bbox;
  
@@ -1384,7 +2031,7 @@ index 4c27a419..0680aa95 100644
              return;
          }
  
-@@ -170,18 +974,53 @@ class blur_render_instance_t : public transformer_render_instance_t<blur_node_t>
+@@ -170,18 +1395,53 @@ class blur_render_instance_t : public transformer_render_instance_t<blur_node_t>
          // Actual region which will be repainted by this render instance.
          wf::regionf_t we_repaint = padded_region;
  
@@ -1441,11 +2088,35 @@ index 4c27a419..0680aa95 100644
              GLuint target_fb = wf::gles::ensure_render_buffer_fb_id(target);
  
              wf::gles::bind_render_buffer(saved_pixels->pixels.get_renderbuffer());
-@@ -215,16 +1054,244 @@ class blur_render_instance_t : public transformer_render_instance_t<blur_node_t>
+@@ -215,16 +1475,140 @@ class blur_render_instance_t : public transformer_render_instance_t<blur_node_t>
              auto contents = get_texture(data.target.scale, &render_size);
  
              auto tex = wf::gles_texture_t{contents};
 -            if (!data.damage.empty())
++            if (this->opaque_backing_pass)
++            {
++                this->opaque_backing_pass = false;
++                if (!data.damage.empty())
++                {
++                    wf::geometry_t render_geometry = wf::construct_box(wf::origin(bounding_box), render_size);
++                    render_geometry = data.target.aligned_geometry_from_geometry_box(render_geometry);
++
++                    const bool has_clip =
++                        configure_view_clip_region(self.get(), render_geometry, data);
++                    auto view = wf::node_to_view(self);
++                    const bool is_toplevel = view && (wf::toplevel_cast(view) != nullptr);
++                    const bool use_alpha_mask = !is_toplevel || !has_clip;
++                    const float child_alpha = compute_child_transformer_alpha(self.get());
++
++                    self->provider()->render_solid_opaque(tex, render_geometry, data.damage,
++                        data.target, use_alpha_mask, child_alpha);
++                }
++
++                this->blur_sample_region.clear();
++                this->panel_share_blur = false;
++                return;
++            }
++
 +            if (!data.damage.empty() || this->panel_share_blur)
              {
 -                auto translucent_damage = calculate_translucent_damage(data.target, data.damage);
@@ -1528,135 +2199,7 @@ index 4c27a419..0680aa95 100644
 +
 +                    // Exclude drop-shadow regions (both pixdecor SSD shadows and CSD shadows outside
 +                    // xdg_surface geometry) from blur and Acrylic noise grain.
-+                    self->provider()->clear_clip_region();
-+                    if (auto view = wf::node_to_view(self))
-+                    {
-+                        if (auto toplevel = wf::toplevel_cast(view))
-+                        {
-+                            auto surf_root = view->get_surface_root_node();
-+                            wf::geometry_t surf_bbox = surf_root ? surf_root->get_bounding_box() : wf::geometry_t{0, 0, 0, 0};
-+                            wf::geometry_t geom = toplevel->get_geometry();
-+                            if (surf_bbox.width > 0.0 && surf_bbox.height > 0.0 &&
-+                                geom.width > 0.0 && geom.height > 0.0 &&
-+                                render_geometry.width > 0.0 && render_geometry.height > 0.0)
-+                            {
-+                                double shadow_margin = 0.0;
-+                                float corner_radius  = 0.0f;
-+
-+                                if (!toplevel->toplevel()->current().fullscreen)
-+                                {
-+                                    const bool has_ssd_deco = view->has_data("wf-decoration-shadow-margin");
-+                                    const bool has_rc_transformer = view->get_transformed_node() &&
-+                                        (view->get_transformed_node()->get_transformer(
-+                                            "pixdecor_rounded_corners") != nullptr);
-+
-+                                    if (has_ssd_deco || has_rc_transformer)
-+                                    {
-+                                        auto overlay_opt = wf::get_core().config->get_option<std::string>(
-+                                            "pixdecor/overlay_engine");
-+                                        auto shadow_opt = wf::get_core().config->get_option<int>(
-+                                            "pixdecor/shadow_radius");
-+                                        auto corner_opt = wf::get_core().config->get_option<int>(
-+                                            "pixdecor/rounded_corner_radius");
-+                                        auto max_shadows_opt = wf::get_core().config->get_option<bool>(
-+                                            "pixdecor/maximized_shadows");
-+                                        auto max_rc_opt = wf::get_core().config->get_option<bool>(
-+                                            "pixdecor/maximized_rounded_corners");
-+
-+                                        const bool is_rounded_corners = overlay_opt &&
-+                                            overlay_opt->get_value() == "rounded_corners";
-+                                        const bool is_tiled =
-+                                            toplevel->toplevel()->current().tiled_edges != 0;
-+                                        const bool max_shadows =
-+                                            max_shadows_opt && max_shadows_opt->get_value();
-+                                        const bool max_rc =
-+                                            !max_rc_opt || max_rc_opt->get_value();
-+                                        const int srad = shadow_opt ? std::max(0, shadow_opt->get_value()) : 0;
-+
-+                                        if (has_ssd_deco && is_rounded_corners && srad > 0 &&
-+                                            (!is_tiled || max_shadows))
-+                                        {
-+                                            shadow_margin = static_cast<double>(srad * 2);
-+                                        }
-+
-+                                        const bool round_corners = is_rounded_corners && (!is_tiled || max_rc);
-+                                        if (round_corners)
-+                                        {
-+                                            const int crad = corner_opt
-+                                                ? std::max(0, corner_opt->get_value()) : 0;
-+                                            // Match pixdecor's rounded_corners shader pixel-center arc
-+                                            corner_radius = crad > 0 ? static_cast<float>(crad) + 0.5f : 0.0f;
-+                                        }
-+                                    }
-+                                }
-+
-+                                // TRANSFORMER_BLUR (1000) sits above move-drag (499), animate (1), and
-+                                // scale (1), so toplevel->get_geometry() stays at the pre-transform
-+                                // position during drags/animations. Map relative insets from
-+                                // untransformed surface-root space into live render_geometry space.
-+                                const double sx = render_geometry.width / surf_bbox.width;
-+                                const double sy = render_geometry.height / surf_bbox.height;
-+                                const double inset_x = (geom.x + shadow_margin) - surf_bbox.x;
-+                                const double inset_y = (geom.y + shadow_margin) - surf_bbox.y;
-+                                const double inner_w = geom.width - 2.0 * shadow_margin;
-+                                const double inner_h = geom.height - 2.0 * shadow_margin;
-+
-+                                wf::geometry_t clip_rect = {
-+                                    render_geometry.x + inset_x * sx,
-+                                    render_geometry.y + inset_y * sy,
-+                                    inner_w * sx,
-+                                    inner_h * sy,
-+                                };
-+
-+                                if (clip_rect.width > 0.0 && clip_rect.height > 0.0)
-+                                {
-+                                    const float scaled_radius =
-+                                        corner_radius * static_cast<float>(std::min(sx, sy));
-+                                    self->provider()->set_clip_region(
-+                                        clip_rect, scaled_radius, data.target.scale);
-+                                }
-+                            }
-+                        } else if (auto *surf = view->get_wlr_surface())
-+                        {
-+                            if (auto *popup = wlr_xdg_popup_try_from_wlr_surface(surf))
-+                            {
-+                                auto *xdg = popup->base;
-+                                auto surf_root = view->get_surface_root_node();
-+                                wf::geometry_t surf_bbox = surf_root ? surf_root->get_bounding_box() : wf::geometry_t{0, 0, 0, 0};
-+                                if (xdg && xdg->geometry.width > 0 && xdg->geometry.height > 0 &&
-+                                    surf->current.width > 0 && surf->current.height > 0 &&
-+                                    surf_bbox.width > 0.0 && surf_bbox.height > 0.0 &&
-+                                    render_geometry.width > 0.0 && render_geometry.height > 0.0)
-+                                {
-+                                    // Clip xdg_popup blur & noise to xdg_surface.geometry so CSD
-+                                    // drop-shadow/padding margins outside the menu frame stay clean.
-+                                    const double sx = render_geometry.width / surf_bbox.width;
-+                                    const double sy = render_geometry.height / surf_bbox.height;
-+                                    const double gx = std::clamp(static_cast<double>(xdg->geometry.x), 0.0, surf_bbox.width);
-+                                    const double gy = std::clamp(static_cast<double>(xdg->geometry.y), 0.0, surf_bbox.height);
-+                                    const double gw = std::min(static_cast<double>(xdg->geometry.width), surf_bbox.width - gx);
-+                                    const double gh = std::min(static_cast<double>(xdg->geometry.height), surf_bbox.height - gy);
-+                                    if (gw > 0.0 && gh > 0.0)
-+                                    {
-+                                        const bool has_margin =
-+                                            gx > 0.5 || gy > 0.5 ||
-+                                            (gw < surf_bbox.width - 0.5) ||
-+                                            (gh < surf_bbox.height - 0.5);
-+                                        if (has_margin)
-+                                        {
-+                                            wf::geometry_t clip_rect = {
-+                                                render_geometry.x + gx * sx,
-+                                                render_geometry.y + gy * sy,
-+                                                gw * sx,
-+                                                gh * sy,
-+                                            };
-+                                            self->provider()->set_clip_region(clip_rect, 0.0f, data.target.scale);
-+                                        }
-+                                    }
-+                                }
-+                            }
-+                        }
-+                    }
++                    configure_view_clip_region(self.get(), render_geometry, data);
 +
 +                    if (translucent_damage.empty())
 +                    {
@@ -1690,7 +2233,7 @@ index 4c27a419..0680aa95 100644
              GL_CALL(glDisable(GL_SCISSOR_TEST));
  
              GLuint saved_fb = wf::gles::ensure_render_buffer_fb_id(saved_pixels->pixels.get_renderbuffer());
-@@ -253,6 +1320,31 @@ class blur_render_instance_t : public transformer_render_instance_t<blur_node_t>
+@@ -253,6 +1637,31 @@ class blur_render_instance_t : public transformer_render_instance_t<blur_node_t>
          });
      }
  
@@ -1722,7 +2265,7 @@ index 4c27a419..0680aa95 100644
      direct_scanout try_scanout(wf::output_t *output) override
      {
          // Enable direct scanout if it is possible
-@@ -275,22 +1367,148 @@ void blur_node_t::gen_render_instances(std::vector<render_instance_uptr>& instan
+@@ -275,22 +1684,153 @@ void blur_node_t::gen_render_instances(std::vector<render_instance_uptr>& instan
  
  class wayfire_blur : public wf::plugin_interface_t
  {
@@ -1766,6 +2309,11 @@ index 4c27a419..0680aa95 100644
 +        bool fallback_full_expand = false;
 +        for (auto *node : wf::scene::get_active_blur_nodes())
 +        {
++            if (wf::scene::is_view_opaque_backed(wf::node_to_view(node)))
++            {
++                continue;
++            }
++
 +            wf::pointf_t offset{0.0, 0.0};
 +            bool non_translational = false;
 +            if (!wf::scene::map_blur_node_to_root(node, offset, non_translational))
@@ -1879,7 +2427,14 @@ index 4c27a419..0680aa95 100644
      };
  
    public:
-@@ -304,6 +1522,18 @@ class wayfire_blur : public wf::plugin_interface_t
+@@ -298,16 +1838,31 @@ class wayfire_blur : public wf::plugin_interface_t
+     wf::button_callback button_toggle;
+     wf::signal::connection_t<wf::view_mapped_signal> on_view_mapped = [=] (wf::view_mapped_signal *ev)
+     {
+-        if (blur_by_default.matches(ev->view))
++        if (blur_by_default.matches(ev->view) || wf::scene::is_view_opaque_backed(ev->view))
+         {
+             add_transformer(ev->view);
          }
      };
  
@@ -1896,21 +2451,61 @@ index 4c27a419..0680aa95 100644
 +    };
 +
      wf::view_matcher_t blur_by_default{"blur/blur_by_default"};
++    wf::view_matcher_t opaque_views{"blur/opaque_views"};
++    wf::option_wrapper_t<std::string> opaque_views_opt{"blur/opaque_views"};
      wf::option_wrapper_t<std::string> method_opt{"blur/method"};
      wf::option_wrapper_t<wf::buttonbinding_t> toggle_button{"blur/toggle"};
-@@ -353,6 +1583,8 @@ class wayfire_blur : public wf::plugin_interface_t
+     wf::config::option_base_t::updated_callback_t blur_method_changed;
++    wf::config::option_base_t::updated_callback_t opaque_views_changed;
+     std::unique_ptr<wf_blur_base> blur_algorithm;
+ 
+     void add_transformer(wayfire_view view)
+@@ -353,6 +1908,29 @@ class wayfire_blur : public wf::plugin_interface_t
          }
  
          wf::get_core().connect(&on_render_pass_begin);
 +        wf::get_core().connect(&on_render_pass_end);
 +        wf::get_core().connect(&on_show_window_menu);
++
++        auto& opaque_state = wf::scene::get_opaque_views_state();
++        opaque_state.matcher = &opaque_views;
++        opaque_state.lower_app_id_substrings =
++            wf::scene::parse_simple_app_id_contains_list(opaque_views_opt);
++        opaque_views_changed = [=] ()
++        {
++            auto& st = wf::scene::get_opaque_views_state();
++            st.lower_app_id_substrings =
++                wf::scene::parse_simple_app_id_contains_list(opaque_views_opt);
++            for (auto& view : wf::get_core().get_all_views())
++            {
++                if (wf::scene::is_view_opaque_backed(view))
++                {
++                    add_transformer(view);
++                }
++            }
++            wf::scene::damage_node(wf::get_core().scene(), wf::get_core().scene()->get_bounding_box());
++        };
++        opaque_views_opt.set_callback(opaque_views_changed);
++
          blur_method_changed = [=] ()
          {
              blur_algorithm = create_blur_from_name(method_opt);
-@@ -398,6 +1630,9 @@ class wayfire_blur : public wf::plugin_interface_t
+@@ -389,7 +1967,7 @@ class wayfire_blur : public wf::plugin_interface_t
+ 
+         for (auto& view : wf::get_core().get_all_views())
+         {
+-            if (blur_by_default.matches(view))
++            if (blur_by_default.matches(view) || wf::scene::is_view_opaque_backed(view))
+             {
+                 add_transformer(view);
+             }
+@@ -398,6 +1976,12 @@ class wayfire_blur : public wf::plugin_interface_t
  
      void fini() override
      {
++        auto& opaque_state = wf::scene::get_opaque_views_state();
++        opaque_state.matcher = nullptr;
++        opaque_state.lower_app_id_substrings.clear();
 +        auto& pass_state = wf::scene::get_active_render_pass_state();
 +        pass_state.stack.clear();
 +        wf::scene::get_window_menu_host_view().reset();
@@ -1918,10 +2513,10 @@ index 4c27a419..0680aa95 100644
          wf::get_core().bindings->rem_binding(&button_toggle);
  
 diff --git a/plugins/blur/blur.hpp b/plugins/blur/blur.hpp
-index ed6a8850..675a757a 100644
+index ed6a8850..aca202a7 100644
 --- a/plugins/blur/blur.hpp
 +++ b/plugins/blur/blur.hpp
-@@ -132,6 +132,30 @@ class wf_blur_base
+@@ -132,6 +132,40 @@ class wf_blur_base
      virtual ~wf_blur_base();
  
      virtual int calculate_blur_radius();
@@ -1949,6 +2544,16 @@ index ed6a8850..675a757a 100644
 +        const wf::regionf_t& damage, const wf::render_target_t& background_source_fb,
 +        const wf::render_target_t& target_fb, wf::auxilliary_buffer_t& blur_fb,
 +        wf::geometry_t blur_geometry);
++
++    /**
++     * Render a view with solid opaque backing (no background blur sampling or noise grain).
++     * Translucent surface pixels inside the active clip region are composited over
++     * blur/opaque_background_color while preserving rounded corners, drop shadows, and
++     * view-level fade/scale alpha (@backing_alpha).
++     */
++    void render_solid_opaque(wf::gles_texture_t src_tex, wf::geometry_t src_box,
++        const wf::regionf_t& damage, const wf::render_target_t& target_fb,
++        bool use_alpha_mask, float backing_alpha = 1.0f);
  
      /**
       * Calculate the blurred background region.

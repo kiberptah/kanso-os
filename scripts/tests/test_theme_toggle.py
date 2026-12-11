@@ -78,6 +78,7 @@ class TestKansoThemeToggle(unittest.TestCase):
             parser.read_string(wf_text)
             self.assertEqual(parser["blur"]["tint_color"], "0.957 0.965 0.980 1.000")
             self.assertEqual(parser["blur"]["tint_alpha"], "0.00")
+            self.assertEqual(parser["blur"]["opaque_background_color"], "0.965 0.965 0.965 1.000")
             self.assertEqual(parser["blur"]["noise_strength"], "0.020")
             self.assertEqual(parser["pixdecor"]["button_layout"], ":minimize,maximize,close")
             self.assertEqual(parser["pixdecor"]["fg_color"], "0.482 0.482 0.482 0.500")
@@ -126,6 +127,10 @@ class TestKansoThemeToggle(unittest.TestCase):
             wf_dark_parser.read_string((cfg / "wayfire.ini").read_text(encoding="utf-8"))
             self.assertEqual(wf_dark_parser["blur"]["tint_color"], "0.000 0.000 0.000 1.000")
             self.assertEqual(wf_dark_parser["blur"]["tint_alpha"], "0.00")
+            self.assertEqual(
+                wf_dark_parser["blur"]["opaque_background_color"],
+                "0.086 0.086 0.086 1.000",
+            )
             self.assertEqual(wf_dark_parser["blur"]["noise_strength"], "0.020")
             self.assertEqual(wf_dark_parser["pixdecor"]["fg_color"], "0.043 0.043 0.043 0.500")
             self.assertEqual(wf_dark_parser["pixdecor"]["bg_color"], "0.043 0.043 0.043 0.500")

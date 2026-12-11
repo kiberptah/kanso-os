@@ -274,6 +274,28 @@ class AcrylicContextMenuTests(unittest.TestCase):
         self.assertIn("compute_visibility(wf::output_t *output, wf::regionf_t& visible)", patch)
         self.assertIn("workarounds/enable_opaque_region_damage_optimizations", patch)
 
+    def test_wayfire_blur_patch_renders_opaque_views_solid_without_blur(self) -> None:
+        patch = (REPO_ROOT / "packages/wayfire/acrylic-kawase.patch").read_text(encoding="utf-8")
+        for symbol in (
+            'name="opaque_views"',
+            'name="opaque_background_color"',
+            "solid_opaque_fragment_shader",
+            "render_solid_opaque",
+            "is_view_opaque_backed",
+            "compute_child_transformer_alpha",
+            "parse_simple_app_id_contains_list",
+            "wlr_xdg_popup_try_from_wlr_surface",
+            "wf::wl_surface_to_wayfire_view",
+        ):
+            self.assertIn(symbol, patch)
+
+        wf = (REPO_ROOT / "configs/skel/.config/wayfire.ini").read_text(encoding="utf-8")
+        self.assertIn(
+            'opaque_views = app_id contains "mpv" | app_id contains "imv" | app_id contains "firefox"',
+            wf,
+        )
+        self.assertIn("opaque_background_color = 0.086 0.086 0.086 1.000", wf)
+
     def test_nvidia_gpu_detect_avoids_firefox_vulkan_video_stalls(self) -> None:
         script = (REPO_ROOT / "calamares/jobs/gpu-detect.sh").read_text(encoding="utf-8")
         self.assertIn("/etc/environment.d/60-kanso-nvidia.conf", script)

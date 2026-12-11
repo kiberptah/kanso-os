@@ -197,6 +197,32 @@ class TestUserConfigMigration(unittest.TestCase):
             self.assertTrue((self.home / ".local" / "share" / "themes" / tname / "gtk-4.0" / "gtk-dark.css").is_file())
         self.assertTrue((self.state / "kanso" / "migrations" / "gtk-live-theme-overlay.done").is_file())
 
+    def test_migrates_legacy_wayfire_blur_opaque_views_from_window_rule(self) -> None:
+        (self.config / "kanso").mkdir(parents=True, exist_ok=True)
+        (self.config / "kanso" / "theme-state").write_text("light\n", encoding="utf-8")
+        legacy_wf = (
+            b"[blur]\n"
+            b"method = kawase\n"
+            b"tint_alpha = 0.00\n\n"
+            b"[window-rules]\n"
+            b'rule_media_opaque = on created if (app_id contains "mpv" | app_id contains "firefox" | app_id contains "thunar") then set alpha 1.00\n'
+        )
+        self.ini.write_bytes(legacy_wf)
+        proc = self._run()
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        migrated = self.ini.read_text(encoding="utf-8")
+        self.assertIn(
+            'opaque_views = app_id contains "mpv" | app_id contains "firefox" | app_id contains "thunar"\n',
+            migrated,
+        )
+        self.assertIn("opaque_background_color = 0.965 0.965 0.965 1.000\n", migrated)
+        self.assertTrue((self.state / "kanso" / "migrations" / "wayfire-blur-opaque-views.done").is_file())
+        # Second run is a no-op
+        first = self.ini.read_bytes()
+        proc2 = self._run()
+        self.assertEqual(self.ini.read_bytes(), first)
+        self.assertEqual(proc2.stdout, "")
+
 
 if __name__ == "__main__":
     unittest.main()

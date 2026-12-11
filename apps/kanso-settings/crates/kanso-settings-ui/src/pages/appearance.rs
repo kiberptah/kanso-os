@@ -545,12 +545,12 @@ pub fn build_appearance_page(paths: KansoPaths, css_provider: Rc<CssProvider>) -
     // ── Card 4: App-specific Overrides ──────────────────────────────────────
     let rules_card = make_card(
         "App-specific Overrides",
-        Some("Keep media players/browsers opaque even when unfocused, or apply extra translucency to specific apps."),
+        Some("Render listed apps completely solid (no Acrylic glass or blur), or apply extra translucency to specific apps."),
     );
 
     let (opaque_row, opaque_ctrl) = make_setting_row(
         "Always Opaque Apps",
-        "Comma-separated app_id matches kept at 100% opacity even when unfocused.",
+        "Comma-separated app_id matches kept 100% solid opaque (disables Acrylic blur and surface translucency).",
     );
     let opaque_entry = Entry::new();
     opaque_entry.set_width_chars(28);
