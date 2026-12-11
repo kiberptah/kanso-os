@@ -455,6 +455,26 @@ class AcrylicContextMenuTests(unittest.TestCase):
         )
         self.assertNotIn("preview-skip-focused.patch", pkgbuild)
 
+    def test_sfwbar_window_preview_thumbnail_margin_box_rounding(self) -> None:
+        pkgbuild = (REPO_ROOT / "packages/sfwbar/PKGBUILD").read_text(encoding="utf-8")
+        self.assertIn("'preview-thumb-margin-box.patch'", pkgbuild)
+        self.assertIn('patch -Np1 -i "${srcdir}/preview-thumb-margin-box.patch"', pkgbuild)
+
+        patch = (
+            REPO_ROOT / "packages/sfwbar/preview-thumb-margin-box.patch"
+        ).read_text(encoding="utf-8")
+        for symbol in (
+            "preview_thumb_get_content_box",
+            "gtk_style_context_get_margin",
+            "alloc_w - margin.left - margin.right",
+            "alloc_h - margin.top - margin.bottom",
+            "gtk_widget_translate_coordinates(card->thumb_area, preview_win,",
+            "+      tx, ty, &wx, &wy))",
+            "cairo_translate(cr, (gdouble)tx, (gdouble)ty);",
+            "cairo_rounded_rect(cr, (gdouble)tx, (gdouble)ty, (gdouble)aw, (gdouble)ah, 6.0);",
+        ):
+            self.assertIn(symbol, patch)
+
     def test_calendar_widget_lifecycle_bevel_scroll_and_sfwbar_wiring(self) -> None:
         win_rs = (
             REPO_ROOT / "apps/kanso-calendar/crates/kanso-calendar-ui/src/window.rs"

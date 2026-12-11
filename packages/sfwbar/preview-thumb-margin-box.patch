@@ -1,0 +1,164 @@
+--- a/src/gui/winpreview.c
++++ b/src/gui/winpreview.c
+@@ -559,6 +559,39 @@
+   card->gl_snap_scale = 0;
+ }
+ 
++static gboolean preview_thumb_get_content_box ( GtkWidget *thumb,
++    gint alloc_w, gint alloc_h, gint *out_x, gint *out_y,
++    gint *out_w, gint *out_h )
++{
++  GtkStyleContext *ctx;
++  GtkBorder margin = { 0, 0, 0, 0 };
++  gint x, y, w, h;
++
++  if(!thumb || !GTK_IS_WIDGET(thumb))
++    return FALSE;
++
++  ctx = gtk_widget_get_style_context(thumb);
++  if(ctx)
++    gtk_style_context_get_margin(ctx, gtk_style_context_get_state(ctx),
++        &margin);
++
++  x = margin.left;
++  y = margin.top;
++  w = alloc_w - margin.left - margin.right;
++  h = alloc_h - margin.top - margin.bottom;
++
++  if(out_x)
++    *out_x = x;
++  if(out_y)
++    *out_y = y;
++  if(out_w)
++    *out_w = w;
++  if(out_h)
++    *out_h = h;
++
++  return (w >= 16 && h >= 16);
++}
++
+ static void preview_card_resolve_snap_dims ( preview_card_t *card,
+     gint *out_w, gint *out_h, gint *out_scale )
+ {
+@@ -566,8 +599,14 @@
+ 
+   if(card && card->thumb_area)
+   {
+-    tw = gtk_widget_get_allocated_width(card->thumb_area);
+-    th = gtk_widget_get_allocated_height(card->thumb_area);
++    if(!preview_thumb_get_content_box(card->thumb_area,
++        gtk_widget_get_allocated_width(card->thumb_area),
++        gtk_widget_get_allocated_height(card->thumb_area),
++        NULL, NULL, &tw, &th))
++    {
++      tw = 0;
++      th = 0;
++    }
+   }
+   if(tw < 16 || th < 16)
+   {
+@@ -2426,7 +2465,7 @@
+ 
+ static gboolean preview_card_sync_gl ( preview_card_t *card, gboolean in_draw )
+ {
+-  gint aw, ah, wx = 0, wy = 0, scale;
++  gint tx = 0, ty = 0, aw = 0, ah = 0, wx = 0, wy = 0, scale;
+   gboolean needs_commit = FALSE;
+ 
+   if(!card || !card->gl_view || card->gl_failed ||
+@@ -2441,14 +2480,16 @@
+   if(!in_draw && !card->thumb_drawn)
+     return FALSE;
+ 
+-  aw = gtk_widget_get_allocated_width(card->thumb_area);
+-  ah = gtk_widget_get_allocated_height(card->thumb_area);
+-  /* Reject GTK3's initial 1x1 unallocated widget geometry before layout */
+-  if(aw < 16 || ah < 16)
++  /* Reject GTK3's initial 1x1 unallocated widget geometry before layout, and
++   * inset by CSS margin so the EGL subsurface matches GTK3's draw clip box. */
++  if(!preview_thumb_get_content_box(card->thumb_area,
++      gtk_widget_get_allocated_width(card->thumb_area),
++      gtk_widget_get_allocated_height(card->thumb_area),
++      &tx, &ty, &aw, &ah))
+     return FALSE;
+ 
+   if(!gtk_widget_translate_coordinates(card->thumb_area, preview_win,
+-      0, 0, &wx, &wy))
++      tx, ty, &wx, &wy))
+     return FALSE;
+ 
+   scale = MAX(1, gtk_widget_get_scale_factor(preview_win));
+@@ -2492,10 +2533,12 @@
+     gpointer data )
+ {
+   preview_card_t *card = data;
+-  gint aw = gtk_widget_get_allocated_width(area);
+-  gint ah = gtk_widget_get_allocated_height(area);
++  gint tx = 0, ty = 0, aw = 0, ah = 0;
+ 
+-  if(aw < 16 || ah < 16)
++  if(!preview_thumb_get_content_box(area,
++      gtk_widget_get_allocated_width(area),
++      gtk_widget_get_allocated_height(area),
++      &tx, &ty, &aw, &ah))
+     return FALSE;
+ 
+   card->thumb_drawn = TRUE;
+@@ -2534,6 +2577,7 @@
+       if(card->gl_snapshot)
+       {
+         cairo_save(cr);
++        cairo_translate(cr, (gdouble)tx, (gdouble)ty);
+         if(card->gl_snap_w > 0 && card->gl_snap_h > 0 &&
+             (card->gl_snap_w != aw || card->gl_snap_h != ah))
+           cairo_scale(cr, (gdouble)aw / (gdouble)card->gl_snap_w,
+@@ -2547,7 +2591,7 @@
+   }
+ 
+   cairo_save(cr);
+-  cairo_rounded_rect(cr, 0, 0, aw, ah, 6.0);
++  cairo_rounded_rect(cr, (gdouble)tx, (gdouble)ty, (gdouble)aw, (gdouble)ah, 6.0);
+   cairo_clip(cr);
+ 
+   /* Subtle dark backing so semi-transparent Acrylic windows remain legible */
+@@ -2563,8 +2607,8 @@
+       gdouble scale = MIN((gdouble)aw / (gdouble)sw, (gdouble)ah / (gdouble)sh);
+       gdouble dw = sw * scale;
+       gdouble dh = sh * scale;
+-      gdouble ox = floor((aw - dw) / 2.0);
+-      gdouble oy = floor((ah - dh) / 2.0);
++      gdouble ox = (gdouble)tx + floor((aw - dw) / 2.0);
++      gdouble oy = (gdouble)ty + floor((ah - dh) / 2.0);
+       cairo_translate(cr, ox, oy);
+       cairo_scale(cr, scale, scale);
+       cairo_set_source_surface(cr, card->surface, 0, 0);
+@@ -2581,22 +2625,24 @@
+     gpointer data )
+ {
+   preview_card_t *card = data;
+-  gint scale_factor;
++  gint scale_factor, tw = 0, th = 0;
+ 
+-  if(!card || !alloc || alloc->width < 16 || alloc->height < 16)
++  if(!card || !alloc ||
++      !preview_thumb_get_content_box(area, alloc->width, alloc->height,
++          NULL, NULL, &tw, &th))
+     return;
+   if(!g_list_find(active_cards, card))
+     return;
+ 
+-  card->thumb_w = alloc->width;
+-  card->thumb_h = alloc->height;
++  card->thumb_w = tw;
++  card->thumb_h = th;
+   if(!card->capture)
+     return;
+ 
+   scale_factor = preview_win ?
+       MAX(1, gtk_widget_get_scale_factor(preview_win)) : 1;
+   ext_capture_set_target_size(card->capture,
+-      alloc->width * scale_factor, alloc->height * scale_factor);
++      tw * scale_factor, th * scale_factor);
+ 
+   if(card->gl_view && !card->gl_failed && preview_card_sync_gl(card, FALSE))
+   {

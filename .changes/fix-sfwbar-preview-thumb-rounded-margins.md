@@ -1,0 +1,1 @@
+- Fixed taskbar hover window preview thumbnails losing their rounded corners during extrusion/retraction animations and jumping on handoff to the live EGL subsurface by insetting thumbnail geometry by `#taskbar_preview_thumb`'s CSS margin across snapshot rendering, Cairo drawing, and Wayland subsurface placement.

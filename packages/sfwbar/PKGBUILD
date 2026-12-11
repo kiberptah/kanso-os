@@ -152,12 +152,17 @@
 #     Cairo extrude/retract animation) and standardize default hover delay
 #     (KANSO_BAR_HOVER_DELAY_MS = 500ms) across tooltips, volume hover OSD,
 #     and window previews
+#   - preview-thumb-margin-box.patch: inset window preview thumbnail geometry
+#     by #taskbar_preview_thumb's CSS margin across snapshot rendering, Cairo
+#     drawing, and EGL subsurface placement so rounded corners are never
+#     clipped by GTK3's margin clip box during extrusion/retraction and never
+#     jump when handing off to the live EGL subsurface
 # Note: Rework/drop window-previews.patch (and taskbar-dnd.patch) if upstream sfwbar
 # implements native live hover previews / Wayland live drag-reordering.
 
 pkgname=sfwbar
 pkgver=1.0_beta17
-pkgrel=1.105
+pkgrel=1.106
 pkgdesc='S* Floating Window taskBar with Kanso OS live drag-reorder, hover window previews, and pinned apps'
 arch=('x86_64')
 url='https://github.com/LBCrion/sfwbar'
@@ -229,6 +234,7 @@ source=(
   'volume-hover-osd.patch'
   'preview-surface-highlight.patch'
   'extruded-bar-tooltips.patch'
+  'preview-thumb-margin-box.patch'
 )
 sha256sums=(
   'a4915bc7dd0873c45d0d6b01b070e39a91fd16cfadf730d6a9e48db68a8cd09e'
@@ -272,6 +278,7 @@ sha256sums=(
   'eb0eebd124f38536844e85fbcc6fd3aa8749e8c5f110fadc5d7d85e5b9e67d13'
   'd4537294460b425eb9ab636dc1ba4d92c67f996da845cb35b113e48f88fe846e'
   '23889a4c1546ed3eae85c2c90d25009e3aff28e20ae3258688aa115dd92a1a43'
+  'd06ed1e893999b83e7cd4d8998589bd8e50446f74749af9e1bf8dc633f02269a'
 )
 
 prepare() {
@@ -317,6 +324,7 @@ prepare() {
   patch -Np1 -i "${srcdir}/volume-hover-osd.patch"
   patch -Np1 -i "${srcdir}/preview-surface-highlight.patch"
   patch -Np1 -i "${srcdir}/extruded-bar-tooltips.patch"
+  patch -Np1 -i "${srcdir}/preview-thumb-margin-box.patch"
 }
 
 build() {
