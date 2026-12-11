@@ -1898,6 +1898,22 @@ fn draw_workspace_preview(
         "kanso_border_hi",
         RGBA::new(0.7, 0.7, 0.7, 0.40),
     );
+    let active_fill = lookup_color(&style_ctx, "kanso_active", RGBA::new(0.5, 0.5, 0.8, 0.22));
+    let hover_fill = lookup_color(
+        &style_ctx,
+        "kanso_accent_subtle",
+        RGBA::new(0.5, 0.5, 0.8, 0.10),
+    );
+    let accent_edge = lookup_color(
+        &style_ctx,
+        "kanso_accent_edge",
+        RGBA::new(0.5, 0.5, 0.8, 0.58),
+    );
+    let bar_indicator = lookup_color(
+        &style_ctx,
+        "kanso_bar_indicator",
+        RGBA::new(0.6, 0.6, 0.6, 0.8),
+    );
     let surface = lookup_color(
         &style_ctx,
         "kanso_bg_elevated",
@@ -1921,15 +1937,25 @@ fn draw_workspace_preview(
         // Tile fill
         rounded_rect_path(cr, cell.x, cell.y, cell.w, cell.h, radius);
         if is_active {
-            cr.set_source_rgba(accent.red(), accent.green(), accent.blue(), 0.22);
+            cr.set_source_rgba(
+                active_fill.red(),
+                active_fill.green(),
+                active_fill.blue(),
+                active_fill.alpha(),
+            );
         } else if is_hovered {
-            cr.set_source_rgba(accent.red(), accent.green(), accent.blue(), 0.10);
+            cr.set_source_rgba(
+                hover_fill.red(),
+                hover_fill.green(),
+                hover_fill.blue(),
+                hover_fill.alpha(),
+            );
         } else {
             cr.set_source_rgba(
                 surface.red(),
                 surface.green(),
                 surface.blue(),
-                surface.alpha().max(0.55),
+                surface.alpha(),
             );
         }
         let _ = cr.fill_preserve();
@@ -1940,14 +1966,19 @@ fn draw_workspace_preview(
             cr.set_source_rgba(accent.red(), accent.green(), accent.blue(), 0.95);
         } else if is_hovered {
             cr.set_line_width(1.3);
-            cr.set_source_rgba(accent.red(), accent.green(), accent.blue(), 0.58);
+            cr.set_source_rgba(
+                accent_edge.red(),
+                accent_edge.green(),
+                accent_edge.blue(),
+                accent_edge.alpha(),
+            );
         } else {
             cr.set_line_width(1.0);
             cr.set_source_rgba(
-                border.red(),
-                border.green(),
-                border.blue(),
-                border.alpha().max(0.32),
+                border_hi.red(),
+                border_hi.green(),
+                border_hi.blue(),
+                border_hi.alpha().max(border.alpha()),
             );
         }
         let _ = cr.stroke();
@@ -2045,7 +2076,12 @@ fn draw_workspace_preview(
                 if is_active {
                     cr.set_source_rgba(accent.red(), accent.green(), accent.blue(), 0.85);
                 } else {
-                    cr.set_source_rgba(border_hi.red(), border_hi.green(), border_hi.blue(), 0.65);
+                    cr.set_source_rgba(
+                        bar_indicator.red(),
+                        bar_indicator.green(),
+                        bar_indicator.blue(),
+                        bar_indicator.alpha(),
+                    );
                 }
                 let _ = cr.fill();
             }

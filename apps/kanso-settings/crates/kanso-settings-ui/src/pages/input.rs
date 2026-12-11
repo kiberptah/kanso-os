@@ -1041,7 +1041,7 @@ fn draw_radio_dot(da: &DrawingArea, cr: &Context, selected: bool) {
 
     let accent = lookup_theme_rgba(da, "kanso_accent", (0.23, 0.51, 0.96, 1.0));
     let accent_fg = lookup_theme_rgba(da, "kanso_accent_fg", (1.0, 1.0, 1.0, 1.0));
-    let muted = lookup_theme_rgba(da, "kanso_fg_muted", (0.62, 0.62, 0.62, 1.0));
+    let edge = lookup_theme_rgba(da, "kanso_control_edge", (0.62, 0.62, 0.62, 1.0));
 
     if selected {
         cr.arc(cx, cy, radius, 0.0, 2.0 * PI);
@@ -1053,7 +1053,7 @@ fn draw_radio_dot(da: &DrawingArea, cr: &Context, selected: bool) {
         let _ = cr.fill();
     } else {
         cr.arc(cx, cy, radius - 0.5, 0.0, 2.0 * PI);
-        cr.set_source_rgba(muted.red(), muted.green(), muted.blue(), 0.55);
+        cr.set_source_rgba(edge.red(), edge.green(), edge.blue(), edge.alpha());
         cr.set_line_width(1.5);
         let _ = cr.stroke();
     }

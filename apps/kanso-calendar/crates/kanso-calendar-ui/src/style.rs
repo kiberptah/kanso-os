@@ -5,28 +5,6 @@ use kanso_calendar_core::paths::{read_theme_mode, KansoCalendarPaths, ThemeMode}
 use kanso_calendar_core::taskbar::AnchorGeometry;
 use std::fs;
 
-const FALLBACK_TOKENS: &str = r#"
-@define-color kanso_bg           rgba(22, 22, 22, 0.50);
-@define-color kanso_bg_elevated  rgba(32, 32, 32, 0.35);
-@define-color kanso_bg_popover   rgba(28, 28, 28, 0.50);
-@define-color kanso_bg_bar       rgba(22, 22, 22, 0.50);
-@define-color kanso_border       rgba(255, 255, 255, 0.11);
-@define-color kanso_border_hi    rgba(255, 255, 255, 0.18);
-@define-color kanso_outline      rgba(0, 0, 0, 0.00);
-@define-color kanso_shell_outline rgba(255, 255, 255, 0.11);
-@define-color kanso_top_bevel          rgba(255, 255, 255, 0.15);
-@define-color kanso_top_bevel_inactive rgba(255, 255, 255, 0.07);
-@define-color kanso_hover        rgba(255, 255, 255, 0.09);
-@define-color kanso_active       rgba(231, 154, 212, 0.24);
-@define-color kanso_accent       #e79ad4;
-@define-color kanso_accent_fg    #141414;
-@define-color kanso_fg           #f2f2f2;
-@define-color kanso_fg_muted     #a6a6a6;
-@define-color kanso_urgent       #f87171;
-@define-color window_bg_color    #1c1c1c;
-@define-color popover_bg_color   #282828;
-"#;
-
 const FALLBACK_TYPOGRAPHY: &str = r#"
 .kanso-large-title,
 .large-title {
@@ -343,7 +321,7 @@ window.kanso-calendar-backdrop {
 
 .kanso-cal-menu-pane {
     padding: 13px 14px 12px 14px;
-    background-color: alpha(@kanso_fg, 0.025);
+    background-color: @kanso_bg_recessed;
     border-left: 1px solid @kanso_border;
 }
 
@@ -386,14 +364,14 @@ button.kanso-cal-rail-btn:hover {
 button.kanso-cal-rail-btn.active {
     background-color: @kanso_active;
     border-color: @kanso_border_hi;
-    color: @kanso_accent;
+    color: @kanso_accent_text;
     box-shadow: inset -2px 0px 0 @kanso_accent;
 }
 
 button.kanso-cal-rail-btn.active:hover {
-    background-color: alpha(@kanso_accent, 0.30);
-    border-color: alpha(@kanso_accent, 0.55);
-    color: @kanso_accent;
+    background-color: @kanso_accent_hover;
+    border-color: @kanso_accent_edge;
+    color: @kanso_accent_text;
 }
 
 .kanso-cal-rail.rail-left button.kanso-cal-rail-btn.active {
@@ -475,23 +453,23 @@ button.kanso-cal-nav-pill:hover {
 button.kanso-cal-nav-pill.active {
     background-color: @kanso_active;
     border-color: @kanso_accent;
-    color: @kanso_accent;
+    color: @kanso_accent_text;
 }
 
 button.kanso-cal-nav-pill.active:hover {
-    background-color: alpha(@kanso_accent, 0.30);
+    background-color: @kanso_accent_hover;
     border-color: @kanso_accent;
-    color: @kanso_accent;
+    color: @kanso_accent_text;
 }
 
 button.kanso-cal-today-pill {
-    background-color: alpha(@kanso_accent, 0.14);
+    background-color: @kanso_accent_subtle;
     background-image: none;
-    border: 1px solid alpha(@kanso_accent, 0.34);
+    border: 1px solid @kanso_accent_edge;
     border-radius: 999px;
     padding: 2px 9px;
     min-height: 22px;
-    color: @kanso_accent;
+    color: @kanso_accent_text;
     box-shadow: none;
     outline-style: none;
 }
@@ -523,17 +501,17 @@ button.kanso-cal-icon-btn:hover {
 button.kanso-cal-icon-btn.active {
     background-color: @kanso_active;
     border-color: @kanso_border_hi;
-    color: @kanso_accent;
+    color: @kanso_accent_text;
 }
 
 button.kanso-cal-icon-btn.active:hover {
-    background-color: alpha(@kanso_accent, 0.30);
-    border-color: alpha(@kanso_accent, 0.55);
-    color: @kanso_accent;
+    background-color: @kanso_accent_hover;
+    border-color: @kanso_accent_edge;
+    color: @kanso_accent_text;
 }
 
 button.kanso-cal-ghost-pill {
-    background-color: alpha(@kanso_fg, 0.06);
+    background-color: @kanso_control_bg;
     background-image: none;
     border: 1px solid @kanso_border;
     border-radius: 6px;
@@ -550,7 +528,7 @@ button.kanso-cal-ghost-pill:hover {
 }
 
 button.kanso-cal-composer-add {
-    background-color: alpha(@kanso_fg, 0.06);
+    background-color: @kanso_control_bg;
     background-image: none;
     border: 1px solid @kanso_border;
     border-radius: 6px;
@@ -592,7 +570,7 @@ button.kanso-cal-accent-pill:hover {
 }
 
 .kanso-cal-footer-week {
-    background-color: alpha(@kanso_fg, 0.06);
+    background-color: @kanso_control_bg;
     border-radius: 5px;
     padding: 2px 6px;
     color: @kanso_fg_muted;
@@ -623,13 +601,13 @@ button.kanso-cal-footer-action:hover {
 }
 
 button.kanso-cal-footer-action.has-plans {
-    color: @kanso_accent;
+    color: @kanso_accent_text;
 }
 
 button.kanso-cal-footer-action.has-plans:hover {
     background-color: @kanso_active;
-    border-color: alpha(@kanso_accent, 0.45);
-    color: @kanso_accent;
+    border-color: @kanso_accent_edge;
+    color: @kanso_accent_text;
 }
 
 /* Menu headers & scrollable content */
@@ -663,7 +641,7 @@ scrolledwindow.kanso-cal-scroll scrollbar {
 }
 
 scrolledwindow.kanso-cal-scroll scrollbar slider {
-    background-color: alpha(@kanso_fg_muted, 0.35);
+    background-color: @kanso_border_hi;
     border-radius: 999px;
     min-width: 4px;
     min-height: 24px;
@@ -671,7 +649,7 @@ scrolledwindow.kanso-cal-scroll scrollbar slider {
 }
 
 scrolledwindow.kanso-cal-scroll scrollbar slider:hover {
-    background-color: alpha(@kanso_fg_muted, 0.58);
+    background-color: @kanso_fg_muted;
 }
 
 /* Plans, Zones & Timer Preset rows */
@@ -679,7 +657,7 @@ scrolledwindow.kanso-cal-scroll scrollbar slider:hover {
 .kanso-cal-todo-row,
 .kanso-cal-zone-row,
 .kanso-cal-preset-row {
-    background-color: alpha(@kanso_fg, 0.055);
+    background-color: @kanso_control_bg;
     border: 1px solid transparent;
     border-radius: 7px;
     padding: 5px 8px;
@@ -750,7 +728,7 @@ button.kanso-cal-row-del {
     min-width: 20px;
     min-height: 20px;
     padding: 0px;
-    color: alpha(@kanso_fg_muted, 0.72);
+    color: @kanso_fg_muted;
     box-shadow: none;
     outline-style: none;
     opacity: 0.0;
@@ -787,7 +765,7 @@ button.kanso-cal-row-del:hover:not(:disabled) {
 }
 
 button.kanso-cal-time-pill {
-    background-color: alpha(@kanso_fg, 0.06);
+    background-color: @kanso_control_bg;
     background-image: none;
     border: 1px solid @kanso_border;
     border-radius: 6px;
@@ -808,17 +786,17 @@ button.kanso-cal-time-pill:hover {
 button.kanso-cal-time-pill.has-time {
     background-color: @kanso_active;
     border-color: @kanso_accent;
-    color: @kanso_accent;
+    color: @kanso_accent_text;
 }
 
 button.kanso-cal-time-pill.has-time:hover {
-    background-color: alpha(@kanso_accent, 0.30);
+    background-color: @kanso_accent_hover;
     border-color: @kanso_accent;
-    color: @kanso_accent;
+    color: @kanso_accent_text;
 }
 
 entry.kanso-cal-entry {
-    background-color: alpha(@kanso_fg, 0.055);
+    background-color: @kanso_control_bg;
     background-image: none;
     border: 1px solid @kanso_border;
     border-radius: 6px;
@@ -844,7 +822,7 @@ entry.kanso-cal-entry:focus {
 }
 
 button.kanso-cal-seg-btn {
-    background-color: alpha(@kanso_fg, 0.05);
+    background-color: @kanso_control_bg;
     background-image: none;
     border: 1px solid @kanso_border;
     border-radius: 6px;
@@ -864,17 +842,17 @@ button.kanso-cal-seg-btn:hover {
 button.kanso-cal-seg-btn.active {
     background-color: @kanso_active;
     border-color: @kanso_accent;
-    color: @kanso_accent;
+    color: @kanso_accent_text;
 }
 
 button.kanso-cal-seg-btn.active:hover {
-    background-color: alpha(@kanso_accent, 0.30);
+    background-color: @kanso_accent_hover;
     border-color: @kanso_accent;
-    color: @kanso_accent;
+    color: @kanso_accent_text;
 }
 
 button.kanso-cal-chip {
-    background-color: alpha(@kanso_fg, 0.055);
+    background-color: @kanso_control_bg;
     background-image: none;
     border: 1px solid @kanso_border;
     border-radius: 6px;
@@ -894,18 +872,18 @@ button.kanso-cal-chip:hover {
 button.kanso-cal-chip.active {
     background-color: @kanso_active;
     border-color: @kanso_accent;
-    color: @kanso_accent;
+    color: @kanso_accent_text;
 }
 
 button.kanso-cal-chip.active:hover {
-    background-color: alpha(@kanso_accent, 0.30);
+    background-color: @kanso_accent_hover;
     border-color: @kanso_accent;
-    color: @kanso_accent;
+    color: @kanso_accent_text;
 }
 
 /* Timer H/M/S in-field boxes */
 .kanso-cal-hms-box {
-    background-color: alpha(@kanso_fg, 0.055);
+    background-color: @kanso_control_bg;
     border: 1px solid @kanso_border;
     border-radius: 6px;
     padding: 2px 6px;
@@ -953,7 +931,7 @@ button.kanso-cal-add-dashed:hover {
 
 /* Zones inline search card */
 .kanso-cal-search-card {
-    background-color: alpha(@kanso_fg, 0.055);
+    background-color: @kanso_control_bg;
     border: 1px solid @kanso_border;
     border-radius: 8px;
     padding: 7px;
@@ -975,7 +953,7 @@ button.kanso-cal-zone-result:hover {
 }
 
 .kanso-cal-accent-text {
-    color: @kanso_accent;
+    color: @kanso_accent_text;
     font-feature-settings: "tnum";
 }
 
@@ -993,22 +971,36 @@ tooltip {
 "#;
 
 fn load_tokens_css(paths: &KansoCalendarPaths) -> String {
-    let mode = read_theme_mode(paths);
-    let mode_path = match mode {
-        ThemeMode::Dark => paths.tokens_dark_css_path(),
-        ThemeMode::Light => paths.tokens_light_css_path(),
+    let (skel_path, mode_path) = match read_theme_mode(paths) {
+        ThemeMode::Dark => (
+            "/etc/skel/.config/kanso/tokens-dark.css",
+            paths.tokens_dark_css_path(),
+        ),
+        ThemeMode::Light => (
+            "/etc/skel/.config/kanso/tokens-light.css",
+            paths.tokens_light_css_path(),
+        ),
     };
-    if let Ok(raw) = fs::read_to_string(&mode_path) {
-        if !raw.trim().is_empty() {
-            return raw;
+    let mut combined = String::new();
+    if let Ok(base) = fs::read_to_string(skel_path) {
+        if !base.trim().is_empty() {
+            combined.push_str(&base);
+            combined.push('\n');
         }
     }
-    if let Ok(raw) = fs::read_to_string(paths.tokens_css_path()) {
-        if !raw.trim().is_empty() && !raw.trim_start().starts_with("@import") {
-            return raw;
-        }
+    let user = fs::read_to_string(&mode_path)
+        .ok()
+        .filter(|raw| !raw.trim().is_empty())
+        .or_else(|| {
+            fs::read_to_string(paths.tokens_css_path())
+                .ok()
+                .filter(|raw| !raw.trim().is_empty() && !raw.trim_start().starts_with("@import"))
+        });
+    if let Some(user_css) = user {
+        combined.push_str(&user_css);
+        combined.push('\n');
     }
-    FALLBACK_TOKENS.to_string()
+    combined
 }
 
 fn load_typography_css(paths: &KansoCalendarPaths) -> String {

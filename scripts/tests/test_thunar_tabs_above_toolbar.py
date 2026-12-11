@@ -66,7 +66,7 @@ class TestThunarNativeTabsStyling(unittest.TestCase):
             "border-radius: 8px 8px 0 0;",
             "transition: none;",
             ".thunar .kanso-pane-tab.active {",
-            "background-color: alpha(@kanso_border_hi, 0.58);",
+            "background-color: @kanso_tab_selected;",
             ".thunar .kanso-pane-tab.dragging,",
             ".thunar .kanso-pane-tab.active.dragging {",
             ".thunar button.kanso-pane-tab-arrow,",

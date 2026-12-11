@@ -1859,11 +1859,16 @@ fn draw_square_preview(
     cr.clip();
 
     // Subtle backing so translucent Acrylic windows stay crisp and readable.
-    if is_light {
-        cr.set_source_rgba(0.88, 0.90, 0.93, 0.62);
-    } else {
-        cr.set_source_rgba(0.07, 0.07, 0.08, 0.56);
-    }
+    let backing = crate::ui_common::lookup_token_rgba(
+        area,
+        "kanso_bg",
+        if is_light {
+            (0.96, 0.96, 0.96, 0.82)
+        } else {
+            (0.09, 0.09, 0.09, 0.50)
+        },
+    );
+    cr.set_source_rgba(backing.0, backing.1, backing.2, backing.3);
     let _ = cr.paint();
 
     if let Some(thumb) = capture::get_cached_thumb(view_id) {
@@ -1900,18 +1905,44 @@ fn draw_square_preview(
         let pad = (aw * 0.16).round();
         let w = (aw - pad * 2.0).max(8.0);
         let h = (ah - pad * 2.0).max(8.0);
-        let fg = if is_light { 0.15 } else { 0.92 };
+        let body = crate::ui_common::lookup_token_rgba(
+            area,
+            "kanso_hover",
+            if is_light {
+                (0.0, 0.0, 0.0, 0.08)
+            } else {
+                (1.0, 1.0, 1.0, 0.09)
+            },
+        );
+        let stroke = crate::ui_common::lookup_token_rgba(
+            area,
+            "kanso_border_hi",
+            if is_light {
+                (0.0, 0.0, 0.0, 0.26)
+            } else {
+                (1.0, 1.0, 1.0, 0.18)
+            },
+        );
+        let bar = crate::ui_common::lookup_token_rgba(
+            area,
+            "kanso_pressed",
+            if is_light {
+                (0.0, 0.0, 0.0, 0.14)
+            } else {
+                (1.0, 1.0, 1.0, 0.14)
+            },
+        );
         cairo_rounded_rect(cr, pad, pad, w, h, 4.0);
-        cr.set_source_rgba(fg, fg, fg, 0.08);
+        cr.set_source_rgba(body.0, body.1, body.2, body.3);
         let _ = cr.fill_preserve();
-        cr.set_source_rgba(fg, fg, fg, 0.20);
+        cr.set_source_rgba(stroke.0, stroke.1, stroke.2, stroke.3);
         cr.set_line_width(1.0);
         let _ = cr.stroke();
 
         // Top mini titlebar bar inside silhouette.
         let bar_h = (h * 0.22).clamp(6.0, 12.0);
         cr.rectangle(pad + 1.0, pad + 1.0, (w - 2.0).max(1.0), bar_h);
-        cr.set_source_rgba(fg, fg, fg, 0.12);
+        cr.set_source_rgba(bar.0, bar.1, bar.2, bar.3);
         let _ = cr.fill();
     }
 
@@ -1932,17 +1963,28 @@ fn draw_square_preview(
         cr.set_source_rgba(ar, ag, ab, 0.90);
         cr.set_line_width(1.5);
     } else if hovered {
-        if is_light {
-            cr.set_source_rgba(0.0, 0.0, 0.0, 0.24);
-        } else {
-            cr.set_source_rgba(1.0, 1.0, 1.0, 0.24);
-        }
-        cr.set_line_width(1.0);
-    } else if is_light {
-        cr.set_source_rgba(0.0, 0.0, 0.0, 0.14);
+        let b = crate::ui_common::lookup_token_rgba(
+            area,
+            "kanso_border_hi",
+            if is_light {
+                (0.0, 0.0, 0.0, 0.26)
+            } else {
+                (1.0, 1.0, 1.0, 0.18)
+            },
+        );
+        cr.set_source_rgba(b.0, b.1, b.2, b.3);
         cr.set_line_width(1.0);
     } else {
-        cr.set_source_rgba(1.0, 1.0, 1.0, 0.14);
+        let b = crate::ui_common::lookup_token_rgba(
+            area,
+            "kanso_border",
+            if is_light {
+                (0.0, 0.0, 0.0, 0.16)
+            } else {
+                (1.0, 1.0, 1.0, 0.11)
+            },
+        );
+        cr.set_source_rgba(b.0, b.1, b.2, b.3);
         cr.set_line_width(1.0);
     }
     let _ = cr.stroke();

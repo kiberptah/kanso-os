@@ -274,14 +274,22 @@ pub fn draw_pinned_grid_overlay(
     drag_size: PinnedTileSize,
     preview_plan: Option<&GridDropPlan>,
 ) {
-    let fg = style_ctx
-        .lookup_color("kanso_fg")
-        .map(|c| (c.red(), c.green(), c.blue()))
-        .unwrap_or((0.95, 0.95, 0.95));
-    let accent = style_ctx
-        .lookup_color("kanso_accent")
-        .map(|c| (c.red(), c.green(), c.blue()))
-        .unwrap_or((0.38, 0.65, 0.98));
+    let cell_fill = style_ctx
+        .lookup_color("kanso_control_bg")
+        .map(|c| (c.red(), c.green(), c.blue(), c.alpha()))
+        .unwrap_or((0.5, 0.5, 0.5, 0.045));
+    let cell_border = style_ctx
+        .lookup_color("kanso_subtle_border")
+        .map(|c| (c.red(), c.green(), c.blue(), c.alpha()))
+        .unwrap_or((0.5, 0.5, 0.5, 0.075));
+    let drop_fill = style_ctx
+        .lookup_color("kanso_active")
+        .map(|c| (c.red(), c.green(), c.blue(), c.alpha()))
+        .unwrap_or((0.38, 0.65, 0.98, 0.16));
+    let drop_border = style_ctx
+        .lookup_color("kanso_accent_edge")
+        .map(|c| (c.red(), c.green(), c.blue(), c.alpha()))
+        .unwrap_or((0.38, 0.65, 0.98, 0.65));
 
     let pitch = metrics.pitch_px().max(1);
     let visible_rows = ((canvas_height_px - metrics.padding_px) / pitch).max(6);
@@ -299,9 +307,9 @@ pub fn draw_pinned_grid_overlay(
                 cell_side - 1.0,
                 9.0,
             );
-            cr.set_source_rgba(fg.0, fg.1, fg.2, 0.025);
+            cr.set_source_rgba(cell_fill.0, cell_fill.1, cell_fill.2, cell_fill.3);
             let _ = cr.fill_preserve();
-            cr.set_source_rgba(fg.0, fg.1, fg.2, 0.075);
+            cr.set_source_rgba(cell_border.0, cell_border.1, cell_border.2, cell_border.3);
             cr.set_line_width(1.0);
             let _ = cr.stroke();
         }
@@ -326,9 +334,9 @@ pub fn draw_pinned_grid_overlay(
             side - 1.5,
             radius,
         );
-        cr.set_source_rgba(accent.0, accent.1, accent.2, 0.16);
+        cr.set_source_rgba(drop_fill.0, drop_fill.1, drop_fill.2, drop_fill.3);
         let _ = cr.fill_preserve();
-        cr.set_source_rgba(accent.0, accent.1, accent.2, 0.75);
+        cr.set_source_rgba(drop_border.0, drop_border.1, drop_border.2, drop_border.3);
         cr.set_line_width(1.5);
         let _ = cr.stroke();
     }

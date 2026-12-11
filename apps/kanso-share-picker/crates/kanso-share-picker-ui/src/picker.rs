@@ -1612,6 +1612,18 @@ fn lookup_accent_rgba(widget: &impl IsA<gtk::Widget>) -> (f64, f64, f64) {
     (0.655, 0.545, 0.980)
 }
 
+fn lookup_token_rgba(
+    widget: &impl IsA<gtk::Widget>,
+    token: &str,
+    fallback: (f64, f64, f64, f64),
+) -> (f64, f64, f64, f64) {
+    widget
+        .style_context()
+        .lookup_color(token)
+        .map(|rgba| (rgba.red(), rgba.green(), rgba.blue(), rgba.alpha()))
+        .unwrap_or(fallback)
+}
+
 fn cairo_rounded_rect(cr: &cairo::Context, x: f64, y: f64, w: f64, h: f64, radius: f64) {
     let r = radius.clamp(0.0, (w.min(h)) * 0.5);
     let pi = std::f64::consts::PI;
@@ -1645,11 +1657,16 @@ fn draw_preview_surface(
     cairo_rounded_rect(cr, 0.5, 0.5, w - 1.0, h - 1.0, radius);
     cr.clip();
 
-    if is_light {
-        cr.set_source_rgba(0.0, 0.0, 0.0, 0.07);
-    } else {
-        cr.set_source_rgba(0.0, 0.0, 0.0, 0.34);
-    }
+    let backdrop = lookup_token_rgba(
+        area,
+        "kanso_bg_recessed",
+        if is_light {
+            (0.0, 0.0, 0.0, 0.04)
+        } else {
+            (0.0, 0.0, 0.0, 0.12)
+        },
+    );
+    cr.set_source_rgba(backdrop.0, backdrop.1, backdrop.2, backdrop.3);
     let _ = cr.paint();
 
     if let Some(thumb) = capture::get_cached_thumb(source_id) {
@@ -1682,14 +1699,33 @@ fn draw_preview_surface(
         let bh = h * 0.44;
         cairo_rounded_rect(cr, bx, by, bw, bh, 6.0);
         if is_monitor {
-            cr.set_source_rgba(ar, ag, ab, 0.22);
+            let active = lookup_token_rgba(area, "kanso_active", (ar, ag, ab, 0.22));
+            cr.set_source_rgba(active.0, active.1, active.2, active.3);
         } else {
-            cr.set_source_rgba(1.0, 1.0, 1.0, 0.08);
+            let fill = lookup_token_rgba(
+                area,
+                "kanso_hover",
+                if is_light {
+                    (0.0, 0.0, 0.0, 0.08)
+                } else {
+                    (1.0, 1.0, 1.0, 0.09)
+                },
+            );
+            cr.set_source_rgba(fill.0, fill.1, fill.2, fill.3);
         }
         let _ = cr.fill();
     }
 
     if let Some(badge) = top_left_badge {
+        let selected_fg = lookup_token_rgba(
+            area,
+            "kanso_accent_fg",
+            if is_light {
+                (1.0, 1.0, 1.0, 1.0)
+            } else {
+                (0.08, 0.08, 0.08, 1.0)
+            },
+        );
         draw_pill_badge(
             area,
             cr,
@@ -1702,8 +1738,8 @@ fn draw_preview_surface(
             } else {
                 (0.08, 0.08, 0.08, 0.78)
             },
-            if selected && !is_light {
-                (0.08, 0.08, 0.08, 1.0)
+            if selected {
+                selected_fg
             } else {
                 (0.96, 0.96, 0.96, 1.0)
             },
@@ -1730,18 +1766,28 @@ fn draw_preview_surface(
         cr.set_source_rgba(ar, ag, ab, 0.85);
         cr.set_line_width(1.5);
     } else if hovered {
-        if is_light {
-            cr.set_source_rgba(0.0, 0.0, 0.0, 0.22);
-        } else {
-            cr.set_source_rgba(1.0, 1.0, 1.0, 0.22);
-        }
+        let b = lookup_token_rgba(
+            area,
+            "kanso_border_hi",
+            if is_light {
+                (0.0, 0.0, 0.0, 0.26)
+            } else {
+                (1.0, 1.0, 1.0, 0.18)
+            },
+        );
+        cr.set_source_rgba(b.0, b.1, b.2, b.3);
         cr.set_line_width(1.0);
     } else {
-        if is_light {
-            cr.set_source_rgba(0.0, 0.0, 0.0, 0.11);
-        } else {
-            cr.set_source_rgba(1.0, 1.0, 1.0, 0.12);
-        }
+        let b = lookup_token_rgba(
+            area,
+            "kanso_border",
+            if is_light {
+                (0.0, 0.0, 0.0, 0.16)
+            } else {
+                (1.0, 1.0, 1.0, 0.11)
+            },
+        );
+        cr.set_source_rgba(b.0, b.1, b.2, b.3);
         cr.set_line_width(1.0);
     }
     let _ = cr.stroke();
@@ -1813,6 +1859,61 @@ fn draw_arrangement_diagram(
     is_light: bool,
 ) {
     let (ar, ag, ab) = lookup_accent_rgba(area);
+    let active_fill = lookup_token_rgba(area, "kanso_active", (ar, ag, ab, 0.24));
+    let hover_fill = lookup_token_rgba(
+        area,
+        "kanso_hover",
+        if is_light {
+            (0.0, 0.0, 0.0, 0.08)
+        } else {
+            (1.0, 1.0, 1.0, 0.09)
+        },
+    );
+    let base_fill = lookup_token_rgba(
+        area,
+        "kanso_control_bg",
+        if is_light {
+            (0.0, 0.0, 0.0, 0.045)
+        } else {
+            (1.0, 1.0, 1.0, 0.045)
+        },
+    );
+    let hover_border = lookup_token_rgba(
+        area,
+        "kanso_border_hi",
+        if is_light {
+            (0.0, 0.0, 0.0, 0.26)
+        } else {
+            (1.0, 1.0, 1.0, 0.18)
+        },
+    );
+    let base_border = lookup_token_rgba(
+        area,
+        "kanso_border",
+        if is_light {
+            (0.0, 0.0, 0.0, 0.16)
+        } else {
+            (1.0, 1.0, 1.0, 0.11)
+        },
+    );
+    let num_rgba = lookup_token_rgba(
+        area,
+        "kanso_fg",
+        if is_light {
+            (0.09, 0.09, 0.09, 1.0)
+        } else {
+            (0.95, 0.95, 0.95, 1.0)
+        },
+    );
+    let conn_rgba = lookup_token_rgba(
+        area,
+        "kanso_fg_muted",
+        if is_light {
+            (0.28, 0.28, 0.28, 1.0)
+        } else {
+            (0.65, 0.65, 0.65, 1.0)
+        },
+    );
 
     for r in rects {
         let is_sel = selected_id == Some(r.monitor_id);
@@ -1820,17 +1921,11 @@ fn draw_arrangement_diagram(
 
         cairo_rounded_rect(cr, r.x, r.y, r.w, r.h, 7.0);
         if is_sel {
-            cr.set_source_rgba(ar, ag, ab, 0.28);
+            cr.set_source_rgba(active_fill.0, active_fill.1, active_fill.2, active_fill.3);
         } else if is_hov {
-            if is_light {
-                cr.set_source_rgba(0.0, 0.0, 0.0, 0.09);
-            } else {
-                cr.set_source_rgba(1.0, 1.0, 1.0, 0.11);
-            }
-        } else if is_light {
-            cr.set_source_rgba(0.0, 0.0, 0.0, 0.045);
+            cr.set_source_rgba(hover_fill.0, hover_fill.1, hover_fill.2, hover_fill.3);
         } else {
-            cr.set_source_rgba(1.0, 1.0, 1.0, 0.055);
+            cr.set_source_rgba(base_fill.0, base_fill.1, base_fill.2, base_fill.3);
         }
         let _ = cr.fill_preserve();
 
@@ -1838,17 +1933,15 @@ fn draw_arrangement_diagram(
             cr.set_source_rgba(ar, ag, ab, 0.95);
             cr.set_line_width(1.75);
         } else if is_hov {
-            if is_light {
-                cr.set_source_rgba(0.0, 0.0, 0.0, 0.30);
-            } else {
-                cr.set_source_rgba(1.0, 1.0, 1.0, 0.30);
-            }
+            cr.set_source_rgba(
+                hover_border.0,
+                hover_border.1,
+                hover_border.2,
+                hover_border.3,
+            );
             cr.set_line_width(1.2);
-        } else if is_light {
-            cr.set_source_rgba(0.0, 0.0, 0.0, 0.16);
-            cr.set_line_width(1.0);
         } else {
-            cr.set_source_rgba(1.0, 1.0, 1.0, 0.18);
+            cr.set_source_rgba(base_border.0, base_border.1, base_border.2, base_border.3);
             cr.set_line_width(1.0);
         }
         let _ = cr.stroke();
@@ -1880,11 +1973,6 @@ fn draw_arrangement_diagram(
         };
         let start_y = r.y + (r.h - total_h) * 0.5;
 
-        let num_rgba = if is_light {
-            (0.09, 0.09, 0.09, 0.95)
-        } else {
-            (0.95, 0.95, 0.95, 0.96)
-        };
         apply_layout_rgba(&num_layout, num_rgba);
         gtk::render_layout(
             &area.style_context(),
@@ -1895,11 +1983,6 @@ fn draw_arrangement_diagram(
         );
 
         if show_conn {
-            let conn_rgba = if is_light {
-                (0.25, 0.25, 0.25, 0.78)
-            } else {
-                (0.75, 0.75, 0.75, 0.82)
-            };
             apply_layout_rgba(&conn_layout, conn_rgba);
             gtk::render_layout(
                 &area.style_context(),

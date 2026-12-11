@@ -331,25 +331,29 @@ class TestKansoThemeToggle(unittest.TestCase):
         ):
             self.assertIn(selector, gtk3_css)
 
-        # Hover & selection highlighters must follow @kanso_accent with half-transparent selection > hover
+        # Hover & selection highlighters must use per-mode semantic @kanso_thunar_* tokens (zero inline alpha stacking)
         self.assertIn(".thunar .standard-view treeview.view:not(:selected):hover", gtk3_css)
-        self.assertIn("background-color: alpha(@kanso_accent, 0.20);", gtk3_css)
+        self.assertIn("background-color: @kanso_thunar_hover_bg;", gtk3_css)
         self.assertIn(".thunar .standard-view .view:selected", gtk3_css)
-        self.assertIn("background-color: alpha(@kanso_accent, 0.22);", gtk3_css)
-        self.assertIn("background-image: image(alpha(@kanso_accent, 0.22));", gtk3_css)
-        self.assertIn("background-image: image(alpha(@kanso_accent, 0.25));", gtk3_css)
+        self.assertIn("background-color: @kanso_thunar_selected_bg;", gtk3_css)
+        self.assertIn("background-image: image(@kanso_thunar_selected_bg);", gtk3_css)
+        self.assertIn("background-image: image(@kanso_thunar_selected_hover_bg);", gtk3_css)
         self.assertIn("color: @kanso_fg;", gtk3_css)
+        self.assertNotIn("@define-color kanso_thunar_", gtk3_css)
 
-        # Translucent selection & hover tokens shared with patched Thunar views
-        self.assertIn("@define-color kanso_thunar_selected_bg          alpha(@kanso_accent, 0.22);", gtk3_css)
-        self.assertIn("@define-color kanso_thunar_selected_hover_bg    alpha(@kanso_accent, 0.25);", gtk3_css)
-        self.assertIn("@define-color kanso_thunar_selected_bg_backdrop alpha(@kanso_accent, 0.14);", gtk3_css)
-        self.assertIn("@define-color kanso_thunar_hover_bg             alpha(@kanso_accent, 0.20);", gtk3_css)
-        self.assertIn("@define-color kanso_thunar_hover_bg_backdrop    alpha(@kanso_accent, 0.12);", gtk3_css)
-
-        # Translucent alpha multipliers for user-applied folder/file highlight backgrounds
-        self.assertIn("@define-color kanso_thunar_highlight_alpha          rgba(0, 0, 0, 0.25);", gtk3_css)
-        self.assertIn("@define-color kanso_thunar_highlight_alpha_backdrop rgba(0, 0, 0, 0.16);", gtk3_css)
+        # Per-mode translucent Thunar tokens live in generated tokens-dark.css & tokens-light.css
+        for tok_name in ("tokens-dark.css", "tokens-light.css"):
+            tok_text = (SKEL_DIR / ".config" / "kanso" / tok_name).read_text(encoding="utf-8")
+            for sym in (
+                "kanso_thunar_selected_bg",
+                "kanso_thunar_selected_hover_bg",
+                "kanso_thunar_selected_bg_backdrop",
+                "kanso_thunar_hover_bg",
+                "kanso_thunar_hover_bg_backdrop",
+                "kanso_thunar_highlight_alpha",
+                "kanso_thunar_highlight_alpha_backdrop",
+            ):
+                self.assertIn(f"@define-color {sym}", tok_text, f"{tok_name} missing {sym}")
 
         # Row spacing & 1px transparent gap between adjacent hover/selection highlights
         self.assertIn("-GtkTreeView-vertical-separator: 3;", gtk3_css)

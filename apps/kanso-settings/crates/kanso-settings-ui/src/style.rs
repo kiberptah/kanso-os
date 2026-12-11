@@ -620,17 +620,17 @@ window.kanso-identify-window {
 }
 
 .kanso-badge-accent {
-    background-color: alpha(@kanso_accent, 0.22);
-    color: @kanso_accent;
-    border: 1px solid alpha(@kanso_accent, 0.48);
+    background-color: @kanso_active;
+    color: @kanso_accent_text;
+    border: 1px solid @kanso_accent_edge;
     border-radius: 999px;
     padding: 1px 8px;
 }
 
 .kanso-badge-warn {
-    background-color: alpha(@kanso_urgent, 0.16);
+    background-color: @kanso_urgent_subtle;
     color: @kanso_urgent;
-    border: 1px solid alpha(@kanso_urgent, 0.40);
+    border: 1px solid @kanso_urgent_edge;
     border-radius: 999px;
     padding: 1px 8px;
 }
@@ -656,12 +656,12 @@ window.kanso-identify-window {
 }
 
 .kanso-info-banner.kanso-info-banner-warn {
-    border-color: alpha(@kanso_urgent, 0.55);
+    border-color: @kanso_urgent_edge;
 }
 
 .kanso-info-banner.kanso-info-banner-accent {
-    background-color: alpha(@kanso_accent, 0.12);
-    border-color: alpha(@kanso_accent, 0.50);
+    background-color: @kanso_accent_subtle;
+    border-color: @kanso_accent_edge;
 }
 
 .kanso-preview-box {
@@ -802,7 +802,7 @@ button.kanso-sound-device-row.kanso-sound-device-active:hover {
 }
 
 .kanso-sound-loading-overlay {
-    background-color: alpha(@kanso_bg_elevated, 0.32);
+    background-color: @kanso_bg_recessed;
     border-radius: 10px;
 }
 
@@ -839,8 +839,8 @@ button.kanso-sound-mute-btn:hover {
 }
 
 button.kanso-sound-mute-btn.kanso-sound-mute-active {
-    background-color: alpha(@kanso_urgent, 0.16);
-    border-color: alpha(@kanso_urgent, 0.55);
+    background-color: @kanso_urgent_subtle;
+    border-color: @kanso_urgent_edge;
     color: @kanso_urgent;
 }
 
@@ -863,8 +863,8 @@ button.kanso-sound-mute-btn.kanso-sound-mute-active {
 }
 
 .kanso-sound-hw-row.kanso-sound-parent-highlight {
-    background-color: alpha(@kanso_accent, 0.12);
-    border-color: alpha(@kanso_accent, 0.55);
+    background-color: @kanso_accent_subtle;
+    border-color: @kanso_accent_edge;
 }
 
 .kanso-sound-builder-box {
@@ -951,15 +951,31 @@ pub fn build_stylesheet(paths: &KansoPaths, inherit_theme_tokens: bool) -> Strin
         return format!("{typography_defs}\n{APP_CSS_BODY}\n{geometry_defs}");
     }
     let mode = read_theme_mode(paths);
-    let active_tokens_file = match mode {
-        ThemeMode::Dark => paths.tokens_dark_css(),
-        ThemeMode::Light => paths.tokens_light_css(),
+    let (skel_tokens_path, active_tokens_file) = match mode {
+        ThemeMode::Dark => (
+            "/etc/skel/.config/kanso/tokens-dark.css",
+            paths.tokens_dark_css(),
+        ),
+        ThemeMode::Light => (
+            "/etc/skel/.config/kanso/tokens-light.css",
+            paths.tokens_light_css(),
+        ),
     };
-    let token_defs = fs::read_to_string(&active_tokens_file)
-        .or_else(|_| fs::read_to_string(paths.tokens_css()))
-        .unwrap_or_else(|_| render_default_tokens_css(mode));
+    let base_tokens = fs::read_to_string(skel_tokens_path)
+        .ok()
+        .filter(|raw| !raw.trim().is_empty())
+        .unwrap_or_else(|| render_default_tokens_css(mode));
+    let user_tokens = fs::read_to_string(&active_tokens_file)
+        .ok()
+        .filter(|raw| !raw.trim().is_empty())
+        .or_else(|| {
+            fs::read_to_string(paths.tokens_css())
+                .ok()
+                .filter(|raw| !raw.trim().is_empty() && !raw.contains("@import"))
+        })
+        .unwrap_or_default();
 
-    format!("{token_defs}\n{typography_defs}\n{APP_CSS_BODY}\n{geometry_defs}")
+    format!("{base_tokens}\n{user_tokens}\n{typography_defs}\n{APP_CSS_BODY}\n{geometry_defs}")
 }
 
 pub fn create_provider(paths: &KansoPaths) -> CssProvider {

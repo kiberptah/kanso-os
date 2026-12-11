@@ -81,9 +81,9 @@
 +      ((kanso_window_radius + 1) / 2);
 +}
  
- static gchar *css_read_kanso_file ( const gchar *cfg_dir, const gchar *name )
+ static gchar *css_read_exact_file ( const gchar *path )
  {
-@@ -84,6 +149,7 @@
+@@ -124,6 +189,7 @@
    gchar *tokens = NULL;
    gchar *typography = NULL;
    gchar *extruded = NULL;
@@ -91,7 +91,7 @@
    GString *combined;
    GtkCssProvider *next_provider;
    GError *err = NULL;
-@@ -93,11 +159,13 @@
+@@ -133,11 +199,13 @@
      return;
  
    cfg_dir = g_get_user_config_dir();
@@ -106,7 +106,7 @@
      return;
  
    combined = g_string_new(NULL);
-@@ -116,9 +184,15 @@
+@@ -156,9 +224,15 @@
      g_string_append(combined, extruded);
      g_string_append_c(combined, '\n');
    }
@@ -122,7 +122,7 @@
  
    next_provider = gtk_css_provider_new();
    if(!gtk_css_provider_load_from_data(next_provider,
-@@ -167,6 +241,8 @@
+@@ -207,6 +281,8 @@
    if(!name || !*name)
      return FALSE;
    return g_strcmp0(name, "extruded.css") == 0 ||

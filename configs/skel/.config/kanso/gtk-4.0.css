@@ -47,7 +47,7 @@ windowcontrols > button {
     padding: 0;
     border-radius: 5px;
     background-color: transparent;
-    color: alpha(@kanso_fg, 0.90);
+    color: @kanso_fg;
     transition: background-color 150ms ease, color 150ms ease;
 }
 
@@ -66,23 +66,23 @@ windowcontrols > button > image {
 }
 
 windowcontrols > button:hover {
-    background-color: alpha(currentColor, 0.14);
+    background-color: @kanso_hover;
     color: @kanso_fg;
 }
 
 windowcontrols > button:active {
-    background-color: alpha(currentColor, 0.22);
+    background-color: @kanso_pressed;
     color: @kanso_fg;
 }
 
 windowcontrols > button.close:hover {
-    background-color: rgba(225, 29, 72, 0.94);
-    color: #ffffff;
+    background-color: @kanso_close_hover;
+    color: @kanso_close_fg;
 }
 
 windowcontrols > button.close:active {
-    background-color: rgba(190, 18, 60, 0.96);
-    color: #ffffff;
+    background-color: @kanso_close_pressed;
+    color: @kanso_close_fg;
 }
 
 popover > contents {

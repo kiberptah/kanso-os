@@ -1,26 +1,9 @@
 use gtk::gdk::Screen;
 use gtk::prelude::{CssProviderExt, ObjectExt};
 use gtk::{CssProvider, Settings, StyleContext, STYLE_PROVIDER_PRIORITY_USER};
-use kanso_flatpak_core::paths::KansoFlatpakPaths;
+use kanso_flatpak_core::paths::{KansoFlatpakPaths, ThemeMode};
 use kanso_flatpak_core::wayfire_pivot::PixdecorChromeMetrics;
 use std::fs;
-
-const FALLBACK_TOKENS: &str = r#"
-@define-color kanso_bg           rgba(22, 22, 22, 0.70);
-@define-color kanso_bg_elevated  rgba(32, 32, 32, 0.20);
-@define-color kanso_bg_popover   rgba(28, 28, 28, 0.80);
-@define-color kanso_border       rgba(255, 255, 255, 0.11);
-@define-color kanso_border_hi    rgba(255, 255, 255, 0.18);
-@define-color kanso_top_bevel          rgba(255, 255, 255, 0.36);
-@define-color kanso_top_bevel_inactive rgba(255, 255, 255, 0.16);
-@define-color kanso_hover        rgba(255, 255, 255, 0.09);
-@define-color kanso_active       rgba(53, 132, 228, 0.24);
-@define-color kanso_accent       #3584e4;
-@define-color kanso_accent_fg    #ffffff;
-@define-color kanso_fg           #f2f2f2;
-@define-color kanso_fg_muted     #a6a6a6;
-@define-color kanso_urgent       #f87171;
-"#;
 
 const FALLBACK_TYPOGRAPHY: &str = r#"
 .kanso-large-title,
@@ -259,8 +242,8 @@ scrolledwindow.kanso-flatpak-scroller > viewport {
 }
 
 .kanso-flatpak-warning-box {
-    background-color: rgba(248, 113, 113, 0.12);
-    border: 1px solid rgba(248, 113, 113, 0.42);
+    background-color: @kanso_urgent_subtle;
+    border: 1px solid @kanso_urgent_edge;
     border-radius: 8px;
     padding: 8px 10px;
 }
@@ -278,8 +261,8 @@ scrolledwindow.kanso-flatpak-scroller > viewport {
 }
 
 .kanso-flatpak-sandbox-high {
-    background-color: rgba(248, 113, 113, 0.10);
-    border: 1px solid rgba(248, 113, 113, 0.36);
+    background-color: @kanso_urgent_subtle;
+    border: 1px solid @kanso_urgent_edge;
     border-radius: 10px;
     padding: 8px 12px;
 }
@@ -361,24 +344,20 @@ button.kanso-flatpak-primary:active {
 }
 
 button.kanso-flatpak-danger {
-    background-color: @kanso_urgent;
+    background-color: @kanso_close_hover;
     background-image: none;
-    color: #ffffff;
-    border: 1px solid @kanso_urgent;
+    color: @kanso_close_fg;
+    border: 1px solid @kanso_close_hover;
     border-radius: 8px;
     padding: 7px 16px;
     font-weight: 600;
     box-shadow: none;
 }
 
-button.kanso-flatpak-danger:hover {
-    background-color: shade(@kanso_urgent, 1.08);
-    border-color: shade(@kanso_urgent, 1.08);
-}
-
+button.kanso-flatpak-danger:hover,
 button.kanso-flatpak-danger:active {
-    background-color: shade(@kanso_urgent, 0.90);
-    border-color: shade(@kanso_urgent, 0.90);
+    background-color: @kanso_close_pressed;
+    border-color: @kanso_close_pressed;
 }
 "#;
 
@@ -445,12 +424,12 @@ button.kanso-win-btn {{
     background-color: transparent;
     background-image: none;
     box-shadow: none;
-    color: alpha(@kanso_fg, 0.90);
+    color: @kanso_fg;
     transition: background-color 150ms ease, color 150ms ease;
 }}
 
 button.kanso-win-btn:backdrop {{
-    color: alpha(@kanso_fg, 0.60);
+    color: @kanso_fg_muted;
 }}
 
 button.kanso-win-btn.kanso-win-min {{
@@ -458,12 +437,12 @@ button.kanso-win-btn.kanso-win-min {{
 }}
 
 button.kanso-win-btn.kanso-win-min:hover {{
-    background-color: alpha(@kanso_fg, 0.14);
+    background-color: @kanso_hover;
     color: @kanso_fg;
 }}
 
 button.kanso-win-btn.kanso-win-min:active {{
-    background-color: alpha(@kanso_fg, 0.22);
+    background-color: @kanso_pressed;
     color: @kanso_fg;
 }}
 
@@ -475,13 +454,13 @@ button.kanso-win-btn.kanso-win-close {{
 }}
 
 button.kanso-win-btn.kanso-win-close:hover {{
-    background-color: rgba(225, 29, 72, 0.94);
-    color: #ffffff;
+    background-color: @kanso_close_hover;
+    color: @kanso_close_fg;
 }}
 
 button.kanso-win-btn.kanso-win-close:active {{
-    background-color: rgba(190, 18, 60, 0.96);
-    color: #ffffff;
+    background-color: @kanso_close_pressed;
+    color: @kanso_close_fg;
 }}
 "#
     )
@@ -496,6 +475,33 @@ pub fn install_css(paths: &KansoFlatpakPaths, chrome: PixdecorChromeMetrics) -> 
     provider
 }
 
+fn load_tokens_css(paths: &KansoFlatpakPaths) -> String {
+    let skel_path = match paths.read_theme_mode() {
+        ThemeMode::Dark => "/etc/skel/.config/kanso/tokens-dark.css",
+        ThemeMode::Light => "/etc/skel/.config/kanso/tokens-light.css",
+    };
+    let mut combined = String::new();
+    if let Ok(base) = fs::read_to_string(skel_path) {
+        if !base.trim().is_empty() {
+            combined.push_str(&base);
+            combined.push('\n');
+        }
+    }
+    let user = fs::read_to_string(paths.active_tokens_css())
+        .ok()
+        .filter(|raw| !raw.trim().is_empty())
+        .or_else(|| {
+            fs::read_to_string(paths.tokens_css())
+                .ok()
+                .filter(|raw| !raw.trim().is_empty() && !raw.contains("@import"))
+        });
+    if let Some(user_css) = user {
+        combined.push_str(&user_css);
+        combined.push('\n');
+    }
+    combined
+}
+
 pub fn reload_css(
     provider: &CssProvider,
     paths: &KansoFlatpakPaths,
@@ -503,10 +509,7 @@ pub fn reload_css(
 ) {
     sync_gtk_settings(paths);
 
-    let token_defs = fs::read_to_string(paths.active_tokens_css())
-        .or_else(|_| fs::read_to_string(paths.tokens_css()))
-        .or_else(|_| fs::read_to_string("/etc/skel/.config/kanso/tokens-dark.css"))
-        .unwrap_or_else(|_| FALLBACK_TOKENS.to_string());
+    let token_defs = load_tokens_css(paths);
     let typography_defs = fs::read_to_string(paths.typography_css())
         .or_else(|_| fs::read_to_string("/etc/skel/.config/kanso/typography.css"))
         .unwrap_or_else(|_| FALLBACK_TYPOGRAPHY.to_string());

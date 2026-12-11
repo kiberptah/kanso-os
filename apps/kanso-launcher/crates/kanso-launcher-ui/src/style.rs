@@ -5,28 +5,6 @@ use kanso_launcher_core::paths::{read_theme_mode, KansoLauncherPaths, ThemeMode}
 use kanso_launcher_core::taskbar::{AnchorGeometry, BevelSide};
 use std::fs;
 
-const FALLBACK_TOKENS: &str = r#"
-@define-color kanso_bg           rgba(22, 22, 22, 0.50);
-@define-color kanso_bg_elevated  rgba(32, 32, 32, 0.35);
-@define-color kanso_bg_popover   rgba(28, 28, 28, 0.50);
-@define-color kanso_bg_bar       rgba(22, 22, 22, 0.50);
-@define-color kanso_border       rgba(255, 255, 255, 0.11);
-@define-color kanso_border_hi    rgba(255, 255, 255, 0.18);
-@define-color kanso_outline      rgba(0, 0, 0, 0.00);
-@define-color kanso_shell_outline rgba(255, 255, 255, 0.11);
-@define-color kanso_top_bevel          rgba(255, 255, 255, 0.15);
-@define-color kanso_top_bevel_inactive rgba(255, 255, 255, 0.07);
-@define-color kanso_hover        rgba(255, 255, 255, 0.09);
-@define-color kanso_active       rgba(231, 154, 212, 0.24);
-@define-color kanso_accent       #e79ad4;
-@define-color kanso_accent_fg    #141414;
-@define-color kanso_fg           #f2f2f2;
-@define-color kanso_fg_muted     #a6a6a6;
-@define-color kanso_urgent       #f87171;
-@define-color card_bg_color      rgba(255, 255, 255, 0.08);
-@define-color popover_bg_color   #282828;
-"#;
-
 const FALLBACK_TYPOGRAPHY: &str = r#"
 .kanso-large-title,
 .large-title {
@@ -441,8 +419,8 @@ button.kanso-rail-btn.active {
 }
 
 .kanso-apps-pane.unpin-target {
-    background-color: alpha(@kanso_urgent, 0.08);
-    box-shadow: inset 0 0 0 1px alpha(@kanso_urgent, 0.48);
+    background-color: @kanso_urgent_subtle;
+    box-shadow: inset 0 0 0 1px @kanso_urgent_edge;
 }
 
 .kanso-pinned-pane {
@@ -451,8 +429,8 @@ button.kanso-rail-btn.active {
 }
 
 .kanso-pinned-pane.drop-target {
-    background-color: alpha(@kanso_accent, 0.06);
-    box-shadow: inset 0 0 0 1px alpha(@kanso_accent, 0.45);
+    background-color: @kanso_accent_subtle;
+    box-shadow: inset 0 0 0 1px @kanso_accent_edge;
 }
 
 .kanso-drag-overlay {
@@ -461,7 +439,7 @@ button.kanso-rail-btn.active {
 
 .kanso-pane-header {
     background-color: transparent;
-    border-bottom: 1px solid alpha(@kanso_border, 0.7);
+    border-bottom: 1px solid @kanso_subtle_border;
     padding: 5px 10px 5px 12px;
     min-height: 26px;
 }
@@ -475,7 +453,7 @@ button.kanso-rail-btn.active {
 }
 
 .kanso-icon-switch-group {
-    background-color: alpha(@kanso_fg, 0.04);
+    background-color: @kanso_control_bg;
     border: 1px solid @kanso_border;
     border-radius: 7px;
     padding: 2px;
@@ -502,12 +480,12 @@ button.kanso-header-icon-btn:hover {
 
 button.kanso-header-icon-btn.active {
     background-color: @kanso_active;
-    border-color: alpha(@kanso_accent, 0.50);
-    color: @kanso_accent;
+    border-color: @kanso_accent_edge;
+    color: @kanso_accent_text;
 }
 
 button.kanso-grid-toggle-btn {
-    background-color: alpha(@kanso_fg, 0.03);
+    background-color: @kanso_control_bg;
     background-image: none;
     border: 1px solid @kanso_border;
     border-radius: 7px;
@@ -527,7 +505,7 @@ button.kanso-grid-toggle-btn:hover {
 
 button.kanso-grid-toggle-btn.active {
     background-color: @kanso_active;
-    border-color: alpha(@kanso_accent, 0.55);
+    border-color: @kanso_accent_edge;
     color: @kanso_fg;
 }
 
@@ -568,8 +546,8 @@ menuitem.kanso-context-item:focus {
 }
 
 menuitem.kanso-context-item.active {
-    background-color: alpha(@kanso_active, 0.72);
-    border-color: alpha(@kanso_accent, 0.35);
+    background-color: @kanso_active;
+    border-color: @kanso_accent_edge;
 }
 
 menuitem.kanso-context-item:disabled {
@@ -584,8 +562,8 @@ menuitem.kanso-context-item:disabled:focus {
 
 menuitem.kanso-power-item-danger:hover,
 menuitem.kanso-power-item-danger:focus {
-    background-color: alpha(@kanso_urgent, 0.22);
-    border-color: alpha(@kanso_urgent, 0.48);
+    background-color: @kanso_urgent_hover;
+    border-color: @kanso_urgent_edge;
     color: @kanso_fg;
 }
 
@@ -723,8 +701,8 @@ list.kanso-app-list row.kanso-category-section-row.kanso-section-header-first {
 }
 
 .kanso-pinned-tile {
-    background-color: alpha(@card_bg_color, 0.58);
-    border: 1px solid alpha(@kanso_border, 0.90);
+    background-color: @kanso_bg_elevated;
+    border: 1px solid @kanso_border;
     box-shadow: inset 0 2px 0 @kanso_top_bevel;
     color: @kanso_fg;
     transition: background-color 110ms ease, border-color 110ms ease;
@@ -746,8 +724,8 @@ list.kanso-app-list row.kanso-category-section-row.kanso-section-header-first {
 }
 
 .kanso-pinned-tile.swap-target {
-    background-color: alpha(@kanso_active, 0.55);
-    border-color: alpha(@kanso_accent, 0.72);
+    background-color: @kanso_active;
+    border-color: @kanso_accent_edge;
 }
 
 .kanso-pinned-tile.dragging {
@@ -850,6 +828,7 @@ pub fn create_provider(
 }
 
 pub(crate) fn tokens_have_visible_bevel(tokens_css: &str) -> bool {
+    let mut visible = true;
     for line in tokens_css.lines() {
         let trimmed = line.trim();
         let Some(rest) = trimmed.strip_prefix("@define-color") else {
@@ -866,13 +845,14 @@ pub(crate) fn tokens_have_visible_bevel(tokens_css: &str) -> bool {
         if let Some(inner) = val.strip_prefix("rgba(").and_then(|s| s.strip_suffix(')')) {
             if let Some(alpha_str) = inner.split(',').nth(3) {
                 if let Ok(alpha) = alpha_str.trim().parse::<f64>() {
-                    return alpha > 0.001;
+                    visible = alpha > 0.001;
+                    continue;
                 }
             }
         }
-        return !val.eq_ignore_ascii_case("transparent");
+        visible = !val.eq_ignore_ascii_case("transparent");
     }
-    true
+    visible
 }
 
 pub(crate) fn build_frame_css(geo: &AnchorGeometry, has_bevel: bool) -> String {
@@ -926,6 +906,39 @@ pub(crate) fn build_frame_css(geo: &AnchorGeometry, has_bevel: bool) -> String {
     )
 }
 
+fn load_tokens_css(paths: &KansoLauncherPaths) -> String {
+    let (skel_path, active_tokens_file) = match read_theme_mode(paths) {
+        ThemeMode::Dark => (
+            "/etc/skel/.config/kanso/tokens-dark.css",
+            paths.tokens_dark_css(),
+        ),
+        ThemeMode::Light => (
+            "/etc/skel/.config/kanso/tokens-light.css",
+            paths.tokens_light_css(),
+        ),
+    };
+    let mut combined = String::new();
+    if let Ok(base) = fs::read_to_string(skel_path) {
+        if !base.trim().is_empty() {
+            combined.push_str(&base);
+            combined.push('\n');
+        }
+    }
+    let user = fs::read_to_string(&active_tokens_file)
+        .ok()
+        .filter(|raw| !raw.trim().is_empty())
+        .or_else(|| {
+            fs::read_to_string(paths.tokens_css())
+                .ok()
+                .filter(|raw| !raw.trim().is_empty() && !raw.contains("@import"))
+        });
+    if let Some(user_css) = user {
+        combined.push_str(&user_css);
+        combined.push('\n');
+    }
+    combined
+}
+
 pub fn reload_provider(
     provider: &CssProvider,
     state: &mut AppliedStyleState,
@@ -934,13 +947,7 @@ pub fn reload_provider(
 ) -> StyleReloadOutcome {
     let icon_theme_changed = sync_gtk_settings(paths, state);
 
-    let active_tokens_file = match read_theme_mode(paths) {
-        ThemeMode::Dark => paths.tokens_dark_css(),
-        ThemeMode::Light => paths.tokens_light_css(),
-    };
-    let token_defs = fs::read_to_string(&active_tokens_file)
-        .or_else(|_| fs::read_to_string(paths.tokens_css()))
-        .unwrap_or_else(|_| FALLBACK_TOKENS.to_string());
+    let token_defs = load_tokens_css(paths);
     let typography_defs = fs::read_to_string(paths.typography_css())
         .or_else(|_| fs::read_to_string("/etc/skel/.config/kanso/typography.css"))
         .unwrap_or_else(|_| FALLBACK_TYPOGRAPHY.to_string());

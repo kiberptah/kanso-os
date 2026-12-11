@@ -389,7 +389,7 @@ fn build_toast_expiry_indicator(state_rc: &Rc<RefCell<DaemonState>>, id: u32) ->
             let ctx = widget.style_context();
 
             let track_rgba = ctx
-                .lookup_color("kanso_fg")
+                .lookup_color("kanso_border_hi")
                 .unwrap_or_else(|| ctx.color(StateFlags::NORMAL));
             cr.set_line_width(stroke);
             cr.set_line_cap(gtk::cairo::LineCap::Round);
@@ -397,7 +397,7 @@ fn build_toast_expiry_indicator(state_rc: &Rc<RefCell<DaemonState>>, id: u32) ->
                 track_rgba.red(),
                 track_rgba.green(),
                 track_rgba.blue(),
-                0.18,
+                track_rgba.alpha(),
             );
             cr.arc(cx, cy, radius, 0.0, std::f64::consts::TAU);
             let _ = cr.stroke();

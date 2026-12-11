@@ -1,7 +1,7 @@
 use gtk::gdk::Screen;
 use gtk::prelude::{CssProviderExt, ObjectExt};
 use gtk::{CssProvider, Settings, StyleContext, STYLE_PROVIDER_PRIORITY_USER};
-use kanso_share_picker_core::paths::KansoSharePickerPaths;
+use kanso_share_picker_core::paths::{KansoSharePickerPaths, ThemeMode};
 use std::cell::Cell;
 use std::fs;
 
@@ -12,25 +12,6 @@ thread_local! {
 pub fn current_preview_corner_radius() -> f64 {
     PREVIEW_CORNER_RADIUS.with(Cell::get)
 }
-
-const FALLBACK_TOKENS: &str = r#"
-@define-color kanso_bg                 rgba(22, 22, 22, 0.50);
-@define-color kanso_bg_elevated        rgba(32, 32, 32, 0.35);
-@define-color kanso_bg_popover         rgba(28, 28, 28, 0.50);
-@define-color kanso_border             rgba(255, 255, 255, 0.11);
-@define-color kanso_border_hi          rgba(255, 255, 255, 0.18);
-@define-color kanso_outline            rgba(0, 0, 0, 0.00);
-@define-color kanso_shell_outline      rgba(255, 255, 255, 0.11);
-@define-color kanso_top_bevel          rgba(255, 255, 255, 0.15);
-@define-color kanso_top_bevel_inactive rgba(255, 255, 255, 0.07);
-@define-color kanso_hover              rgba(255, 255, 255, 0.09);
-@define-color kanso_active             rgba(231, 154, 212, 0.24);
-@define-color kanso_accent             #e79ad4;
-@define-color kanso_accent_fg          #141414;
-@define-color kanso_fg                 #f2f2f2;
-@define-color kanso_fg_muted           #a6a6a6;
-@define-color kanso_urgent             #f87171;
-"#;
 
 const FALLBACK_TYPOGRAPHY: &str = r#"
 .kanso-large-title,
@@ -223,13 +204,13 @@ button.kanso-share-close-btn {
 }
 
 button.kanso-share-close-btn:hover {
-    background-color: rgba(248, 113, 113, 0.28);
-    color: @kanso_fg;
+    background-color: @kanso_close_hover;
+    color: @kanso_close_fg;
 }
 
 button.kanso-share-close-btn:active {
-    background-color: rgba(248, 113, 113, 0.45);
-    color: #ffffff;
+    background-color: @kanso_close_pressed;
+    color: @kanso_close_fg;
 }
 
 .kanso-share-root,
@@ -323,8 +304,8 @@ entry.kanso-share-search:focus {
 }
 
 .kanso-share-card.hovered {
-    background-color: alpha(@kanso_fg, 0.06);
-    border-color: alpha(@kanso_fg, 0.16);
+    background-color: @kanso_hover;
+    border-color: @kanso_border_hi;
 }
 
 .kanso-share-card.selected {
@@ -333,7 +314,7 @@ entry.kanso-share-search:focus {
 }
 
 .kanso-share-card.selected.hovered {
-    background-color: alpha(@kanso_accent, 0.28);
+    background-color: @kanso_accent_hover;
     border-color: @kanso_accent;
 }
 
@@ -410,6 +391,33 @@ pub fn install_css(paths: &KansoSharePickerPaths) -> CssProvider {
     provider
 }
 
+fn load_tokens_css(paths: &KansoSharePickerPaths) -> String {
+    let skel_path = match paths.read_theme_mode() {
+        ThemeMode::Dark => "/etc/skel/.config/kanso/tokens-dark.css",
+        ThemeMode::Light => "/etc/skel/.config/kanso/tokens-light.css",
+    };
+    let mut combined = String::new();
+    if let Ok(base) = fs::read_to_string(skel_path) {
+        if !base.trim().is_empty() {
+            combined.push_str(&base);
+            combined.push('\n');
+        }
+    }
+    let user = fs::read_to_string(paths.active_tokens_css())
+        .ok()
+        .filter(|raw| !raw.trim().is_empty())
+        .or_else(|| {
+            fs::read_to_string(paths.tokens_css())
+                .ok()
+                .filter(|raw| !raw.trim().is_empty() && !raw.contains("@import"))
+        });
+    if let Some(user_css) = user {
+        combined.push_str(&user_css);
+        combined.push('\n');
+    }
+    combined
+}
+
 pub fn reload_css(provider: &CssProvider, paths: &KansoSharePickerPaths) {
     sync_gtk_settings(paths);
 
@@ -417,10 +425,7 @@ pub fn reload_css(provider: &CssProvider, paths: &KansoSharePickerPaths) {
     let preview_r = (f64::from(win_r) * 0.45).clamp(0.0, 9.0);
     PREVIEW_CORNER_RADIUS.with(|c| c.set(preview_r));
 
-    let token_defs = fs::read_to_string(paths.active_tokens_css())
-        .or_else(|_| fs::read_to_string(paths.tokens_css()))
-        .or_else(|_| fs::read_to_string("/etc/skel/.config/kanso/tokens-dark.css"))
-        .unwrap_or_else(|_| FALLBACK_TOKENS.to_string());
+    let token_defs = load_tokens_css(paths);
     let typography_defs = fs::read_to_string(paths.typography_css())
         .or_else(|_| fs::read_to_string("/etc/skel/.config/kanso/typography.css"))
         .unwrap_or_else(|_| FALLBACK_TYPOGRAPHY.to_string());

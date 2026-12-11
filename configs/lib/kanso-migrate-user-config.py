@@ -22,6 +22,12 @@ Migrations:
     Seeds [blur] opaque_views (derived from existing [window-rules] rule_media_opaque
     when present) and opaque_background_color (matching theme-state) so apps in
     Always Opaque Apps render 100% solid opaque instead of frosted Acrylic glass.
+  dual-mode-material-v2 (kanso-desktop-config 0.1.0-187):
+    Upgrades GTK A/B wrappers to two-layer (/etc/skel + user) token loading,
+    migrates legacy alpha-stacking rules in ~/.config/kanso/gtk-{3.0,4.0}.css and
+    ~/.config/sfwbar/sfwbar.config #CSS (preserving all custom layouts and rules),
+    updates unmodified Kvantum Light tooltip SVG & Light Kvantum/Foot/tokens-light
+    v1 defaults (strictly value-guarded and symlink-preserving).
 
 A completed migration is recorded under $XDG_STATE_HOME/kanso/migrations/ so a
 user who later reverts a value on purpose is never migrated again.
@@ -30,6 +36,7 @@ user who later reverts a value on purpose is never migrated again.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import os
 import re
 import shutil
@@ -41,6 +48,11 @@ from pathlib import Path
 MIGRATION_ALTF4 = "wayfire-altf4-close"
 MIGRATION_GTK_LIVE_THEME = "gtk-live-theme-overlay"
 MIGRATION_BLUR_OPAQUE = "wayfire-blur-opaque-views"
+MIGRATION_DUAL_MODE_V2 = "dual-mode-material-v2"
+
+OLD_GTK3_CSS_SHA256 = "5b18ed7dfe86bc46fe4eeaf9b3105400e468e44c5b4137872bf37d47950a69a4"
+OLD_GTK4_CSS_SHA256 = "009d046b43b558006ddbabcd90cd334d909e0177c393ead7b0c7e9e32a77550a"
+OLD_KVANTUM_LIGHT_SVG_SHA256 = "540776cfe9e7e212e47572139f39d54eb33d1cb673677cc9a200d98ec4474518"
 
 DEFAULT_OPAQUE_VIEWS = 'app_id contains "mpv" | app_id contains "imv" | app_id contains "firefox"'
 OPAQUE_BG_DARK = "0.086 0.086 0.086 1.000"
@@ -250,12 +262,14 @@ def _ensure_kanso_theme_wrappers(themes_root: Path, dry_run: bool, changes: list
                 gdir = tdir / gtk_ver
                 dark_bytes = (
                     f'@import url("file:///usr/share/themes/adw-gtk3-dark/{gtk_ver}/gtk.css");\n'
+                    '@import url("file:///etc/skel/.config/kanso/tokens-dark.css");\n'
                     '@import url("../../../../../.config/kanso/tokens-dark.css");\n'
                     f'@import url("../../../../../.config/kanso/{gtk_ver}.css");\n'
                     '@import url("../../../../../.config/kanso/geometry.css");\n'
                 ).encode("utf-8")
                 light_bytes = (
                     f'@import url("file:///usr/share/themes/adw-gtk3/{gtk_ver}/gtk.css");\n'
+                    '@import url("file:///etc/skel/.config/kanso/tokens-light.css");\n'
                     '@import url("../../../../../.config/kanso/tokens-light.css");\n'
                     f'@import url("../../../../../.config/kanso/{gtk_ver}.css");\n'
                     '@import url("../../../../../.config/kanso/geometry.css");\n'
@@ -401,6 +415,297 @@ def _default_state_dir() -> Path:
     return Path(state_home) / "kanso" / "migrations"
 
 
+_SFWBAR_HOVER_SHADOW_RE = re.compile(
+    r"(box-shadow:\s*inset\s+(?:0\s+-?2px\s+0|-?2px\s+0\s+0)\s+)alpha\(@kanso_fg_muted,\s*0\.35\);"
+)
+_SFWBAR_ACTIVE_SHADOW_RE = re.compile(
+    r"(box-shadow:\s*inset\s+(?:0\s+-?2px\s+0|-?2px\s+0\s+0)\s+)@kanso_fg_muted;"
+)
+
+_SFWBAR_EXACT_REPLACEMENTS: tuple[tuple[str, str], ...] = (
+    ("background-color: alpha(@kanso_hover, 0.38);", "background-color: @kanso_subtle_hover;"),
+    ("border-color: alpha(@kanso_border, 0.38);", "border-color: @kanso_subtle_border;"),
+    (
+        "background-image: linear-gradient(@kanso_fg_muted, @kanso_fg_muted);",
+        "background-image: linear-gradient(@kanso_bar_indicator, @kanso_bar_indicator);",
+    ),
+    ("color: alpha(@kanso_fg, 0.88);", "color: @kanso_fg;"),
+    (
+        "button#taskbar_preview_close:hover {\n  background-color: rgba(225, 29, 72, 0.94);\n  color: #ffffff;\n}",
+        "button#taskbar_preview_close:hover {\n  background-color: @kanso_close_hover;\n  color: @kanso_close_fg;\n}",
+    ),
+    (
+        "button#taskbar_preview_close:active {\n  background-color: rgba(190, 18, 60, 0.96);\n  color: #ffffff;\n}",
+        "button#taskbar_preview_close:active {\n  background-color: @kanso_close_pressed;\n  color: @kanso_close_fg;\n}",
+    ),
+    ("background-color: alpha(@kanso_accent, 0.24);", "background-color: @kanso_active;"),
+    ("border-top: 1px solid alpha(@kanso_border, 0.60);", "border-top: 1px solid @kanso_subtle_border;"),
+    ("border-left: 1px solid alpha(@kanso_border, 0.60);", "border-left: 1px solid @kanso_subtle_border;"),
+    (
+        "background-image: linear-gradient(alpha(@kanso_fg_muted, 0.75), alpha(@kanso_fg_muted, 0.75));",
+        "background-image: linear-gradient(@kanso_bar_indicator, @kanso_bar_indicator);",
+    ),
+)
+
+
+def migrate_sfwbar_config_css(data: bytes) -> tuple[bytes, list[str]]:
+    """Surgically migrate legacy alpha-stacking theme declarations inside sfwbar.config #CSS."""
+    text = data.decode("utf-8", "replace")
+    marker = re.search(r"(?m)^#CSS[ \t]*\r?$", text)
+    if not marker:
+        return data, []
+    head = text[: marker.end()]
+    css = text[marker.end() :]
+    updated = css
+    for old, new in _SFWBAR_EXACT_REPLACEMENTS:
+        updated = updated.replace(old, new)
+    updated = _SFWBAR_HOVER_SHADOW_RE.sub(r"\1@kanso_border_hi;", updated)
+    updated = _SFWBAR_ACTIVE_SHADOW_RE.sub(r"\1@kanso_bar_indicator;", updated)
+    if updated == css:
+        return data, []
+    return (head + updated).encode("utf-8"), ["migrate legacy #CSS alpha declarations to semantic tokens"]
+
+
+_GTK_SURGICAL_REPLACEMENTS: tuple[tuple[str, str], ...] = (
+    ("color: alpha(@kanso_fg, 0.90);", "color: @kanso_fg;"),
+    ("background-color: alpha(currentColor, 0.14);", "background-color: @kanso_hover;"),
+    ("background-color: alpha(currentColor, 0.22);", "background-color: @kanso_pressed;"),
+    (
+        "background-color: rgba(225, 29, 72, 0.94);\n    color: #ffffff;",
+        "background-color: @kanso_close_hover;\n    color: @kanso_close_fg;",
+    ),
+    (
+        "background-color: rgba(190, 18, 60, 0.96);\n    color: #ffffff;",
+        "background-color: @kanso_close_pressed;\n    color: @kanso_close_fg;",
+    ),
+    ("background-color: alpha(@kanso_border_hi, 0.58);", "background-color: @kanso_tab_selected;"),
+    ("background-color: alpha(@kanso_border_hi, 0.42);", "background-color: @kanso_tab_selected_inactive;"),
+    ("color: alpha(@kanso_fg, 0.80);", "color: @kanso_fg_muted;"),
+    ("color: alpha(@kanso_fg_muted, 0.72);", "color: @kanso_fg_muted;"),
+    ("color: alpha(@kanso_fg, 0.78);", "color: @kanso_fg;"),
+    ("background-color: alpha(@kanso_fg, 0.14);", "background-color: @kanso_hover;"),
+    ("background-color: alpha(@kanso_fg, 0.22);", "background-color: @kanso_pressed;"),
+    ("box-shadow: 0 2px 8px rgba(0, 0, 0, 0.28);", "box-shadow: 0 2px 8px @kanso_shadow;"),
+    ("background-color: alpha(@kanso_fg, 0.16);", "background-color: @kanso_pressed;"),
+    ("color: alpha(@kanso_fg_muted, 0.35);", "color: @kanso_fg_disabled;"),
+    ("background-color: alpha(@kanso_bg, 0.35);", "background-color: @kanso_bg_recessed;"),
+    ("background-color: alpha(@kanso_accent, 0.20);", "background-color: @kanso_thunar_hover_bg;"),
+    ("background-color: alpha(@kanso_accent, 0.12);", "background-color: @kanso_thunar_hover_bg_backdrop;"),
+    ("background-color: alpha(@kanso_accent, 0.18);", "background-color: @kanso_thunar_hover_bg;"),
+    ("background-color: alpha(@kanso_accent, 0.10);", "background-color: @kanso_thunar_hover_bg_backdrop;"),
+    ("background-color: alpha(@kanso_accent, 0.22);", "background-color: @kanso_thunar_selected_bg;"),
+    ("background-color: alpha(@kanso_accent, 0.25);", "background-color: @kanso_thunar_selected_hover_bg;"),
+    ("background-image: image(alpha(@kanso_accent, 0.22));", "background-image: image(@kanso_thunar_selected_bg);"),
+    ("background-image: image(alpha(@kanso_accent, 0.25));", "background-image: image(@kanso_thunar_selected_hover_bg);"),
+    ("background-color: alpha(@kanso_accent, 0.14);", "background-color: @kanso_thunar_selected_bg_backdrop;"),
+)
+
+_LEGACY_THUNAR_DEFINE_RE = re.compile(
+    r"(?m)^@define-color\s+kanso_thunar_(?:selected_bg|selected_hover_bg|selected_bg_backdrop|hover_bg|hover_bg_backdrop|highlight_alpha|highlight_alpha_backdrop)\b[^\n]*\r?\n?"
+)
+
+
+def migrate_gtk_overlay_css(data: bytes, gtk_ver: str, skel_path: Path | None = None) -> tuple[bytes, list[str]]:
+    """Upgrade unmodified Kanso gtk-{3.0,4.0}.css from skel, or surgically migrate custom copies."""
+    digest = hashlib.sha256(data).hexdigest()
+    expected_old = OLD_GTK3_CSS_SHA256 if gtk_ver == "gtk-3.0" else OLD_GTK4_CSS_SHA256
+    if digest == expected_old and skel_path is not None and skel_path.is_file():
+        skel_bytes = skel_path.read_bytes()
+        if skel_bytes != data:
+            return skel_bytes, [f"replace unmodified pre-v2 {gtk_ver}.css from skel"]
+
+    text = data.decode("utf-8", "replace")
+    updated = _LEGACY_THUNAR_DEFINE_RE.sub("", text)
+    for old, new in _GTK_SURGICAL_REPLACEMENTS:
+        updated = updated.replace(old, new)
+    if updated == text:
+        return data, []
+    return updated.encode("utf-8"), [f"surgically migrate legacy alpha declarations in {gtk_ver}.css"]
+
+
+def migrate_kvantum_light_kvconfig(data: bytes) -> tuple[bytes, list[str]]:
+    """Value-guarded upgrade of pre-v2 KansoAcrylicLight.kvconfig defaults."""
+    ini = _IniLines(data)
+    changes: list[str] = []
+    upgrades = (
+        ("%General", "reduce_window_opacity", "50", "18"),
+        ("%General", "reduce_menu_opacity", "50", "8"),
+        ("GeneralColors", "disabled.text.color", "#8a8a8a", "#6e6e6e"),
+    )
+    for section, key, old_val, new_val in upgrades:
+        found = ini.find(section, key)
+        if found is None:
+            continue
+        idx, match = found
+        cur = match.group("value").decode("utf-8", "replace").strip().lower()
+        if cur == old_val.lower():
+            ini.set_value(idx, match, new_val)
+            changes.append(f"[{section}] {key}: {old_val} -> {new_val}")
+    return ini.data(), changes
+
+
+def migrate_foot_light_ini(data: bytes) -> tuple[bytes, list[str]]:
+    """Value-guarded upgrade of pre-v2 foot/theme-light.ini alpha default (0.50 -> 0.82)."""
+    ini = _IniLines(data)
+    found = ini.find("colors-light", "alpha")
+    if found is None:
+        return data, []
+    idx, match = found
+    cur = match.group("value").decode("utf-8", "replace").strip()
+    if cur in ("0.50", "0.5"):
+        ini.set_value(idx, match, "0.82")
+        return ini.data(), ["[colors-light] alpha: 0.50 -> 0.82"]
+    return data, []
+
+
+_TOKENS_LIGHT_V1_UPGRADES: dict[str, tuple[tuple[str, ...], str]] = {
+    "kanso_bg": (("rgba(246, 246, 246, 0.50)",), "rgba(246, 246, 246, 0.82)"),
+    "kanso_bg_elevated": (("rgba(236, 236, 236, 0.35)",), "rgba(255, 255, 255, 0.55)"),
+    "kanso_bg_popover": (("rgba(250, 250, 250, 0.50)",), "rgba(250, 250, 250, 0.92)"),
+    "kanso_bg_bar": (("rgba(246, 246, 246, 0.50)",), "rgba(246, 246, 246, 0.88)"),
+    "kanso_border": (("rgba(0, 0, 0, 0.11)",), "rgba(0, 0, 0, 0.16)"),
+    "kanso_border_hi": (("rgba(255, 255, 255, 0.65)", "rgba(0, 0, 0, 0.18)"), "rgba(0, 0, 0, 0.26)"),
+    "kanso_shell_outline": (("rgba(0, 0, 0, 0.11)",), "rgba(0, 0, 0, 0.20)"),
+    "kanso_top_bevel": (("rgba(255, 255, 255, 0.15)",), "rgba(255, 255, 255, 0.78)"),
+    "kanso_top_bevel_inactive": (
+        ("rgba(255, 255, 255, 0.08)", "rgba(255, 255, 255, 0.07)"),
+        "rgba(255, 255, 255, 0.42)",
+    ),
+    "kanso_hover": (("rgba(0, 0, 0, 0.06)",), "rgba(0, 0, 0, 0.08)"),
+    "kanso_fg_muted": (("#5c5c5c",), "#484848"),
+    "kanso_urgent": (("#dc2626", "#b91c1c"), "#991b1b"),
+}
+
+_DEFINE_COLOR_LINE_RE = re.compile(
+    r"^(?P<prefix>@define-color[ \t]+(?P<name>[A-Za-z0-9_]+)[ \t]+)(?P<val>[^;\r\n]+)(?P<suffix>;[ \t]*)$"
+)
+
+
+def migrate_tokens_light_v1_defaults(data: bytes) -> tuple[bytes, list[str]]:
+    """Value-guarded upgrade of unmodified v1 Light token defaults in tokens-light.css."""
+    lines = data.splitlines(keepends=True)
+    changes: list[str] = []
+    out: list[bytes] = []
+    for raw in lines:
+        body, eol = _split_eol(raw)
+        decoded = body.decode("utf-8", "replace")
+        m = _DEFINE_COLOR_LINE_RE.match(decoded)
+        if m:
+            name = m.group("name")
+            val = m.group("val").strip()
+            spec = _TOKENS_LIGHT_V1_UPGRADES.get(name)
+            if spec and any(val.lower() == old.lower() for old in spec[0]):
+                new_val = spec[1]
+                out.append((m.group("prefix") + new_val + m.group("suffix")).encode("utf-8") + eol)
+                changes.append(f"{name}: {val} -> {new_val}")
+                continue
+        out.append(raw)
+    return b"".join(out), changes
+
+
+def run_dual_mode_material_v2_migration(
+    config_home: Path,
+    home_dir: Path,
+    state_dir: Path,
+    dry_run: bool,
+    quiet: bool,
+    skel_config_dir: Path = Path("/etc/skel/.config"),
+    kvantum_share_dir: Path = Path("/usr/share/Kvantum"),
+) -> int:
+    marker = state_dir / f"{MIGRATION_DUAL_MODE_V2}.done"
+    if marker.exists():
+        return 0
+    themes_root = home_dir / ".local" / "share" / "themes"
+    has_any_target = any(
+        (config_home / sub).exists() for sub in ("kanso", "sfwbar", "Kvantum", "foot")
+    ) or (themes_root / "Kanso-a").exists()
+    if not has_any_target:
+        return 0
+
+    changes: list[str] = []
+
+    # 1. Upgrade GTK A/B theme wrappers to two-layer (/etc/skel + user) token loading.
+    if (config_home / "kanso").is_dir() or (themes_root / "Kanso-a").exists():
+        _ensure_kanso_theme_wrappers(themes_root, dry_run, changes)
+
+    # 2. Upgrade managed ~/.config/kanso/gtk-{3.0,4.0}.css cleanly.
+    for gtk_ver in ("gtk-3.0", "gtk-4.0"):
+        user_overlay = config_home / "kanso" / f"{gtk_ver}.css"
+        if user_overlay.is_file():
+            raw = user_overlay.read_bytes()
+            new_bytes, overlay_changes = migrate_gtk_overlay_css(
+                raw, gtk_ver, skel_config_dir / "kanso" / f"{gtk_ver}.css"
+            )
+            for c in overlay_changes:
+                changes.append(f"{user_overlay}: {c}")
+            if not dry_run and new_bytes != raw:
+                atomic_write_bytes(user_overlay, new_bytes)
+
+    # 3. Surgically migrate legacy #CSS declarations inside ~/.config/sfwbar/sfwbar.config.
+    sfwbar_cfg = config_home / "sfwbar" / "sfwbar.config"
+    if sfwbar_cfg.is_file():
+        raw = sfwbar_cfg.read_bytes()
+        new_bytes, sfw_changes = migrate_sfwbar_config_css(raw)
+        for c in sfw_changes:
+            changes.append(f"{sfwbar_cfg}: {c}")
+        if not dry_run and new_bytes != raw:
+            atomic_write_bytes(sfwbar_cfg, new_bytes)
+
+    # 4. Update unmodified user ~/.config/Kvantum/KansoAcrylicLight/{kvconfig,svg}.
+    user_kv_dir = config_home / "Kvantum" / "KansoAcrylicLight"
+    user_kv_svg = user_kv_dir / "KansoAcrylicLight.svg"
+    share_kv_svg = kvantum_share_dir / "KansoAcrylicLight" / "KansoAcrylicLight.svg"
+    if user_kv_svg.exists() and not user_kv_svg.is_symlink() and user_kv_svg.is_file():
+        svg_bytes = user_kv_svg.read_bytes()
+        if hashlib.sha256(svg_bytes).hexdigest() == OLD_KVANTUM_LIGHT_SVG_SHA256 and share_kv_svg.is_file():
+            new_svg = share_kv_svg.read_bytes()
+            if new_svg != svg_bytes:
+                changes.append(f"{user_kv_svg}: replace unmodified pre-v2 Light tooltip SVG")
+                if not dry_run:
+                    atomic_write_bytes(user_kv_svg, new_svg)
+
+    user_kv_cfg = user_kv_dir / "KansoAcrylicLight.kvconfig"
+    if user_kv_cfg.is_file():
+        raw = user_kv_cfg.read_bytes()
+        new_bytes, kv_changes = migrate_kvantum_light_kvconfig(raw)
+        for c in kv_changes:
+            changes.append(f"{user_kv_cfg}: {c}")
+        if not dry_run and new_bytes != raw:
+            atomic_write_bytes(user_kv_cfg, new_bytes)
+
+    # 5. Value-guarded Light Foot opacity upgrade (0.50 -> 0.82).
+    foot_light = config_home / "foot" / "theme-light.ini"
+    if foot_light.is_file():
+        raw = foot_light.read_bytes()
+        new_bytes, foot_changes = migrate_foot_light_ini(raw)
+        for c in foot_changes:
+            changes.append(f"{foot_light}: {c}")
+        if not dry_run and new_bytes != raw:
+            atomic_write_bytes(foot_light, new_bytes)
+
+    # 6. Value-guarded Light v1 default token upgrades in ~/.config/kanso/tokens-light.css.
+    tokens_light = config_home / "kanso" / "tokens-light.css"
+    if tokens_light.is_file():
+        raw = tokens_light.read_bytes()
+        new_bytes, tok_changes = migrate_tokens_light_v1_defaults(raw)
+        for c in tok_changes:
+            changes.append(f"{tokens_light}: {c}")
+        if not dry_run and new_bytes != raw:
+            atomic_write_bytes(tokens_light, new_bytes)
+
+    if dry_run:
+        for change in changes:
+            print(f"[DRY-RUN] {change}")
+        return 0
+
+    if not quiet:
+        for change in changes:
+            print(f"kanso-migrate-user-config: {change}")
+    state_dir.mkdir(parents=True, exist_ok=True)
+    marker.write_text("1\n", encoding="utf-8")
+    return 0
+
+
 def run(wayfire_ini: Path, state_dir: Path, dry_run: bool, quiet: bool) -> int:
     marker = state_dir / f"{MIGRATION_ALTF4}.done"
     if not marker.exists() and wayfire_ini.is_file():
@@ -444,6 +749,7 @@ def run(wayfire_ini: Path, state_dir: Path, dry_run: bool, quiet: bool) -> int:
             blur_opaque_marker.write_text("1\n", encoding="utf-8")
 
     run_gtk_live_theme_migration(config_home, home_dir, state_dir, dry_run, quiet)
+    run_dual_mode_material_v2_migration(config_home, home_dir, state_dir, dry_run, quiet)
     return 0
 
 

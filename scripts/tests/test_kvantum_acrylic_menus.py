@@ -54,6 +54,32 @@ class KvantumAcrylicMenuTests(unittest.TestCase):
             self.assertIn("frame.top=10", cfg)
             self.assertIn("frame.element=menu", cfg)
 
+    def test_kvantum_light_svg_tooltips_use_light_surface_not_pitch_black(self) -> None:
+        svg_path = REPO_ROOT / "configs/kvantum/KansoAcrylicLight/KansoAcrylicLight.svg"
+        root = ET.fromstring(svg_path.read_text(encoding="utf-8"))
+        tooltip_ids = {
+            "tooltip-normal",
+            "tooltip-normal-left",
+            "tooltip-normal-topleft",
+            "tooltip-shadow-top",
+            "tooltip-shadow-left",
+            "tooltip-shadow-right",
+            "tooltip-shadow-bottom",
+            "tooltip-shadow-topleft",
+            "tooltip-shadow-topright",
+            "tooltip-shadow-bottomleft",
+            "tooltip-shadow-bottomright",
+        }
+        found: set[str] = set()
+        for elem in root.iter():
+            eid = elem.attrib.get("id")
+            if eid in tooltip_ids:
+                found.add(eid)
+                xml_snippet = ET.tostring(elem, encoding="unicode")
+                self.assertIn("#fafafa", xml_snippet, f"{eid} must use Light #fafafa fill")
+                self.assertNotIn("#0a0a0a", xml_snippet, f"{eid} must not use Dark #0a0a0a fill")
+        self.assertEqual(found, tooltip_ids)
+
     def test_desktop_config_pkgbuild_installs_custom_kvantum_svgs(self) -> None:
         pkgbuild = (REPO_ROOT / "packages/kanso-desktop-config/PKGBUILD").read_text(
             encoding="utf-8"

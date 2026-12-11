@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import importlib.util
 import os
 import subprocess
 import sys
@@ -13,8 +14,18 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parents[2]
 MIGRATE = REPO_ROOT / "configs" / "lib" / "kanso-migrate-user-config.py"
 SKEL_WAYFIRE = REPO_ROOT / "configs" / "skel" / ".config" / "wayfire.ini"
+SKEL_CONFIG = REPO_ROOT / "configs" / "skel" / ".config"
+KVANTUM_SHARE = REPO_ROOT / "configs" / "kvantum"
 PKGBUILD = REPO_ROOT / "packages" / "kanso-desktop-config" / "PKGBUILD"
 KANSO_SESSION = REPO_ROOT / "configs" / "bin" / "kanso-session"
+
+
+def _load_migrate_module():
+    spec = importlib.util.spec_from_file_location("kanso_migrate_user_config", MIGRATE)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
 
 NEW_CLOSE = b"close_top_view = <super> KEY_Q | <alt> KEY_F4\n"
 OLD_CLOSE = b"close_top_view = <super> KEY_Q\n"
@@ -191,11 +202,212 @@ class TestUserConfigMigration(unittest.TestCase):
         gtk3_ini = (cfg / "gtk-3.0" / "settings.ini").read_text(encoding="utf-8")
         self.assertIn("gtk-theme-name=Kanso-a-dark\n", gtk3_ini)
         self.assertIn("gtk-application-prefer-dark-theme=0\n", gtk3_ini)
-        # All 4 theme wrappers installed
+        # All 4 theme wrappers installed with two-layer /etc/skel + user token loading
         for tname in ("Kanso-a", "Kanso-a-dark", "Kanso-b", "Kanso-b-dark"):
-            self.assertTrue((self.home / ".local" / "share" / "themes" / tname / "gtk-3.0" / "gtk.css").is_file())
-            self.assertTrue((self.home / ".local" / "share" / "themes" / tname / "gtk-4.0" / "gtk-dark.css").is_file())
+            gtk3_wrapper = self.home / ".local" / "share" / "themes" / tname / "gtk-3.0" / "gtk.css"
+            gtk4_dark = self.home / ".local" / "share" / "themes" / tname / "gtk-4.0" / "gtk-dark.css"
+            self.assertTrue(gtk3_wrapper.is_file())
+            self.assertTrue(gtk4_dark.is_file())
+            self.assertIn("file:///etc/skel/.config/kanso/tokens-", gtk3_wrapper.read_text(encoding="utf-8"))
+            self.assertIn("file:///etc/skel/.config/kanso/tokens-dark.css", gtk4_dark.read_text(encoding="utf-8"))
         self.assertTrue((self.state / "kanso" / "migrations" / "gtk-live-theme-overlay.done").is_file())
+
+    def test_dual_mode_v2_sfwbar_surgical_migration_preserves_custom_layout_and_matches_skel(self) -> None:
+        mod = _load_migrate_module()
+
+        # Custom vertical left taskbar with custom CSS appended: only legacy #CSS declarations change.
+        custom_sfwbar = (
+            "#Api2\n"
+            "# kanso_custom_flag = true\n"
+            "bar {\n"
+            '  edge = "left"\n'
+            '  size = "44"\n'
+            "}\n"
+            "#CSS\n"
+            "label#clock:hover {\n"
+            "  background-color: alpha(@kanso_hover, 0.38);\n"
+            "  background-image: none;\n"
+            "  border-color: alpha(@kanso_border, 0.38);\n"
+            "  box-shadow: inset 2px 0 0 alpha(@kanso_fg_muted, 0.35);\n"
+            "}\n"
+            "label#clock:active,\n"
+            "label#clock.active {\n"
+            "  background-color: @kanso_hover;\n"
+            "  background-image: none;\n"
+            "  border-color: @kanso_border;\n"
+            "  box-shadow: inset 2px 0 0 @kanso_fg_muted;\n"
+            "}\n"
+            "button#taskbar_preview_close:hover {\n"
+            "  background-color: rgba(225, 29, 72, 0.94);\n"
+            "  color: #ffffff;\n"
+            "}\n"
+            "/* user custom rule */\n"
+            "button#my_custom_btn { color: #123456; }\n"
+        ).encode("utf-8")
+
+        migrated, changes = mod.migrate_sfwbar_config_css(custom_sfwbar)
+        self.assertTrue(changes)
+        text = migrated.decode("utf-8")
+        self.assertIn('edge = "left"\n', text)
+        self.assertIn("# kanso_custom_flag = true\n", text)
+        self.assertIn("button#my_custom_btn { color: #123456; }", text)
+        self.assertIn("background-color: @kanso_subtle_hover;", text)
+        self.assertIn("border-color: @kanso_subtle_border;", text)
+        self.assertIn("box-shadow: inset 2px 0 0 @kanso_border_hi;", text)
+        self.assertIn("box-shadow: inset 2px 0 0 @kanso_bar_indicator;", text)
+        self.assertIn("background-color: @kanso_close_hover;\n  color: @kanso_close_fg;", text)
+        self.assertNotIn("alpha(@kanso_", text)
+        # Idempotent second pass
+        migrated2, changes2 = mod.migrate_sfwbar_config_css(migrated)
+        self.assertEqual(migrated2, migrated)
+        self.assertEqual(changes2, [])
+
+    def test_dual_mode_v2_migration_guards_custom_files_and_preserves_symlinks(self) -> None:
+        mod = _load_migrate_module()
+        cfg = self.config
+        state_dir = self.state / "kanso" / "migrations"
+        (cfg / "kanso").mkdir(parents=True, exist_ok=True)
+        (cfg / "sfwbar").mkdir(parents=True, exist_ok=True)
+        (cfg / "foot").mkdir(parents=True, exist_ok=True)
+        (cfg / "Kvantum" / "KansoAcrylicLight").mkdir(parents=True, exist_ok=True)
+
+        # 1. Customized gtk-3.0.css keeps user rule while migrating legacy Kanso declarations
+        custom_gtk3 = (
+            "/* Kanso OS — GTK3 */\n"
+            "@define-color kanso_thunar_selected_bg alpha(@kanso_accent, 0.22);\n"
+            ".thunar .kanso-pane-tab.active {\n"
+            "    background-color: alpha(@kanso_border_hi, 0.58);\n"
+            "}\n"
+            "/* user override */\n"
+            ".my-custom-widget { padding: 9px; }\n"
+        )
+        (cfg / "kanso" / "gtk-3.0.css").write_text(custom_gtk3, encoding="utf-8")
+
+        # 2. Symlinked sfwbar.config updates target in place and keeps symlink
+        dotfiles = self.home / "dotfiles"
+        dotfiles.mkdir()
+        sfw_target = dotfiles / "sfwbar.config"
+        sfw_target.write_text(
+            "#Api2\nbar {}\n#CSS\nbox#bar_drop_preview {\n  background-color: alpha(@kanso_accent, 0.24);\n}\n",
+            encoding="utf-8",
+        )
+        (cfg / "sfwbar" / "sfwbar.config").symlink_to(sfw_target)
+
+        # 3. Symlinked Kvantum Light SVG is never overwritten or unlinked
+        svg_link_target = dotfiles / "linked.svg"
+        svg_link_target.write_text("<svg>linked</svg>\n", encoding="utf-8")
+        user_svg = cfg / "Kvantum" / "KansoAcrylicLight" / "KansoAcrylicLight.svg"
+        user_svg.symlink_to(svg_link_target)
+
+        # 4. Value-guarded Kvantum kvconfig (one default, one custom)
+        kv_cfg = cfg / "Kvantum" / "KansoAcrylicLight" / "KansoAcrylicLight.kvconfig"
+        kv_cfg.write_text(
+            "[%General]\nreduce_window_opacity=50\nreduce_menu_opacity=25\n\n"
+            "[GeneralColors]\ndisabled.text.color=#8a8a8a\n",
+            encoding="utf-8",
+        )
+
+        # 5. Value-guarded Foot theme-light.ini and tokens-light.css (one custom value preserved)
+        foot_light = cfg / "foot" / "theme-light.ini"
+        foot_light.write_text("[colors-light]\nalpha=0.50\nbackground=f6f6f6\n", encoding="utf-8")
+
+        tok_light = cfg / "kanso" / "tokens-light.css"
+        tok_light.write_text(
+            "@define-color kanso_bg           rgba(246, 246, 246, 0.65);\n"
+            "@define-color kanso_bg_elevated  rgba(236, 236, 236, 0.35);\n"
+            "@define-color kanso_border       rgba(0, 0, 0, 0.11);\n"
+            "@define-color kanso_fg_muted     #5c5c5c;\n",
+            encoding="utf-8",
+        )
+
+        rc = mod.run_dual_mode_material_v2_migration(
+            cfg,
+            self.home,
+            state_dir,
+            dry_run=False,
+            quiet=True,
+            skel_config_dir=SKEL_CONFIG,
+            kvantum_share_dir=KVANTUM_SHARE,
+        )
+        self.assertEqual(rc, 0)
+        self.assertTrue((state_dir / "dual-mode-material-v2.done").is_file())
+
+        # gtk-3.0.css migrated surgically & preserved user rule
+        gtk3_out = (cfg / "kanso" / "gtk-3.0.css").read_text(encoding="utf-8")
+        self.assertIn("background-color: @kanso_tab_selected;", gtk3_out)
+        self.assertNotIn("kanso_thunar_selected_bg alpha", gtk3_out)
+        self.assertIn(".my-custom-widget { padding: 9px; }", gtk3_out)
+
+        # sfwbar.config symlink preserved & target updated
+        self.assertTrue((cfg / "sfwbar" / "sfwbar.config").is_symlink())
+        self.assertIn("background-color: @kanso_active;", sfw_target.read_text(encoding="utf-8"))
+
+        # Kvantum Light SVG symlink untouched
+        self.assertTrue(user_svg.is_symlink())
+        self.assertEqual(svg_link_target.read_text(encoding="utf-8"), "<svg>linked</svg>\n")
+
+        # Kvantum kvconfig upgraded default 50->18 and #8a8a8a->#6e6e6e, kept custom 25
+        kv_out = kv_cfg.read_text(encoding="utf-8")
+        self.assertIn("reduce_window_opacity=18\n", kv_out)
+        self.assertIn("reduce_menu_opacity=25\n", kv_out)
+        self.assertIn("disabled.text.color=#6e6e6e\n", kv_out)
+
+        # Foot theme-light upgraded 0.50 -> 0.82
+        self.assertIn("alpha=0.82\n", foot_light.read_text(encoding="utf-8"))
+
+        # tokens-light preserved custom 0.65 kanso_bg, upgraded default elevated/border/fg_muted
+        tok_out = tok_light.read_text(encoding="utf-8")
+        self.assertIn("@define-color kanso_bg           rgba(246, 246, 246, 0.65);", tok_out)
+        self.assertIn("@define-color kanso_bg_elevated  rgba(255, 255, 255, 0.55);", tok_out)
+        self.assertIn("@define-color kanso_border       rgba(0, 0, 0, 0.16);", tok_out)
+        self.assertIn("@define-color kanso_fg_muted     #484848;", tok_out)
+
+    def test_dual_mode_v2_replaces_only_unmodified_kvantum_light_svg_hash(self) -> None:
+        mod = _load_migrate_module()
+        cfg = self.config
+        state_dir = self.state / "kanso" / "migrations"
+        kv_dir = cfg / "Kvantum" / "KansoAcrylicLight"
+        kv_dir.mkdir(parents=True, exist_ok=True)
+        user_svg = kv_dir / "KansoAcrylicLight.svg"
+
+        # Case A: user-customized regular SVG -> left untouched
+        custom_bytes = b"<svg>custom user kvantum</svg>\n"
+        user_svg.write_bytes(custom_bytes)
+        mod.run_dual_mode_material_v2_migration(
+            cfg,
+            self.home,
+            state_dir,
+            dry_run=False,
+            quiet=True,
+            skel_config_dir=SKEL_CONFIG,
+            kvantum_share_dir=KVANTUM_SHARE,
+        )
+        self.assertEqual(user_svg.read_bytes(), custom_bytes)
+
+        # Case B: exact unmodified pre-v2 SVG hash -> replaced cleanly from share SVG
+        (state_dir / "dual-mode-material-v2.done").unlink()
+        self.assertEqual(len(mod.OLD_KVANTUM_LIGHT_SVG_SHA256), 64)
+        share_svg_bytes = (KVANTUM_SHARE / "KansoAcrylicLight" / "KansoAcrylicLight.svg").read_bytes()
+        import hashlib
+
+        self.assertNotEqual(hashlib.sha256(share_svg_bytes).hexdigest(), mod.OLD_KVANTUM_LIGHT_SVG_SHA256)
+        old_fixture = b'<svg><path style="fill:#0a0a0a" id="tooltip-normal"/></svg>\n'
+        user_svg.write_bytes(old_fixture)
+        orig_hash = mod.OLD_KVANTUM_LIGHT_SVG_SHA256
+        try:
+            mod.OLD_KVANTUM_LIGHT_SVG_SHA256 = hashlib.sha256(old_fixture).hexdigest()
+            mod.run_dual_mode_material_v2_migration(
+                cfg,
+                self.home,
+                state_dir,
+                dry_run=False,
+                quiet=True,
+                skel_config_dir=SKEL_CONFIG,
+                kvantum_share_dir=KVANTUM_SHARE,
+            )
+        finally:
+            mod.OLD_KVANTUM_LIGHT_SVG_SHA256 = orig_hash
+        self.assertEqual(user_svg.read_bytes(), share_svg_bytes)
 
     def test_migrates_legacy_wayfire_blur_opaque_views_from_window_rule(self) -> None:
         (self.config / "kanso").mkdir(parents=True, exist_ok=True)

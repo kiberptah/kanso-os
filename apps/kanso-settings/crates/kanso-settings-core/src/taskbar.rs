@@ -1186,10 +1186,10 @@ pub fn render_sfwbar_config(cfg: &TaskbarConfig) -> String {
         ));
     }
     out.push_str(&format!(
-        "label#clock:hover {{\n  background-color: alpha(@kanso_hover, 0.38);\n  background-image: none;\n  border-color: alpha(@kanso_border, 0.38);\n  box-shadow: {indicator_shadow} alpha(@kanso_fg_muted, 0.35);\n}}\n\n"
+        "label#clock:hover {{\n  background-color: @kanso_subtle_hover;\n  background-image: none;\n  border-color: @kanso_subtle_border;\n  box-shadow: {indicator_shadow} @kanso_border_hi;\n}}\n\n"
     ));
     out.push_str(&format!(
-        "label#clock:active,\nlabel#clock.active {{\n  background-color: @kanso_hover;\n  background-image: none;\n  border-color: @kanso_border;\n  box-shadow: {indicator_shadow} @kanso_fg_muted;\n}}\n\n"
+        "label#clock:active,\nlabel#clock.active {{\n  background-color: @kanso_hover;\n  background-image: none;\n  border-color: @kanso_border;\n  box-shadow: {indicator_shadow} @kanso_bar_indicator;\n}}\n\n"
     ));
     if vertical {
         out.push_str(
@@ -1201,10 +1201,10 @@ pub fn render_sfwbar_config(cfg: &TaskbarConfig) -> String {
         );
     }
     out.push_str(&format!(
-        "label#language:hover {{\n  background-color: alpha(@kanso_hover, 0.38);\n  background-image: none;\n  border-color: alpha(@kanso_border, 0.38);\n  box-shadow: {indicator_shadow} alpha(@kanso_fg_muted, 0.35);\n}}\n\n"
+        "label#language:hover {{\n  background-color: @kanso_subtle_hover;\n  background-image: none;\n  border-color: @kanso_subtle_border;\n  box-shadow: {indicator_shadow} @kanso_border_hi;\n}}\n\n"
     ));
     out.push_str(&format!(
-        "label#language:active,\nlabel#language.active {{\n  background-color: @kanso_hover;\n  background-image: none;\n  border-color: @kanso_border;\n  box-shadow: {indicator_shadow} @kanso_fg_muted;\n}}\n\n"
+        "label#language:active,\nlabel#language.active {{\n  background-color: @kanso_hover;\n  background-image: none;\n  border-color: @kanso_border;\n  box-shadow: {indicator_shadow} @kanso_bar_indicator;\n}}\n\n"
     ));
     out.push_str("label#hidden {\n  -GtkWidget-visible: false;\n}\n\n");
     out.push_str("grid#cal_popup_grid {\n  padding: 10px;\n}\n\n");
@@ -1247,10 +1247,10 @@ pub fn render_sfwbar_config(cfg: &TaskbarConfig) -> String {
         ));
     }
     out.push_str(&format!(
-        "button#start_btn:hover {{\n  background-color: alpha(@kanso_hover, 0.38);\n  background-image: none;\n  border-color: alpha(@kanso_border, 0.38);\n  box-shadow: {indicator_shadow} alpha(@kanso_fg_muted, 0.35);\n}}\n\n"
+        "button#start_btn:hover {{\n  background-color: @kanso_subtle_hover;\n  background-image: none;\n  border-color: @kanso_subtle_border;\n  box-shadow: {indicator_shadow} @kanso_border_hi;\n}}\n\n"
     ));
     out.push_str(&format!(
-        "button#start_btn:active,\nbutton#start_btn.active {{\n  background-color: @kanso_hover;\n  background-image: none;\n  border-color: @kanso_border;\n  box-shadow: {indicator_shadow} @kanso_fg_muted;\n}}\n\n"
+        "button#start_btn:active,\nbutton#start_btn.active {{\n  background-color: @kanso_hover;\n  background-image: none;\n  border-color: @kanso_border;\n  box-shadow: {indicator_shadow} @kanso_bar_indicator;\n}}\n\n"
     ));
 
     out.push_str(&format!(
@@ -1266,10 +1266,10 @@ pub fn render_sfwbar_config(cfg: &TaskbarConfig) -> String {
         ));
     }
     out.push_str(&format!(
-        "button#workspace_btn:hover {{\n  background-color: alpha(@kanso_hover, 0.38);\n  background-image: none;\n  border-color: alpha(@kanso_border, 0.38);\n  box-shadow: {indicator_shadow} alpha(@kanso_fg_muted, 0.35);\n}}\n\n"
+        "button#workspace_btn:hover {{\n  background-color: @kanso_subtle_hover;\n  background-image: none;\n  border-color: @kanso_subtle_border;\n  box-shadow: {indicator_shadow} @kanso_border_hi;\n}}\n\n"
     ));
     out.push_str(&format!(
-        "button#workspace_btn:active,\nbutton#workspace_btn.active {{\n  background-color: @kanso_hover;\n  background-image: none;\n  border-color: @kanso_border;\n  box-shadow: {indicator_shadow} @kanso_fg_muted;\n}}\n\n"
+        "button#workspace_btn:active,\nbutton#workspace_btn.active {{\n  background-color: @kanso_hover;\n  background-image: none;\n  border-color: @kanso_border;\n  box-shadow: {indicator_shadow} @kanso_bar_indicator;\n}}\n\n"
     ));
 
     if vertical {
@@ -1283,13 +1283,13 @@ pub fn render_sfwbar_config(cfg: &TaskbarConfig) -> String {
         ));
     }
     out.push_str(&format!(
-        "button#taskbar_item.running,\nbutton#taskbar_popup.running {{\n  background-image: linear-gradient(@kanso_fg_muted, @kanso_fg_muted);\n  background-repeat: no-repeat;\n  background-position: {running_bg_pos};\n  background-size: 3px 3px;\n}}\n\n"
+        "button#taskbar_item.running,\nbutton#taskbar_popup.running {{\n  background-image: linear-gradient(@kanso_bar_indicator, @kanso_bar_indicator);\n  background-repeat: no-repeat;\n  background-position: {running_bg_pos};\n  background-size: 3px 3px;\n}}\n\n"
     ));
     out.push_str(&format!(
-        "grid#taskbar button:hover,\nbutton#taskbar_item:hover,\nbutton#taskbar_popup:hover {{\n  background-color: alpha(@kanso_hover, 0.38);\n  background-image: none;\n  border-color: alpha(@kanso_border, 0.38);\n  box-shadow: {indicator_shadow} alpha(@kanso_fg_muted, 0.35);\n}}\n\n"
+        "grid#taskbar button:hover,\nbutton#taskbar_item:hover,\nbutton#taskbar_popup:hover {{\n  background-color: @kanso_subtle_hover;\n  background-image: none;\n  border-color: @kanso_subtle_border;\n  box-shadow: {indicator_shadow} @kanso_border_hi;\n}}\n\n"
     ));
     out.push_str(&format!(
-        "grid#taskbar button.focused,\ngrid#taskbar button:active,\nbutton#taskbar_item.focused,\nbutton#taskbar_item.active,\nbutton#taskbar_item:active,\nbutton#taskbar_popup.focused,\nbutton#taskbar_popup.active,\nbutton#taskbar_popup:active {{\n  background-color: @kanso_hover;\n  background-image: none;\n  border-color: @kanso_border;\n  box-shadow: {indicator_shadow} @kanso_fg_muted;\n}}\n\n"
+        "grid#taskbar button.focused,\ngrid#taskbar button:active,\nbutton#taskbar_item.focused,\nbutton#taskbar_item.active,\nbutton#taskbar_item:active,\nbutton#taskbar_popup.focused,\nbutton#taskbar_popup.active,\nbutton#taskbar_popup:active {{\n  background-color: @kanso_hover;\n  background-image: none;\n  border-color: @kanso_border;\n  box-shadow: {indicator_shadow} @kanso_bar_indicator;\n}}\n\n"
     ));
     out.push_str(
         "grid#taskbar button.urgent label,\nbutton#taskbar_item.urgent label,\nbutton#taskbar_popup.urgent label {\n  color: @kanso_urgent;\n}\n\n",
@@ -1300,10 +1300,10 @@ pub fn render_sfwbar_config(cfg: &TaskbarConfig) -> String {
         "button#tray_item,\nbutton#tray_active,\nbutton#tray_passive,\nbutton#tray_attention {{\n  background-color: transparent;\n  background-image: none;\n  border: 1px solid transparent;\n  border-radius: 8px;\n  box-shadow: none;\n  outline-style: none;\n  min-width: 0px;\n  min-height: 0px;\n  padding: {compact_pad}px;\n  margin: 1px 1px;\n  -GtkWidget-halign: fill;\n  -GtkWidget-valign: fill;\n  -GtkWidget-hexpand: {item_hexpand};\n  -GtkWidget-vexpand: {item_vexpand};\n}}\n\n"
     ));
     out.push_str(&format!(
-        "button#tray_item:hover,\nbutton#tray_attention:hover {{\n  background-color: alpha(@kanso_hover, 0.38);\n  background-image: none;\n  border-color: alpha(@kanso_border, 0.38);\n  box-shadow: {indicator_shadow} alpha(@kanso_fg_muted, 0.35);\n}}\n\n"
+        "button#tray_item:hover,\nbutton#tray_attention:hover {{\n  background-color: @kanso_subtle_hover;\n  background-image: none;\n  border-color: @kanso_subtle_border;\n  box-shadow: {indicator_shadow} @kanso_border_hi;\n}}\n\n"
     ));
     out.push_str(&format!(
-        "button#tray_item:active,\nbutton#tray_item.active,\nbutton#tray_attention:active,\nbutton#tray_attention.active {{\n  background-color: @kanso_hover;\n  background-image: none;\n  border-color: @kanso_border;\n  box-shadow: {indicator_shadow} @kanso_fg_muted;\n}}\n\n"
+        "button#tray_item:active,\nbutton#tray_item.active,\nbutton#tray_attention:active,\nbutton#tray_attention.active {{\n  background-color: @kanso_hover;\n  background-image: none;\n  border-color: @kanso_border;\n  box-shadow: {indicator_shadow} @kanso_bar_indicator;\n}}\n\n"
     ));
     out.push_str(
         "button#tray_item.passive,\nbutton#tray_passive {\n  -GtkWidget-visible: false;\n}\n\n",
@@ -1318,10 +1318,10 @@ pub fn render_sfwbar_config(cfg: &TaskbarConfig) -> String {
         "button#tray_btn {{\n  background-color: transparent;\n  background-image: none;\n  border: 1px solid transparent;\n  border-radius: 8px;\n  min-width: 0px;\n  min-height: 0px;\n  padding: {compact_pad}px;\n  margin: 1px 1px;\n  -GtkWidget-halign: fill;\n  -GtkWidget-valign: fill;\n  -GtkWidget-hexpand: {item_hexpand};\n  -GtkWidget-vexpand: {item_vexpand};\n}}\n\n"
     ));
     out.push_str(&format!(
-        "button#tray_btn:hover {{\n  background-color: alpha(@kanso_hover, 0.38);\n  background-image: none;\n  border-color: alpha(@kanso_border, 0.38);\n  box-shadow: {indicator_shadow} alpha(@kanso_fg_muted, 0.35);\n}}\n\n"
+        "button#tray_btn:hover {{\n  background-color: @kanso_subtle_hover;\n  background-image: none;\n  border-color: @kanso_subtle_border;\n  box-shadow: {indicator_shadow} @kanso_border_hi;\n}}\n\n"
     ));
     out.push_str(&format!(
-        "button#tray_btn:active,\nbutton#tray_btn.active {{\n  background-color: @kanso_hover;\n  background-image: none;\n  border-color: @kanso_border;\n  box-shadow: {indicator_shadow} @kanso_fg_muted;\n}}\n\n"
+        "button#tray_btn:active,\nbutton#tray_btn.active {{\n  background-color: @kanso_hover;\n  background-image: none;\n  border-color: @kanso_border;\n  box-shadow: {indicator_shadow} @kanso_bar_indicator;\n}}\n\n"
     ));
     out.push_str(&format!(
         "button#tray_btn image {{\n  min-width: {tray_icon_px}px;\n  min-height: {tray_icon_px}px;\n  padding: 0px;\n  margin: 0px;\n  -GtkWidget-halign: center;\n  -GtkWidget-valign: center;\n}}\n\n"
@@ -1350,13 +1350,13 @@ pub fn render_sfwbar_config(cfg: &TaskbarConfig) -> String {
         "label#taskbar_preview_title {\n  font-size: 0.9rem;\n  font-weight: 500;\n  color: @kanso_fg;\n  -GtkWidget-valign: center;\n}\n\n",
     );
     out.push_str(
-        "button#taskbar_preview_close {\n  background-color: transparent;\n  border: none;\n  border-radius: 0px 8px 0px 0px;\n  padding: 0px 2px 0px 0px;\n  margin: 0px;\n  min-width: 40px;\n  min-height: 30px;\n  color: alpha(@kanso_fg, 0.88);\n  -GtkWidget-valign: fill;\n  transition: background-color 150ms ease, color 150ms ease;\n}\n\n",
+        "button#taskbar_preview_close {\n  background-color: transparent;\n  border: none;\n  border-radius: 0px 8px 0px 0px;\n  padding: 0px 2px 0px 0px;\n  margin: 0px;\n  min-width: 40px;\n  min-height: 30px;\n  color: @kanso_fg;\n  -GtkWidget-valign: fill;\n  transition: background-color 150ms ease, color 150ms ease;\n}\n\n",
     );
     out.push_str(
-        "button#taskbar_preview_close:hover {\n  background-color: rgba(225, 29, 72, 0.94);\n  color: #ffffff;\n}\n\n",
+        "button#taskbar_preview_close:hover {\n  background-color: @kanso_close_hover;\n  color: @kanso_close_fg;\n}\n\n",
     );
     out.push_str(
-        "button#taskbar_preview_close:active {\n  background-color: rgba(190, 18, 60, 0.96);\n  color: #ffffff;\n}\n\n",
+        "button#taskbar_preview_close:active {\n  background-color: @kanso_close_pressed;\n  color: @kanso_close_fg;\n}\n\n",
     );
     out.push_str(
         "grid#taskbar_group {\n  background-color: @kanso_bg_popover;\n  border: 1px solid @kanso_shell_outline;\n  border-radius: 10px;\n  box-shadow: inset 0 2px 0 @kanso_top_bevel;\n  padding: 4px;\n  -GtkWidget-direction: bottom;\n}\n\n",
@@ -1447,7 +1447,7 @@ pub fn render_sfwbar_config(cfg: &TaskbarConfig) -> String {
         "window#bar_drop_preview {\n  background-color: transparent;\n  border: none;\n}\n\n",
     );
     out.push_str(
-        "box#bar_drop_preview {\n  background-color: alpha(@kanso_accent, 0.24);\n  border: 2px solid @kanso_accent;\n  border-radius: 8px;\n}\n\n",
+        "box#bar_drop_preview {\n  background-color: @kanso_active;\n  border: 2px solid @kanso_accent;\n  border-radius: 8px;\n}\n\n",
     );
 
     // Show Desktop narrow end-of-taskbar button with pixel-aligned 1px vertical (or horizontal) line
@@ -1476,7 +1476,7 @@ pub fn render_sfwbar_config(cfg: &TaskbarConfig) -> String {
             format!("{show_desktop_line}px 1px"),
             "true",
             "false",
-            "border-top: 1px solid alpha(@kanso_border, 0.60);",
+            "border-top: 1px solid @kanso_subtle_border;",
             "border-top-color: @kanso_border;",
         )
     } else {
@@ -1487,18 +1487,18 @@ pub fn render_sfwbar_config(cfg: &TaskbarConfig) -> String {
             format!("1px {show_desktop_line}px"),
             "false",
             "true",
-            "border-left: 1px solid alpha(@kanso_border, 0.60);",
+            "border-left: 1px solid @kanso_subtle_border;",
             "border-left-color: @kanso_border;",
         )
     };
     out.push_str(&format!(
-        "button#showdesktop,\nbutton#showdesktop:focus {{\n  min-width: {sd_min_w}px;\n  min-height: {sd_min_h}px;\n  padding: 0px;\n  margin: 0px;\n  border: none;\n  {sd_rest_border}\n  border-radius: {sd_radius};\n  box-shadow: none;\n  outline-style: none;\n  background-color: transparent;\n  background-image: linear-gradient(alpha(@kanso_fg_muted, 0.75), alpha(@kanso_fg_muted, 0.75));\n  background-repeat: no-repeat;\n  background-position: center center;\n  background-size: {sd_bg_size};\n  -GtkWidget-halign: fill;\n  -GtkWidget-valign: fill;\n  -GtkWidget-hexpand: {sd_hexpand};\n  -GtkWidget-vexpand: {sd_vexpand};\n}}\n\n"
+        "button#showdesktop,\nbutton#showdesktop:focus {{\n  min-width: {sd_min_w}px;\n  min-height: {sd_min_h}px;\n  padding: 0px;\n  margin: 0px;\n  border: none;\n  {sd_rest_border}\n  border-radius: {sd_radius};\n  box-shadow: none;\n  outline-style: none;\n  background-color: transparent;\n  background-image: linear-gradient(@kanso_bar_indicator, @kanso_bar_indicator);\n  background-repeat: no-repeat;\n  background-position: center center;\n  background-size: {sd_bg_size};\n  -GtkWidget-halign: fill;\n  -GtkWidget-valign: fill;\n  -GtkWidget-hexpand: {sd_hexpand};\n  -GtkWidget-vexpand: {sd_vexpand};\n}}\n\n"
     ));
     out.push_str(&format!(
-        "button#showdesktop:hover {{\n  background-color: alpha(@kanso_hover, 0.38);\n  {sd_hover_border}\n  box-shadow: {indicator_shadow} alpha(@kanso_fg_muted, 0.35);\n  background-image: linear-gradient(@kanso_fg, @kanso_fg);\n  background-repeat: no-repeat;\n  background-position: center center;\n  background-size: {sd_bg_size};\n}}\n\n"
+        "button#showdesktop:hover {{\n  background-color: @kanso_subtle_hover;\n  {sd_hover_border}\n  box-shadow: {indicator_shadow} @kanso_border_hi;\n  background-image: linear-gradient(@kanso_fg, @kanso_fg);\n  background-repeat: no-repeat;\n  background-position: center center;\n  background-size: {sd_bg_size};\n}}\n\n"
     ));
     out.push_str(&format!(
-        "button#showdesktop:active {{\n  background-color: @kanso_hover;\n  {sd_hover_border}\n  box-shadow: {indicator_shadow} @kanso_fg_muted;\n  background-image: linear-gradient(@kanso_fg, @kanso_fg);\n  background-repeat: no-repeat;\n  background-position: center center;\n  background-size: {sd_bg_size};\n}}\n\n"
+        "button#showdesktop:active {{\n  background-color: @kanso_hover;\n  {sd_hover_border}\n  box-shadow: {indicator_shadow} @kanso_bar_indicator;\n  background-image: linear-gradient(@kanso_fg, @kanso_fg);\n  background-repeat: no-repeat;\n  background-position: center center;\n  background-size: {sd_bg_size};\n}}\n\n"
     ));
     out.push_str(
         "button#showdesktop image {\n  -GtkWidget-visible: false;\n  min-width: 0px;\n  min-height: 0px;\n  padding: 0px;\n  margin: 0px;\n}\n",
@@ -1759,7 +1759,7 @@ mod tests {
         ));
         assert!(rendered_custom.contains("border-radius: 0px 8px 0px 0px;"));
         assert!(rendered_custom.contains("min-width: 40px;\n  min-height: 30px;"));
-        assert!(rendered_custom.contains("rgba(225, 29, 72, 0.94)"));
+        assert!(rendered_custom.contains("background-color: @kanso_close_hover;"));
         assert!(rendered_custom.contains("min-width: 32px;"));
         assert!(!rendered_custom.contains("# kanso_tray_icon_size"));
         assert!(rendered_custom.contains("background-color: transparent;"));
@@ -1911,10 +1911,10 @@ mod tests {
             "label#clock {\n  -GtkWidget-align: 0.5;\n  -GtkWidget-justify: center;\n  -GtkWidget-fit-size: true;\n  -GtkWidget-halign: fill;\n  -GtkWidget-valign: fill;\n  -GtkWidget-hexpand: false;\n  -GtkWidget-vexpand: true;\n  background-color: transparent;\n  border: 1px solid transparent;\n  border-radius: 8px;\n  padding: 2px 8px;\n  margin: 1px 1px;\n}"
         ));
         assert!(docked_h.contains("button#showdesktop,\nbutton#showdesktop:focus {"));
-        assert!(docked_h.contains("  min-width: 13px;\n  min-height: 0px;\n  padding: 0px;\n  margin: 0px;\n  border: none;\n  border-left: 1px solid alpha(@kanso_border, 0.60);\n  border-radius: 0px;\n  box-shadow: none;"));
+        assert!(docked_h.contains("  min-width: 13px;\n  min-height: 0px;\n  padding: 0px;\n  margin: 0px;\n  border: none;\n  border-left: 1px solid @kanso_subtle_border;\n  border-radius: 0px;\n  box-shadow: none;"));
         assert!(docked_h.contains("  background-size: 1px 23px;\n  -GtkWidget-halign: fill;\n  -GtkWidget-valign: fill;\n  -GtkWidget-hexpand: false;\n  -GtkWidget-vexpand: true;"));
-        assert!(docked_h.contains("button#showdesktop:hover {\n  background-color: alpha(@kanso_hover, 0.38);\n  border-left-color: @kanso_border;\n  box-shadow: inset 0 -2px 0 alpha(@kanso_fg_muted, 0.35);"));
-        assert!(docked_h.contains("button#showdesktop:active {\n  background-color: @kanso_hover;\n  border-left-color: @kanso_border;\n  box-shadow: inset 0 -2px 0 @kanso_fg_muted;"));
+        assert!(docked_h.contains("button#showdesktop:hover {\n  background-color: @kanso_subtle_hover;\n  border-left-color: @kanso_border;\n  box-shadow: inset 0 -2px 0 @kanso_border_hi;"));
+        assert!(docked_h.contains("button#showdesktop:active {\n  background-color: @kanso_hover;\n  border-left-color: @kanso_border;\n  box-shadow: inset 0 -2px 0 @kanso_bar_indicator;"));
         assert!(docked_h.contains("button#showdesktop image {\n  -GtkWidget-visible: false;"));
 
         // Floating horizontal with even thickness (38px -> 16px even line, 9px right corner radius)
@@ -1931,9 +1931,9 @@ mod tests {
             edge: TaskbarEdge::Left,
             ..TaskbarConfig::default()
         });
-        assert!(docked_v.contains("  min-width: 0px;\n  min-height: 13px;\n  padding: 0px;\n  margin: 0px;\n  border: none;\n  border-top: 1px solid alpha(@kanso_border, 0.60);\n  border-radius: 0px;\n  box-shadow: none;"));
+        assert!(docked_v.contains("  min-width: 0px;\n  min-height: 13px;\n  padding: 0px;\n  margin: 0px;\n  border: none;\n  border-top: 1px solid @kanso_subtle_border;\n  border-radius: 0px;\n  box-shadow: none;"));
         assert!(docked_v.contains("  background-size: 23px 1px;\n  -GtkWidget-halign: fill;\n  -GtkWidget-valign: fill;\n  -GtkWidget-hexpand: true;\n  -GtkWidget-vexpand: false;"));
-        assert!(docked_v.contains("button#showdesktop:hover {\n  background-color: alpha(@kanso_hover, 0.38);\n  border-top-color: @kanso_border;\n  box-shadow: inset 2px 0 0 alpha(@kanso_fg_muted, 0.35);"));
+        assert!(docked_v.contains("button#showdesktop:hover {\n  background-color: @kanso_subtle_hover;\n  border-top-color: @kanso_border;\n  box-shadow: inset 2px 0 0 @kanso_border_hi;"));
 
         // Floating vertical (right edge, 53px -> 23px horizontal line, 9px bottom corner radius)
         let floating_v = render_sfwbar_config(&TaskbarConfig {
@@ -1967,10 +1967,10 @@ mod tests {
 
             // Hover & selection highlight blocks match app icons with edge-aligned inset indicator
             let hover_body = format!(
-                "  background-color: alpha(@kanso_hover, 0.38);\n  background-image: none;\n  border-color: alpha(@kanso_border, 0.38);\n  box-shadow: {shadow} alpha(@kanso_fg_muted, 0.35);\n}}"
+                "  background-color: @kanso_subtle_hover;\n  background-image: none;\n  border-color: @kanso_subtle_border;\n  box-shadow: {shadow} @kanso_border_hi;\n}}"
             );
             let active_body = format!(
-                "  background-color: @kanso_hover;\n  background-image: none;\n  border-color: @kanso_border;\n  box-shadow: {shadow} @kanso_fg_muted;\n}}"
+                "  background-color: @kanso_hover;\n  background-image: none;\n  border-color: @kanso_border;\n  box-shadow: {shadow} @kanso_bar_indicator;\n}}"
             );
 
             assert!(rendered.contains(&format!("button#start_btn:hover {{\n{hover_body}")));
@@ -2453,10 +2453,10 @@ mod tests {
                 "button#workspace_btn {{\n  background-color: transparent;\n  border: 1px solid transparent;\n  border-radius: 8px;\n  min-width: 0px;\n  min-height: 0px;\n  -GtkWidget-halign: fill;\n  -GtkWidget-valign: fill;\n  -GtkWidget-hexpand: {hexpand};\n  -GtkWidget-vexpand: {vexpand};"
             )));
             assert!(rendered.contains(&format!(
-                "button#workspace_btn:hover {{\n  background-color: alpha(@kanso_hover, 0.38);\n  background-image: none;\n  border-color: alpha(@kanso_border, 0.38);\n  box-shadow: {shadow} alpha(@kanso_fg_muted, 0.35);\n}}"
+                "button#workspace_btn:hover {{\n  background-color: @kanso_subtle_hover;\n  background-image: none;\n  border-color: @kanso_subtle_border;\n  box-shadow: {shadow} @kanso_border_hi;\n}}"
             )));
             assert!(rendered.contains(&format!(
-                "button#workspace_btn:active,\nbutton#workspace_btn.active {{\n  background-color: @kanso_hover;\n  background-image: none;\n  border-color: @kanso_border;\n  box-shadow: {shadow} @kanso_fg_muted;\n}}"
+                "button#workspace_btn:active,\nbutton#workspace_btn.active {{\n  background-color: @kanso_hover;\n  background-image: none;\n  border-color: @kanso_border;\n  box-shadow: {shadow} @kanso_bar_indicator;\n}}"
             )));
             if matches!(edge, TaskbarEdge::Left | TaskbarEdge::Right) {
                 assert!(rendered.contains(

@@ -5,27 +5,6 @@ use kanso_notifications_core::paths::{read_theme_mode, KansoNotificationPaths, T
 use kanso_notifications_core::taskbar::AnchorGeometry;
 use std::fs;
 
-const FALLBACK_TOKENS: &str = r#"
-@define-color kanso_bg           rgba(22, 22, 22, 0.50);
-@define-color kanso_bg_elevated  rgba(32, 32, 32, 0.35);
-@define-color kanso_bg_popover   rgba(28, 28, 28, 0.50);
-@define-color kanso_bg_bar       rgba(22, 22, 22, 0.50);
-@define-color kanso_border       rgba(255, 255, 255, 0.11);
-@define-color kanso_border_hi    rgba(255, 255, 255, 0.18);
-@define-color kanso_outline      rgba(0, 0, 0, 0.00);
-@define-color kanso_shell_outline rgba(255, 255, 255, 0.11);
-@define-color kanso_top_bevel          rgba(255, 255, 255, 0.15);
-@define-color kanso_top_bevel_inactive rgba(255, 255, 255, 0.07);
-@define-color kanso_hover        rgba(255, 255, 255, 0.09);
-@define-color kanso_active       rgba(231, 154, 212, 0.24);
-@define-color kanso_accent       #e79ad4;
-@define-color kanso_accent_fg    #141414;
-@define-color kanso_fg           #f2f2f2;
-@define-color kanso_fg_muted     #a6a6a6;
-@define-color kanso_urgent       #f87171;
-@define-color popover_bg_color   #282828;
-"#;
-
 const FALLBACK_TYPOGRAPHY: &str = r#"
 .kanso-large-title,
 .large-title {
@@ -382,8 +361,8 @@ window.kanso-notif-toast-window {
 
 .kanso-notif-count-pill {
     background-color: @kanso_active;
-    color: @kanso_accent;
-    border: 1px solid alpha(@kanso_accent, 0.35);
+    color: @kanso_accent_text;
+    border: 1px solid @kanso_accent_edge;
     border-radius: 999px;
     padding: 1px 7px;
     min-width: 16px;
@@ -391,7 +370,7 @@ window.kanso-notif-toast-window {
 
 /* Persistent state toggle pill (Mute / Muted) */
 button.kanso-notif-dnd-btn {
-    background-color: alpha(@kanso_fg, 0.05);
+    background-color: @kanso_control_bg;
     background-image: none;
     border: 1px solid @kanso_border;
     border-radius: 8px;
@@ -411,8 +390,8 @@ button.kanso-notif-dnd-btn:hover {
 
 button.kanso-notif-dnd-btn.active {
     background-color: @kanso_active;
-    border-color: alpha(@kanso_accent, 0.55);
-    color: @kanso_accent;
+    border-color: @kanso_accent_edge;
+    color: @kanso_accent_text;
 }
 
 /* Quiet ghost actions (Clear All, Delete All, Back, Archived footer) */
@@ -447,8 +426,8 @@ button.kanso-notif-back-btn:hover {
 }
 
 button.kanso-notif-delete-all-btn:hover {
-    background-color: alpha(@kanso_urgent, 0.14);
-    border-color: alpha(@kanso_urgent, 0.48);
+    background-color: @kanso_urgent_subtle;
+    border-color: @kanso_urgent_edge;
     color: @kanso_urgent;
 }
 
@@ -462,11 +441,11 @@ button.kanso-notif-resume-btn,
 button.kanso-notif-undo-btn {
     background-color: @kanso_active;
     background-image: none;
-    border: 1px solid alpha(@kanso_accent, 0.45);
+    border: 1px solid @kanso_accent_edge;
     border-radius: 7px;
     box-shadow: none;
     outline-style: none;
-    color: @kanso_accent;
+    color: @kanso_accent_text;
     padding: 2px 9px;
     min-height: 22px;
     transition: background-color 120ms ease, border-color 120ms ease;
@@ -474,13 +453,13 @@ button.kanso-notif-undo-btn {
 
 button.kanso-notif-resume-btn:hover,
 button.kanso-notif-undo-btn:hover {
-    background-color: alpha(@kanso_accent, 0.32);
-    border-color: alpha(@kanso_accent, 0.70);
+    background-color: @kanso_accent_hover;
+    border-color: @kanso_accent;
 }
 
 .kanso-notif-undo-bar {
-    background-color: alpha(@kanso_accent, 0.10);
-    border-top: 1px solid alpha(@kanso_accent, 0.22);
+    background-color: @kanso_accent_subtle;
+    border-top: 1px solid @kanso_accent_edge;
     padding: 6px 14px;
 }
 
@@ -489,7 +468,7 @@ button.kanso-notif-undo-btn:hover {
 }
 
 .kanso-notif-footer {
-    background-color: alpha(@kanso_bg_elevated, 0.45);
+    background-color: @kanso_bg_recessed;
     padding: 7px 14px 8px 14px;
     min-height: 28px;
 }
@@ -506,7 +485,7 @@ button.kanso-notif-archive-btn {
 
 .kanso-notif-archive-pill {
     background-color: @kanso_active;
-    color: @kanso_accent;
+    color: @kanso_accent_text;
     border-radius: 999px;
     padding: 0px 6px;
     min-width: 14px;
@@ -521,8 +500,8 @@ separator.kanso-notif-divider {
 /* ---------------- Auto-Paused Inhibitor Banner ---------------- */
 
 .kanso-notif-inhibit-banner {
-    background-color: alpha(@kanso_accent, 0.12);
-    border-bottom: 1px solid alpha(@kanso_accent, 0.25);
+    background-color: @kanso_accent_subtle;
+    border-bottom: 1px solid @kanso_accent_edge;
     padding: 7px 14px;
 }
 
@@ -548,7 +527,7 @@ scrolledwindow.kanso-notif-scroll scrollbar {
 }
 
 scrolledwindow.kanso-notif-scroll scrollbar slider {
-    background-color: alpha(@kanso_fg_muted, 0.35);
+    background-color: @kanso_border_hi;
     border-radius: 999px;
     min-width: 4px;
     min-height: 24px;
@@ -556,7 +535,7 @@ scrolledwindow.kanso-notif-scroll scrollbar slider {
 }
 
 scrolledwindow.kanso-notif-scroll scrollbar slider:hover {
-    background-color: alpha(@kanso_fg_muted, 0.58);
+    background-color: @kanso_fg_muted;
 }
 
 .kanso-notif-feed {
@@ -585,8 +564,8 @@ scrolledwindow.kanso-notif-scroll scrollbar slider:hover {
 /* ---------------- Center Notification Cards & Groups ---------------- */
 
 .kanso-notif-card {
-    background-color: alpha(@kanso_fg, 0.045);
-    border: 1px solid alpha(@kanso_border, 0.78);
+    background-color: @kanso_control_bg;
+    border: 1px solid @kanso_border;
     border-radius: 10px;
     padding: 10px 12px;
     color: @kanso_fg;
@@ -595,8 +574,8 @@ scrolledwindow.kanso-notif-scroll scrollbar slider:hover {
 
 .kanso-notif-card:hover,
 .kanso-notif-card.hovered {
-    background-color: alpha(@kanso_fg, 0.11);
-    border-color: alpha(@kanso_fg, 0.24);
+    background-color: @kanso_hover;
+    border-color: @kanso_border_hi;
 }
 
 .kanso-notif-card.low {
@@ -609,39 +588,39 @@ scrolledwindow.kanso-notif-scroll scrollbar slider:hover {
 }
 
 .kanso-notif-card.archived {
-    background-color: alpha(@kanso_fg, 0.03);
-    border-color: alpha(@kanso_border, 0.55);
+    background-color: @kanso_subtle_hover;
+    border-color: @kanso_subtle_border;
     opacity: 0.90;
 }
 
 .kanso-notif-card.archived:hover,
 .kanso-notif-card.archived.hovered {
-    background-color: alpha(@kanso_fg, 0.10);
-    border-color: alpha(@kanso_fg, 0.22);
+    background-color: @kanso_hover;
+    border-color: @kanso_border_hi;
     opacity: 0.98;
 }
 
 .kanso-notif-card.critical {
-    border-color: alpha(@kanso_urgent, 0.60);
+    border-color: @kanso_urgent_edge;
     box-shadow: inset 3px 0 0 @kanso_urgent;
 }
 
 .kanso-notif-card.critical:hover,
 .kanso-notif-card.critical.hovered {
-    background-color: alpha(@kanso_fg, 0.11);
-    border-color: alpha(@kanso_urgent, 0.88);
+    background-color: @kanso_hover;
+    border-color: @kanso_urgent;
     box-shadow: inset 3px 0 0 @kanso_urgent;
 }
 
 .kanso-notif-card.selected {
-    border-color: alpha(@kanso_accent, 0.65);
-    background-color: alpha(@kanso_accent, 0.11);
+    border-color: @kanso_accent_edge;
+    background-color: @kanso_accent_subtle;
 }
 
 .kanso-notif-card.selected:hover,
 .kanso-notif-card.selected.hovered {
-    border-color: alpha(@kanso_accent, 0.85);
-    background-color: alpha(@kanso_accent, 0.18);
+    border-color: @kanso_accent;
+    background-color: @kanso_active;
 }
 
 .kanso-notif-unread-dot {
@@ -652,12 +631,12 @@ scrolledwindow.kanso-notif-scroll scrollbar slider:hover {
 }
 
 .kanso-notif-restored-tag {
-    color: alpha(@kanso_fg_muted, 0.80);
+    color: @kanso_fg_muted;
 }
 
 .kanso-notif-group-header-bubble {
-    background-color: alpha(@kanso_fg, 0.06);
-    border: 1px solid alpha(@kanso_border, 0.85);
+    background-color: @kanso_bg_elevated;
+    border: 1px solid @kanso_border;
     border-radius: 10px;
     padding: 7px 10px 7px 12px;
     color: @kanso_fg;
@@ -666,19 +645,19 @@ scrolledwindow.kanso-notif-scroll scrollbar slider:hover {
 
 .kanso-notif-group-header-bubble:hover,
 .kanso-notif-group-header-bubble.hovered {
-    background-color: alpha(@kanso_fg, 0.125);
-    border-color: alpha(@kanso_fg, 0.26);
+    background-color: @kanso_hover;
+    border-color: @kanso_border_hi;
 }
 
 .kanso-notif-group-header-bubble.selected {
-    border-color: alpha(@kanso_accent, 0.65);
-    background-color: alpha(@kanso_accent, 0.11);
+    border-color: @kanso_accent_edge;
+    background-color: @kanso_accent_subtle;
 }
 
 .kanso-notif-group-header-bubble.selected:hover,
 .kanso-notif-group-header-bubble.selected.hovered {
-    border-color: alpha(@kanso_accent, 0.85);
-    background-color: alpha(@kanso_accent, 0.18);
+    border-color: @kanso_accent;
+    background-color: @kanso_active;
 }
 
 .kanso-notif-group-title {
@@ -686,9 +665,9 @@ scrolledwindow.kanso-notif-scroll scrollbar slider:hover {
 }
 
 .kanso-notif-group-count-pill {
-    background-color: alpha(@kanso_fg, 0.09);
+    background-color: @kanso_hover;
     color: @kanso_fg_muted;
-    border: 1px solid alpha(@kanso_border, 0.75);
+    border: 1px solid @kanso_border;
     border-radius: 999px;
     padding: 1px 6px;
     min-width: 14px;
@@ -699,34 +678,34 @@ scrolledwindow.kanso-notif-scroll scrollbar slider:hover {
 }
 
 .kanso-notif-group-toggle-bubble {
-    background-color: alpha(@kanso_fg, 0.045);
-    border: 1px solid alpha(@kanso_border, 0.78);
+    background-color: @kanso_control_bg;
+    border: 1px solid @kanso_border;
     border-radius: 10px;
     padding: 6px 12px;
-    color: @kanso_accent;
+    color: @kanso_accent_text;
     transition: background-color 120ms ease, border-color 120ms ease;
 }
 
 .kanso-notif-group-toggle-bubble:hover,
 .kanso-notif-group-toggle-bubble.hovered {
-    background-color: alpha(@kanso_fg, 0.11);
-    border-color: alpha(@kanso_fg, 0.24);
+    background-color: @kanso_hover;
+    border-color: @kanso_border_hi;
 }
 
 .kanso-notif-group-toggle-bubble.selected {
-    border-color: alpha(@kanso_accent, 0.65);
-    background-color: alpha(@kanso_accent, 0.11);
+    border-color: @kanso_accent_edge;
+    background-color: @kanso_accent_subtle;
 }
 
 .kanso-notif-group-toggle-bubble.selected:hover,
 .kanso-notif-group-toggle-bubble.selected.hovered {
-    border-color: alpha(@kanso_accent, 0.85);
-    background-color: alpha(@kanso_accent, 0.18);
+    border-color: @kanso_accent;
+    background-color: @kanso_active;
 }
 
 .kanso-notif-group-toggle-icon,
 .kanso-notif-group-toggle-label {
-    color: @kanso_accent;
+    color: @kanso_accent_text;
 }
 
 /* ---------------- Floating Toast Cards ---------------- */
@@ -737,7 +716,7 @@ scrolledwindow.kanso-notif-scroll scrollbar slider:hover {
 
 .kanso-notif-toast-card {
     background-color: @kanso_bg_popover;
-    background-image: linear-gradient(to bottom, alpha(@kanso_fg, 0.0), alpha(@kanso_fg, 0.0));
+    background-image: none;
     border: 1px solid @kanso_shell_outline;
     border-radius: 10px;
     box-shadow: inset 0 2px 0 @kanso_top_bevel;
@@ -748,8 +727,8 @@ scrolledwindow.kanso-notif-scroll scrollbar slider:hover {
 
 .kanso-notif-toast-card:hover,
 .kanso-notif-toast-card.hovered {
-    background-image: linear-gradient(to bottom, alpha(@kanso_fg, 0.11), alpha(@kanso_fg, 0.11));
-    border-color: alpha(@kanso_fg, 0.30);
+    background-image: linear-gradient(to bottom, @kanso_hover, @kanso_hover);
+    border-color: @kanso_border_hi;
 }
 
 .kanso-notif-toast-card.low {
@@ -762,7 +741,7 @@ scrolledwindow.kanso-notif-scroll scrollbar slider:hover {
 }
 
 .kanso-notif-toast-card.critical {
-    border-color: alpha(@kanso_urgent, 0.75);
+    border-color: @kanso_urgent_edge;
     box-shadow: inset 0 2px 0 @kanso_top_bevel, inset 3px 0 0 @kanso_urgent;
 }
 
@@ -810,15 +789,15 @@ button.kanso-notif-overflow-btn:hover {
 }
 
 .kanso-notif-body {
-    color: alpha(@kanso_fg, 0.88);
+    color: @kanso_fg;
 }
 
 .kanso-notif-body link {
-    color: @kanso_accent;
+    color: @kanso_accent_text;
 }
 
 .kanso-notif-urgent-tag {
-    background-color: alpha(@kanso_urgent, 0.18);
+    background-color: @kanso_urgent_subtle;
     color: @kanso_urgent;
     border-radius: 5px;
     padding: 0px 5px;
@@ -851,7 +830,7 @@ button.kanso-notif-expand-btn {
     border: none;
     box-shadow: none;
     outline-style: none;
-    color: @kanso_accent;
+    color: @kanso_accent_text;
     padding: 0px;
     min-height: 0px;
 }
@@ -861,7 +840,7 @@ button.kanso-notif-expand-btn:hover {
 }
 
 button.kanso-notif-action-btn {
-    background-color: alpha(@kanso_fg, 0.07);
+    background-color: @kanso_control_bg;
     background-image: none;
     border: 1px solid @kanso_border;
     border-radius: 8px;
@@ -885,7 +864,7 @@ button.kanso-notif-action-btn:active {
 /* ---------------- Progress Bar (`value` hint) ---------------- */
 
 progressbar.kanso-notif-progress trough {
-    background-color: alpha(@kanso_fg, 0.16);
+    background-color: @kanso_pressed;
     border-radius: 999px;
     min-height: 5px;
     border: none;
@@ -901,7 +880,7 @@ progressbar.kanso-notif-progress progress {
 /* ---------------- Inline Reply Row ---------------- */
 
 entry.kanso-notif-reply-entry {
-    background-color: alpha(@kanso_fg, 0.06);
+    background-color: @kanso_control_bg;
     background-image: none;
     border: 1px solid @kanso_border;
     border-radius: 8px;
@@ -914,7 +893,7 @@ entry.kanso-notif-reply-entry {
 
 entry.kanso-notif-reply-entry:focus {
     border-color: @kanso_accent;
-    background-color: alpha(@kanso_fg, 0.09);
+    background-color: @kanso_hover;
 }
 
 button.kanso-notif-reply-send {
@@ -934,10 +913,10 @@ button.kanso-notif-reply-send:hover {
 }
 
 .kanso-notif-tooltip {
-    background-color: alpha(@popover_bg_color, 0.94);
+    background-color: @kanso_bg_popover;
     border: 1px solid @kanso_shell_outline;
     border-radius: 8px;
-    box-shadow: inset 0 1px 0 @kanso_top_bevel, 0 4px 12px rgba(0, 0, 0, 0.35);
+    box-shadow: inset 0 1px 0 @kanso_top_bevel, 0 4px 12px @kanso_shadow;
     color: @kanso_fg;
     padding: 4px 9px;
 }
@@ -978,19 +957,36 @@ pub fn load_extruded_css(paths: &KansoNotificationPaths) -> String {
 }
 
 pub fn load_tokens_css(paths: &KansoNotificationPaths) -> String {
-    let active_file = match read_theme_mode(paths) {
-        ThemeMode::Dark => paths.tokens_dark_css(),
-        ThemeMode::Light => paths.tokens_light_css(),
+    let (skel_path, active_file) = match read_theme_mode(paths) {
+        ThemeMode::Dark => (
+            "/etc/skel/.config/kanso/tokens-dark.css",
+            paths.tokens_dark_css(),
+        ),
+        ThemeMode::Light => (
+            "/etc/skel/.config/kanso/tokens-light.css",
+            paths.tokens_light_css(),
+        ),
     };
-    fs::read_to_string(&active_file)
+    let mut combined = String::new();
+    if let Ok(base) = fs::read_to_string(skel_path) {
+        if !base.trim().is_empty() {
+            combined.push_str(&base);
+            combined.push('\n');
+        }
+    }
+    let user = fs::read_to_string(&active_file)
         .ok()
         .filter(|raw| !raw.trim().is_empty())
         .or_else(|| {
             fs::read_to_string(paths.tokens_css())
                 .ok()
                 .filter(|raw| !raw.trim().is_empty() && !raw.contains("@import"))
-        })
-        .unwrap_or_else(|| FALLBACK_TOKENS.to_string())
+        });
+    if let Some(user_css) = user {
+        combined.push_str(&user_css);
+        combined.push('\n');
+    }
+    combined
 }
 
 pub fn load_typography_css(paths: &KansoNotificationPaths) -> String {

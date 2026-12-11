@@ -81,7 +81,9 @@ struct CanvasPalette {
     accent_fg: RGBA,
     active_bg: RGBA,
     hover_bg: RGBA,
+    control_bg: RGBA,
     border: RGBA,
+    subtle_border: RGBA,
     is_light: bool,
 }
 
@@ -1053,9 +1055,23 @@ fn resolve_palette(area: &DrawingArea) -> CanvasPalette {
     });
     let border = ctx.lookup_color("kanso_border").unwrap_or_else(|| {
         if is_light {
-            RGBA::new(0.0, 0.0, 0.0, 0.12)
+            RGBA::new(0.0, 0.0, 0.0, 0.16)
         } else {
-            RGBA::new(1.0, 1.0, 1.0, 0.12)
+            RGBA::new(1.0, 1.0, 1.0, 0.11)
+        }
+    });
+    let control_bg = ctx.lookup_color("kanso_control_bg").unwrap_or_else(|| {
+        if is_light {
+            RGBA::new(0.0, 0.0, 0.0, 0.045)
+        } else {
+            RGBA::new(1.0, 1.0, 1.0, 0.045)
+        }
+    });
+    let subtle_border = ctx.lookup_color("kanso_subtle_border").unwrap_or_else(|| {
+        if is_light {
+            RGBA::new(0.0, 0.0, 0.0, 0.09)
+        } else {
+            RGBA::new(1.0, 1.0, 1.0, 0.05)
         }
     });
 
@@ -1066,7 +1082,9 @@ fn resolve_palette(area: &DrawingArea) -> CanvasPalette {
         accent_fg,
         active_bg,
         hover_bg,
+        control_bg,
         border,
+        subtle_border,
         is_light,
     }
 }
@@ -1408,7 +1426,7 @@ fn draw_days_view(
                 }
                 if is_hovered {
                     rounded_rect(cr, pill.x, pill.y, pill.w, pill.h, 8.0);
-                    set_rgba(cr, RGBA::new(1.0, 1.0, 1.0, 1.0), 0.12);
+                    set_rgba(cr, palette.accent_fg, 0.14);
                     let _ = cr.fill();
                 }
             } else if is_selected {
@@ -1756,7 +1774,7 @@ fn draw_picker_grid(
             }
             if is_hovered {
                 rounded_rect(cr, rect.x, rect.y, rect.w, rect.h, 9.0);
-                set_rgba(cr, RGBA::new(1.0, 1.0, 1.0, 1.0), 0.12);
+                set_rgba(cr, palette.accent_fg, 0.14);
                 let _ = cr.fill();
             }
         } else if is_viewed {
@@ -1800,8 +1818,7 @@ fn draw_picker_grid(
             let _ = cr.stroke();
         } else {
             rounded_rect(cr, rect.x, rect.y, rect.w, rect.h, 9.0);
-            let base_fill_a = if palette.is_light { 0.045 } else { 0.04 };
-            set_rgba(cr, palette.fg, base_fill_a);
+            set_rgba(cr, palette.control_bg, palette.control_bg.alpha());
             let _ = cr.fill();
             rounded_rect(
                 cr,
@@ -1812,7 +1829,7 @@ fn draw_picker_grid(
                 8.5,
             );
             cr.set_line_width(1.0);
-            set_rgba(cr, palette.border, palette.border.alpha().max(0.08) * 0.75);
+            set_rgba(cr, palette.subtle_border, palette.subtle_border.alpha());
             let _ = cr.stroke();
         }
 

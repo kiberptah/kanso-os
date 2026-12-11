@@ -1979,7 +1979,17 @@ fn draw_arrangement_canvas(
     );
     let accent = lookup_color(&style_ctx, "kanso_accent", RGBA::new(0.21, 0.52, 0.89, 1.0));
     let accent_fg = lookup_color(&style_ctx, "kanso_accent_fg", RGBA::new(1.0, 1.0, 1.0, 1.0));
-    let border = lookup_color(&style_ctx, "kanso_border", RGBA::new(0.5, 0.5, 0.5, 0.25));
+    let border_hi = lookup_color(
+        &style_ctx,
+        "kanso_border_hi",
+        RGBA::new(0.5, 0.5, 0.5, 0.30),
+    );
+    let control_edge = lookup_color(
+        &style_ctx,
+        "kanso_control_edge",
+        RGBA::new(0.5, 0.5, 0.5, 0.65),
+    );
+    let shadow = lookup_color(&style_ctx, "kanso_shadow", RGBA::new(0.0, 0.0, 0.0, 0.24));
     let surface = lookup_color(
         &style_ctx,
         "kanso_bg_elevated",
@@ -2072,7 +2082,12 @@ fn draw_arrangement_canvas(
 
         // Soft drop shadow
         rounded_rect(cr, rx, ry + 2.0, rw, rh, 10.0);
-        cr.set_source_rgba(0.0, 0.0, 0.0, if is_selected { 0.24 } else { 0.14 });
+        let shadow_alpha = if is_selected {
+            shadow.alpha()
+        } else {
+            shadow.alpha() * 0.55
+        };
+        cr.set_source_rgba(shadow.red(), shadow.green(), shadow.blue(), shadow_alpha);
         let _ = cr.fill();
 
         // Card fill
@@ -2103,10 +2118,10 @@ fn draw_arrangement_canvas(
         } else {
             cr.set_line_width(1.25);
             cr.set_source_rgba(
-                border.red().max(fg_muted.red() * 0.5),
-                border.green().max(fg_muted.green() * 0.5),
-                border.blue().max(fg_muted.blue() * 0.5),
-                0.55,
+                control_edge.red(),
+                control_edge.green(),
+                control_edge.blue(),
+                border_hi.alpha().max(0.32),
             );
         }
         let _ = cr.stroke();

@@ -1,37 +1,38 @@
-/* Kanso OS — Acrylic Frosted Glass Login Styling for greetd-regreet (Neutral Grayscale) */
+/* Kanso OS — Acrylic Frosted Glass Login Styling for greetd-regreet (Neutral Grayscale Dark) */
+@import url("file:///etc/skel/.config/kanso/tokens-dark.css");
 
 window {
     background-color: transparent;
     font-family: "Google Sans", sans-serif;
-    color: #f2f2f2;
+    color: @kanso_fg;
 }
 
 box.frame,
 frame > border {
     background-color: rgba(22, 22, 22, 0.78);
-    border: 1px solid rgba(255, 255, 255, 0.14);
+    border: 1px solid @kanso_border;
     border-radius: 16px;
     padding: 20px;
 }
 
 entry {
     background-color: rgba(34, 34, 34, 0.80);
-    border: 1px solid rgba(255, 255, 255, 0.14);
+    border: 1px solid @kanso_border;
     border-radius: 10px;
-    color: #f2f2f2;
+    color: @kanso_fg;
     padding: 8px 12px;
 }
 
 button {
     background-color: rgba(40, 40, 40, 0.80);
-    border: 1px solid rgba(255, 255, 255, 0.12);
+    border: 1px solid @kanso_border;
     border-radius: 10px;
-    color: #f2f2f2;
+    color: @kanso_fg;
     padding: 8px 14px;
 }
 
 button.suggested-action {
-    background-color: #e79ad4;
-    color: #141414;
+    background-color: @kanso_accent;
+    color: @kanso_accent_fg;
     border-color: transparent;
 }

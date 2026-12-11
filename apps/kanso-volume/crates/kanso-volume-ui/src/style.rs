@@ -5,27 +5,6 @@ use kanso_volume_core::paths::{read_theme_mode, KansoVolumePaths, ThemeMode};
 use kanso_volume_core::taskbar::AnchorGeometry;
 use std::fs;
 
-const FALLBACK_TOKENS: &str = r#"
-@define-color kanso_bg           rgba(22, 22, 22, 0.50);
-@define-color kanso_bg_elevated  rgba(32, 32, 32, 0.35);
-@define-color kanso_bg_popover   rgba(28, 28, 28, 0.50);
-@define-color kanso_bg_bar       rgba(22, 22, 22, 0.50);
-@define-color kanso_border       rgba(255, 255, 255, 0.11);
-@define-color kanso_border_hi    rgba(255, 255, 255, 0.18);
-@define-color kanso_outline      rgba(0, 0, 0, 0.00);
-@define-color kanso_shell_outline rgba(255, 255, 255, 0.11);
-@define-color kanso_top_bevel          rgba(255, 255, 255, 0.15);
-@define-color kanso_top_bevel_inactive rgba(255, 255, 255, 0.07);
-@define-color kanso_hover        rgba(255, 255, 255, 0.09);
-@define-color kanso_active       rgba(231, 154, 212, 0.24);
-@define-color kanso_accent       #e79ad4;
-@define-color kanso_accent_fg    #141414;
-@define-color kanso_fg           #f2f2f2;
-@define-color kanso_fg_muted     #a6a6a6;
-@define-color kanso_urgent       #f87171;
-@define-color window_bg_color    #1c1c1c;
-"#;
-
 const FALLBACK_TYPOGRAPHY: &str = r#"
 .kanso-large-title,
 .large-title {
@@ -408,7 +387,7 @@ scrolledwindow.kanso-volume-scroll scrollbar slider,
 scrolledwindow.kanso-volume-scroll scrollbar slider:hover,
 scrolledwindow.kanso-volume-scroll scrollbar slider:active,
 scrolledwindow.kanso-volume-scroll scrollbar slider:hover:active {
-    background-color: alpha(@kanso_fg_muted, 0.35);
+    background-color: @kanso_border_hi;
     background-clip: border-box;
     border: none;
     border-radius: 999px;
@@ -420,12 +399,12 @@ scrolledwindow.kanso-volume-scroll scrollbar slider:hover:active {
 }
 
 scrolledwindow.kanso-volume-scroll scrollbar slider:hover {
-    background-color: alpha(@kanso_fg_muted, 0.58);
+    background-color: @kanso_fg_muted;
 }
 
 scrolledwindow.kanso-volume-scroll scrollbar slider:active,
 scrolledwindow.kanso-volume-scroll scrollbar slider:hover:active {
-    background-color: alpha(@kanso_fg, 0.72);
+    background-color: @kanso_fg;
 }
 
 scrolledwindow.kanso-volume-scroll scrollbar slider:disabled {
@@ -445,14 +424,14 @@ scrolledwindow.kanso-volume-scroll scrollbar slider:disabled {
 }
 
 .kanso-volume-app-row {
-    background-color: alpha(@kanso_fg, 0.04);
-    border: 1px solid alpha(@kanso_border, 0.65);
+    background-color: @kanso_control_bg;
+    border: 1px solid @kanso_subtle_border;
     border-radius: 10px;
     padding: 8px 10px 6px 10px;
 }
 
 .kanso-volume-app-row:hover {
-    background-color: alpha(@kanso_fg, 0.07);
+    background-color: @kanso_hover;
     border-color: @kanso_border;
 }
 
@@ -503,7 +482,7 @@ button.kanso-volume-output-btn.expandable:hover {
 }
 
 button.kanso-volume-output-btn.expandable:active {
-    background-color: alpha(@kanso_fg, 0.08);
+    background-color: @kanso_pressed;
     border-color: @kanso_border;
 }
 
@@ -564,7 +543,7 @@ scrolledwindow.kanso-volume-output-scroll scrollbar slider,
 scrolledwindow.kanso-volume-output-scroll scrollbar slider:hover,
 scrolledwindow.kanso-volume-output-scroll scrollbar slider:active,
 scrolledwindow.kanso-volume-output-scroll scrollbar slider:hover:active {
-    background-color: alpha(@kanso_fg_muted, 0.35);
+    background-color: @kanso_border_hi;
     background-clip: border-box;
     border: none;
     border-radius: 999px;
@@ -576,12 +555,12 @@ scrolledwindow.kanso-volume-output-scroll scrollbar slider:hover:active {
 }
 
 scrolledwindow.kanso-volume-output-scroll scrollbar slider:hover {
-    background-color: alpha(@kanso_fg_muted, 0.58);
+    background-color: @kanso_fg_muted;
 }
 
 scrolledwindow.kanso-volume-output-scroll scrollbar slider:active,
 scrolledwindow.kanso-volume-output-scroll scrollbar slider:hover:active {
-    background-color: alpha(@kanso_fg, 0.72);
+    background-color: @kanso_fg;
 }
 
 scrolledwindow.kanso-volume-output-scroll scrollbar slider:disabled {
@@ -611,17 +590,17 @@ button.kanso-volume-output-row {
 
 button.kanso-volume-output-row:hover {
     background-color: @kanso_hover;
-    border-color: alpha(@kanso_border, 0.70);
+    border-color: @kanso_border;
 }
 
 button.kanso-volume-output-row.active {
-    background-color: alpha(@kanso_accent, 0.16);
-    border-color: alpha(@kanso_accent, 0.38);
+    background-color: @kanso_active;
+    border-color: @kanso_accent_edge;
 }
 
 button.kanso-volume-output-row.active:hover {
-    background-color: alpha(@kanso_accent, 0.22);
-    border-color: alpha(@kanso_accent, 0.50);
+    background-color: @kanso_accent_hover;
+    border-color: @kanso_accent;
 }
 
 .kanso-volume-output-row-icon {
@@ -666,14 +645,14 @@ button.kanso-volume-mixer-btn:active {
 button.kanso-volume-mute-btn.muted,
 button.kanso-volume-mic-btn.muted {
     color: @kanso_urgent;
-    background-color: alpha(@kanso_urgent, 0.14);
-    border-color: alpha(@kanso_urgent, 0.35);
+    background-color: @kanso_urgent_subtle;
+    border-color: @kanso_urgent_edge;
 }
 
 button.kanso-volume-mute-btn.muted:hover,
 button.kanso-volume-mic-btn.muted:hover {
-    background-color: alpha(@kanso_urgent, 0.22);
-    border-color: alpha(@kanso_urgent, 0.50);
+    background-color: @kanso_urgent_hover;
+    border-color: @kanso_urgent;
 }
 
 button.kanso-volume-mic-btn,
@@ -702,13 +681,13 @@ scale.kanso-volume-slider.over-amp {
 }
 
 scale.kanso-volume-slider marks indicator {
-    color: alpha(@kanso_fg_muted, 0.65);
+    color: @kanso_control_edge;
     min-height: 5px;
     min-width: 1px;
 }
 
 scale.kanso-volume-slider contents trough {
-    background-color: alpha(@kanso_fg, 0.18);
+    background-color: @kanso_pressed;
     background-image: none;
     border: none;
     border-radius: 999px;
@@ -726,7 +705,7 @@ scale.kanso-volume-slider contents trough highlight {
 }
 
 scale.kanso-volume-slider.muted contents trough highlight {
-    background-color: alpha(@kanso_fg_muted, 0.45);
+    background-color: @kanso_border_hi;
 }
 
 scale.kanso-volume-slider contents trough slider {
@@ -737,12 +716,12 @@ scale.kanso-volume-slider contents trough slider {
     min-width: 14px;
     min-height: 14px;
     margin: -5px 0px;
-    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
+    box-shadow: 0 1px 3px @kanso_shadow;
 }
 
 scale.kanso-volume-slider.muted contents trough slider {
     background-color: @kanso_fg_muted;
-    border-color: alpha(@kanso_fg_muted, 0.70);
+    border-color: @kanso_control_edge;
 }
 
 scale.kanso-volume-slider:hover contents trough slider {
@@ -787,19 +766,36 @@ pub fn load_extruded_css(paths: &KansoVolumePaths) -> String {
 }
 
 pub fn load_tokens_css(paths: &KansoVolumePaths) -> String {
-    let active_file = match read_theme_mode(paths) {
-        ThemeMode::Dark => paths.tokens_dark_css(),
-        ThemeMode::Light => paths.tokens_light_css(),
+    let (skel_path, active_file) = match read_theme_mode(paths) {
+        ThemeMode::Dark => (
+            "/etc/skel/.config/kanso/tokens-dark.css",
+            paths.tokens_dark_css(),
+        ),
+        ThemeMode::Light => (
+            "/etc/skel/.config/kanso/tokens-light.css",
+            paths.tokens_light_css(),
+        ),
     };
-    fs::read_to_string(&active_file)
+    let mut combined = String::new();
+    if let Ok(base) = fs::read_to_string(skel_path) {
+        if !base.trim().is_empty() {
+            combined.push_str(&base);
+            combined.push('\n');
+        }
+    }
+    let user = fs::read_to_string(&active_file)
         .ok()
         .filter(|raw| !raw.trim().is_empty())
         .or_else(|| {
             fs::read_to_string(paths.tokens_css())
                 .ok()
                 .filter(|raw| !raw.trim().is_empty() && !raw.contains("@import"))
-        })
-        .unwrap_or_else(|| FALLBACK_TOKENS.to_string())
+        });
+    if let Some(user_css) = user {
+        combined.push_str(&user_css);
+        combined.push('\n');
+    }
+    combined
 }
 
 pub fn load_typography_css(paths: &KansoVolumePaths) -> String {

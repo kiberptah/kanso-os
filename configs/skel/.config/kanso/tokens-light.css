@@ -19,7 +19,7 @@
 @define-color kanso_accent_fg    #ffffff;
 @define-color kanso_fg           #181818;
 @define-color kanso_fg_muted     #484848;
-@define-color kanso_urgent       #b91c1c;
+@define-color kanso_urgent       #991b1b;
 
 /* Semantic interactive, surface & contrast tokens (zero inline alpha stacking) */
 @define-color kanso_fg_disabled           #6e6e6e;
@@ -38,9 +38,9 @@
 @define-color kanso_accent_subtle         rgba(109, 40, 217, 0.08);
 @define-color kanso_accent_hover          rgba(109, 40, 217, 0.24);
 @define-color kanso_accent_edge           rgba(109, 40, 217, 0.65);
-@define-color kanso_urgent_subtle         rgba(185, 28, 28, 0.10);
-@define-color kanso_urgent_hover          rgba(185, 28, 28, 0.18);
-@define-color kanso_urgent_edge           rgba(185, 28, 28, 0.65);
+@define-color kanso_urgent_subtle         rgba(153, 27, 27, 0.10);
+@define-color kanso_urgent_hover          rgba(153, 27, 27, 0.18);
+@define-color kanso_urgent_edge           rgba(153, 27, 27, 0.65);
 @define-color kanso_close_hover           #be123c;
 @define-color kanso_close_pressed         #9f1239;
 @define-color kanso_close_fg              #ffffff;

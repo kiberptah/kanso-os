@@ -164,8 +164,10 @@ impl LevelMeterWidget {
                 let ctx = widget.style_context();
                 let accent = lookup_rgba(&ctx, "kanso_accent", RGBA::new(0.45, 0.56, 0.96, 1.0));
                 let urgent = lookup_rgba(&ctx, "kanso_urgent", RGBA::new(0.92, 0.38, 0.38, 1.0));
-                let track = lookup_rgba(&ctx, "kanso_hover", RGBA::new(0.5, 0.5, 0.5, 0.16));
-                let border = lookup_rgba(&ctx, "kanso_border", RGBA::new(0.5, 0.5, 0.5, 0.28));
+                let track = lookup_rgba(&ctx, "kanso_control_bg", RGBA::new(0.5, 0.5, 0.5, 0.12));
+                let border = lookup_rgba(&ctx, "kanso_border", RGBA::new(0.5, 0.5, 0.5, 0.22));
+                let subtle_border =
+                    lookup_rgba(&ctx, "kanso_subtle_border", RGBA::new(0.5, 0.5, 0.5, 0.12));
                 let fg_muted = lookup_rgba(&ctx, "kanso_fg_muted", RGBA::new(0.6, 0.6, 0.6, 0.5));
 
                 let st = state.borrow();
@@ -173,20 +175,10 @@ impl LevelMeterWidget {
 
                 // Background rounded track
                 rounded_rect_path(cr, 0.5, 0.5, (w - 1.0).max(1.0), (h - 1.0).max(1.0), radius);
-                cr.set_source_rgba(
-                    track.red(),
-                    track.green(),
-                    track.blue(),
-                    track.alpha().max(0.18),
-                );
+                cr.set_source_rgba(track.red(), track.green(), track.blue(), track.alpha());
                 let _ = cr.fill_preserve();
                 cr.set_line_width(1.0);
-                cr.set_source_rgba(
-                    border.red(),
-                    border.green(),
-                    border.blue(),
-                    border.alpha() * 0.75,
-                );
+                cr.set_source_rgba(border.red(), border.green(), border.blue(), border.alpha());
                 let _ = cr.stroke();
 
                 let inner_w = (w - 2.0).max(0.0);
@@ -201,10 +193,10 @@ impl LevelMeterWidget {
                 if h >= 8.0 {
                     cr.set_line_width(1.0);
                     cr.set_source_rgba(
-                        border.red(),
-                        border.green(),
-                        border.blue(),
-                        border.alpha() * 0.55,
+                        subtle_border.red(),
+                        subtle_border.green(),
+                        subtle_border.blue(),
+                        subtle_border.alpha(),
                     );
                     for frac in [0.25, 0.50, 0.75] {
                         let tx = (1.0 + inner_w * frac).round() + 0.5;

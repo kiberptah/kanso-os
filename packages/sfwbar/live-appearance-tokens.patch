@@ -1,10 +1,19 @@
 --- a/src/gui/css.c
 +++ b/src/gui/css.c
-@@ -15,45 +15,163 @@
+@@ -15,45 +15,203 @@
  static void (*css_style_updated_original)(GtkWidget *);
  static GtkCssProvider *kanso_extruded_provider;
  static GFileMonitor *kanso_extruded_monitor;
 +static guint kanso_extruded_reload_timer;
++
++static gchar *css_read_exact_file ( const gchar *path )
++{
++  gchar *contents = NULL;
++
++  if(path && *path && !g_file_get_contents(path, &contents, NULL, NULL))
++    g_clear_pointer(&contents, g_free);
++  return contents;
++}
 +
 +static gchar *css_read_kanso_file ( const gchar *cfg_dir, const gchar *name )
 +{
@@ -32,7 +41,8 @@
 +{
 +  gchar *state = css_read_kanso_file(cfg_dir, "theme-state");
 +  const gchar *target = "tokens-dark.css";
-+  gchar *tokens = NULL;
++  gchar *skel_path, *base_tokens = NULL, *user_tokens = NULL;
++  GString *merged;
 +
 +  if(state)
 +  {
@@ -42,10 +52,40 @@
 +    g_free(state);
 +  }
 +
-+  tokens = css_read_kanso_file(cfg_dir, target);
-+  if(!tokens)
-+    tokens = css_read_kanso_file(cfg_dir, "tokens.css");
-+  return tokens;
++  skel_path = g_build_filename("/etc/skel/.config/kanso", target, NULL);
++  base_tokens = css_read_exact_file(skel_path);
++  g_free(skel_path);
++
++  if(cfg_dir && *cfg_dir)
++  {
++    gchar *user_path = g_build_filename(cfg_dir, "kanso", target, NULL);
++    user_tokens = css_read_exact_file(user_path);
++    g_free(user_path);
++    if(!user_tokens)
++    {
++      user_path = g_build_filename(cfg_dir, "kanso", "tokens.css", NULL);
++      user_tokens = css_read_exact_file(user_path);
++      g_free(user_path);
++    }
++  }
++
++  if(!base_tokens && !user_tokens)
++    return NULL;
++
++  merged = g_string_new(NULL);
++  if(base_tokens)
++  {
++    g_string_append(merged, base_tokens);
++    g_string_append_c(merged, '\n');
++    g_free(base_tokens);
++  }
++  if(user_tokens)
++  {
++    g_string_append(merged, user_tokens);
++    g_string_append_c(merged, '\n');
++    g_free(user_tokens);
++  }
++  return g_string_free(merged, FALSE);
 +}
 +
 +static void css_queue_redraw_all_toplevels ( GdkScreen *screen )
@@ -185,7 +225,7 @@
  }
  
  static void css_extruded_dir_changed_cb ( GFileMonitor *mon, GFile *file,
-@@ -61,8 +179,8 @@
+@@ -61,8 +219,8 @@
  {
    gchar *base = file ? g_file_get_basename(file) : NULL;
    gchar *other = other_file ? g_file_get_basename(other_file) : NULL;
@@ -196,7 +236,7 @@
  
    (void)mon;
    (void)ev;
-@@ -71,7 +189,16 @@
+@@ -71,7 +229,16 @@
    g_free(other);
  
    if(match)
@@ -214,7 +254,7 @@
  }
  
  static void css_init_extruded_stylesheet ( void )
-@@ -79,11 +206,16 @@
+@@ -79,11 +246,16 @@
    const gchar *cfg_dir;
    gchar *kanso_dir;
    GFile *dir;

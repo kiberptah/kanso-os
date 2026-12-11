@@ -3803,12 +3803,14 @@ CursorTheme=phinger-cursors-dark\n"
                 let gdir = tdir.join(gtk_ver);
                 let dark_css = format!(
                     "@import url(\"file:///usr/share/themes/adw-gtk3-dark/{gtk_ver}/gtk.css\");\n\
+@import url(\"file:///etc/skel/.config/kanso/tokens-dark.css\");\n\
 @import url(\"../../../../../.config/kanso/tokens-dark.css\");\n\
 @import url(\"../../../../../.config/kanso/{gtk_ver}.css\");\n\
 @import url(\"../../../../../.config/kanso/geometry.css\");\n"
                 );
                 let light_css = format!(
                     "@import url(\"file:///usr/share/themes/adw-gtk3/{gtk_ver}/gtk.css\");\n\
+@import url(\"file:///etc/skel/.config/kanso/tokens-light.css\");\n\
 @import url(\"../../../../../.config/kanso/tokens-light.css\");\n\
 @import url(\"../../../../../.config/kanso/{gtk_ver}.css\");\n\
 @import url(\"../../../../../.config/kanso/geometry.css\");\n"
@@ -4436,7 +4438,7 @@ pub fn sync_hyprlock_conf(
                 format!("rgba(250, 250, 250, {ia:.2})"),
                 "rgba(0, 0, 0, 0.20)".to_string(),
                 "rgba(24, 24, 24, 0.96)".to_string(),
-                "rgba(185, 28, 28, 0.90)".to_string(),
+                "rgba(153, 27, 27, 0.90)".to_string(),
             )
         }
     };
@@ -4707,7 +4709,7 @@ pub fn render_tokens_css_with_all_chrome(
 @define-color kanso_accent_fg    {accent_fg};\n\
 @define-color kanso_fg           #181818;\n\
 @define-color kanso_fg_muted     #484848;\n\
-@define-color kanso_urgent       #b91c1c;\n\
+@define-color kanso_urgent       #991b1b;\n\
 \n\
 /* Semantic interactive, surface & contrast tokens (zero inline alpha stacking) */\n\
 @define-color kanso_fg_disabled           #6e6e6e;\n\
@@ -4726,9 +4728,9 @@ pub fn render_tokens_css_with_all_chrome(
 @define-color kanso_accent_subtle         rgba({ar}, {ag}, {ab}, 0.08);\n\
 @define-color kanso_accent_hover          rgba({ar}, {ag}, {ab}, 0.24);\n\
 @define-color kanso_accent_edge           rgba({ar}, {ag}, {ab}, 0.65);\n\
-@define-color kanso_urgent_subtle         rgba(185, 28, 28, 0.10);\n\
-@define-color kanso_urgent_hover          rgba(185, 28, 28, 0.18);\n\
-@define-color kanso_urgent_edge           rgba(185, 28, 28, 0.65);\n\
+@define-color kanso_urgent_subtle         rgba(153, 27, 27, 0.10);\n\
+@define-color kanso_urgent_hover          rgba(153, 27, 27, 0.18);\n\
+@define-color kanso_urgent_edge           rgba(153, 27, 27, 0.65);\n\
 @define-color kanso_close_hover           #be123c;\n\
 @define-color kanso_close_pressed         #9f1239;\n\
 @define-color kanso_close_fg              #ffffff;\n\

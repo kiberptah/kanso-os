@@ -1880,11 +1880,16 @@ fn draw_rounded_preview(
     cairo_rounded_rect(cr, 0.0, 0.0, aw, ah, radius);
     cr.clip();
 
-    if is_light {
-        cr.set_source_rgba(0.88, 0.90, 0.93, 0.58);
-    } else {
-        cr.set_source_rgba(0.07, 0.07, 0.08, 0.52);
-    }
+    let backing = crate::ui_common::lookup_token_rgba(
+        area,
+        "kanso_bg",
+        if is_light {
+            (0.96, 0.96, 0.96, 0.82)
+        } else {
+            (0.09, 0.09, 0.09, 0.50)
+        },
+    );
+    cr.set_source_rgba(backing.0, backing.1, backing.2, backing.3);
     let _ = cr.paint();
 
     if let Some(thumb) = capture::get_cached_thumb(view_id) {
@@ -1936,17 +1941,28 @@ fn draw_rounded_preview(
         cr.set_source_rgba(ar, ag, ab, 0.90);
         cr.set_line_width(1.5);
     } else if hovered {
-        if is_light {
-            cr.set_source_rgba(0.0, 0.0, 0.0, 0.24);
-        } else {
-            cr.set_source_rgba(1.0, 1.0, 1.0, 0.24);
-        }
-        cr.set_line_width(1.0);
-    } else if is_light {
-        cr.set_source_rgba(0.0, 0.0, 0.0, 0.14);
+        let b = crate::ui_common::lookup_token_rgba(
+            area,
+            "kanso_border_hi",
+            if is_light {
+                (0.0, 0.0, 0.0, 0.26)
+            } else {
+                (1.0, 1.0, 1.0, 0.18)
+            },
+        );
+        cr.set_source_rgba(b.0, b.1, b.2, b.3);
         cr.set_line_width(1.0);
     } else {
-        cr.set_source_rgba(1.0, 1.0, 1.0, 0.14);
+        let b = crate::ui_common::lookup_token_rgba(
+            area,
+            "kanso_border",
+            if is_light {
+                (0.0, 0.0, 0.0, 0.16)
+            } else {
+                (1.0, 1.0, 1.0, 0.11)
+            },
+        );
+        cr.set_source_rgba(b.0, b.1, b.2, b.3);
         cr.set_line_width(1.0);
     }
     let _ = cr.stroke();

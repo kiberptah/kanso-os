@@ -4,26 +4,6 @@ use gtk::{CssProvider, Settings, StyleContext, STYLE_PROVIDER_PRIORITY_USER};
 use kanso_switcher_core::paths::{read_theme_mode, KansoSwitcherPaths, ThemeMode};
 use std::fs;
 
-const FALLBACK_TOKENS: &str = r#"
-@define-color kanso_bg           rgba(22, 22, 22, 0.50);
-@define-color kanso_bg_elevated  rgba(32, 32, 32, 0.35);
-@define-color kanso_bg_popover   rgba(28, 28, 28, 0.50);
-@define-color kanso_bg_bar       rgba(22, 22, 22, 0.50);
-@define-color kanso_border       rgba(255, 255, 255, 0.11);
-@define-color kanso_border_hi    rgba(255, 255, 255, 0.18);
-@define-color kanso_outline      rgba(0, 0, 0, 0.00);
-@define-color kanso_shell_outline rgba(255, 255, 255, 0.11);
-@define-color kanso_top_bevel          rgba(255, 255, 255, 0.15);
-@define-color kanso_top_bevel_inactive rgba(255, 255, 255, 0.07);
-@define-color kanso_hover        rgba(255, 255, 255, 0.09);
-@define-color kanso_active       rgba(231, 154, 212, 0.24);
-@define-color kanso_accent       #e79ad4;
-@define-color kanso_accent_fg    #141414;
-@define-color kanso_fg           #f2f2f2;
-@define-color kanso_fg_muted     #a6a6a6;
-@define-color kanso_urgent       #f87171;
-"#;
-
 const FALLBACK_TYPOGRAPHY: &str = r#"
 .kanso-large-title,
 .large-title {
@@ -210,8 +190,8 @@ window.kanso-switcher-backdrop {
 }
 
 .kanso-switcher-card.hovered {
-    background-color: alpha(@kanso_fg, 0.055);
-    border-color: alpha(@kanso_fg, 0.14);
+    background-color: @kanso_subtle_hover;
+    border-color: @kanso_border;
 }
 
 .kanso-switcher-card.selected {
@@ -220,7 +200,7 @@ window.kanso-switcher-backdrop {
 }
 
 .kanso-switcher-card.selected.hovered {
-    background-color: alpha(@kanso_accent, 0.28);
+    background-color: @kanso_accent_hover;
     border-color: @kanso_accent;
 }
 
@@ -254,13 +234,13 @@ button.kanso-switcher-nav-btn {
 }
 
 button.kanso-switcher-nav-btn:hover {
-    background-color: alpha(@kanso_fg, 0.08);
-    border-color: alpha(@kanso_fg, 0.14);
+    background-color: @kanso_hover;
+    border-color: @kanso_border;
     color: @kanso_fg;
 }
 
 button.kanso-switcher-nav-btn:active {
-    background-color: alpha(@kanso_fg, 0.14);
+    background-color: @kanso_pressed;
     color: @kanso_fg;
 }
 
@@ -350,8 +330,8 @@ window.kanso-vswitcher-backdrop {
 }
 
 .kanso-vswitcher-row.hovered {
-    background-color: alpha(@kanso_fg, 0.055);
-    border-color: alpha(@kanso_fg, 0.14);
+    background-color: @kanso_subtle_hover;
+    border-color: @kanso_border;
 }
 
 .kanso-vswitcher-row.selected {
@@ -360,7 +340,7 @@ window.kanso-vswitcher-backdrop {
 }
 
 .kanso-vswitcher-row.selected.hovered {
-    background-color: alpha(@kanso_accent, 0.28);
+    background-color: @kanso_accent_hover;
     border-color: @kanso_accent;
 }
 
@@ -399,13 +379,13 @@ button.kanso-vswitcher-nav-btn {
 }
 
 button.kanso-vswitcher-nav-btn:hover {
-    background-color: alpha(@kanso_fg, 0.08);
-    border-color: alpha(@kanso_fg, 0.14);
+    background-color: @kanso_hover;
+    border-color: @kanso_border;
     color: @kanso_fg;
 }
 
 button.kanso-vswitcher-nav-btn:active {
-    background-color: alpha(@kanso_fg, 0.14);
+    background-color: @kanso_pressed;
     color: @kanso_fg;
 }
 
@@ -458,16 +438,43 @@ pub fn create_provider(paths: &KansoSwitcherPaths) -> CssProvider {
     provider
 }
 
+fn load_tokens_css(paths: &KansoSwitcherPaths) -> String {
+    let (skel_path, active_tokens_file) = match read_theme_mode(paths) {
+        ThemeMode::Dark => (
+            "/etc/skel/.config/kanso/tokens-dark.css",
+            paths.tokens_dark_css(),
+        ),
+        ThemeMode::Light => (
+            "/etc/skel/.config/kanso/tokens-light.css",
+            paths.tokens_light_css(),
+        ),
+    };
+    let mut combined = String::new();
+    if let Ok(base) = fs::read_to_string(skel_path) {
+        if !base.trim().is_empty() {
+            combined.push_str(&base);
+            combined.push('\n');
+        }
+    }
+    let user = fs::read_to_string(&active_tokens_file)
+        .ok()
+        .filter(|raw| !raw.trim().is_empty())
+        .or_else(|| {
+            fs::read_to_string(paths.tokens_css())
+                .ok()
+                .filter(|raw| !raw.trim().is_empty() && !raw.contains("@import"))
+        });
+    if let Some(user_css) = user {
+        combined.push_str(&user_css);
+        combined.push('\n');
+    }
+    combined
+}
+
 pub fn reload_provider(provider: &CssProvider, paths: &KansoSwitcherPaths) {
     sync_gtk_settings(paths);
 
-    let active_tokens_file = match read_theme_mode(paths) {
-        ThemeMode::Dark => paths.tokens_dark_css(),
-        ThemeMode::Light => paths.tokens_light_css(),
-    };
-    let token_defs = fs::read_to_string(&active_tokens_file)
-        .or_else(|_| fs::read_to_string(paths.tokens_css()))
-        .unwrap_or_else(|_| FALLBACK_TOKENS.to_string());
+    let token_defs = load_tokens_css(paths);
     let typography_defs = fs::read_to_string(paths.typography_css())
         .or_else(|_| fs::read_to_string("/etc/skel/.config/kanso/typography.css"))
         .unwrap_or_else(|_| FALLBACK_TYPOGRAPHY.to_string());

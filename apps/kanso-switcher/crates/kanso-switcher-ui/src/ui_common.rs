@@ -55,6 +55,17 @@ pub fn lookup_accent_rgba(area: &DrawingArea) -> (f64, f64, f64) {
     (0.208, 0.518, 0.894)
 }
 
+pub fn lookup_token_rgba(
+    area: &DrawingArea,
+    token: &str,
+    fallback: (f64, f64, f64, f64),
+) -> (f64, f64, f64, f64) {
+    area.style_context()
+        .lookup_color(token)
+        .map(|rgba| (rgba.red(), rgba.green(), rgba.blue(), rgba.alpha()))
+        .unwrap_or(fallback)
+}
+
 /// In-memory `(app_id, size_px)` `GdkPixbuf` cache so repeated `Alt+Tab` opens
 /// never re-read or re-rasterize icons from disk unless the icon theme or
 /// `.desktop` index reloads.

@@ -4,26 +4,6 @@ use gtk::{CssProvider, Settings, StyleContext, STYLE_PROVIDER_PRIORITY_USER};
 use kanso_window_menu_core::paths::{read_theme_mode, KansoWindowMenuPaths, ThemeMode};
 use std::fs;
 
-const FALLBACK_TOKENS: &str = r#"
-@define-color kanso_bg           rgba(22, 22, 22, 0.50);
-@define-color kanso_bg_elevated  rgba(32, 32, 32, 0.35);
-@define-color kanso_bg_popover   rgba(28, 28, 28, 0.50);
-@define-color kanso_bg_bar       rgba(22, 22, 22, 0.50);
-@define-color kanso_border       rgba(255, 255, 255, 0.11);
-@define-color kanso_border_hi    rgba(255, 255, 255, 0.18);
-@define-color kanso_outline      rgba(0, 0, 0, 0.00);
-@define-color kanso_shell_outline rgba(255, 255, 255, 0.11);
-@define-color kanso_top_bevel          rgba(255, 255, 255, 0.15);
-@define-color kanso_top_bevel_inactive rgba(255, 255, 255, 0.07);
-@define-color kanso_hover        rgba(255, 255, 255, 0.09);
-@define-color kanso_active       rgba(231, 154, 212, 0.24);
-@define-color kanso_accent       #e79ad4;
-@define-color kanso_accent_fg    #141414;
-@define-color kanso_fg           #f2f2f2;
-@define-color kanso_fg_muted     #a6a6a6;
-@define-color kanso_urgent       #f87171;
-"#;
-
 const FALLBACK_TYPOGRAPHY: &str = r#"
 .kanso-large-title,
 .large-title {
@@ -402,7 +382,7 @@ button.kanso-wmenu-item.kb-selected {
 }
 
 button.kanso-wmenu-item:active {
-    background-color: alpha(@kanso_fg, 0.14);
+    background-color: @kanso_pressed;
     border-color: @kanso_border_hi;
 }
 
@@ -418,14 +398,14 @@ button.kanso-wmenu-item:disabled.kb-selected {
 
 button.kanso-wmenu-item-danger:hover,
 button.kanso-wmenu-item-danger.kb-selected {
-    background-color: alpha(@kanso_urgent, 0.22);
-    border-color: alpha(@kanso_urgent, 0.48);
+    background-color: @kanso_urgent_hover;
+    border-color: @kanso_urgent_edge;
     color: @kanso_fg;
 }
 
 button.kanso-wmenu-item-danger:active {
-    background-color: alpha(@kanso_urgent, 0.32);
-    border-color: alpha(@kanso_urgent, 0.62);
+    background-color: @kanso_urgent_hover;
+    border-color: @kanso_urgent;
     color: @kanso_fg;
 }
 
@@ -456,37 +436,54 @@ separator.kanso-wmenu-sep {
 "#;
 
 fn resolve_tokens_css(paths: &KansoWindowMenuPaths) -> String {
-    let tokens_path = paths.tokens_css();
-    let Ok(raw) = fs::read_to_string(&tokens_path) else {
-        return FALLBACK_TOKENS.to_string();
+    let (skel_path, mode_file) = match read_theme_mode(paths) {
+        ThemeMode::Dark => (
+            "/etc/skel/.config/kanso/tokens-dark.css",
+            paths.kanso_dir().join("tokens-dark.css"),
+        ),
+        ThemeMode::Light => (
+            "/etc/skel/.config/kanso/tokens-light.css",
+            paths.kanso_dir().join("tokens-light.css"),
+        ),
     };
     let mut out = String::new();
-    for line in raw.lines() {
-        let trimmed = line.trim();
-        if let Some(rest) = trimmed.strip_prefix("@import") {
-            let candidate = rest
-                .trim()
-                .trim_start_matches("url(")
-                .trim_end_matches(';')
-                .trim_end_matches(')')
-                .trim()
-                .trim_matches('"')
-                .trim_matches('\'');
-            let resolved = paths.kanso_dir().join(candidate);
-            if let Ok(imported) = fs::read_to_string(&resolved) {
-                out.push_str(&imported);
-                out.push('\n');
-                continue;
-            }
+    if let Ok(base) = fs::read_to_string(skel_path) {
+        if !base.trim().is_empty() {
+            out.push_str(&base);
+            out.push('\n');
         }
-        out.push_str(line);
-        out.push('\n');
     }
-    if out.contains("@define-color") {
-        out
-    } else {
-        FALLBACK_TOKENS.to_string()
+    if let Ok(user_mode) = fs::read_to_string(&mode_file) {
+        if !user_mode.trim().is_empty() {
+            out.push_str(&user_mode);
+            out.push('\n');
+            return out;
+        }
     }
+    if let Ok(raw) = fs::read_to_string(paths.tokens_css()) {
+        for line in raw.lines() {
+            let trimmed = line.trim();
+            if let Some(rest) = trimmed.strip_prefix("@import") {
+                let candidate = rest
+                    .trim()
+                    .trim_start_matches("url(")
+                    .trim_end_matches(';')
+                    .trim_end_matches(')')
+                    .trim()
+                    .trim_matches('"')
+                    .trim_matches('\'');
+                let resolved = paths.kanso_dir().join(candidate);
+                if let Ok(imported) = fs::read_to_string(&resolved) {
+                    out.push_str(&imported);
+                    out.push('\n');
+                    continue;
+                }
+            }
+            out.push_str(line);
+            out.push('\n');
+        }
+    }
+    out
 }
 
 fn resolve_typography_css(paths: &KansoWindowMenuPaths) -> String {

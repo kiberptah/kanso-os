@@ -70,7 +70,7 @@ headerbar button.titlebutton:not(.appmenu),
     padding: 0;
     border-radius: 5px;
     background-color: transparent;
-    color: alpha(@kanso_fg, 0.90);
+    color: @kanso_fg;
     transition: background-color 150ms ease, color 150ms ease;
 }
 
@@ -86,26 +86,26 @@ headerbar button.titlebutton:not(.appmenu):first-child,
 
 headerbar button.titlebutton:not(.appmenu):hover,
 .titlebar button.titlebutton:not(.appmenu):hover {
-    background-color: alpha(currentColor, 0.14);
+    background-color: @kanso_hover;
     color: @kanso_fg;
 }
 
 headerbar button.titlebutton:not(.appmenu):active,
 .titlebar button.titlebutton:not(.appmenu):active {
-    background-color: alpha(currentColor, 0.22);
+    background-color: @kanso_pressed;
     color: @kanso_fg;
 }
 
 headerbar button.titlebutton.close:hover,
 .titlebar button.titlebutton.close:hover {
-    background-color: rgba(225, 29, 72, 0.94);
-    color: #ffffff;
+    background-color: @kanso_close_hover;
+    color: @kanso_close_fg;
 }
 
 headerbar button.titlebutton.close:active,
 .titlebar button.titlebutton.close:active {
-    background-color: rgba(190, 18, 60, 0.96);
-    color: #ffffff;
+    background-color: @kanso_close_pressed;
+    color: @kanso_close_fg;
 }
 
 placessidebar,
@@ -223,7 +223,7 @@ notebook > header {
 .thunar notebook > header > tabs > tab.reorderable-page:checked,
 .thunar notebook > header > tabs > tab:checked:hover,
 .thunar notebook > header > tabs > tab.reorderable-page:checked:hover {
-    background-color: alpha(@kanso_border_hi, 0.58);
+    background-color: @kanso_tab_selected;
     border-color: @kanso_border;
     box-shadow: none;
     color: @kanso_fg;
@@ -232,10 +232,10 @@ notebook > header {
 
 .thunar notebook > header > tabs > tab:checked:backdrop,
 .thunar notebook > header > tabs > tab.reorderable-page:checked:backdrop {
-    background-color: alpha(@kanso_border_hi, 0.42);
+    background-color: @kanso_tab_selected_inactive;
     border-color: @kanso_border;
     box-shadow: none;
-    color: alpha(@kanso_fg, 0.80);
+    color: @kanso_fg_muted;
 }
 
 .thunar notebook > header > tabs > tab button.flat {
@@ -248,22 +248,22 @@ notebook > header {
     background-color: transparent;
     background-image: none;
     box-shadow: none;
-    color: alpha(@kanso_fg_muted, 0.72);
+    color: @kanso_fg_muted;
     transition: none;
 }
 
 .thunar notebook > header > tabs > tab:checked button.flat,
 .thunar notebook > header > tabs > tab:hover button.flat {
-    color: alpha(@kanso_fg, 0.78);
+    color: @kanso_fg;
 }
 
 .thunar notebook > header > tabs > tab button.flat:hover {
-    background-color: alpha(@kanso_fg, 0.14);
+    background-color: @kanso_hover;
     color: @kanso_fg;
 }
 
 .thunar notebook > header > tabs > tab button.flat:active {
-    background-color: alpha(@kanso_fg, 0.22);
+    background-color: @kanso_pressed;
     color: @kanso_fg;
 }
 
@@ -318,23 +318,23 @@ notebook > header {
 }
 
 .thunar .kanso-pane-tab.active {
-    background-color: alpha(@kanso_border_hi, 0.58);
+    background-color: @kanso_tab_selected;
     border-color: @kanso_border;
     color: @kanso_fg;
     font-weight: 500;
 }
 
 .thunar .kanso-pane-tab.active:backdrop {
-    background-color: alpha(@kanso_border_hi, 0.42);
+    background-color: @kanso_tab_selected_inactive;
     border-color: @kanso_border;
-    color: alpha(@kanso_fg, 0.80);
+    color: @kanso_fg_muted;
 }
 
 .thunar .kanso-pane-tab.dragging,
 .thunar .kanso-pane-tab.active.dragging {
     background-color: @kanso_bg_elevated;
     border-color: @kanso_border_hi;
-    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.28);
+    box-shadow: 0 2px 8px @kanso_shadow;
     color: @kanso_fg;
     font-weight: 500;
 }
@@ -349,22 +349,22 @@ notebook > header {
     background-color: transparent;
     background-image: none;
     box-shadow: none;
-    color: alpha(@kanso_fg_muted, 0.72);
+    color: @kanso_fg_muted;
     transition: none;
 }
 
 .thunar .kanso-pane-tab.active button.kanso-pane-tab-close,
 .thunar .kanso-pane-tab.hovered button.kanso-pane-tab-close {
-    color: alpha(@kanso_fg, 0.78);
+    color: @kanso_fg;
 }
 
 .thunar .kanso-pane-tab button.kanso-pane-tab-close:hover {
-    background-color: alpha(@kanso_fg, 0.14);
+    background-color: @kanso_hover;
     color: @kanso_fg;
 }
 
 .thunar .kanso-pane-tab button.kanso-pane-tab-close:active {
-    background-color: alpha(@kanso_fg, 0.22);
+    background-color: @kanso_pressed;
     color: @kanso_fg;
 }
 
@@ -403,16 +403,16 @@ notebook > header {
 
 .thunar button.kanso-pane-tab-arrow:active:not(:disabled),
 .thunar button.kanso-pane-tab-add:active:not(:disabled) {
-    background-color: alpha(@kanso_fg, 0.16);
+    background-color: @kanso_pressed;
     color: @kanso_fg;
 }
 
 .thunar button.kanso-pane-tab-arrow:disabled {
-    color: alpha(@kanso_fg_muted, 0.35);
+    color: @kanso_fg_disabled;
 }
 
 .thunar .split-view-inactive-pane .view {
-    background-color: alpha(@kanso_bg, 0.35);
+    background-color: @kanso_bg_recessed;
 }
 
 /* Kanso standalone right-hand file preview pane (does not affect embedded bottom-left thumbnail) */
@@ -452,7 +452,7 @@ notebook > header {
 
 .thunar .kanso-preview-text-snippet,
 .thunar .kanso-preview-text-snippet text {
-    color: alpha(@kanso_fg, 0.90);
+    color: @kanso_fg;
 }
 
 .thunar .kanso-preview-text-snippet.kanso-preview-text-empty,
@@ -505,16 +505,8 @@ notebook > header {
     color: @kanso_fg;
 }
 
-/* Translucent selection & hover tokens shared with patched Thunar views */
-@define-color kanso_thunar_selected_bg          alpha(@kanso_accent, 0.22);
-@define-color kanso_thunar_selected_hover_bg    alpha(@kanso_accent, 0.25);
-@define-color kanso_thunar_selected_bg_backdrop alpha(@kanso_accent, 0.14);
-@define-color kanso_thunar_hover_bg             alpha(@kanso_accent, 0.20);
-@define-color kanso_thunar_hover_bg_backdrop    alpha(@kanso_accent, 0.12);
-
-/* Translucent alpha multipliers for user-applied folder/file highlight backgrounds */
-@define-color kanso_thunar_highlight_alpha          rgba(0, 0, 0, 0.25);
-@define-color kanso_thunar_highlight_alpha_backdrop rgba(0, 0, 0, 0.16);
+/* Per-mode translucent Thunar selection, hover & highlight alpha tokens are defined in
+ * tokens-dark.css / tokens-light.css (managed atomically by kanso-settings). */
 
 /* Thunar file & sidebar rows: +1px vertical pitch with a 1px transparent gap between hover/selection highlights */
 .thunar .standard-view treeview.view,
@@ -533,23 +525,23 @@ notebook > header {
     background-clip: padding-box;
 }
 
-/* Thunar file & sidebar hover/selection highlighters follow @kanso_accent */
+/* Thunar file & sidebar hover/selection highlighters follow per-mode @kanso_thunar_* tokens */
 .thunar .standard-view treeview.view:not(:selected):hover {
-    background-color: alpha(@kanso_accent, 0.20);
+    background-color: @kanso_thunar_hover_bg;
 }
 
 .thunar .standard-view treeview.view:backdrop:not(:selected):hover {
-    background-color: alpha(@kanso_accent, 0.12);
+    background-color: @kanso_thunar_hover_bg_backdrop;
 }
 
 .thunar .sidebar treeview.view:not(:selected):hover,
 .thunar .shortcuts-pane treeview.view:not(:selected):hover {
-    background-color: alpha(@kanso_accent, 0.18);
+    background-color: @kanso_thunar_hover_bg;
 }
 
 .thunar .sidebar treeview.view:backdrop:not(:selected):hover,
 .thunar .shortcuts-pane treeview.view:backdrop:not(:selected):hover {
-    background-color: alpha(@kanso_accent, 0.10);
+    background-color: @kanso_thunar_hover_bg_backdrop;
 }
 
 .thunar .standard-view .view:selected,
@@ -558,14 +550,14 @@ notebook > header {
 .thunar .sidebar treeview.view:selected:focus,
 .thunar .shortcuts-pane treeview.view:selected,
 .thunar .shortcuts-pane treeview.view:selected:focus {
-    background-color: alpha(@kanso_accent, 0.22);
+    background-color: @kanso_thunar_selected_bg;
     color: @kanso_fg;
 }
 
 .thunar .standard-view .view:selected:hover,
 .thunar .sidebar treeview.view:selected:hover,
 .thunar .shortcuts-pane treeview.view:selected:hover {
-    background-color: alpha(@kanso_accent, 0.25);
+    background-color: @kanso_thunar_selected_hover_bg;
     color: @kanso_fg;
 }
 
@@ -573,18 +565,18 @@ notebook > header {
 .thunar .standard-view treeview.view:selected:not(:backdrop),
 .thunar .standard-view treeview.view:selected:focus:not(:backdrop) {
     background-color: transparent;
-    background-image: image(alpha(@kanso_accent, 0.22));
+    background-image: image(@kanso_thunar_selected_bg);
 }
 
 .thunar .standard-view treeview.view:selected:hover:not(:backdrop) {
     background-color: transparent;
-    background-image: image(alpha(@kanso_accent, 0.25));
+    background-image: image(@kanso_thunar_selected_hover_bg);
 }
 
 .thunar .standard-view .view:selected:backdrop,
 .thunar .sidebar treeview.view:selected:backdrop,
 .thunar .shortcuts-pane treeview.view:selected:backdrop {
-    background-color: alpha(@kanso_accent, 0.14);
+    background-color: @kanso_thunar_selected_bg_backdrop;
     background-image: none;
     color: @kanso_fg;
 }

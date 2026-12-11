@@ -1,4 +1,5 @@
 @import url("file:///usr/share/themes/adw-gtk3-dark/gtk-4.0/gtk.css");
+@import url("file:///etc/skel/.config/kanso/tokens-dark.css");
 @import url("../../../../../.config/kanso/tokens-dark.css");
 @import url("../../../../../.config/kanso/gtk-4.0.css");
 @import url("../../../../../.config/kanso/geometry.css");
