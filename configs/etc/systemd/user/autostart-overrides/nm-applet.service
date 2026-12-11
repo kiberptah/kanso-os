@@ -1,0 +1,9 @@
+# Kanso OS — Suppress duplicate /etc/xdg/autostart/nm-applet.desktop launch when
+# kanso-nm-applet.service manages the NetworkManager system tray applet.
+[Unit]
+Description=NetworkManager Applet (superseded by kanso-nm-applet.service)
+ConditionPathExists=!/usr/lib/systemd/user/kanso-nm-applet.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/true

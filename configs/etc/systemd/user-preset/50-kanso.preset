@@ -2,3 +2,4 @@
 enable oo7-daemon.service
 enable kanso-appimage-prune.path
 enable kanso-desktop-activation-sync.path
+enable xdg-user-dirs.service

@@ -20,7 +20,7 @@
 * **Calamares Scope Boundary (v1 MVP vs. v2+):**
   * **v1 MVP:** Standard Calamares flow only (`welcome`, `locale`, `keyboard`, `partition` with 2 GB ESP + Btrfs/LUKS2, `users`, offline `unpackfs`, custom `greetd` + automatic `lspci` GPU + live-cleanup jobs, `initcpio`, `bootloader`). Zero custom QML UI pages in v1.
   * **v2+:** Custom QML chooser pages (`packagechooserq`) for shell presets, Acrylic blur intensity, optional Office/Gaming/Distrobox bundles, and any deferred legacy GPU options—only after the v1 ISO builds, boots, and installs cleanly.
-* **Unified Settings Hub (`kanso-settings`) & Essential System Utilities:** Fill essential missing system-settings pieces immediately with lightweight, DE-agnostic existing tools (`wdisplays` + `kanshi` for multi-monitor layout & hotplug persistence; `power-profiles-daemon` for power profiles). Consolidate Kanso's custom GUIs into a single standalone GTK3/Rust hub app (**`kanso-settings`**, zero GNOME/KDE deps) starting with **System Updates** and **Appearance & Acrylic** (wrapping `kanso-theme-toggle` and live Wayfire shader controls), providing sidebar quick-launch links to existing standalone tools from day one, and gradually adding native pages for Power/Idle, Region/Time, Users, and About.
+* **Unified Settings Hub (`kanso-settings`) & Essential System Utilities:** Consolidate Kanso's custom GUIs into a single standalone GTK3/Rust hub app (**`kanso-settings`**, zero GNOME/KDE deps) covering **Displays** (native `wlr-output-management` arrangement/scaling/VRR replacing `wdisplays`, paired with `kanshi` for hotplug persistence), **Sound**, **System Updates**, and **Appearance & Acrylic** (wrapping `kanso-theme-toggle` and live Wayfire shader controls), alongside lightweight DE-agnostic services (`power-profiles-daemon` for power profiles) and sidebar links to standalone utilities, gradually adding native pages for Power/Idle, Region/Time, Users, Default Apps, and About.
 * **Agentic Development & Batched Release Pipeline:** The monorepo is engineered for mostly autonomous AI patching, maintenance, and building without babysitting using a **2-Tier Batched Pipeline**: per-feature prompts/PRs run fast unit tests, schema/dependency lints, and affected-package-only chroot builds (keeping `main` always build-ready without rebuilding the full ISO per commit), while full ISO builds and version/snapshot bumps are **batched** on schedule or on-demand.
 
 ---
@@ -96,21 +96,23 @@
 | `xdg-desktop-portal` | Official | Core portal broker for sandboxed apps and Flatpaks. |
 | `xdg-desktop-portal-wlr` | Official | Screen sharing and screenshot backend for wlroots-based compositors. |
 | `xdg-desktop-portal-gtk` | Official | Native GTK file picker dialogs and theme/dark-mode portal hints. |
+| `xdg-user-dirs` | Official | Creates and maintains `~/.config/user-dirs.dirs` (`xdg-user-dirs.service` + early `kanso-session` initialization) so GLib and Flatpak `xdg-download`/`xdg-*` bind-mounts resolve on first login. |
+| `xdg-terminal-exec` | Official | Freedesktop default terminal launcher (`/etc/xdg/xdg-terminals.list` -> `foot.desktop`, paired with `TERMINAL=foot`) so GLib/GIO `Terminal=true` apps launch Kanso's default terminal cleanly. |
 | `xfce-polkit` | Custom Repo (Pinned Upstream) | Lightweight GTK3 privilege elevation prompt (`packages/xfce-polkit/`, matches Thunar's toolkit without GNOME/KDE deps; also elevates Calamares in the live ISO). |
 
 ### File Management
 | Package | Source | Purpose & Notes |
 | :--- | :--- | :--- |
-| `thunar` | Official | Primary file manager. |
+| `thunar` | Official | Primary file manager (pinned as `inode/directory=thunar.desktop` in `/etc/xdg/mimeapps.list`). |
 | `thunar-volman` | Official | Automatic handling of removable drives and media. |
 | `thunar-archive-plugin` + `xarchiver` | Official | Right-click archive extraction/creation without pulling in GNOME File Roller. |
-| `gvfs` & `gvfs-mtp` | Official | Required for functional Trash, USB mounting, network shares, and phone MTP access. |
+| `gvfs`, `gvfs-mtp` & `gvfs-smb` | Official | Required for functional Trash, USB mounting, SMB/Windows network shares, and phone MTP access. |
 | `tumbler` & `ffmpegthumbnailer` | Official | Image and video thumbnail generation in Thunar. |
 
 ### Displays, Audio, Power, Bluetooth & Networking
 | Package | Source | Purpose & Notes |
 | :--- | :--- | :--- |
-| `wdisplays` | Official | Lightweight GTK GUI over `wlr-output-management` for monitor arrangement, resolution, refresh rate, and scaling on Wayfire (exports profiles to `kanshi`). |
+| `kanso-settings` (`--page displays`) | Custom Repo (GTK3 / Rust) | Native `wlr-output-management` display manager (multi-monitor arrangement, resolution, refresh rate, HiDPI scaling, VRR, and live `kanshi` profile sync, replacing `wdisplays`). |
 | `kanshi` | Official | Background Wayland output profile daemon autostarted by Wayfire so multi-monitor and hotplug layouts persist across reboots. |
 | `power-profiles-daemon` | Official | Lightweight D-Bus power profile manager (Performance / Balanced / Power Saver) with zero GNOME/KDE dependencies. |
 | `pipewire`, `pipewire-alsa`, `pipewire-pulse`, `pipewire-jack` | Official | Complete low-latency audio server replacing PulseAudio and JACK. |
@@ -128,7 +130,7 @@
 | `zathura` + `zathura-pdf-mupdf` | Official | Fast, minimal PDF/document viewer. |
 | `mousepad` | Official | Lightweight GTK3 text editor and quick notepad. |
 | `galculator` | Official | Standalone GTK3 scientific/basic calculator. |
-| `foot` | Official | Fast, lightweight Wayland-native terminal emulator (clean C codebase) used as the v1 default terminal (Wayfire shortcuts, Xfce/Exo `TerminalEmulator`, and Thunar "Open Terminal Here"); **planned to be replaced with a custom Kanso terminal (`kanso-terminal`) in a future release**. |
+| `foot` | Official | Fast, lightweight Wayland-native terminal emulator (clean C codebase) used as the v1 default terminal (Wayfire shortcuts, `/etc/xdg/xdg-terminals.list` via `xdg-terminal-exec`, `TERMINAL=foot`, Xfce/Exo `TerminalEmulator`, and Thunar "Open Terminal Here"); **planned to be replaced with a custom Kanso terminal (`kanso-terminal`) in a future release**. |
 | `imv` | Official | Minimal Wayland-native image viewer. |
 | `mpv` | Official | Lightweight media player with native NVIDIA VA-API/NVDEC hardware decoding. |
 | `grim`, `slurp`, `satty` | Official | Wayland screenshot capture (`grim`/`slurp`) and fast annotation editor (`satty`). |
@@ -535,18 +537,23 @@ To keep autonomous agents reliable and prevent silent drift:
 ### Stage 6 — Autonomous Tier 2 Batched Release & Update Pipeline (Personal/Dev)
 * **Goal:** Close the zero-babysitting maintenance loop so PRs batch on `main` and cut verified releases on schedule or on demand.
 * **Deliverables:**
-  * Implement `scripts/smoke-test-vm.sh` (unattended fresh UEFI install + `N-1 → N` upgrade gate asserting `greetd` → Wayfire startup, GLSL shader compile, zero failed `systemd` units, `checkrebuild`, and zero KDE remnants).
+  * Implement `scripts/smoke-test-vm.sh` (unattended fresh UEFI install + `N-1 → N` upgrade gate across unencrypted Btrfs and LUKS2+Btrfs, dual kernels `linux` + `linux-lts`, asserting `greetd` → Wayfire startup, GLSL shader compile, zero failed `systemd` units, `checkrebuild`, zero KDE remnants, and an ESP + Btrfs snapshot recovery drill).
+  * Include automated **first-login XDG & app-interop checks** in `smoke-test-vm.sh`: `~/.config/user-dirs.dirs` populated, `xdg-desktop-autostart.target` active with zero duplicate applets (`blueman`, `nm-applet`, `xfce-polkit`), Flatpak `xdg-download` bind-mount + portal `OpenDirectory` / `FileManager1` reveal, `xdg-terminal-exec` / GLib `Terminal=true` launch, secret storage (`oo7`), and passworded `kanso-lock --sleep` suspend/resume lock verification.
   * Implement `scripts/ai-audit.py` (Arch News RSS, ASAs/CVEs, `pacman -Qu` diff triage & release-note drafting) and a batched `cut-release` workflow that aggregates `.changes/`, bumps `snapshot.env` + `pkgver`/`pkgrel`, rebuilds affected packages, and cuts a single ISO per batch.
 * **Exit Gate:** A full `N-1 → N` batched snapshot bump runs unattended in VM verification and cleanly upgrades a real hardware install via `kanso-settings --page updates`.
 
 ### Stage 7 — v2+ Installer Extensibility & Public Release Graduation
 * **Goal:** Expand optional features and graduate existing Personal/Dev installs to public infrastructure with zero reinstalls.
 * **Deliverables:**
+  * **Hard Pre-Public-Release Gate — Trusted Package Signing (`kanso-keyring`):** Replace `SigLevel = Optional TrustAll` in `packages/kanso-repo-config/kanso-repo.conf` with GPG-signed `[kanso]` packages and repo databases + `kanso-keyring` before distributing builds to external users (verified by accepting signed updates and rejecting unsigned/untrusted `[kanso]` packages on a clean install).
+  * **Everyday Hardware & Localization Decisions (v1.x / Settings):**
+    * *Driverless Printing (`cups` + `ipp-usb` + `nss-mdns`, ~7.5 MiB download):* Decide whether to ship socket-activated (`cups.socket`, zero idle RAM) by default in v1.x or expose as a one-click install/toggle + printer page in `kanso-settings` (keeping vendor-specific printer/scanner stacks optional).
+    * *CJK Font Coverage (`noto-fonts-cjk`, ~189 MiB download / ~299 MiB installed):* Keep out of the default ISO to avoid ~190 MB bloat while evaluating on-demand installation via `kanso-settings` Region & Language (`kanso-locale-helper`) when a CJK locale or input layout is selected (or shipping on ISO if targeting global markets out of the box).
   * Add v2+ Calamares `packagechooserq` (QML) pages (optional shell presets, Acrylic intensity presets, Office/Gaming/Distrobox bundles, optional legacy NVIDIA).
   * Expand `kanso-settings` with native v1.2+ pages (Power & Idle via `power-profiles-daemon` + `swayidle`, Date/Time/Region/Keyboard, Users / Accounts & Password Management & Default Apps, About Kanso OS), and run live end-to-end `kanso-lock --sleep` suspend/resume lock verification once password management UI is in place.
   * Expand `kanso-launcher` per `apps/kanso-launcher/SPEC.md` roadmap (read-only clipboard history watcher paired with Wayfire's compositor persistence buffer, power/session controls, instant search & built-in math calculator, custom categories, and Windows 10 grid / desktop-style free-placement layouts).
-  * Build a custom Wayland-native **Kanso terminal (`kanso-terminal`)** to replace `foot` across Wayfire keybindings, `xfce4/helpers.rc`, and Thunar's "Open Terminal Here" action.
+  * Build a custom Wayland-native **Kanso terminal (`kanso-terminal`)** to replace `foot` across Wayfire keybindings, `/etc/xdg/xdg-terminals.list`, `TERMINAL`, `xfce4/helpers.rc`, and Thunar's "Open Terminal Here" action.
   * Complete **Phase B Light Theme Artistic Polish** (deferred from Stage 2 once Dark theme settles: final Light Acrylic shader/opacity/shadow tuning across wallpaper brightnesses, remaining `KansoAcrylicLight.svg` Qt widget artwork recoloring, and full Light-mode visual QA across all native/GTK/Qt apps).
   * Transition the bootloader on the existing 2 GB ESP to **Limine + `limine-snapper-sync` + `btrfs-overlayfs`** for boot-menu snapshot rollback.
-  * Migrate `kanso-mirrorlist` / `kanso-repo-config` (via normal package update, zero reinstalls) from ALA + GitHub to self-hosted staged Arch mirrors (`testing` → `stable`), add the fast-track `[kanso-security]` overlay, automate the CI/AI fail-closed release gate, introduce `kanso-keyring` GPG signing + signed JSON release manifests, ship `apps/kanso-migrate/` for non-destructive config migrations, and evaluate optional Secure Boot.
+  * Migrate `kanso-mirrorlist` / `kanso-repo-config` (via normal package update, zero reinstalls) from ALA + GitHub to self-hosted staged Arch mirrors (`testing` → `stable`), add the fast-track `[kanso-security]` overlay, automate the CI/AI fail-closed release gate, ship signed JSON release manifests alongside `kanso-keyring`, ship `apps/kanso-migrate/` for non-destructive config migrations, and evaluate optional Secure Boot.
 * **Exit Gate:** Existing Stage 6 installs migrate seamlessly to public signed mirrors via a single standard update—no reinstalls required.

@@ -1,0 +1,9 @@
+# Kanso OS — Suppress duplicate /etc/xdg/autostart/blueman.desktop launch when
+# kanso-blueman.service manages the Blueman system tray applet.
+[Unit]
+Description=Blueman Applet (superseded by kanso-blueman.service)
+ConditionPathExists=!/usr/lib/systemd/user/kanso-blueman.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/true

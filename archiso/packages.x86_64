@@ -76,6 +76,8 @@ swayidle
 xdg-desktop-portal
 xdg-desktop-portal-wlr
 xdg-desktop-portal-gtk
+xdg-user-dirs
+xdg-terminal-exec
 polkit
 xfce-polkit
 oo7
@@ -87,6 +89,7 @@ thunar-archive-plugin
 xarchiver
 gvfs
 gvfs-mtp
+gvfs-smb
 tumbler
 ffmpegthumbnailer
 

@@ -2,6 +2,7 @@
 # User overrides in ~/.config/mimeapps.list always take precedence.
 
 [Default Applications]
+inode/directory=thunar.desktop
 application/vnd.appimage=kanso-appimage.desktop
 application/x-iso9660-appimage=kanso-appimage.desktop
 application/vnd.flatpak.ref=kanso-flatpak.desktop

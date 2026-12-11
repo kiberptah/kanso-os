@@ -1,0 +1,3 @@
+# Kanso OS — System-wide Default Terminal Emulator (xdg-terminal-exec)
+# Users can override per-user in ~/.config/xdg-terminals.list.
+foot.desktop

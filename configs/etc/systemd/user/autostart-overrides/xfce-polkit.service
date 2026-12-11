@@ -1,0 +1,9 @@
+# Kanso OS — Suppress duplicate /etc/xdg/autostart/xfce-polkit.desktop launch when
+# kanso-polkit.service manages the Polkit authentication agent.
+[Unit]
+Description=Xfce Polkit Authentication Agent (superseded by kanso-polkit.service)
+ConditionPathExists=!/usr/lib/systemd/user/kanso-polkit.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/true
