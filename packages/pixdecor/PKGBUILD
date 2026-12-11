@@ -3,7 +3,7 @@
 pkgname=pixdecor
 _commit='d74909d3056565a8f2cbfbc33c6951960d486e63'
 pkgver=0.11.0.d74909d
-pkgrel=21
+pkgrel=22
 pkgdesc='Wayfire window decoration plugin for customizable titlebars, shadows, rounded corners, and symbolic SVG icons'
 arch=('x86_64')
 url='https://github.com/soreau/pixdecor'
@@ -46,6 +46,7 @@ source=(
   'titlebar-modifier-move-prepare.patch'
   'titlebar-right-click-menu.patch'
   'resize-handle-outer-grab.patch'
+  'smooth-rounded-bevel.patch'
 )
 sha256sums=(
   'SKIP'
@@ -66,6 +67,7 @@ sha256sums=(
   'b9dcc56d566c07f568106dbbbb8ad052699a1895effb9b367c4c473d7a22e397'
   '978b21cf53af67ec1dbfe174fc83718f6d9b8fe062093c18a9d284b91fc3e3b0'
   'e8f4a08330ae7c0999a780bce64335bdddf9f769cd768bbb5bb54a498234c59f'
+  '008ce57c1b3b1d804cd29f0a5b17752fb9e8ba6f5373112ad0c8cbf6381653b8'
 )
 
 prepare() {
@@ -87,6 +89,7 @@ prepare() {
   patch -Np1 -i "${srcdir}/titlebar-modifier-move-prepare.patch"
   patch -Np1 -i "${srcdir}/titlebar-right-click-menu.patch"
   patch -Np1 -i "${srcdir}/resize-handle-outer-grab.patch"
+  patch -Np1 -i "${srcdir}/smooth-rounded-bevel.patch"
 }
 
 build() {

@@ -1,0 +1,1 @@
+Improve `pixdecor` rounded-corner top light bevel anti-aliasing on 1× (1080p) displays by adding 4-tap RGSS supersampling, eliminating outer `inside²` double-AA, and replacing the pinching shifted-box crescent with a normal-weighted, physical-pixel feathered specular rim (`pixdecor` `pkgrel=22`).

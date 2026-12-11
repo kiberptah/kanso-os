@@ -1,0 +1,127 @@
+diff --git a/src/rounded-corners.hpp b/src/rounded-corners.hpp
+index 72fdc6a..c5c4b61 100644
+--- a/src/rounded-corners.hpp
++++ b/src/rounded-corners.hpp
+@@ -68,6 +68,47 @@ float sd_rounded_box(vec2 p, vec2 half_size, float r)
+     return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;
+ }
+ 
++float top_bevel_up_factor(vec2 p, vec2 half_size, float r)
++{
++    if (p.y >= 0.0)
++    {
++        return 0.0;
++    }
++
++    vec2 inner = max(half_size - vec2(r), vec2(0.0));
++    vec2 q = abs(p) - inner;
++    if (q.x > 0.0 && q.y > 0.0)
++    {
++        return q.y / max(length(q), 0.0001);
++    }
++
++    return (q.y > q.x) ? 1.0 : 0.0;
++}
++
++vec2 eval_corner_and_bevel_tap(vec2 p, vec2 half_size, float r, float sub_aa,
++    bool has_bevel, float pad_inset, vec2 pad_half, float pad_r, float bevel_w, float feather)
++{
++    float s = sd_rounded_box(p, half_size, r);
++    float cov = 1.0 - smoothstep(-sub_aa, sub_aa, s);
++    float bev = 0.0;
++
++    if (has_bevel)
++    {
++        float s_pad = (pad_inset > 0.001) ? sd_rounded_box(p, pad_half, pad_r) : s;
++        float up = top_bevel_up_factor(p, pad_half, pad_r);
++        if (up > 0.001)
++        {
++            float depth = -s_pad;
++            float rad = 1.0 - smoothstep(bevel_w - feather, bevel_w + feather, depth);
++            float ang = up * sqrt(up);
++            float outer_clip = (pad_inset > 0.001) ? (1.0 - smoothstep(-sub_aa, sub_aa, s_pad)) : 1.0;
++            bev = rad * ang * outer_clip;
++        }
++    }
++
++    return vec2(cov, bev);
++}
++
+ float erfc_approx(float x)
+ {
+     float xc = clamp(x, -6.0, 6.0);
+@@ -86,29 +127,55 @@ void main()
+     float sdf = sd_rounded_box(rel, inner_rect.zw, r);
+ 
+     float aa = max(aa_width, 0.05);
+-    float inside = 1.0 - smoothstep(-aa, aa, sdf);
++    float px = aa * 2.0;
++    float sub_aa = 0.45 * px;
++
++    float pad_inset = (outline_width > 0.001 && outline_color.a > 0.001) ? outline_width : 0.0;
++    vec2 pad_half = inner_rect.zw - vec2(pad_inset);
++    float pad_r = (pad_half.x > 0.0 && pad_half.y > 0.0)
++        ? clamp(r - pad_inset, 0.0, min(pad_half.x, pad_half.y))
++        : 0.0;
++    bool has_bevel = (top_bevel_width > 0.001 && top_bevel_color.a > 0.001 &&
++        pad_half.x > 0.0 && pad_half.y > 0.0);
++    float bevel_feather = has_bevel
++        ? min(max(top_bevel_width * 0.65, 0.25 * px), 1.0 * px)
++        : 0.0;
++
++    float rgss_in = has_bevel
++        ? (pad_inset * 1.5 + top_bevel_width + bevel_feather + 1.5 * px)
++        : (1.5 * px);
++
++    float inside = (sdf < 0.0) ? 1.0 : 0.0;
++    float bevel_mask = 0.0;
++
++    // 4-tap rotated-grid supersampling (RGSS) across the outer rounded perimeter
++    // and inset top bevel band eliminates 1x/1080p stair-stepping and pinching
++    // crescent artifacts while keeping HiDPI edges crisp.
++    if (sdf > -rgss_in && sdf < 1.5 * px)
++    {
++        vec2 acc = vec2(0.0);
++        acc += eval_corner_and_bevel_tap(rel + vec2(-0.125, -0.375) * px,
++            inner_rect.zw, r, sub_aa, has_bevel, pad_inset, pad_half, pad_r, top_bevel_width, bevel_feather);
++        acc += eval_corner_and_bevel_tap(rel + vec2( 0.375, -0.125) * px,
++            inner_rect.zw, r, sub_aa, has_bevel, pad_inset, pad_half, pad_r, top_bevel_width, bevel_feather);
++        acc += eval_corner_and_bevel_tap(rel + vec2(-0.375,  0.125) * px,
++            inner_rect.zw, r, sub_aa, has_bevel, pad_inset, pad_half, pad_r, top_bevel_width, bevel_feather);
++        acc += eval_corner_and_bevel_tap(rel + vec2( 0.125,  0.375) * px,
++            inner_rect.zw, r, sub_aa, has_bevel, pad_inset, pad_half, pad_r, top_bevel_width, bevel_feather);
++        inside = acc.x * 0.25;
++        bevel_mask = acc.y * 0.25;
++    }
+ 
+     // Composite the inset top-edge specular light bevel inside the window
+-    // perimeter (and inside the 1px outer outline when active) so the bevel
+-    // wraps smoothly around both top rounded corners and tapers cleanly to
+-    // zero at the vertical sides with zero side/bottom edge leakage.
++    // perimeter (and inside the 1px outer outline when active) BEFORE applying
++    // the outer rounded-corner coverage mask once so anti-aliased corner pixels
++    // never suffer double-AA attenuation.
+     vec4 body = src;
+-    if (top_bevel_width > 0.001 && top_bevel_color.a > 0.001)
++    if (bevel_mask > 0.0001)
+     {
+-        float pad_inset = (outline_width > 0.001 && outline_color.a > 0.001) ? outline_width : 0.0;
+-        vec2 pad_half = inner_rect.zw - vec2(pad_inset);
+-        if (pad_half.x > 0.0 && pad_half.y > 0.0)
+-        {
+-            float pad_r = clamp(r - pad_inset, 0.0, min(pad_half.x, pad_half.y));
+-            float sdf_pad = sd_rounded_box(rel, pad_half, pad_r);
+-            float sdf_pad_shifted = sd_rounded_box(rel - vec2(0.0, top_bevel_width), pad_half, pad_r);
+-            float in_pad = 1.0 - smoothstep(-aa, aa, sdf_pad);
+-            float in_shifted = 1.0 - smoothstep(-aa, aa, sdf_pad_shifted);
+-            float bevel_mask = max(0.0, in_pad - in_shifted);
+-            float tba = top_bevel_color.a * bevel_mask;
+-            vec4 tb_premul = vec4(top_bevel_color.rgb * tba, tba);
+-            body = tb_premul + body * (1.0 - tb_premul.a);
+-        }
++        float tba = top_bevel_color.a * bevel_mask;
++        vec4 tb_premul = vec4(top_bevel_color.rgb * tba, tba);
++        body = tb_premul + body * (1.0 - tb_premul.a);
+     }
+ 
+     // Composite the crisp rounded inner outline over the window surface BEFORE
