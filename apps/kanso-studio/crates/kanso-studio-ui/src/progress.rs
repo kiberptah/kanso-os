@@ -52,6 +52,7 @@ fn paint(
     cr: &cairo::Context,
     seconds: f64,
     spinner: bool,
+    gradient: bool,
 ) -> Result<(), cairo::Error> {
     let w = f64::from(area.allocated_width());
     let h = f64::from(area.allocated_height());
@@ -71,15 +72,19 @@ fn paint(
         let (start, width, squeeze) = pulse(seconds);
         let x = h / 2. + (w - h) * start;
         let length = (w - h) * width;
-        let shine = cairo::LinearGradient::new(x, 0., x + length, 0.);
-        let peak = 0.5 + 0.5 * squeeze;
-        let bright = color.green() > 0.5;
-        for i in 0..=48 {
-            let at = f64::from(i) / 48.;
-            let level = 1. - (at - peak).abs() / peak.max(1. - peak);
-            shine.add_color_stop_rgba(at, rgb.0, rgb.1, rgb.2, fade(level, bright));
+        if gradient {
+            let shine = cairo::LinearGradient::new(x, 0., x + length, 0.);
+            let peak = 0.5 + 0.5 * squeeze;
+            let bright = color.green() > 0.5;
+            for i in 0..=48 {
+                let at = f64::from(i) / 48.;
+                let level = 1. - (at - peak).abs() / peak.max(1. - peak);
+                shine.add_color_stop_rgba(at, rgb.0, rgb.1, rgb.2, fade(level, bright));
+            }
+            cr.set_source(&shine)?;
+        } else {
+            cr.set_source_rgb(rgb.0, rgb.1, rgb.2);
         }
-        cr.set_source(&shine)?;
         cr.set_line_width(h);
         cr.move_to(x, h / 2.);
         cr.line_to(x + length, h / 2.);
@@ -115,6 +120,22 @@ pub fn page() -> gtk::Box {
     let segment = styled(gtk::DrawingArea::new(), "studio-pulse");
     segment.set_height_request(8);
     segment.set_valign(gtk::Align::Center);
+    let gradient = styled(crate::settings::toggle(true), "studio-switch");
+    gradient.set_valign(gtk::Align::Center);
+    let caption = label("Segment gradient", "kanso-body");
+    caption.set_mnemonic_widget(Some(&gradient));
+    if let Some(a) = gradient.accessible() {
+        a.set_name("Segment gradient");
+    }
+    let faded = Rc::new(Cell::new(true));
+    let enabled = faded.clone();
+    let preview = segment.downgrade();
+    gradient.connect_active_notify(move |switch| {
+        enabled.set(switch.is_active());
+        if let Some(area) = preview.upgrade() {
+            area.queue_draw();
+        }
+    });
     let arc = styled(gtk::DrawingArea::new(), "studio-arc");
     arc.set_size_request(32, 32);
     for (name, area, spinner) in [("Indeterminate", &segment, false), ("Spinner", &arc, true)] {
@@ -132,8 +153,9 @@ pub fn page() -> gtk::Box {
         panel.add(&line);
         samples.add(&panel);
         let time = elapsed.clone();
+        let faded = faded.clone();
         area.connect_draw(move |area, cr| {
-            let _ = paint(area, cr, time.get(), spinner);
+            let _ = paint(area, cr, time.get(), spinner, faded.get());
             glib::Propagation::Stop
         });
     }
@@ -144,6 +166,9 @@ pub fn page() -> gtk::Box {
     let restart = button("Restart", Action::Quiet);
     controls.add(&pause);
     controls.add(&restart);
+    caption.set_margin_start(GAP);
+    controls.add(&caption);
+    controls.add(&gradient);
     page.add(&controls);
     page.add(&supporting(
         "These examples loop together. Pause to compare their shapes.",

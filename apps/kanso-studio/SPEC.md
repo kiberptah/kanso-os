@@ -250,6 +250,8 @@ The moving segment fades smoothly to clear on both sides. At each end,
 the leading edge stops while the trailing edge catches up. The segment
 contracts from 46% to 7.5% of the track, holds for 100 ms and stretches
 away before leaving the edge.
+Segment gradient starts on. Turn it off to compare a solid accent segment
+at the same position, including while paused. Restart preserves this choice.
 Pause freezes all three. Resume continues from the same frame and Restart
 starts a fresh cycle even while paused. With GTK animations disabled,
 the preview waits for Resume. All operations are simulated.

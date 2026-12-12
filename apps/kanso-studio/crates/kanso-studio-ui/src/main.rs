@@ -792,7 +792,12 @@ mod tests {
         assert_eq!(pause.label().as_deref(), Some("Resume"));
         let restart = press(key::Tab).downcast::<gtk::Button>().unwrap();
         assert_eq!(restart.label().as_deref(), Some("Restart"));
+        let gradient = press(key::Tab).downcast::<gtk::Switch>().unwrap();
+        assert!(gradient.is_active());
+        gradient.set_active(false);
+        assert_eq!(pause.label().as_deref(), Some("Resume"));
         restart.emit_clicked();
+        assert!(!gradient.is_active());
         assert_eq!(pause.label().as_deref(), Some("Pause"));
         let open = choose("overlays");
         let dismiss = press(key::Down);
