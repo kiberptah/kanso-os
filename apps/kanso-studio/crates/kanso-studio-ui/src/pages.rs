@@ -124,6 +124,7 @@ fn sound(gradients: &Lab) -> Box {
     extra.add(&setting("Left / right balance", &slider(50., "Balance")));
     extra.add(&setting("Mono audio", &toggle(false)));
     advanced.add(&extra);
+    crate::focus::side_mark(&advanced);
     options.add(&advanced);
     page.add(&options);
     page.add(&supporting(
@@ -183,6 +184,7 @@ fn foundations() -> Box {
         line.pack_start(&body(title), true, true, 0);
         let token = label(&format!("@{name}"), "kanso-monospace ku-muted");
         token.set_selectable(true);
+        crate::focus::side_mark(&token);
         line.add(&token);
         colors.add(&line);
     }
@@ -315,7 +317,7 @@ fn buttons() -> Box {
             let b = button("Action", action);
             b.set_can_focus(false);
             if flag == gtk::StateFlags::FOCUSED {
-                // GTK only paints a native outline on the widget holding keyboard focus.
+                // Show the real action cue without adding a tab stop.
                 b.style_context().add_class("studio-focus-sample");
             } else {
                 b.set_state_flags(flag, false);
@@ -379,16 +381,17 @@ fn selection(gradients: &Lab) -> Box {
     for name in ["Messages", "Reminders", "System events"] {
         let check = gtk::CheckButton::with_label(name);
         check.set_active(name != "Reminders");
+        crate::focus::side_mark(&check);
         multi.add(&check);
     }
     page.add(&multi);
     let radio = section("Playback");
     let first = gtk::RadioButton::with_label("Play immediately");
-    radio.add(&first);
-    radio.add(&gtk::RadioButton::with_label_from_widget(
-        &first,
-        "Wait for confirmation",
-    ));
+    let wait = gtk::RadioButton::with_label_from_widget(&first, "Wait for confirmation");
+    for choice in [first, wait] {
+        crate::focus::side_mark(&choice);
+        radio.add(&choice);
+    }
     page.add(&radio);
     page
 }
@@ -472,6 +475,7 @@ fn lab(buffer: &TextBuffer, gradients: &Lab) -> Box {
 #[cfg(test)]
 pub fn verify_mute() {
     let line = volume();
+    crate::focus::verify_coverage(line.upcast_ref());
     let children = line.children();
     let mute = children[0].clone().downcast::<gtk::Button>().unwrap();
     let level = children[1].clone().downcast::<gtk::Scale>().unwrap();

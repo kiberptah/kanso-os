@@ -37,6 +37,32 @@ use `kanso-studio --page lab --css /path/to/experiment.css`. The app watches
 the shared CSS inputs and that file, including atomic replacements. Click the
 text percentage to return to the original font size.
 
+## Keyboard focus
+
+Keyboard navigation shows a short mark beside the focused row or gradient
+sample. Use Ctrl+Up/Down to move the mark independently of selection.
+Tab to a slider and adjust it with the arrow keys. A soft, single-color glow
+should follow the thumb to both ends without outlining the track. Verify
+these cues with Row gradients on and off in both themes.
+
+Click a row or drag the focused slider. The keyboard cue should disappear
+on press while the control retains focus. Resume keyboard navigation to
+restore it. Alt+Tab away and back in each case and verify that the previous
+focus visibility is preserved.
+
+Tab through the gallery in Dark and Light at 100% and 150%. Checkboxes,
+radio options, selectable token names and disclosure headings use the
+same leading mark as rows. Expand a section and keep the mark beside
+its heading. Inputs, search, the CSS editor and scrollable pages place
+the mark in their leading gutter, clear of the caret and selected text.
+
+Check both switch positions for the same thumb glow as sliders. Buttons,
+including icons, theme and zoom controls, and combo boxes show a short
+centered mark under the content. Compare with the Focused example on
+Buttons. Check the volume popover with Tab and Escape. Pointer presses
+should clear these cues without disrupting control activation or editing.
+No dashed or solid focus frames should appear.
+
 ## Selection gradient study
 
 Open `kanso-studio --page gradients`. D3 Roomy starts selected. Compare C1
@@ -64,17 +90,6 @@ an already selected row deepens the accent. Moving to a different row
 must leave no residual fill. The shape samples always preview selection
 and respond to hover and press. Test in both modes with Row gradients
 on and off. GTK's animation setting applies.
-
-Keyboard navigation shows a short mark beside the focused row or gradient
-sample. Use Ctrl+Up/Down to move the mark independently of selection.
-Tab to a slider and adjust it with the arrow keys. A soft, single-color glow
-should follow the thumb to both ends without outlining the track. Verify
-these cues with Row gradients on and off in both themes.
-
-Click a row or drag the focused slider. The keyboard cue should disappear
-on press while the control retains focus. Resume keyboard navigation to
-restore it. Alt+Tab away and back in each case and verify that the previous
-focus visibility is preserved.
 
 Mist uses a feathered semicircle centered on the leading icon. Fade length
 changes only the trailing fade. Check that the cap meets the body smoothly

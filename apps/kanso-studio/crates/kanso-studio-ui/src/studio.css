@@ -12,6 +12,8 @@ window.studio.background {
 .studio-page { padding: 4px 34px 32px; }
 .studio viewport, .studio scrolledwindow { background: transparent; border: 0; }
 .studio-modes { background: @kanso_bg_recessed; padding: 4px; border-radius: 12px; }
+/* Leave room for the action mark below descenders at large text sizes. */
+.studio-modes button.ku-button.ku-compact { min-height: 16px; padding: 7px 10px; }
 .studio-hero {
     background-image: linear-gradient(115deg, @kanso_accent_subtle, @kanso_control_bg);
     padding: 20px 24px;
@@ -44,15 +46,11 @@ window.studio.background {
 .studio-editor { background: @kanso_bg_recessed; color: @kanso_fg; border-radius: 10px; }
 .studio-editor { padding: 14px; }
 .studio-editor text { background: transparent; color: @kanso_fg; }
-button.ku-button.studio-focus-sample { box-shadow: inset 0 0 0 2px @kanso_focus_ring; }
-button.ku-button.ku-primary.studio-focus-sample { box-shadow: inset 0 0 0 2px @kanso_accent_fg; }
 
 /* Cairo reads the animated color of the zero-width border. Start clear
    even before the preview is enabled, so toggling never flashes a solid row. */
 list.ku-choices row {
     border-top-color: transparent;
-    /* Reserve the same paint area for keyboard marks with gradients off. */
-    box-shadow: -10px 0 transparent, 10px 0 transparent;
 }
 button.ku-button.gradient-sample,
 button.ku-button.gradient-sample:checked,
@@ -102,12 +100,52 @@ button.ku-button.gradient-sample { min-height: 42px; padding: 0 12px; }
 .studio-sidebar scrolledwindow { margin-left: -10px; margin-right: -10px; }
 .studio-sidebar list.ku-choices { padding-left: 10px; padding-right: 10px; }
 
-/* GTK can focus the scale trough independently of the scale itself. */
-.studio list.ku-choices row:focus,
-.studio button.ku-button.gradient-sample:focus,
+/* Keep the leading cursor in GTK's paint clip without shifting content. */
+.studio .studio-side-mark { box-shadow: -10px 0 transparent, 10px 0 transparent; }
+.studio .studio-side-mark:focus,
+.studio expander title,
+.studio button.ku-button:focus,
+.studio combobox button.combo:focus,
+.studio entry.ku-entry:focus,
+.studio .studio-editor:focus,
+.studio scrolledwindow:focus,
+.studio switch.ku-switch:focus,
 .studio scale.ku-scale:focus,
 .studio scale.ku-scale trough { outline: none; }
-window.keyboard-focus scale.ku-scale:focus slider {
-    background: @kanso_fg;
+
+window.keyboard-focus scale.ku-scale:focus slider { background: @kanso_fg; }
+window.keyboard-focus scale.ku-scale:focus slider,
+window.keyboard-focus switch.ku-switch:focus slider {
     box-shadow: 0 0 6px 3px @kanso_fg;
+}
+
+/* Turn the cursor sideways inside compact actions with shared gutters. */
+window.keyboard-focus button.ku-button:not(.gradient-sample):focus,
+window.keyboard-focus combobox button.combo:focus,
+button.ku-button.studio-focus-sample {
+    background-image: linear-gradient(to right, transparent, currentColor 10%, currentColor 90%, transparent),
+                      radial-gradient(ellipse closest-side, alpha(currentColor, 0.22), transparent);
+    background-size: 22px 3px, 34px 11px;
+    background-repeat: no-repeat;
+    background-position: center 92%, center bottom;
+}
+
+window.keyboard-focus entry.ku-entry:focus,
+window.keyboard-focus .studio-editor:focus,
+window.keyboard-focus scrolledwindow:focus {
+    background-image: linear-gradient(to right, transparent 4px, @kanso_focus_ring 4px, @kanso_focus_ring 7px, transparent 7px),
+                      radial-gradient(ellipse closest-side, alpha(@kanso_focus_ring, 0.22), transparent);
+    background-repeat: no-repeat;
+    background-size: 11px 20px, 11px 34px;
+    background-position: left center;
+}
+window.keyboard-focus .studio-editor:focus,
+window.keyboard-focus scrolledwindow:focus { background-position: left 13px, left 6px; }
+
+window.keyboard-focus entry.ku-entry:dir(rtl):focus {
+    background-position: right center;
+}
+window.keyboard-focus .studio-editor:dir(rtl):focus,
+window.keyboard-focus scrolledwindow:dir(rtl):focus {
+    background-position: right 13px, right 6px;
 }

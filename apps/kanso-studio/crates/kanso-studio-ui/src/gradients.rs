@@ -67,39 +67,6 @@ fn icon_center(widget: &gtk::Bin) -> f64 {
     f64::from(x.max(1))
 }
 
-/// Keep the keyboard cursor separate from the selected fill, including
-/// when Ctrl+Up/Down moves it to an unselected row.
-fn draw_focus_mark(widget: &gtk::Bin, cr: &Context) {
-    if !widget.has_visible_focus() {
-        return;
-    }
-    let Some(color) = widget.style_context().lookup_color("kanso_focus_ring") else {
-        return;
-    };
-    let x = if widget.direction() == gtk::TextDirection::Rtl {
-        f64::from(widget.allocated_width()) + 7.5
-    } else {
-        -7.5
-    };
-    let center = f64::from(widget.allocated_height()) / 2.;
-    if cr.save().is_ok() {
-        cr.set_line_cap(gtk::cairo::LineCap::Round);
-        for (width, alpha) in [(9., 0.04), (7., 0.07), (5., 0.12), (3., 1.)] {
-            cr.set_source_rgba(
-                color.red(),
-                color.green(),
-                color.blue(),
-                color.alpha() * alpha,
-            );
-            cr.set_line_width(width);
-            cr.move_to(x, center - 9.5);
-            cr.line_to(x, center + 9.5);
-            let _ = cr.stroke();
-        }
-        let _ = cr.restore();
-    }
-}
-
 // Read the interpolated GTK color, including intermediate frames on exit.
 // The border has zero width so GTK never paints a rectangular fill.
 fn gradient_color(widget: &gtk::Bin) -> gtk::gdk::RGBA {
@@ -108,21 +75,6 @@ fn gradient_color(widget: &gtk::Bin) -> gtk::gdk::RGBA {
         .style_property_for_state("border-top-color", style.state())
         .get()
         .expect("GTK border color is an RGBA")
-}
-
-// GTK invalidates the allocation on color changes. Include the feather
-// extending into the margin on every frame, including the last clear one.
-fn redraw_cap(widget: &impl IsA<gtk::Widget>) {
-    widget.connect_style_updated(|w| {
-        if !w.is_mapped() {
-            return;
-        }
-        let Some(window) = w.toplevel() else { return };
-        // Invalidating the row itself clips the update at its leading edge.
-        if let Some((x, y)) = w.translate_coordinates(&window, 0, 0) {
-            window.queue_draw_area(x - 10, y, w.allocated_width() + 20, w.allocated_height());
-        }
-    });
 }
 
 #[derive(Clone)]
@@ -242,15 +194,14 @@ impl Lab {
         for item in list.children() {
             let row = item.downcast::<gtk::ListBoxRow>().unwrap();
             let lab = self.clone();
-            redraw_cap(&row);
             row.connect_draw(move |row, cr| {
                 if always || lab.enabled.is_active() {
                     let content = row.child().map_or(0., |c| f64::from(c.preferred_width().1));
                     lab.draw(row.upcast_ref(), cr, lab.finish.get(), content + 24.);
                 }
-                draw_focus_mark(row.upcast_ref(), cr);
                 Propagation::Proceed
             });
+            crate::focus::side_mark(&row);
         }
     }
 
@@ -286,12 +237,11 @@ impl Lab {
                     a.set_name(option.name());
                 }
                 let lab = self.clone();
-                redraw_cap(&b);
                 b.connect_draw(move |b, cr| {
                     lab.draw(b.upcast_ref(), cr, option, 160.);
-                    draw_focus_mark(b.upcast_ref(), cr);
                     Propagation::Proceed
                 });
+                crate::focus::side_mark(&b);
                 let finish = self.finish.clone();
                 let caption = current.clone();
                 let fullness = self.fullness.clone();
@@ -351,6 +301,7 @@ impl Lab {
         preview.add(&list);
         page.add(&preview);
         let earlier = gtk::Expander::new(Some("Earlier studies"));
+        crate::focus::side_mark(&earlier);
         let previous = [DIRECTIONAL.as_slice(), &FEATHERED[..2]].concat();
         earlier.add(&self.samples(
             [

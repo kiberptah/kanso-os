@@ -1,3 +1,4 @@
+mod focus;
 mod gradients;
 mod pages;
 
@@ -447,7 +448,7 @@ mod tests {
             0,
         );
         let layout = column(0);
-        let next = gtk::Button::with_label("Next");
+        let next = button("Next", Action::Secondary);
         layout.add(&list);
         layout.add(&next);
         let volume = slider(50., "Volume");
@@ -504,6 +505,10 @@ mod tests {
         assert!(!window.style_context().has_class("keyboard-focus"));
         send_key(KeyPress, key::Tab, none);
         assert!(next.has_visible_focus());
+        assert!(window.style_context().has_class("keyboard-focus"));
+        pointer.emit_by_name::<()>("pressed", &[&1i32, &0f64, &0f64]);
+        assert!(next.has_focus());
+        assert!(!next.has_visible_focus());
         send_key(KeyRelease, key::Tab, none);
         send_key(KeyPress, key::Tab, none);
         assert!(volume.has_visible_focus());
@@ -539,6 +544,7 @@ mod tests {
         gradients::verify_states(0.30);
         let dark = preview.provider.borrow().clone().unwrap();
         let controls = modes(&preview);
+        focus::verify_coverage(controls.upcast_ref());
         let light = controls.children()[1]
             .clone()
             .downcast::<gtk::RadioButton>()
@@ -560,6 +566,7 @@ mod tests {
         assert_ne!(*preview.provider.borrow(), Some(good));
 
         let zoom = zoom();
+        focus::verify_coverage(zoom.upcast_ref());
         let controls = zoom
             .children()
             .into_iter()
@@ -580,6 +587,7 @@ mod tests {
                 gtk::main_iteration_do(false);
             }
             assert!(child.allocated_height() > 0);
+            focus::verify_coverage(child.upcast_ref());
             window.remove(&child);
         }
         controls[1].emit_clicked();
