@@ -1,4 +1,5 @@
 //! Compare native check and radio indicators without changing GTK's hit targets.
+use gtk::cairo::{Context, RadialGradient};
 use gtk::prelude::*;
 use kanso_ui::*;
 use std::cell::Cell;
@@ -23,12 +24,68 @@ pub fn comparison() -> gtk::Box {
         let disabled = gtk::RadioButton::with_label_from_widget(&play, "Unavailable");
         disabled.set_sensitive(false);
         for option in [play, wait, disabled] {
+            // GTK draws the socket and label first, then we light the ball.
+            option.connect_local("draw", true, |args| {
+                let button = args[0].get::<gtk::RadioButton>().unwrap();
+                if button.is_active() {
+                    let cr = args[1].get::<Context>().unwrap();
+                    let _ = draw_ball(&button, &cr);
+                }
+                Some(false.to_value())
+            });
             playback.add(&styled(option, "studio-indicator kanso-body"));
         }
         panel.add(&playback);
         samples.add(&panel);
     }
     samples
+}
+
+fn draw_ball(button: &gtk::RadioButton, cr: &Context) -> Result<(), gtk::cairo::Error> {
+    use std::f64::consts::TAU;
+    let style = button.style_context();
+    let color = style
+        .lookup_color("kanso_accent")
+        .unwrap_or_else(|| style.color(style.state()));
+    // The 20px indicator starts at the leading edge, including in RTL.
+    let x = if button.direction() == gtk::TextDirection::Rtl {
+        f64::from(button.allocated_width()) - 10.
+    } else {
+        10.
+    };
+    let y = f64::from(button.allocated_height()) / 2.;
+    let radius = if style.state().contains(gtk::StateFlags::ACTIVE) {
+        5.
+    } else {
+        6.
+    };
+    let shadow = RadialGradient::new(x, y + 2., radius * 0.5, x, y + 2., radius + 1.5);
+    shadow.add_color_stop_rgba(0., 0., 0., 0., 0.68);
+    shadow.add_color_stop_rgba(1., 0., 0., 0., 0.);
+    cr.set_source(&shadow)?;
+    cr.arc(x, y + 2., radius + 1.5, 0., TAU);
+    cr.fill()?;
+
+    // Off-axis light, dark terminator and a thin reflected lower rim.
+    let sphere = RadialGradient::new(x - radius * 0.34, y - radius * 0.44, 0., x, y, radius);
+    for (stop, shade, light) in [
+        (0., 0.1, 0.9),
+        (0.18, 0.55, 0.45),
+        (0.42, 1., 0.),
+        (0.86, 0.48, 0.),
+        (1., 0.58, 0.12),
+    ] {
+        let channel = |v: f64| v * shade + light;
+        sphere.add_color_stop_rgb(
+            stop,
+            channel(color.red()),
+            channel(color.green()),
+            channel(color.blue()),
+        );
+    }
+    cr.set_source(&sphere)?;
+    cr.arc(x, y, radius, 0., TAU);
+    cr.fill()
 }
 
 fn alerts() -> gtk::Box {
@@ -102,10 +159,27 @@ pub fn verify_depth() {
         .zip(["illuminated", "extruded", "intruded"])
     {
         assert!(panel.style_context().has_class(class));
+        let groups = panel.downcast_ref::<gtk::Box>().unwrap().children();
+        // Check the ball itself, inside the socket, in both palettes.
+        let selected = &groups[2].downcast_ref::<gtk::Box>().unwrap().children()[1];
+        let h = selected.allocated_height();
+        let mut surface = ImageSurface::create(Format::ARgb32, 20, h).unwrap();
+        selected.draw(&Context::new(&surface).unwrap());
+        let pixels = surface.data().unwrap();
+        let light = |x: i32, y: i32| {
+            let offset = ((y * 20 + x) * 4) as usize;
+            pixels[offset..offset + 3]
+                .iter()
+                .map(|&v| i32::from(v))
+                .sum::<i32>()
+        };
+        assert!(
+            light(8, h / 2 - 3) > light(12, h / 2 + 3) + 90,
+            "missing upper-left reflection on {class} ball"
+        );
         if class == "illuminated" {
             continue;
         }
-        let groups = panel.downcast_ref::<gtk::Box>().unwrap().children();
         // Sample Reminders and Wait for confirmation away from text and glyphs.
         for group in &groups[1..] {
             let item = &group.downcast_ref::<gtk::Box>().unwrap().children()[2];
