@@ -45,4 +45,10 @@ falloff. Select a sample and adjust Fade length. The sample list must change
 without losing its current selection or keyboard focus. The sidebar and Sound
 use the chosen fill only while their preview switch is on. Verify all six
 in both modes and check that wider windows leave the fade near the content.
-The switch and choice are session-local and start off and at B2 respectively.
+The switch starts off. B3 Mist is the initial choice. Both are session-local.
+
+Mist uses a feathered semicircle centered on the leading icon. The Fade length
+control changes only the trailing fade. Check that the icon and text stay
+in place and that the cap meets the body smoothly at 1× and 2×. Selected
+Mist rows use 36% peak opacity and semibold text in Light, 30% and medium in
+Dark. Hover adds four percentage points to the selected fill.

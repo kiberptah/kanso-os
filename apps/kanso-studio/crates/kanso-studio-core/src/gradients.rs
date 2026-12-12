@@ -5,8 +5,8 @@ pub enum Finish {
     Capsule,
     SoftEdge,
     Feather,
-    #[default]
     Bloom,
+    #[default]
     Mist,
 }
 
@@ -35,9 +35,8 @@ impl Finish {
         }
     }
 
-    // Roll in with a short, smooth shoulder and ease out over the remaining
-    // span. A wide row should not spread this transition over the whole view.
-    pub fn opacity(self, x: f64, span: f64) -> f64 {
+    /// Initial opacity and the horizontal stop where the trailing fade begins.
+    fn stops(self, span: f64) -> (f64, f64) {
         let (rise, peak): (f64, f64) = match self {
             Self::Rounded | Self::Capsule => (0., 0.),
             Self::SoftEdge => (0.32, 16.),
@@ -45,7 +44,13 @@ impl Finish {
             Self::Bloom => (0., 66.),
             Self::Mist => (0., 92.),
         };
-        let peak = peak.min(span * 0.38);
+        (rise, peak.min(span * 0.38))
+    }
+
+    // Roll in with a short, smooth shoulder and ease out over the remaining
+    // span. A wide row should not spread this transition over the whole view.
+    pub fn opacity(self, x: f64, span: f64) -> f64 {
+        let (rise, peak) = self.stops(span);
         if x < peak {
             let t = x / peak;
             rise + (1. - rise) * (t * std::f64::consts::FRAC_PI_2).sin()
@@ -60,10 +65,24 @@ impl Finish {
         match self {
             Self::SoftEdge => 0.16,
             Self::Bloom => 0.24,
-            Self::Mist => 0.5,
             _ => 0.,
         }
     }
+}
+
+/// Mist has a round leading cap and a long trailing fade. Its cap replaces
+/// the usual horizontal ramp so changing the fade cannot move the icon highlight.
+pub fn mist_tail(x: f64, span: f64) -> f64 {
+    let (_, peak) = Finish::Mist.stops(span);
+    Finish::Mist.opacity(x.max(peak), span)
+}
+
+/// Distance from the pill's center line, which starts at the icon center.
+/// Negative dx points back toward the leading edge, including in RTL layouts.
+pub fn mist_mask(dx: f64, dy: f64, radius: f64) -> f64 {
+    let distance = dx.min(0.).hypot(dy);
+    let t = (distance / radius).min(1.);
+    1. - t * t * (3. - 2. * t)
 }
 
 pub fn extent(row: f64, content: f64, reach: f64) -> f64 {
@@ -73,6 +92,24 @@ pub fn extent(row: f64, content: f64, reach: f64) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mist_is_round_at_the_icon_and_continuous_into_the_body() {
+        for radius in [16., 20., 26.] {
+            assert_eq!(mist_mask(0., 0., radius), 1.);
+            assert_eq!(mist_mask(-radius, 0., radius), 0.);
+            assert_eq!(mist_mask(0., radius, radius), 0.);
+            let mid = mist_mask(-radius * 0.5, 0., radius);
+            assert_eq!(mid, 0.5);
+            assert!((mist_mask(-0.3 * radius, 0.4 * radius, radius) - mid).abs() < 1e-6);
+            assert_eq!(mist_mask(50., -radius * 0.5, radius), mid);
+            assert_eq!(mist_mask(-radius * 0.8, radius * 0.8, radius), 0.);
+        }
+        for span in [140., 186., 340., 480.] {
+            assert_eq!(mist_tail(20., span), 1.);
+            assert_eq!(mist_tail(span, span), 0.);
+        }
+    }
 
     #[test]
     fn bounded_at_sidebar_and_window_widths() {

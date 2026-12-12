@@ -1,39 +1,77 @@
 //! Local experiments only. GTK still handles hit testing, focus and selection.
-use gtk::cairo::{Context, LinearGradient};
+use gtk::cairo::{Context, Extend, Format, ImageSurface, LinearGradient, SurfacePattern};
 use gtk::prelude::*;
 use gtk::{glib::Propagation, Box, ListBox, RadioButton, StateFlags};
-use kanso_studio_core::gradients::{extent, Finish, DIRECTIONAL, FEATHERED};
+use kanso_studio_core::gradients::{extent, mist_mask, mist_tail, Finish, DIRECTIONAL, FEATHERED};
+use kanso_studio_core::Mode;
 use kanso_ui::*;
 use std::cell::Cell;
 use std::rc::Rc;
 
+/// Only rasterize the leading half circle. Cairo extends its middle column
+/// across the body, so the two meet without a clip seam or a second blend.
+fn paint_mist(cr: &Context, anchor: f64, height: f64) -> Result<(), gtk::cairo::Error> {
+    let center = height * 0.5;
+    let radius = anchor.min(center);
+    let scale = cr.target().device_scale().0;
+    let width = (anchor * scale).ceil() as i32 + 1;
+    let rows = (height * scale).ceil() as i32;
+    let stride = Format::A8.stride_for_width(width as u32)?;
+    let mut pixels = vec![0u8; (rows * stride) as usize];
+    for y in 0..rows {
+        let dy = (f64::from(y) + 0.5) / scale - center;
+        for x in 0..width {
+            let dx = (f64::from(x) + 0.5) / scale - anchor;
+            pixels[(y * stride + x) as usize] = (255. * mist_mask(dx, dy, radius)).round() as u8;
+        }
+    }
+    let surface = ImageSurface::create_for_data(pixels, Format::A8, width, rows, stride)?;
+    surface.set_device_scale(scale, scale);
+    let mask = SurfacePattern::create(surface);
+    mask.set_extend(Extend::Pad);
+    cr.mask(&mask)
+}
+
+// Both sample buttons and choice rows begin with an icon inside a horizontal box.
+fn icon_center(widget: &gtk::Bin) -> f64 {
+    let position = widget
+        .child()
+        .and_then(|line| line.downcast::<Box>().ok())
+        .and_then(|line| line.children().into_iter().next())
+        .and_then(|icon| icon.translate_coordinates(widget, icon.allocated_width() / 2, 0));
+    let Some((x, _)) = position else {
+        return 20.; // Standard row inset plus half a 16 px icon.
+    };
+    let x = if widget.direction() == gtk::TextDirection::Rtl {
+        widget.allocated_width() - x
+    } else {
+        x
+    };
+    f64::from(x.max(1))
+}
+
 #[derive(Clone)]
 pub struct Lab {
     finish: Rc<Cell<Finish>>,
+    mode: Rc<Cell<Mode>>,
     reach: gtk::Scale,
     enabled: gtk::Switch,
 }
 
 impl Lab {
-    pub fn new() -> Self {
+    pub fn new(mode: Rc<Cell<Mode>>) -> Self {
         let reach = slider(50., "Fade length");
         reach.set_width_request(220);
         reach.set_hexpand(false);
         Self {
             finish: Rc::new(Cell::new(Finish::default())),
+            mode,
             reach,
             enabled: styled(gtk::Switch::new(), "ku-switch"),
         }
     }
 
-    fn draw(
-        &self,
-        widget: &impl IsA<gtk::Widget>,
-        cr: &Context,
-        finish: Finish,
-        content: f64,
-        selected: bool,
-    ) {
+    fn draw(&self, widget: &gtk::Bin, cr: &Context, finish: Finish, content: f64, selected: bool) {
         let w = f64::from(widget.allocated_width());
         let h = f64::from(widget.allocated_height());
         let span = extent(w, content, 56. + 2.4 * self.reach.value());
@@ -65,20 +103,34 @@ impl Lab {
             cr.close_path();
             cr.clip();
         }
+        let alpha = if finish == Finish::Mist && selected {
+            let base = match self.mode.get() {
+                Mode::Light => 0.36,
+                Mode::Dark => 0.30,
+            };
+            if hover {
+                base + 0.04
+            } else {
+                base
+            }
+        } else {
+            color.alpha()
+        };
         let fill = LinearGradient::new(0., 0., span, 0.);
         for n in 0..=48 {
             let t = f64::from(n) / 48.;
-            fill.add_color_stop_rgba(
-                t,
-                color.red(),
-                color.green(),
-                color.blue(),
-                color.alpha() * finish.opacity(t * span, span),
-            );
+            let opacity = if finish == Finish::Mist {
+                mist_tail(t * span, span)
+            } else {
+                finish.opacity(t * span, span)
+            };
+            fill.add_color_stop_rgba(t, color.red(), color.green(), color.blue(), alpha * opacity);
         }
         let _ = cr.set_source(&fill);
         let softness = finish.softness();
-        if softness > 0. {
+        if finish == Finish::Mist {
+            let _ = paint_mist(cr, icon_center(widget), h);
+        } else if softness > 0. {
             let mask = LinearGradient::new(0., 0., 0., h);
             for n in 0..=32 {
                 let y = f64::from(n) / 32.;
@@ -111,7 +163,13 @@ impl Lab {
             row.connect_draw(move |row, cr| {
                 if always || lab.enabled.is_active() {
                     let content = row.child().map_or(0., |c| f64::from(c.preferred_width().1));
-                    lab.draw(row, cr, lab.finish.get(), content + 24., row.is_selected());
+                    lab.draw(
+                        row.upcast_ref(),
+                        cr,
+                        lab.finish.get(),
+                        content + 24.,
+                        row.is_selected(),
+                    );
                 }
                 Propagation::Proceed
             });
@@ -146,7 +204,7 @@ impl Lab {
                 }
                 let lab = self.clone();
                 b.connect_draw(move |b, cr| {
-                    lab.draw(b, cr, option, 160., true);
+                    lab.draw(b.upcast_ref(), cr, option, 160., true);
                     Propagation::Proceed
                 });
                 let finish = self.finish.clone();
@@ -156,6 +214,12 @@ impl Lab {
                         finish.set(option);
                         caption.set_text(option.name());
                         if let Some(window) = b.toplevel() {
+                            let style = window.style_context();
+                            if option == Finish::Mist {
+                                style.add_class("mist");
+                            } else {
+                                style.remove_class("mist");
+                            }
                             window.queue_draw();
                         }
                     }
@@ -184,9 +248,32 @@ impl Lab {
     }
 }
 
+#[test]
+fn mist_cap_meets_the_body_at_the_icon_at_both_scales() {
+    for scale in [1, 2] {
+        let mut surface = ImageSurface::create(Format::A8, 160 * scale, 42 * scale).unwrap();
+        surface.set_device_scale(scale.into(), scale.into());
+        {
+            let cr = Context::new(&surface).unwrap();
+            cr.set_source_rgb(1., 1., 1.);
+            paint_mist(&cr, 20., 42.).unwrap();
+        }
+        let stride = surface.stride();
+        let pixels = surface.data().unwrap();
+        let sample = |x: i32, y: i32| pixels[((y * stride + x) * scale) as usize];
+        assert_eq!(sample(0, 0), 0);
+        assert!(sample(20, 21) > 250);
+        // Same radial distance at the leading end and along the top.
+        assert_eq!(sample(10, 21), sample(20, 11));
+        for y in 0..42 {
+            assert_eq!(sample(20, y), sample(150, y));
+        }
+    }
+}
+
 #[cfg(test)]
 pub fn verify_interactions() {
-    let lab = Lab::new();
+    let lab = Lab::new(Rc::new(Cell::new(Mode::Light)));
     let items = [("audio-headphones-symbolic", "Headphones")];
     let other = choices(&items, 0);
     lab.attach(&other, false);

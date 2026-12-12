@@ -58,6 +58,7 @@ struct Args {
 struct Preview {
     sources: Sources,
     mode: Cell<Mode>,
+    applied_mode: Rc<Cell<Mode>>,
     editor: gtk::TextBuffer,
     error: gtk::Label,
     provider: RefCell<Option<CssProvider>>,
@@ -69,6 +70,7 @@ impl Preview {
         let preview = Rc::new(Preview {
             sources,
             mode: Cell::new(mode),
+            applied_mode: Rc::new(Cell::new(mode)),
             editor: gtk::TextBuffer::new(gtk::TextTagTable::NONE),
             provider: RefCell::new(None),
             previous: RefCell::new(None),
@@ -128,7 +130,11 @@ impl Preview {
         let extra = self.sources.extra_css()?;
         let (start, end) = self.editor.bounds();
         let lab = self.editor.text(&start, &end, false).unwrap_or_default();
-        let css = format!("{}\n{STUDIO}\n{extra}\n{lab}", CSS);
+        let weight = match self.mode.get() {
+            Mode::Light => 600,
+            Mode::Dark => 500,
+        };
+        let css = format!("{CSS}\n{STUDIO}\nwindow.mist list.gradient-list row:selected label.kanso-body {{ font-weight: {weight}; }}\n{extra}\n{lab}");
         check(&theme, &css)?;
         Ok(format!("{theme}\n{css}"))
     }
@@ -138,6 +144,7 @@ impl Preview {
         provider
             .load_from_data(css.as_bytes())
             .map_err(|e| e.to_string())?;
+        self.applied_mode.set(self.mode.get());
         let screen = gdk::Screen::default().unwrap();
         let settings = Settings::default().unwrap();
         let (theme, icons) = match self.mode.get() {
@@ -252,7 +259,7 @@ fn scroll(child: &impl IsA<gtk::Widget>) -> gtk::ScrolledWindow {
 
 fn run(page: &str, mode: Mode, sources: Sources) -> Result<(), String> {
     gtk::init().map_err(|e| e.to_string())?;
-    let window = styled(gtk::Window::new(gtk::WindowType::Toplevel), "studio");
+    let window = styled(gtk::Window::new(gtk::WindowType::Toplevel), "studio mist");
     window.set_title("Kanso Studio");
     window.set_default_size(1024, 740);
     window.set_icon_name(Some("kanso-studio"));
@@ -275,7 +282,7 @@ fn run(page: &str, mode: Mode, sources: Sources) -> Result<(), String> {
         .collect::<Vec<_>>();
     let index = PAGES.iter().position(|p| p.0 == page).unwrap();
     let nav = choices(&items, index);
-    let lab = gradients::Lab::new();
+    let lab = gradients::Lab::new(preview.applied_mode.clone());
     lab.attach(&nav, false);
     let rail = scroll(&nav);
     rail.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
@@ -420,7 +427,7 @@ mod tests {
         assert_eq!(controls[1].label().as_deref(), Some("150%"));
         let window = gtk::OffscreenWindow::new();
         window.set_default_size(850, 600);
-        let lab = gradients::Lab::new();
+        let lab = gradients::Lab::new(preview.applied_mode.clone());
         for (id, _, _) in PAGES {
             let child = scroll(&pages::build(id, &preview.editor, &lab));
             window.add(&child);
