@@ -13,12 +13,19 @@ pub enum Finish {
     Taper,
     Halo,
     Pill,
+    Wide,
+    Offset,
+    Roomy,
+    Cushion,
 }
 
 pub const DIRECTIONAL: [Finish; 3] = [Finish::Rounded, Finish::Capsule, Finish::SoftEdge];
 pub const FEATHERED: [Finish; 3] = [Finish::Feather, Finish::Bloom, Finish::Mist];
 pub const BANDS: [Finish; 3] = [Finish::Mist, Finish::Full, Finish::Fine];
 pub const SHAPES: [Finish; 3] = [Finish::Taper, Finish::Halo, Finish::Pill];
+
+pub const FULL_STUDIES: [Finish; 4] =
+    [Finish::Wide, Finish::Offset, Finish::Roomy, Finish::Cushion];
 
 impl Finish {
     pub fn name(self) -> &'static str {
@@ -34,11 +41,15 @@ impl Finish {
             Self::Taper => "C3   Taper",
             Self::Halo => "C4   Halo",
             Self::Pill => "C5   Soft pill",
+            Self::Wide => "D1   Wide",
+            Self::Offset => "D2   Offset",
+            Self::Roomy => "D3   Roomy",
+            Self::Cushion => "D4   Cushion",
         }
     }
 
     pub fn has_cap(self) -> bool {
-        BANDS.contains(&self) || SHAPES.contains(&self)
+        BANDS.contains(&self) || SHAPES.contains(&self) || FULL_STUDIES.contains(&self)
     }
 
     /// The pill needs room to round off just past the label.
@@ -51,12 +62,25 @@ impl Finish {
         extent(row, content, reach)
     }
 
+    /// Extra space for the feather on the leading side of the icon. Keep this
+    /// inside the 10 px paint allowance in Studio's CSS, even at large sizes.
+    pub fn overhang(self, radius: f64) -> f64 {
+        let fraction = match self {
+            Self::Wide => 0.5,
+            Self::Offset => 0.4,
+            Self::Roomy => 0.3,
+            Self::Cushion => 0.2,
+            _ => 0.,
+        };
+        radius.min(20.) * fraction
+    }
+
     /// Bands repeat the icon's center column. Other profiles vary along the row.
     pub fn mask_width(self, anchor: f64, span: f64) -> f64 {
-        if BANDS.contains(&self) {
-            anchor
-        } else {
-            span
+        match self {
+            Self::Taper | Self::Halo | Self::Pill => span,
+            Self::Cushion => (anchor * 2. + self.overhang(anchor)).min(span),
+            _ => anchor,
         }
     }
 
@@ -67,6 +91,21 @@ impl Finish {
         let a = match self {
             Self::Mist => mist_mask(dx, dy, radius),
             Self::Full => full(mist_mask(dx, dy, radius)),
+            Self::Wide => {
+                let stretch = 1. + self.overhang(radius) / radius;
+                full(mist_mask(dx / stretch, dy, radius))
+            }
+            Self::Offset => full(mist_mask(dx + self.overhang(radius), dy, radius)),
+            Self::Roomy => {
+                let a = full(mist_mask(dx + self.overhang(radius), dy, radius));
+                a * (2. - a)
+            }
+            Self::Cushion => {
+                // A round pool at the icon blends into a quieter full-width band.
+                let cap = full(mist_mask(self.overhang(radius) - dx.abs(), dy, radius));
+                let band = full(mist_mask(dx, dy, radius)) * 0.78;
+                band + (1. - band) * cap * (2. - cap)
+            }
             Self::Fine => mist_mask(dx, dy, radius * 0.74),
             Self::Taper => {
                 let t = (dx / length).clamp(0., 1.);
@@ -164,12 +203,12 @@ mod tests {
     #[test]
     fn feather_profiles_keep_the_icon_bright_and_edges_clear() {
         assert_eq!(Finish::default(), Finish::Mist);
-        for finish in BANDS.into_iter().chain(SHAPES) {
+        for finish in BANDS.into_iter().chain(SHAPES).chain(FULL_STUDIES) {
             for fullness in [0., 50., 100.] {
                 for length in [120., 320.] {
                     let mask = |x, y| finish.mask(x, y, 20., length, fullness);
                     assert_eq!(mask(0., 0.), 1.);
-                    assert_eq!(mask(-20., 0.), 0.);
+                    assert_eq!(mask(-20. - finish.overhang(20.), 0.), 0.);
                     assert_eq!(
                         mask(length, 0.) * finish.fade(length + 20., length + 20.),
                         0.
@@ -185,6 +224,28 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    #[test]
+    fn full_studies_pad_the_icon_without_moving_the_fade() {
+        for radius in [16., 20., 26.] {
+            let at = |f: Finish, x: f64, y: f64| f.mask(x * radius, y * radius, radius, 200., 50.);
+            for finish in FULL_STUDIES {
+                assert!(finish.overhang(radius) <= 10.);
+                assert!(at(finish, -0.5, 0.4) > at(Finish::Full, -0.5, 0.4));
+                assert_eq!(at(finish, 0., 0.), 1.);
+                assert_eq!(finish.fade(180., 240.), Finish::Full.fade(180., 240.));
+                assert_eq!(
+                    finish.span(600., 120., 50.),
+                    Finish::Full.span(600., 120., 50.)
+                );
+            }
+            assert!(at(Finish::Wide, -1.3, 0.) > at(Finish::Offset, -1.3, 0.));
+            assert!(at(Finish::Offset, -0.6, 0.) > at(Finish::Wide, -0.6, 0.));
+            assert_eq!(at(Finish::Wide, 1., 0.6), at(Finish::Full, 1., 0.6));
+            assert!(at(Finish::Roomy, 1., 0.6) > at(Finish::Full, 1., 0.6));
+            assert!(at(Finish::Cushion, 0., 0.6) > at(Finish::Cushion, 2., 0.6));
         }
     }
 

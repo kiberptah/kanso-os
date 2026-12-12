@@ -57,7 +57,9 @@ list.ku-choices.gradient-list row:hover,
 list.ku-choices.gradient-list row:selected,
 list.ku-choices.gradient-list row:selected:hover {
     background: transparent;
-    box-shadow: none;
+    /* Extend GTK's paint clip on either side without moving the content or
+       changing the hit target. The Cairo mask paints only the leading side. */
+    box-shadow: -10px 0 transparent, 10px 0 transparent;
     color: @kanso_fg;
     transition: none;
 }
@@ -65,3 +67,7 @@ button.ku-button.gradient-sample { min-height: 42px; padding: 0 12px; }
 .gradient-sample image { color: @kanso_accent_text; }
 .gradient-sample .gradient-check { opacity: 0; }
 .gradient-sample:checked .gradient-check { opacity: 1; }
+
+/* Give the sidebar viewport the same breathing room as the sample rows. */
+.studio-sidebar scrolledwindow { margin-left: -10px; margin-right: -10px; }
+.studio-sidebar list.ku-choices { padding-left: 10px; padding-right: 10px; }

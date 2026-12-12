@@ -2,11 +2,14 @@
 use gtk::cairo::{Context, Extend, Format, ImageSurface, LinearGradient, SurfacePattern};
 use gtk::prelude::*;
 use gtk::{glib::Propagation, Box, ListBox, RadioButton, StateFlags};
-use kanso_studio_core::gradients::{Finish, BANDS, DIRECTIONAL, FEATHERED, SHAPES};
+use kanso_studio_core::gradients::{Finish, DIRECTIONAL, FEATHERED, FULL_STUDIES};
 use kanso_studio_core::Mode;
 use kanso_ui::*;
 use std::cell::Cell;
 use std::rc::Rc;
+
+const REFERENCE: [Finish; 3] = [Finish::Mist, Finish::Full, Finish::Wide];
+const EARLIER: [Finish; 4] = [Finish::Fine, Finish::Taper, Finish::Halo, Finish::Pill];
 
 /// Pad the final column to repeat a band's center or extend the transparent
 /// end of a shaped mask. No clip seam or second blend at the icon.
@@ -22,14 +25,15 @@ fn paint_feather(
     let radius = anchor.min(center);
     let scale = cr.target().device_scale().0;
     let length = (span - anchor).max(radius);
-    let width = (finish.mask_width(anchor, span) * scale).ceil() as i32 + 1;
+    let extra = (finish.overhang(radius) * scale).ceil() / scale;
+    let width = ((finish.mask_width(anchor, span) + extra) * scale).ceil() as i32 + 1;
     let rows = (height * scale).ceil() as i32;
     let stride = Format::A8.stride_for_width(width as u32)?;
     let mut pixels = vec![0u8; (rows * stride) as usize];
     for y in 0..rows {
         let dy = (f64::from(y) + 0.5) / scale - center;
         for x in 0..width {
-            let dx = (f64::from(x) + 0.5) / scale - anchor;
+            let dx = (f64::from(x) + 0.5) / scale - anchor - extra;
             pixels[(y * stride + x) as usize] =
                 (255. * finish.mask(dx, dy, radius, length, fullness)).round() as u8;
         }
@@ -38,6 +42,11 @@ fn paint_feather(
     surface.set_device_scale(scale, scale);
     let mask = SurfacePattern::create(surface);
     mask.set_extend(Extend::Pad);
+    // Pad only toward the tail. The first column can have nonzero alpha.
+    cr.rectangle(-extra, 0., span + extra, height);
+    cr.clip();
+    // The source is already anchored to the row. Move only the mask.
+    cr.translate(-extra, 0.);
     cr.mask(&mask)
 }
 
@@ -217,6 +226,7 @@ impl Lab {
         columns: [(&str, &[Finish]); 2],
         group: &mut Option<RadioButton>,
         current: &gtk::Label,
+        icons: &mut Vec<gtk::Image>,
     ) -> Box {
         let pair = row();
         pair.set_homogeneous(true);
@@ -229,7 +239,9 @@ impl Lab {
                 b.join_group(group.as_ref());
                 *group = Some(b.clone());
                 let line = row();
-                line.add(&icon("audio-headphones-symbolic"));
+                let symbol = icon("audio-headphones-symbolic");
+                line.add(&symbol);
+                icons.push(symbol);
                 line.add(&body(option.name()));
                 line.add(&styled(icon("object-select-symbolic"), "gradient-check"));
                 b.add(&line);
@@ -271,11 +283,16 @@ impl Lab {
     pub fn page(&self, devices: &[(&str, &str)]) -> Box {
         let page = column(SECTION);
         let mut group = None;
+        let mut icons = Vec::new();
         let current = label(self.finish.get().name(), "kanso-heading");
         page.add(&self.samples(
-            [("Feathered bands", &BANDS), ("Shaped fades", &SHAPES)],
+            [
+                ("Spread", &REFERENCE),
+                ("Around the icon", &FULL_STUDIES[1..]),
+            ],
             &mut group,
             &current,
+            &mut icons,
         ));
         let preview = column(GAP);
         let head = row();
@@ -296,15 +313,32 @@ impl Lab {
         preview.add(&list);
         page.add(&preview);
         let earlier = gtk::Expander::new(Some("Earlier studies"));
+        let previous = [DIRECTIONAL.as_slice(), &FEATHERED[..2]].concat();
         earlier.add(&self.samples(
             [
-                ("Directional", &DIRECTIONAL),
-                ("Feathered", &FEATHERED[..2]),
+                ("Original gradients", &previous),
+                ("Other shapes", &EARLIER),
             ],
             &mut group,
             &current,
+            &mut icons,
         ));
         page.add(&earlier);
+        list.set_tooltip_text(Some(
+            "Select a device to compare its icon across all shapes",
+        ));
+        let symbols = devices
+            .iter()
+            .map(|(name, _)| name.to_string())
+            .collect::<Vec<_>>();
+        list.connect_row_selected(move |_, selected| {
+            if let Some(row) = selected {
+                let name = &symbols[row.index() as usize];
+                for symbol in &icons {
+                    symbol.set_from_icon_name(Some(name), gtk::IconSize::Button);
+                }
+            }
+        });
         page
     }
 }
@@ -332,10 +366,36 @@ fn mist_cap_meets_the_body_at_the_icon_at_both_scales() {
     }
 }
 
+#[test]
+fn full_variants_extend_into_the_gutter_at_both_scales() {
+    for scale in [1, 2] {
+        for finish in FULL_STUDIES {
+            let mut surface = ImageSurface::create(Format::A8, 120 * scale, 42 * scale).unwrap();
+            surface.set_device_scale(scale.into(), scale.into());
+            {
+                let cr = Context::new(&surface).unwrap();
+                cr.translate(10., 0.);
+                cr.set_source_rgb(1., 1., 1.);
+                paint_feather(&cr, 20., 42., 110., finish, 50.).unwrap();
+            }
+            let stride = surface.stride();
+            let pixels = surface.data().unwrap();
+            let sample = |x: i32| pixels[((21 * stride + x) * scale) as usize];
+            assert!(sample(0) < 3);
+            assert!(sample(9) > 0);
+            assert_eq!(sample(30), 255);
+            assert_eq!(sample(60), sample(100));
+        }
+    }
+}
+
 #[cfg(test)]
 pub fn verify_interactions() {
     let lab = Lab::new(Rc::new(Cell::new(Mode::Light)));
-    let items = [("audio-headphones-symbolic", "Headphones")];
+    let items = [
+        ("audio-headphones-symbolic", "Headphones"),
+        ("video-display-symbolic", "Display"),
+    ];
     let other = lab.choices(&items, 0);
     assert!(!lab.enabled.is_active());
     let page = lab.page(&items);
@@ -355,7 +415,13 @@ pub fn verify_interactions() {
             }
         }
     }
-    assert_eq!(primary, BANDS.into_iter().chain(SHAPES).collect::<Vec<_>>());
+    assert_eq!(
+        primary,
+        [Finish::Mist, Finish::Full]
+            .into_iter()
+            .chain(FULL_STUDIES)
+            .collect::<Vec<_>>()
+    );
 
     fn find<T: IsA<gtk::Widget>>(root: &impl IsA<gtk::Container>) -> Vec<T> {
         let mut found = vec![];
@@ -370,8 +436,8 @@ pub fn verify_interactions() {
     }
 
     let samples = find::<RadioButton>(&page);
-    assert_eq!(samples.len(), 11);
-    for option in DIRECTIONAL.into_iter().chain(FEATHERED) {
+    assert_eq!(samples.len(), 15);
+    for option in DIRECTIONAL.into_iter().chain(FEATHERED).chain(EARLIER) {
         let button = samples
             .iter()
             .find(|b| b.accessible().unwrap().accessible_name().as_deref() == Some(option.name()))
@@ -382,6 +448,11 @@ pub fn verify_interactions() {
         assert_eq!(samples.iter().filter(|b| b.is_active()).count(), 1);
     }
     let demo = find::<ListBox>(&page).pop().unwrap();
+    demo.select_row(demo.row_at_index(1).as_ref());
+    for sample in &samples {
+        let icons = find::<gtk::Image>(sample);
+        assert_eq!(icons[0].icon_name().as_deref(), Some(items[1].0));
+    }
     let editor = gtk::TextBuffer::new(None::<&gtk::TextTagTable>);
     let gallery = column(0);
     for id in ["sound", "compare", "inputs", "selection", "lab"] {

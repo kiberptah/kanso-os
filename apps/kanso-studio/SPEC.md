@@ -39,11 +39,17 @@ text percentage to return to the original font size.
 
 ## Selection gradient study
 
-Open `kanso-studio --page gradients`. B3 Mist starts selected. Compare it
-with C1 Full, C2 Fine, C3 Taper, C4 Halo and C5 Soft pill. Adjust Fade length
-and Fullness, then reset both to their midpoints with the undo button. Expand Earlier
-studies to see A1–A3 and B1–B2 with their original fade controls.
-All eleven samples share one selection.
+Open `kanso-studio --page gradients`. B3 Mist starts selected. Compare C1
+Full with four variations that keep its trailing fade and icon position.
+D1 Wide stretches the leading curve horizontally. D2 Offset starts the
+round cap earlier. D3 Roomy adds vertical coverage too. D4 Cushion gives
+the icon a round highlight that blends into a quieter band.
+
+Select a device below the samples to change the icon in every study.
+Check for clipping or movement in the sidebar and dense lists at 1× and 2×.
+Adjust Fade length and Fullness, then reset both with the undo button.
+Expand Earlier studies to see A1–A3, B1–B2 and C2–C5. All fifteen samples
+share one selection.
 
 The header's Row gradients switch starts off. The sample list always shows
 the chosen fill. Turn the switch on to preview it in the sidebar, Sound,
@@ -53,6 +59,6 @@ keyboard navigation. All changes stay inside this Studio session.
 
 Mist uses a feathered semicircle centered on the leading icon. Fade length
 changes only the trailing fade. Check that the cap meets the body smoothly
-at 1× and 2× and the fade stays near the content on wide windows. Mist and
-C1–C5 use 36% peak opacity and semibold body text in Light, 30% and medium
+at 1× and 2× and the fade stays near the content on wide windows. Mist,
+C1–C5 and D1–D4 use 36% peak opacity and semibold body text in Light, 30% and medium
 in Dark. Hover adds four percentage points to the selected fill.
