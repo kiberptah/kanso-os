@@ -618,6 +618,50 @@ class AcrylicContextMenuTests(unittest.TestCase):
         self.assertIn("const auto sz = crop_size(", copy)
         self.assertIn("dst.allocate(sz)", copy)
 
+    def test_acrylic_shares_restore_storage_only_on_the_outer_target(self) -> None:
+        patch = (REPO_ROOT / "packages/wayfire/acrylic-kawase.patch").read_text(encoding="utf-8")
+        backup = patch.split("*backup_for(", 1)[1].split("uint64_t current_pass_id", 1)[0]
+        self.assertIn("stack.size() == 1", backup)
+        self.assertIn("stack.back().first->get_target().get_buffer() == target.get_buffer()", backup)
+        self.assertIn("size.width >= need.width && size.height >= need.height", backup)
+        self.assertIn("return &saved_output;", backup)
+        self.assertIn("fallback.get_size() == need ? &fallback : nullptr", backup)
+        self.assertIn("pass_state.saved_output.free()", patch)
+
+    def test_acrylic_culls_only_fully_covered_direct_repaints(self) -> None:
+        patch = (REPO_ROOT / "packages/wayfire/acrylic-kawase.patch").read_text(encoding="utf-8")
+        cull = patch.split("void cull_covered_repaint(", 1)[1].split("damage.clear();", 1)[0]
+        self.assertIn("info.valid && !info.has_identity_2d", cull)
+        self.assertIn("target.is_integer_scale() && !target.subbuffer", cull)
+        self.assertIn("(damage ^ info.strict_opaque).empty()", cull)
+        self.assertIn("(damage ^ info.surface_opaque).empty()", cull)
+        self.assertEqual(patch.count("cull_covered_repaint(damage, target, opaque_info);"), 2)
+
+    def test_acrylic_preserves_blur_samples_when_clipping_the_blend(self) -> None:
+        patch = (REPO_ROOT / "packages/wayfire/acrylic-kawase.patch").read_text(encoding="utf-8")
+        code = "\n".join(line[1:] for line in patch.splitlines() if line.startswith(("+", " ")))
+        clip = code.index("we_repaint &= geometry_from_pixman_box(damage.get_extents());")
+        self.assertLess(code.index("calculate_translucent_damage(target, we_repaint, opaque_info)"), clip)
+        self.assertLess(code.index("sample_extents{geometry_from_pixman_box(we_repaint.get_extents())}"), clip)
+        self.assertLess(code.index("if (target.is_integer_scale() && !target.subbuffer)"), clip)
+        self.assertLess(clip, code.index("damage |= save_and_damage_region;"))
+        self.assertIn("self->cached_damage.empty() && buffer.get_buffer()", code)
+        self.assertIn("size.width == std::ceil(logical.width * scale)", code)
+        self.assertIn("size.height == std::ceil(logical.height * scale)", code)
+
+    def test_kawase_sets_sampling_once_per_buffer_and_skips_invisible_blends(self) -> None:
+        patch = (REPO_ROOT / "packages/wayfire/acrylic-kawase.patch").read_text(encoding="utf-8")
+        code = "\n".join(line[1:] for line in patch.splitlines() if line.startswith(("+", " ")))
+        pyramid = code.split("int blur_fb0(", 1)[1].split("int get_alignment()", 1)[0]
+        setup, levels = pyramid.split("auto draw_level =", 1)
+        self.assertIn("for (auto& buffer : fb)", setup)
+        self.assertIn("glDisable(GL_SCISSOR_TEST)", setup)
+        self.assertIn("GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE", setup)
+        self.assertNotIn("glTexParameteri", levels)
+        sample = code.index("vec4 bp = texture2D(bg_texture")
+        self.assertLess(code.index("if (wp.a == 1.0)"), sample)
+        self.assertLess(code.index("if (blur_weight == 0.0)"), sample)
+
     def test_blur_aligned_sample_extents_and_empty_damage_guard(self) -> None:
         patch = (REPO_ROOT / "packages/wayfire/acrylic-kawase.patch").read_text(encoding="utf-8")
         # Regular glass views must expand save_and_damage_region to copy_region's aligned
