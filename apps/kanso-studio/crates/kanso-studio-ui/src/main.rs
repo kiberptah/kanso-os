@@ -587,6 +587,26 @@ mod tests {
         window.remove(&window.child().unwrap());
     }
 
+    fn verify_primary_bevel() {
+        use gtk::cairo::{Context, Format, ImageSurface};
+        let apply = button("Apply", Action::Primary);
+        for state in [gtk::StateFlags::NORMAL, gtk::StateFlags::PRELIGHT] {
+            apply.set_state_flags(state, false);
+            let mut surface = ImageSurface::create(Format::ARgb32, 64, 36).unwrap();
+            let cr = Context::new(&surface).unwrap();
+            gtk::render_background(&apply.style_context(), &cr, 0., 0., 64., 36.);
+            drop(cr);
+            let stride = surface.stride() as usize;
+            let pixels = surface.data().unwrap();
+            // Sample away from the rounded corners, just inside the top edge.
+            let pixel = |y: usize| {
+                let offset = y * stride + 32 * 4;
+                &pixels[offset..offset + 4]
+            };
+            assert_ne!(pixel(1), pixel(18), "missing primary bevel in {state:?}");
+        }
+    }
+
     fn verify_focus_after_switch() {
         use gdk::keys::constants as key;
         use gdk::EventType::{KeyPress, KeyRelease};
@@ -677,6 +697,7 @@ mod tests {
         pages::verify_mute();
         gradients::verify_interactions();
         gradients::verify_states(0.30);
+        verify_primary_bevel();
         let dark = preview.provider.borrow().clone().unwrap();
         let controls = modes(&preview);
         focus::verify_coverage(controls.upcast_ref());
@@ -687,6 +708,7 @@ mod tests {
         light.set_active(true);
         assert_eq!(preview.mode.get(), Mode::Light);
         gradients::verify_states(0.36);
+        verify_primary_bevel();
         let good = preview.provider.borrow().clone().unwrap();
         assert_ne!(dark, good);
         preview.editor.set_text("button { bad-attribute: 123; }");
