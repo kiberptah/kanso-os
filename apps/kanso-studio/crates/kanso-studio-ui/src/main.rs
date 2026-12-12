@@ -60,12 +60,12 @@ struct Args {
 }
 
 fn studio_css(mode: Mode) -> String {
-    let (weight, selected, hover) = match mode {
-        Mode::Light => (600, 0.36, 0.40),
-        Mode::Dark => (500, 0.30, 0.34),
+    let (weight, selected, hover, overrides) = match mode {
+        Mode::Light => (600, 0.36, 0.40, ""),
+        Mode::Dark => (500, 0.30, 0.34, DARK_CSS),
     };
     format!(
-        "{CSS}\n\
+        "{CSS}\n{overrides}\n\
          @define-color studio_selected alpha(@kanso_accent, {selected});\n\
          @define-color studio_selected_hover alpha(@kanso_accent, {hover});\n\
          {STUDIO}\n\
@@ -631,7 +631,7 @@ mod tests {
         window.remove(&window.child().unwrap());
     }
 
-    fn verify_button_shading() {
+    fn verify_button_shading(mode: Mode) {
         use gtk::cairo::{Context, Format, ImageSurface};
         use gtk::StateFlags as State;
         let sample = |role, state| {
@@ -640,7 +640,14 @@ mod tests {
             // Leave room below the button for the cast shadow.
             let mut surface = ImageSurface::create(Format::ARgb32, 64, 44).unwrap();
             let cr = Context::new(&surface).unwrap();
-            gtk::render_background(&control.style_context(), &cr, 0., 0., 64., 36.);
+            // The translucent secondary face needs a backing surface. Keep
+            // the margin transparent so its shadow can be measured separately.
+            let style = control.style_context();
+            let panel = style.lookup_color("kanso_bg_elevated").unwrap();
+            cr.set_source_rgb(panel.red(), panel.green(), panel.blue());
+            cr.rectangle(0., 0., 64., 36.);
+            cr.fill().unwrap();
+            gtk::render_background(&style, &cr, 0., 0., 64., 36.);
             drop(cr);
             let stride = surface.stride() as usize;
             let pixels = surface.data().unwrap();
@@ -652,6 +659,7 @@ mod tests {
             (intensity(1), intensity(4), intensity(18), intensity(39))
         };
 
+        let primary_shadow = sample(Action::Primary, State::PRELIGHT).3;
         for role in [Action::Primary, Action::Secondary] {
             let rest = sample(role, State::NORMAL);
             let hover = sample(role, State::PRELIGHT);
@@ -666,6 +674,16 @@ mod tests {
                 }
                 assert!(lit > face && face > center, "unexpected primary brightness");
                 assert!(edge < upper && upper < center, "missing inset shading");
+                if mode == Mode::Dark {
+                    // The RGB sum should change by at least 20 levels per channel on average.
+                    assert!(lit - face >= 60, "weak dark primary hover");
+                }
+            } else {
+                assert!(
+                    raised_shadow * 2 < primary_shadow,
+                    "secondary lift competes with primary"
+                );
+                assert!(edge < center, "missing secondary press feedback");
             }
             let (edge, upper, center, shadow) = sample(role, State::INSENSITIVE);
             assert_eq!((edge, upper, shadow), (center, center, 0));
@@ -762,7 +780,7 @@ mod tests {
         pages::verify_mute();
         gradients::verify_interactions();
         gradients::verify_states(0.30);
-        verify_button_shading();
+        verify_button_shading(preview.mode.get());
         let dark = preview.provider.borrow().clone().unwrap();
         let controls = modes(&preview);
         focus::verify_coverage(controls.upcast_ref());
@@ -773,7 +791,7 @@ mod tests {
         light.set_active(true);
         assert_eq!(preview.mode.get(), Mode::Light);
         gradients::verify_states(0.36);
-        verify_button_shading();
+        verify_button_shading(preview.mode.get());
         let good = preview.provider.borrow().clone().unwrap();
         assert_ne!(dark, good);
         preview.editor.set_text("button { bad-attribute: 123; }");

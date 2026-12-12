@@ -40,10 +40,12 @@ text percentage to return to the original font size.
 ## Button layouts
 
 Compare Apply and Cancel in Dark and Light. Both catch light along the
-top edge. Apply has a stronger fill and slightly heavier label. Hover
-lifts each button with a cast shadow and brightens Apply. Pressing sinks
-the face with an inset shadow. Disabled buttons stay flat. Keyboard
-focus adds the short mark without hiding the gradient.
+top edge. Apply has a stronger fill and slightly heavier label. Check
+that its face brightens clearly on hover in Dark, even with a near-white
+accent, then darkens on press. Cancel should show a smaller change in
+tint and a much shallower shadow in both themes. Its top edge stays
+visible through the press. Disabled buttons stay flat. Keyboard focus
+adds the short mark without hiding the gradient.
 
 Open Button layouts with `--page layouts`. The mock scale starts at 125%
 with a pending 150% choice. Apply it, restore the default and cancel to

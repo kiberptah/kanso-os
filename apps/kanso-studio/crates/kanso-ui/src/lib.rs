@@ -3,6 +3,8 @@ use gtk::prelude::*;
 use gtk::{Box, Button, IconSize, Image, Label, Orientation};
 
 pub const CSS: &str = include_str!("components.css");
+/// Append to CSS in dark mode, before any user overrides.
+pub const DARK_CSS: &str = include_str!("components-dark.css");
 pub const GAP: i32 = 12;
 pub const SECTION: i32 = 24;
 

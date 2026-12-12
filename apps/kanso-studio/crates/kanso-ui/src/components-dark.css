@@ -1,0 +1,4 @@
+/* Leave room to brighten even a near-white accent on dark surfaces. */
+@define-color ku_primary_fill mix(@kanso_accent, black, 0.08);
+@define-color ku_primary_hover mix(@kanso_accent, white, 0.54);
+@define-color ku_primary_press mix(@kanso_accent, black, 0.19);
