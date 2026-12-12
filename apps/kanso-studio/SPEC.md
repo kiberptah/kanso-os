@@ -157,9 +157,11 @@ gradients on both device lists. On Settings examples, adjust Brightness,
 change Power mode and disable Notification banners. The message preview
 setting should become insensitive and retain its value when enabled again.
 
-## Recessed fields
+## Recessed entries and raised dropdowns
 
-Check Name, Profile and Search devices in both modes. Open Profile and move
+Check Name and Search devices stay recessed in both modes. Profile should
+catch light at the top and cast a shallow shadow. Hover lifts it, pressing
+removes the shadow and disabling it leaves it flat. Open Profile and move
 to another option. The check stays on the saved value until activation.
 Escape preserves it. Clear Name to show the error and disable Profile.
 Restore a name and confirm the previous profile returns. Check the same

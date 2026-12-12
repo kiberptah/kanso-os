@@ -39,11 +39,13 @@ button.ku-button.ku-secondary {
     background-color: @kanso_hover;
     box-shadow: inset 0 1px @kanso_top_bevel;
 }
-button.ku-button.ku-secondary:hover {
+button.ku-button.ku-secondary:hover,
+combobox.ku-dropdown button.combo:hover {
     background-color: mix(@kanso_hover, @ku_secondary_press, 0.55);
     box-shadow: inset 0 1px @kanso_top_bevel, 0 1px 4px alpha(@kanso_shadow, 0.43);
 }
-button.ku-button.ku-secondary:active {
+button.ku-button.ku-secondary:active,
+combobox.ku-dropdown button.combo:active {
     background-color: @ku_secondary_press;
     box-shadow: inset 0 1px alpha(@kanso_top_bevel, 0.39), inset 0 1px 2px alpha(@kanso_shadow, 0.39);
 }
@@ -97,7 +99,7 @@ entry.ku-entry:focus, switch.ku-switch:focus {
 }
 button.ku-button.ku-primary:focus { outline-color: @kanso_accent_fg; }
 
-/* Recessed controls share a face. Leave background-image free for focus marks. */
+/* Entries sink and dropdowns rise. Reserve background-image for focus marks. */
 @define-color ku_field_hover mix(@kanso_bg_recessed, @kanso_hover, 0.45);
 @define-color ku_field_shadow alpha(@kanso_shadow, 0.65);
 
@@ -107,15 +109,23 @@ combobox.ku-dropdown window.popup decoration {
 }
 entry.ku-entry, combobox.ku-dropdown button.combo {
     color: @kanso_fg;
-    background: @kanso_bg_recessed;
+    background-image: none;
     border: 1px solid @kanso_border;
-    box-shadow: inset 0 2px 3px @ku_field_shadow, inset 0 -1px @kanso_top_bevel;
     text-shadow: none;
     min-height: 36px;
     padding: 0 12px;
     transition: background-color 120ms ease-out, border-color 120ms ease-out, box-shadow 120ms ease-out;
 }
-combobox.ku-dropdown button.combo { padding: 0 10px; font-weight: 400; }
+entry.ku-entry {
+    background-color: @kanso_bg_recessed;
+    box-shadow: inset 0 2px 3px @ku_field_shadow, inset 0 -1px @kanso_top_bevel;
+}
+combobox.ku-dropdown button.combo {
+    padding: 0 10px;
+    font-weight: 400;
+    background-color: @kanso_hover;
+    box-shadow: inset 0 1px @kanso_top_bevel, 0 1px 3px alpha(@kanso_shadow, 0.39);
+}
 combobox.ku-dropdown arrow {
     min-width: 16px;
     min-height: 16px;
@@ -126,16 +136,12 @@ combobox.ku-dropdown button:hover arrow { color: @kanso_fg; }
 /* GTK centers the selected menu row over the trigger. Keep its allocation
    but paint only the popup while open, including at the curved corners. */
 combobox.ku-dropdown button.combo:checked { opacity: 0; }
+entry.ku-entry:hover { background-color: @ku_field_hover; }
 entry.ku-entry:hover, combobox.ku-dropdown button.combo:hover {
-    background-color: @ku_field_hover;
     border-color: @kanso_border_hi;
 }
 entry.ku-entry:focus {
     border-color: @kanso_accent_edge;
-}
-combobox.ku-dropdown button.combo:active {
-    background-color: @kanso_bg_recessed;
-    box-shadow: inset 0 3px 4px @kanso_shadow, inset 0 -1px @kanso_top_bevel;
 }
 entry.ku-entry.error { border-color: @kanso_urgent; }
 label.ku-error { color: @kanso_urgent; }

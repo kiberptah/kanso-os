@@ -729,8 +729,7 @@ mod tests {
     fn verify_button_shading(mode: Mode) {
         use gtk::cairo::{Context, Format, ImageSurface};
         use gtk::StateFlags as State;
-        let sample = |role, state| {
-            let control = button("Action", role);
+        let render = |control: &gtk::Widget, state| {
             control.set_state_flags(state, false);
             // Leave room below the button for the cast shadow.
             let mut surface = ImageSurface::create(Format::ARgb32, 64, 44).unwrap();
@@ -753,6 +752,30 @@ mod tests {
             let intensity = |y| pixel(y).iter().map(|&v| i32::from(v)).sum::<i32>();
             (intensity(1), intensity(4), intensity(18), intensity(39))
         };
+
+        let sample = |role, state| render(button("Action", role).upcast_ref(), state);
+        let dropdown = |state| {
+            let combo = menu(&["Balanced"]);
+            let mut trigger = None;
+            combo.forall(|child| {
+                if let Some(container) = child.downcast_ref::<gtk::Container>() {
+                    container.forall(|w| {
+                        if w.style_context().has_class("combo") {
+                            trigger = Some(w.clone());
+                        }
+                    });
+                }
+            });
+            render(&trigger.expect("dropdown trigger"), state)
+        };
+        let (top, _, face, shadow) = dropdown(State::NORMAL);
+        assert!(
+            top > face && shadow > 0,
+            "dropdown needs top light and lift"
+        );
+        assert!(dropdown(State::PRELIGHT).3 > shadow);
+        assert_eq!(dropdown(State::ACTIVE).3, 0);
+        assert_eq!(dropdown(State::INSENSITIVE).3, 0);
 
         let primary_rest = sample(Action::Primary, State::NORMAL).2;
         let (_, _, primary_hover, primary_shadow) = sample(Action::Primary, State::PRELIGHT);
