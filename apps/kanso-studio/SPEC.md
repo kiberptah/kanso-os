@@ -36,3 +36,13 @@ in a GTK session to include the offscreen interaction test. For a live experimen
 use `kanso-studio --page lab --css /path/to/experiment.css`. The app watches
 the shared CSS inputs and that file, including atomic replacements. Click the
 text percentage to return to the original font size.
+
+## Selection gradient study
+
+Open `kanso-studio --page gradients`. A1–A3 vary the leading corners and
+edge softness. B1–B3 move the peak from icon to label and vary the vertical
+falloff. Select a sample and adjust Fade length. The sample list must change
+without losing its current selection or keyboard focus. The sidebar and Sound
+use the chosen fill only while their preview switch is on. Verify all six
+in both modes and check that wider windows leave the fade near the content.
+The switch and choice are session-local and start off and at B2 respectively.

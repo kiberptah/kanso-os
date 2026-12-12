@@ -1,4 +1,5 @@
 //! Read-only preview inputs. No GTK, session bus or audio dependency.
+pub mod gradients;
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};

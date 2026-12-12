@@ -46,3 +46,22 @@ window.studio.background {
 .studio-editor text { background: transparent; color: @kanso_fg; }
 button.ku-button.studio-focus-sample { box-shadow: inset 0 0 0 2px @kanso_focus_ring; }
 button.ku-button.ku-primary.studio-focus-sample { box-shadow: inset 0 0 0 2px @kanso_accent_fg; }
+
+/* Only the study paints its fills with Cairo. GTK owns the focus outline. */
+button.ku-button.gradient-sample,
+button.ku-button.gradient-sample:checked,
+button.ku-button.gradient-sample:hover,
+button.ku-button.gradient-sample:checked:hover,
+list.ku-choices.gradient-list row,
+list.ku-choices.gradient-list row:hover,
+list.ku-choices.gradient-list row:selected,
+list.ku-choices.gradient-list row:selected:hover {
+    background: transparent;
+    box-shadow: none;
+    color: @kanso_fg;
+    transition: none;
+}
+button.ku-button.gradient-sample { min-height: 42px; padding: 0 12px; }
+.gradient-sample image { color: @kanso_accent_text; }
+.gradient-sample .gradient-check { opacity: 0; }
+.gradient-sample:checked .gradient-check { opacity: 1; }

@@ -1,3 +1,4 @@
+mod gradients;
 mod pages;
 
 use clap::Parser;
@@ -12,6 +13,11 @@ use std::rc::Rc;
 const STUDIO: &str = include_str!("studio.css");
 const PAGES: &[(&str, &str, &str)] = &[
     ("sound", "audio-volume-high-symbolic", "Sound"),
+    (
+        "gradients",
+        "preferences-desktop-appearance-symbolic",
+        "Gradients",
+    ),
     ("compare", "view-dual-symbolic", "Compare"),
     (
         "foundations",
@@ -269,6 +275,8 @@ fn run(page: &str, mode: Mode, sources: Sources) -> Result<(), String> {
         .collect::<Vec<_>>();
     let index = PAGES.iter().position(|p| p.0 == page).unwrap();
     let nav = choices(&items, index);
+    let lab = gradients::Lab::new();
+    lab.attach(&nav, false);
     let rail = scroll(&nav);
     rail.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
     sidebar.pack_start(&rail, true, true, 0);
@@ -284,7 +292,7 @@ fn run(page: &str, mode: Mode, sources: Sources) -> Result<(), String> {
     let stack = gtk::Stack::new();
     stack.set_homogeneous(false);
     for &(id, _, _) in PAGES {
-        let child = styled(pages::build(id, &preview.editor), "studio-page");
+        let child = styled(pages::build(id, &preview.editor, &lab), "studio-page");
         stack.add_named(&scroll(&child), id);
     }
     content.pack_start(&stack, true, true, 0);
@@ -378,6 +386,7 @@ mod tests {
         );
         preview.refresh();
         pages::verify_mute();
+        gradients::verify_interactions();
         let dark = preview.provider.borrow().clone().unwrap();
         let controls = modes(&preview);
         let light = controls.children()[1]
@@ -411,8 +420,9 @@ mod tests {
         assert_eq!(controls[1].label().as_deref(), Some("150%"));
         let window = gtk::OffscreenWindow::new();
         window.set_default_size(850, 600);
+        let lab = gradients::Lab::new();
         for (id, _, _) in PAGES {
-            let child = scroll(&pages::build(id, &preview.editor));
+            let child = scroll(&pages::build(id, &preview.editor, &lab));
             window.add(&child);
             window.show_all();
             while gtk::events_pending() {

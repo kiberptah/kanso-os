@@ -2,9 +2,10 @@ use gtk::prelude::*;
 use gtk::{Box, DrawingArea, TextBuffer};
 use kanso_ui::{Action::*, *};
 
-pub fn build(id: &str, editor: &TextBuffer) -> Box {
+pub fn build(id: &str, editor: &TextBuffer, gradients: &crate::gradients::Lab) -> Box {
     match id {
-        "sound" => sound(),
+        "sound" => sound(gradients),
+        "gradients" => gradients.page(DEVICES),
         "compare" => compare(),
         "foundations" => foundations(),
         "materials" => materials(),
@@ -88,7 +89,7 @@ fn toggle(on: bool) -> gtk::Switch {
     b
 }
 
-fn sound() -> Box {
+fn sound(gradients: &crate::gradients::Lab) -> Box {
     let page = column(SECTION);
     let panel = styled(column(16), "ku-panel studio-hero");
     let top = row();
@@ -105,6 +106,7 @@ fn sound() -> Box {
     page.add(&panel);
     let section = section("Output device");
     let devices = choices(DEVICES, 0);
+    gradients.attach(&devices, false);
     devices.connect_row_selected(move |_, item| {
         if let Some(item) = item {
             let (symbol, text) = DEVICES[item.index() as usize];
