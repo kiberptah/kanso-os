@@ -59,9 +59,9 @@ fn draw_ball(
         10.
     };
     let pressed = style.state().contains(gtk::StateFlags::ACTIVE);
-    let travel = if raised && pressed { 2. } else { 0. };
+    let travel = if raised && pressed { 1. } else { 0. };
     let y = f64::from(button.allocated_height()) / 2. + travel;
-    let radius = if pressed { 5. } else { 6. };
+    let radius = if pressed && !raised { 5. } else { 6. };
     const VOLUME: f64 = 0.5;
     let shadow = RadialGradient::new(x, y + 1., radius * 0.5, x, y + 1., radius + 1.5);
     shadow.add_color_stop_rgba(0., 0., 0., 0., 0.4 * VOLUME);
@@ -162,7 +162,7 @@ fn verify_press(window: &gtk::OffscreenWindow, group: &gtk::Widget) {
             let start = (((h / 2 + dy) * 20 + 10) * 4) as usize;
             pixels[start..start + 4].to_vec()
         };
-        (pixel(-9), pixel(12), h)
+        (pixel(-9), pixel(12), h, pixel(-10), pixel(-8))
     };
     let rest = sample(&controls[2]);
     for control in &controls[1..=2] {
@@ -172,7 +172,9 @@ fn verify_press(window: &gtk::OffscreenWindow, group: &gtk::Widget) {
             let raised = sample(control);
             control.set_state_flags(State::ACTIVE, false);
             let pressed = sample(control);
-            assert!(pressed.0[3] < raised.0[3], "top edge did not descend");
+            assert!(pressed.3[3] < raised.3[3], "top edge did not descend");
+            assert_eq!(pressed.0[3], raised.3[3], "expected one pixel of travel");
+            assert_eq!(pressed.4[3], raised.0[3], "face must stay solid");
             assert!(pressed.1[3] < raised.1[3], "shadow held through press");
             assert_eq!(pressed.2, rest.2);
             control.unset_state_flags(State::ACTIVE | state);
@@ -228,6 +230,9 @@ pub fn verify_depth() {
                 "focus changed the {class} rim"
             );
             assert!(focused[1] > rest[1], "missing {class} halo");
+            if class == "extruded" {
+                assert!(focused[1] - rest[1] < 24, "excessive key glow");
+            }
         }
         // Check the ball itself, inside the socket, in both palettes.
         let selected = &groups[2].downcast_ref::<gtk::Box>().unwrap().children()[1];

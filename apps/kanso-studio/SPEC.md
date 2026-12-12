@@ -190,8 +190,10 @@ menu styling in Settings examples, Button layouts and Materials.
 At 1280 × 720, compare Illuminated, Extruded and Intruded on Selection.
 Check the empty and selected states of both controls. Extruded catches
 light above and casts a shadow below its lower lip. Hold a press on a
-checkbox or radio button in B. Its face should move down 2px and lose
-the lip and cast shadow, then spring back without shifting the label.
+checkbox or radio button in B. Its face should move down 1px immediately,
+leaving a 1px lip and a short shadow. The face, mark and ball keep their
+shape. Release raises the face without moving the label. Compare B’s
+subdued hover and keyboard glow in both themes, especially Dark.
 Selection changes only the check, dash or ball. Intruded lets the glass show
 through a recessed socket. A centered inner shadow provides all its depth.
 Check for even shading on all sides, a circular radio rim and no lower
