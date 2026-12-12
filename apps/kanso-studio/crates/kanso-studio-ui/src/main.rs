@@ -532,7 +532,28 @@ mod tests {
         window.hide();
     }
 
+    fn verify_slider_grip() {
+        use gtk::cairo::{Context, Format, ImageSurface};
+        let window = styled(gtk::OffscreenWindow::new(), "studio keyboard-focus");
+        let scale = slider(50., "Grip");
+        scale.set_size_request(240, 40);
+        window.add(&scale);
+        window.show_all();
+        window.check_resize();
+        let w = scale.allocated_width();
+        let h = scale.allocated_height();
+        let mut surface = ImageSurface::create(Format::ARgb32, w, h).unwrap();
+        scale.draw(&Context::new(&surface).unwrap());
+        let pixels = surface.data().unwrap();
+        let green = |x: i32| pixels[((h / 2 * w + w / 2 + x) * 4 + 1) as usize];
+        for x in [-5, -1, 3] {
+            assert!(green(x + 1) > green(x) + 10, "missing slider groove at {x}");
+        }
+        window.hide();
+    }
+
     fn verify_settings_layouts(preview: &Rc<Preview>) {
+        verify_slider_grip();
         verify_switch_glow();
         indicators::verify_depth();
         for id in ["sound", "inputs", "examples", "selection"] {

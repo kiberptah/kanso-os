@@ -219,3 +219,12 @@ themes. The neutral raised thumb should slide over a recessed track that
 takes the accent color when enabled. Try a click, drag and Space. Check
 that keyboard focus lights the track and skips the disabled switch.
 These switches only change their own state in Studio.
+
+## Slider grip
+
+On Sound, compare the volume slider with System sounds in both themes.
+The 24px raised handle has three vertical grooves. Drag it along the
+recessed 8px track and check that it settles by 1px while held. Hover
+and keyboard glow follow the handle. Check both endpoints, mute and
+arrow keys, then compare Balance under Advanced and Brightness in
+Settings examples.

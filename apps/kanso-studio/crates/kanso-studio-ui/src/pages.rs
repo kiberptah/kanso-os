@@ -118,13 +118,19 @@ fn sound(gradients: &Lab) -> Box {
     });
     page.add(&group("Output device", &devices));
     let options = column(GAP);
-    options.add(&preference("System sounds", &toggle(true)));
+    options.add(&preference(
+        "System sounds",
+        &styled(toggle(true), "studio-switch"),
+    ));
     let advanced = gtk::Expander::new(None);
     advanced.set_label_widget(Some(&label("Advanced", "kanso-body-lg")));
     let extra = column(GAP);
     extra.set_margin_top(GAP);
     extra.add(&preference("Balance", &slider(50., "Balance")));
-    extra.add(&preference("Mono audio", &toggle(false)));
+    extra.add(&preference(
+        "Mono audio",
+        &styled(toggle(false), "studio-switch"),
+    ));
     advanced.add(&extra);
     crate::focus::side_mark(&advanced);
     options.add(&advanced);
