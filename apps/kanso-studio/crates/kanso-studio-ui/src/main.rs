@@ -68,8 +68,8 @@ struct Args {
 
 fn studio_css(mode: Mode) -> String {
     let (weight, selected, hover, key_glow, pressed_light, lip, overrides) = match mode {
-        Mode::Light => (600, 0.36, 0.40, 0.32, 0.16, 0.87, ""),
-        Mode::Dark => (500, 0.30, 0.34, 0.25, 0.055, 0.62, DARK_CSS),
+        Mode::Light => (600, 0.36, 0.40, 0.40, 0.16, 0.87, ""),
+        Mode::Dark => (500, 0.30, 0.34, 0.30, 0.055, 0.62, DARK_CSS),
     };
     format!(
         "{CSS}\n{overrides}\n\
@@ -444,6 +444,15 @@ fn main() -> std::process::ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn extruded_glow_strength_by_theme() {
+        for (mode, alpha) in [(Mode::Light, "0.4"), (Mode::Dark, "0.3")] {
+            assert!(studio_css(mode).contains(&format!(
+                "@define-color studio_key_glow alpha(@kanso_focus_ring, {alpha});"
+            )));
+        }
+    }
 
     #[test]
     fn cli_and_page_catalog_agree() {
