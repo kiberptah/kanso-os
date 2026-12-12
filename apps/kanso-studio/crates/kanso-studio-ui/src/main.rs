@@ -55,10 +55,23 @@ struct Args {
     check: bool,
 }
 
+fn studio_css(mode: Mode) -> String {
+    let (weight, selected, hover) = match mode {
+        Mode::Light => (600, 0.36, 0.40),
+        Mode::Dark => (500, 0.30, 0.34),
+    };
+    format!(
+        "{CSS}\n\
+         @define-color studio_selected alpha(@kanso_accent, {selected});\n\
+         @define-color studio_selected_hover alpha(@kanso_accent, {hover});\n\
+         {STUDIO}\n\
+         window.mist list.gradient-list row:selected label.kanso-body {{ font-weight: {weight}; }}"
+    )
+}
+
 struct Preview {
     sources: Sources,
     mode: Cell<Mode>,
-    applied_mode: Rc<Cell<Mode>>,
     editor: gtk::TextBuffer,
     error: gtk::Label,
     provider: RefCell<Option<CssProvider>>,
@@ -70,7 +83,6 @@ impl Preview {
         let preview = Rc::new(Preview {
             sources,
             mode: Cell::new(mode),
-            applied_mode: Rc::new(Cell::new(mode)),
             editor: gtk::TextBuffer::new(gtk::TextTagTable::NONE),
             provider: RefCell::new(None),
             previous: RefCell::new(None),
@@ -130,11 +142,7 @@ impl Preview {
         let extra = self.sources.extra_css()?;
         let (start, end) = self.editor.bounds();
         let lab = self.editor.text(&start, &end, false).unwrap_or_default();
-        let weight = match self.mode.get() {
-            Mode::Light => 600,
-            Mode::Dark => 500,
-        };
-        let css = format!("{CSS}\n{STUDIO}\nwindow.mist list.gradient-list row:selected label.kanso-body {{ font-weight: {weight}; }}\n{extra}\n{lab}");
+        let css = format!("{}\n{extra}\n{lab}", studio_css(self.mode.get()));
         check(&theme, &css)?;
         Ok(format!("{theme}\n{css}"))
     }
@@ -144,7 +152,6 @@ impl Preview {
         provider
             .load_from_data(css.as_bytes())
             .map_err(|e| e.to_string())?;
-        self.applied_mode.set(self.mode.get());
         let screen = gdk::Screen::default().unwrap();
         let settings = Settings::default().unwrap();
         let (theme, icons) = match self.mode.get() {
@@ -307,7 +314,7 @@ fn run(page: &str, mode: Mode, sources: Sources) -> Result<(), String> {
         .map(|&(_, icon, title)| (icon, title))
         .collect::<Vec<_>>();
     let index = PAGES.iter().position(|p| p.0 == page).unwrap();
-    let lab = gradients::Lab::new(preview.applied_mode.clone());
+    let lab = gradients::Lab::new();
     let nav = lab.choices(&items, index);
     let rail = scroll(&nav);
     rail.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
@@ -342,7 +349,7 @@ fn run(page: &str, mode: Mode, sources: Sources) -> Result<(), String> {
     // Give malformed external experiments a usable starting point.
     if preview.sources.extra.is_some() {
         let theme = preview.sources.theme(mode)?;
-        preview.apply(&format!("{theme}\n{CSS}\n{STUDIO}"))?;
+        preview.apply(&format!("{theme}\n{}", studio_css(mode)))?;
     }
     preview.refresh();
     window.show_all();
@@ -373,7 +380,7 @@ fn main() -> std::process::ExitCode {
     };
     let result = if args.check {
         Mode::ALL.into_iter().try_for_each(|m| {
-            let css = format!("{CSS}\n{STUDIO}\n{}", sources.extra_css()?);
+            let css = format!("{}\n{}", studio_css(m), sources.extra_css()?);
             check(&sources.theme(m)?, &css)?;
             println!("{} theme inputs OK", m.name());
             Ok::<_, String>(())
@@ -489,6 +496,7 @@ mod tests {
         verify_focus_after_switch();
         pages::verify_mute();
         gradients::verify_interactions();
+        gradients::verify_states(0.30);
         let dark = preview.provider.borrow().clone().unwrap();
         let controls = modes(&preview);
         let light = controls.children()[1]
@@ -497,6 +505,7 @@ mod tests {
             .unwrap();
         light.set_active(true);
         assert_eq!(preview.mode.get(), Mode::Light);
+        gradients::verify_states(0.36);
         let good = preview.provider.borrow().clone().unwrap();
         assert_ne!(dark, good);
         preview.editor.set_text("button { bad-attribute: 123; }");
@@ -522,7 +531,7 @@ mod tests {
         assert_eq!(controls[1].label().as_deref(), Some("150%"));
         let window = gtk::OffscreenWindow::new();
         window.set_default_size(850, 600);
-        let lab = gradients::Lab::new(preview.applied_mode.clone());
+        let lab = gradients::Lab::new();
         for (id, _, _) in PAGES {
             let child = scroll(&pages::build(id, &preview.editor, &lab));
             window.add(&child);

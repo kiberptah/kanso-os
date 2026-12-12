@@ -1,9 +1,8 @@
 //! Local experiments only. GTK still handles hit testing, focus and selection.
 use gtk::cairo::{Context, Extend, Format, ImageSurface, LinearGradient, SurfacePattern};
 use gtk::prelude::*;
-use gtk::{glib::Propagation, Box, ListBox, RadioButton, StateFlags};
+use gtk::{glib::Propagation, Box, ListBox, RadioButton};
 use kanso_studio_core::gradients::{Finish, DIRECTIONAL, FEATHERED, FULL_STUDIES};
-use kanso_studio_core::Mode;
 use kanso_ui::*;
 use std::cell::Cell;
 use std::rc::Rc;
@@ -68,17 +67,41 @@ fn icon_center(widget: &gtk::Bin) -> f64 {
     f64::from(x.max(1))
 }
 
+// Read the interpolated GTK color, including intermediate frames on exit.
+// The border has zero width so GTK never paints a rectangular fill.
+fn gradient_color(widget: &gtk::Bin) -> gtk::gdk::RGBA {
+    let style = widget.style_context();
+    style
+        .style_property_for_state("border-top-color", style.state())
+        .get()
+        .expect("GTK border color is an RGBA")
+}
+
+// GTK invalidates the allocation on color changes. Include the feather
+// extending into the margin on every frame, including the last clear one.
+fn redraw_cap(widget: &impl IsA<gtk::Widget>) {
+    widget.connect_style_updated(|w| {
+        if !w.is_mapped() {
+            return;
+        }
+        let Some(window) = w.toplevel() else { return };
+        // Invalidating the row itself clips the update at its leading edge.
+        if let Some((x, y)) = w.translate_coordinates(&window, 0, 0) {
+            window.queue_draw_area(x - 10, y, w.allocated_width() + 20, w.allocated_height());
+        }
+    });
+}
+
 #[derive(Clone)]
 pub struct Lab {
     finish: Rc<Cell<Finish>>,
-    mode: Rc<Cell<Mode>>,
     reach: gtk::Scale,
     fullness: gtk::Scale,
     enabled: gtk::Switch,
 }
 
 impl Lab {
-    pub fn new(mode: Rc<Cell<Mode>>) -> Self {
+    pub fn new() -> Self {
         let reach = slider(50., "Fade length");
         let fullness = slider(50., "Fullness");
         for scale in [&reach, &fullness] {
@@ -92,27 +115,21 @@ impl Lab {
         }
         Self {
             finish: Rc::new(Cell::new(Finish::default())),
-            mode,
             reach,
             fullness,
             enabled: styled(gtk::Switch::new(), "ku-switch"),
         }
     }
 
-    fn draw(&self, widget: &gtk::Bin, cr: &Context, finish: Finish, content: f64, selected: bool) {
+    fn draw(&self, widget: &gtk::Bin, cr: &Context, finish: Finish, content: f64) {
+        let color = gradient_color(widget);
+        let alpha = color.alpha();
+        if alpha == 0. {
+            return;
+        }
         let w = f64::from(widget.allocated_width());
         let h = f64::from(widget.allocated_height());
         let span = finish.span(w, content, self.reach.value());
-        let hover = widget.state_flags().contains(StateFlags::PRELIGHT);
-        let token = match (selected, hover) {
-            (true, true) => "kanso_accent_hover",
-            (true, false) => "kanso_active",
-            (false, true) => "kanso_hover",
-            _ => return,
-        };
-        let Some(color) = widget.style_context().lookup_color(token) else {
-            return;
-        };
         if cr.save().is_err() {
             return;
         }
@@ -131,19 +148,6 @@ impl Lab {
             cr.close_path();
             cr.clip();
         }
-        let alpha = if finish.has_cap() && selected {
-            let base = match self.mode.get() {
-                Mode::Light => 0.36,
-                Mode::Dark => 0.30,
-            };
-            if hover {
-                base + 0.04
-            } else {
-                base
-            }
-        } else {
-            color.alpha()
-        };
         let fill = LinearGradient::new(0., 0., span, 0.);
         for n in 0..=48 {
             let t = f64::from(n) / 48.;
@@ -205,16 +209,11 @@ impl Lab {
         for item in list.children() {
             let row = item.downcast::<gtk::ListBoxRow>().unwrap();
             let lab = self.clone();
+            redraw_cap(&row);
             row.connect_draw(move |row, cr| {
                 if always || lab.enabled.is_active() {
                     let content = row.child().map_or(0., |c| f64::from(c.preferred_width().1));
-                    lab.draw(
-                        row.upcast_ref(),
-                        cr,
-                        lab.finish.get(),
-                        content + 24.,
-                        row.is_selected(),
-                    );
+                    lab.draw(row.upcast_ref(), cr, lab.finish.get(), content + 24.);
                 }
                 Propagation::Proceed
             });
@@ -235,6 +234,9 @@ impl Lab {
             let col = section(title);
             for &option in options {
                 let b = styled(RadioButton::new(), "gradient-sample ku-button");
+                if option.has_cap() {
+                    b.style_context().add_class("mist");
+                }
                 b.set_mode(false);
                 b.join_group(group.as_ref());
                 *group = Some(b.clone());
@@ -250,8 +252,9 @@ impl Lab {
                     a.set_name(option.name());
                 }
                 let lab = self.clone();
+                redraw_cap(&b);
                 b.connect_draw(move |b, cr| {
-                    lab.draw(b.upcast_ref(), cr, option, 160., true);
+                    lab.draw(b.upcast_ref(), cr, option, 160.);
                     Propagation::Proceed
                 });
                 let finish = self.finish.clone();
@@ -390,8 +393,50 @@ fn full_variants_extend_into_the_gutter_at_both_scales() {
 }
 
 #[cfg(test)]
+pub fn verify_states(selected_alpha: f64) {
+    use gtk::StateFlags;
+    let lab = Lab::new();
+    let items = [
+        ("audio-headphones-symbolic", "Headphones"),
+        ("audio-speakers-symbolic", "Speakers"),
+    ];
+    let list = lab.choices(&items, 0);
+    // Keep the window unmapped so GTK resolves the endpoint of each transition.
+    let window = styled(gtk::OffscreenWindow::new(), "studio mist");
+    window.add(&list);
+    let selected = list.selected_row().unwrap();
+    let other = list.row_at_index(1).unwrap();
+    let paint = |r: &gtk::ListBoxRow| gradient_color(r.upcast_ref());
+    let token = |name| other.style_context().lookup_color(name).unwrap();
+    lab.enabled.set_active(true);
+    assert_eq!(paint(&other).alpha(), 0.);
+    other.set_state_flags(StateFlags::PRELIGHT, false);
+    assert_eq!(paint(&other), token("kanso_hover"));
+    other.set_state_flags(StateFlags::ACTIVE, false);
+    assert_eq!(paint(&other), token("kanso_pressed"));
+    other.unset_state_flags(StateFlags::ACTIVE);
+    assert_eq!(paint(&other), token("kanso_hover"));
+    other.unset_state_flags(StateFlags::PRELIGHT);
+    assert_eq!(paint(&other).alpha(), 0.);
+
+    assert!((paint(&selected).alpha() - selected_alpha).abs() < 1e-6);
+    selected.set_state_flags(StateFlags::PRELIGHT, false);
+    let hover = paint(&selected);
+    assert!((hover.alpha() - selected_alpha - 0.04).abs() < 1e-6);
+    selected.set_state_flags(StateFlags::ACTIVE, false);
+    assert!(paint(&selected).alpha() > hover.alpha());
+    selected.unset_state_flags(StateFlags::ACTIVE);
+    assert_eq!(paint(&selected), hover);
+    list.select_row(Some(&other));
+    assert_eq!(paint(&selected), token("kanso_hover"));
+    lab.enabled.set_active(false);
+    assert_eq!(paint(&other).alpha(), 0.);
+    assert_eq!(list.selected_row().unwrap(), other);
+}
+
+#[cfg(test)]
 pub fn verify_interactions() {
-    let lab = Lab::new(Rc::new(Cell::new(Mode::Light)));
+    let lab = Lab::new();
     let items = [
         ("audio-headphones-symbolic", "Headphones"),
         ("video-display-symbolic", "Display"),

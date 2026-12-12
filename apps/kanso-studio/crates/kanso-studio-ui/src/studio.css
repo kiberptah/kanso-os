@@ -47,7 +47,9 @@ window.studio.background {
 button.ku-button.studio-focus-sample { box-shadow: inset 0 0 0 2px @kanso_focus_ring; }
 button.ku-button.ku-primary.studio-focus-sample { box-shadow: inset 0 0 0 2px @kanso_accent_fg; }
 
-/* Only the study paints its fills with Cairo. GTK owns the focus outline. */
+/* Cairo reads the animated color of the zero-width border. Start clear
+   even before the preview is enabled, so toggling never flashes a solid row. */
+list.ku-choices row { border-top-color: transparent; }
 button.ku-button.gradient-sample,
 button.ku-button.gradient-sample:checked,
 button.ku-button.gradient-sample:hover,
@@ -61,8 +63,32 @@ list.ku-choices.gradient-list row:selected:hover {
        changing the hit target. The Cairo mask paints only the leading side. */
     box-shadow: -10px 0 transparent, 10px 0 transparent;
     color: @kanso_fg;
-    transition: none;
+    transition: border-top-color 120ms ease-out;
 }
+
+list.ku-choices.gradient-list row:hover { border-top-color: @kanso_hover; }
+list.ku-choices.gradient-list row:active { border-top-color: @kanso_pressed; }
+
+/* Sample buttons always demonstrate a selected row, even when unchecked. */
+button.ku-button.gradient-sample,
+list.ku-choices.gradient-list row:selected { border-top-color: @kanso_active; }
+button.ku-button.gradient-sample:hover,
+list.ku-choices.gradient-list row:selected:hover { border-top-color: @kanso_accent_hover; }
+button.ku-button.gradient-sample:active,
+list.ku-choices.gradient-list row:selected:active {
+    border-top-color: mix(@kanso_accent_hover, @kanso_accent_edge, 0.35);
+}
+
+button.ku-button.gradient-sample.mist,
+window.mist list.ku-choices.gradient-list row:selected { border-top-color: @studio_selected; }
+button.ku-button.gradient-sample.mist:hover,
+window.mist list.ku-choices.gradient-list row:selected:hover { border-top-color: @studio_selected_hover; }
+button.ku-button.gradient-sample.mist:active,
+window.mist list.ku-choices.gradient-list row:selected:active {
+    border-top-color: mix(@studio_selected_hover, @kanso_accent_edge, 0.35);
+}
+list.ku-choices.gradient-list row:disabled:not(:selected) { border-top-color: transparent; }
+
 button.ku-button.gradient-sample { min-height: 42px; padding: 0 12px; }
 .gradient-sample image { color: @kanso_accent_text; }
 .gradient-sample .gradient-check { opacity: 0; }

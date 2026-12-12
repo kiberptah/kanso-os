@@ -57,6 +57,14 @@ both Compare lists, Inputs, Selection and CSS lab. Switch back to restore
 the ordinary styles. Check that changing the fill preserves selection and
 keyboard navigation. All changes stay inside this Studio session.
 
+Hover an unselected row, hold the pointer button down, then release and
+move away. The whole gradient, including the leading cap, should ease
+between the theme's hover, pressed and selected colors in 120 ms. Pressing
+an already selected row deepens the accent. Moving to a different row
+must leave no residual fill. The shape samples always preview selection
+and respond to hover and press. Test in both modes with Row gradients
+on and off. GTK's animation setting applies.
+
 Select a sidebar page with the pointer and switch away and back with Alt+Tab.
 The selection should stay in place without gaining a keyboard outline. Tab
 and arrow keys should still show the focus ring. A ring already visible
