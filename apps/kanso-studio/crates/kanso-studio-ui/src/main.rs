@@ -494,7 +494,46 @@ mod tests {
         window.event(&event);
     }
 
+    fn verify_switch_glow() {
+        use gtk::cairo::{Context, Format, ImageSurface};
+        use gtk::StateFlags as State;
+        let window = styled(gtk::OffscreenWindow::new(), "studio keyboard-focus");
+        let switch = styled(settings::toggle(false), "studio-switch");
+        window.add(&switch);
+        window.show_all();
+        let coverage = |state| {
+            switch.set_state_flags(state, false);
+            window.check_resize();
+            let h = switch.allocated_height();
+            let w = switch.allocated_width();
+            let mut surface = ImageSurface::create(Format::ARgb32, w + 8, h).unwrap();
+            gtk::render_background(
+                &switch.style_context(),
+                &Context::new(&surface).unwrap(),
+                0.,
+                0.,
+                w.into(),
+                h.into(),
+            );
+            let alpha = surface.data().unwrap()[((h / 2 * (w + 8) + w + 2) * 4 + 3) as usize];
+            switch.unset_state_flags(state);
+            alpha
+        };
+        for on in [false, true] {
+            switch.set_active(on);
+            let rest = coverage(State::NORMAL);
+            let hover = coverage(State::PRELIGHT);
+            let focus = coverage(State::FOCUSED);
+            assert!(
+                hover > rest + 24 && focus > hover + 12,
+                "switch glow {on}: {rest}/{hover}/{focus}"
+            );
+        }
+        window.hide();
+    }
+
     fn verify_settings_layouts(preview: &Rc<Preview>) {
+        verify_switch_glow();
         indicators::verify_depth();
         for id in ["sound", "inputs", "examples", "selection"] {
             let window = styled(gtk::OffscreenWindow::new(), "studio mist");

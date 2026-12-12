@@ -339,12 +339,20 @@ switch.ku-switch.studio-switch slider {
     box-shadow: inset 0 1px alpha(white, 0.52), 0 1px @studio_key_lip, 0 2px 3px alpha(black, 0.35);
     transition: box-shadow 50ms ease-out;
 }
-switch.ku-switch.studio-switch:hover slider {
-    box-shadow: inset 0 1px alpha(white, 0.62), 0 1px @studio_key_lip, 0 2px 3px alpha(black, 0.35),
-                0 0 6px alpha(@studio_key_glow, 0.5);
+/* Keep the cue outside the track so it reads against either fill. */
+@define-color studio_switch_hover alpha(@kanso_focus_ring, 0.46);
+@define-color studio_switch_focus alpha(@kanso_focus_ring, 0.68);
+switch.ku-switch.studio-switch:hover:not(:disabled) {
+    box-shadow: inset 0 0 4px 1px alpha(black, 0.48), 0 0 8px 1px @studio_switch_hover;
+}
+switch.ku-switch.studio-switch:checked:hover:not(:disabled) {
+    box-shadow: inset 0 0 4px 1px alpha(black, 0.30), 0 0 8px 1px @studio_switch_hover;
 }
 window.keyboard-focus switch.ku-switch.studio-switch:focus {
-    box-shadow: inset 0 0 4px 1px alpha(black, 0.38), 0 0 6px 1px @studio_key_glow;
+    box-shadow: inset 0 0 4px 1px alpha(black, 0.48), 0 0 9px 2px @studio_switch_focus;
+}
+window.keyboard-focus switch.ku-switch.studio-switch:checked:focus {
+    box-shadow: inset 0 0 4px 1px alpha(black, 0.30), 0 0 9px 2px @studio_switch_focus;
 }
 window.keyboard-focus switch.ku-switch.studio-switch:focus slider {
     box-shadow: inset 0 1px alpha(white, 0.52), 0 1px @studio_key_lip, 0 2px 3px alpha(black, 0.35);
