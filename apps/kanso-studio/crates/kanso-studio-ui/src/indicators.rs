@@ -256,6 +256,15 @@ pub fn verify_depth() {
             assert!(focused[1] > rest[1], "missing {class} halo");
             if class == "extruded" {
                 assert!(focused[1] - rest[1] < 24, "excessive key glow");
+                item.set_state_flags(gtk::StateFlags::PRELIGHT, false);
+                window.check_resize();
+                let hover = coverage();
+                item.unset_state_flags(gtk::StateFlags::PRELIGHT);
+                window.check_resize();
+                assert!(
+                    rest[1] < hover[1] && hover[1] < focused[1],
+                    "expected a softer hover glow"
+                );
             }
         }
         // Check the ball itself, inside the socket, in both palettes.
