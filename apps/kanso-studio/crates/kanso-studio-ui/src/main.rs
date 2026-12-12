@@ -3,6 +3,7 @@ mod gradients;
 mod layouts;
 mod navigation;
 mod pages;
+mod settings;
 
 use clap::Parser;
 use gtk::prelude::*;
@@ -32,6 +33,11 @@ const PAGES: &[(&str, &str, &str)] = &[
     ("buttons", "input-mouse-symbolic", "Buttons"),
     ("layouts", "window-restore-symbolic", "Button layouts"),
     ("inputs", "input-keyboard-symbolic", "Inputs"),
+    (
+        "examples",
+        "preferences-system-symbolic",
+        "Settings examples",
+    ),
     ("selection", "view-list-symbolic", "Selection"),
     (
         "overlays",
@@ -69,7 +75,8 @@ fn studio_css(mode: Mode) -> String {
          @define-color studio_selected alpha(@kanso_accent, {selected});\n\
          @define-color studio_selected_hover alpha(@kanso_accent, {hover});\n\
          {STUDIO}\n\
-         window.mist list.gradient-list row:selected label.kanso-body {{ font-weight: {weight}; }}"
+         window.mist list.gradient-list row:selected label.kanso-body, \
+         window.mist list.gradient-list row:selected label.kanso-body-lg {{ font-weight: {weight}; }}"
     )
 }
 
@@ -474,6 +481,33 @@ mod tests {
         window.event(&event);
     }
 
+    fn verify_settings_layouts(preview: &Rc<Preview>) {
+        for id in ["sound", "inputs", "examples"] {
+            let window = styled(gtk::OffscreenWindow::new(), "studio mist");
+            window.set_size_request(1280, 720);
+            let (_, stack) = gallery(window.upcast_ref(), preview, id);
+            window.show_all();
+            while gtk::events_pending() {
+                gtk::main_iteration_do(false);
+            }
+            let view = stack
+                .visible_child()
+                .unwrap()
+                .downcast::<gtk::ScrolledWindow>()
+                .unwrap();
+            assert_eq!(window.size(), (1280, 720));
+            for axis in [view.hadjustment(), view.vadjustment()] {
+                assert!(
+                    axis.page_size() > 0. && axis.upper() <= axis.page_size(),
+                    "{id} in {} needs scrolling at 1280 × 720",
+                    preview.mode.get().name()
+                );
+            }
+            window.hide();
+            window.remove(&window.child().unwrap());
+        }
+    }
+
     fn verify_navigation(preview: &Rc<Preview>) {
         use gdk::keys::constants as key;
         let window = styled(gtk::OffscreenWindow::new(), "studio mist");
@@ -616,6 +650,18 @@ mod tests {
             reopen.emit_clicked();
             assert!(save.has_visible_focus());
         }
+        let brightness = choose("examples").downcast::<gtk::Scale>().unwrap();
+        brightness.set_value(82.);
+        let value = brightness
+            .parent()
+            .unwrap()
+            .downcast::<gtk::Box>()
+            .unwrap()
+            .children()[1]
+            .clone()
+            .downcast::<gtk::Label>()
+            .unwrap();
+        assert_eq!(value.text(), "82%");
         let name = choose("inputs");
         assert!(name.is::<gtk::Entry>());
         assert_eq!(press(key::Left), name);
@@ -792,6 +838,7 @@ mod tests {
         pages::verify_mute();
         gradients::verify_interactions();
         gradients::verify_states(0.30);
+        verify_settings_layouts(&preview);
         verify_button_shading(preview.mode.get());
         let dark = preview.provider.borrow().clone().unwrap();
         let controls = modes(&preview);
@@ -803,6 +850,7 @@ mod tests {
         light.set_active(true);
         assert_eq!(preview.mode.get(), Mode::Light);
         gradients::verify_states(0.36);
+        verify_settings_layouts(&preview);
         verify_button_shading(preview.mode.get());
         let good = preview.provider.borrow().clone().unwrap();
         assert_ne!(dark, good);

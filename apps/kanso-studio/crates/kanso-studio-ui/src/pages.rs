@@ -1,4 +1,5 @@
 use crate::gradients::Lab;
+use crate::settings::{self, field, group, percentage, preference, toggle};
 use gtk::prelude::*;
 use gtk::{Box, DrawingArea, TextBuffer};
 use kanso_ui::{Action::*, *};
@@ -14,6 +15,7 @@ pub fn build(id: &str, editor: &TextBuffer, gradients: &Lab) -> Box {
         "buttons" => buttons(),
         "layouts" => crate::layouts::page(),
         "inputs" => inputs(gradients),
+        "examples" => settings::examples(),
         "selection" => selection(gradients),
         "overlays" => overlays(),
         "lab" => lab(editor, gradients),
@@ -85,14 +87,14 @@ fn volume() -> Box {
     line
 }
 
-fn toggle(on: bool) -> gtk::Switch {
-    let b = styled(gtk::Switch::new(), "ku-switch");
-    b.set_active(on);
-    b
+fn devices(gradients: &Lab) -> gtk::ListBox {
+    let list = choices_with_role(DEVICES, 0, "kanso-body-lg");
+    gradients.attach(&list, false);
+    list
 }
 
 fn sound(gradients: &Lab) -> Box {
-    let page = column(SECTION);
+    let page = settings::page();
     let panel = styled(column(16), "ku-panel studio-hero");
     let top = row();
     let badge = styled(icon(DEVICES[0].0), "studio-badge");
@@ -106,8 +108,7 @@ fn sound(gradients: &Lab) -> Box {
     panel.add(&top);
     panel.add(&volume());
     page.add(&panel);
-    let section = section("Output device");
-    let devices = gradients.choices(DEVICES, 0);
+    let devices = devices(gradients);
     devices.connect_row_selected(move |_, item| {
         if let Some(item) = item {
             let (symbol, text) = DEVICES[item.index() as usize];
@@ -115,22 +116,20 @@ fn sound(gradients: &Lab) -> Box {
             name.set_text(text);
         }
     });
-    section.add(&devices);
-    page.add(&section);
+    page.add(&group("Output device", &devices));
     let options = column(GAP);
-    options.add(&setting("Play system sounds", &toggle(true)));
-    let advanced = gtk::Expander::new(Some("Advanced audio"));
+    options.add(&preference("System sounds", &toggle(true)));
+    let advanced = gtk::Expander::new(None);
+    advanced.set_label_widget(Some(&label("Advanced", "kanso-body-lg")));
     let extra = column(GAP);
     extra.set_margin_top(GAP);
-    extra.add(&setting("Left / right balance", &slider(50., "Balance")));
-    extra.add(&setting("Mono audio", &toggle(false)));
+    extra.add(&preference("Balance", &slider(50., "Balance")));
+    extra.add(&preference("Mono audio", &toggle(false)));
     advanced.add(&extra);
     crate::focus::side_mark(&advanced);
     options.add(&advanced);
     page.add(&options);
-    page.add(&supporting(
-        "Interactive preview only. Your audio settings stay unchanged.",
-    ));
+    page.add(&supporting("Preview only. System settings stay unchanged."));
     page
 }
 
@@ -252,7 +251,8 @@ fn typography() -> Box {
     let page = column(SECTION);
     for (name, role, sample) in [
         ("Page title", "kanso-page-title", "Sound settings"),
-        ("Section", "kanso-heading", "Output device"),
+        ("Settings section", "kanso-subtitle", "Output device"),
+        ("Setting", "kanso-body-lg", "System sounds"),
         ("Body", "kanso-body", "Studio headphones"),
         (
             "Supporting",
@@ -335,29 +335,29 @@ fn buttons() -> Box {
 }
 
 fn inputs(gradients: &Lab) -> Box {
-    let page = column(SECTION);
-    let form = section("Device preferences");
+    let page = settings::page();
+    let form = column(GAP);
     let device = styled(gtk::Entry::new(), "ku-entry");
     device.set_text("Studio headphones");
-    form.add(&setting("Name", &device));
-    let profile = gtk::ComboBoxText::new();
-    for title in ["Stereo", "Mono", "Surround"] {
-        profile.append_text(title);
-    }
-    profile.set_active(Some(0));
-    form.add(&setting("Profile", &profile));
+    form.add(&field("Name", &device));
+    form.add(&field(
+        "Profile",
+        &settings::menu(&["Stereo", "Mono", "Surround"]),
+    ));
     let limit = toggle(true);
-    let volume = slider(75., "Volume limit");
+    let block = column(6);
+    block.add(&preference("Volume limit", &limit));
+    let volume = percentage(75., "Volume limit");
     limit
         .bind_property("active", &volume, "sensitive")
         .sync_create()
         .build();
-    form.add(&setting("Limit volume", &limit));
-    form.add(&volume);
-    let search = section("Search");
+    block.add(&volume);
+    form.add(&block);
+    let search = column(GAP);
     let field = styled(gtk::SearchEntry::new(), "ku-entry");
-    field.set_placeholder_text(Some("Filter devices"));
-    let items = gradients.choices(DEVICES, 0);
+    field.set_placeholder_text(Some("Search devices"));
+    let items = devices(gradients);
     let rows = items.children();
     field.connect_search_changed(move |field| {
         let term = field.text().to_lowercase();
@@ -367,8 +367,8 @@ fn inputs(gradients: &Lab) -> Box {
     });
     search.add(&field);
     search.add(&items);
-    page.add(&form);
-    page.add(&search);
+    page.add(&group("Device preferences", &form));
+    page.add(&group("Devices", &search));
     page
 }
 

@@ -140,3 +140,19 @@ changes only the trailing fade. Check that the cap meets the body smoothly
 at 1× and 2× and the fade stays near the content on wide windows. Mist,
 C1–C5 and D1–D4 use 36% peak opacity and semibold body text in Light, 30% and medium
 in Dark. Hover adds four percentage points to the selected fill.
+
+## Settings typography and density
+
+Compare Sound, Inputs and Settings examples (`--page examples`) in Dark and
+Light at 1280 × 720 and 100% text size. The page content should fit without
+scrolling with Advanced collapsed. Use subtitle for section headings, body-lg
+for settings and device names, muted body for details and body-medium for
+percentages. Keep 28px between sections, 8px below headings, 12px between
+settings, 6px above grouped sliders and 3px above descriptions. Allow single
+and two-line rows to grow beyond their 40px and 56px minimum heights.
+
+Check that Name and Profile align. Adjust Volume limit, disable it and
+re-enable it without losing the percentage. Filter devices and toggle Row
+gradients on both device lists. On Settings examples, adjust Brightness,
+change Power mode and disable Notification banners. The message preview
+setting should become insensitive and retain its value when enabled again.
