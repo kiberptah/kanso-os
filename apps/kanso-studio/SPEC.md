@@ -101,9 +101,11 @@ its heading. Inputs, search, the CSS editor and scrollable pages place
 the mark in their leading gutter, clear of the caret and selected text.
 
 Check both switch positions for the same thumb glow as sliders. Buttons,
-including icons, theme and zoom controls, and combo boxes show a short
-centered mark under the content. Compare with the Focused example on
-Buttons. Check the volume popover with Tab and Escape. Pointer presses
+including icons, theme and zoom controls, show a short centered mark
+under the content. Compare with the Focused example on Buttons. Tab to
+Profile and check that a glowing disc highlights only the arrow. Space
+flips it up, Escape flips it back down and the value stays in place.
+Check the volume popover with Tab and Escape. Pointer presses
 should clear these cues without disrupting control activation or editing.
 No dashed or solid focus frames should appear.
 

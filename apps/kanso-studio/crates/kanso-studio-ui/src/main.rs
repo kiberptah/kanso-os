@@ -667,6 +667,7 @@ mod tests {
         assert_eq!(press(key::Left), name);
         let entry = name.downcast_ref::<gtk::Entry>().unwrap();
         let trigger = press(key::Tab);
+        verify_dropdown_focus(&window, &trigger);
         let profile = trigger
             .ancestor(gtk::ComboBoxText::static_type())
             .unwrap()
@@ -728,6 +729,32 @@ mod tests {
         set_active(&window, false);
         window.hide();
         window.remove(&window.child().unwrap());
+    }
+
+    fn verify_dropdown_focus(window: &gtk::OffscreenWindow, trigger: &gtk::Widget) {
+        use gtk::cairo::{Context, Format, ImageSurface};
+        let draw = |visible| {
+            window.set_focus_visible(visible);
+            while gtk::events_pending() {
+                gtk::main_iteration_do(false);
+            }
+            let w = trigger.allocated_width();
+            let h = trigger.allocated_height();
+            let mut surface = ImageSurface::create(Format::ARgb32, w, h).unwrap();
+            trigger.draw(&Context::new(&surface).unwrap());
+            let pixels = surface.data().unwrap();
+            let sample = |x: i32, y: i32| {
+                let offset = ((y * w + x) * 4) as usize;
+                pixels[offset..offset + 4].to_vec()
+            };
+            // Sample inside the disc above the glyph and at the old underline.
+            (sample(w - 19, h / 2 - 6), sample(w / 2, h - 4), w, h)
+        };
+        let pointer = draw(false);
+        let keyboard = draw(true);
+        assert_ne!(pointer.0, keyboard.0);
+        assert_eq!(pointer.1, keyboard.1);
+        assert_eq!((pointer.2, pointer.3), (keyboard.2, keyboard.3));
     }
 
     fn verify_button_shading(mode: Mode) {
