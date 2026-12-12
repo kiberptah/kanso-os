@@ -1,0 +1,402 @@
+diff --git a/plugins/common/workspace-edge-hint.hpp b/plugins/common/workspace-edge-hint.hpp
+new file mode 100644
+index 00000000..b19bde0e
+--- /dev/null
++++ b/plugins/common/workspace-edge-hint.hpp
+@@ -0,0 +1,143 @@
++#pragma once
++
++#include "workspace-edge.hpp"
++#include <wayfire/plugins/common/cairo-util.hpp>
++#include <wayfire/render-manager.hpp>
++
++namespace wf::move_drag
++{
++class workspace_edge_hint_t
++{
++    wf::option_wrapper_t<wf::color_t> accent{"scale/highlight_color"};
++    wf::output_t *output = nullptr;
++    edge_opacities_t opacity{};
++    wf::color_t color;
++    std::array<wf::owned_texture_t, 4> textures;
++    static constexpr int DEPTH = 96;
++
++    // Stretch a one-pixel strip along the edge. Motion only changes its opacity.
++    void prepare_texture(size_t edge)
++    {
++        const int w = edge < 2 ? DEPTH : 1;
++        const int h = edge < 2 ? 1 : DEPTH;
++        auto surface = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, w, h);
++        auto cr = cairo_create(surface);
++        auto gradient = cairo_pattern_create_linear(edge == 1 ? w : 0, edge == 3 ? h : 0,
++            edge == 0 ? w : 0, edge == 2 ? h : 0);
++        auto stop = [&] (double offset, double alpha)
++        {
++            cairo_pattern_add_color_stop_rgba(gradient, offset, color.r, color.g, color.b, alpha * color.a);
++        };
++
++        stop(0.0, 0.54);
++        stop(0.12, 0.34);
++        stop(0.37, 0.15);
++        stop(0.68, 0.04);
++        stop(1.0, 0.0);
++        cairo_set_source(cr, gradient);
++        cairo_paint(cr);
++        cairo_pattern_destroy(gradient);
++        cairo_destroy(cr);
++        cairo_surface_flush(surface);
++        textures[edge] = wf::owned_texture_t{surface};
++        cairo_surface_destroy(surface);
++    }
++
++    wf::geometry_t strip(size_t edge) const
++    {
++        auto box = output->get_relative_geometry();
++        if (edge < 2)
++        {
++            const double width = std::min<double>(DEPTH, box.width);
++            box.x += edge == 1 ? box.width - width : 0;
++            box.width = width;
++        } else
++        {
++            const double height = std::min<double>(DEPTH, box.height);
++            box.y += edge == 3 ? box.height - height : 0;
++            box.height = height;
++        }
++
++        return box;
++    }
++
++    wf::effect_hook_t draw = [this] ()
++    {
++        auto target = output->render->get_target_framebuffer();
++        auto damage = target.geometry_region_from_framebuffer_region(output->render->get_swap_damage());
++        for (size_t i = 0; i < opacity.size(); ++i)
++        {
++            if (opacity[i] > 0 && textures[i].get_texture())
++            {
++                auto box = strip(i);
++                auto repaint = damage & box;
++                if (!repaint.empty())
++                {
++                    output->render->get_current_pass()->add_texture(
++                        textures[i].get_texture(), target, box, repaint, opacity[i]);
++                }
++            }
++        }
++    };
++
++  public:
++    void update(wf::output_t *out, edge_opacities_t next)
++    {
++        if (next == edge_opacities_t{} || accent.value().a <= 0)
++        {
++            clear();
++            return;
++        }
++
++        if (!output)
++        {
++            output = out;
++            output->render->add_effect(&draw, wf::OUTPUT_EFFECT_OVERLAY);
++        }
++
++        if (!(color == accent.value()))
++        {
++            color = accent;
++            textures = {};
++        }
++
++        for (size_t i = 0; i < next.size(); ++i)
++        {
++            if (next[i] > 0 && !textures[i].get_texture())
++            {
++                prepare_texture(i);
++            } else if (opacity[i] == next[i])
++            {
++                continue;
++            }
++
++            output->render->damage(strip(i));
++        }
++
++        opacity = next;
++    }
++
++    void clear()
++    {
++        if (output)
++        {
++            output->render->rem_effect(&draw);
++            for (size_t i = 0; i < opacity.size(); ++i)
++            {
++                if (opacity[i] > 0)
++                {
++                    output->render->damage(strip(i));
++                }
++            }
++
++            opacity = {};
++            output = nullptr;
++        }
++    }
++
++    ~workspace_edge_hint_t()
++    {
++        clear();
++    }
++};
++}
+diff --git a/plugins/common/workspace-edge.hpp b/plugins/common/workspace-edge.hpp
+new file mode 100644
+index 00000000..0c0c58b1
+--- /dev/null
++++ b/plugins/common/workspace-edge.hpp
+@@ -0,0 +1,34 @@
++#pragma once
++
++#include <algorithm>
++#include <array>
++#include <wayfire/geometry.hpp>
++
++namespace wf::move_drag
++{
++// The approach band is visual only. Keep both plugins' switch thresholds intact.
++constexpr int EDGE_LEAD = 36;
++using edge_opacities_t = std::array<float, 4>; // left, right, top, bottom
++
++inline edge_opacities_t edge_opacities(wf::geometry_t area, wf::pointf_t pos,
++    wf::point_t direction, double threshold, bool quarter_snap = false)
++{
++    const auto strength = [threshold] (double distance)
++    {
++        const double t = std::clamp(1.0 - (distance - threshold) / EDGE_LEAD, 0.0, 1.0);
++        return static_cast<float>(t * t * (3.0 - 2.0 * t));
++    };
++
++    float x = strength(direction.x < 0 ? pos.x - area.x : area.x + area.width - pos.x);
++    float y = strength(direction.y < 0 ? pos.y - area.y : area.y + area.height - pos.y);
++    // Quarter-snap switches diagonally as soon as either axis reaches the edge.
++    // In Scale each axis enters its own switch zone independently.
++    if (quarter_snap && direction.x && direction.y)
++    {
++        x = y = std::max(x, y);
++    }
++
++    return {direction.x < 0 ? x : 0.f, direction.x > 0 ? x : 0.f,
++        direction.y < 0 ? y : 0.f, direction.y > 0 ? y : 0.f};
++}
++}
+diff --git a/plugins/scale/scale.cpp b/plugins/scale/scale.cpp
+index 854cf73c..d71888d1 100644
+--- a/plugins/scale/scale.cpp
++++ b/plugins/scale/scale.cpp
+@@ -23,6 +23,7 @@
+ #include <wayfire/window-manager.hpp>
+
+ #include <wayfire/plugins/common/move-drag-interface.hpp>
++#include "workspace-edge-hint.hpp"
+ #include <wayfire/plugins/common/shared-core-data.hpp>
+ #include <wayfire/plugins/common/input-grab.hpp>
+
+@@ -236,6 +237,7 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
+     std::optional<wf::point_t> drag_drop_selector_ws;
+     std::optional<wf::point_t> drag_edge_target_ws;
+     std::optional<wf::point_t> drag_selector_hover_ws;
++    wf::move_drag::workspace_edge_hint_t edge_hint;
+     wf::wl_timer<false> drag_edge_switch_timer;
+     wf::wl_timer<false> drag_selector_switch_timer;
+
+@@ -970,6 +972,7 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
+
+     void stop_drag_timers()
+     {
++        edge_hint.clear();
+         drag_edge_switch_timer.disconnect();
+         drag_selector_switch_timer.disconnect();
+         drag_edge_target_ws.reset();
+@@ -1050,6 +1053,7 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
+         // 1. Check GUI workspace schematic selector cells
+         if (workspace_selector.contains_dock_global(global_pos, 6.0))
+         {
++            edge_hint.clear();
+             drag_edge_switch_timer.disconnect();
+             drag_edge_target_ws.reset();
+
+@@ -1106,6 +1110,11 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
+         const auto grid = wset->get_workspace_grid_size();
+         const double edge_px = std::max(16.0, (double)(int)move_snap_threshold);
+
++        // Preview the same eligible edges a little earlier, without arming the timer.
++        const auto hint = wf::scale_ext::compute_edge_switch_delta(
++            local_pos, og, workspace_selector.current_layout(), cur_ws, grid, edge_px + wf::move_drag::EDGE_LEAD);
++        edge_hint.update(output, wf::move_drag::edge_opacities(og, local_pos, hint, edge_px));
++
+         const wf::point_t delta = wf::scale_ext::compute_edge_switch_delta(
+             local_pos, og, workspace_selector.current_layout(), cur_ws, grid, edge_px);
+         if (delta.x != 0 || delta.y != 0)
+@@ -2663,6 +2672,7 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
+             return;
+         }
+
++        edge_hint.clear();
+         const auto old_ws = last_known_workspace;
+         const auto new_ws = ev->new_viewport;
+         last_known_workspace = new_ws;
+@@ -2931,6 +2941,9 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
+         {
+             grab->set_wants_raw_input(true);
+             update_drag_visual_scale(wf::get_core().get_cursor_position());
++        } else
++        {
++            edge_hint.clear();
+         }
+     };
+
+diff --git a/plugins/single_plugins/move.cpp b/plugins/single_plugins/move.cpp
+index ce1d10ad..bef44ce7 100644
+--- a/plugins/single_plugins/move.cpp
++++ b/plugins/single_plugins/move.cpp
+@@ -28,6 +28,7 @@
+
+ #include <wayfire/plugins/common/shared-core-data.hpp>
+ #include <wayfire/plugins/common/move-drag-interface.hpp>
++#include "workspace-edge-hint.hpp"
+ #include <wayfire/plugins/grid.hpp>
+
+ class wayfire_move : public wf::per_output_plugin_instance_t,
+@@ -51,6 +52,7 @@ class wayfire_move : public wf::per_output_plugin_instance_t,
+         wf::grid::slot_t slot_id = wf::grid::SLOT_NONE;
+     } slot;
+
++    wf::move_drag::workspace_edge_hint_t edge_hint;
+     wf::wl_timer<false> workspace_switch_timer;
+     wf::grid::slot_t workspace_switch_slot_id = wf::grid::SLOT_NONE;
+
+@@ -573,6 +575,7 @@ class wayfire_move : public wf::per_output_plugin_instance_t,
+
+     void deactivate()
+     {
++        edge_hint.clear();
+         workspace_switch_timer.disconnect();
+         workspace_switch_slot_id = wf::grid::SLOT_NONE;
+         input_grab->ungrab_input();
+@@ -591,46 +594,46 @@ class wayfire_move : public wf::per_output_plugin_instance_t,
+
+     void update_workspace_switch_timeout(wf::point_t input, bool force_disable_timer)
+     {
+-        wf::grid::slot_t slot_id = force_disable_timer ? wf::grid::SLOT_NONE :
+-            wf::grid::calc_slot(output, input, snap_threshold, quarter_snap_threshold);
+-        if (slot_id == workspace_switch_slot_id)
++        if (force_disable_timer || workspace_switch_after < 0)
+         {
++            workspace_switch_timer.disconnect();
++            workspace_switch_slot_id = wf::grid::SLOT_NONE;
++            edge_hint.clear();
+             return;
+         }
+
+-        workspace_switch_slot_id = slot_id;
+-        if ((workspace_switch_after < 0) || (slot_id == wf::grid::SLOT_NONE))
++        const auto area = output->workarea->get_workarea();
++        const auto slot_id = wf::grid::calc_slot_for_workarea(area, input,
++            snap_threshold, quarter_snap_threshold);
++        if (slot_id != wf::grid::SLOT_NONE && slot_id == workspace_switch_slot_id)
+         {
+-            workspace_switch_timer.disconnect();
+-
++            // Keep the original deadline, and do not rearm after a switch.
+             return;
+         }
+
+-        const wf::point_t delta = wf::grid::compute_workspace_switch_delta(slot_id);
+-        if ((delta.x == 0) && (delta.y == 0))
+-        {
+-            workspace_switch_timer.disconnect();
+-
++        workspace_switch_timer.disconnect();
++        workspace_switch_slot_id = slot_id;
++        const bool approaching = slot_id == wf::grid::SLOT_NONE;
++        const auto hint_slot = approaching ? wf::grid::calc_slot_for_workarea(area, input,
++            snap_threshold + wf::move_drag::EDGE_LEAD, quarter_snap_threshold) : slot_id;
++        const auto delta = wf::grid::compute_workspace_switch_delta(hint_slot);
++        const auto tws = output->wset()->get_current_workspace() + delta;
++        if (hint_slot == wf::grid::SLOT_NONE || !output->wset()->is_workspace_valid(tws))
++        {
++            edge_hint.clear();
+             return;
+         }
+
+-        wf::point_t cws = output->wset()->get_current_workspace();
+-        wf::point_t tws = {cws.x + delta.x, cws.y + delta.y};
+-        wf::dimensions_t ws_dim = output->wset()->get_workspace_grid_size();
+-        wf::geometry_t possible = {
+-            0.0, 0.0, (double)ws_dim.width, (double)ws_dim.height
+-        };
+-
+-        /* Outside of workspace grid */
+-        if (!(possible & tws))
++        edge_hint.update(output, wf::move_drag::edge_opacities(
++            area, wf::pointf_t{input}, delta, snap_threshold, true));
++        if (approaching)
+         {
+-            workspace_switch_timer.disconnect();
+-
+             return;
+         }
+
+         workspace_switch_timer.set_timeout(workspace_switch_after, [this, tws] ()
+         {
++            edge_hint.clear();
+             output->wset()->request_workspace(tws);
+         });
+     }
+diff --git a/test/plugins/move/workspace-switch-test.cpp b/test/plugins/move/workspace-switch-test.cpp
+index e3fb0d6c..4696bbb2 100644
+--- a/test/plugins/move/workspace-switch-test.cpp
++++ b/test/plugins/move/workspace-switch-test.cpp
+@@ -4,6 +4,7 @@
+ #include <wayfire/plugin.hpp>
+ #include <wayfire/plugins/common/move-drag-interface.hpp>
+ #include <wayfire/plugins/grid.hpp>
++#include "workspace-edge.hpp"
+
+ using wf::grid::calc_slot_for_workarea;
+ using wf::grid::compute_workspace_switch_delta;
+@@ -97,3 +98,36 @@ TEST_CASE("compute_workspace_center_local_coords targets the selected workspace
+     CHECK(diag.x == doctest::Approx(-960.0));
+     CHECK(diag.y == doctest::Approx(1620.0));
+ }
++
++TEST_CASE("Edge hint ramps before the switch zone and respects the workarea")
++{
++    using namespace wf::move_drag;
++    const wf::geometry_t area{50, 20, 950, 780};
++    constexpr int snap = 10;
++    auto left = [&] (int distance)
++    {
++        return edge_opacities(area, {50.0 + distance, 300.0}, {-1, 0}, snap);
++    };
++
++    CHECK(left(snap + EDGE_LEAD) == edge_opacities_t{});
++    CHECK(left(snap + EDGE_LEAD / 2)[0] == doctest::Approx(0.5));
++    CHECK(left(snap)[0] == 1.f);
++    CHECK(left(-20)[0] == 1.f);
++    CHECK(edge_opacities(area, {999, 300}, {0, 0}, snap) == edge_opacities_t{});
++    CHECK(edge_opacities(area, {999, 300}, {1, 0}, snap)[1] == 1.f);
++    CHECK(edge_opacities(area, {500, 20}, {0, -1}, snap)[2] == 1.f);
++    CHECK(edge_opacities(area, {500, 799}, {0, 1}, snap)[3] == 1.f);
++}
++
++TEST_CASE("Corner hints follow independent mosaic edges and combined quarter snap")
++{
++    using namespace wf::move_drag;
++    const wf::geometry_t area{0, 0, 1280, 720};
++    const wf::pointf_t pos{1276, 692};
++    const auto mosaic = edge_opacities(area, pos, {1, 1}, 10);
++    CHECK(mosaic[1] == 1.f);
++    CHECK(mosaic[3] == doctest::Approx(0.5));
++    const auto quarter = edge_opacities(area, pos, {1, 1}, 10, true);
++    CHECK(quarter[1] == 1.f);
++    CHECK(quarter[3] == 1.f);
++}
