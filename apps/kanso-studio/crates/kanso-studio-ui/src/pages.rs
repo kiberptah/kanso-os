@@ -19,6 +19,7 @@ pub fn build(id: &str, editor: &TextBuffer, gradients: &Lab) -> Box {
         "selection" => selection(gradients),
         "progress" => crate::progress::page(),
         "navigation" => crate::tabs::page(),
+        "scrolling" => scrolling(),
         "overlays" => overlays(),
         "lab" => lab(editor, gradients),
         _ => unreachable!(),
@@ -529,4 +530,77 @@ pub fn verify_mute() {
         children[2].clone().downcast::<gtk::Label>().unwrap().text(),
         "42%"
     );
+}
+
+fn scrolling() -> Box {
+    let tracks = [
+        ("First Light", "3:42"),
+        ("Glasshouse", "4:18"),
+        ("Tidal Pool", "2:55"),
+        ("Low Clouds", "5:02"),
+        ("Sundial", "3:16"),
+        ("Open Water", "4:39"),
+        ("Interlude", "1:28"),
+        ("Northbound", "3:54"),
+        ("Blue Hour", "4:07"),
+        ("After Rain", "2:47"),
+        ("Half Moon", "4:24"),
+        ("Paper Lanterns", "3:08"),
+        ("Soft Focus", "4:54"),
+        ("Driftwood", "2:36"),
+        ("Slow Orbit", "5:14"),
+        ("Shoreline", "3:31"),
+        ("Quiet Streets", "4:13"),
+        ("High Tide", "3:28"),
+        ("In Transit", "2:49"),
+        ("Still Life", "3:40"),
+        ("Daybreak", "4:21"),
+        ("Last Ferry", "3:58"),
+        ("Nightfall", "4:05"),
+        ("Home", "2:32"),
+    ];
+    let page = column(SECTION);
+    let samples = row();
+    samples.set_homogeneous(true);
+    samples.set_spacing(20);
+    for (name, class) in [
+        ("A   Minimal", "minimal"),
+        ("B   Recessed", "recessed"),
+        ("C   Tactile", "tactile"),
+    ] {
+        let panel = styled(column(14), "ku-panel scroll-sample");
+        panel.add(&label(name, "kanso-subtitle"));
+        let view = styled(
+            gtk::ScrolledWindow::new(gtk::Adjustment::NONE, gtk::Adjustment::NONE),
+            class,
+        );
+        view.set_overlay_scrolling(false);
+        view.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Always);
+        view.set_min_content_height(396);
+        if let Some(a) = view.accessible() {
+            a.set_name(name);
+        }
+        let bar = view.vscrollbar().unwrap().downcast::<gtk::Range>().unwrap();
+        range_pointer(&bar);
+        let list = column(0);
+        list.set_margin_end(8);
+        for (i, (title, duration)) in tracks.iter().enumerate() {
+            let line = row();
+            line.set_height_request(44);
+            let number = supporting(&format!("{:02}", i + 1));
+            number.set_width_chars(2);
+            line.add(&number);
+            let song = body(title);
+            song.set_ellipsize(gtk::pango::EllipsizeMode::End);
+            line.pack_start(&song, true, true, 0);
+            line.add(&supporting(duration));
+            list.add(&line);
+        }
+        view.add(&list);
+        panel.add(&view);
+        samples.add(&panel);
+    }
+    page.add(&samples);
+    page.add(&supporting("Scroll each playlist independently. Drag a handle or use Tab and the arrow keys to compare."));
+    page
 }

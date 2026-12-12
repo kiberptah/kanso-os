@@ -263,3 +263,13 @@ raised segment slides within its recessed track and moves immediately
 when GTK animations are off. Switch collections and verify the chosen
 view persists. Try rapid clicks and arrow keys. Keyboard focus should
 be visible independently of selection. All file names are examples.
+
+## Scrolling
+
+At 1280 × 720, compare the same 24 tracks in three independently scrolling
+playlists. Minimal has an unframed thumb, Recessed adds a shallow channel
+and Tactile uses a wider grip with three grooves. Check both themes.
+Hover should widen the thumb without shifting the list. Drag a thumb to
+the end and back, checking open and closed hand cursors. Tab between
+playlists and use Up and Down to scroll only the focused one. The thumb
+glows only for keyboard focus.

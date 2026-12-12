@@ -145,7 +145,7 @@ pub fn choices_with_role(items: &[(&str, &str)], initial: usize, role: &str) -> 
     list
 }
 
-fn slider_pointer(scale: &gtk::Scale) {
+pub fn range_pointer(scale: &gtk::Range) {
     use gtk::gdk::{Cursor, EventMask, EventType};
     let display = scale.display();
     let open = Cursor::from_name(&display, "grab");
@@ -176,6 +176,10 @@ fn slider_pointer(scale: &gtk::Scale) {
             && event.coords().is_some_and(|(x, y)| {
                 let (start, end) = scale.slider_range();
                 let rail = scale.range_rect();
+                if scale.orientation() == gtk::Orientation::Vertical {
+                    return (f64::from(start)..f64::from(end)).contains(&y)
+                        && (f64::from(rail.x())..f64::from(rail.x() + rail.width())).contains(&x);
+                }
                 let dx = x - f64::from(start + end) / 2.;
                 let dy = y - f64::from(rail.y()) - f64::from(rail.height()) / 2.;
                 // GTK reports the slider's margin box. The painted grip extends
@@ -199,7 +203,7 @@ pub fn slider(value: f64, name: &str) -> gtk::Scale {
         gtk::Scale::with_range(Orientation::Horizontal, 0., 100., 1.),
         "ku-scale",
     );
-    slider_pointer(&scale);
+    range_pointer(scale.upcast_ref());
     scale.set_draw_value(false);
     scale.set_value(value);
     scale.set_hexpand(true);

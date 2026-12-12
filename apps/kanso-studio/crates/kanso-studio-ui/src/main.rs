@@ -41,6 +41,7 @@ const PAGES: &[(&str, &str, &str)] = &[
         "preferences-system-symbolic",
         "Settings examples",
     ),
+    ("scrolling", "view-list-symbolic", "Scrolling"),
     ("navigation", "view-grid-symbolic", "Navigation"),
     ("progress", "content-loading-symbolic", "Progress"),
     ("selection", "view-list-symbolic", "Selection"),
@@ -679,6 +680,7 @@ mod tests {
             "selection",
             "progress",
             "navigation",
+            "scrolling",
         ] {
             let window = styled(gtk::OffscreenWindow::new(), "studio mist");
             window.set_size_request(1280, 720);
@@ -792,6 +794,19 @@ mod tests {
         assert_eq!(press(key::ISO_Left_Tab), peer);
         assert_eq!(press(key::Left), below);
         assert_eq!(press(key::Up), first);
+        let first = choose("scrolling")
+            .downcast::<gtk::ScrolledWindow>()
+            .unwrap();
+        let second = press(key::Tab).downcast::<gtk::ScrolledWindow>().unwrap();
+        let third = press(key::Tab).downcast::<gtk::ScrolledWindow>().unwrap();
+        assert!(first.style_context().has_class("minimal"));
+        assert!(second.style_context().has_class("recessed"));
+        assert!(third.style_context().has_class("tactile"));
+        window.check_resize();
+        press(key::Down);
+        assert!(third.vadjustment().value() > 0.);
+        assert_eq!(second.vadjustment().value(), 0.);
+        assert_eq!(first.vadjustment().value(), 0.);
         let recent = choose("navigation").downcast::<gtk::RadioButton>().unwrap();
         assert!(recent.is_active());
         let starred = press(key::Right).downcast::<gtk::RadioButton>().unwrap();
