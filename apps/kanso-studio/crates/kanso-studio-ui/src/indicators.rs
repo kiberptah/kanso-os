@@ -213,7 +213,7 @@ pub fn verify_depth() {
                 let top = alpha(10, mid - 7);
                 for edge in [alpha(3, mid), alpha(16, mid), alpha(10, mid + 6)] {
                     assert!(
-                        edge > center && top.abs_diff(edge) < 8,
+                        edge.saturating_sub(center) >= 55 && top.abs_diff(edge) < 8,
                         "unbalanced inset on {}: {top}/{edge}/{center}",
                         item.type_()
                     );
