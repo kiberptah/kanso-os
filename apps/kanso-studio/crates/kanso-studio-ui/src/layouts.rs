@@ -41,10 +41,7 @@ fn display() -> Box {
     let panel = styled(column(SECTION), "ku-panel");
     let status = supporting("Current scale is 125%");
     let setting = summary("video-display-symbolic", "Display scale", &status);
-    let scale = gtk::ComboBoxText::new();
-    for level in ["100%", "125%", "150%", "175%", "200%"] {
-        scale.append_text(level);
-    }
+    let scale = menu(&["100%", "125%", "150%", "175%", "200%"]);
     scale.set_active(Some(2));
     scale.set_valign(Align::Center);
     if let Some(a) = scale.accessible() {

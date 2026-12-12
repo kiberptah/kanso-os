@@ -97,15 +97,80 @@ entry.ku-entry:focus, switch.ku-switch:focus {
 }
 button.ku-button.ku-primary:focus { outline-color: @kanso_accent_fg; }
 
-entry.ku-entry {
+/* Recessed controls share a face. Leave background-image free for focus marks. */
+@define-color ku_field_hover mix(@kanso_bg_recessed, @kanso_hover, 0.45);
+@define-color ku_field_shadow alpha(@kanso_shadow, 0.65);
+@define-color ku_popup alpha(@kanso_bg_popover, 1.04);
+
+entry.ku-entry, combobox.ku-dropdown button.combo {
     color: @kanso_fg;
     background: @kanso_bg_recessed;
     border: 1px solid @kanso_border;
-    border-radius: 9px;
-    box-shadow: none;
+    border-radius: 10px;
+    box-shadow: inset 0 2px 3px @ku_field_shadow, inset 0 -1px @kanso_top_bevel;
+    text-shadow: none;
     min-height: 36px;
     padding: 0 12px;
+    transition: background-color 120ms ease-out, border-color 120ms ease-out, box-shadow 120ms ease-out;
 }
+combobox.ku-dropdown button.combo { padding: 0 10px; font-weight: 400; }
+combobox.ku-dropdown arrow {
+    min-width: 16px;
+    min-height: 16px;
+    color: @kanso_fg_muted;
+    -gtk-icon-source: -gtk-icontheme("pan-down-symbolic");
+}
+combobox.ku-dropdown button:hover arrow { color: @kanso_fg; }
+combobox.ku-dropdown button:checked arrow { -gtk-icon-source: -gtk-icontheme("pan-up-symbolic"); }
+entry.ku-entry:hover, combobox.ku-dropdown button.combo:hover {
+    background-color: @ku_field_hover;
+    border-color: @kanso_border_hi;
+}
+entry.ku-entry:focus, combobox.ku-dropdown button.combo:checked {
+    border-color: @kanso_accent_edge;
+}
+combobox.ku-dropdown button.combo:active, combobox.ku-dropdown button.combo:checked {
+    background-color: @kanso_bg_recessed;
+    box-shadow: inset 0 3px 4px @kanso_shadow, inset 0 -1px @kanso_top_bevel;
+}
+entry.ku-entry.error { border-color: @kanso_urgent; }
+label.ku-error { color: @kanso_urgent; }
+entry.ku-entry:disabled, combobox.ku-dropdown button.combo:disabled {
+    color: @kanso_fg_disabled;
+    background-color: @kanso_control_bg;
+    border-color: @kanso_subtle_border;
+    box-shadow: none;
+}
+entry.ku-entry placeholder { color: @kanso_fg_muted; }
+entry.ku-entry image { color: @kanso_fg_muted; }
+entry.ku-entry image:hover { color: @kanso_fg; }
+entry.ku-entry selection { background-color: @kanso_accent; color: @kanso_accent_fg; }
+
+menu.ku-popup {
+    background: @ku_popup;
+    border: 1px solid @kanso_border;
+    border-radius: 14px;
+    padding: 6px;
+}
+menu.ku-popup menuitem {
+    color: @kanso_fg;
+    background: transparent;
+    min-height: 36px;
+    padding: 0 10px 0 32px;
+    border-radius: 8px;
+    transition: background-color 120ms ease-out;
+}
+menu.ku-popup menuitem:hover { background-color: @kanso_hover; }
+menu.ku-popup menuitem.ku-current {
+    background-color: @kanso_active;
+    background-image: -gtk-icontheme("object-select-symbolic");
+    background-size: 16px 16px;
+    background-repeat: no-repeat;
+    background-position: 9px center;
+}
+menu.ku-popup menuitem:dir(rtl) { padding: 0 32px 0 10px; background-position: 96% center; }
+menu.ku-popup menuitem.ku-current:hover { background-color: @kanso_accent_hover; }
+menu.ku-popup menuitem:active { background-color: @kanso_pressed; }
 scale.ku-scale trough, switch.ku-switch { background: @kanso_pressed; }
 scale.ku-scale highlight, switch.ku-switch:checked { background: @kanso_accent; }
 scale.ku-scale slider { background: @kanso_fg; }

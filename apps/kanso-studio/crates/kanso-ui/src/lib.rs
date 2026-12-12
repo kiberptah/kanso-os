@@ -128,3 +128,33 @@ pub fn slider(value: f64, name: &str) -> gtk::Scale {
     }
     scale
 }
+
+/// Flat text choices. Keep GTK's own menu, grabs and arrow-key navigation.
+pub fn menu(options: &[&str]) -> gtk::ComboBoxText {
+    let combo = styled(gtk::ComboBoxText::new(), "ku-dropdown kanso-body");
+    for option in options {
+        combo.append_text(option);
+    }
+    // GTK uses PRELIGHT for the moving cursor. Mark the committed value
+    // separately so it remains visible while browsing another option.
+    combo.connect_changed(mark_selection);
+    combo.connect_popup_shown_notify(mark_selection);
+    combo.set_active(Some(0));
+    combo
+}
+
+fn mark_selection(combo: &gtk::ComboBoxText) {
+    for popup in gtk::Menu::for_attach_widget(combo) {
+        if let Some(menu) = popup.downcast_ref::<gtk::Menu>() {
+            menu.style_context().add_class("ku-popup");
+            for (index, item) in menu.children().iter().enumerate() {
+                let style = item.style_context();
+                if Some(index as u32) == combo.active() {
+                    style.add_class("ku-current");
+                } else {
+                    style.remove_class("ku-current");
+                }
+            }
+        }
+    }
+}

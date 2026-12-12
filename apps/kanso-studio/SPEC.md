@@ -156,3 +156,11 @@ re-enable it without losing the percentage. Filter devices and toggle Row
 gradients on both device lists. On Settings examples, adjust Brightness,
 change Power mode and disable Notification banners. The message preview
 setting should become insensitive and retain its value when enabled again.
+
+## Recessed fields
+
+Check Name, Profile and Search devices in both modes. Open Profile and move
+to another option. The check stays on the saved value until activation.
+Escape preserves it. Clear Name to show the error and disable Profile.
+Restore a name and confirm the previous profile returns. Check the same
+menu styling in Settings examples, Button layouts and Materials.

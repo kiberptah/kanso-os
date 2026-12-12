@@ -205,11 +205,7 @@ fn foundations() -> Box {
 fn materials() -> Box {
     let page = column(SECTION);
     let samples = styled(column(20), "studio-backdrop");
-    let backdrop = gtk::ComboBoxText::new();
-    for s in ["Tinted gradient", "Bright", "Dim"] {
-        backdrop.append_text(s);
-    }
-    backdrop.set_active(Some(0));
+    let backdrop = menu(&["Tinted gradient", "Bright", "Dim"]);
     let context = samples.style_context();
     backdrop.connect_changed(move |combo| {
         context.remove_class("bright");
@@ -337,13 +333,31 @@ fn buttons() -> Box {
 fn inputs(gradients: &Lab) -> Box {
     let page = settings::page();
     let form = column(GAP);
-    let device = styled(gtk::Entry::new(), "ku-entry");
+    let device = styled(gtk::Entry::new(), "ku-entry kanso-body");
     device.set_text("Studio headphones");
-    form.add(&field("Name", &device));
-    form.add(&field(
-        "Profile",
-        &settings::menu(&["Stereo", "Mono", "Surround"]),
-    ));
+    let name = column(3);
+    name.add(&field("Name", &device));
+    const NAME_ERROR: &str = "Enter a device name to choose a profile.";
+    let error = styled(supporting(NAME_ERROR), "ku-error");
+    error.set_no_show_all(true);
+    error.set_halign(gtk::Align::End);
+    name.add(&error);
+    form.add(&name);
+    let profile = menu(&["Stereo", "Mono", "Surround"]);
+    form.add(&field("Profile", &profile));
+    device.connect_changed(move |entry| {
+        let invalid = entry.text().trim().is_empty();
+        error.set_visible(invalid);
+        profile.set_sensitive(!invalid);
+        if invalid {
+            entry.style_context().add_class("error");
+        } else {
+            entry.style_context().remove_class("error");
+        }
+        if let Some(accessible) = entry.accessible() {
+            accessible.set_description(if invalid { NAME_ERROR } else { "" });
+        }
+    });
     let limit = toggle(true);
     let block = column(6);
     block.add(&preference("Volume limit", &limit));
@@ -355,7 +369,7 @@ fn inputs(gradients: &Lab) -> Box {
     block.add(&volume);
     form.add(&block);
     let search = column(GAP);
-    let field = styled(gtk::SearchEntry::new(), "ku-entry");
+    let field = styled(gtk::SearchEntry::new(), "ku-entry kanso-body");
     field.set_placeholder_text(Some("Search devices"));
     let items = devices(gradients);
     let rows = items.children();

@@ -665,6 +665,32 @@ mod tests {
         let name = choose("inputs");
         assert!(name.is::<gtk::Entry>());
         assert_eq!(press(key::Left), name);
+        let entry = name.downcast_ref::<gtk::Entry>().unwrap();
+        let profile = press(key::Tab)
+            .ancestor(gtk::ComboBoxText::static_type())
+            .unwrap()
+            .downcast::<gtk::ComboBoxText>()
+            .unwrap();
+        profile.set_active(Some(1));
+        let popup = gtk::Menu::for_attach_widget(&profile)
+            .remove(0)
+            .downcast::<gtk::Menu>()
+            .unwrap();
+        assert!(popup.style_context().has_class("ku-popup"));
+        let selected: Vec<_> = popup
+            .children()
+            .iter()
+            .map(|item| item.style_context().has_class("ku-current"))
+            .collect();
+        assert_eq!(selected, [false, true, false]);
+        assert_eq!(press(key::ISO_Left_Tab), name);
+        entry.set_text("  ");
+        assert!(entry.style_context().has_class("error"));
+        assert!(!profile.is_sensitive());
+        entry.set_text("Headphones");
+        assert!(!entry.style_context().has_class("error"));
+        assert!(profile.is_sensitive());
+        assert_eq!(profile.active_text().as_deref(), Some("Mono"));
         press(key::Tab);
         press(key::Tab);
         let scale = press(key::Tab).downcast::<gtk::Scale>().unwrap();

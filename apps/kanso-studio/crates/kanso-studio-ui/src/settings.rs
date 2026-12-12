@@ -20,15 +20,6 @@ pub fn toggle(on: bool) -> gtk::Switch {
     switch
 }
 
-pub fn menu(options: &[&str]) -> gtk::ComboBoxText {
-    let menu = gtk::ComboBoxText::new();
-    for option in options {
-        menu.append_text(option);
-    }
-    menu.set_active(Some(0));
-    menu
-}
-
 fn line(title: &str, detail: Option<&str>, control: &impl IsA<gtk::Widget>) -> Box {
     let line = row();
     line.set_height_request(if detail.is_some() { 56 } else { 40 });
