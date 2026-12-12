@@ -1,0 +1,1 @@
+Ship `webkitgtk-6.0` (GTK 4) and `webkit2gtk-4.1` (GTK 3) by default in `archiso/packages.x86_64` and `kanso-desktop-config` (`pkgrel=193`) so standalone binaries and AppImages that dynamically load system WebKitGTK for embedded web views (such as Telegram Desktop Mini Apps and Tauri applications) work out of the box with zero GNOME/KDE dependency bleed.

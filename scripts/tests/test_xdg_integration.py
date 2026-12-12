@@ -29,7 +29,7 @@ class TestXdgIntegration(unittest.TestCase):
             if line.strip() and not line.strip().startswith("#")
         }
         pkgbuild = DESKTOP_PKGBUILD.read_text(encoding="utf-8")
-        for pkg in ("xdg-user-dirs", "xdg-terminal-exec", "gvfs-smb"):
+        for pkg in ("xdg-user-dirs", "xdg-terminal-exec", "gvfs-smb", "webkitgtk-6.0", "webkit2gtk-4.1"):
             self.assertIn(pkg, iso_pkgs, f"{pkg} missing from archiso/packages.x86_64")
             self.assertIn(f"'{pkg}'", pkgbuild, f"{pkg} missing from kanso-desktop-config depends")
 

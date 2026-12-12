@@ -173,6 +173,7 @@
 | `distrobox` & `podman` | Official | Runs Ubuntu/Fedora containers with NVIDIA passthrough (`distrobox create --nvidia`) to install vendor `.deb`/`.rpm` apps and export them to the host launcher. |
 | `flatpak` + `kanso-flatpak` | Official + Custom Repo | Sandboxed fallback for proprietary desktop apps, paired with Kanso's native Acrylic MIME/URI installer & `.flatpak` Thunar thumbnailer (`apps/kanso-flatpak/`). |
 | `kanso-appimage` + `fuse2`/`fuse3` | Custom Repo + Official | Native Acrylic AppImage inspector, desktop integrator, Thunar thumbnailer, and auto-prune systemd user unit (`apps/kanso-appimage/`). |
+| `webkitgtk-6.0` & `webkit2gtk-4.1` | Official | System WebKitGTK runtimes (GTK 4 + GTK 3) so standalone binaries and AppImages with embedded WebViews (e.g., Telegram Desktop Mini Apps, Tauri apps) work out of the box with zero GNOME/KDE bleed. |
 
 ---
 

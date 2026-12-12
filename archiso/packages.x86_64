@@ -170,6 +170,8 @@ flatpak
 fuse2
 fuse3
 squashfs-tools
+webkitgtk-6.0
+webkit2gtk-4.1
 
 # kanso:live-only-begin
 # Live-ISO-only packages (strictly purged from target OS during Calamares install)
