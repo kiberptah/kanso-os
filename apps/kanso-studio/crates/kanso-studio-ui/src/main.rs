@@ -552,17 +552,23 @@ mod tests {
         assert!(window.cursor().is_none());
     }
 
-    fn verify_slider_pointer(scale: &gtk::Scale) {
+    fn verify_slider_pointer(host: &gtk::OffscreenWindow, scale: &gtk::Scale) {
         use gdk::EventType::*;
         use glib::translate::ToGlibPtr;
-        let window = scale.window().unwrap();
+        // Dispatch to the scale's input window so GTK decides whether to grab.
+        let window = scale.window().unwrap().children().remove(0);
+        let device = window.display().default_seat().unwrap().pointer();
         let send = |kind, x, y| {
             let mut event = gdk::Event::new(kind);
+            event.set_device(device.as_ref());
             if let Some(motion) = event.downcast_mut::<gdk::EventMotion>() {
                 let motion = motion.as_mut();
                 motion.window = window.to_glib_full();
                 motion.x = x;
                 motion.y = y;
+                if scale.has_grab() {
+                    motion.state = gdk::ModifierType::BUTTON1_MASK.bits();
+                }
             } else if let Some(button) = event.downcast_mut::<gdk::EventButton>() {
                 let button = button.as_mut();
                 button.window = window.to_glib_full();
@@ -576,23 +582,41 @@ mod tests {
                     .as_mut()
                     .window = window.to_glib_full();
             }
-            scale.emit_by_name::<()>("event-after", &[&event]);
+            if kind == LeaveNotify {
+                scale.emit_by_name::<()>("event-after", &[&event]);
+            } else {
+                gtk::main_do_event(&mut event);
+            }
             window.cursor()
         };
         let open = send(MotionNotify, 120., 20.).expect("handle cursor");
         assert_eq!(send(MotionNotify, 131., 20.), Some(open.clone()));
         assert!(send(MotionNotify, 130., 30.).is_none());
         assert!(send(MotionNotify, 40., 20.).is_none());
+        for y in [4., 36.] {
+            assert!(send(ButtonPress, 40., y).is_none());
+            assert!(!scale.has_grab());
+            assert!(send(MotionNotify, 180., y).is_none());
+            assert!(send(ButtonRelease, 180., y).is_none());
+            assert_eq!(scale.value(), 50.);
+        }
         for x in [40., 120.] {
+            scale.set_value(50.);
+            host.check_resize();
             let closed = send(ButtonPress, x, 20.).expect("drag cursor");
             assert_ne!(open, closed);
             assert_eq!(send(MotionNotify, 180., 20.), Some(closed));
-            assert_eq!(send(ButtonRelease, 120., 20.), Some(open.clone()));
+            assert!(scale.value() > 70.);
+            host.check_resize();
+            assert_eq!(send(ButtonRelease, 180., 20.), Some(open.clone()));
             assert!(send(LeaveNotify, 0., 0.).is_none());
         }
+        scale.set_value(50.);
+        host.check_resize();
         let closed = send(ButtonPress, 120., 20.).unwrap();
         assert_eq!(send(LeaveNotify, 0., 0.), Some(closed));
         assert!(send(ButtonRelease, 190., 20.).is_none());
+        host.check_resize();
     }
 
     fn verify_slider_grip() {
@@ -603,7 +627,7 @@ mod tests {
         window.add(&scale);
         window.show_all();
         window.check_resize();
-        verify_slider_pointer(&scale);
+        verify_slider_pointer(&window, &scale);
         let w = scale.allocated_width();
         let h = scale.allocated_height();
         let render = |state| {

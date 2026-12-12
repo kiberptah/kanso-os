@@ -155,18 +155,22 @@ fn slider_pointer(scale: &gtk::Scale) {
             | EventMask::ENTER_NOTIFY_MASK
             | EventMask::LEAVE_NOTIFY_MASK,
     );
-    let dragging = std::cell::Cell::new(false);
-    // Observe GTK's own grab without claiming clicks or changing track seeking.
+    // The input window extends above and below GTK's draggable area.
+    // Wait for GtkRange to accept the press before showing a closed hand.
     scale.connect_event_after(move |scale, event| {
-        let Some(window) = event.window() else { return };
-        match event.event_type() {
-            EventType::ButtonPress if event.button() == Some(1) => dragging.set(true),
-            EventType::ButtonRelease if event.button() == Some(1) => dragging.set(false),
-            EventType::GrabBroken => dragging.set(false),
-            EventType::MotionNotify | EventType::EnterNotify | EventType::LeaveNotify => (),
-            _ => return,
+        if !matches!(
+            event.event_type(),
+            EventType::ButtonPress
+                | EventType::ButtonRelease
+                | EventType::GrabBroken
+                | EventType::MotionNotify
+                | EventType::EnterNotify
+                | EventType::LeaveNotify
+        ) {
+            return;
         }
-        let cursor = if dragging.get() {
+        let Some(window) = event.window() else { return };
+        let cursor = if scale.has_grab() {
             closed.as_ref()
         } else if event.event_type() != EventType::LeaveNotify
             && event.coords().is_some_and(|(x, y)| {
