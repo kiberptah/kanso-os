@@ -15,6 +15,39 @@ fn elevation(widget: &impl IsA<gtk::Widget>, strong: &gtk::Switch) {
     });
 }
 
+// Wayfire clips acrylic to rectangular popup geometry. Shadow alpha in the
+// transparent corners would therefore produce four square patches of blur.
+fn soften_corners(cr: &gtk::cairo::Context, frame: gtk::Allocation) {
+    use gtk::cairo::{LinearGradient, Operator};
+    const R: f64 = 14.; // menu.float-sample radius
+    for (x, sx) in [(frame.x(), 1.), (frame.x() + frame.width(), -1.)] {
+        for (y, sy) in [(frame.y(), 1.), (frame.y() + frame.height(), -1.)] {
+            let _ = cr.save();
+            cr.translate(x.into(), y.into());
+            cr.scale(sx, sy);
+            // Keep the glass and its rim intact. Feather only the cast shadow.
+            let (left, top, _, _) = cr.clip_extents().unwrap();
+            let right = frame.width() as f64 / 2.;
+            let bottom = frame.height() as f64 / 2.;
+            cr.move_to(left, top);
+            cr.line_to(right, top);
+            cr.line_to(right, 0.);
+            cr.arc_negative(R, R, R, -std::f64::consts::FRAC_PI_2, -std::f64::consts::PI);
+            cr.line_to(0., bottom);
+            cr.line_to(left, bottom);
+            cr.clip();
+            let mask = LinearGradient::new(-R, -R, R, R);
+            mask.add_color_stop_rgba(0., 0., 0., 0., 1.);
+            mask.add_color_stop_rgba(0.5, 0., 0., 0., 0.8);
+            mask.add_color_stop_rgba(1., 0., 0., 0., 0.);
+            cr.set_operator(Operator::DestOut);
+            cr.set_source_rgba(0., 0., 0., 1.);
+            let _ = cr.mask(&mask);
+            let _ = cr.restore();
+        }
+    }
+}
+
 fn menu_surface(strong: &gtk::Switch) -> gtk::Menu {
     let menu = gtk::Menu::new();
     menu.set_reserve_toggle_size(false);
@@ -22,6 +55,13 @@ fn menu_surface(strong: &gtk::Switch) -> gtk::Menu {
     elevation(&menu, strong);
     if let Some(window) = menu.toplevel() {
         elevation(&window, strong);
+        let weak = menu.downgrade();
+        window.connect_local("draw", true, move |args| {
+            if let Some(menu) = weak.upgrade() {
+                soften_corners(&args[1].get().unwrap(), menu.allocation());
+            }
+            Some(false.to_value())
+        });
     }
     menu
 }
@@ -230,4 +270,24 @@ pub fn verify_surfaces() {
         .unwrap()
         .activate();
     assert_eq!(status.text(), "Coast.jpg added to Travel");
+}
+
+#[test]
+fn shadow_mask_preserves_face_and_softens_all_four_corners() {
+    use gtk::cairo::{Context, Format, ImageSurface};
+    let mut surface = ImageSurface::create(Format::A8, 120, 100).unwrap();
+    let cr = Context::new(&surface).unwrap();
+    cr.set_source_rgba(0., 0., 0., 1.);
+    cr.paint().unwrap();
+    soften_corners(&cr, gtk::Allocation::new(10, 10, 100, 80));
+    drop(cr);
+    let data = surface.data().unwrap();
+    for y in [10, 89] {
+        for x in [10, 109] {
+            assert!(data[y * 120 + x] < 80);
+        }
+        assert_eq!(data[y * 120 + 60], 255);
+    }
+    assert_eq!(data[16 * 120 + 16], 255);
+    assert_eq!(data[95 * 120 + 60], 255);
 }

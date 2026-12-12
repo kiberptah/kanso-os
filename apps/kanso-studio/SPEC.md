@@ -283,3 +283,8 @@ right-click the illustration for the context menu. Open Add to album
 and choose Travel. The status should change without writing any files.
 Check Escape and keyboard access through the three-dot button. Inspect
 backdrop blur on Wayfire, which supplies the popup blur effect.
+
+Open Details and the actions menu before switching elevation, then reopen
+each after switching off and back on. Check that the entire contents fit
+without scroll arrows, including the album submenu. Inspect the rounded
+corners over the sky for square patches of blurred shadow.
