@@ -199,7 +199,12 @@ pub fn verify_depth() {
             if class == "extruded" {
                 assert!(upper > lower, "missing raised face on {}", item.type_());
             } else {
-                assert!(upper < lower, "missing inner shadow on {}", item.type_());
+                // Mirrored pixels must match all the way to the inner rim.
+                for distance in 1..=9 {
+                    let top = intensity(h / 2 - distance);
+                    let bottom = intensity(h / 2 + distance - 1);
+                    assert_eq!(top, bottom, "directional highlight on {}", item.type_());
+                }
                 // Against a transparent backing, shadow coverage should build
                 // on all four sides without a heavy band across the top.
                 let alpha = |x: i32, y: i32| pixels[((y * 20 + x) * 4 + 3) as usize];
@@ -208,7 +213,7 @@ pub fn verify_depth() {
                 let top = alpha(10, mid - 7);
                 for edge in [alpha(3, mid), alpha(16, mid), alpha(10, mid + 6)] {
                     assert!(
-                        edge > center && top.abs_diff(edge) < 55,
+                        edge > center && top.abs_diff(edge) < 8,
                         "unbalanced inset on {}: {top}/{edge}/{center}",
                         item.type_()
                     );
