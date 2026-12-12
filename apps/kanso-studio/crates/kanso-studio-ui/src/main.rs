@@ -542,9 +542,21 @@ mod tests {
         window.check_resize();
         let w = scale.allocated_width();
         let h = scale.allocated_height();
-        let mut surface = ImageSurface::create(Format::ARgb32, w, h).unwrap();
-        scale.draw(&Context::new(&surface).unwrap());
-        let pixels = surface.data().unwrap();
+        let render = |state| {
+            scale.set_state_flags(state, false);
+            window.check_resize();
+            let mut surface = ImageSurface::create(Format::ARgb32, w, h).unwrap();
+            scale.draw(&Context::new(&surface).unwrap());
+            let pixels = surface.data().unwrap().to_vec();
+            scale.unset_state_flags(state);
+            pixels
+        };
+        let pixels = render(gtk::StateFlags::PRELIGHT);
+        let held = render(gtk::StateFlags::ACTIVE);
+        assert!(
+            pixels == held,
+            "holding the slider changed its raised appearance"
+        );
         let green = |x: i32| pixels[((h / 2 * w + w / 2 + x) * 4 + 1) as usize];
         for x in [-5, -1, 3] {
             assert!(green(x + 1) > green(x) + 10, "missing slider groove at {x}");

@@ -388,19 +388,14 @@ scale.ku-scale.horizontal slider {
     background-position: center;
     background-repeat: no-repeat;
 }
-scale.ku-scale.horizontal:hover slider {
+scale.ku-scale.horizontal:hover slider,
+scale.ku-scale.horizontal:active slider,
+scale.ku-scale.horizontal slider:active {
     box-shadow: inset 0 1px alpha(white, 0.52), 0 1px @studio_key_lip, 0 2px 3px alpha(black, 0.35),
                 0 0 8px 1px @studio_control_hover;
 }
 window.keyboard-focus scale.ku-scale.horizontal:focus slider {
     box-shadow: inset 0 1px alpha(white, 0.52), 0 1px @studio_key_lip, 0 2px 3px alpha(black, 0.35),
                 0 0 9px 2px @studio_control_focus;
-}
-scale.ku-scale.horizontal:active slider,
-scale.ku-scale.horizontal slider:active {
-    margin-top: -7px;
-    margin-bottom: -9px;
-    box-shadow: inset 0 1px 2px alpha(black, 0.36), 0 0 8px 1px @studio_control_hover;
-    transition: none;
 }
 scale.ku-scale.horizontal:disabled { opacity: 0.48; }
