@@ -409,7 +409,7 @@ scale.ku-scale.horizontal:disabled { opacity: 0.48; }
 .file-views button.ku-button:hover, .file-tabs button.ku-button:hover { color: @kanso_fg; }
 .file-tile { padding: 16px; background: @kanso_control_bg; border-radius: 10px; }
 
-/* Keep the same gutter while the visible thumb widens. */
+/* Keep each thumb at its resting width in every interaction state. */
 .scroll-sample scrollbar.vertical {
     min-width: 24px;
     background: transparent;
@@ -433,10 +433,8 @@ scale.ku-scale.horizontal:disabled { opacity: 0.48; }
     background-color: mix(@studio_key_face, @kanso_fg, 0.42);
     background-image: linear-gradient(to right, alpha(white, 0.22), transparent 50%, alpha(black, 0.12));
     box-shadow: inset 0 1px @kanso_top_bevel, 0 1px 2px alpha(black,0.42);
-    transition: min-width 100ms ease-out, margin 100ms ease-out;
+    transition: none;
 }
-.scroll-sample scrollbar.vertical:hover slider,
-.scroll-sample scrollbar.vertical slider:active { min-width: 12px; margin: 3px 1px; }
 .scroll-sample .minimal scrollbar.vertical trough { background: transparent; box-shadow: none; }
 .scroll-sample .minimal scrollbar.vertical slider {
     min-width: 4px;
@@ -444,8 +442,6 @@ scale.ku-scale.horizontal:disabled { opacity: 0.48; }
     background: alpha(@kanso_fg,0.45);
     box-shadow: none;
 }
-.scroll-sample .minimal scrollbar.vertical:hover slider,
-.scroll-sample .minimal scrollbar.vertical slider:active { min-width: 8px; margin: 3px; }
 .scroll-sample .tactile scrollbar.vertical trough { min-width: 18px; margin: 4px 3px; }
 .scroll-sample .tactile scrollbar.vertical slider {
     min-width: 12px;
@@ -456,8 +452,6 @@ scale.ku-scale.horizontal:disabled { opacity: 0.48; }
     background-position: center;
     background-repeat: no-repeat;
 }
-.scroll-sample .tactile scrollbar.vertical:hover slider,
-.scroll-sample .tactile scrollbar.vertical slider:active { min-width: 16px; }
 window.keyboard-focus .scroll-sample scrolledwindow:focus { background-image: none; }
 window.keyboard-focus .scroll-sample scrolledwindow:focus scrollbar.vertical slider {
     box-shadow: inset 0 1px @kanso_top_bevel, 0 1px 2px alpha(black,0.42), 0 0 7px 1px @studio_control_focus;

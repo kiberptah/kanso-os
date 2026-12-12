@@ -803,6 +803,29 @@ mod tests {
         assert!(second.style_context().has_class("recessed"));
         assert!(third.style_context().has_class("tactile"));
         window.check_resize();
+        for view in [&first, &second, &third] {
+            use gtk::cairo::{Context, Format, ImageSurface};
+            let bar = view.vscrollbar().unwrap();
+            let render = || {
+                window.check_resize();
+                let mut surface = ImageSurface::create(
+                    Format::ARgb32,
+                    bar.allocated_width(),
+                    bar.allocated_height(),
+                )
+                .unwrap();
+                bar.draw(&Context::new(&surface).unwrap());
+                let pixels = surface.data().unwrap().to_vec();
+                pixels
+            };
+            let rest = render();
+            assert!(rest.iter().any(|&v| v != 0));
+            for state in [gtk::StateFlags::PRELIGHT, gtk::StateFlags::ACTIVE] {
+                bar.set_state_flags(state, false);
+                assert!(render() == rest, "scrollbar changed on {state:?}");
+                bar.unset_state_flags(state);
+            }
+        }
         press(key::Down);
         assert!(third.vadjustment().value() > 0.);
         assert_eq!(second.vadjustment().value(), 0.);
