@@ -1,0 +1,51 @@
+diff --git a/src/deco-subsurface.cpp b/src/deco-subsurface.cpp
+index e70394d..7a837b7 100644
+--- a/src/deco-subsurface.cpp
++++ b/src/deco-subsurface.cpp
+@@ -790,11 +790,14 @@ simple_decorator_t::simple_decorator_t(wayfire_toplevel_view view)
+     deco = std::make_shared<simple_decoration_node_t>(view);
+     deco->resize(wf::dimensions(view->get_pending_geometry()));
+     wf::scene::add_back(view->get_surface_root_node(), deco);
+-    if (!view->get_transformed_node()->get_transformer(rounded_corners_transformer_name))
++    if (auto tmgr = view->get_transformed_node())
+     {
+-        auto rc_node = std::make_shared<pixdecor_rounded_corners_t>(view);
+-        view->get_transformed_node()->add_transformer(
+-            rc_node, 0, rounded_corners_transformer_name);
++        this->transformed_node = tmgr;
++        if (!tmgr->get_transformer(rounded_corners_transformer_name))
++        {
++            auto rc_node = std::make_shared<pixdecor_rounded_corners_t>(view);
++            tmgr->add_transformer(rc_node, 0, rounded_corners_transformer_name);
++        }
+     }
+ 
+     view->connect(&on_view_activated);
+@@ -837,10 +840,12 @@ simple_decorator_t::simple_decorator_t(wayfire_toplevel_view view)
+ 
+ simple_decorator_t::~simple_decorator_t()
+ {
+-    if (view && view->get_transformed_node() &&
+-        view->get_transformed_node()->get_transformer(rounded_corners_transformer_name))
++    if (auto tmgr = transformed_node.lock())
+     {
+-        view->get_transformed_node()->rem_transformer(rounded_corners_transformer_name);
++        if (tmgr->get_transformer(rounded_corners_transformer_name))
++        {
++            tmgr->rem_transformer(rounded_corners_transformer_name);
++        }
+     }
+ 
+     wf::scene::remove_child(deco);
+diff --git a/src/deco-subsurface.hpp b/src/deco-subsurface.hpp
+index edf99ab..0bcbcbf 100644
+--- a/src/deco-subsurface.hpp
++++ b/src/deco-subsurface.hpp
+@@ -37,6 +37,7 @@ class simple_decoration_node_t;
+ class simple_decorator_t : public wf::custom_data_t
+ {
+     wayfire_toplevel_view view;
++    std::weak_ptr<wf::scene::transform_manager_node_t> transformed_node;
+     std::shared_ptr<simple_decoration_node_t> deco;
+ 
+     wf::signal::connection_t<wf::view_activated_state_signal> on_view_activated;

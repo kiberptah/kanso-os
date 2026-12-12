@@ -1,0 +1,1 @@
+Fix a use-after-free segfault in `pixdecor`'s `simple_decorator_t::~simple_decorator_t()` when `wf::toplevel_t` outlives its view in Wayfire's transaction `done` queue (e.g. clicking menu bar items in XWayland apps such as Reaper) by capturing `std::weak_ptr<wf::scene::transform_manager_node_t>` instead of dereferencing the non-owning `view` pointer (`pixdecor` `pkgrel=23`).
