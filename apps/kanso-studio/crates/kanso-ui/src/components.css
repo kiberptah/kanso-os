@@ -100,13 +100,15 @@ button.ku-button.ku-primary:focus { outline-color: @kanso_accent_fg; }
 /* Recessed controls share a face. Leave background-image free for focus marks. */
 @define-color ku_field_hover mix(@kanso_bg_recessed, @kanso_hover, 0.45);
 @define-color ku_field_shadow alpha(@kanso_shadow, 0.65);
-@define-color ku_popup alpha(@kanso_bg_popover, 1.04);
 
+entry.ku-entry, combobox.ku-dropdown button.combo, menu.ku-popup,
+combobox.ku-dropdown window.popup decoration {
+    border-radius: 10px;
+}
 entry.ku-entry, combobox.ku-dropdown button.combo {
     color: @kanso_fg;
     background: @kanso_bg_recessed;
     border: 1px solid @kanso_border;
-    border-radius: 10px;
     box-shadow: inset 0 2px 3px @ku_field_shadow, inset 0 -1px @kanso_top_bevel;
     text-shadow: none;
     min-height: 36px;
@@ -121,15 +123,17 @@ combobox.ku-dropdown arrow {
     -gtk-icon-source: -gtk-icontheme("pan-down-symbolic");
 }
 combobox.ku-dropdown button:hover arrow { color: @kanso_fg; }
-combobox.ku-dropdown button:checked arrow { -gtk-icon-source: -gtk-icontheme("pan-up-symbolic"); }
+/* GTK centers the selected menu row over the trigger. Keep its allocation
+   but paint only the popup while open, including at the curved corners. */
+combobox.ku-dropdown button.combo:checked { opacity: 0; }
 entry.ku-entry:hover, combobox.ku-dropdown button.combo:hover {
     background-color: @ku_field_hover;
     border-color: @kanso_border_hi;
 }
-entry.ku-entry:focus, combobox.ku-dropdown button.combo:checked {
+entry.ku-entry:focus {
     border-color: @kanso_accent_edge;
 }
-combobox.ku-dropdown button.combo:active, combobox.ku-dropdown button.combo:checked {
+combobox.ku-dropdown button.combo:active {
     background-color: @kanso_bg_recessed;
     box-shadow: inset 0 3px 4px @kanso_shadow, inset 0 -1px @kanso_top_bevel;
 }
@@ -146,10 +150,15 @@ entry.ku-entry image { color: @kanso_fg_muted; }
 entry.ku-entry image:hover { color: @kanso_fg; }
 entry.ku-entry selection { background-color: @kanso_accent; color: @kanso_accent_fg; }
 
+combobox.ku-dropdown window.popup decoration {
+    box-shadow: none;
+    border: 0;
+}
 menu.ku-popup {
-    background: @ku_popup;
+    /* Use the popover hue at full opacity over adjacent field labels. */
+    background: alpha(@kanso_bg_popover, 2);
     border: 1px solid @kanso_border;
-    border-radius: 14px;
+    box-shadow: none;
     padding: 6px;
 }
 menu.ku-popup menuitem {

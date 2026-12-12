@@ -666,7 +666,8 @@ mod tests {
         assert!(name.is::<gtk::Entry>());
         assert_eq!(press(key::Left), name);
         let entry = name.downcast_ref::<gtk::Entry>().unwrap();
-        let profile = press(key::Tab)
+        let trigger = press(key::Tab);
+        let profile = trigger
             .ancestor(gtk::ComboBoxText::static_type())
             .unwrap()
             .downcast::<gtk::ComboBoxText>()
@@ -677,6 +678,27 @@ mod tests {
             .downcast::<gtk::Menu>()
             .unwrap();
         assert!(popup.style_context().has_class("ku-popup"));
+        let radius = |style: gtk::StyleContext| {
+            style
+                .style_property_for_state("border-radius", gtk::StateFlags::NORMAL)
+                .get::<i32>()
+                .unwrap()
+        };
+        assert_eq!(
+            radius(trigger.style_context()),
+            radius(popup.style_context())
+        );
+        for (state, expected) in [
+            (gtk::StateFlags::NORMAL, 1.),
+            (gtk::StateFlags::CHECKED, 0.),
+        ] {
+            let opacity = trigger
+                .style_context()
+                .style_property_for_state("opacity", state)
+                .get::<f64>()
+                .unwrap();
+            assert_eq!(opacity, expected);
+        }
         let selected: Vec<_> = popup
             .children()
             .iter()
