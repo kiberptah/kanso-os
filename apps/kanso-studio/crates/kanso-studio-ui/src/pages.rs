@@ -162,7 +162,7 @@ fn compare(gradients: &Lab) -> Box {
         pair.add(&group);
     }
     page.add(&pair);
-    page.add(&supporting("Try both lists with the mouse and the arrow keys. The quiet version uses a single fill for selection and keeps the outline for keyboard focus."));
+    page.add(&supporting("Try both lists with the mouse and the arrow keys. The fill shows selection. A short mark beside the icon shows keyboard focus."));
     page
 }
 

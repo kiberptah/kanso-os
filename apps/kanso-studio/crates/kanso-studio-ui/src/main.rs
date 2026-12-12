@@ -264,7 +264,7 @@ fn scroll(child: &impl IsA<gtk::Widget>) -> gtk::ScrolledWindow {
     view
 }
 
-fn configure_focus(window: &gtk::Window) {
+fn configure_focus(window: &gtk::Window) -> gtk::GestureMultiPress {
     window.set_focus_visible(false);
     // GTK reveals focus on both halves of a keystroke. During a window
     // switch Studio can receive only the Alt press or a trailing release.
@@ -288,6 +288,29 @@ fn configure_focus(window: &gtk::Window) {
             window.set_focus_visible(false);
         }
     });
+    window.connect_focus_visible_notify(|window| {
+        let style = window.style_context();
+        if window.gets_focus_visible() {
+            style.add_class("keyboard-focus");
+        } else {
+            style.remove_class("keyboard-focus");
+        }
+        // The focused row may not change when the input method changes.
+        window.queue_draw();
+    });
+
+    // Observe the press before a child consumes it. Keep GTK focus and leave
+    // the sequence unclaimed so dragging the thumb or selecting a row works.
+    let pointer = gtk::GestureMultiPress::new(window);
+    pointer.set_propagation_phase(gtk::PropagationPhase::Capture);
+    pointer.set_button(0);
+    let weak = window.downgrade();
+    pointer.connect_pressed(move |_, _, _, _| {
+        if let Some(window) = weak.upgrade() {
+            window.set_focus_visible(false);
+        }
+    });
+    pointer
 }
 
 fn run(page: &str, mode: Mode, sources: Sources) -> Result<(), String> {
@@ -355,7 +378,7 @@ fn run(page: &str, mode: Mode, sources: Sources) -> Result<(), String> {
     window.show_all();
     nav.select_row(nav.row_at_index(index as i32).as_ref());
     stack.set_visible_child_name(page);
-    configure_focus(&window);
+    let _pointer = configure_focus(&window);
     let _monitors = preview.watch()?;
     gtk::main();
     Ok(())
@@ -416,7 +439,7 @@ mod tests {
         use glib::translate::ToGlibPtr;
 
         let window = gtk::OffscreenWindow::new();
-        let list = choices(
+        let list = gradients::Lab::new().choices(
             &[
                 ("audio-speakers-symbolic", "Sound"),
                 ("view-dual-symbolic", "Compare"),
@@ -427,11 +450,13 @@ mod tests {
         let next = gtk::Button::with_label("Next");
         layout.add(&list);
         layout.add(&next);
+        let volume = slider(50., "Volume");
+        layout.add(&volume);
         window.add(&layout);
         window.show_all();
         let first = list.selected_row().unwrap();
         first.grab_focus();
-        configure_focus(window.upcast_ref());
+        let pointer = configure_focus(window.upcast_ref());
         let target = window.window().unwrap();
         let keyboard = target.display().default_seat().unwrap().keyboard();
         let keymap = gdk::Keymap::for_display(&target.display()).unwrap();
@@ -472,9 +497,24 @@ mod tests {
         focus(true);
         send_key(KeyRelease, key::Alt_L, alt);
         assert!(second.has_visible_focus());
-        window.set_focus_visible(false);
+        assert!(window.style_context().has_class("keyboard-focus"));
+        pointer.emit_by_name::<()>("pressed", &[&1i32, &0f64, &0f64]);
+        assert!(second.has_focus());
+        assert!(!second.has_visible_focus());
+        assert!(!window.style_context().has_class("keyboard-focus"));
         send_key(KeyPress, key::Tab, none);
         assert!(next.has_visible_focus());
+        send_key(KeyRelease, key::Tab, none);
+        send_key(KeyPress, key::Tab, none);
+        assert!(volume.has_visible_focus());
+        assert!(window.style_context().has_class("keyboard-focus"));
+        pointer.emit_by_name::<()>("pressed", &[&1i32, &0f64, &0f64]);
+        assert!(volume.has_focus());
+        assert!(!volume.has_visible_focus());
+        assert!(!window.style_context().has_class("keyboard-focus"));
+        send_key(KeyPress, key::Right, none);
+        assert!(volume.has_visible_focus());
+        assert!(volume.value() > 50.);
         focus(false);
     }
 

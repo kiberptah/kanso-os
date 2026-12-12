@@ -65,10 +65,16 @@ must leave no residual fill. The shape samples always preview selection
 and respond to hover and press. Test in both modes with Row gradients
 on and off. GTK's animation setting applies.
 
-Select a sidebar page with the pointer and switch away and back with Alt+Tab.
-The selection should stay in place without gaining a keyboard outline. Tab
-and arrow keys should still show the focus ring. A ring already visible
-from keyboard navigation should survive switching windows.
+Keyboard navigation shows a short mark beside the focused row or gradient
+sample. Use Ctrl+Up/Down to move the mark independently of selection.
+Tab to a slider and adjust it with the arrow keys. A soft, single-color glow
+should follow the thumb to both ends without outlining the track. Verify
+these cues with Row gradients on and off in both themes.
+
+Click a row or drag the focused slider. The keyboard cue should disappear
+on press while the control retains focus. Resume keyboard navigation to
+restore it. Alt+Tab away and back in each case and verify that the previous
+focus visibility is preserved.
 
 Mist uses a feathered semicircle centered on the leading icon. Fade length
 changes only the trailing fade. Check that the cap meets the body smoothly
