@@ -121,6 +121,12 @@ Adjust Fade length and Fullness, then reset both with the undo button.
 Expand Earlier studies to see A1–A3, B1–B2 and C2–C5. All fifteen samples
 share one selection.
 
+Open the four dropdowns on Gradients to compare Roomy, Compact Roomy,
+Mist and Edge glow. Each keeps its own selection and always previews its
+finish. Hover another option and verify that the check stays on the saved
+choice. Row gradients previews Compact Roomy in the rest of Studio's
+dropdowns. Turning it off restores solid highlights and keeps each value.
+
 The header's Row gradients switch starts off. The sample list always shows
 the chosen fill. Turn the switch on to preview it in the sidebar, Sound,
 both Compare lists, Inputs, Selection and CSS lab. Switch back to restore

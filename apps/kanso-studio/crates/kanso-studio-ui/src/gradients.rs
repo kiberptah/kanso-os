@@ -77,6 +77,77 @@ fn gradient_color(widget: &gtk::Bin) -> gtk::gdk::RGBA {
         .expect("GTK border color is an RGBA")
 }
 
+fn fade(finish: Finish, span: f64, color: gtk::gdk::RGBA) -> LinearGradient {
+    let fill = LinearGradient::new(0., 0., span, 0.);
+    for n in 0..=48 {
+        let t = f64::from(n) / 48.;
+        let opacity = finish.fade(t * span, span);
+        fill.add_color_stop_rgba(
+            t,
+            color.red(),
+            color.green(),
+            color.blue(),
+            color.alpha() * opacity,
+        );
+    }
+    fill
+}
+
+#[derive(Clone, Copy)]
+enum MenuFinish {
+    Roomy,
+    Compact,
+    Mist,
+    Edge,
+}
+
+impl MenuFinish {
+    fn draw(self, item: &gtk::MenuItem, cr: &Context) -> Result<(), gtk::cairo::Error> {
+        let color = gradient_color(item.upcast_ref());
+        if color.alpha() == 0. {
+            return Ok(());
+        }
+        let width = f64::from(item.allocated_width());
+        let height = f64::from(item.allocated_height());
+        if item.direction() == gtk::TextDirection::Rtl {
+            cr.translate(width, 0.);
+            cr.scale(-1., 1.);
+        }
+        // Keep the 36px hit area even for the tighter band. The checkmark
+        // is 16px wide and inset 9px from the leading edge.
+        let (finish, inset, span) = match self {
+            Self::Roomy => (Finish::Roomy, 0., width),
+            Self::Compact => (Finish::Roomy, 4., width * 0.78),
+            Self::Mist => (Finish::Mist, 0., width),
+            Self::Edge => {
+                let glow = LinearGradient::new(0., 0., width, 0.);
+                for (offset, opacity) in
+                    [(0., 2.), (0.012, 2.), (0.018, 0.8), (0.5, 0.22), (1., 0.)]
+                {
+                    glow.add_color_stop_rgba(
+                        offset,
+                        color.red(),
+                        color.green(),
+                        color.blue(),
+                        color.alpha() * opacity,
+                    );
+                }
+                cr.set_source(&glow)?;
+                cr.rectangle(0., 4., width, height - 8.);
+                return cr.fill();
+            }
+        };
+        cr.set_source(fade(finish, span, color))?;
+        cr.translate(0., inset);
+        // GTK clips menu children at the row boundary. Leave room for
+        // Roomy's overhang so the fade reaches zero before that edge.
+        let band = height - 2. * inset;
+        let radius = band * 0.5;
+        let anchor = (radius + finish.overhang(radius)).max(17.);
+        paint_feather(cr, anchor, band, span, finish, 50.)
+    }
+}
+
 #[derive(Clone)]
 pub struct Lab {
     finish: Rc<Cell<Finish>>,
@@ -133,13 +204,7 @@ impl Lab {
             cr.close_path();
             cr.clip();
         }
-        let fill = LinearGradient::new(0., 0., span, 0.);
-        for n in 0..=48 {
-            let t = f64::from(n) / 48.;
-            let opacity = finish.fade(t * span, span);
-            fill.add_color_stop_rgba(t, color.red(), color.green(), color.blue(), alpha * opacity);
-        }
-        let _ = cr.set_source(&fill);
+        let _ = cr.set_source(fade(finish, span, color));
         let softness = finish.softness();
         if finish.has_cap() {
             let _ = paint_feather(
@@ -166,9 +231,80 @@ impl Lab {
 
     pub fn toggle(&self) -> Box {
         let control = setting("Row gradients", &self.enabled);
-        control.set_tooltip_text(Some("Preview the chosen gradient in all Studio lists"));
+        control.set_tooltip_text(Some(
+            "Preview the chosen list gradient and Compact Roomy dropdowns",
+        ));
         control.set_margin_end(12);
         control
+    }
+
+    fn bind_gradient(&self, widget: &impl IsA<gtk::Widget>, class: &'static str, always: bool) {
+        if always || self.enabled.is_active() {
+            widget.style_context().add_class(class);
+        }
+        if !always {
+            let context = widget.style_context();
+            self.enabled.connect_active_notify(move |s| {
+                if s.is_active() {
+                    context.add_class(class);
+                } else {
+                    context.remove_class(class);
+                }
+            });
+        }
+    }
+
+    pub fn dropdown(&self, options: &[&str]) -> gtk::ComboBoxText {
+        self.menu_sample(options, None)
+    }
+
+    fn menu_sample(&self, options: &[&str], sample: Option<MenuFinish>) -> gtk::ComboBoxText {
+        let combo = menu(options);
+        for popup in gtk::Menu::for_attach_widget(&combo) {
+            let Ok(popup) = popup.downcast::<gtk::Menu>() else {
+                continue;
+            };
+            self.bind_gradient(&popup, "gradient-menu", sample.is_some());
+            let finish = sample.unwrap_or(MenuFinish::Compact);
+            for item in popup.children() {
+                let Ok(item) = item.downcast::<gtk::MenuItem>() else {
+                    continue;
+                };
+                item.connect_draw(move |item, cr| {
+                    if item
+                        .parent()
+                        .is_some_and(|p| p.style_context().has_class("gradient-menu"))
+                        && cr.save().is_ok()
+                    {
+                        let _ = finish.draw(item, cr);
+                        let _ = cr.restore();
+                    }
+                    Propagation::Proceed
+                });
+            }
+        }
+        combo
+    }
+
+    fn dropdown_samples(&self) -> Box {
+        let samples = row();
+        samples.set_homogeneous(true);
+        for (name, finish) in [
+            ("A   Roomy", MenuFinish::Roomy),
+            ("B   Compact Roomy", MenuFinish::Compact),
+            ("C   Mist", MenuFinish::Mist),
+            ("D   Edge glow", MenuFinish::Edge),
+        ] {
+            let field = column(8);
+            field.add(&label(name, "kanso-body-medium"));
+            let combo = self.menu_sample(&["Stereo", "Mono", "Surround"], Some(finish));
+            if let Some(accessible) = combo.accessible() {
+                accessible.set_name(name);
+            }
+            field.add(&combo);
+            samples.add(&field);
+        }
+        samples
     }
 
     pub fn choices(&self, items: &[(&str, &str)], initial: usize) -> ListBox {
@@ -178,19 +314,7 @@ impl Lab {
     }
 
     pub fn attach(&self, list: &ListBox, always: bool) {
-        if always || self.enabled.is_active() {
-            list.style_context().add_class("gradient-list");
-        }
-        if !always {
-            let context = list.style_context();
-            self.enabled.connect_active_notify(move |s| {
-                if s.is_active() {
-                    context.add_class("gradient-list");
-                } else {
-                    context.remove_class("gradient-list");
-                }
-            });
-        }
+        self.bind_gradient(list, "gradient-list", always);
         for item in list.children() {
             let row = item.downcast::<gtk::ListBoxRow>().unwrap();
             let lab = self.clone();
@@ -282,6 +406,7 @@ impl Lab {
             &current,
             &mut icons,
         ));
+        page.add(&self.dropdown_samples());
         let preview = column(GAP);
         let head = row();
         head.pack_start(&current, true, true, 0);
@@ -497,6 +622,17 @@ pub fn verify_interactions() {
     for id in ["sound", "compare", "inputs", "selection", "lab"] {
         gallery.add(&crate::pages::build(id, &editor, &lab));
     }
+    let samples = find::<gtk::ComboBoxText>(&page);
+    assert_eq!(samples.len(), 4);
+    let is_gradient = |combo: &gtk::ComboBoxText| {
+        gtk::Menu::for_attach_widget(combo)[0]
+            .style_context()
+            .has_class("gradient-menu")
+    };
+    samples[1].set_active(Some(2));
+    assert_eq!(samples[0].active(), Some(0));
+    let profile = find::<gtk::ComboBoxText>(&gallery).remove(0);
+    profile.set_active(Some(1));
     let lists = find::<ListBox>(&gallery);
     assert_eq!(lists.len(), 6);
     let selected: Vec<_> = lists
@@ -505,6 +641,10 @@ pub fn verify_interactions() {
         .collect();
     for enabled in [false, true, false] {
         lab.enabled.set_active(enabled);
+        assert!(samples.iter().all(is_gradient));
+        assert_eq!(samples[1].active(), Some(2));
+        assert_eq!(is_gradient(&profile), enabled);
+        assert_eq!(profile.active(), Some(1));
         assert_eq!(other.style_context().has_class("gradient-list"), enabled);
         assert!(other.selected_row().is_some());
         assert!(demo.style_context().has_class("gradient-list"));

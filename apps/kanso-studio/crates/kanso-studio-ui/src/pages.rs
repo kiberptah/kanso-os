@@ -10,12 +10,12 @@ pub fn build(id: &str, editor: &TextBuffer, gradients: &Lab) -> Box {
         "gradients" => gradients.page(DEVICES),
         "compare" => compare(gradients),
         "foundations" => foundations(),
-        "materials" => materials(),
+        "materials" => materials(gradients),
         "type" => typography(),
         "buttons" => buttons(),
-        "layouts" => crate::layouts::page(),
+        "layouts" => crate::layouts::page(gradients),
         "inputs" => inputs(gradients),
-        "examples" => settings::examples(),
+        "examples" => settings::examples(gradients),
         "selection" => selection(gradients),
         "overlays" => overlays(),
         "lab" => lab(editor, gradients),
@@ -202,10 +202,10 @@ fn foundations() -> Box {
     page
 }
 
-fn materials() -> Box {
+fn materials(gradients: &Lab) -> Box {
     let page = column(SECTION);
     let samples = styled(column(20), "studio-backdrop");
-    let backdrop = menu(&["Tinted gradient", "Bright", "Dim"]);
+    let backdrop = gradients.dropdown(&["Tinted gradient", "Bright", "Dim"]);
     let context = samples.style_context();
     backdrop.connect_changed(move |combo| {
         context.remove_class("bright");
@@ -343,7 +343,7 @@ fn inputs(gradients: &Lab) -> Box {
     error.set_halign(gtk::Align::End);
     name.add(&error);
     form.add(&name);
-    let profile = menu(&["Stereo", "Mono", "Surround"]);
+    let profile = gradients.dropdown(&["Stereo", "Mono", "Surround"]);
     form.add(&field("Profile", &profile));
     device.connect_changed(move |entry| {
         let invalid = entry.text().trim().is_empty();

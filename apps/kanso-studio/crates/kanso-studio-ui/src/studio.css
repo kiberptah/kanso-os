@@ -160,3 +160,19 @@ window.keyboard-focus scrolledwindow:dir(rtl):focus {
 }
 .studio-actions button.ku-button, .studio-device button.ku-button { min-width: 4em; }
 .studio-device button.ku-button.ku-primary { min-width: 5.6em; }
+
+/* Keep the native check image above the painted gradient. */
+menu.ku-popup.gradient-menu menuitem,
+menu.ku-popup.gradient-menu menuitem:hover,
+menu.ku-popup.gradient-menu menuitem.ku-current:hover {
+    background-color: transparent;
+    border-top: 0 solid transparent;
+    transition: border-top-color 120ms ease-out;
+}
+menu.ku-popup.gradient-menu menuitem:hover { border-top-color: @kanso_hover; }
+menu.ku-popup.gradient-menu menuitem:active { border-top-color: @kanso_pressed; }
+menu.ku-popup.gradient-menu menuitem.ku-current { border-top-color: @studio_selected; }
+menu.ku-popup.gradient-menu menuitem.ku-current:hover { border-top-color: @studio_selected_hover; }
+menu.ku-popup.gradient-menu menuitem.ku-current:active {
+    border-top-color: mix(@studio_selected_hover, @kanso_accent_edge, 0.35);
+}
