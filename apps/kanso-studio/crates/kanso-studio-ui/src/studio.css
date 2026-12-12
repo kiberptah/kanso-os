@@ -123,7 +123,7 @@ window.keyboard-focus switch.ku-switch:focus slider {
    Paint on the button so the glow can extend past the arrow's bounds. */
 window.keyboard-focus combobox.ku-dropdown button.combo:focus {
     background-image: radial-gradient(circle closest-side,
-        alpha(@kanso_focus_ring, 0.32), transparent);
+        alpha(@kanso_focus_ring, 0.38), transparent);
     background-size: 36px 36px;
     background-repeat: no-repeat;
     background-position: right center;

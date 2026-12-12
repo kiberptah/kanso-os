@@ -762,7 +762,7 @@ mod tests {
                 .unwrap()
         });
         assert!(
-            near > far && near < 100,
+            near > far && near > 20 && near < 100,
             "expected a soft fade, got {near} and {far}"
         );
         assert_eq!(pointer.1, keyboard.1);
