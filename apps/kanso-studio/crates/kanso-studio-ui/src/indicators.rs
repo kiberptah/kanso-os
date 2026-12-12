@@ -25,11 +25,12 @@ pub fn comparison() -> gtk::Box {
         disabled.set_sensitive(false);
         for option in [play, wait, disabled] {
             // GTK draws the socket and label first, then we light the ball.
-            option.connect_local("draw", true, |args| {
+            let raised = class == "extruded";
+            option.connect_local("draw", true, move |args| {
                 let button = args[0].get::<gtk::RadioButton>().unwrap();
                 if button.is_active() {
                     let cr = args[1].get::<Context>().unwrap();
-                    let _ = draw_ball(&button, &cr);
+                    let _ = draw_ball(&button, &cr, raised);
                 }
                 Some(false.to_value())
             });
@@ -41,7 +42,11 @@ pub fn comparison() -> gtk::Box {
     samples
 }
 
-fn draw_ball(button: &gtk::RadioButton, cr: &Context) -> Result<(), gtk::cairo::Error> {
+fn draw_ball(
+    button: &gtk::RadioButton,
+    cr: &Context,
+    raised: bool,
+) -> Result<(), gtk::cairo::Error> {
     use std::f64::consts::TAU;
     let style = button.style_context();
     let color = style
@@ -53,12 +58,10 @@ fn draw_ball(button: &gtk::RadioButton, cr: &Context) -> Result<(), gtk::cairo::
     } else {
         10.
     };
-    let y = f64::from(button.allocated_height()) / 2.;
-    let radius = if style.state().contains(gtk::StateFlags::ACTIVE) {
-        5.
-    } else {
-        6.
-    };
+    let pressed = style.state().contains(gtk::StateFlags::ACTIVE);
+    let travel = if raised && pressed { 2. } else { 0. };
+    let y = f64::from(button.allocated_height()) / 2. + travel;
+    let radius = if pressed { 5. } else { 6. };
     const VOLUME: f64 = 0.5;
     let shadow = RadialGradient::new(x, y + 1., radius * 0.5, x, y + 1., radius + 1.5);
     shadow.add_color_stop_rgba(0., 0., 0., 0., 0.4 * VOLUME);
@@ -145,6 +148,40 @@ fn alerts() -> gtk::Box {
 }
 
 #[cfg(test)]
+fn verify_press(window: &gtk::OffscreenWindow, group: &gtk::Widget) {
+    use gtk::cairo::{Context, Format, ImageSurface};
+    use gtk::StateFlags as State;
+    let controls = group.downcast_ref::<gtk::Box>().unwrap().children();
+    let sample = |item: &gtk::Widget| {
+        window.check_resize();
+        let h = item.allocated_height();
+        let mut surface = ImageSurface::create(Format::ARgb32, 20, h).unwrap();
+        item.draw(&Context::new(&surface).unwrap());
+        let pixels = surface.data().unwrap();
+        let pixel = |dy: i32| {
+            let start = (((h / 2 + dy) * 20 + 10) * 4) as usize;
+            pixels[start..start + 4].to_vec()
+        };
+        (pixel(-9), pixel(12), h)
+    };
+    let rest = sample(&controls[2]);
+    for control in &controls[1..=2] {
+        assert_eq!(sample(control), rest, "selection recolored the face");
+        for state in [State::PRELIGHT, State::FOCUSED] {
+            control.set_state_flags(state, false);
+            let raised = sample(control);
+            control.set_state_flags(State::ACTIVE, false);
+            let pressed = sample(control);
+            assert!(pressed.0[3] < raised.0[3], "top edge did not descend");
+            assert!(pressed.1[3] < raised.1[3], "shadow held through press");
+            assert_eq!(pressed.2, rest.2);
+            control.unset_state_flags(State::ACTIVE | state);
+            assert_eq!(sample(control), rest);
+        }
+    }
+}
+
+#[cfg(test)]
 pub fn verify_depth() {
     use gtk::cairo::{Context, Format, ImageSurface};
     let settings = gtk::Settings::default().unwrap();
@@ -165,6 +202,11 @@ pub fn verify_depth() {
     {
         assert!(panel.style_context().has_class(class));
         let groups = panel.downcast_ref::<gtk::Box>().unwrap().children();
+        if class == "extruded" {
+            for group in &groups[1..] {
+                verify_press(&window, group);
+            }
+        }
         // Focus adds light beyond the rim without recoloring the rim itself.
         for group in &groups[1..] {
             let item = &group.downcast_ref::<gtk::Box>().unwrap().children()[2];
