@@ -59,8 +59,9 @@ fn draw_ball(button: &gtk::RadioButton, cr: &Context) -> Result<(), gtk::cairo::
     } else {
         6.
     };
+    const VOLUME: f64 = 0.5;
     let shadow = RadialGradient::new(x, y + 1., radius * 0.5, x, y + 1., radius + 1.5);
-    shadow.add_color_stop_rgba(0., 0., 0., 0., 0.4);
+    shadow.add_color_stop_rgba(0., 0., 0., 0., 0.4 * VOLUME);
     shadow.add_color_stop_rgba(1., 0., 0., 0., 0.);
     cr.set_source(&shadow)?;
     cr.arc(x, y + 1., radius + 1.5, 0., TAU);
@@ -75,7 +76,7 @@ fn draw_ball(button: &gtk::RadioButton, cr: &Context) -> Result<(), gtk::cairo::
         (0.86, 0.68, 0.),
         (1., 0.72, 0.08),
     ] {
-        let channel = |v: f64| v * shade + light;
+        let channel = |v: f64| v + VOLUME * (v * shade + light - v);
         sphere.add_color_stop_rgb(
             stop,
             channel(color.red()),
@@ -176,6 +177,10 @@ pub fn verify_depth() {
         assert!(
             light(8, h / 2 - 3) > light(12, h / 2 + 3) + 90,
             "missing upper-left reflection on {class} ball"
+        );
+        assert!(
+            light(8, h / 2 - 3) - light(12, h / 2 + 3) < 180,
+            "excessive contrast on {class} ball"
         );
         if class == "illuminated" {
             continue;
