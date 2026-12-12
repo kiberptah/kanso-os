@@ -7,15 +7,44 @@ use std::{
     rc::Rc,
 };
 
-// Ease the width over the whole sweep so the reversal stays gentle.
+// Each end follows the same path, with the trailing end delayed. This
+// gives the pulse time to fold against the boundary before it reverses.
+const FULL: f64 = 0.46;
+const FOLDED: f64 = 0.075;
+const HALF_CYCLE: f64 = 1.5;
+
 fn pulse(seconds: f64) -> (f64, f64, f64) {
-    let position = -(seconds * TAU / 3.).cos();
-    let width = 0.46 - 0.045 * position.powi(2);
-    (
-        (position + 1.) * 0.5 * (1. - width),
-        width,
-        position.powi(3),
-    )
+    let phase = seconds.rem_euclid(2. * HALF_CYCLE);
+    let t = phase.min(2. * HALF_CYCLE - phase);
+    let ramp = 0.14;
+    let travel = HALF_CYCLE - 0.10;
+    // Both ends coast at the same speed when the segment is fully extended.
+    let speed = (1. + FULL - 2. * FOLDED) / (travel - ramp);
+    let lag = (FULL - FOLDED) / speed;
+    let duration = travel - lag;
+    let distance = |time: f64| {
+        let u = (time - 0.05).clamp(0., duration);
+        if u < ramp {
+            speed * u * u / (2. * ramp)
+        } else if u > duration - ramp {
+            1. - FOLDED - speed * (duration - u).powi(2) / (2. * ramp)
+        } else {
+            speed * (u - ramp / 2.)
+        }
+    };
+    let left = distance(t - lag);
+    let right = FOLDED + distance(t);
+    let width = right - left;
+    let compression = ((FULL - width) / (FULL - FOLDED)).clamp(0., 1.);
+    let side = if t < HALF_CYCLE / 2. { -1. } else { 1. };
+    (left, width, side * compression)
+}
+
+// Ease into transparency so the fade has no visible cut at the ends.
+// Bright strokes on dark glass need a softer tail than dark strokes on light.
+fn fade(level: f64, bright: bool) -> f64 {
+    let toe = (level / 0.24).min(1.);
+    level.powf(if bright { 1.22 } else { 0.95 }) * toe * (2. - toe)
 }
 
 fn paint(
@@ -43,14 +72,12 @@ fn paint(
         let x = h / 2. + (w - h) * start;
         let length = (w - h) * width;
         let shine = cairo::LinearGradient::new(x, 0., x + length, 0.);
-        // A single linear fade on each side of the moving peak.
-        let peak = 0.5 + 0.18 * squeeze;
-        for (at, alpha) in [
-            (0., 0.45 * (-squeeze).max(0.)),
-            (peak, 1.),
-            (1., 0.45 * squeeze.max(0.)),
-        ] {
-            shine.add_color_stop_rgba(at, rgb.0, rgb.1, rgb.2, alpha);
+        let peak = 0.5 + 0.5 * squeeze;
+        let bright = color.green() > 0.5;
+        for i in 0..=48 {
+            let at = f64::from(i) / 48.;
+            let level = 1. - (at - peak).abs() / peak.max(1. - peak);
+            shine.add_color_stop_rgba(at, rgb.0, rgb.1, rgb.2, fade(level, bright));
         }
         cr.set_source(&shine)?;
         cr.set_line_width(h);
@@ -188,26 +215,50 @@ pub fn page() -> gtk::Box {
 
 #[cfg(test)]
 mod tests {
-    use super::pulse;
+    use super::{fade, pulse};
 
     #[test]
     fn pulse_compresses_against_both_ends() {
         let (left, narrow, start) = pulse(0.);
         let (center, wide, middle) = pulse(0.75);
         let (right, end_width, end) = pulse(1.5);
-        assert_eq!((left, start, end), (0., -1., 1.));
-        assert_eq!(narrow, end_width);
+        assert_eq!(left, 0.);
+        assert!((start + 1.).abs() < 1e-9 && (end - 1.).abs() < 1e-9);
+        assert!((narrow - end_width).abs() < 1e-9);
         assert!((right + end_width - 1.).abs() < 1e-9);
         assert!((center + wide / 2. - 0.5).abs() < 1e-9);
         assert!(middle.abs() < 1e-9);
         assert!((wide - 0.46).abs() < 1e-9);
-        assert!((narrow - 0.415).abs() < 1e-9);
+        assert!((narrow - 0.075).abs() < 1e-9);
+        for time in [0.1, 0.2, 0.3, 0.4] {
+            let (x, width, _) = pulse(time);
+            assert_eq!(x, 0.);
+            assert!(width > pulse(time - 0.05).1);
+            for t in [1.5 - time, 1.5 + time] {
+                let (x, w, _) = pulse(t);
+                assert!((x + w - 1.).abs() < 1e-9);
+                assert!((width - w).abs() < 1e-9);
+            }
+        }
         let mut previous = narrow;
-        for frame in 0..=180 {
-            let (x, width, _) = pulse(f64::from(frame) / 60.);
+        for frame in 0..=1800 {
+            let (x, width, _) = pulse(f64::from(frame) / 600.);
             assert!(x >= 0. && x + width <= 1.);
             assert!((width - previous).abs() < 0.002, "abrupt compression");
             previous = width;
+        }
+    }
+
+    #[test]
+    fn fade_is_continuous_from_clear_to_solid() {
+        for bright in [true, false] {
+            assert_eq!(fade(0., bright), 0.);
+            assert_eq!(fade(1., bright), 1.);
+            for i in 1..=100 {
+                let x = f64::from(i) / 100.;
+                let step = fade(x, bright) - fade(x - 0.01, bright);
+                assert!(step > 0. && step < 0.02);
+            }
         }
     }
 }

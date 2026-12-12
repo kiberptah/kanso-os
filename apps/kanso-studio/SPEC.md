@@ -246,8 +246,10 @@ Settings examples.
 
 Open `--page progress` at 1280 × 720 in Dark and Light. Compare the
 percentage and recessed track with the moving segment and rotating arc.
-The moving segment fades linearly on either side of the peak. It eases
-from 46% of the usable track at mid-sweep to 41.5% at each reversal.
+The moving segment fades smoothly to clear on both sides. At each end,
+the leading edge stops while the trailing edge catches up. The segment
+contracts from 46% to 7.5% of the track, holds for 100 ms and stretches
+away before leaving the edge.
 Pause freezes all three. Resume continues from the same frame and Restart
 starts a fresh cycle even while paused. With GTK animations disabled,
 the preview waits for Resume. All operations are simulated.
