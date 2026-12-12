@@ -322,6 +322,7 @@ fn gallery(window: &gtk::Window, preview: &Rc<Preview>, page: &str) -> (gtk::Lis
     layout.set_spacing(0);
     let sidebar = styled(column(SECTION), "studio-sidebar");
     sidebar.set_width_request(214);
+    gradients::sidebar_fade(&sidebar);
     let brand = styled(row(), "studio-brand");
     brand.add(&pages::mark());
     brand.add(&label("Kanso Studio", "kanso-subtitle"));

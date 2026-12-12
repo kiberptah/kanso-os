@@ -3,12 +3,7 @@ window.studio.background {
     color: @kanso_fg;
 }
 .studio-sidebar {
-    /* Ease into the full sidebar tint by the first navigation row. */
-    background: linear-gradient(to bottom,
-        alpha(@kanso_bg_elevated, 0) 0px,
-        alpha(@kanso_bg_elevated, 0.16) 21px,
-        alpha(@kanso_bg_elevated, 0.84) 63px,
-        @kanso_bg_elevated 84px);
+    background: transparent;
     padding: 26px 14px 18px;
 }
 .studio-brand { padding: 0 10px; color: @kanso_fg; }
