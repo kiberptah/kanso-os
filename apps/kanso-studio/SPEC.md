@@ -39,16 +39,20 @@ text percentage to return to the original font size.
 
 ## Selection gradient study
 
-Open `kanso-studio --page gradients`. A1–A3 vary the leading corners and
-edge softness. B1–B3 move the peak from icon to label and vary the vertical
-falloff. Select a sample and adjust Fade length. The sample list must change
-without losing its current selection or keyboard focus. The sidebar and Sound
-use the chosen fill only while their preview switch is on. Verify all six
-in both modes and check that wider windows leave the fade near the content.
-The switch starts off. B3 Mist is the initial choice. Both are session-local.
+Open `kanso-studio --page gradients`. B3 Mist starts selected. Compare it
+with C1 Full, C2 Fine, C3 Taper, C4 Halo and C5 Soft pill. Adjust Fade length
+and Fullness, then reset both to their midpoints with the undo button. Expand Earlier
+studies to see A1–A3 and B1–B2 with their original fade controls.
+All eleven samples share one selection.
 
-Mist uses a feathered semicircle centered on the leading icon. The Fade length
-control changes only the trailing fade. Check that the icon and text stay
-in place and that the cap meets the body smoothly at 1× and 2×. Selected
-Mist rows use 36% peak opacity and semibold text in Light, 30% and medium in
-Dark. Hover adds four percentage points to the selected fill.
+The header's Row gradients switch starts off. The sample list always shows
+the chosen fill. Turn the switch on to preview it in the sidebar, Sound,
+both Compare lists, Inputs, Selection and CSS lab. Switch back to restore
+the ordinary styles. Check that changing the fill preserves selection and
+keyboard navigation. All changes stay inside this Studio session.
+
+Mist uses a feathered semicircle centered on the leading icon. Fade length
+changes only the trailing fade. Check that the cap meets the body smoothly
+at 1× and 2× and the fade stays near the content on wide windows. Mist and
+C1–C5 use 36% peak opacity and semibold body text in Light, 30% and medium
+in Dark. Hover adds four percentage points to the selected fill.

@@ -2,19 +2,27 @@
 use gtk::cairo::{Context, Extend, Format, ImageSurface, LinearGradient, SurfacePattern};
 use gtk::prelude::*;
 use gtk::{glib::Propagation, Box, ListBox, RadioButton, StateFlags};
-use kanso_studio_core::gradients::{extent, mist_mask, mist_tail, Finish, DIRECTIONAL, FEATHERED};
+use kanso_studio_core::gradients::{Finish, BANDS, DIRECTIONAL, FEATHERED, SHAPES};
 use kanso_studio_core::Mode;
 use kanso_ui::*;
 use std::cell::Cell;
 use std::rc::Rc;
 
-/// Only rasterize the leading half circle. Cairo extends its middle column
-/// across the body, so the two meet without a clip seam or a second blend.
-fn paint_mist(cr: &Context, anchor: f64, height: f64) -> Result<(), gtk::cairo::Error> {
+/// Pad the final column to repeat a band's center or extend the transparent
+/// end of a shaped mask. No clip seam or second blend at the icon.
+fn paint_feather(
+    cr: &Context,
+    anchor: f64,
+    height: f64,
+    span: f64,
+    finish: Finish,
+    fullness: f64,
+) -> Result<(), gtk::cairo::Error> {
     let center = height * 0.5;
     let radius = anchor.min(center);
     let scale = cr.target().device_scale().0;
-    let width = (anchor * scale).ceil() as i32 + 1;
+    let length = (span - anchor).max(radius);
+    let width = (finish.mask_width(anchor, span) * scale).ceil() as i32 + 1;
     let rows = (height * scale).ceil() as i32;
     let stride = Format::A8.stride_for_width(width as u32)?;
     let mut pixels = vec![0u8; (rows * stride) as usize];
@@ -22,7 +30,8 @@ fn paint_mist(cr: &Context, anchor: f64, height: f64) -> Result<(), gtk::cairo::
         let dy = (f64::from(y) + 0.5) / scale - center;
         for x in 0..width {
             let dx = (f64::from(x) + 0.5) / scale - anchor;
-            pixels[(y * stride + x) as usize] = (255. * mist_mask(dx, dy, radius)).round() as u8;
+            pixels[(y * stride + x) as usize] =
+                (255. * finish.mask(dx, dy, radius, length, fullness)).round() as u8;
         }
     }
     let surface = ImageSurface::create_for_data(pixels, Format::A8, width, rows, stride)?;
@@ -55,18 +64,28 @@ pub struct Lab {
     finish: Rc<Cell<Finish>>,
     mode: Rc<Cell<Mode>>,
     reach: gtk::Scale,
+    fullness: gtk::Scale,
     enabled: gtk::Switch,
 }
 
 impl Lab {
     pub fn new(mode: Rc<Cell<Mode>>) -> Self {
         let reach = slider(50., "Fade length");
-        reach.set_width_request(220);
-        reach.set_hexpand(false);
+        let fullness = slider(50., "Fullness");
+        for scale in [&reach, &fullness] {
+            scale.set_width_request(144);
+            scale.set_hexpand(false);
+            scale.connect_value_changed(|s| {
+                if let Some(window) = s.toplevel() {
+                    window.queue_draw();
+                }
+            });
+        }
         Self {
             finish: Rc::new(Cell::new(Finish::default())),
             mode,
             reach,
+            fullness,
             enabled: styled(gtk::Switch::new(), "ku-switch"),
         }
     }
@@ -74,7 +93,7 @@ impl Lab {
     fn draw(&self, widget: &gtk::Bin, cr: &Context, finish: Finish, content: f64, selected: bool) {
         let w = f64::from(widget.allocated_width());
         let h = f64::from(widget.allocated_height());
-        let span = extent(w, content, 56. + 2.4 * self.reach.value());
+        let span = finish.span(w, content, self.reach.value());
         let hover = widget.state_flags().contains(StateFlags::PRELIGHT);
         let token = match (selected, hover) {
             (true, true) => "kanso_accent_hover",
@@ -103,7 +122,7 @@ impl Lab {
             cr.close_path();
             cr.clip();
         }
-        let alpha = if finish == Finish::Mist && selected {
+        let alpha = if finish.has_cap() && selected {
             let base = match self.mode.get() {
                 Mode::Light => 0.36,
                 Mode::Dark => 0.30,
@@ -119,17 +138,20 @@ impl Lab {
         let fill = LinearGradient::new(0., 0., span, 0.);
         for n in 0..=48 {
             let t = f64::from(n) / 48.;
-            let opacity = if finish == Finish::Mist {
-                mist_tail(t * span, span)
-            } else {
-                finish.opacity(t * span, span)
-            };
+            let opacity = finish.fade(t * span, span);
             fill.add_color_stop_rgba(t, color.red(), color.green(), color.blue(), alpha * opacity);
         }
         let _ = cr.set_source(&fill);
         let softness = finish.softness();
-        if finish == Finish::Mist {
-            let _ = paint_mist(cr, icon_center(widget), h);
+        if finish.has_cap() {
+            let _ = paint_feather(
+                cr,
+                icon_center(widget),
+                h,
+                span,
+                finish,
+                self.fullness.value(),
+            );
         } else if softness > 0. {
             let mask = LinearGradient::new(0., 0., 0., h);
             for n in 0..=32 {
@@ -144,10 +166,24 @@ impl Lab {
         let _ = cr.restore();
     }
 
+    pub fn toggle(&self) -> Box {
+        let control = setting("Row gradients", &self.enabled);
+        control.set_tooltip_text(Some("Preview the chosen gradient in all Studio lists"));
+        control.set_margin_end(12);
+        control
+    }
+
+    pub fn choices(&self, items: &[(&str, &str)], initial: usize) -> ListBox {
+        let list = choices(items, initial);
+        self.attach(&list, false);
+        list
+    }
+
     pub fn attach(&self, list: &ListBox, always: bool) {
-        if always {
+        if always || self.enabled.is_active() {
             list.style_context().add_class("gradient-list");
-        } else {
+        }
+        if !always {
             let context = list.style_context();
             self.enabled.connect_active_notify(move |s| {
                 if s.is_active() {
@@ -176,23 +212,22 @@ impl Lab {
         }
     }
 
-    pub fn page(&self, devices: &[(&str, &str)]) -> Box {
-        let page = column(SECTION);
+    fn samples(
+        &self,
+        columns: [(&str, &[Finish]); 2],
+        group: &mut Option<RadioButton>,
+        current: &gtk::Label,
+    ) -> Box {
         let pair = row();
         pair.set_homogeneous(true);
         pair.set_spacing(32);
-        let mut group = None;
-        let current = label(Finish::default().name(), "kanso-heading");
-        for (title, options) in [
-            ("A   Directional", DIRECTIONAL),
-            ("B   Feathered", FEATHERED),
-        ] {
+        for (title, options) in columns {
             let col = section(title);
-            for option in options {
+            for &option in options {
                 let b = styled(RadioButton::new(), "gradient-sample ku-button");
                 b.set_mode(false);
                 b.join_group(group.as_ref());
-                group = Some(b.clone());
+                *group = Some(b.clone());
                 let line = row();
                 line.add(&icon("audio-headphones-symbolic"));
                 line.add(&body(option.name()));
@@ -209,13 +244,15 @@ impl Lab {
                 });
                 let finish = self.finish.clone();
                 let caption = current.clone();
+                let fullness = self.fullness.clone();
                 b.connect_toggled(move |b| {
                     if b.is_active() {
                         finish.set(option);
+                        fullness.set_sensitive(option.has_cap());
                         caption.set_text(option.name());
                         if let Some(window) = b.toplevel() {
                             let style = window.style_context();
-                            if option == Finish::Mist {
+                            if option.has_cap() {
                                 style.add_class("mist");
                             } else {
                                 style.remove_class("mist");
@@ -228,22 +265,46 @@ impl Lab {
             }
             pair.add(&col);
         }
-        page.add(&pair);
+        pair
+    }
+
+    pub fn page(&self, devices: &[(&str, &str)]) -> Box {
+        let page = column(SECTION);
+        let mut group = None;
+        let current = label(self.finish.get().name(), "kanso-heading");
+        page.add(&self.samples(
+            [("Feathered bands", &BANDS), ("Shaped fades", &SHAPES)],
+            &mut group,
+            &current,
+        ));
         let preview = column(GAP);
         let head = row();
         head.pack_start(&current, true, true, 0);
         head.add(&setting("Fade length", &self.reach));
-        self.reach.connect_value_changed(|s| {
-            if let Some(window) = s.toplevel() {
-                window.queue_draw();
-            }
+        head.add(&setting("Fullness", &self.fullness));
+        let reset = icon_button("edit-undo-symbolic", "Reset fade length and fullness");
+        let reach = self.reach.clone();
+        let fullness = self.fullness.clone();
+        reset.connect_clicked(move |_| {
+            reach.set_value(50.);
+            fullness.set_value(50.);
         });
+        head.add(&reset);
         preview.add(&head);
         let list = choices(devices, 0);
         self.attach(&list, true);
         preview.add(&list);
         page.add(&preview);
-        page.add(&setting("Preview in the sidebar and Sound", &self.enabled));
+        let earlier = gtk::Expander::new(Some("Earlier studies"));
+        earlier.add(&self.samples(
+            [
+                ("Directional", &DIRECTIONAL),
+                ("Feathered", &FEATHERED[..2]),
+            ],
+            &mut group,
+            &current,
+        ));
+        page.add(&earlier);
         page
     }
 }
@@ -256,7 +317,7 @@ fn mist_cap_meets_the_body_at_the_icon_at_both_scales() {
         {
             let cr = Context::new(&surface).unwrap();
             cr.set_source_rgb(1., 1., 1.);
-            paint_mist(&cr, 20., 42.).unwrap();
+            paint_feather(&cr, 20., 42., 160., Finish::Mist, 50.).unwrap();
         }
         let stride = surface.stride();
         let pixels = surface.data().unwrap();
@@ -275,11 +336,12 @@ fn mist_cap_meets_the_body_at_the_icon_at_both_scales() {
 pub fn verify_interactions() {
     let lab = Lab::new(Rc::new(Cell::new(Mode::Light)));
     let items = [("audio-headphones-symbolic", "Headphones")];
-    let other = choices(&items, 0);
-    lab.attach(&other, false);
+    let other = lab.choices(&items, 0);
+    assert!(!lab.enabled.is_active());
     let page = lab.page(&items);
     let samples = page.children()[0].clone().downcast::<Box>().unwrap();
-    let mut count = 0;
+    assert_eq!(lab.finish.get(), Finish::Mist);
+    let mut primary = vec![];
     for column in samples.children() {
         for child in column.downcast::<Box>().unwrap().children() {
             if let Ok(button) = child.downcast::<RadioButton>() {
@@ -288,14 +350,57 @@ pub fn verify_interactions() {
                     button.accessible().unwrap().accessible_name().as_deref(),
                     Some(lab.finish.get().name())
                 );
-                count += 1;
+                assert!(lab.fullness.is_sensitive());
+                primary.push(lab.finish.get());
             }
         }
     }
-    assert_eq!(count, 6);
+    assert_eq!(primary, BANDS.into_iter().chain(SHAPES).collect::<Vec<_>>());
+
+    fn find<T: IsA<gtk::Widget>>(root: &impl IsA<gtk::Container>) -> Vec<T> {
+        let mut found = vec![];
+        for child in root.children() {
+            if let Ok(widget) = child.clone().downcast::<T>() {
+                found.push(widget);
+            } else if let Ok(container) = child.downcast::<gtk::Container>() {
+                found.extend(find(&container));
+            }
+        }
+        found
+    }
+
+    let samples = find::<RadioButton>(&page);
+    assert_eq!(samples.len(), 11);
+    for option in DIRECTIONAL.into_iter().chain(FEATHERED) {
+        let button = samples
+            .iter()
+            .find(|b| b.accessible().unwrap().accessible_name().as_deref() == Some(option.name()))
+            .unwrap();
+        button.set_active(true);
+        assert_eq!(lab.finish.get(), option);
+        assert_eq!(lab.fullness.is_sensitive(), option.has_cap());
+        assert_eq!(samples.iter().filter(|b| b.is_active()).count(), 1);
+    }
+    let demo = find::<ListBox>(&page).pop().unwrap();
+    let editor = gtk::TextBuffer::new(None::<&gtk::TextTagTable>);
+    let gallery = column(0);
+    for id in ["sound", "compare", "inputs", "selection", "lab"] {
+        gallery.add(&crate::pages::build(id, &editor, &lab));
+    }
+    let lists = find::<ListBox>(&gallery);
+    assert_eq!(lists.len(), 6);
+    let selected: Vec<_> = lists
+        .iter()
+        .map(|list| list.selected_row().unwrap())
+        .collect();
     for enabled in [false, true, false] {
         lab.enabled.set_active(enabled);
         assert_eq!(other.style_context().has_class("gradient-list"), enabled);
         assert!(other.selected_row().is_some());
+        assert!(demo.style_context().has_class("gradient-list"));
+        for (list, row) in lists.iter().zip(&selected) {
+            assert_eq!(list.style_context().has_class("gradient-list"), enabled);
+            assert_eq!(list.selected_row().as_ref(), Some(row));
+        }
     }
 }

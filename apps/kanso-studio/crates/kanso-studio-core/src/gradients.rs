@@ -8,10 +8,17 @@ pub enum Finish {
     Bloom,
     #[default]
     Mist,
+    Full,
+    Fine,
+    Taper,
+    Halo,
+    Pill,
 }
 
 pub const DIRECTIONAL: [Finish; 3] = [Finish::Rounded, Finish::Capsule, Finish::SoftEdge];
 pub const FEATHERED: [Finish; 3] = [Finish::Feather, Finish::Bloom, Finish::Mist];
+pub const BANDS: [Finish; 3] = [Finish::Mist, Finish::Full, Finish::Fine];
+pub const SHAPES: [Finish; 3] = [Finish::Taper, Finish::Halo, Finish::Pill];
 
 impl Finish {
     pub fn name(self) -> &'static str {
@@ -22,6 +29,67 @@ impl Finish {
             Self::Feather => "B1   Feather",
             Self::Bloom => "B2   Bloom",
             Self::Mist => "B3   Mist",
+            Self::Full => "C1   Full",
+            Self::Fine => "C2   Fine",
+            Self::Taper => "C3   Taper",
+            Self::Halo => "C4   Halo",
+            Self::Pill => "C5   Soft pill",
+        }
+    }
+
+    pub fn has_cap(self) -> bool {
+        BANDS.contains(&self) || SHAPES.contains(&self)
+    }
+
+    /// The pill needs room to round off just past the label.
+    pub fn span(self, row: f64, content: f64, length: f64) -> f64 {
+        let reach = if self == Self::Pill {
+            16. + 0.8 * length
+        } else {
+            56. + 2.4 * length
+        };
+        extent(row, content, reach)
+    }
+
+    /// Bands repeat the icon's center column. Other profiles vary along the row.
+    pub fn mask_width(self, anchor: f64, span: f64) -> f64 {
+        if BANDS.contains(&self) {
+            anchor
+        } else {
+            span
+        }
+    }
+
+    /// dx starts at the icon. The fullness adjustment preserves the center
+    /// and transparent edges, and is neutral at the midpoint.
+    pub fn mask(self, dx: f64, dy: f64, radius: f64, length: f64, fullness: f64) -> f64 {
+        let full = |a: f64| 1. - (1. - a).powi(3);
+        let a = match self {
+            Self::Mist => mist_mask(dx, dy, radius),
+            Self::Full => full(mist_mask(dx, dy, radius)),
+            Self::Fine => mist_mask(dx, dy, radius * 0.74),
+            Self::Taper => {
+                let t = (dx / length).clamp(0., 1.);
+                let width = 1. - 0.72 * t * t * (3. - 2. * t);
+                let a = mist_mask(dx, dy, radius * width);
+                a * (2. - a)
+            }
+            Self::Halo => {
+                let glow = full(mist_mask(-dx.abs(), dy, radius));
+                let trail = mist_mask(dx, dy, radius * 0.7);
+                glow + (1. - glow) * trail * 0.6
+            }
+            Self::Pill => mist_mask(dx.min(length - radius - dx), dy, radius),
+            _ => return 1.,
+        };
+        a + (fullness / 50. - 1.) * a * (1. - a)
+    }
+
+    pub fn fade(self, x: f64, span: f64) -> f64 {
+        match self {
+            Self::Pill => 1., // Both ends are part of the mask.
+            _ if self.has_cap() => mist_tail(x, span),
+            _ => self.opacity(x, span),
         }
     }
 
@@ -42,7 +110,7 @@ impl Finish {
             Self::SoftEdge => (0.32, 16.),
             Self::Feather => (0., 36.),
             Self::Bloom => (0., 66.),
-            Self::Mist => (0., 92.),
+            _ => (0., 92.),
         };
         (rise, peak.min(span * 0.38))
     }
@@ -92,6 +160,49 @@ pub fn extent(row: f64, content: f64, reach: f64) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn feather_profiles_keep_the_icon_bright_and_edges_clear() {
+        assert_eq!(Finish::default(), Finish::Mist);
+        for finish in BANDS.into_iter().chain(SHAPES) {
+            for fullness in [0., 50., 100.] {
+                for length in [120., 320.] {
+                    let mask = |x, y| finish.mask(x, y, 20., length, fullness);
+                    assert_eq!(mask(0., 0.), 1.);
+                    assert_eq!(mask(-20., 0.), 0.);
+                    assert_eq!(
+                        mask(length, 0.) * finish.fade(length + 20., length + 20.),
+                        0.
+                    );
+                    for x in [-12., 0., 60., 120.] {
+                        assert_eq!(mask(x, 20.), 0.);
+                        for y in 0..20 {
+                            let y = f64::from(y);
+                            assert_eq!(mask(x, y), mask(x, -y));
+                            assert!((0.0..=1.0).contains(&mask(x, y)));
+                            assert!(mask(x, y) >= mask(x, y + 1.));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn profiles_vary_body_width_and_endings() {
+        let sample = |f: Finish, x, y| f.mask(x, y, 20., 200., 50.);
+        assert_eq!(sample(Finish::Mist, 40., 10.), 0.5);
+        assert!(Finish::Mist.mask(40., 10., 20., 200., 0.) < 0.5);
+        assert!(Finish::Mist.mask(40., 10., 20., 200., 100.) > 0.5);
+        assert!(sample(Finish::Full, 40., 10.) > 0.8);
+        assert!(sample(Finish::Fine, 40., 10.) < 0.25);
+        assert!(sample(Finish::Taper, 40., 10.) > sample(Finish::Taper, 140., 10.));
+        assert!(sample(Finish::Halo, 40., 0.) < sample(Finish::Halo, 0., 0.));
+        assert_eq!(
+            sample(Finish::Pill, -10., 4.),
+            sample(Finish::Pill, 190., 4.)
+        );
+    }
 
     #[test]
     fn mist_is_round_at_the_icon_and_continuous_into_the_body() {

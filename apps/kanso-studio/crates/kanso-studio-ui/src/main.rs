@@ -281,9 +281,8 @@ fn run(page: &str, mode: Mode, sources: Sources) -> Result<(), String> {
         .map(|&(_, icon, title)| (icon, title))
         .collect::<Vec<_>>();
     let index = PAGES.iter().position(|p| p.0 == page).unwrap();
-    let nav = choices(&items, index);
     let lab = gradients::Lab::new(preview.applied_mode.clone());
-    lab.attach(&nav, false);
+    let nav = lab.choices(&items, index);
     let rail = scroll(&nav);
     rail.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
     sidebar.pack_start(&rail, true, true, 0);
@@ -293,6 +292,7 @@ fn run(page: &str, mode: Mode, sources: Sources) -> Result<(), String> {
     let header = styled(row(), "studio-header");
     let title = label(PAGES[index].2, "kanso-page-title");
     header.pack_start(&title, true, true, 0);
+    header.add(&lab.toggle());
     header.add(&zoom());
     content.add(&header);
     content.add(&preview.error);

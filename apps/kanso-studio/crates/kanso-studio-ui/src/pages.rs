@@ -1,20 +1,21 @@
+use crate::gradients::Lab;
 use gtk::prelude::*;
 use gtk::{Box, DrawingArea, TextBuffer};
 use kanso_ui::{Action::*, *};
 
-pub fn build(id: &str, editor: &TextBuffer, gradients: &crate::gradients::Lab) -> Box {
+pub fn build(id: &str, editor: &TextBuffer, gradients: &Lab) -> Box {
     match id {
         "sound" => sound(gradients),
         "gradients" => gradients.page(DEVICES),
-        "compare" => compare(),
+        "compare" => compare(gradients),
         "foundations" => foundations(),
         "materials" => materials(),
         "type" => typography(),
         "buttons" => buttons(),
-        "inputs" => inputs(),
-        "selection" => selection(),
+        "inputs" => inputs(gradients),
+        "selection" => selection(gradients),
         "overlays" => overlays(),
-        "lab" => lab(editor),
+        "lab" => lab(editor, gradients),
         _ => unreachable!(),
     }
 }
@@ -89,7 +90,7 @@ fn toggle(on: bool) -> gtk::Switch {
     b
 }
 
-fn sound(gradients: &crate::gradients::Lab) -> Box {
+fn sound(gradients: &Lab) -> Box {
     let page = column(SECTION);
     let panel = styled(column(16), "ku-panel studio-hero");
     let top = row();
@@ -105,8 +106,7 @@ fn sound(gradients: &crate::gradients::Lab) -> Box {
     panel.add(&volume());
     page.add(&panel);
     let section = section("Output device");
-    let devices = choices(DEVICES, 0);
-    gradients.attach(&devices, false);
+    let devices = gradients.choices(DEVICES, 0);
     devices.connect_row_selected(move |_, item| {
         if let Some(item) = item {
             let (symbol, text) = DEVICES[item.index() as usize];
@@ -132,7 +132,7 @@ fn sound(gradients: &crate::gradients::Lab) -> Box {
     page
 }
 
-fn compare() -> Box {
+fn compare(gradients: &Lab) -> Box {
     let page = column(SECTION);
     let pair = row();
     pair.set_homogeneous(true);
@@ -150,6 +150,7 @@ fn compare() -> Box {
         } else {
             choices(DEVICES, 0)
         };
+        gradients.attach(&list, false);
         group.add(&list);
         if dense {
             group.add(&label(
@@ -330,7 +331,7 @@ fn buttons() -> Box {
     page
 }
 
-fn inputs() -> Box {
+fn inputs(gradients: &Lab) -> Box {
     let page = column(SECTION);
     let form = section("Device preferences");
     let device = styled(gtk::Entry::new(), "ku-entry");
@@ -353,7 +354,7 @@ fn inputs() -> Box {
     let search = section("Search");
     let field = styled(gtk::SearchEntry::new(), "ku-entry");
     field.set_placeholder_text(Some("Filter devices"));
-    let items = choices(DEVICES, 0);
+    let items = gradients.choices(DEVICES, 0);
     let rows = items.children();
     field.connect_search_changed(move |field| {
         let term = field.text().to_lowercase();
@@ -368,10 +369,10 @@ fn inputs() -> Box {
     page
 }
 
-fn selection() -> Box {
+fn selection(gradients: &Lab) -> Box {
     let page = column(SECTION);
     let single = section("Single selection");
-    single.add(&choices(DEVICES, 1));
+    single.add(&gradients.choices(DEVICES, 1));
     single.add(&supporting("Tab into the list and move with the arrow keys. Hold Ctrl while moving to separate focus and selection."));
     page.add(&single);
     let multi = section("Multiple selection");
@@ -438,10 +439,10 @@ fn overlays() -> Box {
     page
 }
 
-fn lab(buffer: &TextBuffer) -> Box {
+fn lab(buffer: &TextBuffer, gradients: &Lab) -> Box {
     let page = column(SECTION);
     let preview = styled(column(GAP), "ku-panel");
-    preview.add(&choices(&DEVICES[..2], 0));
+    preview.add(&gradients.choices(&DEVICES[..2], 0));
     preview.add(&volume());
     page.add(&preview);
     let edit = section("Live stylesheet");
