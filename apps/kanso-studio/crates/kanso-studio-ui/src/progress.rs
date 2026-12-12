@@ -45,7 +45,7 @@ fn segment_path(cr: &cairo::Context, w: f64, h: f64, seconds: f64) {
     let overhang = |elapsed: f64| {
         let u = (elapsed / TURN).clamp(0., 1.);
         let remaining = 1. - u;
-        remaining.powi(2) * (length / 3. * (1. + 2. * u) - travel * TURN * u)
+        remaining.powi(2) * (length * 2. / 3. * (1. + 2. * u) - travel * TURN * u)
     };
     let x = if t < TURN {
         -overhang(t)
@@ -191,25 +191,25 @@ mod tests {
     use super::*;
 
     #[test]
-    fn solid_segment_clips_one_third_at_each_turn() {
+    fn solid_segment_clips_two_thirds_at_each_turn() {
         for (seconds, start, end) in [
-            (0., 0, 80),
-            (0.1, 0, 107),
+            (0., 0, 40),
+            (0.1, 0, 87),
             (0.2, 0, 120),
             (0.45, 70, 190),
             (0.7, 140, 260),
             (0.95, 210, 330),
             (1.2, 280, 400),
-            (1.3, 293, 400),
-            (1.4, 320, 400),
-            (1.5, 293, 400),
+            (1.3, 313, 400),
+            (1.4, 360, 400),
+            (1.5, 313, 400),
             (1.6, 280, 400),
             (1.85, 210, 330),
             (2.1, 140, 260),
             (2.35, 70, 190),
             (2.6, 0, 120),
-            (2.7, 0, 107),
-            (2.8, 0, 80),
+            (2.7, 0, 87),
+            (2.8, 0, 40),
         ] {
             let mut surface = cairo::ImageSurface::create(cairo::Format::A8, 400, 8).unwrap();
             let cr = cairo::Context::new(&surface).unwrap();
