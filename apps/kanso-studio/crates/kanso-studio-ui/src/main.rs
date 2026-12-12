@@ -4,6 +4,7 @@ mod indicators;
 mod layouts;
 mod navigation;
 mod pages;
+mod progress;
 mod settings;
 
 use clap::Parser;
@@ -39,6 +40,7 @@ const PAGES: &[(&str, &str, &str)] = &[
         "preferences-system-symbolic",
         "Settings examples",
     ),
+    ("progress", "content-loading-symbolic", "Progress"),
     ("selection", "view-list-symbolic", "Selection"),
     (
         "overlays",
@@ -668,7 +670,7 @@ mod tests {
         settings.set_property("gtk-enable-animations", animations);
         verify_switch_glow();
         indicators::verify_depth();
-        for id in ["sound", "inputs", "examples", "selection"] {
+        for id in ["sound", "inputs", "examples", "selection", "progress"] {
             let window = styled(gtk::OffscreenWindow::new(), "studio mist");
             window.set_size_request(1280, 720);
             let (_, stack) = gallery(window.upcast_ref(), preview, id);
@@ -781,6 +783,17 @@ mod tests {
         assert_eq!(press(key::ISO_Left_Tab), peer);
         assert_eq!(press(key::Left), below);
         assert_eq!(press(key::Up), first);
+        let pause = choose("progress").downcast::<gtk::Button>().unwrap();
+        if pause.label().as_deref() == Some("Resume") {
+            pause.emit_clicked();
+        }
+        assert_eq!(pause.label().as_deref(), Some("Pause"));
+        pause.emit_clicked();
+        assert_eq!(pause.label().as_deref(), Some("Resume"));
+        let restart = press(key::Tab).downcast::<gtk::Button>().unwrap();
+        assert_eq!(restart.label().as_deref(), Some("Restart"));
+        restart.emit_clicked();
+        assert_eq!(pause.label().as_deref(), Some("Pause"));
         let open = choose("overlays");
         let dismiss = press(key::Down);
         let again = press(key::space);
