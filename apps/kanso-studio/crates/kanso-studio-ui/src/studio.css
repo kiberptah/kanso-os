@@ -409,7 +409,7 @@ scale.ku-scale.horizontal:disabled { opacity: 0.48; }
 .file-views button.ku-button:hover, .file-tabs button.ku-button:hover { color: @kanso_fg; }
 .file-tile { padding: 16px; background: @kanso_control_bg; border-radius: 10px; }
 
-/* Keep each thumb at its resting width in every interaction state. */
+/* A generous hit area around the fixed-width floating thumb. */
 .scroll-sample scrollbar.vertical {
     min-width: 24px;
     background: transparent;
@@ -417,42 +417,23 @@ scale.ku-scale.horizontal:disabled { opacity: 0.48; }
     padding: 0;
 }
 .scroll-sample scrollbar.vertical trough {
-    margin: 4px 5px;
-    min-width: 14px;
+    margin: 0;
+    min-width: 24px;
     border: none;
-    border-radius: 12px;
-    background: alpha(black, 0.12);
-    box-shadow: inset 0 0 3px 1px alpha(black, 0.46);
+    background: transparent;
+    box-shadow: none;
 }
 .scroll-sample scrollbar.vertical slider {
     min-height: 44px;
-    min-width: 8px;
-    margin: 3px;
+    min-width: 4px;
+    margin: 0 10px;
     border: none;
     border-radius: 10px;
-    background-color: mix(@studio_key_face, @kanso_fg, 0.42);
-    background-image: linear-gradient(to right, alpha(white, 0.22), transparent 50%, alpha(black, 0.12));
-    box-shadow: inset 0 1px @kanso_top_bevel, 0 1px 2px alpha(black,0.42);
-    transition: none;
-}
-.scroll-sample .minimal scrollbar.vertical trough { background: transparent; box-shadow: none; }
-.scroll-sample .minimal scrollbar.vertical slider {
-    min-width: 4px;
-    margin: 3px 5px;
     background: alpha(@kanso_fg,0.45);
     box-shadow: none;
-}
-.scroll-sample .tactile scrollbar.vertical trough { min-width: 18px; margin: 4px 3px; }
-.scroll-sample .tactile scrollbar.vertical slider {
-    min-width: 12px;
-    background-image: repeating-linear-gradient(to bottom, alpha(black,0.36) 0px, alpha(black,0.36) 1px,
-        alpha(white,0.32) 1px, alpha(white,0.32) 2px, transparent 2px, transparent 4px),
-        linear-gradient(to right, alpha(white,0.22), transparent 50%, alpha(black,0.12));
-    background-size: 8px 10px, 100% 100%;
-    background-position: center;
-    background-repeat: no-repeat;
+    transition: none;
 }
 window.keyboard-focus .scroll-sample scrolledwindow:focus { background-image: none; }
 window.keyboard-focus .scroll-sample scrolledwindow:focus scrollbar.vertical slider {
-    box-shadow: inset 0 1px @kanso_top_bevel, 0 1px 2px alpha(black,0.42), 0 0 7px 1px @studio_control_focus;
+    box-shadow: 0 0 7px 1px @studio_control_focus;
 }

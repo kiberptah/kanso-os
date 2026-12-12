@@ -266,11 +266,10 @@ be visible independently of selection. All file names are examples.
 
 ## Scrolling
 
-At 1280 × 720, compare the same 24 tracks in three independently scrolling
-playlists. Minimal has an unframed thumb, Recessed adds a shallow channel
-and Tactile uses a wider grip with three grooves. Check both themes.
-Keep A at 4px, B at 8px and C at 12px during hover, drag and keyboard
-focus. Neither the track nor the list should shift. Drag a thumb to
-the end and back, checking open and closed hand cursors. Tab between
+At 1280 × 720, compare the Minimal scrollbar in playlists of 24, 16 and
+12 tracks. Its floating thumb stays 4px wide on hover, drag and keyboard
+focus. Check that dragging either tip keeps the original grab point.
+Pressing the empty track centers the thumb under the pointer, limited by
+the scroll boundaries. Check the open and closed hand cursors. Tab between
 playlists and use Up and Down to scroll only the focused one. The thumb
 glows only for keyboard focus.

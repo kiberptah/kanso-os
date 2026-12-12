@@ -624,6 +624,42 @@ mod tests {
         host.check_resize();
     }
 
+    fn verify_scrollbar_drag(host: &gtk::OffscreenWindow, view: &gtk::ScrolledWindow) {
+        use gdk::EventType::*;
+        use glib::translate::ToGlibPtr;
+        let bar = view.vscrollbar().unwrap().downcast::<gtk::Range>().unwrap();
+        let target = bar.window().unwrap();
+        let send = |kind, y| {
+            let mut event = gdk::Event::new(kind);
+            if let Some(b) = event.downcast_mut::<gdk::EventButton>() {
+                let b = b.as_mut();
+                b.window = target.to_glib_full();
+                b.button = 1;
+                b.y = f64::from(y);
+            } else {
+                let m = event.downcast_mut::<gdk::EventMotion>().unwrap().as_mut();
+                m.window = target.to_glib_full();
+                m.y = f64::from(y);
+            }
+            assert!(bar.emit_by_name::<bool>("event", &[&event]));
+            host.check_resize();
+        };
+        let center = bar.allocated_height() / 2;
+        send(ButtonPress, center);
+        send(ButtonRelease, center);
+        let (top, bottom) = bar.slider_range();
+        assert!(((top + bottom) / 2 - center).abs() <= 1);
+        for (y, delta) in [(bottom - 2, 35), (top + 37, -35)] {
+            let before = bar.slider_range();
+            send(ButtonPress, y);
+            assert_eq!(bar.slider_range(), before);
+            send(MotionNotify, y + delta);
+            send(ButtonRelease, y + delta);
+            assert_eq!(bar.slider_range(), (before.0 + delta, before.1 + delta));
+            assert!(!bar.has_grab());
+        }
+    }
+
     fn verify_slider_grip() {
         use gtk::cairo::{Context, Format, ImageSurface};
         let window = styled(gtk::OffscreenWindow::new(), "studio keyboard-focus");
@@ -799,12 +835,11 @@ mod tests {
             .unwrap();
         let second = press(key::Tab).downcast::<gtk::ScrolledWindow>().unwrap();
         let third = press(key::Tab).downcast::<gtk::ScrolledWindow>().unwrap();
-        assert!(first.style_context().has_class("minimal"));
-        assert!(second.style_context().has_class("recessed"));
-        assert!(third.style_context().has_class("tactile"));
+
         window.check_resize();
         for view in [&first, &second, &third] {
             use gtk::cairo::{Context, Format, ImageSurface};
+            assert!(view.style_context().has_class("minimal"));
             let bar = view.vscrollbar().unwrap();
             let render = || {
                 window.check_resize();
@@ -830,6 +865,7 @@ mod tests {
         assert!(third.vadjustment().value() > 0.);
         assert_eq!(second.vadjustment().value(), 0.);
         assert_eq!(first.vadjustment().value(), 0.);
+        verify_scrollbar_drag(&window, &first);
         let recent = choose("navigation").downcast::<gtk::RadioButton>().unwrap();
         assert!(recent.is_active());
         let starred = press(key::Right).downcast::<gtk::RadioButton>().unwrap();

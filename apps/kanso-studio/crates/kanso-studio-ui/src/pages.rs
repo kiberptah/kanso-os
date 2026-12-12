@@ -563,28 +563,26 @@ fn scrolling() -> Box {
     let samples = row();
     samples.set_homogeneous(true);
     samples.set_spacing(20);
-    for (name, class) in [
-        ("A   Minimal", "minimal"),
-        ("B   Recessed", "recessed"),
-        ("C   Tactile", "tactile"),
-    ] {
+    for count in [24, 16, 12] {
+        let name = format!("{count} tracks");
         let panel = styled(column(14), "ku-panel scroll-sample");
-        panel.add(&label(name, "kanso-subtitle"));
+        panel.add(&label(&name, "kanso-subtitle"));
         let view = styled(
             gtk::ScrolledWindow::new(gtk::Adjustment::NONE, gtk::Adjustment::NONE),
-            class,
+            "minimal",
         );
         view.set_overlay_scrolling(false);
         view.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Always);
         view.set_min_content_height(396);
         if let Some(a) = view.accessible() {
-            a.set_name(name);
+            a.set_name(&name);
         }
         let bar = view.vscrollbar().unwrap().downcast::<gtk::Range>().unwrap();
+        scrollbar_drag(&bar);
         range_pointer(&bar);
         let list = column(0);
         list.set_margin_end(8);
-        for (i, (title, duration)) in tracks.iter().enumerate() {
+        for (i, (title, duration)) in tracks.iter().take(count).enumerate() {
             let line = row();
             line.set_height_request(44);
             let number = supporting(&format!("{:02}", i + 1));
@@ -603,4 +601,52 @@ fn scrolling() -> Box {
     page.add(&samples);
     page.add(&supporting("Scroll each playlist independently. Drag a handle or use Tab and the arrow keys to compare."));
     page
+}
+
+// Keep the pointer offset within the thumb for the entire drag. Only an
+// initial press on the empty track should seek to the pointer position.
+fn scrollbar_drag(bar: &gtk::Range) {
+    use gtk::{gdk::EventType, glib::Propagation};
+    let anchor = std::cell::Cell::new(None::<f64>);
+    bar.connect_event(move |bar, event| {
+        match event.event_type() {
+            EventType::ButtonRelease if event.button() == Some(1) && anchor.take().is_some() => {
+                bar.grab_remove();
+                return Propagation::Stop;
+            }
+            EventType::GrabBroken if anchor.take().is_some() => {
+                bar.grab_remove();
+                return Propagation::Proceed;
+            }
+            EventType::ButtonPress if event.button() == Some(1) => (),
+            EventType::MotionNotify if anchor.get().is_some() => (),
+            _ => return Propagation::Proceed,
+        }
+        let Some((_, y)) = event.coords() else {
+            return Propagation::Proceed;
+        };
+        let (top, bottom) = bar.slider_range();
+        let height = f64::from(bottom - top);
+        let travel = f64::from(bar.allocated_height()) - height;
+        if travel <= 0. {
+            return Propagation::Proceed;
+        }
+        let adj = bar.adjustment();
+        let span = adj.upper() - adj.lower() - adj.page_size();
+        if span <= 0. {
+            return Propagation::Proceed;
+        }
+        if event.event_type() == EventType::ButtonPress {
+            bar.grab_add();
+            if (f64::from(top)..f64::from(bottom)).contains(&y) {
+                anchor.set(Some(y - (adj.value() - adj.lower()) * travel / span));
+                return Propagation::Stop;
+            }
+            anchor.set(Some(height / 2.));
+        }
+        if let Some(offset) = anchor.get() {
+            adj.set_value(adj.lower() + (y - offset) * span / travel);
+        }
+        Propagation::Stop
+    });
 }
