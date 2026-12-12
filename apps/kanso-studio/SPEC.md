@@ -37,6 +37,13 @@ use `kanso-studio --page lab --css /path/to/experiment.css`. The app watches
 the shared CSS inputs and that file, including atomic replacements. Click the
 text percentage to return to the original font size.
 
+## Sidebar
+
+In both themes, check that the sidebar starts flush with the window background
+under the title bar. Its tint should build through the brand area and reach
+full strength by the first menu row. Scroll the menu and verify the fade
+stays fixed and the vertical separation below the header stays uniform.
+
 ## Button layouts
 
 Compare Apply and Cancel in Dark and Light. Both catch light along the
