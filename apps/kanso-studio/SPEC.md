@@ -246,6 +246,8 @@ Settings examples.
 
 Open `--page progress` at 1280 × 720 in Dark and Light. Compare the
 percentage and recessed track with the moving segment and rotating arc.
+The moving segment fades into the track at both ends during travel.
+At each reversal it shortens and gathers against the rounded edge.
 Pause freezes all three. Resume continues from the same frame and Restart
 starts a fresh cycle even while paused. With GTK animations disabled,
 the preview waits for Resume. All operations are simulated.

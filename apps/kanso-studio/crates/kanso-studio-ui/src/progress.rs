@@ -7,6 +7,15 @@ use std::{
     rc::Rc,
 };
 
+// Normalized start, width and signed compression. The eighth power keeps
+// the squeeze near each turnaround and eases it out as the pulse accelerates.
+fn pulse(seconds: f64) -> (f64, f64, f64) {
+    let position = -(seconds * TAU / 3.).cos();
+    let squeeze = position.signum() * position.powi(8);
+    let width = 0.32 - 0.15 * squeeze.abs();
+    ((position + 1.) * 0.5 * (1. - width), width, squeeze)
+}
+
 fn paint(
     area: &gtk::DrawingArea,
     cr: &cairo::Context,
@@ -28,11 +37,23 @@ fn paint(
         cr.set_source_rgb(rgb.0, rgb.1, rgb.2);
     } else {
         gtk::render_background(&area.style_context(), cr, 0., 0., w, h);
-        let phase = 0.5 - 0.5 * (seconds * TAU / 3.).cos();
-        let length = w * 0.28;
-        let x = h / 2. + (w - h - length) * phase;
+        let (start, width, squeeze) = pulse(seconds);
+        let x = h / 2. + (w - h) * start;
+        let length = (w - h) * width;
         let shine = cairo::LinearGradient::new(x, 0., x + length, 0.);
-        for (at, alpha) in [(0., 0.52), (0.5, 1.), (1., 0.52)] {
+        // Gather the brightest part against the rounded end of the track.
+        let peak = 0.5 + 0.38 * squeeze;
+        let left = (-squeeze).max(0.);
+        let right = squeeze.max(0.);
+        for (at, alpha) in [
+            (0., 0.82 * left),
+            (peak * 0.35, 0.14 + 0.76 * left),
+            (peak * 0.78, 0.78 + 0.2 * left),
+            (peak, 1.),
+            (peak + (1. - peak) * 0.22, 0.78 + 0.2 * right),
+            (peak + (1. - peak) * 0.65, 0.14 + 0.76 * right),
+            (1., 0.82 * right),
+        ] {
             shine.add_color_stop_rgba(at, rgb.0, rgb.1, rgb.2, alpha);
         }
         cr.set_source(&shine)?;
@@ -167,4 +188,25 @@ pub fn page() -> gtk::Box {
         play.set_label("Pause");
     });
     page
+}
+
+#[cfg(test)]
+mod tests {
+    use super::pulse;
+
+    #[test]
+    fn pulse_compresses_against_both_ends() {
+        let (left, narrow, start) = pulse(0.);
+        let (center, wide, middle) = pulse(0.75);
+        let (right, end_width, end) = pulse(1.5);
+        assert_eq!((left, start, end), (0., -1., 1.));
+        assert_eq!(narrow, end_width);
+        assert!((right + end_width - 1.).abs() < 1e-9);
+        assert!((center + wide / 2. - 0.5).abs() < 1e-9);
+        assert!(middle.abs() < 1e-9 && narrow < wide * 0.6);
+        for frame in 0..=180 {
+            let (x, width, _) = pulse(f64::from(frame) / 60.);
+            assert!(x >= 0. && x + width <= 1.);
+        }
+    }
 }
