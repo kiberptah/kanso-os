@@ -1,3 +1,4 @@
+mod dialogs;
 mod floating;
 mod focus;
 mod gradients;
@@ -43,6 +44,7 @@ const PAGES: &[(&str, &str, &str)] = &[
         "Settings examples",
     ),
     ("floating", "view-restore-symbolic", "Floating surfaces"),
+    ("dialogs", "window-restore-symbolic", "Dialogs"),
     ("scrolling", "view-list-symbolic", "Scrolling"),
     ("navigation", "view-grid-symbolic", "Navigation"),
     ("progress", "content-loading-symbolic", "Progress"),
@@ -374,7 +376,9 @@ fn gallery(window: &gtk::Window, preview: &Rc<Preview>, page: &str) -> (gtk::Lis
     }
     content.pack_start(&stack, true, true, 0);
     layout.pack_start(&content, true, true, 0);
-    window.add(&layout);
+    let overlay = gtk::Overlay::new();
+    overlay.add(&layout);
+    window.add(&overlay);
     let displayed = stack.clone();
     nav.connect_row_selected(move |_, selected| {
         if let Some(item) = selected {
@@ -712,6 +716,7 @@ mod tests {
         verify_switch_glow();
         indicators::verify_depth();
         floating::verify_surfaces();
+        dialogs::verify();
         for id in [
             "sound",
             "inputs",
@@ -721,6 +726,7 @@ mod tests {
             "navigation",
             "scrolling",
             "floating",
+            "dialogs",
         ] {
             let window = styled(gtk::OffscreenWindow::new(), "studio mist");
             window.set_size_request(1280, 720);

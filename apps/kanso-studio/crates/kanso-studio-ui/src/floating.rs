@@ -183,7 +183,7 @@ pub fn page() -> gtk::Box {
     page
 }
 
-fn coastline() -> gtk::DrawingArea {
+pub(super) fn coastline() -> gtk::DrawingArea {
     let coast = gtk::DrawingArea::new();
     coast.connect_draw(|area, cr| {
         let w = f64::from(area.allocated_width());

@@ -282,7 +282,7 @@ pub fn install(
     });
     window.connect_key_press_event(move |window, event| {
         // Leave popovers, menus, typing and modified keys with GTK.
-        if gtk::grab_get_current().is_some() {
+        if !navigation.stack.is_sensitive() || gtk::grab_get_current().is_some() {
             return Propagation::Proceed;
         }
         let Some(cmd) = command(event, window.direction()) else {

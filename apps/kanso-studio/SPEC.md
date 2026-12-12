@@ -292,3 +292,12 @@ corners over the sky for square patches of blurred shadow.
 In either elevation mode, Details and the three-dot menu should open 4px
 below their buttons. After opening the three-dot menu, right-click the
 image and verify that the same menu still opens at the pointer.
+
+## Dialogs
+
+Run `--page dialogs` at 1280 × 720 in Dark and Light. Open Preferences,
+Rename and Delete as transient windows, then turn on the attachment switch
+and repeat as top-aligned sheets. Verify the gallery dims, keyboard focus
+stays inside the dialog and Escape or Cancel restores the opening button.
+Delete defaults to Cancel and only simulates deletion. Rename rejects blank
+names. Saved preferences and names persist only within the running preview.
