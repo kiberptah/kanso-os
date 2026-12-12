@@ -273,3 +273,13 @@ Pressing the empty track centers the thumb under the pointer, limited by
 the scroll boundaries. Check the open and closed hand cursors. Tab between
 playlists and use Up and Down to scroll only the focused one. The thumb
 glows only for keyboard focus.
+
+## Floating surfaces
+
+Run `--page floating` in both themes at 1280 × 720. Strong elevation
+starts on. Compare it with the lighter shadow using the same acrylic
+material. Hover over the three dots for a tooltip, open Details, and
+right-click the illustration for the context menu. Open Add to album
+and choose Travel. The status should change without writing any files.
+Check Escape and keyboard access through the three-dot button. Inspect
+backdrop blur on Wayfire, which supplies the popup blur effect.

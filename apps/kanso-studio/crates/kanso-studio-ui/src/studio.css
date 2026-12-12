@@ -437,3 +437,52 @@ window.keyboard-focus .scroll-sample scrolledwindow:focus { background-image: no
 window.keyboard-focus .scroll-sample scrolledwindow:focus scrollbar.vertical slider {
     box-shadow: 0 0 7px 1px @studio_control_focus;
 }
+
+/* Floating surfaces use the compositor's popup material and CSD shadow margins. */
+.coast-scene {
+    border-radius: 16px;
+    background: linear-gradient(150deg, #253654, #759aaa 42%, #efbd98 76%, #a87983);
+}
+.coast-toolbar {
+    padding: 14px 18px;
+    background: alpha(@kanso_bg_popover, 1.15);
+    border-radius: 16px 16px 0 0;
+    box-shadow: inset 0 1px @kanso_top_bevel;
+}
+window.float-sample.popup { background: transparent; }
+.float-tip, menu.float-sample {
+    border-radius: 14px;
+    border: 1px solid @kanso_border;
+    background-color: @kanso_bg_popover;
+    background-image: linear-gradient(to bottom, @kanso_control_bg, transparent);
+    color: @kanso_fg;
+    box-shadow: inset 0 1px @kanso_top_bevel, 0 3px 7px alpha(black,0.22);
+}
+window.float-sample.popup decoration {
+    border: 0;
+    border-radius: 14px;
+    background: transparent;
+    box-shadow: 0 3px 7px alpha(black,0.22);
+}
+window.float-sample.high.popup decoration {
+    box-shadow: inset 0 1px @kanso_top_bevel, 0 3px 6px alpha(black,0.24), 0 12px 26px alpha(black,0.42);
+}
+.tip-window { background: transparent; }
+.float-tip { margin: 14px 20px 26px; padding: 7px 11px; border-radius: 8px; }
+.float-tip.high { box-shadow: inset 0 1px @kanso_top_bevel, 0 5px 12px alpha(black,0.46); }
+menu.float-sample menuitem.details-card:disabled { opacity: 1; background: transparent; color: @kanso_fg; padding: 0; }
+menu.float-sample {
+    padding: 6px;
+    box-shadow: inset 0 1px @kanso_top_bevel;
+}
+menu.float-sample menuitem {
+    min-height: 34px;
+    padding: 0 12px;
+    border-radius: 8px;
+    color: @kanso_fg;
+    background: transparent;
+}
+menu.float-sample menuitem:hover {
+    background-image: linear-gradient(to right, @studio_selected, @kanso_accent_subtle);
+}
+menu.float-sample separator { margin: 5px 8px; background: @kanso_border; min-height: 1px; }

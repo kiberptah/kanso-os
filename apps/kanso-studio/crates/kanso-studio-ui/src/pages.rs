@@ -20,6 +20,7 @@ pub fn build(id: &str, editor: &TextBuffer, gradients: &Lab) -> Box {
         "progress" => crate::progress::page(),
         "navigation" => crate::tabs::page(),
         "scrolling" => scrolling(),
+        "floating" => crate::floating::page(),
         "overlays" => overlays(),
         "lab" => lab(editor, gradients),
         _ => unreachable!(),

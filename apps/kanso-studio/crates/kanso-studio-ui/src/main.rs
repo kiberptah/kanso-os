@@ -1,3 +1,4 @@
+mod floating;
 mod focus;
 mod gradients;
 mod indicators;
@@ -41,6 +42,7 @@ const PAGES: &[(&str, &str, &str)] = &[
         "preferences-system-symbolic",
         "Settings examples",
     ),
+    ("floating", "view-restore-symbolic", "Floating surfaces"),
     ("scrolling", "view-list-symbolic", "Scrolling"),
     ("navigation", "view-grid-symbolic", "Navigation"),
     ("progress", "content-loading-symbolic", "Progress"),
@@ -709,6 +711,7 @@ mod tests {
         settings.set_property("gtk-enable-animations", animations);
         verify_switch_glow();
         indicators::verify_depth();
+        floating::verify_surfaces();
         for id in [
             "sound",
             "inputs",
@@ -717,6 +720,7 @@ mod tests {
             "progress",
             "navigation",
             "scrolling",
+            "floating",
         ] {
             let window = styled(gtk::OffscreenWindow::new(), "studio mist");
             window.set_size_request(1280, 720);
