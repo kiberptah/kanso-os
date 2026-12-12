@@ -39,7 +39,7 @@ text percentage to return to the original font size.
 
 ## Selection gradient study
 
-Open `kanso-studio --page gradients`. B3 Mist starts selected. Compare C1
+Open `kanso-studio --page gradients`. D3 Roomy starts selected. Compare C1
 Full with four variations that keep its trailing fade and icon position.
 D1 Wide stretches the leading curve horizontally. D2 Offset starts the
 round cap earlier. D3 Roomy adds vertical coverage too. D4 Cushion gives
@@ -56,6 +56,11 @@ the chosen fill. Turn the switch on to preview it in the sidebar, Sound,
 both Compare lists, Inputs, Selection and CSS lab. Switch back to restore
 the ordinary styles. Check that changing the fill preserves selection and
 keyboard navigation. All changes stay inside this Studio session.
+
+Select a sidebar page with the pointer and switch away and back with Alt+Tab.
+The selection should stay in place without gaining a keyboard outline. Tab
+and arrow keys should still show the focus ring. A ring already visible
+from keyboard navigation should survive switching windows.
 
 Mist uses a feathered semicircle centered on the leading icon. Fade length
 changes only the trailing fade. Check that the cap meets the body smoothly

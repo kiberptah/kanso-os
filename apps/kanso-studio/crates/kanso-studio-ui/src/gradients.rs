@@ -400,7 +400,15 @@ pub fn verify_interactions() {
     assert!(!lab.enabled.is_active());
     let page = lab.page(&items);
     let samples = page.children()[0].clone().downcast::<Box>().unwrap();
-    assert_eq!(lab.finish.get(), Finish::Mist);
+    assert_eq!(lab.finish.get(), Finish::Roomy);
+    let initial = find::<RadioButton>(&page)
+        .into_iter()
+        .find(|b| b.is_active())
+        .unwrap();
+    assert_eq!(
+        initial.accessible().unwrap().accessible_name().as_deref(),
+        Some(Finish::Roomy.name())
+    );
     let mut primary = vec![];
     for column in samples.children() {
         for child in column.downcast::<Box>().unwrap().children() {

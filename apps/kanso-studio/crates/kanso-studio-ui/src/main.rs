@@ -257,6 +257,32 @@ fn scroll(child: &impl IsA<gtk::Widget>) -> gtk::ScrolledWindow {
     view
 }
 
+fn configure_focus(window: &gtk::Window) {
+    window.set_focus_visible(false);
+    // GTK reveals focus on both halves of a keystroke. During a window
+    // switch Studio can receive only the Alt press or a trailing release.
+    // Intercept only newly visible rings, leaving existing keyboard focus alone.
+    window.connect_focus_visible_notify(|window| {
+        use gdk::keys::constants as key;
+        if !window.gets_focus_visible() {
+            return;
+        }
+        let Some(event) = gtk::current_event().and_then(|e| e.downcast::<gdk::EventKey>().ok())
+        else {
+            return;
+        };
+        let switch = matches!(event.keyval(), key::Tab | key::ISO_Left_Tab)
+            && event.state().contains(gdk::ModifierType::MOD1_MASK);
+        if event.event_type() == gdk::EventType::KeyRelease
+            || event.is_modifier()
+            || matches!(event.keyval(), key::Alt_L | key::Alt_R)
+            || switch
+        {
+            window.set_focus_visible(false);
+        }
+    });
+}
+
 fn run(page: &str, mode: Mode, sources: Sources) -> Result<(), String> {
     gtk::init().map_err(|e| e.to_string())?;
     let window = styled(gtk::Window::new(gtk::WindowType::Toplevel), "studio mist");
@@ -322,7 +348,7 @@ fn run(page: &str, mode: Mode, sources: Sources) -> Result<(), String> {
     window.show_all();
     nav.select_row(nav.row_at_index(index as i32).as_ref());
     stack.set_visible_child_name(page);
-    window.set_focus_visible(false);
+    configure_focus(&window);
     let _monitors = preview.watch()?;
     gtk::main();
     Ok(())
@@ -377,6 +403,74 @@ mod tests {
         assert!(Args::try_parse_from(["studio", "--mode", "missing"]).is_err());
     }
 
+    fn verify_focus_after_switch() {
+        use gdk::keys::constants as key;
+        use gdk::EventType::{FocusChange, KeyPress, KeyRelease};
+        use glib::translate::ToGlibPtr;
+
+        let window = gtk::OffscreenWindow::new();
+        let list = choices(
+            &[
+                ("audio-speakers-symbolic", "Sound"),
+                ("view-dual-symbolic", "Compare"),
+            ],
+            0,
+        );
+        let layout = column(0);
+        let next = gtk::Button::with_label("Next");
+        layout.add(&list);
+        layout.add(&next);
+        window.add(&layout);
+        window.show_all();
+        let first = list.selected_row().unwrap();
+        first.grab_focus();
+        configure_focus(window.upcast_ref());
+        let target = window.window().unwrap();
+        let keyboard = target.display().default_seat().unwrap().keyboard();
+        let keymap = gdk::Keymap::for_display(&target.display()).unwrap();
+        let send_key = |kind, value: gdk::keys::Key, modifiers: gdk::ModifierType| {
+            let mut event = gdk::Event::new(kind);
+            event.set_device(keyboard.as_ref());
+            let k = event.downcast_mut::<gdk::EventKey>().unwrap().as_mut();
+            k.window = target.to_glib_full();
+            k.keyval = *value;
+            k.hardware_keycode = keymap.entries_for_keyval(*value)[0].keycode() as u16;
+            k.state = modifiers.bits();
+            gtk::main_do_event(&mut event);
+        };
+        let focus = |active: bool| {
+            let mut event = gdk::Event::new(FocusChange);
+            let f = event.downcast_mut::<gdk::EventFocus>().unwrap().as_mut();
+            f.window = target.to_glib_full();
+            f.in_ = active.into();
+            window.event(&event);
+        };
+        let none = gdk::ModifierType::empty();
+        let alt = gdk::ModifierType::MOD1_MASK;
+        focus(true);
+        send_key(KeyPress, key::Alt_L, none);
+        assert!(!first.has_visible_focus());
+        focus(false);
+        focus(true);
+        send_key(KeyRelease, key::Tab, alt);
+        send_key(KeyRelease, key::Alt_L, alt);
+        assert!(first.has_focus());
+        assert!(!first.has_visible_focus());
+        send_key(KeyPress, key::Down, none);
+        let second = list.row_at_index(1).unwrap();
+        assert!(second.has_visible_focus());
+        send_key(KeyRelease, key::Down, none);
+        send_key(KeyPress, key::Alt_L, none);
+        focus(false);
+        focus(true);
+        send_key(KeyRelease, key::Alt_L, alt);
+        assert!(second.has_visible_focus());
+        window.set_focus_visible(false);
+        send_key(KeyPress, key::Tab, none);
+        assert!(next.has_visible_focus());
+        focus(false);
+    }
+
     #[test]
     #[ignore = "requires a GTK display"]
     fn gallery_interactions() {
@@ -392,6 +486,7 @@ mod tests {
             Mode::Dark,
         );
         preview.refresh();
+        verify_focus_after_switch();
         pages::verify_mute();
         gradients::verify_interactions();
         let dark = preview.provider.borrow().clone().unwrap();

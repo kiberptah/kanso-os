@@ -6,7 +6,6 @@ pub enum Finish {
     SoftEdge,
     Feather,
     Bloom,
-    #[default]
     Mist,
     Full,
     Fine,
@@ -15,6 +14,7 @@ pub enum Finish {
     Pill,
     Wide,
     Offset,
+    #[default]
     Roomy,
     Cushion,
 }
@@ -202,7 +202,7 @@ mod tests {
 
     #[test]
     fn feather_profiles_keep_the_icon_bright_and_edges_clear() {
-        assert_eq!(Finish::default(), Finish::Mist);
+        assert_eq!(Finish::default(), Finish::Roomy);
         for finish in BANDS.into_iter().chain(SHAPES).chain(FULL_STUDIES) {
             for fullness in [0., 50., 100.] {
                 for length in [120., 320.] {
