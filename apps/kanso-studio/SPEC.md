@@ -252,3 +252,14 @@ and reappears. The rounded ends clip the segment without any fade.
 Pause freezes all three. Resume continues from the same frame and Restart
 starts a fresh cycle even while paused. With GTK animations disabled,
 the preview waits for Resume. All operations are simulated.
+
+## Navigation
+
+Open `--page navigation` at 1280 × 720 in Dark and Light. Recent,
+Starred and Downloads show six, three and four sample files respectively.
+The active tab has a subtle gradient and underline. List, Tiles and Grid
+rearrange the current collection into one, two or three columns. The
+raised segment slides within its recessed track and moves immediately
+when GTK animations are off. Switch collections and verify the chosen
+view persists. Try rapid clicks and arrow keys. Keyboard focus should
+be visible independently of selection. All file names are examples.

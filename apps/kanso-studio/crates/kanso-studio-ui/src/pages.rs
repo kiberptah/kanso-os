@@ -18,6 +18,7 @@ pub fn build(id: &str, editor: &TextBuffer, gradients: &Lab) -> Box {
         "examples" => settings::examples(gradients),
         "selection" => selection(gradients),
         "progress" => crate::progress::page(),
+        "navigation" => crate::tabs::page(),
         "overlays" => overlays(),
         "lab" => lab(editor, gradients),
         _ => unreachable!(),

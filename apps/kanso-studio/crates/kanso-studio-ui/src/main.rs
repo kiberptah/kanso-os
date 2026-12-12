@@ -6,6 +6,7 @@ mod navigation;
 mod pages;
 mod progress;
 mod settings;
+mod tabs;
 
 use clap::Parser;
 use gtk::prelude::*;
@@ -40,6 +41,7 @@ const PAGES: &[(&str, &str, &str)] = &[
         "preferences-system-symbolic",
         "Settings examples",
     ),
+    ("navigation", "view-grid-symbolic", "Navigation"),
     ("progress", "content-loading-symbolic", "Progress"),
     ("selection", "view-list-symbolic", "Selection"),
     (
@@ -670,7 +672,14 @@ mod tests {
         settings.set_property("gtk-enable-animations", animations);
         verify_switch_glow();
         indicators::verify_depth();
-        for id in ["sound", "inputs", "examples", "selection", "progress"] {
+        for id in [
+            "sound",
+            "inputs",
+            "examples",
+            "selection",
+            "progress",
+            "navigation",
+        ] {
             let window = styled(gtk::OffscreenWindow::new(), "studio mist");
             window.set_size_request(1280, 720);
             let (_, stack) = gallery(window.upcast_ref(), preview, id);
@@ -783,6 +792,18 @@ mod tests {
         assert_eq!(press(key::ISO_Left_Tab), peer);
         assert_eq!(press(key::Left), below);
         assert_eq!(press(key::Up), first);
+        let recent = choose("navigation").downcast::<gtk::RadioButton>().unwrap();
+        assert!(recent.is_active());
+        let starred = press(key::Right).downcast::<gtk::RadioButton>().unwrap();
+        assert!(starred.is_active() && !recent.is_active());
+        let tiles = press(key::Down).downcast::<gtk::RadioButton>().unwrap();
+        assert_eq!(tiles.label().as_deref(), Some("Tiles"));
+        let grid = press(key::Right).downcast::<gtk::RadioButton>().unwrap();
+        assert_eq!(grid.label().as_deref(), Some("Grid"));
+        assert!(grid.is_active() && starred.is_active());
+        press(key::Up);
+        let back = press(key::Left).downcast::<gtk::RadioButton>().unwrap();
+        assert!(back.is_active() && grid.is_active());
         let pause = choose("progress").downcast::<gtk::Button>().unwrap();
         if pause.label().as_deref() == Some("Resume") {
             pause.emit_clicked();
