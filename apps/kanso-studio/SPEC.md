@@ -189,7 +189,8 @@ menu styling in Settings examples, Button layouts and Materials.
 
 At 1280 × 720, compare Illuminated, Extruded and Intruded on Selection.
 Check the empty and selected states of both controls. Extruded catches
-light above and casts a short shadow below its 1px lip. Hold a press on a
+light above and casts a short shadow below its 1px lip. In Light, the lip
+should blend into the lower border without a dark stripe. Hold a press on a
 checkbox or radio button in B. Its face should move down 1px immediately,
 replacing the lip and cast shadow with a tight inner shadow below the
 glass. In Dark, check that the pressed checkbox has no bright spots at

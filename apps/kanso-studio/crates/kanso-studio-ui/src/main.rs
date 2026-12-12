@@ -67,9 +67,9 @@ struct Args {
 }
 
 fn studio_css(mode: Mode) -> String {
-    let (weight, selected, hover, key_glow, pressed_light, overrides) = match mode {
-        Mode::Light => (600, 0.36, 0.40, 0.30, 0.16, ""),
-        Mode::Dark => (500, 0.30, 0.34, 0.22, 0.055, DARK_CSS),
+    let (weight, selected, hover, key_glow, pressed_light, lip, overrides) = match mode {
+        Mode::Light => (600, 0.36, 0.40, 0.30, 0.16, 0.87, ""),
+        Mode::Dark => (500, 0.30, 0.34, 0.22, 0.055, 0.62, DARK_CSS),
     };
     format!(
         "{CSS}\n{overrides}\n\
@@ -77,6 +77,7 @@ fn studio_css(mode: Mode) -> String {
          @define-color studio_selected_hover alpha(@kanso_accent, {hover});\n\
          @define-color studio_key_glow alpha(@kanso_focus_ring, {key_glow});\n\
          @define-color studio_pressed_light alpha(white, {pressed_light});\n\
+         @define-color studio_key_lip shade(@studio_key_face, {lip});\n\
          {STUDIO}\n\
          window.mist list.gradient-list row:selected label.kanso-body, \
          window.mist list.gradient-list row:selected label.kanso-body-lg {{ font-weight: {weight}; }}"

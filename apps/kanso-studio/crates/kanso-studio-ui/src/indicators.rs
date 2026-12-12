@@ -179,6 +179,11 @@ fn verify_press(window: &gtk::OffscreenWindow, group: &gtk::Widget) {
             let start = (((h / 2 + dy) * 20 + 10) * 4) as usize;
             pixels[start..start + 4].to_vec()
         };
+        if !item.state_flags().contains(State::ACTIVE) {
+            let border = pixel(9);
+            let lip = pixel(10);
+            assert!(border[1].abs_diff(lip[1]) <= 16, "detached lower lip");
+        }
         (pixel(-9), pixel(12), h, pixel(-10), pixel(-8))
     };
     let rest = sample(&controls[2]);
