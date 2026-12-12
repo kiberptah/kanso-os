@@ -211,3 +211,11 @@ that the disabled choice is skipped. Tab should light the indicator
 without changing the choice. Hover adds a softer glow. Both cues should
 fade outward without brightening the outline. Pointer presses clear the
 keyboard cue.
+
+## Switch preview
+
+On Selection, compare Play sounds, Repeat alerts and Unavailable in both
+themes. The neutral raised thumb should slide over a recessed track that
+takes the accent color when enabled. Try a click, drag and Space. Check
+that keyboard focus lights the track and skips the disabled switch.
+These switches only change their own state in Studio.

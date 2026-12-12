@@ -389,8 +389,39 @@ fn inputs(gradients: &Lab) -> Box {
 fn selection(gradients: &Lab) -> Box {
     let page = column(SECTION);
     page.add(&crate::indicators::comparison());
-    page.add(&group("Single selection", &gradients.choices(DEVICES, 1)));
-    page.add(&supporting("Tab into the list and move with the arrow keys. Hold Ctrl while moving to separate focus and selection."));
+    let switches = row();
+    switches.set_spacing(28);
+    switches.set_homogeneous(true);
+    for (name, on, enabled) in [
+        ("Play sounds", true, true),
+        ("Repeat alerts", false, true),
+        ("Unavailable", false, false),
+    ] {
+        let control = styled(toggle(on), "studio-switch");
+        control.set_sensitive(enabled);
+        control.set_valign(gtk::Align::Center);
+        control.set_halign(gtk::Align::Start);
+        let caption = label(name, "kanso-body");
+        caption.set_sensitive(enabled);
+        caption.set_mnemonic_widget(Some(&control));
+        if let Some(accessible) = control.accessible() {
+            accessible.set_name(name);
+        }
+        let sample = row();
+        sample.add(&control);
+        sample.add(&caption);
+        switches.add(&sample);
+    }
+    page.add(&switches);
+    let list = column(8);
+    let heading = row();
+    heading.add(&label("Single selection", "kanso-subtitle"));
+    heading.add(&supporting(
+        "Use the arrow keys to select. Hold Ctrl to move focus only.",
+    ));
+    list.add(&heading);
+    list.add(&gradients.choices(DEVICES, 1));
+    page.add(&list);
     page
 }
 

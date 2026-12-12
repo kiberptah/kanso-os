@@ -681,6 +681,15 @@ mod tests {
         assert!(play.is_active());
         let wait = press(key::Down).downcast::<gtk::RadioButton>().unwrap();
         assert!(wait.is_active() && !play.is_active());
+        let sounds = press(key::Down).downcast::<gtk::Switch>().unwrap();
+        assert!(sounds.is_active());
+        press(key::space);
+        let repeat = press(key::Right).downcast::<gtk::Switch>().unwrap();
+        assert!(!repeat.is_active());
+        assert_eq!(repeat.allocated_width(), sounds.allocated_width());
+        assert_eq!(repeat.allocated_height(), sounds.allocated_height());
+        repeat.set_active(true);
+        assert!(repeat.state_flags().contains(gtk::StateFlags::CHECKED));
         assert!(press(key::Down).is::<gtk::ListBoxRow>());
         let brightness = choose("examples").downcast::<gtk::Scale>().unwrap();
         brightness.set_value(82.);
