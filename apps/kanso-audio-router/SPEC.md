@@ -34,7 +34,7 @@
 * Never hardcode or special-case any single hardware vendor or model.
 * Never depend on GNOME (`gnome-shell`, `libadwaita`, `gnome-desktop`), KDE (`kf5-*`, `kf6-*`, `plasma-*`, `kio`), GTK, Qt, or AUR packages.
 * Never require `clang` / `bindgen` at build time.
-* Never disable split parent hardware nodes (`node.disabled = true` breaks downstream loopbacks); only lower `priority.session = 0`.
+* Never disable split parent hardware nodes (`node.disabled = true` breaks downstream loopbacks); only lower `priority.session = 1500` (below split sinks `1910–2000`, above onboard/consumer ALSA sinks so PipeWire-JACK physical auto-connect still prefers the split interface).
 * Never restart `pipewire.service` during routine configuration reloads.
 
 ---

@@ -364,7 +364,7 @@ mod tests {
             headroom: 1024,
             disable_batch: true,
             hidden: false,
-            priority_session: 1500,
+            priority_session: 1400,
         });
 
         let wp = render_wireplumber_policy(&cfg);
@@ -373,7 +373,16 @@ mod tests {
         assert!(wp.contains("\"bluez5.roles\" = [ \"a2dp_sink\""));
         assert!(!wp.contains("bap_sink"));
         assert!(wp.contains("\"device.profile\" = \"pro-audio\""));
-        assert!(wp.contains("\"priority.session\" = 0"));
+        assert!(wp.contains(&format!(
+            "\"priority.session\" = {}",
+            crate::policy::SPLIT_PARENT_PRIORITY_SESSION
+        )));
+        assert!(wp.contains("\"priority.session\" = 1400"));
+        assert!(!wp.contains("\"priority.session\" = 0"));
+        const _: () = {
+            assert!(crate::policy::SPLIT_PARENT_PRIORITY_SESSION < 1700);
+            assert!(crate::policy::SPLIT_PARENT_PRIORITY_SESSION > 1200);
+        };
         assert!(!wp.contains("node.disabled"));
         assert!(wp.contains("\"api.alsa.soft-mixer\" = true"));
         assert!(wp.contains("\"api.alsa.ignore-dB\" = true"));

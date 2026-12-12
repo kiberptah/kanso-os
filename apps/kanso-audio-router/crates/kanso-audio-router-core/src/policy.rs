@@ -11,6 +11,15 @@ use std::path::{Path, PathBuf};
 pub const WIREPLUMBER_POLICY_FILENAME: &str = "60-kanso-audio-policy.conf";
 pub const PIPEWIRE_PULSE_POLICY_FILENAME: &str = "60-kanso-audio-policy.conf";
 
+/// Session priority assigned to raw multichannel parent sinks covered by an output split.
+///
+/// Kept strictly below Kanso split sinks (2000, 1990, ...), mirrors (1850), and virtual
+/// mixer channels (1700) so WirePlumber never selects the raw parent as the desktop default,
+/// while staying above consumer/motherboard ALSA sinks (~800–1200) so PipeWire-JACK physical
+/// auto-connect (`JackPortIsPhysical | JackPortIsInput`) routes directly to the Pro Audio
+/// interface instead of falling back to unrelated onboard outputs.
+pub const SPLIT_PARENT_PRIORITY_SESSION: u32 = 1500;
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PolicyApplyResult {
     pub wireplumber_path: PathBuf,
@@ -176,7 +185,9 @@ pub fn render_wireplumber_policy(cfg: &AudioRoutingConfig) -> String {
         rules.push(rule);
     }
 
-    // Lower session priority on split parent output nodes (NEVER set node.disabled = true!)
+    // Lower session priority on split parent output nodes below Kanso split sinks (1910–2000),
+    // while keeping them above onboard/consumer sinks (~800–1200) for PipeWire-JACK auto-connect
+    // (NEVER set node.disabled = true!).
     if cfg.policy.hide_split_parent_nodes {
         let mut seen_parents = std::collections::BTreeSet::new();
         for split in &cfg.output_splits {
@@ -195,7 +206,9 @@ pub fn render_wireplumber_policy(cfg: &AudioRoutingConfig) -> String {
                 rule.push_str(&format!("      {clause}\n"));
             }
             rule.push_str("    ]\n    actions = {\n      update-props = {\n");
-            rule.push_str("        \"priority.session\" = 0\n");
+            rule.push_str(&format!(
+                "        \"priority.session\" = {SPLIT_PARENT_PRIORITY_SESSION}\n"
+            ));
             rule.push_str("      }\n    }\n  }");
             rules.push(rule);
         }

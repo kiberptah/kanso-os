@@ -2,7 +2,7 @@
 
 pkgname=kanso-desktop-config
 pkgver=0.1.0
-pkgrel=190
+pkgrel=191
 pkgdesc='Kanso OS turnkey /etc/skel desktop configs, dual Dark/Light Acrylic themes, greetd-regreet templates, and kanso-theme-toggle'
 arch=('any')
 url='https://github.com/kiberptah/kanso-os'
@@ -77,6 +77,8 @@ package() {
     "${pkgdir}/etc/wireplumber/wireplumber.conf.d/50-kanso-bluetooth-policy.conf"
   install -Dm644 "${src}/etc/pipewire/pipewire-pulse.conf.d/50-kanso-block-agc.conf" \
     "${pkgdir}/etc/pipewire/pipewire-pulse.conf.d/50-kanso-block-agc.conf"
+  install -Dm644 "${src}/etc/pipewire/jack.conf.d/50-kanso-jack.conf" \
+    "${pkgdir}/etc/pipewire/jack.conf.d/50-kanso-jack.conf"
   install -Dm644 "${src}/etc/udev/rules.d/50-kanso-usb-audio-power.rules" \
     "${pkgdir}/etc/udev/rules.d/50-kanso-usb-audio-power.rules"
   install -Dm644 "${src}/etc/udisks2/mount_options.conf" \
