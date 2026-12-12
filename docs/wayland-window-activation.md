@@ -46,20 +46,20 @@ Patching GLib (`gio/gdesktopappinfo.c`) directly—or interposing `libgio-2.0.so
 
 ---
 
-## 2. `swaync` Notification Clicks Rejected by Wayfire (`xdg-activation-v1` Seat Check)
+## 2. Layer-Shell Notification Clicks Rejected by Wayfire (`xdg-activation-v1` Seat Check)
 
 ### Root Cause
-When clicking a notification popup or action in `swaync` (`0.12.6`, `src/xdg_activation.vala`), `XdgActivationHelper.get_token()` sets `token->set_surface(wl_surface)` and commits the token **without calling `token->set_serial(serial, wl_seat)`**.
+Layer-shell notification surfaces that mint an `xdg-activation-v1` token by calling `token->set_surface(wl_surface)` without `token->set_serial(serial, wl_seat)` — including Kanso OS's native `kanso-notifications` daemon (`apps/kanso-notifications/crates/kanso-notifications-ui/src/activation_bridge.c`, replacing the earlier `swaync` `src/xdg_activation.vala` implementation which exhibited the same pattern) — are rejected by stock Wayfire.
 
-Wayfire's stock `plugins/protocols/xdg-activation.cpp` unconditionally rejects any token where `token->seat == nullptr` (`Not registering activation token, seat was not supplied` / `Denying focus request, token was rejected at creation`), even with `check_surface = false`. As a result, clicking any notification in `swaync` (Telegram, Discord, browsers, etc.) delivers `ActionInvoked`, but Wayfire drops the subsequent `xdg_activation_v1.activate()` focus request.
+Wayfire's stock `plugins/protocols/xdg-activation.cpp` unconditionally rejects any token where `token->seat == nullptr` (`Not registering activation token, seat was not supplied` / `Denying focus request, token was rejected at creation`), even with `check_surface = false`. As a result, clicking a notification toast or Notification Center item delivers `ActionInvoked` / `ActivationToken`, but Wayfire drops the subsequent `xdg_activation_v1.activate()` focus request.
 
 ### Kanso OS Solution & Trade-Off Analysis
-Kanso patches Wayfire (`packages/wayfire/xdg-activation-layer-shell.patch`) to add `[xdg-activation] allow_layer_shell_without_seat = true` (default `true`), accepting seatless tokens **only** when `token->surface` resolves to a currently **mapped `wlr_layer_surface_v1`** on the **`TOP` or `OVERLAY`** layer (such as `swaync` notification toasts and its control center), recording acceptance at `new_token` time via `token->data` so `hide-on-action` surface destruction does not invalidate the token before the target app redeems it.
+Kanso patches Wayfire (`packages/wayfire/xdg-activation-layer-shell.patch`) to add `[xdg-activation] allow_layer_shell_without_seat = true` (default `true`), accepting seatless tokens **only** when `token->surface` resolves to a currently **mapped `wlr_layer_surface_v1`** on the **`TOP` or `OVERLAY`** layer (such as `kanso-notifications` floating toasts, the Notification Center, or `sfwbar`'s layer-shell fallback when no seat serial is available), recording acceptance at `new_token` time via `token->data` so hiding a toast or closing the Center on click does not invalidate the token before the target app redeems it.
 
 * **Zero background focus-stealing downside:** Normal `xdg_toplevel` application windows (and `BACKGROUND`/`BOTTOM` layer surfaces such as wallpapers) still require a wlroots-validated `wl_seat` + input event `serial`.
-* **Lower maintenance cost than forking `swaync`:** Kanso already maintains `packages/wayfire/` and avoids adding a separate GTK4/Vala/libadwaita `packages/swaync/` package just for one Vala patch.
+* **Consistent shell coverage:** Keeps notification and overlay click-to-focus reliable across GTK3 `gtk-layer-shell` clients without fragile GTK private-serial plumbing.
 
-**Upstream drop criterion:** Once upstream `swaync` binds `wl_seat` and supplies `set_serial(serial, seat)` in `src/xdg_activation.vala`, `allow_layer_shell_without_seat` can be flipped off or dropped during a future Wayfire rebase.
+**Drop criterion:** Once `kanso-notifications` (and any other `TOP`/`OVERLAY` layer-shell activators) bind `wl_seat` and supply `set_serial(serial, seat)` on every activation click, `allow_layer_shell_without_seat` can be flipped off or dropped during a future Wayfire rebase.
 
 ---
 
@@ -86,6 +86,6 @@ dbus-monitor --session "interface='org.freedesktop.Application'"
 # Clicking "Open Telegram to confirm" in a Telegram Login Widget should show:
 #   member=Open -> array [ string "tg://..." ] array [ dict entry("desktop-startup-id" ...) dict entry("activation-token" ...) ]
 
-# 2. Verify notification activation in swaync (after Wayfire session restart)
-notify-send -a "Test" --action="default=Focus" "Activation test" "Click to verify swaync token acceptance"
+# 2. Verify notification activation in kanso-notifications (after Wayfire session restart)
+notify-send -a "Test" --action="default=Focus" "Activation test" "Click to verify kanso-notifications token acceptance"
 ```

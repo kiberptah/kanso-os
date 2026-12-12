@@ -17,20 +17,21 @@
 * `kanso-screenshot-freeze/` — Native zero-copy C11 Wayland (`wlr-screencopy` + `wlr-layer-shell` + `wp_viewporter` + `libpng`) screen-freeze and region-crop helper for `kanso-screenshot`.
 * `kanso-settings/` — Packages `apps/kanso-settings/` (unified GTK3/Rust settings hub).
 * `kanso-share-picker/` — Packages `apps/kanso-share-picker/` (native Acrylic GTK3/Rust screen & window share picker for `xdg-desktop-portal-wlr` with live previews and multi-monitor layout map).
+* `kanso-studio/` — Optional developer package for `apps/kanso-studio/` (interactive GTK3/Rust design-system reference gallery and shared `kanso-ui` crate; kept off the default ISO).
 * `kanso-switcher/` — Packages `apps/kanso-switcher/` (horizontal rounded-preview GTK3/`gtk-layer-shell`/Rust Alt+Tab window switcher).
 * `kanso-volume/` — Packages `apps/kanso-volume/` (taskbar-attached Acrylic GTK3/`gtk-layer-shell`/`libpulse`/Rust volume controller with per-app and master sliders).
 * `kanso-calendar/` — Packages `apps/kanso-calendar/` (taskbar-attached Acrylic GTK3/`gtk-layer-shell`/Rust calendar, Plans with smart 24h time catch & glare, Timer with H/M/S presets, and offline `tzdata` World Zones).
 * `kanso-window-menu/` — Packages `apps/kanso-window-menu/` (Acrylic GTK3/`gtk-layer-shell`/Wayfire IPC/Rust window header right-click context menu with Maximize/Restore, Comfort Size, Minimize, and Close).
 
 ### Patched Compositor, Shell, Portal & File Manager
-* `wayfire/` — Arch official `wayfire` (`0.11.0`) PKGBUILD + Kanso Acrylic Kawase shader, ext-toplevel capture, snap/resize, mouse accel, DnD, clipboard persistence, live primary-selection toggle, and layer-shell `xdg-activation` patches.
+* `wayfire/` — Arch official `wayfire` (`0.11.0`) PKGBUILD + Kanso Acrylic Kawase shader (including opaque-view solid backing), ext-toplevel capture, scale mosaic, workspace edge gradient, snap/resize/comfort-size/window-menu IPC, mouse accel curves, portal DnD, clipboard persistence, live primary-selection toggle, layer-shell `xdg-activation` & workarea handoff, and XWayland popup role patches.
 * `wayfire-plugins-extra/` — Official `wayfire-plugins-extra` (`0.11.2`) built against patched `wayfire 0.11.0`.
-* `pixdecor/` — Pinned upstream `soreau/pixdecor` (`0.11.0.d74909d`) + Kanso symbolic icon, rounded corner, bevel, and asymmetric shadow patches.
+* `pixdecor/` — Pinned upstream `soreau/pixdecor` (`0.11.0.d74909d`) + Kanso symbolic icon, rounded corner/CSD/maximized outline, smooth bevel, asymmetric shadow, titlebar right-click menu, outer resize handle, and safe destructor patches.
 * `satty/` — Arch official `satty` (`0.22.0`) PKGBUILD + Kanso `kanso-scroll-zoom-and-maximize.patch` (drops unused `libadwaita` feature, zooms on plain scrollwheel by default, and auto-maximizes large/fullscreen screenshots).
-* `sfwbar/` — Pinned upstream `LBCrion/sfwbar` (`1.0_beta17`) + Kanso live DnD reorder, hover window previews, taskbar pinning, context menus, and Wayfire workspace patches.
+* `sfwbar/` — Pinned upstream `LBCrion/sfwbar` (`1.0_beta17`) + Kanso live DnD reorder (taskbar & tray), docked hover window previews & extruded surfaces, live appearance/geometry/outline tokens, taskbar pinning, context menus, volume/calendar/notifications/workspace widgets, and SNI `xdg-activation` patches.
 * `slurp/` — Arch official `slurp` (`1.5.0`) PKGBUILD + Kanso `right-click-cancel.patch` (right-click immediately cancels region selection and only left-click starts/completes selection).
 * `xdg-desktop-portal/` — Arch official `xdg-desktop-portal` (`1.22.1`) PKGBUILD + Kanso `open-uri-activation-token.patch` (forwards `OpenURI` Wayland `activation_token` even when target `.desktop` entries omit `StartupNotify=true`; see `docs/wayland-window-activation.md`).
-* `thunar/` — Arch official `thunar` (`4.20.10`) PKGBUILD + Kanso row-spacing/highlight, auto-switch image preview, terminal menu, live toolbar drag-reorder, context-menu view switcher, compact tabs, smooth-scrolling per-pane tab bar, and standalone right-pane preview details patches.
+* `thunar/` — Arch official `thunar` (`4.20.10`) PKGBUILD + Kanso row-spacing/highlight, auto-switch image preview, terminal menu, live toolbar drag-reorder, context-menu view switcher, compact/smooth-scrolling per-pane tabs (with new-tab button & no-switch right-click), preferences confirmations, and standalone right-pane preview details patches.
 
 ### Pinned Upstream Desktop, Font & Utility Packages (Zero AUR)
 * `xfce-polkit/` — Pinned upstream `ncopa/xfce-polkit` (`0.3`) GTK3 PolicyKit agent.

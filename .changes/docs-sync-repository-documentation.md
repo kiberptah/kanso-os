@@ -1,0 +1,1 @@
+Synchronized repository documentation (`docs/`, `README.md`, `AGENTS.md`, `packages/README.md`, `configs/README.md`, and `apps/kanso-settings/SPEC.md`) with the current Kanso OS stack, patched packages, keybindings, 12-page Settings hub, Wayland activation pipeline, and evolved `kanso-ui` / Kanso Studio design system.

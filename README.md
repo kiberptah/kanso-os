@@ -4,8 +4,12 @@
 
 * **Repository:** `https://github.com/kiberptah/kanso-os`
 * **Architecture Plan & Stage Tracker:** [docs/custom_arch_wayland_system_plan.md](docs/custom_arch_wayland_system_plan.md)
+* **Design System Reference:** [docs/design-system.md](docs/design-system.md)
 * **Build VM Setup Guide:** [docs/build-vm-guide.md](docs/build-vm-guide.md)
 * **Font Rendering & App Workarounds:** [docs/font-rendering-and-app-workarounds.md](docs/font-rendering-and-app-workarounds.md)
+* **Wayland Window Activation:** [docs/wayland-window-activation.md](docs/wayland-window-activation.md)
+* **Audio Reliability & WebRTC Validation:** [docs/audio-reliability-and-validation.md](docs/audio-reliability-and-validation.md)
+* **Firefox Wayland Popup Bug Tracker:** [docs/firefox-wayland-popup-pointer-bug.md](docs/firefox-wayland-popup-pointer-bug.md)
 * **Agentic Development Contract:** [AGENTS.md](AGENTS.md)
 
 ## Monorepo Layout
@@ -25,7 +29,7 @@ kanso-os/
 └── scripts/                  # Bootstrap, Tier 1 lint/guards, chroot smoke build, & Tier 2 release tooling
 ```
 
-## Quick Start (Stage 0)
+## Quick Start
 
 1. **Run Tier 1 static checks locally (Windows or Linux):**
    ```bash

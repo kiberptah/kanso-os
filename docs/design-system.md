@@ -14,13 +14,18 @@ Existing apps and toolkit themes retain their current appearance.
 1. Open **Kanso Studio → Sound**. Change devices, mute the slider and expand
    Advanced audio. Everything uses sample data. Decide which details you
    needed before opening the expander.
-2. Open **Compare**. Choose the same row on both sides. The left sample
+2. Open **Compare** (`--page compare`). Choose the same row on both sides. The left sample
    combines a selected border, compact labels and explanatory text. The right
    sample gives each choice more space. Both are live examples.
-3. Switch to **Light**, increase text to 150% and try the **Selection** page
-   using Tab and the arrow keys. Click the percentage to restore system size.
-4. In **CSS lab**, try squared rows and revisit Sound. Edit the rule or clear it.
-   The experiment affects only this process. Close Studio to discard it.
+3. Open **Settings examples** (`--page examples`), **Button layouts** (`--page layouts`)
+   and **Gradients** (`--page gradients`) to test raised dropdowns, recessed fields,
+   top-lit button feedback and feathered selection gradients (with the header's
+   **Row gradients** switch to preview them across the gallery).
+4. Switch to **Light**, increase text to 150% and navigate with Tab, Escape and
+   the arrow keys (Right/Enter enters a page from the sidebar; Escape returns).
+   Click the percentage to restore system size.
+5. In **CSS lab** (`--page lab`), try squared rows and revisit Sound. Edit the rule
+   or clear it. The experiment affects only this process. Close Studio to discard it.
 
 ![Framed and quiet device controls in Studio](design-system/studio-compare.png)
 
@@ -58,15 +63,17 @@ diagnostics and testing. A future migration must keep those functions reachable.
 | Surface | Use | Treatment |
 | --- | --- | --- |
 | Window | Outermost glass | One Acrylic background and top bevel. Wayfire owns blur. |
-| Elevated | Sidebar or a group that needs separation | Soft fill and a top highlight. Try open spacing first. |
+| Elevated | Sidebar or a group that needs separation | Soft fill and a top highlight; sidebar tint fades seamlessly from the window background under the header into full strength by the first menu row. Try open spacing first. |
 | Extruded | Flyout attached to an edge | Shared extruded surface, matching parent fill, square seam and bevel opposite the seam. |
-| Recessed | Field or well | Subdued inner fill. Give editable fields a discernible edge. |
-| Interactive | Choice or action | Reveal the target on hover. Keep the hit area stable between states. |
+| Recessed | Text entry, search field or well | Subdued inner fill with a discernible edge, visually lower than raised controls. |
+| Raised | Buttons and dropdown triggers/menus | Top-lit surface catching light along the upper edge with a shallow shadow; open dropdown lists expand directly from the visible button edge as one continuous fill with rounded outer corners and no dividing line. |
+| Interactive | Choice or list row | Reveal the target on hover (or optional feathered selection gradient via Studio's Row gradients study). Keep the hit area stable between states. |
 
-Use logical pixels. Start with **4 / 8 / 12 / 16 / 24 / 32**. Use 4–8
-between closely related elements, 12 between an icon and label, 16–20 inside
-a group, 24 between sections and approximately 32 at the page edge. Prefer
-a single alignment line to repeated dividers. Studio uses 9 px control
+Use logical pixels. Start with **4 / 8 / 12 / 16 / 24 / 28 / 32**. Use 3 px above
+setting descriptions, 6 px above grouped sliders, 8 px below section headings,
+12 px between an icon and label or between sibling settings, 16–20 inside a group,
+28 px between settings sections (24 px baseline) and approximately 32 at the page
+edge. Prefer a single alignment line to repeated dividers. Studio uses 9 px control
 corners and a 14 px elevated panel. Shell and window radii continue to come
 from Settings. Do not edit generated geometry by hand.
 
@@ -75,8 +82,9 @@ from Settings. Do not edit generated geometry by hand.
 | Purpose | Existing role | Guidance |
 | --- | --- | --- |
 | Page title | `.kanso-page-title` | One per page, 1.65 rem |
-| Section | `.kanso-heading` | One per meaningful group, 1.1 rem |
-| Body | `.kanso-body` | Names, values, controls and essential help, 1 rem |
+| Section | `.kanso-subtitle` / `.kanso-heading` | One per meaningful group (settings pages use `.kanso-subtitle`) |
+| Setting / device name | `.kanso-body-lg` | Primary row titles and device labels in settings pages |
+| Body | `.kanso-body` | General values, controls and essential help, 1 rem (use `.kanso-body-medium` for percentages and primary/secondary button labels) |
 | Supporting | `.kanso-body.ku-muted` | Same size, less emphasis. Use only if it adds information. |
 | Caption | `.kanso-caption` | Occasional metadata, 0.9 rem |
 
@@ -88,17 +96,28 @@ visible without depending on a tooltip.
 ### Controls and interaction
 
 - Start at 36 px for actions and 36 × 36 for icon targets. Use 30 px compact
-  actions for dense toolbars. Rows have a 36 px minimum plus 3 px padding
-  above and below. Let the controls grow with text.
-- Give the primary action a solid accent and its paired foreground. Use a
-  neutral secondary action, a transparent quiet action or an icon with an
-  accessible name. Reserve destructive styling for consequential operations.
-- Use the shared hover and pressed fills. A selected row uses the active tint
-  with a matching icon. Selected hover strengthens the fill. Keep the label
-  stable. A default, a selection and keyboard focus may describe different rows.
-- Draw a separate 2 px focus indication for keyboard users. Test focus on
-  selected and unselected rows. Check high contrast on solid primary fills.
-  Keep disabled controls recognizable and out of keyboard navigation.
+  actions for dense toolbars. Settings rows grow beyond 40 px (single-line) and
+  56 px (two-line) minimum heights; compact choice lists start at 36 px plus
+  3 px vertical padding. Let controls grow with text.
+- Give the primary action a solid accent, paired foreground, top lighting and
+  stronger hover/press contrast; reserve inset shading for presses. Use a
+  neutral top-lit secondary action with shallower shadow, a transparent quiet
+  action, or an icon with an accessible name. Reserve destructive styling for
+  consequential operations. Keep disabled controls flat and out of keyboard
+  navigation.
+- Keep text entries and search boxes recessed, and raise dropdown triggers
+  (`kanso_ui::menu`) above them so open menus carry the same lit surface and
+  mark the committed selection (`.ku-current`) separately from hover while
+  browsing.
+- Use shared hover and pressed fills (or feathered selection gradients in Studio's
+  **Gradients** study, defaulting to D3 Roomy). Keep labels stable between
+  states. A default, a selection and keyboard focus may describe different rows.
+- Indicate keyboard focus cleanly without dashed or solid box frames: use a
+  short leading mark beside rows, checkboxes, radios, disclosures, and in the
+  leading gutter of inputs; a short centered mark under buttons and dropdowns;
+  and a soft single-color thumb glow on sliders and switches. Clear keyboard
+  cues on pointer press without disturbing activation, and preserve visibility
+  across Alt+Tab window switches.
 - Use a short 120 ms fill transition. Avoid movement or resizing on hover.
 
 ## Phase 2 implementation and ownership
@@ -106,14 +125,15 @@ visible without depending on a tooltip.
 | Decision | Owner |
 | --- | --- |
 | Material palette and user settings | [Settings core](../apps/kanso-settings/crates/kanso-settings-core/src/acrylic.rs) and the [shared CSS files](../configs/skel/.config/kanso/) |
-| Native components, common sizes and states | [kanso-ui](../apps/kanso-studio/crates/kanso-ui/src/lib.rs) and [component CSS](../apps/kanso-studio/crates/kanso-ui/src/components.css) |
-| Sample data, scenes and demonstrations | [Studio pages](../apps/kanso-studio/crates/kanso-studio-ui/src/pages.rs) |
+| Native components, common sizes and states | [kanso-ui](../apps/kanso-studio/crates/kanso-ui/src/lib.rs), [components.css](../apps/kanso-studio/crates/kanso-ui/src/components.css) and [components-dark.css](../apps/kanso-studio/crates/kanso-ui/src/components-dark.css) |
+| Sample data, scenes and demonstrations | [Studio pages](../apps/kanso-studio/crates/kanso-studio-ui/src/pages.rs) (`settings.rs`, `layouts.rs`, `gradients.rs`, `navigation.rs`, `focus.rs`) |
 | Toolkit equivalents | GTK overlays and Kvantum themes, reviewed against the same examples |
 
 Studio hosts the first consumer of the independent GTK3 library. The library
 has no dependency on Studio. A native consumer can depend on the crate by
-path, load `kanso_ui::CSS` after existing theme layers and use `choices`,
-`setting`, `section`, `button`, `icon_button` and `slider`. Include the crate
+path, load `kanso_ui::CSS` (plus `kanso_ui::DARK_CSS` in Dark mode) after
+existing theme layers and use `choices`, `choices_with_role`, `setting`,
+`section`, `button`, `icon_button`, `slider` and `menu`. Include the crate
 and its workspace manifest in that consumer's package sources when migrating.
 Keep page layout in the application and reusable widget behavior in the
 library. Third-party apps only reflect the parts their toolkit exposes.

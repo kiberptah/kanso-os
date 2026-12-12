@@ -21,7 +21,7 @@ The **Fonts** page (`kanso-settings --page fonts` and headless `kanso-settings f
 * **Font Rendering presets:** `Smooth (Default)`, `Balanced Dense (Windows)`, `Crisp (ClearType v40)`, `Soft (macOS / HiDPI)`, and `Classic Sharp (GDI v35)`.
 * **Subpixel Antialiasing (orthogonal):** `RGB` (default for standard 1× LCD monitors), `Grayscale (OLED / HiDPI)`, and `BGR`.
 * **Stem Weight (7–12 pt):** FreeType stem darkening (`Off`, `Balanced (DirectWrite)`, `Standard Dense (Dark Mode)`) written to `~/.config/environment.d/60-kanso-fonts.conf` (`FREETYPE_PROPERTIES`), sourced by `kanso-session` and `/etc/profile.d/50-kanso-session.sh`, propagated into live `systemd`/`dbus` user environments, and explicitly injected into spawned apps by `kanso-launcher`.
-* **Cross-toolkit sync:** GTK3/GTK4 `settings.ini` and `gsettings`, `qt5ct`/`qt6ct`, Fontconfig, `foot.ini`, `swaync`, `hyprlock`, and Wayfire `pixdecor`.
+* **Cross-toolkit sync:** GTK3/GTK4 `settings.ini` and `gsettings`, `qt5ct`/`qt6ct`, Fontconfig, `foot.ini`, `kanso/typography.css` (shared by `sfwbar` and all native Kanso shell apps including `kanso-notifications`), `hyprlock`, and Wayfire `pixdecor`.
 
 ### 1.2 Non-Clobbering Fontconfig Layering
 
