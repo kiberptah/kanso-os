@@ -513,7 +513,8 @@ class AcrylicContextMenuTests(unittest.TestCase):
         ).read_text(encoding="utf-8")
         self.assertIn("+#define WINPREVIEW_SHOW_DELAY_MS 500", winprev_patch)
         self.assertIn("+#define WINPREVIEW_SWITCH_DELAY_MS 300", winprev_patch)
-        self.assertIn("+#define WINPREVIEW_PEEK_DELAY_MS 300", winprev_patch)
+        self.assertIn("+#define WINPREVIEW_PEEK_DELAY_MS 500\n", winprev_patch)
+        self.assertIn("+  peek_timer = g_timeout_add(WINPREVIEW_PEEK_DELAY_MS,", winprev_patch)
 
         self.assertFalse(
             (REPO_ROOT / "packages/sfwbar/preview-skip-focused.patch").exists()
