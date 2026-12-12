@@ -12,7 +12,42 @@ pub fn styled<T: IsA<gtk::Widget>>(widget: T, classes: &str) -> T {
     for class in classes.split_whitespace() {
         widget.style_context().add_class(class);
     }
+    if widget.is::<gtk::Button>() || widget.is::<gtk::Scale>() || widget.is::<gtk::Switch>() {
+        pointer_feedback(widget.upcast_ref());
+    }
     widget
+}
+
+// GTK3 controls often share their drawing window with siblings. Change the
+// cursor on the input window that received the crossing event instead.
+fn pointer_feedback(widget: &gtk::Widget) {
+    use gtk::{gdk, glib::Propagation};
+    if widget.style_context().has_class("ku-pointer") {
+        return;
+    }
+    widget.style_context().add_class("ku-pointer");
+    widget.add_events(gdk::EventMask::ENTER_NOTIFY_MASK | gdk::EventMask::LEAVE_NOTIFY_MASK);
+    widget.connect_enter_notify_event(|widget, event| {
+        if !widget.is_sensitive() {
+            return Propagation::Proceed;
+        }
+        if let Some(window) = event.window() {
+            let name = if widget.is::<gtk::Scale>() {
+                "grab"
+            } else {
+                "pointer"
+            };
+            let cursor = gdk::Cursor::from_name(&window.display(), name);
+            window.set_cursor(cursor.as_ref());
+        }
+        Propagation::Proceed
+    });
+    widget.connect_leave_notify_event(|_, event| {
+        if let Some(window) = event.window() {
+            window.set_cursor(None);
+        }
+        Propagation::Proceed
+    });
 }
 
 pub fn row() -> Box {
@@ -132,6 +167,15 @@ pub fn slider(value: f64, name: &str) -> gtk::Scale {
 /// Flat text choices. Keep GTK's own menu, grabs and arrow-key navigation.
 pub fn menu(options: &[&str]) -> gtk::ComboBoxText {
     let combo = styled(gtk::ComboBoxText::new(), "ku-dropdown kanso-body");
+    combo.forall(|child| {
+        if let Some(container) = child.downcast_ref::<gtk::Container>() {
+            container.forall(|control| {
+                if control.style_context().has_class("combo") {
+                    pointer_feedback(control);
+                }
+            });
+        }
+    });
     for option in options {
         combo.append_text(option);
     }

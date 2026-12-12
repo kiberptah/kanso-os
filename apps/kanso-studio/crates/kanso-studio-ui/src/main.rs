@@ -501,6 +501,7 @@ mod tests {
         let switch = styled(settings::toggle(false), "studio-switch");
         window.add(&switch);
         window.show_all();
+        verify_pointer(switch.upcast_ref());
         let coverage = |state| {
             switch.set_state_flags(state, false);
             window.check_resize();
@@ -525,11 +526,30 @@ mod tests {
             let hover = coverage(State::PRELIGHT);
             let focus = coverage(State::FOCUSED);
             assert!(
-                hover > rest + 24 && focus > hover + 12,
+                hover == rest && focus > rest + 36,
                 "switch glow {on}: {rest}/{hover}/{focus}"
             );
         }
         window.hide();
+    }
+
+    fn verify_pointer(widget: &gtk::Widget) {
+        use glib::translate::ToGlibPtr;
+        let window = widget.window().unwrap();
+        let crossing = |kind, signal| {
+            let event = gdk::Event::new(kind);
+            let mut crossing = event.downcast::<gdk::EventCrossing>().unwrap();
+            crossing.as_mut().window = window.to_glib_full();
+            widget.emit_by_name::<bool>(signal, &[&*crossing]);
+        };
+        crossing(gdk::EventType::EnterNotify, "enter-notify-event");
+        assert!(
+            window.cursor().is_some(),
+            "missing cursor on {}",
+            widget.type_()
+        );
+        crossing(gdk::EventType::LeaveNotify, "leave-notify-event");
+        assert!(window.cursor().is_none());
     }
 
     fn verify_slider_grip() {
@@ -540,6 +560,7 @@ mod tests {
         window.add(&scale);
         window.show_all();
         window.check_resize();
+        verify_pointer(scale.upcast_ref());
         let w = scale.allocated_width();
         let h = scale.allocated_height();
         let render = |state| {
@@ -552,6 +573,14 @@ mod tests {
             pixels
         };
         let pixels = render(gtk::StateFlags::PRELIGHT);
+        assert!(
+            pixels == render(gtk::StateFlags::NORMAL),
+            "slider hover glow"
+        );
+        assert!(
+            pixels != render(gtk::StateFlags::FOCUSED),
+            "missing slider focus glow"
+        );
         let held = render(gtk::StateFlags::ACTIVE);
         assert!(
             pixels == held,
@@ -565,7 +594,11 @@ mod tests {
     }
 
     fn verify_settings_layouts(preview: &Rc<Preview>) {
+        let settings = gtk::Settings::default().unwrap();
+        let animations = settings.property::<bool>("gtk-enable-animations");
+        settings.set_property("gtk-enable-animations", false);
         verify_slider_grip();
+        settings.set_property("gtk-enable-animations", animations);
         verify_switch_glow();
         indicators::verify_depth();
         for id in ["sound", "inputs", "examples", "selection"] {
@@ -737,6 +770,7 @@ mod tests {
             assert!(save.has_visible_focus());
         }
         let all = choose("selection").downcast::<gtk::CheckButton>().unwrap();
+        verify_pointer(all.upcast_ref());
         assert!(all.is_inconsistent() && all.has_visible_focus());
         press(key::space);
         assert!(all.is_active() && !all.is_inconsistent());
@@ -750,6 +784,7 @@ mod tests {
         press(key::Down);
         press(key::Down);
         let play = press(key::Down).downcast::<gtk::RadioButton>().unwrap();
+        verify_pointer(play.upcast_ref());
         assert!(play.is_active());
         let wait = press(key::Down).downcast::<gtk::RadioButton>().unwrap();
         assert!(wait.is_active() && !play.is_active());

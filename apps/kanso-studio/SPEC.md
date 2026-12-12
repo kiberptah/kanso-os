@@ -101,7 +101,7 @@ as rows. Expand a section and keep the mark beside
 its heading. Inputs, search, the CSS editor and scrollable pages place
 the mark in their leading gutter, clear of the caret and selected text.
 
-Check both switch positions for the same thumb glow as sliders. Buttons,
+Check both switch positions for keyboard glow. Buttons,
 including icons, theme and zoom controls, show a short centered mark
 under the content. Compare with the Focused example on Buttons. Tab to
 Profile and check that a soft glow fades out around the arrow. Space
@@ -196,7 +196,7 @@ replacing the lip and cast shadow with a tight inner shadow below the
 glass. In Dark, check that the pressed checkbox has no bright spots at
 the upper corners. The face and mark keep their shape. Release raises the
 face without moving the label. Compare B’s
-subdued hover and keyboard glow in both themes, especially Dark.
+keyboard glow in both themes, especially Dark.
 Selection changes only the check, dash or radio mark. Intruded lets the glass show
 through a recessed socket. A centered inner shadow provides all its depth.
 Check for even shading on all sides, a circular radio rim and no lower
@@ -208,9 +208,16 @@ Each column has independent controls. All alerts starts mixed. Click its
 label to select all, then again to clear all. Toggle individual alerts to
 restore the dash. Switch playback options with Up and Down, and verify
 that the disabled choice is skipped. Tab should light the indicator
-without changing the choice. Hover adds a softer glow. Both cues should
-fade outward without brightening the outline. Pointer presses clear the
+without changing the choice. The keyboard glow should fade outward without brightening the outline. Pointer presses clear the
 keyboard cue.
+
+## Pointer feedback
+
+In both themes, hover over enabled buttons, dropdown triggers, switches,
+checkboxes and radios for a hand cursor. Sliders show a grab cursor.
+Hover and dragging alone must leave the focus glow off. Check that the
+cursor resets on exit, disabled controls stay unlit and editable text
+keeps its text cursor.
 
 ## Switch preview
 
@@ -224,7 +231,7 @@ These switches only change their own state in Studio.
 
 On Sound, compare the volume slider with System sounds in both themes.
 The 24px raised handle has three vertical grooves. Drag it along the
-recessed 8px track and check that it stays raised and centered while held. Hover
-and keyboard glow follow the handle. Check both endpoints, mute and
+recessed 8px track and check that it stays raised and centered while held.
+Keyboard glow follows the handle. Check both endpoints, mute and
 arrow keys, then compare Balance under Advanced and Brightness in
 Settings examples.
