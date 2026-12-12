@@ -3,7 +3,7 @@
 
 pkgname=wayfire
 pkgver=0.11.0
-pkgrel=1.71
+pkgrel=1.72
 pkgdesc='3D Wayland compositor with Kanso OS Acrylic Kawase blur shader and ext-toplevel capture support'
 arch=('x86_64')
 url='https://wayfire.org/'
@@ -76,6 +76,7 @@ source=(
   'layer-shell-workarea-handoff.patch'
   'workspace-edge-gradient.patch'
   'xwayland-role-change.patch'
+  'scale-dnd-hover-switch.patch'
 )
 b2sums=(
   'e647a8c659fdcad29dfdc3fdbf0041607030c79ba176e6eea6fcdca533feb56411ec7d86b12cc1372849c594e416b9a162d0466a553013827e3cfffa06db2e33'
@@ -109,6 +110,7 @@ b2sums=(
   '2bc6d6a406664fb9a60c8e91a6090dc396add8812e0171a8b43396832182ba8454a3ed30596f102ef57fac1d4e4109219aec258e71009f331461d2838332ed9c'
   '3a61363a505f433b26d355f613a52e185b688848ff8b40cda39b820cf8b878e414944ea3f8b0c68cb46a8e93dd9ee74466b1e4ca75ee3ee92ca04fd910cc8a93'
   'c9cb5001c6d69536fd6fb15f5d6710363cef5861e8605b84bcab86c2799af598ee87a39222e95bca4af0d9e5ff2b2b6ca0e51c9d4f2ebd00b834c2c8cee1a22a'
+  '4591e3adb7fc4ae2b11280064aad7b32add05b6bcbe06384c0350a9afad2a17c47fee09ce392221d0570205f562e3cdcafd96fc1aae4d75353068243cfdee312'
 )
 
 prepare() {
@@ -198,6 +200,9 @@ prepare() {
   # Show the workspace edge before a drag arms the move or mosaic switch timer.
   patch -Np1 -i "${srcdir}/workspace-edge-gradient.patch"
   patch -Np1 -i "${srcdir}/xwayland-role-change.patch"
+
+  # Preserve active Wayland DnD drags across overview grabs and auto-switch to hovered windows in scale
+  patch -Np1 -i "${srcdir}/scale-dnd-hover-switch.patch"
 }
 
 build() {

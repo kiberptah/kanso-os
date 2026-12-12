@@ -90,6 +90,28 @@ class TestScaleMosaicConfigAndPatch(unittest.TestCase):
         self.assertIn("user_selected_view = true;", selection)
         self.assertIn("+                deactivate();", selection)
 
+    def test_wayfire_pkgbuild_wires_scale_dnd_hover_switch_patch_with_valid_b2sum(self) -> None:
+        patch_path = REPO_ROOT / "packages" / "wayfire" / "scale-dnd-hover-switch.patch"
+        pkgbuild_text = (REPO_ROOT / "packages" / "wayfire" / "PKGBUILD").read_text(
+            encoding="utf-8"
+        )
+        self.assertTrue(
+            patch_path.is_file(), "packages/wayfire/scale-dnd-hover-switch.patch is missing"
+        )
+        digest = hashlib.blake2b(patch_path.read_bytes()).hexdigest()
+        self.assertIn("'scale-dnd-hover-switch.patch'", pkgbuild_text)
+        self.assertIn(f"'{digest}'", pkgbuild_text)
+        self.assertIn('patch -Np1 -i "${srcdir}/scale-dnd-hover-switch.patch"', pkgbuild_text)
+
+        patch_text = patch_path.read_text(encoding="utf-8")
+        self.assertIn('name="dnd_hover_switch_delay"', patch_text)
+        self.assertIn("dnd_hover_tracker_t", patch_text)
+        self.assertIn("should_force_release_buttons_on_leave", patch_text)
+        self.assertIn("should_resume_dnd_grab_on_surface_enter", patch_text)
+        self.assertIn("should_forward_release_to_active_drag", patch_text)
+        self.assertIn("should_clear_surface_pointer_or_drag_focus", patch_text)
+        self.assertIn("drag-grab-handoff-test", patch_text)
+
     def test_wayfire_pkgbuild_wires_scale_mosaic_patch_with_valid_b2sum(self) -> None:
         patch_path = REPO_ROOT / "packages" / "wayfire" / "scale-mosaic.patch"
         pkgbuild_text = (REPO_ROOT / "packages" / "wayfire" / "PKGBUILD").read_text(

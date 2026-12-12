@@ -1,0 +1,1 @@
+- feat(wayfire): preserve active Wayland drag-and-drop sessions through `Super+Tab` overview and switch to a hovered window after a short dwell delay (`scale/dnd_hover_switch_delay`), with workspace selector and screen-edge hover switching

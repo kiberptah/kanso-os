@@ -1,0 +1,1044 @@
+diff --git a/metadata/scale.xml b/metadata/scale.xml
+index 12c0f197..10d4e53b 100644
+--- a/metadata/scale.xml
++++ b/metadata/scale.xml
+@@ -139,6 +139,12 @@
+ 				<default>-1</default>
+ 				<min>-1</min>
+ 			</option>
++			<option name="dnd_hover_switch_delay" type="int">
++				<_short>Drag-and-drop window hover switch delay</_short>
++				<_long>Milliseconds to hover an active file/text drag over a window in overview before switching to that window (0 switches immediately, -1 disables).</_long>
++				<default>450</default>
++				<min>-1</min>
++			</option>
+ 		</group>
+ 		<group>
+ 			<_short>Appearance</_short>
+diff --git a/plugins/scale/scale-title-overlay.cpp b/plugins/scale/scale-title-overlay.cpp
+index 49163e0f..091d1838 100644
+--- a/plugins/scale/scale-title-overlay.cpp
++++ b/plugins/scale/scale-title-overlay.cpp
+@@ -1475,6 +1475,15 @@ void scale_show_title_t::refresh_mouse_hover()
+     }
+ }
+ 
++void scale_show_title_t::force_mouse_hover()
++{
++    if (overview_active)
++    {
++        pointer_controls_hover = true;
++        update_title_overlay_mouse(true);
++    }
++}
++
+ bool scale_show_title_t::point_in_box(wf::pointf_t local_pos,
+     const wf::geometry_t& box, int pad) const
+ {
+diff --git a/plugins/scale/scale-title-overlay.hpp b/plugins/scale/scale-title-overlay.hpp
+index 2e78743a..e94a85a8 100644
+--- a/plugins/scale/scale-title-overlay.hpp
++++ b/plugins/scale/scale-title-overlay.hpp
+@@ -70,6 +70,9 @@ class scale_show_title_t
+     /* Re-evaluate pointer hover against current layout */
+     void refresh_mouse_hover();
+ 
++    /* Immediately synchronize hover highlight to the current pointer position */
++    void force_mouse_hover();
++
+     /* Hit-test the active hover pill's close button in global layout coordinates */
+     wayfire_toplevel_view get_close_button_view_at(wf::pointf_t global_pos) const;
+ 
+diff --git a/plugins/scale/scale-workspace-logic.hpp b/plugins/scale/scale-workspace-logic.hpp
+index bf5f1b6e..627704a1 100644
+--- a/plugins/scale/scale-workspace-logic.hpp
++++ b/plugins/scale/scale-workspace-logic.hpp
+@@ -719,5 +719,102 @@ inline double compute_drag_shrink_scale(
+ 
+     return std::clamp(max_dim / target_max_dim, 1.0, 6.0);
+ }
++
++/**
++ * Pure state machine governing spring-loaded window switching when a user drags
++ * files, text, or other Wayland DnD payloads through the scale overview.
++ *
++ * - Keeps the dwell timer running across pointer movement within the same view.
++ * - Avoids immediately bouncing back to the view that was active when overview
++ *   opened until the pointer leaves that view (or switches workspaces) and
++ *   intentionally returns.
++ * - Cancels / defers arming while scale layout animations are running or when
++ *   hovering empty background / UI chrome.
++ */
++class dnd_hover_tracker_t
++{
++    uintptr_t suppressed_initial_view = 0;
++    uintptr_t armed_view = 0;
++
++  public:
++    enum class action_t
++    {
++        NONE,
++        ARM,
++        CANCEL,
++    };
++
++    void reset(uintptr_t initial_view_id)
++    {
++        suppressed_initial_view = initial_view_id;
++        armed_view = 0;
++    }
++
++    void clear()
++    {
++        suppressed_initial_view = 0;
++        armed_view = 0;
++    }
++
++    void clear_armed()
++    {
++        armed_view = 0;
++    }
++
++    bool on_workspace_changed()
++    {
++        suppressed_initial_view = 0;
++        const bool had_armed = (armed_view != 0);
++        armed_view = 0;
++        return had_armed;
++    }
++
++    uintptr_t armed_target() const
++    {
++        return armed_view;
++    }
++
++    action_t update(bool dnd_active, bool animations_running, uintptr_t hovered_view_id)
++    {
++        if (!dnd_active)
++        {
++            suppressed_initial_view = 0;
++            const bool had_armed = (armed_view != 0);
++            armed_view = 0;
++            return had_armed ? action_t::CANCEL : action_t::NONE;
++        }
++
++        if (animations_running)
++        {
++            const bool had_armed = (armed_view != 0);
++            armed_view = 0;
++            return had_armed ? action_t::CANCEL : action_t::NONE;
++        }
++
++        if (hovered_view_id == 0)
++        {
++            suppressed_initial_view = 0;
++            const bool had_armed = (armed_view != 0);
++            armed_view = 0;
++            return had_armed ? action_t::CANCEL : action_t::NONE;
++        }
++
++        if (hovered_view_id == suppressed_initial_view)
++        {
++            const bool had_armed = (armed_view != 0);
++            armed_view = 0;
++            return had_armed ? action_t::CANCEL : action_t::NONE;
++        }
++
++        suppressed_initial_view = 0;
++        if (hovered_view_id == armed_view)
++        {
++            return action_t::NONE;
++        }
++
++        armed_view = hovered_view_id;
++        return action_t::ARM;
++    }
++};
+ }
+ }
+diff --git a/plugins/scale/scale.cpp b/plugins/scale/scale.cpp
+index 099b977c..a21c4687 100644
+--- a/plugins/scale/scale.cpp
++++ b/plugins/scale/scale.cpp
+@@ -9,6 +9,7 @@
+ #include <memory>
+ #include <wayfire/workarea.hpp>
+ #include <wayfire/seat.hpp>
++#include <wayfire/nonstd/wlroots-full.hpp>
+ #include <wayfire/per-output-plugin.hpp>
+ #include <wayfire/output.hpp>
+ #include <wayfire/util/duration.hpp>
+@@ -240,6 +241,10 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
+     wf::move_drag::workspace_edge_hint_t edge_hint;
+     wf::wl_timer<false> drag_edge_switch_timer;
+     wf::wl_timer<false> drag_selector_switch_timer;
++    wf::wl_timer<false> dnd_hover_switch_timer;
++    wf::wl_listener_wrapper on_dnd_destroy;
++    std::weak_ptr<wf::view_interface_t> dnd_hover_view;
++    wf::scale_ext::dnd_hover_tracker_t dnd_hover_tracker;
+ 
+     std::shared_ptr<scale_backdrop_node_t> backdrop_node;
+     wf::animation::simple_animation_t backdrop_anim{
+@@ -261,6 +266,7 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
+     wf::option_wrapper_t<bool> show_workspace_selector{"scale/show_workspace_selector"};
+     wf::option_wrapper_t<int> drag_selector_switch_delay{"scale/drag_selector_switch_delay"};
+     wf::option_wrapper_t<int> drag_edge_switch_delay{"scale/drag_edge_switch_delay"};
++    wf::option_wrapper_t<int> dnd_hover_switch_delay{"scale/dnd_hover_switch_delay"};
+     wf::option_wrapper_t<int> move_workspace_switch_after{"move/workspace_switch_after"};
+     wf::option_wrapper_t<int> move_snap_threshold{"move/snap_threshold"};
+     wf::option_wrapper_t<std::string> vswitch_wraparound{"vswitch/wraparound"};
+@@ -563,6 +569,7 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
+         if (!drag_helper->view)
+         {
+             workspace_selector.set_hover_from_global({-1e9, -1e9});
++            stop_dnd_hover_timer();
+         }
+     }
+ 
+@@ -689,6 +696,11 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
+         {
+             pending_close_view = nullptr;
+         }
++
++        if (auto dnd_target = dnd_hover_view.lock(); dnd_target && (dnd_target.get() == view.get()))
++        {
++            stop_dnd_hover_timer();
++        }
+     }
+ 
+     /* Remove transformer from view and remove view from the scale_data map */
+@@ -722,7 +734,7 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
+     /* Process button event */
+     void process_input(uint32_t button, uint32_t state, wf::pointf_t input_position)
+     {
+-        if (!active)
++        if (!active || is_wayland_dnd_active())
+         {
+             return;
+         }
+@@ -970,13 +982,127 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
+         }
+     }
+ 
++    bool is_wayland_dnd_active() const
++    {
++        auto *wlr_seat = wf::get_core().get_current_seat();
++        return wlr_seat && (wlr_seat->drag != nullptr);
++    }
++
++    void stop_dnd_hover_timer()
++    {
++        dnd_hover_switch_timer.disconnect();
++        dnd_hover_view.reset();
++        dnd_hover_tracker.clear_armed();
++    }
++
++    wayfire_toplevel_view find_dnd_hover_view(wf::pointf_t global_pos)
++    {
++        if (workspace_selector.contains_dock_global(global_pos, 6.0))
++        {
++            return nullptr;
++        }
++
++        auto view = show_title.get_pill_view_at(global_pos);
++        if (!view)
++        {
++            view = scale_find_view_at(global_pos, output);
++        }
++
++        if (!view)
++        {
++            return nullptr;
++        }
++
++        auto top = wf::find_topmost_parent(view);
++        if (!top || !top->is_mapped() || !scale_data.count(top) || !should_scale_view(top))
++        {
++            return nullptr;
++        }
++
++        return top;
++    }
++
++    void update_dnd_window_hover(wf::pointf_t global_pos)
++    {
++        if (!active || drag_helper->view || !is_wayland_dnd_active())
++        {
++            stop_dnd_hover_timer();
++            dnd_hover_tracker.clear();
++            return;
++        }
++
++        const int delay_ms = dnd_hover_switch_delay;
++        if (delay_ms < 0)
++        {
++            stop_dnd_hover_timer();
++            return;
++        }
++
++        const bool animating = current_workspace_scale_animation_running();
++        wayfire_toplevel_view hovered = animating ? nullptr : find_dnd_hover_view(global_pos);
++        const auto action = dnd_hover_tracker.update(
++            true, animating, reinterpret_cast<uintptr_t>(hovered.get()));
++
++        if (action == wf::scale_ext::dnd_hover_tracker_t::action_t::CANCEL)
++        {
++            dnd_hover_switch_timer.disconnect();
++            dnd_hover_view.reset();
++            return;
++        }
++
++        if (action != wf::scale_ext::dnd_hover_tracker_t::action_t::ARM || !hovered)
++        {
++            return;
++        }
++
++        dnd_hover_switch_timer.disconnect();
++        dnd_hover_view = hovered->weak_from_this();
++        show_title.force_mouse_hover();
++
++        auto target_weak = hovered->weak_from_this();
++        dnd_hover_switch_timer.set_timeout(delay_ms, [this, target_weak] ()
++        {
++            dnd_hover_view.reset();
++            dnd_hover_tracker.clear();
++            if (!active || drag_helper->view || !is_wayland_dnd_active())
++            {
++                return;
++            }
++
++            auto locked = target_weak.lock();
++            auto target = locked ? toplevel_cast(locked) : nullptr;
++            if (!target || !target->is_mapped() ||
++                !scale_data.count(target) || !should_scale_view(target))
++            {
++                return;
++            }
++
++            target = wf::find_topmost_parent(target);
++            if (!target || !target->is_mapped() ||
++                !scale_data.count(target) || !should_scale_view(target))
++            {
++                return;
++            }
++
++            user_selected_view = true;
++            current_focus_view = target;
++            fade_out_all_except(target);
++            fade_in(target);
++            initial_focus_view.reset();
++            deactivate();
++        });
++    }
++
+     void stop_drag_timers()
+     {
+         edge_hint.clear();
+         drag_edge_switch_timer.disconnect();
+         drag_selector_switch_timer.disconnect();
++        dnd_hover_switch_timer.disconnect();
+         drag_edge_target_ws.reset();
+         drag_selector_hover_ws.reset();
++        dnd_hover_view.reset();
++        dnd_hover_tracker.clear();
+         workspace_selector.set_drag_target(std::nullopt);
+     }
+ 
+@@ -1039,111 +1165,153 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
+ 
+     void update_drag_hover_targets(wf::pointf_t global_pos)
+     {
+-        if (!active || !drag_helper->view || !output || !output->wset())
++        const bool is_window_drag = (drag_helper->view != nullptr);
++        const bool is_dnd_drag    = !is_window_drag && is_wayland_dnd_active();
++        if (!active || (!is_window_drag && !is_dnd_drag) || !output || !output->wset())
+         {
+             stop_drag_timers();
+             return;
+         }
+ 
+-        update_drag_visual_scale(global_pos);
++        if (is_window_drag)
++        {
++            update_drag_visual_scale(global_pos);
++        }
+ 
+         auto wset = output->wset();
+         const auto cur_ws = wset->get_current_workspace();
++        const auto grid   = wset->get_workspace_grid_size();
++        const bool can_switch_ws = !all_workspaces && ((grid.width * grid.height) > 1);
+ 
+-        // 1. Check GUI workspace schematic selector cells
+-        if (workspace_selector.contains_dock_global(global_pos, 6.0))
++        if (can_switch_ws)
+         {
+-            edge_hint.clear();
+-            drag_edge_switch_timer.disconnect();
+-            drag_edge_target_ws.reset();
+-
+-            auto cell_ws = workspace_selector.hit_test_cell_global(global_pos);
+-            if (cell_ws.has_value())
++            // 1. Check GUI workspace schematic selector cells
++            if (workspace_selector.contains_dock_global(global_pos, 6.0))
+             {
+-                if (*cell_ws != cur_ws)
++                edge_hint.clear();
++                drag_edge_switch_timer.disconnect();
++                drag_edge_target_ws.reset();
++                if (is_dnd_drag)
+                 {
+-                    if (drag_selector_hover_ws != cell_ws)
++                    if (dnd_hover_tracker.update(true, false, 0) ==
++                        wf::scale_ext::dnd_hover_tracker_t::action_t::CANCEL)
+                     {
+-                        drag_selector_hover_ws = cell_ws;
+-                        workspace_selector.set_drag_target(cell_ws);
+-                        const int delay_ms = std::max(0, (int)drag_selector_switch_delay);
+-                        auto target = *cell_ws;
+-                        drag_selector_switch_timer.set_timeout(delay_ms, [this, target] ()
++                        dnd_hover_switch_timer.disconnect();
++                        dnd_hover_view.reset();
++                    }
++                }
++
++                auto cell_ws = workspace_selector.hit_test_cell_global(global_pos);
++                if (cell_ws.has_value())
++                {
++                    if (*cell_ws != cur_ws)
++                    {
++                        if (drag_selector_hover_ws != cell_ws)
+                         {
+-                            if (!active || !drag_helper->view)
++                            drag_selector_hover_ws = cell_ws;
++                            workspace_selector.set_drag_target(cell_ws);
++                            const int delay_ms = std::max(0, (int)drag_selector_switch_delay);
++                            auto target = *cell_ws;
++                            drag_selector_switch_timer.set_timeout(delay_ms, [this, target] ()
+                             {
+-                                return;
+-                            }
+-
+-                            drag_selector_hover_ws.reset();
+-                            workspace_selector.set_drag_target(std::nullopt);
+-                            switch_to_workspace(target);
+-                        });
++                                if (!active || (!drag_helper->view && !is_wayland_dnd_active()))
++                                {
++                                    return;
++                                }
++
++                                drag_selector_hover_ws.reset();
++                                workspace_selector.set_drag_target(std::nullopt);
++                                switch_to_workspace(target);
++                            });
++                        }
++                    } else
++                    {
++                        drag_selector_switch_timer.disconnect();
++                        drag_selector_hover_ws.reset();
++                        workspace_selector.set_drag_target(cell_ws);
+                     }
+                 } else
+                 {
+                     drag_selector_switch_timer.disconnect();
+                     drag_selector_hover_ws.reset();
+-                    workspace_selector.set_drag_target(cell_ws);
++                    workspace_selector.set_drag_target(std::nullopt);
+                 }
+-            } else
+-            {
+-                drag_selector_switch_timer.disconnect();
+-                drag_selector_hover_ws.reset();
+-                workspace_selector.set_drag_target(std::nullopt);
+-            }
+ 
+-            return;
+-        }
++                return;
++            }
+ 
+-        // Pointer left the workspace selector dock
+-        drag_selector_switch_timer.disconnect();
+-        drag_selector_hover_ws.reset();
++            // Pointer left the workspace selector dock
++            drag_selector_switch_timer.disconnect();
++            drag_selector_hover_ws.reset();
+ 
+-        // 2. Check screen-edge hold switching to adjacent workspace
+-        const auto out_layout = output->get_layout_geometry();
+-        const wf::pointf_t local_pos{
+-            global_pos.x - out_layout.x,
+-            global_pos.y - out_layout.y,
+-        };
+-        const auto og   = output->get_relative_geometry();
+-        const auto grid = wset->get_workspace_grid_size();
+-        const double edge_px = std::max(16.0, (double)(int)move_snap_threshold);
++            // 2. Check screen-edge hold switching to adjacent workspace
++            const auto out_layout = output->get_layout_geometry();
++            const wf::pointf_t local_pos{
++                global_pos.x - out_layout.x,
++                global_pos.y - out_layout.y,
++            };
++            const auto og        = output->get_relative_geometry();
++            const double edge_px = std::max(16.0, (double)(int)move_snap_threshold);
+ 
+-        // Preview the same eligible edges a little earlier, without arming the timer.
+-        const auto hint = wf::scale_ext::compute_edge_switch_delta(
+-            local_pos, og, workspace_selector.current_layout(), cur_ws, grid, edge_px + wf::move_drag::EDGE_LEAD);
+-        edge_hint.update(output, wf::move_drag::edge_opacities(og, local_pos, hint, edge_px));
++            // Preview the same eligible edges a little earlier, without arming the timer.
++            const auto hint = wf::scale_ext::compute_edge_switch_delta(
++                local_pos, og, workspace_selector.current_layout(), cur_ws, grid, edge_px + wf::move_drag::EDGE_LEAD);
++            edge_hint.update(output, wf::move_drag::edge_opacities(og, local_pos, hint, edge_px));
+ 
+-        const wf::point_t delta = wf::scale_ext::compute_edge_switch_delta(
+-            local_pos, og, workspace_selector.current_layout(), cur_ws, grid, edge_px);
+-        if (delta.x != 0 || delta.y != 0)
+-        {
+-            const wf::point_t target_ws = cur_ws + delta;
+-            if (drag_edge_target_ws != target_ws)
++            const wf::point_t delta = wf::scale_ext::compute_edge_switch_delta(
++                local_pos, og, workspace_selector.current_layout(), cur_ws, grid, edge_px);
++            if (delta.x != 0 || delta.y != 0)
+             {
+-                drag_edge_target_ws = target_ws;
+-                workspace_selector.set_drag_target(target_ws);
+-                const int delay_ms = effective_edge_switch_delay_ms();
+-                drag_edge_switch_timer.set_timeout(delay_ms, [this, target_ws] ()
++                if (is_dnd_drag)
+                 {
+-                    if (!active || !drag_helper->view)
++                    if (dnd_hover_tracker.update(true, false, 0) ==
++                        wf::scale_ext::dnd_hover_tracker_t::action_t::CANCEL)
+                     {
+-                        return;
++                        dnd_hover_switch_timer.disconnect();
++                        dnd_hover_view.reset();
+                     }
++                }
+ 
+-                    drag_edge_target_ws.reset();
+-                    workspace_selector.set_drag_target(std::nullopt);
+-                    switch_to_workspace(target_ws);
+-                    update_drag_hover_targets(wf::get_core().get_cursor_position());
+-                });
++                const wf::point_t target_ws = cur_ws + delta;
++                if (drag_edge_target_ws != target_ws)
++                {
++                    drag_edge_target_ws = target_ws;
++                    workspace_selector.set_drag_target(target_ws);
++                    const int delay_ms = effective_edge_switch_delay_ms();
++                    drag_edge_switch_timer.set_timeout(delay_ms, [this, target_ws] ()
++                    {
++                        if (!active || (!drag_helper->view && !is_wayland_dnd_active()))
++                        {
++                            return;
++                        }
++
++                        drag_edge_target_ws.reset();
++                        workspace_selector.set_drag_target(std::nullopt);
++                        switch_to_workspace(target_ws);
++                        update_drag_hover_targets(wf::get_core().get_cursor_position());
++                    });
++                }
++
++                return;
+             }
++
++            drag_edge_switch_timer.disconnect();
++            drag_edge_target_ws.reset();
++            workspace_selector.set_drag_target(std::nullopt);
+         } else
+         {
++            edge_hint.clear();
+             drag_edge_switch_timer.disconnect();
++            drag_selector_switch_timer.disconnect();
+             drag_edge_target_ws.reset();
++            drag_selector_hover_ws.reset();
+             workspace_selector.set_drag_target(std::nullopt);
+         }
++
++        if (is_dnd_drag)
++        {
++            update_dnd_window_hover(global_pos);
++        }
+     }
+ 
+     void handle_pointer_motion(wf::pointf_t to_f, uint32_t time) override
+@@ -1155,7 +1323,8 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
+ 
+         workspace_selector.set_hover_from_global(to_f);
+ 
+-        if (!drag_helper->view && last_selected_view && drag_helper->should_start_pending_drag(to_f))
++        if (!drag_helper->view && !is_wayland_dnd_active() &&
++            last_selected_view && drag_helper->should_start_pending_drag(to_f))
+         {
+             auto view_to_drag = last_selected_view;
+             if (!view_to_drag->is_mapped())
+@@ -1215,6 +1384,9 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
+                 }
+             }
+ 
++            update_drag_hover_targets(to_f);
++        } else if (is_wayland_dnd_active())
++        {
+             update_drag_hover_targets(to_f);
+         }
+     }
+@@ -2713,6 +2885,17 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
+ 
+         workspace_selector.refresh(drag_helper->view);
+         workspace_selector.set_hover_from_global(wf::get_core().get_cursor_position());
++        if (!drag_helper->view && is_wayland_dnd_active())
++        {
++            if (dnd_hover_tracker.on_workspace_changed())
++            {
++                dnd_hover_switch_timer.disconnect();
++                dnd_hover_view.reset();
++            }
++
++            update_drag_hover_targets(wf::get_core().get_cursor_position());
++        }
++
+         output->render->schedule_redraw();
+     };
+ 
+@@ -2914,6 +3097,10 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
+         if (active && !current_workspace_scale_animation_running())
+         {
+             show_title.set_animating(false);
++            if (!drag_helper->view && is_wayland_dnd_active())
++            {
++                update_drag_hover_targets(wf::get_core().get_cursor_position());
++            }
+         }
+ 
+         if (running)
+@@ -3189,8 +3376,24 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
+         drag_drop_selector_ws.reset();
+         scroll_accum.reset();
+         super_tap.reset();
++        on_dnd_destroy.disconnect();
+         stop_drag_timers();
+ 
++        if (auto *wlr_seat = wf::get_core().get_current_seat(); wlr_seat && wlr_seat->drag)
++        {
++            auto initial_top = current_focus_view ? wf::find_topmost_parent(current_focus_view) : nullptr;
++            dnd_hover_tracker.reset(reinterpret_cast<uintptr_t>(initial_top.get()));
++            on_dnd_destroy.set_callback([this] (void*)
++            {
++                on_dnd_destroy.disconnect();
++                if (!drag_helper->view)
++                {
++                    stop_drag_timers();
++                }
++            });
++            on_dnd_destroy.connect(&wlr_seat->drag->events.destroy);
++        }
++
+         grab->grab_input(wf::scene::layer::WORKSPACE);
+         if (current_focus_view && !current_focus_view->minimized &&
+             current_focus_view != wf::get_core().seat->get_active_view())
+@@ -3239,6 +3442,10 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
+         if (!current_workspace_scale_animation_running())
+         {
+             show_title.set_animating(false);
++            if (is_wayland_dnd_active())
++            {
++                update_drag_hover_targets(wf::get_core().get_cursor_position());
++            }
+         }
+ 
+         workspace_selector.set_hover_from_global(wf::get_core().get_cursor_position());
+@@ -3303,6 +3510,7 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
+         suppress_left_release = false;
+         super_tap.reset();
+         scroll_accum.reset();
++        on_dnd_destroy.disconnect();
+         stop_drag_timers();
+ 
+         set_hook();
+@@ -3380,6 +3588,7 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
+     /* Completely end scale, including animation */
+     void finalize()
+     {
++        on_dnd_destroy.disconnect();
+         stop_drag_timers();
+ 
+         if (active)
+diff --git a/src/core/core.cpp b/src/core/core.cpp
+index db70f676..71472687 100644
+--- a/src/core/core.cpp
++++ b/src/core/core.cpp
+@@ -447,6 +447,13 @@ wlr_seat*wf::compositor_core_impl_t::get_current_seat()
+ 
+ void wf::compositor_core_impl_t::set_cursor(std::string name)
+ {
++    if (seat && seat->priv && seat->priv->active_drag &&
++        (seat->priv->active_drag->grab_type == WLR_DRAG_GRAB_KEYBOARD_POINTER))
++    {
++        seat->priv->update_drag_cursor();
++        return;
++    }
++
+     seat->priv->cursor->set_cursor(name);
+ }
+ 
+diff --git a/src/core/seat/drag-grab-handoff.hpp b/src/core/seat/drag-grab-handoff.hpp
+new file mode 100644
+index 00000000..97dadb95
+--- /dev/null
++++ b/src/core/seat/drag-grab-handoff.hpp
+@@ -0,0 +1,77 @@
++#ifndef WF_SEAT_DRAG_GRAB_HANDOFF_HPP
++#define WF_SEAT_DRAG_GRAB_HANDOFF_HPP
++
++#include <cstdint>
++
++namespace wf
++{
++/**
++ * Return true if leave handling should synthesize fake button-release events
++ * to the leaving node.
++ *
++ * During an active Wayland pointer drag, wlr_drag's pointer grab treats a
++ * release of the drag button as a drop/cancel and would terminate the drag
++ * immediately when a plugin (such as scale) temporarily grabs input.
++ */
++inline bool should_force_release_buttons_on_leave(
++    bool wants_raw_input,
++    bool pointer_drag_active)
++{
++    return !wants_raw_input && !pointer_drag_active;
++}
++
++/**
++ * Return true when pointer focus moving onto a wlr_surface node without an
++ * active pointer grab should resume the compositor's DND grab (for example
++ * right after a plugin like scale releases its explicit input grab while a
++ * Wayland pointer drag is still held).
++ */
++inline bool should_resume_dnd_grab_on_surface_enter(
++    bool pointer_drag_active,
++    bool has_active_grab,
++    bool target_is_wlr_surface)
++{
++    return pointer_drag_active && !has_active_grab && target_is_wlr_surface;
++}
++
++/**
++ * Return true when a physical pointer button release must be forwarded
++ * directly to wlroots to end an active Wayland pointer drag that was not
++ * already terminated by a surface node (e.g. button released while a plugin
++ * grab, empty desktop, or non-surface decoration holds focus).
++ */
++inline bool should_forward_release_to_active_drag(
++    bool pointer_drag_active,
++    uint32_t released_button,
++    uint32_t drag_origin_button,
++    int remaining_pressed_buttons)
++{
++    if (!pointer_drag_active)
++    {
++        return false;
++    }
++
++    return ((drag_origin_button != 0) && (released_button == drag_origin_button)) ||
++           (remaining_pressed_buttons <= 0);
++}
++
++/**
++ * Return true when leaving a wlr_surface node with grab kind NONE should clear
++ * seat pointer focus (including active wlr_drag target focus so the old surface
++ * receives wl_data_device.leave when a plugin temporarily takes input).
++ */
++inline bool should_clear_surface_pointer_or_drag_focus(
++    const void *surface,
++    const void *seat_focused_surface,
++    const void *drag_focused_surface)
++{
++    if (!surface)
++    {
++        return false;
++    }
++
++    return (seat_focused_surface == surface) || (drag_focused_surface == surface);
++}
++}
++
++#endif /* end of include guard: WF_SEAT_DRAG_GRAB_HANDOFF_HPP */
+diff --git a/src/core/seat/pointer.cpp b/src/core/seat/pointer.cpp
+index 41c73b9b..a4949779 100644
+--- a/src/core/seat/pointer.cpp
++++ b/src/core/seat/pointer.cpp
+@@ -1,10 +1,12 @@
+ #include "pointer.hpp"
++#include "drag-grab-handoff.hpp"
+ #include <wayfire/bindings-repository.hpp>
+ #include "cursor.hpp"
+ #include "pointing-device.hpp"
+ #include "input-manager.hpp"
+ #include "wayfire/scene.hpp"
+ #include "wayfire/signal-definitions.hpp"
++#include "wayfire/unstable/wlr-surface-node.hpp"
+ 
+ #include <wayfire/debug.hpp>
+ #include <wayfire/util/log.hpp>
+@@ -95,11 +97,32 @@ void wf::pointer_t::update_cursor_position(int64_t time_msec)
+     seat->priv->update_drag_icon();
+ }
+ 
++bool wf::pointer_t::is_pointer_drag_active() const
++{
++    return seat && seat->priv && seat->priv->active_drag &&
++           (seat->priv->active_drag->grab_type == WLR_DRAG_GRAB_KEYBOARD_POINTER);
++}
++
++void wf::pointer_t::restore_drag_buttons()
++{
++    if (!is_pointer_drag_active())
++    {
++        return;
++    }
++
++    const uint32_t origin = seat->priv->drag_origin_button;
++    if ((origin != 0) && (drag_buttons.pressed_buttons.count(origin) > 0))
++    {
++        currently_sent_buttons.insert(origin);
++    }
++}
++
+ void wf::pointer_t::send_leave_to_focus(wf::scene::node_ptr old_focus)
+ {
+     if (old_focus)
+     {
+-        if (!old_focus->wants_raw_input())
++        if (should_force_release_buttons_on_leave(
++            old_focus->wants_raw_input(), is_pointer_drag_active()))
+         {
+             // Make a copy of sent buttons: it could happen that we switch focus multiple times if we have
+             // multiple grabs on multiple outputs.
+@@ -217,12 +240,26 @@ void wf::pointer_t::update_cursor_focus(wf::scene::node_ptr new_focus)
+ 
+     if (cursor_focus)
+     {
++        const bool target_is_surface =
++            dynamic_cast<scene::wlr_surface_node_t*>(cursor_focus.get()) != nullptr;
++        if (should_resume_dnd_grab_on_surface_enter(
++            is_pointer_drag_active(),
++            current_grab_kind != input_grab_kind_t::NONE,
++            target_is_surface))
++        {
++            restore_drag_buttons();
++            set_grab(cursor_focus, input_grab_kind_t::DND);
++        }
++
+         send_enter_to_focus();
+     } else
+     {
+         // If there is focused surface, we should reset the cursor image to
+         // avoid the last cursor image getting stuck outside of its surface.
+-        wf::get_core().set_cursor("default");
++        if (!is_pointer_drag_active())
++        {
++            wf::get_core().set_cursor("default");
++        }
+     }
+ 
+     wf::pointer_focus_changed_signal ev;
+@@ -356,6 +393,16 @@ void wf::pointer_t::handle_pointer_button(wlr_pointer_button_event *ev,
+     }
+ 
+     send_button(ev, handled_in_binding);
++    if ((ev->state == WL_POINTER_BUTTON_STATE_RELEASED) &&
++        should_forward_release_to_active_drag(
++            is_pointer_drag_active(),
++            ev->button,
++            seat->priv->drag_origin_button,
++            count_pressed_buttons))
++    {
++        wlr_seat_pointer_notify_button(seat->seat, ev->time_msec, ev->button, ev->state);
++    }
++
+     if (!handled_in_binding)
+     {
+         check_implicit_grab();
+diff --git a/src/core/seat/pointer.hpp b/src/core/seat/pointer.hpp
+index 884530ab..0a7d31ca 100644
+--- a/src/core/seat/pointer.hpp
++++ b/src/core/seat/pointer.hpp
+@@ -161,6 +161,12 @@ class pointer_t
+      * Send synthetic button release events to the old cursor focus.
+      */
+     void send_leave_to_focus(wf::scene::node_ptr old_focus);
++
++    /** Return true while a Wayland pointer drag-and-drop operation is active. */
++    bool is_pointer_drag_active() const;
++
++    /** Re-arm the physically held drag button when resuming DnD onto a surface. */
++    void restore_drag_buttons();
+ };
+ }
+ 
+diff --git a/src/view/wlr-surface-pointer-interaction.hpp b/src/view/wlr-surface-pointer-interaction.hpp
+index e1a8c43c..81d94b5e 100644
+--- a/src/view/wlr-surface-pointer-interaction.hpp
++++ b/src/view/wlr-surface-pointer-interaction.hpp
+@@ -1,6 +1,7 @@
+ #include <wayfire/view.hpp>
+ #include <wayfire/scene.hpp>
+ #include "../core/core-impl.hpp"
++#include "core/seat/drag-grab-handoff.hpp"
+ #include "core/seat/popup-grab-cursor.hpp"
+ #include "core/seat/seat-impl.hpp"
+ #include "view-impl.hpp"
+@@ -360,10 +361,12 @@ class wlr_surface_pointer_interaction_t final : public wf::pointer_interaction_t
+     void handle_pointer_leave(input_grab_kind_t grab = input_grab_kind_t::NONE) final
+     {
+         auto seat = wf::get_core_impl().get_current_seat();
++        const void *drag_focus = seat->drag ? seat->drag->focus : nullptr;
+         if ((grab == input_grab_kind_t::NONE) &&
+-            (seat->pointer_state.focused_surface == surface))
++            wf::should_clear_surface_pointer_or_drag_focus(
++                surface, seat->pointer_state.focused_surface, drag_focus))
+         {
+-            // We defocus only if our surface is still focused on the seat.
++            // We defocus only if our surface is still focused on the seat (or active drag).
+             LOGC(POINTER, "notify clear focus from ", surface,
+                 " grab=", (int)grab);
+             wlr_seat_pointer_notify_clear_focus(seat);
+diff --git a/test/misc/drag-grab-handoff-test.cpp b/test/misc/drag-grab-handoff-test.cpp
+new file mode 100644
+index 00000000..b52808ee
+--- /dev/null
++++ b/test/misc/drag-grab-handoff-test.cpp
+@@ -0,0 +1,43 @@
++#define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
++#include <doctest/doctest.h>
++#include <linux/input-event-codes.h>
++
++#include "core/seat/drag-grab-handoff.hpp"
++
++TEST_CASE("should_force_release_buttons_on_leave preserves active pointer drags")
++{
++    CHECK(wf::should_force_release_buttons_on_leave(false, false));
++    CHECK_FALSE(wf::should_force_release_buttons_on_leave(true, false));
++    CHECK_FALSE(wf::should_force_release_buttons_on_leave(false, true));
++    CHECK_FALSE(wf::should_force_release_buttons_on_leave(true, true));
++}
++
++TEST_CASE("should_resume_dnd_grab_on_surface_enter re-establishes DND grab after plugin ungrab")
++{
++    CHECK(wf::should_resume_dnd_grab_on_surface_enter(true, false, true));
++    CHECK_FALSE(wf::should_resume_dnd_grab_on_surface_enter(false, false, true));
++    CHECK_FALSE(wf::should_resume_dnd_grab_on_surface_enter(true, true, true));
++    CHECK_FALSE(wf::should_resume_dnd_grab_on_surface_enter(true, false, false));
++}
++
++TEST_CASE("should_forward_release_to_active_drag terminates drag when released outside surfaces")
++{
++    CHECK_FALSE(wf::should_forward_release_to_active_drag(false, BTN_LEFT, BTN_LEFT, 0));
++    CHECK(wf::should_forward_release_to_active_drag(true, BTN_LEFT, BTN_LEFT, 0));
++    CHECK(wf::should_forward_release_to_active_drag(true, BTN_LEFT, BTN_LEFT, 1));
++    CHECK(wf::should_forward_release_to_active_drag(true, BTN_MIDDLE, BTN_LEFT, 0));
++    CHECK_FALSE(wf::should_forward_release_to_active_drag(true, BTN_MIDDLE, BTN_LEFT, 1));
++    CHECK(wf::should_forward_release_to_active_drag(true, BTN_LEFT, 0, 0));
++}
++
++TEST_CASE("should_clear_surface_pointer_or_drag_focus clears drag target focus on leave")
++{
++    int surf_a = 1;
++    int surf_b = 2;
++
++    CHECK_FALSE(wf::should_clear_surface_pointer_or_drag_focus(nullptr, &surf_a, &surf_a));
++    CHECK(wf::should_clear_surface_pointer_or_drag_focus(&surf_a, &surf_a, nullptr));
++    CHECK(wf::should_clear_surface_pointer_or_drag_focus(&surf_a, nullptr, &surf_a));
++    CHECK_FALSE(wf::should_clear_surface_pointer_or_drag_focus(&surf_a, &surf_b, &surf_b));
++    CHECK_FALSE(wf::should_clear_surface_pointer_or_drag_focus(&surf_a, nullptr, nullptr));
++}
+diff --git a/test/misc/meson.build b/test/misc/meson.build
+index ccce6b9c..9f79efc4 100644
+--- a/test/misc/meson.build
++++ b/test/misc/meson.build
+@@ -43,6 +43,14 @@ drag_cursor = executable(
+     install: false)
+ test('Drag cursor test', drag_cursor)
+ 
++drag_grab_handoff = executable(
++    'drag-grab-handoff-test',
++    'drag-grab-handoff-test.cpp',
++    dependencies: [doctest],
++    include_directories: tests_include_dirs,
++    install: false)
++test('Drag grab handoff test', drag_grab_handoff)
++
+ portal_dnd = executable(
+     'portal-dnd-test',
+     'portal-dnd-test.cpp',
+diff --git a/test/plugins/scale/scale-workspace-test.cpp b/test/plugins/scale/scale-workspace-test.cpp
+index f0bb5f47..5e702ffd 100644
+--- a/test/plugins/scale/scale-workspace-test.cpp
++++ b/test/plugins/scale/scale-workspace-test.cpp
+@@ -269,3 +269,62 @@ TEST_CASE("Drop-to-scale visual bbox inversion maps surface cleanly with zero ju
+     CHECK(compute_drag_shrink_scale({0, 0, 560, 320}, 140.0) == doctest::Approx(4.0));
+     CHECK(compute_drag_shrink_scale({0, 0, 100, 80}, 140.0) == doctest::Approx(1.0));
+ }
++
++TEST_CASE("Wayland DnD hover tracker arms on target views without resetting on jitter or bouncing back to initial view")
++{
++    dnd_hover_tracker_t tracker;
++    constexpr uintptr_t view_a = 0x1001;
++    constexpr uintptr_t view_b = 0x2002;
++    constexpr uintptr_t view_c = 0x3003;
++
++    // Opened over view_a during an active drag
++    tracker.reset(view_a);
++
++    // Do not arm while opening animation is running
++    CHECK(tracker.update(true, true, view_b) == dnd_hover_tracker_t::action_t::NONE);
++    CHECK(tracker.armed_target() == 0);
++
++    // Resting untouched on the initial view after animation settles does not bounce back
++    CHECK(tracker.update(true, false, view_a) == dnd_hover_tracker_t::action_t::NONE);
++    CHECK(tracker.armed_target() == 0);
++
++    // Moving onto another view arms the hover timer once; pointer jitter on the same view keeps it armed
++    CHECK(tracker.update(true, false, view_b) == dnd_hover_tracker_t::action_t::ARM);
++    CHECK(tracker.armed_target() == view_b);
++    CHECK(tracker.update(true, false, view_b) == dnd_hover_tracker_t::action_t::NONE);
++    CHECK(tracker.armed_target() == view_b);
++
++    // Moving to a third view re-arms for the new target
++    CHECK(tracker.update(true, false, view_c) == dnd_hover_tracker_t::action_t::ARM);
++    CHECK(tracker.armed_target() == view_c);
++
++    // Returning to the initial view after hovering elsewhere now counts as intentional
++    CHECK(tracker.update(true, false, view_a) == dnd_hover_tracker_t::action_t::ARM);
++    CHECK(tracker.armed_target() == view_a);
++
++    // Moving onto empty space cancels the armed timer
++    CHECK(tracker.update(true, false, 0) == dnd_hover_tracker_t::action_t::CANCEL);
++    CHECK(tracker.armed_target() == 0);
++    CHECK(tracker.update(true, false, 0) == dnd_hover_tracker_t::action_t::NONE);
++
++    // Leaving initial view via empty space also lifts initial suppression
++    tracker.reset(view_a);
++    CHECK(tracker.update(true, false, view_a) == dnd_hover_tracker_t::action_t::NONE);
++    CHECK(tracker.update(true, false, 0) == dnd_hover_tracker_t::action_t::NONE);
++    CHECK(tracker.update(true, false, view_a) == dnd_hover_tracker_t::action_t::ARM);
++    CHECK(tracker.armed_target() == view_a);
++
++    // Starting a layout animation or ending DnD cancels any armed timer
++    CHECK(tracker.update(true, true, view_a) == dnd_hover_tracker_t::action_t::CANCEL);
++    CHECK(tracker.armed_target() == 0);
++    CHECK(tracker.update(true, false, view_b) == dnd_hover_tracker_t::action_t::ARM);
++    CHECK(tracker.update(false, false, view_b) == dnd_hover_tracker_t::action_t::CANCEL);
++    CHECK(tracker.armed_target() == 0);
++
++    // Workspace switch cancels armed timer and clears initial suppression
++    tracker.reset(view_a);
++    CHECK(tracker.update(true, false, view_b) == dnd_hover_tracker_t::action_t::ARM);
++    CHECK(tracker.on_workspace_changed());
++    CHECK(tracker.armed_target() == 0);
++    CHECK(tracker.update(true, false, view_a) == dnd_hover_tracker_t::action_t::ARM);
++}
