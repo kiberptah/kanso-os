@@ -1,5 +1,6 @@
 mod focus;
 mod gradients;
+mod layouts;
 mod navigation;
 mod pages;
 
@@ -29,6 +30,7 @@ const PAGES: &[(&str, &str, &str)] = &[
     ("materials", "view-grid-symbolic", "Materials"),
     ("type", "preferences-desktop-font-symbolic", "Typography"),
     ("buttons", "input-mouse-symbolic", "Buttons"),
+    ("layouts", "window-restore-symbolic", "Button layouts"),
     ("inputs", "input-keyboard-symbolic", "Inputs"),
     ("selection", "view-list-symbolic", "Selection"),
     (
@@ -571,6 +573,48 @@ mod tests {
         );
         assert_eq!(press(key::space), dismiss);
         assert_eq!(press(key::Up), open);
+        let scale = choose("layouts")
+            .ancestor(gtk::ComboBoxText::static_type())
+            .unwrap()
+            .downcast::<gtk::ComboBoxText>()
+            .unwrap();
+        let next_button = || press(key::Tab).downcast::<gtk::Button>().unwrap();
+        let reset = next_button();
+        let cancel = next_button();
+        let apply = next_button();
+        cancel.emit_clicked();
+        assert_eq!(scale.active_text().as_deref(), Some("125%"));
+        scale.set_active(Some(3));
+        apply.emit_clicked();
+        reset.emit_clicked();
+        assert_eq!(scale.active_text().as_deref(), Some("100%"));
+        cancel.emit_clicked();
+        assert_eq!(scale.active_text().as_deref(), Some("175%"));
+
+        let forget = next_button();
+        let connect = next_button();
+        connect.emit_clicked();
+        assert_eq!(connect.label().as_deref(), Some("Disconnect"));
+        forget.emit_clicked();
+        assert!(!connect.is_sensitive());
+        assert!(forget.has_visible_focus());
+        forget.emit_clicked();
+        assert!(connect.is_sensitive());
+        assert_eq!(next_button(), connect);
+        let discard = next_button();
+        let keep = next_button();
+        let save = next_button();
+        for action in [&discard, &keep, &save] {
+            action.emit_clicked();
+            let reopen = window
+                .focused_widget()
+                .unwrap()
+                .downcast::<gtk::Button>()
+                .unwrap();
+            assert_eq!(reopen.label().as_deref(), Some("Reopen dialog"));
+            reopen.emit_clicked();
+            assert!(save.has_visible_focus());
+        }
         let name = choose("inputs");
         assert!(name.is::<gtk::Entry>());
         assert_eq!(press(key::Left), name);
@@ -587,10 +631,16 @@ mod tests {
         window.remove(&window.child().unwrap());
     }
 
-    fn verify_primary_bevel() {
+    fn verify_primary_shading() {
         use gtk::cairo::{Context, Format, ImageSurface};
-        let apply = button("Apply", Action::Primary);
-        for state in [gtk::StateFlags::NORMAL, gtk::StateFlags::PRELIGHT] {
+        use gtk::StateFlags as State;
+        let mut previous = 0;
+        for state in [
+            State::NORMAL,
+            State::PRELIGHT,
+            State::PRELIGHT | State::ACTIVE,
+        ] {
+            let apply = button("Apply", Action::Primary);
             apply.set_state_flags(state, false);
             let mut surface = ImageSurface::create(Format::ARgb32, 64, 36).unwrap();
             let cr = Context::new(&surface).unwrap();
@@ -603,7 +653,15 @@ mod tests {
                 let offset = y * stride + 32 * 4;
                 &pixels[offset..offset + 4]
             };
-            assert_ne!(pixel(1), pixel(18), "missing primary bevel in {state:?}");
+            assert_ne!(pixel(1), pixel(18), "missing primary shading in {state:?}");
+            let intensity = |y| pixel(y).iter().map(|&v| i32::from(v)).sum::<i32>();
+            let depth = intensity(18) - intensity(1);
+            assert!(
+                depth > previous,
+                "primary shading did not deepen in {state:?}"
+            );
+            assert!(intensity(1) < intensity(4) && intensity(4) < intensity(18));
+            previous = depth;
         }
     }
 
@@ -697,7 +755,7 @@ mod tests {
         pages::verify_mute();
         gradients::verify_interactions();
         gradients::verify_states(0.30);
-        verify_primary_bevel();
+        verify_primary_shading();
         let dark = preview.provider.borrow().clone().unwrap();
         let controls = modes(&preview);
         focus::verify_coverage(controls.upcast_ref());
@@ -708,7 +766,7 @@ mod tests {
         light.set_active(true);
         assert_eq!(preview.mode.get(), Mode::Light);
         gradients::verify_states(0.36);
-        verify_primary_bevel();
+        verify_primary_shading();
         let good = preview.provider.borrow().clone().unwrap();
         assert_ne!(dark, good);
         preview.editor.set_text("button { bad-attribute: 123; }");

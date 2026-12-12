@@ -12,6 +12,7 @@ pub fn build(id: &str, editor: &TextBuffer, gradients: &Lab) -> Box {
         "materials" => materials(),
         "type" => typography(),
         "buttons" => buttons(),
+        "layouts" => crate::layouts::page(),
         "inputs" => inputs(gradients),
         "selection" => selection(gradients),
         "overlays" => overlays(),

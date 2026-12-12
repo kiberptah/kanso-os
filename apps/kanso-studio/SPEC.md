@@ -37,6 +37,19 @@ use `kanso-studio --page lab --css /path/to/experiment.css`. The app watches
 the shared CSS inputs and that file, including atomic replacements. Click the
 text percentage to return to the original font size.
 
+## Button layouts
+
+On Buttons compare primary actions in Dark and Light. A soft inset gradient
+deepens from rest to hover to press. The secondary button keeps its top
+bevel. Keyboard focus adds the short mark without hiding the gradient.
+
+Open Button layouts with `--page layouts`. The mock scale starts at 125%
+with a pending 150% choice. Apply it, restore the default and cancel to
+recover 150%. Connect the headphones, forget them and undo the action.
+Try Discard, Cancel and Save in the dialog. Each result offers Reopen
+dialog and returns keyboard focus to Save when reopened. These examples
+do not modify display settings, Bluetooth devices or files.
+
 ## Keyboard navigation
 
 Use Up and Down in the sidebar to select a page. Stop at the first and
