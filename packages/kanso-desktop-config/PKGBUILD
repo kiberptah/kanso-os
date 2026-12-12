@@ -2,34 +2,46 @@
 
 pkgname=kanso-desktop-config
 pkgver=0.1.0
-pkgrel=193
+pkgrel=194
 pkgdesc='Kanso OS turnkey /etc/skel desktop configs, dual Dark/Light Acrylic themes, greetd-regreet templates, and kanso-theme-toggle'
 arch=('any')
 url='https://github.com/kiberptah/kanso-os'
 license=('MIT')
 depends=(
+  '7zip'
   'adw-gtk-theme'
+  'gst-libav'
+  'gst-plugins-bad'
+  'gst-plugins-base'
+  'gst-plugins-good'
   'gtk-layer-shell'
+  'gvfs-afc'
+  'gvfs-gphoto2'
   'gvfs-smb'
   'kanso-appimage'
   'kanso-flatpak'
   'kanso-prompter'
   'kanso-screenshot-freeze'
   'kanso-share-picker'
-  'papirus-icon-theme'
   'kvantum'
+  'libayatana-appindicator'
   'oo7'
+  'papirus-icon-theme'
   'phinger-cursors'
   'python'
   'python-cairo'
   'python-gobject'
+  'qt5-wayland'
   'ttf-google-sans'
   'ttf-jetbrains-mono-nerd'
   'ttf-plus-jakarta-sans'
+  'unrar'
+  'unzip'
   'webkit2gtk-4.1'
   'webkitgtk-6.0'
   'xdg-terminal-exec'
   'xdg-user-dirs'
+  'zip'
 )
 backup=(
   'etc/environment.d/50-kanso.conf'

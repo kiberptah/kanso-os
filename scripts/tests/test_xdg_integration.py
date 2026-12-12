@@ -33,6 +33,23 @@ class TestXdgIntegration(unittest.TestCase):
             self.assertIn(pkg, iso_pkgs, f"{pkg} missing from archiso/packages.x86_64")
             self.assertIn(f"'{pkg}'", pkgbuild, f"{pkg} missing from kanso-desktop-config depends")
 
+    def test_desktop_compatibility_defaults(self) -> None:
+        target = PACKAGES_X86_64.read_text(encoding="utf-8").split("# kanso:live-only-begin")[0]
+        packages = set(target.splitlines())
+        depends = DESKTOP_PKGBUILD.read_text(encoding="utf-8").split("depends=(", 1)[1].split(")", 1)[0]
+        runtimes = {
+            "qt5-wayland", "libayatana-appindicator", "gvfs-afc", "gvfs-gphoto2",
+            "gst-plugins-base", "gst-plugins-good", "gst-plugins-bad", "gst-libav",
+            "7zip", "zip", "unzip", "unrar",
+        }
+        defaults = {
+            "hunspell-en_us", "intel-media-driver", "lib32-mesa",
+            "lib32-vulkan-icd-loader", "lib32-vulkan-intel", "lib32-vulkan-radeon",
+        }
+        self.assertSetEqual((runtimes | defaults) - packages, set())
+        for pkg in runtimes:
+            self.assertIn(f"'{pkg}'", depends)
+
     def test_mimeapps_pins_thunar_for_directories(self) -> None:
         parser = configparser.ConfigParser(interpolation=None)
         parser.read(MIMEAPPS, encoding="utf-8")

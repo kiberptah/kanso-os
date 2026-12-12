@@ -1,0 +1,1 @@
+Add Qt 5 Wayland, GStreamer playback, Ayatana tray support, archive tools and iOS and camera access. Include US English spellchecking, Intel media acceleration and 32-bit Mesa and Vulkan drivers in the default installation.

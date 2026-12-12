@@ -53,6 +53,11 @@ nvidia-utils
 lib32-nvidia-utils
 libva-nvidia-driver
 mesa
+intel-media-driver
+lib32-mesa
+lib32-vulkan-icd-loader
+lib32-vulkan-intel
+lib32-vulkan-radeon
 vulkan-radeon
 vulkan-intel
 egl-wayland
@@ -87,7 +92,13 @@ thunar
 thunar-volman
 thunar-archive-plugin
 xarchiver
+7zip
+zip
+unzip
+unrar
 gvfs
+gvfs-afc
+gvfs-gphoto2
 gvfs-mtp
 gvfs-smb
 tumbler
@@ -113,10 +124,12 @@ bluez-utils
 blueman
 networkmanager
 network-manager-applet
+libayatana-appindicator
 
 # === Office, Browser, Media & Core Utilities ===
 firefox
 libreoffice-fresh
+hunspell-en_us
 zathura
 zathura-pdf-mupdf
 mousepad
@@ -124,6 +137,10 @@ galculator
 foot
 imv
 mpv
+gst-plugins-base
+gst-plugins-good
+gst-plugins-bad
+gst-libav
 grim
 slurp
 satty
@@ -152,6 +169,7 @@ noto-fonts-emoji
 nwg-look
 qt6ct
 qt5ct
+qt5-wayland
 kvantum
 kvantum-qt5
 

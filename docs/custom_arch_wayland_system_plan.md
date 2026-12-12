@@ -174,6 +174,15 @@
 | `flatpak` + `kanso-flatpak` | Official + Custom Repo | Sandboxed fallback for proprietary desktop apps, paired with Kanso's native Acrylic MIME/URI installer & `.flatpak` Thunar thumbnailer (`apps/kanso-flatpak/`). |
 | `kanso-appimage` + `fuse2`/`fuse3` | Custom Repo + Official | Native Acrylic AppImage inspector, desktop integrator, Thunar thumbnailer, and auto-prune systemd user unit (`apps/kanso-appimage/`). |
 | `webkitgtk-6.0` & `webkit2gtk-4.1` | Official | System WebKitGTK runtimes (GTK 4 + GTK 3) so standalone binaries and AppImages with embedded WebViews (e.g., Telegram Desktop Mini Apps, Tauri apps) work out of the box with zero GNOME/KDE bleed. |
+| `qt5-wayland`, `libayatana-appindicator` | Official | Native Qt 5 Wayland clients and Ayatana tray icons. Qt 6 already ships its client plugin in `qt6-base`. |
+| `gst-plugins-base`, `gst-plugins-good`, `gst-plugins-bad`, `gst-libav` | Official | Media playback in WebKitGTK and other GStreamer applications. |
+| `7zip`, `zip`, `unzip`, `unrar`, `gvfs-afc`, `gvfs-gphoto2` | Official | Archive tools for Xarchiver and scripts, plus iOS device and camera access in Thunar. |
+
+### Desktop compatibility follow-ups
+
+- [ ] **GPU selection.** The ISO includes `intel-media-driver`, `lib32-mesa`, `lib32-vulkan-icd-loader`, `lib32-vulkan-intel` and `lib32-vulkan-radeon` by default. Extend the Calamares GPU job to retain drivers for all detected GPUs, test hybrid systems and keep a safe fallback when detection fails.
+- [ ] **Printing.** Evaluate `cups` and `cups-filters` together with service activation, USB and network printer discovery, and printer management in Kanso Settings. Verify a test page on each connection type before enabling printing by default.
+- [ ] **Spellchecking.** The ISO includes `hunspell-en_us`. Map the installer language to available offline dictionaries, define fallback behavior for unsupported locales and verify spellchecking in LibreOffice and WebKitGTK.
 
 ---
 
