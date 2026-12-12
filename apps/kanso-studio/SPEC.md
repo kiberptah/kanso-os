@@ -187,7 +187,11 @@ menu styling in Settings examples, Button layouts and Materials.
 
 ## Selection indicators
 
-At 1280 × 720, compare Illuminated, Extruded and Hybrid on Selection.
+At 1280 × 720, compare Illuminated, Extruded and Intruded on Selection.
+Check the empty and selected states of both controls. Extruded catches
+light above and casts a shadow below its lower lip. Intruded has an inner
+shadow above and reflected light below. Check both modes and Tab through
+the indicators to confirm the focus glow preserves the depth.
 Each column has independent controls. All alerts starts mixed. Click its
 label to select all, then again to clear all. Toggle individual alerts to
 restore the dash. Switch playback options with Up and Down, and verify

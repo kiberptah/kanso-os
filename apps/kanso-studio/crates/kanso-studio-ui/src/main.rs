@@ -483,6 +483,7 @@ mod tests {
     }
 
     fn verify_settings_layouts(preview: &Rc<Preview>) {
+        indicators::verify_depth();
         for id in ["sound", "inputs", "examples", "selection"] {
             let window = styled(gtk::OffscreenWindow::new(), "studio mist");
             window.set_size_request(1280, 720);

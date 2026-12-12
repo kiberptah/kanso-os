@@ -11,7 +11,7 @@ pub fn comparison() -> gtk::Box {
     for (name, class) in [
         ("A   Illuminated", "illuminated"),
         ("B   Extruded", "extruded"),
-        ("C   Hybrid", "hybrid"),
+        ("C   Intruded", "intruded"),
     ] {
         let panel = styled(column(12), class);
         panel.add(&label(name, "kanso-subtitle"));
@@ -84,4 +84,51 @@ fn alerts() -> gtk::Box {
         updating.set(false);
     });
     group
+}
+
+#[cfg(test)]
+pub fn verify_depth() {
+    use gtk::cairo::{Context, Format, ImageSurface};
+    let samples = comparison();
+    let window = gtk::OffscreenWindow::new();
+    window.add(&samples);
+    window.show_all();
+    while gtk::events_pending() {
+        gtk::main_iteration_do(false);
+    }
+    for (panel, class) in samples
+        .children()
+        .iter()
+        .zip(["illuminated", "extruded", "intruded"])
+    {
+        assert!(panel.style_context().has_class(class));
+        if class == "illuminated" {
+            continue;
+        }
+        let groups = panel.downcast_ref::<gtk::Box>().unwrap().children();
+        // Sample Reminders and Wait for confirmation away from text and glyphs.
+        for group in &groups[1..] {
+            let item = &group.downcast_ref::<gtk::Box>().unwrap().children()[2];
+            let h = item.allocated_height();
+            let mut surface = ImageSurface::create(Format::ARgb32, 20, h).unwrap();
+            item.draw(&Context::new(&surface).unwrap());
+            let pixels = surface.data().unwrap();
+            let intensity = |y: i32| {
+                let offset = ((y * 20 + 10) * 4) as usize;
+                pixels[offset..offset + 3]
+                    .iter()
+                    .map(|&v| i32::from(v))
+                    .sum::<i32>()
+            };
+            let upper = intensity(h / 2 - 7);
+            let lower = intensity(h / 2 + 6);
+            if class == "extruded" {
+                assert!(upper > lower, "missing raised face on {}", item.type_());
+            } else {
+                assert!(upper < lower, "missing inner shadow on {}", item.type_());
+            }
+        }
+    }
+    window.hide();
+    window.remove(&samples);
 }
