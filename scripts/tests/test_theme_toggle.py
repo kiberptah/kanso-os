@@ -650,6 +650,28 @@ class TestKansoThemeToggle(unittest.TestCase):
         ):
             self.assertIn(f'!(app_id is "{app_id}")', fade_expr)
 
+    def test_shipped_wayfire_ini_animates_only_toplevel_windows(self) -> None:
+        wf_parser = configparser.ConfigParser(interpolation=None, strict=False)
+        wf_parser.read_string((SKEL_DIR / ".config" / "wayfire.ini").read_text(encoding="utf-8"))
+        enabled_for = wf_parser["animate"]["enabled_for"]
+        self.assertEqual(enabled_for, 'type equals "toplevel"')
+        self.assertNotIn("x-or", enabled_for)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            home = self._make_fake_home(tmp)
+            proc = subprocess.run(
+                [sys.executable, str(THEME_CLI), "--mode", "light", "--home", str(home)],
+                check=False,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            after_parser = configparser.ConfigParser(interpolation=None, strict=False)
+            after_parser.read_string(
+                (home / ".config" / "wayfire.ini").read_text(encoding="utf-8")
+            )
+            self.assertEqual(after_parser["animate"]["enabled_for"], enabled_for)
+
     def test_preserves_custom_outline_and_bevel_from_appearance_ini(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             home = self._make_fake_home(tmp)

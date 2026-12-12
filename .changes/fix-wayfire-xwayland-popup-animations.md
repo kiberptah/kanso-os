@@ -1,0 +1,1 @@
+Disable Wayfire open/close window animations for XWayland override-redirect (`x-or`) popups and menus by setting `[animate] enabled_for = type equals "toplevel"`, matching native Wayland `xdg_popup` behavior.
