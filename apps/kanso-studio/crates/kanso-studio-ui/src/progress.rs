@@ -7,13 +7,15 @@ use std::{
     rc::Rc,
 };
 
-// Normalized start, width and signed compression. The eighth power keeps
-// the squeeze near each turnaround and eases it out as the pulse accelerates.
+// Ease the width over the whole sweep so the reversal stays gentle.
 fn pulse(seconds: f64) -> (f64, f64, f64) {
     let position = -(seconds * TAU / 3.).cos();
-    let squeeze = position.signum() * position.powi(8);
-    let width = 0.32 - 0.15 * squeeze.abs();
-    ((position + 1.) * 0.5 * (1. - width), width, squeeze)
+    let width = 0.46 - 0.045 * position.powi(2);
+    (
+        (position + 1.) * 0.5 * (1. - width),
+        width,
+        position.powi(3),
+    )
 }
 
 fn paint(
@@ -41,18 +43,12 @@ fn paint(
         let x = h / 2. + (w - h) * start;
         let length = (w - h) * width;
         let shine = cairo::LinearGradient::new(x, 0., x + length, 0.);
-        // Gather the brightest part against the rounded end of the track.
-        let peak = 0.5 + 0.38 * squeeze;
-        let left = (-squeeze).max(0.);
-        let right = squeeze.max(0.);
+        // A single linear fade on each side of the moving peak.
+        let peak = 0.5 + 0.18 * squeeze;
         for (at, alpha) in [
-            (0., 0.82 * left),
-            (peak * 0.35, 0.14 + 0.76 * left),
-            (peak * 0.78, 0.78 + 0.2 * left),
+            (0., 0.45 * (-squeeze).max(0.)),
             (peak, 1.),
-            (peak + (1. - peak) * 0.22, 0.78 + 0.2 * right),
-            (peak + (1. - peak) * 0.65, 0.14 + 0.76 * right),
-            (1., 0.82 * right),
+            (1., 0.45 * squeeze.max(0.)),
         ] {
             shine.add_color_stop_rgba(at, rgb.0, rgb.1, rgb.2, alpha);
         }
@@ -203,10 +199,15 @@ mod tests {
         assert_eq!(narrow, end_width);
         assert!((right + end_width - 1.).abs() < 1e-9);
         assert!((center + wide / 2. - 0.5).abs() < 1e-9);
-        assert!(middle.abs() < 1e-9 && narrow < wide * 0.6);
+        assert!(middle.abs() < 1e-9);
+        assert!((wide - 0.46).abs() < 1e-9);
+        assert!((narrow - 0.415).abs() < 1e-9);
+        let mut previous = narrow;
         for frame in 0..=180 {
             let (x, width, _) = pulse(f64::from(frame) / 60.);
             assert!(x >= 0. && x + width <= 1.);
+            assert!((width - previous).abs() < 0.002, "abrupt compression");
+            previous = width;
         }
     }
 }
