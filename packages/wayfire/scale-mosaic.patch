@@ -3829,7 +3829,7 @@ index 00000000..c9297871
 +    friend class scale_workspace_selector_node_t;
 +};
 diff --git a/plugins/scale/scale.cpp b/plugins/scale/scale.cpp
-index c9e2d16b..eb436941 100644
+index c9e2d16b..981274fc 100644
 --- a/plugins/scale/scale.cpp
 +++ b/plugins/scale/scale.cpp
 @@ -1,9 +1,12 @@
@@ -5227,9 +5227,7 @@ index c9e2d16b..eb436941 100644
          for (auto& e : scale_data)
          {
              auto view = e.first;
-@@ -694,6 +1549,11 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
-                 continue;
-             }
+@@ -696,14 +1551,23 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
  
 +            if (drag_helper->view && wf::find_topmost_parent(view) == drag_helper->view)
 +            {
@@ -5239,7 +5237,29 @@ index c9e2d16b..eb436941 100644
              if (view_data.fade_animation.running() ||
                  view_data.animation.scale_animation.running())
              {
-@@ -729,17 +1589,22 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
+                 view->get_transformed_node()->begin_transform_update();
+-                view_data.transformer->scale_x =
+-                    view_data.animation.scale_animation.scale_x;
+-                view_data.transformer->scale_y =
+-                    view_data.animation.scale_animation.scale_y;
+-                view_data.transformer->translation_x =
+-                    view_data.animation.scale_animation.translation_x;
+-                view_data.transformer->translation_y =
+-                    view_data.animation.scale_animation.translation_y;
++                // Timed transitions read the clock independently. Sample once so
++                // size and position cannot straddle a millisecond boundary.
++                const auto& motion = view_data.animation.scale_animation;
++                const auto sample = [progress = motion.progress()] (const transition_t& axis)
++                {
++                    return (1.0 - progress) * axis.start + progress * axis.end;
++                };
++
++                view_data.transformer->scale_x = sample(motion.scale_x);
++                view_data.transformer->scale_y = sample(motion.scale_y);
++                view_data.transformer->translation_x = sample(motion.translation_x);
++                view_data.transformer->translation_y = sample(motion.translation_y);
+                 view_data.transformer->alpha = view_data.fade_animation;
+@@ -729,17 +1593,22 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
              (include_minimized ? 0 : wf::WSET_EXCLUDE_MINIMIZED) | wf::WSET_MAPPED_ONLY);
      }
  
@@ -5268,7 +5288,7 @@ index c9e2d16b..eb436941 100644
              {
                  views.push_back(view);
              }
-@@ -748,33 +1613,132 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
+@@ -748,33 +1617,132 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
          return views;
      }
  
@@ -5411,7 +5431,7 @@ index c9e2d16b..eb436941 100644
      /* Convenience assignment function */
      void setup_view_transform(view_scale_data& view_data,
          double scale_x,
-@@ -871,192 +1835,638 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
+@@ -871,192 +1839,640 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
          scale_filter_signal signal(views, filtered_views);
          output->emit(&signal);
  
@@ -6075,8 +6095,11 @@ index c9e2d16b..eb436941 100644
 +            show_title.set_animating(true);
 +        }
 +
++        // Snapped views are already in place. Sample animated views in pre_hook
++        // once per frame, even when laying out several workspaces together.
          set_hook();
-         transform_views();
+-        transform_views();
++        output->render->schedule_redraw();
      }
  
 +    /* Lay out a single workspace's mosaic inside its own workspace-shifted workarea.
@@ -6175,7 +6198,7 @@ index c9e2d16b..eb436941 100644
      /* Called when adding or removing a group of views to be scaled,
       * in this case between views on all workspaces and views on the
       * current workspace */
-@@ -1067,119 +2477,275 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
+@@ -1067,119 +2483,275 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
              return;
          }
  
@@ -6507,7 +6530,7 @@ index c9e2d16b..eb436941 100644
          } else if (include_minimized && scale_data.count(ev->view))
          {
              if (!scale_data.at(ev->view).was_minimized)
-@@ -1190,6 +2756,8 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
+@@ -1190,6 +2762,8 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
  
              fade_out(ev->view);
          }
@@ -6516,7 +6539,7 @@ index c9e2d16b..eb436941 100644
      };
  
      /* View unmapped */
-@@ -1218,7 +2786,7 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
+@@ -1218,7 +2792,7 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
  
          for (auto v : views)
          {
@@ -6525,7 +6548,7 @@ index c9e2d16b..eb436941 100644
                  v->get_keyboard_focus_surface())
              {
                  next_focus = v;
-@@ -1229,9 +2797,33 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
+@@ -1229,9 +2803,33 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
          wf::get_core().default_wm->focus_raise_view(next_focus);
      }
  
@@ -6559,7 +6582,7 @@ index c9e2d16b..eb436941 100644
          for (auto& e : scale_data)
          {
              if (e.second.fade_animation.running() ||
-@@ -1255,6 +2847,11 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
+@@ -1255,6 +2853,11 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
      {
          bool running = animation_running();
  
@@ -6571,7 +6594,7 @@ index c9e2d16b..eb436941 100644
          if (running)
          {
              output->render->schedule_redraw();
-@@ -1279,31 +2876,184 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
+@@ -1279,31 +2882,184 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
          if ((ev->focus_output == output) && can_handle_drag())
          {
              grab->set_wants_raw_input(true);
@@ -6762,7 +6785,7 @@ index c9e2d16b..eb436941 100644
      };
  
      wf::signal::connection_t<wf::move_drag::snap_off_signal> on_drag_snap_off = [=] (auto)
-@@ -1325,13 +3075,16 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
+@@ -1325,13 +3081,16 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
          }
  
          auto views = get_views();
@@ -6781,7 +6804,7 @@ index c9e2d16b..eb436941 100644
  
          auto active_view = wf::get_active_view_for_output(output);
          if (active_view)
-@@ -1348,63 +3101,200 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
+@@ -1348,63 +3107,200 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
              current_focus_view = nullptr;
          }
  
@@ -6991,7 +7014,7 @@ index c9e2d16b..eb436941 100644
              }
          }
  
-@@ -1423,6 +3313,8 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
+@@ -1423,6 +3319,8 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
      /* Completely end scale, including animation */
      void finalize()
      {
@@ -7000,7 +7023,7 @@ index c9e2d16b..eb436941 100644
          if (active)
          {
              /* only emit the signal if deactivate() was not called before */
-@@ -1431,21 +3323,45 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
+@@ -1431,21 +3329,45 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
  
              if (drag_helper->view)
              {
@@ -7046,7 +7069,7 @@ index c9e2d16b..eb436941 100644
          output->deactivate_plugin(&grab_interface);
  
          wf::scene::update(wf::get_core().scene(),
-@@ -1482,6 +3398,7 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
+@@ -1482,6 +3404,7 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
      void fini() override
      {
          finalize();

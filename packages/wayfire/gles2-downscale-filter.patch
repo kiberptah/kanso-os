@@ -369,11 +369,19 @@ index 95a6a0a7..65ac7601 100644
  R"(#version 100
  varying highp vec2 uvpos;
 diff --git a/src/view/view-3d.cpp b/src/view/view-3d.cpp
-index a2e6b77d..dc4bedbf 100644
+index a2e6b77d..9920cd73 100644
 --- a/src/view/view-3d.cpp
 +++ b/src/view/view-3d.cpp
-@@ -262,10 +262,25 @@ class view_2d_render_instance_t :
+@@ -261,11 +261,33 @@ class view_2d_render_instance_t :
+     void render(const wf::scene::render_instruction_t& data) override
      {
++        // Scale lays out other workspaces too. Avoid producing a texture
++        // when this transformed view contributes no pixels to the repaint.
++        if (data.damage.empty())
++        {
++            return;
++        }
++
          if (std::abs(self->get_angle()) < 1e-3)
          {
 -            // No rotation, we can use render-agnostic functions.

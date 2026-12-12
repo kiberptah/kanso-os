@@ -45,6 +45,8 @@ class TestScaleMosaicConfigAndPatch(unittest.TestCase):
 
         self.assertEqual(scale_keys.get("toggle"), "<super> KEY_TAB")
         self.assertEqual(scale_keys.get("layout_mode"), "mosaic")
+        # A finite initial slope avoids the large opening step of circle easing.
+        self.assertEqual(scale_keys.get("duration"), "240ms cubic-bezier 0.25 0.2 0.4 1")
         self.assertEqual(scale_keys.get("include_minimized"), "true")
         self.assertEqual(scale_keys.get("allow_zoom"), "false")
         self.assertEqual(scale_keys.get("click_empty_close"), "true")
@@ -89,6 +91,15 @@ class TestScaleMosaicConfigAndPatch(unittest.TestCase):
         # Skip empty-damage render instructions on scale title/ring overlays.
         self.assertIn("auto our_damage = damage & bbox;", patch_text)
         self.assertIn("if (our_damage.empty())", patch_text)
+
+        # Layout queues a redraw. Only the frame hook should advance moving views.
+        patched = "\n".join(line[1:] for line in patch_text.splitlines() if line.startswith(("+", " ")))
+        layout = patched.split("void apply_planned_slots(", 1)[1].split("void layout_workspace(", 1)[0]
+        self.assertIn("output->render->schedule_redraw();", layout)
+        self.assertNotIn("transform_views();", layout)
+        self.assertEqual(patched.count("progress = motion.progress()"), 1)
+        for axis in ("scale_x", "scale_y", "translation_x", "translation_y"):
+            self.assertIn(f"->{axis} = sample(motion.{axis});", patched)
 
         # Workspace schematic selector defaults to bottom_right and supports all 8 corner/edge anchors.
         self.assertIn('name="workspace_selector_position"', patch_text)
@@ -160,6 +171,10 @@ class TestScaleMosaicConfigAndPatch(unittest.TestCase):
         self.assertIn("render_downscaled_texture", patch_text)
         self.assertIn("src/view/view-3d.cpp", patch_text)
         self.assertIn("plugins/common/workspace-wall.cpp", patch_text)
+        render = patch_text.split("+++ b/src/view/view-3d.cpp", 1)[1]
+        additions = "\n".join(line[1:] for line in render.splitlines() if line.startswith("+"))
+        before_texture = additions.split("this->get_texture(", 1)[0]
+        self.assertRegex(before_texture, r"if \(data\.damage\.empty\(\)\)\s*\{\s*return;")
 
     def test_theme_toggle_syncs_scale_colors_and_custom_accent(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
