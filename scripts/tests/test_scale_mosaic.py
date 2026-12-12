@@ -61,6 +61,25 @@ class TestScaleMosaicConfigAndPatch(unittest.TestCase):
         self.assertEqual(scale_keys.get("close_hover_color"), "0.882 0.114 0.282 0.940")
         self.assertIn("backdrop_color", scale_keys)
 
+    def test_mosaic_direction_keys_are_local_and_reuse_vswitch(self) -> None:
+        ini = (REPO_ROOT / "configs/skel/.config/wayfire.ini").read_text(encoding="utf-8")
+        scale = ini.split("[scale]\n", 1)[1].split("\n[", 1)[0].splitlines()
+        vswitch = ini.split("[vswitch]\n", 1)[1].split("\n[", 1)[0].splitlines()
+        patch = (REPO_ROOT / "packages/wayfire/scale-mosaic.patch").read_text(encoding="utf-8")
+        directions = {"left": (-1, 0), "right": (1, 0), "up": (0, -1), "down": (0, 1)}
+        for direction, (dx, dy) in directions.items():
+            with self.subTest(direction=direction):
+                key = f"KEY_{direction.upper()}"
+                option = f"workspace_{direction}"
+                self.assertIn(f"{option} = <super> {key}", scale)
+                self.assertIn(f"binding_{direction} = <ctrl> <super> {key}", vswitch)
+                self.assertIn(f'<option name="{option}" type="key">', patch)
+                self.assertIn(f'"scale/{option}"}}, {{{dx}, {dy}}}', patch)
+
+        self.assertIn("handle_dir(binding.direction, nullptr, false, user_cb)", patch)
+        self.assertIn("&focus->keyboard_interaction() != this", patch)
+        self.assertIn("ev->mode = wf::input_event_processing_mode_t::IGNORE;", patch)
+
     def test_wayfire_pkgbuild_wires_scale_mosaic_patch_with_valid_b2sum(self) -> None:
         patch_path = REPO_ROOT / "packages" / "wayfire" / "scale-mosaic.patch"
         pkgbuild_text = (REPO_ROOT / "packages" / "wayfire" / "PKGBUILD").read_text(
