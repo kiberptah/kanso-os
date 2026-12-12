@@ -39,9 +39,11 @@ text percentage to return to the original font size.
 
 ## Button layouts
 
-On Buttons compare primary actions in Dark and Light. A soft inset gradient
-deepens from rest to hover to press. The secondary button keeps its top
-bevel. Keyboard focus adds the short mark without hiding the gradient.
+Compare Apply and Cancel in Dark and Light. Both catch light along the
+top edge. Apply has a stronger fill and slightly heavier label. Hover
+lifts each button with a cast shadow and brightens Apply. Pressing sinks
+the face with an inset shadow. Disabled buttons stay flat. Keyboard
+focus adds the short mark without hiding the gradient.
 
 Open Button layouts with `--page layouts`. The mock scale starts at 125%
 with a pending 150% choice. Apply it, restore the default and cancel to

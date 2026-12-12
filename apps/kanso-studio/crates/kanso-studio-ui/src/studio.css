@@ -119,10 +119,12 @@ window.keyboard-focus switch.ku-switch:focus slider {
     box-shadow: 0 0 6px 3px @kanso_fg;
 }
 
-/* Turn the cursor sideways inside compact actions with shared gutters. */
-window.keyboard-focus button.ku-button:not(.gradient-sample):focus,
+/* Draw the mark over the primary face without replacing its gradient. */
+window.keyboard-focus button.ku-button.ku-primary:focus > label,
+button.ku-button.ku-primary.studio-focus-sample > label,
+window.keyboard-focus button.ku-button:not(.gradient-sample):not(.ku-primary):focus,
 window.keyboard-focus combobox button.combo:focus,
-button.ku-button.studio-focus-sample {
+button.ku-button.studio-focus-sample:not(.ku-primary) {
     background-image: linear-gradient(to right, transparent, currentColor 10%, currentColor 90%, transparent),
                       radial-gradient(ellipse closest-side, alpha(currentColor, 0.22), transparent);
     background-size: 22px 3px, 34px 11px;

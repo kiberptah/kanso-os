@@ -631,37 +631,44 @@ mod tests {
         window.remove(&window.child().unwrap());
     }
 
-    fn verify_primary_shading() {
+    fn verify_button_shading() {
         use gtk::cairo::{Context, Format, ImageSurface};
         use gtk::StateFlags as State;
-        let mut previous = 0;
-        for state in [
-            State::NORMAL,
-            State::PRELIGHT,
-            State::PRELIGHT | State::ACTIVE,
-        ] {
-            let apply = button("Apply", Action::Primary);
-            apply.set_state_flags(state, false);
-            let mut surface = ImageSurface::create(Format::ARgb32, 64, 36).unwrap();
+        let sample = |role, state| {
+            let control = button("Action", role);
+            control.set_state_flags(state, false);
+            // Leave room below the button for the cast shadow.
+            let mut surface = ImageSurface::create(Format::ARgb32, 64, 44).unwrap();
             let cr = Context::new(&surface).unwrap();
-            gtk::render_background(&apply.style_context(), &cr, 0., 0., 64., 36.);
+            gtk::render_background(&control.style_context(), &cr, 0., 0., 64., 36.);
             drop(cr);
             let stride = surface.stride() as usize;
             let pixels = surface.data().unwrap();
-            // Sample away from the rounded corners, just inside the top edge.
             let pixel = |y: usize| {
                 let offset = y * stride + 32 * 4;
                 &pixels[offset..offset + 4]
             };
-            assert_ne!(pixel(1), pixel(18), "missing primary shading in {state:?}");
             let intensity = |y| pixel(y).iter().map(|&v| i32::from(v)).sum::<i32>();
-            let depth = intensity(18) - intensity(1);
-            assert!(
-                depth > previous,
-                "primary shading did not deepen in {state:?}"
-            );
-            assert!(intensity(1) < intensity(4) && intensity(4) < intensity(18));
-            previous = depth;
+            (intensity(1), intensity(4), intensity(18), intensity(39))
+        };
+
+        for role in [Action::Primary, Action::Secondary] {
+            let rest = sample(role, State::NORMAL);
+            let hover = sample(role, State::PRELIGHT);
+            let (edge, upper, center, shadow) = sample(role, State::PRELIGHT | State::ACTIVE);
+            let (_, _, face, base_shadow) = rest;
+            let (_, _, lit, raised_shadow) = hover;
+            assert!(raised_shadow > base_shadow, "hover should lift the button");
+            assert_eq!(shadow, 0, "pressed buttons should lose the cast shadow");
+            if matches!(role, Action::Primary) {
+                for (top, below, middle, _) in [rest, hover] {
+                    assert!(top > below && below > middle, "missing top light");
+                }
+                assert!(lit > face && face > center, "unexpected primary brightness");
+                assert!(edge < upper && upper < center, "missing inset shading");
+            }
+            let (edge, upper, center, shadow) = sample(role, State::INSENSITIVE);
+            assert_eq!((edge, upper, shadow), (center, center, 0));
         }
     }
 
@@ -755,7 +762,7 @@ mod tests {
         pages::verify_mute();
         gradients::verify_interactions();
         gradients::verify_states(0.30);
-        verify_primary_shading();
+        verify_button_shading();
         let dark = preview.provider.borrow().clone().unwrap();
         let controls = modes(&preview);
         focus::verify_coverage(controls.upcast_ref());
@@ -766,7 +773,7 @@ mod tests {
         light.set_active(true);
         assert_eq!(preview.mode.get(), Mode::Light);
         gradients::verify_states(0.36);
-        verify_primary_shading();
+        verify_button_shading();
         let good = preview.provider.borrow().clone().unwrap();
         assert_ne!(dark, good);
         preview.editor.set_text("button { bad-attribute: 123; }");

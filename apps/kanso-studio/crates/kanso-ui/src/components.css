@@ -22,27 +22,53 @@ button.ku-button, list.ku-choices row {
 
 button.ku-button.ku-icon { min-width: 36px; padding: 0; }
 button.ku-button.ku-compact { min-height: 30px; padding: 0 10px; }
-button.ku-button.ku-secondary {
-    background-color: @kanso_hover;
-    box-shadow: inset 0 1px @kanso_top_bevel;
-}
 button.ku-button:hover, list.ku-choices row:hover { background-color: @kanso_hover; }
-button.ku-button.ku-secondary:hover { background-color: @kanso_pressed; }
 button.ku-button:active, list.ku-choices row:active {
     background-color: @kanso_pressed;
     box-shadow: inset 0 2px 3px @kanso_bg_recessed;
 }
+
+/* Both faces catch light at the top and sink only during a press. */
+button.ku-button.ku-secondary,
 button.ku-button.ku-primary {
-    color: @kanso_accent_fg;
-    background-color: @kanso_accent;
-    box-shadow: inset 0 2px 5px alpha(@kanso_shadow, 0.5);
     transition: background-color 120ms ease-out, box-shadow 100ms ease-out;
 }
-button.ku-button.ku-primary:hover { box-shadow: inset 0 3px 5px @kanso_shadow; }
-button.ku-button.ku-primary:active { box-shadow: inset 0 5px 9px alpha(@kanso_shadow, 1.55); }
+button.ku-button.ku-secondary {
+    background-color: @kanso_hover;
+    box-shadow: inset 0 1px @kanso_top_bevel;
+}
+button.ku-button.ku-secondary:hover {
+    background-color: @kanso_pressed;
+    box-shadow: inset 0 1px @kanso_top_bevel, 0 2px 5px @kanso_shadow;
+}
+button.ku-button.ku-secondary:active {
+    background-color: @kanso_pressed;
+    box-shadow: inset 0 3px 5px @kanso_shadow;
+}
+button.ku-button.ku-primary {
+    color: @kanso_accent_fg;
+    font-weight: 600;
+    background-color: @kanso_accent;
+    background-image: linear-gradient(to bottom, alpha(white, 0.13), alpha(white, 0) 60%,
+                                      alpha(black, 0) 60%, alpha(black, 0.055));
+    box-shadow: inset 0 1px alpha(white, 0.26), 0 1px 3px alpha(@kanso_shadow, 0.65);
+}
+button.ku-button.ku-primary:hover {
+    background-color: mix(@kanso_accent, white, 0.14);
+    background-image: linear-gradient(to bottom, alpha(white, 0.18), alpha(white, 0) 75%);
+    box-shadow: inset 0 1px alpha(white, 0.38), 0 3px 7px @kanso_shadow;
+}
+button.ku-button.ku-primary:active {
+    background-color: mix(@kanso_accent, black, 0.11);
+    background-image: none;
+    box-shadow: inset 0 3px 5px @kanso_shadow;
+}
 button.ku-button.ku-destructive { color: @kanso_urgent; background-color: @kanso_urgent_subtle; }
 button.ku-button.ku-destructive:hover { background-color: @kanso_urgent_hover; }
+button.ku-button.ku-primary:disabled,
+button.ku-button.ku-secondary:disabled,
 button.ku-button:disabled {
+    background-image: none;
     color: @kanso_fg_disabled;
     background-color: @kanso_control_bg;
     box-shadow: none;
