@@ -303,6 +303,7 @@ pub fn filter_and_sort_views(
         output_by_id.entry(f.id).or_insert(f);
     }
 
+    let mut parents = HashMap::new();
     let mut entries = Vec::new();
     for v in arr {
         let view_type = v.get("type").and_then(Value::as_str).unwrap_or("");
@@ -386,6 +387,9 @@ pub fn filter_and_sort_views(
             }
         }
 
+        if let Some(parent) = v.get("parent").and_then(Value::as_i64).filter(|p| *p >= 0) {
+            parents.insert(id, parent);
+        }
         entries.push(WindowEntry {
             id,
             app_id,
@@ -402,6 +406,31 @@ pub fn filter_and_sort_views(
             icon_name: None,
         });
     }
+
+    // Resolve only within the filtered list so an unavailable owner cannot
+    // hide a switchable dialog. Preserve the root's identity for actions.
+    let indices: HashMap<_, _> = entries.iter().enumerate().map(|(i, e)| (e.id, i)).collect();
+    let mut children = std::collections::HashSet::new();
+    for (id, &index) in &indices {
+        let mut root = index;
+        // Bound traversal even for malformed cyclic IPC data.
+        for _ in 0..=parents.len() {
+            match parents.get(&entries[root].id).and_then(|p| indices.get(p)) {
+                Some(&next) => root = next,
+                None => {
+                    if root != index {
+                        entries[root].activated |= entries[index].activated;
+                        entries[root].last_focus_timestamp = entries[root]
+                            .last_focus_timestamp
+                            .max(entries[index].last_focus_timestamp);
+                        children.insert(*id);
+                    }
+                    break;
+                }
+            }
+        }
+    }
+    entries.retain(|entry| !children.contains(&entry.id));
 
     // MRU ordering: currently active window first, then highest last-focus-timestamp, then id desc.
     entries.sort_by(|a, b| {
@@ -436,6 +465,28 @@ mod tests {
             height: 1080.0,
             wset_index: 1,
         }]
+    }
+
+    #[test]
+    fn groups_nested_dialogs_without_merging_independent_windows() {
+        let mut views = json!([
+            {"id": 3, "parent": 2, "activated": true, "last-focus-timestamp": 42},
+            {"id": 2, "parent": 1}, {"id": 1, "parent": -1},
+            {"id": 4, "parent": 99}, {"id": 5, "parent": 6}, {"id": 6, "parent": 5}
+        ]);
+        for view in views.as_array_mut().unwrap() {
+            view["app-id"] = json!("same");
+            view["type"] = json!("toplevel");
+            view["role"] = json!("toplevel");
+            view["mapped"] = json!(true);
+        }
+        let entries = filter_and_sort_views(&views, None, &[], WorkspaceFilter::All, true);
+        assert_eq!(
+            entries.iter().map(|e| e.id).collect::<Vec<_>>(),
+            [1, 6, 5, 4]
+        );
+        assert!(entries[0].activated);
+        assert_eq!(entries[0].last_focus_timestamp, 42);
     }
 
     #[test]

@@ -176,7 +176,7 @@
 
 pkgname=sfwbar
 pkgver=1.0_beta17
-pkgrel=1.110
+pkgrel=1.111
 pkgdesc='S* Floating Window taskBar with Kanso OS live drag-reorder, hover window previews, and pinned apps'
 arch=('x86_64')
 url='https://github.com/LBCrion/sfwbar'
@@ -252,6 +252,7 @@ source=(
   'live-appearance-tokens.patch'
   'live-shell-geometry.patch'
   'shell-outline-token.patch'
+  'preview-tree.patch'
 )
 sha256sums=(
   'a4915bc7dd0873c45d0d6b01b070e39a91fd16cfadf730d6a9e48db68a8cd09e'
@@ -299,6 +300,7 @@ sha256sums=(
   'd18c5599cb915612710bc392e431df8c3c3a1f3279f3ce5c5ab6b3791be09382'
   'd4f9adf7b4dcd6007d8fd873fdad02fc9d7281bfbdbaa2b5679eabcacecf5bb6'
   'c450d0e6a1c1914f1eda77cf564a06be98849a130c1449497b477a44e8febb23'
+  '3953995252a74e2b59991f1919a76187d7c11ec6176bd48c92cd3fc69240eff6'
 )
 
 prepare() {
@@ -348,6 +350,7 @@ prepare() {
   patch -Np1 -i "${srcdir}/live-appearance-tokens.patch"
   patch -Np1 -i "${srcdir}/live-shell-geometry.patch"
   patch -Np1 -i "${srcdir}/shell-outline-token.patch"
+  patch -Np1 -i "${srcdir}/preview-tree.patch"
 }
 
 build() {
@@ -355,6 +358,12 @@ build() {
     -Dbuild-docs=disabled \
     -Dbsdctl=disabled
   meson compile -C build
+}
+
+check() {
+  cd "${pkgname}-${pkgver}"
+  cc preview-tree-test.c -o preview-tree-test $(pkg-config --cflags --libs glib-2.0)
+  ./preview-tree-test
 }
 
 package() {

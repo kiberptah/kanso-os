@@ -8,6 +8,9 @@
 
 ## 1. Design Principles & Architecture
 
+Both layouts list one entry per eligible Wayfire parent tree. A focused dialog contributes its active state and most recent focus time to the root. Independent windows of the same application remain separate. Verify with a nested dialog and a second document in the same application using `kanso-switcher list`.
+
+
 1. **Dual Switchable Layouts (Vertical List Default, Instantly Revertable to Horizontal Strip):**
    * **Vertical List (`layout_mode = "vertical"`, default):** Displays open windows in a centered, fixed-width Acrylic vertical list ordered by Most-Recently-Used (`last-focus-timestamp` from Wayfire IPC). Each row shows `[resolved XDG/GTK app icon (72×72px, 2× horizontal icon size)] — [live rounded preview (72×72px, matching icon size)] — [left-aligned window title on a locked primary-font baseline]`. Total panel height is capped at `<= 50%` of active monitor vertical resolution; when open windows overflow, top/bottom Up/Down arrow bars with hidden-item counts and gradual edge gradient fades engage smoothly.
    * **Classic Horizontal Strip (`layout_mode = "horizontal"`):** Preserves the original centered horizontal rounded-preview strip with app icons underneath, selected-window caption, side scroll arrows with counts, and left/right edge fade.

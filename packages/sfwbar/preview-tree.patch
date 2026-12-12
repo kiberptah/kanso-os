@@ -1,0 +1,443 @@
+--- a/src/gui/winpreview.c
++++ b/src/gui/winpreview.c
+@@ -23,6 +23,7 @@
+ #include "gui/winpreview.h"
+ #include "gui/winpreview-gl.h"
+ #include "ipc/ext-capture.h"
++#include "ipc/wayfire-workspaces.h"
+ #include "vm/vm.h"
+ 
+ #define WINPREVIEW_DEFAULT_W 200
+@@ -38,7 +39,16 @@
+ #define WINPREVIEW_HANDOFF_TIMEOUT_MS 200
+ #define WINPREVIEW_REVEAL_TIMEOUT_MS 120
+ 
++typedef struct {
++  struct _preview_card *card;
++  preview_view_t view;
++  ext_capture_session_t *capture;
++  cairo_surface_t *surface;
++} preview_child_t;
++
+ typedef struct _preview_card {
++  preview_view_t root;
++  GList *children;
+   gpointer win_uid;
+   gboolean orig_minimized;
+   gboolean gl_failed;
+@@ -218,6 +228,16 @@
+   wl_frame_stop = FALSE;
+ }
+ 
++static gboolean preview_card_contains ( preview_card_t *card, gpointer uid )
++{
++  if(card->win_uid == uid)
++    return TRUE;
++  for(GList *it = card->children; it; it = it->next)
++    if(((preview_child_t *)it->data)->view.uid == uid)
++      return TRUE;
++  return FALSE;
++}
++
+ static void winpreview_set_focused_card_uid ( gpointer focused_uid )
+ {
+   GList *iter;
+@@ -226,7 +246,7 @@
+     preview_card_t *card = iter->data;
+     if(card && card->card_box)
+       css_set_class(card->card_box, "focused",
+-          focused_uid != NULL && card->win_uid == focused_uid);
++          focused_uid != NULL && preview_card_contains(card, focused_uid));
+   }
+   if(preview_box)
+     gtk_widget_queue_draw(preview_box);
+@@ -431,6 +451,16 @@
+   }
+ }
+ 
++static void preview_child_free ( gpointer data )
++{
++  preview_child_t *child = data;
++  if(child->capture)
++    ext_capture_stop(child->capture);
++  if(child->surface)
++    cairo_surface_destroy(child->surface);
++  g_free(child);
++}
++
+ static void preview_card_free ( preview_card_t *card )
+ {
+   if(!card)
+@@ -459,6 +489,7 @@
+     cairo_surface_destroy(card->gl_snapshot);
+     card->gl_snapshot = NULL;
+   }
++  g_list_free_full(card->children, preview_child_free);
+   g_free(card);
+ }
+ 
+@@ -707,6 +738,12 @@
+     preview_card_t *card = iter->data;
+     if(!card || !card->capture)
+       continue;
++    for(GList *it = card->children; it; it = it->next)
++    {
++      preview_child_t *child = it->data;
++      if(child->capture && !child->surface)
++        return FALSE;
++    }
+     if(!card->gl_snapshot && !card->surface && !card->reveal_done)
+       return FALSE;
+   }
+@@ -1804,7 +1841,7 @@
+       continue;
+     if(card->card_box)
+       css_set_class(card->card_box, "focused",
+-          focused_uid != NULL && card->win_uid == focused_uid);
++          focused_uid != NULL && preview_card_contains(card, focused_uid));
+     if(card->win_uid == win->uid)
+     {
+       if(card->title_lbl && win->title &&
+@@ -1864,6 +1901,18 @@
+   for(iter = active_cards; iter; iter = g_list_next(iter))
+   {
+     preview_card_t *card = iter->data;
++    for(GList *it = card->children; it; it = it->next)
++    {
++      preview_child_t *child = it->data;
++      if(child->view.uid == win->uid)
++      {
++        card->children = g_list_delete_link(card->children, it);
++        preview_child_free(child);
++        if(card->thumb_area)
++          gtk_widget_queue_draw(card->thumb_area);
++        return;
++      }
++    }
+     if(card->win_uid == win->uid)
+     {
+       active_cards = g_list_remove(active_cards, card);
+@@ -2541,6 +2590,43 @@
+   return TRUE;
+ }
+ 
++static void preview_paint_layer ( cairo_t *cr, const preview_view_t *view,
++    cairo_surface_t *surface )
++{
++  if(!surface)
++    return;
++  cairo_save(cr);
++  cairo_translate(cr, view->x, view->y);
++  cairo_scale(cr, view->w / cairo_image_surface_get_width(surface),
++      view->h / cairo_image_surface_get_height(surface));
++  cairo_set_source_surface(cr, surface, 0, 0);
++  cairo_pattern_set_filter(cairo_get_source(cr), CAIRO_FILTER_BEST);
++  cairo_paint(cr);
++  cairo_restore(cr);
++}
++
++static void preview_paint_tree ( cairo_t *cr, preview_card_t *card,
++    gint x, gint y, gint w, gint h )
++{
++  preview_view_t box = card->root;
++  for(GList *it = card->children; it; it = it->next)
++  {
++    preview_child_t *child = it->data;
++    if(child->surface)
++      preview_extend_bounds(&box, &child->view);
++  }
++  gdouble scale = MIN(w / box.w, h / box.h);
++  cairo_translate(cr, x + (w - box.w * scale) / 2, y + (h - box.h * scale) / 2);
++  cairo_scale(cr, scale, scale);
++  cairo_translate(cr, -box.x, -box.y);
++  preview_paint_layer(cr, &card->root, card->surface);
++  for(GList *it = card->children; it; it = it->next)
++  {
++    preview_child_t *child = it->data;
++    preview_paint_layer(cr, &child->view, child->surface);
++  }
++}
++
+ static gboolean preview_thumb_draw_cb ( GtkWidget *area, cairo_t *cr,
+     gpointer data )
+ {
+@@ -2614,7 +2700,9 @@
+   cairo_set_source_rgba(cr, 0.08, 0.08, 0.08, 0.45);
+   cairo_paint(cr);
+ 
+-  if(card->surface)
++  if(card->children)
++    preview_paint_tree(cr, card, tx, ty, aw, ah);
++  else if(card->surface)
+   {
+     gint sw = cairo_image_surface_get_width(card->surface);
+     gint sh = cairo_image_surface_get_height(card->surface);
+@@ -2896,7 +2984,7 @@
+   }
+ }
+ 
+-static void winpreview_add_card ( window_t *win )
++static void winpreview_add_card ( window_t *win, GArray *family )
+ {
+   preview_card_t *card;
+   GtkWidget *header, *icon, *close_btn, *close_img;
+@@ -2905,6 +2993,18 @@
+ 
+   card = g_malloc0(sizeof(*card));
+   card->win_uid = win->uid;
++  if(family && family->len > 1)
++  {
++    g_array_sort(family, preview_stack_order);
++    card->root = g_array_index(family, preview_view_t, 0);
++    for(guint i = 1; i < family->len; i++)
++    {
++      preview_child_t *child = g_new0(preview_child_t, 1);
++      child->view = g_array_index(family, preview_view_t, i);
++      child->card = card;
++      card->children = g_list_append(card->children, child);
++    }
++  }
+   card->orig_minimized = ((win->state & WS_MINIMIZED) != 0);
+ 
+   card->event_box = gtk_event_box_new();
+@@ -2915,7 +3015,7 @@
+   gtk_style_context_add_provider(gtk_widget_get_style_context(card->card_box),
+       GTK_STYLE_PROVIDER(winpreview_card_reset_provider()),
+       GTK_STYLE_PROVIDER_PRIORITY_USER + 1);
+-  if(wintree_is_focused(win->uid))
++  if(preview_card_contains(card, wintree_get_focus()))
+     css_set_class(card->card_box, "focused", TRUE);
+   if(win->state & WS_MINIMIZED)
+     css_set_class(card->card_box, "minimized", TRUE);
+@@ -3009,7 +3109,8 @@
+   {
+     card->thumb_w = thumb_w;
+     card->thumb_h = thumb_h;
+-    if(ext_capture_dmabuf_is_available() && winpreview_gl_is_available())
++    /* A single EGL subsurface would cover the composited child frames. */
++    if(!card->children && ext_capture_dmabuf_is_available() && winpreview_gl_is_available())
+     {
+       card->gl_view = winpreview_gl_view_new();
+       if(card->gl_view)
+@@ -3019,6 +3120,18 @@
+   }
+ }
+ 
++static void preview_child_frame_cb ( cairo_surface_t *thumb, gpointer data )
++{
++  preview_child_t *child = data;
++  if(child->surface)
++    cairo_surface_destroy(child->surface);
++  child->surface = cairo_surface_reference(thumb);
++  if(reveal_pending)
++    winpreview_check_reveal_ready();
++  else if(child->card->thumb_area)
++    gtk_widget_queue_draw(child->card->thumb_area);
++}
++
+ static void winpreview_start_captures ( void )
+ {
+   GList *iter;
+@@ -3053,6 +3166,13 @@
+         preview_card_frame_cb,
+         card->gl_view ? preview_card_dmabuf_cb : NULL,
+         card);
++    for(GList *it = card->children; it; it = it->next)
++    {
++      preview_child_t *child = it->data;
++      if(!child->capture)
++        child->capture = ext_capture_start(wintree_from_id(child->view.uid),
++            tw * scale_factor, th * scale_factor, preview_child_frame_cb, NULL, child);
++    }
+   }
+ }
+ 
+@@ -3237,14 +3357,39 @@
+       (dir == GTK_POS_LEFT || dir == GTK_POS_RIGHT) ?
+       GTK_ORIENTATION_VERTICAL : GTK_ORIENTATION_HORIZONTAL);
+ 
++  /* Resolve at presentation time, after the hover delay. Unknown windows
++   * keep their own cards if the Wayfire tracker is unavailable. */
++  GArray *views = wayfire_preview_views();
++  GHashTable *roots = g_hash_table_new(g_direct_hash, g_direct_equal);
++  GHashTable *families = g_hash_table_new_full(g_direct_hash, g_direct_equal,
++      NULL, (GDestroyNotify)g_array_unref);
++  for(guint i = 0; i < views->len; i++)
++  {
++    preview_view_t *view = &g_array_index(views, preview_view_t, i);
++    gpointer root = preview_root(views, view)->uid;
++    GArray *family = g_hash_table_lookup(families, root);
++    if(!family)
++    {
++      family = g_array_new(FALSE, FALSE, sizeof(preview_view_t));
++      g_hash_table_insert(families, root, family);
++    }
++    g_hash_table_insert(roots, view->uid, root);
++    g_array_append_val(family, *view);
++  }
++  GHashTable *shown = g_hash_table_new(g_direct_hash, g_direct_equal);
+   for(iter = uids; iter; iter = g_list_next(iter))
+   {
+-    window_t *win = wintree_from_id(iter->data);
+-    if(!win)
++    gpointer root = g_hash_table_lookup(roots, iter->data);
++    window_t *win = wintree_from_id(root ? root : iter->data);
++    if(!win || !g_hash_table_add(shown, win->uid))
+       continue;
+-    winpreview_add_card(win);
++    winpreview_add_card(win, g_hash_table_lookup(families, win->uid));
+     built++;
+   }
++  g_hash_table_unref(shown);
++  g_hash_table_unref(families);
++  g_hash_table_unref(roots);
++  g_array_unref(views);
+ 
+   if(built == 0)
+   {
+--- a/src/ipc/wayfire-workspaces.c
++++ b/src/ipc/wayfire-workspaces.c
+@@ -58,6 +58,8 @@
+ } wf_ws_wset_t;
+ 
+ typedef struct _wf_ws_view {
++  gint parent;
++  gint64 focus;
+   gint id;
+   gint wset_index;
+   gint output_id;
+@@ -753,6 +755,7 @@
+       return NULL;
+     v = g_malloc0(sizeof(*v));
+     v->id = id;
++    v->parent = -1;
+     v->wset_index = -1;
+     v->output_id = -1;
+     wf_views = g_list_append(wf_views, v);
+@@ -787,6 +790,8 @@
+   v->minimized = json_bool_by_name(json, "minimized", v->minimized);
+   v->fullscreen = json_bool_by_name(json, "fullscreen", v->fullscreen);
+   v->maximized = (json_int_by_name(json, "tiled-edges", 0) == 15);
++  v->parent = (gint)json_int_by_name(json, "parent", v->parent);
++  v->focus = json_int_by_name(json, "last-focus-timestamp", v->focus);
+   v->activated = json_bool_by_name(json, "activated", v->activated);
+ 
+   if((json_object_object_get_ex(json, "geometry", &geo) ||
+@@ -2469,3 +2474,18 @@
+   wf_ws_apply_to_wintree();
+   wf_ws_notify_change();
+ }
++
++GArray *wayfire_preview_views ( void )
++{
++  GArray *views = g_array_new(FALSE, FALSE, sizeof(preview_view_t));
++  for(GList *it = wf_views; it; it = it->next)
++  {
++    wf_ws_view_t *v = it->data;
++    if(!v->bound_uid || !wintree_from_id(v->bound_uid) || v->w <= 0 || v->h <= 0)
++      continue;
++    preview_view_t item = { v->bound_uid, v->id, v->parent, v->focus,
++        v->x, v->y, v->w, v->h, 0 };
++    g_array_append_val(views, item);
++  }
++  return views;
++}
+--- a/src/ipc/wayfire-workspaces.h
++++ b/src/ipc/wayfire-workspaces.h
+@@ -2,6 +2,9 @@
+ #define __WAYFIRE_WORKSPACES_H__
+ 
+ #include <glib.h>
++#include "ipc/preview-tree.h"
++
++GArray *wayfire_preview_views ( void );
+ 
+ typedef struct _wf_ws_window_rect {
+   gint ws_x;
+--- /dev/null
++++ b/src/ipc/preview-tree.h
+@@ -0,0 +1,51 @@
++#pragma once
++
++#include <glib.h>
++
++/* Snapshot only: never retain pointers into the mutable Wayfire view list. */
++typedef struct {
++  gpointer uid;
++  gint id, parent;
++  gint64 focus;
++  gdouble x, y, w, h;
++  guint depth;
++} preview_view_t;
++
++static inline preview_view_t *preview_root ( GArray *views, preview_view_t *v )
++{
++  preview_view_t *root = v;
++  guint depth = 0;
++  while(root->parent >= 0)
++  {
++    guint i;
++    for(i = 0; i < views->len; i++)
++      if(g_array_index(views, preview_view_t, i).id == root->parent)
++        break;
++    if(i == views->len)
++      break;
++    if(++depth >= views->len)
++      return v; /* Invalid cycle: keep the original windows accessible. */
++    root = &g_array_index(views, preview_view_t, i);
++  }
++  v->depth = depth;
++  return root;
++}
++
++static inline gint preview_stack_order ( gconstpointer a, gconstpointer b )
++{
++  const preview_view_t *v = a, *w = b;
++  if(v->depth != w->depth)
++    return v->depth < w->depth ? -1 : 1;
++  return (v->focus > w->focus) - (v->focus < w->focus);
++}
++
++static inline void preview_extend_bounds ( preview_view_t *box,
++    const preview_view_t *v )
++{
++  gdouble right = MAX(box->x + box->w, v->x + v->w);
++  gdouble bottom = MAX(box->y + box->h, v->y + v->h);
++  box->x = MIN(box->x, v->x);
++  box->y = MIN(box->y, v->y);
++  box->w = right - box->x;
++  box->h = bottom - box->y;
++}
+--- /dev/null
++++ b/preview-tree-test.c
+@@ -0,0 +1,30 @@
++#include "src/ipc/preview-tree.h"
++
++int main ( void )
++{
++  preview_view_t input[] = {
++    { .id = 3, .parent = 2, .x = -20, .y = 80, .w = 50, .h = 60 },
++    { .id = 1, .parent = -1, .w = 100, .h = 100 },
++    { .id = 2, .parent = 1 },
++    { .id = 4, .parent = 99 },
++    { .id = 5, .parent = 6 },
++    { .id = 6, .parent = 5 }
++  };
++  GArray *views = g_array_new(FALSE, FALSE, sizeof(preview_view_t));
++  g_array_append_vals(views, input, G_N_ELEMENTS(input));
++  for(guint i = 0; i < views->len; i++)
++  {
++    preview_view_t *v = &g_array_index(views, preview_view_t, i);
++    g_assert_cmpint(preview_root(views, v)->id, ==, i < 3 ? 1 : v->id);
++  }
++  g_array_sort(views, preview_stack_order);
++  g_assert_cmpint(g_array_index(views, preview_view_t, 5).id, ==, 3);
++  preview_view_t box = input[1];
++  preview_extend_bounds(&box, &input[0]);
++  g_assert_cmpfloat(box.x, ==, -20);
++  g_assert_cmpfloat(box.y, ==, 0);
++  g_assert_cmpfloat(box.w, ==, 120);
++  g_assert_cmpfloat(box.h, ==, 140);
++  g_array_unref(views);
++  return 0;
++}
