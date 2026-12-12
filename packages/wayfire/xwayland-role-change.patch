@@ -1,0 +1,18 @@
+diff --git a/src/view/xwayland/xwayland-toplevel.cpp b/src/view/xwayland/xwayland-toplevel.cpp
+index 074d1ef..c10145c 100644
+--- a/src/view/xwayland/xwayland-toplevel.cpp
++++ b/src/view/xwayland/xwayland-toplevel.cpp
+@@ -238,7 +238,12 @@ void wf::xw::xwayland_toplevel_t::apply()
+     {
+         // Adjust for potential moves due to gravity
+         _pending = committed();
+-        reconfigure_xwayland_surface(true);
++        // Decoration transactions can run before Xwayland reports override-redirect.
++        // Never move an unmapped client to the default toplevel position.
++        if (_current.mapped)
++        {
++            reconfigure_xwayland_surface(true);
++        }
+     }
+ 
+     apply_pending_state();
