@@ -585,6 +585,39 @@ class AcrylicContextMenuTests(unittest.TestCase):
         self.assertIn("+      time_loc = newlocale(LC_TIME_MASK, disp_loc, (locale_t)0);", cal_patch)
         self.assertIn("+      prev_loc = uselocale(time_loc);", cal_patch)
 
+    def test_kawase_reuses_buffers_across_mosaic_sizes_and_pyramid_levels(self) -> None:
+        patch = (REPO_ROOT / "packages/wayfire/acrylic-kawase.patch").read_text(encoding="utf-8")
+        code = "\n".join(line[1:] for line in patch.splitlines() if line.startswith(("+", " ")))
+
+        # A changing window crop must not resize either buffer on every frame.
+        self.assertIn("result.allocate(degraded_size(wf::dimensions(source_box), degrade))", code)
+        self.assertRegex(
+            code, r'if \(algorithm_name != "kawase"\)\s*\{\s*out\.allocate\(\{width, height\}\);'
+        )
+        self.assertIn("glViewport(0, 0, width, height)", code)
+        pyramid = code.split("int blur_fb0(", 1)[1].split("int get_alignment()", 1)[0]
+        before, levels = pyramid.split("auto draw_level =", 1)
+        self.assertIn("fb[1].allocate(capacity);", before)
+        self.assertNotIn(".allocate(", levels)
+        self.assertIn("draw_level(0, i, i % 2);", levels)
+        self.assertIn("draw_level(1, i, 1 - i % 2);", levels)
+
+    def test_kawase_only_samples_written_pixels_in_reused_buffers(self) -> None:
+        patch = (REPO_ROOT / "packages/wayfire/acrylic-kawase.patch").read_text(encoding="utf-8")
+        code = "\n".join(line[1:] for line in patch.splitlines() if line.startswith(("+", " ")))
+
+        # Linear filtering needs the last texel's center, even on a 1px mip.
+        self.assertIn("(active.width - 0.5f) * u, (active.height - 0.5f) * v", code)
+        self.assertIn("min(pos * input_bounds.xy, input_bounds.zw)", code)
+        self.assertIn("min(uvpos[1] * bg_bounds.xy, bg_bounds.zw)", code)
+        self.assertIn('uniform4f("input_bounds", sample_bounds(input, capacity))', code)
+        self.assertIn("input = {w, h};", code)
+        self.assertIn('uniform4f("bg_bounds", sample_bounds(crop, fb[0].get_size()))', code)
+        # A docked popup shares just the active pre-panel crop.
+        copy = code.split("bool wf_blur_base::copy_prepared_blur_to(", 1)[1].split("return true;", 1)[0]
+        self.assertIn("const auto sz = crop_size(", copy)
+        self.assertIn("dst.allocate(sz)", copy)
+
     def test_blur_aligned_sample_extents_and_empty_damage_guard(self) -> None:
         patch = (REPO_ROOT / "packages/wayfire/acrylic-kawase.patch").read_text(encoding="utf-8")
         # Regular glass views must expand save_and_damage_region to copy_region's aligned

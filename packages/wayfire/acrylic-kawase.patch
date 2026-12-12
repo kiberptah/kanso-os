@@ -61,7 +61,7 @@ index 3df35188..03403f8f 100644
  		<option name="bokeh_offset" type="double">
  			<_short>Bokeh offset</_short>
 diff --git a/plugins/blur/blur-base.cpp b/plugins/blur/blur-base.cpp
-index 2d81bb02..2fa4cee5 100644
+index 2d81bb02..9425a0ef 100644
 --- a/plugins/blur/blur-base.cpp
 +++ b/plugins/blur/blur-base.cpp
 @@ -8,6 +8,46 @@
@@ -127,10 +127,11 @@ index 2d81bb02..2fa4cee5 100644
  })";
  
  static const char *blur_blend_fragment_shader =
-@@ -39,8 +81,20 @@ uniform float sat;
+@@ -39,8 +81,21 @@ uniform float sat;
  uniform float alpha_threshold;
  uniform float alpha_exponent;
  uniform sampler2D bg_texture;
++uniform vec4 bg_bounds;
 +uniform float noise_strength;
 +uniform float noise_luma_boost;
 +uniform float vibrancy;
@@ -148,7 +149,7 @@ index 2d81bb02..2fa4cee5 100644
  
  vec3 saturation(vec3 rgb, float adjustment)
  {
-@@ -50,14 +104,131 @@ vec3 saturation(vec3 rgb, float adjustment)
+@@ -50,14 +105,131 @@ vec3 saturation(vec3 rgb, float adjustment)
      return mix(intensity, rgb, adjustment);
  }
  
@@ -161,7 +162,8 @@ index 2d81bb02..2fa4cee5 100644
 +
  void main()
  {
-     vec4 bp = texture2D(bg_texture, uvpos[1]);
+-    vec4 bp = texture2D(bg_texture, uvpos[1]);
++    vec4 bp = texture2D(bg_texture, min(uvpos[1] * bg_bounds.xy, bg_bounds.zw));
      bp = vec4(saturation(bp.rgb, sat), bp.a);
      vec4 wp = get_pixel(uvpos[0]);
      float blur_alpha = clamp(wp.a / alpha_threshold, 0.0, 1.0);
@@ -282,7 +284,7 @@ index 2d81bb02..2fa4cee5 100644
  })";
  
  wf_blur_base::wf_blur_base(std::string name)
-@@ -82,20 +253,41 @@ wf_blur_base::wf_blur_base(std::string name)
+@@ -82,20 +254,41 @@ wf_blur_base::wf_blur_base(std::string name)
      this->degrade_opt.set_callback(options_changed);
      this->iterations_opt.set_callback(options_changed);
  
@@ -324,7 +326,7 @@ index 2d81bb02..2fa4cee5 100644
  }
  
  int wf_blur_base::calculate_blur_radius()
-@@ -103,6 +295,36 @@ int wf_blur_base::calculate_blur_radius()
+@@ -103,6 +296,36 @@ int wf_blur_base::calculate_blur_radius()
      return offset_opt * degrade_opt * std::max(1, (int)iterations_opt);
  }
  
@@ -361,8 +363,24 @@ index 2d81bb02..2fa4cee5 100644
  void wf_blur_base::render_iteration(wf::region_t blur_region,
      wf::auxilliary_buffer_t& in, wf::auxilliary_buffer_t& out,
      int width, int height)
-@@ -119,6 +341,10 @@ void wf_blur_base::render_iteration(wf::region_t blur_region,
+@@ -112,13 +335,25 @@ void wf_blur_base::render_iteration(wf::region_t blur_region,
+     width  = std::max(width, 1);
+     height = std::max(height, 1);
+ 
+-    out.allocate({width, height});
++    if (algorithm_name != "kawase")
++    {
++        out.allocate({width, height});
++    }
+ 
+     GLuint tex_id = wf::gles_texture_t::from_aux(in).tex_id;
+ 
      wf::gles::bind_render_buffer(out.get_renderbuffer());
++    if (algorithm_name == "kawase")
++    {
++        GL_CALL(glViewport(0, 0, width, height));
++    }
++
      GL_CALL(glActiveTexture(GL_TEXTURE0));
      GL_CALL(glBindTexture(GL_TEXTURE_2D, tex_id));
 +    GL_CALL(glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR));
@@ -372,31 +390,21 @@ index 2d81bb02..2fa4cee5 100644
      for (auto& b : blur_region)
      {
          wf::gles::scissor_render_buffer(out.get_renderbuffer(), wlr_box_from_pixman_box(b));
-@@ -136,23 +362,23 @@ static int round_up(int x, int mod)
+@@ -136,25 +371,39 @@ static int round_up(int x, int mod)
   * Calculate the smallest box which contains @box and whose x, y, width, height
   * are divisible by @degrade, and clamp that box to @bounds.
   */
 -static wlr_box sanitize(wlr_box box, int degrade, wlr_box bounds)
 +static wlr_box sanitize(wlr_box box, int align, wlr_box bounds)
  {
--    wlr_box out_box;
++    align = std::max(1, align);
++    box   = wf::clamp(box, bounds);
++
+     wlr_box out_box;
 -    out_box.x     = degrade * int(box.x / degrade);
 -    out_box.y     = degrade * int(box.y / degrade);
 -    out_box.width = round_up(box.width, degrade);
 -    out_box.height = round_up(box.height, degrade);
-+    align = std::max(1, align);
-+    box   = wf::clamp(box, bounds);
- 
--    if (out_box.x + out_box.width < box.x + box.width)
--    {
--        out_box.width += degrade;
--    }
--
--    if (out_box.y + out_box.height < box.y + box.height)
--    {
--        out_box.height += degrade;
--    }
-+    wlr_box out_box;
 +    int rel_x1 = box.x - bounds.x;
 +    int rel_y1 = box.y - bounds.y;
 +    int rel_x2 = (box.x + box.width) - bounds.x;
@@ -409,9 +417,34 @@ index 2d81bb02..2fa4cee5 100644
 +    out_box.width  = std::max(align, x2 - out_box.x);
 +    out_box.height = std::max(align, y2 - out_box.y);
  
-     return wf::clamp(out_box, bounds);
+-    if (out_box.x + out_box.width < box.x + box.width)
+-    {
+-        out_box.width += degrade;
+-    }
++    return wf::clamp(out_box, bounds);
++}
+ 
+-    if (out_box.y + out_box.height < box.y + box.height)
+-    {
+-        out_box.height += degrade;
+-    }
++static wf::dimensions_t degraded_size(wf::dimensions_t size, int degrade)
++{
++    degrade = std::max(1, degrade);
++    return {std::max(1, size.width / degrade), std::max(1, size.height / degrade)};
++}
+ 
+-    return wf::clamp(out_box, bounds);
++// Wayfire can cap allocations at workarounds/max_buffer_size. Use the same
++// actual crop for the initial blit, every blur level, panel copies and blending.
++static wf::dimensions_t crop_size(wf::dimensions_t size, int degrade, wf::dimensions_t capacity)
++{
++    const auto crop = degraded_size(size, degrade);
++    return {std::min(crop.width, capacity.width), std::min(crop.height, capacity.height)};
  }
-@@ -166,13 +392,16 @@ wlr_box wf_blur_base::copy_region(wf::auxilliary_buffer_t& result,
+ 
+ wlr_box wf_blur_base::copy_region(wf::auxilliary_buffer_t& result,
+@@ -166,13 +415,35 @@ wlr_box wf_blur_base::copy_region(wf::auxilliary_buffer_t& result,
      auto source_box =
          source.framebuffer_box_from_geometry_box(source.geometry);
  
@@ -420,35 +453,81 @@ index 2d81bb02..2fa4cee5 100644
 -    subbox = sanitize(subbox, degrade_opt, source_box);
 -    int degraded_width  = subbox.width / degrade_opt;
 -    int degraded_height = subbox.height / degrade_opt;
+-    result.allocate({degraded_width, degraded_height});
 +    // Align to the full blur pyramid lattice (e.g. degrade * 2^(iterations-1) for Kawase)
 +    // and downsample with GL_LINEAR box filtering to prevent shimmering on high-contrast
 +    // backdrops during partial damage repaints (cursor motion / window drag).
 +    int degrade = std::max(1, (int)degrade_opt);
 +    subbox = sanitize(subbox, get_alignment(), source_box);
-+    int degraded_width  = std::max(1, subbox.width / degrade);
-+    int degraded_height = std::max(1, subbox.height / degrade);
-     result.allocate({degraded_width, degraded_height});
  
++    // A scaled window changes size every frame. Reserve the degraded target
++    // once for Kawase and reuse it across views and smaller outputs.
++    const auto requested = degraded_size(wf::dimensions(subbox), degrade);
++    if (algorithm_name != "kawase")
++    {
++        result.allocate(requested);
++    } else if (result.get_size().width < requested.width || result.get_size().height < requested.height)
++    {
++        if (result.allocate(degraded_size(wf::dimensions(source_box), degrade)) ==
++            wf::buffer_reallocation_result_t::FAILED)
++        {
++            result.allocate(requested);
++        }
++    }
++
++    if (!result.get_buffer())
++    {
++        return {};
++    }
++
++    const auto crop = crop_size(wf::dimensions(subbox), degrade, result.get_size());
++
 +    GL_CALL(glDisable(GL_SCISSOR_TEST));
      GLuint src_fb = wf::gles::ensure_render_buffer_fb_id(source);
      GLuint dst_fb = wf::gles::ensure_render_buffer_fb_id(result.get_renderbuffer());
      GL_CALL(glBindFramebuffer(GL_READ_FRAMEBUFFER, src_fb));
-@@ -182,7 +411,7 @@ wlr_box wf_blur_base::copy_region(wf::auxilliary_buffer_t& result,
+@@ -181,8 +452,8 @@ wlr_box wf_blur_base::copy_region(wf::auxilliary_buffer_t& result,
+     GL_CALL(glBlitFramebuffer(
          subbox.x, subbox.y,
          subbox.x + subbox.width, subbox.y + subbox.height,
-         0, 0, degraded_width, degraded_height,
+-        0, 0, degraded_width, degraded_height,
 -        GL_COLOR_BUFFER_BIT, GL_NEAREST));
++        0, 0, crop.width, crop.height,
 +        GL_COLOR_BUFFER_BIT, GL_LINEAR));
  
      return subbox;
  }
-@@ -217,6 +446,46 @@ void wf_blur_base::prepare_blur(const wf::render_target_t& target_fb, const wf::
+@@ -194,8 +465,12 @@ void wf_blur_base::prepare_blur(const wf::render_target_t& target_fb, const wf::
+         return;
+     }
+ 
+-    int degrade     = degrade_opt;
++    int degrade     = std::max(1, (int)degrade_opt);
+     auto damage_box = copy_region(fb[0], target_fb, damage);
++    if (!fb[0].get_buffer())
++    {
++        return;
++    }
+ 
+     /* As an optimization, we create a region that blur can use
+      * to perform minimal rendering required to blur. We start
+@@ -206,7 +481,8 @@ void wf_blur_base::prepare_blur(const wf::render_target_t& target_fb, const wf::
+     blur_damage += -wf::point_t{damage_box.x, damage_box.y};
+     blur_damage *= 1.0 / degrade;
+ 
+-    int r = blur_fb0(blur_damage, fb[0].get_size().width, fb[0].get_size().height);
++    const auto crop = crop_size(wf::dimensions(damage_box), degrade, fb[0].get_size());
++    int r = blur_fb0(blur_damage, crop.width, crop.height);
+     /* Make sure the result is always fb[0], because that's what is used in render()
+      * */
+     if (r != 0)
+@@ -217,6 +493,46 @@ void wf_blur_base::prepare_blur(const wf::render_target_t& target_fb, const wf::
      prepared_geometry = wf::from_integer_box(damage_box);
  }
  
 +bool wf_blur_base::copy_prepared_blur_to(wf::auxilliary_buffer_t& dst, wf::geometry_t& out_geometry)
 +{
-+    auto sz = fb[0].get_size();
++    const auto sz = crop_size(wf::dimensions(prepared_geometry), degrade_opt, fb[0].get_size());
 +    if (!fb[0].get_buffer() || sz.width <= 0 || sz.height <= 0 ||
 +        prepared_geometry.width <= 0.0 || prepared_geometry.height <= 0.0)
 +    {
@@ -489,7 +568,39 @@ index 2d81bb02..2fa4cee5 100644
  static wf::pointf_t get_center(wf::geometry_t g)
  {
      return {g.x + g.width / 2.0, g.y + g.height / 2.0};
-@@ -283,12 +552,62 @@ void wf_blur_base::render(wf::gles_texture_t src_tex, wf::geometry_t src_box, co
+@@ -225,6 +541,13 @@ static wf::pointf_t get_center(wf::geometry_t g)
+ void wf_blur_base::render(wf::gles_texture_t src_tex, wf::geometry_t src_box, const wf::regionf_t& damage,
+     const wf::render_target_t& background_source_fb, const wf::render_target_t& target_fb)
+ {
++    if (!fb[0].get_buffer())
++    {
++        // Both the full target and cropped allocations failed. Composite
++        // the original view with no backing instead of sampling an invalid FBO.
++        return render_solid_opaque(src_tex, src_box, damage, target_fb, true, 0.0f);
++    }
++
+     wf::gles_texture_t blurred_background = wf::gles_texture_t::from_aux(fb[0]);
+     wf::gles::ensure_render_buffer_fb_id(target_fb);
+     blend_program.use(src_tex.type);
+@@ -248,9 +571,8 @@ void wf_blur_base::render(wf::gles_texture_t src_tex, wf::geometry_t src_box, co
+     blend_program.attrib_pointer("position", 2, 0, vertex_data_pos);
+     blend_program.attrib_pointer("uv_in", 2, 0, vertex_data_uv);
+ 
+-    // The blurred background is contained in a framebuffer with dimensions equal to the projected damage.
+-    // We need to calculate a mapping between the uv coordinates of the view (which may be bigger than the
+-    // damage) and the uv coordinates used for sampling the blurred background.
++    // Map view UVs into the projected damage. bg_bounds maps this crop into
++    // the reusable texture, or into a tightly packed shared panel snapshot.
+ 
+     // How it works:
+     // 1. translate UV coordinates to (-0.5, -0.5) ~ (0.5, 0.5) range
+@@ -279,16 +601,68 @@ void wf_blur_base::render(wf::gles_texture_t src_tex, wf::geometry_t src_box, co
+     blend_program.uniformMatrix4f("mvp", wf::gles::render_target_aligned_orthographic_projection(target_fb));
+     /* XXX: core should give us the number of texture units used */
+     blend_program.uniform1i("bg_texture", 1);
++    const auto crop = crop_size(wf::dimensions(prepared_geometry), degrade_opt, fb[0].get_size());
++    blend_program.uniform4f("bg_bounds", sample_bounds(crop, fb[0].get_size()));
+     blend_program.uniform1f("sat", saturation_opt);
      blend_program.uniform1f("alpha_threshold", alpha_threshold_opt);
      blend_program.uniform1f("alpha_exponent", alpha_exponent_opt);
  
@@ -552,7 +663,7 @@ index 2d81bb02..2fa4cee5 100644
  
      wf::gles::for_each_scissor_rect(target_fb, damage, [&]
      {
-@@ -305,6 +624,73 @@ void wf_blur_base::render(wf::gles_texture_t src_tex, wf::geometry_t src_box, co
+@@ -305,6 +679,73 @@ void wf_blur_base::render(wf::gles_texture_t src_tex, wf::geometry_t src_box, co
      blend_program.deactivate();
  }
  
@@ -2618,10 +2729,26 @@ index 4c27a419..d9ca4e4a 100644
          wf::get_core().bindings->rem_binding(&button_toggle);
  
 diff --git a/plugins/blur/blur.hpp b/plugins/blur/blur.hpp
-index ed6a8850..aca202a7 100644
+index ed6a8850..ac94356e 100644
 --- a/plugins/blur/blur.hpp
 +++ b/plugins/blur/blur.hpp
-@@ -132,6 +132,40 @@ class wf_blur_base
+@@ -111,6 +111,15 @@ class wf_blur_base
+     wf::option_wrapper_t<int> degrade_opt, iterations_opt;
+     wf::config::option_base_t::updated_callback_t options_changed;
+ 
++    // Active pixels start at (0, 0). GL_CLAMP_TO_EDGE handles the lower edge,
++    // but linear filtering must stop at the last written texel on the upper edge.
++    static glm::vec4 sample_bounds(wf::dimensions_t active, wf::dimensions_t capacity)
++    {
++        const float u = 1.0f / capacity.width, v = 1.0f / capacity.height;
++        return {active.width * u, active.height * v,
++            (active.width - 0.5f) * u, (active.height - 0.5f) * v};
++    }
++
+     /* renders the in texture to the out framebuffer.
+      * assumes a properly bound and initialized GL program */
+     void render_iteration(wf::region_t blur_region,
+@@ -132,6 +141,40 @@ class wf_blur_base
      virtual ~wf_blur_base();
  
      virtual int calculate_blur_radius();
@@ -2663,7 +2790,7 @@ index ed6a8850..aca202a7 100644
      /**
       * Calculate the blurred background region.
 diff --git a/plugins/blur/kawase.cpp b/plugins/blur/kawase.cpp
-index 4b466952..c0182974 100644
+index 4b466952..3cc9be2a 100644
 --- a/plugins/blur/kawase.cpp
 +++ b/plugins/blur/kawase.cpp
 @@ -1,4 +1,5 @@
@@ -2672,50 +2799,162 @@ index 4b466952..c0182974 100644
  
  static const char *kawase_vertex_shader =
      R"(
-@@ -73,7 +74,12 @@ class wf_kawase_blur : public wf_blur_base
+@@ -12,7 +13,7 @@ void main() {
+     uv = (position.xy + vec2(1.0, 1.0)) / 2.0;
+ })";
+ 
+-static const char *kawase_fragment_shader_down =
++static const std::string kawase_fragment_common =
+     R"(
+ #version 100
+ precision highp float;
+@@ -20,40 +21,40 @@ precision highp float;
+ uniform float offset;
+ uniform vec2 halfpixel;
+ uniform sampler2D bg_texture;
++uniform vec4 input_bounds;
+ 
+ varying highp vec2 uv;
+ 
++vec4 sample_crop(vec2 pos)
++{
++    return texture2D(bg_texture, min(pos * input_bounds.xy, input_bounds.zw));
++}
++)";
++
++static const char *kawase_fragment_shader_down =
++    R"(
+ void main()
+ {
+-    vec4 sum = texture2D(bg_texture, uv) * 4.0;
+-    sum += texture2D(bg_texture, uv - halfpixel.xy * offset);
+-    sum += texture2D(bg_texture, uv + halfpixel.xy * offset);
+-    sum += texture2D(bg_texture, uv + vec2(halfpixel.x, -halfpixel.y) * offset);
+-    sum += texture2D(bg_texture, uv - vec2(halfpixel.x, -halfpixel.y) * offset);
++    vec4 sum = sample_crop(uv) * 4.0;
++    sum += sample_crop(uv - halfpixel.xy * offset);
++    sum += sample_crop(uv + halfpixel.xy * offset);
++    sum += sample_crop(uv + vec2(halfpixel.x, -halfpixel.y) * offset);
++    sum += sample_crop(uv - vec2(halfpixel.x, -halfpixel.y) * offset);
+     gl_FragColor = sum / 8.0;
+ })";
+ 
+ static const char *kawase_fragment_shader_up =
+     R"(
+-#version 100
+-precision highp float;
+-
+-uniform float offset;
+-uniform vec2 halfpixel;
+-uniform sampler2D bg_texture;
+-
+-varying highp vec2 uv;
+-
+ void main()
+ {
+-    vec4 sum = texture2D(bg_texture, uv + vec2(-halfpixel.x * 2.0, 0.0) * offset);
+-    sum += texture2D(bg_texture, uv + vec2(-halfpixel.x, halfpixel.y) * offset) * 2.0;
+-    sum += texture2D(bg_texture, uv + vec2(0.0, halfpixel.y * 2.0) * offset);
+-    sum += texture2D(bg_texture, uv + vec2(halfpixel.x, halfpixel.y) * offset) * 2.0;
+-    sum += texture2D(bg_texture, uv + vec2(halfpixel.x * 2.0, 0.0) * offset);
+-    sum += texture2D(bg_texture, uv + vec2(halfpixel.x, -halfpixel.y) * offset) * 2.0;
+-    sum += texture2D(bg_texture, uv + vec2(0.0, -halfpixel.y * 2.0) * offset);
+-    sum += texture2D(bg_texture, uv + vec2(-halfpixel.x, -halfpixel.y) * offset) * 2.0;
++    vec4 sum = sample_crop(uv + vec2(-halfpixel.x * 2.0, 0.0) * offset);
++    sum += sample_crop(uv + vec2(-halfpixel.x, halfpixel.y) * offset) * 2.0;
++    sum += sample_crop(uv + vec2(0.0, halfpixel.y * 2.0) * offset);
++    sum += sample_crop(uv + vec2(halfpixel.x, halfpixel.y) * offset) * 2.0;
++    sum += sample_crop(uv + vec2(halfpixel.x * 2.0, 0.0) * offset);
++    sum += sample_crop(uv + vec2(halfpixel.x, -halfpixel.y) * offset) * 2.0;
++    sum += sample_crop(uv + vec2(0.0, -halfpixel.y * 2.0) * offset);
++    sum += sample_crop(uv + vec2(-halfpixel.x, -halfpixel.y) * offset) * 2.0;
+     gl_FragColor = sum / 12.0;
+ })";
+ 
+@@ -65,17 +66,44 @@ class wf_kawase_blur : public wf_blur_base
+         wf::gles::run_in_context_if_gles([&]
+         {
+             program[0].set_simple(OpenGL::compile_program(kawase_vertex_shader,
+-                kawase_fragment_shader_down));
++                kawase_fragment_common + kawase_fragment_shader_down));
+             program[1].set_simple(OpenGL::compile_program(kawase_vertex_shader,
+-                kawase_fragment_shader_up));
++                kawase_fragment_common + kawase_fragment_shader_up));
+         });
+     }
  
      int blur_fb0(const wf::region_t& blur_region, int width, int height) override
      {
 +        (void)blur_region;
          int iterations = iterations_opt;
+-        float offset = offset_opt;
+-        int sampleWidth, sampleHeight;
 +        if (iterations <= 0)
 +        {
 +            return 0;
 +        }
-         float offset = offset_opt;
-         int sampleWidth, sampleHeight;
++
++        // The two buffers alternate across all levels. Resizing either one
++        // inside the pyramid would recreate its DMA-BUF, texture and FBO.
++        const auto capacity = fb[0].get_size();
++        fb[1].allocate(capacity);
++        if (fb[1].get_size() != capacity)
++        {
++            return 0;
++        }
++
++        const float offset = offset_opt;
++        wf::dimensions_t input{width, height};
++        auto draw_level = [&] (int pass, int level, int src)
++        {
++            const int w = std::max(1, width >> level);
++            const int h = std::max(1, height >> level);
++            // Offsets are measured in destination pixels. Only the previous
++            // level's active rectangle may be read, even at the smallest mip.
++            program[pass].uniform4f("input_bounds", sample_bounds(input, capacity));
++            program[pass].uniform2f("halfpixel", 0.5f / w, 0.5f / h);
++            wf::region_t region{wf::from_integer_box({0, 0, w, h})};
++            render_iteration(region, fb[src], fb[1 - src], w, h);
++            input = {w, h};
++        };
  
-@@ -96,10 +102,12 @@ class wf_kawase_blur : public wf_blur_base
+         /* Upload data to shader */
+         static const float vertexData[] = {
+@@ -96,15 +124,7 @@ class wf_kawase_blur : public wf_blur_base
  
          for (int i = 0; i < iterations; i++)
          {
 -            sampleWidth  = width / (1 << i);
 -            sampleHeight = height / (1 << i);
-+            sampleWidth  = std::max(1, width / (1 << i));
-+            sampleHeight = std::max(1, height / (1 << i));
- 
+-
 -            auto region = blur_region * (1.0 / (1 << i));
-+            // Render the full cropped FBO at each mip level so Kawase taps never sample
-+            // stale pixels left outside partial scissor rectangles in reused fb[0]/fb[1].
-+            wf::region_t region{wf::geometry_t{0, 0, sampleWidth, sampleHeight}};
+-
+-            program[0].uniform2f("halfpixel",
+-                0.5f / sampleWidth, 0.5f / sampleHeight);
+-            render_iteration(region, fb[i % 2], fb[1 - i % 2], sampleWidth,
+-                sampleHeight);
++            draw_level(0, i, i % 2);
+         }
  
-             program[0].uniform2f("halfpixel",
-                 0.5f / sampleWidth, 0.5f / sampleHeight);
-@@ -115,10 +123,10 @@ class wf_kawase_blur : public wf_blur_base
+         program[0].deactivate();
+@@ -115,15 +135,7 @@ class wf_kawase_blur : public wf_blur_base
          program[1].uniform1f("offset", offset);
          for (int i = iterations - 1; i >= 0; i--)
          {
 -            sampleWidth  = width / (1 << i);
 -            sampleHeight = height / (1 << i);
-+            sampleWidth  = std::max(1, width / (1 << i));
-+            sampleHeight = std::max(1, height / (1 << i));
- 
+-
 -            auto region = blur_region * (1.0 / (1 << i));
-+            wf::region_t region{wf::geometry_t{0, 0, sampleWidth, sampleHeight}};
+-
+-            program[1].uniform2f("halfpixel",
+-                0.5f / sampleWidth, 0.5f / sampleHeight);
+-            render_iteration(region, fb[1 - i % 2], fb[i % 2], sampleWidth,
+-                sampleHeight);
++            draw_level(1, i, 1 - i % 2);
+         }
  
-             program[1].uniform2f("halfpixel",
-                 0.5f / sampleWidth, 0.5f / sampleHeight);
-@@ -135,9 +143,17 @@ class wf_kawase_blur : public wf_blur_base
+         /* Reset gl state */
+@@ -135,9 +147,17 @@ class wf_kawase_blur : public wf_blur_base
          return 0;
      }
  
