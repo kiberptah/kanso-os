@@ -1,5 +1,6 @@
 mod focus;
 mod gradients;
+mod navigation;
 mod pages;
 
 use clap::Parser;
@@ -314,17 +315,7 @@ fn configure_focus(window: &gtk::Window) -> gtk::GestureMultiPress {
     pointer
 }
 
-fn run(page: &str, mode: Mode, sources: Sources) -> Result<(), String> {
-    gtk::init().map_err(|e| e.to_string())?;
-    let window = styled(gtk::Window::new(gtk::WindowType::Toplevel), "studio mist");
-    window.set_title("Kanso Studio");
-    window.set_default_size(1024, 740);
-    window.set_icon_name(Some("kanso-studio"));
-    if let Some(visual) = gdk::Screen::default().unwrap().rgba_visual() {
-        window.set_visual(Some(&visual));
-    }
-    window.connect_destroy(|_| gtk::main_quit());
-    let preview = Preview::new(sources, mode);
+fn gallery(window: &gtk::Window, preview: &Rc<Preview>, page: &str) -> (gtk::ListBox, gtk::Stack) {
     let layout = row();
     layout.set_spacing(0);
     let sidebar = styled(column(SECTION), "studio-sidebar");
@@ -343,7 +334,8 @@ fn run(page: &str, mode: Mode, sources: Sources) -> Result<(), String> {
     let rail = scroll(&nav);
     rail.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
     sidebar.pack_start(&rail, true, true, 0);
-    sidebar.add(&modes(&preview));
+    let themes = modes(preview);
+    sidebar.add(&themes);
     layout.add(&sidebar);
     let content = styled(column(0), "studio-content");
     let header = styled(row(), "studio-header");
@@ -370,15 +362,31 @@ fn run(page: &str, mode: Mode, sources: Sources) -> Result<(), String> {
             displayed.set_visible_child_name(id);
         }
     });
+    stack.set_visible_child_name(page);
+    navigation::install(window, &nav, &header, &stack, &themes);
+    (nav, stack)
+}
+
+fn run(page: &str, mode: Mode, sources: Sources) -> Result<(), String> {
+    gtk::init().map_err(|e| e.to_string())?;
+    let window = styled(gtk::Window::new(gtk::WindowType::Toplevel), "studio mist");
+    window.set_title("Kanso Studio");
+    window.set_default_size(1024, 740);
+    window.set_icon_name(Some("kanso-studio"));
+    if let Some(visual) = gdk::Screen::default().unwrap().rgba_visual() {
+        window.set_visual(Some(&visual));
+    }
+    window.connect_destroy(|_| gtk::main_quit());
+    let preview = Preview::new(sources, mode);
     // Give malformed external experiments a usable starting point.
     if preview.sources.extra.is_some() {
         let theme = preview.sources.theme(mode)?;
         preview.apply(&format!("{theme}\n{}", studio_css(mode)))?;
     }
     preview.refresh();
+    let (nav, _) = gallery(&window, &preview, page);
     window.show_all();
-    nav.select_row(nav.row_at_index(index as i32).as_ref());
-    stack.set_visible_child_name(page);
+    nav.selected_row().unwrap().grab_focus();
     let _pointer = configure_focus(&window);
     let _monitors = preview.watch()?;
     gtk::main();
@@ -434,10 +442,154 @@ mod tests {
         assert!(Args::try_parse_from(["studio", "--mode", "missing"]).is_err());
     }
 
+    fn keyboard(
+        window: &gtk::OffscreenWindow,
+    ) -> impl Fn(gdk::EventType, gdk::keys::Key, gdk::ModifierType) {
+        use glib::translate::ToGlibPtr;
+        let target = window.window().unwrap();
+        let keyboard = target.display().default_seat().unwrap().keyboard();
+        let keymap = gdk::Keymap::for_display(&target.display()).unwrap();
+        move |kind, value: gdk::keys::Key, modifiers: gdk::ModifierType| {
+            let mut event = gdk::Event::new(kind);
+            event.set_device(keyboard.as_ref());
+            let k = event.downcast_mut::<gdk::EventKey>().unwrap().as_mut();
+            k.window = target.to_glib_full();
+            k.keyval = *value;
+            k.hardware_keycode = keymap.entries_for_keyval(*value)[0].keycode() as u16;
+            k.state = modifiers.bits();
+            gtk::main_do_event(&mut event);
+        }
+    }
+
+    fn set_active(window: &gtk::OffscreenWindow, active: bool) {
+        use glib::translate::ToGlibPtr;
+        let target = window.window().unwrap();
+        let mut event = gdk::Event::new(gdk::EventType::FocusChange);
+        let f = event.downcast_mut::<gdk::EventFocus>().unwrap().as_mut();
+        f.window = target.to_glib_full();
+        f.in_ = active.into();
+        window.event(&event);
+    }
+
+    fn verify_navigation(preview: &Rc<Preview>) {
+        use gdk::keys::constants as key;
+        let window = styled(gtk::OffscreenWindow::new(), "studio mist");
+        window.set_default_size(850, 600);
+        let (nav, stack) = gallery(window.upcast_ref(), preview, "sound");
+        window.show_all();
+        nav.selected_row().unwrap().grab_focus();
+        let _pointer = configure_focus(window.upcast_ref());
+        set_active(&window, true);
+        let send = keyboard(&window);
+        let press = |value| {
+            let mods = if value == key::ISO_Left_Tab {
+                gdk::ModifierType::SHIFT_MASK
+            } else {
+                gdk::ModifierType::empty()
+            };
+            send(gdk::EventType::KeyPress, value, mods);
+            send(gdk::EventType::KeyRelease, value, mods);
+            window.focused_widget().unwrap()
+        };
+        for (i, &(id, _, _)) in PAGES.iter().enumerate() {
+            if i > 0 {
+                press(key::Down);
+            }
+            let start = nav.row_at_index(i as i32).unwrap().upcast::<gtk::Widget>();
+            assert!(start.is_focus());
+            assert_eq!(stack.visible_child_name().as_deref(), Some(id));
+            let page = stack.visible_child().unwrap();
+            let entry = press(key::Right);
+            assert!(entry == page || entry.is_ancestor(&page), "{id}");
+            assert!(entry.has_visible_focus());
+            assert_eq!(press(key::Escape), start);
+            assert_eq!(press(key::Return), entry);
+            assert_eq!(press(key::Escape), start);
+
+            // Walk a full cycle in both directions. No Tab should change pages.
+            let mut path = vec![start.clone()];
+            loop {
+                let w = press(key::Tab);
+                if w == start {
+                    break;
+                }
+                assert!(!path.contains(&w), "repeated stop on {id}");
+                path.push(w);
+            }
+            assert!(path[1].is::<gtk::Switch>());
+            assert!(path.contains(&entry));
+            if id == "sound" {
+                assert_eq!(path.iter().filter(|w| w.is::<gtk::Scale>()).count(), 1);
+            }
+            if id == "compare" {
+                assert_eq!(path.iter().filter(|w| w.is::<gtk::ListBoxRow>()).count(), 3);
+            }
+            for w in path.into_iter().rev() {
+                assert_eq!(press(key::ISO_Left_Tab), w, "{id}");
+            }
+            assert_eq!(stack.visible_child_name().as_deref(), Some(id));
+        }
+        let last = window.focused_widget().unwrap();
+        assert_eq!(press(key::Down), last);
+        assert!(press(key::Right).is::<gtk::ListBoxRow>());
+        assert_eq!(press(key::Left), last);
+
+        let choose = |name| {
+            let i = PAGES.iter().position(|p| p.0 == name).unwrap();
+            let row = nav.row_at_index(i as i32).unwrap();
+            nav.select_row(Some(&row));
+            row.grab_focus();
+            press(key::Right)
+        };
+        let first = choose("buttons");
+        let second = press(key::Right);
+        assert_ne!(first, second);
+        assert_eq!(press(key::Left), first);
+        let first = choose("compare");
+        let below = press(key::Down);
+        assert_ne!(first, below);
+        let peer = press(key::Right);
+        assert_ne!(peer, below);
+        assert!(!peer
+            .downcast_ref::<gtk::ListBoxRow>()
+            .unwrap()
+            .is_selected());
+        press(key::Tab);
+        assert_eq!(press(key::ISO_Left_Tab), peer);
+        assert_eq!(press(key::Left), below);
+        assert_eq!(press(key::Up), first);
+        let open = choose("overlays");
+        let dismiss = press(key::Down);
+        let again = press(key::space);
+        assert_eq!(
+            again
+                .downcast_ref::<gtk::Button>()
+                .unwrap()
+                .label()
+                .as_deref(),
+            Some("Show again")
+        );
+        assert_eq!(press(key::space), dismiss);
+        assert_eq!(press(key::Up), open);
+        let name = choose("inputs");
+        assert!(name.is::<gtk::Entry>());
+        assert_eq!(press(key::Left), name);
+        press(key::Tab);
+        press(key::Tab);
+        let scale = press(key::Tab).downcast::<gtk::Scale>().unwrap();
+        let level = scale.value();
+        press(key::Right);
+        assert!(scale.value() > level);
+        press(key::Escape);
+        assert_eq!(press(key::Right), scale.upcast::<gtk::Widget>());
+        set_active(&window, false);
+        window.hide();
+        window.remove(&window.child().unwrap());
+    }
+
     fn verify_focus_after_switch() {
         use gdk::keys::constants as key;
-        use gdk::EventType::{FocusChange, KeyPress, KeyRelease};
-        use glib::translate::ToGlibPtr;
+        use gdk::EventType::{KeyPress, KeyRelease};
 
         let window = gtk::OffscreenWindow::new();
         let list = gradients::Lab::new().choices(
@@ -458,26 +610,8 @@ mod tests {
         let first = list.selected_row().unwrap();
         first.grab_focus();
         let pointer = configure_focus(window.upcast_ref());
-        let target = window.window().unwrap();
-        let keyboard = target.display().default_seat().unwrap().keyboard();
-        let keymap = gdk::Keymap::for_display(&target.display()).unwrap();
-        let send_key = |kind, value: gdk::keys::Key, modifiers: gdk::ModifierType| {
-            let mut event = gdk::Event::new(kind);
-            event.set_device(keyboard.as_ref());
-            let k = event.downcast_mut::<gdk::EventKey>().unwrap().as_mut();
-            k.window = target.to_glib_full();
-            k.keyval = *value;
-            k.hardware_keycode = keymap.entries_for_keyval(*value)[0].keycode() as u16;
-            k.state = modifiers.bits();
-            gtk::main_do_event(&mut event);
-        };
-        let focus = |active: bool| {
-            let mut event = gdk::Event::new(FocusChange);
-            let f = event.downcast_mut::<gdk::EventFocus>().unwrap().as_mut();
-            f.window = target.to_glib_full();
-            f.in_ = active.into();
-            window.event(&event);
-        };
+        let send_key = keyboard(&window);
+        let focus = |active| set_active(&window, active);
         let none = gdk::ModifierType::empty();
         let alt = gdk::ModifierType::MOD1_MASK;
         focus(true);
@@ -539,6 +673,7 @@ mod tests {
         );
         preview.refresh();
         verify_focus_after_switch();
+        verify_navigation(&preview);
         pages::verify_mute();
         gradients::verify_interactions();
         gradients::verify_states(0.30);

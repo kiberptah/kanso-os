@@ -37,6 +37,26 @@ use `kanso-studio --page lab --css /path/to/experiment.css`. The app watches
 the shared CSS inputs and that file, including atomic replacements. Click the
 text percentage to return to the original font size.
 
+## Keyboard navigation
+
+Use Up and Down in the sidebar to select a page. Stop at the first and
+last items. Right or Enter goes into the page at any window size. Escape
+returns to the selected sidebar row. Right immediately after returning
+restores the previous control if it is still available. Left also returns
+from the leading edge of a page when the control does not use it for editing.
+Horizontal directions mirror in a right-to-left layout.
+
+Tab and Shift+Tab cycle through the sidebar, header, current page and
+theme controls in opposite directions. Each list contributes one stop.
+Check that cycling leaves the page unchanged. Skip disabled controls,
+filtered rows and collapsed sections. On Compare, cross between matching
+rows without changing the other list's selection, then reverse direction.
+On Overlays, check that Escape closes the volume popover first and that
+focus follows Dismiss and Show again.
+
+Keep native arrows for sliders, text editing and combo-box values. Use
+Tab to leave those controls. Up and Down scroll the Typography page.
+
 ## Keyboard focus
 
 Keyboard navigation shows a short mark beside the focused row or gradient

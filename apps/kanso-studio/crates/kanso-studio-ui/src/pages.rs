@@ -426,16 +426,20 @@ fn overlays() -> Box {
     line.add(&dismiss);
     let show = kanso_ui::button("Show again", Quiet);
     show.set_no_show_all(true);
-    let again = show.clone();
-    let sample = line.clone();
+    let again = show.downgrade();
+    let sample = line.downgrade();
     dismiss.connect_clicked(move |_| {
-        sample.hide();
-        again.show();
+        if let (Some(again), Some(sample)) = (again.upgrade(), sample.upgrade()) {
+            again.show();
+            again.grab_focus();
+            sample.hide();
+        }
     });
     panel.add(&line);
     show.connect_clicked(move |b| {
-        b.hide();
         line.show();
+        dismiss.grab_focus();
+        b.hide();
     });
     panel.add(&show);
     page.add(&panel);
