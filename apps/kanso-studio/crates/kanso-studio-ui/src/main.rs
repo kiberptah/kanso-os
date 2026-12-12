@@ -1,5 +1,6 @@
 mod focus;
 mod gradients;
+mod indicators;
 mod layouts;
 mod navigation;
 mod pages;
@@ -482,7 +483,7 @@ mod tests {
     }
 
     fn verify_settings_layouts(preview: &Rc<Preview>) {
-        for id in ["sound", "inputs", "examples"] {
+        for id in ["sound", "inputs", "examples", "selection"] {
             let window = styled(gtk::OffscreenWindow::new(), "studio mist");
             window.set_size_request(1280, 720);
             let (_, stack) = gallery(window.upcast_ref(), preview, id);
@@ -650,6 +651,24 @@ mod tests {
             reopen.emit_clicked();
             assert!(save.has_visible_focus());
         }
+        let all = choose("selection").downcast::<gtk::CheckButton>().unwrap();
+        assert!(all.is_inconsistent() && all.has_visible_focus());
+        press(key::space);
+        assert!(all.is_active() && !all.is_inconsistent());
+        let next = press(key::Right).downcast::<gtk::CheckButton>().unwrap();
+        assert!(next.is_inconsistent());
+        assert_eq!(press(key::Left), all.upcast_ref::<gtk::Widget>().clone());
+        let messages = press(key::Down).downcast::<gtk::CheckButton>().unwrap();
+        assert!(messages.is_active());
+        press(key::space);
+        assert!(!messages.is_active() && all.is_inconsistent());
+        press(key::Down);
+        press(key::Down);
+        let play = press(key::Down).downcast::<gtk::RadioButton>().unwrap();
+        assert!(play.is_active());
+        let wait = press(key::Down).downcast::<gtk::RadioButton>().unwrap();
+        assert!(wait.is_active() && !play.is_active());
+        assert!(press(key::Down).is::<gtk::ListBoxRow>());
         let brightness = choose("examples").downcast::<gtk::Scale>().unwrap();
         brightness.set_value(82.);
         let value = brightness

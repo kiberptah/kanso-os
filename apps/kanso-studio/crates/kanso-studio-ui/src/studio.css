@@ -191,3 +191,78 @@ menu.ku-popup.gradient-menu menuitem.ku-current:hover { border-top-color: @studi
 menu.ku-popup.gradient-menu menuitem.ku-current:active {
     border-top-color: mix(@studio_selected_hover, @kanso_accent_edge, 0.35);
 }
+
+/* Selection studies. Only the indicator changes, the full label stays clickable. */
+.studio-indicator {
+    min-height: 32px;
+    padding: 0;
+    background: transparent;
+    outline: none;
+    color: @kanso_fg;
+}
+.studio-indicator check, .studio-indicator radio {
+    min-width: 18px;
+    min-height: 18px;
+    margin: 0 10px 0 0;
+    padding: 0;
+    border: 1px solid @kanso_border_hi;
+    border-radius: 6px;
+    color: @kanso_fg;
+    background: @kanso_bg_recessed;
+    box-shadow: inset 0 2px 3px @ku_field_shadow, inset 0 -1px @kanso_top_bevel;
+    -gtk-icon-source: none;
+    transition: background-color 120ms ease-out, box-shadow 120ms ease-out, border-color 120ms ease-out;
+}
+.studio-indicator:dir(rtl) check, .studio-indicator:dir(rtl) radio { margin: 0 0 0 10px; }
+.studio-indicator radio { border-radius: 50%; }
+.studio-indicator check:checked { -gtk-icon-source: -gtk-icontheme("object-select-symbolic"); }
+.studio-indicator check:indeterminate { -gtk-icon-source: -gtk-icontheme("list-remove-symbolic"); }
+.studio-indicator check:checked, .studio-indicator check:indeterminate {
+    -gtk-icon-shadow: 0 0 4px alpha(@kanso_accent, 0.6);
+    -gtk-icon-transform: scale(0.86);
+}
+.hybrid .studio-indicator check:checked, .hybrid .studio-indicator check:indeterminate {
+    background-color: @kanso_accent_subtle;
+    border-color: @kanso_accent_edge;
+}
+.extruded .studio-indicator check:checked, .extruded .studio-indicator check:indeterminate {
+    background-color: @ku_primary_fill;
+    border-color: @kanso_accent_edge;
+    color: @kanso_accent_fg;
+    -gtk-icon-shadow: none;
+    box-shadow: inset 0 1px alpha(white, 0.26), 0 1px 3px @ku_field_shadow;
+}
+.studio-indicator check:indeterminate { -gtk-icon-transform: scale(0.65); }
+.studio-indicator radio:checked {
+    background-image: radial-gradient(circle closest-side, @kanso_accent 0%, @kanso_accent 80%, transparent 100%),
+                      radial-gradient(circle closest-side, alpha(@kanso_accent, 0.65), transparent);
+    background-size: 10px 10px, 18px 18px;
+    background-repeat: no-repeat;
+    background-position: center;
+}
+.extruded .studio-indicator radio:checked, .hybrid .studio-indicator radio:checked {
+    background-image: radial-gradient(circle closest-side, mix(@kanso_accent, white, 0.24) 0%, @kanso_accent 70%, transparent 100%),
+                      radial-gradient(circle closest-side, alpha(black, 0.45), transparent);
+    background-size: 12px 12px, 14px 14px;
+    background-position: center, center 80%;
+}
+.hybrid .studio-indicator radio:checked {
+    border-color: @kanso_accent_edge;
+    background-image: radial-gradient(circle closest-side, mix(@kanso_accent, white, 0.24) 0%, @kanso_accent 70%, transparent 100%),
+                      radial-gradient(circle closest-side, alpha(@kanso_accent, 0.52), transparent);
+    background-size: 12px 12px, 18px 18px;
+    background-position: center;
+}
+.studio-indicator:active radio:checked { background-size: 9px 9px, 14px 14px; }
+.studio-indicator:hover check, .studio-indicator:hover radio { border-color: @kanso_accent_edge; }
+.studio-indicator:active check, .studio-indicator:active radio {
+    box-shadow: inset 0 3px 4px @kanso_shadow;
+    -gtk-icon-transform: scale(0.76);
+}
+window.keyboard-focus .studio-indicator:focus check,
+window.keyboard-focus .studio-indicator:focus radio {
+    border-color: @kanso_focus_ring;
+    box-shadow: inset 0 2px 3px @ku_field_shadow, 0 0 6px 2px alpha(@kanso_focus_ring, 0.42);
+}
+.studio-indicator:disabled { color: @kanso_fg_disabled; }
+.studio-indicator:disabled radio { box-shadow: none; border-color: @kanso_border; }

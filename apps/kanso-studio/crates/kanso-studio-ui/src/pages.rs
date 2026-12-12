@@ -388,26 +388,9 @@ fn inputs(gradients: &Lab) -> Box {
 
 fn selection(gradients: &Lab) -> Box {
     let page = column(SECTION);
-    let single = section("Single selection");
-    single.add(&gradients.choices(DEVICES, 1));
-    single.add(&supporting("Tab into the list and move with the arrow keys. Hold Ctrl while moving to separate focus and selection."));
-    page.add(&single);
-    let multi = section("Multiple selection");
-    for name in ["Messages", "Reminders", "System events"] {
-        let check = gtk::CheckButton::with_label(name);
-        check.set_active(name != "Reminders");
-        crate::focus::side_mark(&check);
-        multi.add(&check);
-    }
-    page.add(&multi);
-    let radio = section("Playback");
-    let first = gtk::RadioButton::with_label("Play immediately");
-    let wait = gtk::RadioButton::with_label_from_widget(&first, "Wait for confirmation");
-    for choice in [first, wait] {
-        crate::focus::side_mark(&choice);
-        radio.add(&choice);
-    }
-    page.add(&radio);
+    page.add(&crate::indicators::comparison());
+    page.add(&group("Single selection", &gradients.choices(DEVICES, 1)));
+    page.add(&supporting("Tab into the list and move with the arrow keys. Hold Ctrl while moving to separate focus and selection."));
     page
 }
 

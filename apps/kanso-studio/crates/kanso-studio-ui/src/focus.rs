@@ -75,6 +75,7 @@ pub fn verify_coverage(widget: &gtk::Widget) {
     if widget.can_focus() {
         let style = widget.style_context();
         let covered = style.has_class("studio-side-mark")
+            || (widget.is::<gtk::CheckButton>() && style.has_class("studio-indicator"))
             || (widget.is::<gtk::Button>()
                 && !style.has_class("gradient-sample")
                 && (style.has_class("ku-button") || style.has_class("combo")))

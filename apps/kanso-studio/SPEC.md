@@ -94,9 +94,10 @@ on press while the control retains focus. Resume keyboard navigation to
 restore it. Alt+Tab away and back in each case and verify that the previous
 focus visibility is preserved.
 
-Tab through the gallery in Dark and Light at 100% and 150%. Checkboxes,
-radio options, selectable token names and disclosure headings use the
-same leading mark as rows. Expand a section and keep the mark beside
+Tab through the gallery in Dark and Light at 100% and 150%. Checkboxes
+and radio buttons on Selection show a halo around the indicator.
+Selectable token names and disclosure headings use the same leading mark
+as rows. Expand a section and keep the mark beside
 its heading. Inputs, search, the CSS editor and scrollable pages place
 the mark in their leading gutter, clear of the caret and selected text.
 
@@ -182,3 +183,13 @@ stays on the saved value until activation.
 Escape preserves it. Clear Name to show the error and disable Profile.
 Restore a name and confirm the previous profile returns. Check the same
 menu styling in Settings examples, Button layouts and Materials.
+
+
+## Selection indicators
+
+At 1280 × 720, compare Illuminated, Extruded and Hybrid on Selection.
+Each column has independent controls. All alerts starts mixed. Click its
+label to select all, then again to clear all. Toggle individual alerts to
+restore the dash. Switch playback options with Up and Down, and verify
+that the disabled choice is skipped. Tab should light the indicator
+without changing the choice. Pointer presses should clear the halo.
