@@ -164,7 +164,11 @@ fn show(opener: &gtk::Button, attached: bool, example: Example, photo: &Photo) -
         dialog.set_transient_for(Some(&parent));
         dialog.set_modal(true);
         dialog.set_destroy_with_parent(true);
-        dialog.set_decorated(false);
+        // An explicit titlebar requests client-side decoration on Wayland.
+        // Keep it hidden because the card already contains the heading.
+        let titlebar = column(0);
+        titlebar.set_no_show_all(true);
+        dialog.set_titlebar(Some(&titlebar));
         dialog.set_resizable(false);
         dialog.set_position(gtk::WindowPosition::CenterOnParent);
         if let Some(visual) = parent.visual() {
@@ -267,6 +271,9 @@ pub fn verify() {
                 .downcast::<gtk::Window>()
                 .unwrap();
             assert_eq!(owner == parent, attached);
+            if !attached {
+                assert!(!owner.titlebar().unwrap().is_visible());
+            }
             if example == Example::Delete {
                 assert!(cancel.has_default());
             }
