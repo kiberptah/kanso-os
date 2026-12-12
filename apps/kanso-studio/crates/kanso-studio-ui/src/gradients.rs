@@ -231,9 +231,7 @@ impl Lab {
 
     pub fn toggle(&self) -> Box {
         let control = setting("Row gradients", &self.enabled);
-        control.set_tooltip_text(Some(
-            "Preview the chosen list gradient and Compact Roomy dropdowns",
-        ));
+        control.set_tooltip_text(Some("Preview the chosen list gradient and Roomy dropdowns"));
         control.set_margin_end(12);
         control
     }
@@ -265,7 +263,7 @@ impl Lab {
                 continue;
             };
             self.bind_gradient(&popup, "gradient-menu", sample.is_some());
-            let finish = sample.unwrap_or(MenuFinish::Compact);
+            let finish = sample.unwrap_or(MenuFinish::Roomy);
             for item in popup.children() {
                 let Ok(item) = item.downcast::<gtk::MenuItem>() else {
                     continue;

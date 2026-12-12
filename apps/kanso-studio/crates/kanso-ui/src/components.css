@@ -91,7 +91,7 @@ list.ku-choices row:selected:hover, button.ku-button:checked:hover {
     background-color: @kanso_accent_hover;
 }
 button.ku-button:focus, list.ku-choices row:focus, scale.ku-scale:focus,
-entry.ku-entry:focus, switch.ku-switch:focus {
+switch.ku-switch:focus {
     outline: 2px solid @kanso_focus_ring;
     outline-offset: -2px;
 }
@@ -150,8 +150,12 @@ entry.ku-entry:hover { background-color: @ku_field_hover; }
 entry.ku-entry:hover, combobox.ku-dropdown button.combo:hover {
     border-color: @kanso_border_hi;
 }
+/* Preserve the inset face under the pointer while editing. Studio adds
+   its keyboard mark in the leading gutter, clear of the caret. */
 entry.ku-entry:focus {
-    border-color: @kanso_accent_edge;
+    outline: none;
+    background-color: @kanso_bg_recessed;
+    border-color: @kanso_border;
 }
 entry.ku-entry.error { border-color: @kanso_urgent; }
 label.ku-error { color: @kanso_urgent; }

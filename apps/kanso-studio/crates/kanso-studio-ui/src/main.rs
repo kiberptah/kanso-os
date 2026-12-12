@@ -762,6 +762,28 @@ mod tests {
             (intensity(1), intensity(4), intensity(18), intensity(39))
         };
 
+        for entry in [
+            gtk::Entry::new().upcast::<gtk::Widget>(),
+            gtk::SearchEntry::new().upcast(),
+        ] {
+            entry.style_context().add_class("ku-entry");
+            let resting = render(&entry, State::NORMAL);
+            let border = |state| {
+                entry
+                    .style_context()
+                    .style_property_for_state("border-top-color", state)
+                    .get::<gdk::RGBA>()
+                    .unwrap()
+            };
+            let edge = border(State::NORMAL);
+            for state in [State::FOCUSED, State::FOCUSED | State::PRELIGHT] {
+                assert_eq!(render(&entry, state), resting);
+                assert_eq!(border(state), edge);
+            }
+            entry.style_context().add_class("error");
+            assert_ne!(border(State::FOCUSED), edge);
+        }
+
         let sample = |role, state| render(button("Action", role).upcast_ref(), state);
         let dropdown = |state| {
             let combo = menu(&["Balanced"]);

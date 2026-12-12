@@ -124,7 +124,7 @@ share one selection.
 Open the four dropdowns on Gradients to compare Roomy, Compact Roomy,
 Mist and Edge glow. Each keeps its own selection and always previews its
 finish. Hover another option and verify that the check stays on the saved
-choice. Row gradients previews Compact Roomy in the rest of Studio's
+choice. Row gradients previews Roomy in the rest of Studio's
 dropdowns. Turning it off restores solid highlights and keeps each value.
 
 The header's Row gradients switch starts off. The sample list always shows
@@ -165,8 +165,12 @@ setting should become insensitive and retain its value when enabled again.
 
 ## Recessed entries and raised dropdowns
 
-Check Name and Search devices stay recessed in both modes. Profile should
-catch light at the top and cast a shallow shadow. Hover lifts it, pressing
+Check Name and Search devices stay recessed in both modes. Click either
+field and keep the pointer over it. The border and inset should match the
+resting face. Tab into each field to check the leading keyboard mark.
+Clear Name to verify the error border still appears while editing.
+
+Profile should catch light at the top and cast a shallow shadow. Hover lifts it, pressing
 removes the shadow and disabling it leaves it flat. Open Profile with the first,
 middle and last options selected. The list starts at the same bottom edge
 of the visible button each time. The arrow points up while open and down
