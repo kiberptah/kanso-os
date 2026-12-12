@@ -246,9 +246,8 @@ Settings examples.
 
 Open `--page progress` at 1280 × 720 in Dark and Light. Compare the
 percentage and recessed track with the moving segment and rotating arc.
-The solid accent segment keeps a constant length as it glides from one
-end to the other and back in three seconds. Check both turns for any
-stretching, compression or fading.
+The solid segment travels at constant speed, taking one second per pass.
+It reverses immediately at each end and keeps its length and opacity.
 Pause freezes all three. Resume continues from the same frame and Restart
 starts a fresh cycle even while paused. With GTK animations disabled,
 the preview waits for Resume. All operations are simulated.

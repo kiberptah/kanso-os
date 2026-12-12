@@ -35,7 +35,8 @@ fn paint(
 }
 
 fn segment_path(cr: &cairo::Context, w: f64, h: f64, seconds: f64) {
-    let phase = 0.5 - 0.5 * (seconds * TAU / 3.).cos();
+    // One second per pass, reversing immediately at either end.
+    let phase = 1. - (seconds.rem_euclid(2.) - 1.).abs();
     let length = w * 0.28;
     let x = h / 2. + (w - h - length) * phase;
     cr.set_line_width(h);
@@ -175,7 +176,11 @@ mod tests {
 
     #[test]
     fn solid_segment_keeps_its_length_through_both_turns() {
-        for (seconds, start) in [(0., 0), (0.75, 140), (1.5, 280), (2.25, 140), (3., 0)] {
+        for (step, start) in [0, 70, 140, 210, 280, 210, 140, 70, 0]
+            .into_iter()
+            .enumerate()
+        {
+            let seconds = step as f64 * 0.25;
             let mut surface = cairo::ImageSurface::create(cairo::Format::A8, 400, 8).unwrap();
             let cr = cairo::Context::new(&surface).unwrap();
             cr.set_line_cap(cairo::LineCap::Round);
