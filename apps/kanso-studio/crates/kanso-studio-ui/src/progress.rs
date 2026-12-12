@@ -7,52 +7,11 @@ use std::{
     rc::Rc,
 };
 
-// Each end follows the same path, with the trailing end delayed. This
-// gives the pulse time to fold against the boundary before it reverses.
-const FULL: f64 = 0.46;
-const FOLDED: f64 = 0.075;
-const HALF_CYCLE: f64 = 1.5;
-
-fn pulse(seconds: f64) -> (f64, f64, f64) {
-    let phase = seconds.rem_euclid(2. * HALF_CYCLE);
-    let t = phase.min(2. * HALF_CYCLE - phase);
-    let ramp = 0.14;
-    let travel = HALF_CYCLE - 0.10;
-    // Both ends coast at the same speed when the segment is fully extended.
-    let speed = (1. + FULL - 2. * FOLDED) / (travel - ramp);
-    let lag = (FULL - FOLDED) / speed;
-    let duration = travel - lag;
-    let distance = |time: f64| {
-        let u = (time - 0.05).clamp(0., duration);
-        if u < ramp {
-            speed * u * u / (2. * ramp)
-        } else if u > duration - ramp {
-            1. - FOLDED - speed * (duration - u).powi(2) / (2. * ramp)
-        } else {
-            speed * (u - ramp / 2.)
-        }
-    };
-    let left = distance(t - lag);
-    let right = FOLDED + distance(t);
-    let width = right - left;
-    let compression = ((FULL - width) / (FULL - FOLDED)).clamp(0., 1.);
-    let side = if t < HALF_CYCLE / 2. { -1. } else { 1. };
-    (left, width, side * compression)
-}
-
-// Ease into transparency so the fade has no visible cut at the ends.
-// Bright strokes on dark glass need a softer tail than dark strokes on light.
-fn fade(level: f64, bright: bool) -> f64 {
-    let toe = (level / 0.24).min(1.);
-    level.powf(if bright { 1.22 } else { 0.95 }) * toe * (2. - toe)
-}
-
 fn paint(
     area: &gtk::DrawingArea,
     cr: &cairo::Context,
     seconds: f64,
     spinner: bool,
-    gradient: bool,
 ) -> Result<(), cairo::Error> {
     let w = f64::from(area.allocated_width());
     let h = f64::from(area.allocated_height());
@@ -69,27 +28,19 @@ fn paint(
         cr.set_source_rgb(rgb.0, rgb.1, rgb.2);
     } else {
         gtk::render_background(&area.style_context(), cr, 0., 0., w, h);
-        let (start, width, squeeze) = pulse(seconds);
-        let x = h / 2. + (w - h) * start;
-        let length = (w - h) * width;
-        if gradient {
-            let shine = cairo::LinearGradient::new(x, 0., x + length, 0.);
-            let peak = 0.5 + 0.5 * squeeze;
-            let bright = color.green() > 0.5;
-            for i in 0..=48 {
-                let at = f64::from(i) / 48.;
-                let level = 1. - (at - peak).abs() / peak.max(1. - peak);
-                shine.add_color_stop_rgba(at, rgb.0, rgb.1, rgb.2, fade(level, bright));
-            }
-            cr.set_source(&shine)?;
-        } else {
-            cr.set_source_rgb(rgb.0, rgb.1, rgb.2);
-        }
-        cr.set_line_width(h);
-        cr.move_to(x, h / 2.);
-        cr.line_to(x + length, h / 2.);
+        cr.set_source_rgb(rgb.0, rgb.1, rgb.2);
+        segment_path(cr, w, h, seconds);
     }
     cr.stroke()
+}
+
+fn segment_path(cr: &cairo::Context, w: f64, h: f64, seconds: f64) {
+    let phase = 0.5 - 0.5 * (seconds * TAU / 3.).cos();
+    let length = w * 0.28;
+    let x = h / 2. + (w - h - length) * phase;
+    cr.set_line_width(h);
+    cr.move_to(x, h / 2.);
+    cr.line_to(x + length, h / 2.);
 }
 
 pub fn page() -> gtk::Box {
@@ -120,22 +71,6 @@ pub fn page() -> gtk::Box {
     let segment = styled(gtk::DrawingArea::new(), "studio-pulse");
     segment.set_height_request(8);
     segment.set_valign(gtk::Align::Center);
-    let gradient = styled(crate::settings::toggle(true), "studio-switch");
-    gradient.set_valign(gtk::Align::Center);
-    let caption = label("Segment gradient", "kanso-body");
-    caption.set_mnemonic_widget(Some(&gradient));
-    if let Some(a) = gradient.accessible() {
-        a.set_name("Segment gradient");
-    }
-    let faded = Rc::new(Cell::new(true));
-    let enabled = faded.clone();
-    let preview = segment.downgrade();
-    gradient.connect_active_notify(move |switch| {
-        enabled.set(switch.is_active());
-        if let Some(area) = preview.upgrade() {
-            area.queue_draw();
-        }
-    });
     let arc = styled(gtk::DrawingArea::new(), "studio-arc");
     arc.set_size_request(32, 32);
     for (name, area, spinner) in [("Indeterminate", &segment, false), ("Spinner", &arc, true)] {
@@ -153,9 +88,8 @@ pub fn page() -> gtk::Box {
         panel.add(&line);
         samples.add(&panel);
         let time = elapsed.clone();
-        let faded = faded.clone();
         area.connect_draw(move |area, cr| {
-            let _ = paint(area, cr, time.get(), spinner, faded.get());
+            let _ = paint(area, cr, time.get(), spinner);
             glib::Propagation::Stop
         });
     }
@@ -166,9 +100,6 @@ pub fn page() -> gtk::Box {
     let restart = button("Restart", Action::Quiet);
     controls.add(&pause);
     controls.add(&restart);
-    caption.set_margin_start(GAP);
-    controls.add(&caption);
-    controls.add(&gradient);
     page.add(&controls);
     page.add(&supporting(
         "These examples loop together. Pause to compare their shapes.",
@@ -240,50 +171,22 @@ pub fn page() -> gtk::Box {
 
 #[cfg(test)]
 mod tests {
-    use super::{fade, pulse};
+    use super::*;
 
     #[test]
-    fn pulse_compresses_against_both_ends() {
-        let (left, narrow, start) = pulse(0.);
-        let (center, wide, middle) = pulse(0.75);
-        let (right, end_width, end) = pulse(1.5);
-        assert_eq!(left, 0.);
-        assert!((start + 1.).abs() < 1e-9 && (end - 1.).abs() < 1e-9);
-        assert!((narrow - end_width).abs() < 1e-9);
-        assert!((right + end_width - 1.).abs() < 1e-9);
-        assert!((center + wide / 2. - 0.5).abs() < 1e-9);
-        assert!(middle.abs() < 1e-9);
-        assert!((wide - 0.46).abs() < 1e-9);
-        assert!((narrow - 0.075).abs() < 1e-9);
-        for time in [0.1, 0.2, 0.3, 0.4] {
-            let (x, width, _) = pulse(time);
-            assert_eq!(x, 0.);
-            assert!(width > pulse(time - 0.05).1);
-            for t in [1.5 - time, 1.5 + time] {
-                let (x, w, _) = pulse(t);
-                assert!((x + w - 1.).abs() < 1e-9);
-                assert!((width - w).abs() < 1e-9);
-            }
-        }
-        let mut previous = narrow;
-        for frame in 0..=1800 {
-            let (x, width, _) = pulse(f64::from(frame) / 600.);
-            assert!(x >= 0. && x + width <= 1.);
-            assert!((width - previous).abs() < 0.002, "abrupt compression");
-            previous = width;
-        }
-    }
-
-    #[test]
-    fn fade_is_continuous_from_clear_to_solid() {
-        for bright in [true, false] {
-            assert_eq!(fade(0., bright), 0.);
-            assert_eq!(fade(1., bright), 1.);
-            for i in 1..=100 {
-                let x = f64::from(i) / 100.;
-                let step = fade(x, bright) - fade(x - 0.01, bright);
-                assert!(step > 0. && step < 0.02);
-            }
+    fn solid_segment_keeps_its_length_through_both_turns() {
+        for (seconds, start) in [(0., 0), (0.75, 140), (1.5, 280), (2.25, 140), (3., 0)] {
+            let mut surface = cairo::ImageSurface::create(cairo::Format::A8, 400, 8).unwrap();
+            let cr = cairo::Context::new(&surface).unwrap();
+            cr.set_line_cap(cairo::LineCap::Round);
+            segment_path(&cr, 400., 8., seconds);
+            cr.stroke().unwrap();
+            drop(cr);
+            let pixels = surface.data().unwrap();
+            let row = &pixels[1600..2000];
+            assert_eq!(row.iter().position(|&a| a > 0), Some(start));
+            assert_eq!(row.iter().rposition(|&a| a > 0), Some(start + 119));
+            assert!(row[start + 4..start + 116].iter().all(|&a| a == 255));
         }
     }
 }
