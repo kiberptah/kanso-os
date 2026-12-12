@@ -12,7 +12,7 @@ pub fn styled<T: IsA<gtk::Widget>>(widget: T, classes: &str) -> T {
     for class in classes.split_whitespace() {
         widget.style_context().add_class(class);
     }
-    if widget.is::<gtk::Button>() || widget.is::<gtk::Scale>() || widget.is::<gtk::Switch>() {
+    if widget.is::<gtk::Button>() || widget.is::<gtk::Switch>() {
         pointer_feedback(widget.upcast_ref());
     }
     widget
@@ -32,12 +32,7 @@ fn pointer_feedback(widget: &gtk::Widget) {
             return Propagation::Proceed;
         }
         if let Some(window) = event.window() {
-            let name = if widget.is::<gtk::Scale>() {
-                "grab"
-            } else {
-                "pointer"
-            };
-            let cursor = gdk::Cursor::from_name(&window.display(), name);
+            let cursor = gdk::Cursor::from_name(&window.display(), "pointer");
             window.set_cursor(cursor.as_ref());
         }
         Propagation::Proceed
@@ -150,11 +145,57 @@ pub fn choices_with_role(items: &[(&str, &str)], initial: usize, role: &str) -> 
     list
 }
 
+fn slider_pointer(scale: &gtk::Scale) {
+    use gtk::gdk::{Cursor, EventMask, EventType};
+    let display = scale.display();
+    let open = Cursor::from_name(&display, "grab");
+    let closed = Cursor::from_name(&display, "grabbing");
+    scale.add_events(
+        EventMask::POINTER_MOTION_MASK
+            | EventMask::ENTER_NOTIFY_MASK
+            | EventMask::LEAVE_NOTIFY_MASK,
+    );
+    let dragging = std::cell::Cell::new(false);
+    // Observe GTK's own grab without claiming clicks or changing track seeking.
+    scale.connect_event_after(move |scale, event| {
+        let Some(window) = event.window() else { return };
+        match event.event_type() {
+            EventType::ButtonPress if event.button() == Some(1) => dragging.set(true),
+            EventType::ButtonRelease if event.button() == Some(1) => dragging.set(false),
+            EventType::GrabBroken => dragging.set(false),
+            EventType::MotionNotify | EventType::EnterNotify | EventType::LeaveNotify => (),
+            _ => return,
+        }
+        let cursor = if dragging.get() {
+            closed.as_ref()
+        } else if event.event_type() != EventType::LeaveNotify
+            && event.coords().is_some_and(|(x, y)| {
+                let (start, end) = scale.slider_range();
+                let rail = scale.range_rect();
+                let dx = x - f64::from(start + end) / 2.;
+                let dy = y - f64::from(rail.y()) - f64::from(rail.height()) / 2.;
+                // GTK reports the slider's margin box. The painted grip extends
+                // eight pixels beyond each edge (see the horizontal slider CSS).
+                let radius = f64::from(end - start) / 2. + 8.;
+                dx * dx + dy * dy <= radius * radius
+            })
+        {
+            open.as_ref()
+        } else {
+            None
+        };
+        if window.cursor().as_ref() != cursor {
+            window.set_cursor(cursor);
+        }
+    });
+}
+
 pub fn slider(value: f64, name: &str) -> gtk::Scale {
     let scale = styled(
         gtk::Scale::with_range(Orientation::Horizontal, 0., 100., 1.),
         "ku-scale",
     );
+    slider_pointer(&scale);
     scale.set_draw_value(false);
     scale.set_value(value);
     scale.set_hexpand(true);

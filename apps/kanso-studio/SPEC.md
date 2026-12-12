@@ -214,7 +214,9 @@ keyboard cue.
 ## Pointer feedback
 
 In both themes, hover over enabled buttons, dropdown triggers, switches,
-checkboxes and radios for a hand cursor. Sliders show a grab cursor.
+checkboxes and radios for a hand cursor. Sliders show an open hand only over the round
+handle. The track keeps the default arrow. Press either to start dragging
+with a closed hand, then release to restore the cursor at that position.
 Hover and dragging alone must leave the focus glow off. Check that the
 cursor resets on exit, disabled controls stay unlit and editable text
 keeps its text cursor.
