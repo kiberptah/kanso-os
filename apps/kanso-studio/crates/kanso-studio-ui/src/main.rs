@@ -679,6 +679,12 @@ mod tests {
                     assert!(lit - face >= 60, "weak dark primary hover");
                 }
             } else {
+                // Secondary tint grows towards white in Dark and black in Light.
+                let direction = if mode == Mode::Dark { 1 } else { -1 };
+                assert!(
+                    direction * (lit - face) > 0 && direction * (center - lit) > 0,
+                    "secondary tint should progress from rest through hover to press"
+                );
                 assert!(
                     raised_shadow * 2 < primary_shadow,
                     "secondary lift competes with primary"
