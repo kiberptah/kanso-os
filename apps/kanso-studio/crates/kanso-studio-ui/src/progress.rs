@@ -35,13 +35,29 @@ fn paint(
 }
 
 fn segment_path(cr: &cairo::Context, w: f64, h: f64, seconds: f64) {
-    // One second per pass, reversing immediately at either end.
-    let phase = 1. - (seconds.rem_euclid(2.) - 1.).abs();
-    let length = w * 0.28;
-    let x = h / 2. + (w - h - length) * phase;
+    // Keep the original one-second crossing. Only ease while part of the
+    // segment is beyond the rail, matching the crossing speed at contact.
+    const TURN: f64 = 0.2;
+    const PASS: f64 = 1. + 2. * TURN;
+    let length = w * 0.28 + h; // Include both round caps.
+    let travel = w - length;
+    let t = PASS - (seconds.rem_euclid(2. * PASS) - PASS).abs();
+    let overhang = |elapsed: f64| {
+        let u = (elapsed / TURN).clamp(0., 1.);
+        let remaining = 1. - u;
+        remaining.powi(2) * (length / 3. * (1. + 2. * u) - travel * TURN * u)
+    };
+    let x = if t < TURN {
+        -overhang(t)
+    } else if t > PASS - TURN {
+        travel + overhang(PASS - t)
+    } else {
+        travel * (t - TURN)
+    };
+    // Clip the centerline so the exposed caps follow the rounded track.
     cr.set_line_width(h);
-    cr.move_to(x, h / 2.);
-    cr.line_to(x + length, h / 2.);
+    cr.move_to(x.max(0.) + h / 2., h / 2.);
+    cr.line_to((x + length).min(w) - h / 2., h / 2.);
 }
 
 pub fn page() -> gtk::Box {
@@ -175,12 +191,26 @@ mod tests {
     use super::*;
 
     #[test]
-    fn solid_segment_keeps_its_length_through_both_turns() {
-        for (step, start) in [0, 70, 140, 210, 280, 210, 140, 70, 0]
-            .into_iter()
-            .enumerate()
-        {
-            let seconds = step as f64 * 0.25;
+    fn solid_segment_clips_one_third_at_each_turn() {
+        for (seconds, start, end) in [
+            (0., 0, 80),
+            (0.1, 0, 107),
+            (0.2, 0, 120),
+            (0.45, 70, 190),
+            (0.7, 140, 260),
+            (0.95, 210, 330),
+            (1.2, 280, 400),
+            (1.3, 293, 400),
+            (1.4, 320, 400),
+            (1.5, 293, 400),
+            (1.6, 280, 400),
+            (1.85, 210, 330),
+            (2.1, 140, 260),
+            (2.35, 70, 190),
+            (2.6, 0, 120),
+            (2.7, 0, 107),
+            (2.8, 0, 80),
+        ] {
             let mut surface = cairo::ImageSurface::create(cairo::Format::A8, 400, 8).unwrap();
             let cr = cairo::Context::new(&surface).unwrap();
             cr.set_line_cap(cairo::LineCap::Round);
@@ -189,9 +219,11 @@ mod tests {
             drop(cr);
             let pixels = surface.data().unwrap();
             let row = &pixels[1600..2000];
+            assert_eq!(pixels[0], 0);
+            assert_eq!(pixels[399], 0);
             assert_eq!(row.iter().position(|&a| a > 0), Some(start));
-            assert_eq!(row.iter().rposition(|&a| a > 0), Some(start + 119));
-            assert!(row[start + 4..start + 116].iter().all(|&a| a == 255));
+            assert_eq!(row.iter().rposition(|&a| a > 0), Some(end - 1));
+            assert!(row[start + 4..end - 4].iter().all(|&a| a == 255));
         }
     }
 }
