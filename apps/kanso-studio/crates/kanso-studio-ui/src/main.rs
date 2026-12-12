@@ -883,6 +883,12 @@ mod tests {
         let entry = name.downcast_ref::<gtk::Entry>().unwrap();
         let trigger = press(key::Tab);
         verify_dropdown_focus(&window, &trigger);
+        let header = trigger
+            .downcast_ref::<gtk::Button>()
+            .unwrap()
+            .event_window()
+            .unwrap();
+        assert!(header.cursor().is_some());
         let profile = trigger
             .ancestor(gtk::ComboBoxText::static_type())
             .unwrap()
@@ -915,6 +921,7 @@ mod tests {
             profile.set_active(Some(index));
             popup.set_rect_anchor_dy(-18 - 36 * index as i32);
             popup.show();
+            assert!(header.cursor().is_some());
             let height = profile.allocated_height();
             assert_eq!(height / 2 + popup.rect_anchor_dy(), height);
             popup.hide();
@@ -929,9 +936,11 @@ mod tests {
         entry.set_text("  ");
         assert!(entry.style_context().has_class("error"));
         assert!(!profile.is_sensitive());
+        assert!(header.cursor().is_none());
         entry.set_text("Headphones");
         assert!(!entry.style_context().has_class("error"));
         assert!(profile.is_sensitive());
+        assert!(header.cursor().is_some());
         assert_eq!(profile.active_text().as_deref(), Some("Mono"));
         press(key::Tab);
         press(key::Tab);

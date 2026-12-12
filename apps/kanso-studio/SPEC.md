@@ -221,7 +221,9 @@ Press in the outer padding above and below the track. When GTK leaves
 the handle in place, the cursor must stay an arrow.
 Hover and dragging alone must leave the focus glow off. Check that the
 cursor resets on exit, disabled controls stay unlit and editable text
-keeps its text cursor.
+keeps its text cursor. Open Profile and move from an option back to the
+header. Both the label and arrow should show a pointing hand. Moving
+outside the header should restore the normal cursor.
 
 ## Switch preview
 

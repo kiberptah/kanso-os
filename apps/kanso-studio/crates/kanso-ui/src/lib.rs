@@ -209,24 +209,75 @@ pub fn slider(value: f64, name: &str) -> gtk::Scale {
     scale
 }
 
+fn update_header_cursor(button: &gtk::Button) {
+    if let Some(window) = button.event_window() {
+        let cursor = gtk::gdk::Cursor::from_name(&window.display(), "pointer");
+        window.set_cursor(if button.is_sensitive() {
+            cursor.as_ref()
+        } else {
+            None
+        });
+    }
+}
+
 /// Flat text choices. Keep GTK's own menu, grabs and arrow-key navigation.
 pub fn menu(options: &[&str]) -> gtk::ComboBoxText {
     let combo = styled(gtk::ComboBoxText::new(), "ku-dropdown kanso-body");
+    let mut header = None;
     combo.forall(|child| {
         if let Some(container) = child.downcast_ref::<gtk::Container>() {
             container.forall(|control| {
                 if control.style_context().has_class("combo") {
-                    pointer_feedback(control);
+                    header = control.clone().downcast::<gtk::Button>().ok();
                 }
             });
         }
     });
+    if let Some(button) = &header {
+        button.connect_realize(update_header_cursor);
+        button.connect_state_flags_changed(|button, _| update_header_cursor(button));
+    }
     for option in options {
         combo.append_text(option);
     }
     for popup in gtk::Menu::for_attach_widget(&combo) {
         if let Some(menu) = popup.downcast_ref::<gtk::Menu>() {
             menu.style_context().add_class("ku-popup");
+            // While the menu owns the grab, it receives the header's crossing
+            // events. Reapply the cursor only over this combo's input window.
+            if let Some(button) = &header {
+                let weak = button.downgrade();
+                menu.connect_event_after(move |menu, event| {
+                    use gtk::gdk::EventType;
+                    if !matches!(
+                        event.event_type(),
+                        EventType::EnterNotify | EventType::LeaveNotify | EventType::ButtonRelease
+                    ) {
+                        return;
+                    }
+                    let Some(button) = weak.upgrade() else { return };
+                    let Some(pointer) = button
+                        .display()
+                        .default_seat()
+                        .and_then(|seat| seat.pointer())
+                    else {
+                        return;
+                    };
+                    let Some(header) = button.event_window() else {
+                        return;
+                    };
+                    let target = pointer.window_at_position().0;
+                    let on = target.as_ref() == Some(&header);
+                    let cursor = header.cursor().filter(|_| on);
+                    if let Some(window) = menu.window() {
+                        window.set_cursor(cursor.as_ref());
+                    }
+                    // Refresh the underlying surface after changing the grab cursor.
+                    if let Some(target) = target {
+                        target.set_cursor(target.cursor().as_ref());
+                    }
+                });
+            }
             // GTK anchors this menu at the combo midpoint and computes an
             // offset from the active row before each show. Replace it before
             // positioning, keeping GTK's keyboard handling and input grab.
