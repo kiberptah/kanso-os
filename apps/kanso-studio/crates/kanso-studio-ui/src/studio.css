@@ -119,14 +119,20 @@ window.keyboard-focus switch.ku-switch:focus slider {
     box-shadow: 0 0 6px 3px @kanso_fg;
 }
 
-/* Center the 16px arrow in the 36px face, reserving the same space
-   for pointer and keyboard focus so the value never moves. */
-combobox.ku-dropdown arrow { margin: 10px 0; }
+/* Center the fade on the arrow (10px padding plus half a 16px icon).
+   Paint on the button so the glow can extend past the arrow's bounds. */
+window.keyboard-focus combobox.ku-dropdown button.combo:focus {
+    background-image: radial-gradient(circle closest-side,
+        alpha(@kanso_focus_ring, 0.32), transparent);
+    background-size: 36px 36px;
+    background-repeat: no-repeat;
+    background-position: right center;
+}
+window.keyboard-focus combobox.ku-dropdown button.combo:dir(rtl):focus {
+    background-position: left center;
+}
 window.keyboard-focus combobox.ku-dropdown button.combo:focus arrow {
-    color: @kanso_accent_fg;
-    background: @kanso_accent;
-    border-radius: 50%;
-    box-shadow: 0 0 0 2px @kanso_accent, 0 0 5px 3px alpha(@kanso_accent, 0.32);
+    color: @kanso_focus_ring;
 }
 
 /* Draw the mark over the primary face without replacing its gradient. */

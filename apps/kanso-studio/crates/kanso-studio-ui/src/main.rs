@@ -747,12 +747,24 @@ mod tests {
                 let offset = ((y * w + x) * 4) as usize;
                 pixels[offset..offset + 4].to_vec()
             };
-            // Sample inside the disc above the glyph and at the old underline.
-            (sample(w - 19, h / 2 - 6), sample(w / 2, h - 4), w, h)
+            // Compare the halo above the glyph, its tail and the old underline.
+            let halo = [6, 12].map(|dy| sample(w - 19, h / 2 - dy));
+            (halo, sample(w / 2, h - 4), w, h)
         };
         let pointer = draw(false);
         let keyboard = draw(true);
-        assert_ne!(pointer.0, keyboard.0);
+        let [near, far] = [0, 1].map(|i| {
+            pointer.0[i]
+                .iter()
+                .zip(&keyboard.0[i])
+                .map(|(a, b)| a.abs_diff(*b))
+                .max()
+                .unwrap()
+        });
+        assert!(
+            near > far && near < 100,
+            "expected a soft fade, got {near} and {far}"
+        );
         assert_eq!(pointer.1, keyboard.1);
         assert_eq!((pointer.2, pointer.3), (keyboard.2, keyboard.3));
     }
