@@ -24,13 +24,14 @@ pub fn comparison() -> gtk::Box {
         let disabled = gtk::RadioButton::with_label_from_widget(&play, "Unavailable");
         disabled.set_sensitive(false);
         for option in [play, wait, disabled] {
-            // GTK draws the socket and label first, then we light the ball.
+            // Draw the selection mark over GTK's socket.
+            let intruded = class == "intruded";
             let raised = class == "extruded";
             option.connect_local("draw", true, move |args| {
                 let button = args[0].get::<gtk::RadioButton>().unwrap();
                 if button.is_active() {
                     let cr = args[1].get::<Context>().unwrap();
-                    let _ = draw_ball(&button, &cr, raised);
+                    let _ = draw_mark(&button, &cr, raised, intruded);
                 }
                 Some(false.to_value())
             });
@@ -42,10 +43,11 @@ pub fn comparison() -> gtk::Box {
     samples
 }
 
-fn draw_ball(
+fn draw_mark(
     button: &gtk::RadioButton,
     cr: &Context,
     raised: bool,
+    intruded: bool,
 ) -> Result<(), gtk::cairo::Error> {
     use std::f64::consts::TAU;
     let style = button.style_context();
@@ -62,6 +64,11 @@ fn draw_ball(
     let travel = if raised && pressed { 1. } else { 0. };
     let y = f64::from(button.allocated_height()) / 2. + travel;
     let radius = if pressed && !raised { 5. } else { 6. };
+    if !intruded {
+        cr.set_source_rgb(color.red(), color.green(), color.blue());
+        cr.arc(x, y, radius, 0., TAU);
+        return cr.fill();
+    }
     const VOLUME: f64 = 0.5;
     let shadow = RadialGradient::new(x, y + 1., radius * 0.5, x, y + 1., radius + 1.5);
     shadow.add_color_stop_rgba(0., 0., 0., 0., 0.4 * VOLUME);
@@ -158,6 +165,16 @@ fn verify_press(window: &gtk::OffscreenWindow, group: &gtk::Widget) {
         let mut surface = ImageSurface::create(Format::ARgb32, 20, h).unwrap();
         item.draw(&Context::new(&surface).unwrap());
         let pixels = surface.data().unwrap();
+        if item.state_flags().contains(State::ACTIVE)
+            && item == &controls[2]
+            && !item.is::<gtk::RadioButton>()
+        {
+            // The rounded shoulders should stay in shade relative to the empty face.
+            let green = |x: i32, dy: i32| pixels[(((h / 2 + dy) * 20 + x) * 4 + 1) as usize];
+            for x in [3, 16] {
+                assert!(green(x, -8) + 6 < green(10, 0), "bright pressed corner");
+            }
+        }
         let pixel = |dy: i32| {
             let start = (((h / 2 + dy) * 20 + 10) * 4) as usize;
             pixels[start..start + 4].to_vec()
@@ -249,14 +266,27 @@ pub fn verify_depth() {
                 .map(|&v| i32::from(v))
                 .sum::<i32>()
         };
-        assert!(
-            light(8, h / 2 - 3) > light(12, h / 2 + 3) + 90,
-            "missing upper-left reflection on {class} ball"
-        );
-        assert!(
-            light(8, h / 2 - 3) - light(12, h / 2 + 3) < 180,
-            "excessive contrast on {class} ball"
-        );
+        if class == "intruded" {
+            assert!(
+                light(8, h / 2 - 3) > light(12, h / 2 + 3) + 90,
+                "missing upper-left reflection on {class} ball"
+            );
+            assert!(
+                light(8, h / 2 - 3) - light(12, h / 2 + 3) < 180,
+                "excessive contrast on {class} ball"
+            );
+        } else {
+            let accent = selected
+                .style_context()
+                .lookup_color("kanso_accent")
+                .unwrap();
+            let expected =
+                [accent.blue(), accent.green(), accent.red()].map(|v| (v * 255.).round() as u8);
+            for (x, y) in [(8, -3), (10, 0), (12, 3)] {
+                let offset = (((h / 2 + y) * 20 + x) * 4) as usize;
+                assert_eq!(&pixels[offset..offset + 3], &expected, "uneven {class} dot");
+            }
+        }
         if class == "illuminated" {
             continue;
         }

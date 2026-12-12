@@ -192,15 +192,16 @@ Check the empty and selected states of both controls. Extruded catches
 light above and casts a short shadow below its 1px lip. Hold a press on a
 checkbox or radio button in B. Its face should move down 1px immediately,
 replacing the lip and cast shadow with a tight inner shadow below the
-glass. The face, mark and ball keep their
-shape. Release raises the face without moving the label. Compare B’s
+glass. In Dark, check that the pressed checkbox has no bright spots at
+the upper corners. The face and mark keep their shape. Release raises the
+face without moving the label. Compare B’s
 subdued hover and keyboard glow in both themes, especially Dark.
-Selection changes only the check, dash or ball. Intruded lets the glass show
+Selection changes only the check, dash or radio mark. Intruded lets the glass show
 through a recessed socket. A centered inner shadow provides all its depth.
 Check for even shading on all sides, a circular radio rim and no lower
 highlight, external lip or cast shadow. Selected radio
-buttons in all three columns show a ball with a soft upper-left highlight,
-gentle lower shading and a short contact shadow. Check both modes and Tab through
+buttons in A and B show a flat, solid accent dot. Only C shows a ball
+with a soft upper-left highlight, gentle lower shading and a short contact shadow. Check both modes and Tab through
 the indicators to confirm the focus glow preserves the depth.
 Each column has independent controls. All alerts starts mixed. Click its
 label to select all, then again to clear all. Toggle individual alerts to

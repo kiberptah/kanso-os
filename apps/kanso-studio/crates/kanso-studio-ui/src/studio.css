@@ -299,6 +299,10 @@ window.keyboard-focus .extruded .studio-indicator:focus:active radio {
     box-shadow: inset 0 1px 1px alpha(black, 0.28), inset 0 0 3px 1px alpha(black, 0.32);
     transition: none;
 }
+/* Reduce the bright gradient showing through the rounded corners in Dark. */
+.extruded .studio-indicator:active check {
+    background-image: linear-gradient(to bottom, @studio_pressed_light, transparent 50%, alpha(black, 0.13));
+}
 .extruded .studio-indicator:active check:checked { -gtk-icon-transform: scale(0.86); }
 .extruded .studio-indicator:active check:indeterminate { -gtk-icon-transform: scale(0.65); }
 .studio-indicator:disabled { color: @kanso_fg_disabled; }
