@@ -659,7 +659,8 @@ mod tests {
             (intensity(1), intensity(4), intensity(18), intensity(39))
         };
 
-        let primary_shadow = sample(Action::Primary, State::PRELIGHT).3;
+        let primary_rest = sample(Action::Primary, State::NORMAL).2;
+        let (_, _, primary_hover, primary_shadow) = sample(Action::Primary, State::PRELIGHT);
         for role in [Action::Primary, Action::Secondary] {
             let rest = sample(role, State::NORMAL);
             let hover = sample(role, State::PRELIGHT);
@@ -681,6 +682,10 @@ mod tests {
             } else {
                 // Secondary tint grows towards white in Dark and black in Light.
                 let direction = if mode == Mode::Dark { 1 } else { -1 };
+                assert!(
+                    (lit - face).abs() < primary_hover - primary_rest,
+                    "secondary hover tint competes with primary"
+                );
                 assert!(
                     direction * (lit - face) > 0 && direction * (center - lit) > 0,
                     "secondary tint should progress from rest through hover to press"
