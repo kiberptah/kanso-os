@@ -80,6 +80,16 @@ class TestScaleMosaicConfigAndPatch(unittest.TestCase):
         self.assertIn("&focus->keyboard_interaction() != this", patch)
         self.assertIn("ev->mode = wf::input_event_processing_mode_t::IGNORE;", patch)
 
+    def test_space_and_enter_confirm_the_same_mosaic_selection(self) -> None:
+        patch = (REPO_ROOT / "packages/wayfire/scale-mosaic.patch").read_text(encoding="utf-8")
+        handler = patch.split("if (ev.keycode == KEY_ENTER || ev.keycode == KEY_SPACE)", 1)[1]
+        selection = handler.split("return;", 1)[0]
+        self.assertIn("auto target = show_title.get_hovered_view();", selection)
+        self.assertIn("target = current_focus_view;", selection)
+        self.assertIn("current_focus_view = wf::find_topmost_parent(target);", selection)
+        self.assertIn("user_selected_view = true;", selection)
+        self.assertIn("+                deactivate();", selection)
+
     def test_wayfire_pkgbuild_wires_scale_mosaic_patch_with_valid_b2sum(self) -> None:
         patch_path = REPO_ROOT / "packages" / "wayfire" / "scale-mosaic.patch"
         pkgbuild_text = (REPO_ROOT / "packages" / "wayfire" / "PKGBUILD").read_text(

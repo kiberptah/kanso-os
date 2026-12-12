@@ -5083,13 +5083,13 @@ index c9e2d16b..854cf73c 100644
 +            }
 +        }
 +
-+        // Ignore tile focus navigation / Enter while actively dragging a window
++        // Ignore tile navigation and selection while actively dragging a window
 +        if (drag_helper->view)
 +        {
 +            return;
 +        }
 +
-+        if (ev.keycode == KEY_ENTER)
++        if (ev.keycode == KEY_ENTER || ev.keycode == KEY_SPACE)
 +        {
 +            auto target = show_title.get_hovered_view();
 +            if (!target || !scale_data.count(target) || !should_scale_view(target))
