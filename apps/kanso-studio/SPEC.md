@@ -247,7 +247,7 @@ Settings examples.
 Open `--page progress` at 1280 × 720 in Dark and Light. Compare the
 percentage and recessed track with the moving segment and rotating arc.
 The solid segment crosses the track at constant speed in one second.
-At each edge, two thirds slide out of view before it turns smoothly
+At each edge, three quarters slide out of view before it turns smoothly
 and reappears. The rounded ends clip the segment without any fade.
 Pause freezes all three. Resume continues from the same frame and Restart
 starts a fresh cycle even while paused. With GTK animations disabled,
