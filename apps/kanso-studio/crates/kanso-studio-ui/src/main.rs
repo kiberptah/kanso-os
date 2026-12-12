@@ -678,26 +678,30 @@ mod tests {
             .downcast::<gtk::Menu>()
             .unwrap();
         assert!(popup.style_context().has_class("ku-popup"));
-        let radius = |style: gtk::StyleContext| {
-            style
+        assert_eq!(
+            trigger
+                .style_context()
                 .style_property_for_state("border-radius", gtk::StateFlags::NORMAL)
                 .get::<i32>()
-                .unwrap()
-        };
-        assert_eq!(
-            radius(trigger.style_context()),
-            radius(popup.style_context())
+                .unwrap(),
+            10
         );
-        for (state, expected) in [
-            (gtk::StateFlags::NORMAL, 1.),
-            (gtk::StateFlags::CHECKED, 0.),
-        ] {
+        for state in [gtk::StateFlags::NORMAL, gtk::StateFlags::CHECKED] {
             let opacity = trigger
                 .style_context()
                 .style_property_for_state("opacity", state)
                 .get::<f64>()
                 .unwrap();
-            assert_eq!(opacity, expected);
+            assert_eq!(opacity, 1.);
+        }
+        // Simulate GTK's row-dependent offsets without taking a seat grab.
+        for index in [0, 2, 1] {
+            profile.set_active(Some(index));
+            popup.set_rect_anchor_dy(-18 - 36 * index as i32);
+            popup.show();
+            let height = profile.allocated_height();
+            assert_eq!(height / 2 + popup.rect_anchor_dy(), height);
+            popup.hide();
         }
         let selected: Vec<_> = popup
             .children()
@@ -771,22 +775,40 @@ mod tests {
                     });
                 }
             });
-            render(&trigger.expect("dropdown trigger"), state)
+            let trigger = trigger.expect("dropdown trigger");
+            if state == State::CHECKED {
+                // Compare the outside corners directly. The joined ends
+                // should be square and fully covered by the same fill.
+                trigger.set_state_flags(state, false);
+                let popup = gtk::Menu::for_attach_widget(&combo).remove(0);
+                let mut surface = ImageSurface::create(Format::ARgb32, 64, 72).unwrap();
+                let cr = Context::new(&surface).unwrap();
+                gtk::render_background(&trigger.style_context(), &cr, 0., 0., 64., 36.);
+                gtk::render_background(&popup.style_context(), &cr, 0., 36., 64., 36.);
+                drop(cr);
+                let pixels = surface.data().unwrap();
+                let alpha = |x, y| pixels[(y * 64usize + x) * 4 + 3];
+                for x in 0..10 {
+                    assert_eq!(alpha(x, 35), 255);
+                    assert_eq!(alpha(x, 36), 255);
+                    assert!(alpha(x, 0).abs_diff(alpha(x, 71)) <= 3);
+                }
+                assert_eq!(alpha(0, 0), 0);
+            }
+            render(&trigger, state)
         };
         let (top, _, face, shadow) = dropdown(State::NORMAL);
         assert!(
             top > face && shadow > 0,
             "dropdown needs top light and lift"
         );
-        // The popup is opaque over other controls but should reproduce the
-        // trigger's tint and top bevel on the plain window surface.
+        // A single highlight belongs at the top, never along the join.
         let combo = menu(&["Balanced"]);
         let popup = gtk::Menu::for_attach_widget(&combo).remove(0);
         let (rim, _, fill, _) = render(&popup, State::NORMAL);
-        assert!(
-            (rim - top).abs() <= 3 && (fill - face).abs() <= 3,
-            "popup {rim}/{fill} differs from dropdown {top}/{face}"
-        );
+        let (open_top, _, open_face, open_shadow) = dropdown(State::CHECKED);
+        assert_eq!((open_top, open_face, open_shadow), (top, face, 0));
+        assert_eq!((rim, fill), (face, face));
         assert!(dropdown(State::PRELIGHT).3 > shadow);
         assert_eq!(dropdown(State::ACTIVE).3, 0);
         assert_eq!(dropdown(State::INSENSITIVE).3, 0);

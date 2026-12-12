@@ -161,9 +161,12 @@ setting should become insensitive and retain its value when enabled again.
 
 Check Name and Search devices stay recessed in both modes. Profile should
 catch light at the top and cast a shallow shadow. Hover lifts it, pressing
-removes the shadow and disabling it leaves it flat. Open Profile. The menu
-should keep the button tint, lit upper edge and shallow shadow without a
-second outline or visible text underneath. Move to another option. The check stays on the saved value until activation.
+removes the shadow and disabling it leaves it flat. Open Profile with the first,
+middle and last options selected. The list starts at the same bottom edge
+of the visible button each time. The arrow points up while open and down
+after dismissal. Check for one continuous fill with rounded outer corners,
+no dividing line and no underlying text. Move to another option. The check
+stays on the saved value until activation.
 Escape preserves it. Clear Name to show the error and disable Profile.
 Restore a name and confirm the previous profile returns. Check the same
 menu styling in Settings examples, Button layouts and Materials.

@@ -135,6 +135,20 @@ pub fn menu(options: &[&str]) -> gtk::ComboBoxText {
     for option in options {
         combo.append_text(option);
     }
+    for popup in gtk::Menu::for_attach_widget(&combo) {
+        if let Some(menu) = popup.downcast_ref::<gtk::Menu>() {
+            menu.style_context().add_class("ku-popup");
+            // GTK anchors this menu at the combo midpoint and computes an
+            // offset from the active row before each show. Replace it before
+            // positioning, keeping GTK's keyboard handling and input grab.
+            menu.connect_show(|menu| {
+                if let Some(anchor) = menu.attach_widget() {
+                    let height = anchor.allocated_height();
+                    menu.set_rect_anchor_dy(height - height / 2);
+                }
+            });
+        }
+    }
     // GTK uses PRELIGHT for the moving cursor. Mark the committed value
     // separately so it remains visible while browsing another option.
     combo.connect_changed(mark_selection);
@@ -146,7 +160,6 @@ pub fn menu(options: &[&str]) -> gtk::ComboBoxText {
 fn mark_selection(combo: &gtk::ComboBoxText) {
     for popup in gtk::Menu::for_attach_widget(combo) {
         if let Some(menu) = popup.downcast_ref::<gtk::Menu>() {
-            menu.style_context().add_class("ku-popup");
             for (index, item) in menu.children().iter().enumerate() {
                 let style = item.style_context();
                 if Some(index as u32) == combo.active() {

@@ -39,13 +39,11 @@ button.ku-button.ku-secondary {
     background-color: @kanso_hover;
     box-shadow: inset 0 1px @kanso_top_bevel;
 }
-button.ku-button.ku-secondary:hover,
-combobox.ku-dropdown button.combo:hover {
+button.ku-button.ku-secondary:hover {
     background-color: mix(@kanso_hover, @ku_secondary_press, 0.55);
     box-shadow: inset 0 1px @kanso_top_bevel, 0 1px 4px alpha(@kanso_shadow, 0.43);
 }
-button.ku-button.ku-secondary:active,
-combobox.ku-dropdown button.combo:active {
+button.ku-button.ku-secondary:active {
     background-color: @ku_secondary_press;
     box-shadow: inset 0 1px alpha(@kanso_top_bevel, 0.39), inset 0 1px 2px alpha(@kanso_shadow, 0.39);
 }
@@ -122,12 +120,21 @@ entry.ku-entry {
     background-color: @kanso_bg_recessed;
     box-shadow: inset 0 2px 3px @ku_field_shadow, inset 0 -1px @kanso_top_bevel;
 }
+@define-color ku_dropdown_face mix(alpha(@kanso_bg, 2), @kanso_fg, 0.09);
 @define-color ku_dropdown_shadow alpha(@kanso_shadow, 0.39);
 combobox.ku-dropdown button.combo {
     padding: 0 10px;
     font-weight: 400;
-    background-color: @kanso_hover;
+    background-color: @ku_dropdown_face;
     box-shadow: inset 0 1px @kanso_top_bevel, 0 1px 3px @ku_dropdown_shadow;
+}
+combobox.ku-dropdown button.combo:hover {
+    background-color: mix(@ku_dropdown_face, @kanso_fg, 0.035);
+    box-shadow: inset 0 1px @kanso_top_bevel, 0 1px 4px alpha(@kanso_shadow, 0.43);
+}
+combobox.ku-dropdown button.combo:active {
+    background-color: mix(@ku_dropdown_face, @kanso_fg, 0.065);
+    box-shadow: inset 0 1px 2px @ku_dropdown_shadow;
 }
 combobox.ku-dropdown arrow {
     min-width: 16px;
@@ -136,9 +143,9 @@ combobox.ku-dropdown arrow {
     -gtk-icon-source: -gtk-icontheme("pan-down-symbolic");
 }
 combobox.ku-dropdown button:hover arrow { color: @kanso_fg; }
-/* GTK centers the selected menu row over the trigger. Keep its allocation
-   but paint only the popup while open, including at the curved corners. */
-combobox.ku-dropdown button.combo:checked { opacity: 0; }
+combobox.ku-dropdown button.combo:checked arrow {
+    -gtk-icon-source: -gtk-icontheme("pan-up-symbolic");
+}
 entry.ku-entry:hover { background-color: @ku_field_hover; }
 entry.ku-entry:hover, combobox.ku-dropdown button.combo:hover {
     border-color: @kanso_border_hi;
@@ -159,18 +166,31 @@ entry.ku-entry image { color: @kanso_fg_muted; }
 entry.ku-entry image:hover { color: @kanso_fg; }
 entry.ku-entry selection { background-color: @kanso_accent; color: @kanso_accent_fg; }
 
-/* The popup window owns the outer shadow so GTK does not clip it. */
+/* The open button and menu form a single raised surface. Keep the
+   joining edges square and the same solid backing behind both halves. */
+combobox.ku-dropdown button.combo:checked, menu.ku-popup {
+    background-color: @ku_dropdown_face;
+    background-image: none;
+    border-color: @kanso_border;
+    transition: none;
+}
+combobox.ku-dropdown button.combo:checked {
+    border-radius: 10px 10px 0 0;
+    border-bottom-color: transparent;
+    box-shadow: inset 0 1px @kanso_top_bevel;
+}
+combobox.ku-dropdown window.popup decoration, menu.ku-popup {
+    border-radius: 0 0 10px 10px;
+}
 combobox.ku-dropdown window.popup decoration {
-    box-shadow: 0 1px 3px @ku_dropdown_shadow;
+    box-shadow: 0 2px 3px @ku_dropdown_shadow;
     border: 0;
 }
 menu.ku-popup {
-    /* Paint the button tint over a solid backing to mask controls below. */
-    background-color: alpha(@kanso_bg, 2);
-    background-image: image(@kanso_hover);
-    box-shadow: inset 0 1px @kanso_top_bevel;
+    border-top: 0;
+    box-shadow: none;
     font-weight: 400;
-    padding: 6px;
+    padding: 0 6px 6px;
 }
 menu.ku-popup menuitem {
     color: @kanso_fg;
