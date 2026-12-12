@@ -1,3 +1,105 @@
+--- a/src/gui/taskbarpopup.c
++++ b/src/gui/taskbarpopup.c
+@@ -16,6 +16,7 @@
+ #include "gui/scaleimage.h"
+ #include "gui/popup.h"
+ #include "gui/winpreview.h"
++#include "ipc/wayfire-workspaces.h"
+ #include "vm/vm.h"
+ 
+ G_DEFINE_TYPE_WITH_CODE (TaskbarPopup, taskbar_popup, FLOW_ITEM_TYPE,
+@@ -186,6 +187,31 @@
+   return wins;
+ }
+ 
++/* Consume the raw list only for button state and left click. Keep every
++ * handle for menu actions and minimize rectangles. */
++static GList *taskbar_popup_group_windows ( GList *wins, gpointer *focused )
++{
++  if(!wins)
++    return NULL;
++
++  GArray *views = wayfire_preview_views();
++  GHashTable *seen = g_hash_table_new(g_direct_hash, g_direct_equal);
++  GList *groups = NULL;
++  if(focused)
++    *focused = preview_root_uid(views, wintree_get_focus());
++  for(GList *it = wins; it; it = it->next)
++  {
++    window_t *win = it->data;
++    gpointer root;
++    if(preview_add_root(views, seen, win->uid, &root))
++      groups = g_list_prepend(groups, root == win->uid ? win : wintree_from_id(root));
++  }
++  g_list_free(wins);
++  g_hash_table_unref(seen);
++  g_array_unref(views);
++  return g_list_reverse(groups);
++}
++
+ GList *taskbar_popup_get_windows ( GtkWidget *self )
+ {
+   TaskbarPopupPrivate *priv;
+@@ -574,6 +600,7 @@
+   TaskbarPopupPrivate *priv;
+   GList *wins, *iter;
+   guint n_wins;
++  gpointer focused_root = NULL;
+   gboolean tooltips = TRUE, focused = FALSE, all_min = FALSE;
+   const gchar *disp;
+ 
+@@ -584,6 +611,7 @@
+ 
+   flow_grid_update(priv->tgroup);
+   wins = taskbar_popup_collect_windows(priv->tgroup);
++  wins = taskbar_popup_group_windows(wins, &focused_root);
+   n_wins = g_list_length(wins);
+   if(n_wins > 0)
+   {
+@@ -593,7 +621,7 @@
+       window_t *w = iter->data;
+       if(!w)
+         continue;
+-      if(wintree_is_focused(w->uid))
++      if(w->uid == focused_root)
+         focused = TRUE;
+       if(!(w->state & WS_MINIMIZED))
+         all_min = FALSE;
+@@ -689,6 +717,8 @@
+     return TRUE;
+   }
+ 
++  if(slot == 1)
++    wins = taskbar_popup_group_windows(wins, NULL);
+   if(g_list_next(wins) && slot == 1)
+   {
+     GdkSeat *seat = ev ? gdk_device_get_seat(gdk_event_get_device(ev)) : NULL;
+--- a/src/actionlib.c
++++ b/src/actionlib.c
+@@ -23,6 +23,7 @@
+ #include "gui/taskbarpopup.h"
+ #include "gui/toplevel.h"
+ #include "gui/winpreview.h"
++#include "ipc/wayfire-workspaces.h"
+ #include "util/string.h"
+ #include "vm/vm.h"
+ 
+@@ -725,7 +726,14 @@
+   window_t *win;
+   if( !(win = wintree_from_id(VM_WINDOW(vm))) )
+     return value_na;
+-  if (wintree_is_focused(win->uid) && !(win->state & WS_MINIMIZED))
++  gboolean focused = wintree_is_focused(win->uid);
++  if(!focused && wintree_get_focus())
++  {
++    GArray *views = wayfire_preview_views();
++    focused = preview_root_uid(views, wintree_get_focus()) == win->uid;
++    g_array_unref(views);
++  }
++  if(focused && !(win->state & WS_MINIMIZED))
+     wintree_minimize(win->uid);
+   else
+     wintree_focus(win->uid);
 --- a/src/gui/winpreview.c
 +++ b/src/gui/winpreview.c
 @@ -23,6 +23,7 @@
@@ -252,14 +354,13 @@
    }
  }
  
-@@ -3237,14 +3357,39 @@
+@@ -3237,14 +3357,38 @@
        (dir == GTK_POS_LEFT || dir == GTK_POS_RIGHT) ?
        GTK_ORIENTATION_VERTICAL : GTK_ORIENTATION_HORIZONTAL);
  
 +  /* Resolve at presentation time, after the hover delay. Unknown windows
 +   * keep their own cards if the Wayfire tracker is unavailable. */
 +  GArray *views = wayfire_preview_views();
-+  GHashTable *roots = g_hash_table_new(g_direct_hash, g_direct_equal);
 +  GHashTable *families = g_hash_table_new_full(g_direct_hash, g_direct_equal,
 +      NULL, (GDestroyNotify)g_array_unref);
 +  for(guint i = 0; i < views->len; i++)
@@ -272,17 +373,17 @@
 +      family = g_array_new(FALSE, FALSE, sizeof(preview_view_t));
 +      g_hash_table_insert(families, root, family);
 +    }
-+    g_hash_table_insert(roots, view->uid, root);
 +    g_array_append_val(family, *view);
 +  }
 +  GHashTable *shown = g_hash_table_new(g_direct_hash, g_direct_equal);
    for(iter = uids; iter; iter = g_list_next(iter))
    {
 -    window_t *win = wintree_from_id(iter->data);
--    if(!win)
-+    gpointer root = g_hash_table_lookup(roots, iter->data);
-+    window_t *win = wintree_from_id(root ? root : iter->data);
-+    if(!win || !g_hash_table_add(shown, win->uid))
++    gpointer root;
++    if(!preview_add_root(views, shown, iter->data, &root))
++      continue;
++    window_t *win = wintree_from_id(root);
+     if(!win)
        continue;
 -    winpreview_add_card(win);
 +    winpreview_add_card(win, g_hash_table_lookup(families, win->uid));
@@ -290,7 +391,6 @@
    }
 +  g_hash_table_unref(shown);
 +  g_hash_table_unref(families);
-+  g_hash_table_unref(roots);
 +  g_array_unref(views);
  
    if(built == 0)
@@ -356,7 +456,7 @@
    gint ws_x;
 --- /dev/null
 +++ b/src/ipc/preview-tree.h
-@@ -0,0 +1,51 @@
+@@ -0,0 +1,70 @@
 +#pragma once
 +
 +#include <glib.h>
@@ -408,9 +508,28 @@
 +  box->w = right - box->x;
 +  box->h = bottom - box->y;
 +}
++
++static inline gpointer preview_root_uid ( GArray *views, gpointer uid )
++{
++  for(guint i = 0; uid && i < views->len; i++)
++  {
++    preview_view_t *v = &g_array_index(views, preview_view_t, i);
++    if(v->uid == uid)
++      return preview_root(views, v)->uid;
++  }
++  return uid;
++}
++
++/* Return TRUE only for the first occurrence of each preview card. */
++static inline gboolean preview_add_root ( GArray *views, GHashTable *seen,
++    gpointer uid, gpointer *root )
++{
++  *root = preview_root_uid(views, uid);
++  return g_hash_table_add(seen, *root);
++}
 --- /dev/null
 +++ b/preview-tree-test.c
-@@ -0,0 +1,30 @@
+@@ -0,0 +1,45 @@
 +#include "src/ipc/preview-tree.h"
 +
 +int main ( void )
@@ -424,12 +543,27 @@
 +    { .id = 6, .parent = 5 }
 +  };
 +  GArray *views = g_array_new(FALSE, FALSE, sizeof(preview_view_t));
++  for(guint i = 0; i < G_N_ELEMENTS(input); i++)
++    input[i].uid = GINT_TO_POINTER(input[i].id);
 +  g_array_append_vals(views, input, G_N_ELEMENTS(input));
 +  for(guint i = 0; i < views->len; i++)
 +  {
 +    preview_view_t *v = &g_array_index(views, preview_view_t, i);
 +    g_assert_cmpint(preview_root(views, v)->id, ==, i < 3 ? 1 : v->id);
 +  }
++  /* A child-first taskbar list still routes one click to the parent.
++   * Another independent document must retain the chooser. */
++  GHashTable *seen = g_hash_table_new(g_direct_hash, g_direct_equal);
++  gpointer root;
++  g_assert_true(preview_add_root(views, seen, input[0].uid, &root));
++  g_assert_true(root == input[1].uid);
++  g_assert_false(preview_add_root(views, seen, input[1].uid, &root));
++  g_assert_false(preview_add_root(views, seen, input[2].uid, &root));
++  g_assert_cmpuint(g_hash_table_size(seen), ==, 1);
++  g_assert_true(preview_add_root(views, seen, input[3].uid, &root));
++  g_assert_cmpuint(g_hash_table_size(seen), ==, 2);
++  g_assert_true(preview_root_uid(views, GINT_TO_POINTER(99)) == GINT_TO_POINTER(99));
++  g_hash_table_unref(seen);
 +  g_array_sort(views, preview_stack_order);
 +  g_assert_cmpint(g_array_index(views, preview_view_t, 5).id, ==, 3);
 +  preview_view_t box = input[1];
