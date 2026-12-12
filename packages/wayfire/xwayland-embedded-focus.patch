@@ -1,0 +1,340 @@
+diff --git a/src/view/xwayland.cpp b/src/view/xwayland.cpp
+index 9295de53..154d3c15 100644
+--- a/src/view/xwayland.cpp
++++ b/src/view/xwayland.cpp
+@@ -10,6 +10,7 @@
+ #include "wayfire/unstable/wlr-view-events.hpp"
+ #include "wayfire/util.hpp"
+ #include "xwayland/xwayland-helpers.hpp"
++#include "xwayland/xwayland-embedded-focus.hpp"
+ #include "xwayland/xwayland-view-base.hpp"
+ #include "xwayland/xwayland-unmanaged-view.hpp"
+ #include "xwayland/xwayland-toplevel-view.hpp"
+@@ -215,6 +216,73 @@ class xwayland_view_controller_t
+ static wlr_xwayland *xwayland_handle = nullptr;
+ static wf::wl_listener_wrapper on_xwayland_surface_created;
+ static wf::wl_listener_wrapper on_xwayland_ready;
++static wf::xw::embedded_focus_tracker_t embedded_focus_tracker;
++
++static xcb_window_t get_xwayland_root_window(wlr_xwayland *xwayland)
++{
++    xcb_connection_t *conn = xwayland ? wlr_xwayland_get_xwm_connection(xwayland) : nullptr;
++    if (!conn)
++    {
++        return XCB_WINDOW_NONE;
++    }
++
++    const xcb_setup_t *setup = xcb_get_setup(conn);
++    if (!setup)
++    {
++        return XCB_WINDOW_NONE;
++    }
++
++    xcb_screen_iterator_t iter = xcb_setup_roots_iterator(setup);
++    return iter.rem > 0 ? iter.data->root : XCB_WINDOW_NONE;
++}
++
++static bool handle_xwayland_user_event(wlr_xwayland *xwayland, xcb_generic_event_t *event)
++{
++    if (!event)
++    {
++        return false;
++    }
++
++    const uint8_t response_type = event->response_type & 0x7f;
++    switch (response_type)
++    {
++      case XCB_CREATE_NOTIFY:
++      {
++          const auto *ev = reinterpret_cast<const xcb_create_notify_event_t*>(event);
++          embedded_focus_tracker.on_create(ev->window, ev->parent, get_xwayland_root_window(xwayland));
++          return false;
++      }
++
++      case XCB_REPARENT_NOTIFY:
++      {
++          const auto *ev = reinterpret_cast<const xcb_reparent_notify_event_t*>(event);
++          xcb_window_t root = get_xwayland_root_window(xwayland);
++          if (root == XCB_WINDOW_NONE)
++          {
++              root = ev->event;
++          }
++
++          embedded_focus_tracker.on_reparent(ev->window, ev->parent, root);
++          return false;
++      }
++
++      case XCB_DESTROY_NOTIFY:
++      {
++          const auto *ev = reinterpret_cast<const xcb_destroy_notify_event_t*>(event);
++          embedded_focus_tracker.on_destroy(ev->window);
++          return false;
++      }
++
++      case XCB_FOCUS_IN:
++      {
++          const auto *ev = reinterpret_cast<const xcb_focus_in_event_t*>(event);
++          return embedded_focus_tracker.should_ignore_focus_in(ev->event);
++      }
++
++      default:
++        return false;
++    }
++}
+ #endif
+ 
+ void wf::init_xwayland(bool lazy)
+@@ -235,6 +303,7 @@ void wf::init_xwayland(bool lazy)
+ 
+     on_xwayland_ready.set_callback([&] (void *data)
+     {
++        embedded_focus_tracker.reset();
+         if (!wf::xw::load_basic_atoms(xwayland_handle->display_name))
+         {
+             LOGE("Failed to load Xwayland atoms.");
+@@ -260,6 +329,7 @@ void wf::init_xwayland(bool lazy)
+ 
+     if (xwayland_handle)
+     {
++        xwayland_handle->user_event_handler = handle_xwayland_user_event;
+         on_xwayland_surface_created.connect(&xwayland_handle->events.new_surface);
+         on_xwayland_ready.connect(&xwayland_handle->events.ready);
+     }
+@@ -272,12 +342,15 @@ void wf::fini_xwayland()
+ #if WF_HAS_XWAYLAND
+     if (xwayland_handle)
+     {
++        xwayland_handle->user_event_handler = nullptr;
+         on_xwayland_surface_created.disconnect();
+         on_xwayland_ready.disconnect();
+         wlr_xwayland_destroy(xwayland_handle);
+         xwayland_handle = nullptr;
+     }
+ 
++    embedded_focus_tracker.reset();
++
+ #endif
+ }
+ 
+diff --git a/src/view/xwayland/xwayland-embedded-focus.hpp b/src/view/xwayland/xwayland-embedded-focus.hpp
+new file mode 100644
+index 00000000..168d9105
+--- /dev/null
++++ b/src/view/xwayland/xwayland-embedded-focus.hpp
+@@ -0,0 +1,116 @@
++#pragma once
++
++#include <cstdint>
++#include <unordered_map>
++#include <vector>
++
++namespace wf
++{
++namespace xw
++{
++/**
++ * Tracks X11 windows that were created on the root window and subsequently
++ * reparented into another X11 window (for example, XEmbed / audio plugin UIs
++ * such as CLAP/VST/JUCE embedded inside a DAW FX host window).
++ *
++ * wlroots' XWM creates a wlr_xwayland_surface and selects FOCUS_CHANGE on every
++ * root-level CreateNotify, but does not handle ReparentNotify. When an embedded
++ * child window calls XSetInputFocus() on itself, XWM's FocusIn handler mistakes
++ * the reparented child for a top-level surface and overwrites xwm->focus_surface
++ * and _NET_ACTIVE_WINDOW with the child's XID. Later, when the host window is
++ * deactivated, wlr_xwayland_surface_activate(host, false) sees
++ * focus_surface != host and leaves X11 input focus stuck on the child window.
++ * Upon refocusing the host window, moving X11 focus from child to parent delivers
++ * FocusIn(NotifyInferior), which GDK ignores, leaving toolkits such as REAPER's
++ * SWELL stuck in a deactivated state where menus close immediately.
++ *
++ * Swallowing XCB_FOCUS_IN for reparented child windows before wlroots' XWM
++ * processes it preserves keyboard input inside the embedded child while keeping
++ * XWM's active top-level focus tracking attached to the real host window.
++ */
++class embedded_focus_tracker_t
++{
++  public:
++    static constexpr uint32_t WINDOW_NONE = 0;
++
++    void reset()
++    {
++        embedded_parents.clear();
++    }
++
++    void on_create(uint32_t window, uint32_t parent, uint32_t root)
++    {
++        if (window == WINDOW_NONE)
++        {
++            return;
++        }
++
++        if ((root != WINDOW_NONE) && (parent != WINDOW_NONE) && (parent != root))
++        {
++            embedded_parents[window] = parent;
++        } else
++        {
++            // Handle XID reuse for newly created top-level windows.
++            embedded_parents.erase(window);
++        }
++    }
++
++    void on_reparent(uint32_t window, uint32_t parent, uint32_t root)
++    {
++        if ((window == WINDOW_NONE) || (root == WINDOW_NONE))
++        {
++            return;
++        }
++
++        if ((parent != WINDOW_NONE) && (parent != root))
++        {
++            embedded_parents[window] = parent;
++        } else
++        {
++            embedded_parents.erase(window);
++        }
++    }
++
++    void on_destroy(uint32_t window)
++    {
++        if (window == WINDOW_NONE)
++        {
++            return;
++        }
++
++        std::vector<uint32_t> pending{window};
++        while (!pending.empty())
++        {
++            const uint32_t current = pending.back();
++            pending.pop_back();
++            embedded_parents.erase(current);
++
++            for (auto it = embedded_parents.begin(); it != embedded_parents.end();)
++            {
++                if (it->second == current)
++                {
++                    pending.push_back(it->first);
++                    it = embedded_parents.erase(it);
++                } else
++                {
++                    ++it;
++                }
++            }
++        }
++    }
++
++    bool should_ignore_focus_in(uint32_t window) const
++    {
++        return (window != WINDOW_NONE) && (embedded_parents.count(window) > 0);
++    }
++
++    std::size_t tracked_count() const
++    {
++        return embedded_parents.size();
++    }
++
++  private:
++    std::unordered_map<uint32_t, uint32_t> embedded_parents;
++};
++}
++}
+diff --git a/test/misc/meson.build b/test/misc/meson.build
+index ccce6b9c..4dea9fa9 100644
+--- a/test/misc/meson.build
++++ b/test/misc/meson.build
+@@ -90,3 +90,11 @@ workarea_handoff = executable(
+     include_directories: tests_include_dirs,
+     install: false)
+ test('Layer-shell workarea handoff test', workarea_handoff)
++
++xwayland_embedded_focus = executable(
++    'xwayland-embedded-focus-test',
++    'xwayland-embedded-focus-test.cpp',
++    dependencies: [doctest],
++    include_directories: tests_include_dirs,
++    install: false)
++test('XWayland embedded focus test', xwayland_embedded_focus)
+diff --git a/test/misc/xwayland-embedded-focus-test.cpp b/test/misc/xwayland-embedded-focus-test.cpp
+new file mode 100644
+index 00000000..e848fc50
+--- /dev/null
++++ b/test/misc/xwayland-embedded-focus-test.cpp
+@@ -0,0 +1,78 @@
++#define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
++#include <doctest/doctest.h>
++
++#include "view/xwayland/xwayland-embedded-focus.hpp"
++
++TEST_CASE("XWayland embedded focus tracker ignores FocusIn on reparented children")
++{
++    constexpr uint32_t ROOT = 0x100;
++    constexpr uint32_t HOST = 0x40008f;
++    constexpr uint32_t PLUGIN = 0x600001;
++    constexpr uint32_t NESTED = 0x600002;
++
++    wf::xw::embedded_focus_tracker_t tracker;
++
++    SUBCASE("Top-level root windows are never ignored")
++    {
++        tracker.on_create(HOST, ROOT, ROOT);
++        CHECK_FALSE(tracker.should_ignore_focus_in(HOST));
++        CHECK_FALSE(tracker.should_ignore_focus_in(0));
++        CHECK(tracker.tracked_count() == 0);
++    }
++
++    SUBCASE("Reparenting a root window into a host marks it embedded")
++    {
++        tracker.on_create(HOST, ROOT, ROOT);
++        tracker.on_create(PLUGIN, ROOT, ROOT);
++        CHECK_FALSE(tracker.should_ignore_focus_in(PLUGIN));
++
++        tracker.on_reparent(PLUGIN, HOST, ROOT);
++        CHECK(tracker.should_ignore_focus_in(PLUGIN));
++        CHECK_FALSE(tracker.should_ignore_focus_in(HOST));
++        CHECK(tracker.tracked_count() == 1);
++    }
++
++    SUBCASE("Reparenting an embedded window back to root restores top-level focus tracking")
++    {
++        tracker.on_reparent(PLUGIN, HOST, ROOT);
++        CHECK(tracker.should_ignore_focus_in(PLUGIN));
++
++        tracker.on_reparent(PLUGIN, ROOT, ROOT);
++        CHECK_FALSE(tracker.should_ignore_focus_in(PLUGIN));
++        CHECK(tracker.tracked_count() == 0);
++    }
++
++    SUBCASE("Destroying the host window clears its embedded descendants")
++    {
++        tracker.on_reparent(PLUGIN, HOST, ROOT);
++        tracker.on_reparent(NESTED, PLUGIN, ROOT);
++        CHECK(tracker.should_ignore_focus_in(PLUGIN));
++        CHECK(tracker.should_ignore_focus_in(NESTED));
++        CHECK(tracker.tracked_count() == 2);
++
++        tracker.on_destroy(HOST);
++        CHECK_FALSE(tracker.should_ignore_focus_in(PLUGIN));
++        CHECK_FALSE(tracker.should_ignore_focus_in(NESTED));
++        CHECK(tracker.tracked_count() == 0);
++    }
++
++    SUBCASE("XID reuse on root CreateNotify clears stale embedded state")
++    {
++        tracker.on_reparent(PLUGIN, HOST, ROOT);
++        CHECK(tracker.should_ignore_focus_in(PLUGIN));
++
++        tracker.on_create(PLUGIN, ROOT, ROOT);
++        CHECK_FALSE(tracker.should_ignore_focus_in(PLUGIN));
++        CHECK(tracker.tracked_count() == 0);
++    }
++
++    SUBCASE("Reset clears all tracked windows across Xwayland restarts")
++    {
++        tracker.on_reparent(PLUGIN, HOST, ROOT);
++        CHECK(tracker.tracked_count() == 1);
++
++        tracker.reset();
++        CHECK_FALSE(tracker.should_ignore_focus_in(PLUGIN));
++        CHECK(tracker.tracked_count() == 0);
++    }
++}

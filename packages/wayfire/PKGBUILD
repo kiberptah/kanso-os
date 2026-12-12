@@ -3,7 +3,7 @@
 
 pkgname=wayfire
 pkgver=0.11.0
-pkgrel=1.72
+pkgrel=1.73
 pkgdesc='3D Wayland compositor with Kanso OS Acrylic Kawase blur shader and ext-toplevel capture support'
 arch=('x86_64')
 url='https://wayfire.org/'
@@ -76,6 +76,7 @@ source=(
   'layer-shell-workarea-handoff.patch'
   'workspace-edge-gradient.patch'
   'xwayland-role-change.patch'
+  'xwayland-embedded-focus.patch'
   'scale-dnd-hover-switch.patch'
 )
 b2sums=(
@@ -110,6 +111,7 @@ b2sums=(
   '2bc6d6a406664fb9a60c8e91a6090dc396add8812e0171a8b43396832182ba8454a3ed30596f102ef57fac1d4e4109219aec258e71009f331461d2838332ed9c'
   '3a61363a505f433b26d355f613a52e185b688848ff8b40cda39b820cf8b878e414944ea3f8b0c68cb46a8e93dd9ee74466b1e4ca75ee3ee92ca04fd910cc8a93'
   'c9cb5001c6d69536fd6fb15f5d6710363cef5861e8605b84bcab86c2799af598ee87a39222e95bca4af0d9e5ff2b2b6ca0e51c9d4f2ebd00b834c2c8cee1a22a'
+  '5499ef5a81be5edbd77140da36132308dbe7b3431bd44128ea9938dd3dca09021bac87d59335b45c934bb0108504238c252095d2bcca88aa73b5273728544981'
   '4591e3adb7fc4ae2b11280064aad7b32add05b6bcbe06384c0350a9afad2a17c47fee09ce392221d0570205f562e3cdcafd96fc1aae4d75353068243cfdee312'
 )
 
@@ -200,6 +202,10 @@ prepare() {
   # Show the workspace edge before a drag arms the move or mosaic switch timer.
   patch -Np1 -i "${srcdir}/workspace-edge-gradient.patch"
   patch -Np1 -i "${srcdir}/xwayland-role-change.patch"
+
+  # Ignore FocusIn events from X11 windows reparented away from root (e.g. embedded CLAP/VST plugin UIs)
+  # so wlroots XWM keeps active top-level focus on the host window instead of leaving X11 focus stuck.
+  patch -Np1 -i "${srcdir}/xwayland-embedded-focus.patch"
 
   # Preserve active Wayland DnD drags across overview grabs and auto-switch to hovered windows in scale
   patch -Np1 -i "${srcdir}/scale-dnd-hover-switch.patch"
