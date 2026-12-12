@@ -176,6 +176,8 @@ fn verify_press(window: &gtk::OffscreenWindow, group: &gtk::Widget) {
             assert_eq!(pressed.0[3], raised.3[3], "expected one pixel of travel");
             assert_eq!(pressed.4[3], raised.0[3], "face must stay solid");
             assert!(pressed.1[3] < raised.1[3], "shadow held through press");
+            assert_eq!(pressed.1[3], 0, "pressed face still casts a shadow");
+            assert!(pressed.4[1] < raised.0[1], "missing inner shade on press");
             assert_eq!(pressed.2, rest.2);
             control.unset_state_flags(State::ACTIVE | state);
             assert_eq!(sample(control), rest);

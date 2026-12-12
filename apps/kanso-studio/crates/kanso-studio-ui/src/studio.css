@@ -233,7 +233,7 @@ menu.ku-popup.gradient-menu menuitem.ku-current:active {
     background-image: linear-gradient(to bottom, alpha(white, 0.16), transparent 50%, alpha(black, 0.13));
     border-color: alpha(black, 0.32);
     box-shadow: inset 0 1px alpha(white, 0.52), inset 0 -1px alpha(black, 0.16),
-                0 2px shade(@studio_key_face, 0.62), 0 4px 4px alpha(black, 0.35);
+                0 1px shade(@studio_key_face, 0.62), 0 2px 3px alpha(black, 0.30);
     /* Reserve travel without moving the label or changing the hit area. */
     margin-top: 2px;
     margin-bottom: 2px;
@@ -259,7 +259,7 @@ menu.ku-popup.gradient-menu menuitem.ku-current:active {
 }
 .extruded .studio-indicator:hover check, .extruded .studio-indicator:hover radio {
     box-shadow: inset 0 1px alpha(white, 0.52), inset 0 -1px alpha(black, 0.16),
-                0 2px shade(@studio_key_face, 0.62), 0 4px 4px alpha(black, 0.35),
+                0 1px shade(@studio_key_face, 0.62), 0 2px 3px alpha(black, 0.30),
                 0 0 6px 0 alpha(@studio_key_glow, 0.5);
 }
 .intruded .studio-indicator:hover check, .intruded .studio-indicator:hover radio {
@@ -281,7 +281,7 @@ window.keyboard-focus .studio-indicator:focus radio {
 window.keyboard-focus .extruded .studio-indicator:focus check,
 window.keyboard-focus .extruded .studio-indicator:focus radio {
     box-shadow: inset 0 1px alpha(white, 0.52), inset 0 -1px alpha(black, 0.16),
-                0 2px shade(@studio_key_face, 0.62), 0 4px 4px alpha(black, 0.35),
+                0 1px shade(@studio_key_face, 0.62), 0 2px 3px alpha(black, 0.30),
                 0 0 7px 0 @studio_key_glow;
 }
 window.keyboard-focus .intruded .studio-indicator:focus check,
@@ -293,11 +293,10 @@ window.keyboard-focus .intruded .studio-indicator:focus radio {
 .extruded .studio-indicator:active check, .extruded .studio-indicator:active radio,
 window.keyboard-focus .extruded .studio-indicator:focus:active check,
 window.keyboard-focus .extruded .studio-indicator:focus:active radio {
-    /* Move the rigid face by one pixel and take that pixel out of the lip. */
+    /* The lip disappears as the face seats just below the glass. */
     margin-top: 3px;
     margin-bottom: 1px;
-    box-shadow: inset 0 1px alpha(white, 0.32), inset 0 -1px alpha(black, 0.16),
-                0 1px shade(@studio_key_face, 0.62), 0 1px 2px alpha(black, 0.25);
+    box-shadow: inset 0 1px 1px alpha(black, 0.28), inset 0 0 3px 1px alpha(black, 0.32);
     transition: none;
 }
 .extruded .studio-indicator:active check:checked { -gtk-icon-transform: scale(0.86); }
