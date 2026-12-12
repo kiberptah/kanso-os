@@ -200,4 +200,6 @@ Each column has independent controls. All alerts starts mixed. Click its
 label to select all, then again to clear all. Toggle individual alerts to
 restore the dash. Switch playback options with Up and Down, and verify
 that the disabled choice is skipped. Tab should light the indicator
-without changing the choice. Pointer presses should clear the halo.
+without changing the choice. Hover adds a softer glow. Both cues should
+fade outward without brightening the outline. Pointer presses clear the
+keyboard cue.

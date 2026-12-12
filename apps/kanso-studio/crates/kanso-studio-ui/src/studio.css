@@ -252,7 +252,20 @@ menu.ku-popup.gradient-menu menuitem.ku-current:active {
     box-shadow: inset 0 0 4px 2px @studio_well_shadow;
     -gtk-icon-shadow: none;
 }
-.studio-indicator:hover check, .studio-indicator:hover radio { border-color: @kanso_accent_edge; }
+/* Let the halo fade outward without tracing the indicator border. */
+@define-color studio_indicator_glow alpha(@kanso_focus_ring, 0.48);
+@define-color studio_indicator_hover alpha(@kanso_focus_ring, 0.26);
+.illuminated .studio-indicator:hover check, .illuminated .studio-indicator:hover radio {
+    box-shadow: inset 0 2px 3px @ku_field_shadow, inset 0 -1px @kanso_top_bevel,
+                0 0 7px 1px @studio_indicator_hover;
+}
+.extruded .studio-indicator:hover check, .extruded .studio-indicator:hover radio {
+    box-shadow: inset 0 1px alpha(white, 0.52), inset 0 -1px alpha(black, 0.16),
+                0 2px shade(@studio_key_face, 0.62), 0 0 7px 1px @studio_indicator_hover;
+}
+.intruded .studio-indicator:hover check, .intruded .studio-indicator:hover radio {
+    box-shadow: inset 0 0 4px 2px @studio_well_shadow, 0 0 7px 1px @studio_indicator_hover;
+}
 .studio-indicator:active check, .studio-indicator:active radio {
     box-shadow: inset 0 3px 4px @kanso_shadow;
     -gtk-icon-transform: scale(0.76);
@@ -262,19 +275,19 @@ menu.ku-popup.gradient-menu menuitem.ku-current:active {
 }
 window.keyboard-focus .studio-indicator:focus check,
 window.keyboard-focus .studio-indicator:focus radio {
-    border-color: @kanso_focus_ring;
-    box-shadow: inset 0 2px 3px @ku_field_shadow, 0 0 6px 2px alpha(@kanso_focus_ring, 0.42);
+    box-shadow: inset 0 2px 3px @ku_field_shadow, inset 0 -1px @kanso_top_bevel,
+                0 0 8px 2px @studio_indicator_glow;
 }
 /* Keep the lower lip and inner shading visible under keyboard focus. */
 window.keyboard-focus .extruded .studio-indicator:focus check,
 window.keyboard-focus .extruded .studio-indicator:focus radio {
     box-shadow: inset 0 1px alpha(white, 0.52), inset 0 -1px alpha(black, 0.16),
-                0 2px shade(@studio_key_face, 0.62), 0 0 6px 2px alpha(@kanso_focus_ring, 0.42);
+                0 2px shade(@studio_key_face, 0.62), 0 0 8px 2px @studio_indicator_glow;
 }
 window.keyboard-focus .intruded .studio-indicator:focus check,
 window.keyboard-focus .intruded .studio-indicator:focus radio {
     box-shadow: inset 0 0 4px 2px @studio_well_shadow,
-                0 0 6px 2px alpha(@kanso_focus_ring, 0.42);
+                0 0 8px 2px @studio_indicator_glow;
 }
 .studio-indicator:disabled { color: @kanso_fg_disabled; }
 .studio-indicator:disabled radio {

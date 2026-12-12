@@ -147,8 +147,12 @@ fn alerts() -> gtk::Box {
 #[cfg(test)]
 pub fn verify_depth() {
     use gtk::cairo::{Context, Format, ImageSurface};
+    let settings = gtk::Settings::default().unwrap();
+    let animations = settings.property::<bool>("gtk-enable-animations");
+    settings.set_property("gtk-enable-animations", false);
     let samples = comparison();
     let window = gtk::OffscreenWindow::new();
+    window.style_context().add_class("keyboard-focus");
     window.add(&samples);
     window.show_all();
     while gtk::events_pending() {
@@ -161,6 +165,28 @@ pub fn verify_depth() {
     {
         assert!(panel.style_context().has_class(class));
         let groups = panel.downcast_ref::<gtk::Box>().unwrap().children();
+        // Focus adds light beyond the rim without recoloring the rim itself.
+        for group in &groups[1..] {
+            let item = &group.downcast_ref::<gtk::Box>().unwrap().children()[2];
+            let h = item.allocated_height();
+            let coverage = || {
+                let mut surface = ImageSurface::create(Format::ARgb32, 26, h).unwrap();
+                item.draw(&Context::new(&surface).unwrap());
+                let pixels = surface.data().unwrap();
+                [19, 22].map(|x| pixels[((h / 2 * 26 + x) * 4 + 3) as usize])
+            };
+            let rest = coverage();
+            item.set_state_flags(gtk::StateFlags::FOCUSED, false);
+            window.check_resize();
+            let focused = coverage();
+            item.unset_state_flags(gtk::StateFlags::FOCUSED);
+            window.check_resize();
+            assert!(
+                focused[0].abs_diff(rest[0]) <= 8,
+                "focus changed the {class} rim"
+            );
+            assert!(focused[1] > rest[1], "missing {class} halo");
+        }
         // Check the ball itself, inside the socket, in both palettes.
         let selected = &groups[2].downcast_ref::<gtk::Box>().unwrap().children()[1];
         let h = selected.allocated_height();
@@ -228,4 +254,5 @@ pub fn verify_depth() {
     }
     window.hide();
     window.remove(&samples);
+    settings.set_property("gtk-enable-animations", animations);
 }
