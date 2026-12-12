@@ -190,10 +190,10 @@ menu styling in Settings examples, Button layouts and Materials.
 At 1280 × 720, compare Illuminated, Extruded and Intruded on Selection.
 Check the empty and selected states of both controls. Extruded catches
 light above and casts a shadow below its lower lip. Intruded lets the glass show
-through a recessed socket with a dark inner top edge and reflected light
-below. No external lip or cast shadow should surround it. Selected radio
-buttons in all three columns show a ball with an upper-left highlight,
-lower shading and a contact shadow. Check both modes and Tab through
+through a recessed socket with shading around the full perimeter and a
+subtle lower reflection. Check that the top of the radio stays circular. No external lip or cast shadow should surround it. Selected radio
+buttons in all three columns show a ball with a soft upper-left highlight,
+gentle lower shading and a short contact shadow. Check both modes and Tab through
 the indicators to confirm the focus glow preserves the depth.
 Each column has independent controls. All alerts starts mixed. Click its
 label to select all, then again to clear all. Toggle individual alerts to

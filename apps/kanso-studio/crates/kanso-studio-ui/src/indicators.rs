@@ -59,21 +59,21 @@ fn draw_ball(button: &gtk::RadioButton, cr: &Context) -> Result<(), gtk::cairo::
     } else {
         6.
     };
-    let shadow = RadialGradient::new(x, y + 2., radius * 0.5, x, y + 2., radius + 1.5);
-    shadow.add_color_stop_rgba(0., 0., 0., 0., 0.68);
+    let shadow = RadialGradient::new(x, y + 1., radius * 0.5, x, y + 1., radius + 1.5);
+    shadow.add_color_stop_rgba(0., 0., 0., 0., 0.4);
     shadow.add_color_stop_rgba(1., 0., 0., 0., 0.);
     cr.set_source(&shadow)?;
-    cr.arc(x, y + 2., radius + 1.5, 0., TAU);
+    cr.arc(x, y + 1., radius + 1.5, 0., TAU);
     cr.fill()?;
 
-    // Off-axis light, dark terminator and a thin reflected lower rim.
-    let sphere = RadialGradient::new(x - radius * 0.34, y - radius * 0.44, 0., x, y, radius);
+    // Soft upper-left light and a restrained lower reflection.
+    let sphere = RadialGradient::new(x - radius * 0.28, y - radius * 0.36, 0., x, y, radius);
     for (stop, shade, light) in [
-        (0., 0.1, 0.9),
-        (0.18, 0.55, 0.45),
+        (0., 0.48, 0.52),
+        (0.20, 0.72, 0.28),
         (0.42, 1., 0.),
-        (0.86, 0.48, 0.),
-        (1., 0.58, 0.12),
+        (0.86, 0.68, 0.),
+        (1., 0.72, 0.08),
     ] {
         let channel = |v: f64| v * shade + light;
         sphere.add_color_stop_rgb(
@@ -200,6 +200,19 @@ pub fn verify_depth() {
                 assert!(upper > lower, "missing raised face on {}", item.type_());
             } else {
                 assert!(upper < lower, "missing inner shadow on {}", item.type_());
+                // Against a transparent backing, shadow coverage should build
+                // on all four sides without a heavy band across the top.
+                let alpha = |x: i32, y: i32| pixels[((y * 20 + x) * 4 + 3) as usize];
+                let mid = h / 2;
+                let center = alpha(10, mid);
+                let top = alpha(10, mid - 7);
+                for edge in [alpha(3, mid), alpha(16, mid), alpha(10, mid + 6)] {
+                    assert!(
+                        edge > center && top.abs_diff(edge) < 55,
+                        "unbalanced inset on {}: {top}/{edge}/{center}",
+                        item.type_()
+                    );
+                }
             }
         }
     }
