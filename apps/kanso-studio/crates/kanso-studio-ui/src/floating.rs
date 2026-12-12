@@ -91,6 +91,16 @@ fn actions(strong: &gtk::Switch, status: &gtk::Label) -> gtk::Menu {
     menu
 }
 
+fn open_below(menu: &gtk::Menu, button: &gtk::Button) {
+    menu.set_rect_anchor_dy(4);
+    menu.popup_at_widget(
+        button,
+        gdk::Gravity::SouthEast,
+        gdk::Gravity::NorthEast,
+        gtk::current_event().as_ref(),
+    );
+}
+
 pub fn page() -> gtk::Box {
     let page = column(SECTION);
     let strong = styled(crate::settings::toggle(true), "studio-switch");
@@ -156,32 +166,20 @@ pub fn page() -> gtk::Box {
     card.add(&info);
     pop.append(&card);
     pop.show_all();
-    details.connect_clicked(move |b| {
-        pop.popup_at_widget(
-            b,
-            gdk::Gravity::SouthEast,
-            gdk::Gravity::NorthEast,
-            gtk::current_event().as_ref(),
-        );
-    });
+    details.connect_clicked(move |b| open_below(&pop, b));
 
     let menu = actions(&strong, &status);
     let context = menu.clone();
     preview.connect_button_press_event(move |_, e| {
         if e.triggers_context_menu() {
+            // The same menu also opens from the toolbar.
+            context.set_rect_anchor_dy(0);
             context.popup_at_pointer(gtk::current_event().as_ref());
             return glib::Propagation::Stop;
         }
         glib::Propagation::Proceed
     });
-    more.connect_clicked(move |b| {
-        menu.popup_at_widget(
-            b,
-            gdk::Gravity::SouthEast,
-            gdk::Gravity::NorthEast,
-            gtk::current_event().as_ref(),
-        );
-    });
+    more.connect_clicked(move |b| open_below(&menu, b));
     page
 }
 

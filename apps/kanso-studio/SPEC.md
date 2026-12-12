@@ -288,3 +288,7 @@ Open Details and the actions menu before switching elevation, then reopen
 each after switching off and back on. Check that the entire contents fit
 without scroll arrows, including the album submenu. Inspect the rounded
 corners over the sky for square patches of blurred shadow.
+
+In either elevation mode, Details and the three-dot menu should open 4px
+below their buttons. After opening the three-dot menu, right-click the
+image and verify that the same menu still opens at the pointer.
