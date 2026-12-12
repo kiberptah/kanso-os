@@ -737,7 +737,12 @@ mod tests {
             // The translucent secondary face needs a backing surface. Keep
             // the margin transparent so its shadow can be measured separately.
             let style = control.style_context();
-            let panel = style.lookup_color("kanso_bg_elevated").unwrap();
+            let backing = if style.has_class("combo") {
+                "kanso_bg"
+            } else {
+                "kanso_bg_elevated"
+            };
+            let panel = style.lookup_color(backing).unwrap();
             cr.set_source_rgb(panel.red(), panel.green(), panel.blue());
             cr.rectangle(0., 0., 64., 36.);
             cr.fill().unwrap();
@@ -772,6 +777,15 @@ mod tests {
         assert!(
             top > face && shadow > 0,
             "dropdown needs top light and lift"
+        );
+        // The popup is opaque over other controls but should reproduce the
+        // trigger's tint and top bevel on the plain window surface.
+        let combo = menu(&["Balanced"]);
+        let popup = gtk::Menu::for_attach_widget(&combo).remove(0);
+        let (rim, _, fill, _) = render(&popup, State::NORMAL);
+        assert!(
+            (rim - top).abs() <= 3 && (fill - face).abs() <= 3,
+            "popup {rim}/{fill} differs from dropdown {top}/{face}"
         );
         assert!(dropdown(State::PRELIGHT).3 > shadow);
         assert_eq!(dropdown(State::ACTIVE).3, 0);
